@@ -12,7 +12,9 @@
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/TextLabel.hpp>
 
+#include <QColor>
 #include <QScrollArea>
+#include <QWidget>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Inspector::InspectorWidgetBase)
@@ -30,11 +32,58 @@ InspectorWidgetBase::InspectorWidgetBase(
 
   setLayout(m_layout);
 
-  m_label = new TextLabel{name, this};
-  score::onSkinChange(m_label, [l = m_label] {
-    l->setFont(score::Skin::instance().SectionTitleFont);
-  });
-  m_sections.push_back(m_label);
+  constexpr int typeLabelSize = 14;
+  constexpr int nameLabelSize = 16;
+
+  if(name.contains('\n'))
+  {
+    const auto parts = name.split('\n');
+    const QString typePart = parts.value(0).trimmed();
+    const QString namePart = parts.value(1).trimmed();
+
+    auto titleContainer = new QWidget(this);
+    auto titleLay = new VBoxLayout{titleContainer};
+    titleLay->setContentsMargins(0, 0, 0, 0);
+    titleLay->setSpacing(2);
+
+    auto typeLabel = new TextLabel{typePart, titleContainer};
+    score::onSkinChange(typeLabel, [typeLabel] {
+      auto f = score::Skin::instance().SectionTitleFont;
+      f.setPixelSize(typeLabelSize);
+      typeLabel->setFont(f);
+    });
+    // Type: default palette (no color override)
+    titleLay->addWidget(typeLabel);
+
+    auto nameLabel = new TextLabel{namePart, titleContainer};
+    score::onSkinChange(nameLabel, [nameLabel] {
+      auto f = score::Skin::instance().SectionTitleFont;
+      f.setPixelSize(nameLabelSize);
+      nameLabel->setFont(f);
+    });
+    auto namePal = nameLabel->palette();
+    namePal.setColor(QPalette::WindowText, Qt::white);
+    nameLabel->setPalette(namePal);
+    titleLay->addWidget(nameLabel);
+
+    m_label = typeLabel;
+    m_sections.push_back(titleContainer);
+  }
+  else
+  {
+    m_label = new TextLabel{name, this};
+    score::onSkinChange(m_label, [l = m_label] {
+      auto f = score::Skin::instance().SectionTitleFont;
+      f.setPixelSize(nameLabelSize);
+      l->setFont(f);
+    });
+    m_sections.push_back(m_label);
+  }
+
+  auto titleSpacer = new QWidget(this);
+  titleSpacer->setFixedHeight(8);
+  titleSpacer->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+  m_sections.push_back(titleSpacer);
 
   // scroll Area
   auto scrollArea = new QScrollArea;
