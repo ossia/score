@@ -78,6 +78,7 @@ bool ProcessFilterProxy::filterAcceptsRowItself(
   auto& node = model->nodeFromModelIndex(index);
 
   return node.prettyName.contains(m_textPattern, Qt::CaseInsensitive)
-         || node.searchText.contains(m_textPattern, Qt::CaseInsensitive);
+         || node.searchText.contains(m_textPattern, Qt::CaseInsensitive)
+         || node.searchString.contains(m_textPattern, Qt::CaseInsensitive);
 }
 }
