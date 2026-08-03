@@ -7,6 +7,7 @@
 
 #include <verdigris>
 
+#include <functional>
 #include <memory>
 
 class QLabel;
@@ -42,6 +43,19 @@ public:
   //! The engine is about to be replaced, rebound to another document's audio
   //! device, or stopped: what plays in it has to stop first.
   void engineAboutToChange() E_SIGNAL(SCORE_PLUGIN_AUDIO_EXPORT, engineAboutToChange)
+  /**
+   * @brief Runs \p f with no audio engine holding the device, then brings the
+   * engine back if one was running.
+   *
+   * Some backends need exclusive access to the hardware just to enumerate it --
+   * ASIO in particular allows a single loaded driver per process, so probing the
+   * installed drivers is impossible while one of them is streaming. Rescanning
+   * from the settings therefore has to briefly take the engine down.
+   *
+   * Does not start an engine that was not running: a user who stopped audio
+   * should not have it started behind their back.
+   */
+  void with_engine_stopped(std::function<void()> f);
 
 private:
   void restart_engine();
