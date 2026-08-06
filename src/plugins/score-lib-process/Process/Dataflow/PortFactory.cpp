@@ -1,7 +1,10 @@
 #include <Process/Dataflow/PortFactory.hpp>
 
+#include <Process/OpaqueProcess.hpp>
+
 #include <score/model/EntitySerialization.hpp>
 #include <score/plugins/SerializableHelpers.hpp>
+#include <score/plugins/UuidKeySerialization.hpp>
 
 #include <QDebug>
 
@@ -16,6 +19,10 @@ namespace
 // and the process's port mapping refer to, its name, address and exposed
 // name; from a JSON save, a control also keeps its value and domain. The
 // process can then rebuild it as the port it declares now.
+//
+// A process that is itself a stand-in (OpaqueProcessModel) cannot rebuild
+// anything: it asks for UnknownPorts::Opaque, and keeps the port's key and
+// data verbatim so that they are written back unchanged.
 void warnUnknownPort(const QByteArray& key, const QString& name, QObject* parent)
 {
   qWarning() << "Unknown port type" << key << "for port" << name << "of"
@@ -23,8 +30,10 @@ void warnUnknownPort(const QByteArray& key, const QString& name, QObject* parent
              << ": loaded as a generic port";
 }
 
-template <typename Value_T>
-Port* loadPort(DataStreamWriter& wr, const PortFactoryList& pl, QObject* parent)
+template <typename Value_T, typename Opaque_T>
+Port* loadPort(
+    DataStreamWriter& wr, const PortFactoryList& pl, QObject* parent,
+    UnknownPorts unknown)
 {
   QByteArray bytes;
   wr.m_stream >> bytes;
@@ -43,6 +52,9 @@ Port* loadPort(DataStreamWriter& wr, const PortFactoryList& pl, QObject* parent)
       return port;
     }
 
+    if(unknown == UnknownPorts::Opaque)
+      return new Opaque_T{k, sub, parent};
+
     // Every port's serialization starts with the Port base; what follows
     // depends on the unknown type and is skipped.
     auto port = new Value_T{sub, parent};
@@ -55,8 +67,10 @@ Port* loadPort(DataStreamWriter& wr, const PortFactoryList& pl, QObject* parent)
   }
 }
 
-template <typename Control_T, typename Value_T>
-Port* loadPort(const rapidjson::Value& json, const PortFactoryList& pl, QObject* parent)
+template <typename Control_T, typename Value_T, typename Opaque_T>
+Port* loadPort(
+    const rapidjson::Value& json, const PortFactoryList& pl, QObject* parent,
+    UnknownPorts unknown)
 {
   if(!json.IsObject())
     return nullptr;
@@ -69,6 +83,17 @@ Port* loadPort(const rapidjson::Value& json, const PortFactoryList& pl, QObject*
 
     if(!wr.obj.tryGet(wr.strings.id))
       return nullptr;
+
+    if(unknown == UnknownPorts::Opaque)
+    {
+      auto uuid = wr.obj.tryGet(wr.strings.uuid);
+      if(!uuid)
+        return nullptr;
+      UuidKey<Process::Port> k;
+      JSONWriter kw{uuid->obj};
+      TSerializer<JSONObject, UuidKey<Process::Port>>::writeTo(kw, k);
+      return new Opaque_T{k, wr, parent};
+    }
 
     Port* port{};
     if(wr.obj.tryGet(wr.strings.Value) && wr.obj.tryGet(wr.strings.Domain))
@@ -105,7 +130,7 @@ void readPorts(
 
 void writePorts(
     DataStreamWriter& wr, const Process::PortFactoryList& pl, Process::Inlets& ins,
-    Process::Outlets& outs, QObject* parent)
+    Process::Outlets& outs, QObject* parent, UnknownPorts unknown)
 {
   qDeleteAll(ins);
   qDeleteAll(outs);
@@ -116,16 +141,17 @@ void writePorts(
   wr.m_stream >> count;
   for(; count > 0; --count)
   {
-    if(auto port = loadPort<Process::ValueInlet>(wr, pl, parent))
+    if(auto port
+       = loadPort<Process::ValueInlet, OpaqueInlet>(wr, pl, parent, unknown))
       ins.push_back(safe_cast<Process::Inlet*>(port));
     else
       warnUnreadablePort(parent);
   }
-
   wr.m_stream >> count;
   for(; count > 0; --count)
   {
-    if(auto port = loadPort<Process::ValueOutlet>(wr, pl, parent))
+    if(auto port
+       = loadPort<Process::ValueOutlet, OpaqueOutlet>(wr, pl, parent, unknown))
       outs.push_back(safe_cast<Process::Outlet*>(port));
     else
       warnUnreadablePort(parent);
@@ -141,7 +167,7 @@ void readPorts(JSONReader& obj, const Process::Inlets& ins, const Process::Outle
 
 void writePorts(
     const JSONWriter& obj, const Process::PortFactoryList& pl, Process::Inlets& ins,
-    Process::Outlets& outs, QObject* parent)
+    Process::Outlets& outs, QObject* parent, UnknownPorts unknown)
 {
   qDeleteAll(ins);
   qDeleteAll(outs);
@@ -152,20 +178,20 @@ void writePorts(
   {
     for(const auto& json : inlets->obj.GetArray())
     {
-      if(auto port
-         = loadPort<Process::ControlInlet, Process::ValueInlet>(json, pl, parent))
+      if(auto port = loadPort<Process::ControlInlet, Process::ValueInlet, OpaqueInlet>(
+             json, pl, parent, unknown))
         ins.push_back(safe_cast<Process::Inlet*>(port));
       else
         warnUnreadablePort(parent);
     }
   }
-
   if(auto outlets = obj.obj.tryGet("Outlets"); outlets && outlets->obj.IsArray())
   {
     for(const auto& json : outlets->obj.GetArray())
     {
       if(auto port
-         = loadPort<Process::ControlOutlet, Process::ValueOutlet>(json, pl, parent))
+         = loadPort<Process::ControlOutlet, Process::ValueOutlet, OpaqueOutlet>(
+             json, pl, parent, unknown))
         outs.push_back(safe_cast<Process::Outlet*>(port));
       else
         warnUnreadablePort(parent);
