@@ -139,5 +139,9 @@ private:
   int m_index{};
   // The preset scan delivers in batches: sort once per batch, not per file.
   bool m_presetSortQueued{};
+
+  //! Which protocol the device list is currently showing, so that answers
+  //! arriving for a previous one are dropped.
+  UuidKey<Device::ProtocolFactory> m_currentProtocol{};
 };
 }
