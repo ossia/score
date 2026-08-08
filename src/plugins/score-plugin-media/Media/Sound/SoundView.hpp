@@ -1,5 +1,6 @@
 #pragma once
 #include <optional>
+#include <score_plugin_media_export.h>
 #include <Process/LayerView.hpp>
 #include <Process/TimeValue.hpp>
 #include <Process/ZoomHelper.hpp>
@@ -35,6 +36,10 @@ public:
   void setTempoRatio(double);
   void recompute(ZoomRatio ratio);
   void recompute() const;
+
+  //! How many times a waveform was asked for. Painting asks, so a view that
+  //! cannot compute one must not let this grow without bound.
+  int recomputeCount() const noexcept { return m_recomputeCount; }
 
   void on_finishedDecoding();
 
@@ -73,6 +78,8 @@ private:
 
   //! What was last sent to the computer, to avoid asking twice for one image.
   mutable std::optional<WaveformRequest> m_lastRequest;
+  mutable bool m_askedWhilePainting{false};
+  mutable int m_recomputeCount{};
 };
 }
 }
