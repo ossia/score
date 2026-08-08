@@ -1,6 +1,5 @@
 #pragma once
 
-#include <score/tools/RecursiveWatch.hpp>
 
 #include <Device/Node/DeviceNode.hpp>
 #include <Device/Protocol/DeviceSettings.hpp>
@@ -94,6 +93,7 @@ private:
   void initPresets();
   void queuePresetSort();
   void clearEnumerators();
+  void applyPreset(Device::Node n);
 
   const DeviceExplorerModel& m_model;
   const Device::ProtocolFactoryList& m_protocolList;
@@ -104,7 +104,6 @@ private:
   // deleted before the QTreeWidgetItems those connections capture, which makes
   // Qt discard the queued metacalls still posted to it.
   QObject* m_enumeratorContext{};
-  score::RecursiveWatch m_presetWatch;
 
   QSplitter* m_splitter{};
   QDialogButtonBox* m_buttonBox{};
