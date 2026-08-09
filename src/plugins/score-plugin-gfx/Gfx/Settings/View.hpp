@@ -5,6 +5,7 @@
 
 #include <verdigris>
 
+class QTabWidget;
 namespace score
 {
 class FormWidget;
@@ -33,6 +34,7 @@ private:
   QWidget* getWidget() override;
   void populateGpus();
   QComboBox* m_Gpu{};
+  QTabWidget* m_tabs{};
   score::FormWidget* m_widg{};
   bool m_gpusPopulated{};
 };

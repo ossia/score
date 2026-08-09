@@ -11,13 +11,13 @@
 #include <score/widgets/SignalUtils.hpp>
 
 #include <QCheckBox>
-#include <QPushButton>
 #include <QComboBox>
 #include <QFormLayout>
 #include <QSignalBlocker>
 
 #include <Gfx/Graph/GpuSelection.hpp>
 #include <QSpinBox>
+#include <QTabWidget>
 
 #include <functional>
 
@@ -100,15 +100,9 @@ View::View()
     followApi();
   }
 
-  // Not a setting like the others: it is read by the platform at startup, not
-  // by score, so it lives in a file and needs a restart. A button rather than
-  // a row of widgets, so that it does not look like it applies immediately.
-  auto* displays = new QPushButton{tr("Configure displays...")};
-  QObject::connect(displays, &QPushButton::clicked, displays, [displays] {
-    DisplayConfigDialog dial{displays->window()};
-    dial.exec();
-  });
-  lay->addRow(tr("Displays"), displays);
+  m_tabs = new QTabWidget;
+  m_tabs->addTab(m_widg, tr("Rendering"));
+  m_tabs->addTab(new DisplayConfigWidget, tr("Displays"));
 }
 
 static QString gpuLabel(const score::gfx::GpuDescription& g)
@@ -155,7 +149,7 @@ void View::setGpu(QString val)
 
 QWidget* View::getWidget()
 {
-  return m_widg;
+  return m_tabs;
 }
 
 SETTINGS_UI_COMBOBOX_IMPL(GraphicsApi)
