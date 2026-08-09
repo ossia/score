@@ -3415,3 +3415,9 @@ endif()
 score_add_test(test_unit_timers
   SOURCES TimersTest.cpp
   PLUGINS score_lib_base)
+
+# --- configuring the displays of a machine with no window manager ----------
+# The KMS JSON and the vkkhrdisplay indices are read once at platform startup;
+# producing exactly what each understands is the whole feature.
+score_add_test(test_unit_display_config
+  SOURCES DisplayConfigTest.cpp)
