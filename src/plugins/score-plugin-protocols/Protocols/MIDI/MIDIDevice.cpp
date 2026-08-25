@@ -239,21 +239,6 @@ makeProtocolConfiguration(const MIDISpecificSettings& set)
   return conf;
 }
 
-Device::DeviceKinds MIDIDevice::kinds() const noexcept
-{
-  const auto& set
-      = settings().deviceSpecificSettings.value<Protocols::MIDISpecificSettings>();
-  switch(set.io)
-  {
-    case MIDISpecificSettings::IO::In:
-      return Device::DeviceKind::MidiIn;
-    case MIDISpecificSettings::IO::Out:
-      return Device::DeviceKind::MidiOut;
-    default:
-      return {};
-  }
-}
-
 bool MIDIDevice::reconnect()
 {
   disconnect();
