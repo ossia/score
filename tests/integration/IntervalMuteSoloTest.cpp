@@ -799,3 +799,59 @@ TEST_CASE("A group that stops being one is not soloed", "[integration][interval]
     CHECK(b.soloMuted());
   });
 }
+
+TEST_CASE("An interval's upmix is one undoable step and is saved", "[integration][interval][upmix]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& root = scenarioDoc(*doc).baseInterval();
+    auto& scenario = static_cast<Scenario::ProcessModel&>(*root.processes.begin());
+    auto& itv = addInterval(*doc, scenario, 1000, 0.3);
+    const auto id = itv.id();
+    auto& out = *itv.outlet;
+
+    // No signal shows the new value of one with the old value of the other.
+    std::vector<std::pair<int, int>> seen;
+    const auto see = [&] { seen.emplace_back(out.upmixMode(), out.upmixChannels()); };
+    QObject::connect(&out, &Process::AudioOutlet::upmixModeChanged, &out, see);
+    QObject::connect(&out, &Process::AudioOutlet::upmixChannelsChanged, &out, see);
+    int edits = 0;
+    QObject::connect(&out, &Process::AudioOutlet::upmixChanged, &out, [&] { edits++; });
+    const auto only_saw = [&](std::pair<int, int> v) {
+      return !seen.empty() && std::ranges::all_of(seen, [&](const auto& s) { return s == v; });
+    };
+
+    const auto index = doc->commandStack().currentIndex();
+    CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetUpmix>(out, 1, 2);
+    CHECK(doc->commandStack().currentIndex() == index + 1);
+    CHECK(out.upmixMode() == 1);
+    CHECK(out.upmixChannels() == 2);
+    CHECK(only_saw({1, 2}));
+    CHECK(edits == 1);
+
+    seen.clear();
+    doc->commandStack().undo();
+    CHECK(out.upmixMode() == 0);
+    CHECK(out.upmixChannels() == 0);
+    CHECK(only_saw({0, 0}));
+    CHECK(edits == 2);
+    doc->commandStack().redo();
+    CHECK(out.upmixChannels() == 2);
+
+    auto* loaded = loadJson(ctx, saveAsJson(*doc));
+    REQUIRE(loaded);
+    auto& lroot = scenarioDoc(*loaded).baseInterval();
+    auto& lscenario = static_cast<Scenario::ProcessModel&>(*lroot.processes.begin());
+    auto& lout = *lscenario.intervals.at(id).outlet;
+    CHECK(lout.upmixMode() == 1);
+    CHECK(lout.upmixChannels() == 2);
+
+    lout.setUpmixMode(7);
+    CHECK(lout.upmixMode() == 0);
+    lout.setUpmixChannels(-1);
+    CHECK(lout.upmixChannels() == 0);
+    lout.setUpmixChannels(1 << 20);
+    CHECK(lout.upmixChannels() == 1024);
+  });
+}

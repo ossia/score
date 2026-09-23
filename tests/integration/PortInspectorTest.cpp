@@ -1054,6 +1054,63 @@ TEST_CASE("the gain of a process output is applied by the engine", "[integration
   });
 }
 
+TEST_CASE("the upmix of a process output is applied by the engine", "[integration][exec]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* a = score::test::add_process(*doc, mergerUuid, {});
+    if(!a)
+      SKIP("the media plug-in is not built");
+    auto& out = *qobject_cast<Process::AudioOutlet*>(a->outlets().front());
+    out.setUpmix(1, 2);
+
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    plug.reload(true, score::test::base_interval(*doc));
+    score::test::run_exec(plug);
+    REQUIRE(plug.baseScenario());
+    auto& procs = plug.baseScenario()->baseInterval().processes();
+    auto it = procs.find(a->id());
+    REQUIRE(it != procs.end());
+    REQUIRE(it->second->node);
+    auto root = it->second->node->root_outputs().front();
+    REQUIRE(root->which() == ossia::audio_port::which);
+    auto& exec = *static_cast<ossia::audio_outlet*>(root);
+
+    const std::vector<double> mono{0.5, -0.25, 1., 0.125};
+    const std::vector<double> silence(mono.size(), 0.);
+    const auto play = [&] {
+      exec.data.set_channels(1);
+      exec.data.channel(0).assign(mono.begin(), mono.end());
+      exec.post_process();
+    };
+    const auto carries = [&](std::size_t c, const std::vector<double>& samples) {
+      return std::ranges::equal(exec.data.channel(c), samples);
+    };
+
+    play();
+    REQUIRE(exec.data.channels() == 2);
+    CHECK(carries(0, mono));
+    CHECK(carries(1, mono));
+
+    // Both values reach the engine in one command
+    drain(plug);
+    CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetUpmix>(out, 2, 4);
+    CHECK(drain(plug) == 1);
+    play();
+    REQUIRE(exec.data.channels() == 4);
+    CHECK(carries(0, mono));
+    for(std::size_t c = 1; c < 4; c++)
+      CHECK(carries(c, silence));
+
+    doc->commandStack().undo();
+    CHECK(drain(plug) == 1);
+    play();
+    REQUIRE(exec.data.channels() == 2);
+    CHECK(carries(1, mono));
+  });
+}
+
 TEST_CASE("the gain of an interval output is applied by the engine", "[integration][exec]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
