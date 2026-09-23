@@ -20,6 +20,7 @@ struct MessageRateHost
   avnd::effect_container<avnd_tools::MessageRate> container;
   avnd::control_storage<avnd_tools::MessageRate> control_buffers;
   ossia::value_inlet inlet;
+  int tick_buffer_size{buffer};
 
   avnd_tools::MessageRate& object = container.effect;
 

@@ -56,14 +56,23 @@ public:
 
   ~DefaultProcessComponent()
   {
+    disconnectOutlets();
     for(int i = 2, n = m_properties.size(); i < n; i++)
       m_properties[i].get()->clear();
     while(m_properties.size() > 2)
       m_properties.pop_back();
   }
 
+  void disconnectOutlets()
+  {
+    for(const auto& c : m_execution)
+      QObject::disconnect(c);
+    m_execution.clear();
+  }
+
   void recompute()
   {
+    disconnectOutlets();
     // important: we have to remove things in reverse order than they were added.
     // otherwise a parent property wrapper gets deleted before its children, which
     // will still try to access its parent in its own destructor.
@@ -118,6 +127,18 @@ public:
             port_node, control, "value", this);
         auto& p = prop->addr;
         p.set_domain(control.domain());
+
+        // What plays is shown to the network, and is not an edit of the port
+        const auto show = [&p, state = prop->state](const ossia::value& v) {
+          const auto push = state->push_from_qt();
+          if(p.value() != v)
+            p.push_value(v);
+        };
+        m_execution.push_back(connect(
+            &control, &Process::ControlOutlet::executionValueChanged, this, show));
+        m_execution.push_back(connect(
+            &control, &Process::Port::executionReset, this,
+            [show, &control] { show(control.value()); }));
         m_properties.push_back(std::move(prop));
       }
       catch(...)
@@ -125,6 +146,9 @@ public:
       }
     }
   }
+
+  //! From the outlets to the parameters in m_properties
+  std::vector<QMetaObject::Connection> m_execution;
 };
 
 IntervalBase::IntervalBase(
