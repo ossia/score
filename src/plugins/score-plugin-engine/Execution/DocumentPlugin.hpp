@@ -100,7 +100,7 @@ public:
   const std::shared_ptr<ContextData>& contextData() const noexcept { return m_ctxData; }
   const Context& context() const noexcept { return m_ctxData->context; }
   const ExecutionController& executionController() const noexcept;
-  std::shared_ptr<ossia::audio_protocol> audioProto();
+  std::shared_ptr<ossia::audio_protocol> audioProto() const;
 
   void runAllCommands() const;
 
