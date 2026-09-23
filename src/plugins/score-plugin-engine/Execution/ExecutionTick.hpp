@@ -19,11 +19,6 @@ tick_fun makeExecutionTick(
     ossia::tick_setup_options opt, Execution::DocumentPlugin& plug,
     const std::shared_ptr<Execution::BaseScenarioElement>& scenar);
 
-SCORE_PLUGIN_ENGINE_EXPORT
-tick_fun makeBenchmarkTick(
-    ossia::tick_setup_options opt, Execution::DocumentPlugin& plug,
-    const std::shared_ptr<Execution::BaseScenarioElement>& scenar);
-
 //! Before the ticks go on after a pause: the gains changed meanwhile apply at
 //! once.
 SCORE_PLUGIN_ENGINE_TEST_EXPORT
