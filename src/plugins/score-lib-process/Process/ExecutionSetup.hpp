@@ -108,6 +108,10 @@ struct SCORE_LIB_PROCESS_EXPORT SetupContext final
   void removeCable(const Process::Cable& c);
   void removeCable(const Process::Cable& c, Transaction& vec);
 
+  //! Sets the address of a registered port again, on the ossia port it is
+  //! registered with now; nothing for a port that is no longer registered.
+  void rebind(QObject* port);
+
   score::hash_map<Process::Outlet*, std::pair<ossia::node_ptr, ossia::outlet_ptr>>
       outlets;
   score::hash_map<Process::Inlet*, std::pair<ossia::node_ptr, ossia::inlet_ptr>> inlets;
@@ -154,9 +158,6 @@ private:
       const std::shared_ptr<ossia::graph_node>& node, Impl&&);
 
   void follow_published();
-  //! Sets the address of a registered port again, on the ossia port it is
-  //! registered with now; nothing for a port that is no longer registered.
-  void rebind(QObject* port);
   bool m_followsPublished{};
 
   template <typename Port_T, typename OssiaPort_T, typename Impl>

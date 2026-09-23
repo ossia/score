@@ -158,6 +158,7 @@ void AudioDevice::updateAddress(
       if(!latin_compare(newName, node->get_name()))
       {
         renameListening_impl(currentAddr, newName);
+        nodeAboutToBeRenamed(node);
         node->set_name(newName.toStdString());
       }
     }
@@ -168,25 +169,25 @@ void AudioDevice::updateAddress(
 void AudioDevice::removeNode(const State::Address& currentAddr)
 {
   this->m_customAddresses.erase(currentAddr.path);
-  if(auto dev = getDevice(); dev && m_protocol)
-  {
-    if(auto node = Device::findNodeFromPath(currentAddr.path, *dev))
-    {
-      // The ports under it leave the callback's lists before they are destroyed.
-      std::vector<ossia::net::parameter_base*> params;
-      collectParameters(*node, params);
-      for(auto p : params)
-      {
-        if(auto m = dynamic_cast<ossia::mapped_audio_parameter*>(p))
-          m_protocol->unregister_parameter(*m);
-        else if(auto v = dynamic_cast<ossia::virtual_audio_parameter*>(p))
-          m_protocol->unregister_parameter(*v);
-      }
-      publishPorts();
-    }
-  }
   DeviceInterface::removeNode(currentAddr);
   portsChanged();
+}
+
+void AudioDevice::releaseNode(ossia::net::node_base& node)
+{
+  if(!m_protocol)
+    return;
+  // The callback gives a port its buffers until nothing writes to it anymore.
+  std::vector<ossia::net::parameter_base*> params;
+  collectParameters(node, params);
+  for(auto p : params)
+  {
+    if(auto m = dynamic_cast<ossia::mapped_audio_parameter*>(p))
+      m_protocol->unregister_parameter(*m);
+    else if(auto v = dynamic_cast<ossia::virtual_audio_parameter*>(p))
+      m_protocol->unregister_parameter(*v);
+  }
+  publishPorts();
 }
 
 void AudioDevice::disconnect()

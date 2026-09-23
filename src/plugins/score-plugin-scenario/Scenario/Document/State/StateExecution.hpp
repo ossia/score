@@ -72,9 +72,10 @@ public:
   }
   const std::shared_ptr<ossia::nodes::state_writer>& node() const { return m_node; }
 
-protected:
   //! What the state sends, converted again for its node
   void rebuildNow();
+
+protected:
   //! The same, if a change waits for it
   void flushRebuild();
 
