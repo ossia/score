@@ -57,6 +57,7 @@ private:
   std::vector<std::pair<Id<IntervalModel>, QByteArray>> m_removedIntervals;
   std::vector<SetRigidity> m_cmds_set_rigidity;
   Dataflow::SerializedCables m_cables;
+  std::vector<Path<IntervalModel>> m_buses;
 };
 }
 }

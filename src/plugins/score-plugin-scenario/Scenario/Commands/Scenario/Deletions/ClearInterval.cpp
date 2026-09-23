@@ -28,8 +28,9 @@ ClearInterval::ClearInterval(const IntervalModel& interval)
   for(auto& proc : interval.processes)
     l.push_back(&proc);
 
-  m_cables
-      = Dataflow::saveCables(std::move(l), score::IDocument::documentContext(interval));
+  auto& ctx = score::IDocument::documentContext(interval);
+  m_buses = Scenario::saveBuses(l, ctx);
+  m_cables = Dataflow::saveCables(std::move(l), ctx);
 }
 
 void ClearInterval::undo(const score::DocumentContext& ctx) const
@@ -38,6 +39,7 @@ void ClearInterval::undo(const score::DocumentContext& ctx) const
 
   m_intervalSaveData.reload(interval);
   Dataflow::restoreCables(m_cables, ctx);
+  Scenario::restoreBuses(m_buses, ctx);
 }
 
 void ClearInterval::redo(const score::DocumentContext& ctx) const
@@ -58,12 +60,12 @@ void ClearInterval::redo(const score::DocumentContext& ctx) const
 
 void ClearInterval::serializeImpl(DataStreamInput& s) const
 {
-  s << m_intervalSaveData << m_cables;
+  s << m_intervalSaveData << m_cables << m_buses;
 }
 
 void ClearInterval::deserializeImpl(DataStreamOutput& s)
 {
-  s >> m_intervalSaveData >> m_cables;
+  s >> m_intervalSaveData >> m_cables >> m_buses;
 }
 }
 }
