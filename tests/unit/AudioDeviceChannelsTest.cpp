@@ -19,6 +19,7 @@
 
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioDevice.hpp>
+#include <Audio/AudioInterface.hpp>
 #include <Audio/PipeWireInterface.hpp>
 #include <Audio/Settings/Model.hpp>
 
@@ -128,12 +129,12 @@ TEST_CASE(
     CHECK(set.getDefaultIn() == 0);
     CHECK(set.getDefaultOut() == 0);
 
-    // The dummy engine opens no output: those saved for the sound card the
+    // An engine that opens no output: those saved for the sound card the
     // document is prepared for are still offered
-    audio.audio = running;
+    audio.audio = std::make_shared<OpenedEngine>(2, 0);
     set.setDefaultIn(2);
     set.setDefaultOut(6);
-    CHECK(audio.channels().second == 0);
+    CHECK(audio.channels() == std::pair{2, 0});
     {
       const auto c = dialogColumns(ctx, *doc);
       CHECK(c.out == 6);
@@ -141,9 +142,35 @@ TEST_CASE(
 
     // No engine running: the channels the engine of the settings will open
     audio.audio.reset();
-    CHECK(audio.channels() == std::pair{2, 0});
+    CHECK(audio.channels() == std::pair{2, 6});
     audio.audio = running;
     set.setDefaultOut(2);
+  });
+}
+
+TEST_CASE("The dummy engine has the channels of the settings", "[audio][device]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& set = ctx.settings<Audio::Settings::Model>();
+    const auto in = set.getDefaultIn();
+    const auto out = set.getDefaultOut();
+    set.setDefaultIn(2);
+    set.setDefaultOut(6);
+
+    auto* dummy = ctx.interfaces<Audio::AudioFactoryList>().get(
+        UuidKey<Audio::AudioFactory>::fromString(
+            QStringLiteral("13dabcc3-9cda-422f-a8c7-5fef5c220677")));
+    REQUIRE(dummy);
+    CHECK(dummy->engineChannels(set) == std::pair{2, 6});
+    {
+      const auto engine = dummy->make_engine(set, ctx);
+      REQUIRE(engine);
+      CHECK(engine->effective_inputs == 2);
+      CHECK(engine->effective_outputs == 6);
+    }
+
+    set.setDefaultIn(in);
+    set.setDefaultOut(out);
   });
 }
 
