@@ -147,6 +147,8 @@ struct ValueBinding final : ParameterBinding
   std::unique_ptr<Process::ChangePortsCommand> portsCommand;
   QTimer burstEnd;
   QMetaObject::Connection stopped;
+  //! An outlet has what plays, until the execution stops
+  QMetaObject::Connection executed;
 
   //! Lock-free hand-off of the latest written value to the GUI thread
   struct slot
@@ -210,6 +212,14 @@ struct ValueBinding final : ParameterBinding
       pushModel();
     });
 
+    if constexpr(!editable)
+      executed = QObject::connect(
+          &m, &model_t::executionValueChanged, context,
+          [this, busy = busy, alive = alive](const ossia::value& v) {
+        if(*alive && model && !busy->from_param)
+          push(v);
+      });
+
     if(roots.tree)
       stopped = QObject::connect(
           roots.tree, &ScriptableTreeBase::executionStopped, context,
@@ -246,6 +256,7 @@ struct ValueBinding final : ParameterBinding
   ~ValueBinding()
   {
     QObject::disconnect(stopped);
+    QObject::disconnect(executed);
     // A pending edit is committed once the unpublishing command has returned
     if constexpr(editable)
       if(burstStart && burstStack)
@@ -280,10 +291,11 @@ struct ValueBinding final : ParameterBinding
         .submit<Process::SetValue>(m, after);
   }
 
-  void pushModel()
+  void pushModel() { push(((*model).*Property::get)()); }
+
+  void push(const ossia::value& v)
   {
     busy->from_model = true;
-    const auto& v = ((*model).*Property::get)();
     if(param.value() != v)
       param.push_value(v);
     busy->from_model = false;
@@ -324,7 +336,9 @@ struct ValueBinding final : ParameterBinding
       // A cable or an address of its own drives the execution instead
       if(model->cables().empty() && !model->address().isSet())
       {
+        busy->from_param = true;
         model->setExecutionValue(v);
+        busy->from_param = false;
         if constexpr(editable)
           if(played)
             played(*model, v);
