@@ -9,9 +9,12 @@
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/Settings/ExecutorModel.hpp>
 
+#include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
 
+#include <ossia/audio/audio_parameter.hpp>
+#include <ossia/dataflow/for_each_port.hpp>
 #include <ossia/dataflow/graph_node.hpp>
 #include <ossia/dataflow/port.hpp>
 
@@ -35,15 +38,25 @@ Telemetry::Telemetry(const score::DocumentContext& ctx, DocumentPlugin& plug)
   con(scenar, &Scenario::Settings::Model::ExecutionUpdateChanged, this, [this](bool) {
     if(!m_running)
       return;
-    if(enabled())
-      rebuild();
-    else
-      teardown();
+    rebuild();
+    if(!enabled())
+      updated();
   });
   con(ctx.coarseUpdateTimer, &QTimer::timeout, this, &Telemetry::read);
 }
 
-Telemetry::~Telemetry() = default;
+Telemetry::~Telemetry()
+{
+  for(auto& s : m_subs)
+  {
+    if(s.param)
+    {
+      s.param->meter.store(nullptr, std::memory_order_release);
+      s.param->get_node().about_to_be_deleted.disconnect<&Telemetry::parameterRemoved>(
+          *this);
+    }
+  }
+}
 
 bool Telemetry::enabled() const noexcept
 {
@@ -57,13 +70,15 @@ uint64_t Telemetry::publishInterval() const noexcept
   return std::max<uint64_t>(1, uint64_t(rate) * ms / 1000);
 }
 
-Telemetry::Meter
-Telemetry::subscribe(tap_kind kind, const Process::Port* port, bool inlet)
+Telemetry::Meter Telemetry::subscribe(
+    tap_kind kind, const Process::Port* port, bool inlet,
+    ossia::virtual_audio_parameter* param)
 {
   for(std::size_t i = 0; i < m_subs.size(); i++)
   {
     auto& s = m_subs[i];
-    if(s.users > 0 && s.kind == kind && s.port == port && s.inlet == inlet)
+    if(s.users > 0 && s.kind == kind && s.port == port && s.inlet == inlet
+       && s.param == param)
     {
       s.users++;
       return {int(i), s.generation};
@@ -90,6 +105,11 @@ Telemetry::subscribe(tap_kind kind, const Process::Port* port, bool inlet)
   s.inlet = inlet;
   s.generation = ++generations;
   s.users = 1;
+  if(param)
+  {
+    s.param = param;
+    param->get_node().about_to_be_deleted.connect<&Telemetry::parameterRemoved>(*this);
+  }
 
   if(m_arena)
   {
@@ -121,6 +141,25 @@ Telemetry::Meter Telemetry::meterHardwareOutputs()
   return subscribe(tap_kind::hardware_outputs, nullptr, false);
 }
 
+Telemetry::Meter Telemetry::meterVirtualPort(ossia::virtual_audio_parameter& port)
+{
+  return subscribe(tap_kind::node, nullptr, false, &port);
+}
+
+void Telemetry::parameterRemoved(const ossia::net::node_base& node)
+{
+  // The node is being deleted, and the signal with it: nothing to disconnect.
+  for(std::size_t i = 0; i < m_subs.size(); i++)
+  {
+    auto& s = m_subs[i];
+    if(s.param && &s.param->get_node() == &node)
+    {
+      detach(int(i));
+      s.param = nullptr;
+    }
+  }
+}
+
 void Telemetry::release(Meter m)
 {
   if(!m || !ossia::valid_index(m.index, m_subs))
@@ -132,6 +171,9 @@ void Telemetry::release(Meter m)
     return;
 
   detach(m.index);
+  if(s.param)
+    s.param->get_node().about_to_be_deleted.disconnect<&Telemetry::parameterRemoved>(
+        *this);
   s = Subscription{};
   m_free.push_back(m.index);
 }
@@ -236,14 +278,14 @@ double Telemetry::cpuLoad(const Process::ProcessModel& proc) const noexcept
 {
   if(!m_arena)
     return -1.;
+  auto it = m_benchOfProcess.find(&proc);
+  if(it == m_benchOfProcess.end())
+    return -1.;
   const auto& f = m_arena->latest();
-  for(std::size_t i = 0; i < m_benches.size() && i < f.benches.size(); i++)
-  {
-    const auto& b = m_benches[i];
-    if(b.process == &proc && f.benches[i].generation == b.generation)
-      return f.load(f.benches[i]);
-  }
-  return -1.;
+  const auto i = std::size_t(it->second);
+  if(i >= f.benches.size() || f.benches[i].generation != m_benches[i].generation)
+    return -1.;
+  return f.load(f.benches[i]);
 }
 
 bool Telemetry::benchEnabled() const noexcept
@@ -255,7 +297,7 @@ bool Telemetry::benchEnabled() const noexcept
 bool Telemetry::syncBenches()
 {
   auto& ctx = m_plugin.contextData();
-  if(!m_arena || !benchEnabled())
+  if(!m_arena || !enabled() || !benchEnabled())
     return true;
 
   const auto& procs = ctx->setupContext.proc_map;
@@ -275,6 +317,10 @@ bool Telemetry::syncBenches()
         [arena = m_arena, i, tap = std::shared_ptr<ossia::telemetry::bench_tap>{}]() mutable {
       arena->attach_bench(i, 0, tap);
     });
+    m_benchOfNode.erase(b.node);
+    if(auto p = m_benchOfProcess.find(b.process.data());
+       p != m_benchOfProcess.end() && p->second == int(i))
+      m_benchOfProcess.erase(p);
     b = Bench{};
     m_freeBenches.push_back(int(i));
   }
@@ -286,9 +332,7 @@ bool Telemetry::syncBenches()
   {
     if(!node || !proc)
       continue;
-    if(std::any_of(m_benches.begin(), m_benches.end(), [n = node](const Bench& b) {
-         return b.node == n;
-       }))
+    if(m_benchOfNode.contains(node))
       continue;
 
     int index{};
@@ -309,6 +353,8 @@ bool Telemetry::syncBenches()
     b.node = node;
     b.process = proc;
     b.generation = ++generations;
+    m_benchOfNode[node] = index;
+    m_benchOfProcess[proc] = index;
 
     auto tap = std::make_shared<ossia::telemetry::bench_tap>();
     ctx->m_execQueue.enqueue(
@@ -338,17 +384,22 @@ void Telemetry::reportBenches()
 void Telemetry::executionStarted()
 {
   m_running = true;
-  if(enabled())
-    rebuild();
+  rebuild();
 }
 
 void Telemetry::executionStopped()
 {
   // The graph goes away with its outlets and its context: nothing to detach.
+  // The virtual ports stay, and must forget the taps before the arena goes.
+  for(auto& s : m_subs)
+    if(s.param)
+      s.param->meter.store(nullptr, std::memory_order_release);
   m_running = false;
   m_arena.reset();
   m_benches.clear();
   m_freeBenches.clear();
+  m_benchOfNode.clear();
+  m_benchOfProcess.clear();
   for(auto& p : m_playheads)
     p.attached = false;
   for(auto& s : m_subs)
@@ -367,6 +418,7 @@ void Telemetry::rebuild()
   if(!ctx)
     return;
 
+  // The views keep what they show until the new arena's first frame.
   teardown();
 
   const std::size_t capacity = std::max<std::size_t>(64, 2 * m_subs.size());
@@ -399,6 +451,8 @@ void Telemetry::rebuild()
   // Every slot of the new arena starts empty.
   m_benches.clear();
   m_freeBenches.clear();
+  m_benchOfNode.clear();
+  m_benchOfProcess.clear();
   syncBenches();
 }
 
@@ -419,17 +473,17 @@ void Telemetry::teardown()
   m_arena.reset();
   for(auto& p : m_playheads)
     p.attached = false;
-  updated();
 }
 
 void Telemetry::attach(int index)
 {
   auto& ctx = m_plugin.contextData();
   auto& s = m_subs[index];
-  if(!ctx || !m_arena || s.attached || s.users == 0)
+  if(!ctx || !m_arena || !enabled() || s.attached || s.users == 0)
     return;
 
-  auto tap = std::make_shared<ossia::telemetry::meter_tap>();
+  // Made once it is known where it goes: read() retries until then.
+  std::shared_ptr<ossia::telemetry::meter_tap> tap;
   if(s.kind == tap_kind::node && s.inlet)
   {
     if(!s.port)
@@ -441,6 +495,7 @@ void Telemetry::attach(int index)
        || it->second.second->which() != ossia::audio_port::which)
       return; // Not executing yet: read() retries.
 
+    tap = std::make_shared<ossia::telemetry::meter_tap>();
     auto node = it->second.first;
     auto in = static_cast<ossia::audio_inlet*>(it->second.second);
     s.node = node;
@@ -452,7 +507,7 @@ void Telemetry::attach(int index)
       std::swap(in->meter, in_port);
     });
   }
-  else if(s.kind == tap_kind::node)
+  else if(s.kind == tap_kind::node && !s.param)
   {
     if(!s.port)
       return;
@@ -463,6 +518,7 @@ void Telemetry::attach(int index)
        || it->second.second->which() != ossia::audio_port::which)
       return; // Not executing yet: read() retries.
 
+    tap = std::make_shared<ossia::telemetry::meter_tap>();
     auto node = it->second.first;
     auto out = static_cast<ossia::audio_outlet*>(it->second.second);
     s.node = node;
@@ -474,8 +530,22 @@ void Telemetry::attach(int index)
       std::swap(out->meter, in_port);
     });
   }
+  else if(s.param)
+  {
+    // A virtual port: the parameter only gets the address of the tap, which
+    // the arena owns from the next tick on and the closure until then.
+    tap = std::make_shared<ossia::telemetry::meter_tap>();
+    auto* raw = tap.get();
+    ctx->m_execQueue.enqueue(
+        [arena = m_arena, index, gen = s.generation,
+         in_arena = std::move(tap)]() mutable {
+      arena->attach(index, gen, tap_kind::node, in_arena);
+    });
+    s.param->meter.store(raw, std::memory_order_release);
+  }
   else
   {
+    tap = std::make_shared<ossia::telemetry::meter_tap>();
     ctx->m_execQueue.enqueue(
         [arena = m_arena, index, gen = s.generation, kind = s.kind,
          in_arena = std::move(tap)]() mutable {
@@ -489,6 +559,10 @@ void Telemetry::detach(int index)
 {
   auto& ctx = m_plugin.contextData();
   auto& s = m_subs[index];
+  // The tap stays alive until the closure below has run on the audio thread,
+  // which is after anything that read this address is done with it.
+  if(s.param)
+    s.param->meter.store(nullptr, std::memory_order_release);
   if(!ctx || !m_arena || !s.attached)
     return;
 
@@ -498,9 +572,13 @@ void Telemetry::detach(int index)
        out = s.ossia_outlet, from_arena = std::shared_ptr<ossia::telemetry::meter_tap>{},
        from_port = std::shared_ptr<ossia::telemetry::meter_tap>{}]() mutable {
     arena->attach(index, 0, tap_kind::none, from_arena);
-    if(node && in)
+    // A node that was removed has destroyed its ports.
+    if(node && in
+       && ossia::any_of_inlet(*node, [in](const ossia::inlet& p) { return &p == in; }))
       std::swap(in->meter, from_port);
-    else if(node && out)
+    else if(
+        node && out
+        && ossia::any_of_outlet(*node, [out](const ossia::outlet& p) { return &p == out; }))
       std::swap(out->meter, from_port);
   });
   s.attached = false;
@@ -515,8 +593,13 @@ void Telemetry::read()
     return;
 
   for(std::size_t i = 0; i < m_subs.size(); i++)
+  {
+    // The process may have replaced its node, or be gone.
+    if(m_subs[i].attached && !attachedToPort(m_subs[i]))
+      detach(i);
     if(m_subs[i].users > 0 && !m_subs[i].attached)
       attach(i);
+  }
 
   if(!syncBenches())
   {
@@ -534,5 +617,26 @@ void Telemetry::read()
       updated();
     }
   }
+}
+
+bool Telemetry::attachedToPort(const Subscription& s) const
+{
+  if(!s.ossia_inlet && !s.ossia_outlet)
+    return true;
+  auto& ctx = m_plugin.contextData();
+  if(!ctx || !s.port)
+    return false;
+  auto same = [&](const auto& ports, auto* key, const auto* port) {
+    auto it = ports.find(key);
+    return it != ports.end() && it->second.second == port
+           && it->second.first == s.node.lock();
+  };
+  auto* port = const_cast<Process::Port*>(s.port.data());
+  return s.inlet ? same(
+                       ctx->setupContext.inlets, static_cast<Process::Inlet*>(port),
+                       s.ossia_inlet)
+                 : same(
+                       ctx->setupContext.outlets, static_cast<Process::Outlet*>(port),
+                       s.ossia_outlet);
 }
 }
