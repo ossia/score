@@ -15,9 +15,12 @@
 #include <ossia/audio/audio_engine.hpp>
 #include <ossia/audio/audio_parameter.hpp>
 #include <ossia/audio/audio_protocol.hpp>
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/network/generic/generic_device.hpp>
 
 #include <ossia-qt/js_utilities.hpp>
+
+#include <functional>
 
 #include <QButtonGroup>
 #include <QComboBox>
@@ -38,6 +41,7 @@ AudioDevice::AudioDevice(const Device::DeviceSettings& settings)
     : DeviceInterface{settings}
     , m_protocol{new ossia::audio_protocol}
 {
+  m_protocol->defer_port_changes(true);
   m_dev = std::make_shared<ossia::net::generic_device>(
       std::unique_ptr<ossia::net::protocol_base>(m_protocol), "audio");
   m_capas.canAddNode = true;
@@ -49,10 +53,76 @@ AudioDevice::AudioDevice(const Device::DeviceSettings& settings)
   m_capas.hasCallbacks = false;
   m_capas.canListen = false;
   m_capas.canSerialize = true;
+  m_capas.buildsOwnTree = true;
   m_capas.nodeKinds = Device::NodeKind::AudioIn | Device::NodeKind::AudioOut;
 }
 
 AudioDevice::~AudioDevice() { }
+
+namespace
+{
+// The audio callback walks the protocol's lists of ports: they change
+// between two of its ticks, while the audio goes on.
+void betweenTicks(const std::function<void()>& f)
+{
+  auto& engine
+      = score::GUIAppContext().guiApplicationPlugin<Audio::ApplicationPlugin>().audio;
+  if(engine)
+    engine->run_between_ticks(f);
+  else
+    f();
+}
+
+void collectParameters(
+    ossia::net::node_base& node, std::vector<ossia::net::parameter_base*>& params)
+{
+  if(auto p = node.get_parameter())
+    params.push_back(p);
+  for(auto child : node.children_copy())
+    collectParameters(*child, params);
+}
+}
+
+void AudioDevice::publishPorts(const std::function<void()>& change)
+{
+  if(!m_protocol)
+    return;
+  if(m_batching)
+  {
+    if(change)
+      m_batched.push_back(change);
+    return;
+  }
+  // Made here, swapped in there; the previous lists are freed here.
+  auto ports = m_protocol->current_ports();
+  betweenTicks([&] {
+    if(change)
+      change();
+    m_protocol->swap_ports(ports);
+  });
+}
+
+void AudioDevice::addNode(const Device::Node& n)
+{
+  // Published once for the whole subtree: each time waits for a buffer.
+  if(m_batching)
+  {
+    DeviceInterface::addNode(n);
+    return;
+  }
+  {
+    m_batching = true;
+    auto end = qScopeGuard([this] { m_batching = false; });
+    DeviceInterface::addNode(n);
+  }
+  auto changes = std::move(m_batched);
+  m_batched.clear();
+  publishPorts([&changes] {
+    for(auto& change : changes)
+      change();
+  });
+  portsChanged();
+}
 
 void AudioDevice::addAddress(const Device::FullAddressSettings& settings)
 {
@@ -61,10 +131,9 @@ void AudioDevice::addAddress(const Device::FullAddressSettings& settings)
   if(auto dev = getDevice())
   {
     // Create the node. It is added into the device.
-    auto node = Device::createNodeFromPath(settings.address.path, *dev);
-    if(node)
+    if(auto node = Device::createNodeFromPath(settings.address.path, *dev))
     {
-      setupNode(*node, settings.extendedAttributes);
+      publishPorts(setupNode(*node, settings.extendedAttributes));
       // The value saved in the document, e.g. the master volume.
       if(settings.value.valid())
         if(auto p = node->get_parameter())
@@ -83,7 +152,7 @@ void AudioDevice::updateAddress(
   {
     if(auto node = Device::findNodeFromPath(currentAddr.path, *dev))
     {
-      setupNode(*node, settings.extendedAttributes);
+      publishPorts(setupNode(*node, settings.extendedAttributes));
 
       auto newName = settings.address.path.last();
       if(!latin_compare(newName, node->get_name()))
@@ -99,6 +168,23 @@ void AudioDevice::updateAddress(
 void AudioDevice::removeNode(const State::Address& currentAddr)
 {
   this->m_customAddresses.erase(currentAddr.path);
+  if(auto dev = getDevice(); dev && m_protocol)
+  {
+    if(auto node = Device::findNodeFromPath(currentAddr.path, *dev))
+    {
+      // The ports under it leave the callback's lists before they are destroyed.
+      std::vector<ossia::net::parameter_base*> params;
+      collectParameters(*node, params);
+      for(auto p : params)
+      {
+        if(auto m = dynamic_cast<ossia::mapped_audio_parameter*>(p))
+          m_protocol->unregister_parameter(*m);
+        else if(auto v = dynamic_cast<ossia::virtual_audio_parameter*>(p))
+          m_protocol->unregister_parameter(*v);
+      }
+      publishPorts();
+    }
+  }
   DeviceInterface::removeNode(currentAddr);
   portsChanged();
 }
@@ -170,6 +256,7 @@ bool AudioDevice::reconnect()
   try
   {
     m_protocol = new ossia::audio_protocol;
+    m_protocol->defer_port_changes(true);
     m_dev = std::make_shared<ossia::net::generic_device>(
         std::unique_ptr<ossia::net::protocol_base>(m_protocol), "audio");
     if(!engine)
@@ -183,7 +270,8 @@ bool AudioDevice::reconnect()
       auto node = Device::findNodeFromPath(k, *m_dev);
       if(node)
       {
-        setupNode(*node, v.extendedAttributes);
+        if(auto change = setupNode(*node, v.extendedAttributes))
+          change();
       }
       else
       {
@@ -193,7 +281,7 @@ bool AudioDevice::reconnect()
 
         node = Device::createNodeFromPath(k, *m_dev);
         if(node)
-          setupNode(*node, v.extendedAttributes);
+          (void)setupNode(*node, v.extendedAttributes);
       }
 
       // The value saved in the document, e.g. the master volume.
@@ -221,6 +309,9 @@ bool AudioDevice::reconnect()
         if(auto p = node->get_parameter())
           p->set_value(value);
 
+    // Nothing walks the new tree yet: the default tick is running.
+    auto ports = m_protocol->current_ports();
+    m_protocol->swap_ports(ports);
     setLogging_impl(Device::get_cur_logging(isLogging()));
   }
   catch(std::exception& e)
@@ -243,38 +334,59 @@ void AudioDevice::recreate(const Device::Node& n)
   }
 }
 
-void AudioDevice::setupNode(
+std::function<void()> AudioDevice::setupNode(
     ossia::net::node_base& node, const ossia::extended_attributes& attr)
 try
 {
-  // TODO make sure that this function which modifies the tree
-  // is done in the execution thread ...
   auto kind_it = attr.find("audio-kind");
   if(kind_it == attr.end())
-    return; // it will be added automatically
+    return {}; // it will be added automatically
 
+  // An existing port is changed in place: running processes may hold a
+  // pointer to it. Changing it from mapped to virtual or back takes a
+  // reconnection. What the audio callback reads changes between two ticks,
+  // in the function returned here; everything else is prepared here.
+  std::function<void()> change;
   auto kind = ossia::any_cast<std::string>(kind_it->second);
-  if(kind == "in")
+  auto param = node.get_parameter();
+  if(kind == "in" || kind == "out")
   {
+    const bool output = kind == "out";
     auto chans = ossia::any_cast<ossia::audio_mapping>(attr.at("audio-mapping"));
-    if(!node.get_parameter())
+    if(!param)
+    {
       node.set_parameter(
-          std::make_unique<ossia::mapped_audio_parameter>(false, chans, node));
-
-    // TODO update
-  }
-  else if(kind == "out")
-  {
-    auto chans = ossia::any_cast<ossia::audio_mapping>(attr.at("audio-mapping"));
-    if(!node.get_parameter())
-      node.set_parameter(
-          std::make_unique<ossia::mapped_audio_parameter>(true, chans, node));
+          std::make_unique<ossia::mapped_audio_parameter>(output, chans, node));
+    }
+    else if(auto mapped = dynamic_cast<ossia::mapped_audio_parameter*>(param))
+    {
+      if(mapped->is_output != output && m_protocol)
+      {
+        m_protocol->unregister_parameter(*mapped);
+        (output ? m_protocol->out_mappings : m_protocol->in_mappings).push_back(mapped);
+      }
+      change = [mapped, output, upstream = m_protocol ? m_protocol->main_audio_in : nullptr,
+                mapping = std::make_shared<ossia::audio_mapping>(std::move(chans))] {
+        mapped->is_output = output;
+        mapped->stage = output ? ossia::audio_parameter::gain_stage::push
+                               : ossia::audio_parameter::gain_stage::pull;
+        mapped->upstream = output ? nullptr : upstream;
+        std::swap(mapped->mapping, *mapping);
+      };
+    }
   }
   else if(kind == "virtual")
   {
     auto chans = ossia::any_cast<int>(attr.at("audio-channels"));
-    if(!node.get_parameter())
+    if(!param)
+    {
       node.set_parameter(std::make_unique<ossia::virtual_audio_parameter>(chans, node));
+    }
+    else if(auto virt = dynamic_cast<ossia::virtual_audio_parameter*>(param))
+    {
+      change = [virt, buffers = std::make_shared<ossia::virtual_audio_parameter::channels>(
+                          virt->make_channels(chans))] { virt->swap_channels(*buffers); };
+    }
   }
 
   auto x = node.get_extended_attributes();
@@ -283,9 +395,11 @@ try
     x[e.first] = e.second;
   }
   node.set_extended_attributes(x);
+  return change;
 }
 catch(...)
 {
+  return {};
 }
 
 Device::Node AudioDevice::refresh()
