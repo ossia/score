@@ -2,6 +2,10 @@
 
 #include <score/tools/IdentifierGeneration.hpp>
 
+#include <ossia/dataflow/execution_state.hpp>
+#include <ossia/dataflow/graph/graph.hpp>
+#include <ossia/dataflow/graph_edge_helpers.hpp>
+#include <ossia/dataflow/nodes/faust/faust_node.hpp>
 #include <ossia/detail/disable_fpe.hpp>
 
 #include <QObject>
@@ -542,4 +546,96 @@ TEST_CASE("Faust: an impulse presses a button for one compute", "[faust][button]
   check_port->write_value(ossia::impulse{}, 0);
   ossia::nodes::faust_node_utils::copy_controls(node);
   CHECK(*check_zone == 0.f);
+}
+
+TEST_CASE(
+    "Faust: a mono generator makes a channel with nothing plugged in",
+    "[faust][node]")
+{
+  // score runs every program with at most one input and one output as a mono
+  // effect, one clone per incoming channel.
+  Jit gen{"process = 0.25;"};
+  REQUIRE(gen.ok());
+
+  constexpr int frames = 64;
+  ossia::execution_state e;
+  e.sampleRate = 48000;
+  e.bufferSize = frames;
+  e.modelToSamplesRatio = e.sampleRate / ossia::flicks_per_second<double>;
+  e.samplesToModelRatio = ossia::flicks_per_second<double> / e.sampleRate;
+
+  auto node = std::make_shared<ossia::nodes::faust_mono_fx>(
+      std::shared_ptr<dsp>(gen.dsp, [](dsp*) {}));
+  auto g = ossia::make_graph(ossia::graph_setup_options{});
+  g->add_node(node);
+
+  // More than one: the channels made by a tick are not input for the next
+  const auto tick = int64_t(frames * e.samplesToModelRatio);
+  for(int i = 0; i < 3; i++)
+  {
+    CAPTURE(i);
+    node->request(ossia::simple_token_request{
+        ossia::time_value{i * tick}, ossia::time_value{(i + 1) * tick}});
+    e.begin_tick();
+    g->state(e);
+    e.commit();
+
+    const auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+    REQUIRE(out.channels() == 1);
+    REQUIRE(out.channel(0).size() == frames);
+    CHECK(out.channel(0)[0] == Approx(0.25));
+    CHECK(out.channel(0)[frames - 1] == Approx(0.25));
+  }
+  g->clear();
+}
+
+TEST_CASE(
+    "Faust: a mono generator follows the channels plugged into it", "[faust][node]")
+{
+  Jit gen{"process = 0.25;"};
+  REQUIRE(gen.ok());
+
+  constexpr int frames = 64;
+  ossia::execution_state e;
+  e.sampleRate = 48000;
+  e.bufferSize = frames;
+  e.modelToSamplesRatio = e.sampleRate / ossia::flicks_per_second<double>;
+  e.samplesToModelRatio = ossia::flicks_per_second<double> / e.sampleRate;
+
+  auto node = std::make_shared<ossia::nodes::faust_mono_fx>(
+      std::shared_ptr<dsp>(gen.dsp, [](dsp*) {}));
+  auto g = ossia::make_graph(ossia::graph_setup_options{});
+  g->add_node(node);
+
+  // A stereo cable into the unused inlet: one clone per channel, as before.
+  Jit stereo{"process = 0.1, 0.2;"};
+  REQUIRE(stereo.ok());
+  auto src = std::make_shared<ossia::nodes::faust_fx>(
+      std::shared_ptr<dsp>(stereo.dsp, [](dsp*) {}));
+  g->add_node(src);
+  g->connect(ossia::make_glutton_edge(*g, 0, 0, src, node));
+
+  const auto tick = int64_t(frames * e.samplesToModelRatio);
+  for(int i = 0; i < 3; i++)
+  {
+    CAPTURE(i);
+    const ossia::simple_token_request tk{
+        ossia::time_value{i * tick}, ossia::time_value{(i + 1) * tick}};
+    src->request(tk);
+    node->request(tk);
+    e.begin_tick();
+    g->state(e);
+    e.commit();
+
+    const auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+    REQUIRE(out.channels() == 2);
+    for(int c = 0; c < 2; c++)
+    {
+      CAPTURE(c);
+      REQUIRE(out.channel(c).size() == frames);
+      CHECK(out.channel(c)[0] == Approx(0.25));
+      CHECK(out.channel(c)[frames - 1] == Approx(0.25));
+    }
+  }
+  g->clear();
 }
