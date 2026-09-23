@@ -16,6 +16,7 @@ class QMenu;
 namespace ossia
 {
 class audio_engine;
+class audio_parameter;
 }
 namespace score
 {
@@ -74,9 +75,9 @@ private:
   void stop_engine();
   void start_engine();
   void rebind_engine(score::Document& doc);
-
-  //! Shows the master volume of the document's audio device (/out/main).
-  void showVolume(score::Document& doc);
+  //! The master volume of a document: the gain of its /out/main.
+  ossia::audio_parameter* mainOutput(const score::DocumentContext* doc) const;
+  void syncVolume();
 
   //! Its rate, its dropouts and the restart, in the engine button's menu
   void updateEngineStatus();
@@ -87,9 +88,12 @@ private:
   QAction* m_audioEngineAct{};
   QAction* m_engineAct{};
   int64_t m_shownXruns{-1};
-  score::VolumeSlider* m_volume{};
+  QPointer<score::VolumeSlider> m_volume;
+  QMetaObject::Connection m_volumeSync;
+  double m_shownVolume{-1.};
   //! The rate the device runs at when another program set it, else 0
   int m_shownRate{};
+  bool m_volumeDragging{};
 
   bool m_updating_audio = false;
   void initialize() override;
