@@ -5,11 +5,13 @@
 
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
+#include <Scenario/Commands/Interval/SetMuteSolo.hpp>
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
 #include <Audio/AudioDevice.hpp>
 
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/model/ComponentUtils.hpp>
 #include <score/model/Skin.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
@@ -239,9 +241,13 @@ public:
         [this] { m_context.dispatcher.commit(); });
 
     m_mute.setChecked(param->muted());
-    con(m_mute, &QPushButton::toggled, this, [this] {
-      const_cast<Scenario::IntervalModel*>(m_model)->setMuted(m_mute.isChecked());
+    con(m_mute, &QPushButton::toggled, this, [this](bool b) {
+      if(b != m_model->muted())
+        CommandDispatcher<>{m_context.commandStack}
+            .submit<Scenario::Command::SetIntervalMuted>(*m_model, b);
     });
+    con(*m_model, &Scenario::IntervalModel::mutedChanged, &m_mute,
+        &QPushButton::setChecked);
 
     m_upmix.setChecked(false);
     con(m_upmix, &QPushButton::toggled, this, [] {

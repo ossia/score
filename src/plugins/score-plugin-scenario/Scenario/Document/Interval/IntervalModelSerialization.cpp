@@ -160,7 +160,7 @@ DataStreamReader::read(const Scenario::IntervalModel& interval)
            << interval.m_zoom << interval.m_center << interval.m_nodalOffset
            << interval.m_nodalScale << interval.m_nodalCenter << interval.m_viewMode
            << interval.m_smallViewShown << interval.m_hasSignature
-           << bool(interval.m_viewModeSettled);
+           << bool(interval.m_viewModeSettled) << interval.m_muted << interval.m_soloed;
 
   insertDelimiter();
 }
@@ -209,17 +209,22 @@ DataStreamWriter::write(Scenario::IntervalModel& interval)
   bool sv{};
   bool hs{};
   bool settled{};
+  bool muted{};
+  bool soloed{};
   m_stream >> interval.m_signatures >> interval.duration >> interval.m_startState
       >> interval.m_endState
 
       >> interval.m_date >> interval.m_heightPercentage
       >> interval.m_nodalFullViewSlotHeight >> interval.m_quantRate >> interval.m_zoom
       >> interval.m_center >> interval.m_nodalOffset >> interval.m_nodalScale
-      >> interval.m_nodalCenter >> vm >> sv >> hs >> settled;
+      >> interval.m_nodalCenter >> vm >> sv >> hs >> settled >> muted >> soloed;
   interval.m_viewMode = vm;
   interval.m_smallViewShown = sv;
   interval.m_hasSignature = hs;
   interval.m_viewModeSettled = settled;
+  interval.m_muted = muted;
+  interval.m_liveMuted = muted;
+  interval.m_soloed = soloed;
 
   checkDelimiter();
 }
@@ -284,6 +289,10 @@ JSONReader::read(const Scenario::IntervalModel& interval)
   obj[strings.SmallViewShown] = interval.m_smallViewShown;
 
   obj["HasSignature"] = interval.m_hasSignature;
+  if(interval.m_muted)
+    obj["Muted"] = true;
+  if(interval.m_soloed)
+    obj["Soloed"] = true;
 }
 
 template <>
@@ -408,6 +417,14 @@ SCORE_PLUGIN_SCENARIO_EXPORT void JSONWriter::write(Scenario::IntervalModel& int
     bool sign{};
     assign_with_default(sign, obj.tryGet("HasSignature"), false);
     interval.m_hasSignature = sign;
+  }
+  {
+    bool muted{}, soloed{};
+    assign_with_default(muted, obj.tryGet("Muted"), false);
+    assign_with_default(soloed, obj.tryGet("Soloed"), false);
+    interval.m_muted = muted;
+    interval.m_liveMuted = muted;
+    interval.m_soloed = soloed;
   }
   auto zit = obj.constFind(strings.Zoom);
   if(zit != obj.constEnd())
