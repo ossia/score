@@ -71,6 +71,8 @@ void AudioDevice::addAddress(const Device::FullAddressSettings& settings)
           p->set_value(settings.value);
     }
   }
+  if(!m_batching)
+    portsChanged();
 }
 
 void AudioDevice::updateAddress(
@@ -91,12 +93,14 @@ void AudioDevice::updateAddress(
       }
     }
   }
+  portsChanged();
 }
 
 void AudioDevice::removeNode(const State::Address& currentAddr)
 {
   this->m_customAddresses.erase(currentAddr.path);
   DeviceInterface::removeNode(currentAddr);
+  portsChanged();
 }
 
 void AudioDevice::disconnect()
