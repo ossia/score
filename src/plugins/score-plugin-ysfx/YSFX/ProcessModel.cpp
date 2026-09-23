@@ -16,7 +16,9 @@
 #include <score/model/Skin.hpp>
 
 #include <Media/Effect/Settings/Model.hpp>
+#include <Scenario/Settings/ScenarioSettingsModel.hpp>
 
+#include <score/application/ApplicationContext.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <score/model/Identifier.hpp>
 #include <score/serialization/VisitorCommon.hpp>
@@ -1162,7 +1164,8 @@ static Process::ControlInlet* sliderControl(ProcessModel& model, uint32_t i)
 
 void Window::showSliders(const std::array<uint64_t, ysfx_max_slider_groups>& masks)
 {
-  if(!m_model)
+  if(!m_model
+     || !score::AppContext().settings<Scenario::Settings::Model>().getExecutionUpdate())
     return;
   auto y = this->fx.get();
   for(uint32_t i = 0; i < ysfx_max_sliders; i++)
