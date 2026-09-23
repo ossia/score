@@ -121,7 +121,9 @@ RemoveSelection::RemoveSelection(const Scenario::ProcessModel& scenar, Selection
   l.reserve(sel.size());
   for(const QPointer<IdentifiedObjectAbstract>& p : sel)
     l.push_back(p.data());
-  m_cables = Dataflow::saveCables(l, score::IDocument::documentContext(scenar));
+  auto& doc = score::IDocument::documentContext(scenar);
+  m_buses = Scenario::saveBuses(l, doc);
+  m_cables = Dataflow::saveCables(l, doc);
 
   // Serialize ALL the things
   for(const QPointer<IdentifiedObjectAbstract>& ptr : sel)
@@ -324,6 +326,7 @@ void RemoveSelection::undo(const score::DocumentContext& ctx) const
 
   // This will also recompute timesync extents
   Dataflow::restoreCables(m_cables, ctx);
+  Scenario::restoreBuses(m_buses, ctx);
 }
 
 void RemoveSelection::redo(const score::DocumentContext& ctx) const
@@ -405,7 +408,7 @@ void RemoveSelection::serializeImpl(DataStreamInput& s) const
     s << cmd.serialize();
   }
 
-  s << m_cables;
+  s << m_cables << m_buses;
 }
 
 void RemoveSelection::deserializeImpl(DataStreamOutput& s)
@@ -422,7 +425,7 @@ void RemoveSelection::deserializeImpl(DataStreamOutput& s)
     m_cmds_set_rigidity[i].deserialize(a);
   }
 
-  s >> m_cables;
+  s >> m_cables >> m_buses;
 }
 }
 }

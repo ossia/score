@@ -4,6 +4,7 @@
 
 #include <Scenario/Instantiations.hpp>
 
+#include <score/model/path/Path.hpp>
 #include <score/plugins/documentdelegate/DocumentDelegateModel.hpp>
 #include <score/selection/Selection.hpp>
 #include <score/serialization/VisitorInterface.hpp>
@@ -58,6 +59,10 @@ public:
   void removeBus(const IntervalModel*);
   void busDeleted(const IdentifiedObjectAbstract* itv);
 
+  //! Silences every bus that neither is soloed nor contains or is contained in
+  //! a soloed bus, as soon as one bus is soloed.
+  void updateSoloMutes();
+
   std::vector<const IntervalModel*> busIntervals;
 
   void busesChanged() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, busesChanged)
@@ -71,4 +76,11 @@ private:
   std::vector<QByteArray> m_savedCables;
   rapidjson::Document m_savedCablesJson;
 };
+
+//! The buses in these objects, for a command that removes them.
+std::vector<Path<IntervalModel>>
+saveBuses(const QObjectList& objs, const score::DocumentContext& ctx);
+//! Once the objects are back.
+void restoreBuses(
+    const std::vector<Path<IntervalModel>>& buses, const score::DocumentContext& ctx);
 }

@@ -37,6 +37,11 @@ struct node_graph_process final : public looping_process<node_graph_process>
   void add_process(
       std::shared_ptr<ossia::time_process>&& p, std::shared_ptr<ossia::graph_node>&& n)
   {
+    if(!unmuted())
+    {
+      n->set_mute(true);
+      p->mute_from_parent(true);
+    }
     nodes.insert(std::move(n));
     processes.insert(std::move(p));
   }
@@ -216,7 +221,11 @@ Execution::ProcessComponent* NodalExecutorBase::make(
 
       // The child's own mute; the graph's is applied by the graph.
       if(proc.muted())
-        oproc->mute(true);
+      {
+        if(oproc->node)
+          oproc->node->set_mute(true);
+        commands.push_back([p = oproc] { p->mute(true); });
+      }
       con(proc, &Process::ProcessModel::mutedChanged, this,
           [this, p = oproc](bool b) { in_exec([p, b] { p->mute(b); }); });
 

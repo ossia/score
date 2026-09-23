@@ -130,14 +130,16 @@ IntervalComponentBase::IntervalComponentBase(
   con(interval().duration, &Scenario::IntervalDurations::maxInfiniteChanged, this,
       [push_max](bool) { push_max(); });
 
-  con(interval(), &Scenario::IntervalModel::mutedChanged, this, [&](bool b) {
+  auto update_mute = [this] {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
     if(m_ossia_interval)
-      in_exec([b, itv = m_ossia_interval] {
+      in_exec([b = interval().effectivelyMuted(), itv = m_ossia_interval] {
         OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
         itv->mute(b);
       });
-  });
+  };
+  con(interval(), &Scenario::IntervalModel::liveMutedChanged, this, update_mute);
+  con(interval(), &Scenario::IntervalModel::soloMutedChanged, this, update_mute);
 
   con(*interval().outlet, &Process::AudioOutlet::panChanged, this,
       [&](const Process::pan_weight& w) {
@@ -215,10 +217,6 @@ void IntervalComponent::init()
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
   if(m_interval)
   {
-    if(interval().muted())
-    {
-      m_ossia_interval->mute(true);
-    }
     auto procs = interval().processes.size();
     if(procs > 0)
     {
@@ -360,6 +358,10 @@ void IntervalComponent::onSetup(
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
   m_ossia_interval = ossia_cst;
+  // Before the node is published: the audio thread owns it from then on.
+  if(interval().effectivelyMuted())
+    m_ossia_interval->mute(true);
+
   Transaction t{context()};
 
 #if defined(OSSIA_EXECUTION_LOG)
@@ -574,6 +576,20 @@ IntervalComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel&
       m_processes.emplace(proc.id(), plug);
       SCORE_ASSERT(m_processes[proc.id()] == plug);
 
+      // The process's own mute, before its node is published, and then after what
+      // it contains, which it queued. Its box's is applied by the interval.
+      if(proc.muted())
+      {
+        if(oproc->node)
+          oproc->node->set_mute(true);
+        in_exec([p = oproc] { p->mute(true); });
+      }
+      con(proc, &Process::ProcessModel::mutedChanged, this,
+          [qex_ptr = weak_exec, p = oproc](bool b) {
+        if(auto qex = qex_ptr.lock())
+          qex->enqueue([p, b] { p->mute(b); });
+      });
+
       // Node registration
       if(auto& onode = plug->node)
         ctx.setup.register_node(proc, onode);
@@ -600,15 +616,6 @@ IntervalComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel&
       });
 
       setupLoopUpdates(proc, oproc, ctx, this);
-
-      // The process's own mute; its box's is applied by the interval.
-      if(proc.muted())
-        oproc->mute(true);
-      con(proc, &Process::ProcessModel::mutedChanged, this,
-          [qex_ptr = weak_exec, p = oproc](bool b) {
-        if(auto qex = qex_ptr.lock())
-          qex->enqueue([p, b] { p->mute(b); });
-      });
 
       // Audio propagation
       auto reconnectOutlets = ReconnectOutlets<IntervalComponentBase>{
