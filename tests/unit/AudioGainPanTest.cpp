@@ -1,10 +1,8 @@
 #include <ossia/dataflow/audio_port.hpp>
 #include <ossia/dataflow/port.hpp>
+#include <ossia/math/safe_math.hpp>
 
 #include <catch2/catch_test_macros.hpp>
-
-#include <cmath>
-#include <limits>
 
 namespace
 {
@@ -50,11 +48,11 @@ TEST_CASE("audio_outlet::post_process applies the outlet gain to a mono channel"
 
   SECTION("NaN samples do not crash the gain stage")
   {
-    out->channel(0)[1] = std::numeric_limits<double>::quiet_NaN();
+    ossia::safe_set_nan(out->channel(0)[1]);
     out.gain = 2.;
     out.post_process();
     CHECK(out->channel(0)[0] == 2.);
-    CHECK(std::isnan(out->channel(0)[1]));
+    CHECK(ossia::safe_isnan(out->channel(0)[1]));
   }
 }
 
@@ -74,7 +72,7 @@ TEST_CASE("audio_outlet::post_process applies per-channel pan * gain on stereo",
 
   SECTION("pan weights scale each channel independently")
   {
-    out.pan = {0.25, 0.75};
+    out.set_pan({0.25, 0.75});
     out.gain = 1.;
     out.post_process();
     for(int i = 0; i < 4; i++)
@@ -86,7 +84,7 @@ TEST_CASE("audio_outlet::post_process applies per-channel pan * gain on stereo",
 
   SECTION("gain multiplies on top of the pan weights: vol = pan[c] * gain")
   {
-    out.pan = {0.25, 0.75};
+    out.set_pan({0.25, 0.75});
     out.gain = 2.;
     out.post_process();
     for(int i = 0; i < 4; i++)
@@ -98,7 +96,7 @@ TEST_CASE("audio_outlet::post_process applies per-channel pan * gain on stereo",
 
   SECTION("hard-left pan {1,0} silences the right channel exactly")
   {
-    out.pan = {1., 0.};
+    out.set_pan({1., 0.});
     out.post_process();
     for(int i = 0; i < 4; i++)
     {
@@ -108,21 +106,19 @@ TEST_CASE("audio_outlet::post_process applies per-channel pan * gain on stereo",
   }
 }
 
-TEST_CASE("audio_outlet::post_process extends the pan vector for >2 channels", "[audio][pan]")
+TEST_CASE("audio_outlet::post_process gives unity pan to channels past the weights", "[audio][pan]")
 {
   ossia::audio_outlet out;
   out->set_channels(4);
   for(std::size_t c = 0; c < 4; c++)
     fill(out->channel(c), {1., 1.});
 
-  out.pan = {0.5, 0.25}; // channels 2,3 have no explicit pan weight
+  out.set_pan({0.5, 0.25}); // channels 2,3 have no explicit pan weight
   out.gain = 2.;
   out.post_process();
 
-  // pan is auto-extended with 1. for the extra channels
-  REQUIRE(out.pan.size() == 4);
-  CHECK(out.pan[2] == 1.);
-  CHECK(out.pan[3] == 1.);
+  // pan is left as it is: growing it would allocate on the audio thread
+  CHECK(out.pan().size() == 2);
   CHECK(out->channel(0)[0] == 1.0); // 1 * 0.5 * 2
   CHECK(out->channel(1)[0] == 0.5); // 1 * 0.25 * 2
   CHECK(out->channel(2)[0] == 2.0); // 1 * 1 * 2
@@ -161,7 +157,7 @@ TEST_CASE("audio_outlet::post_process edge cases", "[audio][gain][fuzz]")
     ossia::audio_outlet out;
     out->set_channels(2);
     out.gain = 0.5;
-    out.pan = {0.5, 0.5};
+    out.set_pan({0.5, 0.5});
     out.post_process();
     CHECK(out->channel(0).empty());
   }
