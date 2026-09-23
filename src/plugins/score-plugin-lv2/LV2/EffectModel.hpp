@@ -161,6 +161,7 @@ public:
   LV2EffectComponent(LV2::Model& proc, const Execution::Context& ctx, QObject* parent);
 
   void lazy_init() override;
+  void stop() override;
 
 private:
   // per_channel voice-pool grower (main thread). Audio thread pushes high-water mark.

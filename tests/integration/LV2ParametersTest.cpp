@@ -19,12 +19,14 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+#include <Scenario/Settings/ScenarioSettingsModel.hpp>
 
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Control/DefaultEffectItem.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
 #include <Engine/ApplicationPlugin.hpp>
 #include <Execution/DocumentPlugin.hpp>
+#include <Effect/EffectLayer.hpp>
 #include <Execution/ExecutionController.hpp>
 #include <LV2/ApplicationPlugin.hpp>
 #include <LV2/Context.hpp>
@@ -44,9 +46,11 @@
 #include <core/document/Document.hpp>
 
 #include <QApplication>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFontMetricsF>
+#include <QGuiApplication>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QJsonArray>
@@ -56,6 +60,7 @@
 #include <QMimeData>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QUrl>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -208,6 +213,51 @@ struct player
     spin(300);
   }
 };
+
+struct ExecutionUpdatesOff
+{
+  explicit ExecutionUpdatesOff(const score::GUIApplicationContext& ctx)
+      : settings{ctx.settings<Scenario::Settings::Model>()}
+      , saved{settings.getExecutionUpdate()}
+  {
+    settings.setExecutionUpdate(false);
+  }
+  ~ExecutionUpdatesOff() { settings.setExecutionUpdate(saved); }
+
+  Scenario::Settings::Model& settings;
+  const bool saved;
+};
+
+//! The plug-in has a UI as far as the document is concerned. Nothing may be
+//! sent to it: no change of a control port.
+struct pretend_ui
+{
+  LV2::Model& fx;
+  explicit pretend_ui(LV2::Model& m)
+      : fx{m}
+  {
+    fx.effectContext.ui_instance = reinterpret_cast<SuilInstance*>(this);
+  }
+  ~pretend_ui() { fx.effectContext.ui_instance = nullptr; }
+};
+
+//! A bundle where the plug-in with the parameters has the X11 UI of another
+bool make_bundle_with_ui(const QString& dir)
+{
+  QFile in{bundle() + "/manifest.ttl"};
+  if(!in.open(QIODevice::ReadOnly))
+    return false;
+  auto manifest = QString::fromUtf8(in.readAll());
+  if(!manifest.contains("score_test_x11ui.so"))
+    return false;
+  const auto base = QUrl::fromLocalFile(bundle() + "/").toString(QUrl::FullyEncoded);
+  for(const auto& name :
+      QDir{bundle()}.entryList({QStringLiteral("*.so"), QStringLiteral("*.ttl")}))
+    manifest.replace("<" + name + ">", "<" + base + name + ">");
+  manifest += "\n<urn:score:test:patch> ui:ui <urn:score:test:x11ui#ui> .\n";
+  QFile out{dir + "/manifest.ttl"};
+  return out.open(QIODevice::WriteOnly) && out.write(manifest.toUtf8()) > 0;
+}
 
 std::string text(const Process::ControlInlet& c)
 {
@@ -943,6 +993,163 @@ TEST_CASE("a score of v3.9.1 with an LV2 plug-in", "[integration][execution][lv2
     // They have them in their state, and what was saved for a trigger is none
     CHECK(probe.sets() == sets);
     CHECK(probe.longest() == 0);
+  });
+}
+
+TEST_CASE(
+    "what an LV2 plug-in sets with its UI open is an edit, shown or not",
+    "[integration][execution][lv2]")
+{
+  qputenv("LV2_PATH", bundle().toUtf8());
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    setup(ctx);
+    const ExecutionUpdatesOff off{ctx};
+    plugin_probe probe;
+    using P = plugin_probe;
+
+    auto* doc = score::test::new_document(ctx);
+    auto& fx = add_plugin(*doc);
+    auto& amount = control(fx, "Amount");
+    auto& text_control = control(fx, "Text");
+    int shown = 0;
+    QObject::connect(
+        &amount, &Process::ControlInlet::executionValueChanged, &amount, [&] { shown++; });
+    REQUIRE(ossia::convert<float>(amount.value()) == 0.5f);
+
+    SECTION("no edit without a UI")
+    {
+      player play{ctx};
+      text_control.setValue(std::string("auto"));
+      REQUIRE(spin_until([&] { return probe.all_have(P::Amount, 0.75); }));
+      spin(200);
+      CHECK(ossia::convert<float>(amount.value()) == 0.5f);
+      CHECK(shown == 0);
+      return;
+    }
+
+    SECTION("while it plays")
+    {
+      const pretend_ui ui{fx};
+      player play{ctx};
+      text_control.setValue(std::string("auto"));
+      CHECK(
+          spin_until([&] { return ossia::convert<float>(amount.value()) == 0.75f; }));
+    }
+    SECTION("just before the stop")
+    {
+      const pretend_ui ui{fx};
+      {
+        player play{ctx};
+        text_control.setValue(std::string("auto"));
+        QElapsedTimer t;
+        t.start();
+        while(!probe.all_have(P::Text, "auto") && t.elapsed() < 5000)
+          QThread::msleep(5);
+        QThread::msleep(100);
+      }
+    }
+    CHECK(ossia::convert<float>(amount.value()) == 0.75f);
+    CHECK(shown == 0);
+
+    // It is what the next play starts with
+    text_control.setValue(std::string("no"));
+    player play{ctx};
+    CHECK(spin_until([&] { return probe.all_have(P::Text, "no"); }));
+    CHECK(probe.all_have(P::Amount, 0.75));
+  });
+}
+
+TEST_CASE(
+    "what the user did in an LV2 UI is kept when its window closes at once",
+    "[integration][execution][lv2][gui]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  if(!make_bundle_with_ui(dir.path()))
+    SKIP("The test plug-ins have no X11 UI");
+  qputenv("LV2_PATH", dir.path().toUtf8());
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(QGuiApplication::platformName() != QLatin1String("xcb"))
+      SKIP("X11 UIs are embedded on X11 only");
+
+    setup(ctx, dir.path());
+    auto& lv2 = ctx.applicationPlugin<LV2::ApplicationPlugin>();
+    // Not made when plug-ins are disabled, as in the tests
+    if(!lv2.lv2_context->ui_host)
+      lv2.lv2_context->ui_host
+          = lv2.suil.host_new(LV2::on_uiMessage, LV2::port_index, nullptr, nullptr);
+    plugin_probe probe;
+    using P = plugin_probe;
+
+    auto* doc = score::test::new_document(ctx);
+    auto& fx = add_plugin(*doc);
+    auto& amount = control(fx, "Amount");
+    REQUIRE(ossia::convert<float>(amount.value()) == 0.5f);
+
+    player play{ctx};
+    Process::setupExternalUI(fx, doc->context(), true);
+    REQUIRE(spin_until([&] { return fx.externalUI && fx.effectContext.ui_instance; }));
+    spin(200);
+
+    control(fx, "Text").setValue(std::string("auto"));
+    // Without the event loop: no update of score comes in between
+    QElapsedTimer t;
+    t.start();
+    while(!probe.all_have(P::Amount, 0.75) && t.elapsed() < 5000)
+      QThread::msleep(5);
+    REQUIRE(probe.all_have(P::Amount, 0.75));
+    QThread::msleep(100);
+    REQUIRE(ossia::convert<float>(amount.value()) == 0.5f);
+
+    Process::setupExternalUI(fx, doc->context(), false);
+    CHECK(!fx.effectContext.ui_instance);
+    CHECK(ossia::convert<float>(amount.value()) == 0.75f);
+    spin(200);
+    CHECK(ossia::convert<float>(amount.value()) == 0.75f);
+  });
+}
+
+TEST_CASE(
+    "what an LV2 plug-in changed before its window opened is no edit",
+    "[integration][execution][lv2][gui]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  if(!make_bundle_with_ui(dir.path()))
+    SKIP("The test plug-ins have no X11 UI");
+  qputenv("LV2_PATH", dir.path().toUtf8());
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(QGuiApplication::platformName() != QLatin1String("xcb"))
+      SKIP("X11 UIs are embedded on X11 only");
+
+    setup(ctx, dir.path());
+    auto& lv2 = ctx.applicationPlugin<LV2::ApplicationPlugin>();
+    if(!lv2.lv2_context->ui_host)
+      lv2.lv2_context->ui_host
+          = lv2.suil.host_new(LV2::on_uiMessage, LV2::port_index, nullptr, nullptr);
+    plugin_probe probe;
+    using P = plugin_probe;
+
+    auto* doc = score::test::new_document(ctx);
+    auto& fx = add_plugin(*doc);
+    auto& amount = control(fx, "Amount");
+
+    player play{ctx};
+    spin(200);
+    control(fx, "Text").setValue(std::string("auto"));
+    // Without the event loop: the window opens before the next update
+    QElapsedTimer t;
+    t.start();
+    while(!probe.all_have(P::Amount, 0.75) && t.elapsed() < 5000)
+      QThread::msleep(5);
+    REQUIRE(probe.all_have(P::Amount, 0.75));
+    QThread::msleep(100);
+
+    Process::setupExternalUI(fx, doc->context(), true);
+    REQUIRE(spin_until([&] { return fx.externalUI && fx.effectContext.ui_instance; }));
+    spin(200);
+    CHECK(ossia::convert<float>(amount.value()) == 0.5f);
+    Process::setupExternalUI(fx, doc->context(), false);
   });
 }
 

@@ -2405,6 +2405,9 @@ if(TARGET score_plugin_lv2)
     "${LV2_PATH}"
     $<TARGET_PROPERTY:Suil,INTERFACE_INCLUDE_DIRECTORIES>)
   add_dependencies(test_integration_lv2_parameters score_test_gain_lv2)
+  if(TARGET score_test_x11ui_lv2)
+    add_dependencies(test_integration_lv2_parameters score_test_x11ui_lv2)
+  endif()
   target_compile_definitions(test_integration_lv2_parameters PRIVATE
     SCORE_TEST_LV2_BUNDLE="${SCORE_ROOT_BINARY_DIR}/tests/lv2/score-test-gain.lv2"
     SCORE_TEST_LV2_DOCUMENTS="${SCORE_ROOT_SOURCE_DIR}/tests/testdata/lv2")
