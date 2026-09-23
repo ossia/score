@@ -258,6 +258,9 @@ void resetGainRamps(const Execution::DocumentPlugin& plug)
 {
   if(auto proto = plug.audioProto())
     proto->reset_main_gain_ramp();
+  // An outlet does not ramp when it missed a tick.
+  if(auto& st = plug.context().execState)
+    plug.context().executionQueue.enqueue([st = st.get()] { st->tick_index++; });
 }
 
 Audio::tick_fun makeExecutionTick(
