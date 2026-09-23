@@ -379,6 +379,9 @@ Window::Window(const Model& fx, const score::DocumentContext& ctx, QWidget* pare
   char* bundle_path = lilv_file_uri_parse(bundle_uri, nullptr);
   char* binary_path = lilv_file_uri_parse(binary_uri, nullptr);
 
+  // What the plug-in said without its window is not an edit
+  const_cast<Model&>(fx).readPatchFeedback();
+
   auto& suil = plug.suil;
   fx.effectContext.ui_instance = suil.instance_new(
       plug.lv2_context->ui_host, (Model*)&fx, ui_type_uri,
@@ -556,6 +559,9 @@ void Window::drainUiEvents()
 
 void Window::closeEvent(QCloseEvent* event)
 {
+  // While the UI is there, what the plug-in said is an edit
+  const_cast<Model&>(m_model).readPatchFeedback();
+
 #if defined(SCORE_LV2_X11_EMBED)
   if(m_embed)
     m_embed->release();
