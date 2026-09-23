@@ -126,7 +126,12 @@ private:
   bool unregisterDevice(ossia::net::device_base*);
   void updateDeviceExpressions();
   void requestExpressionUpdate();
+  void requestRebind();
+  void rebindRestoredPorts();
   void waitForExecutionQueue();
+  void followDevice(Device::DeviceInterface* device);
+  void on_nodeAboutToBeRemoved(ossia::net::node_base* root);
+  void on_nodeAboutToBeRenamed(ossia::net::node_base* node);
   void makeGraph();
   void initExecState();
   void recreateBase();
@@ -139,5 +144,12 @@ private:
 
   int m_tid{};
   bool m_expressionUpdatePending{};
+  bool m_rebindPending{};
+
+  //! What running ports let go of because it was removed: they are bound again
+  //! when it comes back, e.g. with an undo. Patterns, at once.
+  std::vector<State::Address> m_lostAddresses;
+  //! The same for the messages of the states.
+  std::vector<State::Address> m_lostByStates;
 };
 }

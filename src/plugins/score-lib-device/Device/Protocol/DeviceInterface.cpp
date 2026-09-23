@@ -463,6 +463,7 @@ void DeviceInterface::updateAddress(
       if(!latin_compare(newName, node->get_name()))
       {
         renameListening_impl(currentAddr, newName);
+        nodeAboutToBeRenamed(node);
         node->set_name(newName.toStdString());
       }
     }
@@ -713,6 +714,7 @@ void DeviceInterface::removeNode(const State::Address& address)
         // The Device Explorer should be locked for edition during recording /
         // playing.
         nodeAboutToBeRemoved(node);
+        releaseNode(*node);
         parent->remove_child(node->get_name());
       }
     }
@@ -722,6 +724,8 @@ void DeviceInterface::removeNode(const State::Address& address)
     }
   }
 }
+
+void DeviceInterface::releaseNode(ossia::net::node_base& node) { }
 
 Device::Node DeviceInterface::refresh()
 {

@@ -59,11 +59,40 @@ TapLink::TapLink(
     if(auto it = setup.inlets.find(const_cast<Process::Inlet*>(inlet));
        it != setup.inlets.end())
       m_observed = it->second.second;
+    m_inlet = inlet;
   }
 
   if(m_edges.empty() && !m_observed)
     return;
   link(ctx, std::move(node), nullptr);
+  if(m_observed)
+    ctx.inletTaps.push_back(this);
+}
+
+void TapLink::rebind()
+{
+  auto ctx = m_context.lock();
+  if(!m_node || !ctx || ctx->retired)
+    return;
+  // The process may have been removed, or have another node, since then.
+  auto it = ctx->setup.inlets.find(const_cast<Process::Inlet*>(m_inlet));
+  if(it == ctx->setup.inlets.end() || it->second.second != m_observed)
+    return;
+  ctx->portsPending = true;
+  ctx->executionQueue.enqueue([wg = m_graph, ws = m_state, node = m_node,
+                               source = it->second.first, observed = m_observed] {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    auto s = ws.lock();
+    if(!s)
+      return;
+    auto& tap = *node->root_inputs().front();
+    if(tap.address)
+      return;
+    tap.address = observed->address;
+    s->register_port(tap);
+    if(auto g = wg.lock())
+      g->mark_dirty();
+  });
 }
 
 TapLink::TapLink(
@@ -111,6 +140,8 @@ void TapLink::link(
     ossia::net::parameter_base* address, ossia::net::node_base* node_address)
 {
   m_node = std::move(node);
+  if(address || node_address || m_observed)
+    ctx.portsOutsideSetup = true;
   ctx.executionQueue.enqueue([g = ctx.execGraph, ws = std::weak_ptr{ctx.execState},
                               node = m_node, edges = m_edges, observed = m_observed,
                               address, node_address] {
@@ -142,6 +173,8 @@ TapLink::~TapLink()
 
   // Gone with its execution otherwise, and the graph with it
   auto ctx = m_context.lock();
+  if(ctx)
+    std::erase(ctx->inletTaps, this);
   if(!ctx || ctx->retired)
     return;
   auto q = m_queue.lock();

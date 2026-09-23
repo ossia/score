@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <memory>
+#include <vector>
 namespace ossia
 {
 class graph_node;
@@ -53,6 +54,7 @@ class ProcessModel;
 }
 namespace Execution
 {
+class TapLink;
 class TelemetryInterface;
 }
 namespace Execution
@@ -293,6 +295,18 @@ struct SCORE_LIB_PROCESS_EXPORT Context
   //! Declared last: ContextData initialises Context positionally.
   //! UI thread only.
   bool retired = false;
+
+  //! Whether the execution queue may still hold a change of address of a port,
+  //! with a pointer to the node it binds. UI thread only.
+  mutable bool addressesPending = false;
+
+  //! Whether recorders are bound to addresses, by ports that SetupContext does
+  //! not have. UI thread only.
+  mutable bool portsOutsideSetup = false;
+
+  //! Those that read the address of an inlet: they are bound again after it.
+  //! UI thread only.
+  mutable std::vector<TapLink*> inletTaps;
 };
 
 }

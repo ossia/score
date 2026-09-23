@@ -22,6 +22,7 @@ class node_base;
 namespace Process
 {
 class Port;
+class Inlet;
 }
 namespace Execution
 {
@@ -64,6 +65,8 @@ public:
   bool linked() const noexcept { return bool(m_node); }
   //! The inlet of the port when watching an inlet: what its address writes
   ossia::inlet* observedInlet() const noexcept { return m_observed; }
+  //! Takes the address of the inlet again, once the inlet was bound again.
+  void rebind();
 
 private:
   void link(const Execution::Context& ctx, std::shared_ptr<ossia::graph_node> node,
@@ -78,5 +81,6 @@ private:
   std::shared_ptr<ossia::graph_node> m_node;
   std::vector<ossia::edge_ptr> m_edges;
   ossia::inlet* m_observed{};
+  const Process::Inlet* m_inlet{};
 };
 }
