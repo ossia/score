@@ -177,3 +177,40 @@ TEST_CASE("Requested meters come back from the execution", "[telemetry][executio
     }
   });
 }
+
+TEST_CASE("A play position does not come back after the end", "[telemetry][execution]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    park_audio_engine(ctx);
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    auto& root = score::test::base_interval(*doc);
+
+    plug.reload(true, root);
+    run_exec(plug);
+    auto tick = Execution::makeExecutionTick({}, plug, plug.baseScenario());
+    Card card;
+    play(tick, card);
+    Execution::ExecutionCommand cmd;
+    while(plug.contextData()->m_editionQueue.try_dequeue(cmd))
+      cmd();
+    REQUIRE(root.executing());
+    QElapsedTimer timer;
+    timer.start();
+    while(root.duration.playPercentage() <= 0. && timer.elapsed() < 3000)
+      QApplication::processEvents(QEventLoop::AllEvents, 5);
+    CHECK(root.duration.playPercentage() > 0.);
+
+    // Published before the end, read after it.
+    play(tick, card);
+    root.reset();
+    REQUIRE(!root.executing());
+    timer.restart();
+    while(timer.elapsed() < 200)
+      QApplication::processEvents(QEventLoop::AllEvents, 5);
+    CHECK(root.duration.playPercentage() == 0.);
+
+    plug.clear();
+  });
+}
