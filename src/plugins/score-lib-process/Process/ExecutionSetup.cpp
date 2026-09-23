@@ -367,6 +367,7 @@ void set_destination_impl(
   auto& g = plug.execGraph;
   if(!g)
     return;
+  plug.addressesPending = true;
 
   if(address.address.device.isEmpty())
   {

@@ -111,6 +111,8 @@ void TapLink::link(
     ossia::net::parameter_base* address, ossia::net::node_base* node_address)
 {
   m_node = std::move(node);
+  if(address || node_address || m_observed)
+    ctx.portsOutsideSetup = true;
   ctx.executionQueue.enqueue([g = ctx.execGraph, ws = std::weak_ptr{ctx.execState},
                               node = m_node, edges = m_edges, observed = m_observed,
                               address, node_address] {

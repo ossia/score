@@ -262,6 +262,10 @@ public:
   void nodeAboutToBeRemoved(ossia::net::node_base* node)
       E_SIGNAL(SCORE_LIB_DEVICE_EXPORT, nodeAboutToBeRemoved, node)
 
+  //! `node` is about to take another name.
+  void nodeAboutToBeRenamed(ossia::net::node_base* node)
+      E_SIGNAL(SCORE_LIB_DEVICE_EXPORT, nodeAboutToBeRenamed, node)
+
   /* If logging is enabled, these two signals may be sent
    * when something happens */
   void logInbound(const QString& arg_1) const
@@ -280,6 +284,10 @@ protected:
       ossia::net::parameter_base*,
       ossia::callback_container<ossia::value_callback>::iterator>;
   score::hash_map<State::Address, callback_pair> m_callbacks;
+
+  //! In a removal, once nothing that runs uses the parameters under `node`
+  //! anymore and before they are destroyed.
+  virtual void releaseNode(ossia::net::node_base& node);
 
   void removeListening_impl(ossia::net::node_base& node, State::Address addr);
   void removeListening_impl(

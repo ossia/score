@@ -93,6 +93,7 @@ private:
   void publishPorts(const std::function<void()>& change = {});
   Device::Node refresh() override;
   void disconnect() override;
+  void releaseNode(ossia::net::node_base& node) override;
   ossia::audio_protocol* m_protocol{};
   std::shared_ptr<ossia::net::generic_device> m_dev;
 

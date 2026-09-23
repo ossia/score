@@ -4,6 +4,8 @@
 
 #include "BaseScenarioComponent.hpp"
 
+#include <Process/ExecutionFunctions.hpp>
+
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
 #include <Process/ExecutionTransaction.hpp>
@@ -15,6 +17,7 @@
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/State/StateExecution.hpp>
+#include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncExecution.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Execution/score2OSSIA.hpp>
@@ -44,10 +47,14 @@
 #include <ossia/dataflow/for_each_port.hpp>
 #include <ossia/dataflow/graph/graph_interface.hpp>
 #include <ossia/dataflow/graph_edge.hpp>
+#include <ossia/dataflow/nodes/state.hpp>
 #include <ossia/dataflow/port.hpp>
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/flicks.hpp>
 #include <ossia/detail/logger.hpp>
 #include <ossia/editor/scenario/time_interval.hpp>
+#include <ossia/editor/state/state_element.hpp>
+#include <ossia/network/base/osc_address.hpp>
 #include <ossia/network/common/path.hpp>
 
 #include <QCoreApplication>
@@ -98,6 +105,9 @@ DocumentPlugin::DocumentPlugin(const score::DocumentContext& ctx, QObject* paren
     ctx.plugin<Explorer::DeviceDocumentPlugin>().list().setAudioDevice(audio_device);
   }
 
+  // Its tree may be replaced, e.g. when the audio settings change.
+  followDevice(audio_device);
+
   devs.list().apply([this](auto& d) { on_deviceAdded(&d); });
   con(devs.list(), &Device::DeviceList::deviceAdded, this,
       &DocumentPlugin::on_deviceAdded);
@@ -141,6 +151,9 @@ DocumentPlugin::~DocumentPlugin()
 
   if(audio_device)
   {
+    // The meters of its ports outlive it.
+    if(auto dev = audio_device->getDevice())
+      m_telemetry->forgetUnder(dev->get_root_node());
     if(auto devs = context().doc.findPlugin<Explorer::DeviceDocumentPlugin>())
     {
       const auto& rootNode = devs->explorer().rootNode();
@@ -229,9 +242,11 @@ void DocumentPlugin::initExecState()
       = score::DocumentPlugin::context().plugin<Explorer::DeviceDocumentPlugin>().list();
   local_device = list.localDevice();
   if(audio_device)
-    m_ctxData->execState->register_device(audio_device->getDevice());
+    if(auto d = audio_device->getDevice())
+      m_ctxData->execState->register_device(d);
   if(local_device)
-    m_ctxData->execState->register_device(local_device->getDevice());
+    if(auto d = local_device->getDevice())
+      m_ctxData->execState->register_device(d);
   for(auto dev : list.devices())
   {
     registerDevice(dev->getDevice());
@@ -259,6 +274,285 @@ bool DocumentPlugin::registerDevice(ossia::net::device_base* d)
     return true;
   }
   return false;
+}
+
+namespace
+{
+// Such a port looks the nodes up in each tick, by their names.
+bool isPattern(const State::Address& addr)
+{
+  return ossia::traversal::is_pattern(addr.toString().toStdString());
+}
+
+bool isPatternOn(const State::Address& addr, const QString& device)
+{
+  return isPattern(addr)
+         && (addr.device == device
+             || ossia::traversal::is_pattern(addr.device.toStdString()));
+}
+
+// Whether a port's address may resolve to something under `root`: the same
+// device, and a path under root's, or a pattern.
+bool mayPointUnder(
+    const State::Address& addr, const QString& device, const QStringList& root_path)
+{
+  if(isPatternOn(addr, device))
+    return true;
+  if(addr.device != device)
+    return false;
+  if(addr.path.size() < root_path.size())
+    return false;
+  for(int i = 0; i < root_path.size(); i++)
+    if(addr.path[i] != root_path[i])
+      return false;
+  return true;
+}
+
+ossia::net::parameter_base* destination(const ossia::state_element& e)
+{
+  if(auto m = e.target<ossia::message>())
+    return &m->dest.address();
+  if(auto m = e.target<ossia::piecewise_message>())
+    return &m->address.get();
+  if(auto m = e.target<ossia::piecewise_vec_message<2>>())
+    return &m->address.get();
+  if(auto m = e.target<ossia::piecewise_vec_message<3>>())
+    return &m->address.get();
+  if(auto m = e.target<ossia::piecewise_vec_message<4>>())
+    return &m->address.get();
+  return nullptr;
+}
+
+// Takes the messages to the parameters that are `gone` out of a state.
+template <typename F>
+void removeMessages(ossia::state& s, const F& gone)
+{
+  for(auto it = s.begin(); it != s.end();)
+  {
+    if(auto child = it->target<ossia::state>())
+      removeMessages(*child, gone);
+    const auto param = destination(*it);
+    if(!param || !gone(*param))
+    {
+      ++it;
+      continue;
+    }
+    const auto pos = it - s.begin();
+    s.remove(it);
+    it = s.begin() + pos;
+  }
+}
+
+void collectTree(
+    ossia::net::node_base& node, std::vector<const void*>& nodes,
+    std::vector<const void*>& params)
+{
+  nodes.push_back(&node);
+  if(auto p = node.get_parameter())
+    params.push_back(p);
+  for(auto child : node.children_copy())
+    collectTree(*child, nodes, params);
+}
+}
+
+void DocumentPlugin::on_nodeAboutToBeRemoved(ossia::net::node_base* root)
+{
+  if(!root)
+    return;
+  m_telemetry->forgetUnder(*root);
+
+  // Ports keep raw pointers to the nodes and parameters they read and write,
+  // which are destroyed as soon as this returns: the ports that point there
+  // let go of them between two audio ticks, once for the whole removal.
+  const auto& g = m_ctxData->execGraph;
+  const auto& st = m_ctxData->execState;
+  if(!g || !st || !m_base)
+    return;
+
+  // Most removals concern nodes no port points to: they need nothing. A port
+  // whose address just changed may still point there on the execution thread.
+  const auto device = QString::fromStdString(root->get_device().get_name());
+  const auto root_path
+      = QString::fromStdString(root->osc_address()).split('/', Qt::SkipEmptyParts);
+  // The metronome and the count-in are not in the setup.
+  bool pointed
+      = m_ctxData->context.addressesPending || m_ctxData->context.portsOutsideSetup
+        || dynamic_cast<ossia::audio_protocol*>(&root->get_device().get_protocol());
+  auto collect = [&](const auto& ports) {
+    for(const auto& [port, exec] : ports)
+    {
+      if(!port)
+        continue;
+      const auto& addr = port->address().address;
+      // The ports with a pattern are all let go of, and bound again right after.
+      const bool under = mayPointUnder(addr, device, root_path);
+      if(!under && !isPattern(addr))
+        continue;
+      pointed |= under;
+      if(!ossia::contains(m_lostAddresses, addr))
+        m_lostAddresses.push_back(addr);
+    }
+  };
+  collect(m_ctxData->setupContext.inlets);
+  collect(m_ctxData->setupContext.outlets);
+  if(!pointed)
+    return;
+  if(ossia::any_of(m_lostAddresses, isPattern))
+    requestRebind();
+
+  std::vector<const void*> nodes, params;
+  collectTree(*root, nodes, params);
+  ossia::sort(nodes);
+  ossia::sort(params);
+
+  // Filled between the ticks, without allocating there.
+  std::vector<const ossia::net::parameter_base*> lostByStates;
+  lostByStates.reserve(params.size());
+  auto goneFromState = [&](const ossia::net::parameter_base& p) {
+    if(!std::binary_search(params.begin(), params.end(), (const void*)&p))
+      return false;
+    if(!ossia::contains(lostByStates, &p))
+      lostByStates.push_back(&p);
+    return true;
+  };
+
+  auto drop = [&] {
+    // Those that bind ports to these nodes must not run once they are gone.
+    m_ctxData->runAudioCommands();
+    auto refers = [&](const ossia::destination_t& dest) {
+      if(auto x = dest.target<ossia::net::parameter_base*>())
+        return std::binary_search(params.begin(), params.end(), (const void*)*x);
+      if(auto x = dest.target<ossia::net::node_base*>())
+        return std::binary_search(nodes.begin(), nodes.end(), (const void*)*x);
+      return bool(dest.target<ossia::traversal::path>());
+    };
+    bool dirty = false;
+    auto forget = [&](auto& port) {
+      if(refers(port.address))
+      {
+        st->unregister_port(port);
+        port.address = {};
+        dirty = true;
+      }
+    };
+    for(auto node : g->get_nodes())
+    {
+      ossia::for_each_inlet(*node, forget);
+      ossia::for_each_outlet(*node, forget);
+      if(auto state = dynamic_cast<ossia::nodes::state_writer*>(node))
+        removeMessages(state->data, goneFromState);
+    }
+    if(dirty)
+      g->mark_dirty();
+  };
+
+  auto& engine = m_context.app.guiApplicationPlugin<Audio::ApplicationPlugin>().audio;
+  if(engine)
+    engine->run_between_ticks(drop);
+  else
+    drop();
+  m_ctxData->context.addressesPending = false;
+
+  for(auto p : lostByStates)
+    if(auto addr = State::Address::fromString(
+           QString::fromStdString(ossia::net::address_string_from_node(*p)));
+       addr && !ossia::contains(m_lostByStates, *addr))
+      m_lostByStates.push_back(*std::move(addr));
+}
+
+void DocumentPlugin::on_nodeAboutToBeRenamed(ossia::net::node_base* node)
+{
+  const auto& g = m_ctxData->execGraph;
+  const auto& st = m_ctxData->execState;
+  if(!node || !g || !st || !m_base)
+    return;
+
+  const auto device = QString::fromStdString(node->get_device().get_name());
+  bool matched = m_ctxData->context.portsPending;
+  auto collect = [&](const auto& ports) {
+    for(const auto& [port, exec] : ports)
+    {
+      if(!port || !isPattern(port->address().address))
+        continue;
+      matched |= isPatternOn(port->address().address, device);
+      if(!ossia::contains(m_lostAddresses, port->address().address))
+        m_lostAddresses.push_back(port->address().address);
+    }
+  };
+  collect(m_ctxData->setupContext.inlets);
+  collect(m_ctxData->setupContext.outlets);
+  if(!matched)
+    return;
+
+  auto drop = [&] {
+    m_ctxData->runAudioCommands();
+    bool dirty = false;
+    auto forget = [&](auto& port) {
+      if(!port.address.template target<ossia::traversal::path>())
+        return;
+      st->unregister_port(port);
+      port.address = {};
+      dirty = true;
+    };
+    for(auto n : g->get_nodes())
+    {
+      ossia::for_each_inlet(*n, forget);
+      ossia::for_each_outlet(*n, forget);
+    }
+    if(dirty)
+      g->mark_dirty();
+  };
+  auto& engine = m_context.app.guiApplicationPlugin<Audio::ApplicationPlugin>().audio;
+  if(engine)
+    engine->run_between_ticks(drop);
+  else
+    drop();
+  m_ctxData->context.portsPending = false;
+  requestRebind();
+}
+
+void DocumentPlugin::requestRebind()
+{
+  if(!m_base || m_rebindPending || (m_lostAddresses.empty() && m_lostByStates.empty()))
+    return;
+  // Once the nodes under the one that came back are there too
+  m_rebindPending = true;
+  QTimer::singleShot(0, this, [this] {
+    m_rebindPending = false;
+    rebindRestoredPorts();
+  });
+}
+
+void DocumentPlugin::rebindRestoredPorts()
+{
+  if(!m_base || !m_ctxData->execState)
+    return;
+
+  auto& setup = m_ctxData->setupContext;
+  ossia::remove_erase_if(m_lostAddresses, [&](const State::Address& addr) {
+    if(!isPattern(addr)
+       && !Execution::findNode(*m_ctxData->execState, addr))
+      return false;
+    auto rebind = [&](const auto& ports) {
+      for(const auto& [port, exec] : ports)
+        if(port && port->address().address == addr)
+          setup.rebind(port);
+    };
+    rebind(setup.inlets);
+    rebind(setup.outlets);
+    return true;
+  });
+
+  const auto lost = m_lostByStates.size();
+  ossia::remove_erase_if(m_lostByStates, [&](const State::Address& addr) {
+    return bool(Execution::findNode(*m_ctxData->execState, addr));
+  });
+  if(m_lostByStates.size() == lost)
+    return;
+  auto& model = score::DocumentPlugin::context().document.model();
+  for(auto state : model.findChildren<Scenario::StateModel*>())
+    if(auto c = score::findComponent<StateComponent>(state->components()))
+      c->rebuildNow();
 }
 
 bool DocumentPlugin::unregisterDevice(ossia::net::device_base* d)
@@ -456,6 +750,8 @@ void DocumentPlugin::clear()
 {
   if(m_telemetry)
     m_telemetry->executionStopped();
+  m_lostAddresses.clear();
+  m_lostByStates.clear();
 
   if(m_ctxData)
   {
@@ -611,6 +907,14 @@ void DocumentPlugin::registerAction(ExecutionAction& act)
 
 void DocumentPlugin::on_deviceAdded(Device::DeviceInterface* dev)
 {
+  // The audio device is followed from the start, in or out of the list.
+  if(dev == audio_device)
+    return;
+  followDevice(dev);
+}
+
+void DocumentPlugin::followDevice(Device::DeviceInterface* dev)
+{
   // Also for an unconnected device: its ossia device arrives later through
   // deviceChanged.
   connect(
@@ -620,6 +924,18 @@ void DocumentPlugin::on_deviceAdded(Device::DeviceInterface* dev)
   connect(
       dev, &Device::DeviceInterface::deviceClearing, this,
       [this](ossia::net::device_base* d) { onDeviceChanged(d, nullptr); });
+  connect(
+      dev, &Device::DeviceInterface::nodeAboutToBeRemoved, this,
+      &DocumentPlugin::on_nodeAboutToBeRemoved, Qt::DirectConnection);
+  connect(
+      dev, &Device::DeviceInterface::nodeAboutToBeRenamed, this,
+      &DocumentPlugin::on_nodeAboutToBeRenamed, Qt::DirectConnection);
+  connect(
+      dev, &Device::DeviceInterface::pathAdded, this, &DocumentPlugin::requestRebind);
+  if(auto audio = qobject_cast<Dataflow::AudioDevice*>(dev))
+    connect(
+        audio, &Dataflow::AudioDevice::portsChanged, this,
+        &DocumentPlugin::requestRebind);
   // A device that comes back gets its nodes after it says it changed, and some
   // only learn their namespace later on.
   connect(
@@ -646,6 +962,8 @@ void DocumentPlugin::requestExpressionUpdate()
 void DocumentPlugin::onDeviceChanged(
     ossia::net::device_base* old_dev, ossia::net::device_base* new_dev)
 {
+  if(old_dev)
+    m_telemetry->forgetUnder(old_dev->get_root_node());
   const bool removed = old_dev && unregisterDevice(old_dev);
   const bool added = new_dev && registerDevice(new_dev);
 

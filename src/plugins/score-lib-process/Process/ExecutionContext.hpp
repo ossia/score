@@ -293,6 +293,14 @@ struct SCORE_LIB_PROCESS_EXPORT Context
   //! Declared last: ContextData initialises Context positionally.
   //! UI thread only.
   bool retired = false;
+
+  //! Whether the execution queue may still hold a change of address of a port,
+  //! with a pointer to the node it binds. UI thread only.
+  mutable bool addressesPending = false;
+
+  //! Whether recorders are bound to addresses, by ports that SetupContext does
+  //! not have. UI thread only.
+  mutable bool portsOutsideSetup = false;
 };
 
 }
