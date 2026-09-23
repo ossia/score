@@ -2,6 +2,7 @@
 #include <Process/Execution/TelemetryInterface.hpp>
 
 #include <ossia/dataflow/telemetry.hpp>
+#include <ossia/detail/hash_map.hpp>
 
 #include <QPointer>
 
@@ -28,6 +29,11 @@ namespace ossia
 class graph_node;
 struct audio_inlet;
 struct audio_outlet;
+class virtual_audio_parameter;
+namespace net
+{
+class node_base;
+}
 }
 namespace Execution
 {
@@ -40,6 +46,7 @@ class DocumentPlugin;
  * Views ask for a meter and keep the handle; the meters stay theirs across
  * stops and starts. While the execution runs and updates are enabled, the
  * levels are read at the document's coarse update rate and updated() fires.
+ * The playheads do not depend on the setting.
  */
 class SCORE_PLUGIN_ENGINE_EXPORT Telemetry final : public TelemetryInterface
 {
@@ -62,6 +69,9 @@ public:
   //! Every hardware input, or every hardware output after the master gain.
   Meter meterHardwareInputs();
   Meter meterHardwareOutputs();
+  //! What the graph writes to a virtual port of the audio device. The meter
+  //! goes silent if the port is removed.
+  Meter meterVirtualPort(ossia::virtual_audio_parameter& port);
   void release(Meter m);
 
   //! The levels since the previous update, or nullptr when there are none:
@@ -71,6 +81,8 @@ public:
   //! Sample rate of the latest update, for turning frames into time.
   int sampleRate() const noexcept;
 
+  //! Whether the time each process takes is measured.
+  bool benchEnabled() const noexcept;
   //! Share of the real time a process took to run since the previous update,
   //! 1 being all of it; negative when it is not measured. Processes are
   //! measured while the benchmark setting is on.
@@ -97,6 +109,8 @@ private:
     std::weak_ptr<ossia::graph_node> node;
     ossia::audio_inlet* ossia_inlet{};
     ossia::audio_outlet* ossia_outlet{};
+    //! A virtual port, until it is removed.
+    ossia::virtual_audio_parameter* param{};
     bool attached{};
   };
 
@@ -115,8 +129,10 @@ private:
     uint32_t generation{};
   };
 
-  Meter subscribe(ossia::telemetry::tap_kind kind, const Process::Port* port, bool inlet);
-  bool benchEnabled() const noexcept;
+  Meter subscribe(
+      ossia::telemetry::tap_kind kind, const Process::Port* port, bool inlet,
+      ossia::virtual_audio_parameter* param = nullptr);
+  void parameterRemoved(const ossia::net::node_base& node);
   //! Follows the process nodes of the running graph; false when the arena
   //! has no room left for them.
   bool syncBenches();
@@ -126,6 +142,8 @@ private:
   void teardown();
   void attach(int index);
   void detach(int index);
+  //! Whether the running port its tap is on is still the one of its port.
+  bool attachedToPort(const Subscription& s) const;
   void read();
   uint64_t publishInterval() const noexcept;
 
@@ -135,6 +153,8 @@ private:
   std::vector<int> m_free;
   std::vector<Bench> m_benches;
   std::vector<int> m_freeBenches;
+  ossia::hash_map<const ossia::graph_node*, int> m_benchOfNode;
+  ossia::hash_map<const Process::ProcessModel*, int> m_benchOfProcess;
   std::vector<PlayheadSub> m_playheads;
   std::vector<int> m_freePlayheads;
 
