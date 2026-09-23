@@ -12,6 +12,7 @@
 #include <nano_signal_slot.hpp>
 
 #include <utility>
+#include <string>
 #include <vector>
 
 class QLabel;
@@ -48,8 +49,10 @@ namespace Mixer
 {
 //! Asks for a new mapped or virtual port of the audio device and adds it,
 //! showing the device in the device explorer first if it is not there yet.
+//! `kind` ("in", "out" or "virtual") is the one the dialog proposes.
 void addAudioPort(
-    const score::DocumentContext& ctx, Dataflow::AudioDevice& dev, QWidget* parent);
+    const score::DocumentContext& ctx, Dataflow::AudioDevice& dev, QWidget* parent,
+    const std::string& kind = "in");
 
 enum class StripWidth
 {
