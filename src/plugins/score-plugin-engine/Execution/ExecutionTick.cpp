@@ -52,6 +52,9 @@ struct AudioTickHelper
     {
       m_actions.push_back(&act);
     }
+    // The master gain may have changed while nothing played.
+    if(m_proto)
+      m_proto->reset_main_gain_ramp();
   }
 
   ~AudioTickHelper()
@@ -227,6 +230,9 @@ struct AudioTickHelper
     if(!held)
       main_tick(t);
 
+    // Before the actions: the library preview is not part of the mix.
+    m_proto->apply_main_gain(t);
+
     for(auto act : m_actions)
       act->endTick(t);
   }
@@ -246,6 +252,12 @@ struct AudioTickHelper
 
   mutable std::optional<uint64_t> m_prev_frame;
 };
+}
+
+void resetGainRamps(const Execution::DocumentPlugin& plug)
+{
+  if(auto proto = plug.audioProto())
+    proto->reset_main_gain_ramp();
 }
 
 Audio::tick_fun makeExecutionTick(

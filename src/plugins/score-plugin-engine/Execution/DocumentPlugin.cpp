@@ -558,7 +558,7 @@ const ExecutionController& DocumentPlugin::executionController() const noexcept
   return m_context.app.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
 }
 
-std::shared_ptr<ossia::audio_protocol> DocumentPlugin::audioProto()
+std::shared_ptr<ossia::audio_protocol> DocumentPlugin::audioProto() const
 {
   auto dev = audio_device->sharedDevice();
   auto proto

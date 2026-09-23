@@ -220,6 +220,7 @@ void Clock::resume_impl()
   m_paused = false;
   m_default.resume(*this->scenario);
 
+  Execution::resetGainRamps(m_plug);
   setTick(*e, runningTick());
 }
 
