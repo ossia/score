@@ -18,6 +18,7 @@
 
 #include <Execution/BaseScenarioComponent.hpp>
 #include <Execution/DocumentPlugin.hpp>
+#include <Execution/Telemetry.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/selection/SelectionStack.hpp>
@@ -313,7 +314,7 @@ spl0 = 0;
     tk.start_sample = 0;
     tk.length_sample = state.bufferSize;
     it->second->node->run(tk, ossia::exec_state_facade{&state});
-    QMetaObject::invokeMethod(&doc->context().coarseUpdateTimer, "timeout");
+    plug.telemetry().updated();
 
     CHECK(shown[1] == 1.);
     CHECK(shown[70] == 70.);
