@@ -78,3 +78,26 @@ SCORE_COMMAND_DECL_T(Process::SetGain)
 
 PROPERTY_COMMAND_T(Process, SetPan, AudioOutlet::p_pan, "Set port pan")
 SCORE_COMMAND_DECL_T(Process::SetPan)
+
+namespace Process
+{
+//! The kind of upmix and its channel count, as one step.
+class SCORE_LIB_PROCESS_EXPORT SetUpmix final : public score::Command
+{
+  SCORE_COMMAND_DECL(Process::CommandFactoryName(), SetUpmix, "Set port upmix")
+public:
+  SetUpmix(const Process::AudioOutlet& p, int mode, int channels);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+protected:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+private:
+  Path<Process::AudioOutlet> m_model;
+  int m_oldMode{}, m_oldChannels{};
+  int m_newMode{}, m_newChannels{};
+};
+}

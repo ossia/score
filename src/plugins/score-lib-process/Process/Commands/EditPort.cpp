@@ -53,4 +53,33 @@ void ChangePortSettings::deserializeImpl(DataStreamOutput& s)
 {
   s >> m_model >> m_old >> m_new;
 }
+
+SetUpmix::SetUpmix(const Process::AudioOutlet& p, int mode, int channels)
+    : m_model{p}
+    , m_oldMode{p.upmixMode()}
+    , m_oldChannels{p.upmixChannels()}
+    , m_newMode{mode}
+    , m_newChannels{channels}
+{
+}
+
+void SetUpmix::undo(const score::DocumentContext& ctx) const
+{
+  m_model.find(ctx).setUpmix(m_oldMode, m_oldChannels);
+}
+
+void SetUpmix::redo(const score::DocumentContext& ctx) const
+{
+  m_model.find(ctx).setUpmix(m_newMode, m_newChannels);
+}
+
+void SetUpmix::serializeImpl(DataStreamInput& s) const
+{
+  s << m_model << m_oldMode << m_oldChannels << m_newMode << m_newChannels;
+}
+
+void SetUpmix::deserializeImpl(DataStreamOutput& s)
+{
+  s >> m_model >> m_oldMode >> m_oldChannels >> m_newMode >> m_newChannels;
+}
 }

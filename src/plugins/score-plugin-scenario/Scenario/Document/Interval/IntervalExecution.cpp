@@ -144,21 +144,6 @@ IntervalComponentBase::IntervalComponentBase(
   con(interval(), &Scenario::IntervalModel::liveMutedChanged, this, update_mute);
   con(interval(), &Scenario::IntervalModel::soloMutedChanged, this, update_mute);
 
-  con(*interval().outlet, &Process::AudioOutlet::panChanged, this,
-      [&](const Process::pan_weight& w) {
-    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
-    if(m_ossia_interval)
-      in_exec([pan = ossia::double_vector(w.begin(), w.end()),
-               itv = m_ossia_interval]() mutable {
-        OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-        auto& audio_out
-            = static_cast<ossia::nodes::interval*>(itv->node.get())->audio_out;
-        // A swap: the previous weights are freed with this closure, off the
-        // audio thread.
-        audio_out.swap_pan(pan);
-      });
-  });
-
   if(scenar)
   {
     con(*interval().outlet, &Process::AudioOutlet::propagateChanged, this,
@@ -393,11 +378,6 @@ void IntervalComponent::onSetup(
 
   if(!interval().graphal())
   {
-    auto& audio_out
-        = static_cast<ossia::nodes::interval*>(m_ossia_interval->node.get())->audio_out;
-    const auto weights = m_interval->outlet->pan();
-    audio_out.set_pan({weights.begin(), weights.end()});
-
     m_ossia_interval->set_min_duration(dur.minDuration);
     m_ossia_interval->set_max_duration(dur.maxDuration);
     m_ossia_interval->set_speed(dur.speed);
