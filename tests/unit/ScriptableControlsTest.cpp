@@ -32,6 +32,7 @@
 #include <ossia/editor/curve/curve.hpp>
 #include <Device/Node/DeviceNode.hpp>
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
+#include <Explorer/Settings/ExplorerModel.hpp>
 #include <Execution/DocumentPlugin.hpp>
 #include <Process/ExecutionFunctions.hpp>
 #include <JS/Qml/ScriptableNames.hpp>
@@ -129,6 +130,15 @@ using score::test::base_scenario;
 using score::test::control_named;
 using score::test::run_exec;
 using score::test::some_state;
+
+//! The ports of a process, to give it one that its own controls do not have
+struct PortsAccess : Process::ProcessModel
+{
+  static Process::Outlets& outlets(Process::ProcessModel& p)
+  {
+    return p.*(&PortsAccess::m_outlets);
+  }
+};
 
 void settle()
 {
@@ -559,6 +569,79 @@ TEST_CASE("a process with state beyond its controls is snapshotted as its contro
     auto json = msgs[0].value.target<std::string>();
     REQUIRE(json);
     REQUIRE(*json == Process::stateBeyondControls(*proc).toStdString());
+  });
+}
+
+TEST_CASE("an exposed control outlet has the values played")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& set = ctx.settings<Explorer::Settings::Model>();
+    const bool localTree = set.getLocalTree();
+    set.setLocalTree(true);
+    {
+      auto doc = score::test::new_document(ctx);
+      auto proc = score::test::add_process(*doc, smooth_uuid, {});
+      REQUIRE(proc);
+
+      auto out = new Process::ControlOutlet{
+          QStringLiteral("Meter"), Id<Process::Port>{4242}, proc};
+      out->setValue(0.25f);
+      out->setExposed(QStringLiteral("meter"));
+      PortsAccess::outlets(*proc).push_back(out);
+      proc->outletsChanged();
+
+      ossia::net::parameter_base* param{};
+      SECTION("score:/controls")
+      {
+        CommandDispatcher<> disp{doc->context().commandStack};
+        disp.submit<Process::SetPortScriptable>(*out, true);
+        auto node
+            = local_node(*doc, "/" + LocalTree::scriptableAddress(*out).path.join('/'));
+        REQUIRE(node);
+        param = node->get_parameter();
+      }
+      SECTION("the tree of the intervals")
+      {
+        auto find = [](auto& self, ossia::net::node_base& n) -> ossia::net::node_base* {
+          if(n.get_name() == "meter")
+            if(auto value = n.find_child(std::string_view{"value"}))
+              return value;
+          for(auto* child : n.children_copy())
+            if(auto res = self(self, *child))
+              return res;
+          return nullptr;
+        };
+        auto& dev = doc->context().plugin<LocalTree::DocumentPlugin>().device();
+        auto node = find(find, dev.get_root_node());
+        REQUIRE(node);
+        param = node->get_parameter();
+      }
+      REQUIRE(param);
+      REQUIRE(param->value() == ossia::value{0.25f});
+      const auto edits = doc->commandStack().currentIndex();
+
+      for(float v : {0.5f, 0.75f})
+      {
+        out->setExecutionValue(v);
+        settle();
+        CHECK(param->value() == ossia::value{v});
+      }
+      CHECK(out->value() == ossia::value{0.25f});
+      CHECK(doc->commandStack().currentIndex() == edits);
+
+      // It still follows the document
+      out->setValue(0.125f);
+      settle();
+      CHECK(param->value() == ossia::value{0.125f});
+
+      // Its node is gone, and what plays goes nowhere
+      PortsAccess::outlets(*proc).pop_back();
+      proc->outletsChanged();
+      out->setExecutionValue(0.5f);
+      settle();
+      delete out;
+    }
+    set.setLocalTree(localTree);
   });
 }
 
