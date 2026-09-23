@@ -10,6 +10,7 @@
 
 #include <Effect/EffectLayer.hpp>
 #include <Process/Dataflow/Port.hpp>
+#include <Scenario/Settings/ScenarioSettingsModel.hpp>
 
 #include <ossia/network/value/value_conversion.hpp>
 
@@ -139,8 +140,37 @@ TEST_CASE(
       double* chans[2]{l.data(), r.data()};
       ysfx_process_double(y, chans, chans, 2, 2, 64);
       REQUIRE(ysfx_slider_get_value(y, 3) == 42.);
+
+      auto* meter
+          = qobject_cast<Process::ControlInlet*>(proc->inlet(Id<Process::Port>(3 + 4)));
+      REQUIRE(meter);
+      int shown = 0;
+      const auto counter = QObject::connect(
+          meter, &Process::ControlInlet::executionValueChanged, meter,
+          [&] { shown++; });
       win->repaint();
       spin(50);
+      CHECK(shown > 0);
+
+      // Not with the updates of the views by the execution off, where an edit
+      // still is one
+      auto& settings = ctx.settings<Scenario::Settings::Model>();
+      const bool saved = settings.getExecutionUpdate();
+      settings.setExecutionUpdate(false);
+      shown = 0;
+      ysfx_process_double(y, chans, chans, 2, 2, 64);
+      const double before = ysfx_slider_get_value(y, 0);
+      const QPointF pos{50, 50};
+      QWheelEvent wheel{
+          pos,           win->mapToGlobal(pos), QPoint{}, QPoint{0, 120}, Qt::NoButton,
+          Qt::NoModifier, Qt::NoScrollPhase,     false};
+      QApplication::sendEvent(win, &wheel);
+      win->repaint();
+      spin(50);
+      CHECK(shown == 0);
+      CHECK(control(*proc, 1) == before + 1.);
+      settings.setExecutionUpdate(saved);
+      QObject::disconnect(counter);
     }
     CHECK(control(*proc, 4) == 0.);
 
