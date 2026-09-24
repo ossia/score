@@ -83,6 +83,19 @@ void collectParameters(
 }
 }
 
+// The gain the user gave a port, saved with the document.
+static void applyGain(ossia::net::node_base& node, const ossia::extended_attributes& attr)
+{
+  auto it = attr.find("audio-gain");
+  if(it == attr.end())
+    return;
+  auto p = dynamic_cast<ossia::audio_parameter*>(node.get_parameter());
+  if(!p)
+    return;
+  if(auto g = ossia::any_cast<double>(&it->second))
+    p->push_value(float(*g));
+}
+
 void AudioDevice::publishPorts(const std::function<void()>& change)
 {
   if(!m_protocol)
@@ -138,6 +151,7 @@ void AudioDevice::addAddress(const Device::FullAddressSettings& settings)
       if(settings.value.valid())
         if(auto p = node->get_parameter())
           p->set_value(settings.value);
+      applyGain(*node, settings.extendedAttributes);
     }
   }
   if(!m_batching)
@@ -147,12 +161,28 @@ void AudioDevice::addAddress(const Device::FullAddressSettings& settings)
 void AudioDevice::updateAddress(
     const State::Address& currentAddr, const Device::FullAddressSettings& settings)
 {
+  // The gain may be automated: only what the user changed applies.
+  auto savedGain = [](const ossia::extended_attributes& attr) {
+    auto it = attr.find("audio-gain");
+    auto g = it != attr.end() ? ossia::any_cast<double>(&it->second) : nullptr;
+    return g ? *g : 1.;
+  };
+  const auto saved = m_customAddresses.find(currentAddr.path);
+  const bool sameGain
+      = saved != m_customAddresses.end()
+        && savedGain(saved->second.extendedAttributes)
+               == savedGain(settings.extendedAttributes);
+
+  if(settings.address.path != currentAddr.path)
+    this->m_customAddresses.erase(currentAddr.path);
   this->m_customAddresses[settings.address.path] = settings;
   if(auto dev = getDevice())
   {
     if(auto node = Device::findNodeFromPath(currentAddr.path, *dev))
     {
       publishPorts(setupNode(*node, settings.extendedAttributes));
+      if(!sameGain)
+        applyGain(*node, settings.extendedAttributes);
 
       auto newName = settings.address.path.last();
       if(!latin_compare(newName, node->get_name()))
@@ -164,6 +194,23 @@ void AudioDevice::updateAddress(
     }
   }
   portsChanged();
+}
+
+void AudioDevice::setGain(const State::Address& addr, double gain)
+{
+  auto& saved = m_customAddresses[addr.path];
+  saved.address = addr;
+  saved.extendedAttributes["audio-gain"] = gain;
+  if(auto dev = getDevice())
+  {
+    if(auto node = Device::findNodeFromPath(addr.path, *dev))
+    {
+      auto x = node->get_extended_attributes();
+      x["audio-gain"] = gain;
+      node->set_extended_attributes(x);
+      applyGain(*node, x);
+    }
+  }
 }
 
 void AudioDevice::removeNode(const State::Address& currentAddr)
@@ -206,10 +253,22 @@ void AudioDevice::disconnect()
   deviceChanged(d.get(), nullptr);
   m_dev.reset();
   m_protocol = nullptr;
+  m_builtFor.reset();
 }
 
 bool AudioDevice::reconnect()
 {
+  auto& engine
+      = score::GUIAppContext().guiApplicationPlugin<Audio::ApplicationPlugin>().audio;
+
+  // The tree depends on the engine and its channels only: when those did not
+  // change, e.g. when the device is shown in the explorer while it plays,
+  // there is nothing to rebuild, and rebuilding would stop the audio.
+  if(m_dev && m_protocol && engine && engine == m_builtFor.lock()
+     && engine->effective_inputs == m_builtInputs
+     && engine->effective_outputs == m_builtOutputs)
+    return true;
+
   const auto old_dev = m_dev.get();
 
   struct announce_on_exit
@@ -232,9 +291,6 @@ bool AudioDevice::reconnect()
       self.changed();
     }
   } announce{*this};
-
-  auto& engine
-      = score::GUIAppContext().guiApplicationPlugin<Audio::ApplicationPlugin>().audio;
 
   // Park the audio thread on the default tick and wait for it to get there:
   // it must not be walking the tree we are about to destroy.
@@ -264,6 +320,9 @@ bool AudioDevice::reconnect()
       return false;
 
     m_protocol->setup_tree(engine->effective_inputs, engine->effective_outputs);
+    m_builtFor = engine;
+    m_builtInputs = engine->effective_inputs;
+    m_builtOutputs = engine->effective_outputs;
 
     // Recreate the custom addresses that were lost in disconnect()
     for(auto& [k, v] : this->m_customAddresses)
@@ -284,11 +343,15 @@ bool AudioDevice::reconnect()
         if(node)
           (void)setupNode(*node, v.extendedAttributes);
       }
+      if(!node)
+        continue;
 
-      // The value saved in the document, e.g. the master volume.
-      if(node && v.value.valid())
+      // The value saved in the document, e.g. the master volume, then the
+      // gain set since, as in addAddress.
+      if(v.value.valid())
         if(auto p = node->get_parameter())
           p->set_value(v.value);
+      applyGain(*node, v.extendedAttributes);
     }
 
     // The output of the metronome and the count-in: the first two outputs
@@ -439,7 +502,10 @@ Device::DeviceInterface* AudioProtocolFactory::makeDevice(
     auto cur = doc->list().audioDevice();
     if(cur)
     {
-      cur->updateSettings(settings);
+      // Showing the device in the explorer hands its own settings back: that
+      // must not reconnect it, which would stop the audio while it plays.
+      if(!(cur->settings() == settings))
+        cur->updateSettings(settings);
       return cur;
     }
     else

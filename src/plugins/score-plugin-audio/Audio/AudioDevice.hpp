@@ -16,6 +16,7 @@
 
 namespace ossia
 {
+class audio_engine;
 class audio_protocol;
 }
 class QLineEdit;
@@ -79,6 +80,10 @@ public:
   ossia::net::device_base* getDevice() const override { return m_dev.get(); }
   ossia::audio_protocol* getProtocol() const { return m_protocol; }
 
+  //! Sets the gain of a port, which the document keeps: it is restored when
+  //! the document is loaded and when the device reconnects.
+  void setGain(const State::Address& addr, double gain);
+
   //! The whole device was rebuilt: every audio_parameter pointer is new.
   void changed() E_SIGNAL(SCORE_PLUGIN_AUDIO_EXPORT, changed)
   //! A mapped or virtual port was added, edited or removed.
@@ -95,6 +100,11 @@ private:
   void disconnect() override;
   void releaseNode(ossia::net::node_base& node) override;
   ossia::audio_protocol* m_protocol{};
+  // What the tree was built for: a restarted engine is another one, even at
+  // the same address.
+  std::weak_ptr<ossia::audio_engine> m_builtFor;
+  int m_builtInputs{-1};
+  int m_builtOutputs{-1};
   std::shared_ptr<ossia::net::generic_device> m_dev;
 
   struct hash
