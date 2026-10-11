@@ -21,6 +21,7 @@
 
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioDevice.hpp>
+#include <Audio/RoutingMatrix.hpp>
 #include <Audio/Settings/Model.hpp>
 #include <Audio/WASAPIMiniAudioInterface.hpp>
 
@@ -35,7 +36,7 @@
 
 #include <QApplication>
 #include <QComboBox>
-#include <QTableWidget>
+#include <QTableView>
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -93,15 +94,13 @@ TEST_CASE(
     std::unique_ptr<Device::AddressDialog> dialog{
         proto->makeAddAddressDialog(*dev, doc->context(), nullptr)};
     REQUIRE(dialog);
-    auto* matrix = dialog->findChild<QTableWidget*>();
+    auto* matrix = static_cast<Audio::RoutingMatrix*>(dialog->findChild<QTableView*>());
     auto* type = dialog->findChild<QComboBox*>();
     REQUIRE(matrix);
     REQUIRE(type);
-    CHECK(matrix->columnCount() == 0); // In: "No device"
-    type->setCurrentIndex(1);         // Out
-    QApplication::processEvents();
-    QApplication::processEvents();
-    CHECK(matrix->columnCount() == system_outputs);
+    CHECK(matrix->cardChannels() == 0); // In: "No device"
+    type->setCurrentIndex(1);            // Out
+    CHECK(matrix->cardChannels() == system_outputs);
 
     // The count saved for the other backends is left alone
     CHECK(set.getDefaultOut() == 0);
