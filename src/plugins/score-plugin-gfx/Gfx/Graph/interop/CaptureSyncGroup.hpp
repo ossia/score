@@ -285,6 +285,29 @@ public:
     return m_stranded.load(std::memory_order_relaxed);
   }
 
+  /// Render thread. Asks every member of the rig to reopen its device, for a
+  /// stream that stopped delivering. Members compare reopenEpoch() with the
+  /// value they saw at init and release themselves when it moved, so the whole
+  /// rig comes down before any member reopens -- a member reopening alone would
+  /// rejoin this group, still holding the stalled captures, instead of a fresh
+  /// one.
+  void requestReopen() noexcept
+  {
+    m_reopenEpoch.fetch_add(1, std::memory_order_acq_rel);
+  }
+  std::uint64_t reopenEpoch() const noexcept
+  {
+    return m_reopenEpoch.load(std::memory_order_acquire);
+  }
+
+  /// The newest capture the producer published, without pinning it the way
+  /// take() does. Any thread. Moves as long as the rig delivers, so the render
+  /// side can tell a stalled rig from one it merely has not sampled yet.
+  std::uint64_t newestGeneration() const noexcept
+  {
+    return m_generation.load(std::memory_order_acquire);
+  }
+
 private:
   /// takeReturned()'s mask width. A slot index at or above this cannot be
   /// handed back, so publish() refuses it.
@@ -418,6 +441,7 @@ private:
 
   CaptureRingEntry m_ring[kDepth]{};
   std::atomic<std::uint64_t> m_generation{0};
+  std::atomic<std::uint64_t> m_reopenEpoch{0};
   std::atomic<std::uint64_t> m_newestComplete{0};
 
   std::atomic<std::uint64_t> m_incomplete{0};

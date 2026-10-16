@@ -219,6 +219,18 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT DMACaptureInputNode : ProcessNode
     m_capturedFrames.store(n, std::memory_order_release);
   }
 
+  /// Times the renderer reopened the device because it stopped delivering
+  /// frames (SCORE_DMACAPTURE_STALL_MS). Readable from any thread, for a status
+  /// display; written by the render thread.
+  std::uint64_t captureReopenCount() const noexcept
+  {
+    return m_reopens.load(std::memory_order_acquire);
+  }
+  void noteCaptureReopen() const noexcept
+  {
+    m_reopens.fetch_add(1, std::memory_order_acq_rel);
+  }
+
   /// Sensor corrections and viewport fitting, written by a control callback on
   /// whatever thread it arrives on and picked up by the renderer when the
   /// generation moves.
@@ -230,6 +242,7 @@ private:
   mutable std::atomic<const char*> m_engagedStrategy{nullptr};
   mutable std::atomic<bool> m_pinUnmet{false};
   mutable std::atomic<std::uint64_t> m_capturedFrames{0};
+  mutable std::atomic<std::uint64_t> m_reopens{0};
   mutable CaptureAdjustSlot m_adjust;
 
 public:
