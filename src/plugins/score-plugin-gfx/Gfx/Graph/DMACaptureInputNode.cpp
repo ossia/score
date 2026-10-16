@@ -13,6 +13,7 @@
 
 #include <QDebug>
 
+#include <algorithm>
 #include <chrono>
 #include <memory>
 
@@ -76,6 +77,12 @@ public:
   {
     auto& rhi = *renderer.state.rhi;
     m_backendKind = rhi.backend();
+
+    // A fresh device: nothing counted yet. The first count noteFrames() sees is
+    // the baseline, not progress, since the counter it reads may belong to the
+    // previous device (the ring outlives a reopen) or to a new rig (restarting
+    // at zero).
+    m_haveFrameCount = false;
 
     // Must be defaultQuad(): score::gfx::quadRenderPass() hardcodes
     // renderer.defaultQuad() for the draw call (TexturedQuad::setupBindings +
@@ -256,6 +263,7 @@ public:
       {
         m_syncGroup = mem.group;
         m_syncMember = mem.member;
+        m_seenReopenEpoch = m_syncGroup->reopenEpoch();
         m_syncGroup->setRetireDepth(
             static_cast<std::size_t>(rhi.resourceLimit(QRhi::FramesInFlight)) + 1u);
       }
@@ -356,6 +364,9 @@ public:
       score::gfx::RenderList& renderer, QRhiResourceUpdateBatch& res,
       score::gfx::Edge*) override
   {
+    if(handleStall(renderer, res))
+      return;
+
     // Live input-resolution change: the capture thread published a new wire
     // geometry into the ring. Rebuild the size-dependent GPU resources at the
     // new size with the same teardown+reinit the RenderList runs on a window
@@ -445,6 +456,142 @@ public:
 
       rebindPlanes();
     }
+  }
+
+  /// Reopening a device that stopped delivering (SCORE_DMACAPTURE_STALL_MS).
+  ///
+  /// A source can go silent with the device still open and no error anywhere:
+  /// a GMSL camera knocked hard enough to drop its link, for one. The capture
+  /// thread then waits forever and the stream stays frozen until the whole
+  /// render list is rebuilt -- which a window resize does, and which is what
+  /// this does for the stalled node alone: close the device and open it again,
+  /// through the same release() + init() the format-change path below uses.
+  /// Closing matters, not just restarting the stream: on FRAMOS's GMSL drivers
+  /// the last close powers the deserializer down, and the open after it is what
+  /// brings the link back.
+  ///
+  /// Render thread only, like everything else in this class. The capture
+  /// thread is not involved: release() stops and joins it as it always does.
+  ///
+  /// In a rig the members must reopen together. They share a correlator that
+  /// lives as long as one of them holds it, so a member reopening while another
+  /// still holds the stalled one would rejoin it, stale slots and all. The member
+  /// that detects the stall raises the group's reopen epoch, every member
+  /// releases when it sees it move, and each reopens kReopenDelayFrames later,
+  /// by which time all of them have let go and the first to open gets a fresh
+  /// correlator. Detection is shared anyway: the rig's count is the group's,
+  /// so any member stopping stops it for all of them.
+  ///
+  /// Returns true when this frame should draw nothing more.
+  bool handleStall(score::gfx::RenderList& renderer, QRhiResourceUpdateBatch& res)
+  {
+    if(m_stallAfter.count() <= 0)
+      return false;
+
+    using clock = std::chrono::steady_clock;
+
+    // Released on an earlier frame: reopen once the rest of the rig let go too.
+    if(m_reopenCountdown >= 0)
+    {
+      if(m_reopenCountdown-- > 0)
+        return true;
+      m_reopenCountdown = -1;
+      qWarning() << "DMA capture: reopening the device";
+      init(renderer, res);
+      // From after the open, which blocks while the device powers up.
+      m_lastProgress = clock::now();
+      return true;
+    }
+
+    const auto now = clock::now();
+    if(m_lastProgress == clock::time_point{})
+    {
+      m_lastProgress = now;
+      return false;
+    }
+
+    // Another member of the rig asked for a reopen.
+    if(m_syncGroup && m_syncGroup->reopenEpoch() != m_seenReopenEpoch)
+    {
+      beginReopen(renderer, false);
+      return true;
+    }
+
+    // Read the producer's count here rather than where update() publishes it:
+    // deciding before this frame's count is in would mistake a slow render
+    // frame -- a pipeline compile, a drain -- for a stalled device, when the
+    // frames kept arriving all along. Side-effect free, unlike take().
+    noteFrames(
+        m_syncGroup ? m_syncGroup->newestGeneration()
+                    : m_ring.latestFrameId.load(std::memory_order_acquire));
+
+    // Until frames arrive and their period is known, the open itself is under
+    // test, and a GMSL sensor takes seconds to come up; after that, a few frame
+    // periods -- which on a sensor still at its 1.5 fps boot rate is seconds too.
+    const bool characterised
+        = !m_awaitingFirstFrame && m_frameInterval.count() > 0;
+    const auto limit
+        = characterised
+              ? std::max<clock::duration>(m_stallAfter, 6 * m_frameInterval)
+              : clock::duration{m_firstFrameAfter};
+    if(now - m_lastProgress < limit || now < m_nextAttempt)
+      return false;
+
+    if(m_awaitingFirstFrame)
+    {
+      // The last reopen produced nothing either: the device is gone rather than
+      // stalled, so back off instead of reopening it in a loop.
+      m_failedReopens = std::min(m_failedReopens + 1, 5);
+      m_nextAttempt = now + std::chrono::seconds{1 << m_failedReopens};
+    }
+    qWarning() << "DMA capture: no new frame for"
+               << std::chrono::duration_cast<std::chrono::milliseconds>(
+                      now - m_lastProgress)
+                      .count()
+               << "ms, reopening the device";
+    beginReopen(renderer, true);
+    return true;
+  }
+
+  void beginReopen(score::gfx::RenderList& renderer, bool initiator)
+  {
+    if(initiator && m_syncGroup)
+      m_syncGroup->requestReopen();
+    this->node.noteCaptureReopen();
+    release(renderer);
+    m_reopenCountdown = kReopenDelayFrames;
+    m_awaitingFirstFrame = true;
+  }
+
+  /// Called with the producer's frame count once per update(). Render thread.
+  void noteFrames(std::uint64_t count) noexcept
+  {
+    if(!m_haveFrameCount)
+    {
+      m_haveFrameCount = true;
+      m_lastFrameCount = count;
+      return;
+    }
+    if(count == m_lastFrameCount)
+      return;
+
+    const auto now = std::chrono::steady_clock::now();
+    if(!m_awaitingFirstFrame)
+    {
+      // Per captured frame, not per render frame: after a slow render frame the
+      // count has moved by several, and the gap divided by all of them is still
+      // the device's period. A count that went backwards is a new producer.
+      const auto frames = count > m_lastFrameCount ? count - m_lastFrameCount : 1u;
+      const auto period = (now - m_lastProgress) / std::int64_t(frames);
+      m_frameInterval = m_frameInterval.count() == 0
+                            ? period
+                            : (m_frameInterval * 7 + period) / 8;
+    }
+    m_lastFrameCount = count;
+    m_lastProgress = now;
+    m_awaitingFirstFrame = false;
+    m_failedReopens = 0;
+    m_nextAttempt = {};
   }
 
   /// The viewport this node's first output edge draws into, or an invalid size
@@ -592,6 +739,9 @@ public:
     }
     if(m_backend)
       m_backend.reset();
+    // The group is owned by the rig the backend held, which may have gone with
+    // it. init() sets it again when the reopened backend joins a rig.
+    m_syncGroup = nullptr;
     for(auto& p : m_p)
       p.second.release();
     m_p.clear();
@@ -645,6 +795,27 @@ private:
   QSize m_lastRenderSize;
   Video::VideoMetadata m_metadata;
 
+  // Stall recovery, see handleStall(). SCORE_DMACAPTURE_STALL_MS unset or 0
+  // leaves it off, and the node behaves exactly as before.
+  const std::chrono::milliseconds m_stallAfter{
+      qEnvironmentVariableIntValue("SCORE_DMACAPTURE_STALL_MS")};
+  const std::chrono::milliseconds m_firstFrameAfter{[] {
+    bool ok{};
+    const int v = qEnvironmentVariableIntValue("SCORE_DMACAPTURE_STALL_FIRST_MS", &ok);
+    return ok && v > 0 ? v : 8000;
+  }()};
+  /// Frames between a member releasing and reopening: long enough for every
+  /// member of the rig to have released.
+  static constexpr int kReopenDelayFrames = 2;
+  int m_reopenCountdown{-1};
+  bool m_haveFrameCount{false};
+  bool m_awaitingFirstFrame{true};
+  int m_failedReopens{0};
+  std::uint64_t m_lastFrameCount{0};
+  std::uint64_t m_seenReopenEpoch{0};
+  std::chrono::steady_clock::time_point m_lastProgress{};
+  std::chrono::steady_clock::time_point m_nextAttempt{};
+  std::chrono::steady_clock::duration m_frameInterval{};
 };
 
 DMACaptureInputNode::DMACaptureInputNode()
