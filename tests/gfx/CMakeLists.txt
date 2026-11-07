@@ -1036,6 +1036,9 @@ score_add_gfx_test(multi_window       MultiWindowOutput.cpp)
 # freedesktop inhibition survives replies that arrive after a release.
 score_add_gfx_test(idle_inhibitor GfxIdleInhibitor.cpp)
 
+# The Vulkan device score creates enables the extensions QRhi relies on.
+score_add_gfx_test(shared_device_extensions GfxSharedDeviceExtensions.cpp)
+
 # Randomised sequences of the window disruptions a user can inflict -- hide,
 # re-show, resize, render-size override, full screen -- across all three output
 # modes and both clocks. The paths that set m_running / m_hasSwapChain /
