@@ -3647,3 +3647,8 @@ if(TARGET score_plugin_recording)
     PLUGINS score_plugin_recording score_plugin_midi score_plugin_automation
       score_plugin_curve)
 endif()
+
+score_add_test(test_unit_gfx_node_profiler
+  SOURCES GfxNodeProfilerTest.cpp
+  PLUGINS score_plugin_gfx
+  LIBS ${QT_PREFIX}::Gui ${QT_PREFIX}::GuiPrivate)
