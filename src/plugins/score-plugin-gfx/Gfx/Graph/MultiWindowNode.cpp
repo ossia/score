@@ -1246,11 +1246,13 @@ private:
 // --- MultiWindowNode implementation ---
 
 MultiWindowNode::MultiWindowNode(
-    Configuration conf, const std::vector<Gfx::OutputMapping>& mappings)
+    Configuration conf, const std::vector<Gfx::OutputMapping>& mappings,
+    QSize canvasSize)
     : OutputNode{}
     , m_conf{conf}
     , m_mappings{mappings}
     , m_windowVisible(mappings.size(), 1)
+    , m_canvasSize{canvasSize}
 {
   input.push_back(new Port{this, {}, Types::Image, {}});
 }
@@ -1274,9 +1276,10 @@ bool MultiWindowNode::canRender() const
 
 void MultiWindowNode::setRenderSize(QSize sz)
 {
-  if(!m_renderState)
-    return;
   if(sz.width() < 1 || sz.height() < 1)
+    return;
+  m_canvasSize = sz;
+  if(!m_renderState)
     return;
   if(sz == m_renderState->renderSize)
     return;
@@ -2192,11 +2195,11 @@ void MultiWindowNode::createOutput(score::gfx::OutputConfiguration conf)
   // by every window's swap chain as well as by the offscreen target.
 #if defined(__APPLE__)
   m_renderState
-      = score::gfx::createRenderState(conf.graphicsApi, QSize{1280, 720}, nullptr);
+      = score::gfx::createRenderState(conf.graphicsApi, m_canvasSize, nullptr);
 #else
   const QSurfaceFormat windowFormat = Window{conf.graphicsApi}.format();
   m_renderState = score::gfx::createRenderState(
-      conf.graphicsApi, QSize{1280, 720}, nullptr, SharedDeviceMode::Owned,
+      conf.graphicsApi, m_canvasSize, nullptr, SharedDeviceMode::Owned,
       &windowFormat);
 #endif
   if(!m_renderState || !m_renderState->rhi)
