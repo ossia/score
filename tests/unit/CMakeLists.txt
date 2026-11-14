@@ -3911,6 +3911,10 @@ foreach(_t test_unit_step_gate_release test_unit_patternist_robustness test_unit
   endif()
 endforeach()
 
+score_add_test(test_unit_profiler
+  SOURCES ProfilerTest.cpp
+  PLUGINS score_plugin_engine)
+
 score_add_test(test_unit_gfx_node_profiler
   SOURCES GfxNodeProfilerTest.cpp
   PLUGINS score_plugin_gfx
