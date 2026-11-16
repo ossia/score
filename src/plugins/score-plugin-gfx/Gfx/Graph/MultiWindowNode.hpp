@@ -163,6 +163,8 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT MultiWindowNode : OutputNode
   //! Whether a setMaps() load has not reached its output yet.
   bool mapsLoading() const noexcept { return m_mapsLoading > 0; }
   void setQuality(int windowIndex, const Gfx::OutputQuality& quality);
+  void setCanvasLayout(const Gfx::CanvasLayout& layout) noexcept { m_canvasLayout = layout; }
+  const Gfx::CanvasLayout& canvasLayout() const noexcept { return m_canvasLayout; }
 
   //! What the per-window blit does with a window's settings.
   struct EffectiveQuality
@@ -237,6 +239,7 @@ private:
   Configuration m_conf;
   std::vector<Gfx::OutputMapping> m_mappings;
   QSize m_canvasSize;
+  Gfx::CanvasLayout m_canvasLayout;
   std::vector<WindowOutput> m_windowOutputs;
   // Per mapping, outlives the windows; char as std::vector<bool> has no references
   std::vector<char> m_windowVisible;

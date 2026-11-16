@@ -11,6 +11,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <functional>
 #include <array>
 #include <cmath>
 
@@ -68,11 +69,11 @@ inline void setMaps(MultiWindowRig& rig, int window, const Gfx::OutputMaps& maps
   REQUIRE(pump_until([&] { return !rig.node->mapsLoading(); }, 10000));
 }
 
-inline bool grab(MultiWindowRig& rig, Frame& out)
+inline bool grab(MultiWindowRig& rig, Frame& out, int window = 0)
 {
   rig.render(3);
-  rig.node->requestReadback(0);
-  const auto& rb = rig.node->windowOutputs()[0].readback;
+  rig.node->requestReadback(window);
+  const auto& rb = rig.node->windowOutputs()[window].readback;
   for(int i = 0; i < 30 && rb->data.isEmpty(); i++)
     rig.render(1);
   if(rb->data.isEmpty())
@@ -115,7 +116,7 @@ inline QString writeShader(const QString& path, const QByteArray& color)
 
 template <typename F>
 Outcome runRig(
-    score::gfx::GraphicsApi api, Gfx::OutputMapping mapping, F&& body,
+    score::gfx::GraphicsApi api, std::vector<Gfx::OutputMapping> mappings, F&& body,
     const QString& shader = QStringLiteral(GFX_TEST_CORPUS_DIR "/isf-gradient-x.fs"),
     std::function<void(score::gfx::MultiWindowNode&)> beforeCreate = {})
 {
@@ -123,7 +124,7 @@ Outcome runRig(
   run_in_gui_app([&](const score::GUIApplicationContext&) {
     MultiWindowRig rig;
     rig.beforeCreate = std::move(beforeCreate);
-    if(!rig.build(api, {mapping}, shader))
+    if(!rig.build(api, mappings, shader))
     {
       o = {rig.skipped(), rig.skipReason(), rig.error(), rig.backend()};
       return;
@@ -132,5 +133,16 @@ Outcome runRig(
     body(rig, o);
   });
   return o;
+}
+
+template <typename F>
+Outcome runRig(
+    score::gfx::GraphicsApi api, Gfx::OutputMapping mapping, F&& body,
+    const QString& shader = QStringLiteral(GFX_TEST_CORPUS_DIR "/isf-gradient-x.fs"),
+    std::function<void(score::gfx::MultiWindowNode&)> beforeCreate = {})
+{
+  return runRig(
+      api, std::vector<Gfx::OutputMapping>{mapping}, std::forward<F>(body), shader,
+      std::move(beforeCreate));
 }
 }
