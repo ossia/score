@@ -47,7 +47,8 @@ inline const std::vector<CalibrationFileSlot>& calibrationFileSlots()
       {&OutputMaps::beta, {QStringLiteral(".beta.pfm")}},
       {&OutputMaps::lut, {QStringLiteral(".cube"), QStringLiteral(".lut.cube")}, false},
       {&OutputMaps::response, {QStringLiteral(".response.json")}},
-      {&OutputMaps::compensation, {QStringLiteral(".comp.json")}}};
+      {&OutputMaps::compensation, {QStringLiteral(".comp.json")}},
+      {&OutputMaps::warp, {QStringLiteral(".warp.pfm")}}};
   return slots;
 }
 
@@ -63,6 +64,7 @@ inline QString calibrationBase(const QString& path)
       QStringLiteral(".measured.json"),
       QStringLiteral(".comp0.pfm"),  QStringLiteral(".comp1.pfm"),
       QStringLiteral(".comp2.pfm"),  QStringLiteral(".compoffset.pfm"),
+      QStringLiteral(".warp.valid.pfm"), QStringLiteral(".warp.pfm"),
       QStringLiteral(".blend.json"), QStringLiteral(".response.json"),
       QStringLiteral(".comp.json"),  QStringLiteral(".crf.json"),
       QStringLiteral(".json"),       QStringLiteral(".response.cube"),
