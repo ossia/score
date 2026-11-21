@@ -1155,3 +1155,103 @@ TEST_CASE(
     CHECK(sel.at(0) == over);
   });
 }
+
+#include <score/graphics/widgets/QGraphicsSpinbox.hpp>
+
+TEST_CASE(
+    "A right click on a control inside a node opens its value editor, not the node's "
+    "menu",
+    "[integration][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& itv = newInterval(*doc);
+    auto* proc = addFloat(*doc, itv, QPointF{100, 100});
+    REQUIRE(proc);
+    auto pr = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc);
+    REQUIRE(pr);
+    pr->setDisplayedInterval(&itv);
+    pr->setNodalMode(true);
+    run_events_for(200);
+
+    auto* node = nodeOf(*doc, *proc);
+    REQUIRE(node);
+    score::QGraphicsSpinbox* slider{};
+    std::vector<QGraphicsItem*> todo{node};
+    while(!todo.empty() && !slider)
+    {
+      auto* it = todo.back();
+      todo.pop_back();
+      slider = dynamic_cast<score::QGraphicsSpinbox*>(it);
+      for(auto* ch : it->childItems())
+        todo.push_back(ch);
+    }
+    REQUIRE(slider);
+
+    auto& gv = pr->view().view();
+    const auto rightClick = [&](QPointF at) {
+      gv.centerOn(at);
+      run_events_for(30);
+      const QPoint vp = gv.mapFromScene(at);
+      bool menu = false;
+      QTimer::singleShot(50, [&] {
+        if(auto m = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
+        {
+          menu = true;
+          m->close();
+        }
+      });
+      QContextMenuEvent ev{QContextMenuEvent::Mouse, vp, gv.viewport()->mapToGlobal(vp)};
+      QApplication::sendEvent(gv.viewport(), &ev);
+      run_events_for(100);
+      return menu;
+    };
+    // On its spin box: no menu, the spin box opens its editor on release
+    CHECK(!rightClick(slider->mapToScene(static_cast<QGraphicsItem*>(slider)->boundingRect().center())));
+    // On the node's title: the view's menu
+    CHECK(rightClick(node->mapToScene(QPointF{10., 6.})));
+  });
+}
+
+#include <Library/Panel/LibraryPanelDelegate.hpp>
+#include <Library/ProcessWidget.hpp>
+#include <Library/ProcessesItemModel.hpp>
+#include <Scenario/Library/SlotLibraryHandler.hpp>
+#include <Scenario/Library/Snippets.hpp>
+
+TEST_CASE("The snippets menu lists the library's snippets in their folders", "[integration][snippets][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto* panel = app.findPanel<Library::ProcessPanel>();
+    REQUIRE(panel);
+    auto& model = panel->processWidget().processModel();
+    model.flushPending();
+    const QString path = "/somewhere/packages/user/snippets/Drums/Menu kick.scenario";
+    if(auto e = Scenario::snippetEntry(path.toStdString()))
+      model.publish(std::move(*e));
+    model.flushPending();
+
+    QMenu menu;
+    QString inserted;
+    Scenario::fillSnippetsMenu(menu, [&](const QString& p) { inserted = p; });
+    QAction* found{};
+    for(auto* top : menu.actions())
+      if(top->menu() && top->text() == "Drums")
+        for(auto* act : top->menu()->actions())
+          if(act->text() == "Menu kick")
+            found = act;
+    REQUIRE(found);
+    found->trigger();
+    CHECK(inserted == path);
+
+    // None in the library: said so
+    model.rescan();
+    QMenu empty;
+    Scenario::fillSnippetsMenu(empty, [](const QString&) {});
+    bool listed = false;
+    for(auto* act : empty.actions())
+      listed |= act->text() == "Menu kick";
+    CHECK_FALSE(listed);
+  });
+}
