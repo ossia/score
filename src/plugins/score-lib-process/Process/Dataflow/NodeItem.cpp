@@ -40,6 +40,7 @@
 #include <Process/Dataflow/NodeItemGeometry.hpp>
 
 #include <QGraphicsSceneMouseEvent>
+#include <QGraphicsView>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QPainter>
@@ -1369,6 +1370,48 @@ bool NodeItem::sceneEvent(QEvent* event)
 
 void NodeItem::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
 {
+  // A control inside the node answers a right click itself, with its value
+  // editor when the button is released, which a menu opened here would take
+  // the mouse from. The frame, the title and the content's background open
+  // the view's menu.
+  if(auto s = scene(); s && m_fx)
+  {
+    QTransform t;
+    if(auto* w = event->widget())
+      if(auto* v = qobject_cast<QGraphicsView*>(w->parentWidget()))
+        t = v->viewportTransform();
+    for(auto* item :
+        s->items(event->scenePos(), Qt::IntersectsItemShape, Qt::DescendingOrder, t))
+    {
+      if(item == this || item == m_fx)
+        break;
+      // Layouts and labels take no right click: what is under them counts
+      if(m_fx->isAncestorOf(item) && (item->acceptedMouseButtons() & Qt::RightButton))
+      {
+        event->accept();
+        return;
+      }
+    }
+  }
+
+  // The frame and title have no menu of their own: the view the node is in
+  // gives its menu, which acts on the selected nodes, this one among them.
+  if(!m_model.selection.get())
+    score::SelectionDispatcher{m_context.selectionStack}.select(m_model);
+
+  // Given to what holds the node, not to a node under it: that one would
+  // select itself in turn.
+  if(auto s = scene())
+  {
+    for(auto parent = parentItem(); parent; parent = parent->parentItem())
+    {
+      event->setPos(parent->mapFromScene(event->scenePos()));
+      event->accept();
+      s->sendEvent(parent, event);
+      if(event->isAccepted())
+        return;
+    }
+  }
   event->accept();
 }
 
