@@ -309,6 +309,8 @@
         <file>icons/ui@2x.png</file>
         <file>icons/structure.png</file>
         <file>icons/structure@2x.png</file>
+        <file>icons/snippet.png</file>
+        <file>icons/snippet@2x.png</file>
         <file>icons/gfx@2x.png</file>
         <file>icons/gfx.png</file>
         <file>icons/console_on.png</file>
@@ -880,6 +882,7 @@
         <file>icons_svg/process_categories/ai.svg</file>
         <file>icons_svg/process_categories/timing.svg</file>
         <file>icons_svg/process_categories/synths.svg</file>
+        <file>icons_svg/process_categories/snippet.svg</file>
         <file>icons_svg/arrows/arrow_down_disabled.svg</file>
         <file>icons_svg/arrows/arrow_down_off.svg</file>
         <file>icons_svg/arrows/arrow_down_on.svg</file>
