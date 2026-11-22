@@ -33,6 +33,11 @@ PROPERTY_COMMAND_T(
 SCORE_COMMAND_DECL_T(Scenario::Command::SetTimeSyncIsAutoTrigger)
 
 PROPERTY_COMMAND_T(
+    Scenario::Command, SetTimeSyncLatchTrigger, TimeSyncModel::p_latchTrigger,
+    "Set trigger latch")
+SCORE_COMMAND_DECL_T(Scenario::Command::SetTimeSyncLatchTrigger)
+
+PROPERTY_COMMAND_T(
     Scenario::Command, SetTimeSyncScriptable, TimeSyncModel::p_scriptable,
     "Set trigger scriptable")
 SCORE_COMMAND_DECL_T(Scenario::Command::SetTimeSyncScriptable)
