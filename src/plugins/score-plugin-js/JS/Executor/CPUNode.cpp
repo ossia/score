@@ -57,6 +57,19 @@ void js_node::clear() noexcept
   m_engine.reset();
 }
 
+void js_node::uiMessage(const QVariant& v)
+{
+  if(!m_object)
+    return;
+
+  const auto& on_ui = this->m_object->uiEvent();
+  if(!on_ui.isCallable())
+    return;
+
+  ExecutionEditor::Scope roots{&m_pathRoots, &m_forwardEdit};
+  on_ui.call({JS::variantToJs(*m_engine, v)});
+}
+
 void js_node::stateElementChanged(const QString& k, const ossia::value& v, int origin)
 {
   if(!m_object)
@@ -244,11 +257,28 @@ void js_node::run(
   //   return;
 
   QEventLoop e;
-  if(std::exchange(triggerStart, false))
+  const auto& tokens = requested_tokens;
+  const int token_index
+      = (!tokens.empty() && &tk >= tokens.data() && &tk < tokens.data() + tokens.size())
+            ? int(&tk - tokens.data())
+            : 0;
+  const auto call_stop = [this] {
+    triggerStop = false;
+    stopAfter = -1;
+    if(m_object->stop().isCallable())
+      m_object->stop().call();
+  };
+  if(triggerStop && stopAfter < token_index)
+    call_stop();
+  if(triggerStart && startBefore <= token_index)
   {
+    triggerStart = false;
+    startBefore = 0;
     if(m_object->start().isCallable())
       m_object->start().call();
   }
+  if(token_index + 1 >= std::ssize(tokens))
+    startBefore = 0;
   if(std::exchange(triggerPause, false))
   {
     if(m_object->pause().isCallable())
@@ -418,11 +448,8 @@ void js_node::run(
     m_audOutlets[out].first->clear();
   }
 
-  if(std::exchange(triggerStop, false))
-  {
-    if(m_object->stop().isCallable())
-      m_object->stop().call();
-  }
+  if(triggerStop && stopAfter <= token_index)
+    call_stop();
   e.processEvents();
   if(m_gcIndex++ % 64 == 0)
     m_engine->collectGarbage();

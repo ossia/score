@@ -54,10 +54,63 @@
 #include <wobjectimpl.h>
 
 #include <vector>
+#include <JS/Qml/EditContext.hpp>
+#include <JS/Qml/Handle.hpp>
 #include <JS/Qml/VariantToJs.hpp>
+
+#include <private/qv4engine_p.h>
 W_OBJECT_IMPL(JS::ProcessModel)
 namespace JS
 {
+namespace
+{
+//! What a ScriptUI sends to its Script is read on the execution thread, where
+//! an object of the GUI thread must not be touched: a handle goes as its
+//! path, any other object makes the payload unfit (`refused` says which).
+bool toExecutionPayload(QVariant& v, QString& refused)
+{
+  const auto type = v.metaType();
+  if(type == QMetaType::fromType<QVariantList>())
+  {
+    auto list = v.toList();
+    for(auto& e : list)
+      if(!toExecutionPayload(e, refused))
+        return false;
+    v = std::move(list);
+    return true;
+  }
+  if(type == QMetaType::fromType<QVariantMap>())
+  {
+    auto map = v.toMap();
+    for(auto& e : map)
+      if(!toExecutionPayload(e, refused))
+        return false;
+    v = std::move(map);
+    return true;
+  }
+
+  QObject* obj{};
+  if(type.flags() & QMetaType::PointerToQObject)
+    obj = v.value<QObject*>();
+  else if(type == QMetaType::fromType<QJSValue>())
+    obj = v.value<QJSValue>().toQObject();
+  else
+    return true;
+
+  if(auto h = qobject_cast<Handle*>(obj))
+  {
+    v = h->path();
+    return true;
+  }
+  if(obj)
+  {
+    refused = describeObject(obj);
+    return false;
+  }
+  return true;
+}
+}
+
 static constexpr const char* default_js_program =
     R"_(import Score
 import QtQuick
@@ -301,6 +354,7 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
   auto self = const_cast<JS::ProcessModel*>(this);
   if(script) {
     script->setProcess(self);
+    script->setScriptDirectory(QFileInfo{rootPath()}.absolutePath());
   }
   m_ui_component->completeCreate();
 
@@ -318,8 +372,24 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
     });
   }
 
-  connect(script, &ScriptUI::executionSend, this, [self](const QJSValue& v) {
-    self->uiToExecution(v.toVariant());
+  connect(
+      script, &ScriptUI::executionSend, this, [self, &dummyEngine](const QJSValue& v) {
+    auto payload = v.toVariant();
+    QString refused;
+    if(!toExecutionPayload(payload, refused))
+    {
+      const auto message
+          = QStringLiteral(
+                "executionSend: %1 lives on the GUI thread and cannot be sent to the "
+                "execution; send a handle, a path or plain values")
+                .arg(refused);
+      if(dummyEngine.handle()->currentStackFrame)
+        dummyEngine.throwError(message);
+      else
+        qWarning().noquote() << message;
+      return;
+    }
+    self->uiToExecution(payload);
   });
 
   struct StateUpdater
