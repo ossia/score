@@ -16,8 +16,11 @@
 #include <JS/Qml/AddressItem.hpp>
 #include <JS/Qml/DeviceEnumerator.hpp>
 #include <JS/Qml/PortSink.hpp>
+#include <JS/Qml/ObjectListModel.hpp>
+#include <JS/Qml/ObserverItem.hpp>
 #include <JS/Qml/PortSource.hpp>
 #include <JS/Qml/EditContext.hpp>
+#include <JS/Qml/Handle.hpp>
 #include <JS/Qml/QmlObjects.hpp>
 #include <JS/Qml/QmlProcess.hpp>
 #include <JS/Qml/ScriptableNames.hpp>
@@ -144,6 +147,9 @@ score_plugin_js::score_plugin_js()
   qmlRegisterType<JS::AudioFileChooser>("Score", 1, 0, "AudioFileChooser");
   qmlRegisterType<JS::VideoFileChooser>("Score", 1, 0, "VideoFileChooser");
 
+  // ComboBox and Button are process controls. A ScriptUI importing Score
+  // without a qualifier hides the QtQuick.Controls ones whatever the import
+  // order: import the controls with one, `import QtQuick.Controls as C`.
   qmlRegisterType<JS::Enum>("Score", 1, 0, "Enum");
   qmlRegisterType<JS::ComboBox>("Score", 1, 0, "ComboBox");
   qmlRegisterType<JS::Toggle>("Score", 1, 0, "Toggle");
@@ -153,10 +159,12 @@ score_plugin_js::score_plugin_js()
   qmlRegisterType<JS::Script>("Score", 1, 0, "Script");
   qmlRegisterType<JS::ScriptUI>("Score", 1, 0, "ScriptUI");
 
-  qmlRegisterSingletonType<JS::EditJsContext>("Score", 1, 0, "Editor",
-      [](QQmlEngine*, QJSEngine*) -> QObject* {
-          return new JS::EditJsContext();
-      });
+  // Execution engines get a restricted Editor: see JS::ExecutionEditor.
+  qmlRegisterSingletonType("Score", 1, 0, "Editor", [](QQmlEngine*, QJSEngine* e) {
+    return JS::EditJsContext::makeSingleton(*e);
+  });
+  qmlRegisterUncreatableType<JS::Handle>(
+      "Score", 1, 0, "Handle", QStringLiteral("Handles come from Editor.handle()"));
   // Qt < 6.5 only takes a function pointer for QJSValue singletons: no captures.
   qmlRegisterSingletonType("Score", 1, 0, "Controls", [](QQmlEngine*, QJSEngine* e) {
     return JS::ScriptableNames::makeSingleton(*e, QStringLiteral("Controls"));
@@ -170,6 +178,8 @@ score_plugin_js::score_plugin_js()
 
   qmlRegisterType<JS::AddressSource>("Score.UI", 1, 0, "AddressSource");
   qmlRegisterType<JS::PortSource>("Score.UI", 1, 0, "PortSource");
+  qmlRegisterType<JS::ObserverItem>("Score.UI", 1, 0, "Observer");
+  qmlRegisterType<JS::ObjectListModel>("Score.UI", 1, 0, "ObjectList");
 
 #if defined(SCORE_HAS_GPU_JS)
   qmlRegisterType<JS::TextureSource>("Score.UI", 1, 0, "TextureSource");
