@@ -345,7 +345,11 @@ void Observation::attach()
       break;
     case What::Waiting:
       if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
+      {
         cons.push_back(connect(ts, &Scenario::TimeSyncModel::waitingChanged, this, s));
+        cons.push_back(
+            connect(ts, &Scenario::TimeSyncModel::awaitingTriggerChanged, this, s));
+      }
       break;
     case What::Pending:
       if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
@@ -476,7 +480,7 @@ std::optional<QVariant> Observation::snapshot(QObject* obj) const
       return QVariant{0.};
     case What::Waiting:
       if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
-        return QVariant{ts->waiting()};
+        return QVariant{ts->awaitingTrigger() || ts->waiting()};
       return QVariant{false};
     case What::Pending:
       if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))

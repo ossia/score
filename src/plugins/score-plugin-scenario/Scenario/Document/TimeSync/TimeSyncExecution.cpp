@@ -65,6 +65,7 @@ void TimeSyncComponent::cleanup(const std::shared_ptr<TimeSyncComponent>& self)
     QObject::disconnect(m_score_node, nullptr, this, nullptr);
     // A latched request does not outlive the execution.
     m_score_node->setPendingTrigger(false);
+    m_score_node->setAwaitingTrigger(false);
   }
   // Detach from triggers fired through the namespace
   if(auto published = std::static_pointer_cast<LocalTree::ScriptableTimeSync::Execution>(
@@ -114,6 +115,17 @@ struct TimeSyncExecutionCallbacks : public ossia::time_sync_callback
   {
   }
 
+  void entered_evaluation() override
+  {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    if(auto qed = edit.lock())
+      qed->enqueue([score_node = this->score_node] {
+        OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+        if(score_node)
+          score_node->setAwaitingTrigger(true);
+      });
+  }
+
   void entered_triggering() override
   {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
@@ -154,6 +166,7 @@ struct TimeSyncExecutionCallbacks : public ossia::time_sync_callback
         {
           auto v = const_cast<Scenario::TimeSyncModel*>(score_node.data());
           v->setWaiting(false);
+          v->setAwaitingTrigger(false);
         }
       });
   }
@@ -270,9 +283,10 @@ void TimeSyncComponent::updateTriggerTime()
 void TimeSyncComponent::on_GUITrigger()
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
-  // Not waiting yet: a latched sync keeps the request until it is reached.
+  // Not reached yet: a latched sync keeps the request until it is.
   // Every trigger asked on this thread comes through here.
-  if(m_score_node && m_score_node->latchTrigger() && !m_score_node->waiting())
+  if(m_score_node && m_score_node->latchTrigger() && !m_score_node->awaitingTrigger()
+     && !m_score_node->waiting())
     m_score_node->setPendingTrigger(true);
   in_exec([e = m_ossia_node] {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
