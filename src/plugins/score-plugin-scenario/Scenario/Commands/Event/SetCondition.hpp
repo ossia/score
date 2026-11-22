@@ -38,6 +38,7 @@ private:
   State::Expression m_previousCondition;
 };
 
+class Macro;
 class SetEventScriptableMacro final : public score::AggregateCommand
 {
   SCORE_COMMAND_DECL(
@@ -48,6 +49,9 @@ class SetEventScriptableMacro final : public score::AggregateCommand
 //! boolean; unflagging removes that condition.
 SCORE_PLUGIN_SCENARIO_EXPORT void setEventScriptable(
     const EventModel& event, bool scriptable, const score::DocumentContext& ctx);
+//! As part of `macro` rather than as a command of its own.
+SCORE_PLUGIN_SCENARIO_EXPORT void
+setEventScriptable(const EventModel& event, bool scriptable, Macro& macro);
 
 class SetOffsetBehavior final : public score::PropertyCommand
 {

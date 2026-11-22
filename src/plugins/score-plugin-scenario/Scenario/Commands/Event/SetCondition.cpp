@@ -4,6 +4,7 @@
 
 #include <State/Expression.hpp>
 
+#include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 
 #include <LocalTree/ScriptableReference.hpp>
@@ -63,6 +64,24 @@ static State::Expression publishedCondition(const EventModel& event)
   return {};
 }
 
+template <typename Submit>
+static void submitEventScriptable(const EventModel& event, bool scriptable, Submit&& submit)
+{
+  if(scriptable)
+  {
+    submit(new SetEventScriptable{event, true});
+    if(!event.active())
+      if(auto e = publishedCondition(event); e.hasChildren())
+        submit(new SetCondition{event, std::move(e)});
+  }
+  else
+  {
+    if(event.condition() == publishedCondition(event))
+      submit(new SetCondition{event, State::Expression{}});
+    submit(new SetEventScriptable{event, false});
+  }
+}
+
 void setEventScriptable(
     const EventModel& event, bool scriptable, const score::DocumentContext& ctx)
 {
@@ -70,20 +89,17 @@ void setEventScriptable(
     return;
 
   RedoMacroCommandDispatcher<SetEventScriptableMacro> disp{ctx.commandStack};
-  if(scriptable)
-  {
-    disp.submit(new SetEventScriptable{event, true});
-    if(!event.active())
-      if(auto e = publishedCondition(event); e.hasChildren())
-        disp.submit(new SetCondition{event, std::move(e)});
-  }
-  else
-  {
-    if(event.condition() == publishedCondition(event))
-      disp.submit(new SetCondition{event, State::Expression{}});
-    disp.submit(new SetEventScriptable{event, false});
-  }
+  submitEventScriptable(
+      event, scriptable, [&](score::Command* cmd) { disp.submit(cmd); });
   disp.commit();
+}
+
+void setEventScriptable(const EventModel& event, bool scriptable, Macro& macro)
+{
+  if(scriptable == event.scriptable())
+    return;
+  submitEventScriptable(
+      event, scriptable, [&](score::Command* cmd) { macro.submit(cmd); });
 }
 
 SetOffsetBehavior::SetOffsetBehavior(const EventModel& event, OffsetBehavior newval)
