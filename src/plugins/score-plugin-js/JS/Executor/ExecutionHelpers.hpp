@@ -54,6 +54,8 @@ inline void connectStateCommit(Script* script, ProcessModel* model)
                 return;
               CommandDispatcher<> dispatcher{
                   score::IDocument::documentContext(*context).commandStack};
+              ProcessModel::StateOriginScope origin{
+                  *context, ProcessModel::ExecutionOrigin};
               dispatcher.submit<UpdateStateElement>(*context, key, value);
             },
             Qt::QueuedConnection);
@@ -399,7 +401,17 @@ inline void loadJSObjectFromFile(const QString& path, QQmlComponent& comp)
   loadJSObjectFromUrl(QUrl::fromLocalFile(path), f.readAll(), comp);
 }
 
-inline JS::Script* createJSObject(QQmlComponent& c, QQmlContext* context)
+//! The folder a script reads its own files from: that of the .qml it was
+//! loaded from.
+inline QString scriptDirectoryOf(const QString& rootPath)
+{
+  if(rootPath.isEmpty())
+    return {};
+  return QFileInfo{rootPath}.absolutePath();
+}
+
+inline JS::Script*
+createJSObject(QQmlComponent& c, QQmlContext* context, const QString& scriptDirectory)
 {
   const auto& errs = c.errors();
   if(!errs.empty())
@@ -411,8 +423,11 @@ inline JS::Script* createJSObject(QQmlComponent& c, QQmlContext* context)
   }
   else
   {
-    auto object = c.create(context);
+    auto object = c.beginCreate(context);
     auto obj = qobject_cast<JS::Script*>(object);
+    if(obj)
+      obj->setScriptDirectory(scriptDirectory);
+    c.completeCreate();
     if(obj)
       return obj;
     delete object;
@@ -428,13 +443,13 @@ inline JS::Script* createJSObject(
   {
     QQmlComponent c{engine};
     loadJSObjectFromString(rootPath, val.toUtf8(), c, false);
-    return createJSObject(c, context);
+    return createJSObject(c, context, scriptDirectoryOf(rootPath));
   }
   else if(QFile::exists(val))
   {
     QQmlComponent c{engine};
     loadJSObjectFromFile(val, c);
-    return createJSObject(c, context);
+    return createJSObject(c, context, scriptDirectoryOf(val));
   }
   return nullptr;
 }
