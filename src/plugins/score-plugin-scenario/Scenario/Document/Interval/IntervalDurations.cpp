@@ -104,14 +104,14 @@ void IntervalDurations::setPlayPercentage(double arg)
   if(m_playPercentage == arg)
     return;
 
-  auto old = m_playPercentage;
-
   m_playPercentage = arg;
 
   positionChanged(arg);
-  // Only used for DurationSectionWidget
-  if(m_defaultDuration * std::abs(arg - old) > TimeVal::fromMsecs(32))
+  // Only used for DurationSectionWidget: at most every 32 ms of playback.
+  if(m_defaultDuration * std::abs(arg - m_emittedPlayPercentage)
+     > TimeVal::fromMsecs(32))
   {
+    m_emittedPlayPercentage = arg;
     playPercentageChanged(arg);
   }
 }
