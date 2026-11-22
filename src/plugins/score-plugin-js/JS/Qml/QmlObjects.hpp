@@ -899,6 +899,9 @@ public:
   void setLoadState(const QJSValue& v) { m_loadState = v; }
   W_PROPERTY(QJSValue, loadState READ loadState WRITE setLoadState CONSTANT)
 
+  //! Called as stateUpdated(key, value, origin), origin being "self" for a
+  //! change this script committed, "undo" for an undo or redo, "other" for
+  //! anything else (the ScriptUI, a preset, a script edit).
   const QJSValue& stateUpdated() const noexcept { return m_stateUpdated; }
   void setStateUpdated(const QJSValue& v) { m_stateUpdated = v; }
   W_PROPERTY(QJSValue, stateUpdated READ stateUpdated WRITE setStateUpdated CONSTANT)
@@ -928,6 +931,9 @@ public:
   void setLoadState(const QJSValue& v) { m_loadState = v; }
   W_PROPERTY(QJSValue, loadState READ loadState WRITE setLoadState CONSTANT)
 
+  //! Called as stateUpdated(key, value, origin), origin being "self" for a
+  //! change this UI made, "undo" for an undo or redo, "other" for anything
+  //! else (the Script's commitState, a preset, a script edit).
   const QJSValue& stateUpdated() const noexcept { return m_stateUpdated; }
   void setStateUpdated(const QJSValue& v) { m_stateUpdated = v; }
   W_PROPERTY(QJSValue, stateUpdated READ stateUpdated WRITE setStateUpdated CONSTANT)

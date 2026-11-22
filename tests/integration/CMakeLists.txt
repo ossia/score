@@ -322,6 +322,12 @@ score_add_test(test_integration_js_library_script_saving
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_js)
 
+# The order of the edits of a macro in the history, and saving meanwhile.
+score_add_test(test_integration_js_macro_integrity
+  SOURCES JsMacroIntegrityTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_js)
+
 # A Faust import folder is saved <LIBRARY>: / <PROJECT>:-relative.
 score_add_test(test_integration_faust_library_path_saving
   SOURCES FaustLibraryPathSavingTest.cpp
@@ -2968,6 +2974,24 @@ if(TARGET score AND NOT EMSCRIPTEN)
   set_tests_properties(test_integration_js_script_command_undo PROPERTIES
     TIMEOUT 900 RESOURCE_LOCK gpu)
   score_test_app_libpath(test_integration_js_script_command_undo)
+
+  # The Editor scripts use from the console, --script and a ScriptUI: handles,
+  # named ports, observation, tags, errors, macros, the scenario graph, object
+  # lists, the thread guard of Editor and state origins.
+  score_add_test(test_integration_js_editor_api
+    SOURCES JsEditorApiTest.cpp)
+  target_compile_definitions(test_integration_js_editor_api PRIVATE
+    "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
+  set_tests_properties(test_integration_js_editor_api PROPERTIES
+    TIMEOUT 900 RUN_SERIAL TRUE)
+  score_test_app_libpath(test_integration_js_editor_api)
+
+  # What the Editor functions refuse, with objects and with handles.
+  score_add_test(test_integration_js_editor_checks
+    SOURCES JsEditorChecksTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_plugin_js score_lib_process
+    LIBS ${QT_PREFIX}::Qml)
 endif()
 
 # A state played by the execution leaves out the addresses a tween automation

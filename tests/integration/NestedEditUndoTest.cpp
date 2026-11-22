@@ -298,6 +298,55 @@ TEST_CASE("The edits a script makes during a drag are undone with it",
     }
   });
 }
+TEST_CASE("The edits another script makes are in the macro that caused them",
+          "[integration][undo][js][macro]")
+{
+  withNestedEdits([](NestedEditFixture& f) {
+    // Its Score does not know of the macros of the other one
+    QJSEngine follower;
+    follower.globalObject().setProperty(
+        "Score", follower.newQObject(new JS::EditJsContext));
+    follower.globalObject().setProperty("s", follower.newQObject(f.slider));
+    follower.globalObject().setProperty("o", follower.newQObject(f.other));
+    QJSEngine::setObjectOwnership(f.slider, QJSEngine::CppOwnership);
+    QJSEngine::setObjectOwnership(f.other, QJSEngine::CppOwnership);
+    REQUIRE(!follower
+                 .evaluate("s.valueChanged.connect(() => { if(s.value < 0.7)"
+                           "  Score.setValue(o, s.value / 2); });")
+                 .isError());
+
+    // The second one updates the command of the first
+    f.eval("Score.startMacro('Both');"
+           "Score.editValue(s, 0.75); Score.editValue(s, 0.5);");
+    CHECK(f.a() == 0.5f);
+    CHECK(f.b() == 0.25f);
+    CHECK(f.stack.currentIndex() == f.before);
+
+    SECTION("ended")
+    {
+      f.eval("Score.endMacro();");
+      REQUIRE(f.stack.currentIndex() == f.before + 1);
+      for(int i = 0; i < 2; i++)
+      {
+        f.stack.undo();
+        CHECK(f.a() == 1.f);
+        CHECK(f.b() == 1.f);
+        REQUIRE(f.stack.canRedo());
+        f.stack.redo();
+        CHECK(f.a() == 0.5f);
+        CHECK(f.b() == 0.25f);
+      }
+    }
+
+    SECTION("cancelled")
+    {
+      f.eval("Score.cancelMacro();");
+      CHECK(f.a() == 1.f);
+      CHECK(f.b() == 1.f);
+      CHECK(f.stack.currentIndex() == f.before);
+    }
+  });
+}
 
 TEST_CASE("The process of a drag that a script answers to is removed before its end",
           "[integration][undo][js]")
