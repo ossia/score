@@ -47,7 +47,7 @@ public:
 
   IntervalModel& createInterval(
       const Scenario::ProcessModel& scenar, const Id<Scenario::StateModel>& start,
-      const Id<Scenario::StateModel>& end);
+      const Id<Scenario::StateModel>& end, bool graphal = false);
 
   Process::ProcessModel* createProcess(
       const Scenario::StateModel& st, const UuidKey<Process::ProcessModel>& key,
@@ -201,6 +201,12 @@ public:
   void addApplied(score::Command* cmd);
   void commit();
   void release();
+  //! Forgets the commands without undoing them: for a document that goes away.
+  void discard();
+
+  int count() const;
+  //! Takes back the last command submitted. It is not undone.
+  std::unique_ptr<score::Command> takeLast();
 };
 }
 }
