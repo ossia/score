@@ -197,6 +197,15 @@ if(TARGET score_plugin_media AND TARGET score_plugin_avnd)
     PLUGINS score_plugin_scenario score_plugin_media score_plugin_avnd score_lib_process)
 endif()
 
+# The Audio recorder's writer: silence before the first audio, channel count
+# fixed for the take, a finished WAV header.
+if(TARGET score_plugin_avnd)
+  score_add_test(test_integration_audio_recorder
+    SOURCES AudioRecorderTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_plugin_avnd score_lib_process)
+endif()
+
 # The avendish object contract plug-in addons rely on: worker-thread jobs and
 # callback outlets, and a buffer outlet whose payload is resized every tick,
 # across destroy/recreate.
