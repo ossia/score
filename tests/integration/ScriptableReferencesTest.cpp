@@ -13,6 +13,7 @@
 #include <Process/ProcessContext.hpp>
 #include <Process/State/MessageNode.hpp>
 
+#include <Scenario/Commands/Scenario/Properties.hpp>
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
@@ -46,6 +47,7 @@
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QLineEdit>
+#include <QToolButton>
 #include <QTreeWidget>
 
 #include <catch2/catch_all.hpp>
@@ -145,6 +147,53 @@ TEST_CASE(
     doc->commandStack().undo();
     process_events();
     REQUIRE(messages(state)[0].address.address.path.at(1) != "reverb");
+    for(auto w : widgets)
+      delete w;
+  });
+}
+
+TEST_CASE(
+    "the exclusive button of a scenario follows its mode, and a click changes it",
+    "[integration][inspector]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    const auto& dctx = doc->context();
+    auto& scenario = score::test::base_scenario(*doc);
+    auto& inspectors = ctx.interfaces<Inspector::InspectorWidgetList>();
+    auto widgets = inspectors.make(dctx, {&scenario}, nullptr);
+    REQUIRE(!widgets.empty());
+    auto checked = [&] {
+      std::vector<QToolButton*> res;
+      for(auto w : widgets)
+        for(auto b : w->findChildren<QToolButton*>())
+          if(b->isCheckable() && b->isChecked())
+            res.push_back(b);
+      return res;
+    };
+    const auto before = checked();
+
+    CommandDispatcher<>{dctx.commandStack}.submit<Scenario::Command::SetScenarioExclusive>(
+        scenario, true);
+    process_events();
+    auto on = checked();
+    REQUIRE(on.size() == before.size() + 1);
+    QToolButton* exclusive{};
+    for(auto b : on)
+      if(!ossia::contains(before, b))
+        exclusive = b;
+    REQUIRE(exclusive);
+
+    doc->commandStack().undo();
+    process_events();
+    REQUIRE(!exclusive->isChecked());
+    doc->commandStack().redo();
+    process_events();
+    REQUIRE(exclusive->isChecked());
+
+    exclusive->click();
+    process_events();
+    REQUIRE(!scenario.exclusive());
     for(auto w : widgets)
       delete w;
   });
