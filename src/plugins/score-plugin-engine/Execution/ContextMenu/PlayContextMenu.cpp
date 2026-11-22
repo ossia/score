@@ -174,7 +174,8 @@ PlayContextMenu::PlayContextMenu(
       // TODO: this also plays the other processes of the interval? Maybe
       // remove them, too ?
       plug.execution().request_play_interval(
-          *parentItv, PlayFromIntervalScenarioPruner{*scenar, cst_to_play, t}, t);
+          *parentItv, PlayFromIntervalScenarioPruner{*scenar, cst_to_play, t}, t,
+          &cst_to_play);
     }
   });
 
