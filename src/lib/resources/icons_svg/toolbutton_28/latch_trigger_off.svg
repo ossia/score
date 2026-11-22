@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" version="1.1">
+  <title>latch_trigger_off</title>
+  
+  <g transform="translate(0,-16)" style="fill:#f0f0f0">
+    <path d="M 25.864863,25.626124 H 17.486488 V 36.166667 H 14.378379 V 25.626124 H 6 v -3.108106 h 20 v 3.108106 z"/>
+    <polygon points="14.7,21.3 10.3,15.9 19.1,15.9" transform="matrix(1.5151517,0,0,1.5151517,-6.2727281,9.2092506)"/>
+  </g>
+  <path d="M 23.3,24.6 V 23.1 a 2.1,2.1 0 0 1 4.2,0 v 1.5" style="fill:none;stroke:#f0f0f0;stroke-width:1.3"/>
+  <rect x="22" y="24.4" width="6.8" height="4.8" rx="0.8" style="fill:#f0f0f0"/>
+</svg>

@@ -55,6 +55,7 @@ TriggerView::TriggerView(QGraphicsItem* parent)
     , m_selected{false}
     , m_hovered{false}
     , m_waiting{false}
+    , m_pending{false}
 {
   auto& skin = score::Skin::instance();
   this->setToolTip(QObject::tr("Trigger\nUsed to introduce temporal interactions."));
@@ -79,12 +80,13 @@ void TriggerView::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
   auto& pixmap = currentPixmap();
+  // A frame, in the pixels of the sheet.
+  const qreal sz = pixmap.devicePixelRatio() * iconSize;
   if(&pixmap == &triggerSpriteSheet())
   {
-    // A frame of the sheet, in its own pixels: the sheet may be denser than
-    // the screen it is painted on
-    const qreal sz = pixmap.devicePixelRatio() * iconSize;
-    painter->drawPixmap(QPointF{}, pixmap, QRectF{qreal(m_currentFrame), 0, sz, sz});
+    // Waiting pulses; a kept trigger shows the first frame, still.
+    painter->drawPixmap(
+        QPointF{}, pixmap, QRectF{m_waiting ? qreal(m_currentFrame) : 0., 0, sz, sz});
     nextFrame();
   }
   else
@@ -169,7 +171,7 @@ const QPixmap& TriggerView::currentPixmap() const noexcept
   {
     return hoveredTriggerPixmap();
   }
-  else if(m_waiting)
+  else if(m_waiting || m_pending)
   {
     return triggerSpriteSheet();
   }
@@ -177,6 +179,14 @@ const QPixmap& TriggerView::currentPixmap() const noexcept
   {
     return triggerPixmap();
   }
+}
+
+void TriggerView::setPending(bool b)
+{
+  if(b == m_pending)
+    return;
+  m_pending = b;
+  update();
 }
 
 void TriggerView::onWaitStart()

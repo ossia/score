@@ -110,6 +110,14 @@ bool TimeSyncModel::autotrigger() const noexcept
 {
   return m_autotrigger;
 }
+void TimeSyncModel::setLatchTrigger(bool a)
+{
+  if(a == m_latchTrigger)
+    return;
+  m_latchTrigger = a;
+  latchTriggerChanged(a);
+}
+
 void TimeSyncModel::setAutotrigger(bool a)
 {
   if(a == m_autotrigger)
@@ -161,6 +169,14 @@ void TimeSyncModel::setWaiting(bool b)
 bool TimeSyncModel::waiting() const noexcept
 {
   return m_waiting;
+}
+
+void TimeSyncModel::setPendingTrigger(bool b) const
+{
+  if(b == m_pendingTrigger)
+    return;
+  m_pendingTrigger = b;
+  pendingTriggerChanged(b);
 }
 
 }
