@@ -1016,6 +1016,12 @@ score_add_test(test_integration_nested_scenario
   GUI
   PLUGINS score_plugin_engine score_plugin_scenario score_plugin_nodal score_lib_process)
 
+# Requests made from inside the notification of a play or a stop.
+score_add_test(test_integration_transport_transitions
+  SOURCES TransportTransitionTest.cpp
+  GUI
+  PLUGINS score_plugin_audio score_plugin_engine score_plugin_scenario score_lib_process)
+
 # The local device's ports taken by another program: warned about, not fatal.
 score_add_test(test_integration_local_device_ports_taken
   SOURCES LocalDevicePortsTakenTest.cpp
