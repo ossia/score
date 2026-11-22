@@ -2396,7 +2396,8 @@ if(TARGET ${QT_PREFIX}::Quick AND TARGET score_plugin_js)
     TIMEOUT 120 LABELS "integration;js;gui")
 endif()
 
-# A nodal round trip while the play bar is shown; where a paste goes when a
+# A nodal round trip while the play bar is shown, and where the bar is in an
+# interval that can last longer; where a paste goes when a
 # nested process has the focus or the selection.
 score_add_test(test_integration_nested_focus
   SOURCES NestedFocusTest.cpp
