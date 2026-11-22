@@ -11,6 +11,8 @@
 #include <Execution/BaseScenarioComponent.hpp>
 #include <Execution/ContextMenu/PlayFromIntervalInScenario.hpp>
 
+#include <score/model/ComponentUtils.hpp>
+
 #include <ossia/editor/scenario/scenario.hpp>
 #include <ossia/editor/scenario/time_event.hpp>
 #include <ossia/editor/scenario/time_interval.hpp>
@@ -42,35 +44,35 @@ struct dfs_visitor : public boost::default_dfs_visitor
   }
 };
 
+PlayFromIntervalScenarioPruner::PlayFromIntervalScenarioPruner(
+    const Scenario::ScenarioInterface& scenar, Scenario::IntervalModel& interval,
+    TimeVal time)
+    : scenar{dynamic_cast<const Scenario::ProcessModel*>(&scenar)}
+    , interval{&interval}
+    , time{time}
+{
+}
+
 ossia::hash_set<Scenario::IntervalModel*>
 PlayFromIntervalScenarioPruner::intervalsToKeep() const
 {
-  if(auto sc = dynamic_cast<const Scenario::ProcessModel*>(&scenar))
-  {
-    Scenario::TimenodeGraph g{*sc};
+  Scenario::TimenodeGraph g{*scenar};
 
-    // First find the vertex matching the time sync after our interval
-    auto vertex = g.vertices().at(&Scenario::endTimeSync(interval, scenar));
+  // First find the vertex matching the time sync after our interval
+  auto vertex = g.vertices().at(&Scenario::endTimeSync(*interval, *scenar));
 
-    // Do a depth-first search from where we're starting
-    dfs_visitor vis;
-    std::vector<boost::default_color_type> color_map(boost::num_vertices(g.graph()));
+  // Do a depth-first search from where we're starting
+  dfs_visitor vis;
+  std::vector<boost::default_color_type> color_map(boost::num_vertices(g.graph()));
 
-    boost::depth_first_visit(
-        g.graph(), vertex, vis,
-        boost::make_iterator_property_map(
-            color_map.begin(), boost::get(boost::vertex_index, g.graph()),
-            color_map[0]));
+  boost::depth_first_visit(
+      g.graph(), vertex, vis,
+      boost::make_iterator_property_map(
+          color_map.begin(), boost::get(boost::vertex_index, g.graph()), color_map[0]));
 
-    // Add the first interval
-    vis.state->intervals.insert(&interval);
-    return vis.state->intervals;
-  }
-  else
-  {
-    auto itv = scenar.getIntervals();
-    return {&(*itv.begin())};
-  }
+  // Add the first interval
+  vis.state->intervals.insert(interval.data());
+  return vis.state->intervals;
 }
 
 bool PlayFromIntervalScenarioPruner::toRemove(
@@ -78,14 +80,13 @@ bool PlayFromIntervalScenarioPruner::toRemove(
     Scenario::IntervalModel& cst) const
 {
   auto c_addr = &cst;
-  return (toKeep.find(c_addr) == toKeep.end()) && (c_addr != &interval);
+  return (toKeep.find(c_addr) == toKeep.end()) && (c_addr != interval);
 }
 
 void PlayFromIntervalScenarioPruner::operator()(
     const Context& exec_ctx, const BaseScenarioElement& bs)
 {
-  auto process_ptr = dynamic_cast<const Process::ProcessModel*>(&scenar);
-  if(!process_ptr)
+  if(!scenar || !interval)
     return;
   // We prune all the superfluous components of the scenario, ie the one that
   // aren't either the started interval, or the ones following it.
@@ -93,13 +94,12 @@ void PlayFromIntervalScenarioPruner::operator()(
   // First build a vector with all the intervals that we want to keep.
   auto toKeep = intervalsToKeep();
 
-  // Get the intervals in the scenario execution
-  auto& source_procs = bs.baseInterval().processes();
-  auto scenar_proc_it = source_procs.find(process_ptr->id());
+  // Get the intervals in the scenario execution. The scenario is not always a
+  // process of the interval being played: a Nodal or a script can hold it.
+  auto scenar_comp = score::findComponent<ScenarioComponent>(scenar->components());
+  if(!scenar_comp)
+    return;
 
-  SCORE_ASSERT(scenar_proc_it != source_procs.end());
-
-  auto scenar_comp = dynamic_cast<ScenarioComponent*>((*scenar_proc_it).second.get());
   const auto scenar_intervals = scenar_comp->intervals();
   IntervalComponent* other_cst{};
   for(const auto& elt : scenar_intervals)
@@ -109,7 +109,7 @@ void PlayFromIntervalScenarioPruner::operator()(
     {
       scenar_comp->remove(is);
     }
-    else if(&is == &interval)
+    else if(&is == interval)
     {
       other_cst = elt.second.get();
     }
@@ -122,9 +122,11 @@ void PlayFromIntervalScenarioPruner::operator()(
   auto& start_e
       = *scenar_comp->OSSIAProcess().get_start_time_sync()->get_time_events()[0];
   auto& new_end_e = other_cst->OSSIAInterval()->get_start_event();
-  if(&start_e != &new_end_e)
+  if(&start_e.get_time_sync() != &new_end_e.get_time_sync())
   {
-    auto end_date = new_end_e.get_time_sync().get_date();
+    // Not the date of its sync in the execution: that one is counted from the
+    // first of the intervals before it, not from the start of the scenario.
+    const auto end_date = exec_ctx.time(interval->date());
     auto new_cst = ossia::time_interval::create(
         ossia::time_interval::exec_callback{},
         *scenar_comp->OSSIAProcess().get_start_time_sync()->get_time_events()[0],

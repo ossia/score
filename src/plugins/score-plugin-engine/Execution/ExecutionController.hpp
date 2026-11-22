@@ -78,9 +78,11 @@ public:
   void request_play_from_here(Scenario::IntervalModel& itv, TimeVal t);
   void request_play_global(bool);
   void request_play_local(bool);
+  //! `needed`: what `setup` works on, the request is dropped if it is deleted
+  //! before the playback starts.
   void request_play_interval(
       Scenario::IntervalModel&, exec_setup_fun setup = {},
-      ::TimeVal t = ::TimeVal::zero());
+      ::TimeVal t = ::TimeVal::zero(), const QObject* needed = nullptr);
   void request_stop_interval(Scenario::IntervalModel&);
   void request_stop();
   //! As request_stop(), stopped now when the transport only asks for it
@@ -149,6 +151,8 @@ private:
     QPointer<Scenario::IntervalModel> interval;
     exec_setup_fun setup;
     ::TimeVal t;
+    //! What the setup works on; the interval itself when it needs nothing else
+    QPointer<const QObject> needed;
   };
   std::vector<IntervalToPlay> m_intervalsToPlay;
 

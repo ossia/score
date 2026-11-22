@@ -1010,6 +1010,12 @@ if(TARGET score_plugin_fx)
             score_plugin_nodal score_lib_process)
 endif()
 
+# A Scenario held by a Nodal node: lookups through the extra level, play from here.
+score_add_test(test_integration_nested_scenario
+  SOURCES NestedScenarioTest.cpp
+  GUI
+  PLUGINS score_plugin_engine score_plugin_scenario score_plugin_nodal score_lib_process)
+
 # The local device's ports taken by another program: warned about, not fatal.
 score_add_test(test_integration_local_device_ports_taken
   SOURCES LocalDevicePortsTakenTest.cpp

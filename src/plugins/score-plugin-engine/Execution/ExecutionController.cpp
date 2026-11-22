@@ -206,9 +206,10 @@ void ExecutionController::request_play_local(bool b)
 }
 
 void ExecutionController::request_play_interval(
-    Scenario::IntervalModel& itv, exec_setup_fun setup, TimeVal t)
+    Scenario::IntervalModel& itv, exec_setup_fun setup, TimeVal t, const QObject* needed)
 {
-  m_intervalsToPlay.push_back({&itv, std::move(setup), t});
+  m_intervalsToPlay.push_back(
+      {&itv, std::move(setup), t, needed ? needed : static_cast<const QObject*>(&itv)});
   m_transport->requestPlay();
 }
 
@@ -245,13 +246,13 @@ void ExecutionController::trigger_play()
     // The transport may answer once their document is closed
     auto intervals = std::exchange(m_intervalsToPlay, {});
     ossia::remove_erase_if(intervals, [](const IntervalToPlay& p) {
-      return !p.interval
+      return !p.interval || !p.needed
              || score::IDocument::documentContext(*p.interval).document.closing();
     });
     if(!intervals.empty())
       m_actions.onPlayLocal();
     for(auto& to_play : intervals)
-      if(to_play.interval)
+      if(to_play.interval && to_play.needed)
         play_interval(*to_play.interval, std::move(to_play.setup), to_play.t);
   }
   else if(this->m_requestLocalPlay)
@@ -478,6 +479,16 @@ void ExecutionController::request_reinitialize_from_localtree()
   trigger_reinitialize();
 }
 
+//! An interval only tells its own processes that they execute. One held by
+//! another process (a Nodal) runs with it.
+static bool runsInInterval(const Process::ProcessModel& process) noexcept
+{
+  auto top = &process;
+  while(auto host = qobject_cast<const Process::ProcessModel*>(top->parent()))
+    top = host;
+  return top->executing();
+}
+
 void ExecutionController::request_play_from_here(TimeVal t)
 {
   if(closing())
@@ -527,9 +538,11 @@ void ExecutionController::request_play_from_here(
   // The parent interval is running: restart only this interval at t.
   if(auto scenar = qobject_cast<Scenario::ProcessModel*>(itv.parent()))
   {
-    auto parent = qobject_cast<Scenario::IntervalModel*>(scenar->parent());
+    auto parent = Scenario::closestParentInterval(scenar);
     auto comp = score::findComponent<Execution::ScenarioComponentBase>(scenar->components());
-    if(parent && parent->executing() && comp)
+    // The played interval is only told that it executes after its first buffer
+    const bool running = parent && (parent == played || parent->executing());
+    if(running && runsInInterval(*scenar) && comp)
     {
       comp->playIntervalFrom(itv, t);
       return;
@@ -638,7 +651,7 @@ void ExecutionController::play_interval(
             scenar->components());
         if(exec_comp)
         {
-          exec_comp->playInterval(cst);
+          exec_comp->playInterval(cst, t);
         }
         return;
       }
