@@ -2,13 +2,16 @@
 // base interval) must round-trip through serialization unchanged, and the
 // reloaded document must contain the same content.
 
-#include <score_test/App.hpp>
-#include <score_test/Document.hpp>
-
 #include <Process/ProcessList.hpp>
+
+#include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/Scenario/Properties.hpp>
+#include <Scenario/Commands/Signature/SignatureCommands.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 
@@ -18,6 +21,9 @@
 #include <QPointF>
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <score_test/App.hpp>
+#include <score_test/Document.hpp>
 
 #include <vector>
 
@@ -192,5 +198,52 @@ TEST_CASE(
     // Compared as a bool: see the note in the case above.
     const bool fixedPoint = (pass1 == pass2);
     CHECK(fixedPoint);
+  });
+}
+
+namespace
+{
+Scenario::ProcessModel& main_scenario(score::Document& doc)
+{
+  for(auto& p : base_interval(doc).processes)
+    if(auto sc = qobject_cast<Scenario::ProcessModel*>(&p))
+      return *sc;
+  FAIL("the document has no scenario");
+  std::terminate();
+}
+}
+
+TEST_CASE("Launch settings are saved with the document", "[integration][serialization]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    const bool json = GENERATE(true, false);
+    CAPTURE(json);
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto& sc = main_scenario(*doc);
+
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto& grouped = m.createBox(sc, TimeVal::zero(), TimeVal::fromMsecs(1000), 0.2);
+    auto& plain = m.createBox(sc, TimeVal::zero(), TimeVal::fromMsecs(1000), 0.6);
+    m.submit(new Scenario::Command::SetScenarioExclusiveGroups{sc, true});
+    m.submit(new Scenario::Command::SetIntervalExclusiveGroup{grouped, 3});
+    m.submit(new Scenario::Command::SetIntervalScriptable{grouped, true});
+    m.commit();
+    const auto grouped_id = grouped.id();
+    const auto plain_id = plain.id();
+    const int no_group = plain.exclusiveGroup();
+    REQUIRE(no_group != 3);
+
+    score::Document* reloaded = json ? score::test::reload_via_json(ctx, *doc)
+                                     : score::test::reload_via_bytes(ctx, *doc);
+    REQUIRE(reloaded != nullptr);
+    auto& back = main_scenario(*reloaded);
+    CHECK(back.exclusiveGroups());
+    CHECK_FALSE(back.exclusive());
+    CHECK(back.intervals.at(grouped_id).exclusiveGroup() == 3);
+    CHECK(back.intervals.at(grouped_id).scriptable());
+    CHECK(back.intervals.at(plain_id).exclusiveGroup() == no_group);
+    CHECK_FALSE(back.intervals.at(plain_id).scriptable());
   });
 }

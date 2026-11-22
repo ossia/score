@@ -28,6 +28,7 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/Signature/SignatureCommands.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Process/ScenarioExecution.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
@@ -68,6 +69,8 @@
 #include <score_test/Scriptable.hpp>
 
 #include <catch2/catch_all.hpp>
+
+#include "../unit/AllocCounter.hpp"
 
 #include <thread>
 
@@ -776,6 +779,77 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "while playing, an interval published again keeps its play, stop and state nodes",
+    "[integration][scriptable][playback]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    const auto& dctx = doc->context();
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, dctx};
+    auto& itv = m.createBox(
+        score::test::base_scenario(*doc), TimeVal::fromMsecs(1000),
+        TimeVal::fromMsecs(2000), 0.2);
+    m.commit();
+    CommandDispatcher<> disp{dctx.commandStack};
+    disp.submit<Scenario::Command::SetIntervalScriptable>(itv, true);
+    process_events();
+    auto published = [&] {
+      auto c = score::findComponent<LocalTree::ScriptableInterval>(itv.components());
+      REQUIRE(c);
+      return c->node();
+    };
+    auto node = published();
+    REQUIRE(node);
+
+    std::optional<std::size_t> listeners;
+    auto check = [&] {
+      REQUIRE(published() == node);
+      std::vector<std::string> names;
+      for(auto& c : node->children())
+        names.push_back(c->get_name());
+      std::sort(names.begin(), names.end());
+      REQUIRE(
+          names
+          == std::vector<std::string>{"play", "progress", "running", "runs", "stop"});
+      // Each is listened to as when first published.
+      for(auto name : {"play", "stop"})
+      {
+        const auto n
+            = node->find_child(std::string_view{name})->get_parameter()->callback_count();
+        if(!listeners)
+          listeners = n;
+        REQUIRE(n > 0);
+        REQUIRE(n == *listeners);
+      }
+      // What the interval reports reaches the nodes of these names.
+      itv.setRunCount(itv.runCount() + 1);
+      REQUIRE(
+          node->find_child(std::string_view{"runs"})->get_parameter()->value()
+          == ossia::value{itv.runCount()});
+    };
+
+    Playback play{*doc};
+    process_events();
+    check();
+
+    disp.submit<Scenario::Command::SetIntervalScriptable>(itv, false);
+    process_events();
+    disp.submit<Scenario::Command::SetIntervalScriptable>(itv, true);
+    process_events();
+    check();
+
+    doc->commandStack().undo();
+    process_events();
+    doc->commandStack().redo();
+    process_events();
+    check();
+
+    play.stop();
+    REQUIRE(!anyRetired(dctx));
+  });
+}
+
+TEST_CASE(
     "the start of an interval arriving after its end leaves it stopped, with its run",
     "[integration][scenario][playback]")
 {
@@ -1279,5 +1353,81 @@ TEST_CASE(
     // Not an edit: the document keeps its value
     CHECK(ossia::convert<float>(f.amount->value()) == Catch::Approx(0.2));
     play.stop();
+  });
+}
+
+TEST_CASE(
+    "a play, a stop or a trigger written by the execution does not allocate",
+    "[integration][scriptable][playback]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    const auto& dctx = doc->context();
+    auto& scenario = score::test::base_scenario(*doc);
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, dctx};
+    auto& itv
+        = m.createBox(scenario, TimeVal::fromMsecs(3000), TimeVal::fromMsecs(4000), 0.2);
+    m.commit();
+    auto& sync = Scenario::startTimeSync(itv, scenario);
+    CommandDispatcher<> disp{dctx.commandStack};
+    disp.submit<Scenario::Command::SetTimeSyncIsActive>(sync, true);
+    disp.submit<Scenario::Command::SetTimeSyncLatchTrigger>(sync, true);
+    disp.submit<Scenario::Command::SetTimeSyncScriptable>(sync, true);
+    disp.submit<Scenario::Command::SetIntervalScriptable>(itv, true);
+    process_events();
+
+    auto address = LocalTree::scriptableAddress(itv);
+    auto member = [&](const char* name) -> ossia::net::parameter_base& {
+      auto a = address;
+      a.path.push_back(name);
+      return published(dctx, a);
+    };
+    auto& play = member("play");
+    auto& stop = member("stop");
+    auto& trigger = published(dctx, LocalTree::scriptableAddress(sync));
+
+    auto& hub = ctx.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>().execution();
+    int stops = 0, starts = 0;
+    QObject guard;
+    QObject::connect(
+        &hub, &Scenario::ScenarioExecution::launchDropped, &guard,
+        [&](Scenario::IntervalModel* i) { stops += i == &itv; });
+    QObject::connect(
+        &hub, &Scenario::ScenarioExecution::playDocument, &guard, [&] { starts++; });
+
+    int allocations = -1;
+    auto write = [&](auto&&... params) {
+      std::thread{[&] {
+        ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+        // The first ones set up what the thread keeps
+        (params.push_value(true), ...);
+        alloc_counter::scope count;
+        (params.push_value(true), ...);
+        allocations = count.allocations();
+      }}.join();
+    };
+
+    Playback run{*doc};
+    process_events();
+    write(play, stop, trigger);
+    CHECK(allocations == 0);
+    CHECK(wait_until([&] { return stops >= 2 && sync.pendingTrigger(); }));
+
+    // What the last tick asks does not outlive its execution
+    write(play, trigger);
+    run.stop();
+    wait_past_burst();
+    CHECK(starts == 0);
+    CHECK(!sync.pendingTrigger());
+
+    // Without its latch, the trigger has nothing to say to the interface
+    disp.submit<Scenario::Command::SetTimeSyncLatchTrigger>(sync, false);
+    Playback again{*doc};
+    process_events();
+    write(trigger);
+    CHECK(allocations == 0);
+    wait_past_burst();
+    CHECK(!sync.pendingTrigger());
+    again.stop();
   });
 }

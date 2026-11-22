@@ -6,6 +6,7 @@
 #include <Device/Node/DeviceNode.hpp>
 #include <Device/Protocol/DeviceSettings.hpp>
 #include <Device/Widgets/DeviceModelProvider.hpp>
+#include <Process/ExecutionContext.hpp>
 #include <LocalTree/ScriptableProcessComponent.hpp>
 
 #include <score/application/ApplicationContext.hpp>
@@ -17,21 +18,59 @@
 #include <wobjectimpl.h>
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/thread.hpp>
 #include <ossia/network/base/device.hpp>
 #include <ossia/network/base/node.hpp>
 #include <ossia/network/base/node_attributes.hpp>
 #include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/common/path.hpp>
 
+#include <ossia-qt/invoke.hpp>
+
+#include <QCoreApplication>
 #include <QObject>
 
 #include <algorithm>
+#include <thread>
 
 W_OBJECT_IMPL(LocalTree::ScriptableTreeBase)
 
 namespace LocalTree
 {
-ScriptableTreeBase::~ScriptableTreeBase() = default;
+ScriptableTreeBase::~ScriptableTreeBase()
+{
+  setEditionQueue({});
+}
+
+bool ScriptableTreeBase::onExecutionThread() noexcept
+{
+  const auto t = ossia::get_current_thread_type();
+  return t == ossia::thread_type::Audio || t == ossia::thread_type::AudioTask;
+}
+
+void ScriptableTreeBase::runInGui(Execution::ExecutionCommand cmd)
+{
+  if(onExecutionThread())
+  {
+    m_queueUsers.fetch_add(1);
+    const auto queue = m_liveQueue.load();
+    const bool done = !queue || queue->try_enqueue(std::move(cmd));
+    m_queueUsers.fetch_sub(1);
+    // A full queue leaves the command as it is
+    if(done)
+      return;
+  }
+  ossia::qt::run_async(qApp, [cmd = std::move(cmd)]() mutable { cmd(); });
+}
+
+void ScriptableTreeBase::setEditionQueue(
+    std::shared_ptr<Execution::EditionCommandQueue> queue)
+{
+  m_liveQueue.store(queue.get());
+  while(m_queueUsers.load() != 0)
+    std::this_thread::yield();
+  m_editionQueue = std::move(queue);
+}
 
 void ScriptableTreeBase::setEmphasized(std::vector<const QObject*> objects)
 {
