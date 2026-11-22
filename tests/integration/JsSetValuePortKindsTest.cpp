@@ -134,7 +134,7 @@ Qt.exit(0);
     CHECK_FALSE(r.crashed);
     skipIfMissing(r);
     CHECK(r.output.contains("DONE"));
-    CHECK(r.output.contains("Score.setValue: port \"Input\" is not a control"));
+    CHECK(r.output.contains("setValue: port \"Input\" is not a control"));
   }
 }
 

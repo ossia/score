@@ -1,7 +1,10 @@
 #include <score/model/path/ObjectPath.hpp>
 #include <JS/Qml/EditContext.hpp>
+#include <JS/Qml/QmlObjects.hpp>
+#include <Process/Process.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
+#include <score/document/DocumentInterface.hpp>
 #include <score/model/ModelMetadata.hpp>
 #include <score/plugins/documentdelegate/plugin/DocumentPlugin.hpp>
 #include <score/plugins/settingsdelegate/SettingsDelegateFactory.hpp>
@@ -49,18 +52,37 @@ void EditJsContext::setNamespaces(QJSValue ns)
 
 const score::DocumentContext* EditJsContext::ctx()
 {
-  auto doc = score::GUIAppContext().currentDocument();
+  if(!onGuiThread())
+  {
+    fail(QStringLiteral(
+        "Editor: the document can only be edited from the GUI thread: from a "
+        "ScriptUI, the console, --script or --ui"));
+    return nullptr;
+  }
+  auto doc = currentDocument();
   if(!doc)
     return nullptr;
   auto model = qobject_cast<Scenario::ScenarioDocumentModel*>(
-      &doc->document.model().modelDelegate());
+      &doc->model().modelDelegate());
   if(model && model->closing())
     return nullptr;
-  return doc;
+  return &doc->context();
+}
+
+score::Document* EditJsContext::currentDocument() const
+{
+  if(m_documentOverride)
+    return m_documentOverride;
+  if(auto ui = qobject_cast<ScriptUI*>(callingScriptUI()))
+    if(auto proc = ui->process())
+      if(auto doc = score::IDocument::try_documentFromObject(*proc))
+        return doc;
+  return score::GUIAppContext().documents.currentDocument();
 }
 
 QObject* EditJsContext::metadata(QObject* obj) const noexcept
 {
+  obj = unwrap(obj);
   if(!obj)
     return nullptr;
   return obj->findChild<score::ModelMetadata*>({}, Qt::FindDirectChildrenOnly);
@@ -68,11 +90,11 @@ QObject* EditJsContext::metadata(QObject* obj) const noexcept
 
 QObject* EditJsContext::documentMetadata() const noexcept
 {
-  auto doc = score::GUIAppContext().currentDocument();
+  auto doc = currentDocument();
   if(!doc)
     return nullptr;
 
-  auto& meta = doc->document.metadata();
+  auto& meta = doc->metadata();
   // It is a member of the Document and has no QObject parent, so the engine
   // would take it for its own and delete it: the document then frees it a
   // second time on the way out.
@@ -82,15 +104,15 @@ QObject* EditJsContext::documentMetadata() const noexcept
 
 QString EditJsContext::documentName() const noexcept
 {
-  auto doc = score::GUIAppContext().currentDocument();
+  auto doc = currentDocument();
   if(!doc)
     return {};
-  return doc->document.metadata().documentName();
+  return doc->metadata().documentName();
 }
 
 void EditJsContext::setDocumentName(QString name)
 {
-  auto doc = score::GUIAppContext().currentDocument();
+  auto doc = ctx();
   if(!doc)
     return;
   doc->document.metadata().setFileName(std::move(name));
@@ -101,6 +123,14 @@ void EditJsContext::undo()
   auto doc = ctx();
   if(!doc)
     return;
+  // The edits of an open macro are applied but not on the stack yet: the
+  // stack would be moved under them.
+  if(inMacro(*doc))
+  {
+    raise(QStringLiteral("Editor.undo: a macro is open, end it first"));
+    return;
+  }
+  doc->dispatcher.commit();
 
   auto& stack = doc->document.commandStack();
   if(stack.canUndo())
@@ -155,6 +185,14 @@ void EditJsContext::redo()
   auto doc = ctx();
   if(!doc)
     return;
+  // The edits of an open macro are applied but not on the stack yet: the
+  // stack would be moved under them.
+  if(inMacro(*doc))
+  {
+    raise(QStringLiteral("Editor.redo: a macro is open, end it first"));
+    return;
+  }
+  doc->dispatcher.commit();
 
   auto& stack = doc->document.commandStack();
   if(stack.canRedo())
@@ -165,35 +203,38 @@ QObject* EditJsContext::find(QString p)
 {
   auto doc = document();
   if(!doc)
-    return nullptr;
+    return ret(nullptr);
 
   const auto meta = doc->findChildren<score::ModelMetadata*>();
   for(auto m : meta)
   {
     if(m->getName() == p)
     {
-      return m->parent();
+      return ret(m->parent());
     }
   }
-  return nullptr;
+  return ret(nullptr);
 }
 
 QObject* EditJsContext::findByLabel(QString p)
 {
   auto doc = document();
+  if(!doc)
+    return ret(nullptr);
   const auto meta = doc->findChildren<score::ModelMetadata*>();
   for(auto m : meta)
   {
     if(m->getLabel() == p)
     {
-      return m->parent();
+      return ret(m->parent());
     }
   }
-  return nullptr;
+  return ret(nullptr);
 }
 
 QString EditJsContext::path(QObject* obj)
 {
+  obj = unwrap(obj);
   auto doc = ctx();
   if(!doc || !obj)
     return {};
@@ -213,8 +254,8 @@ QObject* EditJsContext::findByPath(QString path)
 {
   auto doc = ctx();
   if(!doc)
-    return nullptr;
-  return ObjectPath::fromString(path).findObject(*doc);
+    return ret(nullptr);
+  return ret(ObjectPath::fromString(path).findObject(*doc));
 }
 
 void EditJsContext::load(QString doc)
@@ -290,7 +331,9 @@ QString EditJsContext::archive(QString zipPath, bool collectLibraryFiles)
 
 QObject* EditJsContext::document()
 {
-  return score::GUIAppContext().documents.currentDocument();
+  if(!ctx())
+    return nullptr;
+  return currentDocument();
 }
 
 QString EditJsContext::readFile(QString path)
@@ -336,9 +379,9 @@ QObject* EditJsContext::selectedObject()
 
   const auto& cur = doc->selectionStack.currentSelection();
   if(cur.empty())
-    return nullptr;
+    return ret(nullptr);
 
-  return *cur.begin();
+  return ret(*cur.begin());
 }
 
 QVariantList EditJsContext::selectedObjects()
@@ -353,12 +396,13 @@ QVariantList EditJsContext::selectedObjects()
 
   QVariantList list;
   for(auto& c : cur)
-    list.push_back(QVariant::fromValue(c.data()));
+    list.push_back(QVariant::fromValue(ret(const_cast<IdentifiedObjectAbstract*>(c.data()))));
   return list;
 }
 
 void EditJsContext::select(QObject* obj)
 {
+  obj = unwrap(obj);
   auto doc = ctx();
   if(!doc)
     return;
@@ -378,7 +422,7 @@ void EditJsContext::select(QVariantList objs)
 
   Selection sel;
   for(const auto& v : objs)
-    if(auto obj = qobject_cast<IdentifiedObjectAbstract*>(v.value<QObject*>()))
+    if(auto obj = qobject_cast<IdentifiedObjectAbstract*>(unwrap(v.value<QObject*>())))
       sel.append(obj);
 
   doc->selectionStack.pushNewSelection(sel);

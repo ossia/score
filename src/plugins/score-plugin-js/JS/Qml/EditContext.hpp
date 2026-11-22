@@ -6,6 +6,7 @@
 
 #include <ossia-qt/js_utilities.hpp>
 
+#include <QHash>
 #include <QJSValue>
 #include <QList>
 #include <QObject>
@@ -15,10 +16,13 @@
 #include <score_plugin_js_export.h>
 
 #include <memory>
+#include <optional>
+#include <utility>
 #include <verdigris>
 namespace score
 {
 struct DocumentContext;
+class Document;
 class Command;
 }
 namespace Scenario::Command
@@ -34,7 +38,11 @@ class SCORE_PLUGIN_JS_EXPORT EditJsContext : public QObject
   W_OBJECT(EditJsContext)
   using Macro = Scenario::Command::Macro;
 
+  //! The macro startMacro() or withMacro() opened, or the one of the call
+  //! being made.
   std::unique_ptr<Macro> m_macro;
+  //! The macro of a call made on another document than m_macro's.
+  std::unique_ptr<Macro> m_otherMacro;
   struct MacroClear
   {
     using Macro = Scenario::Command::Macro;
@@ -64,6 +72,23 @@ public:
   W_PROPERTY(QJSValue, Conditions READ conditions)
   //! Set from ScriptableNames::makeNamespaces, on this object's engine
   void setNamespaces(QJSValue ns);
+
+  //! When true, the functions that report a failure with a warning and a
+  //! null / false / no-op result throw a script error instead. Handles,
+  //! observation, tags and macros always throw.
+  //!
+  //! `strict` and `handles` belong to the ScriptUI that sets them: each
+  //! process UI has its own, whatever the others chose. The console and
+  //! --script scripts have theirs.
+  bool strict() const { return modes().strict; }
+  void setStrict(bool s) { modes().strict = s; }
+  W_PROPERTY(bool, strict READ strict WRITE setStrict)
+
+  //! When true, the functions that create or find document objects give
+  //! handles (see Handle) instead of the objects themselves.
+  bool handles() const { return modes().handles; }
+  void setHandles(bool h) { modes().handles = h; }
+  W_PROPERTY(bool, handles READ handles WRITE setHandles)
 
   ///////////////
   /// Devices ///
@@ -140,7 +165,8 @@ public:
   void setUnit(QString addr, QString unit);
   W_SLOT(setUnit)
 
-  QObject* createProcess(QObject* interval, QString name, QString data);
+  //! Creates a process in an interval or a state.
+  QObject* createProcess(QObject* parent, QString name, QString data);
   W_SLOT(createProcess)
 
   //! Number of processes hosted by an interval or a state.
@@ -190,6 +216,19 @@ public:
   void setComment(QObject* sel, QString comment);
   W_SLOT(setComment)
 
+  // Times. Everywhere in the editor a time given as a number is in
+  // milliseconds, and a time given as text is a duration with its unit
+  // ("500ms", "2s", "1.5min", "1h") or a clock time ("M:SS", "H:MM:SS.zzz");
+  // text holding a bare number is milliseconds too. What the editor gives
+  // back (handle.date, handle.duration, observations) is in milliseconds.
+  //
+  // Three older functions differ and are kept as they are: createBox and
+  // createIntervalAfter read a bare number, passed as a number or as text,
+  // as flicks (705600000 per second), and setIntervalDuration and its
+  // siblings take flicks. Give them text with a unit, or use setDuration.
+
+  //! `startTime` and `duration`: text with a unit ("2s"); a bare number is
+  //! flicks. `y`: 0 (top) to 1.
   QObject* createBox(QObject* obj, QString startTime, QString duration, double y);
   W_SLOT(createBox, (QObject*, QString, QString, double))
 
@@ -200,11 +239,68 @@ public:
   QObject* createState(QObject* ev, double y);
   W_SLOT(createState)
 
+  //! `duration`: text with a unit ("2s"); a bare number is flicks.
   QObject* createIntervalAfter(QObject* obj, QString duration, double y);
   W_SLOT(createIntervalAfter)
 
   QObject* createIntervalBetween(QObject* startState, QObject* endState);
   W_SLOT(createIntervalBetween)
+
+  //! createBox, and with `options` {startPoint, trigger}: the start sync of
+  //! the box starts with the scenario (startPoint alone), waits for a trigger
+  //! (trigger, with or without startPoint).
+  QObject* createBox(
+      QObject* obj, QString startTime, QString duration, double y, QJSValue options);
+  W_SLOT(createBox, (QObject*, QString, QString, double, QJSValue))
+
+  //! Moves a sync (or the sync of a state or an event) to `ms`, growing or
+  //! shrinking the intervals around it. Returns the sync.
+  QObject* moveSync(QObject* sync, double ms);
+  W_SLOT(moveSync, (QObject*, double))
+  //! With the date as text: "2s", "1:30".
+  QObject* moveSync(QObject* sync, QString date);
+  W_SLOT(moveSync, (QObject*, QString))
+  //! Puts the events of `moving` on `into`, which stays. Returns `into`.
+  QObject* mergeSyncs(QObject* moving, QObject* into);
+  W_SLOT(mergeSyncs)
+  //! Moves `events` (event handles of the sync) to a new sync at the same
+  //! date. Returns the new sync.
+  QObject* splitSync(QObject* sync, QVariantList events);
+  W_SLOT(splitSync)
+  //! Gives a state its own event and sync, at the same date, so that what
+  //! hangs from it can move or fire alone. Returns the sync.
+  QObject* detachState(QObject* state);
+  W_SLOT(detachState)
+  //! A height (0 to 1) in `scenario` where a box from `startMs` lasting
+  //! `durationMs` (numbers, in milliseconds) overlaps no other, scanning down from `from` (default
+  //! 0.05); 1 when none is free.
+  double freeY(QObject* scenario, double startMs, double durationMs, double from);
+  W_SLOT(freeY, (QObject*, double, double, double))
+  double freeY(QObject* scenario, double startMs, double durationMs)
+  {
+    return freeY(scenario, startMs, durationMs, 0.05);
+  }
+  W_SLOT(freeY, (QObject*, double, double))
+  //! Links an interval without processes to other states: it is replaced by
+  //! one between `startState` and `endState`, with its name and tags, which
+  //! is returned. A link that does not go forward in time is a jump.
+  QObject* relink(QObject* interval, QObject* startState, QObject* endState);
+  W_SLOT(relink)
+  //! The nominal duration of an interval, in milliseconds.
+  void setDuration(QObject* interval, double ms);
+  W_SLOT(setDuration, (QObject*, double))
+  void setDuration(QObject* interval, QString duration);
+  W_SLOT(setDuration, (QObject*, QString))
+  //! The minimum duration of an interval, in milliseconds; 0 for none.
+  void setMinDuration(QObject* interval, double ms);
+  W_SLOT(setMinDuration, (QObject*, double))
+  void setMinDuration(QObject* interval, QString duration);
+  W_SLOT(setMinDuration, (QObject*, QString))
+  //! The maximum duration of an interval, in milliseconds; -1 for none.
+  void setMaxDuration(QObject* interval, double ms);
+  W_SLOT(setMaxDuration, (QObject*, double))
+  void setMaxDuration(QObject* interval, QString duration);
+  W_SLOT(setMaxDuration, (QObject*, QString))
 
   // Triggers and conditions.
   // A trigger lives on a time sync; intervals (their end), states and events
@@ -230,9 +326,17 @@ public:
   W_SLOT(setScriptable)
   QString scriptableAddress(QObject* obj);
   W_SLOT(scriptableAddress)
-  void trigger(QObject* obj);
+  //! Triggers a sync (or the sync of an interval, state or event), as its
+  //! trigger button does. Returns what should become of it: "fired" (the sync
+  //! was waiting) or "dropped" (not waiting, or not playing).
+  //! This is read from what the editor shows of the sync when the trigger is
+  //! sent, which the execution leads by a few milliseconds: a sync that
+  //! starts or stops waiting at that very moment can turn out otherwise.
+  QString trigger(QObject* obj);
   W_SLOT(trigger)
 
+  //! In flicks; setDuration, setMinDuration and setMaxDuration take
+  //! milliseconds and text.
   void setIntervalDuration(QObject* object, TimeVal flicks);
   W_SLOT(setIntervalDuration)
   void setIntervalMinDuration(QObject* object, TimeVal flicks);
@@ -357,7 +461,10 @@ public:
   W_SLOT(commitEdit)
 
   bool pushExecutionValue(QObject* port, QVariant value);
-  W_SLOT(pushExecutionValue)
+  W_SLOT(pushExecutionValue, (QObject*, QVariant))
+  //! A bang: for impulse inlets.
+  bool pushExecutionValue(QObject* port);
+  W_SLOT(pushExecutionValue, (QObject*))
 
   QString portName(QObject* port);
   W_SLOT(portName)
@@ -373,6 +480,9 @@ public:
   QVector<QVariant> enumValues(QObject* obj);
   W_SLOT(enumValues)
 
+  //! The name, label, comment, colour and tags of an object, to read. Writing
+  //! its properties changes the document without an undo step: use setName,
+  //! setComment, setTag and setTags to edit.
   QObject* metadata(QObject* obj) const noexcept;
   W_SLOT(metadata)
 
@@ -440,15 +550,32 @@ public:
   /////////////////
   /// Undo-redo ///
   /////////////////
+  //! Opens a macro: the edits made until endMacro() are one undo step of the
+  //! document it was opened on. Edits of another document made meanwhile are
+  //! steps of that document. undo(), redo() and commitEdit() are refused
+  //! while it is open. A macro has to be ended by the script that opened it
+  //! before that script returns to the event loop: one that is still open then
+  //! (a handler that threw before endMacro()) is rolled back with a warning.
+  //! startMacro() on an open macro rolls back what it had applied.
   void startMacro();
-  W_SLOT(startMacro)
+  W_SLOT(startMacro, ())
+  //! A macro whose undo step is called `name`.
+  void startMacro(QString name);
+  W_SLOT(startMacro, (QString))
+  //! `options`: {keep: true} keeps the macro open across events until
+  //! endMacro(), for a gesture: opened on press, ended on release.
+  void startMacro(QString name, QJSValue options);
+  W_SLOT(startMacro, (QString, QJSValue))
 
-  //! Run `fn` in a macro, committed even if the script errors. A nested call
-  //! joins the enclosing macro. startMacro()/endMacro() by hand is not
-  //! exception-safe, and startMacro() overwrites an open macro, rolling back
-  //! what it had already applied.
+  //! Run `fn` in a macro, committed as one undo step when `fn` returns. When
+  //! `fn` throws, everything it applied is rolled back and the error is
+  //! thrown again to the caller, in strict mode or not. A nested call joins
+  //! the enclosing macro and lets the error through to it.
   void withMacro(QJSValue fn);
-  W_SLOT(withMacro)
+  W_SLOT(withMacro, (QJSValue))
+  //! withMacro, with an undo step called `name`.
+  void withMacro(QString name, QJSValue fn);
+  W_SLOT(withMacro, (QString, QJSValue))
 
   void endMacro();
   W_SLOT(endMacro)
@@ -526,6 +653,8 @@ public:
   W_SLOT(findByLabel)
 
   //! The states, ports, events and syncs holding an address anchored to obj
+  //! (handles when `handles` is set, as for targets, selectedObjects and
+  //! automate).
   QObjectList references(QObject* obj);
   W_SLOT(references)
   //! The objects the addresses of a state, port, event or sync are anchored to
@@ -560,12 +689,16 @@ public:
   //! As "Play from here" on the time ruler: from the date in milliseconds,
   //! or there while already playing.
   void playFromHere(double ms);
-  W_SLOT(playFromHere)
+  W_SLOT(playFromHere, (double))
+  void playFromHere(QString date);
+  W_SLOT(playFromHere, (QString))
 
   //! Play from here at `ms` into `interval`, as from a view of it: while the
   //! score plays, that interval alone goes there.
   void playIntervalFromHere(QObject* interval, double ms);
-  W_SLOT(playIntervalFromHere)
+  W_SLOT(playIntervalFromHere, (QObject*, double))
+  void playIntervalFromHere(QObject* interval, QString date);
+  W_SLOT(playIntervalFromHere, (QObject*, QString))
 
   void pause();
   W_SLOT(pause, ())
@@ -573,7 +706,9 @@ public:
   void resume();
   W_SLOT(resume, ())
 
-  void stop();
+  //! Requests the stop. The promise it returns resolves once execution has
+  //! actually stopped, as whenStopped().
+  QJSValue stop();
   W_SLOT(stop, ())
 
   //! As the stop button of an interval: the rest of the score keeps playing.
@@ -657,12 +792,177 @@ public:
 
   QByteArray serializeAsJson() noexcept;
   W_SLOT(serializeAsJson)
+
+  ///////////////
+  /// Handles ///
+  ///////////////
+  //! A handle to an object, which keeps referring to the same place of the
+  //! document across undo and redo. Takes an object, a handle, or a path as
+  //! Editor.path() and handle.path spell it. Null if nothing is there.
+  QObject* handle(QJSValue obj);
+  W_SLOT(handle)
+
+  //! Handles of the objects whose tag `key` equals `value`, or that have the
+  //! tag at all when `value` is undefined.
+  QVariantList findByTag(QString key, QJSValue value);
+  W_SLOT(findByTag, (QString, QJSValue))
+  QVariantList findByTag(QString key);
+  W_SLOT(findByTag, (QString))
+
+  /**
+   * Calls `callback(current)` when `what` changes on `target`, at most once per
+   * event-loop turn and only with a value different from the previous one.
+   * Returns a function that stops the observation. It also stops when the
+   * script that created it goes away.
+   *
+   * On a handle or an object: "value" (control ports), "name", "label",
+   * "comment", "tags", "processes", "children", "ports" (a process rebuilt
+   * its ports: {inlets, outlets}), "cables", "executing", "position" (how far
+   * an interval has played) and "duration" (intervals, milliseconds), "date" (intervals and syncs,
+   * milliseconds), "waiting" (a sync waits for its trigger), "alive". With a
+   * null target, or the two-argument form, on the document: "undoIndex",
+   * "devices", "playing".
+   */
+  QJSValue observe(QJSValue target, QString what, QJSValue callback);
+  //! `options`: {initial: true} also calls back once with the current state.
+  QJSValue observe(QJSValue target, QString what, QJSValue callback, QJSValue options);
+  W_SLOT(observe, (QJSValue, QString, QJSValue, QJSValue))
+  W_SLOT(observe, (QJSValue, QString, QJSValue))
+  QJSValue observe(QString what, QJSValue callback);
+  W_SLOT(observe, (QString, QJSValue))
+
+  ////////////
+  /// Tags ///
+  ////////////
+  //! Undoable. A value of undefined removes the tag.
+  void setTag(QObject* obj, QString key, QJSValue value);
+  W_SLOT(setTag)
+  //! Replaces every tag of the object. Undoable.
+  void setTags(QObject* obj, QJSValue tags);
+  W_SLOT(setTags)
+  void removeTag(QObject* obj, QString key);
+  W_SLOT(removeTag)
+  QVariantMap tags(QObject* obj);
+  W_SLOT(tags)
+  QVariant tag(QObject* obj, QString key);
+  W_SLOT(tag)
+
+  /////////////////
+  /// Execution ///
+  /////////////////
+  bool isPlaying();
+  W_SLOT(isPlaying)
+
+  //! A promise resolved once nothing executes any more: right away when the
+  //! score is stopped already. Removing a device needs this after stop().
+  QJSValue whenStopped();
+  W_SLOT(whenStopped)
+
+  //! The document the calling script works on: the one holding the process
+  //! of a ScriptUI, else the current document.
+  score::Document* currentDocument() const;
+
+  //! Makes the editor work on `doc` while it lives, whoever calls.
+  struct DocumentOverride
+  {
+    DocumentOverride(EditJsContext& ctx, score::Document* doc) noexcept
+        : m_ctx{ctx}
+        , m_previous{std::exchange(ctx.m_documentOverride, doc)}
+    {
+    }
+    ~DocumentOverride() { m_ctx.m_documentOverride = m_previous; }
+    DocumentOverride(const DocumentOverride&) = delete;
+    DocumentOverride& operator=(const DocumentOverride&) = delete;
+
+  private:
+    EditJsContext& m_ctx;
+    score::Document* m_previous{};
+  };
+
+  //! The object a handle refers to, or `obj` itself when it is not a handle.
+  //! A handle that no longer resolves, and an object of another document
+  //! than the one the calling script works on, throw a script error and give
+  //! null: an edit goes on the undo stack of the script's document.
+  QObject* unwrap(QObject* obj) const;
+  //! `obj`, or a handle to it when `handles` is set.
+  QObject* ret(QObject* obj) const;
+
+  //! A failure of a function that predates strict mode: throws `message` as
+  //! a script error in strict mode when called from a script, otherwise logs
+  //! it.
+  void fail(const QString& message) const;
+  //! A failure of a function scripts can only use knowingly (handles,
+  //! observation, tags): throws when called from a script, otherwise logs.
+  void raise(const QString& message) const;
+
+  //! Whether the calling thread may use the editor at all.
+  static bool onGuiThread() noexcept;
+
+  //! The Editor singleton of an engine: the editor itself on the GUI thread,
+  //! a restricted object elsewhere (see EditContext.thread.cpp).
+  static QJSValue makeSingleton(QJSEngine& engine);
+
 private:
+  //! The context object of the innermost QML context of the running script
+  //! function, or null when it does not run in a QML context.
+  QObject* callingContextObject() const;
+  //! The ScriptUI the running script function belongs to, or null.
+  QObject* callingScriptUI() const;
+
+  template <typename T>
+  T* expect(QObject* obj, const char* function, const char* what) const;
+  void setTagsImpl(QObject* obj, QVariantMap tags, const char* function);
+
   void submit(Macro& m, score::Command* c);
+
+  //! A time given by a script: a number is milliseconds, a string a duration
+  //! with its unit ("500ms", "2s", "1:30"). Anything else raises an error
+  //! naming `function` and the argument `name`, and gives nothing.
+  std::optional<TimeVal>
+  timeArgument(const QJSValue& v, const char* function, const char* name) const;
+
+  void openMacro(QString name, const score::DocumentContext& doc);
+  //! Undoes what the macro applied and tells those who follow the document.
+  void rollbackMacro();
+  void closeForgottenMacro(int serial);
+  //! Whether edits of `doc` now go to a macro someone else will commit.
+  bool inMacro(const score::DocumentContext& doc) const noexcept;
+
+  score::Document* m_macroDocument{};
+  int m_macroSerial{};
+  //! Opened by startMacro() or withMacro(), as opposed to the macro of a call.
+  bool m_macroOpen{};
+  bool m_macroKept{};
+
+  struct Modes
+  {
+    bool strict{};
+    bool handles{};
+  };
+  //! Those of the ScriptUI the running script belongs to, else this editor's.
+  Modes& modes();
+  const Modes& modes() const;
+
   QJSValue m_namespaces;
+  score::Document* m_documentOverride{};
+  Modes m_modes;
+  QHash<QObject*, Modes> m_uiModes;
 
   void setControlValue(QObject* obj, ossia::value value);
 };
+
+//! "IntervalModel \"Intro\"", "port \"Gain\"", "null": for error messages.
+SCORE_PLUGIN_JS_EXPORT QString describeObject(const QObject* obj);
+
+template <typename T>
+T* EditJsContext::expect(QObject* obj, const char* function, const char* what) const
+{
+  if(auto t = qobject_cast<T*>(obj))
+    return t;
+  fail(QStringLiteral("Editor.%1: expected %2, got %3")
+           .arg(QLatin1String(function), QLatin1String(what), describeObject(obj)));
+  return nullptr;
+}
 }
 
 W_REGISTER_ARGTYPE(QVector<QVariantList>)
