@@ -1,31 +1,38 @@
 #pragma once
-#include <JS/Qml/QmlObjects.hpp>
 #include <JS/Commands/EditScript.hpp>
-#include <score/command/Dispatchers/CommandDispatcher.hpp>
-#include <score/document/DocumentInterface.hpp>
+#include <JS/ConsolePanel.hpp>
+#include <JS/Qml/QmlObjects.hpp>
 #include <Library/LibrarySettings.hpp>
+
 #include <score/application/ApplicationContext.hpp>
 #include <score/application/GUIApplicationContext.hpp>
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/document/DocumentInterface.hpp>
 
 #include <ossia/detail/logger.hpp>
+
 #include <ossia-qt/invoke.hpp>
 #include <ossia-qt/qml_engine_functions.hpp>
-#include <JS/ConsolePanel.hpp>
 
-#include <algorithm>
-#include <vector>
-
+#include <QCoreApplication>
 #include <QCryptographicHash>
-#include <QQmlAbstractUrlInterceptor>
-#include <QReadWriteLock>
-#include <QStandardPaths>
-#include <QPointer>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QPointer>
+#include <QQmlAbstractUrlInterceptor>
 #include <QQmlComponent>
 #include <QQmlEngine>
+#include <QReadWriteLock>
+#include <QStandardPaths>
 #include <QUrl>
+#include <QUuid>
 
+#include <algorithm>
+#include <filesystem>
+#include <system_error>
+#include <vector>
 
 namespace JS
 {
@@ -252,19 +259,36 @@ inline QString stagingFolderPrefix(const QString& originalPath)
          + QLatin1Char('-');
 }
 
-//! Drop what earlier edits of the same script left behind. Removal may fail --
-//! another process can still have a file open -- and the next edit tries again.
+//! The part of a staged folder's name that tells which process staged it.
+//! Several instances of score share the cache, and each may be compiling what
+//! it staged of the same script at any moment. Not the process id: sandboxed
+//! instances (Flatpak) share the cache and all have the same one.
+inline const QString& stagingProcessTag()
+{
+  static const QString tag
+      = QUuid::createUuid().toString(QUuid::Id128).left(16) + QLatin1Char('-');
+  return tag;
+}
+
+//! Drop what earlier edits of the same script left behind: everything this
+//! process staged of it, and what other processes staged of it long enough ago
+//! that they are surely gone. Removal may fail -- another process can still
+//! have a file open -- and the next edit tries again.
 inline void sweepStagedFolders(
     const QString& root, const QString& prefix, const QString& keep)
 {
   QDir dir{root};
   const auto stale = dir.entryList({prefix + "*"}, QDir::Dirs | QDir::NoDotAndDotDot);
+  const QString mine = prefix + stagingProcessTag();
+  const auto abandoned = QDateTime::currentDateTime().addDays(-1);
   auto& s = detail::stagedScripts();
   for(const auto& name : stale)
   {
     if(name == keep)
       continue;
     const QString path = dir.filePath(name);
+    if(!name.startsWith(mine) && QFileInfo{path}.lastModified() > abandoned)
+      continue;
     if(QDir{path}.removeRecursively())
     {
       QWriteLocker _{&s.lock};
@@ -298,11 +322,19 @@ inline QString stageEditedScript(const QString& originalPath, const QByteArray& 
 
   const QString prefix = stagingFolderPrefix(originalPath);
   const QString folder
-      = prefix
+      = prefix + stagingProcessTag()
         + QString::fromLatin1(
             QCryptographicHash::hash(str, QCryptographicHash::Sha1).toHex().left(16));
   const QString dir = root + QLatin1Char('/') + folder;
   const QString file = dir + QLatin1Char('/') + name;
+
+  // Used again: not one to sweep for the other instances of score, however long
+  // ago this one staged it.
+  {
+    std::error_code ec;
+    std::filesystem::last_write_time(
+        dir.toStdU16String(), std::filesystem::file_time_type::clock::now(), ec);
+  }
 
   if(!QFileInfo::exists(file))
   {
