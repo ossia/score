@@ -74,14 +74,30 @@ public:
   bool autotrigger() const noexcept;
   void setAutotrigger(bool t);
 
+  //! Keep a trigger received before the sync waits for one.
+  bool latchTrigger() const noexcept { return m_latchTrigger; }
+  void setLatchTrigger(bool t);
+
   bool isStartPoint() const noexcept;
   void setStartPoint(bool t);
 
   ossia::musical_sync musicalSync() const noexcept;
   void setMusicalSync(ossia::musical_sync sig);
 
+  //! A trigger was received and the sync is on its way to fire (it waits
+  //! for its quantized date): the trigger blinks.
   void setWaiting(bool);
   bool waiting() const noexcept;
+
+  //! The execution has reached the sync, which now fires on a trigger.
+  //! Execution feedback, not saved.
+  bool awaitingTrigger() const noexcept { return m_awaitingTrigger; }
+  void setAwaitingTrigger(bool b) const;
+
+  //! A latched trigger received before the sync waits, not fired yet.
+  //! Execution feedback, not saved.
+  bool pendingTrigger() const noexcept { return m_pendingTrigger; }
+  void setPendingTrigger(bool b) const;
 
   //! Published as the impulse score:/triggers/<name>.
   bool scriptable() const noexcept { return m_scriptable; }
@@ -102,6 +118,8 @@ public:
 
   void autotriggerChanged(bool b)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, autotriggerChanged, b)
+  void latchTriggerChanged(bool b)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, latchTriggerChanged, b)
   void startPointChanged(bool b)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, startPointChanged, b)
   void scriptableChanged(bool b)
@@ -111,6 +129,12 @@ public:
 
   void waitingChanged(bool b) const
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, waitingChanged, b)
+  //! The execution went through this sync.
+  void fired() const E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, fired)
+  void pendingTriggerChanged(bool b) const
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, pendingTriggerChanged, b)
+  void awaitingTriggerChanged(bool b) const
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, awaitingTriggerChanged, b)
 
   double musicalSyncChanged(ossia::musical_sync sync)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, musicalSyncChanged, sync)
@@ -122,6 +146,9 @@ public:
   PROPERTY(bool, active READ active WRITE setActive NOTIFY activeChanged)
   PROPERTY(
       bool, autotrigger READ autotrigger WRITE setAutotrigger NOTIFY autotriggerChanged)
+  PROPERTY(
+      bool, latchTrigger READ latchTrigger WRITE setLatchTrigger NOTIFY
+                latchTriggerChanged)
   PROPERTY(
       bool, startPoint READ isStartPoint WRITE setStartPoint NOTIFY startPointChanged)
   PROPERTY(bool, scriptable READ scriptable WRITE setScriptable NOTIFY scriptableChanged)
@@ -137,9 +164,12 @@ private:
   ossia::musical_sync m_musicalSync{-1.};
   bool m_active{false};
   bool m_autotrigger{false};
+  bool m_latchTrigger{false};
   bool m_startPoint{false};
   bool m_scriptable{false};
   bool m_waiting{false};
+  mutable bool m_pendingTrigger{false};
+  mutable bool m_awaitingTrigger{false};
 };
 }
 
