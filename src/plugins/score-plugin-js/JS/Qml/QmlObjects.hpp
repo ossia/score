@@ -899,11 +899,21 @@ public:
   void setLoadState(const QJSValue& v) { m_loadState = v; }
   W_PROPERTY(QJSValue, loadState READ loadState WRITE setLoadState CONSTANT)
 
+  //! Called as stateUpdated(key, value, origin), origin being "self" for a
+  //! change this script committed, "undo" for an undo or redo, "other" for
+  //! anything else (the ScriptUI, a preset, a script edit).
   const QJSValue& stateUpdated() const noexcept { return m_stateUpdated; }
   void setStateUpdated(const QJSValue& v) { m_stateUpdated = v; }
   W_PROPERTY(QJSValue, stateUpdated READ stateUpdated WRITE setStateUpdated CONSTANT)
 
+  //! The folder of the .qml the script was loaded from, to find the files
+  //! that come with it.
+  const QString& scriptDirectory() const noexcept { return m_scriptDirectory; }
+  void setScriptDirectory(const QString& v) { m_scriptDirectory = v; }
+  W_PROPERTY(QString, scriptDirectory READ scriptDirectory CONSTANT)
+
 private:
+  QString m_scriptDirectory;
   QList<QObject*> m_data;
   QJSValue m_tick;
   QJSValue m_start;
@@ -928,6 +938,9 @@ public:
   void setLoadState(const QJSValue& v) { m_loadState = v; }
   W_PROPERTY(QJSValue, loadState READ loadState WRITE setLoadState CONSTANT)
 
+  //! Called as stateUpdated(key, value, origin), origin being "self" for a
+  //! change this UI made, "undo" for an undo or redo, "other" for anything
+  //! else (the Script's commitState, a preset, a script edit).
   const QJSValue& stateUpdated() const noexcept { return m_stateUpdated; }
   void setStateUpdated(const QJSValue& v) { m_stateUpdated = v; }
   W_PROPERTY(QJSValue, stateUpdated READ stateUpdated WRITE setStateUpdated CONSTANT)
@@ -958,9 +971,19 @@ public:
   W_INVOKABLE(outlet, (const QString&));
 
   Process::ProcessModel* process() const noexcept { return m_process; }
-  void setProcess(Process::ProcessModel* v) { m_process = v; }
+  void setProcess(Process::ProcessModel* v);
+
+  //! A handle to the process this UI belongs to.
+  QObject* processHandle() const noexcept;
+  W_PROPERTY(QObject*, process READ processHandle CONSTANT)
+
+  const QString& scriptDirectory() const noexcept { return m_scriptDirectory; }
+  void setScriptDirectory(const QString& v) { m_scriptDirectory = v; }
+  W_PROPERTY(QString, scriptDirectory READ scriptDirectory CONSTANT)
 
 private:
+  QString m_scriptDirectory;
+  QObject* m_processHandle{};
   QJSValue m_executionEvent;
   QJSValue m_loadState;
   QJSValue m_stateUpdated;

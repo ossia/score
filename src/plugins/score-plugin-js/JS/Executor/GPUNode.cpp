@@ -9,7 +9,10 @@
 #include <Gfx/Graph/RenderState.hpp>
 #include <Gfx/Graph/Window.hpp>
 #include <JS/Qml/DeviceContext.hpp>
+#include <JS/Qml/ExecutionEditor.hpp>
 #include <JS/Qml/QmlObjects.hpp>
+#include <JS/Qml/ScriptableNames.hpp>
+#include <LocalTree/LocalTreeDocumentPlugin.hpp>
 #include <JS/Qml/QmlRhiObjects.hpp>
 #include <JS/Qml/Utils.hpp>
 #include <JS/ThreadLocalQmlEngine.hpp>
@@ -122,15 +125,42 @@ public:
   std::function<void(QVariant)> m_messageToUi;
   std::shared_ptr<GpuValueQueue> m_valueMessages;
 
-  using js_message_type = ossia::variant<QVariant, std::pair<QString, ossia::value>>;
+  //! What Editor.locateFilePath resolves against. Set on the UI thread before
+  //! the node is registered, read on the render thread afterwards.
+  score::PathRoots m_pathRoots;
+  ExecutionEditor::Forward m_forwardEdit;
+
+  //! Names published under score:/controls, triggers and conditions, read by
+  //! the render threads. Every snapshot it ever pointed to stays alive in
+  //! m_namesKeepAlive, which only the UI thread touches, until the node goes:
+  //! a render thread may still be reading the previous one.
+  std::atomic<const LocalTree::ScriptableSnapshot*> m_names{};
+  std::vector<std::shared_ptr<const LocalTree::ScriptableSnapshot>> m_namesKeepAlive;
+  void setNames(std::shared_ptr<const LocalTree::ScriptableSnapshot> names)
+  {
+    m_names.store(names.get(), std::memory_order_release);
+    m_namesKeepAlive.push_back(std::move(names));
+  }
+
+  struct StateMessage
+  {
+    QString key;
+    ossia::value value;
+    int origin{};
+  };
+  using js_message_type = ossia::variant<QVariant, StateMessage>;
   void uiMessage(const QVariant& v);
-  void stateElementChanged(const QString& k, const ossia::value& v);
+  void stateElementChanged(const QString& k, const ossia::value& v, int origin);
 
   struct Engine
   {
     std::shared_ptr<QQmlEngine> m_engine{};
     QQmlContext* m_context{};
     DeviceContext* m_execFuncs{};
+    //! Score.Controls, Triggers and Conditions of this process
+    QJSValue m_namespaces;
+    //! GpuNode::m_names, refreshed every tick; owns nothing
+    std::shared_ptr<const LocalTree::ScriptableSnapshot> m_names;
     QQmlComponent* m_component{};
     JS::Script* m_object{};
     QPointer<QQuickItem> m_item{};
@@ -199,7 +229,7 @@ public:
       on_ui.call({JS::variantToJs(*m_engine, v)});
     }
 
-    void stateElementChanged(const QString& k, const ossia::value& v)
+    void stateElementChanged(const QString& k, const ossia::value& v, int origin)
     {
       if(!m_object)
         return;
@@ -208,16 +238,18 @@ public:
       if(!on_stateUpdated.isCallable())
         return;
 
+      QJSValue value;
       if(v.valid())
-      {
         if(auto res = v.apply(ossia::qt::ossia_to_qvariant{}); res.isValid())
-          on_stateUpdated.call({k, JS::variantToJs(*m_engine, res)});
-        else
-          on_stateUpdated.call({k, QJSValue{}});
-      }
-      else
-        on_stateUpdated.call({k, QJSValue{}});
+          value = JS::variantToJs(*m_engine, res);
+      on_stateUpdated.call(
+          {k, value,
+           ProcessModel::stateOriginName(origin, ProcessModel::ExecutionOrigin)});
     }
+
+    //! Makes this runtime's namespaces the ones `import Score` singletons see:
+    //! the engine is shared by every script of the thread.
+    void makeCurrent(GpuNode& node);
   };
 
   // One Qt Quick runtime per renderer — that is, per RenderList this node
@@ -315,7 +347,7 @@ void GpuNode::uiMessage(const QVariant& v)
     keepUiMessage(v);
 }
 
-void GpuNode::stateElementChanged(const QString& k, const ossia::value& v)
+void GpuNode::stateElementChanged(const QString& k, const ossia::value& v, int origin)
 {
   // Keep m_modelState in sync so that engine recreation loads current state
   if(v.valid())
@@ -323,9 +355,18 @@ void GpuNode::stateElementChanged(const QString& k, const ossia::value& v)
   else
     m_modelState.erase(k);
 
-  m_engines.visit_all([&, p = std::make_pair(k, v)] (auto& elt) {
+  m_engines.visit_all([&, p = StateMessage{k, v, origin}] (auto& elt) {
     elt.second->ui_messages.enqueue(p);
   });
+}
+
+void GpuNode::Engine::makeCurrent(GpuNode& node)
+{
+  m_names = std::shared_ptr<const LocalTree::ScriptableSnapshot>(
+      std::shared_ptr<void>{}, node.m_names.load(std::memory_order_acquire));
+  if(m_engine && !m_namespaces.isUndefined())
+    m_engine->globalObject().setProperty(
+        QString::fromLatin1(ScriptableNames::current), m_namespaces);
 }
 
 
@@ -903,6 +944,11 @@ void GpuNode::Engine::tick()
   // fires from inside the script's own tick call below.
   m_publishing = m_node && m_node->claimPublisher(m_owner);
 
+  if(m_node)
+    makeCurrent(*m_node);
+  ExecutionEditor::Scope roots{
+      m_node ? &m_node->m_pathRoots : nullptr, m_node ? &m_node->m_forwardEdit : nullptr};
+
   // Process messages that may come from UI
   {
     for(const auto& v : std::exchange(m_inheritedUiMessages, {}))
@@ -915,8 +961,8 @@ void GpuNode::Engine::tick()
         void operator()(const QVariant& v) {
           self.uiMessage(v);
         }
-        void operator()(const std::pair<QString, ossia::value>& v) {
-          self.stateElementChanged(v.first, v.second);
+        void operator()(const StateMessage& v) {
+          self.stateElementChanged(v.key, v.value, v.origin);
         }
       } vis{*this};
       ossia::visit(vis, m);
@@ -1204,8 +1250,11 @@ void GpuNode::Engine::createItem(
     return;
   }
 
-  auto obj = m_component->create();
+  auto obj = m_component->beginCreate(m_context);
   m_object = qobject_cast<JS::Script*>(obj);
+  if(m_object)
+    m_object->setScriptDirectory(scriptDirectoryOf(node.m_root));
+  m_component->completeCreate();
   if(!m_object)
   {
     delete obj;
@@ -1229,6 +1278,7 @@ void GpuNode::Engine::init(
     if(!m_engine)
     {
       m_engine = JS::acquireThreadLocalEngine([](QQmlEngine& newEngine) {
+        ExecutionEditor::markExecutionEngine(newEngine);
         const auto& paths = score::AppContext().settings<Library::Settings::Model>().getIncludePaths();
         for(auto& path : paths) {
           newEngine.addImportPath(path);
@@ -1249,7 +1299,15 @@ void GpuNode::Engine::init(
 
       m_context->setContextProperty("Device", m_execFuncs);
       setupExecFuncs(this, &node, m_execFuncs->m_impl);
+
+      makeCurrent(node);
+      auto device = m_engine->newQObject(m_execFuncs);
+      auto names = m_engine->newQObject(new ScriptableNames{&m_names, m_context});
+      m_namespaces = ScriptableNames::makeNamespaces(*m_engine, device, names);
+      m_context->setContextProperty("Score", QVariant::fromValue(m_namespaces));
     }
+    makeCurrent(node);
+    ExecutionEditor::Scope roots{&node.m_pathRoots, &node.m_forwardEdit};
     createItem(renderer, node, rl);
 
     // A render target that changes size is built again from scratch, and this
@@ -1386,6 +1444,16 @@ int32_t gpu_exec_node::attachAndRegister(
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
   auto* n = safe_cast<JS::GpuNode*>(node.get());
   n->m_uiContext = &element;
+  auto& doc = score::IDocument::documentContext(element);
+  n->m_pathRoots = score::pathRoots(doc);
+  n->m_forwardEdit = ExecutionEditor::forwarderFor(element);
+  if(auto tree = doc.findPlugin<LocalTree::DocumentPlugin>())
+  {
+    n->setNames(tree->snapshot());
+    QObject::connect(
+        tree, &LocalTree::ScriptableTreeBase::snapshotChanged, n,
+        [n, tree] { n->setNames(tree->snapshot()); });
+  }
   n->m_messageToUi = [ctx = QPointer{&element}](const QVariant& v) {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
     if(!ctx)

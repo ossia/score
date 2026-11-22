@@ -131,7 +131,37 @@ public:
   void updateState(const QString& k, const ossia::value& v);
   const JS::JSState& state() const noexcept { return m_state; }
   void stateChanged() W_SIGNAL(stateChanged);
-  void stateElementChanged(const QString& k, const ossia::value& v) W_SIGNAL(stateElementChanged, k, v);
+
+  //! Who changes the state: stateUpdated() tells a script whether it is
+  //! hearing its own change.
+  enum StateOrigin : int
+  {
+    OtherOrigin = 0,
+    UiOrigin,
+    ExecutionOrigin,
+    UndoOrigin
+  };
+  //! Changes to the state made while it lives come from `origin`.
+  struct StateOriginScope
+  {
+    StateOriginScope(const ProcessModel& p, StateOrigin origin) noexcept
+        : self{const_cast<ProcessModel&>(p)}
+        , previous{self.m_stateOrigin}
+    {
+      self.m_stateOrigin = origin;
+    }
+    ~StateOriginScope() { self.m_stateOrigin = previous; }
+    StateOriginScope(const StateOriginScope&) = delete;
+    StateOriginScope& operator=(const StateOriginScope&) = delete;
+
+    ProcessModel& self;
+    StateOrigin previous;
+  };
+  //! "self", "undo" or "other" for a script on side `self`.
+  static QString stateOriginName(int origin, StateOrigin self) noexcept;
+
+  void stateElementChanged(const QString& k, const ossia::value& v, int origin)
+      W_SIGNAL(stateElementChanged, k, v, origin);
 
   JS::Script* currentExecutionObject() const noexcept;
   QQuickItem* currentUI() const noexcept;
@@ -204,6 +234,8 @@ private:
   bool m_isFile{};
   bool m_modified{true};
   bool m_outOfDate{};
+  StateOrigin m_stateOrigin{OtherOrigin};
+  StateOrigin currentStateOrigin() const noexcept;
 };
 }
 

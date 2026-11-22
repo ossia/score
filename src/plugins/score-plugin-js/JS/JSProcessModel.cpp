@@ -3,6 +3,12 @@
 
 #include "JSProcessModel.hpp"
 
+// qqmlcomponent_p.h uses the emit keyword, which QT_NO_KEYWORDS removes.
+#define emit
+#include <private/qqmlcomponent_p.h>
+#include <private/qv4executablecompilationunit_p.h>
+#undef emit
+
 #include <State/Expression.hpp>
 
 #include <Process/Dataflow/Port.hpp>
@@ -44,10 +50,63 @@
 #include <wobjectimpl.h>
 
 #include <vector>
+#include <JS/Qml/EditContext.hpp>
+#include <JS/Qml/Handle.hpp>
 #include <JS/Qml/VariantToJs.hpp>
+
+#include <private/qv4engine_p.h>
 W_OBJECT_IMPL(JS::ProcessModel)
 namespace JS
 {
+namespace
+{
+//! What a ScriptUI sends to its Script is read on the execution thread, where
+//! an object of the GUI thread must not be touched: a handle goes as its
+//! path, any other object makes the payload unfit (`refused` says which).
+bool toExecutionPayload(QVariant& v, QString& refused)
+{
+  const auto type = v.metaType();
+  if(type == QMetaType::fromType<QVariantList>())
+  {
+    auto list = v.toList();
+    for(auto& e : list)
+      if(!toExecutionPayload(e, refused))
+        return false;
+    v = std::move(list);
+    return true;
+  }
+  if(type == QMetaType::fromType<QVariantMap>())
+  {
+    auto map = v.toMap();
+    for(auto& e : map)
+      if(!toExecutionPayload(e, refused))
+        return false;
+    v = std::move(map);
+    return true;
+  }
+
+  QObject* obj{};
+  if(type.flags() & QMetaType::PointerToQObject)
+    obj = v.value<QObject*>();
+  else if(type == QMetaType::fromType<QJSValue>())
+    obj = v.value<QJSValue>().toQObject();
+  else
+    return true;
+
+  if(auto h = qobject_cast<Handle*>(obj))
+  {
+    v = h->path();
+    return true;
+  }
+  if(obj)
+  {
+    refused = describeObject(obj);
+    return false;
+  }
+  return true;
+}
+}
+
 static constexpr const char* default_js_program =
     R"_(import Score
 import QtQuick
@@ -94,6 +153,12 @@ ProcessModel::ProcessModel(
   }
 
   metadata().setInstanceName(*this);
+  if(!m_root.isEmpty())
+  {
+    const auto name = QFileInfo{m_root}.baseName();
+    metadata().setName(name);
+    metadata().setLabel(name);
+  }
 }
 
 Process::ProcessFlags ProcessModel::flags() const noexcept
@@ -268,11 +333,13 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
   auto self = const_cast<JS::ProcessModel*>(this);
   if(script) {
     script->setProcess(self);
+    script->setScriptDirectory(QFileInfo{rootPath()}.absolutePath());
   }
   m_ui_component->completeCreate();
 
   if(!script) {
     delete obj;
+    self->errorMessage("The UI component must be of type ScriptUI");
     return nullptr;
   }
 
@@ -284,8 +351,24 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
     });
   }
 
-  connect(script, &ScriptUI::executionSend, this, [self](const QJSValue& v) {
-    self->uiToExecution(v.toVariant());
+  connect(
+      script, &ScriptUI::executionSend, this, [self, &dummyEngine](const QJSValue& v) {
+    auto payload = v.toVariant();
+    QString refused;
+    if(!toExecutionPayload(payload, refused))
+    {
+      const auto message
+          = QStringLiteral(
+                "executionSend: %1 lives on the GUI thread and cannot be sent to the "
+                "execution; send a handle, a path or plain values")
+                .arg(refused);
+      if(dummyEngine.handle()->currentStackFrame)
+        dummyEngine.throwError(message);
+      else
+        qWarning().noquote() << message;
+      return;
+    }
+    self->uiToExecution(payload);
   });
 
   struct StateUpdater
@@ -314,6 +397,7 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
       if(count > 0)
         return;
 
+      StateOriginScope origin{self, UiOrigin};
       disp->commit<JS::UpdateStateMacro>();
       disp.reset();
       count = 0;
@@ -323,7 +407,10 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
     {
       beginUpdateState("Update");
 
-      disp->submit<JS::UpdateStateElement>(self, k, ossia::qt::value_from_js(v));
+      {
+        StateOriginScope origin{self, UiOrigin};
+        disp->submit<JS::UpdateStateElement>(self, k, ossia::qt::value_from_js(v));
+      }
 
       endUpdateState();
     }
@@ -333,6 +420,7 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
       if(!disp)
         return;
 
+      StateOriginScope origin{self, UiOrigin};
       disp->rollback();
       disp.reset();
       count = 0;
@@ -342,7 +430,10 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
     {
       beginUpdateState("Clear");
 
-      disp->submit<JS::ReplaceState>(self, JS::JSState{});
+      {
+        StateOriginScope origin{self, UiOrigin};
+        disp->submit<JS::ReplaceState>(self, JS::JSState{});
+      }
 
       endUpdateState();
     }
@@ -358,7 +449,10 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
           cur.insert_or_assign(it.key(), ossia::qt::qt_to_ossia{}(it.value()));
         }
       }
-      disp->submit<JS::ReplaceState>(self, std::move(cur));
+      {
+        StateOriginScope origin{self, UiOrigin};
+        disp->submit<JS::ReplaceState>(self, std::move(cur));
+      }
 
       endUpdateState();
     }
@@ -394,16 +488,13 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
   {
     connect(
         this, &JS::ProcessModel::stateElementChanged, script,
-        [on_stateUpdated, &dummyEngine](const QString& k, const ossia::value& v) {
+        [on_stateUpdated, &dummyEngine](const QString& k, const ossia::value& v, int o) {
+      const QJSValue origin = stateOriginName(o, UiOrigin);
+      QJSValue value;
       if(v.valid())
-      {
         if(auto res = v.apply(ossia::qt::ossia_to_qvariant{}); res.isValid())
-          on_stateUpdated.call({k, JS::variantToJs(dummyEngine, res)});
-        else
-          on_stateUpdated.call({k, QJSValue{}});
-      }
-      else
-        on_stateUpdated.call({k, QJSValue{}});
+          value = JS::variantToJs(dummyEngine, res);
+      on_stateUpdated.call({k, value, origin});
     }, Qt::QueuedConnection);
   }
 
@@ -572,21 +663,42 @@ void ProcessModel::setUiScript(const QString& f)
   uiScriptChanged(m_program.ui);
 }
 
+ProcessModel::StateOrigin ProcessModel::currentStateOrigin() const noexcept
+{
+  if(m_stateOrigin != OtherOrigin)
+    return m_stateOrigin;
+  if(auto doc = score::IDocument::try_documentFromObject(*this))
+    if(doc->commandStack().isReplaying())
+      return UndoOrigin;
+  return OtherOrigin;
+}
+
+QString ProcessModel::stateOriginName(int origin, StateOrigin self) noexcept
+{
+  if(origin == self)
+    return QStringLiteral("self");
+  if(origin == UndoOrigin)
+    return QStringLiteral("undo");
+  return QStringLiteral("other");
+}
+
 void ProcessModel::setState(const JSState &s)
 {
   if(s == m_state)
     return;
 
+  const int origin = currentStateOrigin();
   {
     const auto prev = std::move(m_state);
     for(auto& [prev_k, prev_v] : prev) {
-      stateElementChanged(prev_k, prev_v);
+      stateElementChanged(prev_k, prev_v, origin);
     }
   }
 
-  m_state = std::move(s);
+  m_state = s;
+
   for(auto& [k, v] : m_state) {
-    stateElementChanged(k, v);
+    stateElementChanged(k, v, origin);
   }
 
   stateChanged();
@@ -602,7 +714,7 @@ void ProcessModel::updateState(const QString &k, const ossia::value& res)
       {
         // Updating a new element
         m_state[k] = res;
-        stateElementChanged(k, res);
+        stateElementChanged(k, res, currentStateOrigin());
         stateChanged();
       }
     }
@@ -610,7 +722,7 @@ void ProcessModel::updateState(const QString &k, const ossia::value& res)
     {
       // Removing an element
       m_state.erase(k);
-      stateElementChanged(k, res);
+      stateElementChanged(k, res, currentStateOrigin());
       stateChanged();
     }
   }
@@ -620,7 +732,7 @@ void ProcessModel::updateState(const QString &k, const ossia::value& res)
     {
       // Adding a new element
       m_state[k] = res;
-      stateElementChanged(k, res);
+      stateElementChanged(k, res, currentStateOrigin());
       stateChanged();
     }
     else
@@ -888,33 +1000,28 @@ QQmlComponent* ComponentCache::getUi(
     return nullptr;
   }
 
-  auto obj = comp->beginCreate(dummyEngine.rootContext());
-  if(!obj) {
-    process.errorMessage(/* 0, */"Cannot create UI object");
-    return nullptr;
-  }
-  auto script = qobject_cast<ScriptUI*>(obj);
-  if(script) {
-    script->setProcess((Process::ProcessModel*)&process);
-  }
-  comp->completeCreate();
-  if(script)
+  // The root type is read from the compiled component: creating an instance
+  // here would run the script's Component.onCompleted with an editor, while
+  // the process is being built. Without that information it is checked when
+  // the UI is created for real.
+  if(auto unit = QQmlComponentPrivate::get(comp.get())->compilationUnit())
   {
-    if(m_map.size() > 5)
-      m_map.erase(m_map.begin());
+    if(auto cache = unit->rootPropertyCache())
+    {
+      auto root = cache->firstCppMetaObject();
+      if(!root || !root->inherits(&ScriptUI::staticMetaObject))
+      {
+        process.errorMessage(/* 0, */"The component must be of type Script");
+        return nullptr;
+      }
+    }
+  }
 
-    m_map.emplace_back(
-        Cache{key(str, isFile), std::move(comp), {}});
-    delete script;
-    return m_map.back().component.get();
-  }
-  else
-  {
-    process.errorMessage(/* 0, */"The component must be of type Script");
-    if(obj)
-      delete obj;
-    return nullptr;
-  }
+  if(m_map.size() > 5)
+    m_map.erase(m_map.begin());
+
+  m_map.emplace_back(Cache{key(str, isFile), std::move(comp), {}});
+  return m_map.back().component.get();
 }
 
 // Preset data: {"Controls": [...], "State": [...]} where "State" is the
