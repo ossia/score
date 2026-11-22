@@ -232,6 +232,141 @@ out("elsewhere " + box.name + " " + Score.undoIndex());
 Score.stop().then(() => { out("stopped " + Score.isPlaying()); out("END"); });
 )JS";
 
+const char* flow_exec = R"QML(import Score
+import QtQuick
+Script {
+  ValueInlet { id: gain; objectName: "Gain" }
+  ValueOutlet { id: out; objectName: "Out" }
+  property bool reported: false
+  stateUpdated: function(k, v, origin) {
+    uiSend({kind: "execState", key: k, origin: origin});
+  }
+  tick: function(token, state) {
+    if(reported)
+      return;
+    reported = true;
+    const forwarded = Editor.setDocumentName("renamed by exec") === undefined;
+    Editor.strict = true;
+    let guard = "none";
+    try { Editor.createBox(null, 0, 1, 0); } catch(e) { guard = e.message; }
+    Editor.strict = false;
+    let located = "";
+    try { located = Editor.locateFilePath("relative.txt"); } catch(e) { located = "threw"; }
+    uiSend({kind: "exec", guard: guard, located: located, forwarded: forwarded,
+            controls: typeof Score.Controls, dir: scriptDirectory});
+    commitState("fromExec", 42);
+  }
+}
+)QML";
+
+const char* flow_ui = R"QML(import Score
+import QtQuick
+ScriptUI {
+  id: root
+  function out(s) { console.log("FLOW " + s); }
+
+  property var itv: null
+  property var js2: null
+  property var gain2: null
+  property var stopObserving: null
+  property int step: 0
+  property int positions: 0
+
+  stateUpdated: function(k, v, origin) {
+    out("uiState " + k + "=" + JSON.stringify(v) + " " + origin);
+  }
+  executionEvent: function(m) {
+    if(m.kind === "exec")
+      out("exec forwarded=" + m.forwarded + " guard=" + (m.guard.indexOf("GUI thread") >= 0) + " located="
+          + (m.located.length > 0) + " controls=" + m.controls
+          + " dir=" + (m.dir === root.scriptDirectory));
+    else
+      out("execState " + m.key + " " + m.origin);
+  }
+
+  property var steps: [
+    function() {
+      out("process " + root.process.alive + " " + root.process.processType
+          + " " + root.process.inlet("Gain").name);
+      out("dir " + root.scriptDirectory);
+      out("namespaces " + (typeof Editor.Triggers.names) + " " + (typeof Triggers.names));
+      const top = Editor.handle(Editor.rootInterval());
+      const scen = top.processes.find(p => p.type === "Scenario");
+      itv = Editor.handle(Editor.createBox(scen, "0s", "2s", 0.5));
+      Editor.observe(itv, "processes", ps => out("processes " + ps.length));
+      Editor.observe(itv, "alive", a => out("alive " + a));
+      Editor.observe(itv, "tags", t => out("tags " + JSON.stringify(t)));
+      stopObserving = Editor.observe(itv, "name", n => out("name " + n));
+    },
+    function() { Editor.createProcess(itv, "Automation (float)", ""); },
+    function() { Editor.undo(); },
+    function() { Editor.redo(); },
+    function() { Editor.setName(itv, "first"); },
+    function() { stopObserving(); Editor.setName(itv, "second"); },
+    function() { Editor.undo(); Editor.undo(); Editor.undo(); Editor.undo(); },
+    function() { Editor.redo(); Editor.redo(); Editor.redo(); Editor.redo(); },
+    function() {
+      out("after redo " + itv.processes.length + " " + itv.name);
+      Editor.setTag(itv, "track", 2);
+    },
+    function() { Editor.undo(); },
+    function() { Editor.redo(); },
+    function() {
+      js2 = Editor.handle(Editor.createProcess(itv, "Javascript",
+        "import Score\nScript {\n ValueInlet { objectName: \"Gain\" }\n}\n"));
+      gain2 = js2.inlet("Gain");
+      Editor.observe(js2, "ports", p => out("ports " + p.inlets.map(i => i.name).join(",")));
+    },
+    function() {
+      const preset = JSON.parse(Editor.savePreset(js2));
+      preset.Preset.Script = "import Score\nScript {\n ValueInlet { objectName: \"Pan\" }\n"
+        + " ValueInlet { objectName: \"Gain\" }\n}\n";
+      Editor.loadPreset(js2, JSON.stringify(preset));
+    },
+    function() {
+      out("gain2 " + gain2.alive + " " + gain2.name + " " + js2.inlets.length);
+      root.updateState("k", 1);
+    },
+    function() { Editor.undo(); },
+    function() {
+      Editor.observe(Editor.rootInterval(), "position", p => { root.positions++; });
+      Editor.play();
+    },
+    function() { }, function() { }, function() { }, function() { }, function() { },
+    function() { }, function() { }, function() { }, function() { }, function() { },
+    function() {
+      out("docname " + Editor.documentName());
+      out("positions " + (root.positions >= 3));
+      out("playing " + Editor.isPlaying());
+      try { Editor.removeDevice("NoSuchDevice"); out("removeDevice ok"); }
+      catch(e) { out("removeDevice threw"); }
+      Editor.strict = true;
+      try { Editor.removeDevice("NoSuchDevice"); out("strict removeDevice ok"); }
+      catch(e) { out("strict removeDevice threw " + (e.message.indexOf("executing") >= 0)); }
+      Editor.strict = false;
+      Editor.stop().then(() => out("stopped " + Editor.isPlaying()));
+    },
+    function() { }, function() { }, function() { }, function() { }, function() { },
+    function() { }, function() { }, function() { }, function() { }, function() { }
+  ]
+
+  Timer {
+    interval: 100
+    repeat: true
+    running: true
+    onTriggered: {
+      if(root.step < root.steps.length) {
+        const f = root.steps[root.step];
+        root.step++;
+        try { f(); } catch(e) { root.out("step " + (root.step - 1) + " threw " + e.message); }
+      } else {
+        running = false;
+        root.out("DONE");
+      }
+    }
+  }
+}
+)QML";
 }
 
 TEST_CASE("Script API foundations from the console", "[integration][js]")
@@ -294,6 +429,91 @@ TEST_CASE("Script API foundations from the console", "[integration][js]")
   CHECK(starts("edit elsewhere threw: Editor: interval \"clip\" belongs to another document"));
   CHECK(has("elsewhere clip 0"));
   CHECK(has("stopped false"));
+}
+
+TEST_CASE("A ScriptUI edits, undoes and observes through handles", "[integration][js][ui]")
+{
+  if(appBinary().isEmpty() || !QFile::exists(appBinary()))
+    SKIP("the score application binary was not built");
+
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const auto exec = dir.filePath("flow.qml");
+  writeFile(exec, flow_exec);
+  writeFile(dir.filePath("flow.ui.qml"), flow_ui);
+  const auto script = dir.filePath("open.js");
+  writeFile(
+      script, QStringLiteral(R"JS(
+const proc = Score.createProcess(Score.rootInterval(), "Javascript", "%1");
+console.log("FLOW opened " + (proc !== null) + " " + Score.hasProcessUI(proc));
+Score.showProcessUI(proc, true);
+)JS")
+                  .arg(exec)
+                  .toUtf8());
+
+  const auto r = run(dir, script, "FLOW DONE", true);
+  INFO(r.log.toStdString());
+  REQUIRE_FALSE(r.crashed);
+  REQUIRE(r.finished);
+
+  const auto l = lines(r.log, "FLOW ");
+  auto has = [&](const QString& s) { return l.contains(s); };
+  auto index = [&](const QString& s) { return l.indexOf(s); };
+
+  CHECK(has("opened true true"));
+  CHECK(has("process true Javascript Gain"));
+  CHECK(has("namespaces function function"));
+  CHECK((has("dir " + QDir{dir.path()}.canonicalPath()) || has("dir " + dir.path())));
+
+  // processes observed through create, undo, redo
+  const auto p1 = index("processes 1");
+  const auto p0 = index("processes 0");
+  REQUIRE(p1 >= 0);
+  REQUIRE(p0 > p1);
+  CHECK(l.indexOf("processes 1", p0) > p0);
+
+  // names: observed until the disposer is called
+  CHECK(has("name first"));
+  CHECK_FALSE(has("name second"));
+
+  // the box goes away and comes back: the same handle follows it
+  const auto dead = index("alive false");
+  REQUIRE(dead >= 0);
+  CHECK(l.indexOf("alive true", dead) > dead);
+  CHECK(has("after redo 1 second"));
+
+  // tags, undone and redone
+  const auto t2 = index(R"(tags {"track":2})");
+  REQUIRE(t2 >= 0);
+  const auto t0 = l.indexOf("tags {}", t2);
+  CHECK(t0 > t2);
+  CHECK(l.indexOf(R"(tags {"track":2})", t0) > t0);
+
+  // ports rebuilt by a preset: the handle follows the name
+  CHECK(has("ports Pan,Gain"));
+  CHECK(has("gain2 true Gain 2"));
+
+  // the UI hears its own change as "self", the undo as "undo"
+  CHECK(has("uiState k=1 self"));
+  CHECK(has("uiState k=undefined undo"));
+
+  // the execution script: Editor queues edits for the GUI thread, or refuses
+  // them in strict mode, still resolves paths, has the scriptable namespaces;
+  // its committed state is "self" for it and "other" for the UI
+  CHECK(has("exec forwarded=true guard=true located=true controls=object dir=true"));
+  CHECK(has("docname renamed by exec"));
+  // the root interval reports its progress while playing
+  CHECK(has("positions true"));
+  CHECK(has("execState fromExec self"));
+  CHECK(has("uiState fromExec=42 other"));
+
+  CHECK(has("playing true"));
+  CHECK(has("removeDevice ok"));
+  CHECK(has("strict removeDevice threw true"));
+  CHECK(has("stopped false"));
+
+  for(const auto& line : l)
+    CHECK_FALSE((line.startsWith("step ") && line.contains(" threw ")));
 }
 
 namespace
@@ -1345,6 +1565,105 @@ TEST_CASE("Everything a script does in a macro is one undo step of its document"
   CHECK(l.contains("step there 1 5"));
   CHECK(l.contains("step here 5"));
   CHECK(r.log.contains("a script failed while the macro was open"));
+}
+
+namespace
+{
+const char* modes_exec = R"QML(import Score
+Script {
+  uiEvent: function(m) {
+    console.log("MODES exec " + typeof m.target + " " + typeof m.list[0] + " " + m.n + " "
+      + (typeof m.target === "string" ? m.target : ""));
+  }
+  tick: function(token, state) { }
+}
+)QML";
+
+// Sets both modes for itself, then sends handles and an object to its Script.
+const char* modes_ui_a = R"QML(import Score
+import QtQuick
+ScriptUI {
+  id: root
+  function out(s) { console.log("MODES " + s); }
+  Component.onCompleted: {
+    Editor.handles = true;
+    Editor.strict = true;
+    out("a " + Editor.handles + " " + Editor.strict + " "
+      + Editor.rootInterval().toString().startsWith("Handle"));
+  }
+  Timer {
+    interval: 800; running: true
+    onTriggered: {
+      out("a later " + Editor.handles + " " + Editor.strict);
+      const h = Editor.rootInterval();
+      try { root.executionSend({ target: h, list: [h], n: 3 }); out("sent handles"); }
+      catch(e) { out("sending handles threw " + e.message); }
+      try { root.executionSend({ target: root }); out("sent an object"); }
+      catch(e) { out("sending an object threw " + e.message.startsWith("executionSend")); }
+    }
+  }
+  Timer { interval: 1600; running: true; onTriggered: root.out("END") }
+}
+)QML";
+
+const char* modes_ui_b = R"QML(import Score
+import QtQuick
+ScriptUI {
+  id: root
+  function out(s) { console.log("MODES " + s); }
+  function report(when) {
+    let made = "null";
+    try { made = String(Editor.createProcess(null, "No such process", "")); }
+    catch(e) { made = "threw"; }
+    out(when + " " + Editor.handles + " " + Editor.strict + " "
+      + Editor.rootInterval().toString().startsWith("Handle") + " " + made);
+  }
+  Component.onCompleted: report("b")
+  Timer { interval: 400; running: true; onTriggered: root.report("b later") }
+}
+)QML";
+}
+
+TEST_CASE("Each ScriptUI has its own Editor modes and only sends plain values to its Script", "[integration][js][ui]")
+{
+  if(appBinary().isEmpty() || !QFile::exists(appBinary()))
+    SKIP("the score application binary was not built");
+
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  writeFile(dir.filePath("a.qml"), modes_exec);
+  writeFile(dir.filePath("a.ui.qml"), modes_ui_a);
+  writeFile(dir.filePath("b.qml"), modes_exec);
+  writeFile(dir.filePath("b.ui.qml"), modes_ui_b);
+  const auto script = dir.filePath("open.js");
+  writeFile(
+      script, QStringLiteral(R"JS(
+const a = Score.createProcess(Score.rootInterval(), "Javascript", "%1/a.qml");
+Score.showProcessUI(a, true);
+const b = Score.createProcess(Score.rootInterval(), "Javascript", "%1/b.qml");
+Score.showProcessUI(b, true);
+console.log("MODES console " + Score.handles + " " + Score.strict);
+Score.play();
+)JS")
+                  .arg(dir.path())
+                  .toUtf8());
+
+  const auto r = run(dir, script, "MODES END", true);
+  INFO(r.log.toStdString());
+  REQUIRE_FALSE(r.crashed);
+  REQUIRE(r.finished);
+
+  const auto l = lines(r.log, "MODES ");
+  CHECK(l.contains("a true true true"));
+  CHECK(l.contains("b false false false null"));
+  CHECK(l.contains("console false false"));
+  CHECK(l.contains("b later false false false null"));
+  CHECK(l.contains("a later true true"));
+  CHECK(l.contains("sent handles"));
+  CHECK(l.contains("sending an object threw true"));
+  const auto exec = l.filter(QRegularExpression{"^exec "});
+  REQUIRE(exec.size() == 1);
+  CHECK(exec[0].startsWith("exec string string 3 Scenario::ScenarioDocumentModel"));
 }
 
 namespace
