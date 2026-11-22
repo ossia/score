@@ -1245,7 +1245,7 @@ QString EditJsContext::trigger(QObject* obj)
   QString outcome;
   if(!exec || !exec->isPlaying())
     outcome = QStringLiteral("dropped");
-  else if(ts->waiting())
+  else if(ts->awaitingTrigger() || ts->waiting())
     outcome = QStringLiteral("fired");
   else if(ts->latchTrigger())
     outcome = QStringLiteral("latched");
