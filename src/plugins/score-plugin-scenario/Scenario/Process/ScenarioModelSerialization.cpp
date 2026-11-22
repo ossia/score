@@ -36,7 +36,7 @@ void DataStreamReader::read(const Scenario::ProcessModel& scenario)
   m_stream << scenario.m_startTimeSyncId;
   m_stream << scenario.m_startEventId;
   m_stream << scenario.m_startStateId;
-  m_stream << scenario.m_exclusive;
+  m_stream << scenario.m_exclusive << scenario.m_exclusiveGroups;
 
   // Intervals
   const auto& intervals = scenario.intervals;
@@ -96,7 +96,7 @@ void DataStreamWriter::write(Scenario::ProcessModel& scenario)
   m_stream >> scenario.m_startTimeSyncId;
   m_stream >> scenario.m_startEventId;
   m_stream >> scenario.m_startStateId;
-  m_stream >> scenario.m_exclusive;
+  m_stream >> scenario.m_exclusive >> scenario.m_exclusiveGroups;
 
   // Intervals
   int32_t interval_count;
@@ -167,6 +167,8 @@ void JSONReader::read(const Scenario::ProcessModel& scenario)
   obj["StartEventId"] = scenario.m_startEventId;
   obj["StartStateId"] = scenario.m_startStateId;
   obj["Exclusive"] = scenario.m_exclusive;
+  if(scenario.m_exclusiveGroups)
+    obj["ExclusiveGroups"] = true;
 
   obj["TimeNodes"] = scenario.timeSyncs;
   obj["Events"] = scenario.events;
@@ -200,6 +202,8 @@ void JSONWriter::write(Scenario::ProcessModel& scenario)
         "Audio Out", Id<Process::Port>(0), &scenario);
   }
 
+  if(auto groups = obj.tryGet("ExclusiveGroups"))
+    scenario.m_exclusiveGroups = groups->toBool();
   if(auto excl = obj.tryGet("Exclusive"))
   {
     scenario.m_exclusive = excl->toBool();
