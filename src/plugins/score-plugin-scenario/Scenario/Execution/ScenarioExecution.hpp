@@ -47,6 +47,11 @@ public:
       const ScenarioInterface* arg_1, Id<IntervalModel> arg_2, const TimeVal& arg_3)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, playFromIntervalAtDate, arg_1, arg_2, arg_3)
 
+  //! Plays the whole document from its start, unless it plays already.
+  void playDocument() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, playDocument)
+  //! Stops what plays.
+  void stopDocument() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, stopDocument)
+
   //! "Play from here" algorithm.
   void playAtDate(const TimeVal& arg_1)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, playAtDate, arg_1)

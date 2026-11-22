@@ -10,6 +10,8 @@
 #include <Scenario/Commands/Cohesion/InterpolateStates.hpp>
 #include <Scenario/Commands/Interval/MakeBus.hpp>
 #include <Scenario/Commands/Signature/SignatureCommands.hpp>
+
+#include <LocalTree/ScriptableScenarioComponent.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
@@ -235,6 +237,36 @@ IntervalInspectorWidget::IntervalInspectorWidget(
     connect(
         sc, &Scenario::ProcessModel::exclusiveGroupsChanged, group, &QWidget::setEnabled);
     lay->addRow(tr("Exclusive group"), group);
+  }
+
+  // Scriptable
+  {
+    auto scriptable = new QCheckBox{tr("Scriptable"), this};
+    scriptable->setChecked(m_model.scriptable());
+    const QString help
+        = tr("Publish this interval in the local device, under score:/intervals, so "
+             "that scripts and remote controllers play and stop it by name.");
+    score::setHelp(scriptable, help);
+    // The help, and where it is published when it is.
+    auto showAddress = [scriptable, &object, help] {
+      const auto address = LocalTree::scriptableAddress(object).toString();
+      scriptable->setToolTip(address.isEmpty() ? help : help + "\n" + address);
+    };
+    showAddress();
+    connect(scriptable, &QCheckBox::toggled, this, [&ctx, &object](bool b) {
+      if(b != object.scriptable())
+        CommandDispatcher<>{ctx.commandStack}
+            .submit<Scenario::Command::SetIntervalScriptable>(object, b);
+    });
+    connect(&m_model, &IntervalModel::scriptableChanged, scriptable,
+            [scriptable, showAddress](bool b) {
+      if(b != scriptable->isChecked())
+        scriptable->setChecked(b);
+      showAddress();
+    });
+    connect(&m_model.metadata(), &score::ModelMetadata::NameChanged, scriptable,
+            [showAddress] { showAddress(); });
+    lay->addRow(scriptable);
   }
 
   // Durations

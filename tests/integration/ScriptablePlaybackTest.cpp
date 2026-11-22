@@ -28,6 +28,7 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/Signature/SignatureCommands.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <ossia/editor/scenario/scenario.hpp>
@@ -695,6 +696,77 @@ TEST_CASE(
     process_events();
     REQUIRE(viaInterface == 1);
     QObject::disconnect(counting);
+  });
+}
+
+TEST_CASE(
+    "while playing, an interval published again keeps its play, stop and state nodes",
+    "[integration][scriptable][playback]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    const auto& dctx = doc->context();
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, dctx};
+    auto& itv = m.createBox(
+        score::test::base_scenario(*doc), TimeVal::fromMsecs(1000),
+        TimeVal::fromMsecs(2000), 0.2);
+    m.commit();
+    CommandDispatcher<> disp{dctx.commandStack};
+    disp.submit<Scenario::Command::SetIntervalScriptable>(itv, true);
+    process_events();
+    auto published = [&] {
+      auto c = score::findComponent<LocalTree::ScriptableInterval>(itv.components());
+      REQUIRE(c);
+      return c->node();
+    };
+    auto node = published();
+    REQUIRE(node);
+
+    std::optional<std::size_t> listeners;
+    auto check = [&] {
+      REQUIRE(published() == node);
+      std::vector<std::string> names;
+      for(auto& c : node->children())
+        names.push_back(c->get_name());
+      std::sort(names.begin(), names.end());
+      REQUIRE(
+          names
+          == std::vector<std::string>{"play", "progress", "running", "runs", "stop"});
+      // Each is listened to as when first published.
+      for(auto name : {"play", "stop"})
+      {
+        const auto n
+            = node->find_child(std::string_view{name})->get_parameter()->callback_count();
+        if(!listeners)
+          listeners = n;
+        REQUIRE(n > 0);
+        REQUIRE(n == *listeners);
+      }
+      // What the interval reports reaches the nodes of these names.
+      itv.setRunCount(itv.runCount() + 1);
+      REQUIRE(
+          node->find_child(std::string_view{"runs"})->get_parameter()->value()
+          == ossia::value{itv.runCount()});
+    };
+
+    Playback play{*doc};
+    process_events();
+    check();
+
+    disp.submit<Scenario::Command::SetIntervalScriptable>(itv, false);
+    process_events();
+    disp.submit<Scenario::Command::SetIntervalScriptable>(itv, true);
+    process_events();
+    check();
+
+    doc->commandStack().undo();
+    process_events();
+    doc->commandStack().redo();
+    process_events();
+    check();
+
+    play.stop();
+    REQUIRE(!anyRetired(dctx));
   });
 }
 

@@ -260,6 +260,15 @@ void IntervalModel::setExclusiveGroup(int g)
   }
 }
 
+void IntervalModel::setScriptable(bool b)
+{
+  if(b != m_scriptable)
+  {
+    m_scriptable = b;
+    scriptableChanged(b);
+  }
+}
+
 void IntervalModel::setRunCount(int c)
 {
   if(c != m_runCount)

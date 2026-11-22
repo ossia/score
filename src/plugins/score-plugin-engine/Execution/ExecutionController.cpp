@@ -144,10 +144,23 @@ ExecutionController::ExecutionController(const score::GUIApplicationContext& ctx
     connect(
         acts.action<Reinitialize>().action(), &QAction::triggered, this,
         &ExecutionController::trigger_reinitialize, Qt::QueuedConnection);
+  }
 
+  // Requests from the scenario: views, scripts, remote controls, with or
+  // without a GUI.
+  {
     connect(
         &m_scenario.execution(), &Scenario::ScenarioExecution::playAtDate, this,
         qOverload<TimeVal>(&ExecutionController::request_play_from_here));
+    connect(
+        &m_scenario.execution(), &Scenario::ScenarioExecution::playDocument, this,
+        [this] {
+      if(!m_playing)
+        request_play_global(true);
+    });
+    connect(
+        &m_scenario.execution(), &Scenario::ScenarioExecution::stopDocument, this,
+        &ExecutionController::request_stop);
     connect(
         &m_scenario.execution(), &Scenario::ScenarioExecution::playIntervalAtDate,
         this, [this](Scenario::IntervalModel* itv, const TimeVal& t) {

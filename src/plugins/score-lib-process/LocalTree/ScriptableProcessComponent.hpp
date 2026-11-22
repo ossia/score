@@ -77,6 +77,9 @@ struct ScriptableRoots
   //! Notifies when playback ends
   ScriptableTreeBase* tree{};
 
+  //! Whether the document executes; it does not when unset
+  std::function<bool()> playing;
+
   //! Edit when unset
   std::function<ControlWrites(Recall)> writes;
 
@@ -85,6 +88,9 @@ struct ScriptableRoots
 
   //! Called when a value reached the execution only
   std::function<void(Process::ControlInlet&, const ossia::value&)> played;
+
+  //! score:/intervals, where scriptable intervals are played and stopped
+  ossia::net::node_base* intervals{};
 };
 
 inline void announceReferrer(const ScriptableRoots& roots, QObject& object)

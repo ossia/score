@@ -228,6 +228,10 @@ public:
   int runCount() const noexcept { return m_runCount; }
   void setRunCount(int c);
 
+  //! Published under score:/intervals/<name> to play and stop it remotely.
+  bool scriptable() const noexcept { return m_scriptable; }
+  void setScriptable(bool b);
+
   void setStartMarker(TimeVal t);
   TimeVal startMarker() const noexcept;
   double startMarkerInFlicks() const noexcept { return startMarker().impl; }
@@ -242,6 +246,8 @@ public:
   void exclusiveGroupChanged(int arg)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, exclusiveGroupChanged, arg)
   void runCountChanged(int arg) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, runCountChanged, arg)
+  void scriptableChanged(bool arg)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, scriptableChanged, arg)
 
   void requestHeightChange(double y)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, requestHeightChange, y)
@@ -316,6 +322,7 @@ public:
       int, exclusiveGroup READ exclusiveGroup WRITE setExclusiveGroup NOTIFY
                exclusiveGroupChanged)
   PROPERTY(int, runCount READ runCount NOTIFY runCountChanged)
+  PROPERTY(bool, scriptable READ scriptable WRITE setScriptable NOTIFY scriptableChanged)
   W_PROPERTY(IntervalDurations*, durations READ getDurations CONSTANT)
 
   PROPERTY(double, date READ dateInFlicks NOTIFY dateChanged)
@@ -348,6 +355,7 @@ private:
   double m_quantRate{-1.0};
   int m_exclusiveGroup{-1};
   int m_runCount{};
+  bool m_scriptable{};
 
   ::ZoomRatio m_zoom{-1};
   TimeVal m_center{};

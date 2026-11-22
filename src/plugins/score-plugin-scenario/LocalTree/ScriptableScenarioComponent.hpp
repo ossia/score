@@ -122,12 +122,28 @@ public:
       const score::DocumentContext& ctx, QObject* parent);
   ~ScriptableInterval();
 
+  //! score:/intervals/<name> while the interval is scriptable.
+  ossia::net::node_base* node() const noexcept { return m_node; }
+
 private:
   void add(Process::ProcessModel& proc);
   void remove(const Process::ProcessModel& proc);
+  void refresh();
+  void publishState();
 
   ScriptableRoots m_roots;
   std::vector<std::pair<Process::ProcessModel*, ScriptableProcessBase*>> m_children;
+
+  ossia::net::node_base* m_node{};
+  GivenName m_given;
+  std::vector<std::unique_ptr<ParameterBinding>> m_bindings;
+  ossia::net::parameter_base* m_running{};
+  ossia::net::parameter_base* m_position{};
+  ossia::net::parameter_base* m_runs{};
+  bool m_lastRunning{};
+  float m_lastPosition{};
+  int m_lastRuns{};
+  bool m_published{};
 };
 
 class SCORE_PLUGIN_SCENARIO_EXPORT ScriptableScenarioBase
@@ -173,4 +189,6 @@ public:
 
 SCORE_PLUGIN_SCENARIO_EXPORT ::State::Address scriptableAddress(const Scenario::TimeSyncModel&);
 SCORE_PLUGIN_SCENARIO_EXPORT ::State::Address scriptableAddress(const Scenario::EventModel&);
+SCORE_PLUGIN_SCENARIO_EXPORT ::State::Address
+scriptableAddress(const Scenario::IntervalModel&);
 }
