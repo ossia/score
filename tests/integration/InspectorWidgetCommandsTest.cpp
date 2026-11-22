@@ -5,6 +5,7 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Keyboard.hpp>
+#include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 
 #include <Process/Dataflow/ControlWidgets.hpp>
@@ -298,5 +299,66 @@ TEST_CASE("The help of a sync's latch starts with its name", "[integration][insp
         CHECK(!btn->statusTip().contains("timesync"));
       }
     CHECK(latches == 1);
+  });
+}
+
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
+
+TEST_CASE(
+    "The inspector of an interval makes no command for a group it is shown",
+    "[integration][inspector][undo]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, dc};
+    auto& itv = m.createBox(
+        score::test::base_scenario(*doc), TimeVal::fromMsecs(1000),
+        TimeVal::fromMsecs(2000), 0.2);
+    m.commit();
+
+    QWidget parent;
+    const Inspector::InspectorWidgetFactory::InspectedObjects objs{&itv};
+    QWidget* w{};
+    for(auto& f : ctx.interfaces<Inspector::InspectorWidgetList>())
+      if(f.matches(objs))
+        if((w = f.make(objs, dc, &parent)))
+          break;
+    REQUIRE(w);
+    QSpinBox* group{};
+    for(auto box : w->findChildren<QSpinBox*>())
+      if(box->minimum() == -1 && box->maximum() == Scenario::IntervalModel::maxExclusiveGroup)
+        group = box;
+    REQUIRE(group);
+
+    const int steps = doc->commandStack().size();
+    itv.setExclusiveGroup(5);
+    CHECK(group->value() == 5);
+    itv.setExclusiveGroup(5000);
+    CHECK(itv.exclusiveGroup() == Scenario::IntervalModel::maxExclusiveGroup);
+    CHECK(group->value() == itv.exclusiveGroup());
+    CHECK(doc->commandStack().size() == steps);
+
+    // A file holding a group past the limit, as a script could make one
+    itv.setExclusiveGroup(5);
+    auto file = score::test::save_as_json(*doc);
+    REQUIRE(file.count("\"ExclusiveGroup\":5") == 1);
+    file.replace("\"ExclusiveGroup\":5", "\"ExclusiveGroup\":5000");
+    auto loaded = ctx.docManager.loadDocument(
+        ctx, "group", file, JSONObject::type(),
+        *ctx.interfaces<score::DocumentDelegateList>().begin());
+    REQUIRE(loaded);
+    CHECK(
+        score::test::base_scenario(*loaded).intervals.at(itv.id()).exclusiveGroup()
+        == Scenario::IntervalModel::maxExclusiveGroup);
+
+    // What the user does is an edit
+    group->setValue(3);
+    CHECK(itv.exclusiveGroup() == 3);
+    CHECK(doc->commandStack().size() == steps + 1);
   });
 }

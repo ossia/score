@@ -247,6 +247,39 @@ void IntervalModel::setTimeSignatureMap(const TimeSignatureMap& map)
   }
 }
 
+double launchQuantization(const IntervalModel& itv)
+{
+  double quantRate = itv.quantizationRate();
+  if(quantRate < 0)
+  {
+    auto parent_metrics = closestParentWithMusicalMetrics(&itv);
+    if(parent_metrics.parent)
+      quantRate = parent_metrics.parent->quantizationRate();
+    else if(parent_metrics.lastFound)
+      quantRate = parent_metrics.lastFound->quantizationRate();
+  }
+  return quantRate < 0 ? 0. : quantRate;
+}
+
+void IntervalModel::setExclusiveGroup(int g)
+{
+  g = std::clamp(g, -1, maxExclusiveGroup);
+  if(g != m_exclusiveGroup)
+  {
+    m_exclusiveGroup = g;
+    exclusiveGroupChanged(g);
+  }
+}
+
+void IntervalModel::setRunCount(int c)
+{
+  if(c != m_runCount)
+  {
+    m_runCount = c;
+    runCountChanged(c);
+  }
+}
+
 ossia::musical_sync IntervalModel::quantizationRate() const noexcept
 {
   return m_quantRate;

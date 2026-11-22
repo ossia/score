@@ -79,6 +79,9 @@ void DefaultClock::play(const TimeVal& t, BaseScenarioElement& bs)
 #endif
     bs.baseInterval().OSSIAInterval()->start_and_tick();
     bs.baseInterval().executionStarted();
+    // No scenario plays it, to count its runs.
+    auto& itv = bs.baseInterval().scoreInterval();
+    itv.setRunCount(itv.runCount() + 1);
   }
   catch(const std::exception& e)
   {

@@ -176,11 +176,21 @@ public:
   bool exclusive() const noexcept { return m_exclusive; }
   void setExclusive(bool b);
   void exclusiveChanged(bool b) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, exclusiveChanged, b)
+  //! The third mode, after parallel and exclusive: starting an interval stops
+  //! the running ones of its exclusive group (IntervalModel::exclusiveGroup).
+  bool exclusiveGroups() const noexcept { return m_exclusiveGroups; }
+  void setExclusiveGroups(bool b);
+  void exclusiveGroupsChanged(bool b)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, exclusiveGroupsChanged, b)
 
   PROPERTY(bool, exclusive READ exclusive WRITE setExclusive NOTIFY exclusiveChanged)
+  PROPERTY(
+      bool, exclusiveGroups READ exclusiveGroups WRITE setExclusiveGroups NOTIFY
+                exclusiveGroupsChanged)
 
 private:
   bool m_exclusive{};
+  bool m_exclusiveGroups{};
 
   void loadPreset(const Process::Preset& preset) override;
   Process::Preset savePreset() const noexcept override;
