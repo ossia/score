@@ -158,6 +158,7 @@ private:
   TimeVal m_guiDuration{m_defaultDuration};
 
   double m_playPercentage{}; // Between 0 and 1.
+  double m_emittedPlayPercentage{};
   double m_speed{1};
   bool m_rigidity{true};
   bool m_isMinNull{false};
