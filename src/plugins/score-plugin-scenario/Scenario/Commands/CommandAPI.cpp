@@ -72,9 +72,10 @@ IntervalModel& Macro::createIntervalAfter(
 }
 
 IntervalModel& Macro::createInterval(
-    const ProcessModel& scenar, const Id<StateModel>& start, const Id<StateModel>& end)
+    const ProcessModel& scenar, const Id<StateModel>& start, const Id<StateModel>& end,
+    bool graphal)
 {
-  auto cmd = new CreateInterval{scenar, start, end};
+  auto cmd = new CreateInterval{scenar, start, end, graphal};
   m.submit(cmd);
   return scenar.intervals.at(cmd->createdInterval());
 }
@@ -535,6 +536,23 @@ void Macro::commit()
 void Macro::release()
 {
   m.release();
+}
+
+int Macro::count() const
+{
+  return m.command()->count();
+}
+
+std::unique_ptr<score::Command> Macro::takeLast()
+{
+  return m.command()->takeLast();
+}
+
+void Macro::discard()
+{
+  auto cmd = m.command();
+  m.release();
+  delete cmd;
 }
 }
 }

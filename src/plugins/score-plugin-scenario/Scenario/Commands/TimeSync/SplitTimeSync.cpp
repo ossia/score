@@ -24,6 +24,7 @@ SplitTimeSync::SplitTimeSync(
     const TimeSyncModel& path, std::vector<Id<EventModel>> eventsInNewTimeSync)
     : m_path{path}
     , m_eventsInNewTimeSync(std::move(eventsInNewTimeSync))
+    , m_eventsBefore(path.events().begin(), path.events().end())
 {
   m_originalTimeSyncId = path.id();
 
@@ -43,6 +44,7 @@ void SplitTimeSync::undo(const score::DocumentContext& ctx) const
     newTN.removeEvent(eventId);
     originalTN.addEvent(eventId);
   }
+  restoreOrder(originalTN, m_eventsBefore);
 
   ScenarioCreate<TimeSyncModel>::undo(m_newTimeSyncId, scenar);
 }
@@ -68,12 +70,14 @@ void SplitTimeSync::redo(const score::DocumentContext& ctx) const
 
 void SplitTimeSync::serializeImpl(DataStreamInput& s) const
 {
-  s << m_path << m_originalTimeSyncId << m_eventsInNewTimeSync << m_newTimeSyncId;
+  s << m_path << m_originalTimeSyncId << m_eventsInNewTimeSync << m_newTimeSyncId
+    << m_eventsBefore;
 }
 
 void SplitTimeSync::deserializeImpl(DataStreamOutput& s)
 {
-  s >> m_path >> m_originalTimeSyncId >> m_eventsInNewTimeSync >> m_newTimeSyncId;
+  s >> m_path >> m_originalTimeSyncId >> m_eventsInNewTimeSync >> m_newTimeSyncId
+      >> m_eventsBefore;
 }
 
 SplitWholeSync::SplitWholeSync(const TimeSyncModel& path)

@@ -31,6 +31,8 @@ SplitEvent::SplitEvent(
     , m_createdName{RandomNameProvider::generateName<EventModel>()}
     , m_movingStates{std::move(movingstates)}
 {
+  const auto& states = scenario.event(m_originalEvent).states();
+  m_statesBefore.assign(states.begin(), states.end());
 }
 
 SplitEvent::SplitEvent(
@@ -42,6 +44,8 @@ SplitEvent::SplitEvent(
     , m_createdName{RandomNameProvider::generateName<EventModel>()}
     , m_movingStates{std::move(movingstates)}
 {
+  const auto& states = scenario.event(m_originalEvent).states();
+  m_statesBefore.assign(states.begin(), states.end());
 }
 void SplitEvent::undo(const score::DocumentContext& ctx) const
 {
@@ -53,6 +57,7 @@ void SplitEvent::undo(const score::DocumentContext& ctx) const
     originalEvent.addState(st);
     scenar.states.at(st).setEventId(m_originalEvent);
   }
+  restoreOrder(originalEvent, m_statesBefore);
 
   ScenarioCreate<EventModel>::undo(m_newEvent, m_scenarioPath.find(ctx));
 }
@@ -80,13 +85,13 @@ void SplitEvent::redo(const score::DocumentContext& ctx) const
 void SplitEvent::serializeImpl(DataStreamInput& s) const
 {
   s << m_scenarioPath << m_originalEvent << m_newEvent << m_createdName
-    << m_movingStates;
+    << m_movingStates << m_statesBefore;
 }
 
 void SplitEvent::deserializeImpl(DataStreamOutput& s)
 {
   s >> m_scenarioPath >> m_originalEvent >> m_newEvent >> m_createdName
-      >> m_movingStates;
+      >> m_movingStates >> m_statesBefore;
 }
 
 SplitWholeEvent::SplitWholeEvent(const EventModel& path)

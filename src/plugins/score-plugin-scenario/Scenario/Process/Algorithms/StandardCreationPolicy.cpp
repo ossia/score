@@ -20,8 +20,34 @@
 #include <score/selection/SelectionStack.hpp>
 #include <score/tools/std/Optional.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
+#include <algorithm>
+
 namespace Scenario
 {
+void restoreOrder(TimeSyncModel& ts, const std::vector<Id<EventModel>>& order)
+{
+  if(std::ranges::equal(ts.events(), order))
+    return;
+  for(const auto& id : order)
+    if(ts.removeEvent(id))
+      ts.addEvent(id);
+}
+
+void restoreOrder(EventModel& ev, const std::vector<Id<StateModel>>& order)
+{
+  if(std::ranges::equal(ev.states(), order))
+    return;
+  for(const auto& id : order)
+  {
+    if(!ossia::contains(ev.states(), id))
+      continue;
+    ev.removeState(id);
+    ev.addState(id);
+  }
+}
+
 void ScenarioCreate<CommentBlockModel>::undo(
     const Id<CommentBlockModel>& id, Scenario::ProcessModel& s)
 {
