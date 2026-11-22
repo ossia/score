@@ -2383,6 +2383,19 @@ if(TARGET score AND NOT EMSCRIPTEN)
     TIMEOUT 900 RESOURCE_LOCK gpu)
 endif()
 
+# A Javascript process with texture ports: the Score namespaces and the
+# execution Editor on the thread its Script renders on.
+if(TARGET score AND TARGET score_plugin_gfx AND NOT EMSCRIPTEN)
+  score_add_test(test_integration_js_gpu_script_api
+    SOURCES JsGpuScriptApiTest.cpp
+    GUI
+    LIBS ${QT_PREFIX}::Gui)
+  target_compile_definitions(test_integration_js_gpu_script_api PRIVATE
+    "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
+  set_tests_properties(test_integration_js_gpu_script_api PROPERTIES
+    TIMEOUT 900 RUN_SERIAL TRUE)
+endif()
+
 # The first recorded message while playing leaves the playback running.
 score_add_test(test_integration_record_while_playing
   SOURCES RecordWhilePlayingTest.cpp
@@ -2597,6 +2610,7 @@ score_test_app_libpath(
   test_integration_gfx_step_clock
   test_integration_gfx_grab_slow_start
   test_integration_js_list_controls
+  test_integration_js_gpu_script_api
   test_integration_gfx_stepped_execution)
 
 # Tests that render through QRhi on a real device: "ctest -LE gpu" leaves them
@@ -2611,6 +2625,7 @@ foreach(_t
     test_integration_texture_preview
     test_integration_pipewire_video_output
     test_integration_js_list_controls
+    test_integration_js_gpu_script_api
     test_gfx_soak
     test_regression_offscreen_teardown
     test_frame_determinism
@@ -2803,6 +2818,17 @@ if(TARGET score AND NOT EMSCRIPTEN)
   set_tests_properties(test_integration_js_script_command_undo PROPERTIES
     TIMEOUT 900 RESOURCE_LOCK gpu)
   score_test_app_libpath(test_integration_js_script_command_undo)
+
+  # The Editor scripts use from the console, --script and a ScriptUI: handles,
+  # named ports, observation, tags, errors, macros, the scenario graph, object
+  # lists, the thread guard of Editor and state origins.
+  score_add_test(test_integration_js_editor_api
+    SOURCES JsEditorApiTest.cpp)
+  target_compile_definitions(test_integration_js_editor_api PRIVATE
+    "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
+  set_tests_properties(test_integration_js_editor_api PROPERTIES
+    TIMEOUT 900 RUN_SERIAL TRUE)
+  score_test_app_libpath(test_integration_js_editor_api)
 
   # What the Editor functions refuse, with objects and with handles.
   score_add_test(test_integration_js_editor_checks
