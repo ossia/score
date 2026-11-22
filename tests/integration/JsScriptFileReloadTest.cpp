@@ -15,13 +15,18 @@
 
 #include <core/document/Document.hpp>
 
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QPointF>
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QTemporaryDir>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <chrono>
+#include <filesystem>
 
 namespace
 {
@@ -300,6 +305,28 @@ TEST_CASE("An edited script keeps the imports of the folder it came from",
       const auto second = stagedFoldersFor(qml);
       REQUIRE(second.size() == 1);
       CHECK(second.first() != first.first());
+    }
+
+    SECTION("what another score staged of the same script is left to it")
+    {
+      // Two instances of score, or two tests running side by side, share the
+      // cache. Another one may be compiling the folder it staged right now.
+      const QString root = JS::editStagingRoot();
+      const QString other
+          = root + '/' + JS::stagingFolderPrefix(qml) + QStringLiteral("0-elsewhere");
+      REQUIRE(QDir{}.mkpath(other));
+      write(other + "/.score-edit.qml", script({}));
+
+      REQUIRE(js->setProgram({script("  property int a: 1\n"), {}}).valid);
+      REQUIRE(js->setProgram({script("  property int b: 2\n"), {}}).valid);
+      CHECK(QFileInfo::exists(other + "/.score-edit.qml"));
+
+      // Left long ago, by a score that is gone: the next edit clears it.
+      std::filesystem::last_write_time(
+          other.toStdString(),
+          std::filesystem::file_time_type::clock::now() - std::chrono::hours{48});
+      REQUIRE(js->setProgram({script("  property int c: 3\n"), {}}).valid);
+      CHECK_FALSE(QFileInfo::exists(other));
     }
 
     SECTION("going back to what the file says stages nothing")
