@@ -841,7 +841,8 @@ if(TARGET score_plugin_media AND TARGET score_plugin_dataflow)
             score_lib_process score_plugin_media)
 endif()
 
-# An interval's nodal slot goes with its last node.
+# An interval's nodal slot goes with its last node; undoing a move of a node
+# gives both intervals their slots back.
 if(TARGET score_plugin_fx)
   score_add_test(test_integration_interval_nodal_slot
     SOURCES IntervalNodalSlotTest.cpp

@@ -37,9 +37,10 @@ protected:
 private:
   Path<IntervalModel> m_src, m_tgt;
   Id<Process::ProcessModel> m_oldId, m_newId;
-  Scenario::Rack m_oldSmall;
-  Scenario::FullRack m_oldFull;
+  Scenario::Rack m_oldSmall, m_tgtSmall;
+  Scenario::FullRack m_oldFull, m_tgtFull;
   int m_oldPos{};
   bool m_addedSlot{};
+  bool m_oldVisible{}, m_tgtVisible{};
 };
 }
