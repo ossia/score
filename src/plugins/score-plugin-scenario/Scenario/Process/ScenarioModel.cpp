@@ -91,6 +91,10 @@ void ProcessModel::init()
     {
       ev.setStatus(ExecutionStatus::Editing, *this);
     }
+    for(TimeSyncModel& ts : timeSyncs)
+    {
+      ts.setPendingTrigger(false);
+    }
   };
 
   auto reset = [this] {
@@ -103,6 +107,7 @@ void ProcessModel::init()
     for(auto& ts : timeSyncs)
     {
       ts.setWaiting(false);
+      ts.setPendingTrigger(false);
     }
 
     for(auto& event : events)

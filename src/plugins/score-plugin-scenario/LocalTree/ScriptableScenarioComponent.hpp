@@ -1,6 +1,7 @@
 #pragma once
 #include <Scenario/Document/Components/IntervalComponent.hpp>
 #include <Scenario/Document/Components/ScenarioComponent.hpp>
+#include <Scenario/Document/TimeSync/KeptTrigger.hpp>
 
 #include <LocalTree/ScriptableProcessComponent.hpp>
 
@@ -37,7 +38,11 @@ public:
   struct Execution
   {
     //! detach() waits for the triggers in flight; only the GUI thread calls it
-    void attach(ossia::time_sync* s) noexcept { m_sync.store(s); }
+    void attach(ossia::time_sync* s, ::Execution::KeptTrigger* kept) noexcept
+    {
+      m_kept = kept;
+      m_sync.store(s);
+    }
     void detach() noexcept
     {
       m_sync.store(nullptr);
@@ -51,13 +56,14 @@ public:
       m_users.fetch_add(1);
       auto sync = m_sync.load();
       if(sync)
-        sync->start_trigger_request();
+        m_kept->ask(*sync);
       m_users.fetch_sub(1);
       return sync;
     }
 
   private:
     std::atomic<ossia::time_sync*> m_sync{};
+    ::Execution::KeptTrigger* m_kept{}; // published by m_sync
     std::atomic_int m_users{};
   };
   const std::shared_ptr<Execution>& execution() const noexcept { return m_execution; }
