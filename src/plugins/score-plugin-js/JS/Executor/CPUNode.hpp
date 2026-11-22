@@ -3,6 +3,7 @@
 #include <JS/Executor/JSAPIWrapper.hpp>
 #include <JS/JSProcessMetadata.hpp>
 #include <JS/Qml/Metatypes.hpp>
+#include <JS/Qml/ExecutionEditor.hpp>
 #include <JS/Qml/QmlObjects.hpp>
 #include <JS/Qml/ValueTypes.Qt6.hpp>
 
@@ -23,6 +24,8 @@
 #include <ossia-qt/time.hpp>
 #include <ossia-qt/token_request.hpp>
 #include <JS/Qml/VariantToJs.hpp>
+
+#include <score/tools/ProjectFiles.hpp>
 namespace ossia::qt
 {
 class qml_engine_functions;
@@ -80,6 +83,9 @@ public:
   std::size_t m_gcIndex{};
 
   JS::JSState m_modelState;
+  //! What Editor.locateFilePath resolves against in this script.
+  score::PathRoots m_pathRoots;
+  ExecutionEditor::Forward m_forwardEdit;
 
   bool triggerStart{};
   bool triggerStop{};
@@ -115,25 +121,8 @@ public:
     on_ui.call({JS::variantToJs(*m_engine, v)});
   }
 
-  void stateElementChanged(const QString& k, const ossia::value& v)
-  {
-    if(!m_object)
-      return;
-
-    const auto& on_stateUpdated = this->m_object->stateUpdated();
-    if(!on_stateUpdated.isCallable())
-      return;
-
-    if(v.valid())
-    {
-      if(auto res = v.apply(ossia::qt::ossia_to_qvariant{}); res.isValid())
-        on_stateUpdated.call({k, JS::variantToJs(*m_engine, res)});
-      else
-        on_stateUpdated.call({k, QJSValue{}});
-    }
-    else
-      on_stateUpdated.call({k, QJSValue{}});
-  }
+  //! @p origin is a JS::ProcessModel::StateOrigin
+  void stateElementChanged(const QString& k, const ossia::value& v, int origin);
 };
 
 struct js_process final : public ossia::node_process

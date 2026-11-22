@@ -4,6 +4,7 @@
 #include <JS/Qml/DeviceContext.hpp>
 #include <JS/Qml/ScriptableNames.hpp>
 #include <JS/Qml/EditContext.hpp>
+#include <JS/Qml/Handle.hpp>
 #include <JS/Qml/Utils.hpp>
 #include <JS/Qml/ViewContext.hpp>
 #include <JS/ThreadLocalQmlEngine.hpp>
@@ -242,6 +243,11 @@ void ApplicationPlugin::on_newDocument(score::Document& doc)
   score::addDocumentPlugin<DocumentPlugin>(doc);
 }
 
+void ApplicationPlugin::on_closeDocument(score::Document& doc)
+{
+  DocumentEdits::instance().closing(&doc);
+}
+
 ApplicationPlugin::~ApplicationPlugin()
 {
   m_processMessages = false;
@@ -256,6 +262,7 @@ void ApplicationPlugin::evaluateFromNetwork(const QString& code)
     if(res.isError())
     {
       qDebug() << res.toString();
+      DocumentEdits::instance().scriptFailed(&m_consoleEngine);
     }
   });
 }
