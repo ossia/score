@@ -88,7 +88,8 @@ public:
   const auto& events() const { return m_ossia_timeevents; }
   const auto& timeSyncs() const { return m_ossia_timesyncs; }
 
-  void playInterval(const Scenario::IntervalModel& itv);
+  //! Starts `itv` at its quantization point, `from` into it.
+  void playInterval(const Scenario::IntervalModel& itv, TimeVal from = TimeVal::zero());
   //! While the score plays: moves `itv` to `t`, starting it at once if it is
   //! not running.
   void playIntervalFrom(const Scenario::IntervalModel& itv, TimeVal t);
