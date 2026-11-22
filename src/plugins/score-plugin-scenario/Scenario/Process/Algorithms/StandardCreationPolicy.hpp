@@ -3,6 +3,8 @@
 
 #include <score/model/Identifier.hpp>
 
+#include <vector>
+
 namespace Scenario
 {
 class IntervalModel;
@@ -67,4 +69,8 @@ public:
       bool graphal, Scenario::ProcessModel& s);
 };
 
+//! Puts the events of a sync, or the states of an event, back in the order that
+//! an undone command found them in.
+void restoreOrder(TimeSyncModel& ts, const std::vector<Id<EventModel>>& order);
+void restoreOrder(EventModel& ev, const std::vector<Id<StateModel>>& order);
 } // namespace Scenario
