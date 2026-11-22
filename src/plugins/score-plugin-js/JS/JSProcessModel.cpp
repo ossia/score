@@ -3,6 +3,12 @@
 
 #include "JSProcessModel.hpp"
 
+// qqmlcomponent_p.h uses the emit keyword, which QT_NO_KEYWORDS removes.
+#define emit
+#include <private/qqmlcomponent_p.h>
+#include <private/qv4executablecompilationunit_p.h>
+#undef emit
+
 #include <State/Expression.hpp>
 
 #include <Process/Dataflow/Port.hpp>
@@ -98,6 +104,12 @@ ProcessModel::ProcessModel(
   }
 
   metadata().setInstanceName(*this);
+  if(!m_root.isEmpty())
+  {
+    const auto name = QFileInfo{m_root}.baseName();
+    metadata().setName(name);
+    metadata().setLabel(name);
+  }
 }
 
 Process::ProcessFlags ProcessModel::flags() const noexcept
@@ -294,6 +306,7 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
 
   if(!script) {
     delete obj;
+    self->errorMessage("The UI component must be of type ScriptUI");
     return nullptr;
   }
 
@@ -335,6 +348,7 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
       if(count > 0)
         return;
 
+      StateOriginScope origin{self, UiOrigin};
       disp->commit<JS::UpdateStateMacro>();
       disp.reset();
       count = 0;
@@ -344,7 +358,10 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
     {
       beginUpdateState("Update");
 
-      disp->submit<JS::UpdateStateElement>(self, k, ossia::qt::value_from_js(v));
+      {
+        StateOriginScope origin{self, UiOrigin};
+        disp->submit<JS::UpdateStateElement>(self, k, ossia::qt::value_from_js(v));
+      }
 
       endUpdateState();
     }
@@ -354,6 +371,7 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
       if(!disp)
         return;
 
+      StateOriginScope origin{self, UiOrigin};
       disp->rollback();
       disp.reset();
       count = 0;
@@ -363,7 +381,10 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
     {
       beginUpdateState("Clear");
 
-      disp->submit<JS::ReplaceState>(self, JS::JSState{});
+      {
+        StateOriginScope origin{self, UiOrigin};
+        disp->submit<JS::ReplaceState>(self, JS::JSState{});
+      }
 
       endUpdateState();
     }
@@ -379,7 +400,10 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
           cur.insert_or_assign(it.key(), ossia::qt::qt_to_ossia{}(it.value()));
         }
       }
-      disp->submit<JS::ReplaceState>(self, std::move(cur));
+      {
+        StateOriginScope origin{self, UiOrigin};
+        disp->submit<JS::ReplaceState>(self, std::move(cur));
+      }
 
       endUpdateState();
     }
@@ -415,16 +439,13 @@ QQuickItem* ProcessModel::createItemForUI(const score::DocumentContext& ctx) con
   {
     connect(
         this, &JS::ProcessModel::stateElementChanged, script,
-        [on_stateUpdated, &dummyEngine](const QString& k, const ossia::value& v) {
+        [on_stateUpdated, &dummyEngine](const QString& k, const ossia::value& v, int o) {
+      const QJSValue origin = stateOriginName(o, UiOrigin);
+      QJSValue value;
       if(v.valid())
-      {
         if(auto res = v.apply(ossia::qt::ossia_to_qvariant{}); res.isValid())
-          on_stateUpdated.call({k, JS::variantToJs(dummyEngine, res)});
-        else
-          on_stateUpdated.call({k, QJSValue{}});
-      }
-      else
-        on_stateUpdated.call({k, QJSValue{}});
+          value = JS::variantToJs(dummyEngine, res);
+      on_stateUpdated.call({k, value, origin});
     }, Qt::QueuedConnection);
   }
 
@@ -593,22 +614,38 @@ void ProcessModel::setUiScript(const QString& f)
   uiScriptChanged(m_program.ui);
 }
 
+ProcessModel::StateOrigin ProcessModel::currentStateOrigin() const noexcept
+{
+  if(m_stateOrigin != OtherOrigin)
+    return m_stateOrigin;
+  if(auto doc = score::IDocument::try_documentFromObject(*this))
+    if(doc->commandStack().isReplaying())
+      return UndoOrigin;
+  return OtherOrigin;
+}
+
+QString ProcessModel::stateOriginName(int origin, StateOrigin self) noexcept
+{
+  if(origin == self)
+    return QStringLiteral("self");
+  if(origin == UndoOrigin)
+    return QStringLiteral("undo");
+  return QStringLiteral("other");
+}
+
 void ProcessModel::setState(const JSState &s)
 {
   if(s == m_state)
     return;
 
-  {
-    const auto prev = std::move(m_state);
-    for(auto& [prev_k, prev_v] : prev) {
-      stateElementChanged(prev_k, prev_v);
-    }
-  }
+  const int origin = currentStateOrigin();
+  const auto prev = std::exchange(m_state, s);
+  for(const auto& [k, v] : prev)
+    if(!s.contains(k))
+      stateElementChanged(k, {}, origin);
 
-  m_state = std::move(s);
-  for(auto& [k, v] : m_state) {
-    stateElementChanged(k, v);
-  }
+  for(const auto& [k, v] : s)
+    stateElementChanged(k, v, origin);
 
   stateChanged();
 }
@@ -623,7 +660,7 @@ void ProcessModel::updateState(const QString &k, const ossia::value& res)
       {
         // Updating a new element
         m_state[k] = res;
-        stateElementChanged(k, res);
+        stateElementChanged(k, res, currentStateOrigin());
         stateChanged();
       }
     }
@@ -631,7 +668,7 @@ void ProcessModel::updateState(const QString &k, const ossia::value& res)
     {
       // Removing an element
       m_state.erase(k);
-      stateElementChanged(k, res);
+      stateElementChanged(k, res, currentStateOrigin());
       stateChanged();
     }
   }
@@ -641,7 +678,7 @@ void ProcessModel::updateState(const QString &k, const ossia::value& res)
     {
       // Adding a new element
       m_state[k] = res;
-      stateElementChanged(k, res);
+      stateElementChanged(k, res, currentStateOrigin());
       stateChanged();
     }
     else
@@ -910,33 +947,33 @@ QQmlComponent* ComponentCache::getUi(
     return nullptr;
   }
 
-  auto obj = comp->beginCreate(dummyEngine.rootContext());
-  if(!obj) {
-    process.errorMessage(/* 0, */"Cannot create UI object");
-    return nullptr;
-  }
-  auto script = qobject_cast<ScriptUI*>(obj);
-  if(script) {
-    script->setProcess((Process::ProcessModel*)&process);
-  }
-  comp->completeCreate();
-  if(script)
+  // The root type is read from the compiled component: creating an instance
+  // here would run the script's Component.onCompleted with an editor, while
+  // the process is being built. Without that information it is checked when
+  // the UI is created for real.
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+  const auto unit = QQmlComponentPrivate::get(comp.get())->compilationUnit();
+#else
+  const auto unit = QQmlComponentPrivate::get(comp.get())->compilationUnit;
+#endif
+  if(unit)
   {
-    if(m_map.size() > 5)
-      m_map.erase(m_map.begin());
+    if(auto cache = unit->rootPropertyCache())
+    {
+      auto root = cache->firstCppMetaObject();
+      if(!root || !root->inherits(&ScriptUI::staticMetaObject))
+      {
+        process.errorMessage(/* 0, */"The component must be of type Script");
+        return nullptr;
+      }
+    }
+  }
 
-    m_map.emplace_back(
-        Cache{key(str, isFile), std::move(comp), {}});
-    delete script;
-    return m_map.back().component.get();
-  }
-  else
-  {
-    process.errorMessage(/* 0, */"The component must be of type Script");
-    if(obj)
-      delete obj;
-    return nullptr;
-  }
+  if(m_map.size() > 5)
+    m_map.erase(m_map.begin());
+
+  m_map.emplace_back(Cache{key(str, isFile), std::move(comp), {}});
+  return m_map.back().component.get();
 }
 
 // Preset data: {"Controls": [...], "State": [...]} where "State" is the

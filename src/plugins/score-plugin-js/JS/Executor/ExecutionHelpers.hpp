@@ -54,6 +54,8 @@ inline void connectStateCommit(Script* script, ProcessModel* model)
                 return;
               CommandDispatcher<> dispatcher{
                   score::IDocument::documentContext(*context).commandStack};
+              ProcessModel::StateOriginScope origin{
+                  *context, ProcessModel::ExecutionOrigin};
               dispatcher.submit<UpdateStateElement>(*context, key, value);
             },
             Qt::QueuedConnection);

@@ -122,9 +122,15 @@ public:
   std::function<void(QVariant)> m_messageToUi;
   std::shared_ptr<GpuValueQueue> m_valueMessages;
 
-  using js_message_type = ossia::variant<QVariant, std::pair<QString, ossia::value>>;
+  struct StateMessage
+  {
+    QString key;
+    ossia::value value;
+    int origin{};
+  };
+  using js_message_type = ossia::variant<QVariant, StateMessage>;
   void uiMessage(const QVariant& v);
-  void stateElementChanged(const QString& k, const ossia::value& v);
+  void stateElementChanged(const QString& k, const ossia::value& v, int origin);
 
   struct Engine
   {
@@ -199,7 +205,7 @@ public:
       on_ui.call({JS::variantToJs(*m_engine, v)});
     }
 
-    void stateElementChanged(const QString& k, const ossia::value& v)
+    void stateElementChanged(const QString& k, const ossia::value& v, int origin)
     {
       if(!m_object)
         return;
@@ -208,15 +214,13 @@ public:
       if(!on_stateUpdated.isCallable())
         return;
 
+      QJSValue value;
       if(v.valid())
-      {
         if(auto res = v.apply(ossia::qt::ossia_to_qvariant{}); res.isValid())
-          on_stateUpdated.call({k, JS::variantToJs(*m_engine, res)});
-        else
-          on_stateUpdated.call({k, QJSValue{}});
-      }
-      else
-        on_stateUpdated.call({k, QJSValue{}});
+          value = JS::variantToJs(*m_engine, res);
+      on_stateUpdated.call(
+          {k, value,
+           ProcessModel::stateOriginName(origin, ProcessModel::ExecutionOrigin)});
     }
   };
 
@@ -315,7 +319,7 @@ void GpuNode::uiMessage(const QVariant& v)
     keepUiMessage(v);
 }
 
-void GpuNode::stateElementChanged(const QString& k, const ossia::value& v)
+void GpuNode::stateElementChanged(const QString& k, const ossia::value& v, int origin)
 {
   // Keep m_modelState in sync so that engine recreation loads current state
   if(v.valid())
@@ -323,7 +327,7 @@ void GpuNode::stateElementChanged(const QString& k, const ossia::value& v)
   else
     m_modelState.erase(k);
 
-  m_engines.visit_all([&, p = std::make_pair(k, v)] (auto& elt) {
+  m_engines.visit_all([&, p = StateMessage{k, v, origin}] (auto& elt) {
     elt.second->ui_messages.enqueue(p);
   });
 }
@@ -915,8 +919,8 @@ void GpuNode::Engine::tick()
         void operator()(const QVariant& v) {
           self.uiMessage(v);
         }
-        void operator()(const std::pair<QString, ossia::value>& v) {
-          self.stateElementChanged(v.first, v.second);
+        void operator()(const StateMessage& v) {
+          self.stateElementChanged(v.key, v.value, v.origin);
         }
       } vis{*this};
       ossia::visit(vis, m);

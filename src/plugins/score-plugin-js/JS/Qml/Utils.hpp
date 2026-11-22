@@ -31,6 +31,11 @@ public:
 
   QByteArray readFile(QString path);
   W_SLOT(readFile)
+  //! Runs a .js file in the global scope of the calling engine, found the way
+  //! readFile finds it, and returns what its last statement evaluates to.
+  //! Its functions and `var`s are then globals.
+  QJSValue include(QString path);
+  W_SLOT(include)
   void writeFile(QString path, QByteArray content);
   W_SLOT(writeFile)
   // Creates a directory (and missing parents). Returns true if it exists afterwards.

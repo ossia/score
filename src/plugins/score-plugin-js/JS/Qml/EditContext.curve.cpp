@@ -42,6 +42,7 @@ static bool finitePoints(const QVector<QVariantList>& points)
 
 void EditJsContext::setCurvePoints(QObject* process, QVector<QVariantList> points)
 {
+  process = unwrap(process);
   if(points.size() < 2)
     return;
 
@@ -49,7 +50,7 @@ void EditJsContext::setCurvePoints(QObject* process, QVector<QVariantList> point
   if(!doc)
     return;
 
-  auto proc = qobject_cast<Process::ProcessModel*>(process);
+  auto proc = expect<Process::ProcessModel>(process, "setCurvePoints", "a process");
   if(!proc)
     return;
 
@@ -134,6 +135,7 @@ void EditJsContext::setCurvePoints(QObject* process, QVector<QVariantList> point
 
 void EditJsContext::setSteps(QObject* process, QVector<double> points)
 {
+  process = unwrap(process);
 #if SCORE_PLUGIN_MEDIA
   if(points.empty())
     return;
