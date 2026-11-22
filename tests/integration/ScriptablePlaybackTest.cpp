@@ -30,6 +30,9 @@
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
+#include <ossia/editor/scenario/scenario.hpp>
+#include <Scenario/Document/Interval/IntervalExecution.hpp>
+#include <Scenario/Process/ScenarioExecution.hpp>
 #include <LocalTree/ScriptableScenarioComponent.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
@@ -692,6 +695,58 @@ TEST_CASE(
     process_events();
     REQUIRE(viaInterface == 1);
     QObject::disconnect(counting);
+  });
+}
+
+TEST_CASE(
+    "the start of an interval arriving after its end leaves it stopped, with its run",
+    "[integration][scenario][playback]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    const auto& dctx = doc->context();
+    auto& scenario = score::test::base_scenario(*doc);
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, dctx};
+    auto& itv = m.createBox(scenario, TimeVal::fromMsecs(3000), TimeVal::fromMsecs(4000), 0.2);
+    m.commit();
+    // What a new document posts, a stop among it, is delivered before playing.
+    process_events();
+
+    Playback play{*doc};
+    process_events();
+    auto comp = score::findComponent<Execution::ScenarioComponent>(scenario.components());
+    REQUIRE(comp);
+    const auto engine = comp->intervals().at(itv.id())->OSSIAInterval().get();
+    using ev = ossia::scenario_execution_event;
+
+    // What its views show.
+    bool shown = false;
+    QObject::connect(
+        &itv, &Scenario::IntervalModel::executionEvent, &itv,
+        [&](Scenario::IntervalExecutionEvent e) {
+      shown = e == Scenario::IntervalExecutionEvent::Playing;
+    });
+
+    // In order.
+    comp->intervalEvent(engine, ev::started, 1, 10);
+    REQUIRE(shown);
+    REQUIRE(itv.runCount() == 1);
+    comp->intervalEvent(engine, ev::ended, 1, 11);
+    REQUIRE(!shown);
+
+    // Its second run started in a tick made on this thread, and ended on the
+    // execution thread before the first was delivered: the end comes first.
+    comp->intervalEvent(engine, ev::ended, 2, 13);
+    comp->intervalEvent(engine, ev::started, 2, 12);
+    REQUIRE(!shown);
+    REQUIRE(itv.runCount() == 2);
+
+    // A stop older than the start the interval shows does not stop it.
+    comp->intervalEvent(engine, ev::started, 3, 15);
+    comp->intervalEvent(engine, ev::stopped, 2, 14);
+    REQUIRE(shown);
+    REQUIRE(itv.runCount() == 3);
+    play.stop();
   });
 }
 

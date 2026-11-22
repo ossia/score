@@ -413,6 +413,12 @@
         <file>icons/latch_trigger_off@2x.png</file>
         <file>icons/latch_trigger_on.png</file>
         <file>icons/latch_trigger_on@2x.png</file>
+        <file>icons/exclusive_groups_off.png</file>
+        <file>icons/exclusive_groups_off@2x.png</file>
+        <file>icons/exclusive_groups_on.png</file>
+        <file>icons/exclusive_groups_on@2x.png</file>
+        <file>icons/exclusive_groups_hover.png</file>
+        <file>icons/exclusive_groups_hover@2x.png</file>
         <file>icons/condition_remove_disabled.png</file>
         <file>icons/condition_remove_disabled@2x.png</file>
         <file>icons/reinit_new_off.png</file>
@@ -1149,6 +1155,9 @@
         <file>icons_svg/toolbutton_28/latch_trigger_hover.svg</file>
         <file>icons_svg/toolbutton_28/latch_trigger_off.svg</file>
         <file>icons_svg/toolbutton_28/latch_trigger_on.svg</file>
+        <file>icons_svg/toolbutton_28/exclusive_groups_hover.svg</file>
+        <file>icons_svg/toolbutton_28/exclusive_groups_off.svg</file>
+        <file>icons_svg/toolbutton_28/exclusive_groups_on.svg</file>
         <file>icons_svg/toolbutton_28/condition_disabled.svg</file>
         <file>icons_svg/toolbutton_28/condition_hover.svg</file>
         <file>icons_svg/toolbutton_28/condition_off.svg</file>

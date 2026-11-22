@@ -895,6 +895,11 @@ score_add_test(test_unit_scenario_tick_timing
   SOURCES ScenarioTickTimingTest.cpp
   PLUGINS score_lib_process)
 
+# --- exclusive groups, dated launches, stop modes, fades and events ---------
+score_add_test(test_unit_scenario_launch
+  SOURCES ScenarioLaunchTest.cpp
+  PLUGINS score_lib_process)
+
 # --- loops and jumps through graphal intervals ------------------------------
 score_add_test(test_unit_scenario_graphal_loop
   SOURCES ScenarioGraphalLoopTest.cpp

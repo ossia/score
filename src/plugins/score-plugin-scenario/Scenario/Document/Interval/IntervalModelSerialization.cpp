@@ -159,7 +159,8 @@ DataStreamReader::read(const Scenario::IntervalModel& interval)
            << interval.m_nodalFullViewSlotHeight << interval.m_quantRate
            << interval.m_zoom << interval.m_center << interval.m_nodalOffset
            << interval.m_nodalScale << interval.m_nodalCenter << interval.m_viewMode
-           << interval.m_smallViewShown << interval.m_hasSignature;
+           << interval.m_smallViewShown << interval.m_hasSignature
+           << interval.m_exclusiveGroup;
 
   insertDelimiter();
 }
@@ -213,7 +214,7 @@ DataStreamWriter::write(Scenario::IntervalModel& interval)
       >> interval.m_date >> interval.m_heightPercentage
       >> interval.m_nodalFullViewSlotHeight >> interval.m_quantRate >> interval.m_zoom
       >> interval.m_center >> interval.m_nodalOffset >> interval.m_nodalScale
-      >> interval.m_nodalCenter >> vm >> sv >> hs;
+      >> interval.m_nodalCenter >> vm >> sv >> hs >> interval.m_exclusiveGroup;
   interval.m_viewMode = vm;
   interval.m_smallViewShown = sv;
   interval.m_hasSignature = hs;
@@ -277,6 +278,8 @@ JSONReader::read(const Scenario::IntervalModel& interval)
   obj[strings.SmallViewShown] = interval.m_smallViewShown;
 
   obj["HasSignature"] = interval.m_hasSignature;
+  if(interval.m_exclusiveGroup >= 0)
+    obj["ExclusiveGroup"] = interval.m_exclusiveGroup;
 }
 
 template <>
@@ -402,4 +405,5 @@ SCORE_PLUGIN_SCENARIO_EXPORT void JSONWriter::write(Scenario::IntervalModel& int
     center <<= *it;
     interval.m_nodalCenter = center;
   }
+  assign_with_default(interval.m_exclusiveGroup, obj.tryGet("ExclusiveGroup"), -1);
 }

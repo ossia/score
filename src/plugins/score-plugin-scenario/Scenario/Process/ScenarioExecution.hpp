@@ -95,6 +95,39 @@ public:
   void playIntervalFrom(const Scenario::IntervalModel& itv, TimeVal t);
   void stopInterval(const Scenario::IntervalModel& itv);
 
+  //! How a launch or a stop by hand or by script happens. A negative
+  //! quantization takes the interval's own (launchQuantization).
+  struct LaunchOptions
+  {
+    double quantization{-1.};
+    //! A date of the scenario, used instead of the quantization.
+    std::optional<TimeVal> at;
+    TimeVal from{};
+    //! Starts where this interval is, modulo the launched one's duration.
+    const Scenario::IntervalModel* legatoFrom{};
+    //! Fades in over this long.
+    TimeVal fade{};
+  };
+  void launchInterval(const Scenario::IntervalModel& itv, const LaunchOptions& opt);
+
+  enum class StopMode
+  {
+    Stop,
+    Finish,
+    LoopEnd
+  };
+  struct StopOptions
+  {
+    double quantization{-1.};
+    std::optional<TimeVal> at;
+    StopMode mode{StopMode::Stop};
+    //! With StopMode::Stop, fades out over this long, then stops.
+    TimeVal fade{};
+  };
+  void stopInterval(const Scenario::IntervalModel& itv, const StopOptions& opt);
+  //! Forgets the launches and stops of `itv` not carried out yet.
+  void cancelInterval(const Scenario::IntervalModel& itv);
+
   void stop() override;
 
   template <typename Component_T, typename Element>
@@ -116,6 +149,14 @@ public:
   std::function<void()> removing(const Scenario::StateModel& e, StateComponent& c);
 
 public:
+  //! What the engine reports of an interval: its executing state and run
+  //! count follow it, not the requests made to it. `itv` is only compared.
+  //! `seq` orders the events of the scenario: those of its first tick, made
+  //! on this thread, can arrive after later ones made on the execution
+  //! thread, and then do not change what the interval shows.
+  void intervalEvent(
+      const ossia::time_interval* itv, int kind, int64_t runs, uint64_t seq);
+
   void sig_eventCallback(
       std::weak_ptr<ScenarioComponentBase> self, std::shared_ptr<EventComponent> arg_1,
       ossia::time_event::status st)
@@ -141,6 +182,8 @@ protected:
 
   score::hash_map<Id<Scenario::IntervalModel>, Scenario::IntervalModel*>
       m_executingIntervals;
+  //! The `seq` of the last event applied to each interval.
+  score::hash_map<Id<Scenario::IntervalModel>, uint64_t> m_lastIntervalEvent;
 
   const Context& m_ctx;
 

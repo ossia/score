@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" version="1.1">
+  <title>exclusive_groups_on</title>
+  
+  <line x1="4" y1="11" x2="13" y2="11" style="stroke:#f6a019;stroke-width:1.6"/><circle cx="4" cy="11" r="2" style="fill:#f6a019"/><circle cx="13" cy="11" r="2" style="fill:#f6a019"/><line x1="4" y1="21" x2="13" y2="21" style="stroke:#f0f0f0;stroke-width:1.6"/><circle cx="4" cy="21" r="2" style="fill:#f0f0f0"/><circle cx="13" cy="21" r="2" style="fill:#f0f0f0"/><line x1="19" y1="11" x2="28" y2="11" style="stroke:#f0f0f0;stroke-width:1.6"/><circle cx="19" cy="11" r="2" style="fill:#f0f0f0"/><circle cx="28" cy="11" r="2" style="fill:#f0f0f0"/><line x1="19" y1="21" x2="28" y2="21" style="stroke:#f6a019;stroke-width:1.6"/><circle cx="19" cy="21" r="2" style="fill:#f6a019"/><circle cx="28" cy="21" r="2" style="fill:#f6a019"/><line x1="16" y1="6" x2="16" y2="26" style="stroke:#f0f0f0;stroke-width:1;stroke-dasharray:2,2"/>
+</svg>
