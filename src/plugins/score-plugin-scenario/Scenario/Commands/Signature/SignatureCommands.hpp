@@ -76,3 +76,8 @@ PROPERTY_COMMAND_T(
     Scenario::Command, SetIntervalExclusiveGroup, IntervalModel::p_exclusiveGroup,
     "Set exclusive group")
 SCORE_COMMAND_DECL_T(Scenario::Command::SetIntervalExclusiveGroup)
+
+PROPERTY_COMMAND_T(
+    Scenario::Command, SetIntervalScriptable, IntervalModel::p_scriptable,
+    "Set interval scriptable")
+SCORE_COMMAND_DECL_T(Scenario::Command::SetIntervalScriptable)

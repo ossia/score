@@ -2,6 +2,7 @@
 #include <State/Address.hpp>
 #include <State/Expression.hpp>
 
+#include <Process/ExecutionCommand.hpp>
 #include <Process/State/MessageNode.hpp>
 
 #include <score/plugins/documentdelegate/plugin/DocumentPlugin.hpp>
@@ -25,6 +26,11 @@ namespace ossia::net
 class device_base;
 class node_base;
 class parameter_base;
+}
+
+namespace Execution
+{
+struct EditionCommandQueue;
 }
 
 namespace LocalTree
@@ -106,11 +112,24 @@ public:
     return (recall == Recall::None && run != runsEnded()) ? Recall::Stop : recall;
   }
 
+  //! Whether the calling thread is one of the execution
+  static bool onExecutionThread() noexcept;
+  //! Runs \p cmd on the GUI thread. From a thread of the execution it goes
+  //! through its edition queue, without allocating.
+  void runInGui(Execution::ExecutionCommand cmd);
+
 protected:
+  //! The queue of the execution that starts, null once it has ended. GUI thread
+  void setEditionQueue(std::shared_ptr<Execution::EditionCommandQueue> queue);
+
   std::atomic<Recall> m_recall{Recall::None};
   std::atomic<uint32_t> m_runsEnded{};
 
 private:
+  std::shared_ptr<Execution::EditionCommandQueue> m_editionQueue;
+  std::atomic<Execution::EditionCommandQueue*> m_liveQueue{};
+  std::atomic_int m_queueUsers{};
+
   //! Looked up by every state and port item at each selection change
   ossia::hash_map<const QObject*, QPointer<const QObject>> m_emphasized;
 };
