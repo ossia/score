@@ -41,6 +41,7 @@ public:
   void afterStartup() override;
   void runStartScripts();
   void on_newDocument(score::Document& doc) override;
+  void on_closeDocument(score::Document& doc) override;
 
   /** Load an ES module and give it a chance to set itself up.
    *

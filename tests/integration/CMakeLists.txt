@@ -2803,6 +2803,13 @@ if(TARGET score AND NOT EMSCRIPTEN)
   set_tests_properties(test_integration_js_script_command_undo PROPERTIES
     TIMEOUT 900 RESOURCE_LOCK gpu)
   score_test_app_libpath(test_integration_js_script_command_undo)
+
+  # What the Editor functions refuse, with objects and with handles.
+  score_add_test(test_integration_js_editor_checks
+    SOURCES JsEditorChecksTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_plugin_js score_lib_process
+    LIBS ${QT_PREFIX}::Qml)
 endif()
 
 # A state played by the execution leaves out the addresses a tween automation
