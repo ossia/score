@@ -2379,3 +2379,6 @@ endforeach()
 
 # The Graphics settings' GPU index selects the Vulkan physical device.
 score_add_gfx_test(gpu_selection GfxGpuSelection.cpp)
+
+# A raw raster's own storage images are clamped to the device's TextureSizeMax.
+score_add_gfx_test(raw_raster_size_clamp GfxRawRasterSizeClamp.cpp)
