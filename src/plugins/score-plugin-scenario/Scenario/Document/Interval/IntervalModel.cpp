@@ -392,17 +392,24 @@ void IntervalModel::setViewMode(IntervalModel::ViewMode v)
   }
 }
 
+bool IntervalModel::hasNodalSlot() const noexcept
+{
+  constexpr auto nodal = [](const auto& slt) { return slt.nodal; };
+  return ossia::any_of(m_smallView, nodal) || ossia::any_of(m_fullView, nodal);
+}
+
 std::optional<QPointF> IntervalModel::nodalCenter() const noexcept
 {
   return m_nodalCenter;
 }
 
-void IntervalModel::setNodalCenter(QPointF center)
+void IntervalModel::setNodalCenter(std::optional<QPointF> center)
 {
   if(m_nodalCenter != center)
   {
     m_nodalCenter = center;
-    nodalCenterChanged(center);
+    if(center)
+      nodalCenterChanged(*center);
   }
 }
 
@@ -877,10 +884,7 @@ void IntervalModel::on_addProcess(Process::ProcessModel& p)
   {
     const auto smallNodalSlot
         = ossia::find_if(m_smallView, [](const auto& slt) { return slt.nodal; });
-    const bool anyNodalSlot
-        = smallNodalSlot != m_smallView.end()
-          || ossia::any_of(m_fullView, [](const auto& slt) { return slt.nodal; });
-    if(!anyNodalSlot)
+    if(!hasNodalSlot())
     {
       // The first nodal canvas of this interval: a viewport kept from an
       // earlier one (whose slots were removed since) would show the new node
