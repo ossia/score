@@ -246,9 +246,9 @@ public:
   QObject* createIntervalBetween(QObject* startState, QObject* endState);
   W_SLOT(createIntervalBetween)
 
-  //! createBox, and with `options` {startPoint, trigger}: the start sync of
-  //! the box starts with the scenario (startPoint alone), waits for a trigger
-  //! (trigger, with or without startPoint).
+  //! createBox, and with `options` {startPoint, trigger, latch}: the start sync
+  //! of the box starts with the scenario (startPoint alone), waits for a trigger
+  //! (trigger, with or without startPoint), latches it.
   QObject* createBox(
       QObject* obj, QString startTime, QString duration, double y, QJSValue options);
   W_SLOT(createBox, (QObject*, QString, QString, double, QJSValue))
@@ -301,6 +301,9 @@ public:
   W_SLOT(setMaxDuration, (QObject*, double))
   void setMaxDuration(QObject* interval, QString duration);
   W_SLOT(setMaxDuration, (QObject*, QString))
+  //! Keep a trigger received before the sync waits for one (see Handle.triggerLatched).
+  void setTriggerLatch(QObject* sync, bool latch);
+  W_SLOT(setTriggerLatch)
 
   // Triggers and conditions.
   // A trigger lives on a time sync; intervals (their end), states and events
@@ -328,10 +331,12 @@ public:
   W_SLOT(scriptableAddress)
   //! Triggers a sync (or the sync of an interval, state or event), as its
   //! trigger button does. Returns what should become of it: "fired" (the sync
-  //! was waiting) or "dropped" (not waiting, or not playing).
+  //! was waiting), "latched" (it will fire when reached, see the "pending"
+  //! observation) or "dropped" (not waiting and not latched, or not playing).
   //! This is read from what the editor shows of the sync when the trigger is
   //! sent, which the execution leads by a few milliseconds: a sync that
   //! starts or stops waiting at that very moment can turn out otherwise.
+  //! Observe "triggered" to know that it fired.
   QString trigger(QObject* obj);
   W_SLOT(trigger)
 
@@ -819,7 +824,9 @@ public:
    * "comment", "tags", "processes", "children", "ports" (a process rebuilt
    * its ports: {inlets, outlets}), "cables", "executing", "position" (how far
    * an interval has played) and "duration" (intervals, milliseconds), "date" (intervals and syncs,
-   * milliseconds), "waiting" (a sync waits for its trigger), "alive". With a
+   * milliseconds), "waiting" (a sync waits for its trigger), "pending" (a
+   * latched sync keeps a trigger it has not fired yet), "triggered" (how
+   * many times a sync fired since the observation started), "alive". With a
    * null target, or the two-argument form, on the document: "undoIndex",
    * "devices", "playing".
    */

@@ -137,7 +137,10 @@ struct TimeSyncExecutionCallbacks : public ossia::time_sync_callback
       qed->enqueue([score_node = this->score_node] {
         OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
         if(score_node)
+        {
           score_node->setPendingTrigger(false);
+          score_node->fired();
+        }
       });
   }
 

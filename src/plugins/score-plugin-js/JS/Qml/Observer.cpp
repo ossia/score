@@ -55,6 +55,8 @@ constexpr Name names[]{
     {"date", Observation::What::Date},
     {"duration", Observation::What::Duration},
     {"waiting", Observation::What::Waiting},
+    {"pending", Observation::What::Pending},
+    {"triggered", Observation::What::Triggered},
     {"alive", Observation::What::Alive},
     {"undoIndex", Observation::What::UndoIndex},
     {"devices", Observation::What::Devices},
@@ -345,6 +347,18 @@ void Observation::attach()
       if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
         cons.push_back(connect(ts, &Scenario::TimeSyncModel::waitingChanged, this, s));
       break;
+    case What::Pending:
+      if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
+        cons.push_back(
+            connect(ts, &Scenario::TimeSyncModel::pendingTriggerChanged, this, s));
+      break;
+    case What::Triggered:
+      if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
+        cons.push_back(connect(ts, &Scenario::TimeSyncModel::fired, this, [this] {
+          m_fired++;
+          schedule();
+        }));
+      break;
     case What::Alive:
     default:
       break;
@@ -464,6 +478,13 @@ std::optional<QVariant> Observation::snapshot(QObject* obj) const
       if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
         return QVariant{ts->waiting()};
       return QVariant{false};
+    case What::Pending:
+      if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
+        return QVariant{ts->pendingTrigger()};
+      return QVariant{false};
+    case What::Triggered:
+      // How many times the sync fired since the observation started.
+      return QVariant{m_fired};
     default:
       return std::nullopt;
   }

@@ -245,6 +245,9 @@ public:
   //! A sync that waits for a trigger.
   bool trigger() const;
   W_PROPERTY(bool, trigger READ trigger NOTIFY changed)
+  //! A sync that keeps a trigger received before it waits for one.
+  bool triggerLatched() const;
+  W_PROPERTY(bool, triggerLatched READ triggerLatched NOTIFY changed)
 
   //! In milliseconds. The date of an interval is that of its start sync;
   //! states and events have the date of their sync.

@@ -728,9 +728,14 @@ Score.withMacro("Add two boxes", () => {
 });
 out("undo text " + Score.undoText());
 
-// Box options
-const d = Score.createBox(scen, "30s", "1s", 0.9, {startPoint: true, trigger: true});
-out("options " + d.startSync.startPoint + " " + d.startSync.trigger);
+// Trigger latch and box options
+Score.setTriggerLatch(c.startSync, true);
+out("latched " + c.startSync.triggerLatched);
+Score.undo();
+out("latch undone " + c.startSync.triggerLatched);
+const d = Score.createBox(scen, "30s", "1s", 0.9, {startPoint: true, trigger: true, latch: true});
+out("options " + d.startSync.startPoint + " " + d.startSync.trigger + " "
+    + d.startSync.triggerLatched);
 
 // Published names are flat: a prefix scopes the triggers of one list
 Score.setName(d.startSync, "list1_cue3");
@@ -746,7 +751,7 @@ out("END");
 
 }
 
-TEST_CASE("Scenario graph, times and rewiring from the console", "[integration][js]")
+TEST_CASE("Scenario graph, times, rewiring and latches from the console", "[integration][js]")
 {
   if(appBinary().isEmpty() || !QFile::exists(appBinary()))
     SKIP("the score application binary was not built");
@@ -775,9 +780,132 @@ TEST_CASE("Scenario graph, times and rewiring from the console", "[integration][
   CHECK(has("merged true 6000"));
   CHECK(has("unmerged 9000"));
   CHECK(has("undo text Add two boxes"));
-  CHECK(has("options true true"));
+  CHECK(has("latched true"));
+  CHECK(has("latch undone false"));
+  CHECK(has("options true true true"));
   CHECK(has("include 42 6"));
   CHECK(has("scoped list1_cue3"));
+}
+
+namespace
+{
+const char* latch_script = R"JS(
+function out(s) { console.log("B2 " + s); }
+function after(ms, f) {
+  const t = Qt.createQmlObject("import QtQuick; Timer { interval: " + ms + " }", Score);
+  t.triggered.connect(f);
+  t.start();
+}
+Score.handles = true;
+const scen = Score.rootInterval().processes.find(p => p.type === "Scenario");
+
+// Two branches from the start, each waiting on a trigger at 800 ms at the earliest
+function branch(state, name, latch) {
+  const first = Score.createIntervalAfter(state, "1s", 0.3);
+  Score.enableTrigger(first.endSync);
+  Score.setMinDuration(first, 800);
+  Score.setMaxDuration(first, -1);
+  out(name + " " + first.minDuration + " " + first.maxDuration);
+  Score.setTriggerLatch(first.endSync, latch);
+  const then = Score.createIntervalAfter(first.endState, "1s", 0.3);
+  Score.setName(then, name);
+  Score.observe(then, "executing", e => { if(e) out(name + " started"); });
+  return first.endSync;
+}
+const start = Score.startState(scen);
+const latched = branch(start, "latched", true);
+const dropped = branch(Score.createState(Score.startEvent(scen.intervals[0]), 0.8), "dropped", false);
+
+Score.observe(latched, "triggered", n => out("triggered " + n));
+Score.observe(latched, "waiting", w => out("waiting " + w));
+Score.observe(scen.intervals[0], "duration", ms => out("duration " + ms), {initial: true});
+
+Score.play();
+after(300, () => {
+  out("GO early");
+  Score.trigger(latched);
+  Score.trigger(dropped);
+  after(2500, () => { out("END"); });
+});
+)JS";
+}
+
+TEST_CASE("A latched sync keeps a trigger received before it waits", "[integration][js]")
+{
+  if(appBinary().isEmpty() || !QFile::exists(appBinary()))
+    SKIP("the score application binary was not built");
+
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const auto script = dir.filePath("latch.js");
+  writeFile(script, latch_script);
+
+  const auto r = run(dir, script, "B2 END", false);
+  INFO(r.log.toStdString());
+  REQUIRE_FALSE(r.crashed);
+  REQUIRE(r.finished);
+
+  const auto l = lines(r.log, "B2 ");
+  auto has = [&](const QString& s) { return l.contains(s); };
+  CHECK(has("latched 800 -1"));
+  CHECK(has("dropped 800 -1"));
+  CHECK(has("duration 1000"));
+  CHECK(has("GO early"));
+  CHECK(has("latched started"));
+  CHECK_FALSE(has("dropped started"));
+  CHECK(has("triggered 1"));
+  CHECK(l.indexOf("latched started") > l.indexOf("GO early"));
+}
+
+namespace
+{
+// Score.play(box) from the callback telling that the document started: the
+// start is still in progress then, and the request runs once it is over. The
+// heap corruption a nested start caused needs a real audio device to show;
+// with the dummy backend this only checks that the box plays.
+const char* play_on_start_script = R"JS(
+Score.handles = true;
+var scen = Score.rootInterval().processes.find(function(p) { return p.type === "Scenario"; });
+var box = Score.createBox(scen, "100ms", "10s", 0.2, { startPoint: true, trigger: true });
+Score.createProcess(box, "Javascript", "");
+Score.createProcess(Score.rootInterval(), "Metronome", "");
+var done = false;
+Score.observe(box, "executing", function(e) {
+  if (e) {
+    console.log("B3 box executing");
+    console.log("B3 END");
+  }
+});
+Score.observe("playing", function(p) {
+  if (p && !done) {
+    done = true;
+    console.log("B3 playing");
+    Score.play(box);
+  }
+});
+Score.play();
+// The box starts on the next bar, 2 s in at the default tempo.
+var t = Qt.createQmlObject("import QtQuick; Timer { interval: 5000 }", Score);
+t.triggered.connect(function() { console.log("B3 END"); });
+t.start();
+)JS";
+}
+
+TEST_CASE("Playing an interval from the playing callback starts it", "[integration][js]")
+{
+  if(appBinary().isEmpty() || !QFile::exists(appBinary()))
+    SKIP("the score application binary was not built");
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const auto script = dir.filePath("play-on-start.js");
+  writeFile(script, play_on_start_script);
+  const auto r = run(dir, script, "B3 END", false);
+  INFO(r.log.toStdString());
+  REQUIRE_FALSE(r.crashed);
+  REQUIRE(r.finished);
+  const auto l = lines(r.log, "B3 ");
+  CHECK(l.contains("playing"));
+  CHECK(l.contains("box executing"));
 }
 
 namespace
@@ -869,9 +997,9 @@ Score.undo();
 list.refresh();
 out("list after undo " + list.count);
 
-// A sync the execution does not reach before the trigger: not waiting.
-const gated = Score.createBox(sc, "5s", "1s", 0.9, {trigger: true});
+const gated = Score.createBox(sc, "3s", "1s", 0.9, {trigger: true, latch: true});
 out("trigger stopped " + Score.trigger(gated.startSync));
+Score.observe(gated.startSync, "pending", p => out("pending " + p));
 Score.play();
 const t = Qt.createQmlObject("import QtQuick; Timer { interval: 400 }", Score);
 t.triggered.connect(function() {
@@ -905,7 +1033,8 @@ TEST_CASE("Splitting syncs, layout, trigger outcomes and object lists", "[integr
   CHECK(l.contains("list after create 3"));
   CHECK(l.contains("list after undo 2"));
   CHECK(l.contains("trigger stopped dropped"));
-  CHECK(l.contains("trigger playing dropped"));
+  CHECK(l.contains("trigger playing latched"));
+  CHECK(l.contains("pending true"));
 }
 
 namespace
@@ -1039,7 +1168,7 @@ out("thrown rolled back " + count() + " " + steps());
 
 // A box and its options are one step
 const gated = Score.handle(
-  Score.createBox(scen, "1s", "1s", 0.2, {startPoint: true, trigger: true}));
+  Score.createBox(scen, "1s", "1s", 0.2, {startPoint: true, trigger: true, latch: true}));
 out("box with options " + steps() + " " + gated.startSync.trigger);
 Score.undo();
 out("box with options undone " + gated.alive + " " + count());

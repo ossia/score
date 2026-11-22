@@ -938,6 +938,12 @@ bool Handle::trigger() const
   return ts && ts->active();
 }
 
+bool Handle::triggerLatched() const
+{
+  auto ts = qobject_cast<Scenario::TimeSyncModel*>(resolve());
+  return ts && ts->latchTrigger();
+}
+
 double Handle::date() const
 {
   auto obj = resolve();
