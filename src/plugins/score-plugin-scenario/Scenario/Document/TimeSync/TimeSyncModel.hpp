@@ -122,6 +122,8 @@ public:
 
   void waitingChanged(bool b) const
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, waitingChanged, b)
+  //! The execution went through this sync.
+  void fired() const E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, fired)
   void pendingTriggerChanged(bool b) const
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, pendingTriggerChanged, b)
 

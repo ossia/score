@@ -47,6 +47,8 @@ public:
     Date,
     Duration,
     Waiting,
+    Pending,
+    Triggered,
     Alive,
     UndoIndex,
     Devices,
@@ -89,6 +91,7 @@ private:
   QPointer<QObject> m_attached;
   std::vector<QMetaObject::Connection> m_connections;
   std::optional<QVariant> m_last;
+  int m_fired{};
   bool m_pending{};
   bool m_disposed{};
 };

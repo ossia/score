@@ -1256,6 +1256,8 @@ QString EditJsContext::trigger(QObject* obj)
     outcome = QStringLiteral("dropped");
   else if(ts->waiting())
     outcome = QStringLiteral("fired");
+  else if(ts->latchTrigger())
+    outcome = QStringLiteral("latched");
   else
     outcome = QStringLiteral("dropped");
   ts->triggeredByGui();
@@ -1857,6 +1859,28 @@ void EditJsContext::setMaxDuration(QObject* obj, double ms)
   m->setIntervalMax(*itv, infinite ? TimeVal{} : TimeVal::fromMsecs(ms), infinite);
 }
 
+void EditJsContext::setTriggerLatch(QObject* obj, bool latch)
+{
+  obj = unwrap(obj);
+  auto doc = ctx();
+  if(!doc)
+    return;
+  auto ts = ownSync(obj);
+  if(!ts)
+    ts = const_cast<Scenario::TimeSyncModel*>(resolveTimeSync(obj));
+  if(!ts)
+  {
+    fail(QStringLiteral("Editor.setTriggerLatch: expected a sync, an interval, a state "
+                        "or an event, got %1")
+             .arg(describeObject(obj)));
+    return;
+  }
+  if(ts->latchTrigger() == latch)
+    return;
+  auto [m, _] = macro(*doc);
+  submit(*m, new Scenario::Command::SetTimeSyncLatchTrigger{*ts, latch});
+}
+
 QObject* EditJsContext::createBox(
     QObject* obj, QString startTime, QString duration, double y, QJSValue options)
 {
@@ -1880,6 +1904,8 @@ QObject* EditJsContext::createBox(
   // always true starts the box with the scenario.
   if(startPoint && !trigger)
     submit(*m, new Scenario::Command::SetTrigger{start, State::defaultTrueExpression()});
+  if(options.property(QStringLiteral("latch")).toBool())
+    submit(*m, new Scenario::Command::SetTimeSyncLatchTrigger{start, true});
   return box;
 }
 }
