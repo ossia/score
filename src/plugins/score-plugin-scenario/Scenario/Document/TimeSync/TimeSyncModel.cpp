@@ -179,4 +179,12 @@ void TimeSyncModel::setPendingTrigger(bool b) const
   pendingTriggerChanged(b);
 }
 
+void TimeSyncModel::setAwaitingTrigger(bool b) const
+{
+  if(b == m_awaitingTrigger)
+    return;
+  m_awaitingTrigger = b;
+  awaitingTriggerChanged(b);
+}
+
 }

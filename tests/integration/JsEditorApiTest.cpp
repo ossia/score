@@ -872,6 +872,68 @@ TEST_CASE("A latched sync keeps a trigger received before it waits", "[integrati
 
 namespace
 {
+// A sync the execution has reached waits for its trigger: a trigger then
+// fires it, and says so.
+const char* waiting_sync_script = R"JS(
+function out(s) { console.log("B9 " + s); }
+function after(ms, f) {
+  const t = Qt.createQmlObject("import QtQuick; Timer { interval: " + ms + " }", Score);
+  t.triggered.connect(f);
+  t.start();
+}
+// Triggers fire when they come, not on the next bar.
+Score.rootInterval().quantizationRate = 0;
+Score.handles = true;
+const scen = Score.rootInterval().processes.find(p => p.type === "Scenario");
+const first = Score.createIntervalAfter(Score.startState(scen), "1s", 0.3);
+Score.enableTrigger(first.endSync);
+Score.setMinDuration(first, 200);
+Score.setMaxDuration(first, -1);
+const then = Score.createIntervalAfter(first.endState, "1s", 0.3);
+const left = new Set(["then started", "waiting false", "triggered 1"]);
+function told(what) {
+  out(what);
+  if(left.delete(what) && left.size === 0)
+    out("END");
+}
+let sent = false;
+Score.observe(then, "executing", e => { if(e) told("then started"); });
+Score.observe(first.endSync, "waiting", w => {
+  told("waiting " + w);
+  if(w && !sent) {
+    sent = true;
+    out("trigger " + Score.trigger(first.endSync));
+  }
+});
+Score.observe(first.endSync, "triggered", n => told("triggered " + n));
+Score.play();
+after(20000, () => { out("END"); });
+)JS";
+}
+
+TEST_CASE("A trigger sent to a sync waiting for it fires it", "[integration][js]")
+{
+  if(appBinary().isEmpty() || !QFile::exists(appBinary()))
+    SKIP("the score application binary was not built");
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const auto script = dir.filePath("waiting.js");
+  writeFile(script, waiting_sync_script);
+  const auto r = run(dir, script, "B9 END", false);
+  INFO(r.log.toStdString());
+  REQUIRE_FALSE(r.crashed);
+  REQUIRE(r.finished);
+  const auto l = lines(r.log, "B9 ");
+  CHECK(l.contains("waiting true"));
+  CHECK(l.contains("trigger fired"));
+  CHECK(l.contains("waiting false"));
+  CHECK(l.contains("then started"));
+  CHECK(l.contains("triggered 1"));
+  CHECK(l.indexOf("waiting true") < l.indexOf("trigger fired"));
+}
+
+namespace
+{
 // Score.play(box) from the callback telling that the document started: the
 // start is still in progress then, and the request runs once it is over. The
 // heap corruption a nested start caused needs a real audio device to show;
