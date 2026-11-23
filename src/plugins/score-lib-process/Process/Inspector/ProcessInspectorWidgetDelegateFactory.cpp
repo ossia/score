@@ -152,7 +152,8 @@ public:
       // Start offset
       {
         auto so = new score::TimeSpinBox;
-        so->setMinimumTime({});
+        // Negative: the content starts that long after the process.
+        so->setMinimumTime(ossia::time_value{-ossia::time_value::infinite_min});
         so->setTime(process.startOffset());
         connect(
             so, &score::TimeSpinBox::timeChanged, this, [&](const ossia::time_value& t) {
@@ -231,6 +232,24 @@ public:
       row_lay->addWidget(check);
       row_lay->addWidget(name);
       loop_lay->addRow(row);
+    }
+
+    // Muted: the process does not run. Undoable, as choosing between the
+    // alternative takes of a recording is.
+    {
+      auto mute = new QCheckBox{tr("Muted")};
+      mute->setObjectName(QStringLiteral("ProcessMuted"));
+      score::setHelp(mute, tr("The process does not run while muted."));
+      mute->setChecked(process.muted());
+      connect(mute, &QCheckBox::toggled, this, [&](bool b) {
+        if(b != process.muted())
+          CommandDispatcher<>{doc.commandStack}.submit<SetProcessMuted>(process, b);
+      });
+      con(process, &ProcessModel::mutedChanged, this, [mute](bool b) {
+        if(b != mute->isChecked())
+          mute->setChecked(b);
+      });
+      loop_lay->addRow(mute);
     }
 
     auto& layer_factories = doc.app.interfaces<Process::LayerFactoryList>();

@@ -771,6 +771,9 @@ void SetupContext::replace_node(
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
     using namespace std;
     swap(p->node, n);
+    // The graph reads the mute from the node: the new one is as muted
+    if(p->node)
+      p->node->set_mute(!p->unmuted());
   });
 }
 

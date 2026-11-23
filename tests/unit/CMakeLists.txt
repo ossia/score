@@ -197,6 +197,20 @@ if(TARGET score_plugin_media)
     PLUGINS score_plugin_media
     LIBS ${_sound_rate_libs})
 
+  # A negative start offset delays a process's content: ticks are clipped to
+  # date 0, and the file-reading sound nodes read silence before the file.
+  # The libav streaming node on compressed files (FLAC, MP3, AAC, Opus,
+  # Vorbis encoded by the test): start offsets, loops, and where reads land.
+  score_add_test(test_unit_sound_libav_compressed
+    SOURCES SoundLibavCompressedTest.cpp
+    PLUGINS score_plugin_media
+    LIBS ${_sound_rate_libs})
+
+  score_add_test(test_unit_negative_start_offset
+    SOURCES NegativeStartOffsetTest.cpp
+    PLUGINS score_plugin_media
+    LIBS ${_sound_rate_libs})
+
   # The min/max summary behind zoomed-out waveform drawing: it must give exactly
   # what a plain scan over every sample gives.
   score_add_test(test_unit_waveform_summary
@@ -1173,6 +1187,11 @@ score_add_test(test_unit_spinbox_drag
   SOURCES SpinboxDragTest.cpp
   APP)
 
+# The time spin box's minimum, and negative times (start offsets).
+score_add_test(test_unit_time_spinbox
+  SOURCES TimeSpinBoxTest.cpp
+  APP)
+
 score_add_test(test_unit_avnd_audio_roundtrip
   SOURCES AvndAudioRoundtripTest.cpp
   PLUGINS score_lib_process
@@ -1876,6 +1895,13 @@ if(TARGET score_plugin_avnd AND TARGET score_plugin_engine)
     PLUGINS score_plugin_avnd score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process)
   target_include_directories(test_unit_avnd_dynamic_ports_exec PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish")
+
+  # A process muted on its own: an undoable, saved edit that reaches the
+  # running process, and that muting / unmuting its containers keeps.
+  score_add_test(test_unit_process_mute
+    SOURCES ProcessMuteTest.cpp
+    APP
+    PLUGINS score_plugin_automation score_plugin_engine score_plugin_scenario score_lib_process)
 
   # A modulation source cabled into a control whose range is much wider than
   # its own: the value has to reach the control rescaled.
