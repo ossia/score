@@ -1,4 +1,5 @@
 #include "RecordPortMenu.hpp"
+#include "RecordMenus.hpp"
 
 #include <Process/Dataflow/Port.hpp>
 #include <Process/ProcessContext.hpp>
