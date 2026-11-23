@@ -301,6 +301,59 @@ TEST_CASE("Hosted processes run with their JS process", "[integration][js][host]
   });
 }
 
+TEST_CASE("Hosted processes keep their own time when their host loops", "[integration][js][host][execution]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto h = makeHosted(*doc);
+    auto& root = score::test::base_interval(*doc);
+    setScript(*h.js, drivingScript);
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    plug.reload(true, root);
+    score::test::run_exec(plug);
+
+    auto jsComp = score::findComponent<JS::Executor::Component>(h.js->components());
+    REQUIRE(jsComp);
+    auto scenComp
+        = score::findComponent<Execution::ScenarioComponent>(h.scenario->components());
+    REQUIRE(scenComp);
+    auto& host = static_cast<ossia::hosting_node_process&>(jsComp->OSSIAProcess());
+    auto& scen = *scenComp->OSSIAProcessPtr();
+
+    ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+    host.set_loops(true);
+    host.set_loop_duration(ossia::time_value{1500});
+    host.start();
+    ossia::token_request tk{};
+    tk.prev_date = ossia::time_value{0};
+    tk.date = ossia::time_value{1000};
+    tk.parent_duration = ossia::time_value{100000000};
+    tk.speed = 1.;
+    host.state(tk);
+    CHECK(host.children.start_child(scen));
+
+    // The host wraps at 1500; the child, started at 1000, goes on to 1000.
+    tk.prev_date = ossia::time_value{1000};
+    tk.date = ossia::time_value{2000};
+    host.state(tk);
+    CHECK(host.children.child_running(scen));
+    CHECK(host.children.child_date(scen) == ossia::time_value{1000});
+
+    // Stopped and started again in one tick: it restarts from its beginning.
+    CHECK(host.children.stop_child(scen));
+    CHECK(host.children.start_child(scen));
+    CHECK(host.children.child_running(scen));
+    tk.prev_date = ossia::time_value{500};
+    tk.date = ossia::time_value{800};
+    host.state(tk);
+    CHECK(host.children.child_running(scen));
+    CHECK(host.children.child_date(scen) == ossia::time_value{300});
+    host.stop();
+    ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+    plug.clear();
+  });
+}
+
 TEST_CASE("Scripts create, list and remove hosted processes", "[integration][js][host]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -715,6 +768,88 @@ struct counting_process final : ossia::time_process
 };
 }
 
+TEST_CASE("Playing an interval starts the hosts above its scenario that do not play", "[integration][js][host][execution]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& root = score::test::base_interval(*doc);
+    const auto& dctx = doc->context();
+    CommandDispatcher<> disp{dctx.commandStack};
+
+    // A Javascript process that drives its children hosts a Nodal process,
+    // which hosts a Scenario with a box.
+    auto js = qobject_cast<JS::ProcessModel*>(score::test::add_process(*doc, jsUuid, {}));
+    REQUIRE(js);
+    setScript(*js, drivingScript);
+    auto addNodal = new Scenario::Command::AddChildProcess{
+        *js, UuidKey<Process::ProcessModel>::fromString(nodalUuid), {}, QPointF{}};
+    disp.submit(addNodal);
+    auto& nodal = js->children.at(addNodal->processId());
+    REQUIRE(Process::asHost(&nodal));
+    auto addScenario = new Scenario::Command::AddChildProcess{
+        nodal, UuidKey<Process::ProcessModel>::fromString(scenarioUuid), {}, QPointF{}};
+    disp.submit(addScenario);
+    auto scenario = qobject_cast<Scenario::ProcessModel*>(
+        &Process::asHost(&nodal)->childProcesses().at(addScenario->processId()));
+    REQUIRE(scenario);
+    Scenario::IntervalModel* box{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, dctx};
+      auto& from = m.createState(*scenario, scenario->startEvent().id(), 0.6);
+      box = &m.createIntervalAfter(
+          *scenario, from.id(), Scenario::Point{TimeVal::fromMsecs(2000), 0.6});
+      m.commit();
+    }
+
+    auto& plug = dctx.plugin<Execution::DocumentPlugin>();
+    plug.reload(true, root);
+    score::test::run_exec(plug);
+
+    auto jsComp = score::findComponent<JS::Executor::Component>(js->components());
+    REQUIRE(jsComp);
+    auto nodalComp = score::findComponent<Execution::ProcessComponent>(nodal.components());
+    REQUIRE(nodalComp);
+    auto scenComp
+        = score::findComponent<Execution::ScenarioComponent>(scenario->components());
+    REQUIRE(scenComp);
+    auto boxComp = score::findComponent<Execution::IntervalComponent>(box->components());
+    REQUIRE(boxComp);
+    auto& host = static_cast<ossia::hosting_node_process&>(jsComp->OSSIAProcess());
+    auto& nodalProc = *nodalComp->OSSIAProcessPtr();
+
+    ossia::token_request tk{};
+    tk.parent_duration = ossia::time_value{100000000};
+    tk.speed = 1.;
+    const auto tick = [&] {
+      ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+      tk.prev_date = tk.date;
+      tk.date += ossia::time_value{1000};
+      host.state(tk);
+      ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+    };
+    ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+    host.start();
+    ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+    tick();
+    REQUIRE_FALSE(host.children.child_running(nodalProc));
+    REQUIRE_FALSE(boxComp->OSSIAInterval()->running());
+
+    // As the play button of the box does while the score plays.
+    scenComp->playInterval(*box, TimeVal::zero());
+    score::test::run_exec(plug);
+    tick();
+    CHECK(host.children.child_running(nodalProc));
+    tick();
+    tick();
+    CHECK(boxComp->OSSIAInterval()->running());
+
+    ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+    host.stop();
+    ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+    plug.clear();
+  });
+}
+
 TEST_CASE("A child joining a host that plays with its children starts where the host is", "[unit][host]")
 {
   ossia::child_processes children;
@@ -804,6 +939,46 @@ TEST_CASE("A child asked to start while its host does not play is not running un
   children.state(tk);
   CHECK(reported == std::vector<bool>{true, false, true});
   CHECK(raw->starts == 2);
+}
+
+TEST_CASE("A hosted scenario forgets what was asked of it before its stop", "[unit][host]")
+{
+  auto sc = std::make_shared<ossia::scenario>();
+  auto add_event = [](ossia::time_sync& sync) {
+    auto e = std::make_shared<ossia::time_event>(
+        ossia::time_event::exec_callback{}, sync, ossia::expressions::make_expression_true());
+    sync.insert(sync.get_time_events().end(), e);
+    return e;
+  };
+  auto start = std::make_shared<ossia::time_sync>();
+  start->set_start(true);
+  start->set_expression(ossia::expressions::make_expression_false());
+  sc->add_time_sync(start);
+  auto end = std::make_shared<ossia::time_sync>();
+  sc->add_time_sync(end);
+  auto itv = ossia::time_interval::create(
+      {}, *add_event(*start), *add_event(*end), ossia::time_value{100000},
+      ossia::time_value{100000}, ossia::time_value{100000});
+  sc->add_time_interval(itv);
+
+  ossia::child_processes children;
+  children.auto_start = false;
+  auto raw = sc.get();
+  children.add_process(std::move(sc), std::make_shared<ossia::nodes::forward_node>());
+  children.start();
+
+  // Asked, then stopped: the launch goes with the stop.
+  REQUIRE(raw->request_start_interval(*itv, 0.));
+  children.stop_child(*raw);
+  CHECK_FALSE(raw->start_pending(*itv));
+
+  // Asked after the stop: kept.
+  REQUIRE(raw->request_start_interval(*itv, 0.));
+  CHECK(raw->start_pending(*itv));
+
+  // The host stops: nothing is kept for a later play.
+  children.stop();
+  CHECK_FALSE(raw->start_pending(*itv));
 }
 
 TEST_CASE("A host that comes to play all it hosts starts its children at once", "[unit][host]")

@@ -136,6 +136,7 @@ private:
   //! Whether the child moves with the host: it plays with it, or will.
   bool follows_host(const child_state& st) const noexcept;
   void stop_one(const std::shared_ptr<ossia::time_process>& p, child_state& st);
+  static void forget_requests(const ossia::time_process& p);
 
   ossia::hash_map<const ossia::time_process*, child_state> m_states;
   //! The date of the host's last tick.
@@ -203,6 +204,33 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT node_graph_process final
 
 namespace Execution
 {
+/**
+ * @brief The hosts a process plays in, outermost first, each with the child
+ * that leads to the process: a Scenario in a Nodal process in a Javascript
+ * process has two.
+ */
+struct HostChain
+{
+  struct Link
+  {
+    std::shared_ptr<ossia::child_processes> host;
+    std::shared_ptr<ossia::time_process> child;
+  };
+  std::vector<Link> links;
+
+  //! On the execution thread: starts each child that does not play, from the
+  //! outermost host inwards, so that the process plays.
+  void start() const
+  {
+    for(auto& l : links)
+      l.host->start_child(*l.child);
+  }
+};
+
+//! Null for a process that is not hosted, or not executing.
+SCORE_PLUGIN_SCENARIO_EXPORT std::shared_ptr<const HostChain>
+hostChain(const Process::ProcessModel& proc);
+
 /**
  * @brief Execution of the children of a Process::ProcessHost.
  *

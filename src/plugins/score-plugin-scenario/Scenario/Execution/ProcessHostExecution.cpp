@@ -17,6 +17,7 @@
 
 #include <ossia/dataflow/nodes/forward_node.hpp>
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/editor/scenario/scenario.hpp>
 
 namespace ossia
 {
@@ -65,17 +66,33 @@ void child_processes::state(const ossia::token_request& req)
       // Started again after the stop in the same tick: a restart.
       const bool restart = st->pending;
       st->stopping = false;
-      if(st->running && process->node)
+      // A scenario keeps what was asked of it after its stop, as the launch
+      // that comes with `clips.stop(); clips.launch("A")`.
+      if(auto sc = dynamic_cast<ossia::scenario*>(process.get());
+         restart && sc && st->running)
       {
-        ossia::token_request tk = req;
-        tk.prev_date = st->date;
-        tk.date = st->date;
-        process->node->request(tk);
+        sc->loop_impl(ossia::time_value{});
+        st->pending = false;
+        st->with_host = false;
+        st->start = req.prev_date;
+        st->date = ossia::time_value{};
+        if(on_child_running)
+          on_child_running(process.get(), true);
       }
-      stop_one(process, *st);
-      if(!restart)
-        continue;
-      st->pending = true;
+      else
+      {
+        if(st->running && process->node)
+        {
+          ossia::token_request tk = req;
+          tk.prev_date = st->date;
+          tk.date = st->date;
+          process->node->request(tk);
+        }
+        stop_one(process, *st);
+        if(!restart)
+          continue;
+        st->pending = true;
+      }
     }
     if(st->pending)
     {
@@ -155,6 +172,9 @@ void child_processes::set_auto_start(bool b)
 void child_processes::stop()
 {
   m_host_running = false;
+  // A child that never ran keeps no launch for a later play.
+  for(auto& process : processes)
+    forget_requests(*process);
   for(auto& process : processes)
   {
     auto st = find(*process);
@@ -345,6 +365,12 @@ std::shared_ptr<std::atomic<int64_t>> child_processes::remove_process(
   return gui_date;
 }
 
+void child_processes::forget_requests(const ossia::time_process& p)
+{
+  if(auto sc = dynamic_cast<const ossia::scenario*>(&p))
+    const_cast<ossia::scenario*>(sc)->cancel_requests();
+}
+
 bool child_processes::start_child(const ossia::time_process& p)
 {
   auto st = find(p);
@@ -367,6 +393,9 @@ bool child_processes::stop_child(const ossia::time_process& p)
   auto st = find(p);
   if(!st)
     return false;
+  // What was asked of a scenario before its stop does not outlive it, even
+  // when it starts again in the same tick.
+  forget_requests(p);
   const bool was = st->running && !st->stopping;
   st->pending = false;
   if(st->running)
@@ -511,6 +540,40 @@ struct ConnectToBus
       connectPropagated(c, b, *g, propagated);
   }
 };
+}
+
+static std::shared_ptr<ossia::child_processes>
+childrenOf(const std::shared_ptr<ossia::time_process>& p)
+{
+  if(auto h = std::dynamic_pointer_cast<ossia::hosting_node_process>(p))
+    return {h, &h->children};
+  if(auto h = std::dynamic_pointer_cast<ossia::node_graph_process>(p))
+    return {h, &h->children};
+  return {};
+}
+
+std::shared_ptr<const HostChain> hostChain(const Process::ProcessModel& proc)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  std::vector<HostChain::Link> links;
+  const Process::ProcessModel* cur = &proc;
+  while(auto host = qobject_cast<Process::ProcessModel*>(cur->parent()))
+  {
+    if(!host->asHost())
+      break;
+    auto hostComp = score::findComponent<ProcessComponent>(host->components());
+    auto comp = score::findComponent<ProcessComponent>(cur->components());
+    if(!hostComp || !comp || !comp->OSSIAProcessPtr())
+      return {};
+    auto children = childrenOf(hostComp->OSSIAProcessPtr());
+    if(!children)
+      return {};
+    links.insert(links.begin(), {std::move(children), comp->OSSIAProcessPtr()});
+    cur = host;
+  }
+  if(links.empty())
+    return {};
+  return std::make_shared<const HostChain>(HostChain{std::move(links)});
 }
 
 HostedProcesses::HostedProcesses(

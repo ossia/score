@@ -49,6 +49,7 @@ namespace Execution
 class EventComponent;
 class StateComponent;
 class TimeSyncComponent;
+struct HostChain;
 }
 
 namespace Scenario
@@ -63,6 +64,7 @@ class CSPCoherencyCheckerInterface;
 namespace ossia
 {
 class scenario;
+struct child_processes;
 }
 
 namespace Execution
@@ -109,6 +111,8 @@ public:
     TimeVal fade{};
   };
   void launchInterval(const Scenario::IntervalModel& itv, const LaunchOptions& opt);
+  //! Whether a process holds this scenario: a launch then starts it.
+  bool hosted() const;
 
   enum class StopMode
   {
@@ -166,6 +170,10 @@ protected:
   void startIntervalExecution(const Id<Scenario::IntervalModel>&);
   void stopIntervalExecution(const Id<Scenario::IntervalModel>&);
   void disableIntervalExecution(const Id<Scenario::IntervalModel>& id);
+  //! For a scenario hosted by a process (Nodal, Javascript), at any depth:
+  //! the hosts above it, so that a launch also starts those that do not
+  //! play. Null otherwise.
+  std::shared_ptr<const HostChain> hostChildren() const;
 
   void eventCallback(
       std::weak_ptr<ScenarioComponentBase> self, std::shared_ptr<EventComponent> ev,
