@@ -323,7 +323,8 @@ TEST_CASE("A multi-file drop reuses its initial metadata", "[integration][sound]
 #if defined(SCORE_TEST_NODAL_SOUND)
 #include <Process/Execution/ProcessComponent.hpp>
 
-#include <Nodal/Commands.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
+
 #include <Nodal/Process.hpp>
 
 #include <score/model/ComponentUtils.hpp>
@@ -811,12 +812,12 @@ TEST_CASE(
         root, Metadata<ConcreteKey_k, Nodal::Model>::get(), {}, QPointF{}};
     add.redo(doc->context());
     auto& graph = static_cast<Nodal::Model&>(root.processes.at(add.processId()));
-    Nodal::CreateNode child{
-        graph, QPointF{}, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(),
-        path, Id<Process::ProcessModel>{1}};
+    Scenario::Command::AddChildProcess child{
+        graph, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), path,
+        QPointF{}, Id<Process::ProcessModel>{1}};
     child.redo(doc->context());
     auto& clip
-        = static_cast<Media::Sound::ProcessModel&>(graph.nodes.at(child.nodeId()));
+        = static_cast<Media::Sound::ProcessModel&>(graph.nodes.at(child.processId()));
     clip.applyPlayback(clip.importFile(path, ossia::audio_stretch_mode::None).playback);
     auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
     plug.reload(true, root);
