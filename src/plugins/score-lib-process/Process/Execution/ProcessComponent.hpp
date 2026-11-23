@@ -69,6 +69,11 @@ public:
     process().stopExecution();
   }
 
+  //! The node this process's propagated audio goes into (an interval's node,
+  //! or the bus of the process hosting it). A process that hosts others sends
+  //! their audio there as well.
+  virtual void setPropagationTarget(const std::shared_ptr<ossia::graph_node>&) { }
+
   const std::shared_ptr<ossia::time_process>& OSSIAProcessPtr()
   {
     return m_ossia_process;

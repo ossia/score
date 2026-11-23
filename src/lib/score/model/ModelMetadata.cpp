@@ -49,6 +49,16 @@ bool ModelMetadata::touchedName() const noexcept
   return m_touchedName;
 }
 
+std::optional<int> ModelMetadata::instanceNumber() const noexcept
+{
+  const auto dot = m_scriptingName.lastIndexOf(QLatin1Char('.'));
+  if(dot < 0)
+    return std::nullopt;
+  bool ok{};
+  const int n = QStringView{m_scriptingName}.sliced(dot + 1).toInt(&ok);
+  return ok ? std::optional{n} : std::nullopt;
+}
+
 void ModelMetadata::setName(const QString& arg) noexcept
 {
   if(m_scriptingName != arg)
