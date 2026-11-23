@@ -121,6 +121,13 @@ inline void prepare_test_environment(bool headless)
     QDir{}.mkpath(cfg);
     qputenv("XDG_CONFIG_HOME", cfg.toUtf8());
   }
+  // The same for data: the takes of unsaved documents are written there
+  if(!qEnvironmentVariableIsSet("XDG_DATA_HOME"))
+  {
+    const QString data = QDir::tempPath() + "/score-tests/data";
+    QDir{}.mkpath(data);
+    qputenv("XDG_DATA_HOME", data.toUtf8());
+  }
 
   // Run under a name of our own: it decides the QSettings file, the standard
   // paths, and the crash-recovery document list the start screen offers to
