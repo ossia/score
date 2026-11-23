@@ -193,8 +193,11 @@ RecordSession::~RecordSession()
     m_writing = false;
     if(m_writer.joinable())
       m_writer.join();
-    m_ctx.document.commandStack().enableActions();
+    if(!m_options.capture)
+      m_ctx.document.commandStack().enableActions();
   }
+  if(m_options.capture && m_discard)
+    removeFiles();
   QObject::disconnect(m_started);
   QObject::disconnect(m_finished);
 }
@@ -310,18 +313,12 @@ bool RecordSession::start()
   }
 
   m_running = true;
-  // Undo and redo stay off: a command pushed meanwhile (live editing) would
-  // turn them back on
-  auto& stack = m_ctx.document.commandStack();
-  stack.disableActions();
-  m_undoGuard = connect(&stack, &score::CommandStack::canUndoChanged, this, [this](bool b) {
-    if(b && m_running)
-      m_ctx.document.commandStack().disableActions();
-  }, Qt::QueuedConnection);
-  m_redoGuard = connect(&stack, &score::CommandStack::canRedoChanged, this, [this](bool b) {
-    if(b && m_running)
-      m_ctx.document.commandStack().disableActions();
-  }, Qt::QueuedConnection);
+  // Capture keeps what is played in the background: the document is as
+  // usual until Capture places it
+  if(!m_options.capture)
+    lockUndo();
+  else
+    m_discard = true;
 
   // Counted in: a whole bar of clicks at least, then the next bar line
   const double startRate
@@ -485,6 +482,11 @@ void RecordSession::createRecorders()
       s->values->startRequested = true;
   }
   m_recordersCreated = true;
+  m_linkedAny = ossia::any_of(m_sources, [](const auto& s) { return bool(s->link); });
+  if(!m_linkedAny)
+    m_warnings.push_back(
+        tr("Nothing could be recorded: what was asked does not run (a plug-in that did "
+           "not load, a process that is not executed)"));
   // The engine records them from now on
   stopListening();
 
@@ -713,6 +715,7 @@ void RecordSession::writerLoop()
 
 void RecordSession::stop()
 {
+
   if(!m_running)
     return;
   for(auto& s : m_sources)
@@ -751,6 +754,7 @@ void RecordSession::finish()
 {
   if(!m_running)
     return;
+
   m_running = false;
   m_poll.stop();
   QObject::disconnect(m_started);
@@ -1130,6 +1134,39 @@ void RecordSession::place()
       }
     }
     m_takes.push_back(std::move(t));
+  }
+
+  // What was recorded is heard from its takes now
+  if(m_options.muteSource && placed_any && macro)
+  {
+    std::vector<const Process::ProcessModel*> sources;
+    // The takes now feed the inlets they were recorded from too: they play
+    const auto isTake = [&](const Process::ProcessModel* proc) {
+      return ossia::any_of(m_placed, [=](const auto& t) { return t == proc; });
+    };
+    const auto add = [&](const Process::ProcessModel* proc) {
+      if(proc && !proc->muted() && !isTake(proc) && !ossia::contains(sources, proc))
+        sources.push_back(proc);
+    };
+    for(auto& s : m_sources)
+    {
+      if(!s->port)
+        continue;
+      // An inlet's take plays into it: what fed it is muted, not the process
+      if(qobject_cast<const Process::Inlet*>(s->port.data()))
+      {
+        for(const auto& path : s->port->cables())
+          if(auto* cable = path.try_find(m_ctx))
+            if(auto* src = cable->source().try_find(m_ctx))
+              add(Process::parentProcess(src));
+      }
+      else
+      {
+        add(Process::parentProcess(s->port.data()));
+      }
+    }
+    for(auto* proc : sources)
+      macro->submit(new Process::SetProcessMuted{*proc, true});
   }
 
   if(hasAddresses() && m_scenario)

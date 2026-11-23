@@ -22,6 +22,9 @@
 #include <Midi/Commands/AddNote.hpp>
 #include <Midi/MidiProcess.hpp>
 #include <Recording/ApplicationPlugin.hpp>
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
+#include <Process/LiveTake.hpp>
 #include <Recording/Session/RecordSession.hpp>
 
 #include <core/document/Document.hpp>
@@ -663,3 +666,111 @@ TEST_CASE("A MIDI recording stopped at any moment, in any way, leaves no note on
   });
 }
 
+
+TEST_CASE("An armed MIDI inlet is what the Record button records, again and again", "[recording][midi-flow][arm]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto s = makeSetup(ctx);
+    auto& root = score::test::base_interval(*s.doc);
+    auto& plug = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+    auto& arm = Process::RecordArm::instance();
+    const auto* inlet = s.synth->inlets()[0];
+    REQUIRE(inlet->type() == Process::PortType::Midi);
+    arm.setArmed(*inlet, true);
+    // The inlet, not what the synth plays
+    CHECK(arm.armed(*inlet));
+    CHECK(arm.armed(*s.synth));
+    CHECK(arm.armedIn(*s.doc) == std::vector<const Process::Port*>{inlet});
+    s.doc->context().selectionStack.deselect();
+    bool fromArm{};
+    CHECK(plug.portsToRecord(s.doc->context(), &fromArm)
+          == std::vector<const Process::Port*>{inlet});
+    CHECK(fromArm);
+
+    REQUIRE(playSteadily(ctx, *s.doc));
+    for(int pass = 0; pass < 2; pass++)
+    {
+      INFO("recording " << pass + 1);
+      s.doc->context().selectionStack.deselect();
+      const auto before = root.processes.size();
+      plug.recordSelection(s.doc->context());
+      REQUIRE(plug.session());
+      spin(1500);
+      plug.stopSession();
+      REQUIRE(spin_until([&] { return root.processes.size() == before + 1; }, 4000));
+      // What reached the inlet: notes
+      Process::ProcessModel* take{};
+      for(auto& p : root.processes)
+        take = &p;
+      REQUIRE(take);
+      CHECK(qobject_cast<Midi::ProcessModel*>(take));
+      // Deleted, as by the user, and recorded again
+      CommandDispatcher<>{s.doc->context().commandStack}.submit(
+          new Scenario::Command::RemoveProcessFromInterval{root, take->id()});
+      spin(300);
+    }
+    CHECK(arm.armedIn(*s.doc) == std::vector<const Process::Port*>{inlet});
+    arm.setArmed(*inlet, false);
+    CHECK(!arm.armed(*s.synth));
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    engine.execution().request_stop();
+    spin(300);
+  });
+}
+
+TEST_CASE("Capture of an armed MIDI inlet places what reached it", "[recording][capture][inlet]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& rec = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    // Armed; armed and recorded; only recorded, which arms it
+    for(auto [armFirst, recording] : {std::pair{true, false}, {true, true}, {false, true}})
+    {
+      INFO("armed first: " << armFirst << ", a recording of the inlet running: " << recording);
+      auto s = makeSetup(ctx);
+      auto& root = score::test::base_interval(*s.doc);
+      auto& exec = s.doc->context().plugin<Execution::DocumentPlugin>();
+      auto& arm = Process::RecordArm::instance();
+      if(armFirst)
+        arm.setArmed(*s.synth->inlets()[0], true);
+      const auto before = root.processes.size();
+
+      engine.execution().request_play_global(true);
+      REQUIRE(spin_until([&] { return exec.isPlaying(); }, 5000));
+      if(armFirst)
+        REQUIRE(spin_until([&] { return rec.captureSession() != nullptr; }, 5000));
+      if(recording)
+      {
+        Recording::RecordOptions opt = rec.defaultOptions();
+        opt.start = Recording::RecordOptions::Start::Now;
+        opt.startRate = 0.;
+        opt.lengthBars = 0.;
+        opt.passes = Recording::RecordOptions::Passes::One;
+        REQUIRE(rec.startSession(s.doc->context(), {s.synth->inlets()[0]}, opt));
+        // Recorded: armed, and captured from then on
+        CHECK(arm.armed(*s.synth->inlets()[0]));
+        REQUIRE(spin_until([&] { return rec.captureSession() != nullptr; }, 5000));
+      }
+      // Two bars at least
+      spin(5500);
+      REQUIRE(rec.captureSession());
+      rec.capture();
+      CHECK(spin_until([&] { return root.processes.size() > before; }, 3000));
+      // The loop placed: a piano roll with notes
+      const Midi::ProcessModel* take{};
+      for(auto& p : root.processes)
+        if(auto* m = qobject_cast<const Midi::ProcessModel*>(&p); m && m != s.source)
+          take = m;
+      REQUIRE(take);
+      CHECK(!take->notes.empty());
+      if(rec.session())
+        rec.stopSession();
+      spin_until([&] { return !rec.session(); }, 5000);
+      engine.execution().request_stop();
+      spin(300);
+      arm.setArmed(*s.synth->inlets()[0], false);
+      ctx.docManager.forceCloseDocument(ctx, *s.doc);
+      spin(200);
+    }
+  });
+}

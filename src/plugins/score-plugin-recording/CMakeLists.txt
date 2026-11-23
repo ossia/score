@@ -12,6 +12,8 @@ find_package(${QT_VERSION} REQUIRED COMPONENTS Core Widgets)
 set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/score_plugin_recording.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Recording/ApplicationPlugin.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Recording/Panel/RecordingPanel.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Recording/Panel/RecordingPanelWidget.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Recording/Commands/RecordingCommandFactory.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Recording/Record/RecordTools.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Recording/Takes/WavStreamWriter.hpp"
@@ -35,6 +37,8 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Recording/Settings/RecordingSettings.hpp"
 )
 set(SRCS
+"${CMAKE_CURRENT_SOURCE_DIR}/Recording/Panel/RecordingPanel.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Recording/Panel/RecordingPanelWidget.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Recording/Commands/RecordingCommandFactory.cpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Recording/Record/RecordTools.cpp"
