@@ -47,6 +47,8 @@ StateModel::StateModel(
 
 StateModel::~StateModel()
 {
+  // Through the container, so that whoever shows a process hears it go.
+  stateProcesses.clear();
   delete m_messageItemModel;
 }
 

@@ -3,25 +3,34 @@
 // document's displayed interval, also when another document or another view
 // is shown, and the View menu's Timeline / Nodes act on the current document.
 
+#include <Process/ProcessHost.hpp>
+#include <Process/ProcessList.hpp>
+
 #include <Scenario/Application/ScenarioActions.hpp>
+#include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <score/actions/ActionManager.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
+#include <score/model/Skin.hpp>
 
 #include <core/document/Document.hpp>
 #include <core/document/DocumentView.hpp>
 #include <core/presenter/DocumentManager.hpp>
 #include <core/view/CentralViewStack.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <QAction>
 #include <QFontMetrics>
 #include <QPointer>
 #include <QTabBar>
+#include <QToolBar>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -139,6 +148,56 @@ TEST_CASE("Timeline | Nodes in the document's header", "[integration][gui][views
       CHECK(!p.isNodal());
       CHECK(bar.currentIndex() == 0);
       CHECK(action<Actions::TimelineView>(ctx).isChecked());
+    }
+
+    SECTION("From a process shown alone, both entries go back to its interval")
+    {
+      auto& itv = score::test::base_interval(*doc);
+      const auto add = [&](const char* name) -> Process::ProcessModel& {
+        const auto& factories = ctx.interfaces<Process::ProcessFactoryList>();
+        const auto it = ossia::find_if(
+            factories, [&](auto& f) { return f.prettyName() == name; });
+        REQUIRE(it != factories.end());
+        CommandDispatcher<>{doc->context().commandStack}
+            .submit<Scenario::Command::AddOnlyProcessToInterval>(
+                itv, it->concreteKey(), it->customConstructionData(), QPointF{});
+        const auto p = ossia::find_if(itv.processes, [&](auto& proc) {
+          return proc.concreteKey() == it->concreteKey();
+        });
+        REQUIRE(p != itv.processes.end());
+        return *p;
+      };
+      auto& column = p.view().timelineTools();
+      for(const char* name : {"Automation (float)", "Nodal"})
+      {
+        INFO(name);
+        auto& proc = add(name);
+        const bool nodes = proc.asHost();
+        for(int entry : {0, 1, 0})
+        {
+          p.setDisplayedProcess(&proc);
+          score::test::settle();
+          REQUIRE(p.displayedProcess() == &proc);
+          CHECK(column.isVisible() == !nodes);
+          CHECK(p.view().zoomTools().isVisible() == !nodes);
+
+          click(bar, entry);
+          CHECK(!p.displayedProcess());
+          CHECK(p.isNodal() == (entry == 1));
+          CHECK(bar.currentIndex() == entry);
+          CHECK(column.isVisible() == (entry == 0));
+          CHECK(p.view().zoomTools().isVisible());
+        }
+      }
+
+      // The skin's change lays out what is shown, which stays
+      p.setDisplayedProcess(&add("Nodal"));
+      score::test::settle();
+      const auto shown = p.displayedProcess();
+      score::Skin::instance().changed();
+      score::test::run_events_for(500);
+      CHECK(p.displayedProcess() == shown);
+      CHECK(!column.isVisible());
     }
 
     SECTION("The View menu and the scripts switch it, and the selector follows")

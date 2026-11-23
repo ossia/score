@@ -47,6 +47,24 @@ public:
   virtual void on_focusChanged();
 
   virtual void setFullView();
+  //! The process is shown alone in the main view, not as a layer of a slot.
+  virtual void setAlone();
+  //! The least height the layer can be given when it is shown alone: the
+  //! main view scrolls when it is shorter. 0 when any height does.
+  virtual double minimumAloneHeight() const;
+  void minimumAloneHeightChanged()
+      E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, minimumAloneHeightChanged)
+
+  //! The main view's Copy, Cut, Paste and Delete, when this layer has the
+  //! focus: true when the layer handled them, false to let them act on the
+  //! selected objects, the process itself among them.
+  virtual bool copy();
+  virtual bool cut();
+  virtual bool paste();
+  virtual bool remove();
+  //! The main view's Select all and Escape, the same way.
+  virtual bool selectAll();
+  virtual bool deselectAll();
 
   virtual void setWidth(qreal width, qreal defaultWidth) = 0;
   virtual void setHeight(qreal height) = 0;

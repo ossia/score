@@ -87,6 +87,21 @@ void Pixmaps::reloadIcons()
   show_ui_off = score::get_pixmap(":/icons/undock_on.png");
   show_ui_on = score::get_pixmap(":/icons/undock_off.png");
 
+  full_view_off = score::get_pixmap(":/icons/full_view_off.png");
+  full_view_on = score::get_pixmap(":/icons/full_view_on.png");
+
+  // The arrow of the document's header, in the place of the button above
+  const auto centred = [this](const QPixmap& arrow) {
+    QPixmap res{full_view_on.size()};
+    res.setDevicePixelRatio(full_view_on.devicePixelRatio());
+    res.fill(Qt::transparent);
+    const auto room = res.deviceIndependentSize() - arrow.deviceIndependentSize();
+    QPainter{&res}.drawPixmap(QPointF{room.width() / 2., room.height() / 2.}, arrow);
+    return res;
+  };
+  leave_full_view_off = centred(score::get_pixmap(":/icons/arrow_left_off.png"));
+  leave_full_view_on = centred(score::get_pixmap(":/icons/arrow_left_on.png"));
+
   show_script_off = score::get_pixmap(":/icons/process_script_on_16.png");
   show_script_on = score::get_pixmap(":/icons/process_script_off_16.png");
 

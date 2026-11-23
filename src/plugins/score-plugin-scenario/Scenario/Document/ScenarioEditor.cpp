@@ -349,6 +349,7 @@ static bool pasteInCurrentInterval(
       return (*this)(*disp.presenter);
     }
 
+    QPointF operator()(const CentralProcessDisplay&) const { return QPointF{}; }
     QPointF operator()(ossia::monostate) const { return QPointF{}; }
   };
 
@@ -526,6 +527,16 @@ bool ScenarioEditor::paste(
     if(auto host = hostOfAll(ctx.selectionStack.currentSelection()))
       return pasteInHost(*host);
 
+  // While a process is shown alone, its interval is not drawn: what would go
+  // there goes in the process if it hosts others, else nowhere.
+  auto pasteInDisplayed = [&] {
+    auto proc = pres->displayedProcess();
+    if(!proc)
+      return pasteInCurrentInterval(pos, mime, ctx);
+    auto host = Process::asHost(const_cast<Process::ProcessModel*>(proc));
+    return host && pasteInHost(*host);
+  };
+
   // The first ancestor that can take what was copied receives it, next to the
   // child it was reached from.
   QObject* child{};
@@ -560,7 +571,7 @@ bool ScenarioEditor::paste(
       if(!pres)
         return false;
       if(itv == &pres->displayedInterval())
-        return pasteInCurrentInterval(pos, mime, ctx);
+        return pasteInDisplayed();
       const auto& view = pres->view().view();
       if(auto nodal = shownNodalView(view, *itv))
         return pasteInInterval(
@@ -568,10 +579,12 @@ bool ScenarioEditor::paste(
             ctx);
       return pasteInInterval(*itv, pastePositionInInterval(*itv, mime), mime, ctx);
     }
-    else if(auto host = Process::asHost(obj); host && kind == PasteKind::Processes && child)
+    else if(auto host = Process::asHost(obj);
+            host && kind == PasteKind::Processes
+            && (child || (pres && obj == pres->displayedProcess())))
     {
-      // A host takes what is pasted from one of its children; selected from
-      // outside, the copy goes next to it instead.
+      // A host takes what is pasted from one of its children or in its own
+      // node view; selected from outside, the copy goes next to it instead.
       return pasteInHost(*host);
     }
     else if(qobject_cast<ScenarioDocumentModel*>(obj))
@@ -581,7 +594,7 @@ bool ScenarioEditor::paste(
   }
 
   if(kind == PasteKind::Processes && pres)
-    return pasteInCurrentInterval(pos, mime, ctx);
+    return pasteInDisplayed();
   return false;
 }
 
