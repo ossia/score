@@ -30,6 +30,14 @@ public:
   void insertSnippet(const QString& path);
   void on_addProcessFromLibrary(const Library::ProcessData& dat);
   void on_addPresetFromLibrary(const Process::Preset& dat);
+
+  //! Adds a process of the library to what is selected: in the selected
+  //! interval, in the selected cable, after the selected process, next to
+  //! the selected port. False when the selection takes none.
+  static bool addProcessToSelection(
+      ScenarioDocumentPresenter& parent, const Library::ProcessData& dat);
+  static bool
+  addPresetToSelection(ScenarioDocumentPresenter& parent, const Process::Preset& dat);
   void on_visibleRectChanged(const QRectF&);
   void on_executionTimer();
 

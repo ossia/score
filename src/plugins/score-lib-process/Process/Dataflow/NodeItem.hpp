@@ -63,6 +63,8 @@ public:
   qreal height() const;
 
   const Process::ProcessModel& model() const noexcept;
+  //! Where its name is: a double click there shows the process alone
+  QRectF nameRect() const noexcept;
   const std::vector<Dataflow::PortItem*>& inletItems() const noexcept { return m_inlets; }
   const std::vector<Dataflow::PortItem*>& outletItems() const noexcept { return m_outlets; }
 
@@ -125,6 +127,7 @@ private:
       override;
 
   void mousePressEvent(QGraphicsSceneMouseEvent* event) override;
+  void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event) override;
   void mouseMoveEvent(QGraphicsSceneMouseEvent* event) override;
   //! Cancels the move in progress and drags the process instead, as a slot
   //! header does: it can then be dropped out of the view it is in.
@@ -180,6 +183,7 @@ private:
   QGraphicsItem* m_scriptButton{};
   QGraphicsItem* m_uiButton{};
   QGraphicsItem* m_presetButton{};
+  QGraphicsItem* m_fullViewButton{};
   score::SimpleTextItem* m_label{};
 
   QSizeF m_contentSize{};
