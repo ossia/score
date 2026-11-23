@@ -80,6 +80,28 @@ score::Document* EditJsContext::currentDocument() const
   return score::GUIAppContext().documents.currentDocument();
 }
 
+score::Document*
+EditJsContext::shownDocumentOf(const QObject& obj, const char* function) const
+{
+  auto doc = score::IDocument::try_documentFromObject(obj);
+  if(doc && doc == score::GUIAppContext().documents.currentDocument())
+    return doc;
+  raise(QStringLiteral("Editor.%1: %2 is not in the document shown, the one that plays")
+            .arg(QLatin1String(function), describeObject(&obj)));
+  return nullptr;
+}
+
+bool EditJsContext::onShownDocument(const char* function) const
+{
+  if(currentDocument() == score::GUIAppContext().documents.currentDocument())
+    return true;
+  fail(QStringLiteral(
+           "Editor.%1: the document of this script is not the one shown, which is "
+           "the one that plays")
+           .arg(QLatin1String(function)));
+  return false;
+}
+
 QObject* EditJsContext::metadata(QObject* obj) const noexcept
 {
   obj = unwrap(obj);

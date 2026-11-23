@@ -1,0 +1,373 @@
+// Launching and stopping intervals from the GUI thread, and the model
+// settings a launcher needs: execution modes, exclusive groups, quantization,
+// loops, tempo.
+#include <Process/Commands/Properties.hpp>
+#include <Process/Process.hpp>
+
+#include <Scenario/Commands/Scenario/Properties.hpp>
+#include <Scenario/Commands/Signature/SignatureCommands.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Tempo/TempoProcess.hpp>
+#include <Scenario/Process/ScenarioExecution.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
+
+#include <Engine/ApplicationPlugin.hpp>
+#include <Execution/DocumentPlugin.hpp>
+#include <JS/Qml/EditContext.hpp>
+#include <JS/Qml/ParseQuantization.hpp>
+
+#include <score/model/ComponentUtils.hpp>
+
+#include <QPointer>
+#include <QTimer>
+
+#include <cmath>
+
+namespace JS
+{
+namespace
+{
+Execution::ScenarioComponentBase* scenarioComponent(const Scenario::IntervalModel& itv)
+{
+  auto sc = qobject_cast<Scenario::ProcessModel*>(itv.parent());
+  if(!sc)
+    return nullptr;
+  return score::findComponent<Execution::ScenarioComponentBase>(sc->components());
+}
+
+bool hasOption(const QJSValue& options, const char* key)
+{
+  if(!options.isObject())
+    return false;
+  auto v = options.property(QLatin1String(key));
+  return !v.isUndefined() && !v.isNull();
+}
+
+constexpr auto quantizeHelp
+    = "quantize is \"now\", \"bar\", \"N bars\", \"1/4\" or a rate in grid points per "
+      "bar (4 for quarter notes)";
+
+//! The launches asked while the document of `exec` was stopped: the document
+//! starts once and they are carried out together, in the order they were
+//! asked, as if asked while playing.
+struct PendingLaunches final : QObject
+{
+  struct Launch
+  {
+    QPointer<Scenario::IntervalModel> interval;
+    QPointer<const Scenario::IntervalModel> legato;
+    Execution::ScenarioComponentBase::LaunchOptions options;
+  };
+  std::vector<Launch> launches;
+
+  static QString name() { return QStringLiteral("JS::PendingLaunches"); }
+  static PendingLaunches* of(Execution::DocumentPlugin& exec)
+  {
+    return static_cast<PendingLaunches*>(
+        exec.findChild<QObject*>(name(), Qt::FindDirectChildrenOnly));
+  }
+
+  explicit PendingLaunches(Execution::DocumentPlugin& exec)
+      : QObject{&exec}
+  {
+    setObjectName(name());
+    // The execution components are there one turn after the start.
+    connect(&exec, &Execution::DocumentPlugin::started, this, [this] {
+      QTimer::singleShot(0, this, [this] { flush(); });
+    });
+    QTimer::singleShot(5000, this, [this] {
+      if(!launches.empty())
+        qWarning() << "Editor.launch: the document did not start, nothing was launched";
+      close();
+    });
+  }
+
+  void add(
+      Scenario::IntervalModel& itv,
+      const Execution::ScenarioComponentBase::LaunchOptions& opt)
+  {
+    for(const auto& l : launches)
+      if(l.interval == &itv)
+        return;
+    launches.push_back({&itv, opt.legatoFrom, opt});
+  }
+
+  void flush()
+  {
+    for(auto& l : std::exchange(launches, {}))
+    {
+      if(!l.interval)
+        continue;
+      if(!l.legato)
+        l.options.legatoFrom = nullptr;
+      if(auto comp = scenarioComponent(*l.interval))
+        comp->launchInterval(*l.interval, l.options);
+      else
+        qWarning().noquote() << QStringLiteral("Editor.launch: %1 is not playing")
+                                    .arg(describeObject(l.interval));
+    }
+    close();
+  }
+
+  //! Launches asked from now on are not for this list.
+  void close()
+  {
+    setObjectName({});
+    deleteLater();
+  }
+};
+}
+
+bool EditJsContext::timeOption(
+    const QJSValue& options, const char* function, const char* key,
+    std::optional<TimeVal>& time) const
+{
+  if(!hasOption(options, key))
+    return true;
+  time = timeArgument(options.property(QLatin1String(key)), function, key);
+  return time.has_value();
+}
+
+void EditJsContext::launch(QObject* obj, QJSValue options)
+{
+  obj = unwrap(obj);
+  auto itv = expect<Scenario::IntervalModel>(obj, "launch", "an interval");
+  if(!itv || !ctx())
+    return;
+
+  Execution::ScenarioComponentBase::LaunchOptions opt;
+  if(options.isObject())
+  {
+    if(hasOption(options, "quantize"))
+    {
+      opt.quantization
+          = parseQuantization(options.property(QStringLiteral("quantize")), -2.);
+      if(opt.quantization < -1.)
+      {
+        raise(QStringLiteral("Editor.launch: %1").arg(QLatin1String(quantizeHelp)));
+        return;
+      }
+    }
+    std::optional<TimeVal> from, fade;
+    if(!timeOption(options, "launch", "at", opt.at)
+       || !timeOption(options, "launch", "from", from)
+       || !timeOption(options, "launch", "fadeIn", fade))
+      return;
+    opt.from = from.value_or(TimeVal{});
+    opt.fade = fade.value_or(TimeVal{});
+    if(hasOption(options, "legatoFrom"))
+    {
+      opt.legatoFrom = qobject_cast<Scenario::IntervalModel*>(
+          unwrap(options.property(QStringLiteral("legatoFrom")).toQObject()));
+      if(!opt.legatoFrom || opt.legatoFrom->parent() != itv->parent())
+      {
+        raise(QStringLiteral("legatoFrom is an interval of the same scenario"));
+        return;
+      }
+    }
+  }
+
+  auto doc = shownDocumentOf(*itv, "launch");
+  auto exec = doc ? doc->context().findPlugin<Execution::DocumentPlugin>() : nullptr;
+  if(!exec)
+    return;
+
+  auto pending = PendingLaunches::of(*exec);
+  if(exec->isPlaying() && !pending)
+  {
+    if(auto comp = scenarioComponent(*itv))
+      comp->launchInterval(*itv, opt);
+    else
+      fail(QStringLiteral("Editor.launch: %1 is not playing").arg(describeObject(itv)));
+    return;
+  }
+
+  // Stopped, or started for launches that are still waiting: this one joins
+  // them, after those asked before it.
+  if(pending)
+  {
+    pending->add(*itv, opt);
+    return;
+  }
+  pending = new PendingLaunches{*exec};
+  pending->add(*itv, opt);
+  if(auto plug = score::GUIAppContext()
+                     .findGuiApplicationPlugin<Engine::ApplicationPlugin>())
+    plug->execution().request_play_global(true);
+}
+
+void EditJsContext::stop(QObject* obj, QJSValue options)
+{
+  obj = unwrap(obj);
+  auto itv = expect<Scenario::IntervalModel>(obj, "stop", "an interval");
+  if(!itv || !ctx())
+    return;
+  Execution::ScenarioComponentBase::StopOptions opt;
+  if(options.isObject())
+  {
+    if(hasOption(options, "quantize"))
+    {
+      opt.quantization
+          = parseQuantization(options.property(QStringLiteral("quantize")), -2.);
+      if(opt.quantization < -1.)
+      {
+        raise(QStringLiteral("Editor.stop: %1").arg(QLatin1String(quantizeHelp)));
+        return;
+      }
+    }
+    std::optional<TimeVal> fade;
+    if(!timeOption(options, "stop", "at", opt.at)
+       || !timeOption(options, "stop", "fadeOut", fade))
+      return;
+    opt.fade = fade.value_or(TimeVal{});
+    if(hasOption(options, "mode"))
+    {
+      const auto m = options.property(QStringLiteral("mode")).toString();
+      using M = Execution::ScenarioComponentBase::StopMode;
+      if(m == QLatin1String("finish"))
+        opt.mode = M::Finish;
+      else if(m == QLatin1String("loopEnd"))
+        opt.mode = M::LoopEnd;
+      else if(m != QLatin1String("stop"))
+      {
+        raise(QStringLiteral(
+            "Editor.stop: mode is one of \"stop\", \"finish\", \"loopEnd\""));
+        return;
+      }
+    }
+  }
+  if(auto comp = scenarioComponent(*itv))
+    comp->stopInterval(*itv, opt);
+  else
+    fail(QStringLiteral("Editor.stop: %1 is not playing").arg(describeObject(itv)));
+}
+
+void EditJsContext::cancel(QObject* obj)
+{
+  obj = unwrap(obj);
+  auto itv = expect<Scenario::IntervalModel>(obj, "cancel", "an interval");
+  if(!itv || !ctx())
+    return;
+  if(auto comp = scenarioComponent(*itv))
+    comp->cancelInterval(*itv);
+  else
+    fail(QStringLiteral("Editor.cancel: %1 is not playing").arg(describeObject(itv)));
+}
+
+void EditJsContext::setExecutionMode(QObject* obj, QString mode)
+{
+  obj = unwrap(obj);
+  auto sc = expect<Scenario::ProcessModel>(obj, "setExecutionMode", "a scenario");
+  auto doc = ctx();
+  if(!sc || !doc)
+    return;
+  bool exclusive{}, groups{};
+  if(mode == QLatin1String("exclusive"))
+    exclusive = true;
+  else if(mode == QLatin1String("groups"))
+    groups = true;
+  else if(mode != QLatin1String("parallel"))
+  {
+    raise(QStringLiteral(
+        "Editor.setExecutionMode: mode is one of \"parallel\", \"exclusive\", "
+        "\"groups\""));
+    return;
+  }
+  auto [m, _] = macro(*doc);
+  if(sc->exclusive() != exclusive)
+    submit(*m, new Scenario::Command::SetScenarioExclusive{*sc, exclusive});
+  if(sc->exclusiveGroups() != groups)
+    submit(*m, new Scenario::Command::SetScenarioExclusiveGroups{*sc, groups});
+}
+
+QString EditJsContext::executionMode(QObject* obj)
+{
+  obj = unwrap(obj);
+  auto sc = expect<Scenario::ProcessModel>(obj, "executionMode", "a scenario");
+  if(!sc)
+    return {};
+  return sc->exclusive()         ? QStringLiteral("exclusive")
+         : sc->exclusiveGroups() ? QStringLiteral("groups")
+                                 : QStringLiteral("parallel");
+}
+
+void EditJsContext::setExclusiveGroup(QObject* obj, int group)
+{
+  obj = unwrap(obj);
+  auto itv = expect<Scenario::IntervalModel>(obj, "setExclusiveGroup", "an interval");
+  auto doc = ctx();
+  if(!itv || !doc)
+    return;
+  auto [m, _] = macro(*doc);
+  submit(
+      *m, new Scenario::Command::SetIntervalExclusiveGroup{*itv, std::max(group, -1)});
+}
+
+void EditJsContext::setQuantization(QObject* obj, QJSValue rate)
+{
+  obj = unwrap(obj);
+  auto itv = expect<Scenario::IntervalModel>(obj, "setQuantization", "an interval");
+  auto doc = ctx();
+  if(!itv || !doc)
+    return;
+  // null: none of its own, the parents' applies.
+  const double q = rate.isNull() || rate.isUndefined() ? -1. : parseQuantization(rate, -2.);
+  if(q == -2.)
+  {
+    raise(QStringLiteral(
+        "Editor.setQuantization: expected \"now\", \"bar\", \"2 bars\", \"1/4\", a "
+        "rate in grid points per bar (4 for quarter notes) or null"));
+    return;
+  }
+  auto [m, _] = macro(*doc);
+  submit(*m, new Scenario::Command::SetIntervalQuantizationRate{*itv, q});
+}
+
+void EditJsContext::setLoopDuration(QObject* obj, QString duration)
+{
+  if(auto t = timeArgument(duration, "setLoopDuration", "the duration"))
+    setLoopDuration(obj, t->msec());
+}
+
+void EditJsContext::setLoopDuration(QObject* obj, double ms)
+{
+  obj = unwrap(obj);
+  auto proc = expect<Process::ProcessModel>(obj, "setLoopDuration", "a process");
+  auto doc = ctx();
+  if(!proc || !doc)
+    return;
+  if(!std::isfinite(ms) || ms <= 0.)
+  {
+    raise(QStringLiteral("Editor.setLoopDuration: a positive number of milliseconds"));
+    return;
+  }
+  auto [m, _] = macro(*doc);
+  submit(*m, new Process::SetLoop{*proc, true});
+  submit(*m, new Process::SetLoopDuration{*proc, TimeVal::fromMsecs(ms)});
+}
+
+void EditJsContext::setTempo(QObject* obj, double bpm)
+{
+  obj = unwrap(obj);
+  auto itv = expect<Scenario::IntervalModel>(obj, "setTempo", "an interval");
+  auto doc = ctx();
+  if(!itv || !doc)
+    return;
+  using T = Scenario::TempoProcess;
+  if(!std::isfinite(bpm) || bpm < T::min || bpm > T::max)
+  {
+    raise(QStringLiteral("Editor.setTempo: a tempo between %1 and %2 BPM")
+              .arg(T::min)
+              .arg(T::max));
+    return;
+  }
+  auto [m, _] = macro(*doc);
+  QObject* tempo = itv->tempoCurve();
+  if(!tempo)
+    tempo = createProcess(itv, QStringLiteral("Tempo"), {});
+  if(!tempo)
+    return;
+  const double y = (bpm - T::min) / (T::max - T::min);
+  setCurvePoints(tempo, {QVariantList{0., y}, QVariantList{1., y}});
+}
+}

@@ -56,6 +56,7 @@ constexpr Name names[]{
     {"duration", Observation::What::Duration},
     {"waiting", Observation::What::Waiting},
     {"pending", Observation::What::Pending},
+    {"runs", Observation::What::Runs},
     {"triggered", Observation::What::Triggered},
     {"alive", Observation::What::Alive},
     {"undoIndex", Observation::What::UndoIndex},
@@ -356,6 +357,10 @@ void Observation::attach()
         cons.push_back(
             connect(ts, &Scenario::TimeSyncModel::pendingTriggerChanged, this, s));
       break;
+    case What::Runs:
+      if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
+        cons.push_back(connect(itv, &Scenario::IntervalModel::runCountChanged, this, s));
+      break;
     case What::Triggered:
       if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
         cons.push_back(connect(ts, &Scenario::TimeSyncModel::fired, this, [this] {
@@ -486,6 +491,10 @@ std::optional<QVariant> Observation::snapshot(QObject* obj) const
       if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
         return QVariant{ts->pendingTrigger()};
       return QVariant{false};
+    case What::Runs:
+      if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
+        return QVariant{itv->runCount()};
+      return QVariant{0};
     case What::Triggered:
       // How many times the sync fired since the observation started.
       return QVariant{m_fired};

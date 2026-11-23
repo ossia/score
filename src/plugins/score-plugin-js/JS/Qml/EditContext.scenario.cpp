@@ -9,6 +9,7 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Event/SplitEvent.hpp>
 #include <Scenario/Commands/TimeSync/SplitTimeSync.hpp>
+#include <Scenario/Commands/Signature/SignatureCommands.hpp>
 #include <Scenario/Commands/Event/SetCondition.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementComments.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementName.hpp>
@@ -1381,6 +1382,8 @@ void EditJsContext::setScriptable(QObject* obj, bool scriptable)
     submit(*m, new Process::SetProcessScriptable{*p, scriptable});
   else if(auto ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
     submit(*m, new Scenario::Command::SetTimeSyncScriptable{*ts, scriptable});
+  else if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
+    submit(*m, new Scenario::Command::SetIntervalScriptable{*itv, scriptable});
   else
     fail(QStringLiteral("Editor.setScriptable: expected a port, a process, a sync or an "
                         "event, got %1")
@@ -1398,6 +1401,8 @@ QString EditJsContext::scriptableAddress(QObject* obj)
     return LocalTree::scriptableAddress(*ts).toString();
   else if(auto ev = qobject_cast<Scenario::EventModel*>(obj))
     return LocalTree::scriptableAddress(*ev).toString();
+  else if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
+    return LocalTree::scriptableAddress(*itv).toString();
   return {};
 }
 
