@@ -2,6 +2,8 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "AddNote.hpp"
 
+#include <algorithm>
+
 #include <Process/TimeValueSerialization.hpp>
 
 #include <Midi/MidiProcess.hpp>
@@ -87,6 +89,16 @@ ReplaceNotes::ReplaceNotes(
     , m_olddur{model.duration()}
     , m_newdur{d}
 {
+  // A few notes still show as a keyboard: an octave at least, around them.
+  // Narrower than an octave, they all are in the one centred on them.
+  constexpr int octave = 11;
+  constexpr int highest = 127;
+  if(m_newmax - m_newmin < octave)
+  {
+    const int center = (m_newmin + m_newmax) / 2;
+    m_newmin = std::clamp(center - octave / 2, 0, highest - octave);
+    m_newmax = m_newmin + octave;
+  }
   for(Note& note : model.notes)
   {
     m_old.push_back({note.id(), note.noteData()});
