@@ -68,6 +68,9 @@ public:
   EffectLayerFactory_Base();
   ~EffectLayerFactory_Base();
 
+  //! It shows controls
+  bool fullViewIsTemporal(const Process::ProcessModel&) const noexcept override;
+
   LayerView* makeLayerView(
       const Process::ProcessModel&, const Process::Context& context,
       QGraphicsItem* parent) const final override;

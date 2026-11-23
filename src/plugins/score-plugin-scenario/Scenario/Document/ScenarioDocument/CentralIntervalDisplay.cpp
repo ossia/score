@@ -135,13 +135,12 @@ Process::ProcessModel* closestParentProcessBeforeInterval(const QObject* obj)
     return nullptr;
 }
 
-void CentralIntervalDisplay::on_addProcessFromLibrary(const Library::ProcessData& dat)
+bool CentralIntervalDisplay::addProcessToSelection(
+    ScenarioDocumentPresenter& parent, const Library::ProcessData& dat)
 {
+  // A snippet is not a process: what shows the timeline puts its content.
   if(dat.key == Library::snippetKey())
-  {
-    insertSnippet(dat.customData);
-    return;
-  }
+    return false;
 
   // First try to see if an interval is selected.
   auto createInParentInterval = [&] {
@@ -160,7 +159,7 @@ void CentralIntervalDisplay::on_addProcessFromLibrary(const Library::ProcessData
   };
 
   if(createInParentInterval())
-    return;
+    return true;
 
   // Else try to see if a cable is selected.
   {
@@ -170,7 +169,7 @@ void CentralIntervalDisplay::on_addProcessFromLibrary(const Library::ProcessData
     {
       const Process::Cable& cbl = *sel.front();
       createProcessInCable(parent.context(), parent.model(), dat, {}, {}, cbl);
-      return;
+      return true;
     }
   }
 
@@ -184,14 +183,9 @@ void CentralIntervalDisplay::on_addProcessFromLibrary(const Library::ProcessData
       if(auto out = firstSignalOutlet(parentProcess))
       {
         createProcessAfterPort(parent, dat, {}, {}, parentProcess, *out, true);
+        return true;
       }
-      else
-      {
-        if(createInParentInterval())
-          return;
-      }
-
-      return;
+      return createInParentInterval();
     }
   }
   // Else try to see if a port is selected.
@@ -208,15 +202,16 @@ void CentralIntervalDisplay::on_addProcessFromLibrary(const Library::ProcessData
           createProcessBeforePort(parent, dat, {}, {}, *parentProcess, *inl);
         else if(auto inl = qobject_cast<const Process::Outlet*>(&p))
           createProcessAfterPort(parent, dat, {}, {}, *parentProcess, *inl);
+        return true;
       }
-      else if(createInParentInterval())
-        return;
-      return;
+      return createInParentInterval();
     }
   }
+  return false;
 }
 
-void CentralIntervalDisplay::on_addPresetFromLibrary(const Process::Preset& dat)
+bool CentralIntervalDisplay::addPresetToSelection(
+    ScenarioDocumentPresenter& parent, const Process::Preset& dat)
 {
   // First try to see if an interval is selected.
   auto createInParentInterval = [&] {
@@ -235,7 +230,7 @@ void CentralIntervalDisplay::on_addPresetFromLibrary(const Process::Preset& dat)
   };
 
   if(createInParentInterval())
-    return;
+    return true;
 
   // Else try to see if a cable is selected.
   {
@@ -245,7 +240,7 @@ void CentralIntervalDisplay::on_addPresetFromLibrary(const Process::Preset& dat)
     {
       const Process::Cable& cbl = *sel.front();
       loadPresetInCable(parent.context(), parent.model(), dat, cbl);
-      return;
+      return true;
     }
   }
 
@@ -259,14 +254,9 @@ void CentralIntervalDisplay::on_addPresetFromLibrary(const Process::Preset& dat)
       if(auto out = firstSignalOutlet(parentProcess))
       {
         loadPresetAfterPort(parent, dat, parentProcess, *out, true);
+        return true;
       }
-      else
-      {
-        if(createInParentInterval())
-          return;
-      }
-
-      return;
+      return createInParentInterval();
     }
   }
   // Else try to see if a port is selected.
@@ -284,12 +274,25 @@ void CentralIntervalDisplay::on_addPresetFromLibrary(const Process::Preset& dat)
           loadPresetBeforePort(parent, dat, *parentProcess, *inl);
         else if(auto inl = qobject_cast<const Process::Outlet*>(&p))
           loadPresetAfterPort(parent, dat, *parentProcess, *inl);
+        return true;
       }
-      else if(createInParentInterval())
-        return;
-      return;
+      return createInParentInterval();
     }
   }
+  return false;
+}
+
+void CentralIntervalDisplay::on_addProcessFromLibrary(const Library::ProcessData& dat)
+{
+  if(dat.key == Library::snippetKey())
+    insertSnippet(dat.customData);
+  else
+    addProcessToSelection(parent, dat);
+}
+
+void CentralIntervalDisplay::on_addPresetFromLibrary(const Process::Preset& dat)
+{
+  addPresetToSelection(parent, dat);
 }
 
 void CentralIntervalDisplay::on_visibleRectChanged(const QRectF&)

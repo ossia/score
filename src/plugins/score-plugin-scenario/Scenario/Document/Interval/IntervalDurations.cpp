@@ -25,7 +25,7 @@ IntervalDurations& IntervalDurations::operator=(const IntervalDurations& other)
   m_defaultDuration = other.m_defaultDuration;
   m_minDuration = other.m_minDuration;
   m_maxDuration = other.m_maxDuration;
-  m_guiDuration = other.m_guiDuration;
+  m_guiDuration = other.guiDurationToSave();
 
   m_playPercentage = other.m_playPercentage;
   m_speed = other.m_speed;
@@ -49,6 +49,12 @@ void IntervalDurations::checkConsistency()
       && m_defaultDuration.msec() + TIME_TOLERANCE_MSEC > 0);
 }
 
+void IntervalDurations::fitGuiDurationToSave(TimeVal least) noexcept
+{
+  if(m_guiDurationToSave && *m_guiDurationToSave < least)
+    m_guiDurationToSave = least * 1.1;
+}
+
 void IntervalDurations::setDefaultDuration(const TimeVal& arg)
 {
   SCORE_ASSERT(arg.impl >= 0);
@@ -59,6 +65,7 @@ void IntervalDurations::setDefaultDuration(const TimeVal& arg)
 
     if(m_guiDuration < m_defaultDuration)
       setGuiDuration(m_defaultDuration * 1.1);
+    fitGuiDurationToSave(m_defaultDuration);
 
     checkConsistency();
   }
@@ -84,6 +91,8 @@ void IntervalDurations::setMaxDuration(const TimeVal& arg)
 
     if(m_guiDuration < m_maxDuration && !m_isMaxInfinite)
       setGuiDuration(m_maxDuration * 1.1);
+    if(!m_isMaxInfinite)
+      fitGuiDurationToSave(m_maxDuration);
 
     checkConsistency();
   }
@@ -180,6 +189,7 @@ IntervalDurations::Algorithms::fixAllDurations(IntervalModel& cstr, const TimeVa
     dur.m_minDuration = time;
     dur.m_maxDuration = time;
     dur.m_guiDuration = time * 1.1;
+    dur.fitGuiDurationToSave(time);
 
     dur.defaultDurationChanged(time);
     dur.minDurationChanged(time);
@@ -243,6 +253,10 @@ SCORE_PLUGIN_SCENARIO_EXPORT void IntervalDurations::Algorithms::changeAllDurati
     if(d.m_guiDuration < d.m_maxDuration && !d.m_isMaxInfinite)
       d.m_guiDuration = d.m_maxDuration * 1.1;
 
+    d.fitGuiDurationToSave(d.m_defaultDuration);
+    if(!d.m_isMaxInfinite)
+      d.fitGuiDurationToSave(d.m_maxDuration);
+
     d.defaultDurationChanged(time);
     d.guiDurationChanged(d.m_guiDuration);
     // The getters honour MinNull / MaxInfinite: the executor applies what is
@@ -300,8 +314,8 @@ template <>
 void DataStreamReader::read(const Scenario::IntervalDurations& durs)
 {
   m_stream << durs.m_defaultDuration << durs.m_minDuration << durs.m_maxDuration
-           << durs.m_guiDuration << durs.m_speed << durs.m_rigidity << durs.m_isMinNull
-           << durs.m_isMaxInfinite;
+           << durs.guiDurationToSave() << durs.m_speed
+           << durs.m_rigidity << durs.m_isMinNull << durs.m_isMaxInfinite;
 }
 
 template <>
@@ -318,7 +332,7 @@ void JSONReader::read(const Scenario::IntervalDurations& durs)
   obj[strings.DefaultDuration] = durs.m_defaultDuration;
   obj[strings.MinDuration] = durs.m_minDuration;
   obj[strings.MaxDuration] = durs.m_maxDuration;
-  obj[strings.GuiDuration] = durs.m_guiDuration;
+  obj[strings.GuiDuration] = durs.guiDurationToSave();
   obj["Speed"] = durs.m_speed;
   obj[strings.Rigidity] = durs.m_rigidity;
   obj[strings.MinNull] = durs.m_isMinNull;

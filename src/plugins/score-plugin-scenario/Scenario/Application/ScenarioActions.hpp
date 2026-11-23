@@ -165,7 +165,7 @@ SCORE_DECLARE_ACTION(
     UnfoldIntervals, "Unfold intervals", Scenario,
     QKeySequence(QObject::tr("Ctrl+Alt+U")))
 SCORE_DECLARE_ACTION(
-    LevelUp, "Go to parent interval", Scenario, QKeySequence(QObject::tr("Ctrl+Alt+Up")))
+    LevelUp, "Up to the &interval", Scenario, QKeySequence(QObject::tr("Ctrl+Alt+Up")))
 
 SCORE_DECLARE_ACTION(
     Duplicate, "&Duplicate", Scenario, QKeySequence(QObject::tr("Alt+D")))
@@ -193,7 +193,7 @@ SCORE_DECLARE_ACTION(MoveDown, "&Move down", Scenario, Qt::DownArrow)
 SCORE_DECLARE_ACTION(MoveLeft, "&Move left", Scenario, Qt::LeftArrow)
 SCORE_DECLARE_ACTION(MoveRight, "&Move right", Scenario, Qt::RightArrow)
 SCORE_DECLARE_ACTION(
-    GoToParent, "&Go to parent", Scenario, QKeySequence(QObject::tr("Ctrl+Up")))
+    GoToParent, "Up one &level", Scenario, QKeySequence(QObject::tr("Ctrl+Up")))
 
 /// Context menus
 SCORE_PROCESS_DECLARE_CONTEXT_MENU(
