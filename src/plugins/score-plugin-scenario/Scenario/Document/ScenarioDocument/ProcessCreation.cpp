@@ -223,7 +223,19 @@ static const Process::ProcessModel* hostOf(const QObject* proc) noexcept
 
 static QPointF positionAfterChild(const Process::ProcessModel& proc) noexcept
 {
-  return proc.position() + QPointF{proc.size().width() + 40., 0.};
+  // Its node was never laid out: room for most of them
+  constexpr double room = 320.;
+  const double width
+      = proc.size() == newChildSize ? room : nodeFootprint(proc).width();
+  return proc.position() + QPointF{width + nodeHorizontalMargin, 0.};
+}
+
+QPointF newChildPosition(const Process::ProcessHost& host) noexcept
+{
+  QPointF pos{20., 20.};
+  for(const auto& child : host.childProcesses())
+    pos.setX(std::max(pos.x(), positionAfterChild(child).x()));
+  return pos;
 }
 
 static QPointF positionBeforeChild(const Process::ProcessModel& proc) noexcept

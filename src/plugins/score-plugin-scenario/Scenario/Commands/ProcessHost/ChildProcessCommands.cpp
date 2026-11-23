@@ -11,6 +11,7 @@
 #include <Scenario/Process/Algorithms/ProcessPolicy.hpp>
 #include <Scenario/Settings/ScenarioSettingsModel.hpp>
 #include <Scenario/Commands/Scenario/ScenarioPaste.hpp>
+#include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
 #include <Dataflow/Commands/CableHelpers.hpp>
@@ -416,7 +417,7 @@ void AddChildProcess::redo(const score::DocumentContext& ctx) const
   auto& parent = host.hostProcess();
   auto proc = fac->make(parent.duration(), m_data, m_id, ctx, &parent);
   SCORE_ASSERT(proc);
-  proc->setSize({100, 100});
+  proc->setSize(newChildSize);
   proc->setPosition(m_pos);
   addChild(host, proc);
 }
