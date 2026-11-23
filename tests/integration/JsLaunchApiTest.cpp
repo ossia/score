@@ -559,6 +559,57 @@ TEST_CASE(
 
 namespace
 {
+// score:/intervals/<name>/play for an interval of a scenario held by a script,
+// while the document is stopped: the document starts, then the interval.
+const char* hosted_remote_play_script = R"JS(
+Score.handles = true;
+const out = (s) => console.log("B7H " + s);
+const js = Score.createProcess(Score.rootInterval(), "Javascript", "%DIR%/host.qml");
+const hosted = Score.createProcess(js, "Scenario", "");
+const clip = Score.createBox(hosted, "1s", "5s", 0.2, {startPoint: true, trigger: true});
+Score.setName(clip, "hosted");
+Score.setScriptable(clip, true);
+Score.setQuantization(clip, "now");
+Device.write("score:/intervals/hosted/play", true);
+const t = Qt.createQmlObject("import QtQuick; Timer { interval: 1000 }", Score);
+t.triggered.connect(function() {
+  out("playing " + Score.isPlaying() + " clip "
+      + Device.read("score:/intervals/hosted/running") + " runs "
+      + Device.read("score:/intervals/hosted/runs"));
+  Score.stop().then(() => out("END"));
+});
+t.start();
+)JS";
+}
+
+TEST_CASE(
+    "score:/intervals plays an interval of a hosted scenario from a stopped document",
+    "[integration][js][host]")
+{
+  if(appBinary().isEmpty() || !QFile::exists(appBinary()))
+    SKIP("the score application binary was not built");
+  for(const char* autoStart : {"true", "false"})
+  {
+    INFO("autoStartChildren: " << autoStart);
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    writeFile(
+        dir.filePath("host.qml"),
+        QStringLiteral("import Score\nScript {\n  autoStartChildren: %1\n}\n")
+            .arg(autoStart)
+            .toUtf8());
+    const auto script = dir.filePath("hosted.js");
+    writeFile(
+        script, QByteArray{hosted_remote_play_script}.replace("%DIR%", dir.path().toUtf8()));
+    const auto r = run(dir, script, "B7H END", false);
+    INFO(r.log.toStdString());
+    REQUIRE_FALSE(r.crashed);
+    REQUIRE(r.finished);
+    CHECK(lines(r.log, "B7H ").contains("playing true clip true runs 1"));
+  }
+}
+namespace
+{
 const char* fade_script = R"JS(
 Score.handles = true;
 const root = Score.rootInterval();
@@ -879,4 +930,133 @@ TEST_CASE("Launches asked while stopped are validated and carried out in order",
   CHECK(starts("edit elsewhere threw: Editor: interval \"a\" belongs to another document"));
   CHECK(l.contains("elsewhere named a 0"));
   CHECK(l.contains("elsewhere stopped true"));
+}
+
+namespace
+{
+const char* hosted_from_here_host = R"QML(import Score
+Script {
+  autoStartChildren: false
+  tick: function(token, state) { }
+}
+)QML";
+
+// A box of ten seconds in a Scenario hosted by a script that does not start
+// it; half a second into the play, the box is played from its fourth second.
+const char* hosted_from_here_script = R"JS(
+Score.handles = true;
+const out = (s) => console.log("FROMHERE " + s);
+const root = Score.rootInterval();
+const sc = root.processes.find(p => p.type === "Scenario");
+const box = Score.createBox(sc, "0ms", "30s", 0.2, {startPoint: true});
+const host = Score.createProcess(box, "Javascript", "%DIR%/host.qml");
+const clips = Score.createProcess(host, "Scenario", "");
+const a = Score.createBox(clips, "0ms", "10s", 0.2, {startPoint: true, trigger: true});
+let rootPosition = 0, aPosition = 0;
+Score.observe(root, "position", p => rootPosition = p);
+Score.observe(a, "position", p => aPosition = p);
+Score.observe(a, "executing", e => out("A executing " + e));
+Score.observe(clips, "executing", e => out("clips executing " + e));
+Score.play();
+const later = (ms, f) => {
+  const t = Qt.createQmlObject("import QtQuick; Timer { interval: " + ms + " }", Score);
+  t.triggered.connect(f);
+  t.start();
+};
+later(600, () => {
+  out("before root " + rootPosition + " A " + aPosition);
+  Score.playIntervalFromHere(a, 4000);
+});
+later(1400, () => {
+  out("after root " + rootPosition + " A " + aPosition);
+  out("END");
+});
+)JS";
+}
+
+TEST_CASE("Play from here in a hosted scenario that does not play starts it and leaves the score where it is", "[integration][js][host]")
+{
+  if(appBinary().isEmpty() || !QFile::exists(appBinary()))
+    SKIP("the score application binary was not built");
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  writeFile(dir.filePath("host.qml"), hosted_from_here_host);
+  const auto script = dir.filePath("fromhere.js");
+  writeFile(
+      script, QString::fromUtf8(hosted_from_here_script).replace("%DIR%", dir.path()).toUtf8());
+  const auto r = run(dir, script, "FROMHERE END", false);
+  INFO(r.log.toStdString());
+  REQUIRE_FALSE(r.crashed);
+  REQUIRE(r.finished);
+  const auto l = lines(r.log, "FROMHERE ");
+  INFO(l.join("\n").toStdString());
+
+  // The hosted scenario starts, and the box plays from where it was asked.
+  CHECK(l.contains("clips executing true"));
+  CHECK(l.contains("A executing true"));
+  const auto after = l.filter(QRegularExpression{"^after root "});
+  REQUIRE(after.size() == 1);
+  const auto parts = after[0].split(' ');
+  REQUIRE(parts.size() == 5);
+  const double rootPosition = parts[2].toDouble();
+  const double aPosition = parts[4].toDouble();
+  // Positions are in milliseconds. The box plays from its fourth second. The
+  // score has played for a second and a half: it was not moved to that date.
+  CHECK(aPosition > 4000.);
+  CHECK(aPosition < 6000.);
+  CHECK(rootPosition < 3000.);
+}
+
+namespace
+{
+const char* hosted_from_stopped_script = R"JS(
+Score.handles = true;
+const out = (s) => console.log("FROMSTOP " + s);
+const root = Score.rootInterval();
+const sc = root.processes.find(p => p.type === "Scenario");
+const box = Score.createBox(sc, "0ms", "30s", 0.2, {startPoint: true});
+const host = Score.createProcess(box, "Javascript", "%DIR%/host.qml");
+const clips = Score.createProcess(host, "Scenario", "");
+const a = Score.createBox(clips, "0ms", "10s", 0.2, {startPoint: true, trigger: true});
+let aPosition = 0;
+Score.observe(a, "position", p => aPosition = p);
+Score.observe(a, "executing", e => out("A executing " + e));
+Score.playIntervalFromHere(a, 4000);
+const t = Qt.createQmlObject("import QtQuick; Timer { interval: 1000 }", Score);
+t.triggered.connect(() => {
+  out("after A " + aPosition);
+  out("END");
+});
+t.start();
+)JS";
+}
+
+TEST_CASE("Play from here in a hosted scenario while the score is stopped plays the interval", "[integration][js][host]")
+{
+  if(appBinary().isEmpty() || !QFile::exists(appBinary()))
+    SKIP("the score application binary was not built");
+  for(const char* host : {hosted_from_here_host, "import Score\nScript { }\n"})
+  {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    writeFile(dir.filePath("host.qml"), host);
+    const auto script = dir.filePath("fromstop.js");
+    writeFile(
+        script,
+        QString::fromUtf8(hosted_from_stopped_script).replace("%DIR%", dir.path()).toUtf8());
+    const auto r = run(dir, script, "FROMSTOP END", false);
+    INFO(r.log.toStdString());
+    REQUIRE_FALSE(r.crashed);
+    REQUIRE(r.finished);
+    const auto l = lines(r.log, "FROMSTOP ");
+    INFO(l.join("\n").toStdString());
+
+    CHECK(l.contains("A executing true"));
+    const auto after = l.filter(QRegularExpression{"^after A "});
+    REQUIRE(after.size() == 1);
+    // In milliseconds, from the fourth second.
+    const double aPosition = after[0].mid(QStringLiteral("after A ").size()).toDouble();
+    CHECK(aPosition > 4000.);
+    CHECK(aPosition < 6000.);
+  }
 }
