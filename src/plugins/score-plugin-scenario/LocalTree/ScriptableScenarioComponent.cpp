@@ -1,5 +1,7 @@
 #include "ScriptableScenarioComponent.hpp"
 
+#include <Process/ProcessHost.hpp>
+
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Process/ScenarioExecution.hpp>
@@ -234,9 +236,9 @@ Execution::ScenarioComponentBase* executionOf(const Scenario::IntervalModel& itv
 
 //! Plays (or stops) an interval as its header buttons do. A play while the
 //! document is stopped starts the document, then launches the interval once
-//! its scenario executes, if it does within a few seconds. A stop meanwhile,
-//! of the interval or of the document, drops it. The root interval plays and
-//! stops as the document.
+//! its scenario, or the outermost process that holds it, executes, if it does
+//! within a few seconds. A stop meanwhile, of the interval or of the document,
+//! drops it. The root interval plays and stops as the document.
 void launchInterval(
     Scenario::IntervalModel* itv, bool play, const std::function<bool()>& playing)
 {
@@ -307,8 +309,12 @@ void launchInterval(
         comp->launchInterval(*itv, {});
     });
   };
+  // A launch starts the hosts above a scenario: the outermost has to play.
+  const Process::ProcessModel* first = sc;
+  while(auto host = Process::asHost(first->parent()))
+    first = &host->hostProcess();
   waiting->scenarioStarted
-      = QObject::connect(sc, &Process::ProcessModel::startExecution, itv, launch);
+      = QObject::connect(first, &Process::ProcessModel::startExecution, itv, launch);
   auto forget = [itv, w = std::weak_ptr{waiting}] {
     if(auto waiting = w.lock())
       forgetPlay(itv, waiting);
