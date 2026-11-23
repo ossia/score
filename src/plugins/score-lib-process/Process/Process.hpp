@@ -66,6 +66,7 @@ struct Monitor;
 class ProcessModelFactory;
 class LayerFactory;
 class ProcessModel;
+class ProcessHost;
 class LayerFactory;
 class ExternalFileMap;
 struct Inlets;
@@ -166,6 +167,13 @@ public:
 
   Process::Inlet* inlet(const Id<Process::Port>&) const noexcept;
   Process::Outlet* outlet(const Id<Process::Port>&) const noexcept;
+
+  //! Non-null when this process owns child processes (see ProcessHost).
+  virtual ProcessHost* asHost() noexcept { return nullptr; }
+  const ProcessHost* asHost() const noexcept
+  {
+    return const_cast<ProcessModel*>(this)->asHost();
+  }
 
   virtual void loadPreset(const Preset& preset);
   virtual Preset savePreset() const noexcept;
