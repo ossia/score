@@ -49,6 +49,10 @@ public:
   //! The document's own view, always the first tab.
   QWidget* mainView() const noexcept;
 
+  //! The way back from what the main view shows, at the left end of the
+  //! navigation bar; whoever gives it shows and hides it. Owned by the stack.
+  void setBackWidget(QWidget* w);
+  QWidget* backWidget() const noexcept;
   //! Widget shown on the left of the navigation bar. Owned by the stack.
   void setNavigationWidget(QWidget* w);
   QWidget* navigationWidget() const noexcept;
@@ -107,6 +111,7 @@ private:
   void on_tabCloseRequested(int index);
 
   NavigationBar* m_navBar{};
+  QWidget* m_backWidget{};
   QWidget* m_navigationWidget{};
   QWidget* m_toolsWidget{};
   ViewTabBar* m_tabs{};

@@ -9,6 +9,7 @@
 #include <score_plugin_scenario_export.h>
 
 #include <chrono>
+#include <optional>
 #include <verdigris>
 
 class DataStream;
@@ -81,6 +82,17 @@ public:
   void setMinDuration(const TimeVal& arg);
   void setMaxDuration(const TimeVal& arg);
   void setGuiDuration(TimeVal guiDuration);
+  //! While a view shows the interval at another length than its own, the
+  //! one that is saved and copied; none for guiDuration itself.
+  void setGuiDurationToSave(std::optional<TimeVal> t) noexcept
+  {
+    m_guiDurationToSave = t;
+  }
+  //! It follows the interval when it gets longer, as guiDuration does.
+  TimeVal guiDurationToSave() const noexcept
+  {
+    return m_guiDurationToSave.value_or(m_guiDuration);
+  }
 
   void setPlayPercentage(double arg);
   void setRigid(bool arg);
@@ -166,12 +178,15 @@ public:
           defaultDurationChanged,
       W_Final)
 private:
+  void fitGuiDurationToSave(TimeVal least) noexcept;
+
   IntervalModel& m_model;
 
   TimeVal m_defaultDuration{TimeVal::fromMsecs(200)};
   TimeVal m_minDuration{m_defaultDuration};
   TimeVal m_maxDuration{m_defaultDuration};
   TimeVal m_guiDuration{m_defaultDuration};
+  std::optional<TimeVal> m_guiDurationToSave;
 
   double m_playPercentage{}; // Between 0 and 1.
   double m_emittedPlayPercentage{};
