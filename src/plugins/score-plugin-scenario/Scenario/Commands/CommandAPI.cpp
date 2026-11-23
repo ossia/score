@@ -1,11 +1,13 @@
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Commands/LoadPreset.hpp>
 #include <Process/Commands/LoadPresetCommandFactory.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 
 #include <Scenario/Commands/Cohesion/CreateCurves.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Commands/Interval/ResizeInterval.hpp>
 #include <Scenario/Commands/State/AddStateProcess.hpp>
 
@@ -246,6 +248,35 @@ Process::ProcessModel* Macro::loadProcessFromPreset(
     return process;
   }
   return nullptr;
+}
+
+Process::ProcessModel* Macro::createChildProcess(
+    const Process::ProcessModel& host, const UuidKey<Process::ProcessModel>& key,
+    const QString& data, QPointF pos)
+{
+  auto h = host.asHost();
+  if(!h)
+    return nullptr;
+  auto cmd = new AddChildProcess{host, key, data, pos};
+  m.submit(cmd);
+  auto& children = h->childProcesses();
+  auto it = children.find(cmd->processId());
+  return it != children.end() ? &*it : nullptr;
+}
+
+Process::ProcessModel* Macro::loadChildProcessFromPreset(
+    const Process::ProcessModel& host, const Process::Preset& preset, QPointF pos)
+{
+  auto process = createChildProcess(host, preset.key.key, preset.key.effect, pos);
+  if(!process)
+    return nullptr;
+  auto& ctx = score::IDocument::documentContext(host);
+  auto& load_preset_ifaces = ctx.app.interfaces<Process::LoadPresetCommandFactoryList>();
+  if(auto cmd = load_preset_ifaces.make(
+         &Process::LoadPresetCommandFactory::make, *process, preset, ctx))
+    m.submit(cmd);
+  m.submit(new ChangeElementName{*process, preset.name});
+  return process;
 }
 
 void Macro::createSlot(const IntervalModel& interval)

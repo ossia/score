@@ -1,0 +1,276 @@
+#pragma once
+#include <Process/Dataflow/Cable.hpp>
+#include <Process/Preset.hpp>
+#include <Process/Process.hpp>
+
+#include <Scenario/Application/Menus/ScenarioCopy.hpp>
+#include <Scenario/Commands/ScenarioCommandFactory.hpp>
+#include <Scenario/Document/Interval/Slot.hpp>
+
+#include <Dataflow/Commands/CableHelpers.hpp>
+
+#include <score/command/AggregateCommand.hpp>
+#include <score/command/Command.hpp>
+#include <score/model/Identifier.hpp>
+#include <score/model/path/ObjectPath.hpp>
+#include <score/model/path/Path.hpp>
+
+#include <ossia/detail/json.hpp>
+
+#include <QByteArray>
+#include <QPointF>
+
+#include <vector>
+
+#include <score_plugin_scenario_export.h>
+
+/**
+ * Commands acting on the children of a Process::ProcessHost (Nodal, a JS
+ * process...). They find the host by path and go through `asHost()`, so they
+ * work for any process implementing it.
+ */
+namespace Scenario::Command
+{
+//! Creates a child process from a factory key and its creation data.
+class SCORE_PLUGIN_SCENARIO_EXPORT AddChildProcess final : public score::Command
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), AddChildProcess, "Add a child process")
+public:
+  AddChildProcess(
+      const Process::ProcessModel& host, const UuidKey<Process::ProcessModel>& key,
+      const QString& data, QPointF position);
+  AddChildProcess(
+      const Process::ProcessModel& host, const UuidKey<Process::ProcessModel>& key,
+      const QString& data, QPointF position, Id<Process::ProcessModel> id);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+  const Id<Process::ProcessModel>& processId() const noexcept { return m_id; }
+
+protected:
+  void serializeImpl(DataStreamInput&) const override;
+  void deserializeImpl(DataStreamOutput&) override;
+
+private:
+  Path<Process::ProcessModel> m_path;
+  QPointF m_pos;
+  UuidKey<Process::ProcessModel> m_key;
+  QString m_data;
+  Id<Process::ProcessModel> m_id;
+};
+
+//! Pastes copied processes and the cables between them into a host, around
+//! @p center in its node view.
+class SCORE_PLUGIN_SCENARIO_EXPORT PasteChildProcesses final : public score::Command
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), PasteChildProcesses, "Paste processes")
+public:
+  //! @p copy: what the copy of processes writes ("Processes", "Cables").
+  PasteChildProcesses(
+      rapidjson::Value& copy, const Process::ProcessModel& host, QPointF center);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+protected:
+  void serializeImpl(DataStreamInput&) const override;
+  void deserializeImpl(DataStreamOutput&) override;
+
+private:
+  Path<Process::ProcessModel> m_path;
+  std::vector<Id<Process::ProcessModel>> m_ids;
+  std::vector<QByteArray> m_processes;
+  CopiedCables m_cables;
+};
+
+//! Removes a child process with its cables.
+class SCORE_PLUGIN_SCENARIO_EXPORT RemoveChildProcess final : public score::Command
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), RemoveChildProcess, "Remove a child process")
+public:
+  RemoveChildProcess(
+      const Process::ProcessModel& host, const Process::ProcessModel& child);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+protected:
+  void serializeImpl(DataStreamInput&) const override;
+  void deserializeImpl(DataStreamOutput&) override;
+
+private:
+  Path<Process::ProcessModel> m_path;
+  Id<Process::ProcessModel> m_id;
+  //! Among its siblings: undo puts it back there.
+  int m_index{-1};
+  QByteArray m_block;
+  std::vector<std::pair<Id<Process::Cable>, Process::CableData>> m_cables;
+};
+
+/**
+ * @brief Moves a process to another parent: into a host, out of one, or
+ * between an interval and a host. It keeps its cables and its content.
+ *
+ * In an interval it gets a slot of its own; in a host, or in an interval's
+ * node view if it has no time axis, it goes at @p position, or stays where it
+ * was in its node view if there is none. It takes the duration of its new
+ * parent; undo gives it back its own, its place, its size and the slots of
+ * both parents.
+ */
+class SCORE_PLUGIN_SCENARIO_EXPORT ReparentProcess final : public score::Command
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), ReparentProcess, "Move a process")
+public:
+  //! @p target: an IntervalModel or a process that is a host.
+  ReparentProcess(
+      const Process::ProcessModel& proc, const QObject& target,
+      std::optional<QPointF> position);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+  const Id<Process::ProcessModel>& newProcessId() const noexcept { return m_newId; }
+
+  //! Whether @p proc can go into @p target: from and to an interval or a
+  //! host, not into itself or what it holds.
+  static bool canMove(const Process::ProcessModel& proc, const QObject& target) noexcept;
+
+protected:
+  void serializeImpl(DataStreamInput&) const override;
+  void deserializeImpl(DataStreamOutput&) override;
+
+private:
+  ObjectPath m_src, m_tgt;
+  Id<Process::ProcessModel> m_oldId, m_newId;
+  //! Among the children of the host it leaves; -1 out of an interval.
+  int m_oldIndex{-1};
+  QPointF m_oldPos, m_newPos;
+  QSizeF m_oldSize;
+  TimeVal m_oldDuration;
+  //! Of the processes inside it, parents first.
+  std::vector<TimeVal> m_innerDurations;
+  Scenario::Rack m_oldSmall, m_tgtSmall;
+  Scenario::FullRack m_oldFull, m_tgtFull;
+  bool m_oldVisible{}, m_tgtVisible{};
+};
+
+class RemoveChildProcesses final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), RemoveChildProcesses, "Remove child processes")
+};
+
+class DropChildProcesses final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), DropChildProcesses, "Drop child processes")
+};
+
+/**
+ * @brief Replaces every child of a host and the cables inside it.
+ *
+ * @p data is a JSON object: `"Children"` (an array of processes; `"Nodes"` in
+ * Nodal presets) and `"Cables"` (as written by Process::cablesToCopy).
+ * See hostPresetData().
+ */
+class SCORE_PLUGIN_SCENARIO_EXPORT ReplaceAllChildProcesses final : public score::Command
+{
+  SCORE_COMMAND_DECL(
+      CommandFactoryName(), ReplaceAllChildProcesses, "Replace all child processes")
+public:
+  ReplaceAllChildProcesses(const Process::ProcessModel& host, const QByteArray& data);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+protected:
+  void serializeImpl(DataStreamInput&) const override;
+  void deserializeImpl(DataStreamOutput&) override;
+
+private:
+  Path<Process::ProcessModel> m_path;
+  QByteArray m_oldBlock, m_newBlock;
+  std::vector<std::pair<Id<Process::Cable>, Process::CableData>> m_oldCables,
+      m_newCables;
+};
+
+/**
+ * @brief Loads on a host a preset whose children are not the ones it has.
+ *
+ * The children are replaced, with the cables the preset has between them and
+ * to the host's own ports. The host's part of the preset (script, controls)
+ * is loaded as LoadPresetWithCablesBackup does, its cables matched again on
+ * its new ports. Undo gives back the children that were there, with every
+ * cable they had, inside and to the rest of the document.
+ *
+ * A preset that keeps the children (hostPresetKeepsChildren) does not need
+ * this: see loadHostPresetChildren.
+ */
+class SCORE_PLUGIN_SCENARIO_EXPORT LoadHostPreset final : public score::Command
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), LoadHostPreset, "Load a preset")
+public:
+  LoadHostPreset(
+      const Process::ProcessModel& host, Process::Preset preset,
+      const score::DocumentContext& ctx);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+protected:
+  void serializeImpl(DataStreamInput&) const override;
+  void deserializeImpl(DataStreamOutput&) override;
+
+private:
+  Path<Process::ProcessModel> m_path;
+  //! The host's own part of both presets: without children.
+  Process::Preset m_old, m_new;
+  QByteArray m_oldChildren, m_newChildren;
+  std::vector<Dataflow::SavedPort> m_oldInlets, m_oldOutlets;
+  //! On the host's own ports, to the rest of the document.
+  Dataflow::SerializedCables m_oldOwnCables;
+  //! Between the host's own ports and its children.
+  Dataflow::SerializedCables m_oldInnerCables;
+  //! On the children only: between them and to the rest of the document.
+  Dataflow::SerializedCables m_oldChildCables;
+  Dataflow::SerializedCables m_newCables;
+};
+
+/**
+ * @brief Whether loading @p preset keeps the children of @p host.
+ *
+ * It does when it has no children (they are then left alone), or the same
+ * ones: same ids and kinds of process at every level, same ports, same cables
+ * inside the host. Only values change then: nothing is removed or created,
+ * and cables stay.
+ */
+SCORE_PLUGIN_SCENARIO_EXPORT
+bool hostPresetKeepsChildren(
+    const Process::ProcessModel& host, const Process::Preset& preset);
+
+//! The host's own part of a preset: without what it says of children.
+SCORE_PLUGIN_SCENARIO_EXPORT
+Process::Preset hostPresetOwnPart(Process::Preset preset);
+
+/**
+ * @brief What a host's loadPreset does with the children of a preset.
+ *
+ * Without children in @p data, nothing. With the same children as the host
+ * has (hostPresetKeepsChildren), each one is given the values of its
+ * counterpart through its own preset. Else they are replaced, as
+ * ReplaceAllChildProcesses does; LoadHostPreset is the undoable way.
+ */
+SCORE_PLUGIN_SCENARIO_EXPORT
+void loadHostPresetChildren(Process::ProcessModel& host, const QByteArray& data);
+
+//! The children of @p host and the cables between them, in the format
+//! ReplaceAllChildProcesses reads.
+SCORE_PLUGIN_SCENARIO_EXPORT
+void writeHostContent(JSONReader& r, const Process::ProcessModel& host);
+
+//! Reads children written by writeHostContent (or a Nodal preset's "Nodes")
+//! into @p host, outside of any command.
+SCORE_PLUGIN_SCENARIO_EXPORT
+void loadHostChildren(
+    const rapidjson::Value& obj, Process::ProcessModel& host,
+    const score::DocumentContext& ctx);
+}
