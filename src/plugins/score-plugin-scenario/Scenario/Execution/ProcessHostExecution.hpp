@@ -1,0 +1,268 @@
+#pragma once
+#include <Process/Execution/ProcessComponent.hpp>
+
+#include <score/model/Identifier.hpp>
+
+#include <ossia/dataflow/graph_node.hpp>
+#include <ossia/detail/flat_set.hpp>
+#include <ossia/detail/hash_map.hpp>
+#include <ossia/editor/scenario/time_process.hpp>
+
+#include <nano_observer.hpp>
+
+#include <score_plugin_scenario_export.h>
+
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <vector>
+
+namespace Process
+{
+class ProcessHost;
+class ProcessModel;
+}
+
+namespace ossia
+{
+/**
+ * @brief The children of a process that hosts other processes.
+ *
+ * Lives in the host's ossia process, on the execution thread.
+ *
+ * With `auto_start` (Nodal, and a Javascript process unless its script says
+ * otherwise), every child runs with the host: started, ticked with the same
+ * request, stopped with it. Without, children start stopped. Either way
+ * `stop_child` stops one, and `start_child` runs one from the next tick on,
+ * with its own time counted from there, until `stop_child` or the host stops.
+ * Transport, pause and mute reach the running children.
+ */
+struct SCORE_PLUGIN_SCENARIO_EXPORT child_processes
+{
+  void state(const ossia::token_request& req);
+  void start();
+  void stop();
+  void pause();
+  void resume();
+  void offset(ossia::time_value date);
+  void transport(ossia::time_value date);
+  //! The host's loop wraps back to `date`: children that run with the host
+  //! wrap with it, those started by a script go on in their own time.
+  void loop(ossia::time_value date);
+  void mute(bool b);
+
+  //! @p gui_date receives the child's date in its own time, in flicks, as it
+  //! plays, and -1 when it stops: what the GUI shows of where the child is.
+  void add_process(
+      std::shared_ptr<ossia::time_process>&& p, std::shared_ptr<ossia::graph_node>&& n,
+      std::shared_ptr<std::atomic<int64_t>> gui_date = {});
+  //! The node of child @p p was replaced.
+  void replace_node(
+      const std::shared_ptr<ossia::graph_node>& old_node,
+      std::shared_ptr<ossia::graph_node> new_node);
+  //! Returns the child's @p gui_date, to be released on the GUI thread.
+  [[nodiscard]] std::shared_ptr<std::atomic<int64_t>> remove_process(
+      const std::shared_ptr<ossia::time_process>& p,
+      const std::shared_ptr<ossia::graph_node>& n);
+
+  //! Runs the child from the start of the next tick, or of the host's first
+  //! one if it does not play yet. True if it is a child.
+  bool start_child(const ossia::time_process& p);
+  //! Stops the child at the start of the next tick, where its node gets one
+  //! last empty token to see the stop on. True if it is a child.
+  bool stop_child(const ossia::time_process& p);
+  //! Whether the child plays, or will from the next tick of a host that plays.
+  [[nodiscard]] bool child_running(const ossia::time_process& p) const noexcept;
+  //! Whether the child was asked to start and has not started yet: it waits
+  //! for the next tick, or for its host to play.
+  [[nodiscard]] bool
+  child_start_pending(const ossia::time_process& p) const noexcept;
+  //! The date of the child in its own time; zero when stopped.
+  [[nodiscard]] ossia::time_value child_date(const ossia::time_process& p) const noexcept;
+
+  //! Called on the execution thread when a child starts on its own (not with
+  //! the host), and when it is asked to stop.
+  std::function<void(const ossia::time_process*, bool)> on_child_running;
+
+  bool auto_start{true};
+  //! Changes auto_start while the host may play: its children stop, then
+  //! those it now starts by itself start again.
+  void set_auto_start(bool b);
+
+  ossia::flat_set<std::shared_ptr<ossia::graph_node>> nodes;
+  ossia::flat_set<std::shared_ptr<ossia::time_process>> processes;
+
+private:
+  struct child_state
+  {
+    bool running{};
+    bool pending{};
+    bool stopping{};
+    //! Started with the host, and ticked with its requests; otherwise in its
+    //! own time, counted from `start`.
+    bool with_host{};
+    //! The host's date at which the child started.
+    ossia::time_value start{};
+    ossia::time_value date{};
+    std::shared_ptr<std::atomic<int64_t>> gui_date;
+
+    void show(int64_t d) const noexcept
+    {
+      if(gui_date)
+        gui_date->store(d, std::memory_order_relaxed);
+    }
+  };
+
+public:
+  //! Room for children, made on the GUI thread: add_process allocates
+  //! nothing while there is room left.
+  struct storage
+  {
+    ossia::flat_set<std::shared_ptr<ossia::graph_node>> nodes;
+    ossia::flat_set<std::shared_ptr<ossia::time_process>> processes;
+    ossia::hash_map<const ossia::time_process*, child_state> states;
+    void reserve(std::size_t n);
+  };
+  //! Takes @p room for its children, and leaves its previous storage in it,
+  //! to be released on the GUI thread.
+  void grow(storage& room);
+
+private:
+  child_state* find(const ossia::time_process& p) noexcept;
+  const child_state* find(const ossia::time_process& p) const noexcept;
+  void begin(
+      ossia::time_process& p, child_state& st, ossia::time_value host_date,
+      bool with_host);
+  //! Whether the child moves with the host: it plays with it, or will.
+  bool follows_host(const child_state& st) const noexcept;
+  void stop_one(const std::shared_ptr<ossia::time_process>& p, child_state& st);
+
+  ossia::hash_map<const ossia::time_process*, child_state> m_states;
+  //! The date of the host's last tick.
+  ossia::time_value m_host_date{};
+  bool m_host_running{};
+  bool m_muted{};
+};
+
+/**
+ * @brief A process with its own node (a script...) that also hosts children.
+ *
+ * The node is requested like ossia::node_process's, then the children are
+ * ticked with the same request.
+ */
+class SCORE_PLUGIN_SCENARIO_EXPORT hosting_node_process
+    : public looping_process<hosting_node_process>
+{
+public:
+  explicit hosting_node_process(ossia::node_ptr n);
+
+  void state_impl(const ossia::token_request& req)
+  {
+    node->request(req);
+    children.state(req);
+    // A node only runs when requested: without this the audio the children
+    // propagate stops at the bus.
+    if(bus)
+      bus->request(req);
+  }
+  void start() override;
+  void stop() override;
+  void pause() override;
+  void resume() override;
+  void offset_impl(time_value date) override;
+  void transport_impl(ossia::time_value date) override;
+  //! The loop of this process wraps back to `date`.
+  virtual void loop_impl(ossia::time_value date) { children.loop(date); }
+  void mute_impl(bool b) override;
+
+  child_processes children;
+  //! Where the children's propagated audio is gathered, forwarded to where
+  //! the host plays.
+  ossia::node_ptr bus;
+};
+
+//! A host whose own node only forwards what its children propagate (Nodal).
+struct SCORE_PLUGIN_SCENARIO_EXPORT node_graph_process final
+    : public looping_process<node_graph_process>
+{
+  node_graph_process();
+
+  void state_impl(const ossia::token_request& req);
+  void start() override;
+  void stop() override;
+  void pause() override;
+  void resume() override;
+  void offset_impl(time_value date) override;
+  void transport_impl(ossia::time_value date) override;
+  void loop_impl(ossia::time_value date) { children.loop(date); }
+  void mute_impl(bool b) override;
+
+  child_processes children;
+};
+}
+
+namespace Execution
+{
+/**
+ * @brief Execution of the children of a Process::ProcessHost.
+ *
+ * Owned by the host's ProcessComponent. Creates a component for each child,
+ * live as children are added and removed, hands their ossia processes to the
+ * host's `child_processes`, and connects the audio they propagate to `bus`.
+ */
+class SCORE_PLUGIN_SCENARIO_EXPORT HostedProcesses final : public Nano::Observer
+{
+public:
+  HostedProcesses(
+      ProcessComponent& owner, Process::ProcessHost& host,
+      std::shared_ptr<ossia::child_processes> exec, ossia::node_ptr bus);
+  ~HostedProcesses();
+
+  //! Creates the components of the existing children and follows the host's
+  //! child list from then on. Called once the owner is fully constructed.
+  void init();
+
+  //! Whether the children are shown playing as soon as their host plays:
+  //! what the host's `child_processes::auto_start` is on the execution
+  //! thread. True unless told otherwise.
+  void setStartWithHost(bool b);
+
+  //! ProcessComponent::stop() for each child.
+  void stop();
+
+  //! Removes every child component, as in ProcessComponent::cleanup().
+  void clear();
+
+  ProcessComponent* component(const Id<Process::ProcessModel>& id) const noexcept;
+
+  //! A child started or stopped on its own, as the execution reports it.
+  void childRunning(const ossia::time_process* p, bool running);
+
+  //! The children's dates, as the execution last wrote them, to their host.
+  //! On each tick of the document's execution timer.
+  void showDates();
+
+private:
+  void add(Process::ProcessModel& model);
+  void remove(const Process::ProcessModel& model);
+
+  struct Child
+  {
+    Process::ProcessModel* model{};
+    std::shared_ptr<ProcessComponent> component;
+    std::shared_ptr<std::atomic<int64_t>> date;
+    //! What follows the child's model for as long as it is hosted here.
+    std::vector<QMetaObject::Connection> connections;
+  };
+
+  ProcessComponent& m_owner;
+  Process::ProcessHost& m_host;
+  std::shared_ptr<ossia::child_processes> m_exec;
+  ossia::node_ptr m_bus;
+  std::vector<Child> m_children;
+  //! How many children the execution side has room for.
+  std::size_t m_capacity{};
+  bool m_initialized{};
+  bool m_startWithHost{true};
+};
+}

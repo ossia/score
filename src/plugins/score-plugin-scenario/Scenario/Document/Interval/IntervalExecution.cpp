@@ -646,6 +646,7 @@ IntervalComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel&
       });
 
       // Audio propagation
+      plug->setPropagationTarget(this->OSSIAInterval()->node);
       auto reconnectOutlets = ReconnectOutlets<IntervalComponentBase>{
           *this, this->OSSIAInterval()->node, proc, oproc, system().execGraph};
 
@@ -684,6 +685,15 @@ IntervalComponentBase::make(ProcessComponentFactory& fac, Process::ProcessModel&
   return nullptr;
 }
 
+static void resetExecution(Process::ProcessModel& proc)
+{
+  if(!proc.executing())
+    return;
+  proc.setExecuting(false);
+  proc.stopExecution();
+  proc.executionPosition(0.);
+}
+
 std::function<void()>
 IntervalComponentBase::removing(const Process::ProcessModel& e, ProcessComponent& c)
 {
@@ -708,6 +718,9 @@ IntervalComponentBase::removing(const Process::ProcessModel& e, ProcessComponent
     }
 
     c.cleanup();
+    // A process moved elsewhere outlives its component here: it no longer
+    // plays where it was.
+    resetExecution(const_cast<Process::ProcessModel&>(e));
 
     return [this, cptr = std::weak_ptr{c.shared_from_this()}, id = e.id()] {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);

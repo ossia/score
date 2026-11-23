@@ -1,0 +1,838 @@
+#include "ProcessHostExecution.hpp"
+
+#include <Process/ExecutionContext.hpp>
+#include <Process/ExecutionSetup.hpp>
+#include <Process/ExecutionTransaction.hpp>
+#include <Process/ProcessHost.hpp>
+
+#include <Scenario/Document/Interval/IntervalExecutionHelpers.hpp>
+
+#include <score/application/ApplicationContext.hpp>
+#include <score/document/DocumentContext.hpp>
+#include <score/model/ComponentUtils.hpp>
+#include <score/tools/Bind.hpp>
+
+#include <QPointer>
+#include <QTimer>
+
+#include <ossia/dataflow/nodes/forward_node.hpp>
+#include <ossia/detail/algorithms.hpp>
+
+namespace ossia
+{
+auto child_processes::find(const ossia::time_process& p) noexcept -> child_state*
+{
+  auto it = m_states.find(&p);
+  return it != m_states.end() ? &it->second : nullptr;
+}
+
+auto child_processes::find(const ossia::time_process& p) const noexcept
+    -> const child_state*
+{
+  auto it = m_states.find(&p);
+  return it != m_states.end() ? &it->second : nullptr;
+}
+
+void child_processes::begin(
+    ossia::time_process& p, child_state& st, ossia::time_value host_date,
+    bool with_host)
+{
+  st.pending = false;
+  st.running = true;
+  st.with_host = with_host;
+  st.start = with_host ? ossia::time_value{} : host_date;
+  st.date = ossia::time_value{};
+  p.start();
+}
+
+bool child_processes::follows_host(const child_state& st) const noexcept
+{
+  // One that does not play yet will start with a host that starts its
+  // children.
+  return st.running ? st.with_host : (auto_start && !m_host_running);
+}
+
+void child_processes::state(const ossia::token_request& req)
+{
+  m_host_date = req.date;
+  for(auto& process : processes)
+  {
+    auto st = find(*process);
+    if(!st)
+      continue;
+    if(st->stopping)
+    {
+      // Started again after the stop in the same tick: a restart.
+      const bool restart = st->pending;
+      st->stopping = false;
+      if(st->running && process->node)
+      {
+        ossia::token_request tk = req;
+        tk.prev_date = st->date;
+        tk.date = st->date;
+        process->node->request(tk);
+      }
+      stop_one(process, *st);
+      if(!restart)
+        continue;
+      st->pending = true;
+    }
+    if(st->pending)
+    {
+      begin(*process, *st, req.prev_date, false);
+      if(on_child_running)
+        on_child_running(process.get(), true);
+    }
+    if(!st->running)
+      continue;
+
+    if(st->with_host)
+    {
+      st->date = req.date;
+      st->show(req.date.impl);
+      process->state(req);
+      continue;
+    }
+    if(req.date < st->start)
+      continue;
+
+    // The child's own time starts where it was started.
+    ossia::token_request tk = req;
+    tk.prev_date = req.prev_date > st->start ? req.prev_date - st->start : time_value{};
+    tk.date = req.date - st->start;
+    st->date = tk.date;
+    st->show(tk.date.impl);
+    process->state(tk);
+  }
+}
+
+// What a child that stops leaves sounding is stopped by the graph, at the far
+// end of its MIDI outlets: its host tells the graph, as an interval does.
+static void release_notes(const ossia::time_process& p)
+{
+  if(p.node)
+    p.node->request_note_release();
+}
+
+void child_processes::start()
+{
+  m_host_running = true;
+  if(auto_start)
+  {
+    for(auto& process : processes)
+      if(auto st = find(*process))
+        begin(*process, *st, ossia::time_value{}, true);
+  }
+}
+
+void child_processes::stop_one(
+    const std::shared_ptr<ossia::time_process>& p, child_state& st)
+{
+  st.pending = false;
+  st.stopping = false;
+  if(!st.running)
+    return;
+  st.running = false;
+  st.with_host = false;
+  st.date = ossia::time_value{};
+  st.show(-1);
+  p->stop();
+  release_notes(*p);
+}
+
+void child_processes::set_auto_start(bool b)
+{
+  if(b == auto_start)
+    return;
+  const bool was = m_host_running;
+  if(was)
+    stop();
+  auto_start = b;
+  if(was)
+    start();
+}
+
+void child_processes::stop()
+{
+  m_host_running = false;
+  for(auto& process : processes)
+  {
+    auto st = find(*process);
+    if(!st)
+      continue;
+    // A last empty token, for the node of a child in its own time to see
+    // its stop.
+    if(st->running && !st->with_host && process->node)
+    {
+      ossia::token_request tk;
+      tk.prev_date = st->date;
+      tk.date = st->date;
+      process->node->request(tk);
+    }
+    stop_one(process, *st);
+  }
+  for(auto& node : nodes)
+  {
+    node->all_notes_off();
+    node->request_note_release();
+  }
+}
+
+void child_processes::pause()
+{
+  for(auto& process : processes)
+    if(auto st = find(*process); st && st->running)
+      process->pause();
+}
+
+void child_processes::resume()
+{
+  for(auto& process : processes)
+    if(auto st = find(*process); st && st->running)
+      process->resume();
+}
+
+void child_processes::offset(ossia::time_value date)
+{
+  for(auto& process : processes)
+  {
+    auto st = find(*process);
+    if(!st)
+      continue;
+    if(follows_host(*st))
+      process->offset(date);
+    else if(st->running && date >= st->start)
+      process->offset(date - st->start);
+  }
+  for(auto& node : nodes)
+  {
+    node->all_notes_off();
+    node->request_note_release();
+  }
+}
+
+void child_processes::transport(ossia::time_value date)
+{
+  for(auto& process : processes)
+  {
+    auto st = find(*process);
+    if(!st)
+      continue;
+    if(follows_host(*st))
+      process->transport(date);
+    else if(st->running)
+    {
+      // Moving before the point where the script started the child stops it.
+      if(date >= st->start)
+        process->transport(date - st->start);
+      else
+      {
+        stop_one(process, *st);
+        if(on_child_running)
+          on_child_running(process.get(), false);
+      }
+    }
+  }
+  for(auto& node : nodes)
+  {
+    node->all_notes_off();
+    node->request_note_release();
+  }
+}
+
+void child_processes::loop(ossia::time_value date)
+{
+  // The host goes back by this much. The children that play with it go back
+  // with it; so do the dates the others started at, which keeps their own
+  // time going.
+  const auto back = m_host_date - date;
+  for(auto& process : processes)
+  {
+    auto st = find(*process);
+    if(!st || !st->running)
+      continue;
+    if(st->with_host)
+    {
+      process->transport(date);
+      if(process->node)
+        process->node->all_notes_off();
+    }
+    else
+      st->start -= back;
+  }
+  m_host_date = date;
+}
+
+void child_processes::mute(bool b)
+{
+  m_muted = b;
+  // Through the processes: one that hosts others mutes them in turn.
+  for(auto& process : processes)
+    process->mute(b);
+  for(auto& node : nodes)
+    node->set_mute(b);
+}
+
+void child_processes::replace_node(
+    const std::shared_ptr<ossia::graph_node>& old_node,
+    std::shared_ptr<ossia::graph_node> new_node)
+{
+  if(old_node == new_node)
+    return;
+  nodes.erase(old_node);
+  if(!new_node)
+    return;
+  if(m_muted)
+    new_node->set_mute(true);
+  nodes.insert(std::move(new_node));
+}
+
+void child_processes::storage::reserve(std::size_t n)
+{
+  nodes.reserve(n);
+  processes.reserve(n);
+  states.reserve(n);
+}
+
+void child_processes::grow(storage& room)
+{
+  for(const auto& n : nodes)
+    room.nodes.insert(n);
+  for(const auto& p : processes)
+    room.processes.insert(p);
+  for(const auto& [p, st] : m_states)
+    room.states.emplace(p, st);
+  std::swap(nodes, room.nodes);
+  std::swap(processes, room.processes);
+  std::swap(m_states, room.states);
+}
+
+void child_processes::add_process(
+    std::shared_ptr<ossia::time_process>&& p, std::shared_ptr<ossia::graph_node>&& n,
+    std::shared_ptr<std::atomic<int64_t>> gui_date)
+{
+  // Joining a host that plays with its children, as a process joins a
+  // playing interval: started, where the host is, muted with it.
+  auto& st = m_states[p.get()] = {.gui_date = std::move(gui_date)};
+  if(auto_start && m_host_running)
+  {
+    begin(*p, st, ossia::time_value{}, true);
+    p->transport(m_host_date);
+  }
+  if(m_muted)
+  {
+    p->mute(true);
+    if(n)
+      n->set_mute(true);
+  }
+  nodes.insert(std::move(n));
+  processes.insert(std::move(p));
+}
+
+std::shared_ptr<std::atomic<int64_t>> child_processes::remove_process(
+    const std::shared_ptr<ossia::time_process>& p,
+    const std::shared_ptr<ossia::graph_node>& n)
+{
+  std::shared_ptr<std::atomic<int64_t>> gui_date;
+  if(auto it = m_states.find(p.get()); it != m_states.end())
+  {
+    gui_date = std::move(it->second.gui_date);
+    m_states.erase(it);
+  }
+  nodes.erase(n);
+  processes.erase(p);
+  return gui_date;
+}
+
+bool child_processes::start_child(const ossia::time_process& p)
+{
+  auto st = find(p);
+  if(!st)
+    return false;
+  // A child stopping in this tick starts again after its stop. One asked
+  // while the host does not play starts when it does, unless it stops first:
+  // it is reported running when it starts.
+  if(!st->running || st->stopping)
+    st->pending = true;
+  // Before a host that starts its children plays, there is nothing to wait
+  // for: it will start with the others.
+  if(auto_start && !m_host_running)
+    st->pending = false;
+  return true;
+}
+
+bool child_processes::stop_child(const ossia::time_process& p)
+{
+  auto st = find(p);
+  if(!st)
+    return false;
+  const bool was = st->running && !st->stopping;
+  st->pending = false;
+  if(st->running)
+    st->stopping = true;
+  if(was && on_child_running)
+    on_child_running(&p, false);
+  return true;
+}
+
+bool child_processes::child_running(const ossia::time_process& p) const noexcept
+{
+  auto st = find(p);
+  // A start asked while the host plays is certain: the next tick does it.
+  return st && ((st->running && !st->stopping) || (st->pending && m_host_running));
+}
+
+bool child_processes::child_start_pending(const ossia::time_process& p) const noexcept
+{
+  auto st = find(p);
+  return st && st->pending;
+}
+
+ossia::time_value child_processes::child_date(const ossia::time_process& p) const noexcept
+{
+  auto st = find(p);
+  return st && st->running ? st->date : ossia::time_value{};
+}
+
+hosting_node_process::hosting_node_process(ossia::node_ptr n)
+{
+  node = std::move(n);
+}
+
+void hosting_node_process::start()
+{
+  children.start();
+}
+
+void hosting_node_process::stop()
+{
+  if(node)
+  {
+    node->all_notes_off();
+    node->request_note_release();
+  }
+  children.stop();
+}
+
+void hosting_node_process::pause()
+{
+  children.pause();
+}
+
+void hosting_node_process::resume()
+{
+  children.resume();
+}
+
+void hosting_node_process::offset_impl(time_value date)
+{
+  children.offset(date);
+}
+
+void hosting_node_process::transport_impl(ossia::time_value date)
+{
+  children.transport(date);
+}
+
+void hosting_node_process::mute_impl(bool b)
+{
+  children.mute(b);
+  // What the children propagate is gathered there, on its way out.
+  if(bus)
+    bus->set_mute(b);
+}
+
+node_graph_process::node_graph_process()
+{
+  node = std::make_shared<ossia::nodes::forward_node>();
+}
+
+void node_graph_process::state_impl(const ossia::token_request& req)
+{
+  children.state(req);
+  node->requested_tokens.push_back(req);
+}
+
+void node_graph_process::start()
+{
+  children.start();
+}
+
+void node_graph_process::stop()
+{
+  children.stop();
+}
+
+void node_graph_process::pause()
+{
+  children.pause();
+}
+
+void node_graph_process::resume()
+{
+  children.resume();
+}
+
+void node_graph_process::offset_impl(time_value date)
+{
+  children.offset(date);
+}
+
+void node_graph_process::transport_impl(ossia::time_value date)
+{
+  children.transport(date);
+}
+
+void node_graph_process::mute_impl(bool b)
+{
+  node->set_mute(b);
+  children.mute(b);
+}
+}
+
+namespace Execution
+{
+namespace
+{
+struct ConnectToBus
+{
+  std::weak_ptr<ossia::graph_node> bus;
+  std::weak_ptr<ossia::graph_node> child;
+  std::weak_ptr<ossia::graph_interface> graph;
+  ossia::pod_vector<std::size_t> propagated;
+
+  void operator()() const noexcept
+  {
+    auto b = bus.lock();
+    auto c = child.lock();
+    auto g = graph.lock();
+    if(b && c && g)
+      connectPropagated(c, b, *g, propagated);
+  }
+};
+}
+
+HostedProcesses::HostedProcesses(
+    ProcessComponent& owner, Process::ProcessHost& host,
+    std::shared_ptr<ossia::child_processes> exec, ossia::node_ptr bus)
+    : m_owner{owner}
+    , m_host{host}
+    , m_exec{std::move(exec)}
+    , m_bus{std::move(bus)}
+{
+}
+
+HostedProcesses::~HostedProcesses()
+{
+  clear();
+}
+
+void HostedProcesses::init()
+{
+  if(m_initialized)
+    return;
+  m_initialized = true;
+
+  auto& children = m_host.childProcesses();
+  for(auto& child : children)
+    add(child);
+  children.mutable_added.connect<&HostedProcesses::add>(this);
+  children.removing.connect<&HostedProcesses::remove>(this);
+
+  auto& proc = m_host.hostProcess();
+  QObject::connect(&proc, &Process::ProcessModel::startExecution, &m_owner, [this] {
+    if(!m_startWithHost)
+      return;
+    for(auto& c : m_children)
+    {
+      c.model->setExecuting(true);
+      c.model->startExecution();
+    }
+  });
+
+  // Children started and stopped one by one show it as they do.
+  auto& ctx = m_owner.system();
+  ctx.executionQueue.enqueue(
+      [exec = m_exec, owner = QPointer<ProcessComponent>{&m_owner}, self = this,
+       eq = std::weak_ptr<EditionCommandQueue>{ctx.acquireEditionQueue()}] {
+    exec->on_child_running = [owner, self, eq](const ossia::time_process* p, bool running) {
+      auto q = eq.lock();
+      if(!q)
+        return;
+      q->enqueue([owner, self, p, running] {
+        if(owner)
+          self->childRunning(p, running);
+      });
+    };
+  });
+  QObject::connect(&proc, &Process::ProcessModel::stopExecution, &m_owner, [this] {
+    for(auto& c : m_children)
+    {
+      c.model->setExecuting(false);
+      c.model->stopExecution();
+    }
+    m_host.clearChildDates();
+  });
+  QObject::connect(
+      &ctx.doc.execTimer, &QTimer::timeout, &m_owner, [this] { showDates(); });
+  QObject::connect(&proc, &Process::ProcessModel::resetExecution, &m_owner, [this] {
+    for(auto& c : m_children)
+      c.model->resetExecution();
+  });
+}
+
+void HostedProcesses::showDates()
+{
+  for(auto& c : m_children)
+  {
+    const auto d = c.date->load(std::memory_order_relaxed);
+    if(d < 0)
+    {
+      m_host.setChildDate(*c.model, std::nullopt);
+      continue;
+    }
+    const TimeVal date = m_owner.system().reverseTime(ossia::time_value{d});
+    m_host.setChildDate(*c.model, date);
+    if(const auto dur = c.model->duration(); dur > TimeVal::zero())
+      c.model->executionPosition(date / dur);
+  }
+}
+
+void HostedProcesses::setStartWithHost(bool b)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  if(b == m_startWithHost)
+    return;
+  m_startWithHost = b;
+  // On a host that plays, its children start or stop at once.
+  if(!m_initialized || !m_host.hostProcess().executing())
+    return;
+  for(auto& c : m_children)
+  {
+    if(c.model->executing() == b)
+      continue;
+    c.model->setExecuting(b);
+    if(b)
+      c.model->startExecution();
+    else
+      c.model->stopExecution();
+  }
+}
+
+void HostedProcesses::stop()
+{
+  for(auto& c : m_children)
+    c.component->stop();
+}
+
+void HostedProcesses::clear()
+{
+  if(!m_initialized && m_children.empty())
+    return;
+  auto& children = m_host.childProcesses();
+  if(m_initialized)
+  {
+    children.mutable_added.disconnect<&HostedProcesses::add>(this);
+    children.removing.disconnect<&HostedProcesses::remove>(this);
+  }
+  while(!m_children.empty())
+    remove(*m_children.back().model);
+  // Once cleared, the host is not touched again: the destructor can come
+  // after it is gone.
+  m_initialized = false;
+}
+
+void HostedProcesses::childRunning(const ossia::time_process* p, bool running)
+{
+  for(auto& c : m_children)
+  {
+    if(c.component->OSSIAProcessPtr().get() != p)
+      continue;
+    if(c.model->executing() == running)
+      return;
+    c.model->setExecuting(running);
+    if(running)
+      c.model->startExecution();
+    else
+      c.model->stopExecution();
+    return;
+  }
+}
+
+ProcessComponent*
+HostedProcesses::component(const Id<Process::ProcessModel>& id) const noexcept
+{
+  for(auto& c : m_children)
+    if(c.model->id() == id)
+      return c.component.get();
+  return nullptr;
+}
+
+void HostedProcesses::add(Process::ProcessModel& proc)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  auto& factories
+      = score::AppComponents().interfaces<Execution::ProcessComponentFactoryList>();
+  auto factory = factories.factory(proc);
+  if(!factory)
+    return;
+
+  const Execution::Context& ctx = m_owner.system();
+  std::shared_ptr<ProcessComponent> comp;
+  try
+  {
+    comp = factory->make(proc, ctx, nullptr);
+  }
+  catch(const std::exception& e)
+  {
+    qDebug() << "Error while creating a hosted process: " << e.what();
+  }
+  if(!comp)
+    return;
+  auto oproc = comp->OSSIAProcessPtr();
+  auto onode = comp->node;
+  if(!oproc || !onode)
+  {
+    comp->cleanup();
+    return;
+  }
+
+  proc.components().add(comp.get());
+  auto date = std::make_shared<std::atomic<int64_t>>(-1);
+  m_children.push_back({&proc, comp, date, {}});
+
+  Execution::Transaction commands{ctx};
+  ctx.setup.register_node(proc, onode, commands);
+
+  if(m_startWithHost && m_host.hostProcess().executing() && !proc.executing())
+  {
+    proc.setExecuting(true);
+    proc.startExecution();
+  }
+
+  comp->setPropagationTarget(m_bus);
+  auto reconnectOutlets = ReconnectOutlets<ProcessComponent>{
+      m_owner, m_bus, proc, oproc, ctx.execGraph};
+
+  // The child's component is released through the execution thread, later
+  // than this object and its owner: what is connected here is undone when the
+  // child leaves, and reaches the queues through weak references.
+  auto& connections = m_children.back().connections;
+  connections.push_back(QObject::connect(
+      &proc, &Process::ProcessModel::outletsChanged, comp.get(), reconnectOutlets));
+  reconnectOutlets();
+
+  commands.push_back(
+      ConnectToBus{m_bus, onode, ctx.execGraph, propagatedOutlets(proc.outlets())});
+
+  connections.push_back(QObject::connect(
+      comp.get(), &ProcessComponent::portsReplaced, &m_owner,
+      HandlePortsReplaced{m_bus, oproc, ctx.execGraph, proc}));
+  connections.push_back(QObject::connect(
+      comp.get(), &ProcessComponent::nodeChanged, &m_owner,
+      HandleNodeChange{m_bus, oproc, {}, ctx.execGraph, proc}));
+  connections.push_back(QObject::connect(
+      comp.get(), &ProcessComponent::nodeChanged, &m_owner,
+      [exec = m_exec](
+          const ossia::node_ptr& old_node, const ossia::node_ptr& new_node,
+          Execution::Transaction* commands) {
+    commands->push_back([exec, old_node, new_node] {
+      exec->replace_node(old_node, new_node);
+    });
+  }));
+
+  // Selection
+  connections.push_back(QObject::connect(
+      &proc.selection, &Selectable::changed, comp.get(),
+      [qex_ptr = ctx.weakExecutionQueue(), n = onode](bool ok) {
+    if(auto qex = qex_ptr.lock())
+      qex->enqueue([n, ok] { n->set_logging(ok); });
+  }));
+  onode->set_logging(proc.selection.get());
+
+  // Looping
+  oproc->set_loops(proc.loops());
+  connections.push_back(QObject::connect(
+      &proc, &Process::ProcessModel::loopsChanged, comp.get(),
+      [qex_ptr = ctx.weakExecutionQueue(), p = oproc](bool b) {
+    if(auto qex = qex_ptr.lock())
+      qex->enqueue([p, b] { p->set_loops(b); });
+  }));
+
+  oproc->set_loop_duration(ctx.time(proc.loopDuration()));
+  connections.push_back(QObject::connect(
+      &proc, &Process::ProcessModel::loopDurationChanged, comp.get(),
+      [ctx_ptr = ctx.weakSelf(), p = oproc](TimeVal t) {
+    if(auto ctx = ctx_ptr.lock())
+      ctx->executionQueue.enqueue([p, t = ctx->time(t)] { p->set_loop_duration(t); });
+  }));
+
+  oproc->set_start_offset(ctx.time(proc.startOffset()));
+  connections.push_back(QObject::connect(
+      &proc, &Process::ProcessModel::startOffsetChanged, comp.get(),
+      [ctx_ptr = ctx.weakSelf(), p = oproc](TimeVal t) {
+    if(auto ctx = ctx_ptr.lock())
+      ctx->executionQueue.enqueue([p, t = ctx->time(t)] { p->set_start_offset(t); });
+  }));
+
+  // Room for this child is made here, before the execution thread needs it.
+  std::shared_ptr<ossia::child_processes::storage> room;
+  if(m_children.size() > m_capacity)
+  {
+    m_capacity = std::max<std::size_t>(8, 2 * m_children.size());
+    room = std::make_shared<ossia::child_processes::storage>();
+    room->reserve(m_capacity);
+  }
+  commands.push_back([exec = m_exec, oproc, onode, date, room,
+                      gcq_ptr = ctx.weakGCQueue()]() mutable {
+    if(room)
+    {
+      exec->grow(*room);
+      if(auto gcq = gcq_ptr.lock())
+        gcq->enqueue(gc(std::move(room)));
+    }
+    exec->add_process(std::move(oproc), std::move(onode), std::move(date));
+  });
+  commands.run_all();
+}
+
+void HostedProcesses::remove(const Process::ProcessModel& proc)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  auto it = ossia::find_if(m_children, [&](const Child& c) { return c.model == &proc; });
+  if(it == m_children.end())
+    return;
+
+  auto comp = it->component;
+  for(auto& c : it->connections)
+    QObject::disconnect(c);
+  for(auto* outlet : proc.outlets())
+    QObject::disconnect(outlet, nullptr, &m_owner, nullptr);
+  m_children.erase(it);
+  m_host.setChildDate(proc, std::nullopt);
+  // A child moved elsewhere outlives its component here.
+  if(auto& m = const_cast<Process::ProcessModel&>(proc); m.executing())
+  {
+    m.setExecuting(false);
+    m.stopExecution();
+    m.executionPosition(0.);
+  }
+
+  // The ossia process leaves the host on the execution thread, and its last
+  // references come back to the GUI thread to be released. It leaves before
+  // its component is cleaned up, which takes its node away: a tick between
+  // the two must not find it among the children.
+  auto oproc = comp->OSSIAProcessPtr();
+  auto onode = comp->node;
+  m_owner.system().executionQueue.enqueue(
+      [exec = m_exec, comp, oproc = std::move(oproc), onode = std::move(onode),
+       gcq_ptr = m_owner.system().weakGCQueue()]() mutable {
+    auto date = exec->remove_process(oproc, onode);
+    if(auto gcq = gcq_ptr.lock())
+      gcq->enqueue(
+          gc(std::move(comp), std::move(oproc), std::move(onode), std::move(date)));
+  });
+  comp->cleanup();
+  const_cast<Process::ProcessModel&>(proc).components().erase(*comp);
+}
+}

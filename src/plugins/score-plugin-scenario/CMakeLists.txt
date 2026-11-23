@@ -241,6 +241,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/ExecutionChecker/CSPCoherencyCheckerList.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/ScenarioExecution.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/score2OSSIA.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/ProcessHostExecution.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/CommentEdit.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Interval/IntervalInspectorFactory.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Inspector/Interval/IntervalInspectorWidget.hpp"
@@ -468,6 +469,7 @@ set(SRCS ${SRCS}
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/ViewCommands/PutLayerModelToFront.cpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/score2OSSIA.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Execution/ProcessHostExecution.cpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Application/Menus/ToolMenuActions.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Scenario/Application/Menus/ScenarioCopy.cpp"
