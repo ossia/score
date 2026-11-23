@@ -1,10 +1,14 @@
 #include "ProcessCreation.hpp"
 
+#include <Process/ProcessHost.hpp>
+
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Commands/Properties.hpp>
 
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Application/Drops/DropLayerInInterval.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 
@@ -141,6 +145,15 @@ static void chainBeforeInlet(
   }
 }
 
+//! Whether @p port is one of @p proc or of what it hosts.
+static bool isPortIn(const Process::Port& port, const Process::ProcessModel& proc) noexcept
+{
+  for(const QObject* obj = port.parent(); obj; obj = obj->parent())
+    if(obj == &proc)
+      return true;
+  return false;
+}
+
 bool canInsertProcessInCable(
     const Process::Context& ctx, const Process::ProcessModel& proc,
     const Process::Cable& cbl)
@@ -149,7 +162,7 @@ bool canInsertProcessInCable(
   auto sink = cbl.sink().try_find(ctx);
   if(!source || !sink)
     return false;
-  if(source->parent() == &proc || sink->parent() == &proc)
+  if(isPortIn(*source, proc) || isPortIn(*sink, proc))
     return false;
 
   // Only an unwired node can be inserted in a cable; a wired one would end up
@@ -174,7 +187,7 @@ void insertProcessInCable(
   auto sink = cbl.sink().try_find(ctx);
   if(!source || !sink)
     return;
-  if(source->parent() == &proc || sink->parent() == &proc)
+  if(isPortIn(*source, proc) || isPortIn(*sink, proc))
     return;
 
   const auto type = source->type();
@@ -206,6 +219,27 @@ void insertProcessInCable(
   {
     connect(*new_outlet, *sink, Process::CableType::ImmediateGlutton);
   }
+}
+
+//! The host holding @p proc, when @p proc is the child of a process host
+//! (Nodal, Javascript): what is inserted next to it goes in that host.
+static const Process::ProcessModel* hostOf(const QObject* proc) noexcept
+{
+  auto p = qobject_cast<const Process::ProcessModel*>(proc);
+  if(!p)
+    return nullptr;
+  auto host = qobject_cast<const Process::ProcessModel*>(p->parent());
+  return host && host->asHost() ? host : nullptr;
+}
+
+static QPointF positionAfterChild(const Process::ProcessModel& proc) noexcept
+{
+  return proc.position() + QPointF{proc.size().width() + 40., 0.};
+}
+
+static QPointF positionBeforeChild(const Process::ProcessModel& proc) noexcept
+{
+  return proc.position() - QPointF{proc.size().width() + 40., 0.};
 }
 
 // The port a cable starts from may belong to a process nested deeper than
@@ -244,7 +278,23 @@ void createProcessInCable(
   auto& orig_source = cbl.source().find(context);
   SCORE_ASSERT(orig_source.type() == cbl.sink().find(context).type());
 
-  if(auto parent_itv = Scenario::closestParentInterval(&orig_source))
+  if(auto host = hostOf(orig_source.parent()))
+  {
+    Command::Macro m{new Command::DropProcessInIntervalMacro, context};
+    auto& source = *static_cast<const Process::ProcessModel*>(orig_source.parent());
+    auto proc = m.createChildProcess(
+        *host, dat.key, dat.customData, positionAfterChild(source));
+    if(proc)
+    {
+      score::Dispatcher_T<Scenario::Command::Macro> disp{m};
+      if(setup)
+        setup(*proc, disp);
+      insertProcessInCable(disp, context, model, *proc, cbl);
+      context.selectionStack.pushNewSelection({proc});
+    }
+    m.commit();
+  }
+  else if(auto parent_itv = Scenario::closestParentInterval(&orig_source))
   {
     Command::Macro m{new Command::DropProcessInIntervalMacro, context};
 
@@ -272,6 +322,68 @@ void createProcessInCable(
   }
 }
 
+void moveProcessInCable(
+    const Process::Context& context, const Scenario::ScenarioDocumentModel& model,
+    const Process::ProcessModel& proc, const Process::Cable& cbl,
+    std::optional<QPointF> nodePos)
+{
+  if(!canInsertProcessInCable(context, proc, cbl))
+    return;
+  auto& orig_source = cbl.source().find(context);
+  auto& source_proc = *static_cast<const Process::ProcessModel*>(orig_source.parent());
+
+  // Where the cable is: its source's host, else its interval.
+  QObject* target{};
+  QPointF pos;
+  if(auto host = hostOf(orig_source.parent()))
+  {
+    target = const_cast<Process::ProcessModel*>(host);
+    pos = positionAfterChild(source_proc);
+  }
+  else if(auto itv = Scenario::closestParentInterval(&orig_source))
+  {
+    target = itv;
+    pos = nodePos ? *nodePos : positionAfterSourceOf(*itv, orig_source);
+  }
+  if(!target)
+    return;
+
+  Command::Macro m{new Command::DropProcessInIntervalMacro, context};
+  const Process::ProcessModel* moved = &proc;
+  // A box it leaves empty goes away, as when it is dropped in another box.
+  auto left = qobject_cast<const IntervalModel*>(proc.parent());
+  if(left == target)
+    left = nullptr;
+  if(proc.parent() != target)
+  {
+    if(!Command::ReparentProcess::canMove(proc, *target))
+      return;
+    auto cmd = new Command::ReparentProcess{proc, *target, pos};
+    const auto id = cmd->newProcessId();
+    m.submit(cmd);
+    moved = nullptr;
+    for(auto child : target->findChildren<Process::ProcessModel*>(
+            QString{}, Qt::FindDirectChildrenOnly))
+      if(child->id() == id)
+        moved = child;
+    if(!moved)
+    {
+      m.commit();
+      return;
+    }
+  }
+  if(auto itv = qobject_cast<const IntervalModel*>(target); itv && nodePos)
+    placeNodesNear(
+        m, *itv, *nodePos, std::array<const Process::ProcessModel*, 1>{moved});
+
+  score::Dispatcher_T<Scenario::Command::Macro> disp{m};
+  insertProcessInCable(disp, context, model, *moved, cbl);
+  context.selectionStack.pushNewSelection({const_cast<Process::ProcessModel*>(moved)});
+  if(left)
+    removeEmptiedBox(m, *left);
+  m.commit();
+}
+
 void loadPresetInCable(
     const Process::Context& context, const Scenario::ScenarioDocumentModel& model,
     const Process::Preset& dat, const Process::Cable& cbl,
@@ -280,7 +392,20 @@ void loadPresetInCable(
   auto& orig_source = cbl.source().find(context);
   SCORE_ASSERT(orig_source.type() == cbl.sink().find(context).type());
 
-  if(auto parent_itv = Scenario::closestParentInterval(&orig_source))
+  if(auto host = hostOf(orig_source.parent()))
+  {
+    Command::Macro m{new Command::DropProcessInIntervalMacro, context};
+    auto& source = *static_cast<const Process::ProcessModel*>(orig_source.parent());
+    auto proc = m.loadChildProcessFromPreset(*host, dat, positionAfterChild(source));
+    if(proc)
+    {
+      score::Dispatcher_T<Scenario::Command::Macro> disp{m};
+      insertProcessInCable(disp, context, model, *proc, cbl);
+      context.selectionStack.pushNewSelection({proc});
+    }
+    m.commit();
+  }
+  else if(auto parent_itv = Scenario::closestParentInterval(&orig_source))
   {
     Command::Macro m{new Command::DropProcessInIntervalMacro, context};
 
@@ -312,7 +437,26 @@ void createProcessBeforePort(
     std::function<void(Process::ProcessModel&, score::Dispatcher&)> setup,
     const Process::ProcessModel& parentProcess, const Process::Inlet& p)
 {
-  if(auto parent_itv = Scenario::closestParentInterval(const_cast<Process::Inlet*>(&p)))
+  if(auto host = hostOf(&parentProcess))
+  {
+    Command::Macro m{new Command::DropProcessInIntervalMacro, parent.context()};
+    auto proc = m.createChildProcess(
+        *host, dat.key, dat.customData, positionBeforeChild(parentProcess));
+    if(proc)
+    {
+      if(setup)
+      {
+        score::Dispatcher_T<Scenario::Command::Macro> disp{m};
+        setup(*proc, disp);
+      }
+      if(auto new_outlet = firstOutletOfType(*proc, p.type()))
+        chainBeforeInlet(m, parent.model(), *new_outlet, p, *proc);
+      parent.context().selectionStack.pushNewSelection({proc});
+    }
+    m.commit();
+  }
+  else if(auto parent_itv
+          = Scenario::closestParentInterval(const_cast<Process::Inlet*>(&p)))
   {
     Command::Macro m{new Command::DropProcessInIntervalMacro, parent.context()};
 
@@ -345,7 +489,28 @@ void createProcessAfterPort(
     const Process::ProcessModel& parentProcess, const Process::Outlet& p,
     bool tryOtherOutlets)
 {
-  if(auto parent_itv = Scenario::closestParentInterval(const_cast<Process::Outlet*>(&p)))
+  if(auto host = hostOf(&parentProcess))
+  {
+    Command::Macro m{new Command::DropProcessInIntervalMacro, parent.context()};
+    auto proc = m.createChildProcess(
+        *host, dat.key, dat.customData, positionAfterChild(parentProcess));
+    if(proc)
+    {
+      if(setup)
+      {
+        score::Dispatcher_T<Scenario::Command::Macro> disp{m};
+        setup(*proc, disp);
+      }
+      auto [src, new_inlet]
+          = matchOutletToNewProcess(parentProcess, p, *proc, tryOtherOutlets);
+      if(new_inlet)
+        chainAfterOutlet(m, parent.model(), *src, *new_inlet, *proc);
+      parent.context().selectionStack.pushNewSelection({proc});
+    }
+    m.commit();
+  }
+  else if(auto parent_itv
+          = Scenario::closestParentInterval(const_cast<Process::Outlet*>(&p)))
   {
     Command::Macro m{new Command::DropProcessInIntervalMacro, parent.context()};
 
@@ -375,7 +540,21 @@ void loadPresetBeforePort(
     Scenario::ScenarioDocumentPresenter& parent, const Process::Preset& dat,
     const Process::ProcessModel& parentProcess, const Process::Inlet& p)
 {
-  if(auto parent_itv = Scenario::closestParentInterval(const_cast<Process::Inlet*>(&p)))
+  if(auto host = hostOf(&parentProcess))
+  {
+    Command::Macro m{new Command::DropProcessInIntervalMacro, parent.context()};
+    auto proc
+        = m.loadChildProcessFromPreset(*host, dat, positionBeforeChild(parentProcess));
+    if(proc)
+    {
+      if(auto new_outlet = firstOutletOfType(*proc, p.type()))
+        chainBeforeInlet(m, parent.model(), *new_outlet, p, *proc);
+      parent.context().selectionStack.pushNewSelection({proc});
+    }
+    m.commit();
+  }
+  else if(auto parent_itv
+          = Scenario::closestParentInterval(const_cast<Process::Inlet*>(&p)))
   {
     Command::Macro m{new Command::DropProcessInIntervalMacro, parent.context()};
 
@@ -400,7 +579,23 @@ void loadPresetAfterPort(
     const Process::ProcessModel& parentProcess, const Process::Outlet& p,
     bool tryOtherOutlets)
 {
-  if(auto parent_itv = Scenario::closestParentInterval(const_cast<Process::Outlet*>(&p)))
+  if(auto host = hostOf(&parentProcess))
+  {
+    Command::Macro m{new Command::DropProcessInIntervalMacro, parent.context()};
+    auto proc
+        = m.loadChildProcessFromPreset(*host, dat, positionAfterChild(parentProcess));
+    if(proc)
+    {
+      auto [src, new_inlet]
+          = matchOutletToNewProcess(parentProcess, p, *proc, tryOtherOutlets);
+      if(new_inlet)
+        chainAfterOutlet(m, parent.model(), *src, *new_inlet, *proc);
+      parent.context().selectionStack.pushNewSelection({proc});
+    }
+    m.commit();
+  }
+  else if(auto parent_itv
+          = Scenario::closestParentInterval(const_cast<Process::Outlet*>(&p)))
   {
     Command::Macro m{new Command::DropProcessInIntervalMacro, parent.context()};
 
