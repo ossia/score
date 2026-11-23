@@ -64,9 +64,9 @@ const char* typeName(const ossia::value& v)
          &e.value});
   return r;
 }
+}
 
-//! The numbers of a value an automation can play, or nothing
-std::optional<std::vector<double>> numbers(const ossia::value& v)
+std::optional<std::vector<double>> numbersOf(const ossia::value& v)
 {
   switch(v.get_type())
   {
@@ -102,19 +102,10 @@ std::optional<std::vector<double>> numbers(const ossia::value& v)
       return std::nullopt;
   }
 }
-}
 
 int numericComponents(const std::vector<ValueTake::Event>& events)
 {
-  int components = 0;
-  for(const auto& e : events)
-  {
-    const auto n = numbers(e.value);
-    if(!n)
-      return 0;
-    components = std::max(components, int(n->size()));
-  }
-  return components <= max_components ? components : 0;
+  return Process::valueTakeComponents(fileEvents(events, 0, 1));
 }
 
 QByteArray valueTakeJson(
@@ -139,7 +130,7 @@ QByteArray valueTakeJson(
       ev.push_back(x);
     evs.push_back(ev);
     if(components > 0)
-      if(const auto n = numbers(e.value))
+      if(const auto n = numbersOf(e.value))
         for(std::size_t c = 0; c < n->size(); c++)
         {
           lo[c] = std::min(lo[c], (*n)[c]);
@@ -152,21 +143,16 @@ QByteArray valueTakeJson(
   o.insert("version", 1);
   o.insert("rate", rate);
   o.insert("frames", double(std::max<int64_t>(1, frame_of(end))));
-  o.insert("tempo", tempo > 0. ? tempo : 120.);
-  o.insert("meter", QJsonArray{meterNumerator, meterDenominator});
-  o.insert("components", components);
-  if(components > 0)
-  {
-    QJsonArray jlo, jhi;
-    for(int c = 0; c < components; c++)
-    {
-      jlo.push_back(lo[c]);
-      jhi.push_back(hi[c]);
-    }
-    o.insert("min", jlo);
-    o.insert("max", jhi);
-  }
-  o.insert("events", evs);
-  return QJsonDocument{o}.toJson(QJsonDocument::Compact);
+  // The frames count score's time, where a quarter lasts half a second: the
+  // tempo that reads them so is the root tempo, whatever the box played at.
+  const auto json = Process::valueTakeJson(
+      {.rate = double(rate),
+       .frames = frames,
+       .tempo = ossia::root_tempo,
+       .recordedTempo = tempo,
+       .meterNumerator = meterNumerator,
+       .meterDenominator = meterDenominator},
+      fileEvents(events, start, rate));
+  return QByteArray::fromStdString(json);
 }
 }
