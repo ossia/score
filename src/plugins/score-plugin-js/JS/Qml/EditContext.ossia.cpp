@@ -53,6 +53,8 @@ QString EditJsContext::valueType(QObject* obj)
 
 void EditJsContext::play()
 {
+  if(!onShownDocument("play"))
+    return;
   auto plug
       = score::GUIAppContext().findGuiApplicationPlugin<Engine::ApplicationPlugin>();
   if(plug)
@@ -80,6 +82,8 @@ void EditJsContext::playFromHere(double ms)
         "Editor.playFromHere: not a finite, positive number of milliseconds"));
     return;
   }
+  if(!onShownDocument("playFromHere"))
+    return;
   auto plug
       = score::GUIAppContext().findGuiApplicationPlugin<Engine::ApplicationPlugin>();
   if(plug)
@@ -97,6 +101,8 @@ void EditJsContext::playIntervalFromHere(QObject* interval, double ms)
                         "positive number of milliseconds"));
     return;
   }
+  if(!shownDocumentOf(*itv, "playIntervalFromHere"))
+    return;
   auto plug
       = score::GUIAppContext().findGuiApplicationPlugin<Engine::ApplicationPlugin>();
   if(plug)
@@ -105,6 +111,8 @@ void EditJsContext::playIntervalFromHere(QObject* interval, double ms)
 
 void EditJsContext::pause()
 {
+  if(!onShownDocument("pause"))
+    return;
   auto plug
       = score::GUIAppContext().findGuiApplicationPlugin<Engine::ApplicationPlugin>();
   if(plug)
@@ -119,6 +127,8 @@ void EditJsContext::resume()
 void EditJsContext::play(QObject* obj)
 {
   obj = unwrap(obj);
+  if(obj && !shownDocumentOf(*obj, "play"))
+    return;
   if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
   {
     // Same path as the interval's play button; works without a GUI.
@@ -145,7 +155,7 @@ QJSValue EditJsContext::stop()
     return {};
   auto plug
       = score::GUIAppContext().findGuiApplicationPlugin<Engine::ApplicationPlugin>();
-  if(plug)
+  if(plug && onShownDocument("stop"))
     plug->execution().request_stop();
   return whenStopped();
 }
@@ -158,11 +168,14 @@ void EditJsContext::stop(QObject* obj)
   if(!plug)
     return;
   if(auto itv = expect<Scenario::IntervalModel>(obj, "stop", "an interval"))
-    plug->execution().request_stop_interval(*itv);
+    if(shownDocumentOf(*itv, "stop"))
+      plug->execution().request_stop_interval(*itv);
 }
 
 void EditJsContext::reinitialize()
 {
+  if(!onShownDocument("reinitialize"))
+    return;
   auto plug
       = score::GUIAppContext().findGuiApplicationPlugin<Engine::ApplicationPlugin>();
   if(plug)
@@ -182,6 +195,8 @@ void EditJsContext::scrub(double dx)
       = double(std::numeric_limits<int64_t>::max()) / ossia::flicks_per_millisecond<double>
         / 2.;
   dx = std::clamp(dx, -max_ms, max_ms);
+  if(!onShownDocument("scrub"))
+    return;
 
   auto plug
       = score::GUIAppContext().findGuiApplicationPlugin<Engine::ApplicationPlugin>();
