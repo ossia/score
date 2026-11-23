@@ -2,6 +2,11 @@
 #include <Recording/Takes/WavStreamWriter.hpp>
 
 #include <QPointer>
+#include <QPointF>
+#include <score_plugin_recording_export.h>
+#include <QSize>
+
+#include <optional>
 
 #include <cstdint>
 
@@ -11,6 +16,17 @@ class ProcessModel;
 }
 namespace Recording
 {
+//! How a video take is encoded
+struct VideoSettings
+{
+  //! The FFmpeg output device's settings (JSON): its size, rate, muxer,
+  //! encoder, pixel format and options. Empty: the first built-in preset.
+  QString encoder;
+
+  //! The file extension of the codec's container
+  SCORE_PLUGIN_RECORDING_EXPORT QString extension() const;
+};
+
 //! How a recording session starts, stops, writes and places its takes.
 struct RecordOptions
 {

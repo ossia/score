@@ -17,7 +17,12 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
+#include <Process/Dataflow/Cable.hpp>
+#include <Process/ProcessList.hpp>
+#include <core/document/DocumentModel.hpp>
+#include <score/model/path/PathSerialization.hpp>
 
 #include <Audio/Settings/Model.hpp>
 #include <Engine/ApplicationPlugin.hpp>
@@ -34,6 +39,7 @@
 #include <LocalTree/LocalTreeDocumentPlugin.hpp>
 #include <Recording/ApplicationPlugin.hpp>
 #include <Recording/Session/RecordSession.hpp>
+#include <Recording/Takes/PlaceAddressTakes.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/selection/SelectionDispatcher.hpp>

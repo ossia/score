@@ -2499,6 +2499,35 @@ if(TARGET score_plugin_recording AND TARGET score_plugin_media)
       score_plugin_automation score_plugin_curve)
 endif()
 
+# What a synth hears around a MIDI recording of its inlet: no note stuck when
+# the take is placed, the take heard from its first loop.
+if(TARGET score_plugin_recording AND TARGET score_plugin_fx)
+  score_add_test(test_integration_record_midi_flow
+    SOURCES RecordMidiFlowTest.cpp
+    APP
+    PLUGINS score_plugin_recording score_plugin_media score_plugin_audio
+      score_plugin_engine score_plugin_scenario score_lib_process
+      score_plugin_dataflow score_plugin_deviceexplorer score_plugin_midi
+      score_plugin_fx score_plugin_avnd)
+  # The stress test stops 32 recordings, about 4 minutes
+  set_tests_properties(test_integration_record_midi_flow PROPERTIES TIMEOUT 600)
+endif()
+
+# A texture outlet recorded to a video take through the preview path.
+if(TARGET score_plugin_recording AND TARGET score_plugin_gfx)
+  score_add_test(test_integration_record_texture
+    SOURCES RecordTextureTest.cpp
+    GUI
+    PLUGINS score_plugin_recording score_plugin_gfx score_plugin_engine
+      score_plugin_scenario score_lib_process score_plugin_js
+      score_plugin_deviceexplorer)
+  target_compile_definitions(test_integration_record_texture PRIVATE
+    "GFX_TEST_CORPUS_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/../gfx/corpus\"")
+  set_tests_properties(test_integration_record_texture PROPERTIES TIMEOUT 120)
+  # It renders through QRhi, as the tests listed with the gpu label above
+  set_property(TEST test_integration_record_texture APPEND PROPERTY LABELS gpu)
+endif()
+
 # "Record automations / messages from here": the explorer's addresses,
 # recorded by the engine from a point and placed in a new box, undoable.
 if(TARGET score_plugin_recording AND TARGET score_plugin_automation)
