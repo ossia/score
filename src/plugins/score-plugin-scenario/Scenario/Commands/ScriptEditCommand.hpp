@@ -25,7 +25,8 @@ public:
       , m_oldScript{(model.*Property_T::get)()}
       , m_oldName{model.metadata()}
   {
-    m_oldCables = Dataflow::saveCables({const_cast<Process_T*>(&model)}, ctx);
+    // The cables of the processes it hosts stay: only its own ports change.
+    m_oldCables = Dataflow::saveOwnCables(model, ctx);
 
     for(auto& port : model.inlets())
       m_oldInlets.emplace_back(

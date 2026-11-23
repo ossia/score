@@ -12,6 +12,7 @@
 
 #include <score_lib_base_export.h>
 
+#include <optional>
 #include <verdigris>
 namespace score
 {
@@ -47,6 +48,8 @@ public:
   }
 
   bool touchedName() const noexcept;
+  //! The 3 of "LFO.3"
+  std::optional<int> instanceNumber() const noexcept;
   void setName(const QString&) noexcept;
   //! The name with what touchedName() said of it.
   void restoreName(const QString& name, bool touched) noexcept;
