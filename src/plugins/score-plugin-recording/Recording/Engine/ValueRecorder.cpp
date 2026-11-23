@@ -48,6 +48,7 @@ void value_record_node::run(
   }
   if(take.startRequested.exchange(false) && st == ValueTake::Idle)
   {
+    m_gate.reset();
     st = ValueTake::Waiting;
     take.state.store(st, std::memory_order_release);
   }
@@ -98,8 +99,11 @@ void value_record_node::run(
       }
       else if(const double rate = take.startRate.load(std::memory_order_relaxed); rate > 0.)
       {
+        m_gate.waitFrom(tk);
         const auto pt = tk.get_quantification_point(rate);
-        if(!pt)
+        if(!pt
+           || !m_gate.accepts(
+               pt->position, take.leadBars.load(std::memory_order_relaxed), tk.signature))
           continue;
         from = tk.physical_position(pt->position, ratio);
         take.startDate.store(date_at_position(tk, pt->position), std::memory_order_relaxed);

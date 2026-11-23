@@ -59,6 +59,7 @@ namespace ossia
 {
 class time_interval;
 class time_process;
+class graph_node;
 }
 
 namespace Recording
@@ -168,5 +169,19 @@ private:
 
   // Recording into an automation: it is silent meanwhile
   std::shared_ptr<ossia::time_process> m_latched;
+
+  // The count-in, while the takes wait
+  std::shared_ptr<ossia::graph_node> m_countIn;
+public:
+  //! The beats the count-in clicked, while it counts in
+  int countInBeats() const noexcept;
+
+private:
+  //! Every process the takes were placed as, passes included
+  std::vector<QPointer<Process::ProcessModel>> m_placed;
+  int m_countInBeats{};
+  //! The boxes the takes are timed on, ticked while recording even empty
+  std::vector<std::shared_ptr<ossia::time_interval>> m_observed;
+  void removeCountIn();
 };
 }

@@ -654,6 +654,7 @@ void ExecutionController::play_interval(
       exec_plug->runAllCommands();
     }
 
+    aboutToPlay(cst, t);
     m_clock->play(t);
     m_paused = false;
   }
@@ -743,6 +744,7 @@ void ExecutionController::on_record(::TimeVal t)
       // Listening isn't stopped here.
       exec_plug->reload(false, scenar->baseInterval());
       m_clock = makeClock(exec_plug->context());
+      aboutToPlay(scenar->baseInterval(), t);
       m_clock->play(t);
 
       scenar->context().execTimer.start();
