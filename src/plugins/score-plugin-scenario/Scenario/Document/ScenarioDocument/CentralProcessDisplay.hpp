@@ -14,6 +14,8 @@ class EmptyRectItem;
 }
 namespace Scenario
 {
+class NodalOverview;
+class NodeCanvas;
 class ScenarioDocumentPresenter;
 
 /**
@@ -38,5 +40,9 @@ public:
   score::EmptyRectItem* container{};
   Process::LayerView* view{};
   Process::LayerPresenter* presenter{};
+  //! The nodes of a process that hosts others, if that is what it shows
+  NodeCanvas* canvas{};
+  //! In a corner of the view, over the canvas
+  QPointer<NodalOverview> overview;
 };
 }
