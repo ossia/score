@@ -5,11 +5,14 @@
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
 
+#include <Process/ProcessHost.hpp>
+
 #include <Execution/DocumentPlugin.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Event/SplitEvent.hpp>
 #include <Scenario/Commands/TimeSync/SplitTimeSync.hpp>
 #include <Scenario/Commands/Signature/SignatureCommands.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Commands/Event/SetCondition.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementComments.hpp>
 #include <Scenario/Commands/Metadata/ChangeElementName.hpp>
@@ -497,9 +500,23 @@ QObject* EditJsContext::createProcess(QObject* interval, QString name, QString d
     auto [m, _] = macro(*doc);
     created = m->createProcess(*st, f->concreteKey(), data);
   }
+  else if(auto host = Process::asHost(interval))
+  {
+    // Laid out in a row in the host's node view, in creation order.
+    const auto n = std::ssize(host->childProcesses());
+    auto [m, _] = macro(*doc);
+    auto cmd = new Scenario::Command::AddChildProcess{
+        host->hostProcess(), f->concreteKey(), data, QPointF(20. + 220. * n, 20.)};
+    m->submit(cmd);
+    auto& children = host->childProcesses();
+    if(auto it = children.find(cmd->processId()); it != children.end())
+      created = &*it;
+  }
   else
   {
-    fail(QStringLiteral("Editor.createProcess: expected an interval or a state, got %1")
+    fail(QStringLiteral(
+             "Editor.createProcess: expected an interval, a state or a process "
+             "hosting processes, got %1")
              .arg(describeObject(interval)));
     return ret(nullptr);
   }
@@ -510,9 +527,10 @@ QObject* EditJsContext::createProcess(QObject* interval, QString name, QString d
 }
 
 // Intervals and states host processes in an ordered EntityMap, which inserts
-// at the front: index 0 is the most recently added process. It is stable for
-// a given document, which is what an index-based accessor needs; scripts that
-// care about timeline order should sort on what they need.
+// at the front: index 0 is the most recently added process. Process hosts
+// (Nodal, a JS process) keep theirs in creation order. Either order is stable
+// for a given document, which is what an index-based accessor needs; scripts
+// that care about timeline order should sort on what they need.
 static std::optional<std::vector<Process::ProcessModel*>> hostedProcesses(QObject* obj)
 {
   std::vector<Process::ProcessModel*> res;
@@ -525,6 +543,8 @@ static std::optional<std::vector<Process::ProcessModel*>> hostedProcesses(QObjec
     return collect(itv->processes);
   if(auto st = qobject_cast<Scenario::StateModel*>(obj))
     return collect(st->stateProcesses);
+  if(auto host = Process::asHost(obj))
+    return collect(host->childProcesses());
   return std::nullopt;
 }
 
@@ -537,7 +557,8 @@ int EditJsContext::processes(QObject* obj)
   auto procs = hostedProcesses(obj);
   if(!procs)
   {
-    fail(QStringLiteral("Editor.processes: expected an interval or a state, got %1")
+    fail(QStringLiteral("Editor.processes: expected an interval, a state or a "
+                        "process hosting processes, got %1")
              .arg(describeObject(obj)));
     return 0;
   }
@@ -553,7 +574,8 @@ QObject* EditJsContext::process(QObject* obj, int index)
   auto procs = hostedProcesses(obj);
   if(!procs)
   {
-    fail(QStringLiteral("Editor.process: expected an interval or a state, got %1")
+    fail(QStringLiteral("Editor.process: expected an interval, a state or a "
+                        "process hosting processes, got %1")
              .arg(describeObject(obj)));
     return ret(nullptr);
   }
@@ -1177,9 +1199,15 @@ void EditJsContext::remove(QObject* obj)
       auto [m, _] = macro(*doc);
       submit(*m, new Scenario::Command::RemoveStateProcess{*st, proc->id()});
     }
+    else if(auto host = Process::asHost(proc->parent()))
+    {
+      auto [m, _] = macro(*doc);
+      submit(*m, new Scenario::Command::RemoveChildProcess{host->hostProcess(), *proc});
+    }
     else
     {
-      fail(QStringLiteral("Editor.remove: %1 is not in an interval or a state")
+      fail(QStringLiteral(
+               "Editor.remove: %1 is not in an interval, a state or a process host")
                .arg(describeObject(proc)));
     }
   }
