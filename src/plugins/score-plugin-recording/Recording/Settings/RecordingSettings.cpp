@@ -1,5 +1,21 @@
 #include "RecordingSettings.hpp"
 
+#if SCORE_RECORDING_TEXTURES
+#include <Recording/Takes/PlaceAddressTakes.hpp>
+#include <Recording/Video/VideoEncoding.hpp>
+#include <Gfx/Libav/LibavSettingsWidget.hpp>
+#endif
+
+#include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QHBoxLayout>
+#include <QInputDialog>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QSettings>
+#include <QSignalBlocker>
+#include <QSpinBox>
+
 #include <Curve/Settings/CurveSettingsModel.hpp>
 
 #include <score/application/ApplicationContext.hpp>
@@ -131,6 +147,150 @@ View::View()
       tr("Recording automations or messages from a point starts playback from there with "
          "the first value; else it records once playback is started."));
 }
+
+#if SCORE_RECORDING_TEXTURES
+namespace
+{
+constexpr auto videoPresetsKey = "score_plugin_recording/VideoPresets";
+
+QVariantMap userVideoPresets()
+{
+  return QSettings{}.value(videoPresetsKey).toMap();
+}
+
+//! Two encodings that write the same file
+bool sameEncoding(const Gfx::LibavSettings& a, const Gfx::LibavSettings& b)
+{
+  return a.width == b.width && a.height == b.height && a.rate == b.rate
+         && a.muxer == b.muxer && a.video_encoder_short == b.video_encoder_short
+         && a.video_converted_pixfmt == b.video_converted_pixfmt && a.options == b.options;
+}
+}
+
+void View::setupVideo(QFormLayout& lay)
+{
+  auto row = new QWidget;
+  auto h = new QHBoxLayout{row};
+  h->setContentsMargins(0, 0, 0, 0);
+  m_videoPreset = new QComboBox;
+  auto save = new QPushButton{tr("Save as preset")};
+  auto del = new QPushButton{tr("Delete preset")};
+  h->addWidget(m_videoPreset, 1);
+  h->addWidget(save);
+  h->addWidget(del);
+  lay.addRow(tr("Preset"), row);
+  score::setHelp(
+      m_videoPreset,
+      tr("H.264 and H.265 make small files; HAP plays back with little CPU, as score "
+         "decodes it on the GPU; ProRes is for editing; FFV1 keeps every pixel. Your own "
+         "presets follow. An encoder this FFmpeg cannot use falls back to FFV1."));
+
+  auto* w = new Gfx::LibavSettingsWidget;
+  w->setEncodingOnly();
+  m_videoEncoding = w;
+  lay.addRow(w);
+  refreshVideoPresets();
+
+  connect(m_videoPreset, &QComboBox::activated, this, [this](int i) {
+    const auto json = m_videoPreset->itemData(i).toString();
+    if(json.isEmpty())
+      return;
+    setVideoEncoder(json);
+    VideoEncoderChanged(json);
+  });
+
+  const auto edited = [this, w] {
+    if(m_videoUpdating)
+      return;
+    const auto ls = w->getSettings().deviceSpecificSettings.value<Gfx::LibavSettings>();
+    const auto json = videoEncodingToJson(ls);
+    if(json == m_videoJson)
+      return;
+    m_videoJson = json;
+    refreshVideoPresets();
+    VideoEncoderChanged(json);
+  };
+  for(auto* c : w->findChildren<QComboBox*>())
+    connect(c, &QComboBox::currentIndexChanged, this, edited);
+  for(auto* c : w->findChildren<QSpinBox*>())
+    connect(c, &QSpinBox::valueChanged, this, edited);
+  for(auto* c : w->findChildren<QDoubleSpinBox*>())
+    connect(c, &QDoubleSpinBox::valueChanged, this, edited);
+  for(auto* c : w->findChildren<QPlainTextEdit*>())
+    connect(c, &QPlainTextEdit::textChanged, this, edited);
+
+  connect(save, &QPushButton::clicked, this, [this] {
+    bool ok{};
+    const auto name = QInputDialog::getText(
+        m_videoPreset, tr("Save as preset"), tr("Name"), QLineEdit::Normal, {}, &ok);
+    if(!ok || name.trimmed().isEmpty())
+      return;
+    auto presets = userVideoPresets();
+    presets[name.trimmed()] = m_videoJson;
+    QSettings{}.setValue(videoPresetsKey, presets);
+    refreshVideoPresets();
+  });
+  connect(del, &QPushButton::clicked, this, [this] {
+    const auto name = m_videoPreset->currentText();
+    auto presets = userVideoPresets();
+    if(!presets.contains(name))
+      return;
+    presets.remove(name);
+    QSettings{}.setValue(videoPresetsKey, presets);
+    refreshVideoPresets();
+  });
+}
+
+void View::refreshVideoPresets()
+{
+  if(!m_videoPreset)
+    return;
+  QSignalBlocker _{m_videoPreset};
+  m_videoPreset->clear();
+  const auto current = videoEncodingFromJson(m_videoJson);
+  int selected = -1;
+  const auto add = [&](const QString& name, const QString& json) {
+    m_videoPreset->addItem(name, json);
+    if(auto e = videoEncodingFromJson(json); selected < 0 && e && current
+                                            && sameEncoding(*e, *current))
+      selected = m_videoPreset->count() - 1;
+  };
+  for(const auto& p : builtinVideoPresets())
+    add(p.name, videoEncodingToJson(p.settings));
+  const auto user = userVideoPresets();
+  if(!user.isEmpty())
+    m_videoPreset->insertSeparator(m_videoPreset->count());
+  for(auto it = user.begin(); it != user.end(); ++it)
+    add(it.key(), it.value().toString());
+  if(selected < 0)
+  {
+    m_videoPreset->addItem(tr("Custom"), QString{});
+    selected = m_videoPreset->count() - 1;
+  }
+  m_videoPreset->setCurrentIndex(selected);
+}
+
+void View::setVideoEncoder(QString json)
+{
+  if(!m_videoEncoding)
+    return;
+  const auto ls = videoEncodingFromJson(json).value_or(defaultVideoEncoding());
+  m_videoJson = videoEncodingToJson(ls);
+  Device::DeviceSettings ds;
+  ds.name = QStringLiteral("take");
+  ds.protocol = Gfx::LibavProtocolFactory::static_concreteKey();
+  ds.deviceSpecificSettings = QVariant::fromValue(ls);
+  m_videoUpdating = true;
+  auto* w = static_cast<Gfx::LibavSettingsWidget*>(m_videoEncoding);
+  w->setSettings(ds);
+  w->setEncodingOnly();
+  m_videoUpdating = false;
+  refreshVideoPresets();
+}
+#else
+// Without textures to record there is no encoder to show
+void View::setVideoEncoder(QString) { }
+#endif
 
 QWidget* View::getWidget()
 {

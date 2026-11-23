@@ -23,6 +23,20 @@ class Macro;
 
 namespace Recording
 {
+//! Room a take's node takes in the node view
+constexpr QSizeF takeNodeSize{320., 160.};
+
+//! The first place from `wanted` down where a take's node covers no node of
+//! the box
+SCORE_PLUGIN_RECORDING_EXPORT
+QPointF freeNodePosition(const Scenario::IntervalModel& box, QPointF wanted);
+
+//! Where a take's node goes when no place was asked: in a column from the
+//! top left of the box's nodes, under them, one take under the other
+SCORE_PLUGIN_RECORDING_EXPORT
+QPointF takeNodePosition(
+    const Scenario::IntervalModel& box, std::optional<QPointF> asked = {});
+
 //! What was recorded of an address, dated in the scenario it is placed in
 //! The highest simplification ratio of the settings: as close as can be
 inline constexpr double maxSimplificationRatio = 10000.;

@@ -21,8 +21,93 @@
 
 namespace Recording
 {
+std::map<int64_t, State::MessageList>
+mergeMessages(std::map<int64_t, State::MessageList> by_date, CurveOptions curves)
+{
+  // As exact as can be, or not simplified: every message where it came
+  if(!curves.simplify || curves.simplificationRatio >= maxSimplificationRatio)
+    return by_date;
+  // At most `ratio` states a second: what comes in a window goes in the
+  // state at its start, the latest value of each address
+  const int64_t window = std::max<int64_t>(
+      1, int64_t(double(ossia::flicks_per_second<int64_t>)
+                 / std::max(1., curves.simplificationRatio)));
+  std::map<int64_t, State::MessageList> merged;
+  auto current = merged.end();
+  for(auto& [date, messages] : by_date)
+  {
+    if(current == merged.end() || date - current->first >= window)
+      current = merged.emplace(date, State::MessageList{}).first;
+    auto& list = current->second;
+    for(auto& m : messages)
+    {
+      auto it = std::find_if(list.begin(), list.end(), [&](const State::Message& o) {
+        return o.address == m.address;
+      });
+      if(it != list.end())
+        it->value = std::move(m.value);
+      else
+        list.push_back(std::move(m));
+    }
+  }
+  return merged;
+}
+
+QPointF takeNodePosition(const Scenario::IntervalModel& box, std::optional<QPointF> asked)
+{
+  if(asked)
+    return freeNodePosition(box, *asked);
+  QPointF anchor{};
+  bool first = true;
+  for(const auto& p : box.processes)
+  {
+    const auto pos = p.position();
+    anchor = first ? pos : QPointF{std::min(anchor.x(), pos.x()), std::min(anchor.y(), pos.y())};
+    first = false;
+  }
+  return freeNodePosition(box, anchor);
+}
+
+QPointF freeNodePosition(const Scenario::IntervalModel& box, QPointF wanted)
+{
+  constexpr double margin = 20.;
+  QRectF r{wanted, takeNodeSize};
+  for(int i = 0; i < 200; i++)
+  {
+    const Process::ProcessModel* hit{};
+    for(const auto& p : box.processes)
+    {
+      // A node is drawn larger than its size: title, ports
+      const QSizeF sz{
+          std::max(p.size().width(), takeNodeSize.width()),
+          std::max(p.size().height() + 60., takeNodeSize.height())};
+      const QRectF other{p.position(), sz};
+      if(other.adjusted(-margin, -margin, margin, margin).intersects(r))
+      {
+        hit = &p;
+        r.moveTop(std::max(r.top(), other.bottom() + margin));
+      }
+    }
+    if(!hit)
+      break;
+  }
+  return r.topLeft();
+}
 namespace
 {
+//! Where the next process goes in the node view: from where the menu opened,
+//! clear of the others, or where new processes go
+struct Placer
+{
+  std::optional<QPointF> pos;
+  Process::ProcessModel* operator()(
+      Scenario::Command::Macro& macro, const Scenario::IntervalModel& box,
+      const Process::ProcessData& data)
+  {
+    return macro.createProcessInNewSlot(box, data, takeNodePosition(box, pos));
+  }
+};
+
 void placeAutomations(
     Scenario::Command::Macro& macro, const Scenario::IntervalModel& box,
     const AddressTake& take, int components, int64_t start, int64_t end,
@@ -33,8 +118,9 @@ void placeAutomations(
     auto curve = curveOf(take.events, c, start, end, curves);
     if(!curve)
       continue;
-    auto* proc = macro.createProcessInNewSlot(
-        box, Metadata<ConcreteKey_k, Automation::ProcessModel>::get(), {});
+    auto* proc = place(
+        macro, box,
+        Process::ProcessData{Metadata<ConcreteKey_k, Automation::ProcessModel>::get(), {}, {}});
     if(!proc)
       continue;
     auto& autom = *safe_cast<Automation::ProcessModel*>(proc);
@@ -62,8 +148,9 @@ void placeMessages(
     return;
   by_date = mergeMessages(std::move(by_date), curves);
 
-  auto* proc = macro.createProcessInNewSlot(
-      box, Metadata<ConcreteKey_k, Scenario::ProcessModel>::get(), {});
+  auto* proc = place(
+      macro, box,
+      Process::ProcessData{Metadata<ConcreteKey_k, Scenario::ProcessModel>::get(), {}, {}});
   if(!proc)
     return;
   auto& sub = *safe_cast<Scenario::ProcessModel*>(proc);

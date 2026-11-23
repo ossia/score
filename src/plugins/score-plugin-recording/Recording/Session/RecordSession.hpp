@@ -34,6 +34,7 @@ struct DocumentContext;
 }
 namespace Process
 {
+struct ProcessData;
 class Port;
 class ProcessModel;
 }

@@ -6,7 +6,10 @@
 
 #include <score_plugin_recording_export.h>
 
+#include <QPointF>
 #include <QTimer>
+
+#include <optional>
 
 #include <memory>
 #include <vector>
@@ -74,7 +77,8 @@ public:
   //! outlets of the processes selected; stops the recording when one runs
   void recordSelection();
   //! The same, in a given document (remote control)
-  void recordSelection(const score::DocumentContext& ctx);
+  void recordSelection(
+      const score::DocumentContext& ctx, std::optional<QPointF> nodePosition = {});
 
   void on_createdDocument(score::Document& doc) override;
   void on_loadedDocument(score::Document& doc) override;
@@ -99,6 +103,11 @@ private:
   void publishState();
 
   void showRecording(bool);
+  //! Says at the pointer why nothing records
+  void tell(const QString& why) const;
+  //! What the last recording or capture had to say (lost data, a tempo
+  //! change...), to the user and on score:/recording/message
+  void report(const score::Document* doc, const QStringList& warnings);
   RecordSession* adopt(std::unique_ptr<RecordSession> session, const score::DocumentContext& ctx);
 
   std::unique_ptr<RecordSession> m_session;

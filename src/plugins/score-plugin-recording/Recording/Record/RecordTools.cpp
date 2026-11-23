@@ -2,20 +2,42 @@
 
 #include <Device/Address/AddressSettings.hpp>
 #include <Device/Node/DeviceNode.hpp>
+#include <Device/Protocol/DeviceInterface.hpp>
 
+#include <Explorer/DeviceList.hpp>
+#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
+
+#include <ossia/network/base/device.hpp>
+#include <ossia/network/base/node.hpp>
+#include <ossia/network/base/node_functions.hpp>
+#include <ossia/audio/audio_parameter.hpp>
+
+#include <ossia/protocols/midi/midi_device.hpp>
+#include <ossia/protocols/midi/midi_stream.hpp>
+#include <ossia/network/base/protocol.hpp>
 
 namespace Recording
 {
 namespace
 {
-void parametersUnder(Device::Node& parent, std::vector<Device::Node*>& vec)
+void nodesUnder(Device::Node& parent, std::vector<Device::Node*>& vec)
 {
   for(auto& node : parent)
   {
     vec.push_back(&node);
-    parametersUnder(node, vec);
+    nodesUnder(node, vec);
   }
+}
+
+//! A device whose root is itself a parameter: a camera, a video, a window
+bool rootHasParameter(const Device::Node& node, Explorer::DeviceDocumentPlugin& devices)
+{
+  if(!node.is<Device::DeviceSettings>())
+    return false;
+  auto* dev = devices.list().findDevice(node.get<Device::DeviceSettings>().name);
+  auto* ossia_dev = dev ? dev->getDevice() : nullptr;
+  return ossia_dev && ossia_dev->get_root_node().get_parameter();
 }
 }
 
@@ -38,6 +60,7 @@ bool isMidiStream(Explorer::DeviceDocumentPlugin& devices, const State::Address&
 
 std::vector<State::Address> addressesToRecord(Explorer::DeviceExplorerModel& explorer)
 {
+  auto& devices = explorer.deviceModel();
   auto nodes = explorer.uniqueSelectedNodes(explorer.selectedIndexes());
   const auto recordable = [&](const Device::Node& node) {
     // Audio and texture inputs hold no value, and are recorded too
@@ -48,7 +71,10 @@ std::vector<State::Address> addressesToRecord(Explorer::DeviceExplorerModel& exp
   for(auto* node : nodes.parents.empty() ? nodes.messages : nodes.parents)
   {
     all.push_back(node);
-    parametersUnder(*node, all);
+    // What is under a node is recorded only when it records nothing itself:
+    // a MIDI device's or channel's notes and controllers are in what it gives
+    if(!recordable(*node))
+      nodesUnder(*node, all);
   }
 
   std::vector<State::Address> res;

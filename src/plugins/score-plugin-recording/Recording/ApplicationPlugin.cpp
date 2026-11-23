@@ -45,6 +45,8 @@
 #include <QTimer>
 #include <QToolBar>
 #include <QApplication>
+#include <QCursor>
+#include <QToolTip>
 
 namespace Recording
 {
@@ -128,7 +130,15 @@ RecordSession* ApplicationPlugin::recordAddresses(
     const std::vector<State::Address>& addresses, AddressPlacement placement)
 {
   if(m_session)
+  {
+    tell(tr("A recording is already running"));
     return nullptr;
+  }
+  if(addresses.empty())
+  {
+    tell(tr("Select devices or addresses in the device explorer to record them"));
+    return nullptr;
+  }
   auto& ctx = score::IDocument::documentContext(scenario);
   const auto& curves = context.settings<Curve::Settings::Model>();
 
@@ -283,6 +293,25 @@ void ApplicationPlugin::on_loadedDocument(score::Document& doc)
     publish(doc);
 }
 
+void ApplicationPlugin::report(const score::Document* doc, const QStringList& warnings)
+{
+  if(warnings.isEmpty())
+    return;
+  for(const auto& w : warnings)
+    qWarning() << "Recording:" << w;
+  const QString text = warnings.join('\n');
+  tell(text);
+  for(auto& p : m_published)
+    if(p.document == doc && p.message)
+      p.message->push_value(text.toStdString());
+}
+
+void ApplicationPlugin::tell(const QString& why) const
+{
+  if(context.applicationSettings.gui)
+    QToolTip::showText(QCursor::pos(), why);
+}
+
 void ApplicationPlugin::showRecording(bool b)
 {
   publishState();
@@ -331,7 +360,8 @@ void ApplicationPlugin::recordSelection()
     showRecording(false);
 }
 
-void ApplicationPlugin::recordSelection(const score::DocumentContext& ctx)
+void ApplicationPlugin::recordSelection(
+    const score::DocumentContext& ctx, std::optional<QPointF> nodePosition)
 {
   if(m_session)
   {
@@ -359,8 +389,18 @@ void ApplicationPlugin::recordSelection(const score::DocumentContext& ctx)
           add(out);
     }
   }
-  if(ports.empty() || !startSession(*doc, ports, defaultOptions()))
+  auto opt = defaultOptions();
+  opt.nodePosition = nodePosition;
+  if(ports.empty())
+  {
+    tell(tr("Select ports or processes to record their outputs"));
     showRecording(false);
+  }
+  else if(!startSession(*doc, ports, opt))
+  {
+    tell(tr("Nothing in the selection can be recorded"));
+    showRecording(false);
+  }
 }
 
 void ApplicationPlugin::on_documentSaveAs(score::Document& doc, const QString& newFileName)
