@@ -201,13 +201,13 @@ void DisplayedElementsPresenter::on_displayedIntervalHeightChanged(double size)
       qreal(ScenarioLeftSpace), 0.,
       m_intervalPresenter->model().duration.guiDuration().toPixels(
           m_intervalPresenter->zoomRatio()),
-      size + 40};
+      size + FullViewSceneMargin};
 
   if(qApp->mouseButtons() & Qt::MouseButton::LeftButton)
     new_rect.setHeight(std::max(new_rect.height(), cur_rect.height()));
   m_model.updateRect(new_rect);
 
-  const double Y = m_model.isNodal() ? 20 : deltaY;
+  const double Y = deltaY;
   m_startEventPresenter->view()->setPos(deltaX, Y);
   m_startNodePresenter->view()->setPos(deltaX, Y);
   m_startStatePresenter->view()->setPos(deltaX, Y);
@@ -301,7 +301,7 @@ void DisplayedElementsPresenter::setSnapLine(TimeVal t, bool enabled) { }
 
 void DisplayedElementsPresenter::updateLength(double length)
 {
-  const double Y = m_model.isNodal() ? 20 : deltaY;
+  const double Y = deltaY;
   // TODO why isn't rect updated here.
   m_endStatePresenter->view()->setPos({deltaX + length, Y});
   m_endEventPresenter->view()->setPos({deltaX + length, Y});

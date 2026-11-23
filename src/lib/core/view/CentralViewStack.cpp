@@ -247,6 +247,7 @@ public:
     score::onSkinChange(this, [this] { updateGeometry(); });
   }
 
+  QPointer<QWidget> back;
   QPointer<QWidget> left;
   ViewTabBar* tabs{};
   QPointer<QWidget> right;
@@ -264,7 +265,7 @@ public:
   QSize sizeHint() const override
   {
     int h = 0;
-    for(QWidget* w : {left.data(), (QWidget*)tabs, right.data()})
+    for(QWidget* w : {back.data(), left.data(), (QWidget*)tabs, right.data()})
       if(w && !w->isHidden())
         h = std::max(h, w->sizeHint().height());
     return {200, std::max(h + 2, score::headerHeight())};
@@ -329,7 +330,15 @@ public:
       }
     }
 
-    int leftEnd = m;
+    int leftStart = m;
+    if(back && !back->isHidden())
+    {
+      const int bw = back->sizeHint().width();
+      place(back, m, bw);
+      leftStart += bw + 2;
+    }
+
+    int leftEnd = leftStart;
     const int leftHint = left && !left->isHidden() ? left->sizeHint().width() : 0;
 
     if(tabs && !tabs->isHidden())
@@ -340,7 +349,7 @@ public:
       const int hint = tabs->sizeHint().width();
       const int centred = w / 2 - modes / 2;
       int x = std::min(centred, toolsLeft - gap - hint);
-      x = std::max(x, std::min(m + leftHint + gap, centred));
+      x = std::max(x, std::min(leftStart + leftHint + gap, centred));
       x = std::min(x, toolsLeft - gap - modes);
       x = std::max(x, m);
       place(tabs, x, std::min(hint, toolsLeft - gap - x));
@@ -352,7 +361,7 @@ public:
     }
 
     if(left && !left->isHidden())
-      place(left, m, std::min(leftHint, leftEnd - m));
+      place(left, leftStart, std::min(leftHint, leftEnd - leftStart));
   }
 };
 
@@ -412,6 +421,12 @@ CentralViewStack::CentralViewStack(
       mainViewModeRequested(tab);
     }
     currentViewChanged(w);
+  });
+  // The mode already chosen can be asked for again: what the main view shows
+  // may be something within it
+  connect(m_tabs, &QTabBar::tabBarClicked, this, [this](int tab) {
+    if(m_modeCount > 0 && tab == m_mode && tab == m_tabs->currentIndex())
+      mainViewModeRequested(tab);
   });
   connect(
       m_tabs, &QTabBar::tabCloseRequested, this,
@@ -476,6 +491,24 @@ QWidget* CentralViewStack::navigationWidget() const noexcept
   return m_navigationWidget;
 }
 
+void CentralViewStack::setBackWidget(QWidget* w)
+{
+  if(m_backWidget == w)
+    return;
+  delete m_backWidget;
+  m_backWidget = w;
+  m_navBar->back = w;
+  const bool shown = w && !w->isHidden();
+  m_navBar->track(w);
+  if(w)
+    w->setVisible(shown);
+}
+
+QWidget* CentralViewStack::backWidget() const noexcept
+{
+  return m_backWidget;
+}
+
 void CentralViewStack::setToolsWidget(QWidget* w)
 {
   if(m_toolsWidget == w)
@@ -502,6 +535,8 @@ void CentralViewStack::setMainViewModes(const QStringList& names, const QStringL
     m_tabs->removeTab(0);
 
   m_modeCount = names.size();
+  // Alone, a mode is nothing to choose
+  m_tabs->setAutoHide(m_modeCount < 2);
   m_mode = std::clamp(m_mode, 0, m_modeCount - 1);
   m_tabs->modeCount = m_modeCount;
   m_tabs->mode = m_mode;

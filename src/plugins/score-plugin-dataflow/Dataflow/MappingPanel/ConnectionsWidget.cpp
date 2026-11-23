@@ -850,11 +850,9 @@ void ConnectionsWidget::goToEnd(int row, bool from)
     if(port && alive())
       centerOn(*port);
   };
-  if(itv && &pres->displayedInterval() != itv)
-  {
-    // The new display restores the interval's zoom and position, and lays
-    // itself out, over the next turns of the event loop: centering before
-    // that is undone.
+  // The new display restores its zoom and position, and lays itself out,
+  // over the next turns of the event loop: centering before that is undone.
+  auto centerOnceSettled = [this, pres, center] {
     auto once = std::make_shared<QMetaObject::Connection>();
     *once = connect(
         pres, &Scenario::ScenarioDocumentPresenter::viewSettled, this,
@@ -862,6 +860,30 @@ void ConnectionsWidget::goToEnd(int row, bool from)
       QObject::disconnect(*once);
       center();
     });
+  };
+  // A hosted process only shows among the nodes of its host
+  const Process::ProcessModel* host{};
+  if(auto proc = Process::parentProcess(port.data()))
+    if(auto above = qobject_cast<const Process::ProcessModel*>(proc->parent());
+       above && above->asHost())
+      host = above;
+
+  if(host)
+  {
+    if(pres->displayedProcess() != host)
+    {
+      centerOnceSettled();
+      pres->setDisplayedProcess(host);
+    }
+    else
+    {
+      QTimer::singleShot(0, this, center);
+    }
+  }
+  else if(itv && (&pres->displayedInterval() != itv || pres->displayedProcess()))
+  {
+    // Also out of a process shown alone in that interval, which hides the rest
+    centerOnceSettled();
     pres->setDisplayedInterval(const_cast<Scenario::IntervalModel*>(itv));
   }
   else

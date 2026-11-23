@@ -9,6 +9,10 @@
 #include <score/selection/Selection.hpp>
 
 #include <ossia/detail/json.hpp>
+namespace Process
+{
+class LayerPresenter;
+}
 namespace Scenario
 {
 struct Point;
@@ -41,6 +45,13 @@ private:
   void writeJsonToSelectedElements(const rapidjson::Value& obj);
 
   bool isFocusingScenario() const noexcept;
+
+  //! The layer having the focus in the main view, when what is selected is
+  //! its process or in it: it then takes copy, cut, paste and remove first.
+
+  Process::LayerPresenter* focusedLayer() const noexcept;
+  //! Whether the selection is the process shown alone in the main view.
+  bool selectsShownProcess(const score::Document& doc) const;
 
   ScenarioDocumentModel* getScenarioDocModel() const;
   ScenarioDocumentPresenter* getScenarioDocPresenter() const;
