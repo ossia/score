@@ -5,6 +5,10 @@
 #include <State/Expression.hpp>
 
 #include <Process/Dataflow/Port.hpp>
+#include <Process/ProcessHost.hpp>
+
+#include <score/application/ApplicationContext.hpp>
+#include <score/document/DocumentContext.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 
@@ -23,11 +27,11 @@ auto add_value_property(
   addr->set_access(ossia::access_mode::BI);
   return std::make_unique<PropertyWrapper<Property>>(*addr, obj, context);
 }
-class DefaultProcessComponent final : public ProcessComponent
+//! Publishes the exposed controls of a process.
+class ControlsComponentBase : public ProcessComponent
 {
-  COMPONENT_METADATA("0b801b8f-41db-49ca-a396-c26aadf3f1b5")
 public:
-  DefaultProcessComponent(
+  ControlsComponentBase(
       ossia::net::node_base& node, Process::ProcessModel& proc,
       const score::DocumentContext& doc, QObject* parent)
       : ProcessComponent{node, proc, doc, "ProcessComponent", parent}
@@ -36,25 +40,25 @@ public:
 
     connect(
         &proc, &Process::ProcessModel::controlAdded, this,
-        &DefaultProcessComponent::recompute);
+        &ControlsComponentBase::recompute);
     connect(
         &proc, &Process::ProcessModel::controlRemoved, this,
-        &DefaultProcessComponent::recompute);
+        &ControlsComponentBase::recompute);
     connect(
         &proc, &Process::ProcessModel::controlOutletAdded, this,
-        &DefaultProcessComponent::recompute);
+        &ControlsComponentBase::recompute);
     connect(
         &proc, &Process::ProcessModel::controlOutletRemoved, this,
-        &DefaultProcessComponent::recompute);
+        &ControlsComponentBase::recompute);
     connect(
         &proc, &Process::ProcessModel::inletsChanged, this,
-        &DefaultProcessComponent::recompute);
+        &ControlsComponentBase::recompute);
     connect(
         &proc, &Process::ProcessModel::outletsChanged, this,
-        &DefaultProcessComponent::recompute);
+        &ControlsComponentBase::recompute);
   }
 
-  ~DefaultProcessComponent()
+  ~ControlsComponentBase() override
   {
     for(int i = 2, n = m_properties.size(); i < n; i++)
       m_properties[i].get()->clear();
@@ -127,6 +131,87 @@ public:
   }
 };
 
+class DefaultProcessComponent final : public ControlsComponentBase
+{
+  COMPONENT_METADATA("0b801b8f-41db-49ca-a396-c26aadf3f1b5")
+public:
+  using ControlsComponentBase::ControlsComponentBase;
+};
+
+ProcessComponent* makeProcessComponent(
+    ossia::net::node_base& parent, Process::ProcessModel& proc,
+    const score::DocumentContext& doc, QObject* parent_comp);
+
+//! A process hosting others (Nodal, a Javascript process): its own controls,
+//! then its children under "processes", as an interval publishes its own.
+class HostProcessComponent final
+    : public ControlsComponentBase
+    , public Nano::Observer
+{
+  COMPONENT_METADATA("6f0f6b0c-7a52-4cda-9d0a-5d1b8b3c2f41")
+public:
+  HostProcessComponent(
+      ossia::net::node_base& node, Process::ProcessModel& proc,
+      Process::ProcessHost& host, const score::DocumentContext& doc, QObject* parent)
+      : ControlsComponentBase{node, proc, doc, parent}
+      , m_host{host}
+      , m_processesNode{*this->node().create_child("processes")}
+  {
+    auto& children = host.childProcesses();
+    for(auto& child : children)
+      add(child);
+    children.mutable_added.connect<&HostProcessComponent::add>(this);
+    children.removing.connect<&HostProcessComponent::remove>(this);
+  }
+
+  ~HostProcessComponent() override
+  {
+    auto& children = m_host.childProcesses();
+    children.mutable_added.disconnect<&HostProcessComponent::add>(this);
+    children.removing.disconnect<&HostProcessComponent::remove>(this);
+    while(!m_children.empty())
+      remove(*m_children.back().first);
+  }
+
+private:
+  void add(Process::ProcessModel& child)
+  {
+    if(auto comp = makeProcessComponent(m_processesNode, child, system(), this))
+    {
+      child.components().add(comp);
+      m_children.emplace_back(&child, comp);
+    }
+  }
+
+  void remove(const Process::ProcessModel& child)
+  {
+    auto it = ossia::find_if(m_children, [&](auto& p) { return p.first == &child; });
+    if(it == m_children.end())
+      return;
+    auto [model, comp] = *it;
+    m_children.erase(it);
+    model->components().remove(comp);
+  }
+
+  Process::ProcessHost& m_host;
+  ossia::net::node_base& m_processesNode;
+  std::vector<std::pair<Process::ProcessModel*, ProcessComponent*>> m_children;
+};
+
+ProcessComponent* makeProcessComponent(
+    ossia::net::node_base& parent, Process::ProcessModel& proc,
+    const score::DocumentContext& doc, QObject* parent_comp)
+{
+  auto& factories = doc.app.interfaces<ProcessComponentFactoryList>();
+  if(auto factory = factories.factory(proc))
+    return factory->make(parent, proc, doc, parent_comp);
+  if(proc.metadata().getName().isEmpty())
+    return nullptr;
+  if(auto host = proc.asHost())
+    return new HostProcessComponent{parent, proc, *host, doc, parent_comp};
+  return new DefaultProcessComponent{parent, proc, doc, parent_comp};
+}
+
 IntervalBase::IntervalBase(
     ossia::net::node_base& parent, Scenario::IntervalModel& interval,
     const score::DocumentContext& doc, QObject* parent_comp)
@@ -153,11 +238,11 @@ IntervalBase::make(ProcessComponentFactory& factory, Process::ProcessModel& proc
 
 ProcessComponent* IntervalBase::make(Process::ProcessModel& process)
 {
-  if(!process.metadata().getName().isEmpty())
-  {
-    return new DefaultProcessComponent{m_processesNode, process, system(), this};
-  }
-  return nullptr;
+  if(process.metadata().getName().isEmpty())
+    return nullptr;
+  if(auto host = process.asHost())
+    return new HostProcessComponent{m_processesNode, process, *host, system(), this};
+  return new DefaultProcessComponent{m_processesNode, process, system(), this};
 }
 
 bool IntervalBase::removing(
