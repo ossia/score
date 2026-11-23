@@ -74,7 +74,7 @@ DocumentPlugin::ContextData::ContextData(const score::DocumentContext& ctx)
     , context
 {
   {}, ctx, m_created, {}, {}, m_execQueue, m_editionQueue, m_gcQueue, setupContext,
-      execGraph, execState, nullptr
+      execGraph, execState, execParallel, nullptr
 #if(__cplusplus > 201703L) && !defined(_MSC_VER)
       ,
   {
@@ -694,6 +694,7 @@ void DocumentPlugin::makeGraph()
 
   opt.scheduling = ossia::graph_setup_options::StaticFixed;
   execGraph = ossia::make_graph(opt);
+  m_ctxData->execParallel = opt.parallel;
 }
 
 void DocumentPlugin::reload(bool forcePlay, Scenario::IntervalModel& cst)
