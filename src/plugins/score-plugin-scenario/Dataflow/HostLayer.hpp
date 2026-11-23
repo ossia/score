@@ -3,8 +3,12 @@
 #include <Process/LayerView.hpp>
 #include <Process/ZoomHelper.hpp>
 
+#include <Scenario/Document/Interval/FullView/NodeCanvas.hpp>
+
 #include <QPointF>
 #include <QRectF>
+
+#include <vector>
 
 #include <nano_observer.hpp>
 #include <score_plugin_scenario_export.h>
@@ -12,17 +16,27 @@
 #include <verdigris>
 
 class QGraphicsRectItem;
+namespace score
+{
+class EmptyRectItem;
+class SimpleTextItem;
+}
 namespace Dataflow
 {
 class HostedNodes;
+class PortItem;
 
 /**
  * @brief The layer of a process hosting others (Process::ProcessHost): its
  * children as nodes.
  *
- * Nodal's layer. Ctrl-dragging the background selects an area; processes
- * dropped there become children; a double click on it asks for one to add.
- * Where the view is pannable, dragging the background pans the nodes.
+ * Nodal's layer, and the full view of a Javascript process. In a full view,
+ * dragging the background pans, the wheel zooms and a right click opens the
+ * menu of an interval's node view (Scenario::NodeCanvas); Ctrl-dragging
+ * selects an area; processes dropped there become children. Shown alone,
+ * nothing else draws the host's own ports and buttons: its inlets are then on
+ * the left edge, its outlets on the right one, its script and UI buttons at
+ * the top, and the nodes between them.
  */
 class SCORE_PLUGIN_SCENARIO_EXPORT HostView final : public Process::LayerView
 {
@@ -36,12 +50,21 @@ public:
   //! In a slot the nodes stay where they are saved; a full view pans them.
   void setPannable(bool b) noexcept { m_pannable = b; }
   bool pannable() const noexcept { return m_pannable; }
+  //! Nothing of the nodes is drawn out of it, nor clicked
+  void setContentRect(QRectF r);
+  QRectF contentRect() const;
 
   void areaSelectRequested(QRectF area, bool cumulation)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, areaSelectRequested, area, cumulation)
   //! A double click on the background, in the coordinates of the nodes.
   void doubleClicked(QPointF pos)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, doubleClicked, pos)
+
+  void panned(QPointF delta) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, panned, delta)
+  void wheelZoomed(QPointF pos, double steps)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, wheelZoomed, pos, steps)
+  void canvasMenuRequested(QPointF scenePos, QPoint screenPos)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, canvasMenuRequested, scenePos, screenPos)
 
 private:
   void paint_impl(QPainter*) const override;
@@ -50,6 +73,8 @@ private:
   void mouseMoveEvent(QGraphicsSceneMouseEvent* event) override;
   void mouseReleaseEvent(QGraphicsSceneMouseEvent* event) override;
   void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event) override;
+  void contextMenuEvent(QGraphicsSceneContextMenuEvent* event) override;
+  void wheelEvent(QGraphicsSceneWheelEvent* event) override;
 
   void dragEnterEvent(QGraphicsSceneDragDropEvent* event) override;
   void dragLeaveEvent(QGraphicsSceneDragDropEvent* event) override;
@@ -58,6 +83,7 @@ private:
 
   void updateSelectionRectStyle();
 
+  score::EmptyRectItem* m_clip{};
   QGraphicsItem* m_content{};
   QGraphicsRectItem* m_selectionRect{};
   QPointF m_rubberBandOrigin{};
@@ -70,6 +96,7 @@ private:
 
 class SCORE_PLUGIN_SCENARIO_EXPORT HostPresenter final
     : public Process::LayerPresenter
+    , public Scenario::NodeCanvas
     , public Nano::Observer
 {
 public:
@@ -86,15 +113,46 @@ public:
 
   void on_zoomRatioChanged(ZoomRatio) override;
   void parentGeometryChanged() override;
+  //! Its nodes pan there, as a nodal view's; not in a slot, where nothing
+  //! would keep where they went. The host's ports and buttons, which a slot
+  //! has in its header, go on the edges of the view.
+  void setAlone() override;
 
   void on_drop(const QPointF& pos, const QMimeData& mime);
-  //! Asks which process to add, and adds it as a child at `pos`
-  void openProcessPicker(QPointF pos);
+  void openProcessPicker(QPointF pos) override;
   void on_areaSelect(QRectF rect, bool cumulation);
 
+  QObject& canvasObject() noexcept override { return *this; }
+  const std::vector<Process::NodeItem*>& nodeItems() const noexcept override;
+
 private:
+  const IdentifiedObjectAbstract& nodesParent() const noexcept override;
+  bool holdsCable(const Process::Port& src, const Process::Port& snk) const override;
+  void insertSnippet(QPointF nodePos, const QString& path) override;
+  QRectF canvasRect() const override;
+  QPointF viewportCenter() const override;
+  void userMoved() override;
+  void viewportChanged() override;
+  void placeNodes();
+
+  void resetOwnPorts();
+  void layoutOwnPorts();
+
   HostedNodes* m_nodes{};
   const Process::ProcessModel& m_host;
   HostView* m_view{};
+
+  struct OwnPort
+  {
+    PortItem* item{};
+    score::SimpleTextItem* label{};
+  };
+  std::vector<OwnPort> m_inlets, m_outlets;
+  //! In the coordinates of the nodes, what is in the middle of the view
+  QPointF m_center{};
+  bool m_alone{};
+  //! Fits the nodes in the view as they are laid out, until the user pans,
+  //! zooms or clicks
+  bool m_followNodes{true};
 };
 }

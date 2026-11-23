@@ -466,6 +466,168 @@ TEST_CASE("A scenario shown alone is not squeezed", "[integration][ui][gui]")
   });
 }
 
+TEST_CASE("Hosted processes and their hosts show alone", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& js = addProcess(*doc, "Javascript");
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto add = new Scenario::Command::AddChildProcess{
+        js, keyNamed(*doc, "Scenario"), {}, QPointF{}};
+    disp.submit(add);
+    auto& scen = js.asHost()->childProcesses().at(add->processId());
+    spin();
+
+    // A hosted Scenario: its timeline, in the interval its host is in.
+    pres.setDisplayedProcess(&scen);
+    spin(200);
+    CHECK(pres.displayedProcess() == &scen);
+    REQUIRE(fullView(pres));
+    CHECK(fullView(pres)->solo() == &scen);
+    // Root, the host, the hosted process.
+    CHECK(barItems(*doc) == 5);
+
+    // Up: the host, as its children's nodes.
+    pres.goUpALevel();
+    spin();
+    CHECK(pres.displayedProcess() == &js);
+    auto disp_ = ossia::get_if<Scenario::CentralProcessDisplay>(&pres.display());
+    REQUIRE(disp_);
+    CHECK(dynamic_cast<Dataflow::HostPresenter*>(disp_->presenter));
+
+    // The full view button of the hosted process's node: its timeline again.
+    {
+      score::QGraphicsPixmapButton* button{};
+      for(auto item : pres.view().scene().items())
+        if(auto b = dynamic_cast<score::QGraphicsPixmapButton*>(item);
+           b && b->toolTip().startsWith("Full view"))
+          button = b;
+      REQUIRE(button);
+      button->clicked();
+      spin();
+      CHECK(pres.displayedProcess() == &scen);
+      pres.goUpALevel();
+      spin();
+      REQUIRE(pres.displayedProcess() == &js);
+    }
+
+    // Up again: the interval.
+    pres.goUpALevel();
+    spin();
+    CHECK(pres.displayedProcess() == nullptr);
+
+    // The hosted process removed while shown: its host, where it was. Then
+    // the host removed: the interval.
+    pres.setDisplayedProcess(&scen);
+    spin();
+    doc->commandStack().undo();
+    spin();
+    CHECK(js.asHost()->childProcesses().empty());
+    REQUIRE(pres.displayedProcess() == &js);
+    doc->commandStack().undo();
+    spin();
+    CHECK(pres.displayedProcess() == nullptr);
+    CHECK(&pres.displayedInterval() == &score::test::base_interval(*doc));
+  });
+}
+
+namespace
+{
+//! What a node or a slot header drags: the process, its path, and for a node
+//! where it was held.
+std::unique_ptr<QMimeData> dragOf(const Process::ProcessModel& proc, QPointF grab)
+{
+  JSONReader r;
+  r.stream.StartObject();
+  Process::copyProcess(r, proc);
+  r.obj["Path"] = score::IDocument::path(proc);
+  r.obj["Duration"] = 5000.;
+  r.obj["View"] = QStringLiteral("Nodal");
+  r.obj["GrabX"] = grab.x();
+  r.obj["GrabY"] = grab.y();
+  r.stream.EndObject();
+  auto mime = std::make_unique<QMimeData>();
+  mime->setData(score::mime::layerdata(), r.toByteArray());
+  return mime;
+}
+}
+
+TEST_CASE("Drops on a host's nodes", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& js = addProcess(*doc, "Javascript");
+    auto& other = addProcess(*doc, "Javascript");
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto add = new Scenario::Command::AddChildProcess{
+        js, keyNamed(*doc, "Javascript"), {}, QPointF{10, 10}};
+    disp.submit(add);
+    auto& child = js.asHost()->childProcesses().at(add->processId());
+    spin();
+
+    pres.setDisplayedProcess(&js);
+    spin(200);
+    auto shown = ossia::get_if<Scenario::CentralProcessDisplay>(&pres.display());
+    REQUIRE(shown);
+    auto host = dynamic_cast<Dataflow::HostPresenter*>(shown->presenter);
+    REQUIRE(host);
+
+    // A node dragged out of its view and back: it moves where it was dropped,
+    // held by the same point.
+    const auto undos = doc->commandStack().size();
+    host->on_drop({200, 150}, *dragOf(child, {20, 5}));
+    CHECK(child.position() == QPointF{180, 145});
+    CHECK(doc->commandStack().size() == undos + 1);
+
+    // A process of the interval: it moves in once the drop is over, since the
+    // move can remove the layer that took the drop.
+    auto& itv = score::test::base_interval(*doc);
+    const auto otherId = other.id();
+    host->on_drop({50, 60}, *dragOf(other, {0, 0}));
+    CHECK(itv.processes.find(otherId) != itv.processes.end());
+    spin();
+    CHECK(itv.processes.find(otherId) == itv.processes.end());
+    Process::ProcessModel* moved{};
+    for(auto& c : js.asHost()->childProcesses())
+      if(&c != &child)
+        moved = &c;
+    REQUIRE(moved);
+    CHECK(moved->position() == QPointF{50, 60});
+    doc->commandStack().undo();
+    spin();
+    CHECK(itv.processes.find(otherId) != itv.processes.end());
+  });
+}
+
+TEST_CASE("A host's nodes pan when it shows alone, not in a slot", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& nodal = addProcess(*doc, "Nodal");
+    spin(200);
+    auto hostViews = [&] {
+      std::vector<Dataflow::HostView*> res;
+      for(auto item : pres.view().scene().items())
+        if(auto v = dynamic_cast<Dataflow::HostView*>(item))
+          res.push_back(v);
+      return res;
+    };
+    auto inSlot = hostViews();
+    REQUIRE_FALSE(inSlot.empty());
+    for(auto v : inSlot)
+      CHECK_FALSE(v->pannable());
+
+    pres.setDisplayedProcess(&nodal);
+    spin(200);
+    auto alone = hostViews();
+    REQUIRE(alone.size() == 1);
+    CHECK(alone.front()->pannable());
+  });
+}
+
 TEST_CASE("A scenario with both exclusive modes on can turn either off", "[integration][ui][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -495,6 +657,40 @@ TEST_CASE("A scenario with both exclusive modes on can turn either off", "[integ
         buttons, [](const auto* b) { return b->toolTip() == "Exclusive groups"; });
     REQUIRE(groups != buttons.end());
     CHECK((*groups)->statusTip().contains("Each interval then has an Exclusive group"));
+  });
+}
+
+TEST_CASE("Pastes in a process shown alone go in it or nowhere", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& base = score::test::base_interval(*doc);
+    auto& autom = addProcess(*doc, "Automation (float)");
+    auto& js = addProcess(*doc, "Javascript");
+    spin();
+    const auto mime = copy(*doc, autom);
+    const auto processes = base.processes.size();
+    auto& stack = doc->commandStack();
+
+    // Its interval is not drawn: nothing is pasted there.
+    pres.setDisplayedProcess(&autom);
+    spin(200);
+    REQUIRE(pres.displayedProcess() == &autom);
+    const auto commands = stack.size();
+    CHECK(!paste(*doc, *mime));
+    CHECK(base.processes.size() == processes);
+    CHECK(stack.size() == commands);
+
+    // A host takes it among its nodes.
+    pres.setDisplayedProcess(&js);
+    spin(200);
+    REQUIRE(pres.displayedProcess() == &js);
+    const auto children = js.asHost()->childProcesses().size();
+    CHECK(paste(*doc, *mime));
+    spin();
+    CHECK(base.processes.size() == processes);
+    CHECK(js.asHost()->childProcesses().size() == children + 1);
   });
 }
 
@@ -529,6 +725,556 @@ TEST_CASE("A state process shown alone leaves with its state", "[integration][ui
     spin(200);
     CHECK(pres.displayedProcess() == nullptr);
     CHECK(&pres.displayedInterval() == &base);
+  });
+}
+
+namespace
+{
+Dataflow::HostView* hostViewOf(Scenario::ScenarioDocumentPresenter& pres)
+{
+  Dataflow::HostView* view{};
+  for(auto item : pres.view().scene().items())
+    if(auto v = dynamic_cast<Dataflow::HostView*>(item))
+      view = v;
+  return view;
+}
+}
+
+TEST_CASE(
+    "A preset dropped on the background of a host is loaded by it or adds a node",
+    "[integration][ui][gui][preset]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& stack = doc->commandStack();
+    for(const char* kind : {"Javascript", "Nodal"})
+    {
+      INFO(kind);
+      const bool isJs = keyNamed(*doc, kind) == keyNamed(*doc, "Javascript");
+      auto& host = addProcess(*doc, kind);
+      auto& children = host.asHost()->childProcesses();
+      const auto addNode = [&](const char* name, QPointF pos) -> Process::ProcessModel& {
+        auto add = new Scenario::Command::AddChildProcess{
+            host, keyNamed(*doc, name), {}, pos};
+        CommandDispatcher<>{doc->context().commandStack}.submit(add);
+        return children.at(add->processId());
+      };
+
+      // What the host saved with one node; then it has two
+      auto& first = addNode("Automation (float)", {10., 10.});
+      auto automPreset = first.savePreset();
+      automPreset.name = "My curve";
+      const auto hostPreset = host.savePreset();
+      addNode("Automation (float)", {10., 200.});
+      REQUIRE(children.size() == 2);
+
+      pres.setDisplayedProcess(&host);
+      spin(200);
+      REQUIRE(pres.displayedProcess() == &host);
+      auto view = hostViewOf(pres);
+      REQUIRE(view);
+      auto& scene = pres.view().scene();
+
+      // Away from the nodes, the ports and the buttons
+      const QPointF background{
+          view->boundingRect().width() * 0.75, view->boundingRect().height() * 0.75};
+      for(auto item : scene.items(view->mapToScene(background)))
+        REQUIRE(!view->content()->isAncestorOf(item));
+      const QPointF expected = view->content()->mapFromParent(background);
+
+      const auto dropAt = [&](QPointF scenePos, const Process::Preset& preset) {
+        QMimeData mime;
+        mime.setData(score::mime::processpreset(), preset.toJson());
+        for(auto type : {QEvent::GraphicsSceneDragEnter, QEvent::GraphicsSceneDragMove,
+                         QEvent::GraphicsSceneDrop})
+        {
+          QGraphicsSceneDragDropEvent ev{type};
+          ev.setScenePos(scenePos);
+          ev.setMimeData(&mime);
+          ev.setPossibleActions(Qt::CopyAction);
+          ev.setProposedAction(Qt::CopyAction);
+          ev.setDropAction(Qt::CopyAction);
+          QApplication::sendEvent(&scene, &ev);
+        }
+        spin();
+      };
+      const auto drop = [&](const Process::Preset& preset) {
+        dropAt(view->mapToScene(background), preset);
+      };
+
+      // Of another process, and of the other kind of host: a node there, named
+      // after the preset, in one undo step
+      auto otherHost = addProcess(*doc, isJs ? "Nodal" : "Javascript").savePreset();
+      otherHost.name = "Other host";
+      for(const auto& preset : {automPreset, otherHost})
+      {
+        const auto undos = stack.undoable().size();
+        drop(preset);
+        REQUIRE(children.size() == 3);
+        CHECK(stack.undoable().size() == undos + 1);
+        Process::ProcessModel* added{};
+        for(auto& c : children)
+          if(c.metadata().getName() == preset.name)
+            added = &c;
+        REQUIRE(added);
+        CHECK(added->concreteKey() == preset.key.key);
+        CHECK(QLineF{added->position(), expected}.length() < 1.);
+        stack.undo();
+        spin();
+        CHECK(children.size() == 2);
+        stack.redo();
+        spin();
+        CHECK(children.size() == 3);
+        stack.undo();
+        spin();
+      }
+
+      // Of the host's own kind, on a node: for that node, not the host
+      {
+        const auto firstId = first.id();
+        Process::NodeItem* node{};
+        for(auto item : scene.items())
+          if(auto n = dynamic_cast<Process::NodeItem*>(item); n && &n->model() == &first)
+            node = n;
+        REQUIRE(node);
+        // What it shows inside takes drops of its own: find where the node does
+        const auto bounds = node->sceneBoundingRect();
+        std::optional<QPointF> onNode, inside;
+        for(qreal y = bounds.top() + 1.; y < bounds.bottom(); y += 2.)
+        {
+          const QPointF at{bounds.center().x(), y};
+          for(auto item : scene.items(at))
+          {
+            if(!item->acceptDrops())
+              continue;
+            auto& where = item == node ? onNode : inside;
+            if((item == node || node->isAncestorOf(item)) && !where)
+              where = at;
+            break;
+          }
+        }
+        REQUIRE(onNode);
+        const auto undos = stack.undoable().size();
+        if(inside)
+        {
+          dropAt(*inside, hostPreset);
+          CHECK(stack.undoable().size() == undos);
+          CHECK(children.size() == 2);
+          CHECK(children.find(firstId) != children.end());
+        }
+        dropAt(*onNode, hostPreset);
+        CHECK(stack.undoable().size() == undos + 1);
+        CHECK(children.size() == 2);
+        CHECK(children.find(firstId) == children.end());
+        int ofHostKind = 0;
+        for(const Process::ProcessModel& c : children)
+          ofHostKind += c.concreteKey() == host.concreteKey();
+        CHECK(ofHostKind == 1);
+        stack.undo();
+        spin();
+        REQUIRE(children.size() == 2);
+        CHECK(children.find(firstId) != children.end());
+      }
+
+      // Of the host's own kind: one more inside
+      const auto undos = stack.undoable().size();
+      const auto ofHostKind = [&] {
+        int n = 0;
+        for(const Process::ProcessModel& c : children)
+          n += c.concreteKey() == host.concreteKey();
+        return n;
+      };
+      drop(hostPreset);
+      CHECK(stack.undoable().size() == undos + 1);
+      CHECK(children.size() == 3);
+      CHECK(ofHostKind() == 1);
+      stack.undo();
+      spin();
+      CHECK(children.size() == 2);
+
+      // With Ctrl, a menu asks
+      if(!score::test::popups_open_on_synthesized_input())
+        continue;
+      const auto dropWithCtrl = [&](const QString& entry) {
+        const score::test::HeldCtrl ctrl;
+        score::test::MenuDriver menu;
+        menu.answer = [&](QMenu& m) {
+          entry.isEmpty() ? score::test::press_escape(m) : score::test::click(m, entry);
+        };
+        drop(hostPreset);
+        CHECK(menu.shown == 1);
+        CHECK(
+            menu.items
+            == QStringList{"Add it inside", "Replace the content of this one"});
+      };
+      dropWithCtrl({});
+      CHECK(stack.undoable().size() == undos);
+      CHECK(children.size() == 2);
+
+      dropWithCtrl("Add it inside");
+      CHECK(stack.undoable().size() == undos + 1);
+      CHECK(children.size() == 3);
+      CHECK(ofHostKind() == 1);
+      stack.undo();
+      spin();
+
+      dropWithCtrl("Replace the content of this one");
+      CHECK(stack.undoable().size() == undos + 1);
+      if(!isJs)
+        CHECK(children.size() == 1);
+      CHECK(ofHostKind() == 0);
+      stack.undo();
+      spin();
+      CHECK(children.size() == 2);
+    }
+  });
+}
+
+TEST_CASE(
+    "Double-clicking the background of a host shown alone asks for a process to add there",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    for(const char* kind : {"Javascript", "Nodal"})
+    {
+      auto& host = addProcess(*doc, kind);
+      spin();
+      pres.setDisplayedProcess(&host);
+      spin(200);
+      REQUIRE(pres.displayedProcess() == &host);
+      auto view = hostViewOf(pres);
+      REQUIRE(view);
+
+      const QPointF at = view->boundingRect().center();
+      const QPointF expected = view->content()->mapFromParent(at);
+      const auto key = keyNamed(*doc, "Javascript");
+      auto& gv = pres.view().view();
+      auto vp = gv.viewport();
+      const QPointF pt = gv.mapFromScene(view->mapToScene(at));
+      const QPointF global = vp->mapToGlobal(pt);
+      auto send = [&](QEvent::Type type, Qt::MouseButtons buttons) {
+        QMouseEvent ev{type, pt, global, Qt::LeftButton, buttons, Qt::NoModifier};
+        QApplication::sendEvent(vp, &ev);
+      };
+      send(QEvent::MouseButtonPress, Qt::LeftButton);
+      send(QEvent::MouseButtonRelease, Qt::NoButton);
+      send(QEvent::MouseButtonDblClick, Qt::LeftButton);
+      send(QEvent::MouseButtonRelease, Qt::NoButton);
+      spin(100);
+
+      // What typing a process's name in the picker and Return do
+      auto picker = dynamic_cast<Library::ProcessPicker*>(QApplication::activePopupWidget());
+      REQUIRE(picker);
+      picker->setSearch(
+          ctx.interfaces<Process::ProcessFactoryList>().get(key)->prettyName());
+      REQUIRE(picker->accept());
+      spin(100);
+
+      auto& children = host.asHost()->childProcesses();
+      REQUIRE(children.size() == 1);
+      CHECK(QLineF{children.begin()->position(), expected}.length() < 1.);
+
+      // One undo step
+      doc->commandStack().undo();
+      CHECK(children.size() == 0);
+
+      pres.goUpALevel();
+      spin(200);
+    }
+  });
+}
+
+TEST_CASE(
+    "A host shown alone has its own ports on its edges and its buttons",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& js = addProcess(*doc, "Javascript");
+    REQUIRE(!js.inlets().empty());
+    REQUIRE(!js.outlets().empty());
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto add = new Scenario::Command::AddChildProcess{
+        js, keyNamed(*doc, "Javascript"), {}, QPointF{200, 120}};
+    disp.submit(add);
+    auto& child = js.asHost()->childProcesses().at(add->processId());
+
+    // From the child to the script
+    auto& dm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+    const auto id = getStrongId(dm.cables);
+    disp.submit<Dataflow::CreateCable>(
+        dm, id, Process::CableType::ImmediateGlutton, *child.outlets()[0],
+        *js.inlets()[0]);
+    spin();
+
+    pres.setDisplayedProcess(&js);
+    spin(300);
+    auto view = hostViewOf(pres);
+    REQUIRE(view);
+
+    auto itemOf = [&](const Process::Port& port) -> Dataflow::PortItem* {
+      Dataflow::PortItem* res{};
+      for(auto item : pres.view().scene().items())
+        if(auto pi = qgraphicsitem_cast<Dataflow::PortItem*>(item);
+           pi && &pi->port() == &port)
+        {
+          // One item for a port: cables end on it
+          CHECK(res == nullptr);
+          res = pi;
+        }
+      return res;
+    };
+    const QRectF bounds = view->sceneBoundingRect();
+    auto in = itemOf(*js.inlets()[0]);
+    auto out = itemOf(*js.outlets()[0]);
+    REQUIRE(in);
+    REQUIRE(out);
+    CHECK(in->isVisible());
+    CHECK(out->isVisible());
+    CHECK(bounds.contains(in->sceneBoundingRect()));
+    CHECK(bounds.contains(out->sceneBoundingRect()));
+    CHECK(in->sceneBoundingRect().center().x() < bounds.left() + 30.);
+    CHECK(out->sceneBoundingRect().center().x() > bounds.right() - 30.);
+    // They stay there when the nodes are panned
+    CHECK(view->content()->isAncestorOf(in) == false);
+
+    Dataflow::CableItem* cable{};
+    for(auto item : pres.view().scene().items())
+      if(auto ci = qgraphicsitem_cast<Dataflow::CableItem*>(item);
+         ci && ci->model().id() == id)
+        cable = ci;
+    REQUIRE(cable);
+    CHECK(cable->isVisible());
+    CHECK(cable->source() != nullptr);
+    CHECK(cable->target() == in);
+
+    // The script editor's button, which a slot has in its header
+    int buttons = 0;
+    for(auto item : view->childItems())
+      if(dynamic_cast<score::QGraphicsPixmapToggle*>(item))
+        buttons++;
+    CHECK(buttons >= 1);
+
+    // In a slot the header shows the ports: the layer does not repeat them
+    pres.goUpALevel();
+    spin(300);
+    itemOf(*js.inlets()[0]);
+  });
+}
+
+namespace
+{
+//! What a double-click on a process of the library sends.
+void libraryDoubleClick(
+    const score::GUIApplicationContext& ctx, score::Document& doc, const QString& name)
+{
+  auto panel = ctx.findPanel<Library::ProcessPanel>();
+  REQUIRE(panel);
+  Library::ProcessData dat;
+  dat.key = keyNamed(doc, name);
+  dat.prettyName = name;
+  panel->processWidget().processView().doubleClicked(dat);
+}
+}
+
+TEST_CASE(
+    "A library double-click adds to what is selected in a process shown alone",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& base = score::test::base_interval(*doc);
+    auto& js = addProcess(*doc, "Javascript");
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto add = new Scenario::Command::AddChildProcess{
+        js, keyNamed(*doc, "Scenario"), {}, QPointF{}};
+    disp.submit(add);
+    auto& scen = safe_cast<Scenario::ProcessModel&>(
+        js.asHost()->childProcesses().at(add->processId()));
+    Scenario::IntervalModel* box{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      box = &m.createBox(scen, TimeVal::fromMsecs(500), TimeVal::fromMsecs(3000), 0.2);
+      m.commit();
+    }
+    spin();
+    const auto inBase = base.processes.size();
+
+    // A scenario hosted by a script: shown alone is the only way to edit it.
+    pres.setDisplayedProcess(&scen);
+    spin(200);
+    REQUIRE(pres.displayedProcess() == &scen);
+
+    // Nothing of it selected: nothing is added out of sight.
+    libraryDoubleClick(ctx, *doc, "Automation (float)");
+    spin();
+    CHECK(base.processes.size() == inBase);
+    CHECK(box->processes.size() == 0);
+
+    // One of its boxes selected: the process goes in it.
+    doc->context().selectionStack.pushNewSelection(Selection{box});
+    spin();
+    libraryDoubleClick(ctx, *doc, "Automation (float)");
+    spin();
+    CHECK(box->processes.size() == 1);
+    CHECK(base.processes.size() == inBase);
+    REQUIRE(pres.displayedProcess() == &scen);
+    pres.goUpALevel();
+    spin();
+
+    // A host shown alone: after the selected child, cabled to it.
+    auto addChild = new Scenario::Command::AddChildProcess{
+        js, keyNamed(*doc, "Javascript"), {}, QPointF{300, 200}};
+    disp.submit(addChild);
+    auto& child = js.asHost()->childProcesses().at(addChild->processId());
+    pres.setDisplayedProcess(&js);
+    spin(200);
+    REQUIRE(pres.displayedProcess() == &js);
+    auto& children = js.asHost()->childProcesses();
+    const auto before = children.size();
+    REQUIRE(!child.outlets().empty());
+    doc->context().selectionStack.pushNewSelection(Selection{&child});
+    spin();
+    libraryDoubleClick(ctx, *doc, "Javascript");
+    spin();
+    REQUIRE(children.size() == before + 1);
+    CHECK(base.processes.size() == inBase);
+    Process::ProcessModel* added{};
+    for(auto& c : children)
+      if(&c != &child && &c != &scen)
+        added = &c;
+    REQUIRE(added);
+    CHECK(added->position().y() == child.position().y());
+    CHECK(added->position().x() > child.position().x());
+    CHECK(child.outlets()[0]->cables().size() == 1);
+
+    // The host itself selected, as when it has just been shown: appended.
+    doc->context().selectionStack.pushNewSelection(Selection{&js});
+    spin();
+    libraryDoubleClick(ctx, *doc, "Javascript");
+    spin();
+    CHECK(children.size() == before + 2);
+    CHECK(base.processes.size() == inBase);
+  });
+}
+
+TEST_CASE(
+    "Going up from a box of a hosted scenario shows the scenario, then its host",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& base = score::test::base_interval(*doc);
+    Scenario::ProcessModel* top{};
+    for(auto& p : base.processes)
+      if(auto s = qobject_cast<Scenario::ProcessModel*>(&p))
+        top = s;
+    REQUIRE(top);
+    auto& js = addProcess(*doc, "Javascript");
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto add = new Scenario::Command::AddChildProcess{
+        js, keyNamed(*doc, "Scenario"), {}, QPointF{}};
+    disp.submit(add);
+    auto& scen = safe_cast<Scenario::ProcessModel&>(
+        js.asHost()->childProcesses().at(add->processId()));
+    Scenario::IntervalModel* hosted{};
+    Scenario::IntervalModel* plain{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      hosted = &m.createBox(scen, TimeVal::fromMsecs(500), TimeVal::fromMsecs(3000), 0.2);
+      plain = &m.createBox(*top, TimeVal::fromMsecs(500), TimeVal::fromMsecs(3000), 0.2);
+      m.commit();
+    }
+    spin();
+
+    // A box of the root scenario: the scenario is not a step, as it shows in
+    // its interval.
+    pres.setDisplayedInterval(plain);
+    spin(100);
+    REQUIRE(&pres.displayedInterval() == plain);
+    CHECK(barItems(*doc) == 3);
+    pres.goUpALevel();
+    spin(100);
+    CHECK(pres.displayedProcess() == nullptr);
+    CHECK(&pres.displayedInterval() == &base);
+
+    // A box of the hosted scenario: root, host, scenario, box.
+    pres.setDisplayedInterval(hosted);
+    spin(100);
+    REQUIRE(&pres.displayedInterval() == hosted);
+    CHECK(barItems(*doc) == 7);
+
+    pres.goUpALevel();
+    spin(100);
+    CHECK(pres.displayedProcess() == &scen);
+    CHECK(barItems(*doc) == 5);
+    pres.goUpALevel();
+    spin(100);
+    CHECK(pres.displayedProcess() == &js);
+    pres.goUpALevel();
+    spin(100);
+    CHECK(pres.displayedProcess() == nullptr);
+    CHECK(&pres.displayedInterval() == &base);
+
+    // The scenario's step in the bar shows it alone.
+    pres.setDisplayedInterval(hosted);
+    spin(100);
+    auto bar = qobject_cast<Scenario::AddressBarWidget*>(
+        doc->view()->centralViews().navigationWidget());
+    REQUIRE(bar);
+    bar->processSelected(&scen);
+    spin(100);
+    CHECK(pres.displayedProcess() == &scen);
+
+    // One goes up step by step, the other to an interval.
+    const auto text = [&]<typename T>(T*) {
+      return ctx.actions.action<T>().action()->text().remove('&');
+    };
+    CHECK(text((Actions::GoToParent*)nullptr) == "Up one level");
+    CHECK(text((Actions::LevelUp*)nullptr) == "Up to the interval");
+    pres.setDisplayedInterval(hosted);
+    spin(100);
+    ctx.actions.action<Actions::LevelUp>().action()->trigger();
+    spin(100);
+    CHECK(pres.displayedProcess() == nullptr);
+    CHECK(&pres.displayedInterval() == &base);
+    pres.setDisplayedProcess(&scen);
+    spin(100);
+    ctx.actions.action<Actions::LevelUp>().action()->trigger();
+    spin(100);
+    CHECK(pres.displayedProcess() == nullptr);
+    CHECK(&pres.displayedInterval() == &base);
+
+    pres.setDisplayedInterval(hosted);
+    spin(100);
+    auto& gv = pres.view().view();
+    if(score::test::showAndActivate(*gv.window()))
+    {
+      gv.setFocus();
+      REQUIRE(QApplication::focusWidget() == &gv);
+      ctx.actions.action<Actions::GoToParent>().action()->trigger();
+      spin(100);
+      CHECK(pres.displayedProcess() == &scen);
+    }
+
+    // The scenario removed while shown, and something else shown before the
+    // view settles: that stays.
+    pres.setDisplayedProcess(&scen);
+    spin(100);
+    REQUIRE(pres.displayedProcess() == &scen);
+    disp.submit(new Scenario::Command::RemoveChildProcess{js, scen});
+    pres.setDisplayedInterval(plain);
+    spin(200);
+    CHECK(pres.displayedProcess() == nullptr);
+    CHECK(&pres.displayedInterval() == plain);
   });
 }
 
@@ -657,6 +1403,76 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "The play line of an interval that can last longer is where it plays",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& base = score::test::base_interval(*doc);
+    Scenario::ProcessModel* top{};
+    for(auto& p : base.processes)
+      if(auto s = qobject_cast<Scenario::ProcessModel*>(&p))
+        top = s;
+    REQUIRE(top);
+    Scenario::IntervalModel* box{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      box = &m.createBox(*top, TimeVal::fromMsecs(500), TimeVal::fromMsecs(4500), 0.2);
+      m.commit();
+    }
+    auto& dur = box->duration;
+    dur.setRigid(false);
+    dur.setMinDuration(dur.defaultDuration() * 0.5);
+    dur.setMaxDuration(dur.defaultDuration() * 2.);
+    dur.setMaxInfinite(false);
+    auto& js = [&]() -> Process::ProcessModel& {
+      CommandDispatcher<> disp{doc->context().commandStack};
+      const auto key = keyNamed(*doc, "Javascript");
+      disp.submit<Scenario::Command::AddOnlyProcessToInterval>(*box, key, QString{}, QPointF{});
+      return *box->processes.begin();
+    }();
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto add = new Scenario::Command::AddChildProcess{
+        js, keyNamed(*doc, "Scenario"), {}, QPointF{}};
+    disp.submit(add);
+    auto& scen = js.asHost()->childProcesses().at(add->processId());
+    spin(100);
+
+    auto& gv = pres.view().view();
+    auto lineAtNominalEnd = [&] {
+      REQUIRE(gv.currentView);
+      const auto line = gv.timebarX();
+      REQUIRE(line);
+      const double end
+          = gv.currentView->mapToScene(gv.currentView->defaultWidth(), 0.).x();
+      CHECK(std::abs(*line - end) < 1.);
+    };
+
+    // The interval, as far in as its nominal duration: half of what it can last.
+    pres.setDisplayedInterval(box);
+    // A box of nodes opens as nodes
+    pres.setNodalMode(false);
+    spin(200);
+    pres.startTimeBar();
+    dur.setPlayPercentage(0.5);
+    lineAtNominalEnd();
+
+    // A process it hosts, shown alone, as far in its own time.
+    dur.setPlayPercentage(0.1);
+    pres.setDisplayedProcess(&scen);
+    spin(300);
+    REQUIRE(pres.displayedProcess() == &scen);
+    pres.startTimeBar();
+    js.asHost()->setChildDate(scen, dur.defaultDuration());
+    lineAtNominalEnd();
+    js.asHost()->setChildDate(scen, std::nullopt);
+    pres.stopTimeBar();
+  });
+}
+
+TEST_CASE(
     "A process with a time axis shown alone fits the view, in the minimap too, and "
     "does not snap to what is hidden",
     "[integration][ui][gui]")
@@ -714,5 +1530,296 @@ TEST_CASE(
     pres.goUpALevel();
     spin(200);
     CHECK(scenarioInMinimap());
+  });
+}
+
+TEST_CASE(
+    "A node let go past the edge of its view does not start a drag",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& js = addProcess(*doc, "Javascript");
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto add = new Scenario::Command::AddChildProcess{
+        js, keyNamed(*doc, "Javascript"), {}, QPointF{200, 120}};
+    disp.submit(add);
+    auto& child = js.asHost()->childProcesses().at(add->processId());
+    auto& gv = pres.view().view();
+    gv.window()->resize(1400, 900);
+    gv.window()->show();
+    spin(100);
+    pres.setDisplayedProcess(&js);
+    spin(300);
+
+    Process::NodeItem* node{};
+    for(auto item : pres.view().scene().items())
+      if(auto n = qgraphicsitem_cast<Process::NodeItem*>(item); n && &n->model() == &child)
+        node = n;
+    REQUIRE(node);
+
+    auto& vp = *gv.viewport();
+    const QRectF box = node->sceneBoundingRect();
+    const QPoint grab = gv.mapFromScene(QPointF{box.center().x(), box.top() + 6.});
+    REQUIRE(vp.rect().contains(grab));
+
+    // What a drag that started would leave waiting for its drop
+    bool dragged = false;
+    QTimer watch;
+    QObject::connect(&watch, &QTimer::timeout, [&] {
+      if(!vp.findChildren<QDrag*>().empty())
+      {
+        dragged = true;
+        QDrag::cancel();
+      }
+    });
+    watch.start(20);
+
+    using score::test::mouseEvent;
+    const QPointF before = child.position();
+    mouseEvent(vp, QEvent::MouseButtonPress, grab, Qt::LeftButton, Qt::LeftButton, {});
+    const QPoint inside = grab + QPoint{30, 20};
+    mouseEvent(vp, QEvent::MouseMove, inside, Qt::NoButton, Qt::LeftButton, {});
+    // No move seen on the way out: the button comes up beyond the view.
+    const QPoint outside{-40, grab.y()};
+    mouseEvent(vp, QEvent::MouseButtonRelease, outside, Qt::LeftButton, Qt::NoButton, {});
+    spin(200);
+    watch.stop();
+
+    CHECK(!dragged);
+    // It stays where it was last moved to, in sight
+    CHECK(child.position() == before + QPointF{30, 20});
+    CHECK(js.asHost()->childProcesses().size() == 1);
+  });
+}
+
+namespace
+{
+//! What right-clicking the view at `scenePos` offers
+QStringList menuAt(Scenario::ScenarioDocumentPresenter& pres, QPointF scenePos)
+{
+  QStringList res;
+  auto& gv = pres.view().view();
+  const QPoint pt = gv.mapFromScene(scenePos);
+  QTimer::singleShot(50, [&] {
+    if(auto menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
+    {
+      for(auto act : menu->actions())
+        if(!act->isSeparator())
+          res.push_back(act->text());
+      menu->close();
+    }
+  });
+  QContextMenuEvent ev{
+      QContextMenuEvent::Mouse, pt, gv.viewport()->mapToGlobal(pt)};
+  QApplication::sendEvent(gv.viewport(), &ev);
+  spin(150);
+  return res;
+}
+
+void escape(Scenario::ScenarioDocumentPresenter& pres)
+{
+  QKeyEvent press{QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier};
+  QApplication::sendEvent(&pres.view().view(), &press);
+  QKeyEvent release{QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier};
+  QApplication::sendEvent(&pres.view().view(), &release);
+  spin(100);
+}
+}
+
+TEST_CASE(
+    "A host shown alone has the tools and the menu of the nodes of an interval",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    for(const char* kind : {"Javascript", "Nodal"})
+    {
+      INFO(kind);
+      auto& host = addProcess(*doc, kind);
+      CommandDispatcher<> disp{doc->context().commandStack};
+      // Far from the origin, and further apart than the view is wide
+      for(const QPointF pos : {QPointF{2000., 1500.}, QPointF{6000., 3000.}})
+        disp.submit(new Scenario::Command::AddChildProcess{
+            host, keyNamed(*doc, "Javascript"), {}, pos});
+      pres.setDisplayedProcess(&host);
+      spin(300);
+      auto view = hostViewOf(pres);
+      REQUIRE(view);
+      auto canvas = pres.nodeCanvas();
+      REQUIRE(canvas);
+      CHECK(&canvas->nodeContainer() == view->content());
+
+      // Opens with all of its nodes in sight
+      const QRectF room = view->mapRectToScene(view->contentRect());
+      REQUIRE(canvas->nodeItems().size() == 2);
+      for(auto node : canvas->nodeItems())
+        CHECK(room.contains(node->sceneBoundingRect().center()));
+
+      // The buttons
+      const auto undos = doc->commandStack().undoable().size();
+      auto& zoomTools = pres.view().zoomTools();
+      CHECK(!zoomTools.isHidden());
+      int shown = 0;
+      for(auto act : zoomTools.actions())
+        shown += act->isVisible() && !act->isSeparator();
+      const double fitted = canvas->zoom();
+      const QRectF before = view->contentRect(), nodesBefore = canvas->enclosingRect();
+      pres.view().keyboardZoom(1);
+      CHECK(canvas->zoom() > fitted);
+      pres.recenter();
+      INFO(before.width() << "x" << before.height() << " then "
+                          << view->contentRect().width() << "x"
+                          << view->contentRect().height() << "; nodes "
+                          << nodesBefore.width() << "x" << nodesBefore.height() << " then "
+                          << canvas->enclosingRect().width() << "x"
+                          << canvas->enclosingRect().height() << "; zoom " << fitted
+                          << " then " << canvas->zoom());
+      CHECK(std::abs(canvas->zoom() - fitted) < 0.01);
+      CHECK(doc->commandStack().undoable().size() == undos);
+      CHECK(ossia::any_of(pres.view().view().findChildren<QWidget*>(), [](QWidget* w) {
+        return dynamic_cast<Scenario::NodalOverview*>(w);
+      }));
+
+      // The menu, on the background
+      const auto background
+          = view->mapToScene(view->contentRect().bottomLeft() + QPointF{20., -20.});
+      doc->context().selectionStack.deselect();
+      auto ofHost = menuAt(pres, background);
+      CHECK(!ofHost.empty());
+
+      pres.goUpALevel();
+      spin(100);
+      pres.setNodalMode(true);
+      spin(200);
+      int ofInterval = 0;
+      for(auto act : zoomTools.actions())
+        ofInterval += act->isVisible() && !act->isSeparator();
+      CHECK(shown == ofInterval);
+      auto nodal = pres.nodeCanvas();
+      REQUIRE(nodal);
+      auto& gv = pres.view().view();
+      doc->context().selectionStack.deselect();
+      auto expected
+          = menuAt(pres, gv.mapToScene(QPoint{20, gv.viewport()->height() - 40}));
+      INFO(ofHost.join(", ").toStdString());
+      INFO(expected.join(", ").toStdString());
+      // Recording makes an interval's processes
+      expected.removeIf([](const QString& t) { return t.contains("Record"); });
+      CHECK(ofHost == expected);
+      pres.setNodalMode(false);
+      spin(100);
+    }
+  });
+}
+
+TEST_CASE("A snippet goes in the host shown alone", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& js = addProcess(*doc, "Javascript");
+    const auto kind = keyNamed(*doc, "Javascript");
+    CommandDispatcher<> disp{doc->context().commandStack};
+    std::vector<Process::ProcessModel*> made;
+    for(double x : {0., 400.})
+    {
+      auto add = new Scenario::Command::AddChildProcess{js, kind, {}, QPointF{x, 0.}};
+      disp.submit(add);
+      made.push_back(&js.asHost()->childProcesses().at(add->processId()));
+    }
+    auto& dm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+    disp.submit<Dataflow::CreateCable>(
+        dm, getStrongId(dm.cables), Process::CableType::ImmediateGlutton,
+        *made[0]->outlets()[0], *made[1]->inlets()[0]);
+
+    JSONReader r;
+    r.stream.StartObject();
+    Process::copyProcesses(
+        r, std::vector<const Process::ProcessModel*>{made[0], made[1]}, doc->context());
+    r.stream.EndObject();
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const auto file = Scenario::writeSnippet(r.toByteArray(), dir.path(), "Two", nullptr);
+    REQUIRE(file);
+
+    auto& stack = doc->commandStack();
+    const auto undos = stack.undoable().size();
+    REQUIRE(Scenario::insertSnippetInHost(
+        doc->context(), js, QPointF{1000., 1000.}, *file));
+    CHECK(stack.undoable().size() == undos + 1);
+    auto& children = js.asHost()->childProcesses();
+    CHECK(children.size() == 4);
+    REQUIRE(dm.cables.size() == 2);
+    // The copies are wired to each other, not to what was copied
+    int between = 0;
+    for(const Process::Cable& cable : dm.cables)
+    {
+      auto src = Process::parentProcess(&cable.source().find(doc->context()));
+      auto snk = Process::parentProcess(&cable.sink().find(doc->context()));
+      between += !ossia::contains(made, src) && !ossia::contains(made, snk) && src != snk;
+    }
+    CHECK(between == 1);
+    stack.undo();
+    CHECK(children.size() == 2);
+    CHECK(dm.cables.size() == 1);
+    stack.redo();
+    CHECK(children.size() == 4);
+    CHECK(dm.cables.size() == 2);
+  });
+}
+
+TEST_CASE(
+    "The names of the ports of a host shown alone are beside them, away from the nodes",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& js = addProcess(*doc, "Javascript");
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Scenario::Command::AddChildProcess{
+            js, keyNamed(*doc, "Javascript"), {}, QPointF{}});
+    pres.setDisplayedProcess(&js);
+    spin(300);
+    auto view = hostViewOf(pres);
+    REQUIRE(view);
+
+    std::vector<Dataflow::PortItem*> ports;
+    std::vector<QRectF> names;
+    for(auto item : view->childItems())
+    {
+      if(auto port = qgraphicsitem_cast<Dataflow::PortItem*>(item))
+        ports.push_back(port);
+      else if(auto text = dynamic_cast<score::SimpleTextItem*>(item))
+        names.push_back(text->mapRectToParent(text->boundingRect()));
+    }
+    REQUIRE(names.size() >= 2);
+    REQUIRE(ports.size() == names.size());
+    const QRectF nodes = view->contentRect();
+    CHECK(nodes.width() > view->width() / 2.);
+    for(const auto& name : names)
+    {
+      CHECK(!name.intersects(nodes));
+      CHECK(ossia::any_of(ports, [&](Dataflow::PortItem* port) {
+        const auto circle = port->mapRectToParent(port->drawnRect());
+        return std::abs(circle.center().y() - name.center().y()) <= 1.
+               && !circle.intersects(name);
+      }));
+    }
+
+    // Panned under them, a node is not drawn there, nor clicked
+    auto canvas = pres.nodeCanvas();
+    REQUIRE(canvas);
+    REQUIRE(canvas->nodeItems().size() == 1);
+    auto node = canvas->nodeItems().front();
+    const QPointF name = view->mapToScene(names.front().center());
+    canvas->panBy(name - node->sceneBoundingRect().center());
+    CHECK(node->sceneBoundingRect().contains(name));
+    for(auto item : pres.view().scene().items(name))
+      CHECK(!node->isAncestorOf(item));
   });
 }

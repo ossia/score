@@ -16,6 +16,7 @@ struct DocumentContext;
 namespace Process
 {
 class Cable;
+class ProcessModel;
 }
 namespace Scenario
 {
@@ -64,6 +65,12 @@ SCORE_PLUGIN_SCENARIO_EXPORT
 bool insertSnippetInInterval(
     const score::DocumentContext& ctx, const IntervalModel& interval, QPointF nodePos,
     const QString& path);
+
+//! As insertSnippetInInterval, in the node view of a process that hosts others.
+SCORE_PLUGIN_SCENARIO_EXPORT
+bool insertSnippetInHost(
+    const score::DocumentContext& ctx, const Process::ProcessModel& host,
+    QPointF nodePos, const QString& path);
 
 //! The snippet at `path` put on `cable`, in the interval of its source: its
 //! processes at `nodePos`, or in between the two ends when there is none.
