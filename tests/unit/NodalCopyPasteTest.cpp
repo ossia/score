@@ -7,13 +7,13 @@
 
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Automation/AutomationModel.hpp>
 #include <Media/Step/Model.hpp>
-#include <Nodal/Commands.hpp>
 #include <Nodal/Process.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -58,15 +58,15 @@ TEST_CASE(
     }
     REQUIRE(nodal);
     CommandDispatcher<> disp{doc->context().commandStack};
-    disp.submit(new Nodal::CreateNode{
-        *nodal, QPointF{0., 0.}, Metadata<ConcreteKey_k, Automation::ProcessModel>::get(),
-        {}, Id<Process::ProcessModel>{1}});
-    disp.submit(new Nodal::CreateNode{
-        *nodal, QPointF{300., 0.}, Metadata<ConcreteKey_k, Media::Step::Model>::get(), {},
-        Id<Process::ProcessModel>{2}});
-    disp.submit(new Nodal::CreateNode{
-        *nodal, QPointF{600., 0.}, Metadata<ConcreteKey_k, Media::Step::Model>::get(), {},
-        Id<Process::ProcessModel>{3}});
+    disp.submit(new Scenario::Command::AddChildProcess{
+        *nodal, Metadata<ConcreteKey_k, Automation::ProcessModel>::get(), {},
+        QPointF{0., 0.}, Id<Process::ProcessModel>{1}});
+    disp.submit(new Scenario::Command::AddChildProcess{
+        *nodal, Metadata<ConcreteKey_k, Media::Step::Model>::get(), {},
+        QPointF{300., 0.}, Id<Process::ProcessModel>{2}});
+    disp.submit(new Scenario::Command::AddChildProcess{
+        *nodal, Metadata<ConcreteKey_k, Media::Step::Model>::get(), {},
+        QPointF{600., 0.}, Id<Process::ProcessModel>{3}});
     REQUIRE(nodal->nodes.size() == 3);
     auto& autom = nodal->nodes.at(Id<Process::ProcessModel>{1});
     auto& step = nodal->nodes.at(Id<Process::ProcessModel>{2});
@@ -175,15 +175,15 @@ struct ThreeNodes
     }
     REQUIRE(nodal);
     CommandDispatcher<> disp{doc->context().commandStack};
-    disp.submit(new Nodal::CreateNode{
-        *nodal, QPointF{0., 0.}, Metadata<ConcreteKey_k, Automation::ProcessModel>::get(),
-        {}, Id<Process::ProcessModel>{1}});
-    disp.submit(new Nodal::CreateNode{
-        *nodal, QPointF{300., 0.}, Metadata<ConcreteKey_k, Media::Step::Model>::get(), {},
-        Id<Process::ProcessModel>{2}});
-    disp.submit(new Nodal::CreateNode{
-        *nodal, QPointF{600., 0.}, Metadata<ConcreteKey_k, Media::Step::Model>::get(), {},
-        Id<Process::ProcessModel>{3}});
+    disp.submit(new Scenario::Command::AddChildProcess{
+        *nodal, Metadata<ConcreteKey_k, Automation::ProcessModel>::get(), {},
+        QPointF{0., 0.}, Id<Process::ProcessModel>{1}});
+    disp.submit(new Scenario::Command::AddChildProcess{
+        *nodal, Metadata<ConcreteKey_k, Media::Step::Model>::get(), {},
+        QPointF{300., 0.}, Id<Process::ProcessModel>{2}});
+    disp.submit(new Scenario::Command::AddChildProcess{
+        *nodal, Metadata<ConcreteKey_k, Media::Step::Model>::get(), {},
+        QPointF{600., 0.}, Id<Process::ProcessModel>{3}});
     auto& autom = node(1);
     auto& step = node(2);
     auto& last = node(3);
@@ -258,8 +258,8 @@ TEST_CASE(
 
     const auto nodes = t.nodal->nodes.size();
     const auto cables = t.document().cables.size();
-    auto cmd = new Nodal::PasteNodes{*t.nodal, json, QPointF{}};
-    CHECK(cmd->nodeIds().size() == 2);
+    auto cmd = new Scenario::Command::PasteChildProcesses{json, *t.nodal, QPointF{}};
+    CHECK(cmd->processIds().size() == 2);
     CommandDispatcher<>{t.doc->context().commandStack}.submit(cmd);
     CHECK(t.nodal->nodes.size() == nodes + 2);
     // Both cables had an end on it
@@ -278,16 +278,16 @@ TEST_CASE("Pasting nodes is redone, and reloaded, under the same identifiers", "
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     ThreeNodes t{ctx};
-    const auto json = t.copy();
-    Nodal::PasteNodes cmd{*t.nodal, json, QPointF{}};
-    REQUIRE(cmd.nodeIds().size() == 3);
-    const auto ids = cmd.nodeIds();
+    auto json = t.copy();
+    Scenario::Command::PasteChildProcesses cmd{json, *t.nodal, QPointF{}};
+    REQUIRE(cmd.processIds().size() == 3);
+    const auto ids = cmd.processIds();
     const auto cables = t.document().cables.size();
 
     // As the command stack keeps it, reloading a session
-    Nodal::PasteNodes reloaded;
+    Scenario::Command::PasteChildProcesses reloaded;
     reloaded.deserialize(cmd.serialize());
-    CHECK(reloaded.nodeIds() == ids);
+    CHECK(reloaded.processIds() == ids);
 
     for(int round = 0; round < 2; round++)
     {
@@ -313,7 +313,7 @@ TEST_CASE("Pasted nodes last as the Nodal process does, and are selected", "[nod
     auto& sel = to.doc->context().selectionStack;
     sel.pushNewSelection(Selection{&to.node(1)});
     const auto mime = mimeOf(from.copy());
-    REQUIRE(editor<Nodal::NodeEditor>(ctx).paste(QPoint{}, nullptr, *mime, to.doc->context()));
+    REQUIRE(editor<Scenario::ScenarioEditor>(ctx).paste(QPoint{}, nullptr, *mime, to.doc->context()));
     REQUIRE(to.nodal->nodes.size() == 6);
 
     for(auto& n : to.nodal->nodes)
@@ -329,36 +329,32 @@ TEST_CASE("Pasted nodes last as the Nodal process does, and are selected", "[nod
     empty.AddMember("Processes", rapidjson::Value(rapidjson::kArrayType), empty.GetAllocator());
     empty.AddMember("Cables", rapidjson::Value(rapidjson::kArrayType), empty.GetAllocator());
     const auto steps = to.doc->commandStack().size();
-    CHECK_FALSE(editor<Nodal::NodeEditor>(ctx).paste(
+    CHECK_FALSE(editor<Scenario::ScenarioEditor>(ctx).paste(
         QPoint{}, nullptr, *mimeOf(empty), to.doc->context()));
     CHECK(to.doc->commandStack().size() == steps);
   });
 }
 
 TEST_CASE(
-    "Of a box and a Nodal process, the closest one takes what is pasted, whatever "
-    "editor is asked first",
-    "[nodal]")
+    "Of a box and a Nodal process, the closest one takes what is pasted", "[nodal]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
     ThreeNodes t{ctx};
     const auto mime = mimeOf(t.copy());
     auto& sel = t.doc->context().selectionStack;
-    auto& nodes = editor<Nodal::NodeEditor>(ctx);
-    auto& scenario = editor<Scenario::ScenarioEditor>(ctx);
+    auto& editor = ::editor<Scenario::ScenarioEditor>(ctx);
 
     // A node selected: the Nodal process takes it, the box does not
+    const auto boxProcesses = t.box->processes.size();
     sel.pushNewSelection(Selection{&t.node(2)});
-    CHECK_FALSE(scenario.paste(QPoint{}, nullptr, *mime, t.doc->context()));
-    CHECK(nodes.paste(QPoint{}, nullptr, *mime, t.doc->context()));
+    CHECK(editor.paste(QPoint{}, nullptr, *mime, t.doc->context()));
     CHECK(t.nodal->nodes.size() == 6);
+    CHECK(t.box->processes.size() == boxProcesses);
     t.doc->commandStack().undo();
 
     // The box selected: the box takes it, the Nodal process in it does not
-    const auto boxProcesses = t.box->processes.size();
     sel.pushNewSelection(Selection{t.box});
-    CHECK_FALSE(nodes.paste(QPoint{}, nullptr, *mime, t.doc->context()));
-    CHECK(scenario.paste(QPoint{}, nullptr, *mime, t.doc->context()));
+    CHECK(editor.paste(QPoint{}, nullptr, *mime, t.doc->context()));
     CHECK(t.box->processes.size() == boxProcesses + 3);
     CHECK(t.nodal->nodes.size() == 3);
   });
@@ -405,7 +401,7 @@ TEST_CASE("Nodes pasted twice in the same process do not land on each other", "[
     auto& sel = t.doc->context().selectionStack;
     sel.pushNewSelection(Selection{&t.node(1)});
     const auto mime = mimeOf(t.copy());
-    auto& ed = editor<Nodal::NodeEditor>(ctx);
+    auto& ed = editor<Scenario::ScenarioEditor>(ctx);
     REQUIRE(ed.paste(QPoint{}, nullptr, *mime, t.doc->context()));
     REQUIRE(ed.paste(QPoint{}, nullptr, *mime, t.doc->context()));
     REQUIRE(t.nodal->nodes.size() == 9);

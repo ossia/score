@@ -67,11 +67,17 @@ class SCORE_PLUGIN_SCENARIO_EXPORT PasteChildProcesses final : public score::Com
   SCORE_COMMAND_DECL(CommandFactoryName(), PasteChildProcesses, "Paste processes")
 public:
   //! @p copy: what the copy of processes writes ("Processes", "Cables").
+  //! Only what loads here is pasted, with the cables between those.
   PasteChildProcesses(
       rapidjson::Value& copy, const Process::ProcessModel& host, QPointF center);
 
   void undo(const score::DocumentContext& ctx) const override;
   void redo(const score::DocumentContext& ctx) const override;
+
+  const std::vector<Id<Process::ProcessModel>>& processIds() const noexcept
+  {
+    return m_ids;
+  }
 
 protected:
   void serializeImpl(DataStreamInput&) const override;
@@ -81,7 +87,7 @@ private:
   Path<Process::ProcessModel> m_path;
   std::vector<Id<Process::ProcessModel>> m_ids;
   std::vector<QByteArray> m_processes;
-  CopiedCables m_cables;
+  Dataflow::SerializedCables m_cables;
 };
 
 //! Removes a child process with its cables.

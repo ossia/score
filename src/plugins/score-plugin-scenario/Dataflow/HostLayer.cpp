@@ -285,7 +285,7 @@ void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
   else
   {
     const auto& handlers = ctx.app.interfaces<Process::ProcessDropHandlerList>();
-    if(auto res = handlers.getDrop(mime, ctx); !res.empty())
+    if(auto res = handlers.getDrop(mime, ctx, Process::dropChooserMenu(ctx)); !res.empty())
     {
       RedoMacroCommandDispatcher<Scenario::Command::DropChildProcesses> cmd{
           ctx.commandStack};
@@ -325,14 +325,19 @@ void HostPresenter::openProcessPicker(QPointF pos)
         self->m_host, p.preset ? p.preset->key.key : p.key,
         p.preset ? p.preset->key.effect : p.customData, pos};
     cmd.submit(create);
+    const auto id = create->processId();
     // With the preset picked with it
     if(p.preset)
-      if(auto child = host->childProcesses().find(create->processId());
+      if(auto child = host->childProcesses().find(id);
          child != host->childProcesses().end())
         if(auto load = ctx.app.interfaces<Process::LoadPresetCommandFactoryList>().make(
                &Process::LoadPresetCommandFactory::make, *child, *p.preset, ctx))
           cmd.submit(load);
     cmd.commit();
+    // Looked up again: loading a preset may have remade the child
+    if(auto child = host->childProcesses().find(id);
+       child != host->childProcesses().end())
+      ctx.selectionStack.pushNewSelection({&*child});
   });
 }
 

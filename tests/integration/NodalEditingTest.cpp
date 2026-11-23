@@ -927,7 +927,7 @@ TEST_CASE(
 }
 
 #include <Nodal/Process.hpp>
-#include <Nodal/View.hpp>
+#include <Dataflow/HostLayer.hpp>
 
 TEST_CASE(
     "Double-clicking a Nodal process's background asks for a process to add there",
@@ -953,9 +953,9 @@ TEST_CASE(
     pr->setDisplayedInterval(&itv);
     run_events_for(200);
 
-    Nodal::View* view{};
+    Dataflow::HostView* view{};
     for(auto* item : documentScene(*doc).items())
-      if(auto* v = dynamic_cast<Nodal::View*>(item))
+      if(auto* v = dynamic_cast<Dataflow::HostView*>(item))
         view = v;
     REQUIRE(view);
 
@@ -967,6 +967,9 @@ TEST_CASE(
     run_events_for(50);
     REQUIRE(nodal.nodes.size() == 1);
     CHECK(QLineF{nodal.nodes.begin()->position(), at}.length() < 1.);
+    const auto& sel = doc->context().selectionStack.currentSelection();
+    REQUIRE(sel.size() == 1);
+    CHECK(sel.at(0) == &*nodal.nodes.begin());
 
     doc->commandStack().undo();
     CHECK(nodal.nodes.size() == 0);

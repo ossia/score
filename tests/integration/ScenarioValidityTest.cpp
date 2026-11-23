@@ -8,6 +8,7 @@
 // The cases that stand alone come first: the tables of an earlier check must
 // not be the ones measured.
 
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Application/ScenarioValidity.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
@@ -15,7 +16,6 @@
 #include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
 #include <Scenario/Commands/State/AddStateProcess.hpp>
 
-#include <Nodal/Commands.hpp>
 #include <Nodal/Process.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
@@ -454,11 +454,11 @@ namespace
 Scenario::ProcessModel&
 addScenarioNode(const score::DocumentContext& ctx, Nodal::Model& nodal, int n)
 {
-  Nodal::CreateNode node{
-      nodal, QPointF{}, Metadata<ConcreteKey_k, Scenario::ProcessModel>::get(), {},
+  Scenario::Command::AddChildProcess node{
+      nodal, Metadata<ConcreteKey_k, Scenario::ProcessModel>::get(), {}, QPointF{},
       Id<Process::ProcessModel>{1}};
   node.redo(ctx);
-  auto& inner = *safe_cast<Scenario::ProcessModel*>(&nodal.nodes.at(node.nodeId()));
+  auto& inner = *safe_cast<Scenario::ProcessModel*>(&nodal.nodes.at(node.processId()));
   addIntervalsFromStart(ctx, inner, n);
   return inner;
 }

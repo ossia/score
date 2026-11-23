@@ -443,11 +443,19 @@ PasteChildProcesses::PasteChildProcesses(
       const_cast<Process::ProcessModel&>(host), children, ctx};
   copied.remapAnchors(copy, host, ctx);
 
+  // The cables between what loads here: their ends start at the copies. One
+  // with an end on a process that did not load is left out.
   if(auto it = copy.FindMember("Cables"); it != copy.MemberEnd() && it->value.IsArray())
   {
-    auto cables = Scenario::cableDataFromCablesJson(it->value.GetArray());
-    m_cables.cables
-        = mapCopiedCables(ctx, cables, copied.processes, copied.processes_ids, host);
+    std::vector<std::pair<int32_t, int32_t>> ids;
+    for(std::size_t i = 0; i < copied.processes.size(); i++)
+      ids.emplace_back(copied.processes[i]->id().val(), copied.processes_ids[i].val());
+    auto& document = score::IDocument::get<Scenario::ScenarioDocumentModel>(ctx.document);
+    m_cables = Dataflow::keepCopiedCables(
+        Scenario::cableDataFromCablesJson(it->value.GetArray()),
+        [&](ObjectPath& path) { return Dataflow::relocateToCopy(path, ids); },
+        document.cables);
+    Dataflow::unstripCables(m_path.unsafePath(), m_cables);
   }
 
   // Keep the layout of what was copied, centred on where it goes.
@@ -457,6 +465,12 @@ PasteChildProcesses::PasteChildProcesses(
   {
     auto proc = copied.processes[i];
     proc->setId(copied.processes_ids[i]);
+    // Its cables are the pasted ones, given above.
+    for(auto port : proc->findChildren<Process::Port*>())
+      while(!port->cables().empty())
+        port->removeCable(port->cables().back());
+    // It lasts as its host does, as a child added to it.
+    proc->setParentDuration(ExpandMode::GrowShrink, host.duration());
     proc->setPosition(proc->position() + offset);
     m_ids.push_back(proc->id());
     m_processes.push_back(score::marshall<DataStream>(*proc));
@@ -466,7 +480,7 @@ PasteChildProcesses::PasteChildProcesses(
 
 void PasteChildProcesses::undo(const score::DocumentContext& ctx) const
 {
-  m_cables.undo(ctx);
+  Dataflow::removeCables(m_cables, ctx);
   auto& host = findHost(m_path, ctx);
   for(const auto& id : m_ids)
   {
@@ -488,17 +502,17 @@ void PasteChildProcesses::redo(const score::DocumentContext& ctx) const
     else
       SCORE_TODO;
   }
-  m_cables.redo(ctx);
+  Dataflow::restoreCables(m_cables, ctx);
 }
 
 void PasteChildProcesses::serializeImpl(DataStreamInput& s) const
 {
-  s << m_path << m_ids << m_processes << m_cables.cables;
+  s << m_path << m_ids << m_processes << m_cables;
 }
 
 void PasteChildProcesses::deserializeImpl(DataStreamOutput& s)
 {
-  s >> m_path >> m_ids >> m_processes >> m_cables.cables;
+  s >> m_path >> m_ids >> m_processes >> m_cables;
 }
 
 RemoveChildProcess::RemoveChildProcess(
