@@ -179,7 +179,7 @@ TEST_CASE("Timeline | Nodes in the document's header", "[integration][gui][views
           score::test::settle();
           REQUIRE(p.displayedProcess() == &proc);
           CHECK(column.isVisible() == !nodes);
-          CHECK(p.view().zoomTools().isVisible() == !nodes);
+          CHECK(p.view().zoomTools().isVisible());
 
           click(bar, entry);
           CHECK(!p.displayedProcess());
