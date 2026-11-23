@@ -112,17 +112,22 @@ static QToolButton* toolButton(const QString& text, const QString& tip, QWidget*
   return new Button{text, tip, false, parent};
 }
 
-Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* parent)
+Editor::Editor(
+    ProcessModel& model, const score::DocumentContext& ctx, QWidget* parent,
+    View* grid)
     : QWidget{parent}
     , m_model{&model}
     , m_controller{new Controller{model, ctx, this}}
 {
-  setWindowTitle(model.metadata().getName());
-  setAttribute(Qt::WA_DeleteOnClose);
-  resize(960, 600);
+  if(!grid)
+  {
+    setWindowTitle(model.metadata().getName());
+    setAttribute(Qt::WA_DeleteOnClose);
+    resize(960, 600);
 
-  model.externalUI = this;
-  model.externalUIVisible(true);
+    model.externalUI = this;
+    model.externalUIVisible(true);
+  }
 
   auto lay = new QVBoxLayout{this};
   lay->setContentsMargins(4, 4, 4, 4);
@@ -293,7 +298,25 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
     lay->addLayout(row);
   }
 
+  // The full view's grid: its presenter turns its edits into commands and
+  // gives it the main view's menu.
+  if(grid)
+  {
+    m_view = grid;
+    connect(m_view, &View::fieldRandomized, this, [this](int lane, int f) {
+      m_controller->randomizeField(StepField(f), lane);
+    });
+    connect(m_view, &View::fieldReset, this, [this](int lane, int f) {
+      m_controller->resetField(StepField(f), lane);
+    });
+    connect(m_view, &View::laneSelected, this, [this] { updateLanePanel(); });
+    connect(
+        m_view, &View::stepMenuRequested, this,
+        [this](int lane, int step, QPoint screen) { showStepMenu(lane, step, screen); });
+    m_lanePanel = makeLanePanel();
+  }
   // Grid
+  else
   {
     auto& skin = score::Skin::instance();
     m_scene = new QGraphicsScene{this};
@@ -346,7 +369,7 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
     auto body = new QHBoxLayout;
     body->setSpacing(4);
     body->addWidget(m_graphics, 1);
-    body->addWidget(makeLanePanel());
+    body->addWidget(m_lanePanel = makeLanePanel());
     lay->addLayout(body, 1);
   }
 
@@ -375,12 +398,14 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
 
   // Another skin: what is drawn from its colours is drawn again.
   connect(&score::Skin::instance(), &score::Skin::changed, this, [this] {
-    m_graphics->setBackgroundBrush(score::Skin::instance().Background1.main.brush);
+    if(m_graphics)
+      m_graphics->setBackgroundBrush(score::Skin::instance().Background1.main.brush);
     for(auto b : findChildren<QToolButton*>())
       b->update();
   });
 
-  addShortcuts();
+  if(!grid)
+    addShortcuts();
   updateBank();
   updatePatternControls();
   updateLanePanel();
@@ -593,45 +618,19 @@ void Editor::setRings(bool b)
 
 void Editor::copy()
 {
-  if(m_view->selection().valid())
-    m_controller->copySteps(m_view->selection());
-  else if(!m_view->selectedLanes().empty())
-    m_controller->copyLanes(m_view->selectedLanes());
-  else
+  if(!m_controller->copySelection(*m_view))
     m_controller->status(tr("Select steps or lanes to copy"));
 }
 
 void Editor::paste()
 {
-  auto md = QApplication::clipboard()->mimeData();
-  if(auto steps = md ? stepsFromMime(*md) : std::nullopt)
-  {
-    const auto t = m_view->pasteTarget(steps->lanes.size());
-    m_controller->pasteSteps(t.lane, t.starts);
-  }
-  else if(auto lanes = md ? lanesFromMime(*md) : std::nullopt)
-  {
-    // Over the lanes picked, or from the lane under the mouse down.
-    std::vector<int> targets = m_view->selectedLanes();
-    if(targets.empty())
-      for(int i = 0, first = m_view->pasteTarget(lanes->lanes.size()).lane;
-          first >= 0 && i < int(lanes->lanes.size()); i++)
-        targets.push_back(first + i);
-    m_controller->pasteLanes(targets);
-  }
-  else
-  {
+  if(!m_controller->pasteInto(*m_view))
     m_controller->paste();
-  }
 }
 
 void Editor::clear()
 {
-  if(m_view->selection().valid())
-    m_controller->clearSteps(m_view->selection());
-  else if(!m_view->selectedLanes().empty())
-    m_controller->clearLanes(m_view->selectedLanes());
-  else
+  if(!m_controller->clearSelection(*m_view))
     m_controller->status(tr("Select steps or lanes to clear"));
 }
 
@@ -684,6 +683,8 @@ void Editor::resizeEvent(QResizeEvent* event)
 
 void Editor::fitGrid()
 {
+  if(!m_graphics)
+    return;
   const QSize sz = m_graphics->viewport()->size();
   m_view->setWidth(sz.width());
   m_view->setHeight(sz.height());
@@ -695,7 +696,7 @@ void Editor::fitGrid()
 //! The viewport narrows when the scroll bar shows up: the grid follows.
 bool Editor::eventFilter(QObject* watched, QEvent* event)
 {
-  if(watched == m_graphics->viewport() && event->type() == QEvent::Resize)
+  if(m_graphics && watched == m_graphics->viewport() && event->type() == QEvent::Resize)
     fitGrid();
   return QWidget::eventFilter(watched, event);
 }

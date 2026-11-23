@@ -17,5 +17,4 @@ PROCESS_METADATA(
     (std::vector<Process::PortType>{Process::PortType::Midi, Process::PortType::Message}),
     QUrl("https://ossia.io/score-docs/processes/patternist.html#midi-pattern-sequencer"),
     Process::ProcessFlags::SupportsLasting | Process::ProcessFlags::PutInNewSlot
-        | Process::ProcessFlags::ExternalUIAvailable
-        | Process::ProcessFlags::ExternalUIEmbeddable)
+        | Process::ProcessFlags::ExternalUIAvailable)

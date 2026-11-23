@@ -27,13 +27,22 @@ class ProcessModel;
 class View;
 class Controller;
 
-//! The full editor: the pattern bank, the pattern tools and the grid with mute
-//! and solo per lane. Opens as the process's UI, in a window or docked.
+//! The full editor: the pattern bank, the pattern tools, the grid with mute
+//! and solo per lane, and the lane panel.
+//!
+//! Without `grid` it is the process's UI window, with a grid of its own.
+//! With the `grid` of the process's full view, it is the tools above it and
+//! lanePanel() the panel beside it: the grid and the main view's actions
+//! (copy, paste and the others) are the full view's.
 class SCORE_PLUGIN_MIDI_TEST_EXPORT Editor final : public QWidget
 {
 public:
-  Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* parent);
+  Editor(
+      ProcessModel& model, const score::DocumentContext& ctx, QWidget* parent,
+      View* grid = nullptr);
   ~Editor() override;
+
+  QWidget* lanePanel() const noexcept { return m_lanePanel; }
 
 private:
   void resizeEvent(QResizeEvent* event) override;
@@ -77,6 +86,7 @@ private:
   int m_playing{-1};
   int m_pending{-1};
 
+  QWidget* m_lanePanel{};
   QGraphicsScene* m_scene{};
   QGraphicsView* m_graphics{};
   View* m_view{};
