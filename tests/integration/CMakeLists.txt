@@ -470,7 +470,7 @@ if(TARGET score_plugin_fx)
   score_add_test(test_integration_inspector_widget_commands
     SOURCES InspectorWidgetCommandsTest.cpp
     APP
-    PLUGINS score_plugin_fx score_plugin_avnd score_plugin_scenario score_lib_process)
+    PLUGINS score_plugin_fx score_plugin_avnd score_plugin_automation score_plugin_curve score_plugin_scenario score_lib_process)
 endif()
 
 if(TARGET score_plugin_audio)
@@ -764,7 +764,7 @@ if(TARGET score_plugin_faust)
   score_add_test(test_integration_faust_script_cables
     SOURCES FaustScriptCablesTest.cpp
     APP
-    PLUGINS score_plugin_faust score_plugin_scenario score_lib_process)
+    PLUGINS score_plugin_faust score_plugin_engine score_plugin_scenario score_lib_process)
   target_include_directories(test_integration_faust_script_cables PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-faust")
   target_include_directories(test_integration_faust_script_cables SYSTEM PRIVATE

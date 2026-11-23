@@ -23,6 +23,15 @@
 
 #include <ossia/detail/algorithms.hpp>
 
+#include <Engine/ApplicationPlugin.hpp>
+#include <Execution/DocumentPlugin.hpp>
+#include <Execution/ExecutionController.hpp>
+#include <Process/Commands/Properties.hpp>
+#include <Process/Execution/ProcessComponent.hpp>
+
+#include <score/model/ComponentUtils.hpp>
+#include <score_test/Recording.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 namespace
@@ -150,5 +159,44 @@ TEST_CASE(
       REQUIRE(it != sm.cables.end());
       CHECK(it->sink().try_find(dc) == fx->inlets()[1]);
     }
+  });
+}
+
+TEST_CASE(
+    "A muted process stays muted when a program edit replaces its node",
+    "[integration][faust][mute]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* fx = score::test::add_process(
+        *doc, faust_uuid, QStringLiteral("process = _ * 0.5;"));
+    if(!fx)
+      SKIP("the Faust plug-in is not in this build");
+    auto& faust = static_cast<Faust::FaustEffectModel&>(*fx);
+    auto& dc = doc->context();
+    CommandDispatcher<> disp{dc.commandStack};
+    disp.submit(new Process::SetProcessMuted{*fx, true});
+
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    auto& exec = dc.plugin<Execution::DocumentPlugin>();
+    engine.execution().request_play_global(true);
+    REQUIRE(score::test::spin_until([&] { return exec.isPlaying(); }));
+    score::test::spin(300);
+    auto* comp = score::findComponent<Execution::ProcessComponent>(fx->components());
+    REQUIRE(comp);
+    const auto before = comp->OSSIAProcess().node;
+    REQUIRE(before);
+    CHECK(before->muted());
+
+    // Another program: another node, as muted
+    disp.submit(new Faust::EditScript{faust, QStringLiteral("process = _ * 0.25;"), dc});
+    REQUIRE(score::test::spin_until(
+        [&] { return comp->OSSIAProcess().node && comp->OSSIAProcess().node != before; },
+        5000));
+    score::test::spin(200);
+    CHECK(comp->OSSIAProcess().node->muted());
+    engine.execution().request_stop();
+    score::test::spin(300);
   });
 }

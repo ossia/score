@@ -23,6 +23,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <Inspector/InspectorWidgetList.hpp>
+
+#include <Automation/AutomationModel.hpp>
+
 namespace
 {
 //! The first control of type T among the processes this build has, each made
@@ -134,5 +138,40 @@ TEST_CASE(
       Q_EMIT w->editingFinished();
       CHECK(steps() == n + 1);
     }
+  });
+}
+
+TEST_CASE("A process is muted from its inspector, one undo step", "[integration][inspector][mute]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto* proc = score::test::add_process(
+        *doc,
+        QString::fromLatin1(score::uuids::toByteArray(
+            Metadata<ConcreteKey_k, Automation::ProcessModel>::get().impl())),
+        {});
+    REQUIRE(proc);
+    QWidget parent;
+    QWidget* w{};
+    const Inspector::InspectorWidgetFactory::InspectedObjects objs{proc};
+    for(auto& f : ctx.interfaces<Inspector::InspectorWidgetList>())
+      if(f.matches(objs))
+        if((w = f.make(objs, dc, &parent)))
+          break;
+    REQUIRE(w);
+    auto* mute = w->findChild<QCheckBox*>(QStringLiteral("ProcessMuted"));
+    REQUIRE(mute);
+    CHECK(!mute->isChecked());
+
+    const auto steps = doc->commandStack().size();
+    mute->setChecked(true);
+    CHECK(proc->muted());
+    CHECK(doc->commandStack().size() == steps + 1);
+    // Undone elsewhere: the box says so
+    doc->commandStack().undo();
+    CHECK(!proc->muted());
+    CHECK(!mute->isChecked());
   });
 }
