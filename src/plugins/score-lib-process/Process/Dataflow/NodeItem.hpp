@@ -126,6 +126,12 @@ private:
 
   void mousePressEvent(QGraphicsSceneMouseEvent* event) override;
   void mouseMoveEvent(QGraphicsSceneMouseEvent* event) override;
+  //! Cancels the move in progress and drags the process instead, as a slot
+  //! header does: it can then be dropped out of the view it is in.
+  void startDragOut(QWidget* source);
+  //! Whether the pointer is past the edge of the view the node is in: its
+  //! host's layer, which clips its nodes, else the whole widget.
+  bool isPastItsView(const QGraphicsSceneMouseEvent& event) const;
   void mouseReleaseEvent(QGraphicsSceneMouseEvent* event) override;
   bool sceneEvent(QEvent* event) override;
   void contextMenuEvent(QGraphicsSceneContextMenuEvent* event) override;

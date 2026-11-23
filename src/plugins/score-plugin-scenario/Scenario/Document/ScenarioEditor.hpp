@@ -60,7 +60,9 @@ QObject* pasteStart(QObject* focusedObject, const score::DocumentContext& ctx);
 
 using score::RemovalLinks;
 
-//! Removes processes of intervals, in one undo step.
+//! Removes processes from their intervals or from the processes hosting them
+//! (Nodal, Javascript), in one undo step; one nested in another removed one
+//! goes with it.
 //!
 //! A process sits in a chain through its first inlet and first outlet when
 //! they carry the same kind of data. With Reconnect, the removed processes
