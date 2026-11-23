@@ -38,6 +38,7 @@ struct Point;
 } // namespace Scenario
 namespace Recording
 {
+class Metronome;
 class RecordSession;
 class SCORE_PLUGIN_RECORDING_EXPORT ApplicationPlugin final
     : public QObject
@@ -46,6 +47,8 @@ class SCORE_PLUGIN_RECORDING_EXPORT ApplicationPlugin final
 public:
   ApplicationPlugin(const score::GUIApplicationContext& app);
   ~ApplicationPlugin() override;
+  void initialize() override;
+  Metronome* metronome() const noexcept { return m_metronome.get(); }
 
   //! The addresses selected in the explorer, from `pt` of the scenario, as
   //! automations or as messages
@@ -85,6 +88,7 @@ public:
 
 private:
   Engine::ApplicationPlugin* m_ossiaplug{};
+  std::unique_ptr<Metronome> m_metronome;
   QAction* m_stopAction{};
   QAction* m_recordAct{};
   QTimer m_blink;

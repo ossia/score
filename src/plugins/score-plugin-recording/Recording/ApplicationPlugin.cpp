@@ -89,6 +89,12 @@ ApplicationPlugin::ApplicationPlugin(const score::GUIApplicationContext& ctx)
 
 ApplicationPlugin::~ApplicationPlugin() = default;
 
+void ApplicationPlugin::initialize()
+{
+  // The settings are loaded by now
+  m_metronome = std::make_unique<Metronome>(*this);
+}
+
 RecordSession* ApplicationPlugin::adopt(
     std::unique_ptr<RecordSession> session, const score::DocumentContext& ctx)
 {
