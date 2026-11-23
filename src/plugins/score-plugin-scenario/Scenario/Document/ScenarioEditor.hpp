@@ -30,6 +30,11 @@ std::vector<ObjectPath> loadCopiedProcesses(
     std::vector<std::pair<int32_t, int32_t>>& proc_id_map,
     const score::DocumentContext& ctx);
 
+//! The copy of the processes of a box, `processes`, whose interval was at `from`
+SCORE_PLUGIN_SCENARIO_EXPORT
+rapidjson::Document
+copyOfProcesses(const rapidjson::Value& processes, const ObjectPath& from);
+
 //! Loads the processes of a box, `processes`, copied from the interval at
 //! `from`, in `interval`: the anchors between them move to the copies.
 SCORE_PLUGIN_SCENARIO_EXPORT
