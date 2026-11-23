@@ -70,6 +70,8 @@ set(SRCS
 
 "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/Component.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/CPUNode.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/ExecTree.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/ExecTreeBuilder.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/JS/Executor/GPUNode.cpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/JS/Commands/JSCommandFactory.cpp"
