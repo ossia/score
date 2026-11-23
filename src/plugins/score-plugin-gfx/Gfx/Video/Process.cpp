@@ -17,9 +17,14 @@
 #include <Video/GpuFormats.hpp>
 
 #include <score/tools/File.hpp>
+#include <score/tools/ThreadPool.hpp>
 
+#include <ossia-qt/invoke.hpp>
+
+#include <QCoreApplication>
 #include <QFileInfo>
 #include <QMimeData>
+#include <QPointer>
 #include <QUrl>
 
 #include <wobjectimpl.h>
@@ -137,7 +142,10 @@ Model::Model(
   m_outlets.push_back(new TextureOutlet{"Video Out", Id<Process::Port>(0), this});
 }
 
-Model::~Model() { }
+Model::~Model()
+{
+  unwatchFile();
+}
 
 std::shared_ptr<video_decoder> Model::makeDecoder() const noexcept
 try
@@ -173,10 +181,78 @@ void Model::setPath(const QString& f)
     video_decoder decoder(videoDecoderConfiguration());
     decoder.open(absolutePath().toStdString());
 
-    if(auto prop = guessVideoProps(absolutePath()); prop && prop->duration.impl > 0)
-      setLoopDuration(prop->duration);
+    const auto path = absolutePath();
+    watchFile(path);
+    auto prop = guessVideoProps(path);
+    setFileDuration(prop ? prop->duration : TimeVal::zero());
+    if(m_fileDuration.impl > 0)
+      setLoopDuration(m_fileDuration);
   }
   pathChanged(f);
+}
+
+void Model::setFileDuration(TimeVal d)
+{
+  if(d == m_fileDuration)
+    return;
+  m_fileDuration = d;
+  contentDurationChanged();
+}
+
+void Model::watchFile(const QString& path)
+{
+  unwatchFile();
+  // A stream has no file to follow.
+  if(path.isEmpty() || score::isRemoteUrl(path))
+    return;
+  m_watchedPath = path;
+  m_onFileChanged = std::make_shared<std::function<void()>>([self = QPointer{this}] {
+    ossia::qt::run_async(qApp, [self] {
+      if(self)
+        self->probeFile();
+    });
+  });
+  score::FileWatch::instance().add(m_watchedPath, m_onFileChanged);
+}
+
+void Model::unwatchFile()
+{
+  if(m_onFileChanged)
+    score::FileWatch::instance().remove(m_watchedPath, m_onFileChanged);
+  m_onFileChanged.reset();
+  m_watchedPath.clear();
+}
+
+void Model::probeFile()
+{
+  if(m_watchedPath.isEmpty())
+    return;
+  // One at a time, however often a file that is being written changes.
+  if(m_probing)
+  {
+    m_probeAgain = true;
+    return;
+  }
+  m_probing = true;
+  score::TaskPool::instance().post([self = QPointer{this}, path = m_watchedPath] {
+    const auto prop = guessVideoProps(path);
+    ossia::qt::run_async(
+        qApp, [self, path, d = prop ? prop->duration : TimeVal::zero()] {
+      if(!self)
+        return;
+      self->m_probing = false;
+      if(path == self->m_watchedPath)
+        self->setFileDuration(d);
+      if(std::exchange(self->m_probeAgain, false))
+        self->probeFile();
+    });
+  });
+}
+
+TimeVal Model::contentDuration() const noexcept
+{
+  // A stream has no end.
+  return score::isRemoteUrl(m_path) ? TimeVal::zero() : m_fileDuration;
 }
 
 void Model::mapExternalFiles(Process::ExternalFileMap& map)
