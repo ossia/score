@@ -172,10 +172,36 @@ void Model::setPath(const QString& f)
     video_decoder decoder(videoDecoderConfiguration());
     decoder.open(absolutePath().toStdString());
 
-    if(auto prop = guessVideoProps(absolutePath()); prop && prop->duration.impl > 0)
-      setLoopDuration(prop->duration);
+    const auto path = absolutePath();
+    auto prop = guessVideoProps(path);
+    m_probedPath = path;
+    m_probedTime = QFileInfo{path}.lastModified();
+    m_fileDuration = prop ? prop->duration : TimeVal::zero();
+    if(m_fileDuration.impl > 0)
+      setLoopDuration(m_fileDuration);
   }
   pathChanged(f);
+}
+
+TimeVal Model::contentDuration() const noexcept
+{
+  // A stream has no end to read, and opening it would wait on the network.
+  if(score::isRemoteUrl(m_path))
+    return TimeVal::zero();
+  const auto path = absolutePath();
+  const auto modified = QFileInfo{path}.lastModified();
+  if(path != m_probedPath || modified != m_probedTime)
+  {
+    m_probedPath = path;
+    m_probedTime = modified;
+    auto prop = guessVideoProps(path);
+    m_fileDuration = prop ? prop->duration : TimeVal::zero();
+  }
+  // As VideoNode plays it: the file's seconds per second of the timeline.
+  const double ratio = m_ignoreTempo ? 1. : m_nativeTempo / 120.;
+  if(m_fileDuration.impl <= 0 || ratio <= 0.)
+    return TimeVal::zero();
+  return TimeVal{int64_t(double(m_fileDuration.impl) / ratio)};
 }
 
 void Model::mapExternalFiles(Process::ExternalFileMap& map)

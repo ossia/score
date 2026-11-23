@@ -985,6 +985,18 @@ double Handle::maxDuration() const
   return itv ? msecs(itv->duration.maxDuration()) : 0.;
 }
 
+double Handle::contentDuration() const
+{
+  auto obj = resolve();
+  if(auto proc = qobject_cast<Process::ProcessModel*>(obj))
+    return msecs(proc->contentDuration());
+  double res = 0.;
+  if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
+    for(auto& proc : itv->processes)
+      res = std::max(res, msecs(proc.contentDuration()));
+  return res;
+}
+
 bool Handle::samePlace(const Handle& h) const noexcept
 {
   return h.m_doc == m_doc && h.m_kind == m_kind && h.m_path == m_path
