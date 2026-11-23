@@ -266,11 +266,12 @@ void child_processes::loop(ossia::time_value date)
 void child_processes::mute(bool b)
 {
   m_muted = b;
-  // Through the processes: one that hosts others mutes them in turn.
-  for(auto& process : processes)
-    process->mute(b);
   for(auto& node : nodes)
     node->set_mute(b);
+  // Through the processes: one that hosts others mutes them in turn. A child
+  // muted on its own stays muted when its host is unmuted.
+  for(auto& process : processes)
+    process->mute_from_parent(b);
 }
 
 void child_processes::replace_node(
@@ -321,9 +322,9 @@ void child_processes::add_process(
   }
   if(m_muted)
   {
-    p->mute(true);
     if(n)
       n->set_mute(true);
+    p->mute_from_parent(true);
   }
   nodes.insert(std::move(n));
   processes.insert(std::move(p));
@@ -765,6 +766,16 @@ void HostedProcesses::add(Process::ProcessModel& proc)
       [ctx_ptr = ctx.weakSelf(), p = oproc](TimeVal t) {
     if(auto ctx = ctx_ptr.lock())
       ctx->executionQueue.enqueue([p, t = ctx->time(t)] { p->set_loop_duration(t); });
+  }));
+
+  // The child's own mute; its host's is applied by the host.
+  if(proc.muted())
+    oproc->mute(true);
+  connections.push_back(QObject::connect(
+      &proc, &Process::ProcessModel::mutedChanged, comp.get(),
+      [qex_ptr = ctx.weakExecutionQueue(), p = oproc](bool b) {
+    if(auto qex = qex_ptr.lock())
+      qex->enqueue([p, b] { p->mute(b); });
   }));
 
   oproc->set_start_offset(ctx.time(proc.startOffset()));

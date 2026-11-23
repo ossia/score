@@ -6,12 +6,10 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
-#include <Nodal/CommandFactory.hpp>
 #include <Nodal/Executor.hpp>
 #include <Nodal/Layer.hpp>
 #include <Nodal/Process.hpp>
 
-#include <LocalTree/ScriptableProcessComponent.hpp>
 
 #include <score/graphics/RectItem.hpp>
 #include <score/model/EntitySerialization.hpp>
@@ -29,7 +27,6 @@
 #include <QGraphicsView>
 #include <QHBoxLayout>
 
-#include <score_plugin_nodal_commands_files.hpp>
 /*
 namespace Nodal
 {
@@ -187,26 +184,6 @@ class PanelDelegateFactory final : public score::PanelDelegateFactory
 }
 
 */
-namespace Nodal
-{
-class ScriptableFactory final : public LocalTree::ScriptableProcessFactory
-{
-  SCORE_CONCRETE("d7ed33ac-340c-4e74-971c-f565979e539c")
-public:
-  bool matches(const Process::ProcessModel& proc) const noexcept override
-  {
-    return qobject_cast<const Nodal::Model*>(&proc);
-  }
-  LocalTree::ScriptableProcessBase* make(
-      LocalTree::ScriptableRoots roots, Process::ProcessModel& proc,
-      const score::DocumentContext& ctx, QObject* parent) const override
-  {
-    auto& nodal = static_cast<Nodal::Model&>(proc);
-    return new LocalTree::ScriptableProcessGroup{roots, nodal, nodal.nodes, ctx, parent};
-  }
-};
-}
-
 score_plugin_nodal::score_plugin_nodal() { }
 
 score_plugin_nodal::~score_plugin_nodal() { }
@@ -217,26 +194,11 @@ std::vector<score::InterfaceBase*> score_plugin_nodal::factories(
   return instantiate_factories<
       score::ApplicationContext, FW<Process::ProcessModelFactory, Nodal::ProcessFactory>,
       FW<Process::LayerFactory, Nodal::LayerFactory>,
-      FW<Execution::ProcessComponentFactory, Nodal::ProcessExecutorComponentFactory>,
-      FW<score::ObjectEditor, Nodal::NodeEditor>,
-      FW<LocalTree::ScriptableProcessFactory, Nodal::ScriptableFactory>
+      FW<Execution::ProcessComponentFactory, Nodal::ProcessExecutorComponentFactory>
       //, FW<score::PanelDelegateFactory, Nodal::PanelDelegateFactory>
       //, FW<LocalTree::ProcessComponentFactory,
       //   Nodal::LocalTreeProcessComponentFactory>
       >(ctx, key);
-}
-
-std::pair<const CommandGroupKey, CommandGeneratorMap> score_plugin_nodal::make_commands()
-{
-  using namespace Nodal;
-  std::pair<const CommandGroupKey, CommandGeneratorMap> cmds{
-      Nodal::CommandFactoryName(), CommandGeneratorMap{}};
-
-  ossia::for_each_type<
-#include <score_plugin_nodal_commands.hpp>
-      >(score::commands::FactoryInserter{cmds.second});
-
-  return cmds;
 }
 
 #include <score/plugins/PluginInstances.hpp>

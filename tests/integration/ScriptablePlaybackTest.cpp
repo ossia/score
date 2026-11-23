@@ -18,7 +18,7 @@
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Application/ScenarioEditionSettings.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
-#include <Nodal/Commands.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Nodal/Process.hpp>
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Commands/Event/SetCondition.hpp>
@@ -616,10 +616,10 @@ TEST_CASE(
         *doc, QStringLiteral("f5678806-c431-45c5-ae3a-fae5183380fb"), {}));
     REQUIRE(nodal);
     CommandDispatcher<> disp{dctx.commandStack};
-    auto create = new Nodal::CreateNode{
-        *nodal, QPointF{}, UuidKey<Process::ProcessModel>{score::uuids::string_generator::compute("bf603921-5a48-4aa5-9bc1-48a762be6467")},
-        {}, Id<Process::ProcessModel>{1}};
-    const auto childId = create->nodeId();
+    auto create = new Scenario::Command::AddChildProcess{
+      *nodal, UuidKey<Process::ProcessModel>{score::uuids::string_generator::compute("bf603921-5a48-4aa5-9bc1-48a762be6467")},
+      {}, QPointF{}, Id<Process::ProcessModel>{1}};
+    const auto childId = create->processId();
     disp.submit(create);
     auto& child = nodal->nodes.at(childId);
     disp.submit<Process::RenameProcess>(child, QStringLiteral("inner"));
@@ -640,7 +640,7 @@ TEST_CASE(
     };
     REQUIRE(inGraph(graphNode.get()));
 
-    disp.submit(new Nodal::RemoveNode{*nodal, child});
+    disp.submit(new Scenario::Command::RemoveChildProcess{*nodal, child});
     play.run();
     process_events();
     play.run();
