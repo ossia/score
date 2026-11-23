@@ -1,3 +1,4 @@
+#include <algorithm>
 // A recording session from start to end, on a document that plays: a box
 // plays a sound file whose every sample names its frame (a ramp); the
 // session records the Sound process's outlet while the box plays.
@@ -23,6 +24,8 @@
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/ExecutionController.hpp>
 #include <Media/Sound/SoundModel.hpp>
+#include <Midi/Commands/AddNote.hpp>
+#include <Midi/MidiProcess.hpp>
 #include <LocalTree/LocalTreeDocumentPlugin.hpp>
 #include <Recording/ApplicationPlugin.hpp>
 #include <Recording/Session/RecordSession.hpp>
@@ -410,5 +413,123 @@ TEST_CASE("score:/recording records and stops as the Record button does", "[reco
     spin(200);
     CHECK(box->processes.size() == processes_before + 1);
     CHECK(spin_until([&] { return active->get_parameter()->value() == ossia::value{false}; }));
+  });
+}
+
+namespace
+{
+//! Records 1.2 s of a piano roll playing a note every 100 ms (pitch 70) into
+//! another one that holds notes of pitch 50 all along the box, merging or
+//! replacing; checks what the second one has after, then undo and redo
+void recordIntoPianoRoll(const score::GUIApplicationContext& ctx, bool replace)
+{
+  auto* doc = score::test::new_document(ctx);
+  REQUIRE(doc);
+  auto& scenar = score::test::base_scenario(*doc);
+  Scenario::IntervalModel* box{};
+  Midi::ProcessModel* source{};
+  Midi::ProcessModel* target{};
+  {
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+    box = &m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(10000), 0.1});
+    source = static_cast<Midi::ProcessModel*>(m.createProcessInNewSlot(
+        *box, Metadata<ConcreteKey_k, Midi::ProcessModel>::get(), {}));
+    target = static_cast<Midi::ProcessModel*>(m.createProcessInNewSlot(
+        *box, Metadata<ConcreteKey_k, Midi::ProcessModel>::get(), {}));
+    REQUIRE(source);
+    REQUIRE(target);
+    std::vector<Midi::NoteData> notes;
+    for(int i = 0; i < 100; i++)
+      notes.emplace_back(i / 100., 0.005, 70, 100);
+    m.submit(new Midi::ReplaceNotes{*source, notes, 0, 127, source->duration()});
+    // What the target already holds: a note of pitch 50 every half second
+    std::vector<Midi::NoteData> held;
+    for(int i = 0; i < 20; i++)
+      held.emplace_back(i / 20. + 0.025, 0.01, 50, 80);
+    m.submit(new Midi::ReplaceNotes{*target, held, 0, 127, target->duration()});
+    m.commit();
+  }
+  REQUIRE(target->notes.size() == 20);
+
+  auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+  Recording::RecordOptions opt;
+  opt.target = Recording::RecordOptions::Target::Into;
+  opt.into = target;
+  opt.replace = replace;
+  Recording::RecordSession session{doc->context(), opt};
+  REQUIRE(session.addSource(*source->outlets()[0]));
+  bool finished = false;
+  QObject::connect(&session, &Recording::RecordSession::finished, [&] { finished = true; });
+  REQUIRE(session.start());
+  spin(1200);
+  session.stop();
+  REQUIRE(spin_until([&] { return finished; }));
+  engine.execution().request_stop();
+  spin(200);
+
+  // Nothing new in the box: into the piano roll
+  CHECK(box->processes.size() == 2);
+  std::vector<double> recorded, kept;
+  for(auto& n : target->notes)
+  {
+    INFO("note " << int(n.pitch()) << " at " << n.start());
+    CHECK((n.pitch() == 70 || n.pitch() == 50));
+    (n.pitch() == 70 ? recorded : kept).push_back(n.start());
+  }
+  std::sort(recorded.begin(), recorded.end());
+  std::sort(kept.begin(), kept.end());
+  // Every note heard, on the 100 ms grid of the source, none missing
+  REQUIRE(recorded.size() >= 8);
+  for(double at : recorded)
+    CHECK(std::abs(at * 100. - std::round(at * 100.)) < 0.05);
+  for(std::size_t i = 1; i < recorded.size(); i++)
+    CHECK(std::round((recorded[i] - recorded[i - 1]) * 100.) == 1.);
+  // The notes it held: all of them merging; replacing, those out of the span
+  // recorded only, from when it started to when it stopped, in the box
+  REQUIRE(session.takes().size() == 1);
+  const double box_flicks = double(box->duration.defaultDuration().impl);
+  const double from = session.takes()[0].startDate / box_flicks;
+  const double to = session.takes()[0].endDate / box_flicks;
+  INFO("recorded from " << from << " to " << to << " of the box");
+  CHECK(recorded.front() >= from - 0.001);
+  CHECK(recorded.back() <= to);
+  int inside = 0;
+  for(int i = 0; i < 20; i++)
+    if(const double at = i / 20. + 0.025; at >= from && at <= to)
+      inside++;
+  INFO(kept.size() << " notes kept, " << inside << " in the span recorded");
+  REQUIRE(inside >= 1);
+  if(replace)
+  {
+    CHECK(int(kept.size()) == 20 - inside);
+    for(double at : kept)
+      CHECK((at < from || at > to));
+  }
+  else
+  {
+    CHECK(kept.size() == 20);
+  }
+
+  doc->commandStack().undo();
+  CHECK(target->notes.size() == 20);
+  for(auto& n : target->notes)
+    CHECK(n.pitch() == 50);
+  doc->commandStack().redo();
+  CHECK(target->notes.size() == recorded.size() + kept.size());
+}
+}
+
+TEST_CASE("A MIDI recording into a piano roll adds its notes to those there, undoably", "[recording][session][overdub]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    recordIntoPianoRoll(ctx, false);
+  });
+}
+
+TEST_CASE("A MIDI recording replacing the notes of a piano roll removes those of the span recorded only", "[recording][session][overdub][replace]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    recordIntoPianoRoll(ctx, true);
   });
 }
