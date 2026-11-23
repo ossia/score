@@ -13,6 +13,7 @@
 
 #include <score/command/PropertyCommand.hpp>
 #include <score/model/path/Path.hpp>
+#include <score/tools/FileWatch.hpp>
 
 #include <score_plugin_gfx_export.h>
 namespace Gfx::Video
@@ -71,6 +72,11 @@ public:
   void setTonemap(::Video::Tonemap);
   void tonemapChanged(::Video::Tonemap t) W_SIGNAL(tonemapChanged, t);
 
+  //! How long the whole file plays on the timeline: its own length, whatever
+  //! its tempo, as the frames follow the date of the timeline. Never reads the
+  //! file: contentDurationChanged() tells when it changed on disk.
+  TimeVal contentDuration() const noexcept override;
+
   bool ignoreTempo() const noexcept;
   void setIgnoreTempo(bool);
   void ignoreTempoChanged(bool t) W_SIGNAL(ignoreTempoChanged, t);
@@ -98,6 +104,14 @@ public:
       W_Final)
 
 private:
+  void setFileDuration(TimeVal d);
+  void watchFile(const QString& path);
+  void unwatchFile();
+  //! For a path set without reading its file
+  void followFile();
+  //! Reads the length of the watched file on another thread.
+  void probeFile();
+
   QString m_path;
   score::gfx::ScaleMode m_scaleMode{};
   score::gfx::PlaybackMode m_playbackMode{};
@@ -105,6 +119,11 @@ private:
   ::Video::Tonemap m_tonemap{};
   double m_nativeTempo{};
   bool m_ignoreTempo{};
+  bool m_probing{};
+  bool m_probeAgain{};
+  TimeVal m_fileDuration{};
+  QString m_watchedPath;
+  score::comparable_function m_onFileChanged;
 };
 
 using ProcessFactory = Process::ProcessFactory_T<Gfx::Video::Model>;
