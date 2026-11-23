@@ -6,23 +6,32 @@
 #include <QPointF>
 #include <QRectF>
 
+#include <vector>
+
 #include <nano_observer.hpp>
 #include <score_plugin_scenario_export.h>
 
 #include <verdigris>
 
 class QGraphicsRectItem;
+namespace score
+{
+class SimpleTextItem;
+}
 namespace Dataflow
 {
 class HostedNodes;
+class PortItem;
 
 /**
  * @brief The layer of a process hosting others (Process::ProcessHost): its
  * children as nodes.
  *
- * Nodal's layer. Ctrl-dragging the background selects an area; processes
- * dropped there become children; a double click on it asks for one to add.
- * Where the view is pannable, dragging the background pans the nodes.
+ * Nodal's layer, and the full view of a Javascript process. In a full view,
+ * dragging the background pans; Ctrl-dragging selects an area; processes
+ * dropped there become children. Shown alone, nothing else draws the host's
+ * own ports and buttons: its inlets are then on the left edge, its outlets
+ * on the right one, its script and UI buttons at the top.
  */
 class SCORE_PLUGIN_SCENARIO_EXPORT HostView final : public Process::LayerView
 {
@@ -86,6 +95,10 @@ public:
 
   void on_zoomRatioChanged(ZoomRatio) override;
   void parentGeometryChanged() override;
+  //! Its nodes pan there, as a nodal view's; not in a slot, where nothing
+  //! would keep where they went. The host's ports and buttons, which a slot
+  //! has in its header, go on the edges of the view.
+  void setAlone() override;
 
   void on_drop(const QPointF& pos, const QMimeData& mime);
   //! Asks which process to add, and adds it as a child at `pos`
@@ -93,8 +106,20 @@ public:
   void on_areaSelect(QRectF rect, bool cumulation);
 
 private:
+  void resetOwnPorts();
+  void layoutOwnPorts();
+
   HostedNodes* m_nodes{};
   const Process::ProcessModel& m_host;
   HostView* m_view{};
+
+  struct OwnPort
+  {
+    PortItem* item{};
+    score::SimpleTextItem* label{};
+  };
+  std::vector<OwnPort> m_inlets, m_outlets;
+  bool m_alone{};
+  bool m_contentPlaced{};
 };
 }
