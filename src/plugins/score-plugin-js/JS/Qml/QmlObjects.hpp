@@ -913,8 +913,9 @@ public:
   W_PROPERTY(QString, scriptDirectory READ scriptDirectory CONSTANT)
 
   //! The processes this one hosts start and stop with it. A script that
-  //! starts and stops them itself sets it to false: they then wait for it.
-  //! A script with texture ports always plays its children with it.
+  //! starts and stops them itself, through Self, sets it to false: they then
+  //! wait for it. A script with texture ports has no Self: its children
+  //! always play with it.
   bool autoStartChildren() const noexcept { return m_autoStartChildren; }
   void setAutoStartChildren(bool v) { m_autoStartChildren = v; }
   W_PROPERTY(

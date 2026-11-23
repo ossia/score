@@ -18,6 +18,7 @@
 namespace JS
 {
 class ProcessModel;
+struct ExecTree;
 namespace Executor
 {
 class Component final
@@ -32,6 +33,12 @@ public:
   void stop() override;
   void cleanup() override;
   void setPropagationTarget(const std::shared_ptr<ossia::graph_node>& target) override;
+
+  //! Hands the execution script the document as it now is (`Self`).
+  //! Whether the script executes, and reads the document through Self; one
+  //! that renders does not.
+  bool readsTree() const noexcept;
+  void sendTree(const std::shared_ptr<const ExecTree>& tree);
 
   Execution::HostedProcesses& hostedProcesses() noexcept { return *m_children; }
 

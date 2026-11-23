@@ -75,6 +75,7 @@ public:
 
     std::shared_ptr<ossia::graph_interface> execGraph;
     std::shared_ptr<ossia::execution_state> execState;
+    bool execParallel{};
     std::shared_ptr<ossia::bench_map> bench;
     SetupContext setupContext;
 
