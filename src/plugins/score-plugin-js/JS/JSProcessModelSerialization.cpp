@@ -5,6 +5,11 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/LoadedName.hpp>
+#include <Process/ProcessList.hpp>
+
+#include <score/model/EntityMapSerialization.hpp>
+#include <score/model/EntitySerialization.hpp>
+#include <score/plugins/SerializableHelpers.hpp>
 
 #include <score/application/ApplicationComponents.hpp>
 #include <score/serialization/DataStreamVisitor.hpp>
@@ -38,6 +43,10 @@ void DataStreamReader::read(const JS::ProcessModel& proc)
 
   readPorts(*this, proc.m_inlets, proc.m_outlets);
 
+  m_stream << (int32_t)proc.children.size();
+  for(const auto& child : proc.children)
+    readFrom(child);
+
   insertDelimiter();
 }
 
@@ -61,6 +70,18 @@ void DataStreamWriter::write(JS::ProcessModel& proc)
   writePorts(
       *this, components.interfaces<Process::PortFactoryList>(), proc.m_inlets,
       proc.m_outlets, &proc);
+
+  auto& pl = components.interfaces<Process::ProcessFactoryList>();
+  auto& ctx = score::IDocument::documentContext(proc);
+  int32_t count = 0;
+  m_stream >> count;
+  for(; count-- > 0;)
+  {
+    if(auto child = deserialize_interface(pl, *this, ctx, &proc))
+      proc.children.add(child);
+    else
+      SCORE_TODO;
+  }
 
   checkDelimiter();
 }
@@ -88,6 +109,8 @@ void JSONReader::read(const JS::ProcessModel& proc)
       obj["RootHash"] = proc.m_rootHash;
   }
   readPorts(*this, proc.m_inlets, proc.m_outlets);
+  if(!proc.children.empty())
+    obj["Children"] = proc.children;
 }
 
 template <>
@@ -131,4 +154,18 @@ void JSONWriter::write(JS::ProcessModel& proc)
   writePorts(
       *this, components.interfaces<Process::PortFactoryList>(), proc.m_inlets,
       proc.m_outlets, &proc);
+
+  if(auto json_children = obj.tryGet("Children"); json_children && json_children->obj.IsArray())
+  {
+    auto& pl = components.interfaces<Process::ProcessFactoryList>();
+    auto& ctx = score::IDocument::documentContext(proc);
+    for(const auto& json : json_children->obj.GetArray())
+    {
+      JSONObject::Deserializer des{json};
+      if(auto child = deserialize_interface(pl, des, ctx, &proc))
+        proc.children.add(child);
+      else
+        SCORE_TODO;
+    }
+  }
 }
