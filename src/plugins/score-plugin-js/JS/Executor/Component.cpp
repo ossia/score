@@ -26,6 +26,8 @@
 
 #include <ossia/detail/logger.hpp>
 
+#include <ossia/dataflow/nodes/forward_node.hpp>
+
 #include <stdexcept>
 #include <utility>
 
@@ -35,7 +37,7 @@ namespace Executor
 {
 Component::Component(
     JS::ProcessModel& element, const ::Execution::Context& ctx, QObject* parent)
-    : ::Execution::ProcessComponent_T<JS::ProcessModel, ossia::node_process>{
+    : ::Execution::ProcessComponent_T<JS::ProcessModel, ossia::hosting_node_process>{
         element, ctx, "JSComponent", parent}
 {
 #if defined(__EMSCRIPTEN__)
@@ -46,62 +48,52 @@ Component::Component(
   throw std::runtime_error{"Javascript processes are not supported in the web build"};
 #endif
   const bool isGpu = element.isGpu();
+  this->node = makeNode(isGpu);
+  auto proc = std::make_shared<js_process>(this->node);
+  m_ossia_process = proc;
+  if(auto cpu = std::dynamic_pointer_cast<js_node>(this->node))
+    cpu->m_children = std::shared_ptr<ossia::child_processes>{proc, &proc->children};
+  on_scriptChange();
 
-  if(!isGpu)
+  con(element, &JS::ProcessModel::programChanged, this, &Component::on_scriptChange,
+      Qt::DirectConnection);
+
+  m_childBus = std::make_shared<ossia::nodes::forward_node>();
+  m_childBus->prepare(*ctx.execState);
   {
-    auto& tree = ctx.doc.plugin<LocalTree::DocumentPlugin>();
-    std::shared_ptr<js_node> node
-        = ossia::make_node<js_node>(*ctx.execState, *ctx.execState, tree.snapshot());
-    this->node = node;
-
-    // The old names go back to the GUI thread to be released
-    connect(
-        &tree, &LocalTree::ScriptableTreeBase::snapshotChanged, this,
-        [this, node, &tree] {
-      in_exec([node, names = tree.snapshot(), gcq = weak_gc]() mutable {
-        std::swap(node->m_names, names);
-        node->m_namesChanged = true;
-        if(auto q = gcq.lock())
-          q->enqueue(Execution::gc(std::move(names)));
-      });
-    });
-
-    // FIXME also process in this GPU
-    node->m_modelState = element.state();
-    node->m_pathRoots = score::pathRoots(ctx.doc);
-    node->m_forwardEdit = ExecutionEditor::forwarderFor(element);
-    node->m_uiContext = this;
-    node->m_modelContext = &element;
-    node->m_messageToUi = [this] (const QVariant& v){
-      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
-      this->process().executionToUi(v);
-    };
-    connect(
-        &element, &JS::ProcessModel::uiToExecution, this,
-        [this, node](const QVariant& v) {
-      auto encaps = std::make_unique<QVariant>(v);
-      in_exec([node, vv=std::move(encaps)] { node->uiMessage(*vv); });
-    }, Qt::QueuedConnection);
-    connect(
-        &element, &JS::ProcessModel::stateElementChanged, this,
-        [this, node](const QString& k, const ossia::value& v, int origin) {
-      in_exec([node, k = k, v = v, origin] { node->stateElementChanged(k, v, origin); });
-    }, Qt::QueuedConnection);
-
-    auto proc = std::make_shared<js_process>(node);
-    m_ossia_process = proc;
-    on_scriptChange();
+    Execution::Transaction commands{system()};
+    system().setup.register_node({}, {}, m_childBus, commands);
+    commands.run_all();
   }
-  else
+  auto host = std::static_pointer_cast<ossia::hosting_node_process>(m_ossia_process);
+  host->bus = m_childBus;
+  m_children = std::make_unique<Execution::HostedProcesses>(
+      *this, element, std::shared_ptr<ossia::child_processes>{host, &host->children},
+      m_childBus);
+  m_children->setStartWithHost(startsChildren());
+}
+
+Component::~Component() { }
+
+bool Component::startsChildren() const noexcept
+{
+  // As the execution reads it from its own instance of the script. A script
+  // that renders always plays its children with it.
+  if(process().isGpu())
+    return true;
+  auto script = process().currentExecutionObject();
+  return !script || script->autoStartChildren();
+}
+
+std::shared_ptr<ossia::graph_node> Component::makeNode(bool gpu)
+{
+  auto& element = process();
+  const ::Execution::Context& ctx = system();
+  if(gpu)
   {
 #if defined(SCORE_HAS_GPU_JS)
-    std::shared_ptr<gpu_exec_node> node = ossia::make_node<gpu_exec_node>(
+    return ossia::make_node<gpu_exec_node>(
         *ctx.execState, ctx.doc.plugin<Gfx::DocumentPlugin>().exec);
-    this->node = node;
-
-    m_ossia_process = std::make_shared<ossia::node_process>(node);
-
-    on_scriptChange();
 #else
     throw std::runtime_error(
         "GPU Nodes not supported in this build of score, use a distribution with an "
@@ -109,14 +101,81 @@ Component::Component(
 #endif
   }
 
-  con(element, &JS::ProcessModel::programChanged, this, &Component::on_scriptChange,
-      Qt::DirectConnection);
+  auto& tree = ctx.doc.plugin<LocalTree::DocumentPlugin>();
+  std::shared_ptr<js_node> node
+      = ossia::make_node<js_node>(*ctx.execState, *ctx.execState, tree.snapshot());
+
+  // The old names go back to the GUI thread to be released
+  connect(
+      &tree, &LocalTree::ScriptableTreeBase::snapshotChanged, this,
+      [this, node, &tree] {
+    in_exec([node, names = tree.snapshot(), gcq = weak_gc]() mutable {
+      std::swap(node->m_names, names);
+      node->m_namesChanged = true;
+      if(auto q = gcq.lock())
+        q->enqueue(Execution::gc(std::move(names)));
+    });
+  });
+
+  // FIXME also process in this GPU
+  node->m_modelState = element.state();
+  node->m_pathRoots = score::pathRoots(ctx.doc);
+  node->m_forwardEdit = ExecutionEditor::forwarderFor(element);
+  node->m_uiContext = this;
+  node->m_modelContext = &element;
+  node->m_messageToUi = [this](const QVariant& v) {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+    this->process().executionToUi(v);
+  };
+  connect(
+      &element, &JS::ProcessModel::uiToExecution, this,
+      [this, node](const QVariant& v) {
+    auto encaps = std::make_unique<QVariant>(v);
+    in_exec([node, vv = std::move(encaps)] { node->uiMessage(*vv); });
+  }, Qt::QueuedConnection);
+  connect(
+      &element, &JS::ProcessModel::stateElementChanged, this,
+      [this, node](const QString& k, const ossia::value& v, int origin) {
+    in_exec([node, k = k, v = v, origin] { node->stateElementChanged(k, v, origin); });
+  }, Qt::QueuedConnection);
+  return node;
 }
 
-Component::~Component() { }
+void Component::lazy_init()
+{
+  m_children->init();
+}
+
+void Component::stop()
+{
+  m_children->stop();
+  ProcessComponent::stop();
+}
+
+void Component::setPropagationTarget(const std::shared_ptr<ossia::graph_node>& target)
+{
+  if(!target)
+    return;
+  in_exec([bus = std::weak_ptr{m_childBus}, target = std::weak_ptr{target},
+           g = std::weak_ptr{system().execGraph}] {
+    auto b = bus.lock();
+    auto t = target.lock();
+    auto graph = g.lock();
+    if(!b || !t || !graph || t->root_inputs().empty())
+      return;
+    auto cable = graph->allocate_edge(
+        ossia::immediate_glutton_connection{}, b->root_outputs()[0],
+        t->root_inputs()[0], b, t);
+    graph->connect(cable);
+  });
+}
 
 void Component::cleanup()
 {
+  m_children->clear();
+  system().setup.unregister_node({}, {}, m_childBus);
+  m_childBus.reset();
+
 #if defined(SCORE_HAS_GPU_JS)
   for(auto* outlet : process().outlets())
     if(auto out = qobject_cast<Gfx::TextureOutlet*>(outlet))
@@ -173,7 +232,8 @@ void Component::on_scriptChange()
     disconnect(ctrl, nullptr, this, nullptr);
 
   // The two kinds of script run in different nodes, and the node is not replaced
-  // while playing: the one there stays, without script nor ports.
+  // while playing: the one there stays, without script nor ports. What it hosts
+  // plays on.
   if(cur_type != next_type)
   {
     removeScript(commands);
@@ -217,6 +277,8 @@ void Component::on_scriptChange()
     portsReplaced(&commands);
 
   commands.run_all();
+  if(m_children)
+    m_children->setStartWithHost(startsChildren());
 
   m_oldInlets = process().inlets();
   m_oldOutlets = process().outlets();
