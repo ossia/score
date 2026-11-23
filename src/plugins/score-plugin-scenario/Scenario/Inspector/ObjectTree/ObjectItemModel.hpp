@@ -23,6 +23,10 @@
 #include <verdigris>
 class QToolButton;
 class QGraphicsSceneMouseEvent;
+namespace Process
+{
+class ProcessModel;
+}
 namespace Scenario
 {
 // TimeSync / event / state / state processes
@@ -72,6 +76,7 @@ private:
   void reset(QList<const QObject*> roots);
   void setupConnections();
   void cleanConnections();
+  void watchProcess(const Process::ProcessModel& proc);
 
   bool isAlive(QObject* obj) const;
 

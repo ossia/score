@@ -2198,7 +2198,7 @@ if(TARGET score_plugin_midi)
 score_add_test(test_integration_process_move_drop
   SOURCES ProcessMoveDropTest.cpp
   APP
-  PLUGINS score_plugin_scenario score_lib_process score_plugin_midi)
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_midi score_plugin_clips)
 score_add_test(test_integration_process_move_drop_gui
   SOURCES ProcessMoveDropGuiTest.cpp
   GUI

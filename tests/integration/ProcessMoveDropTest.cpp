@@ -11,6 +11,11 @@
 #include <Scenario/Inspector/ObjectTree/ObjectItemModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
+#include <Clips/Commands/ClipCommands.hpp>
+#include <Clips/Launcher/LauncherModel.hpp>
+#include <Clips/Launcher/Operations.hpp>
+#include <Clips/Track/Drop.hpp>
+#include <Clips/Track/TrackModel.hpp>
 #include <Midi/MidiProcess.hpp>
 
 #include <score/model/path/PathSerialization.hpp>
@@ -188,5 +193,66 @@ TEST_CASE("A process dragged from the object list moves into the box it is dropp
     REQUIRE(b.box->processes.size() == 1);
     CHECK(b.box->processes.begin()->concreteKey() == Metadata<ConcreteKey_k, Midi::ProcessModel>::get());
     CHECK(b.root->processes.size() == root_before - 1);
+  });
+}
+
+TEST_CASE("A process dropped on what it holds stays where it is", "[drop][process][move]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto b = make(ctx);
+    auto& scenar = score::test::base_scenario(*b.doc);
+    const auto before = score::test::save_as_json(*b.doc);
+    const int index = b.doc->commandStack().currentIndex();
+
+    QMimeData mime;
+    mime.setData(score::mime::layerdata(), slotHeaderDrag(*b.root, scenar));
+    ctx.interfaces<Scenario::IntervalDropHandlerList>().drop(
+        b.doc->context(), *b.box, {}, mime);
+    score::test::settle();
+
+    CHECK(b.doc->commandStack().currentIndex() == index);
+    CHECK(b.box->processes.empty());
+    const bool same = score::test::save_as_json(*b.doc) == before;
+    CHECK(same);
+  });
+}
+
+TEST_CASE("A track or a launcher dropped on itself stays where it is", "[drop][process][move][clips]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& root = score::test::base_interval(*doc);
+    Scenario::Command::Macro m{
+        new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto& track = m.createProcessInNewSlot<Clips::Track::Model>(root, {});
+    auto& launcher = m.createProcessInNewSlot<Clips::Launcher::Model>(root, {});
+    m.commit();
+
+    const auto before = score::test::save_as_json(*doc);
+    const auto stays = [&] {
+      score::test::settle();
+      const bool same = score::test::save_as_json(*doc) == before;
+      CHECK(same);
+    };
+
+    for(const Process::ProcessModel* proc :
+        {(const Process::ProcessModel*)&track, (const Process::ProcessModel*)&launcher})
+    {
+      QMimeData mime;
+      mime.setData(score::mime::layerdata(), slotHeaderDrag(root, *proc));
+      if(proc == &track)
+      {
+        Scenario::Command::Macro drop{new Clips::Command::DropInTrack, doc->context()};
+        CHECK(Clips::Track::drop(drop, track, TimeVal::zero(), mime).empty());
+      }
+      else
+      {
+        Scenario::Command::Macro drop{
+            new Clips::Command::DropInLauncher, doc->context()};
+        CHECK(Clips::Launcher::drop(drop, launcher, {0, 0}, mime).empty());
+      }
+      stays();
+    }
   });
 }
