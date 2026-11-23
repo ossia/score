@@ -302,7 +302,7 @@ void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
   else
   {
     const auto& handlers = ctx.app.interfaces<Process::ProcessDropHandlerList>();
-    if(auto res = handlers.getDrop(mime, ctx); !res.empty())
+    if(auto res = handlers.getDrop(mime, ctx, Process::dropChooserMenu(ctx)); !res.empty())
     {
       RedoMacroCommandDispatcher<Scenario::Command::DropChildProcesses> cmd{
           ctx.commandStack};

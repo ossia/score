@@ -18,7 +18,7 @@
 #include <Execution/ContextMenu/PlayFromIntervalInScenario.hpp>
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/ExecutionController.hpp>
-#include <Nodal/Commands.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Nodal/Process.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -60,10 +60,10 @@ nested makeNested(score::Document& doc)
   REQUIRE(n.nodal);
 
   CommandDispatcher<> disp{dctx.commandStack};
-  auto create = new Nodal::CreateNode{
-      *n.nodal, QPointF{}, UuidKey<Process::ProcessModel>::fromString(scenarioUuid),
-      {}, Id<Process::ProcessModel>{1}};
-  const auto nodeId = create->nodeId();
+  auto create = new Scenario::Command::AddChildProcess{
+      *n.nodal, UuidKey<Process::ProcessModel>::fromString(scenarioUuid),
+      {}, QPointF{}, Id<Process::ProcessModel>{1}};
+  const auto nodeId = create->processId();
   disp.submit(create);
   n.scenario = qobject_cast<Scenario::ProcessModel*>(&n.nodal->nodes.at(nodeId));
   REQUIRE(n.scenario);
