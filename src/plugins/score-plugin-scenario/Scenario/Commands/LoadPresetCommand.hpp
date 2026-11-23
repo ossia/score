@@ -7,6 +7,7 @@
 #include <Process/LoadedName.hpp>
 #include <Process/Process.hpp>
 
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Commands/ScenarioCommandFactory.hpp>
 #include <Scenario/Document/ScenarioDocument/SavedBuses.hpp>
 
@@ -129,8 +130,8 @@ public:
       , m_oldName{model.metadata()}
       , m_buses{saveBuses({const_cast<Process::ProcessModel*>(&model)}, ctx)}
   {
-    m_oldCables
-        = Dataflow::saveCables({const_cast<Process::ProcessModel*>(&model)}, ctx);
+    // The cables of the processes it hosts stay: only its own ports change.
+    m_oldCables = Dataflow::saveOwnCables(model, ctx);
 
     for(auto& port : model.inlets())
       m_oldInlets.emplace_back(
@@ -150,7 +151,7 @@ private:
     Dataflow::removeCables(m_oldCables, ctx);
 
     // Set the old preset
-    cmt.loadPreset(m_old);
+    loadOwnPart(cmt, m_old);
     m_oldName.restore(cmt.metadata());
 
     // We expect the inputs / outputs to revert back to the
@@ -175,6 +176,7 @@ private:
     cmt.inletsChanged();
     cmt.outletsChanged();
     Dataflow::notifyAddedCables(cables, ctx);
+    loadChildren(cmt, m_old);
     restoreBuses(m_buses, ctx);
   }
 
@@ -190,7 +192,7 @@ private:
       inletIds.push_back(port->id().val());
     for(auto* port : cmt.outlets())
       outletIds.push_back(port->id().val());
-    cmt.loadPreset(m_new);
+    loadOwnPart(cmt, m_new);
 
     // Cables and addresses only: the values are the preset's now, and a
     // controller given its old value back would resize the ports again.
@@ -201,6 +203,22 @@ private:
     cmt.inletsChanged();
     cmt.outletsChanged();
     Dataflow::notifyAddedCables(cables, ctx);
+    loadChildren(cmt, m_new);
+  }
+
+  // What a host hosts is given its values once the host has its cables
+  // back: its children are the preset's only if their cables are too.
+  static void loadOwnPart(Process::ProcessModel& proc, const Process::Preset& p)
+  {
+    if(proc.asHost())
+      proc.loadPreset(hostPresetOwnPart(p));
+    else
+      proc.loadPreset(p);
+  }
+  static void loadChildren(Process::ProcessModel& proc, const Process::Preset& p)
+  {
+    if(proc.asHost())
+      loadHostPresetChildren(proc, p.data);
   }
 
   void serializeImpl(DataStreamInput& stream) const final override
@@ -239,6 +257,10 @@ public:
       const Process::ProcessModel& obj, Process::Preset newval,
       const score::DocumentContext& ctx) const override
   {
+    // A host whose children are not the preset's gets them replaced, and
+    // gets back the ones it had with their cables on undo
+    if(obj.asHost() && !hostPresetKeepsChildren(obj, newval))
+      return new LoadHostPreset{obj, std::move(newval), ctx};
     // Cables are taken off and matched again only around a load that can
     // move the ports they are on
     if(obj.presetChangesPorts(newval))
