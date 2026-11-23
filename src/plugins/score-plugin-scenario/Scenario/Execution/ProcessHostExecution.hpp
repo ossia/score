@@ -25,6 +25,8 @@ class ProcessModel;
 
 namespace ossia
 {
+struct execution_state;
+
 /**
  * @brief The children of a process that hosts other processes.
  *
@@ -77,6 +79,8 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT child_processes
   //! for the next tick, or for its host to play.
   [[nodiscard]] bool
   child_start_pending(const ossia::time_process& p) const noexcept;
+  //! Whether the host plays.
+  [[nodiscard]] bool host_running() const noexcept { return m_host_running; }
   //! The date of the child in its own time; zero when stopped.
   [[nodiscard]] ossia::time_value child_date(const ossia::time_process& p) const noexcept;
 
@@ -136,6 +140,7 @@ private:
   //! Whether the child moves with the host: it plays with it, or will.
   bool follows_host(const child_state& st) const noexcept;
   void stop_one(const std::shared_ptr<ossia::time_process>& p, child_state& st);
+  static void forget_requests(const ossia::time_process& p);
 
   ossia::hash_map<const ossia::time_process*, child_state> m_states;
   //! The date of the host's last tick.
@@ -203,6 +208,33 @@ struct SCORE_PLUGIN_SCENARIO_EXPORT node_graph_process final
 
 namespace Execution
 {
+/**
+ * @brief The hosts a process plays in, outermost first, each with the child
+ * that leads to the process: a Scenario in a Nodal process in a Javascript
+ * process has two.
+ */
+struct HostChain
+{
+  struct Link
+  {
+    std::shared_ptr<ossia::child_processes> host;
+    std::shared_ptr<ossia::time_process> child;
+  };
+  std::vector<Link> links;
+  std::weak_ptr<ossia::execution_state> state;
+
+  //! On the execution thread: starts each child that does not play, from the
+  //! outermost host inwards, so that the process plays. False if the
+  //! outermost host does not play, and the document already does: the start
+  //! would wait there for as long as it takes to reach that host. In a
+  //! document that is starting, it waits.
+  bool start() const;
+};
+
+//! Null for a process that is not hosted, or not executing.
+SCORE_PLUGIN_SCENARIO_EXPORT std::shared_ptr<const HostChain>
+hostChain(const Process::ProcessModel& proc);
+
 /**
  * @brief Execution of the children of a Process::ProcessHost.
  *
