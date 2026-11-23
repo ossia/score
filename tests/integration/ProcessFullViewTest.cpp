@@ -298,6 +298,75 @@ TEST_CASE("A process with a time axis shows alone in the main view", "[integrati
 }
 
 TEST_CASE(
+    "Tab adds nothing out of the process shown alone", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& base = score::test::base_interval(*doc);
+    auto& autom = addProcess(*doc, "Automation (float)");
+    auto& pattern = addProcess(*doc, "Pattern sequencer");
+    spin();
+    const auto inBase = base.processes.size();
+
+    const auto tabThenPick = [&] {
+      QKeyEvent tab{QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier};
+      QApplication::sendEvent(&pres.view().view(), &tab);
+      spin(100);
+      auto picker = dynamic_cast<Library::ProcessPicker*>(QApplication::activePopupWidget());
+      if(!picker)
+        return false;
+      picker->setSearch("Automation (float)");
+      if(!picker->accept())
+        picker->close();
+      spin(100);
+      return true;
+    };
+
+    for(auto proc : {&autom, &pattern})
+    {
+      INFO(proc->prettyShortName().toStdString());
+      pres.setDisplayedProcess(proc);
+      spin(200);
+      REQUIRE(pres.displayedProcess() == proc);
+      // It, what is hidden behind it, nothing
+      auto& other = proc == &autom ? pattern : autom;
+      for(auto sel :
+          {Selection{proc}, Selection{&other}, Selection{proc, &other}, Selection{&base},
+           Selection{proc->outlets()[0]}, Selection{}})
+      {
+        doc->context().selectionStack.pushNewSelection(sel);
+        spin();
+        CHECK(!tabThenPick());
+        CHECK(base.processes.size() == inBase);
+        CHECK(pres.displayedProcess() == proc);
+      }
+      pres.goUpALevel();
+      spin();
+    }
+
+    // In a scenario shown alone, the box selected takes it
+    auto& scen = safe_cast<Scenario::ProcessModel&>(addProcess(*doc, "Scenario"));
+    Scenario::IntervalModel* box{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      box = &m.createBox(scen, TimeVal::fromMsecs(500), TimeVal::fromMsecs(3000), 0.2);
+      m.commit();
+    }
+    pres.setDisplayedProcess(&scen);
+    spin(200);
+    REQUIRE(pres.displayedProcess() == &scen);
+    const auto withScenario = base.processes.size();
+    doc->context().selectionStack.pushNewSelection(Selection{box});
+    spin();
+    CHECK(tabThenPick());
+    CHECK(box->processes.size() == 1);
+    CHECK(base.processes.size() == withScenario);
+  });
+}
+
+TEST_CASE(
     "A process shown alone stays alone when its interval gains and loses processes",
     "[integration][ui][gui]")
 {
@@ -466,6 +535,66 @@ TEST_CASE("A scenario shown alone is not squeezed", "[integration][ui][gui]")
   });
 }
 
+TEST_CASE("Only what goes with the time shows alone with a timeline", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto pres = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+        *doc);
+    REQUIRE(pres);
+    auto& itv = score::test::base_interval(*doc);
+    const auto& all = ctx.interfaces<Process::ProcessFactoryList>();
+    const auto& layers = ctx.interfaces<Process::LayerFactoryList>();
+    const std::vector<QString> without{
+        "Clip launcher", "Spline", "Spline 3D", "Nodal", "Note rack", "Effect sequencer",
+        "Pattern", "Javascript"};
+    int shown = 0;
+    for(const auto& factory : all)
+    {
+      const auto name = factory.prettyName();
+      if(!(factory.flags() & Process::ProcessFlags::SupportsTemporal)
+         || (factory.flags() & Process::ProcessFlags::RequiresCustomData))
+        continue;
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+      auto* proc = m.createProcess(itv, factory.concreteKey(), {}, {});
+      m.commit();
+      if(!proc)
+        continue;
+      const auto layer = layers.findDefaultFactory(*proc);
+      if(layer && layer->hasFullView(*proc))
+      {
+        // Twice: it opens as it did
+        for(int i = 0; i < 2; i++)
+        {
+          pres->setDisplayedProcess(proc);
+          score::test::run_events_for(30);
+          CAPTURE(name.toStdString(), i);
+          REQUIRE(pres->displayedProcess() == proc);
+          CHECK(
+              bool(ossia::get_if<Scenario::CentralIntervalDisplay>(&pres->display()))
+              == layer->fullViewIsTemporal(*proc));
+          if(ossia::contains(without, name))
+            CHECK(!layer->fullViewIsTemporal(*proc));
+          if(proc->flags() & Process::ProcessFlags::TimeIndependent)
+            CHECK(!layer->fullViewIsTemporal(*proc));
+          pres->setDisplayedInterval(&itv);
+          score::test::run_events_for(10);
+        }
+        if(qEnvironmentVariableIsSet("SCORE_TEST_PICTURES"))
+          std::printf(
+              "%-28s %s\n", qPrintable(name),
+              layer->fullViewIsTemporal(*proc) ? "timeline" : "alone");
+        shown++;
+      }
+      doc->commandStack().undo();
+      score::test::run_events_for(10);
+    }
+    CHECK(shown > 3);
+  });
+}
+
 TEST_CASE("Hosted processes and their hosts show alone", "[integration][ui][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -529,6 +658,134 @@ TEST_CASE("Hosted processes and their hosts show alone", "[integration][ui][gui]
     spin();
     CHECK(pres.displayedProcess() == nullptr);
     CHECK(&pres.displayedInterval() == &score::test::base_interval(*doc));
+  });
+}
+
+TEST_CASE("The pattern sequencer's editor is its full view", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& pattern = addProcess(*doc, "Pattern sequencer");
+    spin();
+
+    pres.setDisplayedProcess(&pattern);
+    spin(200);
+    auto d = ossia::get_if<Scenario::CentralProcessDisplay>(&pres.display());
+    REQUIRE(d);
+    REQUIRE(d->presenter);
+    CHECK(&d->presenter->model() == &pattern);
+    // Its tools above, its lane panel beside, in the score's own widget.
+    auto widget = pres.view().getWidget();
+    auto editor = findEditor(widget);
+    REQUIRE(editor);
+    REQUIRE(editor->lanePanel());
+    CHECK(widget->isAncestorOf(editor->lanePanel()));
+    CHECK(pattern.externalUI == nullptr);
+
+    // Escape clears the grid's selection, as in the window.
+    Patternist::View* grid{};
+    for(auto item : pres.view().scene().items())
+      if(auto v = dynamic_cast<Patternist::View*>(item))
+        grid = v;
+    REQUIRE(grid);
+    grid->selectAll();
+    REQUIRE(grid->selection().valid());
+    QKeyEvent esc{QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier};
+    QApplication::sendEvent(&pres.view().view(), &esc);
+    CHECK(!grid->selection().valid());
+
+    // Leaving takes them away.
+    pres.goUpALevel();
+    spin();
+    CHECK(findEditor(widget) == nullptr);
+  });
+}
+
+TEST_CASE("The keys of the pattern editor work in its full view", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& pattern
+        = safe_cast<Patternist::ProcessModel&>(addProcess(*doc, "Pattern sequencer"));
+    // The focus and the shortcuts are those of a window that is shown
+    ctx.mainWindow->show();
+    spin();
+    pres.setDisplayedProcess(&pattern);
+    spin(200);
+    auto editor = findEditor(pres.view().getWidget());
+    REQUIRE(editor);
+    Patternist::View* grid{};
+    for(auto item : pres.view().scene().items())
+      if(auto v = dynamic_cast<Patternist::View*>(item))
+        grid = v;
+    REQUIRE(grid);
+    const auto notes = [&] {
+      std::vector<int> res;
+      for(const auto& l : pattern.patterns()[pattern.currentPattern()].lanes)
+        res.push_back(l.note);
+      return res;
+    };
+    const auto press = [&](QWidget& w, Qt::Key key, Qt::KeyboardModifiers mods) {
+      w.window()->activateWindow();
+      w.setFocus();
+      REQUIRE(score::test::wait_until(
+          [&] { return w.window()->isActiveWindow() && w.hasFocus(); }));
+      if(!qt_sendShortcutOverrideEvent(&w, 0, key, mods))
+        score::test::keyClick(w, key, mods);
+      spin(100);
+    };
+    const auto button = [&](const char* text) -> QToolButton& {
+      for(auto b : editor->findChildren<QToolButton*>())
+        if(b->text() == QString::fromUtf8(text))
+          return *b;
+      FAIL("no button " << text);
+      throw;
+    };
+
+    // The lane added is the one selected: the keys move it
+    const auto first = notes();
+    REQUIRE(first.size() >= 2);
+    grid->setSelectedLane(0);
+    button("Add lane").click();
+    spin();
+    REQUIRE(notes().size() == first.size() + 1);
+    CHECK(grid->selectedLane() == 1);
+    doc->commandStack().undo();
+    spin();
+    REQUIRE(notes() == first);
+
+    auto swapped = first;
+    std::swap(swapped[0], swapped[1]);
+    auto field = editor->lanePanel()->findChild<QPushButton*>();
+    REQUIRE(field);
+    for(QWidget* w :
+        std::initializer_list<QWidget*>{&pres.view().view(), &button("Random"), field})
+    {
+      INFO(w->metaObject()->className());
+      grid->setSelectedLane(0);
+      press(*w, Qt::Key_Down, Qt::AltModifier);
+      CHECK(notes() == swapped);
+      CHECK(grid->selectedLane() == 1);
+      press(*w, Qt::Key_Up, Qt::AltModifier);
+      CHECK(notes() == first);
+      CHECK(grid->selectedLane() == 0);
+    }
+
+    // Escape from a tool: the selection, then the full view
+    grid->selectAll();
+    REQUIRE(grid->selection().valid());
+    press(button("Random"), Qt::Key_Escape, Qt::NoModifier);
+    CHECK(!grid->selection().valid());
+    CHECK(pres.displayedProcess() == &pattern);
+    press(button("Random"), Qt::Key_Escape, Qt::NoModifier);
+    CHECK(pres.displayedProcess() == nullptr);
+
+    // Its keys go with it
+    REQUIRE(notes() == first);
+    press(pres.view().view(), Qt::Key_Down, Qt::AltModifier);
+    CHECK(notes() == first);
   });
 }
 
@@ -1165,6 +1422,63 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "Delete removes the selected object, not the steps of a layer that kept the focus",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& base = score::test::base_interval(*doc);
+    auto& pattern = addProcess(*doc, "Pattern sequencer");
+    auto& js = addProcess(*doc, "Javascript");
+    spin(200);
+
+    // The actions only answer to the score's view.
+    auto& gv = pres.view().view();
+    if(!score::test::showAndActivate(*gv.window()))
+      SKIP("the window cannot be activated here");
+    gv.setFocus();
+    REQUIRE(QApplication::focusWidget() == &gv);
+
+    // Its editor has the focus, and steps selected.
+    pres.setDisplayedProcess(&pattern);
+    spin(200);
+    auto layer = pres.focusManager().focusedPresenter();
+    REQUIRE(layer);
+    REQUIRE(&layer->model() == &pattern);
+    Patternist::View* grid{};
+    for(auto item : pres.view().scene().items())
+      if(auto v = dynamic_cast<Patternist::View*>(item))
+        grid = v;
+    REQUIRE(grid);
+    grid->selectAll();
+    REQUIRE(grid->selection().valid());
+
+    // Then another process is selected, in the objects panel.
+    const auto jsId = js.id();
+    doc->context().selectionStack.pushNewSelection(Selection{&js});
+    spin();
+    REQUIRE(pres.focusManager().focusedPresenter() == layer);
+    gv.setFocus();
+
+    ctx.actions.action<Actions::RemoveElements>().action()->trigger();
+    spin();
+    CHECK(base.processes.find(jsId) == base.processes.end());
+    CHECK(grid->selection().valid());
+
+    // With its own process selected, or nothing, the layer answers.
+    doc->context().selectionStack.pushNewSelection(Selection{&pattern});
+    spin();
+    gv.setFocus();
+    const auto patternId = pattern.id();
+    ctx.actions.action<Actions::RemoveElements>().action()->trigger();
+    spin();
+    CHECK(base.processes.find(patternId) != base.processes.end());
+    CHECK(pres.displayedProcess() == &pattern);
+  });
+}
+
+TEST_CASE(
     "Going up from a box of a hosted scenario shows the scenario, then its host",
     "[integration][ui][gui]")
 {
@@ -1402,6 +1716,159 @@ TEST_CASE(
   });
 }
 
+namespace
+{
+QString saved(const Scenario::IntervalModel& itv)
+{
+  JSONReader r;
+  r.readFrom(itv);
+  return r.toString();
+}
+}
+
+TEST_CASE(
+    "Zooming, scrolling, resizing and dropping in a process shown alone leave its "
+    "interval as it was",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& base = score::test::base_interval(*doc);
+    auto& autom = addProcess(*doc, "Automation (float)");
+    auto& pattern = addProcess(*doc, "Pattern sequencer");
+    auto& nodal = addProcess(*doc, "Nodal");
+    spin(200);
+    base.setZoom(20.);
+    base.setMidTime(TimeVal::fromMsecs(1234));
+    base.duration.setGuiDuration(base.contentDuration() * 3.);
+    REQUIRE(base.fullView().size() > 0);
+    const auto before = saved(base);
+    const auto commands = doc->commandStack().size();
+
+    auto& gv = pres.view().view();
+    auto window = gv.window();
+    const auto size = window->size();
+    QMimeData mime;
+    Mime<Process::ProcessData>::Serializer{mime}.serialize(Process::ProcessData{
+        keyNamed(*doc, "Javascript"), QStringLiteral("Javascript"), {}});
+
+    for(Process::ProcessModel* proc : {&autom, &pattern, &nodal})
+    {
+      INFO(proc->metadata().getName().toStdString());
+      pres.setDisplayedProcess(proc);
+      spin(200);
+      REQUIRE(pres.displayedProcess() == proc);
+      // Saved now, the document has the interval's own view.
+      CHECK(saved(base) == before);
+
+      const QPointF at = gv.mapToScene(gv.viewport()->rect().center());
+      // Shift+wheel, Ctrl+wheel
+      gv.verticalZoom(QPointF{0., 15.}, at);
+      gv.verticalZoom(QPointF{0., -30.}, at);
+      gv.horizontalZoom(QPointF{0., 15.}, at);
+      gv.horizontalZoom(QPointF{0., -60.}, at);
+      spin(50);
+      // The minimap's handles
+      pres.view().minimap().modifyHandles(10., 120.);
+      spin(50);
+      // The scroll bars
+      auto hsb = gv.horizontalScrollBar();
+      hsb->setValue(hsb->maximum());
+      gv.scrolled(-40);
+      gv.scrolled(40);
+      hsb->setValue(hsb->minimum());
+      spin(50);
+      // The window
+      window->resize(size.width() + 300, size.height() + 60);
+      spin(100);
+      window->resize(size);
+      spin(100);
+      // A drop on what is empty, at the bottom of the view
+      gv.dropRequested(QPoint{gv.viewport()->width() / 2, gv.viewport()->height() - 2}, &mime);
+      spin(100);
+      pres.setLargeView();
+      spin(50);
+
+      CHECK(pres.displayedProcess() == proc);
+      CHECK(doc->commandStack().size() == commands);
+      CHECK(saved(base) == before);
+
+      pres.goUpALevel();
+      spin(200);
+      REQUIRE(pres.displayedProcess() == nullptr);
+      CHECK(saved(base) == before);
+    }
+  });
+}
+
+TEST_CASE(
+    "A pattern with more lanes than the view is tall scrolls when shown alone",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& pattern
+        = safe_cast<Patternist::ProcessModel&>(addProcess(*doc, "Pattern sequencer"));
+    pres.view().view().window()->show();
+    spin(100);
+    pres.setDisplayedProcess(&pattern);
+    spin(200);
+    REQUIRE(pres.displayedProcess() == &pattern);
+    Patternist::View* grid{};
+    for(auto item : pres.view().scene().items())
+      if(auto v = dynamic_cast<Patternist::View*>(item))
+        grid = v;
+    REQUIRE(grid);
+    auto& gv = pres.view().view();
+    auto vsb = gv.verticalScrollBar();
+
+    // A few lanes: the grid fills the view, nothing scrolls.
+    const double shown = gv.visibleRect().height();
+    REQUIRE(grid->minimumHeight() < shown);
+    CHECK(std::abs(grid->height() - shown) <= 2.);
+    CHECK(vsb->maximum() == 0);
+
+    // Many: each keeps a height that can be read and clicked.
+    auto p = pattern.patterns()[pattern.currentPattern()];
+    REQUIRE(!p.lanes.empty());
+    while(p.lanes.size() < 100)
+    {
+      auto lane = p.lanes.front();
+      lane.note = 20 + p.lanes.size();
+      p.lanes.push_back(lane);
+    }
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit<Patternist::UpdatePattern>(pattern, pattern.currentPattern(), p);
+    spin(200);
+    REQUIRE(grid->minimumHeight() > gv.viewport()->height());
+    CHECK(grid->height() >= grid->minimumHeight());
+    CHECK(gv.sceneRect().height() >= grid->minimumHeight());
+    CHECK(vsb->maximum() > 0);
+    CHECK(vsb->isVisible());
+
+    // Shown again, with its lanes already there.
+    pres.goUpALevel();
+    spin(100);
+    pres.setDisplayedProcess(&pattern);
+    spin(200);
+    grid = nullptr;
+    for(auto item : pres.view().scene().items())
+      if(auto v = dynamic_cast<Patternist::View*>(item); v && v->isVisible())
+        grid = v;
+    REQUIRE(grid);
+    CHECK(grid->height() >= grid->minimumHeight());
+    CHECK(vsb->maximum() > 0);
+
+    // Back to a few: the view no longer scrolls.
+    doc->commandStack().undo();
+    spin(200);
+    CHECK(vsb->maximum() == 0);
+    CHECK(std::abs(grid->height() - gv.visibleRect().height()) <= 2.);
+  });
+}
+
 TEST_CASE(
     "The play line of an interval that can last longer is where it plays",
     "[integration][ui][gui]")
@@ -1591,6 +2058,171 @@ TEST_CASE(
     // It goes on with the mouse, over the panels too
     CHECK(child.position() == before + QPointF(outside - grab));
     CHECK(js.asHost()->childProcesses().size() == 1);
+  });
+}
+
+TEST_CASE(
+    "Only processes with something more to show alone offer a full view",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& base = score::test::base_interval(*doc);
+    // An effect of controls, as most are
+    auto lfo = score::test::add_process(
+        *doc, QStringLiteral("0b1b1816-c33e-4796-a16d-5aab27fe600f"), {});
+    if(!lfo)
+      SKIP("the LFO is not built");
+    auto& js = addProcess(*doc, "Javascript");
+    auto& nodal = addProcess(*doc, "Nodal");
+    auto& pattern = addProcess(*doc, "Pattern sequencer");
+    auto& autom = addProcess(*doc, "Automation (float)");
+    pres.view().view().window()->show();
+    spin(300);
+
+    auto& layers = ctx.interfaces<Process::LayerFactoryList>();
+    auto offers = [&](const Process::ProcessModel& proc) {
+      auto factory = layers.findDefaultFactory(proc);
+      REQUIRE(factory);
+      return factory->hasFullView(proc);
+    };
+    CHECK(!offers(*lfo));
+    // Hosts, editors, and what has a time axis
+    CHECK(offers(js));
+    CHECK(offers(nodal));
+    CHECK(offers(pattern));
+    CHECK(offers(autom));
+    for(auto& p : base.processes)
+      if(qobject_cast<Scenario::ProcessModel*>(&p))
+        CHECK(offers(p));
+
+    // The button of their nodes
+    auto fullViewButtons = [&](const Process::ProcessModel& proc) {
+      int n = 0;
+      for(auto item : pres.view().scene().items())
+        if(auto node = qgraphicsitem_cast<Process::NodeItem*>(item);
+           node && &node->model() == &proc)
+          for(auto child : node->childItems())
+            if(auto b = dynamic_cast<score::QGraphicsPixmapButton*>(child);
+               b && b->toolTip().startsWith("Full view"))
+              n++;
+      return n;
+    };
+    CHECK(fullViewButtons(*lfo) == 0);
+    CHECK(fullViewButtons(js) == 1);
+    CHECK(fullViewButtons(pattern) == 1);
+
+    // Asked for anyway, by a script: the view stays as it is.
+    pres.setDisplayedProcess(lfo);
+    spin(200);
+    CHECK(pres.displayedProcess() == nullptr);
+    CHECK(fullView(pres));
+  });
+}
+
+namespace
+{
+//! Drawn in the view, and there to be used. In a slot which shows nodes, the
+//! ports can be scrolled out of it.
+bool showsPort(Scenario::ScenarioDocumentPresenter& pres, const Process::Port& port)
+{
+  const auto& ports = pres.context().dataflow.ports();
+  const auto it = ports.find(&port);
+  if(it == ports.end() || !it->second)
+    return false;
+  const auto& item = *it->second;
+  if(!item.isVisible() || !item.isEnabled() || item.scene() != &pres.view().scene())
+    return false;
+  if(qobject_cast<const Process::ProcessModel*>(port.parent())->flags()
+     & Process::ProcessFlags::TimeIndependent)
+    return true;
+  const auto center = item.mapToScene(item.shape().boundingRect().center());
+  return pres.view().scene().items(center).contains(const_cast<Dataflow::PortItem*>(&item));
+}
+}
+
+TEST_CASE(
+    "The outlets of a process are there when it is alone, and back in its slot",
+    "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    for(const char* name :
+        {"Pattern sequencer", "Sound file", "Automation (float)", "Step sequencer"})
+    {
+      INFO(name);
+      auto doc = score::test::new_document(ctx);
+      auto& pres = presenterOf(*doc);
+      auto& base = score::test::base_interval(*doc);
+      auto& scenario = static_cast<Scenario::ProcessModel&>(addProcess(*doc, "Scenario"));
+      CommandDispatcher<> disp{doc->context().commandStack};
+      auto create = new Scenario::Command::CreateInterval_State_Event_TimeSync{
+          scenario, scenario.startEvent().states().front(), TimeVal::fromMsecs(4000), 0.2,
+          false};
+      disp.submit(create);
+      auto& box = scenario.intervals.at(create->createdInterval());
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto proc = m.createProcessInNewSlot(box, keyNamed(*doc, name), {});
+      auto after = m.createProcessInNewSlot(box, keyNamed(*doc, "Audio Merger"), {});
+      m.commit();
+      REQUIRE(proc);
+      REQUIRE(after);
+      // The view of the scenario cuts what is taller
+      box.setSlotHeight({0, Scenario::Slot::SmallView}, 60.);
+      REQUIRE(!proc->outlets().empty());
+      auto& outlet = *proc->outlets().front();
+      auto& dm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+      const bool wired = outlet.type() == Process::PortType::Audio;
+      if(wired)
+        disp.submit<Dataflow::CreateCable>(
+            dm, getStrongId(dm.cables), Process::CableType::ImmediateGlutton,
+            outlet, *after->inlets().front());
+      spin(200);
+
+      const auto factory
+          = ctx.interfaces<Process::LayerFactoryList>().findDefaultFactory(*proc);
+      const auto inSlot = [&](const char* where) {
+        spin(100);
+        INFO(where);
+        CHECK(showsPort(pres, outlet));
+        if(!wired)
+          return;
+        const auto& cables = pres.context().dataflow.cables();
+        REQUIRE(cables.size() == 1);
+        const auto cable = cables.begin()->second;
+        REQUIRE(cable);
+        CHECK(cable->isVisible());
+        CHECK(cable->source() == pres.context().dataflow.ports().at(&outlet));
+        CHECK(cable->target());
+      };
+      const auto alone = [&](const char* where) {
+        spin(100);
+        INFO(where);
+        REQUIRE(pres.displayedProcess() == proc);
+        // An editor has no slot
+        if(factory->fullViewIsTemporal(*proc))
+          CHECK(showsPort(pres, outlet));
+      };
+      inSlot("in its box");
+      pres.setDisplayedProcess(proc);
+      alone("alone");
+      pres.goUpALevel();
+      inSlot("in the full view of its box");
+      pres.setDisplayedProcess(proc);
+      alone("alone again");
+      pres.setDisplayedInterval(&base);
+      inSlot("back in its box");
+      pres.setDisplayedInterval(&box);
+      pres.setNodalMode(true);
+      inSlot("as a node");
+      pres.setDisplayedProcess(proc);
+      alone("alone from its node");
+      pres.goUpALevel();
+      inSlot("back as a node");
+      pres.setNodalMode(false);
+      inSlot("back in its slot");
+    }
   });
 }
 
@@ -1821,5 +2453,108 @@ TEST_CASE(
     CHECK(node->sceneBoundingRect().contains(name));
     for(auto item : pres.view().scene().items(name))
       CHECK(!node->isAncestorOf(item));
+  });
+}
+
+TEST_CASE("A full view shows the way back, and Escape takes it", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& pres = presenterOf(*doc);
+    auto& base = score::test::base_interval(*doc);
+    auto back = qobject_cast<QToolButton*>(doc->view()->centralViews().backWidget());
+    REQUIRE(back);
+    // Nothing holds the root
+    CHECK(back->isHidden());
+
+    std::vector<Process::ProcessModel*> procs;
+    for(const char* kind :
+        {"Nodal", "Javascript", "Automation (float)", "Pattern sequencer"})
+      procs.push_back(&addProcess(*doc, kind));
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Scenario::Command::AddChildProcess{
+            *procs[0], keyNamed(*doc, "Javascript"), {}, QPointF{}});
+    spin(100);
+    auto& child = *procs[0]->asHost()->childProcesses().begin();
+
+    for(auto proc : procs)
+    {
+      INFO(proc->prettyShortName().toStdString());
+      pres.setDisplayedProcess(proc);
+      spin(200);
+      REQUIRE(pres.displayedProcess() == proc);
+      CHECK(!back->isHidden());
+      CHECK(!back->icon().isNull());
+      CHECK(back->statusTip().startsWith("Back\n"));
+      back->click();
+      spin(100);
+      CHECK(pres.displayedProcess() == nullptr);
+      CHECK(&pres.displayedInterval() == &base);
+      CHECK(back->isHidden());
+
+      pres.setDisplayedProcess(proc);
+      spin(200);
+      REQUIRE(pres.displayedProcess() == proc);
+      escape(pres);
+      CHECK(pres.displayedProcess() == nullptr);
+    }
+
+    // What is selected goes first
+    pres.setDisplayedProcess(procs[0]);
+    spin(200);
+    doc->context().selectionStack.pushNewSelection({&child});
+    spin();
+    escape(pres);
+    CHECK(pres.displayedProcess() == procs[0]);
+    CHECK(!child.selection.get());
+    escape(pres);
+    CHECK(pres.displayedProcess() == nullptr);
+
+    // So does a drag
+    pres.setDisplayedProcess(procs[0]);
+    spin(200);
+    {
+      auto view = hostViewOf(pres);
+      REQUIRE(view);
+      auto& gv = pres.view().view();
+      const QPoint at = gv.mapFromScene(
+          view->mapToScene(view->contentRect().bottomLeft() + QPointF{30., -30.}));
+      using score::test::mouseEvent;
+      mouseEvent(
+          *gv.viewport(), QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton,
+          {});
+      escape(pres);
+      CHECK(pres.displayedProcess() == procs[0]);
+      mouseEvent(
+          *gv.viewport(), QEvent::MouseButtonRelease, at, Qt::LeftButton, Qt::NoButton,
+          {});
+      spin();
+      escape(pres);
+      CHECK(pres.displayedProcess() == nullptr);
+    }
+
+    // The steps selected in a pattern
+    pres.setDisplayedProcess(procs[3]);
+    spin(200);
+    pres.selectAll();
+    escape(pres);
+    CHECK(pres.displayedProcess() == procs[3]);
+    escape(pres);
+    CHECK(pres.displayedProcess() == nullptr);
+
+    // In a slot's header, the button of the full view is the way back
+    const auto headerTips = [&] {
+      QStringList tips;
+      for(auto item : pres.view().scene().items())
+        if(auto btn = dynamic_cast<score::QGraphicsPixmapButton*>(item))
+          tips.push_back(btn->toolTip().section('\n', 0, 0));
+      return tips;
+    };
+    CHECK(headerTips().contains("Full view"));
+    CHECK(!headerTips().contains("Back"));
+    pres.setDisplayedProcess(procs[2]);
+    spin(200);
+    CHECK(!headerTips().contains("Full view"));
+    CHECK(headerTips().contains("Back"));
   });
 }

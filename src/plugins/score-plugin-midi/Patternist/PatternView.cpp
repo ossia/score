@@ -1604,10 +1604,12 @@ void View::toggleLane(int lane)
   setSelectedLanes(std::move(lanes));
 }
 
-void View::clearSelection()
+bool View::clearSelection()
 {
+  const bool selected = selection().valid() || !selectedLanes().empty();
   setSelectionArea({});
   setSelectedLanes({});
+  return selected;
 }
 
 //! Over the lane headers, on the row of the step numbers.

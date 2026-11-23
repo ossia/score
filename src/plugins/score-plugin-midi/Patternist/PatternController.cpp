@@ -101,6 +101,17 @@ void Controller::attach(View& view)
   connect(&view, &View::soloToggled, this, &Controller::toggleSolo);
 }
 
+void Controller::selectLanesIn(View& view)
+{
+  selectLane = [&view](int lane) {
+    view.setSelectedLanes({});
+    view.setSelectedLane(lane);
+    view.laneSelected(lane);
+  };
+  moveUpShortcut = QKeySequence{Qt::ALT | Qt::Key_Up};
+  moveDownShortcut = QKeySequence{Qt::ALT | Qt::Key_Down};
+}
+
 bool Controller::hasPattern() const noexcept
 {
   return ossia::valid_index(m_model.currentPattern(), m_model.patterns());
@@ -553,5 +564,58 @@ void Controller::removePattern()
   const int next = std::min(idx, int(list.size()) - 1);
   CommandDispatcher<> disp{m_ctx.commandStack};
   disp.submit<ReplacePatterns>(m_model, std::move(list), next);
+}
+
+bool Controller::copySelection(const View& view) const
+{
+  if(view.selection().valid())
+    copySteps(view.selection());
+  else if(!view.selectedLanes().empty())
+    copyLanes(view.selectedLanes());
+  else
+    return false;
+  return true;
+}
+
+bool Controller::pasteInto(const View& view)
+{
+  auto md = QApplication::clipboard()->mimeData();
+  if(!md)
+    return false;
+  if(auto steps = stepsFromMime(*md))
+  {
+    const auto t = view.pasteTarget(steps->lanes.size());
+    pasteSteps(t.lane, t.starts);
+  }
+  else if(auto lanes = lanesFromMime(*md))
+  {
+    // Over the lanes picked, or from the lane under the mouse down.
+    std::vector<int> targets = view.selectedLanes();
+    if(targets.empty())
+      for(int i = 0, first = view.pasteTarget(lanes->lanes.size()).lane;
+          first >= 0 && i < int(lanes->lanes.size()); i++)
+        targets.push_back(first + i);
+    pasteLanes(targets);
+  }
+  else if(patternFromMime(*md))
+  {
+    paste();
+  }
+  else
+  {
+    return false;
+  }
+  return true;
+}
+
+bool Controller::clearSelection(const View& view)
+{
+  if(view.selection().valid())
+    clearSteps(view.selection());
+  else if(!view.selectedLanes().empty())
+    clearLanes(view.selectedLanes());
+  else
+    return false;
+  return true;
 }
 }

@@ -37,6 +37,10 @@ Presenter::Presenter(
       m_context.context.focusDispatcher.focus(this);
     });
   connect(m_view, &View::dropReceived, this, &Presenter::on_drop);
+  con(layer, &ProcessModel::patternsChanged, this,
+      &Presenter::minimumAloneHeightChanged);
+  con(layer, &ProcessModel::currentPatternChanged, this,
+      &Presenter::minimumAloneHeightChanged);
 
   auto grid = new TimeGridWatcher{layer, this};
   connect(grid, &TimeGridWatcher::changed, m_view, &View::setTimeGrid);
@@ -53,6 +57,11 @@ void Presenter::setWidth(qreal val, qreal defaultWidth)
 void Presenter::setHeight(qreal val)
 {
   m_view->setHeight(val);
+}
+
+void Presenter::selectLanes()
+{
+  m_controller->selectLanesIn(*m_view);
 }
 
 void Presenter::putToFront()
@@ -83,5 +92,41 @@ void Presenter::fillContextMenu(
 void Presenter::on_drop(const QPointF& pos, const QMimeData& md)
 {
   m_controller->drop(md);
+}
+
+double Presenter::minimumAloneHeight() const
+{
+  return m_view->minimumHeight();
+}
+
+bool Presenter::copy()
+{
+  return m_controller->copySelection(*m_view);
+}
+
+bool Presenter::cut()
+{
+  return m_controller->copySelection(*m_view) && m_controller->clearSelection(*m_view);
+}
+
+bool Presenter::paste()
+{
+  return m_controller->pasteInto(*m_view);
+}
+
+bool Presenter::remove()
+{
+  return m_controller->clearSelection(*m_view);
+}
+
+bool Presenter::selectAll()
+{
+  m_view->selectAll();
+  return true;
+}
+
+bool Presenter::deselectAll()
+{
+  return m_view->clearSelection();
 }
 }
