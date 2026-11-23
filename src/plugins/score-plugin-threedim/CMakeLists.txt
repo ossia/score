@@ -111,6 +111,8 @@ add_library(
   Threedim/ArrayToTexture.hpp
   Threedim/ArrayToTexture.cpp
   Threedim/CalibrationJobs.hpp
+  Threedim/PatternCapture.hpp
+  Threedim/PatternCapture.cpp
   Threedim/CalibrationFiles.hpp
   Threedim/CalibrationFiles.cpp
   Threedim/FloatTextureIO.hpp
