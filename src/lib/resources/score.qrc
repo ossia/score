@@ -117,6 +117,18 @@
         <file>icons/select_and_move_on@2x.png</file>
         <file>icons/snapshot_off.png</file>
         <file>icons/snapshot_on.png</file>
+        <file>icons/record_off.png</file>
+        <file>icons/record_off@2x.png</file>
+        <file>icons/record_on.png</file>
+        <file>icons/record_on@2x.png</file>
+        <file>icons/record_hover.png</file>
+        <file>icons/record_hover@2x.png</file>
+        <file>icons/record_disabled.png</file>
+        <file>icons/record_disabled@2x.png</file>
+        <file>icons/capture_off.png</file>
+        <file>icons/capture_on.png</file>
+        <file>icons/capture_hover.png</file>
+        <file>icons/capture_disabled.png</file>
         <file>icons/stop_off.png</file>
         <file>icons/stop_off@2x.png</file>
         <file>icons/stop_on.png</file>
@@ -135,6 +147,10 @@
         <file>icons/pause_on@2x.png</file>
         <file>icons/snapshot_off@2x.png</file>
         <file>icons/snapshot_on@2x.png</file>
+        <file>icons/capture_off@2x.png</file>
+        <file>icons/capture_on@2x.png</file>
+        <file>icons/capture_hover@2x.png</file>
+        <file>icons/capture_disabled@2x.png</file>
         <file>icons/gear_off.png</file>
         <file>icons/gear_off@2x.png</file>
         <file>icons/play_glob_off.png</file>
@@ -839,6 +855,10 @@
         <file>icons/settings_sync_on.png</file>
         <file>icons/settings_sync_off@2x.png</file>
         <file>icons/settings_sync_off.png</file>
+        <file>icons/recording_off.png</file>
+        <file>icons/recording_off@2x.png</file>
+        <file>icons/recording_on.png</file>
+        <file>icons/recording_on@2x.png</file>
         <file>icons/process_record_off.png</file>
         <file>icons/process_record_off@2x.png</file>
         <file>icons/process_record_on.png</file>
@@ -1145,6 +1165,14 @@
         <file>icons_svg/toolbutton_28/snapshot_hover.svg</file>
         <file>icons_svg/toolbutton_28/snapshot_off.svg</file>
         <file>icons_svg/toolbutton_28/snapshot_on.svg</file>
+        <file>icons_svg/toolbutton_28/capture_disabled.svg</file>
+        <file>icons_svg/toolbutton_28/capture_hover.svg</file>
+        <file>icons_svg/toolbutton_28/capture_off.svg</file>
+        <file>icons_svg/toolbutton_28/record_off.svg</file>
+        <file>icons_svg/toolbutton_28/record_on.svg</file>
+        <file>icons_svg/toolbutton_28/record_hover.svg</file>
+        <file>icons_svg/toolbutton_28/record_disabled.svg</file>
+        <file>icons_svg/toolbutton_28/capture_on.svg</file>
         <file>icons_svg/toolbutton_28/split_condition_hover.svg</file>
         <file>icons_svg/toolbutton_28/split_condition_off.svg</file>
         <file>icons_svg/toolbutton_28/split_condition_on.svg</file>

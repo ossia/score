@@ -106,6 +106,9 @@ public:
   bool start();
   //! Ends the recording: what was recorded is placed
   void stop();
+  //! RecordOptions::capture: ends it, placing the last bars played. Ended
+  //! otherwise (playback stops), nothing is placed and its files are removed.
+  void capture();
   bool running() const noexcept { return m_running; }
   //! Running, and no take records yet: playback, the grid or a first event is
   //! awaited

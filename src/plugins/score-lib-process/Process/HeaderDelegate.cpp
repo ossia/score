@@ -3,6 +3,7 @@
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/Dataflow/PortItem.hpp>
 #include <Process/HeaderDelegate.hpp>
+#include <Process/LiveTake.hpp>
 #include <Process/Process.hpp>
 #include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
@@ -122,31 +123,6 @@ DefaultHeaderDelegate::DefaultHeaderDelegate(
     m_portStartX += 12;
   }
 
-  {
-    // Mute: the process does not run. Undoable, as choosing between the
-    // alternative takes of a recording is.
-    auto mute_btn
-        = new score::QGraphicsPixmapToggle{pixmaps.muted, pixmaps.unmuted, this};
-    mute_btn->setToolTip(tr("Mute\nThe process does not run while muted."));
-    if(m_model.muted())
-      mute_btn->toggle();
-    mute_btn->setPos(m_portStartX, 0);
-    m_portStartX += mute_btn->boundingRect().width() + 2;
-    connect(mute_btn, &score::QGraphicsPixmapToggle::toggled, this, [this](bool b) {
-      if(b != m_model.muted())
-        CommandDispatcher<>{m_context.commandStack}.submit<SetProcessMuted>(m_model, b);
-    });
-    con(m_model, &Process::ProcessModel::mutedChanged, mute_btn,
-        [mute_btn](bool b) { mute_btn->setState(b); });
-  }
-
-  if(flags & Process::ProcessFlags::Recordable)
-  {
-    auto rec_btn
-        = new score::QGraphicsPixmapToggle{pixmaps.record_on, pixmaps.record_off, this};
-    rec_btn->setPos(m_portStartX, 0);
-    m_portStartX += 12;
-  }
   if(flags & Process::ProcessFlags::Snapshottable)
   {
     auto rec_btn = new score::QGraphicsPixmapButton{
