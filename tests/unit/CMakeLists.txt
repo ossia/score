@@ -2053,7 +2053,7 @@ if(TARGET score_plugin_avnd AND TARGET score_plugin_engine)
     score_add_test(test_unit_midi_note_release_exec
       SOURCES MidiNoteReleaseExecTest.cpp
       APP
-      PLUGINS score_plugin_avnd score_plugin_fx score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process)
+      PLUGINS score_plugin_avnd score_plugin_fx score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process score_plugin_nodal score_plugin_js)
     target_include_directories(test_unit_midi_note_release_exec PRIVATE
       "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
       "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/examples")

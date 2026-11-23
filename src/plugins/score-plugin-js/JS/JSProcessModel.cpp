@@ -125,8 +125,7 @@ Script {
   {
     if (typeof in1.value !== 'undefined')
     {
-      console.log(in1.value);
-      out1.value = in1.value * mx + sl.value * my;
+      out1.value = in1.value * sl.value;
     }
   }
 })_";

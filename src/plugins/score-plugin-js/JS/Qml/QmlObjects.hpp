@@ -912,9 +912,18 @@ public:
   void setScriptDirectory(const QString& v) { m_scriptDirectory = v; }
   W_PROPERTY(QString, scriptDirectory READ scriptDirectory CONSTANT)
 
+  //! The processes this one hosts start and stop with it. A script that
+  //! starts and stops them itself sets it to false: they then wait for it.
+  //! A script with texture ports always plays its children with it.
+  bool autoStartChildren() const noexcept { return m_autoStartChildren; }
+  void setAutoStartChildren(bool v) { m_autoStartChildren = v; }
+  W_PROPERTY(
+      bool, autoStartChildren READ autoStartChildren WRITE setAutoStartChildren CONSTANT)
+
 private:
   QString m_scriptDirectory;
   QList<QObject*> m_data;
+  bool m_autoStartChildren{true};
   QJSValue m_tick;
   QJSValue m_start;
   QJSValue m_stop;
