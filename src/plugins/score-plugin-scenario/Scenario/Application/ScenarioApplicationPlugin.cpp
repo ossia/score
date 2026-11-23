@@ -228,7 +228,7 @@ ScenarioApplicationPlugin::ScenarioApplicationPlugin(
           = IDocument::presenterDelegate<ScenarioDocumentPresenter>(*doc);
       if(!pres)
         return;
-      pres->goUpALevel();
+      pres->goUpToInterval();
     });
   }
 
@@ -458,11 +458,16 @@ void ScenarioApplicationPlugin::on_documentChanged(
   if(!newdoc->context().app.mainWindow)
     return;
 
-  if(auto pres = score::IDocument::try_presenterDelegate<ScenarioDocumentPresenter>(*newdoc);
-     pres && pres->displayedElements.initialized())
-    m_transportActions.setLocalPlayShown(&pres->displayedInterval() != &model.baseInterval());
+  if(auto pres = score::IDocument::try_presenterDelegate<ScenarioDocumentPresenter>(*newdoc))
+  {
+    m_transportActions.setLocalPlayShown(
+        pres->displayedElements.initialized()
+        && &pres->displayedInterval() != &model.baseInterval());
+  }
   else
+  {
     m_transportActions.setLocalPlayShown(false);
+  }
 
   auto focusManager = processFocusManager();
 

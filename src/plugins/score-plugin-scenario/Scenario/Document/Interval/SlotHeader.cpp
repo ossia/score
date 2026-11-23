@@ -1,6 +1,7 @@
 #include "SlotHeader.hpp"
 
 #include <Process/LayerView.hpp>
+#include <Process/ProcessFactory.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
@@ -106,7 +107,7 @@ void SlotHeader::mousePressEvent(QGraphicsSceneMouseEvent* event)
   m_presenter.selectedSlot(m_slotIndex);
 
   const auto xpos = event->pos().x();
-  if(xpos >= 0 && xpos < 30)
+  if(xpos >= 0 && xpos < 30 && m_draggable)
   {
     slot_header_drag.reset(new QDrag(event->widget()));
   }
@@ -121,6 +122,26 @@ void SlotHeader::mousePressEvent(QGraphicsSceneMouseEvent* event)
     }
   }
   event->accept();
+}
+
+void SlotHeader::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
+{
+  event->accept();
+  if(!m_draggable)
+    return;
+  // The process the slot shows: in a slot holding several, the one in front.
+  auto& itv = m_presenter.model();
+  std::optional<Id<Process::ProcessModel>> id;
+  if(dynamic_cast<const TemporalIntervalPresenter*>(&m_presenter))
+  {
+    if(m_slotIndex < int(itv.smallView().size()))
+      id = itv.smallView()[m_slotIndex].frontProcess;
+  }
+  else if(m_slotIndex < int(itv.fullView().size()) && !itv.fullView()[m_slotIndex].nodal)
+    id = itv.fullView()[m_slotIndex].process;
+  if(id)
+    if(auto it = itv.processes.find(*id); it != itv.processes.end())
+      Process::showFullView(*it);
 }
 
 QByteArray SlotHeader::dragMimeData(bool temporal)

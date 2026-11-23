@@ -23,8 +23,15 @@
 namespace Spline
 {
 using SplineFactory = Process::ProcessFactory_T<Spline::ProcessModel>;
-using SplineLayerFactory
-    = Process::LayerFactory_T<Spline::ProcessModel, Spline::Presenter, Spline::View>;
+//! A curve in space: alone, it is without a timeline
+struct SplineLayerFactory final
+    : Process::LayerFactory_T<Spline::ProcessModel, Spline::Presenter, Spline::View>
+{
+  bool fullViewIsTemporal(const Process::ProcessModel&) const noexcept override
+  {
+    return false;
+  }
+};
 }
 
 score_plugin_spline::score_plugin_spline() = default;

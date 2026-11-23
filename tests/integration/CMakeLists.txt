@@ -366,6 +366,15 @@ score_add_test(test_integration_process_ui_placement
 set_property(TEST test_integration_process_ui_placement APPEND PROPERTY
   ENVIRONMENT_MODIFICATION "QSG_RHI_BACKEND=set:opengl")
 
+# A process alone in the main view: the full views of processes with and
+# without a time axis, hosted processes, the pattern editor.
+score_add_test(test_integration_process_full_view
+  SOURCES ProcessFullViewTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_js score_plugin_automation
+          score_plugin_midi score_plugin_library)
+target_link_libraries(test_integration_process_full_view PRIVATE ${QT_PREFIX}::GuiPrivate)
+
 set(_js_definitions)
 if(TARGET score_plugin_js)
   get_target_property(_js_definitions score_plugin_js COMPILE_DEFINITIONS)
@@ -2732,8 +2741,7 @@ if(TARGET ${QT_PREFIX}::Quick AND TARGET score_plugin_js)
     TIMEOUT 120 LABELS "integration;js;gui")
 endif()
 
-# A nodal round trip while the play bar is shown, and where the bar is in an
-# interval that can last longer; where a paste goes when a
+# A nodal round trip while the play bar is shown; where a paste goes when a
 # nested process has the focus or the selection.
 score_add_test(test_integration_nested_focus
   SOURCES NestedFocusTest.cpp
