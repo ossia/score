@@ -51,6 +51,19 @@ void js_node::clear() noexcept
   OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Audio);
   m_tickCall.reset();
 
+  // The script and its ports are children of the context.
+  m_object = nullptr;
+  m_jsInlets.clear();
+  m_ctrlInlets.clear();
+  m_impulseInlets.clear();
+  m_valInlets.clear();
+  m_audInlets.clear();
+  m_midInlets.clear();
+  m_valOutlets.clear();
+  m_audOutlets.clear();
+  m_midOutlets.clear();
+  m_namespaces = QJSValue{};
+
   delete m_context;
   m_context = nullptr;
   m_execFuncs = nullptr;
@@ -101,7 +114,8 @@ void js_node::setupComponent()
                    m_uiContext, [this] (const QJSValue& v) {
     if(!m_uiContext)
       return;
-    QMetaObject::invokeMethod(qApp, [ctx=m_uiContext, func = m_messageToUi, vv = v.toVariant()] {
+    auto vv = v.toVariant();
+    QMetaObject::invokeMethod(qApp, [ctx=m_uiContext, func = m_messageToUi, vv = std::move(vv)] {
       if(!ctx)
         return;
 
@@ -192,6 +206,17 @@ void js_node::removeScript()
   m_object = nullptr;
 }
 
+void js_node::callDate(const char* callback, ossia::time_value date)
+{
+  if(!m_object)
+    return;
+  const QByteArray sig = QByteArray{callback} + "(QVariant)";
+  if(m_object->metaObject()->indexOfMethod(sig.constData()) < 0)
+    return;
+  QMetaObject::invokeMethod(
+      m_object, callback, Qt::DirectConnection, Q_ARG(QVariant, double(date.impl)));
+}
+
 void js_node::setScript(const QString& rootPath, const QString& val)
 {
   OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Audio);
@@ -234,6 +259,9 @@ void js_node::setScript(const QString& rootPath, const QString& val)
   removeScript();
   if((m_object = createJSObject(rootPath, val, m_engine.get(), m_context)))
     setupComponent();
+  // Without a script that says otherwise, what is hosted plays with its host.
+  if(auto children = m_children.lock())
+    children->set_auto_start(!m_object || m_object->autoStartChildren());
 }
 
 void js_node::run(
@@ -244,6 +272,7 @@ void js_node::run(
   OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Audio);
   if(!m_engine || !m_object)
     return;
+  lastDate = tk.date;
 
   // A Script without tick still gets its inputs (onImpulse, onValueChanged)
   // and its start / stop callbacks.
@@ -268,6 +297,18 @@ void js_node::run(
     if(m_object->stop().isCallable())
       m_object->stop().call();
   };
+  // The start and the stop are placed among the tokens of the cycle they
+  // were asked in. Asked in a cycle this node did not run in, they are due
+  // before anything else.
+  if(const int n = int(tokens.size()); n > 0)
+  {
+    if(triggerStart && startBefore >= n)
+      startBefore = 0;
+    if(triggerStop && stopAfter >= n)
+      stopAfter = -1;
+  }
+  // The empty token a process stopped with is only there for its stop.
+  const bool onlyStop = triggerStop && stopAfter < token_index && tk.date == tk.prev_date;
   if(triggerStop && stopAfter < token_index)
     call_stop();
   if(triggerStart && startBefore <= token_index)
@@ -372,7 +413,7 @@ void js_node::run(
     m_midInlets[i].first->setMidi(dat);
   }
 
-  if(tick.isCallable())
+  if(tick.isCallable() && !onlyStop)
   {
     if(!m_tickCall || m_tickCall->empty())
       m_tickCall = QJSValueList{{}, {}};
