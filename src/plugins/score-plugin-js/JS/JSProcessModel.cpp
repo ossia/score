@@ -15,6 +15,8 @@
 #include <Process/ExternalFiles.hpp>
 #include <Process/PresetHelpers.hpp>
 
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
+
 #include <JS/ApplicationPlugin.hpp>
 #include <JS/Commands/EditScript.hpp>
 #include <JS/Executor/ExecutionHelpers.hpp>
@@ -159,6 +161,39 @@ ProcessModel::ProcessModel(
     metadata().setName(name);
     metadata().setLabel(name);
   }
+}
+
+void ProcessModel::setDurationAndScale(const TimeVal& newDuration) noexcept
+{
+  setDuration(newDuration);
+  for(Process::ProcessModel& c : children)
+    c.setParentDuration(ExpandMode::Scale, newDuration);
+}
+
+void ProcessModel::setDurationAndGrow(const TimeVal& newDuration) noexcept
+{
+  setDuration(newDuration);
+  for(Process::ProcessModel& c : children)
+    c.setParentDuration(ExpandMode::GrowShrink, newDuration);
+}
+
+void ProcessModel::setDurationAndShrink(const TimeVal& newDuration) noexcept
+{
+  setDuration(newDuration);
+  for(Process::ProcessModel& c : children)
+    c.setParentDuration(ExpandMode::GrowShrink, newDuration);
+}
+
+void ProcessModel::ancestorStartDateChanged()
+{
+  for(Process::ProcessModel& c : children)
+    c.ancestorStartDateChanged();
+}
+
+void ProcessModel::ancestorTempoChanged()
+{
+  for(Process::ProcessModel& c : children)
+    c.ancestorTempoChanged();
 }
 
 Process::ProcessFlags ProcessModel::flags() const noexcept
@@ -1080,11 +1115,17 @@ void ProcessModel::loadPreset(const Process::Preset& preset)
   if(auto it = doc.FindMember("State"); it != doc.MemberEnd())
     st <<= JsonValue{it->value};
   setState(st);
+
+  // Presets from before hosting have no "Children" and keep the current ones.
+  Scenario::Command::loadHostPresetChildren(*this, preset.data);
 }
 
 bool ProcessModel::presetChangesPorts(const Process::Preset& preset) const noexcept
 {
   if(scriptPresetChangesPorts(preset))
+    return true;
+  // Other children take their cables with them
+  if(!Scenario::Command::hostPresetKeepsChildren(*this, preset))
     return true;
   // A script edited from its file is still named after the file
   const rapidjson::Document doc = readJson(preset.data);
@@ -1112,6 +1153,10 @@ Process::Preset ProcessModel::savePreset() const noexcept
   r.stream.Key("Controls");
   Process::saveFixedControls(r, *this);
   r.obj["State"] = m_state;
+  // A script that hosts nothing has a preset of its own values: loaded on
+  // one that hosts processes, it leaves them alone.
+  if(!children.empty())
+    Scenario::Command::writeHostContent(r, *this);
   r.stream.EndObject();
   p.data = r.toByteArray();
   return p;

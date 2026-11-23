@@ -400,6 +400,17 @@ score_add_test(test_integration_js_process_preset
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_js)
 
+# Editing what a process hosts: removal with and without relinking, copy and
+# paste of a host and of its children, script edits and presets, and the
+# cables of the children through each.
+if(TARGET score_plugin_nodal)
+  score_add_test(test_integration_js_process_host_editing
+    SOURCES JsProcessHostEditingTest.cpp
+    GUI
+    PLUGINS score_plugin_engine score_plugin_scenario score_lib_process score_plugin_js
+            score_plugin_nodal)
+endif()
+
 # The CPU executor of the Javascript process (JS::js_node), driven port by port
 # and tick by tick: audio in and out asserted by sample value, value messages
 # with their timestamps, MIDI, buffer-size and channel-count changes, a

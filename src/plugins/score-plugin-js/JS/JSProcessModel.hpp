@@ -1,5 +1,6 @@
 #pragma once
 #include <Process/Process.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/Script/ScriptProcess.hpp>
 
 #include <JS/JSProcessMetadata.hpp>
@@ -97,7 +98,9 @@ private:
 
 };
 
-class SCORE_PLUGIN_JS_EXPORT ProcessModel final : public Process::ProcessModel
+class SCORE_PLUGIN_JS_EXPORT ProcessModel final
+    : public Process::ProcessModel
+    , public Process::ProcessHost
 {
   SCORE_SERIALIZE_FRIENDS
   PROCESS_METADATA_IMPL_NOFLAGS(JS::ProcessModel)
@@ -173,6 +176,17 @@ public:
 
   ~ProcessModel() override;
 
+  //! Processes hosted by the script: created and removed by commands, run
+  //! after the script in each buffer.
+  score::EntityMap<Process::ProcessModel, true> children;
+
+  Process::ProcessHost* asHost() noexcept override { return this; }
+  score::EntityMap<Process::ProcessModel, true>& childProcesses() noexcept override
+  {
+    return children;
+  }
+  Process::ProcessModel& hostProcess() noexcept override { return *this; }
+
   QString rootPath() const noexcept;
 
   //! Path of the .qml this script was taken from; empty if it was written here.
@@ -211,6 +225,12 @@ public:
   PROPERTY(JS::QmlSource, program READ program WRITE setProgram NOTIFY programChanged)
   PROPERTY(JS::JSState, state READ state WRITE setState NOTIFY stateChanged)
 private:
+  void setDurationAndScale(const TimeVal& newDuration) noexcept override;
+  void setDurationAndGrow(const TimeVal& newDuration) noexcept override;
+  void setDurationAndShrink(const TimeVal& newDuration) noexcept override;
+  void ancestorStartDateChanged() override;
+  void ancestorTempoChanged() override;
+
   QString effect() const noexcept override;
   void loadPreset(const Process::Preset& preset) override;
   Process::Preset savePreset() const noexcept override;
