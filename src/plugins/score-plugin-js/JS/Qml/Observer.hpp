@@ -48,6 +48,7 @@ public:
     Duration,
     Waiting,
     Pending,
+    Runs,
     Triggered,
     Alive,
     UndoIndex,
