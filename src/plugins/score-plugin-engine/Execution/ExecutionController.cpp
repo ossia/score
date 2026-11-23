@@ -1,5 +1,6 @@
 #include "ExecutionController.hpp"
 
+#include <Process/ProcessHost.hpp>
 #include <LocalTree/LocalTreeDocumentPlugin.hpp>
 
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
@@ -631,11 +632,15 @@ void ExecutionController::request_play_from_here(
   // The parent interval is running: restart only this interval at t.
   if(auto scenar = qobject_cast<Scenario::ProcessModel*>(itv.parent()))
   {
+    // A scenario hosted by a process (Nodal, Javascript) runs with it, or
+    // when it is started: it has its own time, and is started if it does not
+    // play.
     auto parent = Scenario::closestParentInterval(scenar);
     auto comp = score::findComponent<Execution::ScenarioComponentBase>(scenar->components());
     // The played interval is only told that it executes after its first buffer
     const bool running = parent && (parent == played || parent->executing());
-    if(running && runsInInterval(*scenar) && comp)
+    const bool hosted = Process::asHost(scenar->parent()) != nullptr;
+    if(running && (hosted || runsInInterval(*scenar)) && comp)
     {
       comp->playIntervalFrom(itv, t);
       return;
@@ -647,6 +652,10 @@ void ExecutionController::request_play_from_here(
   const Scenario::IntervalModel* cur = &itv;
   while(cur && cur != played)
   {
+    // What a process hosts has no date on the timeline of the played
+    // interval: there is nowhere to move it to.
+    if(auto scenar = cur->parent(); scenar && Process::asHost(scenar->parent()))
+      return;
     date += cur->date();
     cur = Scenario::closestParentInterval(cur->parent());
   }
