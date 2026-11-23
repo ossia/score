@@ -84,6 +84,14 @@ void createProcessInCable(
     std::function<void(Process::ProcessModel&, score::Dispatcher&)>,
     const Process::Cable& cbl);
 
+//! Moves `proc`, an existing process, next to the cable's source (into its
+//! host or interval) and inserts it in the cable. Nothing happens when it
+//! cannot be inserted there (canInsertProcessInCable).
+SCORE_PLUGIN_SCENARIO_EXPORT
+void moveProcessInCable(
+    const Process::Context& context, const Scenario::ScenarioDocumentModel& model,
+    const Process::ProcessModel& proc, const Process::Cable& cbl);
+
 SCORE_PLUGIN_SCENARIO_EXPORT
 void loadPresetInCable(
     const Process::Context& context, const Scenario::ScenarioDocumentModel& model,

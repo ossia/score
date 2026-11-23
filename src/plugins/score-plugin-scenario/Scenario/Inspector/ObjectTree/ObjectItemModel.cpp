@@ -1,5 +1,7 @@
 #include "ObjectItemModel.hpp"
 
+#include <Process/ProcessHost.hpp>
+
 #include <State/MessageListSerialization.hpp>
 
 #include <Device/Node/NodeListMimeSerialization.hpp>
@@ -65,6 +67,44 @@ W_OBJECT_IMPL(Scenario::ObjectItemModel)
 namespace Scenario
 {
 
+namespace
+{
+//! The process whose parent is an interval or a state, above @p proc and the
+//! process hosts holding it.
+const Process::ProcessModel* outermostProcess(const Process::ProcessModel* proc)
+{
+  while(auto host = qobject_cast<const Process::ProcessModel*>(proc->parent()))
+  {
+    if(!host->asHost())
+      break;
+    proc = host;
+  }
+  return proc;
+}
+
+//! The row of @p proc under its interval, state or host.
+int rowInParent(const Process::ProcessModel& proc)
+{
+  auto row = [&](const auto& map) {
+    int i = 0;
+    for(auto& p : map)
+    {
+      if(&p == &proc)
+        return i;
+      i++;
+    }
+    return -1;
+  };
+  if(auto itv = qobject_cast<Scenario::IntervalModel*>(proc.parent()))
+    return row(itv->processes);
+  if(auto st = qobject_cast<Scenario::StateModel*>(proc.parent()))
+    return row(st->stateProcesses);
+  if(auto host = Process::asHost(proc.parent()))
+    return row(host->childProcesses());
+  return -1;
+}
+}
+
 ObjectItemModel::ObjectItemModel(const score::DocumentContext& ctx, QObject* parent)
     : QAbstractItemModel{parent}
     , m_ctx{ctx}
@@ -120,6 +160,7 @@ void ObjectItemModel::setSelected(QList<const IdentifiedObjectAbstract*> objs)
     }
     else if(auto proc = qobject_cast<const Process::ProcessModel*>(sel))
     {
+      proc = outermostProcess(proc);
       if(auto state = qobject_cast<Scenario::StateModel*>(proc->parent()))
       {
         Scenario::ScenarioInterface& scenar = Scenario::parentScenario(*state);
@@ -162,7 +203,7 @@ void ObjectItemModel::setupConnections()
           .connect<&ObjectItemModel::recompute<const Process::ProcessModel&>>(*this);
 
       for(auto& proc : cst->processes)
-        m_aliveMap.insert(&proc, &proc);
+        watchProcess(proc);
     }
     else if(auto tn = qobject_cast<const Scenario::TimeSyncModel*>(obj))
     {
@@ -192,7 +233,7 @@ void ObjectItemModel::setupConnections()
                       *this);
 
               for(const auto& sp : sptr->stateProcesses)
-                m_aliveMap.insert(&sp, &sp);
+                watchProcess(sp);
             }
           }
         }
@@ -217,7 +258,7 @@ void ObjectItemModel::setupConnections()
               .connect<&ObjectItemModel::recompute<const Process::ProcessModel&>>(*this);
 
           for(const auto& sp : sptr->stateProcesses)
-            m_aliveMap.insert(&sp, &sp);
+            watchProcess(sp);
         }
       }
     }
@@ -231,7 +272,7 @@ void ObjectItemModel::setupConnections()
           .connect<&ObjectItemModel::recompute<const Process::ProcessModel&>>(*this);
 
       for(const auto& sp : s.stateProcesses)
-        m_aliveMap.insert(&sp, &sp);
+        watchProcess(sp);
     }
 
     m_itemCon.push_back(connect(obj, &QObject::destroyed, this, [this, obj] {
@@ -243,6 +284,21 @@ void ObjectItemModel::setupConnections()
 
       setupConnections();
     }));
+  }
+}
+
+void ObjectItemModel::watchProcess(const Process::ProcessModel& proc)
+{
+  m_aliveMap.insert(&proc, &proc);
+  if(auto host = proc.asHost())
+  {
+    auto& children = host->childProcesses();
+    children.added.connect<&ObjectItemModel::recompute<const Process::ProcessModel&>>(
+        *this);
+    children.removed.connect<&ObjectItemModel::recompute<const Process::ProcessModel&>>(
+        *this);
+    for(auto& child : children)
+      watchProcess(child);
   }
 }
 
@@ -326,6 +382,16 @@ QModelIndex ObjectItemModel::index(int row, int column, const QModelIndex& paren
       else
       {
         qWarning() << "State: wrong size! " << row;
+      }
+    }
+    else if(auto host = Process::asHost(sel))
+    {
+      auto& children = host->childProcesses();
+      if(row >= 0 && row < (int)children.size())
+      {
+        auto it = children.begin();
+        std::advance(it, row);
+        return createIndex(row, column, &*it);
       }
     }
     else
@@ -436,6 +502,14 @@ QModelIndex ObjectItemModel::parent(const QModelIndex& child) const
       else
         return QModelIndex{};
     }
+    else if(auto host = qobject_cast<Process::ProcessModel*>(stp->parent());
+            host && host->asHost())
+    {
+      const int row = rowInParent(*host);
+      if(row >= 0)
+        return createIndex(row, 0, host);
+      return QModelIndex{};
+    }
   }
 
   return QModelIndex{};
@@ -478,6 +552,10 @@ int ObjectItemModel::rowCount(const QModelIndex& parent) const
     else if(auto st = qobject_cast<Scenario::StateModel*>(sel))
     {
       return st->stateProcesses.size();
+    }
+    else if(auto host = Process::asHost(sel))
+    {
+      return host->childProcesses().size();
     }
     else
     {
