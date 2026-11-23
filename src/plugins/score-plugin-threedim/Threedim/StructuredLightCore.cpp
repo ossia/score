@@ -550,6 +550,7 @@ bool StructuredLightCore::saveFile(const QString& path, const Result& r, QString
     c.camera = CalibrationCamera{r.cameraIntrinsics, r.camWidth, r.camHeight, r.lens};
   c.planes = r.planes;
   c.projectorIndex = r.projectorIndex;
+  c.screen = r.screen;
   c.json["mode"] = c.viewerMode ? "viewer" : "depth";
   c.json["rms"] = r.rms;
   c.json["coverage"] = r.coverage;
@@ -658,6 +659,7 @@ StructuredLightCore::Result StructuredLightCore::loadFile(const QString& path)
     if(const auto index = Gfx::projectorSuffix(c.base); !index.isEmpty())
       r.projectorIndex = index.mid(2).toInt();
   }
+  r.screen = c.screen;
   std::string note;
   loadPhotometricFiles(c.base, r, note);
   std::size_t covered = 0;
