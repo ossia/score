@@ -2,6 +2,9 @@
 
 #include <Process/Commands/Properties.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
+#include <Process/Dataflow/Port.hpp>
+#include <Process/Dataflow/PortFactory.hpp>
+#include <Process/Dataflow/PortItem.hpp>
 #include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
@@ -15,6 +18,10 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
 #include <Dataflow/HostedNodes.hpp>
+#include <Effect/EffectLayer.hpp>
+
+#include <score/graphics/RectItem.hpp>
+#include <score/graphics/TextItem.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -53,7 +60,8 @@ HostView::HostView(QGraphicsItem* parent)
     : LayerView{parent}
 {
   setFlag(ItemClipsChildrenToShape);
-  m_content = new HostContent{this};
+  m_clip = new score::EmptyRectItem{this};
+  m_content = new HostContent{m_clip};
 
   m_selectionRect = new QGraphicsRectItem(this);
   m_selectionRect->setZValue(1000.);
@@ -66,6 +74,17 @@ HostView::HostView(QGraphicsItem* parent)
 }
 
 HostView::~HostView() { }
+
+void HostView::setContentRect(QRectF r)
+{
+  m_clip->setFlag(ItemClipsChildrenToShape);
+  m_clip->setRect(r);
+}
+
+QRectF HostView::contentRect() const
+{
+  return m_clip->flags() & ItemClipsChildrenToShape ? m_clip->rect() : boundingRect();
+}
 
 void HostView::updateSelectionRectStyle()
 {
@@ -182,11 +201,13 @@ void HostPresenter::setWidth(qreal val, qreal)
 {
   m_view->setWidth(val);
   m_nodes->setParentDuration(m_host.duration());
+  layoutOwnPorts();
 }
 
 void HostPresenter::setHeight(qreal val)
 {
   m_view->setHeight(val);
+  layoutOwnPorts();
 }
 
 void HostPresenter::putToFront()
@@ -205,6 +226,121 @@ void HostPresenter::on_zoomRatioChanged(ZoomRatio)
 }
 
 void HostPresenter::parentGeometryChanged() { }
+
+void HostPresenter::setAlone()
+{
+  m_view->setPannable(true);
+  if(m_alone)
+    return;
+  m_alone = true;
+
+  auto& host = const_cast<Process::ProcessModel&>(m_host);
+  const auto& ctx = context().context;
+  qreal x = 6.;
+  for(auto button :
+      {Process::makeScriptButton(host, ctx, this, m_view),
+       Process::makeExternalUIButton(host, ctx, this, m_view)})
+  {
+    if(!button)
+      continue;
+    button->setPos(x, 6.);
+    button->setZValue(20.);
+    x += 16.;
+  }
+
+  for(auto sig :
+      {&Process::ProcessModel::inletsChanged, &Process::ProcessModel::outletsChanged})
+    con(m_host, sig, this, &HostPresenter::resetOwnPorts);
+  for(auto sig :
+      {&Process::ProcessModel::controlAdded, &Process::ProcessModel::controlOutletAdded})
+    con(m_host, sig, this, &HostPresenter::resetOwnPorts);
+  for(auto sig :
+      {&Process::ProcessModel::controlRemoved,
+       &Process::ProcessModel::controlOutletRemoved})
+    con(m_host, sig, this, &HostPresenter::resetOwnPorts);
+  resetOwnPorts();
+}
+
+void HostPresenter::resetOwnPorts()
+{
+  if(!m_alone)
+    return;
+  for(auto* ports : {&m_inlets, &m_outlets})
+  {
+    for(auto& p : *ports)
+    {
+      delete p.item;
+      delete p.label;
+    }
+    ports->clear();
+  }
+
+  const auto& ctx = context().context;
+  auto& factories = ctx.app.interfaces<Process::PortFactoryList>();
+  auto& skin = score::Skin::instance();
+  auto add = [&](auto& port, std::vector<OwnPort>& to) {
+    if(port.displayHandledExplicitly)
+      return;
+    auto fact = factories.get(port.concreteKey());
+    if(!fact)
+      return;
+    auto item = fact->makePortItem(port, ctx, m_view, this);
+    if(!item)
+      return;
+    item->setZValue(20.);
+    auto label = new score::SimpleTextItem{skin.Light.main, m_view};
+    label->setFont(skin.Medium8Pt);
+    label->setText(port.visualName());
+    label->setZValue(20.);
+    to.push_back({item, label});
+  };
+  for(auto port : m_host.inlets())
+    add(*port, m_inlets);
+  for(auto port : m_host.outlets())
+    add(*port, m_outlets);
+  layoutOwnPorts();
+}
+
+void HostPresenter::layoutOwnPorts()
+{
+  if(!m_alone)
+    return;
+  constexpr qreal margin = 8., top = 28., spacing = 16., gap = 6.;
+  // The nodes are between the names, not under them
+  constexpr qreal narrowest = 24., widest = 160.;
+
+  // Each in a strip along an edge: the circle against the edge, and the name
+  // beside it, centred on it.
+  const auto layout = [&](std::vector<OwnPort>& ports, bool left) -> qreal {
+    qreal width = narrowest;
+    qreal y = top;
+    for(auto& [item, label] : ports)
+    {
+      const QRectF circle = item->drawnRect();
+      label->setMaximumWidth(widest - margin - circle.width() - 2. * gap);
+      const QRectF text = label->boundingRect();
+      const qreal x = left ? margin - circle.left()
+                           : m_view->width() - margin - circle.right();
+      item->setPos(x, y - circle.center().y());
+      label->setPos(
+          left ? margin + circle.width() + gap - text.left()
+               : m_view->width() - margin - circle.width() - gap - text.right(),
+          std::round(y - text.center().y()));
+      width = std::max(width, margin + circle.width() + text.width() + 2. * gap);
+      y += spacing;
+    }
+    return width;
+  };
+  const qreal left = layout(m_inlets, true);
+  const qreal right = layout(m_outlets, false);
+  m_view->setContentRect(
+      {left, 0., std::max(0., m_view->width() - left - right), m_view->height()});
+  if(!m_contentPlaced)
+  {
+    m_view->content()->setPos(left, 0.);
+    m_contentPlaced = true;
+  }
+}
 
 void HostPresenter::on_drop(const QPointF& dropPos, const QMimeData& mime)
 {

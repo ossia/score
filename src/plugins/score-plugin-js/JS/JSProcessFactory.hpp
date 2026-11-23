@@ -9,6 +9,8 @@
 #include <JS/JSProcessMetadata.hpp>
 #include <JS/JSProcessModel.hpp>
 
+#include <Dataflow/HostLayer.hpp>
+
 namespace JS
 {
 struct LanguageSpec
@@ -66,6 +68,26 @@ struct LayerFactory : Process::EffectLayerFactory_Base
   bool matches(const UuidKey<Process::ProcessModel>& p) const override
   {
     return p == Metadata<ConcreteKey_k, Model_T>::get();
+  }
+
+  // Shown alone, the process is what it hosts: its children as nodes. Its
+  // script UI stays an external UI.
+  bool fullViewIsTemporal(const Process::ProcessModel&) const noexcept override
+  {
+    return false;
+  }
+  Process::LayerView* makeFullView(
+      const Process::ProcessModel&, const Process::Context&,
+      QGraphicsItem* parent) const override
+  {
+    return new Dataflow::HostView{parent};
+  }
+  Process::LayerPresenter* makeFullViewPresenter(
+      const Process::ProcessModel& proc, Process::LayerView* view,
+      const Process::Context& ctx, QObject* parent) const override
+  {
+    return new Dataflow::HostPresenter{
+        proc, static_cast<Dataflow::HostView*>(view), ctx, parent};
   }
 };
 }
