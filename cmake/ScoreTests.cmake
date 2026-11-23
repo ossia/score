@@ -87,11 +87,13 @@ set(SCORE_TEST_LOCAL_PORTS_ENVIRONMENT
 set(SCORE_TEST_ENVIRONMENT
   "SCORE_CUSTOM_APP_APPLICATION_NAME=set:score-test"
   "XDG_CONFIG_HOME=set:${SCORE_ROOT_BINARY_DIR}/test-home/config"
+  "XDG_DATA_HOME=set:${SCORE_ROOT_BINARY_DIR}/test-home/data"
   "TMPDIR=set:${SCORE_ROOT_BINARY_DIR}/test-home/tmp"
   "SCORE_NO_IDLE_INHIBIT=set:1"
   ${SCORE_TEST_LOCAL_PORTS_ENVIRONMENT}
   CACHE INTERNAL "hermetic identity for test processes")
 file(MAKE_DIRECTORY "${SCORE_ROOT_BINARY_DIR}/test-home/config")
+file(MAKE_DIRECTORY "${SCORE_ROOT_BINARY_DIR}/test-home/data")
 
 # The shell harnesses cannot take that name: each writes its own score.conf and
 # runs the real binary against it, and under another name score would read a
