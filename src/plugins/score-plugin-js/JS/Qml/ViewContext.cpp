@@ -1,5 +1,7 @@
 #include <JS/Qml/ViewContext.hpp>
 
+#include <JS/Qml/Handle.hpp>
+
 #include <Process/Dataflow/NodeItem.hpp>
 #include <Process/Process.hpp>
 
@@ -18,6 +20,7 @@
 
 #include <core/document/Document.hpp>
 #include <core/document/DocumentView.hpp>
+#include <core/view/CentralViewStack.hpp>
 
 #include <QQmlEngine>
 #include <QApplication>
@@ -175,16 +178,22 @@ void JsViewContext::setZoomRatio(double r)
     p->setZoomRatio(r);
 }
 
+static QObject* unwrapHandle(QObject* obj)
+{
+  if(auto h = qobject_cast<JS::Handle*>(obj))
+    return h->resolve();
+  return obj;
+}
+
 void JsViewContext::centerOn(QObject* process)
 {
   auto p = pres();
   auto v = view();
   if(!p || !v)
     return;
-  auto* model = qobject_cast<Process::ProcessModel*>(process);
+  auto* model = qobject_cast<Process::ProcessModel*>(unwrapHandle(process));
   if(!model)
     return;
-  const auto& target = model->id();
 
   QGraphicsItem* found = nullptr;
 
@@ -193,7 +202,7 @@ void JsViewContext::centerOn(QObject* process)
   {
     if(auto* node = dynamic_cast<Process::NodeItem*>(it))
     {
-      if(node->id() == target)
+      if(&node->model() == model)
       {
         found = node;
         break;
@@ -212,7 +221,7 @@ void JsViewContext::centerOn(QObject* process)
         {
           for(const auto& ld : ls->layers)
           {
-            if(ld.model().id() == target && !ld.layers().empty())
+            if(&ld.model() == model && !ld.layers().empty())
             {
               found = ld.layers().front().container;
               break;
@@ -234,8 +243,34 @@ void JsViewContext::goToInterval(QObject* interval)
   auto p = pres();
   if(!p)
     return;
-  if(auto itv = qobject_cast<Scenario::IntervalModel*>(interval))
+  if(auto itv = qobject_cast<Scenario::IntervalModel*>(unwrapHandle(interval)))
     p->setDisplayedInterval(itv);
+}
+
+void JsViewContext::goToProcess(QObject* process)
+{
+  auto p = pres();
+  if(!p)
+    return;
+  auto proc = qobject_cast<Process::ProcessModel*>(unwrapHandle(process));
+  // Only a process of the document this view shows.
+  if(!proc || score::IDocument::documentFromObject(*proc) != &p->context().document)
+    return;
+  if(auto docView = p->context().document.view())
+    docView->centralViews().showView(docView->centralViews().mainView());
+  p->setDisplayedProcess(proc);
+}
+
+QObject* JsViewContext::displayedProcess()
+{
+  auto p = pres();
+  return p ? const_cast<Process::ProcessModel*>(p->displayedProcess()) : nullptr;
+}
+
+void JsViewContext::goUp()
+{
+  if(auto p = pres())
+    p->goUpALevel();
 }
 
 void JsViewContext::fit()

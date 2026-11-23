@@ -1,4 +1,5 @@
 #pragma once
+#include <QPointer>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/IntervalPresenter.hpp>
@@ -10,6 +11,8 @@
 #include <score/selection/SelectionDispatcher.hpp>
 
 #include <verdigris>
+
+#include <optional>
 namespace Process
 {
 class DefaultHeaderDelegate;
@@ -18,6 +21,8 @@ namespace Scenario
 {
 //! Space kept above the full view interval, for the time signature bar.
 inline constexpr double FullViewTopMargin = 24.;
+//! What the scene of a full view has above and below the interval's view.
+inline constexpr double FullViewSceneMargin = 40.;
 
 namespace Settings
 {
@@ -55,6 +60,18 @@ public:
   void on_visibleRectChanged(QRectF);
 
   void setSnapLine(TimeVal t, bool enabled);
+
+  /**
+   * Shows only @p proc, as its full view (LayerFactory::makeFullView), its
+   * height following setSoloHeight: the process alone in the main view.
+   * Null shows the interval's full-view slots again.
+   */
+  void setSolo(const Process::ProcessModel* proc);
+  const Process::ProcessModel* solo() const noexcept { return m_solo; }
+  //! For a hosted process shown alone: how far it is in its own time, as a
+  //! fraction of the interval's duration. nullopt for anything else.
+  std::optional<double> soloPlayPercentage() const noexcept;
+  void setSoloHeight(double h);
 
 private:
   void updateTimeBars();
@@ -101,5 +118,10 @@ private:
   QMetaObject::Connection m_metricsConnection;
 
   const Scenario::Settings::Model& m_settings;
+
+  double slotHeight(const LayerData& ld) const noexcept;
+  void createSoloSlot();
+  QPointer<const Process::ProcessModel> m_solo;
+  double m_soloHeight{300.};
 };
 }

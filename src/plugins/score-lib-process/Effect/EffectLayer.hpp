@@ -99,6 +99,13 @@ QGraphicsItem* makeExternalUIButton(
     Process::ProcessModel& proc, const score::DocumentContext& ctx, QObject* self,
     QGraphicsItem* parent);
 
+//! Shows the process alone in the main view, or leaves it when it is shown.
+//! Null for a process that has no full view.
+SCORE_LIB_PROCESS_EXPORT
+QGraphicsItem* makeFullViewButton(
+    const Process::ProcessModel& proc, const score::DocumentContext& ctx, QObject* self,
+    QGraphicsItem* parent);
+
 SCORE_LIB_PROCESS_EXPORT
 score::QGraphicsDraggablePixmap* makePresetButton(
     const Process::ProcessModel& proc, const score::DocumentContext& ctx, QObject* self,

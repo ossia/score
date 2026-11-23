@@ -6,6 +6,7 @@
 #include <Process/Dataflow/CableCopy.hpp>
 #include <Process/Focus/FocusDispatcher.hpp>
 #include <Process/Process.hpp>
+#include <Process/ProcessFactory.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 #include <Process/PresetTree.hpp>
@@ -761,6 +762,25 @@ QGraphicsItem* makeExternalUIButton(
     return ui_btn;
   }
   return nullptr;
+}
+
+QGraphicsItem* makeFullViewButton(
+    const ProcessModel& proc, const score::DocumentContext& ctx, QObject* self,
+    QGraphicsItem* root)
+{
+  auto fact = ctx.app.interfaces<Process::LayerFactoryList>().findDefaultFactory(proc);
+  if(!fact || !fact->hasFullView(proc))
+    return nullptr;
+  auto& pixmaps = Process::Pixmaps::instance();
+  auto btn = new score::QGraphicsPixmapButton{
+      pixmaps.full_view_on, pixmaps.full_view_off, root};
+  // The right button is for the menu of what it sits on.
+  btn->setAcceptedMouseButtons(Qt::LeftButton);
+  btn->setToolTip(QObject::tr("Full view\nShow the process alone in the main view."));
+  QObject::connect(
+      btn, &score::QGraphicsPixmapButton::clicked, self,
+      [&proc] { Process::showFullView(proc); });
+  return btn;
 }
 
 score::QGraphicsDraggablePixmap* makePresetButton(

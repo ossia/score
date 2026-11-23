@@ -1,4 +1,7 @@
 #include "AddressBarWidget.hpp"
+#include <Process/Process.hpp>
+#include <score/selection/SelectionDispatcher.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
@@ -6,6 +9,7 @@
 #include <score/model/ModelMetadata.hpp>
 #include <score/model/Skin.hpp>
 #include <score/model/path/ObjectIdentifier.hpp>
+#include <score/selection/SelectionDispatcher.hpp>
 
 #include <QEnterEvent>
 #include <QHBoxLayout>
@@ -28,16 +32,16 @@ namespace
 class AddressBarButton final : public QWidget
 {
 public:
-  explicit AddressBarButton(IntervalModel& itv, QWidget* parent)
+  explicit AddressBarButton(score::ModelMetadata& metadata, QWidget* parent)
       : QWidget{parent}
   {
     setCursor(score::Skin::instance().cursor(Qt::PointingHandCursor));
     setAttribute(Qt::WA_Hover, true);
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     applySkinFont();
-    setText(itv.metadata().getName());
+    setText(metadata.getName());
     connect(
-        &itv.metadata(), &score::ModelMetadata::NameChanged, this,
+        &metadata, &score::ModelMetadata::NameChanged, this,
         &AddressBarButton::setText);
     connect(
         &score::Skin::instance(), &score::Skin::changed, this,
@@ -174,13 +178,22 @@ void AddressBarWidget::setTargetObject(ObjectPath&& path)
   for(auto& identifier : m_currentPath)
   {
     i++;
-    if(!identifier.objectName().contains("IntervalModel")
-       && !identifier.objectName().contains("ConstraintModel"))
-      continue;
+    const bool interval = identifier.objectName().contains("IntervalModel")
+                          || identifier.objectName().contains("ConstraintModel");
 
     auto thisPath = m_currentPath;
     thisPath.vec().resize(i + 1);
-    auto& itv = thisPath.find<IntervalModel>(m_ctx);
+    QObject* obj = interval ? static_cast<QObject*>(&thisPath.find<IntervalModel>(m_ctx))
+                            : thisPath.findObject(m_ctx);
+    // Processes hosting others (Nodal, Javascript) are steps of the path too,
+    // and so are the processes they host and the process shown alone at the
+    // end of it: a click shows the process alone, which for a hosted one is
+    // the only place it shows.
+    const bool last = i + 1 == int(m_currentPath.vec().size());
+    auto proc = interval ? nullptr : qobject_cast<Process::ProcessModel*>(obj);
+    const bool hosted = proc && Process::asHost(proc->parent());
+    if(!interval && !(proc && (proc->asHost() || hosted || last)))
+      continue;
 
     if(!m_items.empty())
     {
@@ -189,11 +202,24 @@ void AddressBarWidget::setTargetObject(ObjectPath&& path)
       m_items.push_back(sep);
     }
 
-    auto btn = new AddressBarButton{itv, this};
-    btn->onClick = [this, itv = QPointer<IntervalModel>{&itv}] {
-      if(itv)
-        intervalSelected(itv);
-    };
+    AddressBarButton* btn{};
+    if(interval)
+    {
+      auto& itv = *static_cast<IntervalModel*>(obj);
+      btn = new AddressBarButton{itv.metadata(), this};
+      btn->onClick = [this, itv = QPointer<IntervalModel>{&itv}] {
+        if(itv)
+          intervalSelected(itv);
+      };
+    }
+    else
+    {
+      btn = new AddressBarButton{proc->metadata(), this};
+      btn->onClick = [this, proc = QPointer<Process::ProcessModel>{proc}] {
+        if(proc)
+          processSelected(proc);
+      };
+    }
     m_layout->addWidget(btn);
     m_items.push_back(btn);
   }

@@ -89,6 +89,42 @@ void LayerPresenter::setFocus(bool focus)
 void LayerPresenter::on_focusChanged() { }
 
 void LayerPresenter::setFullView() { }
+void LayerPresenter::setAlone() { }
+
+double LayerPresenter::minimumAloneHeight() const
+{
+  return 0.;
+}
+
+bool LayerPresenter::copy()
+{
+  return false;
+}
+
+bool LayerPresenter::cut()
+{
+  return false;
+}
+
+bool LayerPresenter::paste()
+{
+  return false;
+}
+
+bool LayerPresenter::remove()
+{
+  return false;
+}
+
+bool LayerPresenter::selectAll()
+{
+  return false;
+}
+
+bool LayerPresenter::deselectAll()
+{
+  return false;
+}
 
 const ProcessModel& LayerPresenter::model() const noexcept
 {

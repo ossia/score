@@ -8,6 +8,10 @@
 #include <verdigris>
 
 class QHBoxLayout;
+namespace Process
+{
+class ProcessModel;
+}
 namespace score
 {
 struct DocumentContext;
@@ -17,7 +21,7 @@ namespace Scenario
 class IntervalModel;
 
 /**
- * @brief Clickable path of the interval shown in the central view.
+ * @brief Clickable path of the interval, or process, shown in the central view.
  *
  * Lives in the navigation bar of the document, above the central views:
  * it is available whatever the central view shows (timeline, nodal display,
@@ -36,6 +40,9 @@ public:
 public:
   void intervalSelected(IntervalModel* itv)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_TEST_EXPORT, intervalSelected, itv)
+  //! A process step: to be shown alone.
+  void processSelected(Process::ProcessModel* proc)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_TEST_EXPORT, processSelected, proc)
 
 private:
   void clear();

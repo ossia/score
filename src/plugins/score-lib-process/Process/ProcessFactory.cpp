@@ -12,6 +12,7 @@
 
 #include <QPainter>
 #include <QTextOption>
+#include <QTimer>
 
 #include <wobjectimpl.h>
 namespace Process
@@ -121,6 +122,64 @@ QWidget* LayerFactory::makeScriptUI(
     ProcessModel&, const score::DocumentContext& ctx, QWidget* parent) const
 {
   return nullptr;
+}
+
+bool LayerFactory::hasFullView(const ProcessModel& proc) const noexcept
+{
+  // What unfolds in time has a timeline worth the whole view, and a host has
+  // its children's nodes. An effect has its controls, which its node already
+  // shows whole, and often no layer at all.
+  return proc.asHost() || !(proc.flags() & ProcessFlags::TimeIndependent);
+}
+
+bool LayerFactory::fullViewIsTemporal(const ProcessModel& proc) const noexcept
+{
+  // An effect has no time of its own to show.
+  return !(proc.flags() & ProcessFlags::TimeIndependent);
+}
+
+LayerView* LayerFactory::makeFullView(
+    const ProcessModel& proc, const Process::Context& context,
+    QGraphicsItem* parent) const
+{
+  return makeLayerView(proc, context, parent);
+}
+
+LayerPresenter* LayerFactory::makeFullViewPresenter(
+    const ProcessModel& proc, LayerView* view, const Process::Context& context,
+    QObject* parent) const
+{
+  return makeLayerPresenter(proc, view, context, parent);
+}
+
+LayerFactory::FullViewWidgets LayerFactory::makeFullViewWidgets(
+    ProcessModel&, const Process::Context&, LayerPresenter&) const
+{
+  return {};
+}
+
+namespace
+{
+std::function<void(const ProcessModel&)>& fullViewHandler()
+{
+  static std::function<void(const ProcessModel&)> f;
+  return f;
+}
+}
+
+void showFullView(const ProcessModel& proc)
+{
+  // Queued: the request often comes from an item of the view it replaces,
+  // from inside that item's own event handler.
+  QTimer::singleShot(0, const_cast<ProcessModel*>(&proc), [p = &proc] {
+    if(auto& f = fullViewHandler())
+      f(*p);
+  });
+}
+
+void setFullViewHandler(std::function<void(const ProcessModel&)> handler)
+{
+  fullViewHandler() = std::move(handler);
 }
 
 bool LayerFactory::hasExternalUI(

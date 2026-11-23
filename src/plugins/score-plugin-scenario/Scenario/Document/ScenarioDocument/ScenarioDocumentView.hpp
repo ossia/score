@@ -1,4 +1,5 @@
 #pragma once
+class QHBoxLayout;
 #include <Process/Dataflow/AutoScrollableView.hpp>
 
 #include <Scenario/Document/Minimap/Minimap.hpp>
@@ -82,6 +83,9 @@ public:
   QPointer<score::ArrowDialog> currentPopup{};
 
   IntervalDurations* currentTimebar{};
+  //! Where the play line is, as a fraction of currentView, when it is not
+  //! currentTimebar's: a hosted process shown alone plays in its own time.
+  std::function<std::optional<double>()> timebarPercentage;
   QPointer<IntervalView> currentView{};
 
   score::BackgroundRenderer* currentBackground{};
@@ -189,6 +193,9 @@ public:
   QRectF visibleSceneRect() const;
 
   void showRulers(bool);
+  //! Widgets above and beside the view, for the full view of a process;
+  //! nulls remove them. The view takes ownership.
+  void setFullViewWidgets(QWidget* top, QWidget* side);
   void ready() override;
 
   void zoom(double zx, double zy);
@@ -226,6 +233,10 @@ private:
   // the destructor BODY also keeps the original ordering guarantee: a view
   // dies before the by-value scene it renders.
   QPointer<ProcessGraphicsView> m_view;
+  //! Children of m_widget: above the rulers, and right of the view.
+  QPointer<QWidget> m_fullViewTop;
+  QPointer<QWidget> m_fullViewSide;
+  QHBoxLayout* m_viewRow{};
   // Owned by the scene, not by value. m_scene is a QObject child of m_widget,
   // so ~QWidget destroys it -- and QGraphicsScene::clear() deletes its
   // top-level items -- before ScenarioDocumentView's own members are destroyed.

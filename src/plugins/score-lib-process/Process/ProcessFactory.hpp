@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <Process/ProcessMetadata.hpp>
 #include <Process/TimeValue.hpp>
 
@@ -55,6 +56,12 @@ public:
       = 0;
 };
 
+//! Shows @p proc in its document's main view, alone (LayerFactory::makeFullView).
+//! The document's view registers how with setFullViewHandler.
+SCORE_LIB_PROCESS_EXPORT void showFullView(const ProcessModel& proc);
+SCORE_LIB_PROCESS_EXPORT void
+setFullViewHandler(std::function<void(const ProcessModel&)> handler);
+
 class SCORE_LIB_PROCESS_EXPORT LayerFactory : public score::InterfaceBase
 {
   SCORE_INTERFACE(ProcessModel, "aeee61e4-89aa-42ec-aa33-bf4522ed710b")
@@ -94,6 +101,37 @@ public:
       const score::DocumentContext& ctx) const noexcept;
   virtual QWidget* makeExternalUI(
       Process::ProcessModel&, const score::DocumentContext& ctx, QWidget* parent) const;
+
+  /**
+   * The process alone in the main view (its "full view"). By default its
+   * layer, filling the view. A temporal full view gets the time ruler, zoom
+   * and play bar of the interval the process is in, and shows the process's
+   * whole duration; a non-temporal one fills the view, without rulers.
+   *
+   * By default processes with a time axis and hosts have one. A process
+   * that does not depend on time has one when its factory says so and gives
+   * it a layer or an editor that shows more than its node does.
+   */
+  virtual bool hasFullView(const Process::ProcessModel&) const noexcept;
+  virtual bool fullViewIsTemporal(const Process::ProcessModel&) const noexcept;
+  //! By default makeLayerView.
+  virtual Process::LayerView* makeFullView(
+      const Process::ProcessModel&, const Process::Context& context,
+      QGraphicsItem* parent) const;
+  //! By default makeLayerPresenter.
+  virtual Process::LayerPresenter* makeFullViewPresenter(
+      const Process::ProcessModel&, Process::LayerView*, const Process::Context& context,
+      QObject* parent) const;
+  //! Widgets around the full view (tools, banks, panels), made once it
+  //! exists; none by default. The main view owns them.
+  struct FullViewWidgets
+  {
+    QWidget* top{};
+    QWidget* side{};
+  };
+  virtual FullViewWidgets makeFullViewWidgets(
+      Process::ProcessModel&, const Process::Context& context,
+      Process::LayerPresenter& fullView) const;
 
   virtual HeaderDelegate* makeHeaderDelegate(
       const ProcessModel& model, const Process::Context& ctx,

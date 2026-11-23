@@ -102,6 +102,8 @@ ObjectMenuActions::ObjectMenuActions(ScenarioApplicationPlugin* parent)
   connect(m_copyContent, &QAction::triggered, this, [this]() {
     if(!isFocusingScenario())
       return;
+    if(auto layer = focusedLayer(); layer && layer->copy())
+      return;
 
     JSONReader r;
     copySelectedElementsToJson(r);
@@ -117,6 +119,8 @@ ObjectMenuActions::ObjectMenuActions(ScenarioApplicationPlugin* parent)
   m_cutContent->setShortcutContext(Qt::WidgetWithChildrenShortcut);
   connect(m_cutContent, &QAction::triggered, this, [this] {
     if(!isFocusingScenario())
+      return;
+    if(auto layer = focusedLayer(); layer && layer->cut())
       return;
 
     JSONReader r;
@@ -260,17 +264,7 @@ ObjectMenuActions::ObjectMenuActions(ScenarioApplicationPlugin* parent)
     if(!isFocusingScenario())
       return;
     if(auto pres = getScenarioDocPresenter())
-    {
-      auto* cur = (QObject*)&pres->displayedInterval();
-      while((cur = cur->parent()))
-      {
-        if(auto parent = qobject_cast<Scenario::IntervalModel*>(cur))
-        {
-          pres->setDisplayedInterval(parent);
-          break;
-        }
-      }
-    }
+      pres->goUpALevel();
   });
 }
 
@@ -496,14 +490,30 @@ void ObjectMenuActions::copySelectedElementsToJson(JSONReader& r)
   }
 }
 
+bool ObjectMenuActions::selectsShownProcess(const score::Document& doc) const
+{
+  auto pres = score::IDocument::try_presenterDelegate<ScenarioDocumentPresenter>(doc);
+  if(!pres || !pres->displayedProcess())
+    return false;
+  const auto& sel = doc.context().selectionStack.currentSelection();
+  return sel.size() == 1 && sel.at(0) == pres->displayedProcess();
+}
+
 void ObjectMenuActions::removeSelectedElements(score::RemovalLinks links)
 {
   auto doc = m_parent->currentDocument();
   if(!doc)
     return;
+  if(isFocusingScenario())
+    if(auto layer = focusedLayer(); layer && layer->remove())
+      return;
 
   auto& ctx = doc->context();
   const auto& cur_sel = ctx.selectionStack.currentSelection();
+  // The process shown alone is selected while it is shown: Delete in its full
+  // view with nothing of its own selected must not remove it.
+  if(selectsShownProcess(*doc))
+    return;
 
   auto& rm = ctx.app.interfaces<score::ObjectEditorList>();
   for(auto& iface : rm)
@@ -516,7 +526,7 @@ void ObjectMenuActions::removeSelectedElements(score::RemovalLinks links)
 void ObjectMenuActions::cutSelectedElementsToJson(JSONReader& r)
 {
   auto doc = m_parent->currentDocument();
-  if(!doc)
+  if(!doc || selectsShownProcess(*doc))
     return;
 
   auto& ctx = doc->context();
@@ -563,6 +573,8 @@ void ObjectMenuActions::pasteElements()
 {
   if(!isFocusingScenario())
     return;
+  if(auto layer = focusedLayer(); layer && layer->paste())
+    return;
   pasteElements(QCursor::pos());
 }
 
@@ -590,6 +602,32 @@ void ObjectMenuActions::pasteElementsAfter(const rapidjson::Value& obj)
     auto cmd = new Command::ScenarioPasteElementsAfter{sp->model(), *ts, obj, 1.0};
     dispatcher().submit(cmd);
   }
+}
+
+Process::LayerPresenter* ObjectMenuActions::focusedLayer() const noexcept
+{
+  auto doc = m_parent->currentDocument();
+  if(!doc)
+    return nullptr;
+  auto focus = Process::ProcessFocusManager::get(doc->context());
+  if(!focus)
+    return nullptr;
+  auto layer = qobject_cast<Process::LayerPresenter*>(focus->focusedPresenter());
+  if(!layer)
+    return nullptr;
+
+  // A layer keeps the focus when another object is selected: what it has
+  // selected of its own is then not what the action is about.
+  const QObject* process = &layer->model();
+  for(const auto& obj : doc->context().selectionStack.currentSelection())
+  {
+    bool inside = false;
+    for(const QObject* o = obj.data(); o && !inside; o = o->parent())
+      inside = o == process;
+    if(!inside)
+      return nullptr;
+  }
+  return layer;
 }
 
 bool ObjectMenuActions::isFocusingScenario() const noexcept

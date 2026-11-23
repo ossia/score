@@ -122,6 +122,12 @@ DefaultHeaderDelegate::DefaultHeaderDelegate(
     m_ui->setPos({m_portStartX, 2});
     m_portStartX += 12;
   }
+  m_fullView = Process::makeFullViewButton(m_model, m_context, this, this);
+  if(m_fullView)
+  {
+    m_fullView->setPos({m_portStartX, 2});
+    m_portStartX += 12;
+  }
 
   if(flags & Process::ProcessFlags::Snapshottable)
   {

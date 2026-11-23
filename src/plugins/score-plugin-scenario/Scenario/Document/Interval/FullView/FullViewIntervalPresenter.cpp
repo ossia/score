@@ -10,6 +10,7 @@
 #include <Process/HeaderDelegate.hpp>
 #include <Process/LayerView.hpp>
 #include <Process/ProcessContext.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
@@ -182,6 +183,9 @@ FullViewIntervalPresenter::FullViewIntervalPresenter(
   // Drops
   con(*this->view(), &IntervalView::dropReceived, this,
       [this](const QPointF& pos, const QMimeData& mime) {
+    // A process shown alone: the rest of the interval is out of sight.
+    if(m_solo)
+      return;
     m_context.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
         m_context, m_model, {}, mime);
   });
@@ -245,13 +249,14 @@ void FullViewIntervalPresenter::setupSlot(
 {
   // Create a layer container
   auto& ld = slot.layers.emplace_back(&proc);
+  ld.setProcessFullView(&proc == m_solo);
 
   // Create layers
   const auto factory = m_context.processList.findDefaultFactory(proc.concreteKey());
 
   const auto gui_width = m_model.duration.guiDuration().toPixels(m_zoomRatio);
   const auto def_width = m_model.duration.defaultDuration().toPixels(m_zoomRatio);
-  const auto slot_height = ld.model().getSlotHeight();
+  const auto slot_height = slotHeight(ld);
   ld.updateLoops(
       m_context, m_zoomRatio, gui_width, def_width, slot_height, m_view, this);
 
@@ -283,7 +288,7 @@ void FullViewIntervalPresenter::setupSlot(
     LayerData& ld = slt->layers.front();
     const auto gui_width = m_model.duration.guiDuration().toPixels(m_zoomRatio);
     const auto def_width = m_model.duration.defaultDuration().toPixels(m_zoomRatio);
-    const auto slot_height = ld.model().getSlotHeight();
+    const auto slot_height = slotHeight(ld);
 
     if(!(ld.model().flags() & Process::ProcessFlags::HandlesLooping))
     {
@@ -324,7 +329,7 @@ void FullViewIntervalPresenter::setupSlot(
     {
       const auto gui_width = m_model.duration.guiDuration().toPixels(m_zoomRatio);
       const auto def_width = m_model.duration.defaultDuration().toPixels(m_zoomRatio);
-      const auto slot_height = ld.model().getSlotHeight();
+      const auto slot_height = slotHeight(ld);
       ld.updateLoops(
           m_context, m_zoomRatio, gui_width, def_width, slot_height, this->m_view, this);
     }
@@ -357,7 +362,7 @@ void FullViewIntervalPresenter::requestSlotMenu(int slot, QPoint pos, QPointF sp
 void FullViewIntervalPresenter::updateProcessShape(
     const LayerData& ld, const LayerSlotPresenter& slot)
 {
-  const auto h = ld.model().getSlotHeight();
+  const auto h = slotHeight(ld);
   ld.setHeight(h);
   ld.updateContainerHeights(h); // TODO merge with setHeight
 
@@ -450,7 +455,7 @@ void FullViewIntervalPresenter::updatePositions()
         ld.updateYPositions(currentSlotY);
         ld.update();
 
-        currentSlotY += ld.model().getSlotHeight();
+        currentSlotY += slotHeight(ld);
         assert(slot.footer);
         slot.footer->setPos(QPointF{0, currentSlotY});
         slot.footer->setSlotIndex(i);
@@ -495,7 +500,7 @@ double FullViewIntervalPresenter::rackHeight() const
     if(auto slot = slt.getLayerSlot())
     {
       if(!slot->layers.empty())
-        height += slot->layers.front().model().getSlotHeight();
+        height += slotHeight(slot->layers.front());
 
       height += slot->headerHeight() + slot->footerHeight();
     }
@@ -518,6 +523,13 @@ void FullViewIntervalPresenter::on_rackChanged()
     {
       on_slotRemoved(i);
     }
+  }
+
+  if(m_solo)
+  {
+    createSoloSlot();
+    updatePositions();
+    return;
   }
 
   // Recreate
@@ -598,7 +610,7 @@ void FullViewIntervalPresenter::on_zoomRatioChanged(ZoomRatio ratio)
         lay_slot->headerDelegate->on_zoomRatioChanged(ratio);
       for(auto& ld : lay_slot->layers)
       {
-        const auto slot_height = ld.model().getSlotHeight();
+        const auto slot_height = slotHeight(ld);
         ld.on_zoomRatioChanged(
             m_context, ratio, gui_width, def_width, slot_height, m_view, this);
       }
@@ -673,6 +685,9 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
       for(auto& proc : this->model().processes)
       {
         if(&proc == o || is_parent(&proc, o))
+          continue;
+        // With a process shown alone the others are not there to snap to.
+        if(m_solo && &proc != m_solo)
           continue;
         if(auto pos = proc.magneticPosition(o, t + *shift))
         {
@@ -792,7 +807,25 @@ Process::MagneticInfo FullViewIntervalPresenter::magneticPosition(
 
 double FullViewIntervalPresenter::on_playPercentageChanged(double t)
 {
+  if(auto p = soloPlayPercentage())
+    t = *p;
   return IntervalPresenter::on_playPercentageChanged(t);
+}
+
+std::optional<double> FullViewIntervalPresenter::soloPlayPercentage() const noexcept
+{
+  if(!m_solo)
+    return std::nullopt;
+  auto host = Process::asHost(m_solo->parent());
+  if(!host)
+    return std::nullopt;
+  // A hosted process plays in its own time: where it is, not its host.
+  const auto date = host->childDate(*m_solo);
+  if(!date)
+    return 0.;
+  const auto& dur = m_model.duration;
+  const auto whole = dur.isMaxInfinite() ? dur.defaultDuration() : dur.maxDuration();
+  return whole > TimeVal::zero() ? *date / whole : 0.;
 }
 
 MusicalGrid& FullViewIntervalPresenter::grid() const noexcept
@@ -883,7 +916,7 @@ void FullViewIntervalPresenter::on_guiDurationChanged(
   if(!slot.layers.empty())
   {
     auto& ld = slot.layers.front();
-    const auto slot_height = ld.model().getSlotHeight();
+    const auto slot_height = slotHeight(ld);
 
     ld.updateLoops(
         m_context, m_zoomRatio, gui_width, def_width, slot_height, m_view, this);
@@ -910,5 +943,40 @@ void FullViewIntervalPresenter::updateHeight()
 
   updateChildren();
   heightChanged();
+}
+
+double FullViewIntervalPresenter::slotHeight(const LayerData& ld) const noexcept
+{
+  return m_solo ? m_soloHeight : ld.model().getSlotHeight();
+}
+
+void FullViewIntervalPresenter::createSoloSlot()
+{
+  LayerSlotPresenter p;
+  p.header = new SlotHeader{*this, 0, m_view};
+  p.header->setDraggable(false);
+  // Its height is the view's: nothing to resize.
+  p.footer = new AmovibleSlotFooter{*this, 0, m_view};
+  p.footer->setVisible(false);
+  auto& slt = *m_slots.emplace_back(Scenario::SlotPresenter{std::move(p)}).getLayerSlot();
+  setupSlot(slt, *m_solo, 0);
+}
+
+void FullViewIntervalPresenter::setSolo(const Process::ProcessModel* proc)
+{
+  if(proc == m_solo)
+    return;
+  m_solo = proc;
+  on_rackChanged();
+}
+
+void FullViewIntervalPresenter::setSoloHeight(double h)
+{
+  h = std::max(h, 40.);
+  if(qFuzzyCompare(h, m_soloHeight))
+    return;
+  m_soloHeight = h;
+  if(m_solo)
+    updatePositions();
 }
 }
