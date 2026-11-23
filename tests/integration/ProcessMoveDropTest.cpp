@@ -190,3 +190,24 @@ TEST_CASE("A process dragged from the object list moves into the box it is dropp
     CHECK(b.root->processes.size() == root_before - 1);
   });
 }
+
+TEST_CASE("A process dropped on what it holds stays where it is", "[drop][process][move]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto b = make(ctx);
+    auto& scenar = score::test::base_scenario(*b.doc);
+    const auto before = score::test::save_as_json(*b.doc);
+    const int index = b.doc->commandStack().currentIndex();
+
+    QMimeData mime;
+    mime.setData(score::mime::layerdata(), slotHeaderDrag(*b.root, scenar));
+    ctx.interfaces<Scenario::IntervalDropHandlerList>().drop(
+        b.doc->context(), *b.box, {}, mime);
+    score::test::settle();
+
+    CHECK(b.doc->commandStack().currentIndex() == index);
+    CHECK(b.box->processes.empty());
+    const bool same = score::test::save_as_json(*b.doc) == before;
+    CHECK(same);
+  });
+}

@@ -106,4 +106,24 @@ inline void press_escape(QMenu& m)
       w, QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
 }
 
+//! As a key of the window system: the application tracks its modifiers
+struct HeldCtrl
+{
+  HeldCtrl()
+  {
+    send(QEvent::KeyPress, Qt::ControlModifier);
+    REQUIRE(QGuiApplication::keyboardModifiers() == Qt::ControlModifier);
+  }
+  ~HeldCtrl() { send(QEvent::KeyRelease, Qt::NoModifier); }
+  HeldCtrl(const HeldCtrl&) = delete;
+  HeldCtrl& operator=(const HeldCtrl&) = delete;
+
+private:
+  static void send(QEvent::Type type, Qt::KeyboardModifiers modifiers)
+  {
+    QWindowSystemInterface::handleKeyEvent(
+        QGuiApplication::focusWindow(), type, Qt::Key_Control, modifiers);
+    QWindowSystemInterface::flushWindowSystemEvents();
+  }
+};
 }

@@ -5,8 +5,10 @@
 #include <Process/ProcessList.hpp>
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Dataflow/Port.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <Scenario/Application/Drops/DropLayerInInterval.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
 #include <Scenario/Application/Menus/ScenarioCopy.hpp>
 #include <Scenario/Application/ScenarioActions.hpp>
@@ -407,6 +409,23 @@ shownNodalView(const QGraphicsView& view, const IntervalModel& itv)
   return nullptr;
 }
 
+//! Where in a host's node view to put what is pasted: right of the child it
+//! was reached from, else right of every child.
+QPointF pastePositionInHost(const Process::ProcessHost& host, const QObject* child)
+{
+  auto right = [](const Process::ProcessModel& p) {
+    return QPointF{p.position().x() + p.size().width() + 40., p.position().y()};
+  };
+  if(auto proc = qobject_cast<const Process::ProcessModel*>(child);
+     proc && proc->parent() == &host.hostProcess())
+    return right(*proc) + QPointF{100., 50.};
+
+  QPointF pos{40., 40.};
+  for(auto& p : host.childProcesses())
+    pos.setX(std::max(pos.x(), right(p).x()));
+  return pos + QPointF{100., 50.};
+}
+
 //! Where in a scenario to put what is pasted next to one of its children.
 Scenario::Point pointNextTo(const Scenario::ProcessModel& sc, const QObject* child)
 {
@@ -460,6 +479,18 @@ bool ScenarioEditor::paste(
 
   QObject* const start = pasteStart(focusedObject, ctx);
 
+  auto pasteInHost = [&](Process::ProcessHost& host, const QObject* child) {
+    auto json = readJson(mime.data("text/plain"));
+    if(!json.IsObject() || !json.HasMember("Processes") || !json["Processes"].IsArray())
+      return false;
+    // Nothing to paste is nothing to undo.
+    if(json["Processes"].Empty())
+      return true;
+    CommandDispatcher<>{ctx.commandStack}.submit(new Command::PasteChildProcesses{
+        json, host.hostProcess(), pastePositionInHost(host, child)});
+    return true;
+  };
+
   // The first ancestor that can take what was copied receives it, next to the
   // child it was reached from.
   QObject* child{};
@@ -497,6 +528,12 @@ bool ScenarioEditor::paste(
             *itv, nodal->pastePosition(view.mapToScene(view.mapFromGlobal(pos))), mime,
             ctx);
       return pasteInInterval(*itv, pastePositionInInterval(*itv, mime), mime, ctx);
+    }
+    else if(auto host = Process::asHost(obj); host && kind == PasteKind::Processes && child)
+    {
+      // A host takes what is pasted from one of its children; selected from
+      // outside, the copy goes next to it instead.
+      return pasteInHost(*host, child);
     }
     else if(qobject_cast<ScenarioDocumentModel*>(obj))
     {
@@ -756,11 +793,18 @@ void removeIntervalProcesses(
     }
   }
 
+  // From its interval, or from the process that hosts it.
+  auto removal = [](const Process::ProcessModel& p) -> score::Command* {
+    if(auto itv = qobject_cast<IntervalModel*>(p.parent()))
+      return new Command::RemoveProcessFromInterval{*itv, p.id()};
+    auto host = safe_cast<Process::ProcessModel*>(p.parent());
+    return new Command::RemoveChildProcess{*host, p};
+  };
+
   if(procs.size() == 1 && cables.empty() && addresses.empty() && routings.empty())
   {
-    auto& itv = *safe_cast<IntervalModel*>(procs.front()->parent());
     CommandDispatcher<> d{ctx.commandStack};
-    d.submit<Command::RemoveProcessFromInterval>(itv, procs.front()->id());
+    d.submit(removal(*procs.front()));
     return;
   }
 
@@ -775,8 +819,10 @@ void removeIntervalProcesses(
     m.setProperty<Process::Port::p_address>(*inlet, addr);
   for(auto& [outlet, routing] : routings)
     applyOutletRouting(m, *outlet, routing);
+  // Each removal is built once the previous one is done: it saves the cables
+  // that are left.
   for(auto* p : procs)
-    m.removeProcess(*safe_cast<IntervalModel*>(p->parent()), p->id());
+    m.submit(removal(*p));
   m.commit();
 }
 
@@ -787,19 +833,22 @@ bool ScenarioEditor::remove(
   {
     std::vector<const Process::ProcessModel*> procs;
     procs.reserve(s.size());
-    bool only_interval_processes = true;
+    // Processes of intervals and children of process hosts (Nodal, Javascript).
+    bool only_removable_processes = true;
     for(auto& elt : s)
     {
       auto proc = qobject_cast<const Process::ProcessModel*>(elt.data());
-      if(!proc || !qobject_cast<IntervalModel*>(proc->parent()))
+      if(!proc
+         || !(qobject_cast<IntervalModel*>(proc->parent())
+              || Process::asHost(proc->parent())))
       {
-        only_interval_processes = false;
+        only_removable_processes = false;
         break;
       }
       procs.push_back(proc);
     }
 
-    if(only_interval_processes && !procs.empty())
+    if(only_removable_processes && !procs.empty())
     {
       removeIntervalProcesses(procs, links, ctx);
       return true;
@@ -820,7 +869,7 @@ bool ScenarioEditor::remove(
     {
       using namespace Command;
       auto p = proc->parent();
-      if(qobject_cast<IntervalModel*>(p))
+      if(qobject_cast<IntervalModel*>(p) || Process::asHost(p))
       {
         removeIntervalProcesses({proc}, links, ctx);
         return true;
