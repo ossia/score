@@ -12,6 +12,7 @@
 #include <Scenario/Commands/Interval/MoveProcess.hpp>
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Commands/Interval/SetMuteSolo.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateTimeSync_Event_State.hpp>
 #include <Scenario/Commands/Scenario/Deletions/ClearInterval.hpp>
@@ -29,7 +30,6 @@
 #include <Explorer/Settings/ExplorerModel.hpp>
 #include <LocalTree/LocalTreeDocumentPlugin.hpp>
 
-#include <Nodal/Commands.hpp>
 #include <Nodal/Process.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -708,6 +708,9 @@ TEST_CASE(
     REQUIRE(sdoc.busIntervals.size() == 2);
 
     const auto preset = static_cast<const Process::ProcessModel&>(patch).savePreset();
+    // With other children than the patch has, the preset makes them again
+    patch.nodes.add(factory->make(
+        patch.duration(), {}, Id<Process::ProcessModel>{2}, doc->context(), &patch));
     auto* load = ctx.interfaces<Process::LoadPresetCommandFactoryList>().make(
         &Process::LoadPresetCommandFactory::make, patch, preset, doc->context());
     REQUIRE(load);
@@ -760,9 +763,10 @@ TEST_CASE(
     }
     makeBus(*doc, a);
 
-    MacroCommandDispatcher<Nodal::RemoveNodes> disp{doc->context().commandStack};
+    MacroCommandDispatcher<Scenario::Command::RemoveMultipleProcessesFromInterval> disp{
+        doc->context().commandStack};
     for(const auto& id : nodes)
-      disp.submit(new Nodal::RemoveNode{patch, patch.nodes.at(id)});
+      disp.submit(new Scenario::Command::RemoveChildProcess{patch, patch.nodes.at(id)});
     disp.commit();
     REQUIRE(sdoc.busIntervals.size() == 1);
 

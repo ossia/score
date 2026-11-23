@@ -35,6 +35,8 @@
 #include <QPointer>
 #include <QUrl>
 
+#include <core/command/CommandStack.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 #include <libremidi/writer.hpp>
 #include <score_test/App.hpp>
@@ -296,6 +298,53 @@ TEST_CASE(
       CHECK(r.presetDrops == 1);
       CHECK(r.drops == 0);
     }
+  });
+}
+
+TEST_CASE(
+    "A preset dropped on a host is added, one of its own kind too",
+    "[drop][layer][preset][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    const UuidKey<Process::ProcessModel> nodal{"f5678806-c431-45c5-ae3a-fae5183380fb"};
+    const auto automation = Metadata<ConcreteKey_k, Automation::ProcessModel>::get();
+    const auto nodes = [](Process::ProcessModel& p) {
+      return p.findChildren<Process::ProcessModel*>(Qt::FindDirectChildrenOnly);
+    };
+    const auto dropped = [](const QByteArray& preset) {
+      auto mime = std::make_unique<QMimeData>();
+      mime->setData(score::mime::processpreset(), preset);
+      return mime;
+    };
+
+    QByteArray other, own;
+    other = rig{ctx, automation}.proc->savePreset().toJson();
+    {
+      rig source{ctx, nodal};
+      const auto mime = dropped(other);
+      CHECK(source.entered(*mime));
+      auto& stack = source.doc->commandStack();
+      const auto before = stack.currentIndex();
+      source.drop(*mime);
+      REQUIRE(nodes(*source.proc).size() == 1);
+      CHECK(nodes(*source.proc).front()->concreteKey() == automation);
+      CHECK(stack.currentIndex() == before + 1);
+      own = source.proc->savePreset().toJson();
+    }
+
+    rig r{ctx, nodal};
+    REQUIRE(nodes(*r.proc).empty());
+    auto& stack = r.doc->commandStack();
+    const auto before = stack.currentIndex();
+    r.drop(*dropped(own));
+    REQUIRE(nodes(*r.proc).size() == 1);
+    auto& inside = *nodes(*r.proc).front();
+    REQUIRE(inside.concreteKey() == nodal);
+    REQUIRE(nodes(inside).size() == 1);
+    CHECK(nodes(inside).front()->concreteKey() == automation);
+    CHECK(stack.currentIndex() == before + 1);
+    stack.undo();
+    CHECK(nodes(*r.proc).empty());
   });
 }
 
