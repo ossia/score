@@ -361,6 +361,8 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/EditConnection.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/LoadCables.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/CableHelpers.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/HostedNodes.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/HostLayer.hpp"
 
 )
 
@@ -669,6 +671,8 @@ set(SRCS ${SRCS}
 
 "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/EditConnection.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/Commands/CableHelpers.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/HostedNodes.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Dataflow/HostLayer.cpp"
 
 )
 
