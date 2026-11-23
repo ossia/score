@@ -210,3 +210,31 @@ after(300, function() { console.log("B=" + b()); Score.stop(); Qt.exit(0); });
   REQUIRE(values.size() == 1);
   CHECK(values[0] > 0.95);
 }
+
+TEST_CASE(
+    "an interval entered by play from here reports its end and its run",
+    "[execution][transport]")
+{
+  if(!app::binary_available())
+    SKIP("no application binary");
+
+  // E then F, 1 s each: play from 1.5 s is halfway through F. Read while it
+  // plays, then after its end: whether it runs, then how many times it ran.
+  const auto values = run(QStringLiteral(R"JS(
+var E = Score.createIntervalAfter(Score.startState(scen), 1 * FL, 0.7);
+var F = Score.createIntervalAfter(Score.endState(E), 1 * FL, 0.8);
+Score.setName(F, "second");
+Score.setScriptable(F, true);
+function state() {
+  console.log("B=" + (Device.read("score:/intervals/second/running") ? 1 : 0));
+  console.log("B=" + Number(Device.read("score:/intervals/second/runs")));
+}
+Score.playFromHere(1500);
+after(250, state);
+after(1200, function() { state(); Score.stop(); Qt.exit(0); });
+)JS"));
+  REQUIRE(values.size() == 4);
+  CHECK(values[0] == 1.);
+  CHECK(values[2] == 0.);
+  CHECK(values[3] == 1.);
+}

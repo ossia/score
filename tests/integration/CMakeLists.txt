@@ -2840,8 +2840,19 @@ if(TARGET score AND NOT EMSCRIPTEN)
   score_add_test(test_integration_js_editor_checks
     SOURCES JsEditorChecksTest.cpp
     GUI
-    PLUGINS score_plugin_scenario score_plugin_js score_lib_process
+    PLUGINS score_plugin_scenario score_plugin_curve score_plugin_js score_lib_process
     LIBS ${QT_PREFIX}::Qml)
+  # Launches from scripts: launcher settings, Editor.launch / stop / cancel
+  # and their options, fades, legato, launches asked while stopped,
+  # score:/intervals and the cue list example.
+  score_add_test(test_integration_js_launch_api
+    SOURCES JsLaunchApiTest.cpp)
+  target_compile_definitions(test_integration_js_launch_api PRIVATE
+    "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\""
+    "SCORE_SOURCE_DIR=\"${SCORE_ROOT_SOURCE_DIR}\"")
+  set_tests_properties(test_integration_js_launch_api PROPERTIES
+    TIMEOUT 900 RUN_SERIAL TRUE)
+  score_test_app_libpath(test_integration_js_launch_api)
 endif()
 
 # A state played by the execution leaves out the addresses a tween automation
