@@ -1404,9 +1404,9 @@ inline void Node::fill_message(Looper::view_message& v)
       const int at = m_timeline.at(x);
       if(at >= 0 && m_timeline.points[at].event == e)
         f[b] |= Looper::view_message::flag_heard;
-      if(Looper::value_export::numbers_of(val) > 0)
+      if(Process::valueTakeNumbers(val) > 0)
       {
-        const double n = Looper::value_export::number(val, 0);
+        const double n = Process::valueTakeNumber(val, 0);
         y[b] = float(n);
         f[b] |= Looper::view_message::flag_number;
         lo = any ? std::min(lo, n) : n;
@@ -1431,7 +1431,7 @@ inline void Node::fill_message(Looper::view_message& v)
     const auto& e = loop.events[i];
     if(e.pass >= loop.count)
       continue;
-    const bool number = !e.impulse && Looper::value_export::numbers_of(e.value.get()) > 0;
+    const bool number = !e.impulse && Process::valueTakeNumbers(e.value.get()) > 0;
     if(number)
       continue;
     const int l = std::clamp(e.pass - merged, 0, lanes - 1);
