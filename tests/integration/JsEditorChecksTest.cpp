@@ -4,11 +4,13 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Project.hpp>
 
 #include <Process/Process.hpp>
 
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Document/Tempo/TempoProcess.hpp>
 
 #include <JS/JSProcessModel.hpp>
 #include <JS/Qml/EditContext.hpp>
@@ -25,6 +27,7 @@
 #include <QQmlComponent>
 #include <QQmlEngine>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <memory>
@@ -459,6 +462,56 @@ var auto = Score.createProcess(box, "Automation (float)", "");
   });
 }
 
+TEST_CASE("A loop longer than what the score can hold is refused", "[integration][js]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Console js{ctx};
+    js.eval(R"JS(
+Score.handles = true;
+Score.strict = true;
+var proc = Score.createProcess(Score.rootInterval(), "Automation (float)", "");
+)JS");
+    for(const char* ms : {"1e15", "1e300", "NaN", "Infinity", "0", "-1", "\"1e300\"",
+                          "\"1000000 h\""})
+      js.refuses(
+          QStringLiteral("Score.setLoopDuration(proc, %1)").arg(QLatin1String(ms)),
+          "setLoopDuration");
+    js.eval("Score.setLoopDuration(proc, 1500)");
+    CHECK(js.doc.commandStack().currentIndex() == 2);
+  });
+}
+
+TEST_CASE("A loop duration and a tempo set from a script are the ones asked", "[integration][js]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Console js{ctx};
+    js.eval(R"JS(
+Score.handles = true;
+Score.strict = true;
+var root = Score.rootInterval();
+var proc = Score.createProcess(root, "Automation (float)", "");
+Score.setLoopDuration(proc, 500);
+Score.setTempo(root, 90);
+)JS");
+    using T = Scenario::TempoProcess;
+    auto& root = score::test::base_interval(js.doc);
+    bool looped{};
+    for(auto& p : root.processes)
+      if(p.metadata().getName().startsWith("Automation"))
+      {
+        looped = p.loops();
+        CHECK(p.loopDuration() == TimeVal::fromMsecs(500));
+      }
+    CHECK(looped);
+
+    REQUIRE(root.tempoCurve());
+    const auto points = root.tempoCurve()->curve().sortedSegments();
+    REQUIRE(points.size() == 1);
+    for(const double y : {points[0]->start().y(), points[0]->end().y()})
+      CHECK(T::min + y * (T::max - T::min) == Catch::Approx(90.));
+  });
+}
+
 TEST_CASE("Reading the arguments of a call does not edit the score", "[integration][js]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -507,5 +560,37 @@ var box = Score.createBox(scenario, "0s", "1s", 0.5);
       js.refuses(
           QStringLiteral("Score.observe(box, '%1', () => {})").arg(what),
           QLatin1String(what));
+  });
+}
+
+TEST_CASE("What a launch cannot take is named", "[integration][js]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Console js{ctx};
+    js.eval(R"JS(
+var root = Score.rootInterval();
+var scenario = Score.createProcess(root, "Scenario", "");
+var box = Score.createBox(scenario, "0s", "1s", 0.5);
+var get = (key, edit, v) => {
+  const o = {};
+  Object.defineProperty(o, key, {enumerable: true, get() { edit(); return v; }});
+  return o;
+};
+)JS");
+    js.refuses("Score.launch(box, {legatoFrom: root})", "Editor.launch: legatoFrom");
+    js.refuses("Score.launch(box, {quantise: 'now'})", "quantise");
+    js.refuses("Score.stop(box, {from: 0})", "from");
+    for(const char* rate : {"-1", "NaN", "'0 bars'", "'1/-4'", "'x'", "{}"})
+    {
+      js.refuses(QStringLiteral("Score.launch(box, {quantize: %1})").arg(rate), "quantize");
+      js.refuses(
+          QStringLiteral("Score.setQuantization(box, %1)").arg(rate),
+          "Editor.setQuantization");
+    }
+    for(const char* function : {"launch", "stop"})
+      js.refuses(
+          QStringLiteral("Score.%1(box, get('quantize', () => Score.remove(scenario), 0))")
+              .arg(function),
+          QStringLiteral("Editor.%1: reading").arg(function));
   });
 }
