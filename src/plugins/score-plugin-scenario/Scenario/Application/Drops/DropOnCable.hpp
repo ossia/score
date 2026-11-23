@@ -11,6 +11,7 @@
 #include <Process/Dataflow/PortItem.hpp>
 
 #include <Library/Snippet.hpp>
+#include <Scenario/Application/Drops/DropLayerInInterval.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Scenario/PasteAnchors.hpp>
@@ -126,7 +127,19 @@ public:
     // the cableitem to be deleted too and thus it cannot finish the dropEvent without crashing.
     const auto& handlers = m_context.app.interfaces<Process::ProcessDropHandlerList>();
 
-    if(mime.hasUrls() && mime.urls().size() == 1
+    const Process::ProcessModel* moved{};
+    if(mime.hasFormat(score::mime::layerdata()))
+      moved = draggedFromHere(readJson(mime.data(score::mime::layerdata())), m_context);
+
+    if(moved)
+    {
+      // A slot or node of this document: it moves into the cable.
+      QMetaObject::invokeMethod(this, [path = Path<Process::ProcessModel>{*moved}, this]() {
+        if(auto proc = path.try_find(m_context))
+          Scenario::moveProcessInCable(m_context, sm, *proc, cable);
+      }, Qt::QueuedConnection);
+    }
+    else if(mime.hasUrls() && mime.urls().size() == 1
        && QFileInfo{mime.urls().first().toLocalFile()}.suffix()
               == QLatin1String(Library::snippetSuffix()))
     {

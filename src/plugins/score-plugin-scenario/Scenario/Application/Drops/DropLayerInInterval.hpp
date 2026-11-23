@@ -14,6 +14,14 @@ class Macro;
 SCORE_PLUGIN_SCENARIO_EXPORT rapidjson::Value* draggedCopy(rapidjson::Value& json);
 //! Such drags go to the layer handlers, not the preset ones
 SCORE_PLUGIN_SCENARIO_EXPORT bool isProcessesDrag(const QMimeData& mime);
+//! The process a slot or node drag of this document moves, or nullptr: from
+//! another document, or a preset button's copy.
+SCORE_PLUGIN_SCENARIO_EXPORT const Process::ProcessModel*
+draggedFromHere(const rapidjson::Value& json, const score::DocumentContext& ctx);
+//! Removes @p itv, a box whose last process was dragged away, with its end
+//! state, when nothing comes after it.
+SCORE_PLUGIN_SCENARIO_EXPORT void
+removeEmptiedBox(Scenario::Command::Macro& m, const IntervalModel& itv);
 //! The current processes of this document that such a drag refers to
 SCORE_PLUGIN_SCENARIO_EXPORT std::vector<const Process::ProcessModel*>
 draggedProcesses(const rapidjson::Value& json, const score::DocumentContext& ctx);
@@ -27,7 +35,8 @@ class DropLayerInInterval final : public IntervalDropHandler
       const QMimeData& mime) override;
 
 public:
-  static void perform(
+  //! False if there was nothing to drop, or the process could not move here.
+  static bool perform(
       const IntervalModel& interval, const score::DocumentContext& doc,
       Scenario::Command::Macro& m, const rapidjson::Document& json);
 };
