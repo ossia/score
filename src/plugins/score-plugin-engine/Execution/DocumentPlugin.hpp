@@ -71,6 +71,7 @@ public:
 
     std::shared_ptr<ossia::graph_interface> execGraph;
     std::shared_ptr<ossia::execution_state> execState;
+    bool execParallel{};
     std::shared_ptr<ossia::bench_state> bench;
     //! Written from the execution thread only, through the execution queue.
     std::shared_ptr<ossia::telemetry::arena> telemetry;
