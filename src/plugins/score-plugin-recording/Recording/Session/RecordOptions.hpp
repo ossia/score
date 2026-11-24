@@ -58,7 +58,28 @@ struct RecordOptions
   //! Bars after which the take stops by itself, counted in the box's musical
   //! time from where it starts; 0: none. Takes precedence over `length`.
   double lengthBars{0.};
-  //! The metronome clicks the box's beats on the main output while the takes
+  //! A take of a length in bars is placed as a loop of that length
+  bool loopFixedLength{true};
+  //! Where such a loop is placed
+  enum class LoopPlacement
+  {
+    //! Where it was recorded in the box, as it was played, looping from there
+    WhereRecorded,
+    //! From the start of the box, its content turned so that each moment of
+    //! the box hears what was played there
+    Turned
+  };
+  LoopPlacement loopPlacement{LoopPlacement::WhereRecorded};
+  //! MIDI takes: the start of each note moves to the nearest multiple of
+  //! this many quarter notes in the box; 0: as played
+  double midiQuantize{0.};
+  //! Video takes
+  VideoSettings video;
+
+  //! Where the takes' nodes go in the node view: where the menu was opened;
+  //! none, where a new process goes
+  std::optional<QPointF> nodePosition;
+  //! The metronome clicks the box's beats on the cue output while the takes
   //! wait for their start (with a start on the next bar: a count-in)
   bool countIn{false};
   //! When a take is placed, the process it was recorded from is muted in the

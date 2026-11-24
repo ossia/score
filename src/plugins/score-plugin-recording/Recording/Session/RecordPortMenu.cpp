@@ -18,7 +18,12 @@
 
 #include <score/application/GUIApplicationContext.hpp>
 
+#include <QHBoxLayout>
 #include <QMenu>
+#include <QPointF>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QWidgetAction>
 
 namespace Recording
 {
@@ -93,73 +98,9 @@ void RecordPortMenu::setupMenu(
     });
     return;
   }
-  {
-    auto act = sub->addAction(QObject::tr("Record from the next bar"));
-    QObject::connect(act, &QAction::triggered, plug, [=] {
-      auto opt = plug->defaultOptions();
-      opt.startRate = 1.;
-      record(opt);
-    });
-  }
-  {
-    auto act = sub->addAction(QObject::tr("Record from the next bar, counting in"));
-    act->setToolTip(QObject::tr("The beats are clicked on the main output until it starts"));
-    QObject::connect(act, &QAction::triggered, plug, [=] {
-      auto opt = plug->defaultOptions();
-      opt.startRate = 1.;
-      opt.countIn = true;
-      record(opt);
-    });
-  }
-  {
-    auto act = sub->addAction(QObject::tr("Record one bar from the next bar"));
-    QObject::connect(act, &QAction::triggered, plug, [=] {
-      auto opt = plug->defaultOptions();
-      opt.startRate = 1.;
-      opt.lengthBars = 1.;
-      record(opt);
-    });
-  }
-  // Over and over, a bar at a time: the passes are kept as the user chooses
-  {
-    auto passes = sub->addMenu(QObject::tr("Record passes of one bar"));
-    using P = RecordOptions::Passes;
-    const std::pair<P, QString> kinds[]{
-        {P::Alternatives, QObject::tr("As alternatives, the last one playing")},
-        {P::SideBySide, QObject::tr("Side by side, where they were played")},
-        {P::LastOnly, QObject::tr("Keeping only the last one")}};
-    for(const auto& [kind, text] : kinds)
-    {
-      auto act = passes->addAction(text);
-      QObject::connect(act, &QAction::triggered, plug, [=, kind = kind] {
-        auto opt = plug->defaultOptions();
-        opt.startRate = 1.;
-        opt.lengthBars = 0.;
-        opt.passes = kind;
-        opt.passBars = 1.;
-        record(opt);
-      });
-    }
-  }
-  if(type != Process::PortType::Audio)
-  {
-    auto act = sub->addAction(
-        type == Process::PortType::Midi ? QObject::tr("Record from the first note")
-                                        : QObject::tr("Record from the first value"));
-    QObject::connect(act, &QAction::triggered, plug, [=] {
-      auto opt = plug->defaultOptions();
-      opt.start = RecordOptions::Start::FirstEvent;
-      record(opt);
-    });
-  }
-  {
-    auto act = sub->addAction(QObject::tr("Record when playback starts"));
-    QObject::connect(act, &QAction::triggered, plug, [=] {
-      auto opt = plug->defaultOptions();
-      opt.start = RecordOptions::Start::OnPlay;
-      record(opt);
-    });
-  }
+  addTimingEntries(
+      *sub, menu, *plug, record,
+      {.events = type != Process::PortType::Audio, .notes = type == Process::PortType::Midi});
   // MIDI into the piano rolls of its box
   if(type == Process::PortType::Midi)
   {

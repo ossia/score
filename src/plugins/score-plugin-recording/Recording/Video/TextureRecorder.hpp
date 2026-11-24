@@ -11,9 +11,7 @@
 
 #include <score_plugin_recording_export.h>
 
-#include <atomic>
-#include <condition_variable>
-#include <deque>
+#include <functional>
 #include <memory>
 
 namespace score
@@ -56,7 +54,10 @@ public:
 
   TextureRecorder(
       const Process::Port& port, const score::DocumentContext& ctx, QString file,
-      int fps = 30);
+      VideoSettings settings);
+  TextureRecorder(
+      Producer producer, const score::DocumentContext& ctx, QString file,
+      VideoSettings settings);
   ~TextureRecorder() override;
 
   bool start();
@@ -71,15 +72,10 @@ public:
 private:
   void follow();
 
-  QPointer<const Process::Port> m_port;
+  Producer m_producer;
   const score::DocumentContext& m_ctx;
   QString m_file;
-  int m_fps{30};
-  std::unique_ptr<Gfx::TexturePreview> m_preview;
-  QTimer m_timer;
-  QSize m_frameSize;
-  int64_t m_taken{};
-  qint64 m_startMs{};
+  VideoSettings m_settings;
 
   std::shared_ptr<Gfx::LibavEncoder> m_encoder;
   int32_t m_node{-1};
