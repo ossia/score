@@ -29,7 +29,10 @@ public:
   std::shared_ptr<ossia::audio_engine> make_engine(
       const Audio::Settings::Model& set, const score::ApplicationContext& ctx) override
   {
-    return std::make_shared<ossia::dummy_engine>(set.getRate(), set.getBufferSize());
+    // Silent inputs, as many as asked: what records a sound card input can
+    // be run without one
+    return std::make_shared<ossia::dummy_engine>(
+        set.getRate(), set.getBufferSize(), set.getDefaultIn());
   }
 
   static void updateLabel(QLabel& l, int bs, int rate)

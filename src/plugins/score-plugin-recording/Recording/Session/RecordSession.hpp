@@ -17,6 +17,7 @@
 
 #include <score/model/Identifier.hpp>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 
 #include <score_plugin_recording_export.h>
@@ -116,8 +117,13 @@ public:
 
   //! Starts the recording, or waits for playback (RecordOptions::Start)
   bool start();
+  //! Why start() refused, for the user
+  const QString& error() const noexcept { return m_error; }
   //! Ends the recording: what was recorded is placed
   void stop();
+  //! Ends it before returning, its takes placed: for when its document goes
+  //! away. Waits for the audio engine's next tick.
+  void stopNow();
   //! RecordOptions::capture: ends it, placing the last bars played. Ended
   //! otherwise (playback stops), nothing is placed and its files are removed.
   void capture();
@@ -143,6 +149,11 @@ public:
     QPointer<Process::ProcessModel> placed;
   };
   const std::vector<Take>& takes() const noexcept { return m_takes; }
+  //! What the user should know of the takes: a tempo that changed meanwhile,
+  //! a speed other than 1. Filled when the session ends.
+  const QStringList& warnings() const noexcept { return m_warnings; }
+  //! Once playback ran: whether any source could be recorded at all
+  bool linkedAny() const noexcept { return m_linkedAny; }
 
 private:
   struct Source;
@@ -152,7 +163,35 @@ private:
   void drain();
   void poll();
   void finish();
+  //! Frames of audio a peak of the live view covers
+  static constexpr int peakFrames = 256;
   void place();
+  //! Where playback starts for a recording into a new box of a scenario
+  TimeVal playDate() const;
+  //! With playFromHere: where in the document playback starts when it does
+  //! not play (the box, state or point the menu was opened on, else the box
+  //! of the first source); nothing for the start of the score
+  std::optional<TimeVal> playFromDate() const;
+  void lockUndo();
+  void unlockUndo();
+  void removeFiles();
+  bool m_discard{};
+  bool m_linkedAny{};
+  //! A Sound take's tempo and stretch, said rather than guessed from its file
+  void setTiming(
+      Scenario::Command::Macro& macro, Process::ProcessModel& take, double tempo,
+      bool loop);
+  void warnAboutTiming();
+  QStringList m_warnings;
+  QString m_error;
+  //! Bytes free on the disk of the Takes folder; -1 if unknown
+  int64_t freeBytes() const;
+  QElapsedTimer m_diskCheck;
+  //! What the takes recorded so far, for the views of their boxes
+  void showLiveTakes();
+  void updateLiveTakes();
+  void hideLiveTakes();
+  int m_liveTick{};
   //! A process of a take, in a new slot, at its place in the node view
   Process::ProcessModel* createTake(
       Scenario::Command::Macro& macro, const Scenario::IntervalModel& box,
@@ -168,6 +207,8 @@ private:
       bool oneLoop);
   bool hasAddresses() const noexcept;
   //! The takes are cut in passes, or looped over a number of bars
+  //! What an address got, from the value it had when its take started
+  static std::vector<ValueTake::Event> addressValues(const Source& s);
   bool inPasses() const noexcept;
   //! Audio or texture inputs among the addresses: they wait for no message
   bool hasStreamAddresses() const noexcept;
@@ -184,7 +225,10 @@ private:
   std::thread m_writer;
   std::atomic_bool m_writing{false};
   std::mutex m_drainLock;
-  QMetaObject::Connection m_started, m_finished, m_undoGuard, m_redoGuard;
+  //! Where the writer thread puts its files
+  QString m_folder;
+  QMetaObject::Connection m_started, m_finished;
+  bool m_undoLocked{};
   bool m_running{false};
   bool m_recordersCreated{false};
 

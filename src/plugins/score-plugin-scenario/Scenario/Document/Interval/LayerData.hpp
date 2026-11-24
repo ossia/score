@@ -1,4 +1,5 @@
 #pragma once
+#include <score_plugin_scenario_export.h>
 #include <Process/ZoomHelper.hpp>
 
 #include <score/graphics/RectItem.hpp>
@@ -68,7 +69,7 @@ public:
   LayerData(const Process::ProcessModel* m);
 
   Process::LayerPresenter* mainPresenter() const noexcept;
-  Process::LayerView* mainView() const noexcept;
+  SCORE_PLUGIN_SCENARIO_EXPORT Process::LayerView* mainView() const noexcept;
 
   void cleanup();
   void addView(

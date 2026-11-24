@@ -49,6 +49,17 @@ public:
    */
   void disableActions();
 
+  /**
+   * @brief Nothing is undone or redone until unlockHistory()
+   *
+   * Unlike disableActions(), which only greys the user actions out, this
+   * holds for every way to undo: canUndo() and canRedo() are false and the
+   * stack does not move. Commands can still be pushed. Calls nest.
+   */
+  void lockHistory();
+  void unlockHistory();
+  bool historyLocked() const noexcept { return m_historyLocked > 0; }
+
   bool canUndo() const;
 
   bool canRedo() const;
@@ -162,9 +173,11 @@ public:
   void pushQuiet(score::Command* cmd);
   W_INVOKABLE(pushQuiet)
 
+  //! Nothing happens, nor is said, while the history is locked
   void undo()
   {
-    SCORE_ASSERT(canUndo());
+    if(!canUndo())
+      return;
     undoQuiet();
     localUndo();
   }
@@ -172,7 +185,8 @@ public:
 
   void redo()
   {
-    SCORE_ASSERT(canRedo());
+    if(!canRedo())
+      return;
     redoQuiet();
     localRedo();
   }
@@ -225,6 +239,7 @@ private:
 
   int m_savedIndex{};
   int m_pendingEdits{};
+  int m_historyLocked{};
   bool m_replaying{};
 
   DocumentValidator m_checker;

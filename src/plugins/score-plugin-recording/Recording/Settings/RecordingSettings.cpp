@@ -263,6 +263,25 @@ View::View()
   score::setHelp(
       m_AudioFormat, tr("The sample format of the WAV files audio takes are written to."));
 
+  SETTINGS_UI_SPINBOX_SETUP("Input latency", InputLatency);
+  m_InputLatency->setRange(0, 500);
+  m_InputLatency->setSuffix(tr(" ms"));
+  score::setHelp(
+      m_InputLatency,
+      tr("How late the sound card's inputs reach score: what is recorded from them is "
+         "moved this much earlier, as the loopers do."));
+  SETTINGS_UI_TOGGLE_SETUP("Add the driver's latency", EngineLatency);
+  score::setHelp(
+      m_EngineLatency,
+      tr("Also moves what is recorded from the sound card earlier by the input and "
+         "output latency its driver reports, for playing along with what is heard."));
+  SETTINGS_UI_SPINBOX_SETUP("Most channels", MaxChannels);
+  m_MaxChannels->setRange(1, 1024);
+  score::setHelp(
+      m_MaxChannels,
+      tr("The most channels an audio take keeps: those of its source beyond are not "
+         "recorded, and a warning says so."));
+
   tab(tr("MIDI"));
   SETTINGS_UI_COMBOBOX_SETUP("Quantize notes to", MidiQuantize, Quantizes{});
   score::setHelp(

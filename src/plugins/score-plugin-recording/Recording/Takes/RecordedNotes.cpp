@@ -42,6 +42,43 @@ std::optional<NoteEvent> noteEvent(const libremidi::ump& u) noexcept
   return std::nullopt;
 }
 
+LiveNotes::LiveNotes()
+{
+  for(auto& c : m_sounding)
+    c.fill(-1);
+}
+
+bool LiveNotes::update(const std::vector<MidiTake::Event>& events)
+{
+  // Read again from the start: a take whose events were cleared
+  if(m_read > events.size())
+  {
+    *this = LiveNotes{};
+  }
+  bool changed = false;
+  for(; m_read < events.size(); m_read++)
+  {
+    const auto& ev = events[m_read];
+    const auto n = noteEvent(ev.message);
+    if(!n || n->pitch > 127 || n->channel > 15)
+      continue;
+    int& idx = m_sounding[n->channel][n->pitch];
+    if(idx >= 0)
+    {
+      notes[idx].end = std::max(notes[idx].start, ev.date);
+      idx = -1;
+      changed = true;
+    }
+    if(n->on)
+    {
+      idx = int(notes.size());
+      notes.push_back(Note{ev.date, -1, n->pitch, n->velocity});
+      changed = true;
+    }
+  }
+  return changed;
+}
+
 std::vector<RecordedNote>
 notesOf(const std::vector<MidiTake::Event>& events, int64_t endDate)
 {
