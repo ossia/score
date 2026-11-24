@@ -1,3 +1,6 @@
+#include <Curve/Settings/CurveSettingsModel.hpp>
+#include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/flicks.hpp>
 #include "RecordedCurves.hpp"
 
 #include <Curve/CurveModel.hpp>
@@ -14,13 +17,22 @@
 
 namespace Recording
 {
+CurveOptions CurveOptions::from(const Curve::Settings::Model& settings)
+{
+  CurveOptions c;
+  c.stepped = settings.getCurveMode() == Curve::Settings::Mode::Parameter;
+  c.simplify = settings.getSimplify();
+  c.simplificationRatio = settings.getSimplificationRatio();
+  return c;
+}
+
 std::optional<RecordedCurve> curveOf(
     const std::vector<ValueTake::Event>& events, int component, int64_t start,
     int64_t end, CurveOptions options)
 {
   if(end <= start || component < 0)
     return std::nullopt;
-  constexpr double flicks_per_msec = 705600.;
+  constexpr double flicks_per_msec = ossia::flicks_per_millisecond<double>;
   const double length = double(end - start) / flicks_per_msec;
 
   // The points in milliseconds from the start
@@ -79,9 +91,35 @@ std::optional<RecordedCurve> spliceCurve(
     const Automation::ProcessModel& into, const std::vector<ValueTake::Event>& events,
     int component, int64_t start, int64_t end, CurveOptions options)
 {
+  return spliceCurve(into, events, component, {{start, end}}, options);
+}
+
+std::vector<std::pair<int64_t, int64_t>> touchedSpans(
+    const std::vector<ValueTake::Event>& events, int64_t start, int64_t end,
+    int64_t release)
+{
+  std::vector<std::pair<int64_t, int64_t>> spans;
+  for(const auto& e : events)
+  {
+    const int64_t d = std::clamp(e.date, start, end);
+    const int64_t until = std::min(end, d + release);
+    if(!spans.empty() && d <= spans.back().second)
+      spans.back().second = std::max(spans.back().second, until);
+    else
+      spans.emplace_back(d, std::max(until, d));
+  }
+  return spans;
+}
+
+std::optional<RecordedCurve> spliceCurve(
+    const Automation::ProcessModel& into, const std::vector<ValueTake::Event>& events,
+    int component, std::vector<std::pair<int64_t, int64_t>> spans, CurveOptions options)
+{
   const double duration = double(into.duration().impl);
-  if(duration <= 0. || end <= start || component < 0)
+  std::erase_if(spans, [](auto& sp) { return sp.second < sp.first; });
+  if(duration <= 0. || spans.empty() || component < 0)
     return std::nullopt;
+  std::sort(spans.begin(), spans.end());
   const bool loops = into.loops() && into.loopDuration().impl > 0;
   const int64_t loop = into.loopDuration().impl;
   const int64_t offset = into.startOffset().impl;
@@ -125,21 +163,6 @@ std::optional<RecordedCurve> spliceCurve(
     return x_in(l, l.start) < x_in(r, r.start);
   });
 
-  // The recorded values, in the automation's time
-  std::vector<std::pair<double, double>> rec;
-  for(const auto& e : events)
-  {
-    const auto n = numbersOf(e.value);
-    if(!n || int(n->size()) <= component)
-      continue;
-    rec.emplace_back(x_of(std::clamp(e.date, start, end)), (*n)[component]);
-  }
-  if(rec.empty())
-    return std::nullopt;
-  double x0 = x_of(start), x1 = x_of(end);
-  if(loops && x1 <= x0)
-    x1 = std::min(1., double(loop + offset) / duration);
-
   // The automation's curve, as values
   const double lo = into.min(), hi = into.max();
   const auto value = [&](double y) { return lo + y * (hi - lo); };
@@ -153,7 +176,7 @@ std::optional<RecordedCurve> spliceCurve(
                                            : value(segs.back()->end().y());
     return lo;
   };
-  std::vector<std::pair<double, double>> before, after;
+  std::vector<std::pair<double, double>> existing;
   for(auto* seg : segs)
   {
     constexpr int steps = 16;
@@ -164,34 +187,100 @@ std::optional<RecordedCurve> spliceCurve(
       const double v = i == 0 ? value(seg->start().y())
                        : i == steps ? value(seg->end().y())
                                     : value(seg->valueAt(x));
-      if(x < x0)
-        before.emplace_back(x, v);
-      else if(x > x1)
-        after.emplace_back(x, v);
+      existing.emplace_back(x, v);
     }
   }
 
-  std::vector<std::pair<double, double>> pts = std::move(before);
-  pts.emplace_back(x0, existing_at(x0));
-  // The values, from the start of the span to its end
-  double held = rec.front().second;
-  pts.emplace_back(x0, held);
-  for(const auto& [x, v] : rec)
+  std::vector<std::pair<double, double>> pts;
+  // Where the values replace the curve
+  std::vector<std::pair<double, double>> replaced;
+  std::size_t next_existing = 0;
+  bool any = false;
+  double prev_x1 = -1.;
+  for(const auto& piece : pieces)
   {
-    if(options.stepped && x > pts.back().first)
-      pts.emplace_back(x, held);
-    pts.emplace_back(x, v);
-    held = v;
+    const int64_t start = piece.start, end = piece.end;
+    // The recorded values of this piece, in the automation's time; the first
+    // piece of a single span holds what came before it
+    std::vector<std::pair<double, double>> rec;
+    std::optional<double> before;
+    for(const auto& e : events)
+    {
+      const auto n = numbersOf(e.value);
+      if(!n || int(n->size()) <= component)
+        continue;
+      if(e.date < start)
+      {
+        if(single || !piece.first)
+          before = (*n)[component];
+        continue;
+      }
+      if(e.date > end)
+        continue;
+      rec.emplace_back(x_in(piece, e.date), (*n)[component]);
+    }
+    // Cut from a span: it goes on with the value it had there
+    if(before && (rec.empty() || rec.front().first > x_in(piece, start)))
+      rec.insert(rec.begin(), {x_in(piece, start), *before});
+    if(rec.empty())
+      continue;
+    double x0 = x_in(piece, start), x1 = x_in(piece, end);
+    if(x0 < prev_x1)
+      x0 = prev_x1;
+    any = true;
+    replaced.emplace_back(x0, x1);
+
+    // The curve up to the span
+    for(; next_existing < existing.size() && existing[next_existing].first < x0;
+        next_existing++)
+      if(existing[next_existing].first > prev_x1)
+        pts.push_back(existing[next_existing]);
+    pts.emplace_back(x0, existing_at(x0));
+    // The values, from the start of the span to its end
+    double held = rec.front().second;
+    pts.emplace_back(x0, held);
+    for(const auto& [x, v] : rec)
+    {
+      if(options.stepped && x > pts.back().first)
+        pts.emplace_back(x, held);
+      pts.emplace_back(x, v);
+      held = v;
+    }
+    pts.emplace_back(x1, held);
+    pts.emplace_back(x1, existing_at(x1));
+    prev_x1 = x1;
   }
-  pts.emplace_back(x1, held);
-  pts.emplace_back(x1, existing_at(x1));
-  for(auto& p : after)
-    pts.push_back(p);
+  if(!any)
+    return std::nullopt;
+  for(; next_existing < existing.size(); next_existing++)
+    if(existing[next_existing].first > prev_x1)
+      pts.push_back(existing[next_existing]);
   // An automation's curve goes from 0 to 1
   if(pts.front().first > 0.)
     pts.insert(pts.begin(), {0., existing_at(0.)});
   if(pts.back().first < 1.)
     pts.emplace_back(1., pts.back().second);
+
+  // The segments no span reaches stay what they are, whatever their kind: the
+  // points drawn through them are left out, their ends kept
+  std::vector<const Curve::SegmentModel*> kept;
+  for(auto* seg : segs)
+  {
+    const double sx = seg->start().x(), ex = seg->end().x();
+    const bool reached = ossia::any_of(
+        replaced, [&](const auto& r) { return r.first < ex && r.second > sx; });
+    if(!reached && ex > sx)
+      kept.push_back(seg);
+  }
+  const auto kept_over = [&](double a, double b) {
+    return ossia::any_of(
+        kept, [&](auto* seg) { return seg->start().x() >= a && seg->end().x() <= b; });
+  };
+  std::erase_if(pts, [&](const auto& pt) {
+    return ossia::any_of(kept, [&](auto* seg) {
+      return pt.first > seg->start().x() && pt.first < seg->end().x();
+    });
+  });
 
   RecordedCurve c;
   c.min = std::min(lo, hi);
@@ -202,23 +291,43 @@ std::optional<RecordedCurve> spliceCurve(
     c.max = std::max(c.max, v);
   }
   const double span = c.max > c.min ? c.max - c.min : 1.;
+  const auto y_of = [&](double v) { return (v - c.min) / span; };
   for(std::size_t i = 0; i + 1 < pts.size(); i++)
   {
     // Vertical jumps are kept; points at the same place are one
     if(pts[i + 1].first == pts[i].first && pts[i + 1].second == pts[i].second)
       continue;
+    // A kept segment goes there
+    if(pts[i + 1].first > pts[i].first && kept_over(pts[i].first, pts[i + 1].first))
+      continue;
     Curve::SegmentData d;
-    d.id = Id<Curve::SegmentModel>{int(c.segments.size())};
-    d.start = {pts[i].first, (pts[i].second - c.min) / span};
-    d.end = {pts[i + 1].first, (pts[i + 1].second - c.min) / span};
-    if(!c.segments.empty())
-    {
-      d.previous = c.segments.back().id;
-      c.segments.back().following = d.id;
-    }
+    d.start = {pts[i].first, y_of(pts[i].second)};
+    d.end = {pts[i + 1].first, y_of(pts[i + 1].second)};
     d.type = Metadata<ConcreteKey_k, Curve::LinearSegment>::get();
     d.specificSegmentData = QVariant::fromValue(Curve::LinearSegmentData{});
     c.segments.push_back(std::move(d));
+  }
+  for(auto* seg : kept)
+  {
+    // In the range the curve has now: its shape is between its ends
+    Curve::SegmentData d = seg->toSegmentData();
+    d.start.setY(y_of(value(d.start.y())));
+    d.end.setY(y_of(value(d.end.y())));
+    c.segments.push_back(std::move(d));
+  }
+  // One after the other
+  std::stable_sort(c.segments.begin(), c.segments.end(), [](const auto& a, const auto& b) {
+    return a.start.x() != b.start.x() ? a.start.x() < b.start.x() : a.end.x() < b.end.x();
+  });
+  for(std::size_t i = 0; i < c.segments.size(); i++)
+  {
+    c.segments[i].id = Id<Curve::SegmentModel>{int(i)};
+    c.segments[i].previous = i > 0 ? OptionalId<Curve::SegmentModel>{Id<Curve::SegmentModel>{int(i - 1)}}
+                                   : OptionalId<Curve::SegmentModel>{};
+    c.segments[i].following
+        = i + 1 < c.segments.size()
+              ? OptionalId<Curve::SegmentModel>{Id<Curve::SegmentModel>{int(i + 1)}}
+              : OptionalId<Curve::SegmentModel>{};
   }
   if(c.segments.empty())
     return std::nullopt;

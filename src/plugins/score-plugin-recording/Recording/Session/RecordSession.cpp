@@ -26,6 +26,7 @@
 
 #include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+#include <ossia/detail/flicks.hpp>
 #include <ossia/network/base/node_functions.hpp>
 
 #include <Scenario/Commands/CommandAPI.hpp>
@@ -122,8 +123,8 @@ struct RecordSession::Source
     if(latencyFrames <= 0 || !audio || rate <= 0)
       return 0;
     const double tempo = audio->tempo.load();
-    const double ratio = tempo > 0. ? tempo / 120. : 1.;
-    return int64_t(std::llround(double(latencyFrames) / rate * 705600000. * ratio));
+    const double ratio = tempo > 0. ? tempo / ossia::root_tempo : 1.;
+    return int64_t(std::llround(double(latencyFrames) / rate * ossia::flicks_per_second<double> * ratio));
   }
   bool lost{};
   // Or an address
@@ -200,6 +201,17 @@ QString newTakeFile(const QString& folder, const QString& prefix, const QString&
   return Process::takeFile(folder, prefix, n, ext);
 }
 
+//! A name as the start of a take's file name: letters, digits, "_.-" only,
+//! which the take numbering and every file system take
+QString takePrefix(QString name)
+{
+  static const QRegularExpression unsafe{QStringLiteral("[^A-Za-z0-9_.-]+")};
+  name.replace(unsafe, QStringLiteral("_"));
+  while(name.startsWith('_'))
+    name.remove(0, 1);
+  return name.isEmpty() ? QStringLiteral("Recording") : name;
+}
+
 //! "<process>-<port>", fit for a file name
 QString prefixFor(const Process::Port& port)
 {
@@ -209,11 +221,7 @@ QString prefixFor(const Process::Port& port)
   const QString port_name = port.visualName().isEmpty() ? port.name() : port.visualName();
   if(!port_name.isEmpty())
     name += (name.isEmpty() ? QString{} : QStringLiteral("-")) + port_name;
-  if(name.isEmpty())
-    name = QStringLiteral("Recording");
-  static const QRegularExpression unsafe{QStringLiteral("[^A-Za-z0-9_.-]+")};
-  name.replace(unsafe, QStringLiteral("_"));
-  return name;
+  return takePrefix(std::move(name));
 }
 
 Execution::DocumentPlugin* executionOf(const score::DocumentContext& ctx)
@@ -256,12 +264,7 @@ parameterOf(const score::DocumentContext& ctx, const State::Address& addr)
 
 QString prefixFor(const State::Address& addr)
 {
-  QString name = addr.toString();
-  static const QRegularExpression unsafe{QStringLiteral("[^A-Za-z0-9_.-]+")};
-  name.replace(unsafe, QStringLiteral("_"));
-  while(name.startsWith('_'))
-    name.remove(0, 1);
-  return name.isEmpty() ? QStringLiteral("Recording") : name;
+  return takePrefix(addr.toString());
 }
 }
 
@@ -285,11 +288,7 @@ RecordSession::RecordSession(const score::DocumentContext& ctx, RecordOptions op
   m_poll.setInterval(20);
   connect(&m_poll, &QTimer::timeout, this, &RecordSession::poll);
   if(auto* c = ctx.app.findSettings<Curve::Settings::Model>())
-  {
-    m_curves.stepped = c->getCurveMode() == Curve::Settings::Mode::Parameter;
-    m_curves.simplify = c->getSimplify();
-    m_curves.simplificationRatio = c->getSimplificationRatio();
-  }
+    m_curves = CurveOptions::from(*c);
 }
 
 RecordSession::~RecordSession()
@@ -793,7 +792,7 @@ void RecordSession::showLiveTakes()
     else if(s->port && m_options.takesIn && m_options.target == RecordOptions::Target::ThisBox)
       live->scenarioY = m_options.takesY;
     live->peakPeriod = std::max<int64_t>(
-        1, int64_t(double(peakFrames) / std::max(1, s->rate) * 705600000.));
+        1, int64_t(double(peakFrames) / std::max(1, s->rate) * ossia::flicks_per_second<double>));
     Process::LiveTakes::instance().add(live.get());
     s->live = std::move(live);
   }
@@ -882,6 +881,30 @@ void RecordSession::updateLiveTakes()
 #endif
     live->changed();
   }
+}
+
+void RecordSession::touch()
+{
+  // The automation is silent from a value received until the release after
+  // the last one, counted in the time of the box as the curve is cut once
+  // placed, whatever the speed it plays at
+  bool held = false;
+  for(auto& s : m_sources)
+  {
+    if(!s->values || s->values->events.load(std::memory_order_relaxed) == 0)
+      continue;
+    const int64_t now = s->values->endDate.load(std::memory_order_relaxed);
+    const int64_t last = s->values->lastEventDate.load(std::memory_order_relaxed);
+    held |= now - last < m_options.touchRelease;
+  }
+  if(held == m_touching)
+    return;
+  m_touching = held;
+  if(auto* exec = executionOf(m_ctx); exec && exec->isPlaying())
+    exec->context().executionQueue.enqueue(
+        [p = m_latched, b = held || (m_options.into && m_options.into->muted())] {
+      p->mute(b);
+    });
 }
 
 void RecordSession::hideLiveTakes()
@@ -1094,12 +1117,12 @@ void RecordSession::createRecorders(bool atStart)
   }
 
   // Recorded into an automation: it stops writing while the take records
-  // (latch), only in the execution
+  // (latch), or while values come (touch, see poll), only in the execution
   if(m_options.target == RecordOptions::Target::Into && m_options.into
      && qobject_cast<const Automation::ProcessModel*>(m_options.into.data()))
     if(auto* comp = score::findComponent<Execution::ProcessComponent>(
            m_options.into->components()))
-      if((m_latched = comp->OSSIAProcessPtr()))
+      if((m_latched = comp->OSSIAProcessPtr()) && !m_options.touch)
         ectx.executionQueue.enqueue([p = m_latched] { p->mute(true); });
 }
 
@@ -1322,6 +1345,51 @@ void RecordSession::poll()
   }
   if(++m_liveTick % 4 == 0)
     updateLiveTakes();
+  if(m_options.touch && m_latched)
+    touch();
+  // The disk fills up: everything is stopped and kept before it is full
+  if(m_diskCheck.isValid() && m_diskCheck.elapsed() > 1000)
+  {
+    m_diskCheck.restart();
+    if(const int64_t free = freeBytes(); free >= 0 && free < m_options.minFreeBytes / 4)
+    {
+      m_warnings.push_back(
+          tr("The disk where takes are written is almost full: the recording was "
+             "stopped"));
+      stop();
+      return;
+    }
+  }
+  // A port deleted while it records (live editing): its take ends there
+  for(auto& s : m_sources)
+    if(s->link && s->fromPort && !s->port && !s->lost)
+    {
+      s->lost = true;
+      s->requestStop();
+      m_warnings.push_back(
+          tr("%1 was deleted while it recorded: its take ends there").arg(s->prefix));
+    }
+#if SCORE_RECORDING_TEXTURES
+  // A video is encoded while its clock records: from when it starts (at once,
+  // on the grid or after the count-in) until its bars are over
+  for(auto& s : m_sources)
+  {
+    if(!s->video)
+      continue;
+    const int st = s->values->state.load(std::memory_order_acquire);
+    if(st == TakeState::Recording && !s->videoStarted)
+    {
+      s->videoStarted = true;
+      if(!s->video->start())
+      {
+        s->video.reset();
+        m_warnings.push_back(tr("%1: the video encoder could not start").arg(s->prefix));
+      }
+    }
+    else if(st == TakeState::Done && s->videoStarted)
+      s->video->stop();
+  }
+#endif
   for(auto& s : m_sources)
   {
     if(!s->link)
@@ -1525,13 +1593,9 @@ bool RecordSession::placePasses(
     Source& s, Take& t, std::optional<Scenario::Command::Macro>& macro, double bars,
     bool oneLoop)
 {
-  constexpr int64_t flicks_per_quarter = 352800000;
-  const int num = s.audio ? s.audio->meterNumerator.load()
-                  : s.midi ? s.midi->meterNumerator.load()
-                           : s.values->meterNumerator.load();
-  const int den = s.audio ? s.audio->meterDenominator.load()
-                  : s.midi ? s.midi->meterDenominator.load()
-                           : s.values->meterDenominator.load();
+  constexpr int64_t flicks_per_quarter = ossia::quarter_duration<int64_t>;
+  const int num = s.take()->meterNumerator.load();
+  const int den = s.take()->meterDenominator.load();
   const double quarters_per_bar = (num > 0 && den > 0) ? 4. * num / den : 4.;
   const int64_t length
       = int64_t(std::llround(bars * quarters_per_bar * flicks_per_quarter));
@@ -1568,10 +1632,8 @@ bool RecordSession::placePasses(
   const QFileInfo full{t.file};
   const QString ext = full.suffix();
   const auto& handlers = m_ctx.app.interfaces<Process::ProcessDropHandlerList>();
-  const double tempo = s.audio ? s.audio->tempo.load()
-                       : s.midi ? s.midi->tempo.load()
-                                : s.values->tempo.load();
-  constexpr double flicks_per_second = 705600000.;
+  const double tempo = s.take()->tempo.load();
+  constexpr double flicks_per_second = ossia::flicks_per_second<double>;
   const auto frame_of = [&](int64_t flicks) {
     // Frames run in real time, dates in the box's: they part at another tempo
     const double ratio = tempo > 0. ? ossia::root_tempo / tempo : 1.;
@@ -1918,8 +1980,17 @@ void RecordSession::place()
         {
           const auto& acc = into->address().qualifiers.get().accessors;
           const int component = acc.empty() ? 0 : acc.front();
-          if(auto c = spliceCurve(
-                 *into, s->valueEvents, component, t.startDate, t.endDate, m_curves))
+          auto c = m_options.touch
+                       ? spliceCurve(
+                             *into, s->valueEvents, component,
+                             touchedSpans(
+                                 s->valueEvents, t.startDate, t.endDate,
+                                 m_options.touchRelease),
+                             m_curves)
+                       : spliceCurve(
+                             *into, s->valueEvents, component, t.startDate, t.endDate,
+                             m_curves);
+          if(c)
           {
             if(!macro)
               macro.emplace(new PlaceTakes, m_ctx);

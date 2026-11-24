@@ -104,10 +104,19 @@ class SCORE_PLUGIN_RECORDING_EXPORT Model : public score::SettingsDelegateModel
   QString m_Passes;
   bool m_PlayFromHere{false};
   QString m_MidiQuantize;
-  int m_VideoFps{30};
-  QString m_VideoCodec;
-  int m_VideoWidth{1920};
-  int m_VideoHeight{1080};
+  QString m_LoopPlacement;
+  QString m_VideoEncoder;
+  int m_TouchRelease{500};
+  int m_CaptureBars{4};
+  int m_InputLatency{0};
+  int m_MaxChannels{64};
+  bool m_EngineLatency{false};
+  QString m_ClickSound;
+  int m_ClickVolume{100};
+  bool m_ClickAccent{true};
+  int m_CountInBars{1};
+  bool m_Metronome{false};
+  bool m_CountInOnPlay{false};
 
 public:
   Model(
@@ -127,10 +136,19 @@ public:
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, bool, PlayFromHere)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, bool, LoopFixedLength)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, QString, MidiQuantize)
-  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, int, VideoFps)
-  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, QString, VideoCodec)
-  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, int, VideoWidth)
-  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, int, VideoHeight)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, QString, LoopPlacement)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, QString, VideoEncoder)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, int, TouchRelease)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, int, CaptureBars)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, int, InputLatency)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, int, MaxChannels)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, bool, EngineLatency)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, QString, ClickSound)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, int, ClickVolume)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, bool, ClickAccent)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, int, CountInBars)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, bool, Metronome)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, bool, CountInOnPlay)
 };
 
 SCORE_SETTINGS_PARAMETER(Model, AudioFormat)
@@ -143,10 +161,19 @@ SCORE_SETTINGS_PARAMETER(Model, Passes)
 SCORE_SETTINGS_PARAMETER(Model, PlayFromHere)
 SCORE_SETTINGS_PARAMETER(Model, LoopFixedLength)
 SCORE_SETTINGS_PARAMETER(Model, MidiQuantize)
-SCORE_SETTINGS_PARAMETER(Model, VideoFps)
-SCORE_SETTINGS_PARAMETER(Model, VideoCodec)
-SCORE_SETTINGS_PARAMETER(Model, VideoWidth)
-SCORE_SETTINGS_PARAMETER(Model, VideoHeight)
+SCORE_SETTINGS_PARAMETER(Model, LoopPlacement)
+SCORE_SETTINGS_PARAMETER(Model, VideoEncoder)
+SCORE_SETTINGS_PARAMETER(Model, TouchRelease)
+SCORE_SETTINGS_PARAMETER(Model, CaptureBars)
+SCORE_SETTINGS_PARAMETER(Model, InputLatency)
+SCORE_SETTINGS_PARAMETER(Model, MaxChannels)
+SCORE_SETTINGS_PARAMETER(Model, EngineLatency)
+SCORE_SETTINGS_PARAMETER(Model, ClickSound)
+SCORE_SETTINGS_PARAMETER(Model, ClickVolume)
+SCORE_SETTINGS_PARAMETER(Model, ClickAccent)
+SCORE_SETTINGS_PARAMETER(Model, CountInBars)
+SCORE_SETTINGS_PARAMETER(Model, Metronome)
+SCORE_SETTINGS_PARAMETER(Model, CountInOnPlay)
 
 class View : public score::GlobalSettingsView
 {
@@ -164,10 +191,31 @@ public:
   SETTINGS_UI_TOGGLE_HPP(PlayFromHere)
   SETTINGS_UI_TOGGLE_HPP(LoopFixedLength)
   SETTINGS_UI_COMBOBOX_HPP(MidiQuantize)
-  SETTINGS_UI_SPINBOX_HPP(VideoFps)
-  SETTINGS_UI_COMBOBOX_HPP(VideoCodec)
-  SETTINGS_UI_SPINBOX_HPP(VideoWidth)
-  SETTINGS_UI_SPINBOX_HPP(VideoHeight)
+  SETTINGS_UI_COMBOBOX_HPP(LoopPlacement)
+  SETTINGS_UI_SPINBOX_HPP(TouchRelease)
+
+public:
+  void setVideoEncoder(QString);
+  void VideoEncoderChanged(QString arg) W_SIGNAL(VideoEncoderChanged, arg);
+
+private:
+  //! The FFmpeg output device's settings, and presets of them
+  void setupVideo(QFormLayout& lay);
+  void refreshVideoPresets();
+  QComboBox* m_videoPreset{};
+  QWidget* m_videoEncoding{};
+  QString m_videoJson;
+  bool m_videoUpdating{};
+  SETTINGS_UI_SPINBOX_HPP(CaptureBars)
+  SETTINGS_UI_SPINBOX_HPP(InputLatency)
+  SETTINGS_UI_SPINBOX_HPP(MaxChannels)
+  SETTINGS_UI_TOGGLE_HPP(EngineLatency)
+  SETTINGS_UI_COMBOBOX_HPP(ClickSound)
+  SETTINGS_UI_SPINBOX_HPP(ClickVolume)
+  SETTINGS_UI_TOGGLE_HPP(ClickAccent)
+  SETTINGS_UI_SPINBOX_HPP(CountInBars)
+  SETTINGS_UI_TOGGLE_HPP(Metronome)
+  SETTINGS_UI_TOGGLE_HPP(CountInOnPlay)
 
   // The curve plug-in's
   SETTINGS_UI_SPINBOX_HPP(SimplificationRatio)

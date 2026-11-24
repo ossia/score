@@ -35,21 +35,8 @@ bool writeWavSegment(
     return false;
   const int channels = int(wav.channels);
   const int64_t total = int64_t(wav.totalPCMFrameCount);
-
-  // The segment, one channel after the other
-  std::vector<float> interleaved(std::size_t(count) * channels, 0.f);
-  if(from < total)
-  {
-    drwav_seek_to_pcm_frame(&wav, drwav_uint64(std::max<int64_t>(0, from)));
-    const int64_t n = std::min(count, total - from);
-    drwav_read_pcm_frames_f32(&wav, drwav_uint64(n), interleaved.data());
-  }
-  const int rate = int(wav.sampleRate);
-  drwav_uninit(&wav);
-
-  rotate = ((rotate % count) + count) % count;
-  std::vector<std::vector<float>> planar(channels, std::vector<float>(count));
-  for(int64_t i = 0; i < count; i++)
+  WavStreamWriter w;
+  if(channels <= 0 || !w.open(dest.toStdString(), channels, int(wav.sampleRate), format))
   {
     drwav_uninit(&wav);
     return false;
@@ -64,7 +51,34 @@ bool writeWavSegment(
   std::vector<const float*> ptrs;
   for(auto& ch : planar)
     ptrs.push_back(ch.data());
-  w.write(ptrs.data(), count);
+  // Frames [a, b) of the segment, in order
+  const auto copy = [&](int64_t a, int64_t b) {
+    for(int64_t pos = a; pos < b; pos += chunk)
+    {
+      const int64_t n = std::min(chunk, b - pos);
+      std::fill_n(interleaved.begin(), std::size_t(n) * channels, 0.f);
+      const int64_t at = from + pos;
+      const int64_t readable = at < total ? std::min(n, total - at) : 0;
+      if(readable > 0
+         && (!drwav_seek_to_pcm_frame(&wav, drwav_uint64(std::max<int64_t>(0, at)))
+             || int64_t(drwav_read_pcm_frames_f32(
+                    &wav, drwav_uint64(readable), interleaved.data()))
+                    != readable))
+        return false;
+      for(int64_t i = 0; i < n; i++)
+        for(int c = 0; c < channels; c++)
+          planar[c][i] = interleaved[std::size_t(i) * channels + c];
+      if(!w.write(ptrs.data(), n))
+        return false;
+    }
+    return true;
+  };
+  // Frame i of the result is frame i - rotate of the segment, round it
+  rotate = ((rotate % count) + count) % count;
+  const bool ok = copy(count - rotate, count) && copy(0, count - rotate);
+  drwav_uninit(&wav);
+  if(!ok)
+    return false;
   w.setAcid(acid);
   return w.close();
 }

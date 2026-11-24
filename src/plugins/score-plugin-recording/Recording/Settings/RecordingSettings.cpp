@@ -1,3 +1,4 @@
+#include <ossia/detail/flicks.hpp>
 #include "RecordingSettings.hpp"
 
 #if SCORE_RECORDING_TEXTURES
@@ -62,18 +63,38 @@ SETTINGS_PARAMETER_IMPL(LoopPlacement){
     QStringLiteral("score_plugin_recording/LoopPlacement"), LoopPlacements{}.recorded};
 SETTINGS_PARAMETER_IMPL(MidiQuantize){
     QStringLiteral("score_plugin_recording/MidiQuantize"), Quantizes{}.none};
-SETTINGS_PARAMETER_IMPL(VideoFps){QStringLiteral("score_plugin_recording/VideoFps"), 30};
-SETTINGS_PARAMETER_IMPL(VideoCodec){
-    QStringLiteral("score_plugin_recording/VideoCodec"), VideoCodecs{}.h264};
-SETTINGS_PARAMETER_IMPL(VideoWidth){QStringLiteral("score_plugin_recording/VideoWidth"), 1920};
-SETTINGS_PARAMETER_IMPL(VideoHeight){
-    QStringLiteral("score_plugin_recording/VideoHeight"), 1080};
+SETTINGS_PARAMETER_IMPL(VideoEncoder){
+    QStringLiteral("score_plugin_recording/VideoEncoder"), QString{}};
+SETTINGS_PARAMETER_IMPL(InputLatency){
+    QStringLiteral("score_plugin_recording/InputLatency"), 0};
+SETTINGS_PARAMETER_IMPL(MaxChannels){
+    QStringLiteral("score_plugin_recording/MaxChannels"), 64};
+SETTINGS_PARAMETER_IMPL(EngineLatency){
+    QStringLiteral("score_plugin_recording/EngineLatency"), false};
+SETTINGS_PARAMETER_IMPL(CaptureBars){
+    QStringLiteral("score_plugin_recording/CaptureBars"), 4};
+SETTINGS_PARAMETER_IMPL(TouchRelease){
+    QStringLiteral("score_plugin_recording/TouchRelease"), 500};
+SETTINGS_PARAMETER_IMPL(ClickSound){
+    QStringLiteral("score_plugin_recording/ClickSound"), ClickSounds{}.classic};
+SETTINGS_PARAMETER_IMPL(ClickVolume){
+    QStringLiteral("score_plugin_recording/ClickVolume"), 100};
+SETTINGS_PARAMETER_IMPL(ClickAccent){
+    QStringLiteral("score_plugin_recording/ClickAccent"), true};
+SETTINGS_PARAMETER_IMPL(CountInBars){
+    QStringLiteral("score_plugin_recording/CountInBars"), 1};
+SETTINGS_PARAMETER_IMPL(Metronome){
+    QStringLiteral("score_plugin_recording/Metronome"), false};
+SETTINGS_PARAMETER_IMPL(CountInOnPlay){
+    QStringLiteral("score_plugin_recording/CountInOnPlay"), false};
 
 static auto list()
 {
   return std::tie(
-      AudioFormat, Start, StartOn, LengthBars, Target, MuteSource, LoopFixedLength,
-      MidiQuantize, VideoFps, VideoCodec, VideoWidth, VideoHeight);
+      AudioFormat, Start, StartOn, LengthBars, MuteSource, LoopFixedLength, CountIn,
+      Passes, PlayFromHere,
+      MidiQuantize, LoopPlacement, VideoEncoder, TouchRelease, CaptureBars, InputLatency, MaxChannels, EngineLatency,
+      ClickSound, ClickVolume, ClickAccent, CountInBars, Metronome, CountInOnPlay);
 }
 }
 
@@ -147,14 +168,16 @@ RecordOptions Model::options() const
     o.midiQuantize = 0.125;
   else
     o.midiQuantize = 0.;
-  o.video.fps = std::clamp(m_VideoFps, 1, 240);
-  o.video.size = QSize{std::clamp(m_VideoWidth, 16, 8192), std::clamp(m_VideoHeight, 16, 8192)};
-  const VideoCodecs c;
-  o.video.codec = m_VideoCodec == c.h265     ? VideoSettings::H265
-                  : m_VideoCodec == c.hap    ? VideoSettings::Hap
-                  : m_VideoCodec == c.prores ? VideoSettings::ProRes
-                  : m_VideoCodec == c.ffv1   ? VideoSettings::Ffv1
-                                             : VideoSettings::H264;
+  o.inputLatencyMs = std::clamp(m_InputLatency, 0, 500);
+  o.maxChannels = std::clamp(m_MaxChannels, 1, 1024);
+  o.engineLatency = m_EngineLatency;
+  o.touchRelease = int64_t(std::max(0, m_TouchRelease)) * ossia::flicks_per_millisecond<int64_t>;
+  o.video.encoder = m_VideoEncoder;
+  const QStringList sounds = ClickSounds{};
+  o.click.sound = std::max(0, int(sounds.indexOf(m_ClickSound)));
+  o.click.volume = float(std::clamp(m_ClickVolume, 0, 100)) / 100.f;
+  o.click.accent = m_ClickAccent;
+  o.click.bars = std::clamp(m_CountInBars, 1, 16);
   return o;
 }
 
@@ -168,10 +191,19 @@ SCORE_SETTINGS_PARAMETER_CPP(QString, Model, Passes)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, PlayFromHere)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, LoopFixedLength)
 SCORE_SETTINGS_PARAMETER_CPP(QString, Model, MidiQuantize)
-SCORE_SETTINGS_PARAMETER_CPP(int, Model, VideoFps)
-SCORE_SETTINGS_PARAMETER_CPP(QString, Model, VideoCodec)
-SCORE_SETTINGS_PARAMETER_CPP(int, Model, VideoWidth)
-SCORE_SETTINGS_PARAMETER_CPP(int, Model, VideoHeight)
+SCORE_SETTINGS_PARAMETER_CPP(QString, Model, LoopPlacement)
+SCORE_SETTINGS_PARAMETER_CPP(QString, Model, VideoEncoder)
+SCORE_SETTINGS_PARAMETER_CPP(int, Model, TouchRelease)
+SCORE_SETTINGS_PARAMETER_CPP(int, Model, CaptureBars)
+SCORE_SETTINGS_PARAMETER_CPP(int, Model, InputLatency)
+SCORE_SETTINGS_PARAMETER_CPP(int, Model, MaxChannels)
+SCORE_SETTINGS_PARAMETER_CPP(bool, Model, EngineLatency)
+SCORE_SETTINGS_PARAMETER_CPP(QString, Model, ClickSound)
+SCORE_SETTINGS_PARAMETER_CPP(int, Model, ClickVolume)
+SCORE_SETTINGS_PARAMETER_CPP(bool, Model, ClickAccent)
+SCORE_SETTINGS_PARAMETER_CPP(int, Model, CountInBars)
+SCORE_SETTINGS_PARAMETER_CPP(bool, Model, Metronome)
+SCORE_SETTINGS_PARAMETER_CPP(bool, Model, CountInOnPlay)
 
 View::View()
 {
@@ -306,6 +338,13 @@ View::View()
   score::setHelp(
       m_Ramp, tr("A recorded automation goes from one value to the next, instead of "
                  "holding each value until the next one comes."));
+  SETTINGS_UI_SPINBOX_SETUP("Touch release", TouchRelease);
+  m_TouchRelease->setRange(0, 10000);
+  m_TouchRelease->setSuffix(tr(" ms"));
+  score::setHelp(
+      m_TouchRelease,
+      tr("Recording touching an automation: how long after the last value received the "
+         "automation's own curve comes back."));
   SETTINGS_UI_TOGGLE_SETUP("Play while recording", PlayWhileRecording);
   score::setHelp(
       m_PlayWhileRecording,
@@ -472,10 +511,18 @@ SETTINGS_UI_COMBOBOX_IMPL(Passes)
 SETTINGS_UI_TOGGLE_IMPL(PlayFromHere)
 SETTINGS_UI_TOGGLE_IMPL(LoopFixedLength)
 SETTINGS_UI_COMBOBOX_IMPL(MidiQuantize)
-SETTINGS_UI_SPINBOX_IMPL(VideoFps)
-SETTINGS_UI_COMBOBOX_IMPL(VideoCodec)
-SETTINGS_UI_SPINBOX_IMPL(VideoWidth)
-SETTINGS_UI_SPINBOX_IMPL(VideoHeight)
+SETTINGS_UI_COMBOBOX_IMPL(LoopPlacement)
+SETTINGS_UI_SPINBOX_IMPL(TouchRelease)
+SETTINGS_UI_SPINBOX_IMPL(CaptureBars)
+SETTINGS_UI_SPINBOX_IMPL(InputLatency)
+SETTINGS_UI_SPINBOX_IMPL(MaxChannels)
+SETTINGS_UI_TOGGLE_IMPL(EngineLatency)
+SETTINGS_UI_COMBOBOX_IMPL(ClickSound)
+SETTINGS_UI_SPINBOX_IMPL(ClickVolume)
+SETTINGS_UI_TOGGLE_IMPL(ClickAccent)
+SETTINGS_UI_SPINBOX_IMPL(CountInBars)
+SETTINGS_UI_TOGGLE_IMPL(Metronome)
+SETTINGS_UI_TOGGLE_IMPL(CountInOnPlay)
 SETTINGS_UI_SPINBOX_IMPL(SimplificationRatio)
 SETTINGS_UI_TOGGLE_IMPL(Simplify)
 SETTINGS_UI_TOGGLE_IMPL(Ramp)
@@ -494,10 +541,19 @@ Presenter::Presenter(Model& m, View& v, QObject* parent)
   SETTINGS_PRESENTER(PlayFromHere);
   SETTINGS_PRESENTER(LoopFixedLength);
   SETTINGS_PRESENTER(MidiQuantize);
-  SETTINGS_PRESENTER(VideoFps);
-  SETTINGS_PRESENTER(VideoCodec);
-  SETTINGS_PRESENTER(VideoWidth);
-  SETTINGS_PRESENTER(VideoHeight);
+  SETTINGS_PRESENTER(LoopPlacement);
+  SETTINGS_PRESENTER(VideoEncoder);
+  SETTINGS_PRESENTER(TouchRelease);
+  SETTINGS_PRESENTER(CaptureBars);
+  SETTINGS_PRESENTER(InputLatency);
+  SETTINGS_PRESENTER(MaxChannels);
+  SETTINGS_PRESENTER(EngineLatency);
+  SETTINGS_PRESENTER(ClickSound);
+  SETTINGS_PRESENTER(ClickVolume);
+  SETTINGS_PRESENTER(ClickAccent);
+  SETTINGS_PRESENTER(CountInBars);
+  SETTINGS_PRESENTER(Metronome);
+  SETTINGS_PRESENTER(CountInOnPlay);
 
   // The curve plug-in's model, edited with its own commands
   auto& c = score::AppContext().settings<Curve::Settings::Model>();
