@@ -1,5 +1,6 @@
 #pragma once
 #include <Process/Dataflow/Port.hpp>
+#include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/MediaRange.hpp>
 #include <Process/Process.hpp>
 
@@ -20,6 +21,12 @@ namespace Media
 {
 namespace Sound
 {
+//! The control holding the file it plays; a path received on it plays while
+//! playing (#1522)
+SCORE_PLUGIN_MEDIA_EXPORT std::unique_ptr<Process::AudioFileChooser> makeFileInlet(QObject* parent);
+//! The path a File control holds
+SCORE_PLUGIN_MEDIA_EXPORT QString fileOf(const Process::ControlInlet& inlet);
+
 class ProcessModel;
 
 class SCORE_PLUGIN_MEDIA_EXPORT ProcessModel final
@@ -47,6 +54,7 @@ public:
   {
     vis.writeTo(*this);
     init();
+    watchFileInlet();
   }
 
   /**
@@ -88,6 +96,9 @@ public:
   std::optional<Process::MediaRange> usedFileRange() const noexcept;
 
   std::unique_ptr<Process::AudioOutlet> outlet;
+  //! A path received while playing plays that file instead, until playback
+  //! stops; the document keeps its file (a live looper's takes, #1522)
+  std::unique_ptr<Process::AudioFileChooser> fileInlet;
 
 public:
   void fileChanged() W_SIGNAL(fileChanged);
@@ -123,6 +134,7 @@ private:
   void loadFile(const QString& str, int stream = -1);
   void reload();
   void init();
+  void watchFileInlet();
 
   void ancestorStartDateChanged() override;
   void ancestorTempoChanged() override;

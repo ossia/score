@@ -5,6 +5,7 @@
 #include <Media/AudioDecoder.hpp>
 #include <Media/Commands/ChangeAudioFile.hpp>
 #include <Media/Sound/SoundModel.hpp>
+#include <Media/Sound/Drop/SoundDrop.hpp>
 #include <Media/Tempo.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
@@ -87,6 +88,24 @@ std::optional<double> estimateTempo(const AudioFile& file)
 
 namespace Sound
 {
+QString fileOf(const Process::ControlInlet& inlet)
+{
+  if(auto* p = inlet.value().target<std::string>())
+    return QString::fromStdString(*p);
+  return {};
+}
+
+std::unique_ptr<Process::AudioFileChooser> makeFileInlet(QObject* parent)
+{
+  QStringList exts;
+  for(const auto& e : DropHandler{}.fileExtensions())
+    exts.push_back("*." + e);
+  exts.sort();
+  return std::make_unique<Process::AudioFileChooser>(
+      QString{}, QObject::tr("Sound files (%1)").arg(exts.join(' ')), QObject::tr("File"),
+      Id<Process::Port>(1), parent);
+}
+
 ProcessModel::ProcessModel(
     const TimeVal& duration, const QString& data, const Id<Process::ProcessModel>& id,
     QObject* parent)
@@ -94,12 +113,14 @@ ProcessModel::ProcessModel(
           ProcessModel{duration, id, Metadata<ObjectKey_k, ProcessModel>::get(), parent}
     , outlet{std::make_unique<Process::AudioOutlet>(
           "Audio Out", Id<Process::Port>(0), this)}
+    , fileInlet{makeFileInlet(this)}
     , m_file{std::make_shared<AudioFile>()}
     , m_mode{default_stretch_modes.unknown}
 {
   outlet->setPropagate(true);
   metadata().setInstanceName(*this);
   init();
+  watchFileInlet();
   setFile(data);
 
   auto& settings = score::AppContext().settings<Audio::Settings::Model>();
@@ -136,6 +157,10 @@ void ProcessModel::setFile(const QString& file)
   {
     m_stream = -1;
     loadFile(file);
+
+    // The File control holds it: the one place the document keeps it
+    if(fileInlet)
+      fileInlet->setValue(file.toStdString());
 
     if(auto tempo = m_file->knownTempo())
     {
@@ -224,8 +249,7 @@ std::optional<Process::MediaRange> ProcessModel::usedFileRange() const noexcept
 
 void ProcessModel::mapExternalFiles(Process::ExternalFileMap& map)
 {
-  Process::ProcessModel::mapExternalFiles(map);
-
+  // Its one file control is its file, mapped here with the part it plays
   if(m_userFilePath.isEmpty())
     return;
 
@@ -246,6 +270,8 @@ void ProcessModel::setFileForced(const QString& file, int stream)
 {
   m_userFilePath = file;
   loadFile(file, stream);
+  if(fileInlet)
+    fileInlet->setValue(file.toStdString());
 
   on_mediaChanged();
   prettyNameChanged();
@@ -351,7 +377,26 @@ void ProcessModel::on_mediaChanged()
 
 void ProcessModel::init()
 {
+  m_inlets.push_back(fileInlet.get());
   m_outlets.push_back(outlet.get());
+}
+
+void ProcessModel::watchFileInlet()
+{
+  // A file chosen in the File control is the process's file, with what it
+  // brings, in one command
+  fileInlet->makeCommand = [this](const ossia::value& v) -> score::Command* {
+    if(auto* p = v.target<std::string>())
+      return new Media::SetSoundFile{*this, QString::fromStdString(*p)};
+    return nullptr;
+  };
+  // The File control's value set otherwise, e.g. by a script: the same file
+  connect(
+      fileInlet.get(), &Process::ControlInlet::valueChanged, this,
+      [this](const ossia::value& v) {
+    if(auto* p = v.target<std::string>())
+      setFile(QString::fromStdString(*p));
+  });
 }
 
 void ProcessModel::ancestorStartDateChanged()
@@ -370,7 +415,7 @@ template <>
 void DataStreamReader::read(const Media::Sound::ProcessModel& proc)
 {
   m_stream << proc.m_upmixChannels << proc.m_startChannel << proc.m_mode
-           << proc.m_nativeTempo << proc.m_stream << proc.m_userFilePath << *proc.outlet;
+           << proc.m_nativeTempo << proc.m_stream << *proc.outlet << *proc.fileInlet;
 
   insertDelimiter();
 }
@@ -379,10 +424,12 @@ template <>
 void DataStreamWriter::write(Media::Sound::ProcessModel& proc)
 {
   m_stream >> proc.m_upmixChannels >> proc.m_startChannel >> proc.m_mode
-      >> proc.m_nativeTempo >> proc.m_stream >> proc.m_userFilePath;
+      >> proc.m_nativeTempo >> proc.m_stream;
 
-  proc.loadFile(proc.m_userFilePath, proc.m_stream);
   proc.outlet = load_audio_outlet(*this, &proc);
+  proc.fileInlet.reset(
+      static_cast<Process::AudioFileChooser*>(load_control_inlet(*this, &proc).release()));
+  proc.loadFile(Media::Sound::fileOf(*proc.fileInlet), proc.m_stream);
 
   checkDelimiter();
 }
@@ -390,8 +437,8 @@ void DataStreamWriter::write(Media::Sound::ProcessModel& proc)
 template <>
 void JSONReader::read(const Media::Sound::ProcessModel& proc)
 {
-  obj["File"] = proc.m_userFilePath;
   obj["Outlet"] = *proc.outlet;
+  obj["FileInlet"] = *proc.fileInlet;
   obj["Upmix"] = proc.m_upmixChannels;
   obj["Start"] = proc.m_startChannel;
   obj["Mode"] = (int)proc.m_mode;
@@ -411,7 +458,23 @@ void JSONWriter::write(Media::Sound::ProcessModel& proc)
     proc.m_stream = stream->toInt();
   }
 
-  proc.loadFile(obj["File"].toString(), proc.m_stream);
   JSONWriter writer{obj["Outlet"]};
   proc.outlet = Process::load_audio_outlet(writer, &proc);
+  // Documents from before it have none
+  if(auto in = obj.tryGet("FileInlet"))
+  {
+    JSONWriter w{*in};
+    auto ctl = Process::load_control_inlet(w, &proc);
+    if(auto* chooser = qobject_cast<Process::AudioFileChooser*>(ctl.get()))
+    {
+      ctl.release();
+      proc.fileInlet.reset(chooser);
+    }
+  }
+  if(!proc.fileInlet)
+    proc.fileInlet = Media::Sound::makeFileInlet(&proc);
+  // Older documents keep the file apart from the control
+  if(auto file = obj.tryGet("File"))
+    proc.fileInlet->setValue(file->toString().toStdString());
+  proc.loadFile(Media::Sound::fileOf(*proc.fileInlet), proc.m_stream);
 }

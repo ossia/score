@@ -109,6 +109,45 @@ void ChangeAudioFile::deserializeImpl(DataStreamOutput& s)
   }
 }
 
+SetSoundFile::SetSoundFile(const Sound::ProcessModel& model, QString file)
+    : m_model{model}
+    , m_old{model.userFilePath()}
+    , m_new{std::move(file)}
+    , m_stream{model.stream()}
+    , m_tempo{model.nativeTempo()}
+    , m_mode{int(model.stretchMode())}
+    , m_loops{model.loops()}
+    , m_loopDuration{model.loopDuration()}
+{
+}
+
+void SetSoundFile::undo(const score::DocumentContext& ctx) const
+{
+  auto& snd = m_model.find(ctx);
+  snd.setFileForced(m_old, m_stream);
+  snd.setNativeTempo(m_tempo);
+  snd.setStretchMode(ossia::audio_stretch_mode(m_mode));
+  snd.setLoops(m_loops);
+  snd.setLoopDuration(m_loopDuration);
+}
+
+void SetSoundFile::redo(const score::DocumentContext& ctx) const
+{
+  m_model.find(ctx).setFile(m_new);
+}
+
+void SetSoundFile::serializeImpl(DataStreamInput& s) const
+{
+  s << m_model << m_old << m_new << m_stream << m_tempo << m_mode << m_loops
+    << m_loopDuration;
+}
+
+void SetSoundFile::deserializeImpl(DataStreamOutput& s)
+{
+  s >> m_model >> m_old >> m_new >> m_stream >> m_tempo >> m_mode >> m_loops
+      >> m_loopDuration;
+}
+
 RelocateAudioFile::RelocateAudioFile(const Sound::ProcessModel& model, QString newPath)
     : m_model{model}
     , m_old{model.userFilePath()}

@@ -16,7 +16,6 @@ InspectorWidget::InspectorWidget(
     QWidget* parent)
     : InspectorWidgetDelegate_T{object, parent}
     , m_dispatcher{doc.commandStack}
-    , m_edit{object.userFilePath(), this}
     , m_start{this}
     , m_upmix{this}
 {
@@ -81,13 +80,6 @@ InspectorWidget::InspectorWidget(
       m_tempo.setValue(t);
   });
 
-  con(process(), &Sound::ProcessModel::fileChanged, this,
-      [&] { m_edit.setText(object.userFilePath()); });
-
-  con(m_edit, &QLineEdit::editingFinished, this, [&]() {
-    m_dispatcher.submit(new ChangeAudioFile(
-        object, m_edit.text(), this->m_dispatcher.stack().context()));
-  });
   con(m_start, &QSpinBox::editingFinished, this, [&]() {
     if(m_start.value() != process().startChannel())
       m_dispatcher.submit(new ChangeStart(object, m_start.value()));
@@ -137,7 +129,7 @@ InspectorWidget::InspectorWidget(
       m_dispatcher.submit(new ChangeTempo(object, m_tempo.value()));
   });
 
-  lay->addRow(tr("Path"), &m_edit);
+  // The file is the File control's, under Inputs
   lay->addRow(tr("Stretch mode"), &m_mode);
   lay->addRow(tr("Start channel"), &m_start);
   lay->addRow(tr("Upmix channels"), &m_upmix);
