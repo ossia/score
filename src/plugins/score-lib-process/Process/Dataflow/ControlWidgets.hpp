@@ -77,6 +77,23 @@ using SetControlValue = typename std::conditional_t<
     std::is_base_of<Process::ControlInlet, T>::value, Process::SetControlValue,
     Process::SetControlOutletValue>;
 
+//! A file chosen in a file control: the command its process asks for, else
+//! a SetControlValue
+template <typename T>
+void submitFile(const score::DocumentContext& ctx, T& inlet, ossia::value v)
+{
+  if constexpr(std::is_base_of_v<Process::FileChooserBase, T>)
+  {
+    if(inlet.makeCommand)
+    {
+      if(auto* cmd = inlet.makeCommand(v))
+        CommandDispatcher<>{ctx.commandStack}.submit(cmd);
+      return;
+    }
+  }
+  CommandDispatcher<>{ctx.commandStack}.submit<SetControlValue<T>>(inlet, std::move(v));
+}
+
 template <typename Normalizer, typename T>
 using ConcreteNormalizer = std::conditional_t<
     std::is_base_of_v<Process::ControlInlet, T>
@@ -1302,7 +1319,7 @@ struct FileChooser
     QObject::connect(sl, &QLineEdit::editingFinished, context, [sl, &inlet, &ctx]() {
       ossia::value v{score::relativizeFilePath(sl->text(), ctx).toStdString()};
       if(v != inlet.value())
-        CommandDispatcher<>{ctx.commandStack}.submit<SetControlValue<T>>(inlet, std::move(v));
+        submitFile(ctx, inlet, std::move(v));
     });
     QObject::connect(&inlet, &T::valueChanged, sl, [sl](const ossia::value& val) {
       sl->setText(QString::fromStdString(ossia::convert<std::string>(val)));
@@ -1323,8 +1340,7 @@ struct FileChooser
           inlet.filters(), score::pickerStartFolder(current, ctx),
           [&inlet, &ctx](const QString& filename) {
         auto path = score::relativizeFilePath(filename, ctx);
-        CommandDispatcher<>{ctx.commandStack}.submit<SetControlValue<Control_T>>(
-            inlet, path.toStdString());
+        submitFile(ctx, inlet, path.toStdString());
       });
     };
     auto on_set = [&inlet, &ctx](const QString& filename) {
@@ -1332,8 +1348,7 @@ struct FileChooser
         return;
 
       auto path = score::relativizeFilePath(filename, ctx);
-      CommandDispatcher<>{ctx.commandStack}.submit<SetControlValue<Control_T>>(
-          inlet, path.toStdString());
+      submitFile(ctx, inlet, path.toStdString());
     };
     QObject::connect(
         bt, &score::QGraphicsTextButton::pressed, &inlet, on_open, Qt::QueuedConnection);
@@ -1414,7 +1429,7 @@ struct FolderChooser
     QObject::connect(sl, &QLineEdit::editingFinished, context, [sl, &inlet, &ctx]() {
       ossia::value v{score::relativizeFilePath(sl->text(), ctx).toStdString()};
       if(v != inlet.value())
-        CommandDispatcher<>{ctx.commandStack}.submit<SetControlValue<T>>(inlet, std::move(v));
+        submitFile(ctx, inlet, std::move(v));
     });
     QObject::connect(&inlet, &T::valueChanged, sl, [sl](const ossia::value& val) {
       sl->setText(QString::fromStdString(ossia::convert<std::string>(val)));
@@ -1444,8 +1459,7 @@ struct FolderChooser
         return;
 
       auto path = score::relativizeFilePath(filename, ctx);
-      CommandDispatcher<>{ctx.commandStack}.submit<SetControlValue<Control_T>>(
-          inlet, path.toStdString());
+      submitFile(ctx, inlet, path.toStdString());
     };
     QObject::connect(
         bt, &score::QGraphicsTextButton::pressed, &inlet, on_open, Qt::QueuedConnection);

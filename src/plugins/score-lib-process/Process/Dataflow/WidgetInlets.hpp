@@ -5,10 +5,15 @@
 
 #include <ossia/network/domain/domain.hpp>
 
+#include <functional>
 #include <optional>
 
 class QFileSystemWatcher;
 
+namespace score
+{
+class Command;
+}
 namespace Process
 {
 struct FloatSlider;
@@ -469,6 +474,11 @@ public:
 
   void enableFileWatch();
   void destroying() W_SIGNAL(destroying);
+
+  //! The command a file chosen in the control submits, for a process whose
+  //! file is more than this value (its tempo, its loop...); a
+  //! SetControlValue when unset. Not saved: the process sets it.
+  std::function<score::Command*(const ossia::value&)> makeCommand;
 
 private:
   QString m_filters;

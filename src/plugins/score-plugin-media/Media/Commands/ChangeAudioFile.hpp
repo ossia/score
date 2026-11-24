@@ -37,6 +37,35 @@ private:
 };
 
 /**
+ * @brief A file chosen in the File control of a sound process.
+ *
+ * The file brings its tempo, stretch mode and loop with it: undone, the
+ * process gets back all of what it had.
+ */
+class SCORE_PLUGIN_MEDIA_EXPORT SetSoundFile final : public score::Command
+{
+  SCORE_COMMAND_DECL(Media::CommandFactoryName(), SetSoundFile, "Set sound file")
+public:
+  SetSoundFile(const Sound::ProcessModel&, QString file);
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+protected:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+private:
+  Path<Sound::ProcessModel> m_model;
+  QString m_old, m_new;
+  int m_stream{-1};
+  double m_tempo{};
+  int m_mode{};
+  bool m_loops{};
+  TimeVal m_loopDuration{};
+};
+
+/**
  * @brief Points a sound process at the same audio, in another place.
  *
  * Unlike ChangeAudioFile this touches nothing but the path: no interval
