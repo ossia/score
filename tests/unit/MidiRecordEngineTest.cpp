@@ -15,10 +15,12 @@
 #include <ossia/dataflow/midi_port.hpp>
 #include <ossia/dataflow/nodes/forward_node.hpp>
 
+#include <libremidi/reader.hpp>
 #include <libremidi/ump_events.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -272,4 +274,175 @@ TEST_CASE("Notes pair their ons and offs", "[recording][midi]")
   REQUIRE(n.size() == 2);
   CHECK(n[0] == RecordedNote{0, 10, 60, 100, 0});
   CHECK(n[1] == RecordedNote{10, 20, 60, 100, 0});
+}
+
+TEST_CASE("A seek ends the take where it was", "[recording][midi][seek]")
+{
+  Rig r;
+  r.take->startRequested = true;
+  r.tick({{10, on(60)}});
+  r.tick();
+  const int64_t before = r.take->endDate;
+  CHECK(r.take->state == MidiTake::Recording);
+  // Playback jumps ahead by a second
+  r.boxDate += flicks_per_second;
+  r.tick({{10, on(62)}});
+  CHECK(r.take->state == MidiTake::Done);
+  CHECK(r.take->endDate == before);
+  // What came after the jump is not in the take
+  REQUIRE(r.events.size() == 1);
+  CHECK(r.events[0].date < before);
+
+  // Back to the start: the same
+  Rig b;
+  b.take->startRequested = true;
+  b.boxDate = 10 * tick_flicks;
+  b.tick();
+  b.tick();
+  b.boxDate = 0;
+  b.tick();
+  CHECK(b.take->state == MidiTake::Done);
+}
+
+TEST_CASE("A take ends when its box stops playing", "[recording][midi][box-stop]")
+{
+  Rig r;
+  r.take->startRequested = true;
+  r.tick({{10, on(60)}});
+  r.tick();
+  const int64_t end = r.take->endDate;
+  CHECK(r.take->state == MidiTake::Recording);
+  // Its box does not play any more: no token
+  r.clock->requested_tokens.clear();
+  ossia::graph_node& base = r.node;
+  base.run(ossia::token_request{}, ossia::exec_state_facade{&r.st});
+  base.run(ossia::token_request{}, ossia::exec_state_facade{&r.st});
+  CHECK(r.take->state == MidiTake::Done);
+  CHECK(r.take->endDate == end);
+}
+
+TEST_CASE("Quantized notes start on the grid, as long as they were", "[recording][midi][quantize]")
+{
+  constexpr int64_t q = 352800000; // a quarter note
+  std::vector<RecordedNote> notes{
+      {q / 10, 1000, 60, 100, 0},        // a little after 0
+      {q - q / 10, 2000, 61, 100, 0},    // a little before the first quarter
+      {q + q / 2 + 1, 3000, 62, 100, 0}, // just past the half: up
+      {q + q / 2 - 1, 4000, 63, 100, 0}, // just before it: down
+  };
+  auto quarter = notes;
+  quantizeNotes(quarter, 1.);
+  REQUIRE(quarter.size() == 4);
+  // Sorted by where they start now; lengths, pitches, velocities kept
+  CHECK(quarter[0] == RecordedNote{0, 1000, 60, 100, 0});
+  CHECK(quarter[1] == RecordedNote{q, 2000, 61, 100, 0});
+  CHECK(quarter[2] == RecordedNote{q, 4000, 63, 100, 0});
+  CHECK(quarter[3] == RecordedNote{2 * q, 3000, 62, 100, 0});
+
+  // Sixteenths
+  auto sixteenth = notes;
+  quantizeNotes(sixteenth, 0.25);
+  for(const auto& n : sixteenth)
+    CHECK(n.start % (q / 4) == 0);
+  CHECK(sixteenth[0].start == 0);
+
+  // No quantization: as played
+  auto none = notes;
+  quantizeNotes(none, 0.);
+  CHECK(none == notes);
+}
+
+TEST_CASE("A MIDI take's file counts the quarters of its box, and states its tempo", "[recording][midi][file]")
+{
+  // Dates in a box are musical: a quarter is quarter_duration whatever the
+  // tempo, here 90. A take from 10 s, eight quarters long, with a note on its
+  // second quarter lasting a quarter, and one held past its end.
+  constexpr int64_t sec = 705600000;
+  const int64_t quarter = ossia::quarter_duration<int64_t>;
+  const int64_t start = 10 * sec;
+  const int64_t length = 8 * quarter;
+  std::vector<RecordedNote> notes{
+      {start + quarter, quarter, 60, 90, 0},
+      {start + 7 * quarter, 4 * quarter, 64, 70, 3},
+  };
+  const auto bytes = smfOf(notes, start, length, 90., 3, 4);
+  libremidi::reader r;
+  std::vector<uint8_t> raw(bytes.begin(), bytes.end());
+  REQUIRE(r.parse(raw) != libremidi::reader::invalid);
+  REQUIRE(r.tracks.size() == 1);
+  CHECK(r.ticksPerBeat == 480.);
+  // The file ends where the take does, whatever its last note
+  CHECK(r.get_end_time() == 8. * 480.);
+
+  int tick = 0;
+  bool tempo = false, meter = false;
+  std::vector<std::array<int, 4>> ons, offs; // tick, pitch, velocity, channel
+  for(const auto& ev : r.tracks[0])
+  {
+    tick += ev.tick;
+    if(ev.m.is_meta_event()
+       && ev.m.get_meta_event_type() == libremidi::meta_event_type::TEMPO_CHANGE)
+    {
+      tempo = true;
+      CHECK(tick == 0);
+      REQUIRE(ev.m.size() == 6);
+      CHECK(((ev.m.bytes[3] << 16) | (ev.m.bytes[4] << 8) | ev.m.bytes[5]) == 666667);
+    }
+    else if(ev.m.is_meta_event()
+            && ev.m.get_meta_event_type() == libremidi::meta_event_type::TIME_SIGNATURE)
+    {
+      meter = true;
+      REQUIRE(ev.m.size() == 7);
+      CHECK(ev.m.bytes[3] == 3);
+      CHECK(ev.m.bytes[4] == 2);
+    }
+    else if(ev.m.get_message_type() == libremidi::message_type::NOTE_ON && ev.m.bytes[2] > 0)
+      ons.push_back({tick, ev.m.bytes[1], ev.m.bytes[2], ev.m.get_channel()});
+    else if(ev.m.get_message_type() == libremidi::message_type::NOTE_OFF
+            || ev.m.get_message_type() == libremidi::message_type::NOTE_ON)
+      offs.push_back({tick, ev.m.bytes[1], 0, ev.m.get_channel()});
+  }
+  CHECK(tempo);
+  CHECK(meter);
+  REQUIRE(ons.size() == 2);
+  REQUIRE(offs.size() == 2);
+  CHECK(ons[0] == std::array<int, 4>{480, 60, 90, 1});
+  CHECK(offs[0] == std::array<int, 4>{960, 60, 0, 1});
+  // Channels count from 1 in a file
+  CHECK(ons[1] == std::array<int, 4>{7 * 480, 64, 70, 4});
+  // Cut at the end of the take
+  CHECK(offs[1] == std::array<int, 4>{8 * 480, 64, 0, 4});
+}
+
+TEST_CASE("The notes of a take being recorded are read as they come", "[recording][midi][live]")
+{
+  std::vector<MidiTake::Event> ev;
+  ev.push_back({0, on(60)});
+  ev.push_back({5, on(64)});
+  LiveNotes live;
+  CHECK(live.update(ev));
+  REQUIRE(live.notes.size() == 2);
+  // Held: no end yet
+  CHECK(live.notes[0].end == -1);
+  CHECK(live.notes[1].end == -1);
+  // Nothing new: nothing read, nothing changed
+  CHECK(!live.update(ev));
+
+  ev.push_back({10, off(60)});
+  ev.push_back({12, on(60)});
+  ev.push_back({20, off(64)});
+  CHECK(live.update(ev));
+  REQUIRE(live.notes.size() == 3);
+  CHECK(live.notes[0].start == 0);
+  CHECK(live.notes[0].end == 10);
+  CHECK(live.notes[1].end == 20);
+  CHECK(live.notes[2].start == 12);
+  CHECK(live.notes[2].end == -1);
+
+  // The same notes as the take placed from all of them
+  const auto all = notesOf(ev, 30);
+  REQUIRE(all.size() == 3);
+  CHECK(all[0].start == 0);
+  CHECK(all[0].duration == 10);
+  CHECK(all[2].start == 12);
 }

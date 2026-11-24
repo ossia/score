@@ -157,8 +157,14 @@ void ApplicationPlugin::initialize()
 RecordSession* ApplicationPlugin::adopt(
     std::unique_ptr<RecordSession> session, const score::DocumentContext& ctx)
 {
-  if(session->sources() == 0 || !session->start())
+  if(session->sources() == 0)
     return nullptr;
+  if(!session->start())
+  {
+    if(!session->error().isEmpty())
+      tell(session->error());
+    return nullptr;
+  }
 
   m_session = std::move(session);
   m_sessionDocument = &ctx.document;
@@ -168,6 +174,7 @@ RecordSession* ApplicationPlugin::adopt(
     QMetaObject::invokeMethod(this, [this] {
       if(m_session && !m_session->running())
       {
+        report(m_sessionDocument, m_session->warnings());
         m_session.reset();
         m_sessionDocument = nullptr;
         showRecording(false);
@@ -617,9 +624,28 @@ void ApplicationPlugin::recordSelection(
   }
 }
 
+void ApplicationPlugin::endSessionOf(score::Document& doc)
+{
+  if(!m_session || m_sessionDocument != &doc)
+    return;
+  m_session->stopNow();
+  report(m_sessionDocument, m_session->warnings());
+  m_session.reset();
+  m_sessionDocument = nullptr;
+  showRecording(false);
+}
+
 void ApplicationPlugin::on_documentSaveAs(score::Document& doc, const QString& newFileName)
 {
+  // The takes being written are finished and placed: they move with the rest
+  endSessionOf(doc);
   keepTakesWithProject(doc, newFileName);
+}
+
+void ApplicationPlugin::on_documentCloseRequested(score::Document& doc)
+{
+  // The takes are placed before the user is asked whether to save
+  endSessionOf(doc);
 }
 
 void ApplicationPlugin::on_closeDocument(score::Document& doc)
@@ -627,13 +653,10 @@ void ApplicationPlugin::on_closeDocument(score::Document& doc)
   ossia::remove_erase_if(m_published, [&](const Published& p) { return p.document == &doc; });
   if(m_capture && m_captureDocument == &doc)
     stopCapture();
-  // The session refers to the document: it ends, its takes placed, first
-  if(m_session && m_sessionDocument == &doc)
-  {
-    m_session->stop();
-    m_session.reset();
-    m_sessionDocument = nullptr;
-    showRecording(false);
-  }
+  // Another document may be made where it was
+  if(m_captureBlocked == &doc)
+    m_captureBlocked = nullptr;
+  // Closed without being asked to: the session refers to the document
+  endSessionOf(doc);
 }
 }

@@ -1,13 +1,19 @@
 #include "RecordSession.hpp"
+#include <Recording/Takes/PlaceAddressTakes.hpp>
+#include <Scenario/Document/State/StateModel.hpp>
 
 #include <Process/Commands/Properties.hpp>
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
+#include <Process/LiveTake.hpp>
+#include <Media/Commands/ChangeAudioFile.hpp>
+#include <Media/Sound/SoundModel.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 #include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/Drop/TakeDrop.hpp>
 #include <Process/Execution/ProcessComponent.hpp>
 #include <Process/Execution/PortTap.hpp>
+#include <ossia/audio/audio_protocol.hpp>
 #include <Process/Execution/TapLink.hpp>
 #include <Process/ExecutionTransaction.hpp>
 #include <Process/Process.hpp>
@@ -54,6 +60,7 @@
 #include <Recording/Takes/RecordedValues.hpp>
 
 #include <Automation/AutomationModel.hpp>
+#include <Automation/Commands/ChangeAddress.hpp>
 #include <Automation/Commands/SetAutomationMax.hpp>
 #include <Curve/Commands/UpdateCurve.hpp>
 #include <Curve/CurveModel.hpp>
@@ -78,7 +85,10 @@
 #include <ossia/editor/scenario/time_process.hpp>
 #include <ossia/network/common/destination_qualifiers.hpp>
 
+#include <QDir>
 #include <QFile>
+#include <QStorageInfo>
+#include <QThread>
 #include <QFileInfo>
 #include <QMimeData>
 
@@ -97,6 +107,25 @@ namespace Recording
 struct RecordSession::Source
 {
   QPointer<const Process::Port> port;
+  //! Recorded from a port (which can be deleted meanwhile)
+  bool fromPort{};
+  //! An address placed as a port's take is (in passes or loops)
+  bool placedAsPort{};
+  //! Added to the dates of the live take: shown in the box the take goes to
+  int64_t liveShift{};
+  //! A sound card input: it arrives late, by the latency compensated
+  bool hardwareInput{};
+  int64_t latencyFrames{};
+  //! The latency, as box dates (GUI, once recorded)
+  int64_t latencyFlicks() const noexcept
+  {
+    if(latencyFrames <= 0 || !audio || rate <= 0)
+      return 0;
+    const double tempo = audio->tempo.load();
+    const double ratio = tempo > 0. ? tempo / 120. : 1.;
+    return int64_t(std::llround(double(latencyFrames) / rate * 705600000. * ratio));
+  }
+  bool lost{};
   // Or an address
   State::Address address;
   State::Unit unit;
@@ -127,12 +156,25 @@ struct RecordSession::Source
   int rate{48000};
   std::vector<MidiTake::Event> events;
   std::vector<ValueTake::Event> valueEvents;
+  //! The loudest sample of every peakFrames frames written
+  std::vector<float> peaks;
+  //! The writer thread's pointers to the channels of a block
+  std::vector<const float*> channelPtrs;
+  float peak{};
+  int peakFill{};
 
-  int state() const noexcept
+  // GUI
+  std::unique_ptr<Process::LiveTake> live;
+  std::size_t peaksShown{}, valuesShown{};
+  //! The notes shown while it records, read as they come
+  LiveNotes liveNotes;
+
+  //! What every kind of take has, of the one it records; null for none
+  TakeState* take() const noexcept
   {
-    return audio  ? audio->state.load()
-           : midi ? midi->state.load()
-                  : values->state.load();
+    return audio  ? static_cast<TakeState*>(audio.get())
+           : midi ? static_cast<TakeState*>(midi.get())
+                  : static_cast<TakeState*>(values.get());
   }
   int64_t startDate() const noexcept { return take()->startDate.load(); }
   int64_t endDate() const noexcept { return take()->endDate.load(); }
@@ -150,6 +192,14 @@ struct RecordSession::Source
 
 namespace
 {
+//! The next numbered file of `prefix` in the takes folder
+QString newTakeFile(const QString& folder, const QString& prefix, const QString& ext)
+{
+  const int n = Process::reserveTakeNumber(
+      folder, prefix, [&](int k) { return Process::takeFile(folder, prefix, k, ext); });
+  return Process::takeFile(folder, prefix, n, ext);
+}
+
 //! "<process>-<port>", fit for a file name
 QString prefixFor(const Process::Port& port)
 {
@@ -169,6 +219,24 @@ QString prefixFor(const Process::Port& port)
 Execution::DocumentPlugin* executionOf(const score::DocumentContext& ctx)
 {
   return ctx.findPlugin<Execution::DocumentPlugin>();
+}
+
+//! A sound card's input: what it gives arrives late
+bool isHardwareInput(ossia::net::parameter_base* p) noexcept
+{
+  // An input routed from channels of the sound card in the explorer
+  if(auto* m = dynamic_cast<ossia::mapped_audio_parameter*>(p))
+    return !m->is_output;
+  // The sound card's own: /in/main and /in/1, /in/2...
+  auto* a = dynamic_cast<ossia::audio_parameter*>(p);
+  if(!a)
+    return false;
+  auto& node = a->get_node();
+  // "in" right under the device's root
+  auto* parent = node.get_parent();
+  auto* root = parent ? parent->get_parent() : nullptr;
+  return root && !root->get_parent() && parent->get_name() == "in"
+         && dynamic_cast<ossia::audio_protocol*>(&node.get_device().get_protocol());
 }
 
 //! The parameter of an address in its device, on the GUI thread
@@ -226,17 +294,29 @@ RecordSession::RecordSession(const score::DocumentContext& ctx, RecordOptions op
 
 RecordSession::~RecordSession()
 {
+  hideLiveTakes();
+  if(auto* exec = executionOf(m_ctx); exec && exec->isPlaying())
+    for(auto& itv : m_observed)
+      exec->context().executionQueue.enqueue([itv] { itv->remove_observer(); });
   stopListening();
   if(m_running)
   {
+    // What it changed in the engine is put back, as stop() does
+    removeCountIn();
+    if(m_latched)
+    {
+      if(auto* exec = executionOf(m_ctx); exec && exec->isPlaying())
+        exec->context().executionQueue.enqueue(
+            [p = m_latched, b = m_options.into && m_options.into->muted()] { p->mute(b); });
+      m_latched.reset();
+    }
     for(auto& s : m_sources)
       s->requestStop();
     m_writing = false;
     if(m_writer.joinable())
       m_writer.join();
-    if(!m_options.capture)
-      m_ctx.document.commandStack().enableActions();
   }
+  unlockUndo();
   if(m_options.capture && m_discard)
     removeFiles();
   QObject::disconnect(m_started);
@@ -258,11 +338,16 @@ bool RecordSession::addSource(const Process::Port& port)
 
   auto s = std::make_unique<Source>();
   s->port = &port;
+  s->fromPort = true;
   s->type = type;
   s->box = Scenario::closestParentInterval(Process::parentProcess(&port));
   s->prefix = prefixFor(port);
   if(type == Process::PortType::Audio)
+  {
     s->audio = std::make_shared<AudioTake>(8, 1024, 512);
+    s->audio->maxChannels = m_options.maxChannels;
+    s->hardwareInput = isHardwareInput(parameterOf(m_ctx, port.address().address));
+  }
   else if(type == Process::PortType::Midi)
     s->midi = std::make_shared<MidiTake>(65536);
   else if(texture)
@@ -319,6 +404,8 @@ bool RecordSession::addAddress(const State::Address& address)
   {
     s->type = Process::PortType::Audio;
     s->audio = std::make_shared<AudioTake>(8, 1024, 512);
+    s->audio->maxChannels = m_options.maxChannels;
+    s->hardwareInput = isHardwareInput(param);
   }
 #if SCORE_RECORDING_TEXTURES
   else if(dynamic_cast<Gfx::texture_source_parameter*>(param))
@@ -407,10 +494,115 @@ bool RecordSession::hasAddresses() const noexcept
   return ossia::any_of(m_sources, [](const auto& s) { return !s->port; });
 }
 
+int64_t RecordSession::freeBytes() const
+{
+  // The folder may not exist yet: the nearest one that does
+  QDir dir{Process::takesFolder(m_ctx)};
+  while(!dir.exists() && dir.cdUp())
+    ;
+  QStorageInfo info{dir};
+  if(!info.isValid() || !info.isReady())
+    return -1;
+  return info.bytesAvailable();
+}
+
+void RecordSession::lockUndo()
+{
+  // Undoing what is recorded into would lose the take: nothing is undone or
+  // redone, from the menus, a script or another document's window, until
+  // the takes are placed. Commands are still pushed (live editing).
+  if(std::exchange(m_undoLocked, true))
+    return;
+  m_ctx.document.commandStack().lockHistory();
+}
+
+void RecordSession::unlockUndo()
+{
+  if(std::exchange(m_undoLocked, false))
+    m_ctx.document.commandStack().unlockHistory();
+}
+
+void RecordSession::capture()
+{
+  if(!m_options.capture || !m_running)
+    return;
+  m_discard = false;
+  stop();
+}
+
+void RecordSession::removeFiles()
+{
+  for(auto& s : m_sources)
+  {
+    if(s->wav.isOpen())
+      s->wav.close();
+    if(!s->file.isEmpty())
+      QFile::remove(s->file);
+  }
+}
+
+std::optional<TimeVal> RecordSession::playFromDate() const
+{
+  if(!m_options.playFromHere)
+    return {};
+  // A box that is not the score itself
+  const auto boxDate = [](const Scenario::IntervalModel& box) -> std::optional<TimeVal> {
+    if(!Scenario::closestParentInterval(box.parent()))
+      return {};
+    return TimeVal{dateInDocument(box)};
+  };
+  // A date of a scenario, in the document
+  const auto inDocument = [](const Scenario::ProcessModel& scenario, TimeVal date) {
+    for(const auto* box = Scenario::closestParentInterval(&scenario); box;
+        box = Scenario::closestParentInterval(box->parent()))
+      date += box->date();
+    return date;
+  };
+  // Where the menu was opened: the box, the state, the point
+  if(m_options.target == RecordOptions::Target::ThisBox)
+  {
+    if(const auto* box = m_options.takesInto.data())
+      return boxDate(*box);
+    if(const auto* st = m_options.takesAfter.data())
+    {
+      if(const auto* scenario = qobject_cast<const Scenario::ProcessModel*>(st->parent()))
+        if(auto ev = scenario->events.find(st->eventId()); ev != scenario->events.end())
+          return inDocument(*scenario, ev->date());
+      return {};
+    }
+    if(const auto* scenario = m_options.takesIn.data())
+      return inDocument(*scenario, m_options.takesDate);
+  }
+  // Else the box the first source plays in
+  for(const auto& s : m_sources)
+    if(s->box)
+      return boxDate(*s->box);
+  return {};
+}
+
+TimeVal RecordSession::playDate() const
+{
+  // The point is in the scenario's time: where that is in the document
+  TimeVal date = m_point.date;
+  for(const auto* box = Scenario::closestParentInterval(m_scenario.data()); box;
+      box = Scenario::closestParentInterval(box->parent()))
+    date += box->date();
+  return date;
+}
+
 bool RecordSession::start()
 {
   if(m_running || m_sources.empty())
     return false;
+  if(const int64_t free = freeBytes(); free >= 0 && free < m_options.minFreeBytes)
+  {
+    m_error = tr("Not enough free disk space to record: %1 MB left where takes are "
+                 "written (%2)")
+                  .arg(free >> 20)
+                  .arg(Process::takesFolder(m_ctx));
+    return false;
+  }
+  m_diskCheck.start();
   auto* exec = executionOf(m_ctx);
   if(!exec)
     return false;
@@ -529,10 +721,192 @@ bool RecordSession::start()
     }
   }
 
+  // Read here for the writer thread, which does not read the document
+  m_folder = Process::takesFolder(m_ctx);
   m_writing = true;
   m_writer = std::thread{[this] { writerLoop(); }};
   m_poll.start();
+  if(!m_options.capture)
+    showLiveTakes();
   return true;
+}
+
+void RecordSession::showLiveTakes()
+{
+  // Only written to disk: nothing will be placed, nothing to show
+  if(m_options.target == RecordOptions::Target::FileOnly)
+    return;
+  // Where the takes will be placed: free spots, one take under the other
+  std::vector<std::pair<const Scenario::IntervalModel*, QPointF>> next;
+  for(auto& s : m_sources)
+  {
+    if(!s->box)
+      continue;
+    using K = Process::LiveTake;
+    const auto kind = s->type == Process::PortType::Texture ? K::Video
+                      : s->audio                            ? K::Audio
+                      : s->midi                             ? K::Midi
+                                                            : K::Values;
+    // Shown where the take goes: the box the menu was opened on, else its own
+    Scenario::IntervalModel* box = s->box.data();
+    s->liveShift = 0;
+    if(m_options.target == RecordOptions::Target::ThisBox && m_options.takesInto)
+    {
+      box = const_cast<Scenario::IntervalModel*>(m_options.takesInto.data());
+      s->liveShift = dateInDocument(*s->box) - dateInDocument(*box);
+    }
+    // In a new box of a scenario: shown there, in the box the scenario is in
+    else if(
+        m_options.target == RecordOptions::Target::ThisBox && m_options.takesIn
+        && s->port)
+    {
+      if(auto* parent = Scenario::closestParentInterval(m_options.takesIn.data()))
+      {
+        box = const_cast<Scenario::IntervalModel*>(parent);
+        s->liveShift = dateInDocument(*s->box) - dateInDocument(*box);
+      }
+    }
+    QObject* itv = box;
+    auto live = std::make_unique<K>(itv, kind, s->prefix);
+    {
+      auto it = std::find_if(next.begin(), next.end(), [&](auto& n) {
+        return n.first == box;
+      });
+      if(it == next.end())
+        it = next.insert(
+            next.end(), {box, takeNodePosition(*box, m_options.nodePosition)});
+      live->nodePosition = it->second;
+      it->second.ry() += takeNodeSize.height() + 20.;
+    }
+    // Merged into a process of the box: no new node, shown over it
+    live->newProcess = m_options.target != RecordOptions::Target::Into;
+    if(m_options.target == RecordOptions::Target::Into)
+    {
+      live->process = m_options.into.data();
+      if(auto* autom
+         = qobject_cast<const Automation::ProcessModel*>(m_options.into.data()))
+        live->range = std::make_pair(autom->min(), autom->max());
+    }
+    // Addresses into a new box: where that box goes
+    if(!s->port && m_scenario && !m_intoBox)
+      live->scenarioY = m_point.y;
+    else if(s->port && m_options.takesIn && m_options.target == RecordOptions::Target::ThisBox)
+      live->scenarioY = m_options.takesY;
+    live->peakPeriod = std::max<int64_t>(
+        1, int64_t(double(peakFrames) / std::max(1, s->rate) * 705600000.));
+    Process::LiveTakes::instance().add(live.get());
+    s->live = std::move(live);
+  }
+}
+
+void RecordSession::updateLiveTakes()
+{
+  // What the writer thread collected; it is not waited for
+  std::unique_lock lock{m_drainLock, std::try_to_lock};
+  for(auto& s : m_sources)
+  {
+    auto* live = s->live.get();
+    if(!live || !s->link)
+      continue;
+    const int st = s->state();
+    live->recording = st == AudioTake::Recording || st == AudioTake::Done;
+    live->countingIn = !live->recording && m_countIn;
+    if(!live->recording)
+    {
+      // Shown where it will start: the point playback starts from with the
+      // first value, else where its box plays now
+      int64_t at = 0;
+      if(m_playOnFirst && !s->port && m_scenario && !m_intoBox
+         && !(executionOf(m_ctx) && executionOf(m_ctx)->isPlaying()))
+        at = m_point.date.impl;
+      else if(s->box)
+        at = int64_t(
+            s->box->duration.playPercentage()
+            * double(s->box->duration.defaultDuration().impl));
+      live->start = live->end = at + s->liveShift;
+      live->changed();
+      continue;
+    }
+    live->start = s->startDate() + s->liveShift;
+    live->end = std::max(live->start, s->endDate() + s->liveShift);
+    // A take of a number of bars: shown that long, where it will be placed
+    if(m_options.lengthBars > 0. && m_options.passes == RecordOptions::Passes::One
+       && m_options.target == RecordOptions::Target::ThisBox)
+    {
+      const auto* t = s->take();
+      const int num = t ? t->meterNumerator.load() : 4;
+      const int den = t ? t->meterDenominator.load() : 4;
+      const double qpb = (num > 0 && den > 0) ? 4. * num / den : 4.;
+      live->length = int64_t(std::llround(
+          m_options.lengthBars * qpb * ossia::quarter_duration<int64_t>));
+      // Placed while playing, it is turned
+      live->turned
+          = m_options.loopFixedLength
+            && (m_options.loopPlacement == RecordOptions::LoopPlacement::Turned
+                || (executionOf(m_ctx) && executionOf(m_ctx)->isPlaying()));
+      // The start of the box it is shown in
+      live->loopOrigin = s->liveShift;
+    }
+    if(lock.owns_lock())
+    {
+      if(s->audio && s->peaks.size() > s->peaksShown)
+      {
+        live->peaks.insert(
+            live->peaks.end(), s->peaks.begin() + s->peaksShown, s->peaks.end());
+        s->peaksShown = s->peaks.size();
+      }
+      if(s->midi && s->liveNotes.update(s->events))
+      {
+        // The new notes added, the ends of those released set
+        const auto& ln = s->liveNotes.notes;
+        live->notes.resize(ln.size());
+        for(std::size_t i = 0; i < ln.size(); i++)
+          live->notes[i] = {
+              ln[i].start + s->liveShift, ln[i].end < 0 ? -1 : ln[i].end + s->liveShift,
+              ln[i].pitch, ln[i].velocity};
+      }
+      if(s->values && s->type != Process::PortType::Texture)
+      {
+        for(; s->valuesShown < s->valueEvents.size(); s->valuesShown++)
+        {
+          const auto& ev = s->valueEvents[s->valuesShown];
+          if(auto n = numbersOf(ev.value))
+            for(std::size_t c = 0; c < n->size(); c++)
+              live->values.push_back({ev.date + s->liveShift, (*n)[c], int(c)});
+        }
+      }
+    }
+#if SCORE_RECORDING_TEXTURES
+    if(s->video)
+      live->frames = s->video->frames();
+#endif
+    live->changed();
+  }
+}
+
+void RecordSession::hideLiveTakes()
+{
+  for(auto& s : m_sources)
+    if(s->live)
+    {
+      Process::LiveTakes::instance().remove(s->live.get());
+      s->live.reset();
+    }
+}
+
+namespace
+{
+//! The execution of a box: the root box's is the document's, not one of its
+//! components
+Execution::IntervalComponent*
+boxComponent(Execution::DocumentPlugin& exec, Scenario::IntervalModel& box)
+{
+  if(auto* comp = score::findComponent<Execution::IntervalComponent>(box.components()))
+    return comp;
+  if(const auto& base = exec.baseScenario(); base && &base->baseInterval().interval() == &box)
+    return &base->baseInterval();
+  return nullptr;
+}
 }
 
 void RecordSession::createRecorders(bool atStart)
@@ -563,6 +937,12 @@ void RecordSession::createRecorders(bool atStart)
     }
 
     s->rate = rate;
+    if(s->hardwareInput)
+      s->latencyFrames
+          = int64_t(m_options.inputLatencyMs) * rate / 1000
+            + (m_options.engineLatency && ectx.execState
+                   ? ectx.execState->inputLatency + ectx.execState->outputLatency
+                   : 0);
     if(s->audio)
       s->node = std::make_shared<audio_record_node>(s->audio, clock);
     else if(s->midi)
@@ -575,11 +955,7 @@ void RecordSession::createRecorders(bool atStart)
 #if SCORE_RECORDING_TEXTURES
       // The clock alone; the frames come through the graphics context
       s->link = std::make_unique<Execution::TapLink>(ectx, s->node);
-      const QString folder = Process::takesFolder(m_ctx);
-      const int n = Process::reserveTakeNumber(folder, s->prefix, [&](int k) {
-        return Process::takeFile(folder, s->prefix, k, m_options.video.extension());
-      });
-      s->file = Process::takeFile(folder, s->prefix, n, m_options.video.extension());
+      s->file = newTakeFile(Process::takesFolder(m_ctx), s->prefix, m_options.video.extension());
       if(s->port)
       {
         s->video = std::make_unique<TextureRecorder>(
@@ -844,19 +1220,29 @@ void RecordSession::drain()
           return;
         if(!s->wav.isOpen() && !s->wav.failed())
         {
-          const QString folder = Process::takesFolder(m_ctx);
-          const int n = Process::reserveTakeNumber(folder, s->prefix, [&](int k) {
-            return Process::takeFile(folder, s->prefix, k, QStringLiteral("wav"));
-          });
-          s->file = Process::takeFile(folder, s->prefix, n, QStringLiteral("wav"));
+          s->file = newTakeFile(m_folder, s->prefix, QStringLiteral("wav"));
           s->wav.open(s->file.toStdString(), b.channels, s->rate, m_options.audioFormat);
         }
         if(!s->wav.isOpen())
           return;
-        const float* ptrs[8]{};
-        for(int c = 0; c < b.channels && c < 8; c++)
-          ptrs[c] = b.data.data() + std::size_t(c) * s->audio->blockFrames;
+        const int channels = b.channels;
+        s->channelPtrs.resize(std::size_t(channels));
+        const float** ptrs = s->channelPtrs.data();
+        for(int c = 0; c < channels; c++)
+          ptrs[c] = b.channel(c);
         s->wav.write(ptrs, b.frames);
+        // Peaks for the live view
+        for(int64_t f = 0; f < b.frames; f++)
+        {
+          for(int c = 0; c < channels; c++)
+            s->peak = std::max(s->peak, std::abs(ptrs[c][f]));
+          if(++s->peakFill == peakFrames)
+          {
+            s->peaks.push_back(s->peak);
+            s->peak = 0.f;
+            s->peakFill = 0;
+          }
+        }
       });
     }
     if(s->midi)
@@ -900,6 +1286,29 @@ void RecordSession::stop()
   // Else the recorders end on their next tick, which poll() sees
 }
 
+void RecordSession::stopNow()
+{
+  if(!m_running)
+    return;
+  for(auto& s : m_sources)
+    s->requestStop();
+  // The recorders end on the audio engine's next tick: waited for, briefly,
+  // without running the event loop
+  if(auto* exec = executionOf(m_ctx); m_recordersCreated && exec && exec->isPlaying())
+  {
+    const auto over = [&] {
+      return ossia::all_of(m_sources, [](const auto& s) {
+        return !s->link || s->state() == AudioTake::Done;
+      });
+    };
+    QElapsedTimer waited;
+    waited.start();
+    while(!over() && waited.elapsed() < 500)
+      QThread::msleep(1);
+  }
+  finish();
+}
+
 void RecordSession::poll()
 {
   if(!m_running)
@@ -911,6 +1320,8 @@ void RecordSession::poll()
     createRecorders();
     return;
   }
+  if(++m_liveTick % 4 == 0)
+    updateLiveTakes();
   for(auto& s : m_sources)
   {
     if(!s->link)
@@ -930,8 +1341,6 @@ void RecordSession::finish()
   m_poll.stop();
   QObject::disconnect(m_started);
   QObject::disconnect(m_finished);
-  QObject::disconnect(m_undoGuard);
-  QObject::disconnect(m_redoGuard);
   stopListening();
 
   removeCountIn();
@@ -970,11 +1379,33 @@ void RecordSession::finish()
     m_writer.join();
   drain();
   for(auto& s : m_sources)
-    if(s->wav.isOpen())
-      s->wav.close();
+  {
+    if(!s->wav.isOpen())
+      continue;
+    // Its tempo, for other programs and score to play it in time
+    const int64_t len = s->audio->endDate.load() - s->audio->startDate.load();
+    s->wav.setAcid(
+        {s->audio->tempo.load(), s->audio->meterNumerator.load(),
+         s->audio->meterDenominator.load(), double(len) / ossia::quarter_duration<double>, false});
+    s->wav.close();
+  }
+  warnAboutTiming();
 
-  place();
-  m_ctx.document.commandStack().enableActions();
+  hideLiveTakes();
+  if(m_options.capture && m_discard)
+  {
+    removeFiles();
+  }
+  else
+  {
+    place();
+    // Capture keeps the loops cut from what played, not all of it
+    if(m_options.capture)
+      for(auto& s : m_sources)
+        if(s->audio && !s->file.isEmpty())
+          QFile::remove(s->file);
+  }
+  unlockUndo();
   finished();
 }
 
@@ -1007,6 +1438,87 @@ void RecordSession::connectToInlet(
     macro.createCable(*doc, *out, *inlet, Process::CableType::ImmediateGlutton);
     return;
   }
+}
+
+void RecordSession::setTiming(
+    Scenario::Command::Macro& macro, Process::ProcessModel& take, double tempo, bool loop)
+{
+  auto* sound = qobject_cast<Media::Sound::ProcessModel*>(&take);
+  if(!sound || tempo <= 0.)
+    return;
+  // Said here rather than guessed from the file: a loop follows the tempo of
+  // its box, which its bars must keep; a one-shot take plays as it was heard
+  macro.submit(new Media::ChangeTempo{*sound, tempo});
+  macro.submit(new Media::ChangeStretchMode{
+      *sound, loop ? ossia::audio_stretch_mode::RubberBandPercussive
+                   : ossia::audio_stretch_mode::None});
+}
+
+void RecordSession::warnAboutTiming()
+{
+  for(auto& s : m_sources)
+  {
+    const auto* take = s->take();
+    const bool changed = take && take->tempoChanged.load();
+    if(changed && s->audio)
+      m_warnings.push_back(
+          tr("%1: the tempo or the speed changed while it recorded; the take plays at "
+             "the tempo it started at")
+              .arg(s->prefix));
+    // Cut in bars: those of the meter it started with
+    const bool meter = take && take->meterChanged.load();
+    if(meter && inPasses())
+      m_warnings.push_back(
+          tr("%1: the meter changed while it recorded; its bars are those of the meter "
+             "it started with")
+              .arg(s->prefix));
+    if(const int more = s->audio ? s->audio->lostChannels.load() : 0; more > 0)
+      m_warnings.push_back(
+          tr("%1: its first %2 channels were recorded, %3 more were not")
+              .arg(s->prefix)
+              .arg(s->audio->maxChannels)
+              .arg(more));
+    // Never lost silently
+    const int64_t lost = s->audio  ? s->audio->droppedFrames.load()
+                         : s->midi ? s->midi->droppedEvents.load()
+                         : s->values ? s->values->droppedEvents.load()
+                                     : 0;
+    if(lost > 0)
+      m_warnings.push_back(
+          s->audio ? tr("%1: %2 frames could not be written in time and are missing")
+                         .arg(s->prefix)
+                         .arg(lost)
+                   : tr("%1: %2 events came faster than they could be written and are "
+                        "missing")
+                         .arg(s->prefix)
+                         .arg(lost));
+    if(s->link && s->audio && s->audio->state.load() == AudioTake::Done
+       && s->wav.frames() == 0 && !s->wav.failed())
+      m_warnings.push_back(tr("%1 gave nothing to record (no channel?)").arg(s->prefix));
+    if(s->wav.failed())
+      m_warnings.push_back(
+          tr("%1: its file could not be written (%2)").arg(s->prefix, s->file));
+  }
+}
+
+std::vector<ValueTake::Event> RecordSession::addressValues(const Source& s)
+{
+  std::vector<ValueTake::Event> r;
+  // An address that got nothing is not placed
+  if(!s.values || (!s.pending && s.valueEvents.empty()))
+    return r;
+  // What it got while playback started, else what it held: from the start
+  r.reserve(s.valueEvents.size() + 1);
+  r.push_back({s.values->startDate.load(), s.pending ? *s.pending : s.initial});
+  r.insert(r.end(), s.valueEvents.begin(), s.valueEvents.end());
+  return r;
+}
+
+bool RecordSession::inPasses() const noexcept
+{
+  return m_options.target == RecordOptions::Target::ThisBox
+         && (m_options.passes != RecordOptions::Passes::One
+             || (m_options.loopFixedLength && m_options.lengthBars > 0.));
 }
 
 bool RecordSession::placePasses(
@@ -1079,8 +1591,10 @@ bool RecordSession::placePasses(
   // as they were where they played. Cut from what was recorded in the
   // source's time, placed in that box's.
   const Scenario::IntervalModel* base = s.box;
+  // Addresses recorded from a scenario: in the new box made for them there
+  const bool addressBox = !s.port && !s.fromPort && m_scenario && !m_intoBox;
   if(m_options.target == RecordOptions::Target::ThisBox
-     && (m_options.takesInto || m_options.takesIn || m_options.takesAfter))
+     && (m_options.takesInto || m_options.takesIn || m_options.takesAfter || addressBox))
   {
     if(!macro)
       macro.emplace(new PlaceTakes, m_ctx);
@@ -1107,8 +1621,10 @@ bool RecordSession::placePasses(
     if(s.audio)
     {
       ok = writeWavSegment(
-          t.file, file, frame_of(p.start - t.startDate), frame_of(len),
-          frame_of(rotate), m_options.audioFormat);
+          t.file, file, frame_of(p.start - t.startDate) + s.latencyFrames, frame_of(len),
+          frame_of(rotate), m_options.audioFormat,
+          {tempo, s.audio->meterNumerator.load(), s.audio->meterDenominator.load(),
+           double(len) / ossia::quarter_duration<double>, loops});
     }
     else if(s.midi)
     {
@@ -1176,8 +1692,9 @@ bool RecordSession::placePasses(
       auto& wait = macro->createIntervalAfter(*scenario, from.id(), {TimeVal{start}, y});
       into = &macro->createIntervalAfter(*scenario, wait.endState(), {TimeVal{end}, y});
     }
-    for(auto& d : drops)
+    for(std::size_t di = 0; di < drops.size(); di++)
     {
+      auto& d = drops[di];
       // Alternatives share one slot
       Process::ProcessModel* proc{};
       if(loops && !first)
@@ -1198,6 +1715,20 @@ bool RecordSession::placePasses(
         connectToInlet(*macro, *proc, *s.port);
       if(d.setup)
         d.setup(*proc, disp);
+      // An address's numbers: its automations send to it, one for each number
+      // of a vector or a list, in the range the take made
+      if(!s.port && !s.fromPort)
+        if(auto* autom = qobject_cast<Automation::ProcessModel*>(proc))
+        {
+          State::AddressAccessor acc
+              = drops.size() == 1
+                    ? State::AddressAccessor{s.address, {}, s.unit}
+                    : State::AddressAccessor{s.address, {uint8_t(di)}, s.unit};
+          macro->submit(new Automation::ChangeAddress{
+              *autom, Device::FullAddressAccessorSettings{
+                          std::move(acc), autom->min(), autom->max()}});
+        }
+      setTiming(*macro, *proc, tempo, loops);
       if(loops)
       {
         // From the start of its content
@@ -1248,20 +1779,34 @@ const Scenario::IntervalModel* RecordSession::takesBox(Scenario::Command::Macro&
     }
     return std::pair{start, end};
   };
-  if(auto* scenario = m_options.takesIn.data())
+  // Where the menu was opened: for ports, the options; for addresses, the
+  // point or the state they are recorded at
+  const Scenario::ProcessModel* in = m_options.takesIn.data();
+  const Scenario::StateModel* state = m_options.takesAfter.data();
+  double y = m_options.takesY;
+  if(!in && !state && m_scenario && !m_intoBox)
+  {
+    if(m_afterState)
+      state = m_afterState.data();
+    else
+    {
+      in = m_scenario.data();
+      y = m_point.y;
+    }
+  }
+  if(auto* scenario = in)
   {
     // A new box where it was recorded, at the height the menu was opened at
     const auto [start, end] = recordedIn(*scenario);
     if(end <= start)
       return nullptr;
     m_takesBox = &macro.createBox(
-        *scenario, TimeVal{std::max<int64_t>(0, start)}, TimeVal{end}, m_options.takesY);
+        *scenario, TimeVal{std::max<int64_t>(0, start)}, TimeVal{end}, y);
     m_placedBox = m_takesBox->id();
     if(!m_scenario)
       m_scenario = scenario;
     return m_takesBox;
   }
-  auto* state = m_options.takesAfter.data();
   if(!state)
     return nullptr;
   auto* scenario = qobject_cast<const Scenario::ProcessModel*>(state->parent());
@@ -1315,8 +1860,18 @@ void RecordSession::place()
 
   for(auto& s : m_sources)
   {
-    if(!s->port)
+    // Addresses are placed by placeAddressTakes; their sounds, their notes
+    // and the automations of their numbers in passes or loops of bars, as
+    // those of ports
+    std::vector<ValueTake::Event> numbers;
+    if(!s->fromPort && s->box && s->values && s->type == Process::PortType::Message
+       && m_placement == AddressPlacement::Automations && inPasses())
+      numbers = addressValues(*s);
+    const bool numbersInPasses = !numbers.empty() && numericComponents(numbers) > 0;
+    if(!s->fromPort && !(s->box && (s->audio || s->midi) && inPasses()) && !numbersInPasses)
       continue;
+    if(numbersInPasses)
+      s->valueEvents = std::move(numbers);
     s->placedAsPort = true;
     Take t;
     t.box = s->box;
@@ -1348,11 +1903,7 @@ void RecordSession::place()
         continue;
       t.startDate = s->values->startDate;
       t.endDate = s->values->endDate;
-      const QString folder = Process::takesFolder(m_ctx);
-      const int n = Process::reserveTakeNumber(folder, s->prefix, [&](int k) {
-        return Process::takeFile(folder, s->prefix, k, QStringLiteral("values"));
-      });
-      t.file = Process::takeFile(folder, s->prefix, n, QStringLiteral("values"));
+      t.file = newTakeFile(Process::takesFolder(m_ctx), s->prefix, QStringLiteral("values"));
       const auto json = valueTakeJson(
           s->valueEvents, t.startDate, t.endDate, s->rate, s->values->tempo.load(),
           s->values->meterNumerator.load(), s->values->meterDenominator.load());
@@ -1394,11 +1945,7 @@ void RecordSession::place()
       quantizeNotes(notes, m_options.midiQuantize);
       if(notes.empty())
         continue;
-      const QString folder = Process::takesFolder(m_ctx);
-      const int n = Process::reserveTakeNumber(folder, s->prefix, [&](int k) {
-        return Process::takeFile(folder, s->prefix, k, QStringLiteral("mid"));
-      });
-      t.file = Process::takeFile(folder, s->prefix, n, QStringLiteral("mid"));
+      t.file = newTakeFile(Process::takesFolder(m_ctx), s->prefix, QStringLiteral("mid"));
       const auto smf
           = smfOf(notes, t.startDate, t.endDate - t.startDate, s->midi->tempo.load());
       QFile f{t.file};
@@ -1477,10 +2024,19 @@ void RecordSession::place()
             continue;
           if(d.setup)
             d.setup(*p, disp);
-          connectToInlet(*macro, *p, *s->port);
+          if(dest->duration.defaultDuration() != length)
+            if(auto* resize = m_ctx.app.interfaces<Scenario::IntervalResizerList>().make(
+                   *dest, length))
+              macro->submit(resize);
+          if(s->port)
+            connectToInlet(*macro, *p, *s->port);
+          if(s->audio)
+            setTiming(*macro, *p, s->audio->tempo.load(), false);
           // The take starts where the recording started in the box
           macro->submit(new Process::SetLoop{*p, false});
-          macro->submit(new Process::SetStartOffset{*p, TimeVal{-t.startDate}});
+          // Played late by the sound card: earlier by as much
+          macro->submit(new Process::SetStartOffset{
+              *p, TimeVal{-(t.startDate - s->latencyFlicks())}});
           t.placed = p;
           m_placed.push_back(p);
           placed_any = true;
@@ -1541,11 +2097,7 @@ void RecordSession::place()
         FileTake f;
         f.startDate = s->midi->startDate;
         f.endDate = s->midi->endDate;
-        const QString folder = Process::takesFolder(m_ctx);
-        const int n = Process::reserveTakeNumber(folder, s->prefix, [&](int k) {
-          return Process::takeFile(folder, s->prefix, k, QStringLiteral("mid"));
-        });
-        f.file = Process::takeFile(folder, s->prefix, n, QStringLiteral("mid"));
+        f.file = newTakeFile(Process::takesFolder(m_ctx), s->prefix, QStringLiteral("mid"));
         const auto smf
             = smfOf(notes, f.startDate, f.endDate - f.startDate, s->midi->tempo.load());
         QFile out{f.file};
@@ -1571,8 +2123,8 @@ void RecordSession::place()
         {
           if(s->file.isEmpty() || s->wav.frames() == 0)
             continue;
-          f.startDate = s->audio->startDate;
-          f.endDate = s->audio->endDate;
+          f.startDate = s->audio->startDate - s->latencyFlicks();
+          f.endDate = s->audio->endDate - s->latencyFlicks();
         }
         else
         {
@@ -1589,8 +2141,10 @@ void RecordSession::place()
         Take r;
         r.box = s->box;
         r.file = f.file;
-        r.startDate = f.startDate;
-        r.endDate = f.endDate;
+        // When it recorded, as for a port: the file is placed earlier by the
+        // latency of the sound card
+        r.startDate = f.startDate + (s->audio ? s->latencyFlicks() : 0);
+        r.endDate = f.endDate + (s->audio ? s->latencyFlicks() : 0);
         m_takes.push_back(r);
         files.push_back(std::move(f));
         continue;
@@ -1600,16 +2154,7 @@ void RecordSession::place()
       t.unit = s->unit;
       t.startDate = s->values->startDate;
       t.endDate = s->values->endDate;
-      // What it got while playback started, else what it held: from the start
-      if(s->pending || !s->valueEvents.empty())
-      {
-        t.events.push_back({t.startDate, s->pending ? *s->pending : s->initial});
-        for(auto& e : s->valueEvents)
-          t.events.push_back(std::move(e));
-      }
-      // An address that got nothing is not placed
-      if(!s->pending && s->valueEvents.empty())
-        t.events.clear();
+      t.events = addressValues(*s);
       if(t.events.empty())
         continue;
       Take r;

@@ -3,6 +3,7 @@
 
 #include <score_plugin_recording_export.h>
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -30,6 +31,32 @@ struct RecordedNote
 SCORE_PLUGIN_RECORDING_EXPORT
 std::vector<RecordedNote>
 notesOf(const std::vector<MidiTake::Event>& events, int64_t endDate);
+
+/**
+ * The notes of a take as its events come, for the view of a take being
+ * recorded: each update reads only the events past the ones it read before.
+ * A note still held has an end of -1.
+ */
+struct SCORE_PLUGIN_RECORDING_EXPORT LiveNotes
+{
+  struct Note
+  {
+    int64_t start{};
+    int64_t end{-1};
+    uint8_t pitch{};
+    uint8_t velocity{};
+  };
+  std::vector<Note> notes;
+
+  LiveNotes();
+  //! Reads `events` past those read before; true when the notes changed
+  bool update(const std::vector<MidiTake::Event>& events);
+
+private:
+  std::size_t m_read{};
+  //! The note sounding on each channel and pitch, or -1
+  std::array<std::array<int, 128>, 16> m_sounding;
+};
 
 //! Moves the start of each note to the nearest multiple of `quarters` quarter
 //! notes (box dates, flicks: a quarter is 352800000); 0 leaves them

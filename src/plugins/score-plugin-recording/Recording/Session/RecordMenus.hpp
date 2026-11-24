@@ -36,11 +36,9 @@ struct RecordMenuSources
   bool events{true};
   //! MIDI: "first note" rather than "first value"
   bool notes{false};
-  //! Passes of a number of bars (not for the values of addresses, which make
-  //! one curve, nor for video)
+  //! Passes of a number of bars (not for video, one file)
   bool passes{true};
-  //! One take of a number of bars placed as a loop (not for video, nor for
-  //! the values of addresses, placed as long as they were recorded)
+  //! One take of a number of bars placed as a loop (not for video)
   bool loops{true};
   //! Addresses into a new box of a scenario: playback always starts where
   //! the box goes, whatever Play from here says
@@ -68,6 +66,9 @@ struct RecordInto
   //! A new take: false for a process whose content the take changes, which
   //! is neither placed as a loop nor in passes
   bool newTake{true};
+  //! What it makes can be in passes or a loop: not the states of a scenario,
+  //! placed as long as they were recorded
+  bool loops{true};
 };
 
 /**

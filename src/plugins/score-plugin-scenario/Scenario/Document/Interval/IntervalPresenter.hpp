@@ -1,4 +1,7 @@
 #pragma once
+#include <QRectF>
+
+#include <optional>
 #include <Process/TimeValue.hpp>
 #include <Process/ZoomHelper.hpp>
 
@@ -7,6 +10,7 @@
 #include <score/model/Identifier.hpp>
 
 #include <QPoint>
+#include <QPointer>
 
 #include <nano_signal_slot.hpp>
 #include <score_plugin_scenario_export.h>
@@ -16,8 +20,9 @@
 namespace Process
 {
 struct Context;
+class LiveTake;
+class LiveTakeSpan;
 }
-
 namespace Scenario
 {
 class IntervalHeader;
@@ -82,6 +87,13 @@ public:
       heightPercentageChanged) // The vertical position
 
 protected:
+  //! Where the rack of the box ends in its view: takes being recorded into
+  //! the box are shown from there
+  virtual double rackBottom() const;
+  //! Where a process shows in this box, if it does
+  std::optional<QRectF> layerRect(const QObject& process) const;
+  void layoutLiveTakes();
+
   void updateChildren();
   void updateBraces();
 
@@ -94,6 +106,7 @@ protected:
   const Process::Context& m_context;
 
   std::vector<SlotPresenter> m_slots;
+  std::vector<QPointer<Process::LiveTakeSpan>> m_liveTakes;
 };
 
 template <typename T>

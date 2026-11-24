@@ -227,16 +227,18 @@ void addRecordChoices(
                                                         : starts.now);
       set->setStartOn(b.grid);
       auto opt = pplug->defaultOptions();
-      // Values of addresses make one curve, a video one file, a take into a
-      // process changes it: no passes, the length is the take's
-      const bool newTake = intos[std::size_t(*into)].newTake;
-      if((!sources.passes || !newTake) && opt.passes != RecordOptions::Passes::One)
+      // A video is one file, values in states are placed as they came, a
+      // take into a process changes it: no passes, the length is the take's
+      const auto& chosen = intos[std::size_t(*into)];
+      const bool newTake = chosen.newTake;
+      if((!sources.passes || !newTake || !chosen.loops)
+         && opt.passes != RecordOptions::Passes::One)
       {
         opt.lengthBars = opt.passBars;
         opt.passes = RecordOptions::Passes::One;
         opt.passBars = 1.;
       }
-      if(!sources.loops || !newTake)
+      if(!sources.loops || !newTake || !chosen.loops)
         opt.loopFixedLength = false;
       const int which = *into;
       if(proot)
@@ -405,28 +407,31 @@ void addRecordChoices(
     const bool newTake = chosen.newTake;
 
     // Passes: with a length, for a new take, of what makes several
-    const bool passes = bars && sources.passes && newTake;
+    const bool canPass = sources.passes && newTake && chosen.loops;
+    const bool passes = bars && canPass;
     const QString noPasses
-        = !sources.passes
-              ? QObject::tr("One take: the values of addresses make one curve, a video one file")
-          : !newTake ? QObject::tr("One take: recorded into %1").arg(chosen.label)
-          : !bars    ? QObject::tr("Choose a number of bars first")
-                     : QString{};
-    const bool onePass = !sources.passes || !newTake || pk == kinds.one;
+        = !sources.passes ? QObject::tr("One take: a video is one file")
+          : !newTake      ? QObject::tr("One take: recorded into %1").arg(chosen.label)
+          : !chosen.loops
+              ? QObject::tr("One take: %1 are placed as they were recorded").arg(chosen.label)
+          : !bars ? QObject::tr("Choose a number of bars first")
+                  : QString{};
+    const bool onePass = !canPass || pk == kinds.one;
     for(auto* b : passButtons)
     {
       b->setEnabled(passes);
-      b->setChecked(b->property("kind").toString() == (sources.passes && newTake ? pk : kinds.one));
+      b->setChecked(b->property("kind").toString() == (canPass ? pk : kinds.one));
       b->setToolTip(noPasses.isEmpty() ? b->property("tip").toString() : noPasses);
     }
 
     // One take as a loop: with a length, for a new take placed as a loop
-    asLoop->setEnabled(bars && sources.loops && newTake && onePass);
+    asLoop->setEnabled(bars && sources.loops && newTake && chosen.loops && onePass);
     asLoop->setChecked(set->getLoopFixedLength());
     asLoop->setToolTip(
-        !sources.loops
-            ? QObject::tr("Placed as long as it was recorded: values of addresses, video")
+        !sources.loops ? QObject::tr("Placed as long as it was recorded: a video")
         : !newTake ? QObject::tr("Recorded into %1, which is not placed again").arg(chosen.label)
+        : !chosen.loops
+            ? QObject::tr("%1 are placed as long as they were recorded").arg(chosen.label)
         : !bars    ? QObject::tr("Choose a number of bars first")
         : !onePass ? QObject::tr("Passes are always placed as loops")
                    : asLoop->property("tip").toString());
@@ -471,20 +476,19 @@ void addAddressTiming(
     QMenu& sub, QMenu& root, ApplicationPlugin& plug, AddressKinds kinds,
     AddressRecorder rec, const QString& section = {}, bool playsHere = false)
 {
-  // Values are placed as long as they were recorded, as curves or states:
-  // neither loops nor passes; sounds and notes are placed as ports' takes
+  // Sounds, notes and the automations of numbers are placed as ports'
+  // takes, in passes or loops; values in states as long as they were recorded
   const RecordMenuSources sources{
       .events = kinds.values || kinds.midi,
       .notes = kinds.midi && !kinds.values,
-      .passes = kinds.midi || kinds.streams,
-      .loops = kinds.midi || kinds.streams,
       .playsHere = playsHere};
   std::vector<RecordInto> intos;
   if(kinds.values)
     intos = {
         {QObject::tr("Automations"), QObject::tr("A curve per number that moves")},
         {QObject::tr("Messages"),
-         QObject::tr("The values in states of a scenario, one where each changed")}};
+         QObject::tr("The values in states of a scenario, one where each changed"), true,
+         kinds.midi || kinds.streams}};
   addRecordChoices(
       sub, root, plug,
       [rec](RecordOptions opt, int into) {

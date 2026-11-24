@@ -20,6 +20,9 @@
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <Process/Dataflow/Cable.hpp>
+#include <Process/LiveTake.hpp>
+#include <Recording/ApplicationPlugin.hpp>
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Process/ProcessList.hpp>
 #include <core/document/DocumentModel.hpp>
 #include <score/model/path/PathSerialization.hpp>
@@ -58,6 +61,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <dr_wav.h>
+#include <Scenario/Document/Tempo/TempoProcess.hpp>
+#include <Curve/Segment/Linear/LinearSegment.hpp>
+#include <Curve/CurveModel.hpp>
+#include <Process/Commands/Properties.hpp>
+#include <Process/TakeFiles.hpp>
+#include <Recording/Engine/Metronome.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Process.hpp>
@@ -168,13 +177,42 @@ TEST_CASE("A recording session records a port while its box plays", "[recording]
     QObject::connect(
         &doc->commandStack(), &score::CommandStack::canUndoChanged,
         [&](bool b) { undo_enabled = b; });
+    auto& stack = doc->commandStack();
+    REQUIRE(stack.canUndo());
+    const int index = stack.currentIndex();
     REQUIRE(session.start());
     CHECK(!undo_enabled);
-    spin(800);
+    // Not from a script or another window either: the stack does not move,
+    // nor says it did
+    CHECK(!stack.canUndo());
+    int announced = 0;
+    auto c1 = QObject::connect(&stack, &score::CommandStack::localUndo, [&] { announced++; });
+    auto c2 = QObject::connect(
+        &stack, &score::CommandStack::localIndexChanged, [&](int) { announced++; });
+    stack.undoQuiet();
+    stack.undo();
+    stack.setIndex(index - 1);
+    CHECK(stack.currentIndex() == index);
+    CHECK(announced == 0);
+    QObject::disconnect(c1);
+    QObject::disconnect(c2);
+    CHECK(box->processes.size() == processes_before);
+    spin(400);
+    // An edit made meanwhile is kept, and does not turn undo back on
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      m.setProperty<Process::ProcessModel::p_position>(*sound, QPointF{40., 60.});
+      m.commit();
+    }
+    CHECK(stack.currentIndex() == index + 1);
+    CHECK(!undo_enabled);
+    CHECK(!stack.canUndo());
+    spin(400);
     session.stop();
     REQUIRE(spin_until([&] { return finished; }));
     CHECK(undo_enabled);
-    CHECK(doc->commandStack().canUndo());
+    CHECK(stack.canUndo());
+    CHECK(!stack.historyLocked());
 
     engine.execution().request_stop();
     spin(200);
@@ -1031,6 +1069,56 @@ TEST_CASE("A recording counted in clicks a whole bar, then starts on a bar line"
   });
 }
 
+TEST_CASE("A session destroyed while it counts in leaves nothing of it in the engine", "[recording][session][countin][destroyed]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const int rate = ctx.settings<Audio::Settings::Model>().getRate();
+    const QString ramp = dir.filePath("ramp.wav");
+    write_ramp(ramp, rate, rate * 40);
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Process::ProcessModel* sound{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+      auto& box = m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(20000), 0.1});
+      sound = m.createProcessInNewSlot(
+          box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), ramp);
+      m.commit();
+    }
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+    engine.execution().request_play_global(true);
+    REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+    spin(2100);
+    const auto nodes = [&] { return exec.context().execGraph->get_nodes().size(); };
+    const auto before = nodes();
+
+    Recording::RecordOptions opt;
+    opt.startRate = 1.;
+    opt.countIn = true;
+    auto session = std::make_unique<Recording::RecordSession>(doc->context(), opt);
+    REQUIRE(session->addSource(*sound->outlets()[0]));
+    REQUIRE(session->start());
+    // Counting in: its click and its recorder are in the graph
+    REQUIRE(spin_until([&] { return session->countInBeats() >= 1; }, 5000));
+    REQUIRE(session->waiting());
+    CHECK(nodes() > before);
+
+    session.reset();
+    spin(500);
+    CHECK(nodes() == before);
+    CHECK(exec.isPlaying());
+    CHECK(doc->commandStack().canUndo());
+
+    engine.execution().request_stop();
+    spin(300);
+  });
+}
+
 TEST_CASE("Muting what was recorded mutes the source with the take placed", "[recording][session]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -1338,5 +1426,89 @@ TEST_CASE("An inlet's take plays into it, placed where asked", "[recording][sess
     CHECK(dm.cables.size() == cables_before);
     CHECK(box->processes.size() == processes_before);
     CHECK(!sound->muted());
+  });
+}
+
+TEST_CASE("What is being recorded is shown in its box while it records", "[recording][session][live]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const int rate = ctx.settings<Audio::Settings::Model>().getRate();
+    const QString ramp = dir.filePath("ramp.wav");
+    write_ramp(ramp, rate, rate * 20);
+
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Scenario::IntervalModel* box{};
+    Process::ProcessModel* sound{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+      box = &m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(10000), 0.1});
+      sound = m.createProcessInNewSlot(
+          *box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), ramp);
+      REQUIRE(sound);
+      m.commit();
+    }
+
+    auto& live = Process::LiveTakes::instance();
+    REQUIRE(live.takes().empty());
+    int added = 0, removed = 0, changes = 0;
+    auto c1 = QObject::connect(&live, &Process::LiveTakes::added, [&](Process::LiveTake* t) {
+      added++;
+      QObject::connect(t, &Process::LiveTake::changed, [&] { changes++; });
+    });
+    auto c2 = QObject::connect(
+        &live, &Process::LiveTakes::removed, [&](Process::LiveTake*) { removed++; });
+
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    Recording::RecordOptions opt;
+    opt.nodePosition = QPointF{10., 20.};
+    Recording::RecordSession session{doc->context(), opt};
+    REQUIRE(session.addSource(*sound->outlets()[0]));
+    bool finished = false;
+    QObject::connect(&session, &Recording::RecordSession::finished, [&] { finished = true; });
+    REQUIRE(session.start());
+    CHECK(added == 1);
+    REQUIRE(live.takes().size() == 1);
+    auto* t = live.takes()[0];
+    CHECK(t->interval == box);
+    CHECK(t->kind == Process::LiveTake::Audio);
+    // Where the take will be placed: the first free spot from the asked one
+    REQUIRE(t->nodePosition);
+    const QPointF shown = *t->nodePosition;
+    CHECK(shown == Recording::takeNodePosition(*box, QPointF{10., 20.}));
+    CHECK(t->newProcess);
+
+    REQUIRE(spin_until([&] { return t->recording && t->end - t->start > 705600000 / 2; }, 5000));
+    // The ramp's samples, seen as they are recorded
+    CHECK(!t->peaks.empty());
+    CHECK(*std::max_element(t->peaks.begin(), t->peaks.end()) > 0.01f);
+    const auto peaks_then = t->peaks.size();
+    const auto end_then = t->end;
+    spin(300);
+    CHECK(t->peaks.size() > peaks_then);
+    CHECK(t->end > end_then);
+    CHECK(changes > 2);
+
+    session.stop();
+    REQUIRE(spin_until([&] { return finished; }));
+    engine.execution().request_stop();
+    spin(200);
+    // Gone once the take is a process
+    CHECK(removed == 1);
+    CHECK(live.takes().empty());
+    // A one-shot take plays as it was heard, at the tempo it was recorded at
+    REQUIRE(session.takes().size() == 1);
+    auto* snd = qobject_cast<Media::Sound::ProcessModel*>(session.takes()[0].placed.data());
+    REQUIRE(snd);
+    CHECK(snd->nativeTempo() == Catch::Approx(120.));
+    CHECK(snd->stretchMode() == ossia::audio_stretch_mode::None);
+    CHECK(snd->position() == shown);
+    CHECK(session.warnings().isEmpty());
+    QObject::disconnect(c1);
+    QObject::disconnect(c2);
   });
 }

@@ -54,6 +54,8 @@
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 #include <Explorer/Explorer/DeviceExplorerView.hpp>
 #include <Process/Dataflow/Port.hpp>
+#include <Process/Execution/PortTap.hpp>
+#include <Process/Commands/EditPort.hpp>
 #include <Process/Focus/FocusDispatcher.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/DocumentPlugin.hpp>

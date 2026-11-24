@@ -73,6 +73,10 @@ struct SCORE_PLUGIN_RECORDING_EXPORT MidiTake
   std::atomic<double> startPosition{0.};
   std::atomic<int64_t> endDate{0};
   std::atomic<double> tempo{0.};
+  //! The tempo changed while it recorded: a Sound take has one tempo
+  std::atomic<bool> tempoChanged{false};
+  //! It recorded at a speed other than 1
+  std::atomic<bool> offSpeed{false};
   //! The meter when the take started
   std::atomic<int> meterNumerator{4};
   std::atomic<int> meterDenominator{4};
@@ -100,6 +104,13 @@ public:
 private:
   std::shared_ptr<MidiTake> m_take;
   std::shared_ptr<ossia::graph_node> m_clock;
-  double m_endPosition{-1.};
+  TakeClock m_clockRun;
+
+  void hold(const libremidi::ump& m) noexcept;
+  //! While waiting: the note on of every key held, per channel and pitch
+  std::array<std::array<libremidi::ump, 128>, 16> m_held{};
+  std::array<std::array<bool, 128>, 16> m_isHeld{};
+  //! The held notes were put at the start of the take
+  bool m_heldPlaced{};
 };
 }

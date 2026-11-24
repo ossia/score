@@ -40,11 +40,24 @@ struct SCORE_PLUGIN_RECORDING_EXPORT AudioTake
     //! One channel after the other, `capacity` frames each
     std::vector<float> data;
     int64_t frames{};
+    //! Frames of a channel the block holds: its samples shared between the
+    //! channels recorded
+    int64_t capacity{};
     int channels{};
+
+    const float* channel(int c) const noexcept
+    {
+      return data.data() + std::size_t(c) * std::size_t(capacity);
+    }
   };
 
-  //! `channels` is the most a take keeps; it keeps as many as its source
-  //! gives when the take starts (activeChannels).
+  //! The most channels a take keeps: set before it starts
+  int maxChannels{64};
+
+  //! `blockCount` blocks of `blockFrames` frames for `channels` channels. A
+  //! take keeps as many channels as its source gives when it starts
+  //! (activeChannels), up to maxChannels: with more than `channels`, the
+  //! blocks hold fewer frames each.
   AudioTake(int channels, int blockFrames, int blockCount);
   ~AudioTake();
   AudioTake(const AudioTake&) = delete;
@@ -79,10 +92,16 @@ struct SCORE_PLUGIN_RECORDING_EXPORT AudioTake
   std::atomic<int64_t> frames{0};
   //! The channels recorded: the source's when the take started
   std::atomic<int> activeChannels{0};
+  //! Channels of the source beyond maxChannels, which are not recorded
+  std::atomic<int> lostChannels{0};
   //! Frames that could not be recorded: no free block. Never silent.
   std::atomic<int64_t> droppedFrames{0};
   //! The tempo when the take started
   std::atomic<double> tempo{0.};
+  //! The tempo changed while it recorded: a Sound take has one tempo
+  std::atomic<bool> tempoChanged{false};
+  //! It recorded at a speed other than 1
+  std::atomic<bool> offSpeed{false};
   //! The meter when the take started
   std::atomic<int> meterNumerator{4};
   std::atomic<int> meterDenominator{4};
@@ -147,7 +166,10 @@ private:
   std::shared_ptr<AudioTake> m_take;
   std::shared_ptr<ossia::graph_node> m_clock;
   AudioTake::Block* m_current{};
-  //! Where the take ends musically, in quarters; < 0: not by bars
-  double m_endPosition{-1.};
+  TakeClock m_clockRun;
+  //! Set by flushStopped(): run() does nothing more
+  std::atomic<bool> m_stopped{false};
+  //! run() calls in progress, for flushStopped() to wait for
+  std::atomic<int> m_inRun{0};
 };
 }
