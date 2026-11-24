@@ -28,11 +28,7 @@
 #include <score/widgets/SignalUtils.hpp>
 
 #include <QCheckBox>
-#include <QComboBox>
-#include <QDoubleSpinBox>
 #include <QFormLayout>
-#include <QSettings>
-#include <QSpinBox>
 #include <QTabWidget>
 
 #include <wobjectimpl.h>
@@ -52,10 +48,14 @@ SETTINGS_PARAMETER_IMPL(StartOn){
     QStringLiteral("score_plugin_recording/StartOn"), Grids{}.none};
 SETTINGS_PARAMETER_IMPL(LengthBars){
     QStringLiteral("score_plugin_recording/LengthBars"), 0.};
-SETTINGS_PARAMETER_IMPL(Target){
-    QStringLiteral("score_plugin_recording/Target"), Targets{}.box};
 SETTINGS_PARAMETER_IMPL(MuteSource){
     QStringLiteral("score_plugin_recording/MuteSource"), false};
+SETTINGS_PARAMETER_IMPL(CountIn){
+    QStringLiteral("score_plugin_recording/CountIn"), false};
+SETTINGS_PARAMETER_IMPL(Passes){
+    QStringLiteral("score_plugin_recording/Passes"), PassKinds{}.one};
+SETTINGS_PARAMETER_IMPL(PlayFromHere){
+    QStringLiteral("score_plugin_recording/PlayFromHere"), false};
 SETTINGS_PARAMETER_IMPL(LoopFixedLength){
     QStringLiteral("score_plugin_recording/LoopFixedLength"), true};
 SETTINGS_PARAMETER_IMPL(LoopPlacement){
@@ -110,9 +110,29 @@ RecordOptions Model::options() const
     o.startRate = 0.;
 
   o.lengthBars = std::max(0., m_LengthBars);
-  o.target = m_Target == Targets{}.file ? RecordOptions::Target::FileOnly
-                                        : RecordOptions::Target::ThisBox;
+  o.target = RecordOptions::Target::ThisBox;
   o.muteSource = m_MuteSource;
+  o.playFromHere = m_PlayFromHere;
+  // Counted in: from a bar line, once the clicks are over
+  // Counted in: the clicks, then the next bar line, or the first note or
+  // value after them
+  if(m_CountIn)
+  {
+    o.countIn = true;
+    if(o.startRate <= 0. && o.start != RecordOptions::Start::FirstEvent)
+      o.startRate = 1.;
+  }
+  // Passes: that many bars, over and over until stopped, from where it starts
+  const PassKinds pk;
+  if(o.lengthBars > 0. && m_Passes != pk.one
+     && (m_Passes == pk.alternatives || m_Passes == pk.sideBySide || m_Passes == pk.last))
+  {
+    o.passBars = o.lengthBars;
+    o.lengthBars = 0.;
+    o.passes = m_Passes == pk.sideBySide ? RecordOptions::Passes::SideBySide
+               : m_Passes == pk.last     ? RecordOptions::Passes::LastOnly
+                                         : RecordOptions::Passes::Alternatives;
+  }
   o.loopFixedLength = m_LoopFixedLength;
   o.loopPlacement = m_LoopPlacement == LoopPlacements{}.turned
                         ? RecordOptions::LoopPlacement::Turned
@@ -142,8 +162,10 @@ SCORE_SETTINGS_PARAMETER_CPP(QString, Model, AudioFormat)
 SCORE_SETTINGS_PARAMETER_CPP(QString, Model, Start)
 SCORE_SETTINGS_PARAMETER_CPP(QString, Model, StartOn)
 SCORE_SETTINGS_PARAMETER_CPP(double, Model, LengthBars)
-SCORE_SETTINGS_PARAMETER_CPP(QString, Model, Target)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, MuteSource)
+SCORE_SETTINGS_PARAMETER_CPP(bool, Model, CountIn)
+SCORE_SETTINGS_PARAMETER_CPP(QString, Model, Passes)
+SCORE_SETTINGS_PARAMETER_CPP(bool, Model, PlayFromHere)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, LoopFixedLength)
 SCORE_SETTINGS_PARAMETER_CPP(QString, Model, MidiQuantize)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, VideoFps)
@@ -176,26 +198,65 @@ View::View()
   m_LengthBars->setDecimals(2);
   m_LengthBars->setSpecialValueText(tr("Until stopped"));
   score::setHelp(m_LengthBars, tr("The recording stops by itself after this many bars."));
+  SETTINGS_UI_TOGGLE_SETUP("Count in", CountIn);
+  score::setHelp(
+      m_CountIn, tr("The count-in's bars are clicked on the cue output first. Then the "
+                    "recording starts on the next bar line, or on the grid chosen, or on "
+                    "the first note or value."));
+  SETTINGS_UI_COMBOBOX_SETUP("Passes", Passes, PassKinds{});
+  score::setHelp(
+      m_Passes, tr("With a length in bars. One take: the recording stops after that many "
+                   "bars. Otherwise it goes on, pass after pass of that many bars, until "
+                   "stopped, and the passes are kept: Alternatives, every pass in one "
+                   "slot, the last playing; Side by side, each where it was played; "
+                   "Last, only the last pass."));
+  SETTINGS_UI_TOGGLE_SETUP("Play from here", PlayFromHere);
+  score::setHelp(
+      m_PlayFromHere, tr("Recording while stopped starts playback from the box recorded "
+                         "into, rather than from the start of the score."));
   SETTINGS_UI_SPINBOX_SETUP("Capture length in bars", CaptureBars);
   m_CaptureBars->setRange(1, 256);
   score::setHelp(
       m_CaptureBars,
       tr("Capture places the last whole bars the armed processes played, up to this "
          "many, as loops."));
-  SETTINGS_UI_TOGGLE_SETUP("Loop takes of a number of bars", LoopFixedLength);
+
+  SETTINGS_UI_TOGGLE_SETUP("Place one take as a loop", LoopFixedLength);
   score::setHelp(
-      m_LoopFixedLength,
-      tr("A take of a number of bars is placed as a loop that long from the start of "
-         "its box, turned so that each moment of the box plays what was played there."));
-  SETTINGS_UI_COMBOBOX_SETUP("Takes go to", Target, Targets{});
+      m_LoopFixedLength, tr("One take of a number of bars is placed as a loop that long. Passes are always "
+         "loops."));
+  SETTINGS_UI_COMBOBOX_SETUP("Loops are placed", LoopPlacement, LoopPlacements{});
   score::setHelp(
-      m_Target, tr("Where a take is placed when the recording ends; it is always "
-                   "written to the Takes folder of the document."));
+      m_LoopPlacement,
+      tr("Where recorded: the loop holds what was played in the order it was played "
+         "and starts where the recording started, silent before. Turned: the loop "
+         "starts with the box, its content turned so that each moment of the box "
+         "plays what was played there."));
 
   SETTINGS_UI_TOGGLE_SETUP("Mute what was recorded", MuteSource);
   score::setHelp(
       m_MuteSource, tr("When a take is placed, the process it was recorded from is muted "
                        "in the same step, so that it is not heard twice."));
+
+  tab(tr("Metronome"));
+  SETTINGS_UI_TOGGLE_SETUP("Click while playing", Metronome);
+  score::setHelp(
+      m_Metronome, tr("The beats of the score are clicked on the cue output (audio:/out/cue) "
+                      "while it plays."));
+  SETTINGS_UI_TOGGLE_SETUP("Count in before playback", CountInOnPlay);
+  score::setHelp(
+      m_CountInOnPlay, tr("Play waits for the count-in's bars of clicks, at the tempo and "
+                          "time signature the score starts with."));
+  SETTINGS_UI_SPINBOX_SETUP("Count-in bars", CountInBars);
+  m_CountInBars->setRange(1, 16);
+  score::setHelp(
+      m_CountInBars, tr("The bars clicked before playback, and at least before a recording "
+                        "counted in starts on a bar line."));
+  SETTINGS_UI_COMBOBOX_SETUP("Sound", ClickSound, ClickSounds{});
+  SETTINGS_UI_SPINBOX_SETUP("Volume", ClickVolume);
+  m_ClickVolume->setRange(0, 100);
+  m_ClickVolume->setSuffix(tr(" %"));
+  SETTINGS_UI_TOGGLE_SETUP("Accent the first beat", ClickAccent);
 
   tab(tr("Audio"));
   SETTINGS_UI_COMBOBOX_SETUP("Sample format", AudioFormat, AudioFormats{});
@@ -386,8 +447,10 @@ SETTINGS_UI_COMBOBOX_IMPL(AudioFormat)
 SETTINGS_UI_COMBOBOX_IMPL(Start)
 SETTINGS_UI_COMBOBOX_IMPL(StartOn)
 SETTINGS_UI_DOUBLE_SPINBOX_IMPL(LengthBars)
-SETTINGS_UI_COMBOBOX_IMPL(Target)
 SETTINGS_UI_TOGGLE_IMPL(MuteSource)
+SETTINGS_UI_TOGGLE_IMPL(CountIn)
+SETTINGS_UI_COMBOBOX_IMPL(Passes)
+SETTINGS_UI_TOGGLE_IMPL(PlayFromHere)
 SETTINGS_UI_TOGGLE_IMPL(LoopFixedLength)
 SETTINGS_UI_COMBOBOX_IMPL(MidiQuantize)
 SETTINGS_UI_SPINBOX_IMPL(VideoFps)
@@ -406,8 +469,10 @@ Presenter::Presenter(Model& m, View& v, QObject* parent)
   SETTINGS_PRESENTER(Start);
   SETTINGS_PRESENTER(StartOn);
   SETTINGS_PRESENTER(LengthBars);
-  SETTINGS_PRESENTER(Target);
   SETTINGS_PRESENTER(MuteSource);
+  SETTINGS_PRESENTER(CountIn);
+  SETTINGS_PRESENTER(Passes);
+  SETTINGS_PRESENTER(PlayFromHere);
   SETTINGS_PRESENTER(LoopFixedLength);
   SETTINGS_PRESENTER(MidiQuantize);
   SETTINGS_PRESENTER(VideoFps);

@@ -83,6 +83,8 @@ public:
     if(take.startRequested.exchange(false) && st == TakeState::Idle)
     {
       m_gate.reset();
+      m_leadOver = false;
+      take.leadOver.store(false, std::memory_order_relaxed);
       st = TakeState::Waiting;
       take.state.store(st, std::memory_order_release);
     }
@@ -184,6 +186,19 @@ private:
     const auto& tk = span.tk;
     if(startOnFirstEvent)
     {
+      // Counted in: the first event from the bar line after the count-in's
+      // bars, not one played over the clicks
+      if(const double lead = take.leadBars.load(std::memory_order_relaxed);
+         lead > 0. && !m_leadOver)
+      {
+        m_gate.waitFrom(tk);
+        const auto pt = tk.get_quantification_point(1.);
+        if(!pt || !m_gate.accepts(pt->position, lead, tk.signature))
+          return false;
+        m_leadOver = true;
+        take.leadOver.store(true, std::memory_order_relaxed);
+        span.from = std::clamp<int64_t>(tk.physical_position(pt->position, ratio), 0, span.length);
+      }
       // The first event of this span starts the take
       const int64_t first = firstEvent(span);
       if(first >= span.length)
@@ -225,6 +240,8 @@ private:
   }
 
   StartGate m_gate;
+  //! Counted in and waiting for the first event: the count-in is over
+  bool m_leadOver{};
   //! Where the take ends musically, in quarters; < 0: not by bars
   double m_endPosition{-1.};
   //! Ticks its box did not play, while it recorded

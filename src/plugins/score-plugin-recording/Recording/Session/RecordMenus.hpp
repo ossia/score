@@ -1,9 +1,13 @@
 #pragma once
+#include <score/selection/Selection.hpp>
 #include <Recording/Session/RecordOptions.hpp>
+#include <score_plugin_recording_export.h>
 
+#include <Scenario/Palette/ScenarioPoint.hpp>
 #include <State/Address.hpp>
 
 #include <QPointF>
+#include <QString>
 
 #include <functional>
 #include <optional>
@@ -12,11 +16,14 @@
 class QMenu;
 namespace score
 {
+struct ApplicationContext;
 struct DocumentContext;
 }
 namespace Scenario
 {
+class StateModel;
 class IntervalModel;
+class ProcessModel;
 }
 namespace Recording
 {
@@ -29,27 +36,82 @@ struct RecordMenuSources
   bool events{true};
   //! MIDI: "first note" rather than "first value"
   bool notes{false};
+  //! Passes of a number of bars (not for the values of addresses, which make
+  //! one curve, nor for video)
+  bool passes{true};
+  //! One take of a number of bars placed as a loop (not for video, nor for
+  //! the values of addresses, placed as long as they were recorded)
+  bool loops{true};
+  //! Addresses into a new box of a scenario: playback always starts where
+  //! the box goes, whatever Play from here says
+  bool playsHere{false};
+};
+
+//! Where the takes of addresses go: into a box, or into a new box of a
+//! scenario at a point
+struct RecordMenuTarget
+{
+  Scenario::IntervalModel* box{};
+  //! A new box after this state of `scenario`
+  const Scenario::StateModel* after{};
+  Scenario::ProcessModel* scenario{};
+  Scenario::Point point{};
+  //! In the node view of `box`: where the take's node goes
+  std::optional<QPointF> nodePosition;
+};
+
+//! A process a take can go into, instead of a new one
+struct RecordInto
+{
+  QString label;
+  QString tip;
+  //! A new take: false for a process whose content the take changes, which
+  //! is neither placed as a loop nor in passes
+  bool newTake{true};
 };
 
 /**
- * When a recording starts and how long it lasts, the same for every place a
- * recording starts from (a port, a cable, the explorer, a node view): now,
- * from the next bar (counting in or not), a number of bars as a loop, passes
- * of one bar, from the first note or value, when playback starts. `record`
- * gets the options of the entry chosen, from the Recording settings.
- * `root` is the menu closed when the custom number of bars is chosen.
+ * The choices of a Record menu, the same for every place a recording starts
+ * from (a port, a cable, the explorer, a node view): start buttons that record
+ * at once (now, on the next beat or bar, on the first note or value, when
+ * playback starts), and toggles that stay as set (count in, play from here,
+ * mute the source, the length in bars, one take as a loop or passes). The
+ * toggles are the Recording settings, which the Record button follows too.
+ * Every row is in every menu, greyed out where it cannot apply. `intos`: what
+ * the take can go into, the first one chosen; `record` gets the options and
+ * the index chosen in it. `root` is the menu closed when recording starts.
+ * `section` tells the choices of a menu apart when it has several.
  */
-void addTimingEntries(
+void addRecordChoices(
     QMenu& sub, QMenu& root, ApplicationPlugin& plug,
-    std::function<void(RecordOptions)> record, RecordMenuSources sources);
+    std::function<void(RecordOptions, int)> record, RecordMenuSources sources,
+    std::vector<RecordInto> intos = {}, const QString& section = {});
 
 /**
- * The entries recording addresses of the explorer into `box`: the timing
- * entries, values as automations (MIDI devices as notes, audio and video
- * inputs as files), and the same with values as messages.
+ * The Record menu of every background a recording starts from: a scenario, a
+ * node view, the device explorer. The same entries everywhere: the selected
+ * (or armed) processes, the addresses selected in the explorer, each with the
+ * timing entries, and Capture. Stop recording instead while one runs.
  */
-void addAddressEntries(
-    QMenu& sub, QMenu& root, ApplicationPlugin& plug, Scenario::IntervalModel& box,
-    std::vector<State::Address> addresses, std::optional<QPointF> pos,
-    const score::DocumentContext& ctx);
+/**
+ * What a menu opened on the selected element of `scenario` records into: a box
+ * selected, that box; a state, after it; an event or a time sync, after its
+ * first state. Nothing changes when the selection is not one of them.
+ */
+SCORE_PLUGIN_RECORDING_EXPORT
+void targetOfSelection(
+    Scenario::ProcessModel& scenario, const Selection& selection, RecordMenuTarget& target);
+
+/**
+ * How the count-in clicks, in a "Count-in" submenu of `menu`: its length in
+ * bars, its sound, its volume and the accent of the first beat. They change
+ * the Recording settings, and with them every recording counted in.
+ */
+SCORE_PLUGIN_RECORDING_EXPORT
+void addCountInEntries(QMenu& menu, const score::ApplicationContext& ctx);
+
+SCORE_PLUGIN_RECORDING_EXPORT
+void addRecordEntries(
+    QMenu& menu, ApplicationPlugin& plug, const score::DocumentContext& ctx,
+    RecordMenuTarget target);
 }

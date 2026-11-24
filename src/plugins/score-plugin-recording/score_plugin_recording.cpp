@@ -4,6 +4,9 @@
 #include "score_plugin_recording.hpp"
 
 #include <Recording/ApplicationPlugin.hpp>
+#include <Recording/Panel/RecordingPanel.hpp>
+#include <Recording/Session/RecordExplorerMenu.hpp>
+#include <Recording/Session/RecordNodalMenu.hpp>
 #include <Recording/Session/RecordPortMenu.hpp>
 #include <Recording/Settings/RecordingSettings.hpp>
 #include <Recording/Commands/RecordingCommandFactory.hpp>
@@ -33,7 +36,11 @@ std::vector<score::InterfaceBase*> score_plugin_recording::factories(
   return instantiate_factories<
       score::ApplicationContext,
       FW<Process::PortContextMenuFactory, Recording::RecordPortMenu>,
-      FW<score::SettingsDelegateFactory, Recording::Settings::Factory>>(ctx, key);
+      FW<Process::NodalViewMenuFactory, Recording::RecordNodalMenu>,
+      FW<Explorer::ExplorerMenuFactory, Recording::RecordExplorerMenu>,
+      FW<score::SettingsDelegateFactory, Recording::Settings::Factory>,
+      FW<Execution::ExecutionAction, Recording::CountInHold>,
+      FW<score::PanelDelegateFactory, Recording::RecordingPanelFactory>>(ctx, key);
 }
 
 auto score_plugin_recording::required() const -> std::vector<score::PluginKey>

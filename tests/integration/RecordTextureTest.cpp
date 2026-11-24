@@ -19,6 +19,14 @@
 #include <Recording/ApplicationPlugin.hpp>
 #include <Recording/Session/RecordSession.hpp>
 #include <Recording/Video/VideoEncoding.hpp>
+#include <Recording/Settings/RecordingSettings.hpp>
+#include <Process/Dataflow/PortContextMenu.hpp>
+#include <Process/Focus/FocusDispatcher.hpp>
+#include <Process/ProcessContext.hpp>
+#include <Process/DocumentPlugin.hpp>
+
+#include <QMenu>
+#include <QToolButton>
 
 #include <Device/Protocol/DeviceInterface.hpp>
 #include <Device/Protocol/ProtocolList.hpp>
@@ -354,5 +362,95 @@ TEST_CASE("Video takes are encoded with the codec and size asked", "[recording][
     }
     engine.execution().request_stop();
     spin(200);
+  });
+}
+
+TEST_CASE("A video take starts on the bar asked and lasts the bars asked", "[recording][texture][gui][grid]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Scenario::IntervalModel* box{};
+    Process::ProcessModel* shader{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+      box = &m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(30000), 0.1});
+      shader = m.createProcessInNewSlot(
+          *box, Metadata<ConcreteKey_k, Gfx::Filter::Model>::get(),
+          QStringLiteral(GFX_TEST_CORPUS_DIR "/isf-time-uniforms.fs"));
+      m.commit();
+    }
+    REQUIRE(shader);
+
+    // Its menu: the grid and the count-in are offered; passes and a loop of
+    // it are not, nor a first value
+    {
+      Process::DataflowManager dfm;
+      FocusDispatcher fd;
+      Process::Context pctx{doc->context(), dfm, fd};
+      QMenu menu;
+      for(auto& f : ctx.interfaces<Process::PortContextMenuFactoryList>())
+        f.setupMenu(menu, *shader->outlets()[0], pctx);
+      QWidget* w{};
+      for(auto* a : menu.actions())
+        if(auto* sub = a->menu(); sub && a->text() == "Record")
+          w = sub->findChild<QWidget*>("RecordChoices");
+      REQUIRE(w);
+      const auto enabled = [&](const char* name) {
+        auto* b = w->findChild<QWidget*>(name);
+        return b && b->isEnabled();
+      };
+      CHECK(enabled("rec-start-beat"));
+      CHECK(enabled("rec-start-bar"));
+      CHECK(enabled("rec-countin"));
+      CHECK(enabled("rec-len-1"));
+      CHECK(!enabled("rec-start-first"));
+      CHECK(!enabled("rec-pass-alternatives"));
+      CHECK(!enabled("rec-asloop"));
+    }
+
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+    bool steady = false;
+    for(int i = 0; i < 5 && !steady; i++)
+    {
+      if(!exec.isPlaying())
+        engine.execution().request_play_global(true);
+      spin(1500);
+      steady = exec.isPlaying();
+    }
+    REQUIRE(steady);
+    // Asked off a bar line
+    spin(300);
+
+    // From the next bar, one bar (2 s at 120 bpm in 4/4)
+    Recording::RecordOptions opt;
+    opt.startRate = 1.;
+    opt.lengthBars = 1.;
+    opt.loopFixedLength = false;
+    Recording::RecordSession session{doc->context(), opt};
+    REQUIRE(session.addSource(*shader->outlets()[0]));
+    bool finished = false;
+    QObject::connect(&session, &Recording::RecordSession::finished, [&] { finished = true; });
+    REQUIRE(session.start());
+    // It ends on its own after its bar
+    REQUIRE(spin_until([&] { return finished; }, 9000));
+    engine.execution().request_stop();
+    spin(200);
+
+    REQUIRE(session.takes().size() == 1);
+    const auto& take = session.takes()[0];
+    INFO(take.file.toStdString());
+    REQUIRE(QFile::exists(take.file));
+    // On a bar line of its box
+    constexpr int64_t bar = 2 * 705600000;
+    CHECK(take.startDate % bar == 0);
+    CHECK(take.endDate - take.startDate == bar);
+    // The frames of that bar only: not those before its start
+    const auto info = probe(take.file);
+    CHECK(info.seconds > 1.5);
+    CHECK(info.seconds < 2.5);
   });
 }

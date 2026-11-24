@@ -77,63 +77,70 @@ void RecordPortMenu::setupMenu(
       plug->startSession(ctx, {p.data()}, opt);
   };
 
-  auto sub = menu.addMenu(QObject::tr("Record"));
-  sub->setToolTipsVisible(true);
-  // A texture is recorded as a video from when it starts
-  if(texture)
+  // What the take can go into: a new process, or a piano roll or an
+  // automation of the box, timed as the others
+  struct Target
   {
-    auto now = sub->addAction(QObject::tr("Record now"));
-    QObject::connect(now, &QAction::triggered, plug, [=] { record(plug->defaultOptions()); });
-    auto act = sub->addAction(QObject::tr("Record when playback starts"));
-    QObject::connect(act, &QAction::triggered, plug, [=] {
-      auto opt = plug->defaultOptions();
-      opt.start = RecordOptions::Start::OnPlay;
-      record(opt);
-    });
-    auto file = sub->addAction(QObject::tr("Record only the file"));
-    QObject::connect(file, &QAction::triggered, plug, [=] {
-      auto opt = plug->defaultOptions();
-      opt.target = RecordOptions::Target::FileOnly;
-      record(opt);
-    });
-    return;
+    QPointer<const Process::ProcessModel> into;
+    bool replace{};
+    bool touch{};
+  };
+  std::vector<RecordInto> intos;
+  std::vector<Target> targets;
+  if(!texture)
+  {
+    intos.push_back({QObject::tr("New"), QObject::tr("A new process in the box")});
+    targets.push_back({});
   }
-  addTimingEntries(
-      *sub, menu, *plug, record,
-      {.events = type != Process::PortType::Audio, .notes = type == Process::PortType::Midi});
-  // MIDI into the piano rolls of its box
-  if(type == Process::PortType::Midi)
+  if(auto* box = Scenario::closestParentInterval(Process::parentProcess(&port)); box && !texture)
   {
-    if(auto* box = Scenario::closestParentInterval(Process::parentProcess(&port)))
+    for(const auto& proc : box->processes)
     {
-      for(const auto& proc : box->processes)
-      {
-        auto* midi = qobject_cast<const Midi::ProcessModel*>(&proc);
-        if(!midi)
-          continue;
-        const QPointer<const Process::ProcessModel> into = midi;
-        const QString name = midi->prettyName();
-        for(bool replace : {false, true})
+      if(type == Process::PortType::Midi)
+        if(auto* midi = qobject_cast<const Midi::ProcessModel*>(&proc))
         {
-          auto act = sub->addAction(
-              replace ? QObject::tr("Record replacing the notes of %1").arg(name)
-                      : QObject::tr("Record into %1").arg(name));
-          QObject::connect(act, &QAction::triggered, plug, [=] {
-            auto opt = plug->defaultOptions();
-            opt.target = RecordOptions::Target::Into;
-            opt.into = into;
-            opt.replace = replace;
-            record(opt);
-          });
+          const QString name = midi->prettyName();
+          intos.push_back({name, QObject::tr("Its notes added to those of %1").arg(name), false});
+          targets.push_back({midi, false, false});
+          intos.push_back(
+              {QObject::tr("%1, replacing").arg(name),
+               QObject::tr("The notes of %1 over the span recorded replaced").arg(name),
+               false});
+          targets.push_back({midi, true, false});
         }
-      }
+      if(type == Process::PortType::Message)
+        if(auto* autom = qobject_cast<const Automation::ProcessModel*>(&proc))
+        {
+          const QString name = autom->prettyName();
+          intos.push_back(
+              {name, QObject::tr("Its curve becomes the values from the first one to the "
+                                 "end of the take; it is silent meanwhile"),
+               false});
+          targets.push_back({autom, true, false});
+          intos.push_back(
+              {QObject::tr("%1, touch").arg(name),
+               QObject::tr("Its curve becomes the values only where they come, until the "
+                           "touch release after the last one; it plays meanwhile"),
+               false});
+          targets.push_back({autom, true, true});
+        }
     }
   }
   // Values into the automations of its box, replacing their curve where
   // recorded; they are silent while the take records
   if(type == Process::PortType::Message)
   {
-    if(auto* box = Scenario::closestParentInterval(Process::parentProcess(&port)))
+    intos.clear();
+    targets.clear();
+  }
+
+  auto sub = menu.addMenu(QObject::tr("Record"));
+  sub->setToolTipsVisible(true);
+  // A texture is recorded as a video: one file, placed as it was recorded
+  addRecordChoices(
+      *sub, menu, *plug,
+      [record, targets](RecordOptions opt, int which) {
+    if(which > 0 && which < int(targets.size()))
     {
       for(const auto& proc : box->processes)
       {
@@ -151,19 +158,17 @@ void RecordPortMenu::setupMenu(
         });
       }
     }
-  }
-  {
-    auto act = sub->addAction(QObject::tr("Record only the file"));
-    act->setToolTip(QObject::tr("The take is written to Takes but not placed in the box"));
-    QObject::connect(act, &QAction::triggered, plug, [=] {
-      auto opt = plug->defaultOptions();
-      opt.target = RecordOptions::Target::FileOnly;
-      record(opt);
-    });
-  }
-
-  // Arming: what the process plays is kept while playing, for Capture
-  if(auto* proc = Process::parentProcess(&port); proc && Process::RecordArm::canArm(*proc))
+    record(opt);
+  },
+      {.events = !texture && type != Process::PortType::Audio,
+       .notes = type == Process::PortType::Midi,
+       .passes = !texture,
+       .loops = !texture},
+      std::move(intos));
+  if(texture)
+    return;
+  // Arming: what this port carries is kept while playing, for Capture
+  if(Process::RecordArm::canArm(port))
   {
     sub->addSeparator();
     auto& arm = Process::RecordArm::instance();
