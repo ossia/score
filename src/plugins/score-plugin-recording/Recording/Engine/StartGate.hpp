@@ -1,5 +1,6 @@
 #pragma once
 #include <ossia/dataflow/token_request.hpp>
+#include <ossia/detail/flicks.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -7,6 +8,10 @@
 
 namespace Recording
 {
+//! Dates of the box further apart than this between two ticks are a jump
+//! (2 ms): a take ends where it was
+inline constexpr int64_t seek_tolerance = 2 * ossia::flicks_per_millisecond<int64_t>;
+
 /**
  * The sample of a tick a date of the box falls on, as
  * token_request::to_physical_time_in_tick, with exact integers: the dates

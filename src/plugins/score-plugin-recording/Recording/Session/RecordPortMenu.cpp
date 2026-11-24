@@ -126,13 +126,6 @@ void RecordPortMenu::setupMenu(
         }
     }
   }
-  // Values into the automations of its box, replacing their curve where
-  // recorded; they are silent while the take records
-  if(type == Process::PortType::Message)
-  {
-    intos.clear();
-    targets.clear();
-  }
 
   auto sub = menu.addMenu(QObject::tr("Record"));
   sub->setToolTipsVisible(true);
@@ -142,21 +135,13 @@ void RecordPortMenu::setupMenu(
       [record, targets](RecordOptions opt, int which) {
     if(which > 0 && which < int(targets.size()))
     {
-      for(const auto& proc : box->processes)
-      {
-        auto* autom = qobject_cast<const Automation::ProcessModel*>(&proc);
-        if(!autom)
-          continue;
-        const QPointer<const Process::ProcessModel> into = autom;
-        auto act = sub->addAction(QObject::tr("Record into %1").arg(autom->prettyName()));
-        QObject::connect(act, &QAction::triggered, plug, [=] {
-          auto opt = plug->defaultOptions();
-          opt.target = RecordOptions::Target::Into;
-          opt.into = into;
-          opt.replace = true;
-          record(opt);
-        });
-      }
+      const auto& t = targets[which];
+      if(!t.into)
+        return;
+      opt.target = RecordOptions::Target::Into;
+      opt.into = t.into;
+      opt.replace = t.replace;
+      opt.touch = t.touch;
     }
     record(opt);
   },

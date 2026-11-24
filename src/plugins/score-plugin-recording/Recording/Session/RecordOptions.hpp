@@ -1,4 +1,5 @@
 #pragma once
+#include <ossia/detail/flicks.hpp>
 #include <Recording/Takes/WavStreamWriter.hpp>
 
 #include <QPointer>
@@ -146,5 +147,25 @@ struct RecordOptions
   //! Target::Into: the notes it had over the span recorded are removed first;
   //! else the take's notes are added to them
   bool replace{false};
+  //! Target::Into an automation: its curve is replaced only where values
+  //! came, each time until `touchRelease` (flicks) after the last one; it plays
+  //! meanwhile. Else (latch) from the first value to the end, silent meanwhile.
+  bool touch{false};
+
+  //! Free space the disk of the Takes folder needs for a recording to start;
+  //! it stops, its takes kept, when less than a quarter of it is left
+  int64_t minFreeBytes{int64_t(512) << 20};
+
+  //! Kept in the background while playing: capture() places the last
+  //! passBars whole bars of it as loops, else nothing is kept
+  bool capture{false};
+
+  //! Sound card inputs reach score late: their audio takes are moved this
+  //! much earlier, plus the latency the driver reports when engineLatency
+  int inputLatencyMs{0};
+  //! Audio takes keep this many channels of their source at most
+  int maxChannels{64};
+  bool engineLatency{false};
+  int64_t touchRelease{ossia::quarter_duration<int64_t>};
 };
 }

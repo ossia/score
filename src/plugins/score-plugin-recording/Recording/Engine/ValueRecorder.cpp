@@ -10,11 +10,6 @@
 
 namespace Recording
 {
-namespace
-{
-//! Dates further apart than this between two ticks are a jump (flicks: 2 ms)
-constexpr int64_t seek_tolerance = 1411200;
-}
 ValueTake::ValueTake(std::size_t capacity)
     : queue(std::max<std::size_t>(16, capacity))
 {
@@ -65,8 +60,11 @@ void value_record_node::run(
       const int64_t at = at_of(span, v);
       if(at < span.from || at >= span.until)
         continue;
-      if(take.queue.try_enqueue(ValueTake::Event{date_at(at), v.value}))
+      if(take.queue.try_enqueue(ValueTake::Event{span.dateAt(at), v.value}))
+      {
+        take.lastEventDate.store(span.dateAt(at), std::memory_order_relaxed);
         take.events.fetch_add(1, std::memory_order_relaxed);
+      }
       else
         take.droppedEvents.fetch_add(1, std::memory_order_relaxed);
     }
