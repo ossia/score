@@ -80,9 +80,7 @@ std::vector<State::Address> addressesToRecord(Explorer::DeviceExplorerModel& exp
   std::vector<State::Address> res;
   for(auto* node : all)
   {
-    if(!node->is<Device::AddressSettings>())
-      continue;
-    if(!node->get<Device::AddressSettings>().value.valid())
+    if(!recordable(*node))
       continue;
     auto addr = Device::address(*node).address;
     if(std::find(res.begin(), res.end(), addr) == res.end())

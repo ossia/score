@@ -13,9 +13,13 @@ class DeviceDocumentPlugin;
 
 namespace Recording
 {
-//! The addresses selected in the explorer and every address under them,
-//! those that hold a value
-std::vector<State::Address> addressesToRecord(Explorer::DeviceExplorerModel& explorer);
+//! The addresses selected in the explorer, audio and texture inputs
+//! included; those under a selected node only when it records nothing itself
+SCORE_PLUGIN_RECORDING_EXPORT std::vector<State::Address> addressesToRecord(Explorer::DeviceExplorerModel& explorer);
+
+//! A MIDI device as a whole, or one of its channels: recorded as notes, the
+//! messages it gives
+SCORE_PLUGIN_RECORDING_EXPORT bool isMidiStream(Explorer::DeviceDocumentPlugin& devices, const State::Address& address);
 
 //! What addresses record as
 struct AddressKinds

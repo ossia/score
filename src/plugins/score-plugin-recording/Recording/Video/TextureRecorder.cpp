@@ -41,22 +41,28 @@ QString VideoSettings::extension() const
 namespace
 {
 #if SCORE_HAS_LIBAV
-Gfx::LibavOutputSettings videoSettings(const QString& file, QSize size, int fps)
+bool hasEncoder(const char* name)
+{
+  return avcodec_find_encoder_by_name(name) != nullptr;
+}
+
+//! The encoder output's settings; a codec FFmpeg lacks falls back to FFV1,
+//! which every FFmpeg has
+Gfx::LibavOutputSettings outputSettings(const QString& file, const VideoSettings& v)
 {
   // The FFmpeg output device's settings, as chosen, else the first preset
   const auto e = videoEncodingFromJson(v.encoder).value_or(defaultVideoEncoding());
   auto s = e.toOutputSettings();
   s.path = file;
   s.audio_channels = 0;
-  s.video_render_pixfmt = QStringLiteral("rgba");
-  // H.264 when it is there, else lossless FFV1, which every FFmpeg has
-  if(avcodec_find_encoder_by_name("libx264"))
-  {
-    s.video_encoder_short = QStringLiteral("libx264");
-    s.video_converted_pixfmt = QStringLiteral("yuv420p");
-    s.options = {{"preset", "veryfast"}, {"crf", "18"}};
-  }
-  else
+  s.audio_encoder_short.clear();
+  if(s.video_render_pixfmt.isEmpty())
+    s.video_render_pixfmt = QStringLiteral("rgba");
+  s.width = std::max(16, s.width);
+  s.height = std::max(16, s.height);
+  s.rate = std::max(1., s.rate);
+  // An encoder this FFmpeg lacks: lossless, which every FFmpeg has
+  if(!hasEncoder(s.video_encoder_short.toUtf8().constData()))
   {
     s.video_encoder_short = QStringLiteral("ffv1");
     s.video_converted_pixfmt = QStringLiteral("yuv420p");
@@ -99,11 +105,24 @@ TextureRecorder::producerOf(const Process::Port& port, const score::DocumentCont
 }
 
 TextureRecorder::TextureRecorder(
-    const Process::Port& port, const score::DocumentContext& ctx, QString file, int fps)
-    : m_port{&port}
+    const Process::Port& port, const score::DocumentContext& ctx, QString file,
+    VideoSettings settings)
+    : TextureRecorder{
+          [p = QPointer<const Process::Port>{&port}, &ctx]() -> ossia::gfx::port_index {
+    if(p)
+      return producerOf(*p, ctx);
+    return {-1, -1};
+  }, ctx, std::move(file), settings}
+{
+}
+
+TextureRecorder::TextureRecorder(
+    Producer producer, const score::DocumentContext& ctx, QString file,
+    VideoSettings settings)
+    : m_producer{std::move(producer)}
     , m_ctx{ctx}
     , m_file{std::move(file)}
-    , m_fps{std::max(1, fps)}
+    , m_settings{settings}
 {
   m_follow.setInterval(250);
   connect(&m_follow, &QTimer::timeout, this, &TextureRecorder::follow);
@@ -137,13 +156,18 @@ struct TakeEncoderNode final
 };
 }
 #endif
-  auto* out = qobject_cast<const Gfx::TextureOutlet*>(m_port.data());
+
+bool TextureRecorder::start()
+{
+#if SCORE_HAS_LIBAV
   auto* plug = m_ctx.findPlugin<Gfx::DocumentPlugin>();
-  if(!out || !plug)
+  if(!m_producer || !plug)
     return false;
-  m_preview = std::make_unique<Gfx::TexturePreview>();
-  m_preview->attach(&plug->context, out->graphicsPort(), QSize{max_side, max_side});
-  if(!m_preview->attached())
+  const auto set = outputSettings(m_file, m_settings);
+  m_encoder = std::make_shared<Gfx::LibavEncoder>(set);
+  if(m_encoder->start() != 0)
+  {
+    m_encoder.reset();
     return false;
   }
   m_node = plug->context.register_preview_node(
@@ -162,12 +186,8 @@ void TextureRecorder::follow()
   auto* plug = m_ctx.findPlugin<Gfx::DocumentPlugin>();
   if(!plug || m_node < 0)
     return;
-  // The outlet gets another producer when its process is made again
-  if(auto* out = qobject_cast<const Gfx::TextureOutlet*>(m_port.data()))
-    m_preview->setProducer(out->graphicsPort());
-
-  QImage img = m_preview->image();
-  if(img.isNull())
+  const auto src = m_producer();
+  if(src == m_source)
     return;
   auto& gfx = plug->context;
   if(m_source.node >= 0)
@@ -181,28 +201,12 @@ void TextureRecorder::follow()
 int64_t TextureRecorder::frames() const noexcept
 {
 #if SCORE_HAS_LIBAV
-  Gfx::LibavEncoder enc{videoSettings(m_file, m_frameSize, m_fps)};
-  if(enc.start() != 0)
-  {
-    std::unique_lock lk{m_lock};
-    m_queue.clear();
-    return;
-  }
-  for(;;)
-  {
-    QImage img;
-    {
-      std::unique_lock lk{m_lock};
-      m_cond.wait(lk, [this] { return m_done || !m_queue.empty(); });
-      if(m_queue.empty() && m_done)
-        break;
-      img = std::move(m_queue.front());
-      m_queue.pop_front();
-    }
-    if(enc.add_frame(img.constBits(), AV_PIX_FMT_RGBA, img.width(), img.height()) == 0)
-      m_written++;
-  }
-  enc.stop();
+  if(!m_encoder)
+    return m_frames;
+  std::lock_guard _{m_encoder->m_muxMutex};
+  if(m_encoder->video_stream_index >= 0
+     && m_encoder->video_stream_index < int(m_encoder->streams.size()))
+    return m_encoder->streams[m_encoder->video_stream_index].next_pts;
 #endif
   return m_frames;
 }
