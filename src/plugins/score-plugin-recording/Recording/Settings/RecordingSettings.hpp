@@ -47,6 +47,16 @@ struct Grids
   QString quarter{"Next quarter note"};
   operator QStringList() const { return {none, bar, quarter}; }
 };
+//! How a recording of a number of bars is kept: one take, or pass after pass
+//! of that many bars until stopped
+struct PassKinds
+{
+  QString one{QT_TRANSLATE_NOOP("QObject", "One take")};
+  QString alternatives{QT_TRANSLATE_NOOP("QObject", "Alternatives")};
+  QString sideBySide{QT_TRANSLATE_NOOP("QObject", "Side by side")};
+  QString last{QT_TRANSLATE_NOOP("QObject", "Last")};
+  operator QStringList() const { return {one, alternatives, sideBySide, last}; }
+};
 struct LoopPlacements
 {
   QString recorded{"Where they were recorded"};
@@ -62,11 +72,16 @@ struct Quantizes
   QString thirtysecond{"Thirty-second notes"};
   operator QStringList() const { return {none, quarter, eighth, sixteenth, thirtysecond}; }
 };
-struct Targets
+//! The sounds of the metronome, in the order of Media::Metro::sound_kind. Kept
+//! in the settings as they are, shown translated (QObject::tr)
+struct ClickSounds
 {
-  QString box{"A new process in the box"};
-  QString file{"Only the file"};
-  operator QStringList() const { return {box, file}; }
+  QString classic{QT_TRANSLATE_NOOP("QObject", "Classic")};
+  QString click{QT_TRANSLATE_NOOP("QObject", "Click")};
+  QString woodblock{QT_TRANSLATE_NOOP("QObject", "Woodblock")};
+  QString beep{QT_TRANSLATE_NOOP("QObject", "Beep")};
+  //! In the order of Media::Metro::sound_kind
+  operator QStringList() const { return {classic, click, woodblock, beep}; }
 };
 
 /**
@@ -83,9 +98,11 @@ class SCORE_PLUGIN_RECORDING_EXPORT Model : public score::SettingsDelegateModel
   QString m_Start;
   QString m_StartOn;
   double m_LengthBars{};
-  QString m_Target;
   bool m_MuteSource{};
   bool m_LoopFixedLength{true};
+  bool m_CountIn{false};
+  QString m_Passes;
+  bool m_PlayFromHere{false};
   QString m_MidiQuantize;
   int m_VideoFps{30};
   QString m_VideoCodec;
@@ -104,8 +121,10 @@ public:
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, QString, Start)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, QString, StartOn)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, double, LengthBars)
-  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, QString, Target)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, bool, MuteSource)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, bool, CountIn)
+    SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, QString, Passes)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, bool, PlayFromHere)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, bool, LoopFixedLength)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, QString, MidiQuantize)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, int, VideoFps)
@@ -118,8 +137,10 @@ SCORE_SETTINGS_PARAMETER(Model, AudioFormat)
 SCORE_SETTINGS_PARAMETER(Model, Start)
 SCORE_SETTINGS_PARAMETER(Model, StartOn)
 SCORE_SETTINGS_PARAMETER(Model, LengthBars)
-SCORE_SETTINGS_PARAMETER(Model, Target)
 SCORE_SETTINGS_PARAMETER(Model, MuteSource)
+SCORE_SETTINGS_PARAMETER(Model, CountIn)
+SCORE_SETTINGS_PARAMETER(Model, Passes)
+SCORE_SETTINGS_PARAMETER(Model, PlayFromHere)
 SCORE_SETTINGS_PARAMETER(Model, LoopFixedLength)
 SCORE_SETTINGS_PARAMETER(Model, MidiQuantize)
 SCORE_SETTINGS_PARAMETER(Model, VideoFps)
@@ -137,8 +158,10 @@ public:
   SETTINGS_UI_COMBOBOX_HPP(Start)
   SETTINGS_UI_COMBOBOX_HPP(StartOn)
   SETTINGS_UI_DOUBLE_SPINBOX_HPP(LengthBars)
-  SETTINGS_UI_COMBOBOX_HPP(Target)
   SETTINGS_UI_TOGGLE_HPP(MuteSource)
+  SETTINGS_UI_TOGGLE_HPP(CountIn)
+    SETTINGS_UI_COMBOBOX_HPP(Passes)
+  SETTINGS_UI_TOGGLE_HPP(PlayFromHere)
   SETTINGS_UI_TOGGLE_HPP(LoopFixedLength)
   SETTINGS_UI_COMBOBOX_HPP(MidiQuantize)
   SETTINGS_UI_SPINBOX_HPP(VideoFps)

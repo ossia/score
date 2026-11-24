@@ -1,7 +1,18 @@
+#include <score/application/ApplicationContext.hpp>
+#include <QSlider>
+#include <QLabel>
+#include <QActionGroup>
+#include <Recording/Settings/RecordingSettings.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
+#include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/State/StateModel.hpp>
 #include "RecordMenus.hpp"
 
 #include <Recording/ApplicationPlugin.hpp>
 #include <Recording/Record/RecordTools.hpp>
+#include <Process/Dataflow/Port.hpp>
+#include <Process/Process.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -15,150 +26,729 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QWidgetAction>
+#include <memory>
+#include <cmath>
+#include <score/model/Skin.hpp>
+#include <QIcon>
+#include <QPainter>
+#include <QVBoxLayout>
+#include <QToolButton>
+#include <QLineEdit>
+#include <QSignalBlocker>
+#include <QEvent>
 
 namespace Recording
 {
-void addTimingEntries(
-    QMenu& sub, QMenu& root, ApplicationPlugin& plug,
-    std::function<void(RecordOptions)> record, RecordMenuSources sources)
+namespace
 {
-  auto* pplug = &plug;
+//! The icons of the start buttons, drawn in the text colour of the menu
+QIcon startIcon(const QString& kind, const QColor& fg)
+{
+  QPixmap pm{28, 28};
+  pm.setDevicePixelRatio(2.);
+  pm.fill(Qt::transparent);
+  QPainter p{&pm};
+  p.setRenderHint(QPainter::Antialiasing, true);
+  const QColor red = score::Skin::instance().Tender1.main.brush.color();
+  if(kind == QStringLiteral("now"))
   {
-    auto act = sub.addAction(QObject::tr("Record now"));
-    QObject::connect(act, &QAction::triggered, &plug, [=] { record(pplug->defaultOptions()); });
+    p.setPen(Qt::NoPen);
+    p.setBrush(red);
+    p.drawEllipse(QRectF{2.5, 2.5, 9., 9.});
   }
+  else if(kind == QStringLiteral("beat") || kind == QStringLiteral("bar"))
   {
-    auto act = sub.addAction(QObject::tr("Record from the next bar"));
-    QObject::connect(act, &QAction::triggered, &plug, [=] {
-      auto opt = pplug->defaultOptions();
-      opt.startRate = 1.;
-      record(opt);
-    });
-  }
-  {
-    auto act = sub.addAction(QObject::tr("Record from the next bar, counting in"));
-    act->setToolTip(QObject::tr("The beats are clicked on the cue output until it starts"));
-    QObject::connect(act, &QAction::triggered, &plug, [=] {
-      auto opt = pplug->defaultOptions();
-      opt.startRate = 1.;
-      opt.countIn = true;
-      record(opt);
-    });
-  }
-  {
-    // A number of bars from the next one: a loop that long
-    auto bars = sub.addMenu(QObject::tr("Record bars from the next bar"));
-    bars->setToolTipsVisible(true);
-    const auto record_bars = [=](int n) {
-      auto opt = pplug->defaultOptions();
-      opt.startRate = 1.;
-      opt.lengthBars = n;
-      record(opt);
-    };
-    for(int n : {1, 2, 4, 16})
+    p.setPen(QPen{fg, 1.4});
+    const int n = kind == QStringLiteral("bar") ? 3 : 1;
+    for(int i = 0; i < n; i++)
     {
-      auto act = bars->addAction(
-          n == 1 ? QObject::tr("1 bar") : QObject::tr("%1 bars").arg(n));
-      QObject::connect(act, &QAction::triggered, &plug, [=] { record_bars(n); });
+      const double x = n == 1 ? 7. : 3. + 4. * i;
+      p.drawLine(QPointF{x, 2.}, QPointF{x, 12.});
     }
-    bars->addSeparator();
-    {
-      // Any other number
-      auto w = new QWidget{bars};
-      auto lay = new QHBoxLayout{w};
-      lay->setContentsMargins(6, 2, 6, 2);
-      auto spin = new QSpinBox{w};
-      spin->setRange(1, 1024);
-      spin->setValue(16);
-      spin->setSuffix(QObject::tr(" bars"));
-      auto go = new QPushButton{QObject::tr("Record"), w};
-      lay->addWidget(spin);
-      lay->addWidget(go);
-      auto wa = new QWidgetAction{bars};
-      wa->setDefaultWidget(w);
-      bars->addAction(wa);
-      const auto start = [=, &root] {
-        const int n = spin->value();
-        root.close();
-        record_bars(n);
-      };
-      QObject::connect(go, &QPushButton::clicked, &plug, start);
-      QObject::connect(spin, &QSpinBox::editingFinished, &plug, [=] {
-        if(spin->hasFocus())
-          start();
-      });
-    }
+    p.setPen(Qt::NoPen);
+    p.setBrush(red);
+    p.drawEllipse(QRectF{n == 1 ? 9. : 10., 8.5, 4., 4.});
   }
-  // Over and over, a bar at a time: the passes are kept as the user chooses
+  else if(kind == QStringLiteral("first"))
   {
-    auto passes = sub.addMenu(QObject::tr("Record passes of one bar"));
-    using P = RecordOptions::Passes;
-    const std::pair<P, QString> kinds[]{
-        {P::Alternatives, QObject::tr("As alternatives, the last one playing")},
-        {P::SideBySide, QObject::tr("Side by side, where they were played")},
-        {P::LastOnly, QObject::tr("Keeping only the last one")}};
-    for(const auto& [kind, text] : kinds)
-    {
-      auto act = passes->addAction(text);
-      QObject::connect(act, &QAction::triggered, &plug, [=, kind = kind] {
-        auto opt = pplug->defaultOptions();
-        opt.startRate = 1.;
-        opt.lengthBars = 0.;
-        opt.passes = kind;
-        opt.passBars = 1.;
-        record(opt);
-      });
-    }
+    p.setPen(QPen{fg, 1.4});
+    p.drawLine(QPointF{9., 2.5}, QPointF{9., 10.});
+    p.drawLine(QPointF{9., 2.5}, QPointF{12., 4.});
+    p.setPen(Qt::NoPen);
+    p.setBrush(fg);
+    p.drawEllipse(QRectF{4.5, 8.5, 5., 4.});
   }
-  if(sources.events)
+  else if(kind == QStringLiteral("play"))
   {
-    auto act = sub.addAction(
-        sources.notes ? QObject::tr("Record from the first note")
-                      : QObject::tr("Record from the first value"));
-    QObject::connect(act, &QAction::triggered, &plug, [=] {
-      auto opt = pplug->defaultOptions();
-      opt.start = RecordOptions::Start::FirstEvent;
-      record(opt);
-    });
+    p.setPen(Qt::NoPen);
+    p.setBrush(fg);
+    const QPointF tri[3]{{4., 2.5}, {12., 7.}, {4., 11.5}};
+    p.drawPolygon(tri, 3);
   }
-  {
-    auto act = sub.addAction(QObject::tr("Record when playback starts"));
-    QObject::connect(act, &QAction::triggered, &plug, [=] {
-      auto opt = pplug->defaultOptions();
-      opt.start = RecordOptions::Start::OnPlay;
-      record(opt);
-    });
-  }
+  return QIcon{pm};
 }
 
-//! The entries recording the addresses of the explorer into `box`
+//! A choice that is on is drawn in the accent colour, bold; one that does not
+//! apply, dimmed. Palettes only: the application has no style sheets.
+void paintChoice(QToolButton* b)
+{
+  QPalette pal = b->parentWidget() ? b->parentWidget()->palette() : b->palette();
+  QFont f = b->font();
+  f.setBold(b->isCheckable() && b->isChecked());
+  if(b->isCheckable() && b->isChecked())
+  {
+    // The skin's orange, as the edited values of the inspector
+    const QColor accent = pal.color(QPalette::Active, QPalette::Light);
+    for(auto role : {QPalette::ButtonText, QPalette::WindowText, QPalette::Text})
+      pal.setColor(QPalette::Active, role, accent), pal.setColor(QPalette::Inactive, role, accent);
+  }
+  QColor dim = pal.color(QPalette::Active, QPalette::WindowText);
+  dim.setAlphaF(0.35);
+  for(auto role : {QPalette::ButtonText, QPalette::WindowText, QPalette::Text})
+    pal.setColor(QPalette::Disabled, role, dim);
+  b->setPalette(pal);
+  b->setFont(f);
+}
+
+QToolButton* choiceButton(QWidget* parent, const QString& text, const QString& tip, const QString& name)
+{
+  auto b = new QToolButton{parent};
+  b->setText(text);
+  b->setToolTip(tip);
+  b->setObjectName(name);
+  b->setAutoRaise(true);
+  b->setFocusPolicy(Qt::TabFocus);
+  b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+  QObject::connect(b, &QToolButton::toggled, b, [b] { paintChoice(b); });
+  paintChoice(b);
+  return b;
+}
+
+QHBoxLayout* row(QVBoxLayout* lay)
+{
+  auto r = new QHBoxLayout;
+  r->setContentsMargins(0, 0, 0, 0);
+  r->setSpacing(2);
+  lay->addLayout(r);
+  return r;
+}
+}
+
+namespace
+{
+//! Calls `f` when the widget gets the focus: a spin box that selects the
+//! number it shows when clicked, changed or not
+class OnFocus final : public QObject
+{
+public:
+  OnFocus(QObject* parent, std::function<void()> f)
+      : QObject{parent}
+      , m_f{std::move(f)}
+  {
+  }
+  bool eventFilter(QObject* o, QEvent* e) override
+  {
+    if(e->type() == QEvent::FocusIn || e->type() == QEvent::MouseButtonPress)
+      m_f();
+    return QObject::eventFilter(o, e);
+  }
+
+private:
+  std::function<void()> m_f;
+};
+}
+
+void addRecordChoices(
+    QMenu& sub, QMenu& root, ApplicationPlugin& plug,
+    std::function<void(RecordOptions, int)> record, RecordMenuSources sources,
+    std::vector<RecordInto> intos, const QString& section)
+{
+  auto* set = plug.context.findSettings<Settings::Model>();
+  if(!set)
+    return;
+  auto* pplug = &plug;
+  const QPointer<QMenu> proot = &root;
+
+  auto w = new QWidget{&sub};
+  w->setObjectName(QStringLiteral("RecordChoices"));
+  w->setProperty("section", section);
+  auto lay = new QVBoxLayout{w};
+  lay->setContentsMargins(6, 4, 6, 4);
+  lay->setSpacing(3);
+  const QColor fg = w->palette().color(QPalette::WindowText);
+
+  // The new take, or into one of the processes offered: which one, for this
+  // menu only
+  auto into = std::make_shared<int>(0);
+  if(intos.empty())
+    intos.push_back({QObject::tr("New"), QObject::tr("A new process")});
+
+  // Start: each button records at once, with the choices below. Every row is
+  // in every menu; what cannot apply to what is recorded is greyed out.
+  struct Start
+  {
+    QString kind;
+    QString text;
+    QString tip;
+    RecordOptions::Start start;
+    QString grid;
+    bool enabled{true};
+  };
+  const Settings::Starts starts;
+  const Settings::Grids grids;
+  const std::vector<Start> buttons{
+      {QStringLiteral("now"), QObject::tr("Now"), QObject::tr("Record now"),
+       RecordOptions::Start::Now, grids.none},
+      {QStringLiteral("beat"), QObject::tr("Beat"), QObject::tr("Record from the next beat"),
+       RecordOptions::Start::Now, grids.quarter},
+      {QStringLiteral("bar"), QObject::tr("Bar"), QObject::tr("Record from the next bar"),
+       RecordOptions::Start::Now, grids.bar},
+      {QStringLiteral("first"),
+       sources.notes ? QObject::tr("First note") : QObject::tr("First value"),
+       !sources.events ? QObject::tr("Sound and video send no notes or values to start on")
+       : sources.notes ? QObject::tr("Record from the first note that comes")
+                       : QObject::tr("Record from the first value that comes"),
+       RecordOptions::Start::FirstEvent, grids.none, sources.events},
+      {QStringLiteral("play"), QObject::tr("On play"),
+       QObject::tr("Record when playback starts"), RecordOptions::Start::OnPlay, grids.none}};
+
+  auto startRow = row(lay);
+  for(const auto& b : buttons)
+  {
+    auto btn = choiceButton(w, b.text, b.tip, QStringLiteral("rec-start-") + b.kind);
+    btn->setIcon(startIcon(b.kind, fg));
+    btn->setEnabled(b.enabled);
+    startRow->addWidget(btn);
+    QObject::connect(btn, &QToolButton::clicked, &plug, [=] {
+      // What the Record button does next time too
+      set->setStart(
+          b.start == RecordOptions::Start::OnPlay       ? starts.onPlay
+          : b.start == RecordOptions::Start::FirstEvent ? starts.firstEvent
+                                                        : starts.now);
+      set->setStartOn(b.grid);
+      auto opt = pplug->defaultOptions();
+      // Values of addresses make one curve, a video one file, a take into a
+      // process changes it: no passes, the length is the take's
+      const bool newTake = intos[std::size_t(*into)].newTake;
+      if((!sources.passes || !newTake) && opt.passes != RecordOptions::Passes::One)
+      {
+        opt.lengthBars = opt.passBars;
+        opt.passes = RecordOptions::Passes::One;
+        opt.passBars = 1.;
+      }
+      if(!sources.loops || !newTake)
+        opt.loopFixedLength = false;
+      const int which = *into;
+      if(proot)
+        proot->close();
+      record(opt, which);
+    });
+  }
+  startRow->addStretch(1);
+
+  // Toggles: they stay as set, here, in the other menus and for the Record
+  // button
+  auto togRow = row(lay);
+  std::vector<std::pair<QToolButton*, std::function<bool()>>> toggles;
+  const auto toggle = [&](const QString& text, const QString& tip, const QString& name,
+                          auto getter, auto setter) {
+    auto t = choiceButton(w, text, tip, name);
+    t->setCheckable(true);
+    t->setChecked((set->*getter)());
+    togRow->addWidget(t);
+    QObject::connect(t, &QToolButton::toggled, set, [set, setter, t](bool b) {
+      // Only what the viewer changes: a toggle shown as forced does not set
+      if(t->isEnabled())
+        (set->*setter)(b);
+    });
+    toggles.push_back({t, [set, getter] { return (set->*getter)(); }});
+    return t;
+  };
+  toggle(
+      QObject::tr("Count in"),
+      QObject::tr("The count-in's bars are clicked on the cue output first, then it starts "
+                  "on the next bar line, the grid chosen, or the first note or value"),
+      QStringLiteral("rec-countin"), &Settings::Model::getCountIn,
+      &Settings::Model::setCountIn);
+  auto here = toggle(
+      QObject::tr("Play from here"),
+      QObject::tr("Stopped, playback starts from the box, state or point the menu was "
+                  "opened on"),
+      QStringLiteral("rec-here"), &Settings::Model::getPlayFromHere,
+      &Settings::Model::setPlayFromHere);
+  toggle(
+      QObject::tr("Mute source"),
+      QObject::tr("What was recorded is muted when its take is placed"),
+      QStringLiteral("rec-mute"), &Settings::Model::getMuteSource,
+      &Settings::Model::setMuteSource);
+  togRow->addStretch(1);
+
+  // Length, in bars, and whether one take of it is placed as a loop
+  auto lenRow = row(lay);
+  std::vector<QToolButton*> lengthButtons;
+  for(int n : {0, 1, 2, 4, 16})
+  {
+    auto b = choiceButton(
+        w, n == 0 ? QStringLiteral("∞") : QString::number(n),
+        n == 0 ? QObject::tr("Until stopped")
+               : n == 1 ? QObject::tr("1 bar") : QObject::tr("%1 bars").arg(n),
+        QStringLiteral("rec-len-%1").arg(n));
+    b->setCheckable(true);
+    b->setProperty("bars", n);
+    lenRow->addWidget(b);
+    lengthButtons.push_back(b);
+    QObject::connect(b, &QToolButton::clicked, set, [set, n] { set->setLengthBars(n); });
+  }
+  auto spin = new QSpinBox{w};
+  spin->setObjectName(QStringLiteral("rec-len-n"));
+  spin->setRange(1, 1024);
+  spin->setSuffix(QObject::tr(" bars"));
+  spin->setToolTip(QObject::tr("Any number of bars"));
+  {
+    const double cur = set->getLengthBars();
+    spin->setValue(cur >= 1. ? int(std::lround(cur)) : 8);
+  }
+  lenRow->addWidget(spin);
+  QObject::connect(spin, qOverload<int>(&QSpinBox::valueChanged), set, [set](int n) {
+    set->setLengthBars(n);
+  });
+  // Clicked, it selects the number it shows
+  spin->installEventFilter(new OnFocus{spin, [set, spin] { set->setLengthBars(spin->value()); }});
+  if(auto* edit = spin->findChild<QLineEdit*>())
+    edit->installEventFilter(
+        new OnFocus{edit, [set, spin] { set->setLengthBars(spin->value()); }});
+
+  auto asLoop = choiceButton(
+      w, QObject::tr("As a loop"),
+      QObject::tr("One take of a number of bars is placed as a loop that long"),
+      QStringLiteral("rec-asloop"));
+  asLoop->setCheckable(true);
+  asLoop->setProperty("tip", asLoop->toolTip());
+  asLoop->setChecked(set->getLoopFixedLength());
+  lenRow->addWidget(asLoop);
+  QObject::connect(asLoop, &QToolButton::toggled, set, [set](bool b) {
+    set->setLoopFixedLength(b);
+  });
+  lenRow->addStretch(1);
+
+  // Passes: one take of that length, or pass after pass of it until stopped
+  auto passRow = row(lay);
+  std::vector<QToolButton*> passButtons;
+  {
+    const Settings::PassKinds kinds;
+    const std::pair<QString, QString> items[]{
+        {kinds.one, QObject::tr("One take, stopped after that many bars")},
+        {kinds.alternatives,
+         QObject::tr("Pass after pass until stopped, every pass in one slot, the last "
+                     "playing")},
+        {kinds.sideBySide,
+         QObject::tr("Pass after pass until stopped, each where it was played")},
+        {kinds.last, QObject::tr("Pass after pass until stopped, only the last kept")}};
+    for(const auto& [k, tip] : items)
+    {
+      auto b = choiceButton(
+          w, QObject::tr(k.toUtf8().constData()), tip,
+          QStringLiteral("rec-pass-") + QString{k}.replace(' ', '-').toLower());
+      b->setCheckable(true);
+      b->setProperty("kind", k);
+      b->setProperty("tip", tip);
+      passRow->addWidget(b);
+      passButtons.push_back(b);
+      QObject::connect(b, &QToolButton::clicked, set, [set, k] { set->setPasses(k); });
+    }
+  }
+  passRow->addStretch(1);
+
+  // Into: a new take, or a process of the box
+  auto intoRow = row(lay);
+  std::vector<QToolButton*> intoButtons;
+  const bool intoChoice = intos.size() > 1;
+  for(std::size_t i = 0; i < intos.size(); i++)
+  {
+    auto b = choiceButton(w, intos[i].label, intos[i].tip, QStringLiteral("rec-into-%1").arg(i));
+    b->setCheckable(true);
+    b->setEnabled(intoChoice);
+    intoRow->addWidget(b);
+    intoButtons.push_back(b);
+  }
+  intoRow->addStretch(1);
+
+  // Keeps the buttons in step with the settings, which the other menus and
+  // the settings page change too
+  const auto refresh = [=] {
+    const double cur = set->getLengthBars();
+    bool preset = false;
+    for(auto* b : lengthButtons)
+    {
+      const bool on = std::abs(cur - b->property("bars").toInt()) < 1e-9;
+      b->setChecked(on);
+      preset = preset || on;
+    }
+    {
+      QFont f = spin->font();
+      f.setBold(!preset && cur >= 1.);
+      spin->setFont(f);
+      if(!preset && cur >= 1.)
+      {
+        const QSignalBlocker block{spin};
+        spin->setValue(int(std::lround(cur)));
+      }
+    }
+    const bool bars = cur > 0.;
+    const Settings::PassKinds kinds;
+    QString pk = set->getPasses();
+    if(!QStringList(kinds).contains(pk))
+      pk = kinds.one;
+    // What the take goes into: a process it changes is neither a loop nor
+    // in passes
+    const auto& chosen = intos[std::size_t(*into)];
+    const bool newTake = chosen.newTake;
+
+    // Passes: with a length, for a new take, of what makes several
+    const bool passes = bars && sources.passes && newTake;
+    const QString noPasses
+        = !sources.passes
+              ? QObject::tr("One take: the values of addresses make one curve, a video one file")
+          : !newTake ? QObject::tr("One take: recorded into %1").arg(chosen.label)
+          : !bars    ? QObject::tr("Choose a number of bars first")
+                     : QString{};
+    const bool onePass = !sources.passes || !newTake || pk == kinds.one;
+    for(auto* b : passButtons)
+    {
+      b->setEnabled(passes);
+      b->setChecked(b->property("kind").toString() == (sources.passes && newTake ? pk : kinds.one));
+      b->setToolTip(noPasses.isEmpty() ? b->property("tip").toString() : noPasses);
+    }
+
+    // One take as a loop: with a length, for a new take placed as a loop
+    asLoop->setEnabled(bars && sources.loops && newTake && onePass);
+    asLoop->setChecked(set->getLoopFixedLength());
+    asLoop->setToolTip(
+        !sources.loops
+            ? QObject::tr("Placed as long as it was recorded: values of addresses, video")
+        : !newTake ? QObject::tr("Recorded into %1, which is not placed again").arg(chosen.label)
+        : !bars    ? QObject::tr("Choose a number of bars first")
+        : !onePass ? QObject::tr("Passes are always placed as loops")
+                   : asLoop->property("tip").toString());
+
+    for(auto& [t, get] : toggles)
+      t->setChecked(get());
+    // Into a new box of a scenario, addresses always start playback there
+    if(sources.playsHere)
+    {
+      here->setEnabled(false);
+      here->setChecked(true);
+      here->setToolTip(QObject::tr("Recorded into a new box here: playback starts here"));
+    }
+    for(std::size_t i = 0; i < intoButtons.size(); i++)
+      intoButtons[i]->setChecked(int(i) == *into);
+  };
+  for(std::size_t i = 0; i < intoButtons.size(); i++)
+    QObject::connect(intoButtons[i], &QToolButton::clicked, w, [into, i, refresh] {
+      *into = int(i);
+      refresh();
+    });
+  QObject::connect(set, &Settings::Model::LengthBarsChanged, w, refresh);
+  QObject::connect(set, &Settings::Model::PassesChanged, w, refresh);
+  QObject::connect(set, &Settings::Model::LoopFixedLengthChanged, w, refresh);
+  QObject::connect(set, &Settings::Model::CountInChanged, w, refresh);
+  QObject::connect(set, &Settings::Model::PlayFromHereChanged, w, refresh);
+  QObject::connect(set, &Settings::Model::MuteSourceChanged, w, refresh);
+  refresh();
+
+  auto wa = new QWidgetAction{&sub};
+  wa->setDefaultWidget(w);
+  sub.addAction(wa);
+}
+
+namespace
+{
+using AddressRecorder = std::function<void(AddressPlacement, RecordOptions)>;
+
+//! The timing entries for addresses, values as automations (MIDI devices as
+//! notes, sound and video inputs as files), and the same with values as messages
+void addAddressTiming(
+    QMenu& sub, QMenu& root, ApplicationPlugin& plug, AddressKinds kinds,
+    AddressRecorder rec, const QString& section = {}, bool playsHere = false)
+{
+  // Values are placed as long as they were recorded, as curves or states:
+  // neither loops nor passes; sounds and notes are placed as ports' takes
+  const RecordMenuSources sources{
+      .events = kinds.values || kinds.midi,
+      .notes = kinds.midi && !kinds.values,
+      .passes = kinds.midi || kinds.streams,
+      .loops = kinds.midi || kinds.streams,
+      .playsHere = playsHere};
+  std::vector<RecordInto> intos;
+  if(kinds.values)
+    intos = {
+        {QObject::tr("Automations"), QObject::tr("A curve per number that moves")},
+        {QObject::tr("Messages"),
+         QObject::tr("The values in states of a scenario, one where each changed")}};
+  addRecordChoices(
+      sub, root, plug,
+      [rec](RecordOptions opt, int into) {
+    rec(into == 1 ? AddressPlacement::Messages : AddressPlacement::Automations, opt);
+  },
+      sources, std::move(intos), section);
+}
+
+AddressKinds kindsOf(
+    const score::DocumentContext& ctx, const std::vector<State::Address>& addresses)
+{
+  if(auto* devices = ctx.findPlugin<Explorer::DeviceDocumentPlugin>())
+    return addressKinds(*devices, addresses);
+  return {};
+}
+}
+
 void addAddressEntries(
     QMenu& sub, QMenu& root, ApplicationPlugin& plug, Scenario::IntervalModel& box,
     std::vector<State::Address> addresses, std::optional<QPointF> pos,
     const score::DocumentContext& ctx)
 {
-  AddressKinds kinds;
-  if(auto* devices = ctx.findPlugin<Explorer::DeviceDocumentPlugin>())
-    kinds = addressKinds(*devices, addresses);
   const QPointer<Scenario::IntervalModel> target = &box;
   auto* pplug = &plug;
-  const auto recordAs = [=](AddressPlacement placement) {
-    return [=](RecordOptions opt) {
-      if(target)
-        pplug->recordAddressesInto(*target, addresses, placement, pos, opt);
-    };
-  };
-  const RecordMenuSources sources{.events = kinds.values || kinds.midi, .notes = kinds.midi && !kinds.values};
-  addTimingEntries(sub, root, plug, recordAs(AddressPlacement::Automations), sources);
-  if(kinds.values)
+  addAddressTiming(
+      sub, root, plug, kindsOf(ctx, addresses),
+      [=](AddressPlacement placement, RecordOptions opt) {
+    if(target)
+      pplug->recordAddressesInto(*target, addresses, placement, pos, opt);
+  });
+}
+
+void addCountInEntries(QMenu& menu, const score::ApplicationContext& ctx)
+{
+  auto* set = ctx.findSettings<Settings::Model>();
+  if(!set)
+    return;
   {
-    sub.addSeparator();
-    auto msgs = sub.addMenu(QObject::tr("Values as messages"));
-    msgs->setToolTipsVisible(true);
-    msgs->setToolTip(QObject::tr(
-        "The values in states of a scenario, one where each changed, rather than in "
-        "automations"));
-    addTimingEntries(*msgs, root, plug, recordAs(AddressPlacement::Messages), sources);
+    auto act = menu.addAction(QObject::tr("Metronome"));
+    act->setCheckable(true);
+    act->setChecked(set->getMetronome());
+    act->setToolTip(QObject::tr("Click the beats on the cue output while playing"));
+    QObject::connect(act, &QAction::toggled, set, [set](bool b) { set->setMetronome(b); });
+  }
+  {
+    auto act = menu.addAction(QObject::tr("Count in before playback"));
+    act->setCheckable(true);
+    act->setChecked(set->getCountInOnPlay());
+    act->setToolTip(QObject::tr("Play waits for the count-in's bars of clicks"));
+    QObject::connect(
+        act, &QAction::toggled, set, [set](bool b) { set->setCountInOnPlay(b); });
+  }
+  menu.addSeparator();
+
+  // How both click, on the cue output: their sound, volume and accent
+  {
+    auto sounds = menu.addMenu(QObject::tr("Sound"));
+    auto group = new QActionGroup{sounds};
+    const QStringList names = Settings::ClickSounds{};
+    for(const QString& name : names)
+    {
+      auto act = sounds->addAction(QObject::tr(name.toUtf8().constData()));
+      act->setCheckable(true);
+      act->setChecked(set->getClickSound() == name);
+      group->addAction(act);
+      QObject::connect(act, &QAction::triggered, set, [set, name] { set->setClickSound(name); });
+    }
+  }
+  {
+    auto w = new QWidget{&menu};
+    auto lay = new QHBoxLayout{w};
+    lay->setContentsMargins(6, 2, 6, 2);
+    lay->addWidget(new QLabel{QObject::tr("Volume"), w});
+    auto slider = new QSlider{Qt::Horizontal, w};
+    slider->setRange(0, 100);
+    slider->setValue(set->getClickVolume());
+    slider->setMinimumWidth(100);
+    lay->addWidget(slider);
+    QObject::connect(slider, &QSlider::valueChanged, set, [set](int v) { set->setClickVolume(v); });
+    auto wa = new QWidgetAction{&menu};
+    wa->setDefaultWidget(w);
+    menu.addAction(wa);
+  }
+  {
+    auto act = menu.addAction(QObject::tr("Accent the first beat"));
+    act->setCheckable(true);
+    act->setChecked(set->getClickAccent());
+    QObject::connect(act, &QAction::toggled, set, [set](bool b) { set->setClickAccent(b); });
+  }
+  menu.addSeparator();
+
+  // The length of the count-in
+  {
+    auto sub = menu.addMenu(QObject::tr("Count-in"));
+    auto group = new QActionGroup{sub};
+    for(int n : {1, 2, 4})
+    {
+      auto act = sub->addAction(
+          n == 1 ? QObject::tr("1 bar") : QObject::tr("%1 bars").arg(n));
+      act->setCheckable(true);
+      act->setChecked(set->getCountInBars() == n);
+      group->addAction(act);
+      QObject::connect(act, &QAction::triggered, set, [set, n] { set->setCountInBars(n); });
+    }
+  }
+}
+
+void targetOfSelection(
+    Scenario::ProcessModel& scenario, const Selection& selection, RecordMenuTarget& target)
+{
+  if(selection.size() != 1)
+    return;
+  QObject* obj = selection.begin()->data();
+  if(!obj || obj->parent() != &scenario)
+    return;
+  const auto firstState = [&](const Scenario::EventModel& ev) -> const Scenario::StateModel* {
+    if(ev.states().empty())
+      return nullptr;
+    auto it = scenario.states.find(ev.states().front());
+    return it != scenario.states.end() ? &*it : nullptr;
+  };
+  if(auto* itv = qobject_cast<Scenario::IntervalModel*>(obj))
+  {
+    target.box = itv;
+  }
+  else if(auto* st = qobject_cast<Scenario::StateModel*>(obj))
+  {
+    target.after = st;
+  }
+  else if(auto* ev = qobject_cast<Scenario::EventModel*>(obj))
+  {
+    target.after = firstState(*ev);
+  }
+  else if(auto* ts = qobject_cast<Scenario::TimeSyncModel*>(obj))
+  {
+    if(!ts->events().empty())
+      if(auto it = scenario.events.find(ts->events().front()); it != scenario.events.end())
+        target.after = firstState(*it);
+  }
+}
+
+void addRecordEntries(
+    QMenu& menu, ApplicationPlugin& plug, const score::DocumentContext& ctx,
+    RecordMenuTarget target)
+{
+  auto* pplug = &plug;
+  if(plug.recording(ctx))
+  {
+    auto stop = menu.addAction(QObject::tr("Stop recording"));
+    QObject::connect(stop, &QAction::triggered, &plug, [pplug] { pplug->stopSession(); });
+    return;
+  }
+
+  auto sub = menu.addMenu(QObject::tr("Record"));
+  sub->setToolTipsVisible(true);
+  // One recording at a time, in the whole application
+  if(plug.session())
+  {
+    sub->addAction(QObject::tr("Recording in another document"))->setEnabled(false);
+    return;
+  }
+
+  // What is recorded is named on a line of its own, its choices under it:
+  // the processes selected, else those armed (what the Record button
+  // records), then the addresses selected in the explorer
+  const auto heading = [&](const QString& what, QStringList names, const QString& tip) {
+    names.removeDuplicates();
+    QString text = what;
+    if(!names.isEmpty())
+    {
+      constexpr int shown = 3;
+      QString list = QStringList(names.mid(0, shown)).join(QStringLiteral(", "));
+      if(names.size() > shown)
+        list = QObject::tr("%1 and %2 more").arg(list).arg(names.size() - shown);
+      text = QObject::tr("%1: %2").arg(what, list);
+    }
+    auto act = sub->addAction(text);
+    act->setEnabled(false);
+    act->setToolTip(tip);
+  };
+  const QString where
+      = target.box     ? QObject::tr("Recorded into this box")
+        : target.after ? QObject::tr("Recorded into a new box after this state")
+                       : QObject::tr("Recorded into a new box where the menu was opened");
+  {
+    bool armed{};
+    const auto ports = plug.portsToRecord(ctx, &armed);
+    if(ports.empty())
+    {
+      sub->addAction(QObject::tr("Select or arm processes to record them"))
+          ->setEnabled(false);
+    }
+    else
+    {
+      bool midi = false;
+      QStringList names;
+      for(auto* p : ports)
+      {
+        midi = midi || p->type() == Process::PortType::Midi;
+        if(auto* proc = Process::parentProcess(p))
+          names.push_back(proc->prettyName());
+      }
+      heading(
+          armed ? QObject::tr("The armed processes") : QObject::tr("The selected processes"),
+          names, where);
+      const auto pos = target.nodePosition;
+      const auto* pctx = &ctx;
+      const QPointer<const Scenario::IntervalModel> into = target.box;
+      const QPointer<const Scenario::StateModel> after = target.after;
+      // The background of a scenario: a new box there, as for addresses
+      const QPointer<const Scenario::ProcessModel> in
+          = !target.box && !target.after ? target.scenario : nullptr;
+      const double y = target.point.y;
+      const TimeVal date = target.point.date;
+      addRecordChoices(
+          *sub, menu, plug,
+          [=](RecordOptions opt, int) {
+        opt.takesInto = into;
+        opt.takesAfter = after;
+        opt.takesIn = in;
+        opt.takesY = y;
+        opt.takesDate = date;
+        pplug->recordSelection(*pctx, pos, opt);
+      },
+          {.events = midi, .notes = true}, {}, QStringLiteral("processes"));
+    }
+  }
+  sub->addSeparator();
+  {
+    const auto addresses = plug.selectedAddresses(ctx);
+    if(addresses.empty())
+    {
+      sub->addAction(QObject::tr("Select devices or addresses in the explorer to record them"))
+          ->setEnabled(false);
+    }
+    else
+    {
+      QStringList names;
+      for(const auto& a : addresses)
+        names.push_back(a.toString());
+      heading(QObject::tr("The selected addresses"), names, where);
+      const QPointer<Scenario::IntervalModel> box = target.box;
+      const QPointer<const Scenario::StateModel> after = target.after;
+      const bool hasAfter = target.after != nullptr;
+      const QPointer<Scenario::ProcessModel> scenario = target.scenario;
+      const auto pt = target.point;
+      const auto pos = target.nodePosition;
+      addAddressTiming(
+          *sub, menu, plug, kindsOf(ctx, addresses),
+          [=](AddressPlacement placement, RecordOptions opt) {
+        if(box)
+          pplug->recordAddressesInto(*box, addresses, placement, pos, opt);
+        else if(scenario && (!hasAfter || after))
+          pplug->recordAddresses(*scenario, pt, addresses, placement, opt, after.data());
+      }, QStringLiteral("addresses"), !target.box);
+    }
+  }
+
+  // What the armed processes just played
+  if(plug.captureSession())
+  {
+    sub->addSeparator();
+    auto cap = sub->addAction(QObject::tr("Capture the last bars played"));
+    QObject::connect(cap, &QAction::triggered, &plug, [pplug] { pplug->capture(); });
   }
 }
 }

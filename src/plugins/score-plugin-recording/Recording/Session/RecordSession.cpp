@@ -23,11 +23,13 @@
 #include <ossia/network/base/node_functions.hpp>
 
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/ResizeInterval.hpp>
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Execution/Clock/ClockFactory.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
+#include <Scenario/Document/Event/EventModel.hpp>
 
 #include <Engine/ApplicationPlugin.hpp>
 #include <Execution/BaseScenarioComponent.hpp>
@@ -35,6 +37,8 @@
 #include <Execution/ExecutionController.hpp>
 #include <Recording/Commands/PlaceTakes.hpp>
 #include <Recording/Engine/CountIn.hpp>
+#include <Recording/Engine/Metronome.hpp>
+#include <Media/Metro/MetroModel.hpp>
 #include <Recording/Takes/RecordedNotes.hpp>
 #include <Recording/Takes/OverdubNotes.hpp>
 #if SCORE_RECORDING_TEXTURES
@@ -77,6 +81,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMimeData>
+
+#include <limits>
 #include <QRegularExpression>
 #include <QUrl>
 
@@ -106,6 +112,8 @@ struct RecordSession::Source
 #if SCORE_RECORDING_TEXTURES
   //! A texture: its frames, and `values` as the clock that dates them
   std::unique_ptr<TextureRecorder> video;
+  //! Its encoder was started, when its clock did
+  bool videoStarted{};
 #endif
   std::shared_ptr<AudioTake> audio;
   std::shared_ptr<MidiTake> midi;
@@ -186,6 +194,19 @@ QString prefixFor(const State::Address& addr)
   while(name.startsWith('_'))
     name.remove(0, 1);
   return name.isEmpty() ? QStringLiteral("Recording") : name;
+}
+}
+
+namespace
+{
+//! Where a box starts in the document: its date and those of the boxes it is in
+int64_t dateInDocument(const Scenario::IntervalModel& box)
+{
+  int64_t date = box.date().impl;
+  for(const auto* p = Scenario::closestParentInterval(box.parent()); p;
+      p = Scenario::closestParentInterval(p->parent()))
+    date += p->date().impl;
+  return date;
 }
 }
 
@@ -335,8 +356,25 @@ void RecordSession::placeInNewBox(
   m_playOnFirst = playOnFirst;
 }
 
+void RecordSession::placeAfter(
+    const Scenario::StateModel& state, AddressPlacement placement, CurveOptions curves,
+    bool playOnFirst)
+{
+  auto* scenario = qobject_cast<const Scenario::ProcessModel*>(state.parent());
+  if(!scenario)
+    return;
+  auto ev = scenario->events.find(state.eventId());
+  placeInNewBox(
+      *scenario,
+      {ev != scenario->events.end() ? ev->date() : TimeVal{}, state.heightPercentage()},
+      placement, curves, playOnFirst);
+  m_afterState = &state;
+}
+
 Scenario::IntervalModel* RecordSession::placedBox() const noexcept
 {
+  if(m_intoBox)
+    return m_intoBox;
   if(!m_placedBox || !m_scenario)
     return nullptr;
   auto it = m_scenario->intervals.find(*m_placedBox);
@@ -353,6 +391,15 @@ bool RecordSession::waiting() const noexcept
     if(s->link && s->state() == AudioTake::Recording)
       return false;
   return true;
+}
+
+void RecordSession::placeInBox(
+    Scenario::IntervalModel& box, AddressPlacement placement, CurveOptions curves)
+{
+  m_intoBox = &box;
+  m_placement = placement;
+  m_curves = curves;
+  m_playOnFirst = false;
 }
 
 bool RecordSession::hasAddresses() const noexcept
@@ -379,9 +426,10 @@ bool RecordSession::start()
   // Addresses are recorded on the clock of the box their scenario plays in
   if(hasAddresses())
   {
-    if(!m_scenario)
+    if(!m_scenario && !m_intoBox)
       return false;
-    auto* clock = Scenario::closestParentInterval(m_scenario.data());
+    auto* clock = m_intoBox ? m_intoBox.data()
+                            : Scenario::closestParentInterval(m_scenario.data());
     if(!clock)
       return false;
     for(auto& s : m_sources)
@@ -400,7 +448,7 @@ bool RecordSession::start()
   // Counted in: a whole bar of clicks at least, then the next bar line
   const double startRate
       = m_options.countIn && m_options.startRate <= 0. ? 1. : m_options.startRate;
-  const double lead = m_options.countIn ? 1. : 0.;
+  const double lead = m_options.countIn ? double(std::max(1, m_options.click.bars)) : 0.;
   for(auto& s : m_sources)
   {
     if(s->audio)
@@ -426,19 +474,15 @@ bool RecordSession::start()
       s->values->lengthBars = m_options.lengthBars;
       // While stopped, the takes of addresses into a new box start together,
       // at the first value any of them gets (listenToDevices), with the
-      // playback; while playing each waits for its own
+      // playback; while playing, or counted in (playback starts for the
+      // clicks), each waits for its own
       s->values->startOnFirstEvent
           = m_options.start == RecordOptions::Start::FirstEvent
-            && (s->port || m_intoBox || exec->isPlaying());
+            && (s->port || m_intoBox || exec->isPlaying() || m_options.countIn);
     }
-    // A texture's frames are taken from when it starts: its clock does not
-    // wait for a grid or an event
+    // A texture sends no events: it starts at once or on the grid
     if(s->type == Process::PortType::Texture)
-    {
-      s->values->startRate = 0.;
-      s->values->leadBars = 0.;
       s->values->startOnFirstEvent = false;
-    }
   }
 
   // Playback ending ends the recording
@@ -455,7 +499,8 @@ bool RecordSession::start()
     m_started = connect(
         exec, &Execution::DocumentPlugin::started, this,
         [this] { createRecorders(true); }, Qt::DirectConnection);
-    if(m_options.start == RecordOptions::Start::FirstEvent && hasAddresses() && !m_intoBox)
+    if(m_options.start == RecordOptions::Start::FirstEvent && hasAddresses() && !m_intoBox
+       && !m_options.countIn)
     {
       // A sound or a camera sends no first message: they start from the point
       if(hasStreamAddresses())
@@ -470,8 +515,18 @@ bool RecordSession::start()
       }
     }
     else if(m_options.start != RecordOptions::Start::OnPlay)
+    {
       if(auto* engine = m_ctx.app.findGuiApplicationPlugin<Engine::ApplicationPlugin>())
-        engine->execution().request_play_global(true);
+      {
+        // Into a new box of a scenario: from where it was asked
+        if(hasAddresses() && m_scenario && !m_intoBox)
+          engine->execution().on_record(playDate());
+        else if(const auto date = playFromDate())
+          engine->execution().on_record(*date);
+        else
+          engine->execution().request_play_global(true);
+      }
+    }
   }
 
   m_writing = true;
@@ -541,11 +596,8 @@ void RecordSession::createRecorders(bool atStart)
         s->video = std::make_unique<TextureRecorder>(
             std::move(producer), m_ctx, s->file, m_options.video);
       }
-      if(!s->video->start())
-      {
-        s->video.reset();
-        s->link.reset();
-      }
+      // Encoded from when its clock starts (see poll): at once, on the grid
+      // or after the count-in
 #endif
     }
     else if(s->port)
@@ -626,19 +678,32 @@ void RecordSession::createRecorders(bool atStart)
     if(clock && param && Execution::TapTicker::instance())
     {
       // Reads atomics only: called on the audio thread
-      auto waiting = [audio, midi, values] {
+      // Until a take starts, or, waiting for its first note or value, until
+      // the count-in's bars are over
+      const auto counting = [](const TakeState& t) {
+        return t.state.load(std::memory_order_relaxed) < TakeState::Recording
+               && !t.leadOver.load(std::memory_order_relaxed);
+      };
+      auto waiting = [audio, midi, values, counting] {
         for(auto& t : audio)
-          if(t->state.load(std::memory_order_relaxed) < AudioTake::Recording)
+          if(counting(*t))
             return true;
         for(auto& t : midi)
-          if(t->state.load(std::memory_order_relaxed) < MidiTake::Recording)
+          if(counting(*t))
             return true;
         for(auto& t : values)
-          if(t->state.load(std::memory_order_relaxed) < ValueTake::Recording)
+          if(counting(*t))
             return true;
         return false;
       };
       auto node = std::make_shared<count_in_node>(rate, clock, std::move(waiting));
+      node->metro.sound = std::clamp(m_options.click.sound, 0, int(Media::Metro::Files) - 1);
+      node->metro.volume = std::clamp(m_options.click.volume, 0.f, 1.f);
+      node->metro.accent = m_options.click.accent;
+      // The library's ticks, as the Metronome process plays them
+      if(node->metro.sound == Media::Metro::Classic)
+        if(auto set = Media::Metro::Model::classicSounds(rate))
+          node->metro.swap_sounds(Media::Metro::Classic, set);
       m_countIn = node;
       ectx.executionQueue.enqueue([g = ectx.execGraph, ws = std::weak_ptr{ectx.execState},
                                    node, param] {
@@ -1157,8 +1222,92 @@ bool RecordSession::placePasses(
   return placed;
 }
 
+const Scenario::IntervalModel* RecordSession::takesBox(Scenario::Command::Macro& macro)
+{
+  if(m_options.takesInto)
+    return m_options.takesInto;
+  if(m_takesBox)
+    return m_takesBox;
+  // What was recorded, in a scenario's time
+  const auto recordedIn = [&](const Scenario::ProcessModel& scenario) {
+    const auto* parent = Scenario::closestParentInterval(&scenario);
+    const int64_t origin = parent ? dateInDocument(*parent) : 0;
+    constexpr int64_t none = std::numeric_limits<int64_t>::lowest();
+    int64_t start = std::numeric_limits<int64_t>::max(), end = none;
+    for(auto& s : m_sources)
+    {
+      if(!s->box)
+        continue;
+      const auto* t = s->take();
+      const int64_t b = t ? int64_t(t->startDate) : none;
+      const int64_t e = t ? int64_t(t->endDate) : none;
+      if(b == none || e == none)
+        continue;
+      start = std::min(start, dateInDocument(*s->box) + b - origin);
+      end = std::max(end, dateInDocument(*s->box) + e - origin);
+    }
+    return std::pair{start, end};
+  };
+  if(auto* scenario = m_options.takesIn.data())
+  {
+    // A new box where it was recorded, at the height the menu was opened at
+    const auto [start, end] = recordedIn(*scenario);
+    if(end <= start)
+      return nullptr;
+    m_takesBox = &macro.createBox(
+        *scenario, TimeVal{std::max<int64_t>(0, start)}, TimeVal{end}, m_options.takesY);
+    m_placedBox = m_takesBox->id();
+    if(!m_scenario)
+      m_scenario = scenario;
+    return m_takesBox;
+  }
+  auto* state = m_options.takesAfter.data();
+  if(!state)
+    return nullptr;
+  auto* scenario = qobject_cast<const Scenario::ProcessModel*>(state->parent());
+  if(!scenario)
+    return nullptr;
+  auto ev = scenario->events.find(state->eventId());
+  if(ev == scenario->events.end())
+    return nullptr;
+
+  // Up to the end of the last take, in the scenario's time
+  const auto* parent = Scenario::closestParentInterval(scenario);
+  const int64_t origin = parent ? dateInDocument(*parent) : 0;
+  int64_t end = std::numeric_limits<int64_t>::lowest();
+  for(auto& s : m_sources)
+  {
+    if(!s->box)
+      continue;
+    const auto* t = s->take();
+    const int64_t e = t ? int64_t(t->endDate) : std::numeric_limits<int64_t>::lowest();
+    if(e != std::numeric_limits<int64_t>::lowest())
+      end = std::max(end, dateInDocument(*s->box) + e - origin);
+  }
+  if(end <= ev->date().impl)
+    return nullptr;
+
+  // From the state, or from a new one of its event under its states
+  const Scenario::StateModel* first = state;
+  if(state->nextInterval())
+  {
+    double y = state->heightPercentage();
+    for(const auto& id : ev->states())
+      if(auto it = scenario->states.find(id); it != scenario->states.end())
+        y = std::max(y, it->heightPercentage());
+    first = &macro.createState(*scenario, ev->id(), std::min(0.95, y + 0.1));
+  }
+  m_takesBox = &macro.createIntervalAfter(
+      *scenario, first->id(), {TimeVal{end}, first->heightPercentage()});
+  m_placedBox = m_takesBox->id();
+  if(!m_scenario)
+    m_scenario = scenario;
+  return m_takesBox;
+}
+
 void RecordSession::place()
 {
+  m_takesBox = nullptr;
   m_takes.clear();
   const auto& handlers = m_ctx.app.interfaces<Process::ProcessDropHandlerList>();
   std::optional<Scenario::Command::Macro> macro;
@@ -1288,6 +1437,10 @@ void RecordSession::place()
       const double bars = fixed_loop ? m_options.lengthBars : m_options.passBars;
       if(placePasses(*s, t, macro, bars, fixed_loop))
         placed_any = true;
+      // Capture keeps the loops cut from what played, not all of it (the
+      // sound's file is removed once closed, in finish())
+      if(m_options.capture && !s->audio)
+        QFile::remove(t.file);
       m_takes.push_back(std::move(t));
       continue;
     }
@@ -1303,10 +1456,23 @@ void RecordSession::place()
       {
         if(!macro)
           macro.emplace(new PlaceTakes, m_ctx);
+        // The box the menu was opened on, or a new one after its state: the
+        // take is dated there as it was where it played
+        const Scenario::IntervalModel* dest = s->box;
+        if(m_options.target == RecordOptions::Target::ThisBox)
+          if(auto* other = takesBox(*macro))
+            dest = other;
+        const int64_t shift = dateInDocument(*s->box) - dateInDocument(*dest);
+        t.startDate += shift;
+        t.endDate += shift;
+        t.box = const_cast<Scenario::IntervalModel*>(dest);
         score::Dispatcher_T disp{*macro};
         for(auto& d : drops)
         {
-          auto* p = createTake(*macro, *s->box, d.creation);
+          // A sound alone in its box sizes it to its file: the box the take
+          // goes in keeps its length
+          const TimeVal length = dest->duration.defaultDuration();
+          auto* p = createTake(*macro, *dest, d.creation);
           if(!p)
             continue;
           if(d.setup)
@@ -1357,7 +1523,7 @@ void RecordSession::place()
       macro->submit(new Process::SetProcessMuted{*proc, true});
   }
 
-  if(hasAddresses() && m_scenario)
+  if(hasAddresses() && (m_scenario || m_intoBox))
   {
     std::vector<AddressTake> takes;
     std::vector<FileTake> files;
@@ -1451,15 +1617,49 @@ void RecordSession::place()
       r.values = true;
       r.startDate = t.startDate;
       r.endDate = t.endDate;
+      // Only the file: the values, as a port's value take
+      if(m_options.target == RecordOptions::Target::FileOnly)
+      {
+        r.file = newTakeFile(
+            Process::takesFolder(m_ctx), s->prefix, QStringLiteral("values"));
+        const auto json = valueTakeJson(
+            t.events, t.startDate, t.endDate, s->rate, s->values->tempo.load(),
+            s->values->meterNumerator.load(), s->values->meterDenominator.load());
+        QFile f{r.file};
+        if(!f.open(QIODevice::WriteOnly) || f.write(json) != json.size())
+        {
+          m_warnings.push_back(tr("%1 could not be written").arg(r.file));
+          continue;
+        }
+      }
       m_takes.push_back(r);
       takes.push_back(std::move(t));
+    }
+    // Only the files: written, not placed
+    if(m_options.target == RecordOptions::Target::FileOnly)
+    {
+      takes.clear();
+      files.clear();
     }
     if(!takes.empty() || !files.empty())
     {
       if(!macro)
         macro.emplace(new PlaceTakes, m_ctx);
-      if(auto* box = placeAddressTakes(
-             *macro, *m_scenario, m_point.y, takes, m_placement, m_curves, files))
+      if(m_intoBox)
+      {
+        if(placeAddressTakesInBox(
+               *macro, *m_intoBox, takes, m_placement, m_curves, files,
+               m_options.nodePosition))
+          placed_any = true;
+      }
+      else if(auto* box
+              = m_afterState
+                    ? placeAddressTakesAfter(
+                          *macro, *m_scenario, *m_afterState, takes, m_placement,
+                          m_curves, files)
+                    : placeAddressTakes(
+                          *macro, *m_scenario, m_point.y, takes, m_placement, m_curves,
+                          files))
       {
         m_placedBox = box->id();
         placed_any = true;

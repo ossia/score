@@ -156,7 +156,7 @@ void midi_record_node::run(
     else if(length > 0 && tk.date.impl >= start_date + length)
     {
       const int64_t at = int64_t(m.timestamp) - span.start;
-      if(at >= 0 && at < span.length)
+      if(at >= span.from && at < span.length)
         first = std::min(first, at);
     }
     return first;

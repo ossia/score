@@ -158,6 +158,94 @@ TEST_CASE("Waiting for the first message, the take starts on it", "[recording][m
   CHECK(r.events[0].date == r.take->startDate);
 }
 
+TEST_CASE("Counted in, the first message after the count-in starts the take", "[recording][midi][count-in]")
+{
+  Rig r;
+  r.take->startOnFirstEvent = true;
+  r.take->leadBars = 1.;
+  r.take->startRequested = true;
+  // A bar of clicks from 0 s: notes played over them do not start the take
+  r.tick();
+  for(int i = 1; i < 200; i++)
+    r.tick({{10, on(50)}, {20, off(50)}});
+  CHECK(r.take->state == MidiTake::Waiting);
+  CHECK(!r.take->leadOver);
+  CHECK(r.events.empty());
+  // The bar line at 2 s ends the count-in; the take waits for a note
+  r.tick();
+  CHECK(r.take->leadOver);
+  CHECK(r.take->state == MidiTake::Waiting);
+  r.tick({{7, on(60)}});
+  CHECK(r.take->state == MidiTake::Recording);
+  CHECK(r.take->startDate == 201 * tick_flicks + 7 * flicks_per_sample);
+  REQUIRE(r.events.size() == 1);
+  CHECK(r.events[0].date == r.take->startDate);
+}
+
+TEST_CASE("Counted in, a note on the bar line ending the count-in starts the take, one before it does not", "[recording][midi][count-in]")
+{
+  Rig r;
+  r.take->startOnFirstEvent = true;
+  r.take->leadBars = 1.;
+  r.take->startRequested = true;
+  for(int i = 0; i < 200; i++)
+    r.tick();
+  // The bar line is on sample 0 of this tick: the note on it is taken
+  r.tick({{0, on(60)}, {3, on(61)}});
+  CHECK(r.take->state == MidiTake::Recording);
+  CHECK(r.take->startDate == 200 * tick_flicks);
+  CHECK(r.events.size() == 2);
+}
+
+TEST_CASE("Keys held when the take starts are notes from its start", "[recording][midi][held]")
+{
+  Rig r;
+  r.take->startRate = 1.;
+  for(int i = 0; i < 50; i++)
+    r.tick();
+  r.take->startRequested = true;
+  // 60 pressed and held, 62 pressed and released, before the bar at 2 s
+  r.tick({{10, on(60)}});
+  r.tick({{10, on(62)}});
+  r.tick({{10, off(62)}});
+  for(int i = 53; i < 200; i++)
+    r.tick();
+  r.tick();
+  CHECK(r.take->state == MidiTake::Recording);
+  REQUIRE(r.events.size() == 1);
+  CHECK(r.events[0].date == 200 * tick_flicks);
+  // Released after the start: one note from the start of the take
+  r.tick({{20, off(60)}});
+  r.take->stopRequested = true;
+  r.tick();
+  const auto notes = notesOf(r.events, r.take->endDate);
+  REQUIRE(notes.size() == 1);
+  CHECK(notes[0].pitch == 60);
+  CHECK(notes[0].start == 200 * tick_flicks);
+  CHECK(notes[0].duration == tick_flicks + 20 * flicks_per_sample);
+}
+
+TEST_CASE("Counted in, a key pressed over the clicks and held is in the take from its first note", "[recording][midi][held]")
+{
+  Rig r;
+  r.take->startOnFirstEvent = true;
+  r.take->leadBars = 1.;
+  r.take->startRequested = true;
+  for(int i = 0; i < 100; i++)
+    r.tick();
+  // Pressed over the clicks, held
+  r.tick({{10, on(48)}});
+  for(int i = 101; i < 201; i++)
+    r.tick();
+  CHECK(r.take->state == MidiTake::Waiting);
+  // The first note after the count-in starts the take, with the held key
+  r.tick({{7, on(64)}});
+  CHECK(r.take->state == MidiTake::Recording);
+  REQUIRE(r.events.size() == 2);
+  CHECK(r.events[0].date == r.take->startDate);
+  CHECK(r.events[1].date == r.take->startDate);
+}
+
 TEST_CASE("With a length, messages after its end are not in the take", "[recording][midi]")
 {
   Rig r;

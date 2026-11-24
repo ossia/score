@@ -66,6 +66,13 @@ public:
   bool counting() const noexcept { return m_armed.load(std::memory_order_acquire); }
   //! The clicks played so far by the last count
   int clicked() const noexcept { return m_clicked.load(std::memory_order_relaxed); }
+  //! The level of its clicks, 0 - 1
+  float volume() const noexcept { return m_count.volume; }
+  //! The length of a beat of the last count, in frames
+  int64_t beatFrames() const noexcept { return m_count.beatFrames; }
+  //! How long the last count held the score, in frames, once it is over:
+  //! its beats, rounded up to whole buffers
+  int64_t heldFrames() const noexcept { return m_held.load(std::memory_order_acquire); }
 
   void startTick(const ossia::audio_tick_state& st) override;
   bool holds() const noexcept override { return m_holding; }

@@ -324,6 +324,49 @@ TEST_CASE("Passes go in the box the menu was opened on", "[recording][session][p
   });
 }
 
+TEST_CASE("Values recorded after a state play when they were recorded", "[recording][session][after]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    constexpr int64_t sec = 705600000;
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto& state = m.createState(scenar, scenar.startEvent().id(), 0.3);
+    // Recorded from 4 s to 8 s, the state at 0 s
+    Recording::AddressTake take;
+    take.address = State::Address{"x", {"y"}};
+    take.events = {{4 * sec, ossia::value{0.f}}, {6 * sec, ossia::value{0.5f}},
+                   {8 * sec, ossia::value{1.f}}};
+    take.startDate = 4 * sec;
+    take.endDate = 8 * sec;
+    Recording::CurveOptions opt;
+    opt.stepped = true;
+    auto* box = Recording::placeAddressTakesAfter(
+        m, scenar, state, {take}, Recording::AddressPlacement::Automations, opt);
+    REQUIRE(box);
+    m.commit();
+    CHECK(box->duration.defaultDuration() == TimeVal{8 * sec});
+    Automation::ProcessModel* autom{};
+    for(auto& p : box->processes)
+      if(auto* a = qobject_cast<Automation::ProcessModel*>(&p))
+        autom = a;
+    REQUIRE(autom);
+    // What it plays at a date of the box: x = (date + offset) / duration
+    const auto at = [&](int64_t date) {
+      const double x = double(date + autom->startOffset().impl)
+                       / double(autom->duration().impl);
+      for(auto* seg : autom->curve().sortedSegments())
+        if(x >= seg->start().x() && x <= seg->end().x())
+          return autom->min() + seg->valueAt(x) * (autom->max() - autom->min());
+      return -1.;
+    };
+    // At 7 s: what was recorded at 6 s, held; at 8 s: the last value
+    CHECK(at(7 * sec) == Catch::Approx(0.5).margin(0.01));
+    CHECK(at(5 * sec) == Catch::Approx(0.).margin(0.01));
+  });
+}
+
 TEST_CASE("A recording started while stopped starts playback and records", "[recording][session]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {

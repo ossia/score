@@ -167,6 +167,25 @@ Metronome::Metronome(ApplicationPlugin& plug)
   auto& set = app.settings<Settings::Model>();
   m_on->store(set.getMetronome());
   connect(&set, &Settings::Model::MetronomeChanged, this, [this](bool b) { m_on->store(b); });
+  // While playing, its clicks are made again in the new sound or level
+  const auto remake = [this] {
+    if(m_node)
+      started();
+  };
+  connect(&set, &Settings::Model::ClickSoundChanged, this, remake);
+  connect(&set, &Settings::Model::ClickVolumeChanged, this, remake);
+  connect(&set, &Settings::Model::ClickAccentChanged, this, remake);
+  // The Classic ticks are files of the library, decoded in the background:
+  // asked for now, so that they are there by the first playback, and played
+  // as soon as they are when playback started before
+  {
+    auto& audio = app.settings<Audio::Settings::Model>();
+    (void)Media::Metro::Model::classicSounds(audio.getRate());
+    connect(&audio, &Audio::Settings::Model::RateChanged, this, [](int rate) {
+      (void)Media::Metro::Model::classicSounds(rate);
+    });
+  }
+  Media::Metro::Model::onClassicSoundsChanged(this, remake);
 
   auto& exec = app.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
   connect(&exec, &Execution::ExecutionController::aboutToPlay, this, &Metronome::aboutToPlay);
@@ -308,6 +327,10 @@ void Metronome::aboutToPlay(const Scenario::IntervalModel& root, TimeVal date)
   c.sounds = soundsOf(soundOf(set), rate);
   c.channels = cueChannels(m_playing->context());
   c.volume = float(std::clamp(set.getClickVolume(), 0, 100)) / 100.f;
+  // At the level of the cue output, as what goes through it
+  if(auto* cue
+     = dynamic_cast<ossia::audio_parameter*>(cueOutput(m_playing->context())))
+    c.volume *= float(cue->m_gain);
   c.accent = set.getClickAccent();
   c.beatsPerBar = std::max(1, int(sig.upper));
   c.beats = std::clamp(set.getCountInBars(), 1, 16) * c.beatsPerBar;

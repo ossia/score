@@ -10,6 +10,8 @@
 
 #include <nano_observer.hpp>
 
+#include <functional>
+
 #include <score_plugin_media_export.h>
 
 #include <verdigris>
@@ -80,6 +82,14 @@ public:
    * Null while nothing is decoded; the execution then plays a built-in sound.
    */
   sound_set_ptr sounds(sound_kind kind, int rate) const;
+
+  //! The Classic kind's ticks, those of the user library, at the given rate;
+  //! null when the library does not have them
+  static sound_set_ptr classicSounds(int rate);
+  //! Calls `f` in `receiver`'s thread whenever the Classic ticks change, e.g.
+  //! once they are decoded, which starts when classicSounds() is first asked
+  static QMetaObject::Connection
+  onClassicSoundsChanged(QObject* receiver, std::function<void()> f);
 
   //! What sounds() returns changed: a file was chosen or is now decoded.
   //! Starts decoding a sound file, at the rate of the engine and outside of
