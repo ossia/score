@@ -31,6 +31,15 @@ ProcessModel::ProcessModel(
 void ProcessModel::init()
 {
   m_outlets.push_back(outlet.get());
+  connect(
+      this, &ProcessModel::notesChanged, this, &Process::ProcessModel::contentDurationChanged);
+  notes.added.connect<&ProcessModel::on_noteCountChanged>(*this);
+  notes.removed.connect<&ProcessModel::on_noteCountChanged>(*this);
+}
+
+void ProcessModel::on_noteCountChanged(const Note&)
+{
+  contentDurationChanged();
 }
 
 ProcessModel::~ProcessModel() { }

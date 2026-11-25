@@ -136,6 +136,10 @@ void NodeItem::createWithDecorations()
       &NodeItem::updateLabel);
 
   con(process, &Process::ProcessModel::loopsChanged, this, [&] { updateZoomRatio(); });
+  // Queued: a note being removed is still counted when it says so
+  connect(
+      &process, &Process::ProcessModel::contentDurationChanged, this,
+      [this] { updateZoomRatio(); }, Qt::QueuedConnection);
   connect(
       &Process::RecordArm::instance(), &Process::RecordArm::armedChanged, this,
       [this](const Process::Port* p, bool) {
@@ -1061,7 +1065,13 @@ void NodeItem::resizePresenter()
 
 void NodeItem::updateZoomRatio() const noexcept
 {
-  const auto dur = m_model.loops() ? m_model.loopDuration() : m_parentDuration;
+  // The process at its own length, from its own start: one loop, or what it
+  // holds (notes, points, a file), whatever the length of its box
+  TimeVal dur = m_parentDuration;
+  if(m_model.loops())
+    dur = m_model.loopDuration();
+  else if(const auto content = m_model.contentDuration(); content > TimeVal::zero())
+    dur = content;
   if(m_presenter)
   {
     m_presenter->on_zoomRatioChanged(dur.impl / m_contentSize.width());

@@ -65,6 +65,9 @@ void CurveProcessModel::setCurve(Model* newCurve)
   setCurve_impl();
 
   connect(m_curve, &Curve::Model::changed, this, &CurveProcessModel::curveChanged);
+  connect(
+      m_curve, &Curve::Model::changed, this,
+      &Process::ProcessModel::contentDurationChanged);
 
   m_curve->changed();
 }

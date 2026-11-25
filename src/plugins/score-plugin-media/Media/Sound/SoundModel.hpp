@@ -86,6 +86,7 @@ public:
   void setStretchMode(ossia::audio_stretch_mode);
 
   void on_mediaChanged();
+  TimeVal contentDuration() const noexcept override;
 
   void mapExternalFiles(Process::ExternalFileMap& map) override;
 
