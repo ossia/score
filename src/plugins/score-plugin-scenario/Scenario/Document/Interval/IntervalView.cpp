@@ -341,18 +341,21 @@ void IntervalView::dragLeaveEvent(QGraphicsSceneDragDropEvent* event)
 
 void IntervalView::dropEvent(QGraphicsSceneDragDropEvent* event)
 {
-  setDropTarget(false);
-  if(event->pos().x() <= this->m_defaultWidth && event->pos().y() <= 12.)
-  {
-    dropReceived(event->pos(), *event->mimeData());
-    update();
-
+  if(drop(event->pos(), *event->mimeData()))
     event->accept();
-  }
   else
-  {
     event->ignore();
-  }
+}
+
+bool IntervalView::drop(QPointF pos, const QMimeData& mime)
+{
+  setDropTarget(false);
+  update();
+  if(pos.x() > this->m_defaultWidth || pos.y() > 12.)
+    return false;
+  // What is dropped may remove this view: it is not used after
+  dropReceived(pos, mime);
+  return true;
 }
 }
 

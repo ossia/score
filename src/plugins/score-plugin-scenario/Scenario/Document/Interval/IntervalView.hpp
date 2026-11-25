@@ -110,6 +110,12 @@ protected:
   void dragLeaveEvent(QGraphicsSceneDragDropEvent* event) override;
   void dropEvent(QGraphicsSceneDragDropEvent* event) override;
 
+public:
+  //! What a drop at `pos` (in this item, or in its header) does
+  bool drop(QPointF pos, const QMimeData& mime);
+
+protected:
+
   QPainterPath shape() const override;
   QPainterPath opaqueArea() const override;
   bool contains(const QPointF&) const override;
