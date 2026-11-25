@@ -126,6 +126,8 @@ public:
 
   void positionChanged(QPointF p) E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, positionChanged, p)
   void sizeChanged(QSizeF p) E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, sizeChanged, p)
+  //! What contentDuration() returns may have changed
+  void contentDurationChanged() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, contentDurationChanged)
 
   PROPERTY(
       QPointF, position W_READ position W_WRITE setPosition W_NOTIFY positionChanged)

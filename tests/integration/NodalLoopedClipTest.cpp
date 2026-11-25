@@ -147,3 +147,63 @@ TEST_CASE(
                .epsilon(0.01));
   });
 }
+
+TEST_CASE(
+    "A take that does not loop is drawn in its node at its own length, not its box's",
+    "[integration][nodal][midi][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto presenter
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            *doc);
+    REQUIRE(presenter != nullptr);
+    auto& itv = static_cast<Scenario::ScenarioDocumentModel&>(doc->model().modelDelegate())
+                    .baseInterval();
+    presenter->setNodalMode(true);
+    spin(100);
+
+    auto& scene = presenter->view().scene();
+    auto nodal = nodalView(scene);
+    REQUIRE(nodal != nullptr);
+
+    QTemporaryDir dir;
+    const QString path = dir.path() + "/Take-take1.mid";
+    {
+      QFile f{path};
+      REQUIRE(f.open(QIODevice::WriteOnly));
+      f.write(four_bars());
+    }
+    QMimeData mime;
+    mime.setUrls({QUrl::fromLocalFile(path)});
+    nodal->on_drop(QPointF{300., 300.}, &mime);
+    spin(200);
+
+    Midi::ProcessModel* midi{};
+    for(auto& p : itv.processes)
+      if(auto m = qobject_cast<Midi::ProcessModel*>(&p))
+        midi = m;
+    REQUIRE(midi != nullptr);
+    REQUIRE(!midi->loops());
+    // Its notes last 8 s; its box is longer
+    const double content = static_cast<Process::ProcessModel*>(midi)->contentDuration().msec();
+    REQUIRE(content == Approx(8000.).margin(50.));
+    if(midi->duration().msec() < content + 1000.)
+    {
+      midi->setParentDuration(ExpandMode::GrowShrink, TimeVal::fromMsecs(3. * content));
+      spin(100);
+    }
+    REQUIRE(midi->duration().msec() > content + 1000.);
+
+    auto view = midiView(scene);
+    REQUIRE(view != nullptr);
+    // The node is the notes, from the first to the last: the whole process
+    // is as many node widths as it is longer than them
+    const double node_w = view->boundingRect().width();
+    REQUIRE(node_w > 0.);
+    CHECK(
+        view->defaultWidth()
+        == Approx(node_w * midi->duration().msec() / content).epsilon(0.01));
+  });
+}

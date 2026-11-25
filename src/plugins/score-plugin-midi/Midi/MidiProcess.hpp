@@ -30,6 +30,7 @@ public:
   }
 
   void init();
+  void on_noteCountChanged(const Note&);
 
   ~ProcessModel() override;
 

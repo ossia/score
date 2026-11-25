@@ -352,6 +352,7 @@ void ProcessModel::setNativeTempo(double t)
   {
     m_nativeTempo = t;
     nativeTempoChanged(t);
+    contentDurationChanged();
   }
 }
 
@@ -361,6 +362,7 @@ void ProcessModel::setStretchMode(ossia::audio_stretch_mode t)
   {
     m_mode = t;
     stretchModeChanged(t);
+    contentDurationChanged();
   }
 }
 
@@ -373,6 +375,19 @@ void ProcessModel::on_mediaChanged()
   }
 
   fileChanged();
+  contentDurationChanged();
+}
+
+TimeVal ProcessModel::contentDuration() const noexcept
+{
+  if(!m_file || m_file->sampleRate() <= 0 || m_file->samples() <= 0)
+    return TimeVal::zero();
+  const double seconds = double(m_file->samples()) / m_file->sampleRate();
+  // Stretched, a file plays its bars in the bars of the score
+  const double tempo = m_mode == ossia::audio_stretch_mode::None || nativeTempo() <= 0.
+                           ? ossia::root_tempo
+                           : nativeTempo();
+  return TimeVal::fromMsecs(1000. * seconds * tempo / ossia::root_tempo);
 }
 
 void ProcessModel::init()
