@@ -23,6 +23,7 @@
 
 #include <core/application/MinimalApplication.hpp>
 #include <core/document/Document.hpp>
+#include <score_test/DocumentIds.hpp>
 #include <core/presenter/DocumentManager.hpp>
 
 #include <ossia/context.hpp>
@@ -178,6 +179,7 @@ struct document_closer
     QApplication::processEvents();
     flush_deferred_deletes();
     delete_stray_dialogs();
+    remove_created_takes();
   }
 
   // A dialog without a parent (the local device's "port taken" warning, which
