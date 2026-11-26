@@ -2,6 +2,8 @@
 
 // Document construction helpers for score tests.
 
+#include <score_test/DocumentIds.hpp>
+
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
 #include <core/presenter/DocumentManager.hpp>
@@ -23,10 +25,14 @@ inline score::Document* new_document(const score::GUIApplicationContext& ctx)
   SCORE_ASSERT(!delegates.empty());
 
   auto doc
-      = ctx.docManager.newDocument(ctx, Id<score::DocumentModel>{}, *delegates.begin());
+      = ctx.docManager.newDocument(
+          ctx, Id<score::DocumentModel>{new_document_id()}, *delegates.begin());
 
-  QApplication::processEvents();
-  QApplication::processEvents();
+  // Showing the document asks the transport to stop, through queued
+  // connections that queue others: all of it is delivered before the test
+  // plays anything.
+  for(int i = 0; i < 8; i++)
+    QApplication::processEvents();
   return doc;
 }
 
