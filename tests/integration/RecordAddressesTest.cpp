@@ -36,6 +36,8 @@
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Palette/ScenarioPoint.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 
 #include <Automation/AutomationModel.hpp>
 #include <Engine/ApplicationPlugin.hpp>
@@ -43,6 +45,8 @@
 #include <Media/Sound/SoundModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Midi/MidiProcess.hpp>
+#include <libremidi/reader.hpp>
+#include <Patternist/PatternModel.hpp>
 #include <Midi/MidiNote.hpp>
 #include <Protocols/MIDI/MIDIProtocolFactory.hpp>
 #include <Protocols/MIDI/MIDISpecificSettings.hpp>
@@ -63,6 +67,9 @@
 #include <Execution/ExecutionController.hpp>
 #include <Recording/ApplicationPlugin.hpp>
 #include <Recording/Session/RecordMenus.hpp>
+#include <Scenario/Application/ScenarioApplicationPlugin.hpp>
+#include <Scenario/Execution/ScenarioExecution.hpp>
+#include <functional>
 #include <Recording/Record/RecordTools.hpp>
 #include <Recording/Engine/Metronome.hpp>
 #include <ossia/dataflow/graph/graph_interface.hpp>
@@ -84,6 +91,17 @@
 #include <QMenu>
 #include <Media/Metro/MetroNode.hpp>
 #include <Media/Metro/MetroModel.hpp>
+#include <State/Expression.hpp>
+#include <Protocols/OSC/OSCSpecificSettings.hpp>
+#include <Device/Protocol/ProtocolList.hpp>
+#include <Recording/Session/RecordMenus.hpp>
+#include <QMenu>
+#include <QUdpSocket>
+#include <QToolButton>
+#include <QSpinBox>
+#include <QFocusEvent>
+#include <QWidgetAction>
+#include <cstring>
 #include <QSlider>
 #include <QWidgetAction>
 #include <Recording/Session/RecordSession.hpp>
@@ -1766,6 +1784,1262 @@ TEST_CASE("An outlet goes on writing to its address while watched, by one tap or
   });
 }
 
+TEST_CASE("A box started by a trigger quantized to the bar starts on the bar line, to the sample", "[execution][trigger][quantized]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const int rate = ctx.settings<Audio::Settings::Model>().getRate();
+    const QString tone = dir.filePath("dc.wav");
+    write_dc(tone, rate, rate * 20, 0.5f);
+
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& root = score::test::base_interval(*doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    auto& devs = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    auto* audio = devs.list().audioDevice();
+    REQUIRE(audio);
+    const State::Address out{audio->name(), {"out", "main"}};
+
+    // A box that waits for its trigger, quantized to the bar; then a sound
+    Scenario::IntervalModel* waiting{};
+    Scenario::IntervalModel* box{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+      waiting = &m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(500), 0.1});
+      box = &m.createIntervalAfter(
+          scenar, waiting->endState(), {TimeVal::fromMsecs(12000), 0.1});
+      REQUIRE(m.createProcessInNewSlot(
+          *box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), tone));
+      m.commit();
+    }
+    waiting->duration.setRigid(false);
+    waiting->duration.setMinNull(true);
+    waiting->duration.setMaxInfinite(true);
+    auto& sync = Scenario::endTimeSync(*waiting, scenar);
+    sync.setActive(true);
+    sync.setMusicalSync(1.);
+
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+    engine.execution().request_play_global(true);
+    REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+
+    // What reaches the main output, dated on the document
+    Recording::RecordOptions opt;
+    opt.target = Recording::RecordOptions::Target::FileOnly;
+    Recording::RecordSession heard{doc->context(), opt};
+    REQUIRE(heard.addAddress(out));
+    heard.placeInBox(root, Recording::AddressPlacement::Automations, {});
+    bool done = false;
+    QObject::connect(&heard, &Recording::RecordSession::finished, [&] { done = true; });
+    REQUIRE(heard.start());
+
+    // Triggered in the middle of a bar: 120 in 4/4, a bar lasts 2 s
+    REQUIRE(spin_until([&] {
+      const double ms = engine.execution().execution_time().msec();
+      return ms > 2700. && ms < 3300.;
+    }, 6000));
+    sync.triggeredByGui();
+    spin(2600);
+    heard.stop();
+    REQUIRE(spin_until([&] { return done; }));
+    engine.execution().request_stop();
+    spin(300);
+
+    REQUIRE(heard.takes().size() == 1);
+    const auto& take = heard.takes()[0];
+    unsigned int ch{}, sr{};
+    drwav_uint64 frames{};
+    float* data = drwav_open_file_and_read_pcm_frames_f32(
+        take.file.toUtf8().constData(), &ch, &sr, &frames, nullptr);
+    REQUIRE(data);
+    REQUIRE(ch >= 1);
+    // The first frame of the sound
+    drwav_uint64 first = frames;
+    for(drwav_uint64 i = 0; i < frames && first == frames; i++)
+      if(data[i * ch] != 0.f)
+        first = i;
+    drwav_free(data, nullptr);
+    REQUIRE(first < frames);
+    const double started = take.startDate / 705600000. + double(first) / sr;
+    INFO("the sound starts at " << started << " s, frame " << first << " of the take from "
+                                << take.startDate / 705600000. << " s");
+    // On the bar line at 4 s: within two frames (the sound fades in from 0)
+    CHECK(std::abs(started - 4.) <= 2. / sr);
+  });
+}
+
+namespace
+{
+//! When the first and last samples of a constant sound in a box reach the main
+//! output, and when it was asked to start, in seconds of the document's own
+//! time: at a speed of 0.5, a second of it lasts two of the sound card's
+struct HeardSpan
+{
+  double asked{-1.};
+  double first{-1.};
+  double last{-1.};
+};
+
+//! `build` makes the box, with the sound in it, in a new document; `ask`
+//! starts it while playing, in the middle of the second bar (120 in 4/4: a bar
+//! lasts 2 s); `stop`, if given, is called 1.6 s later
+HeardSpan heardSpan(
+    const score::GUIApplicationContext& ctx,
+    std::function<Scenario::IntervalModel*(score::Document&, const QString&)> build,
+    std::function<void(score::Document&, Scenario::IntervalModel&)> ask,
+    std::function<void(score::Document&, Scenario::IntervalModel&)> stop = {},
+    double speed = 1.)
+{
+  HeardSpan res;
+  // Waits, in the time of the sound card
+  const auto wall = [speed](int ms) { return int(ms / speed); };
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const int rate = ctx.settings<Audio::Settings::Model>().getRate();
+  const QString tone = dir.filePath("dc.wav");
+  write_dc(tone, rate, rate * 20, 0.5f);
+
+  auto* doc = score::test::new_document(ctx);
+  REQUIRE(doc);
+  auto& root = score::test::base_interval(*doc);
+  auto* box = build(*doc, tone);
+  REQUIRE(box);
+  auto& devs = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+  auto* audio = devs.list().audioDevice();
+  REQUIRE(audio);
+  const State::Address out{audio->name(), {"out", "main"}};
+
+  auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+  auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+  root.duration.setSpeed(speed);
+  engine.execution().request_play_global(true);
+  REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+
+  Recording::RecordOptions opt;
+  opt.target = Recording::RecordOptions::Target::FileOnly;
+  Recording::RecordSession heard{doc->context(), opt};
+  REQUIRE(heard.addAddress(out));
+  heard.placeInBox(root, Recording::AddressPlacement::Automations, {});
+  bool done = false;
+  QObject::connect(&heard, &Recording::RecordSession::finished, [&] { done = true; });
+  REQUIRE(heard.start());
+
+  REQUIRE(spin_until([&] {
+    const double ms = engine.execution().execution_time().msec();
+    return ms > 2700. && ms < 3300.;
+  }, wall(6000)));
+  // Playing at the speed asked, not one rounded by the transport's slider
+  CHECK(root.duration.speed() == speed);
+  res.asked = engine.execution().execution_time().msec() / 1000.;
+  ask(*doc, *box);
+  spin(wall(1600));
+  if(stop)
+  {
+    stop(*doc, *box);
+    spin(wall(2600));
+  }
+  else
+  {
+    spin(wall(1000));
+  }
+  heard.stop();
+  REQUIRE(spin_until([&] { return done; }));
+  engine.execution().request_stop();
+  spin(300);
+
+  REQUIRE(heard.takes().size() == 1);
+  const auto& take = heard.takes()[0];
+  unsigned int ch{}, sr{};
+  drwav_uint64 frames{};
+  float* data = drwav_open_file_and_read_pcm_frames_f32(
+      take.file.toUtf8().constData(), &ch, &sr, &frames, nullptr);
+  REQUIRE(data);
+  REQUIRE(ch >= 1);
+  drwav_uint64 first = frames, last = frames;
+  for(drwav_uint64 i = 0; i < frames; i++)
+    if(data[i * ch] != 0.f)
+    {
+      if(first == frames)
+        first = i;
+      last = i;
+    }
+  drwav_free(data, nullptr);
+  REQUIRE(first < frames);
+  const double from = take.startDate / 705600000.;
+  res.first = from + double(first) / sr * speed;
+  // The sample after the last one heard: where it stopped
+  res.last = from + double(last + 1) / sr * speed;
+  return res;
+}
+
+//! A grid of `rate` points per bar at 120 in 4/4, from the start of the document
+double gridOf(double rate)
+{
+  return 2. / rate;
+}
+
+//! Within two samples of a point of the grid, at the document's speed
+bool onGrid(double t, double rate, int sr, double speed = 1.)
+{
+  const double g = gridOf(rate);
+  return std::abs(t - g * std::round(t / g)) <= 2. / sr * speed;
+}
+
+//! Arbitrary speeds, slower and faster, none of them a simple ratio
+constexpr double odd_speeds[]{0.63256, 1.37719, 0.4115, 1.9031, 0.89};
+
+//! A box with a sound, after a dot: nothing before it
+Scenario::IntervalModel* floatingBox(score::Document& doc, const QString& tone)
+{
+  auto& scenar = score::test::base_scenario(doc);
+  Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc.context()};
+  auto [ts, ev, st] = m.createDot(scenar, {TimeVal::fromMsecs(500), 0.4});
+  auto* box = &m.createIntervalAfter(scenar, st.id(), {TimeVal::fromMsecs(12000), 0.4});
+  m.createProcessInNewSlot(
+      *box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), tone);
+  m.commit();
+  return box;
+}
+}
+
+TEST_CASE("A box with nothing before its trigger starts on the next point of its quantization, to the sample", "[execution][trigger][quantized][floating]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    const int sr = ctx.settings<Audio::Settings::Model>().getRate();
+    // Per bar: a bar, half, quarter, eighth notes, two bars; none
+    for(double rate : {1., 2., 4., 8., 0.5, 0.})
+    {
+      INFO("quantized to " << rate << " per bar");
+      const auto span = heardSpan(
+          ctx,
+          [&](score::Document& doc, const QString& tone) {
+        auto* box = floatingBox(doc, tone);
+        auto& sync = Scenario::startTimeSync(*box, score::test::base_scenario(doc));
+        sync.setStartPoint(true);
+        sync.setActive(true);
+        sync.setMusicalSync(rate);
+        return box;
+          },
+          [](score::Document& doc, Scenario::IntervalModel& box) {
+        Scenario::startTimeSync(box, score::test::base_scenario(doc)).triggeredByGui();
+          });
+      INFO("asked at " << span.asked << " s, heard from " << span.first << " s");
+      CHECK(span.first >= span.asked - 0.02);
+      if(rate > 0.)
+      {
+        CHECK(onGrid(span.first, rate, sr));
+        CHECK(span.first - span.asked <= gridOf(rate) + 0.03);
+      }
+      else
+      {
+        // As soon as it can: in the next buffers
+        CHECK(span.first - span.asked <= 0.06);
+      }
+    }
+  });
+}
+
+TEST_CASE("A box after a trigger starts on the next point of its quantization, whatever its rate", "[execution][trigger][quantized][rates]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    const int sr = ctx.settings<Audio::Settings::Model>().getRate();
+    for(double rate : {2., 4., 8., 0.5})
+    {
+      INFO("quantized to " << rate << " per bar");
+      const auto span = heardSpan(
+          ctx,
+          [&](score::Document& doc, const QString& tone) {
+        auto& scenar = score::test::base_scenario(doc);
+        Scenario::IntervalModel* waiting{};
+        Scenario::IntervalModel* box{};
+        {
+          Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc.context()};
+          auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+          waiting = &m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(500), 0.1});
+          box = &m.createIntervalAfter(
+              scenar, waiting->endState(), {TimeVal::fromMsecs(12000), 0.1});
+          m.createProcessInNewSlot(
+              *box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), tone);
+          m.commit();
+        }
+        waiting->duration.setRigid(false);
+        waiting->duration.setMinNull(true);
+        waiting->duration.setMaxInfinite(true);
+        auto& sync = Scenario::endTimeSync(*waiting, scenar);
+        sync.setActive(true);
+        sync.setMusicalSync(rate);
+        return box;
+          },
+          [](score::Document& doc, Scenario::IntervalModel& box) {
+        Scenario::startTimeSync(box, score::test::base_scenario(doc)).triggeredByGui();
+          });
+      INFO("asked at " << span.asked << " s, heard from " << span.first << " s");
+      CHECK(span.first >= span.asked - 0.02);
+      CHECK(onGrid(span.first, rate, sr));
+      CHECK(span.first - span.asked <= gridOf(rate) + 0.03);
+    }
+  });
+}
+
+TEST_CASE("The play and stop buttons of a quantized box act on the next point of its quantization, to the sample", "[execution][quantized][play-button]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    const int sr = ctx.settings<Audio::Settings::Model>().getRate();
+    auto& execution = ctx.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>().execution();
+    for(double rate : {1., 4., 0.})
+    {
+      INFO("quantized to " << rate << " per bar");
+      const auto span = heardSpan(
+          ctx,
+          [&](score::Document& doc, const QString& tone) {
+        auto* box = floatingBox(doc, tone);
+        box->setQuantizationRate(rate);
+        return box;
+          },
+          [&](score::Document&, Scenario::IntervalModel& box) { execution.playInterval(&box); },
+          [&](score::Document&, Scenario::IntervalModel& box) { execution.stopInterval(&box); });
+      INFO("asked at " << span.asked << " s, heard from " << span.first << " s to " << span.last << " s");
+      CHECK(span.first >= span.asked - 0.02);
+      if(rate > 0.)
+      {
+        CHECK(onGrid(span.first, rate, sr));
+        CHECK(onGrid(span.last, rate, sr));
+        CHECK(span.first - span.asked <= gridOf(rate) + 0.03);
+      }
+      else
+      {
+        CHECK(span.first - span.asked <= 0.06);
+      }
+    }
+  });
+}
+
+namespace
+{
+//! A box after a box waiting for its trigger, quantized; the waiting one at
+//! `speed` of its own
+Scenario::IntervalModel*
+afterTrigger(score::Document& doc, const QString& tone, double rate, double speed)
+{
+  auto& scenar = score::test::base_scenario(doc);
+  Scenario::IntervalModel* waiting{};
+  Scenario::IntervalModel* box{};
+  {
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc.context()};
+    auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+    waiting = &m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(500), 0.1});
+    box = &m.createIntervalAfter(scenar, waiting->endState(), {TimeVal::fromMsecs(12000), 0.1});
+    m.createProcessInNewSlot(
+        *box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), tone);
+    m.commit();
+  }
+  waiting->duration.setRigid(false);
+  waiting->duration.setMinNull(true);
+  waiting->duration.setMaxInfinite(true);
+  waiting->duration.setSpeed(speed);
+  auto& sync = Scenario::endTimeSync(*waiting, scenar);
+  sync.setActive(true);
+  sync.setMusicalSync(rate);
+  return box;
+}
+
+void triggerStart(score::Document& doc, Scenario::IntervalModel& box)
+{
+  Scenario::startTimeSync(box, score::test::base_scenario(doc)).triggeredByGui();
+}
+}
+
+TEST_CASE("Quantized starts and stops land on their point at any speed of the document", "[execution][quantized][speed]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    const int sr = ctx.settings<Audio::Settings::Model>().getRate();
+    auto& execution = ctx.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>().execution();
+    for(double speed : odd_speeds)
+    {
+      for(double rate : {1., 4., 0.5})
+      {
+        INFO("document at " << speed << ", quantized to " << rate << " per bar");
+        // A box with nothing before its trigger
+        {
+          INFO("trigger with nothing before it");
+          const auto span = heardSpan(
+              ctx,
+              [&](score::Document& doc, const QString& tone) {
+            auto* box = floatingBox(doc, tone);
+            auto& sync = Scenario::startTimeSync(*box, score::test::base_scenario(doc));
+            sync.setStartPoint(true);
+            sync.setActive(true);
+            sync.setMusicalSync(rate);
+            return box;
+              },
+              triggerStart, {}, speed);
+          INFO("asked at " << span.asked << ", heard from " << span.first);
+          CHECK(onGrid(span.first, rate, sr, speed));
+          CHECK(span.first >= span.asked - 0.02);
+          CHECK(span.first - span.asked <= gridOf(rate) + 0.05);
+        }
+        // A box after a trigger, the box before it running
+        {
+          INFO("trigger after a box");
+          const auto span = heardSpan(
+              ctx,
+              [&](score::Document& doc, const QString& tone) {
+            return afterTrigger(doc, tone, rate, 1.);
+              },
+              triggerStart, {}, speed);
+          INFO("asked at " << span.asked << ", heard from " << span.first);
+          CHECK(onGrid(span.first, rate, sr, speed));
+          CHECK(span.first >= span.asked - 0.02);
+          CHECK(span.first - span.asked <= gridOf(rate) + 0.05);
+        }
+      }
+      // The play and stop buttons
+      for(double rate : {1., 4.})
+      {
+        INFO("document at " << speed << ", buttons quantized to " << rate << " per bar");
+        const auto span = heardSpan(
+            ctx,
+            [&](score::Document& doc, const QString& tone) {
+          auto* box = floatingBox(doc, tone);
+          box->setQuantizationRate(rate);
+          return box;
+            },
+            [&](score::Document&, Scenario::IntervalModel& box) { execution.playInterval(&box); },
+            [&](score::Document&, Scenario::IntervalModel& box) { execution.stopInterval(&box); },
+            speed);
+        INFO("asked at " << span.asked << ", heard from " << span.first << " to " << span.last);
+        CHECK(onGrid(span.first, rate, sr, speed));
+        CHECK(onGrid(span.last, rate, sr, speed));
+        CHECK(span.first >= span.asked - 0.02);
+      }
+    }
+  });
+}
+
+TEST_CASE("A box after a quantized trigger starts on its point whatever the speed of the box before it", "[execution][quantized][speed][before]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    const int sr = ctx.settings<Audio::Settings::Model>().getRate();
+    for(double speed : odd_speeds)
+    {
+      for(double rate : {1., 4.})
+      {
+        INFO("the box before at " << speed << ", quantized to " << rate << " per bar");
+        const auto span = heardSpan(
+            ctx,
+            [&](score::Document& doc, const QString& tone) {
+          return afterTrigger(doc, tone, rate, speed);
+            },
+            triggerStart);
+        INFO("asked at " << span.asked << ", heard from " << span.first);
+        CHECK(onGrid(span.first, rate, sr));
+        CHECK(span.first >= span.asked - 0.02);
+        CHECK(span.first - span.asked <= gridOf(rate) + 0.03);
+      }
+    }
+  });
+}
+
+TEST_CASE("A pattern in a box started by a trigger quantized to the bar plays its first step", "[execution][trigger][quantized][pattern]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+
+    Scenario::IntervalModel* waiting{};
+    Scenario::IntervalModel* box{};
+    Patternist::ProcessModel* pattern{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+      waiting = &m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(500), 0.1});
+      box = &m.createIntervalAfter(
+          scenar, waiting->endState(), {TimeVal::fromMsecs(12000), 0.1});
+      pattern = static_cast<Patternist::ProcessModel*>(m.createProcessInNewSlot(
+          *box, Metadata<ConcreteKey_k, Patternist::ProcessModel>::get(), {}));
+      m.commit();
+    }
+    REQUIRE(pattern);
+    // The pattern it comes with: a kick (36) on its first step
+    REQUIRE(pattern->patterns().size() >= 1);
+    waiting->duration.setRigid(false);
+    waiting->duration.setMinNull(true);
+    waiting->duration.setMaxInfinite(true);
+    auto& sync = Scenario::endTimeSync(*waiting, scenar);
+    sync.setActive(true);
+    sync.setMusicalSync(1.);
+
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+    engine.execution().request_play_global(true);
+    REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+
+    // Its notes, dated in the box, from when the box starts
+    Recording::RecordOptions opt;
+    opt.target = Recording::RecordOptions::Target::FileOnly;
+    Recording::RecordSession played{doc->context(), opt};
+    REQUIRE(played.addSource(*pattern->outlet));
+    bool done = false;
+    QObject::connect(&played, &Recording::RecordSession::finished, [&] { done = true; });
+    REQUIRE(played.start());
+
+    REQUIRE(spin_until([&] {
+      const double ms = engine.execution().execution_time().msec();
+      return ms > 2700. && ms < 3300.;
+    }, 6000));
+    sync.triggeredByGui();
+    // To the bar line at 4 s, then a bar of the pattern
+    spin(3200);
+    played.stop();
+    REQUIRE(spin_until([&] { return done; }));
+    engine.execution().request_stop();
+    spin(300);
+
+    REQUIRE(played.takes().size() == 1);
+    const auto& take = played.takes()[0];
+    CHECK(take.startDate == 0);
+    QFile f{take.file};
+    REQUIRE(f.open(QIODevice::ReadOnly));
+    const QByteArray bytes = f.readAll();
+    libremidi::reader r;
+    std::vector<uint8_t> raw(bytes.begin(), bytes.end());
+    REQUIRE(r.parse(raw) != libremidi::reader::invalid);
+    REQUIRE(r.tracks.size() == 1);
+    // Ticks of the kicks: 480 to the quarter, a step of the pattern is 120
+    std::vector<int> kicks;
+    int tick = 0;
+    for(const auto& ev : r.tracks[0])
+    {
+      tick += ev.tick;
+      if(ev.m.get_message_type() == libremidi::message_type::NOTE_ON && ev.m.bytes[2] > 0
+         && ev.m.bytes[1] == 36)
+        kicks.push_back(tick);
+    }
+    INFO("kicks at " << [&] {
+      std::string t;
+      for(int k : kicks)
+        t += std::to_string(k) + " ";
+      return t;
+    }());
+    REQUIRE(kicks.size() >= 3);
+    // Steps 0, 4, 6, 8 of the pattern
+    CHECK(kicks[0] <= 1);
+    CHECK(std::abs(kicks[1] - 480) <= 1);
+    CHECK(std::abs(kicks[2] - 720) <= 1);
+  });
+}
+
+TEST_CASE("The Record menu of an element of a scenario records into it, or after it", "[recording][menus][target]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Scenario::IntervalModel* box{};
+    Scenario::StateModel* from{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      from = &m.createState(scenar, scenar.startEvent().id(), 0.3);
+      box = &m.createIntervalAfter(scenar, from->id(), {TimeVal::fromMsecs(2000), 0.3});
+      m.commit();
+    }
+    auto& end_state = Scenario::endState(*box, scenar);
+    auto& end_event = Scenario::parentEvent(end_state, scenar);
+    auto& end_sync = Scenario::parentTimeSync(end_event, scenar);
+
+    const auto target_of = [&](const IdentifiedObjectAbstract* obj) {
+      Recording::RecordMenuTarget t;
+      t.scenario = &scenar;
+      Selection sel;
+      sel.append(obj);
+      Recording::targetOfSelection(scenar, sel, t);
+      return t;
+    };
+    CHECK(target_of(box).box == box);
+    CHECK(target_of(box).after == nullptr);
+    CHECK(target_of(&end_state).after == &end_state);
+    CHECK(target_of(&end_event).after == &end_state);
+    CHECK(target_of(&end_sync).after == &end_state);
+    CHECK(target_of(&end_sync).box == nullptr);
+
+    // Nothing selected, or two things: the point where the menu opened
+    Recording::RecordMenuTarget none;
+    Recording::targetOfSelection(scenar, Selection{}, none);
+    CHECK(!none.box);
+    CHECK(!none.after);
+    Selection two;
+    two.append(box);
+    two.append(&end_state);
+    Recording::RecordMenuTarget both;
+    Recording::targetOfSelection(scenar, two, both);
+    CHECK(!both.box);
+    CHECK(!both.after);
+  });
+}
+
+TEST_CASE("Addresses recorded after a state go into a new box from it, or from a new state of its event", "[recording][addresses][after]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Addresses dev{ctx, *doc};
+    const auto x = dev.add("ax", 0.f);
+    spin(100);
+
+    // A state at 1 s with nothing after it, and the box before it
+    Scenario::IntervalModel* before{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& s0 = m.createState(scenar, scenar.startEvent().id(), 0.3);
+      before = &m.createIntervalAfter(scenar, s0.id(), {TimeVal::fromMsecs(1000), 0.3});
+      m.commit();
+    }
+    auto& state = Scenario::endState(*before, scenar);
+    auto& rec = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+
+    const auto record_after = [&](const Scenario::StateModel& st) {
+      Recording::RecordOptions opt;
+      opt.start = Recording::RecordOptions::Start::FirstEvent;
+      auto* session = rec.recordAddresses(
+          scenar, {}, {x}, Recording::AddressPlacement::Automations, opt, &st);
+      REQUIRE(session);
+      bool finished = false;
+      QPointer<Scenario::IntervalModel> placed;
+      QObject::connect(session, &Recording::RecordSession::finished, [&] {
+        finished = true;
+        placed = session->placedBox();
+      });
+      // Playback starts from the state with the first value
+      for(int i = 0; i < 12; i++)
+      {
+        dev.push(x, float(i) / 12.f);
+        spin(100);
+      }
+      CHECK(exec.isPlaying());
+      rec.stopSession();
+      REQUIRE(spin_until([&] { return finished; }));
+      engine.execution().request_stop();
+      spin(300);
+      return placed;
+    };
+
+    const auto boxes = scenar.intervals.size();
+    auto first = record_after(state);
+    REQUIRE(first);
+    CHECK(scenar.intervals.size() == boxes + 1);
+    // Right after the state
+    CHECK(&Scenario::startState(*first, scenar) == &state);
+    CHECK(std::abs(first->date().msec() - 1000.) < 1.);
+    CHECK(automations(*first).size() == 1);
+    CHECK(first->duration.defaultDuration().msec() > 500.);
+
+    // The state has a box after it now: the next one starts from a new state
+    // of the same event
+    auto second = record_after(state);
+    REQUIRE(second);
+    CHECK(scenar.intervals.size() == boxes + 2);
+    auto& start2 = Scenario::startState(*second, scenar);
+    CHECK(&start2 != &state);
+    CHECK(start2.eventId() == state.eventId());
+    CHECK(std::abs(second->date().msec() - 1000.) < 1.);
+    CHECK(automations(*second).size() == 1);
+
+    // One step each
+    doc->commandStack().undo();
+    CHECK(scenar.intervals.size() == boxes + 1);
+    CHECK(Scenario::parentEvent(state, scenar).states().size() == 1);
+  });
+}
+
+TEST_CASE("The count-in's menu sets how it clicks, and a recording counted in for two bars waits two bars", "[recording][countin][menu]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    struct Restore
+    {
+      Recording::Settings::Model& s;
+      int bars{s.getCountInBars()};
+      QString sound{s.getClickSound()};
+      int volume{s.getClickVolume()};
+      bool accent{s.getClickAccent()};
+      ~Restore()
+      {
+        s.setCountInBars(bars);
+        s.setClickSound(sound);
+        s.setClickVolume(volume);
+        s.setClickAccent(accent);
+      }
+    } restore{ctx.settings<Recording::Settings::Model>()};
+    auto& settings = restore.s;
+    auto& plug = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+
+    QMenu menu;
+    Recording::addCountInEntries(menu, ctx);
+    const auto tree = menuTree(menu);
+    INFO(tree.join("\n").toStdString());
+    {
+      const bool metro = settings.getMetronome();
+      const bool on_play = settings.getCountInOnPlay();
+      REQUIRE(actionAt(menu, "Metronome"));
+      actionAt(menu, "Metronome")->trigger();
+      CHECK(settings.getMetronome() == !metro);
+      REQUIRE(actionAt(menu, "Count in before playback"));
+      actionAt(menu, "Count in before playback")->trigger();
+      CHECK(settings.getCountInOnPlay() == !on_play);
+      settings.setMetronome(metro);
+      settings.setCountInOnPlay(on_play);
+    }
+    REQUIRE(actionAt(menu, "Count-in/2 bars"));
+    actionAt(menu, "Count-in/2 bars")->trigger();
+    CHECK(settings.getCountInBars() == 2);
+    REQUIRE(actionAt(menu, "Sound/Beep"));
+    actionAt(menu, "Sound/Beep")->trigger();
+    CHECK(settings.getClickSound() == Recording::Settings::ClickSounds{}.beep);
+    // How the metronome and the count-in both click: not in the count-in's menu
+    CHECK(!actionAt(menu, "Count-in/Sound/Beep"));
+    CHECK(!actionAt(menu, "Sound/Cowbell"));
+    auto* accent = actionAt(menu, "Accent the first beat");
+    REQUIRE(accent);
+    accent->setChecked(!settings.getClickAccent());
+    QSlider* slider = menu.findChild<QSlider*>();
+    REQUIRE(slider);
+    slider->setValue(40);
+    CHECK(settings.getClickVolume() == 40);
+
+    // What a recording started from the settings does
+    const auto o = plug.defaultOptions();
+    CHECK(o.click.bars == 2);
+    CHECK(o.click.sound == int(Media::Metro::Beep));
+    CHECK(o.click.volume == Catch::Approx(0.4f));
+    CHECK(o.click.accent == settings.getClickAccent());
+    {
+      // The most channels of an audio take
+      const int most = settings.getMaxChannels();
+      settings.setMaxChannels(100);
+      CHECK(plug.defaultOptions().maxChannels == 100);
+      settings.setMaxChannels(most);
+    }
+
+    // Counted in for two bars while playing: it starts on a bar line two bars
+    // after it was asked, at least
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Process::ProcessModel* sound{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+      auto& box = m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(30000), 0.1});
+      sound = m.createProcessInNewSlot(
+          box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), {});
+      m.commit();
+    }
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+    engine.execution().request_play_global(true);
+    REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+    spin(2300);
+    auto opt = o;
+    opt.startRate = 1.;
+    opt.countIn = true;
+    opt.target = Recording::RecordOptions::Target::FileOnly;
+    Recording::RecordSession session{doc->context(), opt};
+    REQUIRE(session.addSource(*sound->outlets()[0]));
+    bool finished = false;
+    QObject::connect(&session, &Recording::RecordSession::finished, [&] { finished = true; });
+    const double asked = engine.execution().execution_time().msec();
+    REQUIRE(session.start());
+    REQUIRE(spin_until([&] { return session.running() && !session.waiting(); }, 9000));
+    const int beats = session.countInBeats();
+    spin(300);
+    session.stop();
+    REQUIRE(spin_until([&] { return finished; }));
+    engine.execution().request_stop();
+    spin(300);
+    REQUIRE(session.takes().size() == 1);
+    const double started = session.takes()[0].startDate / 705600.;
+    INFO("asked at " << asked << " ms, started at " << started << " ms, " << beats << " beats");
+    // 120 in 4/4: two bars are 4 s; the box starts at 0, so do its bars
+    CHECK(started >= asked + 4000. - 30.);
+    CHECK(started < asked + 6000. + 30.);
+    // On a bar line: a whole number of bars, to a millisecond either side
+    CHECK(std::abs(started - 2000. * std::round(started / 2000.)) < 1.);
+    CHECK(beats >= 8);
+    CHECK(beats <= 13);
+  });
+}
+
+TEST_CASE("The takes of a process go into the box the menu was opened on, or into a new box after its state", "[recording][menus][target][ports]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Process::ProcessModel* sound{};
+    Scenario::IntervalModel* source{};
+    Scenario::IntervalModel* other{};
+    Scenario::IntervalModel* shortBox{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& a = m.createState(scenar, scenar.startEvent().id(), 0.1);
+      source = &m.createIntervalAfter(scenar, a.id(), {TimeVal::fromMsecs(30000), 0.1});
+      sound = m.createProcessInNewSlot(
+          *source, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), {});
+      // Starting 1 s into the document
+      auto [ts, ev, st] = m.createDot(scenar, {TimeVal::fromMsecs(1000), 0.5});
+      other = &m.createIntervalAfter(scenar, st.id(), {TimeVal::fromMsecs(20000), 0.5});
+      auto& c = m.createState(scenar, scenar.startEvent().id(), 0.8);
+      shortBox = &m.createIntervalAfter(scenar, c.id(), {TimeVal::fromMsecs(500), 0.8});
+      m.commit();
+    }
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+
+    struct Result
+    {
+      double start{};
+      double offset{};
+      Scenario::IntervalModel* box{};
+      //! Where it was shown while recording, from when
+      const QObject* liveBox{};
+      double liveStart{};
+    };
+    const auto record = [&](Recording::RecordOptions opt) {
+      engine.execution().request_play_global(true);
+      REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+      spin(1500);
+      opt.target = Recording::RecordOptions::Target::ThisBox;
+      opt.startRate = 0.;
+      Recording::RecordSession session{doc->context(), opt};
+      REQUIRE(session.addSource(*sound->outlets()[0]));
+      bool finished = false;
+      QObject::connect(&session, &Recording::RecordSession::finished, [&] { finished = true; });
+      const double asked = engine.execution().execution_time().msec();
+      REQUIRE(session.start());
+      spin(800);
+      Result r;
+      {
+        auto& live = Process::LiveTakes::instance();
+        REQUIRE(live.takes().size() == 1);
+        r.liveBox = live.takes()[0]->interval;
+        r.liveStart = live.takes()[0]->start / 705600.;
+      }
+      session.stop();
+      REQUIRE(spin_until([&] { return finished; }));
+      engine.execution().request_stop();
+      spin(300);
+      REQUIRE(session.takes().size() == 1);
+      auto& t = session.takes()[0];
+      REQUIRE(t.placed);
+      r.start = t.startDate / 705600.;
+      r.offset = t.placed->startOffset().msec();
+      r.box = Scenario::closestParentInterval(t.placed->parent());
+      INFO("asked at " << asked << " ms");
+      CHECK(std::abs(r.start + r.offset) < 60.);
+      return r;
+    };
+
+    // Into the box 1 s later: dated 1 s earlier there, the box as long as it was
+    {
+      const auto length = other->duration.defaultDuration();
+      Recording::RecordOptions opt;
+      opt.takesInto = other;
+      const auto r = record(opt);
+      CHECK(r.box == other);
+      CHECK(other->duration.defaultDuration() == length);
+      // Shown there while it recorded, at the same dates
+      CHECK(r.liveBox == other);
+      CHECK(std::abs(r.liveStart - r.start) < 30.);
+      CHECK(r.start > 300.);
+      CHECK(r.start < 800.);
+      CHECK(source->processes.size() == 1);
+    }
+
+    // After a state with nothing after it: a new box from there
+    {
+      auto& end = Scenario::endState(*shortBox, scenar);
+      const auto boxes = scenar.intervals.size();
+      Recording::RecordOptions opt;
+      opt.takesAfter = &end;
+      const auto r = record(opt);
+      REQUIRE(r.box);
+      CHECK(scenar.intervals.size() == boxes + 1);
+      CHECK(&Scenario::startState(*r.box, scenar) == &end);
+      CHECK(std::abs(r.box->date().msec() - 500.) < 1.);
+      CHECK(r.start > 800.);
+      CHECK(r.start < 1300.);
+    }
+
+    // After a state with a box after it: from a new state of its event
+    {
+      auto& st = Scenario::startState(*other, scenar);
+      const auto boxes = scenar.intervals.size();
+      Recording::RecordOptions opt;
+      opt.takesAfter = &st;
+      const auto r = record(opt);
+      REQUIRE(r.box);
+      CHECK(scenar.intervals.size() == boxes + 1);
+      auto& start = Scenario::startState(*r.box, scenar);
+      CHECK(&start != &st);
+      CHECK(start.eventId() == st.eventId());
+      CHECK(std::abs(r.box->date().msec() - 1000.) < 1.);
+    }
+
+    // The background of the scenario: a new box over what was recorded, at
+    // the height the menu was opened at
+    {
+      const auto boxes = scenar.intervals.size();
+      Recording::RecordOptions opt;
+      opt.takesIn = &scenar;
+      opt.takesY = 0.6;
+      const auto r = record(opt);
+      REQUIRE(r.box);
+      CHECK(scenar.intervals.size() == boxes + 1);
+      CHECK(r.box != source);
+      CHECK(std::abs(Scenario::startState(*r.box, scenar).heightPercentage() - 0.6) < 0.01);
+      // It starts where the take starts, after the 1.5 s played
+      CHECK(r.box->date().msec() > 1300.);
+      CHECK(r.box->date().msec() < 2600.);
+      CHECK(std::abs(r.start) < 30.);
+      CHECK(r.box->duration.defaultDuration().msec() > 600.);
+      // Shown in the scenario's box while it recorded, at that height
+      CHECK(r.liveBox == Scenario::closestParentInterval(&scenar));
+      CHECK(std::abs(r.liveStart - r.box->date().msec()) < 30.);
+    }
+    CHECK(source->processes.size() == 1);
+  });
+}
+
+namespace
+{
+//! The starts of the sounds of a recorded file, in ms, in windows of 10 ms
+std::vector<double> onsetsOf(const QString& file)
+{
+  std::vector<double> onsets;
+  unsigned int ch{}, sr{};
+  drwav_uint64 frames{};
+  float* data = drwav_open_file_and_read_pcm_frames_f32(
+      file.toStdString().c_str(), &ch, &sr, &frames, nullptr);
+  if(!data || sr == 0)
+    return onsets;
+  const int win = int(sr) / 100;
+  bool loud = false;
+  for(drwav_uint64 i = 0; i + win <= frames; i += win)
+  {
+    float peak = 0.f;
+    for(int k = 0; k < win; k++)
+      for(unsigned c = 0; c < ch; c++)
+        peak = std::max(peak, std::abs(data[(i + k) * ch + c]));
+    if(peak > 0.05f && !loud)
+      onsets.push_back(double(i) / sr * 1000.);
+    loud = peak > 0.05f;
+  }
+  drwav_free(data, nullptr);
+  return onsets;
+}
+
+struct MetronomeSettings
+{
+  Recording::Settings::Model& s;
+  bool metronome{s.getMetronome()};
+  bool countIn{s.getCountInOnPlay()};
+  int bars{s.getCountInBars()};
+  QString sound{s.getClickSound()};
+  int volume{s.getClickVolume()};
+  ~MetronomeSettings()
+  {
+    s.setClickSound(sound);
+    s.setClickVolume(volume);
+    s.setMetronome(metronome);
+    s.setCountInOnPlay(countIn);
+    s.setCountInBars(bars);
+  }
+};
+}
+
+TEST_CASE("The audio device has a cue output on its first two channels", "[recording][metronome][cue]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* param = Recording::Metronome::cueOutput(doc->context());
+    REQUIRE(param);
+    CHECK(param->get_node().osc_address() == "/out/cue");
+    const auto channels = Recording::Metronome::cueChannels(doc->context());
+    REQUIRE(!channels.empty());
+    CHECK(channels[0] == 0);
+    if(channels.size() > 1)
+      CHECK(channels[1] == 1);
+  });
+}
+
+TEST_CASE("Counted in before playback, play waits for the bars of clicks, then the score starts", "[recording][metronome][countin][play]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    MetronomeSettings restore{ctx.settings<Recording::Settings::Model>()};
+    auto& settings = restore.s;
+    settings.setMetronome(false);
+    settings.setCountInOnPlay(true);
+    settings.setCountInBars(1);
+    auto* hold = Recording::CountInHold::instance();
+    REQUIRE(hold);
+
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+    QElapsedTimer clock;
+    clock.start();
+    engine.execution().request_play_global(true);
+    REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+    spin(900);
+    // 120 in 4/4: four beats, two seconds
+    CHECK(hold->counting());
+    CHECK(engine.execution().execution_time().msec() < 30.);
+    REQUIRE(spin_until([&] { return !hold->counting(); }, 5000));
+    const double counted = clock.elapsed();
+    INFO("counted in for " << counted << " ms");
+    // The wall clock can only be late: a lower bound. How long it held, in
+    // the frames of the audio engine: four beats, and less than a buffer.
+    const int rate = ctx.settings<Audio::Settings::Model>().getRate();
+    // Buffers of any size the driver gives, up to the largest one there is
+    constexpr int buffer = 4096;
+    CHECK(counted > 1900.);
+    CHECK(hold->clicked() == 4);
+    CHECK(hold->beatFrames() == rate / 2);
+    CHECK(hold->heldFrames() >= 4 * hold->beatFrames());
+    CHECK(hold->heldFrames() < 4 * hold->beatFrames() + buffer);
+    spin(1000);
+    const double played = engine.execution().execution_time().msec();
+    INFO("then played " << played << " ms");
+    CHECK(played > 800.);
+    engine.execution().request_stop();
+    spin(300);
+
+    // Stopped while counting: the next play counts again from the start
+    engine.execution().request_play_global(true);
+    REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+    spin(500);
+    CHECK(hold->counting());
+    engine.execution().request_stop();
+    spin(300);
+    CHECK(!hold->counting());
+
+    // At 180 (speed x1.5 in the transport): the bar lasts 1.33 s
+    auto& root = score::test::base_interval(*doc);
+    root.duration.setSpeed(1.5);
+    CHECK(Recording::Metronome::playedTempo(root, TimeVal::zero()) == Catch::Approx(180.));
+    {
+      QElapsedTimer fast;
+      fast.start();
+      engine.execution().request_play_global(true);
+      REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+      spin(200);
+      CHECK(hold->counting());
+      REQUIRE(spin_until([&] { return !hold->counting(); }, 5000));
+      const double took = fast.elapsed();
+      INFO("counted in at 180 for " << took << " ms");
+      CHECK(took > 1250.);
+      const int rate = ctx.settings<Audio::Settings::Model>().getRate();
+      CHECK(std::abs(hold->beatFrames() - rate / 3) <= 1);
+      engine.execution().request_stop();
+      spin(300);
+    }
+    root.duration.setSpeed(1.);
+
+    // At the level of the cue output, as the metronome
+    {
+      auto* cue = dynamic_cast<ossia::audio_parameter*>(
+          Recording::Metronome::cueOutput(doc->context()));
+      REQUIRE(cue);
+      const double gain = cue->m_gain;
+      settings.setClickVolume(100);
+      cue->set_value(0.25f);
+      engine.execution().request_play_global(true);
+      REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+      CHECK(hold->counting());
+      CHECK(hold->volume() == Catch::Approx(0.25f));
+      engine.execution().request_stop();
+      spin(300);
+      cue->set_value(float(gain));
+    }
+
+    // Off: the score starts at once
+    settings.setCountInOnPlay(false);
+    engine.execution().request_play_global(true);
+    REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+    spin(700);
+    CHECK(!hold->counting());
+    CHECK(engine.execution().execution_time().msec() > 400.);
+    engine.execution().request_stop();
+    spin(300);
+  });
+}
+
+TEST_CASE("The metronome clicks the beats while playing, on the cue output, and not when off", "[recording][metronome][heard]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    MetronomeSettings restore{ctx.settings<Recording::Settings::Model>()};
+    auto& settings = restore.s;
+    settings.setCountInOnPlay(false);
+    for(bool on : {true, false})
+    {
+      INFO("metronome " << on);
+      settings.setMetronome(on);
+      auto* doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto& devs = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+      auto* audio = devs.list().audioDevice();
+      REQUIRE(audio);
+      auto& root = score::test::base_interval(*doc);
+      auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+      auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+      engine.execution().request_play_global(true);
+      REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+      spin(600);
+
+      Recording::RecordOptions opt;
+      opt.target = Recording::RecordOptions::Target::FileOnly;
+      Recording::RecordSession heard{doc->context(), opt};
+      REQUIRE(heard.addAddress(State::Address{audio->name(), {"out", "cue"}}));
+      heard.placeInBox(root, Recording::AddressPlacement::Automations, {});
+      bool done = false;
+      QObject::connect(&heard, &Recording::RecordSession::finished, [&] { done = true; });
+      REQUIRE(heard.start());
+      spin(2200);
+      auto* metro = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>().metronome();
+      REQUIRE(metro);
+      const int beats = metro->beats();
+      INFO("beats " << beats);
+      if(on)
+        CHECK(beats >= 4);
+      heard.stop();
+      REQUIRE(spin_until([&] { return done; }));
+      engine.execution().request_stop();
+      spin(300);
+      REQUIRE(heard.takes().size() == 1);
+      const auto onsets = onsetsOf(heard.takes()[0].file);
+      for(auto o : onsets)
+        UNSCOPED_INFO("click at " << o << " ms");
+      if(on)
+      {
+        // A beat every 500 ms
+        CHECK(onsets.size() >= 3);
+        CHECK(onsets.size() <= 6);
+        for(std::size_t i = 1; i < onsets.size(); i++)
+          CHECK(std::abs(onsets[i] - onsets[i - 1] - 500.) < 30.);
+      }
+      else
+      {
+        CHECK(onsets.empty());
+      }
+    }
+  });
+}
+
+TEST_CASE("The metronome clicks the first beat of playback", "[recording][metronome][first-beat]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    MetronomeSettings restore{ctx.settings<Recording::Settings::Model>()};
+    auto& settings = restore.s;
+    settings.setCountInOnPlay(false);
+    settings.setMetronome(true);
+    auto* metro = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>().metronome();
+    REQUIRE(metro);
+    for(int run = 0; run < 5; run++)
+    {
+      INFO("run " << run);
+      auto* doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+      auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+      engine.execution().request_play_global(true);
+      REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+      // At 120 the second beat is 500 ms in: by a quarter of a beat, the
+      // first one was clicked
+      spin(250);
+      CHECK(metro->beats() == 1);
+      engine.execution().request_stop();
+      spin(300);
+    }
+  });
+}
+
+TEST_CASE("Record now from a port's menu while playing records at once", "[recording][menus][now]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    const QString file = dir.filePath("ramp.wav");
+    const int rate = ctx.settings<Audio::Settings::Model>().getRate();
+    score::test::write_ramp_wav(file, rate, rate);
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Process::ProcessModel* sound{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+      auto& box = m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(8000), 0.1});
+      sound = m.createProcessInNewSlot(
+          box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), {});
+      // A file, looping: as in a document
+      m.submit(new Media::ChangeAudioFile{
+          static_cast<Media::Sound::ProcessModel&>(*sound),
+          file,
+          doc->context()});
+      m.submit(new Process::SetLoop{*sound, true});
+      m.commit();
+    }
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+    auto& plug = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+    engine.execution().request_play_global(true);
+    REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+    spin(800);
+
+    // The port's menu, its entry
+    Process::DataflowManager dfm;
+    FocusDispatcher fd;
+    Process::Context pctx{doc->context(), dfm, fd};
+    QMenu menu;
+    for(auto& f : ctx.interfaces<Process::PortContextMenuFactoryList>())
+      f.setupMenu(menu, *sound->outlets()[0], pctx);
+    RestoreRecordSettings restore{ctx.settings<Recording::Settings::Model>()};
+    REQUIRE(choicesAt(menu, "Record"));
+    const auto box_date = [&] {
+      return Scenario::closestParentInterval(sound->parent())->duration.playPercentage()
+             * double(Scenario::closestParentInterval(sound->parent())
+                          ->duration.defaultDuration()
+                          .impl);
+    };
+    const double asked = box_date();
+    REQUIRE(press(menu, "Record", "rec-start-now"));
+    REQUIRE(plug.session());
+    auto* session = plug.session();
+    // At once: no wait for a bar or a first value
+    CHECK(spin_until([&] { return session->running() && !session->waiting(); }, 300));
+    spin(1000);
+    bool finished = false;
+    QObject::connect(session, &Recording::RecordSession::finished, [&] { finished = true; });
+    plug.stopSession();
+    REQUIRE(spin_until([&] { return finished; }));
+    engine.execution().request_stop();
+    spin(300);
+    // Its take starts where the entry was chosen, within a buffer or two
+    REQUIRE(session->takes().size() == 1);
+    const double started = double(session->takes()[0].startDate);
+    INFO("asked at " << asked / 705600000. << " s, started at " << started / 705600000. << " s");
+    CHECK(std::abs(started - asked) < 0.1 * 705600000.);
+  });
+}
+
 TEST_CASE("Only the file, the values of an address are written to a file and not placed", "[recording][addresses][fileonly]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -1874,6 +3148,8 @@ TEST_CASE("Addresses recorded from a scenario's menu for a bar, while playing, e
     CHECK(scenar.intervals.size() == boxes_before + 1);
     REQUIRE(placed);
     REQUIRE(automations(*placed).size() == 1);
+    // One take of a bar, as a loop
+    CHECK(automations(*placed).front()->loops());
     // A bar long, at 120: 2 s
     CHECK(std::abs(placed->duration.defaultDuration().msec() - 2000.) < 50.);
   });
@@ -2337,5 +3613,502 @@ TEST_CASE("The metronome plays the Classic sound from the first playback after s
     }
     CHECK(clicks >= 3);
     CHECK(classic_like == clicks);
+  });
+}
+
+namespace
+{
+//! A box after a box whose trigger is quantized and whose condition is
+//! already true: it fires when the box before reaches its minimum, `min_ms`
+//! into the document, in the middle of an audio buffer
+Scenario::IntervalModel* afterTrueCondition(
+    score::Document& doc, const QString& tone, double rate, double min_ms)
+{
+  auto& scenar = score::test::base_scenario(doc);
+  Scenario::IntervalModel* waiting{};
+  Scenario::IntervalModel* box{};
+  {
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc.context()};
+    auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+    waiting = &m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(min_ms), 0.1});
+    box = &m.createIntervalAfter(scenar, waiting->endState(), {TimeVal::fromMsecs(12000), 0.1});
+    m.createProcessInNewSlot(
+        *box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), tone);
+    m.commit();
+  }
+  waiting->duration.setRigid(false);
+  waiting->duration.setMinDuration(TimeVal::fromMsecs(min_ms));
+  waiting->duration.setMaxInfinite(true);
+  auto& sync = Scenario::endTimeSync(*waiting, scenar);
+  sync.setActive(true);
+  sync.setExpression(State::defaultTrueExpression());
+  sync.setMusicalSync(rate);
+  return box;
+}
+}
+
+TEST_CASE("A quantized trigger whose condition is already true starts its box on the first point after the minimum, to the sample", "[execution][trigger][quantized][condition]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    const int sr = ctx.settings<Audio::Settings::Model>().getRate();
+    // Not a multiple of a buffer at any usual size: the minimum falls inside
+    // one. At 3.6113 s most grids give 4 s; at 2.3377 s they differ.
+    for(double min_ms : {3611.3, 2337.7})
+    for(double speed : {1., odd_speeds[0], odd_speeds[1]})
+    {
+      const double min_s = min_ms / 1000.;
+      for(double rate : {1., 2., 4., 8., 0.5, 0.})
+      {
+        INFO("quantized to " << rate << " per bar, at speed " << speed);
+        const auto span = heardSpan(
+            ctx,
+            [&](score::Document& doc, const QString& tone) {
+          return afterTrueCondition(doc, tone, rate, min_ms);
+            },
+            [](score::Document&, Scenario::IntervalModel&) {}, {}, speed);
+        INFO("minimum at " << min_s << ", heard from " << span.first);
+        CHECK(span.first >= min_s - 2. / sr * speed);
+        if(rate > 0.)
+        {
+          CHECK(onGrid(span.first, rate, sr, speed));
+          CHECK(span.first - min_s <= gridOf(rate) + 2. / sr * speed);
+        }
+        else
+        {
+          // As soon as it can: in the tick that reaches the minimum, or the next
+          CHECK(span.first - min_s <= 0.025 * speed);
+        }
+      }
+    }
+  });
+}
+
+namespace
+{
+constexpr int osc_in_port = 42317;
+
+//! An OSC message with one float
+QByteArray oscFloat(const QByteArray& address, float v)
+{
+  const auto pad = [](QByteArray& b) {
+    do
+      b.append('\0');
+    while(b.size() % 4 != 0);
+  };
+  QByteArray out = address;
+  pad(out);
+  QByteArray tags = ",f";
+  pad(tags);
+  out.append(tags);
+  uint32_t bits{};
+  std::memcpy(&bits, &v, 4);
+  for(int b = 3; b >= 0; b--)
+    out.append(char((bits >> (8 * b)) & 0xFF));
+  return out;
+}
+
+//! An OSC device listening on osc_in_port, with /x, selected in the explorer
+struct OscInput
+{
+  score::Document* doc{};
+  std::unique_ptr<Explorer::DeviceExplorerView> view;
+
+  explicit OscInput(const score::GUIApplicationContext& ctx)
+  {
+    doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& devices = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    Device::ProtocolFactory* fact{};
+    for(auto& f : ctx.interfaces<Device::ProtocolFactoryList>())
+      if(f.prettyName() == "OSC")
+        fact = &f;
+    REQUIRE(fact);
+    auto settings = fact->defaultSettings();
+    settings.name = "osc";
+    Protocols::OSCSpecificSettings specif;
+    ossia::net::udp_configuration udp;
+    udp.local = ossia::net::inbound_socket_configuration{"0.0.0.0", osc_in_port};
+    udp.remote = ossia::net::outbound_socket_configuration{"127.0.0.1", osc_in_port + 1};
+    specif.configuration.transport = udp;
+    settings.deviceSpecificSettings = QVariant::fromValue(specif);
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Explorer::Command::LoadDevice{devices, Device::Node{settings, nullptr}});
+    spin(300);
+
+    auto& explorer = Explorer::deviceExplorerFromContext(doc->context());
+    view = std::make_unique<Explorer::DeviceExplorerView>();
+    view->setModel(&explorer);
+    explorer.setView(view.get());
+    Device::Node* devNode{};
+    for(auto& n : explorer.rootNode())
+      if(n.displayName() == "osc")
+        devNode = &n;
+    REQUIRE(devNode);
+    {
+      Device::AddressSettings as;
+      as.name = "x";
+      as.value = 0.f;
+      as.domain = ossia::make_domain(0.f, 1.f);
+      as.ioType = ossia::access_mode::BI;
+      devices.updateProxy.addAddress(Device::NodePath{*devNode}, as, 0);
+    }
+    spin(100);
+    Device::Node* x{};
+    for(auto& n : *devNode)
+      if(n.displayName() == "x")
+        x = &n;
+    REQUIRE(x);
+    view->selectionModel()->select(
+        explorer.modelIndexFromNode(*x, 0),
+        QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+  }
+};
+
+//! The leaves of a menu, by their path of titles
+void addBackgroundMenu(QMenu& menu, score::Document& doc, Recording::ApplicationPlugin& plug)
+{
+  Recording::RecordMenuTarget target;
+  target.scenario = &score::test::base_scenario(doc);
+  target.point = {TimeVal::fromMsecs(1000), 0.6};
+  Recording::addRecordEntries(menu, plug, doc.context(), target);
+}
+}
+
+TEST_CASE("Every entry of a scenario's Record menu records an OSC address fed from outside", "[recording][osc][background]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& plug = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+
+    // Every start, counted in, a bar long, and as messages
+    struct Entry
+    {
+      std::vector<QString> toggles;
+      QString start;
+    };
+    const std::vector<Entry> entries{
+        {{}, "rec-start-now"},
+        {{}, "rec-start-bar"},
+        {{"rec-countin"}, "rec-start-bar"},
+        {{"rec-len-1"}, "rec-start-bar"},
+        {{}, "rec-start-first"},
+        {{}, "rec-start-play"},
+        {{"rec-into-1"}, "rec-start-now"},
+        {{"rec-into-1"}, "rec-start-first"},
+    };
+    const QString path = "Record#addresses";
+
+    QUdpSocket sock;
+    for(const auto& entry : entries)
+    {
+      INFO(entry.start.toStdString() << " " << (entry.toggles.empty() ? "" : entry.toggles[0].toStdString()));
+      RestoreRecordSettings restore{ctx.settings<Recording::Settings::Model>()};
+      OscInput in{ctx};
+      auto& doc = *in.doc;
+      auto& scenar = score::test::base_scenario(doc);
+      auto& exec = doc.context().plugin<Execution::DocumentPlugin>();
+      const bool onPlay = entry.start == "rec-start-play";
+      const bool asMessages
+          = std::find(entry.toggles.begin(), entry.toggles.end(), "rec-into-1")
+            != entry.toggles.end();
+      if(!onPlay)
+      {
+        engine.execution().request_play_global(true);
+        REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+      }
+      const int boxesBefore = int(scenar.intervals.size());
+
+      QMenu menu;
+      addBackgroundMenu(menu, doc, plug);
+      for(const auto& t : entry.toggles)
+        REQUIRE(press(menu, path, t));
+      REQUIRE(press(menu, path, entry.start));
+      spin(200);
+      REQUIRE(plug.session());
+      if(onPlay)
+      {
+        engine.execution().request_play_global(true);
+        REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+      }
+
+      // From outside: a value every 20 ms for 5 s
+      QElapsedTimer t;
+      t.start();
+      while(t.elapsed() < 5000)
+      {
+        const float v = 0.5f + 0.4f * std::sin(float(t.elapsed()) / 300.f);
+        sock.writeDatagram(oscFloat("/x", v), QHostAddress{"127.0.0.1"}, osc_in_port);
+        spin(20);
+      }
+      if(plug.session())
+        plug.stopSession();
+      REQUIRE(spin_until([&] { return !plug.session(); }, 8000));
+      engine.execution().request_stop();
+      spin(300);
+
+      // A new box where the menu was opened, with what was received
+      CHECK(int(scenar.intervals.size()) > boxesBefore);
+      const State::Address x{"osc", {"x"}};
+      int automations = 0, points = 0, messages = 0;
+      for(auto& itv : scenar.intervals)
+        for(auto& p : itv.processes)
+          if(auto* a = qobject_cast<Automation::ProcessModel*>(&p))
+            if(a->address().address == x)
+            {
+              automations++;
+              points = std::max(points, int(a->curve().segments().size()));
+            }
+      // As messages: in the states of a scenario in the new box
+      for(auto& itv : scenar.intervals)
+        for(auto& p : itv.processes)
+          if(auto* sub = qobject_cast<Scenario::ProcessModel*>(&p))
+            for(auto& st : sub->states)
+              for(const auto& m : Process::flatten(st.messages().rootNode()))
+                if(m.address.address == x)
+                  messages++;
+      INFO(automations << " automation(s) of osc:/x, " << points << " segments; "
+                       << messages << " message(s)");
+      if(asMessages)
+        CHECK(messages >= 3);
+      else
+      {
+        CHECK(automations == 1);
+        CHECK(points >= 3);
+      }
+
+      ctx.docManager.forceCloseDocument(ctx, doc);
+      spin(300);
+    }
+  });
+}
+
+TEST_CASE("Play from here: recording while stopped starts playback from the box", "[recording][menus][here]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& plug = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    for(bool here : {true, false})
+    {
+      INFO("play from here " << here);
+      auto* doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto& scenar = score::test::base_scenario(*doc);
+      Process::ProcessModel* sound{};
+      {
+        // An empty box of 5 s, then the box recorded
+        Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+        auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+        auto& first = m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(5000), 0.1});
+        auto& box = m.createIntervalAfter(scenar, first.endState(), {TimeVal::fromMsecs(8000), 0.1});
+        sound = m.createProcessInNewSlot(
+            box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), {});
+        m.commit();
+      }
+      RestoreRecordSettings restore{ctx.settings<Recording::Settings::Model>()};
+      Process::DataflowManager dfm;
+      FocusDispatcher fd;
+      Process::Context pctx{doc->context(), dfm, fd};
+      QMenu menu;
+      for(auto& f : ctx.interfaces<Process::PortContextMenuFactoryList>())
+        f.setupMenu(menu, *sound->outlets()[0], pctx);
+      if(here)
+        REQUIRE(press(menu, "Record", "rec-here"));
+      REQUIRE(press(menu, "Record", "rec-start-now"));
+      auto* session = plug.session();
+      REQUIRE(session);
+      spin(1000);
+      // From the box: recording at once; from the start: waiting for the box
+      CHECK(session->running());
+      CHECK(session->waiting() == !here);
+      plug.stopSession();
+      REQUIRE(spin_until([&] { return !plug.session(); }, 5000));
+      engine.execution().request_stop();
+      spin(300);
+      ctx.docManager.forceCloseDocument(ctx, *doc);
+      spin(200);
+    }
+  });
+}
+
+TEST_CASE("Play from here: from the box, the state or the point the menu was opened on", "[recording][menus][here]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& plug = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    enum Where
+    {
+      Box,
+      State,
+      Point,
+      Source,
+      Start
+    };
+    struct Case
+    {
+      Where where;
+      double expected_ms;
+    };
+    // A box from 1 s to 4 s, a gap, the recorded sound in a box from 5 s
+    for(const Case cs : {Case{Box, 1000.}, Case{State, 4000.}, Case{Point, 2500.},
+                         Case{Source, 5000.}, Case{Start, 0.}})
+    {
+      INFO("case " << int(cs.where));
+      auto* doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto& scenar = score::test::base_scenario(*doc);
+      Process::ProcessModel* sound{};
+      Scenario::IntervalModel* a{};
+      {
+        Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+        auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+        auto& lead = m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(1000), 0.1});
+        a = &m.createIntervalAfter(scenar, lead.endState(), {TimeVal::fromMsecs(4000), 0.1});
+        auto& gap = m.createIntervalAfter(scenar, a->endState(), {TimeVal::fromMsecs(5000), 0.1});
+        auto& box = m.createIntervalAfter(scenar, gap.endState(), {TimeVal::fromMsecs(13000), 0.1});
+        sound = m.createProcessInNewSlot(
+            box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), {});
+        m.commit();
+      }
+      REQUIRE(sound);
+      REQUIRE(std::abs(a->date().msec() - 1000.) < 1.);
+      score::SelectionDispatcher{doc->context().selectionStack}.select(*sound);
+      RestoreRecordSettings restore{ctx.settings<Recording::Settings::Model>()};
+      restore.s.setPlayFromHere(cs.where != Start);
+
+      Recording::RecordMenuTarget t;
+      t.scenario = &scenar;
+      t.point = {TimeVal::fromMsecs(2500), 0.5};
+      if(cs.where == Box)
+        t.box = a;
+      else if(cs.where == State)
+        t.after = &Scenario::endState(*a, scenar);
+      else if(cs.where == Source)
+        t = {};
+      QMenu menu;
+      Recording::addRecordEntries(menu, plug, doc->context(), t);
+      REQUIRE(press(menu, "Record#processes", "rec-start-now"));
+      REQUIRE(plug.session());
+      // Where playback is, in the document
+      auto* root = Scenario::closestParentInterval(&scenar);
+      REQUIRE(root);
+      const auto at = [&] {
+        return root->duration.playPercentage() * root->duration.defaultDuration().msec();
+      };
+      REQUIRE(spin_until([&] { return at() > 0.; }, 3000));
+      spin(200);
+      const double now = at();
+      CHECK(now >= cs.expected_ms);
+      CHECK(now < cs.expected_ms + 900.);
+      plug.stopSession();
+      REQUIRE(spin_until([&] { return !plug.session(); }, 5000));
+      engine.execution().request_stop();
+      spin(300);
+      ctx.docManager.forceCloseDocument(ctx, *doc);
+      spin(200);
+    }
+  });
+}
+
+TEST_CASE("Recorded into a process, a take is neither a loop nor in passes", "[recording][menus][into]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Process::ProcessModel* roll{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& from = m.createState(scenar, scenar.startEvent().id(), 0.1);
+      auto& box = m.createIntervalAfter(scenar, from.id(), {TimeVal::fromMsecs(10000), 0.1});
+      roll = m.createProcessInNewSlot(
+          box, Metadata<ConcreteKey_k, Midi::ProcessModel>::get(), {});
+      m.commit();
+    }
+    REQUIRE(roll);
+    REQUIRE(!roll->outlets().empty());
+    auto& plug = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    RestoreRecordSettings restore{ctx.settings<Recording::Settings::Model>()};
+    auto& settings = restore.s;
+    settings.setLengthBars(2.);
+    settings.setPasses(Recording::Settings::PassKinds{}.alternatives);
+
+    Process::DataflowManager dfm;
+    FocusDispatcher fd;
+    Process::Context pctx{doc->context(), dfm, fd};
+    QMenu menu;
+    for(auto& f : ctx.interfaces<Process::PortContextMenuFactoryList>())
+      f.setupMenu(menu, *roll->outlets()[0], pctx);
+    auto* w = choicesAt(menu, "Record");
+    REQUIRE(w);
+    const auto button = [&](const char* name) { return w->findChild<QToolButton*>(name); };
+    REQUIRE(button("rec-into-1"));
+    // A new take: passes offered
+    CHECK(button("rec-pass-alternatives")->isEnabled());
+    CHECK(button("rec-pass-alternatives")->isChecked());
+    // Into the piano roll: one take, its notes change
+    button("rec-into-1")->click();
+    CHECK(!button("rec-pass-alternatives")->isEnabled());
+    CHECK(button("rec-pass-one-take")->isChecked());
+    CHECK(!button("rec-asloop")->isEnabled());
+    CHECK(button("rec-asloop")->toolTip().contains(roll->prettyName()));
+    // The setting is kept for the next new take
+    CHECK(settings.getPasses() == Recording::Settings::PassKinds{}.alternatives);
+    // Started: two bars into the piano roll, not passes of two bars
+    REQUIRE(press(menu, "Record", "rec-start-bar"));
+    auto* session = plug.session();
+    REQUIRE(session);
+    const auto& o = session->options();
+    CHECK(o.target == Recording::RecordOptions::Target::Into);
+    CHECK(o.passes == Recording::RecordOptions::Passes::One);
+    CHECK(o.lengthBars == 2.);
+    CHECK(!o.loopFixedLength);
+    plug.endSessionOf(*doc);
+    engine.execution().request_stop();
+    spin(300);
+
+    // Until stopped: why the passes and the loop wait
+    settings.setLengthBars(0.);
+    QMenu m2;
+    for(auto& f : ctx.interfaces<Process::PortContextMenuFactoryList>())
+      f.setupMenu(m2, *roll->outlets()[0], pctx);
+    auto* w2 = choicesAt(m2, "Record");
+    REQUIRE(w2);
+    CHECK(!w2->findChild<QToolButton*>("rec-asloop")->isEnabled());
+    CHECK(w2->findChild<QToolButton*>("rec-asloop")->toolTip()
+          == QObject::tr("Choose a number of bars first"));
+    CHECK(w2->findChild<QToolButton*>("rec-pass-last")->toolTip()
+          == QObject::tr("Choose a number of bars first"));
+  });
+}
+
+TEST_CASE("Counted in, addresses recorded from their first value start playback for the clicks", "[recording][addresses][count-in]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& scenar = score::test::base_scenario(*doc);
+    Addresses dev{ctx, *doc};
+    const auto x = dev.add("ci_x", 0.f);
+    spin(100);
+    auto& rec = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+
+    Recording::RecordOptions opt;
+    opt.start = Recording::RecordOptions::Start::FirstEvent;
+    opt.countIn = true;
+    auto* session = rec.recordAddresses(
+        scenar, {TimeVal::fromMsecs(1000), 0.3}, {x},
+        Recording::AddressPlacement::Automations, opt);
+    REQUIRE(session);
+    // Playback starts at once, from the point, for the clicks; the take waits
+    // for a value after them
+    REQUIRE(spin_until([&] { return exec.isPlaying(); }, 3000));
+    CHECK(session->waiting());
+    rec.stopSession();
+    REQUIRE(spin_until([&] { return !rec.session(); }, 5000));
+    engine.execution().request_stop();
+    spin(300);
   });
 }

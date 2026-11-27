@@ -28,6 +28,9 @@ SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
   lay->setVerticalSpacing(1);
 
   auto setSpeedFun = [this](double) {
+    // Showing the model's speed: the slider's, rounded, must not replace it
+    if(m_showing)
+      return;
     if(m_model)
     {
       auto& dur = ((IntervalModel&)(*m_model)).duration;
@@ -91,12 +94,19 @@ void SpeedWidget::setInterval(const IntervalModel& m)
   }
 
   m_model = &m;
-  m_slider->setSpeed(m.duration.speed());
+  show(m.duration.speed());
 
   con(m.duration, &IntervalDurations::speedChanged, this, [this](double s) {
     if(!qFuzzyCompare(s, m_slider->speed()))
-      m_slider->setSpeed(s);
+      show(s);
   });
+}
+
+void SpeedWidget::show(double speed)
+{
+  m_showing = true;
+  m_slider->setSpeed(speed);
+  m_showing = false;
 }
 
 void SpeedWidget::unsetInterval()

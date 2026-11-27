@@ -23,7 +23,10 @@ public:
 
 private:
   QSize sizeHint() const override;
+  //! Shows a speed of the model, which is not written back
+  void show(double speed);
   QPointer<const IntervalModel> m_model;
   score::SpeedSlider* m_slider{};
+  bool m_showing{};
 };
 }
