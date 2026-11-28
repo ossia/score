@@ -52,6 +52,8 @@
 #include <QTimer>
 
 #include <atomic>
+#include <ossia/sync/hub.hpp>
+
 #include <thread>
 
 #include <wobjectimpl.h>
@@ -60,11 +62,12 @@ W_OBJECT_IMPL(Execution::DocumentPlugin)
 namespace Execution
 {
 DocumentPlugin::ContextData::ContextData(const score::DocumentContext& ctx)
-    : setupContext{context}
+    : syncHub{std::make_shared<ossia::sync::hub>()}
+    , setupContext{context}
     , context
 {
   {}, ctx, m_created, {}, {}, m_execQueue, m_editionQueue, m_gcQueue, setupContext,
-      execGraph, execState
+      execGraph, execState, syncHub, processClocks
 #if(__cplusplus > 201703L) && !defined(_MSC_VER)
       ,
   {
@@ -446,6 +449,13 @@ void DocumentPlugin::reload(bool forcePlay, Scenario::IntervalModel& cst)
   started();
 }
 
+void DocumentPlugin::scheduleStart(int64_t host_ns) noexcept
+{
+  m_scheduledStart = host_ns;
+  if(m_ctxData)
+    m_ctxData->scheduledStart.store(host_ns);
+}
+
 void DocumentPlugin::clear()
 {
   if(m_ctxData)
@@ -489,6 +499,7 @@ void DocumentPlugin::clear()
   m_ctxData.reset();
   m_ctxData = std::make_shared<ContextData>(this->m_context);
   m_ctxData->context.alias = m_ctxData;
+  m_ctxData->scheduledStart.store(std::exchange(m_scheduledStart, 0));
 
   auto& model = this->m_context.model<Scenario::ScenarioDocumentModel>();
   model.cables.mutable_added.connect<&SetupContext::on_cableCreated>(

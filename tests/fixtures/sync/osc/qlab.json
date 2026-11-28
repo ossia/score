@@ -1,0 +1,15 @@
+{
+  "name": "QLab",
+  "commands": [
+    {"message": "play", "send": "/go"},
+    {"message": "cue.go", "address": "/go"},
+    {"message": "stop", "address": "/stop"},
+    {"message": "stop", "receive": "/panic"},
+    {"message": "pause", "address": "/pause"},
+    {"message": "resume", "address": "/resume"},
+    {"message": "cue.go", "address": "/cue/{cue}/start"},
+    {"message": "cue.go", "receive": "/cue/{cue}/go"},
+    {"message": "cue.stop", "address": "/cue/{cue}/stop"},
+    {"message": "cue.load", "address": "/cue/{cue}/load"}
+  ]
+}

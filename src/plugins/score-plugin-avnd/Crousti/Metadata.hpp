@@ -305,6 +305,9 @@ struct Metadata<Process::ProcessFlags_k, oscr::ProcessModel<Info>>
 
       if constexpr(avnd::tag_deprecated<Info>)
         flags |= Process::ProcessFlags::Deprecated;
+
+      if constexpr(avnd::has_clock_output<Info>)
+        flags |= Process::ProcessFlags::ClockSource;
       return flags;
     }
   }

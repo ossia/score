@@ -23,6 +23,7 @@ class QStackedWidget;
 class QVBoxLayout;
 class QLabel;
 class QDialogButtonBox;
+class QTabWidget;
 class QPushButton;
 class QTimer;
 
@@ -30,6 +31,7 @@ namespace Device
 {
 class ProtocolFactoryList;
 class ProtocolSettingsWidget;
+class SyncSettingsWidget;
 class DeviceEnumerator;
 }
 namespace Explorer
@@ -81,6 +83,10 @@ protected:
 
 private:
   void selectedProtocolChanged();
+  void updateSyncWidget(const UuidKey<Device::ProtocolFactory>& protocol);
+  void clearSyncWidget();
+  void updateSyncTab();
+  void fitProtocolWidget();
   void flushProtocolChange();
   void selectedDeviceChanged();
   void selectedPresetChanged();
@@ -121,6 +127,9 @@ private:
   // QWidget* m_main{};
   QLabel* m_devicesLabel{};
   Device::ProtocolSettingsWidget* m_protocolWidget{};
+  Device::SyncSettingsWidget* m_syncWidget{};
+  QTabWidget* m_tabs{};
+  UuidKey<Device::ProtocolFactory> m_syncProtocol{};
   // QFormLayout* m_settingsFormLayout{};
   QVBoxLayout* m_column3Layout{};
   QList<Device::DeviceSettings> m_previousSettings;

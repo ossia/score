@@ -1054,17 +1054,15 @@ TEST_CASE("the FFmpeg input decodes the audio stream too",
   REQUIRE(in.probe());
   REQUIRE(in.has_audio());
 
-  auto& ring = in.audio_buffer();
-  CHECK(ring.sample_rate > 0);
-  CHECK(ring.num_channels > 0);
+  auto bridge = in.audio_bridge();
+  REQUIRE(bridge);
+  REQUIRE(bridge->channels() > 0);
+  CHECK(bridge->writer_rate() > 0);
 
-  // The audio parameter points the ring at its own backing storage; without
-  // that, read_into_output() has nowhere to put the samples.
-  std::vector<ossia::float_vector> out;
-  out.resize(ring.num_channels);
+  std::vector<std::vector<float>> out(bridge->channels(), std::vector<float>(256));
+  std::vector<float*> ptrs;
   for(auto& ch : out)
-    ch.resize(256);
-  ring.output_data = &out;
+    ptrs.push_back(ch.data());
 
   REQUIRE(in.start());
 
@@ -1077,7 +1075,7 @@ TEST_CASE("the FFmpeg input decodes the audio stream too",
     if(auto* f = in.dequeue_frame())
       in.release_frame(f);
 
-    ring.read_into_output(256);
+    bridge->read(std::span<float* const>(ptrs.data(), ptrs.size()), 256);
     for(auto& ch : out)
       for(float v : ch)
         if(v != 0.f)
@@ -1091,73 +1089,76 @@ TEST_CASE("the FFmpeg input decodes the audio stream too",
   CHECK(sawAudio);
 
   in.stop();
-  ring.output_data = nullptr;
 }
 
-TEST_CASE("the audio ring buffer round-trips every writer",
+TEST_CASE("every decoded sample format becomes planar float",
           "[video][libav][media][streaminput]")
 {
-  // Pure CPU: the three writers the demuxer picks between, and the reader the
-  // audio engine calls. No file involved.
-  Video::AudioRingBuffer ring;
-  ring.init(2);
-  CHECK(ring.num_channels == 2);
-
-  std::vector<ossia::float_vector> out;
-  out.resize(2);
-  for(auto& ch : out)
-    ch.resize(4);
-  ring.output_data = &out;
-
-  SECTION("interleaved float")
+  struct expected
   {
-    const float src[8] = {0.1f, -0.1f, 0.2f, -0.2f, 0.3f, -0.3f, 0.4f, -0.4f};
-    ring.write_interleaved_float(src, 4, 2);
-    ring.read_into_output(4);
+    AVSampleFormat fmt;
+    double full_scale;
+  };
+  const expected formats[] = {
+      {AV_SAMPLE_FMT_U8, 127.}, {AV_SAMPLE_FMT_S16, 32767.},
+      {AV_SAMPLE_FMT_S32, 2147483647.}, {AV_SAMPLE_FMT_S64, 9.2e18},
+      {AV_SAMPLE_FMT_FLT, 1.}, {AV_SAMPLE_FMT_DBL, 1.},
+      {AV_SAMPLE_FMT_U8P, 127.}, {AV_SAMPLE_FMT_S16P, 32767.},
+      {AV_SAMPLE_FMT_S32P, 2147483647.}, {AV_SAMPLE_FMT_S64P, 9.2e18},
+      {AV_SAMPLE_FMT_FLTP, 1.}, {AV_SAMPLE_FMT_DBLP, 1.},
+  };
+  // Left channel: +half scale, right channel: -quarter scale
+  for(auto [fmt, full] : formats)
+  {
+    INFO(av_get_sample_fmt_name(fmt));
+    AVFrame* f = av_frame_alloc();
+    f->format = fmt;
+    f->nb_samples = 4;
+    av_channel_layout_default(&f->ch_layout, 2);
+    REQUIRE(av_frame_get_buffer(f, 0) == 0);
+
+    auto put = [&](int c, int i, double v) {
+      const bool planar = av_sample_fmt_is_planar(fmt);
+      const int idx = planar ? i : i * 2 + c;
+      uint8_t* base = planar ? f->extended_data[c] : f->data[0];
+      switch(av_get_packed_sample_fmt(fmt))
+      {
+        case AV_SAMPLE_FMT_U8:
+          ((uint8_t*)base)[idx] = uint8_t(128 + int(v * 127.));
+          break;
+        case AV_SAMPLE_FMT_S16:
+          ((int16_t*)base)[idx] = int16_t(v * full);
+          break;
+        case AV_SAMPLE_FMT_S32:
+          ((int32_t*)base)[idx] = int32_t(v * full);
+          break;
+        case AV_SAMPLE_FMT_S64:
+          ((int64_t*)base)[idx] = int64_t(v * full);
+          break;
+        case AV_SAMPLE_FMT_FLT:
+          ((float*)base)[idx] = float(v);
+          break;
+        case AV_SAMPLE_FMT_DBL:
+          ((double*)base)[idx] = v;
+          break;
+        default:
+          FAIL();
+      }
+    };
     for(int i = 0; i < 4; i++)
     {
-      CHECK(out[0][i] == Catch::Approx(src[2 * i]));
-      CHECK(out[1][i] == Catch::Approx(src[2 * i + 1]));
+      put(0, i, 0.5);
+      put(1, i, -0.25);
     }
-  }
 
-  SECTION("interleaved 16-bit")
-  {
-    const int16_t src[8] = {32767, -32768, 16384, -16384, 0, 0, 8192, -8192};
-    ring.write_interleaved_s16(src, 4, 2);
-    ring.read_into_output(4);
-    // Scaled into [-1, 1]; the exact divisor is the implementation's business,
-    // the sign and the relative magnitudes are not.
-    CHECK(out[0][0] > 0.9f);
-    CHECK(out[1][0] < -0.9f);
-    CHECK(out[0][1] == Catch::Approx(out[0][0] / 2.f).margin(0.01));
-    CHECK(out[0][2] == Catch::Approx(0.f).margin(1e-6));
-  }
-
-  SECTION("planar float")
-  {
-    float left[4] = {1.f, 2.f, 3.f, 4.f};
-    float right[4] = {-1.f, -2.f, -3.f, -4.f};
-    float* planes[2] = {left, right};
-    ring.write_planar(planes, 4, 2);
-    ring.read_into_output(4);
+    std::vector<float> out;
+    REQUIRE(Video::LibavStreamInput::to_planar_float(*f, out));
+    REQUIRE(out.size() == 8u);
     for(int i = 0; i < 4; i++)
     {
-      CHECK(out[0][i] == Catch::Approx(left[i]));
-      CHECK(out[1][i] == Catch::Approx(right[i]));
+      CHECK(out[i] == Catch::Approx(0.5).margin(0.01));
+      CHECK(out[4 + i] == Catch::Approx(-0.25).margin(0.01));
     }
+    av_frame_free(&f);
   }
-
-  SECTION("reading an empty ring yields silence, not stale samples")
-  {
-    for(auto& ch : out)
-      for(auto& v : ch)
-        v = 42.f;
-    ring.read_into_output(4);
-    for(auto& ch : out)
-      for(float v : ch)
-        CHECK(v == Catch::Approx(0.f).margin(1e-6));
-  }
-
-  ring.output_data = nullptr;
 }

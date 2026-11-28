@@ -505,7 +505,7 @@ TEST_CASE("MIDI Sync Out: a receiver is where the timeline is after any jump", "
   const int rates[] = {0, 1, 2, 3, 4, 5, 6};
   for(int rate_index : rates)
   {
-    const double factor = mtk::midi_clock::clock_rate_factor(rate_index);
+    const double factor = ossia::sync::midi_clock::clock_rate_factor(rate_index);
     for(int64_t target : targets)
     {
       INFO("clock rate x" << factor << ", jump to frame " << target);

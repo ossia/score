@@ -22,85 +22,6 @@ extern "C" {
 namespace Video
 {
 
-// AudioRingBuffer implementation
-
-void AudioRingBuffer::init(int nchannels)
-{
-  num_channels = nchannels;
-  ring.resize(nchannels);
-  for(auto& ch : ring)
-    ch.resize(ring_size, 0.f);
-  write_pos = 0;
-  read_pos = 0;
-}
-
-void AudioRingBuffer::write_planar(float** data, int num_samples, int channels)
-{
-  int nch = std::min(channels, num_channels);
-  auto wp = write_pos.load(std::memory_order_relaxed);
-  for(int ch = 0; ch < nch; ch++)
-  {
-    for(int s = 0; s < num_samples; s++)
-      ring[ch][(wp + s) % ring_size] = data[ch][s];
-  }
-  write_pos.store(wp + num_samples, std::memory_order_release);
-}
-
-void AudioRingBuffer::write_interleaved_float(
-    const float* data, int num_samples, int channels)
-{
-  int nch = std::min(channels, num_channels);
-  auto wp = write_pos.load(std::memory_order_relaxed);
-  for(int s = 0; s < num_samples; s++)
-  {
-    for(int ch = 0; ch < nch; ch++)
-      ring[ch][(wp + s) % ring_size] = data[s * channels + ch];
-  }
-  write_pos.store(wp + num_samples, std::memory_order_release);
-}
-
-void AudioRingBuffer::write_interleaved_s16(
-    const int16_t* data, int num_samples, int channels)
-{
-  int nch = std::min(channels, num_channels);
-  auto wp = write_pos.load(std::memory_order_relaxed);
-  for(int s = 0; s < num_samples; s++)
-  {
-    for(int ch = 0; ch < nch; ch++)
-      ring[ch][(wp + s) % ring_size] = data[s * channels + ch] / 32768.f;
-  }
-  write_pos.store(wp + num_samples, std::memory_order_release);
-}
-
-void AudioRingBuffer::read_into_output(int block_size)
-{
-  if(!output_data)
-    return;
-  auto rp = read_pos.load(std::memory_order_relaxed);
-  auto wp = write_pos.load(std::memory_order_acquire);
-
-  std::size_t available = (wp >= rp) ? (wp - rp) : 0;
-
-  int nch = std::min((int)output_data->size(), num_channels);
-  if(available >= (std::size_t)block_size)
-  {
-    for(int ch = 0; ch < nch; ch++)
-    {
-      auto& dst = (*output_data)[ch];
-      auto& src = ring[ch];
-      for(int s = 0; s < block_size; s++)
-        dst[s] = src[(rp + s) % ring_size];
-    }
-    read_pos.store(rp + block_size, std::memory_order_release);
-  }
-  else
-  {
-    // Underrun: output silence
-    for(int ch = 0; ch < nch; ch++)
-      std::fill_n((*output_data)[ch].data(), block_size, 0.f);
-  }
-}
-
 // LibavStreamInput implementation
 
 LibavStreamInput::LibavStreamInput() noexcept
@@ -293,7 +214,36 @@ bool LibavStreamInput::probe() noexcept
     }
   }
 
+  if(m_audioStream && m_formatContext->iformat)
+  {
+    const bool isNetwork = m_url.find("://") != std::string::npos;
+    m_audioBackPressure = !isNetwork && !isDeviceFormat(m_formatContext->iformat);
+    prepare_audio_bridge();
+  }
+
   return true;
+}
+
+void LibavStreamInput::prepare_audio_bridge() noexcept
+{
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 24, 100)
+  const int nch = m_audioCodecContext->ch_layout.nb_channels;
+#else
+  const int nch = m_audioCodecContext->channels;
+#endif
+  const int rate = m_audioCodecContext->sample_rate;
+  if(m_audioBridge)
+  {
+    m_audioBridge->set_writer_rate(rate);
+    return;
+  }
+
+  ossia::audio_bridge_config conf = m_audioConfig;
+  if(m_audioBackPressure)
+    conf = {.mode = ossia::audio_bridge_mode::back_pressure};
+  auto bridge = std::make_shared<ossia::audio_bridge>();
+  bridge->prepare(nch > 0 ? nch : 2, rate, m_engineRate, 8192, m_engineMaxBlock, conf);
+  m_audioBridge = std::move(bridge);
 }
 
 bool LibavStreamInput::start() noexcept
@@ -525,14 +475,6 @@ bool LibavStreamInput::open_streams() noexcept
           {
             m_audioStream = stream;
             m_audioFrame = av_frame_alloc();
-
-#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 24, 100)
-            int nch = m_audioCodecContext->ch_layout.nb_channels;
-#else
-            int nch = m_audioCodecContext->channels;
-#endif
-            m_audioBuf.sample_rate = m_audioCodecContext->sample_rate;
-            m_audioBuf.init(nch > 0 ? nch : 2);
           }
           else
           {
@@ -568,6 +510,127 @@ void LibavStreamInput::close_streams() noexcept
   m_rescale.close();
 }
 
+namespace
+{
+template <typename T>
+float sample_to_float(T v) noexcept
+{
+  if constexpr(std::is_same_v<T, uint8_t>)
+    return (int(v) - 128) / 128.f;
+  else if constexpr(std::is_same_v<T, int16_t>)
+    return v / 32768.f;
+  else if constexpr(std::is_same_v<T, int32_t>)
+    return float(v / 2147483648.);
+  else if constexpr(std::is_same_v<T, int64_t>)
+    return float(v / 9223372036854775808.);
+  else
+    return float(v);
+}
+
+template <typename T>
+void convert_planar(
+    const AVFrame& frame, int channels, bool planar, std::vector<float>& out)
+{
+  const int n = frame.nb_samples;
+  for(int c = 0; c < channels; c++)
+  {
+    float* dst = out.data() + std::size_t(c) * n;
+    if(planar)
+    {
+      auto src = reinterpret_cast<const T*>(frame.extended_data[c]);
+      for(int i = 0; i < n; i++)
+        dst[i] = sample_to_float(src[i]);
+    }
+    else
+    {
+      auto src = reinterpret_cast<const T*>(frame.data[0]);
+      for(int i = 0; i < n; i++)
+        dst[i] = sample_to_float(src[std::size_t(i) * channels + c]);
+    }
+  }
+}
+}
+
+bool LibavStreamInput::to_planar_float(const AVFrame& frame, std::vector<float>& out)
+{
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 24, 100)
+  const int channels = frame.ch_layout.nb_channels;
+#else
+  const int channels = frame.channels;
+#endif
+  const auto fmt = (AVSampleFormat)frame.format;
+  const bool planar = av_sample_fmt_is_planar(fmt);
+  out.resize(std::size_t(std::max(channels, 0)) * std::max(frame.nb_samples, 0));
+  switch(av_get_packed_sample_fmt(fmt))
+  {
+    case AV_SAMPLE_FMT_U8:
+      convert_planar<uint8_t>(frame, channels, planar, out);
+      return true;
+    case AV_SAMPLE_FMT_S16:
+      convert_planar<int16_t>(frame, channels, planar, out);
+      return true;
+    case AV_SAMPLE_FMT_S32:
+      convert_planar<int32_t>(frame, channels, planar, out);
+      return true;
+    case AV_SAMPLE_FMT_S64:
+      convert_planar<int64_t>(frame, channels, planar, out);
+      return true;
+    case AV_SAMPLE_FMT_FLT:
+      convert_planar<float>(frame, channels, planar, out);
+      return true;
+    case AV_SAMPLE_FMT_DBL:
+      convert_planar<double>(frame, channels, planar, out);
+      return true;
+    default:
+      return false;
+  }
+}
+
+void LibavStreamInput::write_audio_frame() noexcept
+{
+  if(!m_audioBridge)
+    return;
+  const int frames = m_audioFrame->nb_samples;
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 24, 100)
+  const int channels = m_audioFrame->ch_layout.nb_channels;
+#else
+  const int channels = m_audioFrame->channels;
+#endif
+  if(frames <= 0 || channels <= 0)
+    return;
+
+  m_audioBridge->set_writer_rate(m_audioFrame->sample_rate);
+
+  const auto fmt = (AVSampleFormat)m_audioFrame->format;
+  const int nch = std::min(channels, ossia::audio_ring::max_channels);
+  const float* ptrs[ossia::audio_ring::max_channels]{};
+
+  if(fmt == AV_SAMPLE_FMT_FLTP)
+  {
+    // extended_data, not data: AVFrame::data holds at most
+    // AV_NUM_DATA_POINTERS (8) planes.
+    for(int c = 0; c < nch; c++)
+      ptrs[c] = reinterpret_cast<const float*>(m_audioFrame->extended_data[c]);
+  }
+  else
+  {
+    if(!to_planar_float(*m_audioFrame, m_audioScratch))
+      return;
+    for(int c = 0; c < nch; c++)
+      ptrs[c] = m_audioScratch.data() + std::size_t(c) * frames;
+  }
+
+  if(m_audioBackPressure)
+  {
+    while(m_running.load(std::memory_order_acquire)
+          && Audio::execution_status.load(std::memory_order_relaxed)
+                 == ossia::transport_status::playing
+          && m_audioBridge->writable_frames() < frames)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  m_audioBridge->write(std::span<const float* const>(ptrs, nch), frames);
+}
+
 void LibavStreamInput::decode_audio_packet(AVPacket& packet) noexcept
 {
   if(!m_audioCodecContext || !m_audioFrame)
@@ -585,51 +648,7 @@ void LibavStreamInput::decode_audio_packet(AVPacket& packet) noexcept
     if(ret < 0)
       break;
 
-    int num_samples = m_audioFrame->nb_samples;
-#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(57, 24, 100)
-    int channels = m_audioFrame->ch_layout.nb_channels;
-#else
-    int channels = m_audioFrame->channels;
-#endif
-
-    AVSampleFormat fmt = (AVSampleFormat)m_audioFrame->format;
-
-    switch(fmt)
-    {
-      case AV_SAMPLE_FMT_FLTP:
-        // extended_data, not data: AVFrame::data holds at most
-        // AV_NUM_DATA_POINTERS (8) planes, and a planar stream with more
-        // channels than that keeps the rest only in extended_data.
-        m_audioBuf.write_planar(
-            (float**)m_audioFrame->extended_data, num_samples, channels);
-        break;
-      case AV_SAMPLE_FMT_FLT:
-        m_audioBuf.write_interleaved_float(
-            (const float*)m_audioFrame->data[0], num_samples, channels);
-        break;
-      case AV_SAMPLE_FMT_S16:
-        m_audioBuf.write_interleaved_s16(
-            (const int16_t*)m_audioFrame->data[0], num_samples, channels);
-        break;
-      case AV_SAMPLE_FMT_S16P: {
-        // Convert planar S16 to float ring
-        auto wp = m_audioBuf.write_pos.load(std::memory_order_relaxed);
-        int nch = std::min(channels, m_audioBuf.num_channels);
-        for(int ch = 0; ch < nch; ch++)
-        {
-          const int16_t* src = (const int16_t*)m_audioFrame->extended_data[ch];
-          for(int s = 0; s < num_samples; s++)
-            m_audioBuf.ring[ch][(wp + s) % AudioRingBuffer::ring_size]
-                = src[s] / 32768.f;
-        }
-        m_audioBuf.write_pos.store(
-            wp + num_samples, std::memory_order_release);
-        break;
-      }
-      default:
-        // For other formats, skip (could add S32, DBL, etc. later)
-        break;
-    }
+    write_audio_frame();
   }
 }
 

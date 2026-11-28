@@ -31,6 +31,8 @@ set(HDRS
     "${CMAKE_CURRENT_SOURCE_DIR}/Audio/AudioApplicationPlugin.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Audio/AudioPreviewExecutor.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Audio/AudioTick.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Audio/EngineFormat.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Audio/BridgeSettings.hpp"
 
     "${CMAKE_CURRENT_SOURCE_DIR}/score_plugin_audio.hpp"
     )
@@ -48,6 +50,8 @@ set(SRCS
 "${CMAKE_CURRENT_SOURCE_DIR}/Audio/AudioApplicationPlugin.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Audio/AudioPreviewExecutor.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Audio/AudioTick.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Audio/EngineFormat.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Audio/BridgeSettings.cpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/score_plugin_audio.cpp"
 )
@@ -59,6 +63,10 @@ if(OSSIA_PROTOCOL_AUDIO)
     target_sources(${PROJECT_NAME} PRIVATE
       "${CMAKE_CURRENT_SOURCE_DIR}/Audio/AudioDevice.hpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/Audio/AudioDevice.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/Audio/SecondaryAudioDevice.hpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/Audio/SecondaryAudioDevice.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/Audio/BridgeStatus.hpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/Audio/BridgeStatus.cpp"
     )
 endif()
 

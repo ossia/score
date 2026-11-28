@@ -501,6 +501,19 @@ void DeviceDocumentPlugin::setupConnections(
     }, Qt::QueuedConnection));
 
     vec.push_back(con(
+        device, &Device::DeviceInterface::syncIndicatorsChanged, this,
+        [this, ptr = QPointer{&device}] {
+      if(!ptr || !m_explorer)
+        return;
+      for(auto& n : m_explorer->rootNode())
+        if(n.is<Device::DeviceSettings>()
+           && n.get<Device::DeviceSettings>().name == ptr->settings().name)
+        {
+          const auto idx = m_explorer->modelIndexFromNode(n, 0);
+          m_explorer->dataChanged(idx, idx, {Qt::DecorationRole});
+        }
+        }));
+    vec.push_back(con(
         device, &Device::DeviceInterface::pathRemoved, this,
         [&](const State::Address& addr) { updateProxy.removeLocalNode(addr); },
         Qt::QueuedConnection));

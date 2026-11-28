@@ -15,6 +15,11 @@ using tick_fun = ossia::audio_engine::fun_type;
 SCORE_PLUGIN_AUDIO_EXPORT
 tick_fun makePauseTick(const score::ApplicationContext& app);
 
+//! Audio thread: the tick with host_time_ns set, from the backend when it
+//! gives it, from a filter over the buffers' arrival times otherwise.
+SCORE_PLUGIN_AUDIO_EXPORT
+ossia::audio_tick_state withHostTime(const ossia::audio_tick_state& t) noexcept;
+
 SCORE_PLUGIN_AUDIO_EXPORT
 extern std::atomic<ossia::transport_status> execution_status;
 

@@ -51,6 +51,10 @@ namespace Process
 {
 class ProcessModel;
 }
+namespace ossia::sync
+{
+class hub;
+}
 namespace Execution
 {
 struct Transaction;
@@ -58,6 +62,7 @@ class ProcessComponent;
 class ProcessComponentFactory;
 class ProcessComponentFactoryList;
 struct SetupContext;
+class ProcessClocks;
 namespace Settings
 {
 class Model;
@@ -258,6 +263,10 @@ struct SCORE_LIB_PROCESS_EXPORT Context
 
   const std::shared_ptr<ossia::graph_interface>& execGraph;
   const std::shared_ptr<ossia::execution_state>& execState;
+  //! Followers and leaders of this execution's intervals, run around each tick
+  const std::shared_ptr<ossia::sync::hub>& syncHub;
+  //! The clocks its processes publish
+  ProcessClocks& processClocks;
 
   auto& context() const { return *this; }
 

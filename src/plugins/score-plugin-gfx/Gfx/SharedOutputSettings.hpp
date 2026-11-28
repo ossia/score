@@ -45,6 +45,8 @@ public:
       const Device::DeviceSettings& b) const noexcept override;
 
   QString category() const noexcept override;
+  Device::SyncDirections
+  syncDirections(const Device::DeviceSettings& settings) const noexcept override;
 };
 
 class SCORE_PLUGIN_GFX_EXPORT SharedOutputSettingsWidget

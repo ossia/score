@@ -52,6 +52,17 @@ class AudioProtocolFactory final : public Device::ProtocolFactory
       const Device::DeviceSettings& b) const noexcept override;
 };
 
+//! Gives a node of an audio device's tree the parameter its address settings
+//! describe: mapped input or output channels, or a virtual bus.
+SCORE_PLUGIN_AUDIO_EXPORT
+void setupAudioNode(ossia::net::node_base&, const ossia::extended_attributes& attr);
+
+//! The dialog that adds or edits such a node, for a device with these channels.
+SCORE_PLUGIN_AUDIO_EXPORT
+Device::AddressDialog* makeAudioAddressDialog(
+    const Device::AddressSettings* set, const Device::DeviceInterface& dev,
+    int inputs, int outputs, QWidget* parent);
+
 class SCORE_PLUGIN_AUDIO_EXPORT AudioDevice final : public Device::DeviceInterface
 {
   W_OBJECT(AudioDevice)

@@ -464,6 +464,21 @@ void IntervalComponent::graph_slot_callback(bool running, ossia::time_value date
     m_interval->setExecuting(running);
 }
 
+void IntervalComponent::updateDriveConflict()
+{
+  const auto now = std::chrono::steady_clock::now();
+  if(const auto n = m_ossia_interval->drive_conflicts(); n != m_driveConflicts)
+  {
+    m_driveConflicts = n;
+    m_lastConflict = now;
+    interval().setDriveConflict(true);
+  }
+  else if(now - m_lastConflict > std::chrono::milliseconds(500))
+  {
+    interval().setDriveConflict(false);
+  }
+}
+
 void IntervalComponent::slot_callback(bool running, ossia::time_value date)
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
@@ -491,6 +506,11 @@ void IntervalComponent::slot_callback(bool running, ossia::time_value date)
 
       for(Process::ProcessModel& proc : interval().processes)
         proc.executionPosition(cstdur.playPercentage());
+      updateDriveConflict();
+    }
+    else
+    {
+      interval().setDriveConflict(false);
     }
     interval().setExecuting(running);
   }
@@ -531,6 +551,7 @@ void IntervalComponentBase::stop()
     process.second->stop();
   }
   interval().reset();
+  interval().setDriveConflict(false);
 
   executionStopped();
 }

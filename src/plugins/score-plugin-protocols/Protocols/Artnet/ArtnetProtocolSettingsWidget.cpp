@@ -95,6 +95,7 @@ ArtnetProtocolSettingsWidget::ArtnetProtocolSettingsWidget(QWidget* parent)
   m_source = new QRadioButton{tr("Send DMX"), this};
   m_sink = new QRadioButton{tr("Receive DMX"), this};
   m_source->setChecked(true);
+  connect(m_source, &QRadioButton::toggled, this, [this] { changed(); });
 
   connect(
       m_transport, qOverload<int>(&QComboBox::currentIndexChanged), this,

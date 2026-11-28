@@ -40,6 +40,9 @@ struct GStreamerSettings
   // 13 = sRGB (default), 8 = Linear, 16 = PQ (HDR10), 18 = HLG, 2 = Passthrough
   // Stored as int to avoid including ffmpeg headers here; maps to AVColorTransferCharacteristic.
   int input_transfer{13}; // AVCOL_TRC_IEC61966_2_1 (sRGB)
+
+  //! Audio::BridgeSettings::toString of the pipeline's audio sinks
+  QString audio_buffering;
 };
 
 // Returns true if the pipeline string contains appsrc (output mode)

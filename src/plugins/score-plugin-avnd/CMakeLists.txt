@@ -1449,14 +1449,28 @@ avnd_make_score(
 )
 
 avnd_make_score(
-  SOURCES "${AVND_FOLDER}/examples/Midi/MidiSyncInput.hpp"
+  SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/AvndProcesses/MidiSyncIn.hpp"
   TARGET midi_sync_input
   MAIN_CLASS MIDISyncIn
   NAMESPACE mo
 )
 
 avnd_make_score(
-  SOURCES "${AVND_FOLDER}/examples/Advanced/Utilities/TimecodeSynchronizer.hpp"
+  SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/AvndProcesses/Transport.hpp"
+  TARGET transport_info
+  MAIN_CLASS Transport
+  NAMESPACE ao
+)
+
+avnd_make_score(
+  SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/AvndProcesses/TimecodeFormat.hpp"
+  TARGET timecode_format
+  MAIN_CLASS TimecodeFormat
+  NAMESPACE ao
+)
+
+avnd_make_score(
+  SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/AvndProcesses/TimecodeSynchronizer.hpp"
   TARGET timecode_synchronizer
   MAIN_CLASS TimecodeSynchronizer
   NAMESPACE ao

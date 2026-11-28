@@ -601,15 +601,16 @@ TEST_CASE("the audio and video clocks of one file advance together",
   REQUIRE(in.probe());
   REQUIRE(in.has_audio());
 
-  auto& ring = in.audio_buffer();
-  REQUIRE(ring.sample_rate > 0);
-  REQUIRE(ring.num_channels > 0);
+  auto bridge = in.audio_bridge();
+  REQUIRE(bridge);
+  REQUIRE(bridge->channels() > 0);
+  const double sample_rate = bridge->reader_rate();
+  REQUIRE(sample_rate > 0);
 
-  std::vector<ossia::float_vector> out;
-  out.resize(ring.num_channels);
+  std::vector<std::vector<float>> out(bridge->channels(), std::vector<float>(1024));
+  std::vector<float*> ptrs;
   for(auto& ch : out)
-    ch.resize(1024);
-  ring.output_data = &out;
+    ptrs.push_back(ch.data());
 
   REQUIRE(in.start());
 
@@ -629,7 +630,7 @@ TEST_CASE("the audio and video clocks of one file advance together",
       in.release_frame(f);
     }
 
-    ring.read_into_output(1024);
+    bridge->read(std::span<float* const>(ptrs.data(), ptrs.size()), 1024);
     bool nonZero = false;
     for(auto& ch : out)
       for(float v : ch)
@@ -642,13 +643,12 @@ TEST_CASE("the audio and video clocks of one file advance together",
       audioFrames += 1024;
 
     if(lastPts != AV_NOPTS_VALUE && firstPts != AV_NOPTS_VALUE
-       && audioFrames > ring.sample_rate)
+       && audioFrames > sample_rate)
       break;
     std::this_thread::sleep_for(2ms);
   }
 
   in.stop();
-  ring.output_data = nullptr;
 
   REQUIRE(firstPts != AV_NOPTS_VALUE);
   REQUIRE(lastPts > firstPts);
@@ -657,7 +657,7 @@ TEST_CASE("the audio and video clocks of one file advance together",
   // The video span in seconds, from the container's own time base.
   const double videoSeconds = double(lastPts - firstPts) * ref.videoTimeBase.num
                               / double(ref.videoTimeBase.den);
-  const double audioSeconds = double(audioFrames) / double(ring.sample_rate);
+  const double audioSeconds = double(audioFrames) / sample_rate;
   INFO("video " << videoSeconds << "s, audio " << audioSeconds << "s");
   REQUIRE(videoSeconds > 0.2);
   REQUIRE(audioSeconds > 0.2);

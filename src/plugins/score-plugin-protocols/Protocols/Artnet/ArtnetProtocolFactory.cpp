@@ -20,6 +20,22 @@
 namespace Protocols
 {
 
+Device::SyncDirections
+ArtnetProtocolFactory::syncDirections(const Device::DeviceSettings& settings) const noexcept
+{
+  const auto set = settings.deviceSpecificSettings.value<ArtnetSpecificSettings>();
+  switch(set.transport)
+  {
+    case ArtnetSpecificSettings::ArtNet:
+    case ArtnetSpecificSettings::ArtNetV2:
+      if(set.mode == ArtnetSpecificSettings::Source)
+        return {.receive = false, .send = true};
+      return {.receive = true, .send = false};
+    default:
+      return {.receive = false, .send = false};
+  }
+}
+
 QString ArtnetProtocolFactory::prettyName() const noexcept
 {
   return QObject::tr("DMX");

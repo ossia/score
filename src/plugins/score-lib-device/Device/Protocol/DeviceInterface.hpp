@@ -126,6 +126,19 @@ public:
   virtual bool connected() const;
   W_INVOKABLE(connected)
 
+  //! Shown beside the device's name
+  struct SyncIndicators
+  {
+    //! The clock the score follows
+    bool clock{};
+    //! It sends where the score is
+    bool sends{};
+    bool operator==(const SyncIndicators&) const noexcept = default;
+  };
+  SyncIndicators syncIndicators() const noexcept { return m_syncIndicators; }
+  void setSyncIndicators(SyncIndicators s);
+  void syncIndicatorsChanged() E_SIGNAL(SCORE_LIB_DEVICE_EXPORT, syncIndicatorsChanged)
+
   void updateSettings(const Device::DeviceSettings&);
 
   // Asks, and returns all the new addresses if the device can refresh itself
@@ -249,6 +262,7 @@ private:
   ossia::hash_set<State::Address> m_listeningRequests;
   DeviceLogging m_logging = DeviceLogging::LogNothing;
   bool m_callbacksEnabled = false;
+  SyncIndicators m_syncIndicators{};
 };
 
 class SCORE_LIB_DEVICE_EXPORT OwningDeviceInterface : public DeviceInterface

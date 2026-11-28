@@ -98,10 +98,11 @@ void Clock::play_impl(const TimeVal& t)
 
     try
     {
+      const auto st = Audio::withHostTime(t);
       for(auto act : actions)
-        act->startTick(t);
+        act->startTick(st);
       for(auto act : actions)
-        act->endTick(t);
+        act->endTick(st);
     }
     catch(...)
     {

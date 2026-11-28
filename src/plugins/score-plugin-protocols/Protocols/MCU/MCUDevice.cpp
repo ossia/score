@@ -308,6 +308,11 @@ public:
 
   void on_transport_changed(ossia::time_value t, double b, double q, double s, double ss)
   {
+    if(m_show_beats)
+    {
+      this->m_rcp->update_timecode(int(b), int(q), int(s), int(ss));
+      return;
+    }
     const double one_hour_in_ms = 3600 * 1000;
     const double one_minute_in_ms = 60000;
     const double one_second_in_ms = 1000;
@@ -489,6 +494,8 @@ public:
       case rcp::name_value_button:
         break;
       case rcp::smpte_beats_button:
+        if(pressed)
+          m_show_beats = !m_show_beats;
         break;
 
       case rcp::f1:
@@ -764,6 +771,7 @@ public:
   bool m_control{};
   bool m_scrub{};
   std::bitset<9> m_fader_grab{};
+  bool m_show_beats{};
 
   std::vector<Process::RemoteControlInterface::ControllerHandle> m_knob_handles;
   std::vector<Process::RemoteControlInterface::ControllerHandle> m_knob_button_handles;

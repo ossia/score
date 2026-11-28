@@ -199,6 +199,10 @@ public:
   bool executing() const noexcept { return m_executing; }
   void setExecuting(bool m);
 
+  //! While it plays: something else tries to drive it besides its clock
+  bool driveConflict() const noexcept { return m_driveConflict; }
+  void setDriveConflict(bool c);
+
   // Tempo stuff
   bool hasTimeSignature() const noexcept { return m_hasSignature; }
   void setHasTimeSignature(bool b);
@@ -275,6 +279,8 @@ public:
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, mutedChanged, arg_1)
   void executingChanged(bool arg_1)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, executingChanged, arg_1)
+  void driveConflictChanged(bool arg_1)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, driveConflictChanged, arg_1)
 
   void busChanged(bool arg_1) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, busChanged, arg_1)
 
@@ -340,6 +346,7 @@ private:
   bool m_smallViewShown : 1;
   bool m_muted : 1;
   bool m_executing : 1;
+  bool m_driveConflict{};
 
   bool m_hasSignature : 1;
   bool m_graphal : 1;

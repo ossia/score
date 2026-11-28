@@ -3,6 +3,8 @@
 #include <State/MessageListSerialization.hpp>
 #include <State/Widgets/AddressFragmentLineEdit.hpp>
 
+#include <Audio/AudioTick.hpp>
+#include <Audio/EngineFormat.hpp>
 #include <Audio/Settings/Model.hpp>
 #include <Gfx/GfxApplicationPlugin.hpp>
 #include <Gfx/GfxParameter.hpp>
@@ -23,9 +25,11 @@
 #include <score/gfx/QRhiGles2.hpp>
 #include <score/serialization/MimeVisitor.hpp>
 
-#include <ossia/audio/audio_parameter.hpp>
+#include <ossia/audio/bridged_audio_parameter.hpp>
 
+#include <atomic>
 #include <cstring>
+#include <thread>
 #include <ossia/network/generic/generic_node.hpp>
 
 #include <ossia-qt/name_utils.hpp>
@@ -870,64 +874,6 @@ struct GStreamerOutputNode : score::gfx::OutputNode
   }
 };
 
-// Audio parameter that receives audio from the engine and pushes to GStreamer
-class gstreamer_output_audio_parameter final : public ossia::audio_parameter
-{
-public:
-  gstreamer_output_audio_parameter(
-      GStreamerOutputNode& node, int num_channels, int bs,
-      ossia::net::node_base& n)
-      : audio_parameter{n}
-      , m_node{node}
-      , m_audio_data(num_channels)
-      , m_interleaved(bs * num_channels)
-  {
-    audio.resize(num_channels);
-    for(int i = 0; i < num_channels; i++)
-    {
-      m_audio_data[i].resize(bs, 0.f);
-      audio[i] = m_audio_data[i];
-    }
-  }
-
-  virtual ~gstreamer_output_audio_parameter() { }
-
-  void push_value(const ossia::audio_port& mixed) noexcept override
-  {
-    const auto out_chan = (std::size_t)audio.size();
-    const auto in_chan = std::min(mixed.channels(), out_chan);
-    if(in_chan == 0)
-      return;
-
-    // Channels are not all the same length: take the longest as the frame
-    // count and read each only up to its own size.
-    std::size_t num_samples = 0;
-    for(std::size_t ch = 0; ch < in_chan; ch++)
-      num_samples = std::max(num_samples, mixed.channel(ch).size());
-    if(num_samples == 0)
-      return;
-
-    // The appsrc caps are fixed when the pipeline is parsed, so the frame must
-    // always carry out_chan channels whatever the port provides: interleave
-    // into a zeroed buffer and leave the missing channels silent.
-    m_interleaved.assign(num_samples * out_chan, 0.f);
-    for(std::size_t ch = 0; ch < in_chan; ch++)
-    {
-      const auto& src = mixed.channel(ch);
-      const auto n = std::min(num_samples, src.size());
-      for(std::size_t s = 0; s < n; s++)
-        m_interleaved[s * out_chan + ch] = float(src[s] * m_gain);
-    }
-
-    m_node.push_audio_frame(m_interleaved.data(), (int)num_samples, (int)out_chan);
-  }
-
-private:
-  GStreamerOutputNode& m_node;
-  std::vector<ossia::float_vector> m_audio_data;
-  std::vector<float> m_interleaved;
-};
-
 // Protocol for GStreamer output
 class gstreamer_output_protocol : public Gfx::gfx_protocol_base
 {
@@ -941,18 +887,83 @@ public:
     output_node = new GStreamerOutputNode{set};
   }
 
-  ~gstreamer_output_protocol() { }
+  ~gstreamer_output_protocol() { stop_feeding(); }
 
-  void start_execution() override { }
-  void stop_execution() override { }
+  std::shared_ptr<ossia::audio_bridge> audio_bridge;
+  ossia::bridged_audio_output_parameter* audio_parameter{};
+
+  void start_execution() override
+  {
+    if(!audio_bridge || m_feeder.joinable())
+      return;
+    m_feeding = true;
+    m_feeder = std::thread{[this] {
+      audio_bridge->reset();
+      while(m_feeding.load(std::memory_order_acquire))
+        if(!push_available())
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }};
+  }
+
+  void stop_execution() override { stop_feeding(); }
+
+  void post_tick(std::size_t buffer_size) override
+  {
+    if(audio_parameter)
+    {
+      audio_parameter->bridge().set_writer_rate(
+          Audio::execution_sample_rate.load(std::memory_order_relaxed));
+      audio_parameter->post_tick(buffer_size);
+    }
+  }
+
+private:
+  static constexpr int audio_block = 4096;
+
+  void stop_feeding()
+  {
+    m_feeding = false;
+    if(m_feeder.joinable())
+      m_feeder.join();
+  }
+
+  bool push_available()
+  {
+    const int n = std::min(audio_bridge->readable_frames(), audio_block);
+    if(n <= 0)
+      return false;
+    const int nch = audio_bridge->channels();
+    m_planar.resize(std::size_t(nch) * audio_block);
+    m_interleaved.resize(std::size_t(nch) * n);
+    float* ptrs[ossia::audio_ring::max_channels];
+    for(int c = 0; c < nch; c++)
+      ptrs[c] = m_planar.data() + std::size_t(c) * audio_block;
+    audio_bridge->read(std::span<float* const>(ptrs, nch), n);
+    for(int i = 0; i < n; i++)
+      for(int c = 0; c < nch; c++)
+        m_interleaved[std::size_t(i) * nch + c] = ptrs[c][i];
+    output_node->push_audio_frame(m_interleaved.data(), n, nch);
+    return true;
+  }
+
+  std::vector<float> m_planar;
+  std::vector<float> m_interleaved;
+  std::thread m_feeder;
+  std::atomic_bool m_feeding{};
 };
 
 // Device tree with video output node and audio parameter
 class gstreamer_output_device : public ossia::net::device_base
 {
   ossia::net::generic_node root;
+  static constexpr int audio_block = 4096;
 
 public:
+  ~gstreamer_output_device()
+  {
+    static_cast<gstreamer_output_protocol*>(m_protocol.get())->audio_parameter = nullptr;
+  }
+
   gstreamer_output_device(
       const GStreamerSettings& set, GStreamerOutputNode& node,
       std::unique_ptr<gfx_protocol_base> proto, std::string name)
@@ -968,14 +979,19 @@ public:
     // Audio input node
     if(set.audio_channels > 0)
     {
-      auto& audio_stgs
-          = score::AppContext().settings<Audio::Settings::Model>();
+      auto& out_proto = *static_cast<gstreamer_output_protocol*>(m_protocol.get());
+      const auto fmt = Audio::engineFormat(score::AppContext());
+      auto bridge = std::make_shared<ossia::audio_bridge>();
+      bridge->prepare(
+          set.audio_channels, fmt.rate, fmt.rate, fmt.max_block, audio_block,
+          {.mode = ossia::audio_bridge_mode::back_pressure, .max_latency_ms = 1000.});
       auto audio_node = std::make_unique<ossia::net::generic_node>(
           "Audio", *this, root);
-      audio_node->set_parameter(
-          std::make_unique<gstreamer_output_audio_parameter>(
-              node, set.audio_channels, audio_stgs.getBufferSize(),
-              *audio_node));
+      auto param = std::make_unique<ossia::bridged_audio_output_parameter>(
+          *audio_node, bridge, fmt.max_block);
+      out_proto.audio_bridge = std::move(bridge);
+      out_proto.audio_parameter = param.get();
+      audio_node->set_parameter(std::move(param));
       root.add_child(std::move(audio_node));
     }
   }

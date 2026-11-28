@@ -93,6 +93,13 @@ enum ProcessFlags : int64_t
   //! not in the interval holding it. Per-type flag.
   HoldsProcesses = SCORE_FLAG(23),
 
+  //! The process publishes a clock (a timecode, a beat): it can drive the
+  //! interval it is in. See ProcessModel::followSettings().
+  ClockSource = SCORE_FLAG(24),
+
+  //! Follows a clock with follow settings, without a Drive interval toggle
+  ClockFollower = SCORE_FLAG(25),
+
   // clang-format off
   SupportsLasting = SupportsTemporal | TimeIndependent,
   ExternalEffect  = SupportsTemporal | TimeIndependent | RequiresCustomData | ControlSurface,
