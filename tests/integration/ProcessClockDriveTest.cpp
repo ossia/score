@@ -239,3 +239,166 @@ TEST_CASE("a clock process drives the interval it is in", "[sync][integration][l
     CHECK(listed);
   });
 }
+
+#include <Inspector/InspectorWidgetList.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+#include <Scenario/Document/Interval/Temporal/TemporalIntervalPresenter.hpp>
+#include <Scenario/Document/Interval/Temporal/TemporalIntervalView.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
+#include <Sync/Commands.hpp>
+
+#include <QDir>
+#include <QScrollBar>
+#include <QPainter>
+#include <QMenu>
+#include <QToolBar>
+#include <QVBoxLayout>
+
+TEST_CASE("screenshot tour of clock processes", "[.tour]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto& procs = ctx.interfaces<Process::ProcessFactoryList>();
+    if(!procs.get(UuidKey<Process::ProcessModel>::fromString(ltc_input_uuid)))
+      SKIP("score-addon-ltc is not built");
+    const QString dir = qEnvironmentVariable("SCORE_SYNC_SCREENSHOT_DIR", QDir::tempPath());
+    QDir{}.mkpath(dir + "/frames");
+    auto settle = [](int ms = 100) { spin(ms); };
+
+    QTemporaryDir tmp;
+    const auto wav = tmp.filePath("ltc.wav");
+    write_ltc_wav(wav, 5, 12.);
+    auto r = build(ctx, wav);
+    auto& dctx = r.doc->context();
+    r.child->metadata().setName("Follows the LTC");
+
+    auto presenter
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(*r.doc);
+    REQUIRE(presenter);
+    QWidget* view = presenter->view().getWidget();
+    view->window()->resize(1280, 560);
+    view->window()->show();
+    settle(500);
+    {
+      auto& scene = presenter->view().scene();
+      for(auto* item : scene.items())
+        if(auto* iv = dynamic_cast<Scenario::TemporalIntervalView*>(item);
+           iv && &iv->presenter().model() == r.child)
+          presenter->view().view().centerOn(iv->mapToScene(iv->boundingRect().center()));
+      settle(100);
+      auto& h = *presenter->view().view().horizontalScrollBar();
+      h.setValue(h.minimum());
+      settle(300);
+    }
+
+    auto& gv = presenter->view().view();
+    auto shot = [&] {
+      QImage img{gv.viewport()->size(), QImage::Format_ARGB32_Premultiplied};
+      img.fill(QColor{"#161514"});
+      QPainter p{&img};
+      p.setRenderHint(QPainter::Antialiasing);
+      gv.render(&p, QRectF{img.rect()}, gv.viewport()->rect());
+      return img;
+    };
+    int frameNo = 0;
+    auto& exec_ = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    auto frame = [&](const QString& name) {
+      auto img = shot();
+      {
+        QPainter p{&img};
+        QFont f = p.font();
+        f.setPixelSize(15);
+        f.setBold(true);
+        p.setFont(f);
+        p.fillRect(QRect{8, 8, 430, 52}, QColor{0, 0, 0, 170});
+        p.setPen(Qt::white);
+        p.drawText(
+            QPoint{16, 28},
+            QString("score plays at  %1 s").arg(exec_.execution_time().msec() / 1000., 0, 'f', 2));
+        p.setPen(QColor{"#a6e22e"});
+        p.drawText(
+            QPoint{16, 50}, QString("\"%1\" is at  %2 s")
+                                .arg(r.child->metadata().getName())
+                                .arg(r.date(), 0, 'f', 2));
+      }
+      img.save(
+          dir + QString("/frames/%1-%2.png").arg(name).arg(frameNo++, 4, 10, QChar('0')));
+    };
+    auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    auto record = [&](const QString& name, int ms) {
+      frameNo = 0;
+      exec.request_play_global(true);
+      QElapsedTimer t;
+      t.start();
+      while(t.elapsed() < ms)
+      {
+        settle(80);
+        frame(name);
+      }
+      exec.request_stop();
+      settle(400);
+    };
+
+    auto inspect = [&](const Process::ProcessModel& proc, const QString& name, int height) {
+      auto& inspectors = ctx.interfaces<Inspector::InspectorWidgetList>();
+      QWidget host;
+      auto hl = new QVBoxLayout{&host};
+      for(auto w : inspectors.make(dctx, {&proc}, &host))
+        hl->addWidget(w);
+      host.resize(420, height);
+      host.show();
+      settle(300);
+      host.grab().save(dir + "/" + name + ".png");
+    };
+    // The inspector of the clock process: Drive interval and its options
+    inspect(*r.ltc, "ltc-input-inspector", 760);
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewSlot, dctx};
+      for(auto [uuid, name, h] :
+          {std::tuple{"11d04672-2761-4d57-8b93-68c077b334e4", "transport-inspector", 420},
+           std::tuple{"6df48d7e-c0c6-451a-aaac-1687f232f16e", "timecode-format-inspector", 320},
+           std::tuple{"f8c7e2a3-9b4d-4e5f-a1c2-3d4e5f6a7b8c", "midi-sync-in-inspector", 900}})
+      {
+        auto proc = m.createProcess(
+            *r.child, UuidKey<Process::ProcessModel>::fromString(QString{uuid}), {}, {});
+        REQUIRE(proc);
+        inspect(*proc, name, h);
+        m.removeProcess(*r.child, proc->id());
+      }
+      m.commit();
+    }
+
+    record("process-drive", 3500);
+
+    auto s = r.ltc->followSettings();
+    s.drive = false;
+    CommandDispatcher<>{dctx.commandStack}.submit<Process::SetFollowSettings>(*r.ltc, s);
+    record("process-drive-off", 3500);
+    r.doc->commandStack().undo();
+
+    // The Clock menu lists the clock process
+    {
+      QToolBar bar;
+      auto button = new Sync::ClockButton{&bar};
+      bar.addWidget(button);
+      bar.show();
+      button->refresh();
+      settle();
+      button->menu()->popup(button->mapToGlobal(QPoint{0, button->height()}));
+      settle(300);
+      button->menu()->grab().save(dir + "/clock-menu-processes.png");
+      button->menu()->hide();
+    }
+
+    // A second follower on the same interval: the red frame
+    {
+      Scenario::Command::Macro m{new Sync::SetClock, dctx};
+      auto ts = qobject_cast<Sync::TimelineSync::Model*>(m.createProcessInNewSlot(
+          *r.child, Metadata<ConcreteKey_k, Sync::TimelineSync::Model>::get(), {}));
+      REQUIRE(ts);
+      m.submit(new Sync::SetClockProcess{*ts, Path<Process::ProcessModel>{*r.ltc}});
+      m.commit();
+    }
+    settle(300);
+    record("conflict", 2500);
+  });
+}
