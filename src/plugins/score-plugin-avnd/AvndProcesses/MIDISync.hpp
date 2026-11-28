@@ -19,7 +19,7 @@
 #include <halp/midifile_port.hpp>
 #include <libremidi/message.hpp>
 
-#include <AvndProcesses/MIDIClockEngine.hpp>
+#include <ossia/sync/midi_clock_engine.hpp>
 
 #include <algorithm>
 #include <array>
@@ -31,6 +31,7 @@
 
 namespace mtk
 {
+namespace midi_clock = ossia::sync::midi_clock;
 enum class MidiClockMode
 {
   Disabled,

@@ -2,6 +2,11 @@
 #include <Process/Process.hpp>
 
 #include <Engine/ApplicationPlugin.hpp>
+#include <Scenario/Application/Menus/MusicalPosition.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+
+#include <score/document/DocumentInterface.hpp>
 
 #include <score/tools/IdentifierGeneration.hpp>
 
@@ -10,6 +15,8 @@
 
 #include <RemoteControl/Controller/DocumentPlugin.hpp>
 #include <RemoteControl/Controller/RemoteControlProvider.hpp>
+
+#include <array>
 
 namespace RemoteControl::Controller
 {
@@ -477,9 +484,16 @@ void DocumentPlugin::on_execTime()
 
   auto t = m_engine->execution().execution_time();
 
+  static const std::array<std::pair<TimeVal, ossia::time_signature>, 0> none;
+  auto doc = score::IDocument::try_get<Scenario::ScenarioDocumentModel>(context().document);
+  const auto pos = doc && !doc->closing()
+                       ? Scenario::musicalPosition(doc->baseInterval().timeSignatureMap(), t)
+                       : Scenario::musicalPosition(none, t);
+
   for(auto& ctl : this->m_controllers)
   {
-    ctl.controller->transportChanged(t, 1., 1., 1., 1.);
+    ctl.controller->transportChanged(
+        t, double(pos.bar + 1), double(pos.pulse + 1), double(pos.subdivision + 1), 1.);
   }
 }
 std::vector<Process::RemoteControlInterface::ControllerHandle>

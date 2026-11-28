@@ -959,6 +959,11 @@ target_include_directories(test_unit_avnd_midi_mpe SYSTEM PRIVATE
   "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/include"
   "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/examples")
 
+score_add_test(test_unit_timecode_synchronizer
+  SOURCES TimecodeSynchronizerTest.cpp)
+target_include_directories(test_unit_timecode_synchronizer SYSTEM PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd")
+
 score_add_test(test_unit_avnd_midi_sync_out
   SOURCES AvndMidiSyncOutTest.cpp)
 target_include_directories(test_unit_avnd_midi_sync_out SYSTEM PRIVATE
@@ -979,13 +984,15 @@ score_add_test(test_unit_avnd_midi_sync_in
   SOURCES AvndMidiSyncInTest.cpp)
 target_include_directories(test_unit_avnd_midi_sync_in SYSTEM PRIVATE
   "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/include"
-  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/examples")
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/examples"
+  "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd")
 
 score_add_test(test_unit_avnd_midi_sync_in_presets
   SOURCES AvndMidiSyncInPresetsTest.cpp)
 target_include_directories(test_unit_avnd_midi_sync_in_presets SYSTEM PRIVATE
   "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/include"
-  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/examples")
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/examples"
+  "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd")
 
 score_add_test(test_unit_avnd_midi_sync_out_presets
   SOURCES AvndMidiSyncOutPresetsTest.cpp
@@ -1564,6 +1571,18 @@ score_add_test(test_unit_device_listening
 # The audio engine across documents being opened, switched and closed: it
 # lives as long as a document does, whichever document closes.
 if(TARGET score_plugin_audio)
+  score_add_test(test_unit_bridge_status
+    SOURCES BridgeStatusTest.cpp
+    LIBS score_plugin_audio ossia)
+  target_include_directories(test_unit_bridge_status PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-audio")
+
+  score_add_test(test_unit_tick_host_time
+    SOURCES TickHostTimeTest.cpp
+    LIBS score_plugin_audio score_lib_process ossia)
+  target_include_directories(test_unit_tick_host_time PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-audio")
+
   score_add_test(test_unit_audio_engine_documents
     SOURCES AudioEngineDocumentsTest.cpp
     APP
@@ -1646,19 +1665,13 @@ score_add_test(test_unit_picker_start_folder
 
 
 
-# The GStreamer input device's two pieces of pure logic: appsink classification
-# from the pipeline string (no negotiated caps on a live source) and the audio
-# ring buffer whose per-tick resize must re-point the engine's spans. Neither
-# needs a GStreamer library.
+# The GStreamer input device's appsink classification from the pipeline
+# string (no negotiated caps on a live source). Needs no GStreamer library.
 if(TARGET score_plugin_gfx AND TARGET score_plugin_media)
   score_add_test(test_unit_gstreamer_pipeline_parse
     SOURCES GStreamerPipelineParseTest.cpp
     PLUGINS score_plugin_gfx score_plugin_media
     LIBS avutil)
-
-  score_add_test(test_unit_gstreamer_audio_buffer
-    SOURCES GStreamerAudioBufferTest.cpp
-    PLUGINS score_plugin_gfx)
 endif()
 
 # The library credits a shader file to its own CREDIT, not to the process.
@@ -2444,6 +2457,107 @@ score_add_test(test_unit_audio_protocol_tree
 # set_tick(): the previous tick never runs once it returned.
 score_add_test(test_unit_audio_tick_handshake
   SOURCES AudioTickHandshakeTest.cpp)
+
+# Audio between two clock domains: ring, drift-cancelling bridge, the
+# parameters devices expose it through, and the post_tick hook they rely on.
+score_add_test(test_unit_audio_bridge
+  SOURCES AudioBridgeTest.cpp)
+
+# make_audio_engine builds the back-end it is asked for, and the engine reports
+# its format through the audio_engine base.
+score_add_test(test_unit_audio_engine_factory
+  SOURCES AudioEngineFactoryTest.cpp)
+
+# ossia::sync: timecode arithmetic and the show control codecs.
+score_add_test(test_unit_sync_codecs
+  SOURCES SyncCodecsTest.cpp)
+
+# ossia::sync at run time: chase engine, hub, MIDI and Art-Net endpoints.
+score_add_test(test_unit_sync_runtime
+  SOURCES SyncRuntimeTest.cpp)
+
+# A process's clock driving its interval, and its saved follow settings.
+score_add_test(test_unit_interval_drive_process
+  SOURCES IntervalDriveProcessTest.cpp
+  APP
+  PLUGINS score_lib_process)
+
+# How an interval's time is driven: speed, Tempo inlets, followers.
+score_add_test(test_unit_interval_drive
+  SOURCES IntervalDriveTest.cpp)
+
+# The JACK transport as a sync endpoint, against the running server.
+score_add_test(test_unit_jack_endpoint
+  SOURCES JackEndpointTest.cpp
+  LIBS ossia)
+if(OSSIA_ENABLE_JACK)
+  target_link_libraries(test_unit_jack_endpoint PRIVATE $<BUILD_INTERFACE:jack::jack>)
+endif()
+set_tests_properties(test_unit_jack_endpoint PROPERTIES LABELS "jack")
+
+# The timecode of video frames, in and out.
+score_add_test(test_unit_frame_timecode_endpoint
+  SOURCES FrameTimecodeEndpointTest.cpp
+  LIBS ossia)
+
+# Sync over OSC: namespaces and two devices on this machine.
+score_add_test(test_unit_osc_endpoint
+  SOURCES OscEndpointTest.cpp
+  LIBS ossia)
+target_compile_definitions(test_unit_osc_endpoint PRIVATE
+  "SCORE_TEST_OSC_ROOT=\"${SCORE_ROOT_SOURCE_DIR}/tests/fixtures/sync/osc\"")
+set_tests_properties(test_unit_osc_endpoint PROPERTIES LABELS "network")
+
+# Ableton Link as a sync endpoint, against the process's session.
+if(OSSIA_ENABLE_LINK)
+  score_add_test(test_unit_link_endpoint
+    SOURCES LinkEndpointTest.cpp
+    LIBS ossia)
+  set_property(TEST test_unit_link_endpoint APPEND PROPERTY RESOURCE_LOCK ableton_link)
+
+  # Link Audio from another process, through the bridge
+  if(UNIX AND NOT APPLE)
+    add_executable(test_unit_link_audio_loopback LinkAudioLoopbackTest.cpp)
+    target_link_libraries(test_unit_link_audio_loopback PRIVATE ossia)
+    add_test(NAME test_unit_link_audio_loopback COMMAND test_unit_link_audio_loopback)
+    set_tests_properties(test_unit_link_audio_loopback PROPERTIES
+      SKIP_RETURN_CODE 77 TIMEOUT 60 LABELS "link;network")
+    set_property(TEST test_unit_link_audio_loopback APPEND PROPERTY RESOURCE_LOCK ableton_link)
+    add_test(NAME test_unit_link_audio_beat_locked COMMAND test_unit_link_audio_loopback --beat)
+    set_tests_properties(test_unit_link_audio_beat_locked PROPERTIES
+      SKIP_RETURN_CODE 77 TIMEOUT 60 LABELS "link;network" RESOURCE_LOCK ableton_link)
+  endif()
+endif()
+
+# The Buffering row of the GStreamer and libav dialogs.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_buffering_rows
+    SOURCES BufferingRowsTest.cpp
+    APP
+    PLUGINS score_plugin_gfx score_plugin_media score_plugin_audio score_lib_device
+            score_plugin_deviceexplorer)
+endif()
+
+# A start scheduled in the middle of a buffer.
+score_add_test(test_unit_scheduled_start
+  SOURCES ScheduledStartTest.cpp
+  LIBS ossia)
+
+# The sync endpoints of a device in its saved settings.
+if(TARGET score_plugin_audio)
+  score_add_test(test_unit_device_sync_settings
+    SOURCES DeviceSyncSettingsTest.cpp
+    APP
+    PLUGINS score_lib_device score_plugin_audio score_plugin_deviceexplorer)
+endif()
+
+# The "Audio interface" device: a second sound card beside the engine's.
+if(TARGET score_plugin_audio)
+  score_add_test(test_unit_secondary_audio_device
+    SOURCES SecondaryAudioDeviceTest.cpp
+    APP
+    PLUGINS score_plugin_audio score_plugin_deviceexplorer score_lib_device)
+endif()
 
 # What plays and what the audio thread runs agree, across engine restarts,
 # document switches and closes.
@@ -3395,3 +3509,11 @@ if(TARGET score_plugin_vst3 AND TARGET base AND TARGET pluginterfaces AND UNIX A
       ENVIRONMENT_MODIFICATION ${SCORE_TEST_ENVIRONMENT} "QT_SCALE_FACTOR=set:${_scale}")
   endforeach()
 endif()
+
+# The Transport and Timecode Format processes.
+score_add_test(test_unit_transport_process
+  SOURCES TransportProcessTest.cpp
+  LIBS ossia)
+target_include_directories(test_unit_transport_process SYSTEM PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/include"
+  "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd")

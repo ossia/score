@@ -9,6 +9,9 @@
 #include <Audio/ASIOPortAudioInterface.hpp>
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioDevice.hpp>
+#if defined(OSSIA_PROTOCOL_AUDIO)
+#include <Audio/SecondaryAudioDevice.hpp>
+#endif
 #include <Audio/AudioPreviewExecutor.hpp>
 #include <Audio/CoreAudioInterface.hpp>
 #include <Audio/DummyInterface.hpp>
@@ -106,7 +109,7 @@ std::vector<score::InterfaceBase*> score_plugin_audio::factories(
         FW<Device::ProtocolFactory
 #if defined(OSSIA_PROTOCOL_AUDIO)
            ,
-           Dataflow::AudioProtocolFactory
+           Dataflow::AudioProtocolFactory, Audio::SecondaryAudioProtocolFactory
 #endif
            >,
         FW<score::SettingsDelegateFactory, Audio::Settings::Factory>,

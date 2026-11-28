@@ -68,6 +68,7 @@ private:
   void on_documentChanged(score::Document* olddoc, score::Document* newdoc) override;
 
   void timerEvent(QTimerEvent*) override;
+  int m_statusTicks{};
 
   void reap_previous_engines();
   void updateXruns();

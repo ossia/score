@@ -225,6 +225,11 @@ void AudioDevice::recreate(const Device::Node& n)
 
 void AudioDevice::setupNode(
     ossia::net::node_base& node, const ossia::extended_attributes& attr)
+{
+  setupAudioNode(node, attr);
+}
+
+void setupAudioNode(ossia::net::node_base& node, const ossia::extended_attributes& attr)
 try
 {
   // TODO make sure that this function which modifies the tree
@@ -332,11 +337,7 @@ const Device::DeviceSettings& AudioProtocolFactory::defaultSettings() const noex
 class AudioAddressDialog final : public Device::AddressDialog
 {
 public:
-  void updateType(int idx)
-  {
-    auto& set = score::AppContext().settings<Audio::Settings::Model>();
-    updateType(idx, set.getDefaultIn(), set.getDefaultOut());
-  }
+  void updateType(int idx) { updateType(idx, m_inputs, m_outputs); }
   void init()
   {
     // Make two things: possibility to add a virtual port for which each
@@ -377,9 +378,11 @@ public:
     updateType(m_type.currentIndex());
   }
   AudioAddressDialog(
-      Dataflow::AudioDevice& dev, const score::DocumentContext& ctx, QWidget* parent)
+      Device::DeviceInterface& dev, int inputs, int outputs, QWidget* parent)
       : Device::AddressDialog{parent}
       , m_device{dev}
+      , m_inputs{inputs}
+      , m_outputs{outputs}
       , m_layout{this}
       , m_nameEdit{this}
       , m_type{this}
@@ -394,9 +397,9 @@ public:
   }
 
   AudioAddressDialog(
-      const Device::AddressSettings& addr, Dataflow::AudioDevice& dev,
-      const score::DocumentContext& ctx, QWidget* parent)
-      : AudioAddressDialog{dev, ctx, parent}
+      const Device::AddressSettings& addr, Device::DeviceInterface& dev, int inputs,
+      int outputs, QWidget* parent)
+      : AudioAddressDialog{dev, inputs, outputs, parent}
   {
     m_nameEdit.setText(addr.name);
     {
@@ -557,7 +560,9 @@ public:
     return addr;
   }
 
-  AudioDevice& m_device;
+  Device::DeviceInterface& m_device;
+  int m_inputs{};
+  int m_outputs{};
 
   QFormLayout m_layout;
   State::AddressFragmentLineEdit m_nameEdit;
@@ -569,20 +574,34 @@ public:
   std::vector<std::vector<QRadioButton*>> m_checkboxes;
 };
 
+Device::AddressDialog* makeAudioAddressDialog(
+    const Device::AddressSettings* set, const Device::DeviceInterface& dev,
+    int inputs, int outputs, QWidget* parent)
+{
+  auto& d = const_cast<Device::DeviceInterface&>(dev);
+  if(set)
+    return new AudioAddressDialog{*set, d, inputs, outputs, parent};
+  return new AudioAddressDialog{d, inputs, outputs, parent};
+}
+
 Device::AddressDialog* AudioProtocolFactory::makeAddAddressDialog(
     const Device::DeviceInterface& dev, const score::DocumentContext& ctx,
     QWidget* parent)
 {
-  return new AudioAddressDialog{
-      (AudioDevice&)safe_cast<const AudioDevice&>(dev), ctx, parent};
+  auto& set = score::AppContext().settings<Audio::Settings::Model>();
+  return makeAudioAddressDialog(
+      nullptr, safe_cast<const AudioDevice&>(dev), set.getDefaultIn(),
+      set.getDefaultOut(), parent);
 }
 
 Device::AddressDialog* AudioProtocolFactory::makeEditAddressDialog(
-    const Device::AddressSettings& set, const Device::DeviceInterface& dev,
+    const Device::AddressSettings& addr, const Device::DeviceInterface& dev,
     const score::DocumentContext& ctx, QWidget* parent)
 {
-  return new AudioAddressDialog{
-      set, (AudioDevice&)safe_cast<const AudioDevice&>(dev), ctx, parent};
+  auto& set = score::AppContext().settings<Audio::Settings::Model>();
+  return makeAudioAddressDialog(
+      &addr, safe_cast<const AudioDevice&>(dev), set.getDefaultIn(),
+      set.getDefaultOut(), parent);
 }
 
 Device::ProtocolSettingsWidget* AudioProtocolFactory::makeSettingsWidget()

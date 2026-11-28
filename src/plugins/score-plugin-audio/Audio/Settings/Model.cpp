@@ -218,8 +218,11 @@ void Model::setDriver(Audio::AudioFactory::ConcreteKey val)
   }
 
 #if !defined(__EMSCRIPTEN__)
-  QSettings s;
-  s.setValue(Parameters::Driver.key, QVariant::fromValue(m_Driver));
+  if(persistent())
+  {
+    QSettings s;
+    s.setValue(Parameters::Driver.key, QVariant::fromValue(m_Driver));
+  }
 
   // Special case for dummy driver: set reasonable values
   if(m_Driver
@@ -261,8 +264,11 @@ void Model::setRate(int val)
   // Saved even when it is what runs already: the device may have given that
   // one while the preference was another.
 #if !defined(__EMSCRIPTEN__)
-  QSettings s;
-  s.setValue(Parameters::Rate.key, QVariant::fromValue(val));
+  if(persistent())
+  {
+    QSettings s;
+    s.setValue(Parameters::Rate.key, QVariant::fromValue(val));
+  }
 #endif
   adoptRate(val);
 }
@@ -301,8 +307,11 @@ void Model::setBufferSize(int val)
   // Saved even when it is what runs already: the device may have given that
   // one while the preference was another.
 #if !defined(__EMSCRIPTEN__)
-  QSettings s;
-  s.setValue(Parameters::BufferSize.key, QVariant::fromValue(val));
+  if(persistent())
+  {
+    QSettings s;
+    s.setValue(Parameters::BufferSize.key, QVariant::fromValue(val));
+  }
 #endif
   adoptBufferSize(val);
 }

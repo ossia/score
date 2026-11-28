@@ -13,6 +13,10 @@
 #include <Device/Protocol/DeviceSettings.hpp>
 
 #include <ossia/network/domain/domain.hpp>
+
+#include <QIcon>
+#include <QPainter>
+#include <QPixmap>
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <QBrush>
@@ -115,8 +119,35 @@ QVariant nameColumnData(const Device::Node& node, int role)
   }
 }
 
-QVariant deviceNameColumnData(const Device::Node& node, bool connected, int role)
+namespace
 {
+const QIcon& clockIcon()
+{
+  static const QIcon icon = [] {
+    QPixmap pm{32, 32};
+    pm.fill(Qt::transparent);
+    QPainter p{&pm};
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen{QColor{0xc0, 0xc0, 0xc0}, 2.5, Qt::SolidLine, Qt::RoundCap});
+    p.drawEllipse(QRectF{3., 3., 26., 26.});
+    p.drawLine(QPointF{16., 16.}, QPointF{16., 8.});
+    p.drawLine(QPointF{16., 16.}, QPointF{22., 19.});
+    return QIcon{pm};
+  }();
+  return icon;
+}
+
+const QIcon& sendsIcon()
+{
+  static const QIcon icon{QStringLiteral(":/icons/arrow_right_on.png")};
+  return icon;
+}
+}
+
+QVariant deviceNameColumnData(
+    const Device::Node& node, const Device::DeviceInterface& dev, int role)
+{
+  const bool connected = dev.connected();
   static const QFont& italicFont{[]() {
     static QFont f;
     f.setItalic(true);
@@ -136,6 +167,14 @@ QVariant deviceNameColumnData(const Device::Node& node, bool connected, int role
     case Qt::FontRole: {
       if(!connected)
         return italicFont;
+      return {};
+    }
+    case Qt::DecorationRole: {
+      const auto ind = dev.syncIndicators();
+      if(ind.clock)
+        return clockIcon();
+      if(ind.sends)
+        return sendsIcon();
       return {};
     }
     default:

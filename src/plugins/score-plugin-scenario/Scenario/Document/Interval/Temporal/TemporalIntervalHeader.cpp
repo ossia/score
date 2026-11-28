@@ -111,6 +111,13 @@ void TemporalIntervalHeader::paint(
     painter->setRenderHint(QPainter::Antialiasing, false);
   }
 
+  if(itv.driveConflict())
+  {
+    painter->setPen(QPen{QColor{"#e0453a"}, 1.5});
+    painter->setBrush(Qt::NoBrush);
+    painter->drawRect(QRectF{p, m_textRectCache.size()}.adjusted(-3., -1., 3., 1.));
+  }
+
   static const bool vector_gui = score::AppContext().applicationSettings.vector_gui;
   if(vector_gui)
   {

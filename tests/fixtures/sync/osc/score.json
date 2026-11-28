@@ -1,0 +1,14 @@
+{
+  "name": "score",
+  "commands": [
+    {"message": "play", "address": "/play"},
+    {"message": "stop", "address": "/stop"},
+    {"message": "pause", "address": "/pause"},
+    {"message": "resume", "address": "/resume"},
+    {"message": "locate", "address": "/locate", "value": "{smpte}"},
+    {"message": "cue.go", "address": "/cue/{cue}/go"},
+    {"message": "cue.go", "receive": "/go", "value": "{cue}"},
+    {"message": "cue.go", "send": "/go"},
+    {"message": "cue.stop", "address": "/cue/{cue}/stop"}
+  ]
+}

@@ -14,6 +14,12 @@ namespace Gfx
 
 SharedOutputProtocolFactory::~SharedOutputProtocolFactory() = default;
 
+Device::SyncDirections
+SharedOutputProtocolFactory::syncDirections(const Device::DeviceSettings&) const noexcept
+{
+  return {.receive = false, .send = true};
+}
+
 QString SharedOutputProtocolFactory::category() const noexcept
 {
   return StandardCategories::video_out;

@@ -6,6 +6,10 @@
 
 #include <score_lib_process_export.h>
 
+namespace ossia
+{
+class time_interval;
+}
 namespace Execution
 {
 class SCORE_LIB_PROCESS_EXPORT ExecutionAction : public score::InterfaceBase
@@ -15,6 +19,10 @@ public:
   virtual ~ExecutionAction();
   virtual void startTick(const ossia::audio_tick_state& st);
   virtual void endTick(const ossia::audio_tick_state& st);
+
+  //! Around the ticks of an execution, which runs `root`: startTick / endTick
+  virtual void beforeTick(const ossia::audio_tick_state& st, ossia::time_interval& root);
+  virtual void afterTick(const ossia::audio_tick_state& st, ossia::time_interval& root);
 };
 
 class SCORE_LIB_PROCESS_EXPORT ExecutionActionList final

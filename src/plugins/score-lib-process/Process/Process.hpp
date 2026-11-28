@@ -1,6 +1,7 @@
 #pragma once
 #include <Process/Dataflow/PortForward.hpp>
 #include <Process/ExpandMode.hpp>
+#include <Process/FollowSettings.hpp>
 #include <Process/Preset.hpp>
 #include <Process/ProcessFlags.hpp>
 #include <Process/TimeValue.hpp>
@@ -223,6 +224,16 @@ public:
   PROPERTY(
       bool, scriptable W_READ scriptable W_WRITE setScriptable W_NOTIFY scriptableChanged)
 
+  //! For a ClockSource process: whether, and how, its clock drives its interval
+  const FollowSettings& followSettings() const noexcept { return m_follow; }
+  void setFollowSettings(const FollowSettings& s);
+  void followSettingsChanged(const Process::FollowSettings& s)
+      E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, followSettingsChanged, s)
+  PROPERTY(
+      Process::FollowSettings,
+      followSettings W_READ followSettings W_WRITE setFollowSettings W_NOTIFY
+          followSettingsChanged)
+
   // Clip duration things
   bool loops() const noexcept { return m_loops; }
   void setLoops(bool b);
@@ -351,6 +362,7 @@ private:
   std::shared_ptr<Monitor> m_monitor;
   bool m_loops{};
   bool m_scriptable{};
+  FollowSettings m_follow;
   bool m_executing{};
   FoldMode m_foldMode{FoldMode::Auto};
 };

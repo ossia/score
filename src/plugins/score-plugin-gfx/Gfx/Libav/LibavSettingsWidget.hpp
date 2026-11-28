@@ -2,6 +2,10 @@
 
 #include <Device/Protocol/ProtocolSettingsWidget.hpp>
 
+namespace Audio
+{
+class BridgeSettingsWidget;
+}
 namespace Gfx
 {
 class LibavSettingsWidget final : public Device::ProtocolSettingsWidget
@@ -25,6 +29,8 @@ private:
   // Input page widgets
   QLineEdit* m_inPath{};
   QPlainTextEdit* m_inOptions{};
+  Audio::BridgeSettingsWidget* m_inBuffering{};
+  QWidget* m_inBufferingLabel{};
 
   // Output page widgets
   QLineEdit* m_outPath{};

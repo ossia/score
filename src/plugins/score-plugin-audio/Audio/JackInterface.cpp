@@ -219,19 +219,6 @@ void JackFactory::setupSettingsWidget(
     });
     autoconnect->setChecked(m.getAutoConnect());
   }
-  auto transport = new QComboBox{w};
-  {
-    transport->addItems({"None", "Client", "Master"});
-    transport->setCurrentIndex((int)m.getJackTransport());
-    lay->addRow(QObject::tr("Enable JACK transport"), transport);
-    QObject::connect(
-        transport, qOverload<int>(&QComboBox::currentIndexChanged), w,
-        [=, &m, &m_disp](int c) {
-      m_disp.submitDeferredCommand<Audio::Settings::SetModelJackTransport>(
-          m, static_cast<Audio::Settings::ExternalTransport>(c));
-        });
-  }
-
   auto in_ports = new score::AddRemoveList{"in_", m.getInputNames(), w};
   auto out_ports = new score::AddRemoveList{"out_", m.getOutputNames(), w};
   {
@@ -287,11 +274,6 @@ void JackFactory::setupSettingsWidget(
   }
 
   con(m, &Model::changed, w, [=, &m] {
-    {
-      auto val = m.getJackTransport();
-      if((int)val != transport->currentIndex())
-        transport->setCurrentIndex((int)val);
-    }
     {
       auto val = m.getAutoConnect();
       if(val != autoconnect->isChecked())

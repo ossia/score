@@ -77,6 +77,9 @@ public:
 
   virtual Flags flags() const noexcept;
 
+  //! A device that only sends with these settings does not receive sync
+  virtual SyncDirections syncDirections(const DeviceSettings& settings) const noexcept;
+
   virtual QString prettyName() const noexcept = 0;
   virtual QString category() const noexcept = 0;
   virtual QUrl manual() const noexcept;

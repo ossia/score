@@ -73,6 +73,11 @@ TemporalIntervalPresenter::TemporalIntervalPresenter(
   con(interval, &IntervalModel::executionStateChanged, &v,
       &TemporalIntervalView::setExecutionState);
 
+  con(interval, &IntervalModel::driveConflictChanged, this, [head](bool c) {
+    head->setToolTip(c ? QObject::tr("Driven twice") : QString{});
+    head->update();
+  });
+
   con(
       interval, &IntervalModel::executionEvent, this,
       [this, head](Scenario::IntervalExecutionEvent ev) {

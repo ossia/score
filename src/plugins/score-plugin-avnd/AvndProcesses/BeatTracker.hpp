@@ -36,6 +36,7 @@
 
 #include <halp/audio.hpp>
 #include <halp/callback.hpp>
+#include <halp/clock.hpp>
 #include <halp/controls.hpp>
 #include <halp/layout.hpp>
 #include <halp/meta.hpp>
@@ -2112,6 +2113,18 @@ struct BeatTracker
     outputs.confidence = m_mon.combined;
     outputs.locked = m_is_locked;
     outputs.valid = valid;
+
+    clock_out.valid = valid && m_dll.inited;
+    clock_out.running = clock_out.valid;
+    clock_out.musical = true;
+    clock_out.tempo = raw_tempo;
+    clock_out.speed = 1.;
+    clock_out.wrap = bpb;
+    clock_out.position = double(in_bar) + outputs.phase;
+    clock_out.host_ns = tk.host_time_ns + int64_t(double(tk.frames) / m_rate * 1e9);
   }
+
+  //! The beat as a clock: the tempo and where it is in the bar
+  halp::clock_sample clock_out;
 };
 }

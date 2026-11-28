@@ -21,6 +21,11 @@ int ProtocolFactory::visualPriority() const noexcept
   return 0;
 }
 
+SyncDirections ProtocolFactory::syncDirections(const DeviceSettings&) const noexcept
+{
+  return {};
+}
+
 QUrl ProtocolFactory::manual() const noexcept
 {
   return {};

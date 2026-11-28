@@ -1,4 +1,5 @@
 #pragma once
+#include <Process/Execution/ProcessClocks.hpp>
 #include "BaseScenarioComponent.hpp"
 
 #include <Process/Dataflow/Port.hpp>
@@ -72,9 +73,14 @@ public:
     EditionCommandQueue m_editionQueue{1024};
     GCCommandQueue m_gcQueue{1024};
     std::atomic_bool m_created{};
+    //! steady_clock ns: the execution holds still until then, and starts at the
+    //! sample of the buffer it falls in. 0: as soon as it plays
+    std::atomic<int64_t> scheduledStart{};
 
     std::shared_ptr<ossia::graph_interface> execGraph;
     std::shared_ptr<ossia::execution_state> execState;
+    std::shared_ptr<ossia::sync::hub> syncHub;
+    ProcessClocks processClocks;
     std::shared_ptr<ossia::bench_map> bench;
     SetupContext setupContext;
 
@@ -86,6 +92,10 @@ public:
   ~DocumentPlugin() override;
   void reload(bool forcePlay, Scenario::IntervalModel& doc);
   void clear();
+
+  //! steady_clock ns: the next execution holds still until then, and starts
+  //! at the sample it falls on
+  void scheduleStart(int64_t host_ns) noexcept;
 
   void on_documentClosing() override;
   const std::shared_ptr<BaseScenarioElement>& baseScenario() const noexcept;
@@ -134,6 +144,8 @@ private:
   void processEditCommands();
 
   std::shared_ptr<ContextData> m_ctxData;
+
+  int64_t m_scheduledStart{};
   std::shared_ptr<BaseScenarioElement> m_base;
   std::vector<ExecutionAction*> m_actions;
 

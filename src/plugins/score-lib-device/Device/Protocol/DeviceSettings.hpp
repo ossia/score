@@ -7,26 +7,52 @@
 #include <ossia/detail/small_vector.hpp>
 #include <ossia/detail/variant.hpp>
 
+#include <QMap>
 #include <QString>
 #include <QVariant>
 
 #include <score_lib_device_export.h>
 
 #include <verdigris>
+
+#include <vector>
 namespace Device
 {
 class ProtocolFactory;
+
+//! A sync protocol the device takes part in: MTC, LTC, Art-Net timecode...
+struct SyncEndpointSettings
+{
+  //! The endpoint factory's name for it, e.g. "mtc"
+  QString kind;
+  bool receive{};
+  bool send{};
+  //! The endpoint's own settings, as text
+  QMap<QString, QString> options;
+
+  bool operator==(const SyncEndpointSettings&) const noexcept = default;
+};
+
+//! Which ways a device, as it is set, can carry sync
+struct SyncDirections
+{
+  bool receive{true};
+  bool send{true};
+};
+
 struct DeviceSettings
 {
   UuidKey<Device::ProtocolFactory> protocol;
   QString name;
   QVariant deviceSpecificSettings;
+  std::vector<SyncEndpointSettings> sync;
 };
 
 inline bool operator==(const DeviceSettings& lhs, const DeviceSettings& rhs) noexcept
 {
   return lhs.protocol == rhs.protocol && lhs.name == rhs.name
-         && lhs.deviceSpecificSettings == rhs.deviceSpecificSettings;
+         && lhs.deviceSpecificSettings == rhs.deviceSpecificSettings
+         && lhs.sync == rhs.sync;
 }
 
 struct UDPPortDeviceResource

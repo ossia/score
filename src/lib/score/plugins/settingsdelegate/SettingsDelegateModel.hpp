@@ -27,8 +27,14 @@ public:
   virtual ~SettingsDelegateModel();
   UuidKey<SettingsDelegateFactory> concreteKey() const noexcept { return m_key; }
 
+  //! A model that is not persistent never writes to the application's settings,
+  //! e.g. one that holds the settings of a device.
+  bool persistent() const noexcept { return m_persistent; }
+  void setPersistent(bool b) noexcept { m_persistent = b; }
+
 private:
   UuidKey<SettingsDelegateFactory> m_key;
+  bool m_persistent{true};
 };
 
 template <typename Parameter>
@@ -150,8 +156,11 @@ private:
                                                                      \
     m_##Name = val;                                                  \
                                                                      \
-    QSettings s;                                                     \
-    s.setValue(Parameters::Name.key, QVariant::fromValue(m_##Name)); \
+    if(persistent())                                                 \
+    {                                                                \
+      QSettings s;                                                   \
+      s.setValue(Parameters::Name.key, QVariant::fromValue(m_##Name)); \
+    }                                                                \
     Name##Changed(val);                                              \
   }
 

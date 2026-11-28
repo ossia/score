@@ -28,6 +28,8 @@ public:
   ~SharedInputProtocolFactory();
 
   QString category() const noexcept override;
+  Device::SyncDirections
+  syncDirections(const Device::DeviceSettings& settings) const noexcept override;
 
   Device::AddressDialog* makeAddAddressDialog(
       const Device::DeviceInterface& dev, const score::DocumentContext& ctx,

@@ -1,4 +1,4 @@
-#include <AvndProcesses/MIDIClockEngine.hpp>
+#include <ossia/sync/midi_clock_engine.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -9,7 +9,7 @@
 #include <vector>
 
 using Catch::Approx;
-using namespace mtk::midi_clock;
+using namespace ossia::sync::midi_clock;
 
 namespace
 {

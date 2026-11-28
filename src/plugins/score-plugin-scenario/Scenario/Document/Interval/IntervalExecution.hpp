@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <Process/Execution/ProcessComponent.hpp>
 #include <Process/TimeValue.hpp>
 
@@ -168,6 +169,13 @@ public:
 public:
   void slot_callback(bool running, ossia::time_value date);
   W_SLOT(slot_callback);
+
+private:
+  void updateDriveConflict();
+  uint64_t m_driveConflicts{};
+  std::chrono::steady_clock::time_point m_lastConflict{};
+
+public:
   void graph_slot_callback(bool running, ossia::time_value date);
   W_SLOT(graph_slot_callback);
 };
