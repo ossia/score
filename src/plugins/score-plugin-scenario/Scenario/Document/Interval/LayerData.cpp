@@ -44,6 +44,7 @@ void LayerData::addView(
   container->setFlag(QGraphicsItem::ItemClipsChildrenToShape);
   container->setY(m_slotY);
   auto view = factory.makeLayerView(*m_model, context, container);
+  view->loopIndex = int(m_layers.size());
   if(view->toolTip().isEmpty())
   {
     auto& p = context.app.interfaces<Process::ProcessFactoryList>();

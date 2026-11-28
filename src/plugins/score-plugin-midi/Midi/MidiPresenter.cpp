@@ -98,6 +98,7 @@ Presenter::Presenter(
 
   m_barGrid = new BarGrid{
       model, ctx.app.settings<Scenario::Settings::Model>(), this};
+  m_barGrid->setLoopIndex(m_view->loopIndex);
   m_view->setBarGrid(m_barGrid);
 
   // Note starts and ends go to the time syncs magnetism finds near them, as
@@ -110,8 +111,12 @@ Presenter::Presenter(
     // Ctrl places freely, as it does for magnetism
     if(m_zr <= 0. || (QGuiApplication::keyboardModifiers() & Qt::ControlModifier))
       return x;
+    // Where the layer is in its box: moved by the start offset, and a later
+    // repetition of a loop that many loops later, as the bar lines
     const bool shifted = !(model.flags() & Process::ProcessFlags::HandlesLooping);
-    const TimeVal offset = shifted ? model.startOffset() : TimeVal::zero();
+    TimeVal offset = shifted ? model.startOffset() : TimeVal::zero();
+    if(shifted && model.loops())
+      offset = offset - model.loopDuration() * double(m_view->loopIndex);
     const auto info
         = magnetism.getPosition(&model, TimeVal::fromPixels(x, m_zr) - offset);
     const double magnetic = (info.time + offset).toPixelsRaw(m_zr);

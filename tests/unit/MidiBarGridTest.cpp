@@ -237,3 +237,30 @@ TEST_CASE("Moving the box moves the piano roll's bar lines", "[midi][musical-gri
     CHECK_FALSE(has_line_at(lines.bars, bar_px / 2));
   });
 }
+
+TEST_CASE("Each repetition of a looping piano roll has the bar lines of where it plays", "[midi][musical-grid][loop]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& settings = ctx.settings<Scenario::Settings::Model>();
+    settings.setMeasureBars(true);
+    auto s = make(*doc);
+    // A loop of a bar and a quarter: repetitions do not start on bars
+    s.midi->setLoops(true);
+    s.midi->setLoopDuration(TimeVal{bar_flicks + bar_flicks / 4});
+
+    Midi::BarGrid first{*s.midi, settings, nullptr};
+    first.setZoom(zoom);
+    CHECK(has_line_at(first.lines(0., 2 * bar_px).bars, bar_px / 2));
+
+    // The second starts a bar and a quarter later: half a bar in, plus that,
+    // the score's next bar is a quarter of a bar into it
+    Midi::BarGrid second{*s.midi, settings, nullptr};
+    second.setLoopIndex(1);
+    second.setZoom(zoom);
+    const auto& lines = second.lines(0., 2 * bar_px);
+    CHECK(has_line_at(lines.bars, bar_px / 4));
+    CHECK_FALSE(has_line_at(lines.bars, bar_px / 2));
+  });
+}

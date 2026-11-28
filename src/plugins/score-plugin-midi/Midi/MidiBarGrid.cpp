@@ -34,6 +34,9 @@ BarGrid::BarGrid(
 
   connect(
       &m_process, &Process::ProcessModel::startOffsetChanged, this, [this] { place(); });
+  connect(&m_process, &Process::ProcessModel::loopsChanged, this, [this] { place(); });
+  connect(
+      &m_process, &Process::ProcessModel::loopDurationChanged, this, [this] { place(); });
   connect(
       &m_settings, &Scenario::Settings::Model::MeasureBarsChanged, this,
       [this] { place(); });
@@ -90,15 +93,28 @@ void BarGrid::place()
     {
       m_metrics = model;
       // Where Scenario::LayerData places the layer: a process that does not
-      // loop itself is shifted left by its start offset.
-      m_origin = (m_process.flags() & Process::ProcessFlags::HandlesLooping)
-                     ? delta
-                     : delta - m_process.startOffset();
+      // loop itself is shifted left by its start offset, and a loop it
+      // delays starts that late; each repetition of a loop is a loop later.
+      const auto& p = m_process;
+      if(p.flags() & Process::ProcessFlags::HandlesLooping)
+        m_origin = delta;
+      else if(p.loops())
+        m_origin = delta - p.startOffset() + p.loopDuration() * double(m_loopIndex);
+      else
+        m_origin = delta - p.startOffset();
     }
   }
 
   m_dirty = true;
   changed();
+}
+
+void BarGrid::setLoopIndex(int index)
+{
+  if(index == m_loopIndex)
+    return;
+  m_loopIndex = index;
+  place();
 }
 
 void BarGrid::setZoom(ZoomRatio zoom)

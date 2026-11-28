@@ -49,6 +49,9 @@ public:
   };
 
   void setZoom(ZoomRatio zoom);
+  //! Which repetition of a looping process the layer draws: its bars are
+  //! that many loops later
+  void setLoopIndex(int index);
 
   //! The lines between `left` and `left + width` pixels of the layer; none
   //! outside musical mode.
@@ -69,6 +72,7 @@ private:
 
   const Process::ProcessModel& m_process;
   const Scenario::Settings::Model& m_settings;
+  int m_loopIndex{};
 
   std::unique_ptr<Scenario::Timebars> m_timebars;
   std::unique_ptr<Scenario::MusicalGrid> m_grid;

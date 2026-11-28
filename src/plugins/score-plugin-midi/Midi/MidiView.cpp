@@ -15,6 +15,8 @@
 #include <QKeyEvent>
 #include <QPainter>
 
+#include <algorithm>
+
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Midi::View)
 namespace Midi
@@ -24,6 +26,86 @@ static const MidiStyle& style() noexcept
 {
   return MidiStyle::instance();
 }
+//! The names of the rows, drawn above the notes: a note at the very start
+//! does not hide them. They stay at the left edge of the slot, wherever the
+//! notes start in it, and at the left edge of what is seen of the slot when
+//! its start is scrolled away: drawn by the repetition of a loop there.
+class NoteNames final : public QGraphicsItem
+{
+public:
+  explicit NoteNames(View& v)
+      : QGraphicsItem{&v}
+      , m_view{v}
+  {
+    setZValue(1000.);
+    setAcceptedMouseButtons(Qt::NoButton);
+    setAcceptHoverEvents(false);
+  }
+
+  //! The slot's frame that holds the view, in the view's coordinates
+  QRectF frame() const noexcept
+  {
+    const double w = m_view.parentItem() ? m_view.parentItem()->boundingRect().width()
+                                         : m_view.width();
+    return QRectF{-m_view.pos().x(), 0., w, m_view.height()};
+  }
+
+  //! Its frame changed with the view's place or size: the scene is told
+  void relayout()
+  {
+    const QRectF f = frame();
+    if(f != m_rect)
+    {
+      prepareGeometryChange();
+      m_rect = f;
+    }
+  }
+  QRectF boundingRect() const override { return m_rect; }
+
+  void paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget* widget) override
+  {
+    if(m_view.m_textCache.isNull())
+      return;
+    constexpr double column = 22.;
+    const QRectF f = frame();
+    double left = f.left();
+    // What is seen of the scene, in this item's coordinates
+    if(auto* gv = widget ? qobject_cast<QGraphicsView*>(widget->parentWidget()) : nullptr)
+    {
+      const QRectF seen
+          = mapFromScene(gv->mapToScene(gv->viewport()->rect()).boundingRect())
+                .boundingRect();
+      if(seen.left() > f.left())
+      {
+        // The repetition the left edge of what is seen falls in draws them
+        if(seen.left() >= f.right())
+          return;
+        left = seen.left();
+      }
+      else if(m_view.loopIndex > 0)
+      {
+        // The start of the slot is seen: the first repetition draws them
+        return;
+      }
+    }
+    else if(m_view.loopIndex > 0)
+    {
+      return;
+    }
+    const double x = std::min(left, std::max(f.left(), f.right() - column - 8.));
+    // Readable over a note: the column darkens what is under it, as the edge
+    // of a keyboard
+    p->setOpacity(0.7);
+    p->fillRect(QRectF{x, 0., column, m_view.height()}, style().blackKeyBrush);
+    p->setOpacity(1.);
+    p->drawPixmap(QPointF{x, 0.}, m_view.m_textCache);
+  }
+
+private:
+  View& m_view;
+  QRectF m_rect;
+};
+
 View::View(QGraphicsItem* parent)
     : Process::LayerView{parent}
 {
@@ -33,6 +115,9 @@ View::View(QGraphicsItem* parent)
   this->setFlag(QGraphicsItem::ItemClipsToShape, true);
 
   m_fragmentCache.reserve(20);
+  m_names = new NoteNames{*this};
+  // The names follow where the view is in its slot
+  this->setFlag(QGraphicsItem::ItemSendsGeometryChanges, true);
 
   // The rows are rasterised once into m_bgCache. MidiStyle must have reloaded
   // before this runs: building it first puts its own connection ahead.
@@ -48,6 +133,14 @@ View::~View() { }
 void View::heightChanged(qreal h)
 {
   updateBackground(h);
+  static_cast<NoteNames*>(m_names)->relayout();
+}
+
+QVariant View::itemChange(GraphicsItemChange change, const QVariant& value)
+{
+  if(change == ItemPositionHasChanged && m_names)
+    static_cast<NoteNames*>(m_names)->relayout();
+  return Process::LayerView::itemChange(change, value);
 }
 
 void View::updateBackground(double h)
@@ -173,7 +266,10 @@ void View::updateBackground(double h)
   m_bgCache = bg;
 }
 
-void View::widthChanged(qreal w) { }
+void View::widthChanged(qreal w)
+{
+  static_cast<NoteNames*>(m_names)->relayout();
+}
 
 void View::setDefaultWidth(double w)
 {
@@ -271,10 +367,7 @@ void View::paint_impl(QPainter* p) const
         draw(lines.bars, style().barPen);
       }
 
-      if(left < 30 && !m_textCache.isNull())
-      {
-        p->drawPixmap(QPointF{}, m_textCache);
-      }
+      // The names are drawn by m_names, above the notes
     }
   }
   if(!m_selectArea.isEmpty())

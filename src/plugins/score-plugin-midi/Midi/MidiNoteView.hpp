@@ -67,5 +67,7 @@ private:
     ChangeVelocity,
     Duplicate
   } m_action{};
+  //! The pointer went further than a click from where it was pressed
+  bool m_dragging{};
 };
 }
