@@ -14,6 +14,7 @@
 
 #include <QCursor>
 #include <QGraphicsSceneMouseEvent>
+#include <QApplication>
 #include <QGuiApplication>
 #include <QPainter>
 namespace Midi
@@ -39,17 +40,26 @@ void NoteView::paint(
 
   painter->setRenderHint(QPainter::Antialiasing, false);
 
+  // Inside the note: an outline on its edge spills half its width out of
+  // what is repainted when it moves, and leaves a trail behind
+  const QPen& pen = this->isSelected() ? s.noteSelectedBasePen : s.noteBasePen;
+  const double half = 0.5 * (pen.isCosmetic() ? pen.widthF() / std::max(1e-6, painter->transform().m11()) : pen.widthF());
   if(m_width <= 1.2)
   {
-    painter->setPen(this->isSelected() ? s.noteSelectedBasePen : s.noteBasePen);
-    painter->drawLine(0, 0, 0, m_height - 1.5);
+    painter->setPen(pen);
+    const double x = std::min(half, m_width / 2.);
+    painter->drawLine(QPointF{x, half}, QPointF{x, m_height - half});
   }
   else
   {
-    painter->setPen(this->isSelected() ? s.noteSelectedBasePen : Qt::NoPen);
+    painter->setPen(this->isSelected() ? pen : QPen{Qt::NoPen});
     painter->setBrush(s.paintedNoteBrush[note.velocity()]);
-
-    painter->drawRect(boundingRect().adjusted(0., 0., 0., 0));
+    const QRectF r = boundingRect();
+    if(this->isSelected())
+      painter->drawRect(r.adjusted(
+          half, half, -std::min(half, r.width() / 2.), -std::min(half, r.height() / 2.)));
+    else
+      painter->drawRect(r);
   }
 }
 
@@ -177,6 +187,14 @@ static QPointF noteview_origpoint;
 static double noteview_rowheight = 1.;
 
 //! How many semitones a vertical drag from the press to `event` is.
+//! How far the mouse went since the press, in the coordinates of the piano
+//! roll: the scene's are scaled by the zoom of a node view
+static QPointF dragDelta(const QGraphicsItem& view, QGraphicsSceneMouseEvent* event)
+{
+  return view.mapFromScene(event->scenePos())
+         - view.mapFromScene(event->buttonDownScenePos(Qt::LeftButton));
+}
+
 static int dragSemitones(const QGraphicsItem& view, QGraphicsSceneMouseEvent* event)
 {
   const QPointF d = view.mapFromScene(event->scenePos())
@@ -194,6 +212,7 @@ void NoteView::mousePressEvent(QGraphicsSceneMouseEvent* event)
   setSelected(true);
 
   m_action = None;
+  m_dragging = false;
   if(canEdit())
   {
     if(event->pos().x() >= this->boundingRect().width() - 2)
@@ -221,16 +240,24 @@ void NoteView::mousePressEvent(QGraphicsSceneMouseEvent* event)
 
 void NoteView::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
 {
+  // A click is no drag: nothing moves, nothing snaps, until the pointer goes
+  // as far as a drag starts
+  if(!m_dragging
+     && (event->screenPos() - event->buttonDownScreenPos(Qt::LeftButton)).manhattanLength()
+            < QApplication::startDragDistance())
+  {
+    event->accept();
+    return;
+  }
+  m_dragging = true;
   if(canEdit())
   {
     switch(m_action)
     {
       case Move:
         // The time here; the pitch from the model once the move is applied.
-        this->setX(snappedX(closestPos(
-                                noteview_origpoint + event->scenePos()
-                                - event->buttonDownScenePos(Qt::LeftButton))
-                                .x()));
+        this->setX(snappedX(
+            closestPos(noteview_origpoint + dragDelta(*parentItem(), event)).x()));
         m_presenter.on_noteChanged(*this, dragSemitones(*parentItem(), event));
         break;
       case Scale:
@@ -240,8 +267,7 @@ void NoteView::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
         m_presenter.on_duplicate();
         break;
       case ChangeVelocity:
-        m_presenter.on_requestVelocityChange(
-            note, event->buttonDownScenePos(Qt::LeftButton).y() - event->scenePos().y());
+        m_presenter.on_requestVelocityChange(note, -dragDelta(*parentItem(), event).y());
         break;
       case None:
         break;
@@ -257,10 +283,11 @@ void NoteView::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
     switch(m_action)
     {
       case Move: {
-        auto delta = event->scenePos() - event->buttonDownScenePos(Qt::LeftButton);
-        this->setX(snappedX(closestPos(noteview_origpoint + delta).x()));
-        if(delta != QPointF{})
+        // Dragged: what was moved is one undo step, even back where it was
+        if(m_dragging)
         {
+          auto delta = dragDelta(*parentItem(), event);
+          this->setX(snappedX(closestPos(noteview_origpoint + delta).x()));
           const int semitones = dragSemitones(*parentItem(), event);
           m_presenter.on_noteChanged(*this, semitones);
           m_presenter.on_noteChangeFinished(*this, semitones);
@@ -268,11 +295,9 @@ void NoteView::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
         break;
       }
       case Scale: {
-        this->setWidth(snappedWidth(event->pos().x()));
-
-        auto delta = event->scenePos() - event->buttonDownScenePos(Qt::LeftButton);
-        if(delta != QPointF{})
+        if(m_dragging)
         {
+          this->setWidth(snappedWidth(event->pos().x()));
           m_presenter.on_noteScaled(
               note, m_width / ((View*)parentItem())->defaultWidth());
         }
@@ -282,8 +307,7 @@ void NoteView::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
         m_presenter.on_duplicate();
         break;
       case ChangeVelocity:
-        m_presenter.on_requestVelocityChange(
-            note, event->buttonDownScenePos(Qt::LeftButton).y() - event->scenePos().y());
+        m_presenter.on_requestVelocityChange(note, -dragDelta(*parentItem(), event).y());
         m_presenter.on_velocityChangeFinished();
         break;
       case None:

@@ -2579,3 +2579,29 @@ if(TARGET score_plugin_recording AND TARGET score_plugin_automation)
   # About seventeen minutes of playback in all
   set_tests_properties(test_integration_record_addresses PROPERTIES TIMEOUT 1800)
 endif()
+
+score_add_test(test_integration_note_drag_zoom
+  SOURCES NoteDragZoomTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_midi)
+
+# The File control of a sound process: one undoable step with what the file brings.
+score_add_test(test_integration_sound_file_control
+  SOURCES SoundFileControlTest.cpp
+  APP
+  PLUGINS score_plugin_media score_plugin_scenario score_lib_process)
+
+# Recordings decide where a take lands by the time a test waits, and share the
+# Recording settings: one at a time, or a loaded machine moves their bars
+foreach(_t
+    test_integration_record_addresses
+    test_integration_record_close
+    test_integration_record_midi_flow
+    test_integration_record_session
+    test_integration_record_texture
+    test_integration_record_while_playing
+    test_integration_play_from_here)
+  if(TEST ${_t})
+    set_property(TEST ${_t} APPEND PROPERTY RESOURCE_LOCK recording_timing)
+  endif()
+endforeach()

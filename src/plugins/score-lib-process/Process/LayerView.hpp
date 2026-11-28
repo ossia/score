@@ -26,6 +26,10 @@ public:
 
   virtual ~LayerView() override;
 
+  //! Which repetition of a looping process this view draws in a slot: 0 for
+  //! the first, where what labels the content (note names...) goes
+  int loopIndex{};
+
   QRectF boundingRect() const final override;
   void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
       final override;

@@ -100,6 +100,9 @@ struct PianoRoll
     ev.setScenePos(item->mapToScene(pos));
     ev.setButtonDownPos(Qt::LeftButton, down);
     ev.setButtonDownScenePos(Qt::LeftButton, item->mapToScene(down));
+    // A view showing the scene at 1:1: what the drag threshold measures
+    ev.setScreenPos(item->mapToScene(pos).toPoint());
+    ev.setButtonDownScreenPos(Qt::LeftButton, item->mapToScene(down).toPoint());
     scene.sendEvent(item, &ev);
   }
 
