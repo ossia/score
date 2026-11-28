@@ -393,10 +393,18 @@ qreal CableItem::restingZ() const noexcept
 {
   // In a nodal view a cable goes over the nodes it links, which would
   // otherwise hide where it goes; in the timeline it stays under the boxes.
+  // Between two processes of the same box, it goes over the box's slots, which
+  // would otherwise hide it.
   if(m_p1 && m_p2)
+  {
     if(auto* n1 = nodeOf(m_p1), *n2 = nodeOf(m_p2);
        n1 && n2 && n1->parentItem() == n2->parentItem())
       return nodalZ;
+    auto* proc1 = Process::parentProcess(&m_p1->port());
+    auto* proc2 = Process::parentProcess(&m_p2->port());
+    if(proc1 && proc2 && proc1 != proc2 && proc1->parent() == proc2->parent())
+      return nodalZ;
+  }
   return -1.;
 }
 
