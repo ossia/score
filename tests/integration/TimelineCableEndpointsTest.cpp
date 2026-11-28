@@ -12,6 +12,7 @@
 #include <Process/Dataflow/PortItem.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
+#include <Midi/MidiProcess.hpp>
 
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
@@ -247,5 +248,77 @@ TEST_CASE(
         }
       }
     }
+  });
+}
+
+TEST_CASE(
+    "A cable between two slots of a box is drawn over them, one between boxes under them",
+    "[integration][dataflow][cables][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& model
+        = static_cast<Scenario::ScenarioDocumentModel&>(doc->model().modelDelegate());
+    auto& root = model.baseInterval();
+    auto& scenario = static_cast<Scenario::ProcessModel&>(*root.processes.begin());
+    auto& factories = doc->context().app.interfaces<Process::ProcessFactoryList>();
+    // A piano roll, in a slot of its own, into arpeggiators, in nodes
+    Process::ProcessModelFactory* arp{};
+    for(auto& f : factories)
+      if(f.prettyName() == QStringLiteral("Arpeggiator"))
+        arp = &f;
+    if(!arp)
+      SKIP("Arpeggiator not built");
+
+    Process::ProcessModel *a{}, *b{}, *c{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto& box = m.createBox(
+          scenario, TimeVal::fromMsecs(0), TimeVal::fromMsecs(20000), 0.02);
+      auto& other = m.createBox(
+          scenario, TimeVal::fromMsecs(0), TimeVal::fromMsecs(20000), 0.6);
+      a = m.createProcessInNewSlot(
+          box, Metadata<ConcreteKey_k, Midi::ProcessModel>::get(), {});
+      b = m.createProcessInNewSlot(box, arp->concreteKey(), {});
+      c = m.createProcessInNewSlot(other, arp->concreteKey(), {});
+      m.showRack(box);
+      m.showRack(other);
+      m.commit();
+    }
+    REQUIRE((a && b && c));
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      m.createCable(
+          model, *a->outlets().front(), *b->inlets().front(),
+          Process::CableType::ImmediateGlutton);
+      m.createCable(
+          model, *a->outlets().front(), *c->inlets().front(),
+          Process::CableType::ImmediateGlutton);
+      m.commit();
+    }
+
+    auto* presenter
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            *doc);
+    REQUIRE(presenter);
+    auto& gv = presenter->view().view();
+    auto& scene = presenter->view().scene();
+    gv.window()->resize(1200, 900);
+    gv.window()->show();
+    spin(300);
+
+    Dataflow::CableItem *inside{}, *across{};
+    for(auto* cable : shownCables(scene))
+      (&cable->target()->port() == b->inlets().front() ? inside : across) = cable;
+    REQUIRE(inside);
+    REQUIRE(across);
+
+    // Over the slots of its box, which are drawn above the box (z >= 0)
+    CHECK(inside->zValue() > 0.);
+    // Under the boxes it goes across
+    CHECK(across->zValue() < 0.);
   });
 }

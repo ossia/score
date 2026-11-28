@@ -2494,7 +2494,7 @@ if(TARGET score_plugin_fx)
     SOURCES TimelineCableEndpointsTest.cpp
     GUI
     PLUGINS score_plugin_fx score_plugin_scenario score_lib_process
-            score_plugin_dataflow)
+            score_plugin_dataflow score_plugin_midi)
 endif()
 
 # The Midi scaler retunes notes with the project's .scl and .kbm files: its frequency
