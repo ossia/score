@@ -7,6 +7,9 @@
 
 #include <Device/Protocol/DeviceInterface.hpp>
 #include <Explorer/DeviceList.hpp>
+#include <Explorer/Explorer/DeviceExplorerModel.hpp>
+#include <Explorer/Explorer/Widgets/DeviceEditDialog.hpp>
+#include <Device/Protocol/ProtocolList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
 #include <Audio/AudioApplicationPlugin.hpp>
@@ -27,6 +30,7 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QSettings>
+#include <QTabWidget>
 
 #include <catch2/catch_all.hpp>
 
@@ -91,10 +95,27 @@ TEST_CASE("the root interval follows the JACK transport in client mode", "[sync]
     auto dev = doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice();
     REQUIRE(dev);
     auto s = dev->settings();
-    s.sync = {{"jack", true, false, {}}};
+    s.sync = {{"jack", true, true, {{"mode", "follow"}}}};
     dev->updateSettings(s);
     spin(500);
     REQUIRE(audio.getJackTransport() == Audio::Settings::ExternalTransport::Client);
+    if(const auto dir = qEnvironmentVariable("SCORE_SYNC_SCREENSHOT_DIR"); !dir.isEmpty())
+    {
+      auto& model = Explorer::deviceExplorerFromContext(doc->context());
+      Explorer::DeviceEditDialog d{
+          model, ctx.interfaces<Device::ProtocolFactoryList>(),
+          Explorer::DeviceEditDialog::Editing, nullptr};
+      d.setSettings(dev->settings());
+      d.resize(d.sizeHint().expandedTo({900, 560}));
+      d.show();
+      spin(300);
+      if(auto tabs = d.findChild<QTabWidget*>(); tabs && tabs->count() > 1)
+      {
+        tabs->setCurrentIndex(1);
+        spin(300);
+      }
+      d.grab().save(dir + "/jack-row.png");
+    }
     // The engine restarts for the new mode
     {
       auto& plug = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>();
@@ -157,7 +178,7 @@ TEST_CASE("the old JACK transport setting becomes the audio device's JACK row, o
     bool row = false;
     for(auto& s : dev->settings().sync)
       if(s.kind == "jack")
-        row = !s.receive && s.send;
+        row |= s.options.value("mode") == "lead";
     CHECK(row);
     CHECK(audio.getJackTransport() == Audio::Settings::ExternalTransport::Master);
 

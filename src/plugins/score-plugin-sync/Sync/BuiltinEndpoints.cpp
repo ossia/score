@@ -478,7 +478,16 @@ bool JackTransportEndpointFactory::supports(const Key& p) const
 }
 bool JackTransportEndpointFactory::canReceive(const Key&) const { return true; }
 bool JackTransportEndpointFactory::canSend(const Key&) const { return true; }
-std::vector<Option> JackTransportEndpointFactory::options() const { return {}; }
+std::vector<Option> JackTransportEndpointFactory::options() const
+{
+  return {
+      {"mode",
+       QObject::tr("Mode"),
+       Option::Choice,
+       "follow",
+       {"follow", "lead"},
+       {QObject::tr("Follow JACK"), QObject::tr("Lead JACK")}}};
+}
 std::shared_ptr<ossia::sync::endpoint> JackTransportEndpointFactory::make(
     Device::DeviceInterface&, const Device::SyncEndpointSettings&) const
 {

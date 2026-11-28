@@ -2663,6 +2663,7 @@ if(TARGET score_plugin_sync)
             score_plugin_audio score_plugin_media score_plugin_deviceexplorer
             score_plugin_dataflow)
   set_property(TEST test_integration_process_clock_drive APPEND PROPERTY LABELS gui)
+  target_link_libraries(test_integration_process_clock_drive PRIVATE score_lib_inspector)
 
   score_add_test(test_integration_sync_document
     SOURCES SyncDocumentTest.cpp

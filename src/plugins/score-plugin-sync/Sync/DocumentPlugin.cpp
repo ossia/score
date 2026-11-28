@@ -463,21 +463,18 @@ void DocumentPlugin::applyJackTransport(Device::DeviceInterface& dev)
     {
       auto s = dev.settings();
       s.sync.push_back(
-          {"jack", old == ExternalTransport::Client, old == ExternalTransport::Master, {}});
+          {"jack", true, true,
+           {{"mode", old == ExternalTransport::Master ? "lead" : "follow"}}});
       dev.updateSettings(s);
     }
   }
 
   auto mode = ExternalTransport::None;
-  for(const auto& s : dev.settings().sync)
-  {
-    if(s.kind != "jack")
-      continue;
-    if(s.send)
-      mode = ExternalTransport::Master;
-    else if(s.receive)
-      mode = ExternalTransport::Client;
-  }
+  if(auto f = context().app.interfaces<EndpointFactoryList>().byKind("jack"))
+    for(const auto& s : dev.settings().sync)
+      if(s.kind == "jack" && (s.receive || s.send))
+        mode = f->option(s, "mode") == "lead" ? ExternalTransport::Master
+                                              : ExternalTransport::Client;
   if(audio.getJackTransport() != mode)
   {
     audio.setJackTransport(mode);
