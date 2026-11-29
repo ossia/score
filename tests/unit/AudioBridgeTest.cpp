@@ -339,6 +339,57 @@ TEST_CASE("audio_bridge in automatic mode grows its latency after a stall", "[au
   CHECK(b.stats().underruns.load() == underruns);
 }
 
+TEST_CASE("audio_bridge sizes its latency on the blocks it gets and not on their maximum", "[audio_bridge]")
+{
+  // Prepared for the engine's largest tick; run with the blocks it really has
+  const auto mode = GENERATE(ossia::audio_bridge_mode::automatic, ossia::audio_bridge_mode::fixed);
+  CAPTURE(int(mode));
+  ossia::audio_bridge b;
+  b.prepare(1, 48000., 48000., 8192, 8192, {.mode = mode, .latency_ms = 5.});
+  clock_sim sim{b, 48000., 48000., 0., 256, 256, 0.};
+  sim.run_until(5.);
+  CAPTURE(b.target_seconds(), b.buffered_seconds());
+  CHECK(b.target_seconds() < 0.03);
+  CHECK(b.buffered_seconds() < 0.04);
+  CHECK(b.stats().underruns.load() == 0);
+
+  // Larger blocks later: the latency grows to hold them
+  clock_sim big{b, 48000., 48000., 0., 2048, 256, 0.};
+  big.t_w = big.t_r = 0.;
+  big.run_until(5.);
+  CHECK(b.target_seconds() >= 2048. / 48000.);
+}
+
+TEST_CASE("audio_bridge drops what came in while nothing read it", "[audio_bridge]")
+{
+  // A transport stopped for a while: the stream kept coming, nobody read it
+  const bool read_before = GENERATE(false, true);
+  CAPTURE(read_before);
+  ossia::audio_bridge b;
+  b.prepare(1, 48000., 48000., 256, 256, {.mode = ossia::audio_bridge_mode::automatic});
+  std::vector<float> w(256, 0.5f), r(256);
+  const float* wp = w.data();
+  float* rp = r.data();
+  auto write = [&] { b.write(std::span<const float* const>(&wp, 1), 256); };
+  auto read = [&] { b.read(std::span<float* const>(&rp, 1), 256); };
+  if(read_before)
+    for(int i = 0; i < 2000; i++)
+    {
+      write();
+      read();
+    }
+  for(int i = 0; i < 2000; i++)
+    write();
+  for(int i = 0; i < 600; i++)
+  {
+    write();
+    read();
+  }
+  CAPTURE(b.buffered_seconds(), b.target_seconds());
+  CHECK(b.buffered_seconds() < 0.06);
+  CHECK(b.target_seconds() < 0.06);
+}
+
 TEST_CASE("audio_bridge with back-pressure at equal rates is bit-exact", "[audio_bridge]")
 {
   ossia::audio_bridge b;
