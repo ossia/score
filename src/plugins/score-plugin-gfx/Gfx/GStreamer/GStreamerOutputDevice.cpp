@@ -1,5 +1,6 @@
 #include "GStreamerDevice.hpp"
 
+#include <Audio/BridgeStatus.hpp>
 #include <State/MessageListSerialization.hpp>
 #include <State/Widgets/AddressFragmentLineEdit.hpp>
 
@@ -989,6 +990,7 @@ public:
           "Audio", *this, root);
       auto param = std::make_unique<ossia::bridged_audio_output_parameter>(
           *audio_node, bridge, fmt.max_block);
+      Audio::addBridgeStatus(*audio_node, bridge);
       out_proto.audio_bridge = std::move(bridge);
       out_proto.audio_parameter = param.get();
       audio_node->set_parameter(std::move(param));

@@ -928,3 +928,26 @@ TEST_CASE("host_time_filter follows a card that lost time in a stall", "[audio_b
   }
   CHECK(worst_after < 5e6);
 }
+
+TEST_CASE("a second sound card follows the engine's rate when it changes", "[audio_bridge]")
+{
+  auto proto_ptr = std::make_unique<ossia::bridged_audio_protocol>();
+  auto& proto = *proto_ptr;
+  ossia::net::generic_device dev{std::move(proto_ptr), "card2"};
+  proto.setup_tree(2, 2);
+  proto.prepare(
+      2, 2, 48000., 128, 48000., 512,
+      {.mode = ossia::audio_bridge_mode::locked, .latency_ms = 5.});
+  std::atomic<int> engine_rate{48000};
+  proto.follow_engine_rate(&engine_rate);
+  proto.pre_tick(256);
+  proto.post_tick(256);
+  CHECK(proto.input_bridge()->reader_rate() == 48000.);
+  CHECK(proto.output_bridge()->writer_rate() == 48000.);
+
+  engine_rate = 96000;
+  proto.pre_tick(256);
+  proto.post_tick(256);
+  CHECK(proto.input_bridge()->reader_rate() == 96000.);
+  CHECK(proto.output_bridge()->writer_rate() == 96000.);
+}

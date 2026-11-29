@@ -209,10 +209,7 @@ void ApplicationPlugin::timerEvent(QTimerEvent*)
 {
 #if defined(OSSIA_PROTOCOL_AUDIO)
   if(++m_statusTicks % 5 == 0)
-    for(auto doc : context.docManager.documents())
-      for(auto dev : doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().devices())
-        if(auto d = dev->getDevice())
-          updateBridgeStatus(d->get_root_node());
+    updateBridgeStatus();
 #endif
 
   if(audio)

@@ -3,6 +3,7 @@
 #include <State/MessageListSerialization.hpp>
 
 #include <Audio/BridgeSettings.hpp>
+#include <Audio/BridgeStatus.hpp>
 #include <State/Widgets/AddressFragmentLineEdit.hpp>
 
 #include <Audio/AudioTick.hpp>
@@ -785,6 +786,7 @@ public:
             *audio_node, pipe.audio_bridges[audio_idx], fmt.max_block);
         gst_proto->audio_parameters.push_back(param.get());
         audio_node->set_parameter(std::move(param));
+        Audio::addBridgeStatus(*audio_node, pipe.audio_bridges[audio_idx]);
         root.add_child(std::move(audio_node));
 
         audio_idx++;

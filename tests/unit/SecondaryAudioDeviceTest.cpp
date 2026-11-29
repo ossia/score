@@ -1,5 +1,6 @@
 // App test: an "Audio interface" device opens a sound card beside the engine's.
 
+#include <Audio/BridgeStatus.hpp>
 #include <Audio/SecondaryAudioDevice.hpp>
 #include <Audio/Settings/Model.hpp>
 
@@ -123,12 +124,23 @@ TEST_CASE("an audio interface opens a card or says why it cannot", "[audio][seco
       auto& root = dev.getDevice()->get_root_node();
       CHECK(ossia::net::find_node(root, "/in/main"));
       CHECK(ossia::net::find_node(root, "/out/main"));
-      auto drift = ossia::net::find_node(root, "/status/drift");
-      REQUIRE(drift);
-      REQUIRE(drift->get_parameter());
-      CHECK(ossia::net::find_node(root, "/status/input_latency"));
-      CHECK(ossia::net::find_node(root, "/status/underruns"));
-      dev.updateStatus();
+      // A status where audio crosses: none on the dummy driver's channel-less card
+      CHECK(bool(ossia::net::find_node(root, "/in/status")) == (dev.inputs() > 0));
+      CHECK(bool(ossia::net::find_node(root, "/out/status")) == (dev.outputs() > 0));
+      for(auto [dir, n] : {std::pair{"/in", dev.inputs()}, std::pair{"/out", dev.outputs()}})
+      {
+        if(n == 0)
+          continue;
+        for(auto leaf : {"/status/latency", "/status/drift", "/status/underruns",
+                         "/status/overruns"})
+        {
+          auto node = ossia::net::find_node(root, std::string(dir) + leaf);
+          CAPTURE(dir, leaf);
+          REQUIRE(node);
+          CHECK(node->get_parameter());
+        }
+      }
+      Audio::updateBridgeStatus();
 
       // The card's thread runs the bridge: a reconnection replaces it cleanly
       QApplication::processEvents();

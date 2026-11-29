@@ -1,5 +1,6 @@
 #include "LinkDevice.hpp"
 
+#include <Audio/BridgeStatus.hpp>
 #include <score/serialization/DataStreamVisitor.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 #include <score/widgets/SignalUtils.hpp>
@@ -246,6 +247,7 @@ bool LinkDevice::reconnect()
           {.mode = ossia::audio_bridge_mode::back_pressure, .max_latency_ms = 100.});
       auto param = std::make_unique<ossia::bridged_audio_output_parameter>(
           node, bridge, fmt.max_block);
+      Audio::addBridgeStatus(node, bridge);
       auto s = std::make_unique<link_protocol::send>();
       s->param = param.get();
       s->left.resize(fmt.max_block);
@@ -325,6 +327,7 @@ void LinkDevice::updateChannels()
     r->param = param.get();
     r->node = &node;
     node.set_parameter(std::move(param));
+    Audio::addBridgeStatus(node, r->rx->bridge());
     for(auto& slot : m_protocol->receives)
     {
       link_receive* expected{};
