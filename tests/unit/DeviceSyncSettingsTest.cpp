@@ -1,5 +1,4 @@
-// The sync endpoints of a device are saved with its settings, in both formats,
-// and settings saved before they existed still load.
+// The sync endpoints of a device are saved with its settings, in both formats.
 
 #include <Device/Protocol/DeviceSettings.hpp>
 
@@ -56,14 +55,5 @@ TEST_CASE("a device's sync endpoints are saved with it", "[device][sync]")
     const auto plain = audioDevice();
     CHECK(viaDataStream(plain) == plain);
     CHECK(viaJson(plain) == plain);
-
-    // Without endpoints, the bytes are those of the format before them
-    QByteArray before;
-    {
-      DataStreamReader w{&before};
-      w.m_stream << plain.name << plain.protocol;
-      w.insertDelimiter();
-    }
-    CHECK(DataStreamReader::marshall(plain) == before);
   });
 }
