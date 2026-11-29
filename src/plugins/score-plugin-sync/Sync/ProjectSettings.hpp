@@ -73,9 +73,10 @@ public:
   View();
 
   void setFrameRate(QString);
-  void FrameRateChanged(QString arg) W_SIGNAL(FrameRateChanged, arg)
+  void FrameRateChanged(QString arg) E_SIGNAL(SCORE_PLUGIN_SYNC_EXPORT, FrameRateChanged, arg)
   void setStartTimecode(QString);
-  void StartTimecodeChanged(QString arg) W_SIGNAL(StartTimecodeChanged, arg)
+  void StartTimecodeChanged(QString arg)
+      E_SIGNAL(SCORE_PLUGIN_SYNC_EXPORT, StartTimecodeChanged, arg)
 
 private:
   QWidget* getWidget() override;

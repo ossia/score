@@ -97,7 +97,6 @@ QVariant ProtocolFactory::makeProtocolSpecificSettings(const VisitorVariant& vis
 bool ProtocolFactory::checkCompatibility(
     const ::Device::DeviceSettings&, const ::Device::DeviceSettings&) const noexcept
 {
-  // One session per process
   return false;
 }
 
@@ -289,7 +288,6 @@ void LinkDevice::updateChannels()
   const auto channels = m_session->channels();
   const auto fmt = Audio::engineFormat(score::AppContext());
 
-  // Vanished: off the audio thread first, freed when it moved on
   for(auto it = m_received.begin(); it != m_received.end();)
   {
     auto& r = **it;

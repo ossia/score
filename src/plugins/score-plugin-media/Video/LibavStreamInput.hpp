@@ -29,7 +29,7 @@ namespace Video
 
 // Demuxes any URL/file/device via avformat, decoding both video and audio.
 // Video frames go into a FrameQueue (standard ExternalInput pattern).
-// Audio samples go into an audio bridge read by the audio engine.
+//! Audio samples go into an audio bridge read by the audio engine.
 class SCORE_PLUGIN_MEDIA_EXPORT LibavStreamInput final
     : public ExternalInput
     , public LibAVDecoder

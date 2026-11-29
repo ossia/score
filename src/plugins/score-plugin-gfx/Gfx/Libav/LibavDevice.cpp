@@ -1,10 +1,10 @@
-#include <Audio/BridgeSettings.hpp>
 #include "LibavDevice.hpp"
 
 #if SCORE_HAS_LIBAV
 #include <State/MessageListSerialization.hpp>
 
 #include <Audio/AudioTick.hpp>
+#include <Audio/BridgeSettings.hpp>
 #include <Audio/EngineFormat.hpp>
 #include <Audio/Settings/Model.hpp>
 #include <Gfx/GfxApplicationPlugin.hpp>
@@ -29,15 +29,15 @@
 
 #include <wobjectimpl.h>
 
+#include <atomic>
+#include <thread>
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/samplefmt.h>
-
-#include <atomic>
-#include <thread>
 }
 
 namespace Gfx
@@ -324,7 +324,7 @@ public:
 private:
   static constexpr int audio_block = 1024;
 
-  // Encodes up to audio_block frames once at least min_frames are buffered
+  //! Encodes up to audio_block frames once at least min_frames are buffered
   bool encode_available(int min_frames)
   {
     const int n = std::min(audio_bridge->readable_frames(), audio_block);

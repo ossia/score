@@ -607,8 +607,6 @@ void LibavStreamInput::write_audio_frame() noexcept
 
   if(fmt == AV_SAMPLE_FMT_FLTP)
   {
-    // extended_data, not data: AVFrame::data holds at most
-    // AV_NUM_DATA_POINTERS (8) planes.
     for(int c = 0; c < nch; c++)
       ptrs[c] = reinterpret_cast<const float*>(m_audioFrame->extended_data[c]);
   }

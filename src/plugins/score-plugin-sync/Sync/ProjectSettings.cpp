@@ -62,7 +62,8 @@ View::View()
   lay->addRow(tr("Start timecode"), m_start);
   connect(m_start, &QLineEdit::editingFinished, this, [this] {
     const auto text = m_start->text();
-    if(ossia::sync::parse_smpte(text.toStdString(), ossia::sync::frame_rate::fps_30))
+    if(ossia::sync::parse_smpte(
+           text.toStdString(), timecodeRate(m_rate->currentData().toString())))
       StartTimecodeChanged(text);
   });
 }

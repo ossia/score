@@ -1,5 +1,6 @@
 #include "Clock.hpp"
 
+#include <score/model/Skin.hpp>
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Commands/Properties.hpp>
 #include <Process/Commands/SetControlValue.hpp>
@@ -227,9 +228,9 @@ void ClockButton::refresh()
     if(qstrcmp(state, "waiting") == 0)
       p.setColor(role, palette().color(QPalette::Disabled, role));
     else if(qstrcmp(state, "freewheel") == 0)
-      p.setColor(role, QColor{"#f6a019"});
+      p.setColor(role, score::Skin::instance().Warn2.color());
     else if(qstrcmp(state, "conflict") == 0)
-      p.setColor(role, QColor{"#e0453a"});
+      p.setColor(role, score::Skin::instance().Warn3.color());
     else
       p = QPalette{};
     setPalette(p);
