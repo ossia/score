@@ -132,6 +132,7 @@ class EndpointFactory final : public Sync::EndpointFactory
 public:
   QString kind() const override;
   bool peer() const override { return true; }
+  bool clockNodes() const override { return false; }
   QString prettyName() const override;
   QString shortName() const override;
   bool isClock() const override;

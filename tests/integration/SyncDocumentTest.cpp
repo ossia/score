@@ -1480,6 +1480,8 @@ TEST_CASE("an Ableton Link device: its session, and a clock that starts on Link'
     REQUIRE(dev);
     REQUIRE(dev->connected());
     auto& root = dev->getDevice()->get_root_node();
+    // Its clock is already its own nodes: no second copy below /link
+    CHECK_FALSE(ossia::net::find_node(root, "/link"));
     for(auto n : {"/tempo", "/playing", "/quantum", "/beat", "/phase", "/peers"})
       CHECK(ossia::net::find_node(root, n));
 
@@ -1969,7 +1971,7 @@ TEST_CASE("screenshot tour of the sync features", "[.tour]")
     spin(600);
     if(auto lighting = devplug.list().findDevice("lighting"))
     {
-      auto e = sync.endpoint("lighting", "osc-position");
+      auto e = sync.endpoint("lighting", "timeline");
       CHECK(e);
       if(e)
       {
