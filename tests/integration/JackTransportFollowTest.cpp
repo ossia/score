@@ -85,9 +85,9 @@ TEST_CASE("the root interval follows the JACK transport in client mode", "[sync]
     transport_client other;
     if(!other.c->client)
       SKIP("no JACK server");
-    QSettings{}.setValue("Sync/JackTransportMigrated", true);
     audio.setJackTransport(Audio::Settings::ExternalTransport::None);
     spin(300);
+    auto& audio_plug = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>();
 
     auto doc = score::test::new_document(ctx);
     REQUIRE(doc);
@@ -98,7 +98,8 @@ TEST_CASE("the root interval follows the JACK transport in client mode", "[sync]
     s.sync = {{"jack", true, true, {{"mode", "follow"}}}};
     dev->updateSettings(s);
     spin(500);
-    REQUIRE(audio.getJackTransport() == Audio::Settings::ExternalTransport::Client);
+    REQUIRE(audio_plug.jackTransport() == Audio::Settings::ExternalTransport::Client);
+    CHECK(audio.getJackTransport() == Audio::Settings::ExternalTransport::None);
     if(const auto dir = qEnvironmentVariable("SCORE_SYNC_SCREENSHOT_DIR"); !dir.isEmpty())
     {
       auto& model = Explorer::deviceExplorerFromContext(doc->context());
@@ -155,48 +156,54 @@ TEST_CASE("the root interval follows the JACK transport in client mode", "[sync]
     s.sync = {};
     dev->updateSettings(s);
     spin(300);
-    CHECK(audio.getJackTransport() == Audio::Settings::ExternalTransport::None);
+    CHECK(audio_plug.jackTransport() == Audio::Settings::ExternalTransport::None);
   });
 }
 
-TEST_CASE("the old JACK transport setting becomes the audio device's JACK row, once", "[sync][jack][integration]")
-{
-  qputenv("SCORE_AUDIO_BACKEND", "jack");
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
-    auto& audio = ctx.settings<Audio::Settings::Model>();
-    if(audio.getDriver() != Audio::JackFactory::static_concreteKey())
-      SKIP("not built with the JACK driver");
-    if(!transport_client{}.c->client)
-      SKIP("no JACK server");
-    QSettings{}.setValue("Sync/JackTransportMigrated", false);
-    audio.setJackTransport(Audio::Settings::ExternalTransport::Master);
-
-    auto doc = score::test::new_document(ctx);
-    REQUIRE(doc);
-    REQUIRE(doc->context().findPlugin<Sync::DocumentPlugin>());
-    spin(300);
-    auto dev = doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice();
-    REQUIRE(dev);
-    bool row = false;
-    for(auto& s : dev->settings().sync)
-      if(s.kind == "jack")
-        row |= s.options.value("mode") == "lead";
-    CHECK(row);
-    CHECK(audio.getJackTransport() == Audio::Settings::ExternalTransport::Master);
-
-    // Once: a document after it is as its own rows say
-    auto other = score::test::new_document(ctx);
-    REQUIRE(other);
-    spin(300);
-    auto dev2 = other->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice();
-    REQUIRE(dev2);
-    CHECK(dev2->settings().sync.empty());
-    CHECK(audio.getJackTransport() == Audio::Settings::ExternalTransport::None);
-  });
-}
 #else
 TEST_CASE("the root interval follows the JACK transport in client mode", "[sync][jack][integration]")
 {
   SKIP("built without JACK");
 }
 #endif
+
+TEST_CASE("a document's JACK row overrides the JACK transport setting without changing it", "[sync][jack][integration]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    using Audio::Settings::ExternalTransport;
+    auto& audio = ctx.settings<Audio::Settings::Model>();
+    auto& plug = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>();
+    audio.setJackTransport(ExternalTransport::Master);
+
+    auto plain = score::test::new_document(ctx);
+    REQUIRE(plain);
+    REQUIRE(plain->context().findPlugin<Sync::DocumentPlugin>());
+    CHECK(plug.jackTransport() == ExternalTransport::Master);
+    auto plain_dev
+        = plain->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice();
+    REQUIRE(plain_dev);
+    CHECK(plain_dev->settings().sync.empty());
+
+    auto with_row = score::test::new_document(ctx);
+    REQUIRE(with_row);
+    auto dev = with_row->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice();
+    REQUIRE(dev);
+    auto s = dev->settings();
+    s.sync = {{"jack", true, true, {{"mode", "follow"}}}};
+    dev->updateSettings(s);
+    CHECK(plug.jackTransport() == ExternalTransport::Client);
+    CHECK(audio.getJackTransport() == ExternalTransport::Master);
+
+    // The other document is current again: the setting's mode
+    ctx.docManager.setCurrentDocument(ctx, plain);
+    CHECK(plug.jackTransport() == ExternalTransport::Master);
+    ctx.docManager.setCurrentDocument(ctx, with_row);
+    CHECK(plug.jackTransport() == ExternalTransport::Client);
+
+    s.sync = {};
+    dev->updateSettings(s);
+    CHECK(plug.jackTransport() == ExternalTransport::Master);
+    CHECK(audio.getJackTransport() == ExternalTransport::Master);
+    audio.setJackTransport(ExternalTransport::None);
+  });
+}

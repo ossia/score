@@ -1,5 +1,9 @@
 #pragma once
+#include <Audio/Settings/Model.hpp>
+
 #include <score/plugins/application/GUIApplicationPlugin.hpp>
+
+#include <ossia/detail/hash_map.hpp>
 
 #include <score_plugin_audio_export.h>
 
@@ -9,6 +13,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 class QLabel;
 namespace ossia
@@ -57,7 +62,15 @@ public:
    */
   void with_engine_stopped(std::function<void()> f);
 
+  //! The JACK transport mode: the current document's, else the setting's
+  Audio::Settings::ExternalTransport jackTransport() const noexcept;
+  //! The mode a document's audio device asks for; none to use the setting's
+  void setDocumentJackTransport(
+      const score::Document& doc, std::optional<Audio::Settings::ExternalTransport> mode);
+  void jackTransportChanged() E_SIGNAL(SCORE_PLUGIN_AUDIO_EXPORT, jackTransportChanged)
+
 private:
+  bool applyJackTransport(Audio::Settings::ExternalTransport before);
   void restart_engine();
   void stop_engine();
   void start_engine();
@@ -73,6 +86,7 @@ private:
   QAction* m_deviceRateAction{};
   int64_t m_shownXruns{-1};
   score::VolumeSlider* m_volume{};
+  ossia::hash_map<const score::Document*, Audio::Settings::ExternalTransport> m_documentJack;
 
   bool m_updating_audio = false;
   void initialize() override;

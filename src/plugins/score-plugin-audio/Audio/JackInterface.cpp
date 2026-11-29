@@ -1,3 +1,4 @@
+#include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioTick.hpp>
 #include <Audio/JackInterface.hpp>
 #include <Audio/Settings/Model.hpp>
@@ -61,7 +62,8 @@ std::shared_ptr<ossia::audio_engine> JackFactory::make_engine(
 
   ossia::jack_settings settings;
   settings.autoconnect = set.getAutoConnect();
-  settings.transport = static_cast<ossia::transport_mode>(set.getJackTransport());
+  settings.transport = static_cast<ossia::transport_mode>(
+      score::GUIAppContext().guiApplicationPlugin<Audio::ApplicationPlugin>().jackTransport());
   for(auto& name : set.getInputNames())
     settings.inputs.push_back(name.toStdString());
   for(auto& name : set.getOutputNames())
@@ -219,6 +221,19 @@ void JackFactory::setupSettingsWidget(
     });
     autoconnect->setChecked(m.getAutoConnect());
   }
+  auto transport = new QComboBox{w};
+  {
+    transport->addItems({"None", "Client", "Master"});
+    transport->setCurrentIndex((int)m.getJackTransport());
+    lay->addRow(QObject::tr("Enable JACK transport"), transport);
+    QObject::connect(
+        transport, qOverload<int>(&QComboBox::currentIndexChanged), w,
+        [=, &m, &m_disp](int c) {
+      m_disp.submitDeferredCommand<Audio::Settings::SetModelJackTransport>(
+          m, static_cast<Audio::Settings::ExternalTransport>(c));
+        });
+  }
+
   auto in_ports = new score::AddRemoveList{"in_", m.getInputNames(), w};
   auto out_ports = new score::AddRemoveList{"out_", m.getOutputNames(), w};
   {
@@ -274,6 +289,11 @@ void JackFactory::setupSettingsWidget(
   }
 
   con(m, &Model::changed, w, [=, &m] {
+    {
+      auto val = m.getJackTransport();
+      if((int)val != transport->currentIndex())
+        transport->setCurrentIndex((int)val);
+    }
     {
       auto val = m.getAutoConnect();
       if(val != autoconnect->isChecked())
