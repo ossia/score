@@ -2582,6 +2582,11 @@ score_add_test(test_unit_frame_timecode_endpoint
   SOURCES FrameTimecodeEndpointTest.cpp
   LIBS ossia)
 
+# What a sync endpoint carries, as nodes of its device.
+score_add_test(test_unit_sync_nodes
+  SOURCES SyncNodesTest.cpp
+  LIBS ossia)
+
 # Sync over OSC: namespaces and two devices on this machine.
 score_add_test(test_unit_osc_endpoint
   SOURCES OscEndpointTest.cpp
