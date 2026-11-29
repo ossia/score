@@ -284,3 +284,37 @@ TEST_CASE("a namespace file that is not one says why", "[sync][osc]")
   REQUIRE(ok);
   CHECK(ok->name() == "x");
 }
+
+#include "AllocCounter.hpp"
+
+TEST_CASE("sending the position and the transport over OSC does not allocate", "[sync][osc][realtime]")
+{
+  auto ctx = std::make_shared<ossia::net::network_context>();
+  auto a = osc_device(ctx, 39793, 39794, "a");
+  osc_endpoint tx{
+      *a, {.send = true,
+           .commands = true,
+           .command_map = qlab_(),
+           .position = true,
+           .prefix = "/show",
+           .position_rate = 1000.}};
+  int64_t now = host_now_ns();
+  timeline_state tl;
+  tl.running = true;
+  tl.seconds = 3599.5;
+  tx.send({now, 480, 48000.}, tl, tl);
+
+  alloc_counter::scope count;
+  tx.transport({now, 480, 48000.}, transport_event::started, tl);
+  for(int i = 0; i < 100; i++)
+  {
+    auto before = tl;
+    tl.seconds += 0.01;
+    now += 10'000'000;
+    tx.send({now, 480, 48000.}, before, tl);
+  }
+  tx.transport({now, 480, 48000.}, transport_event::located, tl);
+  tl.running = false;
+  tx.transport({now, 480, 48000.}, transport_event::stopped, tl);
+  CHECK(count.allocations() == 0);
+}
