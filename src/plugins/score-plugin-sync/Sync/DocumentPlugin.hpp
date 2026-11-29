@@ -81,7 +81,8 @@ public:
   //! Delivers what came in and refreshes the published state. GUI thread.
   void poll();
 
-  //! Starts the transport when a clock the root interval follows starts.
+  //! Starts the transport when a clock the root interval follows starts, and
+  //! stops it when a peer clock (Link) it follows stops.
   void armedStart();
 
   //! Publishes where the root interval is, under score:/: position, smpte...
@@ -131,6 +132,7 @@ private:
   };
   std::vector<Released> m_released;
   bool m_clockRunning{};
+  int64_t m_heldUntil{};
   int64_t m_lastTicks{-1};
   struct LockWatch
   {

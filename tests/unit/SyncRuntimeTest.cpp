@@ -671,6 +671,27 @@ TEST_CASE("a source that wraps is followed in phase, not in position", "[sync][f
   CHECK(std::abs(phase) < 0.05);
   CHECK(local < 100.);
   CHECK(worst_jump <= 2.);
+
+  // The session stops: so does the interval, on that block, and it stays there
+  source_sample stopped;
+  stopped.valid = true;
+  stopped.running = false;
+  stopped.domain = time_domain::quarters;
+  stopped.tempo = tempo;
+  stopped.wrap = 4.;
+  stopped.position = 12345.25 + 2000 * dt * tempo / 60.;
+  stopped.host_ns = int64_t(r.now * s_to_ns);
+  r.step(stopped, dt);
+  const double held = r.t.itv->quarters();
+  CHECK(std::abs(held - local) < 2. * dt * tempo / 60.);
+  for(int k = 0; k < 100; k++)
+  {
+    stopped.position += dt * tempo / 60.;
+    stopped.host_ns = int64_t(r.now * s_to_ns);
+    r.step(stopped, dt);
+  }
+  CHECK(r.t.itv->quarters() == held);
+  CHECK(r.state() == chase_state::stopped);
 }
 
 TEST_CASE("two followers on one interval: the first one drives it", "[sync][follow]")
