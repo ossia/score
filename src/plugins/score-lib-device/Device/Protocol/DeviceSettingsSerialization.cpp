@@ -16,11 +16,6 @@
 #include <QDebug>
 SCORE_SERALIZE_DATASTREAM_DEFINE(Device::DeviceSettings)
 
-namespace
-{
-constexpr int32_t sync_marker = 0x53594E43;
-}
-
 template <>
 SCORE_LIB_DEVICE_EXPORT void DataStreamReader::read(const Device::DeviceSettings& n)
 {
@@ -40,16 +35,12 @@ SCORE_LIB_DEVICE_EXPORT void DataStreamReader::read(const Device::DeviceSettings
     qDebug() << "Warning: could not serialize device " << n.name;
   }
 
-  // Streams written before the sync settings existed have the delimiter here
-  if(!n.sync.empty())
+  m_stream << int32_t(n.sync.size());
+  for(const auto& s : n.sync)
   {
-    m_stream << sync_marker << int32_t(n.sync.size());
-    for(const auto& s : n.sync)
-    {
-      m_stream << s.kind << s.receive << s.send << int32_t(s.options.size());
-      for(auto it = s.options.cbegin(); it != s.options.cend(); ++it)
-        m_stream << it.key() << it.value();
-    }
+    m_stream << s.kind << s.receive << s.send << int32_t(s.options.size());
+    for(auto it = s.options.cbegin(); it != s.options.cend(); ++it)
+      m_stream << it.key() << it.value();
   }
 
   insertDelimiter();
@@ -72,31 +63,23 @@ SCORE_LIB_DEVICE_EXPORT void DataStreamWriter::write(Device::DeviceSettings& n)
   }
 
   n.sync.clear();
-  int32_t next{};
-  m_stream >> next;
-  if(next == sync_marker)
+  int32_t count{};
+  m_stream >> count;
+  for(int32_t i = 0; i < count; i++)
   {
-    int32_t count{};
-    m_stream >> count;
-    for(int32_t i = 0; i < count && i < 1024; i++)
+    Device::SyncEndpointSettings s;
+    int32_t options{};
+    m_stream >> s.kind >> s.receive >> s.send >> options;
+    for(int32_t k = 0; k < options; k++)
     {
-      Device::SyncEndpointSettings s;
-      int32_t options{};
-      m_stream >> s.kind >> s.receive >> s.send >> options;
-      for(int32_t k = 0; k < options && k < 1024; k++)
-      {
-        QString key, value;
-        m_stream >> key >> value;
-        s.options[key] = value;
-      }
-      n.sync.push_back(std::move(s));
+      QString key, value;
+      m_stream >> key >> value;
+      s.options[key] = value;
     }
-    checkDelimiter();
+    n.sync.push_back(std::move(s));
   }
-  else if(next != int32_t(0xDEADBEEF))
-  {
-    qDebug() << "Warning: corrupt device settings for" << n.name;
-  }
+
+  checkDelimiter();
 }
 
 template <>

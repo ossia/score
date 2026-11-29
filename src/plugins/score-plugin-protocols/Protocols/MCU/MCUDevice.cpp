@@ -495,7 +495,11 @@ public:
         break;
       case rcp::smpte_beats_button:
         if(pressed)
+        {
           m_show_beats = !m_show_beats;
+          m_rcp->command(rcp::smpte_led, !m_show_beats);
+          m_rcp->command(rcp::beats_led, m_show_beats);
+        }
         break;
 
       case rcp::f1:
