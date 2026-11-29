@@ -22,6 +22,14 @@ class SCORE_PLUGIN_SYNC_EXPORT SetClock final : public score::AggregateCommand
 public:
   ~SetClock() override;
 };
+
+//! What the Clock menu's Send to does: a Lead or Peer process of the root interval
+class SCORE_PLUGIN_SYNC_EXPORT SetSending final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(CommandFactoryName(), SetSending, "Send the timeline")
+public:
+  ~SetSending() override;
+};
 }
 
 PROPERTY_COMMAND_T(

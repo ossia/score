@@ -4,6 +4,7 @@
 #include <score/plugins/Interface.hpp>
 #include <score/plugins/InterfaceList.hpp>
 
+#include <ossia/sync/nodes.hpp>
 #include <ossia/sync/endpoint.hpp>
 
 #include <QStringList>
@@ -79,6 +80,13 @@ public:
   virtual bool canReceive(const UuidKey<Device::ProtocolFactory>&) const { return true; }
   virtual bool canSend(const UuidKey<Device::ProtocolFactory>&) const { return true; }
   virtual std::vector<Option> options() const { return {}; }
+
+  //! Its node below the device's root: "mtc", "mmc"...
+  virtual QString nodeName() const { return kind(); }
+  //! The commands it carries, as nodes below its node
+  virtual ossia::sync::command_families commands() const { return {}; }
+  //! A session of peers (Link): the timeline joins it rather than leads it
+  virtual bool peer() const { return false; }
 
   //! Null if the device is not connected, or not of the right kind.
   virtual std::shared_ptr<ossia::sync::endpoint>

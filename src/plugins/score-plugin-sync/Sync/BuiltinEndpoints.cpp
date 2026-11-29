@@ -494,4 +494,23 @@ std::shared_ptr<ossia::sync::endpoint> JackTransportEndpointFactory::make(
 {
   return {};
 }
+
+QString MtcEndpointFactory::nodeName() const { return "mtc"; }
+ossia::sync::command_families MtcEndpointFactory::commands() const { return {}; }
+QString MidiClockEndpointFactory::nodeName() const { return "clock"; }
+ossia::sync::command_families MidiClockEndpointFactory::commands() const { return {}; }
+QString MmcEndpointFactory::nodeName() const { return "mmc"; }
+ossia::sync::command_families MmcEndpointFactory::commands() const { return {.transport = true}; }
+QString MscEndpointFactory::nodeName() const { return "msc"; }
+ossia::sync::command_families MscEndpointFactory::commands() const { return {.cues = true, .show = true, .set = true, .macro = true, .clock = true}; }
+QString ArtnetTimecodeEndpointFactory::nodeName() const { return "timecode"; }
+ossia::sync::command_families ArtnetTimecodeEndpointFactory::commands() const { return {}; }
+QString ArtnetTriggerEndpointFactory::nodeName() const { return "trigger"; }
+ossia::sync::command_families ArtnetTriggerEndpointFactory::commands() const { return {.macro = true, .show_load = true, .key = true, .soft_key = true}; }
+QString OscCommandsEndpointFactory::nodeName() const { return "commands"; }
+ossia::sync::command_families OscCommandsEndpointFactory::commands() const { return {.transport = true, .cues = true}; }
+QString OscPositionEndpointFactory::nodeName() const { return "timeline"; }
+ossia::sync::command_families OscPositionEndpointFactory::commands() const { return {}; }
+QString JackTransportEndpointFactory::nodeName() const { return "transport"; }
+ossia::sync::command_families JackTransportEndpointFactory::commands() const { return {}; }
 }

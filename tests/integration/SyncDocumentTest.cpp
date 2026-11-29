@@ -1,7 +1,6 @@
 // The sync endpoints of a document's devices, in the application: built from
-// the device settings, published under score:/sync, their commands routed to
-// score:/triggers, and a Timeline Sync process on the root interval making the
-// execution follow a clock.
+// the device settings, nodes of their device, and a Timeline Sync process on
+// the root interval making the execution follow a clock.
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -154,6 +153,10 @@ public:
   {
     return {{"device", "Device", Sync::Option::Int, "127", {}, {}, 0, 127}};
   }
+  ossia::sync::command_families commands() const override
+  {
+    return {.transport = true, .cues = true};
+  }
   std::shared_ptr<ossia::sync::endpoint>
   make(Device::DeviceInterface&, const Device::SyncEndpointSettings&) const override
   {
@@ -175,6 +178,15 @@ ossia::net::parameter_base* param(score::Document& doc, const std::string& path)
   auto& root = doc.context().plugin<LocalTree::DocumentPlugin>().device().get_root_node();
   if(auto n = ossia::net::find_node(root, path))
     return n->get_parameter();
+  return nullptr;
+}
+
+//! A node of a device's own tree
+ossia::net::parameter_base* devParam(Device::DeviceInterface& dev, const std::string& path)
+{
+  if(auto d = dev.getDevice())
+    if(auto n = ossia::net::find_node(d->get_root_node(), path))
+      return n->get_parameter();
   return nullptr;
 }
 
@@ -202,7 +214,7 @@ Device::DeviceInterface& withEndpoints(score::Document& doc)
 }
 }
 
-TEST_CASE("a document's sync endpoints are published and routed", "[sync][integration]")
+TEST_CASE("a document's sync endpoints are nodes of their device, routed nowhere", "[sync][integration]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     registerFakes(ctx);
@@ -216,11 +228,11 @@ TEST_CASE("a document's sync endpoints are published and routed", "[sync][integr
     REQUIRE(clock);
     REQUIRE(clock->ep == g_clock);
     REQUIRE(sync.endpoint(name, "fakecmd"));
-
-    const std::string base = "/sync/" + name.toStdString();
-    REQUIRE(param(*doc, base + "/fakeclock/position"));
-    REQUIRE(param(*doc, base + "/fakeclock/smpte"));
-    REQUIRE(param(*doc, base + "/fakecmd/received"));
+    CHECK(Sync::DocumentPlugin::address(*clock) == State::Address{name, {"fakeclock"}});
+    REQUIRE(devParam(dev, "/fakeclock"));
+    REQUIRE(devParam(dev, "/fakecmd/cue/go"));
+    REQUIRE(devParam(dev, "/fakecmd/play"));
+    CHECK_FALSE(param(*doc, "/sync"));
 
     // Where the clock is
     ossia::sync::source_sample s;
@@ -231,42 +243,40 @@ TEST_CASE("a document's sync endpoints are published and routed", "[sync][integr
     s.host_ns = ossia::sync::host_now_ns();
     g_clock->set(s);
     sync.poll();
-    CHECK(ossia::convert<float>(param(*doc, base + "/fakeclock/position")->value())
+    CHECK(ossia::convert<float>(devParam(dev, "/fakeclock/position")->value())
           == Catch::Approx(12.3f));
-    CHECK(ossia::convert<std::string>(param(*doc, base + "/fakeclock/smpte")->value())
-          == "00:00:12:07");
-    CHECK_FALSE(ossia::convert<bool>(param(*doc, base + "/fakeclock/running")->value()));
+    CHECK(ossia::convert<std::string>(devParam(dev, "/fakeclock")->value()) == "00:00:12:07");
+    CHECK_FALSE(ossia::convert<bool>(devParam(dev, "/fakeclock/running")->value()));
 
-    // A cue fires the trigger of the same name, its list's first
+    // A cue received sets its node, and nothing else: no trigger fires
     auto& root = doc->context().plugin<LocalTree::DocumentPlugin>().device().get_root_node();
-    int plain = 0, listed = 0;
-    auto make_trigger = [&](const std::string& path, int& counter) {
-      auto& n = ossia::net::find_or_create_node(root, path);
-      auto p = n.create_parameter(ossia::val_type::IMPULSE);
-      p->add_callback([&counter](const ossia::value&) { counter++; });
-    };
-    make_trigger("/triggers/17.5", plain);
-    make_trigger("/triggers/2/17.5", listed);
-
+    int fired = 0;
+    auto& trig = ossia::net::find_or_create_node(root, "/triggers/17.5");
+    trig.create_parameter(ossia::val_type::IMPULSE)->add_callback([&](const ossia::value&) {
+      fired++;
+    });
     using namespace ossia::sync;
-    g_commands->command(msg::cue{msg::cue_action::go, cue_id{"17.5"}, {}, {}, 0.});
-    sync.poll();
-    CHECK(plain == 1);
     g_commands->command(msg::cue{msg::cue_action::go, cue_id{"17.5"}, cue_id{"2"}, {}, 0.});
     sync.poll();
-    CHECK(listed == 1);
-    CHECK(plain == 1);
-    CHECK(
-        ossia::convert<std::string>(param(*doc, base + "/fakecmd/received")->value())
-        == "go 17.5/2");
+    CHECK(fired == 0);
+    const auto got = devParam(dev, "/fakecmd/cue/go")->value();
+    CHECK(ossia::convert<std::string>(got.target<std::vector<ossia::value>>()->at(0)) == "17.5");
+    CHECK(ossia::convert<std::string>(got.target<std::vector<ossia::value>>()->at(1)) == "2");
+    CHECK(g_commands->sent.empty());
 
-    // Removing the endpoints from the settings removes them
+    // Written, sent, to the device its settings name
+    devParam(dev, "/fakecmd/play")->push_value(ossia::impulse{});
+    REQUIRE(g_commands->sent.size() == 1);
+    CHECK(std::holds_alternative<msg::play>(g_commands->sent[0]));
+
+    // Removing the endpoints from the settings removes their nodes
     auto settings = dev.settings();
     settings.sync.clear();
     dev.updateSettings(settings);
     sync.rebuild(dev);
     CHECK_FALSE(sync.endpoint(name, "fakeclock"));
-    CHECK_FALSE(param(*doc, base + "/fakeclock/position"));
+    CHECK_FALSE(devParam(dev, "/fakeclock"));
+    CHECK_FALSE(devParam(dev, "/fakecmd/play"));
   });
 }
 
@@ -288,7 +298,7 @@ TEST_CASE("a Timeline Sync process makes the root interval follow a clock", "[sy
     auto ts = qobject_cast<Sync::TimelineSync::Model*>(proc);
     REQUIRE(ts);
     ts->setEndpointAddress(
-        State::Address{"score", {"sync", dev.settings().name, "fakeclock"}});
+        State::Address{dev.settings().name, {"fakeclock"}});
     {
       Scenario::TimeSignatureMap sigs;
       sigs[TimeVal::zero()] = ossia::time_signature{4, 4};
@@ -548,11 +558,11 @@ TEST_CASE("an Art-Net device carries sync only on Art-Net, in the way it is set"
     REQUIRE(devplug.list().findDevice("dmxa"));
     REQUIRE(devplug.list().findDevice("dmxs"));
     auto& sync = doc->context().plugin<Sync::DocumentPlugin>();
-    auto ep = sync.endpoint("dmxa", "artnet-timecode");
+    auto ep = sync.endpoint("dmxa", "timecode");
     REQUIRE(ep);
     CHECK(ep->settings.send);
     CHECK_FALSE(ep->settings.receive);
-    CHECK_FALSE(sync.endpoint("dmxs", "artnet-timecode"));
+    CHECK_FALSE(sync.endpoint("dmxs", "timecode"));
   });
 }
 
@@ -608,11 +618,10 @@ TEST_CASE("an OSC device takes QLab's commands and sends them", "[sync][integrat
     REQUIRE(dev->connected());
 
     auto& sync = doc->context().plugin<Sync::DocumentPlugin>();
-    auto e = sync.endpoint("qlab", "osc");
+    auto e = sync.endpoint("qlab", "commands");
     REQUIRE(e);
     REQUIRE(e->ep);
-    CHECK(param(*doc, "/sync/qlab/osc/received"));
-    CHECK(param(*doc, "/sync/qlab/osc/go"));
+    REQUIRE(devParam(*dev, "/commands/cue/go"));
 
     // A controller on the other side, speaking QLab
     auto net = std::make_shared<ossia::net::network_context>();
@@ -634,14 +643,19 @@ TEST_CASE("an OSC device takes QLab's commands and sends them", "[sync][integrat
     net->context.run_for(std::chrono::milliseconds(50));
     QElapsedTimer t;
     t.start();
-    auto received = param(*doc, "/sync/qlab/osc/received");
+    auto received = devParam(*dev, "/commands/cue/go");
     REQUIRE(received);
-    while(ossia::convert<std::string>(received->value()).empty() && t.elapsed() < 2000)
+    auto cue = [&] {
+      const auto v = received->value();
+      auto l = v.target<std::vector<ossia::value>>();
+      return l && !l->empty() ? ossia::convert<std::string>(l->front()) : std::string{};
+    };
+    while(cue().empty() && t.elapsed() < 2000)
       spin(20);
-    CHECK(ossia::convert<std::string>(received->value()) == "go 7");
+    CHECK(cue() == "7");
 
     // And score fires a QLab cue
-    param(*doc, "/sync/qlab/osc/go")->push_value(std::string{"12"});
+    devParam(*dev, "/commands/cue/go")->push_value(std::string{"12"});
     t.restart();
     while(heard.empty() && t.elapsed() < 2000)
     {
@@ -655,8 +669,8 @@ TEST_CASE("an OSC device takes QLab's commands and sends them", "[sync][integrat
     bool released = false;
     QObject::connect(dev, &Device::DeviceInterface::deviceChanged, [&](auto old, auto) {
       if(old)
-        released = sync.releasing() == 0 && sync.endpoint("qlab", "osc")
-                   && !sync.endpoint("qlab", "osc")->ep;
+        released = sync.releasing() == 0 && sync.endpoint("qlab", "commands")
+                   && !sync.endpoint("qlab", "commands")->ep;
     });
     dev->disconnect();
     CHECK(released);
@@ -745,7 +759,7 @@ TEST_CASE("a rigid root interval stops past its end even when its clock runs on"
     auto ts = qobject_cast<Sync::TimelineSync::Model*>(proc);
     REQUIRE(ts);
     ts->setEndpointAddress(
-        State::Address{"score", {"sync", dev.settings().name, "fakeclock"}});
+        State::Address{dev.settings().name, {"fakeclock"}});
 
     // From 2 s before the end
     const auto t0 = ossia::sync::host_now_ns();
@@ -899,7 +913,7 @@ TEST_CASE("the Clock menu edits the root interval's Follow process", "[sync][int
     REQUIRE(sources.size() == 1);
     CHECK(sources[0].label == dev.settings().name + " FC");
     CHECK(sources[0].address
-          == State::Address{"score", {"sync", dev.settings().name, "fakeclock"}});
+          == State::Address{dev.settings().name, {"fakeclock"}});
     CHECK_FALSE(Sync::rootClock(dctx));
 
     // The show starts at 01:00:00:00
@@ -916,7 +930,7 @@ TEST_CASE("the Clock menu edits the root interval's Follow process", "[sync][int
     CHECK(ts->followOptions().offset == -3600.);
 
     // Another clock edits the same process
-    Sync::ClockSource other{"other", State::Address{"score", {"sync", "x", "mtc"}}};
+    Sync::ClockSource other{"other", State::Address{"x", {"mtc"}}};
     Sync::setClock(dctx, &other);
     CHECK(Sync::rootClock(dctx) == ts);
     CHECK(ts->endpointAddress() == other.address);
@@ -1075,24 +1089,37 @@ TEST_CASE("the device explorer shows the clock and the devices that send", "[syn
   });
 }
 
-TEST_CASE("an endpoint that sends follows the root interval, unless a Lead process binds it", "[sync][integration]")
+TEST_CASE("an endpoint sends the timeline only where a Lead or Peer process binds it", "[sync][integration]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     registerFakes(ctx);
     auto doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& dev = withEndpoints(*doc);
-    auto& sync = doc->context().plugin<Sync::DocumentPlugin>();
     auto out = g_commands;
     REQUIRE(out);
     spin(200);
-    auto e = sync.endpoint(dev.settings().name, "fakecmd");
-    REQUIRE(e);
-    CHECK(e->lead);
-    // The clock only receives
-    CHECK_FALSE(sync.endpoint(dev.settings().name, "fakeclock")->lead);
 
+    // Nothing binds it: it sends nothing
     auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    exec.request_play_global(true);
+    spin(700);
+    exec.request_stop();
+    spin(300);
+    CHECK(out->started.load() == 0);
+    CHECK(out->spans.load() == 0);
+
+    // A Lead process binds it: the root interval's time goes to it
+    auto& root = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc).baseInterval();
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+    auto proc = m.createProcessInNewSlot(
+        root, Metadata<ConcreteKey_k, Sync::TimelineSync::Model>::get(), "");
+    m.commit();
+    auto ts = qobject_cast<Sync::TimelineSync::Model*>(proc);
+    REQUIRE(ts);
+    ts->roleControl->setValue(int(Sync::TimelineSync::Role::Lead));
+    ts->setEndpointAddress(State::Address{dev.settings().name, {"fakecmd"}});
+    spin(200);
     exec.request_play_global(true);
     spin(1000);
     CHECK(out->started.load() == 1);
@@ -1103,36 +1130,15 @@ TEST_CASE("an endpoint that sends follows the root interval, unless a Lead proce
     spin(300);
     CHECK(out->stopped.load() == 1);
 
-    // A Lead process binds it elsewhere: the root no longer leads it
-    auto& root = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc).baseInterval();
-    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
-    auto proc = m.createProcessInNewSlot(
-        root, Metadata<ConcreteKey_k, Sync::TimelineSync::Model>::get(), "");
-    m.commit();
-    auto ts = qobject_cast<Sync::TimelineSync::Model*>(proc);
-    REQUIRE(ts);
-    ts->roleControl->setValue(int(Sync::TimelineSync::Role::Lead));
-    ts->setEndpointAddress(
-        State::Address{"score", {"sync", dev.settings().name, "fakecmd"}});
-    spin(200);
-    CHECK_FALSE(sync.endpoint(dev.settings().name, "fakecmd")->lead);
-
-    // It is led once, by the process
-    exec.request_play_global(true);
-    spin(500);
-    CHECK(out->started.load() == 2);
-    exec.request_stop();
-    spin(300);
-    CHECK(out->stopped.load() == 2);
-
-    // A Peer process binds it too: the root does not lead it either
-    ts->roleControl->setValue(int(Sync::TimelineSync::Role::Peer));
-    CHECK(ts->role() == Sync::TimelineSync::Role::Peer);
-    spin(200);
-    CHECK_FALSE(sync.endpoint(dev.settings().name, "fakecmd")->lead);
+    // Follow does not send
     ts->roleControl->setValue(int(Sync::TimelineSync::Role::Follow));
     spin(200);
-    CHECK(sync.endpoint(dev.settings().name, "fakecmd")->lead);
+    const int spans = out->spans.load();
+    exec.request_play_global(true);
+    spin(500);
+    exec.request_stop();
+    spin(300);
+    CHECK(out->spans.load() == spans);
   });
 }
 
@@ -1161,9 +1167,8 @@ TEST_CASE("the LTC add-on gives the audio device an LTC endpoint", "[sync][integ
     REQUIRE(e->ep);
     CHECK(e->ep->uses_audio());
     CHECK(e->slot >= 0);
-    const std::string base = "/sync/" + dev->settings().name.toStdString() + "/ltc";
-    CHECK(param(*doc, base + "/position"));
-    CHECK(param(*doc, base + "/smpte"));
+    CHECK(devParam(*dev, "/ltc/position"));
+    CHECK(devParam(*dev, "/ltc"));
 
     // It is a clock the root can follow
     bool listed = false;
@@ -1184,7 +1189,7 @@ TEST_CASE("the LTC add-on gives the audio device an LTC endpoint", "[sync][integ
     REQUIRE(d);
     REQUIRE(d->ep);
     CHECK(d->ep->uses_audio());
-    CHECK(param(*doc, "/sync/" + dev->settings().name.toStdString() + "/dvs/position"));
+    CHECK(devParam(*dev, "/dvs/position"));
   });
 }
 
@@ -1320,8 +1325,18 @@ TEST_CASE("a scheduled start holds the execution still until its time", "[sync][
     registerFakes(ctx);
     auto doc = score::test::new_document(ctx);
     REQUIRE(doc);
-    withEndpoints(*doc);
+    auto& dev = withEndpoints(*doc);
     auto out = g_commands;
+    {
+      auto& root = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc).baseInterval();
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      auto ts = qobject_cast<Sync::TimelineSync::Model*>(m.createProcessInNewSlot(
+          root, Metadata<ConcreteKey_k, Sync::TimelineSync::Model>::get(), ""));
+      m.commit();
+      REQUIRE(ts);
+      ts->roleControl->setValue(int(Sync::TimelineSync::Role::Lead));
+      ts->setEndpointAddress(State::Address{dev.settings().name, {"fakecmd"}});
+    }
     spin(200);
 
     auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
@@ -1988,5 +2003,45 @@ TEST_CASE("the start timecode is checked at the project's frame rate", "[sync][i
     edit->setText("00:00:01:24");
     edit->editingFinished();
     CHECK(got == "00:00:01:24");
+  });
+}
+
+TEST_CASE("the Clock menu's Send to adds the root interval's Lead process, undoably", "[sync][integration]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    registerFakes(ctx);
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dctx = doc->context();
+    auto dev = dctx.plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice();
+    REQUIRE(dev);
+    auto s = dev->settings();
+    s.sync = {{"fakeclock", false, true, {}}};
+    dev->updateSettings(s);
+    dctx.plugin<Sync::DocumentPlugin>().rebuild(*dev);
+
+    const auto targets = Sync::clockTargets(dctx);
+    REQUIRE(targets.size() == 1);
+    CHECK(targets[0].address == State::Address{dev->settings().name, {"fakeclock"}});
+    CHECK(Sync::clockSources(dctx).empty());
+    CHECK_FALSE(Sync::sendsTo(dctx, targets[0]));
+
+    Sync::setSending(dctx, targets[0], true);
+    CHECK(Sync::sendsTo(dctx, targets[0]));
+    CHECK_FALSE(Sync::rootClock(dctx));
+    auto& root = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc).baseInterval();
+    Sync::TimelineSync::Model* ts{};
+    for(auto& p : root.processes)
+      if(auto t = qobject_cast<Sync::TimelineSync::Model*>(&p))
+        ts = t;
+    REQUIRE(ts);
+    CHECK(ts->role() == Sync::TimelineSync::Role::Lead);
+
+    doc->commandStack().undo();
+    CHECK_FALSE(Sync::sendsTo(dctx, targets[0]));
+    doc->commandStack().redo();
+    CHECK(Sync::sendsTo(dctx, targets[0]));
+    Sync::setSending(dctx, targets[0], false);
+    CHECK_FALSE(Sync::sendsTo(dctx, targets[0]));
   });
 }

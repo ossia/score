@@ -7,6 +7,7 @@
 
 #include <score/plugins/documentdelegate/plugin/DocumentPlugin.hpp>
 
+#include <ossia/sync/nodes.hpp>
 #include <ossia/sync/hub.hpp>
 
 #include <score_plugin_sync_export.h>
@@ -38,9 +39,9 @@ class EndpointFactory;
 /**
  * The sync endpoints of a document's devices, as their settings ask for them.
  *
- * Each is published under score:/sync/<device>/<kind>: where its clock is, and
- * parameters that send its commands. What it receives is routed to the
- * transport of the score: tree, and cues to score:/triggers.
+ * Each is a node of its device, <device>:/<node name>: the commands it
+ * carries, both ways, and the clock it receives. Nothing is routed: a Timeline
+ * Sync process binds an interval to one.
  */
 class SCORE_PLUGIN_SYNC_EXPORT DocumentPlugin final : public score::DocumentPlugin
 {
@@ -58,29 +59,24 @@ public:
     Device::SyncEndpointSettings settings;
     std::shared_ptr<ossia::sync::endpoint> ep;
 
-    ossia::net::node_base* node{};
-    ossia::net::parameter_base* position{};
-    ossia::net::parameter_base* smpte{};
-    ossia::net::parameter_base* running{};
-    ossia::net::parameter_base* tempo{};
-    ossia::net::parameter_base* received{};
+    //! What it carries, as nodes of its device: <device>:/<node name>
+    std::unique_ptr<ossia::sync::endpoint_nodes> nodes;
 
     //! Its HubAction slot; -1 without
     int slot{-1};
-    //! Whether it sends where the root interval is: it sends, and no Lead
-    //! process binds it
-    bool lead{};
   };
 
-  const Endpoint* endpoint(const QString& device, const QString& kind) const noexcept;
+  const Endpoint* endpoint(const QString& device, const QString& node) const noexcept;
   const std::vector<std::unique_ptr<Endpoint>>& endpoints() const noexcept
   {
     return m_endpoints;
   }
 
-  //! The device and kind of score:/sync/<device>/<kind>[/...]
+  //! The device and node name of <device>:/<node>[/...]
   static std::optional<std::pair<QString, QString>>
   parseAddress(const State::Address& a) noexcept;
+  //! Where an endpoint is: <device>:/<node name>
+  static State::Address address(const Endpoint& e) noexcept;
 
   //! Delivers what came in and refreshes the published state. GUI thread.
   void poll();
@@ -115,9 +111,6 @@ private:
   void timerEvent(QTimerEvent*) override;
   void on_documentClosing() override;
   void remove(const QString& device);
-  void publish(Endpoint& e);
-  void route(const Endpoint& e, const ossia::sync::addressed_message& m);
-  void createCommandParameters(Endpoint& e);
   void release(Endpoint& e);
   void collect(bool wait);
   void updateLeads();

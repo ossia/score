@@ -23,6 +23,8 @@ SCORE_PLUGIN_SYNC_EXPORT Option timecodeRateOption();
     bool canReceive(const UuidKey<Device::ProtocolFactory>& p) const override;   \
     bool canSend(const UuidKey<Device::ProtocolFactory>& p) const override;      \
     std::vector<Option> options() const override;                                \
+    QString nodeName() const override;                                           \
+    ossia::sync::command_families commands() const override;                     \
     std::shared_ptr<ossia::sync::endpoint>                                       \
     make(Device::DeviceInterface& dev, const Device::SyncEndpointSettings& s)    \
         const override;                                                          \
