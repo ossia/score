@@ -5,7 +5,7 @@ score_add_test(test_unit_uuid_key_stream
 
 score_add_test(test_unit_timeval_stream
   SOURCES TimeValStreamTest.cpp
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 
 score_add_test(test_unit_address
   SOURCES AddressParseTest.cpp
@@ -50,12 +50,12 @@ target_compile_definitions(test_unit_zip PRIVATE
 # The folder index relinking searches with.
 score_add_test(test_unit_file_index
   SOURCES FileIndexTest.cpp
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 
 # What the file traversal of the project file operations hands them.
 score_add_test(test_unit_external_file_map
   SOURCES ExternalFileMapTest.cpp
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 
 # --- regression: per-app interface-list lookup in port deserialization -----
 # Boots two headless apps in one process and round-trips ControlInlet /
@@ -67,14 +67,14 @@ score_add_test(test_unit_external_file_map
 score_add_test(test_unit_port_factory_reuse
   SOURCES PortFactoryListReuseTest.cpp
   APP
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 
 # --- a saved port whose type is not registered loads as a generic port --
 # APP: the known port types of the same list come from score_plugin_dataflow.
 score_add_test(test_unit_unknown_port_type
   SOURCES UnknownPortTypeTest.cpp
   APP
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 
 # --- the file-chooser ports round-trip their "Filters" setting -----------
 # APP for the same reason as the test above: the FileChooser factory lives in
@@ -83,7 +83,7 @@ score_add_test(test_unit_unknown_port_type
 score_add_test(test_unit_filechooser_filters
   SOURCES FileChooserFiltersRoundtripTest.cpp
   APP
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 
 # The knob's needle stays inside the dial at every zoom.
 score_add_test(test_unit_knob_geometry
@@ -242,7 +242,7 @@ score_add_test(test_unit_library_preset_preview
 # categories, a plug-in's own presets last.
 score_add_test(test_unit_preset_tree
   SOURCES PresetTreeTest.cpp
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 
 # The preset button's Forward / Back buttons: the menu's order, from the
 # preset loaded last.
@@ -324,7 +324,7 @@ score_add_test(test_unit_audio_meter
 # taps ticked without piling up tokens.
 score_add_test(test_unit_monitoring_rings
   SOURCES MonitoringRingsTest.cpp
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 
 # Signal display: a fixed range for its rows.
 score_add_test(test_unit_signal_display_range
@@ -346,7 +346,7 @@ score_add_test(test_unit_textbox_layout
 # A colour control fed from an address whose unit is not rgba.
 score_add_test(test_unit_color_control_unit
   SOURCES ColorControlUnitTest.cpp
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 
 # A file control clicked twice used to open two dialogs, one after the other.
 score_add_test(test_unit_file_picker_reentrancy
@@ -558,7 +558,7 @@ score_add_test(test_unit_control_entry_index
 
 score_add_test(test_unit_wavetable
   SOURCES WavetableTest.cpp
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 
 score_add_test(test_unit_waveform_inlet
   SOURCES WaveformInletTest.cpp
@@ -700,7 +700,7 @@ endif()
 score_add_test(test_unit_path_generator_handle
   SOURCES PathGeneratorHandleTest.cpp
   APP
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 
 # What the Output port of the path generator carries in each of its modes, and
 # that the tick never reallocates once the sources are known.
@@ -806,13 +806,13 @@ endif()
 # plug-in on the same score must snap to the same samples.
 score_add_test(test_unit_quantification_parity
   SOURCES QuantificationParityTest.cpp
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 
 # A tick split at a date keeps the musical positions of its dates, wherever
 # the item ticked starts.
 score_add_test(test_unit_token_request_split
   SOURCES TokenRequestSplitTest.cpp
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 target_include_directories(test_unit_quantification_parity SYSTEM PRIVATE
   "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/include")
 
@@ -820,7 +820,7 @@ target_include_directories(test_unit_quantification_parity SYSTEM PRIVATE
 # for bars, note values, periods, free times and none.
 score_add_test(test_unit_halp_grid
   SOURCES HalpGridTest.cpp
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 target_include_directories(test_unit_halp_grid SYSTEM PRIVATE
   "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/include")
 
@@ -1193,7 +1193,7 @@ score_add_test(test_unit_time_chooser_feedback
 score_add_test(test_unit_time_chooser_taper
   SOURCES TimeChooserTaperTest.cpp
   APP
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 
 # The spinbox maps the drag itself instead of going through
 # InfiniteScroller::move(); APP because its header pulls in the skin.
@@ -1534,7 +1534,7 @@ target_include_directories(test_unit_beat_tracker PRIVATE
 score_add_test(test_unit_cable_drag_autoscroll
   SOURCES CableDragAutoScrollTest.cpp
   APP
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 
 # Multi-line "pretty" rendering of nested values (Value display process).
 score_add_test(test_unit_value_pretty_print
@@ -1565,7 +1565,7 @@ score_add_test(test_unit_learn_address_dialog
 score_add_test(test_unit_process_name_uniqueness
   SOURCES ProcessNameUniquenessTest.cpp
   APP
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 
 # A MIDI device naming a backend this build does not have (an ALSA sequencer
 # port on a machine whose libremidi was built without ALSA) must refuse to load,
@@ -2562,7 +2562,7 @@ score_add_test(test_unit_sync_runtime
 score_add_test(test_unit_interval_drive_process
   SOURCES IntervalDriveProcessTest.cpp
   APP
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 
 # How an interval's time is driven: speed, Tempo inlets, followers.
 score_add_test(test_unit_interval_drive
@@ -2965,7 +2965,7 @@ score_add_test(test_unit_graphics_layout_rebuild
 score_add_test(test_unit_graphics_layout_alignment
   SOURCES GraphicsLayoutAlignmentTest.cpp
   APP
-  PLUGINS score_lib_process)
+  PLUGINS score_lib_process score_plugin_scenario)
 target_include_directories(test_unit_graphics_layout_alignment PRIVATE
   "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/include")
 

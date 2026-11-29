@@ -12,6 +12,8 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
 {
   static const Pixmaps& instance() noexcept;
 
+  QPixmap drive_off;
+  QPixmap drive_on;
   QPixmap show_ui_off;
   QPixmap show_ui_on;
 

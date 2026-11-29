@@ -94,6 +94,12 @@ SCORE_LIB_PROCESS_EXPORT
 void setupExternalUI(
     Process::ProcessModel& proc, const score::DocumentContext& ctx, bool show);
 
+//! For a process with a clock: whether it drives its interval, and a toggle
+SCORE_LIB_PROCESS_EXPORT
+QGraphicsItem* makeDriveButton(
+    Process::ProcessModel& proc, const score::DocumentContext& ctx, QObject* self,
+    QGraphicsItem* parent);
+
 SCORE_LIB_PROCESS_EXPORT
 QGraphicsItem* makeExternalUIButton(
     Process::ProcessModel& proc, const score::DocumentContext& ctx, QObject* self,
