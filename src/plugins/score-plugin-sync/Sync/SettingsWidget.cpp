@@ -5,9 +5,9 @@
 #include <ossia/detail/algorithms.hpp>
 
 #include <QCheckBox>
+#include <QFormLayout>
 #include <QComboBox>
 #include <QDoubleSpinBox>
-#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -138,47 +138,48 @@ SettingsWidget::SettingsWidget(
     , m_protocol{protocol}
 {
   auto lay = new QVBoxLayout{this};
-  auto grid = new QGridLayout;
-  grid->setColumnStretch(1, 1);
-  lay->addLayout(grid);
-  lay->addStretch(1);
+  lay->setContentsMargins(0, 0, 0, 0);
 
-  int row = 0;
   for(auto f : factories)
   {
     Row r;
     r.factory = f;
     r.enabled = new QCheckBox{f->prettyName(), this};
-    grid->addWidget(r.enabled, row, 0);
+    lay->addWidget(r.enabled);
 
     r.options = new QWidget{this};
-    auto opts = new QHBoxLayout{r.options};
-    opts->setContentsMargins(0, 0, 0, 0);
+    r.form = new QFormLayout{r.options};
+    r.form->setContentsMargins(24, 0, 0, 6);
     for(const auto& o : f->options())
     {
-      QWidget* label{};
-      if(o.type != Option::Bool)
-      {
-        label = new QLabel{o.label, r.options};
-        opts->addWidget(label);
-      }
       auto w = makeOptionWidget(o, r.options);
-      opts->addWidget(w);
-      r.values.push_back({o, w, label});
+      if(o.type == Option::Bool)
+        r.form->addRow(w);
+      else
+        r.form->addRow(o.label, w);
+      r.values.push_back({o, w, nullptr});
     }
-    opts->addStretch(1);
-    grid->addWidget(r.options, row, 1);
-    r.options->setEnabled(false);
-    connect(r.enabled, &QCheckBox::toggled, r.options, &QWidget::setEnabled);
-    connect(r.enabled, &QCheckBox::toggled, this, [this] {
+    lay->addWidget(r.options);
+    connect(r.enabled, &QCheckBox::toggled, this, [this, i = m_rows.size()] {
+      updateRow(m_rows[i]);
       if(rowsChanged)
         rowsChanged();
     });
 
     m_rows.push_back(std::move(r));
-    row++;
   }
+  lay->addStretch(1);
   setDirections({});
+}
+
+void SettingsWidget::updateRow(Row& r)
+{
+  const bool shown = r.receive || r.send;
+  r.enabled->setVisible(shown);
+  r.options->setVisible(shown && r.enabled->isChecked() && !r.values.empty());
+  for(auto& v : r.values)
+    r.form->setRowVisible(
+        v.widget, (!v.option.sendOnly || r.send) && (!v.option.receiveOnly || r.receive));
 }
 
 void SettingsWidget::setDirections(Device::SyncDirections d)
@@ -187,16 +188,7 @@ void SettingsWidget::setDirections(Device::SyncDirections d)
   {
     r.receive = d.receive && r.factory->canReceive(m_protocol);
     r.send = d.send && r.factory->canSend(m_protocol);
-    const bool shown = r.receive || r.send;
-    r.enabled->setVisible(shown);
-    r.options->setVisible(shown);
-    for(auto& v : r.values)
-    {
-      const bool vis = (!v.option.sendOnly || r.send) && (!v.option.receiveOnly || r.receive);
-      v.widget->setVisible(vis);
-      if(v.label)
-        v.label->setVisible(vis);
-    }
+    updateRow(r);
   }
   if(rowsChanged)
     rowsChanged();

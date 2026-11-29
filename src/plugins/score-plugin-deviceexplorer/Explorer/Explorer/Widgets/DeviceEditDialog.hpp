@@ -23,7 +23,7 @@ class QStackedWidget;
 class QVBoxLayout;
 class QLabel;
 class QDialogButtonBox;
-class QTabWidget;
+class QFrame;
 class QPushButton;
 class QTimer;
 
@@ -85,7 +85,7 @@ private:
   void selectedProtocolChanged();
   void updateSyncWidget(const UuidKey<Device::ProtocolFactory>& protocol);
   void clearSyncWidget();
-  void updateSyncTab();
+  void updateSyncDirections();
   void fitProtocolWidget();
   void flushProtocolChange();
   void selectedDeviceChanged();
@@ -128,7 +128,9 @@ private:
   QLabel* m_devicesLabel{};
   Device::ProtocolSettingsWidget* m_protocolWidget{};
   Device::SyncSettingsWidget* m_syncWidget{};
-  QTabWidget* m_tabs{};
+  //! The device's settings, then its sync sections
+  QWidget* m_deviceArea{};
+  QFrame* m_syncSeparator{};
   UuidKey<Device::ProtocolFactory> m_syncProtocol{};
   // QFormLayout* m_settingsFormLayout{};
   QVBoxLayout* m_column3Layout{};

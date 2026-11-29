@@ -55,6 +55,7 @@
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 #include <Explorer/Explorer/Widgets/DeviceEditDialog.hpp>
 #include <QMenu>
+#include <QCheckBox>
 #include <QTabWidget>
 #include <QToolBar>
 #include <core/command/CommandStack.hpp>
@@ -677,23 +678,25 @@ TEST_CASE("an OSC device takes QLab's commands and sends them", "[sync][integrat
   });
 }
 
-TEST_CASE("the device dialog puts the Sync rows in their own tab", "[sync][integration]")
+TEST_CASE("the device dialog shows the sync sections under the device's settings", "[sync][integration]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
     auto doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& model = Explorer::deviceExplorerFromContext(doc->context());
     auto& protocols = ctx.interfaces<Device::ProtocolFactoryList>();
-    auto tabsOf = [](QWidget& dialog) { return dialog.findChild<QTabWidget*>(); };
+    auto syncOf = [](QWidget& dialog) { return dialog.findChild<QWidget*>("syncSettings"); };
+    auto shown = [](QWidget* w) { return w && w->isVisibleTo(w->window()); };
 
     {
-      // A serial port carries no sync: no tabs
+      // A serial port carries no sync: no sections
       auto serial = protocols.get(
           UuidKey<Device::ProtocolFactory>::fromString("50c48ef3-8e60-400e-9a51-2ab535ad87eb"s));
       REQUIRE(serial);
       Explorer::DeviceEditDialog dialog{model, protocols, Explorer::DeviceEditDialog::Editing, nullptr};
       dialog.setSettings(serial->defaultSettings());
-      CHECK_FALSE(tabsOf(dialog));
+      CHECK_FALSE(syncOf(dialog));
+      CHECK_FALSE(dialog.findChild<QTabWidget*>());
     }
 
     auto f = protocols.get(artnetProtocol);
@@ -704,24 +707,36 @@ TEST_CASE("the device dialog puts the Sync rows in their own tab", "[sync][integ
     dialog.setSettings(s);
     dialog.show();
     QApplication::processEvents();
-    auto tabs = tabsOf(dialog);
-    REQUIRE(tabs);
-    REQUIRE(tabs->count() == 2);
-    CHECK(tabs->tabText(0) == "Device");
-    CHECK(tabs->tabText(1) == "Sync (1)");
-    CHECK(tabs->isTabVisible(1));
+    CHECK_FALSE(dialog.findChild<QTabWidget*>());
+    auto sync = syncOf(dialog);
+    REQUIRE(sync);
+    CHECK(shown(sync));
     REQUIRE(dialog.getSettings().sync.size() == 1);
+    // A ticked section shows its options, an unticked one does not
+    QCheckBox* timecode{};
+    for(auto c : sync->findChildren<QCheckBox*>())
+      if(c->text() == "Art-Net TimeCode")
+        timecode = c;
+    REQUIRE(timecode);
+    CHECK(timecode->isChecked());
+    auto options = sync->findChildren<QComboBox*>();
+    REQUIRE(!options.empty());
+    CHECK(shown(options.front()));
+    timecode->setChecked(false);
+    QApplication::processEvents();
+    CHECK_FALSE(shown(options.front()));
+    timecode->setChecked(true);
+    QApplication::processEvents();
 
-    // Switched to sACN on the Device tab: no Sync tab, nothing saved
+    // Switched to sACN: no sections, nothing saved
     auto transport = dialog.findChild<QComboBox*>("transport");
     REQUIRE(transport);
     transport->setCurrentIndex(1);
     QApplication::processEvents();
-    CHECK_FALSE(tabs->isTabVisible(1));
-    CHECK_FALSE(tabs->tabBar()->isVisible());
+    CHECK_FALSE(shown(sync));
     CHECK(dialog.getSettings().sync.empty());
 
-    // Back to Art-Net, receiving: the row is back, and receives
+    // Back to Art-Net, receiving: the section is back, and receives
     transport->setCurrentIndex(0);
     QRadioButton* receive{};
     for(auto r : dialog.findChildren<QRadioButton*>())
@@ -730,11 +745,11 @@ TEST_CASE("the device dialog puts the Sync rows in their own tab", "[sync][integ
     REQUIRE(receive);
     receive->setChecked(true);
     QApplication::processEvents();
-    CHECK(tabs->isTabVisible(1));
-    const auto sync = dialog.getSettings().sync;
-    REQUIRE(sync.size() == 1);
-    CHECK(sync[0].receive);
-    CHECK_FALSE(sync[0].send);
+    CHECK(shown(sync));
+    const auto rows = dialog.getSettings().sync;
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].receive);
+    CHECK_FALSE(rows[0].send);
   });
 }
 #endif
