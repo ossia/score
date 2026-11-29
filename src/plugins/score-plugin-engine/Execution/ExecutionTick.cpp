@@ -188,7 +188,8 @@ struct AudioTickHelper
     const auto& app = plug.context().doc.app;
     auto& audio = app.settings<Audio::Settings::Model>();
     if(audio.getDriver() != Audio::JackFactory::static_concreteKey()
-       || audio.getJackTransport() != Audio::Settings::ExternalTransport::Client)
+       || score::GUIAppContext().guiApplicationPlugin<Audio::ApplicationPlugin>().jackTransport()
+              != Audio::Settings::ExternalTransport::Client)
       return;
     for(auto& f : app.interfaces<Audio::AudioFactoryList>())
     {

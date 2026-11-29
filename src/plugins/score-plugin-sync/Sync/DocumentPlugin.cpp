@@ -34,7 +34,6 @@
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <QDebug>
-#include <QSettings>
 #include <QTimerEvent>
 
 #include <chrono>
@@ -452,40 +451,14 @@ const UuidKey<Device::ProtocolFactory>& DocumentPlugin::audioProtocolKey() noexc
 void DocumentPlugin::applyJackTransport(Device::DeviceInterface& dev)
 {
   using Audio::Settings::ExternalTransport;
-  auto& audio = context().app.settings<Audio::Settings::Model>();
-  QSettings set;
-  if(!set.value("Sync/JackTransportMigrated", false).toBool())
-  {
-    set.setValue("Sync/JackTransportMigrated", true);
-    const auto old = audio.getJackTransport();
-    const bool has_row = ossia::any_of(
-        dev.settings().sync, [](const auto& s) { return s.kind == "jack"; });
-    if(old != ExternalTransport::None && !has_row)
-    {
-      auto s = dev.settings();
-      s.sync.push_back(
-          {"jack", true, true,
-           {{"mode", old == ExternalTransport::Master ? "lead" : "follow"}}});
-      dev.updateSettings(s);
-    }
-  }
-
-  auto mode = ExternalTransport::None;
+  std::optional<ExternalTransport> mode;
   if(auto f = context().app.interfaces<EndpointFactoryList>().byKind("jack"))
     for(const auto& s : dev.settings().sync)
       if(s.kind == "jack" && (s.receive || s.send))
         mode = f->option(s, "mode") == "lead" ? ExternalTransport::Master
                                               : ExternalTransport::Client;
-  if(audio.getJackTransport() != mode)
-  {
-    audio.setJackTransport(mode);
-#if defined(OSSIA_AUDIO_JACK)
-    auto& engine = context().app.guiApplicationPlugin<Audio::ApplicationPlugin>();
-    if(audio.getDriver() == Audio::JackFactory::static_concreteKey() && engine.audio
-       && engine.audio->running())
-      audio.changed();
-#endif
-  }
+  context().app.guiApplicationPlugin<Audio::ApplicationPlugin>().setDocumentJackTransport(
+      context().document, mode);
 }
 
 void DocumentPlugin::rebuild(Device::DeviceInterface& dev)

@@ -943,6 +943,9 @@ void ExecutionController::init_transport()
   auto& audio_settings = this->context.settings<Audio::Settings::Model>();
   con(audio_settings, &Audio::Settings::Model::JackTransportChanged, this,
       &ExecutionController::init_transport, Qt::UniqueConnection);
+  con(this->context.guiApplicationPlugin<Audio::ApplicationPlugin>(),
+      &Audio::ApplicationPlugin::jackTransportChanged, this,
+      &ExecutionController::init_transport, Qt::UniqueConnection);
 
   con(audio_settings, &Audio::Settings::Model::changed, this,
       &ExecutionController::on_audioSettingsChanged,
