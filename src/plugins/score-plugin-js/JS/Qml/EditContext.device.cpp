@@ -35,6 +35,7 @@
 #include <Explorer/Commands/Remove.hpp>
 #include <Explorer/Commands/RemoveNodes.hpp>
 #include <Explorer/Commands/Update/UpdateAddressSettings.hpp>
+#include <Explorer/Commands/Update/UpdateDeviceSettings.hpp>
 
 #include <Protocols/OSC/OSCSpecificSettings.hpp>
 
@@ -363,6 +364,48 @@ void EditJsContext::connectOSCQueryDevice(QString name, QString ip)
   });
 }
 
+namespace
+{
+std::vector<Device::SyncEndpointSettings> syncFromVariant(const QVariant& sync)
+{
+  std::vector<Device::SyncEndpointSettings> res;
+  for(const auto& v : sync.toList())
+  {
+    const auto o = v.toMap();
+    Device::SyncEndpointSettings s;
+    s.kind = o.value(QStringLiteral("Kind")).toString();
+    s.receive = o.value(QStringLiteral("Receive")).toBool();
+    s.send = o.value(QStringLiteral("Send")).toBool();
+    const auto options = o.value(QStringLiteral("Options")).toMap();
+    for(auto it = options.cbegin(); it != options.cend(); ++it)
+      s.options[it.key()] = it.value().toString();
+    if(!s.kind.isEmpty())
+      res.push_back(std::move(s));
+  }
+  return res;
+}
+}
+
+void EditJsContext::setDeviceSync(QString name, QVariant sync)
+{
+  auto doc = ctx();
+  if(!doc)
+    return;
+  auto& plug = doc->plugin<Explorer::DeviceDocumentPlugin>();
+  auto dev = plug.list().findDevice(name);
+  if(!dev)
+  {
+    qWarning() << "Score.setDeviceSync(" << name << "): no such device";
+    return;
+  }
+  auto set = dev->settings();
+  if(sync.canConvert<QJSValue>())
+    sync = sync.value<QJSValue>().toVariant();
+  set.sync = syncFromVariant(sync);
+  auto [m, _] = macro(*doc);
+  submit(*m, new Explorer::Command::UpdateDeviceSettings{plug, name, std::move(set)});
+}
+
 void EditJsContext::createDevice(QString name, QString uuid, QJSValue obj)
 {
   createDevice(std::move(name), std::move(uuid), obj.toVariant());
@@ -423,22 +466,7 @@ void EditJsContext::createDevice(QString name, QString uuid, QVariant var)
     set.deviceSpecificSettings
         = prot_factory->makeProtocolSpecificSettings(wrt.toVariant());
     if(auto sync = map.find(QStringLiteral("Sync")); sync != map.end())
-    {
-      set.sync.clear();
-      for(const auto& v : sync->toList())
-      {
-        const auto o = v.toMap();
-        Device::SyncEndpointSettings s;
-        s.kind = o.value(QStringLiteral("Kind")).toString();
-        s.receive = o.value(QStringLiteral("Receive")).toBool();
-        s.send = o.value(QStringLiteral("Send")).toBool();
-        const auto options = o.value(QStringLiteral("Options")).toMap();
-        for(auto it = options.cbegin(); it != options.cend(); ++it)
-          s.options[it.key()] = it.value().toString();
-        if(!s.kind.isEmpty())
-          set.sync.push_back(std::move(s));
-      }
-    }
+      set.sync = syncFromVariant(*sync);
   }
 
   auto [m, _] = macro(*doc);
