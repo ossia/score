@@ -24,6 +24,7 @@
 #include <catch2/catch_all.hpp>
 
 #include <cmath>
+#include <random>
 #include <vector>
 #include <ossia/dataflow/node_process.hpp>
 #include <ossia/dataflow/nodes/forward_node.hpp>
@@ -587,6 +588,30 @@ TEST_CASE("MTC played faster or backwards is read at its speed and followed", "[
   CHECK(r.rate() == Catch::Approx(speed).epsilon(0).margin(0.02 * std::abs(speed)));
   CAPTURE(worst);
   CHECK(worst < 0.1);
+}
+
+TEST_CASE("a MIDI clock with jitter is read at its tempo", "[sync][midi]")
+{
+  midi_endpoint_options opts;
+  opts.clock_in = true;
+  midi_endpoint rx{[](auto) {}, opts};
+  std::mt19937 rng{3};
+  std::uniform_real_distribution<double> jitter{-0.002, 0.002};
+  const double tempo = GENERATE(120., 90.);
+  CAPTURE(tempo);
+  const double period = 60. / (tempo * 24.);
+  const uint8_t start[1]{0xFA};
+  rx.receive(start, 0);
+  double worst = 0.;
+  for(int k = 1; k < 24 * 16; k++)
+  {
+    const uint8_t tick[1]{0xF8};
+    rx.receive(tick, int64_t((k * period + jitter(rng)) * s_to_ns));
+    if(k > 24 * 4)
+      worst = std::max(worst, std::abs(rx.source().tempo - tempo));
+  }
+  CAPTURE(worst);
+  CHECK(worst < 0.5);
 }
 
 TEST_CASE("a MIDI device carries its sync as nodes of its own", "[sync][midi][nodes]")
