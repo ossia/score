@@ -119,6 +119,8 @@ std::shared_ptr<fake_endpoint> g_commands;
 
 const UuidKey<Device::ProtocolFactory> audioProtocol
     = UuidKey<Device::ProtocolFactory>::fromString("2835e6da-9b55-4029-9802-e1c817acbdc1"s);
+const UuidKey<Device::ProtocolFactory> oscProtocol
+    = UuidKey<Device::ProtocolFactory>::fromString("9a42de4b-f6eb-4bca-9564-01b975f601b9"s);
 
 struct FakeClockFactory final : Sync::EndpointFactory
 {
@@ -130,7 +132,7 @@ public:
   bool isClock() const override { return true; }
   bool supports(const UuidKey<Device::ProtocolFactory>& p) const override
   {
-    return p == audioProtocol;
+    return p == audioProtocol || p == oscProtocol;
   }
   std::shared_ptr<ossia::sync::endpoint>
   make(Device::DeviceInterface&, const Device::SyncEndpointSettings&) const override
@@ -148,7 +150,7 @@ public:
   bool isClock() const override { return false; }
   bool supports(const UuidKey<Device::ProtocolFactory>& p) const override
   {
-    return p == audioProtocol;
+    return p == audioProtocol || p == oscProtocol;
   }
   std::vector<Sync::Option> options() const override
   {
@@ -623,6 +625,20 @@ TEST_CASE("an OSC device takes QLab's commands and sends them", "[sync][integrat
     REQUIRE(e);
     REQUIRE(e->ep);
     REQUIRE(devParam(*dev, "/commands/cue/go"));
+    // In the device explorer's tree too
+    {
+      spin(100);
+      const Device::Node* devnode{};
+      for(auto& n : devplug.rootNode())
+        if(n.get<Device::DeviceSettings>().name == "qlab")
+          devnode = &n;
+      REQUIRE(devnode);
+      QStringList children;
+      for(auto& c : *devnode)
+        children.push_back(c.displayName());
+      INFO(children.join(",").toStdString());
+      CHECK(children.contains("commands"));
+    }
 
     // A controller on the other side, speaking QLab
     auto net = std::make_shared<ossia::net::network_context>();
@@ -1991,6 +2007,70 @@ TEST_CASE("screenshot tour of the sync features", "[.tour]")
       view->expandAll();
       settle(40);
       save(w, "explorer");
+    }
+    {
+      // A device's sync, as its nodes: a clock received and sent, commands both ways
+      auto audio = devplug.list().findDevice("lighting");
+      REQUIRE(audio);
+      auto as = audio->settings();
+      const auto before = as.sync;
+      as.sync.push_back({"fakeclock", true, true, {}});
+      as.sync.push_back({"fakecmd", true, true, {{"device", "5"}}});
+      audio->updateSettings(as);
+      sync.rebuild(*audio);
+      ossia::sync::source_sample cs;
+      cs.valid = true;
+      cs.running = true;
+      cs.rate = ossia::sync::frame_rate::fps_25;
+      cs.position = 3600. + 12.5;
+      cs.host_ns = ossia::sync::host_now_ns();
+      g_clock->set(cs);
+      g_commands->command(ossia::sync::msg::cue{
+          ossia::sync::msg::cue_action::go, ossia::sync::cue_id{"17.5"},
+          ossia::sync::cue_id{"2"}, {}, 0.});
+      sync.poll();
+      Explorer::DeviceExplorerWidget w{protocols, nullptr};
+      w.setModel(&devplug.explorer());
+      w.resize(520, 760);
+      w.show();
+      settle();
+      auto view = static_cast<QTreeView*>(w.view());
+      view->collapseAll();
+      auto& model = *view->model();
+      QStringList seen;
+      for(int r = 0; r < model.rowCount(QModelIndex{}); r++)
+      {
+        const auto dev = model.index(r, 0, QModelIndex{});
+        if(model.data(dev, Qt::DisplayRole).toString() != audio->settings().name)
+          continue;
+        view->expand(dev);
+        for(int c = 0; c < model.rowCount(dev); c++)
+        {
+          const auto child = model.index(c, 0, dev);
+          const auto name = model.data(child, Qt::DisplayRole).toString();
+          seen.push_back(name);
+          if(name == "fakeclock" || name == "fakecmd")
+          {
+            view->expand(child);
+            for(int k = 0; k < model.rowCount(child); k++)
+              if(model.data(model.index(k, 0, child), Qt::DisplayRole).toString() == "cue")
+                view->expand(model.index(k, 0, child));
+          }
+        }
+      }
+      settle(40);
+      CHECK(seen.contains("fakeclock"));
+      CHECK(seen.contains("fakecmd"));
+      save(w, "explorer-nodes");
+
+      button->refresh();
+      button->menu()->popup(button->mapToGlobal(QPoint{0, button->height()}));
+      settle();
+      save(*button->menu(), "clock-menu-send");
+      button->menu()->hide();
+      as.sync = before;
+      audio->updateSettings(as);
+      sync.rebuild(*audio);
     }
     Sync::setClock(dctx, nullptr);
     spin(300);
