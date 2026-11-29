@@ -12,9 +12,10 @@
 namespace Sync
 {
 /**
- * Runs the sync endpoints around each audio tick: the endpoints of every document, in slots: those that use audio read the
- *   engine's inputs and write its outputs; the clocks that send and that no
- *   Lead process binds follow the root interval of the document that plays.
+ * Runs the sync endpoints of every document around each audio tick, in slots.
+ * Those that use audio read the engine's inputs and write its outputs; the
+ * clocks that send, and that no Lead process binds, follow the root interval
+ * of the document that plays.
  */
 class SCORE_PLUGIN_SYNC_EXPORT HubAction final : public Execution::ExecutionAction
 {

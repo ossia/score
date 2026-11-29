@@ -1,5 +1,4 @@
 #pragma once
-#include <chrono>
 #include <Process/Execution/ProcessComponent.hpp>
 #include <Process/TimeValue.hpp>
 
@@ -12,6 +11,7 @@
 
 #include <QObject>
 
+#include <chrono>
 #include <memory>
 #include <verdigris>
 

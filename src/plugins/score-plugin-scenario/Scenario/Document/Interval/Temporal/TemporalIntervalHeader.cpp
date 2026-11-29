@@ -113,7 +113,7 @@ void TemporalIntervalHeader::paint(
 
   if(itv.driveConflict())
   {
-    painter->setPen(QPen{QColor{"#e0453a"}, 1.5});
+    painter->setPen(Process::Style::instance().IntervalBraceInvalid());
     painter->setBrush(Qt::NoBrush);
     painter->drawRect(QRectF{p, m_textRectCache.size()}.adjusted(-3., -1., 3., 1.));
   }

@@ -1,7 +1,8 @@
-#include <Audio/BridgeSettings.hpp>
 #include "GStreamerDevice.hpp"
 
 #include <State/MessageListSerialization.hpp>
+
+#include <Audio/BridgeSettings.hpp>
 #include <State/Widgets/AddressFragmentLineEdit.hpp>
 
 #include <Audio/AudioTick.hpp>
@@ -636,7 +637,6 @@ private:
     if(audio_idx < 0 || audio_idx >= (int)audio_bridges.size() || info.channels <= 0)
       return;
 
-    // F32LE interleaved: load() made every audio sink negotiate it
     const float* src = reinterpret_cast<const float*>(map_info.data);
     const int frames = map_info.size / (sizeof(float) * info.channels);
     audio_bridges[audio_idx]->write_interleaved(src, frames, info.channels);

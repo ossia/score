@@ -286,8 +286,6 @@ void DocumentPlugin::collect(bool wait)
     m_released.clear();
     return;
   }
-  // Two ticks after the slot was emptied, the audio thread no longer uses it;
-  // without a tick for 200 ms, the engine is stopped
   const auto deadline = ossia::sync::host_now_ns() + int64_t(200'000'000);
   do
   {
@@ -466,8 +464,6 @@ void DocumentPlugin::rebuild(Device::DeviceInterface& dev)
   const QString name = dev.settings().name;
   remove(name);
 
-  // The endpoints are made from the device's ossia tree: again whenever it is
-  // made again
   if(!m_watched.contains(&dev))
     m_watched.insert(
         &dev,
@@ -673,8 +669,6 @@ void DocumentPlugin::route(const Endpoint& e, const ossia::sync::addressed_messa
   if(e.received)
     e.received->push_value(describe(am.msg).toStdString());
 
-  // A clock's own Start / Stop / locate only move the transport through a
-  // Timeline Sync process: its positions are already those of the chase.
   if(e.factory->isClock())
     return;
 
@@ -764,7 +758,6 @@ void DocumentPlugin::armedStart()
     auto e = endpoint(key->first, key->second);
     if(!e || !e->ep)
       continue;
-    // A start announced for later: the execution starts on its sample
     if(const auto at = e->ep->take_scheduled_start(); at > ossia::sync::host_now_ns())
     {
       if(!ossia::convert<bool>(running->get_parameter()->value()))
@@ -787,7 +780,6 @@ void DocumentPlugin::armedStart()
     }
   }
 
-  // A stop while the clock runs holds until the clock starts again
   const bool started = clock && !m_clockRunning;
   m_clockRunning = clock;
   if(!started || ossia::convert<bool>(running->get_parameter()->value()))

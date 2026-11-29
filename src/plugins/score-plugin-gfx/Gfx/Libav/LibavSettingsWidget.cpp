@@ -1,7 +1,8 @@
+#include "LibavSettingsWidget.hpp"
+
 #include <Audio/BridgeSettings.hpp>
 
 #include <QFileInfo>
-#include "LibavSettingsWidget.hpp"
 
 #include <State/Widgets/AddressFragmentLineEdit.hpp>
 
@@ -300,7 +301,6 @@ LibavSettingsWidget::LibavSettingsWidget(QWidget* parent)
     form->addRow(tr("Buffering"), m_inBuffering);
     m_inBufferingLabel = form->labelForField(m_inBuffering);
 
-    // A file is read as fast as the engine plays it: no buffering to choose
     auto updateBuffering = [this] {
       const QString path = m_inPath->text();
       const bool file = !path.isEmpty() && !path.contains(QStringLiteral("://"))

@@ -41,6 +41,7 @@
 #include <Library/LibrarySettings.hpp>
 
 #include <QApplication>
+#include <QLineEdit>
 #include <QDir>
 #include <QFile>
 #include <QTemporaryDir>
@@ -1961,5 +1962,31 @@ TEST_CASE("screenshot tour of the sync features", "[.tour]")
     }
     Sync::setClock(dctx, nullptr);
     spin(300);
+  });
+}
+
+TEST_CASE("the start timecode is checked at the project's frame rate", "[sync][integration]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    Sync::ProjectSettings::View view;
+    QString got;
+    QObject::connect(
+        &view, &Sync::ProjectSettings::View::StartTimecodeChanged, &view,
+        [&](const QString& s) { got = s; });
+    view.setFrameRate("25");
+    auto w = static_cast<score::ProjectSettingsView&>(view).getWidget();
+    QLineEdit* edit{};
+    for(auto e : w->findChildren<QLineEdit*>())
+      if(!e->inputMask().isEmpty())
+        edit = e;
+    REQUIRE(edit);
+
+    edit->setText("00:00:00:27");
+    edit->editingFinished();
+    CHECK(got.isEmpty());
+
+    edit->setText("00:00:01:24");
+    edit->editingFinished();
+    CHECK(got == "00:00:01:24");
   });
 }
