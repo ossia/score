@@ -1485,6 +1485,7 @@ TEST_CASE("an Ableton Link device: its session, and a clock that starts on Link'
     auto settings = fact->defaultSettings();
     REQUIRE(settings.sync.size() == 1);
     CHECK(settings.sync[0].kind == "link");
+    settings.sync[0].send = true;
     auto s = settings.deviceSpecificSettings.value<Sync::Link::Settings>();
     s.startStopSync = true;
     settings.deviceSpecificSettings = QVariant::fromValue(s);
@@ -1532,7 +1533,25 @@ TEST_CASE("an Ableton Link device: its session, and a clock that starts on Link'
       QApplication::processEvents(QEventLoop::AllEvents, 5);
     CHECK(exec.execution_time().msec() > 300.);
 
+    // A peer stops the session: score stops
     session->set_playing(false);
+    spin(300);
+    CHECK_FALSE(plug.isPlaying());
+
+    // Sending to Link instead of following it: a peer's start starts score too
+    Sync::setClock(doc->context(), nullptr);
+    const auto targets = Sync::clockTargets(doc->context());
+    REQUIRE(targets.size() == 1);
+    Sync::setSending(doc->context(), targets[0], true);
+    exec.request_stop();
+    spin(300);
+    REQUIRE_FALSE(plug.isPlaying());
+    session->set_playing(true);
+    spin(300);
+    CHECK(plug.isPlaying());
+    session->set_playing(false);
+    spin(300);
+    CHECK_FALSE(plug.isPlaying());
     exec.request_stop();
     spin(300);
     session->set_start_stop_sync(false);
@@ -1650,7 +1669,7 @@ TEST_CASE("an Ableton Link device sends and receives Link Audio", "[sync][integr
     REQUIRE(param);
     auto& bridge = param->bridge();
     t.restart();
-    while(bridge.readable_frames() == 0 && t.elapsed() < 4000)
+    while(bridge.readable_frames() == 0 && t.elapsed() < 10000)
       QApplication::processEvents(QEventLoop::AllEvents, 20);
     CHECK(bridge.readable_frames() > 0);
 

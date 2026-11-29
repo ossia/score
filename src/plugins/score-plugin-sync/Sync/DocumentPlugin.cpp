@@ -513,10 +513,11 @@ void DocumentPlugin::armedStart()
   if(!doc)
     return;
   bool clock = false;
+  bool stopped = false;
   for(auto& proc : doc->baseInterval().processes)
   {
     auto ts = qobject_cast<const TimelineSync::Model*>(&proc);
-    if(!ts || ts->role() != TimelineSync::Role::Follow)
+    if(!ts || ts->role() == TimelineSync::Role::Lead)
       continue;
     auto key = parseAddress(ts->endpointAddress());
     if(!key)
@@ -531,6 +532,7 @@ void DocumentPlugin::armedStart()
         {
           exec->scheduleStart(at);
           m_clockRunning = true;
+          m_heldUntil = at;
           if(auto play = ossia::net::find_node(*root, "/play"))
             if(auto p = play->get_parameter())
               p->push_value(true);
@@ -538,20 +540,33 @@ void DocumentPlugin::armedStart()
       return;
     }
     const auto s = e->ep->source();
-    if(s.valid && s.running
-       && ossia::sync::host_now_ns() - s.host_ns < int64_t(100'000'000))
+    if(!s.valid || ossia::sync::host_now_ns() - s.host_ns >= int64_t(100'000'000))
+      continue;
+    if(s.running)
     {
       clock = true;
       break;
     }
+    if(e->factory->peer())
+      stopped = true;
   }
 
   const bool started = clock && !m_clockRunning;
+  const bool ended
+      = stopped && !clock && m_clockRunning && ossia::sync::host_now_ns() > m_heldUntil;
   m_clockRunning = clock;
-  if(!started || ossia::convert<bool>(running->get_parameter()->value()))
-    return;
-  if(auto play = ossia::net::find_node(*root, "/play"))
-    if(auto p = play->get_parameter())
-      p->push_value(true);
+  const bool playing = ossia::convert<bool>(running->get_parameter()->value());
+  if(started && !playing)
+  {
+    if(auto play = ossia::net::find_node(*root, "/play"))
+      if(auto p = play->get_parameter())
+        p->push_value(true);
+  }
+  else if(ended && playing)
+  {
+    if(auto stop = ossia::net::find_node(*root, "/stop"))
+      if(auto p = stop->get_parameter())
+        p->push_value(ossia::impulse{});
+  }
 }
 }
