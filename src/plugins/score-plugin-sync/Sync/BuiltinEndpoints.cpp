@@ -6,19 +6,20 @@
 
 #include <ossia/network/base/device.hpp>
 #include <ossia/protocols/midi/midi_protocol.hpp>
+#include <ossia/sync/jack_endpoint.hpp>
 #include <ossia/sync/midi_endpoint.hpp>
+#include <ossia/sync/osc_endpoint.hpp>
 #if defined(OSSIA_PROTOCOL_ARTNET)
 #include <ossia/protocols/artnet/artnet_protocol.hpp>
 #include <ossia/sync/artnet_endpoint.hpp>
-#include <ossia/sync/jack_endpoint.hpp>
-#include <ossia/sync/osc_endpoint.hpp>
+#endif
 
-#include <Audio/JackInterface.hpp>
 #include <Audio/Settings/Model.hpp>
+#if __has_include(<Audio/JackInterface.hpp>)
+#include <Audio/JackInterface.hpp>
+#endif
 
 #include <score/application/ApplicationContext.hpp>
-#include <ossia/network/base/device.hpp>
-#endif
 
 #include <Library/LibrarySettings.hpp>
 
