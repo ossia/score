@@ -15,7 +15,6 @@
 #include <ossia/network/domain/domain.hpp>
 
 #include <QIcon>
-#include <QPainter>
 #include <QPixmap>
 #include <ossia/network/value/value_conversion.hpp>
 
@@ -123,17 +122,7 @@ namespace
 {
 const QIcon& clockIcon()
 {
-  static const QIcon icon = [] {
-    QPixmap pm{32, 32};
-    pm.fill(Qt::transparent);
-    QPainter p{&pm};
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(QPen{QColor{0xc0, 0xc0, 0xc0}, 2.5, Qt::SolidLine, Qt::RoundCap});
-    p.drawEllipse(QRectF{3., 3., 26., 26.});
-    p.drawLine(QPointF{16., 16.}, QPointF{16., 8.});
-    p.drawLine(QPointF{16., 16.}, QPointF{22., 19.});
-    return QIcon{pm};
-  }();
+  static const QIcon icon{QStringLiteral(":/icons/net_sync_on.png")};
   return icon;
 }
 

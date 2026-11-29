@@ -275,9 +275,17 @@ void ClockButton::refresh()
     if(auto ts = rootClock(ctx))
     {
       text = ts->endpointAddress().toString();
-      for(const auto& src : clockSources(ctx))
-        if(follows(*ts, src))
-          text = src.label;
+      if(ts->clockProcess().valid())
+      {
+        if(auto proc = ts->clockProcess().try_find(ctx))
+          text = proc->metadata().getName();
+      }
+      else if(auto plug = ctx.findPlugin<DocumentPlugin>())
+      {
+        if(auto key = DocumentPlugin::parseAddress(ts->endpointAddress()))
+          if(auto e = plug->endpoint(key->first, key->second))
+            text = e->device + ' ' + e->factory->shortName();
+      }
       if(auto plug = ctx.findPlugin<DocumentPlugin>())
       {
         switch(plug->clockState())
