@@ -12,6 +12,7 @@
 #include <ossia/protocols/midi/midi_device.hpp>
 #include <ossia/protocols/midi/midi_protocol.hpp>
 #include <ossia/sync/artnet_endpoint.hpp>
+#include <ossia/sync/artnet_sync.hpp>
 #include <ossia/sync/follower.hpp>
 #include <ossia/sync/hub.hpp>
 #include <ossia/sync/midi_endpoint.hpp>
@@ -725,6 +726,61 @@ TEST_CASE("a MIDI device carries its sync as nodes of its own", "[sync][midi][no
   CHECK_FALSE(ossia::net::find_node(dev.get_root_node(), "/mtc"));
   ep.reset();
   CHECK(proto.system_listeners.empty());
+}
+
+TEST_CASE("a clock that only sends positions is measured at its speed", "[sync]")
+{
+  const double speed = GENERATE(1.0, 2.0, 0.5, -1.0);
+  CAPTURE(speed);
+  speed_estimator est;
+  std::mt19937 rng{5};
+  std::uniform_real_distribution<double> jitter{-0.002, 0.002};
+  double got = 0.;
+  for(int k = 0; k < 90; k++)
+  {
+    const double t = k / 30.;
+    got = est.update(100. + speed * t, int64_t((t + jitter(rng)) * s_to_ns));
+  }
+  CHECK(got == Catch::Approx(speed).epsilon(0).margin(0.05 * std::abs(speed)));
+
+  // A jump keeps the speed; a stop and a new start measure again
+  got = est.update(500., int64_t(3.1 * s_to_ns));
+  CHECK(got == Catch::Approx(speed).epsilon(0).margin(0.05 * std::abs(speed)));
+  est.reset();
+  CHECK(est.update(0., int64_t(4. * s_to_ns), 1.) == 1.);
+}
+
+TEST_CASE("Art-Net timecode at another speed is followed at it", "[sync][artnet]")
+{
+  const double speed = GENERATE(1.5, 0.5);
+  CAPTURE(speed);
+  artnet_endpoint_options in_opts;
+  in_opts.timecode_in = true;
+  artnet_endpoint rx{[](auto) {}, in_opts};
+  follow_rig r;
+  const double frame = 1. / 25.;
+  double next = 0.;
+  int64_t f = 0;
+  const double dt = 512. / 48000.;
+  double worst = 0.;
+  for(int k = 0; k < 800; k++)
+  {
+    while(next <= r.now)
+    {
+      const auto t = from_frame_count(25 * 3600 + f, frame_rate::fps_25);
+      const auto p = encode_artnet_timecode(t);
+      rx.receive(p, int64_t(next * s_to_ns));
+      f++;
+      next += frame / speed;
+    }
+    r.step(rx.source(), dt);
+    if(k > 500)
+      worst = std::max(worst, std::abs(r.t.seconds() - (3600. + speed * r.now)));
+  }
+  CHECK(rx.source().speed == Catch::Approx(speed).epsilon(0).margin(0.03 * speed));
+  CHECK(r.rate() == Catch::Approx(speed).epsilon(0).margin(0.03 * speed));
+  CAPTURE(worst);
+  CHECK(worst < 0.08);
 }
 
 TEST_CASE("Art-Net timecode and triggers go from one endpoint to another", "[sync][artnet]")
