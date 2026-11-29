@@ -539,6 +539,56 @@ TEST_CASE("a MIDI device's system messages reach its endpoint", "[sync][midi]")
   CHECK(proto.system_listeners.empty());
 }
 
+TEST_CASE("MTC played faster or backwards is read at its speed and followed", "[sync][midi]")
+{
+  const double speed = GENERATE(1.5, 0.5, -1.0);
+  CAPTURE(speed);
+  midi_endpoint_options opts;
+  opts.mtc_in = true;
+  midi_endpoint rx{[](auto) {}, opts};
+
+  follow_rig r;
+  // Timecode from 1 h, its quarter frames every 10 ms of timecode at 25 fps,
+  // arriving `speed` times as fast
+  const double start = 3600.;
+  const double qf = 1. / 100.;
+  int64_t q = 0;
+  double worst = 0.;
+  const double dt = 512. / 48000.;
+  double next_qf_wall = 0.;
+  auto send_until = [&](double wall) {
+    while(next_qf_wall <= wall)
+    {
+      const int64_t cycle = q / 8;
+      const int piece = speed > 0 ? int(q % 8) : 7 - int(q % 8);
+      const double direction = speed > 0 ? 1. : -1.;
+      const auto t
+          = from_seconds(start + direction * double(cycle * 8) * qf, frame_rate::fps_25);
+      const uint8_t data = mtc_quarter_frame(t, piece);
+      const uint8_t b[2]{0xF1, data};
+      rx.receive(b, int64_t(next_qf_wall * s_to_ns));
+      q++;
+      next_qf_wall += qf / std::abs(speed);
+    }
+  };
+  for(int k = 0; k < 600; k++)
+  {
+    send_until(r.now);
+    r.step(rx.source(), dt);
+    if(k > 400)
+    {
+      const double expected = start + speed * r.now;
+      worst = std::max(worst, std::abs(r.t.seconds() - expected));
+    }
+  }
+  const auto s = rx.source();
+  CHECK(s.running);
+  CHECK(s.speed == Catch::Approx(speed).epsilon(0).margin(0.02 * std::abs(speed)));
+  CHECK(r.rate() == Catch::Approx(speed).epsilon(0).margin(0.02 * std::abs(speed)));
+  CAPTURE(worst);
+  CHECK(worst < 0.1);
+}
+
 TEST_CASE("a MIDI device carries its sync as nodes of its own", "[sync][midi][nodes]")
 {
   auto ctx = std::make_shared<ossia::net::network_context>();

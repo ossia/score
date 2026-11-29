@@ -205,3 +205,26 @@ TEST_CASE("a device's sync nodes never go through the device's own protocol", "[
   CHECK(ep->sent.size() == 1);
   CHECK(rec.pushes == 0);
 }
+TEST_CASE("a clock that went quiet shows as stopped where it stopped", "[sync][nodes]")
+{
+  ossia::net::generic_device dev{"midi"};
+  auto ep = std::make_shared<fake_endpoint>();
+  endpoint_nodes nodes{dev.get_root_node(), ep, {.name = "mtc", .clock = true, .receive = true}};
+  auto& root = dev.get_root_node();
+  source_sample s;
+  s.valid = true;
+  s.running = true;
+  s.position = 100.;
+  s.host_ns = host_now_ns();
+  ep->set(s);
+  nodes.poll();
+  CHECK(ossia::convert<bool>(ossia::net::find_node(root, "/mtc/running")->get_parameter()->value()));
+
+  s.host_ns = host_now_ns() - int64_t(2e9);
+  ep->set(s);
+  nodes.poll();
+  CHECK_FALSE(ossia::convert<bool>(ossia::net::find_node(root, "/mtc/running")->get_parameter()->value()));
+  CHECK(ossia::convert<float>(ossia::net::find_node(root, "/mtc/position")->get_parameter()->value())
+        == Catch::Approx(100.f));
+}
+
