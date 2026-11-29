@@ -1,4 +1,5 @@
 #pragma once
+#include <Audio/BridgeSettings.hpp>
 #include <Gfx/GfxDevice.hpp>
 #include <Gfx/GfxExecContext.hpp>
 #include <Gfx/GfxInputDevice.hpp>
@@ -42,7 +43,7 @@ struct GStreamerSettings
   int input_transfer{13}; // AVCOL_TRC_IEC61966_2_1 (sRGB)
 
   //! Audio::BridgeSettings::toString of the pipeline's audio sinks
-  QString audio_buffering;
+  Audio::BridgeSettings audio_buffering;
 };
 
 // Returns true if the pipeline string contains appsrc (output mode)

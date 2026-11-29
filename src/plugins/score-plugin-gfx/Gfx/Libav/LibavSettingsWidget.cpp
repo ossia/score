@@ -732,7 +732,7 @@ Device::DeviceSettings LibavSettingsWidget::getSettings() const
   {
     set.path = m_inPath->text();
     set.options = textToOptions(m_inOptions->toPlainText());
-    set.audio_buffering = m_inBuffering->settings().toString();
+    set.audio_buffering = m_inBuffering->settings();
   }
   else
   {
@@ -775,7 +775,7 @@ void LibavSettingsWidget::setSettings(const Device::DeviceSettings& settings)
     if(set.direction == LibavSettings::Input)
     {
       m_inPath->setText(set.path);
-      m_inBuffering->setSettings(Audio::BridgeSettings::fromString(set.audio_buffering));
+      m_inBuffering->setSettings(set.audio_buffering);
       m_inOptions->setPlainText(optionsToText(set.options));
     }
     else

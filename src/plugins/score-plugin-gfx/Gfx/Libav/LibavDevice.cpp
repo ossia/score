@@ -484,7 +484,7 @@ bool LibavDevice::reconnect()
     {
       auto proto = std::make_unique<libav_input_protocol>(
           resolvedPath.toStdString(), set.options, m_ctx,
-          Audio::BridgeSettings::fromString(set.audio_buffering).config());
+          set.audio_buffering.config());
       m_dev = std::make_unique<libav_input_device>(
           plug->exec, std::move(proto), this->settings().name.toStdString());
     }
@@ -624,7 +624,8 @@ void DataStreamReader::read(const Gfx::LibavSettings& n)
            << n.audio_encoder_long << n.audio_converted_smpfmt << n.audio_sample_rate
            << n.video_encoder_short << n.video_encoder_long << n.video_render_pixfmt
            << n.video_converted_pixfmt << n.muxer << n.muxer_long << n.options
-           << n.input_transfer << n.audio_buffering;
+           << n.input_transfer;
+  readFrom(n.audio_buffering);
   insertDelimiter();
 }
 
@@ -636,7 +637,8 @@ void DataStreamWriter::write(Gfx::LibavSettings& n)
       >> n.threads >> n.audio_encoder_short >> n.audio_encoder_long
       >> n.audio_converted_smpfmt >> n.audio_sample_rate >> n.video_encoder_short
       >> n.video_encoder_long >> n.video_render_pixfmt >> n.video_converted_pixfmt
-      >> n.muxer >> n.muxer_long >> n.options >> n.input_transfer >> n.audio_buffering;
+      >> n.muxer >> n.muxer_long >> n.options >> n.input_transfer;
+  writeTo(n.audio_buffering);
   n.direction = (Gfx::LibavSettings::Direction)dir;
   checkDelimiter();
 }
@@ -663,8 +665,7 @@ void JSONReader::read(const Gfx::LibavSettings& n)
   obj["MuxerLong"] = n.muxer_long;
   obj["Options"] = n.options;
   obj["InputTransfer"] = n.input_transfer;
-  if(!n.audio_buffering.isEmpty())
-    obj["AudioBuffering"] = n.audio_buffering;
+  obj["Buffering"] = n.audio_buffering;
 }
 
 template <>
@@ -690,7 +691,8 @@ void JSONWriter::write(Gfx::LibavSettings& n)
   if(auto v = obj.tryGet("Options"); v && v->obj.IsArray())
     n.options <<= *v;
   score::parseJsonField(obj, "InputTransfer", n.input_transfer);
-  score::parseJsonField(obj, "AudioBuffering", n.audio_buffering);
+  if(auto v = obj.tryGet("Buffering"))
+    n.audio_buffering <<= *v;
 }
 
 #endif

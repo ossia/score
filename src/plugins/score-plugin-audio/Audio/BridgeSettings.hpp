@@ -34,8 +34,6 @@ struct BridgeSettings
   bool operator==(const BridgeSettings&) const noexcept = default;
 
   //! For settings stored as text: empty means the defaults.
-  SCORE_PLUGIN_AUDIO_EXPORT QString toString() const;
-  SCORE_PLUGIN_AUDIO_EXPORT static BridgeSettings fromString(const QString& str);
 };
 
 class SCORE_PLUGIN_AUDIO_EXPORT BridgeSettingsWidget final : public QWidget

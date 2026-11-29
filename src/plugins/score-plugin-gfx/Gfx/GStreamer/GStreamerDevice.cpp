@@ -1116,7 +1116,7 @@ bool InputDevice::reconnect()
     {
       auto proto = std::make_unique<gstreamer_protocol>(
           set.pipeline.toStdString(),
-          Audio::BridgeSettings::fromString(set.audio_buffering).config());
+          set.audio_buffering.config());
       if(!proto->loaded())
       {
         qDebug() << "GStreamer: pipeline unusable, not creating the device:"
@@ -1279,7 +1279,7 @@ Device::DeviceSettings GStreamerSettingsWidget::getSettings() const
   gset.height = m_height->value();
   gset.rate = m_rate->value();
   gset.audio_channels = m_audioChannels->value();
-  gset.audio_buffering = m_buffering->settings().toString();
+  gset.audio_buffering = m_buffering->settings();
   gset.input_transfer = m_inputTransfer->currentData().toInt();
   s.deviceSpecificSettings = QVariant::fromValue(gset);
   return s;
@@ -1306,7 +1306,7 @@ void GStreamerSettingsWidget::setSettings(const Device::DeviceSettings& settings
     m_height->setValue(gset.height);
     m_rate->setValue(gset.rate);
     m_audioChannels->setValue(gset.audio_channels);
-    m_buffering->setSettings(Audio::BridgeSettings::fromString(gset.audio_buffering));
+    m_buffering->setSettings(gset.audio_buffering);
     int idx = m_inputTransfer->findData(gset.input_transfer);
     if(idx >= 0)
       m_inputTransfer->setCurrentIndex(idx);
@@ -1831,7 +1831,8 @@ template <>
 void DataStreamReader::read(const Gfx::GStreamer::GStreamerSettings& n)
 {
   m_stream << n.pipeline << n.width << n.height << n.rate << n.audio_channels
-           << n.input_transfer << n.audio_buffering;
+           << n.input_transfer;
+  readFrom(n.audio_buffering);
   insertDelimiter();
 }
 
@@ -1839,7 +1840,8 @@ template <>
 void DataStreamWriter::write(Gfx::GStreamer::GStreamerSettings& n)
 {
   m_stream >> n.pipeline >> n.width >> n.height >> n.rate >> n.audio_channels
-      >> n.input_transfer >> n.audio_buffering;
+      >> n.input_transfer;
+  writeTo(n.audio_buffering);
   checkDelimiter();
 }
 
@@ -1852,8 +1854,7 @@ void JSONReader::read(const Gfx::GStreamer::GStreamerSettings& n)
   obj["Rate"] = n.rate;
   obj["AudioChannels"] = n.audio_channels;
   obj["InputTransfer"] = n.input_transfer;
-  if(!n.audio_buffering.isEmpty())
-    obj["AudioBuffering"] = n.audio_buffering;
+  obj["Buffering"] = n.audio_buffering;
 }
 
 template <>
@@ -1865,5 +1866,6 @@ void JSONWriter::write(Gfx::GStreamer::GStreamerSettings& n)
   score::parseJsonField(obj, "Rate", n.rate);
   score::parseJsonField(obj, "AudioChannels", n.audio_channels);
   score::parseJsonField(obj, "InputTransfer", n.input_transfer);
-  score::parseJsonField(obj, "AudioBuffering", n.audio_buffering);
+  if(auto v = obj.tryGet("Buffering"))
+    n.audio_buffering <<= *v;
 }
