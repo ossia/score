@@ -2687,6 +2687,16 @@ if(TARGET score_plugin_sync)
       SCORE_TEST_LINK_PEER="$<TARGET_FILE:link_audio_peer>")
     add_dependencies(test_integration_sync_document link_audio_peer)
   endif()
+
+  if(TARGET score_plugin_js)
+    score_add_test(test_integration_js_create_device_sync
+      SOURCES JsCreateDeviceSyncTest.cpp
+      APP
+      PLUGINS score_plugin_sync score_plugin_js score_plugin_engine score_plugin_scenario
+              score_lib_process score_plugin_deviceexplorer)
+    set_property(TEST test_integration_js_create_device_sync APPEND PROPERTY RESOURCE_LOCK ableton_link)
+    set_property(TEST test_integration_js_create_device_sync APPEND PROPERTY LABELS network)
+  endif()
 endif()
 
 if(TARGET score_plugin_remotecontrol)

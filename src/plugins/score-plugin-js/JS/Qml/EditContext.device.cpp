@@ -405,19 +405,40 @@ void EditJsContext::createDevice(QString name, QString uuid, QVariant var)
     return;
   }
 
+  set.sync = prot_factory->defaultSettings().sync;
   if(var.canConvert<Device::DeviceSettings>())
   {
-    set.deviceSpecificSettings
-        = var.value<Device::DeviceSettings>().deviceSpecificSettings;
+    const auto given = var.value<Device::DeviceSettings>();
+    set.deviceSpecificSettings = given.deviceSpecificSettings;
+    if(!given.sync.empty())
+      set.sync = given.sync;
   }
   else if(var.canConvert<QVariantMap>())
   {
-    auto json = QJsonDocument::fromVariant(var.value<QVariantMap>()).toJson();
+    const auto map = var.value<QVariantMap>();
+    auto json = QJsonDocument::fromVariant(map).toJson();
 
     auto json_doc = readJson(json);
     JSONWriter wrt{json_doc};
     set.deviceSpecificSettings
         = prot_factory->makeProtocolSpecificSettings(wrt.toVariant());
+    if(auto sync = map.find(QStringLiteral("Sync")); sync != map.end())
+    {
+      set.sync.clear();
+      for(const auto& v : sync->toList())
+      {
+        const auto o = v.toMap();
+        Device::SyncEndpointSettings s;
+        s.kind = o.value(QStringLiteral("Kind")).toString();
+        s.receive = o.value(QStringLiteral("Receive")).toBool();
+        s.send = o.value(QStringLiteral("Send")).toBool();
+        const auto options = o.value(QStringLiteral("Options")).toMap();
+        for(auto it = options.cbegin(); it != options.cend(); ++it)
+          s.options[it.key()] = it.value().toString();
+        if(!s.kind.isEmpty())
+          set.sync.push_back(std::move(s));
+      }
+    }
   }
 
   auto [m, _] = macro(*doc);
