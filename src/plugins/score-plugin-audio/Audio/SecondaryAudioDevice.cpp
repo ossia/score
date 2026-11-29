@@ -1,5 +1,7 @@
 #include "SecondaryAudioDevice.hpp"
 
+#include <Audio/BridgeStatus.hpp>
+#include <Audio/AudioTick.hpp>
 #include <State/Widgets/AddressFragmentLineEdit.hpp>
 
 #include <Device/Protocol/DeviceSettings.hpp>
@@ -174,8 +176,6 @@ SecondaryAudioDevice::SecondaryAudioDevice(
   m_capas.canSerialize = true;
   m_capas.nodeKinds = Device::NodeKind::AudioIn | Device::NodeKind::AudioOut;
 
-  m_statusTimer.setInterval(250);
-  QObject::connect(&m_statusTimer, &QTimer::timeout, this, [this] { updateStatus(); });
 }
 
 SecondaryAudioDevice::~SecondaryAudioDevice()
@@ -235,7 +235,6 @@ void SecondaryAudioDevice::removeNode(const State::Address& currentAddr)
 
 void SecondaryAudioDevice::disconnect()
 {
-  m_statusTimer.stop();
   if(m_engine)
   {
     m_engine->set_tick({});
@@ -246,7 +245,6 @@ void SecondaryAudioDevice::disconnect()
   if(m_dev)
     removeListening_impl(m_dev->get_root_node(), State::Address{m_settings.name, {}});
   m_callbacks.clear();
-  m_status = {};
 
   auto d = std::move(m_dev);
   if(d)
@@ -258,31 +256,12 @@ void SecondaryAudioDevice::disconnect()
 void SecondaryAudioDevice::createStatusNodes()
 {
   auto& root = m_dev->get_root_node();
-  auto make = [&](const char* path, ossia::val_type t) {
-    auto& node = ossia::net::create_node(root, path);
-    auto p = node.create_parameter(t);
-    p->set_access(ossia::access_mode::GET);
-    return p;
-  };
-  m_status.input_latency = make("/status/input_latency", ossia::val_type::FLOAT);
-  m_status.output_latency = make("/status/output_latency", ossia::val_type::FLOAT);
-  m_status.drift = make("/status/drift", ossia::val_type::FLOAT);
-  m_status.underruns = make("/status/underruns", ossia::val_type::INT);
-  m_status.overruns = make("/status/overruns", ossia::val_type::INT);
-}
-
-void SecondaryAudioDevice::updateStatus()
-{
-  if(!m_protocol || !m_status.drift)
-    return;
-  auto& in = m_protocol->input_bridge()->stats();
-  auto& out = m_protocol->output_bridge()->stats();
-  m_status.input_latency->push_value(in.latency_ms.load());
-  m_status.output_latency->push_value(out.latency_ms.load());
-  m_status.drift->push_value(
-      inputs() > 0 ? in.ratio_ppm.load() : -out.ratio_ppm.load());
-  m_status.underruns->push_value(int(in.underruns.load() + out.underruns.load()));
-  m_status.overruns->push_value(int(in.overruns.load() + out.overruns.load()));
+  if(inputs() > 0)
+    if(auto in = ossia::net::find_node(root, "/in"))
+      Audio::addBridgeStatus(*in, m_protocol->input_bridge());
+  if(outputs() > 0)
+    if(auto out = ossia::net::find_node(root, "/out"))
+      Audio::addBridgeStatus(*out, m_protocol->output_bridge());
 }
 
 bool SecondaryAudioDevice::reconnect()
@@ -298,6 +277,7 @@ bool SecondaryAudioDevice::reconnect()
   }
 
   m_protocol = new ossia::bridged_audio_protocol;
+  m_protocol->follow_engine_rate(&Audio::execution_sample_rate);
   m_dev = std::make_shared<ossia::net::generic_device>(
       std::unique_ptr<ossia::net::protocol_base>(m_protocol),
       m_settings.name.toStdString());
@@ -342,7 +322,6 @@ bool SecondaryAudioDevice::reconnect()
   setLogging_impl(Device::get_cur_logging(isLogging()));
   restoreListening();
   deviceChanged(nullptr, m_dev.get());
-  m_statusTimer.start();
   return connected();
 }
 

@@ -5,6 +5,7 @@
 
 #include <Audio/AudioTick.hpp>
 #include <Audio/BridgeSettings.hpp>
+#include <Audio/BridgeStatus.hpp>
 #include <Audio/EngineFormat.hpp>
 #include <Audio/Settings/Model.hpp>
 #include <Gfx/GfxApplicationPlugin.hpp>
@@ -194,6 +195,7 @@ public:
           *audio_node, input->audio_bridge(), fmt.max_block);
       p->audio_parameter = param.get();
       audio_node->set_parameter(std::move(param));
+      Audio::addBridgeStatus(*audio_node, input->audio_bridge());
       root.add_child(std::move(audio_node));
     }
 
@@ -382,6 +384,7 @@ public:
           std::make_unique<ossia::net::generic_node>("Audio", *this, root));
       auto param = std::make_unique<ossia::bridged_audio_output_parameter>(
           *audio, bridge, fmt.max_block);
+      Audio::addBridgeStatus(*audio, bridge);
       out_proto.audio_bridge = std::move(bridge);
       out_proto.audio_parameter = param.get();
       audio->set_parameter(std::move(param));

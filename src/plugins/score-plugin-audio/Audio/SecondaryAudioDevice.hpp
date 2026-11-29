@@ -11,7 +11,6 @@
 
 #include <ossia/network/generic/generic_device.hpp>
 
-#include <QTimer>
 
 #include <score_plugin_audio_export.h>
 
@@ -113,8 +112,6 @@ public:
   int outputs() const noexcept;
   const QString& error() const noexcept { return m_error; }
 
-  //! Pushes the bridges' measures into the /status nodes.
-  void updateStatus();
 
 private:
   using Device::DeviceInterface::refresh;
@@ -126,17 +123,7 @@ private:
   std::shared_ptr<ossia::audio_engine> m_engine;
   ossia::bridged_audio_protocol* m_protocol{};
   std::shared_ptr<ossia::net::generic_device> m_dev;
-  QTimer m_statusTimer;
   QString m_error;
-
-  struct status_params
-  {
-    ossia::net::parameter_base* input_latency{};
-    ossia::net::parameter_base* output_latency{};
-    ossia::net::parameter_base* drift{};
-    ossia::net::parameter_base* underruns{};
-    ossia::net::parameter_base* overruns{};
-  } m_status;
 
   struct hash
   {
