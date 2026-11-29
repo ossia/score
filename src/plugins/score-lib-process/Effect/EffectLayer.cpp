@@ -1,5 +1,8 @@
 #include "EffectLayer.hpp"
 
+#include <Process/Commands/Properties.hpp>
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+
 #include <Process/ApplicationPlugin.hpp>
 #include <Process/Commands/LoadPreset.hpp>
 #include <Process/Commands/LoadPresetCommandFactory.hpp>
@@ -723,6 +726,30 @@ void setupExternalUI(
     return;
 
   setupExternalUI(proc, *fact, ctx, show);
+}
+
+QGraphicsItem* makeDriveButton(
+    ProcessModel& effect, const score::DocumentContext& context, QObject* self,
+    QGraphicsItem* root)
+{
+  if(!(effect.flags() & Process::ProcessFlags::ClockSource))
+    return nullptr;
+  auto& pixmaps = Process::Pixmaps::instance();
+  auto btn = new score::QGraphicsPixmapToggle{pixmaps.drive_on, pixmaps.drive_off, root};
+  btn->setToolTip(QObject::tr("Drive interval"));
+  btn->setState(effect.followSettings().drive);
+  QObject::connect(
+      btn, &score::QGraphicsPixmapToggle::toggled, self, [&effect, &context](bool b) {
+    auto s = effect.followSettings();
+    if(s.drive == b)
+      return;
+    s.drive = b;
+    CommandDispatcher<>{context.commandStack}.submit<SetFollowSettings>(effect, s);
+  });
+  QObject::connect(
+      &effect, &Process::ProcessModel::followSettingsChanged, btn,
+      [btn](const Process::FollowSettings& s) { btn->setState(s.drive); });
+  return btn;
 }
 
 QGraphicsItem* makeExternalUIButton(

@@ -319,3 +319,48 @@ TEST_CASE("a clock process keeps its follow settings when saved", "[sync][drive]
     delete proc;
   });
 }
+
+#include <Effect/EffectLayer.hpp>
+#include <Process/Style/Pixmaps.hpp>
+
+#include <score_test/Project.hpp>
+
+#include <score/graphics/widgets/QGraphicsPixmapToggle.hpp>
+
+#include <QGraphicsRectItem>
+
+TEST_CASE("a clock process's header shows and toggles Drive interval", "[sync][drive]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dctx = doc->context();
+    auto* proc = score::test::add_process(
+        *doc, QStringLiteral("d479d5cc-d4cb-4180-80b1-44ec1786bca3"), {});
+    REQUIRE(proc);
+    auto* gain = score::test::add_process(
+        *doc, QStringLiteral("6c158669-0f81-41c9-8cc6-45820dcda867"), {});
+    REQUIRE(gain);
+    QObject owner;
+    QGraphicsRectItem root;
+
+    CHECK_FALSE(Process::makeDriveButton(*gain, dctx, &owner, &root));
+
+    auto* item = Process::makeDriveButton(*proc, dctx, &owner, &root);
+    REQUIRE(item);
+    auto* btn = dynamic_cast<score::QGraphicsPixmapToggle*>(item);
+    REQUIRE(btn);
+    auto& pixmaps = Process::Pixmaps::instance();
+    auto shows = [&](const QPixmap& p) { return btn->pixmap().cacheKey() == p.cacheKey(); };
+    CHECK(shows(pixmaps.drive_on));
+
+    // Clicked: Drive off, undoably
+    btn->toggled(false);
+    CHECK_FALSE(proc->followSettings().drive);
+    CHECK(shows(pixmaps.drive_off));
+    doc->commandStack().undo();
+    CHECK(proc->followSettings().drive);
+    CHECK(shows(pixmaps.drive_on));
+
+  });
+}

@@ -119,6 +119,12 @@ DefaultHeaderDelegate::DefaultHeaderDelegate(
     m_ui->setPos({m_portStartX, 2});
     m_portStartX += 12;
   }
+  if(auto drive = Process::makeDriveButton(
+         const_cast<Process::ProcessModel&>(m_model), m_context, this, this))
+  {
+    drive->setPos({m_portStartX, 2});
+    m_portStartX += 12;
+  }
 
   if(flags & Process::ProcessFlags::Recordable)
   {
