@@ -15,6 +15,8 @@
 #include <ossia/sync/follower.hpp>
 #include <ossia/sync/hub.hpp>
 #include <ossia/sync/midi_endpoint.hpp>
+#include <ossia/sync/nodes.hpp>
+#include <ossia/network/base/node_functions.hpp>
 
 #include <libremidi/configurations.hpp>
 #include <libremidi/defaults.hpp>
@@ -534,6 +536,54 @@ TEST_CASE("a MIDI device's system messages reach its endpoint", "[sync][midi]")
     REQUIRE(ep.pop_command(m));
     CHECK(std::holds_alternative<msg::play>(m.msg));
   }
+  CHECK(proto.system_listeners.empty());
+}
+
+TEST_CASE("a MIDI device carries its sync as nodes of its own", "[sync][midi][nodes]")
+{
+  auto ctx = std::make_shared<ossia::net::network_context>();
+  libremidi::input_configuration conf;
+  ossia::net::midi::midi_device dev{
+      "midi", std::make_unique<ossia::net::midi::midi_protocol>(
+                  ctx, ossia::net::midi::midi_protocol_configuration{"midi"}, conf,
+                  libremidi::midi_in_configuration_for(libremidi::API::KEYBOARD))};
+  auto& proto = static_cast<ossia::net::midi::midi_protocol&>(dev.get_protocol());
+
+  midi_endpoint_options opts;
+  opts.mtc_in = true;
+  opts.mmc_in = true;
+  auto ep = std::make_shared<midi_endpoint>(proto, opts);
+  {
+    endpoint_nodes mtc{dev.get_root_node(), ep, {.name = "mtc", .clock = true, .receive = true}};
+    endpoint_nodes mmc{
+        dev.get_root_node(), ep,
+        {.name = "mmc", .commands = {.transport = true}, .receive = true}};
+    REQUIRE(mtc.node());
+    auto& root = dev.get_root_node();
+    REQUIRE(ossia::net::find_node(root, "/mtc/running"));
+    REQUIRE(ossia::net::find_node(root, "/mmc/play"));
+
+    // The MIDI protocol leaves them alone
+    auto running = ossia::net::find_node(root, "/mtc/running")->get_parameter();
+    ossia::net::protocol_base& base = proto;
+    CHECK_FALSE(base.observe(*running, true));
+    CHECK_FALSE(base.pull(*running));
+
+    // Channels are still the MIDI ones
+    auto& chan = ossia::net::find_or_create_node(root, "1");
+    CHECK(chan.get_name() == "1");
+
+    // What comes in shows on them
+    libremidi::message m;
+    const uint8_t full[] = {0xF0, 0x7F, 0x7F, 0x01, 0x01, 0x21, 0x02, 0x03, 0x04, 0xF7};
+    m.bytes.assign(std::begin(full), std::end(full));
+    conf.on_message(std::move(m));
+    mtc.poll();
+    CHECK(ossia::convert<std::string>(ossia::net::find_node(root, "/mtc")->get_parameter()->value())
+          == "01:02:03:04");
+  }
+  CHECK_FALSE(ossia::net::find_node(dev.get_root_node(), "/mtc"));
+  ep.reset();
   CHECK(proto.system_listeners.empty());
 }
 
