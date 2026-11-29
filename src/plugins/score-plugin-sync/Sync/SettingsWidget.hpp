@@ -5,6 +5,8 @@
 
 class QCheckBox;
 
+class QFormLayout;
+
 namespace Sync
 {
 //! One row per sync protocol a device can carry: a check box and its options.
@@ -34,10 +36,12 @@ private:
     const EndpointFactory* factory{};
     QCheckBox* enabled{};
     QWidget* options{};
+    QFormLayout* form{};
     std::vector<Value> values;
     bool receive{};
     bool send{};
   };
+  void updateRow(Row& r);
   UuidKey<Device::ProtocolFactory> m_protocol;
   std::vector<Row> m_rows;
 };

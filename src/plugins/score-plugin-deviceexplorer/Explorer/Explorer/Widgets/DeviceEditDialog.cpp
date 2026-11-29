@@ -4,8 +4,8 @@
 
 #include <Device/Protocol/SyncSettings.hpp>
 
-#include <QTabBar>
-#include <QTabWidget>
+#include <QFrame>
+#include <QVBoxLayout>
 
 #include <Device/Loading/ScoreDeviceLoader.hpp>
 #include <Device/Protocol/ProtocolFactoryInterface.hpp>
@@ -859,15 +859,16 @@ Device::DeviceSettings DeviceEditDialog::getSettings() const
 
 void DeviceEditDialog::clearSyncWidget()
 {
-  if(m_tabs && m_protocolWidget && m_tabs->isAncestorOf(m_protocolWidget))
+  if(m_deviceArea && m_protocolWidget && m_deviceArea->isAncestorOf(m_protocolWidget))
   {
     m_protocolWidget->setParent(nullptr);
     m_column3Layout->insertWidget(1, m_protocolWidget);
   }
   delete m_syncWidget;
   m_syncWidget = nullptr;
-  delete m_tabs;
-  m_tabs = nullptr;
+  delete m_deviceArea;
+  m_deviceArea = nullptr;
+  m_syncSeparator = nullptr;
 }
 
 void DeviceEditDialog::updateSyncWidget(const UuidKey<Device::ProtocolFactory>& protocol)
@@ -883,25 +884,36 @@ void DeviceEditDialog::updateSyncWidget(const UuidKey<Device::ProtocolFactory>& 
   if(!m_syncWidget || !m_protocolWidget)
     return;
 
+  m_syncWidget->setObjectName(QStringLiteral("syncSettings"));
   m_column3Layout->removeWidget(m_protocolWidget);
-  m_tabs = new QTabWidget{this};
-  m_tabs->setDocumentMode(true);
-  m_tabs->addTab(m_protocolWidget, tr("Device"));
-  m_tabs->addTab(m_syncWidget, tr("Sync"));
-  m_column3Layout->insertWidget(1, m_tabs);
+  m_deviceArea = new QWidget{this};
+  auto lay = new QVBoxLayout{m_deviceArea};
+  lay->setContentsMargins(0, 0, 0, 0);
+  lay->addWidget(m_protocolWidget);
+  m_syncSeparator = new QFrame{m_deviceArea};
+  m_syncSeparator->setFrameShape(QFrame::HLine);
+  m_syncSeparator->setFrameShadow(QFrame::Sunken);
+  lay->addWidget(m_syncSeparator);
+  lay->addWidget(m_syncWidget);
+  lay->addStretch(1);
+  if(auto pl = m_protocolWidget->layout(); pl && m_syncWidget->layout())
+  {
+    const auto m = pl->contentsMargins();
+    m_syncWidget->layout()->setContentsMargins(m.left(), 0, m.right(), 0);
+  }
+  m_column3Layout->insertWidget(1, m_deviceArea);
+  fitProtocolWidget();
   m_syncWidget->rowsChanged = [this] {
-    if(!m_tabs || !m_syncWidget)
+    if(!m_syncWidget || !m_syncSeparator)
       return;
-    const int shown = m_syncWidget->shownRows();
-    const int enabled = m_syncWidget->enabledRows();
-    m_tabs->setTabVisible(1, shown > 0);
-    m_tabs->tabBar()->setVisible(shown > 0);
-    m_tabs->setTabText(1, enabled > 0 ? tr("Sync (%1)").arg(enabled) : tr("Sync"));
+    const bool shown = m_syncWidget->shownRows() > 0;
+    m_syncSeparator->setVisible(shown);
+    m_syncWidget->setVisible(shown);
   };
-  updateSyncTab();
+  updateSyncDirections();
 }
 
-void DeviceEditDialog::updateSyncTab()
+void DeviceEditDialog::updateSyncDirections()
 {
   if(!m_syncWidget || !m_protocolWidget)
     return;
@@ -913,10 +925,17 @@ void DeviceEditDialog::fitProtocolWidget()
 {
   QSizePolicy pol{QSizePolicy::MinimumExpanding, QSizePolicy::MinimumExpanding};
   pol.setVerticalStretch(255);
-  m_protocolWidget->setMinimumHeight(200);
-  m_protocolWidget->setSizePolicy(pol);
-  if(m_tabs)
-    m_tabs->setSizePolicy(pol);
+  if(m_deviceArea)
+  {
+    m_protocolWidget->setMinimumHeight(0);
+    m_protocolWidget->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Maximum);
+    m_deviceArea->setSizePolicy(pol);
+  }
+  else
+  {
+    m_protocolWidget->setMinimumHeight(200);
+    m_protocolWidget->setSizePolicy(pol);
+  }
   this->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::MinimumExpanding);
   updateGeometry();
 }
@@ -1003,7 +1022,7 @@ void DeviceEditDialog::setBrowserEnabled(bool st)
 
 void DeviceEditDialog::updateValidity()
 {
-  updateSyncTab();
+  updateSyncDirections();
   switch(m_mode)
   {
     case Mode::Creating:
