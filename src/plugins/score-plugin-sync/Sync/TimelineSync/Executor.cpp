@@ -47,6 +47,39 @@ public:
   void start() override
   {
     ossia::node_process::start();
+    m_running = true;
+    attach();
+  }
+
+  void stop() override
+  {
+    m_running = false;
+    detach();
+    ossia::node_process::stop();
+  }
+
+  //! Execution thread
+  void set_binding(std::shared_ptr<ossia::sync::binding> b)
+  {
+    detach();
+    m_binding = std::move(b);
+    if(m_running)
+      attach();
+  }
+
+  //! Execution thread
+  void detach()
+  {
+    if(m_added)
+    {
+      m_hub->remove(m_binding.get());
+      m_added = false;
+    }
+  }
+
+private:
+  void attach()
+  {
     if(m_binding && parent_interval && !m_added)
     {
       m_binding->interval = parent_interval;
@@ -55,20 +88,11 @@ public:
     }
   }
 
-  void stop() override
-  {
-    if(m_added)
-    {
-      m_hub->remove(m_binding.get());
-      m_added = false;
-    }
-    ossia::node_process::stop();
-  }
-
 private:
   std::shared_ptr<ossia::sync::hub> m_hub;
   std::shared_ptr<ossia::sync::binding> m_binding;
   bool m_added{};
+  bool m_running{};
 };
 }
 
@@ -79,6 +103,22 @@ Component::Component(Model& element, const ::Execution::Context& ctx, QObject* p
   auto node = ossia::make_node<sync_node>(*ctx.execState);
   this->node = node;
 
+  m_binding = makeBinding();
+  m_ossia_process = std::make_shared<sync_process>(node, ctx.syncHub, m_binding);
+
+  con(element, &Model::clockProcessChanged, this, [this] { rebind(); });
+  con(*element.endpoint, &Process::Port::addressChanged, this, [this] { rebind(); });
+
+  con(*element.roleControl, &Process::ControlInlet::valueChanged, this,
+      [this] { updateOptions(); });
+  con(element, &Process::ProcessModel::followSettingsChanged, this,
+      [this] { updateOptions(); });
+}
+
+std::shared_ptr<ossia::sync::binding> Component::makeBinding()
+{
+  auto& element = process();
+  auto& ctx = system();
   std::shared_ptr<ossia::sync::endpoint> ep;
   if(element.clockProcess().valid())
   {
@@ -91,24 +131,35 @@ Component::Component(Model& element, const ::Execution::Context& ctx, QObject* p
       if(auto e = plug->endpoint(key->first, key->second); e && e->ep)
         ep = e->ep;
   }
-  if(ep)
+  auto plug = ctx.doc.findPlugin<Sync::DocumentPlugin>();
+  if(!ep)
   {
-    m_binding = std::make_shared<ossia::sync::binding>();
-    m_binding->ep = std::move(ep);
+    if(plug)
+      plug->setBindingStatus(element.id(), {});
+    return {};
   }
-  if(m_binding)
-  {
-    if(auto plug = ctx.doc.findPlugin<Sync::DocumentPlugin>())
-      plug->setBindingStatus(element.id(), m_binding->status);
-    m_binding->role = bindingRole(element.role());
-    updateOptions();
-  }
-  m_ossia_process = std::make_shared<sync_process>(node, ctx.syncHub, m_binding);
+  auto b = std::make_shared<ossia::sync::binding>();
+  b->ep = std::move(ep);
+  b->role = bindingRole(element.role());
+  b->options = element.followSettings().toOssia();
+  if(plug)
+    plug->setBindingStatus(element.id(), b->status);
+  return b;
+}
 
-  con(*element.roleControl, &Process::ControlInlet::valueChanged, this,
-      [this] { updateOptions(); });
-  con(element, &Process::ProcessModel::followSettingsChanged, this,
-      [this] { updateOptions(); });
+void Component::rebind()
+{
+  m_binding = makeBinding();
+  in_exec([proc = std::static_pointer_cast<sync_process>(m_ossia_process), b = m_binding] {
+    proc->set_binding(b);
+  });
+}
+
+void Component::cleanup()
+{
+  if(m_ossia_process)
+    in_exec([proc = std::static_pointer_cast<sync_process>(m_ossia_process)] { proc->detach(); });
+  ::Execution::ProcessComponent::cleanup();
 }
 
 Component::~Component()

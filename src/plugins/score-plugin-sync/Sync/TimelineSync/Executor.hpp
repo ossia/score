@@ -28,7 +28,11 @@ public:
     return m_binding;
   }
 
+  void cleanup() override;
+
 private:
+  std::shared_ptr<ossia::sync::binding> makeBinding();
+  void rebind();
   void updateOptions();
   std::shared_ptr<ossia::sync::binding> m_binding;
 };
