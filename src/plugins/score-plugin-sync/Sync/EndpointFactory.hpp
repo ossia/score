@@ -85,6 +85,8 @@ public:
   virtual QString nodeName() const { return kind(); }
   //! The commands it carries, as nodes below its node
   virtual ossia::sync::command_families commands() const { return {}; }
+  //! Its clock as nodes below its node; not for a device that shows it already
+  virtual bool clockNodes() const { return true; }
   //! A session of peers (Link): the timeline joins it rather than leads it
   virtual bool peer() const { return false; }
 

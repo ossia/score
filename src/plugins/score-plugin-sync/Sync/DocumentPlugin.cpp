@@ -439,14 +439,16 @@ void DocumentPlugin::rebuild(Device::DeviceInterface& dev)
       if(auto action = HubAction::instance())
         e->slot = action->addSlot(e->ep.get(), &context().document, false);
 
-    if(e->ep)
+    const bool clock_nodes = f->isClock() && set.receive && f->clockNodes();
+    const bool command_nodes = !ossia::sync::command_nodes(f->commands()).empty();
+    if(e->ep && (clock_nodes || command_nodes))
       if(auto d = dev.getDevice())
         e->nodes = std::make_unique<ossia::sync::endpoint_nodes>(
             d->get_root_node(), e->ep,
             ossia::sync::endpoint_nodes_options{
                 .name = f->nodeName().toStdString(),
                 .commands = f->commands(),
-                .clock = f->isClock() && set.receive,
+                .clock = clock_nodes,
                 .send = set.send,
                 .receive = set.receive,
                 .rate = optionRate(*f, set, frameRate()),
