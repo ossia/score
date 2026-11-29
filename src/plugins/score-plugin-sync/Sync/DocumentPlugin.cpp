@@ -3,6 +3,7 @@
 #include <Device/Protocol/DeviceInterface.hpp>
 #include <Device/Protocol/ProtocolList.hpp>
 
+#include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/Settings/Model.hpp>
 #if __has_include(<Audio/JackInterface.hpp>)
 #include <Audio/JackInterface.hpp>
@@ -479,7 +480,9 @@ void DocumentPlugin::applyJackTransport(Device::DeviceInterface& dev)
   {
     audio.setJackTransport(mode);
 #if defined(OSSIA_AUDIO_JACK)
-    if(audio.getDriver() == Audio::JackFactory::static_concreteKey())
+    auto& engine = context().app.guiApplicationPlugin<Audio::ApplicationPlugin>();
+    if(audio.getDriver() == Audio::JackFactory::static_concreteKey() && engine.audio
+       && engine.audio->running())
       audio.changed();
 #endif
   }
