@@ -33,6 +33,11 @@
 #include <catch2/catch_all.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <Effect/EffectLayer.hpp>
+#include <Process/Style/Pixmaps.hpp>
+#include <score_test/Project.hpp>
+#include <score/graphics/widgets/QGraphicsPixmapToggle.hpp>
+#include <QGraphicsRectItem>
 
 namespace
 {
@@ -252,17 +257,6 @@ TEST_CASE("the follow settings widget gives what it shows", "[sync][drive]")
     CHECK(edits == 1);
     CHECK_FALSE(got.drive);
     CHECK(got.jumpThreshold == 0.5);
-
-    if(const auto dir = qEnvironmentVariable("SCORE_SYNC_SCREENSHOT_DIR"); !dir.isEmpty())
-    {
-      drive->setChecked(true);
-      w.adjustSize();
-      w.grab().save(dir + "/follow-settings.png");
-      Process::FollowSettingsWidget ts;
-      ts.setDriveToggle(false);
-      ts.adjustSize();
-      ts.grab().save(dir + "/follow-settings-timeline-sync.png");
-    }
   });
 }
 
@@ -319,15 +313,6 @@ TEST_CASE("a clock process keeps its follow settings when saved", "[sync][drive]
     delete proc;
   });
 }
-
-#include <Effect/EffectLayer.hpp>
-#include <Process/Style/Pixmaps.hpp>
-
-#include <score_test/Project.hpp>
-
-#include <score/graphics/widgets/QGraphicsPixmapToggle.hpp>
-
-#include <QGraphicsRectItem>
 
 TEST_CASE("a clock process's header shows and toggles Drive interval", "[sync][drive]")
 {

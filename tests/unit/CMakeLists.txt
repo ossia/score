@@ -2493,7 +2493,7 @@ score_add_test(test_unit_jack_endpoint
 if(OSSIA_ENABLE_JACK)
   target_link_libraries(test_unit_jack_endpoint PRIVATE $<BUILD_INTERFACE:jack::jack>)
 endif()
-set_tests_properties(test_unit_jack_endpoint PROPERTIES LABELS "jack")
+set_tests_properties(test_unit_jack_endpoint PROPERTIES LABELS "jack" RESOURCE_LOCK jack_transport)
 
 # The timecode of video frames, in and out.
 score_add_test(test_unit_frame_timecode_endpoint
@@ -2514,18 +2514,17 @@ if(OSSIA_ENABLE_LINK)
     SOURCES LinkEndpointTest.cpp
     LIBS ossia)
   set_property(TEST test_unit_link_endpoint APPEND PROPERTY RESOURCE_LOCK ableton_link)
+  set_property(TEST test_unit_link_endpoint APPEND PROPERTY LABELS network)
 
   # Link Audio from another process, through the bridge
   if(UNIX AND NOT APPLE)
-    add_executable(test_unit_link_audio_loopback LinkAudioLoopbackTest.cpp)
-    target_link_libraries(test_unit_link_audio_loopback PRIVATE ossia)
-    add_test(NAME test_unit_link_audio_loopback COMMAND test_unit_link_audio_loopback)
+    add_executable(link_audio_peer LinkAudioPeer.cpp)
+    target_link_libraries(link_audio_peer PRIVATE ossia)
+    score_add_test(test_unit_link_audio_loopback
+      SOURCES LinkAudioLoopbackTest.cpp
+      LIBS ossia)
     set_tests_properties(test_unit_link_audio_loopback PROPERTIES
-      SKIP_RETURN_CODE 77 TIMEOUT 60 LABELS "link;network")
-    set_property(TEST test_unit_link_audio_loopback APPEND PROPERTY RESOURCE_LOCK ableton_link)
-    add_test(NAME test_unit_link_audio_beat_locked COMMAND test_unit_link_audio_loopback --beat)
-    set_tests_properties(test_unit_link_audio_beat_locked PROPERTIES
-      SKIP_RETURN_CODE 77 TIMEOUT 60 LABELS "link;network" RESOURCE_LOCK ableton_link)
+      TIMEOUT 60 LABELS "link;network" RESOURCE_LOCK ableton_link)
   endif()
 endif()
 

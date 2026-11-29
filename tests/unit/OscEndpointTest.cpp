@@ -1,6 +1,6 @@
 // Sync over OSC: cues and transport in the score, QLab and Eos namespaces,
-// read from the user library's files, and the position of a timeline, between
-// two OSC devices on this machine.
+// read from the test fixtures (copies of the user library's files), and the
+// position of a timeline, between two OSC devices on this machine.
 
 #include <ossia/network/context.hpp>
 #include <ossia/network/generic/generic_device.hpp>
@@ -15,6 +15,7 @@
 #include <fstream>
 #include <sstream>
 #include <thread>
+#include "AllocCounter.hpp"
 
 using namespace ossia::sync;
 namespace msg = ossia::sync::msg;
@@ -255,10 +256,12 @@ TEST_CASE("a timeline's position goes over OSC and can be followed", "[sync][osc
 TEST_CASE("the namespace files score's tests use are the user library's", "[sync][osc]")
 {
   const char* lib = std::getenv("SCORE_USER_LIBRARY");
-  const std::filesystem::path root = lib && *lib
-                                         ? std::filesystem::path{lib}
-                                         : std::filesystem::path{std::getenv("HOME")}
-                                               / "Documents/ossia/score/packages/default";
+  const char* home = std::getenv("HOME");
+  if(!(lib && *lib) && !home)
+    SKIP("no HOME and no SCORE_USER_LIBRARY");
+  const std::filesystem::path root
+      = lib && *lib ? std::filesystem::path{lib}
+                    : std::filesystem::path{home} / "Documents/ossia/score/packages/default";
   if(!std::filesystem::exists(root / "Sync/OSC"))
     SKIP("no user library at " << root.string() << " (set SCORE_USER_LIBRARY)");
   for(auto name : {"score", "qlab", "eos"})
@@ -284,8 +287,6 @@ TEST_CASE("a namespace file that is not one says why", "[sync][osc]")
   REQUIRE(ok);
   CHECK(ok->name() == "x");
 }
-
-#include "AllocCounter.hpp"
 
 TEST_CASE("sending the position and the transport over OSC does not allocate", "[sync][osc][realtime]")
 {

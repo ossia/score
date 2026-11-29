@@ -23,6 +23,12 @@
 
 #include <cmath>
 #include <vector>
+#include <ossia/dataflow/node_process.hpp>
+#include <ossia/dataflow/nodes/forward_node.hpp>
+#include "AllocCounter.hpp"
+#include <ossia/editor/curve/curve.hpp>
+#include <ossia/editor/curve/curve_segment/linear.hpp>
+#include <chrono>
 
 using namespace ossia::sync;
 
@@ -574,9 +580,6 @@ TEST_CASE("Art-Net timecode and triggers go from one endpoint to another", "[syn
   CHECK(std::get<msg::macro>(m.msg).number == 7);
 }
 
-#include <ossia/dataflow/node_process.hpp>
-#include <ossia/dataflow/nodes/forward_node.hpp>
-
 TEST_CASE("a process knows the interval it is in", "[sync][hub]")
 {
   test_interval t;
@@ -825,13 +828,6 @@ TEST_CASE("an interval counts its bars through its signature changes", "[sync][t
   // One signature: bars from the start
   CHECK(bar_at({{q(0), {3, 4}}}, 5.) == 3);
 }
-
-#include "AllocCounter.hpp"
-
-#include <ossia/editor/curve/curve.hpp>
-#include <ossia/editor/curve/curve_segment/linear.hpp>
-
-#include <chrono>
 
 TEST_CASE("following, leading and MIDI out do not allocate on the audio thread", "[sync][realtime]")
 {

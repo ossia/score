@@ -15,6 +15,8 @@
 
 #include <initializer_list>
 #include <vector>
+#include <ossia/sync/midi_clock.hpp>
+#include <ossia/sync/mtc.hpp>
 
 using Catch::Approx;
 using Sync = mo::MIDISyncIn;
@@ -52,12 +54,12 @@ struct driver
 
   void tick(int frames)
   {
-    fx.outputs.clock_out.midi_messages.clear();
+    fx.outputs.midi_clock_out.midi_messages.clear();
     halp::tick_flicks tk{};
     tk.frames = frames;
     tk.host_time_ns = int64_t(double(now) / rate * 1e9);
     fx(tk);
-    for(const auto& m : fx.outputs.clock_out.midi_messages)
+    for(const auto& m : fx.outputs.midi_clock_out.midi_messages)
     {
       if(frames > 0)
       {
@@ -652,9 +654,6 @@ TEST_CASE("MIDI Sync In node: a full frame split over two buffers locates once c
   CHECK(out.frame_rate.value == Approx(30.));
   CHECK(out.timecode.value == Approx(7200. + 0.5));
 }
-
-#include <ossia/sync/midi_clock.hpp>
-#include <ossia/sync/mtc.hpp>
 
 TEST_CASE("MIDI Sync In reads what ossia::sync generates", "[midi_sync_in][sync]")
 {

@@ -137,7 +137,7 @@ struct MIDISyncIn
           description,
           "The incoming clock, Start, Stop, Continue and Song Position, divided, "
           "shifted and delayed")
-    } clock_out;
+    } midi_clock_out;
   } outputs;
 
   //! The MTC, or the clock in Clock only, for the interval this process is in
@@ -557,7 +557,7 @@ private:
       {
         auto m = ev.msg;
         m.timestamp = 0;
-        outputs.clock_out.push_back(std::move(m));
+        outputs.midi_clock_out.push_back(std::move(m));
       }
       return true;
     });
@@ -580,7 +580,7 @@ private:
           msg, clock_now + std::clamp<int64_t>(msg.timestamp, 0, last) + delay);
 
     clock_queue.release(clock_now, frames, [this](libremidi::message&& m) {
-      outputs.clock_out.push_back(std::move(m));
+      outputs.midi_clock_out.push_back(std::move(m));
     });
     if(frames > 0)
       clock_now += frames;

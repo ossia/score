@@ -49,6 +49,32 @@
 #include <atomic>
 
 #include <catch2/catch_all.hpp>
+#include <Device/Protocol/SyncSettings.hpp>
+#include <Scenario/Commands/Interval/SetRigidity.hpp>
+#include <Device/Protocol/ProtocolList.hpp>
+#include <Explorer/Explorer/DeviceExplorerModel.hpp>
+#include <Explorer/Explorer/Widgets/DeviceEditDialog.hpp>
+#include <QMenu>
+#include <QTabWidget>
+#include <QToolBar>
+#include <core/command/CommandStack.hpp>
+#include <score/plugins/SerializableHelpers.hpp>
+#include <score/plugins/documentdelegate/plugin/DocumentPluginCreator.hpp>
+#include <ossia/sync/frame_timecode_endpoint.hpp>
+#include <Explorer/Commands/Add/LoadDevice.hpp>
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <ossia/sync/link_endpoint.hpp>
+#include <ossia-config.hpp>
+#include <ossia/audio/bridged_audio_parameter.hpp>
+#include <QProcess>
+#include <Explorer/Explorer/DeviceExplorerView.hpp>
+#include <Explorer/Explorer/DeviceExplorerWidget.hpp>
+#include <Inspector/InspectorWidgetList.hpp>
+#include <QFormLayout>
+#include <QLabel>
+#include <QScrollArea>
+#include <QVBoxLayout>
+#include <thread>
 
 namespace
 {
@@ -354,8 +380,6 @@ TEST_CASE("a Timeline Sync process makes the root interval follow a clock", "[sy
     spin(300);
   });
 }
-
-#include <Device/Protocol/SyncSettings.hpp>
 
 TEST_CASE("the device dialog's Sync section edits a device's endpoints", "[sync][integration]")
 {
@@ -700,8 +724,6 @@ TEST_CASE("the device dialog puts the Sync rows in their own tab", "[sync][integ
 }
 #endif
 
-#include <Scenario/Commands/Interval/SetRigidity.hpp>
-
 TEST_CASE("a rigid root interval stops past its end even when its clock runs on", "[sync][integration]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -760,19 +782,9 @@ TEST_CASE("a rigid root interval stops past its end even when its clock runs on"
   });
 }
 
-#include <Device/Protocol/ProtocolList.hpp>
-
-#include <Explorer/Explorer/DeviceExplorerModel.hpp>
-#include <Explorer/Explorer/Widgets/DeviceEditDialog.hpp>
-
-#include <QDir>
-#include <QMenu>
-#include <QTabWidget>
-#include <QToolBar>
-
 // Writes the device dialog of a MIDI input, as the user sees it, to
 // $SCORE_SYNC_SCREENSHOT_DIR.
-TEST_CASE("screenshot of the device dialog's Sync section", "[.screenshot]")
+TEST_CASE("screenshot of the device dialog's Sync section", "[.tour]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
     auto doc = score::test::new_document(ctx);
@@ -869,11 +881,6 @@ TEST_CASE("screenshot of the device dialog's Sync section", "[.screenshot]")
 #endif
   });
 }
-
-#include <core/command/CommandStack.hpp>
-
-#include <score/plugins/SerializableHelpers.hpp>
-#include <score/plugins/documentdelegate/plugin/DocumentPluginCreator.hpp>
 
 TEST_CASE("the Clock menu edits the root interval's Follow process", "[sync][integration]")
 {
@@ -1180,8 +1187,6 @@ TEST_CASE("the LTC add-on gives the audio device an LTC endpoint", "[sync][integ
   });
 }
 
-#include <ossia/sync/frame_timecode_endpoint.hpp>
-
 TEST_CASE("a Direct Video input with AJA gives the timecode of its frames", "[sync][integration][video]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -1342,12 +1347,6 @@ TEST_CASE("a scheduled start holds the execution still until its time", "[sync][
   });
 }
 
-#include <Explorer/Commands/Add/LoadDevice.hpp>
-
-#include <score/command/Dispatchers/CommandDispatcher.hpp>
-
-#include <ossia/sync/link_endpoint.hpp>
-#include <ossia-config.hpp>
 #if defined(OSSIA_ENABLE_LINK)
 #include <Sync/Link/LinkDevice.hpp>
 #endif
@@ -1491,8 +1490,6 @@ TEST_CASE("an Ableton Link device: its session, and a clock that starts on Link'
   });
 }
 
-#include <ossia/audio/bridged_audio_parameter.hpp>
-
 TEST_CASE("LTC goes out on a bridged device's audio, and lets go of it", "[sync][integration][ltc]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -1544,8 +1541,6 @@ TEST_CASE("LTC goes out on a bridged device's audio, and lets go of it", "[sync]
     CHECK_FALSE(after->ep);
   });
 }
-
-#include <QProcess>
 
 TEST_CASE("an Ableton Link device sends and receives Link Audio", "[sync][integration][link]")
 {
@@ -1628,17 +1623,6 @@ TEST_CASE("an Ableton Link device sends and receives Link Audio", "[sync][integr
   });
 #endif
 }
-
-#include <Explorer/Explorer/DeviceExplorerView.hpp>
-#include <Explorer/Explorer/DeviceExplorerWidget.hpp>
-#include <Inspector/InspectorWidgetList.hpp>
-
-#include <QFormLayout>
-#include <QLabel>
-#include <QScrollArea>
-#include <QVBoxLayout>
-
-#include <thread>
 
 TEST_CASE("screenshot tour of the sync features", "[.tour]")
 {

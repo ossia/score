@@ -38,6 +38,21 @@
 #include <cmath>
 
 #include <ossia/network/value/value_conversion.hpp>
+#include <Inspector/InspectorWidgetList.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+#include <Scenario/Document/Interval/Temporal/TemporalIntervalPresenter.hpp>
+#include <Scenario/Document/Interval/Temporal/TemporalIntervalView.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
+#include <Sync/Commands.hpp>
+#include <QDir>
+#include <QScrollBar>
+#include <QPainter>
+#include <QMenu>
+#include <QToolBar>
+#include <QVBoxLayout>
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
+#include <ossia/sync/hub.hpp>
+#include <atomic>
 
 namespace
 {
@@ -244,20 +259,6 @@ TEST_CASE("a clock process drives the interval it is in", "[sync][integration][l
   });
 }
 
-#include <Inspector/InspectorWidgetList.hpp>
-#include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
-#include <Scenario/Document/Interval/Temporal/TemporalIntervalPresenter.hpp>
-#include <Scenario/Document/Interval/Temporal/TemporalIntervalView.hpp>
-#include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
-#include <Sync/Commands.hpp>
-
-#include <QDir>
-#include <QScrollBar>
-#include <QPainter>
-#include <QMenu>
-#include <QToolBar>
-#include <QVBoxLayout>
-
 TEST_CASE("screenshot tour of clock processes", "[.tour]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -406,12 +407,6 @@ TEST_CASE("screenshot tour of clock processes", "[.tour]")
     record("conflict", 2500);
   });
 }
-
-#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
-
-#include <ossia/sync/hub.hpp>
-
-#include <atomic>
 
 TEST_CASE("a clock deleted while playing stops driving its interval", "[sync][integration][ltc]")
 {

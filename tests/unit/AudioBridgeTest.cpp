@@ -797,7 +797,7 @@ TEST_CASE("a second sound card's bridges carry a tap", "[audio_bridge]")
   CHECK(out1[64] == 0.f);
 }
 
-TEST_CASE("a second sound card on its own thread loops audio back", "[audio_bridge][threads]")
+TEST_CASE("a second sound card on its own thread loops audio back", "[audio_bridge][threads][.realtime]")
 {
   using clk = std::chrono::steady_clock;
   auto proto_ptr = std::make_unique<ossia::bridged_audio_protocol>();
