@@ -55,7 +55,7 @@ QByteArray json(const Device::DeviceSettings& s)
 }
 
 //! The buffering a device's saved settings have, and that DataStream keeps it
-QString savedBuffering(const Device::DeviceSettings& s)
+Audio::BridgeSettings savedBuffering(const Device::DeviceSettings& s)
 {
   Device::DeviceSettings ds;
   {
@@ -64,10 +64,11 @@ QString savedBuffering(const Device::DeviceSettings& s)
     d.writeTo(ds);
   }
   CHECK(json(ds) == json(s));
+  Audio::BridgeSettings b;
   const auto doc = readJson(json(s));
-  if(auto it = doc.FindMember("AudioBuffering"); it != doc.MemberEnd() && it->value.IsString())
-    return QString::fromUtf8(it->value.GetString());
-  return {};
+  if(auto it = doc.FindMember("Buffering"); it != doc.MemberEnd())
+    b <<= JsonValue{it->value};
+  return b;
 }
 }
 
@@ -87,7 +88,7 @@ TEST_CASE("the Buffering row of the GStreamer and libav dialogs is saved", "[aud
       REQUIRE(row);
       CHECK(row->settings() == Audio::BridgeSettings{});
       row->setSettings(fixed());
-      CHECK(Audio::BridgeSettings::fromString(savedBuffering(w->getSettings())) == fixed());
+      CHECK(savedBuffering(w->getSettings()) == fixed());
     }
 
     std::unique_ptr<Device::ProtocolSettingsWidget> w{lav->makeSettingsWidget()};
@@ -104,7 +105,7 @@ TEST_CASE("the Buffering row of the GStreamer and libav dialogs is saved", "[aud
     QApplication::processEvents();
     CHECK(row->isVisible());
     row->setSettings(fixed());
-    CHECK(Audio::BridgeSettings::fromString(savedBuffering(w->getSettings())) == fixed());
+    CHECK(savedBuffering(w->getSettings()) == fixed());
 
     // A file
     QTemporaryFile file;

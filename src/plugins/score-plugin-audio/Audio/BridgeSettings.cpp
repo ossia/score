@@ -10,32 +10,6 @@
 
 namespace Audio
 {
-QString BridgeSettings::toString() const
-{
-  return QStringLiteral("%1;%2;%3")
-      .arg((int)mode)
-      .arg(latencyMs)
-      .arg((int)quality);
-}
-
-BridgeSettings BridgeSettings::fromString(const QString& str)
-{
-  BridgeSettings s;
-  const auto parts = str.split(';');
-  if(parts.size() != 3)
-    return s;
-  bool ok_m{}, ok_l{}, ok_q{};
-  const int m = parts[0].toInt(&ok_m);
-  const double l = parts[1].toDouble(&ok_l);
-  const int q = parts[2].toInt(&ok_q);
-  if(ok_m && m >= 0 && m <= (int)ossia::audio_bridge_mode::back_pressure)
-    s.mode = (ossia::audio_bridge_mode)m;
-  if(ok_l && l > 0.)
-    s.latencyMs = l;
-  if(ok_q && q >= 0 && q <= (int)ossia::audio_bridge_quality::best)
-    s.quality = (ossia::audio_bridge_quality)q;
-  return s;
-}
 
 BridgeSettingsWidget::BridgeSettingsWidget(QWidget* parent)
     : QWidget{parent}
