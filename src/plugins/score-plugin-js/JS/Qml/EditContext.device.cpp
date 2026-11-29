@@ -9,6 +9,7 @@
 
 #include <score/application/ApplicationContext.hpp>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/network/dataspace/dataspace_visitors.hpp>
 
 #include <QQmlContext>
@@ -396,6 +397,14 @@ void EditJsContext::setDeviceSync(QString name, QVariant sync)
   if(!dev)
   {
     qWarning() << "Score.setDeviceSync(" << name << "): no such device";
+    return;
+  }
+  const bool inTree = ossia::any_of(plug.rootNode(), [&](const Device::Node& n) {
+    return n.is<Device::DeviceSettings>() && n.get<Device::DeviceSettings>().name == name;
+  });
+  if(!inTree)
+  {
+    qWarning() << "Score.setDeviceSync(" << name << "): the device cannot be edited";
     return;
   }
   auto set = dev->settings();

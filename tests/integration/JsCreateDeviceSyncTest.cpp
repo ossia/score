@@ -7,6 +7,7 @@
 #include <Device/Protocol/ProtocolList.hpp>
 
 #include <Explorer/DeviceList.hpp>
+#include <ossia/detail/algorithms.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
 #include <JS/Qml/EditContext.hpp>
@@ -104,5 +105,19 @@ TEST_CASE("Score.createDevice gives a device its sync endpoints", "[js][sync][in
     spin(200);
     CHECK(none->settings().sync.empty());
     CHECK_FALSE(sync.endpoint("none", "link"));
+
+    // A device the explorer does not list is refused, not a crash
+    js.eval(QStringLiteral("Score.setDeviceSync('nosuch', [])"));
+    if(auto audio = devplug.list().audioDevice();
+       audio
+       && !ossia::any_of(devplug.rootNode(), [&](const Device::Node& n) {
+            return n.is<Device::DeviceSettings>()
+                   && n.get<Device::DeviceSettings>().name == audio->name();
+          }))
+    {
+      js.eval(QStringLiteral("Score.setDeviceSync('%1', [ { Kind: 'ltc', Receive: true } ])")
+                  .arg(audio->name()));
+      CHECK(audio->settings().sync.empty());
+    }
   });
 }
