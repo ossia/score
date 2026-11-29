@@ -1,5 +1,6 @@
 // A device a script creates carries sync endpoints: its protocol's default
-// ones, or those given under "Sync" in the form a saved device uses.
+// ones, or those given under "Sync" in the form a saved device uses; and a
+// script can replace an existing device's.
 
 #include <Device/Protocol/DeviceInterface.hpp>
 #include <Device/Protocol/DeviceSettings.hpp>
@@ -11,6 +12,7 @@
 #include <JS/Qml/EditContext.hpp>
 #include <Sync/DocumentPlugin.hpp>
 
+#include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
 #include <QApplication>
@@ -88,6 +90,18 @@ TEST_CASE("Score.createDevice gives a device its sync endpoints", "[js][sync][in
 
     auto none = devplug.list().findDevice("none");
     REQUIRE(none);
+    CHECK(none->settings().sync.empty());
+    CHECK_FALSE(sync.endpoint("none", "link"));
+
+    // An existing device takes its endpoints, undoably
+    js.eval(QStringLiteral(
+        "Score.setDeviceSync('none', [ { Kind: 'link', Receive: true, Send: true } ])"));
+    spin(200);
+    REQUIRE(none->settings().sync.size() == 1);
+    CHECK(none->settings().sync[0].send);
+    CHECK(sync.endpoint("none", "link"));
+    js.eval(QStringLiteral("Score.undo()"));
+    spin(200);
     CHECK(none->settings().sync.empty());
     CHECK_FALSE(sync.endpoint("none", "link"));
   });

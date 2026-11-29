@@ -89,6 +89,10 @@ public:
   void createDevice(QString name, QString uuid, QVariant obj);
   W_SLOT(createDevice, (QString, QString, QVariant))
 
+  //! Replaces the sync endpoints of a device, as "Sync" in createDevice does
+  void setDeviceSync(QString name, QVariant sync);
+  W_SLOT(setDeviceSync)
+
   void createOSCDevice(QString name, QString host, int in, int out);
   W_SLOT(createOSCDevice)
 
