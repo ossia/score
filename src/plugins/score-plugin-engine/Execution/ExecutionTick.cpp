@@ -271,7 +271,6 @@ struct AudioTickHelper
       for(auto act : m_actions)
         act->startTick(t);
       m_context->syncHub->start_tick(sync_tick);
-      m_context->syncHub->end_tick(sync_tick);
       for(auto act : m_actions)
         act->endTick(t);
       return true;

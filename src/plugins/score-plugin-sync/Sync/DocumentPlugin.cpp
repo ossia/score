@@ -1,5 +1,7 @@
 #include "DocumentPlugin.hpp"
 
+#include <Sync/BuiltinEndpoints.hpp>
+
 #include <Device/Protocol/DeviceInterface.hpp>
 #include <Device/Protocol/ProtocolList.hpp>
 
@@ -56,70 +58,17 @@ makeParameter(ossia::net::node_base& parent, const char* name, ossia::val_type t
   return p;
 }
 
-std::optional<ossia::sync::smpte_time>
-parseTime(const ossia::value& v, ossia::sync::frame_rate rate)
+//! A timecode's rate option, or the project's
+ossia::sync::frame_rate optionRate(
+    const EndpointFactory& f, const Device::SyncEndpointSettings& s,
+    ossia::sync::frame_rate project)
 {
-  return ossia::sync::parse_smpte(ossia::convert<std::string>(v), rate);
+  for(const auto& o : f.options())
+    if(o.key == QStringLiteral("fps"))
+      return timecodeRate(f.option(s, "fps"));
+  return project;
 }
 
-//! "17.5" or "17.5/2": a cue and its list
-ossia::sync::msg::cue cueFrom(const ossia::value& v, ossia::sync::msg::cue_action a)
-{
-  ossia::sync::msg::cue c;
-  c.action = a;
-  const auto s = QString::fromStdString(ossia::convert<std::string>(v));
-  const auto parts = s.split('/');
-  if(!parts.isEmpty())
-    c.number = ossia::sync::cue_id{parts[0].toStdString()};
-  if(parts.size() > 1)
-    c.list = ossia::sync::cue_id{parts[1].toStdString()};
-  return c;
-}
-
-QString describe(const ossia::sync::message& m)
-{
-  using namespace ossia::sync;
-  return std::visit(
-      [](const auto& v) -> QString {
-    using T = std::decay_t<decltype(v)>;
-    if constexpr(std::is_same_v<T, msg::play>)
-      return "play";
-    else if constexpr(std::is_same_v<T, msg::stop>)
-      return "stop";
-    else if constexpr(std::is_same_v<T, msg::pause>)
-      return "pause";
-    else if constexpr(std::is_same_v<T, msg::resume>)
-      return "resume";
-    else if constexpr(std::is_same_v<T, msg::deferred_play>)
-      return "deferred play";
-    else if constexpr(std::is_same_v<T, msg::locate>)
-      return QString::fromStdString("locate " + to_string(v.time));
-    else if constexpr(std::is_same_v<T, msg::locate_quarters>)
-      return QString("locate %1").arg(v.quarters);
-    else if constexpr(std::is_same_v<T, msg::cue>)
-    {
-      static constexpr const char* names[]
-          = {"go", "stop", "resume", "timed go", "load", "release", "go jam clock"};
-      QString s = names[int(v.action)];
-      if(!v.number.empty())
-        s += " " + QString::fromUtf8(v.number.str, v.number.size);
-      if(!v.list.empty())
-        s += "/" + QString::fromUtf8(v.list.str, v.list.size);
-      return s;
-    }
-    else if constexpr(std::is_same_v<T, msg::macro>)
-      return QString("macro %1").arg(v.number);
-    else if constexpr(std::is_same_v<T, msg::soft_key>)
-      return QString("soft key %1").arg(v.number);
-    else if constexpr(std::is_same_v<T, msg::show_load>)
-      return QString("show %1").arg(v.number);
-    else if constexpr(std::is_same_v<T, msg::set>)
-      return QString("set %1 %2").arg(v.control).arg(v.value);
-    else
-      return "command";
-  },
-      m);
-}
 }
 
 DocumentPlugin::DocumentPlugin(const score::DocumentContext& ctx, QObject* parent)
@@ -358,25 +307,6 @@ void DocumentPlugin::updateLeads()
   auto action = HubAction::instance();
   if(!action)
     return;
-  std::vector<State::Address> bound;
-  for(auto ts : context().document.findChildren<TimelineSync::Model*>())
-    if(ts->role() != TimelineSync::Role::Follow)
-      bound.push_back(ts->endpointAddress());
-  for(auto& e : m_endpoints)
-  {
-    if(e->slot < 0)
-      continue;
-    const State::Address address{
-        QStringLiteral("score"), {QStringLiteral("sync"), e->device, e->kind}};
-    const bool lead
-        = e->settings.send && !ossia::contains(bound, address);
-    if(lead != e->lead)
-    {
-      e->lead = lead;
-      action->setLead(e->slot, lead);
-    }
-  }
-
   auto exec = context().findPlugin<Execution::DocumentPlugin>();
   if(exec && exec->isPlaying())
     action->setPlayingDocument(&context().document);
@@ -405,24 +335,27 @@ ossia::net::node_base* DocumentPlugin::scoreRoot() const
 std::optional<std::pair<QString, QString>>
 DocumentPlugin::parseAddress(const State::Address& a) noexcept
 {
-  if(a.device != QStringLiteral("score") || a.path.size() < 3
-     || a.path[0] != QStringLiteral("sync"))
+  if(a.device.isEmpty() || a.path.isEmpty())
     return std::nullopt;
-  return std::make_pair(a.path[1], a.path[2]);
+  return std::make_pair(a.device, a.path[0]);
 }
 
 const DocumentPlugin::Endpoint*
-DocumentPlugin::endpoint(const QString& device, const QString& kind) const noexcept
+DocumentPlugin::endpoint(const QString& device, const QString& node) const noexcept
 {
   for(auto& e : m_endpoints)
-    if(e->device == device && e->kind == kind)
+    if(e->device == device && e->factory->nodeName() == node)
       return e.get();
   return nullptr;
 }
 
+State::Address DocumentPlugin::address(const Endpoint& e) noexcept
+{
+  return State::Address{e.device, {e.factory->nodeName()}};
+}
+
 void DocumentPlugin::remove(const QString& device)
 {
-  auto root = scoreRoot();
   for(auto it = m_endpoints.begin(); it != m_endpoints.end();)
   {
     if((*it)->device == device)
@@ -433,10 +366,6 @@ void DocumentPlugin::remove(const QString& device)
     else
       ++it;
   }
-  if(root)
-    if(auto sync = ossia::net::find_node(*root, "/sync"))
-      if(auto dev = sync->find_child(device.toStdString()))
-        sync->remove_child(*dev);
 }
 
 const UuidKey<Device::ProtocolFactory>& DocumentPlugin::audioProtocolKey() noexcept
@@ -485,7 +414,6 @@ void DocumentPlugin::rebuild(Device::DeviceInterface& dev)
   if(dev.settings().protocol == audioProtocolKey())
     applyJackTransport(dev);
 
-  auto root = scoreRoot();
   auto& factories = context().app.interfaces<EndpointFactoryList>();
   Device::SyncDirections dirs;
   if(auto proto = context().app.interfaces<Device::ProtocolFactoryList>().get(
@@ -511,103 +439,19 @@ void DocumentPlugin::rebuild(Device::DeviceInterface& dev)
       if(auto action = HubAction::instance())
         e->slot = action->addSlot(e->ep.get(), &context().document, false);
 
-    if(root)
-    {
-      auto& node = ossia::net::find_or_create_node(
-          *root, "/sync/" + name.toStdString() + "/" + s.kind.toStdString());
-      e->node = &node;
-      if(f->isClock() && set.receive)
-      {
-        e->position = makeParameter(
-            node, "position", ossia::val_type::FLOAT, ossia::access_mode::GET);
-        e->running = makeParameter(
-            node, "running", ossia::val_type::BOOL, ossia::access_mode::GET);
-        if(f->domain() == ossia::sync::time_domain::seconds)
-          e->smpte = makeParameter(
-              node, "smpte", ossia::val_type::STRING, ossia::access_mode::GET);
-        else
-          e->tempo = makeParameter(
-              node, "tempo", ossia::val_type::FLOAT, ossia::access_mode::GET);
-      }
-      if(!f->isClock() && set.receive)
-        e->received = makeParameter(
-            node, "received", ossia::val_type::STRING, ossia::access_mode::GET);
-      if(set.send && e->ep)
-        createCommandParameters(*e);
-    }
+    if(e->ep)
+      if(auto d = dev.getDevice())
+        e->nodes = std::make_unique<ossia::sync::endpoint_nodes>(
+            d->get_root_node(), e->ep,
+            ossia::sync::endpoint_nodes_options{
+                .name = f->nodeName().toStdString(),
+                .commands = f->commands(),
+                .clock = f->isClock() && set.receive,
+                .send = set.send,
+                .receive = set.receive,
+                .rate = optionRate(*f, set, frameRate()),
+                .device = uint8_t(std::clamp(f->option(set, "device").toInt(), 0, 127))});
     m_endpoints.push_back(std::move(e));
-  }
-}
-
-void DocumentPlugin::createCommandParameters(Endpoint& e)
-{
-  using namespace ossia::sync;
-  auto ep = e.ep;
-  auto& node = *e.node;
-  const uint8_t device = uint8_t(
-      std::clamp(e.factory->option(e.settings, "device").toInt(), 0, 127));
-  const auto rate = ossia::sync::frame_rate::fps_25;
-
-  auto impulse = [&](const char* name, message m) {
-    auto p = makeParameter(node, name, ossia::val_type::IMPULSE, ossia::access_mode::SET);
-    p->add_callback([ep, device, m](const ossia::value&) { ep->send_command({device, m}); });
-  };
-  auto cue = [&](const char* name, msg::cue_action a) {
-    auto p = makeParameter(node, name, ossia::val_type::STRING, ossia::access_mode::SET);
-    p->add_callback([ep, device, a](const ossia::value& v) {
-      ep->send_command({device, cueFrom(v, a)});
-    });
-  };
-  auto number = [&](const char* name, auto make) {
-    auto p = makeParameter(node, name, ossia::val_type::INT, ossia::access_mode::SET);
-    p->add_callback([ep, device, make](const ossia::value& v) {
-      ep->send_command({device, make(ossia::convert<int>(v))});
-    });
-  };
-
-  if(e.kind == "mmc")
-  {
-    impulse("play", msg::play{});
-    impulse("stop", msg::stop{});
-    impulse("pause", msg::pause{});
-    impulse("record", msg::record_start{});
-    auto p = makeParameter(node, "locate", ossia::val_type::STRING, ossia::access_mode::SET);
-    p->add_callback([ep, device, rate](const ossia::value& v) {
-      if(auto t = parseTime(v, rate))
-        ep->send_command({device, msg::locate{*t}});
-    });
-  }
-  else if(e.kind == "msc")
-  {
-    cue("go", msg::cue_action::go);
-    cue("stop", msg::cue_action::stop);
-    cue("resume", msg::cue_action::resume);
-    cue("load", msg::cue_action::load);
-    cue("release", msg::cue_action::release);
-    number("fire", [](int n) { return message{msg::macro{n}}; });
-    impulse("all_off", msg::show{msg::show_action::all_off, {}});
-    impulse("restore", msg::show{msg::show_action::restore, {}});
-    impulse("reset", msg::show{msg::show_action::reset, {}});
-  }
-  else if(e.kind == "osc")
-  {
-    impulse("play", msg::play{});
-    impulse("stop", msg::stop{});
-    impulse("pause", msg::pause{});
-    impulse("resume", msg::resume{});
-    cue("go", msg::cue_action::go);
-    cue("load", msg::cue_action::load);
-    auto p = makeParameter(node, "locate", ossia::val_type::STRING, ossia::access_mode::SET);
-    p->add_callback([ep, device, rate](const ossia::value& v) {
-      if(auto t = parseTime(v, rate))
-        ep->send_command({device, msg::locate{*t}});
-    });
-  }
-  else if(e.kind == "artnet-trigger")
-  {
-    number("macro", [](int n) { return message{msg::macro{n}}; });
-    number("soft_key", [](int n) { return message{msg::soft_key{n}}; });
-    number("show", [](int n) { return message{msg::show_load{n}}; });
   }
 }
 
@@ -625,113 +469,11 @@ void DocumentPlugin::timerEvent(QTimerEvent*)
   publishTransport();
 }
 
-void DocumentPlugin::publish(Endpoint& e)
-{
-  if(!e.ep || !(e.position || e.running))
-    return;
-  const auto s = e.ep->source();
-  if(!s.valid)
-    return;
-  const auto now = ossia::sync::host_now_ns();
-  const bool running = s.running && (now - s.host_ns) < int64_t(100'000'000);
-  const double pos = s.position_at(running ? now : s.host_ns);
-  auto set = [](ossia::net::parameter_base* p, ossia::value v) {
-    if(p && p->value() != v)
-      p->push_value(std::move(v));
-  };
-  set(e.position, float(pos));
-  set(e.running, running);
-  if(e.smpte)
-    set(e.smpte, ossia::sync::to_string(ossia::sync::from_seconds(pos, s.rate)));
-  if(e.tempo)
-    set(e.tempo, float(s.tempo));
-}
-
 void DocumentPlugin::poll()
 {
   for(auto& e : m_endpoints)
-  {
-    if(!e->ep)
-      continue;
-    publish(*e);
-    ossia::sync::addressed_message m;
-    while(e->ep->pop_command(m))
-    {
-      if(e->settings.receive)
-        route(*e, m);
-    }
-  }
-}
-
-void DocumentPlugin::route(const Endpoint& e, const ossia::sync::addressed_message& am)
-{
-  using namespace ossia::sync;
-  if(e.received)
-    e.received->push_value(describe(am.msg).toStdString());
-
-  if(e.factory->isClock())
-    return;
-
-  auto root = scoreRoot();
-  if(!root)
-    return;
-  auto write = [&](const char* path, ossia::value v) {
-    if(auto n = ossia::net::find_node(*root, path))
-      if(auto p = n->get_parameter())
-        p->push_value(std::move(v));
-  };
-  auto from_here = [&](transport_event ev) {
-    if(e.settings.send && e.ep)
-      e.ep->expect_echo(ev, host_now_ns());
-  };
-
-  std::visit(
-      [&](const auto& v) {
-    using T = std::decay_t<decltype(v)>;
-    if constexpr(
-        std::is_same_v<T, msg::play> || std::is_same_v<T, msg::resume>
-        || std::is_same_v<T, msg::deferred_play>)
-    {
-      from_here(transport_event::started);
-      write("/play", true);
-    }
-    else if constexpr(std::is_same_v<T, msg::pause>)
-    {
-      from_here(transport_event::stopped);
-      write("/play", false);
-    }
-    else if constexpr(std::is_same_v<T, msg::stop>)
-    {
-      from_here(transport_event::stopped);
-      write("/stop", ossia::impulse{});
-    }
-    else if constexpr(std::is_same_v<T, msg::locate>)
-    {
-      from_here(transport_event::located);
-      write("/transport", float(to_seconds(v.time) * 1000.));
-    }
-    else if constexpr(std::is_same_v<T, msg::cue>)
-    {
-      if(v.action != msg::cue_action::go && v.action != msg::cue_action::timed_go
-         && v.action != msg::cue_action::go_jam_clock)
-        return;
-      if(v.number.empty())
-        return;
-      const std::string number{v.number.view()};
-      if(!v.list.empty())
-      {
-        const std::string path
-            = "/triggers/" + std::string{v.list.view()} + "/" + number;
-        if(ossia::net::find_node(*root, path))
-        {
-          write(path.c_str(), ossia::impulse{});
-          return;
-        }
-      }
-      write(("/triggers/" + number).c_str(), ossia::impulse{});
-    }
-  },
-      am.msg);
+    if(e->nodes)
+      e->nodes->poll();
 }
 
 void DocumentPlugin::armedStart()

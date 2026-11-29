@@ -3,6 +3,7 @@
 // command, and a received clock shows where it is.
 
 #include <ossia/network/base/node_functions.hpp>
+#include <ossia/network/base/protocol.hpp>
 #include <ossia/network/generic/generic_device.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 #include <ossia/sync/nodes.hpp>
@@ -141,4 +142,66 @@ TEST_CASE("a received clock shows where it is, as text and as a number", "[sync]
   ep->set(source_sample{});
   nodes.poll();
   CHECK_FALSE(ossia::convert<bool>(value("/mtc/running")));
+}
+
+namespace
+{
+//! A device's own protocol: what reaches it
+struct recording_protocol final : ossia::net::protocol_base
+{
+  int pushes{};
+  recording_protocol()
+      : protocol_base{flags{}}
+  {
+  }
+  bool pull(ossia::net::parameter_base&) override { return false; }
+  bool push(const ossia::net::parameter_base&, const ossia::value&) override
+  {
+    pushes++;
+    return true;
+  }
+  bool push_raw(const ossia::net::full_parameter_data&) override
+  {
+    pushes++;
+    return true;
+  }
+  bool observe(ossia::net::parameter_base&, bool) override { return false; }
+  bool update(ossia::net::node_base&) override { return false; }
+};
+}
+
+TEST_CASE("a device's sync nodes never go through the device's own protocol", "[sync][nodes]")
+{
+  auto proto = std::make_unique<recording_protocol>();
+  auto& rec = *proto;
+  ossia::net::generic_device dev{std::move(proto), "osc"};
+  auto ep = std::make_shared<fake_endpoint>();
+  endpoint_nodes nodes{
+      dev.get_root_node(), ep,
+      {.name = "commands",
+       .commands = {.transport = true, .cues = true},
+       .clock = true,
+       .send = true,
+       .receive = true}};
+
+  // Written: to the endpoint, not as an OSC message of that address
+  ossia::net::find_node(dev.get_root_node(), "/commands/play")
+      ->get_parameter()
+      ->push_value(ossia::impulse{});
+  CHECK(ep->sent.size() == 1);
+
+  // Received, and a clock: set for the listeners, not sent out either
+  int heard = 0;
+  ossia::net::find_node(dev.get_root_node(), "/commands/cue/go")
+      ->get_parameter()
+      ->add_callback([&](const ossia::value&) { heard++; });
+  ep->receive(msg::cue{msg::cue_action::go, cue_id{"3"}, {}, {}, 0.});
+  source_sample s;
+  s.valid = true;
+  s.host_ns = host_now_ns();
+  ep->set(s);
+  nodes.poll();
+  CHECK(heard == 1);
+  CHECK(ep->sent.size() == 1);
+  CHECK(rec.pushes == 0);
 }

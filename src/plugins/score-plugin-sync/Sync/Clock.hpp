@@ -46,6 +46,18 @@ TimelineSync::Model* rootClock(const score::DocumentContext& ctx);
 SCORE_PLUGIN_SYNC_EXPORT
 void setClock(const score::DocumentContext& ctx, const ClockSource* source);
 
+//! The clocks the timeline can be sent to: endpoints that send
+SCORE_PLUGIN_SYNC_EXPORT
+std::vector<ClockSource> clockTargets(const score::DocumentContext& ctx);
+
+//! Whether a Lead or Peer process of the root interval sends to `target`
+SCORE_PLUGIN_SYNC_EXPORT
+bool sendsTo(const score::DocumentContext& ctx, const ClockSource& target);
+
+//! Undoably adds or removes the root interval's process that sends to `target`
+SCORE_PLUGIN_SYNC_EXPORT
+void setSending(const score::DocumentContext& ctx, const ClockSource& target, bool send);
+
 //! What the transport toolbar shows: the clock, and a menu to choose it
 class SCORE_PLUGIN_SYNC_EXPORT ClockButton final : public QPushButton
 {

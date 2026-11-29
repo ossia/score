@@ -30,6 +30,7 @@
 namespace Sync
 {
 SetClock::~SetClock() = default;
+SetSending::~SetSending() = default;
 
 namespace
 {
@@ -51,9 +52,7 @@ std::vector<ClockSource> clockSources(const score::DocumentContext& ctx)
     if(!e->factory->isClock() || !e->settings.receive)
       continue;
     res.push_back(
-        {e->device + ' ' + e->factory->shortName(),
-         State::Address{QStringLiteral("score"), {QStringLiteral("sync"), e->device, e->kind}},
-         {}});
+        {e->device + ' ' + e->factory->shortName(), DocumentPlugin::address(*e), {}});
   }
   for(auto proc : ctx.document.model().findChildren<Process::ProcessModel*>())
   {
@@ -130,6 +129,73 @@ void setClock(const score::DocumentContext& ctx, const ClockSource* source)
   m.commit();
 }
 
+std::vector<ClockSource> clockTargets(const score::DocumentContext& ctx)
+{
+  std::vector<ClockSource> res;
+  if(auto plug = ctx.findPlugin<DocumentPlugin>())
+    for(const auto& e : plug->endpoints())
+      if(e->factory->isClock() && e->settings.send)
+        res.push_back(
+            {e->device + ' ' + e->factory->shortName(), DocumentPlugin::address(*e), {}});
+  return res;
+}
+
+namespace
+{
+TimelineSync::Model* sender(const score::DocumentContext& ctx, const ClockSource& target)
+{
+  auto itv = root(ctx);
+  if(!itv)
+    return nullptr;
+  for(auto& proc : itv->processes)
+    if(auto ts = qobject_cast<TimelineSync::Model*>(&proc))
+      if(ts->role() != TimelineSync::Role::Follow && ts->endpointAddress() == target.address)
+        return ts;
+  return nullptr;
+}
+
+bool isPeer(const score::DocumentContext& ctx, const ClockSource& target)
+{
+  if(auto plug = ctx.findPlugin<DocumentPlugin>())
+    if(auto key = DocumentPlugin::parseAddress(target.address))
+      if(auto e = plug->endpoint(key->first, key->second))
+        return e->factory->peer();
+  return false;
+}
+}
+
+bool sendsTo(const score::DocumentContext& ctx, const ClockSource& target)
+{
+  return sender(ctx, target);
+}
+
+void setSending(const score::DocumentContext& ctx, const ClockSource& target, bool send)
+{
+  auto itv = root(ctx);
+  if(!itv)
+    return;
+  auto current = sender(ctx, target);
+  if(bool(current) == send)
+    return;
+  Scenario::Command::Macro m{new SetSending, ctx};
+  if(current)
+  {
+    m.removeProcess(*itv, current->id());
+  }
+  else
+  {
+    auto ts = qobject_cast<TimelineSync::Model*>(m.createProcessInNewSlot(
+        *itv, Metadata<ConcreteKey_k, TimelineSync::Model>::get(), {}));
+    if(!ts)
+      return;
+    const auto role = isPeer(ctx, target) ? TimelineSync::Role::Peer : TimelineSync::Role::Lead;
+    m.submit(new Process::SetControlValue{*ts->roleControl, int(role)});
+    m.submit(new Process::ChangePortAddress{
+        *ts->endpoint, State::AddressAccessor{target.address}});
+  }
+  m.commit();
+}
+
 ClockButton::ClockButton(QWidget* parent)
     : QPushButton{tr("Internal"), parent}
     , m_menu{new QMenu{this}}
@@ -171,6 +237,22 @@ void ClockButton::fillMenu()
         setClock(*doc, &src);
       refresh();
     });
+  }
+
+  if(const auto targets = clockTargets(ctx); !targets.empty())
+  {
+    m_menu->addSection(tr("Send to"));
+    for(const auto& target : targets)
+    {
+      auto act = m_menu->addAction(target.label);
+      act->setCheckable(true);
+      act->setChecked(sendsTo(ctx, target));
+      connect(act, &QAction::triggered, this, [target, this](bool on) {
+        if(auto doc = score::GUIAppContext().currentDocument())
+          setSending(*doc, target, on);
+        refresh();
+      });
+    }
   }
 
   m_menu->addSeparator();

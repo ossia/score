@@ -131,6 +131,7 @@ class EndpointFactory final : public Sync::EndpointFactory
   SCORE_CONCRETE("9a3c7d5e-2b4f-4a6c-8d8e-1f2a3b4c5d6e")
 public:
   QString kind() const override;
+  bool peer() const override { return true; }
   QString prettyName() const override;
   QString shortName() const override;
   bool isClock() const override;
