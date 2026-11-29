@@ -58,6 +58,23 @@ makeParameter(ossia::net::node_base& parent, const char* name, ossia::val_type t
   return p;
 }
 
+State::Address addressOf(const QString& device, const ossia::net::node_base& n)
+{
+  State::Address a{device, {}};
+  for(auto cur = &n; cur && cur->get_parent(); cur = cur->get_parent())
+    a.path.prepend(QString::fromStdString(cur->get_name()));
+  return a;
+}
+
+//! Tells the device explorer about nodes added to a device that does not
+//! report them itself, parents first
+void announce(Device::DeviceInterface& dev, const ossia::net::node_base& n)
+{
+  dev.pathAdded(addressOf(dev.settings().name, n));
+  for(auto& c : n.children())
+    announce(dev, *c);
+}
+
 //! A timecode's rate option, or the project's
 ossia::sync::frame_rate optionRate(
     const EndpointFactory& f, const Device::SyncEndpointSettings& s,
@@ -356,10 +373,13 @@ State::Address DocumentPlugin::address(const Endpoint& e) noexcept
 
 void DocumentPlugin::remove(const QString& device)
 {
+  auto dev = context().plugin<Explorer::DeviceDocumentPlugin>().list().findDevice(device);
   for(auto it = m_endpoints.begin(); it != m_endpoints.end();)
   {
     if((*it)->device == device)
     {
+      if(dev && (*it)->nodes && (*it)->nodes->node())
+        dev->pathRemoved(addressOf(device, *(*it)->nodes->node()));
       release(**it);
       it = m_endpoints.erase(it);
     }
@@ -453,6 +473,8 @@ void DocumentPlugin::rebuild(Device::DeviceInterface& dev)
                 .receive = set.receive,
                 .rate = optionRate(*f, set, frameRate()),
                 .device = uint8_t(std::clamp(f->option(set, "device").toInt(), 0, 127))});
+    if(e->nodes && e->nodes->node())
+      announce(dev, *e->nodes->node());
     m_endpoints.push_back(std::move(e));
   }
 }
