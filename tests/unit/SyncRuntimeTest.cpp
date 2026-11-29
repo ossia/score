@@ -13,6 +13,8 @@
 #include <ossia/protocols/midi/midi_protocol.hpp>
 #include <ossia/sync/artnet_endpoint.hpp>
 #include <ossia/sync/artnet_sync.hpp>
+#include <ossia/protocols/artnet/artnet_protocol.hpp>
+#include <ossia/network/generic/generic_device.hpp>
 #include <ossia/sync/follower.hpp>
 #include <ossia/sync/hub.hpp>
 #include <ossia/sync/midi_endpoint.hpp>
@@ -781,6 +783,47 @@ TEST_CASE("Art-Net timecode at another speed is followed at it", "[sync][artnet]
   CHECK(r.rate() == Catch::Approx(speed).epsilon(0).margin(0.03 * speed));
   CAPTURE(worst);
   CHECK(worst < 0.08);
+}
+
+TEST_CASE("an Art-Net input gets its packets whatever its interface, and shares its port", "[sync][artnet]")
+{
+  auto ctx = std::make_shared<ossia::net::network_context>();
+  const uint16_t port = 26454;
+  // An interface this machine does not have, and another input on the port
+  auto make = [&](const char* bind) {
+    auto dev = std::make_unique<ossia::net::generic_device>(
+        std::make_unique<ossia::net::artnet_input_protocol>(
+            ctx, ossia::net::dmx_config{},
+            ossia::net::inbound_socket_configuration{.bind = bind, .port = port}),
+        "artnet");
+    return dev;
+  };
+  artnet_endpoint_options o;
+  o.timecode_in = true;
+  boost::asio::ip::udp::socket tx{ctx->context};
+  tx.open(boost::asio::ip::udp::v4());
+  const auto p = encode_artnet_timecode(from_seconds(3723.16, frame_rate::fps_25));
+  auto send = [&] {
+    for(int i = 0; i < 5; i++)
+    {
+      tx.send_to(boost::asio::buffer(p.data(), p.size()),
+                 {boost::asio::ip::make_address("127.0.0.1"), port});
+      ctx->context.restart();
+      ctx->context.run_for(std::chrono::milliseconds(20));
+    }
+  };
+
+  std::unique_ptr<ossia::net::generic_device> a, b;
+  REQUIRE_NOTHROW(a = make("192.0.2.1"));
+  artnet_endpoint ea{dynamic_cast<ossia::net::artnet_input_protocol*>(&a->get_protocol()), nullptr, o};
+  send();
+  CHECK(ea.source().valid);
+  CHECK(ea.source().position == Catch::Approx(3723.16).epsilon(0).margin(1e-6));
+
+  REQUIRE_NOTHROW(b = make("0.0.0.0"));
+  artnet_endpoint eb{dynamic_cast<ossia::net::artnet_input_protocol*>(&b->get_protocol()), nullptr, o};
+  send();
+  CHECK(eb.source().valid);
 }
 
 TEST_CASE("Art-Net timecode and triggers go from one endpoint to another", "[sync][artnet]")
