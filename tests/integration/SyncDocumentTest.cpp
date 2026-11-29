@@ -1554,7 +1554,13 @@ TEST_CASE("an Ableton Link device: its session, and a clock that starts on Link'
     CHECK_FALSE(plug.isPlaying());
     exec.request_stop();
     spin(300);
+
+    // Without start/stop sync, the session always runs: it starts nothing
     session->set_start_stop_sync(false);
+    Sync::setSending(doc->context(), targets[0], false);
+    Sync::setClock(doc->context(), link);
+    spin(500);
+    CHECK_FALSE(plug.isPlaying());
   });
 }
 

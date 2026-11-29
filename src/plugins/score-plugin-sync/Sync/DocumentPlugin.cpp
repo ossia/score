@@ -539,6 +539,8 @@ void DocumentPlugin::armedStart()
         }
       return;
     }
+    if(!e->ep->carries_transport())
+      continue;
     const auto s = e->ep->source();
     if(!s.valid || ossia::sync::host_now_ns() - s.host_ns >= int64_t(100'000'000))
       continue;
