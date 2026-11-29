@@ -13,4 +13,9 @@ ProcessClocks::clock(const Process::ProcessModel& p)
     c = std::make_shared<ossia::sync::clock_endpoint>();
   return c;
 }
+
+void ProcessClocks::release(const Process::ProcessModel& p)
+{
+  m_clocks.erase(&p);
+}
 }

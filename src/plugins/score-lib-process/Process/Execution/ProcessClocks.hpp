@@ -26,6 +26,8 @@ public:
   ~ProcessClocks();
 
   std::shared_ptr<ossia::sync::clock_endpoint> clock(const Process::ProcessModel& p);
+  //! The process is gone
+  void release(const Process::ProcessModel& p);
 
 private:
   ossia::hash_map<const Process::ProcessModel*, std::shared_ptr<ossia::sync::clock_endpoint>>

@@ -340,6 +340,8 @@ public:
   [[no_unique_address]] ossia::type_if<int, is_gpu<Node>> node_id = score::gfx::invalid_node_index;
 #endif
 
+  std::shared_ptr<Execution::IntervalDrive> m_drive;
+
   //! What follows the execution update setting; cut at cleanup.
   std::vector<QMetaObject::Connection> m_executionUpdate;
 
@@ -375,6 +377,7 @@ public:
       auto& n = static_cast<node_with_clock<Node>&>(*this->node);
       n.clock = ctx.processClocks.clock(element);
       auto drive = std::make_shared<Execution::IntervalDrive>(ctx.syncHub, n.clock);
+      m_drive = drive;
       drive->setSettings(element.followSettings());
       QObject::connect(
           &element, &Process::ProcessModel::followSettingsChanged, this,
@@ -1198,6 +1201,11 @@ public:
       this->process().from_ui = [](QByteArray arr) {};
     }
     // FIXME cleanup eff.effect.send_message too ?
+    if(m_drive)
+    {
+      in_exec([drive = std::move(m_drive)] { drive->stop(); });
+      this->system().processClocks.release(this->process());
+    }
     for(auto& c : m_executionUpdate)
       QObject::disconnect(c);
     m_executionUpdate.clear();

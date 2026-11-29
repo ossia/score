@@ -406,3 +406,59 @@ TEST_CASE("screenshot tour of clock processes", "[.tour]")
     record("conflict", 2500);
   });
 }
+
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
+
+#include <ossia/sync/hub.hpp>
+
+#include <atomic>
+
+TEST_CASE("a clock deleted while playing stops driving its interval", "[sync][integration][ltc]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& procs = ctx.interfaces<Process::ProcessFactoryList>();
+    if(!procs.get(UuidKey<Process::ProcessModel>::fromString(ltc_input_uuid)))
+      SKIP("score-addon-ltc is not built");
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const auto wav = dir.filePath("ltc.wav");
+    write_ltc_wav(wav, 5, 10.);
+    auto r = build(ctx, wav);
+
+    auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    exec.request_play_global(true);
+    spin(1000);
+    auto& ectx = r.doc->context().plugin<Execution::DocumentPlugin>().context();
+    auto bindings = [&] {
+      auto n = std::make_shared<std::atomic<int>>(-1);
+      ectx.executionQueue.enqueue(
+          [hub = ectx.syncHub, n] { n->store(int(hub->bindings().size())); });
+      for(int i = 0; i < 100 && n->load() < 0; i++)
+        spin(10);
+      return n->load();
+    };
+    CHECK(bindings() == 1);
+
+    // The root follows it from the Clock menu, then not any more
+    const Sync::ClockSource* src{};
+    const auto sources = Sync::clockSources(r.doc->context());
+    for(const auto& c : sources)
+      if(c.process.valid() && c.process.try_find(r.doc->context()) == r.ltc)
+        src = &c;
+    REQUIRE(src);
+    Sync::setClock(r.doc->context(), src);
+    spin(300);
+    CHECK(bindings() == 2);
+    Sync::setClock(r.doc->context(), nullptr);
+    spin(300);
+    CHECK(bindings() == 1);
+
+    CommandDispatcher<>{r.doc->context().commandStack}
+        .submit<Scenario::Command::RemoveProcessFromInterval>(*r.child, r.ltc->id());
+    spin(300);
+    CHECK(bindings() == 0);
+
+    exec.request_stop();
+    spin(300);
+  });
+}
