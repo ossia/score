@@ -590,6 +590,71 @@ TEST_CASE("MTC played faster or backwards is read at its speed and followed", "[
   CHECK(worst < 0.1);
 }
 
+TEST_CASE("MTC that jumps while running is followed without slowing down", "[sync][midi]")
+{
+  midi_endpoint_options opts;
+  opts.mtc_in = true;
+  midi_endpoint rx{[](auto) {}, opts};
+  follow_rig r;
+  const double qf = 1. / 100.;
+  const double speed = GENERATE(1.0, 1.5);
+  CAPTURE(speed);
+  double origin = 3600.;
+  int64_t q = 0;
+  double next_qf_wall = 0.;
+  auto timecode_at = [&](double wall) { return origin + speed * wall; };
+  auto send_until = [&](double wall) {
+    while(next_qf_wall <= wall)
+    {
+      const int64_t cycle = q / 8;
+      const int piece = int(q % 8);
+      const auto t = from_seconds(origin + double(cycle * 8) * qf, frame_rate::fps_25);
+      const uint8_t b[2]{0xF1, mtc_quarter_frame(t, piece)};
+      rx.receive(b, int64_t(next_qf_wall * s_to_ns));
+      q++;
+      next_qf_wall += qf / speed;
+    }
+  };
+  const double dt = 512. / 48000.;
+  int k = 0;
+  for(; k < 300; k++)
+  {
+    send_until(r.now);
+    r.step(rx.source(), dt);
+  }
+  // A jump of a minute: a full frame, then the code goes on from there
+  const double wall_jump = next_qf_wall;
+  const double new_origin = std::floor((timecode_at(wall_jump) + 60.) * 25.) / 25.;
+  origin = new_origin - speed * wall_jump;
+  q = 0;
+  const double base = new_origin;
+  auto send_from_jump = [&](double wall) {
+    while(next_qf_wall <= wall)
+    {
+      const int64_t cycle = q / 8;
+      const int piece = int(q % 8);
+      const auto t = from_seconds(base + double(cycle * 8) * qf, frame_rate::fps_25);
+      const uint8_t b[2]{0xF1, mtc_quarter_frame(t, piece)};
+      rx.receive(b, int64_t(next_qf_wall * s_to_ns));
+      q++;
+      next_qf_wall += qf / speed;
+    }
+  };
+  const auto ff = mtc_full_frame(from_seconds(base, frame_rate::fps_25), 0x7F);
+  rx.receive(ff, int64_t(wall_jump * s_to_ns));
+  double worst = 0.;
+  for(; k < 700; k++)
+  {
+    send_from_jump(r.now);
+    r.step(rx.source(), dt);
+    if(r.now > wall_jump + 0.3)
+      worst = std::max(worst, std::abs(r.t.seconds() - (base + speed * (r.now - wall_jump))));
+  }
+  CAPTURE(worst);
+  CHECK(worst < 0.03);
+  CHECK(rx.source().running);
+}
+
 TEST_CASE("a MIDI clock with jitter is read at its tempo", "[sync][midi]")
 {
   midi_endpoint_options opts;
