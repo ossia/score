@@ -166,6 +166,8 @@ TEST_CASE("the old JACK transport setting becomes the audio device's JACK row, o
     auto& audio = ctx.settings<Audio::Settings::Model>();
     if(audio.getDriver() != Audio::JackFactory::static_concreteKey())
       SKIP("not built with the JACK driver");
+    if(!transport_client{}.c->client)
+      SKIP("no JACK server");
     QSettings{}.setValue("Sync/JackTransportMigrated", false);
     audio.setJackTransport(Audio::Settings::ExternalTransport::Master);
 
