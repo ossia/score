@@ -825,3 +825,98 @@ TEST_CASE("an interval counts its bars through its signature changes", "[sync][t
   // One signature: bars from the start
   CHECK(bar_at({{q(0), {3, 4}}}, 5.) == 3);
 }
+
+#include "AllocCounter.hpp"
+
+#include <ossia/editor/curve/curve.hpp>
+#include <ossia/editor/curve/curve_segment/linear.hpp>
+
+#include <chrono>
+
+TEST_CASE("following, leading and MIDI out do not allocate on the audio thread", "[sync][realtime]")
+{
+  midi_endpoint_options out_opts;
+  out_opts.mtc_out = true;
+  out_opts.clock_out = true;
+  out_opts.mtc_rate = frame_rate::fps_25;
+  std::vector<uint8_t> wire;
+  wire.reserve(1 << 16);
+  auto sender = std::make_shared<midi_endpoint>(
+      [&](std::span<const uint8_t> b) { wire.insert(wire.end(), b.begin(), b.end()); },
+      out_opts);
+
+  follow_rig r;
+  test_interval led;
+  auto lead = std::make_shared<binding>();
+  lead->interval = led.itv.get();
+  lead->ep = sender;
+  lead->role = binding_role::lead;
+
+  alloc_counter::scope count;
+  r.h.add(lead);
+  double now = 0.;
+  for(int i = 0; i < 500; i++)
+  {
+    r.step(seconds_source(10. + now, int64_t(now * s_to_ns)), 256. / 48000.);
+    led.tick(256. / 48000.);
+    r.h.end_tick({int64_t(now * s_to_ns), 256, 48000.});
+    now += 256. / 48000.;
+  }
+  r.h.remove(lead.get());
+  CHECK(count.allocations() == 0);
+  CHECK(r.state() == chase_state::locked);
+  CHECK_FALSE(wire.empty());
+}
+
+TEST_CASE("the hub refuses a binding past its capacity instead of growing", "[sync][hub][realtime]")
+{
+  hub h;
+  test_interval t;
+  std::vector<std::shared_ptr<binding>> bs;
+  for(std::size_t i = 0; i <= hub::max_bindings; i++)
+  {
+    auto b = std::make_shared<binding>();
+    b->interval = t.itv.get();
+    b->ep = std::make_shared<fake_endpoint>();
+    bs.push_back(b);
+  }
+  alloc_counter::scope count;
+  for(auto& b : bs)
+    h.add(b);
+  CHECK(count.allocations() == 0);
+  CHECK(h.bindings().size() == hub::max_bindings);
+  CHECK(bs.back()->status->state.load() == chase_state::refused);
+  h.clear();
+}
+
+TEST_CASE("a tempo curve's physical time costs the same an hour in", "[sync][tempo]")
+{
+  test_interval t;
+  ossia::tempo_curve c;
+  c.set_x0(0);
+  c.set_y0(60.);
+  c.add_point(ossia::curve_segment_linear<double>{}, int64_t(3600. * ossia::flicks_per_second<double>), 120.);
+  t.itv->set_tempo_curve(c);
+
+  // 60 → 120 bpm over an hour: ∫ 120/(60 + 60 s/3600) ds
+  auto expected = [](double s) { return 120. * 3600. / 60. * std::log(1. + s / 3600.); };
+  for(double s : {0.5, 10.25, 1800., 3599.9, 3600., 4000.})
+  {
+    const auto date = ossia::time_value{int64_t(s * ossia::flicks_per_second<double>)};
+    const double phys = t.itv->physical_seconds(date);
+    const double want = s <= 3600. ? expected(s) : expected(3600.) + (s - 3600.);
+    CAPTURE(s);
+    CHECK(phys == Catch::Approx(want).epsilon(0).margin(1e-3));
+    CHECK(
+        double(t.itv->date_at_physical(phys).impl) / ossia::flicks_per_second<double>
+        == Catch::Approx(s).epsilon(0).margin(1e-3));
+  }
+
+  alloc_counter::scope count;
+  const auto t0 = std::chrono::steady_clock::now();
+  for(int i = 0; i < 1000; i++)
+    (void)t.itv->physical_seconds(ossia::time_value{int64_t((3500. + i) * ossia::flicks_per_second<double>)});
+  const auto took = std::chrono::steady_clock::now() - t0;
+  CHECK(count.allocations() == 0);
+  CHECK(took < std::chrono::milliseconds(1000));
+}
