@@ -13,7 +13,6 @@ PROCESS_METADATA(
     "interval's position and tempo to it",
     "ossia score", (QStringList{"MTC", "LTC", "timecode", "chase", "Link", "clock"}),
     {}, {}, QUrl("https://ossia.io/score-docs/processes/timeline-sync.html"),
-    Process::ProcessFlags::SupportsTemporal | Process::ProcessFlags::PutInNewSlot
-        | Process::ProcessFlags::ClockFollower)
+    Process::ProcessFlags::SupportsTemporal | Process::ProcessFlags::PutInNewSlot)
 
 UNDO_NAME_METADATA(EMPTY_MACRO, Sync::TimelineSync::Model, "Timeline Sync")

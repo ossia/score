@@ -913,7 +913,7 @@ TEST_CASE("the Clock menu edits the root interval's Follow process", "[sync][int
     CHECK(root.processes.size() == processes + 1);
     CHECK(ts->endpointAddress() == sources[0].address);
     CHECK(ts->role() == Sync::TimelineSync::Role::Follow);
-    CHECK(ts->offset() == -3600.);
+    CHECK(ts->followOptions().offset == -3600.);
 
     // Another clock edits the same process
     Sync::ClockSource other{"other", State::Address{"score", {"sync", "x", "mtc"}}};
@@ -939,7 +939,7 @@ TEST_CASE("the Clock menu edits the root interval's Follow process", "[sync][int
     CHECK(root.processes.size() == processes);
     stack.redo();
     REQUIRE(Sync::rootClock(dctx));
-    CHECK(Sync::rootClock(dctx)->offset() == -3600.);
+    CHECK(Sync::rootClock(dctx)->followOptions().offset == -3600.);
 
     project.setFrameRate("30");
     CHECK(dctx.plugin<Sync::DocumentPlugin>().frameRate() == ossia::sync::frame_rate::fps_30);

@@ -1,12 +1,12 @@
 // A process's clock drives the interval it is in through the execution's hub,
-// as its follow settings say; the settings are saved with the process.
+// as its Drive interval controls say; a document saved before them loads with
+// Drive interval off.
 
 #include <Process/Execution/IntervalDrive.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessFactory.hpp>
 #include <Process/ProcessList.hpp>
-#include <Process/FollowSettings.hpp>
-#include <Process/Inspector/FollowSettingsWidget.hpp>
+#include <Process/Dataflow/Port.hpp>
 
 #include <score/serialization/DataStreamVisitor.hpp>
 #include <score/serialization/JSONVisitor.hpp>
@@ -35,6 +35,7 @@
 #include <score_test/Document.hpp>
 #include <Effect/EffectLayer.hpp>
 #include <Process/Style/Pixmaps.hpp>
+#include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 #include <score/graphics/widgets/QGraphicsPixmapToggle.hpp>
 #include <QGraphicsRectItem>
@@ -150,6 +151,27 @@ Process::ProcessModel* load_json(
   return deserialize_interface(pl, des, dctx, &dctx.document.model());
 }
 
+//! As saved before the inlet with this id existed
+Process::ProcessModel* load_json_without_inlet(
+    const Process::ProcessModel& proc, const score::DocumentContext& dctx, int inlet_id)
+{
+  auto& pl = dctx.app.interfaces<Process::ProcessFactoryList>();
+  JSONReader reader;
+  reader.readFrom(proc);
+  auto json = readJson(reader.toByteArray());
+  auto& inlets = json["Inlets"];
+  for(auto it = inlets.Begin(); it != inlets.End(); ++it)
+  {
+    if((*it)["id"].GetInt() == inlet_id)
+    {
+      inlets.Erase(it);
+      break;
+    }
+  }
+  JSONObject::Deserializer des{json};
+  return deserialize_interface(pl, des, dctx, &dctx.document.model());
+}
+
 bool writes_member(const Process::ProcessModel& proc, const char* key)
 {
   JSONReader reader;
@@ -163,23 +185,21 @@ TEST_CASE("a process's clock drives its interval while it runs", "[sync][drive]"
 {
   rig r;
   Execution::IntervalDrive drive{r.hub, r.clock};
-  Process::FollowSettings s;
-  drive.setSettings(s);
+  const ossia::sync::follow_options s;
+  drive.setSettings(s, true);
   drive.start(r.itv.get());
   r.run(2.);
   CHECK(r.date() == Catch::Approx(52.).epsilon(0).margin(0.02));
 
   // Drive off: the interval runs by itself from where it is
-  s.drive = false;
-  drive.setSettings(s);
+  drive.setSettings(s, false);
   CHECK_FALSE(r.itv->driven());
   const double before = r.date();
   r.run(1.);
   CHECK(r.date() == Catch::Approx(before + 1.).epsilon(0).margin(2 * dt));
 
   // Back on: it rejoins the clock
-  s.drive = true;
-  drive.setSettings(s);
+  drive.setSettings(s, true);
   r.run(1.);
   CHECK(r.date() == Catch::Approx(50. + r.host()).epsilon(0).margin(0.02));
 
@@ -189,127 +209,34 @@ TEST_CASE("a process's clock drives its interval while it runs", "[sync][drive]"
   CHECK(r.hub->bindings().empty());
 }
 
-TEST_CASE("follow settings are saved and loaded", "[sync][drive]")
-{
-  score::test::run_in_app([](const score::GUIApplicationContext&) {
-    Process::FollowSettings s;
-    s.drive = false;
-    s.offset = -3600.;
-    s.mode = Process::FollowSettings::PositionOnly;
-    s.ifNoSync = Process::FollowSettings::KeepSpeed;
-    s.jumpThreshold = 0.25;
-    s.maxCorrection = 0.05;
-    s.timeConstant = 2.;
-    s.smoothing = 0.5;
-    s.deadReckoning = 0.5;
-    s.estimationWindow = 0.2;
-    s.filterStrength = 0.3;
-    s.jamSync = true;
-    {
-      const QByteArray bytes = DataStreamReader::marshall(s);
-      Process::FollowSettings r;
-      DataStream::Deserializer d{bytes};
-      d.writeTo(r);
-      CHECK(r == s);
-    }
-    {
-      JSONReader reader;
-      reader.readFrom(s);
-      const auto json = readJson(reader.toByteArray());
-      Process::FollowSettings r;
-      JSONObject::Deserializer d{json};
-      d.writeTo(r);
-      CHECK(r == s);
-    }
-    {
-      // Written before follow settings existed: the defaults
-      const auto json = readJson("{}");
-      Process::FollowSettings r;
-      r.drive = false;
-      JSONObject::Deserializer d{json};
-      d.writeTo(r);
-      CHECK(r == Process::FollowSettings{});
-    }
-  });
-}
-
-TEST_CASE("the follow settings widget gives what it shows", "[sync][drive]")
-{
-  score::test::run_in_app([](const score::GUIApplicationContext&) {
-    Process::FollowSettingsWidget w;
-    Process::FollowSettings got;
-    int edits = 0;
-    QObject::connect(
-        &w, &Process::FollowSettingsWidget::edited, [&](const Process::FollowSettings& s) {
-      got = s;
-      edits++;
-    });
-
-    Process::FollowSettings s;
-    s.jumpThreshold = 0.5;
-    w.setSettings(s);
-    CHECK(edits == 0);
-    CHECK(w.settings() == s);
-
-    auto drive = w.findChild<QCheckBox*>("drive");
-    REQUIRE(drive);
-    drive->setChecked(false);
-    CHECK(edits == 1);
-    CHECK_FALSE(got.drive);
-    CHECK(got.jumpThreshold == 0.5);
-  });
-}
-
-TEST_CASE("a clock process keeps its follow settings when saved", "[sync][drive]")
+TEST_CASE("a document saved before Drive interval loads with it off", "[sync][drive]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& dctx = doc->context();
-
     auto* proc = make_process(dctx, synchronizer_uuid, 4601);
     REQUIRE(proc);
     CHECK(proc->flags() & Process::ProcessFlags::ClockSource);
-    CHECK(proc->followSettings().drive);
+    auto& drive = score::test::control_named(*proc, "Drive interval");
+    CHECK(ossia::convert<bool>(drive.value()));
 
-    auto s = proc->followSettings();
-    s.drive = false;
-    s.jumpThreshold = 0.25;
-    proc->setFollowSettings(s);
-
-    {
-      const QByteArray bytes = DataStreamReader::marshall(*proc);
-      DataStream::Deserializer des{bytes};
-      auto* loaded = deserialize_interface(
-          dctx.app.interfaces<Process::ProcessFactoryList>(), des, dctx,
-          &dctx.document.model());
-      REQUIRE(loaded);
-      CHECK(loaded->followSettings() == s);
-      delete loaded;
-    }
+    // Saved with it: as saved
     {
       auto* loaded = load_json(*proc, dctx);
       REQUIRE(loaded);
-      CHECK(loaded->followSettings() == s);
+      CHECK(ossia::convert<bool>(score::test::control_named(*loaded, "Drive interval").value()));
       delete loaded;
     }
-
-    // Saved before processes could drive their interval: they don't
-    s.drive = true;
-    proc->setFollowSettings(s);
+    // Saved without it: off
     {
-      auto* loaded = load_json(*proc, dctx, "Follow");
+      auto* loaded = load_json_without_inlet(*proc, dctx, drive.id().val());
       REQUIRE(loaded);
-      CHECK_FALSE(loaded->followSettings().drive);
+      CHECK_FALSE(
+          ossia::convert<bool>(score::test::control_named(*loaded, "Drive interval").value()));
+      CHECK(loaded->inlets().size() == proc->inlets().size());
       delete loaded;
     }
-
-    auto* gain = make_process(dctx, gain_uuid, 4602);
-    REQUIRE(gain);
-    CHECK_FALSE(gain->flags() & Process::ProcessFlags::ClockSource);
-    CHECK_FALSE(writes_member(*gain, "Follow"));
-    CHECK(writes_member(*proc, "Follow"));
-    delete gain;
     delete proc;
   });
 }
@@ -340,11 +267,12 @@ TEST_CASE("a clock process's header shows and toggles Drive interval", "[sync][d
     CHECK(shows(pixmaps.drive_on));
 
     // Clicked: Drive off, undoably
+    auto& drive = score::test::control_named(*proc, "Drive interval");
     btn->toggled(false);
-    CHECK_FALSE(proc->followSettings().drive);
+    CHECK_FALSE(ossia::convert<bool>(drive.value()));
     CHECK(shows(pixmaps.drive_off));
     doc->commandStack().undo();
-    CHECK(proc->followSettings().drive);
+    CHECK(ossia::convert<bool>(drive.value()));
     CHECK(shows(pixmaps.drive_on));
 
   });

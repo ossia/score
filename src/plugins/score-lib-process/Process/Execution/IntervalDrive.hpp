@@ -1,5 +1,4 @@
 #pragma once
-#include <Process/FollowSettings.hpp>
 
 #include <ossia/sync/hub.hpp>
 
@@ -30,7 +29,8 @@ public:
 
   void start(ossia::time_interval* parent);
   void stop();
-  void setSettings(const Process::FollowSettings& s);
+  //! Execution thread
+  void setSettings(const ossia::sync::follow_options& o, bool drive) noexcept;
 
   [[nodiscard]] const std::shared_ptr<ossia::sync::binding_status>& status() const noexcept
   {
@@ -43,7 +43,7 @@ private:
   std::shared_ptr<ossia::sync::hub> m_hub;
   std::shared_ptr<ossia::sync::binding> m_binding;
   ossia::time_interval* m_parent{};
-  bool m_drive{true};
+  bool m_drive{};
   bool m_added{};
 };
 }

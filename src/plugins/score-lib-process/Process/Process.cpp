@@ -297,15 +297,6 @@ bool ProcessModel::creatingControls() const noexcept
   return this->flags() & ProcessFlags::CreateControls;
 }
 
-void ProcessModel::setFollowSettings(const FollowSettings& s)
-{
-  if(s != m_follow)
-  {
-    m_follow = s;
-    followSettingsChanged(s);
-  }
-}
-
 void ProcessModel::setScriptable(bool b)
 {
   if(b != m_scriptable)

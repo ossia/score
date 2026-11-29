@@ -1,6 +1,7 @@
 #include "EffectLayer.hpp"
 
-#include <Process/Commands/Properties.hpp>
+#include <Process/Commands/SetControlValue.hpp>
+#include <Process/Dataflow/Port.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 
 #include <Process/ApplicationPlugin.hpp>
@@ -38,6 +39,7 @@
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/thread.hpp>
+#include <ossia/network/value/value_conversion.hpp>
 
 #include <QActionGroup>
 #include <QDialogButtonBox>
@@ -734,21 +736,27 @@ QGraphicsItem* makeDriveButton(
 {
   if(!(effect.flags() & Process::ProcessFlags::ClockSource))
     return nullptr;
+  Process::ControlInlet* drive{};
+  for(auto* in : effect.inlets())
+    if(auto ctrl = qobject_cast<Process::ControlInlet*>(in);
+       ctrl && ctrl->name() == QStringLiteral("Drive interval"))
+      drive = ctrl;
+  if(!drive)
+    return nullptr;
   auto& pixmaps = Process::Pixmaps::instance();
   auto btn = new score::QGraphicsPixmapToggle{pixmaps.drive_on, pixmaps.drive_off, root};
   btn->setToolTip(QObject::tr("Drive interval"));
-  btn->setState(effect.followSettings().drive);
+  btn->setState(ossia::convert<bool>(drive->value()));
   QObject::connect(
-      btn, &score::QGraphicsPixmapToggle::toggled, self, [&effect, &context](bool b) {
-    auto s = effect.followSettings();
-    if(s.drive == b)
+      btn, &score::QGraphicsPixmapToggle::toggled, self, [drive, &context](bool b) {
+    if(ossia::convert<bool>(drive->value()) == b)
       return;
-    s.drive = b;
-    CommandDispatcher<>{context.commandStack}.submit<SetFollowSettings>(effect, s);
+    CommandDispatcher<>{context.commandStack}.submit<Process::SetControlValue>(
+        *drive, ossia::value{b});
   });
-  QObject::connect(
-      &effect, &Process::ProcessModel::followSettingsChanged, btn,
-      [btn](const Process::FollowSettings& s) { btn->setState(s.drive); });
+  QObject::connect(drive, &Process::ControlInlet::valueChanged, btn, [btn](const ossia::value& v) {
+    btn->setState(ossia::convert<bool>(v));
+  });
   return btn;
 }
 

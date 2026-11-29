@@ -35,8 +35,7 @@ DataStreamReader::read(const Process::ProcessModel& process)
   m_stream << process.m_duration << process.m_slotHeight << process.m_startOffset
            << process.m_loopDuration << process.m_position << process.m_size
            << process.m_loops << process.m_foldMode << process.m_scriptEditorPlacement
-           << process.m_processUIPlacement << process.m_scriptable << process.m_muted
-           << process.m_follow;
+           << process.m_processUIPlacement << process.m_scriptable << process.m_muted;
 }
 
 // We only load the members of the process here.
@@ -46,8 +45,7 @@ SCORE_LIB_PROCESS_EXPORT void DataStreamWriter::write(Process::ProcessModel& pro
   m_stream >> process.m_duration >> process.m_slotHeight >> process.m_startOffset
       >> process.m_loopDuration >> process.m_position >> process.m_size
       >> process.m_loops >> process.m_foldMode >> process.m_scriptEditorPlacement
-      >> process.m_processUIPlacement >> process.m_scriptable >> process.m_muted
-      >> process.m_follow;
+      >> process.m_processUIPlacement >> process.m_scriptable >> process.m_muted;
 }
 
 template <>
@@ -69,8 +67,6 @@ SCORE_LIB_PROCESS_EXPORT void JSONReader::read(const Process::ProcessModel& proc
     obj["ScriptEditorPlacement"] = process.m_scriptEditorPlacement;
   if(!process.m_processUIPlacement.isEmpty())
     obj["ProcessUIPlacement"] = process.m_processUIPlacement;
-  if(process.flags() & (Process::ProcessFlags::ClockSource | Process::ProcessFlags::ClockFollower))
-    obj["Follow"] = process.m_follow;
 }
 
 template <>
@@ -100,8 +96,4 @@ SCORE_LIB_PROCESS_EXPORT void JSONWriter::write(Process::ProcessModel& process)
       process.m_scriptEditorPlacement, obj.tryGet("ScriptEditorPlacement"), QString{});
   assign_with_default(
       process.m_processUIPlacement, obj.tryGet("ProcessUIPlacement"), QString{});
-  if(auto f = obj.tryGet("Follow"))
-    process.m_follow <<= *f;
-  else
-    process.m_follow.drive = false;
 }

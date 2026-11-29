@@ -7,7 +7,7 @@
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 
-#include <Process/Commands/Properties.hpp>
+#include <Process/Commands/SetControlValue.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
@@ -223,7 +223,7 @@ TEST_CASE("a clock process drives the interval it is in", "[sync][integration][l
 
     auto r = build(ctx, wav);
     REQUIRE(r.ltc->flags() & Process::ProcessFlags::ClockSource);
-    REQUIRE(r.ltc->followSettings().drive);
+    REQUIRE(ossia::convert<bool>(score::test::control_named(*r.ltc, "Drive interval").value()));
     // A new LTC Input reads the frame rate from the LTC
     CHECK(ossia::convert<int>(score::test::control_named(*r.ltc, "Framerate").value()) == 4);
 
@@ -234,10 +234,8 @@ TEST_CASE("a clock process drives the interval it is in", "[sync][integration][l
     CHECK(driven < 7.6);
 
     // Off: it plays by itself
-    auto s = r.ltc->followSettings();
-    s.drive = false;
-    CommandDispatcher<>{r.doc->context().commandStack}.submit<Process::SetFollowSettings>(
-        *r.ltc, s);
+    CommandDispatcher<>{r.doc->context().commandStack}.submit<Process::SetControlValue>(
+        score::test::control_named(*r.ltc, "Drive interval"), ossia::value{false});
     const double own = play_for(r, ctx, 2000);
     INFO("own " << own);
     CHECK(own > 1.2);
@@ -245,7 +243,7 @@ TEST_CASE("a clock process drives the interval it is in", "[sync][integration][l
 
     // Undone: driven again
     r.doc->commandStack().undo();
-    REQUIRE(r.ltc->followSettings().drive);
+    REQUIRE(ossia::convert<bool>(score::test::control_named(*r.ltc, "Drive interval").value()));
     const double again = play_for(r, ctx, 2000);
     INFO("again " << again);
     CHECK(again > 6.2);
@@ -374,9 +372,8 @@ TEST_CASE("screenshot tour of clock processes", "[.tour]")
 
     record("process-drive", 3500);
 
-    auto s = r.ltc->followSettings();
-    s.drive = false;
-    CommandDispatcher<>{dctx.commandStack}.submit<Process::SetFollowSettings>(*r.ltc, s);
+    CommandDispatcher<>{dctx.commandStack}.submit<Process::SetControlValue>(
+        score::test::control_named(*r.ltc, "Drive interval"), ossia::value{false});
     record("process-drive-off", 3500);
     r.doc->commandStack().undo();
 
