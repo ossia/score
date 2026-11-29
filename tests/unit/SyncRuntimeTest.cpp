@@ -728,6 +728,41 @@ TEST_CASE("an interval joins a wrapping source on its next bar line", "[sync][fo
   CHECK(r.state() == chase_state::locked);
 }
 
+TEST_CASE("an exact tempo change of a wrapping source keeps the phase", "[sync][follow]")
+{
+  // A Link session jumping between tempos while it plays
+  const double to = GENERATE(140., 20., 999.);
+  CAPTURE(to);
+  follow_rig r;
+  const double dt = 512. / 48000.;
+  double beat = 1000.;
+  double tempo = 120.;
+  double worst = 0.;
+  for(int k = 0; k < 1200; k++)
+  {
+    if(k == 400)
+      tempo = to;
+    if(k == 800)
+      tempo = 120.;
+    source_sample s;
+    s.valid = true;
+    s.running = true;
+    s.domain = time_domain::quarters;
+    s.tempo = tempo;
+    s.position = beat;
+    s.host_ns = int64_t(r.now * s_to_ns);
+    s.wrap = 4.;
+    s.exact_speed = true;
+    r.step(s, dt);
+    beat += dt * tempo / 60.;
+    if(k > 200)
+      worst = std::max(
+          worst, std::abs(std::remainder(r.t.itv->quarters() - beat, 4.)) * 60. / tempo);
+  }
+  CAPTURE(worst);
+  CHECK(worst < 0.003);
+}
+
 TEST_CASE("two followers on one interval: the first one drives it", "[sync][follow]")
 {
   follow_rig r{jump_at(0.25)};
