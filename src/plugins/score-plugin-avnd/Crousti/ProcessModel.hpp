@@ -525,6 +525,7 @@ private:
     const auto lost = Dataflow::reloadPortsInNewProcess(
         oldInlets, oldOutlets, *this, &inletMatches, &outletMatches);
     keep_saved_ids(m_inlets, inletMatches, oldInletInfo);
+    apply_missing_values(inletMatches);
     keep_saved_ids(m_outlets, outletMatches, oldOutletInfo);
     upgrade_rebuilt_control_kinds(inletMatches, oldInletInfo);
     upgrade_former_values();
@@ -536,6 +537,26 @@ private:
                  << ": saved ports lost on load (renamed or removed since):"
                  << lost.join(", ");
     }
+  }
+
+  //! A control the document did not have takes the value it declares for
+  //! that case (its missing_value()), not its default.
+  void apply_missing_values(const std::vector<int>& matches)
+  {
+    avnd::input_introspection<Info>::for_all(
+        [&]<std::size_t Idx, typename P>(avnd::field_reflection<Idx, P>) {
+      if constexpr(requires { P::missing_value(); })
+      {
+        for(auto* port : avnd_input_idx_to_model_ports(Idx))
+        {
+          const auto it = std::find(m_inlets.begin(), m_inlets.end(), port);
+          const auto k = std::size_t(std::distance(m_inlets.begin(), it));
+          if(k < matches.size() && matches[k] < 0)
+            if(auto ctrl = qobject_cast<Process::ControlInlet*>(port))
+              ctrl->setValue(ossia::value{P::missing_value()});
+        }
+      }
+    });
   }
 
   //! What check_all_ports keeps of a saved port besides its data.

@@ -111,8 +111,8 @@ Component::Component(Model& element, const ::Execution::Context& ctx, QObject* p
 
   con(*element.roleControl, &Process::ControlInlet::valueChanged, this,
       [this] { updateOptions(); });
-  con(element, &Process::ProcessModel::followSettingsChanged, this,
-      [this] { updateOptions(); });
+  for(auto& c : element.followControls)
+    con(*c, &Process::ControlInlet::valueChanged, this, [this] { updateOptions(); });
 }
 
 std::shared_ptr<ossia::sync::binding> Component::makeBinding()
@@ -141,7 +141,7 @@ std::shared_ptr<ossia::sync::binding> Component::makeBinding()
   auto b = std::make_shared<ossia::sync::binding>();
   b->ep = std::move(ep);
   b->role = bindingRole(element.role());
-  b->options = element.followSettings().toOssia();
+  b->options = element.followOptions();
   if(plug)
     plug->setBindingStatus(element.id(), b->status);
   return b;
@@ -174,7 +174,7 @@ void Component::updateOptions()
   if(!m_binding)
     return;
   auto& m = process();
-  const auto o = m.followSettings().toOssia();
+  const auto o = m.followOptions();
   const auto role = bindingRole(m.role());
   in_exec([b = m_binding, o, role] {
     b->options = o;

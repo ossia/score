@@ -8,6 +8,7 @@
 #include <Advanced/MidiScaler/MidiCommon/EventQueue.hpp>
 #include <halp/audio.hpp>
 #include <halp/clock.hpp>
+#include <halp/follow.hpp>
 #include <halp/controls.hpp>
 #include <halp/layout.hpp>
 #include <halp/meta.hpp>
@@ -118,6 +119,8 @@ struct MIDISyncIn
           "Clock out passes Song Position Pointer messages, counted in the "
           "divided and shifted clock")
     } pass_spp;
+
+    halp::follow_controls interval_drive;
   } inputs;
 
   struct

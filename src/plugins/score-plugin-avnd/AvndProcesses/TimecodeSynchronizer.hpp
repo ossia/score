@@ -4,6 +4,7 @@
 
 #include <halp/audio.hpp>
 #include <halp/clock.hpp>
+#include <halp/follow.hpp>
 #include <halp/controls.hpp>
 #include <halp/meta.hpp>
 
@@ -76,7 +77,28 @@ struct TimecodeSynchronizer
         speedFilterStrength{0.8};
 
     halp::combobox_t<"Output format", TimeFormat> outputFormat{TimeFormat::Seconds};
+
+    struct : halp::toggle<"Drive interval", halp::toggle_setup{.init = true}>
+    {
+      static constexpr bool missing_value() noexcept { return false; }
+    } drive;
   } inputs;
+
+  //! The interval follows the timecode with this process's own controls
+  halp::follow_settings follow_settings() const noexcept
+  {
+    return {
+        .drive = inputs.drive.value,
+        .mode = halp::follow_settings::mode_t(int(inputs.syncMode.value)),
+        .if_no_clock = halp::follow_settings::no_clock_t(int(inputs.noSyncBehaviour.value)),
+        .jump_threshold = inputs.positionJumpThreshold.value,
+        .max_correction = inputs.maxSpeedCorrection.value,
+        .time_constant = inputs.correctionTimeConstant.value,
+        .smoothing = inputs.speedSmoothingFactor.value,
+        .dead_reckoning = inputs.deadReckoningTimeout.value,
+        .estimation_window = inputs.speedEstimationWindow.value,
+        .filter_strength = inputs.speedFilterStrength.value};
+  }
 
   struct
   {

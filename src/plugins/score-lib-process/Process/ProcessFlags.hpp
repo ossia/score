@@ -92,12 +92,9 @@ enum ProcessFlags : int64_t
   //! See ProcessModel::externalSourceOutOfDate().
   ExternalSourceRefreshable = SCORE_FLAG(22),
 
-  //! The process publishes a clock (a timecode, a beat): it can drive the
-  //! interval it is in. See ProcessModel::followSettings().
+  //! The process publishes a clock (a timecode, a beat), with a Drive
+  //! interval control: it can drive the interval it is in.
   ClockSource = SCORE_FLAG(23),
-
-  //! Follows a clock with follow settings, without a Drive interval toggle
-  ClockFollower = SCORE_FLAG(24),
 
   // clang-format off
   SupportsLasting = SupportsTemporal | TimeIndependent,

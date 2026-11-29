@@ -22,7 +22,6 @@
 #include <score/widgets/TextLabel.hpp>
 #include <score/widgets/TimeSpinBox.hpp>
 
-#include <Process/Inspector/FollowSettingsWidget.hpp>
 
 #include <QCheckBox>
 #include <QFormLayout>
@@ -233,24 +232,6 @@ public:
       row_lay->addWidget(check);
       row_lay->addWidget(name);
       loop_lay->addRow(row);
-    }
-
-    if(process.flags() & (ProcessFlags::ClockSource | ProcessFlags::ClockFollower))
-    {
-      auto follow = new FollowSettingsWidget{loop_w};
-      follow->setDriveToggle(process.flags() & ProcessFlags::ClockSource);
-      follow->setObjectName("followSettings");
-      follow->setSettings(process.followSettings());
-      connect(follow, &FollowSettingsWidget::edited, this, [&](const FollowSettings& s) {
-        if(s != process.followSettings())
-          CommandDispatcher<>{doc.commandStack}.submit<SetFollowSettings>(process, s);
-      });
-      con(process, &ProcessModel::followSettingsChanged, this,
-          [follow](const FollowSettings& s) {
-        if(s != follow->settings())
-          follow->setSettings(s);
-      });
-      loop_lay->addRow(follow);
     }
 
     auto& layer_factories = doc.app.interfaces<Process::LayerFactoryList>();

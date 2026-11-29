@@ -1,4 +1,7 @@
 #pragma once
+#include <ossia/sync/follower.hpp>
+
+#include <vector>
 #include <ossia/sync/hub.hpp>
 #include <State/Address.hpp>
 
@@ -77,10 +80,15 @@ public:
       clockProcess W_READ clockProcess W_WRITE setClockProcess W_NOTIFY clockProcessChanged)
 
   Role role() const;
-  double offset() const;
+  //! From its follow controls
+  ossia::sync::follow_options followOptions() const;
 
   std::unique_ptr<Process::ValueInlet> endpoint;
   std::unique_ptr<Process::ControlInlet> roleControl;
+  //! Offset, Drive mode, If no clock, Jump threshold, Max correction, Time
+  //! constant, Smoothing, Dead reckoning, Estimation window, Filter strength,
+  //! Jam sync
+  std::vector<std::unique_ptr<Process::ControlInlet>> followControls;
 
 private:
   Path<Process::ProcessModel> m_clockProcess;

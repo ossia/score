@@ -20,6 +20,10 @@
 #include <score/tools/Bind.hpp>
 #include <ossia/detail/flat_set.hpp>
 #include <Process/Execution/IntervalDrive.hpp>
+
+#include <halp/follow.hpp>
+#include <avnd/concepts/clock.hpp>
+
 #include <Process/Execution/ProcessClocks.hpp>
 
 #include <ossia/sync/clock_endpoint.hpp>
@@ -190,8 +194,25 @@ template <typename Node>
 using exec_stop_node_t = std::conditional_t<
     stops_with_extra_tick<Node>, node_with_deferred_stop<Node>, exec_base_node_t<Node>>;
 
+inline ossia::sync::follow_options to_follow_options(const halp::follow_settings& f) noexcept
+{
+  using ts = ossia::sync::timecode_synchronizer;
+  ossia::sync::follow_options o;
+  o.sync.mode = ts::sync_mode(int(f.mode));
+  o.sync.if_no_sync = ts::no_sync(int(f.if_no_clock));
+  o.sync.jump_threshold = f.jump_threshold;
+  o.sync.max_speed_correction = f.max_correction;
+  o.sync.correction_time_constant = f.time_constant;
+  o.sync.smoothing = f.smoothing;
+  o.sync.dead_reckoning_timeout = f.dead_reckoning;
+  o.sync.estimation_window = f.estimation_window;
+  o.sync.filter_strength = f.filter_strength;
+  o.sync.jam_sync = f.jam_sync;
+  return o;
+}
+
 //! An object that reads a clock publishes it after each run, for the interval
-//! it may drive.
+//! it may drive, and how the interval follows it, from its controls.
 template <typename Node>
 struct node_with_clock : exec_stop_node_t<Node>
 {
@@ -199,6 +220,9 @@ struct node_with_clock : exec_stop_node_t<Node>
 
   std::shared_ptr<ossia::sync::clock_endpoint> clock
       = std::make_shared<ossia::sync::clock_endpoint>();
+  std::shared_ptr<Execution::IntervalDrive> drive;
+  halp::follow_settings last_follow{};
+  bool follow_sent{};
 
   void
   run(const ossia::token_request& tk, ossia::exec_state_facade st) noexcept override
@@ -219,6 +243,20 @@ struct node_with_clock : exec_stop_node_t<Node>
     if constexpr(requires { c.wrap; })
       s.wrap = c.wrap;
     clock->set(s);
+
+    if constexpr(avnd::has_follow_settings<Node>)
+    {
+      if(drive)
+      {
+        const auto f = avnd::follow_settings(this->impl.effect);
+        if(!follow_sent || f != last_follow)
+        {
+          last_follow = f;
+          follow_sent = true;
+          drive->setSettings(to_follow_options(f), f.drive);
+        }
+      }
+    }
   }
 };
 
@@ -377,12 +415,7 @@ public:
       n.clock = ctx.processClocks.clock(element);
       auto drive = std::make_shared<Execution::IntervalDrive>(ctx.syncHub, n.clock);
       m_drive = drive;
-      drive->setSettings(element.followSettings());
-      QObject::connect(
-          &element, &Process::ProcessModel::followSettingsChanged, this,
-          [this, drive](const Process::FollowSettings& s) {
-        in_exec([drive, s] { drive->setSettings(s); });
-      });
+      n.drive = drive;
       using base_process = std::conditional_t<
           avnd::tag_process_exec<Node>, CustomNodeProcess<Node>, ossia::node_process>;
       this->m_ossia_process

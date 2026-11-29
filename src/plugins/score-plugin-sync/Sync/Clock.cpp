@@ -118,9 +118,7 @@ void setClock(const score::DocumentContext& ctx, const ClockSource* source)
     {
       if(const double start = settings->startOffset(); start != 0.)
       {
-        auto f = current->followSettings();
-        f.offset = -start;
-        m.submit(new Process::SetFollowSettings{*current, f});
+        m.submit(new Process::SetControlValue{*current->followControls[0], -start});
       }
     }
   }

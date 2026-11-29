@@ -25,10 +25,10 @@ void IntervalDrive::stop()
   update();
 }
 
-void IntervalDrive::setSettings(const Process::FollowSettings& s)
+void IntervalDrive::setSettings(const ossia::sync::follow_options& o, bool drive) noexcept
 {
-  m_binding->options = s.toOssia();
-  m_drive = s.drive;
+  m_binding->options = o;
+  m_drive = drive;
   update();
 }
 

@@ -37,6 +37,7 @@
 #include <halp/audio.hpp>
 #include <halp/callback.hpp>
 #include <halp/clock.hpp>
+#include <halp/follow.hpp>
 #include <halp/controls.hpp>
 #include <halp/layout.hpp>
 #include <halp/meta.hpp>
@@ -1248,6 +1249,8 @@ struct BeatTracker
           "Master switch. Off freezes the clock entirely and stops analysing, "
           "leaving the last tempo and phase in place.")
     } follow;
+
+    halp::follow_controls interval_drive;
   } inputs;
 
   struct
