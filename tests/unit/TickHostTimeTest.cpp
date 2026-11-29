@@ -27,7 +27,7 @@ TEST_CASE("a tick keeps the host time its backend gives", "[audio][host_time]")
   CHECK(Audio::withHostTime(t).host_time_ns == 123'456'789);
 }
 
-TEST_CASE("a tick without one gets the time of its buffer, on a straight line", "[audio][host_time]")
+TEST_CASE("a tick without one gets the time of its buffer, on a straight line", "[audio][host_time][.realtime]")
 {
   ossia::audio_tick_state t{};
   t.frames = 480;

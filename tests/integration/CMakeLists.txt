@@ -2655,6 +2655,7 @@ if(TARGET score_plugin_sync)
     target_link_libraries(test_integration_jack_transport_follow PRIVATE $<BUILD_INTERFACE:jack::jack>)
   endif()
   set_property(TEST test_integration_jack_transport_follow APPEND PROPERTY LABELS jack)
+  set_property(TEST test_integration_jack_transport_follow APPEND PROPERTY RESOURCE_LOCK jack_transport)
 
   score_add_test(test_integration_process_clock_drive
     SOURCES ProcessClockDriveTest.cpp
@@ -2662,7 +2663,6 @@ if(TARGET score_plugin_sync)
     PLUGINS score_plugin_sync score_plugin_engine score_plugin_scenario score_lib_process
             score_plugin_audio score_plugin_media score_plugin_deviceexplorer
             score_plugin_dataflow)
-  set_property(TEST test_integration_process_clock_drive APPEND PROPERTY LABELS gui)
   target_link_libraries(test_integration_process_clock_drive PRIVATE score_lib_inspector)
 
   score_add_test(test_integration_sync_document
@@ -2672,6 +2672,7 @@ if(TARGET score_plugin_sync)
             score_plugin_audio score_plugin_deviceexplorer score_plugin_dataflow
             score_lib_localtree)
   set_property(TEST test_integration_sync_document APPEND PROPERTY RESOURCE_LOCK ableton_link)
+  set_property(TEST test_integration_sync_document APPEND PROPERTY LABELS network)
   target_link_libraries(test_integration_sync_document PRIVATE score_plugin_library)
   target_compile_definitions(test_integration_sync_document PRIVATE
     "SCORE_TEST_OSC_ROOT=\"${SCORE_ROOT_SOURCE_DIR}/tests/fixtures/sync/osc\"")
@@ -2681,10 +2682,10 @@ if(TARGET score_plugin_sync)
       "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-protocols")
     target_compile_definitions(test_integration_sync_document PRIVATE SCORE_TEST_WITH_PROTOCOLS)
   endif()
-  if(TARGET test_unit_link_audio_loopback)
+  if(TARGET link_audio_peer)
     target_compile_definitions(test_integration_sync_document PRIVATE
-      SCORE_TEST_LINK_PEER="$<TARGET_FILE:test_unit_link_audio_loopback>")
-    add_dependencies(test_integration_sync_document test_unit_link_audio_loopback)
+      SCORE_TEST_LINK_PEER="$<TARGET_FILE:link_audio_peer>")
+    add_dependencies(test_integration_sync_document link_audio_peer)
   endif()
 endif()
 

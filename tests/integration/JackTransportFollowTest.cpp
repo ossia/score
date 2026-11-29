@@ -100,23 +100,6 @@ TEST_CASE("the root interval follows the JACK transport in client mode", "[sync]
     spin(500);
     REQUIRE(audio_plug.jackTransport() == Audio::Settings::ExternalTransport::Client);
     CHECK(audio.getJackTransport() == Audio::Settings::ExternalTransport::None);
-    if(const auto dir = qEnvironmentVariable("SCORE_SYNC_SCREENSHOT_DIR"); !dir.isEmpty())
-    {
-      auto& model = Explorer::deviceExplorerFromContext(doc->context());
-      Explorer::DeviceEditDialog d{
-          model, ctx.interfaces<Device::ProtocolFactoryList>(),
-          Explorer::DeviceEditDialog::Editing, nullptr};
-      d.setSettings(dev->settings());
-      d.resize(d.sizeHint().expandedTo({900, 560}));
-      d.show();
-      spin(300);
-      if(auto tabs = d.findChild<QTabWidget*>(); tabs && tabs->count() > 1)
-      {
-        tabs->setCurrentIndex(1);
-        spin(300);
-      }
-      d.grab().save(dir + "/jack-row.png");
-    }
     // The engine restarts for the new mode
     {
       auto& plug = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>();

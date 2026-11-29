@@ -49,11 +49,11 @@ struct driver
 
   void tick(int frames = 512)
   {
-    fx.outputs.clock_out.midi_messages.clear();
+    fx.outputs.midi_clock_out.midi_messages.clear();
     halp::tick_flicks tk{};
     tk.frames = frames;
     fx(tk);
-    for(const auto& m : fx.outputs.clock_out.midi_messages)
+    for(const auto& m : fx.outputs.midi_clock_out.midi_messages)
     {
       REQUIRE(m.timestamp >= 0);
       REQUIRE(m.timestamp < frames);

@@ -1,86 +1,23 @@
 // Link Audio between two processes, two peers: a tone sent by one is received
-// by the other through the bridge, at the frequency and level it was sent.
-//
-// Exits 77 (ctest SKIP_RETURN_CODE) when the peers do not find each other.
+// by the other through the bridge, at the frequency and level it was sent, and
+// on the beat when asked to.
+#include "LinkAudioPeer.hpp"
+
 #include <ossia/audio/audio_bridge.hpp>
 #include <ossia/sync/link_endpoint.hpp>
 
-#include <chrono>
-#include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <string_view>
-#include <numbers>
-#include <thread>
-#include <vector>
+#include <catch2/catch_all.hpp>
 
 #include <csignal>
+#include <cstdlib>
 #include <string>
 #include <sys/wait.h>
 #include <unistd.h>
 
+using namespace link_audio_peer;
+
 namespace
 {
-using clk = std::chrono::steady_clock;
-constexpr double rate = 48000.;
-constexpr int block = 512;
-int failures = 0;
-void check(bool ok, const char* what, double v)
-{
-  std::printf("  [%s] %s (%g)\n", ok ? "PASS" : "FAIL", what, v);
-  if(!ok)
-    ++failures;
-}
-
-int sender(const char* name, int seconds = 12)
-{
-  auto session = ossia::sync::link_session::instance();
-  session->enable_audio(true);
-  ossia::sync::link_audio_sender tx{session, name, 2, block};
-  std::vector<float> l(block), r(block);
-  float* chans[2]{l.data(), r.data()};
-  int64_t n = 0;
-  auto next = clk::now();
-  const auto end = next + std::chrono::seconds(seconds);
-  while(clk::now() < end)
-  {
-    for(int i = 0; i < block; i++, n++)
-      l[i] = r[i] = 0.5f * float(std::sin(2. * std::numbers::pi * 1000. * n / rate));
-    tx.send(chans, block, rate, 4.);
-    next += std::chrono::nanoseconds(int64_t(block / rate * 1e9));
-    std::this_thread::sleep_until(next);
-  }
-  return 0;
-}
-}
-
-//! Sends the phase of the session's beat: a sawtooth that climbs from 0 to
-//! 0.9 over each beat, as heard `latency` seconds after it is sent
-int phase_sender(const char* name, int seconds, double latency)
-{
-  auto session = ossia::sync::link_session::instance();
-  session->enable_audio(true);
-  ossia::sync::link_audio_sender tx{session, name, 2, block};
-  std::vector<float> l(block), r(block);
-  float* chans[2]{l.data(), r.data()};
-  auto next = clk::now();
-  const auto end = next + std::chrono::seconds(seconds);
-  while(clk::now() < end)
-  {
-    const double per_sample = session->tempo() / 60. / rate;
-    const double b0 = session->beat(1.) + latency * rate * per_sample;
-    for(int i = 0; i < block; i++)
-    {
-      const double b = b0 + i * per_sample;
-      l[i] = r[i] = 0.9f * float(b - std::floor(b));
-    }
-    tx.send(chans, block, rate, 1., latency);
-    next += std::chrono::nanoseconds(int64_t(block / rate * 1e9));
-    std::this_thread::sleep_until(next);
-  }
-  return 0;
-}
-
 //! Received on the beat, `delay_ms` after it: each sample comes out with the
 //! phase the session had that long before. Returns the mean error in ms over
 //! the last second, or a negative number if the peers did not meet.
@@ -89,7 +26,7 @@ double beat_locked(double delay_ms)
   const std::string name = "score-test-beat-" + std::to_string(::getpid());
   const pid_t child = ::fork();
   if(child == 0)
-    std::_Exit(phase_sender(name.c_str(), 9, 0.03));
+    std::_Exit(link_audio_peer::phase_sender(name.c_str(), 9, 0.03));
 
   auto session = ossia::sync::link_session::instance();
   session->enable_audio(true);
@@ -144,54 +81,42 @@ double beat_locked(double delay_ms)
   return count ? sum / count : 1e9;
 }
 
-int main(int argc, char** argv)
+
+//! The peer named `name`'s channel id, waiting up to 8 s for it
+std::string find_channel(const std::string& name)
 {
-  // Beat-locked reception: the mean error, against what it should be
-  if(argc == 2 && std::string_view{argv[1]} == "--beat")
-  {
-    const double err = beat_locked(60.);
-    if(err < 0.)
-    {
-      std::printf("  skip: the peers did not find each other\n");
-      return 77;
-    }
-    check(err < 3., "on the beat, 60 ms after it (mean error in ms)", err);
-    return failures ? 1 : 0;
-  }
-
-  // As the other peer of a test elsewhere
-  if(argc == 4 && std::string_view{argv[1]} == "--send")
-    return sender(argv[2], std::atoi(argv[3]));
-
-  const std::string name = "score-test-tone-" + std::to_string(::getpid());
-  const pid_t child = ::fork();
-  if(child == 0)
-    return sender(name.c_str());
-
   auto session = ossia::sync::link_session::instance();
-  session->enable_audio(true);
-
-  std::string id;
   const auto deadline = clk::now() + std::chrono::seconds(8);
-  while(id.empty() && clk::now() < deadline)
+  while(clk::now() < deadline)
   {
     for(const auto& c : session->channels())
       if(c.name == name)
-        id = c.id;
+        return c.id;
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
+  return {};
+}
+}
+
+TEST_CASE("a tone sent by a Link Audio peer arrives at its level and frequency", "[link][network][realtime]")
+{
+  const std::string name = "score-test-tone-" + std::to_string(::getpid());
+  const pid_t child = ::fork();
+  if(child == 0)
+    std::_Exit(sender(name.c_str()));
+
+  auto session = ossia::sync::link_session::instance();
+  session->enable_audio(true);
+  const auto id = find_channel(name);
   if(id.empty())
   {
-    std::printf("  skip: the peers did not find each other\n");
     ::kill(child, SIGTERM);
     ::waitpid(child, nullptr, 0);
-    return 77;
+    SKIP("the peers did not find each other");
   }
 
   ossia::sync::link_audio_receiver rx{session, id, rate, 4096};
-  check(bool(rx.bridge()), "the channel has a bridge", 0);
-  if(!rx.bridge())
-    return 1;
+  REQUIRE(rx.bridge());
 
   std::vector<float> left;
   std::vector<float> l(256), r(256);
@@ -207,18 +132,25 @@ int main(int argc, char** argv)
   }
   ::waitpid(child, nullptr, 0);
 
-  // The last second
   float peak = 0.f;
   int crossings = 0;
-  const std::size_t from = left.size() - std::size_t(rate);
-  for(std::size_t i = from; i < left.size(); i++)
+  for(std::size_t i = left.size() - std::size_t(rate); i < left.size(); i++)
   {
     peak = std::max(peak, std::abs(left[i]));
     if(left[i - 1] < 0.f && left[i] >= 0.f)
       crossings++;
   }
-  check(peak > 0.45f && peak < 0.55f, "the tone comes at its level", peak);
-  check(std::abs(crossings - 1000) < 5, "at 1 kHz", crossings);
-  std::printf("  lost buffers: %llu\n", (unsigned long long)rx.lost());
-  return failures ? 1 : 0;
+  CAPTURE(peak, crossings, rx.lost());
+  CHECK(peak > 0.45f);
+  CHECK(peak < 0.55f);
+  CHECK(std::abs(crossings - 1000) < 5);
+}
+
+TEST_CASE("Link Audio received on the beat is 60 ms after it", "[link][network][realtime]")
+{
+  const double err = beat_locked(60.);
+  if(err < 0.)
+    SKIP("the peers did not find each other");
+  CAPTURE(err);
+  CHECK(err < 3.);
 }
