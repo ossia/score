@@ -37,6 +37,8 @@
 
 #include <cmath>
 
+#include <ossia/network/value/value_conversion.hpp>
+
 namespace
 {
 const auto ltc_input_uuid = QStringLiteral("31423401-13d3-4732-92a8-13e9d7aa56db");
@@ -207,6 +209,8 @@ TEST_CASE("a clock process drives the interval it is in", "[sync][integration][l
     auto r = build(ctx, wav);
     REQUIRE(r.ltc->flags() & Process::ProcessFlags::ClockSource);
     REQUIRE(r.ltc->followSettings().drive);
+    // A new LTC Input reads the frame rate from the LTC
+    CHECK(ossia::convert<int>(score::test::control_named(*r.ltc, "Framerate").value()) == 4);
 
     // Driven: the child plays where the LTC is, 5 s ahead of the root
     const double driven = play_for(r, ctx, 2000);
