@@ -694,6 +694,40 @@ TEST_CASE("a source that wraps is followed in phase, not in position", "[sync][f
   CHECK(r.state() == chase_state::stopped);
 }
 
+TEST_CASE("an interval joins a wrapping source on its next bar line", "[sync][follow]")
+{
+  // A Link session past the middle of its bar: the start waits for the next one
+  const double start = GENERATE(0.0, 0.7, 1.9, 2.1, 2.635, 3.9);
+  CAPTURE(start);
+  follow_rig r;
+  const double tempo = 120.;
+  const double dt = 512. / 48000.;
+  auto beat_at = [&](int k) { return 1000. + start + k * dt * tempo / 60.; };
+  auto sample = [&](int k) {
+    source_sample s;
+    s.valid = true;
+    s.running = true;
+    s.domain = time_domain::quarters;
+    s.tempo = tempo;
+    s.position = beat_at(k);
+    s.host_ns = int64_t(r.now * s_to_ns);
+    s.wrap = 4.;
+    return s;
+  };
+  double worst = 0.;
+  for(int k = 0; k < 1000; k++)
+  {
+    r.step(sample(k), dt);
+    const double local = r.t.itv->quarters();
+    if(beat_at(k) < 1004. - 1e-9 && start > 2.)
+      CHECK(local == 0.);
+    if(k > 400)
+      worst = std::max(worst, std::abs(std::remainder(local - beat_at(k + 1), 4.)));
+  }
+  CHECK(worst < 0.01);
+  CHECK(r.state() == chase_state::locked);
+}
+
 TEST_CASE("two followers on one interval: the first one drives it", "[sync][follow]")
 {
   follow_rig r{jump_at(0.25)};
