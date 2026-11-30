@@ -569,13 +569,20 @@ void JSONReader::read(const Audio::SecondaryAudioSettings& n)
 template <>
 void JSONWriter::write(Audio::SecondaryAudioSettings& n)
 {
-  n.driver <<= obj["Driver"];
-  n.cardIn <<= obj["CardIn"];
-  n.cardOut <<= obj["CardOut"];
-  n.rate <<= obj["Rate"];
-  n.bufferSize <<= obj["BufferSize"];
-  n.inputs <<= obj["Inputs"];
-  n.outputs <<= obj["Outputs"];
+  if(auto v = obj.tryGet("Driver"))
+    n.driver <<= *v;
+  if(auto v = obj.tryGet("CardIn"))
+    n.cardIn <<= *v;
+  if(auto v = obj.tryGet("CardOut"))
+    n.cardOut <<= *v;
+  if(auto v = obj.tryGet("Rate"))
+    n.rate <<= *v;
+  if(auto v = obj.tryGet("BufferSize"))
+    n.bufferSize <<= *v;
+  if(auto v = obj.tryGet("Inputs"))
+    n.inputs <<= *v;
+  if(auto v = obj.tryGet("Outputs"))
+    n.outputs <<= *v;
   if(auto v = obj.tryGet("Buffering"))
     n.bridge <<= *v;
 }

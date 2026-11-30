@@ -83,6 +83,20 @@ void check_settings_round_trip()
 }
 }
 
+TEST_CASE("an audio interface's saved settings may leave keys out", "[audio][secondary]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    const auto doc = readJson(QByteArray{R"({"CardOut":"out card","Outputs":4})"});
+    Audio::SecondaryAudioSettings r;
+    JSONObject::Deserializer des{doc};
+    REQUIRE_NOTHROW(des.writeTo(r));
+    CHECK(r.cardOut == "out card");
+    CHECK(r.outputs == 4);
+    CHECK(r.inputs == Audio::SecondaryAudioSettings{}.inputs);
+    CHECK(r.driver == Audio::SecondaryAudioSettings{}.driver);
+  });
+}
+
 TEST_CASE("an audio interface opens a card or says why it cannot", "[audio][secondary]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {

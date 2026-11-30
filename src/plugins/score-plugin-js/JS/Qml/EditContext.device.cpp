@@ -472,8 +472,16 @@ void EditJsContext::createDevice(QString name, QString uuid, QVariant var)
 
     auto json_doc = readJson(json);
     JSONWriter wrt{json_doc};
-    set.deviceSpecificSettings
-        = prot_factory->makeProtocolSpecificSettings(wrt.toVariant());
+    try
+    {
+      set.deviceSpecificSettings
+          = prot_factory->makeProtocolSpecificSettings(wrt.toVariant());
+    }
+    catch(const std::exception& e)
+    {
+      qWarning() << "Score.createDevice(" << name << "): invalid settings:" << e.what();
+      return;
+    }
     if(auto sync = map.find(QStringLiteral("Sync")); sync != map.end())
       set.sync = syncFromVariant(*sync);
   }
