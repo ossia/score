@@ -1078,6 +1078,33 @@ TEST_CASE("a clock that goes quiet is followed for the dead reckoning time, then
   CHECK(first_still < 2.3);
 }
 
+TEST_CASE("a clock that says it stopped, then goes quiet, is stopped at once", "[sync][follow]")
+{
+  for(int held : {1, 3, 25})
+  {
+    CAPTURE(held);
+    follow_rig r;
+    const double dt = 512. / 48000.;
+    for(int k = 0; k < 200; k++)
+      r.step(seconds_source(10. + r.now, int64_t(r.now * s_to_ns)), dt);
+    REQUIRE(r.rate() == Catch::Approx(1.).margin(0.01));
+    const double at = 10. + r.now;
+    const double stop_at = r.now;
+    for(int k = 0; k < 400; k++)
+    {
+      const double since = r.now - stop_at;
+      auto s = seconds_source(at, int64_t(std::min(since, (held - 1) * 0.04) * s_to_ns + stop_at * s_to_ns));
+      s.running = false;
+      r.step(s, dt);
+      if(since > 0.05)
+      {
+        INFO("after " << since << " s");
+        REQUIRE(r.rate() == 0.);
+      }
+    }
+  }
+}
+
 TEST_CASE("two followers on one interval: the first one drives it", "[sync][follow]")
 {
   follow_rig r{jump_at(0.25)};
