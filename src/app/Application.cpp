@@ -447,7 +447,14 @@ void Application::init()
     });
   }
 
-  QTimer::singleShot(10, [&] {
+  // --wait-load holds back the whole startup sequence: loading the documents,
+  // then the plug-ins' afterStartup(), which is where --autoplay and --script
+  // start their own --wait-autoplay countdown. So that one still counts from
+  // the end of the load.
+  if(appSettings.waitBeforeLoad > 0)
+    qDebug() << "Waiting" << appSettings.waitBeforeLoad
+             << "s before loading (--wait-load)";
+  QTimer::singleShot(10 + 1000 * appSettings.waitBeforeLoad, [&] {
     initDocuments();
 
 #if defined(QT_FEATURE_thread)

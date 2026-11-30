@@ -106,12 +106,26 @@ void ApplicationSettings::parse(QStringList cargs, int& argc, char** argv)
           "looks pixelated when zooming."));
   parser.addOption(no_vectorguiOpt);
 
-  QCommandLineOption waitLoadOpt(
-      "wait",
+  // --wait is the original name. It only ever delayed what happens after the
+  // documents are loaded, which the name does not say, so --wait-autoplay is
+  // the name to use. --wait stays as an alias so existing command lines and
+  // service files keep working.
+  QCommandLineOption waitAutoplayOpt(
+      QStringList{"wait-autoplay", "wait"},
       QCoreApplication::translate(
           "main",
-          "Wait N seconds after loading, before playing and before running "
-          "any --script."),
+          "Wait N seconds after loading, before playing (--autoplay) and before "
+          "running any --script. --wait is the former name of this option."),
+      "N", "0");
+  parser.addOption(waitAutoplayOpt);
+
+  QCommandLineOption waitLoadOpt(
+      "wait-load",
+      QCoreApplication::translate(
+          "main",
+          "Wait N seconds before loading the documents given on the command "
+          "line, e.g. at boot, for devices that appear after score starts. "
+          "--wait-autoplay counts from the end of the load."),
       "N", "0");
   parser.addOption(waitLoadOpt);
 
@@ -217,8 +231,10 @@ void ApplicationSettings::parse(QStringList cargs, int& argc, char** argv)
     tryToRestore = false;
   autoplay = parser.isSet(autoplayOpt);
 
+  if(parser.isSet(waitAutoplayOpt))
+    waitAfterLoad = std::max(0, parser.value(waitAutoplayOpt).toInt());
   if(parser.isSet(waitLoadOpt))
-    waitAfterLoad = std::max(0, parser.value(waitLoadOpt).toInt());
+    waitBeforeLoad = std::max(0, parser.value(waitLoadOpt).toInt());
 
   loadList = args;
 }

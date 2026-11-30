@@ -56,8 +56,12 @@ struct SCORE_LIB_BASE_EXPORT ApplicationSettings
   //! UI file to be loaded
   QString ui;
 
-  //! Seconds to wait before playing
+  //! Seconds to wait after loading, before playing and before running any
+  //! --script (--wait-autoplay, formerly --wait)
   int waitAfterLoad = 0;
+
+  //! Seconds to wait before loading the documents (--wait-load)
+  int waitBeforeLoad = 0;
 
   //! Complete list of arguments passed to parse
   QStringList arguments;
