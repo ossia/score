@@ -68,7 +68,7 @@ int64_t HubAction::hostTime(const ossia::audio_tick_state& st) noexcept
 
 ossia::sync::tick_info HubAction::info(const ossia::audio_tick_state& st) const noexcept
 {
-  return {m_tickHost, int(st.frames), double(m_rate)};
+  return {m_tickHost, int(st.frames), double(m_rate), m_paused};
 }
 
 void HubAction::audioIn(const ossia::audio_tick_state& st) noexcept
@@ -116,6 +116,7 @@ void HubAction::audioOut(const ossia::audio_tick_state& st, ossia::time_interval
 
 void HubAction::startTick(const ossia::audio_tick_state& st)
 {
+  m_paused = true;
   audioIn(st);
 }
 
@@ -126,7 +127,8 @@ void HubAction::endTick(const ossia::audio_tick_state& st)
 
 void HubAction::beforeTick(const ossia::audio_tick_state& st, ossia::time_interval&)
 {
-  startTick(st);
+  m_paused = false;
+  audioIn(st);
 }
 
 void HubAction::afterTick(const ossia::audio_tick_state& st, ossia::time_interval& root)

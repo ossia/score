@@ -74,6 +74,7 @@ private:
   ossia::sync::seqlock<Snapshot> m_snapshot;
   int64_t m_tickHost{};
   int m_rate{48000};
+  bool m_paused{};
   int64_t m_snapshots{};
 };
 }
