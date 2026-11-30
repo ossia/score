@@ -1052,6 +1052,32 @@ TEST_CASE("an exact tempo change of a wrapping source keeps the phase", "[sync][
   CHECK(worst < 0.003);
 }
 
+TEST_CASE("a clock that goes quiet is followed for the dead reckoning time, then not at all", "[sync][follow]")
+{
+  follow_rig r;
+  const double dt = 512. / 48000.;
+  int k = 0;
+  for(; k < 200; k++)
+    r.step(seconds_source(10. + r.now, int64_t(r.now * s_to_ns)), dt);
+  REQUIRE(r.rate() == Catch::Approx(1.).margin(0.01));
+  const auto last = seconds_source(10. + r.now, int64_t(r.now * s_to_ns));
+  const double quiet_at = r.now;
+  double first_still = -1.;
+  for(; k < 600; k++)
+  {
+    r.step(last, dt);
+    const double since = r.now - quiet_at;
+    if(since < 2.2)
+      CHECK(r.rate() > 0.9);
+    if(first_still < 0. && r.rate() == 0.)
+      first_still = since;
+  }
+  CAPTURE(first_still);
+  // Stale after a quarter of a second, then two seconds of dead reckoning
+  CHECK(first_still > 2.2);
+  CHECK(first_still < 2.3);
+}
+
 TEST_CASE("two followers on one interval: the first one drives it", "[sync][follow]")
 {
   follow_rig r{jump_at(0.25)};
