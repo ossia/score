@@ -319,15 +319,11 @@ constexpr bool isIdentChar(char c) noexcept
   return isIdentStart(c) || (c >= '0' && c <= '9');
 }
 
-QByteArray renameIdentifiers(
-    const QByteArray& src, const ossia::hash_set<std::string_view>& names,
-    std::string_view prefix)
+template <typename Visit>
+void visitTokens(const QByteArray& src, Visit&& visit)
 {
-  QByteArray out;
   const qsizetype n = src.size();
   const char* const s = src.constData();
-  qsizetype copied = 0; // src[copied, i) still has to be appended to out
-  bool renamed = false;
 
   for(qsizetype i = 0; i < n;)
   {
@@ -386,30 +382,162 @@ QByteArray renameIdentifiers(
           continue;
         }
       }
-      if(names.contains(tok))
-      {
-        if(!renamed)
-        {
-          out.reserve(n + 64);
-          renamed = true;
-        }
-        out.append(s + copied, b - copied);
-        out.append(prefix.data(), prefix.size());
-        out.append(tok.data(), tok.size());
-        copied = i;
-      }
+      visit(tok, b);
     }
-    else
+    else if(c == ' ' || c == '\t' || c == '\r' || c == '\n')
     {
       ++i;
     }
+    else
+    {
+      visit(std::string_view{s + i, 1}, i);
+      ++i;
+    }
   }
+}
+
+template <typename Rename>
+QByteArray
+renameIdentifiers(const QByteArray& src, Rename&& rename, std::string_view prefix)
+{
+  QByteArray out;
+  const char* const s = src.constData();
+  qsizetype copied = 0;
+  bool renamed = false;
+
+  visitTokens(src, [&](std::string_view tok, qsizetype b) {
+    if(!isIdentStart(tok[0]) || !rename(tok, b))
+      return;
+    if(!renamed)
+    {
+      out.reserve(src.size() + 64);
+      renamed = true;
+    }
+    out.append(s + copied, b - copied);
+    out.append(prefix.data(), prefix.size());
+    out.append(tok.data(), tok.size());
+    copied = b + qsizetype(tok.size());
+  });
 
   if(!renamed)
     return src;
-  out.append(s + copied, n - copied);
+  out.append(s + copied, src.size() - copied);
   return out;
 }
+
+QByteArray renameIdentifiers(
+    const QByteArray& src, const ossia::hash_set<std::string_view>& names,
+    std::string_view prefix)
+{
+  return renameIdentifiers(
+      src, [&](std::string_view tok, qsizetype) { return names.contains(tok); }, prefix);
+}
+
+const ossia::hash_set<std::string_view>& spirvCrossGlslRenamedNames()
+{
+  static const ossia::hash_set<std::string_view> names{
+      "abs", "acos", "acosh", "all", "any", "asin", "asinh", "atan", "atanh",
+      "atomicAdd", "atomicCompSwap", "atomicCounter", "atomicCounterDecrement",
+      "atomicCounterIncrement", "atomicExchange", "atomicMax", "atomicMin", "atomicOr",
+      "atomicXor", "bitCount", "bitfieldExtract", "bitfieldInsert", "bitfieldReverse",
+      "ceil", "cos", "cosh", "cross", "degrees", "dFdx", "dFdxCoarse", "dFdxFine",
+      "dFdy", "dFdyCoarse", "dFdyFine", "distance", "dot", "EmitStreamVertex",
+      "EmitVertex", "EndPrimitive", "EndStreamPrimitive", "equal", "exp", "exp2",
+      "faceforward", "findLSB", "findMSB", "float16BitsToInt16", "float16BitsToUint16",
+      "floatBitsToInt", "floatBitsToUint", "floor", "fma", "fract", "frexp", "fwidth",
+      "fwidthCoarse", "fwidthFine", "greaterThan", "greaterThanEqual",
+      "groupMemoryBarrier", "imageAtomicAdd", "imageAtomicAnd", "imageAtomicCompSwap",
+      "imageAtomicExchange", "imageAtomicMax", "imageAtomicMin", "imageAtomicOr",
+      "imageAtomicXor", "imageLoad", "imageSamples", "imageSize", "imageStore",
+      "imulExtended", "int16BitsToFloat16", "intBitsToFloat", "interpolateAtOffset",
+      "interpolateAtCentroid", "interpolateAtSample", "inverse", "inversesqrt", "isinf",
+      "isnan", "ldexp", "length", "lessThan", "lessThanEqual", "log", "log2",
+      "matrixCompMult", "max", "memoryBarrier", "memoryBarrierAtomicCounter",
+      "memoryBarrierBuffer", "memoryBarrierImage", "memoryBarrierShared", "min", "mix",
+      "mod", "modf", "noise", "noise1", "noise2", "noise3", "noise4", "normalize", "not",
+      "notEqual", "outerProduct", "packDouble2x32", "packHalf2x16", "packInt2x16",
+      "packInt4x16", "packSnorm2x16", "packSnorm4x8", "packUint2x16", "packUint4x16",
+      "packUnorm2x16", "packUnorm4x8", "pow", "radians", "reflect", "refract", "round",
+      "roundEven", "sign", "sin", "sinh", "smoothstep", "sqrt", "step", "tan", "tanh",
+      "texelFetch", "texelFetchOffset", "texture", "textureGather",
+      "textureGatherOffset", "textureGatherOffsets", "textureGrad", "textureGradOffset",
+      "textureLod", "textureLodOffset", "textureOffset", "textureProj",
+      "textureProjGrad", "textureProjGradOffset", "textureProjLod",
+      "textureProjLodOffset", "textureProjOffset", "textureQueryLevels",
+      "textureQueryLod", "textureSamples", "textureSize", "transpose", "trunc",
+      "uaddCarry", "uint16BitsToFloat16", "uintBitsToFloat", "umulExtended",
+      "unpackDouble2x32", "unpackHalf2x16", "unpackInt2x16", "unpackInt4x16",
+      "unpackSnorm2x16", "unpackSnorm4x8", "unpackUint2x16", "unpackUint4x16",
+      "unpackUnorm2x16", "unpackUnorm4x8", "usubBorrow", "packed"};
+  return names;
+}
+
+ossia::hash_map<std::string_view, qsizetype>
+globalSpirvCrossRenamedDeclarations(const QByteArray& src)
+{
+  ossia::hash_map<std::string_view, qsizetype> first;
+  int braces = 0;
+  int parens = 0;
+  bool blockStatement = false;
+  bool inBlock = false;
+  std::string_view prev;
+  std::string_view candidate;
+  qsizetype candidateAt = -1;
+
+  visitTokens(src, [&](std::string_view tok, qsizetype b) {
+    if(candidateAt >= 0 && (tok == ";" || tok == "=" || tok == "[" || tok == ","))
+      first.emplace(candidate, candidateAt);
+    candidateAt = -1;
+
+    const char c = tok[0];
+    if(isIdentStart(c))
+    {
+      const bool declarationScope
+          = parens == 0 && (braces == 0 || (braces == 1 && inBlock));
+      if(declarationScope && !prev.empty() && isIdentStart(prev[0])
+         && spirvCrossGlslRenamedNames().contains(tok))
+      {
+        candidate = tok;
+        candidateAt = b;
+      }
+      if(braces == 0 && (tok == "uniform" || tok == "buffer"))
+        blockStatement = true;
+    }
+    else if(c == '(')
+      ++parens;
+    else if(c == ')')
+      --parens;
+    else if(c == '{')
+    {
+      if(braces == 0)
+        inBlock = blockStatement;
+      ++braces;
+    }
+    else if(c == '}')
+    {
+      if(--braces == 0)
+        inBlock = false;
+    }
+    else if(c == ';' && braces == 0)
+      blockStatement = false;
+    prev = tok;
+  });
+  return first;
+}
+}
+
+QByteArray renameGlslBuiltinShadows(const QByteArray& src)
+{
+  const auto declared = globalSpirvCrossRenamedDeclarations(src);
+  if(declared.empty())
+    return src;
+  return renameIdentifiers(
+      src,
+      [&](std::string_view tok, qsizetype b) {
+        auto it = declared.find(tok);
+        return it != declared.end() && b >= it->second;
+      },
+      "isf_glsl_");
 }
 
 QByteArray renameHlslReservedIdentifiers(const QByteArray& src)
@@ -432,7 +560,7 @@ QByteArray renameReservedIdentifiers(const QByteArray& src, GraphicsApi api)
   switch(api)
   {
     case GraphicsApi::OpenGL:
-      return renameGlslReservedIdentifiers(src);
+      return renameGlslReservedIdentifiers(renameGlslBuiltinShadows(src));
     case GraphicsApi::D3D11:
     case GraphicsApi::D3D12:
       return renameHlslReservedIdentifiers(src);
