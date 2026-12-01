@@ -139,6 +139,14 @@ modules:
       - modules/gsl.yaml
       - modules/nlohmann-json.yaml
 
+      # Essentia's source must be staged before the offline build.
+      - type: archive
+        url: https://codeload.github.com/ossia/essentia/tar.gz/81ad68897f0ff5bd5989c4be83ad222c23de8b85
+        dest-filename: essentia.tar.gz
+        sha256: c281ced7d12ce5cca48821a7c7a93ff09755565f7f75ea0b50f5598b9667be49
+        dest: flatpak-essentia-deps/essentia
+        strip-components: 1
+
       - type: script
         dest-filename: run
         commands:
@@ -171,6 +179,7 @@ modules:
       # source overrides bypass the extension dependency download steps.
       - -DFETCHCONTENT_SOURCE_DIR_GSL=/run/build/ossia-score/flatpak-onnx-deps/gsl
       - -DFETCHCONTENT_SOURCE_DIR_NLOHMANN_JSON=/run/build/ossia-score/flatpak-onnx-deps/nlohmann_json
+      - -DSCORE_ESSENTIA_SOURCE_DIR=/run/build/ossia-score/flatpak-essentia-deps/essentia
 
     post-install:
       - install -Dm755 /usr/lib/sdk/llvm22/lib/libLLVM.so.22.1 "${FLATPAK_DEST}/lib/"
