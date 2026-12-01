@@ -172,7 +172,7 @@ public:
       params.fix->push_value(data.fix.mode > 1);
       params.fix_mode->push_value(std::string(mode_str[data.fix.mode]));
 
-      params.satellites->push_value(data.satellites_visible);
+      params.satellites->push_value(int(data.satellites_visible));
       if(TIME_SET == (TIME_SET & data.set))
       {
         const auto time = data.fix.time.tv_sec + 1e-9 * data.fix.time.tv_nsec;
