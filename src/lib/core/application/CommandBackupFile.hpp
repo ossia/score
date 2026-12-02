@@ -50,6 +50,10 @@ private:
 
   //! Writes the current buffers to disk.
   void commit();
+  //! After a push: adds the command to the file instead of writing them all.
+  void append();
+  //! Where the commands that can be undone end in the file; 0: not known.
+  qint64 m_undoEnd{0};
 
   const score::CommandStack& m_stack;
   CommandStackBackup m_backup;
