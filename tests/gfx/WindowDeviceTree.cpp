@@ -103,7 +103,7 @@ TEST_CASE("Window device parameter tree", "[gfx][window][device]")
   std::string keyText;
   int releaseCode{-1};
   ossia::vec2f posParamAfterMove{};
-  ossia::vec2f clipAfterMove{9.f, 9.f}, glAfterMove{9.f, 9.f};
+  ossia::vec2f clipAfterMove{9.f, 9.f}, glAfterMove{9.f, 9.f}, renderAfterMove{-1.f, -1.f};
   std::vector<ossia::value> pointsAfterMove, pointsAfterPress, pointsAfterRelease;
   bool historyIsTexture{};
 
@@ -136,7 +136,7 @@ TEST_CASE("Window device parameter tree", "[gfx][window][device]")
     // The published address surface.
     for(const char* p :
         {"/screen", "/position", "/size", "/rendersize", "/fullscreen", "/fps",
-         "/cursor/scaled", "/cursor/gl", "/cursor/clip", "/cursor/absolute",
+         "/cursor/scaled", "/cursor/gl", "/cursor/clip", "/cursor/render", "/cursor/absolute",
          "/cursor/visible", "/touch/points", "/touch/history",
          "/tablet/scaled", "/tablet/absolute", "/tablet/z", "/tablet/pressure",
          "/tablet/tangential", "/tablet/rotation", "/tablet/tilt_x", "/tablet/tilt_y",
@@ -239,6 +239,12 @@ TEST_CASE("Window device parameter tree", "[gfx][window][device]")
         if(auto* v = cur.target<ossia::vec2f>())
           glAfterMove = *v;
       }
+      if(auto* p = param(*d, "/cursor/render"))
+      {
+        const ossia::value cur = p->value();
+        if(auto* v = cur.target<ossia::vec2f>())
+          renderAfterMove = *v;
+      }
       pointsAfterMove = points();
       QMouseEvent press{
           QEvent::MouseButtonPress, at, screen->mapToGlobal(at), Qt::LeftButton,
@@ -268,6 +274,8 @@ TEST_CASE("Window device parameter tree", "[gfx][window][device]")
   CHECK(clipAfterMove[1] == Approx(0.5f).margin(0.02f));
   CHECK(glAfterMove[0] == Approx(0.25f).margin(0.01f));
   CHECK(glAfterMove[1] == Approx(0.75f).margin(0.01f));
+  CHECK(renderAfterMove[0] == Approx(50.f).margin(2.f));
+  CHECK(renderAfterMove[1] == Approx(90.f).margin(2.f));
   auto slot0 = [](const std::vector<ossia::value>& pts) {
     ossia::vec3f r{9.f, 9.f, 9.f};
     if(!pts.empty())
