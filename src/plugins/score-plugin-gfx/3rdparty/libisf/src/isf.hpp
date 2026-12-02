@@ -1299,6 +1299,7 @@ class SCORE_PLUGIN_GFX_EXPORT parser
   std::string m_vertex;
   std::string m_fragment;
   std::string m_geometry_filter;
+  std::string m_isf_body;
 
   // True when parse_raw_raster_pipeline synthesised the `camera` auxiliary
   // rather than the shader declaring its own. Gates the typed accessors: a
@@ -1339,6 +1340,7 @@ private:
   void parse_isf();
   void parse_raw_raster_pipeline();
   void parse_shadertoy();
+  void import_shadertoy(std::string code);
   void parse_glsl_sandbox();
   void parse_geometry_filter();
   void parse_vsa();

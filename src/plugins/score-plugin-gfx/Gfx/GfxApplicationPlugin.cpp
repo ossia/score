@@ -2,8 +2,12 @@
 
 #include <Process/PreviewSettings.hpp>
 
+#include <Gfx/Filter/ShadertoyImport.hpp>
+
 #include <Execution/DocumentPlugin.hpp>
 
+#include <score/actions/ActionManager.hpp>
+#include <score/actions/MenuManager.hpp>
 #include <score/model/Skin.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/SetIcons.hpp>
@@ -12,7 +16,12 @@
 #include <core/document/DocumentModel.hpp>
 
 #include <QAction>
+#include <QMainWindow>
+#include <QMenu>
 #include <QToolBar>
+
+SCORE_DECLARE_ACTION(
+    ImportShadertoy, "Import &Shadertoy shader...", Common, QKeySequence::UnknownKey)
 
 namespace Gfx
 {
@@ -86,6 +95,36 @@ score::GUIElements ApplicationPlugin::makeGUIElements()
 
   e.toolbars.emplace_back(
       bar, StringKey<score::Toolbar>("Graphics"), Qt::TopToolBarArea, 900);
+
+  if(context.mainWindow)
+  {
+    auto* import_act = new QAction{context.mainWindow};
+    score::setHelp(
+        import_act,
+        QObject::tr("Convert the code of a Shadertoy shader into an ISF shader in the "
+                    "user library"));
+    QObject::connect(import_act, &QAction::triggered, import_act, [this] {
+      showShadertoyImportDialog(context.mainWindow);
+    });
+
+    auto& file = context.menus.get().at(score::Menus::File());
+    QAction* before = nullptr;
+    const auto existing = file.menu()->actions();
+    for(int i = existing.size() - 1; i >= 0; --i)
+    {
+      if(existing[i]->isSeparator())
+      {
+        before = existing[i];
+        break;
+      }
+    }
+    if(before)
+      file.menu()->insertAction(before, import_act);
+    else
+      file.menu()->addAction(import_act);
+
+    e.actions.add<Actions::ImportShadertoy>(import_act);
+  }
 
   return e;
 }

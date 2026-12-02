@@ -6969,89 +6969,224 @@ void parser::parse_raw_raster_pipeline()
   validate_attribute_types(m_desc);
 }
 
-void parser::parse_shadertoy()
+static bool isf_has_identifier(std::string_view text, std::string_view id) noexcept
 {
-  /* Shadertoy uniforms mapping:
-  uniform vec3 iResolution;           // viewport resolution (in pixels)
-  uniform float iTime;                // shader playback time (in seconds)
-  uniform float iTimeDelta;           // render time (in seconds)
-  uniform int iFrame;                 // shader playback frame
-  uniform float iChannelTime[4];      // channel playback time (in seconds)
-  uniform vec3 iChannelResolution[4]; // channel resolution (in pixels)
-  uniform vec4 iMouse;                // mouse pixel coords. xy: current (if MLB down), zw: click
-  uniform samplerXX iChannel0..3;     // input channel. XX = 2D/Cube
-  uniform vec4 iDate;                 // (year, month, day, time in seconds)
-  uniform float iSampleRate;          // sound sample rate (i.e., 44100)
-  */
-
+  for(std::size_t hit = text.find(id); hit != std::string_view::npos;
+      hit = text.find(id, hit + 1))
   {
-    m_fragment = GLSL45.versionPrelude;
-    m_fragment += GLSL45.fragmentPrelude;
-    m_fragment += GLSL45.defaultUniforms;
-    m_fragment += GLSL45.defaultFunctions;
+    const bool starts_word = hit == 0 || !isf_is_ident_char(text[hit - 1]);
+    const bool ends_word
+        = hit + id.size() == text.size() || !isf_is_ident_char(text[hit + id.size()]);
+    if(starts_word && ends_word)
+      return true;
+  }
+  return false;
+}
 
-    // Add Shadertoy compatibility layer
-    m_fragment += R"_(
-// Shadertoy compatibility uniforms
-#define iResolution vec3(RENDERSIZE, 1.0)
+static void isf_shadertoy_image_reads(std::string& src, const descriptor& d)
+{
+  std::vector<std::string> names;
+  for(const auto& in : d.inputs)
+    if(auto* img = ossia::get_if<image_input>(&in.data))
+      if(img->dimensions == 2 && !img->is_array)
+        names.push_back(in.name);
+  if(names.empty())
+    return;
+
+  for(std::size_t hit = src.find("sampler2D"); hit != std::string::npos;
+      hit = src.find("sampler2D", hit + 1))
+  {
+    if(hit > 0 && isf_is_ident_char(src[hit - 1]))
+      continue;
+    std::size_t a = hit + std::string_view{"sampler2D"}.size();
+    if(a >= src.size() || !std::isspace((unsigned char)src[a]))
+      continue;
+    while(a < src.size() && std::isspace((unsigned char)src[a]))
+      a++;
+    std::size_t b = a;
+    while(b < src.size() && isf_is_ident_char(src[b]))
+      b++;
+    if(b > a)
+      names.push_back(src.substr(a, b - a));
+  }
+
+  static constexpr std::string_view funcs[] = {"texture", "textureLod", "texelFetch"};
+  const auto skip_ws = [&](std::size_t i) {
+    while(i < src.size() && std::isspace((unsigned char)src[i]))
+      i++;
+    return i;
+  };
+  const auto arg_end = [&](std::size_t i) -> std::size_t {
+    int depth = 0;
+    for(; i < src.size(); i++)
+    {
+      const char c = src[i];
+      if(c == '(' || c == '[')
+        depth++;
+      else if(c == ')' || c == ']')
+      {
+        if(depth == 0)
+          return i;
+        depth--;
+      }
+      else if(c == ',' && depth == 0)
+        return i;
+    }
+    return std::string::npos;
+  };
+  const auto trimmed = [&](std::size_t a, std::size_t b) {
+    a = skip_ws(a);
+    while(b > a && std::isspace((unsigned char)src[b - 1]))
+      b--;
+    return src.substr(a, b - a);
+  };
+
+  for(std::size_t p = 0; p < src.size();)
+  {
+    if(!isf_is_ident_char(src[p]) || (p > 0 && isf_is_ident_char(src[p - 1])))
+    {
+      p++;
+      continue;
+    }
+    std::size_t e = p;
+    while(e < src.size() && isf_is_ident_char(src[e]))
+      e++;
+    const std::string_view word(src.data() + p, e - p);
+    const auto* f = std::find(std::begin(funcs), std::end(funcs), word);
+    if(f == std::end(funcs))
+    {
+      p = e;
+      continue;
+    }
+    std::size_t a = skip_ws(e);
+    if(a >= src.size() || src[a] != '(')
+    {
+      p = e;
+      continue;
+    }
+    a = skip_ws(a + 1);
+    std::size_t b = a;
+    while(b < src.size() && isf_is_ident_char(src[b]))
+      b++;
+    const std::string name = src.substr(a, b - a);
+    const std::size_t comma = skip_ws(b);
+    if(std::find(names.begin(), names.end(), name) == names.end()
+       || comma >= src.size() || src[comma] != ',')
+    {
+      p = e;
+      continue;
+    }
+
+    std::vector<std::string> args;
+    std::size_t close = std::string::npos;
+    for(std::size_t c0 = comma + 1;;)
+    {
+      const std::size_t c1 = arg_end(c0);
+      if(c1 == std::string::npos)
+        break;
+      args.push_back(trimmed(c0, c1));
+      if(src[c1] == ')')
+      {
+        close = c1;
+        break;
+      }
+      c0 = c1 + 1;
+    }
+    if(close == std::string::npos || args.empty())
+    {
+      p = e;
+      continue;
+    }
+
+    std::string macro;
+    std::string tail;
+    if(*f == "texture")
+    {
+      macro = "IMG_NORM_PIXEL";
+    }
+    else if(*f == "textureLod" && args.size() == 2)
+    {
+      macro = "IMG_NORM_PIXEL_LOD";
+      tail = ", " + args[1];
+    }
+    else if(*f == "texelFetch")
+    {
+      macro = "IMG_TEXEL";
+    }
+    else
+    {
+      p = e;
+      continue;
+    }
+
+    const std::string head = macro + "(" + name + ", ";
+    src.replace(p, close + 1 - p, head + args[0] + tail + ")");
+    p += head.size();
+  }
+}
+
+void parser::import_shadertoy(std::string code)
+{
+  if(isf_has_identifier(code, "iMouse"))
+  {
+    input mouse;
+    mouse.name = "iMouseXY";
+    mouse.label = "Mouse";
+    mouse.data = point2d_input{
+        point2d_input::value_type{0., 0.}, point2d_input::value_type{0., 0.},
+        point2d_input::value_type{3840., 2160.}};
+    m_desc.inputs.push_back(std::move(mouse));
+  }
+
+  isf_shadertoy_image_reads(code, m_desc);
+
+  std::string body = R"_(#define iResolution vec3(RENDERSIZE, 1.0)
 #define iTime TIME
 #define iTimeDelta TIMEDELTA
+#define iFrameRate (1.0 / TIMEDELTA)
 #define iFrame FRAMEINDEX
-#define iMouse vec2(0.0, 0.0) // fixme MOUSE
 #define iDate DATE
 #define iSampleRate SAMPLERATE
-
-// For now, we'll use simple defines for channel time/resolution
 #define iChannelTime vec4(TIME, TIME, TIME, TIME)
 #define iChannelResolution mat4(vec4(RENDERSIZE, 1.0, 0.0), vec4(RENDERSIZE, 1.0, 0.0), vec4(RENDERSIZE, 1.0, 0.0), vec4(RENDERSIZE, 1.0, 0.0))
-
-// Compatibility macros for older shaders
 #define iGlobalTime iTime
 #define iGlobalDelta iTimeDelta
 #define iGlobalFrame iFrame
 )_";
-  }
+  if(isf_has_identifier(code, "iMouse"))
+    body += "#define iMouse vec4(iMouseXY, iMouseXY)\n";
+  body += "\n";
+  body += code;
+  body += R"_(
 
-  // Add the original Shadertoy code
-  m_fragment += m_sourceFragment;
-
-  // Add main function wrapper for mainImage
-  {
-    m_fragment += R"_(
-void main(void)
+void main()
 {
-    vec4 fragColor = vec4(0.0);
-    mainImage(fragColor, isf_FragCoord.xy);
-    isf_FragColor = fragColor;
+  vec4 fragColor = vec4(0.0);
+  mainImage(fragColor, gl_FragCoord.xy);
+  gl_FragColor = vec4(fragColor.rgb, 1.0);
 }
 )_";
-  }
 
-  // Generate vertex shader
-  {
-    m_vertex = GLSL45.versionPrelude;
-    m_vertex += GLSL45.vertexPrelude;
-    m_vertex += GLSL45.defaultUniforms;
-    m_vertex += GLSL45.vertexInitFunc;
-    m_vertex += GLSL45.vertexDefaultMain;
-  }
+  m_isf_body = std::move(body);
+  m_sourceFragment = write_isf();
+  m_sourceVertex.clear();
+  m_desc = descriptor{};
+  parse_isf();
+}
 
-  // Check if shader uses mainSound or mainVR and add descriptor info
+void parser::parse_shadertoy()
+{
   if(m_sourceFragment.find("vec2 mainSound(") != std::string::npos
      || m_sourceFragment.find("vec2 mainSound (") != std::string::npos)
-  {
-    // This is a sound shader
     m_desc.categories.push_back("Shadertoy Sound");
-  }
 
   if(m_sourceFragment.find("void mainVR(") != std::string::npos
      || m_sourceFragment.find("void mainVR (") != std::string::npos)
-  {
-    // This is a VR shader
     m_desc.categories.push_back("Shadertoy VR");
-  }
 
-  // Add channel inputs to descriptor
+  if(m_desc.categories.empty())
+    m_desc.categories.push_back("Shadertoy");
+
   for(int i = 0; i < 4; ++i)
   {
     input channel_input;
@@ -7062,6 +7197,8 @@ void main(void)
     channel_input.data = image_input{};
     m_desc.inputs.push_back(channel_input);
   }
+
+  import_shadertoy(m_sourceFragment);
 }
 
 // Whole-identifier textual replacement: rewrites `from` into `to` only when
@@ -7330,8 +7467,12 @@ void parser::parse_shadertoy_json(const std::string& json)
                       inp.name = channelName;
                       inp.label = "Channel " + std::to_string(channel);
 
-                      if(inputType == "texture" || inputType == "cubemap"
-                         || inputType == "buffer" || inputType == "video")
+                      if(inputType == "cubemap")
+                      {
+                        inp.data = cubemap_input{};
+                      }
+                      else if(inputType == "texture" || inputType == "buffer"
+                              || inputType == "video")
                       {
                         inp.data = image_input{};
                       }
@@ -7428,66 +7569,10 @@ void parser::parse_shadertoy_json(const std::string& json)
     }
   }
 
-  // Generate ISF-compatible shaders
-  if(!mainImageCode.empty())
-  {
-    // Generate fragment shader with ISF compatibility
-    {
-      // Same preludes as parse_shadertoy(): the compat block below references
-      // TIME / RENDERSIZE / isf_process_uniforms / isf_FragCoord /
-      // isf_FragColor, which these declare.
-      m_fragment = GLSL45.versionPrelude;
-      m_fragment += GLSL45.fragmentPrelude;
-      m_fragment += GLSL45.defaultUniforms;
-      m_fragment += GLSL45.defaultFunctions;
-
-      // Add Shadertoy compatibility layer
-      m_fragment += R"_(
-// Shadertoy compatibility uniforms
-vec3 iResolution  = vec3(RENDERSIZE, 1.0);
-float iTime = TIME;
-float iTimeDelta = TIMEDELTA;
-int iFrame = FRAMEINDEX;
-vec4 iMouse = vec4(0.0, 0.0, 0.0, 0.0); // FIXME MOUSE
-vec4 iDate = DATE;
-float iSampleRate = isf_process_uniforms.SAMPLERATE_;
-
-// For now, we'll use simple defines for channel time/resolution
-vec4 iChannelTime = vec4(TIME, TIME, TIME, TIME);
-mat4 iChannelResolution = mat4(vec4(RENDERSIZE, 1.0, 0.0), vec4(RENDERSIZE, 1.0, 0.0), vec4(RENDERSIZE, 1.0, 0.0), vec4(RENDERSIZE, 1.0, 0.0));
-
-// Compatibility macros for older shaders
-float iGlobalTime = iTime;
-float iGlobalDelta = iTimeDelta;
-int iGlobalFrame = iFrame;
-)_";
-
-      // Add the main Shadertoy code
-      m_fragment += mainImageCode;
-
-      // Add main function wrapper
-      m_fragment += R"_(
-
-void main(void)
-{
-    vec4 fragColor = vec4(0.0);
-    mainImage(fragColor, isf_FragCoord.xy);
-    isf_FragColor = fragColor;
-}
-)_";
-
-      // Generate vertex shader
-      m_vertex = GLSL45.versionPrelude;
-      m_vertex += GLSL45.vertexPrelude;
-      m_vertex += GLSL45.defaultUniforms;
-      m_vertex += GLSL45.vertexInitFunc;
-      m_vertex += GLSL45.vertexDefaultMain;
-    }
-  }
-  else
-  {
+  if(mainImageCode.empty())
     throw invalid_file{"No valid image shader code found in Shadertoy JSON"};
-  }
+
+  import_shadertoy(std::move(mainImageCode));
 }
 
 // Helper function to escape JSON strings
@@ -7566,6 +7651,8 @@ std::string parser::write_isf() const
 
   // Generate ISF JSON header
   oss << "/*\n{\n";
+  if(!m_isf_body.empty())
+    oss << "  \"ISFVSN\": \"2\",\n";
 
   // Add description if present
   if(!m_desc.description.empty())
@@ -8213,7 +8300,11 @@ std::string parser::write_isf() const
   oss << "}\n*/\n\n";
 
   // Add the fragment shader code
-  if(!m_fragment.empty())
+  if(!m_isf_body.empty())
+  {
+    oss << m_isf_body;
+  }
+  else if(!m_fragment.empty())
   {
     oss << m_fragment;
   }
