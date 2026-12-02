@@ -93,7 +93,40 @@ void CommandBackupFile::on_push()
 {
   m_backup.savedUndo.emplace_back(*m_stack.m_undoable.top());
   m_backup.savedRedo.clear();
+#if !defined(__EMSCRIPTEN__)
+  // The file holds the commands before this one: it is added after them.
+  // Writing them all again for each (what commit() does) costs as much as
+  // there are commands: a script that sets 32 values per frame spent a third
+  // of its time here after a few seconds.
+  if(m_undoEnd > 0
+     && m_backup.savedUndo.size() == std::size_t(m_stack.m_undoable.size())
+     && m_stack.m_redoable.empty())
+  {
+    append();
+    return;
+  }
+#endif
   commit();
+}
+
+void CommandBackupFile::append()
+{
+#if !defined(__EMSCRIPTEN__)
+  // [count][commands that can be undone][count][those that can be redone]
+  // [delimiter]: the new command goes over the old end, an empty second
+  // list and the delimiter after it, and the first count is corrected.
+  DataStream::Serializer ser(&m_file);
+  m_file.seek(m_undoEnd);
+  ser.readFrom(m_backup.savedUndo.back());
+  m_undoEnd = m_file.pos();
+  ser.stream() << (int32_t)0;
+  ser.insertDelimiter();
+  const qint64 end = m_file.pos();
+  m_file.seek(0);
+  ser.stream() << (int32_t)m_backup.savedUndo.size();
+  m_file.resize(end);
+  m_file.flush();
+#endif
 }
 
 void CommandBackupFile::on_undo()
@@ -130,23 +163,23 @@ void CommandBackupFile::commit()
     m_backup = CommandStackBackup{m_stack};
 
   // The layout of DataStreamReader::read(const CommandStack&).
-  auto write = [this](DataStream::Serializer& ser) {
-    ser.readFrom(m_backup.savedUndo);
-    ser.readFrom(m_backup.savedRedo);
-    ser.insertDelimiter();
-  };
-
 #if defined(__EMSCRIPTEN__)
   QByteArray buf;
   DataStream::Serializer ser(&buf);
-  write(ser);
+  ser.readFrom(m_backup.savedUndo);
+  ser.readFrom(m_backup.savedRedo);
+  ser.insertDelimiter();
   QSettings{}.setValue(m_key, buf);
 #else
   m_file.resize(0);
   m_file.reset();
 
   DataStream::Serializer ser(&m_file);
-  write(ser);
+  ser.readFrom(m_backup.savedUndo);
+  // (Where a pushed command is added: see append().)
+  m_undoEnd = m_file.pos();
+  ser.readFrom(m_backup.savedRedo);
+  ser.insertDelimiter();
 
   m_file.flush();
 #endif
