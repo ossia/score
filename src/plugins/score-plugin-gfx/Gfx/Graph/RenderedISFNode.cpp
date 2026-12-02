@@ -160,6 +160,11 @@ static bool hasPersistentPass(const ossia::small_vector<PassOutput, 1>& passSamp
   });
 }
 
+static bool passIsSampled(const isf::descriptor& d, int pass) noexcept
+{
+  return pass >= (int)d.passes.size() || !d.passes[pass].target.empty();
+}
+
 std::vector<Sampler> RenderedISFNode::allSamplers(
     ossia::small_vector<PassOutput, 1>& passSamplers, int readerPass,
     int frameParity) const noexcept
@@ -176,6 +181,8 @@ std::vector<Sampler> RenderedISFNode::allSamplers(
   // Pass samplers. For a non-persistent pass both textures are the same one.
   for(int k = 0; k < (int)passSamplers.size(); k++)
   {
+    if(!passIsSampled(n.descriptor(), k))
+      continue;
     if(auto p = ossia::get_if<PersistSampler>(&passSamplers[k]))
     {
       if(p->sampler)
@@ -676,7 +683,7 @@ void RenderedISFNode::initPasses(
   }
 
   // Lazily compute the storage-binding offset now that pass-samplers are
-  // known. Each PersistSampler entry in passes.samplers consumes one sampler
+  // known. Each PersistSampler entry of a pass with a TARGET consumes one sampler
   // binding in the shader reflection (input_samplers + audio_samplers +
   // pass_samplers). Only do this once per node lifetime — m_firstStorageBinding
   // stays >= 0 on subsequent edges, but ensureStorageResources is idempotent
@@ -684,8 +691,9 @@ void RenderedISFNode::initPasses(
   if(m_firstStorageBinding < 0)
   {
     int passSamplerCount = 0;
-    for(auto& s : passes.samplers)
-      if(ossia::get_if<PersistSampler>(&s))
+    for(int k = 0; k < (int)passes.samplers.size(); k++)
+      if(ossia::get_if<PersistSampler>(&passes.samplers[k])
+         && passIsSampled(n.descriptor(), k))
         passSamplerCount++;
 
     m_firstSamplerBinding = 3 + graphicsStorageImageBindingCount(n.descriptor());
