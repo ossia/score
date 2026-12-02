@@ -2281,6 +2281,33 @@ static auto check_value_greater(std::optional<T>& min, std::optional<T>& max)
   check_value_greater(*min, *max);
 }
 
+static void clamp_default(double& def, double min, double max)
+{
+  if(def < min)
+    def = min;
+  if(def > max)
+    def = max;
+}
+
+template <std::size_t N>
+static void clamp_default(
+    std::array<double, N>& def, const std::array<double, N>& min,
+    const std::array<double, N>& max)
+{
+  for(std::size_t i = 0; i < N; i++)
+    clamp_default(def[i], min[i], max[i]);
+}
+
+template <typename T>
+static void clamp_default(
+    std::optional<T>& def, const std::optional<T>& min, const std::optional<T>& max)
+{
+  if(!def)
+    def = min;
+  else
+    clamp_default(*def, *min, *max);
+}
+
 template <typename Input_T>
   requires Input_T::has_minmax::value
 static void parse_input(Input_T& inp, const sajson::value& v)
@@ -2388,11 +2415,7 @@ static void parse_input(Input_T& inp, const sajson::value& v)
     }
   }
 
-  if(inp.def < inp.min)
-    inp.def = inp.min;
-
-  if(inp.def > inp.max)
-    inp.def = inp.max;
+  clamp_default(inp.def, inp.min, inp.max);
 }
 
 template <typename Input_T>
