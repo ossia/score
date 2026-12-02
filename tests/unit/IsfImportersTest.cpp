@@ -756,6 +756,48 @@ void main() { isf_FragColor = cWithAll + cDefOnly + cNothing; }
   CHECK((*nothing->max)[0] == Approx(1.));
 }
 
+TEST_CASE(
+    "point2D and colour inputs: an out-of-range DEFAULT is clamped per component",
+    "[isf][float_input][point2d][color]")
+{
+  const std::string src = R"_(/*{
+  "INPUTS": [
+    { "NAME": "a", "TYPE": "point2D", "MIN": [0, 0], "MAX": [10, 2], "DEFAULT": [5, 3] },
+    { "NAME": "b", "TYPE": "point2D", "MIN": [0, 0], "MAX": [1, 1],
+      "DEFAULT": [-1, 0.5] },
+    { "NAME": "c", "TYPE": "point2D", "MIN": [0, 0], "MAX": [1, 1] },
+    { "NAME": "d", "TYPE": "color", "MIN": [0, 0, 0, 0], "MAX": [1, 1, 1, 1],
+      "DEFAULT": [0.5, 2, -1, 1] }
+  ]
+}*/
+void main() { isf_FragColor = vec4(a + b + c, 0., 1.) + d; }
+)_";
+  parser p{{}, src, 450, parser::ShaderType::ISF};
+  const auto d = p.data();
+  REQUIRE(d.inputs.size() == 4);
+
+  const auto point = [&](int i) {
+    auto* in = ossia::get_if<isf::point2d_input>(&d.inputs[i].data);
+    REQUIRE(in);
+    REQUIRE(in->def);
+    return *in->def;
+  };
+  CHECK(point(0)[0] == Approx(5.));
+  CHECK(point(0)[1] == Approx(2.));
+  CHECK(point(1)[0] == Approx(0.));
+  CHECK(point(1)[1] == Approx(0.5));
+  CHECK(point(2)[0] == Approx(0.));
+  CHECK(point(2)[1] == Approx(0.));
+
+  auto* colour = ossia::get_if<isf::color_input>(&d.inputs[3].data);
+  REQUIRE(colour);
+  REQUIRE(colour->def);
+  CHECK((*colour->def)[0] == Approx(0.5));
+  CHECK((*colour->def)[1] == Approx(1.));
+  CHECK((*colour->def)[2] == Approx(0.));
+  CHECK((*colour->def)[3] == Approx(1.));
+}
+
 //---------------------------------------------------------------------------
 // Robustness / error paths
 //---------------------------------------------------------------------------
