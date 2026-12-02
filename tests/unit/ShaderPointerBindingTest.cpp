@@ -54,9 +54,10 @@ void main() {
 constexpr const char* kIsf = R"_(/*{
   "ISFVSN": "2",
   "INPUTS": [ { "NAME": "touch", "TYPE": "image" },
-              { "NAME": "mouse", "TYPE": "point2D" } ]
+              { "NAME": "mouse", "TYPE": "point2D" },
+              { "NAME": "iMouse", "TYPE": "point2D" } ]
 }*/
-void main() { gl_FragColor = IMG_NORM_PIXEL(touch, mouse); }
+void main() { gl_FragColor = IMG_NORM_PIXEL(touch, mouse + iMouse / RENDERSIZE); }
 )_";
 
 QString writeShader(const QTemporaryDir& dir, const char* name, const char* text)
@@ -147,6 +148,7 @@ TEST_CASE(
     auto* isf = make<Gfx::Filter::Model>(ctx, *doc, isfPath);
     REQUIRE(isf);
     CHECK(address(*isf, "mouse") == "Win:/cursor/gl");
+    CHECK(address(*isf, "iMouse") == "Win:/cursor/render");
     CHECK(address(*isf, "touch") == "Win:/touch/history");
     checkTouchTarget(*isf);
   });
