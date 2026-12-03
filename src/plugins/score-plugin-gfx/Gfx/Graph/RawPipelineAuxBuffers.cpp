@@ -12,6 +12,7 @@
 #include <QDebug>
 
 #include <algorithm>
+#include <limits>
 #include <vector>
 
 namespace score::gfx
@@ -76,6 +77,44 @@ static bool followBorrowedRange(
   return false;
 }
 
+// The buffer an entry is given for `sz` bytes its geometry carries on the CPU,
+// of the kind the shader declares, with the bytes in it. A uniform buffer
+// binding has to cover the block the stages declare: published short, the
+// block is completed with zeros. nullptr when the device refuses the buffer.
+static QRhiBuffer* uploadCpuAuxiliary(
+    QRhi& rhi, QRhiResourceUpdateBatch& res, const RawPipelineAuxBuffer& aux,
+    QRhiBuffer* reuse, const char* src, int64_t sz)
+{
+  // Usage flag must match the aux kind — binding a StorageBuffer-only buffer
+  // as a uniform block (or vice versa) is rejected by the Vulkan validation
+  // layer.
+  const auto usage = aux.is_uniform ? QRhiBuffer::UniformBuffer : QRhiBuffer::StorageBuffer;
+  const auto type = bufferTypeFor(usage);
+  const int64_t whole = aux.is_uniform ? std::max(sz, aux.min_size) : sz;
+  auto* buf = reuse;
+  if(!buf)
+  {
+    buf = rhi.newBuffer(type, usage, whole);
+    buf->setName(QByteArray("RRP_aux_") + aux.name.c_str());
+    if(!buf->create())
+    {
+      qWarning() << "RawRaster: could not create the auxiliary buffer for"
+                 << aux.name.c_str();
+      delete buf;
+      return nullptr;
+    }
+    if(whole > sz)
+      RhiClearBuffer::clearBuffer(rhi, res, buf, 0, (quint32)whole);
+  }
+  // uploadStaticBuffer is only defined for non-Dynamic buffers, and a uniform
+  // block is Dynamic everywhere -- see bufferTypeFor.
+  if(type == QRhiBuffer::Dynamic)
+    res.updateDynamicBuffer(buf, 0, (quint32)sz, src);
+  else
+    res.uploadStaticBuffer(buf, 0, sz, src);
+  return buf;
+}
+
 // A placeholder for an AUXILIARY buffer nothing publishes, so the SRB stays
 // valid. Sized from the LAYOUT (declared_size), rounded up to the 4 bytes
 // RhiClearBuffer (vkCmdFillBuffer) needs.
@@ -99,16 +138,18 @@ void RawPipelineAuxBuffers::createPlaceholder(
       = (std::max<int64_t>(aux.declared_size, aux.is_uniform ? 256 : 16) + 3) & ~int64_t(3);
   auto* dummy = rhi.newBuffer(bufferTypeFor(usage), usage, size);
   dummy->setName(aux.is_uniform ? "RRP_ubo_dummy" : "RRP_aux_dummy");
-  aux.buffer = dummy;
-  aux.size = size;
   aux.owned = true;
   aux.cpu_source = nullptr;
+  // The entry stays without a buffer: an uncreated one is nothing to bind.
   if(!dummy->create())
   {
     qWarning() << "RawRaster: could not create the placeholder buffer for"
                << aux.name.c_str();
+    delete dummy;
     return;
   }
+  aux.buffer = dummy;
+  aux.size = size;
 
   if(!auxPlaceholderZeroFillDisabled())
     RhiClearBuffer::clearBuffer(rhi, res, dummy, 0, (quint32)size);
@@ -137,8 +178,10 @@ void RawPipelineAuxBuffers::createPlaceholder(
 
 void RawPipelineAuxBuffers::init(
     const isf::descriptor& desc, QRhi& rhi, QRhiResourceUpdateBatch& res,
-    const ossia::geometry_spec& geometry, const SizeResolver& resolveSize)
+    const ossia::geometry_spec& geometry, const SizeResolver& resolveSize,
+    int64_t maxStorageBufferSize)
 {
+  unallocated = false;
   // Resolve a buffer for `ssbo` by looking up its name in the first
   // incoming geometry's auxiliary_buffer list. Used for the scene-aware
   // wiring where the upstream ScenePreprocessor publishes scene_lights /
@@ -180,29 +223,11 @@ void RawPipelineAuxBuffers::init(
                        ? std::min<int64_t>(geo_aux->byte_size, cpu->byte_size - off)
                        : cpu->byte_size - off;
       const auto* src = static_cast<const char*>(cpu->raw_data.get()) + off;
-      // Usage flag must match the aux kind — binding a StorageBuffer-
-      // only buffer as a uniform block (or vice versa) is rejected by
-      // the Vulkan validation layer.
-      const auto usage = ssbo.is_uniform ? QRhiBuffer::UniformBuffer
-                                         : QRhiBuffer::StorageBuffer;
-      const auto type = bufferTypeFor(usage);
-      auto* buf = rhi.newBuffer(type, usage, sz);
-      buf->setName(QByteArray("RRP_aux_") + ssbo.name.c_str());
-      if(!buf->create())
-      {
-        qWarning() << "RawRaster: could not create the auxiliary buffer for"
-                   << ssbo.name.c_str();
-        delete buf;
+      auto* buf = uploadCpuAuxiliary(rhi, res, ssbo, nullptr, src, sz);
+      if(!buf)
         return;
-      }
-      // uploadStaticBuffer is only defined for non-Dynamic buffers, and a
-      // uniform block is Dynamic everywhere -- see bufferTypeFor.
-      if(type == QRhiBuffer::Dynamic)
-        res.updateDynamicBuffer(buf, 0, (quint32)sz, src);
-      else
-        res.uploadStaticBuffer(buf, 0, sz, src);
       ssbo.buffer = buf;
-      ssbo.size = sz;
+      ssbo.size = buf->size();
       ssbo.offset = 0;
       ssbo.owned = true;
       ssbo.cpu_source = src;
@@ -285,22 +310,48 @@ void RawPipelineAuxBuffers::init(
 
     if(ssbo.persistent)
     {
-      const int64_t sz = std::max<int64_t>(16, aux_owned_size(aux));
+      // SIZE is the shader's, and can ask for anything: what the device
+      // binds, and what a QRhi buffer size counts, bound it.
+      const int64_t wanted = std::max<int64_t>(16, aux_owned_size(aux));
+      const int64_t most = std::max<int64_t>(
+          16, std::min<int64_t>(
+                  maxStorageBufferSize, std::numeric_limits<quint32>::max())
+                  & ~int64_t(3));
+      int64_t sz = std::min(wanted, most);
+      // Zeroed: the first frame reads <name>_prev before anything wrote it.
       auto alloc = [&](const char* suffix) -> QRhiBuffer* {
         auto* b = rhi.newBuffer(
             QRhiBuffer::Static, QRhiBuffer::StorageBuffer, (quint32)sz);
         b->setName(QByteArray("RRP_persistent_aux_") + aux.name.c_str() + suffix);
         if(!b->create())
-          qWarning() << "RawRaster: could not create the persistent auxiliary buffer"
-                     << aux.name.c_str() << "of" << sz << "bytes";
-        // Zero-initialise so the first frame's readonly _prev reads don't
-        // hit uninitialised memory.
-        std::vector<char> zeros(sz, 0);
-        res.uploadStaticBuffer(b, 0, sz, zeros.data());
+        {
+          delete b;
+          return nullptr;
+        }
+        RhiClearBuffer::clearBuffer(rhi, res, b, 0, (quint32)sz);
         return b;
       };
       ssbo.buffer = alloc("");
-      ssbo.prev_buffer = alloc("_prev");
+      ssbo.prev_buffer = ssbo.buffer ? alloc("_prev") : nullptr;
+      if(sz < wanted || !ssbo.prev_buffer)
+      {
+        // Not the size the shader counts on: its passes would read and write
+        // past the end. Both halves are still bound to something, the least
+        // there is, so that the bindings are those the stages declare.
+        unallocated = true;
+        qWarning() << "RawRaster: the persistent auxiliary buffer" << aux.name.c_str()
+                   << "needs" << wanted
+                   << "bytes and cannot be allocated (this device binds at most"
+                   << most << "bytes, and may refuse less). The shader's passes are"
+                   << "skipped until its size is reduced.";
+        if(!ssbo.prev_buffer)
+        {
+          delete ssbo.buffer;
+          sz = 16;
+          ssbo.buffer = alloc("");
+          ssbo.prev_buffer = alloc("_prev");
+        }
+      }
       ssbo.size = sz;
       ssbo.owned = true;
     }
@@ -323,6 +374,10 @@ bool RawPipelineAuxBuffers::rematch(
   for(std::size_t auxIndex = 0; auxIndex < buffers.size(); auxIndex++)
   {
     auto& aux = buffers[auxIndex];
+    // A PERSISTENT pair is the node's own, as in init(): a buffer of that
+    // name in the geometry does not take the place of one half of it.
+    if(aux.persistent)
+      continue;
     if(auto* geo_aux = mesh.find_auxiliary(aux.name))
     {
       if(ossia::valid_index(geo_aux->buffer, mesh.buffers))
@@ -395,29 +450,26 @@ bool RawPipelineAuxBuffers::rematch(
             if(uploaded && aux.cpu_source == src && aux.cpu_hash == hash)
               continue;
 
-            const auto usage = aux.is_uniform ? QRhiBuffer::UniformBuffer
-                                              : QRhiBuffer::StorageBuffer;
-            const auto type = bufferTypeFor(usage);
-            auto* buf = uploaded ? aux.buffer : nullptr;
-            if(!buf)
+            if(!uploaded)
             {
               if(aux.owned && aux.buffer)
                 renderer.releaseBuffer(aux.buffer);
               else if(aux.buffer)
                 RenderList::dropAdoptedBuffer(rhi, aux.buffer);
-
-              buf = rhi.newBuffer(type, usage, sz);
-              buf->setName(QByteArray("RRP_aux_") + aux.name.c_str());
-              buf->create();
+              aux.buffer = nullptr;
+              aux.cpu_source = nullptr;
+              aux.owned = true;
               recreate = true;
             }
-            if(type == QRhiBuffer::Dynamic)
-              res.updateDynamicBuffer(buf, 0, (quint32)sz, src);
-            else
-              res.uploadStaticBuffer(buf, 0, sz, src);
+            auto* buf = uploadCpuAuxiliary(rhi, res, aux, aux.buffer, src, sz);
+            contentChanged = true;
+            // Refused by the device: the binding pass makes the placeholder
+            // of an entry without a buffer.
+            if(!buf)
+              continue;
 
             aux.buffer = buf;
-            aux.size = sz;
+            aux.size = buf->size();
             aux.offset = 0;
             aux.owned = true;
             aux.cpu_source = src;

@@ -3227,6 +3227,15 @@ if(TARGET score_plugin_gfx)
     LIBS ${QT_PREFIX}::Gui)
 endif()
 
+# The AUXILIARY buffers of a raw pipeline node: sizes, placeholders and what a
+# changed geometry rebinds. Null QRhi backend.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_raw_pipeline_aux_buffers
+    SOURCES RawPipelineAuxBuffersTest.cpp
+    PLUGINS score_plugin_gfx score_lib_process
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
 # LAYER / QUEUE raw raster keys: parsing, generated draw and resolve stages, and
 # the resolve fixtures baked for every backend's language.
 if(TARGET score_plugin_gfx)

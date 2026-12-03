@@ -190,7 +190,8 @@ public:
   /**
    * Makes sure every mesh of @p meshes has a bottom level that is current
    * for frame @p frame, and gives their addresses in @p addresses (0 for a
-   * mesh without triangles, or whose structure could not be made).
+   * mesh without triangles, or whose structure could not be made or is
+   * neither built nor queued in @p builder).
    *
    * Between rtBeginNative and rtEndNative, before builder.record(): records
    * the copies into the staging buffer and queues the builds in @p builder.
@@ -217,7 +218,8 @@ public:
   Deferred deferred() const noexcept { return m_deferred; }
 
   /// Something is left to do in a frame where the scene did not change: a
-  /// build that was put off, a compaction in flight.
+  /// build that was put off, a compaction in flight, room that appeared for
+  /// a mesh the memory budget had refused.
   bool wantsWork() const noexcept;
 
   /// The registry freed the slab of @p stable_id: its bottom level goes, at
@@ -269,6 +271,7 @@ private:
     int kind{};
     bool operator==(const Stamp&) const noexcept = default;
   };
+  static constexpr uint64_t kNotRefused = ~uint64_t(0);
   struct Entry
   {
     Stamp stamp;
@@ -276,6 +279,12 @@ private:
     RtBlasGeometry geometry;
     // The frame the structure was last built or refitted in.
     int64_t currentFrame{-1};
+    // The builder that build or refit was queued in. A structure that is not
+    // built yet is built by whoever records its build: a caller that finds
+    // one queued in another builder in this frame is looking at a build
+    // that was given up (that caller ran, and did not record), and queues it
+    // itself.
+    const RtAccelerationStructureBuilder* queuedIn{};
     // Built once, large enough, not compacted yet: waits for a place in a
     // batch of compactions.
     bool wantsCompaction{};
@@ -289,9 +298,9 @@ private:
     // Which structure `as` is, among those the entry had: a handle value
     // comes back after a structure is destroyed.
     uint64_t serial{};
-    // The memory budget had no room for it when m_stats.evictions was this:
-    // tried again once something was let go of.
-    uint64_t refusedAt{~uint64_t(0)};
+    // The memory budget had no room for it when m_roomSerial was this
+    // (kNotRefused: it was not refused): tried again once room appeared.
+    uint64_t refusedAt{kNotRefused};
   };
   // A query pool the device writes compacted sizes into.
   struct QueryPool
@@ -311,6 +320,9 @@ private:
   void flushDropped(RtRetireQueue& retire);
   void compact(const RtFrameCommands& cmd, int64_t frame, const RtSceneBudget& budget);
   void retryCompaction(Entry& e) noexcept;
+  void roomAppeared() noexcept;
+  void setRefused(Entry& e) noexcept;
+  void clearRefused(Entry& e) noexcept;
 
   RtDevice m_device;
   // Entries do not move: a queued build points at its structure.
@@ -324,6 +336,19 @@ private:
 
   std::shared_ptr<RtAsPool> m_pool;
   uint64_t m_bytes{0}; // storage of the structures of m_entries
+
+  // Moves whenever there is more room under the memory budget than before:
+  // m_bytes went down (a structure dropped, or replaced by its compacted
+  // copy), or the budget went up.
+  uint64_t m_roomSerial{0};
+  // The entries the memory budget refused, and those among them that were
+  // refused before m_roomSerial last moved: not tried again yet.
+  uint32_t m_refused{0};
+  uint32_t m_refusedStale{0};
+  // The frames wantsWork() still reports that room appeared in: every
+  // caller gets one in which to try its refused meshes again, and an entry
+  // nobody lists any more does not keep the callers at work.
+  uint32_t m_roomFrames{0};
 
   // Compactions in flight: the structures whose compacted size was asked
   // for in frame m_batchFrame, in the order of their queries.
@@ -376,6 +401,12 @@ private:
   uint64_t m_budgetTriangles{0};
   uint32_t m_budgetBuilds{0};
   Deferred m_deferred;
+  // The builds every prepare() of the frame m_budgetFrame put off, and those
+  // of the frame before it: the cache serves several callers, each of which
+  // asks wantsWork() before its own prepare() of a frame, and what one of
+  // them left for later is not the last call's to forget.
+  uint32_t m_pendingThisFrame{0};
+  uint32_t m_pendingLastFrame{0};
 
   int64_t m_lastFrame{-1};
   uint64_t m_epoch{1};

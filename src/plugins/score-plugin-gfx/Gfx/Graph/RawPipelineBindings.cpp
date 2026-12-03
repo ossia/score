@@ -173,7 +173,13 @@ void buildRawPipelineBindings(
   for(auto& aux : auxBuffers.buffers)
   {
     if(!aux.buffer)
+    {
       RawPipelineAuxBuffers::createPlaceholder(rhi, res, aux, renderSize);
+      // The binding below keeps the slot the stages declare, and names no
+      // buffer: the node does not run its passes.
+      if(!aux.buffer)
+        auxBuffers.unallocated = true;
+    }
 
     // Persistent ping-pong pair: emit the read-only <name>_prev binding
     // FIRST (binding N), then the writable <name> binding (binding N+1).

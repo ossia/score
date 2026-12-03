@@ -42,7 +42,9 @@ std::vector<VkRayTracingShaderGroupCreateInfoKHR>
 rtShaderGroups(const isf::raytrace_pipeline& rt);
 
 /// The depth the pipeline is created with: what the shader asks for, at most
-/// what the device does.
+/// what the device does. When that is less than the shader asks for, its
+/// stages must have been compiled knowing it
+/// (isf::raytrace_capability_defines): whoever creates the pipeline checks.
 SCORE_PLUGIN_GFX_TEST_EXPORT
 uint32_t rtRecursionDepth(const isf::raytrace_pipeline& rt, const RayTracingCaps& caps) noexcept;
 

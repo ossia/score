@@ -33,7 +33,9 @@ struct RawPipelineUniforms
   //! Creates both buffers and uploads the material block when there is one.
   //! `materialName` / `modelName` are the debug names of the buffers; a null
   //! `modelName` leaves `model` null.
-  void init(
+  //! False when the device refuses one of the buffers: none is kept then,
+  //! and the node has nothing to bind its passes to.
+  [[nodiscard]] bool init(
       QRhi& rhi, QRhiResourceUpdateBatch& res, int materialBytes,
       const char* materialData, const char* materialName, const char* modelName)
   {
@@ -43,7 +45,11 @@ struct RawPipelineUniforms
       material
           = rhi.newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, materialSize);
       material->setName(materialName);
-      SCORE_ASSERT(material->create());
+      if(!material->create())
+      {
+        release();
+        return false;
+      }
       if(materialData)
         res.updateDynamicBuffer(material, 0, materialSize, materialData);
     }
@@ -51,23 +57,31 @@ struct RawPipelineUniforms
     // No model block without a name for it: a ray tracing pipeline's
     // instances carry the transform.
     if(!modelName)
-      return;
+      return true;
     model = rhi.newBuffer(
         QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(float[16]));
     model->setName(modelName);
-    SCORE_ASSERT(model->create());
+    if(!model->create())
+    {
+      release();
+      return false;
+    }
+    return true;
   }
 
   bool hasMaterial() const noexcept { return material && materialSize > 0; }
 
+  // Nothing to upload into after an init() that failed.
   void uploadMaterial(QRhiResourceUpdateBatch& res, const char* data)
   {
-    res.updateDynamicBuffer(material, 0, materialSize, data);
+    if(hasMaterial())
+      res.updateDynamicBuffer(material, 0, materialSize, data);
   }
 
   void uploadModel(QRhiResourceUpdateBatch& res)
   {
-    res.updateDynamicBuffer(model, 0, sizeof(float[16]), modelTransform.matrix);
+    if(model)
+      res.updateDynamicBuffer(model, 0, sizeof(float[16]), modelTransform.matrix);
   }
 
   //! Fills the per-frame fields of the process UBO for a draw into a target of

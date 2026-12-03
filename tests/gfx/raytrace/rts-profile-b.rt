@@ -1,0 +1,50 @@
+/*{
+  "DESCRIPTION": "The other consumer: the same two hit groups in the other order, second (green) then plain (red), and two ray types, so that an instance's shader binding table offset is not the one rts-profile-a.rt needs for the same material.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "vec4" } ],
+  "RAY_TYPES": [ "primary", "unused" ],
+  "MISS": [ "background" ],
+  "HIT_GROUPS": [
+    { "NAME": "second", "CLOSEST_HIT": "green" },
+    { "NAME": "plain", "CLOSEST_HIT": "red" }
+  ]
+}*/
+
+#pragma stage raygen
+void main()
+{
+  vec2 uv = (vec2(gl_LaunchIDEXT.xy) + 0.5) / vec2(gl_LaunchSizeEXT.xy);
+  vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+  mat4 inv = inverse(VIEWPROJECTION_MATRIX);
+  vec4 a = inv * vec4(ndc, 0.25, 1.0);
+  vec4 b = inv * vec4(ndc, 0.75, 1.0);
+  vec3 pa = a.xyz / a.w;
+  vec3 pb = b.xyz / b.w;
+  vec3 eye = CAMERA_POSITION;
+  vec3 dir = normalize(pb - pa);
+  if(dot(dir, pa - eye) < 0.0)
+    dir = -dir;
+  prd = vec4(1.0, 0.0, 1.0, 1.0);
+  traceRayEXT(
+      scene_tlas, gl_RayFlagsNoneEXT, 0xFF, RAY_TYPE_PRIMARY, RAY_TYPE_COUNT,
+      MISS_BACKGROUND, eye, 0.01, dir, 1000.0, PAYLOAD_PRD);
+  imageStore(outputImage, ivec2(gl_LaunchIDEXT.xy), prd);
+}
+
+#pragma stage miss background
+void main()
+{
+  prd = vec4(0.0, 0.0, 0.5, 1.0);
+}
+
+#pragma stage closest_hit red
+void main()
+{
+  prd = vec4(1.0, 0.0, 0.0, 1.0);
+}
+
+#pragma stage closest_hit green
+void main()
+{
+  prd = vec4(0.0, 1.0, 0.0, 1.0);
+}

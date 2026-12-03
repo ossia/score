@@ -516,6 +516,9 @@ private:
     int prev_mesh_count{-1};
     //! copyFromLayout() of the sources of the COPY_FROM of this output.
     uint64_t prev_copy_from{0};
+    //! The dirty_index of the upstream mesh list when the first mesh was
+    //! last made or refreshed from it.
+    int64_t upstream_seen{-1};
     //! Per further mesh: the mesh list its output mesh was copied from, and
     //! that list's dirty_index at the time.
     std::vector<std::pair<const ossia::mesh_list*, int64_t>> mesh_seen;

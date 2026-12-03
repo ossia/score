@@ -77,6 +77,11 @@ public:
   QString m_fragmentS;
   QString m_computeS;
 
+  // The file the shader was read from, when whoever made the node knows it.
+  // A ray tracing pipeline looks there for its stages compiled ahead of time
+  // (Gfx/Graph/rt/RtShaderCompiler.hpp); nothing else reads it.
+  QString m_shaderFile;
+
   int m_cameraInput{-1};
 
   // The size expressions computeTextureSize has compiled, by their WIDTH and

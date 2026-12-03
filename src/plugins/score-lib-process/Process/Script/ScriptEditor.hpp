@@ -28,7 +28,7 @@ public:
   QSize sizeHint() const override { return {800, 300}; }
   QString text() const noexcept;
 
-  void setText(const QString& str);
+  virtual void setText(const QString& str);
   void setError(int line, const QString& str);
   void openInExternalEditor(const QString& editorPath);
   void stopWatchingFile();

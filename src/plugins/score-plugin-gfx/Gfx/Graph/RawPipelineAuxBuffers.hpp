@@ -104,16 +104,26 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT RawPipelineAuxBuffers
   //! then clears the list. rematch() clears it first; follow() appends.
   std::vector<int> rangeChanged;
 
+  //! An entry has no buffer of the size its shader declares (said where it
+  //! happened): init() could not give a PERSISTENT pair its size, or the
+  //! device refused a placeholder. The passes must not run: they would read
+  //! and write past the end of what is bound in its place, or through a
+  //! binding that names no buffer.
+  bool unallocated{false};
+
   //! Evaluates a SIZE expression (see RawPipelineExpressions.hpp).
   using SizeResolver = std::function<int(const std::string& expr, int fallback)>;
 
   //! Appends one entry per descriptor.auxiliary: a PERSISTENT storage block
   //! gets its zeroed pair, any other is looked up by name in the first mesh of
   //! `geometry`. An entry left without a buffer gets its placeholder when the
-  //! bindings are built (createPlaceholder).
+  //! bindings are built (createPlaceholder). `maxStorageBufferSize`: the most
+  //! bytes a storage buffer of the device holds
+  //! (RenderState caps.maxStorageBufferSize).
   void init(
       const isf::descriptor& desc, QRhi& rhi, QRhiResourceUpdateBatch& res,
-      const ossia::geometry_spec& geometry, const SizeResolver& resolveSize);
+      const ossia::geometry_spec& geometry, const SizeResolver& resolveSize,
+      int64_t maxStorageBufferSize);
 
   //! Looks every entry up again in `mesh` after the geometry changed. Returns
   //! true when a binding changed and the passes have to be rebuilt.
@@ -146,7 +156,8 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT RawPipelineAuxBuffers
   void release(QRhi& rhi);
 
   //! A zeroed buffer of the declared size, owned by the entry. The `camera`
-  //! uniform block is seeded with identity matrices and `renderSize`.
+  //! uniform block is seeded with identity matrices and `renderSize`. The
+  //! entry is left without a buffer when the device refuses it.
   static void createPlaceholder(
       QRhi& rhi, QRhiResourceUpdateBatch& res, RawPipelineAuxBuffer& aux,
       QSize renderSize);
