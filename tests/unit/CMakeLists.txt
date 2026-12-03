@@ -2222,7 +2222,19 @@ if(TARGET score_plugin_threedim)
         "${_threedim_src}/PrimitiveCloud/SplatBinary.cpp"
         "${_threedim_src}/PrimitiveCloud/SpzCodec.cpp"
         "${_threedim_src}/PrimitiveCloud/SceneFromCloud.cpp"
-        "${_threedim_src}/PrimitiveCloud/FormatOverride.cpp")
+        "${_threedim_src}/PrimitiveCloud/FormatOverride.cpp"
+      "${_threedim_src}/Vdb/Blosc.cpp" "${_threedim_src}/Vdb/VdbReader.cpp"
+      "${_threedim_src}/Vdb/NanoVdb.cpp" "${_threedim_src}/Vdb/SceneFromVolume.cpp")
+  # The volume readers the Asset Loader calls: NanoVDB's headers, and zlib.
+  set_source_files_properties(
+      "${_threedim_src}/Vdb/NanoVdb.cpp" "${_threedim_src}/Vdb/SceneFromVolume.cpp" "${_threedim_src}/Vdb/VdbReader.cpp"
+      PROPERTIES INCLUDE_DIRECTORIES "${3RDPARTY_FOLDER}/nanovdb")
+  find_package(ZLIB QUIET)
+  if(TARGET ZLIB::ZLIB)
+    list(APPEND _threedim_test_libs ZLIB::ZLIB)
+  elseif(TARGET zlib)
+    list(APPEND _threedim_test_libs zlib)
+  endif()
   endif()
 score_add_test(test_unit_threedim_loaders
     SOURCES

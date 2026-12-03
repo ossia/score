@@ -60,6 +60,7 @@
 #include <Threedim/ScenePreprocessor/Process.hpp>
 #include <Threedim/Noise.hpp>
 #include <Threedim/AssetLoader.hpp>
+#include <Threedim/AssetSequence.hpp>
 #include <Threedim/BufferInfo.hpp>
 #include <Threedim/Camera.hpp>
 #include <Threedim/CameraArray.hpp>
@@ -447,6 +448,7 @@ std::vector<score::InterfaceBase*> score_plugin_threedim::factories(
   oscr::instantiate_fx<Threedim::StrucSynth>(fx, ctx, key);
   oscr::instantiate_fx<Threedim::GeometryLoader>(fx, ctx, key);
   oscr::instantiate_fx<Threedim::AssetLoader>(fx, ctx, key);
+  oscr::instantiate_fx<Threedim::AssetSequence>(fx, ctx, key);
   oscr::instantiate_fx<Threedim::GltfLiveLink>(fx, ctx, key);
   oscr::instantiate_fx<Threedim::BufferInfo>(fx, ctx, key);
   oscr::instantiate_fx<Threedim::TextureInfo>(fx, ctx, key);
