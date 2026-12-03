@@ -211,6 +211,7 @@ set(HDRS
     Gfx/Graph/RhiComputeBarrier.hpp
     Gfx/Graph/RhiTextureReadback.hpp
     Gfx/Graph/RhiClearBuffer.hpp
+    Gfx/Graph/BufferWriteSerial.hpp
     Gfx/Graph/GPUBufferScatter.hpp
     Gfx/Graph/IndirectCountClamp.hpp
     Gfx/Graph/GPUIndexWiden.hpp
@@ -389,6 +390,24 @@ set(HDRS
     Gfx/Graph/decoders/HWVulkan.hpp
     Gfx/Graph/decoders/HWVulkanShared.hpp
     Gfx/Graph/VulkanVideoDevice.hpp
+    Gfx/Graph/rt/RayTracingCaps.hpp
+    Gfx/Graph/rt/RetireQueue.hpp
+    Gfx/Graph/rt/RtAccelerationStructure.hpp
+    Gfx/Graph/rt/RtAsPool.hpp
+    Gfx/Graph/rt/RtBlockLayout.hpp
+    Gfx/Graph/rt/RtBuffer.hpp
+    Gfx/Graph/rt/RtDescriptors.hpp
+    Gfx/Graph/rt/RtError.hpp
+    Gfx/Graph/rt/RtFunctions.hpp
+    Gfx/Graph/rt/RtGpuTimer.hpp
+    Gfx/Graph/rt/RtPipeline.hpp
+    Gfx/Graph/rt/RtPipelineCache.hpp
+    Gfx/Graph/rt/RtQRhi.hpp
+    Gfx/Graph/rt/RtRenderList.hpp
+    Gfx/Graph/rt/RtGpuProfile.hpp
+    Gfx/Graph/rt/RtRetire.hpp
+    Gfx/Graph/rt/RtShaderCompiler.hpp
+    Gfx/Graph/rt/VulkanRayTracingDevice.hpp
     Gfx/Graph/decoders/NV12.hpp
     Gfx/Graph/decoders/NV12ExternalOES.hpp
     Gfx/Graph/decoders/NV16.hpp
@@ -573,6 +592,14 @@ set(SRCS
     Gfx/Graph/RawPipelineInputTextures.cpp
     Gfx/Graph/RawPipelineOutputBlit.cpp
     Gfx/Graph/RenderedRawRasterPipelineNode.cpp
+    Gfx/Graph/rt/RtAccelerationStructure.cpp
+    Gfx/Graph/rt/RtAsPool.cpp
+    Gfx/Graph/rt/RtBlockLayout.cpp
+    Gfx/Graph/rt/RtDescriptors.cpp
+    Gfx/Graph/rt/RtPipeline.cpp
+    Gfx/Graph/rt/RtPipelineCache.cpp
+    Gfx/Graph/rt/RtQRhi.cpp
+    Gfx/Graph/rt/RtShaderCompiler.cpp
     Gfx/Graph/RenderedVSANode.cpp
     Gfx/Graph/GeometryTopology.hpp
     Gfx/Graph/PipelineStateHelpers.hpp
@@ -751,6 +778,59 @@ if(TARGET sh4lt)
       SCORE_HAS_SH4LT
   )
   score_declare_feature(sh4lt)
+endif()
+
+# Vulkan ray tracing. score does not look for Vulkan itself: the headers come
+# through Qt6::Gui (WrapVulkanHeaders -> FindVulkan), so the directory is
+# FindVulkan's Vulkan_INCLUDE_DIR. To build against newer headers than the
+# system ones, configure with -DVulkan_INCLUDE_DIR=<sdk>/include, or with
+# VULKAN_SDK in the environment of the first configure of a build directory.
+# Every target that sees Qt6::Gui then compiles against the same headers.
+#
+# SCORE_HAS_VULKAN_RAYTRACING is defined only when Qt has Vulkan and those
+# headers are Vulkan 1.4 ones (1.4.304, the first 1.4 release, or newer) that
+# declare the KHR ray tracing extensions the code requires. PUBLIC: the device
+# creation code is inline in VulkanVideoDevice.hpp, which tests include too.
+set(SCORE_VULKAN_RAYTRACING_MIN_HEADER 304)
+set(SCORE_HAS_VULKAN_RAYTRACING 0)
+if(QT_FEATURE_vulkan AND Vulkan_INCLUDE_DIR
+   AND EXISTS "${Vulkan_INCLUDE_DIR}/vulkan/vulkan_core.h")
+  file(STRINGS "${Vulkan_INCLUDE_DIR}/vulkan/vulkan_core.h" _score_vk_lines
+       REGEX "^#define VK_(HEADER_VERSION|HEADER_VERSION_COMPLETE|KHR_[A-Z0-9_]+_EXTENSION_NAME) ")
+  set(_score_vk_header 0)
+  set(_score_vk_major 0)
+  set(_score_vk_minor 0)
+  set(_score_vk_missing "")
+  foreach(_l IN LISTS _score_vk_lines)
+    if(_l MATCHES "^#define VK_HEADER_VERSION ([0-9]+)")
+      set(_score_vk_header "${CMAKE_MATCH_1}")
+    elseif(_l MATCHES "^#define VK_HEADER_VERSION_COMPLETE VK_MAKE_API_VERSION\\(0, ([0-9]+), ([0-9]+),")
+      set(_score_vk_major "${CMAKE_MATCH_1}")
+      set(_score_vk_minor "${CMAKE_MATCH_2}")
+    endif()
+  endforeach()
+  foreach(_e ACCELERATION_STRUCTURE RAY_TRACING_PIPELINE RAY_QUERY
+             DEFERRED_HOST_OPERATIONS PIPELINE_LIBRARY
+             RAY_TRACING_MAINTENANCE_1 RAY_TRACING_POSITION_FETCH)
+    if(NOT "${_score_vk_lines}" MATCHES "#define VK_KHR_${_e}_EXTENSION_NAME ")
+      list(APPEND _score_vk_missing "VK_KHR_${_e}")
+    endif()
+  endforeach()
+
+  set(_score_vk_version "${_score_vk_major}.${_score_vk_minor}.${_score_vk_header}")
+  if(_score_vk_version VERSION_GREATER_EQUAL "1.4.${SCORE_VULKAN_RAYTRACING_MIN_HEADER}"
+     AND NOT _score_vk_missing)
+    set(SCORE_HAS_VULKAN_RAYTRACING 1)
+    message(STATUS "score: Vulkan headers ${_score_vk_version} (${Vulkan_INCLUDE_DIR}): ray tracing enabled")
+  else()
+    message(STATUS "score: Vulkan headers ${_score_vk_version} (${Vulkan_INCLUDE_DIR}): ray tracing disabled, needs 1.4.${SCORE_VULKAN_RAYTRACING_MIN_HEADER} or newer (-DVulkan_INCLUDE_DIR=<sdk>/include) ${_score_vk_missing}")
+  endif()
+else()
+  message(STATUS "score: no Vulkan headers through Qt: ray tracing disabled")
+endif()
+if(SCORE_HAS_VULKAN_RAYTRACING)
+  target_compile_definitions(${PROJECT_NAME} PUBLIC SCORE_HAS_VULKAN_RAYTRACING)
+  score_declare_feature(vulkan_raytracing)
 endif()
 
 if(APPLE)
