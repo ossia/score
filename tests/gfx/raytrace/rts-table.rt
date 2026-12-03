@@ -1,0 +1,62 @@
+/*{
+  "DESCRIPTION": "Reads the Scene Preprocessor's per-draw table and vertex streams and writes them out as numbers: row y of the picture is draw y. No ray is traced. A 32-bit word is two pixels: bytes 0 to 2 in the rgb of the first, byte 3 in the red of the second. Words 0 to 11 are the draw's row of scene_rt_draws; then, for each of the three vertices of the draw's first triangle, its position (3 words), normal (3) and texture coordinates (2).",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "AUXILIARY": [
+    { "NAME": "scene_rt_draws", "ACCESS": "read_only",
+      "LAYOUT": [ { "NAME": "words", "TYPE": "uint[]" } ] },
+    { "NAME": "scene_indices", "ACCESS": "read_only",
+      "LAYOUT": [ { "NAME": "data", "TYPE": "uint[]" } ] },
+    { "NAME": "scene_vtx_position", "ACCESS": "read_only",
+      "LAYOUT": [ { "NAME": "data", "TYPE": "vec4[]" } ] },
+    { "NAME": "scene_vtx_normal", "ACCESS": "read_only",
+      "LAYOUT": [ { "NAME": "data", "TYPE": "vec4[]" } ] },
+    { "NAME": "scene_vtx_texcoord0", "ACCESS": "read_only",
+      "LAYOUT": [ { "NAME": "data", "TYPE": "vec2[]" } ] }
+  ]
+}*/
+
+#pragma stage raygen
+uint tableWord(uint draw, uint field)
+{
+  return scene_rt_draws.words[draw * 12u + field];
+}
+
+void main()
+{
+  const uint draw = gl_LaunchIDEXT.y;
+  const uint index = gl_LaunchIDEXT.x / 2u;
+  const bool high = (gl_LaunchIDEXT.x & 1u) != 0u;
+
+  uint value = 0u;
+  // The table is as long as the scene has draws: rows of the picture past
+  // them stay black.
+  if(draw >= uint(scene_rt_draws.words.length()) / 12u)
+  {
+  }
+  else if(index < 12u)
+  {
+    value = tableWord(draw, index);
+  }
+  else if(index < 12u + 24u)
+  {
+    // Vertex `corner` of the first triangle: where the draw's indices start,
+    // and the draw's first vertex added to each of them.
+    const uint corner = (index - 12u) / 8u;
+    const uint field = (index - 12u) % 8u;
+    const uint vertex
+        = scene_indices.data[tableWord(draw, 0u) + corner] + tableWord(draw, 1u);
+    float f = 0.0;
+    if(field < 3u)
+      f = scene_vtx_position.data[vertex][field];
+    else if(field < 6u)
+      f = scene_vtx_normal.data[vertex][field - 3u];
+    else
+      f = scene_vtx_texcoord0.data[vertex][field - 6u];
+    value = floatBitsToUint(f);
+  }
+
+  const vec4 px = high ? vec4(float(value >> 24u), 0.0, 0.0, 255.0)
+                       : vec4(float(value & 255u), float((value >> 8u) & 255u),
+                              float((value >> 16u) & 255u), 255.0);
+  imageStore(outputImage, ivec2(gl_LaunchIDEXT.xy), px / 255.0);
+}

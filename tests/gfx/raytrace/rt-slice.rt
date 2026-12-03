@@ -1,0 +1,136 @@
+/*{
+  "DESCRIPTION": "What test_gfx_ray_trace_slice traces: orthographic primary rays along +z, one hit group per mechanism under test. Which group a pixel shows is decided by the instances the test puts in the acceleration structure.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "INPUTS": [
+    { "NAME": "tint", "TYPE": "color", "DEFAULT": [1.0, 1.0, 1.0, 1.0] },
+    { "NAME": "mask", "TYPE": "image" }
+  ],
+  "AUXILIARY": [
+    { "NAME": "palette", "ACCESS": "read_only",
+      "LAYOUT": [ { "NAME": "colors", "TYPE": "vec4[]" } ] }
+  ],
+  "OUTPUTS": [ { "NAME": "color", "FORMAT": "rgba8" } ],
+  "MAX_RECURSION_DEPTH": 2,
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "vec4" }, { "NAME": "shadowed", "TYPE": "float" } ],
+  "HIT_ATTRIBUTES": [ { "NAME": "disc", "TYPE": "vec2" } ],
+  "RAY_TYPES": [ { "NAME": "primary", "PAYLOAD": "prd" }, { "NAME": "shadow", "PAYLOAD": "shadowed" } ],
+  "MISS": [ { "NAME": "background", "PAYLOAD": "prd" }, { "NAME": "lit", "PAYLOAD": "shadowed" } ],
+  "HIT_GROUPS": [
+    { "NAME": "tinted", "CLOSEST_HIT": "tinted",
+      "RAYS": { "shadow": { "CLOSEST_HIT": "occlude" } } },
+    { "NAME": "fetched", "CLOSEST_HIT": "fetched", "RAYS": { "shadow": {} } },
+    { "NAME": "cutout", "CLOSEST_HIT": "from_palette", "ANY_HIT": "holes",
+      "RAYS": { "shadow": {} } },
+    { "NAME": "discs", "INTERSECTION": "disc", "HIT_ATTRIBUTE": "disc",
+      "CLOSEST_HIT": "disc_shade", "RAYS": { "shadow": {} } },
+    { "NAME": "receiver", "CLOSEST_HIT": "receiver", "RAYS": { "shadow": {} } }
+  ]
+}*/
+
+// The view is the square [-1, 1]^2 of the plane z = -5, looking along +z:
+// launch pixel (x, y) of a W x H image starts at
+// ((x + 0.5) / W * 2 - 1, (y + 0.5) / H * 2 - 1, -5).
+
+#pragma stage raygen
+void main()
+{
+  vec2 uv = (vec2(gl_LaunchIDEXT.xy) + 0.5) / vec2(gl_LaunchSizeEXT.xy);
+  prd = vec4(1.0, 0.0, 1.0, 1.0);
+  traceRayEXT(
+      scene_tlas, gl_RayFlagsNoneEXT, 0xFF, RAY_TYPE_PRIMARY, RAY_TYPE_COUNT,
+      MISS_BACKGROUND, vec3(uv * 2.0 - 1.0, -5.0), 0.0, vec3(0.0, 0.0, 1.0), 100.0,
+      PAYLOAD_PRD);
+  imageStore(color, ivec2(gl_LaunchIDEXT.xy), prd);
+}
+
+#pragma stage miss background
+void main()
+{
+  prd = vec4(0.0, 0.0, 0.5, 1.0);
+}
+
+// The second miss stage: a shadow ray that reaches the light.
+#pragma stage miss lit
+void main()
+{
+  shadowed = 0.0;
+}
+
+// The colour comes from the material uniform block.
+#pragma stage closest_hit tinted
+void main()
+{
+  prd = vec4(tint.rgb, 1.0);
+}
+
+// The same geometry seen by a shadow ray: the record at (hit group, ray type
+// shadow) of the shader binding table.
+#pragma stage closest_hit occlude
+void main()
+{
+  shadowed = 0.5;
+}
+
+// Green, with blue at one half when the vertex positions of the triangle can
+// be fetched from the acceleration structure.
+#pragma stage closest_hit fetched
+void main()
+{
+  vec3 e = gl_HitTriangleVertexPositionsEXT[1] - gl_HitTriangleVertexPositionsEXT[0];
+  prd = vec4(0.0, 1.0, length(e) > 0.1 ? 0.5 : 0.0, 1.0);
+}
+
+// The colour comes from a storage buffer, indexed by the instance.
+#pragma stage closest_hit from_palette
+void main()
+{
+  prd = palette.colors[gl_InstanceCustomIndexEXT];
+}
+
+// Cut-out: the hit is ignored where the mask texture is transparent. The
+// mask is laid over the view.
+#pragma stage any_hit holes
+void main()
+{
+  vec3 p = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
+  if(textureLod(mask, p.xy * 0.5 + 0.5, 0.0).a < 0.5)
+    ignoreIntersectionEXT;
+}
+
+// A disc of radius 0.5 in the plane z = 0 of the object, inside whatever box
+// the acceleration structure holds for it.
+#pragma stage intersection disc
+void main()
+{
+  vec3 o = gl_ObjectRayOriginEXT;
+  vec3 d = gl_ObjectRayDirectionEXT;
+  if(abs(d.z) < 1.0e-6)
+    return;
+  float t = -o.z / d.z;
+  vec2 p = o.xy + t * d.xy;
+  if(dot(p, p) > 0.25)
+    return;
+  disc = p;
+  reportIntersectionEXT(t, 0u);
+}
+
+#pragma stage closest_hit disc_shade
+void main()
+{
+  prd = vec4(disc + 0.5, 0.0, 1.0);
+}
+
+// Traces a shadow ray towards +x and the viewer: white where it reaches the
+// light (the second miss stage ran), a quarter where the occluder's shadow
+// stage ran, and 0.6 where neither did.
+#pragma stage closest_hit receiver
+void main()
+{
+  vec3 p = gl_WorldRayOriginEXT + gl_WorldRayDirectionEXT * gl_HitTEXT;
+  shadowed = 1.0;
+  traceRayEXT(
+      scene_tlas, gl_RayFlagsNoneEXT, 0xFF, RAY_TYPE_SHADOW, RAY_TYPE_COUNT, MISS_LIT,
+      p, 0.001, normalize(vec3(1.0, 0.0, -1.0)), 100.0, PAYLOAD_SHADOWED);
+  float v = shadowed == 0.0 ? 1.0 : (shadowed == 0.5 ? 0.25 : 0.6);
+  prd = vec4(v, v, v, 1.0);
+}

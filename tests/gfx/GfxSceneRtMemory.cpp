@@ -1,0 +1,486 @@
+// The memory and the work of the scene's bottom-level structures.
+//
+//   - 2,000 meshes: their structures are ranges of a few large buffers
+//     (RtAsPool), not 2,000 device allocations;
+//   - meshes large enough to be worth it are compacted a few frames after
+//     they were built: less memory, the same picture, and then nothing more
+//     is recorded;
+//   - a scene replaced by a small one gives the memory back;
+//   - a build budget of one mesh a frame: the scene appears mesh by mesh
+//     (RtPublishedTlas::pending says how many are missing, sceneSerial moves
+//     in each of those frames) and ends as the picture of the scene built at
+//     once;
+//   - a memory budget with room for two meshes of six: the others are left
+//     out, said once, and are built when there is room.
+//
+// Vulkan with ray tracing only; a SKIP anywhere else that says why.
+#include "GfxSceneRt.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <map>
+
+using namespace score::test::gfx;
+using namespace score::test::gfx::srt;
+using NodeStats = score::gfx::RenderedRawRaytracePipelineNode::Stats;
+using SceneStats = score::gfx::GpuResourceRegistry::RtSceneStats;
+
+namespace
+{
+constexpr int W = 128;
+constexpr int H = 128;
+
+// A square of half side `half` in n x n cells: 2 n^2 triangles.
+MeshData gridMesh(float half, int n)
+{
+  MeshData m;
+  for(int j = 0; j <= n; j++)
+    for(int i = 0; i <= n; i++)
+    {
+      m.positions.insert(
+          m.positions.end(),
+          {-half + 2.f * half * i / n, -half + 2.f * half * j / n, 0.f});
+      m.normals.insert(m.normals.end(), {0.f, 0.f, 1.f});
+    }
+  for(int j = 0; j < n; j++)
+    for(int i = 0; i < n; i++)
+    {
+      const uint32_t a = uint32_t(j * (n + 1) + i), b = a + 1, c = a + uint32_t(n + 1),
+                     d = c + 1;
+      m.indices.insert(m.indices.end(), {a, b, d, a, d, c});
+    }
+  return m;
+}
+
+struct Phase
+{
+  ReadbackImage img;
+  NodeStats node;
+  SceneStats scene;
+  uint64_t tlasBuilds{};
+  uint64_t sceneSerial{};
+  uint32_t pending{};
+  uint32_t overBudget{};
+  uint32_t instances{};
+  uint64_t nativeSections{};
+};
+
+struct Out
+{
+  bool skipped{};
+  std::string skipReason;
+  std::string err;
+  std::map<std::string, Phase> phase;
+  std::vector<std::string> validation;
+  std::vector<std::string> said;
+};
+
+// scene -> Scene Preprocessor -> rtn-camera.rt (a colour per draw where the
+// camera ray hits) -> sink. `scenario(sceneNode, render-and-grab)`.
+template <typename Scenario>
+Out run(std::shared_ptr<ossia::scene_state> first, Scenario&& scenario)
+{
+  Out out;
+  const score::gfx::RtSceneBudget defaults{};
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    const Capturing<MessageCapture> capture;
+    const Capturing<PreprocessorMessages> listening;
+    GfxPipeline p;
+    auto source = std::make_unique<scene::StaticSceneNode>(std::move(first));
+    auto* sceneNode = source.get();
+    const int sceneIdx = p.addNode(std::move(source));
+    const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int node = p.addRaytrace(fixture("rtn-camera.rt"));
+    if(sceneIdx < 0 || flat < 0 || node < 0)
+    {
+      out.err = "node build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeSceneOut(sceneIdx, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(node, 0));
+    const int sink = p.addSink({W, H});
+    p.wire(p.imageOut(node, 0), p.sinkInput(sink));
+    if(!p.error().empty())
+    {
+      out.err = p.error();
+      return;
+    }
+    if(!p.create(score::gfx::Vulkan))
+    {
+      out.skipped = p.skipped();
+      out.skipReason = p.skipReason();
+      out.err = out.skipped ? std::string{} : p.error();
+      return;
+    }
+    if(const auto why = rtUnavailable(p); !why.empty())
+    {
+      out.skipped = true;
+      out.skipReason = why;
+      return;
+    }
+    const auto grab = [&](int frames, const std::string& name) {
+      p.render(frames);
+      Phase ph;
+      ph.img = p.readback(sink);
+      ph.node = rtStats(*p.isf(node));
+      ph.scene = sceneStats(*p.isf(node));
+#if defined(SCORE_HAS_VULKAN_RAYTRACING)
+      ph.nativeSections = score::gfx::rtNativeSectionCount();
+      if(const auto tlas = publishedTlas(*p.isf(node)))
+      {
+        ph.tlasBuilds = tlas->builds;
+        ph.sceneSerial = tlas->sceneSerial;
+        ph.pending = tlas->pending;
+        ph.overBudget = tlas->overBudget;
+        ph.instances = tlas->instanceCount;
+      }
+#endif
+      out.phase[name] = std::move(ph);
+    };
+    scenario(*sceneNode, grab);
+    out.said = PreprocessorMessages::all();
+  });
+  score::gfx::setRtSceneBudget(defaults);
+  out.validation = MessageCapture::validationMessages();
+  return out;
+}
+
+void require(const Out& out)
+{
+  const auto backends = platform_backends();
+  if(std::find(backends.begin(), backends.end(), score::gfx::Vulkan) == backends.end())
+    SKIP("ray tracing pipelines are Vulkan only, and this run is for another backend "
+         "(SCORE_TEST_API)");
+  if(out.skipped)
+    SKIP(out.skipReason);
+  INFO("error: " << out.err);
+  REQUIRE(out.err.empty());
+}
+
+const Phase& phase(const Out& out, const std::string& name)
+{
+  INFO("phase: " << name);
+  const auto it = out.phase.find(name);
+  REQUIRE(it != out.phase.end());
+  INFO("refusal: " << it->second.node.refusal);
+  REQUIRE(it->second.node.refusal.empty());
+  REQUIRE(it->second.img.valid());
+  return it->second;
+}
+
+int differing(const ReadbackImage& a, const ReadbackImage& b)
+{
+  if(!a.valid() || !b.valid() || a.width != b.width || a.height != b.height)
+    return -1;
+  int n = 0;
+  for(int y = 0; y < a.height; y++)
+    for(int x = 0; x < a.width; x++)
+      n += a.at(x, y) != b.at(x, y);
+  return n;
+}
+
+// rtn-camera.rt colours a hit by its draw; a miss is dark blue.
+bool hitAt(const ReadbackImage& img, double x, double y)
+{
+  const RGBA c = at(img, x, y);
+  return c[3] == 255 && !close(c, kMiss);
+}
+
+// Six squares of 8,192 triangles each, in two rows of three: large enough
+// to be compacted.
+constexpr int kBig = 6;
+std::array<float, 3> bigPlace(int k)
+{
+  return {-1.3f + 1.3f * float(k % 3), k < 3 ? 0.7f : -0.7f, 0.f};
+}
+std::shared_ptr<ossia::scene_state> bigScene(int64_t version, uint64_t ids = 0xB16000, float dx = 0.f)
+{
+  static const MeshData data = gridMesh(0.45f, 64);
+  std::vector<Placement> placements;
+  for(int k = 0; k < kBig; k++)
+  {
+    auto at = bigPlace(k);
+    at[0] += dx;
+    placements.push_back({makeMesh(data, ids + uint64_t(k), nullptr), at});
+  }
+  return makeScene(placements, {}, version);
+}
+
+const Out& compactionRun()
+{
+  static const Out out = run(bigScene(1), [](scene::StaticSceneNode& scene, const auto& grab) {
+    grab(1, "first");
+    grab(8, "settled");
+    grab(4, "still");
+
+    // Replaced by one small square: other meshes, the six are let go of.
+    scene.state = makeScene(
+        {{makeMesh(quad(0.3f, 0.3f), 0x5A11001, nullptr), {0.f, 0.f, 0.f}}}, {}, 2);
+    grab(1, "swapped");
+    grab(10, "emptied");
+  });
+  return out;
+}
+}
+
+TEST_CASE(
+    "scene memory: 2,000 bottom levels are ranges of a few buffers",
+    "[gfx][rt][scene][memory][vulkan]")
+{
+  // 50 x 40 squares of half side 0.02, 0.08 apart, one mesh each.
+  const auto place = [](int k) {
+    return std::array<float, 3>{-1.96f + 0.08f * float(k % 50), -1.56f + 0.08f * float(k / 50), 0.f};
+  };
+  std::vector<Placement> placements;
+  const MeshData data = quad(0.02f, 0.02f);
+  for(int k = 0; k < 2000; k++)
+    placements.push_back({makeMesh(data, 0x2000000 + uint64_t(k), nullptr), place(k)});
+
+  static const Out out
+      = run(makeScene(placements, {}, 1), [](scene::StaticSceneNode&, const auto& grab) {
+    grab(3, "first");
+    grab(3, "still");
+  });
+  require(out);
+  const Phase& first = phase(out, "first");
+  const Phase& still = phase(out, "still");
+
+  CHECK(first.scene.blasCount == 2000);
+  CHECK(first.scene.blasBuilds == 2000);
+  CHECK(first.instances == 2000);
+  CHECK(first.pending == 0);
+  CHECK(first.overBudget == 0);
+  // One device allocation each would be 2,000 of the 4,096 a device may
+  // take. They are in a handful of buffers.
+  CHECK(first.scene.poolBlocks >= 1);
+  CHECK(first.scene.poolBlocks <= 4);
+  CHECK(first.scene.poolBlocksOpened <= 4);
+  CHECK(first.scene.poolReserved >= first.scene.blasBytes);
+  CHECK(first.scene.poolReserved <= 32u * 1024u * 1024u);
+  // Too small to be worth compacting.
+  CHECK(still.scene.compactions == 0);
+
+  // The squares are where they were put: the centre of every 37th one, and
+  // nothing outside the grid.
+  int missing = 0;
+  for(int k = 0; k < 2000; k += 37)
+  {
+    const auto c = place(k);
+    missing += !hitAt(first.img, c[0], c[1]);
+  }
+  CHECK(missing == 0);
+  CHECK(close(at(first.img, 0., 1.9), kMiss));
+  CHECK(close(at(first.img, 0., -1.9), kMiss));
+
+  // And a still scene records nothing more.
+  CHECK(still.scene.blasBuilds == 2000);
+  CHECK(still.tlasBuilds == first.tlasBuilds);
+  CHECK(still.nativeSections == first.nativeSections + 3);
+  CHECK(differing(first.img, still.img) == 0);
+  checkNoValidationMessage(out.validation);
+}
+
+TEST_CASE(
+    "scene memory: large static bottom levels are compacted, with the same picture",
+    "[gfx][rt][scene][memory][vulkan]")
+{
+  const Out& out = compactionRun();
+  require(out);
+  const Phase& first = phase(out, "first");
+  const Phase& settled = phase(out, "settled");
+  const Phase& still = phase(out, "still");
+
+  // The frame they were built in: nothing compacted yet.
+  CHECK(first.scene.blasCount == kBig);
+  CHECK(first.scene.blasBuilds == kBig);
+  CHECK(first.scene.compactions == 0);
+  REQUIRE(first.scene.blasBytes > 0);
+  for(int k = 0; k < kBig; k++)
+  {
+    const auto c = bigPlace(k);
+    INFO("square " << k);
+    CHECK(hitAt(first.img, c[0], c[1]));
+    CHECK(hitAt(first.img, c[0] + 0.4, c[1] - 0.4));
+  }
+  CHECK(close(at(first.img, -0.65, 0.), kMiss));
+
+  // A few frames later each has been replaced by its compacted copy.
+  CHECK(settled.scene.compactions == kBig);
+  CHECK(settled.scene.blasCount == kBig);
+  CHECK(settled.scene.blasBuilds == kBig);
+  CHECK(settled.scene.compactedFrom == first.scene.blasBytes);
+  CHECK(settled.scene.compactedTo < settled.scene.compactedFrom);
+  CHECK(settled.scene.blasBytes == settled.scene.compactedTo);
+  // By a good deal: a structure built to be traced fast is compacted to
+  // well under what it was built in.
+  CHECK(settled.scene.compactedTo * 10 < settled.scene.compactedFrom * 9);
+  // The originals were let go of.
+  CHECK(settled.scene.blasEvictions == first.scene.blasEvictions);
+  // The same picture, pixel for pixel.
+  CHECK(differing(first.img, settled.img) == 0);
+  // The top level was built again over the copies, once or twice (the
+  // answers may come in two frames), and nothing was skipped.
+  CHECK(settled.tlasBuilds > first.tlasBuilds);
+  CHECK(settled.tlasBuilds <= first.tlasBuilds + 2);
+  CHECK(settled.sceneSerial == first.sceneSerial);
+  CHECK(settled.node.skippedTraces == 0);
+
+  // And then nothing: four frames, four native sections (the tracer's).
+  CHECK(still.scene.compactions == kBig);
+  CHECK(still.tlasBuilds == settled.tlasBuilds);
+  CHECK(still.nativeSections == settled.nativeSections + 4);
+  CHECK(differing(first.img, still.img) == 0);
+}
+
+TEST_CASE(
+    "scene memory: a scene that is replaced gives its memory back",
+    "[gfx][rt][scene][memory][vulkan]")
+{
+  const Out& out = compactionRun();
+  require(out);
+  const Phase& still = phase(out, "still");
+  const Phase& emptied = phase(out, "emptied");
+
+  CHECK(hitAt(emptied.img, 0., 0.));
+  CHECK(close(at(emptied.img, -1.3, 0.7), kMiss));
+  // One small structure is left of seven.
+  CHECK(emptied.scene.blasCount == 1);
+  CHECK(emptied.scene.blasEvictions == still.scene.blasEvictions + kBig);
+  CHECK(emptied.scene.blasBytes < still.scene.blasBytes / 100);
+  // The buffers the six were in are gone, or all but the one the small
+  // structure is in.
+  CHECK(emptied.scene.poolBlocks == 1);
+  CHECK(emptied.scene.poolBlocksClosed >= 1);
+  CHECK(emptied.scene.poolReserved <= 4u * 1024u * 1024u);
+  CHECK(emptied.scene.poolReserved < still.scene.poolReserved);
+  CHECK(emptied.node.skippedTraces == 0);
+
+  checkNoValidationMessage(out.validation);
+}
+
+TEST_CASE(
+    "scene memory: a build budget spreads the bottom levels over frames",
+    "[gfx][rt][scene][memory][vulkan]")
+{
+  static const Out out = run(bigScene(1, 0xB17000), [](scene::StaticSceneNode&, const auto& grab) {
+    // One square's worth of triangles a frame.
+    score::gfx::RtSceneBudget budget;
+    budget.buildTrianglesPerFrame = 8192;
+    score::gfx::setRtSceneBudget(budget);
+    for(int f = 1; f <= 8; f++)
+      grab(1, "frame" + std::to_string(f));
+  });
+  require(out);
+
+  // Frame k has built the first k squares; the others are not there yet.
+  for(int f = 1; f <= kBig; f++)
+  {
+    const Phase& ph = phase(out, "frame" + std::to_string(f));
+    INFO("frame " << f);
+    CHECK(ph.scene.blasBuilds == uint64_t(f));
+    CHECK(ph.scene.blasCount == uint32_t(f));
+    CHECK(ph.pending == uint32_t(kBig - f));
+    // Every draw has its instance from the first frame on: an instance
+    // whose bottom level is missing is inactive.
+    CHECK(ph.instances == uint32_t(kBig));
+    CHECK(ph.node.skippedTraces == 0);
+    for(int k = 0; k < kBig; k++)
+    {
+      const auto c = bigPlace(k);
+      INFO("square " << k);
+      CHECK(hitAt(ph.img, c[0], c[1]) == (k < f));
+    }
+    // What is traced changed: an accumulation would start over.
+    if(f > 1)
+      CHECK(ph.sceneSerial
+            == phase(out, "frame" + std::to_string(f - 1)).sceneSerial + 1);
+  }
+  CHECK(phase(out, "frame6").scene.deferredBuilds == 5 + 4 + 3 + 2 + 1);
+
+  // Whole: the picture of the scene built in one frame, and nothing moves.
+  const Phase& whole = phase(out, "frame8");
+  CHECK(whole.pending == 0);
+  CHECK(whole.scene.blasBuilds == uint64_t(kBig));
+  CHECK(whole.sceneSerial == phase(out, "frame6").sceneSerial);
+  const Out& atOnce = compactionRun();
+  require(atOnce);
+  CHECK(differing(whole.img, phase(atOnce, "first").img) == 0);
+
+  checkNoValidationMessage(out.validation);
+}
+
+TEST_CASE(
+    "scene memory: a memory budget leaves out what does not fit, and says so once",
+    "[gfx][rt][scene][memory][vulkan]")
+{
+  // What one of the squares takes, uncompacted.
+  const Out& reference = compactionRun();
+  require(reference);
+  const uint64_t one = phase(reference, "first").scene.blasBytes / kBig;
+  REQUIRE(one > 0);
+
+  static const Out out
+      = run(bigScene(1, 0xB18000), [one](scene::StaticSceneNode& scene, const auto& grab) {
+    // Room for two and a half; nothing is compacted, so that the room does
+    // not grow by itself.
+    score::gfx::RtSceneBudget budget;
+    budget.memoryBytes = one * 5 / 2;
+    budget.compactionMinBytes = ~uint64_t(0);
+    score::gfx::setRtSceneBudget(budget);
+    grab(3, "tight");
+    grab(3, "still");
+
+    // More room, and the scene moves: the others are built.
+    budget.memoryBytes = one * 8;
+    score::gfx::setRtSceneBudget(budget);
+    scene.state = bigScene(2, 0xB18000, 0.05f);
+    grab(3, "roomy");
+  });
+  require(out);
+  const Phase& tight = phase(out, "tight");
+  const Phase& still = phase(out, "still");
+  const Phase& roomy = phase(out, "roomy");
+
+  CHECK(tight.scene.blasCount == 2);
+  CHECK(tight.scene.blasBuilds == 2);
+  CHECK(tight.scene.blasBytes <= one * 5 / 2);
+  CHECK(tight.overBudget == uint32_t(kBig - 2));
+  CHECK(tight.pending == 0);
+  CHECK(tight.instances == uint32_t(kBig));
+  CHECK(tight.scene.refusedForMemory == uint64_t(kBig - 2));
+  for(int k = 0; k < kBig; k++)
+  {
+    const auto c = bigPlace(k);
+    INFO("square " << k);
+    CHECK(hitAt(tight.img, c[0], c[1]) == (k < 2));
+  }
+  // Refused once each, not once a frame; and a still scene records nothing.
+  CHECK(still.scene.refusedForMemory == tight.scene.refusedForMemory);
+  CHECK(still.nativeSections == tight.nativeSections + 3);
+  int said = 0;
+  for(const auto& m : out.said)
+    said += m.find("memory budget") != std::string::npos;
+  CHECK(said == 1);
+
+  CHECK(roomy.scene.blasCount == uint32_t(kBig));
+  CHECK(roomy.overBudget == 0);
+  for(int k = 0; k < kBig; k++)
+  {
+    const auto c = bigPlace(k);
+    INFO("square " << k);
+    CHECK(hitAt(roomy.img, c[0] + 0.05, c[1]));
+  }
+  checkNoValidationMessage(out.validation);
+}
+
+TEST_CASE("scene memory: no validation message", "[gfx][rt][scene][memory][vulkan]")
+{
+  const Out& out = compactionRun();
+  require(out);
+  // The cases above check their own runs when the layer listens; this one
+  // says, by being skipped, when it does not.
+  requireValidationLayer();
+  for(const auto& m : out.validation)
+    UNSCOPED_INFO(m);
+  CHECK(out.validation.empty());
+}
