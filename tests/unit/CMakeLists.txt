@@ -3405,3 +3405,12 @@ endif()
 score_add_test(test_unit_timers
   SOURCES TimersTest.cpp
   PLUGINS score_lib_base)
+
+score_add_test(test_unit_profiler
+  SOURCES ProfilerTest.cpp
+  PLUGINS score_plugin_engine)
+
+score_add_test(test_unit_gfx_node_profiler
+  SOURCES GfxNodeProfilerTest.cpp
+  PLUGINS score_plugin_gfx
+  LIBS ${QT_PREFIX}::Gui ${QT_PREFIX}::GuiPrivate)
