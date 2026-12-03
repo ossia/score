@@ -278,14 +278,16 @@ ossia::point_cloud_component_ptr make_point_cloud()
 ossia::volume_component_ptr make_volume()
 {
   auto v = std::make_shared<ossia::volume_component>();
-  ossia::volume_channel ch;
-  ch.data = make_buffer({1.f, 2.f, 3.f, 4.f});
-  ch.data_type = ossia::volume_channel::type::scalar_float;
-  v->channels.push_back(ch);
-  v->resolution[0] = kVolumeRes[0];
-  v->resolution[1] = kVolumeRes[1];
-  v->resolution[2] = kVolumeRes[2];
-  v->voxel_size = kVoxelSize;
+  ossia::volume_grid g;
+  g.name = "density";
+  g.data = make_buffer({1.f, 2.f, 3.f, 4.f});
+  g.type = ossia::volume_grid::value_type::scalar_float;
+  g.cls = ossia::volume_grid::grid_class::fog_volume;
+  for(int i = 0; i < 3; i++)
+    g.index_max[i] = int32_t(kVolumeRes[i]) - 1;
+  v->grids.push_back(g);
+  // Index space to the node's space: a uniform voxel size.
+  v->index_to_local[0] = v->index_to_local[5] = v->index_to_local[10] = kVoxelSize;
   return v;
 }
 
@@ -347,12 +349,14 @@ void check_four_survived(
   const auto vol = payload_of<ossia::volume_component_ptr>(n);
   REQUIRE(vol);
   CHECK(vol.get() == volume.get());
-  REQUIRE(vol->channels.size() == 1);
-  CHECK(vol->channels[0].data.get() == volume->channels[0].data.get());
-  CHECK(vol->resolution[0] == kVolumeRes[0]);
-  CHECK(vol->resolution[1] == kVolumeRes[1]);
-  CHECK(vol->resolution[2] == kVolumeRes[2]);
-  CHECK(vol->voxel_size == kVoxelSize);
+  REQUIRE(vol->grids.size() == 1);
+  CHECK(vol->grids[0].name == "density");
+  CHECK(vol->grids[0].data.get() == volume->grids[0].data.get());
+  CHECK(vol->grids[0].cls == ossia::volume_grid::grid_class::fog_volume);
+  for(int i = 0; i < 3; i++)
+    CHECK(vol->grids[0].index_max[i] == int32_t(kVolumeRes[i]) - 1);
+  CHECK(vol->index_to_local[0] == kVoxelSize);
+  CHECK(vol->index_to_local[10] == kVoxelSize);
 }
 
 // --- the draw-side counter surface -------------------------------------------
