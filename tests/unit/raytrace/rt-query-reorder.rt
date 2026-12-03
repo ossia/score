@@ -1,0 +1,58 @@
+/*{
+  "DESCRIPTION": "Ray query visibility from the ray generation stage, and hit objects with reordering where the device has them.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "INPUTS": [ { "NAME": "radius", "TYPE": "float", "DEFAULT": 1.0 } ],
+  "OUTPUTS": [ { "NAME": "ao" } ],
+  "PAYLOADS": [ { "NAME": "hitT", "TYPE": "float" } ],
+  "MISS": [ "nothing" ],
+  "HIT_GROUPS": [ { "NAME": "any", "CLOSEST_HIT": "distance" } ]
+}*/
+
+#pragma stage raygen
+void main()
+{
+  vec2 uv = (vec2(gl_LaunchIDEXT.xy) + 0.5) / vec2(gl_LaunchSizeEXT.xy);
+  vec3 origin = vec3(uv * 2.0 - 1.0, -5.0);
+  vec3 dir = vec3(0.0, 0.0, 1.0);
+
+  hitT = -1.0;
+#if defined(ISF_RT_INVOCATION_REORDER)
+  hitObjectEXT hit;
+  hitObjectTraceRayEXT(
+      hit, scene_tlas, gl_RayFlagsOpaqueEXT, 0xFF, 0, RAY_TYPE_COUNT, MISS_NOTHING, origin,
+      0.0, dir, 100.0, PAYLOAD_HITT);
+  reorderThreadEXT(hit);
+  hitObjectExecuteShaderEXT(hit, PAYLOAD_HITT);
+#else
+  traceRayEXT(
+      scene_tlas, gl_RayFlagsOpaqueEXT, 0xFF, 0, RAY_TYPE_COUNT, MISS_NOTHING, origin, 0.0,
+      dir, 100.0, PAYLOAD_HITT);
+#endif
+
+  float visible = 1.0;
+  if(hitT >= 0.0)
+  {
+    rayQueryEXT q;
+    rayQueryInitializeEXT(
+        q, scene_tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xFF,
+        origin + dir * (hitT - 0.001), 0.0, vec3(0.0, 1.0, 0.0), radius);
+    while(rayQueryProceedEXT(q))
+    {
+    }
+    if(rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT)
+      visible = 0.0;
+  }
+  imageStore(ao, ivec2(gl_LaunchIDEXT.xy), vec4(vec3(visible), 1.0));
+}
+
+#pragma stage miss nothing
+void main()
+{
+  hitT = -1.0;
+}
+
+#pragma stage closest_hit distance
+void main()
+{
+  hitT = gl_HitTEXT;
+}
