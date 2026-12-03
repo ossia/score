@@ -99,6 +99,7 @@ function(score_add_isf_test name source)
 endfunction()
 
 score_add_isf_test(image          IsfImageInputs.cpp)
+score_add_isf_test(run_once       GfxIsfRunOnce.cpp)
 
 # Regression guard for the storage-buffer-into-uniform_input descriptor mismatch:
 # invalid on Vulkan (VUID-VkWriteDescriptorSet-descriptorType-00330, then a
@@ -141,6 +142,7 @@ score_add_csf_test(image3d  CsfImage3d.cpp)
 # keeps writing the closed form at each size with no stale slice.
 # Green on both backends.
 score_add_csf_test(image3d_resize CsfImage3dResize.cpp)
+score_add_csf_test(run_once GfxCsfRunOnce.cpp)
 # CSF cube + array storage-image compute write, sampled downstream. ISOLATED like
 # image3d: the GL layered-storage workaround must cover cube/array, else
 # faces/layers past 0 read black on OpenGL. Green on both backends.
@@ -990,6 +992,12 @@ foreach(_rts table tlas materials shading dynamic emitters memory)
     GFX_TEST_RAYTRACE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace")
   score_gfx_test_offset_allocator(test_gfx_raytrace_scene_${_rts})
 endforeach()
+
+# A compute shader that queries the scene's acceleration structure.
+score_add_gfx_test(csf_ray_query GfxCsfRayQuery.cpp)
+target_compile_definitions(test_gfx_csf_ray_query PRIVATE
+  GFX_TEST_RAYTRACE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace")
+score_gfx_test_offset_allocator(test_gfx_csf_ray_query)
 
 # What GPU-resident meshes cost per frame, and what a write to one does: a
 # primitive behind the real PBR Mesh (avnd bridge), a mesh written by a
