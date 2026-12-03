@@ -221,6 +221,7 @@ struct GfxRenderer<Node_T> final
     // Run the processor
     parent.drainWorker(renderer.dateFromStepClock);
     if_possible(state->runInitialPasses(renderer, commands, res, edge));
+    oscr::setProcessTime(*state, parent.last_message.message.token);
     if_possible((*state)());
     parent.clearControlIn(*state);
 

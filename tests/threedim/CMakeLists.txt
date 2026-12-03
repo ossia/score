@@ -487,6 +487,56 @@ threedim_test_includes(test_threedim_ply_fingerprint)
 target_include_directories(test_threedim_ply_fingerprint SYSTEM PRIVATE
   "${3RDPARTY_FOLDER}/miniply")
 
+# OpenVDB reader and NanoVDB conversion on two files written by OpenVDB itself
+# (Blosc, half floats, a level set, a vector grid). Pure parsing, no GPU.
+score_add_test(test_threedim_vdb_reader
+  SOURCES VdbReader.cpp
+    "${THREEDIM_DIR}/Vdb/Blosc.cpp"
+    "${THREEDIM_DIR}/Vdb/VdbReader.cpp"
+    "${THREEDIM_DIR}/Vdb/NanoVdb.cpp"
+  LIBS ${QT_PREFIX}::Core)
+threedim_test_includes(test_threedim_vdb_reader)
+target_include_directories(test_threedim_vdb_reader SYSTEM PRIVATE
+  "${3RDPARTY_FOLDER}/nanovdb")
+target_compile_definitions(test_threedim_vdb_reader PRIVATE
+  THREEDIM_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+find_package(ZLIB QUIET)
+if(TARGET ZLIB::ZLIB)
+  target_link_libraries(test_threedim_vdb_reader PRIVATE ZLIB::ZLIB)
+elseif(TARGET zlib)
+  target_link_libraries(test_threedim_vdb_reader PRIVATE zlib)
+endif()
+
+# Asset Sequence: which frames are parsed, kept and shown (the schedule alone),
+# and which files make a sequence. No GPU, no plug-in.
+score_add_test(test_threedim_asset_sequence_policy
+  SOURCES AssetSequencePolicy.cpp)
+threedim_test_includes(test_threedim_asset_sequence_policy)
+
+score_add_test(test_threedim_asset_sequence_files
+  SOURCES AssetSequenceFiles.cpp
+  LIBS ${QT_PREFIX}::Core)
+threedim_test_includes(test_threedim_asset_sequence_files)
+
+# The scene made of a volume file: reference grid, transform, boxes.
+score_add_test(test_threedim_scene_from_volume
+  SOURCES SceneFromVolume.cpp
+    "${THREEDIM_DIR}/Vdb/Blosc.cpp"
+    "${THREEDIM_DIR}/Vdb/VdbReader.cpp"
+    "${THREEDIM_DIR}/Vdb/NanoVdb.cpp"
+    "${THREEDIM_DIR}/Vdb/SceneFromVolume.cpp"
+  LIBS ${QT_PREFIX}::Core ossia)
+threedim_test_includes(test_threedim_scene_from_volume)
+target_include_directories(test_threedim_scene_from_volume SYSTEM PRIVATE
+  "${3RDPARTY_FOLDER}/nanovdb")
+target_compile_definitions(test_threedim_scene_from_volume PRIVATE
+  THREEDIM_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+if(TARGET ZLIB::ZLIB)
+  target_link_libraries(test_threedim_scene_from_volume PRIVATE ZLIB::ZLIB)
+elseif(TARGET zlib)
+  target_link_libraries(test_threedim_scene_from_volume PRIVATE zlib)
+endif()
+
 # Repack attributes rebinds once its source buffers arrive, never aliasing its
 # output as a load binding.
 score_add_test(test_threedim_geometry_packer_rebind
