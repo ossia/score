@@ -16,6 +16,7 @@
 #include <score_plugin_gfx_export.h>
 
 #include <array>
+#include <atomic>
 #include <optional>
 #include <verdigris>
 namespace isf
@@ -130,6 +131,7 @@ enum class ShaderFamily
 {
   Unknown,
   RawRaster,
+  RawRaytrace,
   GeometryFilter,
   Compute,
   VertexShaderArt
@@ -150,6 +152,12 @@ SCORE_PLUGIN_GFX_EXPORT QString fragmentShaderSibling(const QString& vsPath) noe
 //! being moved; the model needs the resolved one, like the load path does.
 SCORE_PLUGIN_GFX_EXPORT
 QString locateShaderPath(const QString& path, const QObject& process) noexcept;
+
+//! The inverse, for what a process saves: the <PROJECT>: / <LIBRARY>: form of
+//! an absolute path under the document's folder or the user library, the path
+//! as it is anywhere else.
+SCORE_PLUGIN_GFX_EXPORT
+QString relativizeShaderPath(const QString& path, const QObject& process) noexcept;
 
 SCORE_PLUGIN_GFX_TEST_EXPORT ShaderSource
 programFromISFFragmentShaderPath(
@@ -197,6 +205,9 @@ namespace Gfx
 struct ProcessedProgram : ShaderSource
 {
   isf::descriptor descriptor;
+  //! The file the program was loaded from, when the renderer needs it: a ray
+  //! tracing pipeline looks for precompiled SPIR-V next to it.
+  QString file;
 };
 
 // Cache key. `originDir` is the *canonical directory* the shader was
@@ -261,7 +272,39 @@ struct SCORE_PLUGIN_GFX_EXPORT ProgramCache
     qint64 size{};
   };
   ossia::hash_map<ProgramCacheKey, std::vector<IncludedFile>> includes;
+  //! Characters of source the entries of `programs` hold, keys included:
+  //! what the cache is emptied on (every entry can be made again from its
+  //! key), so that a session of edits does not keep every text it went
+  //! through.
+  qsizetype storedChars{};
 };
+
+//! What compiling the stages of a RAW_RAYTRACE_PIPELINE program says, for the
+//! script editor. The stages are compiled for a device by the renderer, which
+//! can only log; this compiles them the way the precompiled modules are
+//! (Vulkan 1.3, no capability define), with the same external glslang.
+struct RaytraceCompileReport
+{
+  //! The compiler's messages for the stages that do not compile, with the
+  //! file and line the author wrote. Empty: every stage compiles, or nothing
+  //! could be compiled (see `note`).
+  QString errors;
+  //! Why the stages could not be compiled here; the renderer is then in the
+  //! same position and renders nothing. Empty when they were.
+  QString note;
+};
+
+//! @param program what ProgramCache::get returned for a ray tracing shader.
+//! @param cacheDir where compiled modules are kept; empty: the user cache
+//! directory the renderer uses.
+//! @param cancel when it becomes true, the compilers are killed and the report
+//! means nothing.
+//! It waits for one compiler process per stage: not for the GUI thread. It
+//! reads nothing but its arguments, any thread can call it.
+SCORE_PLUGIN_GFX_EXPORT
+RaytraceCompileReport compileRaytraceStages(
+    const ProcessedProgram& program, const QString& cacheDir = {},
+    const std::atomic_bool* cancel = nullptr) noexcept;
 
 }
 

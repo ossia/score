@@ -59,7 +59,9 @@ struct ValidationErrors
                        || msg.contains(QLatin1String("Validation Error"));
     if(layer && !msg.contains(QLatin1String("VK_IMAGE_LAYOUT_PREINITIALIZED"))
        && !msg.contains(QLatin1String("duplicate_message_limit"))
-       && !msg.contains(QLatin1String("is not supported by this layer")))
+       // A layer older than an extension the device is created with
+       && !msg.contains(QLatin1String("is not supported by this layer"))
+       && !msg.contains(QLatin1String("a structure with unknown VkStructureType")))
     {
       if(count++ == 0)
       {
