@@ -376,7 +376,7 @@ struct ISFHelpers
            && v.layout.back().type.find("[]") != std::string::npos)
         {
           auto size_inl = new Process::IntSpinBox{
-              1, 536870911, 1024,
+              1, 536870911, v.default_count,
               QString::fromStdString(input.name) + " size",
               Id<Process::Port>(i), &self};
           self.m_inlets.push_back(size_inl);
