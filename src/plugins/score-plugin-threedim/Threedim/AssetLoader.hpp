@@ -11,7 +11,10 @@
 
 #include <score_plugin_threedim_export.h>
 
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <string>
 #include <string_view>
 
 class QRhiResourceUpdateBatch;
@@ -51,8 +54,16 @@ public:
   static ParseFn lookup(std::string_view extension_lower) noexcept;
 };
 
+// The parser dispatch of the Asset Loader, for other objects that open the
+// same files (Asset Sequence). `dispatched` is set when the extension has a
+// parser; the result is null when it has none or when the parser refused the
+// file. Safe to call from a worker thread. May throw on a file that declares
+// more than memory holds.
+std::shared_ptr<const ossia::scene_state>
+parseAssetFile(const halp::text_file_view& file, bool& dispatched);
+
 // Unified 3D asset loader. Accepts .fbx / .gltf / .glb / .obj / .ply / .stl /
-// .off natively, plus .usd / .usda / .usdc / .usdz when score-addon-academy is
+// .off / .vdb / .nvdb natively, plus .usd / .usda / .usdc / .usdz when score-addon-academy is
 // loaded and has registered its UsdParser.
 //
 // Dispatch is by file extension:
@@ -61,6 +72,7 @@ public:
 //   .obj                 tinyobjloader  + sceneStateFromMeshes
 //   .ply                 miniply        + sceneStateFromMeshes
 //   .stl / .off          vcglib         + sceneStateFromMeshes
+//   .vdb / .nvdb         Vdb/           one volume_component of NanoVDB grids
 //   .usd*                OpenUSD        (academy UsdParser, optional)
 //   others               AssetLoaderRegistry::lookup(ext)
 //
@@ -104,7 +116,7 @@ public:
       halp_meta(
           extensions,
           "3D assets (*.fbx *.gltf *.glb *.obj *.ply *.stl *.off "
-          "*.splat *.spz "
+          "*.splat *.spz *.vdb *.nvdb "
           "*.usd *.usda *.usdc *.usdz)");
       static std::function<void(AssetLoader&)> process(file_type data);
     } asset;
@@ -136,6 +148,17 @@ public:
 
   void operator()();
 
+  // Volumes are parsed on the worker pool: a .vdb takes seconds to decode
+  // and convert, and the file port runs on the render thread. The worker
+  // opens the file itself. Loads are numbered: the result of a file that was
+  // replaced while it was parsed is dropped, and the scene on screen stays
+  // until the new one arrives. A volume that cannot be read leaves it too.
+  struct worker
+  {
+    std::function<void(std::string, uint32_t)> request;
+    static std::function<void(AssetLoader&)> work(std::string_view path, uint32_t load);
+  } worker;
+
   // Render-thread hooks. init() claims a RawTransform slot for the
   // single root wrapping xform this node emits (TransformHelper's
   // scene-wrapping transform). update() uploads the current TRS.
@@ -159,6 +182,9 @@ public:
   CachedTRS m_cached_xform;
   int64_t m_version_counter{0};
 
+  // The number of the latest load, whatever its format.
+  uint32_t m_load{};
+
   // Re-runs applyFormatOverride from the parsed state. Triggered by the
   // lineedit's update() callback when the user edits the override
   // field; also called once after parsing.
@@ -169,6 +195,8 @@ public:
 
 private:
   void rebuild_wrapped_state();
+  void set_parsed(std::shared_ptr<const ossia::scene_state> state);
+  void load_volume(std::string path);
 };
 
 }
