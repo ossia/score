@@ -36,6 +36,14 @@
 #include <QLineEdit>
 #include <QSignalBlocker>
 #include <QEvent>
+#include <score/application/GUIApplicationContext.hpp>
+#include <QCoreApplication>
+#include <QMainWindow>
+#include <QStatusTipEvent>
+#include <QEnterEvent>
+#include <QStyleOptionToolButton>
+#include <QStylePainter>
+#include <score/widgets/HelpInteraction.hpp>
 
 namespace Recording
 {
@@ -110,11 +118,57 @@ void paintChoice(QToolButton* b)
   b->setFont(f);
 }
 
-QToolButton* choiceButton(QWidget* parent, const QString& text, const QString& tip, const QString& name)
+//! A button of the Record menu, highlighted under the mouse as the other
+//! entries of a menu are
+class ChoiceButton final : public QToolButton
 {
-  auto b = new QToolButton{parent};
+public:
+  using QToolButton::QToolButton;
+
+protected:
+  void enterEvent(QEnterEvent* e) override
+  {
+    QToolButton::enterEvent(e);
+    update();
+  }
+  void leaveEvent(QEvent* e) override
+  {
+    QToolButton::leaveEvent(e);
+    update();
+  }
+  void paintEvent(QPaintEvent*) override
+  {
+    QStylePainter p{this};
+    QStyleOptionToolButton opt;
+    initStyleOption(&opt);
+    if(!(isEnabled() && underMouse()))
+    {
+      p.drawComplexControl(QStyle::CC_ToolButton, opt);
+      return;
+    }
+    // As a menu's item under the mouse: the highlight and the label, no frame
+    p.fillRect(rect(), palette().color(QPalette::Highlight));
+    if(!(isCheckable() && isChecked()))
+      opt.palette.setColor(QPalette::ButtonText, palette().color(QPalette::HighlightedText));
+    const int fw = style()->pixelMetric(QStyle::PM_DefaultFrameWidth, &opt, this);
+    opt.rect = style()
+                   ->subControlRect(QStyle::CC_ToolButton, &opt, QStyle::SC_ToolButton, this)
+                   .adjusted(fw, fw, -fw, -fw);
+    p.drawControl(QStyle::CE_ToolButtonLabel, opt);
+  }
+};
+
+//! `tip` is the short text shown over it, `help` what it does, shown in the
+//! help of the window; refresh() puts `tip` back once a reason it is greyed
+//! out no longer applies
+QToolButton* choiceButton(
+    QWidget* parent, const QString& text, const QString& tip, const QString& name,
+    const QString& help = {})
+{
+  auto b = new ChoiceButton{parent};
   b->setText(text);
-  b->setToolTip(tip);
+  score::setHelp(b, tip, help.isEmpty() ? tip : help);
+  b->setProperty("tip", tip);
   b->setObjectName(name);
   b->setAutoRaise(true);
   b->setFocusPolicy(Qt::TabFocus);
@@ -155,6 +209,25 @@ public:
 
 private:
   std::function<void()> m_f;
+};
+
+//! Shows what a choice does in the help of the window while the mouse is over
+//! it: a menu is a window of its own, which status tips do not leave
+class HelpToWindow final : public QObject
+{
+public:
+  using QObject::QObject;
+  bool eventFilter(QObject* o, QEvent* e) override
+  {
+    if(e->type() == QEvent::Enter || e->type() == QEvent::Leave)
+      if(auto* win = score::GUIAppContext().mainWindow)
+        if(auto* w = qobject_cast<QWidget*>(o))
+        {
+          QStatusTipEvent tip{e->type() == QEvent::Enter ? w->statusTip() : QString{}};
+          QCoreApplication::sendEvent(win, &tip);
+        }
+    return QObject::eventFilter(o, e);
+  }
 };
 }
 
@@ -215,7 +288,24 @@ void addRecordChoices(
   auto startRow = row(lay);
   for(const auto& b : buttons)
   {
-    auto btn = choiceButton(w, b.text, b.tip, QStringLiteral("rec-start-") + b.kind);
+    const QString help
+        = b.kind == QStringLiteral("now")
+              ? QObject::tr("Starts recording at once, with the choices below. With Count in, "
+                            "the count-in's bars are clicked first.")
+          : b.kind == QStringLiteral("beat")
+              ? QObject::tr("Starts recording on the next beat of the box, in its tempo and "
+                            "time signature.")
+          : b.kind == QStringLiteral("bar")
+              ? QObject::tr("Starts recording on the next bar line of the box, in its tempo "
+                            "and time signature.")
+          : b.kind == QStringLiteral("first")
+              ? QObject::tr("Waits for the first note or value that comes in, and starts "
+                            "recording with it: nothing silent before it.")
+              : QObject::tr("Starts recording when playback starts, from the start of what "
+                            "plays.");
+    auto btn = choiceButton(
+        w, b.text, b.tip, QStringLiteral("rec-start-") + b.kind,
+        b.enabled ? b.tip + QStringLiteral(". ") + help : b.tip);
     btn->setIcon(startIcon(b.kind, fg));
     btn->setEnabled(b.enabled);
     startRow->addWidget(btn);
@@ -252,9 +342,9 @@ void addRecordChoices(
   // button
   auto togRow = row(lay);
   std::vector<std::pair<QToolButton*, std::function<bool()>>> toggles;
-  const auto toggle = [&](const QString& text, const QString& tip, const QString& name,
-                          auto getter, auto setter) {
-    auto t = choiceButton(w, text, tip, name);
+  const auto toggle = [&](const QString& text, const QString& tip, const QString& help,
+                          const QString& name, auto getter, auto setter) {
+    auto t = choiceButton(w, text, tip, name, help);
     t->setCheckable(true);
     t->setChecked((set->*getter)());
     togRow->addWidget(t);
@@ -268,19 +358,24 @@ void addRecordChoices(
   };
   toggle(
       QObject::tr("Count in"),
-      QObject::tr("The count-in's bars are clicked on the cue output first, then it starts "
-                  "on the next bar line, the grid chosen, or the first note or value"),
+      QObject::tr("Click the count-in's bars before recording"),
+      QObject::tr("The count-in's bars are clicked on the cue output first, then recording "
+                  "starts on the next bar line, the grid chosen, or the first note or value. "
+                  "Its length, sound and volume are in the menu of the beat display."),
       QStringLiteral("rec-countin"), &Settings::Model::getCountIn,
       &Settings::Model::setCountIn);
   auto here = toggle(
       QObject::tr("Play from here"),
-      QObject::tr("Stopped, playback starts from the box, state or point the menu was "
-                  "opened on"),
+      QObject::tr("Start playback here to record"),
+      QObject::tr("When playback is stopped, it starts from the box, state or point the menu "
+                  "was opened on. Off, recording waits until playback reaches it."),
       QStringLiteral("rec-here"), &Settings::Model::getPlayFromHere,
       &Settings::Model::setPlayFromHere);
   toggle(
       QObject::tr("Mute source"),
-      QObject::tr("What was recorded is muted when its take is placed"),
+      QObject::tr("Mute what was recorded once its take is placed"),
+      QObject::tr("When the take is placed, the process it was recorded from is muted in "
+                  "the same step, so that it is not heard twice. Undo brings both back."),
       QStringLiteral("rec-mute"), &Settings::Model::getMuteSource,
       &Settings::Model::setMuteSource);
   togRow->addStretch(1);
@@ -294,7 +389,12 @@ void addRecordChoices(
         w, n == 0 ? QStringLiteral("∞") : QString::number(n),
         n == 0 ? QObject::tr("Until stopped")
                : n == 1 ? QObject::tr("1 bar") : QObject::tr("%1 bars").arg(n),
-        QStringLiteral("rec-len-%1").arg(n));
+        QStringLiteral("rec-len-%1").arg(n),
+        n == 0 ? QObject::tr("The take lasts until recording is stopped.")
+               : QObject::tr("The take stops by itself after %n bar(s), counted in the "
+                             "box's tempo and time signature. With As a loop it is placed as "
+                             "a loop that long; with passes, each pass is that long.",
+                             nullptr, n));
     b->setCheckable(true);
     b->setProperty("bars", n);
     lenRow->addWidget(b);
@@ -305,7 +405,10 @@ void addRecordChoices(
   spin->setObjectName(QStringLiteral("rec-len-n"));
   spin->setRange(1, 1024);
   spin->setSuffix(QObject::tr(" bars"));
-  spin->setToolTip(QObject::tr("Any number of bars"));
+  score::setHelp(
+      spin, QObject::tr("Any number of bars"),
+      QObject::tr("The take stops by itself after this many bars. Click it to choose the "
+                  "number it shows."));
   {
     const double cur = set->getLengthBars();
     spin->setValue(cur >= 1. ? int(std::lround(cur)) : 8);
@@ -323,9 +426,11 @@ void addRecordChoices(
   auto asLoop = choiceButton(
       w, QObject::tr("As a loop"),
       QObject::tr("One take of a number of bars is placed as a loop that long"),
-      QStringLiteral("rec-asloop"));
+      QStringLiteral("rec-asloop"),
+      QObject::tr("One take of a number of bars is placed as a loop that long, which "
+                  "repeats it for as long as its box lasts. Off, it is placed once. Passes are "
+                  "always loops."));
   asLoop->setCheckable(true);
-  asLoop->setProperty("tip", asLoop->toolTip());
   asLoop->setChecked(set->getLoopFixedLength());
   lenRow->addWidget(asLoop);
   QObject::connect(asLoop, &QToolButton::toggled, set, [set](bool b) {
@@ -353,7 +458,6 @@ void addRecordChoices(
           QStringLiteral("rec-pass-") + QString{k}.replace(' ', '-').toLower());
       b->setCheckable(true);
       b->setProperty("kind", k);
-      b->setProperty("tip", tip);
       passRow->addWidget(b);
       passButtons.push_back(b);
       QObject::connect(b, &QToolButton::clicked, set, [set, k] { set->setPasses(k); });
@@ -379,7 +483,6 @@ void addRecordChoices(
           QStringLiteral("rec-place-") + QString{k}.replace(' ', '-').toLower());
       b->setCheckable(true);
       b->setProperty("kind", k);
-      b->setProperty("tip", tip);
       placeRow->addWidget(b);
       placeButtons.push_back(b);
       QObject::connect(b, &QToolButton::clicked, set, [set, k] { set->setPlacement(k); });
@@ -393,7 +496,12 @@ void addRecordChoices(
   const bool intoChoice = intos.size() > 1;
   for(std::size_t i = 0; i < intos.size(); i++)
   {
-    auto b = choiceButton(w, intos[i].label, intos[i].tip, QStringLiteral("rec-into-%1").arg(i));
+    auto b = choiceButton(
+        w, intos[i].label, intos[i].tip, QStringLiteral("rec-into-%1").arg(i),
+        intos[i].tip + QStringLiteral(". ")
+            + (intos[i].newTake ? QObject::tr("The take is placed as a new process.")
+                                : QObject::tr("The take changes this process: it is "
+                                              "neither a loop nor in passes.")));
     b->setCheckable(true);
     b->setEnabled(intoChoice);
     intoRow->addWidget(b);
@@ -509,6 +617,11 @@ void addRecordChoices(
   QObject::connect(set, &Settings::Model::PlayFromHereChanged, w, refresh);
   QObject::connect(set, &Settings::Model::MuteSourceChanged, w, refresh);
   refresh();
+
+  auto help = new HelpToWindow{w};
+  for(auto* c : w->findChildren<QWidget*>())
+    if(!c->statusTip().isEmpty())
+      c->installEventFilter(help);
 
   auto wa = new QWidgetAction{&sub};
   wa->setDefaultWidget(w);

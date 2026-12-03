@@ -74,6 +74,10 @@
 #include <Recording/Engine/Metronome.hpp>
 #include <ossia/dataflow/graph/graph_interface.hpp>
 #include <Recording/Settings/RecordingSettings.hpp>
+#include <QDir>
+#include <QMainWindow>
+#include <QStatusTipEvent>
+#include <QPainter>
 #include <Process/Dataflow/PortContextMenu.hpp>
 #include <Explorer/Explorer/ExplorerMenuFactory.hpp>
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
@@ -1552,6 +1556,116 @@ bool press(const QMenu& m, const QString& path, const QString& name)
   return false;
 }
 
+}
+
+TEST_CASE("The Record menu's choices are highlighted under the mouse and explained", "[recording][menus][help]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Addresses dev{ctx, *doc};
+    dev.add("h", 0.f);
+    auto& box = score::test::base_interval(*doc);
+    Process::ProcessModel* sound{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+      sound = m.createProcessInNewSlot(
+          box, Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get(), {});
+      m.commit();
+    }
+    REQUIRE(sound);
+    score::SelectionDispatcher{doc->context().selectionStack}.select(*sound);
+    auto& plug = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+    RestoreRecordSettings restore{ctx.settings<Recording::Settings::Model>()};
+
+    QMenu menu;
+    Recording::RecordMenuTarget t;
+    t.box = &box;
+    Recording::addRecordEntries(menu, plug, doc->context(), t);
+    QMenu* sub{};
+    for(auto* a : menu.actions())
+      if(a->menu() && a->text() == QObject::tr("Record"))
+        sub = a->menu();
+    REQUIRE(sub);
+    sub->popup(QPoint{100, 100});
+    REQUIRE(spin_until([&] { return sub->isVisible(); }));
+    spin(100);
+
+    // Every choice says what it does, in its tooltip and in the window's help
+    int choices = 0;
+    for(auto* c : sub->findChildren<QWidget*>())
+    {
+      if(!c->objectName().startsWith("rec-") || c->objectName().startsWith("rec-into"))
+        continue;
+      INFO(c->objectName().toStdString());
+      CHECK(!c->toolTip().isEmpty());
+      CHECK(!c->statusTip().isEmpty());
+      CHECK(!c->whatsThis().isEmpty());
+      choices++;
+    }
+    CHECK(choices >= 20);
+
+    // Over a choice, the help of the window says what it does; without a
+    // window of the application here, one stands in for it
+    QMainWindow standIn;
+    auto& app = const_cast<score::GUIApplicationContext&>(ctx);
+    QMainWindow* const previous = app.mainWindow;
+    if(!app.mainWindow)
+      app.mainWindow = &standIn;
+    {
+      auto* win = app.mainWindow;
+      struct Tips : QObject
+      {
+        QStringList got;
+        bool eventFilter(QObject*, QEvent* e) override
+        {
+          if(e->type() == QEvent::StatusTip)
+            got.push_back(static_cast<QStatusTipEvent*>(e)->tip());
+          return false;
+        }
+      } tips;
+      win->installEventFilter(&tips);
+      auto* loop = sub->findChild<QToolButton*>("rec-asloop");
+      REQUIRE(loop);
+      QEvent in{QEvent::Enter}, out{QEvent::Leave};
+      QCoreApplication::sendEvent(loop, &in);
+      QCoreApplication::sendEvent(loop, &out);
+      win->removeEventFilter(&tips);
+      REQUIRE(tips.got.size() == 2);
+      CHECK(tips.got[0] == loop->statusTip());
+      CHECK(tips.got[0].contains("repeats"));
+      CHECK(tips.got[1].isEmpty());
+    }
+    app.mainWindow = previous;
+
+    // Under the mouse, a choice is drawn as a menu's item under the mouse
+    auto* bar = sub->findChild<QToolButton*>("rec-start-bar");
+    REQUIRE(bar);
+    REQUIRE(bar->isEnabled());
+    const auto corner = [&] { return bar->grab().toImage().pixelColor(1, 1); };
+    // The menu's highlight over what is behind the button, as a menu draws it
+    const QColor behind = corner();
+    QImage expected{1, 1, QImage::Format_ARGB32};
+    expected.fill(behind);
+    {
+      QPainter p{&expected};
+      p.fillRect(QRect{0, 0, 1, 1}, bar->palette().color(QPalette::Highlight));
+    }
+    const QColor highlight = expected.pixelColor(0, 0);
+    CHECK(behind != highlight);
+    // As the mouse entering it does
+    bar->setAttribute(Qt::WA_UnderMouse, true);
+    QEvent enter{QEvent::Enter};
+    QCoreApplication::sendEvent(bar, &enter);
+    spin(50);
+    const QColor hovered = corner();
+    INFO(hovered.name().toStdString() << " " << highlight.name().toStdString());
+    CHECK(std::abs(hovered.red() - highlight.red()) <= 2);
+    CHECK(std::abs(hovered.green() - highlight.green()) <= 2);
+    CHECK(std::abs(hovered.blue() - highlight.blue()) <= 2);
+    sub->grab().save(QDir::temp().filePath("record-menu-hover.png"));
+    sub->close();
+  });
 }
 
 TEST_CASE("The Record menu's buttons start as they say, with its toggles", "[recording][menus][options]")
