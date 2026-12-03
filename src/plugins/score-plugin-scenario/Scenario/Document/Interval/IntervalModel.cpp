@@ -894,21 +894,22 @@ void IntervalModel::on_addProcess(Process::ProcessModel& p)
 void IntervalModel::on_removingProcess(const Process::ProcessModel& p)
 {
   const auto& pid = p.id();
-  if(!(p.flags() & Process::ProcessFlags::TimeIndependent))
+  // Whatever its flags: a time-independent process can be shown in a temporal
+  // slot too, and that slot must not outlive it.
+  for(int i = 0; i < std::ssize(m_smallView); i++)
   {
-    for(int i = 0; i < std::ssize(m_smallView); i++)
-    {
+    if(!m_smallView[i].nodal)
       removeLayer(i, pid);
-    }
+  }
 
-    auto it = ossia::find_if(
-        m_fullView, [&](const FullSlot& slot) { return slot.process == pid; });
-    if(it != m_fullView.end())
-    {
-      int N = std::distance(m_fullView.begin(), it);
-      m_fullView.erase(it);
-      slotRemoved(SlotId{N, Slot::FullView});
-    }
+  auto it = ossia::find_if(m_fullView, [&](const FullSlot& slot) {
+    return !slot.nodal && slot.process == pid;
+  });
+  if(it != m_fullView.end())
+  {
+    int N = std::distance(m_fullView.begin(), it);
+    m_fullView.erase(it);
+    slotRemoved(SlotId{N, Slot::FullView});
   }
 
   // The nodal slots go away with the last time-independent process. The slot's

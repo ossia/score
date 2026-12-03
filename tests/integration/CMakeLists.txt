@@ -2216,6 +2216,43 @@ if(TARGET score_test_vst3_edited_gain)
     SCORE_VST3_EDITED_GAIN="${SCORE_ROOT_BINARY_DIR}/tests/unit/score-test-edited-gain.vst3")
 endif()
 
+# An older score puts each process in a temporal slot, time-independent
+# plug-ins included: closing it while its interval is shown.
+set(_eets_plugins score_plugin_scenario score_lib_process score_plugin_automation
+    score_plugin_curve)
+set(_eets_libs)
+if(TARGET score_plugin_lv2 AND TARGET score_test_gain_lv2)
+  list(APPEND _eets_plugins score_plugin_lv2)
+  list(APPEND _eets_libs Lilv)
+endif()
+if(TARGET score_test_vst3_edited_gain)
+  list(APPEND _eets_plugins score_plugin_vst3)
+  list(APPEND _eets_libs sdk_common sdk_hosting)
+endif()
+if(TARGET score_plugin_lv2 OR TARGET score_test_vst3_edited_gain)
+  score_add_test(test_integration_external_effect_temporal_slot
+    SOURCES ExternalEffectTemporalSlotTest.cpp
+    GUI
+    PLUGINS ${_eets_plugins}
+    LIBS ${_eets_libs})
+  if(TARGET score_plugin_lv2 AND TARGET score_test_gain_lv2)
+    target_include_directories(test_integration_external_effect_temporal_slot PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-lv2"
+      "${LV2_PATH}"
+      $<TARGET_PROPERTY:Suil,INTERFACE_INCLUDE_DIRECTORIES>)
+    add_dependencies(test_integration_external_effect_temporal_slot score_test_gain_lv2)
+    target_compile_definitions(test_integration_external_effect_temporal_slot PRIVATE
+      SCORE_TEST_LV2_BUNDLE="${SCORE_ROOT_BINARY_DIR}/tests/lv2/score-test-gain.lv2")
+  endif()
+  if(TARGET score_test_vst3_edited_gain)
+    target_include_directories(test_integration_external_effect_temporal_slot PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-vst3")
+    add_dependencies(test_integration_external_effect_temporal_slot score_test_vst3_edited_gain)
+    target_compile_definitions(test_integration_external_effect_temporal_slot PRIVATE
+      SCORE_VST3_EDITED_GAIN="${SCORE_ROOT_BINARY_DIR}/tests/unit/score-test-edited-gain.vst3")
+  endif()
+endif()
+
 # Triggers and conditions on an absent or disconnected device do not hold.
 if(TARGET score AND NOT EMSCRIPTEN)
   score_add_test(test_integration_missing_device_trigger
