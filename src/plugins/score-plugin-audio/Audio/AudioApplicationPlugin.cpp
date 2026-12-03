@@ -112,6 +112,11 @@ void ApplicationPlugin::on_documentChanged(
     return;
   }
 
+  // A terminal's score runs on another machine: it has no claim on this
+  // engine, and rebinding would stop what the local document is playing.
+  if(newdoc->role() == score::DocumentRole::Terminal)
+    return;
+
   // The engine runs on: bind the document's audio device to it
   rebind_engine(*newdoc);
 }
