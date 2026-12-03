@@ -1134,4 +1134,5 @@ void releaseDevice(
     }
   }
 }
+
 }

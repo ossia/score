@@ -12,6 +12,11 @@
 #include <QObject>
 #include <QSettings>
 #include <QString>
+#include <QUrlQuery>
+
+#if defined(__EMSCRIPTEN__)
+#include <emscripten.h>
+#endif
 
 #include <score_git_info.hpp>
 
@@ -55,8 +60,45 @@ QString displayedVersion()
   return version;
 }
 
+#if defined(__EMSCRIPTEN__)
+namespace
+{
+//! A page has no command line: ?network-join=host:port&network-terminal
+//! reaches score as --network-join=host:port --network-terminal.
+//!
+//! Passed through without an allow-list, so a link can ask a page to do
+//! whatever a command line could.
+QStringList argumentsFromUrl()
+{
+  QStringList out;
+  const char* raw = emscripten_run_script_string("location.search");
+  if(!raw || !*raw)
+    return out;
+
+  QString search = QString::fromUtf8(raw);
+  if(search.startsWith('?'))
+    search.remove(0, 1);
+
+  const QUrlQuery query{search};
+  for(const auto& [key, value] : query.queryItems(QUrl::FullyDecoded))
+  {
+    if(key.isEmpty())
+      continue;
+
+    out += value.isEmpty() ? QStringLiteral("--%1").arg(key)
+                           : QStringLiteral("--%1=%2").arg(key, value);
+  }
+  return out;
+}
+}
+#endif
+
 void ApplicationSettings::parse(QStringList cargs, int& argc, char** argv)
 {
+#if defined(__EMSCRIPTEN__)
+  cargs += argumentsFromUrl();
+#endif
+
   arguments = cargs;
 
   opengl = false;

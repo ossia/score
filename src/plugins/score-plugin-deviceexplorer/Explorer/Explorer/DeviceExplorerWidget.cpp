@@ -529,9 +529,11 @@ void DeviceExplorerWidget::contextMenuEvent(QContextMenuEvent* event)
         if(node.is<Device::DeviceSettings>())
         {
           auto& lst = m->deviceModel().list();
-          auto& dev = lst.device(node.get<Device::DeviceSettings>().name);
-          dev.setupContextMenu(*contextMenu);
-          contextMenu->addSeparator();
+          if(auto* dev = lst.findDevice(node.get<Device::DeviceSettings>().name))
+          {
+            dev->setupContextMenu(*contextMenu);
+            contextMenu->addSeparator();
+          }
         }
       }
     }
@@ -708,6 +710,9 @@ void DeviceExplorerWidget::populateColumnCBox()
 }
 
 // The bool tells whether the node is a device; nullopt outside of the list
+//
+// A device with no implementation -- a protocol this build does not have, or a
+// score that runs on another machine -- reports the default capabilities.
 std::optional<std::pair<Device::DeviceCapas, bool>>
 getCapas(Device::Node* p, const Device::DeviceList& lst)
 {
@@ -717,9 +722,7 @@ getCapas(Device::Node* p, const Device::DeviceList& lst)
   if(!p)
     return std::nullopt;
   auto dev = lst.findDevice(p->get<Device::DeviceSettings>().name);
-  if(!dev)
-    return std::nullopt;
-  return std::make_pair(dev->capabilities(), isDevice);
+  return std::make_pair(dev ? dev->capabilities() : Device::DeviceCapas{}, isDevice);
 }
 
 void DeviceExplorerWidget::updateActions()
@@ -1128,7 +1131,17 @@ void DeviceExplorerWidget::addDevice()
 
     SCORE_ASSERT(model());
     auto node = m_deviceDialog->getDevice();
-    auto& deviceSettings = *node.target<Device::DeviceSettings>();
+    auto* settings = node.target<Device::DeviceSettings>();
+    if(!settings)
+    {
+      // An empty node carries no settings, and reading them anyway is a null
+      // dereference on the way to doing nothing.
+      m_deviceDialog->deleteLater();
+      m_deviceDialog = nullptr;
+      return;
+    }
+
+    auto& deviceSettings = *settings;
     if(!model()->checkDeviceInstantiatable(deviceSettings))
     {
       m_deviceDialog->deleteLater();

@@ -27,11 +27,13 @@ void loadCommandStack(
   stack.updateStack([&]() {
     stack.setSavedIndex(-1);
 
-    // The replay stops at the first command unknown to this build
+    // A command we cannot read stops the history there rather than the load:
+    // what precedes it is consistent, what follows would undo against a state
+    // we never reached.
     auto make = [&](const score::CommandData& elt) -> score::Command* {
       try
       {
-        return components.instantiateUndoCommand(elt);
+        return components.instantiateUndoCommandIfAvailable(elt);
       }
       catch(...)
       {

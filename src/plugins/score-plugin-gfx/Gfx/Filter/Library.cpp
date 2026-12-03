@@ -124,8 +124,14 @@ std::optional<Library::ProcessEntry> LibraryHandler::scanPath(std::string_view p
 QWidget*
 LibraryHandler::previewWidget(const QString& path, QWidget* parent) const noexcept
 {
+  return previewWidget(path, QByteArray{}, parent);
+}
+
+QWidget* LibraryHandler::previewWidget(
+    const QString& path, const QByteArray& contents, QWidget* parent) const noexcept
+{
   if(Process::PreviewSettings::instance().enabled())
-    return new ShaderPreviewWidget{path, parent};
+    return new ShaderPreviewWidget{path, contents, parent};
   else
     return nullptr;
 }

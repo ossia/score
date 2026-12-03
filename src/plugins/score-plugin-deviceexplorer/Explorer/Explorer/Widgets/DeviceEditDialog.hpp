@@ -1,6 +1,5 @@
 #pragma once
 
-#include <score/tools/RecursiveWatch.hpp>
 
 #include <Device/Node/DeviceNode.hpp>
 #include <Device/Protocol/DeviceSettings.hpp>
@@ -28,6 +27,7 @@ class QTimer;
 
 namespace Device
 {
+class DeviceCatalog;
 class ProtocolFactoryList;
 class ProtocolSettingsWidget;
 class DeviceEnumerator;
@@ -80,6 +80,10 @@ protected:
   void showEvent(QShowEvent* ev) override;
 
 private:
+  //! Null for a document whose score runs here: the dialogs then show this
+  //! machine's protocols and hardware, as they always have.
+  Device::DeviceCatalog* catalog() const noexcept;
+
   void selectedProtocolChanged();
   void flushProtocolChange();
   void selectedDeviceChanged();
@@ -89,6 +93,12 @@ private:
   void initPresets();
   void queuePresetSort();
   void clearEnumerators();
+  void applyPreset(Device::Node n);
+
+  //! The column listing what is plugged in. Shown when there is something in
+  //! it: most protocols enumerate nothing.
+  void showDevicesColumn();
+  void hideDevicesColumn();
 
   const DeviceExplorerModel& m_model;
   const Device::ProtocolFactoryList& m_protocolList;
@@ -99,7 +109,6 @@ private:
   // deleted before the QTreeWidgetItems those connections capture, which makes
   // Qt discard the queued metacalls still posted to it.
   QObject* m_enumeratorContext{};
-  score::RecursiveWatch m_presetWatch;
 
   QSplitter* m_splitter{};
   QDialogButtonBox* m_buttonBox{};
@@ -130,9 +139,17 @@ private:
   // For presets: the loaded node with full address tree
   Device::Node m_presetNode{};
 
+  //! What was chosen from a preset or from the other machine's hardware. It is
+  //! what getSettings() answers when this build has no widget for the protocol.
+  Device::DeviceSettings m_chosenSettings{};
+
   QString m_originalName{};
   int m_index{};
   // The preset scan delivers in batches: sort once per batch, not per file.
   bool m_presetSortQueued{};
+
+  //! Which protocol the device list is currently showing, so that answers
+  //! arriving for a previous one are dropped.
+  UuidKey<Device::ProtocolFactory> m_currentProtocol{};
 };
 }

@@ -151,7 +151,7 @@ private:
       globs.push_back("*." + ext);
     globs.sort();
     score::openFilesToImport(
-        tr("Choose images..."), tr("Images (%1)").arg(globs.join(' ')),
+        ctx, tr("Choose images..."), tr("Images (%1)").arg(globs.join(' ')),
         score::pickerStartFolder({}, ctx), [this](const QString& f) {
       addItem(f);
       itemsChanged();
