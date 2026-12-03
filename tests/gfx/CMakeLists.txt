@@ -1699,7 +1699,13 @@ if(TARGET score_plugin_threedim AND TARGET test_unit_threedim_3rdparty)
       "${_splat_3d}/PrimitiveCloud/SplatBinary.cpp"
       "${_splat_3d}/PrimitiveCloud/SpzCodec.cpp"
       "${_splat_3d}/PrimitiveCloud/SceneFromCloud.cpp"
-      "${_splat_3d}/PrimitiveCloud/FormatOverride.cpp")
+      "${_splat_3d}/PrimitiveCloud/FormatOverride.cpp"
+      "${_splat_3d}/Vdb/Blosc.cpp" "${_splat_3d}/Vdb/VdbReader.cpp"
+      "${_splat_3d}/Vdb/NanoVdb.cpp" "${_splat_3d}/Vdb/SceneFromVolume.cpp")
+  # The volume readers the Asset Loader calls: NanoVDB's headers.
+  set_source_files_properties(
+      "${_splat_3d}/Vdb/NanoVdb.cpp" "${_splat_3d}/Vdb/SceneFromVolume.cpp" "${_splat_3d}/Vdb/VdbReader.cpp"
+      PROPERTIES INCLUDE_DIRECTORIES "${3RDPARTY_FOLDER}/nanovdb")
   score_add_test(test_gfx_splat_render
     SOURCES GfxSplatRender.cpp ${_splat_hidden}
     GUI
@@ -1718,6 +1724,7 @@ if(TARGET score_plugin_threedim AND TARGET test_unit_threedim_3rdparty)
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen"
     $<TARGET_PROPERTY:score_plugin_threedim,INCLUDE_DIRECTORIES>
     $<TARGET_PROPERTY:score_plugin_gfx,INCLUDE_DIRECTORIES>)
+  score_vdb_use_zlib(test_gfx_splat_render)
 
   # Every gaussian column layout (INRIA, no normals, SH 0-2, double,
   # reordered, .splat, .spz) read by name through COLUMNS, compared with the
@@ -1740,6 +1747,7 @@ if(TARGET score_plugin_threedim AND TARGET test_unit_threedim_3rdparty)
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen"
     $<TARGET_PROPERTY:score_plugin_threedim,INCLUDE_DIRECTORIES>
     $<TARGET_PROPERTY:score_plugin_gfx,INCLUDE_DIRECTORIES>)
+  score_vdb_use_zlib(test_gfx_splat_columns)
 endif()
 
 # The panel's edge-blend overlay is a QPainter gradient, and stopped one pixel
@@ -2549,6 +2557,27 @@ score_add_gfx_test(library_feedback_shaders GfxLibraryFeedbackShaders.cpp)
 # The library's 3D viewers fed a 3D generator's volume, on every backend.
 # Skips without SCORE_TEST_LIBRARY_ROOT.
 score_add_gfx_test(library_volume_viewers GfxLibraryVolumeViewers.cpp)
+
+# The library's volume shaders (presets/volumes) draw an OpenVDB file loaded
+# as the Asset Loader loads it. The readers are hidden-visibility inside the
+# plug-in: they are compiled straight in. Skips without SCORE_TEST_LIBRARY_ROOT.
+if(TARGET score_plugin_threedim)
+  set(_vdb_3d "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-threedim/Threedim")
+  set(_vdb_sources
+      "${_vdb_3d}/Vdb/Blosc.cpp" "${_vdb_3d}/Vdb/VdbReader.cpp"
+      "${_vdb_3d}/Vdb/NanoVdb.cpp" "${_vdb_3d}/Vdb/SceneFromVolume.cpp")
+  set_source_files_properties(
+      "${_vdb_3d}/Vdb/NanoVdb.cpp" "${_vdb_3d}/Vdb/SceneFromVolume.cpp" "${_vdb_3d}/Vdb/VdbReader.cpp"
+      PROPERTIES INCLUDE_DIRECTORIES "${3RDPARTY_FOLDER}/nanovdb")
+  score_add_gfx_plugin_test(library_vdb_raymarch
+    SOURCES GfxLibraryVdbRaymarch.cpp
+    HIDDEN ${_vdb_sources}
+    PLUGINS score_plugin_threedim score_plugin_avnd)
+  score_vdb_use_zlib(test_gfx_library_vdb_raymarch)
+  target_compile_definitions(test_gfx_library_vdb_raymarch PRIVATE
+    THREEDIM_TEST_DIR="${SCORE_ROOT_SOURCE_DIR}/tests/threedim")
+  score_gfx_test_offset_allocator(test_gfx_library_vdb_raymarch)
+endif()
 
 # A particle chain built entirely on the GPU (live count, indirect dispatch,
 # indirect count draw, geometry and texture feedback) reads no buffer back;

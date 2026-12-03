@@ -49,6 +49,11 @@ score_add_test(test_unit_file_watch_thread_affinity
   SOURCES FileWatchThreadAffinityTest.cpp
   PLUGINS score_lib_base)
 
+# The pool of the jobs that last seconds does not hold the one of the others.
+score_add_test(test_unit_task_pool
+  SOURCES TaskPoolTest.cpp
+  PLUGINS score_lib_base)
+
 # --- project consolidation primitives (score_lib_base) ---------------------
 # Path math against explicit roots, file-name sanitizing, destination
 # placement. No document, no app: this is the layer everything else builds on.
@@ -2493,7 +2498,13 @@ if(TARGET score_plugin_threedim)
         "${_threedim_src}/PrimitiveCloud/SplatBinary.cpp"
         "${_threedim_src}/PrimitiveCloud/SpzCodec.cpp"
         "${_threedim_src}/PrimitiveCloud/SceneFromCloud.cpp"
-        "${_threedim_src}/PrimitiveCloud/FormatOverride.cpp")
+        "${_threedim_src}/PrimitiveCloud/FormatOverride.cpp"
+      "${_threedim_src}/Vdb/Blosc.cpp" "${_threedim_src}/Vdb/VdbReader.cpp"
+      "${_threedim_src}/Vdb/NanoVdb.cpp" "${_threedim_src}/Vdb/SceneFromVolume.cpp")
+  # The volume readers the Asset Loader calls: NanoVDB's headers.
+  set_source_files_properties(
+      "${_threedim_src}/Vdb/NanoVdb.cpp" "${_threedim_src}/Vdb/SceneFromVolume.cpp" "${_threedim_src}/Vdb/VdbReader.cpp"
+      PROPERTIES INCLUDE_DIRECTORIES "${3RDPARTY_FOLDER}/nanovdb")
   endif()
 score_add_test(test_unit_threedim_loaders
     SOURCES
@@ -2504,6 +2515,7 @@ score_add_test(test_unit_threedim_loaders
   target_include_directories(test_unit_threedim_loaders SYSTEM PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vcglib"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen")
+  score_vdb_use_zlib(test_unit_threedim_loaders)
 
   # The AssetLoader failure contract (empty / missing / corrupt /
   # unknown-extension / truncated files publish nullptr + dirty 0, a failed
@@ -2521,6 +2533,7 @@ score_add_test(test_unit_threedim_loaders
   target_include_directories(test_unit_threedim_asset_loader_failure SYSTEM PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vcglib"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen")
+  score_vdb_use_zlib(test_unit_threedim_asset_loader_failure)
 
   # First glTF/GLB coverage at any level. Khronos Box.glb /
   # BoxVertexColors.glb closed forms (SKIP with the fetch command when the
@@ -2536,6 +2549,7 @@ score_add_test(test_unit_threedim_loaders
   target_include_directories(test_unit_threedim_gltf_loader SYSTEM PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vcglib"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen")
+  score_vdb_use_zlib(test_unit_threedim_gltf_loader)
 
   # glTF Live Link: wire protocol, streamed-transform overrides and their seq
   # ordering, and a .glb sent over loopback TCP coming out parsed. Same wiring
@@ -2554,6 +2568,7 @@ score_add_test(test_unit_threedim_loaders
   target_include_directories(test_unit_threedim_gltf_live_link SYSTEM PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vcglib"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen")
+  score_vdb_use_zlib(test_unit_threedim_gltf_live_link)
 
   # The ufbx FBX path yields position / normal / UV streams with the
   # expected counts, plus a fork-isolated truncation matrix. Same wiring as
@@ -2567,6 +2582,7 @@ score_add_test(test_unit_threedim_loaders
   target_include_directories(test_unit_threedim_fbx_loader SYSTEM PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vcglib"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen")
+  score_vdb_use_zlib(test_unit_threedim_fbx_loader)
 endif()
 
 # PrimitiveCloud parsers (PLY / .splat / .spz + scene helpers). The parser
@@ -3013,6 +3029,7 @@ if(TARGET score_plugin_threedim)
   target_include_directories(test_unit_threedim_asset_parser_exception SYSTEM PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vcglib"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen")
+  score_vdb_use_zlib(test_unit_threedim_asset_parser_exception)
 endif()
 
 # The Instancer's bake count is clamped to what its source buffers hold. Runs on
