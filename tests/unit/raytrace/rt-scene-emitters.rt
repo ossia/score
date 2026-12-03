@@ -1,0 +1,70 @@
+/*{
+  "DESCRIPTION": "Every helper of SCENE_EMITTERS, in every kind of stage that has it: picking an emitter, a triangle and a point anywhere, the density of a ray query's hit anywhere, and the density of the hit in the closest-hit and any-hit stages of a triangle hit group.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "SCENE_GEOMETRY": true,
+  "SCENE_EMITTERS": true,
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "vec4" } ],
+  "MISS": [ "sky" ],
+  "HIT_GROUPS": [ { "NAME": "surface", "CLOSEST_HIT": "shade", "ANY_HIT": "cut" } ]
+}*/
+
+float everywhere(vec4 u)
+{
+  float sum = float(isf_emitter_count());
+  IsfEmitterSample s;
+  if(isf_sample_emitter(u, s))
+    sum += s.pdf + s.area + s.position.x + s.normal.y + s.bary.z + float(s.draw + s.prim + s.emitter);
+  if(isf_emitter_count() > 0u)
+  {
+    uint e = isf_emitter_pick(u.x);
+    RtEmitter row = scene_emitters.data[e];
+    uint prim = isf_emitter_triangle_pick(row, u.y);
+    sum += isf_emitter_triangle_probability(row, prim) + row.probability;
+    vec3 p0, p1, p2;
+    isf_scene_triangle_world(row.draw, prim, p0, p1, p2);
+    sum += isf_emitter_pdf(row.draw, prim, 0.5 * length(cross(p1 - p0, p2 - p0)));
+    sum += scene_emitter_alias.data[e].q + scene_emitters.total_weight;
+  }
+  rayQueryEXT q;
+  rayQueryInitializeEXT(
+      q, scene_tlas, gl_RayFlagsOpaqueEXT, ISF_RT_MASK_EMISSIVE, vec3(0.0), 0.01,
+      vec3(0.0, 0.0, 1.0), 100.0);
+  while(rayQueryProceedEXT(q))
+  {
+  }
+  if(rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT)
+    sum += isf_rq_emitter_pdf(q);
+  return sum;
+}
+
+#pragma stage raygen
+void main()
+{
+  prd = vec4(0.0);
+  traceRayEXT(
+      scene_tlas, gl_RayFlagsNoneEXT, ISF_RT_MASK_ALL, RAY_TYPE_PRIMARY, RAY_TYPE_COUNT,
+      MISS_SKY, vec3(0.0), 0.01, vec3(0.0, 0.0, 1.0), 100.0, PAYLOAD_PRD);
+  imageStore(outputImage, ivec2(gl_LaunchIDEXT.xy), prd + everywhere(vec4(0.5)));
+}
+
+#pragma stage miss sky
+void main()
+{
+  prd = vec4(everywhere(vec4(0.25)));
+}
+
+#pragma stage closest_hit shade
+void main()
+{
+  float pdf = isf_hit_emitter_pdf();
+  if(isf_hit_emitter() != ISF_RT_NO_EMITTER)
+    pdf += isf_hit_triangle_area();
+  prd = vec4(pdf + everywhere(vec4(0.75)));
+}
+
+#pragma stage any_hit cut
+void main()
+{
+  if(isf_hit_emitter() == ISF_RT_NO_EMITTER && isf_hit_emitter_pdf() > 1.0)
+    ignoreIntersectionEXT;
+}

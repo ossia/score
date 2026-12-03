@@ -2907,6 +2907,18 @@ if(TARGET score_plugin_gfx)
     GFX_TEST_CORPUS_DIR="${SCORE_ROOT_SOURCE_DIR}/tests/gfx/corpus")
 endif()
 
+# RAW_RAYTRACE_PIPELINE, parser side: accepted and rejected headers, the
+# descriptor the pipeline and the shader binding table are built from, the GLSL
+# of each stage kind, and the bindings shared with RAW_RASTER_PIPELINE.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_isf_raytrace
+    SOURCES IsfRaytraceTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+  target_compile_definitions(test_unit_isf_raytrace PRIVATE
+    RT_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace")
+endif()
+
 # Regex patterns edited during playback are compiled by the worker, never on
 # the audio thread, and the latest edit wins.
 # A GPU object's worker results reach it at its tick, without the Qt event
