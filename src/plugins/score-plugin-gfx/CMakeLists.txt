@@ -265,6 +265,7 @@ set(HDRS
     Gfx/Graph/RawPipelineOutputBlit.hpp
     Gfx/Graph/RawPipelineUniforms.hpp
     Gfx/Graph/RenderedRawRasterPipelineNode.hpp
+    Gfx/Graph/RenderedRawRaytracePipelineNode.hpp
     Gfx/Graph/RenderedVSANode.hpp
     Gfx/Graph/Scale.hpp
     Gfx/Graph/ScreenNode.hpp
@@ -599,6 +600,7 @@ set(SRCS
     Gfx/Graph/RawPipelineInputTextures.cpp
     Gfx/Graph/RawPipelineOutputBlit.cpp
     Gfx/Graph/RenderedRawRasterPipelineNode.cpp
+    Gfx/Graph/RenderedRawRaytracePipelineNode.cpp
     Gfx/Graph/rt/RtAccelerationStructure.cpp
     Gfx/Graph/rt/RtAsPool.cpp
     Gfx/Graph/rt/RtBlockLayout.cpp
