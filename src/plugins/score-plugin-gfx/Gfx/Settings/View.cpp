@@ -1,6 +1,7 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 
+#include <Gfx/Settings/DisplayConfigDialog.hpp>
 #include <Gfx/Settings/Model.hpp>
 #include <Gfx/Settings/Presenter.hpp>
 #include <Gfx/Settings/View.hpp>
@@ -16,6 +17,7 @@
 
 #include <Gfx/Graph/GpuSelection.hpp>
 #include <QSpinBox>
+#include <QTabWidget>
 
 #include <functional>
 
@@ -97,6 +99,10 @@ View::View()
     connect(m_GraphicsApi, SignalUtils::QComboBox_currentIndexChanged_int(), this, followApi);
     followApi();
   }
+
+  m_tabs = new QTabWidget;
+  m_tabs->addTab(m_widg, tr("Rendering"));
+  m_tabs->addTab(new DisplayConfigWidget, tr("Displays"));
 }
 
 static QString gpuLabel(const score::gfx::GpuDescription& g)
@@ -143,7 +149,7 @@ void View::setGpu(QString val)
 
 QWidget* View::getWidget()
 {
-  return m_widg;
+  return m_tabs;
 }
 
 SETTINGS_UI_COMBOBOX_IMPL(GraphicsApi)
