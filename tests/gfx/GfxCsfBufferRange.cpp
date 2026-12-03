@@ -392,3 +392,84 @@ TEST_CASE(
   CHECK(green > 50);
   CHECK(other == 0);
 }
+
+TEST_CASE(
+    "a compute shader does not report the buffers it only reads as written",
+    "[gfx][csf][geometry][storage]")
+{
+  // What mirrors a producer's buffer copies it again when its content version
+  // moves (RenderList::bufferContentVersion). A shader that binds a buffer of
+  // another producer read_only does not write it: the version of a buffer its
+  // producer vouched for stays where the producer left it.
+  //
+  // Where QRhi tracks the writes of a buffer itself (BufferWriteSerial.hpp)
+  // the reports of the nodes do nothing and this holds by construction.
+  using RL = score::gfx::RenderList;
+  const auto backend = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(backend));
+
+  struct Versions
+  {
+    uint64_t pos{}, extra{}, vals{};
+    bool operator==(const Versions&) const noexcept = default;
+  };
+  bool skipped = false, tracked = false;
+  std::string skip_reason, error;
+  Versions before, after;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    auto node = probeProducer();
+    auto* producer = node.get();
+    const int prod = p.addNode(std::move(node));
+    const int cons = p.addCsf(corpus("csf-buffer-range-probe.cs"));
+    const int sink = p.addSink({64, 64});
+    if(prod < 0 || cons < 0)
+    {
+      error = p.error();
+      return;
+    }
+    p.wire(p.nodeGeometryOut(prod, 0), p.geometryIn(cons, 0));
+    p.wire(p.nodeBufferOut(prod, 0), p.bufferIn(cons, 0));
+    p.wire(p.imageOut(cons, 0), p.sinkInput(sink));
+    if(!p.create(backend))
+    {
+      skipped = p.skipped();
+      skip_reason = p.skipReason();
+      error = p.error();
+      return;
+    }
+    p.render(2);
+    if(producer->renderedNodes.empty())
+    {
+      error = "the producer has no renderer";
+      return;
+    }
+    auto* r = static_cast<GpuStaticMeshRenderer*>(producer->renderedNodes.begin()->second);
+    tracked = RL::bufferWritesTracked(r->pos);
+    // The producer vouches for its buffers.
+    for(auto* b : {r->pos, r->extra, r->vals})
+      RL::noteBufferContent(b);
+    const auto read = [&] {
+      return Versions{
+          RL::bufferContentVersion(r->pos), RL::bufferContentVersion(r->extra),
+          RL::bufferContentVersion(r->vals)};
+    };
+    before = read();
+    p.render(4);
+    after = read();
+    error = p.error();
+  });
+  if(skipped)
+    SKIP(skip_reason);
+  if(const char* why = compute_shader_skip_reason(backend))
+    SKIP(std::string{backend_name(backend)} + ": " + why);
+  REQUIRE(error.empty());
+  CAPTURE(tracked);
+  INFO("attribute " << before.pos << " -> " << after.pos << ", auxiliary "
+                    << before.extra << " -> " << after.extra << ", storage "
+                    << before.vals << " -> " << after.vals);
+  CHECK(before.pos != 0);
+  CHECK(before.extra != 0);
+  CHECK(before.vals != 0);
+  CHECK(after == before);
+}

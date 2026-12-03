@@ -100,8 +100,18 @@ SimpleRenderedISFNode::SimpleRenderedISFNode(const ISFNode& node) noexcept
 {
 }
 
+bool SimpleRenderedISFNode::renderPassUnchanged(const Edge& edge) const noexcept
+{
+  (void)edge;
+  return n.descriptor().run_once && !m_hasMRT && m_runOnceFrames >= 3;
+}
+
 void SimpleRenderedISFNode::updateInputTexture(const Port& input, QRhiTexture* tex, QRhiTexture* depthTex)
 {
+  // Another texture, not the same one the render list hands again in every
+  // frame to an input that takes its source's texture as it is.
+  if(m_runOnceInputs.changed(input, tex, depthTex))
+    m_runOnceFrames = 0;
   int sampler_idx = 0;
   for(auto* p : node.input)
   {
@@ -793,6 +803,11 @@ void SimpleRenderedISFNode::releaseState(RenderList& r)
   if(!m_initialized)
     return;
 
+  // "RUN_ONCE": what is built next has not been drawn into.
+  m_runOnceFrames = 0;
+  m_runOnceInputs.clear();
+  m_runOnceMaterialIndex = -1;
+
   // Release all remaining passes
   {
     for(auto& texture : n.m_audio_textures)
@@ -909,6 +924,15 @@ void SimpleRenderedISFNode::init(RenderList& renderer, QRhiResourceUpdateBatch& 
 void SimpleRenderedISFNode::update(
     RenderList& renderer, QRhiResourceUpdateBatch& res, Edge* edge)
 {
+  // (Once per frame, whatever the number of edges.)
+  if(n.descriptor().run_once && m_runOnceFrame != renderer.frame)
+  {
+    m_runOnceFrame = renderer.frame;
+    if(n.hasMaterialChanged(m_runOnceMaterialIndex))
+      m_runOnceFrames = 0;
+    else if(m_runOnceFrames < 3)
+      m_runOnceFrames++;
+  }
   n.standardUBO.passIndex = 0;
   advanceFrameIndex(n.standardUBO.frameIndex, m_frameIndexFrame, renderer.frame);
   std::copy_n(renderer.currentDate, 4, n.standardUBO.date);
