@@ -1,5 +1,7 @@
 #include <Gfx/Graph/RhiComputeBarrier.hpp>
 
+#include <Gfx/Graph/BufferWriteSerial.hpp>
+
 #include <vector>
 
 #include <QtGui/private/qrhi_p.h>
@@ -391,6 +393,9 @@ void copyBuffer(
   if(src->type() == QRhiBuffer::Dynamic || dst->type() == QRhiBuffer::Dynamic)
     return;
 
+  // A native copy: QRhi does not see `dst` written.
+  noteNativeBufferWrite(dst);
+
   const bool emit_barriers = (barrier == BufferCopyBarrier::Auto);
 
   switch(rhi.backend())
@@ -647,6 +652,9 @@ void copyBufferRegions(
   // clearBufferNative() does.
   if(src->type() == QRhiBuffer::Dynamic || dst->type() == QRhiBuffer::Dynamic)
     return;
+
+  // A native copy: QRhi does not see `dst` written.
+  noteNativeBufferWrite(dst);
 
   const bool emit_barriers = (barrier == BufferCopyBarrier::Auto);
 

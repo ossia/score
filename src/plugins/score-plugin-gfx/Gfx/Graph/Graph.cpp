@@ -743,6 +743,9 @@ Graph::createRenderList(OutputNode* output, std::shared_ptr<RenderState> state)
         requiresDepth |= node->requiresDepth;
       r.markRequiresDepth(requiresDepth);
     }
+    // What a ray tracing consumer of the previous list left in the
+    // registry, if this graph has none.
+    r.releaseUnrequestedSceneStructures(/*listIsNew=*/true);
 
     // Create all input render targets centrally before any node init(), so
     // they are available regardless of init order (matches maybeRebuild).
@@ -1148,6 +1151,9 @@ void Graph::reconcileAllRenderLists()
         }
       }
     }
+    // A Scene Preprocessor that left with the edit was the last one building
+    // from the scene's bottom-level structures: they go too.
+    rl->releaseUnrequestedSceneStructures(/*listIsNew=*/false);
 
     // Free the input render targets of the nodes that left: they are keyed on
     // the port, not the renderer, so deleting the renderer does not free them.
