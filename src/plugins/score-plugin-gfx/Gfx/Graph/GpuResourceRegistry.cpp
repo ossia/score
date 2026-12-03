@@ -1033,6 +1033,7 @@ void GpuResourceRegistry::recordIndexStreamGrowth(
   cb.endExternal();
   for(const auto& g : m_indexGrowths)
   {
+    RenderList::noteNativeBufferWrite(g.to);
     m_replacedIndexBuffers.push_back({.buffer = g.from, .frame = renderer.frame});
   }
   m_indexGrowths.clear();
