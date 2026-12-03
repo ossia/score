@@ -5,6 +5,8 @@
 #include <QMatrix4x4>
 
 #include <cstdint>
+#include <memory>
+#include <string_view>
 #include <vector>
 
 namespace score::gfx
@@ -467,6 +469,12 @@ struct DrawCall
   // into PerDrawGPU.transform_slot so shaders can look up
   // world_transforms_prev[slot] for motion vectors / TAA / reprojection.
   std::uint32_t transform_slot{0xFFFFFFFFu};
+
+  // Set when stable_id is an address (the producer stamped none): the object
+  // that owns that address. Whoever keys a cache on stable_id holds this for
+  // as long as the cache entry lives, so that no other mesh can come to be
+  // at the same address, and so under the same id, in the meantime.
+  std::shared_ptr<const void> id_owner;
 };
 
 // Per-skeleton packed joint matrices: joint_matrix[i] = world_joint × inverse_bind.
@@ -540,6 +548,11 @@ struct FlatScene
     // Index of the prototype's material in scene_state::materials, -1 when
     // it is not there: what PerDraw.tag_hash is looked up with.
     int materialIndex{-1};
+    // RawTransform arena slot of the nearest producer transform on the walk
+    // path (an Instancer's own position / rotation / scale), 0xFFFFFFFFu for
+    // none: as DrawCall::transform_slot, what says where the whole group was
+    // one frame before.
+    uint32_t transform_slot{0xFFFFFFFFu};
   };
   std::vector<InstanceDraw> instances;
 
@@ -556,6 +569,16 @@ struct FlatScene
     uint32_t transform_slot{0xFFFFFFFFu};
   };
   std::vector<PrimitiveCloudDraw> primitive_clouds;
+
+  // Volumes encountered during the walk. The ScenePreprocessor uploads their
+  // NanoVDB grids into one storage buffer and describes them in a table
+  // ("scene_volume_data" / "scene_volumes" auxiliaries).
+  struct VolumeDraw
+  {
+    ossia::volume_component_ptr volume;
+    QMatrix4x4 worldTransform;
+  };
+  std::vector<VolumeDraw> volumes;
 
   // Cameras collected from the scene tree. Each entry keeps its source
   // camera_component alive, its accumulated world transform (column 3 =
@@ -600,6 +623,7 @@ struct FlatScene
     scene_data.clear();
     instances.clear();
     primitive_clouds.clear();
+    volumes.clear();
     cameras.clear();
     worldTransforms.clear();
     activeCameraIndex = -1;
@@ -636,4 +660,119 @@ primitiveToGeometry(const ossia::mesh_primitive& prim);
 SCORE_PLUGIN_GFX_EXPORT
 MaterialGPU packMaterial(const ossia::material_component& mc);
 MaterialExtensionsGPU packMaterialExtensions(const ossia::material_component& mc);
+
+// The volumes of a scene are published as three auxiliaries, with no role
+// given to any grid: every grid of every volume is there under its name, and
+// a shader picks the ones it reads.
+//   scene_volumes       one row per volume: where its grids are in the next
+//   scene_volume_grids  one row per grid: name, type, class, transform, box,
+//                       and where its NanoVDB bytes are in the next
+//   scene_volume_data   the NanoVDB grids, as 32-bit words
+//
+// The name of a grid in a row: FNV-1a (32 bits) of its bytes. A shader holds
+// the same number for the names it asks for; the names themselves stay on
+// the CPU (ossia::volume_grid::name), in the order of the rows.
+constexpr uint32_t sceneVolumeGridNameHash(std::string_view name) noexcept
+{
+  uint32_t h = 2166136261u;
+  for(const char c : name)
+  {
+    h ^= uint32_t(uint8_t(c));
+    h *= 16777619u;
+  }
+  return h;
+}
+
+// A row of `scene_volumes`: one volume of the scene. std430, 112 bytes.
+struct SceneVolumeGPU
+{
+  // The node holding the volume, to world space (column-major): what the
+  // values of a vector grid, which are in the space of the file, turn with.
+  float local_to_world[16];
+  // World-space box of the active voxels of all its grids.
+  float bounds_min[4];
+  float bounds_max[4];
+  // Its grids: rows first_grid to first_grid + grid_count - 1 of
+  // scene_volume_grids, in the order of the file.
+  uint32_t first_grid;
+  uint32_t grid_count;
+  uint32_t padding[2];
+};
+static_assert(sizeof(SceneVolumeGPU) == 112);
+
+// A row of `scene_volume_grids`: one grid of one volume. std430, 192 bytes.
+struct SceneVolumeGridGPU
+{
+  // Of this grid: the grids of a volume do not always share a transform.
+  float world_to_index[16];
+  float index_to_world[16];
+  // Box of the active voxels in the index space of this grid; index_max is
+  // one past the last.
+  float index_min[4];
+  float index_max[4];
+  // sceneVolumeGridNameHash of the name of the grid.
+  uint32_t name_hash;
+  // First 32-bit word of the grid in scene_volume_data, and how many it
+  // takes. `word` is 0xFFFFFFFF for a grid the device has no room for.
+  uint32_t word;
+  uint32_t words;
+  // What a voxel holds, as PNanoVDB names it (PNANOVDB_GRID_TYPE_*): 1 a
+  // float, 6 three floats; and how many floats that is.
+  uint32_t value_type;
+  uint32_t components;
+  // 0 unknown, 1 level set, 2 fog volume, 3 staggered.
+  uint32_t grid_class;
+  // Its row of scene_volumes, and which of the volume's grids it is.
+  uint32_t volume;
+  uint32_t index;
+};
+static_assert(sizeof(SceneVolumeGridGPU) == 192);
+
+// Where the grids of the scene's volumes go in `scene_volume_data`, and the
+// rows of `scene_volumes` and `scene_volume_grids`.
+struct SceneVolumePlan
+{
+  struct Placed
+  {
+    const ossia::buffer_data* cpu{};
+    // Byte offset of the grid in the buffer, and the bytes kept for it: a
+    // quarter more than it took when it was placed, so that the next frame
+    // of a sequence, a little larger or smaller, goes in the same place and
+    // no other grid moves.
+    uint64_t offset{};
+    uint64_t capacity{};
+    // What the grid is, as its producer says (buffer_resource::content_hash);
+    // without that, its address, version and size.
+    uint64_t key{};
+  };
+  // The grids that are in the buffer, in the order of `grids` (the ones the
+  // device has no room for are not among them).
+  std::vector<Placed> placed;
+  std::vector<SceneVolumeGPU> table;
+  // Every grid of every volume of `table`, volume after volume.
+  std::vector<SceneVolumeGridGPU> grids;
+  // Bytes of scene_volume_data the placed grids span.
+  uint64_t total{};
+  // Grids left out because the buffer cannot be larger.
+  uint32_t dropped{};
+
+  void clear()
+  {
+    placed.clear();
+    table.clear();
+    grids.clear();
+    total = 0;
+    dropped = 0;
+  }
+};
+
+// Plans the volumes of @p fs into @p plan.
+// @param limit the largest scene_volume_data the device binds, in bytes.
+// @param previous the grids as they were last placed: when there are as many
+//        and each fits where the one before it was, they keep their offsets.
+//        Otherwise all of them are placed again, one after the other.
+SCORE_PLUGIN_GFX_EXPORT
+void planSceneVolumes(
+    const FlatScene& fs, uint64_t limit,
+    const std::vector<SceneVolumePlan::Placed>& previous, SceneVolumePlan& plan);
 }
