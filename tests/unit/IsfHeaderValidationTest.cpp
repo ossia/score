@@ -891,3 +891,112 @@ void main() { }
     CHECK(warned);
   }
 }
+
+namespace
+{
+// A compute shader with `keys` after MODE and `resource` before its image.
+std::string computeShader(const std::string& keys, const std::string& resource = {})
+{
+  return "/*{\n  \"MODE\": \"COMPUTE_SHADER\",\n" + (keys.empty() ? std::string{} : keys + ",\n")
+         + "  \"RESOURCES\": [\n" + (resource.empty() ? std::string{} : "    " + resource + ",\n")
+         + R"_(    { "NAME": "tex", "TYPE": "image", "ACCESS": "write_only", "FORMAT": "rgba8", "WIDTH": "16", "HEIGHT": "16" }
+  ],
+  "PASSES": [ { "LOCAL_SIZE": [8, 8, 1], "EXECUTION_MODEL": { "TYPE": "2D_IMAGE", "TARGET": "tex" } } ]
+}*/
+void main() { imageStore(tex, ivec2(gl_GlobalInvocationID.xy), vec4(1.0)); }
+)_";
+}
+
+isf::parser parseCompute(const std::string& keys, const std::string& resource = {})
+{
+  return isf::parser{{}, computeShader(keys, resource), 450, isf::parser::ShaderType::CSF};
+}
+
+bool warnsAbout(const isf::descriptor& d, const char* what)
+{
+  for(const auto& w : d.warnings)
+    if(w.find(what) != std::string::npos)
+      return true;
+  return false;
+}
+}
+
+TEST_CASE("RUN_ONCE is a boolean, false when the header does not have it", "[isf][header][run_once]")
+{
+  CHECK_FALSE(parseCompute("").data().run_once);
+  CHECK(parseCompute(R"("RUN_ONCE": true)").data().run_once);
+  CHECK(parseCompute(R"("run_once": true)").data().run_once);
+  CHECK_FALSE(parseCompute(R"("RUN_ONCE": false)").data().run_once);
+
+  CHECK_FALSE(parseIsf("").data().run_once);
+  CHECK(parseIsf(R"("RUN_ONCE": true)").data().run_once);
+  CHECK(parseRawRaster(R"("RUN_ONCE": true)").data().run_once);
+
+  // 1, "true": not something to read as false and say nothing.
+  for(const char* value : {"1", "0", "\"true\"", "null", "[true]"})
+  {
+    CAPTURE(value);
+    const std::string key = std::string{"\"RUN_ONCE\": "} + value;
+    CHECK_THAT(
+        refusal([&] { parseCompute(key); }),
+        Catch::Matchers::ContainsSubstring("RUN_ONCE must be true or false"));
+    CHECK_THAT(
+        refusal([&] { parseIsf(key); }),
+        Catch::Matchers::ContainsSubstring("RUN_ONCE must be true or false"));
+  }
+}
+
+TEST_CASE("RUN_ONCE is warned about where the renderer ignores it", "[isf][header][run_once]")
+{
+  // The two renderers that honour it: compute, and a fragment shader of one
+  // pass drawn into its destination.
+  CHECK_FALSE(warnsAbout(parseCompute(R"("RUN_ONCE": true)").data(), "RUN_ONCE"));
+  CHECK_FALSE(warnsAbout(parseIsf(R"("RUN_ONCE": true)").data(), "RUN_ONCE"));
+  // Without the key there is nothing to say, in any mode.
+  CHECK_FALSE(warnsAbout(parseIsf(R"("PASSES": [ { "TARGET": "a" }, { } ])").data(), "RUN_ONCE"));
+  CHECK_FALSE(warnsAbout(parseRawRaster("").data(), "RUN_ONCE"));
+  CHECK_FALSE(warnsAbout(parseRawRaster(R"("RUN_ONCE": false)").data(), "RUN_ONCE"));
+
+  // Several passes: drawn every frame by the multi-pass renderer.
+  {
+    const auto d = parseIsf(R"("RUN_ONCE": true, "PASSES": [ { "TARGET": "a" }, { } ])").data();
+    REQUIRE(d.passes.size() == 2);
+    CHECK(d.run_once);
+    CHECK(warnsAbout(d, "\"RUN_ONCE\" is ignored"));
+    CHECK(warnsAbout(d, "fragment shader of one pass"));
+  }
+  // A raster pipeline.
+  {
+    const auto d = parseRawRaster(R"("RUN_ONCE": true)").data();
+    CHECK(warnsAbout(d, "\"RUN_ONCE\" is ignored"));
+    CHECK(warnsAbout(d, "RAW_RASTER_PIPELINE draws every frame"));
+  }
+}
+
+TEST_CASE("the DEFAULT of a storage buffer is its element count", "[isf][header][storage]")
+{
+  const auto count = [](const std::string& def) {
+    const auto d = parseCompute(
+                       "",
+                       R"_({ "NAME": "cells", "TYPE": "storage", "ACCESS": "read_only", "LAYOUT": [ { "NAME": "v", "TYPE": "float[]" } ])_"
+                           + (def.empty() ? std::string{} : ", \"DEFAULT\": " + def) + " }")
+                       .data();
+    REQUIRE(!d.inputs.empty());
+    const auto* st = ossia::get_if<isf::storage_input>(&d.inputs[0].data);
+    REQUIRE(st);
+    return st->default_count;
+  };
+  // What the "size" port of the process starts at.
+  CHECK(count("") == 1024);
+  CHECK(count("4096") == 4096);
+  CHECK(count("1") == 1);
+  // Kept within what a buffer can hold.
+  CHECK(count("0") == 1);
+  CHECK(count("-5") == 1);
+  CHECK(count("536870911") == 536870911);
+  CHECK(count("2000000000") == 536870911);
+  // Not a whole number: the default.
+  CHECK(count("12.5") == 1024);
+  CHECK(count("\"64\"") == 1024);
+  CHECK(count("true") == 1024);
+}
