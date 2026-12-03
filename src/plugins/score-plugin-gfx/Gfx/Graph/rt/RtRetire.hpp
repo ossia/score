@@ -6,6 +6,7 @@
 
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace score::gfx
 {
@@ -13,8 +14,10 @@ namespace score::gfx
  * @brief One retired object of any type with `destroy(const RtDevice&)`.
  *
  * The object is moved into a block of its own size and handed to its
- * destroy() once. It is never copied, so the objects need not be copyable,
- * and no copy of their handles is ever left behind to be destroyed twice.
+ * destroy() until that has destroyed it: a destroy() that returns false kept
+ * its handles (RtBuffer::destroy: the device cannot destroy them), and the
+ * object stays. It is never copied, so the objects need not be copyable, and
+ * no copy of their handles is ever left behind to be destroyed twice.
  */
 class RtRetired
 {
@@ -23,11 +26,17 @@ public:
     requires(!std::is_reference_v<T> && !std::is_same_v<std::remove_cv_t<T>, RtRetired>)
   explicit RtRetired(T&& object)
       : m_object{new T(std::move(object))}
-      , m_run{[](void* o, const RtDevice* d) {
+      , m_run{[](void* o, const RtDevice* d) -> bool {
         T* typed = static_cast<T*>(o);
         if(d)
-          typed->destroy(*d);
+        {
+          if constexpr(std::is_void_v<decltype(typed->destroy(*d))>)
+            typed->destroy(*d);
+          else if(!typed->destroy(*d))
+            return false;
+        }
         delete typed;
+        return true;
       }}
   {
   }
@@ -52,11 +61,14 @@ public:
   // it: RetireQueueLeak) frees its own memory, not what its handles name.
   ~RtRetired() { reset(); }
 
-  /// Destroys the object on @p d; once.
-  void operator()(const RtDevice& d)
+  /// Destroys the object on @p d. False when its destroy() could not and
+  /// kept the handles: the object is still here, for a device that can.
+  [[nodiscard]] bool operator()(const RtDevice& d)
   {
-    if(void* o = std::exchange(m_object, nullptr))
-      m_run(o, &d);
+    if(m_object && !m_run(m_object, &d))
+      return false;
+    m_object = nullptr;
+    return true;
   }
 
 private:
@@ -67,7 +79,9 @@ private:
   }
 
   void* m_object{};
-  void (*m_run)(void*, const RtDevice*){};
+  // With a device: destroys, and frees unless the object kept its handles
+  // (false). Without one: frees.
+  bool (*m_run)(void*, const RtDevice*){};
 };
 
 /**
@@ -80,6 +94,11 @@ private:
  * One per QRhi (frame slots are per QRhi). Its owner calls beginFrame() where
  * the QRhi frame begins, with a number that changes every frame, and drain()
  * with the device idle (QRhi::finish()) before the QRhi goes away.
+ *
+ * An object the device given to beginFrame() or drain() cannot destroy (no
+ * device, a missing entry point) is not lost: it stays in the queue, and the
+ * next frame or drain tries again. A queue that goes away with such objects
+ * reports them like any other it never destroyed (RetireQueueLeak).
  */
 class RtRetireQueue
 {
@@ -106,12 +125,25 @@ public:
 
   void beginFrame(const RtDevice& d, int slot, uint64_t frame)
   {
-    m_queue.beginFrame(slot, frame, [&d](auto&& destroy) { destroy(d); });
+    // The frames an object waited for are over: one that could not be
+    // destroyed waits for no slot any more.
+    m_queue.beginFrame(slot, frame, [&](RtRetired&& object) {
+      if(!object(d))
+        m_queue.retire(std::move(object), NoSlot);
+    });
   }
 
   void drain(const RtDevice& d)
   {
-    m_queue.drain([&d](auto&& destroy) { destroy(d); });
+    // Put back once the queue is empty: drain() goes on for as long as
+    // something is retired.
+    std::vector<RtRetired> kept;
+    m_queue.drain([&](RtRetired&& object) {
+      if(!object(d))
+        kept.push_back(std::move(object));
+    });
+    for(auto& object : kept)
+      m_queue.retire(std::move(object), NoSlot);
   }
 
   std::size_t pending() const noexcept { return m_queue.pending(); }

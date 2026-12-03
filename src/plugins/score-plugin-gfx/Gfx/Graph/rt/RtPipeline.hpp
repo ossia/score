@@ -109,11 +109,19 @@ RtHitStageUse rtHitStageUse(
 /// SCORE_RT_PIPELINE_THREADS overrides it (1: no deferred operation).
 SCORE_PLUGIN_GFX_TEST_EXPORT int rtPipelineCompileThreads() noexcept;
 
+/// How many joins in a row may fail before rtJoinDeferredOperation gives the
+/// operation up: with a pause of a millisecond after each, a quarter of a
+/// second of a device that refuses every join.
+inline constexpr uint32_t kRtDeferredJoinFailures = 250;
+
 /// Joins the deferred operation @p operation with @p threads threads, this
 /// one included, until it has a result, which is returned. Returns even when
 /// a join fails (out of memory) or a helper thread cannot be started: this
 /// thread then goes on joining, with pauses, since an operation that nobody
-/// joins never completes.
+/// joins never completes. After kRtDeferredJoinFailures failed joins in a
+/// row the operation is given up, and the error of the last join returned:
+/// the operation is then not complete (vkGetDeferredOperationResultKHR still
+/// answers VK_NOT_READY), and may not be destroyed.
 SCORE_PLUGIN_GFX_TEST_EXPORT
 VkResult rtJoinDeferredOperation(
     const RtDevice& d, VkDeferredOperationKHR operation, uint32_t threads);

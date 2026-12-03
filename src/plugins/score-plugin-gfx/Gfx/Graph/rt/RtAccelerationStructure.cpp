@@ -89,7 +89,8 @@ bool makeStructure(
     if(as.pool)
       as.pool->free(as.pooled);
     as.pool.reset();
-    as.storage.destroy(d);
+    // Made by this device a moment ago: it destroys it.
+    static_cast<void>(as.storage.destroy(d));
     setError(error, "vkCreateAccelerationStructureKHR failed");
     return false;
   }
@@ -398,6 +399,24 @@ bool RtAccelerationStructure::destroy(const RtDevice& d)
   return true;
 }
 
+// Marks @p as as having a build in the batch being queued; false when it has
+// one already.
+bool RtAccelerationStructureBuilder::queue(RtAccelerationStructure& as, std::string* error)
+{
+  if(m_batch == 0)
+  {
+    static std::atomic<uint64_t> batches{0};
+    m_batch = batches.fetch_add(1, std::memory_order_relaxed) + 1;
+  }
+  if(as.queuedBatch == m_batch)
+  {
+    setError(error, "the acceleration structure is already queued for a build in this batch");
+    return false;
+  }
+  as.queuedBatch = m_batch;
+  return true;
+}
+
 bool RtAccelerationStructureBuilder::addBlas(
     RtAccelerationStructure& as, const RtBlasGeometry& geometry, bool update,
     std::string* error)
@@ -444,16 +463,19 @@ bool RtAccelerationStructureBuilder::addBlas(
     }
   }
 
+  if(!queue(as, error))
+    return false;
+
   b.as = &as;
   b.update = update;
+  // The counts stay with the queued build: they become the structure's
+  // (lastBuilt) when the build is recorded.
   for(uint32_t c : counts)
   {
     VkAccelerationStructureBuildRangeInfoKHR r{};
     r.primitiveCount = c;
     b.ranges.push_back(r);
   }
-  // Into the storage it has: no allocation for a refit.
-  as.lastBuilt.assign(counts.begin(), counts.end());
   m_builds.push_back(std::move(b));
   return true;
 }
@@ -477,13 +499,14 @@ bool RtAccelerationStructureBuilder::addTlas(
     setError(error, "instances without an address");
     return false;
   }
+  if(!queue(as, error))
+    return false;
   Build b;
   b.as = &as;
   b.geometries.push_back(instancesGeometry(instances));
   VkAccelerationStructureBuildRangeInfoKHR r{};
   r.primitiveCount = count;
   b.ranges.push_back(r);
-  as.lastBuilt.assign(1, count);
   m_topBuilds.push_back(std::move(b));
   return true;
 }
@@ -589,6 +612,10 @@ bool RtAccelerationStructureBuilder::record(
 
     b.as->built = true;
     b.as->lastUsedSlot = cmd.slot;
+    // Into the storage it has: no allocation for a refit.
+    b.as->lastBuilt.resize(b.ranges.size());
+    for(std::size_t g = 0; g < b.ranges.size(); g++)
+      b.as->lastBuilt[g] = b.ranges[g].primitiveCount;
   }
   const auto* infos = &m_infos;
   const auto* ranges = &m_ranges;
@@ -751,7 +778,11 @@ bool RtTlas::update(
 
   if(!m_as || m_capacity < count)
   {
-    retire.retire(m_as, m_as.lastUsedSlot);
+    // Frames that trace the structure without building it need not say so
+    // (markUsed): every slot has to come round before it is destroyed.
+    retire.retire(
+        m_as, m_as.lastUsedSlot == RtRetireQueue::NoSlot ? RtRetireQueue::NoSlot
+                                                         : RtRetireQueue::AllSlots);
     m_capacity = grownCapacity(m_capacity, count, d.caps.maxInstanceCount);
     const auto g = instancesGeometry(buf.address);
     m_as = RtAccelerationStructure::create(
@@ -783,7 +814,10 @@ void RtTlas::release(RtRetireQueue& retire)
     retire.retire(m_instances[i], i);
     m_instanceCapacity[i] = 0;
   }
-  retire.retire(m_as, m_as.lastUsedSlot);
+  // As in update(): any frame in flight may be tracing it.
+  retire.retire(
+      m_as, m_as.lastUsedSlot == RtRetireQueue::NoSlot ? RtRetireQueue::NoSlot
+                                                       : RtRetireQueue::AllSlots);
   m_capacity = 0;
   m_perSbtOffset.clear();
 }

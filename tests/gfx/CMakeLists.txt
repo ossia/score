@@ -1750,6 +1750,11 @@ score_gfx_test_offset_allocator(test_gfx_scene_preprocessor_regressions)
 score_add_gfx_test(scene_preprocessor_inputs GfxScenePreprocessorInputs.cpp)
 score_gfx_test_offset_allocator(test_gfx_scene_preprocessor_inputs)
 
+# scene_volumes / scene_volume_data: what is published, and that only the
+# grid that changed is uploaded.
+score_add_gfx_test(scene_volumes_published GfxSceneVolumesPublished.cpp)
+score_gfx_test_offset_allocator(test_gfx_scene_volumes_published)
+
 # A raw raster OUTPUTS.WIDTH / HEIGHT expression reading an input sizes the
 # target and follows the input, in 2D and cube outputs.
 score_add_gfx_test(raster_output_size_expression GfxRasterOutputSizeExpression.cpp)

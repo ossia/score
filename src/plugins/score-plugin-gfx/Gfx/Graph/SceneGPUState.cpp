@@ -5,6 +5,8 @@
 #include <ossia/detail/hash.hpp>
 #include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/ptr_set.hpp>
+#include <ossia/detail/small_vector.hpp>
+#include <ossia/detail/hash.hpp>
 
 #include <QDebug>
 #include <QQuaternion>
@@ -12,10 +14,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cfloat>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <string_view>
 
 namespace score::gfx
 {
@@ -601,6 +606,22 @@ static uint64_t stampOf(const ossia::primitive_cloud_component& pc) noexcept
   return h;
 }
 
+// The grids of a volume: which ones, and what their producer last wrote.
+static uint64_t volumeStampOf(const ossia::volume_component& vol) noexcept
+{
+  uint64_t h = vol.grids.size();
+  for(const auto& grid : vol.grids)
+  {
+    ossia::hash_combine(h, uint64_t(uintptr_t(grid.data.get())));
+    if(grid.data)
+    {
+      ossia::hash_combine(h, uint64_t(grid.data->dirty_index));
+      ossia::hash_combine(h, uint64_t(grid.data->content_hash));
+    }
+  }
+  return h;
+}
+
 static uint64_t stampOf(const ossia::scene_data& sd) noexcept
 {
   uint64_t h = uint64_t(sd.dirty_index);
@@ -641,7 +662,7 @@ struct FlattenVisitor
   struct
   {
     std::size_t draws{}, lights{}, loaderLights{}, cameras{}, worldTransforms{},
-        sceneData{}, instances{}, clouds{}, liveSlots{};
+        sceneData{}, instances{}, clouds{}, volumes{}, liveSlots{};
   } at;
 
   uint64_t walkedNodes{};
@@ -683,6 +704,7 @@ struct FlattenVisitor
            && at.sceneData == out.scene_data.size()
            && at.instances == out.instances.size()
            && at.clouds == out.primitive_clouds.size()
+           && at.volumes == out.volumes.size()
            && (!registry || at.liveSlots == fragment->liveSlots.size());
   }
 
@@ -710,7 +732,7 @@ struct FlattenVisitor
          && seen.meshes.insert(makeInstanceKey(mesh->get(), parentWorld)).second)
       {
         const uint64_t content = fragment ? stampOf(**mesh) : 0;
-        visitMesh(**mesh, content);
+        visitMesh(*mesh, content);
         if(fragment && !retransform)
         {
           fragment->drawMeshes.resize(out.draws.size(), mesh->get());
@@ -861,6 +883,7 @@ struct FlattenVisitor
       {
         if(at.instances < out.instances.size()
            && out.instances[at.instances].instance == *inst
+           && out.instances[at.instances].transform_slot == currentTransformSlot
            && fragment->instanceStamps[at.instances] == stampOf(**inst))
           out.instances[at.instances++].worldTransform = parentWorld;
         else
@@ -868,7 +891,7 @@ struct FlattenVisitor
       }
       else
       {
-        out.instances.push_back({*inst, parentWorld});
+        out.instances.push_back({*inst, parentWorld, -1, currentTransformSlot});
         if(fragment)
         {
           fragment->payloads.insert(inst->get());
@@ -924,7 +947,31 @@ struct FlattenVisitor
         }
       }
     }
-    // gaussian_splat, voxel_field, point_cloud, volume — not rendered yet,
+    else if(auto* vol = ossia::get_if<ossia::volume_component_ptr>(&payload))
+    {
+      if(*vol && !(*vol)->grids.empty()
+         && seen.clouds.insert(makeInstanceKey(vol->get(), parentWorld)).second)
+      {
+        if(retransform)
+        {
+          if(at.volumes < out.volumes.size() && out.volumes[at.volumes].volume == *vol
+             && fragment->volumeStamps[at.volumes] == volumeStampOf(**vol))
+            out.volumes[at.volumes++].worldTransform = parentWorld;
+          else
+            diverged = true;
+        }
+        else
+        {
+          if(fragment)
+          {
+            fragment->payloads.insert(vol->get());
+            fragment->volumeStamps.push_back(volumeStampOf(**vol));
+          }
+          out.volumes.push_back({*vol, parentWorld});
+        }
+      }
+    }
+    // gaussian_splat, voxel_field, point_cloud — not rendered yet,
     // but the types are transported. Renderers will handle them later.
   }
 
@@ -987,8 +1034,9 @@ struct FlattenVisitor
     currentTransformSlot = savedTransformSlot;
   }
 
-  void visitMesh(const ossia::mesh_component& mc, uint64_t content)
+  void visitMesh(const ossia::mesh_component_ptr& mesh, uint64_t content)
   {
+    const ossia::mesh_component& mc = *mesh;
     for(const auto& prim : mc.primitives)
     {
       if(prim.vertex_buffers.empty() || prim.vertex_count == 0)
@@ -1012,6 +1060,9 @@ struct FlattenVisitor
       dc.owned_mesh = primitiveToGeometry(prim);
       dc.mesh = dc.owned_mesh.get();
       dc.stable_id = stable_id;
+      // The primitive lives inside the component.
+      if(prim.stable_id == 0)
+        dc.id_owner = mesh;
       dc.worldTransform = parentWorld;
       // Direct pointers — identity survives merge_scenes without a bias
       // table. flattenScene dedups these into FlatScene::materials /
@@ -1051,6 +1102,7 @@ struct FlattenVisitor
         // Legacy geometry has no producer-stamped stable_id field;
         // fall back to its address.
         dc.stable_id = reinterpret_cast<uint64_t>(&geom);
+        dc.id_owner = geom_spec.meshes;
         dc.geometry_ref = geom_spec;
         dc.worldTransform = parentWorld;
         // Material comes from the first primitive if any, else null.
@@ -1651,7 +1703,7 @@ static void flattenFragment(
   const auto& f = out.flat;
   out.lightweight
       = f.draws.empty() && f.instances.empty() && f.primitive_clouds.empty()
-        && f.scene_data.empty() && f.loaderLights.empty()
+        && f.volumes.empty() && f.scene_data.empty() && f.loaderLights.empty()
         && !(st.materials && !st.materials->empty())
         && !(st.skeletons && !st.skeletons->empty()) && st.inject_buffers.empty()
         && st.inject_textures.empty();
@@ -1683,17 +1735,19 @@ static bool sharePayloads(std::span<const FlatSceneFragment* const> fragments) n
 static bool appendDrawables(
     std::span<const FlatSceneFragment* const> fragments, FlatScene& out)
 {
-  std::size_t draws = 0, instances = 0, clouds = 0, data = 0;
+  std::size_t draws = 0, instances = 0, clouds = 0, volumes = 0, data = 0;
   for(const auto* frag : fragments)
   {
     draws += frag->flat.draws.size();
     instances += frag->flat.instances.size();
     clouds += frag->flat.primitive_clouds.size();
+    volumes += frag->flat.volumes.size();
     data += frag->flat.scene_data.size();
   }
   out.draws.reserve(draws);
   out.instances.reserve(instances);
   out.primitive_clouds.reserve(clouds);
+  out.volumes.reserve(volumes);
   out.scene_data.reserve(data);
 
   if(fragments.size() < 2 || !sharePayloads(fragments))
@@ -1706,6 +1760,7 @@ static bool appendDrawables(
       out.primitive_clouds.insert(
           out.primitive_clouds.end(), f.primitive_clouds.begin(),
           f.primitive_clouds.end());
+      out.volumes.insert(out.volumes.end(), f.volumes.begin(), f.volumes.end());
       out.scene_data.insert(
           out.scene_data.end(), f.scene_data.begin(), f.scene_data.end());
     }
@@ -1731,6 +1786,10 @@ static bool appendDrawables(
     for(const auto& d : f.primitive_clouds)
       if(!placed.contains(cloudKey(d)))
         out.primitive_clouds.push_back(d);
+    // As the merged walk: once per volume under one world transform.
+    for(const auto& v : f.volumes)
+      if(!placed.contains(makeInstanceKey(v.volume.get(), v.worldTransform)))
+        out.volumes.push_back(v);
     for(const auto& id : f.instances)
       if(unique.insert(id.instance.get()).second)
         out.instances.push_back(id);
@@ -1742,6 +1801,8 @@ static bool appendDrawables(
       placed.insert(makeInstanceKey(frag->drawMeshes[i], f.draws[i].worldTransform));
     for(const auto& d : f.primitive_clouds)
       placed.insert(cloudKey(d));
+    for(const auto& v : f.volumes)
+      placed.insert(makeInstanceKey(v.volume.get(), v.worldTransform));
   }
   return false;
 }
@@ -1853,9 +1914,11 @@ void IncrementalFlatScene::composeFull(const ossia::scene_state& merged)
   m_concatenated = appendDrawables(m_fragments, m_flat);
   if(m_concatenated)
   {
-    std::size_t draws = 0, blended = 0, instances = 0, clouds = 0;
+    std::size_t draws = 0, blended = 0, instances = 0, clouds = 0, volumes = 0;
     for(auto& in : m_inputs)
     {
+      in.firstVolume = volumes;
+      volumes += in.fragment.flat.volumes.size();
       const auto& f = in.fragment.flat;
       const auto b = std::size_t(std::ranges::count_if(f.draws, isBlended));
       in.firstDraw = draws;
@@ -1923,8 +1986,11 @@ bool IncrementalFlatScene::composeTransforms(const ossia::scene_state& merged)
       draws[i].worldTransform = dc.worldTransform;
     }
     if(in.firstInstance + f.instances.size() > m_flat.instances.size()
-       || in.firstCloud + f.primitive_clouds.size() > m_flat.primitive_clouds.size())
+       || in.firstCloud + f.primitive_clouds.size() > m_flat.primitive_clouds.size()
+       || in.firstVolume + f.volumes.size() > m_flat.volumes.size())
       return false;
+    for(std::size_t k = 0; k < f.volumes.size(); ++k)
+      m_flat.volumes[in.firstVolume + k].worldTransform = f.volumes[k].worldTransform;
     for(std::size_t k = 0; k < f.instances.size(); ++k)
       m_flat.instances[in.firstInstance + k].worldTransform
           = f.instances[k].worldTransform;
@@ -2078,6 +2144,154 @@ void IncrementalFlatScene::clear()
   m_firstBlended = 0;
   m_concatenated = false;
   m_composed = false;
+}
+
+namespace
+{
+constexpr uint64_t alignVolume(uint64_t bytes) noexcept
+{
+  return (bytes + 31) & ~uint64_t(31);
+}
+}
+
+void planSceneVolumes(
+    const FlatScene& fs, uint64_t limit,
+    const std::vector<SceneVolumePlan::Placed>& previous, SceneVolumePlan& plan)
+{
+  plan.clear();
+
+  // The grids that are uploaded, in order, and the row of each.
+  struct Wanted
+  {
+    const ossia::buffer_data* cpu{};
+    uint64_t key{};
+    uint32_t row{};
+  };
+  ossia::small_vector<Wanted, 8> wanted;
+
+  for(const auto& vd : fs.volumes)
+  {
+    if(!vd.volume)
+      continue;
+    const ossia::volume_component& vol = *vd.volume;
+    SceneVolumeGPU row{};
+    row.first_grid = uint32_t(plan.grids.size());
+
+    float lo[3]{FLT_MAX, FLT_MAX, FLT_MAX}, hi[3]{-FLT_MAX, -FLT_MAX, -FLT_MAX};
+    for(const ossia::volume_grid& grid : vol.grids)
+    {
+      const ossia::buffer_data* cpu
+          = grid.data ? ossia::get_if<ossia::buffer_data>(&grid.data->resource)
+                      : nullptr;
+      if(!cpu || !cpu->data || cpu->byte_size <= 0)
+        continue;
+
+      uint64_t key = grid.data->content_hash;
+      if(key == 0)
+      {
+        // No identity from the producer: the address alone is reused by the
+        // next frame of a sequence.
+        key = 0x766f6c756d65ull;
+        ossia::hash_combine(key, uint64_t(uintptr_t(cpu->data.get())));
+        ossia::hash_combine(key, uint64_t(grid.data->dirty_index));
+        ossia::hash_combine(key, uint64_t(cpu->byte_size));
+        if(key == 0)
+          key = 1;
+      }
+
+      SceneVolumeGridGPU g{};
+      QMatrix4x4 local;
+      std::copy_n(grid.index_to_local, 16, local.data());
+      const QMatrix4x4 toWorld = vd.worldTransform * local;
+      std::copy_n(toWorld.constData(), 16, g.index_to_world);
+      std::copy_n(toWorld.inverted().constData(), 16, g.world_to_index);
+      const bool empty = grid.index_max[0] < grid.index_min[0]
+                         || grid.index_max[1] < grid.index_min[1]
+                         || grid.index_max[2] < grid.index_min[2];
+      for(int c = 0; c < 3 && !empty; c++)
+      {
+        g.index_min[c] = float(grid.index_min[c]);
+        g.index_max[c] = float(grid.index_max[c]) + 1.f;
+      }
+      if(!empty)
+      {
+        for(int corner = 0; corner < 8; corner++)
+        {
+          const QVector3D w = toWorld.map(QVector3D(
+              (corner & 1) ? g.index_max[0] : g.index_min[0],
+              (corner & 2) ? g.index_max[1] : g.index_min[1],
+              (corner & 4) ? g.index_max[2] : g.index_min[2]));
+          for(int c = 0; c < 3; c++)
+          {
+            lo[c] = std::min(lo[c], w[c]);
+            hi[c] = std::max(hi[c], w[c]);
+          }
+        }
+      }
+      const bool vector = grid.type == ossia::volume_grid::value_type::vector_float;
+      g.name_hash = sceneVolumeGridNameHash(grid.name);
+      g.word = 0xFFFFFFFFu;
+      g.words = uint32_t((uint64_t(cpu->byte_size) + 3) / 4);
+      g.value_type = vector ? 6u : 1u;
+      g.components = vector ? 3u : 1u;
+      g.grid_class = uint32_t(grid.cls);
+      g.volume = uint32_t(plan.table.size());
+      g.index = row.grid_count++;
+      wanted.push_back({cpu, key, uint32_t(plan.grids.size())});
+      plan.grids.push_back(g);
+    }
+    // Nothing to read in it: no row.
+    if(row.grid_count == 0)
+      continue;
+
+    std::copy_n(vd.worldTransform.constData(), 16, row.local_to_world);
+    for(int c = 0; c < 3; c++)
+    {
+      row.bounds_min[c] = lo[c] <= hi[c] ? lo[c] : 0.f;
+      row.bounds_max[c] = lo[c] <= hi[c] ? hi[c] : 0.f;
+    }
+    plan.table.push_back(row);
+  }
+
+  // Each grid where the one before it was, when all of them fit.
+  bool keep = previous.size() == wanted.size();
+  for(std::size_t i = 0; keep && i < wanted.size(); i++)
+    keep = alignVolume(uint64_t(wanted[i].cpu->byte_size)) <= previous[i].capacity;
+
+  plan.placed.reserve(wanted.size());
+  uint64_t cursor = 0;
+  for(std::size_t i = 0; i < wanted.size(); i++)
+  {
+    const Wanted& w = wanted[i];
+    const uint64_t size = alignVolume(uint64_t(w.cpu->byte_size));
+    SceneVolumePlan::Placed p;
+    p.cpu = w.cpu;
+    p.key = w.key;
+    if(keep)
+    {
+      p.offset = previous[i].offset;
+      p.capacity = previous[i].capacity;
+    }
+    else
+    {
+      // With room to grow when there is room, without when that is what
+      // makes it fit.
+      const uint64_t roomy = alignVolume(size + size / 4);
+      p.offset = cursor;
+      p.capacity = cursor + roomy <= limit ? roomy : size;
+      if(cursor + p.capacity > limit)
+      {
+        // Its row keeps saying that it is not in the buffer.
+        plan.dropped++;
+        continue;
+      }
+      cursor += p.capacity;
+    }
+    // In words: what a shader indexes the buffer with.
+    plan.grids[w.row].word = uint32_t(p.offset / 4);
+    plan.total = std::max(plan.total, p.offset + p.capacity);
+    plan.placed.push_back(p);
+  }
 }
 
 }
