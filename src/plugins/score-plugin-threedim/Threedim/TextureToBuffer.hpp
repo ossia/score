@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ossia/detail/pod_vector.hpp>
+#include <Gfx/Graph/BufferWriteSerial.hpp>
 #include <Threedim/GeometryToBufferStrategies.hpp>
 
 #include <boost/container/vector.hpp>
@@ -118,6 +119,8 @@ public:
     res->uploadStaticBuffer(
         buf,
         QByteArray::fromRawData((const char*)inputs.texture.texture.bytes, sz));
+    // Written here only: what mirrors it downstream copies it again.
+    score::gfx::noteBufferContent(buf);
   }
 };
 
