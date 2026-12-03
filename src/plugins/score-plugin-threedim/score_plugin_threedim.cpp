@@ -76,6 +76,8 @@
 #include <Threedim/RenderPipeline/Executor.hpp>
 #include <Threedim/RenderPipeline/Layer.hpp>
 #include <Threedim/RenderPipeline/Process.hpp>
+#include <Threedim/RayReconstruction/Executor.hpp>
+#include <Threedim/RayReconstruction/Process.hpp>
 #include <Threedim/RaytracePipeline/Executor.hpp>
 #include <Threedim/RaytracePipeline/Layer.hpp>
 #include <Threedim/RaytracePipeline/Process.hpp>
@@ -507,6 +509,7 @@ std::vector<score::InterfaceBase*> score_plugin_threedim::factories(
          Gfx::GeometryViewer::ProcessFactory,
          Gfx::RenderPipeline::ProcessFactory, Gfx::RaytracePipeline::ProcessFactory,
          Gfx::Splat::ProcessFactory,
+         Gfx::RayReconstruction::ProcessFactory,
          Gfx::ScenePreprocessor::ProcessFactory,
          Gfx::SceneFilter::ProcessFactory,
          Gfx::FlattenedSceneFilter::ProcessFactory,
@@ -528,6 +531,7 @@ std::vector<score::InterfaceBase*> score_plugin_threedim::factories(
          Gfx::RenderPipeline::ProcessExecutorComponentFactory,
          Gfx::RaytracePipeline::ProcessExecutorComponentFactory,
          Gfx::Splat::ProcessExecutorComponentFactory,
+         Gfx::RayReconstruction::ProcessExecutorComponentFactory,
          Gfx::ScenePreprocessor::ProcessExecutorComponentFactory,
          Gfx::SceneFilter::ProcessExecutorComponentFactory,
          Gfx::FlattenedSceneFilter::ProcessExecutorComponentFactory,

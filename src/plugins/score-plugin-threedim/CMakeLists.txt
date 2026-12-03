@@ -299,6 +299,15 @@ Threedim/ModelDisplay/Executor.hpp
   Threedim/RenderPipeline/Process.hpp
   Threedim/RenderPipeline/Process.cpp
   Threedim/RenderPipeline/Layer.hpp
+  Threedim/RayReconstruction/Executor.hpp
+  Threedim/RayReconstruction/Executor.cpp
+  Threedim/RayReconstruction/Metadata.hpp
+  Threedim/RayReconstruction/Process.hpp
+  Threedim/RayReconstruction/Process.cpp
+  Threedim/RayReconstruction/RayReconstructionNode.hpp
+  Threedim/RayReconstruction/RayReconstructionNode.cpp
+  Threedim/RayReconstruction/RayReconstructionSetup.hpp
+  Threedim/RayReconstruction/NgxRayReconstruction.hpp
   Threedim/RaytracePipeline/Executor.hpp
   Threedim/RaytracePipeline/Executor.cpp
   Threedim/RaytracePipeline/Metadata.hpp
@@ -382,4 +391,22 @@ if(TARGET ZLIB::ZLIB)
   target_link_libraries(score_plugin_threedim PRIVATE ZLIB::ZLIB)
 elseif(TARGET zlib)
   target_link_libraries(score_plugin_threedim PRIVATE zlib)
+endif()
+
+# NVIDIA DLSS Ray Reconstruction (Threedim/RayReconstruction). Optional: the
+# NGX SDK is not part of the sources. SCORE_NGX_SDK is the folder of the SDK
+# that holds include/ and lib/. At run time, libnvidia-ngx-dlssd.so.* is
+# looked for next to the executable and in $SCORE_NGX_PATH.
+set(SCORE_NGX_SDK "" CACHE PATH "NVIDIA NGX (DLSS) SDK folder, with include/ and lib/")
+if(SCORE_NGX_SDK AND UNIX AND NOT APPLE)
+  find_path(SCORE_NGX_INCLUDE_DIR nvsdk_ngx_vk.h
+    HINTS "${SCORE_NGX_SDK}/include" NO_DEFAULT_PATH)
+  find_library(SCORE_NGX_LIBRARY nvsdk_ngx
+    HINTS "${SCORE_NGX_SDK}/lib/Linux_x86_64" NO_DEFAULT_PATH)
+  if(SCORE_NGX_INCLUDE_DIR AND SCORE_NGX_LIBRARY)
+    target_include_directories(score_plugin_threedim SYSTEM PRIVATE "${SCORE_NGX_INCLUDE_DIR}")
+    target_link_libraries(score_plugin_threedim PRIVATE "${SCORE_NGX_LIBRARY}" ${CMAKE_DL_LIBS})
+    target_compile_definitions(score_plugin_threedim PRIVATE SCORE_HAS_NGX)
+    score_declare_feature(ngx)
+  endif()
 endif()

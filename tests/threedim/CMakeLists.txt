@@ -537,6 +537,13 @@ elseif(TARGET zlib)
   target_link_libraries(test_threedim_scene_from_volume PRIVATE zlib)
 endif()
 
+# The Ray Reconstruction node's decisions that need no GPU: jitter, sizes,
+# matrix layout, history rules. Header only.
+score_add_test(test_threedim_ray_reconstruction_setup
+  SOURCES RayReconstructionSetup.cpp
+  LIBS ${QT_PREFIX}::Core)
+threedim_test_includes(test_threedim_ray_reconstruction_setup)
+
 # Repack attributes rebinds once its source buffers arrive, never aliasing its
 # output as a load binding.
 score_add_test(test_threedim_geometry_packer_rebind

@@ -2359,6 +2359,21 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
     GfxRaytracePipelineProcess.cpp score_plugin_threedim score_plugin_avnd)
   target_compile_definitions(test_gfx_process_raytrace_pipeline PRIVATE
     RT_TEST_FIXTURE_DIR="${SCORE_ROOT_SOURCE_DIR}/tests/unit/raytrace")
+
+  # The Ray Reconstruction node without a denoiser passes its colour input on,
+  # on every path the render list sets a renderer up by. The node is not
+  # exported by its plug-in: compiled in (without SCORE_HAS_NGX, so this is
+  # the fallback whatever the plug-in was built with).
+  score_add_gfx_plugin_test(ray_reconstruction_passthrough
+    SOURCES GfxRayReconstructionPassthrough.cpp
+    HIDDEN
+      "${_threedim}/RayReconstruction/RayReconstructionNode.cpp"
+    HEADERS_FROM score_plugin_threedim)
+
+  # The Ray Reconstruction process: ports in the node's order, round trips,
+  # documents saved before its controls existed.
+  score_add_gfx_process_test(ray_reconstruction
+    GfxRayReconstructionProcess.cpp score_plugin_threedim score_plugin_avnd)
 endif()
 
 # A scene filter CSF rewriting indirect_draw_cmds on one branch drives that
