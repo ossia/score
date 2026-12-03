@@ -169,6 +169,22 @@ struct GpuWorker
       m_workerResults->drain();
   }
 
+  //! An object that chooses at each run what to ask its worker for, as the
+  //! frame of a sequence at process_time, can declare requestWork(): a render
+  //! driven by the step clock calls it before the run, which then finds the
+  //! results.
+  void settleRequests(auto& state, bool stepped) const
+  {
+    if constexpr(requires { state.requestWork(); })
+    {
+      if(stepped)
+      {
+        state.requestWork();
+        drainWorker(true);
+      }
+    }
+  }
+
   template <typename T>
   void initWorker(this auto& self, std::shared_ptr<T>& state) noexcept
   {
@@ -329,7 +345,8 @@ struct GpuProcessIns
     static constexpr bool has_mmap = requires { decltype(Field::file)::mmap; };
 
     // First we can load it directly since execution hasn't started yet
-    if(auto hdl = loadRawfile(*val, ctx, has_text, has_mmap))
+    if(auto hdl
+       = loadRawfile(*val, ctx, has_text, has_mmap, rawFilePredicate<Field>()))
     {
       static constexpr auto N = file_ports::field_index_to_index(NField);
       if constexpr(avnd::port_can_process<Field>)

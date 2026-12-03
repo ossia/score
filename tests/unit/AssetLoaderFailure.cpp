@@ -375,19 +375,21 @@ void messageCapture(QtMsgType, const QMessageLogContext&, const QString& msg)
 // ===========================================================================
 
 TEST_CASE(
-    "an empty asset filename yields no apply function and the loader "
+    "an empty asset filename takes the scene away and the loader "
     "publishes nothing",
     "[threedim][assetloader][failure]")
 {
-  // Empty filename: process() bails before any dispatch.
   halp::text_file_view tv;
   tv.filename = std::string_view{};
   tv.bytes = std::string_view{};
-  CHECK_FALSE(bool(Threedim::AssetLoader::ins::asset_t::process(tv)));
+  auto apply = Threedim::AssetLoader::ins::asset_t::process(tv);
+  REQUIRE(apply);
 
   // A loader that never received a scene publishes null + dirty 0 — every
   // tick, not just once.
   Threedim::AssetLoader loader;
+  CHECK(publishes_nothing(loader));
+  apply(loader);
   CHECK(publishes_nothing(loader));
   CHECK(publishes_nothing(loader));
 }

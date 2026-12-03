@@ -12,6 +12,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -51,6 +52,8 @@ public:
     std::string filename;
     std::size_t size{};
     std::size_t fingerprint{};
+
+    bool operator==(const Key&) const = default;
   };
 
   static Key key(std::string_view filename, std::string_view bytes)
@@ -60,10 +63,22 @@ public:
     if(bytes.size() > window)
       ossia::hash_combine(
           h, std::hash<std::string_view>{}(bytes.substr(bytes.size() - window)));
-    const QFileInfo fi{QString::fromUtf8(filename.data(), qsizetype(filename.size()))};
+    const QFileInfo fi = info(filename);
     if(fi.exists())
       ossia::hash_combine(h, fi.lastModified().toMSecsSinceEpoch());
     return Key{std::string{filename}, bytes.size(), h};
+  }
+
+  // For a file that is not read where the key is made: what the file system
+  // says of it. Taken before the file is read, it never names a later one.
+  static Key file_key(std::string_view filename)
+  {
+    const QFileInfo fi = info(filename);
+    if(!fi.exists())
+      return Key{std::string{filename}, 0, 0};
+    std::size_t h = 0;
+    ossia::hash_combine(h, fi.lastModified().toMSecsSinceEpoch());
+    return Key{std::string{filename}, std::size_t(fi.size()), h};
   }
 
   std::shared_ptr<const T> find(const Key& k)
@@ -72,13 +87,23 @@ public:
     std::lock_guard lock{m_state->mutex};
     for(auto& e : m_state->entries)
     {
-      if(e.key.size == k.size && e.key.fingerprint == k.fingerprint
-         && e.key.filename == k.filename)
+      if(e.key == k)
       {
         e.last_use = clock::now();
         return e.data;
       }
     }
+    return {};
+  }
+
+  // The last parse of a file of that name, whatever became of the file since.
+  std::shared_ptr<const T> find_named(std::string_view filename)
+  {
+    m_state->expire(clock::now());
+    std::lock_guard lock{m_state->mutex};
+    for(const Entry& e : m_state->entries | std::views::reverse)
+      if(e.key.filename == filename)
+        return e.data;
     return {};
   }
 
@@ -125,6 +150,11 @@ public:
   void expire(clock::time_point now) { m_state->expire(now); }
 
 private:
+  static QFileInfo info(std::string_view filename)
+  {
+    return QFileInfo{QString::fromUtf8(filename.data(), qsizetype(filename.size()))};
+  }
+
   static constexpr std::size_t max_entries = 4;
 
   struct Entry

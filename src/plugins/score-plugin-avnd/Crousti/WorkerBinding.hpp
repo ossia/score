@@ -9,8 +9,19 @@
 
 namespace oscr
 {
+//! Where the jobs of a worker run: the pool shared by the whole program, or
+//! the one for long jobs when the worker declares enum { long_running }.
+template <typename Worker>
+score::TaskPool& worker_pool()
+{
+  if constexpr(requires { Worker::long_running; })
+    return score::TaskPool::longTasks();
+  else
+    return score::TaskPool::instance();
+}
+
 //! Binds an avendish object's worker: request() posts a job to
-//! score::TaskPool, which runs Object::worker::work(args...) unless the object
+//! its pool (worker_pool), which runs Object::worker::work(args...) unless the object
 //! is gone by then. A non-empty result is handed, on the pool thread, to
 //! `deliver` as a closure that applies it to the object if the object is
 //! still alive. The bindings differ only in how the closure reaches the
@@ -31,7 +42,7 @@ template <typename Object, typename Delivery>
 void bind_worker(Object& obj, std::weak_ptr<Object> obj_wp, Delivery deliver)
 {
   using worker_type = decltype(obj.worker);
-  auto& tq = score::TaskPool::instance();
+  auto& tq = worker_pool<worker_type>();
 
   obj.worker.request = [&tq, obj_wp = std::move(obj_wp),
                         deliver = std::move(deliver)]<typename... Args>(Args&&... f) mutable {

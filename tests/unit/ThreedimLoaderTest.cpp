@@ -1258,13 +1258,19 @@ end_header
   }
 }
 
-TEST_CASE("AssetLoader: unknown / empty inputs yield no apply function",
+TEST_CASE("AssetLoader: unknown inputs yield no apply function",
           "[threedim][assetloader]")
 {
   SECTION("empty filename")
   {
-    CHECK_FALSE(Threedim::AssetLoader::ins::asset_t::process(
-        halp::text_file_view{.bytes = "v 0 0 0", .filename = {}}));
+    // Not a failure: the port was emptied, the scene goes.
+    auto apply = Threedim::AssetLoader::ins::asset_t::process(
+        halp::text_file_view{.bytes = "v 0 0 0", .filename = {}});
+    REQUIRE(apply);
+    Threedim::AssetLoader loader;
+    loader.m_parsed_state = std::make_shared<ossia::scene_state>();
+    apply(loader);
+    CHECK_FALSE(loader.m_parsed_state);
   }
   SECTION("unknown extension")
   {

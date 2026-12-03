@@ -506,6 +506,71 @@ score_add_test(test_threedim_recent_parse_cache
   LIBS ${QT_PREFIX}::Core ossia)
 threedim_test_includes(test_threedim_recent_parse_cache)
 
+# OpenVDB reader and NanoVDB conversion on two files written by OpenVDB itself
+# (Blosc, half floats, a level set, a vector grid). Pure parsing, no GPU.
+find_package(ZLIB QUIET)
+if(TARGET ZLIB::ZLIB OR TARGET zlib)
+  score_add_test(test_threedim_vdb_reader
+    SOURCES VdbReader.cpp
+      "${THREEDIM_DIR}/Vdb/Blosc.cpp"
+      "${THREEDIM_DIR}/Vdb/VdbReader.cpp"
+      "${THREEDIM_DIR}/Vdb/NanoVdb.cpp"
+    LIBS ${QT_PREFIX}::Core)
+  threedim_test_includes(test_threedim_vdb_reader)
+  target_include_directories(test_threedim_vdb_reader SYSTEM PRIVATE
+    "${3RDPARTY_FOLDER}/nanovdb")
+  target_compile_definitions(test_threedim_vdb_reader PRIVATE
+    THREEDIM_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+  # It writes zlib streams itself.
+  score_vdb_use_zlib(test_threedim_vdb_reader VdbReader.cpp)
+endif()
+
+# The same readers built as where zlib was not found: nothing of zlib is
+# compiled or linked, and a file compressed with it is refused by that name.
+score_add_test(test_threedim_vdb_without_zlib
+  SOURCES VdbWithoutZlib.cpp
+    "${THREEDIM_DIR}/Vdb/Blosc.cpp"
+    "${THREEDIM_DIR}/Vdb/VdbReader.cpp"
+    "${THREEDIM_DIR}/Vdb/NanoVdb.cpp"
+  LIBS ${QT_PREFIX}::Core)
+threedim_test_includes(test_threedim_vdb_without_zlib)
+target_include_directories(test_threedim_vdb_without_zlib SYSTEM PRIVATE
+  "${3RDPARTY_FOLDER}/nanovdb")
+target_compile_definitions(test_threedim_vdb_without_zlib PRIVATE
+  THREEDIM_VDB_NO_ZLIB
+  THREEDIM_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+
+# Asset Sequence: which frames are parsed, kept and shown (the schedule alone),
+# and which files make a sequence. No GPU, no plug-in.
+score_add_test(test_threedim_asset_sequence_policy
+  SOURCES AssetSequencePolicy.cpp)
+threedim_test_includes(test_threedim_asset_sequence_policy)
+
+score_add_test(test_threedim_asset_sequence_files
+  SOURCES AssetSequenceFiles.cpp
+  LIBS ${QT_PREFIX}::Core)
+threedim_test_includes(test_threedim_asset_sequence_files)
+
+# One parse for the objects that ask for the same file at the same time.
+score_add_test(test_threedim_shared_parses
+  SOURCES SharedParses.cpp)
+threedim_test_includes(test_threedim_shared_parses)
+
+# The scene made of a volume file: every grid, its name, transform and box.
+score_add_test(test_threedim_scene_from_volume
+  SOURCES SceneFromVolume.cpp
+    "${THREEDIM_DIR}/Vdb/Blosc.cpp"
+    "${THREEDIM_DIR}/Vdb/VdbReader.cpp"
+    "${THREEDIM_DIR}/Vdb/NanoVdb.cpp"
+    "${THREEDIM_DIR}/Vdb/SceneFromVolume.cpp"
+  LIBS ${QT_PREFIX}::Core ossia)
+threedim_test_includes(test_threedim_scene_from_volume)
+target_include_directories(test_threedim_scene_from_volume SYSTEM PRIVATE
+  "${3RDPARTY_FOLDER}/nanovdb")
+target_compile_definitions(test_threedim_scene_from_volume PRIVATE
+  THREEDIM_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+score_vdb_use_zlib(test_threedim_scene_from_volume)
+
 # Repack attributes rebinds once its source buffers arrive, never aliasing its
 # output as a load binding.
 score_add_test(test_threedim_geometry_packer_rebind
