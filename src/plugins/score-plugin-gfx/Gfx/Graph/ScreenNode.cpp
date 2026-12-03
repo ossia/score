@@ -563,6 +563,8 @@ std::shared_ptr<RenderState> createRenderState(
               destroySharedVulkanDevice(inst, dev);
             };
           state.renderSize = sz;
+          // Before populateCaps: Caps::populate() prints it with the rest.
+          state.caps.rayTracing = sharedDev.rayTracing;
           populateCaps(state);
           return st;
         }

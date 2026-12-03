@@ -14,6 +14,14 @@
 #include <Gfx/Graph/RenderedISFSamplerUtils.hpp>
 #include <Gfx/Graph/RhiComputeBarrier.hpp>
 #include <Gfx/Graph/SSBO.hpp>
+#include <Gfx/Graph/rt/RtRenderList.hpp>
+#if QT_HAS_VULKAN && defined(SCORE_HAS_VULKAN_RAYTRACING)
+#include <Gfx/Graph/rt/RtCompute.hpp>
+#include <Gfx/Graph/rt/RtDescriptors.hpp>
+#include <Gfx/Graph/rt/RtQRhi.hpp>
+#include <Gfx/Graph/rt/RtSceneAccel.hpp>
+#define SCORE_CSF_RAY_QUERIES 1
+#endif
 #include <Gfx/Graph/Utils.hpp>
 
 #include <score/tools/Debug.hpp>
@@ -699,6 +707,11 @@ void RenderedCSFNode::updateInputSamplerFilter(
 
 void RenderedCSFNode::updateInputTexture(const Port& input, QRhiTexture* tex, QRhiTexture* depthTex)
 {
+  // A "RUN_ONCE" shader reads this texture: its passes run again, when it is
+  // another texture (the render list points a STATIC, 3D, array or cube input
+  // at its source's texture in every frame).
+  if(m_runOnceInputs.changed(input, tex, depthTex))
+    m_runOnceFrames = 0;
   std::size_t sampler_idx = 0;
   for(auto* p : node.input)
   {
@@ -926,9 +939,52 @@ struct port_indices
     outlet_i += c.outlets;
   }
 };
+// A size given as a plain integer ("512"), which is what most shaders write:
+// its value, without an expression evaluator. Building one registers every
+// constant and function of the expression language, and this runs for every
+// image of every compute shader in every frame.
+static bool literalDimension(const std::string& expr, int& out) noexcept
+{
+  std::size_t i = 0;
+  while(i < expr.size() && std::isspace((unsigned char)expr[i]))
+    ++i;
+  const std::size_t first = i;
+  long v = 0;
+  while(i < expr.size() && std::isdigit((unsigned char)expr[i]))
+  {
+    v = v * 10 + (expr[i] - '0');
+    if(v > 1'000'000)
+      return false;
+    ++i;
+  }
+  const std::size_t last = i;
+  while(i < expr.size() && std::isspace((unsigned char)expr[i]))
+    ++i;
+  if(first == last || i != expr.size() || !is_texture_dimension(double(v)))
+    return false;
+  out = int(v);
+  return true;
+}
+
 QSize RenderedCSFNode::computeTextureSize(
     const isf::csf_image_input& pass) const noexcept
 {
+  {
+    int w = 0, h = 0;
+    const bool wOk = pass.width_expression.empty() || literalDimension(pass.width_expression, w);
+    const bool hOk
+        = pass.height_expression.empty() || literalDimension(pass.height_expression, h);
+    if(wOk && hOk)
+    {
+      QSize res;
+      if(!pass.width_expression.empty())
+        res.setWidth(w);
+      if(!pass.height_expression.empty())
+        res.setHeight(h);
+      return res;
+    }
+  }
+
   ossia::math_expression e;
   ossia::small_pod_vector<double, 16> data;
 
@@ -3794,6 +3850,13 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
             continue;
           out_geo.auxiliary_textures.push_back(in_atx);
         }
+        // And the acceleration structures the upstream geometry carries: a
+        // ray tracing consumer downstream traces the scene they were built
+        // from.
+        if(!binding_upstream->auxiliary_acceleration_structures.empty()
+           || !out_geo.auxiliary_acceleration_structures.empty())
+          out_geo.auxiliary_acceleration_structures
+              = binding_upstream->auxiliary_acceleration_structures;
       }
 
       // Explicit COPY_FROM: forward auxiliary buffers from other geometries
@@ -4410,6 +4473,13 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
             continue;
           out_geo.auxiliary_textures.push_back(in_atx);
         }
+        // And the acceleration structures the upstream geometry carries: a
+        // ray tracing consumer downstream traces the scene they were built
+        // from.
+        if(!binding_upstream->auxiliary_acceleration_structures.empty()
+           || !out_geo.auxiliary_acceleration_structures.empty())
+          out_geo.auxiliary_acceleration_structures
+              = binding_upstream->auxiliary_acceleration_structures;
       }
 
       // Only bump dirty_index if any handle actually changed,
@@ -5053,7 +5123,7 @@ void RenderedCSFNode::rebuildComputePipelines(RenderList& renderer)
     auto& pass = m_computePasses[i].second;
     if(pass.srb)
       fresh.perPass[i]->setShaderResourceBindings(pass.srb);
-    if(!fresh.perPass[i]->create())
+    if(!readsAccelerationStructures() && !fresh.perPass[i]->create())
     {
       qWarning() << "CSF: could not create the compute pipeline of pass" << i
                  << "; keeping the previous one";
@@ -6162,7 +6232,9 @@ void RenderedCSFNode::initComputeSRBAndPasses(
 
       // Each pipeline needs its SRB set and finalized
       passPipeline->setShaderResourceBindings(passSRB);
-      if(!passPipeline->create())
+      // (A shader with ray queries runs on a native pipeline: QRhi's would
+      // lack the acceleration structure in its layout.)
+      if(!readsAccelerationStructures() && !passPipeline->create())
       {
         qWarning() << "Failed to create compute pipeline for pass" << passIdx;
         delete passSRB;
@@ -6668,6 +6740,7 @@ bool RenderedCSFNode::hasOutputPassForEdge(Edge& edge) const
 void RenderedCSFNode::releaseState(RenderList& r)
 {
   dropSrbAdoptions(r);
+  releaseRayQueries(r);
 
   // A re-initialisation (a full rebuild of the render list, or a resize of the
   // output re-initialising this node and its producers) can release the
@@ -6851,6 +6924,10 @@ void RenderedCSFNode::releaseState(RenderList& r)
 
   // Reset the once-per-frame guard so a RenderList rebuild starts a fresh cycle.
   m_lastRunFrame = -1;
+  m_runOnceFrames = 0;
+  m_runOnceInputs.clear();
+  m_runOnceMaterialIndex = -1;
+  m_runOnceSeen = 0;
 
   m_initialized = false;
 }
@@ -6965,6 +7042,10 @@ void RenderedCSFNode::update(
   // We must refresh them every frame before recreating SRBs.
   if(!m_geometryBindings.empty())
   {
+    // A "RUN_ONCE" shader reads this geometry: its passes run again, and what
+    // they write is reported again to who reads it.
+    if(this->geometryChanged)
+      m_runOnceFrames = 0;
     updateGeometryBindings(renderer, res);
     this->geometryChanged = false;
   }
@@ -7144,6 +7225,272 @@ void RenderedCSFNode::release(RenderList& r)
 {
   releaseState(r);
 }
+
+bool RenderedCSFNode::readsAccelerationStructures() const noexcept
+{
+  return !n.descriptor().raytrace.acceleration_structures.empty();
+}
+
+#if defined(SCORE_CSF_RAY_QUERIES)
+struct RenderedCSFNode::RayQueryState
+{
+  // The native side of one set of bindings: one pipeline may serve several
+  // passes and mesh layers, each with its own resources, and a set cannot be
+  // written twice in a frame.
+  struct Pass
+  {
+    // The QRhi bindings this is for, and which object they are: another one
+    // may be created at the address of one that was destroyed.
+    QRhiShaderResourceBindings* srb{};
+    quint64 srbId{};
+    // The QRhi pipeline whose SPIR-V the native one was made from: a pass
+    // whose shader is compiled again gets another.
+    QRhiComputePipeline* source{};
+    quint64 sourceId{};
+    RtComputePipeline pipeline;
+    RtDescriptorSets sets;
+    // What the bindings bind, described again when the pass says they
+    // changed (ComputePass::srbBindingsHash), and the storage of what is
+    // written to the set each frame.
+    std::size_t describedHash{};
+    bool describedKnown{false};
+    std::vector<RtQRhiBinding> described;
+    std::vector<RtBinding> bound;
+    // RenderList::frame of the last dispatch.
+    int64_t usedFrame{-1};
+  };
+  // A handful: a linear search is the fastest map. Each entry stays where it
+  // is.
+  std::vector<std::unique_ptr<Pass>> passes;
+  bool warned{false};
+
+  // An entry not dispatched for this many frames is for bindings that are
+  // gone: its objects are given up.
+  static constexpr int64_t unusedFrames = 120;
+
+  static void retire(RenderListRayTracing& shared, Pass& p)
+  {
+    shared.retire.retire(p.pipeline, p.pipeline.lastUsedSlot);
+    shared.retire.retire(p.sets, p.sets.lastUsedSlot);
+    p.source = nullptr;
+    p.describedKnown = false;
+  }
+};
+
+void RenderedCSFNode::RayQueryStateDeleter::operator()(RayQueryState* state) const noexcept
+{
+  delete state;
+}
+
+bool RenderedCSFNode::dispatchRayQueryPass(
+    RenderList& renderer, QRhiCommandBuffer& commands, QRhiResourceUpdateBatch*& res,
+    const ComputePass& pass, int x, int y, int z)
+{
+  if(!m_rayQuery)
+    m_rayQuery.reset(new RayQueryState);
+  auto& state = *m_rayQuery;
+  const auto refuse = [&](const std::string& why) {
+    if(!state.warned)
+      qWarning().noquote() << "CSF: a pass with ray queries does not run:" << why.c_str();
+    state.warned = true;
+    return false;
+  };
+
+  QRhi& rhi = *renderer.state.rhi;
+  auto* shared = renderer.rayTracing();
+  if(!shared || !shared->dev)
+    return refuse("ray queries need Vulkan with the ray tracing extensions");
+  RtDevice& dev = shared->dev;
+  if(!pass.srb || !pass.pipeline)
+    return refuse("the pass has no bindings");
+  // A repeated pass reads its process block through a dynamic offset, one
+  // slice per dispatch, and would need one descriptor set per dispatch too:
+  // a set cannot be written twice in a frame.
+  if(hasRepeats())
+    return refuse(
+        "REPEAT groups are not available to a shader that declares "
+        "ACCELERATION_STRUCTURES");
+
+  // The structures, by the name the shader gives them, among what the
+  // geometry inputs carry (the Scene Preprocessor's `scene_tlas`).
+  const auto& structures = n.descriptor().raytrace.acceleration_structures;
+  ossia::small_vector<const RtPublishedTlas*, 2> published;
+  for(const auto& as : structures)
+  {
+    const RtPublishedTlas* pub = nullptr;
+    for(const auto& [key, spec] : m_portGeometries)
+    {
+      if(!spec.meshes || spec.meshes->meshes.empty())
+        continue;
+      const auto* found
+          = spec.meshes->meshes[0].find_auxiliary_acceleration_structure(as.name, 0);
+      if(!found || !found->handle)
+        continue;
+      pub = static_cast<const RtPublishedTlas*>(found->handle.get());
+      // Its producer makes it usable frame by frame, earlier in this frame's
+      // commands; when it has not, the pass is skipped for this frame.
+      if(pub->handle == VK_NULL_HANDLE || pub->usableFrame != renderer.frame)
+        return false;
+      break;
+    }
+    if(!pub)
+      return refuse(
+          "no geometry input carries the acceleration structure \"" + as.name + "\"");
+    published.push_back(pub);
+  }
+
+  // The native side of these bindings. The address of bindings that were
+  // destroyed may be that of others by now.
+  RayQueryState::Pass* found = nullptr;
+  for(auto it = state.passes.begin(); it != state.passes.end();)
+  {
+    RayQueryState::Pass& p = **it;
+    if(p.srb == pass.srb)
+    {
+      found = &p;
+      ++it;
+    }
+    else if(renderer.frame - p.usedFrame > RayQueryState::unusedFrames)
+    {
+      RayQueryState::retire(*shared, p);
+      it = state.passes.erase(it);
+    }
+    else
+      ++it;
+  }
+  if(!found)
+  {
+    state.passes.push_back(std::make_unique<RayQueryState::Pass>());
+    found = state.passes.back().get();
+    found->srb = pass.srb;
+    found->srbId = pass.srb->globalResourceId();
+  }
+  RayQueryState::Pass& native = *found;
+  if(native.srbId != pass.srb->globalResourceId())
+  {
+    RayQueryState::retire(*shared, native);
+    native.srbId = pass.srb->globalResourceId();
+  }
+  native.usedFrame = renderer.frame;
+
+  std::string error;
+  // What the bindings bind: described when they were last set to something
+  // else, not in every frame.
+  if(!native.describedKnown || pass.srbBindingsHash == 0
+     || native.describedHash != pass.srbBindingsHash)
+  {
+    native.describedKnown = false;
+    if(!rtDescribeBindings(
+           std::span<const QRhiShaderResourceBinding>(
+               pass.srb->cbeginBindings(), pass.srb->cendBindings()),
+           native.described, &error))
+      return refuse(error);
+
+    // What the layout is: the QRhi resources and the structures.
+    auto& shape = native.bound;
+    shape.clear();
+    shape.reserve(native.described.size() + structures.size());
+    for(const auto& b : native.described)
+    {
+      RtBinding s;
+      s.binding = b.binding;
+      s.kind = b.kind;
+      s.arrayElement = b.arrayElement;
+      shape.push_back(s);
+    }
+    for(const auto& as : structures)
+      shape.push_back(RtBinding::tlas(uint32_t(as.binding), VK_NULL_HANDLE));
+
+    if(native.sets && !native.sets.compatible(shape))
+      RayQueryState::retire(*shared, native);
+    if(!native.sets)
+    {
+      native.sets = RtDescriptorSets::create(
+          dev, shape, rhi.resourceLimit(QRhi::FramesInFlight), &error);
+      if(!native.sets)
+        return refuse(error);
+    }
+    native.describedHash = pass.srbBindingsHash;
+    native.describedKnown = true;
+  }
+
+  // The pipeline of the SPIR-V this pass runs now: the shader of a pass is
+  // compiled again when the columns of its geometry change.
+  if(native.pipeline
+     && (native.source != pass.pipeline
+         || native.sourceId != pass.pipeline->globalResourceId()))
+    shared->retire.retire(native.pipeline, native.pipeline.lastUsedSlot);
+  if(!native.pipeline)
+  {
+    const QByteArray spirv
+        = pass.pipeline->shaderStage()
+              .shader()
+              .shader(QShaderKey(QShader::SpirvShader, QShaderVersion(100)))
+              .shader();
+    if(spirv.isEmpty() || spirv.size() % 4 != 0)
+      return refuse("the shader has no SPIR-V");
+    std::vector<uint32_t> words(spirv.size() / 4);
+    std::memcpy(words.data(), spirv.constData(), spirv.size());
+    native.pipeline = RtComputePipeline::create(
+        dev, words, native.sets.layout, &error, shared->pipelineCache.cache);
+    if(!native.pipeline)
+      return refuse(error);
+    native.source = pass.pipeline;
+    native.sourceId = pass.pipeline->globalResourceId();
+  }
+
+  if(res)
+  {
+    commands.resourceUpdate(res);
+    res = nullptr;
+  }
+  const RtFrameCommands cmd = rtBeginNative(rhi, commands);
+  if(!cmd)
+    return refuse("the frame has no native command buffer");
+  auto& bound = native.bound;
+  bound.clear();
+  bool ok = rtUseBindings(
+      dev, cmd, native.described, bound, &error, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+  if(ok)
+  {
+    for(std::size_t i = 0; i < structures.size(); i++)
+      bound.push_back(RtBinding::tlas(
+          uint32_t(structures[i].binding), published[i]->handle,
+          published[i]->generation + 1));
+    ok = native.sets.write(dev, cmd.slot, bound, &error);
+  }
+  if(ok)
+    native.pipeline.dispatch(
+        dev, cmd, native.sets.set(cmd.slot), uint32_t(x), uint32_t(y), uint32_t(z));
+  rtEndNative(commands);
+  return ok ? true : refuse(error);
+}
+
+void RenderedCSFNode::releaseRayQueries(RenderList& renderer)
+{
+  if(!m_rayQuery)
+    return;
+  if(auto* shared = renderer.rayTracingIfCreated())
+    for(auto& native : m_rayQuery->passes)
+      RayQueryState::retire(*shared, *native);
+  m_rayQuery.reset();
+}
+#else
+struct RenderedCSFNode::RayQueryState
+{
+};
+void RenderedCSFNode::RayQueryStateDeleter::operator()(RayQueryState* state) const noexcept
+{
+  delete state;
+}
+bool RenderedCSFNode::dispatchRayQueryPass(
+    RenderList&, QRhiCommandBuffer&, QRhiResourceUpdateBatch*&, const ComputePass&, int,
+    int, int)
+{
+  return false;
+}
+void RenderedCSFNode::releaseRayQueries(RenderList&) { }
+#endif
 
 bool RenderedCSFNode::followsRenderSize() const noexcept
 {
@@ -8027,6 +8374,18 @@ void RenderedCSFNode::runGeometryPasses(
     // frame gets the pre-dispatch contents. Every other backend orders it
     // itself, and ExternalContent is not free there: on Vulkan it puts the pass
     // in secondary command buffers.
+    if(readsAccelerationStructures())
+    {
+      if(indirectDispatchArgs && !m_loggedIndirectDispatch)
+      {
+        m_loggedIndirectDispatch = true;
+        qWarning("CSF: a pass with ray queries dispatches its declared size, not "
+                 "its INDIRECT buffer");
+      }
+      dispatchRayQueryPass(renderer, commands, res, pass, dispatchX, dispatchY, dispatchZ);
+      continue;
+    }
+
     const bool needsComputeBarrier
         = renderer.state.rhi->backend() == QRhi::OpenGLES2;
     if(needsComputeBarrier)
@@ -8123,6 +8482,56 @@ void RenderedCSFNode::runInitialPasses(
     return;
   m_lastRunFrame = renderer.frame;
 
+  // "RUN_ONCE": the passes write something that does not depend on the
+  // frame. They run for the first frames (twice: the first frame's uploads
+  // may not all be there for the first run), and again after a control or
+  // an input texture changes; otherwise what they wrote is still there.
+  if(n.descriptor().run_once)
+  {
+    if(n.hasMaterialChanged(m_runOnceMaterialIndex))
+      m_runOnceFrames = 0;
+    // What else the passes read and who is given what they write: a buffer
+    // of another producer replaced by another one, or written since when its
+    // writers say so (the buffers the passes may write themselves are left
+    // out: their own writes would start them again), and the sinks of the
+    // outputs, since one connected after the passes stopped has not been
+    // given their geometry.
+    {
+      uint64_t seen = 0xcbf29ce484222325ull;
+      const auto mix = [&seen](uint64_t v) { seen = (seen ^ v) * 0x100000001b3ull; };
+      for(const auto& sb : m_storageBuffers)
+        if(!sb.owned && sb.buffer && sb.access == QLatin1String("read_only"))
+        {
+          mix(uint64_t(reinterpret_cast<uintptr_t>(sb.buffer)));
+          mix(uint64_t(sb.offset));
+          mix(uint64_t(sb.size));
+          mix(RenderList::bufferContentVersion(sb.buffer));
+        }
+      for(auto* out : n.output)
+        for(auto* out_edge : out->edges)
+        {
+          mix(uint64_t(reinterpret_cast<uintptr_t>(out_edge)));
+          const NodeRenderer* sink = nullptr;
+          if(out_edge->sink && out_edge->sink->node)
+            if(auto it = out_edge->sink->node->renderedNodes.find(&renderer);
+               it != out_edge->sink->node->renderedNodes.end())
+              sink = it->second;
+          mix(uint64_t(reinterpret_cast<uintptr_t>(sink)));
+        }
+      if(seen != m_runOnceSeen)
+      {
+        m_runOnceSeen = seen;
+        m_runOnceFrames = 0;
+      }
+    }
+    if(m_runOnceFrames >= kRunOnceFrames)
+    {
+      m_runOnceSkipped++;
+      return;
+    }
+    m_runOnceFrames++;
+  }
+
 
   // Debug marker for capture-tool readability.
   commands.debugMarkBegin(QByteArrayLiteral("CSF"));
@@ -8176,6 +8585,42 @@ void RenderedCSFNode::runInitialPasses(
   for(auto& fb : m_selfFeedbackInputs)
     if(fb.snapshot)
       fb.filled = true;
+
+  // The passes of this frame wrote, or may have written, every buffer they
+  // bind: what mirrors one of them downstream (the Scene Preprocessor copies
+  // GPU-resident meshes into its arena) copies it again. A buffer of another
+  // producer written in place only moves if that producer vouches for it.
+  {
+    const auto note = [](const QRhiBuffer* buf, bool owned) {
+      if(owned)
+        RenderList::noteBufferContent(buf);
+      else
+        RenderList::noteBufferWritten(buf);
+    };
+    for(const auto& gb : m_geometryBindings)
+    {
+      for(const auto& ssbo : gb.attribute_ssbos)
+      {
+        note(ssbo.buffer, ssbo.owned);
+        note(ssbo.read_buffer, true);
+      }
+      for(const auto& aux : gb.auxiliary_ssbos)
+        note(aux.buffer, aux.owned);
+    }
+    for(const auto& layer : m_meshLayers)
+      for(const auto& gb : layer.bindings)
+      {
+        for(const auto& ssbo : gb.attribute_ssbos)
+        {
+          note(ssbo.buffer, ssbo.owned);
+          note(ssbo.read_buffer, true);
+        }
+        for(const auto& aux : gb.auxiliary_ssbos)
+          note(aux.buffer, aux.owned);
+      }
+    for(const auto& sb : m_storageBuffers)
+      note(sb.buffer, sb.owned);
+  }
 
   // After all compute passes: push output geometry to downstream nodes
   if(!m_geometryBindings.empty())
