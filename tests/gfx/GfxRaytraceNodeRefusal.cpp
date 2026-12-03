@@ -63,6 +63,8 @@ struct Out
   // How deep the device behind the sink traces.
   uint32_t maxRecursionDepth{};
   std::vector<std::string> messages;
+  // What the node told its owner (ISFNode::onRefusal).
+  std::vector<std::string> told;
 };
 
 // source -> `shader` -> sink, four frames.
@@ -89,6 +91,7 @@ Out run(score::gfx::GraphicsApi be, const QString& shader)
     p.wire(p.nodeGeometryOut(source, 0), p.geometryIn(node, 0));
     const int sink = p.addSink({W, H});
     p.wire(p.imageOut(node, 0), p.sinkInput(sink));
+    p.isf(node)->onRefusal = [&out](const std::string& why) { out.told.push_back(why); };
     if(!p.create(be))
     {
       out.skipped = p.skipped();
@@ -144,6 +147,8 @@ void checkRefused(const Out& out, const char* because)
   CHECK_THAT(out.messages[0], ContainsSubstring("ray tracing pipeline"));
   CHECK_THAT(out.messages[0], ContainsSubstring(because));
   CHECK_THAT(out.messages[0], ContainsSubstring("renders nothing"));
+  // Once, not at each of the frames.
+  CHECK(out.told == std::vector<std::string>{out.stats.refusal});
   CHECK(out.stats.traces == 0);
   CHECK_FALSE(out.hasOutputTexture);
   if(out.img.valid())
@@ -165,6 +170,7 @@ void checkRendered(const Out& out)
   INFO("messages:\n" << all(out.messages));
   REQUIRE(out.stats.refusal.empty());
   CHECK(out.messages.empty());
+  CHECK(out.told.empty());
   REQUIRE(out.img.valid());
   check(out.img, 0.5, -0.75, kWhite);
   check(out.img, 1.4, -0.3, kWhite);

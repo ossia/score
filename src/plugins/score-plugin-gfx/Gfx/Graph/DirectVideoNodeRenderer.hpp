@@ -76,8 +76,10 @@ public:
       RenderList& renderer, Edge& edge, QRhiResourceUpdateBatch& res) override;
   void removeOutputPass(RenderList& renderer, Edge& edge) override;
   bool hasOutputPassForEdge(Edge& edge) const override;
+  uint64_t pictureVersion() const noexcept override { return m_framesShown; }
 
 private:
+  uint64_t m_framesShown{0};
   const VideoNodeBase& node() const noexcept
   {
     return static_cast<const VideoNodeBase&>(NodeRenderer::node);

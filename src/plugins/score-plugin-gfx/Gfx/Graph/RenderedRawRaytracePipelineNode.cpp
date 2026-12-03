@@ -691,6 +691,7 @@ void RenderedRawRaytracePipelineNode::refuse(std::string why)
                                            "node renders nothing.")
                                 .arg(QString::fromStdString(m_stats.refusal));
   }
+  n.reportRefusal(m_stats.refusal);
 }
 
 void RenderedRawRaytracePipelineNode::skipFrame(std::string why)
@@ -1125,12 +1126,14 @@ void RenderedRawRaytracePipelineNode::initState(
   const auto dropUnused = qScopeGuard([this] {
     if(!active())
       releaseNative();
+    else
+      n.reportRefusal({});
   });
 
   // Where this cannot run at all: nothing is allocated, nothing is drawn.
 #if !defined(SCORE_RT_NODE)
-  refuse("this build of score has no ray tracing support (it needs Vulkan headers "
-         "1.4.304 or newer at build time).");
+  refuse("this build of score has no ray tracing support (it needs Qt 6.6 and Vulkan "
+         "headers 1.4.304, or newer, at build time).");
   return;
 #else
   if(rhi.backend() != QRhi::Vulkan)

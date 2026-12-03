@@ -2,6 +2,8 @@
 #include <Process/GenericProcessFactory.hpp>
 #include <Process/Script/ScriptEditor.hpp>
 
+#include <Gfx/TexturePort.hpp>
+
 #include <Control/DefaultEffectItem.hpp>
 #include <Effect/EffectFactory.hpp>
 
@@ -32,7 +34,18 @@ class ScriptEditDialog final
     : public Process::ProcessScriptEditDialog<Model, Model::p_source, LanguageSpec>
 {
 public:
-  using ProcessScriptEditDialog::ProcessScriptEditDialog;
+  ScriptEditDialog(
+      const Model& process, const score::DocumentContext& ctx, QWidget* parent)
+      : ProcessScriptEditDialog{process, ctx, parent}
+  {
+    // Opened while the process runs, and renders nothing
+    for(auto* outlet : process.outlets())
+      if(auto* out = qobject_cast<TextureOutlet*>(outlet); out && !out->nodeError.isEmpty())
+      {
+        setError(0, out->nodeError);
+        break;
+      }
+  }
 
   void on_accepted() override
   {

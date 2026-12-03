@@ -1234,6 +1234,16 @@ if(TARGET score AND TARGET score_plugin_gfx AND NOT EMSCRIPTEN)
   set_tests_properties(test_integration_texture_source_lifecycle PROPERTIES
     TIMEOUT 180 LABELS "integration;usecase")
 
+  # Played with OpenGL, a Ray Tracing Pipeline says why it renders nothing where
+  # its picture would be.
+  if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
+    score_add_test(test_integration_raytrace_refusal_shown
+      SOURCES RaytraceRefusalShownTest.cpp
+      GUI
+      PLUGINS score_plugin_gfx score_plugin_threedim score_plugin_engine
+              score_plugin_scenario score_lib_process)
+  endif()
+
   # The video-input enumeration contract: enumerate a Camera/NDI/Spout/Syphon
   # device, hand its settings back to createDevice, switch backend at runtime.
   # Adding a device while the transport runs is allowed and must work; the

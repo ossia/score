@@ -266,6 +266,7 @@ set(HDRS
     Gfx/Graph/RawPipelineExpressions.hpp
     Gfx/Graph/RawPipelineInputTextures.hpp
     Gfx/Graph/RawPipelineOutputBlit.hpp
+    Gfx/Graph/InputTextureIdentity.hpp
     Gfx/Graph/RawPipelineUniforms.hpp
     Gfx/Graph/RenderedRawRasterPipelineNode.hpp
     Gfx/Graph/RenderedRawRaytracePipelineNode.hpp
@@ -409,6 +410,7 @@ set(HDRS
     Gfx/Graph/rt/RtInstanceFill.hpp
     Gfx/Graph/rt/RtSkinDeform.hpp
     Gfx/Graph/rt/RtPipeline.hpp
+    Gfx/Graph/rt/RtCompute.hpp
     Gfx/Graph/rt/RtPipelineCache.hpp
     Gfx/Graph/rt/RtQRhi.hpp
     Gfx/Graph/rt/RtRenderList.hpp
@@ -612,6 +614,7 @@ set(SRCS
     Gfx/Graph/rt/RtInstanceFill.cpp
     Gfx/Graph/rt/RtSkinDeform.cpp
     Gfx/Graph/rt/RtPipeline.cpp
+    Gfx/Graph/rt/RtCompute.cpp
     Gfx/Graph/rt/RtPipelineCache.cpp
     Gfx/Graph/rt/RtQRhi.cpp
     Gfx/Graph/rt/RtSceneAccel.cpp

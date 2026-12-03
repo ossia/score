@@ -32,16 +32,10 @@ inline void drawWithPlan(
   }
   mesh.draw(bufs, cb);
 }
+}
 
-struct GeometryBuffers
+namespace score::gfx
 {
-  uint64_t identity{};
-  bool cpuDirty{};
-};
-
-// Which GPU buffers the meshes of a geometry are in and how many elements they
-// draw of them, and whether bytes that it carries on the CPU are marked as
-// changed.
 GeometryBuffers geometryBuffers(const ossia::geometry_spec& spec) noexcept
 {
   GeometryBuffers ret;
@@ -69,10 +63,7 @@ GeometryBuffers geometryBuffers(const ossia::geometry_spec& spec) noexcept
   }
   return ret;
 }
-}
 
-namespace score::gfx
-{
 void drawMeshWithPlan(
     const Mesh& mesh, const MeshBuffers& bufs, QRhiCommandBuffer& cb,
     const FallbackBindingPlan& plan) noexcept
@@ -88,6 +79,25 @@ TextureRenderTarget NodeRenderer::renderTargetForInput(const Port& p)
 void NodeRenderer::initState(RenderList&, QRhiResourceUpdateBatch&) { }
 
 void NodeRenderer::releaseState(RenderList&) { }
+
+uint64_t NodeRenderer::inputPictureVersions(const RenderList& renderer) const noexcept
+{
+  uint64_t seen = 0xcbf29ce484222325ull;
+  for(const auto* in : node.input)
+  {
+    if(in->type != Types::Image)
+      continue;
+    for(const auto* edge : in->edges)
+    {
+      if(!edge->source || !edge->source->node || edge->source->node == &node)
+        continue;
+      const auto& rendered = edge->source->node->renderedNodes;
+      if(auto it = rendered.find(const_cast<RenderList*>(&renderer)); it != rendered.end())
+        seen = (seen ^ it->second->pictureVersion()) * 0x100000001b3ull;
+    }
+  }
+  return seen;
+}
 
 void NodeRenderer::addOutputPass(RenderList&, Edge&, QRhiResourceUpdateBatch&) { }
 

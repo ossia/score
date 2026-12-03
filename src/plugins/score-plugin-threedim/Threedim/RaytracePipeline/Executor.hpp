@@ -16,6 +16,9 @@ public:
   ProcessExecutorComponent(
       Model& element, const Execution::Context& ctx, QObject* parent);
   void on_shaderChanged();
+
+private:
+  void on_refused(const QString& why) override;
 };
 
 using ProcessExecutorComponentFactory

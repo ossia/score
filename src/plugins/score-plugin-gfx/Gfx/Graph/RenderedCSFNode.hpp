@@ -1,6 +1,7 @@
 #pragma once
 #include <Gfx/Graph/GPUBufferScatter.hpp>
 #include <Gfx/Graph/ISFNode.hpp>
+#include <Gfx/Graph/InputTextureIdentity.hpp>
 #include <Gfx/Graph/NodeRenderer.hpp>
 #include <Gfx/Graph/RenderedISFUtils.hpp>
 
@@ -211,6 +212,24 @@ private:
   };
 
   ossia::small_vector<std::pair<Edge*, ComputePass>, 2> m_computePasses;
+
+  // A shader that declares an acceleration structure (ray queries): QRhi has
+  // no binding for one, so its passes run on a pipeline made natively from
+  // the same SPIR-V (rt/RtCompute.hpp), with the pass's QRhi bindings and
+  // the structures the geometry inputs publish. Nothing is made for the
+  // other shaders.
+  struct RayQueryState;
+  struct RayQueryStateDeleter
+  {
+    void operator()(RayQueryState* state) const noexcept;
+  };
+  std::unique_ptr<RayQueryState, RayQueryStateDeleter> m_rayQuery;
+  bool readsAccelerationStructures() const noexcept;
+  //! False when the pass could not run (said once in the log).
+  bool dispatchRayQueryPass(
+      RenderList& renderer, QRhiCommandBuffer& commands, QRhiResourceUpdateBatch*& res,
+      const ComputePass& pass, int x, int y, int z);
+  void releaseRayQueries(RenderList& renderer);
   ossia::small_vector<std::pair<Edge*, GraphicsPass>, 2> m_graphicsPasses;
 
   ISFNode& n;
@@ -663,6 +682,33 @@ private:
   // before each runInitialPasses and would reset such a bool between edges.
   // Mirrors SimpleRenderedISFNode::m_lastMRTRenderFrame. Reset in release().
   int64_t m_lastRunFrame{-1};
+  // "RUN_ONCE": how many frames the passes have run since the shader was set
+  // up or last changed (they stop after kRunOnceFrames), the node's control
+  // changes seen so far, and how many frames were skipped.
+  static constexpr int kRunOnceFrames = 2;
+  int m_runOnceFrames{0};
+  InputTextureIdentity m_runOnceInputs;
+  int64_t m_runOnceMaterialIndex{-1};
+  //! runOnceInputsSeen() as the passes last found it.
+  uint64_t m_runOnceSeen{0};
+  //! The geometries on the inputs: their mesh lists and buffers.
+  uint64_t m_runOnceGeometry{0};
+  //! Restarts the passes of a "RUN_ONCE" shader when a geometry input is
+  //! another one than they last read.
+  void followRunOnceGeometry();
+  //! Of what the passes read that no control and no geometry input tells:
+  //! the content of the borrowed buffers and the structures rays are traced
+  //! against, and who is given what the passes write.
+  uint64_t runOnceInputsSeen(RenderList& renderer) const;
+  uint64_t m_runOnceSkipped{0};
+  uint64_t m_runOnceRuns{0};
+
+public:
+  //! Frames in which a "RUN_ONCE" shader did not run its passes. For tests.
+  uint64_t runOnceSkippedFrames() const noexcept { return m_runOnceSkipped; }
+  uint64_t pictureVersion() const noexcept override { return m_runOnceRuns; }
+
+private:
 
   int64_t m_frameIndexFrame{-1};
 };

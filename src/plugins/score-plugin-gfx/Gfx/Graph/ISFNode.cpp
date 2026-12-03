@@ -594,6 +594,15 @@ ISFNode::ISFNode(const isf::descriptor& desc, const QString& comp)
 
 ISFNode::~ISFNode() { }
 
+void ISFNode::reportRefusal(const std::string& why)
+{
+  if(why == m_reportedRefusal)
+    return;
+  m_reportedRefusal = why;
+  if(onRefusal)
+    onRefusal(why);
+}
+
 bool ISFNode::hasCameraInput(const isf::descriptor& desc) noexcept
 {
   return isRawPipeline(desc)

@@ -446,6 +446,7 @@ void VideoNodeRenderer::displayFrame(
   {
     m_gpu->exec(renderer, res, frame);
     m_gpu->hasFrame = true;
+    m_framesShown++;
 
     // A decoder that defers a mid-stream format change (e.g. HWTransferDecoder)
     // leaves its plane textures/samplers stale but still bound in our SRBs.

@@ -194,8 +194,10 @@ public:
       RenderList& renderer, Edge& edge, QRhiResourceUpdateBatch& res) override;
   void removeOutputPass(RenderList& renderer, Edge& edge) override;
   bool hasOutputPassForEdge(Edge& edge) const override;
+  uint64_t pictureVersion() const noexcept override { return m_framesShown; }
 
 private:
+  uint64_t m_framesShown{0};
   void createPipelines(RenderList& r);
   void displayFrame(AVFrame& frame, RenderList& renderer, QRhiResourceUpdateBatch& res);
   Video::VideoMetadata& decoder() const noexcept;
