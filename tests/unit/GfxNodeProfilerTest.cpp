@@ -2,9 +2,14 @@
 #include <Gfx/Graph/NodeProfiler.hpp>
 
 #include <QGuiApplication>
+#include <QtGui/private/qrhi_p.h>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+#include <rhi/qrhi_platform.h>
+#else
+#include <QtGui/private/qrhinull_p.h>
+#endif
 
 #include <catch2/catch_test_macros.hpp>
-#include <rhi/qrhi.h>
 
 namespace
 {
