@@ -1855,6 +1855,10 @@ if(TARGET score_plugin_ui AND TARGET score_plugin_avnd)
     PLUGINS score_plugin_avnd score_plugin_ui)
 endif()
 
+# RenderList::bufferContentVersion, operation by operation: QRhi's own write
+# serial where the Qt has it, the producers' reports elsewhere.
+score_add_gfx_test(buffer_write_serial GfxBufferWriteSerial.cpp)
+
 # The buffer view's gather pass reads back the elements asked for, packed, and
 # in an overview the extents of every element.
 if(TARGET score_plugin_ui)

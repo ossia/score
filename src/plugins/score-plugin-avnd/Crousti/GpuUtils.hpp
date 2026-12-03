@@ -50,6 +50,16 @@
 
 namespace oscr
 {
+//! An object that has a `process_time` member is told, before each run, where
+//! its process is on the timeline: seconds since the start of its interval,
+//! the time a video of the same interval would show.
+template <typename T, typename Timings>
+void setProcessTime(T& state, const Timings& token)
+{
+  if constexpr(requires { state.process_time = 0.; })
+    state.process_time = double(token.date.impl) / 705'600'000.;
+}
+
 //! The results of an object's worker are applied on the render thread, which
 //! is the main thread: from the Qt event loop, or at the object's next tick
 //! (drainWorker), whichever comes first. The tick matters for renders that do
@@ -925,6 +935,9 @@ struct geometry_input_storage
 {
   ossia::geometry_spec spec;
   std::vector<mesh_input_storage> meshes;
+  // The port's mesh was emptied because no geometry arrives, and the node was
+  // told so (dirty_mesh).
+  bool cleared{};
 };
 
 template <typename T>
@@ -955,6 +968,18 @@ struct geometry_inputs_storage<T>
     });
   }
 
+  // Whether a buffer of an input geometry was asked back from the GPU since
+  // the last call: only then does the node have to wait for the GPU before
+  // it runs. A geometry that stays on the GPU (a GPU geometry port fed GPU
+  // buffers) or goes up to it (CPU buffers into a GPU port) is read by
+  // nobody here, and waiting for it cut every frame in two: 1.7 ms of GPU
+  // idle time per frame behind a PBR Mesh.
+  bool m_readbackRequested = false;
+  bool takeReadbackRequest() noexcept
+  {
+    return std::exchange(m_readbackRequested, false);
+  }
+
   void readInputGeometries(
       score::gfx::RenderList& renderer, const ossia::geometry_spec& spec, auto& parent,
       auto& state)
@@ -977,15 +1002,22 @@ struct geometry_inputs_storage<T>
       // a frame later, with nothing marking it changed: Threedim::Instancer
       // kept baking from a freed CSF buffer
       // (examples/3d/instancing-full.score).
+      //
+      // Dirty in the frame the geometry goes, not in every frame without one:
+      // a node that rebuilds what it publishes when an input is dirty (the
+      // Instancer, with its Points inlet left unwired) would republish its
+      // scene in every frame, and everything downstream would start over.
       if(!spec.meshes)
       {
+        const bool was_cleared = std::exchange(this->inputs[N].cleared, true);
         t.mesh = {};
         if constexpr(requires { t.dirty_mesh; })
-          t.dirty_mesh = true;
+          t.dirty_mesh = !was_cleared;
         meshes.buffers.clear();
         meshes.readbacks.clear();
         return;
       }
+      this->inputs[N].cleared = false;
 
       oscr::meshes_from_ossia(
           spec.meshes, t.mesh,
@@ -1092,6 +1124,10 @@ struct geometry_inputs_storage<T>
         }
 
         res->uploadStaticBuffer(buf, 0, bytesize, data);
+        // The buffer is only written here: what copies it downstream (the
+        // Scene Preprocessor, for a mesh behind PBR Mesh) does so again only
+        // when this says it changed.
+        score::gfx::RenderList::noteBufferContent(buf);
       };
       oscr::meshes_from_ossia(
           spec.meshes, t.mesh,
@@ -1111,6 +1147,7 @@ struct geometry_inputs_storage<T>
         {
           meshes.buffers[buffer_index] = buf;
           res->readBackBuffer(buf, 0, buf->size(), &meshes.readbacks[buffer_index]);
+          m_readbackRequested = true;
         }
         else
         {
@@ -1157,6 +1194,7 @@ template <typename T>
 struct geometry_inputs_storage<T>
 {
   static void readInputGeometries(auto&&...) { }
+  static bool takeReadbackRequest() noexcept { return false; }
 
   static void inputAboutToFinish(auto&&...) { }
 

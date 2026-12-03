@@ -1249,8 +1249,32 @@ std::atomic<uint64_t> g_frameSeq{0};
 // Only for the buffers QRhi does not track by itself (BufferWriteSerial.hpp):
 // with a Qt that has QRhiBuffer::writeSerial() on a backend that maintains
 // it, nothing is ever stored here.
-ossia::flat_map<const QRhiBuffer*, uint64_t> g_bufferContent;
+//
+// An entry is for one object, not for whatever lives at its address: a buffer
+// freed without going through recordRetirement() or forgetBufferContent()
+// leaves its entry behind, and the allocator gives the address to a new one.
+struct BufferContent
+{
+  uint64_t version{};
+  quint64 resource{}; // QRhiResource::globalResourceId()
+};
+ossia::flat_map<const QRhiBuffer*, BufferContent> g_bufferContent;
 uint64_t g_bufferContentCounter{0};
+
+// Under g_retiredMutex. The version of @p buf if it has one; an entry left by
+// an earlier object at that address is dropped.
+uint64_t* bufferContentOf(const QRhiBuffer* buf)
+{
+  auto it = g_bufferContent.find(buf);
+  if(it == g_bufferContent.end())
+    return nullptr;
+  if(it->second.resource != buf->globalResourceId())
+  {
+    g_bufferContent.erase(it);
+    return nullptr;
+  }
+  return &it->second.version;
+}
 // RenderList::setExplicitBufferReports. SCORE_GFX_NO_BUFFER_REPORTS in the
 // environment starts a process with the reports off: a whole test run can then
 // show what QRhi's tracking does by itself.
@@ -1348,7 +1372,7 @@ void RenderList::noteBufferContent(const QRhiBuffer* buf) noexcept
   if(bufferWriteSerial(buf) != 0)
     return;
   std::lock_guard lck{g_retiredMutex};
-  g_bufferContent[buf] = ++g_bufferContentCounter;
+  g_bufferContent[buf] = {++g_bufferContentCounter, buf->globalResourceId()};
 }
 
 void RenderList::noteBufferWritten(const QRhiBuffer* buf) noexcept
@@ -1358,8 +1382,8 @@ void RenderList::noteBufferWritten(const QRhiBuffer* buf) noexcept
   if(bufferWriteSerial(buf) != 0)
     return;
   std::lock_guard lck{g_retiredMutex};
-  if(auto it = g_bufferContent.find(buf); it != g_bufferContent.end())
-    it->second = ++g_bufferContentCounter;
+  if(auto* version = bufferContentOf(buf))
+    *version = ++g_bufferContentCounter;
 }
 
 void RenderList::noteNativeBufferWrite(QRhiBuffer* buf) noexcept
@@ -1372,8 +1396,8 @@ void RenderList::noteNativeBufferWrite(QRhiBuffer* buf) noexcept
     return;
   }
   std::lock_guard lck{g_retiredMutex};
-  if(auto it = g_bufferContent.find(buf); it != g_bufferContent.end())
-    it->second = ++g_bufferContentCounter;
+  if(auto* version = bufferContentOf(buf))
+    *version = ++g_bufferContentCounter;
 }
 
 bool RenderList::bufferWritesTracked(const QRhiBuffer* buf) noexcept
@@ -1395,8 +1419,8 @@ uint64_t RenderList::bufferContentVersion(const QRhiBuffer* buf) noexcept
       return serial;
   }
   std::lock_guard lck{g_retiredMutex};
-  auto it = g_bufferContent.find(buf);
-  return it != g_bufferContent.end() ? it->second : 0;
+  const auto* version = bufferContentOf(buf);
+  return version ? *version : 0;
 }
 
 void RenderList::setExplicitBufferReports(bool enabled) noexcept
