@@ -89,6 +89,24 @@
 #include <cmath>
 #include <thread>
 #include <vector>
+#include <Recording/Settings/RecordingSettings.hpp>
+
+namespace
+{
+//! The Recording settings place takes at the start of their box, then as
+//! they were
+struct PlaceAtStart
+{
+  Recording::Settings::Model& s;
+  QString before{s.getPlacement()};
+  explicit PlaceAtStart(const score::GUIApplicationContext& ctx)
+      : s{ctx.settings<Recording::Settings::Model>()}
+  {
+    s.setPlacement(Recording::Settings::Placements{}.atStart);
+  }
+  ~PlaceAtStart() { s.setPlacement(before); }
+};
+}
 
 namespace
 {
@@ -311,7 +329,7 @@ TEST_CASE("Passes go in the box the menu was opened on", "[recording][session][p
     Recording::RecordOptions opt;
     opt.passes = Recording::RecordOptions::Passes::LastOnly;
     opt.passBars = 1.;
-    opt.loopPlacement = Recording::RecordOptions::LoopPlacement::Turned;
+    opt.placement = Recording::RecordOptions::Placement::AtStart;
     opt.takesInto = other;
     Recording::RecordSession session{doc->context(), opt};
     REQUIRE(session.addSource(*sound->outlets()[0]));
@@ -780,7 +798,7 @@ TEST_CASE("A take in passes: alternatives in one slot, the last playing, each tu
     spin(500);
 
     Recording::RecordOptions opt;
-    opt.loopPlacement = Recording::RecordOptions::LoopPlacement::Turned;
+    opt.placement = Recording::RecordOptions::Placement::AtStart;
     opt.passes = Recording::RecordOptions::Passes::Alternatives;
     opt.passBars = 1.;
     Recording::RecordSession session{doc->context(), opt};
@@ -1247,7 +1265,7 @@ TEST_CASE("Bars from the next bar while playing long: a loop from 0, turned to t
     spin(5300);
 
     Recording::RecordOptions opt;
-    opt.loopPlacement = Recording::RecordOptions::LoopPlacement::Turned;
+    opt.placement = Recording::RecordOptions::Placement::AtStart;
     opt.startRate = 1.;
     opt.lengthBars = 1.;
     Recording::RecordSession session{doc->context(), opt};
@@ -1310,7 +1328,7 @@ TEST_CASE("Bars of MIDI from a cable while playing long: a one-bar piano roll lo
     spin(3300);
 
     Recording::RecordOptions opt;
-    opt.loopPlacement = Recording::RecordOptions::LoopPlacement::Turned;
+    opt.placement = Recording::RecordOptions::Placement::AtStart;
     opt.startRate = 1.;
     opt.lengthBars = 1.;
     Recording::RecordSession session{doc->context(), opt};
@@ -1938,6 +1956,7 @@ TEST_CASE("A recording does not start on a disk too full for it, and says why", 
 TEST_CASE("Capture places the last whole bars the armed processes played, as loops", "[recording][capture]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    PlaceAtStart atStart{ctx};
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     const int rate = ctx.settings<Audio::Settings::Model>().getRate();
@@ -2056,6 +2075,7 @@ TEST_CASE("Capture places the last whole bars the armed processes played, as loo
 TEST_CASE("Capture of an armed piano roll leaves only the loop it placed in Takes", "[recording][capture][files]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    PlaceAtStart atStart{ctx};
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& root = score::test::base_interval(*doc);
@@ -2131,6 +2151,7 @@ TEST_CASE("Of a take in passes, only the last can be kept: a loop of what was pl
 
     auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
     Recording::RecordOptions opt;
+    opt.placement = Recording::RecordOptions::Placement::AtStart;
     opt.passes = Recording::RecordOptions::Passes::LastOnly;
     opt.passBars = 1.;
     Recording::RecordSession session{doc->context(), opt};
@@ -2355,6 +2376,7 @@ TEST_CASE("At another tempo than 120, a take of one bar is a bar of that tempo",
     spin(700);
 
     Recording::RecordOptions opt;
+    opt.placement = Recording::RecordOptions::Placement::AtStart;
     opt.startRate = 1.;
     opt.lengthBars = 1.;
     Recording::RecordSession session{doc->context(), opt};
@@ -2414,9 +2436,9 @@ namespace
 //! loop), the source muted, then the document played again from the start
 //! while its main output is recorded: what is heard at each moment of the box
 void loopPlacementHeard(
-    const score::GUIApplicationContext& ctx, Recording::RecordOptions::LoopPlacement mode)
+    const score::GUIApplicationContext& ctx, Recording::RecordOptions::Placement mode)
 {
-  using LP = Recording::RecordOptions::LoopPlacement;
+  using LP = Recording::RecordOptions::Placement;
   QTemporaryDir dir;
   REQUIRE(dir.isValid());
   const int rate = ctx.settings<Audio::Settings::Model>().getRate();
@@ -2440,7 +2462,7 @@ void loopPlacementHeard(
   opt.passes = Recording::RecordOptions::Passes::LastOnly;
   opt.passBars = 2.;
   opt.muteSource = true;
-  opt.loopPlacement = mode;
+  opt.placement = mode;
   Recording::RecordSession session{doc->context(), opt};
   REQUIRE(session.addSource(*sound->outlets()[0]));
   bool finished = false;
@@ -2455,7 +2477,7 @@ void loopPlacementHeard(
   REQUIRE(take.placed);
   // Where its box ends: nothing after
   int64_t boxEnd = std::numeric_limits<int64_t>::max();
-  if(mode == LP::WhereRecorded)
+  if(mode == LP::WherePlayed)
     if(auto* box = Scenario::closestParentInterval(take.placed->parent()))
       boxEnd = (box->date() + box->duration.defaultDuration()).impl;
   const int64_t bar = 2 * 705600000;
@@ -2467,8 +2489,8 @@ void loopPlacementHeard(
   CHECK(take.placed->loopDuration() == TimeVal{L});
   switch(mode)
   {
-    case LP::Turned: CHECK(take.placed->startOffset() == TimeVal::zero()); break;
-    case LP::WhereRecorded: {
+    case LP::AtStart: CHECK(take.placed->startOffset() == TimeVal::zero()); break;
+    case LP::WherePlayed: {
       // From the start of its content, in a box of its own from where it was
       // recorded, in a scenario of the root
       CHECK(take.placed->startOffset() == TimeVal::zero());
@@ -2489,7 +2511,7 @@ void loopPlacementHeard(
     const int64_t loop = 4 * rate;
     REQUIRE(int64_t(rec.size() / channels) == loop);
     const int64_t s = std::llround(start / flicks_per_second * rate);
-    const int64_t r = mode == LP::Turned ? s % loop : 0;
+    const int64_t r = mode == LP::AtStart ? s % loop : 0;
     for(int64_t i : {int64_t(0), loop / 3, loop - 1})
     {
       const int64_t heard = std::llround(rec[i * channels] * 1e6) - 1;
@@ -2534,7 +2556,7 @@ void loopPlacementHeard(
     checked++;
     const double v = out[j * channels];
     INFO("at " << sec << " s of the box");
-    if(mode == LP::WhereRecorded
+    if(mode == LP::WherePlayed
        && (t < s || sec * flicks_per_second >= double(boxEnd)))
     {
       CHECK(std::abs(v) < 1e-7);
@@ -2549,16 +2571,112 @@ void loopPlacementHeard(
 }
 }
 
-TEST_CASE("A loop of bars turned to start with the box plays in time", "[recording][session][bars][placement]")
+TEST_CASE("A loop of bars placed at the start of the box plays in time from there", "[recording][session][bars][placement]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
-    loopPlacementHeard(ctx, Recording::RecordOptions::LoopPlacement::Turned);
+    loopPlacementHeard(ctx, Recording::RecordOptions::Placement::AtStart);
   });
 }
 
 TEST_CASE("A loop of bars placed where it was recorded is silent before and plays in time after", "[recording][session][bars][placement]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
-    loopPlacementHeard(ctx, Recording::RecordOptions::LoopPlacement::WhereRecorded);
+    loopPlacementHeard(ctx, Recording::RecordOptions::Placement::WherePlayed);
+  });
+}
+
+TEST_CASE("A one-shot take starts where it was played, or with its box", "[recording][session][placement]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    using P = Recording::RecordOptions::Placement;
+    for(auto mode : {P::WherePlayed, P::AtStart})
+    {
+      INFO("at start " << (mode == P::AtStart));
+      QTemporaryDir dir;
+      REQUIRE(dir.isValid());
+      const int rate = ctx.settings<Audio::Settings::Model>().getRate();
+      const QString ramp = dir.filePath("ramp.wav");
+      write_ramp(ramp, rate, rate * 30);
+      auto* doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto* sound = rootSound(*doc, ramp);
+      REQUIRE(sound);
+      auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+      auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+      engine.execution().request_play_global(true);
+      REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+      spin(1500);
+
+      Recording::RecordOptions opt;
+      opt.placement = mode;
+      Recording::RecordSession session{doc->context(), opt};
+      REQUIRE(session.addSource(*sound->outlets()[0]));
+      bool finished = false;
+      QObject::connect(&session, &Recording::RecordSession::finished, [&] { finished = true; });
+      REQUIRE(session.start());
+      spin(1000);
+      session.stop();
+      REQUIRE(spin_until([&] { return finished; }));
+      engine.execution().request_stop();
+      spin(200);
+
+      const auto& take = session.takes().at(0);
+      REQUIRE(take.placed);
+      CHECK(!take.placed->loops());
+      CHECK(take.startDate > 705600000);
+      if(mode == P::WherePlayed)
+        CHECK(take.placed->startOffset() == TimeVal{-take.startDate});
+      else
+        CHECK(take.placed->startOffset() == TimeVal::zero());
+    }
+  });
+}
+
+TEST_CASE("A loop recorded while playing, where played, is in a box of its own from there", "[recording][session][placement]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const int rate = ctx.settings<Audio::Settings::Model>().getRate();
+    const QString ramp = dir.filePath("ramp.wav");
+    write_ramp(ramp, rate, rate * 30);
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& root = score::test::base_interval(*doc);
+    auto* sound = rootSound(*doc, ramp);
+    REQUIRE(sound);
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+    engine.execution().request_play_global(true);
+    REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+    spin(1300);
+
+    Recording::RecordOptions opt;
+    opt.placement = Recording::RecordOptions::Placement::WherePlayed;
+    opt.startRate = 1.;
+    opt.lengthBars = 1.;
+    opt.loopFixedLength = true;
+    Recording::RecordSession session{doc->context(), opt};
+    REQUIRE(session.addSource(*sound->outlets()[0]));
+    bool finished = false;
+    QObject::connect(&session, &Recording::RecordSession::finished, [&] { finished = true; });
+    REQUIRE(session.start());
+    REQUIRE(spin_until([&] { return finished; }, 8000));
+    // Placed while still playing: as asked, not turned into the root
+    CHECK(exec.isPlaying());
+    engine.execution().request_stop();
+    spin(200);
+
+    const auto& take = session.takes().at(0);
+    REQUIRE(take.placed);
+    const int64_t bar = 2 * 705600000;
+    CHECK(take.placed->loops());
+    CHECK(take.placed->loopDuration() == TimeVal{bar});
+    CHECK(take.placed->startOffset() == TimeVal::zero());
+    auto* box = Scenario::closestParentInterval(take.placed->parent());
+    REQUIRE(box);
+    CHECK(box != &root);
+    CHECK(box->date() == TimeVal{take.startDate});
+    CHECK(Scenario::closestParentInterval(box->parent()) == &root);
   });
 }

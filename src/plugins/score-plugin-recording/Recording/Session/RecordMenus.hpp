@@ -43,6 +43,9 @@ struct RecordMenuSources
   //! Addresses into a new box of a scenario: playback always starts where
   //! the box goes, whatever Play from here says
   bool playsHere{false};
+  //! The takes go in a new box made for them, from where they were played:
+  //! where played and at its start are the same
+  bool ownBox{false};
 };
 
 //! Where the takes of addresses go: into a box, or into a new box of a

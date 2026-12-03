@@ -294,13 +294,15 @@ bool placeAddressTakesInBox(
     Scenario::Command::Macro& macro, const Scenario::IntervalModel& box,
     const std::vector<AddressTake>& takes, AddressPlacement placement,
     CurveOptions curves, const std::vector<FileTake>& files,
-    std::optional<QPointF> nodePosition)
+    std::optional<QPointF> nodePosition, bool atStart)
 {
   const auto [start, end] = spanOf(takes, files);
   if(end <= start)
     return false;
   const int64_t span = std::max(end - start, box.duration.defaultDuration().impl);
-  placeInto(macro, box, takes, placement, curves, files, start, span, -start, nodePosition);
+  placeInto(
+      macro, box, takes, placement, curves, files, start, span, atStart ? 0 : -start,
+      nodePosition);
   return true;
 }
 }

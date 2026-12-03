@@ -361,6 +361,32 @@ void addRecordChoices(
   }
   passRow->addStretch(1);
 
+  // Place: where the take was played, or from the start of its box
+  auto placeRow = row(lay);
+  std::vector<QToolButton*> placeButtons;
+  {
+    const Settings::Placements places;
+    const std::pair<QString, QString> items[]{
+        {places.wherePlayed,
+         QObject::tr("The take starts in its box at the date it was played. Placed while "
+                     "playing, it is heard when playback comes back there")},
+        {places.atStart,
+         QObject::tr("The take starts with its box; a loop plays in time from there")}};
+    for(const auto& [k, tip] : items)
+    {
+      auto b = choiceButton(
+          w, QObject::tr(k.toUtf8().constData()), tip,
+          QStringLiteral("rec-place-") + QString{k}.replace(' ', '-').toLower());
+      b->setCheckable(true);
+      b->setProperty("kind", k);
+      b->setProperty("tip", tip);
+      placeRow->addWidget(b);
+      placeButtons.push_back(b);
+      QObject::connect(b, &QToolButton::clicked, set, [set, k] { set->setPlacement(k); });
+    }
+  }
+  placeRow->addStretch(1);
+
   // Into: a new take, or a process of the box
   auto intoRow = row(lay);
   std::vector<QToolButton*> intoButtons;
@@ -436,6 +462,28 @@ void addRecordChoices(
         : !onePass ? QObject::tr("Passes are always placed as loops")
                    : asLoop->property("tip").toString());
 
+    // Place: for a new take in a box that is there, unless each pass is where
+    // it was played
+    {
+      const Settings::Placements places;
+      QString pl = set->getPlacement();
+      if(!QStringList(places).contains(pl))
+        pl = places.wherePlayed;
+      const bool sideBySide = passes && pk == kinds.sideBySide;
+      const QString noPlace
+          = !newTake ? QObject::tr("Recorded into %1, which is not placed again").arg(chosen.label)
+            : sources.ownBox
+                ? QObject::tr("In a new box made where it was played: it starts with it")
+            : sideBySide ? QObject::tr("Side by side: each pass is where it was played")
+                         : QString{};
+      for(auto* b : placeButtons)
+      {
+        b->setEnabled(noPlace.isEmpty());
+        b->setChecked(b->property("kind").toString() == pl);
+        b->setToolTip(noPlace.isEmpty() ? b->property("tip").toString() : noPlace);
+      }
+    }
+
     for(auto& [t, get] : toggles)
       t->setChecked(get());
     // Into a new box of a scenario, addresses always start playback there
@@ -455,6 +503,7 @@ void addRecordChoices(
     });
   QObject::connect(set, &Settings::Model::LengthBarsChanged, w, refresh);
   QObject::connect(set, &Settings::Model::PassesChanged, w, refresh);
+  QObject::connect(set, &Settings::Model::PlacementChanged, w, refresh);
   QObject::connect(set, &Settings::Model::LoopFixedLengthChanged, w, refresh);
   QObject::connect(set, &Settings::Model::CountInChanged, w, refresh);
   QObject::connect(set, &Settings::Model::PlayFromHereChanged, w, refresh);
@@ -481,7 +530,8 @@ void addAddressTiming(
   const RecordMenuSources sources{
       .events = kinds.values || kinds.midi,
       .notes = kinds.midi && !kinds.values,
-      .playsHere = playsHere};
+      .playsHere = playsHere,
+      .ownBox = playsHere};
   std::vector<RecordInto> intos;
   if(kinds.values)
     intos = {
@@ -713,7 +763,8 @@ void addRecordEntries(
         opt.takesDate = date;
         pplug->recordSelection(*pctx, pos, opt);
       },
-          {.events = midi, .notes = true}, {}, QStringLiteral("processes"));
+          {.events = midi, .notes = true, .ownBox = !target.box}, {},
+          QStringLiteral("processes"));
     }
   }
   sub->addSeparator();

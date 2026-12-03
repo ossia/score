@@ -838,11 +838,9 @@ void RecordSession::updateLiveTakes()
       const double qpb = (num > 0 && den > 0) ? 4. * num / den : 4.;
       live->length = int64_t(std::llround(
           m_options.lengthBars * qpb * ossia::quarter_duration<int64_t>));
-      // Placed while playing, it is turned
-      live->turned
-          = m_options.loopFixedLength
-            && (m_options.loopPlacement == RecordOptions::LoopPlacement::Turned
-                || (executionOf(m_ctx) && executionOf(m_ctx)->isPlaying()));
+      // At the start of its box, it plays in time from there
+      live->turned = m_options.loopFixedLength
+                     && m_options.placement == RecordOptions::Placement::AtStart;
       // The start of the box it is shown in
       live->loopOrigin = s->liveShift;
     }
@@ -1644,11 +1642,11 @@ bool RecordSession::placePasses(
 
   bool placed = false;
   bool first = true;
-  // Where recorded, a loop starts there: in a box of its own from there, in a
-  // scenario of the box. A loop always plays from its process's start. Placed
-  // while playback goes on, that box would be behind the playhead, unheard
-  // until played again: it is turned in the box instead, heard at once.
-  using LP = RecordOptions::LoopPlacement;
+  // Where played, a loop starts there: in a box of its own from there, in a
+  // scenario of the box, as a loop plays from the start of its content. At the
+  // start of the box, it plays in time from there: its content is turned so
+  // that each moment of the box hears what was played there (a start offset
+  // would move the loop's window past the end of what was played).
   // The box the menu was opened on, or a new one: the passes are dated there
   // as they were where they played. Cut from what was recorded in the
   // source's time, placed in that box's.
@@ -1665,9 +1663,8 @@ bool RecordSession::placePasses(
   }
   const int64_t shift = dateInDocument(*s.box) - dateInDocument(*base);
   const Scenario::IntervalModel* into = base;
-  const bool playing = executionOf(m_ctx) && executionOf(m_ctx)->isPlaying();
-  const bool turned = loops && (m_options.loopPlacement == LP::Turned || playing);
-  const bool ownBox = loops && !turned && passes.front().start + shift > 0;
+  const bool atStart = m_options.placement == RecordOptions::Placement::AtStart;
+  const bool ownBox = loops && !atStart && passes.front().start + shift > 0;
   for(std::size_t k = 0; k < passes.size(); k++)
   {
     const Pass& p = passes[k];
@@ -1675,8 +1672,8 @@ bool RecordSession::placePasses(
     // Where in the loop the start of the box falls, for each moment of the box
     // to hear what was played there
     const int64_t phase = (((p.start + shift) % len) + len) % len;
-    // Turned: the content starts with the box
-    const int64_t rotate = turned ? phase : 0;
+    // At the start of the box: the content starts with it
+    const int64_t rotate = ownBox ? 0 : phase;
     const QString file = full.absolutePath() + "/" + full.completeBaseName()
                          + QStringLiteral("-pass%1.").arg(k + 1) + ext;
     bool ok = false;
@@ -2103,11 +2100,13 @@ void RecordSession::place()
             connectToInlet(*macro, *p, *s->port);
           if(s->audio)
             setTiming(*macro, *p, s->audio->tempo.load(), false);
-          // The take starts where the recording started in the box
+          // The take starts where the recording started in the box, or with
+          // the box; played late by the sound card, earlier by as much
           macro->submit(new Process::SetLoop{*p, false});
-          // Played late by the sound card: earlier by as much
+          const int64_t from
+              = m_options.placement == RecordOptions::Placement::AtStart ? 0 : t.startDate;
           macro->submit(new Process::SetStartOffset{
-              *p, TimeVal{-(t.startDate - s->latencyFlicks())}});
+              *p, TimeVal{-(from - s->latencyFlicks())}});
           t.placed = p;
           m_placed.push_back(p);
           placed_any = true;
@@ -2265,7 +2264,8 @@ void RecordSession::place()
       {
         if(placeAddressTakesInBox(
                *macro, *m_intoBox, takes, m_placement, m_curves, files,
-               m_options.nodePosition))
+               m_options.nodePosition,
+               m_options.placement == RecordOptions::Placement::AtStart))
           placed_any = true;
       }
       else if(auto* box

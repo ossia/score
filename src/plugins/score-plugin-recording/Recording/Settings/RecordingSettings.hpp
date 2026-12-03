@@ -57,11 +57,11 @@ struct PassKinds
   QString last{QT_TRANSLATE_NOOP("QObject", "Last")};
   operator QStringList() const { return {one, alternatives, sideBySide, last}; }
 };
-struct LoopPlacements
+struct Placements
 {
-  QString recorded{"Where they were recorded"};
-  QString turned{"Turned to start with the box"};
-  operator QStringList() const { return {recorded, turned}; }
+  QString wherePlayed{QT_TRANSLATE_NOOP("QObject", "Where played")};
+  QString atStart{QT_TRANSLATE_NOOP("QObject", "At start")};
+  operator QStringList() const { return {wherePlayed, atStart}; }
 };
 struct Quantizes
 {
@@ -104,7 +104,7 @@ class SCORE_PLUGIN_RECORDING_EXPORT Model : public score::SettingsDelegateModel
   QString m_Passes;
   bool m_PlayFromHere{false};
   QString m_MidiQuantize;
-  QString m_LoopPlacement;
+  QString m_Placement;
   QString m_VideoEncoder;
   int m_TouchRelease{500};
   int m_CaptureBars{4};
@@ -136,7 +136,7 @@ public:
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, bool, PlayFromHere)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, bool, LoopFixedLength)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, QString, MidiQuantize)
-  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, QString, LoopPlacement)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, QString, Placement)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, QString, VideoEncoder)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, int, TouchRelease)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_RECORDING_EXPORT, int, CaptureBars)
@@ -161,7 +161,7 @@ SCORE_SETTINGS_PARAMETER(Model, Passes)
 SCORE_SETTINGS_PARAMETER(Model, PlayFromHere)
 SCORE_SETTINGS_PARAMETER(Model, LoopFixedLength)
 SCORE_SETTINGS_PARAMETER(Model, MidiQuantize)
-SCORE_SETTINGS_PARAMETER(Model, LoopPlacement)
+SCORE_SETTINGS_PARAMETER(Model, Placement)
 SCORE_SETTINGS_PARAMETER(Model, VideoEncoder)
 SCORE_SETTINGS_PARAMETER(Model, TouchRelease)
 SCORE_SETTINGS_PARAMETER(Model, CaptureBars)
@@ -191,7 +191,7 @@ public:
   SETTINGS_UI_TOGGLE_HPP(PlayFromHere)
   SETTINGS_UI_TOGGLE_HPP(LoopFixedLength)
   SETTINGS_UI_COMBOBOX_HPP(MidiQuantize)
-  SETTINGS_UI_COMBOBOX_HPP(LoopPlacement)
+  SETTINGS_UI_COMBOBOX_HPP(Placement)
   SETTINGS_UI_SPINBOX_HPP(TouchRelease)
 
 public:
