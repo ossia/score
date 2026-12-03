@@ -1,4 +1,6 @@
 #pragma once
+#include <Gfx/Graph/rt/RayTracingCaps.hpp>
+
 #include <score/gfx/Vulkan.hpp>
 
 #if QT_HAS_VULKAN && QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
@@ -14,8 +16,11 @@
 #endif
 #endif
 
+#include <Gfx/Graph/rt/VulkanRayTracingDevice.hpp>
+
 #include <QCoreApplication>
 #include <QDebug>
+#include <QVersionNumber>
 
 #include <chrono>
 #include <cstring>
@@ -109,6 +114,11 @@ struct SharedVulkanDevice
   /// check vkinterop::deviceTimelineSemaphoresEnabled().
   bool timelineSemaphores{false};
   uint32_t videoDecodeQueueFamilyIdx{0};
+
+  /// What the device enabled for ray tracing: all false unless it has the
+  /// whole required set (VulkanRayTracingDeviceRequest) and the build has
+  /// SCORE_HAS_VULKAN_RAYTRACING. SCORE_GFX_NO_RAYTRACING=1 leaves it off.
+  RayTracingCaps rayTracing;
 
   // Persistent storage for extension name strings (FFmpeg needs const char*)
   std::vector<std::string> enabledExtensions;
@@ -239,6 +249,17 @@ inline std::vector<const char*> sharedVulkanDeviceExtensions()
 #ifdef VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME
       VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME,
 #endif
+      // What NVIDIA NGX (DLSS Ray Reconstruction, the process of
+      // score-addon-antialiasing) asks of the device, with buffer device
+      // address and push descriptors; kept only where the device has them.
+      // An add-on cannot add to this list: the device exists before it runs.
+      // This is NGX's own answer for that feature
+      // (NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements, SDK
+      // 310.9.16), which needs the SDK and so cannot be asked from here: the
+      // node asks it again when it starts NGX and refuses, naming the
+      // extension, should the answer hold one that is not in this list.
+      "VK_NVX_binary_import",
+      "VK_NVX_image_view_handle",
   });
   return exts;
 }
@@ -384,6 +405,24 @@ inline SharedVulkanDevice createSharedVulkanDevice(
     }
   }
 
+#if defined(SCORE_HAS_VULKAN_RAYTRACING)
+  // Ray tracing: selected here, enabled below once its features are known.
+  // SCORE_GFX_NO_RAYTRACING=1 turns it off; =0 does not.
+  VulkanRayTracingDeviceRequest rayTracing;
+  if(!VulkanRayTracingDeviceRequest::disabledByEnvironmentValue(
+         qgetenv("SCORE_GFX_NO_RAYTRACING").constData()))
+  {
+    VkPhysicalDeviceProperties deviceProps{};
+    funcs->vkGetPhysicalDeviceProperties(result.physDev, &deviceProps);
+    const QVersionNumber instanceVersion = inst->apiVersion();
+    rayTracing.select(
+        VK_MAKE_API_VERSION(
+            0, instanceVersion.majorVersion(), instanceVersion.minorVersion(),
+            instanceVersion.microVersion()),
+        deviceProps.apiVersion, hasExt);
+  }
+#endif
+
   // --- Query and enable ALL supported features ---
 
   auto vkGetPhysicalDeviceFeatures2Fn
@@ -408,9 +447,19 @@ inline SharedVulkanDevice createSharedVulkanDevice(
   features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
   features2.pNext = &vk11;
 
+#if defined(SCORE_HAS_VULKAN_RAYTRACING)
+  rayTracing.chain(features2);
+#endif
+
   // Query fills all fields with what the device supports
   vkGetPhysicalDeviceFeatures2Fn(result.physDev, &features2);
   result.timelineSemaphores = vk12.timelineSemaphore == VK_TRUE;
+
+#if defined(SCORE_HAS_VULKAN_RAYTRACING)
+  // All of ray tracing or none of it: a device missing one required feature
+  // gets the chain it had before, and no extension is added below.
+  rayTracing.resolve(features2, vk12);
+#endif
 
   // Do not enable the robustness features: they force bounds-checked GPU
   // memory access on every operation, a documented slow path on several
@@ -451,14 +500,42 @@ inline SharedVulkanDevice createSharedVulkanDevice(
     return {};
 
   const double t0 = sharedVulkanDeviceTraceClockMs();
+#if defined(SCORE_HAS_VULKAN_RAYTRACING)
+  // With the ray tracing extensions; should the driver refuse them after
+  // having advertised them, once more as the device was created before.
+  VkResult vkResult = rayTracing.createDevice(
+      features2, devInfo, extPtrs,
+      [&](const VkDeviceCreateInfo& info) {
+        return vkCreateDeviceFn(result.physDev, &info, nullptr, &result.dev);
+      },
+      [](VkResult failed) {
+        qWarning() << "createSharedVulkanDevice: vkCreateDevice failed with the ray "
+                      "tracing extensions:"
+                   << failed << "- creating the device without ray tracing";
+      });
+  result.enabledExtensions.assign(extPtrs.begin(), extPtrs.end());
+#else
   VkResult vkResult
       = vkCreateDeviceFn(result.physDev, &devInfo, nullptr, &result.dev);
+#endif
   if(vkResult != VK_SUCCESS)
   {
     qDebug() << "createSharedVulkanDevice: vkCreateDevice failed:" << vkResult;
     result.dev = VK_NULL_HANDLE;
     return {};
   }
+
+#if defined(SCORE_HAS_VULKAN_RAYTRACING)
+  {
+    auto vkGetPhysicalDeviceProperties2Fn
+        = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+            inst->getInstanceProcAddr("vkGetPhysicalDeviceProperties2"));
+    result.rayTracing = rayTracing.caps(vk12, [&](VkPhysicalDeviceProperties2& props2) {
+      if(vkGetPhysicalDeviceProperties2Fn)
+        vkGetPhysicalDeviceProperties2Fn(result.physDev, &props2);
+    });
+  }
+#endif
 
   // --- Get graphics queue ---
 

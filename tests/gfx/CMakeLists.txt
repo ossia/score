@@ -615,6 +615,15 @@ score_add_gfx_test(raw_raster_aux_count GfxRawRasterAuxCount.cpp)
 # A raw raster's PERSISTENT AUXILIARY ping-pong pair: one exchange per frame on
 # the single-target, multi-target and MANUAL paths, and with two outgoing edges.
 score_add_gfx_test(raw_raster_persistent_aux GfxRawRasterPersistentAux.cpp)
+# The native Vulkan ray tracing components on a real device: acceleration
+# structures, pipeline and shader binding table, descriptor set, a trace into
+# a QRhi texture inside a QRhi frame, pixels read back. Vulkan with ray
+# tracing only; a SKIP anywhere else. Its shader and the SPIR-V modules
+# precompiled from it are in raytrace/, not in corpus/: QShaderBaker has no
+# ray tracing stage, so test_gfx_shader_corpus_targets cannot bake them.
+score_add_gfx_test(ray_trace_slice GfxRayTraceSlice.cpp)
+target_compile_definitions(test_gfx_ray_trace_slice PRIVATE
+  GFX_TEST_RAYTRACE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace")
 score_add_gfx_test(depth_sampler   GfxDepthSampler.cpp)
 score_add_gfx_test(storage_visibility GfxStorageVisibility.cpp)
 score_add_gfx_test(multiview       GfxMultiview.cpp)

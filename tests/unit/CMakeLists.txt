@@ -3058,6 +3058,93 @@ if(TARGET score_plugin_gfx)
     RT_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace")
 endif()
 
+# The stages generated for the fixtures in raytrace/, compiled to SPIR-V 1.6
+# by a glslang that knows the ray tracing stages (the Vulkan SDK's, found next
+# to Vulkan_INCLUDE_DIR, or one on the PATH). The test exists either way:
+# without such a glslang each of its cases reports itself skipped and ctest
+# shows the test as skipped (Catch2 exits with 4, see score_add_test).
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_isf_raytrace_glslang
+    SOURCES IsfRaytraceGlslangTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+  target_compile_definitions(test_unit_isf_raytrace_glslang PRIVATE
+    RT_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace")
+
+  set(_score_glslang_hints "$ENV{VULKAN_SDK}/bin")
+  if(Vulkan_INCLUDE_DIR)
+    list(APPEND _score_glslang_hints "${Vulkan_INCLUDE_DIR}/../bin")
+  endif()
+  find_program(SCORE_TEST_GLSLANG NAMES glslang glslangValidator
+    HINTS ${_score_glslang_hints}
+    DOC "glslang, to compile the generated ray tracing stages in test_unit_isf_raytrace_glslang")
+  set(_score_glslang_ok FALSE)
+  if(SCORE_TEST_GLSLANG)
+    # GL_EXT_shader_invocation_reorder and --target-env vulkan1.4: 16.1.
+    execute_process(COMMAND "${SCORE_TEST_GLSLANG}" --version
+      OUTPUT_VARIABLE _score_glslang_version ERROR_QUIET)
+    if(_score_glslang_version MATCHES "Glslang Version: [0-9]+:([0-9]+\\.[0-9]+\\.[0-9]+)"
+       AND CMAKE_MATCH_1 VERSION_GREATER_EQUAL "16.1")
+      set(_score_glslang_ok TRUE)
+    endif()
+  endif()
+  # For the tests of other directories that compile ray tracing stages.
+  set(SCORE_TEST_GLSLANG_OK ${_score_glslang_ok} CACHE INTERNAL
+    "SCORE_TEST_GLSLANG is a glslang >= 16.1")
+  if(_score_glslang_ok)
+    target_compile_definitions(test_unit_isf_raytrace_glslang PRIVATE
+      RT_TEST_GLSLANG="${SCORE_TEST_GLSLANG}")
+  else()
+    message(STATUS "score: test_unit_isf_raytrace_glslang will be skipped: no glslang >= 16.1 (found: ${SCORE_TEST_GLSLANG})")
+  endif()
+endif()
+
+# The CPU side of the native ray tracing layer: the retire queue keyed on
+# QRhi's frame slots, the table of device entry points, and device-address
+# buffers created against a fake device.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_rt_native_layer
+    SOURCES RtNativeLayerTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
+# Where the acceleration structures of a pool go: the arithmetic of RtAsPool.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_rt_block_layout
+    SOURCES RtBlockLayoutTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
+# SPIR-V of the ray tracing stages: precompiled modules next to the shader
+# (names, keys, staleness), and compilation by an external glslang with its
+# cache and its errors located in the author's file. The compiling cases use
+# the glslang found for test_unit_isf_raytrace_glslang and report themselves
+# skipped without it.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_rt_shader_compiler
+    SOURCES RtShaderCompilerTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+  target_compile_definitions(test_unit_rt_shader_compiler PRIVATE
+    GFX_TEST_RAYTRACE_DIR="${SCORE_ROOT_SOURCE_DIR}/tests/gfx/raytrace")
+  if(_score_glslang_ok)
+    target_compile_definitions(test_unit_rt_shader_compiler PRIVATE
+      RT_TEST_GLSLANG="${SCORE_TEST_GLSLANG}")
+  endif()
+endif()
+
+# Ray tracing on the shared VkDevice, without a device: which extensions and
+# feature structs VulkanRayTracingDeviceRequest asks for from an extension list
+# and a filled feature chain, all of the required set or none of it.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_rt_device_request
+    SOURCES RayTracingDeviceRequestTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
 # Regex patterns edited during playback are compiled by the worker, never on
 # the audio thread, and the latest edit wins.
 # A GPU object's worker results reach it at its tick, without the Qt event
