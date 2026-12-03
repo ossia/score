@@ -243,6 +243,8 @@ set(HDRS
     Gfx/Graph/VertexFallbackPool.hpp
     Gfx/Graph/GpuTiming.hpp
     Gfx/Graph/ScenePreprocessorNode.hpp
+    Gfx/Graph/SceneEmitters.hpp
+    Gfx/Graph/SceneTlasRequest.hpp
     Gfx/Graph/CameraMath.hpp
     Gfx/Graph/SceneFilterNode.hpp
     Gfx/Graph/FlattenedSceneFilterNode.hpp
@@ -400,12 +402,15 @@ set(HDRS
     Gfx/Graph/rt/RtError.hpp
     Gfx/Graph/rt/RtFunctions.hpp
     Gfx/Graph/rt/RtGpuTimer.hpp
+    Gfx/Graph/rt/RtInstanceFill.hpp
+    Gfx/Graph/rt/RtSkinDeform.hpp
     Gfx/Graph/rt/RtPipeline.hpp
     Gfx/Graph/rt/RtPipelineCache.hpp
     Gfx/Graph/rt/RtQRhi.hpp
     Gfx/Graph/rt/RtRenderList.hpp
     Gfx/Graph/rt/RtGpuProfile.hpp
     Gfx/Graph/rt/RtRetire.hpp
+    Gfx/Graph/rt/RtSceneAccel.hpp
     Gfx/Graph/rt/RtShaderCompiler.hpp
     Gfx/Graph/rt/VulkanRayTracingDevice.hpp
     Gfx/Graph/decoders/NV12.hpp
@@ -576,6 +581,8 @@ set(SRCS
     Gfx/Graph/VertexFallbackPool.cpp
     Gfx/Graph/GpuTiming.cpp
     Gfx/Graph/ScenePreprocessorNode.cpp
+    Gfx/Graph/SceneEmitters.cpp
+    Gfx/Graph/SceneTlasRequest.cpp
     Gfx/Graph/CameraMath.cpp
     Gfx/Graph/SceneFilterNode.cpp
     Gfx/Graph/FlattenedSceneFilterNode.cpp
@@ -596,9 +603,12 @@ set(SRCS
     Gfx/Graph/rt/RtAsPool.cpp
     Gfx/Graph/rt/RtBlockLayout.cpp
     Gfx/Graph/rt/RtDescriptors.cpp
+    Gfx/Graph/rt/RtInstanceFill.cpp
+    Gfx/Graph/rt/RtSkinDeform.cpp
     Gfx/Graph/rt/RtPipeline.cpp
     Gfx/Graph/rt/RtPipelineCache.cpp
     Gfx/Graph/rt/RtQRhi.cpp
+    Gfx/Graph/rt/RtSceneAccel.cpp
     Gfx/Graph/rt/RtShaderCompiler.cpp
     Gfx/Graph/RenderedVSANode.cpp
     Gfx/Graph/GeometryTopology.hpp

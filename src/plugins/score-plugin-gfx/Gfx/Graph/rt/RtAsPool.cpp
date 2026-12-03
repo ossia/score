@@ -2,6 +2,8 @@
 
 #if QT_HAS_VULKAN && defined(SCORE_HAS_VULKAN_RAYTRACING)
 
+#include <QtGlobal>
+
 namespace score::gfx
 {
 RtAsPool::RtAsPool(const RtDevice& device, VkDeviceSize firstBlock, VkDeviceSize maxBlock)
@@ -10,10 +12,21 @@ RtAsPool::RtAsPool(const RtDevice& device, VkDeviceSize firstBlock, VkDeviceSize
 {
 }
 
+// A block is destroyed when its last range comes back (free()): one that is
+// still here has a range out, of a structure that went away without being
+// destroyed (a retire queue that was never drained, a cache dropped with the
+// device gone). Its buffer holds that structure, and the device may not be
+// there to ask: it is left alone, like an abandoned one, and said.
 RtAsPool::~RtAsPool()
 {
-  for(auto& b : m_buffers)
-    b.destroy(m_device);
+  std::size_t left = 0;
+  for(const auto& b : m_buffers)
+    left += b.buffer != VK_NULL_HANDLE;
+  if(left > 0)
+    qWarning(
+        "score: an acceleration structure pool was destroyed with %zu buffer(s) that "
+        "still hold structures nobody destroyed.",
+        left);
 }
 
 void RtAsPool::forget() noexcept
@@ -71,8 +84,8 @@ void RtAsPool::free(Range& range)
   {
     // Its last structure is gone, and with it the last frame that could
     // refer to the buffer.
-    if(m_device)
-      m_buffers[block].destroy(m_device);
+    if(m_device && !m_buffers[block].destroy(m_device))
+      qWarning("score: a buffer of an acceleration structure pool could not be destroyed.");
     m_buffers[block] = {};
     m_closed++;
   }
