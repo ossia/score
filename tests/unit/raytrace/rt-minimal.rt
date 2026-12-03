@@ -1,0 +1,40 @@
+/*{
+  "DESCRIPTION": "Smallest ray tracing pipeline: primary rays, sky on miss, barycentrics on hit.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "vec3" } ],
+  "MISS": [ "sky" ],
+  "HIT_GROUPS": [ { "NAME": "surface", "CLOSEST_HIT": "bary" } ]
+}*/
+
+vec3 skyColor(vec3 dir)
+{
+  return mix(vec3(1.0), vec3(0.4, 0.6, 1.0), 0.5 * dir.y + 0.5);
+}
+
+#pragma stage raygen
+void main()
+{
+  vec2 uv = (vec2(gl_LaunchIDEXT.xy) + 0.5) / vec2(gl_LaunchSizeEXT.xy);
+  vec4 target = inverse(PROJECTION_MATRIX) * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
+  mat4 invView = inverse(VIEW_MATRIX);
+  vec3 origin = invView[3].xyz;
+  vec3 dir = normalize((invView * vec4(normalize(target.xyz), 0.0)).xyz);
+
+  prd = vec3(0.0);
+  traceRayEXT(
+      scene_tlas, gl_RayFlagsOpaqueEXT, 0xFF, RAY_TYPE_PRIMARY, RAY_TYPE_COUNT, MISS_SKY,
+      origin, 0.001, dir, 1.0e4, PAYLOAD_PRD);
+  imageStore(outputImage, ivec2(gl_LaunchIDEXT.xy), vec4(prd, 1.0));
+}
+
+#pragma stage miss sky
+void main()
+{
+  prd = skyColor(gl_WorldRayDirectionEXT);
+}
+
+#pragma stage closest_hit bary
+void main()
+{
+  prd = BARYCENTRIC;
+}
