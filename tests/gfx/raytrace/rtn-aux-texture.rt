@@ -1,0 +1,37 @@
+/*{
+  "DESCRIPTION": "A hit shows the centre texel of `decal`, a texture the geometry publishes by name (an AUXILIARY texture has no input port), times `gain`; a miss is dark blue. With no geometry, or one that publishes no such texture, the node binds its placeholder. Orthographic rays along +z over [-2, 2]^2.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "INPUTS": [
+    { "NAME": "gain", "TYPE": "float", "DEFAULT": 1.0, "MIN": 0.0, "MAX": 1.0 }
+  ],
+  "AUXILIARY": [
+    { "NAME": "decal", "TYPE": "image" }
+  ],
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "vec4" } ],
+  "MISS": [ "background" ],
+  "HIT_GROUPS": [ { "NAME": "surface", "CLOSEST_HIT": "shade" } ]
+}*/
+
+#pragma stage raygen
+void main()
+{
+  vec2 uv = (vec2(gl_LaunchIDEXT.xy) + 0.5) / vec2(gl_LaunchSizeEXT.xy);
+  prd = vec4(1.0, 0.0, 1.0, 1.0);
+  traceRayEXT(
+      scene_tlas, gl_RayFlagsNoneEXT, 0xFF, RAY_TYPE_PRIMARY, RAY_TYPE_COUNT,
+      MISS_BACKGROUND, vec3(uv * 4.0 - 2.0, -5.0), 0.0, vec3(0.0, 0.0, 1.0), 100.0,
+      PAYLOAD_PRD);
+  imageStore(outputImage, ivec2(gl_LaunchIDEXT.xy), prd);
+}
+
+#pragma stage miss background
+void main()
+{
+  prd = vec4(0.0, 0.0, 0.5, 1.0);
+}
+
+#pragma stage closest_hit shade
+void main()
+{
+  prd = vec4(textureLod(decal, vec2(0.5), 0.0).rgb * gain, 1.0);
+}

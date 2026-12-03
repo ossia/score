@@ -118,7 +118,12 @@ Pipeline RawPipelineOutputBlit::buildPipeline(
       QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
       QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge);
   sampler->setName("RenderedRawRasterPipelineNode::MRT::blitSampler");
-  sampler->create();
+  // No pass for this edge, as when its pipeline cannot be built.
+  if(!sampler->create())
+  {
+    delete sampler;
+    return {};
+  }
   samplersByEdge[&edge] = sampler;
 
   auto pip = score::gfx::buildPipeline(

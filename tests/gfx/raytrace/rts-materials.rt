@@ -1,0 +1,115 @@
+/*{
+  "DESCRIPTION": "What an instance of the scene's acceleration structure takes from its material. Primary rays through the camera; `what` chooses the ray: its mask, its ray type, its cull flags. Three hit groups, each with a colour per ray type: plain (red, white), second (green, yellow), alpha_mask (blue, cyan), the last with an any-hit stage that cuts horizontal stripes out of what it runs on. A miss is dark blue.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "INPUTS": [
+    { "NAME": "what", "TYPE": "long", "DEFAULT": 0,
+      "VALUES": [0, 1, 2, 3, 4, 5, 6, 7],
+      "LABELS": ["all", "shadow casters", "reflection casters", "user bit 0", "probe rays", "cull back faces", "blend or emissive", "cull front faces"] }
+  ],
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "vec4" } ],
+  "RAY_TYPES": [ "primary", "probe" ],
+  "MISS": [ "background" ],
+  "HIT_GROUPS": [
+    { "NAME": "plain", "CLOSEST_HIT": "red",
+      "RAYS": { "probe": { "CLOSEST_HIT": "white" } } },
+    { "NAME": "second", "CLOSEST_HIT": "green",
+      "RAYS": { "probe": { "CLOSEST_HIT": "yellow" } } },
+    { "NAME": "alpha_mask", "CLOSEST_HIT": "blue", "ANY_HIT": "stripes",
+      "RAYS": { "probe": { "CLOSEST_HIT": "cyan", "ANY_HIT": "stripes" } } }
+  ]
+}*/
+
+#pragma stage raygen
+void main()
+{
+  vec2 uv = (vec2(gl_LaunchIDEXT.xy) + 0.5) / vec2(gl_LaunchSizeEXT.xy);
+  vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+  mat4 inv = inverse(VIEWPROJECTION_MATRIX);
+  vec4 a = inv * vec4(ndc, 0.25, 1.0);
+  vec4 b = inv * vec4(ndc, 0.75, 1.0);
+  vec3 pa = a.xyz / a.w;
+  vec3 pb = b.xyz / b.w;
+  vec3 eye = CAMERA_POSITION;
+  vec3 dir = normalize(pb - pa);
+  if(dot(dir, pa - eye) < 0.0)
+    dir = -dir;
+
+  // The bits of an instance mask (SceneRtMask): 0x01 every instance, 0x02
+  // shadow casters, 0x04 reflection casters, 0x08 alpha blended, 0x10
+  // emissive, 0x40 and 0x80 the material's `rt_mask` property.
+  uint mask = 0xFFu;
+  uint flags = gl_RayFlagsNoneEXT;
+  int rayType = RAY_TYPE_PRIMARY;
+  if(what == 1)
+    mask = 0x02u;
+  else if(what == 2)
+    mask = 0x04u;
+  else if(what == 3)
+    mask = 0x40u;
+  else if(what == 4)
+    rayType = RAY_TYPE_PROBE;
+  else if(what == 5)
+    flags = gl_RayFlagsCullBackFacingTrianglesEXT;
+  else if(what == 6)
+    mask = 0x18u;
+  else if(what == 7)
+    flags = gl_RayFlagsCullFrontFacingTrianglesEXT;
+
+  prd = vec4(1.0, 0.0, 1.0, 1.0);
+  traceRayEXT(
+      scene_tlas, flags, mask, rayType, RAY_TYPE_COUNT, MISS_BACKGROUND, eye, 0.01, dir,
+      1000.0, PAYLOAD_PRD);
+  imageStore(outputImage, ivec2(gl_LaunchIDEXT.xy), prd);
+}
+
+#pragma stage miss background
+void main()
+{
+  prd = vec4(0.0, 0.0, 0.5, 1.0);
+}
+
+#pragma stage closest_hit red
+void main()
+{
+  prd = vec4(1.0, 0.0, 0.0, 1.0);
+}
+
+#pragma stage closest_hit white
+void main()
+{
+  prd = vec4(1.0, 1.0, 1.0, 1.0);
+}
+
+#pragma stage closest_hit green
+void main()
+{
+  prd = vec4(0.0, 1.0, 0.0, 1.0);
+}
+
+#pragma stage closest_hit yellow
+void main()
+{
+  prd = vec4(1.0, 1.0, 0.0, 1.0);
+}
+
+#pragma stage closest_hit blue
+void main()
+{
+  prd = vec4(0.0, 0.0, 1.0, 1.0);
+}
+
+#pragma stage closest_hit cyan
+void main()
+{
+  prd = vec4(0.0, 1.0, 1.0, 1.0);
+}
+
+// Runs only on instances that are not opaque. Where the world y of the hit
+// is in the lower half of a band of height 0.5, there is no surface.
+#pragma stage any_hit stripes
+void main()
+{
+  float y = gl_WorldRayOriginEXT.y + gl_WorldRayDirectionEXT.y * gl_HitTEXT;
+  if(fract(y * 2.0) < 0.5)
+    ignoreIntersectionEXT;
+}

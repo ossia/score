@@ -464,9 +464,9 @@ struct RenderedMergeGeometriesNode final : NodeRenderer
   // list's change counter. The mark is there when the geometry arrives, and
   // may not be any more in update(): a rasterizer wired to the same producer
   // clears it once it has uploaded the mesh. A mark on a GPU buffer is not
-  // looked at: the buffer is passed as it is, or baked by a pass that runs
-  // in every frame, and the Scene Preprocessor leaves its own set in every
-  // frame.
+  // looked at: the buffer is passed as it is, or baked by a pass that
+  // follows its content version (GpuBake::bakedSource), and the Scene
+  // Preprocessor leaves its own set in every frame.
   using NodeRenderer::process;
   void process(
       int32_t port, const ossia::geometry_spec& v, const void* source_key) override
@@ -535,8 +535,8 @@ struct RenderedMergeGeometriesNode final : NodeRenderer
         return true;
       // Rewritten bytes are baked again. Those of an input passed as it is
       // are shared with it: only their marks follow (refreshMarks). Those of
-      // a GPU buffer are baked by a pass that runs in every frame, whatever
-      // its mark says.
+      // a GPU buffer are baked by a pass that follows the buffer's content
+      // version, whatever its mark says.
       if(!isIdentity(m_transforms[i]))
       {
         for(const auto& g : cur.meshes->meshes)

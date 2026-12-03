@@ -95,7 +95,36 @@ bool RtBlasCache::empty() const noexcept
 
 bool RtBlasCache::wantsWork() const noexcept
 {
-  return m_deferred.pending > 0 || !m_batch.empty() || m_waitingCompaction > 0;
+  return m_pendingThisFrame > 0 || m_pendingLastFrame > 0 || !m_batch.empty()
+         || m_waitingCompaction > 0
+         || (m_refusedStale > 0 && m_roomFrames > 0);
+}
+
+void RtBlasCache::roomAppeared() noexcept
+{
+  m_roomSerial++;
+  m_refusedStale = m_refused;
+  // The rest of this frame, and the next one in full.
+  m_roomFrames = 2;
+}
+
+void RtBlasCache::setRefused(Entry& e) noexcept
+{
+  if(e.refusedAt == kNotRefused)
+    m_refused++;
+  else if(e.refusedAt != m_roomSerial)
+    m_refusedStale--;
+  e.refusedAt = m_roomSerial;
+}
+
+void RtBlasCache::clearRefused(Entry& e) noexcept
+{
+  if(e.refusedAt == kNotRefused)
+    return;
+  m_refused--;
+  if(e.refusedAt != m_roomSerial)
+    m_refusedStale--;
+  e.refusedAt = kNotRefused;
 }
 
 RtBlasCache::Stats RtBlasCache::stats() const noexcept
@@ -123,6 +152,7 @@ void RtBlasCache::dropEntry(Entry& e)
     e.as = {};
     m_stats.evictions++;
     m_epoch++;
+    roomAppeared();
   }
   if(e.wantsCompaction)
   {
@@ -163,6 +193,7 @@ void RtBlasCache::evict(uint64_t stable_id) noexcept
   if(it == m_entries.end())
     return;
   dropEntry(*it->second);
+  clearRefused(*it->second);
   m_entries.erase(it);
 }
 
@@ -171,12 +202,16 @@ void RtBlasCache::retireAll(RtRetireQueue& retire)
   for(auto& [id, e] : m_entries)
     dropEntry(*e);
   m_entries.clear();
+  m_refused = 0;
+  m_refusedStale = 0;
   flushDropped(retire);
   retire.retire(m_staging, m_stagingSlot);
   m_stagingSlot = RtRetireQueue::NoSlot;
   retire.retire(m_queries, RtRetireQueue::AllSlots);
   m_batch.clear();
   m_deferred = {};
+  m_pendingThisFrame = 0;
+  m_pendingLastFrame = 0;
   m_lastFrame = -1;
 }
 
@@ -185,6 +220,8 @@ void RtBlasCache::destroyAll()
   for(auto& [id, e] : m_entries)
     dropEntry(*e);
   m_entries.clear();
+  m_refused = 0;
+  m_refusedStale = 0;
   for(auto& as : m_dropped)
     as.destroy(m_device);
   m_dropped.clear();
@@ -195,6 +232,8 @@ void RtBlasCache::destroyAll()
   m_queries.destroy(m_device);
   m_batch.clear();
   m_deferred = {};
+  m_pendingThisFrame = 0;
+  m_pendingLastFrame = 0;
   m_lastFrame = -1;
 }
 
@@ -285,6 +324,7 @@ void RtBlasCache::compact(
       m_stats.compactedTo += compacted.size;
       m_bytes -= std::min<uint64_t>(m_bytes, e.as.size);
       m_bytes += compacted.size;
+      roomAppeared();
       // The top levels of earlier frames refer to the original.
       m_dropped.push_back(std::move(e.as));
       e.as = std::move(compacted);
@@ -403,14 +443,17 @@ bool RtBlasCache::prepare(
     m_budgetFrame = frame;
     m_budgetTriangles = 0;
     m_budgetBuilds = 0;
+    m_pendingLastFrame = m_pendingThisFrame;
+    m_pendingThisFrame = 0;
+    if(m_roomFrames > 0)
+      m_roomFrames--;
   }
   m_deferred = {};
-  // More room than before: what was refused is tried again.
+  // Another budget: what was refused is tried again.
   if(budget.memoryBytes != m_memoryBudget)
   {
     m_memoryBudget = budget.memoryBytes;
-    for(auto& [id, e] : m_entries)
-      e->refusedAt = ~uint64_t(0);
+    roomAppeared();
   }
 
   auto& work = m_work;
@@ -451,10 +494,10 @@ bool RtBlasCache::prepare(
     bool build = false;
     bool refit = false;
     bool rebuild = false;
-    // Not built yet, unless it was queued earlier in this frame: the mesh of
-    // an earlier draw of this list, or of another preprocessor.
+    // Not built yet, unless it was queued earlier in this frame in this
+    // builder: the mesh of an earlier draw of this list.
     if(!e.as || !e.as.built)
-      build = e.currentFrame != frame;
+      build = e.currentFrame != frame || e.queuedIn != &builder;
     else if(e.currentFrame != frame && mesh.rewritten)
     {
       refit = stamp.kind == 1;
@@ -480,8 +523,8 @@ bool RtBlasCache::prepare(
       continue;
     if(build && !e.as)
     {
-      // No room for it, and nothing was let go of since it was last tried.
-      if(e.refusedAt == m_stats.evictions)
+      // No room for it, and none appeared since it was last tried.
+      if(e.refusedAt == m_roomSerial)
       {
         m_deferred.overBudget++;
         continue;
@@ -492,6 +535,7 @@ bool RtBlasCache::prepare(
       if(m_budgetBuilds > 0 && m_budgetTriangles + triangles > budget.buildTrianglesPerFrame)
       {
         m_deferred.pending++;
+        m_pendingThisFrame++;
         m_stats.deferredBuilds++;
         continue;
       }
@@ -499,6 +543,7 @@ bool RtBlasCache::prepare(
       m_budgetTriangles += triangles;
     }
     e.currentFrame = frame;
+    e.queuedIn = &builder;
 
     Work w;
     w.entry = &e;
@@ -703,7 +748,7 @@ bool RtBlasCache::prepare(
         {
           e.as = {};
           e.currentFrame = -1;
-          e.refusedAt = m_stats.evictions;
+          setRefused(e);
           m_stats.refusedForMemory++;
           m_deferred.overBudget++;
           continue;
@@ -715,6 +760,7 @@ bool RtBlasCache::prepare(
               other.entry->currentFrame = -1;
           return false;
         }
+        clearRefused(e);
         e.serial = m_nextSerial++;
         e.compactionTries = 0;
         m_bytes += e.as.size;
@@ -759,8 +805,11 @@ bool RtBlasCache::prepare(
     }
   }
 
+  // The address of a structure nothing has built, and nothing this caller
+  // records will build, is not given: a top level may not refer to it.
   for(std::size_t i = 0; i < meshes.size(); i++)
-    if(const Entry* e = m_resolved[i]; e && e->as)
+    if(const Entry* e = m_resolved[i];
+       e && e->as && (e->as.built || (e->currentFrame == frame && e->queuedIn == &builder)))
       addresses[i] = e->as.address;
   return true;
 }

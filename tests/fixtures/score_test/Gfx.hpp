@@ -598,6 +598,46 @@ inline BuiltIsf make_raster_node(const QString& vsPath, const QString& fsPath)
 }
 
 // -----------------------------------------------------------------------------
+// Build a score::gfx::ISFNode for a RAW_RAYTRACE_PIPELINE (.rt) shader.
+//
+// One file: the header, the code common to every stage, and one
+// `#pragma stage` section per stage. Mirrors
+// Gfx::RaytracePipeline::Model::setProgram: ShaderSource{RawRaytracePipeline,
+// {}, source} -> ProgramCache::get, whose processed program keeps the source
+// with its includes resolved; the renderer
+// (RenderedRawRaytracePipelineNode) parses it again and compiles the stages.
+// The node is told its file, so the renderer finds the SPIR-V modules
+// precompiled next to it. Same ports as a raw raster: a Types::Geometry input
+// first, then the INPUTS, then the optional Scene camera input.
+// -----------------------------------------------------------------------------
+inline BuiltIsf make_raytrace_node(const QString& path)
+{
+  if(!QFile::exists(path))
+    return {nullptr, "ray tracing shader not found: " + path.toStdString()};
+  QFile f{path};
+  if(!f.open(QIODevice::ReadOnly))
+    return {nullptr, "cannot open ray tracing shader: " + path.toStdString()};
+
+  Gfx::ShaderSource src{
+      Gfx::ShaderSource::ProgramType::RawRaytracePipeline, QString{},
+      QString::fromUtf8(f.readAll())};
+  auto [processed, err] = Gfx::ProgramCache::instance().get(src, path);
+  if(!err.isEmpty())
+    return {nullptr, "ray tracing shader error in " + path.toStdString() + ": "
+                         + err.toStdString()};
+  if(!processed)
+    return {nullptr, "ray tracing program produced no output: " + path.toStdString()};
+  if(processed->descriptor.mode != isf::descriptor::RawRaytrace)
+    return {nullptr, "shader did not parse as RAW_RAYTRACE_PIPELINE: "
+                         + path.toStdString()};
+
+  auto node = std::make_unique<score::gfx::ISFNode>(
+      processed->descriptor, processed->vertex, processed->fragment);
+  node->m_shaderFile = path;
+  return {std::move(node), {}};
+}
+
+// -----------------------------------------------------------------------------
 // Build a score::gfx::ISFNode for a VSA (vertex-shader-art) shader from a .vs.
 //
 // A single vertex shader with a MODE: "VERTEX_SHADER_ART" header emitting
@@ -1239,6 +1279,23 @@ public:
   int addRaster(const QString& vsPath, const QString& fsPath)
   {
     auto built = make_raster_node(vsPath, fsPath);
+    if(!built.node)
+    {
+      if(m_error.empty())
+        m_error = built.error;
+      return -1;
+    }
+    built.node->nodeId = m_nextId++;
+    m_graph.addNode(built.node.get());
+    m_isf.push_back(std::move(built.node));
+    return int(m_isf.size()) - 1;
+  }
+
+  /// Build a RAW_RAYTRACE_PIPELINE node from a .rt file and register it.
+  /// Returns its node index (the same space as addIsf), or -1 on error.
+  int addRaytrace(const QString& path)
+  {
+    auto built = make_raytrace_node(path);
     if(!built.node)
     {
       if(m_error.empty())

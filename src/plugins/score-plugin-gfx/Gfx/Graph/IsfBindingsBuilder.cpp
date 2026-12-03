@@ -681,6 +681,9 @@ void ensureStorageResources(
         delete t;
         return nullptr;
       }
+      // The shader may read what it has not written: `_prev` in the first frame.
+      if(e.persistent || e.access != "write_only")
+        zeroTexture(rhi, res, *t);
       return t;
     };
 

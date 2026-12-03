@@ -1,6 +1,7 @@
 #pragma once
 #include <Process/Dataflow/CableData.hpp>
 
+#include <Gfx/Graph/BufferWriteSerial.hpp>
 #include <Gfx/Graph/Mesh.hpp>
 #include <Gfx/Graph/RenderState.hpp>
 #include <Gfx/Graph/Scale.hpp>
@@ -733,6 +734,14 @@ void replaceTexture(
  * than `rt`.
  */
 SCORE_PLUGIN_GFX_EXPORT
+QVarLengthArray<QRhiShaderResourceBinding, 8> defaultBindingList(
+    const RenderList& renderer, const TextureRenderTarget& rt, QRhiBuffer* processUBO,
+    QRhiBuffer* materialUBO, std::span<const Sampler> samplers,
+    std::span<QRhiShaderResourceBinding> additionalBindings = {},
+    int firstSamplerBinding = 3, int sampleCount = 0);
+
+//! defaultBindingList() as created QRhi bindings.
+SCORE_PLUGIN_GFX_EXPORT
 QRhiShaderResourceBindings* createDefaultBindings(
     const RenderList& renderer, const TextureRenderTarget& rt, QRhiBuffer* processUBO,
     QRhiBuffer* materialUBO, std::span<const Sampler> samplers,
@@ -1094,6 +1103,8 @@ inline void uploadStaticBufferWithStoredData(
 #else
   ub->uploadStaticBuffer(buf, offset, bytesize, data);
 #endif
+  // What mirrors this buffer downstream copies it again.
+  noteBufferContent(buf);
 }
 
 inline void uploadStaticBufferWithStoredData(
@@ -1108,6 +1119,7 @@ inline void uploadStaticBufferWithStoredData(
 #else
   ub->uploadStaticBuffer(buf, offset, b.size(), b.data());
 #endif
+  noteBufferContent(buf);
 }
 
 /**

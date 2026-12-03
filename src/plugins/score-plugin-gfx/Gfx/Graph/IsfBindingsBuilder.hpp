@@ -17,6 +17,7 @@
 
 #include <score_plugin_gfx_export.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -137,6 +138,15 @@ struct GraphicsUBO
   //! The smallest buffer that can back it: minimumUniformBlockSize (U42).
   int64_t min_size{};
 };
+
+//! The bytes a shader sees of a block borrowed from a producer: the extent it
+//! published, not the buffer's allocation. A published size of 0 is the rest
+//! of the buffer from its offset.
+template <typename Block>
+int64_t borrowedBlockSize(const Block& b) noexcept
+{
+  return b.size > 0 ? b.size : std::max<int64_t>(0, int64_t(b.buffer->size()) - b.offset);
+}
 
 /**
  * @brief Aggregate of all graphics-visible storage resources for a node.
