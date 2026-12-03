@@ -2837,6 +2837,28 @@ score_add_test(test_unit_recursive_watch_symlink
   SOURCES RecursiveWatchSymlinkTest.cpp
   PLUGINS score_lib_base)
 
+# The integer expressions of the raw pipeline formats, evaluated without a
+# renderer.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_raw_pipeline_expressions
+    SOURCES RawPipelineExpressionsTest.cpp
+    PLUGINS score_plugin_gfx score_lib_process
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
+# The cache of compiled size expressions, and what an input texture's port is
+# pointed at when its geometry goes away.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_raw_pipeline_expression_cache
+    SOURCES RawPipelineExpressionCacheTest.cpp
+    PLUGINS score_plugin_gfx score_lib_process
+    LIBS ${QT_PREFIX}::Gui)
+  score_add_test(test_unit_raw_pipeline_input_textures
+    SOURCES RawPipelineInputTexturesTest.cpp
+    PLUGINS score_plugin_gfx score_lib_process
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
 # LAYER / QUEUE raw raster keys: parsing, generated draw and resolve stages, and
 # the resolve fixtures baked for every backend's language.
 if(TARGET score_plugin_gfx)

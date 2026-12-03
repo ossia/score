@@ -5,6 +5,14 @@
 #include <Gfx/Graph/IndirectCountClamp.hpp>
 #include <Gfx/Graph/IsfBindingsBuilder.hpp>
 #include <Gfx/Graph/NodeRenderer.hpp>
+#include <Gfx/Graph/RawPipelineAuxBuffers.hpp>
+#include <Gfx/Graph/RawPipelineBindings.hpp>
+#include <Gfx/Graph/RawPipelineCameraInlet.hpp>
+#include <Gfx/Graph/RawPipelineExecution.hpp>
+#include <Gfx/Graph/RawPipelineExpressions.hpp>
+#include <Gfx/Graph/RawPipelineInputTextures.hpp>
+#include <Gfx/Graph/RawPipelineOutputBlit.hpp>
+#include <Gfx/Graph/RawPipelineUniforms.hpp>
 #include <Gfx/Graph/RenderedISFUtils.hpp>
 #include <Gfx/Graph/VertexFallbackPlan.hpp>
 
@@ -58,18 +66,18 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT RenderedRawRasterPipelineNode : score::gfx::
 private:
   // Resolves every image-style INPUT against the incoming geometry's
   // auxiliary_textures list and overrides the initial texture pointer in
-  // m_inputSamplers for matches. Also builds m_auxTextureBindings so
+  // m_tex.inputSamplers for matches. Also builds m_tex.auxTextureBindings so
   // update() can cheaply re-run the lookup when the geometry changes.
   // Must be called AFTER initInputSamplers.
   void bindAuxTexturesInit(RenderList& renderer);
 
-  // Per-frame update hook: walks m_auxTextureBindings, re-resolves each
+  // Per-frame update hook: walks m_tex.auxTextureBindings, re-resolves each
   // binding's texture pointer from the current geometry's aux textures,
   // and returns true if at least one sampler's texture pointer changed
   // (caller will flag mustRecreatePasses).
   bool rebindAuxTextures(RenderList& renderer);
 
-  // What the input port behind m_inputSamplers[sampler_idx] provides without
+  // What the input port behind m_tex.inputSamplers[sampler_idx] provides without
   // any geometry override: its upstream or render-target texture, else the
   // port's empty placeholder.
   QRhiTexture* portTexture(RenderList& renderer, int sampler_idx) const;
@@ -110,6 +118,10 @@ private:
   // scalar inputs). Used for OUTPUTS.WIDTH / HEIGHT.
   // Returns `fallback` when the expression is empty, >=1 otherwise.
   int resolveIntExpression(const std::string& expr, int fallback) const;
+  RawPipelineExpressionInputs expressionInputs() const;
+  //! What the expressions last gave: they are asked every frame, and compiled
+  //! again only when something they read has changed.
+  mutable RawPipelineExpressionCache m_expressionCache;
 
   template <typename F>
   void refreshStorageBuffers(F&& refresh);
@@ -140,73 +152,33 @@ private:
   // The pipelines' QRhi: QRhiResource::rhi() is Qt 6.6+.
   QRhi* m_blendPassRhi{};
 
-  std::vector<Sampler> allSamplers() const noexcept;
 
   ossia::small_vector<std::pair<Edge*, Pass>, 2> m_passes;
 
   ISFNode& n;
 
-  std::vector<Sampler> m_inputSamplers;
-  std::vector<int> m_storageImageSamplers;
-  std::vector<Sampler> m_audioSamplers;
-  ossia::small_flat_map<Edge*, QRhiSampler*, 4> m_blitSamplersByEdge;
 
   int64_t meshChangedIndex{-1};
   const Mesh* m_mesh{};
   const Mesh* currentMesh() const noexcept override { return m_mesh; }
   MeshBuffers m_meshbufs;
 
-  // Quad mesh used for MRT blit passes (separate from the geometry mesh)
-  const Mesh* m_blitMesh{};
-  MeshBuffers m_blitMeshbufs;
+  // The passes that copy an output into each downstream edge's render target
+  // draw with this: a quad, and one sampler per edge.
+  RawPipelineOutputBlit m_blit;
 
-  QRhiBuffer* m_materialUBO{};
-  int m_materialSize{};
+  // Material block, model matrix and frame counter.
+  RawPipelineUniforms m_uniforms;
 
-  QRhiBuffer* m_modelUBO{};
-
-  struct AuxiliarySSBO
-  {
-    QRhiBuffer* buffer{};
-    QRhiBuffer* prev_buffer{}; //!< Only set when persistent == true: the other half of the ping-pong pair.
-    int64_t size{};
-    //! Byte offset of the published range in a borrowed `buffer` (shader
-    //! board U42).
-    int64_t offset{};
-    //! Why the last upstream buffer was refused (U42): warned once per change.
-    QString refused;
-    bool owned{true}; // false when adopted from upstream geometry / upstream port
-    bool is_uniform{false}; // true for uniform_input, false for storage_input
-    bool persistent{false}; //!< Ping-pong pair swapped each frame (raw raster AUXILIARY only)
-    std::string name;
-    std::string access;
-    // SRB binding slot assigned at pipeline build time. Needed so the per-
-    // sub-mesh draw loop can patch `per_draws` (and any other per-mesh aux)
-    // to point at mesh[i]'s buffer before drawing sub-mesh i. -1 when the
-    // aux was filtered out of the SRB (e.g. visibility==none).
-    int binding{-1};
-    // For persistent aux only: binding slot of the <name>_prev (read-only)
-    // half of the ping-pong pair. prev_binding + 1 == binding.
-    int prev_binding{-1};
-    //! Byte size of the block the shader declares (std140 for is_uniform,
-    //! std430 otherwise), computed from the descriptor's LAYOUT alone.
-    //! Independent of `size`, which is only ever set where a buffer already
-    //! exists — so this is what the disconnected-placeholder path must use.
-    int64_t declared_size{};
-    //! The smallest buffer a uniform block can be bound to (U42): its size
-    //! with a trailing array counted as one element.
-    int64_t min_size{};
-  };
-  std::vector<AuxiliarySSBO> m_auxiliarySSBOs;
-  static void createAuxPlaceholder(
-      QRhi& rhi, QRhiResourceUpdateBatch& res, AuxiliarySSBO& aux, QSize renderSize);
+  // Top-level AUXILIARY buffers: adopted from the geometry, placeholders,
+  // persistent ping-pong pairs.
+  using AuxiliarySSBO = RawPipelineAuxBuffer;
+  RawPipelineAuxBuffers m_aux;
 
   // The `camera` block's buffer while a Camera is wired to the node's camera
   // input (ISFNode::cameraInput): packed from that scene's cameras and bound in
   // place of the `camera` auxiliary, whatever the geometry carries.
-  QRhiBuffer* m_cameraInletBuffer{};
-  int64_t m_cameraInletFrame{-1};
-  bool m_cameraInletActive{false};
+  RawPipelineCameraInlet m_cameraInlet;
   void updateCameraInlet(RenderList& renderer, QRhiResourceUpdateBatch& res, QSize renderSize);
   void dropCameraInletGeometry();
 
@@ -217,87 +189,17 @@ private:
   // m_auxiliarySSBOs carries only the AUXILIARY-block entries; the dual
   // population is deliberate while the AUXILIARY path still has its own dispatch.
   GraphicsStorageResources m_storage;
-  int m_firstStorageBinding{-1};
-  int m_firstSamplerBinding{3};
-  int m_firstAuxImageBinding{3};
+  // Where each family of bindings starts; firstStorage < 0 until computed.
+  RawPipelineSlots m_slots;
 
-  // Texture auxes carried on the input geometry (see
-  // ossia::geometry::auxiliary_textures). Each entry records a sampler
-  // slot in m_inputSamplers that auto-resolves its texture pointer from
-  // the incoming geometry's aux-texture list by name at init() time and
-  // again every time the geometry changes. Eliminates the need for a
-  // dedicated texture cable (base_color_array / skybox / ...).
-  struct AuxTextureBinding
+  // Input samplers, geometry-carried and AUXILIARY textures, audio textures.
+  using AuxTextureBinding = RawPipelineInputTextures::AuxTextureBinding;
+  using AuxTextureAuxSampler = RawPipelineInputTextures::AuxTextureAuxSampler;
+  RawPipelineInputTextures m_tex;
+  std::vector<Sampler> allSamplers() const noexcept
   {
-    int sampler_idx{-1}; // index into m_inputSamplers
-    std::string name;    // INPUT name, matched against auxiliary_texture::name
-    // The geometry texture last written into the slot, null when the slot is
-    // the port's own.
-    QRhiTexture* applied{};
-    // Named like one of the Scene Preprocessor's deprecated per-channel
-    // texture aliases (P32), and said so once.
-    bool aliasWarned{};
-  };
-  std::vector<AuxTextureBinding> m_auxTextureBindings;
-
-  // Non-owning per-port sampler overrides published by the upstream geometry's
-  // auxiliary_texture::sampler_handle, parallel to m_inputSamplers. Kept separate
-  // because m_inputSamplers entries are owned and released with
-  // `delete sampler.sampler`, which would double-free a registry-owned sampler.
-  std::vector<QRhiSampler*> m_inputSamplerOverrides;
-
-  // Textures declared in the top-level AUXILIARY array (TYPE: image /
-  // texture / cubemap / image_cube). Do NOT create a score input port —
-  // resolved only from ossia::geometry::auxiliary_textures by name, with
-  // a placeholder bound until the first matching handle arrives.
-  struct AuxTextureAuxSampler
-  {
-    QRhiSampler* sampler{};  // Null for storage-image entries.
-    QRhiTexture* texture{};
-    // Shape-matched empty fallback. Set at init from is_cubemap / dimensions /
-    // is_array and never changes. When rebindAuxTextures stops finding a
-    // matching aux_texture upstream (producer stopped publishing the name, got
-    // disconnected, etc.) `texture` reverts to this placeholder rather
-    // than keeping the previous, possibly-freed, upstream handle.
-    // One of the RenderList-owned empty textures for a sampled entry; owned
-    // here, in the declared FORMAT, for a storage image.
-    QRhiTexture* placeholder{};
-    bool owns_placeholder{false};
-    std::string name;
-    int binding{-1};
-    // Storage-image variant: bound with imageLoad / imageStore /
-    // imageLoadStore instead of sampledTexture. `access` distinguishes
-    // which of the three — "read_only" / "write_only" / "read_write".
-    bool is_storage{false};
-    std::string access;
-    // Ladder rung, mirroring isf::…::auxiliary_texture_request. The rung with
-    // ladder_index == 0 owns two SRB slots -- a `textures()` array at
-    // `binding` and a `sampler()` at `binding + 1` -- and the other rungs are
-    // elements of that array, so they take no slot of their own and keep
-    // binding == -1. `sampler` is only allocated on the owner.
-    int ladder_index{-1};
-    int ladder_size{0};
-    bool in_ladder() const noexcept { return ladder_size > 0; }
-    bool owns_ladder() const noexcept { return ladder_index == 0 && ladder_size > 0; }
-    // The publisher's sampler for this texture (auxiliary_texture::
-    // sampler_handle), bound in place of `sampler` when set. Non-owning: the
-    // publisher owns it. Never taken for a declaration that asks for COMPARE,
-    // which is the shader's own intent rather than the texture's.
-    QRhiSampler* sampler_override{};
-    bool declares_compare{false};
-    // MIPMAP_MODE left out of the declaration: `sampler` follows the bound
-    // texture's mips (followTextureMips).
-    bool mips_follow_texture{false};
-    QRhiSampler* boundSampler() const noexcept
-    {
-      return sampler_override ? sampler_override : sampler;
-    }
-  };
-  std::vector<AuxTextureAuxSampler> m_auxTextureSamplers;
-  // Set by rebindAuxTextures when an AUXILIARY texture's bound sampler
-  // changed; the passes are rebuilt, since a hot texture swap keeps the
-  // sampler.
-  bool m_auxSamplerChanged{false};
+    return m_tex.allSamplers(n.descriptor());
+  }
 
   //! With PRIMITIVE_DATA, `geometry` expanded into a non-indexed list, so the
   //! vertex index names the primitive; `geometry` otherwise.
@@ -324,7 +226,7 @@ private:
       const RenderList& renderer, QRhiGraphicsPipeline& ps, FallbackBindingPlan& plan);
   bool m_warnedPointQuads{false};
 
-  // Emit the SRB bindings for m_auxTextureSamplers, advancing `binding`.
+  // Emit the SRB bindings for m_tex.auxTextureSamplers, advancing `binding`.
   // Shared by initPass and initMRTPass so the two can never disagree about
   // how many slots a ladder consumes.
   // Whether this shader cannot be built on the current backend at all; warns
@@ -336,9 +238,44 @@ private:
       QRhiGraphicsPipeline& ps, const QRhi& rhi, const QShader& vs,
       const QShader& fs);
 
-  void appendAuxTextureBindings(
-      ossia::small_vector<QRhiShaderResourceBinding, 4>& out, int& binding,
-      int imageBinding);
+  //! Calls f(QRhiShaderResourceBindings&) on every SRB a draw can go through:
+  //! each pass's, then the per-invocation pool's. Null entries are skipped.
+  template <typename F>
+  void forEachSrb(F&& f)
+  {
+    for(auto& [e, pass] : m_passes)
+      if(pass.p.srb)
+        f(*pass.p.srb);
+    for(auto* srb : m_invocations.srbs)
+      if(srb)
+        f(*srb);
+  }
+
+  struct PipelineChangingMaterial;
+  //! What differs between the pipelines of the single-target pass and of the
+  //! pass shared by every output.
+  struct GraphicsPipelineRequest
+  {
+    const char* name{};
+    //! Target whose depth and stencil attachments decide the depth state.
+    const TextureRenderTarget& target;
+    //! Render pass the pipeline draws into; the iterations' one when an
+    //! execution model renders into per-iteration targets.
+    QRhiRenderPassDescriptor* renderPass{};
+    int colorCount{};
+    int samples{};
+    //! The pass shared by every output, as opposed to one output edge's.
+    bool sharedTarget{};
+    //! 0: not a multiview pipeline.
+    int multiViewCount{};
+    bool layer{};
+    bool internalLayer{};
+  };
+  QRhiGraphicsPipeline* buildGraphicsPipeline(
+      RenderList& renderer, QRhiResourceUpdateBatch& res, const QShader& v,
+      const QShader& s, QRhiShaderResourceBindings& bindings,
+      const PipelineChangingMaterial& mat, const GraphicsPipelineRequest& req,
+      FallbackBindingPlan& fallbackPlan);
 
   std::optional<AudioTextureUpload> m_audioTex;
 
@@ -357,7 +294,6 @@ private:
   bool m_drawBindsTextures{true};
   int m_countPathLogged{0};
   const char* m_countClampLastRefusal{};
-  int64_t m_frameIndexFrame{-1};
 
   // EXECUTION_MODEL (top-level, RAW_RASTER only).
   //   Single   default, one invocation, no extra loop.
@@ -373,14 +309,7 @@ private:
   //            the math_expression parser, with the same variable surface as CSF
   //            STRIDE and image-size expressions. All invocations share the MRT
   //            render target and the shader branches on ProcessUBO.passIndex.
-  enum class ExecutionMode : std::uint8_t
-  {
-    Single,
-    PerMip,
-    PerCubeFace,   // Iterate 6 cube faces; target = CubeMap + setLayer(i)
-    PerLayer,      // Iterate N array layers; target = TextureArray + setLayer(i)
-    Manual
-  };
+  using ExecutionMode = RawPipelineExecutionMode;
   ExecutionMode m_executionMode{ExecutionMode::Single};
 
   // PerCubeFace state. The target OUTPUT is allocated with
@@ -456,8 +385,7 @@ private:
   // swap which SRB it binds. Index 0 is the main pass (pass.processUBO /
   // pass.p.srb); the vectors hold 1..N-1 and grow lazily, which MANUAL needs
   // since its count is per-frame dynamic.
-  std::vector<QRhiBuffer*> m_perInvocationUBOs;
-  std::vector<QRhiShaderResourceBindings*> m_perInvocationSRBs;
+  RawPipelineInvocationPool m_invocations;
 
   // Transparent CUBEMAP + MULTIVIEW shim: QRhi forbids setMultiViewCount on a
   // cube texture, so a shader declaring both renders into a hidden 2D
@@ -475,7 +403,7 @@ private:
   QRhiTexture* m_cubeCopyCube{};
   int m_cubeCopyOutputIdx{-1};
 
-  // The part of the m_materialUBO for which changes
+  // The part of the material UBO for which changes
   // trigger a pipeline recreation (blend status etc.)
   static constexpr int size_of_pipeline_material = 32;
   alignas(4) char m_prevPipelineChangingMaterial[size_of_pipeline_material]{0};
@@ -492,7 +420,6 @@ private:
   };
   static_assert(sizeof(PipelineChangingMaterial) == size_of_pipeline_material);
 
-  ossia::transform3d m_modelTransform;
 
   // LAYER, per output edge: the draw goes into `targets` with the consumer's
   // depth attached read-only, then `resumeTarget` reopens the consumer's pass

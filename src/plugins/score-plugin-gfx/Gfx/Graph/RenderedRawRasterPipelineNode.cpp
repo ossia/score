@@ -38,33 +38,6 @@ std::atomic<uint64_t>& iterationAttachmentAllocations() noexcept
 
 namespace
 {
-// baseColorArray<k>, metalRoughDyn<s>, ...: the per-channel aliases of the
-// Scene Preprocessor's texture pool, deprecated in favour of materialArray<k>
-// / materialDyn<s> (shader board P32).
-bool isDeprecatedSceneTextureAlias(std::string_view name) noexcept
-{
-  for(std::string_view channel :
-      {"baseColor", "metalRough", "normal", "emissive", "occlusion"})
-  {
-    if(!name.starts_with(channel))
-      continue;
-    auto rest = name.substr(channel.size());
-    for(std::string_view kind : {"Array", "Dyn"})
-    {
-      if(!rest.starts_with(kind))
-        continue;
-      const auto digits = rest.substr(kind.size());
-      return !digits.empty()
-             && std::all_of(digits.begin(), digits.end(), [](char c) {
-        return c >= '0' && c <= '9';
-      });
-    }
-  }
-  return false;
-}
-}
-namespace
-{
 //! The MSL form of a shader, whose native binding map says which Metal buffer
 //! index each SRB binding actually landed on.
 std::optional<QShaderKey> mslKey(const QShader& s) noexcept
@@ -256,145 +229,8 @@ void warnUnresolvedVertexInputs(
   }
 }
 
-// Whether a raw raster AUXILIARY block refuses the producer's `buf` (U42,
-// plan step 3), warning once per change of reason.
-template <typename Aux>
-bool refusesAux(Aux& aux, const QRhiBuffer* buf, int64_t offset, int64_t range)
-{
-  const QString why
-      = blockRefusal(buf, aux.is_uniform, offset, range, aux.min_size);
-  if(why.isEmpty())
-  {
-    aux.refused.clear();
-    return false;
-  }
-  if(why != aux.refused)
-  {
-    qWarning().noquote() << "score.gfx:" << QString::fromStdString(aux.name) << why;
-    aux.refused = why;
-  }
-  return true;
 }
 
-// The binding of a raw raster AUXILIARY / name-matched buffer: a borrowed
-// buffer at the range its producer published (shader board U42).
-template <typename Aux>
-QRhiShaderResourceBinding auxBufferBinding(
-    int slot, QRhiShaderResourceBinding::StageFlags stages, const Aux& aux)
-{
-  using B = QRhiShaderResourceBinding;
-  const auto r = aux.owned ? BufferRange{}
-                           : bindableRange(
-                               aux.buffer, aux.offset, aux.size, aux.name.c_str(),
-                               aux.is_uniform);
-  if(r.size > 0)
-  {
-    if(aux.is_uniform)
-      return B::uniformBuffer(slot, stages, aux.buffer, r.offset, r.size);
-    if(aux.access == "read_only")
-      return B::bufferLoad(slot, stages, aux.buffer, r.offset, r.size);
-    if(aux.access == "write_only")
-      return B::bufferStore(slot, stages, aux.buffer, r.offset, r.size);
-    return B::bufferLoadStore(slot, stages, aux.buffer, r.offset, r.size);
-  }
-  if(aux.is_uniform)
-    return B::uniformBuffer(slot, stages, aux.buffer);
-  if(aux.access == "read_only")
-    return B::bufferLoad(slot, stages, aux.buffer);
-  if(aux.access == "write_only")
-    return B::bufferStore(slot, stages, aux.buffer);
-  return B::bufferLoadStore(slot, stages, aux.buffer);
-}
-}
-
-
-static const constexpr auto rrp_blit_vs = R"_(#version 450
-layout(location = 0) in vec2 position;
-layout(location = 1) in vec2 texcoord;
-layout(location = 0) out vec2 v_texcoord;
-
-layout(std140, binding = 0) uniform renderer_t {
-  mat4 clipSpaceCorrMatrix;
-  vec2 renderSize;
-} renderer;
-
-out gl_PerVertex { vec4 gl_Position; };
-
-void main()
-{
-  v_texcoord = texcoord;
-  gl_Position = renderer.clipSpaceCorrMatrix * vec4(position.xy, 0.0, 1.);
-#if !defined(QSHADER_SPIRV) && !defined(QSHADER_HLSL) && !defined(QSHADER_MSL)
-  // Everything except Vulkan, measured rather than derived -- the same shape,
-  // and for the same reason, as ISF_STORE_COORD in libisf's computeMacros.
-  // The framebuffer origin does not predict this: Direct3D and Metal put it at
-  // the top like Vulkan, yet the copy from the intermediate MRT attachment to
-  // the output render target reaches the delivered picture mirrored on them
-  // exactly as it does on OpenGL. Gating on OpenGL alone
-  // (QRhi::isYUpInFramebuffer()) leaves D3D11 and D3D12 upside down:
-  // GfxRawRasterMrtPattern reports green=10 where 245 is expected at row 2, on
-  // every attachment, on both D3D backends, while OpenGL and Vulkan are green.
-  //
-  // The direct (single-output) raw-raster path does not go through this blit
-  // and is correctly oriented on all four backends, so the correction belongs
-  // here and nowhere else. SimpleRenderedISFNode.cpp's twin blit is NOT the
-  // same case: the ISF vertex prelude carries isf_vertShaderApplyClipSpace, which
-  // already flips for QSHADER_HLSL/QSHADER_MSL, and GfxMrtPattern -- the ISF
-  // twin of this test, same closed form -- passes on both D3D backends.
-  v_texcoord.y = 1. - v_texcoord.y;
-#endif
-}
-)_";
-
-static const constexpr auto rrp_blit_fs = R"_(#version 450
-layout(std140, binding = 0) uniform renderer_t {
-  mat4 clipSpaceCorrMatrix;
-  vec2 renderSize;
-} renderer;
-
-layout(binding = 3) uniform sampler2D blitTexture;
-layout(location = 0) in vec2 v_texcoord;
-layout(location = 0) out vec4 fragColor;
-
-void main() { fragColor = texture(blitTexture, v_texcoord); }
-)_";
-
-// Layer 0 of an array source. A sampler2D bound to a VK_IMAGE_VIEW_TYPE_2D_ARRAY
-// view is VUID-vkCmdDraw-viewType-07752.
-static const constexpr auto rrp_blit_array_fs = R"_(#version 450
-layout(std140, binding = 0) uniform renderer_t {
-  mat4 clipSpaceCorrMatrix;
-  vec2 renderSize;
-} renderer;
-
-layout(binding = 3) uniform sampler2DArray blitTexture;
-layout(location = 0) in vec2 v_texcoord;
-layout(location = 0) out vec4 fragColor;
-
-void main() { fragColor = texture(blitTexture, vec3(v_texcoord, 0.0)); }
-)_";
-
-// The +Z face of a cube source. A sampler2D bound to a cube view is rejected
-// by Metal's draw validation ("incorrect type of texture (MTLTextureTypeCube)")
-// and by VUID-vkCmdDraw-viewType-07752. The direction is the inverse of the
-// +Z row of the GL cube-map face table (4.6, Table 8.19): s = (x + 1) / 2,
-// t = (1 - y) / 2.
-static const constexpr auto rrp_blit_cube_fs = R"_(#version 450
-layout(std140, binding = 0) uniform renderer_t {
-  mat4 clipSpaceCorrMatrix;
-  vec2 renderSize;
-} renderer;
-
-layout(binding = 3) uniform samplerCube blitTexture;
-layout(location = 0) in vec2 v_texcoord;
-layout(location = 0) out vec4 fragColor;
-
-void main()
-{
-  vec3 dir = vec3(2.0 * v_texcoord.x - 1.0, 1.0 - 2.0 * v_texcoord.y, 1.0);
-  fragColor = texture(blitTexture, dir);
-}
-)_";
 
 static const constexpr auto rrp_layer_vs = R"_(#version 450
 out gl_PerVertex { vec4 gl_Position; };
@@ -694,8 +530,8 @@ void RenderedRawRasterPipelineNode::initLayerResolve(
       // Resolve pipelines render single-sampled (MSAA_SAMPLES, U24).
       b.push_back(QRhiShaderResourceBinding::uniformBuffer(0, stage, &renderer.outputUBO(1)));
       b.push_back(QRhiShaderResourceBinding::uniformBuffer(1, stage, processUBO));
-      if(m_materialUBO)
-        b.push_back(QRhiShaderResourceBinding::uniformBuffer(2, stage, m_materialUBO));
+      if(m_uniforms.material)
+        b.push_back(QRhiShaderResourceBinding::uniformBuffer(2, stage, m_uniforms.material));
       int binding = 3;
       for(auto* tex : lt.targets)
         b.push_back(
@@ -774,70 +610,52 @@ RenderedRawRasterPipelineNode::RenderedRawRasterPipelineNode(
 void RenderedRawRasterPipelineNode::updateInputSamplerFilter(
     const Port& input, const RenderTargetSpecs& spec)
 {
-  score::gfx::updateInputSamplerFilter(m_inputSamplers, node, input, spec);
+  score::gfx::updateInputSamplerFilter(m_tex.inputSamplers, node, input, spec);
 }
 
 void RenderedRawRasterPipelineNode::updateInputTexture(const Port& input, QRhiTexture* tex, QRhiTexture* depthTex)
 {
   // Find which image-type sampler index this port corresponds to
-  int sampler_idx = 0;
-  for(auto* p : node.input)
-  {
-    if(p == &input)
-      break;
-    if(p->type == Types::Image)
-    {
-      sampler_idx++;
-      if((p->flags & Flag::SamplableDepth) == Flag::SamplableDepth)
-        sampler_idx++;
-    }
-  }
+  const int sampler_idx = RawPipelineInputTextures::samplerIndexOfPort(node, input);
 
   // The replaceTexture match key must be the sampler actually in the SRB
-  // binding: allSamplers() substitutes m_inputSamplerOverrides[i] when a
+  // binding: allSamplers() substitutes m_tex.inputSamplerOverrides[i] when a
   // per-bucket override is present. Same applies to the geometry-buffer
   // sampler rebind further down.
   auto srbKey = [&](int i) -> QRhiSampler* {
-    if(i >= 0 && i < (int)m_inputSamplerOverrides.size()
-       && m_inputSamplerOverrides[i])
-      return m_inputSamplerOverrides[i];
-    return m_inputSamplers[i].sampler;
+    if(i >= 0 && i < (int)m_tex.inputSamplerOverrides.size()
+       && m_tex.inputSamplerOverrides[i])
+      return m_tex.inputSamplerOverrides[i];
+    return m_tex.inputSamplers[i].sampler;
   };
 
-  if(sampler_idx < (int)m_inputSamplers.size())
+  if(sampler_idx < (int)m_tex.inputSamplers.size())
   {
-    auto& sampl = m_inputSamplers[sampler_idx];
+    auto& sampl = m_tex.inputSamplers[sampler_idx];
     if(score::gfx::retargetSampler(sampl, tex))
     {
       auto* key = srbKey(sampler_idx);
-      for(auto& [e, pass] : m_passes)
-        if(pass.p.srb)
-          score::gfx::replaceTexture(*pass.p.srb, key, tex);
-      // Patch the per-invocation SRB pool too (PER_LAYER / PER_MIP /
-      // MANUAL COUNT>1 clone the main SRB). QRhi generation-tracking only
-      // covers rebuilding the same object, and this swaps to a different
+      // The per-invocation SRB pool too (PER_LAYER / PER_MIP / MANUAL
+      // COUNT>1 clone the main SRB). QRhi generation-tracking only covers
+      // rebuilding the same object, and this swaps to a different
       // QRhiTexture*.
-      for(auto* invSrb : m_perInvocationSRBs)
-        if(invSrb)
-          score::gfx::replaceTexture(*invSrb, key, tex);
+      forEachSrb([&](QRhiShaderResourceBindings& srb) {
+        score::gfx::replaceTexture(srb, key, tex);
+      });
     }
 
     if(depthTex
        && (input.flags & Flag::SamplableDepth) == Flag::SamplableDepth
-       && sampler_idx + 1 < (int)m_inputSamplers.size())
+       && sampler_idx + 1 < (int)m_tex.inputSamplers.size())
     {
-      auto& depthSampl = m_inputSamplers[sampler_idx + 1];
+      auto& depthSampl = m_tex.inputSamplers[sampler_idx + 1];
       if(depthSampl.texture != depthTex)
       {
         depthSampl.texture = depthTex;
         auto* depthKey = srbKey(sampler_idx + 1);
-        for(auto& [e, pass] : m_passes)
-          if(pass.p.srb)
-            score::gfx::replaceTexture(*pass.p.srb, depthKey, depthTex);
-        // Mirror onto the per-invocation SRB pool (see comment above).
-        for(auto* invSrb : m_perInvocationSRBs)
-          if(invSrb)
-            score::gfx::replaceTexture(*invSrb, depthKey, depthTex);
+        forEachSrb([&](QRhiShaderResourceBindings& srb) {
+          score::gfx::replaceTexture(srb, depthKey, depthTex);
+        });
       }
     }
   }
@@ -880,30 +698,6 @@ QRhiTexture* RenderedRawRasterPipelineNode::textureForOutput(const Port& output)
     }
   }
   return nullptr;
-}
-
-std::vector<Sampler> RenderedRawRasterPipelineNode::allSamplers() const noexcept
-{
-  // Input ports
-  std::vector<Sampler> samplers;
-  samplers.reserve(m_inputSamplers.size());
-
-  // Apply non-owning per-port sampler overrides published by the upstream
-  // geometry's auxiliary_texture::sampler_handle. Applied only on the SRB-build
-  // copy: m_inputSamplers keeps its own owning sampler so release() can delete
-  // it without touching a registry-owned one.
-  for(std::size_t i = 0; i < m_inputSamplers.size(); ++i)
-  {
-    if(ossia::contains(m_storageImageSamplers, (int)i))
-      continue;
-    auto s = m_inputSamplers[i];
-    if(i < m_inputSamplerOverrides.size() && m_inputSamplerOverrides[i])
-      s.sampler = m_inputSamplerOverrides[i];
-    samplers.push_back(s);
-  }
-
-  // Audio textures, in the order the shader declares them
-  return samplersInInputOrder<Sampler>(n.descriptor(), samplers, m_audioSamplers);
 }
 
 static bool
@@ -988,151 +782,7 @@ static void compensateEpilogueMirror(
                                                     : QRhiGraphicsPipeline::CCW);
 }
 
-// Diagnostic escape hatch, mirroring SCORE_GFX_NO_GPU_INDIRECT: set
-// SCORE_GFX_NO_AUX_PLACEHOLDER_ZERO=1 to leave an unbound AUXILIARY placeholder
-// created and never written. It exists so the resulting crash can be A/B'd on
-// the machine that reproduces it without a second build; nothing in score sets
-// it.
-static bool auxPlaceholderZeroFillDisabled() noexcept
-{
-  static const bool off
-      = qEnvironmentVariableIntValue("SCORE_GFX_NO_AUX_PLACEHOLDER_ZERO") > 0;
-  return off;
-}
 
-// A placeholder for an AUXILIARY buffer nothing publishes, so the SRB stays
-// valid. Sized from the LAYOUT (declared_size), rounded up to the 4 bytes
-// RhiClearBuffer (vkCmdFillBuffer) needs.
-//
-// Zero-filled because Vulkan does not initialise VkBuffer memory, and shaders
-// read these as sentinels: classic_pbr_openpbr gates its clustered-lighting and
-// volumetric paths on `cluster_config.cluster_x == 0u`, then indexes
-// cluster_light_counts / cluster_light_lists / vol_integrated with an id
-// derived from that grid, so recycled memory there turns a 16-byte placeholder
-// into a multi-gigabyte out-of-bounds read (same as the INPUTS-side
-// placeholders in IsfBindingsBuilder::ensureStorageResources).
-//
-// The `camera` block is the exception: a shader reads it as a transform, and an
-// all-zero viewProjection collapses every vertex to the origin, so it is seeded
-// with identities, and with the render size shaders divide gl_FragCoord by.
-void RenderedRawRasterPipelineNode::createAuxPlaceholder(
-    QRhi& rhi, QRhiResourceUpdateBatch& res, AuxiliarySSBO& aux, QSize renderSize)
-{
-  const auto usage = aux.is_uniform ? QRhiBuffer::UniformBuffer : QRhiBuffer::StorageBuffer;
-  const int64_t size
-      = (std::max<int64_t>(aux.declared_size, aux.is_uniform ? 256 : 16) + 3) & ~int64_t(3);
-  auto* dummy = rhi.newBuffer(bufferTypeFor(usage), usage, size);
-  dummy->setName(aux.is_uniform ? "RRP_ubo_dummy" : "RRP_aux_dummy");
-  aux.buffer = dummy;
-  aux.size = size;
-  aux.owned = true;
-  if(!dummy->create())
-  {
-    qWarning() << "RawRaster: could not create the placeholder buffer for"
-               << aux.name.c_str();
-    return;
-  }
-
-  if(!auxPlaceholderZeroFillDisabled())
-    RhiClearBuffer::clearBuffer(rhi, res, dummy, 0, (quint32)size);
-
-  if(aux.name == "camera" && aux.is_uniform)
-  {
-    const int slots = (int)(size / (int64_t)sizeof(CameraUBOData));
-    if(slots <= 0)
-      return;
-    std::vector<CameraUBOData> seed(slots);
-    for(auto& c : seed)
-      for(int i = 0; i < 4; i++)
-      {
-        c.view[i * 5] = 1.f;
-        c.projection[i * 5] = 1.f;
-        c.viewProjection[i * 5] = 1.f;
-      }
-    for(auto& c : seed)
-    {
-      c.renderSize[0] = float(renderSize.width());
-      c.renderSize[1] = float(renderSize.height());
-    }
-    res.updateDynamicBuffer(dummy, 0, slots * (int)sizeof(CameraUBOData), seed.data());
-  }
-}
-
-static bool isStorageImageBinding(const QRhiShaderResourceBinding& b) noexcept
-{
-  const auto t = reinterpret_cast<const QRhiShaderResourceBinding::Data*>(&b)->type;
-  return t == QRhiShaderResourceBinding::ImageLoad
-         || t == QRhiShaderResourceBinding::ImageStore
-         || t == QRhiShaderResourceBinding::ImageLoadStore;
-}
-
-void RenderedRawRasterPipelineNode::appendAuxTextureBindings(
-    ossia::small_vector<QRhiShaderResourceBinding, 4>& out, int& binding,
-    int imageBinding)
-{
-  const auto stages = QRhiShaderResourceBinding::StageFlag::VertexStage
-                      | QRhiShaderResourceBinding::StageFlag::FragmentStage;
-
-  for(std::size_t i = 0; i < m_auxTextureSamplers.size(); ++i)
-  {
-    auto& ats = m_auxTextureSamplers[i];
-
-    // Ladder: the owning rung binds the whole run as one textures() array plus
-    // the shared sampler, matching the `<base>_tex[N]` / `<base>_smp` pair
-    // isf.cpp emits, in that slot order. The other rungs are elements of the
-    // array and take no slot of their own.
-    if(ats.in_ladder())
-    {
-      if(!ats.owns_ladder())
-      {
-        ats.binding = -1;
-        continue;
-      }
-
-      const int count = std::min<int>(
-          ats.ladder_size, int(m_auxTextureSamplers.size() - i));
-      ossia::small_vector<QRhiTexture*, 16> rungs;
-      rungs.reserve(count);
-      for(int k = 0; k < count; ++k)
-      {
-        auto& rung = m_auxTextureSamplers[i + k];
-        rungs.push_back(rung.texture ? rung.texture : rung.placeholder);
-      }
-
-      out.push_back(
-          QRhiShaderResourceBinding::textures(binding, stages, count, rungs.data()));
-      ats.binding = binding;
-      binding++;
-
-      out.push_back(
-          QRhiShaderResourceBinding::sampler(binding, stages, ats.boundSampler()));
-      binding++;
-      continue;
-    }
-
-    QRhiShaderResourceBinding b;
-    if(ats.is_storage)
-    {
-      if(ats.access == "read_only")
-        b = QRhiShaderResourceBinding::imageLoad(imageBinding, stages, ats.texture, 0);
-      else if(ats.access == "write_only")
-        b = QRhiShaderResourceBinding::imageStore(imageBinding, stages, ats.texture, 0);
-      else
-        b = QRhiShaderResourceBinding::imageLoadStore(
-            imageBinding, stages, ats.texture, 0);
-      out.push_back(b);
-      ats.binding = imageBinding;
-      imageBinding++;
-      continue;
-    }
-
-    b = QRhiShaderResourceBinding::sampledTexture(
-        binding, stages, ats.texture, ats.boundSampler());
-    out.push_back(b);
-    ats.binding = binding;
-    binding++;
-  }
-}
 
 static int topologyFamily(QRhiGraphicsPipeline::Topology t) noexcept
 {
@@ -1314,6 +964,174 @@ void RenderedRawRasterPipelineNode::requestIndirectCommandBuffers(
   ps.setFlags(ps.flags() | indirectDrawPipelineFlags(rhi));
 }
 
+// Configures and creates the graphics pipeline of a draw pass: state from the
+// descriptor or the material controls, vertex inputs matched to the mesh,
+// shader stages, and the render pass it will draw into. Returns null when the
+// pass cannot be built (vertex inputs the geometry does not provide, Metal's
+// buffer budget, an emptied mesh, a failed create); the caller then releases
+// `bindings` and the process UBO.
+QRhiGraphicsPipeline* RenderedRawRasterPipelineNode::buildGraphicsPipeline(
+    RenderList& renderer, QRhiResourceUpdateBatch& res, const QShader& v,
+    const QShader& s, QRhiShaderResourceBindings& bindings,
+    const PipelineChangingMaterial& mat, const GraphicsPipelineRequest& req,
+    FallbackBindingPlan& fallbackPlan)
+{
+  auto& rhi = *renderer.state.rhi;
+  auto ps = rhi.newGraphicsPipeline();
+  ps->setName(req.name);
+  SCORE_ASSERT(ps);
+
+  ps->setSampleCount(req.samples);
+
+  // Multiview: activate the matching view count on the pipeline so that
+  // `gl_ViewIndex` in the shader actually picks up the per-view state
+  // (mat4[] viewProjection etc., emitted by the ISF layer). Must match
+  // the color attachment's setMultiViewCount set in
+  // createMultiViewRenderTarget.
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+  if(req.multiViewCount > 0)
+    ps->setMultiViewCount(req.multiViewCount);
+#endif
+
+  // preparePipeline sets the vertex-input layout from the mesh's
+  // attributes. Skip for procedural draws (VERTEX_INPUTS: [] +
+  // VERTEX_COUNT): the pipeline has no vertex bindings and the draw uses
+  // gl_VertexIndex.
+  std::optional<QRhiGraphicsPipeline::Topology> geometryTopology;
+  if(m_mesh && m_mesh->hasGeometry())
+  {
+    m_mesh->preparePipeline(*ps);
+    geometryTopology = ps->topology();
+  }
+
+  // Compute effective pipeline state: the descriptor's PIPELINE_STATE (if
+  // any) wins over the legacy material-UBO-driven blend. When no state is
+  // declared (empty pipeline_state) we keep the legacy behaviour: blending
+  // driven by the material's runtime-editable blend UI + hardcoded depth
+  // test/write.
+  const auto& desc = n.m_descriptor;
+  const bool hasDescriptorState = stateAffectsPipeline(desc.default_state);
+
+  QRhiGraphicsPipeline::TargetBlend customBlend = materialBlend(mat);
+
+  const auto& target = req.target;
+  const bool depthAvailable = (target.depthTexture != nullptr)
+                              || (target.depthRenderBuffer != nullptr)
+                              || (target.msDepthTexture != nullptr);
+
+  // Seed the blend (the runtime blend UI when enabled, else the
+  // ALPHA-derived "over") on every attachment first so that a partial
+  // PIPELINE_STATE declaration (e.g. just CULL_MODE) keeps it;
+  // applyPipelineState only overrides blend when BLEND was explicitly
+  // declared.
+  const auto seedBlends
+      = rasterSeedBlends(desc, customBlend, req.colorCount, req.sharedTarget);
+  ps->setTargetBlends(seedBlends.begin(), seedBlends.end());
+
+  if(hasDescriptorState)
+  {
+    // New path: pipeline_state drives blend/depth/cull/stencil.
+    ps->setDepthTest(true);
+    ps->setDepthWrite(true);
+    // Reverse-Z project rule (applyPipelineState overrides only if the
+    // shader explicitly declares depth_compare).
+    ps->setDepthOp(QRhiGraphicsPipeline::Greater);
+
+    applyPipelineState(
+        rhi, *ps, desc.default_state, req.colorCount, depthAvailable,
+        /*wantsDepthByDefault=*/true);
+  }
+  else
+  {
+    // Legacy path: blend from the runtime UI or ALPHA, depth hardcoded on.
+    //
+    // Depth only when this target actually has a depth attachment: Metal's
+    // API validation aborts on a depth-enabled draw with a nil
+    // depthAttachment (the modern branch above gets this from
+    // applyPipelineState's depthAvailable; this legacy branch has no such
+    // call, so ask directly).
+    ps->setDepthTest(depthAvailable);
+    ps->setDepthWrite(depthAvailable);
+    // Reverse-Z project rule.
+    ps->setDepthOp(QRhiGraphicsPipeline::Greater);
+  }
+
+  if(req.layer)
+    applyLayerState(
+        *ps,
+        target.depthTexture || target.depthRenderBuffer || target.msDepthTexture,
+        req.internalLayer);
+
+  // The material 'mode' control seeds the topology, but an EXPLICITLY
+  // declared PIPELINE_STATE TOPOLOGY wins -- same precedence rule as
+  // blend ("applyPipelineState only overrides blend when BLEND was
+  // explicitly declared"). Running the switch below unconditionally would
+  // clobber every declared TOPOLOGY -- a RAW_RASTER shader with
+  // PIPELINE_STATE {TOPOLOGY: points} would draw triangles
+  // (tests/gfx/GfxPointCloudCount.cpp).
+  if(!desc.default_state.topology.has_value())
+  {
+    applyModeTopology(*ps, mat.mode, geometryTopology);
+  }
+
+  // Remap vertex inputs by semantic, honouring explicit SEMANTIC overrides
+  // declared on VERTEX_INPUTS. Skipped for procedural draws.
+  //
+  // The fallback-aware overload resolves "REQUIRED: false" inputs missing
+  // from upstream geometry to a shared PerInstance identity buffer from the
+  // RenderList's pool; with no opt-ins the plan is empty and costs nothing.
+  if(m_mesh)
+  {
+    if(auto* geom = m_mesh->semanticGeometry())
+    {
+      if(!remapPipelineVertexInputs(
+             *ps, v, *geom, n.descriptor(),
+             rhi, renderer.vertexFallbackPool(), res, fallbackPlan))
+      {
+        if(req.sharedTarget)
+          qWarning() << "RawRaster::initMRTPass: remapPipelineVertexInputs FAILED";
+        warnUnresolvedVertexInputs(v, *geom, n.descriptor());
+        delete ps;
+        return nullptr;
+      }
+    }
+  }
+
+  applyPointQuads(renderer, *ps, fallbackPlan);
+
+  if(!checkMetalBufferBudget(rhi, bindings, *ps, v, n.descriptor()))
+  {
+    delete ps;
+    return nullptr;
+  }
+
+  ps->setShaderStages({{QRhiShaderStage::Vertex, v}, {QRhiShaderStage::Fragment, s}});
+  requestIndirectCommandBuffers(*ps, rhi, v, s);
+  dropStencilWithoutAttachment(*ps, target.hasStencil(), desc.description);
+
+  ps->setShaderResourceBindings(&bindings);
+
+  SCORE_ASSERT(req.renderPass);
+  ps->setRenderPassDescriptor(req.renderPass);
+
+  compensateEpilogueMirror(*ps, renderer.state.api, n.descriptor());
+
+  // A mesh whose geometry was filtered away has an empty vertex-input layout,
+  // which cannot satisfy a vertex shader that declares inputs
+  // (VUID-VkGraphicsPipelineCreateInfo-Input-07904), and there is nothing to
+  // draw. Drop the pass; it is rebuilt when geometry comes back.
+  const bool meshEmpty = m_mesh && !m_mesh->hasGeometry();
+  if(meshEmpty || !ps->create())
+  {
+    if(!meshEmpty)
+      qDebug() << (req.sharedTarget ? "Warning! MRT Pipeline not created"
+                                    : "Warning! Pipeline not created");
+    delete ps;
+    return nullptr;
+  }
+  return ps;
+}
+
 void RenderedRawRasterPipelineNode::initPass(
     const TextureRenderTarget& inletTarget, RenderList& renderer,
     QRhiResourceUpdateBatch& res, Edge& edge)
@@ -1363,74 +1181,18 @@ void RenderedRawRasterPipelineNode::initPass(
     auto& mat
         = *reinterpret_cast<PipelineChangingMaterial*>(m_prevPipelineChangingMaterial);
 
-    int max_binding = m_firstSamplerBinding;
     auto samplers = allSamplers();
-    if(!samplers.empty())
-      max_binding += samplers.size();
-
-    // Build additional bindings: auxiliary SSBOs + model UBO
-    const auto bindingStages = QRhiShaderResourceBinding::StageFlag::VertexStage
-                               | QRhiShaderResourceBinding::StageFlag::FragmentStage;
-
-    ossia::small_vector<QRhiShaderResourceBinding, 4> additionalBindings;
-
-    // INPUTS storage trio (storage_input SSBO / csf_image_input image2D /
-    // uniform_input UBO) — order MUST match isf_emit_graphics_storage's
-    // GLSL emission (declaration order, sequential bindings starting at
-    // max_binding == m_firstSamplerBinding + samplers count; the images
-    // carry their own bindings from 3).
-    {
-      auto extras = buildExtraBindings(m_storage);
-      for(const auto& b : extras)
-      {
-        additionalBindings.push_back(b);
-        if(!isStorageImageBinding(b))
-          max_binding++;
-      }
-    }
-
-    for(auto& aux : m_auxiliarySSBOs)
-    {
-      if(!aux.buffer)
-        createAuxPlaceholder(rhi, res, aux, renderer.state.renderSize);
-
-      // Persistent ping-pong pair: emit the read-only <name>_prev binding
-      // FIRST (binding N), then the writable <name> binding (binding N+1).
-      // GLSL emission uses the same ordering.
-      if(aux.persistent && aux.prev_buffer)
-      {
-        additionalBindings.push_back(
-            QRhiShaderResourceBinding::bufferLoad(
-                max_binding, bindingStages, aux.prev_buffer));
-        aux.prev_binding = max_binding;
-        max_binding++;
-      }
-
-      const QRhiShaderResourceBinding binding
-          = auxBufferBinding(max_binding, bindingStages, aux);
-
-
-      additionalBindings.push_back(binding);
-      aux.binding = max_binding;  // remember slot for per-sub-mesh patching
-      max_binding++;
-    }
-
-    appendAuxTextureBindings(
-        additionalBindings, max_binding, m_firstAuxImageBinding);
-
-    additionalBindings.push_back(QRhiShaderResourceBinding::uniformBuffer(
-        max_binding, bindingStages, m_modelUBO));
+    auto additionalBindings = buildRawPipelineBindings(
+        rhi, res, renderer.state.renderSize, m_slots, (int)samplers.size(), m_storage,
+        m_aux, m_tex, m_uniforms.model,
+        QRhiShaderResourceBinding::StageFlag::VertexStage
+            | QRhiShaderResourceBinding::StageFlag::FragmentStage);
 
     auto bindings = createDefaultBindings(
-        renderer, renderTarget, pubo, m_materialUBO, samplers,
+        renderer, renderTarget, pubo, m_uniforms.material, samplers,
         std::span<QRhiShaderResourceBinding>(
             additionalBindings.data(), additionalBindings.size()),
-        m_firstSamplerBinding);
-
-    auto& rhi = *renderer.state.rhi;
-    auto ps = rhi.newGraphicsPipeline();
-    ps->setName("RenderedRawRasterPipelineNode::initPass::ps");
-    SCORE_ASSERT(ps);
+        m_slots.firstSampler);
 
     // Use the actual RT sample count whenever queryable — never assume
     // renderer.samples() — so the pipeline matches the render target it
@@ -1444,149 +1206,22 @@ void RenderedRawRasterPipelineNode::initPass(
       qWarning() << "RawRaster::initPass: RT sampleCount=" << rtSamples
                  << "differs from renderer.samples()=" << renderer.samples();
     }
-    ps->setSampleCount(pipelineSamples);
 
-    // Procedural draws (VERTEX_INPUTS: [] + VERTEX_COUNT) don't need
-    // a mesh — skip preparePipeline (no vertex-input layout bindings
-    // to set).
-    std::optional<QRhiGraphicsPipeline::Topology> geometryTopology;
-    if(m_mesh && m_mesh->hasGeometry())
-    {
-      m_mesh->preparePipeline(*ps);
-      geometryTopology = ps->topology();
-    }
-
-    // Compute effective pipeline state: the descriptor's PIPELINE_STATE (if
-    // any) wins over the legacy material-UBO-driven blend. When no state is
-    // declared (empty pipeline_state) we keep the legacy behaviour: blending
-    // driven by the material's runtime-editable blend UI + hardcoded depth
-    // test/write.
-    const auto& desc = n.m_descriptor;
-    const bool hasDescriptorState = stateAffectsPipeline(desc.default_state);
-
-    QRhiGraphicsPipeline::TargetBlend customBlend = materialBlend(mat);
-
-    if(hasDescriptorState)
-    {
-      // New path: pipeline_state drives blend/depth/cull/stencil. Seed the
-      // blend (the runtime blend UI when enabled, else the ALPHA-derived
-      // "over") on every attachment first so that a partial PIPELINE_STATE
-      // declaration (e.g. just CULL_MODE) keeps it; applyPipelineState only
-      // overrides blend when BLEND was explicitly declared.
-      const auto seedBlends = rasterSeedBlends(
-          desc, customBlend, renderTarget.colorAttachmentCount(), false);
-      ps->setTargetBlends(seedBlends.begin(), seedBlends.end());
-      ps->setDepthTest(true);
-      ps->setDepthWrite(true);
-      // Reverse-Z project rule (applyPipelineState overrides only if the
-      // shader explicitly declares depth_compare).
-      ps->setDepthOp(QRhiGraphicsPipeline::Greater);
-
-      const bool depthAvailable
-          = (renderTarget.depthTexture != nullptr)
-            || (renderTarget.depthRenderBuffer != nullptr)
-            || (renderTarget.msDepthTexture != nullptr);
-      applyPipelineState(
-          rhi, *ps, desc.default_state, renderTarget.colorAttachmentCount(),
-          depthAvailable, /*wantsDepthByDefault=*/true);
-    }
-    else
-    {
-      // Legacy path: blend from the runtime UI or ALPHA, depth hardcoded on.
-      const auto seedBlends = rasterSeedBlends(
-          desc, customBlend, renderTarget.colorAttachmentCount(), false);
-      ps->setTargetBlends(seedBlends.begin(), seedBlends.end());
-
-      // Depth only when this target actually has a depth attachment: Metal's
-      // API validation aborts on a depth-enabled draw with a nil
-      // depthAttachment (the modern branch above gets this from
-      // applyPipelineState's depthAvailable; this legacy branch has no such
-      // call, so ask directly).
-      const bool depthAvailable
-          = (renderTarget.depthTexture != nullptr)
-            || (renderTarget.depthRenderBuffer != nullptr)
-            || (renderTarget.msDepthTexture != nullptr);
-      ps->setDepthTest(depthAvailable);
-      ps->setDepthWrite(depthAvailable);
-      // Reverse-Z project rule.
-      ps->setDepthOp(QRhiGraphicsPipeline::Greater);
-    }
-
-    if(desc.layer.enabled())
-      applyLayerState(
-          *ps,
-          renderTarget.depthTexture || renderTarget.depthRenderBuffer
-              || renderTarget.msDepthTexture,
-          internalLayer);
-
-    // The material 'mode' control seeds the topology, but an EXPLICITLY
-    // declared PIPELINE_STATE TOPOLOGY wins -- same precedence rule as
-    // blend ("applyPipelineState only overrides blend when BLEND was
-    // explicitly declared"). Running the switch below unconditionally would
-    // clobber every declared TOPOLOGY -- a RAW_RASTER shader with
-    // PIPELINE_STATE {TOPOLOGY: points} would draw triangles
-    // (tests/gfx/GfxPointCloudCount.cpp).
-    if(!desc.default_state.topology.has_value())
-    {
-      applyModeTopology(*ps, mat.mode, geometryTopology);
-    }
-
-    // Remap vertex inputs by semantic, honouring explicit SEMANTIC overrides
-    // declared on VERTEX_INPUTS. Skipped for procedural draws.
-    //
-    // The fallback-aware overload resolves "REQUIRED: false" inputs missing
-    // from upstream geometry to a shared PerInstance identity buffer from the
-    // RenderList's pool; with no opt-ins the plan is empty and costs nothing.
     FallbackBindingPlan fallbackPlan;
-    if(m_mesh)
+    auto* ps = buildGraphicsPipeline(
+        renderer, res, v, s, *bindings, mat,
+        {.name = "RenderedRawRasterPipelineNode::initPass::ps",
+         .target = renderTarget,
+         .renderPass = renderTarget.renderPass,
+         .colorCount = renderTarget.colorAttachmentCount(),
+         .samples = pipelineSamples,
+         .sharedTarget = false,
+         .multiViewCount = 0,
+         .layer = n.m_descriptor.layer.enabled(),
+         .internalLayer = internalLayer},
+        fallbackPlan);
+    if(!ps)
     {
-      if(auto* geom = m_mesh->semanticGeometry())
-      {
-        if(!remapPipelineVertexInputs(
-               *ps, v, *geom, n.descriptor(),
-               rhi, renderer.vertexFallbackPool(), res, fallbackPlan))
-        {
-          warnUnresolvedVertexInputs(v, *geom, n.descriptor());
-          delete ps;
-          delete pubo;
-          delete bindings;
-          return;
-        }
-      }
-    }
-
-    applyPointQuads(renderer, *ps, fallbackPlan);
-
-    if(!checkMetalBufferBudget(rhi, *bindings, *ps, v, n.descriptor()))
-    {
-      delete ps;
-      delete pubo;
-      delete bindings;
-      return;
-    }
-
-    ps->setShaderStages({{QRhiShaderStage::Vertex, v}, {QRhiShaderStage::Fragment, s}});
-    requestIndirectCommandBuffers(*ps, rhi, v, s);
-    dropStencilWithoutAttachment(*ps, renderTarget.hasStencil(), desc.description);
-
-    ps->setShaderResourceBindings(bindings);
-
-    SCORE_ASSERT(renderTarget.renderPass);
-    ps->setRenderPassDescriptor(renderTarget.renderPass);
-
-    compensateEpilogueMirror(*ps, renderer.state.api, n.descriptor());
-
-    // A mesh whose geometry was filtered away has an empty vertex-input layout,
-    // which cannot satisfy a vertex shader that declares inputs
-    // (VUID-VkGraphicsPipelineCreateInfo-Input-07904), and there is nothing to
-    // draw. Drop the pass; it is rebuilt when geometry comes back.
-    const bool meshEmpty = m_mesh && !m_mesh->hasGeometry();
-    if(meshEmpty || !ps->create())
-    {
-      if(!meshEmpty)
-        qDebug() << "Warning! Pipeline not created";
-      delete ps;
-      ps = nullptr;
       delete bindings;
       bindings = nullptr;
     }
@@ -1668,12 +1303,7 @@ void RenderedRawRasterPipelineNode::initMRTPass(
   // main SRB once the pipeline is re-created. Leaking these across
   // re-inits would point old SRBs at freed buffers (same failure
   // mode as the stale mip RTs above).
-  for(auto* ubo : m_perInvocationUBOs)
-    if(ubo) ubo->deleteLater();
-  m_perInvocationUBOs.clear();
-  for(auto* srb : m_perInvocationSRBs)
-    if(srb) srb->deleteLater();
-  m_perInvocationSRBs.clear();
+  m_invocations.release();
 
   // A shader the backend cannot run draws nothing (refusesBackend warns):
   // allocate none of its targets, and publish none for consumers to read
@@ -1715,16 +1345,7 @@ void RenderedRawRasterPipelineNode::initMRTPass(
   {
     const auto& em = n.descriptor().execution_model;
     const std::string et = executionModelType(n.descriptor());
-    if(et == "PER_MIP")
-      m_executionMode = ExecutionMode::PerMip;
-    else if(et == "PER_CUBE_FACE")
-      m_executionMode = ExecutionMode::PerCubeFace;
-    else if(et == "PER_LAYER")
-      m_executionMode = ExecutionMode::PerLayer;
-    else if(et == "MANUAL")
-      m_executionMode = ExecutionMode::Manual;
-    else
-      m_executionMode = ExecutionMode::Single;
+    m_executionMode = parseRawPipelineExecutionMode(n.descriptor());
 
     m_perMipOutputIndex = -1;
     m_perCubeFaceOutputIndex = -1;
@@ -2780,60 +2401,12 @@ void RenderedRawRasterPipelineNode::initMRTPass(
     auto& mat
         = *reinterpret_cast<PipelineChangingMaterial*>(m_prevPipelineChangingMaterial);
 
-    int max_binding = m_firstSamplerBinding;
     auto samplers = allSamplers();
-    if(!samplers.empty())
-      max_binding += samplers.size();
-
-    // Build additional bindings: auxiliary SSBOs + model UBO
-    const auto bindingStages = QRhiShaderResourceBinding::StageFlag::VertexStage
-                               | QRhiShaderResourceBinding::StageFlag::FragmentStage;
-
-    ossia::small_vector<QRhiShaderResourceBinding, 4> additionalBindings;
-
-    // INPUTS storage trio (storage_input SSBO / csf_image_input image2D /
-    // uniform_input UBO) — order MUST match isf_emit_graphics_storage's
-    // GLSL emission (declaration order, sequential bindings starting at
-    // max_binding == m_firstSamplerBinding + samplers count; the images
-    // carry their own bindings from 3).
-    {
-      auto extras = buildExtraBindings(m_storage);
-      for(const auto& b : extras)
-      {
-        additionalBindings.push_back(b);
-        if(!isStorageImageBinding(b))
-          max_binding++;
-      }
-    }
-
-    for(auto& aux : m_auxiliarySSBOs)
-    {
-      if(!aux.buffer)
-        createAuxPlaceholder(rhi, res, aux, renderer.state.renderSize);
-
-      // Persistent ping-pong: <name>_prev (readonly) goes first.
-      if(aux.persistent && aux.prev_buffer)
-      {
-        additionalBindings.push_back(
-            QRhiShaderResourceBinding::bufferLoad(
-                max_binding, bindingStages, aux.prev_buffer));
-        aux.prev_binding = max_binding;
-        max_binding++;
-      }
-
-      const QRhiShaderResourceBinding binding
-          = auxBufferBinding(max_binding, bindingStages, aux);
-
-      additionalBindings.push_back(binding);
-      aux.binding = max_binding;  // remember slot for per-sub-mesh patching
-      max_binding++;
-    }
-
-    appendAuxTextureBindings(
-        additionalBindings, max_binding, m_firstAuxImageBinding);
-
-    additionalBindings.push_back(QRhiShaderResourceBinding::uniformBuffer(
-        max_binding, bindingStages, m_modelUBO));
+    auto additionalBindings = buildRawPipelineBindings(
+        rhi, res, renderer.state.renderSize, m_slots, (int)samplers.size(), m_storage,
+        m_aux, m_tex, m_uniforms.model,
+        QRhiShaderResourceBinding::StageFlag::VertexStage
+            | QRhiShaderResourceBinding::StageFlag::FragmentStage);
 
     // PerMip / PerCubeFace / PerLayer-colour draw exclusively into the
     // per-iteration RTs in m_mipRTs, so the pipeline must be built against
@@ -2854,147 +2427,26 @@ void RenderedRawRasterPipelineNode::initMRTPass(
     // MSAA_SAMPLES is the count the pipeline renders at, not the MRT
     // target's when the iterations render single-sampled (U24).
     auto bindings = createDefaultBindings(
-        renderer, m_mrtRenderTarget, pubo, m_materialUBO, samplers,
+        renderer, m_mrtRenderTarget, pubo, m_uniforms.material, samplers,
         std::span<QRhiShaderResourceBinding>(
             additionalBindings.data(), additionalBindings.size()),
-        m_firstSamplerBinding, pipelineSamples);
+        m_slots.firstSampler, pipelineSamples);
 
-    auto ps = rhi.newGraphicsPipeline();
-    ps->setName("RenderedRawRasterPipelineNode::initMRTPass::ps");
-    SCORE_ASSERT(ps);
-
-    ps->setSampleCount(pipelineSamples);
-
-    // Multiview: activate the matching view count on the pipeline so that
-    // `gl_ViewIndex` in the shader actually picks up the per-view state
-    // (mat4[] viewProjection etc., emitted by the ISF layer). Must match
-    // the color attachment's setMultiViewCount set in
-    // createMultiViewRenderTarget above.
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
-    if(wantMultiview)
-      ps->setMultiViewCount(mvCount);
-#endif
-
-    // preparePipeline sets the vertex-input layout from the mesh's
-    // attributes. Skip for procedural draws (VERTEX_INPUTS: []): the
-    // pipeline has no vertex bindings and the draw uses gl_VertexIndex.
-    std::optional<QRhiGraphicsPipeline::Topology> geometryTopology;
-    if(m_mesh && m_mesh->hasGeometry())
-    {
-      m_mesh->preparePipeline(*ps);
-      geometryTopology = ps->topology();
-    }
-
-    const auto& desc = n.m_descriptor;
-    const bool hasDescriptorState = stateAffectsPipeline(desc.default_state);
-
-    QRhiGraphicsPipeline::TargetBlend customBlend = materialBlend(mat);
-
-    if(hasDescriptorState)
-    {
-      // Seed the UI or ALPHA-derived blend on every attachment first;
-      // applyPipelineState only overrides BLEND when the shader declares it.
-      const auto seedBlends
-          = rasterSeedBlends(desc, customBlend, pipelineColorCount, true);
-      ps->setTargetBlends(seedBlends.begin(), seedBlends.end());
-      ps->setDepthTest(true);
-      ps->setDepthWrite(true);
-      // Reverse-Z project rule (applyPipelineState overrides only if the
-      // shader explicitly declares depth_compare).
-      ps->setDepthOp(QRhiGraphicsPipeline::Greater);
-
-      const bool depthAvailable
-          = (m_mrtRenderTarget.depthTexture != nullptr)
-            || (m_mrtRenderTarget.depthRenderBuffer != nullptr)
-            || (m_mrtRenderTarget.msDepthTexture != nullptr);
-      applyPipelineState(
-          rhi, *ps, desc.default_state, pipelineColorCount,
-          depthAvailable, /*wantsDepthByDefault=*/true);
-    }
-    else
-    {
-      // Legacy: UI or ALPHA-derived blend, hardcoded depth.
-      const auto seedBlends
-          = rasterSeedBlends(desc, customBlend, pipelineColorCount, true);
-      ps->setTargetBlends(seedBlends.begin(), seedBlends.end());
-
-      // Depth only when this target actually has a depth attachment: Metal's
-      // API validation aborts on a depth-enabled draw with a nil
-      // depthAttachment (the modern branch above gets this from
-      // applyPipelineState's depthAvailable; this legacy branch has no such
-      // call, so ask directly).
-      const bool depthAvailable
-          = (m_mrtRenderTarget.depthTexture != nullptr)
-            || (m_mrtRenderTarget.depthRenderBuffer != nullptr)
-            || (m_mrtRenderTarget.msDepthTexture != nullptr);
-      ps->setDepthTest(depthAvailable);
-      ps->setDepthWrite(depthAvailable);
-      // Reverse-Z project rule.
-      ps->setDepthOp(QRhiGraphicsPipeline::Greater);
-    }
-
-    // Same precedence rule as the single-target pass above: an explicitly
-    // declared PIPELINE_STATE TOPOLOGY wins over the material mode control.
-    if(!desc.default_state.topology.has_value())
-    {
-      applyModeTopology(*ps, mat.mode, geometryTopology);
-    }
-
-    // Remap vertex inputs by semantic (CSF-style; honour explicit
-    // SEMANTIC). Procedural draws have no vertex inputs to remap — skip.
-    // Same fallback-aware path as initPass — "REQUIRED: false" inputs
-    // missing upstream land on a pooled identity buffer.
     FallbackBindingPlan fallbackPlan;
-    if(m_mesh)
+    auto* ps = buildGraphicsPipeline(
+        renderer, res, v, s, *bindings, mat,
+        {.name = "RenderedRawRasterPipelineNode::initMRTPass::ps",
+         .target = m_mrtRenderTarget,
+         .renderPass = pipelineRP,
+         .colorCount = pipelineColorCount,
+         .samples = pipelineSamples,
+         .sharedTarget = true,
+         .multiViewCount = wantMultiview ? mvCount : 0,
+         .layer = false,
+         .internalLayer = false},
+        fallbackPlan);
+    if(!ps)
     {
-      if(auto* geom = m_mesh->semanticGeometry())
-      {
-        if(!remapPipelineVertexInputs(
-               *ps, v, *geom, n.descriptor(),
-               rhi, renderer.vertexFallbackPool(), res, fallbackPlan))
-        {
-          qWarning() << "RawRaster::initMRTPass: remapPipelineVertexInputs FAILED";
-          warnUnresolvedVertexInputs(v, *geom, n.descriptor());
-          delete ps;
-          delete pubo;
-          delete bindings;
-          return;
-        }
-      }
-    }
-
-    applyPointQuads(renderer, *ps, fallbackPlan);
-
-    if(!checkMetalBufferBudget(rhi, *bindings, *ps, v, n.descriptor()))
-    {
-      delete ps;
-      delete pubo;
-      delete bindings;
-      return;
-    }
-
-    ps->setShaderStages({{QRhiShaderStage::Vertex, v}, {QRhiShaderStage::Fragment, s}});
-    requestIndirectCommandBuffers(*ps, rhi, v, s);
-    dropStencilWithoutAttachment(
-        *ps, m_mrtRenderTarget.hasStencil(), n.descriptor().description);
-    ps->setShaderResourceBindings(bindings);
-
-    SCORE_ASSERT(pipelineRP);
-    ps->setRenderPassDescriptor(pipelineRP);
-
-    compensateEpilogueMirror(*ps, renderer.state.api, n.descriptor());
-
-    // A mesh whose geometry was filtered away has an empty vertex-input layout,
-    // which cannot satisfy a vertex shader that declares inputs
-    // (VUID-VkGraphicsPipelineCreateInfo-Input-07904), and there is nothing to
-    // draw. Drop the pass; it is rebuilt when geometry comes back.
-    const bool meshEmpty = m_mesh && !m_mesh->hasGeometry();
-    if(meshEmpty || !ps->create())
-    {
-      if(!meshEmpty)
-        qDebug() << "Warning! MRT Pipeline not created";
-      delete ps;
-      ps = nullptr;
       delete bindings;
       bindings = nullptr;
     }
@@ -3031,19 +2483,6 @@ void RenderedRawRasterPipelineNode::initMRTBlitPass(
   if(!rt.renderTarget)
     return;
 
-  const bool srcIsArray = srcTex && (srcTex->flags() & QRhiTexture::TextureArray);
-  const bool srcIsCube = srcTex && (srcTex->flags() & QRhiTexture::CubeMap);
-  auto [vertexS, fragmentS] = score::gfx::makeShaders(
-      renderer.state, rrp_blit_vs,
-      srcIsCube ? rrp_blit_cube_fs : srcIsArray ? rrp_blit_array_fs : rrp_blit_fs);
-
-  QRhiSampler* sampler = renderer.state.rhi->newSampler(
-      QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
-      QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge);
-  sampler->setName("RenderedRawRasterPipelineNode::MRT::blitSampler");
-  sampler->create();
-  m_blitSamplersByEdge[&edge] = sampler;
-
   const auto& mat
       = *reinterpret_cast<const PipelineChangingMaterial*>(m_prevPipelineChangingMaterial);
   QRhiGraphicsPipeline::TargetBlend blend
@@ -3053,19 +2492,9 @@ void RenderedRawRasterPipelineNode::initMRTBlitPass(
                   n.descriptor(), colorOutputDeclaration(n.descriptor(), n, *edge.source));
   if(rt.texture && !formatSupportsBlending(rt.texture->format()))
     blend = {};
-  auto pip = score::gfx::buildPipeline(
-      renderer, *m_blitMesh, vertexS, fragmentS, rt, nullptr, nullptr,
-      std::array<Sampler, 1>{Sampler{sampler, srcTex}}, blend);
 
-  if(pip.pipeline)
-  {
+  if(auto pip = m_blit.buildPipeline(renderer, edge, *srcTex, rt, blend); pip.pipeline)
     m_passes.emplace_back(&edge, Pass{rt, pip, nullptr});
-  }
-  else
-  {
-    m_blitSamplersByEdge.erase(&edge);
-    delete sampler;
-  }
 }
 
 void RenderedRawRasterPipelineNode::initMRTBlitPasses(
@@ -3110,28 +2539,17 @@ void RenderedRawRasterPipelineNode::initState(
     }
   }
 
-  m_materialSize = n.m_materialSize;
-  if(m_materialSize > 0)
-  {
-    m_materialUBO
-        = rhi.newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, m_materialSize);
-    m_materialUBO->setName("RenderedRawRasterPipelineNode::init::m_materialUBO");
-    SCORE_ASSERT(m_materialUBO->create());
-    if(n.m_material_data)
-      res.updateDynamicBuffer(m_materialUBO, 0, m_materialSize, n.m_material_data.get());
-  }
-
-  m_modelUBO
-      = rhi.newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(float[16]));
-  m_modelUBO->setName("RenderedRawRasterPipelineNode::init::m_modelUBO");
-  SCORE_ASSERT(m_modelUBO->create());
+  m_uniforms.init(
+      rhi, res, n.m_materialSize, n.m_material_data.get(),
+      "RenderedRawRasterPipelineNode::init::m_materialUBO",
+      "RenderedRawRasterPipelineNode::init::m_modelUBO");
 
   SCORE_ASSERT(m_passes.empty());
-  SCORE_ASSERT(m_inputSamplers.empty());
-  SCORE_ASSERT(m_audioSamplers.empty());
+  SCORE_ASSERT(m_tex.inputSamplers.empty());
+  SCORE_ASSERT(m_tex.audioSamplers.empty());
 
-  m_inputSamplers = initInputSamplers(this->n, renderer, n.input, &n.descriptor());
-  m_storageImageSamplers = storageImageInputSamplers(
+  m_tex.inputSamplers = initInputSamplers(this->n, renderer, n.input, &n.descriptor());
+  m_tex.storageImageSamplers = storageImageInputSamplers(
       n.descriptor(), n.input, n.descriptor().mode == isf::descriptor::RawRaster ? 1 : 0);
   warnStorageImageUnits(rhi, "raw raster", {&n.m_vertexS, &n.m_fragmentS});
 
@@ -3142,198 +2560,23 @@ void RenderedRawRasterPipelineNode::initState(
   // flow through without a cable.
   bindAuxTexturesInit(renderer);
 
-  m_audioSamplers = initAudioTextures(renderer, n.m_audio_textures);
+  m_tex.audioSamplers = initAudioTextures(renderer, n.m_audio_textures);
 
   {
     const auto& desc = n.descriptor();
-    m_auxiliarySSBOs.clear();
-    m_auxiliarySSBOs.reserve(desc.auxiliary.size() + desc.inputs.size());
+    // Emptied here and filled further down (m_aux.init): the expressions
+    // evaluated in between see no auxiliary buffer.
+    m_aux.buffers.clear();
+    m_aux.buffers.reserve(desc.auxiliary.size() + desc.inputs.size());
 
-    // Resolve a buffer for `ssbo` by looking up its name in the first
-    // incoming geometry's auxiliary_buffer list. Used for the scene-aware
-    // wiring where the upstream ScenePreprocessor publishes scene_lights /
-    // scene_materials / per_draws as named aux buffers travelling with the
-    // geometry edge.
-    auto try_bind_from_geometry = [&](AuxiliarySSBO& ssbo) {
-      if(!geometry.meshes || geometry.meshes->meshes.empty())
-        return;
-      const auto& mesh = geometry.meshes->meshes[0];
-      auto* geo_aux = mesh.find_auxiliary(ssbo.name);
-      if(!geo_aux || geo_aux->buffer < 0
-         || geo_aux->buffer >= (int)mesh.buffers.size())
-        return;
-      const auto& geo_buf = mesh.buffers[geo_aux->buffer];
-      if(auto* gpu = ossia::get_if<ossia::geometry::gpu_buffer>(&geo_buf.data))
-      {
-        if(!gpu->handle
-           || refusesAux(
-               ssbo, static_cast<QRhiBuffer*>(gpu->handle), geo_aux->byte_offset,
-               geo_aux->byte_size))
-          return;
-        ssbo.buffer = static_cast<QRhiBuffer*>(gpu->handle);
-        // Borrowed, so take the reference update() and the teardown both
-        // assume: releaseState() drops one for every non-owned slot.
-        RenderList::adoptBuffer(ssbo.buffer);
-        ssbo.size = geo_aux->byte_size > 0 ? geo_aux->byte_size : gpu->byte_size;
-        ssbo.offset = geo_aux->byte_offset;
-        ssbo.owned = false;
-      }
-      else if(auto* cpu = ossia::get_if<ossia::geometry::cpu_buffer>(&geo_buf.data))
-      {
-        // The published range is what gets uploaded (U42).
-        const int64_t off = std::max<int64_t>(0, geo_aux->byte_offset);
-        if(!cpu->raw_data || cpu->byte_size <= off)
-          return;
-        int64_t sz = geo_aux->byte_size > 0
-                         ? std::min<int64_t>(geo_aux->byte_size, cpu->byte_size - off)
-                         : cpu->byte_size - off;
-        const auto* src = static_cast<const char*>(cpu->raw_data.get()) + off;
-        // Usage flag must match the aux kind — binding a StorageBuffer-
-        // only buffer as a uniform block (or vice versa) is rejected by
-        // the Vulkan validation layer.
-        const auto usage = ssbo.is_uniform ? QRhiBuffer::UniformBuffer
-                                           : QRhiBuffer::StorageBuffer;
-        const auto type = bufferTypeFor(usage);
-        auto* buf = rhi.newBuffer(type, usage, sz);
-        buf->setName(QByteArray("RRP_aux_") + ssbo.name.c_str());
-        if(!buf->create())
-        {
-          qWarning() << "RawRaster: could not create the auxiliary buffer for"
-                     << ssbo.name.c_str();
-          delete buf;
-          return;
-        }
-        // uploadStaticBuffer is only defined for non-Dynamic buffers, and a
-        // uniform block is Dynamic everywhere -- see bufferTypeFor.
-        if(type == QRhiBuffer::Dynamic)
-          res.updateDynamicBuffer(buf, 0, (quint32)sz, src);
-        else
-          res.uploadStaticBuffer(buf, 0, sz, src);
-        ssbo.buffer = buf;
-        ssbo.size = sz;
-        ssbo.offset = 0;
-        ssbo.owned = true;
-      }
-    };
-
-    // Compute the byte size required by a LAYOUT. Used when we need to
-    // own the buffer (persistent aux). Flexible array members use `size`
-    // as the element count (falls back to 1 if unspecified).
-    auto aux_owned_size = [this](const isf::geometry_input::auxiliary_request& aux) -> int64_t {
-      int64_t total = 0;
-      int64_t arr_elem_bytes = 0;
-      for(const auto& f : aux.layout)
-      {
-        auto bracket = f.type.find('[');
-        std::string base = (bracket == std::string::npos) ? f.type : f.type.substr(0, bracket);
-        int64_t sz = 0;
-        if(base == "float" || base == "int" || base == "uint") sz = 4;
-        else if(base == "vec2" || base == "ivec2" || base == "uvec2") sz = 8;
-        else if(base == "vec3" || base == "ivec3" || base == "uvec3") sz = 16; // std430 pads
-        else if(base == "vec4" || base == "ivec4" || base == "uvec4") sz = 16;
-        else if(base == "mat4") sz = 64;
-        else if(base == "mat3") sz = 48;
-        else sz = 16; // conservative default for unknown types / structs
-        if(bracket != std::string::npos)
-        {
-          // Flexible array (`name[]`) — size comes from SIZE expression.
-          arr_elem_bytes = sz;
-        }
-        else
-        {
-          total += sz;
-        }
-      }
-      int64_t count = 1;
-      if(!aux.size.empty())
-      {
-        // A SIZE naming no input, or failing to parse, keeps 1024 elements.
-        count = resolveIntExpression(aux.size, 1024);
-      }
-      else if(arr_elem_bytes > 0)
-      {
-        qWarning() << "RenderedRawRasterPipelineNode: aux SSBO has element size but no count;"
-                      " falling back to 1024.";
-        count = 1024;
-      }
-      return total + arr_elem_bytes * count;
-    };
-
-    // Top-level AUXILIARY textures: allocate one QRhiSampler per sampled
-    // entry (storage-image entries don't need a sampler — imageLoad /
-    // imageStore don't take one), seed with a type-appropriate
-    // placeholder texture. Actual upstream resolution happens in
-    // rebindAuxTextures() every frame.
-    for(const auto& atx : desc.auxiliary_textures)
-    {
-      AuxTextureAuxSampler ats;
-      ats.name = atx.name;
-      ats.is_storage = atx.is_storage;
-      ats.access = atx.access;
-      ats.ladder_index = atx.ladder_index;
-      ats.ladder_size = atx.ladder_size;
-
-      // One sampler per ladder, held by the owning rung: that is the single
-      // `sampler` binding isf.cpp emits alongside the texture array, and the
-      // rungs cannot differ in sampler config -- it is part of the grouping key.
-      if(!atx.is_storage && (!ats.in_ladder() || ats.owns_ladder()))
-      {
-        ats.sampler = score::gfx::makeSampler(rhi, atx.sampler);
-        ats.declares_compare = score::gfx::declaresCompare(atx.sampler);
-        ats.mips_follow_texture = atx.sampler.mipmap_mode.empty();
-        ats.sampler->setName(
-            ("RRP_aux_tex_sampler::" + atx.name).c_str());
-      }
-
-      // Pick placeholder matching the declared shape. Stored separately
-      // so rebindAuxTextures can revert to it when upstream stops
-      // publishing the aux name (otherwise we'd keep the stale upstream
-      // handle around — UAF waiting to happen when the producer releases
-      // the texture).
-      if(atx.is_storage)
-      {
-        // A writable image nothing produces is the node's own: it gets its
-        // declared WIDTH / HEIGHT (and DEPTH / LAYERS), resolved against the
-        // node's inputs like the INPUTS storage images, instead of 1 x 1
-        // (shader board R46). The render size fills in a missing side.
-        QSize size{1, 1};
-        int extent = 1;
-        if(atx.access != "read_only"
-           && (!atx.width_expression.empty() || !atx.height_expression.empty()))
-        {
-          const QSize rs = renderer.state.renderSize;
-          size = QSize{
-              atx.width_expression.empty()
-                  ? rs.width()
-                  : resolveIntExpression(atx.width_expression, rs.width()),
-              atx.height_expression.empty()
-                  ? rs.height()
-                  : resolveIntExpression(atx.height_expression, rs.height())};
-          const auto& ext
-              = atx.dimensions == 3 ? atx.depth_expression : atx.layers_expression;
-          if(!ext.empty())
-            extent = resolveIntExpression(ext, 1);
-        }
-        ats.placeholder = createStorageImagePlaceholder(
-            rhi, res, atx.format, atx.dimensions, atx.is_array, atx.is_cubemap, size,
-            extent);
-      }
-      ats.owns_placeholder = ats.placeholder != nullptr;
-      if(!ats.placeholder)
-      {
-        if(atx.is_cubemap)
-          ats.placeholder = &renderer.emptyTextureCube();
-        else if(atx.dimensions == 3)
-          ats.placeholder = &renderer.emptyTexture3D();
-        else if(atx.is_array)
-          ats.placeholder = &renderer.emptyTextureArray();
-        else
-          ats.placeholder = &renderer.emptyTexture();
-      }
-      ats.texture = ats.placeholder;
-
-      m_auxTextureSamplers.push_back(std::move(ats));
-    }
+    // Top-level AUXILIARY textures: a sampler and a shape-matched placeholder
+    // each; the upstream resolution happens in rebindAuxTextures().
+    m_tex.initAuxiliaryTextures(
+        desc, renderer, res,
+        [this](const std::string& expr, int fallback) {
+          return resolveIntExpression(expr, fallback);
+        },
+        "RRP_aux_tex_sampler::");
 
     // INPUTS storage_input / uniform_input have a matching score input port
     // from ISFNode's isf_input_port_vis; record its index so update() can
@@ -3351,41 +2594,20 @@ void RenderedRawRasterPipelineNode::initState(
     // INPUTS storage_input / csf_image_input / uniform_input go through
     // IsfBindingsBuilder's m_storage path (allocateStorageResources +
     // buildExtraBindings) so the SRB binding type matches what
-    // isf_emit_graphics_storage emits in GLSL.
-    //
-    // The walker below is still needed for indirect_draw storage_input, which
+    // isf_emit_graphics_storage emits in GLSL. An indirect_draw storage_input
     // is special-cased at runtime and has no SRB binding.
-    walk_descriptor_inputs(
-        desc, startPC,
-        [&](const isf::input& inp, const port_counts&, const port_counts&) {
-          if(auto* s = ossia::get_if<isf::storage_input>(&inp.data))
-          {
-            if(!s->buffer_usage.empty())
-              return; // indirect_draw handled elsewhere
-          }
-          // INPUTS storage_input / uniform_input / csf_image_input flow
-          // through m_storage (initialised below). All other variants:
-          // nothing to record here; the canonical walker still advances
-          // port_idx correctly via `delta`.
-        });
 
     // Init m_storage from desc.inputs (storage_input + csf_image_input
     // + uniform_input), in the GLSL emission order of isf.cpp: storage
     // images first from binding 3 (INPUTS, then AUXILIARY), then samplers,
     // then INPUTS storage in declaration order via isf_emit_graphics_storage,
     // then AUXILIARY storage, then AUXILIARY textures, then model UBO.
-    if(m_firstStorageBinding < 0)
+    if(m_slots.firstStorage < 0)
     {
-      const int inputImageBindings = graphicsStorageImageBindingCount(desc);
-      const int auxImageBindings = (int)ossia::count_if(
-          desc.auxiliary_textures, [](const auto& atx) { return atx.is_storage; });
-      m_firstAuxImageBinding = 3 + inputImageBindings;
-      m_firstSamplerBinding = m_firstAuxImageBinding + auxImageBindings;
-      const int firstStorageBinding = m_firstSamplerBinding
-                                      + (int)allSamplers().size();
-      m_firstStorageBinding = firstStorageBinding;
+      m_slots = computeRawPipelineSlots(desc, (int)allSamplers().size());
       collectGraphicsStorageResources(
-          desc, firstStorageBinding, m_storage, startPC.inlets, 3);
+          desc, m_slots.firstStorage, m_storage, startPC.inlets,
+          RawPipelineSlots::firstImage);
     }
     ensureStorageResources(
         *renderer.state.rhi, res, renderer, desc, m_storage,
@@ -3422,63 +2644,13 @@ void RenderedRawRasterPipelineNode::initState(
     // GLSL emits these after all INPUTS bindings, so they are pushed after the
     // INPUTS loop to keep binding slots aligned.
     //
-    // aux_declared_size is the byte size the shader's own LAYOUT implies, so an
-    // unresolved aux still gets a placeholder covering every member it reads.
-    auto aux_declared_size
-        = [&](const isf::geometry_input::auxiliary_request& aux) -> int64_t {
-      int64_t count = 0;
-      if(!aux.is_uniform && !aux.size.empty())
-      {
-        count = resolveIntExpression(aux.size, 1024);
-      }
-      return aux.is_uniform
-                 ? score::gfx::calculateUniformBlockSize(aux.layout, (int)count, desc)
-                 : score::gfx::calculateStorageBufferSize(aux.layout, (int)count, desc);
-    };
-
-    for(const auto& aux : desc.auxiliary)
-    {
-      AuxiliarySSBO ssbo;
-      ssbo.name = aux.name;
-      ssbo.access = aux.access;
-      ssbo.persistent = aux.persistent && !aux.is_uniform;
-      ssbo.is_uniform = aux.is_uniform;
-      ssbo.declared_size = aux_declared_size(aux);
-      if(aux.is_uniform)
-        ssbo.min_size = score::gfx::minimumUniformBlockSize(aux.layout, desc);
-
-      if(ssbo.persistent)
-      {
-        const int64_t sz = std::max<int64_t>(16, aux_owned_size(aux));
-        auto alloc = [&](const char* suffix) -> QRhiBuffer* {
-          auto* b = rhi.newBuffer(
-              QRhiBuffer::Static, QRhiBuffer::StorageBuffer, (quint32)sz);
-          b->setName(QByteArray("RRP_persistent_aux_") + aux.name.c_str() + suffix);
-          b->create();
-          // Zero-initialise so the first frame's readonly _prev reads don't
-          // hit uninitialised memory.
-          std::vector<char> zeros(sz, 0);
-          res.uploadStaticBuffer(b, 0, sz, zeros.data());
-          return b;
-        };
-        ssbo.buffer = alloc("");
-        ssbo.prev_buffer = alloc("_prev");
-        ssbo.size = sz;
-        ssbo.owned = true;
-      }
-      else
-      {
-        try_bind_from_geometry(ssbo);
-      }
-
-      // Resolution census, printed before any placeholder exists: which
-      // AUXILIARY names the upstream geometry actually published and which the
-      // node will have to invent a buffer for. Whoever reads the
-      // [AUX-PLACEHOLDER] lines below needs this list to know the trace was in
-      // a position to observe anything at all.
-
-      m_auxiliarySSBOs.push_back(std::move(ssbo));
-    }
+    // Sized from the shader's own LAYOUT, so an unresolved aux still gets a
+    // placeholder covering every member it reads.
+    m_aux.init(
+        desc, rhi, res, geometry,
+        [this](const std::string& expr, int fallback) {
+          return resolveIntExpression(expr, fallback);
+        });
   }
 
   // MRT is needed for anything the single-target path cannot express: several
@@ -3544,9 +2716,7 @@ void RenderedRawRasterPipelineNode::initState(
 
   if(m_hasMRT)
   {
-    m_blitMesh = &renderer.defaultQuad();
-    if(m_blitMeshbufs.buffers.empty())
-      m_blitMeshbufs = renderer.initMeshBuffer(*m_blitMesh, res);
+    m_blit.init(renderer, res);
   }
 
   m_initialized = true;
@@ -3601,12 +2771,7 @@ void RenderedRawRasterPipelineNode::removeOutputPass(RenderList& renderer, Edge&
 
   if(m_hasMRT)
   {
-    auto sit = m_blitSamplersByEdge.find(&edge);
-    if(sit != m_blitSamplersByEdge.end())
-    {
-      delete sit->second;
-      m_blitSamplersByEdge.erase(sit);
-    }
+    m_blit.removeEdge(edge);
 
     // If no more blit passes remain (only the shared MRT pass with nullptr edge),
     // release MRT resources
@@ -3646,22 +2811,12 @@ void RenderedRawRasterPipelineNode::releaseState(RenderList& r)
   if(!m_initialized)
     return;
 
+  m_expressionCache.clear();
   m_countClamp.release();
   m_meshbufs.clampedIndirectBuffer = nullptr;
 
   {
-    for(auto& texture : n.m_audio_textures)
-    {
-      auto it = texture.samplers.find(&r);
-      if(it != texture.samplers.end())
-      {
-        if(auto tex = it->second.texture)
-        {
-          if(tex != &r.emptyTexture())
-            tex->deleteLater();
-        }
-      }
-    }
+    releaseAudioTextures(r, n.m_audio_textures);
 
     for(auto& [edge, pass] : m_passes)
     {
@@ -3678,68 +2833,23 @@ void RenderedRawRasterPipelineNode::releaseState(RenderList& r)
   }
   releaseLayerTargets();
 
-  for(auto sampler : m_inputSamplers)
-  {
-    delete sampler.sampler;
-    // texture is deleted elsewhere
-  }
-  m_inputSamplers.clear();
-  // Override entries are non-owning (registry-owned). Just drop the
-  // pointers — the registry's destroy() will deleteLater the underlying
-  // QRhiSampler.
-  m_inputSamplerOverrides.clear();
-  for(auto sampler : m_audioSamplers)
-  {
-    delete sampler.sampler;
-    // texture is deleted elsewhere
-  }
-  m_audioSamplers.clear();
-  for(auto& [edge, sampler] : m_blitSamplersByEdge)
-  {
-    delete sampler;
-  }
-  m_blitSamplersByEdge.clear();
+  m_tex.releaseSamplers();
+  m_blit.deleteSamplers();
 
-  delete m_materialUBO;
-  m_materialUBO = nullptr;
+  m_uniforms.release();
 
-  delete m_modelUBO;
-  m_modelUBO = nullptr;
+  m_blit.meshbufs = {}; // Freed in RenderList
 
-  m_blitMeshbufs = {}; // Freed in RenderList
+  m_aux.release(*r.state.rhi);
 
-  for(auto& aux : m_auxiliarySSBOs)
-  {
-    if(aux.owned && aux.buffer)
-      aux.buffer->deleteLater();
-    else if(aux.buffer)
-      RenderList::dropAdoptedBuffer(*r.state.rhi, aux.buffer);
-    if(aux.owned && aux.prev_buffer)
-      aux.prev_buffer->deleteLater();
-  }
-  m_auxiliarySSBOs.clear();
-
-  if(m_cameraInletBuffer)
-  {
-    m_cameraInletBuffer->deleteLater();
-    m_cameraInletBuffer = nullptr;
-  }
-  m_cameraInletFrame = -1;
-  m_cameraInletActive = false;
+  m_cameraInlet.release();
 
   // INPUTS storage trio (storage_input/csf_image_input/uniform_input)
   // — owned by m_storage; release frees the underlying QRhiBuffer/Texture.
   m_storage.release(r);
-  m_firstStorageBinding = -1;
+  m_slots.firstStorage = -1;
 
-  for(auto& ats : m_auxTextureSamplers)
-  {
-    if(ats.sampler)
-      ats.sampler->deleteLater();
-    if(ats.owns_placeholder && ats.placeholder)
-      ats.placeholder->deleteLater();
-  }
-  m_auxTextureSamplers.clear();
+  m_tex.releaseAuxiliaryTextures();
 
   // Release per-mip / per-cube-face render targets. The underlying
   // colour texture is owned by m_mrtRenderTarget and freed via its
@@ -3793,12 +2903,7 @@ void RenderedRawRasterPipelineNode::releaseState(RenderList& r)
   m_cubeCopyOutputIdx = -1;
 
   // Per-invocation UBO + SRB pool (PerMip / PerCubeFace / Manual).
-  for(auto* ubo : m_perInvocationUBOs)
-    if(ubo) ubo->deleteLater();
-  m_perInvocationUBOs.clear();
-  for(auto* srb : m_perInvocationSRBs)
-    if(srb) srb->deleteLater();
-  m_perInvocationSRBs.clear();
+  m_invocations.release();
 
   // Release MRT render target (textures are owned by us)
   if(m_hasMRT)
@@ -3809,7 +2914,7 @@ void RenderedRawRasterPipelineNode::releaseState(RenderList& r)
 
   m_mesh = nullptr;
   m_meshbufs = {};
-  m_blitMesh = nullptr;
+  m_blit.mesh = nullptr;
 
   m_initialized = false;
 }
@@ -3885,49 +2990,27 @@ bool RenderedRawRasterPipelineNode::updateMaterials(
     RenderList& renderer, QRhiResourceUpdateBatch& res, Edge* edge)
 {
   bool mustRecreatePasses = false;
-  if(!n.m_audio_textures.empty() && !m_audioTex)
-  {
-    m_audioTex.emplace();
-  }
+  const bool audioChanged = m_tex.updateAudioTextures(
+      m_audioTex, n.m_audio_textures, renderer, n.m_material_data.get(), res,
+      [&](QRhiSampler* rhiSampler, QRhiTexture* tex) {
+        for(auto& [e, pass] : m_passes)
+        {
+          score::gfx::replaceTexture(
+              *pass.p.srb, rhiSampler, tex ? tex : &renderer.emptyTexture());
+        }
+      });
 
-  bool audioChanged = false;
-  std::size_t audio_idx = 0;
-  for(auto& audio : n.m_audio_textures)
-  {
-    if(std::optional<Sampler> sampl
-       = m_audioTex->updateAudioTexture(audio, renderer, n.m_material_data.get(), res))
-    {
-      audioChanged = true;
-
-      auto& rhiSampler = (*sampl).sampler;
-      auto& tex = (*sampl).texture;
-      // Keep m_audioSamplers[i].texture in sync with the live GPU texture so
-      // any later pipeline rebuild (rt_changed path in RenderList::render
-      // calling removeOutputPass + addOutputPass) uses the live binding
-      // instead of the placeholder empty texture.
-      if(audio_idx < m_audioSamplers.size())
-        m_audioSamplers[audio_idx].texture = tex;
-
-      for(auto& [e, pass] : m_passes)
-      {
-        score::gfx::replaceTexture(
-            *pass.p.srb, rhiSampler, tex ? tex : &renderer.emptyTexture());
-      }
-    }
-    ++audio_idx;
-  }
-
-  if(m_materialUBO && m_materialSize > 0 && (materialChanged || audioChanged))
+  if(m_uniforms.hasMaterial() && (materialChanged || audioChanged))
   {
     char* data = n.m_material_data.get();
-    SCORE_ASSERT(m_materialSize >= size_of_pipeline_material);
+    SCORE_ASSERT(m_uniforms.materialSize >= size_of_pipeline_material);
     if(std::memcmp(data, this->m_prevPipelineChangingMaterial, size_of_pipeline_material)
        != 0)
     {
       mustRecreatePasses = true;
       std::copy_n(data, size_of_pipeline_material, this->m_prevPipelineChangingMaterial);
     }
-    res.updateDynamicBuffer(m_materialUBO, 0, m_materialSize, data);
+    m_uniforms.uploadMaterial(res, data);
   }
   materialChanged = false;
   return mustRecreatePasses;
@@ -3982,10 +3065,7 @@ void RenderedRawRasterPipelineNode::refreshStorageBuffers(F&& refresh)
         rebind(e, true);
     }
   };
-  for(auto& [e, pass] : m_passes)
-    patch(pass.p.srb);
-  for(auto* invSrb : m_perInvocationSRBs)
-    patch(invSrb);
+  forEachSrb([&](QRhiShaderResourceBindings& srb) { patch(&srb); });
 }
 
 void RenderedRawRasterPipelineNode::bindGeometryBuffersToAllSrbs(
@@ -3999,104 +3079,32 @@ void RenderedRawRasterPipelineNode::bindGeometryBuffersToAllSrbs(
 
 void RenderedRawRasterPipelineNode::dropCameraInletGeometry()
 {
-  const int port = n.cameraInput();
-  if(port < 0)
-    return;
-  bool clobbered = false;
-  for(auto it = m_portGeometries.begin(); it != m_portGeometries.end();)
-  {
-    if(it->first.first == port)
-    {
-      clobbered |= it->second == this->geometry;
-      it = m_portGeometries.erase(it);
-    }
-    else
-    {
-      ++it;
-    }
-  }
-  if(!clobbered)
-    return;
-  ossia::geometry_spec own;
-  if(!m_portGeometries.empty())
-    own = m_portGeometries.begin()->second;
-  if(this->geometry != own)
-  {
-    this->geometry = std::move(own);
-    this->geometryChanged = true;
-  }
+  RawPipelineCameraInlet::dropGeometryOfPort(*this, n.cameraInput());
 }
 
 void RenderedRawRasterPipelineNode::updateCameraInlet(
     RenderList& renderer, QRhiResourceUpdateBatch& res, QSize renderSize)
 {
-  auto cam = ossia::find_if(m_auxiliarySSBOs, [](const AuxiliarySSBO& aux) {
+  auto cam = ossia::find_if(m_aux.buffers, [](const AuxiliarySSBO& aux) {
     return aux.name == "camera" && aux.is_uniform;
   });
-  if(cam == m_auxiliarySSBOs.end() || cam->binding < 0)
+  if(cam == m_aux.buffers.end() || cam->binding < 0)
     return;
 
   // update() runs once per output edge; the scene walk and the upload are
   // per frame, the SRB patch below is per call since a pass rebuilt by a
   // later edge binds the geometry's buffer again.
-  if(m_cameraInletFrame != renderer.frame)
-  {
-    m_cameraInletFrame = renderer.frame;
-    m_cameraInletActive = false;
-    if(const int port = n.cameraInput(); port >= 0)
-    {
-      ossia::small_vector<ossia::scene_spec, 2> scenes;
-      forEachSceneOnPort(port, [&](const ossia::scene_spec& s) { scenes.push_back(s); });
-      if(!scenes.empty())
-      {
-        const ossia::scene_spec scene
-            = scenes.size() == 1 ? scenes.front()
-                                 : ossia::merge_scenes(std::span<const ossia::scene_spec>{
-                                       scenes.data(), scenes.size()});
-        FlatScene fs;
-        flattenScene(
-            scene, fs,
-            renderSize.height() > 0 ? float(renderSize.width()) / renderSize.height()
-                                    : 1.f);
-        const std::size_t count = fs.cameras.size();
-        if(count > 0 && !m_cameraInletBuffer)
-        {
-          const int64_t size = std::max<int64_t>(
-              (cam->declared_size + 15) & ~int64_t(15),
-              16 * (int64_t)sizeof(CameraUBOData));
-          m_cameraInletBuffer = renderer.state.rhi->newBuffer(
-              QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, (quint32)size);
-          m_cameraInletBuffer->setName("RRP_camera_inlet");
-          if(!m_cameraInletBuffer->create())
-          {
-            qWarning()
-                << "RawRaster: could not create the camera buffer for the Camera input";
-            delete m_cameraInletBuffer;
-            m_cameraInletBuffer = nullptr;
-          }
-        }
-        if(count > 0 && m_cameraInletBuffer)
-        {
-          const std::size_t fit = std::min<std::size_t>(
-              count, m_cameraInletBuffer->size() / sizeof(CameraUBOData));
-          ossia::small_vector<CameraUBOData, 4> packed(fit);
-          for(std::size_t k = 0; k < fit; ++k)
-          {
-            const auto& e = fs.cameras[cameraPackIndex(k, count, fs.activeCameraIndex)];
-            packCameraUBO(packed[k], *e.component, e.worldTransform, renderSize, 0.f);
-          }
-          res.updateDynamicBuffer(
-              m_cameraInletBuffer, 0, (quint32)(fit * sizeof(CameraUBOData)),
-              packed.data());
-          m_cameraInletActive = true;
-        }
-      }
-    }
-  }
-  if(!m_cameraInletBuffer)
+  m_cameraInlet.update(
+      renderer, res, renderSize, cam->declared_size, "RRP_camera_inlet",
+      [&](RawPipelineCameraInlet::Scenes& scenes) {
+        if(const int port = n.cameraInput(); port >= 0)
+          forEachSceneOnPort(
+              port, [&](const ossia::scene_spec& s) { scenes.push_back(s); });
+      });
+  if(!m_cameraInlet.buffer)
     return;
 
-  QRhiBuffer* const want = m_cameraInletActive ? m_cameraInletBuffer : cam->buffer;
+  QRhiBuffer* const want = m_cameraInlet.active ? m_cameraInlet.buffer : cam->buffer;
   if(!want)
     return;
   const auto patch = [&](QRhiShaderResourceBindings* srb) {
@@ -4109,15 +3117,12 @@ void RenderedRawRasterPipelineNode::updateCameraInlet(
          || d->type != QRhiShaderResourceBinding::Type::UniformBuffer)
         continue;
       QRhiBuffer* const cur = d->u.ubuf.buf;
-      if(cur != want && (cur == cam->buffer || cur == m_cameraInletBuffer))
+      if(cur != want && (cur == cam->buffer || cur == m_cameraInlet.buffer))
         replaceBuffer(*srb, cam->binding, want);
       return;
     }
   };
-  for(auto& [e, pass] : m_passes)
-    patch(pass.p.srb);
-  for(auto* invSrb : m_perInvocationSRBs)
-    patch(invSrb);
+  forEachSrb([&](QRhiShaderResourceBindings& srb) { patch(&srb); });
 }
 
 void RenderedRawRasterPipelineNode::update(
@@ -4143,19 +3148,14 @@ void RenderedRawRasterPipelineNode::update(
     // Per-pass refresh of the name-matched-from-geometry bindings (SSBO, UBO,
     // storage image). bindUpstream*FromGeometry are idempotent and patch each
     // SRB unconditionally.
-    for(auto& [edge, pass] : m_passes)
-      if(pass.p.srb)
-        bindUpstreamImagesFromGeometry(
-            m_storage, geometry.meshes->meshes[0], pass.p.srb);
-    // Mirror onto the per-invocation SRB pool (PER_LAYER / PER_MIP /
-    // MANUAL COUNT>1 clone the main SRB): invocations 1..N-1 own separate
-    // SRBs and must pick up the same geometry-published buffer/image swaps,
-    // otherwise they keep the stale (possibly deleteLater'd) upstream handle
-    // -> UAF/garbage on all layers/mips but the first when upstream reallocs.
-    for(auto* invSrb : m_perInvocationSRBs)
-      if(invSrb)
-        bindUpstreamImagesFromGeometry(
-            m_storage, geometry.meshes->meshes[0], invSrb);
+    // The per-invocation SRB pool is included (PER_LAYER / PER_MIP / MANUAL
+    // COUNT>1 clone the main SRB): invocations 1..N-1 own separate SRBs and
+    // must pick up the same geometry-published buffer/image swaps, otherwise
+    // they keep the stale (possibly deleteLater'd) upstream handle -> UAF or
+    // garbage on all layers/mips but the first when upstream reallocs.
+    forEachSrb([&](QRhiShaderResourceBindings& srb) {
+      bindUpstreamImagesFromGeometry(m_storage, geometry.meshes->meshes[0], &srb);
+    });
     bindGeometryBuffersToAllSrbs(renderer, res);
   }
 
@@ -4242,105 +3242,8 @@ void RenderedRawRasterPipelineNode::update(
     if(geometry.meshes && !geometry.meshes->meshes.empty())
     {
       const auto& mesh = geometry.meshes->meshes[0];
-      for(auto& aux : m_auxiliarySSBOs)
-      {
-        if(auto* geo_aux = mesh.find_auxiliary(aux.name))
-        {
-          if(geo_aux->buffer >= 0 && geo_aux->buffer < (int)mesh.buffers.size())
-          {
-            const auto& geo_buf = mesh.buffers[geo_aux->buffer];
-            if(auto* gpu = ossia::get_if<ossia::geometry::gpu_buffer>(&geo_buf.data))
-            {
-              const bool refused
-                  = gpu->handle
-                    && refusesAux(
-                        aux, static_cast<QRhiBuffer*>(gpu->handle),
-                        geo_aux->byte_offset, geo_aux->byte_size);
-              if(refused && aux.buffer && !aux.owned)
-              {
-                // Stop borrowing the previous producer buffer: the binding
-                // pass re-creates the placeholder for a null buffer.
-                RenderList::dropAdoptedBuffer(*renderer.state.rhi, aux.buffer);
-                aux.buffer = nullptr;
-                aux.offset = 0;
-                mustRecreatePasses = true;
-              }
-              else if(gpu->handle && !refused)
-              {
-                auto* new_buf = static_cast<QRhiBuffer*>(gpu->handle);
-                if(aux.buffer == new_buf && aux.offset != geo_aux->byte_offset)
-                {
-                  // The same buffer, a new range: rebind it (U42).
-                  aux.offset = geo_aux->byte_offset;
-                  aux.size = geo_aux->byte_size > 0 ? geo_aux->byte_size : gpu->byte_size;
-                  mustRecreatePasses = true;
-                }
-                else if(aux.buffer != new_buf)
-                {
-                  if(aux.owned && aux.buffer)
-                    aux.buffer->deleteLater();
-                  else if(aux.buffer)
-                    RenderList::dropAdoptedBuffer(*renderer.state.rhi, aux.buffer);
-                  // Borrowed: a reference in RenderList's adoption registry,
-                  // so the producer's release defers to the drop above.
-                  RenderList::adoptBuffer(new_buf);
-                  aux.buffer = new_buf;
-                  aux.size = geo_aux->byte_size > 0 ? geo_aux->byte_size : gpu->byte_size;
-                  aux.offset = geo_aux->byte_offset;
-                  aux.owned = false;
-                  mustRecreatePasses = true;
-                }
-                else if(const int64_t sz = geo_aux->byte_size > 0 ? geo_aux->byte_size
-                                                                  : gpu->byte_size;
-                        aux.size != sz)
-                {
-                  aux.size = sz;
-                  if(outputSizeReadsBufferSizes())
-                    mustRecreatePasses = true;
-                }
-              }
-            }
-            else if(auto* cpu = ossia::get_if<ossia::geometry::cpu_buffer>(&geo_buf.data))
-            {
-              // CPU buffer: upload its published range to the GPU (U42), in
-              // a buffer of the kind the shader declares, as the first bind
-              // does: a uniform block got a storage buffer here.
-              const int64_t off = std::max<int64_t>(0, geo_aux->byte_offset);
-              if(cpu->raw_data && cpu->byte_size > off)
-              {
-                auto& rhi = *renderer.state.rhi;
-                const int64_t sz
-                    = geo_aux->byte_size > 0
-                          ? std::min<int64_t>(geo_aux->byte_size, cpu->byte_size - off)
-                          : cpu->byte_size - off;
-                const auto* src = static_cast<const char*>(cpu->raw_data.get()) + off;
-
-                if(aux.owned && aux.buffer)
-                  renderer.releaseBuffer(aux.buffer);
-                else if(aux.buffer)
-                  RenderList::dropAdoptedBuffer(rhi, aux.buffer);
-
-                const auto usage = aux.is_uniform ? QRhiBuffer::UniformBuffer
-                                                  : QRhiBuffer::StorageBuffer;
-                const auto type = bufferTypeFor(usage);
-                auto* buf = rhi.newBuffer(type, usage, sz);
-                buf->setName(QByteArray("RRP_aux_") + aux.name.c_str());
-                buf->create();
-                if(type == QRhiBuffer::Dynamic)
-                  res.updateDynamicBuffer(buf, 0, (quint32)sz, src);
-                else
-                  res.uploadStaticBuffer(buf, 0, sz, src);
-
-                aux.buffer = buf;
-                aux.size = sz;
-                aux.offset = 0;
-                aux.owned = true;
-                mustRecreatePasses = true;
-              }
-            }
-          }
-        }
-      }
+      if(m_aux.rematch(renderer, res, mesh, outputSizeReadsBufferSizes()))
+        mustRecreatePasses = true;
     }
   }
 
@@ -4360,7 +3263,7 @@ void RenderedRawRasterPipelineNode::update(
   {
     mustRecreatePasses = true;
   }
-  if(std::exchange(m_auxSamplerChanged, false))
+  if(std::exchange(m_tex.auxSamplerChanged, false))
     mustRecreatePasses = true;
   // OUTPUTS.WIDTH / HEIGHT may read inputs: the target follows them.
   if(m_hasMRT && m_declaredOutputSize.isValid()
@@ -4379,9 +3282,7 @@ void RenderedRawRasterPipelineNode::update(
     m_passes.clear();
     releaseLayerTargets();
 
-    for(auto& [e, sampler] : m_blitSamplersByEdge)
-      sampler->deleteLater();
-    m_blitSamplersByEdge.clear();
+    m_blit.retireSamplers();
 
     if(m_hasMRT)
     {
@@ -4410,17 +3311,10 @@ void RenderedRawRasterPipelineNode::update(
     // live geometry buffers and textures on this frame rather than the next.
     if(geometry.meshes && !geometry.meshes->meshes.empty())
     {
-      for(auto& [edge, pass] : m_passes)
-        if(pass.p.srb)
-          bindUpstreamImagesFromGeometry(
-              m_storage, geometry.meshes->meshes[0], pass.p.srb);
-      // Mirror onto the per-invocation SRB pool (see the symmetric loop in
-      // the per-frame refresh above): invocations 1..N-1 own separate SRBs
-      // and must pick up the same freshly-bound geometry buffers/images.
-      for(auto* invSrb : m_perInvocationSRBs)
-        if(invSrb)
-          bindUpstreamImagesFromGeometry(
-              m_storage, geometry.meshes->meshes[0], invSrb);
+      forEachSrb([&](QRhiShaderResourceBindings& srb) {
+        bindUpstreamImagesFromGeometry(
+            m_storage, geometry.meshes->meshes[0], &srb);
+      });
       bindGeometryBuffersToAllSrbs(renderer, res);
 
       // Re-run rebindAuxTextures here. It is idempotent, short-circuiting when
@@ -4430,40 +3324,24 @@ void RenderedRawRasterPipelineNode::update(
       if(rebindAuxTextures(renderer))
       {
         // The replaceTexture match key must be the sampler actually in the SRB
-        // binding. allSamplers() substitutes m_inputSamplerOverrides[i] when
+        // binding. allSamplers() substitutes m_tex.inputSamplerOverrides[i] when
         // ScenePreprocessor publishes a per-bucket sampler_handle, so each
         // material's wrap/filter survives; replaceTexture matches by sampler
         // pointer (Utils.cpp), and passing the original sampler as the key when
         // the SRB holds the override silently no-ops.
         const auto srb_key = [&](std::size_t i) -> QRhiSampler* {
-          if(i < m_inputSamplerOverrides.size() && m_inputSamplerOverrides[i])
-            return m_inputSamplerOverrides[i];
-          return m_inputSamplers[i].sampler;
+          if(i < m_tex.inputSamplerOverrides.size() && m_tex.inputSamplerOverrides[i])
+            return m_tex.inputSamplerOverrides[i];
+          return m_tex.inputSamplers[i].sampler;
         };
-        for(auto& [edge, pass] : m_passes)
-        {
-          if(!pass.p.srb)
-            continue;
-          for(std::size_t i = 0; i < m_inputSamplers.size(); ++i)
+        forEachSrb([&](QRhiShaderResourceBindings& srb) {
+          for(std::size_t i = 0; i < m_tex.inputSamplers.size(); ++i)
           {
-            auto& s = m_inputSamplers[i];
+            auto& s = m_tex.inputSamplers[i];
             if(s.texture && s.sampler)
-              score::gfx::replaceTexture(
-                  *pass.p.srb, srb_key(i), s.texture);
+              score::gfx::replaceTexture(srb, srb_key(i), s.texture);
           }
-        }
-        for(auto* invSrb : m_perInvocationSRBs)
-        {
-          if(!invSrb)
-            continue;
-          for(std::size_t i = 0; i < m_inputSamplers.size(); ++i)
-          {
-            auto& s = m_inputSamplers[i];
-            if(s.texture && s.sampler)
-              score::gfx::replaceTexture(
-                  *invSrb, srb_key(i), s.texture);
-          }
-        }
+        });
       }
     }
   }
@@ -4473,15 +3351,8 @@ void RenderedRawRasterPipelineNode::update(
 
   updateCameraInlet(renderer, res, renderer.renderSize(edge));
 
-  n.standardUBO.passIndex = 0;
-  n.standardUBO.viewIndex = 0;
-  const bool firstUpdateOfFrame
-      = advanceFrameIndex(n.standardUBO.frameIndex, m_frameIndexFrame, renderer.frame);
-  std::copy_n(renderer.currentDate, 4, n.standardUBO.date);
-
   auto sz = renderer.renderSize(edge);
-  n.standardUBO.renderSize[0] = sz.width();
-  n.standardUBO.renderSize[1] = sz.height();
+  const bool firstUpdateOfFrame = m_uniforms.beginFrame(n.standardUBO, renderer, sz);
 
   // Update all the process UBOs (blit passes have nullptr processUBO)
   for(auto& [e, pass] : m_passes)
@@ -4492,7 +3363,7 @@ void RenderedRawRasterPipelineNode::update(
         pass.processUBO, 0, sizeof(ProcessUBO), &this->n.standardUBO);
   }
 
-  res.updateDynamicBuffer(m_modelUBO, 0, sizeof(float[16]), m_modelTransform.matrix);
+  m_uniforms.uploadModel(res);
 
   // Reset event ports now that the material UBO has captured their pulse
   // value via updateMaterials() above. If anything fired, set the shared
@@ -4505,47 +3376,25 @@ void RenderedRawRasterPipelineNode::update(
   // patch every pipeline's SRB so binding slots reference the post-swap
   // buffers. Done at the end of update() so the pass that renders this
   // frame already reads the previous frame's writes via `<name>_prev`.
-  bool anyPersistentSwap = false;
-  for(auto& aux : m_auxiliarySSBOs)
-  {
-    if(!firstUpdateOfFrame || !aux.persistent || !aux.prev_buffer
-       || n.standardUBO.frameIndex < 1u)
-      continue;
-    std::swap(aux.buffer, aux.prev_buffer);
-    anyPersistentSwap = true;
-  }
+  const bool anyPersistentSwap
+      = m_aux.swapPersistent(firstUpdateOfFrame, n.standardUBO.frameIndex);
   if(anyPersistentSwap)
   {
-    for(auto& [e, pass] : m_passes)
-    {
-      if(!pass.p.srb)
-        continue;
-      for(const auto& aux : m_auxiliarySSBOs)
+    // The per-invocation SRB pool (PerMip / PerCubeFace / Manual
+    // EXECUTION_MODELs) shares the same persistent aux bindings as
+    // pass.p.srb: left out, invocation 0 reads post-swap data while
+    // invocations 1..N-1 read the pre-swap (now `prev_buffer`-backed) buffers.
+    // No trailing create(): replaceBuffer's updateResources() fast path
+    // already refreshes the backend descriptor state.
+    forEachSrb([&](QRhiShaderResourceBindings& srb) {
+      for(const auto& aux : m_aux.buffers)
       {
         if(!aux.persistent || aux.binding < 0 || aux.prev_binding < 0)
           continue;
-        score::gfx::replaceBuffer(*pass.p.srb, aux.prev_binding, aux.prev_buffer);
-        score::gfx::replaceBuffer(*pass.p.srb, aux.binding, aux.buffer);
+        score::gfx::replaceBuffer(srb, aux.prev_binding, aux.prev_buffer);
+        score::gfx::replaceBuffer(srb, aux.binding, aux.buffer);
       }
-      // No trailing create() — replaceBuffer's updateResources() fast
-      // path already refreshes the backend descriptor state.
-    }
-    // Per-invocation SRB pool (PerMip / PerCubeFace / Manual EXECUTION_MODELs)
-    // shares the same persistent aux bindings as pass.p.srb. Without this
-    // loop, invocation 0 reads post-swap data while invocations 1..N-1 read
-    // the pre-swap (now `prev_buffer`-backed) buffers.
-    for(auto* invSrb : m_perInvocationSRBs)
-    {
-      if(!invSrb)
-        continue;
-      for(const auto& aux : m_auxiliarySSBOs)
-      {
-        if(!aux.persistent || aux.binding < 0 || aux.prev_binding < 0)
-          continue;
-        score::gfx::replaceBuffer(*invSrb, aux.prev_binding, aux.prev_buffer);
-        score::gfx::replaceBuffer(*invSrb, aux.binding, aux.buffer);
-      }
-    }
+    });
   }
 
   // The vertex fallback buffers are bound PerInstance step_rate=1,
@@ -4608,18 +3457,7 @@ void RenderedRawRasterPipelineNode::release(RenderList& r)
 
 void RenderedRawRasterPipelineNode::bindAuxTexturesInit(RenderList& renderer)
 {
-  m_auxTextureBindings.clear();
-  const auto& desc = n.descriptor();
-
-  // initInputSamplers walks n.input[] and pushes one sampler per Types::Image
-  // port, plus a depth sampler when the port has SamplableDepth.
-  // walk_descriptor_inputs supplies the canonical sampler delta per input, so
-  // each image-like INPUT lands on its matching slot.
-  walk_descriptor_inputs(
-      desc, [&](const isf::input& inp, const port_counts& cur, const port_counts& delta) {
-        if(delta.samplers > 0)
-          m_auxTextureBindings.push_back({cur.samplers, inp.name});
-      });
+  m_tex.initGeometryBindings(n.descriptor());
 
   // Seed initial texture pointers from whatever geometry was already
   // published at init() time (typically none — the real lookup happens
@@ -4630,39 +3468,7 @@ void RenderedRawRasterPipelineNode::bindAuxTexturesInit(RenderList& renderer)
 QRhiTexture*
 RenderedRawRasterPipelineNode::portTexture(RenderList& renderer, int sampler_idx) const
 {
-  // Same sampler numbering as updateInputTexture, same texture choice as
-  // initInputSamplers.
-  int idx = 0;
-  for(auto* p : node.input)
-  {
-    if(p->type != Types::Image)
-      continue;
-    if(idx == sampler_idx)
-    {
-      QRhiTexture* tex = nullptr;
-      if((p->flags & Flag::GrabsFromSource) == Flag::GrabsFromSource)
-      {
-        for(auto* edge : p->edges)
-        {
-          auto it = edge->source->node->renderedNodes.find(&renderer);
-          if(it != edge->source->node->renderedNodes.end())
-          {
-            tex = it->second->textureForOutput(*edge->source);
-            break;
-          }
-        }
-      }
-      else
-      {
-        tex = renderer.renderTargetForInputPort(*p).texture;
-      }
-      return tex ? tex : &renderer.emptyTextureFor(*p);
-    }
-    idx++;
-    if((p->flags & Flag::SamplableDepth) == Flag::SamplableDepth)
-      idx++;
-  }
-  return &renderer.emptyTexture();
+  return RawPipelineInputTextures::portTexture(renderer, node, sampler_idx);
 }
 
 bool RenderedRawRasterPipelineNode::rebindAuxTextures(RenderList& renderer)
@@ -4673,103 +3479,9 @@ bool RenderedRawRasterPipelineNode::rebindAuxTextures(RenderList& renderer)
             ? &geometry.meshes->meshes[0]
             : nullptr;
 
-  // Path A: texture overrides on input-port-backed samplers -- an INPUTS image
-  // whose name matches a geometry aux texture gets its sampler's texture
-  // swapped. When the geometry also publishes a sampler_handle, swap that too:
-  // that is how ScenePreprocessor's per-bucket samplers take effect.
-  for(auto& b : m_auxTextureBindings)
-  {
-    if(b.sampler_idx < 0 || b.sampler_idx >= (int)m_inputSamplers.size())
-      continue;
-    const auto* aux = mesh ? mesh->find_auxiliary_texture(b.name) : nullptr;
-    auto* tex = aux ? static_cast<QRhiTexture*>(aux->native_handle) : nullptr;
-    auto& slot = m_inputSamplers[b.sampler_idx];
-    if(aux && !b.aliasWarned && isDeprecatedSceneTextureAlias(b.name))
-    {
-      // The Scene Preprocessor still publishes its texture pool under the
-      // per-channel aliases saved shaders declare (shader board P32).
-      b.aliasWarned = true;
-      qWarning().noquote()
-          << QStringLiteral(
-                 "Raw raster: input \"%1\" is a deprecated name of the Scene "
-                 "Preprocessor's texture pool; use materialArray<k> / "
-                 "materialDyn<s>.")
-                 .arg(QString::fromStdString(b.name));
-    }
-    if(!tex)
-    {
-      // The geometry no longer publishes it, and its producer may already have
-      // released it (a disconnected Cubemap Loader): hand the slot back to the
-      // port, unless updateInputTexture already has, and drop the override
-      // sampler that came with it.
-      if(b.applied)
-      {
-        if(slot.texture == b.applied)
-        {
-          score::gfx::retargetSampler(slot, portTexture(renderer, b.sampler_idx));
-          changed = true;
-        }
-        b.applied = nullptr;
-        if(b.sampler_idx < (int)m_inputSamplerOverrides.size()
-           && m_inputSamplerOverrides[b.sampler_idx])
-        {
-          m_inputSamplerOverrides[b.sampler_idx] = nullptr;
-          changed = true;
-        }
-      }
-      continue;
-    }
-    b.applied = tex;
-    if(score::gfx::retargetSampler(slot, tex))
-    {
-      changed = true;
-    }
-    // The override is non-owning: the bucket in GpuResourceRegistry owns the
-    // QRhiSampler. Kept in the parallel m_inputSamplerOverrides so
-    // m_inputSamplers still holds the sampler release() deletes.
-    if((int)m_inputSamplerOverrides.size() <= b.sampler_idx)
-      m_inputSamplerOverrides.resize(b.sampler_idx + 1, nullptr);
-    auto* smp = aux->sampler_handle
-                    ? static_cast<QRhiSampler*>(aux->sampler_handle)
-                    : nullptr;
-    if(m_inputSamplerOverrides[b.sampler_idx] != smp)
-    {
-      m_inputSamplerOverrides[b.sampler_idx] = smp;
-      changed = true;
-    }
-  }
-
-  // Path B: top-level AUXILIARY textures (no input port). Resolve each
-  // entry against the geometry's auxiliary_textures by name; fall back
-  // to the shape-matched placeholder when nothing matches so we never
-  // keep a stale upstream handle (protects against UAFs when a producer
-  // disconnects or frees its texture).
-  if(!mesh)
-    return changed;
-  bool auxTexChanged = false;
-  for(auto& ats : m_auxTextureSamplers)
-  {
-    const auto* aux = mesh->find_auxiliary_texture(ats.name);
-    if(!ats.is_storage && ats.sampler && !ats.declares_compare)
-    {
-      auto* smp = aux ? static_cast<QRhiSampler*>(aux->sampler_handle) : nullptr;
-      if(smp != ats.sampler_override)
-      {
-        ats.sampler_override = smp;
-        m_auxSamplerChanged = true;
-        changed = true;
-      }
-    }
-    auto* tex = aux ? static_cast<QRhiTexture*>(aux->native_handle) : nullptr;
-    if(!tex)
-      tex = ats.placeholder; // revert to empty of the right kind
-    if(!tex || tex == ats.texture)
-      continue;
-    ats.texture = tex;
-    if(ats.sampler && ats.mips_follow_texture)
-      score::gfx::followTextureMips(*ats.sampler, *tex);
-    auxTexChanged = true;
-  }
+  const auto rebound = m_tex.rebindFromGeometry(renderer, node, mesh);
+  changed = rebound.changed;
+  const bool auxTexChanged = rebound.auxTexturesChanged;
   if(auxTexChanged)
   {
     // One destroy+setBindings+create per pass however many aux handles changed:
@@ -4780,16 +3492,16 @@ bool RenderedRawRasterPipelineNode::rebindAuxTextures(RenderList& renderer)
         return;
       std::vector<QRhiShaderResourceBinding> tmp;
       tmp.assign(srb->cbeginBindings(), srb->cendBindings());
-      for(std::size_t i = 0; i < m_auxTextureSamplers.size(); ++i)
+      for(std::size_t i = 0; i < m_tex.auxTextureSamplers.size(); ++i)
       {
-        const auto& ats = m_auxTextureSamplers[i];
+        const auto& ats = m_tex.auxTextureSamplers[i];
         if(!ats.texture)
           continue;
         // A ladder rung lives at element ladder_index of the owning rung's
         // array binding; only the owner knows the slot, so walk back to it.
         if(ats.in_ladder())
         {
-          const auto& owner = m_auxTextureSamplers[i - (std::size_t)ats.ladder_index];
+          const auto& owner = m_tex.auxTextureSamplers[i - (std::size_t)ats.ladder_index];
           if(owner.binding < 0)
             continue;
           score::gfx::replaceTextureElement(
@@ -4804,14 +3516,11 @@ bool RenderedRawRasterPipelineNode::rebindAuxTextures(RenderList& renderer)
       srb->setBindings(tmp.begin(), tmp.end());
       srb->create();
     };
-    for(auto& [e, pass] : m_passes)
-      rebuildSrb(pass.p.srb);
-    // Per-invocation SRB pool (PerMip / PerCubeFace / Manual): clones of
-    // pass.p.srb taken at construction. Invocation 0 renders through
-    // pass.p.srb, so without this mirror invocations 1..N-1 keep sampling the
-    // stale handle.
-    for(auto* invSrb : m_perInvocationSRBs)
-      rebuildSrb(invSrb);
+    // The per-invocation SRB pool (PerMip / PerCubeFace / Manual) holds
+    // clones of pass.p.srb taken at construction. Invocation 0 renders through
+    // pass.p.srb, so left out, invocations 1..N-1 keep sampling the stale
+    // handle.
+    forEachSrb([&](QRhiShaderResourceBindings& srb) { rebuildSrb(&srb); });
     changed = true;
   }
 
@@ -5039,40 +3748,9 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
   // have a single slot, so aliasing one buffer collapses PASSINDEX to the
   // last-written value. SRB i clones the main SRB with the process-UBO binding
   // swapped to UBO i.
-  const int needed_extra = std::max(0, invocationCount - 1);
-  while((int)m_perInvocationUBOs.size() < needed_extra)
-  {
-    const int k = (int)m_perInvocationUBOs.size() + 1;
-
-    auto* ubo = rhi.newBuffer(
-        QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(ProcessUBO));
-    ubo->setName(
-        ("RRPNode::MRT::perInvocationUBO::" + std::to_string(k)).c_str());
-    ubo->create();
-    m_perInvocationUBOs.push_back(ubo);
-
-    // Clone the main SRB's bindings and swap binding=1, the process UBO per ISF
-    // convention, to the new buffer. The main pass's SRB defines the layout;
-    // the clones are structurally identical and stay pipeline-compatible.
-    std::vector<QRhiShaderResourceBinding> tmp;
-    if(pass.p.srb)
-      tmp.assign(pass.p.srb->cbeginBindings(), pass.p.srb->cendBindings());
-    for(auto& b : tmp)
-    {
-      auto* d = reinterpret_cast<QRhiShaderResourceBinding::Data*>(&b);
-      if(d->type == QRhiShaderResourceBinding::Type::UniformBuffer
-         && d->binding == 1)
-      {
-        d->u.ubuf.buf = ubo;
-      }
-    }
-    auto* srb = rhi.newShaderResourceBindings();
-    srb->setName(
-        ("RRPNode::MRT::perInvocationSRB::" + std::to_string(k)).c_str());
-    srb->setBindings(tmp.begin(), tmp.end());
-    srb->create();
-    m_perInvocationSRBs.push_back(srb);
-  }
+  m_invocations.grow(
+      rhi, invocationCount, pass.p.srb, "RRPNode::MRT::perInvocationUBO::",
+      "RRPNode::MRT::perInvocationSRB::");
   for(int i = 0; i < invocationCount; ++i)
   {
     // Stamp the per-invocation index into ProcessUBO. For PerMip this
@@ -5080,10 +3758,8 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
     // Each invocation writes to ITS OWN UBO (one allocated per slot
     // above) so Dynamic-UBO single-slot-per-frame doesn't collapse
     // every draw to the last-uploaded value.
-    QRhiBuffer* invUBO
-        = (i == 0) ? pass.processUBO : m_perInvocationUBOs[i - 1];
-    QRhiShaderResourceBindings* invSRB
-        = (i == 0) ? pass.p.srb : m_perInvocationSRBs[i - 1];
+    QRhiBuffer* invUBO = m_invocations.ubo(i, pass.processUBO);
+    QRhiShaderResourceBindings* invSRB = m_invocations.srb(i, pass.p.srb);
 
     auto* invBatch = (i == 0 && updateBatch)
                          ? updateBatch
@@ -5096,20 +3772,7 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
                           ? std::max(1, m_perMipViews)
                           : 1;
     const int mipLevel = i / views;
-    if(m_executionMode == ExecutionMode::PerMip)
-    {
-      this->n.standardUBO.passIndex = mipLevel;
-      this->n.standardUBO.viewIndex = i % views;
-    }
-    else
-    {
-      this->n.standardUBO.passIndex = i;
-      this->n.standardUBO.viewIndex
-          = (m_executionMode == ExecutionMode::PerCubeFace
-             || m_executionMode == ExecutionMode::PerLayer)
-                ? i
-                : 0;
-    }
+    stampRawPipelineInvocation(this->n.standardUBO, m_executionMode, i, views);
     invBatch->updateDynamicBuffer(
         invUBO, 0, sizeof(ProcessUBO), &this->n.standardUBO);
     if(i == 0)
@@ -5291,7 +3954,7 @@ void RenderedRawRasterPipelineNode::runRenderPass(
     cb.setViewport(QRhiViewport(
         0, 0, tex->pixelSize().width(), tex->pixelSize().height()));
 
-    m_blitMesh->draw(this->m_blitMeshbufs, cb);
+    m_blit.draw(cb);
     return;
   }
 
@@ -5384,7 +4047,7 @@ bool RenderedRawRasterPipelineNode::followsRenderSize() const noexcept
 
 void RenderedRawRasterPipelineNode::process(int32_t port, const ossia::transform3d& v)
 {
-  m_modelTransform = v;
+  m_uniforms.modelTransform = v;
 }
 
 QRhiGraphicsPipeline*
@@ -5623,207 +4286,40 @@ std::optional<uint32_t> RenderedRawRasterPipelineNode::declaredInstanceCount() c
   return std::nullopt;
 }
 
-// Generic integer-expression evaluator, shared by EXECUTION_MODEL=MANUAL
-// (COUNT) and OUTPUTS.WIDTH / HEIGHT, with a pure-integer fast path for the
-// common literal case. The variable surface matches CSF dispatch expressions:
-// $WIDTH / $HEIGHT / $DEPTH / $LAYERS of the first input image, unsuffixed and
-// per-name, plus scalar input values as $<inputName>; '$' rewrites to 'var_'.
+// The node's side of the expression evaluator (RawPipelineExpressions.hpp):
+// its ports, its input samplers, and the live byte size of its buffers.
+RawPipelineExpressionInputs RenderedRawRasterPipelineNode::expressionInputs() const
+{
+  return RawPipelineExpressionInputs{
+      .descriptor = n.descriptor(),
+      .inputs = n.input,
+      // Port 0 is the Geometry input.
+      .firstPorts = port_counts{1, 0, 0},
+      .inputSamplers = m_tex.inputSamplers,
+      .bufferByteSize = [this](std::string_view name) -> int64_t {
+        for(const auto& aux : m_aux.buffers)
+          if(aux.name == name)
+            return aux.size;
+        for(const auto& s : m_storage.ssbos)
+          if(s.name == name && s.buffer && s.buffer != m_storage.sentinelBuffer)
+            return !s.owned && s.size > 0 ? s.size : (int64_t)s.buffer->size();
+        for(const auto& u : m_storage.ubos)
+          if(u.name == name && u.buffer && !u.owned
+             && u.buffer != m_storage.sentinelUniformBuffer)
+            return (int64_t)u.buffer->size();
+        return 0;
+      },
+      .context = "RawRaster:",
+      .cache = &m_expressionCache};
+}
+
 int RenderedRawRasterPipelineNode::resolveIntExpression(
     const std::string& expr, int fallback) const
 {
+  // Most declarations leave the expression out: skip building the inputs.
   if(expr.empty())
     return fallback;
-
-  // Pure-integer fast path — std::stoi would otherwise silently accept
-  // "6 * $x" as 6 (ignoring the variable reference entirely).
-  {
-    std::size_t i = 0;
-    while(i < expr.size() && std::isspace((unsigned char)expr[i]))
-      ++i;
-    const std::size_t first_digit = i;
-    while(i < expr.size() && std::isdigit((unsigned char)expr[i]))
-      ++i;
-    const std::size_t last_digit = i;
-    while(i < expr.size() && std::isspace((unsigned char)expr[i]))
-      ++i;
-    if(first_digit < last_digit && i == expr.size())
-    {
-      try
-      {
-        return std::max(1, std::stoi(expr));
-      }
-      catch(...)
-      {
-      }
-    }
-  }
-
-  ossia::math_expression e;
-  ossia::small_pod_vector<double, 16> data;
-  // ossia::math_expression::add_constant stores a double& into `data`, so the
-  // reserve must cover every emplace_back below: a realloc past capacity
-  // dangles every previously registered reference. Upper bound: up to 4 doubles
-  // per image input plus 4 one-time, 1 per scalar input, and 2 per INPUTS
-  // storage/uniform and per top-level AUXILIARY. 6*inputs covers the inputs and
-  // the fixed 16 absorbs the one-time set.
-  {
-    const auto& desc0 = n.descriptor();
-    data.reserve(16 + 6 * desc0.inputs.size() + 2 * desc0.auxiliary.size());
-  }
-
-  auto register_size = [&](const std::string& name, QRhiTexture* tex,
-                           bool& first) {
-    QSize px = tex ? tex->pixelSize() : QSize{1280, 720};
-    int depth = 1, layers = 1;
-    if(tex)
-    {
-      if((int)(tex->flags() & QRhiTexture::ThreeDimensional))
-        depth = std::max(1, tex->depth());
-      if((int)(tex->flags() & QRhiTexture::TextureArray))
-        layers = std::max(1, tex->arraySize());
-    }
-    if(px.width() <= 0)
-      px.setWidth(1280);
-    if(px.height() <= 0)
-      px.setHeight(720);
-    e.add_constant("var_WIDTH_" + name, data.emplace_back(px.width()));
-    e.add_constant("var_HEIGHT_" + name, data.emplace_back(px.height()));
-    e.add_constant("var_DEPTH_" + name, data.emplace_back(depth));
-    e.add_constant("var_LAYERS_" + name, data.emplace_back(layers));
-    if(first)
-    {
-      e.add_constant("var_WIDTH", data.emplace_back(px.width()));
-      e.add_constant("var_HEIGHT", data.emplace_back(px.height()));
-      e.add_constant("var_DEPTH", data.emplace_back(depth));
-      e.add_constant("var_LAYERS", data.emplace_back(layers));
-      first = false;
-    }
-  };
-
-  // Walk the descriptor's image-style inputs in declared order so the
-  // first one supplies the unsuffixed $WIDTH / $HEIGHT family, matching
-  // CSF's `registerCommonExpressionVariables` semantics. Scalar inputs mirror
-  // the $<inputName> surface from their live port values. Ports and sampler
-  // slots are not one per input: port 0 is the Geometry input, and an input
-  // may own none or several, so both come from the canonical walker.
-  bool first_image = true;
-  walk_descriptor_inputs(
-      n.descriptor(), port_counts{1, 0, 0},
-      [&](const isf::input& inp, const port_counts& cur, const port_counts&) {
-    if(ossia::get_if<isf::texture_input>(&inp.data)
-       || ossia::get_if<isf::image_input>(&inp.data))
-    {
-      QRhiTexture* t = nullptr;
-      if(cur.samplers < (int)m_inputSamplers.size())
-        t = m_inputSamplers[cur.samplers].texture;
-      register_size(inp.name, t, first_image);
-      return;
-    }
-    auto port = cur.inlets < (int)n.input.size() ? n.input[cur.inlets] : nullptr;
-    if(!port || !port->value)
-      return;
-    if(ossia::get_if<isf::float_input>(&inp.data))
-      e.add_constant("var_" + inp.name, data.emplace_back(*(float*)port->value));
-    else if(ossia::get_if<isf::long_input>(&inp.data))
-      e.add_constant("var_" + inp.name, data.emplace_back(*(int*)port->value));
-  });
-
-  // Register $COUNT_<bufferName> / $BYTESIZE_<bufferName> for every SSBO and UBO
-  // the pipeline binds. Same semantics as CSF: COUNT is the flexible array's
-  // element count, or 1 for UBOs and fixed-layout SSBOs; BYTESIZE is the raw
-  // byte size. Lets OUTPUTS.WIDTH / HEIGHT and MANUAL-count expressions size
-  // themselves against upstream buffer extents by name.
-  //
-  // Live sizes come from m_auxiliarySSBOs, layout from the descriptor,
-  // cross-referenced by name.
-  {
-    ossia::hash_set<std::string> registered;
-    const auto& desc = n.descriptor();
-
-    // Find the live byte size for a given aux name. Falls back to 0 if
-    // the binding isn't yet live (first frame, unbound edge, etc.) —
-    // count then resolves to 1, which is the zero-copy-safe default.
-    auto find_aux_size = [&](const std::string& name) -> int64_t {
-      for(const auto& aux : m_auxiliarySSBOs)
-        if(aux.name == name)
-          return aux.size;
-      for(const auto& s : m_storage.ssbos)
-        if(s.name == name && s.buffer && s.buffer != m_storage.sentinelBuffer)
-          return !s.owned && s.size > 0 ? s.size : (int64_t)s.buffer->size();
-      for(const auto& u : m_storage.ubos)
-        if(u.name == name && u.buffer && !u.owned
-           && u.buffer != m_storage.sentinelUniformBuffer)
-          return (int64_t)u.buffer->size();
-      return 0;
-    };
-
-    // Register a buffer whose storage-side layout is available. SSBOs
-    // use the layout to derive element stride (fixed part + flexible-
-    // array element), UBOs skip the layout lookup since they're always
-    // one struct instance with $COUNT = 1.
-    auto register_ssbo
-        = [&](const std::string& name, int64_t byte_size,
-              std::span<const isf::storage_input::layout_field> layout) {
-      if(name.empty() || registered.contains(name))
-        return;
-      int64_t element_count = 1;
-      const int64_t fixed_part
-          = score::gfx::calculateStorageBufferSize(layout, 0, desc);
-      const int64_t with_one
-          = score::gfx::calculateStorageBufferSize(layout, 1, desc);
-      const int64_t stride = with_one - fixed_part;
-      if(stride > 0 && byte_size > fixed_part)
-        element_count = (byte_size - fixed_part) / stride;
-      if(element_count < 1)
-        element_count = 1;
-      e.add_constant(
-          "var_COUNT_" + name, data.emplace_back((double)element_count));
-      e.add_constant(
-          "var_BYTESIZE_" + name, data.emplace_back((double)byte_size));
-      registered.insert(name);
-    };
-
-    auto register_ubo
-        = [&](const std::string& name, int64_t byte_size) {
-      if(name.empty() || registered.contains(name))
-        return;
-      e.add_constant("var_COUNT_" + name, data.emplace_back(1.0));
-      e.add_constant(
-          "var_BYTESIZE_" + name, data.emplace_back((double)byte_size));
-      registered.insert(name);
-    };
-
-    // INPUTS storage_input / uniform_input
-    for(const auto& inp : desc.inputs)
-    {
-      if(auto* s = ossia::get_if<isf::storage_input>(&inp.data))
-        register_ssbo(inp.name, find_aux_size(inp.name), s->layout);
-      else if(ossia::get_if<isf::uniform_input>(&inp.data))
-        register_ubo(inp.name, find_aux_size(inp.name));
-    }
-
-    // Top-level AUXILIARY entries (declared at descriptor root).
-    for(const auto& aux : desc.auxiliary)
-    {
-      if(aux.is_uniform)
-        register_ubo(aux.name, find_aux_size(aux.name));
-      else
-        register_ssbo(aux.name, find_aux_size(aux.name), aux.layout);
-    }
-  }
-
-  std::string eval_expr = expr;
-  boost::algorithm::replace_all(eval_expr, "$", "var_");
-  e.register_symbol_table();
-  if(e.set_expression(eval_expr))
-    if(const double v = e.value(); is_texture_dimension(v))
-      return int(v);
-    else
-      return 1;
-
-  qWarning() << "RawRaster: integer expression failed:"
-             << e.error().c_str() << eval_expr.c_str();
-  return fallback;
+  return resolveRawPipelineIntExpression(expressionInputs(), expr, fallback);
 }
 
 static std::optional<ossia::geometry> expandPrimitives(const ossia::geometry& g)
@@ -6012,39 +4508,17 @@ const ossia::geometry_spec& RenderedRawRasterPipelineNode::drawGeometry()
 
 QSize RenderedRawRasterPipelineNode::declaredOutputSize() const
 {
-  // First non-zero explicit WIDTH/HEIGHT wins. Depth outputs participate
-  // too: shadow_cascades.frag (depth-only, no colour outputs at all)
-  // declares the shadow-map resolution on its depth output, and we want
-  // that to drive the RT size rather than falling through to renderSize.
-  for(const auto& out : n.descriptor().outputs)
-  {
-    const int w = out.width_expression.empty()
-                      ? out.width
-                      : resolveIntExpression(out.width_expression, 0);
-    const int h = out.height_expression.empty()
-                      ? out.height
-                      : resolveIntExpression(out.height_expression, 0);
-    if(w > 0 && h > 0)
-      return QSize(w, h);
-  }
-  return {};
+  return rawPipelineDeclaredOutputSize(expressionInputs());
 }
 
 bool RenderedRawRasterPipelineNode::outputSizeReadsBufferSizes() const noexcept
 {
-  auto reads = [](const std::string& e) {
-    return e.find("$COUNT_") != std::string::npos
-           || e.find("$BYTESIZE_") != std::string::npos;
-  };
-  return std::any_of(
-      n.descriptor().outputs.begin(), n.descriptor().outputs.end(),
-      [&](const auto& o) { return reads(o.width_expression) || reads(o.height_expression); });
+  return rawPipelineOutputSizeReadsBufferSizes(n.descriptor());
 }
 
 int RenderedRawRasterPipelineNode::resolveManualInvocationCount() const
 {
-  return resolveIntExpression(
-      n.descriptor().execution_model.count_expression, 1);
+  return rawPipelineManualInvocationCount(expressionInputs());
 }
 
 }

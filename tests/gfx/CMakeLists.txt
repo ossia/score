@@ -612,6 +612,9 @@ score_add_gfx_test(buffer_adoption_lifetime GfxBufferAdoptionLifetime.cpp)
 score_add_gfx_test(retired_address_reuse GfxRetiredAddressReuse.cpp)
 score_add_gfx_test(raw_raster_buffer_input GfxRawRasterBufferInput.cpp)
 score_add_gfx_test(raw_raster_aux_count GfxRawRasterAuxCount.cpp)
+# A raw raster's PERSISTENT AUXILIARY ping-pong pair: one exchange per frame on
+# the single-target, multi-target and MANUAL paths, and with two outgoing edges.
+score_add_gfx_test(raw_raster_persistent_aux GfxRawRasterPersistentAux.cpp)
 score_add_gfx_test(depth_sampler   GfxDepthSampler.cpp)
 score_add_gfx_test(storage_visibility GfxStorageVisibility.cpp)
 score_add_gfx_test(multiview       GfxMultiview.cpp)
