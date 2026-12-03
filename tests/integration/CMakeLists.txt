@@ -2105,7 +2105,19 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_media AND TARGET score_p
       "${_albb_src}/PrimitiveCloud/SplatBinary.cpp"
       "${_albb_src}/PrimitiveCloud/SpzCodec.cpp"
       "${_albb_src}/PrimitiveCloud/SceneFromCloud.cpp"
-      "${_albb_src}/PrimitiveCloud/FormatOverride.cpp")
+      "${_albb_src}/PrimitiveCloud/FormatOverride.cpp"
+      "${_albb_src}/Vdb/Blosc.cpp" "${_albb_src}/Vdb/VdbReader.cpp"
+      "${_albb_src}/Vdb/NanoVdb.cpp" "${_albb_src}/Vdb/SceneFromVolume.cpp")
+  # The volume readers the Asset Loader calls: NanoVDB's headers, and zlib.
+  set_source_files_properties(
+      "${_albb_src}/Vdb/NanoVdb.cpp" "${_albb_src}/Vdb/SceneFromVolume.cpp" "${_albb_src}/Vdb/VdbReader.cpp"
+      PROPERTIES INCLUDE_DIRECTORIES "${3RDPARTY_FOLDER}/nanovdb")
+  find_package(ZLIB QUIET)
+  if(TARGET ZLIB::ZLIB)
+    list(APPEND _albb_libs ZLIB::ZLIB)
+  elseif(TARGET zlib)
+    list(APPEND _albb_libs zlib)
+  endif()
   score_add_test(test_integration_asset_loader_binary_bytes
     SOURCES AssetLoaderBinaryBytes.cpp ${_albb_hidden}
     APP
@@ -2115,6 +2127,20 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_media AND TARGET score_p
   target_include_directories(test_integration_asset_loader_binary_bytes SYSTEM PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vcglib"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen")
+
+  # The Asset Loader with a volume file: parsed on its worker, the scene it
+  # publishes once the result is in.
+  score_add_test(test_threedim_asset_loader_volume
+    SOURCES "${SCORE_ROOT_SOURCE_DIR}/tests/threedim/AssetLoaderVolume.cpp" ${_albb_hidden}
+    APP
+    PLUGINS score_plugin_scenario score_plugin_media score_plugin_avnd
+            score_plugin_threedim score_plugin_gfx score_lib_process
+    LIBS ${_albb_libs} "${QT_PREFIX}::Gui")
+  target_include_directories(test_threedim_asset_loader_volume SYSTEM PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vcglib"
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen")
+  target_compile_definitions(test_threedim_asset_loader_volume PRIVATE
+    THREEDIM_TEST_DIR="${SCORE_ROOT_SOURCE_DIR}/tests/threedim")
 endif()
 
 # Score.setValue against the kind of port it lands on (Bool/Int/VecN coercion,
