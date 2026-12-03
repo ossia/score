@@ -28,4 +28,12 @@ void ProcessExecutorComponent::on_shaderChanged()
   ISFExecutorComponent::on_shaderChanged(
       static_cast<RaytracePipeline::Model&>(process()).processedProgram());
 }
+
+void ProcessExecutorComponent::on_refused(const QString& why)
+{
+  ISFExecutorComponent::on_refused(why);
+  // For the open editor
+  if(!why.isEmpty())
+    static_cast<RaytracePipeline::Model&>(process()).errorMessage(0, why);
+}
 }

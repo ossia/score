@@ -7,6 +7,20 @@ namespace score::gfx
 /**
  * @brief Renderer for a given node.
  */
+/// The buffers of a geometry, as geometryBuffers() finds them.
+struct GeometryBuffers
+{
+  /// Of the GPU buffers the meshes are in and of how many elements they draw:
+  /// another value when one was replaced under the same mesh_list.
+  uint64_t identity{};
+  /// Bytes the geometry carries on the CPU are marked as changed.
+  bool cpuDirty{};
+};
+/// A mark on a buffer says that it may have changed, for as long as its
+/// producer leaves it on: this tells whether it was replaced. Allocates
+/// nothing.
+GeometryBuffers geometryBuffers(const ossia::geometry_spec& spec) noexcept;
+
 class SCORE_PLUGIN_GFX_EXPORT NodeRenderer
 {
 public:
@@ -68,6 +82,14 @@ public:
     (void)edge;
     return false;
   }
+
+  //! For a consumer that keeps what it made from this renderer's picture
+  //! ("RUN_ONCE" passes): moves when the picture is another one, also when it
+  //! is drawn in the same texture. Stays at 0 for a renderer that cannot tell.
+  virtual uint64_t pictureVersion() const noexcept { return 0; }
+
+  //! The pictureVersion() of all that is connected to the image inputs.
+  uint64_t inputPictureVersions(const RenderList& renderer) const noexcept;
 
   //! The depth compare this renderer's pipeline was built with.
   virtual QRhiGraphicsPipeline::CompareOp depthCompare() const noexcept

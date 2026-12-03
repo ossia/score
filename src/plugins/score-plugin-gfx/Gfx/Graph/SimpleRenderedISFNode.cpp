@@ -100,8 +100,44 @@ SimpleRenderedISFNode::SimpleRenderedISFNode(const ISFNode& node) noexcept
 {
 }
 
+bool SimpleRenderedISFNode::renderPassUnchanged(const Edge& edge) const noexcept
+{
+  (void)edge;
+  return n.descriptor().run_once && !m_hasMRT && m_runOnceFrames >= 3;
+}
+
+void SimpleRenderedISFNode::followRunOnceInputs(const RenderList& renderer)
+{
+  uint64_t seen = 0xcbf29ce484222325ull;
+  const auto mix = [&seen](uint64_t v) { seen = (seen ^ v) * 0x100000001b3ull; };
+  const auto mixBuffer = [&](const auto& b) {
+    if(!b.from_port || !b.buffer)
+      return;
+    mix(uint64_t(reinterpret_cast<uintptr_t>(b.buffer)));
+    mix(uint64_t(b.offset));
+    mix(uint64_t(b.size));
+    mix(RenderList::bufferContentVersion(b.buffer));
+  };
+  // What the shader may write itself would start it again.
+  for(const auto& ssbo : m_storage.ssbos)
+    if(ssbo.access == "read_only")
+      mixBuffer(ssbo);
+  for(const auto& ubo : m_storage.ubos)
+    mixBuffer(ubo);
+  mix(inputPictureVersions(renderer));
+  if(seen != m_runOnceBuffers)
+  {
+    m_runOnceBuffers = seen;
+    m_runOnceFrames = 0;
+  }
+}
+
 void SimpleRenderedISFNode::updateInputTexture(const Port& input, QRhiTexture* tex, QRhiTexture* depthTex)
 {
+  // Another texture, not the same one the render list hands again in every
+  // frame to an input that takes its source's texture as it is.
+  if(m_runOnceInputs.changed(input, tex, depthTex))
+    m_runOnceFrames = 0;
   int sampler_idx = 0;
   for(auto* p : node.input)
   {
@@ -793,6 +829,12 @@ void SimpleRenderedISFNode::releaseState(RenderList& r)
   if(!m_initialized)
     return;
 
+  // "RUN_ONCE": what is built next has not been drawn into.
+  m_runOnceFrames = 0;
+  m_runOnceInputs.clear();
+  m_runOnceMaterialIndex = -1;
+  m_runOnceBuffers = 0;
+
   // Release all remaining passes
   {
     for(auto& texture : n.m_audio_textures)
@@ -909,6 +951,17 @@ void SimpleRenderedISFNode::init(RenderList& renderer, QRhiResourceUpdateBatch& 
 void SimpleRenderedISFNode::update(
     RenderList& renderer, QRhiResourceUpdateBatch& res, Edge* edge)
 {
+  // (Once per frame, whatever the number of edges.)
+  if(n.descriptor().run_once && m_runOnceFrame != renderer.frame)
+  {
+    m_runOnceFrame = renderer.frame;
+    if(n.hasMaterialChanged(m_runOnceMaterialIndex))
+      m_runOnceFrames = 0;
+    else if(m_runOnceFrames < 3)
+      m_runOnceFrames++;
+    if(m_runOnceFrames < 3)
+      m_runOnceRuns++;
+  }
   n.standardUBO.passIndex = 0;
   advanceFrameIndex(n.standardUBO.frameIndex, m_frameIndexFrame, renderer.frame);
   std::copy_n(renderer.currentDate, 4, n.standardUBO.date);
@@ -994,6 +1047,8 @@ void SimpleRenderedISFNode::update(
   {
     bindUpstreamBuffers(renderer, n.input, m_storage, pass.p.srb);
   }
+  if(n.descriptor().run_once)
+    followRunOnceInputs(renderer);
 
   // Update all the process UBOs
   for(auto& [e, pass] : m_passes)
