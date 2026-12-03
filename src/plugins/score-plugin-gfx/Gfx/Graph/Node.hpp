@@ -3,6 +3,7 @@
 #include <Gfx/Graph/CommonUBOs.hpp>
 #include <Gfx/Graph/Mesh.hpp>
 #include <Gfx/Graph/RenderState.hpp>
+#include <Gfx/Graph/SceneTlasRequest.hpp>
 #include <Gfx/Graph/Uniforms.hpp>
 #include <Gfx/Graph/Utils.hpp>
 
@@ -209,6 +210,20 @@ public:
   bool requiresDepth{};
 
   /**
+   * @brief What this node needs of a Scene Preprocessor upstream of its
+   * geometry input in order to trace rays; none for most nodes.
+   *
+   * A preprocessor builds acceleration structures only when a node
+   * downstream of it has one (SceneTlasRequest.hpp). Set when the node is
+   * created, or when its shader changes, on the thread that edits the graph.
+   */
+  const std::optional<SceneTlasRequest>& sceneTlasRequest() const noexcept
+  {
+    return m_sceneTlasRequest;
+  }
+  void setSceneTlasRequest(std::optional<SceneTlasRequest> request);
+
+  /**
    * @brief Whether a given port has a user-specified render target size.
    *
    * Returns true only if the user explicitly set a size via render_target_spec.
@@ -257,6 +272,9 @@ public:
   std::optional<RenderTargetSpecs> firstInputRenderTargetSpecs() const noexcept;
 
   void process(int32_t port, const ossia::render_target_spec& v);
+
+private:
+  std::optional<SceneTlasRequest> m_sceneTlasRequest;
 };
 
 /**

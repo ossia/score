@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 class QMatrix4x4;
 class QRhi;
@@ -246,6 +247,12 @@ public:
   QRhiComputePipeline* m_bakePipeline{};
   bool m_bakeSrbDirty{true};
   bool m_warnedBakeFallback{};
+  // What the last bake read: its parameters, and the content version of each
+  // source (RenderList::bufferContentVersion). The compute pass runs again
+  // only when one of them moved; a source nothing is known about is baked in
+  // every frame.
+  std::vector<char> m_bakedParams;
+  uint64_t m_bakedSources[BakeSourceCount]{};
 };
 
 }

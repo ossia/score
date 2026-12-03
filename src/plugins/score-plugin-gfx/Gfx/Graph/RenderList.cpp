@@ -2,6 +2,7 @@
 #include <atomic>
 #include <ossia/detail/flat_map.hpp>
 #include <mutex>
+#include <Gfx/Graph/BufferWriteSerial.hpp>
 #include <Gfx/Graph/CustomMesh.hpp>
 #include <Gfx/Graph/GpuResourceRegistry.hpp>
 #include <Gfx/Graph/Mesh.hpp>
@@ -12,7 +13,16 @@
 #include <Gfx/Graph/PreviewTap.hpp>
 #include <Gfx/Graph/RenderList.hpp>
 
+#include <cctype>
+#include <cstdlib>
+#include <string>
+#include <typeinfo>
+#include <unordered_map>
+
 #include <Gfx/Graph/RhiIndirectCompat.hpp>
+#include <Gfx/Graph/rt/RtGpuProfile.hpp>
+#include <Gfx/Graph/rt/RtRenderList.hpp>
+#include <Gfx/Graph/rt/RtSceneAccel.hpp>
 #include <Gfx/Graph/Utils.hpp>
 #include <Gfx/Graph/VertexFallbackPool.hpp>
 #include <Gfx/Settings/Model.hpp>
@@ -37,6 +47,47 @@
 
 namespace score::gfx
 {
+#if QT_HAS_VULKAN && defined(SCORE_HAS_VULKAN_RAYTRACING)
+// SCORE_GFX_GPU_PROFILE=N: GPU time of each node's passes (RtGpuProfile,
+// RenderList::m_gpuProfile): a diagnostic that is off unless asked for.
+namespace
+{
+std::string gpuProfileName(const RenderList& list, const NodeRenderer* r)
+{
+  if(!r)
+    return "?";
+  std::string n = typeid(*r).name();
+  // Itanium names: keep the last identifier ("...21RenderedCSFNodeE").
+  if(auto pos = n.find_last_of("0123456789"); pos != std::string::npos)
+  {
+    auto start = pos;
+    while(start > 0 && std::isdigit(static_cast<unsigned char>(n[start - 1])))
+      start--;
+    const int len = std::atoi(n.substr(start, pos - start + 1).c_str());
+    if(len > 0 && pos + 1 + std::size_t(len) <= n.size())
+      n = n.substr(pos + 1, std::size_t(len));
+  }
+  int ordinal = 0;
+  for(const NodeRenderer* o : list.renderers)
+  {
+    if(o == r)
+      break;
+    ordinal++;
+  }
+  return n + " #" + std::to_string(ordinal);
+}
+}
+#define SCORE_GPU_PROFILE_MARK(label)                                            \
+  do                                                                             \
+  {                                                                              \
+    if(RtGpuProfile::requestedPeriod() > 0 && m_rayTracing && m_gpuProfile       \
+       && state.rhi)                                                             \
+      m_gpuProfile->mark(m_rayTracing->dev, *state.rhi, commands, (label));      \
+  } while(0)
+#else
+#define SCORE_GPU_PROFILE_MARK(label) do { } while(0)
+#endif
+
 
 #if defined(RENDERDOC_PROFILING)
 auto renderdoc_api = [] {
@@ -75,6 +126,50 @@ RenderList::RenderList(OutputNode& output, const std::shared_ptr<RenderState>& s
 {
   if(state->rhi)
     m_quirks.populate(*state->rhi);
+}
+
+void RenderList::releaseUnrequestedSceneStructures(bool listIsNew)
+{
+#if QT_HAS_VULKAN && defined(SCORE_HAS_VULKAN_RAYTRACING)
+  if(!m_registry || !m_registry->rtBlasCache())
+    return;
+  if(listIsNew)
+  {
+    for(auto* node : nodes)
+      if(node && node->sceneTlasRequest())
+        return;
+  }
+  else if(m_registry->rtBlasCache()->users > 0)
+  {
+    return;
+  }
+  if(auto* rt = rayTracing())
+    m_registry->rtDropBlasCache(rt->retire);
+#else
+  (void)listIsNew;
+#endif
+}
+
+RenderListRayTracing* RenderList::rayTracing()
+{
+#if QT_HAS_VULKAN && defined(SCORE_HAS_VULKAN_RAYTRACING)
+  if(!m_rayTracingProbed)
+  {
+    m_rayTracingProbed = true;
+    if(state.rhi && state.rhi->backend() == QRhi::Vulkan
+       && state.caps.rayTracing.available)
+    {
+      auto* rt = new RenderListRayTracing{*state.rhi, state.caps.rayTracing};
+      if(rt->dev)
+        m_rayTracing = rt;
+      else
+        delete rt;
+    }
+  }
+  return m_rayTracing;
+#else
+  return nullptr;
+#endif
 }
 
 void RenderList::isolateFollowingPasses() noexcept
@@ -742,6 +837,14 @@ static QRhiTexture* newTextureLike(QRhi& rhi, const QRhiTexture& tex)
   return ret;
 }
 
+// SCORE_GFX_CLEAR_UNWIRED_INPUTS in the environment: the targets of
+// unconnected image inputs are cleared in every frame, as they used to be.
+static bool noSkippedInputClears() noexcept
+{
+  static const bool v = qEnvironmentVariableIsSet("SCORE_GFX_CLEAR_UNWIRED_INPUTS");
+  return v;
+}
+
 static void generateInputMips(
     QRhi& rhi, const TextureRenderTarget& rt, QRhiResourceUpdateBatch*& res)
 {
@@ -946,6 +1049,7 @@ void RenderList::removeInputRenderTarget(const Port* port)
     releaseOwnedTarget(it->second);
     m_inputRenderTargets.erase(it);
   }
+  m_keptInputTargets.erase(port);
 }
 
 TextureRenderTarget RenderList::renderTargetForInputPort(const Port& p) const noexcept
@@ -964,6 +1068,29 @@ void RenderList::release()
     node->release(*this);
   }
 
+#if QT_HAS_VULKAN && defined(SCORE_HAS_VULKAN_RAYTRACING)
+  // What the renderers retired waits for frames that will not come: with the
+  // queue idle nothing submitted refers to it any more.
+  if(m_rayTracing)
+  {
+    if(!m_rayTracing->retire.empty())
+    {
+      if(state.rhi)
+        state.rhi->finish();
+      m_rayTracing->retire.drain(m_rayTracing->dev);
+    }
+    if(m_gpuProfile)
+    {
+      m_gpuProfile->destroy(m_rayTracing->dev);
+      delete m_gpuProfile;
+      m_gpuProfile = nullptr;
+    }
+    delete m_rayTracing;
+    m_rayTracing = nullptr;
+  }
+  m_rayTracingProbed = false;
+#endif
+
   for(auto& [port, rt] : m_inputRenderTargets)
   {
     releaseOwnedTarget(rt);
@@ -975,6 +1102,8 @@ void RenderList::release()
     releaseOwnedTarget(fb.back);
   }
   m_selfFeedbackTargets.clear();
+  m_keptInputTargets.clear();
+  m_clearedInputTargets.clear();
 
   for(auto& [port, tex] : m_selfFeedbackGrabs)
   {
@@ -1103,6 +1232,19 @@ ossia::flat_map<const QRhiBuffer*, RetiredBuffer> g_retired;
 std::atomic_bool g_anyRetired{false};
 ossia::flat_map<const QRhiBuffer*, AdoptedBuffer> g_adopted;
 std::atomic<uint64_t> g_frameSeq{0};
+// Content versions of the buffers whose writers note their writes
+// (RenderList::noteBufferContent). Under g_retiredMutex.
+//
+// Only for the buffers QRhi does not track by itself (BufferWriteSerial.hpp):
+// with a Qt that has QRhiBuffer::writeSerial() on a backend that maintains
+// it, nothing is ever stored here.
+ossia::flat_map<const QRhiBuffer*, uint64_t> g_bufferContent;
+uint64_t g_bufferContentCounter{0};
+// RenderList::setExplicitBufferReports. SCORE_GFX_NO_BUFFER_REPORTS in the
+// environment starts a process with the reports off: a whole test run can then
+// show what QRhi's tracking does by itself.
+std::atomic_bool g_explicitBufferReports{
+    !qEnvironmentVariableIsSet("SCORE_GFX_NO_BUFFER_REPORTS")};
 
 // Under g_retiredMutex. The name is read here, while the object is alive:
 // it is what the liveness warning prints after the object is gone.
@@ -1112,6 +1254,8 @@ void recordRetirement(QRhiBuffer* buf, QRhi* owner = nullptr)
   g_retired.insert_or_assign(
       buf,
       RetiredBuffer{buf->name(), g_frameSeq.load(std::memory_order_relaxed), owner});
+  // Its address may go to another buffer, whose content nobody may note.
+  g_bufferContent.erase(buf);
   g_anyRetired.store(true, std::memory_order_relaxed);
 }
 
@@ -1183,6 +1327,86 @@ void RenderList::noteBufferLive(const QRhiBuffer* buf) noexcept
   // An entry that owns its object holds the address: nothing else lives there.
   if(auto it = g_retired.find(buf); it != g_retired.end() && !it->second.rhi)
     g_retired.erase(it);
+}
+
+void RenderList::noteBufferContent(const QRhiBuffer* buf) noexcept
+{
+  if(!buf || !g_explicitBufferReports.load(std::memory_order_relaxed))
+    return;
+  // QRhi saw the write itself.
+  if(bufferWriteSerial(buf) != 0)
+    return;
+  std::lock_guard lck{g_retiredMutex};
+  g_bufferContent[buf] = ++g_bufferContentCounter;
+}
+
+void RenderList::noteBufferWritten(const QRhiBuffer* buf) noexcept
+{
+  if(!buf || !g_explicitBufferReports.load(std::memory_order_relaxed))
+    return;
+  if(bufferWriteSerial(buf) != 0)
+    return;
+  std::lock_guard lck{g_retiredMutex};
+  if(auto it = g_bufferContent.find(buf); it != g_bufferContent.end())
+    it->second = ++g_bufferContentCounter;
+}
+
+void RenderList::noteNativeBufferWrite(QRhiBuffer* buf) noexcept
+{
+  if(!buf)
+    return;
+  if(bufferWriteSerial(buf) != 0)
+  {
+    noteExternalWriteOf(*buf);
+    return;
+  }
+  std::lock_guard lck{g_retiredMutex};
+  if(auto it = g_bufferContent.find(buf); it != g_bufferContent.end())
+    it->second = ++g_bufferContentCounter;
+}
+
+bool RenderList::bufferWritesTracked(const QRhiBuffer* buf) noexcept
+{
+  return buf && !isRetiringBuffer(buf) && bufferWriteSerial(buf) != 0;
+}
+
+uint64_t RenderList::bufferContentVersion(const QRhiBuffer* buf) noexcept
+{
+  if(!buf)
+    return 0;
+  if constexpr(qrhiHasBufferWriteSerial<>)
+  {
+    // A retired buffer is not read: its object may be gone. Nothing is known
+    // of it any more.
+    if(isRetiringBuffer(buf))
+      return 0;
+    if(const uint64_t serial = bufferWriteSerial(buf))
+      return serial;
+  }
+  std::lock_guard lck{g_retiredMutex};
+  auto it = g_bufferContent.find(buf);
+  return it != g_bufferContent.end() ? it->second : 0;
+}
+
+void RenderList::setExplicitBufferReports(bool enabled) noexcept
+{
+  g_explicitBufferReports = enabled;
+}
+
+void noteBufferContent(const QRhiBuffer* buf) noexcept
+{
+  RenderList::noteBufferContent(buf);
+}
+
+void noteNativeBufferWrite(QRhiBuffer* buf) noexcept
+{
+  RenderList::noteNativeBufferWrite(buf);
+}
+
+void RenderList::forgetBufferContent(const QRhiBuffer* buf) noexcept
+{
+  std::lock_guard lck{g_retiredMutex};
+  g_bufferContent.erase(buf);
 }
 
 void RenderList::adoptBuffer(QRhiBuffer* buf)
@@ -2338,6 +2562,15 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
   if(!dateFromStepClock)
     update_date_for_shaders(this->currentDate);
 
+#if QT_HAS_VULKAN && defined(SCORE_HAS_VULKAN_RAYTRACING)
+  // The QRhi frame this render is recorded in has begun in this slot: the
+  // frame that last used the slot has completed, and what the ray tracing
+  // nodes retired with it can go. `frame` changes on every render.
+  if(m_rayTracing && state.rhi)
+    m_rayTracing->retire.beginFrame(
+        m_rayTracing->dev, state.rhi->currentFrameSlot(), uint64_t(frame));
+#endif
+
   if(renderers.size() <= 1 && !force)
     return;
 
@@ -2409,6 +2642,18 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
   }
 #endif
   m_gpuTimings.tickFrame();
+
+#if QT_HAS_VULKAN && defined(SCORE_HAS_VULKAN_RAYTRACING)
+  if(RtGpuProfile::requestedPeriod() > 0 && m_rayTracing && state.rhi)
+  {
+    if(!m_gpuProfile)
+      m_gpuProfile = new RtGpuProfile;
+    auto& prof = *m_gpuProfile;
+    if(!prof.valid())
+      prof.create(m_rayTracing->dev, state.rhi->resourceLimit(QRhi::FramesInFlight));
+    prof.beginFrame(m_rayTracing->dev, *state.rhi, commands);
+  }
+#endif
 
   // A resized output also moves every inlet whose size follows it.
   bool rt_changed = m_outputTargetsStale;
@@ -2744,6 +2989,7 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
         }
 
         prev_renderer->runInitialPasses(*this, commands, updateBatch, *edge);
+        SCORE_GPU_PROFILE_MARK("initial passes: " + gpuProfileName(*this, prev_renderer));
       }
     }
   };
@@ -2772,8 +3018,29 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
           auto rt = renderer->renderTargetForInput(*input);
           if(!rt)
             rt = renderTargetForInputPort(*input);
+          // The picture a source left in the target is cleared below: a
+          // source wired again draws it again.
+          if(!m_keptInputTargets.empty())
+            m_keptInputTargets.erase(input);
           if(rt)
           {
+            // Nothing draws into the target of an unconnected input: once it
+            // has been cleared (twice, for what a first frame may still do to
+            // it), it stays cleared for as long as it is the same target. Not
+            // for the output's own target, which may be a swapchain's.
+            if(rt.texture && rt.renderTarget && node != &output)
+            {
+              const ClearedInputTarget now{
+                  rt.renderTarget->globalResourceId(), rt.texture->globalResourceId(),
+                  rt.texture->pixelSize(), int(rt.texture->format()),
+                  rt.texture->sampleCount(), 0};
+              auto& cleared = m_clearedInputTargets[input];
+              if(!cleared.same(now))
+                cleared = now;
+              if(cleared.frames >= 2 && !noSkippedInputClears())
+                continue;
+              cleared.frames++;
+            }
             QColor bg = (it + 1 == this->nodes.rend() ? Qt::black : Qt::transparent);
             commands.beginPass(
                 rt.renderTarget, bg,
@@ -2783,6 +3050,7 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
             generateInputMips(*state.rhi, rt, updateBatch);
             commands.endPass(updateBatch);
             updateBatch = nullptr;
+            SCORE_GPU_PROFILE_MARK("clear of an unwired input: " + gpuProfileName(*this, renderer));
 
             if(node != &output)
             {
@@ -2801,6 +3069,8 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
       if(input->type == Types::Image)
       {
         const bool grabs = (input->flags & Flag::GrabsFromSource) == Flag::GrabsFromSource;
+        if(!m_clearedInputTargets.empty())
+          m_clearedInputTargets.erase(input);
 
         prepare_render(input);
 
@@ -2875,6 +3145,53 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
             }
             if(rt)
             {
+              // A target every source of which would draw what it drew a
+              // frame ago ("RUN_ONCE" fragment shaders: a sky nobody moves) is
+              // left as it is, when it is the very target that was drawn
+              // into then, by the same sources. Not the output's own target:
+              // it may be a swapchain's, or one of several buffers shown in
+              // turn, which hold the picture of another frame.
+              bool unchanged = !prevRenderers.empty() && node != &output
+                               && rt.texture && rt.renderTarget
+                               && m_selfFeedbackTargets.find(input)
+                                      == m_selfFeedbackTargets.end();
+              quint64 sources = 0xcbf29ce484222325ull;
+              for(auto [edge, prev_renderer] : prevRenderers)
+              {
+                unchanged = unchanged && prev_renderer->renderPassUnchanged(*edge);
+                sources = (sources ^ quint64(reinterpret_cast<quintptr>(edge)))
+                          * 0x100000001b3ull;
+                sources = (sources ^ quint64(reinterpret_cast<quintptr>(prev_renderer)))
+                          * 0x100000001b3ull;
+              }
+              const KeptInputTarget drawn{
+                  rt.renderTarget ? rt.renderTarget->globalResourceId() : 0,
+                  rt.texture ? rt.texture->globalResourceId() : 0,
+                  rt.texture ? rt.texture->pixelSize() : QSize{}, sources};
+              auto& kept = m_keptInputTargets[input];
+              if(unchanged && kept == drawn)
+              {
+                renderer->inputAboutToFinish(*this, *input, updateBatch);
+                if(updateBatch)
+                {
+                  commands.resourceUpdate(updateBatch);
+                  updateBatch = nullptr;
+                }
+                SCORE_GPU_PROFILE_MARK(
+                    "kept input of " + gpuProfileName(*this, renderer));
+                if(node != &output)
+                {
+                  updateBatch = state.rhi->nextResourceUpdateBatch();
+                  if(!updateBatch)
+                  {
+                    qWarning("RenderList: resource update batch pool exhausted");
+                    return;
+                  }
+                }
+                continue;
+              }
+              kept = drawn;
+
               QColor bg = (it + 1 == this->nodes.rend() ? Qt::black : Qt::transparent);
               auto passCompare = QRhiGraphicsPipeline::Greater;
               bool compareSeen = false, compareMixed = false;
@@ -2921,6 +3238,10 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
               generateInputMips(*state.rhi, rt, updateBatch);
               commands.endPass(updateBatch);
               updateBatch = nullptr;
+              SCORE_GPU_PROFILE_MARK(
+                  "render pass into an input of " + gpuProfileName(*this, renderer) + " from "
+                  + (prevRenderers.empty() ? std::string{"?"}
+                                           : gpuProfileName(*this, prevRenderers[0].node)));
             }
             else
             {
@@ -3017,6 +3338,7 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
       output_renderer->update(*this, *updateBatch, nullptr);
       output_renderer->runInitialPasses(*this, commands, updateBatch, dummy);
       output_renderer->runRenderPass(*this, commands, dummy);
+      SCORE_GPU_PROFILE_MARK("output: " + gpuProfileName(*this, output_renderer));
     }
 
     output_renderer->finishFrame(*this, commands, updateBatch);
@@ -3199,5 +3521,20 @@ void RenderState::Caps::populate(QRhi& rhi)
          int(drawIndirect), int(drawIndirectMulti), int(drawIndirectCount),
          int(dispatchIndirect), int(baseInstance),
          int(instanceIndexIncludesBaseInstance));
+
+  // Same shape for ray tracing, set by createRenderState before this runs.
+  qDebug("score.gfx: RHI ray tracing caps: available=%d ser=%d serReorders=%d "
+         "micromap=%d groupHandles=%d indirect=%d indirect2=%d "
+         "primitiveCulling=%d vk=%u.%u/%u.%u handleSize=%u maxRecursion=%u",
+         int(rayTracing.available), int(rayTracing.invocationReorder),
+         int(rayTracing.invocationReorderReorders), int(rayTracing.opacityMicromap),
+         int(rayTracing.pipelineLibraryGroupHandles),
+         int(rayTracing.traceRaysIndirect), int(rayTracing.traceRaysIndirect2),
+         int(rayTracing.primitiveCulling),
+         (rayTracing.instanceApiVersion >> 22) & 0x7Fu,
+         (rayTracing.instanceApiVersion >> 12) & 0x3FFu,
+         (rayTracing.deviceApiVersion >> 22) & 0x7Fu,
+         (rayTracing.deviceApiVersion >> 12) & 0x3FFu,
+         rayTracing.shaderGroupHandleSize, rayTracing.maxRayRecursionDepth);
 }
 }

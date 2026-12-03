@@ -4,16 +4,20 @@
 
 #include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/ptr_set.hpp>
+#include <ossia/detail/small_vector.hpp>
+#include <ossia/detail/hash.hpp>
 
 #include <QDebug>
 #include <QQuaternion>
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <string_view>
 
 namespace score::gfx
 {
@@ -541,7 +545,7 @@ struct FlattenVisitor
     {
       if(*mesh
          && seenMeshes.insert(makeInstanceKey(mesh->get(), parentWorld)).second)
-        visitMesh(**mesh);
+        visitMesh(*mesh);
     }
     else if(auto* light = ossia::get_if<ossia::light_component_ptr>(&payload))
     {
@@ -604,7 +608,7 @@ struct FlattenVisitor
       // GPU-instanced mesh: collect — the ScenePreprocessor emits one DrawCall with
       // instances=instance_count and forwards the instance SSBOs.
       if(*inst && seenInstances.insert(inst->get()).second)
-        out.instances.push_back({*inst, parentWorld});
+        out.instances.push_back({*inst, parentWorld, -1, currentTransformSlot});
     }
     else if(auto* pc
             = ossia::get_if<ossia::primitive_cloud_component_ptr>(&payload))
@@ -636,7 +640,13 @@ struct FlattenVisitor
         }
       }
     }
-    // gaussian_splat, voxel_field, point_cloud, volume — not rendered yet,
+    else if(auto* vol = ossia::get_if<ossia::volume_component_ptr>(&payload))
+    {
+      if(*vol && !(*vol)->grids.empty()
+         && seenClouds.insert(makeInstanceKey(vol->get(), parentWorld)).second)
+        out.volumes.push_back({*vol, parentWorld});
+    }
+    // gaussian_splat, voxel_field, point_cloud — not rendered yet,
     // but the types are transported. Renderers will handle them later.
   }
 
@@ -675,8 +685,9 @@ struct FlattenVisitor
     currentTransformSlot = savedTransformSlot;
   }
 
-  void visitMesh(const ossia::mesh_component& mc)
+  void visitMesh(const ossia::mesh_component_ptr& mesh)
   {
+    const ossia::mesh_component& mc = *mesh;
     for(const auto& prim : mc.primitives)
     {
       if(prim.vertex_buffers.empty() || prim.vertex_count == 0)
@@ -694,6 +705,9 @@ struct FlattenVisitor
           = prim.stable_id != 0
                 ? prim.stable_id
                 : reinterpret_cast<uint64_t>(&prim);
+      // The primitive lives inside the component.
+      if(prim.stable_id == 0)
+        dc.id_owner = mesh;
       dc.worldTransform = parentWorld;
       // Direct pointers — identity survives merge_scenes without a bias
       // table. flattenScene dedups these into FlatScene::materials /
@@ -726,6 +740,7 @@ struct FlattenVisitor
         // Legacy geometry has no producer-stamped stable_id field;
         // fall back to its address.
         dc.stable_id = reinterpret_cast<uint64_t>(&geom);
+        dc.id_owner = geom_spec.meshes;
         dc.geometry_ref = geom_spec;
         dc.worldTransform = parentWorld;
         // Material comes from the first primitive if any, else null.
@@ -1119,6 +1134,175 @@ void flattenScene(
     sortEye /= float(out.cameras.size());
   }
   sortBlendedDraws(out.draws, sortEye);
+}
+
+namespace
+{
+// Which slot of SceneVolumeGPU::grid a grid goes to by its name and type,
+// -1 for none. `haveDensity`: the volume already has its density grid.
+int volumeGridSlot(const ossia::volume_grid& grid, bool haveDensity) noexcept
+{
+  const bool scalar = grid.type == ossia::volume_grid::value_type::scalar_float;
+  const std::string_view name = grid.name;
+  if(scalar && name == "density")
+    return 0;
+  if(scalar && (name == "temperature" || name == "heat" || name == "flame"
+                || name == "flames" || name == "emission"))
+    return 1;
+  if(!scalar && (name == "v" || name == "vel" || name == "velocity"))
+    return 2;
+  if(!scalar && (name == "Cd" || name == "color"))
+    return 3;
+  if(scalar && !haveDensity)
+    return 0;
+  return -1;
+}
+
+constexpr uint64_t alignVolume(uint64_t bytes) noexcept
+{
+  return (bytes + 31) & ~uint64_t(31);
+}
+}
+
+void planSceneVolumes(
+    const FlatScene& fs, uint64_t limit,
+    const std::vector<SceneVolumePlan::Placed>& previous, SceneVolumePlan& plan)
+{
+  plan.clear();
+
+  // The grids that are uploaded, in order, and the row and slot of each.
+  struct Wanted
+  {
+    const ossia::buffer_data* cpu{};
+    uint64_t key{};
+    uint32_t row{};
+    int slot{};
+  };
+  ossia::small_vector<Wanted, 8> wanted;
+
+  for(const auto& vd : fs.volumes)
+  {
+    if(!vd.volume)
+      continue;
+    const ossia::volume_component& vol = *vd.volume;
+    SceneVolumeGPU row{};
+    std::fill_n(row.grid, 4, 0xFFFFFFFFu);
+    const std::size_t firstWanted = wanted.size();
+
+    int lo[3]{INT_MAX, INT_MAX, INT_MAX}, hi[3]{INT_MIN, INT_MIN, INT_MIN};
+    bool taken[4]{};
+    for(const ossia::volume_grid& grid : vol.grids)
+    {
+      const ossia::buffer_data* cpu
+          = grid.data ? ossia::get_if<ossia::buffer_data>(&grid.data->resource)
+                      : nullptr;
+      if(!cpu || !cpu->data || cpu->byte_size <= 0)
+        continue;
+
+      const int slot = volumeGridSlot(grid, taken[0]);
+      if(slot < 0 || taken[slot])
+        continue;
+      // Nothing reads the velocity and colour grids yet, and they are the
+      // largest ones (three values per voxel): they are not uploaded,
+      // which matters for a sequence, where every frame is an upload.
+      if(slot >= 2)
+        continue;
+      taken[slot] = true;
+
+      uint64_t key = grid.data->content_hash;
+      if(key == 0)
+      {
+        // No identity from the producer: the address alone is reused by the
+        // next frame of a sequence.
+        key = 0x766f6c756d65ull;
+        ossia::hash_combine(key, uint64_t(uintptr_t(cpu->data.get())));
+        ossia::hash_combine(key, uint64_t(grid.data->dirty_index));
+        ossia::hash_combine(key, uint64_t(cpu->byte_size));
+        if(key == 0)
+          key = 1;
+      }
+      if(slot == 0)
+        row.grid_class = uint32_t(grid.cls);
+      row.grid_count++;
+      wanted.push_back({cpu, key, uint32_t(plan.table.size()), slot});
+
+      for(int c = 0; c < 3; c++)
+      {
+        if(grid.index_max[c] < grid.index_min[c])
+          continue;
+        lo[c] = std::min(lo[c], grid.index_min[c]);
+        hi[c] = std::max(hi[c], grid.index_max[c] + 1);
+      }
+    }
+    // A volume is its density grid: without one it has no row, and its
+    // other grids are not uploaded.
+    if(row.grid_count == 0 || !taken[0])
+    {
+      wanted.resize(firstWanted);
+      continue;
+    }
+
+    QMatrix4x4 local;
+    std::copy_n(vol.index_to_local, 16, local.data());
+    const QMatrix4x4 toWorld = vd.worldTransform * local;
+    std::copy_n(toWorld.constData(), 16, row.index_to_world);
+    std::copy_n(toWorld.inverted().constData(), 16, row.world_to_index);
+    for(int c = 0; c < 3; c++)
+    {
+      row.index_min[c] = lo[c] <= hi[c] ? float(lo[c]) : 0.f;
+      row.index_max[c] = lo[c] <= hi[c] ? float(hi[c]) : 0.f;
+    }
+    plan.table.push_back(row);
+  }
+
+  // Each grid where the one before it was, when all of them fit.
+  bool keep = previous.size() == wanted.size();
+  for(std::size_t i = 0; keep && i < wanted.size(); i++)
+    keep = alignVolume(uint64_t(wanted[i].cpu->byte_size)) <= previous[i].capacity;
+
+  plan.placed.reserve(wanted.size());
+  uint64_t cursor = 0;
+  for(std::size_t i = 0; i < wanted.size(); i++)
+  {
+    const Wanted& w = wanted[i];
+    const uint64_t size = alignVolume(uint64_t(w.cpu->byte_size));
+    SceneVolumePlan::Placed p;
+    p.cpu = w.cpu;
+    p.key = w.key;
+    if(keep)
+    {
+      p.offset = previous[i].offset;
+      p.capacity = previous[i].capacity;
+    }
+    else
+    {
+      // With room to grow when there is room, without when that is what
+      // makes it fit.
+      const uint64_t roomy = alignVolume(size + size / 4);
+      p.offset = cursor;
+      p.capacity = cursor + roomy <= limit ? roomy : size;
+      if(cursor + p.capacity > limit)
+      {
+        // The row keeps saying that the volume has no such grid.
+        plan.dropped++;
+        SceneVolumeGPU& row = plan.table[w.row];
+        if(row.grid_count > 0)
+          row.grid_count--;
+        continue;
+      }
+      cursor += p.capacity;
+    }
+    // In words: what a shader indexes the buffer with.
+    plan.table[w.row].grid[w.slot] = uint32_t(p.offset / 4);
+    plan.total = std::max(plan.total, p.offset + p.capacity);
+    plan.placed.push_back(p);
+  }
+  // Every row has a density grid: a volume whose density did not fit has
+  // none.
+  if(plan.dropped > 0)
+    std::erase_if(plan.table, [](const SceneVolumeGPU& row) {
+      return row.grid[0] == 0xFFFFFFFFu;
+    });
 }
 
 }

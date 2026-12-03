@@ -2933,10 +2933,60 @@ if(TARGET score_plugin_gfx)
     LIBS ${QT_PREFIX}::Gui)
 endif()
 
+# The arithmetic of the native ray tracing components: shader group order and
+# shader binding table records, acceleration structure inputs and flags,
+# scratch ranges, descriptor layouts, the conversion of QRhi bindings.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_rt_components
+    SOURCES RtComponentsTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+  target_compile_definitions(test_unit_rt_components PRIVATE
+    RT_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace"
+    GFX_TEST_RAYTRACE_DIR="${SCORE_ROOT_SOURCE_DIR}/tests/gfx/raytrace")
+endif()
+
+# The scene's acceleration structure, CPU side: the list a geometry carries
+# them in, the requests of the nodes downstream of a Scene Preprocessor and
+# the walk that finds them, and what an instance gets from a material (hit
+# group, mask, flags).
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_scene_rt_requests
+    SOURCES SceneRtRequestsTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
 # Where the acceleration structures of a pool go: the arithmetic of RtAsPool.
 if(TARGET score_plugin_gfx)
   score_add_test(test_unit_rt_block_layout
     SOURCES RtBlockLayoutTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
+# The tables emissive geometry is sampled through: alias table over the
+# emitters, area table over an emitter's triangles.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_scene_rt_emitters
+    SOURCES SceneEmittersTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
+# The emitter tables kept between frames, the plan of the scene's volume
+# buffers, and what "this material emits" means for ray tracing.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_scene_emitter_tables
+    SOURCES GfxSceneEmitterTablesTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+  score_add_test(test_unit_scene_volume_plan
+    SOURCES GfxSceneVolumePlanTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+  score_add_test(test_unit_scene_material_emission
+    SOURCES GfxSceneMaterialEmissionTest.cpp
     PLUGINS score_plugin_gfx
     LIBS ${QT_PREFIX}::Gui)
 endif()
