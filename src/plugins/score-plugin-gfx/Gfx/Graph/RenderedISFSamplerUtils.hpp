@@ -49,4 +49,22 @@ initAudioTextures(RenderList& renderer, std::list<AudioTexture>& textures)
   return samplers;
 }
 
+//! Retires the textures the audio inputs uploaded for `renderer`. The samplers
+//! initAudioTextures() returned are the caller's to delete.
+inline void releaseAudioTextures(RenderList& renderer, std::list<AudioTexture>& textures)
+{
+  for(auto& texture : textures)
+  {
+    auto it = texture.samplers.find(&renderer);
+    if(it != texture.samplers.end())
+    {
+      if(auto tex = it->second.texture)
+      {
+        if(tex != &renderer.emptyTexture())
+          tex->deleteLater();
+      }
+    }
+  }
+}
+
 }
