@@ -1236,15 +1236,17 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   {
     int64_t dirty_index{};
     float emissive[4]{};
-    uint32_t tag_size{};
-    uint32_t property_count{};
+    // What they hold, not how much of it: a tag as long as the one before, a
+    // property given another value, name another hit group or mask.
+    std::string tag;
+    ossia::scene_property_map properties;
     uint8_t alpha{};
     uint8_t double_sided{};
     uint8_t shadow_caster{};
     uint8_t reflection_caster{};
     bool operator==(const RtMaterialSig&) const noexcept = default;
   };
-  static RtMaterialSig rtMaterialSig(const ossia::material_component* m) noexcept
+  static RtMaterialSig rtMaterialSig(const ossia::material_component* m)
   {
     RtMaterialSig sig;
     if(!m)
@@ -1254,13 +1256,29 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     sig.emissive[1] = m->emissive_factor[1];
     sig.emissive[2] = m->emissive_factor[2];
     sig.emissive[3] = m->emissive_strength;
-    sig.tag_size = uint32_t(m->tag.size());
-    sig.property_count = uint32_t(m->properties.size());
+    sig.tag = m->tag;
+    sig.properties = m->properties;
     sig.alpha = uint8_t(m->alpha);
     sig.double_sided = m->double_sided;
     sig.shadow_caster = m->shadow_caster;
     sig.reflection_caster = m->reflection_caster;
     return sig;
+  }
+  // Whether @p sig is rtMaterialSig(m), without making one: this is asked of
+  // every draw in every frame that refreshes the rows.
+  static bool rtMaterialSigIs(
+      const RtMaterialSig& sig, const ossia::material_component* m) noexcept
+  {
+    if(!m)
+      return sig == RtMaterialSig{};
+    return sig.dirty_index == m->dirty_index && sig.emissive[0] == m->emissive_factor[0]
+           && sig.emissive[1] == m->emissive_factor[1]
+           && sig.emissive[2] == m->emissive_factor[2]
+           && sig.emissive[3] == m->emissive_strength && sig.alpha == uint8_t(m->alpha)
+           && sig.double_sided == uint8_t(m->double_sided)
+           && sig.shadow_caster == uint8_t(m->shadow_caster)
+           && sig.reflection_caster == uint8_t(m->reflection_caster) && sig.tag == m->tag
+           && sig.properties == m->properties;
   }
   std::vector<RtMaterialSig> m_rtMaterialSigs;
 
@@ -2237,6 +2255,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     m_rtEmitterMeshes.clear();
     m_rtEmittingDraws.clear();
     m_rtEmitterDraws.clear();
+    // No draw has a row of tables that are gone: the rows refreshRtDraws
+    // writes would name them otherwise.
+    m_rtEmitterOfDraw.clear();
   }
 
   // The triangle table of the mesh of `stable_id`, made from its CPU
@@ -2518,10 +2539,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         std::memcpy(rd.model, perDraws[c].model, sizeof(rd.model));
         instancesChanged = true;
       }
-      const RtMaterialSig sig = rtMaterialSig(materials[c]);
-      if(m_rtMaterials[c].get() != materials[c] || !(sig == m_rtMaterialSigs[c]))
+      if(m_rtMaterials[c].get() != materials[c]
+         || !rtMaterialSigIs(m_rtMaterialSigs[c], materials[c]))
       {
-        m_rtMaterialSigs[c] = sig;
+        m_rtMaterialSigs[c] = rtMaterialSig(materials[c]);
         const uint8_t mask = rd.mask;
         const uint32_t flags = rd.instance_flags;
         m_rtSbtScratch.clear();

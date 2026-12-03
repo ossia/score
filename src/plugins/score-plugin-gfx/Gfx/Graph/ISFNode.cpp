@@ -4,6 +4,7 @@
 #include <Gfx/Graph/RenderedCSFNode.hpp>
 #include <Gfx/Graph/RenderedISFNode.hpp>
 #include <Gfx/Graph/RenderedRawRasterPipelineNode.hpp>
+#include <Gfx/Graph/RenderedRawRaytracePipelineNode.hpp>
 #include <Gfx/Graph/RenderedVSANode.hpp>
 #include <Gfx/Graph/SimpleRenderedISFNode.hpp>
 
@@ -243,7 +244,7 @@ struct isf_input_port_vis
         const auto& lastField = in.layout.back();
         if(lastField.type.find("[]") != std::string::npos)
         {
-          (*this)(isf::long_input{.values = {}, .labels = {}, .def = 1024});
+          (*this)(isf::long_input{.values = {}, .labels = {}, .def = std::size_t(in.default_count)});
         }
       }
     }
@@ -273,7 +274,7 @@ struct isf_input_port_vis
 
   void operator()(const isf::geometry_input& in) noexcept
   {
-    if(self.m_descriptor.mode != isf::descriptor::RawRaster)
+    if(!isRawPipeline(self.m_descriptor))
     {
       if(in.passes_through())
       {
@@ -422,11 +423,51 @@ ISFNode::ISFNode(const isf::descriptor& desc, const QString& vert, const QString
         stderr, "GFX-ISFNODE ctor mode=%d (RawRaster=%d) inputs=%zu\n",
         (int)desc.mode, (int)isf::descriptor::RawRaster, desc.inputs.size());
 
-  if(desc.mode == isf::descriptor::RawRaster)
+  if(isRawPipeline(desc))
   {
     // Geometry port input
     input.push_back(new Port{this, {}, Types::Geometry, {}});
-    this->requiresDepth = true;
+    // A raster draws with a depth test; a ray tracing pipeline writes its
+    // outputs as storage images and has no depth attachment.
+    if(desc.mode == isf::descriptor::RawRaster)
+      this->requiresDepth = true;
+
+    // A ray tracing pipeline that traces `scene_tlas` (the structure the
+    // parser declares when the shader names none) asks the Scene Preprocessor
+    // upstream to build it, for its hit groups. Under another name the
+    // structure is the node's own, made from the geometry it receives.
+    if(desc.mode == isf::descriptor::RawRaytrace
+       && ossia::any_of(desc.raytrace.acceleration_structures, [](const auto& as) {
+            return as.name == "scene_tlas";
+          }))
+    {
+      SceneTlasRequest request;
+      request.ray_type_count = std::max<int>(1, (int)desc.raytrace.ray_types.size());
+      bool rules = false;
+      for(const auto& group : desc.raytrace.hit_groups)
+      {
+        request.hit_group_names.push_back(group.name);
+        rules = rules || group.material_rule;
+      }
+      if(rules)
+        for(const auto& group : desc.raytrace.hit_groups)
+        {
+          if(!group.material_rule)
+          {
+            request.hit_group_rules.push_back({});
+            continue;
+          }
+          const auto rule = sceneHitGroupRule(group.material_with, group.material_without);
+          if(!rule.known)
+            qWarning().noquote()
+                << "Ray Tracing Pipeline: hit group" << QString::fromStdString(group.name)
+                << "names a material feature there is not in its MATERIAL rule; no "
+                   "material will run it.";
+          request.hit_group_rules.push_back(rule);
+        }
+      request.emitters = desc.scene_emitters;
+      setSceneTlasRequest(std::move(request));
+    }
   }
 
   const bool writesDepth = desc.mode == isf::descriptor::ISF
@@ -533,6 +574,18 @@ ISFNode::ISFNode(const isf::descriptor& desc, const QString& comp)
   }
 
   // For CSF, if no output ports were created by the inputs, create a default one
+  // A compute shader that reads `scene_tlas` through ray queries asks the
+  // Scene Preprocessor upstream for it, as a ray tracing pipeline does: with
+  // no hit group, so any structure of the scene does.
+  if(ossia::any_of(desc.raytrace.acceleration_structures, [](const auto& as) {
+       return as.name == "scene_tlas";
+     }))
+  {
+    SceneTlasRequest request;
+    request.reader_stages = 0x00000800u /* COMPUTE_SHADER_BIT */;
+    setSceneTlasRequest(std::move(request));
+  }
+
   if(desc.mode == isf::descriptor::CSF && output.empty())
   {
     output.push_back(new Port{this, {}, Types::Image, {}});
@@ -543,7 +596,7 @@ ISFNode::~ISFNode() { }
 
 bool ISFNode::hasCameraInput(const isf::descriptor& desc) noexcept
 {
-  return desc.mode == isf::descriptor::RawRaster
+  return isRawPipeline(desc)
          && std::any_of(desc.auxiliary.begin(), desc.auxiliary.end(), [](const auto& aux) {
     return aux.name == "camera" && aux.is_uniform;
   });
@@ -664,6 +717,10 @@ QSize ISFNode::computeTextureSize(
 
 score::gfx::NodeRenderer* ISFNode::createRenderer(RenderList& r) const noexcept
 {
+  // A ray tracing pipeline has stages, not passes.
+  if(this->m_descriptor.mode == isf::descriptor::RawRaytrace)
+    return new RenderedRawRaytracePipelineNode{*this};
+
   if(this->m_descriptor.passes.empty() && this->m_descriptor.csf_passes.empty())
   {
     return nullptr;
@@ -679,6 +736,9 @@ score::gfx::NodeRenderer* ISFNode::createRenderer(RenderList& r) const noexcept
 
     case isf::descriptor::RawRaster:
       return new RenderedRawRasterPipelineNode{*this};
+
+    case isf::descriptor::RawRaytrace:
+      return new RenderedRawRaytracePipelineNode{*this};
 
     case isf::descriptor::ISF:
       switch(this->m_descriptor.passes.size())
@@ -735,7 +795,7 @@ void ISFNode::adjustRenderTargetSpecs(int32_t port, RenderTargetSpecs& spec) con
   // The fields the inlet leaves unset are the shader's, when it declares a
   // sampler (shader board U34); the mipmap mode also decides whether the
   // input's render target gets a mip chain.
-  const int first = m_descriptor.mode == isf::descriptor::RawRaster ? 1 : 0;
+  const int first = isRawPipeline(m_descriptor) ? 1 : 0;
   walk_descriptor_inputs(
       m_descriptor, port_counts{first, 0, 0},
       [&](const isf::input& inp, const port_counts& before, const port_counts& delta) {

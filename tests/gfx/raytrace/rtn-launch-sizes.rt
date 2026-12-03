@@ -1,0 +1,35 @@
+/*{
+  "DESCRIPTION": "MANUAL execution with a launch size per invocation. Invocation 0 launches at the size of the output and paints it blue. Invocation 1 launches 8 x (height / 2) rays and paints the pixels it was launched for red, with its launch size in green: (8, height / 2) / 64. Nothing is traced.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "OUTPUTS": [ { "NAME": "color", "FORMAT": "rgba8" } ],
+  "EXECUTION_MODEL": {
+    "TYPE": "MANUAL", "COUNT": 2,
+    "LAUNCH_SIZES": [ [], [ 8, "$OUTPUT_HEIGHT / 2" ] ]
+  },
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "float" } ],
+  "MISS": [ "nothing" ],
+  "HIT_GROUPS": [ { "NAME": "surface", "CLOSEST_HIT": "something" } ]
+}*/
+
+#pragma stage raygen
+void main()
+{
+  if(PASSINDEX == 0)
+    imageStore(color, ivec2(gl_LaunchIDEXT.xy), vec4(0.0, 0.0, 1.0, 1.0));
+  else
+    imageStore(
+        color, ivec2(gl_LaunchIDEXT.xy),
+        vec4(1.0, float(gl_LaunchSizeEXT.x) / 64.0, float(gl_LaunchSizeEXT.y) / 64.0, 1.0));
+}
+
+#pragma stage miss nothing
+void main()
+{
+  prd = 0.0;
+}
+
+#pragma stage closest_hit something
+void main()
+{
+  prd = 1.0;
+}

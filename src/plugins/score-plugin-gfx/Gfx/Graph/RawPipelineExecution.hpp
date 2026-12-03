@@ -77,6 +77,11 @@ inline void stampRawPipelineInvocation(
   }
 }
 
+//! The most invocations a frame runs: each one after the first has a uniform
+//! buffer and a set of bindings of its own. A MANUAL COUNT past this is an
+//! expression gone wrong ($WIDTH * $HEIGHT): the frame is not drawn.
+inline constexpr int kRawPipelineMaxInvocations = 256;
+
 //! The process UBO and the bindings of invocations 1..N-1. Invocation 0 uses
 //! the pass's own. Grows on demand, which Manual needs since its count is
 //! decided per frame.
@@ -89,8 +94,10 @@ struct RawPipelineInvocationPool
   //! is a clone of `mainSrb` with the process UBO, the uniform buffer at
   //! binding 1, swapped for the invocation's own: structurally identical, so
   //! compatible with the same pipeline. With a null `mainSrb` only the
-  //! buffers are made and `srbs` holds nulls.
-  void grow(
+  //! buffers are made and `srbs` holds nulls. False when the device refuses
+  //! one of them: the pool then holds less than was asked for, and the
+  //! invocations must not run.
+  [[nodiscard]] bool grow(
       QRhi& rhi, int invocationCount, QRhiShaderResourceBindings* mainSrb,
       const char* uboName, const char* srbName)
   {
@@ -102,13 +109,17 @@ struct RawPipelineInvocationPool
       auto* ubo = rhi.newBuffer(
           QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(ProcessUBO));
       ubo->setName((uboName + std::to_string(k)).c_str());
-      ubo->create();
-      ubos.push_back(ubo);
+      if(!ubo->create())
+      {
+        delete ubo;
+        return false;
+      }
 
       // Without bindings to clone (a renderer that writes its own descriptor
       // sets): only the buffer.
       if(!mainSrb)
       {
+        ubos.push_back(ubo);
         srbs.push_back(nullptr);
         continue;
       }
@@ -126,9 +137,16 @@ struct RawPipelineInvocationPool
       auto* srb = rhi.newShaderResourceBindings();
       srb->setName((srbName + std::to_string(k)).c_str());
       srb->setBindings(tmp.begin(), tmp.end());
-      srb->create();
+      if(!srb->create())
+      {
+        delete srb;
+        delete ubo;
+        return false;
+      }
+      ubos.push_back(ubo);
       srbs.push_back(srb);
     }
+    return true;
   }
 
   QRhiBuffer* ubo(int i, QRhiBuffer* main) const noexcept

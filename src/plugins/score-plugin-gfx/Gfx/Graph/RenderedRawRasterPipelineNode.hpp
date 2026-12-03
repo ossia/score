@@ -233,6 +233,9 @@ private:
   // once.
   bool refusesBackend(const RenderList& renderer);
   bool m_backendRefusalLogged{false};
+  //! The material or the model uniform buffer could not be created in
+  //! initState: no pass is built.
+  bool m_uniformsFailed{false};
 
   void requestIndirectCommandBuffers(
       QRhiGraphicsPipeline& ps, const QRhi& rhi, const QShader& vs,
@@ -387,6 +390,11 @@ private:
 
   // Manual state. Re-evaluated every frame in runInitialPasses.
   int m_manualCount{1};
+  //! The last COUNT refused for being past kRawPipelineMaxInvocations; 0 when
+  //! the last one was run.
+  int m_manualCountRefused{0};
+  //! The invocation pool could not grow: said once.
+  bool m_invocationsWarned{false};
 
   // Per-invocation UBO + SRB pool for PER_MIP / PER_CUBE_FACE / MANUAL.
   //

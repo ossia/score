@@ -1,0 +1,30 @@
+/*{
+  "DESCRIPTION": "An output declared 1048576 x 4, past every device's TextureSizeMax: the node clamps it and launches at the clamped size. Paints green when the image has a clamped width and the declared height, red otherwise.",
+  "MODE": "RAW_RAYTRACE_PIPELINE",
+  "OUTPUTS": [ { "NAME": "color", "FORMAT": "rgba8", "WIDTH": 1048576, "HEIGHT": 4 } ],
+  "PAYLOADS": [ { "NAME": "prd", "TYPE": "float" } ],
+  "MISS": [ "nothing" ],
+  "HIT_GROUPS": [ { "NAME": "surface", "CLOSEST_HIT": "something" } ]
+}*/
+
+#pragma stage raygen
+void main()
+{
+  ivec2 s = imageSize(color);
+  bool ok = s.x >= 1024 && s.x < 1048576 && s.y == 4
+            && int(gl_LaunchSizeEXT.x) == s.x && int(gl_LaunchSizeEXT.y) == s.y;
+  imageStore(
+      color, ivec2(gl_LaunchIDEXT.xy), ok ? vec4(0.0, 1.0, 0.0, 1.0) : vec4(1.0, 0.0, 0.0, 1.0));
+}
+
+#pragma stage miss nothing
+void main()
+{
+  prd = 0.0;
+}
+
+#pragma stage closest_hit something
+void main()
+{
+  prd = 1.0;
+}

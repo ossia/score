@@ -1163,7 +1163,7 @@ void RenderedRawRasterPipelineNode::initPass(
     }
   } layerCleanup{*this, edge, internalLayer};
 
-  if(refusesBackend(renderer))
+  if(refusesBackend(renderer) || m_uniformsFailed)
     return;
 
   QRhiBuffer* pubo{};
@@ -1308,7 +1308,7 @@ void RenderedRawRasterPipelineNode::initMRTPass(
   // A shader the backend cannot run draws nothing (refusesBackend warns):
   // allocate none of its targets, and publish none for consumers to read
   // uninitialised.
-  if(refusesBackend(renderer))
+  if(refusesBackend(renderer) || m_uniformsFailed)
     return;
 
   // Honour OUTPUTS.WIDTH / HEIGHT when declared, otherwise the renderer's
@@ -2587,10 +2587,15 @@ void RenderedRawRasterPipelineNode::initState(
     }
   }
 
-  m_uniforms.init(
+  // Without them no pass is built (initPass, initMRTPass): the node draws
+  // nothing.
+  m_uniformsFailed = !m_uniforms.init(
       rhi, res, n.m_materialSize, n.m_material_data.get(),
       "RenderedRawRasterPipelineNode::init::m_materialUBO",
       "RenderedRawRasterPipelineNode::init::m_modelUBO");
+  if(m_uniformsFailed)
+    qWarning() << "RawRaster: a uniform buffer of the node could not be created: "
+                  "nothing is drawn.";
 
   SCORE_ASSERT(m_passes.empty());
   SCORE_ASSERT(m_tex.inputSamplers.empty());
@@ -2704,7 +2709,8 @@ void RenderedRawRasterPipelineNode::initState(
         desc, rhi, res, geometry,
         [this](const std::string& expr, int fallback) {
           return resolveIntExpression(expr, fallback);
-        });
+        },
+        renderer.state.caps.maxStorageBufferSize);
   }
 
   // MRT is needed for anything the single-target path cannot express: several
@@ -3585,6 +3591,11 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
     RenderList& renderer, QRhiCommandBuffer& cb, QRhiResourceUpdateBatch*& updateBatch,
     Edge& edge)
 {
+  // A PERSISTENT auxiliary pair smaller than the shader counts on: nothing
+  // is drawn (RawPipelineAuxBuffers::unallocated).
+  if(m_aux.unallocated)
+    return;
+
   // GPU indirect draw without the count rung (Metal for a pipeline that binds
   // textures, drivers without the feature, SCORE_GFX_NO_GPU_INDIRECT_COUNT):
   // the plain rungs draw every command slot, so zero those past the
@@ -3781,6 +3792,17 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
   else if(m_executionMode == ExecutionMode::Manual)
   {
     m_manualCount = resolveManualInvocationCount();
+    if(m_manualCount > kRawPipelineMaxInvocations)
+    {
+      // Said once per count: the expression is evaluated every frame.
+      if(std::exchange(m_manualCountRefused, m_manualCount) != m_manualCount)
+        qWarning().noquote()
+            << "RawRaster: EXECUTION_MODEL COUNT gives" << m_manualCount
+            << "invocations, more than the" << kRawPipelineMaxInvocations
+            << "a frame runs: nothing is drawn.";
+      return;
+    }
+    m_manualCountRefused = 0;
     invocationCount = std::max(1, m_manualCount);
   }
 
@@ -3802,9 +3824,15 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
   // have a single slot, so aliasing one buffer collapses PASSINDEX to the
   // last-written value. SRB i clones the main SRB with the process-UBO binding
   // swapped to UBO i.
-  m_invocations.grow(
-      rhi, invocationCount, pass.p.srb, "RRPNode::MRT::perInvocationUBO::",
-      "RRPNode::MRT::perInvocationSRB::");
+  if(!m_invocations.grow(
+         rhi, invocationCount, pass.p.srb, "RRPNode::MRT::perInvocationUBO::",
+         "RRPNode::MRT::perInvocationSRB::"))
+  {
+    if(!std::exchange(m_invocationsWarned, true))
+      qWarning() << "RawRaster: the uniform buffer or the bindings of an "
+                    "invocation could not be created: nothing is drawn.";
+    return;
+  }
   for(int i = 0; i < invocationCount; ++i)
   {
     // Stamp the per-invocation index into ProcessUBO. For PerMip this
@@ -3990,6 +4018,9 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
 void RenderedRawRasterPipelineNode::runRenderPass(
     RenderList& renderer, QRhiCommandBuffer& cb, Edge& edge)
 {
+  if(m_aux.unallocated)
+    return;
+
   // Debug marker for capture-tool readability (RenderDoc /
   // Nsight show the scope boundary + node name). No GPU timing
   // attribution here — QRhi's lastCompletedGpuTime is CB-scope, not

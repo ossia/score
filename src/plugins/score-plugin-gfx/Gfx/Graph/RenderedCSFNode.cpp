@@ -3468,6 +3468,19 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
     if(binding.input_port_index >= 0)
       binding_upstream = upstreamMesh(binding.input_port_index);
 
+    // The change counter of the list the upstream mesh is in: a producer
+    // that rewrites buffers where they are moves it. The marks of those
+    // buffers say the same, until a rasterizer wired to the same producer
+    // has uploaded the mesh and cleared them, which may be before this node
+    // reads them in that frame. Another list with the same counter and the
+    // same buffers is the same geometry published again.
+    int64_t upstream_now = -1;
+    if(binding_upstream)
+      if(auto* spec = findGeometryByPort(binding.input_port_index); spec && spec->meshes)
+        upstream_now = spec->meshes->dirty_index;
+    const bool upstream_moved = upstream_now != binding.upstream_seen;
+    binding.upstream_seen = upstream_now;
+
     // Count upstream pass-through attributes for structural change detection
     int upstream_attr_count = 0;
     if(binding_upstream)
@@ -4113,6 +4126,31 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
       out_geo.instances = binding.instance_count;
       bool any_handle_changed = false;
 
+      // A buffer's mark is for the frame in which the buffer changed: the
+      // readers of that frame were all handed it (the push below), and one
+      // that stayed would have a ray tracing node hash the mesh, and any
+      // NodeRenderer see a changed geometry, in every frame from then on.
+      // Those of the last frame go; what changes in this one is marked below.
+      for(auto& buf : out_geo.buffers)
+        buf.dirty = false;
+
+      // A CPU buffer is the upstream's own, shared: whoever rewrites its
+      // bytes is upstream, and says so with the mark it has now. Another
+      // buffer than the one published is a change of this geometry.
+      const auto forwardCpuBuffer
+          = [&](ossia::geometry::buffer& dst, const ossia::geometry::buffer& src) {
+        const auto* src_cpu = ossia::get_if<ossia::geometry::cpu_buffer>(&src.data);
+        const auto* dst_cpu = ossia::get_if<ossia::geometry::cpu_buffer>(&dst.data);
+        const bool same = src_cpu && dst_cpu && dst_cpu->raw_data == src_cpu->raw_data
+                          && dst_cpu->byte_size == src_cpu->byte_size;
+        dst = src;
+        if(!same)
+        {
+          dst.dirty = true;
+          any_handle_changed = true;
+        }
+      };
+
       if(binding_upstream)
       {
         out_geo.bounds = binding_upstream->bounds;
@@ -4141,9 +4179,7 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
           }
           else
           {
-            dst = src;
-            dst.dirty = true;
-            any_handle_changed = true;
+            forwardCpuBuffer(dst, src);
           }
           out_geo.indices = binding_upstream->indices;
         }
@@ -4209,9 +4245,7 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
             }
             else
             {
-              dst = src;
-              dst.dirty = true;
-              any_handle_changed = true;
+              forwardCpuBuffer(dst, src);
             }
           }
         }
@@ -4283,16 +4317,9 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
               any_handle_changed = true;
             }
           }
-          else if(auto* src_cpu = ossia::get_if<ossia::geometry::cpu_buffer>(&src.data))
+          else if(ossia::get_if<ossia::geometry::cpu_buffer>(&src.data))
           {
-            auto* dst_cpu = ossia::get_if<ossia::geometry::cpu_buffer>(&dst.data);
-            if(!dst_cpu || dst_cpu->raw_data != src_cpu->raw_data
-               || dst_cpu->byte_size != src_cpu->byte_size)
-            {
-              dst = src;
-              dst.dirty = true;
-              any_handle_changed = true;
-            }
+            forwardCpuBuffer(dst, src);
           }
           oa.byte_offset = in_aux->byte_offset;
           oa.byte_size = in_aux->byte_size;
@@ -4415,8 +4442,11 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
       }
 
       // Only bump dirty_index if any handle actually changed,
-      // so downstream acquireMesh picks up the new buffers.
-      if(any_handle_changed)
+      // so downstream acquireMesh picks up the new buffers, or if the
+      // upstream list changed or was written: what this geometry passes on
+      // of it (indices, attributes this node does not write) is the
+      // upstream's own buffers.
+      if(any_handle_changed || upstream_moved)
       {
         binding.outputGeometry.meshes->dirty_index++;
       }
@@ -4440,6 +4470,13 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
           list.meshes[k + 1] = *src;
           binding.mesh_seen[k] = seen;
           changed = true;
+        }
+        else if(auto& dst = list.meshes[k + 1];
+                dst.buffers.size() == src->buffers.size())
+        {
+          // The same mesh as copied: its marks are those it has now.
+          for(std::size_t b = 0; b < dst.buffers.size(); b++)
+            dst.buffers[b].dirty = src->buffers[b].dirty;
         }
       }
       if(changed && !structure_changed)
