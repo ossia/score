@@ -164,12 +164,15 @@ static bool isGraphicsVisibility(std::string_view v) noexcept
          || v == "both" || v == "graphics";
 }
 
-int graphicsStorageImageBindingCount(const isf::descriptor& desc) noexcept
+int graphicsStorageImageBindingCount(
+    const isf::descriptor& desc, IsfVisibilityPredicate visible) noexcept
 {
+  if(!visible)
+    visible = isGraphicsVisibility;
   int count = 0;
   for(const auto& inp : desc.inputs)
     if(auto* img = ossia::get_if<isf::csf_image_input>(&inp.data))
-      if(isGraphicsVisibility(img->visibility))
+      if(visible(img->visibility))
         count += img->persistent ? 2 : 1;
   return count;
 }
@@ -206,8 +209,10 @@ std::vector<int> storageImageInputSamplers(
 
 void collectGraphicsStorageResources(
     const isf::descriptor& desc, int firstBinding, GraphicsStorageResources& out,
-    int firstInlet, int firstImageBinding)
+    int firstInlet, int firstImageBinding, IsfVisibilityPredicate visible)
 {
+  if(!visible)
+    visible = isGraphicsVisibility;
   out.ssbos.clear();
   out.images.clear();
   out.ubos.clear();
@@ -261,7 +266,7 @@ void collectGraphicsStorageResources(
           // non-empty (fragment) stage set, so those would consume a runtime
           // binding the codegen never emitted, shifting every later storage
           // binding.
-          if(!isGraphicsVisibility(s->visibility))
+          if(!visible(s->visibility))
             return;
           auto stages = visibilityToStages(s->visibility);
           GraphicsSSBO e;
@@ -277,14 +282,14 @@ void collectGraphicsStorageResources(
           e.input_port_index = (s->access == "read_only") ? port_idx : -1;
           // A written buffer ending in a flexible array has a size control at
           // this port instead (ISFProcess.hpp, isf_input_port_vis): it holds
-          // that many elements, 1024 until the control says otherwise. It was
+          // that many elements, its DEFAULT (1024) until the control says otherwise. It was
           // allocated as one element (shader board U44).
           const bool flexible = !s->layout.empty()
                                 && s->layout.back().type.find("[]") != std::string::npos;
           if(s->access != "read_only" && flexible)
           {
             e.size_port_index = port_idx;
-            e.count = 1024;
+            e.count = s->default_count;
           }
           // At least one element of a flexible array even when nothing is
           // bound: Metal's API validation aborts a draw whose shader reads a
@@ -300,7 +305,7 @@ void collectGraphicsStorageResources(
         {
           // Match isf_emit_graphics_storage (isf.cpp): only the graphics
           // visibility set gets a binding, which also excludes compute.
-          if(!isGraphicsVisibility(img->visibility))
+          if(!visible(img->visibility))
             return;
           auto stages = visibilityToStages(img->visibility);
           GraphicsStorageImage e;
@@ -354,7 +359,7 @@ void collectGraphicsStorageResources(
           // Match isf_emit_graphics_storage (isf.cpp): only the graphics
           // visibility set gets a binding (compute UBOs are handled by the
           // compute path, unknown/"all" are skipped by the codegen too).
-          if(!isGraphicsVisibility(uni->visibility))
+          if(!visible(uni->visibility))
             return;
           auto stages = visibilityToStages(uni->visibility);
           GraphicsUBO e;
@@ -679,10 +684,18 @@ void ensureStorageResources(
   }
 }
 
-QVarLengthArray<QRhiShaderResourceBinding, 8> buildExtraBindings(
-    const GraphicsStorageResources& store)
+namespace
 {
-  QVarLengthArray<QRhiShaderResourceBinding, 8> out;
+// `append(binding)` for each binding of `store`, in the order the shaders
+// declare them.
+template <typename Append>
+void forEachExtraBinding(const GraphicsStorageResources& store, Append&& append)
+{
+  struct
+  {
+    Append& f;
+    void append(const QRhiShaderResourceBinding& b) { f(b); }
+  } out{append};
 
   for(const auto& e : store.ssbos)
   {
@@ -760,7 +773,23 @@ QVarLengthArray<QRhiShaderResourceBinding, 8> buildExtraBindings(
       out.append(QRhiShaderResourceBinding::uniformBuffer(e.binding, stages, e.buffer));
   }
 
+}
+}
+
+QVarLengthArray<QRhiShaderResourceBinding, 8> buildExtraBindings(
+    const GraphicsStorageResources& store)
+{
+  QVarLengthArray<QRhiShaderResourceBinding, 8> out;
+  forEachExtraBinding(store, [&](const QRhiShaderResourceBinding& b) { out.append(b); });
   return out;
+}
+
+void appendExtraBindings(
+    const GraphicsStorageResources& store,
+    ossia::small_vector<QRhiShaderResourceBinding, 4>& out)
+{
+  forEachExtraBinding(
+      store, [&](const QRhiShaderResourceBinding& b) { out.push_back(b); });
 }
 
 
@@ -1186,6 +1215,26 @@ void bindUpstreamImagesFromGeometry(
     if(srb)
       replaceTexture(*srb, e.binding, e.texture);
   }
+}
+
+bool forgetUpstreamImages(
+    GraphicsStorageResources& store, const ossia::geometry* geometry) noexcept
+{
+  bool forgot = false;
+  for(auto& e : store.images)
+  {
+    // Only what bindUpstreamImagesFromGeometry adopted.
+    if(e.owned || !e.texture || e.access != "read_only")
+      continue;
+    if(geometry)
+      if(const auto* aux = geometry->find_auxiliary_texture(e.name);
+         aux && aux->native_handle)
+        continue;
+    e.texture = nullptr;
+    e.owned = true;
+    forgot = true;
+  }
+  return forgot;
 }
 
 void bindUpstreamBuffersFromGeometry(
