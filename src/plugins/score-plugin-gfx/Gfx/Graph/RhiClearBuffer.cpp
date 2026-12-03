@@ -1,5 +1,6 @@
 #include <Gfx/Graph/RhiClearBuffer.hpp>
 
+#include <Gfx/Graph/BufferWriteSerial.hpp>
 #include <Gfx/Graph/RhiComputeBarrier.hpp>
 
 #include <QtGui/private/qrhi_p.h>
@@ -223,7 +224,11 @@ void RhiClearBuffer::clearBuffer(
     return;
 
   if(clearBufferNative(rhi, cb, buf, offset, size, pattern))
+  {
+    // A native fill: QRhi does not see `buf` written.
+    noteNativeBufferWrite(buf);
     return;
+  }
 
   // No native path available. Allocate a one-shot QRhiResourceUpdateBatch
   // and submit it to the rhi via the standard route. We deliberately do
