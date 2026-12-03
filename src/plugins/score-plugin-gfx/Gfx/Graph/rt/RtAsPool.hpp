@@ -35,7 +35,9 @@ public:
   explicit RtAsPool(
       const RtDevice& device, VkDeviceSize firstBlock = kFirstBlock,
       VkDeviceSize maxBlock = kMaxBlock);
-  /// Destroys the blocks left, unless forget() was called.
+  /// Destroys nothing: the blocks whose ranges all came back are destroyed
+  /// already, and one with a range out holds a structure that was not
+  /// destroyed, like an abandoned one. Those are counted in a warning.
   ~RtAsPool();
   RtAsPool(const RtAsPool&) = delete;
   RtAsPool& operator=(const RtAsPool&) = delete;

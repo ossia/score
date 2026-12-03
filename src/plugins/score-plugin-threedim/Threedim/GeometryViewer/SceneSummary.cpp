@@ -1,5 +1,7 @@
 #include "SceneSummary.hpp"
 
+#include <Gfx/Graph/SceneGPUState.hpp>
+
 #include <Threedim/ModelDisplay/ModelSceneDrawer.hpp>
 
 #include <ossia/detail/algorithms.hpp>
@@ -383,7 +385,25 @@ struct Walker
     {
       if(*vol)
       {
+        // Every grid under the name a shader finds it by, with what its
+        // voxels hold and the number that stands for the name in
+        // scene_volume_grids.
         std::string details = plural((*vol)->grids.size(), "grid", "grids");
+        const char* sep = ": ";
+        for(const ossia::volume_grid& grid : (*vol)->grids)
+        {
+          using C = ossia::volume_grid::grid_class;
+          details += fmt::format(
+              "{}{} ({}{}, id 0x{:08x})", sep, grid.name.empty() ? "(unnamed)" : grid.name,
+              grid.type == ossia::volume_grid::value_type::vector_float ? "3 floats"
+                                                                         : "float",
+              grid.cls == C::level_set    ? ", level set"
+              : grid.cls == C::fog_volume ? ", fog volume"
+              : grid.cls == C::staggered  ? ", staggered"
+                                          : "",
+              score::gfx::sceneVolumeGridNameHash(grid.name));
+          sep = ", ";
+        }
         addRow(parent, K::Volume, "Volume", std::move(details));
       }
     }

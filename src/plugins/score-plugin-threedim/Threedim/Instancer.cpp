@@ -1,6 +1,7 @@
 #include "Instancer.hpp"
 
 #include <Gfx/Graph/RenderList.hpp>
+#include <Gfx/Graph/SceneEmitters.hpp>
 #include <Gfx/Graph/SceneGPUState.hpp>
 #include <Gfx/Graph/Utils.hpp>
 
@@ -798,6 +799,10 @@ void Instancer::rebuild()
           = full && sources[BakeCustom].buffer ? view(m_bakedCustom, 16u) : nullptr;
       inst->transform_type = full ? TF::mat4 : TF::translation;
       baked_full = full;
+      // The prototype's own transform is in every baked matrix, and nowhere
+      // else: how large the instances are, for who weighs the group among
+      // the scene's emitters.
+      inst->area_scale = full ? score::gfx::areaScaleOf(protoWorld.constData()) : 1.f;
     }
     else if(m_rhi && !m_bakePipeline && inst->instance_count > 0
             && !m_warnedBakeFallback)
@@ -1077,6 +1082,8 @@ void Instancer::runInitialPasses(
     });
     if(!m_bakeSrb->create())
       return;
+    // Other buffers: nothing of the last bake holds.
+    m_bakedParams.clear();
     if(!m_bakePipeline->shaderResourceBindings())
     {
       m_bakePipeline->setShaderResourceBindings(m_bakeSrb);
@@ -1101,6 +1108,33 @@ void Instancer::runInitialPasses(
     params.layouts[k] = BakeLayout{
         src.offset / 4, src.stride / 4, src.buffer ? 1u : 0u, src.components};
   }
+
+  // What the sources' producers queued in this frame is committed first, as
+  // the compute pass below would have: QRhi has then seen every write to
+  // them (the content versions are current), and the order of the commands
+  // does not depend on whether the pass runs.
+  cb.resourceUpdate(res);
+  res = r.state.rhi->nextResourceUpdateBatch();
+
+  // The baked buffers hold what the sources and the parameters make them:
+  // nothing to do when neither changed since the last bake.
+  bool changed = m_bakedParams.size() != sizeof(params)
+                 || std::memcmp(m_bakedParams.data(), &params, sizeof(params)) != 0;
+  for(int k = 0; k < BakeSourceCount; ++k)
+  {
+    if(QRhiBuffer* src = m_bake.sources[k].buffer)
+    {
+      if(score::gfx::RenderList::bufferContentChanged(src, m_bakedSources[k]))
+        changed = true;
+    }
+    else
+    {
+      m_bakedSources[k] = 0;
+    }
+  }
+  if(!changed)
+    return;
+
   res->updateDynamicBuffer(m_bakeParams, 0, sizeof(params), &params);
 
   cb.beginComputePass(res);
@@ -1109,6 +1143,15 @@ void Instancer::runInitialPasses(
   cb.dispatch((m_bake.count + 63) / 64, 1, 1);
   cb.endComputePass();
   res = r.state.rhi->nextResourceUpdateBatch();
+
+  m_bakedParams.assign(
+      reinterpret_cast<const char*>(&params),
+      reinterpret_cast<const char*>(&params) + sizeof(params));
+  // The pass wrote the three of them: what mirrors them downstream (the
+  // Scene Preprocessor's per-instance array) copies them again.
+  score::gfx::RenderList::noteBufferContent(m_bakedTransforms);
+  score::gfx::RenderList::noteBufferContent(m_bakedColors);
+  score::gfx::RenderList::noteBufferContent(m_bakedCustom);
 }
 
 void Instancer::release(score::gfx::RenderList& r)
@@ -1118,6 +1161,10 @@ void Instancer::release(score::gfx::RenderList& r)
   m_xform_ref = {};
   m_wrapped_state.reset();
 
+  // Freed here, not through RenderList::releaseBuffer.
+  score::gfx::RenderList::forgetBufferContent(m_bakedTransforms);
+  score::gfx::RenderList::forgetBufferContent(m_bakedColors);
+  score::gfx::RenderList::forgetBufferContent(m_bakedCustom);
   delete m_bakePipeline;
   delete m_bakeSrb;
   delete m_bakeParams;
@@ -1135,6 +1182,8 @@ void Instancer::release(score::gfx::RenderList& r)
   m_bake = {};
   m_baking = false;
   m_bakeSrbDirty = true;
+  m_bakedParams.clear();
+  std::fill(std::begin(m_bakedSources), std::end(m_bakedSources), uint64_t{0});
   m_rhi = nullptr;
 }
 

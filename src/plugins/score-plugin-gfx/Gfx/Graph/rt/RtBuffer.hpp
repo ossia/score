@@ -181,13 +181,16 @@ struct RtBuffer
     info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     if(d.vk.CreateBuffer(d.dev, &info, nullptr, &b.buffer) != VK_SUCCESS)
       return {};
+    // A creation that fails further down gives back what it made: the
+    // device that made it destroys it.
+    const auto undo = [&] { static_cast<void>(b.destroy(d)); };
 
     VkMemoryRequirements req{};
     d.vk.GetBufferMemoryRequirements(d.dev, b.buffer, &req);
     const auto type = rtFindMemoryType(d.memory, req.memoryTypeBits, memoryFlags);
     if(!type)
     {
-      b.destroy(d);
+      undo();
       return {};
     }
 
@@ -202,7 +205,7 @@ struct RtBuffer
     if(d.vk.AllocateMemory(d.dev, &alloc, nullptr, &b.memory) != VK_SUCCESS
        || d.vk.BindBufferMemory(d.dev, b.buffer, b.memory, 0) != VK_SUCCESS)
     {
-      b.destroy(d);
+      undo();
       return {};
     }
 
@@ -211,7 +214,7 @@ struct RtBuffer
       if(d.vk.MapMemory(d.dev, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped) != VK_SUCCESS)
       {
         b.mapped = nullptr;
-        b.destroy(d);
+        undo();
         return {};
       }
     }
@@ -224,7 +227,7 @@ struct RtBuffer
     // this buffer would work.
     if(base == 0)
     {
-      b.destroy(d);
+      undo();
       return {};
     }
 
@@ -243,9 +246,10 @@ struct RtBuffer
    *
    * Returns false and keeps the handles when @p d cannot destroy them (no
    * device, or an entry point it needs is missing): they stay in the struct
-   * for a later call with the device, instead of being forgotten.
+   * for a later call with the device, instead of being forgotten: whoever
+   * drops the struct after a false loses them.
    */
-  bool destroy(const RtDevice& d)
+  [[nodiscard]] bool destroy(const RtDevice& d)
   {
     if(buffer == VK_NULL_HANDLE && memory == VK_NULL_HANDLE)
     {

@@ -88,11 +88,23 @@ VkResult rtJoinDeferredOperation(
   // with VK_THREAD_DONE_KHR did not wait for the others, and one that left
   // with an error left work behind: an operation must be joined to its end,
   // so this thread joins again for as long as the result is not there,
-  // pausing when it had nothing to do or could not.
+  // pausing when it had nothing to do or could not. A device that refuses
+  // every join for that long is not going to finish: the join's error is the
+  // result then.
   VkResult result;
+  uint32_t failures = 0;
   while((result = d.vk.GetDeferredOperationResultKHR(d.dev, operation)) == VK_NOT_READY)
   {
     const VkResult r = d.vk.DeferredOperationJoinKHR(d.dev, operation);
+    // Negative: an error. VK_THREAD_DONE_KHR and VK_THREAD_IDLE_KHR are
+    // joins that went well and found nothing to do.
+    if(r >= 0)
+      failures = 0;
+    else if(++failures >= kRtDeferredJoinFailures)
+    {
+      result = r;
+      break;
+    }
     if(r != VK_SUCCESS)
       std::this_thread::sleep_for(1ms);
   }
@@ -393,7 +405,11 @@ RtPipeline RtPipeline::create(
       // VK_OPERATION_NOT_DEFERRED_KHR: done in the call, with success.
       created = res == VK_OPERATION_NOT_DEFERRED_KHR ? VK_SUCCESS : res;
     }
-    d.vk.DestroyDeferredOperationKHR(d.dev, deferred, nullptr);
+    // Only a completed operation may be destroyed: one that was given up
+    // stays with the device.
+    if(res != VK_OPERATION_DEFERRED_KHR
+       || d.vk.GetDeferredOperationResultKHR(d.dev, deferred) != VK_NOT_READY)
+      d.vk.DestroyDeferredOperationKHR(d.dev, deferred, nullptr);
   }
   else
   {

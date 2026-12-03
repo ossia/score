@@ -626,13 +626,13 @@ TEST_CASE("RT buffer: created with a device address", "[rt][buffer]")
   CHECK(s.fake.liveMemory == 1);
   CHECK(s.fake.liveMaps == 0);
 
-  b.destroy(s.dev);
+  CHECK(b.destroy(s.dev));
   CHECK_FALSE(bool(b));
   CHECK(b.address == 0);
   CHECK(s.fake.liveBuffers == 0);
   CHECK(s.fake.liveMemory == 0);
   // Destroying an empty buffer does nothing.
-  b.destroy(s.dev);
+  CHECK(b.destroy(s.dev));
   CHECK(s.fake.liveBuffers == 0);
   CHECK(s.fake.liveMemory == 0);
 }
@@ -789,7 +789,7 @@ TEST_CASE("RT buffer: host-visible buffers stay mapped", "[rt][buffer]")
   CHECK(b.mapped == s.fake.storage);
   CHECK(s.fake.allocInfo.memoryTypeIndex == 1);
   CHECK(s.fake.liveMaps == 1);
-  b.destroy(s.dev);
+  CHECK(b.destroy(s.dev));
   CHECK(s.fake.liveMaps == 0);
   CHECK(s.fake.liveBuffers == 0);
   CHECK(s.fake.liveMemory == 0);
@@ -831,7 +831,7 @@ TEST_CASE("RT buffer: retired buffers are destroyed by the queue", "[rt][buffer]
   // How the pieces are meant to be used together.
   FakeScope s;
   RetireQueue<RtBuffer> q;
-  const auto destroy = [&](RtBuffer b) { b.destroy(s.dev); };
+  const auto destroy = [&](RtBuffer b) { CHECK(b.destroy(s.dev)); };
 
   q.beginFrame(0, nextFrame(), destroy);
   auto b = RtBuffer::create(

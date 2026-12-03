@@ -15,10 +15,19 @@ Node::Node() { }
 void Node::update() { }
 Node::~Node()
 {
+  if(m_sceneTlasRequest)
+    sceneTlasRequesterCountChanged(-1);
   for(auto port : input)
     delete port;
   for(auto port : output)
     delete port;
+}
+
+void Node::setSceneTlasRequest(std::optional<SceneTlasRequest> request)
+{
+  const int delta = int(request.has_value()) - int(m_sceneTlasRequest.has_value());
+  m_sceneTlasRequest = std::move(request);
+  sceneTlasRequesterCountChanged(delta);
 }
 
 void Node::renderedNodesChanged() { }

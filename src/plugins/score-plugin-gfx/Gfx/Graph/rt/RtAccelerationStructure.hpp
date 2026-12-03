@@ -201,9 +201,15 @@ struct RtAccelerationStructure
   VkDeviceSize buildScratchSize{0};
   VkDeviceSize updateScratchSize{0};
   /// The primitive count of each geometry it was sized for: a build may have
-  /// fewer, an update must have as many as the last build.
+  /// fewer, an update must have as many as the last build. `lastBuilt` is
+  /// those of the last build that was recorded; one that is only queued does
+  /// not count.
   std::vector<uint32_t> capacity;
   std::vector<uint32_t> lastBuilt;
+  /// The batch of builds a build of it is queued in
+  /// (RtAccelerationStructureBuilder), 0 when it never was: one build of a
+  /// structure per batch.
+  uint64_t queuedBatch{0};
 
   /// A build of it has been recorded. Not yet true: nothing may trace it.
   bool built{false};
@@ -274,7 +280,9 @@ public:
   /// (the structure must have been created with RtBlasOptions::dynamic and
   /// built before, with the same primitive counts). @p as must stay where it
   /// is until record(); the buffers @p geometry points at until the frame has
-  /// completed.
+  /// completed. Refused for a structure that is already queued in this
+  /// batch: the builds of a batch run in one command, and no two of them may
+  /// write the same structure.
   SCORE_PLUGIN_GFX_TEST_EXPORT
   bool addBlas(
       RtAccelerationStructure& as, const RtBlasGeometry& geometry, bool update = false,
@@ -289,11 +297,13 @@ public:
 
   bool empty() const noexcept { return m_builds.empty() && m_topBuilds.empty(); }
 
-  /// Forgets what was queued, when it cannot be recorded after all.
+  /// Forgets what was queued, when it cannot be recorded after all: the
+  /// structures are as they were before they were queued.
   void discard() noexcept
   {
     m_builds.clear();
     m_topBuilds.clear();
+    m_batch = 0;
   }
 
   /**
@@ -335,6 +345,10 @@ private:
   // bottom levels are recorded first.
   std::vector<Build> m_builds;
   std::vector<Build> m_topBuilds;
+  // Which batch what is queued belongs to: a number no other batch of the
+  // process has, 0 while nothing is queued.
+  uint64_t m_batch{0};
+  bool queue(RtAccelerationStructure& as, std::string* error);
   // What one vkCmdBuildAccelerationStructuresKHR takes, kept from frame to
   // frame.
   std::vector<VkAccelerationStructureBuildGeometryInfoKHR> m_infos;
