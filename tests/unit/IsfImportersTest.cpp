@@ -11,7 +11,13 @@
 // The cases marked REGRESSION below pin importer defects that produced
 // shaders which do not compile; each names the failure mode it guards.
 
+#include <Gfx/Filter/ShadertoyImport.hpp>
+
 #include <isf.hpp>
+
+#include <QDir>
+#include <QFile>
+#include <QTemporaryDir>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -85,9 +91,13 @@ TEST_CASE("shadertoy: autodetected from mainImage signature", "[isf][shadertoy]"
   CHECK(contains(frag, "void mainImage(out vec4 fragColor, in vec2 fragCoord)"));
 
   // main() wrapper calling mainImage
-  CHECK(contains(frag, "void main(void)"));
+  CHECK(contains(frag, "void main()"));
   CHECK(contains(frag, "mainImage(fragColor, isf_FragCoord.xy);"));
-  CHECK(contains(frag, "isf_FragColor = fragColor;"));
+  CHECK(contains(frag, "isf_FragColor = vec4(fragColor.rgb, 1.0);"));
+
+  CHECK(contains(frag, "ISF_STRAIGHT_NORM_PIXEL(iChannel0, uv)"));
+  CHECK(contains(frag, "ISF_STRAIGHT_NORM_PIXEL(iChannel2, uv)"));
+  CHECK(contains(frag, "uniform sampler2D iChannel0;"));
 
   // Vertex shader generated
   const auto vert = p.vertex();
@@ -486,8 +496,89 @@ TEST_CASE("write_isf: imported shadertoy becomes an ISF with inputs", "[isf][wri
   CHECK(contains(written, "\"NAME\": \"iChannel2\""));
   CHECK(contains(written, "\"TYPE\": \"image\""));
   // Body: the converted fragment shader follows the header
+  CHECK(contains(written, "\"ISFVSN\": \"2\""));
   CHECK(contains(written, "*/"));
-  CHECK(contains(written, "mainImage(fragColor, isf_FragCoord.xy);"));
+  CHECK(contains(written, "mainImage(fragColor, gl_FragCoord.xy);"));
+  CHECK(!contains(written, "#version"));
+
+  parser again{{}, written, 450, parser::ShaderType::Autodetect};
+  CHECK(again.mode() == isf::descriptor::ISF);
+  CHECK(again.write_isf().size() > 0);
+  const auto d = again.data();
+  REQUIRE(d.inputs.size() == 2);
+  CHECK(d.inputs[0].name == "iChannel0");
+  CHECK(d.inputs[1].name == "iChannel2");
+  CHECK(again.fragment() == p.fragment());
+}
+
+TEST_CASE("shadertoy: iMouse becomes a point2D input", "[isf][shadertoy]")
+{
+  const std::string src = R"_(
+void mainImage(out vec4 fragColor, in vec2 fragCoord)
+{
+  vec2 m = iMouse.xy / iResolution.xy;
+  fragColor = vec4(m, iMouse.z > 0.0 ? 1.0 : 0.0, 1.0);
+}
+)_";
+  parser p{{}, src, 450, parser::ShaderType::ShaderToy};
+  const auto d = p.data();
+  REQUIRE(d.inputs.size() == 1);
+  CHECK(d.inputs[0].name == "iMouseXY");
+  CHECK(d.inputs[0].label == "Mouse");
+  auto* pt = ossia::get_if<isf::point2d_input>(&d.inputs[0].data);
+  REQUIRE(pt);
+  REQUIRE(pt->def);
+  CHECK((*pt->def)[0] == Approx(0.));
+  CHECK((*pt->def)[1] == Approx(0.));
+  CHECK(contains(p.fragment(), "#define iMouse vec4(iMouseXY, iMouseXY)"));
+  CHECK(contains(p.write_isf(), "#define iMouse vec4(iMouseXY, iMouseXY)"));
+}
+
+TEST_CASE("shadertoy: no iMouse, no mouse input", "[isf][shadertoy]")
+{
+  const std::string src = R"_(
+// iMouseless
+void mainImage(out vec4 fragColor, in vec2 fragCoord)
+{
+  float iMouseX = 0.;
+  fragColor = vec4(iMouseX);
+}
+)_";
+  parser p{{}, src, 450, parser::ShaderType::ShaderToy};
+  CHECK(p.data().inputs.empty());
+  CHECK(!contains(p.fragment(), "#define iMouse"));
+}
+
+TEST_CASE(
+    "shadertoy: channel reads go through the ISF image accessors", "[isf][shadertoy]")
+{
+  const std::string src = R"_(
+vec4 viaParam(sampler2D s, vec2 uv) { return texture(s, uv); }
+void mainImage(out vec4 fragColor, in vec2 fragCoord)
+{
+  vec2 uv = fragCoord / iResolution.xy;
+  vec4 a = texture( iChannel0 , uv );
+  vec4 b = texture(iChannel0, uv, -100.0);
+  vec4 c = textureLod(iChannel1, uv * vec2(2., 1.), 2.0);
+  vec4 d = texelFetch(iChannel1, ivec2(fragCoord), 0);
+  vec4 e = texture(iChannel0, texture(iChannel1, uv).xy);
+  vec4 f = viaParam(iChannel0, uv);
+  ivec2 sz = textureSize(iChannel0, 0);
+  fragColor = a + b + c + d + e + f + vec4(sz, 0, 0);
+}
+)_";
+  parser p{{}, src, 450, parser::ShaderType::ShaderToy};
+  const auto written = p.write_isf();
+  CHECK(contains(written, "vec4 a = IMG_NORM_PIXEL(iChannel0, uv);"));
+  CHECK(contains(written, "vec4 b = IMG_NORM_PIXEL(iChannel0, uv);"));
+  CHECK(contains(
+      written, "vec4 c = IMG_NORM_PIXEL_LOD(iChannel1, uv * vec2(2., 1.), 2.0);"));
+  CHECK(contains(written, "vec4 d = IMG_TEXEL(iChannel1, ivec2(fragCoord));"));
+  CHECK(contains(
+      written, "vec4 e = IMG_NORM_PIXEL(iChannel0, IMG_NORM_PIXEL(iChannel1, uv).xy);"));
+  CHECK(contains(written, "return IMG_NORM_PIXEL(s, uv);"));
+  CHECK(contains(written, "vec4 f = viaParam(iChannel0, uv);"));
+  CHECK(contains(written, "ivec2 sz = textureSize(iChannel0, 0);"));
 }
 
 TEST_CASE("write_isf: PASSES serialization", "[isf][write_isf]")
@@ -1102,4 +1193,75 @@ void main() { imageStore(outputImage, ivec2(gl_GlobalInvocationID.xy), objectToW
   CHECK(contains(cs, "uniform Params"));
   CHECK(contains(cs, "float level;"));
   CHECK(contains(cs, "vec4 objectToWorld0;"));
+}
+
+TEST_CASE("shadertoy import: file names from the shader name", "[isf][shadertoy][import]")
+{
+  CHECK(Gfx::shadertoyFileName("Seascape") == "Seascape.fs");
+  CHECK(Gfx::shadertoyFileName("  ../My:shader?  ") == "_My_shader_.fs");
+  CHECK(Gfx::shadertoyFileName("...").isEmpty());
+  CHECK(Gfx::shadertoyFileName("   ").isEmpty());
+}
+
+TEST_CASE("shadertoy import: writes an ISF file to the folder", "[isf][shadertoy][import]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString folder = dir.filePath("shaders/Shadertoy");
+  const QString code = QStringLiteral(R"_(
+void mainImage(out vec4 fragColor, in vec2 fragCoord)
+{
+  vec2 uv = fragCoord / iResolution.xy;
+  fragColor = texture(iChannel0, uv) * step(length(fragCoord - iMouse.xy), 10.0);
+}
+)_");
+
+  const auto res = Gfx::importShadertoy(code, "Mouse spot", folder);
+  CHECK(res.error.isEmpty());
+  CHECK(res.path == QDir{folder}.filePath("Mouse spot.fs"));
+
+  QFile f{res.path};
+  REQUIRE(f.open(QIODevice::ReadOnly));
+  const std::string written = f.readAll().toStdString();
+  parser p{{}, written, 450, parser::ShaderType::ISF};
+  const auto d = p.data();
+  REQUIRE(d.inputs.size() == 2);
+  CHECK(d.inputs[0].name == "iChannel0");
+  CHECK(d.inputs[1].name == "iMouseXY");
+  REQUIRE(d.categories.size() == 1);
+  CHECK(d.categories[0] == "Shadertoy");
+}
+
+TEST_CASE("shadertoy import: a pasted JSON export", "[isf][shadertoy][import]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const auto res = Gfx::importShadertoy(
+      QString::fromStdString("\n  " + shadertoy_json + "\n"), "From JSON", dir.path());
+  CHECK(res.error.isEmpty());
+
+  QFile f{res.path};
+  REQUIRE(f.open(QIODevice::ReadOnly));
+  parser p{{}, f.readAll().toStdString(), 450, parser::ShaderType::ISF};
+  const auto d = p.data();
+  CHECK(d.description == "Shadertoy: Test Shader\nA test shader");
+  REQUIRE(d.inputs.size() == 3);
+  CHECK(d.inputs[0].name == "iChannel1");
+}
+
+TEST_CASE("shadertoy import: errors", "[isf][shadertoy][import]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString code = QStringLiteral("void mainImage(out vec4 c, in vec2 f) { c = vec4(1.); }");
+
+  const auto unnamed = Gfx::importShadertoy(code, "  ", dir.path());
+  CHECK(unnamed.path.isEmpty());
+  CHECK(!unnamed.error.isEmpty());
+
+  const auto notShadertoy
+      = Gfx::importShadertoy("void main() { gl_FragColor = vec4(1.); }", "x", dir.path());
+  CHECK(notShadertoy.path.isEmpty());
+  CHECK(!notShadertoy.error.isEmpty());
+  CHECK(QDir{dir.path()}.entryList(QDir::Files).isEmpty());
 }
