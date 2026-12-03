@@ -122,7 +122,9 @@ class SCORE_LIB_PROCESS_EXPORT PortFactoryList final
 public:
   using object_type = Process::Port;
   ~PortFactoryList();
-  Process::Port* loadMissing(const VisitorVariant& vis, QObject* parent) const;
+  Process::Port* loadMissing(
+      const UuidKey<Process::Port>& key, const VisitorVariant& vis,
+      QObject* parent) const;
 };
 
 template <typename Model_T>
@@ -153,13 +155,23 @@ SCORE_LIB_PROCESS_EXPORT
 void readPorts(
     JSONReader& obj, const Process::Inlets& ins, const Process::Outlets& outs);
 
+//! What a saved port with no factory loads as: the generic port of its
+//! direction, or a stand-in that writes back its key and data verbatim.
+enum class UnknownPorts
+{
+  Generic,
+  Opaque
+};
+
 SCORE_LIB_PROCESS_EXPORT
 void writePorts(
     DataStreamWriter& wr, const Process::PortFactoryList& pl, Process::Inlets& ins,
-    Process::Outlets& outs, QObject* parent);
+    Process::Outlets& outs, QObject* parent,
+    UnknownPorts unknown = UnknownPorts::Generic);
 
 SCORE_LIB_PROCESS_EXPORT
 void writePorts(
     const JSONWriter& obj, const Process::PortFactoryList& pl, Process::Inlets& ins,
-    Process::Outlets& outs, QObject* parent);
+    Process::Outlets& outs, QObject* parent,
+    UnknownPorts unknown = UnknownPorts::Generic);
 }

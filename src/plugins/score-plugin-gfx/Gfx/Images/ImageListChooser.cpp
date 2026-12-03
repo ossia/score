@@ -12,6 +12,8 @@
 
 #include <ossia/network/value/value_conversion.hpp>
 
+#include <score/widgets/FileDialog.hpp>
+
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QListView>
@@ -148,14 +150,13 @@ private:
     for(const auto& ext : Gfx::Images::supportedImageExtensions())
       globs.push_back("*." + ext);
     globs.sort();
-    auto files = QFileDialog::getOpenFileNames(
-        this, tr("Choose images..."), score::pickerStartFolder({}, ctx),
-        tr("Images (%1)").arg(globs.join(' ')));
-    for(auto f : files)
-    {
+    score::openFilesToImport(
+        tr("Choose images..."), tr("Images (%1)").arg(globs.join(' ')),
+        score::pickerStartFolder({}, ctx), [this](const QString& f) {
       addItem(f);
-    }
-    itemsChanged();
+      itemsChanged();
+        },
+        this);
   }
 
   void on_removeItem()

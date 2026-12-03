@@ -47,9 +47,18 @@ quint16 free_port()
   return probe.serverPort();
 }
 
+const QString token = QStringLiteral("scriptable-test");
+
+void open(RemoteControl::WS::Receiver& receiver, quint16 port)
+{
+  receiver.open(RemoteControl::WS::ReceiverSettings{
+      port, QStringLiteral("127.0.0.1"), token, false});
+  REQUIRE(receiver.isOpen());
+}
+
 QUrl url(quint16 port)
 {
-  return QUrl(QStringLiteral("ws://127.0.0.1:%1").arg(port));
+  return QUrl(QStringLiteral("ws://127.0.0.1:%1/?token=%2").arg(port).arg(token));
 }
 }
 
@@ -67,7 +76,8 @@ TEST_CASE(
     // Create the server before setting the local device
     list.setLocalDevice(nullptr);
     const auto port = free_port();
-    RemoteControl::WS::Receiver receiver{dctx, port};
+    RemoteControl::WS::Receiver receiver{dctx};
+    open(receiver, port);
     list.setLocalDevice(local);
 
     QStringList received;
@@ -108,7 +118,8 @@ TEST_CASE(
     auto doc = score::test::new_document(ctx);
     const auto& dctx = doc->context();
     const auto port = free_port();
-    RemoteControl::WS::Receiver receiver{dctx, port};
+    RemoteControl::WS::Receiver receiver{dctx};
+    open(receiver, port);
 
     QStringList received;
     QWebSocket client;
