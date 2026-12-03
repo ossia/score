@@ -382,11 +382,10 @@ struct Walker
     else if(auto* vol = ossia::get_if<ossia::volume_component_ptr>(&p))
     {
       if(*vol)
-        addRow(
-            parent, K::Volume, "Volume",
-            fmt::format(
-                "{} x {} x {}", (*vol)->resolution[0], (*vol)->resolution[1],
-                (*vol)->resolution[2]));
+      {
+        std::string details = plural((*vol)->grids.size(), "grid", "grids");
+        addRow(parent, K::Volume, "Volume", std::move(details));
+      }
     }
     else if(auto* prc = ossia::get_if<ossia::primitive_cloud_component_ptr>(&p))
     {
