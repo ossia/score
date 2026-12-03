@@ -542,6 +542,49 @@ TEST_CASE("Addresses recorded into a box: its processes, from where they started
   });
 }
 
+TEST_CASE("Addresses recorded into a box at its start: their processes start with it", "[recording][addresses][box][placement]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Addresses dev{ctx, *doc};
+    const auto x = dev.add("start_x", 0.f);
+    spin(100);
+    auto& box = score::test::base_interval(*doc);
+    auto& rec = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
+    auto& exec = doc->context().plugin<Execution::DocumentPlugin>();
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    engine.execution().request_play_global(true);
+    REQUIRE(spin_until([&] { return exec.isPlaying(); }));
+    spin(1000);
+
+    auto opt = rec.defaultOptions();
+    opt.start = Recording::RecordOptions::Start::Now;
+    opt.lengthBars = 0.;
+    opt.passes = Recording::RecordOptions::Passes::One;
+    opt.placement = Recording::RecordOptions::Placement::AtStart;
+    auto* session
+        = rec.recordAddressesInto(box, {x}, Recording::AddressPlacement::Automations, {}, opt);
+    REQUIRE(session);
+    bool finished = false;
+    QObject::connect(session, &Recording::RecordSession::finished, [&] { finished = true; });
+    spin(300);
+    dev.push(x, 0.25f);
+    spin(300);
+    dev.push(x, 0.75f);
+    spin(300);
+    rec.stopSession();
+    REQUIRE(spin_until([&] { return finished; }));
+    engine.execution().request_stop();
+    spin(200);
+
+    const auto autos = automations(box);
+    REQUIRE(autos.size() == 1);
+    CHECK(autos.front()->address().address == x);
+    CHECK(autos.front()->startOffset() == TimeVal::zero());
+  });
+}
+
 namespace
 {
 void write_dc(const QString& path, int rate, int frames, float value)
@@ -1008,6 +1051,7 @@ TEST_CASE("Addresses recorded for a number of bars loop as a port's take does", 
     opt.startRate = 1.;
     opt.lengthBars = 1.;
     opt.loopFixedLength = true;
+    opt.placement = Recording::RecordOptions::Placement::AtStart;
     opt.target = Recording::RecordOptions::Target::ThisBox;
     auto* session = rec.recordAddressesInto(
         *box, {out}, Recording::AddressPlacement::Automations, {}, opt);
@@ -1074,6 +1118,7 @@ TEST_CASE("Numbers of addresses recorded for a number of bars are automations pl
     opt.startRate = 1.;
     opt.lengthBars = 1.;
     opt.loopFixedLength = true;
+    opt.placement = Recording::RecordOptions::Placement::AtStart;
     opt.passes = Recording::RecordOptions::Passes::One;
     opt.target = Recording::RecordOptions::Target::ThisBox;
     auto* session = rec.recordAddressesInto(
@@ -1152,6 +1197,7 @@ TEST_CASE("Numbers of addresses recorded in passes are automations, as the passe
       opt.passes = kind;
       opt.passBars = 1.;
       opt.loopFixedLength = false;
+      opt.placement = Recording::RecordOptions::Placement::AtStart;
       opt.target = Recording::RecordOptions::Target::ThisBox;
       auto* session = rec.recordAddressesInto(
           *box, {x}, Recording::AddressPlacement::Automations, {}, opt);
@@ -1203,6 +1249,7 @@ struct RestoreRecordSettings
   double bars{s.getLengthBars()};
   bool mute{s.getMuteSource()}, countIn{s.getCountIn()}, asLoop{s.getLoopFixedLength()},
       here{s.getPlayFromHere()};
+  QString placement{s.getPlacement()};
   explicit RestoreRecordSettings(Recording::Settings::Model& m)
       : s{m}
   {
@@ -1213,9 +1260,11 @@ struct RestoreRecordSettings
     s.setPlayFromHere(false);
     s.setMuteSource(false);
     s.setPasses(Recording::Settings::PassKinds{}.one);
+    s.setPlacement(Recording::Settings::Placements{}.wherePlayed);
   }
   ~RestoreRecordSettings()
   {
+    s.setPlacement(placement);
     s.setStart(start);
     s.setStartOn(startOn);
     s.setLengthBars(bars);
@@ -1327,9 +1376,19 @@ TEST_CASE("Every background's Record menu has the same entries", "[recording][me
     CHECK(a1.contains("Record/addresses/[rec-here]"));
     CHECK(a3.contains("Record/addresses/[rec-here]"));
     CHECK(a2.contains("Record/processes/[rec-here]"));
+    // Into a new box of the scenario made where they were played, takes start
+    // with it: Place is greyed out; into a box, it is a choice
+    for(const QString what : {"processes", "addresses"})
+      for(const QString place : {"where-played", "at-start"})
+      {
+        CHECK(a2.contains("Record/" + what + "/[rec-place-" + place + "] (off)"));
+        CHECK(a1.contains("Record/" + what + "/[rec-place-" + place + "]"));
+      }
     // Otherwise the same everywhere
     const auto same = [](QStringList t) {
       t.replaceInStrings("[rec-here] (off)", "[rec-here]");
+      t.replaceInStrings("[rec-place-where-played] (off)", "[rec-place-where-played]");
+      t.replaceInStrings("[rec-place-at-start] (off)", "[rec-place-at-start]");
       return t;
     };
     CHECK(same(a1) == same(a2));
@@ -1389,6 +1448,21 @@ TEST_CASE("Every background's Record menu has the same entries", "[recording][me
       CHECK(c.contains(P + "[rec-asloop] (off)"));
       CHECK(c.contains(A + "[rec-asloop] (off)"));
       CHECK(c.contains(A + "[rec-pass-side-by-side]"));
+      // Side by side: each pass where it was played, in a box's menu too
+      {
+        QMenu boxMenu;
+        Recording::RecordMenuTarget tb;
+        tb.box = box;
+        Recording::addRecordEntries(boxMenu, plug, doc->context(), tb);
+        const auto e = menuTree(boxMenu);
+        INFO(e.join("\n").toStdString());
+        CHECK(e.contains(P + "[rec-place-at-start] (off)"));
+        restore.s.setPasses(Recording::Settings::PassKinds{}.alternatives);
+        const auto f = menuTree(boxMenu);
+        CHECK(f.contains(P + "[rec-place-at-start]"));
+        CHECK(f.contains(A + "[rec-place-at-start]"));
+        restore.s.setPasses(Recording::Settings::PassKinds{}.sideBySide);
+      }
       // As messages: one take, as long as it was recorded
       auto* messages = m.findChild<QToolButton*>("rec-into-1");
       REQUIRE(messages);

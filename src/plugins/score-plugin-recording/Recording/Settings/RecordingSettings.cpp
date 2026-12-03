@@ -59,8 +59,8 @@ SETTINGS_PARAMETER_IMPL(PlayFromHere){
     QStringLiteral("score_plugin_recording/PlayFromHere"), false};
 SETTINGS_PARAMETER_IMPL(LoopFixedLength){
     QStringLiteral("score_plugin_recording/LoopFixedLength"), true};
-SETTINGS_PARAMETER_IMPL(LoopPlacement){
-    QStringLiteral("score_plugin_recording/LoopPlacement"), LoopPlacements{}.recorded};
+SETTINGS_PARAMETER_IMPL(Placement){
+    QStringLiteral("score_plugin_recording/Placement"), Placements{}.wherePlayed};
 SETTINGS_PARAMETER_IMPL(MidiQuantize){
     QStringLiteral("score_plugin_recording/MidiQuantize"), Quantizes{}.none};
 SETTINGS_PARAMETER_IMPL(VideoEncoder){
@@ -93,7 +93,7 @@ static auto list()
   return std::tie(
       AudioFormat, Start, StartOn, LengthBars, MuteSource, LoopFixedLength, CountIn,
       Passes, PlayFromHere,
-      MidiQuantize, LoopPlacement, VideoEncoder, TouchRelease, CaptureBars, InputLatency, MaxChannels, EngineLatency,
+      MidiQuantize, Placement, VideoEncoder, TouchRelease, CaptureBars, InputLatency, MaxChannels, EngineLatency,
       ClickSound, ClickVolume, ClickAccent, CountInBars, Metronome, CountInOnPlay);
 }
 }
@@ -155,9 +155,8 @@ RecordOptions Model::options() const
                                          : RecordOptions::Passes::Alternatives;
   }
   o.loopFixedLength = m_LoopFixedLength;
-  o.loopPlacement = m_LoopPlacement == LoopPlacements{}.turned
-                        ? RecordOptions::LoopPlacement::Turned
-                        : RecordOptions::LoopPlacement::WhereRecorded;
+  o.placement = m_Placement == Placements{}.atStart ? RecordOptions::Placement::AtStart
+                                                    : RecordOptions::Placement::WherePlayed;
   if(m_MidiQuantize == Quantizes{}.quarter)
     o.midiQuantize = 1.;
   else if(m_MidiQuantize == Quantizes{}.eighth)
@@ -191,7 +190,7 @@ SCORE_SETTINGS_PARAMETER_CPP(QString, Model, Passes)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, PlayFromHere)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, LoopFixedLength)
 SCORE_SETTINGS_PARAMETER_CPP(QString, Model, MidiQuantize)
-SCORE_SETTINGS_PARAMETER_CPP(QString, Model, LoopPlacement)
+SCORE_SETTINGS_PARAMETER_CPP(QString, Model, Placement)
 SCORE_SETTINGS_PARAMETER_CPP(QString, Model, VideoEncoder)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, TouchRelease)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, CaptureBars)
@@ -257,13 +256,12 @@ View::View()
   score::setHelp(
       m_LoopFixedLength, tr("One take of a number of bars is placed as a loop that long. Passes are always "
          "loops."));
-  SETTINGS_UI_COMBOBOX_SETUP("Loops are placed", LoopPlacement, LoopPlacements{});
+  SETTINGS_UI_COMBOBOX_SETUP("Takes are placed", Placement, Placements{});
   score::setHelp(
-      m_LoopPlacement,
-      tr("Where recorded: the loop holds what was played in the order it was played "
-         "and starts where the recording started, silent before. Turned: the loop "
-         "starts with the box, its content turned so that each moment of the box "
-         "plays what was played there."));
+      m_Placement,
+      tr("Where played: a take starts in its box at the date it was played. At start: "
+         "it starts with its box; a loop plays in time from there, its content turned "
+         "so that each moment of the box hears what was played there."));
 
   SETTINGS_UI_TOGGLE_SETUP("Mute what was recorded", MuteSource);
   score::setHelp(
@@ -511,7 +509,7 @@ SETTINGS_UI_COMBOBOX_IMPL(Passes)
 SETTINGS_UI_TOGGLE_IMPL(PlayFromHere)
 SETTINGS_UI_TOGGLE_IMPL(LoopFixedLength)
 SETTINGS_UI_COMBOBOX_IMPL(MidiQuantize)
-SETTINGS_UI_COMBOBOX_IMPL(LoopPlacement)
+SETTINGS_UI_COMBOBOX_IMPL(Placement)
 SETTINGS_UI_SPINBOX_IMPL(TouchRelease)
 SETTINGS_UI_SPINBOX_IMPL(CaptureBars)
 SETTINGS_UI_SPINBOX_IMPL(InputLatency)
@@ -541,7 +539,7 @@ Presenter::Presenter(Model& m, View& v, QObject* parent)
   SETTINGS_PRESENTER(PlayFromHere);
   SETTINGS_PRESENTER(LoopFixedLength);
   SETTINGS_PRESENTER(MidiQuantize);
-  SETTINGS_PRESENTER(LoopPlacement);
+  SETTINGS_PRESENTER(Placement);
   SETTINGS_PRESENTER(VideoEncoder);
   SETTINGS_PRESENTER(TouchRelease);
   SETTINGS_PRESENTER(CaptureBars);

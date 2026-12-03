@@ -112,14 +112,15 @@ Scenario::IntervalModel* placeAddressTakesAfter(
 
 /**
  * The same in a box that is there, whose time the takes are dated in: their
- * processes start where the takes started (a negative start offset), and play
- * the takes' last values up to the end of the box. False when no take has a
- * value.
+ * processes start where the takes started (a negative start offset), or with
+ * the box when `atStart` (the takes keeping their dates from one another),
+ * and play the takes' last values up to the end of the box. False when no
+ * take has a value.
  */
 SCORE_PLUGIN_RECORDING_EXPORT
 bool placeAddressTakesInBox(
     Scenario::Command::Macro& macro, const Scenario::IntervalModel& box,
     const std::vector<AddressTake>& takes, AddressPlacement placement,
     CurveOptions curves, const std::vector<FileTake>& files = {},
-    std::optional<QPointF> nodePosition = {});
+    std::optional<QPointF> nodePosition = {}, bool atStart = false);
 }

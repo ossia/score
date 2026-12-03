@@ -44,6 +44,24 @@
 #include <random>
 #include <memory>
 #include <vector>
+#include <Recording/Settings/RecordingSettings.hpp>
+
+namespace
+{
+//! The Recording settings place takes at the start of their box, then as
+//! they were
+struct PlaceAtStart
+{
+  Recording::Settings::Model& s;
+  QString before{s.getPlacement()};
+  explicit PlaceAtStart(const score::GUIApplicationContext& ctx)
+      : s{ctx.settings<Recording::Settings::Model>()}
+  {
+    s.setPlacement(Recording::Settings::Placements{}.atStart);
+  }
+  ~PlaceAtStart() { s.setPlacement(before); }
+};
+}
 
 namespace
 {
@@ -252,6 +270,7 @@ void recordSynthInlet(
   opt.startRate = 1.;
   opt.lengthBars = bars;
   opt.loopFixedLength = true;
+  opt.placement = Recording::RecordOptions::Placement::AtStart;
   opt.muteSource = muteSource;
   opt.target = Recording::RecordOptions::Target::ThisBox;
   auto* session = rec.startSession(s.doc->context(), {s.synth->inlets()[0]}, opt);
@@ -707,6 +726,7 @@ TEST_CASE("An armed MIDI inlet is what the Record button records, again and agai
 TEST_CASE("Capture of an armed MIDI inlet places what reached it", "[recording][capture][inlet]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    PlaceAtStart atStart{ctx};
     auto& rec = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
     auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
     // Armed; armed and recorded; only recorded, which arms it

@@ -70,16 +70,18 @@ struct RecordOptions
   double lengthBars{0.};
   //! A take of a length in bars is placed as a loop of that length
   bool loopFixedLength{true};
-  //! Where such a loop is placed
-  enum class LoopPlacement
+  //! Where a new take starts in the box it goes in
+  enum class Placement
   {
-    //! Where it was recorded in the box, as it was played, looping from there
-    WhereRecorded,
-    //! From the start of the box, its content turned so that each moment of
-    //! the box hears what was played there
-    Turned
+    //! At the date it was played: a take placed while playing is heard when
+    //! playback comes back there
+    WherePlayed,
+    //! With the box: a one-shot take from the start of its content, a loop
+    //! in time, its content turned so that each moment of the box hears what
+    //! was played there
+    AtStart
   };
-  LoopPlacement loopPlacement{LoopPlacement::WhereRecorded};
+  Placement placement{Placement::WherePlayed};
   //! MIDI takes: the start of each note moves to the nearest multiple of
   //! this many quarter notes in the box; 0: as played
   double midiQuantize{0.};
