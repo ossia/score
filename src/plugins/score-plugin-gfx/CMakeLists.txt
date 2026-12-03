@@ -253,6 +253,14 @@ set(HDRS
     Gfx/Graph/RenderedISFNode.hpp
     Gfx/Graph/RenderedISFSamplerUtils.hpp
     Gfx/Graph/RenderedISFUtils.hpp
+    Gfx/Graph/RawPipelineAuxBuffers.hpp
+    Gfx/Graph/RawPipelineBindings.hpp
+    Gfx/Graph/RawPipelineCameraInlet.hpp
+    Gfx/Graph/RawPipelineExecution.hpp
+    Gfx/Graph/RawPipelineExpressions.hpp
+    Gfx/Graph/RawPipelineInputTextures.hpp
+    Gfx/Graph/RawPipelineOutputBlit.hpp
+    Gfx/Graph/RawPipelineUniforms.hpp
     Gfx/Graph/RenderedRawRasterPipelineNode.hpp
     Gfx/Graph/RenderedVSANode.hpp
     Gfx/Graph/Scale.hpp
@@ -558,6 +566,12 @@ set(SRCS
     Gfx/Graph/RenderList.cpp
     Gfx/Graph/TextureKind.cpp
     Gfx/Graph/RenderedISFNode.cpp
+    Gfx/Graph/RawPipelineAuxBuffers.cpp
+    Gfx/Graph/RawPipelineBindings.cpp
+    Gfx/Graph/RawPipelineCameraInlet.cpp
+    Gfx/Graph/RawPipelineExpressions.cpp
+    Gfx/Graph/RawPipelineInputTextures.cpp
+    Gfx/Graph/RawPipelineOutputBlit.cpp
     Gfx/Graph/RenderedRawRasterPipelineNode.cpp
     Gfx/Graph/RenderedVSANode.cpp
     Gfx/Graph/GeometryTopology.hpp
