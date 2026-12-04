@@ -568,3 +568,38 @@ TEST_CASE("A malformed list of the last processes picked is left out", "[library
     settings.setValue(key, before);
   });
 }
+
+TEST_CASE(
+    "A search lists the processes of score named like it before plug-ins and files",
+    "[library][picker]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QSettings{}.remove("Library/RecentProcesses");
+    Library::ProcessesItemModel lib{ctx, nullptr};
+    auto& root = lib.rootNode();
+    // With data: what a plug-in or a file of the library is; without: a
+    // process of score
+    const auto node = [](const QString& name, const QString& data, bool process) {
+      Library::ProcessData d;
+      if(process)
+        d.key = automation;
+      d.prettyName = name;
+      d.customData = data;
+      return d;
+    };
+    auto& cat = root.emplace_back(node("PickerOrder", {}, false), &root);
+    cat.emplace_back(node("Zzyzx", "plugin:zzyzx", true), &cat);
+    cat.emplace_back(node("Zzyzx plus", "file.fs", true), &cat);
+    cat.emplace_back(node("Dynamic Zzyzx", {}, true), &cat);
+    cat.emplace_back(node("Bazzyzxer", {}, true), &cat);
+
+    Picker p{ctx, lib};
+    p.picker->setSearch("zzyzx");
+    // Ours whose name has the word, then the others by how well they match:
+    // the plug-in of that exact name, the file starting with it, and our
+    // process that only has it inside a word
+    CHECK(
+        p.picker->processes()
+        == (QStringList{"Dynamic Zzyzx", "Zzyzx", "Zzyzx plus", "Bazzyzxer"}));
+  });
+}

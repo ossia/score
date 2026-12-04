@@ -59,6 +59,9 @@ constexpr int maxRecent = 12;
 constexpr int maxResults = 300;
 //! Ranks of rankOf, then for the presets found by their name
 constexpr int presetRank = 5;
+//! Up to this rank the name itself answers what was typed: it is that name,
+//! starts with it or has it as a word
+constexpr int directRank = 2;
 constexpr QSize pickerSize{1180, 540};
 //! Around the text of a row, above and below
 constexpr int rowPadding = 10;
@@ -924,10 +927,14 @@ struct ProcessPicker::Impl
       return;
     }
 
+    // The processes of score whose name answers the search come before
+    // what comes from elsewhere: plug-ins and the files of the library, which
+    // are that of a process (a shader, a script) and carry its data.
     struct Scored
     {
       Row row;
       int rank{};
+      bool later{};
     };
     std::vector<Scored> found;
     const auto& entries = snapshot->entries;
@@ -942,7 +949,11 @@ struct ProcessPicker::Impl
                || e.searchText.contains(w, Qt::CaseInsensitive);
       });
       if(all)
-        found.push_back({Row{i}, rankOf(e.name, words.front())});
+      {
+        const int rank = rankOf(e.name, words.front());
+        const bool internal = e.id.effect.isEmpty();
+        found.push_back({Row{i}, rank, !(internal && rank <= directRank)});
+      }
     }
 
     // The presets named like it, under their process
@@ -956,11 +967,13 @@ struct ProcessPicker::Impl
           continue;
         if(auto it = snapshot->byId.find(list[p].key); it != snapshot->byId.end())
           if(isAccepted(it->second))
-            found.push_back({Row{it->second, p}, presetRank});
+            found.push_back({Row{it->second, p}, presetRank, true});
       }
     }
 
     const auto better = [&](const Scored& a, const Scored& b) {
+      if(a.later != b.later)
+        return b.later;
       if(a.rank != b.rank)
         return a.rank < b.rank;
       const int ra = recentRank[a.row.entry], rb = recentRank[b.row.entry];
