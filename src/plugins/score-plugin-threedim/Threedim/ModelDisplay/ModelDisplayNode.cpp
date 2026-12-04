@@ -854,10 +854,18 @@ void main ()
 }
 )_";
 
-// The guides: lines in world space, and the background in clip space
+// The guides: lines in world space, and the background in clip space.
+//
+// A segment that goes past the camera is cut by the rasterizer at the near
+// plane, a thousandth of the viewing distance away: that end then projects
+// millions of pixels off screen, further than rasterizers place a vertex
+// exactly, and the line comes out as blocks. Each vertex knows the other end
+// of its segment and is brought back along it into a frustum a few times as
+// wide as the view, which cuts nothing visible.
 const constexpr auto model_display_guide_vertex_shader = R"_(#version 450
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec4 color;
+layout(location = 2) in vec3 other;
 layout(location = 0) out vec4 v_color;
 
 )_" model_display_default_uniforms R"_(
@@ -867,7 +875,26 @@ out gl_PerVertex { vec4 gl_Position; };
 void main()
 {
   v_color = color;
-  gl_Position = renderer.clipSpaceCorrMatrix * camera.matrixProjection * camera.matrixView * vec4(position, 1.0);
+  mat4 vp = camera.matrixProjection * camera.matrixView;
+  vec4 p = vp * vec4(position, 1.0);
+  vec4 q = vp * vec4(other, 1.0);
+
+  // Where the segment enters each half-space, from this end: the furthest one
+  const float wide = 4.0;
+  float dp[5] = float[5](
+      wide * p.w - p.x, wide * p.w + p.x, wide * p.w - p.y, wide * p.w + p.y,
+      p.w - 0.5 * camera.near);
+  float dq[5] = float[5](
+      wide * q.w - q.x, wide * q.w + q.x, wide * q.w - q.y, wide * q.w + q.y,
+      q.w - 0.5 * camera.near);
+  float t = 0.0;
+  for(int i = 0; i < 5; i++)
+    if(dp[i] < 0.0 && dq[i] > dp[i])
+      t = max(t, dp[i] / (dp[i] - dq[i]));
+  // A segment that misses that frustum stays outside of it: nothing is drawn
+  p = mix(p, q, min(t, 1.0));
+
+  gl_Position = renderer.clipSpaceCorrMatrix * p;
 #if defined(QSHADER_HLSL) || defined(QSHADER_MSL)
   gl_Position.y = -gl_Position.y;
 #endif
@@ -1354,7 +1381,7 @@ public:
   static constexpr int guide_grid_cells = 10;
   static constexpr int guide_max_vertices
       = guide_background_vertices + 2 * 2 * (2 * guide_grid_cells + 1) + 2 * 6;
-  static constexpr int guide_vertex_floats = 7;
+  static constexpr int guide_vertex_floats = score::gfx::model_guide_vertex_floats;
   int m_guideLineVertices{};
   std::optional<ModelDisplayNode::Guides> m_guidesUploaded;
   QShader m_guideVS, m_guideBackgroundVS, m_guideFS;
@@ -1379,6 +1406,16 @@ public:
       p[0] = x, p[1] = y, p[2] = z;
       std::copy(c.begin(), c.end(), p + 3);
       k++;
+    };
+    // The other end of each segment, once both are written
+    auto pairUp = [&](int first) {
+      for(int i = first; i + 1 < k; i += 2)
+      {
+        float* a = v.data() + i * guide_vertex_floats;
+        float* b = a + guide_vertex_floats;
+        std::copy_n(b, 3, a + 7);
+        std::copy_n(a, 3, b + 7);
+      }
     };
     vertex(-1, 1, 0, g.top);
     vertex(1, 1, 0, g.top);
@@ -1417,6 +1454,7 @@ public:
         vertex(-e[0], -e[1], -e[2], {c[0], c[1], c[2], 0.35f});
       }
     }
+    pairUp(guide_background_vertices);
     m_guideLineVertices = k - guide_background_vertices;
     res.updateDynamicBuffer(m_guideVertices, 0, k * guide_vertex_floats * sizeof(float), v.data());
   }
@@ -1450,9 +1488,15 @@ public:
          {QRhiShaderStage::Fragment, m_guideFS}});
     QRhiVertexInputLayout layout;
     layout.setBindings({{guide_vertex_floats * sizeof(float)}});
-    layout.setAttributes(
-        {{0, 0, QRhiVertexInputAttribute::Float3, 0},
-         {0, 1, QRhiVertexInputAttribute::Float4, 3 * sizeof(float)}});
+    if(background)
+      layout.setAttributes(
+          {{0, 0, QRhiVertexInputAttribute::Float3, 0},
+           {0, 1, QRhiVertexInputAttribute::Float4, 3 * sizeof(float)}});
+    else
+      layout.setAttributes(
+          {{0, 0, QRhiVertexInputAttribute::Float3, 0},
+           {0, 1, QRhiVertexInputAttribute::Float4, 3 * sizeof(float)},
+           {0, 2, QRhiVertexInputAttribute::Float3, 7 * sizeof(float)}});
     ps->setVertexInputLayout(layout);
     ps->setShaderResourceBindings(srb);
     ps->setRenderPassDescriptor(rt.renderPass);
