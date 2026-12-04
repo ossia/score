@@ -173,11 +173,16 @@ void Presenter::setupGUI()
         // TODO find a better design for that !
         if(tb.key() == StringKey<score::Toolbar>("Audio"))
         {
-          if(!tb.toolbar()->actions().empty())
+          // The engine button goes with the panel tabs, at the right; the
+          // toolbar keeps its other actions, whatever comes after the button
+          for(QAction* act : tb.toolbar()->actions())
           {
-            auto audio_engine_act = tb.toolbar()->actions().back();
-            tb.toolbar()->removeAction(audio_engine_act);
-            view()->bottomTabs->addAction(audio_engine_act);
+            if(act->objectName() == QStringLiteral("AudioEngine"))
+            {
+              tb.toolbar()->removeAction(act);
+              view()->bottomTabs->addAction(act);
+              break;
+            }
           }
         }
         bl->addWidget(tb.toolbar(), 0, i, Qt::AlignCenter);
