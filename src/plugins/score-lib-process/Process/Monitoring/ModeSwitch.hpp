@@ -1,6 +1,7 @@
 #pragma once
 #include <Process/Dataflow/ControlWidgets.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/LayerView.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessContext.hpp>
 
@@ -15,7 +16,8 @@ namespace Process
 /**
  * The mode of a view, switched from the view itself: the combo box the
  * inspector shows for the control, the same look and the same edits, at the
- * top left of the view.
+ * top left of the view. A view too small to hold it next to what it draws
+ * does not show it: the inspector still switches the mode.
  */
 struct ModeSwitch
 {
@@ -23,6 +25,14 @@ struct ModeSwitch
   static constexpr QPointF position{14., 1.};
   //! The views draw from 18 px down or lower
   static constexpr double height = 16.;
+  //! A view lower than this keeps all of its height for what it draws
+  static constexpr double min_view_height = 48.;
+
+  //! Whether a view of that size has room for a switch that wide
+  static constexpr bool fits(double view_w, double view_h, double switch_w) noexcept
+  {
+    return view_h >= min_view_height && view_w >= position.x() + switch_w + 2.;
+  }
 
   //! The small text of the monitoring views.
   static const QFont& font()
@@ -54,6 +64,17 @@ struct ModeSwitch
     item->setFont(font());
     item->init();
     item->setZValue(50.);
+
+    // Shown while the view has room for it
+    if(auto* view = dynamic_cast<Process::LayerView*>(parent))
+    {
+      const auto place = [view, item] {
+        item->setVisible(
+            fits(view->width(), view->height(), item->boundingRect().width()));
+      };
+      QObject::connect(view, &Process::LayerView::sizeChanged, item, place);
+      place();
+    }
     return item;
   }
 

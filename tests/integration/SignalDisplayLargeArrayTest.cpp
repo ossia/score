@@ -15,6 +15,7 @@
 #include <Process/ProcessList.hpp>
 
 #include <score/document/DocumentContext.hpp>
+#include <score/graphics/widgets/QGraphicsCombo.hpp>
 
 #include <core/document/Document.hpp>
 
@@ -166,6 +167,62 @@ TEST_CASE(
     }
 
     proc->setMonitor({});
+    delete presenter;
+  });
+}
+
+TEST_CASE(
+    "The mode switch of a monitoring view goes away when the view is small",
+    "[integration][ui][signal_display]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = score::test::add_process(*doc, signalDisplayUuid, {});
+    if(!proc)
+      SKIP("the ui plug-in is not built");
+    auto& dc = doc->context();
+
+    Process::DataflowManager dfm;
+    FocusDispatcher fd;
+    Process::Context pctx{dc, dfm, fd};
+    QGraphicsScene scene;
+    auto* root = new QGraphicsRectItem{QRectF{0., 0., 2000., 1000.}};
+    scene.addItem(root);
+    QGraphicsView gview{&scene};
+
+    auto* lf = dc.app.interfaces<Process::LayerFactoryList>().findDefaultFactory(*proc);
+    REQUIRE(lf);
+    auto* view = lf->makeLayerView(*proc, pctx, root);
+    REQUIRE(view);
+    auto* presenter = lf->makeLayerPresenter(*proc, view, pctx, nullptr);
+    REQUIRE(presenter);
+    presenter->on_zoomRatioChanged(1.);
+    presenter->parentGeometryChanged();
+
+    score::QGraphicsCombo* combo{};
+    for(auto* item : view->childItems())
+      if(auto* c = dynamic_cast<score::QGraphicsCombo*>(item))
+        combo = c;
+    REQUIRE(combo);
+
+    const auto shown = [&](double w, double h) {
+      presenter->setWidth(w, w);
+      presenter->setHeight(h);
+      return combo->isVisible();
+    };
+    CHECK(shown(640., 320.));
+    // Too low, too narrow, both
+    CHECK(!shown(640., 30.));
+    CHECK(!shown(40., 320.));
+    CHECK(!shown(48., 18.));
+    // Back when there is room again, down to just enough
+    CHECK(shown(200., 120.));
+    const double w = Process::ModeSwitch::position.x() + combo->boundingRect().width() + 2.;
+    CHECK(shown(w, Process::ModeSwitch::min_view_height));
+    CHECK(!shown(w - 1., Process::ModeSwitch::min_view_height));
+    CHECK(!shown(w, Process::ModeSwitch::min_view_height - 1.));
+
     delete presenter;
   });
 }

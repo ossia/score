@@ -919,7 +919,8 @@ struct Layer : public Process::EffectLayerView
       constexpr double gap = 8.;
 
       // After the inlet and the mode switch
-      double x = m_switch ? m_switch->x() + m_switch->boundingRect().width() + gap
+      double x = m_switch && m_switch->isVisible()
+                     ? m_switch->x() + m_switch->boundingRect().width() + gap
                           : Ui::Monitor::ModeSwitch::position.x();
 
       // Stuck notes are a problem to see at once; the rest shows on hover

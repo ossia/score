@@ -79,6 +79,7 @@ void LayerView::setHeight(qreal height) noexcept
     prepareGeometryChange();
     m_height = height;
     heightChanged(height);
+    sizeChanged();
   }
 }
 
@@ -89,6 +90,7 @@ void LayerView::setWidth(qreal width) noexcept
     prepareGeometryChange();
     m_width = width;
     widthChanged(width);
+    sizeChanged();
   }
 }
 

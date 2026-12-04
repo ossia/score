@@ -46,6 +46,9 @@ public:
   void dragLeaveEvent(QGraphicsSceneDragDropEvent* event) override;
   void dropEvent(QGraphicsSceneDragDropEvent* event) override;
 
+  //! The width or the height changed
+  void sizeChanged() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, sizeChanged)
+
   void clearPressed() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, clearPressed)
 
   void escPressed() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, escPressed)
