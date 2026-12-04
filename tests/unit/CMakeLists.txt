@@ -1996,6 +1996,16 @@ if(TARGET score_plugin_avnd AND TARGET score_plugin_engine)
     endif()
   endif()
 
+  # Control to CV and CV to control through the binding: timestamps, channel
+  # counts, smoothing, measures and intervals.
+  score_add_test(test_unit_avnd_cv_control
+    SOURCES AvndCvControlTest.cpp
+    APP
+    PLUGINS score_plugin_avnd score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process)
+  target_include_directories(test_unit_avnd_cv_control PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/Gamma")
+
   # Enumerator, Counter, Value Delay through the binding: port and inspector.
   score_add_test(test_unit_avnd_utilities_exec
     SOURCES AvndUtilitiesExecTest.cpp

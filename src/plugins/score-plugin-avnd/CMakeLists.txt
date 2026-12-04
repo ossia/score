@@ -683,6 +683,12 @@ avnd_make_score(
   NAMESPACE ao
 )
 avnd_make_score(
+  SOURCES "${AVND_FOLDER}/examples/Advanced/Utilities/CVToControl.hpp"
+  TARGET cv_to_control
+  MAIN_CLASS CVToControl
+  NAMESPACE ao
+)
+avnd_make_score(
   SOURCES "${AVND_FOLDER}/examples/Advanced/Display/ColorDisplay.hpp"
   TARGET color_display
   MAIN_CLASS ColorDisplay
