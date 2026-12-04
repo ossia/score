@@ -24,5 +24,7 @@ private:
   void on_unplugged();
   const ossia::net::network_context_ptr& m_ctx;
   QTimer m_replug;
+  //! Why the device could not be opened the last time it was tried
+  QString m_lastError;
 };
 }
