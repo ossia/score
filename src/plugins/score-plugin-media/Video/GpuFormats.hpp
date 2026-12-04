@@ -396,7 +396,8 @@ inline bool isVulkanComputeCodec(AVCodecID id)
 /// clipping, quant matrix permutation, separable iDCT scale factors); since then
 /// it matches the software decoder to +-1 on Intel ANV and NVIDIA alike.
 /// The 9.0 release branch stays at lavc 63.1.x, so any later lavc counts as fixed
-/// -- which also covers master's 63.21 bump, typed as 63.2 by 0ec6a0872d.
+/// -- which also covers master's 63.21 bump, typed as 63.2 by 0ec6a0872d, and
+/// FFmpeg 9.1, the first release with the fix (lavc 63.24).
 inline bool vulkanComputeDecodersAreReliable() noexcept
 {
   return avcodec_version() >= AV_VERSION_INT(63, 2, 0);
