@@ -302,9 +302,12 @@ void DocumentManager::forceCloseDocument(
     plug->on_closeDocument(doc);
   }
 
-  doc.blockAllSignals();
-  // As in ~Document: the model is destroyed below, before the document.
+  // The model is destroyed below, before the document. Deselect while the
+  // document is whole and still notifies: what observes the selection (the
+  // inspector, ...) shows widgets bound to the selected objects, and the
+  // processEvents() further down repaints whatever is still visible.
   doc.selectionStack().clear();
+  doc.blockAllSignals();
 
   if(m_view)
     m_view->closeDocument(doc.view());

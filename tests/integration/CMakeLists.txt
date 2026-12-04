@@ -471,6 +471,13 @@ if(TARGET score_plugin_fx)
     SOURCES InspectorWidgetCommandsTest.cpp
     APP
     PLUGINS score_plugin_fx score_plugin_avnd score_plugin_automation score_plugin_curve score_plugin_scenario score_lib_process)
+
+  # A document closed while one of its processes is selected: the inspector
+  # shows nothing of that process once the model is destroyed.
+  score_add_test(test_integration_inspector_document_close
+    SOURCES InspectorDocumentCloseTest.cpp
+    GUI
+    PLUGINS score_plugin_fx score_plugin_avnd score_plugin_scenario score_lib_process)
 endif()
 
 if(TARGET score_plugin_audio)
