@@ -69,6 +69,41 @@ public:
     }
   }
 
+  //! A copy of the process a layer drag comes from, in the cable, when that
+  //! process has an inlet or an outlet for what the cable carries
+  void insertCopy(const rapidjson::Document& json)
+  {
+    if(!m_interval || !json.IsObject() || !json.HasMember("Path"))
+      return;
+    // The path is only meaningful in the document it was dragged from
+    if(!Scenario::copiedFromHere(json, m_context))
+      return;
+    ObjectPath path;
+    path <<= JsonValue{json["Path"]};
+    auto* src = path.try_find<Process::ProcessModel>(m_context);
+    if(!src)
+      return;
+    const auto type = source.type();
+    if(!Scenario::firstInletOfType(*src, type) && !Scenario::firstOutletOfType(*src, type))
+      return;
+
+    Scenario::Command::Macro m{
+        new Scenario::Command::DropProcessInIntervalMacro, m_context};
+    auto& p = m.duplicateProcess(*m_interval, *src);
+
+    // After the process the cable comes from, when it is in this interval
+    auto* before = qobject_cast<Process::ProcessModel*>(source.parent());
+    m.setProperty<Process::ProcessModel::p_position>(
+        p, before && before->parent() == m_interval
+               ? Scenario::newProcessPositionAfter(*m_interval, *before)
+               : Scenario::newProcessPosition(*m_interval));
+
+    score::Dispatcher_T<Scenario::Command::Macro> disp{m};
+    Scenario::insertProcessInCable(disp, m_context, sm, p, cable);
+    m_context.selectionStack.pushNewSelection({&p});
+    m.commit();
+  }
+
   void createProcess(QPointF pos, const Process::ProcessDropHandler::ProcessDrop& proc)
   {
     Scenario::createProcessInCable(
@@ -103,7 +138,13 @@ public:
     }
     else if(mime.hasFormat(score::mime::layerdata()))
     {
-      // TODO
+      // A process dragged by its preset button: a copy of it goes in the
+      // cable. The mime data is gone once the drop returns: read now, done
+      // after
+      auto json = std::make_shared<rapidjson::Document>(
+          readJson(mime.data(score::mime::layerdata())));
+      QMetaObject::invokeMethod(this, [json, this]() { insertCopy(*json); },
+          Qt::QueuedConnection);
     }
     else if(mime.hasFormat(score::mime::processpreset()))
     {
