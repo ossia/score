@@ -186,11 +186,12 @@ bool all(const std::vector<double>& v, int from, int to, double x)
 }
 }
 
-// Inlets: Input, Smoothing, Smoothing time, Scale, Offset, Channels, Trigger length
+// Inlets: 0 Input, 1 Smoothing, 2 Rise time, 3 Fall time, 4 Auto time, 5 Cutoff,
+// 6 Beta, 7 Scale, 8 Offset, 9 Channels, 10 Trigger length
 TEST_CASE("Control to CV: a float is held, and steps on its sample", "[avnd][cv]")
 {
   with<ao::ControlToCV>(to_cv, [](auto& e) {
-    REQUIRE(e.proc.inlets().size() == 7);
+    REQUIRE(e.proc.inlets().size() == 11);
     REQUIRE(e.proc.inlets()[0]->name() == "Input");
 
     // Nothing received: one channel of silence, as the object always gave
@@ -231,8 +232,8 @@ TEST_CASE("Control to CV: a float is held, and steps on its sample", "[avnd][cv]
 TEST_CASE("Control to CV: scale and offset", "[avnd][cv]")
 {
   with<ao::ControlToCV>(to_cv, [](auto& e) {
-    e.gui(3, 2.f);
-    e.gui(4, -1.f);
+    e.gui(7, 2.f);
+    e.gui(8, -1.f);
     e.value(0, 0.75f, 0);
     e.tick();
     CHECK(all(e.signal()[0], 0, 64, 0.5));
@@ -286,7 +287,7 @@ TEST_CASE("Control to CV: vectors and lists give one channel per number", "[avnd
 TEST_CASE("Control to CV: a fixed count of channels", "[avnd][cv]")
 {
   with<ao::ControlToCV>(to_cv, [](auto& e) {
-    e.gui(5, 2);
+    e.gui(9, 2);
     e.tick();
     e.tick();
     REQUIRE(e.signal().size() == 2);
@@ -314,6 +315,7 @@ TEST_CASE("Control to CV: linear and exponential smoothing", "[avnd][cv]")
     const float ms = float(32. * 1000. / e.rate());
     e.gui_choice(1, "Linear");
     e.gui(2, ms);
+    e.gui(3, ms);
     e.value(0, 1.f, 16);
     e.tick();
     auto s = e.signal()[0];
@@ -350,7 +352,7 @@ TEST_CASE("Control to CV: an impulse is a gate", "[avnd][cv]")
 {
   with<ao::ControlToCV>(to_cv, [](auto& e) {
     // 10 samples
-    e.gui(6, float(10. * 1000. / e.rate()));
+    e.gui(10, float(10. * 1000. / e.rate()));
     e.value(0, ossia::impulse{}, 5);
     e.tick();
     auto s = e.signal()[0];
@@ -370,7 +372,7 @@ TEST_CASE("Control to CV: an impulse is a gate", "[avnd][cv]")
     CHECK(all(s, 6, 64, 0.));
 
     // The shortest gate is one sample
-    e.gui(6, 0.f);
+    e.gui(10, 0.f);
     e.value(0, ossia::impulse{}, 3);
     e.tick();
     s = e.signal()[0];
@@ -380,11 +382,13 @@ TEST_CASE("Control to CV: an impulse is a gate", "[avnd][cv]")
   });
 }
 
-// Inlets: Input, Mode, Interval, Scale, Offset, Channels, Only changes, Threshold
+// Inlets: 0 Input, 1 Mode, 2 Interval, 3 Smoothing, 4 Attack, 5 Hold, 6 Release,
+// 7 Decibels, 8 Scale, 9 Offset, 10 Channels, 11 Only changes, 12 Threshold,
+// 13 Relative threshold
 TEST_CASE("CV to control: one value per buffer, shaped by the channels", "[avnd][cv]")
 {
   with<ao::CVToControl>(to_control, [](auto& e) {
-    REQUIRE(e.proc.inlets().size() == 8);
+    REQUIRE(e.proc.inlets().size() == 14);
     std::vector<double> ramp(64);
     for(int i = 0; i < 64; i++)
       ramp[i] = i / 64.;
@@ -414,7 +418,7 @@ TEST_CASE("CV to control: one value per buffer, shaped by the channels", "[avnd]
         == ossia::value{std::vector<ossia::value>{1.f, 1.f, 1.f, 1.f, 1.f, 1.f}});
 
     // Only the first channels
-    e.gui(5, 1);
+    e.gui(10, 1);
     e.audio(0, {std::vector<double>(64, 0.5), std::vector<double>(64, 2.)});
     e.tick();
     v = e.values();
@@ -445,8 +449,8 @@ TEST_CASE("CV to control: the measures", "[avnd][cv]")
     CHECK(measure("Max") == Approx(0.5));
 
     // Scale and offset
-    e.gui(3, 2.f);
-    e.gui(4, 1.f);
+    e.gui(8, 2.f);
+    e.gui(9, 1.f);
     CHECK(measure("Max") == Approx(2.));
   });
 }
@@ -486,7 +490,7 @@ TEST_CASE("CV to control: an interval gives values on their samples", "[avnd][cv
 TEST_CASE("CV to control: only changes, beyond a threshold", "[avnd][cv]")
 {
   with<ao::CVToControl>(to_control, [](auto& e) {
-    e.gui(6, true);
+    e.gui(11, true);
     const auto send = [&](double x) {
       e.audio(0, {std::vector<double>(64, x)});
       e.tick();
@@ -496,12 +500,307 @@ TEST_CASE("CV to control: only changes, beyond a threshold", "[avnd][cv]")
     CHECK(send(0.5) == 0);
     CHECK(send(0.6) == 1);
 
-    e.gui(7, 0.2f);
+    e.gui(12, 0.2f);
     CHECK(send(0.7) == 0);
     CHECK(send(0.75) == 0);
     CHECK(send(0.9) == 1);
     // From the last value sent, not the last one measured
     CHECK(send(1.05) == 0);
     CHECK(send(1.2) == 1);
+  });
+}
+
+TEST_CASE("Control to CV: rise and fall times differ", "[avnd][cv]")
+{
+  with<ao::ControlToCV>(to_cv, [](auto& e) {
+    e.gui_choice(1, "Linear");
+    e.gui(2, float(32. * 1000. / e.rate()));
+    e.gui(3, float(8. * 1000. / e.rate()));
+    e.value(0, 1.f, 0);
+    e.tick();
+    auto s = e.signal()[0];
+    CHECK(s[15] == Approx(0.5));
+    CHECK(s[31] == Approx(1.));
+
+    e.value(0, 0.f, 0);
+    e.tick();
+    s = e.signal()[0];
+    CHECK(s[3] == Approx(0.5));
+    CHECK(all(s, 7, 64, 0.));
+
+    // A time of 0 one way is a step that way
+    e.gui(3, 0.f);
+    e.value(0, 1.f, 0);
+    e.tick();
+    e.value(0, 0.f, 10);
+    e.tick();
+    s = e.signal()[0];
+    CHECK(all(s, 0, 10, 1.));
+    CHECK(all(s, 10, 64, 0.));
+  });
+}
+
+TEST_CASE("Control to CV: auto time joins the values up", "[avnd][cv]")
+{
+  with<ao::ControlToCV>(to_cv, [](auto& e) {
+    e.gui_choice(1, "Linear");
+    e.gui(2, 0.f);
+    e.gui(3, 0.f);
+    e.gui(4, true);
+
+    // Before two values came there is no interval: a step
+    e.value(0, 0.25f, 0);
+    e.tick();
+    CHECK(all(e.signal()[0], 0, 64, 0.25));
+
+    // 112 samples after the first: a ramp of 112 samples, over the next buffers
+    e.value(0, 1.f, 48);
+    e.tick();
+    auto s = e.signal()[0];
+    CHECK(all(s, 0, 48, 0.25));
+    CHECK(s[48] == Approx(0.25 + 0.75 / 112.));
+    CHECK(s[63] == Approx(0.25 + 0.75 * 16. / 112.));
+    e.tick();
+    s = e.signal()[0];
+    CHECK(s[63] == Approx(0.25 + 0.75 * 80. / 112.));
+    e.tick();
+    s = e.signal()[0];
+    CHECK(s[30] < 1.);
+    CHECK(s[31] == Approx(1.));
+    CHECK(all(s, 31, 64, 1.));
+
+    // The source slows down: 224 samples later, a ramp of 224
+    e.tick();
+    e.value(0, 0.f, 16);
+    e.tick();
+    s = e.signal()[0];
+    CHECK(all(s, 0, 16, 1.));
+    CHECK(s[63] == Approx(1. - 48. / 224.));
+    e.tick();
+    e.tick();
+    e.tick();
+    s = e.signal()[0];
+    CHECK(s[46] > 0.);
+    CHECK(all(s, 47, 64, 0.));
+  });
+}
+
+TEST_CASE("Control to CV: slew is a constant slope", "[avnd][cv]")
+{
+  with<ao::ControlToCV>(to_cv, [](auto& e) {
+    // 32 samples to rise by 1, 16 to fall by 1
+    e.gui_choice(1, "Slew");
+    e.gui(2, float(32. * 1000. / e.rate()));
+    e.gui(3, float(16. * 1000. / e.rate()));
+    e.value(0, 0.5f, 0);
+    e.tick();
+    auto s = e.signal()[0];
+    for(int i = 0; i < 16; i++)
+      CHECK(s[i] == Approx((i + 1) / 32.));
+    CHECK(all(s, 15, 64, 0.5));
+
+    // Twice as far takes twice as long
+    e.value(0, 1.5f, 0);
+    e.tick();
+    s = e.signal()[0];
+    CHECK(s[15] == Approx(1.));
+    CHECK(s[31] == Approx(1.5));
+    CHECK(all(s, 31, 64, 1.5));
+
+    e.value(0, 0.5f, 0);
+    e.tick();
+    s = e.signal()[0];
+    CHECK(s[7] == Approx(1.));
+    CHECK(all(s, 15, 64, 0.5));
+  });
+}
+
+TEST_CASE("Control to CV: smooth starts and ends without a corner", "[avnd][cv]")
+{
+  with<ao::ControlToCV>(to_cv, [](auto& e) {
+    const float ms = float(48. * 1000. / e.rate());
+    e.gui_choice(1, "Smooth");
+    e.gui(2, ms);
+    e.gui(3, ms);
+    e.value(0, 1.f, 0);
+    e.tick();
+    auto s = e.signal()[0];
+    // It speeds up, then slows down
+    CHECK(s[1] - s[0] > s[0]);
+    CHECK(s[2] - s[1] > s[1] - s[0]);
+    CHECK(s[47] - s[46] < s[10] - s[9]);
+    for(int i = 1; i < 64; i++)
+      CHECK(s[i] > s[i - 1]);
+    // 99% of the way in the time, and no further than the value
+    CHECK(s[47] == Approx(0.99).margin(0.003));
+    CHECK(s[63] < 1.);
+
+    // The exponential slew starts at its fastest
+    e.gui_choice(1, "Exponential");
+    e.value(0, 0.f, 0);
+    e.tick();
+    auto x = e.signal()[0];
+    CHECK(x[0] - x[1] > x[1] - x[2]);
+  });
+}
+
+TEST_CASE("Control to CV: 1 euro smooths what is slow, follows what is fast", "[avnd][cv]")
+{
+  const auto run = [](float beta) {
+    double jitter = 0., moved = 0.;
+    with<ao::ControlToCV>(to_cv, [&](auto& e) {
+      // A value that trembles by 0.01 around 0.5, one for each buffer
+      e.value(0, 0.5f, 0);
+      e.tick();
+      e.gui_choice(1, "OneEuro");
+      e.gui(5, 1.f);
+      e.gui(6, beta);
+      e.tick();
+      double lo = 1e9, hi = -1e9;
+      for(int k = 0; k < 40; k++)
+      {
+        e.value(0, k % 2 ? 0.505f : 0.495f, 0);
+        e.tick();
+        if(k < 20)
+          continue;
+        const auto s = e.signal()[0];
+        for(int i = 0; i < 64; i++)
+        {
+          lo = std::min(lo, s[i]);
+          hi = std::max(hi, s[i]);
+        }
+      }
+      jitter = hi - lo;
+
+      // Then a jump: how far the signal got one buffer later
+      const double from = e.signal()[0][63];
+      e.value(0, 1.f, 0);
+      e.tick();
+      moved = (e.signal()[0][63] - from) / (1. - from);
+    });
+    return std::pair{jitter, moved};
+  };
+
+  // Without Beta it is a 1 Hz low-pass: it removes the jitter and lags
+  const auto [slow_jitter, slow_moved] = run(0.f);
+  CHECK(slow_jitter < 0.001);
+  CHECK(slow_moved < 0.05);
+
+  // With it the jitter is still smoothed and the jump is followed
+  const auto [jitter, moved] = run(20.f);
+  CHECK(jitter < 0.005);
+  CHECK(moved > 0.5);
+}
+
+TEST_CASE("CV to control: the envelope keeps a peak that is over", "[avnd][cv]")
+{
+  with<ao::CVToControl>(to_control, [](auto& e) {
+    // A burst of 16 samples, then silence
+    std::vector<double> burst(64, 0.);
+    std::fill(burst.begin(), burst.begin() + 16, -0.8);
+    const std::vector<double> silence(64, 0.);
+    const auto value = [&](const std::vector<double>& sig) {
+      e.audio(0, {sig});
+      e.tick();
+      auto v = e.values();
+      REQUIRE(v.size() == 1);
+      return ossia::convert<float>(v[0].second);
+    };
+
+    // The peak of a window forgets it in the next one
+    e.gui_choice(1, "Peak");
+    CHECK(value(burst) == Approx(0.8));
+    CHECK(value(silence) == Approx(0.));
+
+    // Immediate attack, a hold of 150 samples, a slow release
+    e.gui_choice(1, "Envelope");
+    e.gui(4, 0.f);
+    e.gui(5, float(150. * 1000. / e.rate()));
+    e.gui(6, 5000.f);
+    CHECK(value(burst) == Approx(0.8));
+    // Held until sample 166: all of the next buffer, part of the one after
+    CHECK(value(silence) == Approx(0.8));
+    const float falling = value(silence);
+    CHECK(falling < 0.8f);
+    CHECK(falling > 0.79f);
+
+    // A short release brings it down within a buffer
+    e.gui(6, float(16. * 1000. / e.rate()));
+    CHECK(value(silence) < 0.01f);
+
+    // A slow attack does not reach a short burst
+    e.gui(4, 1000.f);
+    CHECK(value(burst) < 0.1f);
+  });
+}
+
+TEST_CASE("CV to control: smoothing before the value is taken", "[avnd][cv]")
+{
+  with<ao::CVToControl>(to_control, [](auto& e) {
+    // The fastest signal there is: the last sample says nothing of it
+    std::vector<double> sig(64);
+    for(int i = 0; i < 64; i++)
+      sig[i] = i % 2 ? 1. : -1.;
+    const auto value = [&] {
+      e.audio(0, {sig});
+      e.tick();
+      auto v = e.values();
+      REQUIRE(v.size() == 1);
+      return ossia::convert<float>(v[0].second);
+    };
+    CHECK(value() == Approx(1.));
+    e.gui(3, 10.f);
+    for(int k = 0; k < 20; k++)
+      value();
+    CHECK(std::abs(value()) < 0.05f);
+
+    // What is slow goes through
+    e.audio(0, {std::vector<double>(2048, 0.7)});
+    e.tick(2048);
+    auto v = e.values();
+    REQUIRE(v.size() == 1);
+    CHECK(ossia::convert<float>(v[0].second) == Approx(0.7).margin(0.01));
+  });
+}
+
+TEST_CASE("CV to control: a threshold relative to the last value sent", "[avnd][cv]")
+{
+  with<ao::CVToControl>(to_control, [](auto& e) {
+    e.gui(11, true);
+    e.gui(12, 0.1f);
+    e.gui(13, true);
+    const auto send = [&](double x) {
+      e.audio(0, {std::vector<double>(64, x)});
+      e.tick();
+      return e.values().size();
+    };
+    // 10% of 10 is 1, of 0.1 is 0.01
+    CHECK(send(10.) == 1);
+    CHECK(send(10.5) == 0);
+    CHECK(send(11.5) == 1);
+    CHECK(send(0.1) == 1);
+    CHECK(send(0.105) == 0);
+    CHECK(send(0.12) == 1);
+  });
+}
+
+TEST_CASE("CV to control: decibels", "[avnd][cv]")
+{
+  with<ao::CVToControl>(to_control, [](auto& e) {
+    e.gui(7, true);
+    const auto value = [&](double x) {
+      e.audio(0, {std::vector<double>(64, x)});
+      e.tick();
+      auto v = e.values();
+      REQUIRE(v.size() == 1);
+      return ossia::convert<float>(v[0].second);
+    };
+    CHECK(value(1.) == Approx(0.).margin(1e-4));
+    CHECK(value(0.5) == Approx(-6.0206));
+    CHECK(value(-0.5) == Approx(-6.0206));
+    CHECK(value(0.) == Approx(-120.));
+    // Scale and offset apply to the decibels
+    e.gui(9, 120.f);
+    CHECK(value(0.) == Approx(0.));
   });
 }
