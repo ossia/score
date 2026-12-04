@@ -105,6 +105,7 @@ private:
 
   // (Re)initialise m_strategy based on the current inputs and mesh.
   void initStrategy(score::gfx::RenderList& renderer);
+  void releaseStrategy();
   void updateOutput();
 
   ExtractionStrategyVariant m_strategy;

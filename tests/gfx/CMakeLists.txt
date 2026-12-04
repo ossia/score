@@ -1749,6 +1749,18 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
     HEADERS_FROM score_plugin_threedim)
 endif()
 
+# Extract buffer publishes nothing of a geometry whose cable was removed: the
+# buffer it handed out belongs to the producer, which frees it.
+if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
+  score_add_gfx_plugin_test(extract_buffer_geometry_removed
+    SOURCES GfxExtractBufferGeometryRemoved.cpp
+    HIDDEN
+      "${_threedim}/GeometryToBuffer.cpp"
+      "${_threedim}/ExtractBuffer2.cpp"
+    PLUGINS score_plugin_avnd
+    HEADERS_FROM score_plugin_threedim)
+endif()
+
 # Academy TextureResource::upload refuses pixel data shorter than its slices,
 # and the EquirectToCubemap vertex stage mirrors Y on HLSL/MSL only, keeping
 # the panorama's top on +Y.
