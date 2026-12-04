@@ -386,10 +386,14 @@ struct LineWriter
 
   void segment(QVector3D a, QVector3D b)
   {
-    for(const QVector3D& p : {a, b})
+    const QVector3D ends[2]{transform.map(a), transform.map(b)};
+    for(int i = 0; i < 2; i++)
     {
-      const QVector3D w = transform.map(p);
-      out.insert(out.end(), {w.x(), w.y(), w.z(), color[0], color[1], color[2], color[3]});
+      const QVector3D& w = ends[i];
+      const QVector3D& o = ends[1 - i];
+      out.insert(
+          out.end(), {w.x(), w.y(), w.z(), color[0], color[1], color[2], color[3], o.x(),
+                      o.y(), o.z()});
     }
   }
 
@@ -407,7 +411,7 @@ struct LineWriter
   }
 };
 
-constexpr int line_vertex_floats = 7;
+constexpr int line_vertex_floats = score::gfx::model_guide_vertex_floats;
 }
 
 SceneDrawer::SceneDrawer(const GeometryViewerNode& node)
