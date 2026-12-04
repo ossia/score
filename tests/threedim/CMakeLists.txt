@@ -605,3 +605,28 @@ threedim_test_includes(test_threedim_camera_array_cube_basis)
 score_add_test(test_threedim_scene_merge_skeletons
   SOURCES SceneMergeSkeletons.cpp)
 threedim_test_includes(test_threedim_scene_merge_skeletons)
+
+# -----------------------------------------------------------------------------
+# Blob tracker: CPU clustering, frame-to-frame tracking and its wireframe, and
+# the GPU clustering pass checked against the CPU reference.
+set(_blob "${THREEDIM_DIR}/BlobTracker")
+score_add_test(test_threedim_blob_clustering
+  SOURCES BlobClustering.cpp "${_blob}/Clustering.cpp")
+threedim_test_includes(test_threedim_blob_clustering)
+
+score_add_test(test_threedim_blob_tracking
+  SOURCES BlobTracking.cpp "${_blob}/Tracker.cpp" "${_blob}/Clustering.cpp")
+threedim_test_includes(test_threedim_blob_tracking)
+
+score_add_test(test_threedim_blob_wireframe
+  SOURCES BlobWireframe.cpp "${_blob}/Tracker.cpp" "${_blob}/Clustering.cpp")
+threedim_test_includes(test_threedim_blob_wireframe)
+
+if(TARGET test_gfx_engine_glue)
+  score_add_test(test_threedim_blob_clustering_gpu
+    SOURCES BlobClusteringGpu.cpp "${_blob}/GpuClustering.cpp" "${_blob}/Clustering.cpp"
+    GUI
+    PLUGINS score_plugin_gfx score_plugin_scenario score_lib_process
+    LIBS test_gfx_engine_glue ${QT_PREFIX}::GuiPrivate)
+  threedim_test_includes(test_threedim_blob_clustering_gpu)
+endif()

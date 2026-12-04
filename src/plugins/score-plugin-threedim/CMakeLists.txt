@@ -249,6 +249,17 @@ add_library(
   Threedim/PrimitiveCloud/SceneFromCloud.cpp
   Threedim/PrimitiveCloud/FormatOverride.hpp
   Threedim/PrimitiveCloud/FormatOverride.cpp
+  Threedim/BlobTracker/Clustering.hpp
+  Threedim/BlobTracker/Clustering.cpp
+  Threedim/BlobTracker/Tracking.hpp
+  Threedim/BlobTracker/Tracker.hpp
+  Threedim/BlobTracker/Tracker.cpp
+  Threedim/BlobTracker/GpuClustering.hpp
+  Threedim/BlobTracker/GpuClustering.cpp
+  Threedim/BlobTracker/BlobClustering.hpp
+  Threedim/BlobTracker/BlobClustering.cpp
+  Threedim/BlobTracker/BlobTracker.hpp
+  Threedim/BlobTracker/BlobTracker.cpp
   Threedim/Primitive.hpp
   Threedim/Primitive.cpp
   Threedim/StructureSynth.hpp
