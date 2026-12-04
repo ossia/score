@@ -1,5 +1,7 @@
 #include "AudioOutletItem.hpp"
 
+#include <QApplication>
+
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
@@ -323,6 +325,16 @@ void AudioOutletItem::mousePressEvent(QGraphicsSceneMouseEvent* event)
 
 void AudioOutletItem::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
 {
+  // The press that starts a cable also opened the panel: a drag is not for it
+  const auto dragged
+      = (event->screenPos() - event->buttonDownScreenPos(Qt::LeftButton))
+            .manhattanLength();
+  if(dragged > QApplication::startDragDistance() && m_subView)
+  {
+    delete m_subView;
+    m_subView = nullptr;
+  }
+
   AutomatablePortItem::mouseMoveEvent(event);
 }
 
