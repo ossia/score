@@ -1640,13 +1640,25 @@ if(TARGET score_plugin_threedim AND TARGET test_unit_threedim_3rdparty)
       "${_splat_3d}/PrimitiveCloud/SplatBinary.cpp"
       "${_splat_3d}/PrimitiveCloud/SpzCodec.cpp"
       "${_splat_3d}/PrimitiveCloud/SceneFromCloud.cpp"
-      "${_splat_3d}/PrimitiveCloud/FormatOverride.cpp")
+      "${_splat_3d}/PrimitiveCloud/FormatOverride.cpp"
+      "${_splat_3d}/Vdb/Blosc.cpp" "${_splat_3d}/Vdb/VdbReader.cpp"
+      "${_splat_3d}/Vdb/NanoVdb.cpp" "${_splat_3d}/Vdb/SceneFromVolume.cpp")
+  # The volume readers the Asset Loader calls: NanoVDB's headers, and zlib.
+  set_source_files_properties(
+      "${_splat_3d}/Vdb/NanoVdb.cpp" "${_splat_3d}/Vdb/SceneFromVolume.cpp" "${_splat_3d}/Vdb/VdbReader.cpp"
+      PROPERTIES INCLUDE_DIRECTORIES "${3RDPARTY_FOLDER}/nanovdb")
+  find_package(ZLIB QUIET)
+  if(TARGET ZLIB::ZLIB)
+    list(APPEND _splat_zlib ZLIB::ZLIB)
+  elseif(TARGET zlib)
+    list(APPEND _splat_zlib zlib)
+  endif()
   score_add_test(test_gfx_splat_render
     SOURCES GfxSplatRender.cpp ${_splat_hidden}
     GUI
     PLUGINS score_plugin_gfx score_plugin_threedim score_plugin_avnd
             score_plugin_scenario score_lib_process
-    LIBS test_gfx_engine_glue test_unit_threedim_3rdparty fastgltf spz
+    LIBS test_gfx_engine_glue test_unit_threedim_3rdparty fastgltf spz ${_splat_zlib}
          "${QT_PREFIX}::Gui")
   target_compile_definitions(test_gfx_splat_render PRIVATE
     GFX_TEST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
@@ -1668,7 +1680,7 @@ if(TARGET score_plugin_threedim AND TARGET test_unit_threedim_3rdparty)
     GUI
     PLUGINS score_plugin_gfx score_plugin_threedim score_plugin_avnd
             score_plugin_scenario score_lib_process
-    LIBS test_gfx_engine_glue test_unit_threedim_3rdparty fastgltf spz
+    LIBS test_gfx_engine_glue test_unit_threedim_3rdparty fastgltf spz ${_splat_zlib}
          "${QT_PREFIX}::Gui")
   target_compile_definitions(test_gfx_splat_columns PRIVATE
     GFX_TEST_CORPUS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/corpus")
@@ -2436,6 +2448,34 @@ score_add_gfx_test(library_feedback_shaders GfxLibraryFeedbackShaders.cpp)
 # The library's 3D viewers fed a 3D generator's volume, on every backend.
 # Skips without SCORE_TEST_LIBRARY_ROOT.
 score_add_gfx_test(library_volume_viewers GfxLibraryVolumeViewers.cpp)
+
+# The library's volume shaders (presets/volumes) draw an OpenVDB file loaded
+# as the Asset Loader loads it. The readers are hidden-visibility inside the
+# plug-in: they are compiled straight in. Skips without SCORE_TEST_LIBRARY_ROOT.
+if(TARGET score_plugin_threedim)
+  set(_vdb_3d "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-threedim/Threedim")
+  set(_vdb_sources
+      "${_vdb_3d}/Vdb/Blosc.cpp" "${_vdb_3d}/Vdb/VdbReader.cpp"
+      "${_vdb_3d}/Vdb/NanoVdb.cpp" "${_vdb_3d}/Vdb/SceneFromVolume.cpp")
+  set_source_files_properties(
+      "${_vdb_3d}/Vdb/NanoVdb.cpp" "${_vdb_3d}/Vdb/SceneFromVolume.cpp" "${_vdb_3d}/Vdb/VdbReader.cpp"
+      PROPERTIES INCLUDE_DIRECTORIES "${3RDPARTY_FOLDER}/nanovdb")
+  find_package(ZLIB QUIET)
+  set(_vdb_zlib)
+  if(TARGET ZLIB::ZLIB)
+    list(APPEND _vdb_zlib ZLIB::ZLIB)
+  elseif(TARGET zlib)
+    list(APPEND _vdb_zlib zlib)
+  endif()
+  score_add_gfx_plugin_test(library_vdb_raymarch
+    SOURCES GfxLibraryVdbRaymarch.cpp
+    HIDDEN ${_vdb_sources}
+    PLUGINS score_plugin_threedim score_plugin_avnd
+    LIBS ${_vdb_zlib})
+  target_compile_definitions(test_gfx_library_vdb_raymarch PRIVATE
+    THREEDIM_TEST_DIR="${SCORE_ROOT_SOURCE_DIR}/tests/threedim")
+  score_gfx_test_offset_allocator(test_gfx_library_vdb_raymarch)
+endif()
 
 # A particle chain built entirely on the GPU (live count, indirect dispatch,
 # indirect count draw, geometry and texture feedback) reads no buffer back;

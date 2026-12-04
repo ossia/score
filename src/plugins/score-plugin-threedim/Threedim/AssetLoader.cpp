@@ -3,6 +3,7 @@
 #include "FbxParser.hpp"
 #include "GltfParser.hpp"
 #include "Ply.hpp"
+#include "Vdb/SceneFromVolume.hpp"
 #include "PrimitiveCloud/FormatOverride.hpp"
 #include "PrimitiveCloud/PlyParser.hpp"
 #include "PrimitiveCloud/SceneFromCloud.hpp"
@@ -16,6 +17,7 @@
 #include <Gfx/Graph/SceneGPUState.hpp>
 
 #include <QDebug>
+#include <QFile>
 #include <QFileInfo>
 #include <QQuaternion>
 #include <QString>
@@ -238,6 +240,13 @@ parseAsset(const halp::text_file_view& tv, bool& dispatched)
           std::move(cloud), label.toStdString());
     }
   }
+  else if(hasSuffixCI(fname, "vdb") || hasSuffixCI(fname, "nvdb"))
+  {
+    dispatched = true;
+    // OpenVDB and NanoVDB volumes: every float and vector grid of the file
+    // becomes a NanoVDB grid of one volume_component.
+    loaded = Threedim::vdb::loadVolumeScene(tv.bytes, fname, hasSuffixCI(fname, "nvdb"));
+  }
   else if(hasSuffixCI(fname, "spz"))
   {
     dispatched = true;
@@ -269,11 +278,23 @@ parseAsset(const halp::text_file_view& tv, bool& dispatched)
   return loaded;
 }
 
+using ParseCache = Threedim::RecentParseCache<ossia::scene_state>;
+ParseCache& parseCache()
+{
+  static ParseCache cache;
+  return cache;
+}
+
+bool isVolumeFile(std::string_view fname) noexcept
+{
+  return hasSuffixCI(fname, "vdb") || hasSuffixCI(fname, "nvdb");
+}
+
 // See RecentParseCache: undo/redo storms re-run the file port.
 std::shared_ptr<const ossia::scene_state>
 cachedParseAsset(const halp::text_file_view& tv, bool& dispatched)
 {
-  static Threedim::RecentParseCache<ossia::scene_state> cache;
+  auto& cache = parseCache();
   auto key = cache.key(tv.filename, {tv.bytes.data(), tv.bytes.size()});
   if(auto hit = cache.find(key))
   {
@@ -289,6 +310,12 @@ cachedParseAsset(const halp::text_file_view& tv, bool& dispatched)
 
 } // namespace
 
+std::shared_ptr<const ossia::scene_state>
+parseAssetFile(const halp::text_file_view& file, bool& dispatched)
+{
+  return parseAsset(file, dispatched);
+}
+
 std::function<void(AssetLoader&)>
 AssetLoader::ins::asset_t::process(file_type file)
 {
@@ -302,9 +329,23 @@ AssetLoader::ins::asset_t::process(file_type file)
   // say WHICH of the two failures happened: a format we do not handle, or a
   // file whose parser refused it.
   bool dispatched = false;
+
+  // A volume that was not parsed a moment ago goes to the worker: this runs
+  // on the render thread, and decoding and converting a .vdb takes seconds.
+  if(isVolumeFile(fname))
+  {
+    auto& cache = parseCache();
+    loaded = cache.find(cache.key(tv.filename, {tv.bytes.data(), tv.bytes.size()}));
+    if(!loaded)
+      return [path = std::string(fname)](AssetLoader& self) mutable {
+        self.load_volume(std::move(path));
+      };
+  }
+
   try
   {
-    loaded = cachedParseAsset(tv, dispatched);
+    if(!loaded)
+      loaded = cachedParseAsset(tv, dispatched);
   }
   catch(const std::exception& e)
   {
@@ -337,10 +378,69 @@ AssetLoader::ins::asset_t::process(file_type file)
   }
 
   return [state = std::move(loaded)](AssetLoader& self) mutable {
-    self.m_parsed_state = std::move(state);
-    self.rebuild_format_state();        // m_parsed → m_overridden
-    self.m_cached_xform.valid = false;  // force wrap rebuild
-    self.rebuild_wrapped_state();
+    // What a volume still being parsed for this object will bring is stale.
+    self.m_load++;
+    self.set_parsed(std::move(state));
+  };
+}
+
+void AssetLoader::set_parsed(std::shared_ptr<const ossia::scene_state> state)
+{
+  m_parsed_state = std::move(state);
+  rebuild_format_state();        // m_parsed → m_overridden
+  m_cached_xform.valid = false;  // force wrap rebuild
+  rebuild_wrapped_state();
+}
+
+void AssetLoader::load_volume(std::string path)
+{
+  m_load++;
+  if(worker.request)
+    worker.request(std::move(path), m_load);
+  else if(auto apply = worker::work(path, m_load))
+    // No host bound the worker: parsed here.
+    apply(*this);
+}
+
+std::function<void(AssetLoader&)>
+AssetLoader::worker::work(std::string_view path, uint32_t load)
+{
+  std::shared_ptr<const ossia::scene_state> parsed;
+  const QString name = QString::fromUtf8(path.data(), (qsizetype)path.size());
+  try
+  {
+    QFile f(name);
+    if(f.open(QIODevice::ReadOnly))
+    {
+      // Mapped for the time of the parse: the scene holds its own copies.
+      uchar* bytes = f.size() > 0 ? f.map(0, f.size()) : nullptr;
+      const halp::text_file_view tv{
+          .bytes
+          = std::string_view(reinterpret_cast<const char*>(bytes), bytes ? f.size() : 0),
+          .filename = path};
+      bool dispatched = false;
+      parsed = parseAsset(tv, dispatched);
+      if(parsed)
+      {
+        auto& cache = parseCache();
+        cache.store(cache.key(tv.filename, {tv.bytes.data(), tv.bytes.size()}), parsed);
+      }
+      if(bytes)
+        f.unmap(bytes);
+    }
+    if(!parsed)
+      qWarning().noquote() << "Asset Loader: could not parse" << name;
+  }
+  catch(const std::exception& e)
+  {
+    qWarning().noquote() << "Asset Loader: could not parse" << name << ":" << e.what();
+  }
+
+  if(!parsed)
+    return {};
+  return [load, parsed = std::move(parsed)](AssetLoader& self) mutable {
+    if(load == self.m_load)
+      self.set_parsed(std::move(parsed));
   };
 }
 

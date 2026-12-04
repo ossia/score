@@ -327,6 +327,7 @@ struct GfxRenderer<Node_T> final
           *this, *state, m_last_message, parent.last_message, parent.m_ctx);
 
       parent.drainWorker(renderer.dateFromStepClock);
+      oscr::setProcessTime(*state, parent.last_message.message.token);
       if_possible((*state)());
 
       // Push to every existing output edge on scene and geometry ports. The upload
@@ -484,12 +485,18 @@ struct GfxRenderer<Node_T> final
       // carry GPU buffers its CPU mesh is read back from.
       if constexpr(
           avnd::cpu_texture_input_introspection<Node_T>::size > 0
-          || avnd::cpu_buffer_input_introspection<Node_T>::size > 0
-          || avnd::geometry_input_introspection<Node_T>::size > 0)
+          || avnd::cpu_buffer_input_introspection<Node_T>::size > 0)
       {
-        // FIXME: for geometry, here we should optimize if we know we aren't going to need them on the CPU, OR if it is a type ?
         // Insert a synchronisation point to allow readbacks to complete
+        geometry_ins.takeReadbackRequest();
         rhi.finish();
+      }
+      else if constexpr(avnd::geometry_input_introspection<Node_T>::size > 0)
+      {
+        // A geometry is read back only when one of its buffers lives on the
+        // GPU and the node wants it on the CPU.
+        if(geometry_ins.takeReadbackRequest())
+          rhi.finish();
       }
 
       if constexpr(avnd::texture_input_introspection<Node_T>::size > 0)
@@ -512,6 +519,7 @@ struct GfxRenderer<Node_T> final
       // Run the processor
       parent.drainWorker(renderer.dateFromStepClock);
       if_possible(state->runInitialPasses(renderer, commands, res, edge));
+      oscr::setProcessTime(*state, parent.last_message.message.token);
       if_possible((*state)());
       parent.clearControlIn(*state);
 
