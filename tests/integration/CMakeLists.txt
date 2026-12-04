@@ -778,6 +778,15 @@ if(TARGET score_plugin_faust)
     ${FAUST_INCLUDE_DIR})
 endif()
 
+# Signal display fed 1024 values on every tick repaints within a frame in
+# every mode.
+if(TARGET score_plugin_ui)
+  score_add_test(test_integration_signal_display_large_array
+    SOURCES SignalDisplayLargeArrayTest.cpp
+    GUI
+    PLUGINS score_plugin_ui score_plugin_scenario score_lib_process)
+endif()
+
 # A node dropped on a cable goes in it only if it has no cable yet.
 if(TARGET score_plugin_fx)
   score_add_test(test_integration_node_drop_on_cable
