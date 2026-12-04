@@ -542,15 +542,16 @@ public:
 
   CapturedFrame grab() override
   {
-    if(!m_running || !m_display || !m_ximage)
+    if(!m_running || !m_display)
       return m_lastFrame;
 
     auto& x11 = libx11::instance();
 
     if(m_captureMode == CaptureMode::Window)
       return grabWindow(x11);
-    else
+    else if(m_ximage)
       return grabScreen(x11);
+    return m_lastFrame;
   }
 
 private:
@@ -625,12 +626,17 @@ private:
     if(!m_useComposite && attrs.map_state != IsViewable)
       return m_lastFrame;
 
-    // Handle window resize
+    // Handle window resize. An image or a pixmap that could not be had at the
+    // last one is asked for again: the image is always either missing or the
+    // size of what is read into it.
+    const bool resized = attrs.width != m_width || attrs.height != m_height;
+    const bool incomplete = !m_ximage || (m_useComposite && !m_pixmap);
     if(attrs.map_state == IsViewable && attrs.width > 0 && attrs.height > 0
-       && (attrs.width != m_width || attrs.height != m_height))
+       && (resized || incomplete))
     {
       m_width = attrs.width;
       m_height = attrs.height;
+      freeShmImage();
 
       if(m_useComposite)
       {
@@ -641,10 +647,12 @@ private:
           return m_lastFrame;
       }
 
-      freeShmImage();
       if(!allocateShmImage(m_windowId))
         return m_lastFrame;
     }
+
+    if(!m_ximage || (m_useComposite && !m_pixmap))
+      return m_lastFrame;
 
     XID target = m_useComposite ? m_pixmap : m_windowId;
     if(!x11.ShmGetImage(m_display, target, m_ximage, 0, 0, AllPlanes))
@@ -689,8 +697,13 @@ private:
   {
     auto& x11 = libx11::instance();
 
+    // The window can be gone by now: XShmCreateImage reads the visual.
     XWindowAttributes attrs{};
-    x11.GetWindowAttributes(m_display, attrWindow, &attrs);
+    if(!x11.GetWindowAttributes(m_display, attrWindow, &attrs) || !attrs.visual)
+    {
+      qDebug() << "WindowCapture X11: no attributes for window" << attrWindow;
+      return false;
+    }
 
     std::memset(&m_shmInfo, 0, sizeof(m_shmInfo));
 
