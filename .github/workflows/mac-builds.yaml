@@ -24,16 +24,12 @@ env:
 jobs:
   macintel:
     name: macOS (Intel)
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
         with:
           submodules: 'recursive'
-
-      - uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
 
       - name: Dependencies
         run: ./ci/osx.package.deps.sh
@@ -94,17 +90,13 @@ jobs:
 
   brew-m1:
     name: macOS (Release, Brew, AppleSilicon)
-    runs-on: macos-26
+    runs-on: xcode-27
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
         with:
           submodules: 'recursive'
-
-      - uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: '>=16'
 
       - name: Dependencies
         run: |
@@ -116,17 +108,13 @@ jobs:
 
   brew-m1-dev:
     name: macOS (Dev, Brew, AppleSilicon)
-    runs-on: macos-26
+    runs-on: xcode-27
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
         with:
           submodules: 'recursive'
-
-      - uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: '>=16'
 
       - name: Dependencies
         run: |
@@ -138,16 +126,12 @@ jobs:
 
   m1-package:
     name: macOS (AppleSilicon Release)
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
         with:
           submodules: 'recursive'
-
-      - uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: '>=16'
 
       - run: |
           source ci/osx.package.deps.sh
