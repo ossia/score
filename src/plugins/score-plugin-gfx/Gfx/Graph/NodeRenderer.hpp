@@ -52,6 +52,16 @@ public:
 
   virtual void runRenderPass(RenderList&, QRhiCommandBuffer& commands, Edge& edge);
 
+  //! Whether what runRenderPass would draw for this edge in this frame is
+  //! what it drew in the previous one. When every renderer drawing into a
+  //! target says so, the RenderList leaves the target as it is: no pass.
+  //! Asked after update().
+  virtual bool renderPassUnchanged(const Edge& edge) const noexcept
+  {
+    (void)edge;
+    return false;
+  }
+
   //! The depth compare this renderer's pipeline was built with.
   virtual QRhiGraphicsPipeline::CompareOp depthCompare() const noexcept
   {

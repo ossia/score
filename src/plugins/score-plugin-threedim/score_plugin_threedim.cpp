@@ -75,6 +75,9 @@
 #include <Threedim/RenderPipeline/Executor.hpp>
 #include <Threedim/RenderPipeline/Layer.hpp>
 #include <Threedim/RenderPipeline/Process.hpp>
+#include <Threedim/RaytracePipeline/Executor.hpp>
+#include <Threedim/RaytracePipeline/Layer.hpp>
+#include <Threedim/RaytracePipeline/Process.hpp>
 #include <Threedim/Splat/Executor.hpp>
 #include <Threedim/Splat/Process.hpp>
 #include <Threedim/StructureSynth.hpp>
@@ -159,6 +162,60 @@ class RawRasterDropHandler final : public Process::ProcessDropHandler
 
     Process::ProcessDropHandler::ProcessDrop p;
     p.creation.key = Metadata<ConcreteKey_k, Gfx::RenderPipeline::Model>::get();
+    p.creation.prettyName = filename.basename;
+    p.creation.customData = filename.relative;
+
+    vec.push_back(std::move(p));
+  }
+};
+
+//! Lists the `.rt` files of the library that are ray tracing pipelines.
+class RaytraceLibraryHandler final : public Library::LibraryInterface
+{
+  SCORE_CONCRETE("0fac9410-1c80-409d-b63a-d5de78af860e")
+
+  QSet<QString> acceptedFiles() const noexcept override { return {"rt"}; }
+
+  void setup(Library::ProcessesItemModel& model, const score::GUIApplicationContext& ctx)
+      override
+  {
+    categories.init(
+        Metadata<PrettyName_k, Gfx::RaytracePipeline::Model>::get().toStdString(), ctx);
+  }
+
+  std::optional<Library::ProcessEntry> scanPath(std::string_view path) override
+  {
+    score::PathInfo file{path};
+    QFile f{file.absoluteFilePath.data()};
+    if(!score::fileContains(f, "\"RAW_RAYTRACE_PIPELINE\""))
+      return std::nullopt;
+
+    Library::ProcessData pdata;
+    pdata.prettyName
+        = QString::fromUtf8(file.completeBaseName.data(), file.completeBaseName.size());
+    pdata.key = Metadata<ConcreteKey_k, Gfx::RaytracePipeline::Model>::get();
+    pdata.customData = QString::fromUtf8(path.data(), path.size());
+    return Library::ProcessEntry{pdata.key, categories(file), {std::move(pdata), {}}};
+  }
+
+  Library::CategoryPaths categories;
+};
+
+class RaytraceDropHandler final : public Process::ProcessDropHandler
+{
+  SCORE_CONCRETE("a6759b7f-cae1-4b40-88ce-c3da47fa6471")
+
+  QSet<QString> fileExtensions() const noexcept override { return {"rt"}; }
+
+  void dropPath(
+      std::vector<ProcessDrop>& vec, const score::FilePath& filename,
+      const score::DocumentContext& ctx) const noexcept override
+  {
+    if(Gfx::shaderFileFamily(filename.absolute) != Gfx::ShaderFamily::RawRaytrace)
+      return;
+
+    Process::ProcessDropHandler::ProcessDrop p;
+    p.creation.key = Metadata<ConcreteKey_k, Gfx::RaytracePipeline::Model>::get();
     p.creation.prettyName = filename.basename;
     p.creation.customData = filename.relative;
 
@@ -446,24 +503,28 @@ std::vector<score::InterfaceBase*> score_plugin_threedim::factories(
       score::ApplicationContext,
       FW<Process::ProcessModelFactory, Gfx::ModelDisplay::ProcessFactory,
          Gfx::GeometryViewer::ProcessFactory,
-         Gfx::RenderPipeline::ProcessFactory, Gfx::Splat::ProcessFactory,
+         Gfx::RenderPipeline::ProcessFactory, Gfx::RaytracePipeline::ProcessFactory,
+         Gfx::Splat::ProcessFactory,
          Gfx::ScenePreprocessor::ProcessFactory,
          Gfx::SceneFilter::ProcessFactory,
          Gfx::FlattenedSceneFilter::ProcessFactory,
          Gfx::MergeGeometries::ProcessFactory>,
       FW<Process::LayerFactory, Gfx::RenderPipeline::LayerFactory,
+         Gfx::RaytracePipeline::LayerFactory,
          Gfx::GeometryViewer::LayerFactory>,
       FW<Inspector::InspectorWidgetFactory, Gfx::GeometryViewer::InspectorFactory>,
       FW<Library::LibraryInterface, Threedim::SSynthLibraryHandler,
          Threedim::AssetLibraryHandler, Gfx::RawRasterLibraryHandler,
+         Gfx::RaytraceLibraryHandler,
          Threedim::VoxLibraryHandler>,
       FW<Process::ProcessDropHandler, Threedim::SSynthDropHandler,
          Threedim::AssetDropHandler, Threedim::VoxDropHandler,
-         Gfx::RawRasterDropHandler>,
+         Gfx::RawRasterDropHandler, Gfx::RaytraceDropHandler>,
       FW<Execution::ProcessComponentFactory,
          Gfx::ModelDisplay::ProcessExecutorComponentFactory,
          Gfx::GeometryViewer::ProcessExecutorComponentFactory,
          Gfx::RenderPipeline::ProcessExecutorComponentFactory,
+         Gfx::RaytracePipeline::ProcessExecutorComponentFactory,
          Gfx::Splat::ProcessExecutorComponentFactory,
          Gfx::ScenePreprocessor::ProcessExecutorComponentFactory,
          Gfx::SceneFilter::ProcessExecutorComponentFactory,

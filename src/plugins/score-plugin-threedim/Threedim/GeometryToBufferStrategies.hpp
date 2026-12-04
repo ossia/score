@@ -1,4 +1,5 @@
 #pragma once
+#include <Gfx/Graph/BufferWriteSerial.hpp>
 #include <Crousti/GpuUtils.hpp>
 #include <score/tools/std/String.hpp>
 #include <Gfx/Graph/Node.hpp>
@@ -516,6 +517,8 @@ public:
 
     const int workgroups = (m_vertexCount + 255) / 256;
     cb.dispatch(workgroups, 1, 1);
+    // The pass wrote it: what mirrors it downstream copies it again.
+    score::gfx::noteBufferContent(m_outputBuffer);
 
     cb.endComputePass();
 
@@ -814,6 +817,8 @@ public:
 
     const int workgroups = (m_indexCount + 255) / 256;
     cb.dispatch(workgroups, 1, 1);
+    // The pass wrote it: what mirrors it downstream copies it again.
+    score::gfx::noteBufferContent(m_outputBuffer);
 
     cb.endComputePass();
 

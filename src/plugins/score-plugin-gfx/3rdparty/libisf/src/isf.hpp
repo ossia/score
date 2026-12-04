@@ -8,6 +8,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace isf
@@ -265,6 +266,10 @@ struct storage_input
   std::vector<layout_field> layout;
 
   std::string buffer_usage; // "", "indirect_draw", "indirect_draw_indexed", "dispatch_args"
+
+  // DEFAULT: for a written buffer whose layout ends in a flexible array, the
+  // element count its "<name> size" control starts at.
+  int default_count{1024};
 
   // PERSISTENT: creates a ping-pong pair of SSBOs swapped each frame.
   // In GLSL, `name` is the current (read-write) buffer, `name_prev` is the
@@ -990,6 +995,286 @@ struct layer_state
   bool enabled() const noexcept { return declared; }
 };
 
+// --- RAW_RAYTRACE_PIPELINE ------------------------------------------------
+//
+// One file: the JSON header, then code common to every stage, then one
+// section per shader stage, each opened by a line
+//
+//   #pragma stage raygen
+//   #pragma stage miss <name>
+//   #pragma stage closest_hit <name>
+//   #pragma stage any_hit <name>
+//   #pragma stage intersection <name>
+//   #pragma stage callable <name>
+//
+// and holding that stage's `void main()`. Such a line inside a comment opens
+// nothing; one inside an `#if 0` region does (conditional compilation is not
+// evaluated). A shader that calls traceRayEXT needs at least one MISS entry.
+// The header names which stage goes where:
+//
+//   "MODE": "RAW_RAYTRACE_PIPELINE",
+//   "INPUTS", "AUXILIARY", "OUTPUTS", "TYPES", "EXECUTION_MODEL", "EXTENSIONS":
+//       as in RAW_RASTER_PIPELINE, bound in the same order. Each OUTPUTS entry
+//       is a storage image of its NAME that the stages imageStore() into. An
+//       AUXILIARY entry of TYPE "acceleration_structure" is a top-level
+//       acceleration structure; without one, `scene_tlas` is declared. With
+//       "CONTENT": "boxes" it holds only the boxes of the hit groups' BOXES.
+//   "MAX_RECURSION_DEPTH": 1,
+//   "PAYLOADS":       [ { "NAME": "prd", "TYPE": "Payload" }, ... ],
+//   "HIT_ATTRIBUTES": [ { "NAME": "sphere_hit", "TYPE": "vec3" }, ... ],
+//   "CALLABLE_DATA":  [ { "NAME": "bsdf", "TYPE": "BsdfIO" }, ... ],
+//   "RAY_TYPES":      [ { "NAME": "radiance", "PAYLOAD": "prd" }, ... ],
+//   "MISS":           [ { "NAME": "sky", "PAYLOAD": "prd" }, ... ],
+//   "HIT_GROUPS":     [ { "NAME": "opaque", "CLOSEST_HIT": "shade",
+//                         "ANY_HIT": "cutout", "INTERSECTION": "sphere",
+//                         "HIT_ATTRIBUTE": "sphere_hit", "BOXES": "sphere_boxes",
+//                         "RAYS": { "shadow": { "ANY_HIT": "cutout" } } }, ... ],
+//   "CALLABLES":      [ { "NAME": "lambert", "DATA": "bsdf" }, ... ]
+//
+// RAY_TYPES, MISS and CALLABLES entries may be plain names when there is a
+// single payload (or callable data) to give them. Without RAY_TYPES there is
+// one ray type, "primary".
+//
+// Nothing is imposed on what the stages compute. The generated code declares
+// the resources and index constants (RAY_TYPE_<NAME>, RAY_TYPE_COUNT,
+// MISS_<NAME>, HIT_GROUP_<NAME>, CALLABLE_<NAME>, PAYLOAD_<NAME>,
+// CALLABLE_DATA_<NAME>, MAX_RECURSION_DEPTH), then comes the common code, then
+// the variables of the stage: the payloads at their locations (rayPayloadInEXT
+// for the payload a stage receives, rayPayloadEXT for the others in the stages
+// that can trace), the hit attribute, the callable data; then the stage.
+//
+// ACCUMULATION_INDEX (an int, declared for a shader that names it) is the
+// number of frames the node traced since something the picture depends on
+// last changed: 0 in the frame of the change, which is when a progressive
+// renderer discards what it accumulated in its persistent INPUTS.
+//
+// So the TYPE of a payload, hit attribute or callable data may be a struct
+// that the common code declares, and a function of the common code that works
+// on one takes it as a parameter: the variable is not declared yet there.
+
+enum class raytrace_stage_kind : uint8_t
+{
+  raygen,
+  miss,
+  closest_hit,
+  any_hit,
+  intersection,
+  callable
+};
+
+// A PAYLOADS, HIT_ATTRIBUTES or CALLABLE_DATA entry. Its location is its index
+// in its list. `size` is the byte size of TYPE counted as 4 bytes per float /
+// int / uint / bool component and 8 per double, through arrays and TYPES
+// structs, or the entry's "SIZE"; 0 when TYPE is a struct the header does not
+// declare, or one it cannot size (2^30 bytes or more, a struct that contains
+// itself, structs nested more than 64 deep). TYPE is the name of a type,
+// optionally followed by array sizes: anything else is rejected.
+struct raytrace_variable
+{
+  std::string name;
+  std::string type;
+  int size{0};
+};
+
+struct raytrace_ray_type
+{
+  std::string name;
+  // Index in payloads of what its hit stages receive; -1 when there is no
+  // payload, or several and the ray type (which then has no hit stage) names
+  // none.
+  int payload{-1};
+  std::string payload_name; // PAYLOAD as written
+};
+
+// A MISS or CALLABLES entry: `variable` is the PAYLOAD (miss) or DATA
+// (callable) name, resolved into the stage.
+struct raytrace_named_stage
+{
+  std::string name;
+  std::string variable;
+};
+
+// A HIT_GROUPS entry. Its index is what MaterialGPU::hit_group_id holds.
+struct raytrace_hit_group
+{
+  std::string name;
+  std::string closest_hit;
+  std::string any_hit;
+  std::string intersection;  // non-empty: procedural (AABB) geometry
+  std::string hit_attribute; // HIT_ATTRIBUTES name, procedural groups only
+  // BOXES: the name of the auxiliary buffer of a geometry that holds this
+  // group's boxes, six floats each (minimum x, y, z, then maximum). A mesh
+  // that carries a buffer of that name is boxes of this group for the host,
+  // whoever filled it. Procedural groups only.
+  std::string boxes;
+
+  // RAYS: the closest-hit / any-hit stages of one ray type, instead of the
+  // group's. An empty entry gives that ray type no hit stage.
+  struct ray_override
+  {
+    std::string ray_type;
+    std::string closest_hit;
+    std::string any_hit;
+  };
+  std::vector<ray_override> rays;
+
+  // MATERIAL: { "WITH": [...], "WITHOUT": [...] }: the group is the one of a
+  // material that has every feature of the first list and none of the
+  // second, for a host that chooses the group of a surface from its material
+  // (the first group in declaration order whose rule holds). The names are
+  // the host's; libisf only checks that they are identifiers.
+  std::vector<std::string> material_with;
+  std::vector<std::string> material_without;
+  bool material_rule{false};
+
+  bool procedural() const noexcept { return !intersection.empty(); }
+};
+
+// One shader stage of the pipeline; parser::raytrace_stages() has its GLSL at
+// the same index.
+struct raytrace_stage
+{
+  raytrace_stage_kind kind{};
+  std::string name;
+
+  int payload{-1};       // the payload it receives (miss, closest-hit, any-hit)
+  int hit_attribute{-1}; // HIT_ATTRIBUTES index of a procedural hit stage
+  int callable_data{-1}; // the callable data it receives (callable)
+  // closest-hit / any-hit: whether it runs on procedural geometry (its hit
+  // attribute is the intersection stage's) or on triangles (barycentrics).
+  bool procedural{false};
+  int line{0}; // of its #pragma stage line in the source given to the parser
+};
+
+// One shader group, a VkRayTracingShaderGroupCreateInfoKHR: stage indices, -1
+// for VK_SHADER_UNUSED_KHR.
+struct raytrace_shader_group
+{
+  enum Type : uint8_t
+  {
+    general,         // raygen, miss, callable
+    triangles_hit,
+    procedural_hit
+  } type{general};
+  int general_stage{-1};
+  int closest_hit{-1};
+  int any_hit{-1};
+  int intersection{-1};
+};
+
+struct raytrace_acceleration_structure
+{
+  std::string name;
+  int binding{-1};
+  // CONTENT: "boxes": the structure holds the boxes the hit groups declare
+  // (BOXES) and nothing else; the host builds it itself. Otherwise it holds
+  // the geometry: the structure the geometry publishes under this name when
+  // it does, else one of every mesh, boxes included.
+  bool boxes_only{false};
+};
+
+struct raytrace_pipeline
+{
+  // --- As declared ---
+  int max_recursion_depth{1};
+  std::vector<raytrace_variable> payloads;
+  std::vector<raytrace_variable> hit_attributes;
+  std::vector<raytrace_variable> callable_data;
+  std::vector<raytrace_ray_type> ray_types;
+  std::vector<raytrace_named_stage> miss;
+  std::vector<raytrace_hit_group> hit_groups;
+  std::vector<raytrace_named_stage> callables;
+  std::vector<raytrace_acceleration_structure> acceleration_structures;
+
+  // --- Resolved by parse_raw_raytrace_pipeline ---
+
+  // Stage 0 is the raygen, then the miss stages in MISS order, the hit stages
+  // (closest-hit, any-hit, intersection) in order of first use by HIT_GROUPS,
+  // and the callables in CALLABLES order.
+  std::vector<raytrace_stage> stages;
+
+  // Shader groups, which is also the order of the shader binding table:
+  //   [0]                                    raygen
+  //   [miss_group_offset + m]                MISS[m]
+  //   [hit_group_offset + h * R + r]         HIT_GROUPS[h] for ray type r
+  //   [callable_group_offset + c]            CALLABLES[c]
+  // with R = ray_types.size(), the sbtRecordStride to trace with; an
+  // instance's SBT offset is its hit group index times R.
+  std::vector<raytrace_shader_group> groups;
+  int miss_group_offset{0};
+  int hit_group_offset{0};
+  int callable_group_offset{0};
+
+  // Bindings after those of the resources shared with raw raster: the
+  // acceleration structures (in acceleration_structures), then one storage
+  // image per OUTPUTS entry.
+  int first_binding{0};
+  std::vector<int> output_bindings;
+
+  // Largest `size` among payloads / hit attributes (those known), in bytes.
+  int max_payload_size{0};
+  int max_hit_attribute_size{0};
+
+  int hit_record_stride() const noexcept { return (int)ray_types.size(); }
+  int hit_group_index(std::string_view name) const noexcept
+  {
+    for(std::size_t i = 0; i < hit_groups.size(); i++)
+      if(hit_groups[i].name == name)
+        return (int)i;
+    return -1;
+  }
+};
+
+// How many ray types, miss stages and hit groups the shader binding table
+// indexing can address, whatever the device:
+//
+// - traceRayEXT uses "only the 4 least-significant bits" of sbtRecordOffset
+//   and of sbtRecordStride (GLSL_EXT_ray_tracing; same sentence for SBT Offset
+//   and SBT Stride of OpTraceRayKHR in SPV_KHR_ray_tracing). The stride to
+//   trace with is the number of ray types and the offset is the ray type, so
+//   there are at most 15 ray types: with 16 the stride reads as 0 and every
+//   ray type runs the hit stages of the first.
+// - "Only the 16 least-significant bits" of missIndex are used (same
+//   documents): at most 65536 MISS entries.
+// - An instance's offset is its hit group index times the number of ray
+//   types, in VkAccelerationStructureInstanceKHR's 24-bit
+//   instanceShaderBindingTableRecordOffset: the offset of the last hit group,
+//   (hit groups - 1) * ray types, must be at most 2^24 - 1.
+struct raytrace_limits
+{
+  static constexpr std::size_t max_ray_types = 15;
+  static constexpr std::size_t max_miss = 65536;
+  static constexpr std::size_t max_instance_sbt_offset = (std::size_t(1) << 24) - 1;
+};
+
+// Empty when the counts fit raytrace_limits, otherwise what to change.
+SCORE_PLUGIN_GFX_EXPORT
+std::string
+raytrace_count_error(std::size_t ray_types, std::size_t miss, std::size_t hit_groups);
+
+// What the device offers, as the #define lines to hand to the GLSL compiler
+// as its preamble (they must follow #version, so they are not part of the
+// generated stages). The stages require the matching GLSL extensions on them:
+//   ISF_RT_INVOCATION_REORDER   GL_EXT_shader_invocation_reorder (hit objects)
+//   ISF_RT_OPACITY_MICROMAP     GL_EXT_opacity_micromap
+//   ISF_RT_MAX_RECURSION_DEPTH  the device's maxRayRecursionDepth
+struct raytrace_capabilities
+{
+  bool invocation_reorder{false};
+  bool opacity_micromap{false};
+  int max_recursion_depth{1};
+};
+SCORE_PLUGIN_GFX_EXPORT
+std::string raytrace_capability_defines(const raytrace_capabilities& caps);
+
+// Whether an INPUTS resource with this VISIBILITY is declared, with a binding,
+// in the stages of a ray tracing pipeline: any value but "none". Whoever
+// builds the descriptor set layout of such a pipeline uses this, not its own
+// reading of the string: a resource counted on one side only shifts every
+// binding after it.
+SCORE_PLUGIN_GFX_EXPORT
+bool raytrace_visibility(std::string_view vis);
+
 struct descriptor
 {
   enum Mode
@@ -997,7 +1282,8 @@ struct descriptor
     ISF,
     VSA,
     CSF,
-    RawRaster
+    RawRaster,
+    RawRaytrace
   } mode{ISF};
   std::string description;
   std::string credits;
@@ -1016,6 +1302,13 @@ struct descriptor
   std::vector<pass> passes;
   std::vector<std::string> pass_targets;
   bool default_vertex_shader{};
+
+  // RUN_ONCE (compute shaders, and fragment shaders of one pass drawn into
+  // their destination): what the passes write does not depend on the frame.
+  // They run when the shader is set up and after one of its controls changes
+  // or an input image is replaced, and are skipped otherwise. The parser
+  // warns where the key is read and has no effect.
+  bool run_once{};
 
   // For VSA
   int point_count{};
@@ -1098,6 +1391,26 @@ struct descriptor
   // 0 or 1 = disabled. N>=2 = enabled (requires QRhi::MultiView capability).
   int multiview_count{0};
 
+  // SCENE_GEOMETRY (RAW_RAYTRACE_PIPELINE): the shader reads the vertices and
+  // materials of the scene it traces. The parser declares the Scene
+  // Preprocessor's vertex streams (scene_vtx_position, scene_vtx_normal,
+  // scene_vtx_texcoord0, scene_vtx_tangent, scene_vtx_color0,
+  // scene_vtx_texcoord1, scene_indices), its per-draw table (scene_rt_draws)
+  // and, unless the shader declares it, per_draws, as AUXILIARY buffers, and
+  // generates helpers over them: isf_scene_*() in every stage, isf_hit_*() in
+  // the closest-hit and any-hit stages of triangle hit groups, isf_rq_*() for
+  // ray queries, and the ISF_RT_MASK_* / ISF_RT_DRAW_* constants. See
+  // isf_scene_geometry_helpers in isf.cpp for the list.
+  bool scene_geometry{false};
+
+  // SCENE_EMITTERS (with SCENE_GEOMETRY): the shader samples light from the
+  // scene's emissive geometry. The parser declares the tables the Scene
+  // Preprocessor publishes for it (scene_emitters, scene_emitter_alias,
+  // scene_emitter_tri_cdf) and generates the helpers that pick a point of an
+  // emitting triangle and give the density it was picked with; see
+  // isf_scene_emitters_common in isf.cpp.
+  bool scene_emitters{false};
+
   // EXECUTION_MODEL (RAW_RASTER_PIPELINE only — silently ignored in other
   // modes). Drives the invocation count of the single raster pass:
   //
@@ -1132,8 +1445,16 @@ struct descriptor
     std::string type;            // "SINGLE" / "PER_MIP" / "PER_CUBE_FACE" / "PER_LAYER" / "MANUAL"
     std::string target;          // PER_MIP / PER_CUBE_FACE / PER_LAYER: OUTPUT name to iterate
     std::string count_expression; // MANUAL: integer-valued expression
+    // MANUAL, RAW_RAYTRACE_PIPELINE: {width, height} expressions of the
+    // launch of invocation i ("LAUNCH_SIZES"). Invocations past the end, and
+    // entries left empty, launch at the size of the outputs.
+    std::vector<std::array<std::string, 2>> launch_sizes;
+    bool launch_sizes_malformed{};
   };
   raster_execution_model execution_model;
+
+  // For RAW_RAYTRACE_PIPELINE.
+  raytrace_pipeline raytrace;
 
   // User-declared GLSL extension names, emitted as `#extension NAME : require`
   // immediately after `#version` in every generated stage. Examples:
@@ -1305,6 +1626,9 @@ class SCORE_PLUGIN_GFX_EXPORT parser
   // hand-written camera block has its own layout and must not be shadowed.
   bool m_injected_camera_aux{false};
 
+  // RAW_RAYTRACE_PIPELINE: the GLSL of m_desc.raytrace.stages, same indices.
+  std::vector<std::string> m_raytrace_stages;
+
   descriptor m_desc;
 
 public:
@@ -1330,6 +1654,10 @@ public:
   std::string fragment() const;
   std::string geometry_filter() const;
   std::string compute_shader() const;
+  // RAW_RAYTRACE_PIPELINE: one complete GLSL stage per data().raytrace.stages
+  // entry, to compile for Vulkan 1.3+ / SPIR-V 1.6 (glslang; QShaderBaker has
+  // no ray tracing stage) with raytrace_capability_defines() as preamble.
+  const std::vector<std::string>& raytrace_stages() const;
   static std::pair<int, descriptor> parse_isf_header(std::string_view source);
   void parse_shadertoy_json(const std::string& json);
 
@@ -1338,6 +1666,7 @@ public:
 private:
   void parse_isf();
   void parse_raw_raster_pipeline();
+  void parse_raw_raytrace_pipeline();
   void parse_shadertoy();
   void parse_glsl_sandbox();
   void parse_geometry_filter();

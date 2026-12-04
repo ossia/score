@@ -55,6 +55,7 @@ rr-procgeo-consumer.fs	blank
 rr-provoking-vertex.fs	blank
 rr-readonly-image-then-sampler.fs	blank
 rr-sampler-filter-probe.fs	blank
+rr-scene-attributes.fs	blank
 rr-scene-skin.fs	blank
 rr-semantic-mask.fs	blank
 rr-single-output-format.fs	blank

@@ -1,5 +1,7 @@
 #include "BufferLoader.hpp"
 
+#include <Gfx/Graph/BufferWriteSerial.hpp>
+
 namespace Threedim
 {
 void SplatLoader::init(score::gfx::RenderList& renderer, QRhiResourceUpdateBatch& res) {
@@ -44,6 +46,8 @@ void SplatLoader::update(
   res.uploadStaticBuffer(
       m_last_buffer,
       QByteArray::fromRawData((char*)m_splat_data.buffer.data(), splats_byte_size));
+  // Written here only: what mirrors it downstream copies it again.
+  score::gfx::noteBufferContent(m_last_buffer);
 
   outputs.buffer.buffer.handle = m_last_buffer;
   outputs.buffer.buffer.byte_size = m_last_buffer->size();

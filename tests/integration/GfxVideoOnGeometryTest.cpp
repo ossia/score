@@ -42,7 +42,9 @@
 // full-screen triangle syn-geo-producer.cs emits, while the Plane spans [0,1]:
 //
 //     v_uv = position.xy;
-//     gl_Position = vec4(position.xy * 2.0 - 1.0, 0.0, 1.0);
+//     gl_Position = vec4(position.xy * 2.0 - 1.0, 0.5, 1.0);
+//
+// (plus `gl_Position.y = -gl_Position.y` on SPIR-V; see kVertexShader.)
 //
 // `v_uv = position.xy` is not a re-derivation of the UVs, it is numerically the
 // mesh's own texcoord attribute: for a Z-facing face Primitive.cpp writes
@@ -268,10 +270,21 @@ bool writeClip(const QString& rawPath, const QString& clipPath)
 //! whole viewport, axis-aligned and unscaled, with w = 1 (no perspective
 //! divide). Kept comment-free: the committed corpus .vs files carry no comments
 //! and the ISF vertex preprocessor has never been asked to survive one here.
+//!
+//! Two things are there for Vulkan:
+//!  - z = 0.5, not 0. Depth is reverse-Z (cleared to 0, compared Greater) and
+//!    Vulkan's clip z of 0 is depth 0, which never passes: the target stayed
+//!    black. OpenGL maps the same 0 to depth 0.5.
+//!  - y negated for SPIR-V. Vulkan's clip space points y down and this path
+//!    applies no clip-space correction, so the picture came out bottom-left
+//!    (exact, but mirrored).
 constexpr auto kVertexShader = R"GLSL(void main()
 {
   v_uv = position.xy;
-  gl_Position = vec4(position.xy * 2.0 - 1.0, 0.0, 1.0);
+  gl_Position = vec4(position.xy * 2.0 - 1.0, 0.5, 1.0);
+#if defined(QSHADER_SPIRV)
+  gl_Position.y = -gl_Position.y;
+#endif
 }
 )GLSL";
 

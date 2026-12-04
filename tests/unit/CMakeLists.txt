@@ -2896,6 +2896,28 @@ score_add_test(test_unit_recursive_watch_symlink
   SOURCES RecursiveWatchSymlinkTest.cpp
   PLUGINS score_lib_base)
 
+# The integer expressions of the raw pipeline formats, evaluated without a
+# renderer.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_raw_pipeline_expressions
+    SOURCES RawPipelineExpressionsTest.cpp
+    PLUGINS score_plugin_gfx score_lib_process
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
+# The cache of compiled size expressions, and what an input texture's port is
+# pointed at when its geometry goes away.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_raw_pipeline_expression_cache
+    SOURCES RawPipelineExpressionCacheTest.cpp
+    PLUGINS score_plugin_gfx score_lib_process
+    LIBS ${QT_PREFIX}::Gui)
+  score_add_test(test_unit_raw_pipeline_input_textures
+    SOURCES RawPipelineInputTexturesTest.cpp
+    PLUGINS score_plugin_gfx score_lib_process
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
 # LAYER / QUEUE raw raster keys: parsing, generated draw and resolve stages, and
 # the resolve fixtures baked for every backend's language.
 if(TARGET score_plugin_gfx)
@@ -2905,6 +2927,155 @@ if(TARGET score_plugin_gfx)
     LIBS ${QT_PREFIX}::Gui)
   target_compile_definitions(test_unit_isf_layer_queue PRIVATE
     GFX_TEST_CORPUS_DIR="${SCORE_ROOT_SOURCE_DIR}/tests/gfx/corpus")
+endif()
+
+# RAW_RAYTRACE_PIPELINE, parser side: accepted and rejected headers, the
+# descriptor the pipeline and the shader binding table are built from, the GLSL
+# of each stage kind, and the bindings shared with RAW_RASTER_PIPELINE.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_isf_raytrace
+    SOURCES IsfRaytraceTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+  target_compile_definitions(test_unit_isf_raytrace PRIVATE
+    RT_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace")
+endif()
+
+# The stages generated for the fixtures in raytrace/, compiled to SPIR-V 1.6
+# by a glslang that knows the ray tracing stages (the Vulkan SDK's, found next
+# to Vulkan_INCLUDE_DIR, or one on the PATH). The test exists either way:
+# without such a glslang each of its cases reports itself skipped and ctest
+# shows the test as skipped (Catch2 exits with 4, see score_add_test).
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_isf_raytrace_glslang
+    SOURCES IsfRaytraceGlslangTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+  target_compile_definitions(test_unit_isf_raytrace_glslang PRIVATE
+    RT_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace")
+
+  set(_score_glslang_hints "$ENV{VULKAN_SDK}/bin")
+  if(Vulkan_INCLUDE_DIR)
+    list(APPEND _score_glslang_hints "${Vulkan_INCLUDE_DIR}/../bin")
+  endif()
+  find_program(SCORE_TEST_GLSLANG NAMES glslang glslangValidator
+    HINTS ${_score_glslang_hints}
+    DOC "glslang, to compile the generated ray tracing stages in test_unit_isf_raytrace_glslang")
+  set(_score_glslang_ok FALSE)
+  if(SCORE_TEST_GLSLANG)
+    # GL_EXT_shader_invocation_reorder and --target-env vulkan1.4: 16.1.
+    execute_process(COMMAND "${SCORE_TEST_GLSLANG}" --version
+      OUTPUT_VARIABLE _score_glslang_version ERROR_QUIET)
+    if(_score_glslang_version MATCHES "Glslang Version: [0-9]+:([0-9]+\\.[0-9]+\\.[0-9]+)"
+       AND CMAKE_MATCH_1 VERSION_GREATER_EQUAL "16.1")
+      set(_score_glslang_ok TRUE)
+    endif()
+  endif()
+  # For the tests of other directories that compile ray tracing stages.
+  set(SCORE_TEST_GLSLANG_OK ${_score_glslang_ok} CACHE INTERNAL
+    "SCORE_TEST_GLSLANG is a glslang >= 16.1")
+  if(_score_glslang_ok)
+    target_compile_definitions(test_unit_isf_raytrace_glslang PRIVATE
+      RT_TEST_GLSLANG="${SCORE_TEST_GLSLANG}")
+  else()
+    message(STATUS "score: test_unit_isf_raytrace_glslang will be skipped: no glslang >= 16.1 (found: ${SCORE_TEST_GLSLANG})")
+  endif()
+endif()
+
+# The CPU side of the native ray tracing layer: the retire queue keyed on
+# QRhi's frame slots, the table of device entry points, and device-address
+# buffers created against a fake device.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_rt_native_layer
+    SOURCES RtNativeLayerTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
+# The arithmetic of the native ray tracing components: shader group order and
+# shader binding table records, acceleration structure inputs and flags,
+# scratch ranges, descriptor layouts, the conversion of QRhi bindings.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_rt_components
+    SOURCES RtComponentsTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+  target_compile_definitions(test_unit_rt_components PRIVATE
+    RT_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace"
+    GFX_TEST_RAYTRACE_DIR="${SCORE_ROOT_SOURCE_DIR}/tests/gfx/raytrace")
+endif()
+
+# The scene's acceleration structure, CPU side: the list a geometry carries
+# them in, the requests of the nodes downstream of a Scene Preprocessor and
+# the walk that finds them, and what an instance gets from a material (hit
+# group, mask, flags).
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_scene_rt_requests
+    SOURCES SceneRtRequestsTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
+# Where the acceleration structures of a pool go: the arithmetic of RtAsPool.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_rt_block_layout
+    SOURCES RtBlockLayoutTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
+# The tables emissive geometry is sampled through: alias table over the
+# emitters, area table over an emitter's triangles.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_scene_rt_emitters
+    SOURCES SceneEmittersTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
+# The emitter tables kept between frames, the plan of the scene's volume
+# buffers, and what "this material emits" means for ray tracing.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_scene_emitter_tables
+    SOURCES GfxSceneEmitterTablesTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+  score_add_test(test_unit_scene_volume_plan
+    SOURCES GfxSceneVolumePlanTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+  score_add_test(test_unit_scene_material_emission
+    SOURCES GfxSceneMaterialEmissionTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+endif()
+
+# SPIR-V of the ray tracing stages: precompiled modules next to the shader
+# (names, keys, staleness), and compilation by an external glslang with its
+# cache and its errors located in the author's file. The compiling cases use
+# the glslang found for test_unit_isf_raytrace_glslang and report themselves
+# skipped without it.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_rt_shader_compiler
+    SOURCES RtShaderCompilerTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+  target_compile_definitions(test_unit_rt_shader_compiler PRIVATE
+    GFX_TEST_RAYTRACE_DIR="${SCORE_ROOT_SOURCE_DIR}/tests/gfx/raytrace")
+  if(_score_glslang_ok)
+    target_compile_definitions(test_unit_rt_shader_compiler PRIVATE
+      RT_TEST_GLSLANG="${SCORE_TEST_GLSLANG}")
+  endif()
+endif()
+
+# Ray tracing on the shared VkDevice, without a device: which extensions and
+# feature structs VulkanRayTracingDeviceRequest asks for from an extension list
+# and a filled feature chain, all of the required set or none of it.
+if(TARGET score_plugin_gfx)
+  score_add_test(test_unit_rt_device_request
+    SOURCES RayTracingDeviceRequestTest.cpp
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
 endif()
 
 # Regex patterns edited during playback are compiled by the worker, never on

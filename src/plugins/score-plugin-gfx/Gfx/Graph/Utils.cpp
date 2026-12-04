@@ -1429,17 +1429,12 @@ static Pipeline buildPipelineImpl(
   return ret;
 }
 
-QRhiShaderResourceBindings* createDefaultBindings(
+QVarLengthArray<QRhiShaderResourceBinding, 8> defaultBindingList(
     const RenderList& renderer, const TextureRenderTarget& rt, QRhiBuffer* processUBO,
     QRhiBuffer* materialUBO, std::span<const Sampler> samplers,
     std::span<QRhiShaderResourceBinding> additionalBindings, int firstSamplerBinding,
     int sampleCount)
 {
-  auto& rhi = *renderer.state.rhi;
-  // Shader resource bindings
-  auto srb = rhi.newShaderResourceBindings();
-  SCORE_ASSERT(srb);
-
   QVarLengthArray<QRhiShaderResourceBinding, 8> bindings;
 
   const auto bindingStages = QRhiShaderResourceBinding::VertexStage
@@ -1501,6 +1496,23 @@ QRhiShaderResourceBindings* createDefaultBindings(
   {
     bindings.push_back(other);
   }
+  return bindings;
+}
+
+QRhiShaderResourceBindings* createDefaultBindings(
+    const RenderList& renderer, const TextureRenderTarget& rt, QRhiBuffer* processUBO,
+    QRhiBuffer* materialUBO, std::span<const Sampler> samplers,
+    std::span<QRhiShaderResourceBinding> additionalBindings, int firstSamplerBinding,
+    int sampleCount)
+{
+  auto& rhi = *renderer.state.rhi;
+  // Shader resource bindings
+  auto srb = rhi.newShaderResourceBindings();
+  SCORE_ASSERT(srb);
+
+  const auto bindings = defaultBindingList(
+      renderer, rt, processUBO, materialUBO, samplers, additionalBindings,
+      firstSamplerBinding, sampleCount);
 
   srb->setBindings(bindings.begin(), bindings.end());
   SCORE_ASSERT(srb->create());
@@ -2057,7 +2069,7 @@ std::vector<Sampler> initInputSamplers(
   std::vector<const isf::sampler_config*> port_sampler_cfg(ports.size(), nullptr);
   if(desc)
   {
-    const int first = desc->mode == isf::descriptor::RawRaster ? 1 : 0;
+    const int first = isRawPipeline(*desc) ? 1 : 0;
     walk_descriptor_inputs(
         *desc, port_counts{first, 0, 0},
         [&](const isf::input& inp, const port_counts& before, const port_counts& delta) {

@@ -94,6 +94,7 @@ static void default_image_visibility(descriptor& d, std::string_view vis)
 }
 
 static std::string relax_isf_json(std::string_view json);
+static bool header_mode_is_raytrace(const sajson::value& root);
 
 // The INPUTS / RESOURCES entry being parsed, so that an error from deep in its
 // parsing says which entry it is about (review F-19). A scope per entry: when
@@ -123,6 +124,72 @@ static void header_warning(std::string w)
     t_header_warnings->push_back(std::move(w));
   else
     fprintf(stderr, "[isf] %s\n", w.c_str());
+}
+
+// RUN_ONCE is read in every mode, and honoured by two renderers: the compute
+// one, and the one that draws a fragment shader of a single pass straight
+// into its destination (ISFNode::createRenderer picks it, and it keeps
+// drawing every frame with several attachments). Everywhere else the shader
+// would run every frame without a word.
+static void warn_run_once_ignored(descriptor& d, bool geometry_filter)
+{
+  if(!d.run_once)
+    return;
+  const char* why = nullptr;
+  if(geometry_filter)
+    why = "a geometry filter runs with the shader it is part of";
+  else
+    switch(d.mode)
+    {
+      case descriptor::CSF:
+        break;
+      case descriptor::RawRaytrace:
+        why = "a RAW_RAYTRACE_PIPELINE traces every frame";
+        break;
+      case descriptor::RawRaster:
+        why = "a RAW_RASTER_PIPELINE draws every frame";
+        break;
+      case descriptor::VSA:
+        why = "a vertex shader art shader draws every frame";
+        break;
+      case descriptor::ISF:
+      default: {
+        if(d.passes.size() != 1)
+        {
+          why = "it is implemented for a fragment shader of one pass";
+          break;
+        }
+        const auto& pass = d.passes[0];
+        std::string format = pass.format;
+        for(char& c : format)
+          c = (char)std::tolower((unsigned char)c);
+        int colors = 0;
+        bool attachments = d.multiview_count >= 2;
+        for(const auto& out : d.outputs)
+        {
+          if(out.type == "depth" || out.layers > 1)
+            attachments = true;
+          else
+            colors++;
+        }
+        if(pass.persistent)
+          why = "it is not implemented for a PERSISTENT pass";
+        else if(
+            d.outputs.empty()
+            && (!pass.width_expression.empty() || !pass.height_expression.empty()
+                || format == "r8" || format == "r16f" || format == "r32f"))
+          why = "it is not implemented for a pass with its own WIDTH, HEIGHT or "
+                "single-channel FORMAT";
+        else if(attachments || colors > 1)
+          why = "it is not implemented for a shader with several OUTPUTS, a depth "
+                "or layered output, or MULTIVIEW";
+        break;
+      }
+    }
+  if(!why)
+    return;
+  d.warnings.push_back(std::string{"\"RUN_ONCE\" is ignored: "} + why);
+  fprintf(stderr, "[isf] %s\n", d.warnings.back().c_str());
 }
 
 // The ISF header: the first block comment whose content is a JSON object,
@@ -266,7 +333,14 @@ parser::parser(std::string geom, ShaderType t)
       m_sourceFragment = std::move(geom);
       parse_csf();
       break;
+    case ShaderType::RawRaytracePipeline:
+      m_sourceFragment = std::move(geom);
+      parse_raw_raytrace_pipeline();
+      break;
+    default:
+      break;
   }
+  warn_run_once_ignored(m_desc, t == ShaderType::GeometryFilter);
 }
 
 parser::parser(std::string vert, std::string frag, int glslVersion, ShaderType t)
@@ -318,10 +392,28 @@ parser::parser(std::string vert, std::string frag, int glslVersion, ShaderType t
     return res;
   };
 
+  // The MODE of the header, not the words anywhere in the file. Only a file
+  // that has the words pays for reading its header here.
+  static const auto is_raw_raytrace_pipeline = [](const std::string& str) {
+    if(boost::algorithm::ifind_first(str, "\"RAW_RAYTRACE_PIPELINE\"").empty())
+      return false;
+    const auto [start, end] = find_isf_header(str);
+    if(start == std::string::npos || end == std::string::npos)
+      return false;
+    std::string json
+        = relax_isf_json(std::string_view{str}.substr(start + 2, end - start - 2));
+    const auto doc = sajson::parse(
+        sajson::dynamic_allocation(),
+        sajson::mutable_string_view(json.size(), json.data()));
+    return doc.is_valid() && header_mode_is_raytrace(doc.get_root());
+  };
+
   switch(t)
   {
     case ShaderType::Autodetect: {
-      if(is_csf(m_sourceFragment))
+      if(is_raw_raytrace_pipeline(m_sourceFragment))
+        parse_raw_raytrace_pipeline();
+      else if(is_csf(m_sourceFragment))
         parse_csf();
       else if(is_raw_raster_pipeline(m_sourceFragment))
         parse_raw_raster_pipeline();
@@ -348,6 +440,10 @@ parser::parser(std::string vert, std::string frag, int glslVersion, ShaderType t
       parse_raw_raster_pipeline();
       break;
     }
+    case ShaderType::RawRaytracePipeline: {
+      parse_raw_raytrace_pipeline();
+      break;
+    }
     case ShaderType::CSF: {
       parse_csf();
       break;
@@ -370,6 +466,7 @@ parser::parser(std::string vert, std::string frag, int glslVersion, ShaderType t
     default:
       break;
   }
+  warn_run_once_ignored(m_desc, false);
 }
 
 descriptor parser::data() const
@@ -671,6 +768,10 @@ struct extent_parser
   std::string_view s;
   std::size_t i{};
   bool ok{true};
+  // Nesting of parentheses and signs: the text comes from a shader header,
+  // and each level is a call.
+  int depth{};
+  static constexpr int max_depth = 64;
 
   void skip()
   {
@@ -680,22 +781,35 @@ struct extent_parser
   int64_t primary()
   {
     skip();
-    if(i < s.size() && s[i] == '(')
+    if(i < s.size() && (s[i] == '(' || s[i] == '-' || s[i] == '+'))
     {
-      i++;
-      const int64_t v = sum();
-      skip();
-      if(i < s.size() && s[i] == ')')
-        i++;
-      else
+      if(depth >= max_depth)
+      {
         ok = false;
+        i = s.size();
+        return 0;
+      }
+      depth++;
+      int64_t v = 0;
+      if(s[i] == '(')
+      {
+        i++;
+        v = sum();
+        skip();
+        if(i < s.size() && s[i] == ')')
+          i++;
+        else
+          ok = false;
+      }
+      else
+      {
+        const bool neg = s[i++] == '-';
+        v = primary();
+        if(neg)
+          v = -v;
+      }
+      depth--;
       return v;
-    }
-    if(i < s.size() && (s[i] == '-' || s[i] == '+'))
-    {
-      const bool neg = s[i++] == '-';
-      const int64_t v = primary();
-      return neg ? -v : v;
     }
     if(i >= s.size() || !std::isdigit((unsigned char)s[i]))
     {
@@ -880,6 +994,12 @@ static void parse_input(storage_input& inp, const sajson::value& v)
       auto val = v.get_object_value(i);
       if(val.get_type() == sajson::TYPE_STRING)
         inp.buffer_usage = lower_value(val);
+    }
+    else if(k == "DEFAULT")
+    {
+      auto val = v.get_object_value(i);
+      if(val.get_type() == sajson::TYPE_INTEGER)
+        inp.default_count = std::clamp(val.get_integer_value(), 1, 536870911);
     }
     else if(k == "PERSISTENT")
     {
@@ -1075,7 +1195,7 @@ parse_copy_from(const sajson::value& obj)
 //             block bound as uniformBuffer.
 //   Texture — TYPE: "image" / "texture" / "cubemap" / "image_cube" /
 //             "storage_*". Goes through the auxiliary_texture_request pool.
-enum class aux_kind { Ssbo, Ubo, Texture };
+enum class aux_kind { Ssbo, Ubo, Texture, AccelerationStructure };
 
 static aux_kind aux_entry_kind(const sajson::value& aux_obj)
 {
@@ -1093,6 +1213,10 @@ static aux_kind aux_entry_kind(const sajson::value& aux_obj)
     return aux_kind::Texture;
   if(t == "uniform" || t == "ubo")
     return aux_kind::Ubo;
+  // A top-level acceleration structure to trace rays against
+  // (RAW_RAYTRACE_PIPELINE).
+  if(t == "acceleration_structure")
+    return aux_kind::AccelerationStructure;
   return aux_kind::Ssbo;
 }
 
@@ -1318,7 +1442,8 @@ static void isf_group_auxiliary_texture_ladders(
 static void parse_auxiliary_array(
     const sajson::value& val,
     std::vector<geometry_input::auxiliary_request>& out_buffers,
-    std::vector<geometry_input::auxiliary_texture_request>& out_textures)
+    std::vector<geometry_input::auxiliary_texture_request>& out_textures,
+    std::vector<raytrace_acceleration_structure>* out_acceleration_structures = nullptr)
 {
   if(val.get_type() != sajson::TYPE_ARRAY)
     return;
@@ -1333,6 +1458,47 @@ static void parse_auxiliary_array(
       continue;
 
     const aux_kind kind = aux_entry_kind(aux_obj);
+    if(kind == aux_kind::AccelerationStructure)
+    {
+      const std::string where = "AUXILIARY[" + std::to_string(j) + "]";
+      if(!out_acceleration_structures)
+        throw invalid_file{
+            where + ": an acceleration_structure is declared in the top-level "
+                    "AUXILIARY of the shader, not in a geometry's."};
+      raytrace_acceleration_structure as;
+      if(auto k = aux_obj.find_object_key_insensitive(sajson::literal("NAME"));
+         k != aux_obj.get_length())
+      {
+        auto nv = aux_obj.get_object_value(k);
+        if(nv.get_type() == sajson::TYPE_STRING)
+          as.name = nv.as_string();
+      }
+      if(auto k = aux_obj.find_object_key_insensitive(sajson::literal("CONTENT"));
+         k != aux_obj.get_length())
+      {
+        auto cv = aux_obj.get_object_value(k);
+        const std::string content
+            = cv.get_type() == sajson::TYPE_STRING ? cv.as_string() : std::string{};
+        if(boost::algorithm::iequals(content, "boxes"))
+          as.boxes_only = true;
+        else if(!boost::algorithm::iequals(content, "geometry"))
+          throw invalid_file{
+              where + ": CONTENT of an acceleration_structure is \"geometry\" (the "
+                      "default) or \"boxes\"."};
+      }
+      if(as.name.empty() || std::isdigit((unsigned char)as.name[0])
+         || !std::all_of(as.name.begin(), as.name.end(), [](char c) {
+              return std::isalnum((unsigned char)c) || c == '_';
+            }))
+        throw invalid_file{
+            where + ": an acceleration_structure needs a NAME that is a GLSL "
+                    "identifier."};
+      for(const auto& other : *out_acceleration_structures)
+        if(other.name == as.name)
+          throw invalid_file{where + " \"" + as.name + "\" is declared twice."};
+      out_acceleration_structures->push_back(std::move(as));
+      continue;
+    }
     if(kind == aux_kind::Texture)
     {
       geometry_input::auxiliary_texture_request tr;
@@ -2971,6 +3137,323 @@ static std::string isf_depth_convention(const descriptor& d)
       greater ? ">" : "<", greater ? "z" : "1.0 - z");
 }
 
+// --- RAW_RAYTRACE_PIPELINE header keys --------------------------------------
+
+// A value of the wrong JSON type is an error, not a key that was not given:
+// "CLOSEST_HIT": 3 would otherwise be a hit group without closest-hit stage.
+static const char* raytrace_json_type(const sajson::value& v)
+{
+  switch(v.get_type())
+  {
+    case sajson::TYPE_INTEGER:
+    case sajson::TYPE_DOUBLE:
+      return "a number";
+    case sajson::TYPE_NULL:
+      return "null";
+    case sajson::TYPE_FALSE:
+    case sajson::TYPE_TRUE:
+      return "a boolean";
+    case sajson::TYPE_STRING:
+      return "a string";
+    case sajson::TYPE_ARRAY:
+      return "an array";
+    case sajson::TYPE_OBJECT:
+      return "an object";
+  }
+  return "something else";
+}
+
+static void raytrace_get_string(
+    const sajson::value& v, std::string& out, const std::string& where,
+    std::string_view key)
+{
+  if(v.get_type() != sajson::TYPE_STRING)
+    throw invalid_file{
+        where + ": " + std::string{key} + " must be a string, not "
+        + raytrace_json_type(v) + "."};
+  out = v.as_string();
+}
+
+// A whole number in [min, INT_MAX]: 1.7 is not truncated to 1.
+static void raytrace_get_int(
+    const sajson::value& v, int& out, int min, const std::string& what)
+{
+  double x{};
+  if(v.get_type() == sajson::TYPE_INTEGER)
+    x = v.get_integer_value();
+  else if(v.get_type() == sajson::TYPE_DOUBLE)
+    x = v.get_double_value();
+  else
+    throw invalid_file{
+        what + " must be an integer >= " + std::to_string(min) + ", not "
+        + raytrace_json_type(v) + "."};
+  if(!(x >= min) || x != std::floor(x) || x > (double)std::numeric_limits<int>::max())
+    throw invalid_file{
+        what + " must be an integer >= " + std::to_string(min) + ", got "
+        + fmt::format("{}", x) + "."};
+  out = (int)x;
+}
+
+// PAYLOADS, HIT_ATTRIBUTES, CALLABLE_DATA: [ { "NAME", "TYPE"[, "SIZE"] } ].
+static void parse_raytrace_variables(
+    const sajson::value& v, std::vector<raytrace_variable>& out, const std::string& section)
+{
+  if(v.get_type() != sajson::TYPE_ARRAY)
+    throw invalid_file{
+        section + " must be an array of { \"NAME\": ..., \"TYPE\": ... } objects."};
+  // The names seen so far: a list of any length is read in linear time.
+  ossia::hash_set<std::string> seen;
+  for(std::size_t i = 0; i < v.get_length(); i++)
+  {
+    const std::string where = section + "[" + std::to_string(i) + "]";
+    auto obj = v.get_array_element(i);
+    if(obj.get_type() != sajson::TYPE_OBJECT)
+      throw invalid_file{where + " must be an object with a NAME and a TYPE."};
+
+    raytrace_variable var;
+    for(std::size_t k = 0; k < obj.get_length(); k++)
+    {
+      const auto key = header_key(obj.get_object_key(k));
+      const auto val = obj.get_object_value(k);
+      if(key == "NAME")
+        raytrace_get_string(val, var.name, where, "NAME");
+      else if(key == "TYPE")
+        raytrace_get_string(val, var.type, where, "TYPE");
+      else if(key == "SIZE")
+        raytrace_get_int(val, var.size, 1, where + ": SIZE (in bytes)");
+      else
+        throw invalid_file{
+            where + ": unknown key \"" + obj.get_object_key(k).as_string()
+            + "\" (NAME, TYPE, SIZE)."};
+    }
+    if(!is_glsl_identifier(var.name))
+      throw invalid_file{where + ": NAME must be a GLSL identifier."};
+    if(var.type.empty())
+      throw invalid_file{
+          where + " \"" + var.name
+          + "\": TYPE is missing (a GLSL type, or the NAME of a TYPES struct)."};
+    if(!seen.insert(var.name).second)
+      throw invalid_file{where + " \"" + var.name + "\" is declared twice."};
+    out.push_back(std::move(var));
+  }
+}
+
+// MISS, CALLABLES: [ "name" | { "NAME", <variable_key> } ].
+static void parse_raytrace_named_stages(
+    const sajson::value& v, std::vector<raytrace_named_stage>& out,
+    const std::string& section, const char* variable_key)
+{
+  if(v.get_type() != sajson::TYPE_ARRAY)
+    throw invalid_file{
+        section + " must be an array of stage names, or of { \"NAME\": ..., \""
+        + variable_key + "\": ... } objects."};
+  // The names seen so far, in lower case: two names that differ by case
+  // only define the same index macro.
+  ossia::hash_set<std::string> seen;
+  for(std::size_t i = 0; i < v.get_length(); i++)
+  {
+    const std::string where = section + "[" + std::to_string(i) + "]";
+    auto e = v.get_array_element(i);
+    raytrace_named_stage st;
+    if(e.get_type() == sajson::TYPE_STRING)
+      st.name = e.as_string();
+    else if(e.get_type() == sajson::TYPE_OBJECT)
+    {
+      for(std::size_t k = 0; k < e.get_length(); k++)
+      {
+        const auto key = header_key(e.get_object_key(k));
+        const auto val = e.get_object_value(k);
+        if(key == "NAME")
+          raytrace_get_string(val, st.name, where, "NAME");
+        else if(key == variable_key)
+          raytrace_get_string(val, st.variable, where, variable_key);
+        else
+          throw invalid_file{
+              where + ": unknown key \"" + e.get_object_key(k).as_string()
+              + "\" (NAME, " + variable_key + ")."};
+      }
+    }
+    else
+      throw invalid_file{where + " must be a stage name or an object with a NAME."};
+    if(!is_glsl_identifier(st.name))
+      throw invalid_file{where + ": NAME must be a GLSL identifier."};
+    if(!seen.insert(boost::algorithm::to_lower_copy(st.name)).second)
+      throw invalid_file{where + " \"" + st.name + "\" is declared twice."};
+    out.push_back(std::move(st));
+  }
+}
+
+// RAY_TYPES: [ "name" | { "NAME", "PAYLOAD" } ].
+static void parse_raytrace_ray_types(const sajson::value& v, raytrace_pipeline& rt)
+{
+  // The count first: a list that is too long is refused before it is read.
+  if(v.get_type() == sajson::TYPE_ARRAY)
+    if(auto err = raytrace_count_error(v.get_length(), 0, 0); !err.empty())
+      throw invalid_file{err};
+  std::vector<raytrace_named_stage> entries;
+  parse_raytrace_named_stages(v, entries, "RAY_TYPES", "PAYLOAD");
+  if(entries.empty())
+    throw invalid_file{
+        "RAY_TYPES is empty: name at least one ray type, or leave the key out for "
+        "the single ray type \"primary\"."};
+  rt.ray_types.clear();
+  for(auto& e : entries)
+    rt.ray_types.push_back(
+        raytrace_ray_type{.name = std::move(e.name), .payload_name = std::move(e.variable)});
+}
+
+// HIT_GROUPS: [ { "NAME", "CLOSEST_HIT", "ANY_HIT", "INTERSECTION",
+//                 "HIT_ATTRIBUTE", "RAYS": { "<ray type>": { "CLOSEST_HIT", "ANY_HIT" } },
+//                 "MATERIAL": { "WITH": [ "<feature>" ], "WITHOUT": [ "<feature>" ] } } ].
+static void parse_raytrace_material_features(
+    const sajson::value& v, std::vector<std::string>& out, const std::string& where,
+    const char* key)
+{
+  if(v.get_type() != sajson::TYPE_ARRAY)
+    throw invalid_file{
+        where + ": MATERIAL \"" + key + "\" must be an array of feature names."};
+  for(std::size_t i = 0; i < v.get_length(); i++)
+  {
+    const auto e = v.get_array_element(i);
+    if(e.get_type() != sajson::TYPE_STRING || !is_glsl_identifier(e.as_string()))
+      throw invalid_file{
+          where + ": MATERIAL \"" + key + "\" must hold feature names (identifiers)."};
+    out.push_back(e.as_string());
+  }
+}
+
+static void parse_raytrace_hit_groups(const sajson::value& v, raytrace_pipeline& rt)
+{
+  if(v.get_type() != sajson::TYPE_ARRAY)
+    throw invalid_file{
+        "HIT_GROUPS must be an array of { \"NAME\": ..., \"CLOSEST_HIT\": ... } objects."};
+  // The count first, for the fewest ray types there can be: a list that no
+  // pipeline can hold is refused before it is read.
+  if(auto err = raytrace_count_error(1, 0, v.get_length()); !err.empty())
+    throw invalid_file{err};
+  // The names seen so far, in lower case (they define index macros), and
+  // the group of each BOXES buffer.
+  ossia::hash_set<std::string> seen;
+  ossia::string_map<std::string> boxes_of;
+  rt.hit_groups.clear();
+  for(std::size_t i = 0; i < v.get_length(); i++)
+  {
+    const std::string where = "HIT_GROUPS[" + std::to_string(i) + "]";
+    auto obj = v.get_array_element(i);
+    if(obj.get_type() != sajson::TYPE_OBJECT)
+      throw invalid_file{where + " must be an object with a NAME."};
+
+    raytrace_hit_group g;
+    for(std::size_t k = 0; k < obj.get_length(); k++)
+    {
+      const auto key = header_key(obj.get_object_key(k));
+      const auto val = obj.get_object_value(k);
+      if(key == "NAME")
+        raytrace_get_string(val, g.name, where, "NAME");
+      else if(key == "CLOSEST_HIT")
+        raytrace_get_string(val, g.closest_hit, where, "CLOSEST_HIT");
+      else if(key == "ANY_HIT")
+        raytrace_get_string(val, g.any_hit, where, "ANY_HIT");
+      else if(key == "INTERSECTION")
+        raytrace_get_string(val, g.intersection, where, "INTERSECTION");
+      else if(key == "HIT_ATTRIBUTE")
+        raytrace_get_string(val, g.hit_attribute, where, "HIT_ATTRIBUTE");
+      else if(key == "BOXES")
+        raytrace_get_string(val, g.boxes, where, "BOXES");
+      else if(key == "RAYS")
+      {
+        if(val.get_type() != sajson::TYPE_OBJECT)
+          throw invalid_file{
+              where + ": RAYS must be an object, one key per ray type: "
+                      "{ \"shadow\": { \"ANY_HIT\": ... } }."};
+        for(std::size_t r = 0; r < val.get_length(); r++)
+        {
+          raytrace_hit_group::ray_override ov;
+          ov.ray_type = val.get_object_key(r).as_string();
+          // JSON lets a key come twice; which of the two would win is not
+          // something to leave to the reader.
+          for(const auto& other : g.rays)
+            if(other.ray_type == ov.ray_type)
+              throw invalid_file{
+                  where + ": RAYS \"" + ov.ray_type + "\" is given twice."};
+          const auto rv = val.get_object_value(r);
+          if(rv.get_type() != sajson::TYPE_OBJECT)
+            throw invalid_file{
+                where + ": RAYS \"" + ov.ray_type
+                + "\" must be an object with CLOSEST_HIT and / or ANY_HIT (or {} for "
+                  "no hit stage)."};
+          for(std::size_t rk = 0; rk < rv.get_length(); rk++)
+          {
+            const auto rkey = header_key(rv.get_object_key(rk));
+            const std::string rwhere = where + ": RAYS \"" + ov.ray_type + "\"";
+            if(rkey == "CLOSEST_HIT")
+              raytrace_get_string(
+                  rv.get_object_value(rk), ov.closest_hit, rwhere, "CLOSEST_HIT");
+            else if(rkey == "ANY_HIT")
+              raytrace_get_string(rv.get_object_value(rk), ov.any_hit, rwhere, "ANY_HIT");
+            else
+              throw invalid_file{
+                  where + ": RAYS \"" + ov.ray_type + "\": unknown key \""
+                  + rv.get_object_key(rk).as_string()
+                  + "\" (CLOSEST_HIT, ANY_HIT; INTERSECTION belongs to the group)."};
+          }
+          g.rays.push_back(std::move(ov));
+        }
+      }
+      else if(key == "MATERIAL")
+      {
+        if(val.get_type() != sajson::TYPE_OBJECT)
+          throw invalid_file{
+              where + ": MATERIAL must be an object: { \"WITH\": [...], \"WITHOUT\": [...] }."};
+        g.material_rule = true;
+        for(std::size_t m = 0; m < val.get_length(); m++)
+        {
+          const auto mkey = header_key(val.get_object_key(m));
+          if(mkey == "WITH")
+            parse_raytrace_material_features(
+                val.get_object_value(m), g.material_with, where, "WITH");
+          else if(mkey == "WITHOUT")
+            parse_raytrace_material_features(
+                val.get_object_value(m), g.material_without, where, "WITHOUT");
+          else
+            throw invalid_file{
+                where + ": MATERIAL: unknown key \"" + val.get_object_key(m).as_string()
+                + "\" (WITH, WITHOUT)."};
+        }
+        for(const auto& feature : g.material_with)
+          if(std::find(g.material_without.begin(), g.material_without.end(), feature)
+             != g.material_without.end())
+            throw invalid_file{
+                where + ": MATERIAL has \"" + feature
+                + "\" in both WITH and WITHOUT: no material matches."};
+      }
+      else
+        throw invalid_file{
+            where + ": unknown key \"" + obj.get_object_key(k).as_string()
+            + "\" (NAME, CLOSEST_HIT, ANY_HIT, INTERSECTION, HIT_ATTRIBUTE, BOXES, "
+              "RAYS, MATERIAL)."};
+    }
+    if(!is_glsl_identifier(g.name))
+      throw invalid_file{where + ": NAME must be a GLSL identifier."};
+    if(!g.boxes.empty())
+    {
+      if(g.intersection.empty())
+        throw invalid_file{
+            where + ": BOXES needs an INTERSECTION stage: it decides what a ray "
+                    "meets inside a box."};
+      if(!is_glsl_identifier(g.boxes))
+        throw invalid_file{where + ": BOXES must be the name of an auxiliary buffer."};
+      if(const auto [other, inserted] = boxes_of.emplace(g.boxes, g.name); !inserted)
+        throw invalid_file{
+            where + ": BOXES \"" + g.boxes + "\" is already the boxes of \""
+            + other->second + "\"."};
+    }
+    if(!seen.insert(boost::algorithm::to_lower_copy(g.name)).second)
+      throw invalid_file{where + " \"" + g.name + "\" is declared twice."};
+    rt.hit_groups.push_back(std::move(g));
+  }
+}
+
 using root_fun = void (*)(descriptor&, const sajson::value&);
 using input_fun = input (*)(const sajson::value&);
 static alpha_mode parse_alpha_mode(const sajson::value& v)
@@ -3401,7 +3884,8 @@ static const ossia::string_map<root_fun>& root_parse{[] {
   // "storage") land in d.auxiliary; texture entries (TYPE: "image" /
   // "texture" / "cubemap" / "image_cube") land in d.auxiliary_textures.
   p.insert({"AUXILIARY", [](descriptor& d, const sajson::value& v) {
-    parse_auxiliary_array(v, d.auxiliary, d.auxiliary_textures);
+    parse_auxiliary_array(
+        v, d.auxiliary, d.auxiliary_textures, &d.raytrace.acceleration_structures);
     isf_group_auxiliary_texture_ladders(d.auxiliary_textures);
   }});
 
@@ -3464,6 +3948,12 @@ static const ossia::string_map<root_fun>& root_parse{[] {
         }
       }
     }
+  }});
+
+  p.insert({"RUN_ONCE", [](descriptor& d, const sajson::value& v) {
+    if(v.get_type() != sajson::TYPE_TRUE && v.get_type() != sajson::TYPE_FALSE)
+      throw invalid_file{"RUN_ONCE must be true or false."};
+    d.run_once = v.get_type() == sajson::TYPE_TRUE;
   }});
 
   // Add DISPATCH parsing for CSF (backward compatibility)
@@ -3999,6 +4489,14 @@ static const ossia::string_map<root_fun>& root_parse{[] {
     parse_pipeline_state(v, d.default_state);
   }});
 
+  p.insert({"SCENE_GEOMETRY", [](descriptor& d, const sajson::value& v) {
+    d.scene_geometry = v.get_type() == sajson::TYPE_TRUE;
+  }});
+
+  p.insert({"SCENE_EMITTERS", [](descriptor& d, const sajson::value& v) {
+    d.scene_emitters = v.get_type() == sajson::TYPE_TRUE;
+  }});
+
   p.insert({"MULTIVIEW", [](descriptor& d, const sajson::value& v) {
     if(v.get_type() == sajson::TYPE_INTEGER)
       d.multiview_count = v.get_integer_value();
@@ -4045,6 +4543,48 @@ static const ossia::string_map<root_fun>& root_parse{[] {
       else if(tv.get_type() == sajson::TYPE_INTEGER)
         d.execution_model.count_expression
             = std::to_string(tv.get_integer_value());
+    }
+    // "LAUNCH_SIZES": [ [w, h], ... ], one entry per invocation; w and h are
+    // integers or expressions. RAW_RAYTRACE_PIPELINE only.
+    if(auto sizes_k
+       = v.find_object_key_insensitive(sajson::literal("LAUNCH_SIZES"));
+       sizes_k != v.get_length())
+    {
+      auto& em = d.execution_model;
+      const auto sv = v.get_object_value(sizes_k);
+      if(sv.get_type() != sajson::TYPE_ARRAY)
+        em.launch_sizes_malformed = true;
+      else
+        for(std::size_t i = 0; i < sv.get_length(); i++)
+        {
+          const auto e = sv.get_array_element(i);
+          std::array<std::string, 2> size;
+          if(e.get_type() != sajson::TYPE_ARRAY
+             || (e.get_length() != 2 && e.get_length() != 0))
+          {
+            em.launch_sizes_malformed = true;
+            break;
+          }
+          for(std::size_t k = 0; k < e.get_length(); k++)
+          {
+            const auto c = e.get_array_element(k);
+            // A whole number that is not negative, however it is written:
+            // 512.0 is 512.
+            const double number = c.get_type() == sajson::TYPE_INTEGER
+                                      ? (double)c.get_integer_value()
+                                  : c.get_type() == sajson::TYPE_DOUBLE
+                                      ? c.get_double_value()
+                                      : -1.;
+            if(c.get_type() == sajson::TYPE_STRING)
+              size[k] = c.as_string();
+            else if(number >= 0. && number == std::floor(number)
+                    && number <= (double)std::numeric_limits<int>::max())
+              size[k] = std::to_string((int)number);
+            else
+              em.launch_sizes_malformed = true;
+          }
+          em.launch_sizes.push_back(std::move(size));
+        }
     }
   }});
 
@@ -4204,6 +4744,82 @@ static const ossia::string_map<root_fun>& root_parse{[] {
   return p;
 }()};
 
+// The root keys only a RAW_RAYTRACE_PIPELINE header has. They are read, and
+// can reject the file, in that mode only: every other mode ignores them, as
+// it ignores any key it does not know.
+static const ossia::string_map<root_fun>& raytrace_root_parse{[] {
+  static ossia::string_map<root_fun> p;
+
+  // RAW_RAYTRACE_PIPELINE: see raytrace_pipeline in isf.hpp. Stored as
+  // written; parse_raw_raytrace_pipeline resolves the names once every key
+  // has been read.
+  p.insert({"MAX_RECURSION_DEPTH", [](descriptor& d, const sajson::value& v) {
+    // 1: the ray generation stage traces, the stages it reaches do not.
+    raytrace_get_int(v, d.raytrace.max_recursion_depth, 0, "MAX_RECURSION_DEPTH");
+  }});
+  p.insert({"PAYLOADS", [](descriptor& d, const sajson::value& v) {
+    d.raytrace.payloads.clear();
+    parse_raytrace_variables(v, d.raytrace.payloads, "PAYLOADS");
+  }});
+  p.insert({"HIT_ATTRIBUTES", [](descriptor& d, const sajson::value& v) {
+    d.raytrace.hit_attributes.clear();
+    parse_raytrace_variables(v, d.raytrace.hit_attributes, "HIT_ATTRIBUTES");
+  }});
+  p.insert({"CALLABLE_DATA", [](descriptor& d, const sajson::value& v) {
+    d.raytrace.callable_data.clear();
+    parse_raytrace_variables(v, d.raytrace.callable_data, "CALLABLE_DATA");
+  }});
+  p.insert({"RAY_TYPES", [](descriptor& d, const sajson::value& v) {
+    parse_raytrace_ray_types(v, d.raytrace);
+  }});
+  p.insert({"MISS", [](descriptor& d, const sajson::value& v) {
+    d.raytrace.miss.clear();
+    // The count first: a list that is too long is refused before it is read.
+    if(v.get_type() == sajson::TYPE_ARRAY)
+      if(auto err = raytrace_count_error(1, v.get_length(), 0); !err.empty())
+        throw invalid_file{err};
+    parse_raytrace_named_stages(v, d.raytrace.miss, "MISS", "PAYLOAD");
+  }});
+  p.insert({"HIT_GROUPS", [](descriptor& d, const sajson::value& v) {
+    parse_raytrace_hit_groups(v, d.raytrace);
+  }});
+  p.insert({"CALLABLES", [](descriptor& d, const sajson::value& v) {
+    d.raytrace.callables.clear();
+    parse_raytrace_named_stages(v, d.raytrace.callables, "CALLABLES", "DATA");
+  }});
+
+  return p;
+}()};
+
+// Whether the header says "MODE": "RAW_RAYTRACE_PIPELINE" (key and value in
+// any case, as every header key).
+static bool header_mode_is(const sajson::value& root, std::string_view mode)
+{
+  if(root.get_type() != sajson::TYPE_OBJECT)
+    return false;
+  const auto k = root.find_object_key_insensitive(sajson::literal("MODE"));
+  if(k == root.get_length())
+    return false;
+  const auto v = root.get_object_value(k);
+  return v.get_type() == sajson::TYPE_STRING
+         && boost::algorithm::iequals(v.as_string(), mode);
+}
+static bool header_mode_is_raytrace(const sajson::value& root)
+{
+  return header_mode_is(root, "RAW_RAYTRACE_PIPELINE");
+}
+
+// Root keys that say how a raster pipeline draws. A ray tracing pipeline has
+// no use for them: read and dropped, they would look like they took effect.
+static const ossia::flat_set<std::string_view> raytrace_raster_root_keys{
+    "PIPELINE_STATE", "LAYER",          "QUEUE",          "CLIP_DISTANCES",
+    "CULL_DISTANCES", "DEPTH_LAYOUT",   "PRIMITIVE_DATA", "PRIMITIVE_MODE",
+    "POINT_COUNT",    "LINE_SIZE"};
+// Root keys no table reads and a header may still have: the mode, the format
+// version, what an importer or an author left as a note.
+static const ossia::flat_set<std::string_view> plain_root_keys{
+    "MODE", "ISFVSN", "VSN", "IMPORTED", "NOTES", "PERSISTENT_BUFFERS"};
+
 // A non-empty compare op different from "never" turns the sampler into a
 // shadow/comparison sampler. Mirrors QRhiSampler::CompareOp interpretation.
 static bool isf_is_comparison_sampler(const sampler_config& s)
@@ -4339,7 +4955,24 @@ static void upgrade_v1_persistent_buffers(descriptor& d, const sajson::value& v)
   }
 }
 
+// Which mode the header is read for: the ray tracing root keys exist in one.
+enum class header_mode
+{
+  from_header, // RAW_RAYTRACE_PIPELINE when the header's MODE says so
+  raytrace,
+  compute, // a compute shader: ray queries may read an acceleration structure
+  other
+};
+static std::pair<int, descriptor>
+parse_header(std::string_view source, header_mode mode);
+
 std::pair<int, descriptor> parser::parse_isf_header(std::string_view source)
+{
+  return parse_header(source, header_mode::from_header);
+}
+
+static std::pair<int, descriptor>
+parse_header(std::string_view source, header_mode mode)
 {
   using namespace std::literals;
   const auto [start, end] = find_isf_header(source);
@@ -4365,6 +4998,10 @@ std::pair<int, descriptor> parser::parse_isf_header(std::string_view source)
   if(root.get_type() != sajson::TYPE_OBJECT)
     throw invalid_file{"Not a JSON object"};
 
+  const bool raytrace = mode == header_mode::raytrace
+                        || (mode == header_mode::from_header
+                            && header_mode_is_raytrace(root));
+
   descriptor d;
   struct warnings_scope
   {
@@ -4377,13 +5014,36 @@ std::pair<int, descriptor> parser::parse_isf_header(std::string_view source)
     for(char& c : key)
       c = toupper((unsigned char)c);
 
-    auto it = root_parse.find(key);
-    if(it != root_parse.end())
+    const root_fun* fun = nullptr;
+    if(auto it = root_parse.find(key); it != root_parse.end())
+      fun = &it->second;
+    else if(raytrace)
+      if(auto rt = raytrace_root_parse.find(key); rt != raytrace_root_parse.end())
+        fun = &rt->second;
+    // The ray tracing header is the strict one: its sections refuse a key
+    // they do not know, and so does its root, as far as a header that other
+    // tools also read allows.
+    if(raytrace)
+    {
+      const auto type = root.get_object_value(i).get_type();
+      if((key == "SCENE_GEOMETRY" || key == "SCENE_EMITTERS")
+         && type != sajson::TYPE_TRUE && type != sajson::TYPE_FALSE)
+        throw invalid_file{"\"" + key + "\" must be true or false."};
+      if(raytrace_raster_root_keys.contains(std::string_view{key}))
+        throw invalid_file{
+            key + " describes how a raster pipeline draws, and does nothing in a "
+                  "RAW_RAYTRACE_PIPELINE. Remove it."};
+      if(!fun && !plain_root_keys.contains(std::string_view{key}))
+        header_warning(
+            "\"" + root.get_object_key(i).as_string()
+            + "\" is not a key of a RAW_RAYTRACE_PIPELINE header and is ignored");
+    }
+    if(fun)
     {
       t_failed_entry.clear();
       try
       {
-        (it->second)(d, root.get_object_value(i));
+        (*fun)(d, root.get_object_value(i));
       }
       catch(const invalid_file& e)
       {
@@ -4421,6 +5081,49 @@ std::pair<int, descriptor> parser::parse_isf_header(std::string_view source)
   if(d.layer.enabled()
      && boost::algorithm::ifind_first(source, "\"RAW_RASTER_PIPELINE\"").empty())
     throw invalid_file{"LAYER is only supported by RAW_RASTER_PIPELINE shaders"};
+
+  // A ray tracing pipeline traces an acceleration structure, a compute
+  // shader reads one through ray queries; fragment shaders do not yet.
+  // A header read on its own (the library browser) is a compute shader's
+  // when its MODE or its passes say so.
+  const bool compute
+      = mode == header_mode::compute
+        || (mode == header_mode::from_header
+            && (d.mode == descriptor::CSF || header_mode_is(root, "COMPUTE_SHADER")));
+  if(!d.raytrace.acceleration_structures.empty() && !raytrace && !compute)
+    throw invalid_file{
+        "AUXILIARY \"" + d.raytrace.acceleration_structures.front().name
+        + "\": acceleration_structure is only supported by RAW_RAYTRACE_PIPELINE "
+          "and compute shaders"};
+
+  // The launch size of each trace of a ray tracing pipeline.
+  if(!raytrace
+     && (!d.execution_model.launch_sizes.empty()
+         || d.execution_model.launch_sizes_malformed))
+    d.warnings.push_back(
+        "EXECUTION_MODEL \"LAUNCH_SIZES\" is only implemented for "
+        "RAW_RAYTRACE_PIPELINE shaders and is ignored");
+
+  // The helpers are generated for the stages of a ray tracing pipeline.
+  if(d.scene_geometry && !raytrace)
+  {
+    d.scene_geometry = false;
+    d.warnings.push_back(
+        "\"SCENE_GEOMETRY\" is only implemented for RAW_RAYTRACE_PIPELINE shaders "
+        "and is ignored");
+  }
+  // The emitter helpers read the scene's vertices through the others.
+  if(d.scene_emitters && !d.scene_geometry)
+  {
+    if(raytrace)
+      throw invalid_file{
+          "\"SCENE_EMITTERS\": true needs \"SCENE_GEOMETRY\": true: the emitter "
+          "tables refer to the scene's draws and vertices"};
+    d.scene_emitters = false;
+    d.warnings.push_back(
+        "\"SCENE_EMITTERS\" is only implemented for RAW_RAYTRACE_PIPELINE shaders "
+        "and is ignored");
+  }
 
   // Sampler keys QRhiSampler has no setting for: kept, and warned about
   // (shader board U36).
@@ -4545,7 +5248,9 @@ extract_glsl_function_definitions(std::string_view str)
 // shader that did not compile, or one whose engine value silently replaced the
 // user's (shader board U05). Such a name is refused, never renamed: the author
 // reads the name back in their own code.
-static void check_input_names(const descriptor& d)
+//
+// Why `n` cannot be a name of the generated code, null when it can.
+static const char* reserved_name_reason(std::string_view n)
 {
   static const ossia::flat_set<std::string_view> glsl_reserved{
       // GLSL 4.60 keywords
@@ -4578,22 +5283,27 @@ static void check_input_names(const descriptor& d)
            || ctre::match<"samplerShadow|sampler|[iu]?subpassInput(MS)?">(n);
   };
 
+  if(glsl_reserved.contains(n) || glsl_type(n))
+    return "a GLSL reserved word";
+  if(n.starts_with("gl_"))
+    return "reserved by GLSL (gl_ prefix)";
+  if(n.find("__") != std::string_view::npos)
+    return "reserved by GLSL (two consecutive underscores)";
+  if(n.starts_with("isf_") || n.starts_with("ISF_") || n.starts_with("IMG_"))
+    return "reserved for the generated code (isf_ / ISF_ / IMG_ prefix)";
+  if(engine_names.contains(n))
+    return "a built-in name of the generated code";
+  return nullptr;
+}
+
+static void check_input_names(const descriptor& d)
+{
   ossia::flat_set<std::string_view> seen;
   for(const auto& in : d.inputs)
   {
     const std::string_view n = in.name;
-    const char* why = nullptr;
-    if(glsl_reserved.contains(n) || glsl_type(n))
-      why = "a GLSL reserved word";
-    else if(n.starts_with("gl_"))
-      why = "reserved by GLSL (gl_ prefix)";
-    else if(n.find("__") != std::string_view::npos)
-      why = "reserved by GLSL (two consecutive underscores)";
-    else if(n.starts_with("isf_") || n.starts_with("ISF_") || n.starts_with("IMG_"))
-      why = "reserved for the generated code (isf_ / ISF_ / IMG_ prefix)";
-    else if(engine_names.contains(n))
-      why = "a built-in name of the generated code";
-    else if(!seen.insert(n).second)
+    const char* why = reserved_name_reason(n);
+    if(!why && !seen.insert(n).second)
       why = "declared twice (or the name of a control the engine adds)";
     if(why)
       throw invalid_file{
@@ -4605,7 +5315,7 @@ void parser::parse_geometry_filter()
 {
   using namespace std::literals;
 
-  auto [end, desc] = parse_isf_header(m_source_geometry_filter);
+  auto [end, desc] = parse_header(m_source_geometry_filter, header_mode::other);
   default_image_visibility(desc, "fragment");
   m_desc = std::move(desc);
   check_input_names(m_desc);
@@ -4887,13 +5597,14 @@ static std::string isf_emit_image_decl(
 }
 
 static int isf_emit_graphics_images(
-    std::string& out, int binding, const std::vector<input>& inputs)
+    std::string& out, int binding, const std::vector<input>& inputs,
+    bool (*visible)(std::string_view) = is_graphics_visibility)
 {
   for(const auto& inp : inputs)
   {
     if(auto* img = ossia::get_if<csf_image_input>(&inp.data))
     {
-      if(!is_graphics_visibility(img->visibility))
+      if(!visible(img->visibility))
         continue;
       out += isf_emit_image_decl(binding, inp.name, *img, /*alias_prev=*/false);
       binding++;
@@ -4913,13 +5624,14 @@ static int isf_emit_graphics_images(
 // Also emits `name_prev` readonly declarations for persistent SSBOs.
 static int isf_emit_graphics_storage(
     std::string& out, int binding, const std::vector<input>& inputs,
-    bool with_images = true)
+    bool with_images = true,
+    bool (*visible)(std::string_view) = is_graphics_visibility)
 {
   for(const auto& inp : inputs)
   {
     if(auto* s = ossia::get_if<storage_input>(&inp.data))
     {
-      if(!is_graphics_visibility(s->visibility))
+      if(!visible(s->visibility))
         continue;
       // Indirect-draw buffers don't need shader visibility.
       if(!s->buffer_usage.empty())
@@ -4935,7 +5647,7 @@ static int isf_emit_graphics_storage(
     }
     else if(auto* img = ossia::get_if<csf_image_input>(&inp.data))
     {
-      if(!with_images || !is_graphics_visibility(img->visibility))
+      if(!with_images || !visible(img->visibility))
         continue;
       out += isf_emit_image_decl(binding, inp.name, *img, /*alias_prev=*/false);
       binding++;
@@ -4948,7 +5660,7 @@ static int isf_emit_graphics_storage(
     }
     else if(auto* u = ossia::get_if<uniform_input>(&inp.data))
     {
-      if(!is_graphics_visibility(u->visibility))
+      if(!visible(u->visibility))
         continue;
       out += isf_emit_ubo_decl(binding, inp.name, *u);
       binding++;
@@ -5472,7 +6184,7 @@ void parser::parse_isf()
 {
   using namespace std::literals;
 
-  auto [end, desc] = parse_isf_header(m_sourceFragment);
+  auto [end, desc] = parse_header(m_sourceFragment, header_mode::other);
   default_image_visibility(desc, "fragment");
   m_desc = std::move(desc);
   check_input_names(m_desc);
@@ -5917,11 +6629,1223 @@ void parser::parse_isf()
   boost::replace_all(m_fragment, "vv_Frag", "isf_Frag");
 }
 
+// Declares the scene camera for a raw pipeline, unless the shader does it
+// itself. Returns whether it did, i.e. whether the typed accessors
+// (isf_camera_accessors) apply.
+static bool isf_inject_camera_auxiliary(descriptor& d)
+{
+  // Camera block. The prelude has no view or projection built-in, so declare
+  // the ScenePreprocessor's `camera` auxiliary (the 240-byte std140
+  // CameraUBOData) for every raw-raster shader, with typed accessors below.
+  //
+  // It goes in `auxiliary`, NOT in `inputs`: a uniform_input creates a
+  // TextureInlet (ISFProcess.hpp), so injecting one there would add a port to
+  // every raw-raster process and shift the inlet indices every saved document
+  // resolves its cables against. An auxiliary creates no port -- the renderer
+  // name-matches it against the incoming geometry.
+  //
+  // Skipped when the shader already speaks for itself, under either spelling,
+  // so a hand-written camera block keeps its own layout.
+  const bool has_own_camera
+      = std::any_of(
+            d.auxiliary.begin(), d.auxiliary.end(),
+            [](const auto& aux) { return aux.name == "camera"; })
+        || std::any_of(
+            d.inputs.begin(), d.inputs.end(),
+            [](const auto& inp) { return inp.name == "camera"; });
+  if(!has_own_camera)
+  {
+    // Mirrors score::gfx::CameraUBOData field for field; std140 puts each mat4
+    // and vec4 on its own 16-byte boundary, so the block is 240 B per entry
+    // exactly as the C++ struct is.
+    isf::descriptor::type_definition cam_t;
+    cam_t.name = "isf_camera_t";
+    cam_t.layout = {
+        {"view_", "mat4"},          {"projection_", "mat4"},
+        {"viewProjection_", "mat4"}, {"cameraPosition_", "vec4"},
+        {"cameraRenderSize_", "vec4"}, {"cameraParams_", "vec4"}};
+    d.types.push_back(std::move(cam_t));
+
+    // Fixed count, not multiview_count: the binding is the scene's own camera
+    // buffer, and a block declaring more entries than the bound range is a
+    // descriptor-size error. ScenePreprocessorNode pre-allocates that buffer
+    // to at least this many entries.
+    isf::geometry_input::auxiliary_request cam;
+    cam.name = "camera";
+    cam.access = "read_only";
+    cam.is_uniform = true;
+    cam.layout = {{"data", "isf_camera_t[16]"}};
+    d.auxiliary.push_back(std::move(cam));
+  }
+  return !has_own_camera;
+}
+
+// SCENE_GEOMETRY: declares what the helpers below read, as AUXILIARY buffers
+// matched by name against the geometry the Scene Preprocessor publishes.
+// Throws when the shader declares one of them itself: the helpers are written
+// against these layouts.
+static void isf_inject_scene_geometry_auxiliaries(descriptor& d)
+{
+  using field = storage_input::layout_field;
+  const auto declared = [&](std::string_view name) {
+    return std::any_of(
+               d.auxiliary.begin(), d.auxiliary.end(),
+               [&](const auto& aux) { return aux.name == name; })
+           || std::any_of(
+               d.auxiliary_textures.begin(), d.auxiliary_textures.end(),
+               [&](const auto& aux) { return aux.name == name; })
+           || std::any_of(d.inputs.begin(), d.inputs.end(), [&](const auto& inp) {
+                return inp.name == name;
+              });
+  };
+  const auto type_declared = [&](std::string_view name) {
+    return std::any_of(
+        d.types.begin(), d.types.end(), [&](const auto& t) { return t.name == name; });
+  };
+  const auto add = [&](const char* name, const char* field_type) {
+    if(declared(name))
+      throw invalid_file{
+          std::string{"\""} + name
+          + "\" is declared by \"SCENE_GEOMETRY\": true, with the layout its "
+            "helpers read ("
+          + field_type + " data). Remove the shader's own declaration."};
+    geometry_input::auxiliary_request aux;
+    aux.name = name;
+    aux.access = "read_only";
+    aux.layout = {field{"data", field_type}};
+    d.auxiliary.push_back(std::move(aux));
+  };
+
+  // One row per draw command: score::gfx::SceneRtDrawGPU, twelve uint.
+  if(type_declared("RtDraw"))
+    throw invalid_file{
+        "TYPES \"RtDraw\" is declared by \"SCENE_GEOMETRY\": true (a row of "
+        "scene_rt_draws). Rename the shader's own type."};
+  isf::descriptor::type_definition draw_t;
+  draw_t.name = "RtDraw";
+  draw_t.layout = {
+      {"first_index", "uint"},        {"base_vertex", "uint"},
+      {"index_count", "uint"},        {"vertex_count", "uint"},
+      {"material_index", "uint"},     {"flags", "uint"},
+      {"deformed_vertex", "uint"},    {"deformed_vertex_prev", "uint"},
+      {"inst_slot_base", "uint"},     {"tlas_instance_base", "uint"},
+      {"transform_slot", "uint"},     {"emitter_index", "uint"}};
+  d.types.push_back(std::move(draw_t));
+
+  add("scene_rt_draws", "RtDraw[]");
+  add("scene_indices", "uint[]");
+  add("scene_vtx_position", "vec4[]");
+  add("scene_vtx_normal", "vec4[]");
+  add("scene_vtx_texcoord0", "vec2[]");
+  add("scene_vtx_tangent", "vec4[]");
+  add("scene_vtx_color0", "vec4[]");
+  add("scene_vtx_texcoord1", "vec2[]");
+  // The vertices of the draws whose flags say ISF_RT_DRAW_DEFORMED (skinned
+  // meshes), in their pose of this frame and, for the positions, of the
+  // previous one: a vertex is at RtDraw.deformed_vertex + its index.
+  add("scene_vtx_position_deformed", "vec4[]");
+  add("scene_vtx_normal_deformed", "vec4[]");
+  add("scene_vtx_tangent_deformed", "vec4[]");
+  add("scene_vtx_position_deformed_prev", "vec4[]");
+  // The per-instance attributes of the instance groups (Instancer), this
+  // frame's and the previous frame's, as rows of vec4: a slot is two rows
+  // (translation, colour) or, when RtDraw.flags has ISF_RT_DRAW_INSTANCE_WIDE,
+  // six (three linear columns, translation, colour, custom). The slot of an
+  // instance is RtDraw.inst_slot_base + its index in the group, in both.
+  add("scene_instance_attribs", "vec4[]");
+  add("scene_instance_attribs_prev", "vec4[]");
+
+  // per_draws is the shader's when it declares it (raster presets do, with
+  // their own PerDraw type); otherwise it is declared here, 144 bytes a row
+  // as score::gfx::PerDrawGPU.
+  if(!declared("per_draws") && !type_declared("isf_per_draw_t"))
+  {
+    isf::descriptor::type_definition pd_t;
+    pd_t.name = "isf_per_draw_t";
+    pd_t.layout = {{"model", "mat4"},          {"normal", "mat4"},
+                   {"material_index", "uint"}, {"tag_hash", "uint"},
+                   {"transform_slot", "uint"}, {"skeleton_offset", "uint"}};
+    d.types.push_back(std::move(pd_t));
+    geometry_input::auxiliary_request aux;
+    aux.name = "per_draws";
+    aux.access = "read_only";
+    aux.layout = {field{"data", "isf_per_draw_t[]"}};
+    d.auxiliary.push_back(std::move(aux));
+  }
+}
+
+// SCENE_EMITTERS: declares the tables of the scene's emissive geometry
+// (score::gfx::SceneEmitterHeaderGPU, SceneEmitterGPU, SceneEmitterAliasGPU),
+// matched by name against the geometry the Scene Preprocessor publishes.
+static void isf_inject_scene_emitter_auxiliaries(descriptor& d)
+{
+  using field = storage_input::layout_field;
+  const auto declared = [&](std::string_view name) {
+    return std::any_of(
+               d.auxiliary.begin(), d.auxiliary.end(),
+               [&](const auto& aux) { return aux.name == name; })
+           || std::any_of(
+               d.auxiliary_textures.begin(), d.auxiliary_textures.end(),
+               [&](const auto& aux) { return aux.name == name; })
+           || std::any_of(d.inputs.begin(), d.inputs.end(), [&](const auto& inp) {
+                return inp.name == name;
+              });
+  };
+  for(const char* name : {"scene_emitters", "scene_emitter_alias", "scene_emitter_tri_cdf"})
+    if(declared(name))
+      throw invalid_file{
+          std::string{"\""} + name
+          + "\" is declared by \"SCENE_EMITTERS\": true, with the layout its "
+            "helpers read. Remove the shader's own declaration."};
+  for(const char* name : {"RtEmitter", "RtEmitterAlias"})
+    if(std::any_of(d.types.begin(), d.types.end(), [&](const auto& t) {
+         return t.name == name;
+       }))
+      throw invalid_file{
+          std::string{"TYPES \""} + name
+          + "\" is declared by \"SCENE_EMITTERS\": true. Rename the shader's own "
+            "type."};
+
+  isf::descriptor::type_definition emitter_t;
+  emitter_t.name = "RtEmitter";
+  emitter_t.layout = {{"draw", "uint"},
+                      {"tri_count", "uint"},
+                      {"cdf_offset", "uint"},
+                      {"probability", "float"},
+                      {"instance_count", "uint"},
+                      {"reserved", "uint"}};
+  d.types.push_back(std::move(emitter_t));
+  isf::descriptor::type_definition alias_t;
+  alias_t.name = "RtEmitterAlias";
+  alias_t.layout = {{"q", "float"}, {"alias", "uint"}};
+  d.types.push_back(std::move(alias_t));
+
+  {
+    geometry_input::auxiliary_request aux;
+    aux.name = "scene_emitters";
+    aux.access = "read_only";
+    aux.layout = {field{"count", "uint"}, field{"cdf_count", "uint"},
+                  field{"total_weight", "float"}, field{"reserved", "uint"},
+                  field{"reserved1", "uint"},     field{"reserved2", "uint"},
+                  field{"data", "RtEmitter[]"}};
+    d.auxiliary.push_back(std::move(aux));
+  }
+  {
+    geometry_input::auxiliary_request aux;
+    aux.name = "scene_emitter_alias";
+    aux.access = "read_only";
+    aux.layout = {field{"data", "RtEmitterAlias[]"}};
+    d.auxiliary.push_back(std::move(aux));
+  }
+  {
+    geometry_input::auxiliary_request aux;
+    aux.name = "scene_emitter_tri_cdf";
+    aux.access = "read_only";
+    aux.layout = {field{"data", "float[]"}};
+    d.auxiliary.push_back(std::move(aux));
+  }
+}
+
+// What "SCENE_EMITTERS": true adds to every stage, after the helpers of
+// SCENE_GEOMETRY.
+//
+// An emitter is a draw whose material emits. Picking a point to light from
+// goes in three steps: an emitter, in proportion to its weight (its area
+// times the luminance of what it emits: the alias table); a triangle of it,
+// in proportion to its area in the mesh's own space (the triangle table);
+// a point of that triangle, uniformly. The density of the result is given
+// per unit of area in world space, computed from the triangle as it is in
+// the world, so it is exact whatever the transform. What the sample is
+// worth (the emitted radiance, visibility, the estimator) is the shader's.
+//
+// The instances of an instance group (an Instancer) are one emitter, with
+// one more step after it is picked: one of its instances, each as likely as
+// another (RtEmitter.instance_count of them; RtEmitter.probability is then
+// the probability of one instance). The triangle is the instance's, under
+// the transform the per-instance array has for it in this frame.
+static constexpr const char* isf_scene_emitters_common = R"_(
+#define ISF_SCENE_EMITTERS 1
+// RtDraw.emitter_index of a draw that is not an emitter.
+#define ISF_RT_NO_EMITTER 0xFFFFFFFFu
+
+struct IsfEmitterSample
+{
+  uint emitter;   // row of scene_emitters
+  uint draw;      // its draw command
+  uint prim;      // the triangle of the draw's mesh
+  vec3 bary;      // weights of its three vertices
+  vec3 position;  // world space
+  vec3 normal;    // world space, towards the triangle's front side: isf_hit_geometric_normal
+  float area;     // of the triangle, world space
+  float pdf;      // density of `position`, per unit of area; 0: no sample
+};
+
+// How many emitters the scene has.
+uint isf_emitter_count() { return scene_emitters.count; }
+
+// An emitter picked with probability scene_emitters.data[i].probability,
+// from a uniform number in [0, 1). The scene must have one.
+uint isf_emitter_pick(float u)
+{
+  uint n = scene_emitters.count;
+  float x = u * float(n);
+  uint i = min(uint(x), n - 1u);
+  if(x - float(i) >= scene_emitter_alias.data[i].q)
+    i = scene_emitter_alias.data[i].alias;
+  return i;
+}
+
+// The probability that the triangle table of `e` picks triangle `prim`.
+float isf_emitter_triangle_probability(RtEmitter e, uint prim)
+{
+  if(prim >= e.tri_count)
+    return 0.0;
+  if(e.cdf_offset == 0xFFFFFFFFu)
+    return 1.0 / float(e.tri_count);
+  float hi = scene_emitter_tri_cdf.data[e.cdf_offset + prim];
+  float lo = prim == 0u ? 0.0 : scene_emitter_tri_cdf.data[e.cdf_offset + prim - 1u];
+  return hi - lo;
+}
+
+// A triangle of `e` from a uniform number in [0, 1).
+uint isf_emitter_triangle_pick(RtEmitter e, float u)
+{
+  if(e.cdf_offset == 0xFFFFFFFFu)
+    return min(uint(u * float(e.tri_count)), e.tri_count - 1u);
+  // The first triangle whose running share is above u.
+  uint lo = 0u;
+  uint hi = e.tri_count - 1u;
+  while(lo < hi)
+  {
+    uint mid = (lo + hi) / 2u;
+    if(scene_emitter_tri_cdf.data[e.cdf_offset + mid] > u)
+      hi = mid;
+    else
+      lo = mid + 1u;
+  }
+  return lo;
+}
+
+// The three vertices of triangle `prim` of draw `draw`, in world space.
+void isf_scene_triangle_world(uint draw, uint prim, out vec3 p0, out vec3 p1, out vec3 p2)
+{
+  RtDraw d = scene_rt_draws.data[draw];
+  uvec3 t = isf_scene_triangle(d, prim);
+  mat4 m = per_draws.@PER_DRAWS_FIELD@[draw].model;
+  p0 = (m * vec4(isf_scene_position_object(d, t, vec3(1.0, 0.0, 0.0)), 1.0)).xyz;
+  p1 = (m * vec4(isf_scene_position_object(d, t, vec3(0.0, 1.0, 0.0)), 1.0)).xyz;
+  p2 = (m * vec4(isf_scene_position_object(d, t, vec3(0.0, 0.0, 1.0)), 1.0)).xyz;
+}
+
+uint isf_emitter_hash(uint v)
+{
+  v = v * 747796405u + 2891336453u;
+  uint w = ((v >> ((v >> 28u) + 4u)) ^ v) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+
+// A point of the scene's emissive geometry from four uniform numbers in
+// [0, 1): u.x picks the emitter, u.y the triangle, u.zw the point. False,
+// with pdf 0, when the scene has no emitter or the triangle has no area.
+// For an instance group the instance and the triangle both come from u.x
+// and u.y scrambled together: one of 100,000 instances would leave u.y
+// seven bits to pick the triangle with.
+bool isf_sample_emitter(vec4 u, out IsfEmitterSample s)
+{
+  s.emitter = ISF_RT_NO_EMITTER;
+  s.draw = 0u;
+  s.prim = 0u;
+  s.bary = vec3(0.0);
+  s.position = vec3(0.0);
+  s.normal = vec3(0.0, 0.0, 1.0);
+  s.area = 0.0;
+  s.pdf = 0.0;
+  if(scene_emitters.count == 0u)
+    return false;
+  s.emitter = isf_emitter_pick(u.x);
+  RtEmitter e = scene_emitters.data[s.emitter];
+  if(e.tri_count == 0u)
+    return false;
+  s.draw = e.draw;
+  uint instance = 0u;
+  if(e.instance_count > 0u)
+  {
+    uint ux = floatBitsToUint(u.x), uy = floatBitsToUint(u.y);
+    uint low;
+    umulExtended(isf_emitter_hash(ux ^ isf_emitter_hash(uy)), e.instance_count, instance, low);
+    u.y = float(isf_emitter_hash(uy ^ isf_emitter_hash(ux + 0x9E3779B9u)) >> 8)
+          * (1.0 / 16777216.0);
+  }
+  s.prim = isf_emitter_triangle_pick(e, u.y);
+  // The triangle in world space: isf_scene_triangle_world, with, for an
+  // instance group, the instance's own transform before the draw's, as the
+  // top level has it: model * (linear * p + translation).
+  RtDraw d = scene_rt_draws.data[s.draw];
+  uvec3 t = isf_scene_triangle(d, s.prim);
+  vec3 p0 = isf_scene_position_object(d, t, vec3(1.0, 0.0, 0.0));
+  vec3 p1 = isf_scene_position_object(d, t, vec3(0.0, 1.0, 0.0));
+  vec3 p2 = isf_scene_position_object(d, t, vec3(0.0, 0.0, 1.0));
+  // The front of a triangle is decided in the space of its mesh, as a hit
+  // reports it (isf_hit_front_facing, isf_hit_geometric_normal): a transform
+  // that mirrors turns the winding of the triangle in the world, not its
+  // front. `side` is negative for such a transform.
+  float side = 1.0;
+  if(e.instance_count > 0u)
+  {
+    uint r = isf_scene_instance_row(d, d.inst_slot_base + instance);
+    if((d.flags & ISF_RT_DRAW_INSTANCE_MATRIX) != 0u)
+    {
+      mat3 l = mat3(
+          scene_instance_attribs.data[r].xyz, scene_instance_attribs.data[r + 1u].xyz,
+          scene_instance_attribs.data[r + 2u].xyz);
+      side = determinant(l);
+      p0 = l * p0;
+      p1 = l * p1;
+      p2 = l * p2;
+      r += 3u;
+    }
+    vec3 at = scene_instance_attribs.data[r].xyz;
+    p0 += at;
+    p1 += at;
+    p2 += at;
+  }
+  mat4 m = per_draws.@PER_DRAWS_FIELD@[s.draw].model;
+  side *= determinant(mat3(m));
+  p0 = (m * vec4(p0, 1.0)).xyz;
+  p1 = (m * vec4(p1, 1.0)).xyz;
+  p2 = (m * vec4(p2, 1.0)).xyz;
+  vec3 n = cross(p1 - p0, p2 - p0);
+  float twice = length(n);
+  if(!(twice > 0.0))
+    return false;
+  s.area = 0.5 * twice;
+  s.normal = (side < 0.0 ? -n : n) / twice;
+  // Uniform over the triangle.
+  float r = sqrt(u.z);
+  s.bary = vec3(1.0 - r, r * (1.0 - u.w), r * u.w);
+  s.position = s.bary.x * p0 + s.bary.y * p1 + s.bary.z * p2;
+  s.pdf = e.probability * isf_emitter_triangle_probability(e, s.prim) / s.area;
+  return s.pdf > 0.0;
+}
+
+// The density, per unit of area, with which isf_sample_emitter picks a point
+// of triangle `prim` of draw `draw`, whose area in world space is `area`:
+// what a path that found the triangle by other means weighs itself against.
+// 0 for a draw that is not an emitter. For an instance group, `area` is the
+// triangle's under the transform of the instance that was found.
+float isf_emitter_pdf(uint draw, uint prim, float area)
+{
+  uint i = scene_rt_draws.data[draw].emitter_index;
+  if(i == ISF_RT_NO_EMITTER || !(area > 0.0))
+    return 0.0;
+  RtEmitter e = scene_emitters.data[i];
+  return e.probability * isf_emitter_triangle_probability(e, prim) / area;
+}
+
+// The same for the committed intersection of a ray query.
+float isf_rq_emitter_pdf(rayQueryEXT q)
+{
+  vec3 p[3];
+  rayQueryGetIntersectionTriangleVertexPositionsEXT(q, true, p);
+  mat4x3 m = rayQueryGetIntersectionObjectToWorldEXT(q, true);
+  vec3 p0 = m * vec4(p[0], 1.0);
+  float area = 0.5 * length(cross(m * vec4(p[1], 1.0) - p0, m * vec4(p[2], 1.0) - p0));
+  return isf_emitter_pdf(
+      isf_rq_draw(q), uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true)), area);
+}
+)_";
+
+// In the closest-hit and any-hit stages of a triangle hit group.
+static constexpr const char* isf_scene_emitters_hit = R"_(
+// The emitter the hit draw is, ISF_RT_NO_EMITTER when it is none.
+uint isf_hit_emitter() { return scene_rt_draws.data[gl_InstanceCustomIndexEXT].emitter_index; }
+// The area of the hit triangle, world space.
+float isf_hit_triangle_area()
+{
+  vec3 p0 = gl_ObjectToWorldEXT * vec4(gl_HitTriangleVertexPositionsEXT[0], 1.0);
+  vec3 p1 = gl_ObjectToWorldEXT * vec4(gl_HitTriangleVertexPositionsEXT[1], 1.0);
+  vec3 p2 = gl_ObjectToWorldEXT * vec4(gl_HitTriangleVertexPositionsEXT[2], 1.0);
+  return 0.5 * length(cross(p1 - p0, p2 - p0));
+}
+// The density, per unit of area, with which isf_sample_emitter picks a point
+// of the hit triangle; 0 when the hit draw is not an emitter.
+float isf_hit_emitter_pdf()
+{
+  return isf_emitter_pdf(
+      uint(gl_InstanceCustomIndexEXT), uint(gl_PrimitiveID), isf_hit_triangle_area());
+}
+)_";
+
+// What "SCENE_GEOMETRY": true adds to every stage, after the resources.
+//
+// A hit on a triangle of the scene gives: the draw (the instance's custom
+// index), the triangle (gl_PrimitiveID) and where in it (the barycentrics).
+// The draw's row of scene_rt_draws says where its mesh is in the vertex and
+// index streams; the helpers go from there to interpolated attributes.
+// Spaces: *_object is the mesh's own space; the others are world space, for
+// the instance that was hit.
+static constexpr const char* isf_scene_geometry_common = R"_(
+#define ISF_SCENE_GEOMETRY 1
+
+// Bits of an instance's mask: what a ray's cull mask selects.
+#define ISF_RT_MASK_VISIBLE 0x01
+#define ISF_RT_MASK_SHADOW_CASTER 0x02
+#define ISF_RT_MASK_REFLECTION_CASTER 0x04
+#define ISF_RT_MASK_ALPHA_BLEND 0x08
+#define ISF_RT_MASK_EMISSIVE 0x10
+#define ISF_RT_MASK_DEFORMING 0x20
+#define ISF_RT_MASK_USER0 0x40
+#define ISF_RT_MASK_USER1 0x80
+#define ISF_RT_MASK_ALL 0xFF
+
+// Bits of RtDraw.flags.
+#define ISF_RT_DRAW_DEFORMED 0x001u
+#define ISF_RT_DRAW_INSTANCE_GROUP 0x002u
+#define ISF_RT_DRAW_INSTANCE_MATRIX 0x004u
+#define ISF_RT_DRAW_INSTANCE_COLOR 0x008u
+#define ISF_RT_DRAW_INSTANCE_CUSTOM 0x010u
+#define ISF_RT_DRAW_DOUBLE_SIDED 0x020u
+#define ISF_RT_DRAW_ALPHA_MASK 0x040u
+#define ISF_RT_DRAW_ALPHA_BLEND 0x080u
+#define ISF_RT_DRAW_SKINNED_BIND_POSE 0x100u
+#define ISF_RT_DRAW_INSTANCE_WIDE 0x200u
+// RtDraw.tlas_instance_base of a draw that has no instance to hit.
+#define ISF_RT_NO_INSTANCE 0xFFFFFFFFu
+
+// The row of draw command `draw`.
+RtDraw isf_scene_draw(uint draw) { return scene_rt_draws.data[draw]; }
+
+// The three vertices of triangle `prim` of a draw, as indices into the
+// scene_vtx_* streams.
+uvec3 isf_scene_triangle(RtDraw d, uint prim)
+{
+  uint i = d.first_index + 3u * prim;
+  return uvec3(scene_indices.data[i], scene_indices.data[i + 1u], scene_indices.data[i + 2u])
+         + d.base_vertex;
+}
+
+// Weights of the three vertices from the two barycentrics of a hit.
+vec3 isf_bary3(vec2 b) { return vec3(1.0 - b.x - b.y, b.x, b.y); }
+
+// A deformed draw (a skinned mesh) is traced in its pose of this frame: its
+// positions, normals and tangents are those of the scene_vtx_*_deformed
+// streams, where the vertices of triangle `t` are at these indices. The
+// other attributes of a vertex do not move.
+uvec3 isf_scene_triangle_deformed(RtDraw d, uvec3 t)
+{
+  return t - d.base_vertex + d.deformed_vertex;
+}
+
+// Attributes of the triangle `t` (isf_scene_triangle) at weights `b`
+// (isf_bary3), in the space of the mesh. Not normalized.
+vec3 isf_scene_position_object(RtDraw d, uvec3 t, vec3 b)
+{
+  if((d.flags & ISF_RT_DRAW_DEFORMED) != 0u)
+  {
+    uvec3 k = isf_scene_triangle_deformed(d, t);
+    return b.x * scene_vtx_position_deformed.data[k.x].xyz
+           + b.y * scene_vtx_position_deformed.data[k.y].xyz
+           + b.z * scene_vtx_position_deformed.data[k.z].xyz;
+  }
+  return b.x * scene_vtx_position.data[t.x].xyz + b.y * scene_vtx_position.data[t.y].xyz
+         + b.z * scene_vtx_position.data[t.z].xyz;
+}
+// Where that point of the mesh was one frame before, in the space of the
+// mesh: elsewhere for a deformed draw whose pose changed. (The instance may
+// have moved too: its previous transform is world_transforms_prev's.)
+vec3 isf_scene_position_object_prev(RtDraw d, uvec3 t, vec3 b)
+{
+  if((d.flags & ISF_RT_DRAW_DEFORMED) != 0u)
+  {
+    uvec3 k = t - d.base_vertex + d.deformed_vertex_prev;
+    return b.x * scene_vtx_position_deformed_prev.data[k.x].xyz
+           + b.y * scene_vtx_position_deformed_prev.data[k.y].xyz
+           + b.z * scene_vtx_position_deformed_prev.data[k.z].xyz;
+  }
+  return b.x * scene_vtx_position.data[t.x].xyz + b.y * scene_vtx_position.data[t.y].xyz
+         + b.z * scene_vtx_position.data[t.z].xyz;
+}
+vec3 isf_scene_normal_object(RtDraw d, uvec3 t, vec3 b)
+{
+  if((d.flags & ISF_RT_DRAW_DEFORMED) != 0u)
+  {
+    uvec3 k = isf_scene_triangle_deformed(d, t);
+    return b.x * scene_vtx_normal_deformed.data[k.x].xyz
+           + b.y * scene_vtx_normal_deformed.data[k.y].xyz
+           + b.z * scene_vtx_normal_deformed.data[k.z].xyz;
+  }
+  return b.x * scene_vtx_normal.data[t.x].xyz + b.y * scene_vtx_normal.data[t.y].xyz
+         + b.z * scene_vtx_normal.data[t.z].xyz;
+}
+// xyz: the tangent; w: the sign of the bitangent, taken from the first vertex.
+vec4 isf_scene_tangent_object(RtDraw d, uvec3 t, vec3 b)
+{
+  if((d.flags & ISF_RT_DRAW_DEFORMED) != 0u)
+  {
+    uvec3 k = isf_scene_triangle_deformed(d, t);
+    vec4 k0 = scene_vtx_tangent_deformed.data[k.x];
+    return vec4(
+        b.x * k0.xyz + b.y * scene_vtx_tangent_deformed.data[k.y].xyz
+            + b.z * scene_vtx_tangent_deformed.data[k.z].xyz,
+        k0.w);
+  }
+  vec4 t0 = scene_vtx_tangent.data[t.x];
+  return vec4(
+      b.x * t0.xyz + b.y * scene_vtx_tangent.data[t.y].xyz
+          + b.z * scene_vtx_tangent.data[t.z].xyz,
+      t0.w);
+}
+// set 0 or 1.
+vec2 isf_scene_uv(RtDraw d, uvec3 t, vec3 b, int set)
+{
+  if(set == 1)
+    return b.x * scene_vtx_texcoord1.data[t.x] + b.y * scene_vtx_texcoord1.data[t.y]
+           + b.z * scene_vtx_texcoord1.data[t.z];
+  return b.x * scene_vtx_texcoord0.data[t.x] + b.y * scene_vtx_texcoord0.data[t.y]
+         + b.z * scene_vtx_texcoord0.data[t.z];
+}
+vec4 isf_scene_color(RtDraw d, uvec3 t, vec3 b)
+{
+  return b.x * scene_vtx_color0.data[t.x] + b.y * scene_vtx_color0.data[t.y]
+         + b.z * scene_vtx_color0.data[t.z];
+}
+
+// Instance groups (ISF_RT_DRAW_INSTANCE_GROUP: the instances of an
+// Instancer). `slot` is the instance's slot in the per-instance arrays:
+// RtDraw.inst_slot_base + its index in the group (isf_hit_instance_slot,
+// isf_rq_instance_slot).
+#define ISF_SCENE_INSTANCE_ATTRIBS 1
+// The first row of a slot in scene_instance_attribs(_prev).
+uint isf_scene_instance_row(RtDraw d, uint slot)
+{
+  return slot * ((d.flags & ISF_RT_DRAW_INSTANCE_WIDE) != 0u ? 6u : 2u);
+}
+// The colour of the instance: what the rasterizer multiplies the base colour
+// and the alpha by. White for a draw that is not an instance group and for a
+// group without colours.
+vec4 isf_scene_instance_color(RtDraw d, uint slot)
+{
+  if((d.flags & ISF_RT_DRAW_INSTANCE_COLOR) == 0u)
+    return vec4(1.0);
+  return scene_instance_attribs
+      .data[(d.flags & ISF_RT_DRAW_INSTANCE_WIDE) != 0u ? slot * 6u + 4u : slot * 2u + 1u];
+}
+// The custom vec4 of the instance; zero where the group has none.
+vec4 isf_scene_instance_custom(RtDraw d, uint slot)
+{
+  if((d.flags & ISF_RT_DRAW_INSTANCE_CUSTOM) == 0u)
+    return vec4(0.0);
+  return scene_instance_attribs.data[slot * 6u + 5u];
+}
+// The transform of the instance within its group, this frame's and the
+// previous frame's: a point p of the mesh is at linear * p + translation in
+// the space of the group, which the draw's model matrix takes to the world.
+// The two are equal, bit for bit, when the instance did not move, and in the
+// first frame of a group or of another number of instances.
+mat4x3 isf_scene_instance_transform(RtDraw d, uint slot)
+{
+  uint r = isf_scene_instance_row(d, slot);
+  if((d.flags & ISF_RT_DRAW_INSTANCE_MATRIX) == 0u)
+    return mat4x3(
+        vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0),
+        scene_instance_attribs.data[r].xyz);
+  return mat4x3(
+      scene_instance_attribs.data[r].xyz, scene_instance_attribs.data[r + 1u].xyz,
+      scene_instance_attribs.data[r + 2u].xyz, scene_instance_attribs.data[r + 3u].xyz);
+}
+mat4x3 isf_scene_instance_transform_prev(RtDraw d, uint slot)
+{
+  uint r = isf_scene_instance_row(d, slot);
+  if((d.flags & ISF_RT_DRAW_INSTANCE_MATRIX) == 0u)
+    return mat4x3(
+        vec3(1.0, 0.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, 1.0),
+        scene_instance_attribs_prev.data[r].xyz);
+  return mat4x3(
+      scene_instance_attribs_prev.data[r].xyz, scene_instance_attribs_prev.data[r + 1u].xyz,
+      scene_instance_attribs_prev.data[r + 2u].xyz,
+      scene_instance_attribs_prev.data[r + 3u].xyz);
+}
+// Where the point `p` of the mesh of draw command `draw` (an instance
+// group) was one frame before, for the instance in `slot`: in world space,
+// under the group's transform of this frame (world_transforms_prev has what
+// that one was). Returns false, and leaves `world` alone, when the instance
+// did not move within its group.
+bool isf_scene_instance_position_prev(uint draw, uint slot, vec3 p, inout vec3 world)
+{
+  RtDraw d = scene_rt_draws.data[draw];
+  mat4x3 before = isf_scene_instance_transform_prev(d, slot);
+  if(before == isf_scene_instance_transform(d, slot))
+    return false;
+  world = (per_draws.@PER_DRAWS_FIELD@[draw].model * vec4(before * vec4(p, 1.0), 1.0)).xyz;
+  return true;
+}
+
+// The same for the committed intersection of a ray query, in any stage.
+uint isf_rq_draw(rayQueryEXT q)
+{
+  return uint(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true));
+}
+RtDraw isf_rq_draw_info(rayQueryEXT q) { return scene_rt_draws.data[isf_rq_draw(q)]; }
+uint isf_rq_material_index(rayQueryEXT q)
+{
+  return scene_rt_draws.data[isf_rq_draw(q)].material_index;
+}
+uvec3 isf_rq_triangle(rayQueryEXT q)
+{
+  return isf_scene_triangle(
+      isf_rq_draw_info(q), uint(rayQueryGetIntersectionPrimitiveIndexEXT(q, true)));
+}
+vec3 isf_rq_barycentrics(rayQueryEXT q)
+{
+  return isf_bary3(rayQueryGetIntersectionBarycentricsEXT(q, true));
+}
+vec3 isf_rq_position_object(rayQueryEXT q)
+{
+  vec3 p[3];
+  rayQueryGetIntersectionTriangleVertexPositionsEXT(q, true, p);
+  vec3 b = isf_rq_barycentrics(q);
+  return b.x * p[0] + b.y * p[1] + b.z * p[2];
+}
+vec3 isf_rq_position_object_prev(rayQueryEXT q)
+{
+  RtDraw d = isf_rq_draw_info(q);
+  if((d.flags & ISF_RT_DRAW_DEFORMED) == 0u)
+    return isf_rq_position_object(q);
+  return isf_scene_position_object_prev(d, isf_rq_triangle(q), isf_rq_barycentrics(q));
+}
+vec3 isf_rq_position(rayQueryEXT q)
+{
+  return rayQueryGetIntersectionObjectToWorldEXT(q, true)
+         * vec4(isf_rq_position_object(q), 1.0);
+}
+// Towards the side the triangle is counter-clockwise from.
+vec3 isf_rq_geometric_normal(rayQueryEXT q)
+{
+  vec3 p[3];
+  rayQueryGetIntersectionTriangleVertexPositionsEXT(q, true, p);
+  return normalize(
+      transpose(mat3(rayQueryGetIntersectionWorldToObjectEXT(q, true)))
+      * cross(p[1] - p[0], p[2] - p[0]));
+}
+// The interpolated normal; the geometric one for a mesh without normals.
+vec3 isf_rq_normal(rayQueryEXT q)
+{
+  vec3 n = isf_scene_normal_object(isf_rq_draw_info(q), isf_rq_triangle(q), isf_rq_barycentrics(q));
+  if(dot(n, n) < 1e-12)
+    return isf_rq_geometric_normal(q);
+  return normalize(transpose(mat3(rayQueryGetIntersectionWorldToObjectEXT(q, true))) * n);
+}
+vec4 isf_rq_tangent(rayQueryEXT q)
+{
+  vec4 t = isf_scene_tangent_object(isf_rq_draw_info(q), isf_rq_triangle(q), isf_rq_barycentrics(q));
+  return vec4(normalize(mat3(rayQueryGetIntersectionObjectToWorldEXT(q, true)) * t.xyz), t.w);
+}
+vec2 isf_rq_uv(rayQueryEXT q, int set)
+{
+  return isf_scene_uv(isf_rq_draw_info(q), isf_rq_triangle(q), isf_rq_barycentrics(q), set);
+}
+vec4 isf_rq_color(rayQueryEXT q)
+{
+  return isf_scene_color(isf_rq_draw_info(q), isf_rq_triangle(q), isf_rq_barycentrics(q));
+}
+bool isf_rq_front_facing(rayQueryEXT q)
+{
+  return rayQueryGetIntersectionFrontFaceEXT(q, true);
+}
+// The slot of the instance in the per-instance arrays of its draw.
+uint isf_rq_instance_slot(rayQueryEXT q)
+{
+  RtDraw d = isf_rq_draw_info(q);
+  return d.inst_slot_base + uint(rayQueryGetIntersectionInstanceIdEXT(q, true))
+         - d.tlas_instance_base;
+}
+vec4 isf_rq_instance_color(rayQueryEXT q)
+{
+  RtDraw d = isf_rq_draw_info(q);
+  if((d.flags & ISF_RT_DRAW_INSTANCE_COLOR) == 0u)
+    return vec4(1.0);
+  return isf_scene_instance_color(d, isf_rq_instance_slot(q));
+}
+vec4 isf_rq_instance_custom(rayQueryEXT q)
+{
+  RtDraw d = isf_rq_draw_info(q);
+  if((d.flags & ISF_RT_DRAW_INSTANCE_CUSTOM) == 0u)
+    return vec4(0.0);
+  return isf_scene_instance_custom(d, isf_rq_instance_slot(q));
+}
+)_";
+
+// In the closest-hit and any-hit stages of a triangle hit group: the hit
+// this invocation is for.
+static constexpr const char* isf_scene_geometry_hit = R"_(
+uint isf_hit_draw() { return uint(gl_InstanceCustomIndexEXT); }
+RtDraw isf_hit_draw_info() { return scene_rt_draws.data[gl_InstanceCustomIndexEXT]; }
+uint isf_hit_material_index()
+{
+  return scene_rt_draws.data[gl_InstanceCustomIndexEXT].material_index;
+}
+uvec3 isf_hit_triangle()
+{
+  return isf_scene_triangle(isf_hit_draw_info(), uint(gl_PrimitiveID));
+}
+vec3 isf_hit_barycentrics() { return isf_bary3(isf_HitBarycentrics); }
+vec3 isf_hit_position_object()
+{
+  vec3 b = isf_bary3(isf_HitBarycentrics);
+  return b.x * gl_HitTriangleVertexPositionsEXT[0] + b.y * gl_HitTriangleVertexPositionsEXT[1]
+         + b.z * gl_HitTriangleVertexPositionsEXT[2];
+}
+vec3 isf_hit_position() { return gl_ObjectToWorldEXT * vec4(isf_hit_position_object(), 1.0); }
+// Where the point that was hit was one frame before, in the space of the
+// mesh (isf_scene_position_object_prev).
+vec3 isf_hit_position_object_prev()
+{
+  RtDraw d = isf_hit_draw_info();
+  if((d.flags & ISF_RT_DRAW_DEFORMED) == 0u)
+    return isf_hit_position_object();
+  return isf_scene_position_object_prev(d, isf_hit_triangle(), isf_hit_barycentrics());
+}
+// Towards the side the triangle is counter-clockwise from: its front.
+vec3 isf_hit_geometric_normal()
+{
+  return normalize(
+      transpose(mat3(gl_WorldToObjectEXT))
+      * cross(
+          gl_HitTriangleVertexPositionsEXT[1] - gl_HitTriangleVertexPositionsEXT[0],
+          gl_HitTriangleVertexPositionsEXT[2] - gl_HitTriangleVertexPositionsEXT[0]));
+}
+// The interpolated normal; the geometric one for a mesh without normals.
+vec3 isf_hit_normal()
+{
+  vec3 n = isf_scene_normal_object(isf_hit_draw_info(), isf_hit_triangle(), isf_hit_barycentrics());
+  if(dot(n, n) < 1e-12)
+    return isf_hit_geometric_normal();
+  return normalize(transpose(mat3(gl_WorldToObjectEXT)) * n);
+}
+vec4 isf_hit_tangent()
+{
+  vec4 t = isf_scene_tangent_object(isf_hit_draw_info(), isf_hit_triangle(), isf_hit_barycentrics());
+  return vec4(normalize(mat3(gl_ObjectToWorldEXT) * t.xyz), t.w);
+}
+vec2 isf_hit_uv(int set)
+{
+  return isf_scene_uv(isf_hit_draw_info(), isf_hit_triangle(), isf_hit_barycentrics(), set);
+}
+vec4 isf_hit_color()
+{
+  return isf_scene_color(isf_hit_draw_info(), isf_hit_triangle(), isf_hit_barycentrics());
+}
+bool isf_hit_front_facing() { return gl_HitKindEXT == gl_HitKindFrontFacingTriangleEXT; }
+// The slot of the instance in the per-instance arrays of its draw.
+uint isf_hit_instance_slot()
+{
+  RtDraw d = isf_hit_draw_info();
+  return d.inst_slot_base + uint(gl_InstanceID) - d.tlas_instance_base;
+}
+// The colour and the custom vec4 of the instance that was hit
+// (isf_scene_instance_color, isf_scene_instance_custom): white and zero for
+// a draw that is not an instance group, after one test of its flags.
+vec4 isf_hit_instance_color()
+{
+  RtDraw d = isf_hit_draw_info();
+  if((d.flags & ISF_RT_DRAW_INSTANCE_COLOR) == 0u)
+    return vec4(1.0);
+  return isf_scene_instance_color(
+      d, d.inst_slot_base + uint(gl_InstanceID) - d.tlas_instance_base);
+}
+vec4 isf_hit_instance_custom()
+{
+  RtDraw d = isf_hit_draw_info();
+  if((d.flags & ISF_RT_DRAW_INSTANCE_CUSTOM) == 0u)
+    return vec4(0.0);
+  return isf_scene_instance_custom(
+      d, d.inst_slot_base + uint(gl_InstanceID) - d.tlas_instance_base);
+}
+// For a hit on an instance of an instance group that moved within its group
+// since the previous frame: true, and `world` is where the point `p` of the
+// mesh was then (isf_scene_instance_position_prev). False, `world` left
+// alone, for any other hit.
+bool isf_hit_instance_position_prev(vec3 p, inout vec3 world)
+{
+  if((scene_rt_draws.data[gl_InstanceCustomIndexEXT].flags & ISF_RT_DRAW_INSTANCE_GROUP) == 0u)
+    return false;
+  return isf_scene_instance_position_prev(
+      uint(gl_InstanceCustomIndexEXT), isf_hit_instance_slot(), p, world);
+}
+)_";
+
+// The field of `scene_materials` that is an array of the shader's `Material`
+// type, when the shader declares both: isf_hit_material() / isf_rq_material()
+// then return the hit draw's entry.
+static std::string isf_scene_material_field(const descriptor& d)
+{
+  const bool has_type = std::any_of(
+      d.types.begin(), d.types.end(), [](const auto& t) { return t.name == "Material"; });
+  if(!has_type)
+    return {};
+  for(const auto& aux : d.auxiliary)
+    if(aux.name == "scene_materials")
+      for(const auto& f : aux.layout)
+        if(f.type.starts_with("Material["))
+          return f.name;
+  return {};
+}
+
+// Typed accessors over the synthesised camera block. Indexing through
+// VIEW_INDEX is what keeps MULTIVIEW honest: face i must read camera i,
+// and a scalar accessor resolving to camera 0 would paint all six cubemap
+// faces identically. VIEW_INDEX is 0 outside multiview.
+static constexpr const char* isf_camera_accessors = R"_(
+#define VIEW_MATRIX camera.data[VIEW_INDEX].view_
+#define PROJECTION_MATRIX camera.data[VIEW_INDEX].projection_
+#define VIEWPROJECTION_MATRIX camera.data[VIEW_INDEX].viewProjection_
+#define CAMERA_POSITION camera.data[VIEW_INDEX].cameraPosition_.xyz
+)_";
+
+// The resource declarations every stage of a raw pipeline starts with, and
+// the binding each one gets: the renderer and process blocks (0, 1), the
+// material block (2), then from 3 the storage images of INPUTS, the storage
+// images of AUXILIARY, the samplers of INPUTS, the storage buffers and uniform
+// blocks of INPUTS, the buffers of AUXILIARY and its textures. One function
+// for RAW_RASTER_PIPELINE and RAW_RAYTRACE_PIPELINE: the renderer binds both
+// with the same code, in this order. `visible` says which VISIBILITY values
+// the pipeline's stages see. What comes after next_binding is each
+// pipeline's own.
+struct raw_pipeline_resources
+{
+  std::string glsl;
+  std::string material_block;
+  int next_binding{};
+};
+
+static raw_pipeline_resources isf_emit_raw_pipeline_resources(
+    const descriptor& d, bool (*visible)(std::string_view))
+{
+  raw_pipeline_resources res;
+  std::string& material_block = res.material_block;
+  {
+    // Setup the parameters UBOs
+    std::string material_ubos = GLSL45.defaultUniforms;
+
+    // TYPES section structs visible in BOTH stages — see the matching emit
+    // in parse_isf for the rationale (SSBO bodies referencing user structs
+    // leak into VS via material_ubos).
+    material_ubos += isf_emit_types_struct(d.types);
+
+    // Storage image: imageLoad/Store target. FORMAT layout qualifier
+    // is mandatory on writable images; defaults to rgba8.
+    // Cube-arrays are parser-rejected so no imageCubeArray branch.
+    auto emit_aux_image = [](const auto& atx, int binding) {
+      const char* image_type = "image2D";
+      if(atx.is_cubemap)                 image_type = "imageCube";
+      else if(atx.dimensions == 3)       image_type = "image3D";
+      else if(atx.is_array)              image_type = "image2DArray";
+
+      const char* access_q =
+          (atx.access == "read_only") ? "readonly " :
+          (atx.access == "write_only") ? "writeonly " : "";
+
+      // Integer formats (r32ui, r32i, rgba32ui, …) require the
+      // `uimage*` / `iimage*` GLSL variants — the bare `image*` type
+      // paired with an integer layout qualifier is a compile error.
+      // Reuses the same prefix helper csf_image_input declarations
+      // already use, so float / int / uint emission stays consistent
+      // across the rasterizer-aux and csf-input code paths.
+      std::string scalar_prefix = isf_glsl_type_prefix(atx.format);
+
+      const std::string aux_head = "layout(binding = "
+                                   + std::to_string(binding) + ", "
+                                   + atx.format + ") uniform " + access_q
+                                   + scalar_prefix;
+      // Cube storage images become a 2D-array view on HLSL: Direct3D has no
+      // writable cube type at all (isf_emit_cube_image_decl).
+      if(atx.is_cubemap)
+        return isf_emit_cube_image_decl(aux_head, atx.name);
+      return aux_head + image_type + " " + atx.name + ";\n";
+    };
+
+    int sampler_binding = isf_emit_graphics_images(material_ubos, 3, d.inputs, visible);
+    for(const auto& atx : d.auxiliary_textures)
+    {
+      if(atx.is_storage)
+      {
+        material_ubos += emit_aux_image(atx, sampler_binding);
+        sampler_binding++;
+      }
+    }
+
+    if(!d.inputs.empty())
+    {
+      std::string uniforms;
+      std::string samplers;
+      std::string globalvars;
+      int num_uniform = 0;
+      uniforms += "layout(std140, binding = 2) uniform material_t {\n";
+      for(const isf::input& val : d.inputs)
+      {
+        // Storage buffers / storage images / geometry inputs / UBOs are declared
+        // separately after samplers. BUT their synthesized host-side size ints
+        // (storage flex-array size, geometry $USER counts) ARE packed into this
+        // material blob, so they must be declared here too — otherwise every
+        // uniform after them reads shifted. Mirrors the CSF Params block.
+        if(auto* storage = ossia::get_if<isf::storage_input>(&val.data))
+        {
+          if(storage->access.find("write") != std::string::npos
+             && !storage->layout.empty()
+             && storage->layout.back().type.find("[]") != std::string::npos)
+          {
+            num_uniform++;
+            uniforms += "int " + val.name + "_size;\n";
+            globalvars += "int " + val.name + "_size = isf_material_uniforms."
+                          + val.name + "_size;\n";
+          }
+          continue;
+        }
+        if(auto* geo = ossia::get_if<isf::geometry_input>(&val.data))
+        {
+          auto emit_synth_int = [&](const std::string& nm) {
+            num_uniform++;
+            uniforms += "int " + nm + ";\n";
+            globalvars += "int " + nm + " = isf_material_uniforms." + nm + ";\n";
+          };
+          if(geo->vertex_count.find("$USER") != std::string::npos)
+            emit_synth_int(val.name + "_vertex_count");
+          if(geo->instance_count.find("$USER") != std::string::npos)
+            emit_synth_int(val.name + "_instance_count");
+          for(const auto& aux : geo->auxiliary)
+            if(aux.size.find("$USER") != std::string::npos)
+              emit_synth_int(val.name + "_" + aux.name + "_size");
+          continue;
+        }
+        if(ossia::get_if<isf::csf_image_input>(&val.data)
+           || ossia::get_if<isf::uniform_input>(&val.data))
+          continue;
+
+        auto [type, isSampler] = ossia::visit(create_val_visitor_450{}, val.data);
+
+        if(isSampler)
+        {
+          samplers += "layout(binding = ";
+          samplers += std::to_string(sampler_binding);
+          samplers += ") ";
+          samplers += type;
+          samplers += ' ';
+          samplers += val.name;
+          samplers += ";\n";
+
+          sampler_binding++;
+
+          if(auto* img = ossia::get_if<isf::image_input>(&val.data))
+          {
+            if(img->depth)
+            {
+              samplers += "layout(binding = ";
+              samplers += std::to_string(sampler_binding);
+              samplers += ") uniform sampler2D ";
+              samplers += val.name;
+              samplers += "_depth;\n";
+              sampler_binding++;
+            }
+          }
+          else if(auto* cube = ossia::get_if<isf::cubemap_input>(&val.data))
+          {
+            if(cube->depth)
+            {
+              samplers += "layout(binding = ";
+              samplers += std::to_string(sampler_binding);
+              samplers += ") uniform samplerCube ";
+              samplers += val.name;
+              samplers += "_depth;\n";
+              sampler_binding++;
+            }
+          }
+        }
+        else
+        {
+          num_uniform++;
+          uniforms += type;
+          uniforms += ' ';
+          uniforms += val.name;
+          uniforms += ";\n";
+
+          // See comment above regarding little dance to make spirv-cross happy
+          globalvars += type;
+          globalvars += ' ';
+          globalvars += val.name;
+          globalvars += " = isf_material_uniforms.";
+          globalvars += val.name;
+          globalvars += ";\n";
+        }
+      }
+
+      // no pass target
+
+      // empty uniform blocks are not allowed
+      if(num_uniform > 0)
+      {
+        uniforms += "} isf_material_uniforms;\n";
+        uniforms += "\n";
+        uniforms += globalvars;
+        uniforms += "\n";
+
+        material_ubos += uniforms;
+        material_block = uniforms;
+      }
+
+      material_ubos += samplers;
+    }
+
+    // Storage buffers (SSBOs) and storage images declared via INPUTS with
+    // TYPE=storage or TYPE=image (visible to graphics stages).
+    sampler_binding = isf_emit_graphics_storage(
+        material_ubos, sampler_binding, d.inputs, false, visible);
+
+    // Auxiliary SSBOs (from top-level AUXILIARY key)
+    std::string ssbo_decls;
+
+    // Emit a single buffer block for an auxiliary. `qualifier` is the std430
+    // access qualifier ("readonly" / "writeonly" / "restrict") and `var` is
+    // the variable name (differs from `aux.name` for the _prev ping-pong
+    // slot).
+    auto emit_aux_block
+        = [&](const geometry_input::auxiliary_request& aux, int binding,
+              const char* qualifier, const std::string& var) {
+      if(aux.is_uniform)
+      {
+        // std140 UBO: no access qualifier (UBOs are inherently read-only
+        // from GLSL), `uniform` instead of `buffer`.
+        ssbo_decls += "layout(std140, binding = " + std::to_string(binding) + ") uniform ";
+      }
+      else
+      {
+        ssbo_decls += "layout(binding = " + std::to_string(binding) + ", std430) ";
+        ssbo_decls += qualifier;
+        ssbo_decls += " buffer ";
+      }
+      ssbo_decls += var;
+      ssbo_decls += "_buf {\n";
+      for(const auto& field : aux.layout)
+      {
+        auto bracket = field.type.find('[');
+        if(bracket != std::string::npos)
+          ssbo_decls += "    " + field.type.substr(0, bracket) + " " + field.name
+                        + field.type.substr(bracket) + ";\n";
+        else
+          ssbo_decls += "    " + field.type + " " + field.name + ";\n";
+      }
+      ssbo_decls += "} ";
+      ssbo_decls += var;
+      ssbo_decls += ";\n\n";
+    };
+
+    for(const auto& aux : d.auxiliary)
+    {
+      const char* access_qualifier
+          = (aux.access == "read_only")  ? "readonly"
+          : (aux.access == "write_only") ? "writeonly"
+                                         : "restrict";
+
+      // Persistent ping-pong only makes sense for writable SSBOs. UBOs
+      // declared persistent silently fall back to a single-block decl
+      // (the flag is ignored by the runtime allocator on the UBO path).
+      if(aux.persistent && !aux.is_uniform)
+      {
+        // Ping-pong pair: _prev is the previous frame's read-only snapshot,
+        // <name> is the current frame's writable buffer. Runtime swaps
+        // the two buffer pointers each frame.
+        emit_aux_block(aux, sampler_binding, "readonly", aux.name + "_prev");
+        sampler_binding++;
+        emit_aux_block(aux, sampler_binding, access_qualifier, aux.name);
+        sampler_binding++;
+      }
+      else
+      {
+        emit_aux_block(aux, sampler_binding, access_qualifier, aux.name);
+        sampler_binding++;
+      }
+    }
+    material_ubos += ssbo_decls;
+
+    // Auxiliary textures (from top-level AUXILIARY with TYPE: image /
+    // texture / cubemap / image_cube / storage_*). No input port; the
+    // renderer resolves them from ossia::geometry::auxiliary_textures
+    // by name. Sampled textures emit `sampler*` decls with texture()
+    // semantics; storage images emit `image*` decls with imageLoad /
+    // imageStore semantics.
+    std::string aux_tex_decls;
+    for(const auto& atx : d.auxiliary_textures)
+    {
+      if(!atx.is_storage)
+      {
+        const bool cmp = isf_is_comparison_sampler(atx.sampler);
+        const char* sampler_type = "sampler2D";
+        // Precedence: cubemap > 3D > array > 2D. sampler3D does not nest
+        // with array in core GLSL, so is_array is ignored when dimensions==3.
+        // Cube-arrays (samplerCubeArray) are parser-rejected — no backend
+        // plumbs CubeMap|TextureArray views correctly.
+        if(atx.is_cubemap)
+          sampler_type = cmp ? "samplerCubeShadow" : "samplerCube";
+        else if(atx.dimensions == 3)
+          sampler_type = "sampler3D";
+        else if(atx.is_array)
+          sampler_type = cmp ? "sampler2DArrayShadow" : "sampler2DArray";
+        else
+          sampler_type = cmp ? "sampler2DShadow" : "sampler2D";
+
+        // A ladder collapses into a `texture<shape> <base>_tex[N]` array plus
+        // one shared `sampler <base>_smp`: two bindings for N rungs instead of
+        // N, and -- because Metal charges a sampler slot per ARRAY ELEMENT of a
+        // combined binding (qrhimetal.mm, samplerBinding + elem) -- one sampler
+        // slot instead of N.
+        //
+        // No per-rung alias is emitted. The combined value can only be rebuilt
+        // with sampler<shape>(tex, smp) AT THE POINT OF USE -- glslang rejects
+        // a sampler constructor passed as a call argument -- so a rung handed
+        // to a helper has to travel as the pair, and a macro hiding that would
+        // have to expand differently per call shape. Shaders name the two
+        // halves directly; a ladder shader that has not been updated fails to
+        // compile on the rung name, which is the intended loud failure.
+        if(atx.in_ladder())
+        {
+          if(atx.owns_ladder())
+          {
+            const char* texture_type = "texture2D";
+            if(atx.is_cubemap)           texture_type = "textureCube";
+            else if(atx.dimensions == 3) texture_type = "texture3D";
+            else if(atx.is_array)        texture_type = "texture2DArray";
+
+            aux_tex_decls += "layout(binding = " + std::to_string(sampler_binding)
+                             + ") uniform " + texture_type + " " + atx.ladder_base
+                             + "_tex[" + std::to_string(atx.ladder_size) + "];\n";
+            sampler_binding++;
+            aux_tex_decls += "layout(binding = " + std::to_string(sampler_binding)
+                             + ") uniform sampler " + atx.ladder_base + "_smp;\n";
+            sampler_binding++;
+          }
+          continue;
+        }
+
+        // One binding, DEPTH:true included: an auxiliary texture is a single
+        // handle on the geometry, so there is no <name>_depth companion to bind
+        // (unlike a top-level image input's depth attachment).
+        aux_tex_decls += "layout(binding = " + std::to_string(sampler_binding)
+                         + ") uniform " + sampler_type + " " + atx.name + ";\n";
+        sampler_binding++;
+      }
+    }
+    material_ubos += aux_tex_decls;
+
+    res.glsl = std::move(material_ubos);
+    res.next_binding = sampler_binding;
+  }
+  return res;
+}
+
 void parser::parse_raw_raster_pipeline()
 {
   using namespace std::literals;
 
-  auto [end, desc] = parse_isf_header(m_sourceFragment);
+  auto [end, desc] = parse_header(m_sourceFragment, header_mode::other);
   default_image_visibility(desc, "fragment");
   m_desc = std::move(desc);
 
@@ -5961,50 +7885,8 @@ void parser::parse_raw_raster_pipeline()
 
   m_desc.mode = isf::descriptor::RawRaster;
 
-  // Camera block. The prelude has no view or projection built-in, so declare
-  // the ScenePreprocessor's `camera` auxiliary (the 240-byte std140
-  // CameraUBOData) for every raw-raster shader, with typed accessors below.
-  //
-  // It goes in `auxiliary`, NOT in `inputs`: a uniform_input creates a
-  // TextureInlet (ISFProcess.hpp), so injecting one there would add a port to
-  // every raw-raster process and shift the inlet indices every saved document
-  // resolves its cables against. An auxiliary creates no port -- the renderer
-  // name-matches it against the incoming geometry.
-  //
-  // Skipped when the shader already speaks for itself, under either spelling,
-  // so a hand-written camera block keeps its own layout.
-  const bool has_own_camera
-      = std::any_of(
-            m_desc.auxiliary.begin(), m_desc.auxiliary.end(),
-            [](const auto& aux) { return aux.name == "camera"; })
-        || std::any_of(
-            m_desc.inputs.begin(), m_desc.inputs.end(),
-            [](const auto& inp) { return inp.name == "camera"; });
-  m_injected_camera_aux = !has_own_camera;
-  if(m_injected_camera_aux)
-  {
-    // Mirrors score::gfx::CameraUBOData field for field; std140 puts each mat4
-    // and vec4 on its own 16-byte boundary, so the block is 240 B per entry
-    // exactly as the C++ struct is.
-    isf::descriptor::type_definition cam_t;
-    cam_t.name = "isf_camera_t";
-    cam_t.layout = {
-        {"view_", "mat4"},          {"projection_", "mat4"},
-        {"viewProjection_", "mat4"}, {"cameraPosition_", "vec4"},
-        {"cameraRenderSize_", "vec4"}, {"cameraParams_", "vec4"}};
-    m_desc.types.push_back(std::move(cam_t));
-
-    // Fixed count, not multiview_count: the binding is the scene's own camera
-    // buffer, and a block declaring more entries than the bound range is a
-    // descriptor-size error. ScenePreprocessorNode pre-allocates that buffer
-    // to at least this many entries.
-    isf::geometry_input::auxiliary_request cam;
-    cam.name = "camera";
-    cam.access = "read_only";
-    cam.is_uniform = true;
-    cam.layout = {{"data", "isf_camera_t[16]"}};
-    m_desc.auxiliary.push_back(std::move(cam));
-  }
+  // The scene camera, as the `camera` auxiliary with typed accessors.
+  m_injected_camera_aux = isf_inject_camera_auxiliary(m_desc);
 
   // If FRAGMENT_OUTPUTS declares multiple outputs but OUTPUTS was not
   // explicitly provided, auto-populate desc.outputs so the node graph
@@ -6369,318 +8251,11 @@ void parser::parse_raw_raster_pipeline()
   }
   std::string material_block;
   {
-    // Setup the parameters UBOs
-    std::string material_ubos = GLSL45.defaultUniforms;
+    auto shared = isf_emit_raw_pipeline_resources(d, is_graphics_visibility);
+    material_block = std::move(shared.material_block);
+    std::string material_ubos = std::move(shared.glsl);
 
-    // TYPES section structs visible in BOTH stages — see the matching emit
-    // in parse_isf for the rationale (SSBO bodies referencing user structs
-    // leak into VS via material_ubos).
-    material_ubos += isf_emit_types_struct(d.types);
-
-    // Storage image: imageLoad/Store target. FORMAT layout qualifier
-    // is mandatory on writable images; defaults to rgba8.
-    // Cube-arrays are parser-rejected so no imageCubeArray branch.
-    auto emit_aux_image = [](const auto& atx, int binding) {
-      const char* image_type = "image2D";
-      if(atx.is_cubemap)                 image_type = "imageCube";
-      else if(atx.dimensions == 3)       image_type = "image3D";
-      else if(atx.is_array)              image_type = "image2DArray";
-
-      const char* access_q =
-          (atx.access == "read_only") ? "readonly " :
-          (atx.access == "write_only") ? "writeonly " : "";
-
-      // Integer formats (r32ui, r32i, rgba32ui, …) require the
-      // `uimage*` / `iimage*` GLSL variants — the bare `image*` type
-      // paired with an integer layout qualifier is a compile error.
-      // Reuses the same prefix helper csf_image_input declarations
-      // already use, so float / int / uint emission stays consistent
-      // across the rasterizer-aux and csf-input code paths.
-      std::string scalar_prefix = isf_glsl_type_prefix(atx.format);
-
-      const std::string aux_head = "layout(binding = "
-                                   + std::to_string(binding) + ", "
-                                   + atx.format + ") uniform " + access_q
-                                   + scalar_prefix;
-      // Cube storage images become a 2D-array view on HLSL: Direct3D has no
-      // writable cube type at all (isf_emit_cube_image_decl).
-      if(atx.is_cubemap)
-        return isf_emit_cube_image_decl(aux_head, atx.name);
-      return aux_head + image_type + " " + atx.name + ";\n";
-    };
-
-    int sampler_binding = isf_emit_graphics_images(material_ubos, 3, d.inputs);
-    for(const auto& atx : d.auxiliary_textures)
-    {
-      if(atx.is_storage)
-      {
-        material_ubos += emit_aux_image(atx, sampler_binding);
-        sampler_binding++;
-      }
-    }
-
-    if(!d.inputs.empty())
-    {
-      std::string uniforms;
-      std::string samplers;
-      std::string globalvars;
-      int num_uniform = 0;
-      uniforms += "layout(std140, binding = 2) uniform material_t {\n";
-      for(const isf::input& val : d.inputs)
-      {
-        // Storage buffers / storage images / geometry inputs / UBOs are declared
-        // separately after samplers. BUT their synthesized host-side size ints
-        // (storage flex-array size, geometry $USER counts) ARE packed into this
-        // material blob, so they must be declared here too — otherwise every
-        // uniform after them reads shifted. Mirrors the CSF Params block.
-        if(auto* storage = ossia::get_if<isf::storage_input>(&val.data))
-        {
-          if(storage->access.find("write") != std::string::npos
-             && !storage->layout.empty()
-             && storage->layout.back().type.find("[]") != std::string::npos)
-          {
-            num_uniform++;
-            uniforms += "int " + val.name + "_size;\n";
-            globalvars += "int " + val.name + "_size = isf_material_uniforms."
-                          + val.name + "_size;\n";
-          }
-          continue;
-        }
-        if(auto* geo = ossia::get_if<isf::geometry_input>(&val.data))
-        {
-          auto emit_synth_int = [&](const std::string& nm) {
-            num_uniform++;
-            uniforms += "int " + nm + ";\n";
-            globalvars += "int " + nm + " = isf_material_uniforms." + nm + ";\n";
-          };
-          if(geo->vertex_count.find("$USER") != std::string::npos)
-            emit_synth_int(val.name + "_vertex_count");
-          if(geo->instance_count.find("$USER") != std::string::npos)
-            emit_synth_int(val.name + "_instance_count");
-          for(const auto& aux : geo->auxiliary)
-            if(aux.size.find("$USER") != std::string::npos)
-              emit_synth_int(val.name + "_" + aux.name + "_size");
-          continue;
-        }
-        if(ossia::get_if<isf::csf_image_input>(&val.data)
-           || ossia::get_if<isf::uniform_input>(&val.data))
-          continue;
-
-        auto [type, isSampler] = ossia::visit(create_val_visitor_450{}, val.data);
-
-        if(isSampler)
-        {
-          samplers += "layout(binding = ";
-          samplers += std::to_string(sampler_binding);
-          samplers += ") ";
-          samplers += type;
-          samplers += ' ';
-          samplers += val.name;
-          samplers += ";\n";
-
-          sampler_binding++;
-
-          if(auto* img = ossia::get_if<isf::image_input>(&val.data))
-          {
-            if(img->depth)
-            {
-              samplers += "layout(binding = ";
-              samplers += std::to_string(sampler_binding);
-              samplers += ") uniform sampler2D ";
-              samplers += val.name;
-              samplers += "_depth;\n";
-              sampler_binding++;
-            }
-          }
-          else if(auto* cube = ossia::get_if<isf::cubemap_input>(&val.data))
-          {
-            if(cube->depth)
-            {
-              samplers += "layout(binding = ";
-              samplers += std::to_string(sampler_binding);
-              samplers += ") uniform samplerCube ";
-              samplers += val.name;
-              samplers += "_depth;\n";
-              sampler_binding++;
-            }
-          }
-        }
-        else
-        {
-          num_uniform++;
-          uniforms += type;
-          uniforms += ' ';
-          uniforms += val.name;
-          uniforms += ";\n";
-
-          // See comment above regarding little dance to make spirv-cross happy
-          globalvars += type;
-          globalvars += ' ';
-          globalvars += val.name;
-          globalvars += " = isf_material_uniforms.";
-          globalvars += val.name;
-          globalvars += ";\n";
-        }
-      }
-
-      // no pass target
-
-      // empty uniform blocks are not allowed
-      if(num_uniform > 0)
-      {
-        uniforms += "} isf_material_uniforms;\n";
-        uniforms += "\n";
-        uniforms += globalvars;
-        uniforms += "\n";
-
-        material_ubos += uniforms;
-        material_block = uniforms;
-      }
-
-      material_ubos += samplers;
-    }
-
-    // Storage buffers (SSBOs) and storage images declared via INPUTS with
-    // TYPE=storage or TYPE=image (visible to graphics stages).
-    sampler_binding = isf_emit_graphics_storage(
-        material_ubos, sampler_binding, d.inputs, false);
-
-    // Auxiliary SSBOs (from top-level AUXILIARY key)
-    std::string ssbo_decls;
-
-    // Emit a single buffer block for an auxiliary. `qualifier` is the std430
-    // access qualifier ("readonly" / "writeonly" / "restrict") and `var` is
-    // the variable name (differs from `aux.name` for the _prev ping-pong
-    // slot).
-    auto emit_aux_block
-        = [&](const geometry_input::auxiliary_request& aux, int binding,
-              const char* qualifier, const std::string& var) {
-      if(aux.is_uniform)
-      {
-        // std140 UBO: no access qualifier (UBOs are inherently read-only
-        // from GLSL), `uniform` instead of `buffer`.
-        ssbo_decls += "layout(std140, binding = " + std::to_string(binding) + ") uniform ";
-      }
-      else
-      {
-        ssbo_decls += "layout(binding = " + std::to_string(binding) + ", std430) ";
-        ssbo_decls += qualifier;
-        ssbo_decls += " buffer ";
-      }
-      ssbo_decls += var;
-      ssbo_decls += "_buf {\n";
-      for(const auto& field : aux.layout)
-      {
-        auto bracket = field.type.find('[');
-        if(bracket != std::string::npos)
-          ssbo_decls += "    " + field.type.substr(0, bracket) + " " + field.name
-                        + field.type.substr(bracket) + ";\n";
-        else
-          ssbo_decls += "    " + field.type + " " + field.name + ";\n";
-      }
-      ssbo_decls += "} ";
-      ssbo_decls += var;
-      ssbo_decls += ";\n\n";
-    };
-
-    for(const auto& aux : d.auxiliary)
-    {
-      const char* access_qualifier
-          = (aux.access == "read_only")  ? "readonly"
-          : (aux.access == "write_only") ? "writeonly"
-                                         : "restrict";
-
-      // Persistent ping-pong only makes sense for writable SSBOs. UBOs
-      // declared persistent silently fall back to a single-block decl
-      // (the flag is ignored by the runtime allocator on the UBO path).
-      if(aux.persistent && !aux.is_uniform)
-      {
-        // Ping-pong pair: _prev is the previous frame's read-only snapshot,
-        // <name> is the current frame's writable buffer. Runtime swaps
-        // the two buffer pointers each frame.
-        emit_aux_block(aux, sampler_binding, "readonly", aux.name + "_prev");
-        sampler_binding++;
-        emit_aux_block(aux, sampler_binding, access_qualifier, aux.name);
-        sampler_binding++;
-      }
-      else
-      {
-        emit_aux_block(aux, sampler_binding, access_qualifier, aux.name);
-        sampler_binding++;
-      }
-    }
-    material_ubos += ssbo_decls;
-
-    // Auxiliary textures (from top-level AUXILIARY with TYPE: image /
-    // texture / cubemap / image_cube / storage_*). No input port; the
-    // renderer resolves them from ossia::geometry::auxiliary_textures
-    // by name. Sampled textures emit `sampler*` decls with texture()
-    // semantics; storage images emit `image*` decls with imageLoad /
-    // imageStore semantics.
-    std::string aux_tex_decls;
-    for(const auto& atx : d.auxiliary_textures)
-    {
-      if(!atx.is_storage)
-      {
-        const bool cmp = isf_is_comparison_sampler(atx.sampler);
-        const char* sampler_type = "sampler2D";
-        // Precedence: cubemap > 3D > array > 2D. sampler3D does not nest
-        // with array in core GLSL, so is_array is ignored when dimensions==3.
-        // Cube-arrays (samplerCubeArray) are parser-rejected — no backend
-        // plumbs CubeMap|TextureArray views correctly.
-        if(atx.is_cubemap)
-          sampler_type = cmp ? "samplerCubeShadow" : "samplerCube";
-        else if(atx.dimensions == 3)
-          sampler_type = "sampler3D";
-        else if(atx.is_array)
-          sampler_type = cmp ? "sampler2DArrayShadow" : "sampler2DArray";
-        else
-          sampler_type = cmp ? "sampler2DShadow" : "sampler2D";
-
-        // A ladder collapses into a `texture<shape> <base>_tex[N]` array plus
-        // one shared `sampler <base>_smp`: two bindings for N rungs instead of
-        // N, and -- because Metal charges a sampler slot per ARRAY ELEMENT of a
-        // combined binding (qrhimetal.mm, samplerBinding + elem) -- one sampler
-        // slot instead of N.
-        //
-        // No per-rung alias is emitted. The combined value can only be rebuilt
-        // with sampler<shape>(tex, smp) AT THE POINT OF USE -- glslang rejects
-        // a sampler constructor passed as a call argument -- so a rung handed
-        // to a helper has to travel as the pair, and a macro hiding that would
-        // have to expand differently per call shape. Shaders name the two
-        // halves directly; a ladder shader that has not been updated fails to
-        // compile on the rung name, which is the intended loud failure.
-        if(atx.in_ladder())
-        {
-          if(atx.owns_ladder())
-          {
-            const char* texture_type = "texture2D";
-            if(atx.is_cubemap)           texture_type = "textureCube";
-            else if(atx.dimensions == 3) texture_type = "texture3D";
-            else if(atx.is_array)        texture_type = "texture2DArray";
-
-            aux_tex_decls += "layout(binding = " + std::to_string(sampler_binding)
-                             + ") uniform " + texture_type + " " + atx.ladder_base
-                             + "_tex[" + std::to_string(atx.ladder_size) + "];\n";
-            sampler_binding++;
-            aux_tex_decls += "layout(binding = " + std::to_string(sampler_binding)
-                             + ") uniform sampler " + atx.ladder_base + "_smp;\n";
-            sampler_binding++;
-          }
-          continue;
-        }
-
-        // One binding, DEPTH:true included: an auxiliary texture is a single
-        // handle on the geometry, so there is no <name>_depth companion to bind
-        // (unlike a top-level image input's depth attachment).
-        aux_tex_decls += "layout(binding = " + std::to_string(sampler_binding)
-                         + ") uniform " + sampler_type + " " + atx.name + ";\n";
-        sampler_binding++;
-      }
-    }
-    material_ubos += aux_tex_decls;
-
-    int model_ubo_binding = sampler_binding;
+    int model_ubo_binding = shared.next_binding;
     material_ubos += fmt::format(
         R"_(layout(std140, binding = {}) uniform model_material_t {{
   mat4 MODEL_;
@@ -6690,17 +8265,9 @@ void parser::parse_raw_raster_pipeline()
 )_",
         model_ubo_binding);
 
-    // Typed accessors over the synthesised camera block. Indexing through
-    // VIEW_INDEX is what keeps MULTIVIEW honest: face i must read camera i,
-    // and a scalar accessor resolving to camera 0 would paint all six cubemap
-    // faces identically. VIEW_INDEX is 0 outside multiview (defined below).
+    // VIEW_INDEX is defined below.
     if(m_injected_camera_aux)
-      material_ubos += R"_(
-#define VIEW_MATRIX camera.data[VIEW_INDEX].view_
-#define PROJECTION_MATRIX camera.data[VIEW_INDEX].projection_
-#define VIEWPROJECTION_MATRIX camera.data[VIEW_INDEX].viewProjection_
-#define CAMERA_POSITION camera.data[VIEW_INDEX].cameraPosition_.xyz
-)_";
+      material_ubos += isf_camera_accessors;
 
     m_vertex += material_ubos;
     m_fragment += material_ubos;
@@ -6967,6 +8534,1433 @@ void parser::parse_raw_raster_pipeline()
 
   // Sanity-check ATTRIBUTES.TYPE references — see helper above.
   validate_attribute_types(m_desc);
+}
+
+// --- RAW_RAYTRACE_PIPELINE ---------------------------------------------------
+
+std::string raytrace_capability_defines(const raytrace_capabilities& caps)
+{
+  std::string out;
+  if(caps.invocation_reorder)
+    out += "#define ISF_RT_INVOCATION_REORDER 1\n";
+  if(caps.opacity_micromap)
+    out += "#define ISF_RT_OPACITY_MICROMAP 1\n";
+  out += "#define ISF_RT_MAX_RECURSION_DEPTH " + std::to_string(caps.max_recursion_depth)
+         + "\n";
+  return out;
+}
+
+bool raytrace_visibility(std::string_view vis)
+{
+  return vis != "none";
+}
+
+std::string
+raytrace_count_error(std::size_t ray_types, std::size_t miss, std::size_t hit_groups)
+{
+  if(ray_types > raytrace_limits::max_ray_types)
+    return fmt::format(
+        "RAY_TYPES declares {} ray types; a pipeline can have at most {}. The ray "
+        "type and the number of ray types are the sbtRecordOffset and "
+        "sbtRecordStride of traceRayEXT, which only reads 4 bits of each: with 16 "
+        "the stride would be read as 0.",
+        ray_types, raytrace_limits::max_ray_types);
+  if(miss > raytrace_limits::max_miss)
+    return fmt::format(
+        "MISS declares {} stages; a pipeline can have at most {}: traceRayEXT only "
+        "reads 16 bits of missIndex.",
+        miss, raytrace_limits::max_miss);
+  // Compared by division: the product may not fit.
+  if(ray_types > 0 && hit_groups > 1
+     && hit_groups - 1 > raytrace_limits::max_instance_sbt_offset / ray_types)
+    return fmt::format(
+        "HIT_GROUPS declares {} hit groups for {} ray types: the shader binding "
+        "table offset of the last one, {} * {}, does not fit the 24 bits an "
+        "instance has for it (at most {}). Declare fewer hit groups or ray types.",
+        hit_groups, ray_types, hit_groups - 1, ray_types,
+        raytrace_limits::max_instance_sbt_offset);
+  return {};
+}
+
+const std::vector<std::string>& parser::raytrace_stages() const
+{
+  return m_raytrace_stages;
+}
+
+namespace
+{
+constexpr std::string_view raytrace_stage_keyword(raytrace_stage_kind k) noexcept
+{
+  switch(k)
+  {
+    case raytrace_stage_kind::raygen:
+      return "raygen";
+    case raytrace_stage_kind::miss:
+      return "miss";
+    case raytrace_stage_kind::closest_hit:
+      return "closest_hit";
+    case raytrace_stage_kind::any_hit:
+      return "any_hit";
+    case raytrace_stage_kind::intersection:
+      return "intersection";
+    case raytrace_stage_kind::callable:
+      return "callable";
+  }
+  return "";
+}
+
+std::optional<raytrace_stage_kind> raytrace_stage_from_keyword(std::string k)
+{
+  boost::algorithm::to_lower(k);
+  if(k == "raygen" || k == "rgen")
+    return raytrace_stage_kind::raygen;
+  if(k == "miss" || k == "rmiss")
+    return raytrace_stage_kind::miss;
+  if(k == "closest_hit" || k == "closesthit" || k == "rchit")
+    return raytrace_stage_kind::closest_hit;
+  if(k == "any_hit" || k == "anyhit" || k == "rahit")
+    return raytrace_stage_kind::any_hit;
+  if(k == "intersection" || k == "rint")
+    return raytrace_stage_kind::intersection;
+  if(k == "callable" || k == "rcall")
+    return raytrace_stage_kind::callable;
+  return std::nullopt;
+}
+
+std::string raytrace_upper(std::string s)
+{
+  for(char& c : s)
+    c = (char)std::toupper((unsigned char)c);
+  return s;
+}
+
+// Byte size of a payload / hit attribute / callable data TYPE: 4 per float,
+// int, uint or bool component, 8 per double, through arrays and TYPES structs.
+// 0 when the type is not one the header describes, or when what it describes
+// is not a size: 2^30 bytes or more, a struct that contains itself, structs
+// nested more than 64 deep.
+//
+// Each TYPES struct is sized once, whatever the number of fields that use it.
+class raytrace_type_sizer
+{
+public:
+  explicit raytrace_type_sizer(const std::vector<descriptor::type_definition>& types)
+      : m_types{types}
+      , m_sizes(types.size(), unknown)
+  {
+  }
+
+  int size(std::string_view type, int depth = 0)
+  {
+    const array_type at = parse_array_type(type);
+    int64_t count = 1;
+    for(int64_t e : at.extents)
+    {
+      if(e <= 0 || e >= limit)
+        return 0;
+      count *= e; // both below 2^30
+      if(count >= limit)
+        return 0;
+    }
+
+    const int64_t base = base_size(at.base, depth);
+    if(base <= 0)
+      return 0;
+    const int64_t total = base * count; // both below 2^30
+    return total < limit ? (int)total : 0;
+  }
+
+private:
+  static constexpr int64_t limit = int64_t(1) << 30;
+  static constexpr int max_depth = 64;
+  static constexpr int unknown = -1;
+  static constexpr int in_progress = -2;
+
+  int64_t base_size(std::string_view b, int depth)
+  {
+    if(b == "float" || b == "int" || b == "uint" || b == "bool")
+      return 4;
+    if(b == "double")
+      return 8;
+    if(auto m = ctre::match<"([iubd]?)vec([234])">(b))
+      return (m.get<1>().to_view() == "d" ? 8 : 4) * (m.get<2>().to_view()[0] - '0');
+    if(auto m = ctre::match<"(d?)mat([234])(x([234]))?">(b))
+    {
+      const int cols = m.get<2>().to_view()[0] - '0';
+      const int rows = m.get<4>() ? m.get<4>().to_view()[0] - '0' : cols;
+      return (m.get<1>().to_view() == "d" ? 8 : 4) * cols * rows;
+    }
+
+    for(std::size_t t = 0; t < m_types.size(); t++)
+    {
+      if(m_types[t].name != b)
+        continue;
+      if(m_sizes[t] != unknown)
+        return m_sizes[t] == in_progress ? 0 : m_sizes[t];
+      if(depth >= max_depth)
+        return 0;
+      m_sizes[t] = in_progress;
+      int64_t sum = 0;
+      for(const auto& f : m_types[t].layout)
+      {
+        const int fs = size(f.type, depth + 1);
+        if(fs == 0 || (sum += fs) >= limit)
+        {
+          sum = 0;
+          break;
+        }
+      }
+      m_sizes[t] = (int)sum;
+      return sum;
+    }
+    return 0;
+  }
+
+  const std::vector<descriptor::type_definition>& m_types;
+  std::vector<int> m_sizes;
+};
+
+// A PAYLOADS / HIT_ATTRIBUTES / CALLABLE_DATA TYPE is pasted into a variable
+// declaration: it has to be the name of a type, optionally followed by array
+// sizes. A name the header does not know is taken to be a struct the shader
+// declares in its GLSL.
+void validate_raytrace_type(
+    const std::string& who, const std::string& type,
+    const std::vector<descriptor::type_definition>& types)
+{
+  static const ossia::flat_set<std::string_view> not_a_data_type{
+      // GLSL 4.60 keywords that are no type
+      "const", "uniform", "buffer", "shared", "attribute", "varying", "coherent",
+      "volatile", "restrict", "readonly", "writeonly", "layout", "centroid", "flat",
+      "smooth", "noperspective", "patch", "sample", "invariant", "precise", "break",
+      "continue", "do", "for", "while", "switch", "case", "default", "if", "else",
+      "subroutine", "in", "out", "inout", "true", "false", "discard", "return", "lowp",
+      "mediump", "highp", "precision", "struct", "void",
+      // reserved for future use
+      "common", "partition", "active", "asm", "class", "union", "enum", "typedef",
+      "template", "this", "resource", "goto", "inline", "noinline", "public", "static",
+      "extern", "external", "interface", "long", "short", "half", "fixed", "unsigned",
+      "superp", "input", "output", "filter", "sizeof", "cast", "namespace", "using",
+      // types that are handles, not data
+      "atomic_uint", "accelerationStructureEXT", "rayQueryEXT", "hitObjectEXT",
+      "hitObjectNV"};
+
+  const array_type at = parse_array_type(type);
+  const std::string base{at.base};
+  const auto fail = [&](const std::string& why) {
+    throw invalid_file{
+        who + ": TYPE \"" + type + "\" " + why
+        + " Give a GLSL type (float, vec3, mat4...), the NAME of a TYPES entry, or "
+          "the name of a struct the shader declares, optionally with array sizes "
+          "(vec4[3])."};
+  };
+
+  if(!is_glsl_identifier(base))
+    fail("is not the name of a type.");
+  for(int64_t e : at.extents)
+    if(e <= 0)
+      fail("has an array size that is not a positive integer constant.");
+
+  for(const auto& t : types)
+    if(t.name == base)
+      return;
+  if(not_a_data_type.contains(base)
+     || ctre::match<
+         "[iu]?(sampler|image|texture)(1D|2D|3D|Cube|2DRect|Buffer|2DMS)(Array)?(Shadow)?"
+         "|samplerShadow|sampler|[iu]?subpassInput(MS)?">(base))
+    fail("is not a type a ray can carry.");
+  if(base.starts_with("gl_") || base.find("__") != std::string::npos)
+    fail("is a name GLSL reserves.");
+}
+
+// Whether a line of code (comments removed) calls something that runs a miss
+// stage: traceRayEXT, hitObjectTraceRay*, hitObjectRecordMiss*.
+bool raytrace_line_traces(std::string_view code)
+{
+  const auto ident = [](char c) { return std::isalnum((unsigned char)c) || c == '_'; };
+  static constexpr std::string_view whole[] = {"traceRayEXT"};
+  static constexpr std::string_view prefixes[] = {"hitObjectTraceRay", "hitObjectRecordMiss"};
+  const auto find = [&](std::string_view needle, bool is_prefix) {
+    for(auto p = code.find(needle); p != std::string_view::npos;
+        p = code.find(needle, p + 1))
+    {
+      if(p > 0 && ident(code[p - 1]))
+        continue;
+      const auto after = p + needle.size();
+      if(!is_prefix && after < code.size() && ident(code[after]))
+        continue;
+      return true;
+    }
+    return false;
+  };
+  for(auto n : whole)
+    if(find(n, false))
+      return true;
+  for(auto n : prefixes)
+    if(find(n, true))
+      return true;
+  return false;
+}
+
+// One `#pragma stage <kind> [name]` section of the source.
+struct raytrace_section
+{
+  raytrace_stage_kind kind{};
+  std::string name;
+  std::string code; // starts with the #line that maps it back to the source
+  // The #line directive of the #pragma line itself: what the stage's payload,
+  // hit attribute and callable data declarations are reported on.
+  std::string pragma_directive;
+  int line{};       // of the #pragma line
+  int trace_line{}; // of its first call that runs a miss stage, 0 without one
+  bool used{false};
+};
+
+struct raytrace_sections
+{
+  std::string common;
+  int common_trace_line{};
+  std::vector<raytrace_section> stages;
+};
+
+// Splits what follows the header. `first_line` is the source line the body
+// starts on. Lines are counted as the GLSL compiler will count them: a #line
+// directive in the body (the engine frames #include'd files with them) sets
+// the number of the line after it, so the #line put in front of each section
+// points at the file and line the author wrote.
+//
+// Comments are followed across lines: a `#pragma stage` inside a block
+// comment opens nothing. Conditional compilation is not: one inside an
+// `#if 0` region does open a section (telling would take a preprocessor).
+raytrace_sections raytrace_split_sections(std::string_view body, int first_line)
+{
+  raytrace_sections res;
+  std::string* current = &res.common;
+  int* current_trace_line = &res.common_trace_line;
+  bool in_comment = false;
+  std::string code; // the current line without its comments
+
+  int line = first_line;
+  std::string file; // the "file" operand of the last #line, quotes included
+
+  const auto line_directive = [&](int n) {
+    std::string l = "#line " + std::to_string(n);
+    if(!file.empty())
+      l += " " + file;
+    l += "\n";
+    return l;
+  };
+  *current += line_directive(line);
+
+  std::size_t pos = 0;
+  while(pos < body.size())
+  {
+    std::size_t eol = body.find('\n', pos);
+    const bool has_eol = eol != std::string_view::npos;
+    if(!has_eol)
+      eol = body.size();
+    const std::string_view text = body.substr(pos, eol - pos);
+    pos = has_eol ? eol + 1 : eol;
+
+    // The line as the GLSL preprocessor sees it: a comment is a blank. A
+    // quoted string (the file of a #line) is kept whole, slashes included.
+    code.clear();
+    for(std::size_t i = 0; i < text.size();)
+    {
+      if(in_comment)
+      {
+        const auto close = text.find("*/", i);
+        if(close == std::string_view::npos)
+          break;
+        in_comment = false;
+        code.push_back(' ');
+        i = close + 2;
+      }
+      else if(text.compare(i, 2, "//") == 0)
+        break;
+      else if(text.compare(i, 2, "/*") == 0)
+      {
+        in_comment = true;
+        i += 2;
+      }
+      else if(text[i] == '"')
+      {
+        auto close = text.find('"', i + 1);
+        if(close == std::string_view::npos)
+          close = text.size() - 1;
+        code.append(text.substr(i, close - i + 1));
+        i = close + 1;
+      }
+      else
+        code.push_back(text[i++]);
+    }
+
+    // Tokens of a preprocessor line.
+    std::vector<std::string_view> tok;
+    if(const auto first = code.find_first_not_of(" \t\r\f\v");
+       first != std::string::npos && code[first] == '#')
+    {
+      const std::string_view c{code};
+      std::size_t i = 0;
+      while(i < c.size())
+      {
+        while(i < c.size() && std::isspace((unsigned char)c[i]))
+          i++;
+        std::size_t j = i;
+        while(j < c.size() && !std::isspace((unsigned char)c[j]))
+          j++;
+        if(j > i)
+          tok.push_back(c.substr(i, j - i));
+        i = j;
+      }
+    }
+    if(*current_trace_line == 0 && raytrace_line_traces(code))
+      *current_trace_line = line;
+    // "# pragma" is the same directive as "#pragma".
+    if(!tok.empty() && tok[0] == "#" && tok.size() > 1)
+    {
+      tok.erase(tok.begin());
+      static constexpr std::string_view names[] = {"#pragma", "#line"};
+      if(tok[0] == "pragma")
+        tok[0] = names[0];
+      else if(tok[0] == "line")
+        tok[0] = names[1];
+    }
+
+    if(tok.size() >= 2 && tok[0] == "#pragma" && tok[1] == "stage")
+    {
+      const std::string where = "line " + std::to_string(line) + ": ";
+      if(tok.size() < 3)
+        throw invalid_file{
+            where
+            + "\"#pragma stage\" needs a stage kind: raygen, miss, closest_hit, "
+              "any_hit, intersection or callable."};
+      const auto kind = raytrace_stage_from_keyword(std::string{tok[2]});
+      if(!kind)
+        throw invalid_file{
+            where + "\"#pragma stage " + std::string{tok[2]}
+            + "\": unknown stage kind. Use raygen, miss, closest_hit, any_hit, "
+              "intersection or callable."};
+
+      raytrace_section s;
+      s.kind = *kind;
+      s.line = line;
+      if(tok.size() >= 4)
+        s.name = tok[3];
+      if(tok.size() >= 5)
+        throw invalid_file{
+            where + "\"#pragma stage\" takes a kind and one name; found \""
+            + std::string{tok[4]} + "\" after the name."};
+      if(s.name.empty() && s.kind == raytrace_stage_kind::raygen)
+        s.name = "raygen";
+      if(s.name.empty())
+        throw invalid_file{
+            where + "\"#pragma stage " + std::string{raytrace_stage_keyword(s.kind)}
+            + "\" needs a name, the one MISS / HIT_GROUPS / CALLABLES refer to it by."};
+      if(!is_glsl_identifier(s.name))
+        throw invalid_file{
+            where + "stage name \"" + s.name + "\" must be a GLSL identifier."};
+      for(const auto& other : res.stages)
+        if(other.kind == s.kind && other.name == s.name)
+          throw invalid_file{
+              where + "stage \"" + std::string{raytrace_stage_keyword(s.kind)} + " "
+              + s.name + "\" is already defined at line " + std::to_string(other.line)
+              + "."};
+
+      s.pragma_directive = line_directive(line);
+      line++;
+      s.code = line_directive(line);
+      res.stages.push_back(std::move(s));
+      current = &res.stages.back().code;
+      current_trace_line = &res.stages.back().trace_line;
+      continue;
+    }
+
+    current->append(text);
+    current->push_back('\n');
+
+    if(tok.size() >= 2 && tok[0] == "#line")
+    {
+      int n = 0;
+      const auto [p, ec] = std::from_chars(tok[1].data(), tok[1].data() + tok[1].size(), n);
+      // A line number the counting below can go on from: a negative one is
+      // no #line operand, and one near INT_MAX would overflow on the lines
+      // that follow. Such a directive is left to the compiler to refuse.
+      if(ec == std::errc{} && p == tok[1].data() + tok[1].size() && n >= 0
+         && n <= (std::numeric_limits<int>::max() >> 1))
+      {
+        line = n;
+        // The operand after the number: a quoted file name, which may hold
+        // blanks ("my shaders/common.glsl"), or a source string number.
+        // Anything else is not a #line operand and is not repeated.
+        std::string_view rest
+            = std::string_view{code}.substr((tok[1].data() + tok[1].size()) - code.data());
+        while(!rest.empty() && std::isspace((unsigned char)rest.front()))
+          rest.remove_prefix(1);
+        if(!rest.empty() && rest.front() == '"')
+        {
+          if(const auto close = rest.find('"', 1); close != std::string_view::npos)
+            file = rest.substr(0, close + 1);
+        }
+        else if(!rest.empty())
+        {
+          std::size_t digits = 0;
+          while(digits < rest.size() && std::isdigit((unsigned char)rest[digits]))
+            digits++;
+          if(digits > 0
+             && (digits == rest.size() || std::isspace((unsigned char)rest[digits])
+                 || rest[digits] == '/'))
+            file = rest.substr(0, digits);
+        }
+        continue;
+      }
+    }
+    line++;
+  }
+  return res;
+}
+
+}
+
+void parser::parse_raw_raytrace_pipeline()
+{
+  using namespace std::literals;
+
+  auto [end, desc] = parse_header(m_sourceFragment, header_mode::raytrace);
+  // Every stage sees every resource: any VISIBILITY but "none" binds it.
+  default_image_visibility(desc, "fragment");
+  m_desc = std::move(desc);
+  m_desc.mode = isf::descriptor::RawRaytrace;
+  m_raytrace_stages.clear();
+  m_vertex.clear();
+  m_fragment.clear();
+
+  auto& d = m_desc;
+  auto& rt = d.raytrace;
+
+  // One trace per invocation of the execution model; no ISF passes.
+  d.passes.clear();
+  d.pass_targets.clear();
+  d.passes.push_back(isf::pass{});
+
+  // --- What belongs to a raster pipeline ---
+  if(!d.vertex_inputs.empty() || !d.vertex_outputs.empty() || !d.fragment_inputs.empty()
+     || !d.fragment_outputs.empty())
+    throw invalid_file{
+        "VERTEX_INPUTS, VERTEX_OUTPUTS, FRAGMENT_INPUTS and FRAGMENT_OUTPUTS describe "
+        "a raster pipeline. A RAW_RAYTRACE_PIPELINE reads geometry through its "
+        "acceleration structure and the scene buffers, and writes its OUTPUTS with "
+        "imageStore()."};
+  if(d.multiview_count >= 2)
+    throw invalid_file{
+        "MULTIVIEW is a raster feature. A ray generation stage writes every layer of "
+        "its OUTPUTS itself: give the output LAYERS and index the cameras in the "
+        "shader."};
+  for(const auto& inp : d.inputs)
+    if(auto* geo = ossia::get_if<geometry_input>(&inp.data); geo && !geo->columns.empty())
+      throw invalid_file{
+          "geometry \"" + inp.name + "\": COLUMNS are read by compute shaders."};
+
+  // What the header itself declares, as opposed to what is added below.
+  const std::size_t own_auxiliaries = d.auxiliary.size();
+  const std::size_t own_types = d.types.size();
+
+  // --- Camera, as in raw raster ---
+  m_injected_camera_aux = isf_inject_camera_auxiliary(d);
+
+  // --- The scene's vertex streams and per-draw table ---
+  if(d.scene_geometry)
+    isf_inject_scene_geometry_auxiliaries(d);
+  if(d.scene_emitters)
+    isf_inject_scene_emitter_auxiliaries(d);
+
+  // --- Acceleration structures ---
+  const bool default_tlas = rt.acceleration_structures.empty();
+  if(default_tlas)
+    rt.acceleration_structures.push_back({.name = "scene_tlas", .binding = -1});
+  for(const auto& as : rt.acceleration_structures)
+  {
+    if(!as.boxes_only)
+      continue;
+    if(std::none_of(rt.hit_groups.begin(), rt.hit_groups.end(), [](const auto& g) {
+         return !g.boxes.empty();
+       }))
+      throw invalid_file{
+          "AUXILIARY \"" + as.name
+          + "\": CONTENT is \"boxes\", and no hit group declares BOXES."};
+  }
+
+  check_input_names(d);
+
+  // --- Outputs: storage images the stages write ---
+  const bool default_output = d.outputs.empty();
+  if(default_output)
+    d.outputs.push_back(output_declaration{.name = "outputImage", .type = "color"});
+  for(std::size_t i = 0; i < d.outputs.size(); i++)
+  {
+    auto& out = d.outputs[i];
+    const std::string where = "OUTPUTS[" + std::to_string(i) + "]";
+    if(!is_glsl_identifier(out.name))
+      throw invalid_file{
+          where + ": NAME must be a GLSL identifier: it is the storage image the "
+                  "stages write."};
+    for(std::size_t j = 0; j < i; j++)
+      if(d.outputs[j].name == out.name)
+        throw invalid_file{where + " \"" + out.name + "\" is declared twice."};
+    if(boost::algorithm::iequals(out.type, "depth"))
+      throw invalid_file{
+          where + " \"" + out.name
+          + "\": a ray tracing pipeline has no depth attachment. Write depth to a "
+            "colour output, e.g. \"FORMAT\": \"r32f\"."};
+    if(out.samples > 1)
+      throw invalid_file{
+          where + " \"" + out.name
+          + "\": SAMPLES does not apply, a storage image has one sample. Trace "
+            "several rays per pixel instead."};
+    if(!out.format.empty() && !isf_is_known_image_format(out.format))
+      throw invalid_file{
+          where + " \"" + out.name + "\": FORMAT \"" + out.format
+          + "\" is not a storage image format (rgba8, rgba16f, rgba32f, r32f, r16f, "
+            "r8, rg8, r16, rg16, rgb10_a2, r8ui, r32ui, rg32ui, rgba32ui, r8i, r32i, "
+            "rg32i, rgba32i)."};
+    if(out.layers > 1 && out.depth > 1)
+      throw invalid_file{
+          where + " \"" + out.name + "\": LAYERS and DEPTH are mutually exclusive."};
+    if(out.generate_mips)
+      throw invalid_file{
+          where + " \"" + out.name
+          + "\": GENERATE_MIPS does not apply, the image a trace writes has one mip "
+            "level. Remove it, and build the mips in a pass that reads the output."};
+  }
+
+  // --- Execution model ---
+  {
+    std::string type = raytrace_upper(d.execution_model.type);
+    if(type.empty())
+      type = "SINGLE";
+    // The node has no render target to iterate: refused here, where the
+    // author reads it, with what the node would only log.
+    if(type == "PER_MIP" || type == "PER_CUBE_FACE" || type == "PER_LAYER")
+      throw invalid_file{
+          "EXECUTION_MODEL " + type
+          + " iterates the mips, faces or layers of a render target, which a trace "
+            "does not have; use MANUAL with a COUNT and branch on PASSINDEX."};
+    if(type != "SINGLE" && type != "MANUAL")
+      throw invalid_file{
+          "EXECUTION_MODEL TYPE \"" + d.execution_model.type
+          + "\" is not one of SINGLE, MANUAL."};
+    if(type == "MANUAL" && d.execution_model.count_expression.empty())
+      throw invalid_file{
+          "EXECUTION_MODEL MANUAL needs a COUNT: the number of traces per frame "
+          "(an integer or an expression), each with its PASSINDEX."};
+    if(d.execution_model.launch_sizes_malformed)
+      throw invalid_file{
+          "EXECUTION_MODEL LAUNCH_SIZES is a list of [width, height] pairs "
+          "(integers or expressions), one per invocation; [] keeps the size "
+          "of the outputs."};
+    if(!d.execution_model.launch_sizes.empty() && type != "MANUAL")
+      throw invalid_file{
+          "EXECUTION_MODEL LAUNCH_SIZES needs TYPE MANUAL: it gives the launch "
+          "size of each of the COUNT traces."};
+    d.execution_model.type = type;
+  }
+
+  // --- Payloads, hit attributes, callable data ---
+  const auto find_variable
+      = [](const std::vector<raytrace_variable>& vars, std::string_view name) {
+    for(std::size_t i = 0; i < vars.size(); i++)
+      if(vars[i].name == name)
+        return (int)i;
+    return -1;
+  };
+  const auto names_of = [](const std::vector<raytrace_variable>& vars) {
+    std::string s;
+    for(const auto& v : vars)
+      s += (s.empty() ? "\"" : ", \"") + v.name + "\"";
+    return s.empty() ? "none"s : s;
+  };
+  {
+    raytrace_type_sizer sizer{d.types};
+    const std::pair<std::vector<raytrace_variable>*, const char*> lists[]{
+        {&rt.payloads, "PAYLOADS"},
+        {&rt.hit_attributes, "HIT_ATTRIBUTES"},
+        {&rt.callable_data, "CALLABLE_DATA"}};
+    for(const auto& [vars, section] : lists)
+      for(auto& v : *vars)
+      {
+        validate_raytrace_type(
+            std::string{section} + " \"" + v.name + "\"", v.type, d.types);
+        if(v.size <= 0)
+          v.size = sizer.size(v.type);
+      }
+  }
+  rt.max_payload_size = 0;
+  for(const auto& v : rt.payloads)
+    rt.max_payload_size = std::max(rt.max_payload_size, v.size);
+  // A triangle hit's attribute is its two barycentrics.
+  rt.max_hit_attribute_size = 8;
+  for(const auto& v : rt.hit_attributes)
+    rt.max_hit_attribute_size = std::max(rt.max_hit_attribute_size, v.size);
+
+  // What a named reference to a payload / callable data resolves to. An
+  // entry that names none gets the only one there is.
+  const auto resolve_variable
+      = [&](const std::vector<raytrace_variable>& vars, const std::string& name,
+            const std::string& who, const char* key, const char* section) -> int {
+    if(!name.empty())
+    {
+      const int idx = find_variable(vars, name);
+      if(idx < 0)
+        throw invalid_file{
+            who + ": " + key + " \"" + name + "\" is not in " + section + " ("
+            + names_of(vars) + ")."};
+      return idx;
+    }
+    if(vars.size() == 1)
+      return 0;
+    if(vars.empty())
+      return -1;
+    throw invalid_file{
+        who + ": " + section + " declares " + std::to_string(vars.size())
+        + " entries (" + names_of(vars) + "); say which one with \"" + key + "\"."};
+  };
+
+  // --- Ray types ---
+  if(rt.ray_types.empty())
+    rt.ray_types.push_back(raytrace_ray_type{.name = "primary"});
+  // A ray type that names no payload gets the only one there is. With
+  // several it stays unresolved, which only matters to its hit stages.
+  for(auto& r : rt.ray_types)
+    r.payload = r.payload_name.empty() && rt.payloads.size() > 1
+                    ? -1
+                    : resolve_variable(
+                          rt.payloads, r.payload_name, "RAY_TYPES \"" + r.name + "\"",
+                          "PAYLOAD", "PAYLOADS");
+  // Before anything is sized by them.
+  if(auto err
+     = raytrace_count_error(rt.ray_types.size(), rt.miss.size(), rt.hit_groups.size());
+     !err.empty())
+    throw invalid_file{err};
+  const int R = (int)rt.ray_types.size();
+  const auto find_ray_type = [&](std::string_view name) {
+    for(int i = 0; i < R; i++)
+      if(rt.ray_types[i].name == name)
+        return i;
+    return -1;
+  };
+
+  // --- Names ---
+  // Every name below becomes a global of the generated stages, or an index
+  // macro; two declarations that end up with the same one are told apart
+  // here, where both can be named, instead of by the GLSL compiler in code
+  // the author did not write.
+  {
+    const auto entry = [](const char* section, const std::string& name) {
+      return std::string{section} + " \"" + name + "\"";
+    };
+    const auto generated = [](const std::string& name) {
+      return "\"" + name + "\" of the generated code";
+    };
+
+    // Globals: compared as GLSL does. By name, so that the lists may be as
+    // long as the limits allow.
+    ossia::string_map<std::string> globals;
+    const auto add_global = [&](const std::string& name, std::string who) {
+      const auto [other, inserted] = globals.emplace(name, who);
+      if(!inserted)
+        throw invalid_file{
+            who + " and " + other->second + " are both declared as \"" + name
+            + "\" in the generated stages; rename one of them."};
+    };
+    // A name the header gives: also not one GLSL or the generated code keeps
+    // for itself. INPUTS went through check_input_names.
+    static const ossia::flat_set<std::string_view> stage_names{
+        "renderer_t", "process_t", "material_t", "clipSpaceCorrMatrix",
+        "ACCUMULATION_INDEX", "IsfEmitterSample"};
+    const auto add_named = [&](const std::string& name, std::string who) {
+      const char* why = reserved_name_reason(name);
+      if(!why && stage_names.contains(std::string_view{name}))
+        why = "a built-in name of the generated code";
+      if(why)
+        throw invalid_file{who + ": the name is " + why + "; rename it."};
+      add_global(name, std::move(who));
+    };
+
+    for(const auto& inp : d.inputs)
+    {
+      const std::string who = entry("INPUTS", inp.name);
+      add_global(inp.name, who);
+      // What isf_emit_raw_pipeline_resources declares next to it.
+      if(auto* st = ossia::get_if<storage_input>(&inp.data))
+      {
+        if(raytrace_visibility(st->visibility) && st->buffer_usage.empty())
+        {
+          add_global(inp.name + "_buf", "the block of " + who);
+          if(st->persistent)
+          {
+            add_global(inp.name + "_prev", "the previous frame of " + who);
+            add_global(inp.name + "_prev_buf", "the previous frame's block of " + who);
+          }
+        }
+      }
+      else if(auto* img = ossia::get_if<csf_image_input>(&inp.data))
+      {
+        if(raytrace_visibility(img->visibility) && img->persistent)
+          add_global(inp.name + "_prev", "the previous frame of " + who);
+      }
+      else if(auto* ubo = ossia::get_if<uniform_input>(&inp.data))
+      {
+        if(raytrace_visibility(ubo->visibility))
+          add_global(inp.name + "_t", "the block of " + who);
+      }
+      else if(auto* tex = ossia::get_if<image_input>(&inp.data))
+      {
+        if(tex->depth)
+          add_global(inp.name + "_depth", "the depth texture of " + who);
+      }
+      else if(auto* cube = ossia::get_if<cubemap_input>(&inp.data))
+      {
+        if(cube->depth)
+          add_global(inp.name + "_depth", "the depth texture of " + who);
+      }
+    }
+    for(const auto& out : d.outputs)
+    {
+      if(default_output)
+        add_global(out.name, "the default output \"outputImage\"");
+      else
+        add_named(out.name, entry("OUTPUTS", out.name));
+    }
+    for(const auto& as : rt.acceleration_structures)
+    {
+      if(default_tlas)
+        add_global(as.name, "the default acceleration structure \"scene_tlas\"");
+      else
+        add_named(as.name, entry("AUXILIARY", as.name));
+    }
+    for(const auto& v : rt.payloads)
+      add_named(v.name, entry("PAYLOADS", v.name));
+    for(const auto& v : rt.hit_attributes)
+      add_named(v.name, entry("HIT_ATTRIBUTES", v.name));
+    for(const auto& v : rt.callable_data)
+      add_named(v.name, entry("CALLABLE_DATA", v.name));
+    for(std::size_t i = 0; i < d.auxiliary.size(); i++)
+    {
+      const auto& aux = d.auxiliary[i];
+      if(aux.name.empty())
+        continue;
+      const bool own = i < own_auxiliaries;
+      const std::string who = own ? entry("AUXILIARY", aux.name) : generated(aux.name);
+      if(own)
+        add_named(aux.name, who);
+      else
+        add_global(aux.name, who);
+      add_global(aux.name + "_buf", "the block of " + who);
+      if(aux.persistent && !aux.is_uniform)
+      {
+        add_global(aux.name + "_prev", "the previous frame of " + who);
+        add_global(aux.name + "_prev_buf", "the previous frame's block of " + who);
+      }
+    }
+    for(const auto& atx : d.auxiliary_textures)
+    {
+      const std::string who = entry("AUXILIARY", atx.name);
+      if(atx.is_storage || !atx.in_ladder())
+        add_named(atx.name, who);
+      else if(atx.owns_ladder())
+      {
+        add_named(atx.ladder_base + "_tex", "the textures of " + who);
+        add_named(atx.ladder_base + "_smp", "the sampler of " + who);
+      }
+    }
+    for(std::size_t i = 0; i < d.types.size(); i++)
+      if(const auto& name = d.types[i].name; !name.empty())
+        add_global(name, i < own_types ? entry("TYPES", name) : "the type " + generated(name));
+
+    // Index macros: <PREFIX>_<NAME in upper case>, so compared without case.
+    ossia::string_map<std::string> macros;
+    const auto add_macro = [&](std::string macro, std::string who) {
+      const auto [other, inserted] = macros.emplace(macro, who);
+      if(!inserted)
+        throw invalid_file{
+            who + " and " + other->second + " both define the macro " + macro
+            + " (index macros are the names in upper case); rename one of them."};
+      // A macro replaces a global of the same spelling everywhere after it.
+      if(const auto g = globals.find(macro); g != globals.end())
+        throw invalid_file{
+            g->second + " has the name of the macro " + macro + " that " + who
+            + " defines; rename one of them."};
+    };
+    add_macro("RAY_TYPE_COUNT", "the number of ray types");
+    add_macro("HIT_GROUP_COUNT", "the number of hit groups");
+    add_macro("MAX_RECURSION_DEPTH", "the recursion depth");
+    for(const auto& r : rt.ray_types)
+      add_macro("RAY_TYPE_" + raytrace_upper(r.name), entry("RAY_TYPES", r.name));
+    for(const auto& m : rt.miss)
+      add_macro("MISS_" + raytrace_upper(m.name), entry("MISS", m.name));
+    for(const auto& g : rt.hit_groups)
+      add_macro("HIT_GROUP_" + raytrace_upper(g.name), entry("HIT_GROUPS", g.name));
+    for(const auto& c : rt.callables)
+      add_macro("CALLABLE_" + raytrace_upper(c.name), entry("CALLABLES", c.name));
+    for(const auto& v : rt.payloads)
+      add_macro("PAYLOAD_" + raytrace_upper(v.name), entry("PAYLOADS", v.name));
+    for(const auto& v : rt.callable_data)
+      add_macro(
+          "CALLABLE_DATA_" + raytrace_upper(v.name), entry("CALLABLE_DATA", v.name));
+  }
+
+  // --- Sections ---
+  const int first_line
+      = 1 + (int)std::count(m_sourceFragment.begin(), m_sourceFragment.begin() + end + 2, '\n');
+  raytrace_sections sections = raytrace_split_sections(
+      std::string_view{m_sourceFragment}.substr(end + 2), first_line);
+
+  rt.stages.clear();
+  rt.groups.clear();
+  std::vector<raytrace_section*> stage_sections;
+
+  // The sections and the stages by kind and name: every hit group looks its
+  // stages up once per ray type.
+  const auto stage_key = [](raytrace_stage_kind kind, const std::string& name) {
+    return std::string{raytrace_stage_keyword(kind)} + ' ' + name;
+  };
+  ossia::string_map<int> section_index, stage_index;
+  section_index.reserve(sections.stages.size());
+  // The first of two sections of the same kind and name is the one compiled.
+  for(std::size_t i = 0; i < sections.stages.size(); i++)
+    section_index.emplace(
+        stage_key(sections.stages[i].kind, sections.stages[i].name), (int)i);
+
+  // The stage of a section, created on first use.
+  const auto stage_of = [&](raytrace_stage_kind kind, const std::string& name,
+                            const std::string& who) -> int {
+    const std::string key = stage_key(kind, name);
+    if(const auto it = stage_index.find(key); it != stage_index.end())
+      return it->second;
+    if(const auto it = section_index.find(key); it != section_index.end())
+    {
+      auto& s = sections.stages[it->second];
+      s.used = true;
+      rt.stages.push_back(raytrace_stage{.kind = kind, .name = name, .line = s.line});
+      stage_sections.push_back(&s);
+      stage_index.emplace(key, (int)rt.stages.size() - 1);
+      return (int)rt.stages.size() - 1;
+    }
+    std::string msg = who + ": there is no \"#pragma stage "
+                      + std::string{raytrace_stage_keyword(kind)};
+    if(kind != raytrace_stage_kind::raygen)
+      msg += " " + name;
+    msg += "\" section in the file.";
+    // The usual slip: the right name under another kind.
+    for(const auto& s : sections.stages)
+      if(s.name == name && s.kind != kind)
+        msg += " (\"" + name + "\" is a " + std::string{raytrace_stage_keyword(s.kind)}
+               + " stage, line " + std::to_string(s.line) + ".)";
+    throw invalid_file{msg};
+  };
+
+  // Group 0: ray generation.
+  {
+    int raygens = 0;
+    std::string raygen_name = "raygen";
+    for(const auto& s : sections.stages)
+      if(s.kind == raytrace_stage_kind::raygen)
+      {
+        raygens++;
+        raygen_name = s.name;
+      }
+    if(raygens > 1)
+      throw invalid_file{
+          "The file has " + std::to_string(raygens)
+          + " \"#pragma stage raygen\" sections; a pipeline has one ray generation "
+            "stage."};
+    const int st
+        = stage_of(raytrace_stage_kind::raygen, raygen_name, "RAW_RAYTRACE_PIPELINE");
+    rt.groups.push_back(
+        raytrace_shader_group{
+            .type = raytrace_shader_group::general, .general_stage = st});
+  }
+
+  // Miss groups.
+  rt.miss_group_offset = (int)rt.groups.size();
+  for(const auto& m : rt.miss)
+  {
+    const std::string who = "MISS \"" + m.name + "\"";
+    const int st = stage_of(raytrace_stage_kind::miss, m.name, who);
+    rt.stages[st].payload
+        = resolve_variable(rt.payloads, m.variable, who, "PAYLOAD", "PAYLOADS");
+    if(rt.stages[st].payload < 0)
+      throw invalid_file{
+          who + ": a miss stage receives a payload; declare it in PAYLOADS."};
+    rt.groups.push_back(
+        raytrace_shader_group{
+            .type = raytrace_shader_group::general, .general_stage = st});
+  }
+
+  // Hit groups: one shader group per (hit group, ray type).
+  rt.hit_group_offset = (int)rt.groups.size();
+  {
+    // Who first used a hit stage, to explain a conflict.
+    struct usage
+    {
+      std::string group;
+      int ray_type{-1};
+      bool procedural{};
+      int hit_attribute{-1};
+    };
+    std::vector<std::optional<usage>> first_use;
+
+    for(const auto& g : rt.hit_groups)
+    {
+      const std::string who = "HIT_GROUPS \"" + g.name + "\"";
+      for(const auto& ov : g.rays)
+        if(find_ray_type(ov.ray_type) < 0)
+        {
+          std::string known;
+          for(const auto& r : rt.ray_types)
+            known += (known.empty() ? "\"" : ", \"") + r.name + "\"";
+          throw invalid_file{
+              who + ": RAYS \"" + ov.ray_type + "\" is not a ray type (" + known + ")."};
+        }
+
+      int hit_attribute = -1;
+      if(g.procedural())
+      {
+        hit_attribute = resolve_variable(
+            rt.hit_attributes, g.hit_attribute, who, "HIT_ATTRIBUTE", "HIT_ATTRIBUTES");
+      }
+      else if(!g.hit_attribute.empty())
+      {
+        throw invalid_file{
+            who + ": HIT_ATTRIBUTE is what an INTERSECTION stage reports. A "
+                  "triangle hit group has none to declare: its hit stages read "
+                  "BARYCENTRIC."};
+      }
+
+      int intersection = -1;
+      if(g.procedural())
+      {
+        intersection = stage_of(raytrace_stage_kind::intersection, g.intersection, who);
+        if(first_use.size() < rt.stages.size())
+          first_use.resize(rt.stages.size());
+        auto& st = rt.stages[intersection];
+        if(first_use[intersection] && first_use[intersection]->hit_attribute != hit_attribute)
+          throw invalid_file{
+              who + ": intersection stage \"" + g.intersection
+              + "\" reports another HIT_ATTRIBUTE in hit group \""
+              + first_use[intersection]->group + "\". A stage has one hit attribute."};
+        first_use[intersection] = usage{g.name, -1, true, hit_attribute};
+        st.procedural = true;
+        st.hit_attribute = hit_attribute;
+      }
+
+      for(int r = 0; r < R; r++)
+      {
+        const std::string* chit = &g.closest_hit;
+        const std::string* ahit = &g.any_hit;
+        for(const auto& ov : g.rays)
+          if(ov.ray_type == rt.ray_types[r].name)
+          {
+            chit = &ov.closest_hit;
+            ahit = &ov.any_hit;
+          }
+
+        raytrace_shader_group sg;
+        sg.type = g.procedural() ? raytrace_shader_group::procedural_hit
+                                 : raytrace_shader_group::triangles_hit;
+        sg.intersection = intersection;
+
+        const auto use = [&](raytrace_stage_kind kind, const std::string& name) -> int {
+          if(name.empty())
+            return -1;
+          const int idx = stage_of(kind, name, who);
+          if(first_use.size() < rt.stages.size())
+            first_use.resize(rt.stages.size());
+          auto& st = rt.stages[idx];
+          const std::string what
+              = std::string{raytrace_stage_keyword(kind)} + " stage \"" + name + "\"";
+          const int payload = rt.ray_types[r].payload;
+          if(payload < 0 && rt.payloads.empty())
+            throw invalid_file{
+                who + ": " + what
+                + " receives the payload of its ray type; declare it in PAYLOADS."};
+          if(payload < 0)
+            throw invalid_file{
+                who + ": " + what + " receives the payload of ray type \""
+                + rt.ray_types[r].name + "\", and PAYLOADS declares "
+                + std::to_string(rt.payloads.size()) + " entries (" + names_of(rt.payloads)
+                + "); say which one with \"RAY_TYPES\": [ { \"NAME\": \""
+                + rt.ray_types[r].name + "\", \"PAYLOAD\": ... } ]."};
+          if(auto& fu = first_use[idx])
+          {
+            if(st.payload != payload)
+              throw invalid_file{
+                  who + ": " + what + " would receive payload \""
+                  + rt.payloads[payload].name + "\" for ray type \""
+                  + rt.ray_types[r].name + "\" and payload \""
+                  + rt.payloads[st.payload].name + "\" for ray type \""
+                  + rt.ray_types[fu->ray_type].name + "\" (hit group \"" + fu->group
+                  + "\"). A stage receives one payload: give \"" + rt.ray_types[r].name
+                  + "\" its own stage in RAYS, or {} for none."};
+            if(fu->procedural != g.procedural())
+              throw invalid_file{
+                  who + ": " + what + " is also used by hit group \"" + fu->group
+                  + "\", and only one of the two has an INTERSECTION stage. Triangle "
+                    "and procedural hits have different hit attributes: write one "
+                    "stage for each."};
+            if(fu->hit_attribute != hit_attribute)
+              throw invalid_file{
+                  who + ": " + what + " is also used by hit group \"" + fu->group
+                  + "\" with another HIT_ATTRIBUTE. A stage has one hit attribute."};
+          }
+          else
+          {
+            fu = usage{g.name, r, g.procedural(), hit_attribute};
+            st.payload = payload;
+            st.procedural = g.procedural();
+            st.hit_attribute = hit_attribute;
+          }
+          return idx;
+        };
+        sg.closest_hit = use(raytrace_stage_kind::closest_hit, *chit);
+        sg.any_hit = use(raytrace_stage_kind::any_hit, *ahit);
+        rt.groups.push_back(sg);
+      }
+    }
+  }
+
+  // Callable groups.
+  rt.callable_group_offset = (int)rt.groups.size();
+  for(const auto& c : rt.callables)
+  {
+    const std::string who = "CALLABLES \"" + c.name + "\"";
+    const int st = stage_of(raytrace_stage_kind::callable, c.name, who);
+    rt.stages[st].callable_data = resolve_variable(
+        rt.callable_data, c.variable, who, "DATA", "CALLABLE_DATA");
+    if(rt.stages[st].callable_data < 0)
+      throw invalid_file{
+          who + ": a callable stage receives callable data; declare it in "
+                "CALLABLE_DATA."};
+    rt.groups.push_back(
+        raytrace_shader_group{
+            .type = raytrace_shader_group::general, .general_stage = st});
+  }
+
+  // A traced ray that hits nothing runs the miss stage at its missIndex:
+  // without MISS the shader binding table has no record there to run.
+  if(rt.miss.empty())
+  {
+    const auto no_miss = [](const std::string& where, int line) {
+      return invalid_file{
+          where + " traces rays (line " + std::to_string(line)
+          + ") and MISS is empty: a ray that hits nothing runs the miss stage "
+            "named by its missIndex. Declare one, \"MISS\": [ \"sky\" ], with its "
+            "\"#pragma stage miss sky\" section."};
+    };
+    if(sections.common_trace_line > 0)
+      throw no_miss(
+          "The code before the first \"#pragma stage\"", sections.common_trace_line);
+    for(const auto& s : sections.stages)
+      if(s.used && s.trace_line > 0)
+        throw no_miss(
+            "Stage \"" + std::string{raytrace_stage_keyword(s.kind)} + " " + s.name
+                + "\"",
+            s.trace_line);
+  }
+
+  for(const auto& s : sections.stages)
+    if(!s.used)
+      d.warnings.push_back(
+          "stage \"" + std::string{raytrace_stage_keyword(s.kind)} + " " + s.name
+          + "\" (line " + std::to_string(s.line)
+          + ") is not referenced by MISS, HIT_GROUPS or CALLABLES and is not compiled");
+
+  // --- Generated code ---
+
+  // What every stage declares, in the binding order of raw raster.
+  std::string resources;
+  {
+    auto shared = isf_emit_raw_pipeline_resources(d, raytrace_visibility);
+    resources = std::move(shared.glsl);
+
+    int binding = shared.next_binding;
+    rt.first_binding = binding;
+    for(auto& as : rt.acceleration_structures)
+    {
+      as.binding = binding++;
+      resources += fmt::format(
+          "layout(binding = {}) uniform accelerationStructureEXT {};\n", as.binding,
+          as.name);
+    }
+
+    rt.output_bindings.clear();
+    for(const auto& out : d.outputs)
+    {
+      const char* shape = "image2D";
+      if(out.is_cubemap)
+        shape = "imageCube";
+      else if(out.depth > 1)
+        shape = "image3D";
+      else if(out.layers > 1)
+        shape = "image2DArray";
+
+      // Without FORMAT the engine picks the texture format, and GLSL only
+      // lets a storage image go without a format qualifier when it is
+      // write-only.
+      if(out.format.empty())
+        resources += fmt::format(
+            "layout(binding = {}) uniform writeonly {} {};\n", binding, shape, out.name);
+      else
+        resources += fmt::format(
+            "layout(binding = {}, {}) uniform {}{} {};\n", binding, out.format,
+            isf_glsl_type_prefix(out.format), shape, out.name);
+      rt.output_bindings.push_back(binding++);
+    }
+
+    resources += "#define VIEW_INDEX 0\n";
+    if(m_injected_camera_aux)
+      resources += isf_camera_accessors;
+    resources += GLSL45.computeImageMacros;
+
+    // Index constants.
+    resources += "\n";
+    for(int i = 0; i < R; i++)
+      resources += fmt::format(
+          "#define RAY_TYPE_{} {}\n", raytrace_upper(rt.ray_types[i].name), i);
+    resources += fmt::format("#define RAY_TYPE_COUNT {}\n", R);
+    for(std::size_t i = 0; i < rt.miss.size(); i++)
+      resources += fmt::format("#define MISS_{} {}\n", raytrace_upper(rt.miss[i].name), i);
+    for(std::size_t i = 0; i < rt.hit_groups.size(); i++)
+      resources += fmt::format(
+          "#define HIT_GROUP_{} {}\n", raytrace_upper(rt.hit_groups[i].name), i);
+    resources += fmt::format("#define HIT_GROUP_COUNT {}\n", rt.hit_groups.size());
+    for(std::size_t i = 0; i < rt.callables.size(); i++)
+      resources += fmt::format(
+          "#define CALLABLE_{} {}\n", raytrace_upper(rt.callables[i].name), i);
+    for(std::size_t i = 0; i < rt.payloads.size(); i++)
+      resources += fmt::format(
+          "#define PAYLOAD_{} {}\n", raytrace_upper(rt.payloads[i].name), i);
+    for(std::size_t i = 0; i < rt.callable_data.size(); i++)
+      resources += fmt::format(
+          "#define CALLABLE_DATA_{} {}\n", raytrace_upper(rt.callable_data[i].name), i);
+    // What the header asks for, or the device's limit when that is lower:
+    // the pipeline is created with the lower of the two (rtRecursionDepth),
+    // and a stage that bounds its traceRayEXT nesting with this must not go
+    // past what the pipeline allows.
+    resources += fmt::format(
+        "#define MAX_RECURSION_DEPTH {0}\n"
+        "#if defined(ISF_RT_MAX_RECURSION_DEPTH) && ISF_RT_MAX_RECURSION_DEPTH < {0}\n"
+        "#undef MAX_RECURSION_DEPTH\n"
+        "#define MAX_RECURSION_DEPTH ISF_RT_MAX_RECURSION_DEPTH\n"
+        "#endif\n",
+        rt.max_recursion_depth);
+  }
+
+  // SCENE_GEOMETRY: the helpers every stage gets, and the entry of
+  // scene_materials for a hit when the shader declares that.
+  std::string scene_common, scene_hit;
+  if(d.scene_geometry)
+  {
+    scene_common = isf_scene_geometry_common;
+    scene_hit = isf_scene_geometry_hit;
+    {
+      // per_draws is the shader's own when it declares it: the transform of
+      // a draw is the `model` of whichever array its layout has.
+      std::string field = "data";
+      for(const auto& aux : d.auxiliary)
+        if(aux.name == "per_draws")
+          for(const auto& f : aux.layout)
+            if(f.type.ends_with("[]"))
+              field = f.name;
+      static constexpr std::string_view token = "@PER_DRAWS_FIELD@";
+      // The search goes on after what was put in: a field name may hold
+      // the token itself.
+      for(auto at = scene_common.find(token); at != std::string::npos;
+          at = scene_common.find(token, at + field.size()))
+        scene_common.replace(at, token.size(), field);
+    }
+    if(const std::string field = isf_scene_material_field(d); !field.empty())
+    {
+      scene_common += "Material isf_rq_material(rayQueryEXT q)\n{\n  return scene_materials."
+                      + field + "[isf_rq_material_index(q)];\n}\n";
+      scene_hit += "Material isf_hit_material()\n{\n  return scene_materials." + field
+                   + "[isf_hit_material_index()];\n}\n";
+    }
+    if(d.scene_emitters)
+    {
+      // per_draws is the shader's own when it declares it: the transform of
+      // a draw is the `model` of whichever array its layout has.
+      std::string field = "data";
+      for(const auto& aux : d.auxiliary)
+        if(aux.name == "per_draws")
+          for(const auto& f : aux.layout)
+            if(f.type.ends_with("[]"))
+              field = f.name;
+      std::string common = isf_scene_emitters_common;
+      static constexpr std::string_view token = "@PER_DRAWS_FIELD@";
+      for(auto at = common.find(token); at != std::string::npos;
+          at = common.find(token, at + field.size()))
+        common.replace(at, token.size(), field);
+      scene_common += common;
+      scene_hit += isf_scene_emitters_hit;
+    }
+  }
+
+  std::string head = GLSL45.versionPrelude;
+  head += "#extension GL_EXT_ray_tracing : require\n"
+          "#extension GL_EXT_ray_query : require\n"
+          "#extension GL_EXT_ray_tracing_position_fetch : require\n"
+          "#extension GL_EXT_nonuniform_qualifier : require\n"
+          "#extension GL_EXT_scalar_block_layout : require\n"
+          "#extension GL_EXT_buffer_reference : require\n"
+          "#if defined(ISF_RT_INVOCATION_REORDER)\n"
+          "#extension GL_EXT_shader_invocation_reorder : require\n"
+          "#endif\n"
+          "#if defined(ISF_RT_OPACITY_MICROMAP)\n"
+          "#extension GL_EXT_opacity_micromap : require\n"
+          "#endif\n";
+  head += isf_emit_user_extensions(d.extensions, head);
+  // The prelude's macros branch on the target language; these stages only
+  // ever become SPIR-V.
+  head += "#ifndef QSHADER_SPIRV\n#define QSHADER_SPIRV 1\n#endif\n"
+          "#define ISF_RAYTRACE 1\n";
+  // ACCUMULATION_INDEX: the number of frames the node traced since what the
+  // picture depends on last changed, 0 in the frame of the change. A trace
+  // has no work groups, so the node sends it in the first of the process
+  // block's work group counts. Declared only for a shader that names it
+  // (anywhere, a comment included): the stages of the others stay what they
+  // were, and so does their precompiled SPIR-V.
+  {
+    const auto names = [](std::string_view code) {
+      static constexpr std::string_view needle = "ACCUMULATION_INDEX";
+      const auto ident = [](char c) { return std::isalnum((unsigned char)c) || c == '_'; };
+      for(auto p = code.find(needle); p != std::string_view::npos;
+          p = code.find(needle, p + 1))
+      {
+        const auto after = p + needle.size();
+        if((p == 0 || !ident(code[p - 1])) && (after >= code.size() || !ident(code[after])))
+          return true;
+      }
+      return false;
+    };
+    bool used = names(sections.common);
+    for(const auto* s : stage_sections)
+      used = used || (s && names(s->code));
+    if(used)
+      head += "#define ACCUMULATION_INDEX int(isf_process_uniforms.NUMWORKGROUPS_.x)\n";
+  }
+  // ISF_RT_HIT_STAGES, ISF_RT_HIT_STAGE_SHARE: how many distinct closest-hit
+  // stages the instances of the traced structure run, and the fraction of the
+  // instances that run the most used one: what a shader that can sort its
+  // rays by stage (ISF_RT_INVOCATION_REORDER) decides with whether the sort
+  // can pay. Sent like ACCUMULATION_INDEX, in the two other work group
+  // counts (the share as the bits of a float), and declared only for a
+  // shader that names them.
+  {
+    const auto names = [&](std::string_view needle) {
+      const auto ident = [](char c) { return std::isalnum((unsigned char)c) || c == '_'; };
+      const auto in = [&](std::string_view code) {
+        for(auto p = code.find(needle); p != std::string_view::npos;
+            p = code.find(needle, p + 1))
+        {
+          const auto after = p + needle.size();
+          if((p == 0 || !ident(code[p - 1])) && (after >= code.size() || !ident(code[after])))
+            return true;
+        }
+        return false;
+      };
+      bool used = in(sections.common);
+      for(const auto* s : stage_sections)
+        used = used || (s && in(s->code));
+      return used;
+    };
+    if(names("ISF_RT_HIT_STAGES"))
+      head += "#define ISF_RT_HIT_STAGES int(isf_process_uniforms.NUMWORKGROUPS_.y)\n";
+    if(names("ISF_RT_HIT_STAGE_SHARE"))
+      head += "#define ISF_RT_HIT_STAGE_SHARE "
+              "uintBitsToFloat(uint(isf_process_uniforms.NUMWORKGROUPS_.z))\n";
+  }
+
+  for(std::size_t i = 0; i < rt.stages.size(); i++)
+  {
+    const auto& st = rt.stages[i];
+    const auto kind = st.kind;
+    std::string src = head;
+    src += "#define ISF_STAGE_" + raytrace_upper(std::string{raytrace_stage_keyword(kind)})
+           + " 1\n";
+    src += resources;
+
+    const bool traces = kind == raytrace_stage_kind::raygen
+                        || kind == raytrace_stage_kind::closest_hit
+                        || kind == raytrace_stage_kind::miss;
+    const bool calls = traces || kind == raytrace_stage_kind::callable;
+    const bool hit = kind == raytrace_stage_kind::closest_hit
+                     || kind == raytrace_stage_kind::any_hit;
+
+    if(hit && !st.procedural)
+    {
+      src += "hitAttributeEXT vec2 isf_HitBarycentrics;\n"
+             "#define BARYCENTRIC vec3(1.0 - isf_HitBarycentrics.x - "
+             "isf_HitBarycentrics.y, isf_HitBarycentrics.x, isf_HitBarycentrics.y)\n";
+    }
+    if(hit || kind == raytrace_stage_kind::intersection)
+      src += "#define PRIMITIVE_ID gl_PrimitiveID\n";
+
+    // Before the common code, which may use them. The hit helpers read the
+    // barycentrics and the positions of the triangle that was hit: not for
+    // the stages of a procedural hit group.
+    src += scene_common;
+    if(hit && !st.procedural)
+      src += scene_hit;
+
+    src += sections.common;
+
+    // The payload, hit attribute and callable data variables come after the
+    // common code: their TYPE may be a struct the shader declares there. They
+    // are written on one line, numbered as the stage's #pragma line, so that
+    // a compile error in one of them (an unknown TYPE) is reported on the
+    // stage it belongs to, and the stage's own #line follows.
+    std::string variables;
+
+    // Payloads: the one the stage receives, and in the stages that can trace
+    // the others, to trace with.
+    for(int p = 0; p < (int)rt.payloads.size(); p++)
+    {
+      const auto& v = rt.payloads[p];
+      if(p == st.payload)
+        variables += fmt::format(
+            "layout(location = {}) rayPayloadInEXT {} {}; ", p, v.type, v.name);
+      else if(traces)
+        variables += fmt::format(
+            "layout(location = {}) rayPayloadEXT {} {}; ", p, v.type, v.name);
+    }
+
+    if(calls)
+      for(int c = 0; c < (int)rt.callable_data.size(); c++)
+      {
+        const auto& v = rt.callable_data[c];
+        variables += fmt::format(
+            "layout(location = {}) {} {} {}; ", c,
+            c == st.callable_data ? "callableDataInEXT" : "callableDataEXT", v.type,
+            v.name);
+      }
+
+    if((hit || kind == raytrace_stage_kind::intersection) && st.procedural
+       && st.hit_attribute >= 0)
+    {
+      const auto& v = rt.hit_attributes[st.hit_attribute];
+      variables += fmt::format("hitAttributeEXT {} {}; ", v.type, v.name);
+    }
+
+    if(!variables.empty())
+    {
+      variables.back() = '\n';
+      src += stage_sections[i]->pragma_directive;
+      src += variables;
+    }
+    src += stage_sections[i]->code;
+    m_raytrace_stages.push_back(std::move(src));
+  }
 }
 
 void parser::parse_shadertoy()
@@ -8342,7 +11336,7 @@ void parser::parse_vsa()
 {
   // VSA shaders are vertex shaders, so we process the vertex source
 
-  auto [end, desc] = parse_isf_header(m_sourceVertex);
+  auto [end, desc] = parse_header(m_sourceVertex, header_mode::other);
   default_image_visibility(desc, "fragment");
   m_desc = std::move(desc);
 
@@ -9020,7 +12014,7 @@ void parser::parse_csf()
 {
   using namespace std::literals;
 
-  auto [end, desc] = parse_isf_header(m_sourceFragment);
+  auto [end, desc] = parse_header(m_sourceFragment, header_mode::compute);
   // RESOURCES is the list of a compute shader's controls and resources
   // (shader board C07); INPUTS, its older spelling, is still read.
   default_image_visibility(desc, "compute");
@@ -9132,6 +12126,10 @@ void parser::parse_csf()
   // Add version
   m_fragment += GLSL45.versionPrelude;
   m_fragment += "\n";
+  // A shader that declares an acceleration structure reads it with ray
+  // queries (rayQueryEXT).
+  if(!m_desc.raytrace.acceleration_structures.empty())
+    m_fragment += "#extension GL_EXT_ray_query : require\n";
 
   // User-declared GLSL EXTENSIONS must come right after #version.
   m_fragment += isf_emit_user_extensions(m_desc.extensions, m_fragment);
@@ -9858,6 +12856,17 @@ void parser::parse_csf()
       }
       m_fragment += "\n";
     }
+  }
+
+  // Acceleration structures (top-level AUXILIARY entries of TYPE
+  // acceleration_structure), after every other resource: the renderer binds
+  // them natively, next to the resources it binds through QRhi.
+  for(auto& as : m_desc.raytrace.acceleration_structures)
+  {
+    as.binding = binding++;
+    m_fragment += fmt::format(
+        "layout(binding = {}) uniform accelerationStructureEXT {};\n", as.binding,
+        as.name);
   }
 
   m_fragment += "\n";
