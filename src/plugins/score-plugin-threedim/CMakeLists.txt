@@ -262,6 +262,8 @@ add_library(
   Threedim/VoxelLoader.cpp
   Threedim/GeometryViewer/Executor.hpp
 Threedim/GeometryViewer/Executor.cpp
+Threedim/GeometryViewer/Commands.hpp
+Threedim/GeometryViewer/Commands.cpp
 Threedim/GeometryViewer/Layer.hpp
 Threedim/GeometryViewer/Node.hpp
 Threedim/GeometryViewer/Node.cpp
@@ -321,7 +323,8 @@ configure_file(
 set_property(TARGET score_plugin_threedim PROPERTY SCORE_CUSTOM_PCH 1)
 setup_score_plugin(score_plugin_threedim)
 
-score_generate_command_list_file(score_plugin_threedim "Threedim/RenderPipeline/Process.hpp") 
+score_generate_command_list_file(score_plugin_threedim
+  "Threedim/RenderPipeline/Process.hpp;Threedim/GeometryViewer/Commands.hpp") 
 
 set(_t "${3RDPARTY_FOLDER}")
 score_register_license(fastgltf URL "https://github.com/spnda/fastgltf" FILES "${_t}/fastgltf/LICENSE.md")

@@ -7,7 +7,8 @@
 #include <Process/Monitoring/MonitorLink.hpp>
 #include <Process/ProcessFactory.hpp>
 
-#include <score/command/Dispatchers/MultiOngoingCommandDispatcher.hpp>
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/command/Dispatchers/OngoingCommandDispatcher.hpp>
 
 #include <ossia/network/value/value_conversion.hpp>
 
@@ -27,6 +28,7 @@
 
 #include <score/application/GUIApplicationContext.hpp>
 
+#include <Threedim/GeometryViewer/Commands.hpp>
 #include <Threedim/GeometryViewer/Process.hpp>
 #include <Threedim/GeometryViewer/SceneMonitor.hpp>
 
@@ -47,6 +49,7 @@ public:
   OrbitHandle(const Process::ProcessModel& process, const Process::Context& ctx, QGraphicsItem* parent)
       : QGraphicsItem{parent}
       , m_context{ctx}
+      , m_viewer{static_cast<const Model&>(process)}
       , m_dispatcher{ctx.commandStack}
   {
     auto control = [&](int i) -> Process::ControlInlet* {
@@ -57,7 +60,6 @@ public:
     m_yaw = control(3);
     m_pitch = control(4);
     m_zoom = control(5);
-    m_centre = control(6);
     setAcceptedMouseButtons(Qt::LeftButton);
     setCursor(score::Skin::instance().cursor(Qt::OpenHandCursor));
     setZValue(50.);
@@ -134,20 +136,17 @@ protected:
     ev->accept();
     const QPointF d = ev->scenePos() - ev->buttonDownScenePos(Qt::LeftButton);
     // Half a degree per pixel, both angles wrapping around
-    const double yaw = wrap(m_startYaw - d.x() * 0.5);
-    const double pitch = wrap(m_startPitch + d.y() * 0.5);
-    // One command per control: start over from the values before the drag
-    m_dispatcher.rollback();
-    if(m_yaw)
-      m_dispatcher.submit<Process::SetControlValue>(*m_yaw, float(yaw));
-    if(m_pitch)
-      m_dispatcher.submit<Process::SetControlValue>(*m_pitch, float(pitch));
+    auto view = SetGeometryViewerOrbit::current(m_viewer);
+    view.yaw = float(wrap(m_startYaw - d.x() * 0.5));
+    view.pitch = float(wrap(m_startPitch + d.y() * 0.5));
+    // One command for the drag, which only ever holds where it is now
+    m_dispatcher.submit<SetGeometryViewerOrbit>(m_viewer, view);
   }
 
   void mouseReleaseEvent(QGraphicsSceneMouseEvent* ev) override
   {
     ev->accept();
-    m_dispatcher.commit<Process::SetControlValues>();
+    m_dispatcher.commit();
     setCursor(score::Skin::instance().cursor(Qt::OpenHandCursor));
   }
 
@@ -157,15 +156,9 @@ protected:
     // The second press drags from the view it resets to
     m_startYaw = 35.;
     m_startPitch = 25.;
-    if(m_yaw)
-      m_dispatcher.submit<Process::SetControlValue>(*m_yaw, 35.f);
-    if(m_pitch)
-      m_dispatcher.submit<Process::SetControlValue>(*m_pitch, 25.f);
-    if(m_zoom)
-      m_dispatcher.submit<Process::SetControlValue>(*m_zoom, 1.f);
-    if(m_centre)
-      m_dispatcher.submit<Process::SetControlValue>(*m_centre, ossia::vec3f{});
-    m_dispatcher.commit<Process::SetControlValues>();
+    m_dispatcher.submit<SetGeometryViewerOrbit>(
+        m_viewer, SetGeometryViewerOrbit::View{.yaw = 35.f, .pitch = 25.f});
+    m_dispatcher.commit();
   }
 
   void wheelEvent(QGraphicsSceneWheelEvent* ev) override
@@ -206,8 +199,9 @@ private:
   }
 
   const Process::Context& m_context;
-  MultiOngoingCommandDispatcher m_dispatcher;
-  QPointer<Process::ControlInlet> m_yaw, m_pitch, m_zoom, m_centre;
+  const Model& m_viewer;
+  OngoingCommandDispatcher m_dispatcher;
+  QPointer<Process::ControlInlet> m_yaw, m_pitch, m_zoom;
   double m_startYaw{}, m_startPitch{};
 };
 
