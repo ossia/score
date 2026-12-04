@@ -20,6 +20,13 @@
 
 #include <QDebug>
 
+#include <Protocols/DeviceNodeAccess.hpp>
+
+#include <cerrno>
+#include <cstring>
+#include <stdexcept>
+
+#include <fcntl.h>
 #include <linux/input.h>
 
 #include <wobjectimpl.h>
@@ -39,12 +46,27 @@ public:
       const Protocols::EvdevSpecificSettings& set, ossia::net::network_context_ptr ctx)
       : protocol_base{flags{}}
       , m_context{std::move(ctx)}
-      , m_stream(
-            m_context->context,
-            open(
-                QString("/dev/input/%1").arg(set.handler).toStdString().c_str(),
-                O_RDONLY | O_NONBLOCK))
+      , m_stream(m_context->context, open_device(set))
   {
+  }
+
+  //! The descriptor of the device, where it is now; throws with the reason
+  //! when it cannot be had.
+  static int open_device(const Protocols::EvdevSpecificSettings& set)
+  {
+    const QString path
+        = QStringLiteral("/dev/input/%1").arg(Protocols::currentEvdevHandler(set));
+    const int fd = ::open(path.toLocal8Bit().constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if(fd >= 0)
+      return fd;
+
+    const int err = errno;
+    if(const QString why = Protocols::deviceNodeAccessProblem(path); !why.isEmpty())
+      throw std::runtime_error(why.toStdString());
+    throw std::runtime_error(
+        QStringLiteral("%1: %2")
+            .arg(path, QString::fromLocal8Bit(std::strerror(err)))
+            .toStdString());
   }
 
   ~evdev_protocol() { m_stream.close(); }
@@ -395,13 +417,13 @@ bool EvdevDevice::reconnect()
     }
     deviceChanged(nullptr, m_dev.get());
   }
-  catch(const std::runtime_error& e)
+  catch(const std::exception& e)
   {
-    qDebug() << "Evdev error: " << e.what();
+    qWarning().noquote() << "Evdev: cannot open" << settings().name << "-" << e.what();
   }
   catch(...)
   {
-    qDebug() << "Evdev error";
+    qWarning() << "Evdev: cannot open" << settings().name;
   }
 
   return connected();

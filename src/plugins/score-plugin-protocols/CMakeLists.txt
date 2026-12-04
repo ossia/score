@@ -198,6 +198,7 @@ set(JOYSTICK_SRCS
 )
 
 set(HID_HDRS
+  "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/DeviceNodeAccess.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/HID/HIDDevice.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/HID/HIDProtocolFactory.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/HID/HIDProtocolSettingsWidget.hpp"

@@ -1996,6 +1996,13 @@ if(TARGET score_plugin_avnd AND TARGET score_plugin_engine)
     endif()
   endif()
 
+  # Why /dev/input and /dev/hidraw nodes cannot be opened, in words.
+  if(TARGET score_plugin_protocols AND UNIX AND NOT APPLE)
+    score_add_test(test_unit_device_node_access
+      SOURCES DeviceNodeAccessTest.cpp
+      PLUGINS score_plugin_protocols)
+  endif()
+
   # Control to CV and CV to control through the binding: timestamps, channel
   # counts, smoothing, measures and intervals.
   score_add_test(test_unit_avnd_cv_control
