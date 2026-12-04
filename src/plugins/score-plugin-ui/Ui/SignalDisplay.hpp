@@ -72,6 +72,123 @@ struct ArrayFrame
   std::array<float, max_array> v{};
 };
 
+//! A polyline through points given left to right, which keeps of the points
+//! falling on one pixel column its first, lowest, highest and last: what a
+//! line through all of them would cover, in at most four points per column.
+struct ColumnPolyline
+{
+  QPolygonF& out;
+
+  explicit ColumnPolyline(QPolygonF& polygon) noexcept
+      : out{polygon}
+  {
+  }
+
+  void add(double x, double y)
+  {
+    const double c = std::floor(x);
+    if(m_count > 0 && c != m_column)
+      flush();
+    if(m_count == 0)
+    {
+      m_column = c;
+      m_first = m_last = QPointF{x, y};
+      m_lo = m_hi = y;
+    }
+    else
+    {
+      m_last = QPointF{x, y};
+      m_lo = std::min(m_lo, y);
+      m_hi = std::max(m_hi, y);
+    }
+    m_count++;
+  }
+
+  void flush()
+  {
+    if(m_count == 0)
+      return;
+    out << m_first;
+    if(m_count > 2)
+      out << QPointF{m_column + 0.5, m_lo} << QPointF{m_column + 0.5, m_hi};
+    if(m_count > 1)
+      out << m_last;
+    m_count = 0;
+  }
+
+private:
+  double m_column{};
+  int m_count{};
+  QPointF m_first, m_last;
+  double m_lo{}, m_hi{};
+};
+
+//! The same points as an envelope: one vertical span per pixel column, from
+//! the lowest to the highest value in it, joined to the column before. For
+//! many values per pixel, where a line through them is a solid band anyway
+//! and stroking it costs far more than filling it.
+struct ColumnEnvelope
+{
+  QList<QLineF>& out;
+  //! A value is held until the next one, instead of joined to it by a line
+  bool steps{};
+
+  explicit ColumnEnvelope(QList<QLineF>& lines, bool held) noexcept
+      : out{lines}
+      , steps{held}
+  {
+  }
+
+  void add(double x, double y)
+  {
+    const double c = std::floor(x);
+    if(m_any && c == m_column)
+    {
+      m_lo = std::min(m_lo, y);
+      m_hi = std::max(m_hi, y);
+      m_last = y;
+      return;
+    }
+    const bool had = m_any;
+    const double before = m_column, last = m_last;
+    flush();
+    m_any = true;
+    m_column = c;
+    m_lo = m_hi = m_last = y;
+    if(!had)
+      return;
+    if(c > before + 1.)
+    {
+      // Columns without a value in between
+      const double from = before + 1., to = steps ? c + 0.5 : x;
+      out << QLineF{from, last, to, steps ? last : y};
+    }
+    if(steps || c == before + 1.)
+    {
+      m_lo = std::min(m_lo, last);
+      m_hi = std::max(m_hi, last);
+    }
+  }
+
+  //! Ends the line: the next point starts another
+  void flush()
+  {
+    if(!m_any)
+      return;
+    // A span of one value still shows
+    out << QLineF{m_column + 0.5, m_lo, m_column + 0.5, std::max(m_hi, m_lo + 1.)};
+    m_any = false;
+  }
+
+private:
+  double m_column{};
+  double m_lo{}, m_hi{}, m_last{};
+  bool m_any{};
+};
+
+//! More values than this for each pixel column are drawn as an envelope
+inline constexpr double envelope_density = 2.;
+
 struct SignalMonitor final : Process::Monitor
 {
   Process::EventRing<Sample, 2048> samples;
@@ -280,9 +397,6 @@ struct Node
 
   struct Layer : public Process::EffectLayerView
   {
-    static constexpr int timestamp_index = 0;
-    static constexpr int first_value_index = 1;
-
   public:
     Scenario::IntervalModel* m_interval{};
     // Absent from processes which have not been reloaded since they were added
@@ -297,8 +411,9 @@ struct Node
     Ui::Monitor::DoubleClick m_doubleClick;
     Process::MonitorLink* m_link{};
 
-    // Timeline mode: [position, values...] per value received
-    std::vector<vec_type> m_values;
+    // Timeline mode: the values received, in the order of their positions;
+    // min and max are indexed by row + 1
+    std::vector<Sample> m_values;
     vec_type min = {0.};
     vec_type max = {1.};
     int num_rows = 0;
@@ -316,6 +431,7 @@ struct Node
     //! Reused by the painting, which would otherwise allocate on every paint
     static constexpr int fade_steps = 16;
     mutable QPolygonF m_polyline;
+    mutable QList<QLineF> m_spans;
     mutable std::array<QList<QLineF>, fade_steps> m_fade;
 
     Layer(
@@ -514,26 +630,21 @@ struct Node
       if(int(max.size()) < N)
         max.resize(N, std::numeric_limits<float>::lowest());
 
-      vec_type vv;
-      vv.resize(N, boost::container::default_init);
-      vv[timestamp_index] = s.position;
       for(int i = 0; i < s.count; i++)
       {
         const float r = s.v[i];
-        vv[i + 1] = r;
         min[i + 1] = std::min(min[i + 1], r);
         max[i + 1] = std::max(max[i + 1], r);
       }
 
       // Handle looping: clear when we jump back in time
-      if(!m_values.empty() && !m_values.back().empty())
-        if(vv[timestamp_index] < m_values.back()[timestamp_index])
-        {
-          m_values.clear();
-          this->num_rows = 0;
-        }
+      if(!m_values.empty() && s.position < m_values.back().position)
+      {
+        m_values.clear();
+        this->num_rows = 0;
+      }
 
-      m_values.push_back(std::move(vv));
+      m_values.push_back(s);
     }
 
     void addRecent(const Sample& s)
@@ -638,39 +749,89 @@ struct Node
       return {lo, hi};
     }
 
-    void draw_row_simple(QPainter* p, qreal w, qreal h, int row_index, auto to_01) const
+    //! The values of the timeline shown between x0 and x1, with one more on
+    //! each side so that the lines reach the edges
+    std::pair<std::size_t, std::size_t> visibleValues(qreal w, qreal x0, qreal x1) const
     {
-      for(int start_idx = 0; start_idx < std::ssize(m_values) - 1; start_idx++)
-      {
-        int end_idx = start_idx + 1;
-
-        const auto* p0 = &m_values[start_idx];
-        const auto& v0 = *p0;
-        const auto N0 = std::ssize(*p0);
-        if(N0 <= row_index)
-          continue;
-        const auto* p1 = &m_values[end_idx];
-        const auto& v1 = *p1;
-        const auto N1 = std::ssize(*p1);
-        if(N1 <= row_index)
-          continue;
-        QPointF start = {v0[timestamp_index] * w, to_01(v0[row_index]) * h};
-        QPointF end = {v1[timestamp_index] * w, to_01(v1[row_index]) * h};
-        p->drawLine(start, end);
-      }
+      const auto before = [](const Sample& s, float pos) { return s.position < pos; };
+      const auto first = std::lower_bound(
+          m_values.begin(), m_values.end(), float((x0 - 1.) / w), before);
+      const auto last = std::lower_bound(
+          first, m_values.end(), float((x1 + 1.) / w), before);
+      const std::size_t i0 = first - m_values.begin(), i1 = last - m_values.begin();
+      return {i0 > 0 ? i0 - 1 : 0, std::min(m_values.size(), i1 + 1)};
     }
 
-    void draw_row_constant(QPainter* p, qreal w, qreal h, int row_index) const
+    //! One line per run of values that have this row, a column of pixels at a
+    //! time: its cost follows the width shown, not the count of values
+    void draw_row_simple(
+        QPainter* p, qreal w, qreal h, int row, std::size_t i0, std::size_t i1,
+        auto to_01) const
     {
-      for(auto& val : m_values)
+      if(i1 <= i0)
+        return;
+      const double shown = (m_values[i1 - 1].position - m_values[i0].position) * w;
+      if(double(i1 - i0) > envelope_density * std::max(1., shown))
       {
-        if(std::ssize(val) > row_index)
+        auto& spans = m_spans;
+        spans.resize(0);
+        ColumnEnvelope columns{spans, false};
+        for(std::size_t i = i0; i < i1; i++)
         {
-          QPointF p0 = {val[timestamp_index] * w, 0.5 * h};
-
-          p->drawPoint(p0);
+          const Sample& s = m_values[i];
+          if(s.count <= row)
+            columns.flush();
+          else
+            columns.add(s.position * w, to_01(s.v[row]) * h);
         }
+        columns.flush();
+        p->setRenderHint(QPainter::Antialiasing, false);
+        p->drawLines(spans);
+        p->setRenderHint(QPainter::Antialiasing, true);
+        return;
       }
+
+      auto& line = m_polyline;
+      line.resize(0);
+      ColumnPolyline columns{line};
+      const auto stroke = [&] {
+        columns.flush();
+        if(line.size() > 1)
+          p->drawPolyline(line);
+        line.resize(0);
+      };
+      for(std::size_t i = i0; i < i1; i++)
+      {
+        const Sample& s = m_values[i];
+        if(s.count <= row)
+        {
+          stroke();
+          continue;
+        }
+        columns.add(s.position * w, to_01(s.v[row]) * h);
+      }
+      stroke();
+    }
+
+    void draw_row_constant(
+        QPainter* p, qreal w, qreal h, int row, std::size_t i0, std::size_t i1) const
+    {
+      auto& points = m_polyline;
+      points.resize(0);
+      double column = -1.;
+      for(std::size_t i = i0; i < i1; i++)
+      {
+        const Sample& s = m_values[i];
+        if(s.count <= row)
+          continue;
+        // One point per column of pixels
+        const double x = s.position * w;
+        if(std::floor(x) == column)
+          continue;
+        column = std::floor(x);
+        points << QPointF{x, 0.5 * h};
+      }
+      p->drawPoints(points);
     }
 
     void paint_impl(QPainter* p) const override
@@ -718,6 +879,9 @@ struct Node
       // Below the strip of the mode switch, as the other modes
       constexpr double top = 20.;
       const auto h = std::max(0., height() - top) / num_rows;
+      // Only what is exposed: a long timeline is mostly out of the view
+      const QRectF exposed = p->hasClipping() ? p->clipBoundingRect() : QRectF{0., 0., w, 1.};
+      const auto [i0, i1] = visibleValues(w, exposed.left(), exposed.right());
       p->translate(QPointF{0, top});
 
       const bool fixed = fixedRange();
@@ -727,6 +891,11 @@ struct Node
       for(int row = 0; row < num_rows; ++row)
       {
         const int row_index = row + 1;
+        if(this->min[row_index] > this->max[row_index])
+        {
+          p->translate(QPointF{0, h});
+          continue;
+        }
 
         const auto [min, max] = Node::row_range(
             fixed, fixed_min, fixed_max, this->min[row_index], this->max[row_index]);
@@ -735,13 +904,13 @@ struct Node
           p->setClipRect(QRectF{0., 0., w, h});
         if(min != max)
         {
-          draw_row_simple(p, w, h, row_index, [min, max](float v) {
+          draw_row_simple(p, w, h, row, i0, i1, [min, max](float v) {
             return 1.f - (v - min) / (max - min);
           });
         }
         else
         {
-          draw_row_constant(p, w, h, row_index);
+          draw_row_constant(p, w, h, row, i0, i1);
         }
 
         p->translate(QPointF{0, h});
@@ -775,21 +944,56 @@ struct Node
           drawLabel(*p, QRectF(0, r.top(), area.left() - 2, 10), Qt::AlignRight | Qt::AlignTop, QString::number(hi, 'g', 3));
         if(rh >= 40)
           drawLabel(*p, QRectF(0, r.bottom() - 12, area.left() - 2, 10), Qt::AlignRight | Qt::AlignBottom, QString::number(lo, 'g', 3));
+        const auto place = [&](const Sample& s) {
+          return QPointF{
+              r.right() - (now - s.time) / span * r.width(),
+              r.bottom() - std::clamp((s.v[row] - lo) / (hi - lo), 0.f, 1.f) * r.height()};
+        };
+        // A column of pixels at a time: thousands of values come in a second
+        if(double(m_recent.size()) > envelope_density * r.width())
+        {
+          auto& spans = m_spans;
+          spans.resize(0);
+          ColumnEnvelope columns{spans, true};
+          bool any = false;
+          double last_y = 0.;
+          for(const auto& s : m_recent)
+          {
+            if(s.count <= row)
+              continue;
+            const QPointF pt = place(s);
+            columns.add(pt.x(), pt.y());
+            any = true;
+            last_y = pt.y();
+          }
+          if(any)
+            columns.add(r.right(), last_y);
+          columns.flush();
+          p->setPen(QPen(channelColor(row), 1.));
+          p->drawLines(spans);
+          continue;
+        }
+
         auto& line = m_polyline;
         line.resize(0);
+        ColumnPolyline columns{line};
+        bool held = false;
+        double held_y = 0.;
         for(const auto& s : m_recent)
         {
           if(s.count <= row)
             continue;
-          const double x = r.right() - (now - s.time) / span * r.width();
-          const double y = r.bottom() - std::clamp((s.v[row] - lo) / (hi - lo), 0.f, 1.f) * r.height();
+          const QPointF pt = place(s);
           // Held values are steps: a value stays until the next one comes
-          if(!line.isEmpty())
-            line << QPointF{x, line.back().y()};
-          line << QPointF{x, y};
+          if(held)
+            columns.add(pt.x(), held_y);
+          columns.add(pt.x(), pt.y());
+          held = true;
+          held_y = pt.y();
         }
-        if(!line.isEmpty())
-          line << QPointF{r.right(), line.back().y()};
+        if(held)
+          columns.add(r.right(), held_y);
+        columns.flush();
         p->setRenderHint(QPainter::Antialiasing, true);
         p->setPen(QPen(channelColor(row), 1.2));
         p->drawPolyline(line);
