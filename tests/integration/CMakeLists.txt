@@ -787,6 +787,15 @@ if(TARGET score_plugin_ui)
     PLUGINS score_plugin_ui score_plugin_scenario score_lib_process)
 endif()
 
+# The orbit handle of the Geometry viewer: a drag sends only where it is, and
+# is one undo step.
+if(TARGET score_plugin_threedim)
+  score_add_test(test_integration_geometry_viewer_orbit
+    SOURCES GeometryViewerOrbitTest.cpp
+    GUI
+    PLUGINS score_plugin_threedim score_plugin_gfx score_plugin_scenario score_lib_process)
+endif()
+
 # A node dropped on a cable goes in it only if it has no cable yet.
 if(TARGET score_plugin_fx)
   score_add_test(test_integration_node_drop_on_cable
