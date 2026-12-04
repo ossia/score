@@ -1198,6 +1198,14 @@ QPointF newProcessPosition(const IntervalModel& cst) noexcept
   return pos;
 }
 
+QPointF newProcessPositionAround(const IntervalModel& model, QPointF center) noexcept
+{
+  const QPointF desired{
+      center.x() - minimumNodeFootprint.width() / 2.,
+      center.y() - minimumNodeFootprint.height() / 2.};
+  return freeProcessPositionBelow(model, desired, minimumNodeFootprint, nullptr);
+}
+
 QPointF newProcessPositionAfter(
     const IntervalModel& model, const Process::ProcessModel& previous) noexcept
 {

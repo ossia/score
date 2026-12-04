@@ -385,6 +385,12 @@ QPointF freeProcessPositionBelow(
 SCORE_PLUGIN_SCENARIO_EXPORT
 QPointF newProcessPosition(const Scenario::IntervalModel& model) noexcept;
 
+//! Position for a node created around `center`, such as the middle of what a
+//! view shows: centred there, below the nodes that are already in the way.
+SCORE_PLUGIN_SCENARIO_EXPORT
+QPointF newProcessPositionAround(
+    const Scenario::IntervalModel& model, QPointF center) noexcept;
+
 //! Position for a node created right after `previous` in the signal chain.
 SCORE_PLUGIN_SCENARIO_EXPORT
 QPointF newProcessPositionAfter(

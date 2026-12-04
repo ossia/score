@@ -291,6 +291,11 @@ QPointF NodalIntervalView::pastePosition(QPointF scenePos) const
   return m_container->mapFromParent(visibleRect().contains(p) ? p : viewportCenter());
 }
 
+QPointF NodalIntervalView::viewCenter() const
+{
+  return m_container->mapFromParent(viewportCenter());
+}
+
 void NodalIntervalView::pickInitialViewport()
 {
   // First time this canvas is shown. Documents saved before the center was
