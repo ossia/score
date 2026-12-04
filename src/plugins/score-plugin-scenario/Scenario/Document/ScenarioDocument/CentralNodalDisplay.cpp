@@ -66,6 +66,13 @@ void CentralNodalDisplay::init()
   QTimer::singleShot(0, presenter, &NodalIntervalView::recenterRelativeToView);
 }
 
+std::optional<QPointF> CentralNodalDisplay::newNodePosition() const
+{
+  if(!presenter)
+    return std::nullopt;
+  return newProcessPositionAround(parent.displayedInterval(), presenter->viewCenter());
+}
+
 void CentralNodalDisplay::recenter()
 {
   const auto& nodes = presenter->enclosingRect();
@@ -92,7 +99,10 @@ void CentralNodalDisplay::on_addProcessFromLibrary(const Library::ProcessData& d
 
   auto createInParentInterval = [&] {
     Command::Macro m{new Command::DropProcessInIntervalMacro, parent.context()};
-    m.createProcessInNewSlot(parent.displayedInterval(), dat);
+    if(const auto pos = newNodePosition())
+      m.createProcessInNewSlot(parent.displayedInterval(), dat, *pos);
+    else
+      m.createProcessInNewSlot(parent.displayedInterval(), dat);
     m.commit();
   };
 
@@ -157,7 +167,10 @@ void CentralNodalDisplay::on_addPresetFromLibrary(const Process::Preset& dat)
 {
   auto createInParentInterval = [&] {
     Command::Macro m{new Command::DropProcessInIntervalMacro, parent.context()};
-    m.loadProcessFromPreset(parent.displayedInterval(), dat);
+    if(const auto pos = newNodePosition())
+      m.loadProcessFromPreset(parent.displayedInterval(), dat, *pos);
+    else
+      m.loadProcessFromPreset(parent.displayedInterval(), dat);
     m.commit();
   };
 

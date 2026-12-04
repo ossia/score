@@ -721,3 +721,77 @@ TEST_CASE(
     CHECK(shownAfter.contains(drawnAdded));
   });
 }
+
+TEST_CASE(
+    "Double-clicking the library with nothing selected adds where the view is",
+    "[integration][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto panel = ctx.findPanel<Library::ProcessPanel>();
+    if(!panel)
+    {
+      WARN("no library panel: score_plugin_library not loaded");
+      return;
+    }
+
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto& itv = baseInterval(*doc);
+
+    auto presenter
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            *doc);
+    REQUIRE(presenter != nullptr);
+    presenter->setNodalMode(true);
+    spin(50);
+
+    Library::ProcessData dat;
+    static_cast<Process::ProcessData&>(dat) = automationData();
+    auto first = createProcess(*doc, itv, dat, QPointF{400., 400.});
+    REQUIRE(first);
+    spin(200);
+
+    Scenario::NodalIntervalView* nodal{};
+    for(auto item : presenter->view().scene().items())
+      if(auto n = dynamic_cast<Scenario::NodalIntervalView*>(item))
+        nodal = n;
+    REQUIRE(nodal != nullptr);
+
+    // Somewhere else in the canvas, far from the node and from the origin
+    nodal->panBy(QPointF{-2500., -1700.});
+    spin(20);
+    const QPointF center = nodal->viewCenter();
+    REQUIRE(QLineF{center, first->position()}.length() > 1000.);
+
+    const auto added_after = [&](std::size_t before) -> const Process::ProcessModel* {
+      if(itv.processes.size() != before + 1)
+        return nullptr;
+      const Process::ProcessModel* last{};
+      for(const Process::ProcessModel& p : itv.processes)
+        if(!last || p.id().val() > last->id().val())
+          last = &p;
+      return last;
+    };
+
+    doc->context().selectionStack.clear();
+    auto before = itv.processes.size();
+    panel->processWidget().processView().doubleClicked(dat);
+    spin(50);
+    const auto* a = added_after(before);
+    REQUIRE(a != nullptr);
+    // Over the middle of the view, whatever size the node turns out to have
+    CHECK(nodeRect(*a).contains(center));
+    CHECK(QLineF{a->position(), center}.length() < 60.);
+
+    // Another one: still there, next to the first rather than on it
+    doc->context().selectionStack.clear();
+    before = itv.processes.size();
+    panel->processWidget().processView().doubleClicked(dat);
+    spin(50);
+    const auto* b = added_after(before);
+    REQUIRE(b != nullptr);
+    REQUIRE(b != a);
+    CHECK(!nodeRect(*b).intersects(nodeRect(*a)));
+    CHECK(QLineF{nodeRect(*b).center(), center}.length() < 400.);
+  });
+}

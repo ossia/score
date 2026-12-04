@@ -74,6 +74,8 @@ public:
   //! Where to put what is pasted, in nodeContainer() coordinates: at `scenePos`
   //! when it is over the visible part of this item, else in the middle of it.
   QPointF pastePosition(QPointF scenePos) const;
+  //! The middle of what the view shows, in the coordinates of the nodes
+  QPointF viewCenter() const;
   int type() const override { return ItemType::Type::NodalIntervalView; }
 
   //! Asks which process to add, and adds it with its node at `nodePos`
