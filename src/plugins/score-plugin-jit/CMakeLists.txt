@@ -90,6 +90,7 @@ set(HDRS
 
     Bytebeat/Bytebeat.hpp
     Bytebeat/BytebeatCodegen.hpp
+    Expr2/Expr2.hpp
 
     score_plugin_jit.hpp
 )
@@ -104,6 +105,7 @@ set(SRCS
 
     Bytebeat/Bytebeat.cpp
     Bytebeat/BytebeatCodegen.cpp
+    Expr2/Expr2.cpp
 
     score_plugin_jit.cpp
 
