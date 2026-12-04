@@ -177,3 +177,50 @@ TEST_CASE(
   XDestroyWindow(dpy, win);
   XCloseDisplay(dpy);
 }
+
+TEST_CASE(
+    "a capture whose window is destroyed keeps handing out pixels that exist",
+    "[unit][windowcapture]")
+{
+  PrivateXvfb xvfb;
+  if(xvfb.display.empty())
+    SKIP("Xvfb is not available");
+  setenv("DISPLAY", xvfb.display.c_str(), 1);
+  XSetErrorHandler(ignoreXErrors);
+
+  Display* dpy = XOpenDisplay(xvfb.display.c_str());
+  REQUIRE(dpy);
+  const Window root = DefaultRootWindow(dpy);
+  const Window win = XCreateSimpleWindow(dpy, root, 0, 0, 300, 120, 0, 0, 0x336699);
+  XMapWindow(dpy, win);
+  XSync(dpy, false);
+
+  auto backend = createX11Backend();
+  REQUIRE(backend);
+  CaptureTarget target;
+  target.mode = CaptureMode::Window;
+  target.windowId = win;
+  REQUIRE(backend->start(target));
+  REQUIRE(backend->grab().type == CapturedFrame::CPU_BGRA);
+
+  // Resized, then gone before the next capture looks at it
+  XResizeWindow(dpy, win, 200, 100);
+  XDestroyWindow(dpy, win);
+  XSync(dpy, false);
+
+  for(int i = 0; i < 3; i++)
+  {
+    const auto after = backend->grab();
+    if(after.type == CapturedFrame::None)
+      continue;
+    REQUIRE(after.data);
+    REQUIRE(isMapped(after.data, std::size_t(after.stride) * after.height));
+  }
+
+  // A capture started on a window that does not exist fails cleanly
+  backend->stop();
+  CHECK_FALSE(backend->start(target));
+  CHECK(backend->grab().type == CapturedFrame::None);
+
+  XCloseDisplay(dpy);
+}
