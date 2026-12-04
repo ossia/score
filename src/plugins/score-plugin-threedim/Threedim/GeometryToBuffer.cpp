@@ -37,6 +37,7 @@ void ExtractBuffer::init(
   if(mesh.vertices == 0)
   {
     qDebug() << this << "GeometryToBuffer::init - Empty mesh";
+    updateOutput();
     return;
   }
 
@@ -58,11 +59,15 @@ void ExtractBuffer::init(
     {
       qDebug() << this << "GeometryToBuffer::init - Attribute not found:"
                << magic_enum::enum_name(location);
+      updateOutput();
       return;
     }
 
     if(!lookup->buffer || !lookup->buffer->handle)
+    {
+      updateOutput();
       return;
+    }
 
     const bool hasIndexBuffer = mesh.index.buffer >= 0;
     const bool canDirectRef = lookup->canDirectReference() && !hasIndexBuffer;
@@ -159,8 +164,20 @@ void ExtractBuffer::update(
 {
   const auto& mesh = inputs.geometry.mesh;
 
+  // A strategy holds pointers to the producer's buffers, which the producer
+  // frees once it stops publishing them (cable removed, geometry emptied):
+  // when the source cannot be resolved anymore, nothing that refers to it may
+  // stay published on the outlet or bound in a compute pass.
+  const auto drop = [&] {
+    releaseStrategy();
+    updateOutput();
+  };
+
   if(mesh.vertices == 0)
+  {
+    drop();
     return;
+  }
 
   // Check if attribute or pad setting changed - requires full reinit
   const bool attributeChanged = (inputs.attribute.value != m_currentAttribute);
@@ -203,8 +220,11 @@ void ExtractBuffer::update(
               ? findAttribute(mesh, location)
               : findAttribute(mesh, inputs.attribute.value - Attribute::Attribute_0);
 
-    if(!lookup)
+    if(!lookup || !lookup->buffer->handle)
+    {
+      drop();
       return;
+    }
 
     // Check if strategy type needs to change
     const bool hasIndexBuffer = mesh.index.buffer >= 0;
@@ -267,6 +287,11 @@ void ExtractBuffer::update(
           renderer.state, rhi, mesh, mesh.index.buffer, mesh.index.byte_offset,
           index_byte_size);
     }
+    else
+    {
+      drop();
+      return;
+    }
   }
   else if(inputs.attribute.value <= Attribute::Buffer_8)
   {
@@ -290,10 +315,15 @@ void ExtractBuffer::update(
           renderer.state, rhi, mesh, buffer_index, 0,
           mesh.buffers[buffer_index].byte_size);
     }
+    else
+    {
+      drop();
+      return;
+    }
   }
   else
   {
-    m_strategy = std::monostate{};
+    drop();
     return;
   }
 

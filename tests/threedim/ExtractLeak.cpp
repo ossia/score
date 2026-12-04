@@ -44,6 +44,6 @@ TEST_CASE(
       src.find("Release any QRhi resources init() allocated before failing")
       != std::string::npos);
 
-  // And each of those two failure branches actually calls release(renderer).
-  CHECK(count(src, "release(renderer);") >= 2);
+  // And each of those two failure branches actually releases the strategy.
+  CHECK(count(src, "releaseStrategy();") >= 2);
 }
