@@ -44,6 +44,8 @@ exec bwrap \
   --tmpfs /run/user \
   --setenv TMPDIR /tmp \
   --setenv XDG_RUNTIME_DIR /run/user \
+  --unsetenv XDG_CONFIG_HOME \
+  --unsetenv XDG_DATA_HOME \
   --setenv SCORE_TEST_SANDBOXED 1 \
   --die-with-parent \
   -- "$@"
