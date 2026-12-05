@@ -1800,8 +1800,8 @@ score_add_gfx_test(strided_copy GfxStridedCopy.cpp)
 # in an overview the extents of every element.
 if(TARGET score_plugin_ui)
   score_add_gfx_plugin_test(buffer_view_gather
-    SOURCES
-      GfxBufferViewGather.cpp
+    SOURCES GfxBufferViewGather.cpp
+    HIDDEN
       "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-ui/Ui/Monitor/BufferGatherPass.cpp"
     HEADERS_FROM score_plugin_ui)
 endif()
