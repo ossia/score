@@ -3,6 +3,7 @@
 #include "MidiView.hpp"
 
 #include <Midi/MidiBarGrid.hpp>
+#include <Midi/MidiDrop.hpp>
 #include <Midi/MidiStyle.hpp>
 
 #include <score/graphics/GraphicsItem.hpp>
@@ -10,6 +11,7 @@
 #include <QApplication>
 #include <QGraphicsScene>
 #include <QGraphicsSceneContextMenuEvent>
+#include <QGraphicsSceneDragDropEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QKeyEvent>
@@ -437,10 +439,25 @@ void View::keyPressEvent(QKeyEvent* ev)
   ev->accept();
 }
 
+void View::dragEnterEvent(QGraphicsSceneDragDropEvent* event)
+{
+  if(acceptsDrop(*event->mimeData()))
+    event->accept();
+  else
+    Process::LayerView::dragEnterEvent(event);
+}
+
 void View::dropEvent(QGraphicsSceneDragDropEvent* event)
 {
-  dropReceived(event->pos(), *event->mimeData());
-  event->accept();
+  if(acceptsDrop(*event->mimeData()))
+  {
+    dropReceived(event->pos(), *event->mimeData());
+    event->accept();
+  }
+  else
+  {
+    Process::LayerView::dropEvent(event);
+  }
 }
 
 NoteData View::noteAtPos(QPointF point) const
