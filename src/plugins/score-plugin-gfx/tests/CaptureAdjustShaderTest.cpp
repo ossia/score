@@ -14,6 +14,8 @@
 #include <Gfx/Graph/ShaderCache.hpp>
 #include <Gfx/Graph/decoders/CaptureAdjustGLSL.hpp>
 
+#include <score/gfx/OpenGL.hpp>
+
 #include <QGuiApplication>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
@@ -515,6 +517,7 @@ int main(int argc, char** argv)
 {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::setlocale(LC_ALL, "C");
+  score::setupDefaultOpenGLFormat();
   QGuiApplication app{argc, argv};
   return runTests();
 }

@@ -22,6 +22,8 @@
 #include <Gfx/Graph/ShaderCache.hpp>
 #include <Gfx/Graph/decoders/GPUVideoDecoder.hpp>
 
+#include <score/gfx/OpenGL.hpp>
+
 #include <QGuiApplication>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
@@ -360,6 +362,7 @@ int main(int argc, char** argv)
 {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::setlocale(LC_ALL, "C");
+  score::setupDefaultOpenGLFormat();
   QGuiApplication app{argc, argv};
   // After QGuiApplication: it installs the system locale, which would print
   // "13,000" for thirteen point zero and make the centroid unreadable.
