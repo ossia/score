@@ -17,10 +17,11 @@ if(NOT SCORE_GUI_SWEEP_XCB)
   return()
 endif()
 
+# score's VST 2 loader is not exported: built in, as in the scanner
+score_plugin_hidden_sources(_gui_sweep_vst_loader
+  "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-vst/Vst/Loader.cpp")
 score_add_test(test_plugin_gui_sweep_worker
-  # score's VST 2 loader is not exported: built in, as in the scanner
-  SOURCES PluginGuiSweepWorker.cpp
-    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-vst/Vst/Loader.cpp"
+  SOURCES PluginGuiSweepWorker.cpp ${_gui_sweep_vst_loader}
   GUI
   NO_CTEST
   PLUGINS score_plugin_clap score_plugin_vst score_plugin_vst3 score_plugin_lv2

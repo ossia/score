@@ -84,14 +84,16 @@ if(UNIX AND NOT EMSCRIPTEN)
   # Drives a real companion module through score's Bitfocus host; not a ctest
   # entry, see tests/tools/bitfocus/sweep.py. GUI: it boots score_test/App.hpp,
   # which with static plug-ins references every plug-in.
+  score_plugin_hidden_sources(_bitfocus_driver_sources
+    "${BITFOCUS_DIR}/BitfocusContext.cpp"
+    "${BITFOCUS_DIR}/BitfocusContext.unix.cpp"
+    "${BITFOCUS_DIR}/BitfocusProtocol.cpp"
+    "${BITFOCUS_DIR}/BitfocusProtocolSettingsWidget.cpp"
+    "${BITFOCUS_DIR}/BitfocusSpecificSettingsSerialization.cpp")
   score_add_test(bitfocus_module_driver GUI NO_CTEST
     SOURCES
       "${CMAKE_CURRENT_SOURCE_DIR}/BitfocusModuleDriver.cpp"
-      "${BITFOCUS_DIR}/BitfocusContext.cpp"
-      "${BITFOCUS_DIR}/BitfocusContext.unix.cpp"
-      "${BITFOCUS_DIR}/BitfocusProtocol.cpp"
-      "${BITFOCUS_DIR}/BitfocusProtocolSettingsWidget.cpp"
-      "${BITFOCUS_DIR}/BitfocusSpecificSettingsSerialization.cpp"
+      ${_bitfocus_driver_sources}
     PLUGINS score_lib_state score_lib_device score_plugin_deviceexplorer
     LIBS ossia ${QT_PREFIX}::Widgets ${QT_PREFIX}::Qml)
   target_include_directories(bitfocus_module_driver
@@ -103,12 +105,14 @@ endif()
 # The Open Fixture Library reader and the DMX parameters its fixtures become.
 if(OSSIA_PROTOCOL_ARTNET)
   set(ARTNET_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Protocols/Artnet")
+  score_plugin_hidden_sources(_dmx_fixtures_sources
+    "${ARTNET_DIR}/OpenFixtureLibrary.cpp"
+    "${ARTNET_DIR}/DMXFixtureInstantiation.cpp"
+    "${ARTNET_DIR}/ArtnetSpecificSettingsSerialization.cpp")
   score_add_test(test_protocol_dmx_fixtures
     SOURCES
       "${CMAKE_CURRENT_SOURCE_DIR}/DMXFixtureTest.cpp"
-      "${ARTNET_DIR}/OpenFixtureLibrary.cpp"
-      "${ARTNET_DIR}/DMXFixtureInstantiation.cpp"
-      "${ARTNET_DIR}/ArtnetSpecificSettingsSerialization.cpp"
+      ${_dmx_fixtures_sources}
     PLUGINS score_lib_base score_lib_process
     LIBS ossia re2 ${QT_PREFIX}::Core
     APP)
