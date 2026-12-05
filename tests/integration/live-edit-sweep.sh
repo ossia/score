@@ -77,6 +77,24 @@ fi
 
 mkdir -p "$OUT"
 
+# Hermetic config home: pin GraphicsApi=OpenGL (the user's live score.conf may
+# say Vulkan, which cannot present on a virtual X server; QSettings is the only
+# way score picks the API).
+CFGHOME="$OUT/config-home"; mkdir -p "$CFGHOME/ossia"
+python3 - "${XDG_CONFIG_HOME:-$HOME/.config}/ossia/score.conf" "$CFGHOME/ossia/score.conf" <<'EOF'
+import re, sys, pathlib
+src, dst = sys.argv[1], sys.argv[2]
+try: text = pathlib.Path(src).read_text()
+except OSError: text = ""
+if "[score_plugin_gfx]" not in text:
+    text += "\n[score_plugin_gfx]\nGraphicsApi=OpenGL\n"
+elif re.search(r"^GraphicsApi=.*$", text, re.M):
+    text = re.sub(r"^GraphicsApi=.*$", "GraphicsApi=OpenGL", text, flags=re.M)
+else:
+    text = text.replace("[score_plugin_gfx]", "[score_plugin_gfx]\nGraphicsApi=OpenGL")
+pathlib.Path(dst).write_text(text)
+EOF
+
 # scenario -> "<nticks> <require_render> [min_nonblack_coverage]"
 #   min_nonblack_coverage: the fraction of the frame that must not be black.
 #   A passthrough fed by a device fills the viewport, so anything well under 1.0
@@ -189,7 +207,7 @@ run_scenario() { # name nticks
     printf 'var NDI_MACHINE = "%s";\n' "$NDI_MACHINE"
     cat "$DIR/$name.js"; } > "$js"
   rm -f "$OUT/$name-init.score" "$OUT/$name-final.score" "$OUT/$name.png" \
-        "$OUT/$name.profraw" "$log" "${XDG_CONFIG_HOME:-$HOME/.config}/ossia/failsafe.bit"
+        "$OUT/$name.profraw" "$log" "$CFGHOME/ossia/failsafe.bit"
   (
     flock -w 900 9 || { echo 98 > "$OUT/$name.rc"; exit 0; }
     pick_control_ports || { echo 97 > "$OUT/$name.rc"; exit 0; }
@@ -206,7 +224,8 @@ run_scenario() { # name nticks
     # SCORE_SANITIZE_SKIP_CHECKS suppresses the first-run library-download
     # modal. It is a no-op under --no-gui but wedges a real GUI run forever in
     # QDialog::exec(), which reads as a hang rather than as a dialog.
-    env SCORE_AUDIO_BACKEND=dummy SCORE_DISABLE_AUDIOPLUGINS=1 \
+    env XDG_CONFIG_HOME="$CFGHOME" \
+        SCORE_AUDIO_BACKEND=dummy SCORE_DISABLE_AUDIOPLUGINS=1 \
         SCORE_SANITIZE_SKIP_CHECKS=1 \
         SCORE_LOCAL_OSC_PORT="$OSC" SCORE_LOCAL_WS_PORT="$WS" \
         QT_QPA_PLATFORM=xcb \
