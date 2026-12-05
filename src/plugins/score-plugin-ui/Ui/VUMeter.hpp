@@ -450,6 +450,7 @@ private:
 
   StripGeometry strips(const QRectF& area, int nch) const;
   void drawBars(QPainter* p, const QRectF& area) const;
+  void drawRows(QPainter* p, const QRectF& area) const;
   void drawNeedles(QPainter* p, const QRectF& area) const;
   void drawBits(QPainter* p, const QRectF& area) const;
   void drawSurround(QPainter* p, const QRectF& r) const;

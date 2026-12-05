@@ -753,13 +753,16 @@ struct Layer : public Process::EffectLayerView
       const auto rect = boundingRect();
       const double W = rect.width();
       const double H = rect.height();
-      if(W <= left_gutter + 8. || H <= header_height + system_lane_height + 8.)
+      // Without room for them: no pitch names, header nor system lane
+      const auto [area, compact]
+          = Ui::Monitor::viewArea(*this, left_gutter, header_height, 2., system_lane_height);
+      if(area.width() <= 8. || area.height() <= 8.)
         return;
 
-      const double roll_x = left_gutter;
-      const double roll_w = W - left_gutter - 2.;
-      const double roll_y = header_height;
-      const double roll_h = H - header_height - system_lane_height;
+      const double roll_x = area.left();
+      const double roll_w = area.width();
+      const double roll_y = area.top();
+      const double roll_h = area.height();
 
       const double win = window();
       const double t_min = m_now - win;
@@ -801,14 +804,17 @@ struct Layer : public Process::EffectLayerView
       p->save();
       p->setRenderHint(QPainter::Antialiasing, false);
 
-      draw_grid(p, roll_x, roll_w, row_h, lo, hi, to_y);
+      draw_grid(p, roll_x, roll_w, row_h, lo, hi, to_y, !compact);
       if(expression)
         draw_expression(p, row_h, t_min, to_x, to_y);
       else
         draw_notes(p, row_h, t_min, to_x, to_y);
       draw_orphans(p, row_h, t_min, to_x, to_y);
-      draw_system_lane(p, roll_x, H - system_lane_height, roll_w, t_min, to_x);
-      draw_header(p, W);
+      if(!compact)
+      {
+        draw_system_lane(p, roll_x, H - system_lane_height, roll_w, t_min, to_x);
+        draw_header(p, W);
+      }
 
       p->restore();
     }
@@ -816,7 +822,7 @@ struct Layer : public Process::EffectLayerView
   private:
     void draw_grid(
         QPainter* p, double roll_x, double roll_w, double row_h, int lo, int hi,
-        auto to_y) const
+        auto to_y, bool names) const
     {
       QFont f = Ui::Monitor::smallFont();
       p->setFont(f);
@@ -831,6 +837,8 @@ struct Layer : public Process::EffectLayerView
         p->setPen(QColor(72, 72, 80));
         p->drawLine(QPointF(roll_x, line_y), QPointF(roll_x + roll_w, line_y));
 
+        if(!names)
+          continue;
         // Centred on the line itself
         p->setPen(QColor(140, 140, 150));
         constexpr double h = 10.;
@@ -1042,9 +1050,11 @@ struct Layer : public Process::EffectLayerView
       p->setFont(f);
       const QFontMetricsF fm{f};
       const double lh = fm.height();
-      const int lines = int((r.height() - header_height) / lh);
+      const auto [area, compact] = viewArea(*this, 4, header_height, 4, 0);
+      const int lines = int(area.height() / lh);
       const bool hide_clock = boolValue(m_clock_inlet, true);
-      draw_header(p, r.width());
+      if(!compact)
+        draw_header(p, r.width());
       // Newest at the top
       int row = 0;
       for(auto it = m_log.rbegin(); it != m_log.rend() && row < lines; ++it)
@@ -1054,14 +1064,23 @@ struct Layer : public Process::EffectLayerView
           continue;
         if(hide_clock && (e.status == 0xF8 || e.status == 0xFE))
           continue;
-        const double y = header_height + row * lh;
+        const double y = area.top() + row * lh;
+        const double x = area.left();
         const auto type = Ui::Monitor::midiMessageType(e.status, e.d1, e.d2);
+        // Too narrow for the three columns: the message alone
+        if(area.width() < 240.)
+        {
+          p->setPen(e.flags ? QColor(255, 120, 120) : kind_color(type).lighter(130));
+          p->drawText(QRectF(x, y, area.width(), lh), Qt::AlignLeft | Qt::AlignVCenter, it->text);
+          row++;
+          continue;
+        }
         p->setPen(QColor(120, 120, 130));
-        p->drawText(QRectF(4, y, 70, lh), Qt::AlignLeft | Qt::AlignVCenter, it->time);
+        p->drawText(QRectF(x, y, 70, lh), Qt::AlignLeft | Qt::AlignVCenter, it->time);
         p->setPen(e.flags ? QColor(255, 120, 120) : kind_color(type).lighter(130));
-        p->drawText(QRectF(74, y, r.width() - 160, lh), Qt::AlignLeft | Qt::AlignVCenter, it->text);
+        p->drawText(QRectF(x + 70, y, area.width() - 156, lh), Qt::AlignLeft | Qt::AlignVCenter, it->text);
         p->setPen(QColor(110, 110, 120));
-        p->drawText(QRectF(r.width() - 90, y, 86, lh), Qt::AlignRight | Qt::AlignVCenter, it->bytes);
+        p->drawText(QRectF(area.right() - 86, y, 86, lh), Qt::AlignRight | Qt::AlignVCenter, it->bytes);
         row++;
       }
       p->restore();
@@ -1073,7 +1092,9 @@ struct Layer : public Process::EffectLayerView
       const auto r = boundingRect();
       p->save();
       p->fillRect(r, background());
-      draw_header(p, r.width());
+      const auto [area, compact] = viewArea(*this, left_gutter, header_height, 2, 0);
+      if(!compact)
+        draw_header(p, r.width());
       const int filter = channelFilter();
       std::vector<std::pair<int, const Lane*>> shown;
       for(const auto& [key, lane] : m_lanes)
@@ -1085,8 +1106,8 @@ struct Layer : public Process::EffectLayerView
         p->restore();
         return;
       }
-      const double top = header_height, lh = (r.height() - top) / shown.size();
-      const double x0 = left_gutter, w = r.width() - left_gutter - 2;
+      const double top = area.top(), lh = area.height() / shown.size();
+      const double x0 = area.left(), w = area.width();
       const double win = window(), t_min = m_now - win;
       const auto to_x = TimeAxis(m_now, win, x0, w);
       for(std::size_t i = 0; i < shown.size(); i++)
@@ -1097,7 +1118,8 @@ struct Layer : public Process::EffectLayerView
         const QString name = cc == 128 ? QStringLiteral("bend") : cc == 129 ? QStringLiteral("press") : QStringLiteral("cc%1").arg(cc);
         p->setPen(gridColor());
         p->drawLine(row.bottomLeft(), row.bottomRight());
-        drawLabel(*p, QRectF(0, row.top(), x0 - 2, std::min(lh, 22.)), Qt::AlignRight | Qt::AlignVCenter,
+        if(!compact)
+          drawLabel(*p, QRectF(0, row.top(), x0 - 2, std::min(lh, 22.)), Qt::AlignRight | Qt::AlignVCenter,
                   name + (lh >= 20 ? QStringLiteral("\nch%1").arg(chan + 1) : QString{}));
         if(cc == 128)
         {
@@ -1140,11 +1162,13 @@ struct Layer : public Process::EffectLayerView
       const auto r = boundingRect();
       p->save();
       p->fillRect(r, background());
-      draw_header(p, r.width());
+      const auto [area, compact] = viewArea(*this, 2, header_height + 2, 2, 2);
+      if(!compact)
+        draw_header(p, r.width());
       // Sixteen channel lights: bright when a message just came, fading over a second
-      const double top = header_height + 2;
-      const double led_w = (r.width() - 4) / 16.;
-      const double led_h = std::min(18., led_w);
+      const double top = area.top();
+      const double led_w = area.width() / 16.;
+      const double led_h = std::min({18., led_w, compact ? area.height() / 2. : 18.});
       for(int c = 0; c < 16; c++)
       {
         const double age = m_now - m_last_activity[c];
@@ -1155,9 +1179,9 @@ struct Layer : public Process::EffectLayerView
         col = QColor::fromRgbF(
             0.15 + (col.redF() - 0.15) * glow, 0.15 + (col.greenF() - 0.15) * glow,
             0.17 + (col.blueF() - 0.17) * glow);
-        const QRectF led{2 + c * led_w + 1, top, led_w - 2, led_h};
+        const QRectF led{area.left() + c * led_w + 1, top, led_w - 2, led_h};
         p->fillRect(led, col);
-        if(led_w >= 14)
+        if(led_w >= 14 && led_h >= 10)
         {
           p->setPen(glow > 0.5 ? Qt::black : textColor());
           p->setFont(smallFont());
@@ -1165,8 +1189,10 @@ struct Layer : public Process::EffectLayerView
         }
       }
       // Keyboard of the held notes, all channels or the chosen one
-      const QRectF kb{2, top + led_h + 6, r.width() - 4, r.height() - top - led_h - 8};
-      if(kb.height() < 8)
+      const double kb_gap = compact ? 2. : 6.;
+      const QRectF kb{
+          area.left(), top + led_h + kb_gap, area.width(), area.bottom() - top - led_h - kb_gap};
+      if(kb.height() < (compact ? 4 : 8))
       {
         p->restore();
         return;

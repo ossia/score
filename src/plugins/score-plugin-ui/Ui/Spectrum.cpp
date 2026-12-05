@@ -287,7 +287,7 @@ double Layer::levelAt(
 
 QRectF Layer::plotRect() const
 {
-  return boundingRect().adjusted(left_margin, 20, -4, -bottom_margin);
+  return Ui::Monitor::viewArea(*this, left_margin, 20, 4, bottom_margin).rect;
 }
 
 double Layer::xOfFreq(const QRectF& r, double f) const
@@ -381,8 +381,10 @@ void Layer::paintGrid(QPainter* p, const QRectF& r) const
   p->setPen(gridColor());
   for(const auto& t : levels)
     p->drawLine(QPointF{r.left(), yOfDb(r, t.value)}, QPointF{r.right(), yOfDb(r, t.value)});
-  drawXAxisLabels(*p, r, freqs, [&](double f) { return xOfFreq(r, f); });
-  drawYAxisLabels(*p, r, levels, [&](double db) { return yOfDb(r, db); });
+  if(!compactView(*this))
+    drawXAxisLabels(*p, r, freqs, [&](double f) { return xOfFreq(r, f); });
+  if(!compactView(*this))
+    drawYAxisLabels(*p, r, levels, [&](double db) { return yOfDb(r, db); });
 }
 
 void Layer::paintAnalyser(QPainter* p) const
@@ -458,7 +460,8 @@ void Layer::paintRta(QPainter* p) const
   p->setPen(gridColor());
   for(const auto& t : levels)
     p->drawLine(QPointF{r.left(), yOfDb(r, t.value)}, QPointF{r.right(), yOfDb(r, t.value)});
-  drawYAxisLabels(*p, r, levels, [&](double db) { return yOfDb(r, db); });
+  if(!compactView(*this))
+    drawYAxisLabels(*p, r, levels, [&](double db) { return yOfDb(r, db); });
   const int bands = ThirdOctave::count;
   const double bw = r.width() / bands;
   const double tilt_per_oct = display().slope;
@@ -483,7 +486,8 @@ void Layer::paintRta(QPainter* p) const
   std::vector<Tick> names;
   for(int i = 0; i < bands && ThirdOctave::lower(i) <= m_rate / 2; i++)
     names.push_back({double(i), QString::fromLatin1(ThirdOctave::labels[i]), i % 3 == 2});
-  drawXAxisLabels(*p, r, names, [&](double i) { return r.left() + (i + 0.5) * bw; });
+  if(!compactView(*this))
+    drawXAxisLabels(*p, r, names, [&](double i) { return r.left() + (i + 0.5) * bw; });
 }
 
 void Layer::paintSonogram(QPainter* p) const
@@ -506,7 +510,10 @@ void Layer::paintSonogram(QPainter* p) const
   p->setPen(QColor(255, 255, 255, 40));
   for(const auto& t : freqs)
     p->drawLine(QPointF{r.left(), y_of(t.value)}, QPointF{r.left() + 6, y_of(t.value)});
-  drawYAxisLabels(*p, r, freqs, y_of);
+  if(!compactView(*this))
+    drawYAxisLabels(*p, r, freqs, y_of);
+  if(compactView(*this))
+    return;
   // Colour scale along the bottom
   const QRectF bar{r.left(), r.bottom() + 3, std::min(120., r.width()), 6};
   p->drawImage(bar, m_colour_bar);
