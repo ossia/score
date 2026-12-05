@@ -444,9 +444,9 @@ TEST_CASE("step sequencer: mouse gestures on the bars, one undo step each", "[st
         sendMouse(
             v.scene, *item, QEvent::GraphicsSceneMouseMove, {x(0), 2. * height},
             Qt::AltModifier);
-        const auto far = m->steps();
-        CHECK(far != start);
-        for(float f : far)
+        const auto distant = m->steps();
+        CHECK(distant != start);
+        for(float f : distant)
         {
           CHECK(f >= 0.f);
           CHECK(f <= 1.f);
@@ -456,7 +456,7 @@ TEST_CASE("step sequencer: mouse gestures on the bars, one undo step each", "[st
             v.scene, *item, QEvent::GraphicsSceneMouseMove,
             {x(0), std::max(80., height) / 2.}, Qt::AltModifier);
         for(std::size_t i = 0; i < start.size(); i++)
-          CHECK(m->steps()[i] == Catch::Approx((start[i] + far[i]) / 2.f).margin(1e-5));
+          CHECK(m->steps()[i] == Catch::Approx((start[i] + distant[i]) / 2.f).margin(1e-5));
         sendMouse(
             v.scene, *item, QEvent::GraphicsSceneMouseRelease,
             {x(0), std::max(80., height) / 2.}, Qt::AltModifier);
