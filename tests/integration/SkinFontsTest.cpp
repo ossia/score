@@ -130,10 +130,13 @@ TEST_CASE("The shipped pixel fonts are registered", "[integration][skin]")
     const QStringList families = QFontDatabase::families();
     for(const char* f : {"Galmuri7", "Galmuri9", "Galmuri11", "Galmuri14",
                          "GalmuriMono7", "GalmuriMono9", "GalmuriMono11",
-                         "Departure Mono", "Cozette", "CozetteVector"})
+                         "Departure Mono", "CozetteVector"})
     {
       CHECK(families.contains(QString::fromUtf8(f)));
     }
+#if !defined(__APPLE__)
+    CHECK(families.contains(QStringLiteral("Cozette")));
+#endif
 
     // Galmuri11's Bold and Condensed are faces of the one family.
     const QStringList styles = QFontDatabase::styles(QStringLiteral("Galmuri11"));

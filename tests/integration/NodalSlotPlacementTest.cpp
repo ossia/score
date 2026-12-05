@@ -328,6 +328,9 @@ TEST_CASE("The hand cursor shows over a port only, in the document's view", "[in
 // A cable can be dragged from a port's name too, not only from its circle.
 TEST_CASE("Dragging a port's label starts a cable from the port", "[integration][nodal][gui][cable]")
 {
+#if defined(__APPLE__)
+  SKIP("QDrag::exec() returns at once on macOS without a native mouse event");
+#endif
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
     auto doc = score::test::new_document(app);
     REQUIRE(doc);

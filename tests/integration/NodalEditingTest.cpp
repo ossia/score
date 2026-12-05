@@ -337,6 +337,9 @@ TEST_CASE(
     "A cable pulled off its port and let go of away from any port is removed",
     "[integration][nodal][gui][cable]")
 {
+#if defined(__APPLE__)
+  SKIP("QDrag::exec() returns at once on macOS without a native mouse event");
+#endif
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
     TwoNodes t{app};
     auto* src = portItemOf(*t.doc, *t.a->outlets()[0]);
