@@ -310,7 +310,7 @@ struct Node
         QGraphicsItem* parent)
         : Process::EffectLayerView{parent}
     {
-      setAcceptedMouseButtons(Qt::NoButton);
+      setAcceptedMouseButtons(Qt::LeftButton);
 
       Ui::Monitor::showInlet(process, 0, doc, this, this);
 
@@ -394,9 +394,23 @@ struct Node
     void reset()
     {
       values.clear();
-      m_next_seq = 0;
       rebuildText();
     }
+
+    //! A double click forgets the values shown; the other presses go on to
+    //! the node
+    void mousePressEvent(QGraphicsSceneMouseEvent* ev) override
+    {
+      if(!m_doubleClick(*ev))
+      {
+        ev->ignore();
+        return;
+      }
+      ev->accept();
+      reset();
+    }
+
+    Ui::Monitor::DoubleClick m_doubleClick;
 
     void paint_impl(QPainter* p) const override
     {

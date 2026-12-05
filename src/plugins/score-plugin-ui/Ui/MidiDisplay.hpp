@@ -417,14 +417,15 @@ struct Layer : public Process::EffectLayerView
         : Process::EffectLayerView{parent}
         , m_interval{Scenario::closestParentInterval(process.parent())}
     {
-      setAcceptedMouseButtons({});
+      setAcceptedMouseButtons(Qt::LeftButton);
       setToolTip(tr("Green: a note that was played and released.\n"
                     "Amber, running to the right edge: currently held.\n"
                     "Red hatched: held for more than 2s without a note-off.\n"
                     "Orange: a note-on while that note was already held.\n"
                     "Magenta cross: a note-off for a note that was not held.\n"
                     "Bottom lane: non-note messages.\n"
-                    "Right-click to copy the message log."));
+                    "Right-click to copy the message log.\n"
+                    "Double-click to clear."));
 
       Ui::Monitor::showInlet(process, 0, doc, this, this);
 
@@ -490,6 +491,21 @@ struct Layer : public Process::EffectLayerView
                            : ossia::convert<ossia::vec2f>(m_window_inlet->value())[0];
       return std::isfinite(w) && w > 0.05 ? w : 8.;
     }
+
+    //! A double click forgets what is shown; the other presses go on to the
+    //! node
+    void mousePressEvent(QGraphicsSceneMouseEvent* ev) override
+    {
+      if(!m_doubleClick(*ev))
+      {
+        ev->ignore();
+        return;
+      }
+      ev->accept();
+      reset();
+    }
+
+    Ui::Monitor::DoubleClick m_doubleClick;
 
     void reset()
     {

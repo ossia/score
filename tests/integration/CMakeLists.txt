@@ -785,6 +785,13 @@ if(TARGET score_plugin_ui)
     SOURCES SignalDisplayLargeArrayTest.cpp
     GUI
     PLUGINS score_plugin_ui score_plugin_scenario score_lib_process)
+
+  # The views of the monitoring processes: a double click clears them, a drop
+  # on them goes to their node.
+  score_add_test(test_integration_monitor_views
+    SOURCES MonitorViewsTest.cpp
+    GUI
+    PLUGINS score_plugin_ui score_plugin_scenario score_lib_process)
 endif()
 
 # The orbit handle of the Geometry viewer: a drag sends only where it is, and

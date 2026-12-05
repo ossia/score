@@ -137,9 +137,10 @@ void Layer::updateScale()
 
 void Layer::mousePressEvent(QGraphicsSceneMouseEvent* ev)
 {
-  // The clip indicators along the top clear on a click; elsewhere the
-  // click goes to the node, to select or move it
-  if(ev->pos().y() >= header && ev->pos().y() < top_margin)
+  // The clip indicators along the top clear on a click, and on a double click
+  // anywhere; the other presses go to the node, to select or move it
+  const bool twice = m_doubleClick(*ev);
+  if(twice || (ev->pos().y() >= header && ev->pos().y() < top_margin))
   {
     if(auto* m = m_link->monitor_as<MeterMonitor>())
       m->reset_clips.store(true, std::memory_order_relaxed);

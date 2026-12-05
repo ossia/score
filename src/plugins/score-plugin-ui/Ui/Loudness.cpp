@@ -113,9 +113,9 @@ QRectF Layer::resetRect() const
 
 void Layer::mousePressEvent(QGraphicsSceneMouseEvent* ev)
 {
-  // The reset button, or a double click on the histogram
+  // The reset button, or a double click anywhere
   const bool twice = m_doubleClick(*ev);
-  if(!resetRect().contains(ev->pos()) && !(twice && mode() == Mode::Histogram))
+  if(!resetRect().contains(ev->pos()) && !twice)
   {
     // Anywhere else belongs to the node: selecting, moving
     ev->ignore();

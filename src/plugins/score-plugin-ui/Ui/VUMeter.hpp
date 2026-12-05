@@ -7,6 +7,7 @@
 #include <Process/Monitoring/Monitor.hpp>
 
 #include <Ui/Monitor/ChannelLayout.hpp>
+#include <Ui/Monitor/LayerHelpers.hpp>
 #include <Ui/Monitor/Paint.hpp>
 #include <halp/audio.hpp>
 #include <halp/controls.hpp>
@@ -460,6 +461,7 @@ private:
   const Process::ControlInlet* m_layout{};
   Process::MonitorLink* m_link{};
   Frame m_frame;
+  Ui::Monitor::DoubleClick m_doubleClick;
   //! Rebuilt when the mode or the range change
   Scale m_scale;
 };
