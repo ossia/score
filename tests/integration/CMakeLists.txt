@@ -786,6 +786,12 @@ if(TARGET score_plugin_ui)
     GUI
     PLUGINS score_plugin_ui score_plugin_scenario score_lib_process)
 
+  # A trigger that waits for its quantization date blinks with its whole icon.
+  score_add_test(test_integration_trigger_view_waiting
+    SOURCES TriggerViewWaitingTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process)
+
   # The views of the monitoring processes: a double click clears them, a drop
   # on them goes to their node.
   score_add_test(test_integration_monitor_views

@@ -78,10 +78,12 @@ QRectF TriggerView::boundingRect() const
 void TriggerView::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
-  const qreal sz = painter->device()->devicePixelRatioF() * iconSize;
   auto& pixmap = currentPixmap();
   if(&pixmap == &triggerSpriteSheet())
   {
+    // A frame of the sheet, in its own pixels: the sheet may be denser than
+    // the screen it is painted on
+    const qreal sz = pixmap.devicePixelRatio() * iconSize;
     painter->drawPixmap(QPointF{}, pixmap, QRectF{qreal(m_currentFrame), 0, sz, sz});
     nextFrame();
   }
@@ -142,8 +144,7 @@ void TriggerView::nextFrame()
   if(!m_waiting)
     return;
 
-  const double p = triggerImage().devicePixelRatio();
-  const auto sz = p * iconSize;
+  const auto sz = triggerSpriteSheet().devicePixelRatio() * iconSize;
   m_currentFrame += m_frameDirection * sz;
   if(m_currentFrame >= triggerSpriteSheet().width())
   {
