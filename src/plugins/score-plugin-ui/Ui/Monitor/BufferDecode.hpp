@@ -53,9 +53,12 @@ constexpr int componentBytes(ElementType t) noexcept
   }
 }
 
+//! Components an element has at most: a position and a colour
+inline constexpr int max_components = 6;
+
 constexpr int components(const Layout& l) noexcept
 {
-  return std::clamp(l.components, 1, 4);
+  return std::clamp(l.components, 1, max_components);
 }
 
 //! Bytes one element covers

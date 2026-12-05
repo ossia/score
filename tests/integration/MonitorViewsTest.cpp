@@ -29,12 +29,17 @@
 #include <QGraphicsSceneDragDropEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
+#include <QDir>
+#include <QFile>
 #include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMimeData>
 #include <QPainter>
 #include <QThread>
 
 #include <Ui/AudioScope.hpp>
+#include <Ui/BufferView.hpp>
 #include <Ui/Loudness.hpp>
 #include <Ui/MidiDisplay.hpp>
 #include <Ui/SignalDisplay.hpp>
@@ -158,6 +163,27 @@ const QString spectrumUuid = QStringLiteral("277e8d4c-afea-490f-bf45-21ac2180871
 const QString tunerUuid = QStringLiteral("bc22f3ed-7ee8-4de4-80c4-cae2f372b2d7");
 const QString meterUuid = QStringLiteral("0d0a3152-8ee9-4472-8a97-457b8bd6e56a");
 const QString loudnessUuid = QStringLiteral("a39302dc-502f-479a-b849-8eb0ea4cc7e3");
+const QString bufferViewUuid = QStringLiteral("4c1f7a2e-93b8-4d56-a0e1-6b2d8f3c9e14");
+
+//! Elements of six floats: a helix, each point in the colour of where it is
+Ui::BufferView::Frame helix(int count)
+{
+  Ui::BufferView::Frame f;
+  f.layout.type = Ui::BufferView::ElementType::Float;
+  f.layout.components = 6;
+  f.count = f.available = count;
+  f.buffer_bytes = f.read_bytes = int64_t(count) * 24;
+  f.values.reserve(std::size_t(count) * 6);
+  for(int i = 0; i < count; i++)
+  {
+    const float t = float(i) / count;
+    const float a = t * 40.f;
+    const float x = 3.f * std::cos(a), y = 10.f * t - 5.f, z = 3.f * std::sin(a);
+    f.values.insert(
+        f.values.end(), {x, y, z, 0.5f + x / 6.f, t, 0.5f + z / 6.f});
+  }
+  return f;
+}
 
 void pushSignal(Ui::SignalDisplay::SignalMonitor& mon, int components, double time)
 {
@@ -470,6 +496,13 @@ TEST_CASE("Pictures of the monitoring views at the sizes of a node", "[.shots]")
       });
     }
     {
+      auto mon = std::make_shared<Ui::BufferView::BufferMonitor>();
+      shoot(
+          QStringLiteral("buffer"), bufferViewUuid,
+          [&](Shown& s) { s.proc->setMonitor(mon); },
+          [&] { mon->frames.produce(helix(20000)); });
+    }
+    {
       auto mon = std::make_shared<Ui::Loudness::LoudnessMonitor>();
       uint64_t seq = 0;
       shoot(
@@ -488,6 +521,77 @@ TEST_CASE("Pictures of the monitoring views at the sizes of a node", "[.shots]")
           r.histogram[i] = uint32_t(100. * std::exp(-std::pow((i - 90) / 12., 2.)));
         mon->readings.produce(r);
       });
+    }
+  });
+}
+
+// With BUFFER_DUMPS set to a folder of vertex attributes taken from models,
+// each a .json (ctype, components, stride, offset, count) and the .bin of its
+// buffer: pictures of Buffer view showing them as points, in that folder.
+TEST_CASE("Pictures of Buffer view showing the attributes of models", "[.dumps]")
+{
+  const QString dir = qEnvironmentVariable("BUFFER_DUMPS");
+  if(dir.isEmpty())
+    SKIP("BUFFER_DUMPS is not set");
+
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Shown s{*doc, bufferViewUuid};
+    if(!s.proc)
+      SKIP("the ui plug-in is not built");
+    auto mon = std::make_shared<Ui::BufferView::BufferMonitor>();
+    s.proc->setMonitor(mon);
+    s.resize(300., 240.);
+    auto* mode = s.mode();
+    REQUIRE(mode);
+
+    for(const QString& name : QDir{dir}.entryList({QStringLiteral("*.json")}, QDir::Files))
+    {
+      QFile meta{dir + "/" + name};
+      REQUIRE(meta.open(QIODevice::ReadOnly));
+      const auto obj = QJsonDocument::fromJson(meta.readAll()).object();
+      // Buffer view has no 16 bit integers
+      if(obj["ctype"].toInt() != 5126)
+        continue;
+      const QString base = name.chopped(5);
+      QFile bin{dir + "/" + base + ".bin"};
+      REQUIRE(bin.open(QIODevice::ReadOnly));
+      const QByteArray bytes = bin.readAll();
+
+      Ui::BufferView::Frame f;
+      f.layout.type = Ui::BufferView::ElementType::Float;
+      f.layout.components = obj["components"].toInt();
+      f.layout.stride = obj["stride"].toInt();
+      f.layout.offset = obj["offset"].toInt();
+      const int64_t count = obj["count"].toInt();
+      f.values.resize(std::size_t(count) * f.layout.components);
+      f.count = Ui::Monitor::Buffer::decode(
+          f.layout,
+          std::span<const unsigned char>{
+              reinterpret_cast<const unsigned char*>(bytes.constData()),
+              std::size_t(bytes.size())},
+          f.values);
+      REQUIRE(f.count == count);
+      f.available = f.count;
+      f.buffer_bytes = f.read_bytes = bytes.size();
+
+      for(int m = int(Ui::BufferView::Mode::XY); m <= int(Ui::BufferView::Mode::XYZRGB); m++)
+      {
+        mode->setValue(mode->alternatives[m].second);
+        // Until the view shows this buffer
+        for(int k = 0; k < 10; k++)
+        {
+          // The exchange takes what it is given
+          mon->frames.produce(Ui::BufferView::Frame{f});
+          settle(Process::MonitorLink::refreshInterval() + 8);
+        }
+        s.render().save(QStringLiteral("%1/%2_%3.png")
+                            .arg(dir, base)
+                            .arg(QLatin1String(
+                                Ui::BufferView::mode_names[m].data(),
+                                Ui::BufferView::mode_names[m].size())));
+      }
     }
   });
 }
