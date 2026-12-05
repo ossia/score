@@ -50,6 +50,7 @@
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -274,7 +275,7 @@ TEST_CASE(
         itv.start_and_tick();
         ossia::buffer_tick tick{st, *ectx.execGraph, base.baseScenario(), {}};
 
-        const int buffer = st.bufferSize;
+        const int buffer = std::min(st.bufferSize, 256);
         int64_t frames = 0;
         auto run = [&](double seconds) {
           const int64_t n = int64_t(seconds * st.sampleRate);
