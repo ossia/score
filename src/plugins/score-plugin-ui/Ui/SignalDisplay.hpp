@@ -529,9 +529,10 @@ struct Node
       update();
     }
 
-    //! A double click starts the histogram over, and fits the other modes'
-    //! scales to what they show: the Min and Max of a fixed range, as one
-    //! undoable edit, or the range the values span now
+    //! A double click starts the display over: what was received so far is
+    //! forgotten, the components that no longer come with it. A fixed range
+    //! is first fitted to what was shown: its Min and Max, as one undoable
+    //! edit.
     void mousePressEvent(QGraphicsSceneMouseEvent* ev) override
     {
       if(!m_doubleClick(*ev))
@@ -540,16 +541,9 @@ struct Node
         return;
       }
       ev->accept();
-      if(mode() == Mode::Histogram)
+      if(mode() == Mode::Histogram || !fixedRange())
       {
         reset();
-        return;
-      }
-      if(!fixedRange())
-      {
-        fitRanges();
-        m_waterfall = {};
-        update();
         return;
       }
       float lo = std::numeric_limits<float>::max(), hi = std::numeric_limits<float>::lowest();
@@ -570,6 +564,7 @@ struct Node
             hi = std::max(hi, s.v[i]);
           }
       }
+      reset();
       if(lo > hi)
         return;
       if(lo == hi)
