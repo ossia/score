@@ -496,7 +496,9 @@ void main ()
     m_engine->m_quickWindow->setGraphicsDevice(
         QQuickGraphicsDevice::fromRhi(&rhi));
     m_engine->m_quickWindow->setColor(Qt::transparent);
-    m_engine->m_quickRenderControl->initialize();
+    m_sceneGraphReady = m_engine->m_quickRenderControl->initialize();
+    if(!m_sceneGraphReady)
+      qWarning() << "JS::GPUNode: Qt Quick cannot render on this graphics backend";
     // Mark the window as "visible" so QQuickItem::grabToImage() works.
     // The window is driven by QQuickRenderControl (no native OS
     // window) — this only sets the internal flag.
@@ -669,6 +671,9 @@ void main ()
           item->update();
       }
     }
+    if(!m_sceneGraphReady)
+      return;
+
     // 2. Render
     m_window->beforeRendering();
 
@@ -765,6 +770,7 @@ void main ()
     // acquireEngine would return a stale entry with m_quickWindow already set.
     m_window = nullptr;
     m_renderControl = nullptr;
+    m_sceneGraphReady = false;
     if(m_engine)
     {
       m_engine.reset();
@@ -782,6 +788,7 @@ void main ()
 
   QQuickRenderControl* m_renderControl{};
   QQuickWindow* m_window{};
+  bool m_sceneGraphReady{};
 
   ossia::spsc_queue<score::gfx::Message> m_messages;
   std::shared_ptr<GpuNode::Engine> m_engine;
