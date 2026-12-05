@@ -142,6 +142,11 @@ void LayerView::dragEnterEvent(QGraphicsSceneDragDropEvent* event)
     m_dropPresetOverlay = true;
     update();
   }
+  else
+  {
+    // Anything else is for what is under the view: the node, the interval
+    event->ignore();
+  }
 }
 
 void LayerView::dragLeaveEvent(QGraphicsSceneDragDropEvent* event)
@@ -159,6 +164,10 @@ void LayerView::dropEvent(QGraphicsSceneDragDropEvent* event)
     presetDropReceived(event->pos(), *event->mimeData());
     m_dropPresetOverlay = false;
     update();
+  }
+  else
+  {
+    event->ignore();
   }
 }
 
