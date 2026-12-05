@@ -243,7 +243,10 @@ protected:
   //! Top right, on hover: what the scene holds
   void paintOverlay(QPainter* p, const QRectF& image) const override
   {
-    if(!m_counts || !isUnderMouse())
+    if(!isUnderMouse())
+      return;
+    paintCentre(p, image);
+    if(!m_counts)
       return;
     const auto& c = *m_counts;
     auto n = [](uint64_t v, const char* one, const char* many) {
@@ -281,9 +284,62 @@ protected:
   }
 
 private:
+  //! The point the camera orbits around is the middle of the image: a mark
+  //! on it, and where it is in the scene
+  void paintCentre(QPainter* p, const QRectF& image) const
+  {
+    if(image.width() < 40. || image.height() < 40.)
+      return;
+    const QPointF c = image.center();
+    p->setRenderHint(QPainter::Antialiasing, true);
+    for(const auto& [color, width] :
+        {std::pair{QColor(0, 0, 0, 150), 3.}, std::pair{QColor(235, 235, 235, 220), 1.}})
+    {
+      p->setPen(QPen(color, width));
+      p->setBrush(Qt::NoBrush);
+      p->drawEllipse(c, 3., 3.);
+      for(const QPointF d : {QPointF{1., 0.}, QPointF{0., 1.}})
+      {
+        p->drawLine(c + d * 5., c + d * 9.);
+        p->drawLine(c - d * 5., c - d * 9.);
+      }
+    }
+    if(!m_view)
+      return;
+    const auto& v = m_view->centre;
+    QStringList lines{QStringLiteral("%1, %2, %3")
+                          .arg(v[0], 0, 'g', 3)
+                          .arg(v[1], 0, 'g', 3)
+                          .arg(v[2], 0, 'g', 3)};
+    // How large what is shown is: the side of a cell of the plane
+    if(m_view->cell > 0.f)
+      lines << QStringLiteral("grid cell: %1").arg(m_view->cell, 0, 'g', 3);
+    const QFont font = Process::ModeSwitch::font();
+    p->setFont(font);
+    const QFontMetricsF fm{font};
+    double w = 0.;
+    for(const auto& l : lines)
+      w = std::max(w, fm.horizontalAdvance(l));
+    QRectF box{0., 0., w + 6., fm.height() * lines.size() + 2.};
+    box.moveCenter(c + QPointF{0., 12. + box.height() / 2.});
+    p->fillRect(box, QColor(0, 0, 0, 150));
+    p->setPen(QColor(200, 200, 205));
+    for(int i = 0; i < lines.size(); i++)
+      p->drawText(
+          QRectF{box.left(), box.top() + 1. + i * fm.height(), box.width(), fm.height()},
+          Qt::AlignCenter, lines[i]);
+  }
+
   void refresh(Process::Monitor& m)
   {
-    const auto& s = static_cast<SceneMonitor&>(m).latest();
+    auto& monitor = static_cast<SceneMonitor&>(m);
+    if(SceneMonitor::View view; monitor.view.consume(view))
+    {
+      m_view = view;
+      if(isUnderMouse())
+        update();
+    }
+    const auto& s = monitor.latest();
     if(!s)
       return;
     if(!m_counts || *m_counts != s->counts)
@@ -302,6 +358,7 @@ private:
 
   OrbitHandle* m_orbit{};
   std::optional<SceneCounts> m_counts;
+  std::optional<SceneMonitor::View> m_view;
   Process::MonitorLink m_link;
 };
 

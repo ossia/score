@@ -144,12 +144,11 @@ bool GeometryViewerNode::fit()
   const QVector3D mid = (lo + hi) * 0.5f;
   const ossia::vec3f center{mid.x(), mid.y(), mid.z()};
   const float radius = std::max((hi - lo).length() * 0.5f, 1e-4f);
-  if(m_fitted && center == m_fitCenter && radius == m_fitRadius && lo.y() == m_fitFloor)
+  if(m_fitted && center == m_fitCenter && radius == m_fitRadius)
     return false;
   m_fitted = true;
   m_fitCenter = center;
   m_fitRadius = radius;
-  m_fitFloor = lo.y();
   return m_autofit;
 }
 
@@ -233,7 +232,13 @@ void GeometryViewerNode::updateCamera()
   g.plane = m_plane;
   g.axes = m_axes;
   g.spacing = niceStep(radius * 0.5f);
-  g.origin = {target[0], fit ? m_fitFloor : 0.f, target[2]};
+  // The ground of the world, which the axes lie on: under what is looked at,
+  // wherever the geometry is above or below it
+  g.origin = {target[0], 0.f, target[2]};
+
+  if(monitor)
+    monitor->view.produce(SceneMonitor::View{
+        .centre = {target[0], target[1], target[2]}, .cell = m_plane ? g.spacing : 0.f});
 
   materialChange();
 }

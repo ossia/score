@@ -53,6 +53,5 @@ private:
   bool m_fitted{};
   ossia::vec3f m_fitCenter{};
   float m_fitRadius{1.f};
-  float m_fitFloor{};
 };
 }
