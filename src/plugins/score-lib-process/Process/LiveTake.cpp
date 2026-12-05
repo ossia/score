@@ -9,6 +9,7 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
 
+#include <core/document/Document.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <QPainterPath>
 #include <QRectF>
