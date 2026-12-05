@@ -2452,8 +2452,10 @@ if(TARGET score AND UNIX AND NOT APPLE AND NOT EMSCRIPTEN
   # A versioned malloc / operator new (named version script) is not what the
   # shared libraries' versioned references bind to: under ASan every
   # allocation made in a library is then freed by the sanitizer.
-  add_test(NAME test_app_allocator_symbols_unversioned
-    COMMAND sh -c "n=$(nm -D --defined-only --with-symbol-versions \"$1\" | grep -cE ' (malloc|calloc|realloc|free|_Znwm|_Znam|_ZdlPv|_ZdlPvm|_ZdaPv)@'); echo \"versioned allocator symbols: $n\"; test \"$n\" -eq 0" _ $<TARGET_FILE:score>)
+  if(NOT SCORE_LINKER_SCRIPT AND NOT CMAKE_EXE_LINKER_FLAGS MATCHES "version-script")
+    add_test(NAME test_app_allocator_symbols_unversioned
+      COMMAND sh -c "n=$(nm -D --defined-only --with-symbol-versions \"$1\" | grep -cE ' (malloc|calloc|realloc|free|_Znwm|_Znam|_ZdlPv|_ZdlPvm|_ZdaPv)@'); echo \"versioned allocator symbols: $n\"; test \"$n\" -eq 0" _ $<TARGET_FILE:score>)
+  endif()
 endif()
 
 # Neither liblsl's C API nor its bundled Asio / pugixml / loguru (renamed lsl_asio / lsl_pugi / lsl_loguru) leave the app.

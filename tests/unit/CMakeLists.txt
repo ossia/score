@@ -3046,6 +3046,17 @@ if(TARGET score_plugin_jit)
     PLUGINS score_plugin_jit score_plugin_engine score_plugin_scenario score_lib_process)
   target_include_directories(test_unit_bytebeat PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-jit")
+  if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
+    set_target_properties(test_unit_bytebeat PROPERTIES ENABLE_EXPORTS 1)
+    if(SCORE_DEPLOYMENT_BUILD AND TEST test_unit_bytebeat)
+      cmake_path(GET CMAKE_CXX_COMPILER PARENT_PATH _bytebeat_sdk)
+      cmake_path(GET _bytebeat_sdk PARENT_PATH _bytebeat_sdk)
+      if(IS_DIRECTORY "${_bytebeat_sdk}/include/c++")
+        set_property(TEST test_unit_bytebeat APPEND PROPERTY
+          ENVIRONMENT_MODIFICATION "SCORE_JIT_SDK=set:${_bytebeat_sdk}")
+      endif()
+    endif()
+  endif()
 
   # The JIT's resource directory, runtimes, multiarch and build tree arguments
   score_add_test(test_unit_jit_search_paths
@@ -3352,9 +3363,10 @@ foreach(_preset_test
   endif()
 endforeach()
 
-# They change the library's root in the test profile they share: one at a time
+# They change the library's root in the test profile they share, or write
+# files under it: one at a time
 foreach(_t test_unit_locate_file_path test_unit_midi_device_picker test_unit_packagemanager_firstrun
-           test_unit_startscreen_library)
+           test_unit_startscreen_library test_unit_can_enumerator)
   if(TEST ${_t})
     set_property(TEST ${_t} APPEND PROPERTY RESOURCE_LOCK score_library_root)
   endif()
