@@ -228,13 +228,24 @@ TEST_CASE("Libraries the application bundles are not loaded from a package", "[u
     QFile f{path};
     REQUIRE(f.open(QIODevice::WriteOnly));
   };
-  touch(bundled + "/libcudnn_graph.so.9");
-  touch(pkg + "/libcudnn_graph.so.9.27.0");
-  REQUIRE(QFile::link("libcudnn_graph.so.9.27.0", pkg + "/libcudnn_graph.so.9"));
-  touch(pkg + "/libcublas.so.13.4.3");
-  REQUIRE(QFile::link("libcublas.so.13.4.3", pkg + "/libcublas.so.13"));
+#if defined(__APPLE__)
+  const QString cudnn_link = "libcudnn_graph.9.dylib";
+  const QString cudnn_file = "libcudnn_graph.9.27.0.dylib";
+  const QString cublas_link = "libcublas.13.dylib";
+  const QString cublas_file = "libcublas.13.4.3.dylib";
+#else
+  const QString cudnn_link = "libcudnn_graph.so.9";
+  const QString cudnn_file = "libcudnn_graph.so.9.27.0";
+  const QString cublas_link = "libcublas.so.13";
+  const QString cublas_file = "libcublas.so.13.4.3";
+#endif
+  touch(bundled + "/" + cudnn_link);
+  touch(pkg + "/" + cudnn_file);
+  REQUIRE(QFile::link(cudnn_file, pkg + "/" + cudnn_link));
+  touch(pkg + "/" + cublas_file);
+  REQUIRE(QFile::link(cublas_file, pkg + "/" + cublas_link));
 
-  CHECK(supportLibraryFiles({pkg}, bundled) == QStringList{pkg + "/libcublas.so.13.4.3"});
+  CHECK(supportLibraryFiles({pkg}, bundled) == QStringList{pkg + "/" + cublas_file});
   CHECK(supportLibraryFiles({pkg}, tmp.path() + "/nothing").size() == 2);
 }
 #endif

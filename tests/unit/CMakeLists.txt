@@ -1509,6 +1509,9 @@ if(TARGET score_plugin_vst3 AND TARGET score_plugin_clap)
   target_include_directories(test_unit_plugin_path_settings PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-vst3"
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-clap")
+  if(TARGET score_plugin_lv2)
+    target_compile_definitions(test_unit_plugin_path_settings PRIVATE SCORE_TEST_HAS_LV2)
+  endif()
 endif()
 
 # --- beat tracker DSP -------------------------------------------------------
