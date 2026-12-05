@@ -200,7 +200,7 @@ function(setup_score_common_lib_features TheTarget)
   # built or the plug-ins are shared libraries, and empty otherwise.
   # <TARGET>_TEST_EXPORTS mirrors <TARGET>_EXPORTS so that verdigris' E_SIGNAL
   # accepts the test macro too.
-  if(SCORE_TESTING OR NOT SCORE_STATIC_PLUGINS)
+  if(NOT SCORE_STATIC_PLUGINS OR (SCORE_TESTING AND NOT WIN32))
     set(_test_export_value "${Target_upper}_EXPORT")
   else()
     set(_test_export_value "")
