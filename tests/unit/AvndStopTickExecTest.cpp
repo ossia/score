@@ -48,7 +48,7 @@
 
 namespace
 {
-using ChordNode = Nodes::ChordNode::Node;
+using ChordNode = Nodes::Chord::Node;
 const QString chord_uuid = QStringLiteral("F0904279-EA26-48DB-B0DF-F68FE3091DA1");
 using Sustain = mtk::MidiSustain;
 const QString sustain_uuid = QStringLiteral("943f891c-e56f-4e60-a270-3420657fe368");
