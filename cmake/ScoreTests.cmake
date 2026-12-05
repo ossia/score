@@ -256,6 +256,7 @@ function(score_add_test NAME)
   # executable gets -fPIE: clang refuses to reuse a PCH across that difference,
   # so opt the tests out of it (SCORE_PCH builds only).
   set_target_properties(${NAME} PROPERTIES SCORE_CUSTOM_PCH 1)
+  set_target_properties(${NAME} PROPERTIES UNITY_BUILD OFF)
 
   if(ARG_STANDALONE)
     target_include_directories(${NAME} PRIVATE
