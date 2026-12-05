@@ -71,11 +71,12 @@ void push(SignalMonitor& mon, ArrayFrame& frame, int n, double time, double dura
 }
 }
 
-TEST_CASE(
-    "Signal display repaints within a frame when fed large arrays",
-    "[integration][ui][signal_display]")
+namespace
 {
-  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+//! Feeds a minute of lists of `values` values and times every mode
+void repaintsWithinAFrame(int values)
+{
+  score::test::run_in_gui_app([values](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto* proc = score::test::add_process(*doc, signalDisplayUuid, {});
@@ -119,7 +120,7 @@ TEST_CASE(
     for(int i = 0; i < total;)
     {
       for(int k = 0; k < 256 && i < total; k++, i++)
-        push(*monitor, *frame, 1024, i / rate, duration);
+        push(*monitor, *frame, values, i / rate, duration);
       settle(Process::MonitorLink::refreshInterval() + 4);
     }
     settle(100);
@@ -137,7 +138,7 @@ TEST_CASE(
       {
         mode->setValue(m);
         // The modes that take the array as it comes need one more
-        push(*monitor, *frame, 1024, seconds + (extra++) / rate, duration);
+        push(*monitor, *frame, values, seconds + (extra++) / rate, duration);
         settle(60);
 
         std::vector<double> ms;
@@ -158,8 +159,8 @@ TEST_CASE(
         std::sort(ms.begin(), ms.end());
         const double median = ms[ms.size() / 2];
         std::printf(
-            "signal-display paint %4dx%-4d %-10s %8.2f ms\n", size.width(), size.height(),
-            mode_names[m].data(), median);
+            "signal-display paint %4d values %4dx%-4d %-10s %8.2f ms\n", values, size.width(),
+            size.height(), mode_names[m].data(), median);
         std::fflush(stdout);
         INFO("mode " << mode_names[m] << " at " << size.width() << "x" << size.height());
         CHECK(median < 16.);
@@ -169,6 +170,22 @@ TEST_CASE(
     proc->setMonitor({});
     delete presenter;
   });
+}
+}
+
+TEST_CASE(
+    "Signal display repaints within a frame when fed large arrays",
+    "[integration][ui][signal_display]")
+{
+  repaintsWithinAFrame(1024);
+}
+
+// Up to eight curves are antialiased, however many values they hold
+TEST_CASE(
+    "Signal display repaints antialiased curves within a frame",
+    "[integration][ui][signal_display]")
+{
+  repaintsWithinAFrame(8);
 }
 
 TEST_CASE(
