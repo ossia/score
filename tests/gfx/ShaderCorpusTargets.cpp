@@ -263,6 +263,7 @@ const SharedVertex shared_vertex_pairs[] = {
     {"rr-msaa-edge-samples4.fs", "rr-msaa-edge.vs"},
     {"rr-msaa-samples-uniform-s1.fs", "rr-msaa-samples-uniform.vs"},
     {"rr-msaa-samples-uniform-s4.fs", "rr-msaa-samples-uniform.vs"},
+    {"selffb-depth-less.fs", "selffb-depth.vs"},
 };
 
 QString shared_vertex_of(const QString& fsPath)

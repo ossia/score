@@ -42,6 +42,8 @@
 #include <Gfx/Graph/encoders/YUVPlanar.hpp>
 #include <Gfx/Graph/encoders/YUY2.hpp>
 
+#include <score/gfx/OpenGL.hpp>
+
 #include <core/application/MinimalApplication.hpp>
 
 #include <QGuiApplication>
@@ -78,6 +80,7 @@ void ensureApp()
     static int argc = 1;
     static char arg0[] = "EncoderMatrixTest";
     static char* argv[] = {arg0, nullptr};
+    score::setupDefaultOpenGLFormat();
     new score::MinimalGUIApplication(argc, argv, /*show=*/false);
   }
 }

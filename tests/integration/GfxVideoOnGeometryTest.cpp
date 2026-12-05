@@ -42,7 +42,7 @@
 // full-screen triangle syn-geo-producer.cs emits, while the Plane spans [0,1]:
 //
 //     v_uv = position.xy;
-//     gl_Position = vec4(position.xy * 2.0 - 1.0, 0.0, 1.0);
+//     gl_Position = vec4(position.xy * 2.0 - 1.0, 0.5, 1.0);
 //
 // `v_uv = position.xy` is not a re-derivation of the UVs, it is numerically the
 // mesh's own texcoord attribute: for a Z-facing face Primitive.cpp writes
@@ -270,8 +270,10 @@ bool writeClip(const QString& rawPath, const QString& clipPath)
 //! and the ISF vertex preprocessor has never been asked to survive one here.
 constexpr auto kVertexShader = R"GLSL(void main()
 {
+  isf_vertShaderInit();
   v_uv = position.xy;
-  gl_Position = vec4(position.xy * 2.0 - 1.0, 0.0, 1.0);
+  gl_Position = vec4(position.xy * 2.0 - 1.0, 0.5, 1.0);
+  isf_vertShaderFinish();
 }
 )GLSL";
 

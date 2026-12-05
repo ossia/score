@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # CSF / ISF shader render-regression: load every shader tester into its process
-# and render it on BOTH GL backends (llvmpipe and the machine's GPU via X11),
-# recording whether it compiles and renders without crashing.
+# and render it on every backend of the machine (on Linux llvmpipe and the GPU
+# via X11, elsewhere the platform default), recording whether it compiles and
+# renders without crashing.
 #
 #   tests/integration/csf-sweep.sh [corpus-dir]     (run from the build root)
 #
@@ -26,36 +27,63 @@ SECS=1
 command -v xdpyinfo >/dev/null 2>&1 && ! xdpyinfo -display "$DISP" >/dev/null 2>&1 \
   && { echo "SKIP: no X display at $DISP"; exit 77; }
 
+if command -v timeout >/dev/null 2>&1; then
+  with_timeout() { timeout "$@"; }
+elif command -v gtimeout >/dev/null 2>&1; then
+  with_timeout() { gtimeout "$@"; }
+else
+  with_timeout() { perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; }
+fi
+
 run() { # file backend_env...
   local file="$1"; shift
-  env DISPLAY="$DISP" SCORE_AUDIO_BACKEND=dummy SCORE_SANITIZE_SKIP_CHECKS=1 "$@" \
-    timeout 40 "$GALLERY" --shader "$file" --seconds "$SECS" >/dev/null 2>&1
+  with_timeout 40 env DISPLAY="$DISP" SCORE_AUDIO_BACKEND=dummy SCORE_SANITIZE_SKIP_CHECKS=1 "$@" \
+    "$GALLERY" --shader "$file" --seconds "$SECS" >/dev/null 2>&1
 }
 
-mapfile -t FILES < <(find "$CORPUS" -type f \
+FILES=()
+while IFS= read -r f; do FILES+=("$f"); done < <(find "$CORPUS" -type f \
   \( -name '*.fs' -o -name '*.frag' -o -name '*.glsl' \
      -o -name '*.cs' -o -name '*.comp' -o -name '*.csf' \) | sort)
 
 [ "${#FILES[@]}" -gt 0 ] || { echo "SKIP: no shaders found under $CORPUS"; exit 77; }
-echo "Rendering ${#FILES[@]} shaders from $CORPUS on llvmpipe + NVIDIA(X11)..."
+if [ "$(uname -s)" = Linux ]; then
+  SW_NAME=llvmpipe; HW_NAME=nvidia
+  echo "Rendering ${#FILES[@]} shaders from $CORPUS on llvmpipe + NVIDIA(X11)..."
+else
+  SW_NAME=""; HW_NAME=default
+  echo "Rendering ${#FILES[@]} shaders from $CORPUS on the default backend..."
+fi
 # Two separate passes: mixing software (llvmpipe) and the NVIDIA driver on the
 # same X server back-to-back leaves GL state that breaks the next context, so
 # run every file on one backend, then every file on the other.
-declare -A SW HW
-for f in "${FILES[@]}"; do run "$f" LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe; SW["$f"]=$?; done
-for f in "${FILES[@]}"; do run "$f"; HW["$f"]=$?; done
+SW=(); HW=()
+for f in "${FILES[@]}"; do
+  if [ -n "$SW_NAME" ]; then run "$f" LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe; SW+=($?); else SW+=(0); fi
+done
+for f in "${FILES[@]}"; do run "$f"; HW+=($?); done
 
 fail_sw=0; fail_hw=0; ok=0; skip=0
+i=0
 for f in "${FILES[@]}"; do
-  sw=${SW["$f"]}; hw=${HW["$f"]}
+  sw=${SW[$i]}; hw=${HW[$i]}; i=$((i+1))
   s=OK; [ "$sw" = 3 ] && s=skip; [ "$sw" = 5 ] && s=unsup
   [ "$sw" != 0 ] && [ "$sw" != 3 ] && [ "$sw" != 5 ] && { s="FAIL($sw)"; fail_sw=$((fail_sw+1)); }
   h=OK; [ "$hw" = 3 ] && h=skip; [ "$hw" = 5 ] && h=unsup
   [ "$hw" != 0 ] && [ "$hw" != 3 ] && [ "$hw" != 5 ] && { h="FAIL($hw)"; fail_hw=$((fail_hw+1)); }
   [ "$sw" = 0 ] && [ "$hw" = 0 ] && ok=$((ok+1))
   { [ "$sw" = 3 ] || [ "$hw" = 3 ]; } && skip=$((skip+1))
-  [ "$s" = OK ] && [ "$h" = OK ] || printf "%-46s llvmpipe=%-9s nvidia=%-9s\n" "$(basename "$f")" "$s" "$h"
+  [ "$s" = OK ] && [ "$h" = OK ] && continue
+  if [ -n "$SW_NAME" ]; then
+    printf "%-46s %s=%-9s %s=%-9s\n" "$(basename "$f")" "$SW_NAME" "$s" "$HW_NAME" "$h"
+  else
+    printf "%-46s %s=%-9s\n" "$(basename "$f")" "$HW_NAME" "$h"
+  fi
 done
 echo "---"
-echo "rendered-ok(both)=$ok  skipped=$skip  failures: llvmpipe=$fail_sw nvidia=$fail_hw  (of ${#FILES[@]})"
+if [ -n "$SW_NAME" ]; then
+  echo "rendered-ok(both)=$ok  skipped=$skip  failures: $SW_NAME=$fail_sw $HW_NAME=$fail_hw  (of ${#FILES[@]})"
+else
+  echo "rendered-ok=$ok  skipped=$skip  failures: $HW_NAME=$fail_hw  (of ${#FILES[@]})"
+fi
 [ "$fail_sw" = 0 ] && [ "$fail_hw" = 0 ]
