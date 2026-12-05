@@ -800,6 +800,21 @@ private:
   // behind m_width / m_height when a resize could not reallocate it.
   CapturedFrame lastFrameFromImage()
   {
+    // A drawable without an alpha channel (depth 24: the screen, most
+    // windows) comes as 32-bit pixels whose fourth byte is whatever the
+    // server left there: 255 for some, 0 for others, which would make the
+    // whole capture transparent. Such an image is opaque.
+    if(m_ximage->depth < 32 && m_ximage->bits_per_pixel == 32)
+    {
+      const std::size_t words = m_ximage->bytes_per_line / 4;
+      for(int y = 0; y < m_ximage->height; y++)
+      {
+        auto* line = m_ximage->data + std::size_t(y) * m_ximage->bytes_per_line;
+        for(std::size_t x = 0; x < words; x++)
+          line[x * 4 + 3] = char(0xFF);
+      }
+    }
+
     m_lastFrame.type = CapturedFrame::CPU_BGRA;
     m_lastFrame.data = reinterpret_cast<const uint8_t*>(m_ximage->data);
     m_lastFrame.stride = m_ximage->bytes_per_line;
