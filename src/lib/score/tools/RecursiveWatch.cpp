@@ -504,8 +504,8 @@ struct LiveWatches
 };
 LiveWatches& liveWatches()
 {
-  static LiveWatches w;
-  return w;
+  static LiveWatches* const w = new LiveWatches;
+  return *w;
 }
 }
 
