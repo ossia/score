@@ -109,6 +109,49 @@ set(SCORE_TEST_HARNESS_ENVIRONMENT
   CACHE INTERNAL "temp isolation for harnesses that spawn score")
 file(MAKE_DIRECTORY "${SCORE_ROOT_BINARY_DIR}/test-home/tmp")
 
+# A settings profile and a default library per ctest entry, under
+# <build>/test-home/<test>: tests run side by side and one after the other, and
+# a value one of them stores (an audio buffer size, a library root) or a file
+# it writes in the library is otherwise read by the others. Appended
+# to every test that carries SCORE_TEST_ENVIRONMENT, wherever it is registered,
+# after the shared directories above which stay for CMake < 3.28.
+#
+# SCORE_TEST_PROFILE has the test executable empty the profile when it starts
+# (score_test_profile_reset below). SCORE_CUSTOM_APP_SETTINGS_PATH where
+# XDG_CONFIG_HOME does not move the settings: see setSettingsPathFromEnvironment().
+function(_score_isolate_test_profiles dir)
+  get_property(_tests DIRECTORY "${dir}" PROPERTY TESTS)
+  foreach(_t IN LISTS _tests)
+    get_property(_env TEST "${_t}" DIRECTORY "${dir}" PROPERTY ENVIRONMENT_MODIFICATION)
+    if("SCORE_CUSTOM_APP_APPLICATION_NAME=set:score-test" IN_LIST _env)
+      string(REGEX REPLACE "[^A-Za-z0-9_.-]" "_" _name "${_t}")
+      set(_home "${SCORE_ROOT_BINARY_DIR}/test-home/${_name}")
+      set(_profile
+        "SCORE_TEST_PROFILE=set:${_home}"
+        "XDG_CONFIG_HOME=set:${_home}/config"
+        "XDG_DATA_HOME=set:${_home}/data"
+        "SCORE_CUSTOM_APP_LIBRARY_PATH=set:${_home}/library")
+      if(APPLE OR WIN32)
+        list(APPEND _profile "SCORE_CUSTOM_APP_SETTINGS_PATH=set:${_home}/config")
+      endif()
+      set_property(TEST "${_t}" DIRECTORY "${dir}" APPEND PROPERTY
+        ENVIRONMENT_MODIFICATION ${_profile})
+    endif()
+  endforeach()
+  get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+  foreach(_sub IN LISTS _subdirs)
+    _score_isolate_test_profiles("${_sub}")
+  endforeach()
+endfunction()
+
+# TEST ... DIRECTORY needs CMake 3.28.
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.28)
+  cmake_language(DEFER DIRECTORY "${SCORE_ROOT_SOURCE_DIR}"
+    CALL _score_isolate_test_profiles "${SCORE_ROOT_SOURCE_DIR}")
+else()
+  message(WARNING "CMake < 3.28: tests will share one settings profile")
+endif()
+
 # Make the Catch2 target (Catch2::Catch2WithMain) available. Catch2 is vendored
 # inside libossia's 3rdparty tree; we add it ourselves (rather than relying on
 # OSSIA_TESTING, which would also drag in libossia's own test tree).
@@ -250,7 +293,17 @@ function(score_add_test NAME)
     message(FATAL_ERROR "score_add_test(${NAME}): no SOURCES given")
   endif()
 
-  add_executable(${NAME} ${ARG_SOURCES})
+  if(NOT TARGET score_test_profile_reset)
+    add_library(score_test_profile_reset OBJECT
+      "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures/score_test/ProfileReset.cpp")
+    set_target_properties(score_test_profile_reset PROPERTIES
+      FOLDER "Tests"
+      SCORE_CUSTOM_PCH 1
+      UNITY_BUILD OFF
+      POSITION_INDEPENDENT_CODE ON)
+  endif()
+
+  add_executable(${NAME} ${ARG_SOURCES} $<TARGET_OBJECTS:score_test_profile_reset>)
 
   # score_lib_pch is compiled for the shared libraries (-fPIC) while an
   # executable gets -fPIE: clang refuses to reuse a PCH across that difference,

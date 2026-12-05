@@ -21,6 +21,7 @@
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/gfx/OpenGL.hpp>
 
+#include <core/application/ApplicationSettings.hpp>
 #include <core/application/MinimalApplication.hpp>
 #include <core/document/Document.hpp>
 #include <score_test/DocumentIds.hpp>
@@ -129,6 +130,15 @@ inline void prepare_test_environment(bool headless)
     QDir{}.mkpath(data);
     qputenv("XDG_DATA_HOME", data.toUtf8());
   }
+
+  // The native settings of macOS and Windows are a preferences domain and the
+  // registry, which no directory moves: ini files under the same folder.
+#if defined(__APPLE__) || defined(_WIN32)
+  if(!qEnvironmentVariableIsSet("SCORE_CUSTOM_APP_SETTINGS_PATH"))
+    qputenv("SCORE_CUSTOM_APP_SETTINGS_PATH", qgetenv("XDG_CONFIG_HOME"));
+#endif
+  static const bool settings_path_set = (score::setSettingsPathFromEnvironment(), true);
+  (void)settings_path_set;
 
   // Run under a name of our own: it decides the QSettings file, the standard
   // paths, and the crash-recovery document list the start screen offers to
