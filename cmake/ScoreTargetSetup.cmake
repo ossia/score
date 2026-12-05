@@ -220,7 +220,7 @@ function(setup_score_common_lib_features TheTarget)
   # only the targets in SCORE_PLUGIN_API_TARGETS need to do so.
   set(_always_export OFF)
   if(OSSIA_STATIC_EXPORT)
-    if(SCORE_TESTING OR "${TheTarget}" IN_LIST SCORE_PLUGIN_API_TARGETS)
+    if((SCORE_TESTING AND NOT WIN32) OR "${TheTarget}" IN_LIST SCORE_PLUGIN_API_TARGETS)
       set(_always_export ON)
     endif()
     target_compile_definitions(${TheTarget} PRIVATE "${Target_upper}_EXPORTS=1")
