@@ -2273,6 +2273,16 @@ if(TARGET score_test_x11ui_lv2)
     score_test_gain_lv2 score_test_x11ui_lv2)
   target_compile_definitions(test_integration_lv2_editor_window PRIVATE
     SCORE_TEST_LV2_BUNDLE="${SCORE_ROOT_BINARY_DIR}/tests/lv2/score-test-gain.lv2")
+  if(TARGET Suil)
+    get_target_property(_suil_imported Suil IMPORTED)
+    if(NOT _suil_imported)
+      set_target_properties(test_integration_lv2_editor_window PROPERTIES ENABLE_EXPORTS 1)
+      set_property(TEST test_integration_lv2_editor_window APPEND PROPERTY
+        ENVIRONMENT_MODIFICATION
+          "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:Suil>"
+          "SUIL_MODULE_DIR=set:${SCORE_ROOT_BINARY_DIR}/lib/suil-0")
+    endif()
+  endif()
 endif()
 
 # A VST3 plug-in added, edited and removed while the document plays.
