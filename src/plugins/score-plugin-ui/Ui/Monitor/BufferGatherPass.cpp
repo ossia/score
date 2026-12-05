@@ -72,7 +72,7 @@ uint gathered(uint w)
   return v;
 }
 
-float component(uint b)
+float read_component(uint b)
 {
   switch(type)
   {
@@ -123,7 +123,7 @@ void main()
     const uint at = reduce_base + i * reduce_stride;
     for(uint c = 0u; c < components; c++)
     {
-      const float v = component(at + c * component_bytes);
+      const float v = read_component(at + c * component_bytes);
       if(isnan(v) || isinf(v))
       {
         bad++;
