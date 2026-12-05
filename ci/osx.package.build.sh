@@ -56,8 +56,8 @@ find . -type f -name 'ossia score' \
   | grep '.' \
   || exit 1
 
-xcrun cmake --install build --strip --component OssiaScore
-xcrun cmake --install build --strip --component Devel --prefix "$SDK_DIR/usr"
+cmake --install build --strip --component OssiaScore
+cmake --install build --strip --component Devel --prefix "$SDK_DIR/usr"
 
 ls "$SDK_DIR/usr"
 
