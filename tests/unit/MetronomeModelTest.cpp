@@ -661,9 +661,9 @@ TEST_CASE("metronome: the running node follows the model", "[metronome][executio
     CHECK(energy(woodblock.left) > 1.);
 
     // Another sound is another signal
-    proc->sound->setValue(int(Beep));
+    proc->sound->setValue(int(Media::Metro::Beep));
     const auto beep = r.beat();
-    CHECK(r.node->sound == int(Beep));
+    CHECK(r.node->sound == int(Media::Metro::Beep));
     CHECK(energy(beep.left) > 1.);
     CHECK(beep.left != woodblock.left);
 
@@ -801,7 +801,7 @@ TEST_CASE("metronome: in the engine, a click on every beat of the score", "[metr
     REQUIRE(doc);
     auto* proc = dynamic_cast<Model*>(score::test::add_process(*doc, metro_uuid, ""));
     REQUIRE(proc);
-    proc->sound->setValue(int(Beep));
+    proc->sound->setValue(int(Media::Metro::Beep));
 
     auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
     plug.reload(true, score::test::base_interval(*doc));
@@ -856,8 +856,8 @@ TEST_CASE("metronome: in the engine, a click on every beat of the score", "[metr
 
     // The beep starts on the sample of the click and is over before the next:
     // 70 ms of sound, then nothing.
-    const auto accent = make_builtin_sound(Beep, true, rate);
-    const auto beat = make_builtin_sound(Beep, false, rate);
+    const auto accent = make_builtin_sound(Media::Metro::Beep, true, rate);
+    const auto beat = make_builtin_sound(Media::Metro::Beep, false, rate);
     for(int i = 0; i < 12; i++)
     {
       const auto& snd = i % 4 == 0 ? accent : beat;

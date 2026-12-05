@@ -468,7 +468,7 @@ struct FarApartNodes
   score::Document* doc{};
   Scenario::IntervalModel* itv{};
   Process::ProcessModel* a{};
-  Process::ProcessModel* far{};
+  Process::ProcessModel* distant{};
   Scenario::NodalIntervalView* view{};
 
   explicit FarApartNodes(const score::GUIApplicationContext& app)
@@ -478,8 +478,8 @@ struct FarApartNodes
     itv = &newInterval(*doc);
     a = addFloat(*doc, *itv, {0., 0.});
     REQUIRE(a);
-    far = addFloat(*doc, *itv, {5000., 3000.});
-    REQUIRE(far);
+    distant = addFloat(*doc, *itv, {5000., 3000.});
+    REQUIRE(distant);
     view = nodalViewOf(*doc, *a);
     REQUIRE(view);
     view->rescale();
@@ -508,7 +508,7 @@ struct FarApartNodes
     run_events_for(300);
     REQUIRE(itv->processes.size() == before + 1);
     for(auto& p : itv->processes)
-      if(&p != a && &p != far && p.concreteKey() == float_key)
+      if(&p != a && &p != distant && p.concreteKey() == float_key)
         return p;
     FAIL("no process added");
     return *a;

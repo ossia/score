@@ -48,7 +48,7 @@
 
 namespace
 {
-using Chord = Nodes::Chord::Node;
+using ChordNode = Nodes::ChordNode::Node;
 const QString chord_uuid = QStringLiteral("F0904279-EA26-48DB-B0DF-F68FE3091DA1");
 using Sustain = mtk::MidiSustain;
 const QString sustain_uuid = QStringLiteral("943f891c-e56f-4e60-a270-3420657fe368");
@@ -197,7 +197,7 @@ TEST_CASE(
     "A note started in the last tick of a stopped process ends in the extra tick",
     "[avnd][exec][stop]")
 {
-  with_process<Chord>(chord_uuid, [](auto& r, auto& comp) {
+  with_process<ChordNode>(chord_uuid, [](auto& r, auto& comp) {
     r.tick(64);
     r.tick(64, 48); // a chord held across the end
     REQUIRE(r.still_sounding() == 3);
@@ -236,10 +236,10 @@ TEMPLATE_TEST_CASE(
 
 TEMPLATE_TEST_CASE(
     "Notes held when the engine ends an interval inside a buffer end with it",
-    "[avnd][exec][stop]", Chord, Sustain, Nodes::Quantifier::v2::Node,
+    "[avnd][exec][stop]", ChordNode, Sustain, Nodes::Quantifier::v2::Node,
     Nodes::Arpeggiator::v2::Node)
 {
-  const QString uuid = std::is_same_v<TestType, Chord>     ? chord_uuid
+  const QString uuid = std::is_same_v<TestType, ChordNode>     ? chord_uuid
                        : std::is_same_v<TestType, Sustain> ? sustain_uuid
                        : std::is_same_v<TestType, Nodes::Quantifier::v2::Node>
                            ? QStringLiteral("a0cb1144-05a8-4f9b-b22c-81cd964314fb")
@@ -305,7 +305,7 @@ TEMPLATE_TEST_CASE(
     REQUIRE(notes.note_ons > 0);
     CHECK(sounding_before_last > 0);
     notes.check_balanced();
-    if constexpr(std::is_same_v<TestType, Chord> || std::is_same_v<TestType, Sustain>)
+    if constexpr(std::is_same_v<TestType, ChordNode> || std::is_same_v<TestType, Sustain>)
       CHECK(notes.started.contains(64));
 
     plug.clear();
@@ -315,9 +315,9 @@ TEMPLATE_TEST_CASE(
 
 TEMPLATE_TEST_CASE(
     "MIDI sent before the loop point of a process inside a buffer is kept",
-    "[avnd][exec][loop]", Sustain, Chord)
+    "[avnd][exec][loop]", Sustain, ChordNode)
 {
-  const QString uuid = std::is_same_v<TestType, Chord> ? chord_uuid : sustain_uuid;
+  const QString uuid = std::is_same_v<TestType, ChordNode> ? chord_uuid : sustain_uuid;
   score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);

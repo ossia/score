@@ -162,10 +162,10 @@ TEST_CASE("A note clicked without being dragged stays where it is", "[midi][clic
     CHECK(doc->commandStack().size() == undo);
 
     // Dragged: moved, and that is one undo step
-    const QPointF far = at + QPointF{80., 0.};
+    const QPointF distant = at + QPointF{80., 0.};
     mouse(scene, *note, QEvent::GraphicsSceneMousePress, at, at);
-    mouse(scene, *note, QEvent::GraphicsSceneMouseMove, far, at);
-    mouse(scene, *note, QEvent::GraphicsSceneMouseRelease, far, at);
+    mouse(scene, *note, QEvent::GraphicsSceneMouseMove, distant, at);
+    mouse(scene, *note, QEvent::GraphicsSceneMouseRelease, distant, at);
     score::test::settle();
     CHECK(model.start() != start);
     REQUIRE(doc->commandStack().size() == undo + 1);
@@ -214,10 +214,10 @@ TEST_CASE("A note resized near its start keeps what was dragged", "[midi][resize
 
     // Its end, from its right edge to 3 px after its start
     const QPointF edge = note->mapToScene(QPointF{width - 1., 2.});
-    const QPointF near = note->mapToScene(QPointF{3., 2.});
+    const QPointF nearby = note->mapToScene(QPointF{3., 2.});
     mouse(scene, *note, QEvent::GraphicsSceneMousePress, edge, edge);
-    mouse(scene, *note, QEvent::GraphicsSceneMouseMove, near, edge);
-    mouse(scene, *note, QEvent::GraphicsSceneMouseRelease, near, edge);
+    mouse(scene, *note, QEvent::GraphicsSceneMouseMove, nearby, edge);
+    mouse(scene, *note, QEvent::GraphicsSceneMouseRelease, nearby, edge);
     score::test::settle();
     INFO("width " << note->boundingRect().width());
     CHECK(note->boundingRect().width() > 2.5);
