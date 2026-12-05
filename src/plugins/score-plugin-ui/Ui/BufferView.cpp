@@ -514,6 +514,8 @@ QRectF Layer::plotRect() const
   using namespace Ui::Monitor;
   const QFontMetricsF fm{smallFont()};
   const int n = components();
+  if(const auto compact = viewArea(*this, 0, 0, 0, 0); compact.compact)
+    return compact.rect;
   const QRectF r = boundingRect();
   const double rh = std::max(1., (r.height() - 34.) / n);
   double w = 0.;
@@ -651,7 +653,8 @@ void Layer::paintCurves(QPainter* p) const
       p->drawLine(QPointF{r.left(), yOf(t.value)}, QPointF{r.right(), yOf(t.value)});
     p->setPen(majorGridColor());
     p->drawLine(r.bottomLeft(), r.bottomRight());
-    drawYAxisLabels(*p, r, ticks, yOf);
+    if(!compactView(*this))
+      drawYAxisLabels(*p, r, ticks, yOf);
 
     auto& line = m_polyline;
     line.resize(0);
@@ -705,7 +708,8 @@ void Layer::paintCurves(QPainter* p) const
   for(auto& t : linearTicks(first, first + double(count - 1) * step, area.width(), 50.))
     if(t.value == std::floor(t.value))
       ticks.push_back({t.value, QString::number(qint64(t.value)), true});
-  drawXAxisLabels(*p, area, ticks, [&](double v) { return xOf((v - first) / step); });
+  if(!compactView(*this))
+    drawXAxisLabels(*p, area, ticks, [&](double v) { return xOf((v - first) / step); });
 
   QStringList extra;
   if(m_hover && area.contains(*m_hover))
@@ -729,7 +733,7 @@ void Layer::paintCurves(QPainter* p) const
 void Layer::paintTable(QPainter* p) const
 {
   using namespace Ui::Monitor;
-  const QRectF area = boundingRect().adjusted(4, 20, -4, -2);
+  const QRectF area = viewArea(*this, 4, 20, 4, 2).rect;
   constexpr double lh = 11.;
   const int rows = int(area.height() / lh) - 1;
   if(area.width() < 16 || rows < 1)
@@ -793,7 +797,7 @@ QRectF Layer::imageRect(QSize& size) const
   const int64_t w = setting > 0 ? setting : int64_t(std::ceil(std::sqrt(double(count))));
   const int64_t h = (count + w - 1) / w;
   size = QSize{int(std::min<int64_t>(w, 16384)), int(std::min<int64_t>(h, 1 << 22))};
-  const QRectF area = boundingRect().adjusted(4, 20, -4, -4);
+  const QRectF area = Ui::Monitor::viewArea(*this, 4, 20, 4, 4).rect;
   if(area.width() <= 0 || area.height() <= 0)
     return {};
   const double scale = std::min(area.width() / size.width(), area.height() / size.height());
@@ -892,13 +896,13 @@ void Layer::paintImage(QPainter* p) const
       extra << s;
     }
   }
-  paintInfo(p, boundingRect().adjusted(4, 20, -4, -4), extra);
+  paintInfo(p, viewArea(*this, 4, 20, 4, 4).rect, extra);
 }
 
 void Layer::paintHistogram(QPainter* p) const
 {
   using namespace Ui::Monitor;
-  const QRectF area = boundingRect().adjusted(4, 20, -4, -2);
+  const QRectF area = viewArea(*this, 4, 20, 4, 2).rect;
   const int n = components();
   const double rh = area.height() / n;
   if(area.width() < 8 || rh < 6)

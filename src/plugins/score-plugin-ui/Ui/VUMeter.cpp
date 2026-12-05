@@ -140,7 +140,9 @@ void Layer::mousePressEvent(QGraphicsSceneMouseEvent* ev)
   // The clip indicators along the top clear on a click, and on a double click
   // anywhere; the other presses go to the node, to select or move it
   const bool twice = m_doubleClick(*ev);
-  if(twice || (ev->pos().y() >= header && ev->pos().y() < top_margin))
+  const bool indicators = !Ui::Monitor::compactView(*this) && ev->pos().y() >= header
+                          && ev->pos().y() < top_margin;
+  if(twice || indicators)
   {
     if(auto* m = m_link->monitor_as<MeterMonitor>())
       m->reset_clips.store(true, std::memory_order_relaxed);
@@ -170,7 +172,15 @@ void Layer::paint_impl(QPainter* p) const
   }
 
   const Mode m = m_frame.mode;
-  QRectF area = bounds.adjusted(0, top_margin, 0, -bottom_margin);
+  const auto [view_area, compact] = viewArea(*this, 0, top_margin, 0, bottom_margin);
+  QRectF area = view_area;
+  // Without room for the scale: the levels alone, along the longest side
+  if(compact && m != Mode::Bits && area.width() >= area.height())
+  {
+    drawRows(p, area);
+    p->restore();
+    return;
+  }
   if(m == Mode::Surround && area.width() > area.height() * 1.4)
   {
     // Polygon on the right, bars on the left
@@ -192,6 +202,12 @@ void Layer::paint_impl(QPainter* p) const
 
 Layer::StripGeometry Layer::strips(const QRectF& area, int nch) const
 {
+  // A compact view has no scale: its strips share the whole width
+  if(Ui::Monitor::compactView(*this))
+  {
+    const double sp = area.width() >= 3. * nch ? 1. : 0.;
+    return {area.left(), (area.width() - (nch - 1) * sp) / nch, sp};
+  }
   const double start = area.left() + label_width + 4.;
   const double avail = area.right() - start;
   double sw = 16, sp = 3;
@@ -233,7 +249,8 @@ void Layer::drawBars(QPainter* p, const QRectF& area) const
   const auto g = strips(area, nch);
   if(g.width <= 0)
     return;
-  const bool labels = g.width >= 8;
+  const bool compact = compactView(*this);
+  const bool labels = g.width >= 8 && !compact;
   const auto lay = layout();
 
   // As many labels as fit, the roundest values first so that the steps stay
@@ -256,6 +273,8 @@ void Layer::drawBars(QPainter* p, const QRectF& area) const
     });
     for(const Tick* t : order)
     {
+      if(compact)
+        break;
       const double y = y_of(t->value);
       if(y > area.bottom() - 6.)
         continue;
@@ -267,9 +286,10 @@ void Layer::drawBars(QPainter* p, const QRectF& area) const
           Qt::AlignRight | Qt::AlignVCenter, t->label);
     }
   }
-  drawLabel(
-      *p, QRectF(area.left(), area.bottom() + 1, label_width - 2, bottom_margin - 1),
-      Qt::AlignRight | Qt::AlignTop, sc.unit);
+  if(!compact)
+    drawLabel(
+        *p, QRectF(area.left(), area.bottom() + 1, label_width - 2, bottom_margin - 1),
+        Qt::AlignRight | Qt::AlignTop, sc.unit);
 
   // The zone colours over the whole height: each bar is one fill of it
   const QBrush body{zoneGradient(area.bottom(), area.top(), sc.lo, sc.hi, sc.warn, sc.over, 0.55)};
@@ -320,11 +340,14 @@ void Layer::drawBars(QPainter* p, const QRectF& area) const
       p->fillRect(QRectF(x, hy - 1, g.width, 2), zoneColor(hv, sc.warn, sc.over));
     }
 
-    // Clip indicator
+    // Clip indicator: above the bar, or at its top without room above
     const bool clipped = m_frame.clipped & (uint64_t(1) << c);
-    p->fillRect(
-        QRectF(x, header, g.width, top_margin - header - 2),
-        clipped ? overColor() : QColor(60, 60, 60));
+    if(!compact)
+      p->fillRect(
+          QRectF(x, header, g.width, top_margin - header - 2),
+          clipped ? overColor() : QColor(60, 60, 60));
+    else if(clipped)
+      p->fillRect(QRectF(x, area.top(), g.width, 2), overColor());
 
     if(labels)
     {
@@ -332,12 +355,71 @@ void Layer::drawBars(QPainter* p, const QRectF& area) const
           *p, QRectF(x - 4, area.bottom() + 1, g.width + 8, bottom_margin - 1),
           Qt::AlignHCenter | Qt::AlignTop, channelLabel(lay, nch, c));
     }
-    if(g.width >= 26 && hv > sc.lo)
+    if(g.width >= 26 && hv > sc.lo && !compact)
     {
       drawLabel(
           *p, QRectF(x, area.top(), g.width, 10), Qt::AlignHCenter | Qt::AlignTop,
           QString::number(hv, 'f', 1), QColor(230, 230, 230));
     }
+  }
+}
+
+void Layer::drawRows(QPainter* p, const QRectF& area) const
+{
+  using namespace Ui::Monitor;
+  const Scale& sc = m_scale;
+  const Mode m = m_frame.mode;
+  const double ref = reference();
+  const int nch = m_frame.channels;
+  if(area.height() < 1. || area.width() < 4.)
+    return;
+  const double gap = area.height() >= 3. * nch ? 1. : 0.;
+  const double rh = (area.height() - (nch - 1) * gap) / nch;
+
+  auto x_of = [&](double v) {
+    const double t = std::clamp((v - sc.lo) / (sc.hi - sc.lo), 0., 1.);
+    return area.left() + area.width() * t;
+  };
+  auto value_of = [&](double lin) { return sc.value(lin, ref); };
+  // From the bottom of the scale to v: one fill per zone it goes through
+  auto bar = [&](double y, double h, double v, double alpha) {
+    const double edges[]{sc.lo, std::clamp(sc.warn, sc.lo, sc.hi),
+                         std::clamp(sc.over, sc.lo, sc.hi), sc.hi};
+    for(int z = 0; z < 3; z++)
+    {
+      const double from = edges[z], to = std::min(v, edges[z + 1]);
+      if(to <= from)
+        continue;
+      QColor c = zoneColor((from + edges[z + 1]) / 2., sc.warn, sc.over);
+      c.setAlphaF(alpha);
+      p->fillRect(QRectF(x_of(from), y, x_of(to) - x_of(from), h), c);
+    }
+  };
+
+  const bool has_secondary = m == Mode::PeakRms || m == Mode::Surround || m == Mode::TruePeak
+                             || m == Mode::K20 || m == Mode::K14 || m == Mode::K12;
+  const bool peak_is_main = m == Mode::PeakRms || m == Mode::Surround || m == Mode::TruePeak;
+  for(int c = 0; c < nch; c++)
+  {
+    const double y = area.top() + c * (rh + gap);
+    p->fillRect(QRectF(area.left(), y, area.width(), rh), QColor(30, 30, 32));
+    const double v = value_of(m_frame.level[c]);
+    if(has_secondary)
+    {
+      const double vw = value_of(m_frame.secondary[c]);
+      bar(y, rh, peak_is_main ? vw : v, 0.55);
+      const double th = rh >= 6 ? rh - 4 : rh;
+      bar(y + (rh - th) / 2., th, peak_is_main ? v : vw, 1.);
+    }
+    else
+    {
+      bar(y, rh, v, 1.);
+    }
+    const double hv = value_of(m_frame.hold[c]);
+    if(hv > sc.lo)
+      p->fillRect(QRectF(x_of(hv) - 1, y, 2, rh), zoneColor(hv, sc.warn, sc.over));
+    if(m_frame.clipped & (uint64_t(1) << c))
+      p->fillRect(QRectF(area.right() - 3, y, 3, rh), overColor());
   }
 }
 
@@ -434,7 +516,8 @@ void Layer::drawBits(QPainter* p, const QRectF& area) const
   const int nch = m_frame.channels;
   const auto g = strips(area, nch);
   const double rh = area.height() / 24.;
-  for(int b = 23; b >= 0; b -= (rh < 7 ? 4 : 1))
+  const bool compact = compactView(*this);
+  for(int b = 23; b >= 0 && !compact; b -= (rh < 7 ? 4 : 1))
   {
     const double y = area.top() + (23 - b) * rh;
     drawLabel(
@@ -452,7 +535,7 @@ void Layer::drawBits(QPainter* p, const QRectF& area) const
           QRectF(x, y + 0.5, g.width, std::max(1., rh - 1)),
           on ? QColor(76, 175, 80) : QColor(40, 40, 40));
     }
-    if(g.width >= 30)
+    if(g.width >= 30 && !compact)
     {
       drawLabel(
           *p, QRectF(x - 6, area.bottom() + 1, g.width + 12, bottom_margin),

@@ -347,12 +347,12 @@ void Layer::refreshDots(const Process::SampleRing& ring)
 
 QRectF Layer::scopeRect() const
 {
-  return boundingRect().adjusted(28, 20, -4, -14);
+  return Ui::Monitor::viewArea(*this, 28, 20, 4, 14).rect;
 }
 
 QRectF Layer::squareRect() const
 {
-  const auto b = boundingRect().adjusted(4, 20, -4, -24);
+  const auto b = Ui::Monitor::viewArea(*this, 4, 20, 4, 24).rect;
   const double side = std::max(10., std::min(b.width(), b.height()));
   return QRectF{b.center().x() - side / 2, b.top(), side, side};
 }
@@ -382,7 +382,7 @@ void Layer::paint_impl(QPainter* p) const
       paintDots(p, true);
       break;
     case Mode::Correlation:
-      paintCorrelation(p, boundingRect().adjusted(8, 20, -8, -8));
+      paintCorrelation(p, viewArea(*this, 8, 20, 8, 8).rect);
       break;
   }
   p->restore();
@@ -411,8 +411,11 @@ void Layer::paintScope(QPainter* p) const
   p->setPen(gridColor());
   for(const auto& t : time)
     p->drawLine(QPointF{x_of(t.value), r.top()}, QPointF{x_of(t.value), r.bottom()});
-  drawYAxisLabels(*p, r, amp, y_of);
-  drawXAxisLabels(*p, r, time, x_of);
+  if(!compactView(*this))
+  {
+    drawYAxisLabels(*p, r, amp, y_of);
+    drawXAxisLabels(*p, r, time, x_of);
+  }
 
   const float pers = persistence();
   if(pers > 0.f && m_phosphor.size() == m_trace.size())
@@ -499,12 +502,14 @@ void Layer::paintDots(QPainter* p, bool gonio) const
   if(gonio)
   {
     // The L, R, M and S axes
+    const bool compact = compactView(*this);
     auto axis = [&](double deg, const QString& label) {
       const double a = qDegreesToRadians(deg);
       const QPointF end{origin.x() + R * std::sin(a), origin.y() - R * std::cos(a)};
       p->setPen(majorGridColor());
       p->drawLine(origin, end);
-      drawLabel(*p, QRectF(end.x() - 10, end.y() - 12, 20, 12), Qt::AlignCenter, label);
+      if(!compact)
+        drawLabel(*p, QRectF(end.x() - 10, end.y() - 12, 20, 12), Qt::AlignCenter, label);
     };
     axis(-45, "L");
     axis(45, "R");

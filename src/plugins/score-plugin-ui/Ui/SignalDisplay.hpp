@@ -426,6 +426,7 @@ struct Node
     boost::circular_buffer<Sample> m_recent;
     std::array<float, max_components> m_seen_min{}, m_seen_max{};
     int m_components{};
+    bool m_showsInlet{};
     ArrayFrame m_array;
     QImage m_waterfall;
     int m_waterfall_row{};
@@ -456,6 +457,7 @@ struct Node
       {
         inl->displayHandledExplicitly = true;
         Ui::Monitor::showInlet(process, 0, doc, this, this);
+        m_showsInlet = true;
       }
       else
       {
@@ -701,9 +703,20 @@ struct Node
       return r;
     }
 
+    //! Where a mode draws: clear of the inlet when the view shows it
+    Ui::Monitor::ViewArea viewArea(double left, double top, double right, double bottom) const
+    {
+      return Ui::Monitor::viewArea(*this, left, top, right, bottom, m_showsInlet ? 1 : 0);
+    }
+
+    QRectF waterfallArea() const
+    {
+      return viewArea(2, 20, 2, 2).rect;
+    }
+
     void addWaterfallRow()
     {
-      const auto r = boundingRect().adjusted(28, 20, -2, -2);
+      const auto r = waterfallArea();
       const int w = std::max(8, int(r.width())), h = std::max(8, int(r.height()));
       if(m_waterfall.width() != w || m_waterfall.height() != h)
       {
@@ -872,14 +885,20 @@ struct Node
       p->setRenderHint(QPainter::Antialiasing, num_rows <= antialiased_curves);
       p->setPen(score::Skin::instance().Light.main.pen1_solid_flat_miter);
 
-      const auto w = m_defaultWidth > 0 ? m_defaultWidth : boundingRect().width();
       // Below the strip of the mode switch, as the other modes
-      constexpr double top = 20.;
-      const auto h = std::max(0., height() - top) / num_rows;
+      const QRectF bounds = boundingRect();
+      // In a slot of an interval, values are under the date they came at
+      // In a slot of an interval, values stay under the date they came at
+      const auto in_view = viewArea(0, 20, 0, 0);
+      const QRectF area = in_view.compact && !m_showsInlet ? bounds : in_view.rect;
+      const double left = area.left();
+      const auto w = (m_defaultWidth > 0 ? m_defaultWidth : bounds.width())
+                     - (bounds.width() - area.width());
+      const auto h = std::max(0., area.height()) / num_rows;
       // Only what is exposed: a long timeline is mostly out of the view
-      const QRectF exposed = p->hasClipping() ? p->clipBoundingRect() : QRectF{0., 0., w, 1.};
-      const auto [i0, i1] = visibleValues(w, exposed.left(), exposed.right());
-      p->translate(QPointF{0, top});
+      const QRectF exposed = p->hasClipping() ? p->clipBoundingRect() : QRectF{left, 0., w, 1.};
+      const auto [i0, i1] = visibleValues(w, exposed.left() - left, exposed.right() - left);
+      p->translate(area.topLeft());
 
       const bool fixed = fixedRange();
       const float fixed_min = fixed ? ossia::convert<float>(m_min->value()) : 0.f;
@@ -923,7 +942,7 @@ struct Node
       if(m_recent.empty() || m_components == 0)
         return;
       p->save();
-      const QRectF area = boundingRect().adjusted(28, 20, -2, -14);
+      const auto [area, compact] = viewArea(28, 20, 2, 14);
       const int rows = std::min(m_components, 16);
       const double rh = area.height() / rows;
       const double now = m_recent.back().time;
@@ -937,9 +956,9 @@ struct Node
         p->drawLine(r.bottomLeft(), r.bottomRight());
         // The top of each row, and its bottom when there is room between the
         // two and the next row's top
-        if(rh >= 16)
+        if(rh >= 16 && !compact)
           drawLabel(*p, QRectF(0, r.top(), area.left() - 2, 10), Qt::AlignRight | Qt::AlignTop, QString::number(hi, 'g', 3));
-        if(rh >= 40)
+        if(rh >= 40 && !compact)
           drawLabel(*p, QRectF(0, r.bottom() - 12, area.left() - 2, 10), Qt::AlignRight | Qt::AlignBottom, QString::number(lo, 'g', 3));
         const auto place = [&](const Sample& s) {
           return QPointF{
@@ -996,10 +1015,14 @@ struct Node
         p->setPen(QPen(channelColor(row), 1.2));
         p->drawPolyline(line);
       }
-      auto times = linearTicks(0., span, area.width(), 50., " s");
-      for(auto& t : times)
-        t.label = t.value == 0 ? QStringLiteral("now") : "-" + t.label;
-      drawXAxisLabels(*p, area, times, [&](double v) { return area.right() - v / span * area.width(); });
+      if(!compact)
+      {
+        auto times = linearTicks(0., span, area.width(), 50., " s");
+        for(auto& t : times)
+          t.label = t.value == 0 ? QStringLiteral("now") : "-" + t.label;
+        drawXAxisLabels(
+            *p, area, times, [&](double v) { return area.right() - v / span * area.width(); });
+      }
       p->restore();
     }
 
@@ -1013,7 +1036,7 @@ struct Node
       }
       p->save();
       p->setRenderHint(QPainter::Antialiasing, true);
-      const QRectF b = boundingRect().adjusted(4, 20, -4, -4);
+      const QRectF b = viewArea(4, 20, 4, 4).rect;
       const double side = std::min(b.width(), b.height());
       const QRectF r{b.center().x() - side / 2, b.center().y() - side / 2, side, side};
       const bool three = m_components >= 3;
@@ -1095,7 +1118,7 @@ struct Node
       if(s.count == 0)
         return;
       p->save();
-      const QRectF r = boundingRect().adjusted(4, 20, -4, -14);
+      const auto [r, compact] = viewArea(4, 20, 4, 14);
       const double bw = r.width() / s.count;
       for(int i = 0; i < s.count; i++)
       {
@@ -1107,7 +1130,7 @@ struct Node
         const QRectF bar{r.left() + i * bw + 1, std::min(y0, y1), std::max(1., bw - 2), std::abs(y1 - y0)};
         p->fillRect(QRectF(r.left() + i * bw + 1, r.top(), std::max(1., bw - 2), r.height()), QColor(30, 30, 32));
         p->fillRect(bar, channelColor(i));
-        if(bw >= 28)
+        if(bw >= 28 && !compact)
           drawLabel(*p, QRectF(r.left() + i * bw, r.bottom() + 1, bw, 12), Qt::AlignHCenter | Qt::AlignTop,
                     QString::number(s.v[i], 'g', 3));
       }
@@ -1117,13 +1140,16 @@ struct Node
     struct Grid
     {
       int cols{}, rows{};
+      //! Side of a square cell, then what a cell actually takes
       double cell{};
+      double cell_w{}, cell_h{};
       QRectF area;
     };
     Grid arrayGrid() const
     {
       Grid g;
-      g.area = boundingRect().adjusted(2, 20, -2, -2);
+      const auto [area, compact] = viewArea(2, 20, 2, 2);
+      g.area = area;
       const int n = std::max(1, m_array.count);
       int cols = m_columns ? ossia::convert<int>(m_columns->value()) : 0;
       if(cols <= 0)
@@ -1131,6 +1157,13 @@ struct Node
       g.cols = cols;
       g.rows = (n + cols - 1) / cols;
       g.cell = std::max(1., std::min(g.area.width() / g.cols, g.area.height() / g.rows));
+      g.cell_w = g.cell_h = g.cell;
+      // Without room to spare, cells take all of it instead of being square
+      if(compact)
+      {
+        g.cell_w = std::max(1., g.area.width() / g.cols);
+        g.cell_h = std::max(1., g.area.height() / g.rows);
+      }
       return g;
     }
 
@@ -1150,7 +1183,9 @@ struct Node
       p->setFont(f);
       for(int i = 0; i < m_array.count; i++)
       {
-        const QRectF cell{g.area.left() + (i % g.cols) * g.cell, g.area.top() + (i / g.cols) * g.cell, g.cell - gap, g.cell - gap};
+        const QRectF cell{
+            g.area.left() + (i % g.cols) * g.cell_w, g.area.top() + (i / g.cols) * g.cell_h,
+            g.cell_w - gap, g.cell_h - gap};
         const int idx = std::clamp(int((m_array.v[i] - lo) / (hi - lo) * 255.f), 0, 255);
         p->fillRect(cell, QColor::fromRgb(lut[idx]));
         if(g.cell >= 22)
@@ -1164,7 +1199,7 @@ struct Node
       QString head = QStringLiteral("%1 values, %2 to %3").arg(m_array.count).arg(lo).arg(hi);
       if(hovered >= 0)
         head = QStringLiteral("[%1] = %2").arg(hovered).arg(m_array.v[hovered], 0, 'g', 6);
-      if(isUnderMouse())
+      if(isUnderMouse() && !compactView(*this))
         drawLabel(*p, QRectF(2, 0, boundingRect().width() - 6, 13), Qt::AlignRight | Qt::AlignVCenter, head);
       p->restore();
     }
@@ -1174,7 +1209,7 @@ struct Node
       using namespace Ui::Monitor;
       if(m_waterfall.isNull())
         return;
-      const QRectF r = boundingRect().adjusted(28, 20, -2, -2);
+      const QRectF r = waterfallArea();
       // Newest row at the top: from it to the end of the image, then the
       // rows from the start of the image, which are the oldest
       const int h = m_waterfall.height(), w = m_waterfall.width();
@@ -1191,7 +1226,7 @@ struct Node
       if(m_recent.empty())
         return;
       p->save();
-      const QRectF r = boundingRect().adjusted(4, 20, -4, -14);
+      const auto [r, compact] = viewArea(4, 20, 4, 14);
       const auto [lo, hi] = rangeOf(0);
       std::array<int, 64> bins{};
       double sum = 0, sum2 = 0;
@@ -1213,8 +1248,11 @@ struct Node
         const double h = double(bins[i]) / peak * r.height();
         p->fillRect(QRectF(r.left() + i * bw, r.bottom() - h, std::max(1., bw - 1), h), traceColor());
       }
-      drawLabel(*p, QRectF(r.left(), r.bottom() + 1, 80, 12), Qt::AlignLeft | Qt::AlignTop, QString::number(lo, 'g', 3));
-      drawLabel(*p, QRectF(r.right() - 80, r.bottom() + 1, 80, 12), Qt::AlignRight | Qt::AlignTop, QString::number(hi, 'g', 3));
+      if(!compact)
+      {
+        drawLabel(*p, QRectF(r.left(), r.bottom() + 1, 80, 12), Qt::AlignLeft | Qt::AlignTop, QString::number(lo, 'g', 3));
+        drawLabel(*p, QRectF(r.right() - 80, r.bottom() + 1, 80, 12), Qt::AlignRight | Qt::AlignTop, QString::number(hi, 'g', 3));
+      }
       const double mean = n ? sum / n : 0, sd = n ? std::sqrt(std::max(0., sum2 / n - mean * mean)) : 0;
       if(isUnderMouse())
         drawReadout(*p, r.topLeft(),

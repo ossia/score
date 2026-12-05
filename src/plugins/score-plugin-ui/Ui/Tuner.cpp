@@ -69,7 +69,7 @@ void Layer::paint_impl(QPainter* p) const
   using namespace Ui::Monitor;
   p->save();
   p->fillRect(boundingRect(), background());
-  const QRectF r = boundingRect().adjusted(8, 18, -8, -6);
+  const auto [r, compact] = viewArea(*this, 8, 18, 8, 6);
   if(!m_signal)
   {
     drawLabel(*p, boundingRect(), Qt::AlignCenter, QStringLiteral("Tuner\nno signal"));
@@ -89,8 +89,50 @@ void Layer::paint_impl(QPainter* p) const
     note = midiNoteName(n);
   }
 
+  const auto cents_color = [](double cents) {
+    return std::abs(cents) < 5    ? QColor(76, 175, 80)
+           : std::abs(cents) < 15 ? QColor(240, 200, 40)
+                                  : QColor(235, 45, 40);
+  };
+
+  // Without room for the readings: the note, then the cents beside it
+  if(compact)
+  {
+    QFont big = score::Skin::instance().Bold12Pt;
+    big.setPixelSize(int(std::clamp(r.height() * 0.7, 8., 72.)));
+    p->setFont(big);
+    p->setPen(note.isEmpty() ? textColor() : QColor(235, 235, 235));
+    // The cents keep more than half of a view wide enough for both
+    const double note_w = r.width() >= 100. ? std::min(r.width() * 0.45, r.height() * 2.2)
+                                            : r.width();
+    if(const double w = QFontMetricsF{big}.horizontalAdvance(QStringLiteral("G#-1"));
+       w > note_w)
+      big.setPixelSize(std::max(6, int(big.pixelSize() * note_w / w)));
+    p->setFont(big);
+    p->drawText(
+        QRectF(r.left(), r.top(), note_w, r.height()), Qt::AlignCenter,
+        note.isEmpty() ? QStringLiteral("-") : note);
+    const QRectF scale{
+        r.left() + note_w + 2, r.top() + 3, r.width() - note_w - 4, r.height() - 6};
+    if(scale.width() >= 20 && scale.height() >= 3)
+    {
+      p->fillRect(scale, QColor(30, 30, 32));
+      const double mid = scale.center().x();
+      p->setPen(QPen(QColor(76, 175, 80), 1));
+      p->drawLine(QPointF{mid, scale.top()}, QPointF{mid, scale.bottom()});
+      if(!note.isEmpty())
+      {
+        const double x
+            = scale.left() + (std::clamp(cents, -50., 50.) + 50) / 100. * scale.width();
+        p->fillRect(QRectF(x - 2, scale.top() - 2, 4, scale.height() + 4), cents_color(cents));
+      }
+    }
+    p->restore();
+    return;
+  }
+
   QFont big = score::Skin::instance().Bold12Pt;
-  big.setPixelSize(int(std::clamp(r.height() * 0.35, 12., 72.)));
+  big.setPixelSize(int(std::clamp(std::min(r.height() * 0.35, r.width() * 0.4), 8., 72.)));
   p->setFont(big);
   p->setPen(note.isEmpty() ? textColor() : QColor(235, 235, 235));
   const QRectF top{r.left(), r.top(), r.width(), r.height() * 0.5};
@@ -119,9 +161,7 @@ void Layer::paint_impl(QPainter* p) const
   if(!note.isEmpty())
   {
     const double x = scale.left() + (std::clamp(cents, -50., 50.) + 50) / 100. * scale.width();
-    const QColor col = std::abs(cents) < 5    ? QColor(76, 175, 80)
-                       : std::abs(cents) < 15 ? QColor(240, 200, 40)
-                                              : QColor(235, 45, 40);
+    const QColor col = cents_color(cents);
     p->fillRect(QRectF(x - 2, scale.top() - 3, 4, scale.height() + 6), col);
     drawLabel(
         *p, QRectF(scale.left(), scale.bottom() + 3, scale.width(), 12), Qt::AlignCenter,
