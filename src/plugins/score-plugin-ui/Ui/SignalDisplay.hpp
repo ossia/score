@@ -189,6 +189,10 @@ private:
 //! More values than this for each pixel column are drawn as an envelope
 inline constexpr double envelope_density = 2.;
 
+//! Curves are antialiased up to this many of them; past it they are a few
+//! pixels high each and there is more to stroke.
+inline constexpr int antialiased_curves = 8;
+
 struct SignalMonitor final : Process::Monitor
 {
   Process::EventRing<Sample, 2048> samples;
@@ -785,9 +789,7 @@ struct Node
             columns.add(s.position * w, to_01(s.v[row]) * h);
         }
         columns.flush();
-        p->setRenderHint(QPainter::Antialiasing, false);
         p->drawLines(spans);
-        p->setRenderHint(QPainter::Antialiasing, true);
         return;
       }
 
@@ -872,7 +874,7 @@ struct Node
         return;
 
       p->save();
-      p->setRenderHint(QPainter::Antialiasing, true);
+      p->setRenderHint(QPainter::Antialiasing, num_rows <= antialiased_curves);
       p->setPen(score::Skin::instance().Light.main.pen1_solid_flat_miter);
 
       const auto w = m_defaultWidth > 0 ? m_defaultWidth : boundingRect().width();
@@ -969,6 +971,7 @@ struct Node
           if(any)
             columns.add(r.right(), last_y);
           columns.flush();
+          p->setRenderHint(QPainter::Antialiasing, rows <= antialiased_curves);
           p->setPen(QPen(channelColor(row), 1.));
           p->drawLines(spans);
           continue;
@@ -994,7 +997,7 @@ struct Node
         if(held)
           columns.add(r.right(), held_y);
         columns.flush();
-        p->setRenderHint(QPainter::Antialiasing, true);
+        p->setRenderHint(QPainter::Antialiasing, rows <= antialiased_curves);
         p->setPen(QPen(channelColor(row), 1.2));
         p->drawPolyline(line);
       }
