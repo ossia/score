@@ -17,6 +17,7 @@
 #include <QTimer>
 
 #include <Patternist/PatternModel.hpp>
+#include <Patternist/PatternParsing.hpp>
 
 #include <cmath>
 #include <random>
@@ -1924,6 +1925,14 @@ void View::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
       0, this, [this, screen = event->screenPos(), scene = event->scenePos()] {
     askContextMenu(screen, scene);
   });
+}
+
+void View::dragEnterEvent(QGraphicsSceneDragDropEvent* event)
+{
+  if(acceptsDrop(*event->mimeData()))
+    event->accept();
+  else
+    Process::LayerView::dragEnterEvent(event);
 }
 
 void View::dropEvent(QGraphicsSceneDragDropEvent* event)
