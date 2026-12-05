@@ -104,6 +104,9 @@ struct Verdicts
   // Physical-device support: what "available" can at most be on a device that asked for everything.
   bool supportsDmabuf{};
   bool supportsHostImport{};
+  //! CUDA imports from the NVIDIA device only: on a box that renders on another
+  //! vendor's GPU next to an NVIDIA one, CUDA loads and the handles export, but
+  //! nothing imports.
   bool supportsCudaFd{};
   //! The extension alone does not say which handle types a semaphore exports:
   //! lavapipe has VK_KHR_external_semaphore_fd yet cannot export the OPAQUE_FD
@@ -218,7 +221,8 @@ Verdicts probe(Device d)
                          && has(VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME)
                          && has(VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME);
     out.supportsHostImport = has(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
-    out.supportsCudaFd = has(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)
+    out.supportsCudaFd = rhi.driverInfo().vendorId == 0x10de
+                         && has(VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)
                          && has(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
     out.supportsCudaSemaphore
         = out.supportsCudaFd && exportsOpaqueFdSemaphore(*nh->inst, nh->physDev);
