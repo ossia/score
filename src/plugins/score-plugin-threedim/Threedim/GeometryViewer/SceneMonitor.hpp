@@ -3,6 +3,7 @@
 
 #include <ossia/dataflow/geometry_port.hpp>
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -73,6 +74,18 @@ struct SceneSummary
 struct SceneMonitor final : Process::Monitor
 {
   Process::LatestValue<std::shared_ptr<const SceneSummary>> summary;
+
+  //! What the views say of the camera and of the guides
+  struct View
+  {
+    //! What the camera looks at and orbits around, in the space of the
+    //! scene: the middle of the image
+    std::array<float, 3> centre{};
+    //! Side of a cell of the plane, in the units of the scene; 0 without
+    //! the plane
+    float cell{};
+  };
+  Process::LatestValue<View> view;
 
   //! The serial of a summary in the high 32 bits, a row of it in the low
   //! ones; -1 for none

@@ -395,17 +395,26 @@ public:
     return result;
   }
 
+  std::string problem() const override { return m_problem; }
+
   bool start(const CaptureTarget& target) override
   {
     stop();
+    m_problem.clear();
 
     auto& x11 = libx11::instance();
     if(!x11.available)
+    {
+      m_problem = "The X11 libraries could not be loaded.";
       return false;
+    }
 
     m_display = x11.OpenDisplay(nullptr);
     if(!m_display)
+    {
+      m_problem = "The X display could not be opened.";
       return false;
+    }
 
     m_captureMode = target.mode;
     Window root = x11.DefaultRootWindow(m_display);
@@ -542,15 +551,16 @@ public:
 
   CapturedFrame grab() override
   {
-    if(!m_running || !m_display || !m_ximage)
+    if(!m_running || !m_display)
       return m_lastFrame;
 
     auto& x11 = libx11::instance();
 
     if(m_captureMode == CaptureMode::Window)
       return grabWindow(x11);
-    else
+    else if(m_ximage)
       return grabScreen(x11);
+    return m_lastFrame;
   }
 
 private:
@@ -565,6 +575,7 @@ private:
     if(!x11.GetWindowAttributes(m_display, m_windowId, &attrs))
     {
       qDebug() << "WindowCapture X11: window" << m_windowId << "not found";
+      m_problem = "This window no longer exists.";
       x11.CloseDisplay(m_display);
       m_display = nullptr;
       return false;
@@ -577,6 +588,7 @@ private:
     if(!x11.ShmQueryExtension(m_display))
     {
       qDebug() << "WindowCapture X11: MIT-SHM extension not available";
+      m_problem = "The X server has no shared memory extension (MIT-SHM).";
       x11.CloseDisplay(m_display);
       m_display = nullptr;
       return false;
@@ -608,7 +620,10 @@ private:
     }
 
     if(!allocateShmImage(m_windowId))
+    {
+      m_problem = "The shared memory image for the capture could not be made.";
       return false;
+    }
 
     m_running = true;
     return true;
@@ -619,18 +634,34 @@ private:
     // Check if window still exists and get current size
     XWindowAttributes attrs{};
     if(!x11.GetWindowAttributes(m_display, m_windowId, &attrs))
+    {
+      m_problem = "This window no longer exists.";
       return m_lastFrame;
+    }
+
+    // The X server only has the image of a window that is shown: one on
+    // another workspace, minimised or behind a tab of a tiling window manager
+    // is unmapped, with or without Composite.
+    if(attrs.map_state != IsViewable)
+      m_problem = "This window is hidden: it is on another workspace, minimised "
+                  "or behind a tab. X11 only has the image of windows that are "
+                  "shown.";
 
     // Without composite, the window must be mapped
     if(!m_useComposite && attrs.map_state != IsViewable)
       return m_lastFrame;
 
-    // Handle window resize
+    // Handle window resize. An image or a pixmap that could not be had at the
+    // last one is asked for again: the image is always either missing or the
+    // size of what is read into it.
+    const bool resized = attrs.width != m_width || attrs.height != m_height;
+    const bool incomplete = !m_ximage || (m_useComposite && !m_pixmap);
     if(attrs.map_state == IsViewable && attrs.width > 0 && attrs.height > 0
-       && (attrs.width != m_width || attrs.height != m_height))
+       && (resized || incomplete))
     {
       m_width = attrs.width;
       m_height = attrs.height;
+      freeShmImage();
 
       if(m_useComposite)
       {
@@ -641,15 +672,22 @@ private:
           return m_lastFrame;
       }
 
-      freeShmImage();
       if(!allocateShmImage(m_windowId))
         return m_lastFrame;
     }
 
-    XID target = m_useComposite ? m_pixmap : m_windowId;
-    if(!x11.ShmGetImage(m_display, target, m_ximage, 0, 0, AllPlanes))
+    if(!m_ximage || (m_useComposite && !m_pixmap))
       return m_lastFrame;
 
+    XID target = m_useComposite ? m_pixmap : m_windowId;
+    if(!x11.ShmGetImage(m_display, target, m_ximage, 0, 0, AllPlanes))
+    {
+      if(m_problem.empty())
+        m_problem = "The X server did not give the image of this window.";
+      return m_lastFrame;
+    }
+
+    m_problem.clear();
     return lastFrameFromImage();
   }
 
@@ -661,13 +699,17 @@ private:
     if(!x11.ShmQueryExtension(m_display))
     {
       qDebug() << "WindowCapture X11: MIT-SHM extension not available";
+      m_problem = "The X server has no shared memory extension (MIT-SHM).";
       x11.CloseDisplay(m_display);
       m_display = nullptr;
       return false;
     }
 
     if(!allocateShmImage(m_rootWindow))
+    {
+      m_problem = "The shared memory image for the capture could not be made.";
       return false;
+    }
 
     m_running = true;
     return true;
@@ -678,8 +720,13 @@ private:
     if(!x11.ShmGetImage(
            m_display, m_rootWindow, m_ximage, m_captureX, m_captureY,
            AllPlanes))
+    {
+      m_problem = "The X server did not give the image of this part of the "
+                  "screen: it may reach outside of it.";
       return m_lastFrame;
+    }
 
+    m_problem.clear();
     return lastFrameFromImage();
   }
 
@@ -689,8 +736,13 @@ private:
   {
     auto& x11 = libx11::instance();
 
+    // The window can be gone by now: XShmCreateImage reads the visual.
     XWindowAttributes attrs{};
-    x11.GetWindowAttributes(m_display, attrWindow, &attrs);
+    if(!x11.GetWindowAttributes(m_display, attrWindow, &attrs) || !attrs.visual)
+    {
+      qDebug() << "WindowCapture X11: no attributes for window" << attrWindow;
+      return false;
+    }
 
     std::memset(&m_shmInfo, 0, sizeof(m_shmInfo));
 
@@ -748,6 +800,21 @@ private:
   // behind m_width / m_height when a resize could not reallocate it.
   CapturedFrame lastFrameFromImage()
   {
+    // A drawable without an alpha channel (depth 24: the screen, most
+    // windows) comes as 32-bit pixels whose fourth byte is whatever the
+    // server left there: 255 for some, 0 for others, which would make the
+    // whole capture transparent. Such an image is opaque.
+    if(m_ximage->depth < 32 && m_ximage->bits_per_pixel == 32)
+    {
+      const std::size_t words = m_ximage->bytes_per_line / 4;
+      for(int y = 0; y < m_ximage->height; y++)
+      {
+        auto* line = m_ximage->data + std::size_t(y) * m_ximage->bytes_per_line;
+        for(std::size_t x = 0; x < words; x++)
+          line[x * 4 + 3] = char(0xFF);
+      }
+    }
+
     m_lastFrame.type = CapturedFrame::CPU_BGRA;
     m_lastFrame.data = reinterpret_cast<const uint8_t*>(m_ximage->data);
     m_lastFrame.stride = m_ximage->bytes_per_line;
@@ -779,6 +846,7 @@ private:
   XImage* m_ximage{};
   XShmSegmentInfo m_shmInfo{};
   CapturedFrame m_lastFrame{};
+  std::string m_problem;
   CaptureMode m_captureMode{CaptureMode::Window};
   int m_width{};
   int m_height{};

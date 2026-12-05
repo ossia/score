@@ -5,8 +5,11 @@
 #include <Gfx/Graph/Utils.hpp>
 
 #include <QGraphicsSceneMouseEvent>
+#include <score/model/Skin.hpp>
+
 #include <QLocale>
 #include <QPainter>
+#include <QVector3D>
 #include <QtGui/private/qrhi_p.h>
 
 #include <Ui/Monitor/BufferGatherPass.hpp>
@@ -16,13 +19,15 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <numbers>
 
 namespace Ui::BufferView
 {
 namespace
 {
-const QString component_names[4]{
-    QStringLiteral("x"), QStringLiteral("y"), QStringLiteral("z"), QStringLiteral("w")};
+const QString component_names[max_components]{
+    QStringLiteral("x"), QStringLiteral("y"), QStringLiteral("z"),
+    QStringLiteral("w"), QStringLiteral("v"), QStringLiteral("u")};
 
 //! A readback that has not completed in this long never will: the batch
 //! that carried it was dropped.
@@ -116,7 +121,7 @@ Layout Node::layout() const noexcept
 {
   return Layout{
       .type = ElementType(std::clamp(int(inputs.type.value), 0, int(ElementType::UInt8))),
-      .components = std::clamp(inputs.components.value, 1, 4),
+      .components = std::clamp(inputs.components.value, 1, max_components),
       .stride = std::max(0, inputs.stride.value),
       .offset = std::max(0, inputs.offset.value)};
 }
@@ -322,6 +327,122 @@ void Node::release(score::gfx::RenderList& r)
   rb.gather.release();
 }
 
+namespace
+{
+//! Where a cloud in space is seen from: the camera looks at its middle
+struct CloudCamera
+{
+  QVector3D right, up, eye;
+
+  CloudCamera(double yaw_deg, double pitch_deg)
+  {
+    constexpr double deg = std::numbers::pi / 180.;
+    const float yaw = float(yaw_deg * deg), pitch = float(pitch_deg * deg);
+    const float cp = std::cos(pitch), sp = std::sin(pitch);
+    eye = {cp * std::sin(yaw), sp, cp * std::cos(yaw)};
+    up = {-sp * std::sin(yaw), cp, -sp * std::cos(yaw)};
+    right = QVector3D::crossProduct(-eye, up).normalized();
+  }
+};
+
+/**
+ * The axes of a cloud as its camera sees them, x red, y green, z blue, and
+ * the handle of that camera: dragging it orbits, a double click goes back to
+ * the default view. The view keeps where it is seen from: it is not part of
+ * the document.
+ */
+class CloudOrbit final : public QGraphicsItem
+{
+public:
+  static constexpr double size = 36.;
+
+  explicit CloudOrbit(Layer& view)
+      : QGraphicsItem{&view}
+      , m_view{view}
+  {
+    setAcceptedMouseButtons(Qt::LeftButton);
+    setCursor(score::Skin::instance().cursor(Qt::OpenHandCursor));
+    setZValue(50.);
+    setToolTip(QObject::tr("Drag to orbit, double click to reset"));
+  }
+
+  QRectF boundingRect() const override { return {0., 0., size, size}; }
+
+  void paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) override
+  {
+    p->setRenderHint(QPainter::Antialiasing, true);
+    const QRectF r = boundingRect();
+    p->setPen(QPen(QColor(255, 255, 255, 40), 1));
+    p->setBrush(QColor(0, 0, 0, 120));
+    p->drawEllipse(r.adjusted(1, 1, -1, -1));
+    const CloudCamera cam{m_view.yaw(), m_view.pitch()};
+    struct Axis
+    {
+      QVector3D dir;
+      QColor color;
+    };
+    Axis axes[]{
+        {{1, 0, 0}, QColor(235, 70, 60)},
+        {{0, 1, 0}, QColor(90, 200, 90)},
+        {{0, 0, 1}, QColor(80, 140, 240)}};
+    // The farthest first, so that the nearest stays on top
+    std::sort(std::begin(axes), std::end(axes), [&](const Axis& a, const Axis& b) {
+      return QVector3D::dotProduct(a.dir, cam.eye) < QVector3D::dotProduct(b.dir, cam.eye);
+    });
+    const QPointF c = r.center();
+    const double len = size * 0.38;
+    for(const auto& a : axes)
+    {
+      p->setPen(QPen(a.color, 1.5));
+      p->drawLine(
+          c, c + QPointF{QVector3D::dotProduct(a.dir, cam.right) * len,
+                         -QVector3D::dotProduct(a.dir, cam.up) * len});
+    }
+  }
+
+protected:
+  void mousePressEvent(QGraphicsSceneMouseEvent* ev) override
+  {
+    ev->accept();
+    m_startYaw = m_view.yaw();
+    m_startPitch = m_view.pitch();
+    setCursor(score::Skin::instance().cursor(Qt::ClosedHandCursor));
+  }
+
+  void mouseMoveEvent(QGraphicsSceneMouseEvent* ev) override
+  {
+    ev->accept();
+    const QPointF d = ev->scenePos() - ev->buttonDownScenePos(Qt::LeftButton);
+    // Half a degree per pixel, both angles wrapping around
+    m_view.setOrbit(wrap(m_startYaw - d.x() * 0.5), wrap(m_startPitch + d.y() * 0.5));
+  }
+
+  void mouseReleaseEvent(QGraphicsSceneMouseEvent* ev) override
+  {
+    ev->accept();
+    setCursor(score::Skin::instance().cursor(Qt::OpenHandCursor));
+  }
+
+  void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* ev) override
+  {
+    ev->accept();
+    m_startYaw = 35.;
+    m_startPitch = 25.;
+    m_view.setOrbit(35., 25.);
+  }
+
+private:
+  //! Into [-180, 180)
+  static double wrap(double degrees)
+  {
+    return degrees - 360. * std::floor((degrees + 180.) / 360.);
+  }
+
+  Layer& m_view;
+  double m_startYaw{}, m_startPitch{};
+};
+}
+
 Layer::Layer(
     const Process::ProcessModel& process, const Process::Context& doc,
     QGraphicsItem* parent)
@@ -337,9 +458,15 @@ Layer::Layer(
   m_width = controlInlet(process, 6);
   m_autoscale = controlInlet(process, 7);
   repaintOn(this, m_mode, m_width, m_autoscale);
-  for(auto* c : {m_width, m_autoscale})
+  for(auto* c : {m_mode, m_width, m_autoscale})
     if(c)
-      connect(c, &Process::ControlInlet::valueChanged, this, [this] { m_imageDirty = true; });
+      connect(c, &Process::ControlInlet::valueChanged, this, [this] {
+        m_imageDirty = true;
+        placeOrbit();
+      });
+  m_orbit = new CloudOrbit{*this};
+  connect(this, &Process::LayerView::sizeChanged, this, [this] { placeOrbit(); });
+  placeOrbit();
   reset();
 
   m_link = new Process::MonitorLink{
@@ -348,9 +475,30 @@ Layer::Layer(
       [this](Process::Monitor*) { reset(); }, this};
 }
 
+void Layer::setOrbit(double yaw, double pitch)
+{
+  m_yaw = yaw;
+  m_pitch = pitch;
+  m_imageDirty = true;
+  if(m_orbit)
+    m_orbit->update();
+  update();
+}
+
+void Layer::placeOrbit()
+{
+  if(!m_orbit)
+    return;
+  // Bottom left, as the handle of the Geometry viewer
+  m_orbit->setPos(4., height() - CloudOrbit::size - 4.);
+  m_orbit->setVisible(
+      mode() >= Mode::XYZ && !Ui::Monitor::compactView(*this)
+      && height() >= 3. * CloudOrbit::size && width() >= 3. * CloudOrbit::size);
+}
+
 Mode Layer::mode() const
 {
-  return Ui::Monitor::enumValue(m_mode, Mode::Curves, Mode::Histogram);
+  return Ui::Monitor::enumValue(m_mode, Mode::Curves, Mode::XYZRGB);
 }
 
 bool Layer::autoscale() const
@@ -422,7 +570,7 @@ void Layer::refresh(BufferMonitor& mon)
   // the user fitted them: they do not jump with each frame
   const bool relayout = !had || !(before == m_frame.layout);
   if(m_frame.count > 0)
-    for(int c = 0; c < 4; c++)
+    for(int c = 0; c < max_components; c++)
     {
       if(relayout || !(m_lo[c] <= m_hi[c]))
       {
@@ -514,6 +662,8 @@ QRectF Layer::plotRect() const
   using namespace Ui::Monitor;
   const QFontMetricsF fm{smallFont()};
   const int n = components();
+  if(const auto compact = viewArea(*this, 0, 0, 0, 0); compact.compact)
+    return compact.rect;
   const QRectF r = boundingRect();
   const double rh = std::max(1., (r.height() - 34.) / n);
   double w = 0.;
@@ -557,6 +707,18 @@ void Layer::paint_impl(QPainter* p) const
         break;
       case Mode::Histogram:
         paintHistogram(p);
+        break;
+      case Mode::XY:
+        paintCloud(p, 2, 0, false);
+        break;
+      case Mode::XYZ:
+        paintCloud(p, 3, 0, false);
+        break;
+      case Mode::RGB:
+        paintCloud(p, 3, 3, true);
+        break;
+      case Mode::XYZRGB:
+        paintCloud(p, 3, 3, false);
         break;
     }
   p->restore();
@@ -651,7 +813,8 @@ void Layer::paintCurves(QPainter* p) const
       p->drawLine(QPointF{r.left(), yOf(t.value)}, QPointF{r.right(), yOf(t.value)});
     p->setPen(majorGridColor());
     p->drawLine(r.bottomLeft(), r.bottomRight());
-    drawYAxisLabels(*p, r, ticks, yOf);
+    if(!compactView(*this))
+      drawYAxisLabels(*p, r, ticks, yOf);
 
     auto& line = m_polyline;
     line.resize(0);
@@ -705,7 +868,8 @@ void Layer::paintCurves(QPainter* p) const
   for(auto& t : linearTicks(first, first + double(count - 1) * step, area.width(), 50.))
     if(t.value == std::floor(t.value))
       ticks.push_back({t.value, QString::number(qint64(t.value)), true});
-  drawXAxisLabels(*p, area, ticks, [&](double v) { return xOf((v - first) / step); });
+  if(!compactView(*this))
+    drawXAxisLabels(*p, area, ticks, [&](double v) { return xOf((v - first) / step); });
 
   QStringList extra;
   if(m_hover && area.contains(*m_hover))
@@ -729,7 +893,7 @@ void Layer::paintCurves(QPainter* p) const
 void Layer::paintTable(QPainter* p) const
 {
   using namespace Ui::Monitor;
-  const QRectF area = boundingRect().adjusted(4, 20, -4, -2);
+  const QRectF area = viewArea(*this, 4, 20, 4, 2).rect;
   constexpr double lh = 11.;
   const int rows = int(area.height() / lh) - 1;
   if(area.width() < 16 || rows < 1)
@@ -793,7 +957,7 @@ QRectF Layer::imageRect(QSize& size) const
   const int64_t w = setting > 0 ? setting : int64_t(std::ceil(std::sqrt(double(count))));
   const int64_t h = (count + w - 1) / w;
   size = QSize{int(std::min<int64_t>(w, 16384)), int(std::min<int64_t>(h, 1 << 22))};
-  const QRectF area = boundingRect().adjusted(4, 20, -4, -4);
+  const QRectF area = Ui::Monitor::viewArea(*this, 4, 20, 4, 4).rect;
   if(area.width() <= 0 || area.height() <= 0)
     return {};
   const double scale = std::min(area.width() / size.width(), area.height() / size.height());
@@ -814,7 +978,9 @@ void Layer::buildImage() const
     m_image = QImage(size, QImage::Format_ARGB32_Premultiplied);
   m_image.fill(Qt::transparent);
 
-  const int n = components();
+  // The first four components are the channels; an element steps by all
+  const int stride = components();
+  const int n = std::min(stride, 4);
   std::array<float, 4> lo{}, span{};
   for(int c = 0; c < n; c++)
   {
@@ -825,7 +991,7 @@ void Layer::buildImage() const
   const int w = size.width();
   const float* v = m_frame.values.data();
   const int64_t count = std::min<int64_t>(m_frame.count, int64_t(w) * size.height());
-  for(int64_t i = 0; i < count; i++, v += n)
+  for(int64_t i = 0; i < count; i++, v += stride)
   {
     std::array<int, 4> ch{0, 0, 0, 255};
     bool bad = false;
@@ -892,13 +1058,199 @@ void Layer::paintImage(QPainter* p) const
       extra << s;
     }
   }
-  paintInfo(p, boundingRect().adjusted(4, 20, -4, -4), extra);
+  paintInfo(p, viewArea(*this, 4, 20, 4, 4).rect, extra);
+}
+
+void Layer::buildCloud(QSize size, int position, int colour, bool colour_is_position) const
+{
+  if(!m_imageDirty && m_image.size() == size)
+    return;
+  m_imageDirty = false;
+  if(m_image.size() != size)
+    m_image = QImage(size, QImage::Format_ARGB32_Premultiplied);
+  m_image.fill(Qt::transparent);
+  const int w = size.width(), h = size.height();
+  m_depth.assign(std::size_t(w) * h, std::numeric_limits<float>::lowest());
+
+  const int stride = components();
+  const int first_colour = colour_is_position ? 0 : position;
+
+  // A colour is what its components say when they are levels, of 1 or of
+  // 255; anything else is spread over what they span, all three alike
+  float c_lo = 0.f, c_span = 1.f;
+  if(colour > 0)
+  {
+    float lo = std::numeric_limits<float>::max(), hi = std::numeric_limits<float>::lowest();
+    for(int c = first_colour; c < first_colour + colour; c++)
+      if(m_lo[c] <= m_hi[c])
+      {
+        lo = std::min(lo, m_lo[c]);
+        hi = std::max(hi, m_hi[c]);
+      }
+    if(lo >= 0.f && hi <= 1.f)
+      ;
+    else if(lo >= 0.f && hi <= 255.f)
+      c_span = 255.f;
+    else if(lo < hi)
+    {
+      c_lo = lo;
+      c_span = hi - lo;
+    }
+  }
+
+  // Positions keep their proportions: one scale for the three axes, around
+  // the middle of what they span
+  std::array<float, 3> mid{}, to_unit{1.f, 1.f, 1.f};
+  if(colour_is_position)
+  {
+    // The cube of the colours
+    mid.fill(c_lo + c_span / 2.f);
+    to_unit.fill(2.f / c_span);
+  }
+  else
+  {
+    float half = 0.f;
+    for(int c = 0; c < position; c++)
+    {
+      const auto [lo, hi] = autoscale() && m_lo[c] <= m_hi[c]
+                                ? std::pair{m_lo[c], m_hi[c]}
+                                : std::pair{0.f, 1.f};
+      mid[c] = (lo + hi) / 2.f;
+      half = std::max(half, (hi - lo) / 2.f);
+    }
+    to_unit.fill(half > 0.f ? 1.f / half : 1.f);
+  }
+
+  const bool flat = position < 3;
+  const CloudCamera cam = flat ? CloudCamera{0., 0.} : CloudCamera{m_yaw, m_pitch};
+  // A cube turned any way fits; a plane seen from the front fills the view
+  const float fit = std::min(w, h) / 2.f / (flat ? 1.05f : 1.78f);
+  const float cx = w / 2.f, cy = h / 2.f;
+
+  // Larger points while they are few
+  const int64_t count = m_frame.count;
+  const int dot = count * 16 > int64_t(w) * h ? 1 : count > 4000 ? 2 : 3;
+  const QColor plain = Ui::Monitor::traceColor();
+  auto* pixels = reinterpret_cast<QRgb*>(m_image.bits());
+  const float* v = m_frame.values.data();
+  for(int64_t i = 0; i < count; i++, v += stride)
+  {
+    QVector3D pt;
+    bool bad = false;
+    for(int c = 0; c < position; c++)
+    {
+      if(!finite(v[c]))
+      {
+        bad = true;
+        break;
+      }
+      pt[c] = (v[c] - mid[c]) * to_unit[c];
+    }
+    if(bad)
+      continue;
+    const float depth = QVector3D::dotProduct(pt, cam.eye);
+    const int x = int(cx + QVector3D::dotProduct(pt, cam.right) * fit);
+    const int y = int(cy - QVector3D::dotProduct(pt, cam.up) * fit);
+
+    QRgb px;
+    if(colour > 0)
+    {
+      int ch[3]{};
+      for(int c = 0; c < 3; c++)
+      {
+        const float k = c < colour ? v[first_colour + c] : 0.f;
+        ch[c] = finite(k) ? int(std::clamp((k - c_lo) / c_span, 0.f, 1.f) * 255.f) : 255;
+      }
+      px = qRgb(ch[0], ch[1], ch[2]);
+    }
+    else
+    {
+      // Dimmer the further away
+      const float shade = flat ? 1.f : std::clamp(0.7f + 0.3f * depth / 1.73f, 0.4f, 1.f);
+      px = qRgb(int(plain.red() * shade), int(plain.green() * shade), int(plain.blue() * shade));
+    }
+    for(int dy = 0; dy < dot; dy++)
+      for(int dx = 0; dx < dot; dx++)
+      {
+        const int xx = x + dx, yy = y + dy;
+        if(xx < 0 || yy < 0 || xx >= w || yy >= h)
+          continue;
+        const std::size_t at = std::size_t(yy) * w + xx;
+        if(depth < m_depth[at])
+          continue;
+        m_depth[at] = depth;
+        pixels[at] = px;
+      }
+  }
+}
+
+void Layer::paintCloud(QPainter* p, int position, int colour, bool colour_is_position) const
+{
+  using namespace Ui::Monitor;
+  const int needed = colour_is_position ? colour : position + colour;
+  if(components() < needed)
+  {
+    drawLabel(
+        *p, boundingRect(), Qt::AlignCenter,
+        QStringLiteral("%1\nneeds %2 components")
+            .arg(QString::fromUtf8(mode_names[int(mode())].data()))
+            .arg(needed));
+    return;
+  }
+  const QRectF area = viewArea(*this, 4, 20, 4, 4).rect;
+  const QSize size{int(area.width()), int(area.height())};
+  if(size.width() < 8 || size.height() < 8)
+    return;
+  buildCloud(size, position, colour, colour_is_position);
+
+  // What the points are in: the square of a plane, the cube of a space
+  const bool flat = position < 3;
+  const CloudCamera cam = flat ? CloudCamera{0., 0.} : CloudCamera{m_yaw, m_pitch};
+  const double fit = std::min(size.width(), size.height()) / 2. / (flat ? 1.05 : 1.78);
+  const QPointF centre{area.left() + size.width() / 2., area.top() + size.height() / 2.};
+  const auto project = [&](QVector3D pt) {
+    return centre + QPointF{QVector3D::dotProduct(pt, cam.right) * fit,
+                            -QVector3D::dotProduct(pt, cam.up) * fit};
+  };
+  p->setRenderHint(QPainter::Antialiasing, !flat);
+  p->setPen(gridColor());
+  if(flat)
+  {
+    p->drawRect(QRectF{project({-1, 1, 0}), project({1, -1, 0})});
+  }
+  else
+  {
+    for(int a = 0; a < 3; a++)
+      for(float u : {-1.f, 1.f})
+        for(float w : {-1.f, 1.f})
+        {
+          QVector3D from, to;
+          from[a] = -1.f;
+          to[a] = 1.f;
+          from[(a + 1) % 3] = to[(a + 1) % 3] = u;
+          from[(a + 2) % 3] = to[(a + 2) % 3] = w;
+          p->drawLine(project(from), project(to));
+        }
+  }
+  p->setRenderHint(QPainter::Antialiasing, false);
+  p->drawImage(area.topLeft(), m_image);
+
+  // The extent of each component of the positions
+  QStringList extra;
+  if(!colour_is_position)
+    for(int c = 0; c < position; c++)
+      if(m_lo[c] <= m_hi[c])
+        extra << QStringLiteral("%1: %2 to %3")
+                     .arg(component_names[c])
+                     .arg(m_lo[c], 0, 'g', 4)
+                     .arg(m_hi[c], 0, 'g', 4);
+  paintInfo(p, area, extra);
 }
 
 void Layer::paintHistogram(QPainter* p) const
 {
   using namespace Ui::Monitor;
-  const QRectF area = boundingRect().adjusted(4, 20, -4, -2);
+  const QRectF area = viewArea(*this, 4, 20, 4, 2).rect;
   const int n = components();
   const double rh = area.height() / n;
   if(area.width() < 8 || rh < 6)

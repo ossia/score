@@ -289,6 +289,8 @@ score::GUIElements ApplicationPlugin::makeGUIElements()
 
   // The toolbar with the volume control
   m_audioEngineAct = new QAction{tr("Restart Audio"), this};
+  // The main window looks it up by this name to show it with the panel tabs
+  m_audioEngineAct->setObjectName(QStringLiteral("AudioEngine"));
   m_audioEngineAct->setCheckable(true);
   m_audioEngineAct->setChecked(bool(audio));
   score::setHelp(m_audioEngineAct, "Restart the audio engine");

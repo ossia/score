@@ -44,7 +44,7 @@ struct Regex
 {
   halp_meta(name, "Regex")
   halp_meta(c_name, "avnd_regex")
-  halp_meta(category, "Control/Mappings")
+  halp_meta(category, "Control/Strings")
   halp_meta(author, "ossia score")
   halp_meta(
       description,

@@ -145,6 +145,9 @@ TEST_CASE(
   REQUIRE(before.type == CapturedFrame::CPU_BGRA);
   REQUIRE(before.width == 300);
   REQUIRE(before.height == 120);
+  // A window without an alpha channel is opaque
+  for(int x = 0; x < before.width; x++)
+    REQUIRE(before.data[x * 4 + 3] == 255);
 
   // Smaller, and past the right edge of the 640 pixel wide screen.
   XMoveResizeWindow(dpy, win, 500, 0, 200, 100);
@@ -176,4 +179,135 @@ TEST_CASE(
 
   XDestroyWindow(dpy, win);
   XCloseDisplay(dpy);
+}
+
+TEST_CASE(
+    "a capture whose window is destroyed keeps handing out pixels that exist",
+    "[unit][windowcapture]")
+{
+  PrivateXvfb xvfb;
+  if(xvfb.display.empty())
+    SKIP("Xvfb is not available");
+  setenv("DISPLAY", xvfb.display.c_str(), 1);
+  XSetErrorHandler(ignoreXErrors);
+
+  Display* dpy = XOpenDisplay(xvfb.display.c_str());
+  REQUIRE(dpy);
+  const Window root = DefaultRootWindow(dpy);
+  const Window win = XCreateSimpleWindow(dpy, root, 0, 0, 300, 120, 0, 0, 0x336699);
+  XMapWindow(dpy, win);
+  XSync(dpy, false);
+
+  auto backend = createX11Backend();
+  REQUIRE(backend);
+  CaptureTarget target;
+  target.mode = CaptureMode::Window;
+  target.windowId = win;
+  REQUIRE(backend->start(target));
+  REQUIRE(backend->grab().type == CapturedFrame::CPU_BGRA);
+
+  // Resized, then gone before the next capture looks at it
+  XResizeWindow(dpy, win, 200, 100);
+  XDestroyWindow(dpy, win);
+  XSync(dpy, false);
+
+  for(int i = 0; i < 3; i++)
+  {
+    const auto after = backend->grab();
+    if(after.type == CapturedFrame::None)
+      continue;
+    REQUIRE(after.data);
+    REQUIRE(isMapped(after.data, std::size_t(after.stride) * after.height));
+  }
+
+  // A capture started on a window that does not exist fails cleanly
+  backend->stop();
+  CHECK_FALSE(backend->start(target));
+  CHECK(backend->grab().type == CapturedFrame::None);
+
+  XCloseDisplay(dpy);
+}
+
+TEST_CASE("a capture that has no image says why", "[unit][windowcapture]")
+{
+  PrivateXvfb xvfb;
+  if(xvfb.display.empty())
+    SKIP("Xvfb is not available");
+  setenv("DISPLAY", xvfb.display.c_str(), 1);
+  XSetErrorHandler(ignoreXErrors);
+
+  Display* dpy = XOpenDisplay(xvfb.display.c_str());
+  REQUIRE(dpy);
+  const Window root = DefaultRootWindow(dpy);
+  const Window win = XCreateSimpleWindow(dpy, root, 0, 0, 300, 120, 0, 0, 0x336699);
+  XMapWindow(dpy, win);
+  XSync(dpy, false);
+
+  auto backend = createX11Backend();
+  REQUIRE(backend);
+  CaptureTarget target;
+  target.mode = CaptureMode::Window;
+  target.windowId = win;
+
+  // Shown: an image, nothing to say
+  REQUIRE(backend->start(target));
+  CHECK(backend->grab().type == CapturedFrame::CPU_BGRA);
+  CHECK(backend->problem().empty());
+  backend->stop();
+
+  // Unmapped, as a window manager does to the windows of another workspace:
+  // the capture starts, and has nothing to show
+  XUnmapWindow(dpy, win);
+  XSync(dpy, false);
+  REQUIRE(backend->start(target));
+  CHECK(backend->grab().type == CapturedFrame::None);
+  CHECK(backend->problem().find("hidden") != std::string::npos);
+
+  // Shown again while it is captured
+  XMapWindow(dpy, win);
+  XSync(dpy, false);
+  CHECK(backend->grab().type == CapturedFrame::CPU_BGRA);
+  CHECK(backend->problem().empty());
+  backend->stop();
+
+  // A window that does not exist
+  XDestroyWindow(dpy, win);
+  XSync(dpy, false);
+  CHECK_FALSE(backend->start(target));
+  CHECK(backend->problem().find("no longer exists") != std::string::npos);
+
+  // The whole screen has an image
+  target.mode = CaptureMode::AllScreens;
+  REQUIRE(backend->start(target));
+  CHECK(backend->grab().type == CapturedFrame::CPU_BGRA);
+  CHECK(backend->problem().empty());
+  backend->stop();
+
+  XCloseDisplay(dpy);
+}
+
+// Run by hand against a real session: `DISPLAY=:0 test_unit_window_capture_x11
+// "[.session]"`. An X server is free to leave anything in the unused byte of a
+// depth 24 pixel: Xvfb writes 255, the NVIDIA driver 0.
+TEST_CASE("a capture of the session's screen is opaque", "[.session][windowcapture]")
+{
+  XSetErrorHandler(ignoreXErrors);
+  auto backend = createX11Backend();
+  if(!backend)
+    SKIP("no X display");
+  CaptureTarget target;
+  target.mode = CaptureMode::Region;
+  target.regionX = 0;
+  target.regionY = 0;
+  target.regionW = 256;
+  target.regionH = 256;
+  REQUIRE(backend->start(target));
+  const auto frame = backend->grab();
+  REQUIRE(frame.type == CapturedFrame::CPU_BGRA);
+  std::size_t transparent = 0;
+  for(int y = 0; y < frame.height; y++)
+    for(int x = 0; x < frame.width; x++)
+      transparent += frame.data[std::size_t(y) * frame.stride + x * 4 + 3] != 255;
+  CHECK(transparent == 0);
+  backend->stop();
 }

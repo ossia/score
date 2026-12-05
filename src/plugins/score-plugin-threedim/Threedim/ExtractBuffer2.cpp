@@ -230,7 +230,7 @@ void ExtractBuffer2::initStrategy(score::gfx::RenderList& renderer)
       // init() may have created QRhi resources before failing; the strategy
       // classes have no destructor and only free them in release(), so release
       // before discarding to avoid leaking them.
-      release(renderer);
+      releaseStrategy();
     }
   }
   else // Buffer
@@ -248,7 +248,7 @@ void ExtractBuffer2::initStrategy(score::gfx::RenderList& renderer)
     {
       qWarning() << this << "ExtractBuffer2: DirectBufferReferenceStrategy failed";
       // Release any QRhi resources init() allocated before failing (no dtor).
-      release(renderer);
+      releaseStrategy();
     }
   }
 }
@@ -274,30 +274,41 @@ void ExtractBuffer2::update(
   const bool padChanged = (inputs.pad_to_vec4.value != m_currentPadToVec4);
   if(modeChanged || nameChanged || padChanged)
   {
-    release(renderer);
+    releaseStrategy();
     initStrategy(renderer);
     updateOutput();
     return;
   }
 
-  if(mesh.vertices == 0 && inputs.mode.value == Attribute)
-    return;
-
   // Drain dirty flags so the upstream knows we picked them up. We
   // always re-check the source buffer pointers below regardless.
-  bool any_dirty = inputs.geometry.dirty_mesh;
   for(auto& buf : inputs.geometry.mesh.buffers)
-  {
-    any_dirty |= buf.dirty;
     buf.dirty = false;
-  }
   inputs.geometry.dirty_mesh = false;
+
+  // A strategy holds pointers to the producer's buffers, which the producer
+  // frees once it stops publishing them (cable removed, geometry emptied):
+  // when the source cannot be resolved anymore, nothing that refers to it may
+  // stay published on the outlet or bound in a compute pass.
+  const auto drop = [&] {
+    releaseStrategy();
+    updateOutput();
+  };
 
   if(inputs.mode.value == Attribute)
   {
-    const auto lookup = resolveAttribute(mesh, m_currentName);
-    if(!lookup)
+    if(mesh.vertices == 0)
+    {
+      drop();
       return;
+    }
+
+    const auto lookup = resolveAttribute(mesh, m_currentName);
+    if(!lookup || !lookup->buffer->handle)
+    {
+      drop();
+      return;
+    }
 
     // Strategy class may need to change if the upstream changed its
     // index/binding layout (e.g. went from non-indexed to indexed).
@@ -314,7 +325,7 @@ void ExtractBuffer2::update(
     if((needsIndexed && !isIndexed) || (needsDirect && !isDirect)
        || (needsCompute && !isCompute))
     {
-      release(renderer);
+      releaseStrategy();
       initStrategy(renderer);
       updateOutput();
       return;
@@ -334,7 +345,7 @@ void ExtractBuffer2::update(
     auto* strat = std::get_if<DirectBufferReferenceStrategy>(&m_strategy);
     if(!strat)
     {
-      release(renderer);
+      releaseStrategy();
       initStrategy(renderer);
       updateOutput();
       return;
@@ -347,7 +358,7 @@ void ExtractBuffer2::update(
     const auto ref = resolveBuffer(mesh, m_currentName);
     if(ref.buffer_index < 0 || ref.byte_size <= 0)
     {
-      release(renderer);
+      drop();
       return;
     }
     QRhi& rhi = *renderer.state.rhi;
@@ -356,7 +367,7 @@ void ExtractBuffer2::update(
            ref.byte_size))
     {
       qWarning() << this << "ExtractBuffer2: re-init failed in update";
-      release(renderer);
+      drop();
       return;
     }
   }
@@ -365,6 +376,19 @@ void ExtractBuffer2::update(
 }
 
 void ExtractBuffer2::release(score::gfx::RenderList& /*renderer*/)
+{
+  releaseStrategy();
+
+  // Every buffer behind these handles belongs to the render list being
+  // released. The input handles come back once the next list has uploaded its
+  // own buffers, and init() runs before that: left in place, it would build on
+  // freed buffers and publish one of them.
+  for(auto& buf : inputs.geometry.mesh.buffers)
+    buf.handle = nullptr;
+  outputs.buffer.buffer = {};
+}
+
+void ExtractBuffer2::releaseStrategy()
 {
   std::visit(
       [](auto& strategy) {

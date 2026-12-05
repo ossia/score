@@ -36,6 +36,7 @@
 #include <examples/Advanced/Utilities/ArrayBest.hpp>
 #include <examples/Advanced/Utilities/ArrayRecombiner.hpp>
 #include <examples/Advanced/Utilities/Spigot.hpp>
+#include <examples/Advanced/Utilities/Trigger.hpp>
 #include <examples/Advanced/Synth/Wavecycle.hpp>
 #include <AvndProcesses/Queue.hpp>
 #include <score_test/App.hpp>
@@ -667,5 +668,48 @@ TEST_CASE("A port renamed just before its process is removed leaves the old node
     }
     run_exec(plug);
     CHECK(itv.processes.find(id) == itv.processes.end());
+  });
+}
+
+// Trigger inlets: Input, Ceil, Mode; outlets: Enter, Leave, State
+TEST_CASE("Trigger through the binding: the state follows the zone", "[avnd][trigger][execution]")
+{
+  with<examples::Trigger>(QStringLiteral("37998523-7a8a-4d12-8bd9-37e49adea083"), [](auto& e) {
+    REQUIRE(e.proc.outlets().size() == 3);
+    REQUIRE(e.proc.outlets()[2]->name() == "State");
+    e.gui(1, ossia::vec2f{0.3f, 0.6f});
+
+    // Sent on every tick, before anything came in too
+    CHECK(e.tick(2) == ossia::value{false});
+
+    // Above / below: on above the range, off below it, unchanged in between
+    e.port(0, 0.8f);
+    CHECK(e.tick(2) == ossia::value{true});
+    CHECK(e.tick(2) == ossia::value{true});
+    e.port(0, 0.5f);
+    CHECK(e.tick(2) == ossia::value{true});
+    e.port(0, 0.1f);
+    CHECK(e.tick(2) == ossia::value{false});
+    e.port(0, 0.5f);
+    CHECK(e.tick(2) == ossia::value{false});
+
+    // The impulses still mark the changes
+    e.port(0, 0.9f);
+    CHECK(e.tick(0).has_value());
+    e.port(0, 0.95f);
+    CHECK(!e.tick(0).has_value());
+
+    // Outside / inside: on in the range
+    e.gui_choice(2, "Outside/Inside");
+    e.port(0, 0.5f);
+    e.tick(2);
+    e.port(0, 0.45f);
+    CHECK(e.tick(2) == ossia::value{true});
+    e.port(0, 0.7f);
+    CHECK(e.tick(2) == ossia::value{false});
+    e.port(0, 0.2f);
+    CHECK(e.tick(2) == ossia::value{false});
+    e.port(0, 0.3f);
+    CHECK(e.tick(2) == ossia::value{true});
   });
 }

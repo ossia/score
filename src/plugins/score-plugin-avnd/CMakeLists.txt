@@ -683,6 +683,12 @@ avnd_make_score(
   NAMESPACE ao
 )
 avnd_make_score(
+  SOURCES "${AVND_FOLDER}/examples/Advanced/Utilities/CVToControl.hpp"
+  TARGET cv_to_control
+  MAIN_CLASS CVToControl
+  NAMESPACE ao
+)
+avnd_make_score(
   SOURCES "${AVND_FOLDER}/examples/Advanced/Display/ColorDisplay.hpp"
   TARGET color_display
   MAIN_CLASS ColorDisplay
@@ -1175,6 +1181,12 @@ avnd_make_score(
   NAMESPACE avnd_tools
 )
 avnd_make_score(
+  SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/AvndProcesses/MessageRate.hpp"
+  TARGET message_rate
+  MAIN_CLASS MessageRate
+  NAMESPACE avnd_tools
+)
+avnd_make_score(
   SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/AvndProcesses/Switch.hpp"
   TARGET value_switch
   MAIN_CLASS Switch
@@ -1633,6 +1645,9 @@ target_link_libraries(Avnd_file_io_Test PRIVATE Threads::Threads)
 addAvndTest(rendezvous_Test
              "${CMAKE_CURRENT_SOURCE_DIR}/Tests/Rendezvous_Test.cpp")
 target_include_directories(Avnd_rendezvous_Test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+addAvndTest(message_rate_Test
+             "${CMAKE_CURRENT_SOURCE_DIR}/Tests/MessageRate_Test.cpp")
+target_include_directories(Avnd_message_rate_Test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 addAvndTest(rate_limiter_Test
              "${CMAKE_CURRENT_SOURCE_DIR}/Tests/RateLimiter_Test.cpp")
 target_include_directories(Avnd_rate_limiter_Test PRIVATE

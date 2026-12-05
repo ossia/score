@@ -34,10 +34,12 @@ layout(std140, binding = 0) uniform Params
   uint pad;
 };
 layout(std430, binding = 1) readonly buffer Source { uint src[]; };
+// header: the lowest value of each of the 6 components an element has at
+// most, their highest from word 6, the count of values not finite at word 12
 layout(std430, binding = 2) buffer Staging { uint header[16]; uint samples[]; };
 
-shared uint s_lo[4];
-shared uint s_hi[4];
+shared uint s_lo[6];
+shared uint s_hi[6];
 shared uint s_bad;
 
 uint word(uint w)
@@ -102,7 +104,7 @@ void main()
 
   if(gl_LocalInvocationIndex == 0u)
   {
-    for(int c = 0; c < 4; c++)
+    for(int c = 0; c < 6; c++)
     {
       s_lo[c] = 0xffffffffu;
       s_hi[c] = 0u;
@@ -112,8 +114,9 @@ void main()
   memoryBarrierShared();
   barrier();
 
-  uint lo[4] = uint[4](0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
-  uint hi[4] = uint[4](0u, 0u, 0u, 0u);
+  uint lo[6] = uint[6](
+      0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu, 0xffffffffu);
+  uint hi[6] = uint[6](0u, 0u, 0u, 0u, 0u, 0u);
   uint bad = 0u;
   for(uint i = id; i < reduce_count; i += threads)
   {
@@ -146,9 +149,9 @@ void main()
     for(uint c = 0u; c < components; c++)
     {
       atomicMin(header[c], s_lo[c]);
-      atomicMax(header[4u + c], s_hi[c]);
+      atomicMax(header[6u + c], s_hi[c]);
     }
-    atomicAdd(header[8], s_bad);
+    atomicAdd(header[12], s_bad);
   }
 }
 )_";
@@ -289,7 +292,7 @@ bool GatherPass::record(
   if(plan.params.reduce_count > 0)
   {
     uint32_t reset[gather_header_words]{};
-    std::fill_n(reset, 4, 0xffffffffu);
+    std::fill_n(reset, max_components, 0xffffffffu);
     res->uploadStaticBuffer(m_staging, 0, sizeof(reset), reset);
   }
 

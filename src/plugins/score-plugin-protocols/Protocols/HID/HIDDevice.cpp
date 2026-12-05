@@ -7,6 +7,8 @@
 
 #include <QDebug>
 
+#include <Protocols/DeviceNodeAccess.hpp>
+
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Protocols::HIDDevice)
 
@@ -62,10 +64,22 @@ bool HIDDevice::reconnect()
     m_dev = std::make_unique<ossia::net::generic_device>(
         std::move(proto), settings().name.toStdString());
     deviceChanged(nullptr, m_dev.get());
+    m_lastError.clear();
   }
   catch(const std::exception& e)
   {
-    qDebug() << "HID:" << e.what();
+    // Said once: the device is looked for again every second
+    QString why = QString::fromUtf8(e.what());
+    if(const auto info = ossia::net::hid_find_device(toConfiguration(set)))
+      if(const auto access = Protocols::deviceNodeAccessProblem(
+             QString::fromStdString(info->path), true);
+         !access.isEmpty())
+        why = access;
+    if(why != m_lastError)
+    {
+      qWarning().noquote() << "HID: cannot open" << settings().name << "-" << why;
+      m_lastError = why;
+    }
     m_replug.start();
   }
 

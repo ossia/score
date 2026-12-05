@@ -46,7 +46,8 @@ public:
 
   //! Whether there are lines to draw with the guides
   virtual bool hasLines() const noexcept = 0;
-  //! With the line pipeline of the guides: world-space positions and colours
+  //! With the line pipeline of the guides: model_guide_vertex_floats per
+  //! vertex, world space
   virtual void drawLines(
       RenderList& renderer, QRhiCommandBuffer& cb, Edge& edge,
       QRhiGraphicsPipeline* lines, QRhiShaderResourceBindings* srb)
@@ -56,6 +57,10 @@ public:
   //! again
   virtual void release() = 0;
 };
+
+//! A vertex of a guide line: its position, its colour, then the other end of
+//! its segment, which the vertex shader clips the segment with
+inline constexpr int model_guide_vertex_floats = 10;
 
 //! The bounds of the positions of a geometry held in memory; empty when they
 //! are not

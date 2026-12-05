@@ -294,7 +294,16 @@ public:
 
     auto frame = const_cast<WindowCaptureNode&>(node).backend->grab();
     if(frame.type == CapturedFrame::None || frame.width <= 0 || frame.height <= 0)
+    {
+      // Said once for each reason: this runs on every frame
+      if(auto why = node.backend->problem(); !why.empty() && why != m_problem)
+      {
+        qWarning().noquote() << "Window capture:" << why.c_str();
+        m_problem = std::move(why);
+      }
       return;
+    }
+    m_problem.clear();
 
     // Detect format mismatch and recreate the texture in the matching format.
     // PipeWire negotiates RGBA/RGBx on some compositors (yields CPU_RGBA);
@@ -463,6 +472,7 @@ private:
 
   int m_width{};
   int m_height{};
+  std::string m_problem;
 
 #if HAS_DMABUF_IMPORT
   std::optional<score::gfx::DMABufPlaneImporter> m_dmaBufImporter;

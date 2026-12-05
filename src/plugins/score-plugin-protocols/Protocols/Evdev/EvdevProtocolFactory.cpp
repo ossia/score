@@ -22,17 +22,15 @@
 namespace Protocols
 {
 
-class EvdevEnumerator : public Device::DeviceEnumerator
+std::vector<EvdevSpecificSettings> evdevDevices()
 {
-public:
-  void enumerate(std::function<void(const QString&, const Device::DeviceSettings&)> f)
-      const override
+  std::vector<EvdevSpecificSettings> res;
   {
     QFile devs("/proc/bus/input/devices");
     if(!devs.open(QIODevice::ReadOnly))
     {
       qDebug("Error while reading available devices");
-      return;
+      return res;
     }
     for(const auto& dev : QString(devs.readAll()).split("\n\n"))
     {
@@ -71,13 +69,42 @@ public:
       }
 
       if(!specif.name.isEmpty() && !specif.handler.isEmpty())
-      {
-        Device::DeviceSettings set;
-        set.name = specif.name;
-        set.protocol = EvdevProtocolFactory::static_concreteKey();
-        set.deviceSpecificSettings = QVariant::fromValue(specif);
-        f(set.name, set);
-      }
+        res.push_back(std::move(specif));
+    }
+  }
+  return res;
+}
+
+QString currentEvdevHandler(const EvdevSpecificSettings& saved)
+{
+  const auto same = [&](const EvdevSpecificSettings& d) {
+    return d.name == saved.name && d.bus == saved.bus && d.vendor == saved.vendor
+           && d.product == saved.product && d.version == saved.version;
+  };
+  const auto devices = evdevDevices();
+  // Several identical devices: the one that kept its handler
+  for(const auto& d : devices)
+    if(same(d) && d.handler == saved.handler)
+      return d.handler;
+  for(const auto& d : devices)
+    if(same(d))
+      return d.handler;
+  return saved.handler;
+}
+
+class EvdevEnumerator : public Device::DeviceEnumerator
+{
+public:
+  void enumerate(std::function<void(const QString&, const Device::DeviceSettings&)> f)
+      const override
+  {
+    for(const auto& specif : evdevDevices())
+    {
+      Device::DeviceSettings set;
+      set.name = specif.name;
+      set.protocol = EvdevProtocolFactory::static_concreteKey();
+      set.deviceSpecificSettings = QVariant::fromValue(specif);
+      f(set.name, set);
     }
   }
 };

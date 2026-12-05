@@ -471,6 +471,13 @@ if(TARGET score_plugin_fx)
     SOURCES InspectorWidgetCommandsTest.cpp
     APP
     PLUGINS score_plugin_fx score_plugin_avnd score_plugin_automation score_plugin_curve score_plugin_scenario score_lib_process)
+
+  # A document closed while one of its processes is selected: the inspector
+  # shows nothing of that process once the model is destroyed.
+  score_add_test(test_integration_inspector_document_close
+    SOURCES InspectorDocumentCloseTest.cpp
+    GUI
+    PLUGINS score_plugin_fx score_plugin_avnd score_plugin_scenario score_lib_process)
 endif()
 
 if(TARGET score_plugin_audio)
@@ -769,6 +776,37 @@ if(TARGET score_plugin_faust)
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-faust")
   target_include_directories(test_integration_faust_script_cables SYSTEM PRIVATE
     ${FAUST_INCLUDE_DIR})
+endif()
+
+# Signal display fed 1024 values on every tick repaints within a frame in
+# every mode.
+if(TARGET score_plugin_ui)
+  score_add_test(test_integration_signal_display_large_array
+    SOURCES SignalDisplayLargeArrayTest.cpp
+    GUI
+    PLUGINS score_plugin_ui score_plugin_scenario score_lib_process)
+
+  # A trigger that waits for its quantization date blinks with its whole icon.
+  score_add_test(test_integration_trigger_view_waiting
+    SOURCES TriggerViewWaitingTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process)
+
+  # The views of the monitoring processes: a double click clears them, a drop
+  # on them goes to their node.
+  score_add_test(test_integration_monitor_views
+    SOURCES MonitorViewsTest.cpp
+    GUI
+    PLUGINS score_plugin_ui score_plugin_scenario score_lib_process)
+endif()
+
+# The orbit handle of the Geometry viewer: a drag sends only where it is, and
+# is one undo step.
+if(TARGET score_plugin_threedim)
+  score_add_test(test_integration_geometry_viewer_orbit
+    SOURCES GeometryViewerOrbitTest.cpp
+    GUI
+    PLUGINS score_plugin_threedim score_plugin_gfx score_plugin_scenario score_lib_process)
 endif()
 
 # A node dropped on a cable goes in it only if it has no cable yet.

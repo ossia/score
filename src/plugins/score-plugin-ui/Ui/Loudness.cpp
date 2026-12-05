@@ -113,9 +113,11 @@ QRectF Layer::resetRect() const
 
 void Layer::mousePressEvent(QGraphicsSceneMouseEvent* ev)
 {
-  // The reset button, or a double click on the histogram
+  // The reset button, when it is shown, or a double click anywhere
   const bool twice = m_doubleClick(*ev);
-  if(!resetRect().contains(ev->pos()) && !(twice && mode() == Mode::Histogram))
+  const bool button
+      = !Ui::Monitor::compactView(*this) && resetRect().contains(ev->pos());
+  if(!button && !twice)
   {
     // Anywhere else belongs to the node: selecting, moving
     ev->ignore();
@@ -134,8 +136,9 @@ void Layer::paint_impl(QPainter* p) const
   using namespace Ui::Monitor;
   p->save();
   p->fillRect(boundingRect(), background());
-  drawLabel(*p, resetRect(), Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("reset"));
-  const QRectF r = boundingRect().adjusted(6, 18, -6, -6);
+  const auto [r, compact] = viewArea(*this, 6, 18, 6, 6);
+  if(!compact)
+    drawLabel(*p, resetRect(), Qt::AlignRight | Qt::AlignVCenter, QStringLiteral("reset"));
   switch(mode())
   {
     case Mode::Numbers:
@@ -181,6 +184,19 @@ void Layer::paintNumbers(QPainter* p, const QRectF& r) const
       {"Duration", QStringLiteral("%1 s").arg(m_now.duration, 0, 'f', 0), textColor()},
   };
   const int n = int(std::size(rows));
+  // Without room for the list: the integrated reading alone
+  if(compactView(*this))
+  {
+    QFont big = score::Skin::instance().Bold12Pt;
+    big.setPixelSize(int(std::clamp(r.height() * 0.7, 8., 56.)));
+    // As large as the width allows
+    if(const double w = QFontMetricsF{big}.horizontalAdvance(rows[0].value); w > r.width())
+      big.setPixelSize(std::max(6, int(big.pixelSize() * r.width() / w)));
+    p->setFont(big);
+    p->setPen(rows[0].color);
+    p->drawText(r, Qt::AlignCenter, rows[0].value);
+    return;
+  }
   // The integrated reading large, the others in a list
   const double big_h = std::min(r.height() * 0.35, 56.);
   QFont big = score::Skin::instance().Bold12Pt;
@@ -214,7 +230,8 @@ void Layer::paintNumbers(QPainter* p, const QRectF& r) const
 void Layer::paintHistory(QPainter* p, const QRectF& area) const
 {
   using namespace Ui::Monitor;
-  const QRectF r = area.adjusted(30, 0, 0, -12);
+  const bool compact = compactView(*this);
+  const QRectF r = compact ? area : area.adjusted(30, 0, 0, -12);
   if(r.width() < 10 || r.height() < 10)
     return;
   const auto [lo, hi] = range();
@@ -237,7 +254,8 @@ void Layer::paintHistory(QPainter* p, const QRectF& area) const
     p->drawLine(QPointF{r.left(), y}, QPointF{r.right(), y});
     tk.label = QString::number(rel ? tk.value - t.lufs : tk.value, 'g', 3);
   }
-  drawYAxisLabels(*p, r, levels, y_of);
+  if(!compact)
+    drawYAxisLabels(*p, r, levels, y_of);
   // One reading per pixel, the newest on the right; ten readings a second
   const int cols = int(r.width());
   const int shown = std::min(cols, m_history_count);
@@ -267,7 +285,8 @@ void Layer::paintHistory(QPainter* p, const QRectF& area) const
   auto times = linearTicks(0., cols / 10., r.width(), 50., " s");
   for(auto& tk : times)
     tk.label = tk.value == 0 ? QStringLiteral("now") : "-" + tk.label;
-  drawXAxisLabels(*p, r, times, [&](double v) { return r.right() - v * 10.; });
+  if(!compact)
+    drawXAxisLabels(*p, r, times, [&](double v) { return r.right() - v * 10.; });
   if(isUnderMouse())
     drawReadout(
       *p, QPointF{r.left() + 2, r.top() + 2},
@@ -278,7 +297,8 @@ void Layer::paintHistory(QPainter* p, const QRectF& area) const
 void Layer::paintHistogram(QPainter* p, const QRectF& area) const
 {
   using namespace Ui::Monitor;
-  const QRectF r = area.adjusted(4, 0, -4, -12);
+  const bool compact = compactView(*this);
+  const QRectF r = compact ? area : area.adjusted(4, 0, -4, -12);
   const auto [lo, hi] = range();
   const auto t = target();
   uint32_t peak = 1;
@@ -304,7 +324,8 @@ void Layer::paintHistogram(QPainter* p, const QRectF& area) const
   auto levels = linearTicks(lo, hi, r.width(), 40.);
   for(auto& tk : levels)
     tk.label = QString::number(rel ? tk.value - t.lufs : tk.value, 'g', 3);
-  drawXAxisLabels(*p, r, levels, x_of);
+  if(!compact)
+    drawXAxisLabels(*p, r, levels, x_of);
   if(std::isfinite(m_now.integrated))
   {
     p->setPen(QPen(QColor(235, 235, 235), 1, Qt::DashLine));
@@ -318,8 +339,10 @@ void Layer::paintRadar(QPainter* p, const QRectF& area) const
   using namespace Ui::Monitor;
   const double side = std::min(area.width(), area.height());
   const QPointF c = area.center();
-  const double R = side / 2. - 10.;
-  if(R < 10)
+  // The ring of the momentary loudness goes around
+  const bool compact = compactView(*this);
+  const double R = side / 2. - (compact ? 7. : 10.);
+  if(R < (compact ? 5 : 10))
     return;
   const auto [lo, hi] = range();
   const auto t = target();
@@ -388,6 +411,8 @@ void Layer::paintRadar(QPainter* p, const QRectF& area) const
         QRectF(c.x() - R - 6, c.y() - R - 6, 2 * R + 12, 2 * R + 12), 90 * 16,
         int(-span * 16));
   }
+  if(R < 30)
+    return;
   QFont big = score::Skin::instance().Bold12Pt;
   big.setPixelSize(int(std::clamp(R * 0.18, 9., 28.)));
   p->setFont(big);

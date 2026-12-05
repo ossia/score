@@ -82,6 +82,53 @@ inline void showInlet(
       port->setPos(0, y);
 }
 
+//! Whether a view is too small for its mode switch, or, without one, lower
+//! than a view that would show it.
+inline bool compactView(const QGraphicsItem& view) noexcept
+{
+  bool has_switch = false;
+  for(auto* child : view.childItems())
+    if(dynamic_cast<score::QGraphicsCombo*>(child))
+    {
+      if(child->isVisible())
+        return false;
+      has_switch = true;
+    }
+  return has_switch
+         || view.boundingRect().height() < Process::ModeSwitch::min_view_height;
+}
+
+/**
+ * Where a view draws. With room for it, a view keeps margins around what it
+ * draws: the strip of the mode switch at the top, its axis labels. A compact
+ * view has neither and draws up to its edges, clear of the inlets at its
+ * top-left corner only: beside them or under them, whichever leaves more.
+ */
+struct ViewArea
+{
+  QRectF rect;
+  //! No mode switch, no labels around what is drawn
+  bool compact{};
+};
+
+inline ViewArea viewArea(
+    const QGraphicsItem& view, double left, double top, double right, double bottom,
+    int inlets = 1) noexcept
+{
+  const QRectF b = view.boundingRect();
+  if(!compactView(view))
+    return {b.adjusted(left, top, -right, -bottom), false};
+  if(inlets <= 0)
+    return {b.adjusted(1., 1., -1., -1.), true};
+  // What the inlets cover
+  const double inlet_w = 2. * Dataflow::PortItem::portCenter().x();
+  const double inlet_h
+      = firstInletY + 2. * Dataflow::PortItem::portCenter().y() + (inlets - 1) * inletSpacing;
+  if(inlet_w * b.height() <= inlet_h * b.width())
+    return {b.adjusted(inlet_w, 1., -1., -1.), true};
+  return {b.adjusted(1., inlet_h, -1., -1.), true};
+}
+
 //! Repaints `item` whenever one of the given controls changes in the model.
 template <typename Item, typename... C>
 void repaintOn(Item* item, C*... controls)
