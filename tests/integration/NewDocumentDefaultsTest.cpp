@@ -18,8 +18,17 @@ TEST_CASE("a new document syncs its root interval on the bar", "[integration][do
 
     // Saved and loaded, in both formats, the document keeps what it had
     root.setQuantizationRate(-1.);
-    for(auto* reloaded :
-        {score::test::reload_via_json(ctx, *doc), score::test::reload_via_bytes(ctx, *doc)})
+    const QByteArray json = score::test::save_as_json(*doc);
+    const QByteArray bytes = doc->saveAsByteArray();
+    auto& delegate = *ctx.interfaces<score::DocumentDelegateList>().begin();
+    const auto load = [&](const QByteArray& data, const auto& format) {
+      auto* loaded = ctx.docManager.loadDocument(
+          ctx, QStringLiteral("roundtrip"), data, format, delegate);
+      QApplication::processEvents();
+      QApplication::processEvents();
+      return loaded;
+    };
+    for(auto* reloaded : {load(json, JSONObject::type()), load(bytes, DataStream::type())})
     {
       REQUIRE(reloaded);
       auto& r

@@ -87,6 +87,7 @@
 #include <ossia/network/base/parameter.hpp>
 
 #include <cmath>
+#include <optional>
 #include <thread>
 #include <vector>
 #include <Recording/Settings/RecordingSettings.hpp>
@@ -1604,18 +1605,19 @@ TEST_CASE("A take placed after the start of its box keeps its place once saved a
     engine.execution().request_play_global(true);
     REQUIRE(spin_until([&] { return exec.isPlaying(); }));
     spin(1000);
-    Recording::RecordSession session{doc->context(), {}};
-    REQUIRE(session.addSource(*sound->outlets()[0]));
+    std::optional<Recording::RecordSession> session;
+    session.emplace(doc->context(), Recording::RecordOptions{});
+    REQUIRE(session->addSource(*sound->outlets()[0]));
     bool finished = false;
-    QObject::connect(&session, &Recording::RecordSession::finished, [&] { finished = true; });
-    REQUIRE(session.start());
+    QObject::connect(&*session, &Recording::RecordSession::finished, [&] { finished = true; });
+    REQUIRE(session->start());
     spin(1200);
-    session.stop();
+    session->stop();
     REQUIRE(spin_until([&] { return finished; }));
     engine.execution().request_stop();
     spin(300);
-    REQUIRE(session.takes().size() == 1);
-    auto* take = qobject_cast<Media::Sound::ProcessModel*>(session.takes()[0].placed.data());
+    REQUIRE(session->takes().size() == 1);
+    auto* take = qobject_cast<Media::Sound::ProcessModel*>(session->takes()[0].placed.data());
     REQUIRE(take);
     const TimeVal offset = take->startOffset();
     CHECK(offset < TimeVal::fromMsecs(-500));
@@ -1626,6 +1628,7 @@ TEST_CASE("A take placed after the start of its box keeps its place once saved a
     // Saved, closed, opened again from the file
     REQUIRE(ctx.docManager.saveDocument(*doc));
     const QString path = doc->metadata().fileName();
+    session.reset();
     ctx.docManager.forceCloseDocument(ctx, *doc);
     auto* loaded = ctx.docManager.loadFile(ctx, path);
     REQUIRE(loaded);
