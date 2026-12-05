@@ -5,27 +5,9 @@ export SCORE_DIR="$PWD"
 export SDK_DIR="$PWD/SDK"
 export PATH=/usr/local/bin:/opt/homebrew/bin:$PATH
 
-if [[ -d /Applications/Xcode_16.4.app ]]; then
-  export XCODE_ROOT=/Applications/Xcode_16.4.app
-  sudo xcode-select -s "$XCODE_ROOT"
-elif [[ -d /Applications/Xcode_16.3.app ]]; then
-  export XCODE_ROOT=/Applications/Xcode_16.3.app
-  sudo xcode-select -s "$XCODE_ROOT"
-elif [[ -d /Applications/Xcode_16.2.app ]]; then
-  export XCODE_ROOT=/Applications/Xcode_16.2.app
-  sudo xcode-select -s "$XCODE_ROOT"
-elif [[ -d /Applications/Xcode_16.1.app ]]; then
-  export XCODE_ROOT=/Applications/Xcode_16.1.app
-  sudo xcode-select -s "$XCODE_ROOT"
-elif [[ -d /Applications/Xcode_16.app ]]; then
-  export XCODE_ROOT=/Applications/Xcode_16.app
-  sudo xcode-select -s "$XCODE_ROOT"
-elif [[ -d /Applications/Xcode_16.0.app ]]; then
-  export XCODE_ROOT=/Applications/Xcode_16.0.app
-  sudo xcode-select -s "$XCODE_ROOT"
-else
-  export XCODE_ROOT=/Applications/Xcode.app
-fi
+# Package the headers from the same Xcode that xcrun uses to build score.
+XCODE_DEVELOPER_DIR=$(xcode-select --print-path)
+export XCODE_ROOT="${XCODE_DEVELOPER_DIR%/Contents/Developer}"
 
 if [[ "$MACOS_ARCH" = "x86_64" ]]; then
   export CMAKE_OSX_ARCH=x86_64
@@ -74,8 +56,8 @@ find . -type f -name 'ossia score' \
   | grep '.' \
   || exit 1
 
-xcrun cmake --install build --strip --component OssiaScore
-xcrun cmake --install build --strip --component Devel --prefix "$SDK_DIR/usr"
+cmake --install build --strip --component OssiaScore
+cmake --install build --strip --component Devel --prefix "$SDK_DIR/usr"
 
 ls "$SDK_DIR/usr"
 
