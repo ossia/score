@@ -90,6 +90,12 @@ void clickRowAction(QListWidget& list, int row, int action)
   QApplication::processEvents();
 }
 
+#if defined(Q_OS_MACOS)
+constexpr int editKey = Qt::Key_Return;
+#else
+constexpr int editKey = Qt::Key_F2;
+#endif
+
 void key(QWidget& widget, int code)
 {
   QKeyEvent shortcut{QEvent::ShortcutOverride, code, Qt::NoModifier};
@@ -347,7 +353,7 @@ TEST_CASE(
 
     list->setCurrentRow(0);
     list->setFocus();
-    key(*list, Qt::Key_F2);
+    key(*list, editKey);
     auto field = list->findChild<QLineEdit*>();
     REQUIRE(field);
     field->setText("committed");
@@ -357,7 +363,7 @@ TEST_CASE(
         == rows({{10001, "committed"}, {10000, "first"}, {10002, "third"}}));
     QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 
-    key(*list, Qt::Key_F2);
+    key(*list, editKey);
     field = list->findChild<QLineEdit*>();
     REQUIRE(field);
     field->setText("cancelled");
@@ -367,7 +373,7 @@ TEST_CASE(
         == rows({{10001, "committed"}, {10000, "first"}, {10002, "third"}}));
     QApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 
-    key(*list, Qt::Key_F2);
+    key(*list, editKey);
     field = list->findChild<QLineEdit*>();
     REQUIRE(field);
     field->setText("before move");

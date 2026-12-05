@@ -27,7 +27,7 @@ inline void mouseEvent(
 {
   const QPoint global = widget.mapToGlobal(pos);
   QWidget* window = widget.window();
-  QWindow* handle = window ? window->windowHandle() : nullptr;
+  QWindow* handle = window && window->isVisible() ? window->windowHandle() : nullptr;
 
   if(!handle)
   {

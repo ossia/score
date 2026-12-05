@@ -156,6 +156,12 @@ struct Tree
   }
 };
 
+void navigate(QWidget& widget, QKeySequence::StandardKey move)
+{
+  const QKeyCombination keys = QKeySequence::keyBindings(move).value(0)[0];
+  score::test::keyClick(widget, keys.key(), keys.keyboardModifiers());
+}
+
 //! The editor the delegate put in the row, whatever kind it is.
 QWidget* openEditor(QTreeView& v, const QModelIndex& idx)
 {
@@ -418,7 +424,7 @@ TEST_CASE("the hex column cannot be made invalid", "[integration][explorer][look
 
     // A digit overwrites one nibble; the byte count does not move.
     hex->setFocus();
-    score::test::keyClick(*hex, Qt::Key_Home);
+    navigate(*hex, QKeySequence::MoveToStartOfLine);
     score::test::keyClicks(*hex, "ff");
     QApplication::processEvents();
 
@@ -426,7 +432,7 @@ TEST_CASE("the hex column cannot be made invalid", "[integration][explorer][look
     CHECK(digitsOf().startsWith("ff504e47"));
 
     // Space types a zero.
-    score::test::keyClick(*hex, Qt::Key_Home);
+    navigate(*hex, QKeySequence::MoveToStartOfLine);
     score::test::keyClicks(*hex, " 1");
     QApplication::processEvents();
 
@@ -471,7 +477,7 @@ TEST_CASE("the hex column can grow and shrink", "[integration][explorer][look]")
 
     // Two bytes typed past the end of the data are two bytes added.
     hex->setFocus();
-    score::test::keyClick(*hex, Qt::Key_End, Qt::ControlModifier);
+    navigate(*hex, QKeySequence::MoveToEndOfDocument);
     score::test::keyClicks(*hex, "abcd");
     QApplication::processEvents();
 
@@ -487,7 +493,7 @@ TEST_CASE("the hex column can grow and shrink", "[integration][explorer][look]")
 
     // Delete takes the first byte off, and the whole thing is still whole
     // bytes. (Adding one in the middle is insert mode's job, tested below.)
-    score::test::keyClick(*hex, Qt::Key_Home, Qt::ControlModifier);
+    navigate(*hex, QKeySequence::MoveToStartOfDocument);
     score::test::keyClick(*hex, Qt::Key_Delete);
     QApplication::processEvents();
 
@@ -556,8 +562,8 @@ TEST_CASE("the hex column appends however the caret got there",
       {
         case EndKey:
           // Only the last line's end is the end of the data.
-          score::test::keyClick(*hex, Qt::Key_End, Qt::ControlModifier);
-          score::test::keyClick(*hex, Qt::Key_End);
+          navigate(*hex, QKeySequence::MoveToEndOfDocument);
+          navigate(*hex, QKeySequence::MoveToEndOfLine);
           break;
 
         case ClickPastLastByte:
@@ -639,7 +645,7 @@ TEST_CASE("a plain string can be appended to in hex",
     INFO("row " << row << ", " << before / 2 << " bytes");
 
     hex->setFocus();
-    score::test::keyClick(*hex, Qt::Key_End, Qt::ControlModifier);
+    navigate(*hex, QKeySequence::MoveToEndOfDocument);
     score::test::keyClicks(*hex, "7f");
     QApplication::processEvents();
 
@@ -701,7 +707,7 @@ TEST_CASE("a byte can be added anywhere, by key or by button",
     // At the front, nowhere near the end: a byte opens, two digits fill it,
     // and nothing that was there is lost.
     hex->setFocus();
-    score::test::keyClick(*hex, Qt::Key_Home, Qt::ControlModifier);
+    navigate(*hex, QKeySequence::MoveToStartOfDocument);
     score::test::keyClick(*hex, Qt::Key_Insert);
     score::test::keyClicks(*hex, "7f");
     QApplication::processEvents();
@@ -710,7 +716,7 @@ TEST_CASE("a byte can be added anywhere, by key or by button",
     CHECK(digits().startsWith("7f89504e47"));
 
     // The button does the same and leaves the caret in the byte it opened.
-    score::test::keyClick(*hex, Qt::Key_Home, Qt::ControlModifier);
+    navigate(*hex, QKeySequence::MoveToStartOfDocument);
     insert->click();
     score::test::keyClicks(*hex, "01");
     QApplication::processEvents();
@@ -719,7 +725,7 @@ TEST_CASE("a byte can be added anywhere, by key or by button",
     CHECK(digits().startsWith("017f89504e47"));
 
     // And Remove is Delete, on whichever byte the caret sits on.
-    score::test::keyClick(*hex, Qt::Key_Home, Qt::ControlModifier);
+    navigate(*hex, QKeySequence::MoveToStartOfDocument);
     remove->click();
     QApplication::processEvents();
 
@@ -874,7 +880,7 @@ TEST_CASE("the hex column undoes and redoes", "[integration][explorer][look]")
     const QString before = digits();
     hex->setFocus();
 
-    score::test::keyClick(*hex, Qt::Key_Home, Qt::ControlModifier);
+    navigate(*hex, QKeySequence::MoveToStartOfDocument);
     score::test::keyClicks(*hex, "ff");
     QApplication::processEvents();
     REQUIRE(digits().startsWith("ff"));
@@ -997,7 +1003,7 @@ TEST_CASE("the byte columns agree with their own line wrapping",
 
         // The end of the text is the append spot, whatever the last line holds.
         col->setFocus();
-        score::test::keyClick(*col, Qt::Key_End, Qt::ControlModifier);
+        navigate(*col, QKeySequence::MoveToEndOfDocument);
         score::test::keyClicks(*col, col == hex ? "41" : "A");
         QApplication::processEvents();
 
@@ -1015,8 +1021,8 @@ TEST_CASE("the byte columns agree with their own line wrapping",
       if(n > 16)
       {
         ascii->setFocus();
-        score::test::keyClick(*ascii, Qt::Key_End, Qt::ControlModifier);
-        score::test::keyClick(*ascii, Qt::Key_Home);
+        navigate(*ascii, QKeySequence::MoveToEndOfDocument);
+        navigate(*ascii, QKeySequence::MoveToStartOfLine);
         score::test::keyClicks(*ascii, "Z");
         QApplication::processEvents();
 
@@ -1103,7 +1109,7 @@ TEST_CASE("the byte panel commits, and Escape throws the edit away",
       REQUIRE(hex != nullptr);
 
       hex->setFocus();
-      score::test::keyClick(*hex, Qt::Key_End, Qt::ControlModifier);
+      navigate(*hex, QKeySequence::MoveToEndOfDocument);
       score::test::keyClicks(*hex, QLatin1String(keys));
       QApplication::processEvents();
 
