@@ -1064,6 +1064,9 @@ add_executable(PipewireRoundtrip tests/PipewireRoundtrip.cpp)
 target_link_libraries(PipewireRoundtrip PRIVATE
   score_plugin_gfx score_plugin_media ${QT_PREFIX}::Gui ${QT_PREFIX}::Widgets
   pipewire::pipewire ${PIPEWIRE_LIBRARY} swscale)
+if(SCORE_STATIC_QT AND TARGET Qt6::QOffscreenIntegrationPlugin)
+  target_link_libraries(PipewireRoundtrip PRIVATE Qt6::QOffscreenIntegrationPlugin)
+endif()
 
 # Holds one output up until killed, for pointing an outside consumer at it by
 # hand: OBS, a patchbay, a browser. The round-trip harness brings its own
