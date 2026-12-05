@@ -60,6 +60,9 @@ static_assert(sizeof(GatherParams) == 48);
 //! Words before the elements in the staging buffer: the minimum of each
 //! component, their maximum, then the count of values not finite
 inline constexpr int gather_header_words = 16;
+inline constexpr int gather_header_hi = max_components;
+inline constexpr int gather_header_bad = 2 * max_components;
+static_assert(gather_header_bad < gather_header_words);
 inline constexpr int64_t gather_header_bytes = gather_header_words * 4;
 inline constexpr int gather_local_size = 256;
 //! Workgroups of a dispatch at most: each invocation goes over as many words
@@ -209,7 +212,7 @@ constexpr float unorderedFloat(uint32_t u) noexcept
 struct GatherRange
 {
   //! Empty, lo above hi, for a component without one finite value
-  std::array<float, 4> lo{}, hi{};
+  std::array<float, max_components> lo{}, hi{};
   int64_t non_finite{};
 };
 
@@ -220,15 +223,15 @@ inline GatherRange readGatherHeader(std::span<const uint32_t> header, int compon
   r.hi.fill(std::numeric_limits<float>::lowest());
   if(header.size() < std::size_t(gather_header_words))
     return r;
-  for(int c = 0; c < std::clamp(components, 1, 4); c++)
+  for(int c = 0; c < std::clamp(components, 1, max_components); c++)
   {
     // The values the header is reset to: nothing finite was found
-    if(header[c] == 0xffffffffu && header[4 + c] == 0u)
+    if(header[c] == 0xffffffffu && header[gather_header_hi + c] == 0u)
       continue;
     r.lo[c] = unorderedFloat(header[c]);
-    r.hi[c] = unorderedFloat(header[4 + c]);
+    r.hi[c] = unorderedFloat(header[gather_header_hi + c]);
   }
-  r.non_finite = header[8];
+  r.non_finite = header[gather_header_bad];
   return r;
 }
 }

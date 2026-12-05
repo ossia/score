@@ -194,7 +194,7 @@ void check(const Case& k)
   const int64_t available = elementCount(l, gatherReadable(k.buffer_bytes));
   std::vector<float> all(std::size_t(available * n));
   decode(l, bytes, all);
-  std::array<float, 4> lo, hi;
+  std::array<float, max_components> lo, hi;
   lo.fill(std::numeric_limits<float>::max());
   hi.fill(std::numeric_limits<float>::lowest());
   int64_t nonFinite = 0;
@@ -252,6 +252,8 @@ TEST_CASE(
 {
   // Many workgroups, each invocation over several elements
   check({"vec4", {ElementType::Float, 4}, 16 << 20, 0, 10000, true});
+  check({"position and colour", {ElementType::Float, 6}, 24 * 20000, 0, 5000, true});
+  check({"position and colour, strided", {ElementType::Float, 6, 32, 4}, 1 << 20, 100, 1000, true});
   check({"vec4 from an element", {ElementType::Float, 4, 32}, 1 << 20, 777, 1000, true});
   check({"half x3", {ElementType::Half, 3, 0, 2}, 600002, 0, 1000, true});
   check({"uint8 x3", {ElementType::UInt8, 3, 0, 1}, 300001, 0, 999, true});

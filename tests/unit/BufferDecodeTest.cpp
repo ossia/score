@@ -38,9 +38,10 @@ TEST_CASE("Buffer decode: element sizes and counts", "[ui][buffer_view]")
   CHECK(elementBytes({ElementType::Float, 4}) == 16);
   CHECK(elementBytes({ElementType::Half, 3}) == 6);
   CHECK(elementBytes({ElementType::UInt8, 4}) == 4);
-  // Out of range components are clamped to 1 to 4
+  CHECK(elementBytes({ElementType::Float, 6}) == 24);
+  // Out of range components are clamped to 1 to 6
   CHECK(elementBytes({ElementType::Int, 0}) == 4);
-  CHECK(elementBytes({ElementType::Int, 9}) == 16);
+  CHECK(elementBytes({ElementType::Int, 9}) == 24);
 
   CHECK(strideOf({ElementType::Float, 3}) == 12);
   CHECK(strideOf({ElementType::Float, 3, 16}) == 16);
@@ -343,12 +344,12 @@ TEST_CASE("Buffer gather: ordered floats and the header", "[ui][buffer_view]")
       CHECK(orderedFloat(values[i - 1]) < orderedFloat(values[i]));
   }
   uint32_t header[gather_header_words]{};
-  std::fill_n(header, 4, 0xffffffffu);
+  std::fill_n(header, max_components, 0xffffffffu);
   header[0] = orderedFloat(-2.f);
-  header[4] = orderedFloat(5.f);
+  header[gather_header_hi] = orderedFloat(5.f);
   header[1] = orderedFloat(0.f);
-  header[5] = orderedFloat(0.f);
-  header[8] = 3;
+  header[gather_header_hi + 1] = orderedFloat(0.f);
+  header[gather_header_bad] = 3;
   const auto r = readGatherHeader(header, 3);
   CHECK(r.lo[0] == -2.f);
   CHECK(r.hi[0] == 5.f);

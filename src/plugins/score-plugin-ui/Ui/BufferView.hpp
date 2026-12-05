@@ -29,8 +29,8 @@ struct Port;
 }
 
 /**
- * Shows what a GPU buffer holds: its elements as curves, a table, an image
- * or histograms. The bytes say nothing of what they are: the element type,
+ * Shows what a GPU buffer holds: its elements as curves, a table, an image,
+ * histograms or a cloud of points. The bytes say nothing of what they are: the element type,
  * the components, the stride and the offset are the user's.
  *
  * While a view shows it, the node reads the buffer back at most at the rate
@@ -51,9 +51,19 @@ enum class Mode
   Curves,
   Table,
   Image,
-  Histogram
+  Histogram,
+  //! The elements as points: two components on a plane,
+  XY,
+  //! three in space,
+  XYZ,
+  //! three as a colour, in the cube of the colours,
+  RGB,
+  //! six as a position and its colour
+  XYZRGB
 };
-inline constexpr std::string_view mode_names[]{"Curves", "Table", "Image", "Histogram"};
+inline constexpr std::string_view mode_names[]{
+    "Curves", "Table", "Image", "Histogram", "XY", "XYZ", "RGB", "XYZRGB"};
+using Ui::Monitor::Buffer::max_components;
 inline constexpr std::string_view type_names[]{
     "Float (32 bit)", "Half (16 bit)",     "Int (32 bit)",
     "UInt (32 bit)",  "UInt8 (normalised)", "UInt8 (raw)"};
@@ -104,8 +114,8 @@ struct Node
   halp_meta(manual_url, "")
   halp_meta(
       description,
-      "Show the contents of a GPU buffer as curves, a table, an image or "
-      "histograms, read with the element type, components, stride and offset given")
+      "Show the contents of a GPU buffer as curves, a table, an image, "
+      "histograms or points, read with the element type, components, stride and offset given")
   halp_meta(uuid, "4c1f7a2e-93b8-4d56-a0e1-6b2d8f3c9e14")
   halp_flag(fully_custom_item);
   using Layer = Ui::BufferView::Layer;
@@ -120,7 +130,8 @@ struct Node
     {
       struct range
       {
-        std::string_view values[4]{mode_names[0], mode_names[1], mode_names[2], mode_names[3]};
+        std::string_view values[8]{mode_names[0], mode_names[1], mode_names[2], mode_names[3],
+                                   mode_names[4], mode_names[5], mode_names[6], mode_names[7]};
         Mode init{Mode::Curves};
       };
     } mode;
@@ -134,9 +145,11 @@ struct Node
         ElementType init{ElementType::Float};
       };
     } type;
-    struct : halp::spinbox_i32<"Components", halp::range{1, 4, 1}>
+    struct : halp::spinbox_i32<"Components", halp::range{1, 6, 1}>
     {
-      halp_meta(description, "Components of an element: 4 for a vec4")
+      halp_meta(
+          description,
+          "Components of an element: 4 for a vec4, 6 for a position and its colour")
     } components;
     struct : halp::spinbox_i32<"Stride", halp::range{0, 65536, 0}>
     {
@@ -227,6 +240,10 @@ private:
   void paintTable(QPainter* p) const;
   void paintImage(QPainter* p) const;
   void paintHistogram(QPainter* p) const;
+  //! The points modes: `position` components from the first as where a
+  //! point is, then `colour` components as what it is drawn in
+  void paintCloud(QPainter* p, int position, int colour, bool colour_is_position) const;
+  void buildCloud(QSize size, int position, int colour, bool colour_is_position) const;
   //! What the buffer holds, under the mouse: in the top left corner of
   //! `plot`, or its bottom right
   void paintInfo(
@@ -247,9 +264,9 @@ private:
   Frame m_frame;
   bool m_has{};
   //! The scales: what the elements spanned since the last fit
-  std::array<float, 4> m_lo{}, m_hi{};
+  std::array<float, max_components> m_lo{}, m_hi{};
   //! What they span in the current frame
-  std::array<float, 4> m_frameLo{}, m_frameHi{};
+  std::array<float, max_components> m_frameLo{}, m_frameHi{};
   int64_t m_nonFinite{};
   std::optional<QPointF> m_hover;
 
@@ -257,6 +274,21 @@ private:
   mutable QPolygonF m_polyline;
   mutable QImage m_image;
   mutable bool m_imageDirty{true};
-  mutable std::array<std::array<int, 64>, 4> m_bins{};
+  mutable std::array<std::array<int, 64>, max_components> m_bins{};
+  //! Depth of what each pixel of the cloud shows
+  mutable std::vector<float> m_depth;
+  //! Where the clouds in space are seen from, in degrees: kept by the view
+  double m_yaw{35.}, m_pitch{25.};
+  QGraphicsItem* m_orbit{};
+
+public:
+  //! For the handle of the view
+  double yaw() const noexcept { return m_yaw; }
+  double pitch() const noexcept { return m_pitch; }
+  void setOrbit(double yaw, double pitch);
+
+private:
+  //! The handle shows with the clouds in space, when there is room for it
+  void placeOrbit();
 };
 }
