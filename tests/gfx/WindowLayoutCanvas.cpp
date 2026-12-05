@@ -16,6 +16,8 @@
 #include <Gfx/Window/OutputMapping.hpp>
 #include <Gfx/Window/TestCard.hpp>
 
+#include <score/model/Skin.hpp>
+
 #include <score_test/App.hpp>
 
 #include <QGraphicsSceneHoverEvent>
@@ -89,7 +91,17 @@ Qt::CursorShape hoverCursor(QGraphicsScene& scene, QGraphicsItem* item, QPointF 
   ev.setPos(pos);
   ev.setScenePos(item->pos() + pos);
   scene.sendEvent(item, &ev);
-  return item->cursor().shape();
+  const QCursor shown = item->cursor();
+  if(shown.shape() != Qt::BitmapCursor)
+    return shown.shape();
+  for(int s = Qt::ArrowCursor; s <= Qt::LastCursor; ++s)
+  {
+    const QCursor themed = score::Skin::instance().cursor(Qt::CursorShape(s));
+    if(themed.shape() == Qt::BitmapCursor
+       && themed.pixmap().cacheKey() == shown.pixmap().cacheKey())
+      return Qt::CursorShape(s);
+  }
+  return Qt::BitmapCursor;
 }
 
 Gfx::OutputMapping uvMapping(QRectF uv)

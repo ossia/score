@@ -189,9 +189,14 @@ TEST_CASE("a GPU no device answers to is shown and can be reset", "[gfx][setting
     for(const auto& g : gpus)
       CHECK(combo->findData(g.key) >= 0);
 
-    view.setGraphicsApi(QStringLiteral("OpenGL"));
-    CHECK_FALSE(combo->isEnabled());
-    view.setGraphicsApi(QStringLiteral("Vulkan"));
-    CHECK(combo->isEnabled());
+    const Gfx::Settings::GraphicsApis apis;
+    const QStringList offered = apis;
+    REQUIRE(!offered.empty());
+    for(const QString& api : offered)
+    {
+      INFO(api.toStdString());
+      view.setGraphicsApi(api);
+      CHECK(combo->isEnabled() == (api != apis.OpenGL && api != apis.Metal));
+    }
   });
 }
