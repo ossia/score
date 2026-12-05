@@ -11,6 +11,7 @@
 #include <QFileInfo>
 #include <QObject>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QString>
 
 #include <score_git_info.hpp>
@@ -270,6 +271,33 @@ void setQApplicationMetadata()
 #if defined(__EMSCRIPTEN__)
   // NativeFormat would write to the in-memory filesystem, lost on reload.
   QSettings::setDefaultFormat(QSettings::WebLocalStorageFormat);
+#endif
+
+  setSettingsPathFromEnvironment();
+}
+
+QString defaultLibraryRootPath()
+{
+  if(auto env = qEnvironmentVariable("SCORE_CUSTOM_APP_LIBRARY_PATH"); !env.isEmpty())
+    return env;
+
+  const auto docs = QStandardPaths::standardLocations(QStandardPaths::DocumentsLocation);
+  if(docs.isEmpty())
+    return {};
+  return QStringLiteral("%1/%2/%3")
+      .arg(
+          docs[0], QCoreApplication::organizationName(),
+          QCoreApplication::applicationName());
+}
+
+void setSettingsPathFromEnvironment()
+{
+#if !defined(__EMSCRIPTEN__)
+  if(auto env = qEnvironmentVariable("SCORE_CUSTOM_APP_SETTINGS_PATH"); !env.isEmpty())
+  {
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, env);
+  }
 #endif
 }
 }
