@@ -85,12 +85,13 @@ TEST_CASE("PLY fingerprint distinguishes 3DGS, Mip/GOF and 2DGS rows", "[threedi
   }
 }
 
-TEST_CASE("PLY fingerprint leaves a 2DGS row with filter_3D untagged", "[threedim][ply]")
+TEST_CASE("PLY fingerprint keeps the 2DGS tag on a row with a trailing filter_3D", "[threedim][ply]")
 {
   QTemporaryDir dir;
   REQUIRE(dir.isValid());
   auto cloud = PC::parse_ply(write_ply(dir, "odd.ply", inria_columns(2, true)));
   REQUIRE(cloud);
-  CHECK(cloud->format_id.empty());
-  CHECK(cloud->struct_type_name.empty());
+  CHECK(cloud->row_stride == uint32_t(62 * 4));
+  CHECK(cloud->format_id == "2dgs.surfel");
+  CHECK(cloud->struct_type_name == "Splat2DGS");
 }
