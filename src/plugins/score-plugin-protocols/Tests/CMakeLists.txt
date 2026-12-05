@@ -84,22 +84,22 @@ if(UNIX AND NOT EMSCRIPTEN)
   # Drives a real companion module through score's Bitfocus host; not a ctest
   # entry, see tests/tools/bitfocus/sweep.py. GUI: it boots score_test/App.hpp,
   # which with static plug-ins references every plug-in.
-  score_plugin_hidden_sources(_bitfocus_driver_sources
-    "${BITFOCUS_DIR}/BitfocusContext.cpp"
-    "${BITFOCUS_DIR}/BitfocusContext.unix.cpp"
-    "${BITFOCUS_DIR}/BitfocusProtocol.cpp"
-    "${BITFOCUS_DIR}/BitfocusProtocolSettingsWidget.cpp"
-    "${BITFOCUS_DIR}/BitfocusSpecificSettingsSerialization.cpp")
-  score_add_test(bitfocus_module_driver GUI NO_CTEST
-    SOURCES
-      "${CMAKE_CURRENT_SOURCE_DIR}/BitfocusModuleDriver.cpp"
-      ${_bitfocus_driver_sources}
-    PLUGINS score_lib_state score_lib_device score_plugin_deviceexplorer
-    LIBS ossia ${QT_PREFIX}::Widgets ${QT_PREFIX}::Qml)
-  target_include_directories(bitfocus_module_driver
-    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/.." "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
-  target_compile_definitions(bitfocus_module_driver
-    PRIVATE SCORE_TEST_BINARY_DIR="${SCORE_ROOT_BINARY_DIR}")
+  if(NOT SCORE_STATIC_PLUGINS)
+    score_add_test(bitfocus_module_driver GUI NO_CTEST
+      SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/BitfocusModuleDriver.cpp"
+        "${BITFOCUS_DIR}/BitfocusContext.cpp"
+        "${BITFOCUS_DIR}/BitfocusContext.unix.cpp"
+        "${BITFOCUS_DIR}/BitfocusProtocol.cpp"
+        "${BITFOCUS_DIR}/BitfocusProtocolSettingsWidget.cpp"
+        "${BITFOCUS_DIR}/BitfocusSpecificSettingsSerialization.cpp"
+      PLUGINS score_lib_state score_lib_device score_plugin_deviceexplorer
+      LIBS ossia ${QT_PREFIX}::Widgets ${QT_PREFIX}::Qml)
+    target_include_directories(bitfocus_module_driver
+      PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/.." "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+    target_compile_definitions(bitfocus_module_driver
+      PRIVATE SCORE_TEST_BINARY_DIR="${SCORE_ROOT_BINARY_DIR}")
+  endif()
 endif()
 
 # The Open Fixture Library reader and the DMX parameters its fixtures become.
