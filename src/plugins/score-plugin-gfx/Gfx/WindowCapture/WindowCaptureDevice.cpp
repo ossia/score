@@ -355,7 +355,7 @@ private:
     m_regionHLabel->setVisible(showRegion);
     m_regionH->setVisible(showRegion);
     m_refreshBtn->setVisible(showRefresh);
-    m_preview->setVisible(showWindow || showScreen || showRegion);
+    m_preview->setVisible(true);
 
     m_debounceTimer->start();
   }
@@ -492,13 +492,16 @@ private:
           return;
         break;
       }
-      default:
-        return;
+      case CaptureMode::AllScreens:
+        break;
     }
 
     // Grab a single frame for the preview
     if(!m_previewBackend->start(target))
+    {
+      showPreviewProblem();
       return;
+    }
 
     // Capture backends deliver frames asynchronously — the first frame
     // is not available immediately after start().  Retry via a timer
@@ -523,6 +526,7 @@ private:
     {
       if(m_previewRetries >= 60) // ~1 s total
       {
+        showPreviewProblem();
         m_previewBackend->stop();
         stopPreviewTimer();
       }
@@ -553,6 +557,16 @@ private:
     QPixmap pix = QPixmap::fromImage(img).scaled(
         m_preview->size(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
     m_preview->setPixmap(pix);
+  }
+
+  //! In place of the preview: why there is none
+  void showPreviewProblem()
+  {
+    QString why = QString::fromStdString(m_previewBackend->problem());
+    if(why.isEmpty())
+      why = tr("No image was received.");
+    m_preview->setWordWrap(true);
+    m_preview->setText(why);
   }
 
   void stopPreviewTimer()

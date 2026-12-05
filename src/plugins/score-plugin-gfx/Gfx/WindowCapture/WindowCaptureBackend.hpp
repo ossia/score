@@ -123,6 +123,9 @@ struct WindowCaptureBackend
   virtual bool start(const CaptureTarget& target) = 0;
   virtual void stop() = 0;
   virtual CapturedFrame grab() = 0;
+  //! Why the last start() or grab() gave nothing, in words for the user;
+  //! empty when there is nothing to say.
+  virtual std::string problem() const { return {}; }
 };
 
 // Returns the appropriate backend for the current platform and session type.

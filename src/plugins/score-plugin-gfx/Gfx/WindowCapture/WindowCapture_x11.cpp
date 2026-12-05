@@ -395,17 +395,26 @@ public:
     return result;
   }
 
+  std::string problem() const override { return m_problem; }
+
   bool start(const CaptureTarget& target) override
   {
     stop();
+    m_problem.clear();
 
     auto& x11 = libx11::instance();
     if(!x11.available)
+    {
+      m_problem = "The X11 libraries could not be loaded.";
       return false;
+    }
 
     m_display = x11.OpenDisplay(nullptr);
     if(!m_display)
+    {
+      m_problem = "The X display could not be opened.";
       return false;
+    }
 
     m_captureMode = target.mode;
     Window root = x11.DefaultRootWindow(m_display);
@@ -566,6 +575,7 @@ private:
     if(!x11.GetWindowAttributes(m_display, m_windowId, &attrs))
     {
       qDebug() << "WindowCapture X11: window" << m_windowId << "not found";
+      m_problem = "This window no longer exists.";
       x11.CloseDisplay(m_display);
       m_display = nullptr;
       return false;
@@ -578,6 +588,7 @@ private:
     if(!x11.ShmQueryExtension(m_display))
     {
       qDebug() << "WindowCapture X11: MIT-SHM extension not available";
+      m_problem = "The X server has no shared memory extension (MIT-SHM).";
       x11.CloseDisplay(m_display);
       m_display = nullptr;
       return false;
@@ -609,7 +620,10 @@ private:
     }
 
     if(!allocateShmImage(m_windowId))
+    {
+      m_problem = "The shared memory image for the capture could not be made.";
       return false;
+    }
 
     m_running = true;
     return true;
@@ -620,7 +634,18 @@ private:
     // Check if window still exists and get current size
     XWindowAttributes attrs{};
     if(!x11.GetWindowAttributes(m_display, m_windowId, &attrs))
+    {
+      m_problem = "This window no longer exists.";
       return m_lastFrame;
+    }
+
+    // The X server only has the image of a window that is shown: one on
+    // another workspace, minimised or behind a tab of a tiling window manager
+    // is unmapped, with or without Composite.
+    if(attrs.map_state != IsViewable)
+      m_problem = "This window is hidden: it is on another workspace, minimised "
+                  "or behind a tab. X11 only has the image of windows that are "
+                  "shown.";
 
     // Without composite, the window must be mapped
     if(!m_useComposite && attrs.map_state != IsViewable)
@@ -656,8 +681,13 @@ private:
 
     XID target = m_useComposite ? m_pixmap : m_windowId;
     if(!x11.ShmGetImage(m_display, target, m_ximage, 0, 0, AllPlanes))
+    {
+      if(m_problem.empty())
+        m_problem = "The X server did not give the image of this window.";
       return m_lastFrame;
+    }
 
+    m_problem.clear();
     return lastFrameFromImage();
   }
 
@@ -669,13 +699,17 @@ private:
     if(!x11.ShmQueryExtension(m_display))
     {
       qDebug() << "WindowCapture X11: MIT-SHM extension not available";
+      m_problem = "The X server has no shared memory extension (MIT-SHM).";
       x11.CloseDisplay(m_display);
       m_display = nullptr;
       return false;
     }
 
     if(!allocateShmImage(m_rootWindow))
+    {
+      m_problem = "The shared memory image for the capture could not be made.";
       return false;
+    }
 
     m_running = true;
     return true;
@@ -686,8 +720,13 @@ private:
     if(!x11.ShmGetImage(
            m_display, m_rootWindow, m_ximage, m_captureX, m_captureY,
            AllPlanes))
+    {
+      m_problem = "The X server did not give the image of this part of the "
+                  "screen: it may reach outside of it.";
       return m_lastFrame;
+    }
 
+    m_problem.clear();
     return lastFrameFromImage();
   }
 
@@ -792,6 +831,7 @@ private:
   XImage* m_ximage{};
   XShmSegmentInfo m_shmInfo{};
   CapturedFrame m_lastFrame{};
+  std::string m_problem;
   CaptureMode m_captureMode{CaptureMode::Window};
   int m_width{};
   int m_height{};

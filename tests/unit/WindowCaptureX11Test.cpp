@@ -224,3 +224,61 @@ TEST_CASE(
 
   XCloseDisplay(dpy);
 }
+
+TEST_CASE("a capture that has no image says why", "[unit][windowcapture]")
+{
+  PrivateXvfb xvfb;
+  if(xvfb.display.empty())
+    SKIP("Xvfb is not available");
+  setenv("DISPLAY", xvfb.display.c_str(), 1);
+  XSetErrorHandler(ignoreXErrors);
+
+  Display* dpy = XOpenDisplay(xvfb.display.c_str());
+  REQUIRE(dpy);
+  const Window root = DefaultRootWindow(dpy);
+  const Window win = XCreateSimpleWindow(dpy, root, 0, 0, 300, 120, 0, 0, 0x336699);
+  XMapWindow(dpy, win);
+  XSync(dpy, false);
+
+  auto backend = createX11Backend();
+  REQUIRE(backend);
+  CaptureTarget target;
+  target.mode = CaptureMode::Window;
+  target.windowId = win;
+
+  // Shown: an image, nothing to say
+  REQUIRE(backend->start(target));
+  CHECK(backend->grab().type == CapturedFrame::CPU_BGRA);
+  CHECK(backend->problem().empty());
+  backend->stop();
+
+  // Unmapped, as a window manager does to the windows of another workspace:
+  // the capture starts, and has nothing to show
+  XUnmapWindow(dpy, win);
+  XSync(dpy, false);
+  REQUIRE(backend->start(target));
+  CHECK(backend->grab().type == CapturedFrame::None);
+  CHECK(backend->problem().find("hidden") != std::string::npos);
+
+  // Shown again while it is captured
+  XMapWindow(dpy, win);
+  XSync(dpy, false);
+  CHECK(backend->grab().type == CapturedFrame::CPU_BGRA);
+  CHECK(backend->problem().empty());
+  backend->stop();
+
+  // A window that does not exist
+  XDestroyWindow(dpy, win);
+  XSync(dpy, false);
+  CHECK_FALSE(backend->start(target));
+  CHECK(backend->problem().find("no longer exists") != std::string::npos);
+
+  // The whole screen has an image
+  target.mode = CaptureMode::AllScreens;
+  REQUIRE(backend->start(target));
+  CHECK(backend->grab().type == CapturedFrame::CPU_BGRA);
+  CHECK(backend->problem().empty());
+  backend->stop();
+
+  XCloseDisplay(dpy);
+}
