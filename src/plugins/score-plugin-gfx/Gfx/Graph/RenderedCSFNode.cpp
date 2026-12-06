@@ -4619,7 +4619,12 @@ layout(binding = 3) uniform usampler2D outputTexture;
 layout(location = 0) in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
-void main() { fragColor = vec4(vec3(clamp(float(texture(outputTexture, v_texcoord).r), 0.0, 1.0)), 1.0); }
+void main()
+{
+  const ivec2 size = textureSize(outputTexture, 0);
+  const ivec2 p = min(ivec2(v_texcoord * vec2(size)), size - 1);
+  fragColor = vec4(vec3(clamp(float(texelFetch(outputTexture, p, 0).r), 0.0, 1.0)), 1.0);
+}
 )_";
   static const constexpr auto fragment_shader_uint_3d = R"_(#version 450
 layout(std140, binding = 0) uniform renderer_t {
@@ -4632,7 +4637,12 @@ layout(binding = 3) uniform usampler3D outputTexture;
 layout(location = 0) in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
-void main() { fragColor = vec4(vec3(clamp(float(texture(outputTexture, vec3(v_texcoord, 0.5)).r), 0.0, 1.0)), 1.0); }
+void main()
+{
+  const ivec3 size = textureSize(outputTexture, 0);
+  const ivec2 p = min(ivec2(v_texcoord * vec2(size.xy)), size.xy - 1);
+  fragColor = vec4(vec3(clamp(float(texelFetch(outputTexture, ivec3(p, size.z / 2), 0).r), 0.0, 1.0)), 1.0);
+}
 )_";
   static const constexpr auto fragment_shader_uint_array = R"_(#version 450
 layout(std140, binding = 0) uniform renderer_t {
@@ -4645,7 +4655,12 @@ layout(binding = 3) uniform usampler2DArray outputTexture;
 layout(location = 0) in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
-void main() { fragColor = vec4(vec3(clamp(float(texture(outputTexture, vec3(v_texcoord, 0.0)).r), 0.0, 1.0)), 1.0); }
+void main()
+{
+  const ivec2 size = textureSize(outputTexture, 0).xy;
+  const ivec2 p = min(ivec2(v_texcoord * vec2(size)), size - 1);
+  fragColor = vec4(vec3(clamp(float(texelFetch(outputTexture, ivec3(p, 0), 0).r), 0.0, 1.0)), 1.0);
+}
 )_";
   static const constexpr auto fragment_shader_uint_cube = R"_(#version 450
 layout(std140, binding = 0) uniform renderer_t {
@@ -4671,7 +4686,12 @@ layout(binding = 3) uniform isampler2D outputTexture;
 layout(location = 0) in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
-void main() { fragColor = vec4(vec3(clamp(float(texture(outputTexture, v_texcoord).r), 0.0, 1.0)), 1.0); }
+void main()
+{
+  const ivec2 size = textureSize(outputTexture, 0);
+  const ivec2 p = min(ivec2(v_texcoord * vec2(size)), size - 1);
+  fragColor = vec4(vec3(clamp(float(texelFetch(outputTexture, p, 0).r), 0.0, 1.0)), 1.0);
+}
 )_";
   static const constexpr auto fragment_shader_iint_3d = R"_(#version 450
 layout(std140, binding = 0) uniform renderer_t {
@@ -4684,7 +4704,12 @@ layout(binding = 3) uniform isampler3D outputTexture;
 layout(location = 0) in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
-void main() { fragColor = vec4(vec3(clamp(float(texture(outputTexture, vec3(v_texcoord, 0.5)).r), 0.0, 1.0)), 1.0); }
+void main()
+{
+  const ivec3 size = textureSize(outputTexture, 0);
+  const ivec2 p = min(ivec2(v_texcoord * vec2(size.xy)), size.xy - 1);
+  fragColor = vec4(vec3(clamp(float(texelFetch(outputTexture, ivec3(p, size.z / 2), 0).r), 0.0, 1.0)), 1.0);
+}
 )_";
   static const constexpr auto fragment_shader_iint_array = R"_(#version 450
 layout(std140, binding = 0) uniform renderer_t {
@@ -4697,7 +4722,12 @@ layout(binding = 3) uniform isampler2DArray outputTexture;
 layout(location = 0) in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
-void main() { fragColor = vec4(vec3(clamp(float(texture(outputTexture, vec3(v_texcoord, 0.0)).r), 0.0, 1.0)), 1.0); }
+void main()
+{
+  const ivec2 size = textureSize(outputTexture, 0).xy;
+  const ivec2 p = min(ivec2(v_texcoord * vec2(size)), size - 1);
+  fragColor = vec4(vec3(clamp(float(texelFetch(outputTexture, ivec3(p, 0), 0).r), 0.0, 1.0)), 1.0);
+}
 )_";
   static const constexpr auto fragment_shader_iint_cube = R"_(#version 450
 layout(std140, binding = 0) uniform renderer_t {
@@ -5099,12 +5129,15 @@ bool RenderedCSFNode::compileComputePipelines(
     }
     warnStorageImageUnits(rhi, "CSF", {&out.source});
 
-    // Compile one pipeline per unique LOCAL_SIZE, reuse when passes share the same size.
-    std::map<std::array<int, 3>, QRhiComputePipeline*> pipelineCache;
+    // One pipeline per LOCAL_SIZE; on D3D one per pass, its PASSINDEX a constant.
+    const bool constantPassIndex = renderer.state.api == GraphicsApi::D3D11
+                                   || renderer.state.api == GraphicsApi::D3D12;
+    std::map<std::pair<std::array<int, 3>, int>, QRhiComputePipeline*> pipelineCache;
     for(std::size_t passIdx = 0; passIdx < n.m_descriptor.csf_passes.size(); passIdx++)
     {
       const auto& passDesc = n.m_descriptor.csf_passes[passIdx];
-      const auto key = passDesc.local_size;
+      const auto key = std::make_pair(
+          passDesc.local_size, constantPassIndex ? int(passIdx) : -1);
 
       auto it = pipelineCache.find(key);
       if(it != pipelineCache.end())
@@ -5114,9 +5147,13 @@ bool RenderedCSFNode::compileComputePipelines(
       else
       {
         QString src = out.source;
-        src.replace("ISF_LOCAL_SIZE_X", QString::number(key[0]));
-        src.replace("ISF_LOCAL_SIZE_Y", QString::number(key[1]));
-        src.replace("ISF_LOCAL_SIZE_Z", QString::number(key[2]));
+        src.replace("ISF_LOCAL_SIZE_X", QString::number(key.first[0]));
+        src.replace("ISF_LOCAL_SIZE_Y", QString::number(key.first[1]));
+        src.replace("ISF_LOCAL_SIZE_Z", QString::number(key.first[2]));
+        if(key.second >= 0)
+          src.replace(
+              "#define PASSINDEX isf_process_uniforms.PASSINDEX_",
+              QStringLiteral("#define PASSINDEX %1").arg(key.second));
 
         QShader compiled = score::gfx::makeCompute(renderer.state, src);
 
