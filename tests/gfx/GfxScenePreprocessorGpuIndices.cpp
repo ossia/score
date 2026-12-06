@@ -224,6 +224,7 @@ TEST_CASE(
 
   bool built = false;
   bool skipped = false;
+  bool refused = false;
   std::string err;
   std::array<uint8_t, 4> inside{}, topRight{}, bottomRight{}, other{};
   std::array<uint8_t, 4> insideLater{};
@@ -251,6 +252,7 @@ TEST_CASE(
       return;
     }
     built = true;
+    refused = widened && compute_shader_skip_reason(api);
 
     p.render(4);
     const auto img = p.readback(sink);
@@ -287,11 +289,20 @@ TEST_CASE(
   REQUIRE(err.empty());
   REQUIRE(built);
 
+  CAPTURE(refused);
   CHECK(other[1] > 215);
-  CHECK(inside[1] > 215);
   CHECK(topRight[1] < 40);
   CHECK(bottomRight[1] < 40);
-  CHECK(insideLater[1] > 215);
+  if(refused)
+  {
+    CHECK(inside[1] < 40);
+    CHECK(insideLater[1] < 40);
+  }
+  else
+  {
+    CHECK(inside[1] > 215);
+    CHECK(insideLater[1] > 215);
+  }
 }
 
 TEST_CASE(
