@@ -53,9 +53,14 @@ struct GatherParams
   uint32_t type{};
   uint32_t components{};
   uint32_t component_bytes{};
-  uint32_t pad{};
+  //! Workgroups of the dispatch on x and y
+  uint32_t groups_x{};
+  uint32_t groups_y{};
+  uint32_t pad0{};
+  uint32_t pad1{};
+  uint32_t pad2{};
 };
-static_assert(sizeof(GatherParams) == 48);
+static_assert(sizeof(GatherParams) == 64);
 
 //! Words before the elements in the staging buffer: the minimum of each
 //! component, their maximum, then the count of values not finite
@@ -159,6 +164,8 @@ constexpr GatherPlan planGather(
   const int64_t max_dim = std::max(1, max_groups_per_dim);
   p.groups_x = int(std::min(groups, max_dim));
   p.groups_y = int((groups + p.groups_x - 1) / p.groups_x);
+  g.groups_x = uint32_t(p.groups_x);
+  g.groups_y = uint32_t(p.groups_y);
   p.valid = true;
   return p;
 }

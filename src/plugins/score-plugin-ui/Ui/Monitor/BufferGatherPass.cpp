@@ -31,7 +31,11 @@ layout(std140, binding = 0) uniform Params
   uint type;
   uint components;
   uint component_bytes;
-  uint pad;
+  uint groups_x;
+  uint groups_y;
+  uint pad0;
+  uint pad1;
+  uint pad2;
 };
 layout(std430, binding = 1) readonly buffer Source { uint src[]; };
 // header: the lowest value of each of the 6 components an element has at
@@ -93,8 +97,8 @@ uint ordered(float f)
 
 void main()
 {
-  const uint threads = gl_NumWorkGroups.x * gl_NumWorkGroups.y * 256u;
-  const uint id = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
+  const uint threads = groups_x * groups_y * 256u;
+  const uint id = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * groups_x * 256u;
   for(uint w = id; w < out_words; w += threads)
     samples[w] = gathered(w);
 
@@ -124,7 +128,7 @@ void main()
     for(uint c = 0u; c < components; c++)
     {
       const float v = read_component(at + c * component_bytes);
-      if(isnan(v) || isinf(v))
+      if((floatBitsToUint(v) & 0x7f800000u) == 0x7f800000u)
       {
         bad++;
         continue;
