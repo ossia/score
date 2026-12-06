@@ -476,6 +476,15 @@ SCORE_PLUGIN_GFX_EXPORT
 bool multisampleTextureSupported(QRhi& rhi) noexcept;
 
 /**
+ * @brief Whether a pipeline can render several views in one draw.
+ *
+ * Stricter than QRhi::MultiView on OpenGL, where the shader also has to
+ * compile (score::openGLCompilesMultiviewShaders).
+ */
+SCORE_PLUGIN_GFX_EXPORT
+bool multiviewSupported(QRhi& rhi) noexcept;
+
+/**
  * @brief Create a render target from a texture.
  */
 SCORE_PLUGIN_GFX_EXPORT

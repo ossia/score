@@ -3,6 +3,8 @@
 #include <QtGui/private/qrhi_p.h>
 #include <Gfx/Graph/RhiIndirectCompat.hpp>
 
+#include <score/gfx/OpenGL.hpp>
+
 #include <score_plugin_gfx_export.h>
 
 #include <functional>
@@ -196,10 +198,16 @@ enum class SharedDeviceMode
   Cached
 };
 
+/**
+ * @param windowFormat With no \p window: the format of the windows the state
+ * will present to. An OpenGL context only becomes current on a surface of its
+ * own configuration.
+ */
 SCORE_PLUGIN_GFX_EXPORT
 std::shared_ptr<RenderState> createRenderState(
     GraphicsApi graphicsApi, QSize sz, QWindow* window,
-    SharedDeviceMode deviceMode = SharedDeviceMode::Owned);
+    SharedDeviceMode deviceMode = SharedDeviceMode::Owned,
+    const QSurfaceFormat* windowFormat = nullptr);
 
 static const constexpr int32_t invalid_node_index = -1;
 
@@ -379,6 +387,10 @@ inline bool viewIndexNeedsPassIndexFallback(
   // testable everywhere.
   if(qEnvironmentVariableIsSet("SCORE_GFX_DISABLE_MULTIVIEW"))
     return true;
+
+  // gl_ViewIndex becomes GL_OVR_multiview2's gl_ViewID_OVR.
+  if(api == GraphicsApi::OpenGL)
+    return !score::openGLCompilesMultiviewShaders();
 
   if(api != GraphicsApi::D3D11 && api != GraphicsApi::D3D12)
     return false;

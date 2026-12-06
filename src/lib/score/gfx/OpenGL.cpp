@@ -152,6 +152,32 @@ int glslVersion(QSurfaceFormat::RenderableType type, int major, int minor) noexc
   }
 }
 
+#ifndef QT_NO_OPENGL
+bool compilesMultiviewShader(QOpenGLContext& ctx, int shaderVersion)
+{
+  QByteArray src = "#version " + QByteArray::number(shaderVersion);
+  if(ctx.isOpenGLES())
+    src += " es";
+  src += "\n#extension GL_OVR_multiview2 : require\n"
+         "layout(num_views = 2) in;\n"
+         "void main() { gl_Position = vec4(float(gl_ViewID_OVR)); }\n";
+
+  auto* f = ctx.functions();
+  const GLuint shader = f->glCreateShader(GL_VERTEX_SHADER);
+  if(!shader)
+    return false;
+  const char* text = src.constData();
+  f->glShaderSource(shader, 1, &text, nullptr);
+  f->glCompileShader(shader);
+  GLint compiled = GL_FALSE;
+  f->glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+  f->glDeleteShader(shader);
+  while(f->glGetError() != GL_NO_ERROR)
+    ;
+  return compiled == GL_TRUE;
+}
+#endif
+
 struct GLCapabilitiesResult
 {
   int major{};
@@ -166,6 +192,10 @@ struct GLCapabilitiesResult
   // GL_RENDERER, empty when no context could be made: says which GPU -- or which
   // software rasteriser -- answered the probe the shader version comes from.
   QString renderer;
+
+  // Whether a vertex shader that enables GL_OVR_multiview2 compiles. Mesa lists
+  // the extension in a desktop context whose GLSL compiler then refuses it.
+  bool multiviewShaders{};
 
   GLCapabilitiesResult()
   {
@@ -224,6 +254,7 @@ struct GLCapabilitiesResult
       ctx.functions()->initializeOpenGLFunctions();
       if(auto r = (const char*)ctx.functions()->glGetString(GL_RENDERER))
         renderer = QString::fromUtf8(r);
+      multiviewShaders = compilesMultiviewShader(ctx, shaderVersion);
       ctx.doneCurrent();
     }
 #endif
@@ -238,6 +269,15 @@ const GLCapabilitiesResult& glCapabilities()
   static const GLCapabilitiesResult res;
   return res;
 }
+#endif
+}
+
+bool openGLCompilesMultiviewShaders() noexcept
+{
+#ifndef QT_NO_OPENGL
+  return glCapabilities().multiviewShaders;
+#else
+  return false;
 #endif
 }
 
