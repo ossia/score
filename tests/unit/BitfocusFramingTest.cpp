@@ -30,8 +30,8 @@ QCoreApplication& app()
   static int argc = 1;
   static char arg0[] = "test";
   static char* argv[] = {arg0, nullptr};
-  static QCoreApplication a{argc, argv};
-  return a;
+  static auto* a = new QCoreApplication{argc, argv};
+  return *a;
 }
 
 bool waitFor(const std::function<bool()>& pred, int ms = 10000)
