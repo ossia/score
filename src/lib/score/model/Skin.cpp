@@ -195,9 +195,10 @@ void registerApplicationFonts()
 {
   // A QPointer, not a raw one: the next QApplication may reuse the address.
   static QPointer<QCoreApplication> registeredFor;
-  if(!qApp || registeredFor == qApp)
+  auto app = qobject_cast<QGuiApplication*>(QCoreApplication::instance());
+  if(!app || registeredFor == app)
     return;
-  registeredFor = qApp;
+  registeredFor = app;
 
   QDirIterator it(":/fonts", QDirIterator::Subdirectories);
   while(it.hasNext())
