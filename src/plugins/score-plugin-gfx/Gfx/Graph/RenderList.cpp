@@ -3168,10 +3168,8 @@ void RenderState::Caps::populate(QRhi& rhi)
   textureViewFormat = rhi.isFeatureSupported(QRhi::TextureViewFormat);
   resolveDepthStencil = rhi.isFeatureSupported(QRhi::ResolveDepthStencil);
 #endif
-#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
-  multiview = rhi.isFeatureSupported(QRhi::MultiView)
+  multiview = multiviewSupported(rhi)
               && !qEnvironmentVariableIsSet("SCORE_GFX_DISABLE_MULTIVIEW");
-#endif
 
   timestamps = rhi.isFeatureSupported(QRhi::Timestamps);
   tessellation = rhi.isFeatureSupported(QRhi::Tessellation);
@@ -3180,7 +3178,9 @@ void RenderState::Caps::populate(QRhi& rhi)
   pipelineCacheDataLoadSave = rhi.isFeatureSupported(QRhi::PipelineCacheDataLoadSave);
   triangleFan = triangleFanSupported(rhi);
   multisampleTexture = multisampleTextureSupported(rhi);
-  qDebug("score.gfx: RHI topology caps: triangleFan=%d", int(triangleFan));
+  qDebug(
+      "score.gfx: RHI topology caps: triangleFan=%d multiview=%d", int(triangleFan),
+      int(multiview));
 
   maxStorageBufferSize = storageBufferSizeLimit(rhi);
   if(const auto cap = qEnvironmentVariable("SCORE_GFX_MAX_STORAGE_BUFFER_SIZE").toLongLong();

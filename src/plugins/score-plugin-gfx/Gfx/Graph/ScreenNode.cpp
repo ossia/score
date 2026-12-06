@@ -262,7 +262,7 @@ static void tryStorePipelineCacheAsync(QRhi* rhi, GraphicsApi api)
 
 std::shared_ptr<RenderState> createRenderState(
     GraphicsApi graphicsApi, QSize sz, QWindow* window,
-    SharedDeviceMode deviceMode)
+    SharedDeviceMode deviceMode, const QSurfaceFormat* windowFormat)
 {
   auto st = std::make_shared<RenderState>();
   RenderState& state = *st;
@@ -362,6 +362,10 @@ std::shared_ptr<RenderState> createRenderState(
     {
       params.format = window->format();
       params.window = window;
+    }
+    else if(windowFormat)
+    {
+      params.format = *windowFormat;
     }
 
     // Pin the renderable type before anything is built from this format: an EGL config
