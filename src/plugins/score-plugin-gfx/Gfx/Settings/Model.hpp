@@ -73,7 +73,6 @@ public:
       E_SIGNAL(SCORE_PLUGIN_GFX_EXPORT, GraphicsApiChanged, arg)
   SCORE_SETTINGS_PROPERTY(QString, GraphicsApi)
 
-  // Required as D3D12 requires a minimum of 2 samples
   int resolveSamples(score::gfx::GraphicsApi) const noexcept;
   static int resolveSamples(score::gfx::GraphicsApi, int requested) noexcept;
 };
