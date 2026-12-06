@@ -263,6 +263,11 @@ cmake_language(DEFER DIRECTORY "${SCORE_ROOT_SOURCE_DIR}"
 # the other tests keep running in parallel. Deferred to the end of the
 # top-level directory so that it sees every label, including those appended
 # by per-directory deferred calls.
+#
+# Without a private X server per test (macOS, Windows, SCORE_TESTS_XVFB off),
+# the tests labelled "gui" share one desktop: a window that one of them shows
+# takes the activation from the others, which closes their popups and denies
+# them the keyboard focus. They hold the "display" lock in the same way.
 function(_score_lock_gpu_tests dir)
   get_property(_tests DIRECTORY "${dir}" PROPERTY TESTS)
   foreach(_t IN LISTS _tests)
@@ -270,6 +275,9 @@ function(_score_lock_gpu_tests dir)
     get_property(_locks TEST "${_t}" DIRECTORY "${dir}" PROPERTY RESOURCE_LOCK)
     if("gpu" IN_LIST _labels AND NOT "gpu" IN_LIST _locks)
       set_property(TEST "${_t}" DIRECTORY "${dir}" APPEND PROPERTY RESOURCE_LOCK gpu)
+    endif()
+    if("gui" IN_LIST _labels AND NOT SCORE_TESTS_XVFB AND NOT "display" IN_LIST _locks)
+      set_property(TEST "${_t}" DIRECTORY "${dir}" APPEND PROPERTY RESOURCE_LOCK display)
     endif()
   endforeach()
   get_property(_subdirs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
