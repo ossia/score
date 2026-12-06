@@ -101,7 +101,9 @@ TEST_CASE("A folder's files: readable ones, filtered, in natural order", "[tools
       == QStringList{"s1.WAV", "s9.wav", "s10.wav", "sub/s0.wav"});
 
   // A file that cannot be read is not listed: an index past it would pick
-  // another file than the one shown
+  // another file than the one shown. Windows permissions cannot take the
+  // right to read away.
+#if !defined(Q_OS_WIN)
   QFile unreadable{root.filePath("s5.wav")};
   REQUIRE(unreadable.open(QIODevice::WriteOnly));
   unreadable.close();
@@ -111,6 +113,7 @@ TEST_CASE("A folder's files: readable ones, filtered, in natural order", "[tools
         score::folderFiles(dir.path(), {"*.wav"})
         == QStringList{"s1.WAV", "s9.wav", "s10.wav"});
   unreadable.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+#endif
 }
 
 TEST_CASE("A folder combobox's number is an index into its files", "[halp][folder]")
