@@ -282,6 +282,7 @@ runTrim(const score::DocumentContext& ctx, const TrimOptions& opts, bool dryRun)
       if(QFileInfo info{e.destinationPath}; !info.isFile() || info.size() <= 0)
         continue;
 
+      trimmer.trimmers.release(e.sourcePath);
       QFile::remove(e.sourcePath);
     }
   }
