@@ -54,6 +54,11 @@ public:
    */
   virtual QString
   trim(const QString& source, const QString& destination, MediaRange range) const = 0;
+
+  /** Let go of a file the document no longer reads, before it is deleted or
+   * moved: Windows refuses both for a file kept open or mapped.
+   */
+  virtual void release(const QString& absolutePath) const;
 };
 
 class SCORE_LIB_PROCESS_EXPORT MediaTrimmerList final
@@ -64,5 +69,8 @@ public:
 
   //! The first trimmer that accepts this file, or nullptr.
   const MediaTrimmer* find(const QString& absolutePath) const noexcept;
+
+  //! Every plug-in lets go of this file.
+  void release(const QString& absolutePath) const;
 };
 }

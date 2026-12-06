@@ -127,7 +127,14 @@ ProcessModel::ProcessModel(
   connect(&settings, &Audio::Settings::Model::RateChanged, this, &ProcessModel::reload);
 }
 
-ProcessModel::~ProcessModel() { }
+ProcessModel::~ProcessModel()
+{
+  if(!m_file->absoluteFileName().isEmpty())
+  {
+    m_file = std::make_shared<AudioFile>();
+    AudioFileManager::instance().releaseUnusedMappings();
+  }
+}
 
 void ProcessModel::loadFile(const QString& file, int stream)
 {
@@ -138,6 +145,7 @@ void ProcessModel::loadFile(const QString& file, int stream)
 
   m_file
       = AudioFileManager::instance().get(score::locateFilePath(file, ctx), stream, ctx);
+  AudioFileManager::instance().releaseUnusedMappings();
 
   m_file->on_mediaChanged.connect<&ProcessModel::on_mediaChanged>(*this);
 }
