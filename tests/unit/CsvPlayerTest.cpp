@@ -62,7 +62,7 @@ TEST_CASE("CSV: reads back what the recorder writes", "[csv]")
       fx.a->push_value(0.f);
       fx.b->push_value(0);
       const QString path = write(
-          dir, timestamped ? "timestamp,/foo/a,/foo/b\n0,1.5,3\n1,2.5,4\n"
+          dir, timestamped ? "timestamp,/foo/a,/foo/b\n0,1.5,3\n60000,2.5,4\n"
                            : "/foo/a,/foo/b\n1.5,3\n2.5,4\n");
 
       avnd_tools::DeviceRecorder::player_thread p{doc->context()};
