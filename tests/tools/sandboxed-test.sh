@@ -33,6 +33,19 @@ fi
 # bwrap cannot create missing mount points under the read-only root.
 mkdir -p "${HOME}/.config" "${HOME}/.cache" "${HOME}/.local/share"
 
+wayland_socket=""
+case "${WAYLAND_DISPLAY:-}" in
+  '') ;;
+  /*) wayland_socket="${WAYLAND_DISPLAY}" ;;
+  *) wayland_socket="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/${WAYLAND_DISPLAY}" ;;
+esac
+if [ -n "$wayland_socket" ] && [ -S "$wayland_socket" ]; then
+  set -- --ro-bind "$wayland_socket" /run/user/wayland-sandbox \
+    --setenv WAYLAND_DISPLAY wayland-sandbox -- "$@"
+else
+  set -- -- "$@"
+fi
+
 exec bwrap \
   --ro-bind / / \
   --dev /dev \
@@ -49,4 +62,4 @@ exec bwrap \
   --unsetenv SCORE_TEST_PROFILE \
   --setenv SCORE_TEST_SANDBOXED 1 \
   --die-with-parent \
-  -- "$@"
+  "$@"

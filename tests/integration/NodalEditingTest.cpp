@@ -10,6 +10,7 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Events.hpp>
+#include <score_test/Platform.hpp>
 #include <score_test/Process.hpp>
 #include <score_test/Project.hpp>
 
@@ -307,6 +308,8 @@ TEST_CASE(
     "[integration][nodal][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     TwoNodes t{app};
     auto* view = nodalViewOf(*t.doc, *t.a);
     REQUIRE(view);
@@ -925,6 +928,8 @@ TEST_CASE(
     "[integration][nodal][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
     auto& itv = newInterval(*doc);
@@ -965,6 +970,8 @@ TEST_CASE(
 TEST_CASE("Tab in the score asks for a process to add to the selected box", "[integration][picker][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
     auto& itv = newInterval(*doc);
@@ -997,6 +1004,8 @@ TEST_CASE(
     "[integration][picker][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
     auto& itv = newInterval(*doc);
@@ -1081,6 +1090,8 @@ TEST_CASE(
     "[integration][picker][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
     auto& itv = newInterval(*doc);
@@ -1104,6 +1115,8 @@ TEST_CASE(
     "[integration][picker][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
     auto& itv = newInterval(*doc);
@@ -1141,6 +1154,8 @@ TEST_CASE(
     "[integration][nodal][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
     auto& itv = newInterval(*doc);
@@ -1199,6 +1214,8 @@ TEST_CASE(
     "[integration][nodal][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
     auto& itv = newInterval(*doc);
@@ -1296,6 +1313,8 @@ TEST_CASE(
     "[integration][picker][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
     auto& itv = newInterval(*doc);
@@ -1348,6 +1367,8 @@ TEST_CASE(
     "[integration][picker][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
     run_events_for(200);
@@ -1408,6 +1429,8 @@ TEST_CASE(
     "[integration][nodal][picker][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
     auto& itv = newInterval(*doc);
@@ -1561,6 +1584,8 @@ TEST_CASE(
     "[integration][nodal][picker][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
     auto& itv = newInterval(*doc);
