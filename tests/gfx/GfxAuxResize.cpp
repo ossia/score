@@ -109,9 +109,9 @@ TEST_CASE("consumers follow an upstream auxiliary resized at run time", "[gfx][a
   if(skipped)
     SKIP("backend unavailable");
   // After the app ran: the GL probe needs the GUI application.
-  if(!raster)
-    if(const char* why = compute_shader_skip_reason(api))
-      SKIP(why);
+  if(const char* why
+     = raster ? storage_buffer_skip_reason(api) : compute_shader_skip_reason(api))
+    SKIP(why);
 
   INFO("error=" << err);
   REQUIRE(err.empty());

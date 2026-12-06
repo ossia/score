@@ -596,6 +596,23 @@ std::vector<Consume> consumes(const QString& segment)
   return out;
 }
 
+//! The application ran on an OpenGL below the GLSL version that has storage
+//! buffers (4.30, ES 3.10), which the scene chain cannot be compiled for: the
+//! "RHI device: backend=OpenGL" line of RenderList.cpp and the
+//! "Available GL context: <major> <minor> <glsl> <type>" line of OpenGL.cpp.
+bool glWithoutStorageBuffers(const QString& log)
+{
+  if(!log.contains("RHI device: backend=OpenGL"))
+    return false;
+  static const std::regex re{
+      "Available GL context:\\s+\\d+ \\d+ (\\d+) QSurfaceFormat::OpenGL(ES)?"};
+  const std::string s = log.toStdString();
+  std::smatch m;
+  if(!std::regex_search(s, m, re))
+    return false;
+  return std::stol(m[1].str()) < (m[2].matched ? 310 : 430);
+}
+
 //! Every "GFX-EDGES publish <n>" size in the whole log, in order, with
 //! consecutive duplicates collapsed. This is the race-free half of the trace
 //! oracle: the publish comes from GfxExecutionAction::endTick on the EXECUTION
@@ -746,6 +763,9 @@ TEST_CASE(
   if(r.log.contains("LIGHTLIVE-NOPROC"))
     SKIP("this build has no threedim scene processes (Cube / Scene "
          "Preprocessor / Render Pipeline)");
+  if(glWithoutStorageBuffers(r.log))
+    SKIP("this OpenGL has no storage buffers (GLSL below 4.30 / ES 3.10), which "
+         "the scene chain reads its lights from");
   REQUIRE(r.sawReady);
   CHECK_FALSE(r.crashed);
   CHECK(r.exitCode == 0);
