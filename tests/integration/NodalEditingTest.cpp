@@ -67,6 +67,7 @@
 #include <QGraphicsView>
 #include <QDialogButtonBox>
 #include <QDrag>
+#include <QEventLoop>
 #include <QGraphicsSceneDragDropEvent>
 #include <QGraphicsSceneMouseEvent>
 #include <QLabel>
@@ -333,14 +334,36 @@ TEST_CASE(
   });
 }
 
+namespace
+{
+//! Runs events until endPortDrag(), in place of the platform's drag loop.
+QEventLoop* g_portDragLoop{};
+void endPortDrag()
+{
+  if(g_portDragLoop)
+    g_portDragLoop->quit();
+}
+struct ScopedPortDragLoop
+{
+  ScopedPortDragLoop()
+  {
+    Dataflow::setPortDragLoop([](QDrag&) {
+      QEventLoop loop;
+      g_portDragLoop = &loop;
+      loop.exec();
+      g_portDragLoop = nullptr;
+    });
+  }
+  ~ScopedPortDragLoop() { Dataflow::setPortDragLoop(nullptr); }
+};
+}
+
 TEST_CASE(
     "A cable pulled off its port and let go of away from any port is removed",
     "[integration][nodal][gui][cable]")
 {
-#if defined(__APPLE__)
-  SKIP("QDrag::exec() returns at once on macOS without a native mouse event");
-#endif
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    ScopedPortDragLoop dragLoop;
     TwoNodes t{app};
     auto* src = portItemOf(*t.doc, *t.a->outlets()[0]);
     REQUIRE(src);
@@ -376,7 +399,7 @@ TEST_CASE(
         ev.setDropAction(Qt::CopyAction);
         QApplication::sendEvent(&scene, &ev);
       }
-      QDrag::cancel();
+      endPortDrag();
     };
 
     SECTION("away from any port")
