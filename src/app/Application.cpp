@@ -386,6 +386,10 @@ void Application::init()
     score::loadApplicationResources();
     score::setupApplicationFont();
   }
+  else
+  {
+    score::loadApplicationResources();
+  }
 
   m_presenter
       = new score::Presenter{appSettings, m_settings, m_projectSettings, m_view, this};
