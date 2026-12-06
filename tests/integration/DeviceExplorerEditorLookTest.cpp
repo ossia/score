@@ -6,7 +6,9 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
 #include <score_test/Keyboard.hpp>
+#include <score_test/Platform.hpp>
 
 #include <State/Widgets/Values/ExpandableTextEdit.hpp>
 
@@ -142,8 +144,7 @@ struct Tree
     // the X server rather than something show() already did.
     view->raise();
     view->activateWindow();
-    for(int i = 0; i < 200 && !view->isActiveWindow(); i++)
-      QApplication::processEvents(QEventLoop::AllEvents, 10);
+    score::test::wait_until([&] { return view->isActiveWindow(); }, 2000);
   }
 
   //! Whether a focus change in this window produces focus events at all.
@@ -345,6 +346,8 @@ TEST_CASE("the full editor gives each view the whole panel",
           "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     for(auto [row, name] : {std::pair{3, "prose"}, std::pair{9, "blob"}})
@@ -390,6 +393,8 @@ TEST_CASE("the full editor gives each view the whole panel",
 TEST_CASE("the hex column cannot be made invalid", "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     const auto idx = t.valueIndex(9); // the blob
@@ -452,6 +457,8 @@ TEST_CASE("the hex column cannot be made invalid", "[integration][explorer][look
 TEST_CASE("the hex column can grow and shrink", "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     const auto idx = t.valueIndex(9); // the blob
@@ -513,6 +520,8 @@ TEST_CASE("the hex column appends however the caret got there",
           "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     const auto idx = t.valueIndex(9); // the blob
@@ -604,6 +613,8 @@ TEST_CASE("a plain string can be appended to in hex",
           "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     for(int row : {2, 3}) // "hello", and the multi-line one
@@ -666,6 +677,8 @@ TEST_CASE("a byte can be added anywhere, by key or by button",
           "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     const auto idx = t.valueIndex(9); // the blob
@@ -744,6 +757,8 @@ TEST_CASE("the status line does not move between views",
           "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     openEditor(*t.view, t.valueIndex(9)); // the blob, which opens on hex
@@ -794,6 +809,8 @@ TEST_CASE("a selection in the hex column deletes as one",
           "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     const auto idx = t.valueIndex(9); // the blob
@@ -857,6 +874,8 @@ TEST_CASE("a selection in the hex column deletes as one",
 TEST_CASE("the hex column undoes and redoes", "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     const auto idx = t.valueIndex(9); // the blob
@@ -914,6 +933,8 @@ TEST_CASE("the hex column undoes and redoes", "[integration][explorer][look]")
 TEST_CASE("the character column writes bytes too", "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     const auto idx = t.valueIndex(9); // the blob, whose bytes 12-15 are IHDR
@@ -960,6 +981,8 @@ TEST_CASE("the byte columns agree with their own line wrapping",
           "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
     const auto idx = t.valueIndex(9); // the blob
 
@@ -1084,6 +1107,8 @@ TEST_CASE("the byte panel commits, and Escape throws the edit away",
           "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     // Every check below is about what happens when the focus leaves the
