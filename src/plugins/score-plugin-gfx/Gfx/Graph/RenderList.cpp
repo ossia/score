@@ -3179,6 +3179,7 @@ void RenderState::Caps::populate(QRhi& rhi)
   baseInstance = rhi.isFeatureSupported(QRhi::BaseInstance);
   pipelineCacheDataLoadSave = rhi.isFeatureSupported(QRhi::PipelineCacheDataLoadSave);
   triangleFan = triangleFanSupported(rhi);
+  multisampleTexture = multisampleTextureSupported(rhi);
   qDebug("score.gfx: RHI topology caps: triangleFan=%d", int(triangleFan));
 
   maxStorageBufferSize = storageBufferSizeLimit(rhi);

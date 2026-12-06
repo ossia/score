@@ -1240,6 +1240,8 @@ void MultiWindowNode::updateGraphicsAPI(GraphicsApi api)
     }
     samples_request = chosen;
   }
+  if(!m_renderState->caps.multisampleTexture)
+    samples_request = 1;
 
   if(m_renderState->samples != samples_request)
     destroyOutput();

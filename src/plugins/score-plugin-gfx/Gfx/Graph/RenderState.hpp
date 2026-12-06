@@ -131,6 +131,7 @@ struct RenderState
     bool textureViewFormat{false};
     bool depthClamp{false};
     bool triangleFan{false};
+    bool multisampleTexture{true};
 
     // Largest storage buffer a node allocates, in bytes: storageBufferSizeLimit()
     // (4 GiB - 1 on most Vulkan devices, 2 GiB - 1 on GL on NVIDIA).

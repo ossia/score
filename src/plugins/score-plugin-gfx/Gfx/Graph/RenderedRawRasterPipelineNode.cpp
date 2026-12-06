@@ -1905,6 +1905,13 @@ void RenderedRawRasterPipelineNode::initMRTPass(
     mrtSamples = std::max(mrtSamples, out.samples);
   if(mrtSamples <= 0)
     mrtSamples = std::max(renderer.samples(), 1);
+  if(mrtSamples > 1 && !renderer.state.caps.multisampleTexture)
+  {
+    qWarning() << "RenderedRawRasterPipelineNode: samples=" << mrtSamples
+               << "needs a multisample depth texture, which this backend cannot"
+               << "create — rendering with samples=1.";
+    mrtSamples = 1;
+  }
 
   // Allocate colour + depth textures per declared OUTPUT. Unknown / empty
   // FORMAT falls back to RGBA8 (colour) or D32F (depth). `type: "depth"`
