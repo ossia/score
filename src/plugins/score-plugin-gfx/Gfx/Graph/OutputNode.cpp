@@ -329,7 +329,7 @@ bool canMultisample(QRhi& rhi, OutputDepth depth) noexcept
 {
   if(!rhi.isFeatureSupported(QRhi::MultisampleRenderBuffer))
     return false;
-  if(depth == OutputDepth::Texture && !rhi.isFeatureSupported(QRhi::MultisampleTexture))
+  if(depth == OutputDepth::Texture && !multisampleTextureSupported(rhi))
     return false;
   return true;
 }

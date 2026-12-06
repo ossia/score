@@ -299,6 +299,13 @@ std::shared_ptr<RenderState> createRenderState(
     // RenderList::m_samples (16) and what QRhi actually uses on render
     // targets (8 — clamped via effectiveSampleCount), which breaks
     // pipeline/RT sample-count matching on Vulkan.
+    if(s.rhi && s.samples > 1 && !s.caps.multisampleTexture)
+    {
+      qWarning() << "createRenderState: requested samples=" << s.samples
+                 << "but this backend cannot create multisample textures"
+                 << "— rendering without anti-aliasing";
+      s.samples = 1;
+    }
     if(s.rhi && s.samples > 1)
     {
       const auto supported = s.rhi->supportedSampleCounts();
@@ -1370,6 +1377,8 @@ void ScreenNode::updateGraphicsAPI(GraphicsApi api)
           samples_request = chosen;
         }
       }
+      if(!s->caps.multisampleTexture)
+        samples_request = 1;
 
       if(this->m_window->state->samples != samples_request)
       {
