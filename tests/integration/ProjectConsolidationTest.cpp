@@ -13,6 +13,7 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/SoundFiles.hpp>
 
 #include <Process/Commands/SetControlValue.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
@@ -290,7 +291,7 @@ TEST_CASE(
 
     // The file disappears after the document was built, which is exactly the
     // situation consolidation exists to surface.
-    REQUIRE(QFile::remove(media + "/gone.wav"));
+    REQUIRE(score::test::remove_played_file(*doc, media + "/gone.wav"));
 
     const auto report = Process::consolidateProjectFiles(doc->context(), {});
 

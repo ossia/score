@@ -370,6 +370,14 @@ if(TARGET Qt6::Quick AND TARGET score_plugin_js)
     APP
     PLUGINS score_plugin_js
     LIBS Qt6::Quick)
+  # The test imports QtQuick from QML, and is not a GUI test: with a static Qt
+  # nothing else links the module's plug-in.
+  if(TARGET Qt6::qtquick2plugin)
+    get_target_property(_quick_plugin_type Qt6::qtquick2plugin TYPE)
+    if(_quick_plugin_type STREQUAL "STATIC_LIBRARY")
+      target_link_libraries(test_unit_imported_ui PRIVATE Qt6::qtquick2plugin)
+    endif()
+  endif()
 
   score_add_test(test_unit_js_image
     SOURCES JsImageTest.cpp
@@ -3048,13 +3056,14 @@ if(TARGET score_plugin_jit)
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-jit")
   if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
     set_target_properties(test_unit_bytebeat PROPERTIES ENABLE_EXPORTS 1)
-    if(SCORE_DEPLOYMENT_BUILD AND TEST test_unit_bytebeat)
-      cmake_path(GET CMAKE_CXX_COMPILER PARENT_PATH _bytebeat_sdk)
-      cmake_path(GET _bytebeat_sdk PARENT_PATH _bytebeat_sdk)
-      if(IS_DIRECTORY "${_bytebeat_sdk}/include/c++")
-        set_property(TEST test_unit_bytebeat APPEND PROPERTY
-          ENVIRONMENT_MODIFICATION "SCORE_JIT_SDK=set:${_bytebeat_sdk}")
-      endif()
+  endif()
+  if(((UNIX AND NOT APPLE AND NOT EMSCRIPTEN) OR WIN32)
+     AND SCORE_DEPLOYMENT_BUILD AND TEST test_unit_bytebeat)
+    cmake_path(GET CMAKE_CXX_COMPILER PARENT_PATH _bytebeat_sdk)
+    cmake_path(GET _bytebeat_sdk PARENT_PATH _bytebeat_sdk)
+    if(IS_DIRECTORY "${_bytebeat_sdk}/include/c++")
+      set_property(TEST test_unit_bytebeat APPEND PROPERTY
+        ENVIRONMENT_MODIFICATION "SCORE_JIT_SDK=set:${_bytebeat_sdk}")
     endif()
   endif()
 
