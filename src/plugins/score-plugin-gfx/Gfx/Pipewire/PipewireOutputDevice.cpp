@@ -1016,7 +1016,10 @@ private:
         // What on_add_buffer will create the exported images with.
         self->m_chosenModifier.store(chosenModifier, std::memory_order_release);
 
-        uint8_t fixbuf[1024];
+        const spa_fraction configuredRate
+            = SPA_FRACTION((uint32_t)std::lround(self->m_fps * 1000.0), 1000u);
+
+        uint8_t fixbuf[2048];
         spa_pod_builder fb = SPA_POD_BUILDER_INIT(fixbuf, sizeof(fixbuf));
         spa_pod_frame ff;
         spa_pod_builder_push_object(
@@ -1034,16 +1037,16 @@ private:
             &fb, SPA_FORMAT_VIDEO_modifier, SPA_POD_PROP_FLAG_MANDATORY);
         spa_pod_builder_long(&fb, chosenModifier);
         spa_pod_builder_add(
-            &fb, SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&got.size),
-            SPA_FORMAT_VIDEO_framerate, SPA_POD_Fraction(&got.framerate), 0);
+            &fb, SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&got.size), 0);
+        addFramerateRange(fb, configuredRate);
         const spa_pod* fixated
             = (const spa_pod*)spa_pod_builder_pop(&fb, &ff);
 
         // Both, and in this order: the fixated format first, the unfixated
         // offer after it. Announcing only the fixated one leaves the server
         // with nothing to fall back on and it gives up with "no more output
-        // formats" -- the same two-entry answer pipewire's own
-        // video-src-fixate example sends.
+        // formats" -- the answer pipewire's own video-src-fixate example
+        // sends, which ends with the host-memory format.
         spa_pod_frame af;
         spa_pod_builder_push_object(
             &fb, &af, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
@@ -1066,13 +1069,19 @@ private:
         spa_pod_builder_long(&fb, 0);
         spa_pod_builder_pop(&fb, &ac);
         spa_pod_builder_add(
-            &fb, SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&got.size),
-            SPA_FORMAT_VIDEO_framerate, SPA_POD_Fraction(&got.framerate), 0);
+            &fb, SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&got.size), 0);
+        addFramerateRange(fb, configuredRate);
         const spa_pod* alternatives
             = (const spa_pod*)spa_pod_builder_pop(&fb, &af);
 
-        const spa_pod* fixParams[2]{fixated, alternatives};
-        pw.stream_update_params(self->m_stream, fixParams, 2);
+        spa_video_info_raw host{};
+        host.format = formats::toSpa(self->m_fmt);
+        host.size = got.size;
+        host.framerate = configuredRate;
+        const spa_pod* hostMemory = buildEnumFormat(fb, host, {self->m_fmt});
+
+        const spa_pod* fixParams[3]{fixated, alternatives, hostMemory};
+        pw.stream_update_params(self->m_stream, fixParams, 3);
         return; // the buffers come with the next param_changed, once fixed
       }
     }
