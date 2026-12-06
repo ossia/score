@@ -71,7 +71,7 @@ TEST_CASE("NDC +Y lands on a measurable row band", "[gfx][orientation][yprobe]")
   const auto api = GENERATE(from_range(score::test::gfx::platform_backends()));
 
   Band band;
-  std::string err;
+  std::string err, skip;
   score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
     score::test::gfx::GfxPipeline p;
     const int raster
@@ -86,15 +86,20 @@ TEST_CASE("NDC +Y lands on a measurable row band", "[gfx][orientation][yprobe]")
     p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
     if(!p.create(api))
     {
-      err = p.error();
+      if(p.skipped())
+        skip = p.skipReason();
+      else
+        err = p.error().empty() ? "pipeline did not come up" : p.error();
       return;
     }
     p.render(4);
     band = bandOf(p.readback(sink));
   });
 
+  if(!skip.empty())
+    SKIP(score::test::gfx::backend_name(api) << ": " << skip);
   if(!err.empty())
-    SKIP("y-probe chain unavailable: " << err);
+    FAIL("y-probe chain unavailable: " << err);
 
   INFO(
       "backend=" << score::test::gfx::backend_name(api) << " size=" << band.width
