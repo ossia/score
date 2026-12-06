@@ -155,6 +155,15 @@ function(setup_score_common_exe_features TheTarget)
   if(WIN32)
     target_enable_utf8(${TheTarget})
   endif()
+
+  # On Windows, the main thread and the threads created with the default stack
+  # size get the executable's stack reserve: 16 MB, as libossia's threads have
+  # elsewhere, instead of the 1 MB default.
+  if(MINGW OR MSYS)
+    target_link_options(${TheTarget} PRIVATE -Wl,--stack,16777216)
+  elseif(MSVC)
+    target_link_options(${TheTarget} PRIVATE /STACK:16777216)
+  endif()
 endfunction()
 
 # A batch program runs start to finish without ever handing control back to the
