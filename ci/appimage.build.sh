@@ -26,7 +26,19 @@ ln -sfn $BUILD_FOLDER build
   .
 )
 
+# Optional resource caps for the build container; unset means no limit.
+# CMAKE_BUILD_PARALLEL_LEVEL: number of parallel compile jobs.
+# DOCKER_MEMORY (e.g. 24g): hard memory cap, swap included.
+DOCKER_RUN_ARGS=()
+if [[ -n "${CMAKE_BUILD_PARALLEL_LEVEL-}" ]]; then
+  DOCKER_RUN_ARGS+=(-e CMAKE_BUILD_PARALLEL_LEVEL="$CMAKE_BUILD_PARALLEL_LEVEL")
+fi
+if [[ -n "${DOCKER_MEMORY-}" ]]; then
+  DOCKER_RUN_ARGS+=(--memory="$DOCKER_MEMORY" --memory-swap="$DOCKER_MEMORY")
+fi
+
 docker run \
+"${DOCKER_RUN_ARGS[@]}" \
 -v "$SOURCE_FOLDER/cmake/Deployment/Linux/AppImage/Recipe.llvm:/Recipe" \
 -e TOOLCHAIN=appimage \
 -e TAG="$GITTAGNOV" \
