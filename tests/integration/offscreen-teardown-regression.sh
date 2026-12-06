@@ -22,28 +22,28 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRCROOT="$(cd "$HERE/../.." && pwd)"
 . "$HERE/common/control-ports.sh"
+. "$HERE/common/hermetic-config.sh"
 BIN="${SCORE_BIN:-${OSSIA_SCORE:-$SRCROOT/build-sanitizers/ossia-score}}"
 # The scene must come from the tests-scene builder: a live-edit-style scene
 # does not connect to the offscreen device (see the backend note below). The
 # corpus is out-of-repo, provisioned like the other sweep scripts here.
 
-# Resolve the tests-scene corpus without assuming one machine's layout: an
-# explicit variable wins, then a sibling checkout of the csf-examples package
-# next to the repo, then the historical path under $HOME. Every caller SKIPs
-# when none of them exists, so a machine without the package is not a failure.
+# Resolve the tests-scene corpus: an explicit variable wins, then a checkout of
+# the csf-examples package next to or inside the repo, then SCORE_PACKAGES_DIR.
+# Never the library of whoever runs this: nothing is printed when none of them
+# exists, and every caller SKIPs then.
 _resolve_scene_scripts() {
   local root="$1" tail="$2" c
   for c in "$root/../csf-examples/$tail" \
            "$root/packages/csf-examples/$tail" \
-           "${SCORE_PACKAGES_DIR:-}/csf-examples/$tail" \
-           "$HOME/Documents/ossia/score/packages/csf-examples/$tail"; do
+           "${SCORE_PACKAGES_DIR:+$SCORE_PACKAGES_DIR/csf-examples/$tail}"; do
     [ -n "$c" ] && [ -d "$c" ] && { printf '%s' "$c"; return 0; }
   done
-  printf '%s' "$HOME/Documents/ossia/score/packages/csf-examples/$tail"
+  return 1
 }
 
 SCRIPTS="${SCRIPTS:-$(_resolve_scene_scripts "$SRCROOT" "csf-testers/tests-scene/scripts")}"
-JS="${1:-$SCRIPTS/build-isf-solid-color.js}"
+JS="${1:-${SCRIPTS:+$SCRIPTS/build-isf-solid-color.js}}"
 BACKEND="${2:-llvmpipe}"
 
 if [ -z "${DISPLAY:-}" ]; then
@@ -63,6 +63,7 @@ fi
 command -v oscsend >/dev/null || { echo "SKIP: oscsend not found"; exit 77; }
 command -v python3 >/dev/null || { echo "SKIP: python3 not found"; exit 77; }
 [ -x "$BIN" ] || { echo "SKIP: $BIN not built"; exit 77; }
+[ -n "$JS" ] || { echo "SKIP: no tests-scene corpus: set SCRIPTS to its scripts directory, or SCORE_PACKAGES_DIR to the packages directory that holds csf-examples"; exit 77; }
 [ -f "$JS" ] || { echo "SKIP: script $JS not found"; exit 77; }
 
 OUT=/tmp/verify/offscreen-teardown-regression
@@ -71,10 +72,14 @@ PNG="$OUT/frame.png"
 LOG="$OUT/run.log"
 rm -f "$PNG" "$LOG"
 
-# A previous crash leaves the failsafe bit set, which changes startup behavior.
-rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/ossia/failsafe.bit"
+# Its own settings, with the library the scene script belongs to. A previous
+# crash leaves the failsafe bit set, which changes startup behavior:
+# write_score_config removes the one of this directory.
+CFG="$OUT/config-home"
+write_score_config "$CFG" "" "${SCORE_LIBRARY_ROOT:-$(cd "$(dirname "$JS")/../../../../.." && pwd)}" \
+  || { echo "FAIL: cannot write $CFG/ossia/score.conf"; exit 1; }
 
-COMMON=(SCORE_AUDIO_BACKEND=dummy SCORE_DISABLE_AUDIOPLUGINS=1
+COMMON=(XDG_CONFIG_HOME="$CFG" SCORE_AUDIO_BACKEND=dummy SCORE_DISABLE_AUDIOPLUGINS=1
         SCORE_FORCE_OFFSCREEN_WINDOW=Window)
 ASAN="detect_leaks=0:abort_on_error=0:halt_on_error=1:handle_segv=1:detect_odr_violation=0:protect_shadow_gap=0"
 case "$BACKEND" in

@@ -198,6 +198,10 @@ def worker_env(args, display, scratch, extra):
             "QT_FORCE_STDERR_LOGGING": "1",
             "TMPDIR": scratch,
             "XDG_CONFIG_HOME": os.path.join(scratch, "config"),
+            "XDG_DATA_HOME": os.path.join(scratch, "data"),
+            "XDG_CACHE_HOME": os.path.join(scratch, "cache"),
+            "SCORE_CUSTOM_APP_SETTINGS_PATH": os.path.join(scratch, "config"),
+            "SCORE_CUSTOM_APP_LIBRARY_PATH": os.path.join(scratch, "library"),
             # Plug-ins that keep their settings in the home folder keep them
             # in the real one: only the score side is isolated
         }

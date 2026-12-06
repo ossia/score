@@ -28,6 +28,7 @@ SRCROOT="$(cd "$(dirname "$0")/../../.." && pwd)"  # tests/integration/gfx-soak 
 BIN="${OSSIA_SCORE:-$SRCROOT/build-sanitizers/ossia-score}"
 SOAK_DIR="$(cd "$(dirname "$0")" && pwd)"
 . "$SOAK_DIR/../common/control-ports.sh"
+. "$SOAK_DIR/../common/hermetic-config.sh"
 JS="$SOAK_DIR/soak.js"
 OUT="${OUT:-/tmp/gfx-soak}"
 N="${1:-250}"
@@ -67,24 +68,12 @@ fi
 
 mkdir -p "$OUT"
 rm -f "$OUT"/init.score "$OUT"/final.score "$OUT"/final.png "$OUT"/soak.log \
-      "$OUT"/samples.csv "$OUT"/soak.rc "${XDG_CONFIG_HOME:-$HOME/.config}/ossia/failsafe.bit"
+      "$OUT"/samples.csv "$OUT"/soak.rc
 
-# Hermetic config home: pin GraphicsApi=OpenGL (the user's live score.conf may
-# say Vulkan; QSettings is the only way score picks the API).
-CFG="$OUT/config-home"; mkdir -p "$CFG/ossia"
-python3 - "${XDG_CONFIG_HOME:-$HOME/.config}/ossia/score.conf" "$CFG/ossia/score.conf" <<'EOF'
-import re, sys, pathlib
-src, dst = sys.argv[1], sys.argv[2]
-try: text = pathlib.Path(src).read_text()
-except OSError: text = ""
-if "[score_plugin_gfx]" not in text:
-    text += "\n[score_plugin_gfx]\nGraphicsApi=OpenGL\n"
-elif re.search(r"^GraphicsApi=.*$", text, re.M):
-    text = re.sub(r"^GraphicsApi=.*$", "GraphicsApi=OpenGL", text, flags=re.M)
-else:
-    text = text.replace("[score_plugin_gfx]", "[score_plugin_gfx]\nGraphicsApi=OpenGL")
-pathlib.Path(dst).write_text(text)
-EOF
+# Hermetic config home: GraphicsApi pinned to OpenGL (QSettings is the only
+# way score picks the API).
+CFG="$OUT/config-home"
+write_score_config "$CFG" OpenGL || { echo "cannot write $CFG/ossia/score.conf"; exit 4; }
 
 send() { oscsend 127.0.0.1 "$OSC" "$@" 2>/dev/null; }
 

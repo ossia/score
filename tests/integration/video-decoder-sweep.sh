@@ -16,6 +16,7 @@
 # anything else / timeout = failure.
 # Set SWEEP_PROFILE=1 to write per-format LLVM coverage profiles.
 set -u
+. "$(cd "$(dirname "$0")" && pwd)/common/hermetic-config.sh"
 TESTER="./VideoDecoderTester"
 MEDIA="${1:-/tmp/testmedia}"
 PROF="${2:-/tmp/testmedia/prof}"
@@ -60,10 +61,10 @@ run() { # fmt file
   local fmt="$1" file="$2"
   local penv=()
   [ "${SWEEP_PROFILE:-0}" = 1 ] && penv=("LLVM_PROFILE_FILE=$PROF/$fmt-%m.profraw")
-  rm -f ~/.config/ossia/failsafe.bit
+  write_score_config "$MEDIA/config-home" || return 4
   flock /tmp/score-harness.lock env \
     ASAN_OPTIONS=detect_leaks=0:halt_on_error=0:handle_segv=1:detect_odr_violation=0:protect_shadow_gap=0 \
-    DISPLAY="$DISP" SCORE_AUDIO_BACKEND=dummy \
+    DISPLAY="$DISP" XDG_CONFIG_HOME="$MEDIA/config-home" SCORE_AUDIO_BACKEND=dummy \
     LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
     SCORE_VIDEO_TEST_MS="$PLAY_MS" "${penv[@]}" \
     timeout 120 "$TESTER" "$file" >"$MEDIA/run-$fmt.log" 2>&1

@@ -28,6 +28,7 @@ set -u
 SRCROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DIR="$SRCROOT/tests/integration/live-edit"
 . "$SRCROOT/tests/integration/common/control-ports.sh"
+. "$SRCROOT/tests/integration/common/hermetic-config.sh"
 BIN="${OSSIA_SCORE:-$SRCROOT/build-asan/ossia-score}"
 BINDIR="$(cd "$(dirname "$BIN")" && pwd)"
 GFXSO="$BINDIR/plugins/libscore_plugin_gfx.so"
@@ -77,23 +78,10 @@ fi
 
 mkdir -p "$OUT"
 
-# Hermetic config home: pin GraphicsApi=OpenGL (the user's live score.conf may
-# say Vulkan, which cannot present on a virtual X server; QSettings is the only
-# way score picks the API).
-CFGHOME="$OUT/config-home"; mkdir -p "$CFGHOME/ossia"
-python3 - "${XDG_CONFIG_HOME:-$HOME/.config}/ossia/score.conf" "$CFGHOME/ossia/score.conf" <<'EOF'
-import re, sys, pathlib
-src, dst = sys.argv[1], sys.argv[2]
-try: text = pathlib.Path(src).read_text()
-except OSError: text = ""
-if "[score_plugin_gfx]" not in text:
-    text += "\n[score_plugin_gfx]\nGraphicsApi=OpenGL\n"
-elif re.search(r"^GraphicsApi=.*$", text, re.M):
-    text = re.sub(r"^GraphicsApi=.*$", "GraphicsApi=OpenGL", text, flags=re.M)
-else:
-    text = text.replace("[score_plugin_gfx]", "[score_plugin_gfx]\nGraphicsApi=OpenGL")
-pathlib.Path(dst).write_text(text)
-EOF
+# Hermetic config home: GraphicsApi pinned to OpenGL (Vulkan cannot present on
+# a virtual X server; QSettings is the only way score picks the API).
+CFGHOME="$OUT/config-home"
+write_score_config "$CFGHOME" OpenGL || { echo "cannot write $CFGHOME/ossia/score.conf"; exit 4; }
 
 # scenario -> "<nticks> <require_render> [min_nonblack_coverage]"
 #   min_nonblack_coverage: the fraction of the frame that must not be black.

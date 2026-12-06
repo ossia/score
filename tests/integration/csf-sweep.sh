@@ -6,8 +6,9 @@
 #
 #   tests/integration/csf-sweep.sh [corpus-dir]     (run from the build root)
 #
-# Default corpus: the csf-testers/ folder of the csf-examples package. Pass a
-# directory to sweep any set of .fs/.frag/.glsl/.cs/.comp/.csf shaders.
+# Corpus: the directory given, else SCORE_SHADER_LIBRARY_DIR, else the
+# csf-testers/ folder of the csf-examples package under SCORE_PACKAGES_DIR; any
+# set of .fs/.frag/.glsl/.cs/.comp/.csf shaders. Skips when none is named.
 #
 # Per file, ObjectGallery --shader is invoked once per backend, isolated in its
 # own process so a shader compile-failure or render crash is attributed to that
@@ -18,14 +19,22 @@
 # unavailable; exit 1 when any shader failed on either backend.
 set -u
 GALLERY="${OBJECT_GALLERY:-tests/integration/ObjectGallery}"
-CORPUS="${1:-${SCORE_SHADER_LIBRARY_DIR:-${SCORE_PACKAGES_DIR:-$HOME/Documents/ossia/score/packages}/csf-examples/csf-testers}}"
+CORPUS="${1:-${SCORE_SHADER_LIBRARY_DIR:-${SCORE_PACKAGES_DIR:+$SCORE_PACKAGES_DIR/csf-examples/csf-testers}}}"
 DISP="${DISPLAY:-:0}"
 SECS=1
 
 [ -x "$GALLERY" ] || { echo "SKIP: no ObjectGallery at $GALLERY"; exit 77; }
+[ -n "$CORPUS" ] || { echo "SKIP: no shader corpus: pass its directory, or set SCORE_SHADER_LIBRARY_DIR to it, or SCORE_PACKAGES_DIR to the packages directory that holds csf-examples"; exit 77; }
 [ -d "$CORPUS" ] || { echo "SKIP: no shader corpus at $CORPUS (set SCORE_SHADER_LIBRARY_DIR)"; exit 77; }
 command -v xdpyinfo >/dev/null 2>&1 && ! xdpyinfo -display "$DISP" >/dev/null 2>&1 \
   && { echo "SKIP: no X display at $DISP"; exit 77; }
+
+. "$(cd "$(dirname "$0")" && pwd)/common/hermetic-config.sh"
+CFG="$(mktemp -d "${TMPDIR:-/tmp}/csf-sweep.XXXXXX")" || exit 4
+trap 'rm -rf "$CFG"' EXIT
+write_score_config "$CFG" || { echo "cannot write $CFG/ossia/score.conf"; exit 4; }
+export XDG_CONFIG_HOME="$CFG" SCORE_CUSTOM_APP_SETTINGS_PATH="$CFG" \
+       SCORE_CUSTOM_APP_LIBRARY_PATH="$CFG/library"
 
 if command -v timeout >/dev/null 2>&1; then
   with_timeout() { timeout "$@"; }
