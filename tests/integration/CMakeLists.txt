@@ -2000,8 +2000,9 @@ endif()
 # Score.enumerateDevices(protocols): only the protocols asked for are asked for
 # their enumerators. Registers two probe protocols of its own and counts the
 # getEnumerators() calls, so the skip is checked directly rather than inferred
-# from the results. Deliberately built with only the device plug-ins, so that
-# the no-argument case cannot reach a camera or an NDI discovery.
+# from the results. A static build links every plug-in, so the test leaves only
+# its probes in the protocol list while it runs: the no-argument case cannot
+# reach a camera or an NDI discovery.
 score_add_test(test_integration_js_enumerate_protocols
   SOURCES JsEnumerateProtocolsTest.cpp
   GUI
