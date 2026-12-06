@@ -7956,7 +7956,11 @@ void RenderedCSFNode::runGeometryPasses(
       const int limit = renderer.state.rhi->resourceLimit(QRhi::MaxThreadGroupsPerDimension);
       const int64_t maxWorkgroups = limit > 0 ? limit : 65535;
 
-      if(totalWorkgroups > maxWorkgroups * maxWorkgroups * maxWorkgroups)
+      const int64_t maxWorkgroupsPerSlice = maxWorkgroups * maxWorkgroups;
+      const int64_t slices
+          = totalWorkgroups / maxWorkgroupsPerSlice
+            + (totalWorkgroups % maxWorkgroupsPerSlice != 0 ? 1 : 0);
+      if(slices > maxWorkgroups)
       {
         // Workgroup count overflow: skip this pass only. No compute pass is open at
         // this point -- the begin/end is hoisted after the size calculation -- so there
@@ -7967,7 +7971,7 @@ void RenderedCSFNode::runGeometryPasses(
                      << "(" << maxWorkgroups << "per dimension); skipped.";
         continue;
       }
-      if(totalWorkgroups > maxWorkgroups * maxWorkgroups)
+      if(totalWorkgroups > maxWorkgroupsPerSlice)
       {
         dispatchX = maxWorkgroups;
         int64_t remaining = (totalWorkgroups + maxWorkgroups - 1) / maxWorkgroups;
