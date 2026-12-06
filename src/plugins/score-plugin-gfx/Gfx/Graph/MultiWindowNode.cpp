@@ -1005,8 +1005,15 @@ void MultiWindowNode::createOutput(score::gfx::OutputConfiguration conf)
 
   // Create shared QRhi without a specific window. The rhi will be used
   // by every window's swap chain as well as by the offscreen target.
+#if defined(__APPLE__)
   m_renderState
       = score::gfx::createRenderState(conf.graphicsApi, QSize{1280, 720}, nullptr);
+#else
+  const QSurfaceFormat windowFormat = Window{conf.graphicsApi}.format();
+  m_renderState = score::gfx::createRenderState(
+      conf.graphicsApi, QSize{1280, 720}, nullptr, SharedDeviceMode::Owned,
+      &windowFormat);
+#endif
   if(!m_renderState || !m_renderState->rhi)
     return;
 

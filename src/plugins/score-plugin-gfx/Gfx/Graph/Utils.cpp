@@ -11,6 +11,7 @@
 
 #include <isf.hpp>
 
+#include <score/gfx/OpenGL.hpp>
 #include <score/gfx/Vulkan.hpp>
 
 #include <score/tools/Debug.hpp>
@@ -106,6 +107,19 @@ bool multisampleTextureSupported(QRhi& rhi) noexcept
   }
 #endif
   return true;
+}
+
+bool multiviewSupported(QRhi& rhi) noexcept
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+  if(!rhi.isFeatureSupported(QRhi::MultiView))
+    return false;
+  if(rhi.backend() == QRhi::OpenGLES2)
+    return score::openGLCompilesMultiviewShaders();
+  return true;
+#else
+  return false;
+#endif
 }
 
 TextureRenderTarget
