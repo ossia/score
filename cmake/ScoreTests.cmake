@@ -84,6 +84,21 @@ set(SCORE_TEST_LOCAL_PORTS_ENVIRONMENT
   "SCORE_LOCAL_OSC_PORT=set:0"
   "SCORE_LOCAL_WS_PORT=set:0"
   CACHE INTERNAL "no fixed local device ports for test processes")
+# The DirectX shader compiler runtime the Windows package installs next to
+# score.exe (ScoreDeploymentWindows.dlls.cmake), reachable by the tests as well.
+set(_score_test_dxc_environment)
+if(MINGW)
+  get_filename_component(_score_test_cxx_path "${CMAKE_CXX_COMPILER}" PATH)
+  get_filename_component(_score_test_sdk_root "${_score_test_cxx_path}/../.." ABSOLUTE)
+  if(EXISTS "${_score_test_sdk_root}/bin/dxcompiler.dll"
+     AND EXISTS "${_score_test_sdk_root}/bin/dxil.dll")
+    file(COPY "${_score_test_sdk_root}/bin/dxcompiler.dll"
+              "${_score_test_sdk_root}/bin/dxil.dll"
+         DESTINATION "${SCORE_ROOT_BINARY_DIR}/test-home/dxc")
+    set(_score_test_dxc_environment
+        "PATH=path_list_prepend:${SCORE_ROOT_BINARY_DIR}/test-home/dxc")
+  endif()
+endif()
 set(SCORE_TEST_ENVIRONMENT
   "SCORE_CUSTOM_APP_APPLICATION_NAME=set:score-test"
   "XDG_CONFIG_HOME=set:${SCORE_ROOT_BINARY_DIR}/test-home/config"
@@ -91,6 +106,7 @@ set(SCORE_TEST_ENVIRONMENT
   "TMPDIR=set:${SCORE_ROOT_BINARY_DIR}/test-home/tmp"
   "SCORE_NO_IDLE_INHIBIT=set:1"
   ${SCORE_TEST_LOCAL_PORTS_ENVIRONMENT}
+  ${_score_test_dxc_environment}
   CACHE INTERNAL "hermetic identity for test processes")
 file(MAKE_DIRECTORY "${SCORE_ROOT_BINARY_DIR}/test-home/config")
 file(MAKE_DIRECTORY "${SCORE_ROOT_BINARY_DIR}/test-home/data")
@@ -270,8 +286,13 @@ cmake_language(DEFER DIRECTORY "${SCORE_ROOT_SOURCE_DIR}"
 # them the keyboard focus. They hold the "display" lock in the same way.
 function(_score_lock_gpu_tests dir)
   get_property(_tests DIRECTORY "${dir}" PROPERTY TESTS)
+  get_property(_gui_tests GLOBAL PROPERTY SCORE_GUI_TESTS)
   foreach(_t IN LISTS _tests)
     get_property(_labels TEST "${_t}" DIRECTORY "${dir}" PROPERTY LABELS)
+    if("${_t}" IN_LIST _gui_tests AND NOT "gui" IN_LIST _labels)
+      set_property(TEST "${_t}" DIRECTORY "${dir}" APPEND PROPERTY LABELS gui)
+      list(APPEND _labels gui)
+    endif()
     get_property(_locks TEST "${_t}" DIRECTORY "${dir}" PROPERTY RESOURCE_LOCK)
     if("gpu" IN_LIST _labels AND NOT "gpu" IN_LIST _locks)
       set_property(TEST "${_t}" DIRECTORY "${dir}" APPEND PROPERTY RESOURCE_LOCK gpu)
@@ -441,6 +462,7 @@ function(score_add_test NAME)
     set_tests_properties(${NAME} PROPERTIES
       ENVIRONMENT "SCORE_AUDIO_BACKEND=dummy;SCORE_DISABLE_AUDIOPLUGINS=1"
       LABELS "gui")
+    set_property(GLOBAL APPEND PROPERTY SCORE_GUI_TESTS "${NAME}")
   else()
     # Neither APP nor GUI, yet plenty of these link Qt::Gui and build a
     # QGuiApplication (anything that touches QRhi has to). They got

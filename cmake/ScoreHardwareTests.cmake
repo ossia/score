@@ -139,6 +139,25 @@ if(WIN32 AND NOT DEFINED SCORE_MEDIA_TEST_SHELL)
   endif()
 endif()
 
+if(WIN32 AND SCORE_MEDIA_TEST_SHELL AND NOT DEFINED SCORE_MEDIA_TEST_FFMPEG)
+  get_filename_component(_score_sh_bin "${SCORE_MEDIA_TEST_SHELL}" DIRECTORY)
+  get_filename_component(_score_sh_usr "${_score_sh_bin}" DIRECTORY)
+  get_filename_component(_score_sh_root "${_score_sh_usr}" DIRECTORY)
+  find_program(SCORE_MEDIA_TEST_FFMPEG NAMES ffmpeg
+    HINTS "${_score_tc_bin}"
+          "${_score_sh_root}/clang64/bin"
+          "${_score_sh_root}/ucrt64/bin"
+          "${_score_sh_root}/mingw64/bin"
+          "${_score_sh_root}/clangarm64/bin"
+    DOC "ffmpeg executable that generates the clips of the media tests")
+  if(NOT SCORE_MEDIA_TEST_FFMPEG)
+    message(STATUS
+      "score: no ffmpeg executable next to ${SCORE_MEDIA_TEST_SHELL} or on PATH: "
+      "the media tests will be skipped. Install one (pacman -S "
+      "mingw-w64-clang-x86_64-ffmpeg) or set SCORE_MEDIA_TEST_FFMPEG.")
+  endif()
+endif()
+
 function(score_add_media_test)
   cmake_parse_arguments(ARG
     "VIRTUAL_VIDEO;GSTREAMER;MEDIA;MATRIX;OPTIONAL;PIPEWIRE"
@@ -220,6 +239,18 @@ function(score_add_media_test)
     set_property(TEST ${ARG_NAME} APPEND PROPERTY
       ENVIRONMENT "SCORE_MEDIA_TESTS_OPTIONAL=1")
     set_property(TEST ${ARG_NAME} PROPERTY SKIP_RETURN_CODE 77)
+  endif()
+
+  if(WIN32)
+    if(SCORE_MEDIA_TEST_FFMPEG)
+      get_filename_component(_ffmpeg_dir "${SCORE_MEDIA_TEST_FFMPEG}" DIRECTORY)
+      set_property(TEST ${ARG_NAME} APPEND PROPERTY
+        ENVIRONMENT_MODIFICATION "PATH=path_list_append:${_ffmpeg_dir}")
+    else()
+      set_property(TEST ${ARG_NAME} APPEND PROPERTY
+        ENVIRONMENT "SCORE_MEDIA_TESTS_OPTIONAL=1")
+      set_property(TEST ${ARG_NAME} PROPERTY SKIP_RETURN_CODE 77)
+    endif()
   endif()
 
   if(ARG_ENVIRONMENT)
