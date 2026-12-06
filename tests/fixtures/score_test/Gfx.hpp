@@ -354,6 +354,43 @@ inline const char* compute_shader_skip_reason(score::gfx::GraphicsApi api) noexc
   return nullptr;
 }
 
+/// Why `api` cannot render into a multisampled target that has a depth
+/// texture, or nullptr. QRhi allocates a multisample texture on OpenGL with
+/// glTexStorage2DMultisample, which entered desktop GL at 4.3 and GLES at 3.1;
+/// score renders such a target with one sample below that
+/// (multisampleTextureSupported).
+inline const char* multisample_texture_skip_reason(score::gfx::GraphicsApi api) noexcept
+{
+  if(api != score::gfx::OpenGL)
+    return nullptr;
+
+#ifndef QT_NO_OPENGL
+  const score::GLCapabilities caps{};
+  const bool es = caps.type == QSurfaceFormat::OpenGLES;
+  if(caps.shaderVersion < (es ? 310 : 430))
+    return "this OpenGL implementation is below the version that has "
+           "glTexStorage2DMultisample (4.3 desktop / ES 3.1), so score renders "
+           "every target that needs a multisample texture with one sample. "
+           "macOS caps OpenGL at 4.1 and is the usual way to meet this.";
+#endif
+  return nullptr;
+}
+
+/// Why `api` cannot run the shader `d` describes, or nullptr: a compute
+/// shader, or a storage buffer or storage image binding, on an OpenGL below
+/// the version that has them.
+inline const char*
+shader_skip_reason(const isf::descriptor& d, score::gfx::GraphicsApi api) noexcept
+{
+  if(d.mode == isf::descriptor::CSF)
+    return compute_shader_skip_reason(api);
+  bool storage = !d.auxiliary.empty();
+  for(const auto& in : d.inputs)
+    storage = storage || ossia::get_if<isf::storage_input>(&in.data)
+              || ossia::get_if<isf::csf_image_input>(&in.data);
+  return storage ? storage_buffer_skip_reason(api) : nullptr;
+}
+
 /// Try to bring up a QRhi for `api`. Returns true (and the backend name) if a
 /// real device could be created, false otherwise. Non-destructive: the probe
 /// state is torn down before returning.
@@ -951,6 +988,14 @@ inline IsfResult render_isf_chain(
   //    destructor (which calls destroyOutput on the sinks) runs BEFORE the
   //    node unique_ptrs are released at function exit — the graph references
   //    the nodes during teardown.
+  for(const auto& n : isf)
+    if(const char* why = shader_skip_reason(n->descriptor(), api))
+    {
+      r.skipped = true;
+      r.skip_reason = why;
+      return r;
+    }
+
   {
     score::gfx::Graph graph;
 
@@ -1385,6 +1430,14 @@ public:
                        "wrong platform, or a legacy/unsupported GL context)";
       return false;
     }
+
+    for(const auto& n : m_isf)
+      if(const char* why = shader_skip_reason(n->descriptor(), api))
+      {
+        m_skipped = true;
+        m_skipReason = why;
+        return false;
+      }
 
     m_graph.createAllRenderLists(api);
 

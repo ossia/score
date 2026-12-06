@@ -422,6 +422,8 @@ void check(const Fixture* f)
   const Shot r = run(api, f);
   if(r.skipped)
     SKIP("backend unavailable");
+  if(const char* why = compute_shader_skip_reason(api))
+    SKIP(why);
   INFO(r.error);
   REQUIRE(r.error.empty());
   REQUIRE(r.img.valid());
