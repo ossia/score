@@ -709,7 +709,12 @@ void WaveformComputer::on_recompute(WaveformRequest&& req, int64_t n)
     return;
 
   if(!req.file)
+  {
+    m_currentRequest = {};
+    m_currentView = {};
+    m_currentFile.reset();
     return;
+  }
 
   if(req.file->channels() == 0)
     return;
