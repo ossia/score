@@ -482,6 +482,18 @@ if(LINUX AND TARGET score_plugin_protocols AND TARGET score_plugin_library)
   target_compile_definitions(test_unit_can_enumerator PRIVATE OSSIA_PROTOCOL_CAN)
 endif()
 
+# The HID protocol's device browser entry: on Linux against the /dev/hidraw
+# nodes the user can open, elsewhere it must at least list one device.
+if(TARGET score_plugin_protocols AND OSSIA_PROTOCOL_HID)
+  score_add_test(test_unit_hid_enumerator
+    SOURCES HIDEnumeratorTest.cpp
+    APP
+    PLUGINS score_plugin_protocols score_lib_device)
+  target_include_directories(test_unit_hid_enumerator PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-protocols")
+  target_compile_definitions(test_unit_hid_enumerator PRIVATE OSSIA_PROTOCOL_HID)
+endif()
+
 # End-to-end CAN, driven through score's JavaScript scripting API (the `Score`
 # object of the console panel): a device created from a script, real frames on
 # vcan0, and the resulting node tree read back through iterateDevice.

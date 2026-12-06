@@ -9,16 +9,21 @@
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/protocols/hid/hid_device.hpp>
 
+#include <ossia-qt/name_utils.hpp>
+
 #include <QObject>
 #include <QTimer>
 #include <QUrl>
+
+#include <memory>
 
 namespace Protocols
 {
 Device::DeviceSettings hidDeviceSettings(const ossia::net::hid_device_info& info)
 {
   Device::DeviceSettings s;
-  s.name = QString::fromStdString(info.product.empty() ? "HID" : info.product);
+  s.name = QString::fromStdString(info.display_name()).replace(QStringLiteral(", "), " ");
+  ossia::net::sanitize_device_name(s.name);
   s.protocol = HIDProtocolFactory::static_concreteKey();
 
   HIDSpecificSettings specif;
@@ -34,43 +39,150 @@ Device::DeviceSettings hidDeviceSettings(const ossia::net::hid_device_info& info
 
 namespace
 {
+enum class HIDCategory
+{
+  Keyboards,
+  Pointers,
+  GameControllers,
+  ConsumerControls,
+  Digitizers,
+  Lighting,
+  VendorSpecific,
+  Other
+};
+
+constexpr HIDCategory hidCategories[]{
+    HIDCategory::Keyboards,        HIDCategory::Pointers,
+    HIDCategory::GameControllers,  HIDCategory::ConsumerControls,
+    HIDCategory::Digitizers,       HIDCategory::Lighting,
+    HIDCategory::VendorSpecific,   HIDCategory::Other};
+
+QString hidCategoryName(HIDCategory c)
+{
+  switch(c)
+  {
+    case HIDCategory::Keyboards:
+      return QObject::tr("Keyboards");
+    case HIDCategory::Pointers:
+      return QObject::tr("Mice and pointers");
+    case HIDCategory::GameControllers:
+      return QObject::tr("Game controllers");
+    case HIDCategory::ConsumerControls:
+      return QObject::tr("Consumer controls");
+    case HIDCategory::Digitizers:
+      return QObject::tr("Pens and touch");
+    case HIDCategory::Lighting:
+      return QObject::tr("Lighting");
+    case HIDCategory::VendorSpecific:
+      return QObject::tr("Vendor-specific");
+    case HIDCategory::Other:
+      break;
+  }
+  return QObject::tr("Other");
+}
+
+HIDCategory hidCategory(const ossia::net::hid_device_info& d)
+{
+  if(d.usage_page >= 0xFF00)
+    return HIDCategory::VendorSpecific;
+
+  switch(d.usage_page)
+  {
+    case 0x01:
+      switch(d.usage)
+      {
+        case 0x01:
+        case 0x02:
+          return HIDCategory::Pointers;
+        case 0x04:
+        case 0x05:
+        case 0x08:
+          return HIDCategory::GameControllers;
+        case 0x06:
+        case 0x07:
+          return HIDCategory::Keyboards;
+      }
+      break;
+    case 0x02:
+    case 0x05:
+      return HIDCategory::GameControllers;
+    case 0x0C:
+      return HIDCategory::ConsumerControls;
+    case 0x0D:
+      return HIDCategory::Digitizers;
+    case 0x59:
+      return HIDCategory::Lighting;
+  }
+  return HIDCategory::Other;
+}
+
+QString hidBrowserLabel(const ossia::net::hid_device_info& d, HIDCategory c)
+{
+  if(c == HIDCategory::Other)
+    return QString::fromStdString(d.display_name());
+
+  if(d.product.empty() && d.vendor_id == 0 && d.product_id == 0)
+    return QStringLiteral("HID (%1)").arg(QString::fromStdString(d.path));
+
+  QString name = d.product.empty() ? QStringLiteral("%1:%2")
+                                         .arg(d.vendor_id, 4, 16, QChar('0'))
+                                         .arg(d.product_id, 4, 16, QChar('0'))
+                                   : QString::fromStdString(d.product);
+  if(!d.serial.empty())
+    name += QStringLiteral(" (%1)").arg(QString::fromStdString(d.serial));
+  return name;
+}
+
+class HIDEnumerator;
+class HIDScanner
+{
+public:
+  HIDScanner()
+      : m_devices{ossia::net::hid_enumerate()}
+  {
+    m_timer.setInterval(1000);
+    QObject::connect(&m_timer, &QTimer::timeout, &m_timer, [this] { poll(); });
+    m_timer.start();
+  }
+
+  const std::vector<ossia::net::hid_device_info>& devices() const noexcept
+  {
+    return m_devices;
+  }
+
+  std::vector<HIDEnumerator*> listeners;
+
+private:
+  void poll();
+
+  QTimer m_timer;
+  uint32_t m_changeCount{};
+  std::vector<ossia::net::hid_device_info> m_devices;
+};
+
 class HIDEnumerator final : public Device::DeviceEnumerator
 {
 public:
-  HIDEnumerator()
+  HIDEnumerator(std::shared_ptr<HIDScanner> scanner, HIDCategory category)
+      : m_scanner{std::move(scanner)}
+      , m_category{category}
   {
-    m_timer.setInterval(1000);
-    QObject::connect(&m_timer, &QTimer::timeout, this, [this] { rescan(); });
-    m_timer.start();
+    m_scanner->listeners.push_back(this);
   }
+
+  ~HIDEnumerator() override { ossia::remove_erase(m_scanner->listeners, this); }
 
   void enumerate(std::function<void(const QString&, const Device::DeviceSettings&)> f)
       const override
   {
-    m_current = scan();
+    m_current = scan(m_scanner->devices());
     for(auto& [name, set] : m_current)
       f(name, set);
   }
 
-private:
-  using device_list = std::vector<std::pair<QString, Device::DeviceSettings>>;
-
-  static device_list scan()
+  void update(const std::vector<ossia::net::hid_device_info>& devices)
   {
-    device_list res;
-    for(const auto& d : ossia::net::hid_enumerate())
-      res.emplace_back(QString::fromStdString(d.display_name()), hidDeviceSettings(d));
-    return res;
-  }
-
-  void rescan()
-  {
-    if(const auto count = ossia::net::hid_device_change_count(); count == m_changeCount)
-      return;
-    else
-      m_changeCount = count;
-
-    auto next = scan();
+    auto next = scan(devices);
     auto has = [](const device_list& l, const QString& n) {
       return ossia::any_of(l, [&n](const auto& p) { return p.first == n; });
     };
@@ -94,10 +206,52 @@ private:
       sort();
   }
 
-  QTimer m_timer;
-  uint32_t m_changeCount{};
+private:
+  using device_list = std::vector<std::pair<QString, Device::DeviceSettings>>;
+
+  device_list scan(const std::vector<ossia::net::hid_device_info>& devices) const
+  {
+    device_list res;
+    for(const auto& d : devices)
+    {
+      if(hidCategory(d) != m_category)
+        continue;
+
+      const auto taken = [&res](const QString& name) {
+        return ossia::any_of(res, [&name](const auto& p) { return p.first == name; });
+      };
+      auto name = hidBrowserLabel(d, m_category);
+      if(taken(name))
+      {
+        const auto with_usage = QStringLiteral("%1 [usage %2:%3]")
+                                    .arg(name)
+                                    .arg(d.usage_page, 4, 16, QChar('0'))
+                                    .arg(d.usage, 4, 16, QChar('0'));
+        name = taken(with_usage)
+                   ? QStringLiteral("%1 (%2)").arg(name, QString::fromStdString(d.path))
+                   : with_usage;
+      }
+      res.emplace_back(std::move(name), hidDeviceSettings(d));
+    }
+    return res;
+  }
+
+  std::shared_ptr<HIDScanner> m_scanner;
+  HIDCategory m_category{};
   mutable device_list m_current;
 };
+
+void HIDScanner::poll()
+{
+  if(const auto count = ossia::net::hid_device_change_count(); count == m_changeCount)
+    return;
+  else
+    m_changeCount = count;
+
+  m_devices = ossia::net::hid_enumerate();
+  for(auto* e : listeners)
+    e->update(m_devices);
+}
 }
 
 QString HIDProtocolFactory::prettyName() const noexcept
@@ -118,7 +272,11 @@ QUrl HIDProtocolFactory::manual() const noexcept
 Device::DeviceEnumerators
 HIDProtocolFactory::getEnumerators(const score::DocumentContext& ctx) const
 {
-  return {{"Devices", new HIDEnumerator}};
+  auto scanner = std::make_shared<HIDScanner>();
+  Device::DeviceEnumerators res;
+  for(auto c : hidCategories)
+    res.emplace_back(hidCategoryName(c), new HIDEnumerator{scanner, c});
+  return res;
 }
 
 Device::DeviceInterface* HIDProtocolFactory::makeDevice(
