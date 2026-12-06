@@ -1,6 +1,7 @@
 // A trigger or condition on an address whose device is absent or not
 // connected does not hold. Each case runs the application with --script, which
-// reads back sink:/fired, written by the state the trigger ends on.
+// reads back sink:/fired, written by the state the trigger ends on, once the
+// score itself has written 2 to sink:/clock: 1 at 1.5 seconds, 2 at 2.7.
 
 #include <QByteArray>
 #include <QTemporaryDir>
@@ -48,6 +49,7 @@ QString script(Device device, Use use)
 var FL = 705600000;
 Score.createOSCDevice("sink", "127.0.0.1", %1, %2);
 Score.createAddress("sink:/fired", "int");
+Score.createAddress("sink:/clock", "int");
 )JS")
                   .arg(sinkOut)
                   .arg(sinkIn);
@@ -83,6 +85,10 @@ var lead = Score.createIntervalAfter(Score.startState(scen), 1 * FL, 0.3);
 var end = Score.endState(lead);
 Score.setMessages(end, [{ "address": "sink:/fired", "value": 1 }]);
 Score.createIntervalAfter(end, 1 * FL, 0.3);
+var half = Score.createIntervalAfter(Score.startState(scen), 1.5 * FL, 0.7);
+Score.setMessages(Score.endState(half), [{ "address": "sink:/clock", "value": 1 }]);
+var whole = Score.createIntervalAfter(Score.endState(half), 1.2 * FL, 0.7);
+Score.setMessages(Score.endState(whole), [{ "address": "sink:/clock", "value": 2 }]);
 )JS");
 
   switch(use)
@@ -105,23 +111,27 @@ Score.setExpression(end, "{ %trig:/x% > 0.5 }");
   if(use == Use::TriggerWithMax)
     s += QStringLiteral("Score.setIntervalMaxDuration(lead, 2 * FL);\n");
 
+  s += QStringLiteral("var byHand = %1;\n")
+           .arg(use == Use::TriggerByHand ? "true" : "false");
   s += QStringLiteral(R"JS(
-function after(ms, f) {
-  var t = Qt.createQmlObject('import QtQml; Timer { repeat: false }', Score, "t");
-  t.interval = ms;
-  t.triggered.connect(f);
-  t.running = true;
-}
-Score.play();
-)JS");
-  if(use == Use::TriggerByHand)
-    s += QStringLiteral("after(1500, function() { Score.trigger(lead); });\n");
-  s += QStringLiteral(R"JS(
-after(2700, function() {
-  console.log("FIRED=" + Device.read("sink:/fired"));
-  Score.stop();
-  Qt.exit(0);
+var started = Date.now();
+var poll = Qt.createQmlObject('import QtQml; Timer { repeat: true; interval: 10 }', Score, "poll");
+poll.triggered.connect(function() {
+  var clock = Device.read("sink:/clock");
+  if(byHand && clock >= 1) {
+    byHand = false;
+    Score.trigger(lead);
+  }
+  if(clock == 2)
+    console.log("FIRED=" + Device.read("sink:/fired"));
+  if(clock == 2 || Date.now() - started > 120000) {
+    poll.running = false;
+    Score.stop();
+    Qt.exit(0);
+  }
 });
+Score.play();
+poll.running = true;
 )JS");
   return s;
 }
