@@ -2276,11 +2276,9 @@ if(TARGET score_test_x11ui_lv2)
   if(TARGET Suil)
     get_target_property(_suil_imported Suil IMPORTED)
     if(NOT _suil_imported)
-      set_target_properties(test_integration_lv2_editor_window PROPERTIES ENABLE_EXPORTS 1)
       set_property(TEST test_integration_lv2_editor_window APPEND PROPERTY
         ENVIRONMENT_MODIFICATION
-          "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:Suil>"
-          "SUIL_MODULE_DIR=set:${SCORE_ROOT_BINARY_DIR}/lib/suil-0")
+          "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:Suil>")
     endif()
   endif()
 endif()
