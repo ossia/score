@@ -275,9 +275,8 @@ int LibavEncoder::add_frame_converted(
   if(!stream.m_valid || !stream.tmp_frame)
     return 1;
 
-  // Get the next PTS
   auto* frame = stream.tmp_frame;
-  frame->pts = stream.next_pts++;
+  frame->pts = stream.take_video_pts();
 
   // Copy pre-converted plane data directly into the encoder's tmp_frame.
   // tmp_frame is already allocated in the target pixel format.
@@ -315,6 +314,13 @@ int LibavEncoder::add_frame_converted(
 
   // Write directly to the encoder — skip sws_scale entirely
   return stream.write_video_frame_direct(m_formatContext, frame);
+}
+
+void LibavEncoder::start_video_clock(std::chrono::steady_clock::time_point t0)
+{
+  std::lock_guard lock{m_muxMutex};
+  if(video_stream_index >= 0 && video_stream_index < int(streams.size()))
+    streams[video_stream_index].start_video_clock(t0);
 }
 
 int LibavEncoder::stop()
