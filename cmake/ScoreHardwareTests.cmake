@@ -245,7 +245,7 @@ function(score_add_media_test)
     if(SCORE_MEDIA_TEST_FFMPEG)
       get_filename_component(_ffmpeg_dir "${SCORE_MEDIA_TEST_FFMPEG}" DIRECTORY)
       set_property(TEST ${ARG_NAME} APPEND PROPERTY
-        ENVIRONMENT_MODIFICATION "PATH=path_list_append:${_ffmpeg_dir}")
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${_ffmpeg_dir}")
     else()
       set_property(TEST ${ARG_NAME} APPEND PROPERTY
         ENVIRONMENT "SCORE_MEDIA_TESTS_OPTIONAL=1")
