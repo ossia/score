@@ -69,6 +69,7 @@ static QLineF portDragLineCoords{};
 static PortItem* magneticDropPort{};
 static std::vector<Process::Cable*> portDragCables{};
 static DroppedAwayCablesHandler dropped_away_cables{};
+static PortDragLoop port_drag_loop{};
 
 struct PortStyle
 {
@@ -993,6 +994,11 @@ void setDroppedAwayCablesHandler(DroppedAwayCablesHandler h) noexcept
   dropped_away_cables = h;
 }
 
+void setPortDragLoop(PortDragLoop loop) noexcept
+{
+  port_drag_loop = loop;
+}
+
 std::span<Process::Cable* const> portDragMovedCables() noexcept
 {
   return portDragCables;
@@ -1039,7 +1045,10 @@ void beginPortDrag(
       drag_move_filter = nullptr;
     });
 
-    d->exec();
+    if(port_drag_loop)
+      port_drag_loop(*d);
+    else
+      d->exec();
     if(d)
     {
       delete d;
