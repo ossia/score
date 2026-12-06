@@ -23,6 +23,8 @@ extern "C" {
 
 #include <CDSPResampler.h>
 
+#include <algorithm>
+#include <chrono>
 #include <string>
 
 namespace Gfx
@@ -44,6 +46,9 @@ struct OutputStream
   /* pts of the next frame that will be generated */
   int64_t next_pts{};
   int samples_count{};
+
+  std::chrono::steady_clock::time_point video_start{};
+  bool video_started{};
 
   AVFrame* cache_input_frame{};
   AVFrame* tmp_frame{};
@@ -459,8 +464,35 @@ struct OutputStream
     if(av_frame_make_writable(this->cache_input_frame) < 0)
       return nullptr;
 
-    this->cache_input_frame->pts = this->next_pts++;
+    this->cache_input_frame->pts = this->take_video_pts();
     return this->cache_input_frame;
+  }
+
+  //! Time zero of the video: the first frame's time when not called
+  void start_video_clock(std::chrono::steady_clock::time_point t0)
+  {
+    video_started = true;
+    video_start = t0;
+  }
+
+  //! The presentation time of a frame handed over now: frames that come
+  //! slower than the stream's rate keep their place in time. The first frame
+  //! is shown from time zero.
+  int64_t take_video_pts()
+  {
+    if(!video_started)
+      start_video_clock(std::chrono::steady_clock::now());
+    if(next_pts == 0)
+      return next_pts++;
+
+    const int64_t elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - video_start)
+                                .count();
+    const int64_t pts = std::max(
+        next_pts, av_rescale_q_rnd(
+                      elapsed, AVRational{1, 1000000}, enc->time_base, AV_ROUND_DOWN));
+    next_pts = pts + 1;
+    return pts;
   }
 
   AVFrame* get_audio_frame()
