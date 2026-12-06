@@ -70,12 +70,10 @@ struct V210ComputeEncoder final : ComputeEncoder
       if (group_x >= groups_per_row || int(y) >= src_size.y)
         return;
 
-      // Y-flip on backends that need it (matches the fragment encoders):
-      // only OpenGL. The rest of the engine negates Y through
-      // renderer.clipSpaceCorrMatrix on Vulkan; this pass indexes texels
-      // directly and does not, so it must not flip there.
+      // Texel rows are memory rows, and only Vulkan holds the source top row
+      // first (RowOrder.hpp).
       ivec2 srcSize = src_size;
-    #if defined(QSHADER_SPIRV) || defined(QSHADER_MSL) || defined(QSHADER_HLSL)
+    #if defined(QSHADER_SPIRV)
       int src_y = int(y);
     #else
       int src_y = srcSize.y - 1 - int(y);
