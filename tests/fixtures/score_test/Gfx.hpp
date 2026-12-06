@@ -384,7 +384,9 @@ shader_skip_reason(const isf::descriptor& d, score::gfx::GraphicsApi api) noexce
 {
   if(d.mode == isf::descriptor::CSF)
     return compute_shader_skip_reason(api);
-  bool storage = !d.auxiliary.empty();
+  bool storage = false;
+  for(const auto& aux : d.auxiliary)
+    storage = storage || !aux.is_uniform;
   for(const auto& in : d.inputs)
     storage = storage || ossia::get_if<isf::storage_input>(&in.data)
               || ossia::get_if<isf::csf_image_input>(&in.data);
