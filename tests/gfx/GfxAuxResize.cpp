@@ -15,7 +15,7 @@
 // - the same with `items` name-matched into a top-level storage resource.
 //
 // A producer publishing its auxiliary at an offset the device cannot bind a
-// buffer at (4: off every device's storage offset alignment) is refused, with
+// buffer at (2: off every device's storage offset alignment) is refused, with
 // one warning: the block keeps a zero-filled buffer of its own. It was bound
 // from byte 0, so the shader read the data that many bytes off. An aligned
 // offset binds the published range without a warning.
@@ -109,9 +109,9 @@ TEST_CASE("consumers follow an upstream auxiliary resized at run time", "[gfx][a
   if(skipped)
     SKIP("backend unavailable");
   // After the app ran: the GL probe needs the GUI application.
-  if(!raster)
-    if(const char* why = compute_shader_skip_reason(api))
-      SKIP(why);
+  if(const char* why
+     = raster ? storage_buffer_skip_reason(api) : compute_shader_skip_reason(api))
+    SKIP(why);
 
   INFO("error=" << err);
   REQUIRE(err.empty());
@@ -144,7 +144,7 @@ TEST_CASE(
     "[gfx][auxiliary][alignment]")
 {
   const auto api = GENERATE(from_range(platform_backends()));
-  const int offset = GENERATE(4, 256);
+  const int offset = GENERATE(2, 256);
   CAPTURE(backend_name(api), offset);
   bool skipped = false;
   std::string err;
@@ -189,7 +189,7 @@ TEST_CASE(
   INFO("error=" << err);
   REQUIRE(err.empty());
   INFO("centre " << int(centre[0]) << " " << int(centre[1]));
-  if(offset == 4)
+  if(offset == 2)
   {
     CHECK(warnings == 1);
     CHECK(centre[0] == 1);

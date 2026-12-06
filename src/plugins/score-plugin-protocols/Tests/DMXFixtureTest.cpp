@@ -1181,8 +1181,8 @@ TEST_CASE(
   constexpr int start = 32760;
   constexpr int max_universes = 32767 - start + 1;
 
-  auto far = ledStrip(10, 3);
-  far.universe = 65000;
+  auto distant = ledStrip(10, 3);
+  distant.universe = 65000;
   auto last = ledStrip(10, 3);
   last.fixtureName = "Last";
   last.universe = 32767;
@@ -1193,7 +1193,7 @@ TEST_CASE(
   straddling.address = 505;
 
   Rig rig;
-  CHECK(!addArtnetFixture(rig.dev, rig.buffer, far, start, 512, max_universes));
+  CHECK(!addArtnetFixture(rig.dev, rig.buffer, distant, start, 512, max_universes));
   CHECK(rig.node("/L") == nullptr);
   CHECK(rig.buffer.universes() == 1);
 
@@ -1210,9 +1210,9 @@ TEST_CASE(
   CHECK(rig.buffer.data[(max_universes - 1) * 512 + 505] == 200);
   CHECK(rig.buffer.data[(max_universes - 1) * 512 + 511] == 200);
 
-  std::vector<Artnet::Fixture> fixtures{far, last};
+  std::vector<Artnet::Fixture> fixtures{distant, last};
   CHECK(requiredUniverses(fixtures, start, 512, max_universes) == max_universes);
-  fixtures = {far};
+  fixtures = {distant};
   CHECK(requiredUniverses(fixtures, start, 512, max_universes) == 1);
   fixtures = {straddling};
   CHECK(requiredUniverses(fixtures, start, 512, max_universes) == max_universes + 1);

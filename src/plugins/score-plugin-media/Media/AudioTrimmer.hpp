@@ -28,5 +28,6 @@ public:
   QString trim(
       const QString& source, const QString& destination,
       Process::MediaRange range) const override;
+  void release(const QString& absolutePath) const override;
 };
 }

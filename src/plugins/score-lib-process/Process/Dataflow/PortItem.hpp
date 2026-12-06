@@ -17,6 +17,7 @@
 #include <span>
 
 #include <vector>
+class QDrag;
 namespace Process
 {
 class Cable;
@@ -171,6 +172,11 @@ using DroppedAwayCablesHandler
     = void (*)(const score::DocumentContext&, std::span<Process::Cable* const>);
 SCORE_LIB_PROCESS_EXPORT
 void setDroppedAwayCablesHandler(DroppedAwayCablesHandler) noexcept;
+
+//! When set, runs the drag started by beginPortDrag() in place of QDrag::exec().
+using PortDragLoop = void (*)(QDrag&);
+SCORE_LIB_PROCESS_EXPORT
+void setPortDragLoop(PortDragLoop) noexcept;
 
 //! Whether the ongoing drag is looking for an outlet, i.e. it is moving a
 //! cable's source end. Only meaningful while portDragMovedCables() is non-empty.

@@ -41,6 +41,7 @@ if(NOT TARGET sh4lt)
 
   # target_compile_options(sh4lt PUBLIC -DSH4LT_VERSION_STRING="1.3.60" )
   target_include_directories(sh4lt SYSTEM PUBLIC "${CMAKE_CURRENT_LIST_DIR}/sh4lt")
+  target_compile_definitions(sh4lt PRIVATE Json=sh4lt_Json)
 
   if(has_w_unneeded_internal_declaration_flag)
     target_compile_options(sh4lt PRIVATE -Wno-unneeded-internal-declaration)

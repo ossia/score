@@ -24,6 +24,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/OnlyProtocols.hpp>
 
 namespace
 {
@@ -193,6 +194,10 @@ TEST_CASE(
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
     registerProbes(ctx);
     REQUIRE(score::test::new_document(ctx) != nullptr);
+    const score::test::OnlyProtocols probes{
+        ctx,
+        {ProbeAFactory::static_concreteKey().impl(),
+         ProbeBFactory::static_concreteKey().impl()}};
 
     Console c;
 
@@ -237,9 +242,9 @@ TEST_CASE(
 
     {
       INFO("no argument still enumerates everything");
-      const auto found = enumerated(c, "");
-      CHECK(found.contains("Probe A 1"));
-      CHECK(found.contains("Probe B 1"));
+      auto found = enumerated(c, "");
+      found.sort();
+      CHECK(found == QStringList{"Probe A 1", "Probe B 1"});
       CHECK(g_enumeratedA == 1);
       CHECK(g_enumeratedB == 1);
     }

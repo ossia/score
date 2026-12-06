@@ -262,7 +262,7 @@ static void tryStorePipelineCacheAsync(QRhi* rhi, GraphicsApi api)
 
 std::shared_ptr<RenderState> createRenderState(
     GraphicsApi graphicsApi, QSize sz, QWindow* window,
-    SharedDeviceMode deviceMode)
+    SharedDeviceMode deviceMode, const QSurfaceFormat* windowFormat)
 {
   auto st = std::make_shared<RenderState>();
   RenderState& state = *st;
@@ -299,6 +299,13 @@ std::shared_ptr<RenderState> createRenderState(
     // RenderList::m_samples (16) and what QRhi actually uses on render
     // targets (8 — clamped via effectiveSampleCount), which breaks
     // pipeline/RT sample-count matching on Vulkan.
+    if(s.rhi && s.samples > 1 && !s.caps.multisampleTexture)
+    {
+      qWarning() << "createRenderState: requested samples=" << s.samples
+                 << "but this backend cannot create multisample textures"
+                 << "— rendering without anti-aliasing";
+      s.samples = 1;
+    }
     if(s.rhi && s.samples > 1)
     {
       const auto supported = s.rhi->supportedSampleCounts();
@@ -355,6 +362,10 @@ std::shared_ptr<RenderState> createRenderState(
     {
       params.format = window->format();
       params.window = window;
+    }
+    else if(windowFormat)
+    {
+      params.format = *windowFormat;
     }
 
     // Pin the renderable type before anything is built from this format: an EGL config
@@ -1370,6 +1381,8 @@ void ScreenNode::updateGraphicsAPI(GraphicsApi api)
           samples_request = chosen;
         }
       }
+      if(!s->caps.multisampleTexture)
+        samples_request = 1;
 
       if(this->m_window->state->samples != samples_request)
       {

@@ -528,8 +528,12 @@ struct WheelFixture : Fixture<WheelObject>
 
   void key(int key, Qt::KeyboardModifiers modifiers)
   {
-    QWindowSystemInterface::handleKeyEvent(
-        view.windowHandle(), QEvent::KeyPress, key, modifiers);
+#if defined(Q_OS_MACOS)
+    if(!QWindowSystemInterface::handleShortcutEvent(
+           view.windowHandle(), 0, key, modifiers, 0, 0, 0))
+#endif
+      QWindowSystemInterface::handleKeyEvent(
+          view.windowHandle(), QEvent::KeyPress, key, modifiers);
     QWindowSystemInterface::handleKeyEvent(
         view.windowHandle(), QEvent::KeyRelease, key, modifiers);
     QWindowSystemInterface::flushWindowSystemEvents();

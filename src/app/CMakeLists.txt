@@ -154,14 +154,6 @@ if(MINGW AND CMAKE_NM AND (TARGET score_plugin_jit OR TARGET score_plugin_faust)
   endif()
 endif()
 
-# On Windows, threads created with the default stack size get the
-# executable's stack reserve: 16 MB, as libossia's threads have elsewhere.
-if(MINGW OR MSYS)
-  target_link_libraries(${APPNAME} PUBLIC -Wl,--stack,16777216)
-elseif(MSVC)
-  target_link_options(${APPNAME} PUBLIC /STACK:16777216)
-endif()
-
 if(MSVC)
   # Necessary for JACK on windows.
   # http://jack-audio.10948.n7.nabble.com/Cannot-run-64bit-windows-client-td18952.html

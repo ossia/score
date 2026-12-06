@@ -15,6 +15,7 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
 
 #include <catch2/catch_all.hpp>
 
@@ -34,6 +35,8 @@ TEST_CASE("View.grabScene captures the visible part of the scenario", "[integrat
     auto view = qobject_cast<Scenario::ScenarioDocumentView*>(
         &doc->view()->viewDelegate());
     REQUIRE(view);
+    score::test::wait_until(
+        [&] { return view->visibleSceneRect().width() > 10; }, 5000);
     const auto visible = view->visibleSceneRect();
     REQUIRE(visible.width() > 10);
     REQUIRE(visible.height() > 10);

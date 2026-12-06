@@ -20,6 +20,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRCROOT="$(cd "$HERE/../../.." && pwd)"
 . "$HERE/../common/control-ports.sh"
+. "$HERE/../common/hermetic-config.sh"
 BIN="${OSSIA_SCORE:-$SRCROOT/build-developer/ossia-score}"
 OUT="${OUT:-/tmp/headless-end}"
 
@@ -32,11 +33,13 @@ send() { oscsend 127.0.0.1 "$OSC" "$@" 2>/dev/null; }
 
 run_mode() { # mode -> $OUT/<mode>/
   local mode="$1" dir="$OUT/$1"
-  mkdir -p "$dir/config-home/ossia"
+  mkdir -p "$dir"
+  write_score_config "$dir/config-home" || { echo 97 > "$dir/run.rc"; return; }
   { printf 'var OUT_DIR = "%s";\nvar MODE = "%s";\n' "$dir" "$mode"; cat "$HERE/headless-end.js"; } > "$dir/scene.js"
   (
     pick_control_ports || { echo 97 > "$dir/run.rc"; exit 0; }
-    env XDG_CONFIG_HOME="$dir/config-home" QT_QPA_PLATFORM=offscreen \
+    env XDG_CONFIG_HOME="$dir/config-home" \
+        SCORE_CUSTOM_APP_SETTINGS_PATH="$dir/config-home" QT_QPA_PLATFORM=offscreen \
         SCORE_AUDIO_BACKEND=dummy SCORE_DISABLE_AUDIOPLUGINS=1 \
         SCORE_LOCAL_OSC_PORT="$OSC" SCORE_LOCAL_WS_PORT="$WS" \
       timeout --foreground 120 "$BIN" --no-gui --no-restore \

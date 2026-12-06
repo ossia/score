@@ -11,6 +11,7 @@
 
 #include <isf.hpp>
 
+#include <score/gfx/OpenGL.hpp>
 #include <score/gfx/Vulkan.hpp>
 
 #include <score/tools/Debug.hpp>
@@ -80,6 +81,45 @@ TextureRenderTarget renderTargetFailed(TextureRenderTarget& ret, const char* wha
 
   return {};
 }
+
+int samplesWithTextures(const RenderState& state, int samples, const char* who)
+{
+  if(samples <= 1 || state.caps.multisampleTexture)
+    return samples;
+  qWarning() << who << ": samples=" << samples
+             << "needs a multisample texture, which this backend cannot create"
+             << "— degrading this RT to samples=1.";
+  return 1;
+}
+}
+
+bool multisampleTextureSupported(QRhi& rhi) noexcept
+{
+  if(!rhi.isFeatureSupported(QRhi::MultisampleTexture))
+    return false;
+#if QT_CONFIG(opengl)
+  if(rhi.backend() == QRhi::OpenGLES2)
+  {
+    if(!rhi.makeThreadLocalNativeContextCurrent())
+      return false;
+    auto* ctx = QOpenGLContext::currentContext();
+    return ctx && ctx->getProcAddress("glTexStorage2DMultisample");
+  }
+#endif
+  return true;
+}
+
+bool multiviewSupported(QRhi& rhi) noexcept
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+  if(!rhi.isFeatureSupported(QRhi::MultiView))
+    return false;
+  if(rhi.backend() == QRhi::OpenGLES2)
+    return score::openGLCompilesMultiviewShaders();
+  return true;
+#else
+  return false;
+#endif
 }
 
 TextureRenderTarget
@@ -88,6 +128,8 @@ createRenderTarget(const RenderState& state, QRhiTexture* tex, int samples, bool
   TextureRenderTarget ret;
   SCORE_ASSERT(tex);
   ret.texture = tex;
+  if(depth || samplableDepth)
+    samples = samplesWithTextures(state, samples, "createRenderTarget");
 
   // The color "tex" is the resolve target — it is always single-sampled.
   //
@@ -419,6 +461,8 @@ TextureRenderTarget createRenderTarget(
   ret.texture = colorTextures[0];
   for(std::size_t i = 1; i < colorTextures.size(); i++)
     ret.additionalColorTextures.push_back(colorTextures[i]);
+  if(depthTex)
+    samples = samplesWithTextures(state, samples, "createRenderTarget(MRT)");
 
   // depthTex is the single-sample resolve target supplied by the caller; if
   // MSAA is requested we need depth-resolve support to keep both. Without it
@@ -2273,6 +2317,7 @@ TextureRenderTarget createDepthOnlyRenderTarget(
   TextureRenderTarget ret;
   ret.texture = nullptr;
   ret.arrayLayers = 1;
+  samples = samplesWithTextures(state, samples, "createDepthOnlyRenderTarget");
 
   // Depth resolve for MSAA sampleable depth — matches the main overload.
   int effectiveSamples = samples;
@@ -2492,6 +2537,8 @@ TextureRenderTarget createDepthOnlyRenderTarget(
   SCORE_ASSERT(externalDepthTexture);
   ret.texture = nullptr;
   ret.arrayLayers = std::max(externalDepthTexture->arraySize(), 1);
+  samples
+      = samplesWithTextures(state, samples, "createDepthOnlyRenderTarget(external)");
 
   // Depth resolve for MSAA sampleable depth — matches the sz overload.
   int effectiveSamples = samples;

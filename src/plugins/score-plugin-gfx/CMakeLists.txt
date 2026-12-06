@@ -948,6 +948,7 @@ if(SCORE_TESTING)
   add_executable(CaptureAdjustShaderTest tests/CaptureAdjustShaderTest.cpp)
   target_link_libraries(CaptureAdjustShaderTest PRIVATE
     score_plugin_gfx ${QT_PREFIX}::Gui)
+  enable_minimal_qt_plugins(CaptureAdjustShaderTest 1)
 
   # Needs a GL-capable display; prints "no RHI available, skipping" and exits 0
   # without one. Labelled "gui;gpu" like EncoderTester / ReadbackTester below.
@@ -963,6 +964,7 @@ if(SCORE_TESTING)
   add_executable(DeinterlaceShaderTest tests/DeinterlaceShaderTest.cpp)
   target_link_libraries(DeinterlaceShaderTest PRIVATE
     score_plugin_gfx score_plugin_media ${QT_PREFIX}::Gui)
+  enable_minimal_qt_plugins(DeinterlaceShaderTest 1)
 
   add_test(NAME DeinterlaceShaderTest COMMAND DeinterlaceShaderTest)
   set_tests_properties(DeinterlaceShaderTest PROPERTIES
@@ -1008,6 +1010,7 @@ if(SCORE_ENCODER_TESTER AND NOT EMSCRIPTEN)
 add_executable(EncoderTester tests/EncoderTester.cpp)
 target_link_libraries(EncoderTester PRIVATE
   score_plugin_gfx score_plugin_media ${QT_PREFIX}::Gui)
+enable_minimal_qt_plugins(EncoderTester 1)
 
 # Register the self-test as a ctest when the test suite is enabled. It needs
 # a GL-capable display (llvmpipe is fine): label it "gui" like the other
@@ -1037,6 +1040,7 @@ if(SCORE_READBACK_TESTER AND NOT EMSCRIPTEN)
 add_executable(ReadbackTester tests/ReadbackTester.cpp)
 target_link_libraries(ReadbackTester PRIVATE
   score_plugin_gfx score_plugin_media ${QT_PREFIX}::Gui)
+enable_minimal_qt_plugins(ReadbackTester 1)
 
 if(SCORE_TESTING)
   add_test(NAME ReadbackTester COMMAND ReadbackTester)
@@ -1064,6 +1068,9 @@ add_executable(PipewireRoundtrip tests/PipewireRoundtrip.cpp)
 target_link_libraries(PipewireRoundtrip PRIVATE
   score_plugin_gfx score_plugin_media ${QT_PREFIX}::Gui ${QT_PREFIX}::Widgets
   pipewire::pipewire ${PIPEWIRE_LIBRARY} swscale)
+if(SCORE_STATIC_QT AND TARGET Qt6::QOffscreenIntegrationPlugin)
+  target_link_libraries(PipewireRoundtrip PRIVATE Qt6::QOffscreenIntegrationPlugin)
+endif()
 
 # Holds one output up until killed, for pointing an outside consumer at it by
 # hand: OBS, a patchbay, a browser. The round-trip harness brings its own

@@ -996,7 +996,9 @@ void NodalIntervalView::setupNode(Process::NodeItem* item)
       recenterRelativeToView();
   });
   connect(item, &Process::NodeItem::geometryChanged, this, [this, item] {
-    if(m_nodeToShow == item)
+    if(m_autoCenter)
+      recenterRelativeToView();
+    else if(m_nodeToShow == item)
       showNode(*item);
   });
   connect(

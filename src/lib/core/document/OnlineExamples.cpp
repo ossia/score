@@ -4,6 +4,7 @@
 
 #include <core/document/DocumentTemplates.hpp>
 
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -34,11 +35,20 @@ namespace score
 {
 namespace
 {
-// Must outlive its replies, and keeps the connection pool.
+// Must outlive its replies, and keeps the connection pool. Its thread must
+// not outlive the application.
 QNetworkAccessManager& network()
 {
-  static QNetworkAccessManager mgr;
-  return mgr;
+  static QNetworkAccessManager* mgr{};
+  if(!mgr)
+  {
+    mgr = new QNetworkAccessManager;
+    qAddPostRoutine([] {
+      delete mgr;
+      mgr = nullptr;
+    });
+  }
+  return *mgr;
 }
 
 QNetworkRequest makeRequest(const QUrl& url)

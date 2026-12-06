@@ -77,6 +77,7 @@ Item {
         {{"source", QUrl::fromLocalFile(fixture.fileName())},
          {"mapping", mapping},
          {"values", QVariantMap{{"a", 0}, {"b", 0}}}})};
+    INFO(component.errorString().toStdString());
     REQUIRE(object != nullptr);
     auto* host = qobject_cast<JS::ImportedUi*>(object.get());
     REQUIRE(host != nullptr);

@@ -28,6 +28,7 @@ set -u
 SRCROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DIR="$SRCROOT/tests/integration/live-edit"
 . "$SRCROOT/tests/integration/common/control-ports.sh"
+. "$SRCROOT/tests/integration/common/hermetic-config.sh"
 BIN="${OSSIA_SCORE:-$SRCROOT/build-asan/ossia-score}"
 BINDIR="$(cd "$(dirname "$BIN")" && pwd)"
 GFXSO="$BINDIR/plugins/libscore_plugin_gfx.so"
@@ -76,6 +77,11 @@ if [ -z "${DISPLAY:-}" ]; then
 fi
 
 mkdir -p "$OUT"
+
+# Hermetic config home: GraphicsApi pinned to OpenGL (Vulkan cannot present on
+# a virtual X server; QSettings is the only way score picks the API).
+CFGHOME="$OUT/config-home"
+write_score_config "$CFGHOME" OpenGL || { echo "cannot write $CFGHOME/ossia/score.conf"; exit 4; }
 
 # scenario -> "<nticks> <require_render> [min_nonblack_coverage]"
 #   min_nonblack_coverage: the fraction of the frame that must not be black.
@@ -189,7 +195,7 @@ run_scenario() { # name nticks
     printf 'var NDI_MACHINE = "%s";\n' "$NDI_MACHINE"
     cat "$DIR/$name.js"; } > "$js"
   rm -f "$OUT/$name-init.score" "$OUT/$name-final.score" "$OUT/$name.png" \
-        "$OUT/$name.profraw" "$log" "${XDG_CONFIG_HOME:-$HOME/.config}/ossia/failsafe.bit"
+        "$OUT/$name.profraw" "$log" "$CFGHOME/ossia/failsafe.bit"
   (
     flock -w 900 9 || { echo 98 > "$OUT/$name.rc"; exit 0; }
     pick_control_ports || { echo 97 > "$OUT/$name.rc"; exit 0; }
@@ -206,7 +212,8 @@ run_scenario() { # name nticks
     # SCORE_SANITIZE_SKIP_CHECKS suppresses the first-run library-download
     # modal. It is a no-op under --no-gui but wedges a real GUI run forever in
     # QDialog::exec(), which reads as a hang rather than as a dialog.
-    env SCORE_AUDIO_BACKEND=dummy SCORE_DISABLE_AUDIOPLUGINS=1 \
+    env XDG_CONFIG_HOME="$CFGHOME" \
+        SCORE_AUDIO_BACKEND=dummy SCORE_DISABLE_AUDIOPLUGINS=1 \
         SCORE_SANITIZE_SKIP_CHECKS=1 \
         SCORE_LOCAL_OSC_PORT="$OSC" SCORE_LOCAL_WS_PORT="$WS" \
         QT_QPA_PLATFORM=xcb \

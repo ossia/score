@@ -110,6 +110,8 @@ struct HWCudaVulkanDecoder : GPUVideoDecoder
     auto* nh = static_cast<const QRhiVulkanNativeHandles*>(rhi.nativeHandles());
     if(!nh || !nh->dev || !nh->physDev || !nh->inst)
       return false;
+    if(rhi.driverInfo().vendorId != 0x10de)
+      return false;
     // Through the device: the export (vkinterop::exportMemoryHandle) resolves it the same way.
 #if defined(_WIN32)
     if(!vulkanDeviceCommand(rhi, "vkGetMemoryWin32HandleKHR"))

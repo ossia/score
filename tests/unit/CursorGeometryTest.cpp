@@ -200,7 +200,7 @@ void ensureApplication()
   static int argc = 3;
   static char arg0[] = "test", arg1[] = "-platform", arg2[] = "offscreen";
   static char* argv[] = {arg0, arg1, arg2, nullptr};
-  static QGuiApplication app{argc, argv};
+  new QGuiApplication{argc, argv};
 }
 }
 

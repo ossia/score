@@ -1905,6 +1905,13 @@ void RenderedRawRasterPipelineNode::initMRTPass(
     mrtSamples = std::max(mrtSamples, out.samples);
   if(mrtSamples <= 0)
     mrtSamples = std::max(renderer.samples(), 1);
+  if(mrtSamples > 1 && !renderer.state.caps.multisampleTexture)
+  {
+    qWarning() << "RenderedRawRasterPipelineNode: samples=" << mrtSamples
+               << "needs a multisample depth texture, which this backend cannot"
+               << "create — rendering with samples=1.";
+    mrtSamples = 1;
+  }
 
   // Allocate colour + depth textures per declared OUTPUT. Unknown / empty
   // FORMAT falls back to RGBA8 (colour) or D32F (depth). `type: "depth"`
@@ -2292,8 +2299,12 @@ void RenderedRawRasterPipelineNode::initMRTPass(
   // (shader board R31: the iterations were single-sampled whatever SAMPLES
   // said). Multiview iterations stay single-sampled.
   const int iterSamples = wantMultiview ? 1 : std::max(mrtSamples, 1);
+  const bool resolvesIntoLevels
+      = rhi.backend() != QRhi::D3D11 && rhi.backend() != QRhi::D3D12;
   auto multisample = [&](QList<QRhiColorAttachment>& colors, QSize size,
-                         std::vector<QRhiRenderBuffer*>& rbs) {
+                         std::vector<QRhiRenderBuffer*>& rbs,
+                         std::vector<QRhiTexture*>& scratch,
+                         std::vector<MipRT::ResolveCopy>& copies) {
     if(iterSamples <= 1)
       return;
     for(int c = 0; c < (int)colors.size(); c++)
@@ -2321,9 +2332,22 @@ void RenderedRawRasterPipelineNode::initMRTPass(
         sharedMsaa.push_back({c, size, tex->format(), rb});
       }
       QRhiColorAttachment ms(rb);
-      ms.setResolveTexture(tex);
-      ms.setResolveLayer(att.layer());
-      ms.setResolveLevel(att.level());
+      if(att.level() > 0 && !resolvesIntoLevels)
+      {
+        auto* resolved = rhi.newTexture(tex->format(), size, 1, QRhiTexture::RenderTarget);
+        resolved->setName("RRPNode::MRT::iterationResolve");
+        SCORE_ASSERT(resolved->create());
+        iterationAttachmentAllocations()++;
+        scratch.push_back(resolved);
+        copies.push_back({resolved, tex, att.level(), att.layer()});
+        ms.setResolveTexture(resolved);
+      }
+      else
+      {
+        ms.setResolveTexture(tex);
+        ms.setResolveLayer(att.layer());
+        ms.setResolveLevel(att.level());
+      }
       att = ms;
     }
   };
@@ -2417,7 +2441,8 @@ void RenderedRawRasterPipelineNode::initMRTPass(
         std::vector<QRhiRenderBuffer*> msaa;
         auto colors = iterationColors(
             m_perCubeFaceOutputIndex, color, faceSize, -1, face, scratch);
-        multisample(colors, faceSize, msaa);
+        std::vector<MipRT::ResolveCopy> copies;
+        multisample(colors, faceSize, msaa, scratch, copies);
         QRhiTextureRenderTargetDescription faceDesc;
         faceDesc.setColorAttachments(colors.begin(), colors.end());
         QRhiTexture* faceDepth = iterationDepth(
@@ -2444,6 +2469,7 @@ void RenderedRawRasterPipelineNode::initMRTPass(
         entry.colorCount = (int)colors.size();
         entry.scratch = std::move(scratch);
         entry.msaa = std::move(msaa);
+        entry.resolveCopies = std::move(copies);
         entry.samples = iterSamples;
         m_mipRTs.push_back(std::move(entry));
       }
@@ -2531,7 +2557,8 @@ void RenderedRawRasterPipelineNode::initMRTPass(
         std::vector<QRhiRenderBuffer*> msaa;
         auto colors = iterationColors(
             m_perMipOutputIndex, color, mipSize, i, views > 1 ? view : -1, scratch);
-        multisample(colors, mipSize, msaa);
+        std::vector<MipRT::ResolveCopy> copies;
+        multisample(colors, mipSize, msaa, scratch, copies);
         QRhiTextureRenderTargetDescription mipDesc;
         mipDesc.setColorAttachments(colors.begin(), colors.end());
         if(mipDepth)
@@ -2562,6 +2589,7 @@ void RenderedRawRasterPipelineNode::initMRTPass(
         entry.colorCount = (int)colors.size();
         entry.scratch = std::move(scratch);
         entry.msaa = std::move(msaa);
+        entry.resolveCopies = std::move(copies);
         entry.samples = iterSamples;
         m_mipRTs.push_back(std::move(entry));
       }
@@ -2720,7 +2748,8 @@ void RenderedRawRasterPipelineNode::initMRTPass(
           std::vector<QRhiRenderBuffer*> msaa;
           auto colors
               = iterationColors(colorIdx, color, layerSize, -1, layer, scratch);
-          multisample(colors, layerSize, msaa);
+          std::vector<MipRT::ResolveCopy> copies;
+          multisample(colors, layerSize, msaa, scratch, copies);
           QRhiTextureRenderTargetDescription layerDesc;
           layerDesc.setColorAttachments(colors.begin(), colors.end());
           QRhiTexture* layerDepth = iterationDepth(
@@ -2745,6 +2774,7 @@ void RenderedRawRasterPipelineNode::initMRTPass(
           entry.colorCount = (int)colors.size();
           entry.scratch = std::move(scratch);
           entry.msaa = std::move(msaa);
+          entry.resolveCopies = std::move(copies);
           entry.samples = iterSamples;
           m_mipRTs.push_back(std::move(entry));
         }
@@ -5172,6 +5202,20 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
     drawWithPerMeshAuxRebind(*pass.p.pipeline, passViewport, *invSRB, cb, pass.p.plan);
 
     cb.endPass();
+
+    if(i < (int)m_mipRTs.size() && m_mipRTs[i].renderTarget == rtForPass
+       && !m_mipRTs[i].resolveCopies.empty())
+    {
+      auto* copyBatch = rhi.nextResourceUpdateBatch();
+      for(const auto& copy : m_mipRTs[i].resolveCopies)
+      {
+        QRhiTextureCopyDescription desc;
+        desc.setDestinationLevel(copy.level);
+        desc.setDestinationLayer(copy.layer);
+        copyBatch->copyTexture(copy.destination, copy.source, desc);
+      }
+      cb.resourceUpdate(copyBatch);
+    }
   }
 
   // CUBEMAP + MULTIVIEW finaliser: once every pass has ended, copy each layer of

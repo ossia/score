@@ -6,7 +6,7 @@
 // (shader board U42, plan step 4). aux_range::AuxProducerNode publishes item i
 // = (i + 1, 0, 0, 0) at `offset`: at 256 bytes, the first item read is 17.
 // An offset the device cannot bind a buffer at (off its storage offset
-// alignment, 4 here: no device has a smaller one) is refused like a buffer of
+// alignment, 2 here: Intel aligns to 4, the others higher) is refused like a buffer of
 // the wrong kind or size: the block keeps its zero placeholder, with one
 // warning. It was bound from byte 0, so the shader read the data that many
 // bytes off. A range that moves at run time is followed.
@@ -188,7 +188,7 @@ TEST_CASE(
   CAPTURE(backend_name(api), nested);
   QTemporaryDir dir;
   REQUIRE(dir.isValid());
-  const auto s = shoot(api, writeShader(dir, nested), 4);
+  const auto s = shoot(api, writeShader(dir, nested), 2);
   if(s.skipped)
     SKIP("backend unavailable");
   INFO("error=" << s.err);

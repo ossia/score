@@ -108,16 +108,23 @@ struct Yuv420PackedEncoder : GPUVideoEncoder
     const int SITING = %4;
 
     vec2 flip_y(vec2 tc) {
-    // Only OpenGL: this pass draws a hardcoded triangle in raw NDC rather than
-    // going through renderer.clipSpaceCorrMatrix.
-    //
-    // It flips the SOURCE lookup, never the target row order -- v_texcoord.y
-    // runs from 0 at the first row of the readback on both backends, which is
-    // what lets the luma/chroma split sit anywhere rather than at the midpoint.
-    #if defined(QSHADER_SPIRV) || defined(QSHADER_MSL) || defined(QSHADER_HLSL)
+    // It flips the SOURCE lookup, never the target row order, which is what
+    // lets the luma/chroma split sit anywhere rather than at the midpoint. The
+    // source row is addressed from the target row, not interpolated: only
+    // Vulkan holds the source top row first (RowOrder.hpp).
+    #if defined(QSHADER_SPIRV)
       return tc;
     #else
       return vec2(tc.x, 1.0 - tc.y);
+    #endif
+    }
+
+    // 0 at the first row of the readback.
+    float target_y(float y) {
+    #if defined(QSHADER_MSL) || defined(QSHADER_HLSL)
+      return 1.0 - y;
+    #else
+      return y;
     #endif
     }
 
@@ -171,7 +178,7 @@ struct Yuv420PackedEncoder : GPUVideoEncoder
       ivec2 sz = textureSize(src_tex, 0);
       int outRows = sz.y + (sz.y >> 1);
 
-      int outRow = int(floor(v_texcoord.y * float(outRows)));
+      int outRow = int(floor(target_y(v_texcoord.y) * float(outRows)));
       int t      = int(floor(v_texcoord.x * float(sz.x / BPT)));
       int b0     = t * BPT;
 

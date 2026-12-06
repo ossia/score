@@ -71,4 +71,9 @@ TEST_CASE("An SDL engine that cannot open its device does not leak SDL", "[audio
   CHECK(SDL_WasInit(SDL_INIT_AUDIO) == 0);
   unsetenv("SDL_DISKAUDIOFILE");
 }
+#else
+TEST_CASE("The SDL audio engine needs an SDL built with audio", "[audio][sdl]")
+{
+  SKIP("this SDL has no audio subsystem (SDL_AUDIO_DISABLED)");
+}
 #endif

@@ -25,6 +25,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/OnlyProtocols.hpp>
 
 #include <chrono>
 #include <thread>
@@ -194,6 +195,10 @@ TEST_CASE(
     registerProbe<ProbeAFactory>(ctx);
     registerProbe<ProbeBFactory>(ctx);
     REQUIRE(score::test::new_document(ctx) != nullptr);
+    const score::test::OnlyProtocols probes{
+        ctx,
+        {ProbeAFactory::static_concreteKey().impl(),
+         ProbeBFactory::static_concreteKey().impl()}};
 
     QQmlEngine engine;
     // A context property makes `deviceType: wantedProtocol` an expression
@@ -253,9 +258,9 @@ TEST_CASE(
           instantiate(engine, "UI.DeviceEnumerator { enumerate: true }")};
       CHECK(g_enumeratedA == 1);
       CHECK(g_enumeratedB == 1);
-      const auto names = enumeratedNames(root.get());
-      CHECK(names.split('|').contains(QStringLiteral("Probe A 1")));
-      CHECK(names.split('|').contains(QStringLiteral("Probe B 1")));
+      auto names = enumeratedNames(root.get()).split('|');
+      names.sort();
+      CHECK(names == QStringList{"Probe A 1", "Probe B 1"});
     }
 
     {
@@ -279,6 +284,10 @@ TEST_CASE(
     registerProbe<ProbeAFactory>(ctx);
     registerProbe<SlowProbeFactory>(ctx);
     REQUIRE(score::test::new_document(ctx) != nullptr);
+    const score::test::OnlyProtocols probes{
+        ctx,
+        {ProbeAFactory::static_concreteKey().impl(),
+         SlowProbeFactory::static_concreteKey().impl()}};
 
     QQmlEngine engine;
 

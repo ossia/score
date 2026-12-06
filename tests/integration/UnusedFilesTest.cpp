@@ -11,6 +11,7 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Project.hpp>
+#include <score_test/SoundFiles.hpp>
 
 #include <Process/MediaTrim.hpp>
 #include <Process/ProjectConsolidation.hpp>
@@ -388,7 +389,7 @@ TEST_CASE("The reasons to hesitate are spelled out", "[integration][unused]")
 
     // A reference score cannot resolve is a reference whose file it cannot
     // recognise either -- the orphan might be exactly what it wants.
-    REQUIRE(QFile::remove(project + "/Audio/gone.wav"));
+    REQUIRE(remove_played_file(*doc, project + "/Audio/gone.wav"));
 
     const auto scan = Process::analyzeUnusedFiles(doc->context(), {});
     const auto warnings = Process::unusedFilesWarnings(doc->context(), scan);

@@ -392,6 +392,8 @@ TEST_CASE("CSF point4D resource reads its DEFAULT and an injected vec4", "[gfx][
   const IsfResult d = control_render_csf(backend, corpus("csf-control-point4d.cs"), {});
   if(d.skipped)
     SKIP(d.backend + ": " + d.skip_reason);
+  if(const char* why = compute_shader_skip_reason(backend))
+    SKIP(why);
   check_halves(d, k_p4_default_left, k_p4_default_right);
 
   const IsfResult r

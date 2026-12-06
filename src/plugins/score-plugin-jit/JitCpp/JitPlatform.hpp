@@ -228,13 +228,17 @@ static inline std::string locateOrcRuntime()
   const QStringList roots{base,           parent,
                           parent + "/llvm", parent + "/llvm-libs",
                           base + "/llvm",   base + "/llvm-libs"};
-  const QString arch = QString::fromStdString(
-      llvm::Triple::getArchTypeName(llvm::Triple{llvm::sys::getProcessTriple()}.getArch())
-          .str());
+  const llvm::Triple host{llvm::sys::getProcessTriple()};
+  const QString arch
+      = QString::fromStdString(llvm::Triple::getArchTypeName(host.getArch()).str());
+  QStringList preferred;
+  if(host.isOSBinFormatCOFF())
+    preferred.push_back("/windows/liborc_rt-" + arch + ".a");
+  preferred.push_back("/" + arch + "-");
+  preferred.push_back("-" + arch + ".a");
   return findClangRuntimeArchive(
              roots, LLVM_VERSION_MAJOR, QStringLiteral(SCORE_LLVM_VERSION),
-             QStringLiteral("liborc_rt*.a"),
-             {"/" + arch + "-", "-" + arch + ".a"})
+             QStringLiteral("liborc_rt*.a"), preferred)
       .toStdString();
 }
 

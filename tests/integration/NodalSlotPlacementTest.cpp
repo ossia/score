@@ -323,12 +323,38 @@ TEST_CASE("The hand cursor shows over a port only, in the document's view", "[in
 #include <score/graphics/TextItem.hpp>
 
 #include <QDrag>
+#include <QEventLoop>
 #include <QTimer>
+
+namespace
+{
+//! Runs events until endPortDrag(), in place of the platform's drag loop.
+QEventLoop* g_portDragLoop{};
+void endPortDrag()
+{
+  if(g_portDragLoop)
+    g_portDragLoop->quit();
+}
+struct ScopedPortDragLoop
+{
+  ScopedPortDragLoop()
+  {
+    Dataflow::setPortDragLoop([](QDrag&) {
+      QEventLoop loop;
+      g_portDragLoop = &loop;
+      loop.exec();
+      g_portDragLoop = nullptr;
+    });
+  }
+  ~ScopedPortDragLoop() { Dataflow::setPortDragLoop(nullptr); }
+};
+}
 
 // A cable can be dragged from a port's name too, not only from its circle.
 TEST_CASE("Dragging a port's label starts a cable from the port", "[integration][nodal][gui][cable]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    ScopedPortDragLoop dragLoop;
     auto doc = score::test::new_document(app);
     REQUIRE(doc);
     auto& itv = newInterval(*doc);
@@ -363,7 +389,7 @@ TEST_CASE("Dragging a port's label starts a cable from the port", "[integration]
     Dataflow::PortItem* dragged{};
     QTimer::singleShot(50, [&] {
       dragged = Dataflow::PortItem::clickedPort;
-      QDrag::cancel();
+      endPortDrag();
     });
 
     QMouseEvent press{

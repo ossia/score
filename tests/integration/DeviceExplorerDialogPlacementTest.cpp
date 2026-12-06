@@ -103,7 +103,12 @@ TEST_CASE(
       // The device's dialog is modal (exec()): look at it from inside.
       QRect seen;
       bool found = false;
-      QTimer::singleShot(0, [&] {
+      QTimer poll;
+      poll.setInterval(10);
+      QObject::connect(&poll, &QTimer::timeout, [&] {
+        if(!openDialog())
+          return;
+        poll.stop();
         settle(20);
         if(auto* d = openDialog())
         {
@@ -112,7 +117,9 @@ TEST_CASE(
           d->reject();
         }
       });
+      poll.start();
       edit->trigger();
+      poll.stop();
       if(!found)
       {
         settle(20);

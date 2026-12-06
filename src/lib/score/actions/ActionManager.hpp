@@ -4,6 +4,7 @@
 
 namespace score
 {
+class Document;
 template <typename T1, typename T2>
 using enable_if_base_of = std::enable_if<std::is_base_of<T1, T2>::value, void*>;
 
@@ -109,5 +110,6 @@ private:
 
   QMetaObject::Connection focusConnection;
   QMetaObject::Connection selectionConnection;
+  score::Document* m_document{};
 };
 }

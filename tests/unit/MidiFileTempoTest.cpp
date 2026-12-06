@@ -351,7 +351,7 @@ TEST_CASE("A MIDI file from a file browser is not looped; a looper's take loops 
       std::sort(res.begin(), res.end());
       return res;
     };
-    auto near = [](const std::vector<double>& a, const std::vector<double>& b) {
+    auto nearby = [](const std::vector<double>& a, const std::vector<double>& b) {
       if(a.size() != b.size())
         return false;
       for(std::size_t i = 0; i < a.size(); i++)
@@ -370,7 +370,7 @@ TEST_CASE("A MIDI file from a file browser is not looped; a looper's take loops 
         REQUIRE(midi);
         CHECK(!midi->loops());
         CHECK(midi->duration().msec() == Approx(in_long_box ? 10000. : 4000.).margin(1.));
-        CHECK(near(starts_ms(*midi), expected));
+        CHECK(nearby(starts_ms(*midi), expected));
       }
       {
         INFO("a take");
@@ -379,7 +379,7 @@ TEST_CASE("A MIDI file from a file browser is not looped; a looper's take loops 
         CHECK(midi->loops());
         CHECK(midi->loopDuration().msec() == Approx(4000.).margin(1.));
         CHECK(midi->duration().msec() == Approx(in_long_box ? 10000. : 4000.).margin(1.));
-        CHECK(near(starts_ms(*midi), expected));
+        CHECK(nearby(starts_ms(*midi), expected));
       }
     }
   });

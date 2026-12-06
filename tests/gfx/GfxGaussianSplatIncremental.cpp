@@ -135,6 +135,8 @@ TEST_CASE(
   });
   if(s.skipped)
     SKIP("backend unavailable");
+  if(const char* why = compute_shader_skip_reason(api))
+    SKIP(why);
   INFO("error=" << s.error);
   REQUIRE(s.error.empty());
 

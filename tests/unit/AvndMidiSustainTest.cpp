@@ -318,15 +318,12 @@ TEST_CASE("Midi sustain: random playing never leaves a note behind", "[avnd][mid
           case 0:
           case 1:
             in.push_back(on(ch, p, pick(1, 127), ts));
-            held[{ch, p}] = true;
             break;
           case 2:
             in.push_back(off(ch, p, ts));
-            held[{ch, p}] = false;
             break;
           case 3:
             in.push_back(on(ch, p, 0, ts));
-            held[{ch, p}] = false;
             break;
           case 4:
             in.push_back(pedal(ch, pick(0, 1), ts));
@@ -338,6 +335,13 @@ TEST_CASE("Midi sustain: random playing never leaves a note behind", "[avnd][mid
         }
       }
       std::sort(in.begin(), in.end(), [](auto& a, auto& b) { return a.timestamp < b.timestamp; });
+      for(auto& m : in)
+      {
+        if(mtk::is_note_on(m))
+          held[{m.get_channel(), m.bytes[1]}] = true;
+        else if(mtk::is_note_off(m))
+          held[{m.get_channel(), m.bytes[1]}] = false;
+      }
       switch(pick(0, 20))
       {
         case 0: r.node.inputs.mode.value = Sustain::Mode(pick(0, 3)); break;

@@ -61,6 +61,7 @@
 #include <score_test/Document.hpp>
 #include <score_test/Keyboard.hpp>
 #include <score_test/Mouse.hpp>
+#include <score_test/Platform.hpp>
 
 #include <cmath>
 
@@ -1266,6 +1267,8 @@ TEST_CASE(
   // The menu runs from the tab button's event handler; the move deletes
   // that button, which must wait until the handler is done with it.
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     DefaultsGuard guard;
     setDefault(UIPlacementSettings::scriptEditorPreviewKey, "None");
     setDefault(UIPlacementSettings::scriptEditorKey, "Side panel");

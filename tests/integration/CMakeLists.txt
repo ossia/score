@@ -1941,6 +1941,15 @@ score_add_test(test_integration_process_move_drop_gui
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_midi)
 
+if(TARGET score_plugin_automation AND TARGET score_plugin_gfx)
+  # Layer views with drops of their own: what they accept, what they leave.
+  score_add_test(test_integration_layer_view_drop
+    SOURCES LayerViewDropTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process score_plugin_midi
+            score_plugin_automation score_plugin_gfx)
+endif()
+
 score_add_test(test_integration_process_paste_duration
     SOURCES ProcessPasteDurationTest.cpp
     GUI
@@ -1991,8 +2000,9 @@ endif()
 # Score.enumerateDevices(protocols): only the protocols asked for are asked for
 # their enumerators. Registers two probe protocols of its own and counts the
 # getEnumerators() calls, so the skip is checked directly rather than inferred
-# from the results. Deliberately built with only the device plug-ins, so that
-# the no-argument case cannot reach a camera or an NDI discovery.
+# from the results. A static build links every plug-in, so the test leaves only
+# its probes in the protocol list while it runs: the no-argument case cannot
+# reach a camera or an NDI discovery.
 score_add_test(test_integration_js_enumerate_protocols
   SOURCES JsEnumerateProtocolsTest.cpp
   GUI
@@ -2264,6 +2274,14 @@ if(TARGET score_test_x11ui_lv2)
     score_test_gain_lv2 score_test_x11ui_lv2)
   target_compile_definitions(test_integration_lv2_editor_window PRIVATE
     SCORE_TEST_LV2_BUNDLE="${SCORE_ROOT_BINARY_DIR}/tests/lv2/score-test-gain.lv2")
+  if(TARGET Suil)
+    get_target_property(_suil_imported Suil IMPORTED)
+    if(NOT _suil_imported)
+      set_property(TEST test_integration_lv2_editor_window APPEND PROPERTY
+        ENVIRONMENT_MODIFICATION
+          "LD_LIBRARY_PATH=path_list_prepend:$<TARGET_FILE_DIR:Suil>")
+    endif()
+  endif()
 endif()
 
 # A VST3 plug-in added, edited and removed while the document plays.
@@ -2452,8 +2470,10 @@ if(TARGET score AND UNIX AND NOT APPLE AND NOT EMSCRIPTEN
   # A versioned malloc / operator new (named version script) is not what the
   # shared libraries' versioned references bind to: under ASan every
   # allocation made in a library is then freed by the sanitizer.
-  add_test(NAME test_app_allocator_symbols_unversioned
-    COMMAND sh -c "n=$(nm -D --defined-only --with-symbol-versions \"$1\" | grep -cE ' (malloc|calloc|realloc|free|_Znwm|_Znam|_ZdlPv|_ZdlPvm|_ZdaPv)@'); echo \"versioned allocator symbols: $n\"; test \"$n\" -eq 0" _ $<TARGET_FILE:score>)
+  if(NOT SCORE_LINKER_SCRIPT AND NOT CMAKE_EXE_LINKER_FLAGS MATCHES "version-script")
+    add_test(NAME test_app_allocator_symbols_unversioned
+      COMMAND sh -c "n=$(nm -D --defined-only --with-symbol-versions \"$1\" | grep -cE ' (malloc|calloc|realloc|free|_Znwm|_Znam|_ZdlPv|_ZdlPvm|_ZdaPv)@'); echo \"versioned allocator symbols: $n\"; test \"$n\" -eq 0" _ $<TARGET_FILE:score>)
+  endif()
 endif()
 
 # Neither liblsl's C API nor its bundled Asio / pugixml / loguru (renamed lsl_asio / lsl_pugi / lsl_loguru) leave the app.

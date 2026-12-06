@@ -7,6 +7,7 @@
 
 #include <core/document/Document.hpp>
 #include <core/document/DocumentView.hpp>
+#include <QPointer>
 #include <QWidget>
 
 namespace score
@@ -49,6 +50,7 @@ void ActionManager::reset(score::Document* doc)
   // Cleanup
   QObject::disconnect(focusConnection);
   QObject::disconnect(selectionConnection);
+  m_document = doc;
 
   MaybeDocument mdoc{};
   if(doc)
@@ -61,7 +63,11 @@ void ActionManager::reset(score::Document* doc)
     });
     selectionConnection = con(
         doc->selectionStack(), &SelectionStack::currentSelectionChanged, this,
-        [this, mdoc] { this->selectionChanged(mdoc); }, Qt::QueuedConnection);
+        [this, d = QPointer<score::Document>{doc}] {
+          if(d && d == m_document)
+            this->selectionChanged(&d->context());
+        },
+        Qt::QueuedConnection);
   }
 
   // Reset all the actions

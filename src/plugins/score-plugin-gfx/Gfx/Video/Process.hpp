@@ -122,6 +122,9 @@ public:
       const score::DocumentContext& ctx) const noexcept override;
 };
 
+//! Whether a drag carries what Presenter::on_drop reads: a video file first.
+bool acceptsDrop(const QMimeData& mime) noexcept;
+
 }
 
 PROPERTY_COMMAND_T(Gfx, ChangeVideo, Video::Model::p_path, "Change video")

@@ -220,6 +220,7 @@ private:
   bool sceneEvent(QEvent* event) override;
   bool sceneEventFilter(QGraphicsItem* watched, QEvent* event) override;
   QVariant itemChange(GraphicsItemChange change, const QVariant& value) override;
+  void dragEnterEvent(QGraphicsSceneDragDropEvent* event) override;
   void dropEvent(QGraphicsSceneDragDropEvent* event) override;
 
   void paintAt(QPointF pos);

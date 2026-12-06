@@ -7,6 +7,7 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Project.hpp>
+#include <score_test/SoundFiles.hpp>
 
 #include <Process/ProjectArchive.hpp>
 #include <Process/ProjectConsolidation.hpp>
@@ -112,7 +113,7 @@ TEST_CASE("Media that could not be found is not in the archive", "[integration][
     REQUIRE(add_process(*doc, sound_process_uuid, media + "/present.wav") != nullptr);
     REQUIRE(add_process(*doc, sound_process_uuid, media + "/gone.wav") != nullptr);
 
-    REQUIRE(QFile::remove(media + "/gone.wav"));
+    REQUIRE(remove_played_file(*doc, media + "/gone.wav"));
 
     const auto report = Process::consolidateProjectFiles(doc->context(), {});
     REQUIRE(report.count(Process::FileAction::Missing) == 1);

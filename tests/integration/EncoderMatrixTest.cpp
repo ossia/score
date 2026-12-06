@@ -1,7 +1,7 @@
 // GPU video encoder matrix test. Instantiates every encoder in
-// Gfx/Graph/encoders on a real QRhi backend (SCORE_TEST_API=opengl|vulkan,
-// default OpenGL) and checks the readback bytes against hand-computed
-// expectations:
+// Gfx/Graph/encoders on a real QRhi backend
+// (SCORE_TEST_API=opengl|vulkan|metal|d3d11|d3d12, default OpenGL) and checks
+// the readback bytes against hand-computed expectations:
 //   - UYVY / YUY2 packed byte order (U,Y0,V,Y1 vs Y0,U,Y1,V)
 //   - BGRA swizzles including ARGB
 //   - every PackedRGBEncoder factory (rgb24/bgr24/rgb10/r210be/dpx10be/
@@ -22,11 +22,11 @@
 // 8-bit: Y_red=54, U_red=98, V_red=255, chroma at 0.5 = 127|128.
 // 10-bit: Y_red=217, U_red=394, V_red=1023, chroma at 0.5 = 511|512.
 //
-// The encoders' flip_y converts the render graph's Y-up content to video
-// top-down order, and a texture uploaded through QRhi goes through the same
-// flip, so readback row r is uploaded row (H-1-r) on OpenGL and Vulkan alike.
+// The encoders take a texture in the row order nodes publish (RowOrder.hpp)
+// and hand its top row over first on every backend.
 
 #include <Gfx/Graph/RenderState.hpp>
+#include <Gfx/Graph/RowOrder.hpp>
 #include <Gfx/Graph/encoders/BGRA.hpp>
 #include <Gfx/Graph/encoders/BGRACompute.hpp>
 #include <Gfx/Graph/encoders/I420.hpp>
@@ -42,6 +42,8 @@
 #include <Gfx/Graph/encoders/YUVPlanar.hpp>
 #include <Gfx/Graph/encoders/YUY2.hpp>
 
+#include <score/gfx/OpenGL.hpp>
+
 #include <core/application/MinimalApplication.hpp>
 
 #include <QGuiApplication>
@@ -50,6 +52,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -78,6 +81,7 @@ void ensureApp()
     static int argc = 1;
     static char arg0[] = "EncoderMatrixTest";
     static char* argv[] = {arg0, nullptr};
+    score::setupDefaultOpenGLFormat();
     new score::MinimalGUIApplication(argc, argv, /*show=*/false);
   }
 }
@@ -96,9 +100,11 @@ RenderState* renderState()
     tried = true;
     ensureApp();
     const QByteArray apiEnv = qgetenv("SCORE_TEST_API").toLower();
-    const GraphicsApi api = (apiEnv == "vulkan" || apiEnv == "vk")
-                                ? GraphicsApi::Vulkan
-                                : GraphicsApi::OpenGL;
+    const GraphicsApi api = (apiEnv == "vulkan" || apiEnv == "vk") ? GraphicsApi::Vulkan
+                            : apiEnv == "metal"                    ? GraphicsApi::Metal
+                            : apiEnv == "d3d11"                    ? GraphicsApi::D3D11
+                            : apiEnv == "d3d12"                    ? GraphicsApi::D3D12
+                                                                   : GraphicsApi::OpenGL;
     auto st = createRenderState(api, QSize(64, 64), nullptr);
     if(st && st->rhi && st->api != GraphicsApi::Null)
       stateHolder() = st;
@@ -196,6 +202,22 @@ std::vector<uint8_t> rowPattern(int w, const std::vector<Rgba>& rows)
       p[3] = rows[y].a;
     }
   return px;
+}
+
+// A top-row-first picture in the row order of a texture a node publishes.
+std::vector<uint8_t> published(QRhi& rhi, const std::vector<uint8_t>& px, int h)
+{
+  const QByteArray out = bytesInPublishedRowOrder(
+      rhi, QByteArray(reinterpret_cast<const char*>(px.data()), int(px.size())), h);
+  return std::vector<uint8_t>(out.begin(), out.end());
+}
+
+// Upper half `top`, lower half `bottom`, top row first.
+std::vector<uint8_t> upperLower(int w, int h, Rgba top, Rgba bottom)
+{
+  std::vector<Rgba> rows(h, bottom);
+  std::fill(rows.begin(), rows.begin() + h / 2, top);
+  return rowPattern(w, rows);
 }
 
 // <windows.h> defines near/far as empty macros, and -DWIN32_LEAN_AND_MEAN does
@@ -600,14 +622,13 @@ TEST_CASE("BGRAEncoder all four swizzles", "[gfx][encoders][gpu]")
   delete input;
 }
 
-TEST_CASE("BGRAEncoder vertical orientation (uploaded texture)", "[gfx][encoders][gpu]")
+TEST_CASE("BGRAEncoder vertical orientation", "[gfx][encoders][gpu]")
 {
   REQUIRE_GPU_CTX();
   auto& rhi = *ctx.rhi;
   const int W = 4, H = 2;
   auto* input = makeInput(rhi, W, H);
-  // uploaded row 0 = red, row 1 = blue
-  auto px = rowPattern(W, {RED, BLUE});
+  auto px = published(rhi, rowPattern(W, {RED, BLUE}), H);
 
   BGRAEncoder enc(BGRAEncoder::Swizzle::RGBA);
   enc.init(rhi, *ctx.state, input, W, H, score::gfx::colorMatrixOut());
@@ -615,17 +636,154 @@ TEST_CASE("BGRAEncoder vertical orientation (uploaded texture)", "[gfx][encoders
   const auto& rb = enc.readback(0);
   REQUIRE(rb.data.size() == W * H * 4);
   const uint8_t* b = bytes(rb);
-  // The encoder's flip_y converts render-graph GL Y-up content to video
-  // top-down order; an uploaded (top-left-origin) texture therefore comes
-  // out vertically flipped: readback row 0 == uploaded row H-1.
   INFO("readback row0 rgba=" << int(b[0]) << "," << int(b[1]) << "," << int(b[2]));
-  CHECK(b[0] == 0); // row 0 == uploaded row 1 == blue
-  CHECK(b[2] == 255);
+  CHECK(int(b[0]) == 255);
+  CHECK(int(b[2]) == 0);
   const uint8_t* r1 = b + W * 4;
-  CHECK(r1[0] == 255); // row 1 == uploaded row 0 == red
-  CHECK(r1[2] == 0);
+  CHECK(int(r1[0]) == 0);
+  CHECK(int(r1[2]) == 255);
   enc.release();
   delete input;
+}
+
+namespace
+{
+QByteArray head(const QByteArray& d, int rows)
+{
+  return d.left(d.size() / (2 * rows));
+}
+QByteArray tail(const QByteArray& d, int rows)
+{
+  return d.right(d.size() / (2 * rows));
+}
+
+// The start of what an encoder delivers for a red-over-blue picture is what it
+// delivers for a red one, and the end what it delivers for a blue one.
+void checkTopRowFirst(
+    const QByteArray& picture, const QByteArray& red, const QByteArray& blue, int rows)
+{
+  CHECK(picture.size() >= 2 * rows);
+  CHECK(picture.size() == red.size());
+  CHECK(picture.size() == blue.size());
+  CHECK((head(red, rows) != head(blue, rows)));
+  CHECK((tail(red, rows) != tail(blue, rows)));
+  CHECK((head(picture, rows) == head(red, rows)));
+  CHECK((tail(picture, rows) == tail(blue, rows)));
+}
+
+std::vector<QByteArray> encodePlanes(
+    Ctx& ctx, GPUVideoEncoder& enc, int w, int h, const std::vector<uint8_t>& px)
+{
+  auto& rhi = *ctx.rhi;
+  auto* input = makeInput(rhi, w, h);
+  enc.init(rhi, *ctx.state, input, w, h, score::gfx::colorMatrixOut());
+  runFragment(rhi, enc, input, px);
+  std::vector<QByteArray> planes;
+  for(int i = 0; i < enc.planeCount(); i++)
+  {
+    const QByteArray& d = enc.readback(i).data;
+    planes.emplace_back(d.constData(), d.size());
+  }
+  enc.release();
+  delete input;
+  return planes;
+}
+}
+
+TEST_CASE("every encoder hands the top row over first", "[gfx][encoders][gpu]")
+{
+  REQUIRE_GPU_CTX();
+  auto& rhi = *ctx.rhi;
+  using F = Video::VideoPixelFormat;
+  const int W = 48, H = 8;
+
+  struct Case
+  {
+    F format;
+    bool contiguous;
+    const char* name;
+  };
+  const Case cases[] = {
+      {F::UYVY422, false, "UYVY422"},     {F::YUYV422, false, "YUYV422"},
+      {F::V210, false, "V210"},           {F::BGRA8, false, "BGRA8"},
+      {F::RGBA8, false, "RGBA8"},         {F::ARGB8, false, "ARGB8"},
+      {F::ABGR8, false, "ABGR8"},         {F::RGB24, false, "RGB24"},
+      {F::BGR24, false, "BGR24"},         {F::R210, false, "R210"},
+      {F::RGB10, false, "RGB10"},         {F::ARGB10, false, "ARGB10"},
+      {F::DPX10, false, "DPX10"},         {F::DPX10LE, false, "DPX10LE"},
+      {F::RGB12P, false, "RGB12P"},       {F::RGB48, false, "RGB48"},
+      {F::YUV422P10, false, "YUV422P10"}, {F::YUV422P, false, "YUV422P"},
+      {F::YUV420P, false, "YUV420P"},     {F::YUV420P10, false, "YUV420P10"},
+      {F::NV12, false, "NV12"},           {F::P010, false, "P010"},
+      {F::P216, false, "P216"},           {F::P216, true, "P216 framestore"},
+      {F::NV12, true, "NV12 framestore"}, {F::YUV420P, true, "YUV420P framestore"},
+      {F::YVU420P, true, "YVU420P framestore"},
+  };
+
+  const auto picture = published(rhi, upperLower(W, H, RED, BLUE), H);
+  const auto red = solid(W, H, RED);
+  const auto blue = solid(W, H, BLUE);
+
+  for(const auto& c : cases)
+  {
+    auto make = [&] { return makeWireEncoder(c.format, c.contiguous); };
+    REQUIRE(make());
+    const auto p = encodePlanes(ctx, *make(), W, H, picture);
+    const auto r = encodePlanes(ctx, *make(), W, H, red);
+    const auto b = encodePlanes(ctx, *make(), W, H, blue);
+    REQUIRE(!p.empty());
+    REQUIRE(p.size() == r.size());
+    REQUIRE(p.size() == b.size());
+    for(std::size_t plane = 0; plane < p.size(); plane++)
+    {
+      INFO(c.name << " plane " << plane);
+      checkTopRowFirst(p[plane], r[plane], b[plane], H);
+    }
+  }
+}
+
+TEST_CASE("a framestore starts with its luma plane", "[gfx][encoders][gpu]")
+{
+  REQUIRE_GPU_CTX();
+  using F = Video::VideoPixelFormat;
+  const int W = 48, H = 8;
+
+  struct Case
+  {
+    F format;
+    int lumaNum, lumaDen;
+    const char* name;
+  };
+  const Case cases[] = {
+      {F::P216, 1, 2, "P216"},
+      {F::NV12, 2, 3, "NV12"},
+      {F::YUV420P, 2, 3, "YUV420P"},
+      {F::YVU420P, 2, 3, "YVU420P"},
+  };
+
+  // White and black have the same chroma and opposite luma.
+  auto maxDifference = [](const QByteArray& a, const QByteArray& b) {
+    int d = 0;
+    for(qsizetype i = 0; i < a.size(); i++)
+      d = std::max(d, std::abs(int(uint8_t(a[i])) - int(uint8_t(b[i]))));
+    return d;
+  };
+
+  const auto white = solid(W, H, WHITE);
+  const auto black = solid(W, H, BLACK);
+  for(const auto& c : cases)
+  {
+    INFO(c.name);
+    const auto w = encodePlanes(ctx, *makeWireEncoder(c.format, true), W, H, white);
+    const auto k = encodePlanes(ctx, *makeWireEncoder(c.format, true), W, H, black);
+    REQUIRE(w.size() == 1);
+    REQUIRE(k.size() == 1);
+    REQUIRE(w[0].size() == k[0].size());
+    REQUIRE(w[0].size() % c.lumaDen == 0);
+    const qsizetype luma = w[0].size() / c.lumaDen * c.lumaNum;
+    CHECK(maxDifference(w[0].left(4), k[0].left(4)) > 200);
+    CHECK(maxDifference(w[0].mid(luma), k[0].mid(luma)) <= 2);
+  }
 }
 
 // ===========================================================================
@@ -1144,7 +1302,7 @@ TEST_CASE("BGRAComputeEncoder vertical orientation", "[gfx][encoders][gpu][compu
   auto& rhi = *ctx.rhi;
   const int W = 4, H = 2;
   auto* input = makeInput(rhi, W, H);
-  auto px = rowPattern(W, {RED, BLUE});
+  auto px = published(rhi, rowPattern(W, {RED, BLUE}), H);
   auto* out = makeSSBO(rhi, W * H * 4);
   REQUIRE(out);
 
@@ -1153,16 +1311,66 @@ TEST_CASE("BGRAComputeEncoder vertical orientation", "[gfx][encoders][gpu][compu
   auto data = runCompute(rhi, enc, input, px, out, W * H * 4);
   REQUIRE(data.size() == W * H * 4);
   const auto* b = reinterpret_cast<const uint8_t*>(data.constData());
-  // Same flip convention as the fragment encoders: buffer row 0 is the
-  // uploaded row H-1 (blue). Memory order is B,G,R,A.
-  CHECK(b[0] == 255); // B of blue
-  CHECK(b[2] == 0);   // R of blue
+  // Memory order is B,G,R,A.
+  CHECK(int(b[0]) == 0);
+  CHECK(int(b[2]) == 255);
   const uint8_t* r1 = b + W * 4;
-  CHECK(r1[0] == 0);   // B of red
-  CHECK(r1[2] == 255); // R of red
+  CHECK(int(r1[0]) == 255);
+  CHECK(int(r1[2]) == 0);
   enc.release();
   delete out;
   delete input;
+}
+
+TEST_CASE(
+    "every compute encoder hands the top row over first",
+    "[gfx][encoders][gpu][compute]")
+{
+  REQUIRE_GPU_CTX();
+  REQUIRE_COMPUTE();
+  auto& rhi = *ctx.rhi;
+  using F = Video::VideoPixelFormat;
+  const int W = 48, H = 8;
+
+  struct Case
+  {
+    F format;
+    int size;
+    const char* name;
+  };
+  const Case cases[] = {
+      {F::BGRA8, W * H * 4, "BGRA8"},
+      {F::UYVY422, W * H * 2, "UYVY422"},
+      {F::V210, 128 * H, "V210"},
+  };
+
+  const auto picture = published(rhi, upperLower(W, H, RED, BLUE), H);
+  const auto red = solid(W, H, RED);
+  const auto blue = solid(W, H, BLUE);
+
+  for(const auto& c : cases)
+  {
+    auto encode = [&](const std::vector<uint8_t>& px) {
+      auto enc = makeWireComputeEncoder(c.format);
+      REQUIRE(enc);
+      auto* input = makeInput(rhi, W, H);
+      auto* out = makeSSBO(rhi, c.size);
+      REQUIRE(out);
+      REQUIRE(enc->init(
+          rhi, *ctx.state, input, W, H, out, score::gfx::colorMatrixOut()));
+      QByteArray data = runCompute(rhi, *enc, input, px, out, c.size);
+      data.detach();
+      enc->release();
+      delete out;
+      delete input;
+      return data;
+    };
+    const auto p = encode(picture);
+    const auto r = encode(red);
+    const auto b = encode(blue);
+    INFO(c.name);
+    checkTopRowFirst(p, r, b, H);
+  }
 }
 
 TEST_CASE("UYVYComputeEncoder packs Cb,Y0,Cr,Y1 words", "[gfx][encoders][gpu][compute]")

@@ -159,6 +159,10 @@ def worker_env(args, scratch, extra):
             "QT_QPA_PLATFORM": "offscreen",
             "TMPDIR": scratch,
             "XDG_CONFIG_HOME": os.path.join(scratch, "config"),
+            "XDG_DATA_HOME": os.path.join(scratch, "data"),
+            "XDG_CACHE_HOME": os.path.join(scratch, "cache"),
+            "SCORE_CUSTOM_APP_SETTINGS_PATH": os.path.join(scratch, "config"),
+            "SCORE_CUSTOM_APP_LIBRARY_PATH": os.path.join(scratch, "library"),
         }
     )
     if args.display_name:

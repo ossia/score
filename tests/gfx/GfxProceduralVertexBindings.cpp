@@ -141,5 +141,7 @@ void main() { frag = v_col; }
   CHECK(plan.compacted);
   CHECK(plan.mesh_bindings.empty());
   CHECK(plan.slots.empty());
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
   CHECK(created);
 }

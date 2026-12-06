@@ -19,6 +19,8 @@
 #include <QMouseEvent>
 #include <QPointer>
 
+#include <score_test/Platform.hpp>
+
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
@@ -869,8 +871,10 @@ TEST_CASE("ScreenNode cursor, title and position setters", "[gfx][window][screen
   bool blankByDefault{}, unsetAfterTrue{}, blankAfterFalse{};
   QString title;
   QPoint pos;
+  bool positioned{};
 
   run_in_gui_app([&](const score::GUIApplicationContext&) {
+    positioned = score::test::windows_have_positions();
     ScreenRig rig;
     if(!rig.build(api, {192, 144}))
     {
@@ -907,5 +911,6 @@ TEST_CASE("ScreenNode cursor, title and position setters", "[gfx][window][screen
   CHECK(unsetAfterTrue);
   CHECK(blankAfterFalse);
   CHECK(title == QStringLiteral("renamed"));
-  CHECK(pos == QPoint{60, 70});
+  if(positioned)
+    CHECK(pos == QPoint{60, 70});
 }

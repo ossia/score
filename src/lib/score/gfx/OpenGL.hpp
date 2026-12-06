@@ -90,4 +90,9 @@ SCORE_LIB_BASE_EXPORT QShaderVersion qShaderVersion(const QSurfaceFormat& fmt) n
 
 // Unpinned, EGL hands back GLES and score's baked desktop GLSL matches nothing.
 SCORE_LIB_BASE_EXPORT void pinDefaultOpenGLFormat() noexcept;
+
+//! Whether the OpenGL the application gets compiles a vertex shader that
+//! enables GL_OVR_multiview2. Listing the extension is not enough: Mesa lists
+//! it in a desktop context whose GLSL compiler refuses it.
+SCORE_LIB_BASE_EXPORT bool openGLCompilesMultiviewShaders() noexcept;
 }

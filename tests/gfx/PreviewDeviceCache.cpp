@@ -112,12 +112,21 @@ TEST_CASE("Cached previews create one VkDevice for the whole session", "[gfx]")
 #else
   std::vector<PreviewShot> owned, cached;
   int devicesCreated = -1;
+  bool sharedDeviceAvailable = false;
   score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
     // Owned FIRST so it absorbs the cold cost (driver load, shader compile,
     // pipeline cache) instead of handing it to the run we want to look good.
     owned = selectSequentially(score::gfx::SharedDeviceMode::Owned, kShaders);
     cached = selectSequentially(score::gfx::SharedDeviceMode::Cached, kShaders);
     devicesCreated = score::gfx::sharedVulkanDeviceCache().createdDeviceCount();
+    if(auto* inst = score::gfx::staticVulkanInstance(false))
+    {
+      if(auto dev = score::gfx::createSharedVulkanDevice(inst))
+      {
+        sharedDeviceAvailable = true;
+        dev.destroy(inst);
+      }
+    }
   });
 
   REQUIRE(owned.size() == std::size_t(kSelections));
@@ -190,6 +199,14 @@ TEST_CASE("Cached previews create one VkDevice for the whole session", "[gfx]")
   {
     SUCCEED(
         "a preview costs no device pair on this box; nothing to accelerate");
+    return;
+  }
+  if(!sharedDeviceAvailable)
+  {
+    REQUIRE(devicesCreated == 0);
+    SUCCEED(
+        "this GPU has no shared device to cache: both halves take QRhi's own "
+        "device, and what a selection costs is not a device pair");
     return;
   }
   // LIMITATION, not a threshold to tune. Where the device pair is cheap the

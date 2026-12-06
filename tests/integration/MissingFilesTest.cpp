@@ -8,6 +8,7 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Project.hpp>
+#include <score_test/SoundFiles.hpp>
 
 #include <Process/MissingFiles.hpp>
 #include <Process/ProjectConsolidation.hpp>
@@ -51,7 +52,7 @@ TEST_CASE("A document says what it cannot find", "[integration][missingfiles]")
 
     SECTION("a file that went away is reported, with who uses it")
     {
-      REQUIRE(QFile::remove(media + "/kick.wav"));
+      REQUIRE(remove_played_file(*doc, media + "/kick.wav"));
 
       const auto report = Process::scanMissingFiles(doc->context());
       REQUIRE(report.count(Process::FileAction::Missing) == 1);
@@ -132,7 +133,7 @@ TEST_CASE("Relinking finds media that moved", "[integration][missingfiles]")
     // The whole media folder was moved elsewhere, which is what actually
     // happens: a drive is remounted, a share is reorganised.
     write_wav(newMedia + "/Samples/kick.wav", 0.2);
-    REQUIRE(QFile::remove(oldMedia + "/kick.wav"));
+    REQUIRE(remove_played_file(*doc, oldMedia + "/kick.wav"));
 
     const auto missing = Process::scanMissingFiles(doc->context());
     REQUIRE(missing.count(Process::FileAction::Missing) == 1);
@@ -187,7 +188,7 @@ TEST_CASE(
     REQUIRE(b != nullptr);
 
     write_wav(newMedia + "/loop.wav", 0.2);
-    REQUIRE(QFile::remove(oldMedia + "/loop.wav"));
+    REQUIRE(remove_played_file(*doc, oldMedia + "/loop.wav"));
 
     const auto missing = Process::scanMissingFiles(doc->context());
     // Two references, one file.
@@ -225,7 +226,7 @@ TEST_CASE(
     // Someone has already put a copy in the project folder by hand -- which
     // is exactly what a user does before asking score to find it.
     write_wav(project + "/Audio/kick.wav", 0.2);
-    REQUIRE(QFile::remove(media + "/kick.wav"));
+    REQUIRE(remove_played_file(*doc, media + "/kick.wav"));
 
     QHash<QString, QString> chosen;
     chosen.insert(media + "/kick.wav", project + "/Audio/kick.wav");
@@ -253,7 +254,7 @@ TEST_CASE("Relinking to something that is not there fails", "[integration][missi
     auto* sound = qobject_cast<Media::Sound::ProcessModel*>(
         add_process(*doc, sound_process_uuid, media + "/kick.wav"));
     REQUIRE(sound != nullptr);
-    REQUIRE(QFile::remove(media + "/kick.wav"));
+    REQUIRE(remove_played_file(*doc, media + "/kick.wav"));
 
     QHash<QString, QString> chosen;
     chosen.insert(media + "/kick.wav", media + "/not-here-either.wav");

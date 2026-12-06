@@ -59,8 +59,9 @@ QStringList walk(const QString& root)
 
 bool hasSuffix(const QStringList& paths, const QString& suffix)
 {
+  const QString nfc = suffix.normalized(QString::NormalizationForm_C);
   for(const auto& p : paths)
-    if(p.endsWith(suffix))
+    if(p.normalized(QString::NormalizationForm_C).endsWith(nfc))
       return true;
   return false;
 }

@@ -24,13 +24,20 @@
 set -u
 
 . "$(cd "$(dirname "$0")" && pwd)/common/control-ports.sh"
+. "$(cd "$(dirname "$0")" && pwd)/common/hermetic-config.sh"
 
-SCRIPTS="${1:-${SCENE_SCRIPTS_DIR:-$HOME/Documents/ossia/score/packages/csf-examples/csf-testers/tests-scene/scripts}}"
+SCRIPTS="${1:-${SCENE_SCRIPTS_DIR:-${SCORE_PACKAGES_DIR:+$SCORE_PACKAGES_DIR/csf-examples/csf-testers/tests-scene/scripts}}}"
+[ -n "$SCRIPTS" ] || { echo "SKIP: no tests-scene corpus: pass its scripts directory, or set SCENE_SCRIPTS_DIR to it, or SCORE_PACKAGES_DIR to the packages directory that holds csf-examples"; exit 77; }
+[ -d "$SCRIPTS" ] || { echo "SKIP: no scripts directory at $SCRIPTS"; exit 77; }
 BIN="${OSSIA_SCORE:-ossia-score}"
 command -v "$BIN" >/dev/null 2>&1 || BIN="./ossia-score"
 OUT_ROOT="${OUT_ROOT:-/tmp/scene-js-sweep}"
 GRAB_DELAY="${GRAB_DELAY:-6}"     # seconds to let the graph build + render before grabbing
 BLANK_MEAN="${BLANK_MEAN:-0.002}" # pixel mean at/below which a PNG counts as blank
+
+CFG="$OUT_ROOT/config-home"
+write_score_config "$CFG" "" "${SCORE_LIBRARY_ROOT:-$(cd "$SCRIPTS/../../../../.." && pwd)}" \
+  || { echo "cannot write $CFG/ossia/score.conf"; exit 4; }
 
 mapfile -t SCRIPTS_LIST < <(find "$SCRIPTS" -maxdepth 1 -type f -name 'build-*.js' | sort)
 echo "Rendering ${#SCRIPTS_LIST[@]} JS pipelines from $SCRIPTS via $BIN"
@@ -60,7 +67,7 @@ run_one() { # js_path out_png
     # `-u DISPLAY` first: with DISPLAY=:0 in scope, offscreen-EGL + llvmpipe
     # negotiates a GL 2.0 context (too old for the RHI → everything fails); the
     # nvidia backend re-sets DISPLAY via BACKEND_ENV for its xcb/GLX context.
-    env -u DISPLAY SCORE_AUDIO_BACKEND=dummy SCORE_DISABLE_AUDIOPLUGINS=1 \
+    env -u DISPLAY XDG_CONFIG_HOME="$CFG" SCORE_AUDIO_BACKEND=dummy SCORE_DISABLE_AUDIOPLUGINS=1 \
         SCORE_FORCE_OFFSCREEN_WINDOW=Window \
         SCORE_LOCAL_OSC_PORT="$OSC" SCORE_LOCAL_WS_PORT="$WS" \
         "${BACKEND_ENV[@]}" \
