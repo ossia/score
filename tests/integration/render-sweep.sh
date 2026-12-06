@@ -21,6 +21,13 @@ DISP="${DISPLAY:-:0}"
 command -v xdpyinfo >/dev/null 2>&1 && ! xdpyinfo -display "$DISP" >/dev/null 2>&1 \
   && { echo "SKIP: no X display at $DISP"; exit 77; }
 
+. "$(cd "$(dirname "$0")" && pwd)/common/hermetic-config.sh"
+CFG="$(mktemp -d "${TMPDIR:-/tmp}/render-sweep.XXXXXX")" || exit 4
+trap 'rm -rf "$CFG"' EXIT
+write_score_config "$CFG" || { echo "cannot write $CFG/ossia/score.conf"; exit 4; }
+export XDG_CONFIG_HOME="$CFG" SCORE_CUSTOM_APP_SETTINGS_PATH="$CFG" \
+       SCORE_CUSTOM_APP_LIBRARY_PATH="$CFG/library"
+
 if command -v timeout >/dev/null 2>&1; then
   with_timeout() { timeout "$@"; }
 elif command -v gtimeout >/dev/null 2>&1; then
