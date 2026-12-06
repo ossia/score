@@ -43,7 +43,7 @@ function inl(i) { return Score.inlet(g_text, i); }
 // overrides one dimension, so every case is self-contained (order-safe).
 function applyBase() {
   Score.setValue(inl(0), "OSSIA score text");
-  Score.setValue(inl(1), "DejaVu Sans Mono");
+  Score.setValue(inl(1), "IBM Plex Mono");
   Score.setValue(inl(2), 48.0);
   Score.setValue(inl(3), 1.0);
   Score.setValue(inl(4), [0.0, 0.0]);
@@ -66,7 +66,7 @@ var CASES = {
   "base-again": function() { applyBase(); }, // recovery + in-run determinism
   "size-small": function() { applyBase(); Score.setValue(inl(2), 24.0); },
   "size-large": function() { applyBase(); Score.setValue(inl(2), 96.0); },
-  "font-sans":  function() { applyBase(); Score.setValue(inl(1), "Noto Sans"); },
+  "font-sans":  function() { applyBase(); Score.setValue(inl(1), "IBM Plex Sans"); },
   "color-red":  function() { applyBase(); Score.setValue(inl(7), [1.0, 0.0, 0.0, 1.0]); },
   "pos-left":   function() { applyBase(); Score.setValue(inl(4), [-0.5, 0.0]); },
   "pos-right":  function() { applyBase(); Score.setValue(inl(4), [0.5, 0.0]); },
