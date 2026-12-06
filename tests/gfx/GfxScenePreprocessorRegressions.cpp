@@ -451,6 +451,8 @@ TEST_CASE(
   });
   if(r.skipped)
     SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
   REQUIRE(r.err.empty());
   REQUIRE(r.img.valid());
   const auto c = r.img.center();
@@ -644,6 +646,8 @@ TEST_CASE(
   });
   if(r.skipped)
     SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
   REQUIRE(r.err.empty());
   REQUIRE(r.img.valid());
   const auto left = r.img.at(kSize / 4, kSize / 2);
@@ -747,6 +751,8 @@ TEST_CASE(
   const Result blended = render(blendFs);
   if(blended.skipped)
     SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
   REQUIRE(blended.err.empty());
   REQUIRE(blended.img.valid());
   {

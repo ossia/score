@@ -1434,6 +1434,8 @@ TEST_CASE(
   const auto r = run_static_phases(api, kFsWrapTable, {m}, {m});
   if(r.skipped)
     SKIP(r.backend + ": " + r.skip_reason);
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
 
   INFO("backend=" << r.backend << " error=" << r.error);
   REQUIRE(r.error.empty());
