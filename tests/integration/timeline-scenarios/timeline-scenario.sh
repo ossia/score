@@ -19,6 +19,7 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRCROOT="$(cd "$HERE/../../.." && pwd)"  # tests/integration/timeline-scenarios -> repo root
 . "$HERE/../common/control-ports.sh"
+. "$HERE/../common/hermetic-config.sh"
 BIN="${OSSIA_SCORE:-$SRCROOT/build-sanitizers/ossia-score}"
 OUT="${OUT:-/tmp/timeline-scenarios}"
 RAMP_MS=10000
@@ -38,24 +39,11 @@ command -v convert >/dev/null || { echo "SKIP: ImageMagick not found"; exit 77; 
 [ -x "$BIN" ]                 || { echo "SKIP: $BIN not built";        exit 77; }
 
 mkdir -p "$OUT"
-rm -f "$OUT"/ramp-init.score "$OUT"/ramp-*.png "$OUT"/ramp.log "$OUT"/ramp.rc \
-      "${XDG_CONFIG_HOME:-$HOME/.config}/ossia/failsafe.bit"
+rm -f "$OUT"/ramp-init.score "$OUT"/ramp-*.png "$OUT"/ramp.log "$OUT"/ramp.rc
 
-# Hermetic config home, GraphicsApi pinned to OpenGL (user conf may say Vulkan).
-CFG="$OUT/config-home"; mkdir -p "$CFG/ossia"
-python3 - "${XDG_CONFIG_HOME:-$HOME/.config}/ossia/score.conf" "$CFG/ossia/score.conf" <<'EOF'
-import re, sys, pathlib
-src, dst = sys.argv[1], sys.argv[2]
-try: text = pathlib.Path(src).read_text()
-except OSError: text = ""
-if "[score_plugin_gfx]" not in text:
-    text += "\n[score_plugin_gfx]\nGraphicsApi=OpenGL\n"
-elif re.search(r"^GraphicsApi=.*$", text, re.M):
-    text = re.sub(r"^GraphicsApi=.*$", "GraphicsApi=OpenGL", text, flags=re.M)
-else:
-    text = text.replace("[score_plugin_gfx]", "[score_plugin_gfx]\nGraphicsApi=OpenGL")
-pathlib.Path(dst).write_text(text)
-EOF
+# Hermetic config home, GraphicsApi pinned to OpenGL.
+CFG="$OUT/config-home"
+write_score_config "$CFG" OpenGL || { echo "cannot write $CFG/ossia/score.conf"; exit 4; }
 
 send() { oscsend 127.0.0.1 "$OSC" "$@" 2>/dev/null; }
 if [ -z "${DISPLAY:-}" ]; then

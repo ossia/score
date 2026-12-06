@@ -16,28 +16,30 @@
 #   FAIL      score exited nonzero, or was killed by the guard
 set -uo pipefail
 
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SRCROOT="$(cd "$HERE/../../.." && pwd)"
+. "$HERE/../common/hermetic-config.sh"
 SCORE="${OSSIA_SCORE:-}"
 OUT="${SWEEP_OUT:-/tmp/score-sweep}"
 FRAME=30
 FILTER='*'
 SCRIPTS="<LIBRARY>:/packages/csf-examples/csf-testers/tests-scene/scripts"
 
-# Resolve the tests-scene corpus without assuming one machine's layout: an
-# explicit variable wins, then a sibling checkout of the csf-examples package
-# next to the repo, then the historical path under $HOME. Every caller SKIPs
-# when none of them exists, so a machine without the package is not a failure.
+# Resolve the tests-scene corpus: an explicit variable wins, then a checkout of
+# the csf-examples package next to or inside the repo, then SCORE_PACKAGES_DIR.
+# Never the library of whoever runs this: nothing is printed when none of them
+# exists, and every caller SKIPs then.
 _resolve_scene_scripts() {
   local root="$1" tail="$2" c
   for c in "$root/../csf-examples/$tail" \
            "$root/packages/csf-examples/$tail" \
-           "${SCORE_PACKAGES_DIR:-}/csf-examples/$tail" \
-           "$HOME/Documents/ossia/score/packages/csf-examples/$tail"; do
+           "${SCORE_PACKAGES_DIR:+$SCORE_PACKAGES_DIR/csf-examples/$tail}"; do
     [ -n "$c" ] && [ -d "$c" ] && { printf '%s' "$c"; return 0; }
   done
-  printf '%s' "$HOME/Documents/ossia/score/packages/csf-examples/$tail"
+  return 1
 }
 
-SCRIPTS_DIR="${SWEEP_SCRIPTS_DIR:-$(_resolve_scene_scripts "$HERE" "csf-testers/tests-scene/scripts")}"
+SCRIPTS_DIR="${SWEEP_SCRIPTS_DIR:-$(_resolve_scene_scripts "$SRCROOT" "csf-testers/tests-scene/scripts")}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -51,9 +53,13 @@ done
 
 [ -n "$SCORE" ] || { echo "FATAL: set OSSIA_SCORE or pass --score"; exit 2; }
 [ -x "$SCORE" ] || { echo "FATAL: not executable: $SCORE"; exit 2; }
+[ -n "$SCRIPTS_DIR" ] || { echo "FATAL: no tests-scene corpus: set SWEEP_SCRIPTS_DIR to its scripts directory, or SCORE_PACKAGES_DIR to the packages directory that holds csf-examples"; exit 2; }
 [ -d "$SCRIPTS_DIR" ] || { echo "FATAL: no scripts at $SCRIPTS_DIR"; exit 2; }
 
 mkdir -p "$OUT/logs"
+CFG="$OUT/config-home"
+write_score_config "$CFG" "" "${SCORE_LIBRARY_ROOT:-$(cd "$SCRIPTS_DIR/../../../../.." && pwd)}" \
+  || { echo "FATAL: cannot write $CFG/ossia/score.conf"; exit 2; }
 : > "$OUT/results.tsv"
 
 colours() {
@@ -86,7 +92,7 @@ Qt.exit(0);
 JS
 
   t0=$(date +%s%N)
-  SCORE_FORCE_OFFSCREEN_WINDOW=Window \
+  XDG_CONFIG_HOME="$CFG" SCORE_FORCE_OFFSCREEN_WINDOW=Window \
   SCORE_AUDIO_BACKEND=dummy SCORE_DISABLE_AUDIOPLUGINS=1 DISPLAY="${DISPLAY:-:0}" \
     timeout 90 "$SCORE" --no-gui --no-restore --script "$OUT/run.js" --wait 0 --autoplay \
     > "$log" 2>&1

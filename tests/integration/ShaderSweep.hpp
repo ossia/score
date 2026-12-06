@@ -102,6 +102,8 @@ struct MessageCapture
   ~MessageCapture() { g_capturing = false; }
 };
 
+//! SCORE_SHADER_LIBRARY_DIR, or the library of the test's own profile: never
+//! the library of whoever runs the test.
 QString libraryRoot(const score::ApplicationContext& ctx)
 {
   if(auto env = qEnvironmentVariable("SCORE_SHADER_LIBRARY_DIR"); !env.isEmpty())
@@ -109,20 +111,17 @@ QString libraryRoot(const score::ApplicationContext& ctx)
 #if defined(SCORE_SHADER_SWEEP_WASM_LIBRARY)
   return QStringLiteral(SCORE_SHADER_SWEEP_WASM_LIBRARY);
 #else
-  // The settings first, then the installed library. A test process runs under
-  // its own application name, so its default library path points at a
-  // "score-test" directory nobody ever installs anything into -- ask the
-  // setting, and if what it names is not there, look where score itself keeps
-  // the library. Same two-step as JsPresetsTest's find_presets_root.
-  const QStringList candidates{
-      ctx.settings<Library::Settings::Model>().getDefaultLibraryPath(),
-      QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)
-          + "/ossia/score/packages/default"};
-  for(const auto& c : candidates)
-    if(QFileInfo{c}.isDir())
-      return c;
-  return candidates.front();
+  return ctx.settings<Library::Settings::Model>().getDefaultLibraryPath();
 #endif
+}
+
+[[maybe_unused]] std::string noLibraryReason(const QString& root)
+{
+  return QString("no shader library: SCORE_SHADER_LIBRARY_DIR is not set and "
+                 "the test's own library, \"%1\", does not exist. Set "
+                 "SCORE_SHADER_LIBRARY_DIR to the library to sweep")
+      .arg(root)
+      .toStdString();
 }
 
 //! The directory the raster and CSF-geometry sweeps read. Both need a fixed
@@ -607,10 +606,7 @@ inline void sweepLibrary(
 
   const QString root = libraryRoot(ctx);
   if(root.isEmpty() || !QFileInfo::exists(root))
-    SKIP(QString("no shader library at \"%1\" (set SCORE_SHADER_LIBRARY_DIR "
-                 "to point at one)")
-             .arg(root)
-             .toStdString());
+    SKIP(noLibraryReason(root));
 
   QStringList shaders;
   QDirIterator it{

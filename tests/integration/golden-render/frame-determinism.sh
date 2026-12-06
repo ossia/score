@@ -16,6 +16,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRCROOT="$(cd "$HERE/../../.." && pwd)"  # tests/integration/golden-render -> repo root
+. "$HERE/../common/hermetic-config.sh"
 SCORE="${OSSIA_SCORE:-}"
 # Animated on purpose: this tester draws TIME, TIMEDELTA, PROGRESS and
 # FRAMEINDEX as bars, so it fails if any of them still follows a wall clock. A
@@ -24,19 +25,18 @@ CASE="build-isf-time-uniforms"
 FRAME=30
 OUT="${TMPDIR:-/tmp}/score-frame-determinism.$$"
 
-# Resolve the tests-scene corpus without assuming one machine's layout: an
-# explicit variable wins, then a sibling checkout of the csf-examples package
-# next to the repo, then the historical path under $HOME. Every caller SKIPs
-# when none of them exists, so a machine without the package is not a failure.
+# Resolve the tests-scene corpus: an explicit variable wins, then a checkout of
+# the csf-examples package next to or inside the repo, then SCORE_PACKAGES_DIR.
+# Never the library of whoever runs this: nothing is printed when none of them
+# exists, and every caller SKIPs then.
 _resolve_scene_scripts() {
   local root="$1" tail="$2" c
   for c in "$root/../csf-examples/$tail" \
            "$root/packages/csf-examples/$tail" \
-           "${SCORE_PACKAGES_DIR:-}/csf-examples/$tail" \
-           "$HOME/Documents/ossia/score/packages/csf-examples/$tail"; do
+           "${SCORE_PACKAGES_DIR:+$SCORE_PACKAGES_DIR/csf-examples/$tail}"; do
     [ -n "$c" ] && [ -d "$c" ] && { printf '%s' "$c"; return 0; }
   done
-  printf '%s' "$HOME/Documents/ossia/score/packages/csf-examples/$tail"
+  return 1
 }
 
 SCRIPTS="${SCRIPTS:-$(_resolve_scene_scripts "$SRCROOT" "csf-testers/tests-scene/scripts")}"
@@ -55,11 +55,15 @@ done
 # a machine without it has nothing to say about determinism either way.
 [ -n "$SCORE" ] || { echo "SKIP: set OSSIA_SCORE or pass --score";  exit 77; }
 [ -x "$SCORE" ] || { echo "SKIP: not executable: $SCORE";           exit 77; }
+[ -n "$SCRIPTS" ] || { echo "SKIP: no tests-scene corpus: set SCRIPTS to its scripts directory, or SCORE_PACKAGES_DIR to the packages directory that holds csf-examples"; exit 77; }
 [ -f "$SCRIPTS/${CASE}.js" ] || {
   echo "SKIP: case corpus missing ($SCRIPTS/${CASE}.js)"; exit 77; }
 
 mkdir -p "$OUT"
 trap 'rm -rf "$OUT"' EXIT
+CFG="$OUT/config-home"
+write_score_config "$CFG" "" "${SCORE_LIBRARY_ROOT:-$(cd "$SCRIPTS/../../../../.." && pwd)}" \
+  || { echo "FAIL: cannot write $CFG/ossia/score.conf"; exit 1; }
 
 # The tester scripts resolve their own paths through <LIBRARY>:, so the only
 # thing this needs to know is the case name. --wait defers autoplay by N seconds
@@ -81,7 +85,7 @@ JS
   # QScreen::grabWindow, which reads the framebuffer at the window's geometry --
   # i.e. the desktop, screensaver included. Checked again below, because a
   # screenshot of a static desktop is byte-stable and would "pass".
-  SCORE_FORCE_OFFSCREEN_WINDOW=Window \
+  XDG_CONFIG_HOME="$CFG" SCORE_FORCE_OFFSCREEN_WINDOW=Window \
   SCORE_AUDIO_BACKEND=dummy SCORE_DISABLE_AUDIOPLUGINS=1 DISPLAY="${DISPLAY:-:0}" \
     timeout 120 "$SCORE" --no-gui --no-restore --script "$OUT/run$n.js" --wait 0 --autoplay \
     > "$OUT/run$n.log" 2>&1

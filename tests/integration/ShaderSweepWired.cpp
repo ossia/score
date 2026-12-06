@@ -642,7 +642,7 @@ void runWired(const score::GUIApplicationContext& ctx)
 {
   const QString root = libraryRoot(ctx);
   if(root.isEmpty() || !QFileInfo::exists(root))
-    SKIP("no shader library available (set SCORE_SHADER_LIBRARY_DIR)");
+    SKIP(noLibraryReason(root));
   if(!QFileInfo::exists(root + QStringLiteral("/tests-scene")))
     SKIP("library has no tests-scene/ directory: these fixtures drive the "
          "csf-testers corpus, point SCORE_SHADER_LIBRARY_DIR at it");
