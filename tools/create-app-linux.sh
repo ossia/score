@@ -61,6 +61,10 @@ if [[ ! -d "squashfs-root" ]]; then
     exit 1
 fi
 
+# Recent type2 runtimes extract directories as 0700, which current
+# appimagetool rejects when repacking the AppDir: restore usual modes.
+chmod -R u+rwX,go+rX squashfs-root
+
 cd squashfs-root
 mv usr/bin/ossia-score usr/bin/app-bin
 
