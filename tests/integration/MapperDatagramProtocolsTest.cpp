@@ -1088,14 +1088,29 @@ struct virtual_midi
           };
           input = std::make_unique<libremidi::midi_in>(config, api);
         }
+        if(input->get_current_api() != api)
+        {
+          unavailable = not_compiled();
+          return;
+        }
         error = input->open_virtual_port(name);
       }
       else
       {
         output = std::make_unique<libremidi::midi_out>(libremidi::output_configuration{}, api);
+        if(output->get_current_api() != api)
+        {
+          unavailable = not_compiled();
+          return;
+        }
         error = output->open_virtual_port(name);
       }
-      if(error != stdx::error{})
+      if(error == std::errc::function_not_supported)
+      {
+        unavailable = std::string{libremidi::get_api_display_name(api)}
+                      + " has no virtual ports for a peer to open";
+      }
+      else if(error != stdx::error{})
       {
         const auto message = error.message();
         broken.assign(message.data(), message.size());
@@ -1105,6 +1120,12 @@ struct virtual_midi
     {
       broken = e.what();
     }
+  }
+
+  std::string not_compiled() const
+  {
+    return std::string{libremidi::get_api_display_name(api)}
+           + " is not compiled in this build of libremidi";
   }
 
   std::optional<libremidi::port_information> endpoint(bool mapperSends)
