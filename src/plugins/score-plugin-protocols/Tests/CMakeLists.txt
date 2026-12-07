@@ -25,6 +25,15 @@ if(OSSIA_PROTOCOL_MIDI)
     PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
   target_include_directories(test_protocol_midi_device_protocol
     SYSTEM PRIVATE "${OSSIA_3RDPARTY_FOLDER}/rapidjson/include")
+
+  score_add_test(test_protocol_midi_settings_apis
+    SOURCES
+      "${CMAKE_CURRENT_SOURCE_DIR}/MidiSettingsApisTest.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/../Protocols/Settings/MidiApis.cpp"
+    LIBS ossia ${QT_PREFIX}::Core)
+
+  target_include_directories(test_protocol_midi_settings_apis
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
 endif()
 
 # Tests for the CAN protocol.
