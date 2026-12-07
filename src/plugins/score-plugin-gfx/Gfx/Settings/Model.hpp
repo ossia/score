@@ -10,7 +10,7 @@
 namespace Gfx::Settings
 {
 
-struct GraphicsApis
+struct SCORE_PLUGIN_GFX_EXPORT GraphicsApis
 {
   const QString OpenGL{"OpenGL"};
   const QString Vulkan{"Vulkan"};

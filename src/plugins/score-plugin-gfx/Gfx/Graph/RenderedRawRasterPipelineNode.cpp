@@ -2299,8 +2299,12 @@ void RenderedRawRasterPipelineNode::initMRTPass(
   // (shader board R31: the iterations were single-sampled whatever SAMPLES
   // said). Multiview iterations stay single-sampled.
   const int iterSamples = wantMultiview ? 1 : std::max(mrtSamples, 1);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
   const bool resolvesIntoLevels
       = rhi.backend() != QRhi::D3D11 && rhi.backend() != QRhi::D3D12;
+#else
+  const bool resolvesIntoLevels = rhi.backend() != QRhi::D3D11;
+#endif
   auto multisample = [&](QList<QRhiColorAttachment>& colors, QSize size,
                          std::vector<QRhiRenderBuffer*>& rbs,
                          std::vector<QRhiTexture*>& scratch,

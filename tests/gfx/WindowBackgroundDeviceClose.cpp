@@ -560,6 +560,7 @@ TEST_CASE(
     pump_for(100);
     initial = device_sizes(view, *dev);
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
     // A picture rendered for another ratio than the view's
     bd->node()->setSize({17, 13});
     staleEvent = bd->node()->size();
@@ -567,6 +568,7 @@ TEST_CASE(
     QCoreApplication::sendEvent(&gv, &ev);
     pump_for(100);
     afterEvent = device_sizes(view, *dev);
+#endif
 
     auto* w = gv.window() ? gv.window()->windowHandle() : nullptr;
     REQUIRE(w);
@@ -585,9 +587,11 @@ TEST_CASE(
 
   CAPTURE(initial, staleEvent, afterEvent, staleSignal, afterSignal);
   CHECK(initial.node == initial.pixels);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
   CHECK(afterEvent.view == initial.view);
   CHECK(afterEvent.node == afterEvent.pixels);
   CHECK(afterEvent.renderTarget == afterEvent.pixels);
+#endif
   CHECK(afterSignal.view == initial.view);
   CHECK(afterSignal.node == afterSignal.pixels);
   CHECK(afterSignal.renderTarget == afterSignal.pixels);

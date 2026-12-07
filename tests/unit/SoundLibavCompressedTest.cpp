@@ -115,11 +115,17 @@ encode(const std::string& path, const Codec& codec, const std::vector<float>& si
   AVCodecContext* c = avcodec_alloc_context3(enc);
   c->sample_rate = codec.rate;
   av_channel_layout_default(&c->ch_layout, 1);
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(61, 13, 100)
   const void* cfg{};
   int nfmt{};
   avcodec_get_supported_config(c, enc, AV_CODEC_CONFIG_SAMPLE_FORMAT, 0, &cfg, &nfmt);
   const auto* fmts = static_cast<const AVSampleFormat*>(cfg);
   c->sample_fmt = (fmts && nfmt > 0) ? fmts[0] : AV_SAMPLE_FMT_FLTP;
+#else
+  c->sample_fmt = (enc->sample_fmts && enc->sample_fmts[0] != AV_SAMPLE_FMT_NONE)
+                      ? enc->sample_fmts[0]
+                      : AV_SAMPLE_FMT_FLTP;
+#endif
   if(!codec.lossless)
     c->bit_rate = 160000;
   c->time_base = AVRational{1, codec.rate};
