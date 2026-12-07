@@ -208,6 +208,9 @@ then
   clone_addon https://github.com/sat-mtl/carto-tcp-avendish.git
   # Speech processing through native sherpa-onnx libraries (no WebAssembly).
   clone_addon https://github.com/sat-mtl/sherpa-plugins
+  # Local language models (GGUF) with llama.cpp, loaded at run time with its
+  # GPU backends (no WebAssembly build yet).
+  clone_addon https://github.com/cbicari/score-addon-gguf
   NO_SUBMODULES=1 clone_addon https://github.com/ossia/score-addon-orbbec
 fi
 
