@@ -516,6 +516,16 @@ if(TARGET score_plugin_protocols AND OSSIA_PROTOCOL_HID)
   target_include_directories(test_unit_hid_connect PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-protocols")
   target_compile_definitions(test_unit_hid_connect PRIVATE OSSIA_PROTOCOL_HID)
+
+  # The usage page and usage a HID device is saved with, and the collection it
+  # reconnects to when its path changed.
+  score_add_test(test_unit_hid_settings
+    SOURCES HIDSettingsTest.cpp
+    APP
+    PLUGINS score_plugin_protocols score_lib_device)
+  target_include_directories(test_unit_hid_settings PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-protocols")
+
 endif()
 
 # End-to-end CAN, driven through score's JavaScript scripting API (the `Score`
