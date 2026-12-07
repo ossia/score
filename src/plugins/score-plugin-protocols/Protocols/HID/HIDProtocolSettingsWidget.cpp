@@ -65,12 +65,14 @@ void HIDProtocolSettingsWidget::rescan()
   QSignalBlocker block{m_devices};
   m_devices->clear();
   int selected = -1;
-  for(const auto& d : ossia::net::hid_enumerate())
+  const auto devices = ossia::net::hid_enumerate();
+  const auto names = hidDeviceNames(devices);
+  for(std::size_t i = 0; i < devices.size(); i++)
   {
-    auto set = hidDeviceSettings(d);
-    if(QString::fromStdString(d.path) == current)
+    auto set = hidDeviceSettings(devices[i], names[i]);
+    if(QString::fromStdString(devices[i].path) == current)
       selected = m_devices->count();
-    m_devices->addItem(QString::fromStdString(d.display_name()), QVariant::fromValue(set));
+    m_devices->addItem(names[i], QVariant::fromValue(set));
   }
   if(selected >= 0)
     m_devices->setCurrentIndex(selected);

@@ -9,7 +9,10 @@
 #include <Device/Protocol/ProtocolFactoryInterface.hpp>
 #include <Device/Protocol/ProtocolList.hpp>
 
+#include <Protocols/HID/HIDProtocolFactory.hpp>
 #include <Protocols/HID/HIDSpecificSettings.hpp>
+
+#include <ossia/protocols/hid/hid_device.hpp>
 
 #include <core/document/Document.hpp>
 
@@ -161,12 +164,23 @@ TEST_CASE("Each HID device is listed under its kind", "[hid][device]")
     CHECK(e.category == expectedCategory(it->usage_page, it->usage));
 
     const auto kind = QString::fromStdString(it->kind());
-    if(e.category != "Other" && !kind.isEmpty())
-      CHECK_FALSE(e.label.contains(kind));
-    const bool anonymous = it->product.empty() && it->vendor_id == 0 && it->product_id == 0;
-    if(!kind.isEmpty() && !anonymous)
-      CHECK(e.settings.name.contains(kind));
+    const auto twins = std::count_if(devices.begin(), devices.end(), [&](const auto& d) {
+      return d.product == it->product && d.serial == it->serial
+             && (!d.product.empty()
+                 || (d.vendor_id == it->vendor_id && d.product_id == it->product_id));
+    });
+    if(twins == 1 && !kind.isEmpty())
+    {
+      const auto inProduct = QString::fromStdString(it->product).count(kind);
+      CHECK(e.label.count(kind) == inProduct);
+      CHECK(e.settings.name.count(kind) == inProduct);
+    }
   }
+
+  QSet<QString> names;
+  for(const auto& e : l.all)
+    names.insert(e.settings.name);
+  CHECK(names.size() == qsizetype(l.all.size()));
 }
 
 #if defined(__linux__)
@@ -199,4 +213,77 @@ TEST_CASE("The HID browser lists at least one HID device", "[hid][device]")
   CHECK(l.labels.size() == l.entries);
 }
 #endif
+
+TEST_CASE("HID device names add the kind only to tell devices apart", "[hid]")
+{
+  auto device = [](std::string product, uint16_t page, uint16_t usage, std::string path,
+                   std::string serial = {}) {
+    ossia::net::hid_device_info d;
+    d.path = std::move(path);
+    d.product = std::move(product);
+    d.vendor_id = 0x046d;
+    d.product_id = 0xc52b;
+    d.usage_page = page;
+    d.usage = usage;
+    d.serial = std::move(serial);
+    return d;
+  };
+  auto names = [](std::vector<ossia::net::hid_device_info> devices) {
+    return Protocols::hidDeviceNames(devices).join(" | ").toStdString();
+  };
+
+  CHECK(names({device("USB Receiver", 0x01, 0x02, "a")}) == "USB Receiver");
+  CHECK(names({device("USB Receiver", 0x01, 0x02, "a", "AB12")}) == "USB Receiver (AB12)");
+  CHECK(
+      names({device("USB Receiver", 0x01, 0x02, "a"), device("Keyboard", 0x01, 0x06, "b")})
+      == "USB Receiver | Keyboard");
+  CHECK(
+      names(
+          {device("USB Receiver", 0x01, 0x06, "a"), device("USB Receiver", 0x01, 0x02, "b"),
+           device("Keyboard", 0x01, 0x06, "c")})
+      == "USB Receiver (keyboard) | USB Receiver (mouse) | Keyboard");
+  CHECK(
+      names(
+          {device("USB Receiver", 0x01, 0x06, "a", "AB12"),
+           device("USB Receiver", 0x0C, 0x01, "b", "AB12")})
+      == "USB Receiver (keyboard, AB12) | USB Receiver (consumer control, AB12)");
+  CHECK(
+      names({device("Pad", 0x0F, 0x01, "a"), device("Pad", 0x0F, 0x02, "b")})
+      == "Pad [usage 000f:0001] | Pad [usage 000f:0002]");
+  CHECK(
+      names({device("Keyboard", 0x01, 0x06, "a"), device("Keyboard", 0x01, 0x06, "b")})
+      == "Keyboard (a) | Keyboard (b)");
+  CHECK(
+      names(
+          {device("Keyboard", 0x01, 0x06, "a"), device("Keyboard", 0x01, 0x06, "b"),
+           device("Keyboard", 0x01, 0x02, "c")})
+      == "Keyboard (a) | Keyboard (b) | Keyboard (mouse)");
+}
+
+TEST_CASE("HID device names say what each collection is", "[hid]")
+{
+  auto name = [](uint16_t page, uint16_t usage, int iface = -1, std::string serial = {}) {
+    ossia::net::hid_device_info d;
+    d.path = "p";
+    d.product = "USB Receiver";
+    d.vendor_id = 0x046d;
+    d.product_id = 0xc52b;
+    d.usage_page = page;
+    d.usage = usage;
+    d.interface_number = iface;
+    d.serial = std::move(serial);
+    return d.display_name();
+  };
+
+  CHECK(name(0x01, 0x06, 0) == "USB Receiver (keyboard)");
+  CHECK(name(0x01, 0x02, 1) == "USB Receiver (mouse)");
+  CHECK(name(0x01, 0x05) == "USB Receiver (gamepad)");
+  CHECK(name(0x01, 0x80) == "USB Receiver (system control)");
+  CHECK(name(0x0C, 0x01) == "USB Receiver (consumer control)");
+  CHECK(name(0xFF00, 0x04, 2) == "USB Receiver (vendor ff00)");
+  CHECK(name(0x59, 0x01, 1) == "USB Receiver (lamp array)");
+  CHECK(name(0x01, 0x06, 0, "AB12") == "USB Receiver (keyboard, AB12)");
+  CHECK(name(0x0F, 0x01, 3) == "USB Receiver #3");
+  CHECK(name(0x0F, 0x01, 3, "AB12") == "USB Receiver (AB12) #3");
+}
 #endif

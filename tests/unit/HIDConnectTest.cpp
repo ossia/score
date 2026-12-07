@@ -20,9 +20,11 @@
 #include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/base/parameter.hpp>
 #include <ossia/network/value/value_conversion.hpp>
+#include <ossia/protocols/hid/hid_device.hpp>
 
 #include <QMetaObject>
 
+#include <algorithm>
 #include <map>
 
 #include <catch2/catch_all.hpp>
@@ -170,4 +172,59 @@ TEST_CASE("The reports a HID device sends reach its parameters", "[hid][device]"
   if(!found)
     SKIP("no ASUS Aura LED controller");
 }
+
+#if defined(_WIN32)
+TEST_CASE(
+    "Keyboards and mice connect on Windows and expose their keys, buttons and axes",
+    "[hid][device]")
+{
+  int tested = 0;
+  score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto& devplug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+
+    const auto devices = ossia::net::hid_enumerate();
+    const auto entries = browserEntries(ctx, *doc);
+    for(std::size_t i = 0; i < entries.size(); i++)
+    {
+      const auto s
+          = entries[i].settings.deviceSpecificSettings.value<Protocols::HIDSpecificSettings>();
+      auto it = std::find_if(devices.begin(), devices.end(), [&](const auto& d) {
+        return QString::fromStdString(d.path) == s.path;
+      });
+      if(it == devices.end() || it->usage_page != 0x01
+         || (it->usage != 0x02 && it->usage != 0x06))
+        continue;
+      tested++;
+
+      const bool keyboard = it->usage == 0x06;
+      auto* dev = addDevice(devplug, entries[i].settings, int(i));
+      INFO(entries[i].label.toStdString());
+      REQUIRE(dev != nullptr);
+      score::test::run_events_for(500);
+      INFO("error: " << lastError(*dev).toStdString());
+      REQUIRE(dev->connected());
+      CHECK(lastError(*dev).isEmpty());
+
+      auto* odev = dev->getDevice();
+      REQUIRE(odev != nullptr);
+      auto& root = odev->get_root_node();
+      if(keyboard)
+      {
+        CHECK(ossia::net::find_node(root, "/input/key/a"));
+        CHECK(ossia::net::find_node(root, "/input/key/left_shift"));
+      }
+      else
+      {
+        CHECK(ossia::net::find_node(root, "/input/x"));
+        CHECK(ossia::net::find_node(root, "/input/y"));
+        CHECK(ossia::net::find_node(root, "/input/button/1"));
+      }
+    }
+  });
+  if(tested == 0)
+    SKIP("no keyboard or mouse");
+}
+#endif
 #endif

@@ -4,6 +4,12 @@
 
 #include <ossia/protocols/hid/hid_device.hpp>
 
+#include <QStringList>
+
+#include <score_plugin_protocols_export.h>
+
+#include <span>
+
 namespace Protocols
 {
 class HIDProtocolFactory final : public DefaultProtocolFactory
@@ -36,5 +42,12 @@ class HIDProtocolFactory final : public DefaultProtocolFactory
       const Device::DeviceSettings& b) const noexcept override;
 };
 
-Device::DeviceSettings hidDeviceSettings(const ossia::net::hid_device_info& info);
+//! The product of each device, with its kind, usage or path when that is
+//! needed to tell two of them apart.
+SCORE_PLUGIN_PROTOCOLS_EXPORT
+QStringList hidDeviceNames(std::span<const ossia::net::hid_device_info> devices);
+
+SCORE_PLUGIN_PROTOCOLS_EXPORT
+Device::DeviceSettings
+hidDeviceSettings(const ossia::net::hid_device_info& info, const QString& name);
 }
