@@ -661,6 +661,13 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
       "${_threedim}/ModelDisplay/ModelDisplayNode.cpp"
     PLUGINS score_plugin_avnd
     HEADERS_FROM score_plugin_threedim)
+  score_add_gfx_plugin_test(model_display_bounds_shader
+    SOURCES GfxModelDisplayBoundsShader.cpp
+    HIDDEN
+      "${_threedim}/Primitive.cpp"
+      "${_threedim}/ModelDisplay/ModelDisplayNode.cpp"
+    PLUGINS score_plugin_avnd
+    HEADERS_FROM score_plugin_threedim)
   score_add_gfx_plugin_test(model_display_unwired_texture
     SOURCES GfxModelDisplayUnwiredTexture.cpp
     HIDDEN
