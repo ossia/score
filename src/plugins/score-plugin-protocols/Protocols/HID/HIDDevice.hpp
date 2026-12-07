@@ -1,12 +1,23 @@
 #pragma once
 #include <Device/Protocol/DeviceInterface.hpp>
 
+#include <ossia/protocols/hid/hid_device.hpp>
+
 #include <QTimer>
+
+#include <score_plugin_protocols_export.h>
 
 #include <verdigris>
 
 namespace Protocols
 {
+struct HIDSpecificSettings;
+
+//! What a device looks for: its path, or the same collection of the same
+//! device when the path changed.
+SCORE_PLUGIN_PROTOCOLS_EXPORT
+ossia::net::hid_device_configuration hidConfiguration(const HIDSpecificSettings& s);
+
 class HIDDevice final : public Device::OwningDeviceInterface
 {
   W_OBJECT(HIDDevice)

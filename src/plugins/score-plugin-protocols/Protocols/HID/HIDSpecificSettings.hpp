@@ -13,6 +13,8 @@ struct HIDSpecificSettings
   int vendorId{};
   int productId{};
   int interfaceNumber{-1};
+  int usagePage{};
+  int usage{};
 };
 }
 

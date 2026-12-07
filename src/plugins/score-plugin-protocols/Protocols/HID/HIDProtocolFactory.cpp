@@ -102,6 +102,8 @@ hidDeviceSettings(const ossia::net::hid_device_info& info, const QString& name)
   specif.vendorId = info.vendor_id;
   specif.productId = info.product_id;
   specif.interfaceNumber = info.interface_number;
+  specif.usagePage = info.usage_page;
+  specif.usage = info.usage;
   s.deviceSpecificSettings = QVariant::fromValue(specif);
   return s;
 }
