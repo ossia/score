@@ -11,7 +11,9 @@
 #include <ossia/detail/json.hpp>
 #include <rapidjson/document.h>
 
+#include <algorithm>
 #include <cmath>
+#include <optional>
 
 #include <vector>
 
@@ -28,8 +30,23 @@ struct Switch
       "Route each event to the first matching case: a number, true, false, null "
       "(matches impulse), or a string, quoted or not. Strings and booleans match "
       "without coercion; numbers compare exactly after promotion to double. "
-      "Invalid literals never match. Row identities keep cables through reordering.")
+      "Invalid literals never match. By index, a number selects the case at that "
+      "position instead. Matched sends the selected case's value, Index its "
+      "position. The case outlets send the input as received, or the selected "
+      "case's value. Row identities keep cables through reordering.")
   halp_meta(uuid, "51083c8f-aea0-4617-b026-34fd2793c818")
+
+  enum Mode
+  {
+    ByValue,
+    ByIndex
+  };
+
+  enum Output
+  {
+    SendInput,
+    SendCase
+  };
 
   struct
   {
@@ -54,6 +71,23 @@ struct Switch
         };
       }
     } cases;
+    struct : halp::combobox_t<"Select", Mode>
+    {
+      static constexpr std::string_view former_name() noexcept { return "Mode"; }
+      struct range
+      {
+        std::string_view values[2]{"By value", "By index"};
+        Mode init{ByValue};
+      };
+    } mode;
+    struct : halp::combobox_t<"Send", Output>
+    {
+      struct range
+      {
+        std::string_view values[2]{"Input", "Case value"};
+        Output init{SendInput};
+      };
+    } output;
   } inputs;
 
   struct case_port
@@ -66,10 +100,22 @@ struct Switch
   {
     struct
     {
+      halp_meta(name, "Matched")
+      ossia::value_port* value{};
+      static constexpr bool is_event() { return true; }
+    } matched;
+    struct
+    {
       halp_meta(name, "Unmatched")
       ossia::value_port* value{};
       static constexpr bool is_event() { return true; }
     } unmatched;
+    struct
+    {
+      halp_meta(name, "Index")
+      ossia::value_port* value{};
+      static constexpr bool is_event() { return true; }
+    } index;
     halp::keyed_dynamic_port<case_port> cases;
   } outputs;
 
@@ -86,6 +132,7 @@ struct Switch
     double numeric{};
     bool flag{};
     std::string text;
+    std::optional<ossia::value> value;
 
     bool matches(const ossia::value& value) const
     {
@@ -141,9 +188,11 @@ struct Switch
         {
           literal.kind = Literal::string;
           literal.text.assign(word);
+          literal.value = literal.text;
         }
         continue;
       }
+      literal.value = to_value(json);
       if(json.IsNull())
         literal.kind = Literal::null;
       else if(json.IsBool())
@@ -164,6 +213,56 @@ struct Switch
     }
   }
 
+  static std::optional<ossia::value> to_value(const rapidjson::Value& json)
+  {
+    if(json.IsNull())
+      return ossia::impulse{};
+    if(json.IsBool())
+      return json.GetBool();
+    if(json.IsInt())
+      return json.GetInt();
+    if(json.IsNumber())
+      return float(json.GetDouble());
+    if(json.IsString())
+      return std::string(json.GetString(), json.GetStringLength());
+    if(json.IsArray())
+    {
+      std::vector<ossia::value> list;
+      list.reserve(json.Size());
+      for(const auto& element : json.GetArray())
+      {
+        auto v = to_value(element);
+        if(!v)
+          return std::nullopt;
+        list.push_back(std::move(*v));
+      }
+      return list;
+    }
+    return std::nullopt;
+  }
+
+  std::optional<std::size_t> select(const ossia::value& value) const
+  {
+    const std::size_t count = std::min(literals.size(), outputs.cases.ports.size());
+    if(inputs.mode.value == ByIndex)
+    {
+      double index = -1.;
+      if(auto v = value.target<int>())
+        index = *v;
+      else if(auto v = value.target<float>())
+        index = std::isfinite(*v) ? std::floor(*v) : -1.;
+      else if(auto v = value.target<bool>())
+        index = *v ? 1. : 0.;
+      if(index >= 0. && index < double(count))
+        return std::size_t(index);
+      return std::nullopt;
+    }
+    for(std::size_t i = 0; i < count; ++i)
+      if(literals[i].matches(value))
+        return i;
+    return std::nullopt;
+  }
+
   void operator()(const tick& t)
   {
     if(!inputs.input.value)
@@ -173,15 +272,25 @@ struct Switch
     {
       if(event.timestamp < start || event.timestamp >= start + frames)
         continue;
-      auto output = outputs.unmatched.value;
-      for(std::size_t i = 0; i < literals.size() && i < outputs.cases.ports.size(); ++i)
-        if(literals[i].matches(event.value))
-        {
-          output = outputs.cases.ports[i].value;
-          break;
-        }
-      if(output)
-        output->write_value(event.value, event.timestamp);
+      const auto selected = select(event.value);
+      if(!selected)
+      {
+        if(auto output = outputs.unmatched.value)
+          output->write_value(event.value, event.timestamp);
+        continue;
+      }
+      const auto& literal = literals[*selected];
+      if(outputs.matched.value && literal.value)
+        outputs.matched.value->write_value(*literal.value, event.timestamp);
+      if(outputs.index.value)
+        outputs.index.value->write_value(int(*selected), event.timestamp);
+      if(auto output = outputs.cases.ports[*selected].value)
+      {
+        if(inputs.output.value == SendInput)
+          output->write_value(event.value, event.timestamp);
+        else if(literal.value)
+          output->write_value(*literal.value, event.timestamp);
+      }
     }
   }
 };

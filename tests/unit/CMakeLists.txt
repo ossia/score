@@ -2786,6 +2786,20 @@ if(TARGET score_plugin_avnd AND TARGET score_plugin_fx AND TARGET score_plugin_e
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd")
 endif()
 
+# A Switch saved before Mode, Matched and Index, or before Send: its cables
+# stay on the outlets they were on and Mode keeps its value as Select, in JSON
+# and in the binary format.
+if(TARGET score_plugin_avnd)
+  score_add_test(test_unit_avnd_switch_upgrade
+    SOURCES AvndSwitchUpgradeTest.cpp
+    APP
+    PLUGINS score_plugin_avnd score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process)
+  target_include_directories(test_unit_avnd_switch_upgrade PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd")
+
+endif()
+
 # "Restart at bar lines" on a synced time chooser: which objects offer it, the
 # mode the binding reads, the menu and its command, and the modes through a
 # save and a load, values saved before the choice existed included.

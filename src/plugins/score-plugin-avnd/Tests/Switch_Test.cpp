@@ -7,13 +7,15 @@
 #include <avnd/binding/ossia/to_value.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <limits>
+
 namespace
 {
 struct SwitchFixture
 {
   ao::Switch object;
   ossia::execution_state state;
-  ossia::value_port input, unmatched;
+  ossia::value_port input, matched, unmatched, index;
   std::vector<ossia::value_port> cases;
 
   SwitchFixture()
@@ -23,7 +25,9 @@ struct SwitchFixture
     state.samplesToModelRatio = 1.;
     object.ossia_state = {&state};
     object.inputs.input.value = &input;
+    object.outputs.matched.value = &matched;
     object.outputs.unmatched.value = &unmatched;
+    object.outputs.index.value = &index;
   }
   void edit(halp::string_list_value rows)
   {
@@ -164,7 +168,7 @@ TEST_CASE("Switch publishes through real dynamic native output ports", "[avnd][s
   state.modelToSamplesRatio = 1.;
   state.samplesToModelRatio = 1.;
   oscr::safe_node<ao::Switch> host{256, 48000., 0};
-  host.dynamic_ports.num_out_ports(avnd::field_index<1>{}) = 1;
+  host.dynamic_ports.num_out_ports(avnd::field_index<3>{}) = 1;
   host.finish_init();
   auto& node = host.impl.effect;
   node.ossia_state = {&state};
@@ -177,7 +181,7 @@ TEST_CASE("Switch publishes through real dynamic native output ports", "[avnd][s
   t.date = ossia::time_value{256};
   t.length_sample = 256;
   host.run(t, {&state});
-  auto& output = tuplet::get<1>(host.ossia_outlets.ports)[0]->data.get_data();
+  auto& output = tuplet::get<3>(host.ossia_outlets.ports)[0]->data.get_data();
   REQUIRE(output.size() == 2);
   CHECK(output[0].value == ossia::value{"left"});
   CHECK(output[0].timestamp == 3);
@@ -204,4 +208,151 @@ TEST_CASE("Switch matches strings with or without quotes", "[avnd][switch]")
   }
   REQUIRE(f.unmatched.get_data().size() == 1);
   CHECK(f.unmatched.get_data()[0].timestamp == 6);
+}
+
+TEST_CASE("Switch sends the matched case and its index by value", "[avnd][switch]")
+{
+  SwitchFixture f;
+  CHECK(f.object.inputs.mode.value == ao::Switch::ByValue);
+  f.edit({{10000, "left"}, {10001, "1.5"}, {10002, "2"}, {10003, "null"}});
+  f.input.write_value(std::string{"left"}, 1);
+  f.input.write_value(2, 2);
+  f.input.write_value(1.5f, 3);
+  f.input.write_value(std::string{"nowhere"}, 4);
+  f.input.write_value(ossia::impulse{}, 5);
+  f.run();
+  REQUIRE(f.matched.get_data().size() == 4);
+  CHECK(f.matched.get_data()[0].value == ossia::value{std::string{"left"}});
+  CHECK(f.matched.get_data()[1].value == ossia::value{2});
+  CHECK(f.matched.get_data()[2].value == ossia::value{1.5f});
+  CHECK(f.matched.get_data()[3].value.get_type() == ossia::val_type::IMPULSE);
+  REQUIRE(f.index.get_data().size() == 4);
+  const int expected[] = {0, 2, 1, 3};
+  const int stamps[] = {1, 2, 3, 5};
+  for(int i = 0; i < 4; i++)
+  {
+    CAPTURE(i);
+    CHECK(f.index.get_data()[i].value == ossia::value{expected[i]});
+    CHECK(f.index.get_data()[i].timestamp == stamps[i]);
+    CHECK(f.matched.get_data()[i].timestamp == stamps[i]);
+  }
+  REQUIRE(f.unmatched.get_data().size() == 1);
+  CHECK(f.unmatched.get_data()[0].timestamp == 4);
+}
+
+TEST_CASE("Switch by index selects the case at the input's position", "[avnd][switch]")
+{
+  SwitchFixture f;
+  f.object.inputs.mode.value = ao::Switch::ByIndex;
+  f.edit({{10000, "zero"}, {10001, "[0.0625, 1]"}, {10002, "{}"}, {10003, "true"}});
+  f.input.write_value(1, 1);
+  f.input.write_value(0, 2);
+  f.input.write_value(2.75f, 3);
+  f.input.write_value(true, 4);
+  f.input.write_value(3, 5);
+  f.input.write_value(4, 6);
+  f.input.write_value(-1, 7);
+  f.input.write_value(std::string{"zero"}, 8);
+  f.input.write_value(std::numeric_limits<float>::quiet_NaN(), 9);
+  f.run();
+
+  REQUIRE(f.cases[0].get_data().size() == 1);
+  CHECK(f.cases[0].get_data()[0].value == ossia::value{0});
+  CHECK(f.cases[0].get_data()[0].timestamp == 2);
+  REQUIRE(f.cases[1].get_data().size() == 2);
+  CHECK(f.cases[1].get_data()[0].value == ossia::value{1});
+  CHECK(f.cases[1].get_data()[1].value == ossia::value{true});
+  REQUIRE(f.cases[2].get_data().size() == 1);
+  CHECK(f.cases[2].get_data()[0].value == ossia::value{2.75f});
+  REQUIRE(f.cases[3].get_data().size() == 1);
+  CHECK(f.cases[3].get_data()[0].timestamp == 5);
+
+  REQUIRE(f.index.get_data().size() == 5);
+  const int expected[] = {1, 0, 2, 1, 3};
+  for(int i = 0; i < 5; i++)
+  {
+    CAPTURE(i);
+    CHECK(f.index.get_data()[i].value == ossia::value{expected[i]});
+    CHECK(f.index.get_data()[i].timestamp == i + 1);
+  }
+
+  // An object is no value: its case receives the event, Matched sends nothing.
+  REQUIRE(f.matched.get_data().size() == 4);
+  CHECK(
+      f.matched.get_data()[0].value
+      == ossia::value{std::vector<ossia::value>{0.0625f, 1}});
+  CHECK(f.matched.get_data()[1].value == ossia::value{std::string{"zero"}});
+  CHECK(
+      f.matched.get_data()[2].value
+      == ossia::value{std::vector<ossia::value>{0.0625f, 1}});
+  CHECK(f.matched.get_data()[3].value == ossia::value{true});
+  CHECK(f.matched.get_data()[3].timestamp == 5);
+
+  REQUIRE(f.unmatched.get_data().size() == 4);
+  CHECK(f.unmatched.get_data()[0].timestamp == 6);
+  CHECK(f.unmatched.get_data()[1].timestamp == 7);
+  CHECK(f.unmatched.get_data()[2].value == ossia::value{std::string{"zero"}});
+  CHECK(f.unmatched.get_data()[3].timestamp == 9);
+}
+
+TEST_CASE("Switch modes do not share their matching", "[avnd][switch]")
+{
+  SwitchFixture f;
+  f.edit({{10000, "1"}, {10001, "0"}});
+  f.input.write_value(1, 1);
+  f.run();
+  REQUIRE(f.index.get_data().size() == 1);
+  CHECK(f.index.get_data()[0].value == ossia::value{0});
+  f.input.clear();
+  f.index.clear();
+  f.object.inputs.mode.value = ao::Switch::ByIndex;
+  f.input.write_value(1, 2);
+  f.run();
+  REQUIRE(f.index.get_data().size() == 1);
+  CHECK(f.index.get_data()[0].value == ossia::value{1});
+  REQUIRE(f.matched.get_data().size() == 2);
+  CHECK(f.matched.get_data()[1].value == ossia::value{0});
+}
+
+TEST_CASE("Switch case outlets send the input or the case value", "[avnd][switch]")
+{
+  SwitchFixture f;
+  CHECK(f.object.inputs.output.value == ao::Switch::SendInput);
+  f.object.inputs.output.value = ao::Switch::SendCase;
+  f.edit({{10000, "1.0"}, {10001, "[0.5, 1.0]"}, {10002, "{}"}, {10003, "Sin"}});
+
+  f.input.write_value(1, 1);
+  f.input.write_value(std::string{"Sin"}, 2);
+  f.run();
+  REQUIRE(f.cases[0].get_data().size() == 1);
+  CHECK(f.cases[0].get_data()[0].value == ossia::value{1.f});
+  CHECK(f.cases[0].get_data()[0].timestamp == 1);
+  REQUIRE(f.cases[3].get_data().size() == 1);
+  CHECK(f.cases[3].get_data()[0].value == ossia::value{std::string{"Sin"}});
+
+  for(auto& p : f.cases)
+    p.clear();
+  f.input.clear();
+  f.object.inputs.mode.value = ao::Switch::ByIndex;
+  f.input.write_value(1, 3);
+  f.input.write_value(2, 4);
+  f.input.write_value(0.5f, 5);
+  f.run();
+  REQUIRE(f.cases[1].get_data().size() == 1);
+  CHECK(
+      f.cases[1].get_data()[0].value
+      == ossia::value{std::vector<ossia::value>{0.5f, 1.f}});
+  CHECK(f.cases[1].get_data()[0].timestamp == 3);
+  CHECK(f.cases[2].get_data().empty());
+  REQUIRE(f.cases[0].get_data().size() == 1);
+  CHECK(f.cases[0].get_data()[0].value == ossia::value{1.f});
+
+  for(auto& p : f.cases)
+    p.clear();
+  f.input.clear();
+  f.object.inputs.output.value = ao::Switch::SendInput;
+  f.input.write_value(1, 6);
+  f.run();
+  REQUIRE(f.cases[1].get_data().size() == 1);
+  CHECK(f.cases[1].get_data()[0].value == ossia::value{1});
 }
