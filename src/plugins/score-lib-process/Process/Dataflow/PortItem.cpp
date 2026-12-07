@@ -1340,17 +1340,32 @@ score::SimpleTextItem* makePortLabel(const Process::Port& port, QGraphicsItem* p
   const auto& brush = Process::labelBrush(port);
 
   auto lab = new PortLabel{port, brush, parent};
-  lab->setText(Process::displayName(port));
+  lab->setMaximumWidth(150.);
+  setPortLabelText(*lab, port, Process::displayName(port));
 
   QObject::connect(&port.selection, &Selectable::changed, lab, [lab, &port](bool b) {
     lab->setColor(Process::labelBrush(port));
   });
 
-  auto update = [lab, &port] { lab->setText(Process::displayName(port)); };
+  auto update
+      = [lab, &port] { setPortLabelText(*lab, port, Process::displayName(port)); };
   QObject::connect(&port, &Process::Port::nameChanged, lab, update);
   QObject::connect(&port, &Process::Port::exposedChanged, lab, update);
 
   return lab;
+}
+
+void setPortLabelText(
+    score::SimpleTextItem& label, const Process::Port& port, const QString& text)
+{
+  label.setText(text);
+  const auto& desc = port.description();
+  if(!label.elided())
+    label.setToolTip(desc);
+  else if(desc.isEmpty())
+    label.setToolTip(text);
+  else
+    label.setToolTip(text + QLatin1Char('\n') + desc);
 }
 
 }

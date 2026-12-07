@@ -1061,8 +1061,9 @@ static auto makeFullItemImpl(
       lab = Dataflow::makePortLabel(portModel, &item);
     lab->setVisible(true);
     // A label kept from an earlier presentation may hold its custom text.
-    lab->setText(presentation.label ? *presentation.label : Process::displayName(portModel));
-    lab->setToolTip(portModel.description());
+    Dataflow::setPortLabelText(
+        *lab, portModel,
+        presentation.label ? *presentation.label : Process::displayName(portModel));
     lab->setPos(layout.label);
     auto widg_r = control.boundingRect();
     auto lab_r = lab->boundingRect();
@@ -1124,7 +1125,7 @@ static auto makeFullItemImpl(
 
 static auto makeLabelItemImpl(
     const Process::Port& portModel, const Process::PortItemLayout& layout,
-    QGraphicsItem& port, auto& item)
+    QGraphicsItem& port, auto& item, QObject* context)
 {
   score::SimpleTextItem* lab{};
   using namespace score;
@@ -1138,7 +1139,6 @@ static auto makeLabelItemImpl(
   if(layout.labelVisible)
   {
     lab = Dataflow::makePortLabel(portModel, &item);
-    lab->setToolTip(portModel.description());
     lab->setPos(layout.label);
     if(layout.labelAlignment == Qt::AlignLeft)
     {
@@ -1148,8 +1148,21 @@ static auto makeLabelItemImpl(
     {
       lab->setPos(0, 3.5);
       port.setPos(lab->boundingRect().width() + 2., port.y());
-      //lab->setPos(QPointF{layout.port.x() - lab->boundingRect().width(), 5.});
     }
+
+    const bool right = layout.labelAlignment != Qt::AlignLeft;
+    const auto relayout = [lab, &item, context, right] {
+      if(right)
+        for(auto* child : item.childItems())
+          if(child != lab)
+            child->setX(lab->boundingRect().width() + 2.);
+      item.fitChildrenRect();
+      score::GraphicsLayout::relayoutAround(&item);
+      if(auto owner = dynamic_cast<score::ResizeableItem*>(context))
+        owner->childrenSizeChanged();
+    };
+    QObject::connect(&portModel, &Process::Port::nameChanged, lab, relayout);
+    QObject::connect(&portModel, &Process::Port::exposedChanged, lab, relayout);
   }
   item.fitChildrenRect();
   return lab;
@@ -1289,7 +1302,8 @@ Process::ControlLayout PortFactory::makeLabelItem(
   if(ret.port_item)
   {
     ret.label
-        = makeLabelItemImpl(portModel, defaultInletLabelLayout, *ret.port_item, *item);
+        = makeLabelItemImpl(
+            portModel, defaultInletLabelLayout, *ret.port_item, *item, context);
   }
 
   return ret;
@@ -1315,7 +1329,8 @@ Process::ControlLayout PortFactory::makeLabelItem(
   if(ret.port_item)
   {
     ret.label
-        = makeLabelItemImpl(portModel, defaultOutletLabelLayout, *ret.port_item, *item);
+        = makeLabelItemImpl(
+            portModel, defaultOutletLabelLayout, *ret.port_item, *item, context);
   }
   return ret;
 }
