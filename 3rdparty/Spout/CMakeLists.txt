@@ -47,11 +47,14 @@ else()
   endif()
 endif()
 
-target_compile_definitions(Spout
-  PRIVATE
-    SPOUT_BUILD_DLL
-    SPOUTSDK_EXPORTS
-)
+get_target_property(_spout_type Spout TYPE)
+if(_spout_type STREQUAL "SHARED_LIBRARY")
+  target_compile_definitions(Spout
+    PRIVATE
+      SPOUT_BUILD_DLL
+      SPOUTSDK_EXPORTS
+  )
+endif()
 
 target_link_libraries(Spout
   PRIVATE
