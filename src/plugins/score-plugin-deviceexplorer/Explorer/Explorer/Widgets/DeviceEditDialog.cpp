@@ -71,6 +71,7 @@ namespace
 //! hundreds of strings.
 constexpr int SearchKeyRole = Qt::UserRole + 1;
 constexpr int SearchScoreRole = Qt::UserRole + 2;
+constexpr int PinnedRole = Qt::UserRole + 3;
 
 constexpr double FuzzyCutoff = 70.;
 //! Under that length partial_ratio matches nearly anything: substrings only.
@@ -101,6 +102,12 @@ public:
     const double rhs = other.data(0, SearchScoreRole).toDouble();
     if(self != rhs)
       return self > rhs;
+    const QVariant pin = data(0, PinnedRole);
+    const QVariant otherPin = other.data(0, PinnedRole);
+    if(pin.isValid() != otherPin.isValid())
+      return pin.isValid();
+    if(pin.isValid())
+      return pin.toInt() < otherPin.toInt();
     // localeAwareCompare, as QTreeWidgetItem does: a plain < is a UTF-16 code
     // unit compare, which puts every capitalised name before every lowercase one.
     return text(0).localeAwareCompare(other.text(0)) < 0;
@@ -778,12 +785,14 @@ void DeviceEditDialog::selectedProtocolChanged()
       m_devices->addTopLevelItem(cat);
       m_devicesSearch->itemAdded(*cat);
 
-      auto addItem
-          = [this, cat](const QString& name, const Device::DeviceSettings& settings) {
+      auto addItem = [this, cat, pinned = e->pinned()](
+                         const QString& name, const Device::DeviceSettings& settings) {
         auto item = new SearchableItem;
         item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
         item->setText(0, name);
         item->setData(0, Qt::UserRole, QVariant::fromValue(settings));
+        if(const auto pin = pinned.indexOf(name); pin >= 0)
+          item->setData(0, PinnedRole, int(pin));
         initSearchKey(*item);
         cat->addChild(item);
         cat->setExpanded(true);

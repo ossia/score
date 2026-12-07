@@ -108,6 +108,32 @@ hidDeviceSettings(const ossia::net::hid_device_info& info, const QString& name)
   return s;
 }
 
+QString hidDefaultLabel(HIDDefault d)
+{
+  switch(d)
+  {
+    case HIDDefault::Keyboard:
+      return QObject::tr("Default Keyboard");
+    case HIDDefault::Mouse:
+      return QObject::tr("Default Mouse");
+    case HIDDefault::None:
+      break;
+  }
+  return {};
+}
+
+Device::DeviceSettings hidDefaultSettings(HIDDefault d)
+{
+  Device::DeviceSettings s;
+  s.name = d == HIDDefault::Keyboard ? QStringLiteral("Keyboard") : QStringLiteral("Mouse");
+  s.protocol = HIDProtocolFactory::static_concreteKey();
+
+  HIDSpecificSettings specif;
+  specif.defaultDevice = d;
+  s.deviceSpecificSettings = QVariant::fromValue(specif);
+  return s;
+}
+
 namespace
 {
 enum class HIDCategory
@@ -150,6 +176,19 @@ QString hidCategoryName(HIDCategory c)
       break;
   }
   return QObject::tr("Other");
+}
+
+HIDDefault hidCategoryDefault(HIDCategory c)
+{
+  switch(c)
+  {
+    case HIDCategory::Keyboards:
+      return HIDDefault::Keyboard;
+    case HIDCategory::Pointers:
+      return HIDDefault::Mouse;
+    default:
+      return HIDDefault::None;
+  }
 }
 
 HIDCategory hidCategory(const ossia::net::hid_device_info& d)
@@ -226,6 +265,13 @@ public:
 
   ~HIDEnumerator() override { ossia::remove_erase(m_scanner->listeners, this); }
 
+  QStringList pinned() const override
+  {
+    if(const auto d = hidCategoryDefault(m_category); d != HIDDefault::None)
+      return {hidDefaultLabel(d)};
+    return {};
+  }
+
   void enumerate(std::function<void(const QString&, const Device::DeviceSettings&)> f)
       const override
   {
@@ -277,6 +323,8 @@ private:
     }
 
     device_list res;
+    if(const auto d = hidCategoryDefault(m_category); d != HIDDefault::None)
+      res.emplace_back(hidDefaultLabel(d), hidDefaultSettings(d));
     const auto labels = hidDeviceNames(listed);
     for(std::size_t i = 0; i < listed.size(); i++)
       res.emplace_back(labels[i], hidDeviceSettings(listed[i], names[i]));
@@ -369,6 +417,8 @@ bool HIDProtocolFactory::checkCompatibility(
     return true;
   auto a_ = a.deviceSpecificSettings.value<HIDSpecificSettings>();
   auto b_ = b.deviceSpecificSettings.value<HIDSpecificSettings>();
-  return a_.path != b_.path;
+  if(a_.defaultDevice != b_.defaultDevice)
+    return true;
+  return a_.defaultDevice == HIDDefault::None && a_.path != b_.path;
 }
 }

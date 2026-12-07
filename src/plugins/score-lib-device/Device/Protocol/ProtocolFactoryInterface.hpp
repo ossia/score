@@ -8,6 +8,7 @@
 #include <score/tools/ProjectFiles.hpp>
 
 #include <QString>
+#include <QStringList>
 #include <QVariant>
 
 #include <functional>
@@ -44,6 +45,9 @@ public:
       E_SIGNAL(SCORE_LIB_DEVICE_EXPORT, deviceRemoved, s)
 
   void sort() E_SIGNAL(SCORE_LIB_DEVICE_EXPORT, sort)
+
+  //! Labels listed before the others of the category, in this order.
+  virtual QStringList pinned() const { return {}; }
 };
 
 using DeviceEnumerators = std::vector<std::pair<QString, Device::DeviceEnumerator*>>;

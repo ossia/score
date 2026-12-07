@@ -59,18 +59,25 @@ HIDProtocolSettingsWidget::~HIDProtocolSettingsWidget() { }
 
 void HIDProtocolSettingsWidget::rescan()
 {
-  const auto current
-      = m_settings.deviceSpecificSettings.value<HIDSpecificSettings>().path;
+  const auto currentSettings = m_settings.deviceSpecificSettings.value<HIDSpecificSettings>();
+  const auto current = currentSettings.path;
 
   QSignalBlocker block{m_devices};
   m_devices->clear();
   int selected = -1;
+  for(auto d : {HIDDefault::Keyboard, HIDDefault::Mouse})
+  {
+    if(currentSettings.defaultDevice == d)
+      selected = m_devices->count();
+    m_devices->addItem(hidDefaultLabel(d), QVariant::fromValue(hidDefaultSettings(d)));
+  }
   const auto devices = ossia::net::hid_enumerate();
   const auto names = hidDeviceNames(devices);
   for(std::size_t i = 0; i < devices.size(); i++)
   {
     auto set = hidDeviceSettings(devices[i], names[i]);
-    if(QString::fromStdString(devices[i].path) == current)
+    if(currentSettings.defaultDevice == HIDDefault::None
+       && QString::fromStdString(devices[i].path) == current)
       selected = m_devices->count();
     m_devices->addItem(names[i], QVariant::fromValue(set));
   }
@@ -84,6 +91,11 @@ void HIDProtocolSettingsWidget::rescan()
 void HIDProtocolSettingsWidget::updateDetails()
 {
   const auto s = m_settings.deviceSpecificSettings.value<HIDSpecificSettings>();
+  if(s.defaultDevice != HIDDefault::None)
+  {
+    m_details->clear();
+    return;
+  }
   if(s.vendorId == 0 && s.productId == 0 && s.path.isEmpty())
   {
     m_details->setText(tr("No device selected"));
