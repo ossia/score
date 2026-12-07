@@ -942,8 +942,19 @@ struct Node
       if(m_recent.empty() || m_components == 0)
         return;
       p->save();
-      const auto [area, compact] = viewArea(28, 20, 2, 14);
       const int rows = std::min(m_components, 16);
+      double labels = 0.;
+      {
+        const QFontMetricsF fm{smallFont()};
+        for(int row = 0; row < rows; row++)
+        {
+          const auto [lo, hi] = rangeOf(row);
+          labels = std::max(
+              {labels, fm.horizontalAdvance(QString::number(hi, 'g', 3)),
+               fm.horizontalAdvance(QString::number(lo, 'g', 3))});
+        }
+      }
+      const auto [area, compact] = viewArea(std::ceil(labels) + 4., 20, 2, 14);
       const double rh = area.height() / rows;
       const double now = m_recent.back().time;
       const double span = history();
@@ -954,6 +965,7 @@ struct Node
         p->setRenderHint(QPainter::Antialiasing, false);
         p->setPen(gridColor());
         p->drawLine(r.bottomLeft(), r.bottomRight());
+        p->drawLine(r.topLeft(), r.bottomLeft());
         // The top of each row, and its bottom when there is room between the
         // two and the next row's top
         if(rh >= 16 && !compact)
