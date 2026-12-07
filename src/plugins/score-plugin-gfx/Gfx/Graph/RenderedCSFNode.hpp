@@ -84,6 +84,8 @@ private:
     std::vector<QRhiComputePipeline*> perPass;
     QString source;
     std::vector<std::vector<uint32_t>> spec;
+    std::vector<bool> dispatchedCountPasses;
+    int dispatchedCountBinding{-1};
   };
   //! Compiles one pipeline per pass against the current column layout,
   //! changing nothing in the node but the work-group uniform mode.
@@ -252,6 +254,13 @@ private:
   // through the NUMWORKGROUPS_ uniform: decided when they are compiled (the
   // environment switch is read then), not again per dispatch.
   bool m_numWorkGroupsUniform{false};
+  //! The passes whose gl_NumWorkGroups reads m_dispatchedCount, bound at
+  //! m_dispatchedCountBinding: INDIRECT passes on D3D, see
+  //! numWorkGroupsFromDispatchArgs(). Before each of their dispatches it gets
+  //! the dispatch arguments, or the WORKGROUPS ceiling the CPU dispatches.
+  std::vector<bool> m_dispatchedCountPasses;
+  int m_dispatchedCountBinding{-1};
+  QRhiBuffer* m_dispatchedCount{};
   bool m_warnedDispatchTooLarge{false};
   //! A storage buffer could not be allocated at its declared size this frame:
   //! the passes are skipped (updateStorageBuffers).
