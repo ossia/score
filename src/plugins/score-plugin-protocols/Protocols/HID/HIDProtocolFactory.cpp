@@ -19,10 +19,79 @@
 
 namespace Protocols
 {
-Device::DeviceSettings hidDeviceSettings(const ossia::net::hid_device_info& info)
+namespace
+{
+QString hidDeviceName(const ossia::net::hid_device_info& d, int level)
+{
+  const auto path = QString::fromStdString(d.path);
+  if(d.product.empty() && d.vendor_id == 0 && d.product_id == 0)
+    return QStringLiteral("HID (%1)").arg(path);
+
+  const QString product = d.product.empty() ? QStringLiteral("%1:%2")
+                                                  .arg(d.vendor_id, 4, 16, QChar('0'))
+                                                  .arg(d.product_id, 4, 16, QChar('0'))
+                                            : QString::fromStdString(d.product);
+  const auto serial = QString::fromStdString(d.serial);
+  const QString plain
+      = serial.isEmpty() ? product : QStringLiteral("%1 (%2)").arg(product, serial);
+  switch(level)
+  {
+    case 0:
+      return plain;
+    case 1: {
+      const auto kind = QString::fromStdString(d.kind());
+      if(kind.isEmpty())
+        return plain;
+      return serial.isEmpty() ? QStringLiteral("%1 (%2)").arg(product, kind)
+                              : QStringLiteral("%1 (%2, %3)").arg(product, kind, serial);
+    }
+    case 2:
+      return QStringLiteral("%1 [usage %2:%3]")
+          .arg(plain)
+          .arg(d.usage_page, 4, 16, QChar('0'))
+          .arg(d.usage, 4, 16, QChar('0'));
+    default:
+      return QStringLiteral("%1 (%2)").arg(plain, path);
+  }
+}
+}
+
+QStringList hidDeviceNames(std::span<const ossia::net::hid_device_info> devices)
+{
+  const auto n = devices.size();
+  std::vector<int> level(n);
+  QStringList names;
+  for(const auto& d : devices)
+    names.push_back(hidDeviceName(d, 0));
+
+  for(bool again = true; again;)
+  {
+    again = false;
+    std::vector<bool> duplicate(n);
+    for(std::size_t i = 0; i < n; i++)
+      for(std::size_t j = i + 1; j < n; j++)
+        if(names[i] == names[j])
+          duplicate[i] = duplicate[j] = true;
+
+    for(std::size_t i = 0; i < n; i++)
+    {
+      if(!duplicate[i] || level[i] >= 3)
+        continue;
+      const auto previous = names[i];
+      do
+        names[i] = hidDeviceName(devices[i], ++level[i]);
+      while(level[i] < 3 && names[i] == previous);
+      again = true;
+    }
+  }
+  return names;
+}
+
+Device::DeviceSettings
+hidDeviceSettings(const ossia::net::hid_device_info& info, const QString& name)
 {
   Device::DeviceSettings s;
-  s.name = QString::fromStdString(info.display_name()).replace(QStringLiteral(", "), " ");
+  s.name = QString{name}.replace(QStringLiteral(", "), " ");
   ossia::net::sanitize_device_name(s.name);
   s.protocol = HIDProtocolFactory::static_concreteKey();
 
@@ -116,23 +185,6 @@ HIDCategory hidCategory(const ossia::net::hid_device_info& d)
   return HIDCategory::Other;
 }
 
-QString hidBrowserLabel(const ossia::net::hid_device_info& d, HIDCategory c)
-{
-  if(c == HIDCategory::Other)
-    return QString::fromStdString(d.display_name());
-
-  if(d.product.empty() && d.vendor_id == 0 && d.product_id == 0)
-    return QStringLiteral("HID (%1)").arg(QString::fromStdString(d.path));
-
-  QString name = d.product.empty() ? QStringLiteral("%1:%2")
-                                         .arg(d.vendor_id, 4, 16, QChar('0'))
-                                         .arg(d.product_id, 4, 16, QChar('0'))
-                                   : QString::fromStdString(d.product);
-  if(!d.serial.empty())
-    name += QStringLiteral(" (%1)").arg(QString::fromStdString(d.serial));
-  return name;
-}
-
 class HIDEnumerator;
 class HIDScanner
 {
@@ -211,28 +263,21 @@ private:
 
   device_list scan(const std::vector<ossia::net::hid_device_info>& devices) const
   {
-    device_list res;
-    for(const auto& d : devices)
+    const auto deviceNames = hidDeviceNames(devices);
+    std::vector<ossia::net::hid_device_info> listed;
+    QStringList names;
+    for(std::size_t i = 0; i < devices.size(); i++)
     {
-      if(hidCategory(d) != m_category)
+      if(hidCategory(devices[i]) != m_category)
         continue;
-
-      const auto taken = [&res](const QString& name) {
-        return ossia::any_of(res, [&name](const auto& p) { return p.first == name; });
-      };
-      auto name = hidBrowserLabel(d, m_category);
-      if(taken(name))
-      {
-        const auto with_usage = QStringLiteral("%1 [usage %2:%3]")
-                                    .arg(name)
-                                    .arg(d.usage_page, 4, 16, QChar('0'))
-                                    .arg(d.usage, 4, 16, QChar('0'));
-        name = taken(with_usage)
-                   ? QStringLiteral("%1 (%2)").arg(name, QString::fromStdString(d.path))
-                   : with_usage;
-      }
-      res.emplace_back(std::move(name), hidDeviceSettings(d));
+      listed.push_back(devices[i]);
+      names.push_back(deviceNames[i]);
     }
+
+    device_list res;
+    const auto labels = hidDeviceNames(listed);
+    for(std::size_t i = 0; i < listed.size(); i++)
+      res.emplace_back(labels[i], hidDeviceSettings(listed[i], names[i]));
     return res;
   }
 
