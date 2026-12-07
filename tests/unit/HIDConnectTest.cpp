@@ -1,0 +1,173 @@
+// HID devices added the way the Device Explorer's browser adds them: each
+// one either stays connected or says why it cannot be, and the reports a
+// device sends reach its parameters.
+
+#include <Device/Protocol/DeviceInterface.hpp>
+#include <Device/Protocol/ProtocolFactoryInterface.hpp>
+#include <Device/Protocol/ProtocolList.hpp>
+
+#include <Explorer/Commands/Add/LoadDevice.hpp>
+#include <Explorer/DeviceList.hpp>
+#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+
+#include <Protocols/HID/HIDSpecificSettings.hpp>
+
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+
+#include <core/document/Document.hpp>
+
+#include <ossia/network/base/device.hpp>
+#include <ossia/network/base/node_functions.hpp>
+#include <ossia/network/base/parameter.hpp>
+#include <ossia/network/value/value_conversion.hpp>
+
+#include <QMetaObject>
+
+#include <map>
+
+#include <catch2/catch_all.hpp>
+#include <score_test/App.hpp>
+#include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
+
+#if defined(OSSIA_PROTOCOL_HID)
+namespace
+{
+constexpr UuidKey<Device::ProtocolFactory> hid_protocol_key()
+{
+  return UuidKey<Device::ProtocolFactory>{"68e15f6d-0aa3-455a-8442-c77c0931c1f2"};
+}
+
+struct entry
+{
+  QString label;
+  Device::DeviceSettings settings;
+};
+
+std::vector<entry> browserEntries(
+    const score::GUIApplicationContext& ctx, const score::Document& doc)
+{
+  std::vector<entry> out;
+  auto* factory = ctx.interfaces<Device::ProtocolFactoryList>().get(hid_protocol_key());
+  REQUIRE(factory != nullptr);
+  for(auto& [category, e] : factory->getEnumerators(doc.context()))
+  {
+    e->enumerate([&](const QString& label, const Device::DeviceSettings& s) {
+      out.push_back({label, s});
+    });
+    delete e;
+  }
+  return out;
+}
+
+Device::DeviceInterface*
+addDevice(Explorer::DeviceDocumentPlugin& devplug, Device::DeviceSettings s, int i)
+{
+  s.name = QStringLiteral("hid%1").arg(i);
+  CommandDispatcher<> disp{devplug.context().commandStack};
+  disp.submit(new Explorer::Command::LoadDevice{devplug, s});
+  return devplug.list().findDevice(s.name);
+}
+
+QString lastError(Device::DeviceInterface& dev)
+{
+  QString err;
+  REQUIRE(QMetaObject::invokeMethod(
+      &dev, "lastError", Qt::DirectConnection, Q_RETURN_ARG(QString, err)));
+  return err;
+}
+}
+
+TEST_CASE(
+    "Each HID device added from the browser stays connected or says why it cannot",
+    "[hid][device]")
+{
+  bool any = false;
+  score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto& devplug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+
+    const auto entries = browserEntries(ctx, *doc);
+    any = !entries.empty();
+
+    std::vector<std::pair<QString, Device::DeviceInterface*>> added;
+    for(std::size_t i = 0; i < entries.size(); i++)
+    {
+      auto* dev = addDevice(devplug, entries[i].settings, int(i));
+      INFO(entries[i].label.toStdString());
+      REQUIRE(dev != nullptr);
+      added.emplace_back(entries[i].label, dev);
+    }
+
+    std::map<QString, QString> silent;
+    for(int sample = 0; sample < 20; sample++)
+    {
+      score::test::run_events_for(100);
+      for(auto& [label, dev] : added)
+        if(!dev->connected() && lastError(*dev).isEmpty())
+          silent[label] = QStringLiteral("disconnected without a reason after %1 ms")
+                              .arg((sample + 1) * 100);
+    }
+
+    for(auto& [label, dev] : added)
+    {
+      const auto err = lastError(*dev);
+      INFO(label.toStdString());
+      INFO("connected: " << dev->connected() << ", error: " << err.toStdString());
+      CHECK(!silent.contains(label));
+      if(!dev->connected())
+        CHECK(!err.isEmpty());
+    }
+  });
+  if(!any)
+    SKIP("no HID device");
+}
+
+TEST_CASE("The reports a HID device sends reach its parameters", "[hid][device]")
+{
+  bool found = false;
+  score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto& devplug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+
+    // An ASUS Aura LED controller answers a firmware version request (output
+    // report 0xEC 0x82) with an input report starting with 0xEC 0x02.
+    for(auto& e : browserEntries(ctx, *doc))
+    {
+      const auto s = e.settings.deviceSpecificSettings.value<Protocols::HIDSpecificSettings>();
+      if(s.vendorId != 0x0b05 || s.productId != 0x1939)
+        continue;
+      found = true;
+
+      auto* dev = addDevice(devplug, e.settings, 0);
+      REQUIRE(dev != nullptr);
+      INFO(e.label.toStdString());
+      REQUIRE(score::test::wait_until([&] { return dev->connected(); }, 3000));
+      auto* odev = dev->getDevice();
+      REQUIRE(odev != nullptr);
+      auto* out = ossia::net::find_node(odev->get_root_node(), "/raw/output");
+      auto* in = ossia::net::find_node(odev->get_root_node(), "/raw/input");
+      REQUIRE(out);
+      REQUIRE(in);
+      REQUIRE(in->get_parameter());
+
+      auto answered = [&] {
+        const auto v = in->get_parameter()->value();
+        const auto* l = v.target<std::vector<ossia::value>>();
+        return l && l->size() >= 2 && ossia::convert<int>((*l)[0]) == 0xEC
+               && ossia::convert<int>((*l)[1]) == 0x02;
+      };
+      CHECK(!answered());
+      out->get_parameter()->push_value(
+          std::vector<ossia::value>{int32_t(0xEC), int32_t(0x82)});
+      CHECK(score::test::wait_until(answered, 3000));
+      CHECK(dev->connected());
+      break;
+    }
+  });
+  if(!found)
+    SKIP("no ASUS Aura LED controller");
+}
+#endif
