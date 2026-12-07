@@ -348,15 +348,33 @@ inline bool shadersBindTextures(std::initializer_list<const QShader*> shaders) n
  * routes it through a uniform the CSF node fills before each dispatch. An
  * INDIRECT dispatch's count is decided on the GPU, so there the uniform can
  * only hold the WORKGROUPS ceiling (shader board C33): every other backend
- * keeps the built-in, which ShaderCache restores. RenderedCSFNode asks the
- * same function to warn when an INDIRECT pass reads it through the uniform.
- * SCORE_GFX_NO_NATIVE_NUM_WORKGROUPS forces the uniform everywhere.
+ * keeps the built-in, which ShaderCache restores. On D3D an INDIRECT pass
+ * reads it from a copy of its dispatch arguments instead, see
+ * numWorkGroupsFromDispatchArgs(). RenderedCSFNode asks the same function to
+ * warn when an INDIRECT pass reads it through the uniform.
+ * SCORE_GFX_NO_NATIVE_NUM_WORKGROUPS forces the uniform everywhere, INDIRECT
+ * passes on D3D included.
  */
 inline bool numWorkGroupsThroughUniform(GraphicsApi api) noexcept
 {
   if(api == GraphicsApi::D3D11 || api == GraphicsApi::D3D12)
     return true;
   return qEnvironmentVariableIntValue("SCORE_GFX_NO_NATIVE_NUM_WORKGROUPS") > 0;
+}
+
+/**
+ * @brief Whether an INDIRECT compute pass reads gl_NumWorkGroups from a copy
+ *        of its dispatch arguments.
+ *
+ * Where numWorkGroupsThroughUniform() holds because HLSL has no built-in,
+ * RenderedCSFNode copies each INDIRECT dispatch's {x, y, z} into a storage
+ * buffer on the GPU just before the dispatch, and the pass reads
+ * gl_NumWorkGroups from that buffer.
+ */
+inline bool numWorkGroupsFromDispatchArgs(GraphicsApi api) noexcept
+{
+  return (api == GraphicsApi::D3D11 || api == GraphicsApi::D3D12)
+         && qEnvironmentVariableIntValue("SCORE_GFX_NO_NATIVE_NUM_WORKGROUPS") <= 0;
 }
 
 /**

@@ -26,6 +26,8 @@
 
 #include <boost/algorithm/string/replace.hpp>
 
+#include <QRegularExpression>
+
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -5106,6 +5108,15 @@ void RenderedCSFNode::rebuildComputePipelines(RenderList& renderer)
     p->deleteLater();
 }
 
+static int nextFreeBinding(const QString& source)
+{
+  static const QRegularExpression binding{QStringLiteral(R"(\bbinding\s*=\s*(\d+))")};
+  int next = 0;
+  for(auto it = binding.globalMatch(source); it.hasNext();)
+    next = std::max(next, it.next().captured(1).toInt() + 1);
+  return next;
+}
+
 bool RenderedCSFNode::compileComputePipelines(
     RenderList& renderer, CompiledComputePipelines& out)
 {
@@ -5132,12 +5143,25 @@ bool RenderedCSFNode::compileComputePipelines(
     // One pipeline per LOCAL_SIZE; on D3D one per pass, its PASSINDEX a constant.
     const bool constantPassIndex = renderer.state.api == GraphicsApi::D3D11
                                    || renderer.state.api == GraphicsApi::D3D12;
+    static constexpr char numWorkGroupsAlias[]
+        = "#define gl_NumWorkGroups isf_process_uniforms.NUMWORKGROUPS_\n";
+    const bool dispatchedCount
+        = constantPassIndex && renderer.state.caps.dispatchIndirect
+          && n.m_descriptor.csf_reads_num_workgroups
+          && numWorkGroupsFromDispatchArgs(renderer.state.api)
+          && out.source.contains(QLatin1String(numWorkGroupsAlias));
+    if(dispatchedCount)
+      out.dispatchedCountBinding = nextFreeBinding(out.source);
+
     std::map<std::pair<std::array<int, 3>, int>, QRhiComputePipeline*> pipelineCache;
     for(std::size_t passIdx = 0; passIdx < n.m_descriptor.csf_passes.size(); passIdx++)
     {
       const auto& passDesc = n.m_descriptor.csf_passes[passIdx];
       const auto key = std::make_pair(
           passDesc.local_size, constantPassIndex ? int(passIdx) : -1);
+      const bool passDispatchedCount
+          = dispatchedCount && passDesc.execution_type == "INDIRECT";
+      out.dispatchedCountPasses.push_back(passDispatchedCount);
 
       auto it = pipelineCache.find(key);
       if(it != pipelineCache.end())
@@ -5154,6 +5178,19 @@ bool RenderedCSFNode::compileComputePipelines(
           src.replace(
               "#define PASSINDEX isf_process_uniforms.PASSINDEX_",
               QStringLiteral("#define PASSINDEX %1").arg(key.second));
+        if(passDispatchedCount)
+        {
+          src.replace(
+              QLatin1String(numWorkGroupsAlias),
+              QStringLiteral("layout(std430, binding = %1) readonly buffer "
+                             "isf_dispatched_workgroups_t { uvec4 count; } "
+                             "isf_dispatched_workgroups;\n"
+                             "#define gl_NumWorkGroups isf_dispatched_workgroups.count.xyz\n")
+                  .arg(out.dispatchedCountBinding));
+          src.replace(
+              "#define isf_NumWorkGroups isf_process_uniforms.NUMWORKGROUPS_",
+              "#define isf_NumWorkGroups gl_NumWorkGroups");
+        }
 
         QShader compiled = score::gfx::makeCompute(renderer.state, src);
 
@@ -5185,6 +5222,8 @@ void RenderedCSFNode::commitComputePipelines(CompiledComputePipelines& c)
   m_computeShaderSource = std::move(c.source);
   m_columnSpec = std::move(c.spec);
   m_columnSpecGeneration = m_columnTablesGeneration;
+  m_dispatchedCountPasses = std::move(c.dispatchedCountPasses);
+  m_dispatchedCountBinding = c.dispatchedCountBinding;
 }
 
 void RenderedCSFNode::createComputePipeline(RenderList& renderer)
@@ -6114,6 +6153,30 @@ void RenderedCSFNode::buildComputeSrbBindings(
     }
   }
 
+  if(m_dispatchedCountBinding >= 0)
+  {
+    if(!m_dispatchedCount)
+    {
+      m_dispatchedCount = rhi.newBuffer(
+          QRhiBuffer::Static, QRhiBuffer::StorageBuffer, 4 * sizeof(quint32));
+      m_dispatchedCount->setName("RenderedCSFNode::dispatchedWorkGroups");
+      if(m_dispatchedCount->create())
+      {
+        const quint32 one[4]{1, 1, 1, 0};
+        res.uploadStaticBuffer(m_dispatchedCount, 0, sizeof(one), one);
+      }
+      else
+      {
+        delete m_dispatchedCount;
+        m_dispatchedCount = nullptr;
+      }
+    }
+    if(m_dispatchedCount)
+      bindings.append(QRhiShaderResourceBinding::bufferLoad(
+          m_dispatchedCountBinding, QRhiShaderResourceBinding::ComputeStage,
+          m_dispatchedCount));
+  }
+
   for(auto* b : m_srbPreviousAdoptions)
     score::gfx::RenderList::dropAdoptedBuffer(rhi, b);
   m_srbPreviousAdoptions.clear();
@@ -6766,6 +6829,13 @@ void RenderedCSFNode::releaseState(RenderList& r)
   m_ownedPipelines.clear();
   m_perPassPipelines.clear();
   m_computePipeline = nullptr;
+  m_dispatchedCountPasses.clear();
+  m_dispatchedCountBinding = -1;
+  if(m_dispatchedCount)
+  {
+    r.releaseBuffer(m_dispatchedCount);
+    m_dispatchedCount = nullptr;
+  }
 
   for(auto& storageBuffer : m_storageBuffers)
   {
@@ -7692,6 +7762,9 @@ void RenderedCSFNode::runGeometryPasses(
     // reading its own arguments, so both paths execute the same work.
     QRhiBuffer* indirectDispatchArgs = nullptr;
     quint32 indirectDispatchArgsOffset = 0;
+    const bool readsDispatchedCount
+        = m_dispatchedCount && passIndex < m_dispatchedCountPasses.size()
+          && m_dispatchedCountPasses[passIndex];
 
     // Resolve per-axis stride expressions
     const int strideX = resolveDispatchExpression(passDesc.stride[0]);
@@ -7817,7 +7890,7 @@ void RenderedCSFNode::runGeometryPasses(
       // Where gl_NumWorkGroups is the NUMWORKGROUPS_ uniform (D3D), it holds
       // the ceiling stamped below, not the count the GPU dispatches.
       if(indirectDispatchArgs && m_numWorkGroupsUniform
-         && n.m_descriptor.csf_reads_num_workgroups
+         && n.m_descriptor.csf_reads_num_workgroups && !readsDispatchedCount
          && !std::exchange(m_warnedIndirectNumWorkGroups, true))
         qWarning().noquote()
             << "CSF: on this backend gl_NumWorkGroups in an INDIRECT pass reads its"
@@ -8063,6 +8136,15 @@ void RenderedCSFNode::runGeometryPasses(
           pass.processUBO, uboOffset, sizeof(ProcessUBO), &n.standardUBO);
     }
 
+    const bool gpuIndirect = indirectDispatchArgs && renderer.state.caps.dispatchIndirect;
+    if(readsDispatchedCount && !gpuIndirect)
+    {
+      if(!res)
+        res = renderer.state.rhi->nextResourceUpdateBatch();
+      const quint32 ceiling[4]{quint32(dispatchX), quint32(dispatchY), quint32(dispatchZ), 0};
+      res->uploadStaticBuffer(m_dispatchedCount, 0, sizeof(ceiling), ceiling);
+    }
+
     // QRhi inserts no compute-to-compute barrier across pass boundaries on the
     // OpenGL backend, so a node reading an SSBO a previous node wrote this
     // frame gets the pre-dispatch contents. Every other backend orders it
@@ -8098,14 +8180,27 @@ void RenderedCSFNode::runGeometryPasses(
     if(!renderer.checkBindingsLive(*pass.srb, m_liveCheckLabel.constData())
        && RenderList::strictBindingsEnabled())
       throw std::runtime_error("CSF compute pass binds a retired buffer");
-    if(repeats)
+    const auto setShaderResources = [&] {
+      if(repeats)
+      {
+        const QRhiCommandBuffer::DynamicOffset offset{1, uboOffset};
+        commands.setShaderResources(pass.srb, 1, &offset);
+      }
+      else
+      {
+        commands.setShaderResources(pass.srb);
+      }
+    };
+    setShaderResources();
+    if(readsDispatchedCount && gpuIndirect)
     {
-      const QRhiCommandBuffer::DynamicOffset offset{1, uboOffset};
-      commands.setShaderResources(pass.srb, 1, &offset);
-    }
-    else
-    {
-      commands.setShaderResources(pass.srb);
+      commands.beginExternal();
+      copyBuffer(
+          *renderer.state.rhi, commands, indirectDispatchArgs, m_dispatchedCount,
+          3 * sizeof(quint32), int(indirectDispatchArgsOffset), 0);
+      commands.endExternal();
+      commands.setComputePipeline(pass.pipeline);
+      setShaderResources();
     }
     // Qt's GL backend binds layered (3D / cube / array) storage images non-layered,
     // so an image3D / imageCube / image2DArray imageStore would only write slice 0.
@@ -8113,7 +8208,7 @@ void RenderedCSFNode::runGeometryPasses(
     // it layered and issues the dispatch; it returns false on every other backend
     // and for the 2D path.
     bool dispatchedIndirect = false;
-    if(indirectDispatchArgs && renderer.state.caps.dispatchIndirect)
+    if(gpuIndirect)
     {
       dispatchedIndirect = score::gfx::dispatchIndirectCompat(
           commands, indirectDispatchArgs, indirectDispatchArgsOffset);
