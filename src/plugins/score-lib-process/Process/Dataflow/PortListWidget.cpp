@@ -20,7 +20,6 @@
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/SetIcons.hpp>
-#include <score/widgets/TextLabel.hpp>
 
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/PortAddressComboBox.hpp>
@@ -37,8 +36,69 @@
 #include <QComboBox>
 #include <QLineEdit>
 #include <QToolButton>
+
+#include <algorithm>
 namespace Process
 {
+namespace
+{
+//! A port's name, elided to the room the inspector gives it.
+class PortNameLabel final : public QLabel
+{
+public:
+  static constexpr int maximumWidth = 150;
+
+  explicit PortNameLabel(const QString& name, QWidget* parent = nullptr)
+      : QLabel{parent}
+  {
+    setTextInteractionFlags(Qt::NoTextInteraction);
+    setTextFormat(Qt::PlainText);
+    setName(name);
+  }
+
+  void setName(const QString& name)
+  {
+    m_name = name;
+    updateGeometry();
+    elide();
+  }
+
+  QSize sizeHint() const override
+  {
+    const auto m = contentsMargins();
+    const int w = std::min(fontMetrics().horizontalAdvance(m_name), maximumWidth);
+    return {w + m.left() + m.right(), QLabel::sizeHint().height()};
+  }
+
+  QSize minimumSizeHint() const override
+  {
+    const auto m = contentsMargins();
+    const int w = std::min(
+        fontMetrics().horizontalAdvance(m_name),
+        fontMetrics().horizontalAdvance(QStringLiteral("Wm\u2026")));
+    return {w + m.left() + m.right(), QLabel::minimumSizeHint().height()};
+  }
+
+protected:
+  void resizeEvent(QResizeEvent* e) override
+  {
+    QLabel::resizeEvent(e);
+    elide();
+  }
+
+private:
+  void elide()
+  {
+    const auto text = fontMetrics().elidedText(m_name, Qt::ElideRight, contentsRect().width());
+    if(text != this->text())
+      QLabel::setText(text);
+    setToolTip(text != m_name ? m_name : QString{});
+  }
+
+  QString m_name;
+};
+}
+
 PortListWidget::PortListWidget(
     const Process::ProcessModel& proc, const score::DocumentContext& ctx,
     QWidget* parent)
@@ -424,10 +484,10 @@ void PortWidgetSetup::Drawer::setOpen(bool open) const
 }
 
 //! Shows the name of a port as its node does, and follows it
-static void showDisplayName(const Port& port, QLabel& label)
+static void showDisplayName(const Port& port, PortNameLabel& label)
 {
-  label.setText(displayName(port));
-  auto update = [&port, &label] { label.setText(displayName(port)); };
+  label.setName(displayName(port));
+  auto update = [&port, &label] { label.setName(displayName(port)); };
   QObject::connect(&port, &Port::nameChanged, &label, update);
   QObject::connect(&port, &Port::exposedChanged, &label, update);
 }
@@ -441,7 +501,7 @@ PortWidgetSetup::Drawer PortWidgetSetup::setupWithDrawer(
   advBtn->setObjectName(QStringLiteral("PortDrawerButton"));
   score::setHelp(advBtn, QObject::tr("Port settings"));
 
-  auto lab = new TextLabel{QString{}, header};
+  auto lab = new PortNameLabel{QString{}, header};
   showDisplayName(port, *lab);
   auto hl = new score::MarginLess<QHBoxLayout>{header};
   hl->addWidget(advBtn);
@@ -466,6 +526,7 @@ PortWidgetSetup::Drawer PortWidgetSetup::setupWithDrawer(
     Drawer{sw, nullptr, advBtn}.setOpen(!sw->isVisible());
   });
 
+
   lay.addRow(header, main);
 
   Drawer d{sw, inner, advBtn};
@@ -478,7 +539,7 @@ void PortWidgetSetup::setupAddressPort(
     Inspector::Layout& lay, QWidget* parent)
 {
   auto edit = withAddressStatus(port, makePortAddressCombo(port, ctx, parent), ctx, parent);
-  auto lab = new TextLabel{QString{}};
+  auto lab = new PortNameLabel{QString{}};
   showDisplayName(port, *lab);
   if(const auto& desc = port.description(); !desc.isEmpty())
   {
@@ -494,7 +555,7 @@ void PortWidgetSetup::setupAlone(
     QWidget* parent)
 {
   auto label = setupImpl(displayName(port), port, ctx, lay, parent, true);
-  showDisplayName(port, *label);
+  showDisplayName(port, *static_cast<PortNameLabel*>(label));
 }
 
 void PortWidgetSetup::setupInInspector(
@@ -584,7 +645,7 @@ QLabel* PortWidgetSetup::setupImpl(
   score::setSkinIconSize(advBtn, 16);
   hl->addWidget(advBtn);
 
-  auto lab = new TextLabel{txt, widg};
+  auto lab = new PortNameLabel{txt, widg};
   hl->addWidget(lab);
 
   auto port_widg = PortWidgetSetup::makeAddressWidget(port, ctx, parent);

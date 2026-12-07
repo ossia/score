@@ -10,7 +10,9 @@
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsView>
 #include <QPainter>
+#include <QFontMetricsF>
 #include <QTextLayout>
+
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(score::TextItem)
@@ -59,7 +61,7 @@ void SimpleTextItem::paint(
       painter->setPen(m_color->pen1);
     painter->setFont(m_paintFont);
     painter->setBrush(skin.NoBrush);
-    painter->drawText(QPointF{0, (float)m_rect.height() - 2.}, m_string);
+    painter->drawText(QPointF{0, (float)m_rect.height() - 2.}, m_shown);
   }
   else if(!m_string.isEmpty())
   {
@@ -93,6 +95,14 @@ void SimpleTextItem::setText(std::string_view s)
   updateImpl();
 }
 
+void SimpleTextItem::setMaximumWidth(qreal w)
+{
+  if(w == m_maximumWidth)
+    return;
+  m_maximumWidth = w;
+  updateImpl();
+}
+
 void SimpleTextItem::setColor(const score::BrushSet& c)
 {
   m_color = &c;
@@ -110,6 +120,8 @@ void SimpleTextItem::updateImpl()
   m_paintFont.setStyleStrategy(QFont::StyleStrategy(
       int(m_paintFont.styleStrategy()) & ~int(QFont::NoFontMerging)));
 
+  m_elided = false;
+  m_shown = m_string;
   if(m_string.isEmpty())
   {
     m_rect = QRectF{};
@@ -117,15 +129,35 @@ void SimpleTextItem::updateImpl()
   }
   else
   {
-    QTextLayout layout(m_string, m_paintFont);
-    layout.beginLayout();
-    auto line = layout.createLine();
-    layout.endLayout();
+    const auto layOut = [this](const QString& text, QTextLayout& layout) {
+      layout.setText(text);
+      layout.setFont(m_paintFont);
+      layout.beginLayout();
+      layout.createLine();
+      layout.endLayout();
+      return layout.lineAt(0);
+    };
 
-    m_rect = line.naturalTextRect();
-    auto r = line.glyphRuns();
+    QTextLayout layout;
+    auto line = layOut(m_string, layout);
+    if(m_maximumWidth > 0. && line.naturalTextWidth() > m_maximumWidth)
+    {
+      m_elided = true;
+      const QFontMetricsF metrics{m_paintFont};
+      for(qreal w = m_maximumWidth; w > 0.; w -= 4.)
+      {
+        m_shown = metrics.elidedText(m_string, Qt::ElideRight, w);
+        line = layOut(m_shown, layout);
+        if(line.naturalTextWidth() <= m_maximumWidth)
+          break;
+      }
+    }
 
-    if(r.size() > 0)
+    const QFontMetricsF metrics{m_paintFont};
+    m_rect = QRectF{0., 0., line.naturalTextWidth(), metrics.height()};
+    const auto runs = line.glyphRuns();
+
+    if(!runs.empty() && m_rect.width() > 0.)
     {
       m_line = newImage(m_rect.width(), m_rect.height());
 
@@ -135,7 +167,13 @@ void SimpleTextItem::updateImpl()
       if(m_color)
         p.setPen(m_color->pen1);
       p.setBrush(skin.NoBrush);
-      p.drawGlyphRun(QPointF{0, 0}, r[0]);
+      const QPointF origin{0., metrics.ascent() - line.ascent()};
+      for(const auto& run : runs)
+        p.drawGlyphRun(origin, run);
+    }
+    else
+    {
+      m_line = QImage{};
     }
   }
 

@@ -42,6 +42,10 @@ public:
   void setColor(const score::BrushSet& c);
   const QString& text() const noexcept;
 
+  //! Wider text is drawn elided; text() stays whole. 0: no limit.
+  void setMaximumWidth(qreal w);
+  bool elided() const noexcept { return m_elided; }
+
 private:
   SimpleTextItem() = delete;
   SimpleTextItem(const SimpleTextItem&) = delete;
@@ -59,7 +63,10 @@ private:
   //! copy.
   QFont m_paintFont;
   QString m_string;
+  QString m_shown;
   QImage m_line;
+  qreal m_maximumWidth{};
+  bool m_elided{};
 };
 
 class SCORE_LIB_BASE_EXPORT ClickableTextItem final : public score::SimpleTextItem

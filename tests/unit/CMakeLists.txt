@@ -2798,6 +2798,12 @@ if(TARGET score_plugin_avnd)
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd")
 
+  # Long, bracketed, numeric-list and non-latin port names in a node and in
+  # the inspector.
+  score_add_test(test_unit_port_label_rendering
+    SOURCES PortLabelRenderingTest.cpp
+    APP
+    PLUGINS score_plugin_avnd score_plugin_dataflow score_plugin_scenario score_lib_process)
 endif()
 
 # "Restart at bar lines" on a synced time chooser: which objects offer it, the
