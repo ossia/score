@@ -1615,6 +1615,16 @@ score_add_test(test_unit_midi_missing_api
   APP
   PLUGINS score_plugin_protocols score_plugin_deviceexplorer score_lib_device score_lib_state)
 
+# The MIDI device browser on Windows Multimedia: every port the OS lists, once,
+# under the OS's name for it.
+if(WIN32)
+  score_add_test(test_unit_midi_winmm_enumeration
+    SOURCES MidiWinmmEnumerationTest.cpp
+    APP
+    PLUGINS score_plugin_protocols score_plugin_deviceexplorer score_lib_device score_lib_state)
+  target_link_libraries(test_unit_midi_winmm_enumeration PRIVATE winmm)
+endif()
+
 # MIDI data bytes come from the wire: notes, controllers and program numbers
 # above 127, and messages shorter than their status byte implies, must be
 # dropped instead of indexing the protocol's 128-element channel tables.
