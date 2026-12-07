@@ -121,24 +121,24 @@ TEST_CASE(
     REQUIRE(sink);
     const auto initial = rows({{10000, "1"}, {10001, "2"}, {10002, "3"}});
     set(*doc, *source, initial);
-    REQUIRE(source->outlets().size() == 4);
-    auto first = source->outlets()[1];
-    auto last = source->outlets()[3];
+    REQUIRE(source->outlets().size() == 6);
+    auto first = source->outlets()[3];
+    auto last = source->outlets()[5];
     auto& scenario = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
     CommandDispatcher<>{doc->context().commandStack}.submit<Dataflow::CreateCable>(
         scenario, Id<Process::Cable>{1}, Process::CableType::ImmediateGlutton, *last,
         *sink->inlets()[0]);
     set(*doc, *source, rows({{10002, "4"}, {10000, "1"}}));
-    REQUIRE(source->outlets().size() == 3);
-    CHECK(source->outlets()[1] == last);
-    CHECK(source->outlets()[2] == first);
+    REQUIRE(source->outlets().size() == 5);
+    CHECK(source->outlets()[3] == last);
+    CHECK(source->outlets()[4] == first);
     CHECK(last->name() == "4");
     REQUIRE(scenario.cables.size() == 1);
     CHECK(scenario.cables.begin()->source().try_find(doc->context()) == last);
     doc->commandStack().undo();
-    REQUIRE(source->outlets().size() == 4);
+    REQUIRE(source->outlets().size() == 6);
     CHECK(control(*source).value() == initial);
-    CHECK(source->outlets()[3] == last);
+    CHECK(source->outlets()[5] == last);
     CHECK(scenario.cables.begin()->source().try_find(doc->context()) == last);
     set(*doc, *source, rows({{10000, "1"}}));
     CHECK(scenario.cables.empty());
@@ -146,7 +146,7 @@ TEST_CASE(
     REQUIRE(scenario.cables.size() == 1);
     CHECK(
         scenario.cables.begin()->source().try_find(doc->context())
-        == source->outlets()[3]);
+        == source->outlets()[5]);
 
     auto& factories = ctx.interfaces<Process::ProcessFactoryList>();
     SECTION("binary persistence")
@@ -157,8 +157,8 @@ TEST_CASE(
           deserialize_interface(factories, reader, doc->context(), source->parent())};
       REQUIRE(restored);
       CHECK(control(*restored).value() == initial);
-      REQUIRE(restored->outlets().size() == 4);
-      CHECK(restored->outlets()[3]->id() == source->outlets()[3]->id());
+      REQUIRE(restored->outlets().size() == 6);
+      CHECK(restored->outlets()[5]->id() == source->outlets()[5]->id());
     }
     SECTION("JSON persistence")
     {
@@ -170,8 +170,8 @@ TEST_CASE(
           deserialize_interface(factories, reader, doc->context(), source->parent())};
       REQUIRE(restored);
       CHECK(control(*restored).value() == initial);
-      REQUIRE(restored->outlets().size() == 4);
-      CHECK(restored->outlets()[2]->id() == source->outlets()[2]->id());
+      REQUIRE(restored->outlets().size() == 6);
+      CHECK(restored->outlets()[4]->id() == source->outlets()[4]->id());
     }
     SECTION("preset renames and moves surviving keyed cables")
     {
@@ -182,16 +182,16 @@ TEST_CASE(
           .submit<Scenario::Command::LoadPresetWithCablesBackup>(
               *source, preset, doc->context());
       REQUIRE(scenario.cables.size() == 1);
-      REQUIRE(source->outlets().size() == 3);
+      REQUIRE(source->outlets().size() == 5);
       CHECK(
           scenario.cables.begin()->source().try_find(doc->context())
-          == source->outlets()[1]);
-      CHECK(source->outlets()[1]->name() == "renamed");
+          == source->outlets()[3]);
+      CHECK(source->outlets()[3]->name() == "renamed");
       doc->commandStack().undo();
       REQUIRE(scenario.cables.size() == 1);
       CHECK(
           scenario.cables.begin()->source().try_find(doc->context())
-          == source->outlets()[3]);
+          == source->outlets()[5]);
     }
   });
 }
@@ -267,8 +267,8 @@ TEST_CASE("Native row actions synchronize the model and undo", "[avnd][string-li
     list->setCurrentRow(0);
     clickRowAction(*list, 1, 0);
     CHECK(inlet.value() == rows({{10001, "\"beta\""}, {10000, "\"alpha\""}}));
-    REQUIRE(process->outlets().size() == 3);
-    CHECK(process->outlets()[1]->id().val() == 10001);
+    REQUIRE(process->outlets().size() == 5);
+    CHECK(process->outlets()[3]->id().val() == 10001);
     list->setCurrentRow(1);
     clickRowAction(*list, 0, 2);
     CHECK(inlet.value() == rows({{10000, "\"alpha\""}}));
