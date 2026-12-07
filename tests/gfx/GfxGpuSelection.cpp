@@ -7,7 +7,14 @@
 #include <Gfx/Settings/Model.hpp>
 #include <Gfx/Settings/View.hpp>
 
+#if __has_include(<rhi/qrhi.h>)
 #include <rhi/qrhi.h>
+#else
+#include <QtGui/private/qrhi_p.h>
+#if QT_HAS_VULKAN
+#include <QtGui/private/qrhivulkan_p.h>
+#endif
+#endif
 
 #include <QComboBox>
 #if QT_HAS_VULKAN

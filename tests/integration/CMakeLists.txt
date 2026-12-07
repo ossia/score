@@ -1947,7 +1947,7 @@ if(TARGET score_plugin_automation AND TARGET score_plugin_gfx)
     SOURCES LayerViewDropTest.cpp
     GUI
     PLUGINS score_plugin_scenario score_lib_process score_plugin_midi
-            score_plugin_automation score_plugin_gfx)
+            score_plugin_automation score_plugin_media score_plugin_gfx)
 endif()
 
 score_add_test(test_integration_process_paste_duration

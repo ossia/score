@@ -67,6 +67,18 @@
 #include <string_view>
 #include <vector>
 
+namespace
+{
+template <typename Interface = QWindowSystemInterface>
+void focusWindowChanged(QWindow* window)
+{
+  if constexpr(requires { Interface::handleFocusWindowChanged(window); })
+    Interface::handleFocusWindowChanged(window);
+  else
+    Interface::handleWindowActivated(window);
+}
+}
+
 namespace uiedits_test
 {
 template <auto F>
@@ -489,7 +501,7 @@ struct WheelFixture : Fixture<WheelObject>
     view.setFocus();
     spin();
     REQUIRE(view.windowHandle());
-    QWindowSystemInterface::handleFocusWindowChanged(view.windowHandle());
+    focusWindowChanged(view.windowHandle());
     QWindowSystemInterface::flushWindowSystemEvents();
     spin();
   }
@@ -1184,7 +1196,7 @@ TEST_CASE("Native wheel edits finish on input and lifetime interruptions", "[avn
 
     SECTION("native window deactivation commits before the idle deadline")
     {
-      QWindowSystemInterface::handleFocusWindowChanged(nullptr);
+      focusWindowChanged(nullptr);
       QWindowSystemInterface::flushWindowSystemEvents();
     }
 
