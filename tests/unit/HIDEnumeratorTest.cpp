@@ -21,6 +21,7 @@
 #include <QStringList>
 
 #include <algorithm>
+#include <map>
 
 #include <catch2/catch_all.hpp>
 #include <score_test/App.hpp>
@@ -56,6 +57,9 @@ struct listing
   QSet<QString> paths;
   QSet<QString> labels;
   std::vector<entry> all;
+  std::map<QString, QStringList> order;
+  std::map<QString, QStringList> pinned;
+  std::vector<entry> defaults;
 };
 
 //! Which browser category a top-level collection belongs to, from the HID
@@ -101,7 +105,15 @@ listing listHidDevices()
     {
       REQUIRE(e != nullptr);
       out.categories.push_back(category);
+      out.pinned[category] = e->pinned();
       e->enumerate([&](const QString& label, const Device::DeviceSettings& s) {
+        out.order[category].push_back(label);
+        if(s.deviceSpecificSettings.value<Protocols::HIDSpecificSettings>().defaultDevice
+           != Protocols::HIDDefault::None)
+        {
+          out.defaults.push_back({category, label, s});
+          return;
+        }
         ++out.entries;
         if(label.isEmpty() || s.protocol != hid_protocol_key())
           out.allHid = false;
@@ -144,6 +156,49 @@ TEST_CASE("The HID browser has one category per kind of device", "[hid]")
       l.categories.join(", ").toStdString()
       == "Consumer controls, Game controllers, Keyboards, Lighting, Mice and pointers, "
          "Other, Pens and touch, Vendor-specific");
+}
+
+TEST_CASE("The HID browser lists the default keyboard and mouse first", "[hid]")
+{
+  const auto l = listHidDevices();
+  REQUIRE(l.defaults.size() == 2);
+
+  const auto& kb = l.defaults[0];
+  CHECK(kb.category == "Keyboards");
+  CHECK(kb.label == "Default Keyboard");
+  CHECK(kb.settings.name == "Keyboard");
+  CHECK(kb.settings.protocol == hid_protocol_key());
+  CHECK(
+      kb.settings.deviceSpecificSettings.value<Protocols::HIDSpecificSettings>().defaultDevice
+      == Protocols::HIDDefault::Keyboard);
+
+  const auto& mouse = l.defaults[1];
+  CHECK(mouse.category == "Mice and pointers");
+  CHECK(mouse.label == "Default Mouse");
+  CHECK(mouse.settings.name == "Mouse");
+  CHECK(
+      mouse.settings.deviceSpecificSettings.value<Protocols::HIDSpecificSettings>()
+          .defaultDevice
+      == Protocols::HIDDefault::Mouse);
+
+  for(const auto& [category, labels] : l.order)
+  {
+    INFO(category.toStdString());
+    if(category == "Keyboards")
+    {
+      CHECK(labels.front() == "Default Keyboard");
+      CHECK(l.pinned.at(category) == QStringList{"Default Keyboard"});
+    }
+    else if(category == "Mice and pointers")
+    {
+      CHECK(labels.front() == "Default Mouse");
+      CHECK(l.pinned.at(category) == QStringList{"Default Mouse"});
+    }
+    else
+    {
+      CHECK(l.pinned.at(category).isEmpty());
+    }
+  }
 }
 
 TEST_CASE("Each HID device is listed under its kind", "[hid][device]")

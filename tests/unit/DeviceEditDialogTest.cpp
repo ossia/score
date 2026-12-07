@@ -40,6 +40,9 @@ namespace
 class ThreadedEnumerator final : public Device::DeviceEnumerator
 {
 public:
+  QStringList pins;
+  QStringList pinned() const override { return pins; }
+
   void enumerate(
       std::function<void(const QString&, const Device::DeviceSettings&)>) const override
   {
@@ -131,11 +134,13 @@ class AsyncFactory final : public DummyFactory<AsyncFactory>
   SCORE_CONCRETE("15cbe4b4-6c9c-4a70-9e2c-3a2c85dd53b0")
 public:
   mutable ThreadedEnumerator* last{};
+  QStringList pins;
 
   QString prettyName() const noexcept override { return QStringLiteral("AAsync"); }
   Device::DeviceEnumerators getEnumerators(const score::DocumentContext&) const override
   {
     auto e = new ThreadedEnumerator;
+    e->pins = pins;
     last = e;
     return {{QStringLiteral("Devices"), e}};
   }
@@ -572,5 +577,42 @@ TEST_CASE("editing a device does not start in the protocol filter", "[deviceexpl
     QApplication::processEvents();
     CHECK(dialog->focusWidget() != dialog->protocolsFilter());
     delete dialog;
+  });
+}
+
+TEST_CASE("Pinned devices stay first in their category when it is sorted", "[deviceexplorer]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+
+    Harness h;
+    h.async->pins = {QStringLiteral("Zeta default")};
+    auto& model = Explorer::deviceExplorerFromContext(doc->context());
+    auto dialog = std::make_unique<Explorer::DeviceEditDialog>(
+        model, h.protocols, Explorer::DeviceEditDialog::Creating, nullptr);
+    dialog->setSettings(h.async->defaultSettings());
+    QApplication::processEvents();
+    auto* e = h.async->last;
+    REQUIRE(e);
+
+    for(auto name : {"Beta", "Zeta default", "Alpha"})
+    {
+      Device::DeviceSettings s;
+      s.name = name;
+      s.protocol = AsyncFactory::static_concreteKey();
+      e->deviceAdded(name, s);
+    }
+    e->sort();
+    QApplication::processEvents();
+
+    auto* tree = dialog->devicesTree();
+    REQUIRE(tree);
+    REQUIRE(tree->topLevelItemCount() == 1);
+    auto* cat = tree->topLevelItem(0);
+    QStringList order;
+    for(int i = 0; i < cat->childCount(); i++)
+      order.push_back(cat->child(i)->text(0));
+    CHECK(order == QStringList{"Zeta default", "Alpha", "Beta"});
   });
 }

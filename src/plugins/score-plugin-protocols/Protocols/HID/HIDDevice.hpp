@@ -9,6 +9,11 @@
 
 #include <verdigris>
 
+namespace ossia::net
+{
+class hid_default_protocol;
+}
+
 namespace Protocols
 {
 struct HIDSpecificSettings;
@@ -36,8 +41,11 @@ public:
 
 private:
   void on_unplugged();
+  void reportDefaultError();
   const ossia::net::network_context_ptr& m_ctx;
   QTimer m_replug;
+  QTimer m_rescan;
+  ossia::net::hid_default_protocol* m_default{};
   //! Why the device could not be opened the last time it was tried
   QString m_lastError;
 };

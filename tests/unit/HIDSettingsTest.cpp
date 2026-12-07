@@ -175,3 +175,35 @@ TEST_CASE("A HID collection that is not there is not replaced by another", "[hid
   const auto saved = specific(settingsOf(collection("old&MI_01&Col02", 1, 0x0C, 0x01)));
   CHECK_FALSE(ossia::net::hid_match_device(devices, Protocols::hidConfiguration(saved)));
 }
+
+TEST_CASE("The default keyboard and mouse are saved as such", "[hid][settings]")
+{
+  using Protocols::HIDDefault;
+  for(auto d : {HIDDefault::Keyboard, HIDDefault::Mouse})
+  {
+    const auto s = Protocols::hidDefaultSettings(d);
+    REQUIRE(specific(s).defaultDevice == d);
+    CHECK(specific(s).path.isEmpty());
+
+    const auto saved = QJsonDocument::fromJson(toJsonInApp(s)).object();
+    CHECK(
+        saved["Default"].toString()
+        == (d == HIDDefault::Keyboard ? QStringLiteral("Keyboard") : QStringLiteral("Mouse")));
+    CHECK(saved["Path"].toString().isEmpty());
+
+    const auto j = reloaded(s);
+    CHECK(j.name == s.name);
+    CHECK(specific(j).defaultDevice == d);
+    CHECK(specific(j).path.isEmpty());
+
+    Device::DeviceSettings b;
+    score::test::run_in_app([&](const score::GUIApplicationContext&) {
+      b = score::unmarshall<Device::DeviceSettings>(score::marshall<DataStream>(s));
+    });
+    CHECK(specific(b).defaultDevice == d);
+    CHECK(specific(b).path.isEmpty());
+  }
+
+  CHECK(specific(reloaded(settingsOf(collection("p", 1, 0x01, 0x06)))).defaultDevice
+        == HIDDefault::None);
+}

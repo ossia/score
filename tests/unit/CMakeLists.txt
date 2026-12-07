@@ -534,6 +534,11 @@ if(TARGET score_plugin_protocols AND OSSIA_PROTOCOL_HID)
   # Keyboard input reports as the names of the keys going down and up.
   score_add_test(test_unit_hid_key_events
     SOURCES HIDKeyEventsTest.cpp)
+
+  # The default keyboard and mouse: every keyboard or mouse merged into the
+  # parameters of one.
+  score_add_test(test_unit_hid_default_input
+    SOURCES HIDDefaultInputTest.cpp)
 endif()
 
 # End-to-end CAN, driven through score's JavaScript scripting API (the `Score`

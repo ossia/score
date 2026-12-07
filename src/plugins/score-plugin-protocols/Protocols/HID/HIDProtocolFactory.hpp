@@ -50,4 +50,12 @@ QStringList hidDeviceNames(std::span<const ossia::net::hid_device_info> devices)
 SCORE_PLUGIN_PROTOCOLS_EXPORT
 Device::DeviceSettings
 hidDeviceSettings(const ossia::net::hid_device_info& info, const QString& name);
+
+enum class HIDDefault : int8_t;
+
+SCORE_PLUGIN_PROTOCOLS_EXPORT
+QString hidDefaultLabel(HIDDefault d);
+
+SCORE_PLUGIN_PROTOCOLS_EXPORT
+Device::DeviceSettings hidDefaultSettings(HIDDefault d);
 }

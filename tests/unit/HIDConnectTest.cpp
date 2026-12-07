@@ -20,6 +20,7 @@
 #include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/base/parameter.hpp>
 #include <ossia/network/value/value_conversion.hpp>
+#include <ossia/protocols/hid/hid_default_protocol.hpp>
 #include <ossia/protocols/hid/hid_device.hpp>
 #include <ossia/protocols/hid/hid_report_descriptor.hpp>
 
@@ -27,6 +28,11 @@
 
 #include <algorithm>
 #include <map>
+
+#if defined(__linux__)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <catch2/catch_all.hpp>
 #include <score_test/App.hpp>
@@ -173,6 +179,64 @@ TEST_CASE("The reports a HID device sends reach its parameters", "[hid][device]"
   if(!found)
     SKIP("no ASUS Aura LED controller");
 }
+
+#if defined(__linux__)
+TEST_CASE(
+    "The default keyboard and mouse read every keyboard and mouse the user can open",
+    "[hid][device]")
+{
+  int tested = 0;
+  score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto& devplug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+
+    const auto collections = ossia::net::hid_enumerate_collections();
+    int i = 0;
+    for(auto& e : browserEntries(ctx, *doc))
+    {
+      const auto s = e.settings.deviceSpecificSettings.value<Protocols::HIDSpecificSettings>();
+      if(s.defaultDevice == Protocols::HIDDefault::None)
+        continue;
+
+      const auto kind = s.defaultDevice == Protocols::HIDDefault::Keyboard
+                            ? ossia::net::hid_default_kind::keyboard
+                            : ossia::net::hid_default_kind::mouse;
+      std::size_t openable = 0;
+      for(const auto& d : ossia::net::hid_default_sources(kind, collections))
+      {
+        const int fd = ::open(d.path.c_str(), O_RDWR | O_CLOEXEC);
+        if(fd < 0)
+          continue;
+        ::close(fd);
+        openable++;
+      }
+
+      auto* dev = addDevice(devplug, e.settings, i++);
+      INFO(e.label.toStdString());
+      REQUIRE(dev != nullptr);
+      REQUIRE(score::test::wait_until([&] { return dev->connected(); }, 3000));
+      auto* odev = dev->getDevice();
+      REQUIRE(odev != nullptr);
+      auto* proto = dynamic_cast<ossia::net::hid_default_protocol*>(&odev->get_protocol());
+      REQUIRE(proto != nullptr);
+      CHECK(proto->kind() == kind);
+      CHECK(proto->source_count() == openable);
+      if(openable > 0)
+      {
+        tested++;
+        CHECK(lastError(*dev).isEmpty());
+      }
+      CHECK(ossia::net::find_node(
+          odev->get_root_node(), kind == ossia::net::hid_default_kind::keyboard
+                                     ? "/input/key/a"
+                                     : "/input/button/1"));
+    }
+  });
+  if(tested == 0)
+    SKIP("no keyboard or mouse this user can open");
+}
+#endif
 
 #if defined(_WIN32)
 TEST_CASE(
