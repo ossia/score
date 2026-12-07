@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <span>
 #include <Process/Dataflow/CableData.hpp>
 
@@ -179,6 +180,11 @@ public:
    */
   bool renderInProgress() const noexcept;
 
+  score::HighResolutionTimer* graphUpdateTimer() const noexcept
+  {
+    return m_no_vsync_timer;
+  }
+
   void send_message(score::gfx::Message&& msg) noexcept
   {
     tick_messages.enqueue(std::move(msg));
@@ -300,6 +306,7 @@ private:
 
   score::HighResolutionTimer* m_no_vsync_timer{};
   score::HighResolutionTimer* m_watchdog_timer{};
+  std::chrono::steady_clock::time_point m_lastGraphUpdate{};
   // Rate == 0 with vsync off: zero-interval timer, renders back-to-back.
   QTimer* m_freewheel_timer{};
 

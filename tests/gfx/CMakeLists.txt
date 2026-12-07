@@ -1161,6 +1161,10 @@ if(TARGET score_plugin_js)
 endif()
 target_link_libraries(test_gfx_window_device_tree PRIVATE score_plugin_deviceexplorer)
 
+# A document whose graph-update timer stalls must still create its windows.
+score_add_gfx_test(window_device_graph_stall WindowDeviceGraphStall.cpp)
+target_link_libraries(test_gfx_window_device_graph_stall PRIVATE score_plugin_deviceexplorer)
+
 
 # -----------------------------------------------------------------------------
 # The GStreamer input device (Gfx/GStreamer/GStreamerDevice.cpp, 1010 lines at
