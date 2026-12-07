@@ -526,6 +526,10 @@ if(TARGET score_plugin_protocols AND OSSIA_PROTOCOL_HID)
   target_include_directories(test_unit_hid_settings PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-protocols")
 
+  # Raw Input mouse events written as the device's own input reports: every
+  # wheel lands in the usage the report descriptor declares for it.
+  score_add_test(test_unit_hid_rawinput
+    SOURCES HIDRawInputReportTest.cpp)
 endif()
 
 # End-to-end CAN, driven through score's JavaScript scripting API (the `Score`

@@ -21,6 +21,7 @@
 #include <ossia/network/base/parameter.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 #include <ossia/protocols/hid/hid_device.hpp>
+#include <ossia/protocols/hid/hid_report_descriptor.hpp>
 
 #include <QMetaObject>
 
@@ -220,6 +221,23 @@ TEST_CASE(
         CHECK(ossia::net::find_node(root, "/input/x"));
         CHECK(ossia::net::find_node(root, "/input/y"));
         CHECK(ossia::net::find_node(root, "/input/button/1"));
+
+        const auto descriptor = ossia::net::hid::parse_report_descriptor(
+            ossia::net::hid_read_report_descriptor(it->path));
+        for(const auto& f : descriptor.fields)
+        {
+          if(f.type != ossia::net::hid::report_type::input || f.is_constant()
+             || !f.is_variable())
+            continue;
+          for(const uint32_t usage : f.usages)
+          {
+            if(usage != 0x00010038 && usage != 0x000C0238)
+              continue;
+            const auto address = "/input/" + ossia::net::hid::usage_name(usage);
+            INFO(address);
+            CHECK(ossia::net::find_node(root, address));
+          }
+        }
       }
     }
   });
