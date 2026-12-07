@@ -506,6 +506,16 @@ if(TARGET score_plugin_protocols AND OSSIA_PROTOCOL_HID)
   target_include_directories(test_unit_hid_enumerator PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-protocols")
   target_compile_definitions(test_unit_hid_enumerator PRIVATE OSSIA_PROTOCOL_HID)
+
+  # Every HID device the browser lists, added as the Device Explorer adds it:
+  # connected, or not with the reason why; and input reports reaching the tree.
+  score_add_test(test_unit_hid_connect
+    SOURCES HIDConnectTest.cpp
+    APP
+    PLUGINS score_plugin_protocols score_plugin_deviceexplorer score_lib_device)
+  target_include_directories(test_unit_hid_connect PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-protocols")
+  target_compile_definitions(test_unit_hid_connect PRIVATE OSSIA_PROTOCOL_HID)
 endif()
 
 # End-to-end CAN, driven through score's JavaScript scripting API (the `Score`

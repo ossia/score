@@ -18,6 +18,9 @@ public:
   bool reconnect() override;
   void disconnect() override;
 
+  QString lastError() const { return m_lastError; }
+  W_INVOKABLE(lastError)
+
   void unplugged() W_SIGNAL(unplugged);
 
 private:
