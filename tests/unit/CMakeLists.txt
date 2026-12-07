@@ -131,6 +131,20 @@ if(TARGET score_plugin_fx)
     PLUGINS score_plugin_fx score_plugin_scenario)
 endif()
 
+# A value on the clipboard: as score data and as text, and fitted to its target.
+score_add_test(test_unit_value_clipboard
+  SOURCES ValueClipboardTest.cpp
+  APP
+  PLUGINS score_lib_state)
+
+# "Copy value" / "Paste value" on a control, and the undo of a paste.
+if(TARGET score_plugin_fx)
+  score_add_test(test_unit_control_clipboard
+    SOURCES ControlClipboardTest.cpp
+    APP
+    PLUGINS score_plugin_fx score_lib_process score_plugin_scenario)
+endif()
+
 # Scriptable namespace of the local device.
 if(TARGET score_plugin_fx)
   score_add_test(test_unit_scriptable_controls

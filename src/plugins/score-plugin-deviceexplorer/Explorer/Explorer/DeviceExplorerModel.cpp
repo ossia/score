@@ -3,6 +3,7 @@
 #include "DeviceExplorerModel.hpp"
 
 #include <State/MessageListSerialization.hpp>
+#include <State/ValueClipboard.hpp>
 #include <State/ValueConversion.hpp>
 
 #include <Device/Address/AddressSettings.hpp>
@@ -817,6 +818,77 @@ QMimeData* DeviceExplorerModel::mimeData(const QModelIndexList& indexes) const
   }
 
   return mimeData;
+}
+
+QMimeData* DeviceExplorerModel::copyMimeData(const QModelIndexList& indexes) const
+{
+  QStringList addresses;
+  const Device::Node* parameter{};
+  for(const auto& idx : indexes)
+  {
+    auto& n = nodeFromModelIndex(idx);
+    if(&n == &m_rootNode)
+      continue;
+    addresses.push_back(Device::address(n).address.toString());
+    if(n.is<Device::AddressSettings>())
+      parameter = &n;
+  }
+  if(addresses.isEmpty())
+    return nullptr;
+
+  auto mime = mimeData(indexes);
+  if(!mime)
+    mime = new QMimeData;
+
+  if(addresses.size() == 1 && parameter)
+    if(const auto& v = parameter->get<Device::AddressSettings>().value; v.valid())
+      State::setValueMimeData(*mime, v);
+
+  mime->setText(addresses.join('\n'));
+  return mime;
+}
+
+static std::optional<ossia::value>
+pastableNodeValue(const Device::Node& n, const std::optional<ossia::value>& v)
+{
+  if(!v || !n.is<Device::AddressSettings>() || !n.isEditable())
+    return std::nullopt;
+  const auto& as = n.get<Device::AddressSettings>();
+  return State::conformValue(*v, as.value, as.domain.get(), as.clipMode);
+}
+
+bool DeviceExplorerModel::canPasteValue(
+    const QModelIndexList& indexes, const QMimeData* mime) const
+{
+  const auto v = State::valueFromMimeData(mime);
+  if(!v)
+    return false;
+  for(const auto& idx : indexes)
+    if(pastableNodeValue(nodeFromModelIndex(idx), v))
+      return true;
+  return false;
+}
+
+bool DeviceExplorerModel::pasteValue(const QModelIndexList& indexes, const QMimeData* mime)
+{
+  const auto v = State::valueFromMimeData(mime);
+  if(!v)
+    return false;
+
+  std::vector<Device::Node*> nodes;
+  for(const auto& idx : indexes)
+    nodes.push_back(&nodeFromModelIndex(idx));
+
+  bool done = false;
+  for(auto* n : nodes)
+  {
+    if(auto res = pastableNodeValue(*n, v))
+    {
+      const auto idx = modelIndexFromNode(*n, (int)Column::Value);
+      done |= setData(idx, QVariant::fromValue(std::move(*res)), Qt::EditRole);
+    }
+  }
+  return done;
 }
 
 bool DeviceExplorerModel::canDropMimeData(

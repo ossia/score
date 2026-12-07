@@ -3,6 +3,7 @@
 
 #include <Process/Commands/EditPort.hpp>
 #include <Process/Dataflow/AddressAccessorEditWidget.hpp>
+#include <Process/Dataflow/ControlClipboard.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
@@ -35,6 +36,7 @@
 #include <QSignalBlocker>
 #include <QComboBox>
 #include <QLineEdit>
+#include <QMenu>
 #include <QToolButton>
 
 #include <algorithm>
@@ -526,6 +528,18 @@ PortWidgetSetup::Drawer PortWidgetSetup::setupWithDrawer(
     Drawer{sw, nullptr, advBtn}.setOpen(!sw->isVisible());
   });
 
+  if(qobject_cast<const Process::ControlInlet*>(&port)
+     || qobject_cast<const Process::ControlOutlet*>(&port))
+  {
+    header->setContextMenuPolicy(Qt::CustomContextMenu);
+    QObject::connect(
+        header, &QWidget::customContextMenuRequested, header,
+        [header, &port, &ctx](const QPoint& pos) {
+      QMenu menu;
+      addControlValueActions(menu, port, ctx);
+      menu.exec(header->mapToGlobal(pos));
+    });
+  }
 
   lay.addRow(header, main);
 

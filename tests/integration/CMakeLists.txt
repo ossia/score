@@ -1001,6 +1001,12 @@ score_add_test(test_integration_device_address_edit
   GUI
   PLUGINS score_plugin_deviceexplorer score_lib_device score_plugin_scenario)
 
+# Copy and paste in the device explorer tree and address panel.
+score_add_test(test_integration_device_explorer_clipboard
+  SOURCES DeviceExplorerClipboardTest.cpp
+  GUI
+  PLUGINS score_plugin_deviceexplorer score_lib_device score_lib_state score_plugin_scenario)
+
 # A Bitfocus companion device loaded from a document, against a mock module.
 if(UNIX AND NOT EMSCRIPTEN)
   score_add_test(test_integration_bitfocus_device
