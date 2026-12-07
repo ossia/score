@@ -530,6 +530,10 @@ if(TARGET score_plugin_protocols AND OSSIA_PROTOCOL_HID)
   # wheel lands in the usage the report descriptor declares for it.
   score_add_test(test_unit_hid_rawinput
     SOURCES HIDRawInputReportTest.cpp)
+
+  # Keyboard input reports as the names of the keys going down and up.
+  score_add_test(test_unit_hid_key_events
+    SOURCES HIDKeyEventsTest.cpp)
 endif()
 
 # End-to-end CAN, driven through score's JavaScript scripting API (the `Score`
