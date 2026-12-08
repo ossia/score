@@ -1286,6 +1286,7 @@ void RenderedRawRasterPipelineNode::initMRTPass(
   }
   m_mipRTs.clear();
   m_mipCount = 0;
+  m_perLayerDrawn = kLayersUnknown;
   m_perMipViews = 1;
 
   // PerLayer resources. Both paths keep their per-layer render targets in
@@ -2943,6 +2944,7 @@ void RenderedRawRasterPipelineNode::releaseState(RenderList& r)
   }
   m_mipRTs.clear();
   m_mipCount = 0;
+  m_perLayerDrawn = kLayersUnknown;
   m_perMipViews = 1;
   m_perMipOutputIndex = -1;
   m_perCubeFaceOutputIndex = -1;
@@ -3981,6 +3983,13 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
           || m_executionMode == ExecutionMode::PerLayer)
   {
     invocationCount = std::max(1, m_mipCount);
+    // PER_LAYER with a COUNT draws the first COUNT layers only (shadow
+    // cascades: as many as the scene has, of the 8 the array holds). The
+    // layers past it are clear.
+    if(m_executionMode == ExecutionMode::PerLayer
+       && !n.descriptor().execution_model.count_expression.empty())
+      invocationCount
+          = std::clamp(resolveManualInvocationCount(), 1, invocationCount);
   }
   else if(m_executionMode == ExecutionMode::Manual)
   {
@@ -4029,6 +4038,19 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
                     "invocation could not be created: nothing is drawn.";
     return;
   }
+  const auto copyResolved = [&](const MipRT& target) {
+    if(target.resolveCopies.empty())
+      return;
+    auto* copyBatch = rhi.nextResourceUpdateBatch();
+    for(const auto& copy : target.resolveCopies)
+    {
+      QRhiTextureCopyDescription desc;
+      desc.setDestinationLevel(copy.level);
+      desc.setDestinationLayer(copy.layer);
+      copyBatch->copyTexture(copy.destination, copy.source, desc);
+    }
+    cb.resourceUpdate(copyBatch);
+  };
   for(int i = 0; i < invocationCount; ++i)
   {
     // Stamp the per-invocation index into ProcessUBO. For PerMip this
@@ -4117,19 +4139,24 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
 
     cb.endPass();
 
-    if(i < (int)m_mipRTs.size() && m_mipRTs[i].renderTarget == rtForPass
-       && !m_mipRTs[i].resolveCopies.empty())
+    if(i < (int)m_mipRTs.size() && m_mipRTs[i].renderTarget == rtForPass)
+      copyResolved(m_mipRTs[i]);
+  }
+
+  if(m_executionMode == ExecutionMode::PerLayer)
+  {
+    const int end = std::min(m_perLayerDrawn, (int)m_mipRTs.size());
+    for(int i = invocationCount; i < end; ++i)
     {
-      auto* copyBatch = rhi.nextResourceUpdateBatch();
-      for(const auto& copy : m_mipRTs[i].resolveCopies)
-      {
-        QRhiTextureCopyDescription desc;
-        desc.setDestinationLevel(copy.level);
-        desc.setDestinationLayer(copy.layer);
-        copyBatch->copyTexture(copy.destination, copy.source, desc);
-      }
-      cb.resourceUpdate(copyBatch);
+      if(!m_mipRTs[i].renderTarget)
+        continue;
+      cb.beginPass(
+          m_mipRTs[i].renderTarget, Qt::transparent,
+          {depthClearForCompare(this->depthCompare()), 0});
+      cb.endPass();
+      copyResolved(m_mipRTs[i]);
     }
+    m_perLayerDrawn = invocationCount;
   }
 
   // CUBEMAP + MULTIVIEW finaliser: once every pass has ended, copy each layer of

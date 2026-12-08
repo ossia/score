@@ -25,6 +25,13 @@ QString corpus(const QString& file)
   return QStringLiteral(GFX_TEST_CORPUS_DIR) + QStringLiteral("/") + file;
 }
 
+// The shaders of this test are not in the corpus, which the shader sweeps
+// draw one by one: on their own they fill their target with one colour.
+QString fixture(const QString& file)
+{
+  return QStringLiteral(GFX_TEST_RUN_ONCE_DIR) + QStringLiteral("/") + file;
+}
+
 struct Out
 {
   bool skipped{};
@@ -39,7 +46,7 @@ Out run(score::gfx::GraphicsApi be, const QString& name)
   Out out;
   score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
     GfxPipeline p;
-    const int writer = p.addRaster(corpus(name + ".vs"), corpus(name + ".fs"));
+    const int writer = p.addRaster(fixture(name + ".vs"), fixture(name + ".fs"));
     if(writer < 0)
     {
       out.err = "node build failed: " + p.error();
@@ -142,7 +149,7 @@ TEST_CASE(
   score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
     GfxPipeline p;
     const QString name = QStringLiteral("syn-run-once-raster");
-    const int writer = p.addRaster(corpus(name + ".vs"), corpus(name + ".fs"));
+    const int writer = p.addRaster(fixture(name + ".vs"), fixture(name + ".fs"));
     if(writer < 0)
     {
       err = "node build failed: " + p.error();
@@ -197,10 +204,10 @@ TEST_CASE(
   int g0{-1}, g1{-1};
   score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
     GfxPipeline p;
-    const int producer = p.addCsf(corpus(QStringLiteral("syn-run-once-aux-producer.cs")));
+    const int producer = p.addCsf(fixture(QStringLiteral("syn-run-once-aux-producer.cs")));
     const int writer = p.addRaster(
-        corpus(QStringLiteral("syn-run-once-raster-aux.vs")),
-        corpus(QStringLiteral("syn-run-once-raster-aux.fs")));
+        fixture(QStringLiteral("syn-run-once-raster-aux.vs")),
+        fixture(QStringLiteral("syn-run-once-raster-aux.fs")));
     if(producer < 0 || writer < 0)
     {
       err = "node build failed: " + p.error();
@@ -270,7 +277,7 @@ TEST_CASE(
     score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
       GfxPipeline p;
       const QString name = QStringLiteral("syn-run-once-raster");
-      const int writer = p.addRaster(corpus(name + ".vs"), corpus(name + ".fs"));
+      const int writer = p.addRaster(fixture(name + ".vs"), fixture(name + ".fs"));
       const int mix = twice ? p.addIsf(corpus(QStringLiteral("isf-mix-two.fs"))) : 0;
       if(writer < 0 || mix < 0)
       {

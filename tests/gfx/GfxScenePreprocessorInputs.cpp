@@ -1117,3 +1117,96 @@ TEST_CASE(
   CHECK(shows(at(r["swapped"].img, 0.5f), kEyeA));
   CHECK(settled.mdiRebuilds == later.mdiRebuilds);
 }
+
+// A pass that draws one layer per cascade takes their number from the extent
+// published as shadow_cascade_matrices. A Shadow Cascade Setup whose count
+// changes publishes a new state over the same roots and materials: nothing
+// that is drawn changed, and the extent has to follow all the same.
+TEST_CASE(
+    "the published extent of the cascade matrices follows the cascade count",
+    "[gfx][scene][shadow]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const bool withCamera = GENERATE(true, false);
+  CAPTURE(backend_name(api), withCamera);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString vs = writeText(dir, "cascades.vert", kVert);
+  const QString fs = writeText(dir, "cascades.frag", kFrag);
+
+  bool skipped = false;
+  std::string err;
+  std::map<std::string, int64_t> layers;
+  mesh_list_ptr settled, still;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const auto roots = quadState(-1.f, 1.f, 0x5A01)->roots;
+    const auto cascades = [&](uint32_t count, float split, int64_t version) {
+      auto st = std::make_shared<ossia::scene_state>();
+      st->roots = roots;
+      st->shadow_cascades.cascade_count = count;
+      st->shadow_cascades.split_view_depths[1] = split;
+      st->version = version;
+      st->dirty_index = version;
+      return st;
+    };
+    auto assetNode = std::make_unique<StaticSceneNode>(cascades(2, 1.f, 1));
+    auto* asset = assetNode.get();
+    const int geo = p.addNode(std::move(assetNode));
+    const int cam
+        = withCamera ? p.addNode(std::make_unique<StaticSceneNode>(cameraState(kEyeA)))
+                     : 0;
+    const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int raster = p.addRaster(vs, fs);
+    if(geo < 0 || cam < 0 || flat < 0 || raster < 0)
+    {
+      err = "chain build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeSceneOut(geo, 0), p.nodeSceneIn(flat, 0));
+    if(withCamera)
+      p.wire(p.nodeSceneOut(cam, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      err = skipped ? std::string{} : p.error();
+      return;
+    }
+    const auto shot = [&](const char* name) {
+      p.render(3);
+      const auto meshes = publishedTo(p, raster);
+      if(!meshes || meshes->meshes.empty())
+      {
+        err = std::string("nothing published: ") + name;
+        return;
+      }
+      const auto* aux = meshes->meshes[0].find_auxiliary("shadow_cascade_matrices");
+      layers[name] = aux ? aux->byte_size / 64 : -1;
+    };
+    shot("two");
+    asset->state = cascades(4, 1.f, 2);
+    shot("four");
+    settled = publishedTo(p, raster);
+    // The cascades move, as they do with the camera: same count.
+    asset->state = cascades(4, 2.f, 3);
+    shot("moved");
+    still = publishedTo(p, raster);
+    asset->state = cascades(2, 2.f, 4);
+    shot("two again");
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
+  REQUIRE(err.empty());
+
+  CHECK(layers["two"] == 2);
+  CHECK(layers["four"] == 4);
+  CHECK(layers["moved"] == 4);
+  CHECK(layers["two again"] == 2);
+  // Cascades that only moved are not a new geometry for the consumers.
+  CHECK(settled == still);
+}

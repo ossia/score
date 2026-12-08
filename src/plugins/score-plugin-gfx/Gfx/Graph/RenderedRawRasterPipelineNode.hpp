@@ -19,6 +19,7 @@
 
 #include <ossia/detail/small_flat_map.hpp>
 
+#include <limits>
 #include <span>
 
 namespace score::gfx
@@ -378,6 +379,11 @@ private:
   //! PER_LAYER promoted from a lowered MULTIVIEW: the loop runs once per view
   //! (shader board R39). 0 = every layer of the output.
   int m_perLayerViews{0};
+  // PER_LAYER with a COUNT: the layers from this one on are clear. The ones
+  // between COUNT and it are cleared by the next frame; layers just allocated
+  // hold anything.
+  static constexpr int kLayersUnknown = std::numeric_limits<int>::max();
+  int m_perLayerDrawn{kLayersUnknown};
   struct MipRT
   {
     QRhiTextureRenderTarget* renderTarget{};
