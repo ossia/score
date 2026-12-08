@@ -287,6 +287,11 @@ score_add_test(test_integration_js_process
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_js)
 
+score_add_test(test_integration_js_document_close
+  SOURCES JsDocumentCloseTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_js)
+
 score_add_test(test_integration_js_library_script_saving
   SOURCES JsLibraryScriptSavingTest.cpp
   GUI
