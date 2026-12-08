@@ -615,6 +615,12 @@ void RenderedRawRasterPipelineNode::updateInputSamplerFilter(
 
 void RenderedRawRasterPipelineNode::updateInputTexture(const Port& input, QRhiTexture* tex, QRhiTexture* depthTex)
 {
+  // A "RUN_ONCE" shader reads this texture: its passes run again, when it is
+  // another texture (the render list points a STATIC, 3D, array or cube input
+  // at its source's texture in every frame).
+  if(m_runOnceInputs.changed(input, tex, depthTex))
+    m_runOnceFrames = 0;
+
   // Find which image-type sampler index this port corresponds to
   const int sampler_idx = RawPipelineInputTextures::samplerIndexOfPort(node, input);
 
@@ -1254,6 +1260,11 @@ void RenderedRawRasterPipelineNode::initMRTPass(
 {
   QRhi& rhi = *renderer.state.rhi;
   const auto& outputs = n.descriptor().outputs;
+
+  // "RUN_ONCE": the targets created below have nothing in them yet, whoever
+  // asked for them (removeOutputPass releases them with the last consumer
+  // pass, e.g. when the consumer's own target is rebuilt after a resize).
+  m_runOnceFrames = 0;
 
   // Tear down state left by a previous init pass. update() releases
   // m_mrtRenderTarget but not our private per-mip / per-face RT pool or the
@@ -2976,6 +2987,12 @@ void RenderedRawRasterPipelineNode::releaseState(RenderList& r)
   m_meshbufs = {};
   m_blit.mesh = nullptr;
 
+  m_runOnceFrames = 0;
+  m_runOnceLastFrame = -1;
+  m_runOnceInputs.clear();
+  m_runOnceMaterialIndex = -1;
+  m_runOnceSeen = 0;
+
   m_initialized = false;
 }
 
@@ -3189,6 +3206,10 @@ void RenderedRawRasterPipelineNode::update(
     RenderList& renderer, QRhiResourceUpdateBatch& res, Edge* edge)
 {
   dropCameraInletGeometry();
+
+  // "RUN_ONCE": new geometry or new control values start the passes again.
+  if(this->geometryChanged || n.hasMaterialChanged(m_runOnceMaterialIndex))
+    m_runOnceFrames = 0;
 
   // Update node materials: must run before any early return.
   bool mustRecreatePasses = updateMaterials(renderer, res, edge);
@@ -3410,6 +3431,72 @@ void RenderedRawRasterPipelineNode::update(
   m_countClampedThisFrame = false;
 
   updateCameraInlet(renderer, res, renderer.renderSize(edge));
+
+  // "RUN_ONCE": passes rebuilt have targets with nothing in them yet. What
+  // else the passes read or who is given what they draw: a buffer of another
+  // producer replaced or written since (its writers say so), the model
+  // transform, the mesh contents, and the sinks of the outputs.
+  if(n.descriptor().run_once && !m_hasMRT && !m_runOnceWarned)
+  {
+    // Drawn into its consumer's target, cleared by the render list in every
+    // frame: there is nothing to keep.
+    m_runOnceWarned = true;
+    qWarning() << "RawRaster: \"RUN_ONCE\" is ignored: the shader draws into its "
+                  "consumer's target (declare an OUTPUT with a size, a format or "
+                  "an EXECUTION_MODEL to give it its own)";
+  }
+  if(n.descriptor().run_once && m_hasMRT)
+  {
+    if(mustRecreatePasses || meshDirty)
+      m_runOnceFrames = 0;
+    uint64_t seen = 0xcbf29ce484222325ull;
+    const auto mix = [&seen](uint64_t v) { seen = (seen ^ v) * 0x100000001b3ull; };
+    const auto mixBuffer = [&](const QRhiBuffer* b, int64_t offset, int64_t size) {
+      mix(uint64_t(reinterpret_cast<uintptr_t>(b)));
+      mix(uint64_t(offset));
+      mix(uint64_t(size));
+      if(b)
+        mix(RenderList::bufferContentVersion(b));
+    };
+    // A buffer of another producer, whatever this shader's access to it: its
+    // writers are that producer too.
+    for(const auto& sb : m_storage.ssbos)
+      if(!sb.owned)
+        mixBuffer(sb.buffer, sb.offset, sb.size);
+    // The AUXILIARY blocks the geometry publishes: borrowed from their
+    // producer, or uploaded from bytes it carries on the CPU.
+    for(const auto& aux : m_aux.buffers)
+    {
+      if(!aux.owned)
+        mixBuffer(aux.buffer, aux.offset, aux.size);
+      else if(aux.cpu_source)
+        mix(aux.cpu_hash);
+    }
+    for(const auto& ub : m_storage.ubos)
+      mixBuffer(ub.buffer, ub.offset, ub.size);
+    for(float f : m_uniforms.modelTransform.matrix)
+    {
+      uint32_t bits;
+      std::memcpy(&bits, &f, sizeof(bits));
+      mix(bits);
+    }
+    for(auto* out : n.output)
+      for(auto* out_edge : out->edges)
+      {
+        mix(uint64_t(reinterpret_cast<uintptr_t>(out_edge)));
+        const NodeRenderer* sink = nullptr;
+        if(out_edge->sink && out_edge->sink->node)
+          if(auto it = out_edge->sink->node->renderedNodes.find(&renderer);
+             it != out_edge->sink->node->renderedNodes.end())
+            sink = it->second;
+        mix(uint64_t(reinterpret_cast<uintptr_t>(sink)));
+      }
+    if(seen != m_runOnceSeen)
+    {
+      m_runOnceSeen = seen;
+      m_runOnceFrames = 0;
+    }
+  }
 
   auto sz = renderer.renderSize(edge);
   const bool firstUpdateOfFrame = m_uniforms.beginFrame(n.standardUBO, renderer, sz);
@@ -3758,6 +3845,28 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
   if(m_mrtRenderedThisFrame)
     return;
   m_mrtRenderedThisFrame = true;
+
+  // "RUN_ONCE": what the passes drew is still in the node's own targets (and
+  // their mips): they run for the first frames (twice: the first frame's
+  // uploads may not all be there for the first run) and again after a change
+  // update() or updateInputTexture() noticed. A scene camera moves in any
+  // frame: with one connected the passes run every frame.
+  if(n.descriptor().run_once && !m_cameraInlet.active)
+  {
+    // Frames, not runs: the passes run once per consumer edge that asks for
+    // them, which can be several times in one frame.
+    const bool sameFrame = renderer.frame == m_runOnceLastFrame;
+    if(m_runOnceFrames >= kRunOnceFrames && !sameFrame)
+    {
+      m_runOnceSkipped++;
+      return;
+    }
+    if(!sameFrame)
+    {
+      m_runOnceLastFrame = renderer.frame;
+      m_runOnceFrames++;
+    }
+  }
 
   // MRT: render into the internal multi-attachment target. The MRT pass is the
   // one initMRTPass registered with a null edge; the blit passes that follow
