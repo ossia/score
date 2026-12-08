@@ -11,6 +11,12 @@ if [[ -z "${SCORE_CMAKE_CACHE-}" ]]; then
    export SCORE_CMAKE_CACHE=
 fi
 
+# GitHub's arm runners: 4 cores, 16 GB. See SCORE_HEAVY_COMPILE_JOBS in CMakeLists.txt.
+MEM_GB=$(( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1048576 ))
+if (( MEM_GB < 24 )); then
+  export SCORE_EXTRA_CMAKE_ARGS="-DSCORE_COMPILE_JOBS=3 -DSCORE_HEAVY_COMPILE_JOBS=2 $SCORE_EXTRA_CMAKE_ARGS"
+fi
+
 # /tmp/build persists across ephemeral runs on a self-hosted host; a stale
 # CMakeCache (e.g. BOOST_ROOT pointing at a since-wiped download) breaks the
 # reconfigure. Start clean -- sccache still caches the actual compilation.
