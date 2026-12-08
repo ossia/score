@@ -398,9 +398,10 @@ endif()
 
 # Static builds: complete application-based tester links with the full plugin
 # list after add_subdirectory(src) has populated SCORE_PLUGINS_LIST.
-if(SCORE_TESTING)
-  score_link_plugins_for_static(EncoderTester)
-  score_link_plugins_for_static(ReadbackTester)
+score_link_plugins_for_static(EncoderTester)
+score_link_plugins_for_static(ReadbackTester)
+if(SCORE_STATIC_PLUGINS)
+  cmake_language(DEFER CALL _score_link_static_plugin_tests)
 endif()
 
 include(cmake/ScoreFeatureCheck.cmake)
