@@ -14,6 +14,8 @@
 #include <Process/ProjectArchive.hpp>
 #include <Process/ProjectConsolidation.hpp>
 
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
@@ -47,7 +49,14 @@ void EditJsContext::setNamespaces(QJSValue ns)
 
 const score::DocumentContext* EditJsContext::ctx()
 {
-  return score::GUIAppContext().currentDocument();
+  auto doc = score::GUIAppContext().currentDocument();
+  if(!doc)
+    return nullptr;
+  auto model = qobject_cast<Scenario::ScenarioDocumentModel*>(
+      &doc->document.model().modelDelegate());
+  if(model && model->closing())
+    return nullptr;
+  return doc;
 }
 
 QObject* EditJsContext::metadata(QObject* obj) const noexcept
