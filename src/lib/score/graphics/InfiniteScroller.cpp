@@ -29,6 +29,7 @@ QGraphicsItem* draggedItem{};
 bool cursorHidden{};
 bool usedPointerPositions{};
 int silentLockedMoves{};
+bool relativeMovePending{};
 
 // What the item had before its cursor was blanked. unsetCursor() does not put
 // that back, it drops the item's cursor altogether -- and these controls set
@@ -107,6 +108,7 @@ void endRelativeSession()
     PointerLock::endRelative();
   relativeSession = false;
   relativeWindow.clear();
+  relativeMovePending = false;
   ++relativeGeneration;
 }
 
@@ -142,6 +144,28 @@ void scheduleRelativeTeardown(int delayMs, bool injectRelease)
   });
 }
 
+void sendRelativeMove(quint64 generation)
+{
+  relativeMovePending = false;
+  if(!relativeSession || relativeGeneration != generation)
+    return;
+
+  auto* win = relativeWindow.data();
+  if(!win)
+    return;
+
+  const QPointF local = win->mapFromGlobal(virtualPos);
+  QMouseEvent ev{
+      QEvent::MouseMove,
+      local,
+      local,
+      virtualPos,
+      Qt::NoButton,
+      qGuiApp->mouseButtons(),
+      qGuiApp->keyboardModifiers()};
+  QCoreApplication::sendEvent(win, &ev);
+}
+
 // QGuiApplication drops mouse moves that do not change the cursor position,
 // which a locked pointer never does.
 void onRelativeMotion(QPointF delta)
@@ -158,16 +182,12 @@ void onRelativeMotion(QPointF delta)
   virtualPos.setX(qBound(geom.left(), virtualPos.x(), geom.right()));
   virtualPos.setY(qBound(geom.top(), virtualPos.y(), geom.bottom()));
 
-  const QPointF local = win->mapFromGlobal(virtualPos);
-  QMouseEvent ev{
-      QEvent::MouseMove,
-      local,
-      local,
-      virtualPos,
-      Qt::NoButton,
-      qGuiApp->mouseButtons(),
-      qGuiApp->keyboardModifiers()};
-  QCoreApplication::sendEvent(win, &ev);
+  if(relativeMovePending)
+    return;
+  relativeMovePending = true;
+  QMetaObject::invokeMethod(
+      qGuiApp, [generation = relativeGeneration] { sendRelativeMove(generation); },
+      Qt::QueuedConnection);
 }
 
 void onRelativeRelease()
