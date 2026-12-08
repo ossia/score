@@ -2643,3 +2643,68 @@ foreach(_t
     set_property(TEST ${_t} APPEND PROPERTY RESOURCE_LOCK recording_timing)
   endif()
 endforeach()
+
+# Sync endpoints of the devices, the command router, and Timeline Sync.
+if(TARGET score_plugin_sync)
+  score_add_test(test_integration_jack_transport_follow
+    SOURCES JackTransportFollowTest.cpp
+    APP
+    PLUGINS score_plugin_sync score_plugin_engine score_plugin_scenario score_lib_process
+            score_plugin_audio score_plugin_deviceexplorer score_plugin_dataflow)
+  if(OSSIA_ENABLE_JACK)
+    target_link_libraries(test_integration_jack_transport_follow PRIVATE $<BUILD_INTERFACE:jack::jack>)
+  endif()
+  set_property(TEST test_integration_jack_transport_follow APPEND PROPERTY LABELS jack)
+  set_property(TEST test_integration_jack_transport_follow APPEND PROPERTY RESOURCE_LOCK jack_transport)
+
+  score_add_test(test_integration_process_clock_drive
+    SOURCES ProcessClockDriveTest.cpp
+    APP
+    PLUGINS score_plugin_sync score_plugin_engine score_plugin_scenario score_lib_process
+            score_plugin_audio score_plugin_media score_plugin_deviceexplorer
+            score_plugin_dataflow)
+  target_link_libraries(test_integration_process_clock_drive PRIVATE score_lib_inspector)
+
+  score_add_test(test_integration_sync_document
+    SOURCES SyncDocumentTest.cpp
+    APP
+    PLUGINS score_plugin_sync score_plugin_engine score_plugin_scenario score_lib_process
+            score_plugin_audio score_plugin_deviceexplorer score_plugin_dataflow
+            score_lib_localtree)
+  set_property(TEST test_integration_sync_document APPEND PROPERTY RESOURCE_LOCK ableton_link)
+  set_property(TEST test_integration_sync_document APPEND PROPERTY LABELS network)
+  target_link_libraries(test_integration_sync_document PRIVATE score_plugin_library)
+  target_compile_definitions(test_integration_sync_document PRIVATE
+    "SCORE_TEST_OSC_ROOT=\"${SCORE_ROOT_SOURCE_DIR}/tests/fixtures/sync/osc\"")
+  if(TARGET score_plugin_protocols)
+    target_link_libraries(test_integration_sync_document PRIVATE score_plugin_protocols)
+    target_include_directories(test_integration_sync_document PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-protocols")
+    target_compile_definitions(test_integration_sync_document PRIVATE SCORE_TEST_WITH_PROTOCOLS)
+  endif()
+  if(TARGET link_audio_peer)
+    target_compile_definitions(test_integration_sync_document PRIVATE
+      SCORE_TEST_LINK_PEER="$<TARGET_FILE:link_audio_peer>")
+    add_dependencies(test_integration_sync_document link_audio_peer)
+  endif()
+
+  if(TARGET score_plugin_js)
+    score_add_test(test_integration_js_create_device_sync
+      SOURCES JsCreateDeviceSyncTest.cpp
+      APP
+      PLUGINS score_plugin_sync score_plugin_js score_plugin_engine score_plugin_scenario
+              score_lib_process score_plugin_deviceexplorer)
+    set_property(TEST test_integration_js_create_device_sync APPEND PROPERTY RESOURCE_LOCK ableton_link)
+    set_property(TEST test_integration_js_create_device_sync APPEND PROPERTY LABELS network)
+  endif()
+endif()
+
+if(TARGET score_plugin_remotecontrol)
+  score_add_test(test_integration_remote_transport_bars
+    SOURCES RemoteTransportBarsTest.cpp
+    APP
+    PLUGINS score_plugin_remotecontrol score_plugin_engine score_plugin_scenario
+            score_lib_process score_plugin_audio)
+  target_include_directories(test_integration_remote_transport_bars PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-remotecontrol")
+endif()

@@ -6,6 +6,10 @@
 
 class QFormLayout;
 
+namespace Audio
+{
+class BridgeSettingsWidget;
+}
 namespace Gfx
 {
 class SCORE_PLUGIN_GFX_EXPORT LibavSettingsWidget final
@@ -34,6 +38,8 @@ private:
   // Input page widgets
   QLineEdit* m_inPath{};
   QPlainTextEdit* m_inOptions{};
+  Audio::BridgeSettingsWidget* m_inBuffering{};
+  QWidget* m_inBufferingLabel{};
 
   // Output page widgets
   QLineEdit* m_outPath{};

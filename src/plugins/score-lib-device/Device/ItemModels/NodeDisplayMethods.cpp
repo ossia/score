@@ -13,6 +13,9 @@
 #include <Device/Protocol/DeviceSettings.hpp>
 
 #include <ossia/network/domain/domain.hpp>
+
+#include <QIcon>
+#include <QPixmap>
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <QBrush>
@@ -115,8 +118,25 @@ QVariant nameColumnData(const Device::Node& node, int role)
   }
 }
 
-QVariant deviceNameColumnData(const Device::Node& node, bool connected, int role)
+namespace
 {
+const QIcon& clockIcon()
+{
+  static const QIcon icon{QStringLiteral(":/icons/net_sync_on.png")};
+  return icon;
+}
+
+const QIcon& sendsIcon()
+{
+  static const QIcon icon{QStringLiteral(":/icons/arrow_right_on.png")};
+  return icon;
+}
+}
+
+QVariant deviceNameColumnData(
+    const Device::Node& node, const Device::DeviceInterface& dev, int role)
+{
+  const bool connected = dev.connected();
   static const QFont& italicFont{[]() {
     static QFont f;
     f.setItalic(true);
@@ -136,6 +156,14 @@ QVariant deviceNameColumnData(const Device::Node& node, bool connected, int role
     case Qt::FontRole: {
       if(!connected)
         return italicFont;
+      return {};
+    }
+    case Qt::DecorationRole: {
+      const auto ind = dev.syncIndicators();
+      if(ind.clock)
+        return clockIcon();
+      if(ind.sends)
+        return sendsIcon();
       return {};
     }
     default:

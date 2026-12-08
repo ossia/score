@@ -1,4 +1,5 @@
 #pragma once
+#include <Audio/BridgeSettings.hpp>
 #include <Media/Libav.hpp>
 #if SCORE_HAS_LIBAV
 
@@ -41,6 +42,8 @@ struct LibavSettings
   double rate{30};
   int audio_channels{2};
   int threads{0};
+  //! Audio::BridgeSettings::toString of a live input's audio
+  Audio::BridgeSettings audio_buffering;
 
   // Output-specific
   QString audio_encoder_short, audio_encoder_long;

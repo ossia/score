@@ -654,6 +654,15 @@ void IntervalModel::setGraphal(bool m)
   }
 }
 
+void IntervalModel::setDriveConflict(bool c)
+{
+  if(c != m_driveConflict)
+  {
+    m_driveConflict = c;
+    driveConflictChanged(c);
+  }
+}
+
 void IntervalModel::setExecuting(bool m)
 {
   if(m != m_executing)

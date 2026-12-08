@@ -19,6 +19,14 @@
 
 #include <score/tools/Bind.hpp>
 #include <ossia/detail/flat_set.hpp>
+#include <Process/Execution/IntervalDrive.hpp>
+
+#include <halp/follow.hpp>
+#include <avnd/concepts/clock.hpp>
+
+#include <Process/Execution/ProcessClocks.hpp>
+
+#include <ossia/sync/clock_endpoint.hpp>
 #include <ossia/dataflow/exec_state_facade.hpp>
 #include <ossia/dataflow/graph/graph_interface.hpp>
 #include <ossia/dataflow/graph_edge.hpp>
@@ -183,15 +191,114 @@ struct node_with_deferred_stop : exec_base_node_t<Node>
   }
 };
 
+template <typename Node>
+using exec_stop_node_t = std::conditional_t<
+    stops_with_extra_tick<Node>, node_with_deferred_stop<Node>, exec_base_node_t<Node>>;
+
+inline ossia::sync::follow_options to_follow_options(const halp::follow_settings& f) noexcept
+{
+  using ts = ossia::sync::timecode_synchronizer;
+  ossia::sync::follow_options o;
+  o.sync.mode = ts::sync_mode(int(f.mode));
+  o.sync.if_no_sync = ts::no_sync(int(f.if_no_clock));
+  o.sync.jump_threshold = f.jump_threshold;
+  o.sync.max_speed_correction = f.max_correction;
+  o.sync.correction_time_constant = f.time_constant;
+  o.sync.smoothing = f.smoothing;
+  o.sync.dead_reckoning_timeout = f.dead_reckoning;
+  o.sync.estimation_window = f.estimation_window;
+  o.sync.filter_strength = f.filter_strength;
+  o.sync.jam_sync = f.jam_sync;
+  return o;
+}
+
+//! An object that reads a clock publishes it after each run, for the interval
+//! it may drive, and how the interval follows it, from its controls.
+template <typename Node>
+struct node_with_clock : exec_stop_node_t<Node>
+{
+  using exec_stop_node_t<Node>::exec_stop_node_t;
+
+  std::shared_ptr<ossia::sync::clock_endpoint> clock
+      = std::make_shared<ossia::sync::clock_endpoint>();
+  std::shared_ptr<Execution::IntervalDrive> drive;
+  halp::follow_settings last_follow{};
+  bool follow_sent{};
+
+  void
+  run(const ossia::token_request& tk, ossia::exec_state_facade st) noexcept override
+  {
+    exec_stop_node_t<Node>::run(tk, st);
+    const auto& c = this->impl.effect.clock_out;
+    ossia::sync::source_sample s;
+    s.valid = c.valid;
+    s.running = c.running;
+    s.position = c.position;
+    s.speed = c.speed;
+    s.host_ns = c.host_ns;
+    if constexpr(requires { c.musical; })
+      if(c.musical)
+        s.domain = ossia::sync::time_domain::quarters;
+    if constexpr(requires { c.tempo; })
+      s.tempo = c.tempo;
+    if constexpr(requires { c.wrap; })
+      s.wrap = c.wrap;
+    clock->set(s);
+
+    if constexpr(avnd::has_follow_settings<Node>)
+    {
+      if(drive)
+      {
+        const auto f = avnd::follow_settings(this->impl.effect);
+        if(!follow_sent || f != last_follow)
+        {
+          last_follow = f;
+          follow_sent = true;
+          drive->setSettings(to_follow_options(f), f.drive);
+        }
+      }
+    }
+  }
+};
+
 //! The exec node score gives an avnd object: with worker-result delivery if
 //! the object has a worker, the plain avendish node otherwise.
 template <typename Node>
 using exec_node_t = std::conditional_t<
-    stops_with_extra_tick<Node>, node_with_deferred_stop<Node>, exec_base_node_t<Node>>;
+    avnd::has_clock_output<Node>, node_with_clock<Node>, exec_stop_node_t<Node>>;
+
+//! The process of an object that reads a clock: while it runs, the clock
+//! drives the interval it is in, if its follow settings say so.
+template <typename Base>
+class ClockDrivingProcess final : public Base
+{
+public:
+  ClockDrivingProcess(
+      std::shared_ptr<ossia::graph_node> n, std::shared_ptr<Execution::IntervalDrive> d)
+      : Base{std::move(n)}
+      , drive{std::move(d)}
+  {
+  }
+
+  void start() override
+  {
+    Base::start();
+    drive->start(this->parent_interval);
+  }
+
+  void stop() override
+  {
+    drive->stop();
+    Base::stop();
+  }
+
+  std::shared_ptr<Execution::IntervalDrive> drive;
+};
 
 template <typename Node>
 class CustomNodeProcess : public ossia::node_process
 {
+public:
   using node_process::node_process;
   void start() override
   {
@@ -271,6 +378,8 @@ public:
   [[no_unique_address]] ossia::type_if<int, is_gpu<Node>> node_id = score::gfx::invalid_node_index;
 #endif
 
+  std::shared_ptr<Execution::IntervalDrive> m_drive;
+
   //! What follows the execution update setting; cut at cleanup.
   std::vector<QMetaObject::Connection> m_executionUpdate;
 
@@ -301,7 +410,19 @@ public:
       setup_cpu(element, ctx, p);
     }
 
-    if constexpr(avnd::tag_process_exec<Node>)
+    if constexpr(avnd::has_clock_output<Node> && !is_gpu<Node>)
+    {
+      auto& n = static_cast<node_with_clock<Node>&>(*this->node);
+      n.clock = ctx.processClocks.clock(element);
+      auto drive = std::make_shared<Execution::IntervalDrive>(ctx.syncHub, n.clock);
+      m_drive = drive;
+      n.drive = drive;
+      using base_process = std::conditional_t<
+          avnd::tag_process_exec<Node>, CustomNodeProcess<Node>, ossia::node_process>;
+      this->m_ossia_process
+          = std::make_shared<ClockDrivingProcess<base_process>>(this->node, drive);
+    }
+    else if constexpr(avnd::tag_process_exec<Node>)
     {
       this->m_ossia_process = std::make_shared<CustomNodeProcess<Node>>(this->node);
     }
@@ -1113,6 +1234,11 @@ public:
       this->process().from_ui = [](QByteArray arr) {};
     }
     // FIXME cleanup eff.effect.send_message too ?
+    if(m_drive)
+    {
+      in_exec([drive = std::move(m_drive)] { drive->stop(); });
+      this->system().processClocks.release(this->process());
+    }
     for(auto& c : m_executionUpdate)
       QObject::disconnect(c);
     m_executionUpdate.clear();

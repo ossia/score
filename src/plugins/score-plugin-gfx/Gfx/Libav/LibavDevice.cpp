@@ -3,6 +3,10 @@
 #if SCORE_HAS_LIBAV
 #include <State/MessageListSerialization.hpp>
 
+#include <Audio/AudioTick.hpp>
+#include <Audio/BridgeSettings.hpp>
+#include <Audio/BridgeStatus.hpp>
+#include <Audio/EngineFormat.hpp>
 #include <Audio/Settings/Model.hpp>
 #include <Gfx/GfxApplicationPlugin.hpp>
 #include <Gfx/GfxParameter.hpp>
@@ -19,12 +23,15 @@
 #include <score/serialization/MimeVisitor.hpp>
 #include <score/tools/FilePath.hpp>
 
-#include <ossia/audio/audio_parameter.hpp>
+#include <ossia/audio/bridged_audio_parameter.hpp>
 #include <ossia/network/generic/generic_node.hpp>
 
 #include <ossia-qt/name_utils.hpp>
 
 #include <wobjectimpl.h>
+
+#include <atomic>
+#include <thread>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -37,43 +44,6 @@ extern "C" {
 namespace Gfx
 {
 // Audio parameter that reads from LibavStreamInput's AudioRingBuffer
-class libav_input_audio_parameter final : public ossia::audio_parameter
-{
-public:
-  libav_input_audio_parameter(
-      Video::AudioRingBuffer& buf, int num_channels, int bs, ossia::net::node_base& n)
-      : audio_parameter{n}
-      , m_buffer{buf}
-      , m_audio_data(num_channels)
-  {
-    audio.resize(num_channels);
-    for(int i = 0; i < num_channels; i++)
-    {
-      m_audio_data[i].resize(bs, 0.f);
-      audio[i] = m_audio_data[i];
-    }
-    m_buffer.output_data = &m_audio_data;
-  }
-
-  virtual ~libav_input_audio_parameter() { m_buffer.output_data = nullptr; }
-
-  void pull_value() override
-  {
-    // Not called for device params, but implement for completeness
-  }
-
-  void refresh_from_ring()
-  {
-    // Called indirectly via pre_tick
-    for(std::size_t i = 0; i < m_audio_data.size(); i++)
-      audio[i] = m_audio_data[i];
-  }
-
-private:
-  Video::AudioRingBuffer& m_buffer;
-  std::vector<ossia::float_vector> m_audio_data;
-};
-
 // Resolve file paths (<PROJECT>:, <LIBRARY>:, relative) but leave URLs and
 // filter graphs (lavfi) untouched.
 static QString resolveLibavPath(
@@ -105,7 +75,8 @@ public:
 
   libav_input_protocol(
       const std::string& url, const ossia::hash_map<QString, QString>& opts,
-      const score::DocumentContext& ctx)
+      const score::DocumentContext& ctx,
+      const ossia::audio_bridge_config& audio = {})
       : ossia::net::protocol_base{flags{}}
       , stream{std::make_shared<Video::LibavStreamInput>()}
       , m_opts{opts}
@@ -114,6 +85,9 @@ public:
     for(const auto& [k, v] : opts)
       m_std_opts[k.toStdString()] = v.toStdString();
 
+    const auto fmt = Audio::engineFormat(score::AppContext());
+    stream->set_audio_engine_format(fmt.rate, fmt.max_block);
+    stream->set_audio_bridge_config(audio);
     load_and_probe(url);
   }
 
@@ -172,9 +146,15 @@ public:
 
   void pre_tick(std::size_t buffer_size) override
   {
-    if(stream->has_audio())
-      stream->audio_buffer().read_into_output(buffer_size);
+    if(audio_parameter)
+    {
+      audio_parameter->bridge().set_reader_rate(
+          Audio::execution_sample_rate.load(std::memory_order_relaxed));
+      audio_parameter->pre_tick(buffer_size);
+    }
   }
+
+  ossia::bridged_audio_input_parameter* audio_parameter{};
 };
 
 // Device tree for FFmpeg input
@@ -183,6 +163,11 @@ class libav_input_device : public ossia::net::device_base
   ossia::net::generic_node root;
 
 public:
+  ~libav_input_device()
+  {
+    static_cast<libav_input_protocol*>(m_protocol.get())->audio_parameter = nullptr;
+  }
+
   libav_input_device(
       GfxExecutionAction& ctx, std::unique_ptr<libav_input_protocol> proto,
       std::string name)
@@ -202,14 +187,15 @@ public:
     }
 
     // Audio output node
-    if(input->has_audio())
+    if(input->has_audio() && input->audio_bridge())
     {
-      auto& audio_stgs = score::AppContext().settings<Audio::Settings::Model>();
+      const auto fmt = Audio::engineFormat(score::AppContext());
       auto audio_node = std::make_unique<ossia::net::generic_node>("Audio", *this, root);
-      audio_node->set_parameter(
-          std::make_unique<libav_input_audio_parameter>(
-              input->audio_buffer(), input->audio_buffer().num_channels,
-              audio_stgs.getBufferSize(), *audio_node));
+      auto param = std::make_unique<ossia::bridged_audio_input_parameter>(
+          *audio_node, input->audio_bridge(), fmt.max_block);
+      p->audio_parameter = param.get();
+      audio_node->set_parameter(std::move(param));
+      Audio::addBridgeStatus(*audio_node, input->audio_bridge());
       root.add_child(std::move(audio_node));
     }
 
@@ -247,46 +233,6 @@ public:
   ossia::net::generic_node& get_root_node() override { return root; }
 };
 
-// Audio parameter that receives audio from the engine and sends to encoder
-class libav_record_audio_parameter final : public ossia::audio_parameter
-{
-public:
-  libav_record_audio_parameter(
-      LibavEncoder& encoder, int num_channels, int bs, ossia::net::node_base& n)
-      : audio_parameter{n}
-      , m_encoder{encoder}
-      , m_audio_data(num_channels)
-  {
-    audio.resize(num_channels);
-    for(int i = 0; i < num_channels; i++)
-    {
-      m_audio_data[i].resize(bs, 0.f);
-      audio[i] = m_audio_data[i];
-    }
-  }
-
-  virtual ~libav_record_audio_parameter() { }
-
-  void push_value(const ossia::audio_port& mixed) noexcept override
-  {
-    if(!m_encoder.available())
-      return;
-
-    m_audio_data.resize(mixed.channels());
-    for(std::size_t i = 0; i < mixed.channels(); i++)
-    {
-      auto& chan = mixed.channel(i);
-      m_audio_data[i].assign(chan.begin(), chan.end());
-    }
-
-    m_encoder.add_frame(m_audio_data);
-  }
-
-private:
-  LibavEncoder& m_encoder;
-  std::vector<ossia::float_vector> m_audio_data;
-};
-
 // Protocol for FFmpeg output
 class libav_output_protocol : public Gfx::gfx_protocol_base
 {
@@ -304,7 +250,46 @@ public:
   {
   }
 
-  ~libav_output_protocol() { }
+  ~libav_output_protocol() { stop_audio_thread(); }
+
+  std::shared_ptr<ossia::audio_bridge> audio_bridge;
+  ossia::bridged_audio_output_parameter* audio_parameter{};
+
+  void post_tick(std::size_t buffer_size) override
+  {
+    if(audio_parameter)
+    {
+      audio_parameter->bridge().set_writer_rate(
+          Audio::execution_sample_rate.load(std::memory_order_relaxed));
+      audio_parameter->post_tick(buffer_size);
+    }
+  }
+
+  void start_audio_thread()
+  {
+    if(!audio_bridge || m_audioThread.joinable())
+      return;
+    m_audioRunning = true;
+    m_audioThread = std::thread{[this] {
+      audio_bridge->reset();
+      while(m_audioRunning.load(std::memory_order_acquire))
+      {
+        if(!encode_available(audio_block))
+          std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+    }};
+  }
+
+  void stop_audio_thread()
+  {
+    m_audioRunning = false;
+    if(m_audioThread.joinable())
+      m_audioThread.join();
+    if(audio_bridge)
+      while(encode_available(1))
+        ;
+  }
+
 
   void start_execution() override
   {
@@ -329,8 +314,41 @@ public:
 
     if(!encoder.m_set.path.isEmpty())
       encoder.start();
+    start_audio_thread();
   }
-  void stop_execution() override { encoder.stop(); }
+
+  void stop_execution() override
+  {
+    stop_audio_thread();
+    encoder.stop();
+  }
+
+private:
+  static constexpr int audio_block = 1024;
+
+  //! Encodes up to audio_block frames once at least min_frames are buffered
+  bool encode_available(int min_frames)
+  {
+    const int n = std::min(audio_bridge->readable_frames(), audio_block);
+    if(n < min_frames || n <= 0)
+      return false;
+    const int nch = audio_bridge->channels();
+    m_audioData.resize(nch);
+    float* ptrs[ossia::audio_ring::max_channels];
+    for(int c = 0; c < nch; c++)
+    {
+      m_audioData[c].resize(n);
+      ptrs[c] = m_audioData[c].data();
+    }
+    audio_bridge->read(std::span<float* const>(ptrs, nch), n);
+    if(encoder.available())
+      encoder.add_frame(m_audioData);
+    return true;
+  }
+
+  std::vector<ossia::float_vector> m_audioData;
+  std::thread m_audioThread;
+  std::atomic_bool m_audioRunning{};
 };
 
 // Device tree for FFmpeg output
@@ -339,6 +357,11 @@ class libav_output_device : public ossia::net::device_base
   ossia::net::generic_node root;
 
 public:
+  ~libav_output_device()
+  {
+    static_cast<libav_output_protocol*>(m_protocol.get())->audio_parameter = nullptr;
+  }
+
   libav_output_device(
       const LibavOutputSettings& set, LibavEncoder& enc,
       std::unique_ptr<gfx_protocol_base> proto, std::string name)
@@ -352,12 +375,19 @@ public:
 
     if(set.audio_channels > 0 && !set.audio_encoder_short.isEmpty())
     {
-      auto& audio_stgs = score::AppContext().settings<Audio::Settings::Model>();
+      const auto fmt = Audio::engineFormat(score::AppContext());
+      auto bridge = std::make_shared<ossia::audio_bridge>();
+      bridge->prepare(
+          set.audio_channels, fmt.rate, fmt.rate, fmt.max_block, 1024,
+          {.mode = ossia::audio_bridge_mode::back_pressure, .max_latency_ms = 2000.});
       auto audio = root.add_child(
           std::make_unique<ossia::net::generic_node>("Audio", *this, root));
-      audio->set_parameter(
-          std::make_unique<libav_record_audio_parameter>(
-              enc, set.audio_channels, audio_stgs.getBufferSize(), *audio));
+      auto param = std::make_unique<ossia::bridged_audio_output_parameter>(
+          *audio, bridge, fmt.max_block);
+      Audio::addBridgeStatus(*audio, bridge);
+      out_proto.audio_bridge = std::move(bridge);
+      out_proto.audio_parameter = param.get();
+      audio->set_parameter(std::move(param));
     }
 
     // Expose path as a controllable parameter:
@@ -453,7 +483,8 @@ bool LibavDevice::reconnect()
     if(set.direction == LibavSettings::Input)
     {
       auto proto = std::make_unique<libav_input_protocol>(
-          resolvedPath.toStdString(), set.options, m_ctx);
+          resolvedPath.toStdString(), set.options, m_ctx,
+          set.audio_buffering.config());
       m_dev = std::make_unique<libav_input_device>(
           plug->exec, std::move(proto), this->settings().name.toStdString());
     }
@@ -594,6 +625,7 @@ void DataStreamReader::read(const Gfx::LibavSettings& n)
            << n.video_encoder_short << n.video_encoder_long << n.video_render_pixfmt
            << n.video_converted_pixfmt << n.muxer << n.muxer_long << n.options
            << n.input_transfer;
+  readFrom(n.audio_buffering);
   insertDelimiter();
 }
 
@@ -606,6 +638,7 @@ void DataStreamWriter::write(Gfx::LibavSettings& n)
       >> n.audio_converted_smpfmt >> n.audio_sample_rate >> n.video_encoder_short
       >> n.video_encoder_long >> n.video_render_pixfmt >> n.video_converted_pixfmt
       >> n.muxer >> n.muxer_long >> n.options >> n.input_transfer;
+  writeTo(n.audio_buffering);
   n.direction = (Gfx::LibavSettings::Direction)dir;
   checkDelimiter();
 }
@@ -632,6 +665,7 @@ void JSONReader::read(const Gfx::LibavSettings& n)
   obj["MuxerLong"] = n.muxer_long;
   obj["Options"] = n.options;
   obj["InputTransfer"] = n.input_transfer;
+  obj["Buffering"] = n.audio_buffering;
 }
 
 template <>
@@ -657,6 +691,8 @@ void JSONWriter::write(Gfx::LibavSettings& n)
   if(auto v = obj.tryGet("Options"); v && v->obj.IsArray())
     n.options <<= *v;
   score::parseJsonField(obj, "InputTransfer", n.input_transfer);
+  if(auto v = obj.tryGet("Buffering"))
+    n.audio_buffering <<= *v;
 }
 
 #endif

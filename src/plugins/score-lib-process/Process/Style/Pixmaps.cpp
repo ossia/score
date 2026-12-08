@@ -33,6 +33,8 @@ Pixmaps::Pixmaps() noexcept { }
 
 void Pixmaps::reloadIcons()
 {
+  drive_off = score::get_pixmap(":/icons/net_sync_off.png");
+  drive_on = score::get_pixmap(":/icons/net_sync_on.png");
   show_ui_off = score::get_pixmap(":/icons/undock_on.png");
   show_ui_on = score::get_pixmap(":/icons/undock_off.png");
 

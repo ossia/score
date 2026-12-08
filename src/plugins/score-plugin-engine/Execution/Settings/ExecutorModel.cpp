@@ -8,6 +8,7 @@
 #include <Execution/Clock/DataflowClock.hpp>
 #include <Execution/Clock/DefaultClock.hpp>
 #include <Execution/Transport/JackTransport.hpp>
+#include <Audio/AudioApplicationPlugin.hpp>
 
 #include <score/application/ApplicationContext.hpp>
 #if defined(OSSIA_AUDIO_JACK)
@@ -92,7 +93,8 @@ Transport::TransportInterface* Model::getTransport() const
   auto& audioSettings = score::AppContext().settings<Audio::Settings::Model>();
   if(audioSettings.getDriver() == Audio::JackFactory::static_concreteKey())
   {
-    if(audioSettings.getJackTransport() != Audio::Settings::ExternalTransport::None)
+    if(score::GUIAppContext().guiApplicationPlugin<Audio::ApplicationPlugin>().jackTransport()
+       != Audio::Settings::ExternalTransport::None)
     {
       if(auto t
          = m_transportInterfaces.get(Execution::JackTransport::static_concreteKey()))

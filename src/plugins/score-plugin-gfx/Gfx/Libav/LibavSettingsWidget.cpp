@@ -1,5 +1,9 @@
 #include "LibavSettingsWidget.hpp"
 
+#include <Audio/BridgeSettings.hpp>
+
+#include <QFileInfo>
+
 #include <State/Widgets/AddressFragmentLineEdit.hpp>
 
 #include <Gfx/Libav/LibavDevice.hpp>
@@ -290,8 +294,21 @@ LibavSettingsWidget::LibavSettingsWidget(QWidget* parent)
     m_inOptions->setPlaceholderText(
         "key=value (one per line)\ne.g. framerate=30, start_number=0");
 
+    m_inBuffering = new Audio::BridgeSettingsWidget{page};
+
     form->addRow(tr("Path / URL"), m_inPath);
     form->addRow(tr("Options"), m_inOptions);
+    form->addRow(tr("Buffering"), m_inBuffering);
+    m_inBufferingLabel = form->labelForField(m_inBuffering);
+
+    auto updateBuffering = [this] {
+      const QString path = m_inPath->text();
+      const bool file = !path.isEmpty() && !path.contains(QStringLiteral("://"))
+                        && QFileInfo::exists(path);
+      m_inBuffering->setVisible(!file);
+      m_inBufferingLabel->setVisible(!file);
+    };
+    connect(m_inPath, &QLineEdit::textChanged, this, updateBuffering);
 
     auto* pageLayout = new QVBoxLayout{page};
     pageLayout->setContentsMargins(0, 0, 0, 0);
@@ -717,6 +734,7 @@ Device::DeviceSettings LibavSettingsWidget::getSettings() const
   {
     set.path = m_inPath->text();
     set.options = textToOptions(m_inOptions->toPlainText());
+    set.audio_buffering = m_inBuffering->settings();
   }
   else
   {
@@ -759,6 +777,7 @@ void LibavSettingsWidget::setSettings(const Device::DeviceSettings& settings)
     if(set.direction == LibavSettings::Input)
     {
       m_inPath->setText(set.path);
+      m_inBuffering->setSettings(set.audio_buffering);
       m_inOptions->setPlainText(optionsToText(set.options));
     }
     else

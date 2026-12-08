@@ -122,6 +122,8 @@ void NodeItem::createWithDecorations()
       const_cast<Process::ProcessModel&>(process), ctx, this, this);
   m_uiButton = Process::makeExternalUIButton(
       const_cast<Process::ProcessModel&>(process), ctx, this, this);
+  m_driveButton = Process::makeDriveButton(
+      const_cast<Process::ProcessModel&>(process), ctx, this, this);
   m_presetButton = Process::makePresetButton(process, ctx, this, this);
 
   auto& skin = score::Skin::instance();
@@ -427,6 +429,12 @@ void NodeItem::updateTitlePos()
     x0 += UiX0 + SpacingIcon;
   }
 
+  if(m_driveButton)
+  {
+    m_driveButton->setPos({x0, UiY0});
+    x0 += UiX0 + SpacingIcon;
+  }
+
   if(m_presetButton)
   {
     m_presetButton->setPos({x0, UiY0});
@@ -719,6 +727,7 @@ void NodeItem::recreate()
   m_resizeCorner = nullptr;
   m_scriptButton = nullptr;
   m_uiButton = nullptr;
+  m_driveButton = nullptr;
   m_presetButton = nullptr;
   m_label = nullptr;
   m_fold = nullptr;

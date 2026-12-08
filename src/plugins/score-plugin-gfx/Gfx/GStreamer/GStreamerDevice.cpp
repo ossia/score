@@ -1,8 +1,13 @@
 #include "GStreamerDevice.hpp"
 
 #include <State/MessageListSerialization.hpp>
+
+#include <Audio/BridgeSettings.hpp>
+#include <Audio/BridgeStatus.hpp>
 #include <State/Widgets/AddressFragmentLineEdit.hpp>
 
+#include <Audio/AudioTick.hpp>
+#include <Audio/EngineFormat.hpp>
 #include <Audio/Settings/Model.hpp>
 #include <Gfx/GfxApplicationPlugin.hpp>
 #include <Gfx/Graph/VideoNode.hpp>
@@ -10,7 +15,7 @@
 #include <score/serialization/JSONParse.hpp>
 #include <score/serialization/MimeVisitor.hpp>
 
-#include <ossia/audio/audio_parameter.hpp>
+#include <ossia/audio/bridged_audio_parameter.hpp>
 #include <ossia/network/base/node_attributes.hpp>
 #include <ossia/network/generic/generic_node.hpp>
 
@@ -35,7 +40,6 @@ extern "C" {
 #include <libavutil/pixfmt.h>
 }
 
-#include <Gfx/GStreamer/GStreamerAudioBuffer.hpp>
 #include <Gfx/GStreamer/GStreamerLoader.hpp>
 #include <Gfx/GStreamer/GStreamerPipelineParse.hpp>
 #include <Video/GStreamerCompatibility.hpp>
@@ -52,7 +56,6 @@ namespace Gfx::GStreamer
 struct gstreamer_pipeline
 {
   using AppsinkInfo = Gfx::GStreamer::AppsinkInfo;
-  using AudioBuffer = Gfx::GStreamer::AudioBuffer;
 
   std::vector<AppsinkInfo> appsinks;
   std::vector<std::shared_ptr<::Video::FrameQueue>> video_queues;
@@ -60,7 +63,8 @@ struct gstreamer_pipeline
   // Named elements with their GObject properties exposed as ossia parameters
   std::vector<std::pair<std::string, GstElement*>> named_elements;
 
-  std::vector<std::unique_ptr<AudioBuffer>> audio_buffers;
+  std::vector<std::shared_ptr<ossia::audio_bridge>> audio_bridges;
+  ossia::audio_bridge_config bridge_config{};
 
   gstreamer_pipeline() = default;
   ~gstreamer_pipeline() { cleanup(); }
@@ -218,10 +222,11 @@ struct gstreamer_pipeline
       }
       else
       {
-        auto buf = std::make_unique<AudioBuffer>();
-        buf->sample_rate = sink.rate;
-        buf->init(sink.channels);
-        audio_buffers.push_back(std::move(buf));
+        const auto fmt = Audio::engineFormat(score::AppContext());
+        auto bridge = std::make_shared<ossia::audio_bridge>();
+        bridge->prepare(
+            sink.channels, sink.rate, fmt.rate, 8192, fmt.max_block, bridge_config);
+        audio_bridges.push_back(std::move(bridge));
       }
     }
 
@@ -630,17 +635,12 @@ private:
   void process_audio_frame(
       const GstMapInfo& map_info, const AppsinkInfo& info, int audio_idx)
   {
-    if(audio_idx < 0 || audio_idx >= (int)audio_buffers.size())
+    if(audio_idx < 0 || audio_idx >= (int)audio_bridges.size() || info.channels <= 0)
       return;
 
-    auto& buf = *audio_buffers[audio_idx];
-
-    // Assume F32LE interleaved audio (user should use audioconvert in pipeline)
     const float* src = reinterpret_cast<const float*>(map_info.data);
-    int num_samples = map_info.size / (sizeof(float) * info.channels);
-
-    // Write into ring buffer (deinterleaves internally)
-    buf.write(src, num_samples, info.channels);
+    const int frames = map_info.size / (sizeof(float) * info.channels);
+    audio_bridges[audio_idx]->write_interleaved(src, frames, info.channels);
   }
 
   GstElement* m_pipeline{};
@@ -683,74 +683,6 @@ public:
   }
 };
 
-class gstreamer_audio_parameter final : public ossia::audio_parameter
-{
-public:
-  gstreamer_audio_parameter(
-      gstreamer_pipeline::AudioBuffer& buf, int num_channels, int bs,
-      ossia::net::node_base& n)
-      : audio_parameter{n}
-      , m_buffer{buf}
-      , m_audio_data(num_channels)
-      , m_block_size{bs}
-  {
-    // Set up owned buffers and point audio spans to them permanently.
-    // Reserve a generous capacity up front so the per-tick resize() in
-    // read_into_output (block size follows the engine quantum) never
-    // reallocates — a realloc here would free a buffer the audio thread may
-    // still be reading through the spans, causing a double free.
-    audio.resize(num_channels);
-    for(int i = 0; i < num_channels; i++)
-    {
-      m_audio_data[i].reserve(gstreamer_pipeline::AudioBuffer::max_block);
-      m_audio_data[i].resize(bs, 0.f);
-      audio[i] = m_audio_data[i];
-    }
-    // Give the AudioBuffer pointers so read_into_output can fill our buffers
-    // and re-point our spans after a resize.
-    m_buffer.output_data = &m_audio_data;
-    m_buffer.output_spans = &audio;
-  }
-
-  virtual ~gstreamer_audio_parameter()
-  {
-    m_buffer.output_data = nullptr;
-    m_buffer.output_spans = nullptr;
-  }
-
-  // clone_value() (not virtual) reads from audio spans.
-  // We use push_value(audio_port) as a hook — it's called by the audio engine
-  // when data flows INTO this parameter. But for a source, we need data to
-  // flow OUT. So we hook into pull_value instead, even though it may not be
-  // called for non-audio-protocol params.
-  //
-  // Since neither hook reliably fires, we refresh data in pull_value AND
-  // we also refresh it from clone_value via a const_cast trick on a mutable member.
-  void pull_value() override
-  {
-    refresh_from_ring();
-  }
-
-  // clone_value reads from audio spans. We override it... wait, it's not virtual.
-  // Instead, we make the audio spans point to buffers that are refreshed
-  // by the GStreamer protocol's tick.
-
-  void refresh_from_ring()
-  {
-    // Follow whatever block size the engine last requested in pre_tick
-    const int bs
-        = m_audio_data.empty() ? m_block_size : (int)m_audio_data[0].size();
-    m_buffer.read_into_output(bs);
-    for(std::size_t i = 0; i < m_audio_data.size(); i++)
-      audio[i] = m_audio_data[i];
-  }
-
-private:
-  gstreamer_pipeline::AudioBuffer& m_buffer;
-  std::vector<ossia::float_vector> m_audio_data;
-  int m_block_size{};
-};
-
 class gstreamer_device;
 class gstreamer_protocol : public ossia::net::protocol_base
 {
@@ -758,9 +690,11 @@ public:
   gstreamer_pipeline pipeline;
   gstreamer_device* device{};
 
-  gstreamer_protocol(const std::string& pipeline_string)
+  gstreamer_protocol(
+      const std::string& pipeline_string, const ossia::audio_bridge_config& audio = {})
       : ossia::net::protocol_base{flags{}}
   {
+    pipeline.bridge_config = audio;
     m_loaded = pipeline.load(pipeline_string);
   }
 
@@ -780,15 +714,17 @@ public:
   void start_execution() override { pipeline.start(); }
   void stop_execution() override { pipeline.stop(); }
 
-  // Called at the beginning of each audio tick, before the graph executes.
-  // This is where we copy audio from the ring buffer into the output spans.
   void pre_tick(std::size_t buffer_size) override
   {
-    for(auto& buf : pipeline.audio_buffers)
+    const double rate = Audio::execution_sample_rate.load(std::memory_order_relaxed);
+    for(auto* p : audio_parameters)
     {
-      buf->read_into_output(buffer_size);
+      p->bridge().set_reader_rate(rate);
+      p->pre_tick(buffer_size);
     }
   }
+
+  std::vector<ossia::bridged_audio_input_parameter*> audio_parameters;
 
 private:
   bool m_loaded{};
@@ -799,6 +735,11 @@ class gstreamer_device : public ossia::net::device_base
   ossia::net::generic_node root;
 
 public:
+  ~gstreamer_device()
+  {
+    static_cast<gstreamer_protocol*>(m_protocol.get())->audio_parameters.clear();
+  }
+
   gstreamer_device(
       GfxExecutionAction& ctx, std::unique_ptr<gstreamer_protocol> proto,
       std::string name)
@@ -838,13 +779,14 @@ public:
       }
       else
       {
-        auto& audio_stgs
-            = score::AppContext().settings<Audio::Settings::Model>();
+        const auto fmt = Audio::engineFormat(score::AppContext());
         auto audio_node = std::make_unique<ossia::net::generic_node>(
             sink.name, *this, root);
-        audio_node->set_parameter(std::make_unique<gstreamer_audio_parameter>(
-            *pipe.audio_buffers[audio_idx], sink.channels,
-            audio_stgs.getBufferSize(), *audio_node));
+        auto param = std::make_unique<ossia::bridged_audio_input_parameter>(
+            *audio_node, pipe.audio_bridges[audio_idx], fmt.max_block);
+        gst_proto->audio_parameters.push_back(param.get());
+        audio_node->set_parameter(std::move(param));
+        Audio::addBridgeStatus(*audio_node, pipe.audio_bridges[audio_idx]);
         root.add_child(std::move(audio_node));
 
         audio_idx++;
@@ -1173,7 +1115,8 @@ bool InputDevice::reconnect()
     if(plug)
     {
       auto proto = std::make_unique<gstreamer_protocol>(
-          set.pipeline.toStdString());
+          set.pipeline.toStdString(),
+          set.audio_buffering.config());
       if(!proto->loaded())
       {
         qDebug() << "GStreamer: pipeline unusable, not creating the device:"
@@ -1213,6 +1156,7 @@ private:
   QSpinBox* m_rate{};
   QSpinBox* m_audioChannels{};
   QComboBox* m_inputTransfer{};
+  Audio::BridgeSettingsWidget* m_buffering{};
   QLabel* m_outputLabel{};
   QLabel* m_validationLabel{};
   Device::DeviceSettings m_settings;
@@ -1262,6 +1206,8 @@ GStreamerSettingsWidget::GStreamerSettingsWidget(QWidget* parent)
   layout->addRow(tr("Device Name"), m_deviceNameEdit);
   layout->addRow(tr("Pipeline"), m_pipeline);
   layout->addRow(m_validationLabel);
+  m_buffering = new Audio::BridgeSettingsWidget{this};
+  layout->addRow(tr("Buffering"), m_buffering);
   layout->addRow(m_outputLabel);
   layout->addRow(tr("Width"), m_width);
   layout->addRow(tr("Height"), m_height);
@@ -1333,6 +1279,7 @@ Device::DeviceSettings GStreamerSettingsWidget::getSettings() const
   gset.height = m_height->value();
   gset.rate = m_rate->value();
   gset.audio_channels = m_audioChannels->value();
+  gset.audio_buffering = m_buffering->settings();
   gset.input_transfer = m_inputTransfer->currentData().toInt();
   s.deviceSpecificSettings = QVariant::fromValue(gset);
   return s;
@@ -1359,6 +1306,7 @@ void GStreamerSettingsWidget::setSettings(const Device::DeviceSettings& settings
     m_height->setValue(gset.height);
     m_rate->setValue(gset.rate);
     m_audioChannels->setValue(gset.audio_channels);
+    m_buffering->setSettings(gset.audio_buffering);
     int idx = m_inputTransfer->findData(gset.input_transfer);
     if(idx >= 0)
       m_inputTransfer->setCurrentIndex(idx);
@@ -1884,6 +1832,7 @@ void DataStreamReader::read(const Gfx::GStreamer::GStreamerSettings& n)
 {
   m_stream << n.pipeline << n.width << n.height << n.rate << n.audio_channels
            << n.input_transfer;
+  readFrom(n.audio_buffering);
   insertDelimiter();
 }
 
@@ -1892,6 +1841,7 @@ void DataStreamWriter::write(Gfx::GStreamer::GStreamerSettings& n)
 {
   m_stream >> n.pipeline >> n.width >> n.height >> n.rate >> n.audio_channels
       >> n.input_transfer;
+  writeTo(n.audio_buffering);
   checkDelimiter();
 }
 
@@ -1904,6 +1854,7 @@ void JSONReader::read(const Gfx::GStreamer::GStreamerSettings& n)
   obj["Rate"] = n.rate;
   obj["AudioChannels"] = n.audio_channels;
   obj["InputTransfer"] = n.input_transfer;
+  obj["Buffering"] = n.audio_buffering;
 }
 
 template <>
@@ -1915,4 +1866,6 @@ void JSONWriter::write(Gfx::GStreamer::GStreamerSettings& n)
   score::parseJsonField(obj, "Rate", n.rate);
   score::parseJsonField(obj, "AudioChannels", n.audio_channels);
   score::parseJsonField(obj, "InputTransfer", n.input_transfer);
+  if(auto v = obj.tryGet("Buffering"))
+    n.audio_buffering <<= *v;
 }

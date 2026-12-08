@@ -1,4 +1,4 @@
-#include <Midi/MidiSyncInput.hpp>
+#include <AvndProcesses/MidiSyncIn.hpp>
 
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/graph/graph_utils.hpp>
@@ -15,6 +15,8 @@
 
 #include <initializer_list>
 #include <vector>
+#include <ossia/sync/midi_clock.hpp>
+#include <ossia/sync/mtc.hpp>
 
 using Catch::Approx;
 using Sync = mo::MIDISyncIn;
@@ -52,9 +54,12 @@ struct driver
 
   void tick(int frames)
   {
-    fx.outputs.clock_out.midi_messages.clear();
-    fx(frames);
-    for(const auto& m : fx.outputs.clock_out.midi_messages)
+    fx.outputs.midi_clock_out.midi_messages.clear();
+    halp::tick_flicks tk{};
+    tk.frames = frames;
+    tk.host_time_ns = int64_t(double(now) / rate * 1e9);
+    fx(tk);
+    for(const auto& m : fx.outputs.midi_clock_out.midi_messages)
     {
       if(frames > 0)
       {
@@ -99,7 +104,8 @@ TEST_CASE("MIDI Sync In decoding on a known clock stream", "[midi_sync_in]")
     CHECK(d.fx.outputs.valid.value);
     CHECK(d.fx.outputs.song_position.value == 0);
     CHECK(d.fx.outputs.estimated_tempo.value == Approx(120.));
-    CHECK(d.fx.outputs.timecode.value == Approx(1.0));
+    // The first clock after Start is the downbeat
+    CHECK(d.fx.outputs.timecode.value == Approx(47. / 24. * 0.5));
     CHECK(d.fx.outputs.frame_rate.value == Approx(30.));
 
     d.send({0xF2, 0x10, 0x00});
@@ -116,7 +122,8 @@ TEST_CASE("MIDI Sync In decoding on a known clock stream", "[midi_sync_in]")
     d.send({0xF8});
     d.tick(512);
     CHECK(d.fx.outputs.valid.value);
-    CHECK(d.fx.outputs.timecode.value == Approx(97. / 24. * 0.5 * 1000.));
+    // The first clock after Continue is the Song Position
+    CHECK(d.fx.outputs.timecode.value == Approx(96. / 24. * 0.5 * 1000.));
   }
 
   SECTION("MTC quarter frames")
@@ -476,12 +483,8 @@ TEST_CASE("MIDI Sync In: the tempo comes from the clocks' timestamps", "[midi_sy
   }
   CHECK(d.fx.outputs.estimated_tempo.value == Approx(125.));
 
-  // The history keeps 24 intervals in place
-  const auto& iv = d.fx.clock_interp.tick_intervals;
-  CHECK(iv.size() == Sync::ClockInterpolation::max_interval_history);
-#if defined(OSSIA_SMALL_VECTOR)
-  CHECK(iv.capacity() == Sync::ClockInterpolation::max_interval_history);
-#endif
+  // The mean of a beat of intervals, held in place
+  static_assert(ossia::sync::midi_clock_decoder::max_window == 24);
 }
 
 TEST_CASE("Clock out follows Song Position through divide and shift", "[midi_sync_in]")
@@ -650,4 +653,107 @@ TEST_CASE("MIDI Sync In node: a full frame split over two buffers locates once c
   CHECK(out.valid.value);
   CHECK(out.frame_rate.value == Approx(30.));
   CHECK(out.timecode.value == Approx(7200. + 0.5));
+}
+
+TEST_CASE("MIDI Sync In reads what ossia::sync generates", "[midi_sync_in][sync]")
+{
+  using namespace ossia::sync;
+  for(auto r : {frame_rate::fps_24, frame_rate::fps_25, frame_rate::fps_30})
+  {
+    INFO(int(r));
+    driver d;
+    d.fx.inputs.sync_mode.value = Sync::SyncMode::MTC_Only;
+    const double t0 = to_seconds(smpte_time{1, 2, 3, 0, 0, r});
+    for(int b = 0; b < 200; b++)
+    {
+      const double from = t0 + d.now / rate;
+      const double to = from + 512 / rate;
+      generate_mtc(from, to, r, [&](double at, uint8_t data) {
+        d.send({0xF1, data}, int((at - from) * rate));
+      });
+      d.tick(512);
+    }
+    CHECK(d.fx.outputs.mtc_active.value);
+    CHECK(d.fx.outputs.frame_rate.value == Approx(exact_fps(r)));
+    const double now = t0 + d.now / rate;
+    CHECK(std::abs(d.fx.outputs.timecode.value - now) < 2.5 / exact_fps(r));
+  }
+
+  driver d;
+  d.fx.inputs.sync_mode.value = Sync::SyncMode::Clock_Only;
+  d.fx.inputs.clock_filter.value = 0.5f;
+  const auto spp = song_position_pointer(8.);
+  d.send({spp[0], spp[1], spp[2]});
+  d.send({midi_continue});
+  d.tick(0);
+  const double spq = 60. / 140.;
+  double q = 8.;
+  for(int b = 0; b < 400; b++)
+  {
+    const double block_q = 512 / rate / spq;
+    for(auto k = int64_t(std::ceil(q * midi_clock_ppq - 1e-9));
+        double(k) / midi_clock_ppq < q + block_q; k++)
+      d.send({midi_clock_tick}, int((double(k) / midi_clock_ppq - q) * spq * rate));
+    q += block_q;
+    d.tick(512);
+  }
+  CHECK(d.fx.outputs.clock_active.value);
+  CHECK(d.fx.outputs.estimated_tempo.value == Approx(140.).margin(0.5));
+  CHECK(d.fx.outputs.song_position.value == 32);
+}
+
+TEST_CASE("MIDI Sync In publishes the MTC as a clock", "[midi_sync_in][sync]")
+{
+  driver d;
+  d.fx.inputs.sync_mode.value = Sync::SyncMode::MTC_Only;
+  d.tick(4800);
+  CHECK_FALSE(d.fx.clock_out.valid);
+
+  // 00:00:10:00 at 30 fps, the last piece at frame 100 of the buffer
+  quarter_frames(d, 0, 0, 10, 0, 0b11);
+  d.fx.inputs.midi_in.midi_messages.back().timestamp = 100;
+  const int64_t at = d.now + 100;
+  d.tick(512);
+  CHECK(d.fx.clock_out.valid);
+  CHECK(d.fx.clock_out.running);
+  CHECK_FALSE(d.fx.clock_out.musical);
+  CHECK(d.fx.clock_out.position == Approx(10. + 2. / 30.));
+  CHECK(d.fx.clock_out.speed == 1.);
+  CHECK(d.fx.clock_out.host_ns == int64_t(double(at) / rate * 1e9));
+
+  // A full frame is a locate: the clock stands there
+  full_frame(d, 0, 1, 0, 0, 0b11);
+  d.tick(64);
+  CHECK(d.fx.clock_out.valid);
+  CHECK_FALSE(d.fx.clock_out.running);
+  CHECK(d.fx.clock_out.position == Approx(60.));
+
+  // Silent for more than half a second: not valid any more
+  d.tick(48000);
+  CHECK_FALSE(d.fx.clock_out.valid);
+}
+
+TEST_CASE("MIDI Sync In publishes the MIDI clock as a musical clock", "[midi_sync_in][sync]")
+{
+  driver d;
+  d.fx.inputs.sync_mode.value = Sync::SyncMode::Clock_Only;
+  d.fx.inputs.clock_filter.value = 0.f;
+  d.send({0xFA});
+  // 125 BPM: a clock every 960 frames
+  for(int i = 0; i < 25; i++)
+  {
+    d.send({0xF8}, 10);
+    d.tick(960);
+  }
+  CHECK(d.fx.clock_out.valid);
+  CHECK(d.fx.clock_out.running);
+  CHECK(d.fx.clock_out.musical);
+  CHECK(d.fx.clock_out.position == Approx(1.));
+  CHECK(d.fx.clock_out.tempo == Approx(125.));
+  CHECK(d.fx.clock_out.host_ns == int64_t(double(24 * 960 + 10) / rate * 1e9));
+
+  d.send({0xFC});
+  d.tick(64);
+  CHECK(d.fx.clock_out.valid);
+  CHECK_FALSE(d.fx.clock_out.running);
 }

@@ -2,6 +2,11 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "DeviceEditDialog.hpp"
 
+#include <Device/Protocol/SyncSettings.hpp>
+
+#include <QFrame>
+#include <QVBoxLayout>
+
 #include <Device/Loading/ScoreDeviceLoader.hpp>
 #include <Device/Protocol/ProtocolFactoryInterface.hpp>
 #include <Device/Protocol/ProtocolList.hpp>
@@ -626,6 +631,7 @@ void DeviceEditDialog::selectedPresetChanged()
     m_column3Layout->removeWidget(m_protocolWidget);
     delete m_protocolWidget;
     m_protocolWidget = nullptr;
+    clearSyncWidget();
   }
 
   // Hide devices column — presets don't use enumerators
@@ -647,13 +653,11 @@ void DeviceEditDialog::selectedPresetChanged()
         &DeviceEditDialog::updateValidity);
 
     m_column3Layout->insertWidget(1, m_protocolWidget);
+    updateSyncWidget(deviceSettings.protocol);
+    if(m_syncWidget)
+      m_syncWidget->setSettings(deviceSettings.sync);
 
-    QSizePolicy pol{QSizePolicy::MinimumExpanding, QSizePolicy::MinimumExpanding};
-    pol.setVerticalStretch(255);
-    m_protocolWidget->setSizePolicy(pol);
-    m_protocolWidget->setMinimumHeight(200);
-    this->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::MinimumExpanding);
-    updateGeometry();
+    fitProtocolWidget();
   }
 
   // Save the full node so getDevice() returns it with the address tree
@@ -741,6 +745,7 @@ void DeviceEditDialog::selectedProtocolChanged()
     m_column3Layout->removeWidget(m_protocolWidget);
     delete m_protocolWidget;
     m_protocolWidget = nullptr;
+    clearSyncWidget();
   }
 
   auto protocol = m_protocolList.get(key);
@@ -832,13 +837,9 @@ void DeviceEditDialog::selectedProtocolChanged()
         &DeviceEditDialog::updateValidity);
 
     m_column3Layout->insertWidget(1, m_protocolWidget);
+    updateSyncWidget(key);
 
-    QSizePolicy pol{QSizePolicy::MinimumExpanding, QSizePolicy::MinimumExpanding};
-    pol.setVerticalStretch(255);
-    m_protocolWidget->setSizePolicy(pol);
-    m_protocolWidget->setMinimumHeight(200);
-    this->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::MinimumExpanding);
-    updateGeometry();
+    fitProtocolWidget();
   }
   updateValidity();
 }
@@ -846,9 +847,97 @@ void DeviceEditDialog::selectedProtocolChanged()
 Device::DeviceSettings DeviceEditDialog::getSettings() const
 {
   if(m_protocolWidget)
-    return m_protocolWidget->getSettings();
+  {
+    auto s = m_protocolWidget->getSettings();
+    if(m_syncWidget)
+      s.sync = m_syncWidget->settings();
+    return s;
+  }
 
   return {};
+}
+
+void DeviceEditDialog::clearSyncWidget()
+{
+  if(m_deviceArea && m_protocolWidget && m_deviceArea->isAncestorOf(m_protocolWidget))
+  {
+    m_protocolWidget->setParent(nullptr);
+    m_column3Layout->insertWidget(1, m_protocolWidget);
+  }
+  delete m_syncWidget;
+  m_syncWidget = nullptr;
+  delete m_deviceArea;
+  m_deviceArea = nullptr;
+  m_syncSeparator = nullptr;
+}
+
+void DeviceEditDialog::updateSyncWidget(const UuidKey<Device::ProtocolFactory>& protocol)
+{
+  clearSyncWidget();
+  m_syncProtocol = protocol;
+  auto& factories = score::GUIAppContext().interfaces<Device::SyncSettingsFactoryList>();
+  for(auto& f : factories)
+  {
+    if((m_syncWidget = f.make(protocol, this)))
+      break;
+  }
+  if(!m_syncWidget || !m_protocolWidget)
+    return;
+
+  m_syncWidget->setObjectName(QStringLiteral("syncSettings"));
+  m_column3Layout->removeWidget(m_protocolWidget);
+  m_deviceArea = new QWidget{this};
+  auto lay = new QVBoxLayout{m_deviceArea};
+  lay->setContentsMargins(0, 0, 0, 0);
+  lay->addWidget(m_protocolWidget);
+  m_syncSeparator = new QFrame{m_deviceArea};
+  m_syncSeparator->setFrameShape(QFrame::HLine);
+  m_syncSeparator->setFrameShadow(QFrame::Sunken);
+  lay->addWidget(m_syncSeparator);
+  lay->addWidget(m_syncWidget);
+  lay->addStretch(1);
+  if(auto pl = m_protocolWidget->layout(); pl && m_syncWidget->layout())
+  {
+    const auto m = pl->contentsMargins();
+    m_syncWidget->layout()->setContentsMargins(m.left(), 0, m.right(), 0);
+  }
+  m_column3Layout->insertWidget(1, m_deviceArea);
+  fitProtocolWidget();
+  m_syncWidget->rowsChanged = [this] {
+    if(!m_syncWidget || !m_syncSeparator)
+      return;
+    const bool shown = m_syncWidget->shownRows() > 0;
+    m_syncSeparator->setVisible(shown);
+    m_syncWidget->setVisible(shown);
+  };
+  updateSyncDirections();
+}
+
+void DeviceEditDialog::updateSyncDirections()
+{
+  if(!m_syncWidget || !m_protocolWidget)
+    return;
+  if(auto proto = m_protocolList.get(m_syncProtocol))
+    m_syncWidget->setDirections(proto->syncDirections(m_protocolWidget->getSettings()));
+}
+
+void DeviceEditDialog::fitProtocolWidget()
+{
+  QSizePolicy pol{QSizePolicy::MinimumExpanding, QSizePolicy::MinimumExpanding};
+  pol.setVerticalStretch(255);
+  if(m_deviceArea)
+  {
+    m_protocolWidget->setMinimumHeight(0);
+    m_protocolWidget->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Maximum);
+    m_deviceArea->setSizePolicy(pol);
+  }
+  else
+  {
+    m_protocolWidget->setMinimumHeight(200);
+    m_protocolWidget->setSizePolicy(pol);
+  }
+  this->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::MinimumExpanding);
+  updateGeometry();
 }
 
 Device::Node DeviceEditDialog::getDevice() const
@@ -862,11 +951,14 @@ Device::Node DeviceEditDialog::getDevice() const
   {
     Device::Node n = m_presetNode;
     if(auto dev = n.target<Device::DeviceSettings>())
-      *dev = m_protocolWidget->getSettings();
+      *dev = getSettings();
     return n;
   }
 
-  return m_protocolWidget->getDevice();
+  auto n = m_protocolWidget->getDevice();
+  if(auto dev = n.target<Device::DeviceSettings>(); dev && m_syncWidget)
+    dev->sync = m_syncWidget->settings();
+  return n;
 }
 
 void DeviceEditDialog::setSettings(const Device::DeviceSettings& settings)
@@ -888,6 +980,8 @@ void DeviceEditDialog::setSettings(const Device::DeviceSettings& settings)
         {
           m_protocolWidget->setSettings(settings);
         }
+        if(m_syncWidget)
+          m_syncWidget->setSettings(settings.sync);
         updateValidity();
         return;
       }
@@ -928,6 +1022,7 @@ void DeviceEditDialog::setBrowserEnabled(bool st)
 
 void DeviceEditDialog::updateValidity()
 {
+  updateSyncDirections();
   switch(m_mode)
   {
     case Mode::Creating:

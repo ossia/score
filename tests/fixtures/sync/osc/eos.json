@@ -1,0 +1,13 @@
+{
+  "name": "Eos",
+  "commands": [
+    {"message": "play", "address": "/eos/key/go_0"},
+    {"message": "resume", "send": "/eos/key/go_0"},
+    {"message": "stop", "address": "/eos/key/stop_back"},
+    {"message": "pause", "send": "/eos/key/stop_back"},
+    {"message": "cue.go", "receive": "/eos/out/event/cue/{list}/{cue}/fire"},
+    {"message": "cue.go", "address": "/eos/cue/{list}/{cue}/fire"},
+    {"message": "cue.go", "address": "/eos/cue/{cue}/fire"},
+    {"message": "cue.go", "send": "/eos/key/go_0"}
+  ]
+}

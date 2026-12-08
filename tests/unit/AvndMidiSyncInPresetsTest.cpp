@@ -4,7 +4,7 @@
 
 #include "MidiPresetHarness.hpp"
 
-#include <Midi/MidiSyncInput.hpp>
+#include <AvndProcesses/MidiSyncIn.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -49,9 +49,11 @@ struct driver
 
   void tick(int frames = 512)
   {
-    fx.outputs.clock_out.midi_messages.clear();
-    fx(frames);
-    for(const auto& m : fx.outputs.clock_out.midi_messages)
+    fx.outputs.midi_clock_out.midi_messages.clear();
+    halp::tick_flicks tk{};
+    tk.frames = frames;
+    fx(tk);
+    for(const auto& m : fx.outputs.midi_clock_out.midi_messages)
     {
       REQUIRE(m.timestamp >= 0);
       REQUIRE(m.timestamp < frames);
@@ -159,11 +161,12 @@ TEST_CASE("MIDI Sync In preset: follow MIDI clock", "[presets][midi_sync_in]")
   const auto all = load_all();
   driver d;
   apply(d, all, "Follow MIDI clock");
-  // Two beats at the base tempo of 120 BPM: one second.
+  // 48 clocks at 120 BPM: the first one is the downbeat, 47 clocks later is
+  // 47/24 of a beat.
   d.start_and_clock(48);
   CHECK(d.fx.outputs.clock_active.value);
   CHECK(d.fx.outputs.valid.value);
-  CHECK(d.fx.outputs.timecode.value == Approx(1.0).margin(1e-6));
+  CHECK(d.fx.outputs.timecode.value == Approx(47. / 24. * 0.5).margin(1e-6));
 
   // Song position 16 sixteenths: four beats, two seconds.
   d.send({0xF2, 16, 0});
@@ -277,7 +280,7 @@ TEST_CASE("MIDI Sync In preset: clock dividers", "[presets][midi_sync_in]")
     for(std::size_t i = 0; i < out.size(); i++)
       CHECK(out[i] == in[i * n]);
     // Decoding still sees every clock.
-    CHECK(d.fx.outputs.timecode.value == Approx(1.0).margin(1e-6));
+    CHECK(d.fx.outputs.timecode.value == Approx(47. / 24. * 0.5).margin(1e-6));
   }
 }
 

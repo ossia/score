@@ -18,6 +18,8 @@
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 
 #include <ossia/audio/audio_protocol.hpp>
+
+#include <typeinfo>
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/nodes/forward_node.hpp>
 #include <ossia/editor/scenario/scenario.hpp>
@@ -68,7 +70,7 @@ void BaseScenarioElement::init(bool forcePlay, BaseScenarioRefContainer element)
     QString audio_dev_name;
     for(auto dev : m_ctx.execState->edit_devices())
     {
-      if(dynamic_cast<ossia::audio_protocol*>(&dev->get_protocol()))
+      if(typeid(dev->get_protocol()) == typeid(ossia::audio_protocol))
       {
         audio_dev_name = QString::fromStdString(dev->get_name());
         break;

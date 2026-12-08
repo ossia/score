@@ -12,13 +12,14 @@ extern "C" {
 #include <libswresample/swresample.h>
 }
 
-#include <ossia/detail/pod_vector.hpp>
+#include <ossia/audio/audio_bridge.hpp>
 
 #include <score_plugin_media_export.h>
 
 #include <atomic>
 #include <chrono>
 #include <map>
+#include <memory>
 #include <string>
 #include <thread>
 #include <vector>
@@ -26,32 +27,9 @@ extern "C" {
 namespace Video
 {
 
-// Lock-free ring buffer for audio, shared between decoder thread and audio engine.
-// Same design as Gfx::GStreamer::gstreamer_pipeline::AudioBuffer.
-// FIXME use a proper one, not this shit.
-struct SCORE_PLUGIN_MEDIA_EXPORT AudioRingBuffer
-{
-  int sample_rate{48000};
-  int num_channels{2};
-
-  static constexpr std::size_t ring_size = 65536;
-  std::vector<std::vector<float>> ring; // [channel][ring_size]
-  std::atomic<std::size_t> write_pos{0};
-  std::atomic<std::size_t> read_pos{0};
-
-  // Set by the audio parameter to point at its backing storage
-  std::vector<ossia::float_vector>* output_data{};
-
-  void init(int nchannels);
-  void write_planar(float** data, int num_samples, int channels);
-  void write_interleaved_float(const float* data, int num_samples, int channels);
-  void write_interleaved_s16(const int16_t* data, int num_samples, int channels);
-  void read_into_output(int block_size);
-};
-
 // Demuxes any URL/file/device via avformat, decoding both video and audio.
 // Video frames go into a FrameQueue (standard ExternalInput pattern).
-// Audio samples go into an AudioRingBuffer for the audio engine.
+//! Audio samples go into an audio bridge read by the audio engine.
 class SCORE_PLUGIN_MEDIA_EXPORT LibavStreamInput final
     : public ExternalInput
     , public LibAVDecoder
@@ -76,7 +54,28 @@ public:
   void release_frame(AVFrame* frame) noexcept override;
 
   bool has_audio() const noexcept { return m_audioStream != nullptr; }
-  AudioRingBuffer& audio_buffer() noexcept { return m_audioBuf; }
+  //! How a live source's audio is buffered; files are back-pressured
+  void set_audio_bridge_config(const ossia::audio_bridge_config& c) noexcept
+  {
+    m_audioConfig = c;
+  }
+
+  //! What the audio bridge is read at, for the probes that create it
+  void set_audio_engine_format(double rate, int max_block) noexcept
+  {
+    m_engineRate = rate;
+    m_engineMaxBlock = max_block;
+  }
+
+  //! Converts a decoded frame of any sample format to planar float, channel
+  //! after channel. False if the format is not one libavutil defines.
+  static bool to_planar_float(const AVFrame& frame, std::vector<float>& out);
+
+  //! Created by the first probe that finds an audio stream
+  const std::shared_ptr<ossia::audio_bridge>& audio_bridge() const noexcept
+  {
+    return m_audioBridge;
+  }
   const std::string& url() const noexcept { return m_url; }
 
 private:
@@ -85,6 +84,8 @@ private:
   bool open_streams() noexcept;
   void close_streams() noexcept;
   void decode_audio_packet(AVPacket& packet) noexcept;
+  void write_audio_frame() noexcept;
+  void prepare_audio_bridge() noexcept;
 
   std::string m_url;
   std::map<std::string, std::string> m_options;
@@ -94,7 +95,12 @@ private:
   const AVCodec* m_audioCodec{};
   AVCodecContext* m_audioCodecContext{};
   AVFrame* m_audioFrame{};
-  AudioRingBuffer m_audioBuf;
+  std::shared_ptr<ossia::audio_bridge> m_audioBridge;
+  std::vector<float> m_audioScratch;
+  bool m_audioBackPressure{};
+  ossia::audio_bridge_config m_audioConfig{};
+  double m_engineRate{48000.};
+  int m_engineMaxBlock{8192};
 
   //! An unreachable stream must not wedge the caller
   static const constexpr auto probe_timeout = std::chrono::milliseconds(10000);

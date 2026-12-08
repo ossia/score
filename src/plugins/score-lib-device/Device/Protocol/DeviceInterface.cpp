@@ -374,6 +374,14 @@ void DeviceInterface::disconnect()
 
 void DeviceInterface::recreate(const Device::Node&) { }
 
+void DeviceInterface::setSyncIndicators(SyncIndicators s)
+{
+  if(s == m_syncIndicators)
+    return;
+  m_syncIndicators = s;
+  syncIndicatorsChanged();
+}
+
 void DeviceInterface::updateSettings(const Device::DeviceSettings& newsettings)
 {
   // TODO we have to maintain the prior connection state

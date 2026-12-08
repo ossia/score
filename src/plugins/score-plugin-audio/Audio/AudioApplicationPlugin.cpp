@@ -3,10 +3,16 @@
 #include <QSignalBlocker>
 
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+#if defined(OSSIA_PROTOCOL_AUDIO)
+#include <Audio/BridgeStatus.hpp>
+#endif
 
 #include <Scenario/Application/ScenarioActions.hpp>
 
 #include <Audio/AudioDevice.hpp>
+#if __has_include(<Audio/JackInterface.hpp>)
+#include <Audio/JackInterface.hpp>
+#endif
 #include <Audio/AudioInterface.hpp>
 #include <Audio/AudioTick.hpp>
 #include <Audio/Settings/Model.hpp>
@@ -72,6 +78,7 @@ ApplicationPlugin::~ApplicationPlugin() { }
 
 void ApplicationPlugin::on_closeDocument(score::Document& old)
 {
+  m_documentJack.erase(&old);
   // The engine does not depend on the document: keep it, parked on the
   // document-independent pause tick (set_tick() waits for the audio thread to
   // pick it up, so nothing of the closing document is referenced afterwards).
@@ -112,8 +119,49 @@ void ApplicationPlugin::on_documentChanged(
     return;
   }
 
+  const auto jack_before = olddoc && m_documentJack.contains(olddoc)
+                               ? m_documentJack[olddoc]
+                               : context.settings<Audio::Settings::Model>().getJackTransport();
+  if(applyJackTransport(jack_before))
+    return;
+
   // The engine runs on: bind the document's audio device to it
   rebind_engine(*newdoc);
+}
+
+Audio::Settings::ExternalTransport ApplicationPlugin::jackTransport() const noexcept
+{
+  if(auto doc = context.documents.currentDocument())
+    if(auto it = m_documentJack.find(doc); it != m_documentJack.end())
+      return it->second;
+  return context.settings<Audio::Settings::Model>().getJackTransport();
+}
+
+void ApplicationPlugin::setDocumentJackTransport(
+    const score::Document& doc, std::optional<Audio::Settings::ExternalTransport> mode)
+{
+  const auto before = jackTransport();
+  if(mode)
+    m_documentJack[&doc] = *mode;
+  else
+    m_documentJack.erase(&doc);
+  applyJackTransport(before);
+}
+
+bool ApplicationPlugin::applyJackTransport(Audio::Settings::ExternalTransport before)
+{
+  if(jackTransport() == before)
+    return false;
+  jackTransportChanged();
+#if defined(OSSIA_AUDIO_JACK)
+  if(context.settings<Audio::Settings::Model>().getDriver() == JackFactory::static_concreteKey()
+     && audio && audio->running())
+  {
+    restart_engine();
+    return true;
+  }
+#endif
+  return false;
 }
 
 void ApplicationPlugin::setPlayingDocument(score::Document* doc)
@@ -159,6 +207,11 @@ void ApplicationPlugin::showVolume(score::Document& doc)
 
 void ApplicationPlugin::timerEvent(QTimerEvent*)
 {
+#if defined(OSSIA_PROTOCOL_AUDIO)
+  if(++m_statusTicks % 5 == 0)
+    updateBridgeStatus();
+#endif
+
   if(audio)
   {
     audio->gc();

@@ -22,6 +22,7 @@
 #include <score/widgets/TextLabel.hpp>
 #include <score/widgets/TimeSpinBox.hpp>
 
+
 #include <QCheckBox>
 #include <QFormLayout>
 #include <QLineEdit>

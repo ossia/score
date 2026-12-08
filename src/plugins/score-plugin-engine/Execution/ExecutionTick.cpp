@@ -4,6 +4,13 @@
 
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioTick.hpp>
+#include <Audio/Settings/Model.hpp>
+#if __has_include(<Audio/JackInterface.hpp>)
+#include <Audio/JackInterface.hpp>
+#endif
+
+#include <ossia/sync/hub.hpp>
+#include <ossia/sync/jack_endpoint.hpp>
 #include <Execution/BaseScenarioComponent.hpp>
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/ExecutionController.hpp>
@@ -52,6 +59,7 @@ struct AudioTickHelper
     {
       m_actions.push_back(&act);
     }
+    followJackTransport(plug);
   }
 
   ~AudioTickHelper()
@@ -59,6 +67,8 @@ struct AudioTickHelper
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
     m_scenar->cleanup();
     auto& q = m_context->m_execQueue;
+    if(m_jackBinding)
+      q.enqueue([hub = m_context->syncHub, b = m_jackBinding] { hub->remove(b.get()); });
     // Who gets to release the graph: the audio thread, by running the command
     // below, or this destructor, if the wait below gives up first.
     enum release_state : int
@@ -167,69 +177,63 @@ struct AudioTickHelper
   void main_tick(const ossia::audio_tick_state& t) const
   {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-    // TODO this means that transport isn't visible until we play again
-    if(t.status && *t.status != ossia::transport_status::playing)
-      return;
-
-    // Transport if necessary
-    if(t.position_in_frames)
-    {
-      auto cur = *t.position_in_frames;
-      if(m_prev_frame)
-      {
-        auto prev = *m_prev_frame;
-        if(prev + t.frames == cur)
-        {
-          // Normal playback
-          m_tick(t.frames, t.seconds);
-        }
-        else if(prev == cur)
-        {
-          // Pause, do not advance the score execution
-        }
-        else
-        {
-          // transport
-          // TODO here we must multiply by root_tempo / tempo  ... if we have  a fixed tempo !
-          // If we have a tempo map we have to integrate over it to compute which logical duration
-          // maps to which physical duration.
-          const auto flicks = cur * m_context->execState->samplesToModelRatio;
-          m_itv.transport(ossia::time_value{int64_t(flicks)});
-
-          m_tick(t.frames, t.seconds);
-        }
-      }
-      else
-      {
-        // first time this is called, m_prev_frame not initialized yet
-        if(cur != 0)
-        {
-          // transport to pur ourselves aligned with the global clock
-          const auto flicks = cur * m_context->execState->samplesToModelRatio;
-          m_itv.transport(ossia::time_value{int64_t(flicks)});
-        }
-
-        m_tick(t.frames, t.seconds);
-      }
-      m_prev_frame = *t.position_in_frames;
-    }
-    else
-    {
-      // No transport information, normal playback
-      m_tick(t.frames, t.seconds);
-    }
+    m_tick(t.frames, t.seconds);
   }
 
-  void main(const ossia::audio_tick_state& t) const
+  //! With the JACK transport in client mode the root interval follows it, as
+  //! a source on the engine's clock
+  void followJackTransport(Execution::DocumentPlugin& plug)
+  {
+#if defined(OSSIA_SYNC_JACK) && defined(OSSIA_AUDIO_JACK)
+    const auto& app = plug.context().doc.app;
+    auto& audio = app.settings<Audio::Settings::Model>();
+    if(audio.getDriver() != Audio::JackFactory::static_concreteKey()
+       || score::GUIAppContext().guiApplicationPlugin<Audio::ApplicationPlugin>().jackTransport()
+              != Audio::Settings::ExternalTransport::Client)
+      return;
+    for(auto& f : app.interfaces<Audio::AudioFactoryList>())
+    {
+      if(auto jack = dynamic_cast<Audio::JackFactory*>(&f))
+      {
+        if(auto client = jack->acquireClient(); client && client->client)
+        {
+          m_jack = std::make_shared<ossia::sync::jack_endpoint>(client, true, false);
+          m_jackBinding = std::make_shared<ossia::sync::binding>();
+          m_jackBinding->interval = &m_itv;
+          m_jackBinding->ep = m_jack;
+          m_jackBinding->role = ossia::sync::binding_role::follow;
+          m_context->m_execQueue.enqueue(
+              [hub = m_context->syncHub, b = m_jackBinding] { hub->add(b); });
+        }
+        return;
+      }
+    }
+#endif
+  }
+
+  ossia::sync::tick_info syncTick(const ossia::audio_tick_state& t) const noexcept
+  {
+    return {t.host_time_ns, int(t.frames), double(m_context->execState->sampleRate)};
+  }
+
+  void main(const ossia::audio_tick_state& in) const
   try
   {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    const ossia::audio_tick_state t = Audio::withHostTime(in);
+    m_context->execState->host_time_ns = t.host_time_ns;
     // Match the audio_protocol with the actual I/O
     m_proto->setup_buffers(t);
 
-    // The actual tick
+    if(waitForStart(t))
+      return;
+
+    const ossia::sync::tick_info sync_tick = syncTick(t);
     for(auto act : m_actions)
-      act->startTick(t);
+      act->beforeTick(t, m_itv);
+    if(m_jack)
+      m_jack->audio_in(t, sync_tick);
+    m_context->syncHub->start_tick(sync_tick);
 
     // Counting in: the score starts once the actions let it
     bool held = false;
@@ -239,11 +243,48 @@ struct AudioTickHelper
     if(!held)
       main_tick(t);
 
+    m_context->syncHub->end_tick(sync_tick);
     for(auto act : m_actions)
-      act->endTick(t);
+      act->afterTick(t, m_itv);
   }
   catch(...)
   {
+  }
+
+  //! Before a scheduled start: silence, and the score does not move. On the
+  //! buffer it falls in, the score starts at its sample.
+  bool waitForStart(const ossia::audio_tick_state& t) const
+  try
+  {
+    const int64_t start = m_context->scheduledStart.load(std::memory_order_acquire);
+    const auto rate = double(m_context->execState->sampleRate);
+    const int64_t now = t.host_time_ns;
+    if(start == 0 || rate <= 0.)
+      return false;
+
+    const int64_t end = now + int64_t(double(t.frames) / rate * 1e9);
+    if(start >= end)
+    {
+      for(int c = 0; c < t.n_out; c++)
+        std::fill_n(t.outputs[c], t.frames, 0.f);
+      const ossia::sync::tick_info sync_tick = syncTick(t);
+      for(auto act : m_actions)
+        act->startTick(t);
+      m_context->syncHub->start_tick(sync_tick);
+      for(auto act : m_actions)
+        act->endTick(t);
+      return true;
+    }
+
+    if(start > now)
+      m_context->execState->pending_start_frame
+          = int32_t(std::llround(double(start - now) * rate * 1e-9));
+    m_context->scheduledStart.store(0, std::memory_order_release);
+    return false;
+  }
+  catch(...)
+  {
+    return false;
   }
 
   std::shared_ptr<Execution::BaseScenarioElement> m_scenar;
@@ -256,7 +297,8 @@ struct AudioTickHelper
   //! The engine that runs this tick, to wait for it at teardown
   std::weak_ptr<ossia::audio_engine> m_engine;
 
-  mutable std::optional<uint64_t> m_prev_frame;
+  std::shared_ptr<ossia::sync::endpoint> m_jack;
+  std::shared_ptr<ossia::sync::binding> m_jackBinding;
 };
 }
 

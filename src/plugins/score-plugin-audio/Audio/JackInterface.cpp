@@ -1,3 +1,4 @@
+#include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioTick.hpp>
 #include <Audio/JackInterface.hpp>
 #include <Audio/Settings/Model.hpp>
@@ -61,7 +62,8 @@ std::shared_ptr<ossia::audio_engine> JackFactory::make_engine(
 
   ossia::jack_settings settings;
   settings.autoconnect = set.getAutoConnect();
-  settings.transport = static_cast<ossia::transport_mode>(set.getJackTransport());
+  settings.transport = static_cast<ossia::transport_mode>(
+      score::GUIAppContext().guiApplicationPlugin<Audio::ApplicationPlugin>().jackTransport());
   for(auto& name : set.getInputNames())
     settings.inputs.push_back(name.toStdString());
   for(auto& name : set.getOutputNames())

@@ -13,6 +13,12 @@ namespace Gfx
 {
 SharedInputProtocolFactory::~SharedInputProtocolFactory() = default;
 
+Device::SyncDirections
+SharedInputProtocolFactory::syncDirections(const Device::DeviceSettings&) const noexcept
+{
+  return {.receive = true, .send = false};
+}
+
 QString SharedInputProtocolFactory::category() const noexcept
 {
   return StandardCategories::video_in;
