@@ -185,6 +185,9 @@ private:
   bool m_hasPeekedFrame{};
   AVPacket* m_peekedPacket{};
   bool m_hasPeekedPacket{};
+  //! Reading ahead of the frame on screen found the end of the stream: it is
+  //! shown for every later time (a still image, or past the last frame).
+  bool m_shownIsLast{};
   //! The largest pts - dts seen: how far the demuxer's seek key is ahead.
   int64_t m_ptsLead{};
   //! Without timestamps: the keyframes read so far, as (frame, byte position).
