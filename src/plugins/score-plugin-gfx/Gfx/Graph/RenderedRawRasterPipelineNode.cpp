@@ -3842,6 +3842,13 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
           || m_executionMode == ExecutionMode::PerLayer)
   {
     invocationCount = std::max(1, m_mipCount);
+    // PER_LAYER with a COUNT draws the first COUNT layers only (shadow
+    // cascades: as many as the scene has, of the 8 the array holds). The
+    // layers past it keep what they last held.
+    if(m_executionMode == ExecutionMode::PerLayer
+       && !n.descriptor().execution_model.count_expression.empty())
+      invocationCount
+          = std::clamp(resolveManualInvocationCount(), 1, invocationCount);
   }
   else if(m_executionMode == ExecutionMode::Manual)
   {

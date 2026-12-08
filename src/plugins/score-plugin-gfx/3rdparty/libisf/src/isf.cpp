@@ -4535,7 +4535,7 @@ static const ossia::string_map<root_fun>& root_parse{[] {
   //   "EXECUTION_MODEL": {
   //     "TYPE":   "SINGLE" | "PER_MIP" | "PER_CUBE_FACE" | "PER_LAYER" | "MANUAL",
   //     "TARGET": "<output name>",    // PER_MIP / PER_CUBE_FACE / PER_LAYER
-  //     "COUNT":  "<expression>"      // MANUAL (int literal accepted too)
+  //     "COUNT":  "<expression>"      // MANUAL; PER_LAYER: at most this many layers
   //   }
   // Distinct from the per-pass EXECUTION_MODEL inside DISPATCH / PASSES
   // (CSF compute), which lives in `dispatch_info::execution_type`.

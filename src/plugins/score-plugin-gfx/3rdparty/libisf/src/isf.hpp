@@ -1434,7 +1434,11 @@ struct descriptor
   //                     and copied into the array layer post-pass —
   //                     QRhi 6.11 has no per-layer depth attachment
   //                     API). ProcessUBO.passIndex carries the layer
-  //                     index. Drives shadow_cascades.frag.
+  //                     index. Drives shadow_cascades.frag. An optional
+  //                     `count` expression draws only the first
+  //                     min(count, N) layers, evaluated every frame
+  //                     like MANUAL's (shadow_cascades.frag:
+  //                     "$COUNT_shadow_cascade_matrices").
   //   "MANUAL"        — N invocations, same RT each time, where N is
   //                     evaluated from the `count` expression string
   //                     via the math_expression parser every frame
