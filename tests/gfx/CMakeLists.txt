@@ -677,6 +677,10 @@ if(SCORE_TEST_GLSLANG_OK)
   target_compile_definitions(test_gfx_raytrace_node_refusal PRIVATE
     RT_TEST_GLSLANG="${SCORE_TEST_GLSLANG}")
 endif()
+# SCORE_GFX_GPU_PROFILE, read once per process: a test of its own.
+score_add_gfx_test(gpu_profile     GfxGpuProfile.cpp)
+target_compile_definitions(test_gfx_gpu_profile PRIVATE
+  GFX_TEST_RAYTRACE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace")
 score_add_gfx_test(depth_sampler   GfxDepthSampler.cpp)
 score_add_gfx_test(storage_visibility GfxStorageVisibility.cpp)
 score_add_gfx_test(multiview       GfxMultiview.cpp)
