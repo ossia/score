@@ -107,6 +107,30 @@ function(score_write_static_plugins_header)
   score_write_file("${SCORE_PLUGINS_FILE}" "${SCORE_PLUGINS_FILE_DATA}")
 endfunction()
 
+# Static plug-ins are interlinked through the global plugin registry: linking
+# one plugin target leaves the other plugins' registration symbols unresolved,
+# so a bare tester executable that links a plugin directly must link the whole
+# list (minus score_plugin_jit, as score_add_test does for its
+# GUI/APP targets). No-op on dynamic-plugin builds.
+#
+# Defer linking to the end of the top-level directory: a test declared under
+# src/ must see plugins and addons configured after it.
+function(score_link_plugins_for_static tgt)
+  if(SCORE_STATIC_PLUGINS AND TARGET ${tgt})
+    set_property(GLOBAL APPEND PROPERTY SCORE_STATIC_PLUGIN_TEST_TARGETS "${tgt}")
+  endif()
+endfunction()
+
+function(_score_link_static_plugin_tests)
+  get_property(_targets GLOBAL PROPERTY SCORE_STATIC_PLUGIN_TEST_TARGETS)
+  list(REMOVE_DUPLICATES _targets)
+  set(_static_plugins "${SCORE_PLUGINS_LIST}")
+  list(REMOVE_ITEM _static_plugins score_plugin_jit)
+  foreach(_target IN LISTS _targets)
+    target_link_libraries(${_target} PRIVATE ${_static_plugins})
+  endforeach()
+endfunction()
+
 ### Adds tests ###
 function(setup_score_tests TestFolder)
   if(NOT SCORE_DEPLOYMENT_BUILD AND NOT SCORE_STATIC_QT AND NOT IOS)
