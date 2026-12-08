@@ -1952,6 +1952,11 @@ score_add_test(test_integration_process_move_drop_gui
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_midi)
 
+score_add_test(test_integration_slot_header_zoom
+  SOURCES SlotHeaderZoomTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_midi)
+
 if(TARGET score_plugin_automation AND TARGET score_plugin_gfx)
   # Layer views with drops of their own: what they accept, what they leave.
   score_add_test(test_integration_layer_view_drop

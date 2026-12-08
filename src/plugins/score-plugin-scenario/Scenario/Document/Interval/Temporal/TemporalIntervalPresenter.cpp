@@ -1204,7 +1204,7 @@ void TemporalIntervalPresenter::on_defaultDurationChanged(const TimeVal& val)
         ld.updateLoops(m_context, m_zoomRatio, w, w, slot_height, m_view, this);
       }
 
-      if(!slot.layers.empty())
+      if(!slot.layers.empty() && !slot.headerDelegate)
       {
         on_layerModelPutToFront(i, slot.layers.front().model());
       }
