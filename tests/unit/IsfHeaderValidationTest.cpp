@@ -965,11 +965,12 @@ TEST_CASE("RUN_ONCE is warned about where the renderer ignores it", "[isf][heade
     CHECK(warnsAbout(d, "\"RUN_ONCE\" is ignored"));
     CHECK(warnsAbout(d, "fragment shader of one pass"));
   }
-  // A raster pipeline.
+  // A raster pipeline: kept in its own targets. Whether it has them is known
+  // when the node is built, which warns when it draws into its consumer's.
   {
     const auto d = parseRawRaster(R"("RUN_ONCE": true)").data();
-    CHECK(warnsAbout(d, "\"RUN_ONCE\" is ignored"));
-    CHECK(warnsAbout(d, "RAW_RASTER_PIPELINE draws every frame"));
+    CHECK(d.run_once);
+    CHECK_FALSE(warnsAbout(d, "RUN_ONCE"));
   }
 }
 

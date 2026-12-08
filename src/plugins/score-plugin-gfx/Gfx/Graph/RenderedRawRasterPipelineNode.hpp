@@ -3,6 +3,7 @@
 
 #include <Gfx/Graph/ISFNode.hpp>
 #include <Gfx/Graph/IndirectCountClamp.hpp>
+#include <Gfx/Graph/InputTextureIdentity.hpp>
 #include <Gfx/Graph/IsfBindingsBuilder.hpp>
 #include <Gfx/Graph/NodeRenderer.hpp>
 #include <Gfx/Graph/RawPipelineAuxBuffers.hpp>
@@ -283,6 +284,25 @@ private:
   TextureRenderTarget m_mrtRenderTarget;
   bool m_hasMRT{false};
   bool m_mrtRenderedThisFrame{false};
+
+  // "RUN_ONCE": what the node's own passes (the MRT path: PER_MIP,
+  // PER_CUBE_FACE, PER_LAYER, several or sized outputs...) draw does not
+  // depend on the frame. They run for the first kRunOnceFrames frames and
+  // again after a control, an input texture, the geometry, a read buffer, the
+  // model transform, the sinks or the passes themselves change.
+  static constexpr int kRunOnceFrames = 2;
+  int m_runOnceFrames{0};
+  InputTextureIdentity m_runOnceInputs;
+  int64_t m_runOnceMaterialIndex{-1};
+  uint64_t m_runOnceSeen{0};
+  uint64_t m_runOnceSkipped{0};
+  bool m_runOnceWarned{false};
+
+public:
+  //! Frames in which a "RUN_ONCE" shader did not run its passes. For tests.
+  uint64_t runOnceSkippedFrames() const noexcept { return m_runOnceSkipped; }
+
+private:
 
   // Without the draw-count rung: the commands with their dead slots zeroed,
   // drawn by the plain indirect rungs (MeshBuffers::clampedIndirectBuffer).
