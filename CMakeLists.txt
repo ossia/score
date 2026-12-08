@@ -351,6 +351,7 @@ set(SCORE_COMPILE_JOBS "" CACHE STRING "Ninja: maximum concurrent compilations, 
 set(SCORE_HEAVY_COMPILE_JOBS "" CACHE STRING "Ninja: maximum concurrent compilations of SCORE_HEAVY_COMPILE_TARGETS (empty: no limit)")
 set(SCORE_HEAVY_COMPILE_TARGETS
     score_plugin_avnd score_plugin_avnd_pch score_plugin_fx score_plugin_threedim score_plugin_gfx score_plugin_scenario
+    score_addon_synthimi score_addon_essentia score_addon_librediffusion
     CACHE STRING "Targets compiled in the SCORE_HEAVY_COMPILE_JOBS pool")
 if(CMAKE_GENERATOR MATCHES "Ninja")
   if(SCORE_COMPILE_JOBS)
