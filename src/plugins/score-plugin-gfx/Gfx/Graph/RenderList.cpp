@@ -1294,6 +1294,14 @@ uint64_t* bufferContentOf(const QRhiBuffer* buf)
 std::atomic_bool g_explicitBufferReports{
     !qEnvironmentVariableIsSet("SCORE_GFX_NO_BUFFER_REPORTS")};
 
+// RenderList::setBufferWriteTracking.
+std::atomic_bool g_bufferWriteTracking{
+    !qEnvironmentVariableIsSet("SCORE_GFX_NO_BUFFER_TRACKING")};
+uint64_t writeSerialOf(const QRhiBuffer* buf) noexcept
+{
+  return g_bufferWriteTracking.load(std::memory_order_relaxed) ? bufferWriteSerial(buf) : 0;
+}
+
 // Under g_retiredMutex. The name is read here, while the object is alive:
 // it is what the liveness warning prints after the object is gone.
 // With `owner`, the entry keeps the object until it ages out.
@@ -1382,7 +1390,7 @@ void RenderList::noteBufferContent(const QRhiBuffer* buf) noexcept
   if(!buf || !g_explicitBufferReports.load(std::memory_order_relaxed))
     return;
   // QRhi saw the write itself.
-  if(bufferWriteSerial(buf) != 0)
+  if(writeSerialOf(buf) != 0)
     return;
   std::lock_guard lck{g_retiredMutex};
   g_bufferContent[buf] = {++g_bufferContentCounter, buf->globalResourceId()};
@@ -1392,7 +1400,7 @@ void RenderList::noteBufferWritten(const QRhiBuffer* buf) noexcept
 {
   if(!buf || !g_explicitBufferReports.load(std::memory_order_relaxed))
     return;
-  if(bufferWriteSerial(buf) != 0)
+  if(writeSerialOf(buf) != 0)
     return;
   std::lock_guard lck{g_retiredMutex};
   if(auto* version = bufferContentOf(buf))
@@ -1403,7 +1411,7 @@ void RenderList::noteNativeBufferWrite(QRhiBuffer* buf) noexcept
 {
   if(!buf)
     return;
-  if(bufferWriteSerial(buf) != 0)
+  if(writeSerialOf(buf) != 0)
   {
     noteExternalWriteOf(*buf);
     return;
@@ -1415,7 +1423,7 @@ void RenderList::noteNativeBufferWrite(QRhiBuffer* buf) noexcept
 
 bool RenderList::bufferWritesTracked(const QRhiBuffer* buf) noexcept
 {
-  return buf && !isRetiringBuffer(buf) && bufferWriteSerial(buf) != 0;
+  return buf && !isRetiringBuffer(buf) && writeSerialOf(buf) != 0;
 }
 
 uint64_t RenderList::bufferContentVersion(const QRhiBuffer* buf) noexcept
@@ -1428,7 +1436,7 @@ uint64_t RenderList::bufferContentVersion(const QRhiBuffer* buf) noexcept
     // of it any more.
     if(isRetiringBuffer(buf))
       return 0;
-    if(const uint64_t serial = bufferWriteSerial(buf))
+    if(const uint64_t serial = writeSerialOf(buf))
       return serial;
   }
   std::lock_guard lck{g_retiredMutex};
@@ -1439,6 +1447,11 @@ uint64_t RenderList::bufferContentVersion(const QRhiBuffer* buf) noexcept
 void RenderList::setExplicitBufferReports(bool enabled) noexcept
 {
   g_explicitBufferReports = enabled;
+}
+
+void RenderList::setBufferWriteTracking(bool enabled) noexcept
+{
+  g_bufferWriteTracking = enabled;
 }
 
 void noteBufferContent(const QRhiBuffer* buf) noexcept

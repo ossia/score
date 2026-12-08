@@ -1332,11 +1332,15 @@ struct descriptor
   std::vector<std::string> pass_targets;
   bool default_vertex_shader{};
 
-  // RUN_ONCE (compute shaders, and fragment shaders of one pass drawn into
-  // their destination): what the passes write does not depend on the frame.
-  // They run when the shader is set up and after one of its controls changes
-  // or an input image is replaced, and are skipped otherwise. The parser
-  // warns where the key is read and has no effect.
+  // RUN_ONCE (compute shaders, raw raster pipelines drawing into their own
+  // targets, and fragment shaders of one pass drawn into their destination):
+  // what the passes write does not depend on the frame.
+  // They run when the shader is set up and after one of its controls or what
+  // it reads changes: an input image, a buffer or a geometry replaced or
+  // written again, other samples in an audio input. They are skipped
+  // otherwise. A buffer whose writes the renderer cannot tell counts as
+  // written in every frame. The parser warns where the key is read and has no
+  // effect.
   bool run_once{};
 
   // For VSA

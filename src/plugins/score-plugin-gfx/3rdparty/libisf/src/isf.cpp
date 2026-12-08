@@ -147,7 +147,9 @@ static void warn_run_once_ignored(descriptor& d, bool geometry_filter)
         why = "a RAW_RAYTRACE_PIPELINE traces every frame";
         break;
       case descriptor::RawRaster:
-        why = "a RAW_RASTER_PIPELINE draws every frame";
+        // Kept in the node's own targets (PER_MIP, PER_CUBE_FACE, sized or
+        // several OUTPUTS...); the renderer warns when the shader draws into
+        // its consumer's target instead.
         break;
       case descriptor::VSA:
         why = "a vertex shader art shader draws every frame";

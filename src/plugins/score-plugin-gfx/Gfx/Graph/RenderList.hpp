@@ -226,6 +226,13 @@ public:
   /// producer that forgets them costs nothing. Otherwise it is what they
   /// reported.
   static uint64_t bufferContentVersion(const QRhiBuffer* buf) noexcept;
+  /// bufferContentVersion() for a hash of what was seen: where that is
+  /// unknown, another value in each frame.
+  uint64_t bufferContentStamp(const QRhiBuffer* buf) const noexcept
+  {
+    const uint64_t v = bufferContentVersion(buf);
+    return v ? v : ~uint64_t(frame);
+  }
   /// For a write QRhi cannot see: a native command recorded between
   /// beginExternal() and endExternal() (copyBuffer, clearBuffer, a ray
   /// tracing pipeline that writes a storage buffer). Where QRhi tracks the
@@ -249,6 +256,10 @@ public:
   /// QRhi tracks by itself. SCORE_GFX_NO_BUFFER_REPORTS in the environment
   /// starts the process that way.
   static void setExplicitBufferReports(bool enabled) noexcept;
+  /// For tests: with `false`, the write serials of QRhi are not looked at, as
+  /// with a Qt that has none. SCORE_GFX_NO_BUFFER_TRACKING in the environment
+  /// starts the process that way.
+  static void setBufferWriteTracking(bool enabled) noexcept;
   /// Advance the shared frame sequence and prune old retirements.
   static void noteFrameCompleted() noexcept;
 

@@ -8883,15 +8883,17 @@ uint64_t RenderedCSFNode::runOnceInputsSeen(RenderList& renderer) const
     mix(uint64_t(reinterpret_cast<uintptr_t>(b)));
     mix(uint64_t(offset));
     mix(uint64_t(size));
-    mix(RenderList::bufferContentVersion(b));
+    mix(renderer.bufferContentStamp(b));
   };
 
   // A buffer of another producer replaced by another one, or written since
   // when its writers say so. The buffers the passes may write themselves are
   // left out: their own writes would start them again.
-  for(const auto& sb : m_storageBuffers)
-    if(!sb.owned && sb.access == QLatin1String("read_only"))
-      mixBuffer(sb.buffer, sb.offset, sb.size);
+  for(const auto& [name, src] : m_portBlockSources)
+    if(src.port_index < (int)node.input.size())
+      if(const auto* port = node.input[src.port_index]; !port->edges.empty())
+        if(const auto in = renderer.bufferForInput(*port->edges.front()))
+          mixBuffer(in.handle, in.byte_offset, in.byte_size);
   // The same for the streams and blocks of the geometry inputs, and for what
   // a slot of the node's own is filled from before the passes. A geometry
   // that comes back around a loop is written by what these passes write.
