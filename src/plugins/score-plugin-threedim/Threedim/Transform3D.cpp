@@ -80,12 +80,13 @@ void Transform3D::update(
     return;
 
   score::gfx::RawLocalTransform raw{};
-  raw.translation[0] = inputs.position.value.x;
-  raw.translation[1] = inputs.position.value.y;
-  raw.translation[2] = inputs.position.value.z;
   auto q = QQuaternion::fromEulerAngles(
       inputs.rotation.value.x, inputs.rotation.value.y,
       inputs.rotation.value.z);
+  const QVector3D t = pivotedTranslation(inputs, q);
+  raw.translation[0] = t.x();
+  raw.translation[1] = t.y();
+  raw.translation[2] = t.z();
   raw.rotation[0] = q.x();
   raw.rotation[1] = q.y();
   raw.rotation[2] = q.z();
