@@ -182,7 +182,7 @@ SKIP_SUBMODULE="3rdparty/airwin2rack libs/autoexport_airwin/airwindows" \
 clone_addon https://github.com/ossia/score-addon-cv
 clone_addon https://github.com/ossia/score-addon-onnx
 clone_addon https://github.com/ossia/score-addon-puara
-clone_addon https://github.com/ossia/score-addon-deuterium sfz
+clone_addon https://github.com/ossia/score-addon-deuterium
 # Emulated synthesizers and console sound chips.
 clone_addon https://github.com/ossia/score-addon-emulation
 
