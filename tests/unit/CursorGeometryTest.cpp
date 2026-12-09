@@ -324,7 +324,8 @@ TEST_CASE("Drag cursors are drawn for the screen the drag is on", "[cursor]")
       // The arrow then measures what the other cursors' does on that screen.
       const auto& info = score::cursorArtworkInfo(A::DragMove);
       const auto g = score::cursorGeometry(CursorPlatform::Windows, info.size, info.hotspot, 1., s);
-      const QPixmap pm = score::renderDragCursor(A::DragMove, g, true);
+      const QPixmap pm = score::renderDragCursor(
+          A::DragMove, g, score::DragCursorLayout::TopLeftPixels);
       REQUIRE_FALSE(pm.isNull());
       CHECK(pm.devicePixelRatio() == 1.);
       const QImage art
@@ -342,18 +343,54 @@ TEST_CASE("Drag cursors are drawn for the screen the drag is on", "[cursor]")
       // The forbidden sign whole, down and right of the pointer.
       const auto& f = score::cursorArtworkInfo(A::Forbidden);
       const auto gf = score::cursorGeometry(CursorPlatform::Windows, f.size, f.hotspot, 1., s);
-      const QPixmap pf = score::renderDragCursor(A::Forbidden, gf, true);
+      const QPixmap pf = score::renderDragCursor(
+          A::Forbidden, gf, score::DragCursorLayout::TopLeftPixels);
       CHECK(pf.width() == Catch::Approx(20 * s).margin(2.));
     }
+    if(s == std::round(s))
+    {
+      // QCocoaDrag: an NSCursor of the pixmap's size in points, the hotspot
+      // at NSZeroPoint. Laid out around its centre, the arrow was shown half
+      // its size down and right of the pointer.
+      CHECK(
+          score::dragCursorLayout(QStringLiteral("cocoa"))
+          == score::DragCursorLayout::TopLeftPoints);
+      const auto& info = score::cursorArtworkInfo(A::DragCopy);
+      const auto g = score::cursorGeometry(
+          CursorPlatform::MacOS, info.size, info.hotspot, 1., s);
+      const QPixmap pm = score::renderDragCursor(
+          A::DragCopy, g, score::dragCursorLayout(QStringLiteral("cocoa")));
+      REQUIRE_FALSE(pm.isNull());
+      CHECK(pm.devicePixelRatio() == g.devicePixelRatio);
+      const QImage art = score::renderCursorArtwork(A::DragCopy, g)
+                             .convertToFormat(QImage::Format_ARGB32);
+      const QRect drawn = drawnRect(art, 0);
+      CHECK(pm.size() == drawn.size());
+      // The apex is at the pointer: the first pixels are its outline.
+      const QImage img = pm.toImage().convertToFormat(QImage::Format_ARGB32);
+      const int outline = int(std::ceil(0.5 * s)) + 1;
+      CHECK((g.pixelHotspot - drawn.topLeft()).x() <= outline);
+      CHECK((g.pixelHotspot - drawn.topLeft()).y() <= outline);
+      CHECK(qAlpha(img.pixel(g.pixelHotspot - drawn.topLeft())) > 100);
+    }
+    CHECK(
+        score::dragCursorLayout(QStringLiteral("windows"))
+        == score::DragCursorLayout::TopLeftPixels);
     for(auto platform : {CursorPlatform::X11, CursorPlatform::Wayland})
     {
       if(platform == CursorPlatform::Wayland && s != std::round(s))
         continue;
+      CHECK(
+          score::dragCursorLayout(
+              platform == CursorPlatform::X11 ? QStringLiteral("xcb")
+                                              : QStringLiteral("wayland"))
+          == score::DragCursorLayout::Centred);
       // QBasicDrag: QCursor(pixmap) puts the hotspot at width / 2 / ratio
       // device independent pixels, which must be the artwork's.
       const auto& info = score::cursorArtworkInfo(A::DragCopy);
       const auto g = score::cursorGeometry(platform, info.size, info.hotspot, 1., s);
-      const QPixmap pm = score::renderDragCursor(A::DragCopy, g, false);
+      const QPixmap pm
+          = score::renderDragCursor(A::DragCopy, g, score::DragCursorLayout::Centred);
       REQUIRE_FALSE(pm.isNull());
       CHECK(pm.devicePixelRatio() == g.devicePixelRatio);
       const int dpr = int(g.devicePixelRatio);

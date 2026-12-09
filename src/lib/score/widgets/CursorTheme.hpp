@@ -147,17 +147,32 @@ CursorGeometry cursorGeometry(
 SCORE_LIB_BASE_EXPORT
 QImage renderCursorArtwork(CursorArtwork a, const CursorGeometry& g);
 
+//! Where a platform's drag puts the pointer on a QDrag::dragCursor pixmap.
+enum class DragCursorLayout : uint8_t
+{
+  //! QBasicDrag (X11, Wayland and the other plug-ins built on it) makes a
+  //! QCursor of it with the default hotspot, the centre.
+  Centred,
+  //! QWindowsDrag shows it pixel for pixel, its top left at the pointer.
+  TopLeftPixels,
+  //! QCocoaDrag (qnsview_dragging.mm) makes an NSCursor of it, its size in
+  //! points, with the hotspot at NSZeroPoint: its top left at the pointer.
+  TopLeftPoints
+};
+
+SCORE_LIB_BASE_EXPORT
+DragCursorLayout dragCursorLayout(const QString& platformName) noexcept;
+
 /**
- * Pixmap for QDrag::setDragCursor. QBasicDrag (X11, Wayland and the other
- * plug-ins built on it) makes a QCursor of it with the default hotspot, the
- * centre, so the artwork is laid out around its hotspot. QWindowsDrag shows
- * it pixel for pixel with its top left corner at the pointer
- * (\p topLeft): the artwork starts at its own top left, which is the apex for
- * the arrows. Its device pixel ratio is then 1, and its size the one for the
- * screen the pointer is on.
+ * Pixmap for QDrag::setDragCursor. Centred, the artwork is laid out around
+ * its hotspot. At the top left, it starts at its own top left, which is the
+ * apex for the arrows; its device pixel ratio is then 1 for QWindowsDrag and
+ * the geometry's for QCocoaDrag, and its size the one for the screen the
+ * pointer is on.
  */
 SCORE_LIB_BASE_EXPORT
-QPixmap renderDragCursor(CursorArtwork a, const CursorGeometry& g, bool topLeft);
+QPixmap renderDragCursor(
+    CursorArtwork a, const CursorGeometry& g, DragCursorLayout layout);
 
 /**
  * Win32 hit-test codes (WM_NCHITTEST), as found sign-extended in the low word
