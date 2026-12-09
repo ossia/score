@@ -167,6 +167,8 @@ add_library(
   "${AVND_FOLDER}/examples/Advanced/MidiScaler/MidiSustain.hpp"
   "${AVND_FOLDER}/examples/Advanced/MidiScaler/MidiTransform.hpp"
   "${AVND_FOLDER}/examples/Advanced/MidiScaler/MidiValueShaper.hpp"
+  "${AVND_FOLDER}/examples/Advanced/MidiScaler/ValueToMidi.hpp"
+  "${AVND_FOLDER}/examples/Advanced/MidiScaler/ArrayToMidi.hpp"
   "${AVND_FOLDER}/examples/Advanced/MidiScaler/MidiRandomSequencer.hpp"
   "${AVND_FOLDER}/examples/Advanced/MidiScaler/MidiProgressionPlayer.hpp"
   "${AVND_FOLDER}/examples/Advanced/Audio/AudioFilters.hpp"
@@ -838,6 +840,20 @@ avnd_make_score(
   SOURCES "${AVND_FOLDER}/examples/Advanced/MidiScaler/MidiValueShaper.hpp"
   TARGET midi_value_shaper
   MAIN_CLASS MidiValueShaper
+  NAMESPACE mtk
+)
+
+avnd_make_score(
+  SOURCES "${AVND_FOLDER}/examples/Advanced/MidiScaler/ValueToMidi.hpp"
+  TARGET value_to_midi
+  MAIN_CLASS ValueToMidi
+  NAMESPACE mtk
+)
+
+avnd_make_score(
+  SOURCES "${AVND_FOLDER}/examples/Advanced/MidiScaler/ArrayToMidi.hpp"
+  TARGET array_to_midi
+  MAIN_CLASS ArrayToMidi
   NAMESPACE mtk
 )
 
