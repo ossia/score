@@ -36,6 +36,7 @@ struct Result
   bool created{};
   bool titleBarOnAScreen{};
   QRect geometry;
+  QRect afterFullScreen;
 };
 
 bool title_bar_on_a_screen(const QRect& g)
@@ -54,7 +55,7 @@ void push(WindowDevice& dev, std::string_view address, const ossia::value& v)
       param->push_value(v);
 }
 
-Result open_window_at(ossia::vec2f pos)
+Result open_window_at(ossia::vec2f pos, bool toggleFullScreen = false)
 {
   Result r;
   run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
@@ -91,6 +92,17 @@ Result open_window_at(ossia::vec2f pos)
     pump_for(200);
     r.geometry = dev->window()->geometry();
     r.titleBarOnAScreen = title_bar_on_a_screen(r.geometry);
+    if(toggleFullScreen)
+    {
+      push(*dev, "/fullscreen", true);
+      pump_until([&] { return dev->window()->windowStates() & Qt::WindowFullScreen; }, 2000);
+      pump_for(200);
+      push(*dev, "/fullscreen", false);
+      pump_until(
+          [&] { return !(dev->window()->windowStates() & Qt::WindowFullScreen); }, 2000);
+      pump_for(300);
+      r.afterFullScreen = dev->window()->geometry();
+    }
   });
   return r;
 }
@@ -122,3 +134,31 @@ TEST_CASE(
   CHECK(r.titleBarOnAScreen);
 }
 
+TEST_CASE(
+    "a window put in full screen then back by its parameter gets its geometry back",
+    "[gfx][window][device][fullscreen]")
+{
+  const auto r = open_window_at({60.f, 80.f}, true);
+  if(!r.skip.empty())
+    SKIP(r.skip);
+  REQUIRE(r.created);
+  INFO(
+      "before " << r.geometry.x() << "," << r.geometry.y() << " " << r.geometry.width()
+                << "x" << r.geometry.height() << " after " << r.afterFullScreen.x() << ","
+                << r.afterFullScreen.y() << " " << r.afterFullScreen.width() << "x"
+                << r.afterFullScreen.height());
+  CHECK(r.afterFullScreen == r.geometry);
+}
+
+TEST_CASE(
+    "a window whose saved position is on a screen keeps it",
+    "[gfx][window][device][position]")
+{
+  const auto r = open_window_at({40.f, 50.f});
+  if(!r.skip.empty())
+    SKIP(r.skip);
+  REQUIRE(r.created);
+  INFO("position " << r.geometry.x() << "," << r.geometry.y());
+  CHECK(std::abs(r.geometry.x() - 40) <= 40);
+  CHECK(std::abs(r.geometry.y() - 50) <= 40);
+}

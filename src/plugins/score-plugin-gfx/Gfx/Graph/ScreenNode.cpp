@@ -1008,6 +1008,8 @@ void ScreenNode::setFullScreen(bool b)
   {
     if(b)
     {
+      if(!(m_window->windowStates() & Qt::WindowFullScreen))
+        m_normalGeometry = m_window->geometry();
       // Same as at show time: land on the screen's top-left pixel at its full
       // size first, or the platform may keep the offset the window had.
       if(auto* scr = m_screen ? m_screen : m_window->screen())
@@ -1086,6 +1088,14 @@ void ScreenNode::createOutput(score::gfx::OutputConfiguration conf)
   // the configuration, so they are connected once per window.
   if(!reusingWindow)
   {
+  QObject::connect(
+      m_window.get(), &QWindow::windowStateChanged, [this](Qt::WindowState st) {
+    if(st != Qt::WindowNoState || !m_normalGeometry || !m_window)
+      return;
+    const QRect g = *m_normalGeometry;
+    m_normalGeometry.reset();
+    m_window->setGeometry(g);
+  });
   QObject::connect(m_window.get(), &Window::xChanged, [this](int x) {
     if(onWindowMove)
       onWindowMove(QPointF(x, m_window->y()));
@@ -1253,6 +1263,11 @@ void ScreenNode::createOutput(score::gfx::OutputConfiguration conf)
       // screen, so a window that was anywhere else stays offset by that much
       // and paints outside the display. The screen's own geometry is the
       // answer: its top-left pixel in the virtual desktop, and its size.
+      const QSize size = m_sz ? *m_sz : QSize{1280, 720};
+      if(auto* scr = m_screen ? m_screen : QGuiApplication::primaryScreen())
+        m_normalGeometry = QRect{
+            m_pos && titleBarIsOnAScreen(*m_pos, size) ? *m_pos : centredOn(*scr, size),
+            size};
       if(auto* scr = m_screen ? m_screen : m_window->screen())
         m_window->setGeometry(scr->geometry());
       m_window->showFullScreen();
