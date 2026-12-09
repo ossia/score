@@ -3,6 +3,7 @@
 
 #include <QMatrix4x4>
 #include <QQuaternion>
+#include <QVector3D>
 
 #include <cstring>
 #include <memory>
@@ -27,8 +28,29 @@ struct CachedTRS
   float pos[3]{0, 0, 0};
   float rot[3]{0, 0, 0};
   float scale[3]{1, 1, 1};
+  float pivot[3]{0, 0, 0};
   bool valid{false};
 };
+
+template <typename Inputs>
+inline QVector3D pivotOf(const Inputs& inputs)
+{
+  if constexpr(requires { inputs.pivot.value.x; })
+    return {inputs.pivot.value.x, inputs.pivot.value.y, inputs.pivot.value.z};
+  else
+    return {};
+}
+
+template <typename Inputs>
+inline QVector3D pivotedTranslation(const Inputs& inputs, const QQuaternion& q)
+{
+  const QVector3D pos{
+      inputs.position.value.x, inputs.position.value.y, inputs.position.value.z};
+  const QVector3D scale{
+      inputs.scale.value.x, inputs.scale.value.y, inputs.scale.value.z};
+  const QVector3D pivot = pivotOf(inputs);
+  return pos + pivot - q.rotatedVector(scale * pivot);
+}
 
 // `Inputs` is duck-typed: must expose `.position.value.{x,y,z}`, etc.
 template <typename Inputs>
@@ -92,12 +114,13 @@ inline std::shared_ptr<const ossia::scene_state> wrapSceneWithTransform(
     return nullptr;
 
   ossia::scene_transform xform;
-  xform.translation[0] = inputs.position.value.x;
-  xform.translation[1] = inputs.position.value.y;
-  xform.translation[2] = inputs.position.value.z;
   auto q = QQuaternion::fromEulerAngles(
       inputs.rotation.value.x, inputs.rotation.value.y,
       inputs.rotation.value.z);
+  const QVector3D t = pivotedTranslation(inputs, q);
+  xform.translation[0] = t.x();
+  xform.translation[1] = t.y();
+  xform.translation[2] = t.z();
   xform.rotation[0] = q.x();
   xform.rotation[1] = q.y();
   xform.rotation[2] = q.z();
@@ -150,6 +173,10 @@ inline std::shared_ptr<const ossia::scene_state> wrapSceneWithTransform(
   cache.scale[0] = inputs.scale.value.x;
   cache.scale[1] = inputs.scale.value.y;
   cache.scale[2] = inputs.scale.value.z;
+  const QVector3D pivot = pivotOf(inputs);
+  cache.pivot[0] = pivot.x();
+  cache.pivot[1] = pivot.y();
+  cache.pivot[2] = pivot.z();
   cache.valid    = true;
 
   return wrapped;
@@ -161,7 +188,11 @@ inline std::shared_ptr<const ossia::scene_state> wrapSceneWithTransform(
 template <typename Inputs>
 inline bool transformChanged(const Inputs& inputs, const CachedTRS& cache)
 {
+  const QVector3D pivot = pivotOf(inputs);
   return !cache.valid
+      || cache.pivot[0] != pivot.x()
+      || cache.pivot[1] != pivot.y()
+      || cache.pivot[2] != pivot.z()
       || cache.pos[0] != inputs.position.value.x
       || cache.pos[1] != inputs.position.value.y
       || cache.pos[2] != inputs.position.value.z
