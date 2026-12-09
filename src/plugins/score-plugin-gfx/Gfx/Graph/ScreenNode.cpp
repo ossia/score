@@ -52,6 +52,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QGuiApplication>
 #include <QOffscreenSurface>
 #include <QScreen>
 #include <QOpenGLDebugLogger>
@@ -59,6 +60,7 @@
 #include <QThreadPool>
 #include <QWindow>
 
+#include <algorithm>
 #include <utility>
 
 namespace score::gfx
@@ -1034,6 +1036,29 @@ void ScreenNode::setCursor(bool b)
   }
 }
 
+static bool titleBarIsOnAScreen(QPoint pos, QSize size)
+{
+  const int w = std::clamp(size.isValid() ? size.width() : 1280, 1, 200);
+  const QRect titleBar{QPoint{pos.x(), pos.y() - 24}, QSize{w, 24}};
+  for(const QScreen* s : QGuiApplication::screens())
+  {
+    if(!s)
+      continue;
+    const QRect visible = s->availableGeometry().intersected(titleBar);
+    if(visible.width() >= std::min(w, 40) && visible.height() >= 12)
+      return true;
+  }
+  return false;
+}
+
+static QPoint centredOn(const QScreen& screen, QSize size)
+{
+  const QRect a = screen.availableGeometry();
+  return {
+      a.x() + std::max(0, (a.width() - size.width()) / 2),
+      a.y() + std::max(48, (a.height() - size.height()) / 2)};
+}
+
 void ScreenNode::createOutput(score::gfx::OutputConfiguration conf)
 {
   m_onReleaseRenderList = conf.onReleaseRenderList;
@@ -1236,6 +1261,18 @@ void ScreenNode::createOutput(score::gfx::OutputConfiguration conf)
     {
       if(m_pos)
       {
+        const QSize size = m_sz ? *m_sz : QSize{1280, 720};
+        auto* scr = m_screen ? m_screen : QGuiApplication::primaryScreen();
+        if(!titleBarIsOnAScreen(*m_pos, size) && scr)
+        {
+          const QPoint centred = centredOn(*scr, size);
+          qWarning().nospace() << "score.gfx: " << m_title << ": its saved position "
+                               << m_pos->x() << "," << m_pos->y()
+                               << " leaves its title bar off every screen; opening "
+                                  "it at "
+                               << centred.x() << "," << centred.y() << " instead.";
+          m_pos = centred;
+        }
         m_window->setPosition(*m_pos);
       }
 
