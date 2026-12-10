@@ -42,6 +42,7 @@ protected:
 
 private:
   ossia::audio_engine::fun_type runningTick() const;
+  void setTick(ossia::audio_engine& e, ossia::audio_engine::fun_type&& t);
 
   Execution::DefaultClock m_default;
   Audio::ApplicationPlugin& m_audio;

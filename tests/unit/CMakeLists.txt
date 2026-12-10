@@ -11,6 +11,13 @@ score_add_test(test_unit_address
   SOURCES AddressParseTest.cpp
   PLUGINS score_lib_state)
 
+# The stepped clock's gate leaves the audio thread when the tick is replaced.
+if(TARGET score_plugin_engine)
+  score_add_test(test_unit_step_gate_release
+    SOURCES StepGateReleaseTest.cpp
+    PLUGINS score_plugin_engine)
+endif()
+
 # --- project archives (zip) -------------------------------------------------
 score_add_test(test_unit_zip_tools
   SOURCES ZipToolsTest.cpp

@@ -17,6 +17,8 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -43,6 +45,14 @@ struct StepGate
   std::atomic<int64_t> requested{};
   std::atomic<int64_t> done{};
 
+  // run() waits here for the next request; waitFor() wakes it.
+  std::mutex wakeMutex;
+  std::condition_variable wake;
+
+  // Set while the engine's tick is being replaced: run() returns at once
+  // rather than holding the audio thread until its linger ends.
+  std::atomic<bool> released{};
+
   StepGate(
       ossia::audio_engine::fun_type t, int64_t bs, double rate, int ins, int outs)
       : tick{std::move(t)}
@@ -67,8 +77,13 @@ struct StepGate
     for(int chan = 0; chan < t.n_out; chan++)
       std::fill_n(t.outputs[chan], t.frames, 0.f);
 
+    // Between two steps the UI thread renders a frame. The engine calls run()
+    // once per buffer (11.6 ms at 512 / 44.1 kHz): if run() returned while the
+    // frame renders, the next step would wait for that callback, and any frame
+    // slower than the wait here would be paced at whole buffers (23.2 ms).
+    // So run() waits for the next request for longer than a frame takes.
     using clk = std::chrono::steady_clock;
-    constexpr auto linger = std::chrono::milliseconds(5);
+    constexpr auto linger = std::chrono::milliseconds(50);
     auto deadline = clk::now() + linger;
     for(;;)
     {
@@ -93,17 +108,44 @@ struct StepGate
         deadline = clk::now() + linger;
         continue;
       }
-      if(clk::now() >= deadline)
+      std::unique_lock lock{wakeMutex};
+      if(!wake.wait_until(lock, deadline, [this] {
+        return released.load(std::memory_order_acquire)
+               || requested.load(std::memory_order_acquire)
+                      > done.load(std::memory_order_relaxed);
+      }))
         break;
-      std::this_thread::yield();
+      if(released.load(std::memory_order_acquire))
+        break;
     }
   }
+
+  //! Makes run() return without lingering, until arm(). Called around
+  //! audio_engine::set_tick(), which waits for the audio thread to come back
+  //! from the tick it is in.
+  void release()
+  {
+    {
+      std::lock_guard lock{wakeMutex};
+      released.store(true, std::memory_order_release);
+    }
+    wake.notify_one();
+  }
+
+  void arm() { released.store(false, std::memory_order_release); }
 
   bool waitFor(int64_t target, const ossia::audio_engine& engine)
   {
     int64_t prev = requested.load(std::memory_order_relaxed);
     if(target > prev)
-      requested.store(target, std::memory_order_release);
+    {
+      {
+        // Under the lock: run() checks `requested` under it before sleeping.
+        std::lock_guard lock{wakeMutex};
+        requested.store(target, std::memory_order_release);
+      }
+      wake.notify_one();
+    }
 
     using clk = std::chrono::steady_clock;
     const auto t0 = clk::now();
