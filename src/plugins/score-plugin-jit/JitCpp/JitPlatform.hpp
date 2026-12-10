@@ -921,15 +921,18 @@ static inline void populateIncludeDirs(std::vector<std::string>& args)
 
   {
     const QString clangDir = qsdk + "/lib/clang";
-    QString v = selectClangResourceDir(
+    QString v = clangHeaderResourceDir(
         clangDir, LLVM_VERSION_MAJOR, QStringLiteral(SCORE_LLVM_VERSION));
     if(v.isEmpty())
     {
       v = newestClangResourceDir(clangDir);
       if(!v.isEmpty())
-        qDebug() << "JIT: no resource directory of clang" << LLVM_VERSION_MAJOR << "in"
-                 << clangDir << ", using" << v;
+        qDebug() << "JIT: no resource directory with headers in" << clangDir
+                 << ", using" << v;
     }
+    else if(v != QString::number(LLVM_VERSION_MAJOR))
+      qDebug() << "JIT: headers of clang" << v << "for a clang" << LLVM_VERSION_MAJOR
+               << "JIT";
     if(!v.isEmpty())
       llvm_lib_version = v.toStdString();
   }

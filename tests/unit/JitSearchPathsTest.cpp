@@ -46,6 +46,34 @@ TEST_CASE("The clang resource directory is the one of the JIT's major version", 
   }
 }
 
+TEST_CASE("The headers come from a resource directory that has them", "[jit]")
+{
+  QTemporaryDir tmp;
+  const QString clang = tmp.path() + "/lib/clang";
+
+  SECTION("The JIT's own major when it has headers")
+  {
+    touch(clang + "/23/include/stdarg.h");
+    touch(clang + "/21.0.0/include/stdarg.h");
+    CHECK(Jit::clangHeaderResourceDir(clang, 23, "23.1.8") == "23");
+  }
+
+  SECTION("macOS SDK: AppleClang's headers, and only the ORC runtime under the major")
+  {
+    touch(clang + "/21.0.0/include/stdarg.h");
+    touch(clang + "/23/lib/darwin/liborc_rt_osx.a");
+    CHECK(Jit::clangHeaderResourceDir(clang, 23, "23.1.8") == "21.0.0");
+    // The runtimes are still looked up under the JIT's major
+    CHECK(Jit::selectClangResourceDir(clang, 23, "23.1.8") == "23");
+  }
+
+  SECTION("None has headers")
+  {
+    QDir().mkpath(clang + "/23/lib");
+    CHECK(Jit::clangHeaderResourceDir(clang, 23, "23.1.8").isEmpty());
+  }
+}
+
 TEST_CASE("The compiler-rt archives are those of the JIT's clang and architecture", "[jit]")
 {
   QTemporaryDir root;
