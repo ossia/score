@@ -65,6 +65,9 @@ set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Application.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/main.cpp"
 )
+if(MSVC)
+  list(APPEND SRCS "${CMAKE_CURRENT_SOURCE_DIR}/ChkstkMs.cpp")
+endif()
 
 if(EMSCRIPTEN)
   qt_add_executable(${APPNAME} MANUAL_FINALIZATION ${SRCS})

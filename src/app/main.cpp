@@ -19,7 +19,6 @@ extern "C" int gettimeofday(struct timeval* tv, struct timezone* tz)
 {
   return 0;
 }
-extern "C" void ___chkstk_ms(void) { }
 
 #include <cmath>
 extern "C" void sincos(double x, double* sin, double* cos)
