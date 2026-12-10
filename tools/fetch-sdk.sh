@@ -135,7 +135,12 @@ else
 
   echo "CMake not found, installing..."
   fetch "https://github.com/Kitware/CMake/releases/download/v$CMAKE_VERSION/cmake-$CMAKE_VERSION-windows-x86_64.zip" cmake.zip || exit 1
-  unzip -qq cmake.zip || exit 1
+  # Runner images do not all ship unzip; they do ship the full 7-Zip.
+  if command -v 7z >/dev/null 2>&1; then
+    7z x -y -bso0 -bsp0 cmake.zip || exit 1
+  else
+    unzip -qq cmake.zip || exit 1
+  fi
   mv cmake-$CMAKE_VERSION-windows-x86_64 cmake
 
   if [[ -d "$SDK_DIR/cmake" ]] ; then
