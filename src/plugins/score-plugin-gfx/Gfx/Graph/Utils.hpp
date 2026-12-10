@@ -263,11 +263,14 @@ struct SCORE_PLUGIN_GFX_EXPORT Edge
 //! Whether an input cabled to `output` samples the producer's own texture
 //! (GrabsFromSource: a STATIC image, a cubemap, a volume) instead of having it
 //! drawn into a render target. Producers that only draw into their consumers'
-//! targets publish a texture of their own for those.
+//! targets publish a texture of their own for those. A single-cable input that
+//! asks for the source texture (Flag::SourceTexture) counts too.
 inline bool outputGrabbedBySink(const Port& output) noexcept
 {
   for(const Edge* e : output.edges)
-    if(e && e->sink && (e->sink->flags & Flag::GrabsFromSource) == Flag::GrabsFromSource)
+    if(e && e->sink
+       && ((e->sink->flags & Flag::GrabsFromSource) == Flag::GrabsFromSource
+           || (e->sink->flags & Flag::SourceTexture) == Flag::SourceTexture))
       return true;
   return false;
 }
