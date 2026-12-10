@@ -48,6 +48,74 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="3.9.1" date="2026-12-10">
+      <url type="details">https://github.com/ossia/score/releases/tag/v3.9.1</url>
+      <description>
+        <p>ossia score 3.9.1 brings recording and looping to the whole score, a complete set of monitoring tools, snippets and presets in the library, an ASIO driver and a generic HID device, along with four new add-ons and a large round of plug-in hosting fixes.</p>
+        <p>New features</p>
+        <ul>
+          <li>recording: audio, MIDI and values can be recorded from any port, cable or Device Explorer address, or from the selection with the Record button, each take being placed in one undoable step. MIDI goes into piano rolls and values into automations, with punch-in where a control was touched; textures and cameras are recorded to video with the FFmpeg output's presets. Ports and processes can be armed, Capture places the last whole bars that were played as loops, passes are kept as alternative takes in a Takes folder that moves with the project, a Recording panel lists what is armed, and the score:/recording namespace controls all of it remotely.</li>
+          <li>loopers: a new layered Audio Looper, and new MIDI and Value loopers, with layers and their undo and redo, overdubs that extend the loop, feedback, reverse, speed, comping, capture of what was just played, latching of held values and tempo following. Takes are sent or dragged to the timeline as boxes that keep looping, and value takes become automations.</li>
+          <li>monitoring: a complete set of monitoring processes. For audio: multichannel meters (peak, RMS, true peak, VU, DIN, Nordic, BBC, EBU and K-system), scope, goniometer and correlation, spectrum, RTA and spectrogram, EBU R128 loudness and a tuner. For data: new modes for the Signal, MIDI and Value displays (trails, XY and 3D traces, waterfalls, histograms, CC lanes, MPE) and a Message rate object. For graphics: a Texture view (false colour, zebras, focus peaking, gamut, wipe and difference, 3D textures, arrays and cube maps), a Video scope (waveform, parades, vectorscope, CIE), a Geometry viewer showing whole scenes with their object tree, and a GPU Buffer view.</li>
+          <li>ports: resting the mouse on a port or a cable shows what goes through it: audio levels, decoded MIDI, value trails, or a texture thumbnail.</li>
+          <li>transport: a metronome and a count-in for playback and recordings; the transport shows bars, beats and pulses, and piano rolls and the musical grid draw bar and beat lines and snap to them.</li>
+          <li>library: Tab opens a process picker at the mouse, with the library's categories, their processes and the presets of the current one, and typing searches all of them at once. With a port selected, it only offers what can be cabled to that port, cables the new node to it and selects the new node's matching port, so that pressing Tab again continues the chain.</li>
+          <li>library: snippets save a part of the timeline or of the node view, with a description, tags and a thumbnail, and are dropped in a box, in a node view or onto a cable.</li>
+          <li>presets: presets are auditioned while browsing the library and move between categories, and the presets and programs of VST, VST3, LV2, CLAP and JSFX plug-ins and of JS processes are listed and loaded with their ports.</li>
+          <li>node view: a right-click menu adds, replaces or inserts processes on cables, nodes are copied and pasted with their cables, and the view can be laid out automatically, also from JS with Score.autoLayout. A Connections panel lists every cable and address binding of the document, and the inspector shows the cables of each port.</li>
+          <li>audio: an ASIO driver on Windows. Thanks @ogauthiersat!</li>
+          <li>audio: a Lock memory setting, on by default, keeps score and the sound files it plays in RAM.</li>
+          <li>devices: a generic HID device for any HID hardware, with its tree named from the report descriptor; keyboards and mice on Windows send the name of each key.</li>
+          <li>midi: new objects: Midi transform, value shaper, sustain, delay, dispatcher, MPE, random sequencer, progression player, Midi life, Value to MIDI and Array to MIDI. Chord, Arpeggiator, Midi scale and MIDI Sync Out gain many features, and system exclusive messages go through the graph whole.</li>
+          <li>sequencers: Patternist is rewritten, with polymeter and Euclidean lanes, ratchets, accents, slides and randomisation; the pattern sequencer reads MIDI files dropped on it and the step sequencer can randomize.</li>
+          <li>ports: waveform and wavetable ports with their editor, for sample-based oscillators, driven by cables and addresses too.</li>
+          <li>fx: Parametriq, an eight-band equalizer, and Character Filter and Dynamic Waveshaper, from the filters and waveshapers of Surge XT.</li>
+          <li>gfx: the GPU outputs render on can be chosen in the settings, with Vulkan and Direct3D 11 and 12.</li>
+          <li>3d: glTF Live Link streams scenes live from Blender, with morph targets, and Transform 3D has a Pivot.</li>
+          <li>avnd API: sound set ports (folders of sound files decoded by the host), waveform drawing, file drops and timeline clips on custom items, grid choosers, xy ranges, and alignment and fill layouts.</li>
+          <li>synths: new emulation add-on: Opale (OPL), AYstral (PSG), SIDérant (SID), Wurlie (Wurlitzer 200A), SiCC (SCC) and Consolated (NES).</li>
+          <li>synths: Synthimi gets Cordito, a physical-modelling string synthesizer, CZumarzu, a phase-distortion synthesizer, and ViceVersa, a vector synthesizer.</li>
+          <li>synths: Granola is rewritten with a waveform editor, folders of sounds, scan modes, spatial spread over up to 1024 outputs and quantized grains. Thanks @bltzr!</li>
+          <li>devices: new streamdeck add-on: Elgato Stream Deck and Mirabox / Ajazz Stream Dock devices, with pages of keys running actions and scripts.</li>
+          <li>processes: new essentia add-on with 46 audio analysis processes: spectral shape, chroma, key, tuning, harmonics, envelopes, statistics and live audio-defect detectors.</li>
+          <li>ai: new sherpa add-on: speech recognition, voice activity detection, text-to-speech, speaker identification, keyword spotting and more, running locally.</li>
+          <li>ai: onnx: the pose detector follows the reference pipelines of each model, tracks hands, and finds people again after a dropout.</li>
+          <li>synths: Deuterium reads SFZ banks, and loads KORG, DLS and gig banks more completely, with the sustain pedal and voice stealing.</li>
+          <li>devices: depth cameras give metric depth, positions, normals and meshes on the GPU, with the calibration of every camera family.</li>
+        </ul>
+        <p>Improvements</p>
+        <ul>
+          <li>security: the /script address of the local device, which runs any JavaScript it receives, is now off by default. It can be enabled in the Remote control settings.</li>
+          <li>plug-ins: a broad round of VST, VST3, CLAP, LV2 and JSFX hosting fixes: the transport position of each block, MIDI out of VST and VST3 plug-ins, editors that resize correctly, and parameters that follow in both directions.</li>
+          <li>audio: the ALSA, PortAudio, PulseAudio and miniaudio drivers are reworked: devices are followed when they come and go, the toolbar shows dropouts and a rate other than the one chosen, and score says why an engine did not start.</li>
+          <li>execution: quantized starts, stops and triggers land on their exact sample.</li>
+          <li>dmx: fixtures follow the current Open Fixture Library format, and Art-Net and sACN accept all their universes.</li>
+          <li>shaders: ISF, CSF and VSA shaders are read more strictly with clearer errors, and more of their features work on Direct3D, Metal and OpenGL 4.1.</li>
+          <li>fx: Bytebeat gets JavaScript and C modes, floatbeat output and a rate control; Switch selects by value or by index; the pattern combiner gets a Map mode and many statistics modes; CV to control and Control to CV handle vectors and lists.</li>
+          <li>gfx: window devices expose the mouse in clip space and multitouch points, the same way in every shader format.</li>
+          <li>ui: score draws its own cursors at the size of the zoom, the zoom goes down to 50%, and the main window opens on the screen under the mouse.</li>
+          <li>controls: values can be copied and pasted on controls and in the Device Explorer, and Delete keeps a chain of processes connected.</li>
+          <li>processes: the start offset of a process can be negative, so its content starts later in its box, and a process can be muted on its own from the inspector.</li>
+          <li>sound: a sound file rewritten on disk is loaded again, and the File inlet plays a file chosen or received while playing.</li>
+          <li>video: cameras keep up when score renders slower than they capture, and ProRes and FFV1 are decoded with Vulkan again.</li>
+          <li>cli: --wait-load and --wait-autoplay options, and the settings and library locations can be given by the environment.</li>
+        </ul>
+        <p>Bugfixes</p>
+        <ul>
+          <li>midi: the notes a MIDI process holds are released when it is removed, unplugged, stopped, moved, muted or paused.</li>
+          <li>midi: each WinMM port is listed once on Windows.</li>
+          <li>audio: a smaller channel count in the PipeWire and JACK settings was not applied.</li>
+          <li>gfx: removing nodes, producers or GPU scripts while playing could crash.</li>
+          <li>gfx: a window leaves full screen with the geometry it had, and a window saved on a missing screen opens on a screen.</li>
+          <li>scenario: undoing a process removal restores its slot.</li>
+          <li>video: a seek lands on the right frame, and a video holds its last frame when its stream ends.</li>
+          <li>http: setting the IP address of the HTTP server crashed. Thanks @thibaudk!</li>
+          <li>gps: works with newer gpsd versions. Thanks @thibaudk!</li>
+          <li>freebsd: build fixes. Thanks Yuri Victorovich!</li>
+          <li>synthimi: Kabang no longer crashes on samples of three channels or more, and Minibang plays in tune.</li>
+        </ul>
+      </description>
+    </release>
     <release version="3.9.0" date="2026-10-15">
       <url type="details">https://github.com/ossia/score/releases/tag/v3.9.0</url>
       <description>
