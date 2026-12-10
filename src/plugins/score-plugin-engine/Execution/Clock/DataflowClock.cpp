@@ -152,6 +152,17 @@ ossia::audio_engine::fun_type Clock::runningTick() const
   return ossia::audio_engine::fun_type{m_play_tick};
 }
 
+void Clock::setTick(ossia::audio_engine& e, ossia::audio_engine::fun_type&& t)
+{
+  // set_tick() waits for the audio thread to leave the tick it is in: a gate
+  // lingering for its next step would hold it for the whole linger.
+  if(m_gate)
+    m_gate->release();
+  e.set_tick(std::move(t));
+  if(m_gate)
+    m_gate->arm();
+}
+
 bool Clock::setStepping(bool stepping)
 {
   if(!m_gate)
@@ -163,7 +174,7 @@ bool Clock::setStepping(bool stepping)
   if(!m_paused)
   {
     if(auto e = m_audio.audio.get())
-      e->set_tick(runningTick());
+      setTick(*e, runningTick());
   }
   return true;
 }
@@ -196,7 +207,7 @@ void Clock::pause_impl()
 {
   m_paused = true;
   if(auto e = m_audio.audio.get())
-    e->set_tick(ossia::audio_engine::fun_type{m_pause_tick});
+    setTick(*e, ossia::audio_engine::fun_type{m_pause_tick});
   m_default.pause(*this->scenario);
 }
 
@@ -209,7 +220,7 @@ void Clock::resume_impl()
   m_paused = false;
   m_default.resume(*this->scenario);
 
-  e->set_tick(runningTick());
+  setTick(*e, runningTick());
 }
 
 void Clock::stop_impl()
@@ -217,7 +228,7 @@ void Clock::stop_impl()
   m_paused = false;
 
   if(auto e = m_audio.audio.get())
-    e->set_tick(ossia::audio_engine::fun_type{m_pause_tick});
+    setTick(*e, ossia::audio_engine::fun_type{m_pause_tick});
 
   m_default.stop(*this->scenario);
   m_plug.finished();
