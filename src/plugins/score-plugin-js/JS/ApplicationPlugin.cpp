@@ -8,7 +8,6 @@
 #include <JS/Qml/ViewContext.hpp>
 #include <JS/ThreadLocalQmlEngine.hpp>
 #include <Library/LibrarySettings.hpp>
-#include <LocalTree/LocalTreeDocumentPlugin.hpp>
 
 #include <core/application/ApplicationInterface.hpp>
 #include <core/document/Document.hpp>
@@ -250,29 +249,19 @@ ApplicationPlugin::~ApplicationPlugin()
   m_asioThread.join();
 }
 
+void ApplicationPlugin::evaluateFromNetwork(const QString& code)
+{
+  ossia::qt::run_async(this, [this, code] {
+    auto res = m_consoleEngine.evaluate(code);
+    if(res.isError())
+    {
+      qDebug() << res.toString();
+    }
+  });
+}
+
 void ApplicationPlugin::on_createdDocument(score::Document& doc)
 {
-  // Local Tree
-  LocalTree::DocumentPlugin* lt = doc.context().findPlugin<LocalTree::DocumentPlugin>();
-  if(lt)
-  {
-    auto& root = lt->device().get_root_node();
-
-    auto node = root.create_child("script");
-    auto address = node->create_parameter(ossia::val_type::STRING);
-    address->set_value(std::string{});
-    address->set_access(ossia::access_mode::SET);
-    address->add_callback([&](const ossia::value& v) {
-      ossia::qt::run_async(
-          this, [this, str = QString::fromStdString(ossia::convert<std::string>(v))] {
-        auto res = m_consoleEngine.evaluate(str);
-        if(res.isError())
-        {
-          qDebug() << res.toString();
-        }
-      });
-    });
-  }
 
   // Custom data
   if(auto customData = doc.context().findPlugin<DocumentPlugin>(); !customData)

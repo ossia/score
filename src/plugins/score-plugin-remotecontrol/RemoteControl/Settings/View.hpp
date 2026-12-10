@@ -25,12 +25,14 @@ public:
   void setServerAddress(const QString&);
   void setServerPort(unsigned short);
   void setServerEnabled(bool);
+  void setScriptNode(bool);
 
   void enabledChanged(bool b) W_SIGNAL(enabledChanged, b);
   void webUiPathChanged(QString s) W_SIGNAL(webUiPathChanged, s);
   void serverAddressChanged(QString s) W_SIGNAL(serverAddressChanged, s);
   void serverPortChanged(unsigned short s) W_SIGNAL(serverPortChanged, s);
   void serverEnabledChanged(bool b) W_SIGNAL(serverEnabledChanged, b);
+  void scriptNodeChanged(bool b) W_SIGNAL(scriptNodeChanged, b);
 
 private:
   QWidget* getWidget() override;
@@ -43,6 +45,7 @@ private:
   QLineEdit* m_server_address{};
   QSpinBox* m_server_port{};
   QCheckBox* m_server_enabled{};
+  QCheckBox* m_script_node{};
 };
 
 }

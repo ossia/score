@@ -3,6 +3,7 @@
 #include <Library/LibrarySettings.hpp>
 
 #include <QSettings>
+#include <QtGlobal>
 #include <QDir>
 #include <score/application/ApplicationContext.hpp>
 
@@ -19,13 +20,15 @@ SETTINGS_PARAMETER_IMPL(WebUiPath){QStringLiteral("RemoteControl/WebUiPath"), ""
 SETTINGS_PARAMETER_IMPL(ServerAddress){QStringLiteral("RemoteControl/ServerAddress"), "0.0.0.0"};
 SETTINGS_PARAMETER_IMPL(ServerPort){QStringLiteral("RemoteControl/ServerPort"), 10111};
 SETTINGS_PARAMETER_IMPL(ServerEnabled){QStringLiteral("RemoteControl/ServerEnabled"), false};
+SETTINGS_PARAMETER_IMPL(ScriptNode){QStringLiteral("RemoteControl/ScriptNode"), false};
 static auto list()
 {
   return std::tie(Enabled
                   , WebUiPath
                   , ServerAddress
                   , ServerPort
-                  , ServerEnabled);
+                  , ServerEnabled
+                  , ScriptNode);
 }
 }
 
@@ -53,5 +56,15 @@ SCORE_SETTINGS_PARAMETER_CPP(QString, Model, WebUiPath)
 SCORE_SETTINGS_PARAMETER_CPP(QString, Model, ServerAddress)
 SCORE_SETTINGS_PARAMETER_CPP(unsigned short, Model, ServerPort)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, ServerEnabled)
+SCORE_SETTINGS_PARAMETER_CPP(bool, Model, ScriptNode)
+
+bool Model::scriptNodeAllowed() const noexcept
+{
+  // Test harnesses drive a private score process over OSC without touching
+  // the settings of whoever runs them.
+  static const bool from_env
+      = qEnvironmentVariableIntValue("SCORE_ALLOW_REMOTE_SCRIPTS") == 1;
+  return m_ScriptNode || from_env;
+}
 }
 }

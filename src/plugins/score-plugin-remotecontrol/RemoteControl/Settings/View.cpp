@@ -50,6 +50,18 @@ View::View()
   }
 
   {
+    m_script_node = new QCheckBox{tr("Run JavaScript sent to /script over OSC")};
+    m_script_node->setToolTip(
+        tr("The local device listens on every network interface: with this on, "
+           "anyone who can reach its OSC port can run any code in score. "
+           "Only enable it on a network you trust."));
+    connect(m_script_node, &QCheckBox::toggled, this, [this](bool b) {
+      scriptNodeChanged(b);
+    });
+    lay->addRow(m_script_node);
+  }
+
+  {
     m_web_ui = new score::FormWidget{tr("Web UI")};
     auto web_lay = m_web_ui->layout();
 
@@ -170,6 +182,12 @@ void View::setServerEnabled(bool val)
     default:
       break;
   }
+}
+
+void View::setScriptNode(bool val)
+{
+  if(val != m_script_node->isChecked())
+    m_script_node->setChecked(val);
 }
 
 QWidget* View::getWidget()

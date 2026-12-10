@@ -33,11 +33,13 @@ struct control_ports
 
   explicit operator bool() const noexcept { return osc != 0 && ws != 0; }
 
-  //! Makes the process started with \p env listen on these ports.
+  //! Makes the process started with \p env listen on these ports and run /script.
   void apply(QProcessEnvironment& env) const
   {
     env.insert(QStringLiteral("SCORE_LOCAL_OSC_PORT"), QString::number(osc));
     env.insert(QStringLiteral("SCORE_LOCAL_WS_PORT"), QString::number(ws));
+    // /script exists only when allowed; this allows it for that process alone.
+    env.insert(QStringLiteral("SCORE_ALLOW_REMOTE_SCRIPTS"), QStringLiteral("1"));
   }
 
   //! The datagram `oscsend 127.0.0.1 <osc> <address> s <arg>` sends.

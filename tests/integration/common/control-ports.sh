@@ -9,6 +9,11 @@
 #   pick_control_ports || exit 4
 #   env SCORE_LOCAL_OSC_PORT="$OSC" SCORE_LOCAL_WS_PORT="$WS" ossia-score ...
 #   oscsend 127.0.0.1 "$OSC" /script s "..."
+#
+# The local device only has /script when the user allowed it in the remote
+# control settings; SCORE_ALLOW_REMOTE_SCRIPTS=1 allows it for one process
+# without touching those settings, and every harness sourcing this file sets it.
+export SCORE_ALLOW_REMOTE_SCRIPTS=1
 
 # free_port tcp|udp -> a port nothing is bound to right now
 free_port() {
