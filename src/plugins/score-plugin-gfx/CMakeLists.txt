@@ -219,6 +219,7 @@ set(HDRS
     Gfx/Graph/IndirectCountClamp.hpp
     Gfx/Graph/GPUIndexWiden.hpp
     Gfx/Graph/GPUStridedCopy.hpp
+    Gfx/Graph/CsfExpressionCache.hpp
     Gfx/Graph/RenderedCSFNode.hpp
     Gfx/Graph/Graph.hpp
     Gfx/Graph/ISFNode.hpp
