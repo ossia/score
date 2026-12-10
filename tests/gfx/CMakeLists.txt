@@ -2394,6 +2394,14 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
       "${_threedim}/CubemapLoader.cpp"
     PLUGINS score_plugin_avnd
     HEADERS_FROM score_plugin_threedim)
+
+  # A Cubemap Composer whose last face is disconnected shows nothing of it.
+  score_add_gfx_plugin_test(cubemap_composer_disconnect
+    SOURCES GfxCubemapComposerDisconnect.cpp
+    HIDDEN
+      "${_threedim}/CubemapComposer.cpp"
+    PLUGINS score_plugin_avnd
+    HEADERS_FROM score_plugin_threedim)
 endif()
 
 # A STATIC, cube, 3D or array input whose source stops publishing its texture,

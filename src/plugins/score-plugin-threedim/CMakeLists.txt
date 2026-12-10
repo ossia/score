@@ -111,6 +111,7 @@ add_library(
   Threedim/ArrayToTexture.hpp
   Threedim/ArrayToTexture.cpp
   Threedim/CubemapComposer.hpp
+  Threedim/CubemapComposer.cpp
   Threedim/CubemapLoader.hpp
   Threedim/CubemapLoader.cpp
   Threedim/ArrayToGeometry.hpp
