@@ -1,4 +1,5 @@
 #pragma once
+#include <Gfx/Graph/CsfExpressionCache.hpp>
 #include <Gfx/Graph/GPUBufferScatter.hpp>
 #include <Gfx/Graph/ISFNode.hpp>
 #include <Gfx/Graph/InputTextureIdentity.hpp>
@@ -98,9 +99,15 @@ private:
   void bindInputSampler(std::size_t samplerIndex, QRhiTexture* tex);
   void prepareSelfFeedbackInputs(RenderList& renderer, QRhiResourceUpdateBatch& res);
 
-  // Expression evaluation helper
+  // Expression evaluation helper. Sink: ossia::math_expression, or the one of
+  // CsfExpressionCache that only gathers the values.
+  template <typename Sink>
   void registerCommonExpressionVariables(
-      ossia::math_expression& e, ossia::small_pod_vector<double, 16>& data) const;
+      Sink& e, ossia::small_pod_vector<double, 16>& data) const;
+
+  //! Value of a size / dispatch expression, see CsfExpressionCache.
+  std::optional<double> evaluateCached(const std::string& expr) const;
+  mutable CsfExpressionCache m_expressionCache;
 
   // Upper bound on the number of doubles registerCommonExpressionVariables (+
   // the small extra a caller adds, e.g. $USER) will emplace into the backing

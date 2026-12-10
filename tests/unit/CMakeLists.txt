@@ -3263,6 +3263,10 @@ if(TARGET score_plugin_gfx)
     SOURCES RawPipelineExpressionCacheTest.cpp
     PLUGINS score_plugin_gfx score_lib_process
     LIBS ${QT_PREFIX}::Gui)
+  score_add_test(test_unit_csf_expression_cache
+    SOURCES CsfExpressionCacheTest.cpp
+    PLUGINS score_plugin_gfx score_lib_process
+    LIBS ${QT_PREFIX}::Gui)
   score_add_test(test_unit_raw_pipeline_input_textures
     SOURCES RawPipelineInputTexturesTest.cpp
     PLUGINS score_plugin_gfx score_lib_process
