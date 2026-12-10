@@ -613,6 +613,21 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   QRhiBuffer* m_shadowCascadesBuffer{};
   ShadowCascadesUBO m_cachedShadowCascades{};
   bool m_shadowCascadesSeeded{false};
+  // `shadow_cascade_matrices`: the light_view_proj of each cascade, as a
+  // storage buffer published over the cascades there are and no more, so
+  // that a pass drawing one layer per cascade declares
+  // "COUNT": "$COUNT_shadow_cascade_matrices". The published size follows
+  // the cascade count of the scene state: a change of it is republished.
+  QRhiBuffer* m_shadowCascadeMatricesBuffer{};
+  uint32_t m_publishedCascadeCount{0};
+  uint32_t publishedCascadeCount() const noexcept
+  {
+    return this->scene.state
+               ? std::min<uint32_t>(
+                     this->scene.state->shadow_cascades.cascade_count,
+                     ossia::shadow_cascades_info::max_cascades)
+               : 0u;
+  }
 
   // Per-camera std140 UBO array, first entry always the active camera. A scene
   // with no cameras publishes one default entry so the binding is never null.
@@ -2908,6 +2923,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     dropBuf(m_envBuffer);
     m_envSlotSeeded = false;
     dropBuf(m_shadowCascadesBuffer);
+    dropBuf(m_shadowCascadeMatricesBuffer);
+    m_publishedCascadeCount = 0;
     dropBuf(m_camerasBuffer);
     dropBuf(m_camerasPrevBuffer);
     m_camerasCap = 0;
@@ -5932,6 +5949,23 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
           .byte_offset = 0,
           .byte_size = (int64_t)sizeof(ShadowCascadesUBO)});
     }
+    // shadow_cascade_matrices: the same light_view_proj, one mat4 per cascade
+    // the scene has (at least one, so the range is never empty). Its element
+    // count is what a pass declaring "COUNT": "$COUNT_shadow_cascade_matrices"
+    // draws.
+    if(m_shadowCascadeMatricesBuffer)
+    {
+      const uint32_t count = publishedCascadeCount();
+      const int64_t bytes = int64_t(std::max(1u, count)) * 64;
+      const int buf_idx = (int)g.buffers.size();
+      g.buffers.push_back(wrapGpu(
+          m_shadowCascadeMatricesBuffer,
+          (int64_t)sizeof(ShadowCascadesUBO::light_view_proj)));
+      g.auxiliary.push_back({
+          .name = "shadow_cascade_matrices", .buffer = buf_idx,
+          .byte_offset = 0, .byte_size = bytes});
+      m_publishedCascadeCount = count;
+    }
 
     // Attach per-channel material texture arrays + skybox as auxiliary
     // textures. Consumer shaders (classic_pbr_textured / classic_pbr_ibl /
@@ -7867,6 +7901,21 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         RhiClearBuffer::clearBuffer(
             rhi, res, m_shadowCascadesBuffer, 0, sizeof(ShadowCascadesUBO));
       }
+      if(!m_shadowCascadeMatricesBuffer)
+      {
+        m_shadowCascadeMatricesBuffer = rhi.newBuffer(
+            QRhiBuffer::Static, QRhiBuffer::StorageBuffer,
+            sizeof(ShadowCascadesUBO::light_view_proj));
+        m_shadowCascadeMatricesBuffer->setName(
+            "ScenePreprocessor::shadow_cascade_matrices");
+        m_shadowCascadeMatricesBuffer->create();
+        RhiClearBuffer::clearBuffer(
+            rhi, res, m_shadowCascadeMatricesBuffer, 0,
+            sizeof(ShadowCascadesUBO::light_view_proj));
+        // The matrices are uploaded with the cascades UBO, when it is next
+        // seeded.
+        m_shadowCascadesSeeded = false;
+      }
 
       // The camera QRhiBuffer is allocated at the top of update(), so by
       // the time rebuildMDI runs below, m_camerasBuffer is non-null and
@@ -8336,6 +8385,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
             // The camera count changed: the `camera` / `camera_prev` extents
             // consumers bind are republished by rebuildMDI only.
             && m_publishedCameraCount == m_cachedCameras.size()
+            // The cascade count changed: the range published as
+            // shadow_cascade_matrices is republished by rebuildMDI only.
+            && (!m_shadowCascadeMatricesBuffer
+                || m_publishedCascadeCount == publishedCascadeCount())
             // The dynamic texture-slot table moved: the published geometry's
             // "<channel>Dyn<slot>" auxiliary_textures name the OLD
             // QRhiTexture*s, and downstream only re-resolves them on
@@ -8640,6 +8693,15 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       {
         res.updateDynamicBuffer(
             m_shadowCascadesBuffer, 0, sizeof(sh), &sh);
+        if(m_shadowCascadeMatricesBuffer
+           && (!m_shadowCascadesSeeded
+               || std::memcmp(
+                      sh.light_view_proj, m_cachedShadowCascades.light_view_proj,
+                      sizeof(sh.light_view_proj))
+                      != 0))
+          res.uploadStaticBuffer(
+              m_shadowCascadeMatricesBuffer, 0, sizeof(sh.light_view_proj),
+              sh.light_view_proj);
         m_cachedShadowCascades = sh;
         m_shadowCascadesSeeded = true;
       }

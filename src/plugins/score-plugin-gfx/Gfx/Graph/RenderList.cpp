@@ -2644,7 +2644,9 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
   m_gpuTimings.tickFrame();
 
 #if QT_HAS_VULKAN && defined(SCORE_HAS_VULKAN_RAYTRACING)
-  if(RtGpuProfile::requestedPeriod() > 0 && m_rayTracing && state.rhi)
+  // rayTracing() probes the device helper the timestamps need: a scene
+  // without a ray tracing node gets its profile too.
+  if(RtGpuProfile::requestedPeriod() > 0 && state.rhi && rayTracing())
   {
     if(!m_gpuProfile)
       m_gpuProfile = new RtGpuProfile;
