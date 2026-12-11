@@ -306,6 +306,17 @@ score_add_test(test_threedim_pcl_to_geometry
   LIBS ${QT_PREFIX}::Gui)
 threedim_test_includes(test_threedim_pcl_to_geometry)
 
+# The Scene Editor without a document: data model, the scene it sends out as
+# flattenScene sees it, the wireframe view and its picking. No GPU.
+score_add_test(test_threedim_scene_editor
+  SOURCES SceneEditorScene.cpp
+    "${THREEDIM_DIR}/SceneEditor/SceneData.cpp"
+    "${THREEDIM_DIR}/SceneEditor/SceneBuilder.cpp"
+    "${THREEDIM_DIR}/SceneEditor/Viewport.cpp"
+  PLUGINS score_plugin_gfx
+  LIBS ${QT_PREFIX}::Gui ${QT_PREFIX}::Widgets)
+threedim_test_includes(test_threedim_scene_editor)
+
 # MaterialOverride through flattenScene: the draws resolve to the clones.
 score_add_test(test_threedim_material_override_draws
   SOURCES MaterialOverrideDraws.cpp "${THREEDIM_DIR}/MaterialOverride.cpp"
