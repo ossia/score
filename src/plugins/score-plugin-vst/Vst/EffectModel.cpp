@@ -76,14 +76,14 @@ EffectProcessFactory_T<vst::Model>::descriptor(QString d) const noexcept
   Process::Descriptor desc;
   auto& app = score::GUIAppContext().applicationPlugin<vst::ApplicationPlugin>();
 
-  auto it = ossia::find_if(
-      app.vst_infos, [d](const vst::VSTInfo& vst) { return vst.uniqueID == d.toInt(); });
   desc.documentationLink = QUrl(
       "https://ossia.io/score-docs/processes/"
       "audio-plugins.html#common-formats-vst-vst3-lv2-jsfx");
   // Without a plug-in, nothing of one: an empty id would be read as 0
   if(d.isEmpty())
     return desc;
+  auto it = ossia::find_if(
+      app.vst_infos, [d](const vst::VSTInfo& vst) { return vst.uniqueID == d.toInt(); });
   if(it != app.vst_infos.end())
   {
     desc.prettyName = it->displayName;

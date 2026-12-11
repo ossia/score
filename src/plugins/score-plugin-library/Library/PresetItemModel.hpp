@@ -142,5 +142,6 @@ private:
   //! Rebuilt once this event loop turn, and to be again at its end
   bool m_coalescing{};
   bool m_stale{};
+  bool m_editing{};
 };
 }

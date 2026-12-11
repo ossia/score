@@ -42,6 +42,7 @@ public:
   virtual ProcessFlags flags() const noexcept = 0;
   virtual Descriptor descriptor(QString) const noexcept = 0;
   virtual Descriptor descriptor(const Process::ProcessModel&) const noexcept;
+  virtual bool descriptorIsThreadSafe() const noexcept { return false; }
 
   virtual QString customConstructionData() const noexcept;
 

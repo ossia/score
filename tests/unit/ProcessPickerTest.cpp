@@ -7,6 +7,8 @@
 #include <Automation/AutomationModel.hpp>
 
 #include <QApplication>
+#include <QElapsedTimer>
+#include <QThread>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QTimer>
@@ -601,5 +603,31 @@ TEST_CASE(
     CHECK(
         p.picker->processes()
         == (QStringList{"Dynamic Zzyzx", "Zzyzx", "Zzyzx plus", "Bazzyzxer"}));
+  });
+}
+
+TEST_CASE("An open picker's active search follows the local alias index", "[library][picker]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Library::ProcessesItemModel lib{ctx, nullptr};
+    Picker picker{ctx, lib};
+    picker.picker->setSearch("vocabulary color to alpha");
+    CHECK(picker.picker->processes().isEmpty());
+    Library::ProcessEntry item;
+    item.rootKey = automation;
+    item.categoryPath = {"Vocabulary"};
+    item.node.data.prettyName = "Chroma_Key";
+    item.node.data.key = automation;
+    item.node.data.customData = "fixture";
+    lib.publish(std::move(item));
+    lib.flushPending();
+    QElapsedTimer timer;
+    timer.start();
+    while(!picker.picker->processes().contains("Chroma_Key") && timer.elapsed() < 5000)
+    {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+      QThread::msleep(1);
+    }
+    CHECK(picker.picker->processes().contains("Chroma_Key"));
   });
 }

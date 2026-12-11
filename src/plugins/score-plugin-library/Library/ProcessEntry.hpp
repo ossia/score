@@ -26,6 +26,10 @@ struct ProcessData : Process::ProcessData
   QIcon icon;
   //! More words the library's search matches, such as a snippet's tags.
   QString searchText{};
+  //! Descriptor computed by the search worker, also used by the picker and facets.
+  std::shared_ptr<const Process::Descriptor> descriptor{};
+  //! Filesystem identity of the published subtree (not plug-in construction data).
+  QString sourcePath{};
 };
 
 //! A subtree of library entries. Pure data, safe to produce on any thread;

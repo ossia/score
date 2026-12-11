@@ -28,6 +28,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QMimeData>
+#include <QScopedValueRollback>
 #include <QTimer>
 
 #include <utility>
@@ -115,7 +116,11 @@ PresetItemModel::PresetItemModel(
     m_removingShown = false;
   });
   con(*m_plugin, &Process::ApplicationPlugin::presetChanged, this, [this](int row) {
-    if(shows(presets[row]))
+    if(!shows(presets[row]))
+      return;
+    if(m_editing)
+      rebuild();
+    else
       rebuildSoon();
   });
   con(*m_plugin, &Process::ApplicationPlugin::presetsAboutToBeCleared, this,
@@ -233,6 +238,7 @@ void PresetItemModel::rebuildSoon()
 
 void PresetItemModel::build()
 {
+  m_stale = false;
   m_root = std::make_unique<Node>();
   if(!m_process && !m_target)
   {
@@ -255,7 +261,8 @@ void PresetItemModel::build()
                         : Process::PresetTree{*m_process, presets};
   const auto matches = [this](const Process::Preset& p) {
     return m_filter.isEmpty() || p.name.contains(m_filter, Qt::CaseInsensitive)
-           || p.category.contains(m_filter, Qt::CaseInsensitive);
+           || p.category.contains(m_filter, Qt::CaseInsensitive)
+           || p.description.contains(m_filter, Qt::CaseInsensitive);
   };
   // A folder none of whose presets match is left out
   const auto copy = [&](auto& self, const Process::PresetTree::Node& from, Node& to) -> void {
@@ -392,7 +399,10 @@ bool PresetItemModel::movePreset(int row, const QString& category)
   if(!writePresetData(preset.path, presetFileContents(moved, preset.path, score::pathRoots())))
     return false;
   preset = std::move(moved);
-  m_plugin->presetChanged(row);
+  {
+    QScopedValueRollback editing{m_editing, true};
+    m_plugin->presetChanged(row);
+  }
   return true;
 }
 
@@ -615,7 +625,10 @@ bool PresetItemModel::setDescription(int row, const QString& description)
   if(!writePresetFile(edited, preset.path, score::pathRoots(), preset.path))
     return false;
   preset = std::move(edited);
-  m_plugin->presetChanged(row);
+  {
+    QScopedValueRollback editing{m_editing, true};
+    m_plugin->presetChanged(row);
+  }
   // Its tooltip
   const auto idx = indexOfPreset(row);
   if(idx.isValid())
@@ -650,7 +663,10 @@ bool PresetItemModel::setData(const QModelIndex& index, const QVariant& value, i
   if(QFileInfo{renamed.path}.canonicalFilePath() != QFileInfo{old}.canonicalFilePath())
     QFile::remove(old);
   preset = std::move(renamed);
-  m_plugin->presetChanged(row);
+  {
+    QScopedValueRollback editing{m_editing, true};
+    m_plugin->presetChanged(row);
+  }
   this->renamed(indexOfPreset(row));
   return true;
 }

@@ -1,6 +1,10 @@
 // Snippets: .scenario files the process library lists under its Snippets
 // branch, in the folders they are saved in.
 
+#include <Library/RecursiveFilterProxy.hpp>
+
+#include <QElapsedTimer>
+#include <QThread>
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 
@@ -754,5 +758,61 @@ TEST_CASE(
     doc->commandStack().undo();
     CHECK(newBoxes(before).empty());
     CHECK(end.nextInterval());
+  });
+}
+
+TEST_CASE("A watched snippet enters and leaves an active category and directional port search", "[library][search]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    TemporaryUserLibrary user;
+    const auto folder = user.snippets + "/Perform";
+    REQUIRE(QDir{}.mkpath(folder));
+    const auto waitForLibrary = [](auto&& predicate) {
+      QElapsedTimer timer;
+      timer.start();
+      do {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        if(predicate()) return true;
+        QThread::msleep(1);
+      } while(timer.elapsed() < 5000);
+      return false;
+    };
+    Library::ProcessesItemModel model{ctx, nullptr};
+    Library::ProcessFilterProxy proxy;
+    proxy.setSourceModel(&model);
+    proxy.setPattern("Perform beatbox");
+    proxy.setCategory(QObject::tr("Snippets"));
+    proxy.setPorts(int(Process::PortType::Audio), int(Process::PortType::Midi));
+    const auto original = folder + "/Voice.scenario";
+    const auto renamed = folder + "/Vocals.scenario";
+    auto write = [&](const char* tag) {
+      Library::SnippetInfo info;
+      info.tags << QString::fromLatin1(tag);
+      info.inputs = std::vector{Process::PortType::Audio};
+      info.outputs = std::vector{Process::PortType::Midi};
+      REQUIRE(Library::writePresetData(
+          original, Library::withSnippetInfo(R"({"Processes":[],"Cables":[]})", info)));
+    };
+    auto matches = [&](const QString& name) {
+      auto idx = model.find(Library::snippetKey(), name);
+      return idx.isValid() && model.nodeFromModelIndex(idx).customData == name && proxy.mapFromSource(idx).isValid();
+    };
+    write("warmup");
+    REQUIRE(waitForLibrary([&] { auto i = model.find(Library::snippetKey(), original);
+      return i.isValid() && model.nodeFromModelIndex(i).customData == original; }));
+    CHECK_FALSE(matches(original));
+    write("beatbox");
+    REQUIRE(waitForLibrary([&] { return matches(original); }));
+    proxy.setPorts(int(Process::PortType::Midi), int(Process::PortType::Audio));
+    CHECK_FALSE(matches(original));
+    proxy.setPorts(int(Process::PortType::Audio), int(Process::PortType::Midi));
+    REQUIRE(matches(original));
+    model.rescan();
+    REQUIRE(QFile::rename(original, renamed));
+    REQUIRE(waitForLibrary([&] { return matches(renamed) && !matches(original); }));
+    const auto renamedRow = model.find(Library::snippetKey(), renamed);
+    CHECK(model.rowCount(renamedRow.parent()) == 1);
+    REQUIRE(QFile::remove(renamed));
+    REQUIRE(waitForLibrary([&] { return !matches(renamed); }));
   });
 }

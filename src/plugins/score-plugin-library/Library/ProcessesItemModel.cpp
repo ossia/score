@@ -11,6 +11,7 @@
 #include <Library/PresetFile.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
+#include <score/tools/CancellationToken.hpp>
 #include <score/tools/RecursiveWatch.hpp>
 
 #include <QElapsedTimer>
@@ -18,13 +19,40 @@
 #include <QIcon>
 #include <QMimeData>
 #include <QPointer>
+#include <QSet>
 #include <QUrl>
+#include <QThreadPool>
 #include <QTimer>
+
+#include <atomic>
+
+#include <wobjectimpl.h>
+W_OBJECT_IMPL(Library::ProcessesItemModel)
 
 namespace Library
 {
 namespace
 {
+QStringList aliases(QStringView name)
+{
+  struct Words { QLatin1StringView name, terms; };
+  static constexpr Words words[]{
+      {QLatin1StringView{"chromakey"}, QLatin1StringView{"color to alpha|colour to alpha"}},
+      {QLatin1StringView{"combineinlets"}, QLatin1StringView{"array|combine array"}}};
+  for(const auto& entry : words)
+  {
+    qsizetype i = 0;
+    for(const auto c : name)
+    {
+      if(c.isSpace() || c == '_' || c == '-') continue;
+      if(i == entry.name.size() || c.toCaseFolded() != entry.name.at(i)) { i = -1; break; }
+      ++i;
+    }
+    if(i == entry.name.size()) return {entry.terms.toString()};
+  }
+  return {};
+}
+
 struct LibraryNameSort
 {
   bool operator()(const QString& lhs, const Library::ProcessData& rhs) const noexcept
@@ -61,19 +89,230 @@ ProcessNode toNode(StagedNode&& staged) noexcept
   }
   return n;
 }
+
+struct SearchEntry
+{
+  QString terms;
+  std::shared_ptr<const Process::Descriptor> descriptor;
+};
+
+SearchEntry searchEntry(Process::Descriptor desc, QStringView prettyName)
+{
+  QStringList parts{desc.prettyName, desc.description, desc.categoryText, desc.author};
+  parts += aliases(prettyName);
+  parts += desc.tags;
+  parts.removeAll(QString{});
+  parts.removeDuplicates();
+  return {parts.join(u'|'), std::make_shared<const Process::Descriptor>(std::move(desc))};
 }
+
+void applySearchEntry(ProcessNode& node, SearchEntry&& e)
+{
+  if(!node.searchText.isEmpty())
+    node.searchText += QLatin1Char('|');
+  node.searchText += e.terms;
+  node.descriptor = std::move(e.descriptor);
+}
+}
+
+struct ProcessesItemModel::SearchIndexRun
+{
+  std::atomic_bool aborted{};
+  int remaining{};
+  QSet<const ProcessNode*> removed;
+
+  bool accepts(const ProcessNode* node) const noexcept
+  {
+    return !aborted && !removed.contains(node);
+  }
+};
 
 ProcessesItemModel::ProcessesItemModel(
     const score::GUIApplicationContext& ctx, QObject* parent)
     : TreeNodeBasedItemModel<ProcessNode>{parent}
     , context{ctx}
+    , m_searchIndexToken{score::CancellationToken::create()}
 {
   auto& procs = ctx.interfaces<Process::ProcessFactoryList>();
   procs.added.connect<&ProcessesItemModel::on_newPlugin>(*this);
 
+  connect(this, &QAbstractItemModel::modelAboutToBeReset, this, [this] {
+    if(m_searchIndexRun)
+      m_searchIndexRun->aborted = true;
+  });
+  connect(
+      this, &QAbstractItemModel::rowsAboutToBeRemoved, this,
+      [this](const QModelIndex& parent, int first, int last) {
+    if(!m_searchIndexRun || m_searchIndexRun->aborted)
+      return;
+    auto& removed = m_searchIndexRun->removed;
+    auto mark = [&](auto&& self, const ProcessNode& node) -> void {
+      removed.insert(&node);
+      for(const auto& child : node)
+        self(self, child);
+    };
+    auto& p = nodeFromModelIndex(parent);
+    for(int row = first; row <= last && row < p.childCount(); ++row)
+      mark(mark, p.childAt(row));
+  });
+
+  m_searchNotifyTimer.setSingleShot(true);
+  m_searchNotifyTimer.setInterval(250);
+  connect(&m_searchNotifyTimer, &QTimer::timeout, this, &ProcessesItemModel::searchIndexChanged);
+  m_searchIndexTimer.setSingleShot(true);
+  m_searchIndexTimer.setInterval(250);
+  connect(&m_searchIndexTimer, &QTimer::timeout, this, [this] { indexForSearch(); });
+  auto scheduleIndex = [this] {
+    if(!m_searchIndexTimer.isActive())
+      m_searchIndexTimer.start();
+  };
+  connect(this, &QAbstractItemModel::modelReset, this, scheduleIndex);
+  connect(this, &QAbstractItemModel::rowsInserted, this, scheduleIndex);
+
   auto& lib = context.settings<Library::Settings::Model>();
+  con(lib, &Library::Settings::Model::RootPathChanged, this, &ProcessesItemModel::rescan);
   con(lib, &Library::Settings::Model::rescanLibrary, this, &ProcessesItemModel::rescan);
   rescan();
+}
+
+ProcessesItemModel::~ProcessesItemModel()
+{
+  if(m_searchIndexRun)
+    m_searchIndexRun->aborted = true;
+  m_searchIndexToken->cancel();
+}
+
+void ProcessesItemModel::indexForSearch()
+{
+  if(m_searchIndexToken->cancelled())
+    return;
+  if(m_searchIndexRun)
+  {
+    m_searchIndexPending = true;
+    return;
+  }
+  m_searchIndexPending = false;
+
+  auto background = std::make_shared<std::vector<SearchIndexItem>>();
+  auto foreground = std::make_shared<std::vector<SearchIndexItem>>();
+  auto& factories = context.interfaces<Process::ProcessFactoryList>();
+  auto collect = [&](auto&& self, ProcessNode& node) -> void {
+    if(node.key != Process::ProcessModelFactory::ConcreteKey{} && !node.descriptor)
+    {
+      if(auto* f = factories.get(node.key))
+        (f->descriptorIsThreadSafe() ? background : foreground)
+            ->push_back({&node, f, node.customData, node.prettyName});
+    }
+    for(auto& child : node)
+      self(self, child);
+  };
+  collect(collect, m_root);
+
+  if(background->empty() && foreground->empty())
+    return;
+
+  auto run = std::make_shared<SearchIndexRun>();
+  run->remaining = 2;
+  m_searchIndexRun = run;
+
+  indexOnGuiThread(run, std::move(foreground), 0);
+
+  QThreadPool::globalInstance()->start(
+      [this, items = std::move(background), run, token = m_searchIndexToken] {
+    constexpr std::size_t packetSize = 100;
+    struct Result
+    {
+      ProcessNode* node;
+      SearchEntry entry;
+    };
+    std::vector<Result> packet;
+    packet.reserve(packetSize);
+
+    auto flush = [&] {
+      if(packet.empty())
+        return;
+      token->run([&] {
+        QMetaObject::invokeMethod(
+            this, [this, run, packet = std::move(packet)]() mutable {
+          if(run != m_searchIndexRun)
+            return;
+          for(auto& [node, entry] : packet)
+            if(run->accepts(node))
+              applySearchEntry(*node, std::move(entry));
+          if(!m_searchNotifyTimer.isActive())
+            m_searchNotifyTimer.start();
+        }, Qt::QueuedConnection);
+      });
+      packet.clear();
+      packet.reserve(packetSize);
+    };
+
+    for(const SearchIndexItem& item : *items)
+    {
+      if(run->aborted)
+        break;
+      Process::Descriptor desc;
+      if(!token->run([&] { desc = item.factory->descriptor(item.customData); }))
+        return;
+
+      packet.push_back({item.node, searchEntry(std::move(desc), item.prettyName)});
+      if(packet.size() >= packetSize)
+        flush();
+    }
+    if(!run->aborted)
+      flush();
+
+    token->run([&] {
+      QMetaObject::invokeMethod(
+          this, [this, run] { finishSearchIndexPart(run); }, Qt::QueuedConnection);
+    });
+  });
+}
+
+void ProcessesItemModel::indexOnGuiThread(
+    std::shared_ptr<SearchIndexRun> run,
+    std::shared_ptr<std::vector<SearchIndexItem>> items, std::size_t first)
+{
+  if(run != m_searchIndexRun)
+    return;
+
+  QElapsedTimer slice;
+  slice.start();
+  std::size_t i = first;
+  for(; i < items->size() && !run->aborted && slice.elapsed() < 8; ++i)
+  {
+    const auto& item = (*items)[i];
+    if(run->removed.contains(item.node))
+      continue;
+    applySearchEntry(
+        *item.node, searchEntry(item.factory->descriptor(item.customData), item.prettyName));
+  }
+
+  if(i > first && !m_searchNotifyTimer.isActive())
+    m_searchNotifyTimer.start();
+
+  if(i < items->size() && !run->aborted)
+  {
+    QTimer::singleShot(0, this, [this, run = std::move(run), items = std::move(items), i] {
+      indexOnGuiThread(run, items, i);
+    });
+  }
+  else
+  {
+    finishSearchIndexPart(run);
+  }
+}
+
+void ProcessesItemModel::finishSearchIndexPart(const std::shared_ptr<SearchIndexRun>& run)
+{
+  if(run != m_searchIndexRun || --run->remaining > 0)
+    return;
+
+  m_searchIndexRun.reset();
+  m_searchNotifyTimer.stop();
+  searchIndexChanged();
+  if(m_searchIndexPending || run->aborted)
+    m_searchIndexTimer.start();
 }
 
 ProcessNode& ProcessesItemModel::addCategory(const QString& c)
@@ -101,8 +340,11 @@ ProcessNode& ProcessesItemModel::addCategory(const QString& c)
 
     // Otherwise add it
 
-    auto& new_node = ossia::emplace_sorted(
-        *node, cat, LibraryNameSort{}, ProcessData{{{}, cat, {}}, icon}, node);
+    auto pos = std::lower_bound(node->begin(), node->end(), cat, LibraryNameSort{});
+    const int row = std::distance(node->begin(), pos);
+    if(!m_inReset) beginInsertRows(indexFromNode(*node), row, row);
+    auto& new_node = node->emplace(pos, ProcessData{{{}, cat, {}}, icon}, node);
+    if(!m_inReset) endInsertRows();
     node = &new_node;
     icon = {}; // Icon only the first time
   }
@@ -128,7 +370,9 @@ void ProcessesItemModel::rescan()
 
   // Entries queued by a scan that predates this rescan target nodes that are
   // about to be destroyed: drop them.
+  m_watch.reset();
   m_generation++;
+  m_files.clear();
   m_pending.clear();
   m_anchors.clear();
 
@@ -163,7 +407,6 @@ void ProcessesItemModel::rescan()
   auto libpath = libsettings.getPackagesPath();
 
   auto& w = m_watch;
-  w.reset();
   w.setWatchedFolder(libpath.toStdString());
 
   for(auto& lib : lib_setup)
@@ -177,6 +420,7 @@ void ProcessesItemModel::rescan()
         // publishes it on the GUI thread; a rescan in between just drops it.
         if(auto entry = lib.scanPath(path))
         {
+          entry->node.data.sourcePath = QString::fromUtf8(path.data(), qsizetype(path.size()));
           return [model, gen, e = std::move(*entry)]() mutable {
             if(model)
               model->publish(std::move(e), gen);
@@ -186,14 +430,16 @@ void ProcessesItemModel::rescan()
         // the preset library).
         return lib.asyncAddPath(path);
       };
+      cbs.removed = [&lib, model = QPointer{this}, gen = m_generation](std::string_view path) {
+        if(!model || model->generation() != gen) return;
+        model->removeSource(QString::fromUtf8(path.data(), qsizetype(path.size())));
+        lib.removePath(path);
+      };
       w.registerWatch(ext.toStdString(), std::move(cbs));
     }
   }
 
-  if(!QDir{libpath}.exists())
-    return;
-
-  w.scanAsync(this);
+  w.watchAsync(this);
 }
 
 void ProcessesItemModel::on_newPlugin(const score::InterfaceBase& base)
@@ -202,24 +448,7 @@ void ProcessesItemModel::on_newPlugin(const score::InterfaceBase& base)
   if(fact.flags() & Process::ProcessFlags::Deprecated)
     return;
 
-  auto it = ossia::find_if(m_root, [&, cat = fact.category()](ProcessData& container) {
-    return container.prettyName == cat;
-  });
-  ProcessNode* cat{};
-  if(it != m_root.end())
-  {
-    cat = &*it;
-  }
-  else
-  {
-    const QString name = fact.category();
-    auto pos = std::lower_bound(m_root.begin(), m_root.end(), name, LibraryNameSort{});
-    const int row = std::distance(m_root.begin(), pos);
-    beginInsertRows(QModelIndex{}, row, row);
-    cat = &m_root.emplace(
-        pos, ProcessData{{{}, name, {}}, Process::getCategoryIcon(name)}, &m_root);
-    endInsertRows();
-  }
+  auto* cat = &addCategory(fact.category());
 
   const QString name = fact.prettyName();
   auto pos = std::lower_bound(cat->begin(), cat->end(), name, LibraryNameSort{});
@@ -274,6 +503,12 @@ void ProcessesItemModel::publish(ProcessEntry&& entry, uint64_t generation)
 {
   if(generation != m_generation)
     return;
+  if(!entry.node.data.sourcePath.isEmpty())
+  {
+    auto& files = m_files[entry.rootKey];
+    if(files.contains(entry.node.data.sourcePath)) return;
+    files.insert(entry.node.data.sourcePath, nullptr);
+  }
   m_pending.push_back(PendingEntry{std::move(entry), generation});
   scheduleFlush();
 }
@@ -353,7 +588,7 @@ void ProcessesItemModel::publishRun(PendingEntry* entries, std::size_t count)
       auto node = toNode(std::move(entries[e].entry.node));
       auto it = std::lower_bound(
           leaf->begin(), leaf->end(), node.prettyName, LibraryNameSort{});
-      leaf->emplace(it, std::move(node));
+      registerFile(leaf->emplace(it, std::move(node)), entries[0].entry.rootKey);
     }
 
     auto pos = std::lower_bound(
@@ -394,10 +629,45 @@ void ProcessesItemModel::publishRun(PendingEntry* entries, std::size_t count)
     beginInsertRows(parentIndex, row, row + int(last - n) - 1);
     for(; n < last; n++)
     {
-      parent->insert(it, std::move(nodes[n]));
+      registerFile(parent->insert(it, std::move(nodes[n])), entries[0].entry.rootKey);
       ++row;
     }
     endInsertRows();
+  }
+}
+
+void ProcessesItemModel::registerFile(ProcessNode& node, const Process::ProcessModelFactory::ConcreteKey& anchor)
+{
+  if(!node.sourcePath.isEmpty()) m_files[anchor][node.sourcePath] = &node;
+}
+
+void ProcessesItemModel::removeSource(const QString& path)
+{
+  for(auto& [key, files] : m_files)
+  {
+    auto it = files.find(path);
+    if(it == files.end()) continue;
+    auto* node = it.value();
+    files.erase(it);
+    if(!node)
+    {
+      std::erase_if(m_pending, [&](const PendingEntry& p) {
+        return p.entry.rootKey == key && p.entry.node.data.sourcePath == path;
+      });
+      continue;
+    }
+    auto* anchor = m_anchors.find(key)->second;
+    while(node != anchor)
+    {
+      auto& parent = *node->parent();
+      const auto pos = parent.iterOfChild(node);
+      const int row = std::distance(parent.begin(), pos);
+      beginRemoveRows(indexFromNode(parent), row, row);
+      parent.erase(pos);
+      endRemoveRows();
+      if(parent.hasChildren()) break;
+      node = &parent;
+    }
   }
 }
 
@@ -409,6 +679,7 @@ void ProcessesItemModel::replaceChildren(
   if(anchor_it == m_anchors.end())
     return;
   ProcessNode& parent = *anchor_it->second;
+  m_files.erase(key);
 
   if(m_inReset)
   {
@@ -567,6 +838,10 @@ bool ProcessesItemModel::setData(const QModelIndex& index, const QVariant& value
   if(!QFile::rename(old.absoluteFilePath(), path))
     return false;
 
+  auto& files = m_files[snippetKey()];
+  files.remove(node.sourcePath);
+  node.sourcePath = path;
+  files.insert(path, &node);
   node.customData = path;
   node.prettyName = name;
   dataChanged(index, index);

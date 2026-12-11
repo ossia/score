@@ -23,6 +23,8 @@
 
 #include <QDir>
 #include <QElapsedTimer>
+#include <QSysInfo>
+#include <QThread>
 
 #include <score_test/App.hpp>
 #include <score_test/ModelInvariants.hpp>
@@ -457,5 +459,76 @@ TEST_CASE("publish: 36k-entry storm, hot proxy mirrors the tree", "[library][ben
     // regressions (an O(n²) path costs tens of seconds), not micro-drift.
     REQUIRE(total_ns / 1'000'000 < 3000);
     REQUIRE(max_batch_ns / 1'000'000 < 200);
+  });
+}
+
+namespace
+{
+template <typename Test>
+bool waitForLibrary(Test&& test)
+{
+  QElapsedTimer timer;
+  timer.start();
+  do
+  {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    if(test()) return true;
+    QThread::msleep(1);
+  } while(timer.elapsed() < 5000);
+  return false;
+}
+}
+
+TEST_CASE("The current local search gains a newly indexed alias", "[library][search]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    PrimedLibrarySettings primed{ctx};
+    Fixture f{ctx};
+    Library::ProcessFilterProxy proxy;
+    proxy.setSourceModel(&f.model);
+    proxy.setPattern("Keyed color to alpha");
+    f.model.publish(f.entry({"Keyed"}, "Chroma Key"));
+    f.model.flushPending();
+    const auto idx = f.model.find(f.key, "Chroma Key.file");
+    REQUIRE(idx.isValid());
+    CHECK_FALSE(proxy.mapFromSource(idx).isValid());
+    REQUIRE(waitForLibrary([&] { return proxy.mapFromSource(idx).isValid(); }));
+  });
+}
+
+TEST_CASE("Local process search on 10000 tagged entries", "[.local-search-bench]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    PrimedLibrarySettings primed{ctx};
+    Fixture f{ctx};
+    for(int n = 0; n < 10000; ++n)
+    {
+      auto e = f.entry({QStringLiteral("Bank %1").arg(n / 100)}, QStringLiteral("Voice %1").arg(n));
+      e.node.data.searchText = n % 3 ? "percussion acoustic" : "brass electronic";
+      f.model.publish(std::move(e));
+    }
+    f.model.flushPending();
+    Library::ProcessFilterProxy proxy;
+    proxy.setSourceModel(&f.model);
+    const auto measure = [&](const QString& pattern) {
+      QElapsedTimer timer;
+      timer.start();
+      proxy.setPattern(pattern);
+      const auto anchor = proxy.mapFromSource(f.anchor);
+      REQUIRE(anchor.isValid());
+      int count = 0;
+      for(int i = 0; i < proxy.rowCount(anchor); ++i) count += proxy.rowCount(proxy.index(i, 0, anchor));
+      const qint64 elapsed = timer.nsecsElapsed();
+      REQUIRE(count == (pattern.startsWith('b') ? 3334 : 6666));
+      return elapsed / 1e6;
+    };
+    const double cold = measure("brass Voice"); // first proxy traversal, rows already published
+    std::vector<double> warm;
+    for(int i = 0; i < 10; ++i) warm.push_back(measure(i % 2 ? "brass Voice" : "acoustic Voice"));
+    std::sort(warm.begin(), warm.end());
+    std::cout << "[local search] " << QSysInfo::prettyProductName().toStdString() << ' '
+              << QSysInfo::currentCpuArchitecture().toStdString() << " Qt " << qVersion()
+              << " corpus=Bank/Voice-10k Medialode=off cold_ms=" << cold
+              << " warm_p50_ms=" << (warm[4] + warm[5]) / 2 << " warm_max_ms=" << warm.back() << '\n';
   });
 }

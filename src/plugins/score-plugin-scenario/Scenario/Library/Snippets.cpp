@@ -43,6 +43,7 @@
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/selection/SelectionStack.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 #include <score/tools/File.hpp>
 
@@ -298,10 +299,32 @@ saveSelectionAsSnippet(const score::DocumentContext& ctx, QWidget* parent)
   doc.RemoveMember("OriginDocument");
 
   const bool fromTimeline = doc.HasMember("TimeNodes");
-  const auto form = askSnippet(
+  auto form = askSnippet(
       parent, fromTimeline ? renderSelection(ctx) : renderSelectedNodes(ctx));
   if(!form)
     return std::nullopt;
+
+  form->info.inputs.emplace();
+  form->info.outputs.emplace();
+  const auto collect = [&](const Process::ProcessModel& proc) {
+    const auto append = [](const auto& ports, auto& types) {
+      for(const auto* p : ports)
+        if(!ossia::contains(types, p->type())) types.push_back(p->type());
+    };
+    append(proc.inlets(), *form->info.inputs);
+    append(proc.outlets(), *form->info.outputs);
+  };
+  if(fromTimeline)
+  {
+    if(auto si = focusedScenarioInterface(ctx); si && nonEmpty("Intervals"))
+      for(const auto& box : doc["Intervals"].GetArray())
+        if(box.IsObject() && box.HasMember("id") && box["id"].IsInt())
+          if(auto interval = si->findInterval(Id<IntervalModel>{box["id"].GetInt()}))
+            for(const auto& proc : interval->processes) collect(proc);
+  }
+  else
+    for(const auto& item : ctx.selectionStack.currentSelection())
+      if(auto proc = qobject_cast<const Process::ProcessModel*>(item.data())) collect(*proc);
 
   Library::addSnippetInfo(doc, form->info);
   const auto& lib = ctx.app.settings<Library::Settings::Model>();

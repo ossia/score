@@ -18,6 +18,7 @@ struct LanguageSpec
 struct ProcessFactory final : Process::ProcessFactory_T<YSFX::ProcessModel>
 {
   Process::Descriptor descriptor(QString path) const noexcept override;
+  bool descriptorIsThreadSafe() const noexcept override { return true; }
 };
 struct LayerFactory : Process::EffectLayerFactory_Base
 {

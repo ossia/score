@@ -40,6 +40,9 @@ struct SnippetInfo
   QString description;
   QStringList tags;
   QImage thumbnail;
+  //! Union of the actual selected processes' port types. Older snippets do
+  //! not record these, which is distinct from having no ports.
+  std::optional<std::vector<Process::PortType>> inputs{}, outputs{};
 };
 
 //! The information of a snippet file's content; empty for a file without a

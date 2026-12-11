@@ -29,6 +29,7 @@ set(HDRS
     Library/Preview/LocalPreview.hpp
     Library/Preview/Scene.hpp
     Library/Preview/TimeMedia.hpp
+    Library/ProcessSearch.hpp
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/SaveMediaCredits.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/DiscoverAsset.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/DiscoverImport.hpp"
