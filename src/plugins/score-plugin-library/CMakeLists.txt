@@ -4,6 +4,10 @@ score_common_setup()
 
 # Packages
 find_package(${QT_VERSION} REQUIRED COMPONENTS Core Widgets Network Concurrent)
+find_package(LibArchive QUIET)
+find_package(OpenSSL 1.1.1 QUIET COMPONENTS Crypto)
+set(SCORE_CATALOG_PUBLIC_KEYS "" CACHE STRING "Trusted catalog Ed25519 public keys (comma-separated lowercase hex)")
+set(SCORE_CATALOG_HTTPS_BASE "" CACHE STRING "Distributor catalog origin (HTTPS directory ending in /)")
 
 set(HDRS
     "${CMAKE_CURRENT_SOURCE_DIR}/score_plugin_library.hpp"
@@ -11,6 +15,10 @@ set(HDRS
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/Panel/LibraryPanelDelegate.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/Panel/LibraryPanelFactory.hpp"
 
+    Library/Catalog/ModelCatalog.hpp
+    Library/Catalog/ModelBrowser.hpp
+    Library/Catalog/ModelStore.hpp
+    Library/Catalog/Release.hpp
     Library/Preview/LocalPreview.hpp
     Library/Preview/Scene.hpp
     Library/Preview/TimeMedia.hpp
@@ -40,6 +48,10 @@ set(SRCS
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/Panel/LibraryPanelDelegate.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/Panel/LibraryPanelFactory.cpp"
 
+    Library/Catalog/ModelCatalog.cpp
+    Library/Catalog/ModelBrowser.cpp
+    Library/Catalog/ModelStore.cpp
+    Library/Catalog/Release.cpp
     Library/Preview/LocalPreview.cpp
     Library/Preview/Scene.cpp
     Library/Preview/TimeMedia.cpp
@@ -62,9 +74,36 @@ set(SRCS
 )
 
 add_library(score_plugin_library ${SRCS} ${HDRS})
+qt_add_resources(${PROJECT_NAME} "discover_model_catalog"
+  PREFIX "/discover"
+  BASE "${CMAKE_CURRENT_SOURCE_DIR}/Library/Catalog"
+  FILES "${CMAKE_CURRENT_SOURCE_DIR}/Library/Catalog/model-zoo.json")
+if(TARGET LibArchive::LibArchive)
+  target_link_libraries(${PROJECT_NAME} PRIVATE LibArchive::LibArchive)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE SCORE_MODEL_STORE_LIBARCHIVE=1)
+endif()
 if(TARGET avformat AND TARGET avcodec AND TARGET avutil AND TARGET swscale)
   target_link_libraries(${PROJECT_NAME} PRIVATE avformat avcodec avutil swscale)
   target_compile_definitions(${PROJECT_NAME} PRIVATE SCORE_DISCOVER_FFMPEG=1)
+endif()
+if(TARGET OpenSSL::Crypto)
+  target_link_libraries(${PROJECT_NAME} PRIVATE OpenSSL::Crypto)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE SCORE_CATALOG_OPENSSL=1)
+endif()
+if(SCORE_CATALOG_PUBLIC_KEYS OR SCORE_CATALOG_HTTPS_BASE)
+  if(NOT TARGET OpenSSL::Crypto OR NOT SCORE_CATALOG_PUBLIC_KEYS MATCHES "^[0-9a-f]+(,[0-9a-f]+)*$" OR NOT SCORE_CATALOG_HTTPS_BASE MATCHES "^https://[a-zA-Z0-9.:-]+/([a-zA-Z0-9._~%-]+/)*$")
+    message(FATAL_ERROR "Catalog updates require OpenSSL, pinned Ed25519 keys, and an HTTPS base directory")
+  endif()
+  string(REPLACE "," ";" _catalog_keys "${SCORE_CATALOG_PUBLIC_KEYS}")
+  foreach(_key IN LISTS _catalog_keys)
+    string(LENGTH "${_key}" _length)
+    if(NOT _length EQUAL 64)
+      message(FATAL_ERROR "Catalog Ed25519 keys must contain 64 lowercase hexadecimal digits")
+    endif()
+  endforeach()
+  target_compile_definitions(${PROJECT_NAME} PRIVATE
+    SCORE_CATALOG_PUBLIC_KEYS="${SCORE_CATALOG_PUBLIC_KEYS}"
+    SCORE_CATALOG_HTTPS_BASE="${SCORE_CATALOG_HTTPS_BASE}")
 endif()
 
 target_link_libraries(score_plugin_library

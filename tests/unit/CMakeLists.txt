@@ -2,6 +2,15 @@
 
 if(TARGET score_plugin_library)
   set(_discover_dir "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-library")
+  find_package(LibArchive QUIET)
+  score_add_test(test_unit_model_store
+    SOURCES ModelStoreTest.cpp "${_discover_dir}/Library/Catalog/ModelStore.cpp"
+    STANDALONE LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Network)
+  target_include_directories(test_unit_model_store PRIVATE "${_discover_dir}")
+  if(TARGET LibArchive::LibArchive)
+    target_link_libraries(test_unit_model_store PRIVATE LibArchive::LibArchive)
+    target_compile_definitions(test_unit_model_store PRIVATE SCORE_MODEL_STORE_LIBARCHIVE=1)
+  endif()
   score_add_test(test_unit_local_scene_preview
     SOURCES LocalScenePreviewTest.cpp "${_discover_dir}/Library/Preview/Scene.cpp"
     STANDALONE LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Gui)

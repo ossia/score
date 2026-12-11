@@ -9,7 +9,12 @@
 
 #include <score/plugins/FactorySetup.hpp>
 
-score_plugin_library::score_plugin_library() { }
+score_plugin_library::score_plugin_library()
+{
+#if defined(SCORE_STATIC_PLUGINS)
+  Q_INIT_RESOURCE(discover_model_catalog);
+#endif
+}
 
 score_plugin_library::~score_plugin_library() { }
 
