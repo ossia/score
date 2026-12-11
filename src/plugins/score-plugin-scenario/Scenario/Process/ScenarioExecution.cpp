@@ -111,7 +111,8 @@ void ScenarioComponentBase::playIntervalFrom(
   startIntervalExecution(itv.id());
 }
 
-void ScenarioComponentBase::playInterval(const Scenario::IntervalModel& itv)
+void ScenarioComponentBase::playInterval(
+    const Scenario::IntervalModel& itv, TimeVal from)
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
   if(auto comp = this->m_ossia_intervals.find(itv.id());
@@ -141,11 +142,9 @@ void ScenarioComponentBase::playInterval(const Scenario::IntervalModel& itv)
       }
     }
 
-    in_exec([proc, ossia_c, rate = quantRate] {
+    in_exec([proc, ossia_c, rate = quantRate, from = m_ctx.time(from)] {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-      // FIXME this is incorrect for sub-scenarios.
-      // We have to adjust with parent_metrics.delta !
-      proc->request_start_interval(*ossia_c, rate);
+      proc->request_start_interval(*ossia_c, rate, from);
     });
 
     startIntervalExecution(itv.id());
@@ -184,8 +183,6 @@ void ScenarioComponentBase::stopInterval(const Scenario::IntervalModel& itv)
 
     in_exec([proc, ossia_c, rate = quantRate] {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-      // FIXME this is incorrect for sub-scenarios.
-      // We have to adjust with parent_metrics.delta !
       proc->request_stop_interval(*ossia_c, rate);
     });
 
@@ -222,10 +219,12 @@ void ScenarioComponent::lazy_init()
   ossia_sc->set_exclusive(process().exclusive());
   connect(
       &process(), &Scenario::ProcessModel::exclusiveChanged, this,
-      [ossia_sc = std::weak_ptr(ossia_sc)](bool ex) {
+      [this, ossia_sc = std::weak_ptr(ossia_sc)](bool ex) {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
-    if(auto sc = ossia_sc.lock())
-      sc->set_exclusive(ex);
+    in_exec([ossia_sc, ex] {
+      if(auto sc = ossia_sc.lock())
+        sc->set_exclusive(ex);
+    });
   });
 
   /* TODO reinstate settings

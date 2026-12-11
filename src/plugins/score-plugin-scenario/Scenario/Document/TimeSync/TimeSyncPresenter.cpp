@@ -40,6 +40,10 @@ TimeSyncPresenter::TimeSyncPresenter(
       m_triggerView->onWaitEnd();
   });
 
+  con(m_model, &TimeSyncModel::pendingTriggerChanged, this,
+      [this](bool b) { m_triggerView->setPending(b); });
+  m_triggerView->setPending(m_model.pendingTrigger());
+
   con(m_model.metadata(), &score::ModelMetadata::ColorChanged, this,
       [this](const score::ColorRef& c) { m_view->changeColor(c.getBrush()); });
   con(m_model.metadata(), &score::ModelMetadata::LabelChanged, this,

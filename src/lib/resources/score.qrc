@@ -409,6 +409,10 @@
         <file>icons/auto_trigger_off@2x.png</file>
         <file>icons/auto_trigger_on.png</file>
         <file>icons/auto_trigger_on@2x.png</file>
+        <file>icons/latch_trigger_off.png</file>
+        <file>icons/latch_trigger_off@2x.png</file>
+        <file>icons/latch_trigger_on.png</file>
+        <file>icons/latch_trigger_on@2x.png</file>
         <file>icons/condition_remove_disabled.png</file>
         <file>icons/condition_remove_disabled@2x.png</file>
         <file>icons/reinit_new_off.png</file>
@@ -708,6 +712,8 @@
         <file>icons/audio_bus_hover@2x.png</file>
         <file>icons/auto_trigger_hover.png</file>
         <file>icons/auto_trigger_hover@2x.png</file>
+        <file>icons/latch_trigger_hover.png</file>
+        <file>icons/latch_trigger_hover@2x.png</file>
         <file>icons/condition_hover.png</file>
         <file>icons/condition_hover@2x.png</file>
         <file>icons/desynchronize_hover.png</file>
@@ -1140,6 +1146,9 @@
         <file>icons_svg/toolbutton_28/auto_trigger_hover.svg</file>
         <file>icons_svg/toolbutton_28/auto_trigger_off.svg</file>
         <file>icons_svg/toolbutton_28/auto_trigger_on.svg</file>
+        <file>icons_svg/toolbutton_28/latch_trigger_hover.svg</file>
+        <file>icons_svg/toolbutton_28/latch_trigger_off.svg</file>
+        <file>icons_svg/toolbutton_28/latch_trigger_on.svg</file>
         <file>icons_svg/toolbutton_28/condition_disabled.svg</file>
         <file>icons_svg/toolbutton_28/condition_hover.svg</file>
         <file>icons_svg/toolbutton_28/condition_off.svg</file>

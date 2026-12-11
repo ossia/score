@@ -890,6 +890,15 @@ score_add_test(test_unit_halp_grid
   PLUGINS score_lib_process)
 target_include_directories(test_unit_halp_grid SYSTEM PRIVATE
   "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/include")
+# --- where launches, triggers and syncs fall in a tick of an ossia::scenario -
+score_add_test(test_unit_scenario_tick_timing
+  SOURCES ScenarioTickTimingTest.cpp
+  PLUGINS score_lib_process)
+
+# --- loops and jumps through graphal intervals ------------------------------
+score_add_test(test_unit_scenario_graphal_loop
+  SOURCES ScenarioGraphalLoopTest.cpp
+  PLUGINS score_lib_process)
 
 # --- audio DSP value-asserting tests ---------------------------------------
 score_add_test(test_unit_avnd_audio_effects
