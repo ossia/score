@@ -2,6 +2,9 @@
 
 #include <score/document/DocumentContext.hpp>
 
+#include <core/command/CommandStack.hpp>
+#include <core/document/Document.hpp>
+
 #include <Threedim/SceneEditor/AssetCache.hpp>
 #include <Threedim/SceneEditor/Commands.hpp>
 #include <Threedim/SceneEditor/Process.hpp>
@@ -13,6 +16,8 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QKeyEvent>
+#include <QShortcut>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -33,6 +38,7 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
     : QWidget{parent}
     , m_model{model}
     , m_dispatcher{ctx.commandStack}
+    , m_context{ctx}
 {
   setWindowTitle(tr("Scene Editor"));
   auto lay = new QVBoxLayout{this};
@@ -64,6 +70,7 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
       addAssets(files, m_view->groundPoint(m_view->rect().center()));
   });
   add->setMenu(menu);
+  m_addButton = add;
   bar->addWidget(add);
   bar->addSpacing(12);
 
@@ -99,26 +106,12 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   bar->addWidget(frame);
   auto dup = new QToolButton;
   dup->setText(tr("Duplicate"));
-  auto doDuplicate = [this] {
-    SceneData s = m_model.scene();
-    const int32_t id = s.duplicate(m_selected);
-    if(id < 0)
-      return;
-    apply(s, false);
-    select(id);
-  };
+  auto doDuplicate = [this] { duplicateSelected(); };
   connect(dup, &QToolButton::clicked, this, doDuplicate);
   bar->addWidget(dup);
   auto del = new QToolButton;
   del->setText(tr("Delete"));
-  auto doDelete = [this] {
-    if(!m_model.scene().find(m_selected))
-      return;
-    SceneData s = m_model.scene();
-    s.remove(m_selected);
-    apply(s, false);
-    select(-1);
-  };
+  auto doDelete = [this] { deleteSelected(); };
   connect(del, &QToolButton::clicked, this, doDelete);
   bar->addWidget(del);
   bar->addStretch(1);
@@ -194,6 +187,51 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
     refreshTree();
     refreshProperties();
   });
+
+  // Keys of the whole editor. Text being typed in a field keeps its own keys:
+  // a field claims them before a shortcut sees them.
+  auto key = [this](QKeySequence seq, auto&& f) {
+    auto sc = new QShortcut{seq, this};
+    sc->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(sc, &QShortcut::activated, this, std::forward<decltype(f)>(f));
+  };
+  key(QKeySequence::Copy, [this] { copySelected(); });
+  key(QKeySequence::Cut, [this] {
+    copySelected();
+    deleteSelected();
+  });
+  key(QKeySequence::Paste, [this] { pasteCopied(); });
+  key(Qt::CTRL | Qt::Key_D, [this] { duplicateSelected(); });
+  key(Qt::CTRL | Qt::Key_G, [this] { groupSelected(); });
+  key(Qt::Key_F2, [this] {
+    if(m_model.scene().find(m_selected))
+    {
+      m_name->setFocus();
+      m_name->selectAll();
+    }
+  });
+  key(Qt::SHIFT | Qt::Key_A, [this] { m_addButton->showMenu(); });
+  // Undo and redo reach the document also when this is a window of its own.
+  key(QKeySequence::Undo, [this] {
+    commit();
+    auto& stack = m_context.document.commandStack();
+    if(stack.canUndo())
+      stack.undo();
+  });
+  key(QKeySequence::Redo, [this] {
+    commit();
+    auto& stack = m_context.document.commandStack();
+    if(stack.canRedo())
+      stack.redo();
+  });
+  // The node list answers the view's keys (W, E, R, F, H, Delete...).
+  m_tree->installEventFilter(this);
+  for(auto* b : {add, frame, dup, del})
+    b->setFocusPolicy(Qt::NoFocus);
+  add->setToolTip(tr("Add a node (Shift+A)"));
+  frame->setToolTip(tr("Frame the selection (F); everything: A"));
+  dup->setToolTip(tr("Duplicate (Ctrl+D)"));
+  del->setToolTip(tr("Delete (Del)"));
 
   m_view->setScene(m_model.scene());
   m_view->frame();
@@ -275,6 +313,102 @@ void Editor::addNode(NodeKind kind)
   }
   apply(s, false);
   select(id);
+}
+
+namespace
+{
+//! What Ctrl+C keeps: shared by every Scene Editor of the application.
+std::vector<SceneNode>& copiedNodes()
+{
+  static std::vector<SceneNode> nodes;
+  return nodes;
+}
+}
+
+void Editor::duplicateSelected()
+{
+  SceneData s = m_model.scene();
+  const int32_t id = s.duplicate(m_selected);
+  if(id < 0)
+    return;
+  apply(s, false);
+  select(id);
+}
+
+void Editor::deleteSelected()
+{
+  if(!m_model.scene().find(m_selected))
+    return;
+  SceneData s = m_model.scene();
+  s.remove(m_selected);
+  apply(s, false);
+  select(-1);
+}
+
+void Editor::copySelected()
+{
+  if(m_model.scene().find(m_selected))
+    copiedNodes() = m_model.scene().subtree(m_selected);
+}
+
+void Editor::pasteCopied()
+{
+  if(copiedNodes().empty())
+    return;
+  SceneData s = m_model.scene();
+  // Next to what is selected: under the same parent, or in a selected group.
+  int32_t parent = -1;
+  if(const auto* sel = s.find(m_selected))
+    parent = sel->kind == NodeKind::Empty ? sel->id : sel->parent;
+  const int32_t id = s.paste(copiedNodes(), parent);
+  if(id < 0)
+    return;
+  s.find(id)->position += QVector3D{0.5f, 0.f, 0.5f};
+  apply(s, false);
+  select(id);
+}
+
+void Editor::groupSelected()
+{
+  SceneData s = m_model.scene();
+  const auto* sel = s.find(m_selected);
+  if(!sel)
+    return;
+  // A group where the node is, with the node in it, unmoved.
+  const int32_t node = sel->id, parent = sel->parent;
+  const QVector3D at = sel->position;
+  const int32_t group = s.add(NodeKind::Empty, parent);
+  s.find(group)->position = at;
+  s.reparent(node, group);
+  apply(s, false);
+  select(group);
+}
+
+bool Editor::eventFilter(QObject* watched, QEvent* event)
+{
+  if(watched == m_tree && event->type() == QEvent::KeyPress)
+  {
+    auto* ev = static_cast<QKeyEvent*>(event);
+    // The list keeps the keys it moves with.
+    switch(ev->key())
+    {
+      case Qt::Key_Up:
+      case Qt::Key_Down:
+      case Qt::Key_Left:
+      case Qt::Key_Right:
+      case Qt::Key_PageUp:
+      case Qt::Key_PageDown:
+      case Qt::Key_Home:
+      case Qt::Key_Tab:
+      case Qt::Key_Backtab:
+        return false;
+      default:
+        break;
+    }
+    if(m_view->handleKey(ev))
+      return true;
+  }
+  return QWidget::eventFilter(watched, event);
 }
 
 void Editor::addAssets(const QStringList& files, QVector3D at)
@@ -583,6 +717,13 @@ void Editor::refreshProperties()
   const auto& scene = m_model.scene();
   const auto* n = scene.find(m_selected);
   m_properties->setEnabled(n != nullptr);
+  if(!n)
+  {
+    // Nothing selected: not the last node's values, greyed.
+    m_name->clear();
+    m_parent->clear();
+    m_kindPages->setCurrentIndex(0);
+  }
   if(n)
   {
     // Not while the user types in it.

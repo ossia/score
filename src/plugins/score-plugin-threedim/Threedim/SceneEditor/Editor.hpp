@@ -48,6 +48,12 @@ private:
   void refreshProperties();
   void addNode(NodeKind kind);
   void addAssets(const QStringList& files, QVector3D at);
+  void duplicateSelected();
+  void deleteSelected();
+  void copySelected();
+  void pasteCopied();
+  void groupSelected();
+  bool eventFilter(QObject* watched, QEvent* event) override;
   QWidget* makeProperties();
   QPushButton* colorButton(std::function<QVector3D(const SceneNode&)> get,
                            std::function<void(SceneNode&, QVector3D)> set);
@@ -64,6 +70,8 @@ private:
   QTreeWidget* m_tree{};
   QToolButton* m_modeButtons[4]{};
   QToolButton* m_axesButton{};
+  QToolButton* m_addButton{};
+  const score::DocumentContext& m_context;
   //! What the tree was last built from: it is rebuilt only when this changes.
   QString m_treeSignature;
 
