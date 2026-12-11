@@ -25,6 +25,9 @@
 #include <Threedim/GeometryViewer/Inspector.hpp>
 #include <Threedim/GeometryViewer/Layer.hpp>
 #include <Threedim/GeometryViewer/Process.hpp>
+#include <Threedim/SceneEditor/Executor.hpp>
+#include <Threedim/SceneEditor/Layer.hpp>
+#include <Threedim/SceneEditor/Process.hpp>
 #include <Threedim/ModelDisplay/Executor.hpp>
 #include <Threedim/ModelDisplay/Process.hpp>
 #include <Threedim/ConfigurePrimitive.hpp>
@@ -510,10 +513,12 @@ std::vector<score::InterfaceBase*> score_plugin_threedim::factories(
          Gfx::ScenePreprocessor::ProcessFactory,
          Gfx::SceneFilter::ProcessFactory,
          Gfx::FlattenedSceneFilter::ProcessFactory,
-         Gfx::MergeGeometries::ProcessFactory>,
+         Gfx::MergeGeometries::ProcessFactory,
+         Gfx::SceneEditor::ProcessFactory>,
       FW<Process::LayerFactory, Gfx::RenderPipeline::LayerFactory,
          Gfx::RaytracePipeline::LayerFactory,
-         Gfx::GeometryViewer::LayerFactory>,
+         Gfx::GeometryViewer::LayerFactory,
+         Gfx::SceneEditor::LayerFactory>,
       FW<Inspector::InspectorWidgetFactory, Gfx::GeometryViewer::InspectorFactory>,
       FW<Library::LibraryInterface, Threedim::SSynthLibraryHandler,
          Threedim::AssetLibraryHandler, Gfx::RawRasterLibraryHandler,
@@ -531,7 +536,8 @@ std::vector<score::InterfaceBase*> score_plugin_threedim::factories(
          Gfx::ScenePreprocessor::ProcessExecutorComponentFactory,
          Gfx::SceneFilter::ProcessExecutorComponentFactory,
          Gfx::FlattenedSceneFilter::ProcessExecutorComponentFactory,
-         Gfx::MergeGeometries::ProcessExecutorComponentFactory>>(ctx, key);
+         Gfx::MergeGeometries::ProcessExecutorComponentFactory,
+         Gfx::SceneEditor::ProcessExecutorComponentFactory>>(ctx, key);
   fx.insert(
       fx.end(),
       std::make_move_iterator(add.begin()),
