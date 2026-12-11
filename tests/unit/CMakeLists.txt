@@ -1872,6 +1872,8 @@ if(TARGET score_plugin_gfx)
     SOURCES ShaderCreditsTest.cpp
     APP
     PLUGINS score_plugin_gfx)
+  score_add_test(test_unit_shadertoy_review
+    SOURCES ShadertoyReviewTest.cpp APP PLUGINS score_plugin_gfx)
 endif()
 
 # Which window or screen a capture device opens from its stored id and title.
