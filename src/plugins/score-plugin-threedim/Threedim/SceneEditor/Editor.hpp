@@ -47,6 +47,7 @@ private:
   void refreshTree();
   void refreshProperties();
   void addNode(NodeKind kind);
+  void addAssets(const QStringList& files, QVector3D at);
   QWidget* makeProperties();
   QPushButton* colorButton(std::function<QVector3D(const SceneNode&)> get,
                            std::function<void(SceneNode&, QVector3D)> set);
@@ -61,7 +62,10 @@ private:
 
   Viewport* m_view{};
   QTreeWidget* m_tree{};
-  QToolButton* m_modeButtons[3]{};
+  QToolButton* m_modeButtons[4]{};
+  QToolButton* m_axesButton{};
+  //! What the tree was last built from: it is rebuilt only when this changes.
+  QString m_treeSignature;
 
   QWidget* m_properties{};
   QLineEdit* m_name{};
@@ -90,6 +94,8 @@ private:
   QDoubleSpinBox* m_near{};
   QDoubleSpinBox* m_far{};
   QCheckBox* m_active{};
+  // Asset
+  QLineEdit* m_assetPath{};
   std::vector<std::pair<QPushButton*, std::function<QVector3D(const SceneNode&)>>> m_colorButtons;
 };
 }
