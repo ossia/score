@@ -1400,10 +1400,6 @@ bool NodeItem::sceneEvent(QEvent* event)
 
 void NodeItem::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
 {
-  // A control inside the node answers a right click itself, with its value
-  // editor when the button is released, which a menu opened here would take
-  // the mouse from. The frame, the title and the content's background open
-  // the view's menu.
   if(auto s = scene(); s && m_fx)
   {
     QTransform t;
@@ -1415,7 +1411,6 @@ void NodeItem::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     {
       if(item == this || item == m_fx)
         break;
-      // Layouts and labels take no right click: what is under them counts
       if(m_fx->isAncestorOf(item) && (item->acceptedMouseButtons() & Qt::RightButton))
       {
         event->accept();
@@ -1424,8 +1419,6 @@ void NodeItem::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
     }
   }
 
-  // The frame and title have no menu of their own: the view the node is in
-  // gives its menu, which acts on the selected nodes, this one among them.
   if(!m_model.selection.get())
     score::SelectionDispatcher{m_context.selectionStack}.select(m_model);
 
@@ -1433,12 +1426,15 @@ void NodeItem::contextMenuEvent(QGraphicsSceneContextMenuEvent* event)
   // select itself in turn.
   if(auto s = scene())
   {
+    QPointer<NodeItem> self{this};
     for(auto parent = parentItem(); parent; parent = parent->parentItem())
     {
+      QPointer<QGraphicsObject> guard{parent->toGraphicsObject()};
+      const bool tracked = guard;
       event->setPos(parent->mapFromScene(event->scenePos()));
       event->accept();
       s->sendEvent(parent, event);
-      if(event->isAccepted())
+      if(event->isAccepted() || !self || (tracked && !guard))
         return;
     }
   }

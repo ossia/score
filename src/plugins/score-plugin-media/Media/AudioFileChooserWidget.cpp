@@ -95,6 +95,10 @@ void QGraphicsWaveformButton::dropEvent(QGraphicsSceneDragDropEvent* event)
       dropped(url);
     }
   }
+  else
+  {
+    dropUnhandled(m);
+  }
 
   update();
   event->accept();

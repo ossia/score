@@ -132,8 +132,9 @@ public:
     {
       // A snippet: its processes in between the two ends.
       const QString path = mime.urls().first().toLocalFile();
-      QMetaObject::invokeMethod(this, [path, this]() {
-        Scenario::insertSnippetInCable(this->m_context, cable, path);
+      QMetaObject::invokeMethod(this, [path, target = QPointer{&item}, this]() {
+        if(target)
+          Scenario::insertSnippetInCable(this->m_context, cable, path);
       }, Qt::QueuedConnection);
     }
     else if(mime.hasFormat(score::mime::layerdata()))
@@ -143,23 +144,27 @@ public:
       // after
       auto json = std::make_shared<rapidjson::Document>(
           readJson(mime.data(score::mime::layerdata())));
-      QMetaObject::invokeMethod(this, [json, this]() { insertCopy(*json); },
-          Qt::QueuedConnection);
+      QMetaObject::invokeMethod(this, [json, target = QPointer{&item}, this]() {
+        if(target)
+          insertCopy(*json);
+      }, Qt::QueuedConnection);
     }
     else if(mime.hasFormat(score::mime::processpreset()))
     {
       const auto presetData = mime.data(score::mime::processpreset());
 
-      QMetaObject::invokeMethod(this, [pos, presetData, this]() {
-        createPreset(pos, presetData);
+      QMetaObject::invokeMethod(this, [pos, presetData, target = QPointer{&item}, this]() {
+        if(target)
+          createPreset(pos, presetData);
       }, Qt::QueuedConnection);
     }
     else if(auto res = handlers.getDrop(mime, m_context); !res.empty())
     {
       if(res.size() >= 1)
       {
-        QMetaObject::invokeMethod(this, [pos, proc = res.front(), this]() {
-          createProcess(pos, proc);
+        QMetaObject::invokeMethod(this, [pos, proc = res.front(), target = QPointer{&item}, this]() {
+          if(target)
+            createProcess(pos, proc);
         }, Qt::QueuedConnection);
       }
     }
@@ -173,8 +178,9 @@ public:
       if(base_port)
       {
         auto& new_port = base_port->port();
-        QMetaObject::invokeMethod(this, [&new_port, this]() {
-          Dataflow::replaceCable(this->m_context, cable, new_port);
+        QMetaObject::invokeMethod(this, [&new_port, target = QPointer{&item}, this]() {
+          if(target)
+            Dataflow::replaceCable(this->m_context, cable, new_port);
         }, Qt::QueuedConnection);
       }
     }

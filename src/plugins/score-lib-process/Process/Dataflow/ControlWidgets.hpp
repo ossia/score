@@ -7,6 +7,7 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/TimeSignature.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/Drop/FileChooserDrop.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 #include <Process/Script/ScriptEditor.hpp>
@@ -1291,7 +1292,7 @@ struct FileChooser
   static auto make_widget(
       T& inlet, const score::DocumentContext& ctx, QWidget* parent, QObject* context)
   {
-    auto sl = new QLineEdit{parent};
+    auto sl = Process::makeFileChooserEdit(inlet, ctx, parent);
     auto act = new QAction{sl};
 
     score::setHelp(act, QObject::tr("Opening a File"));
@@ -1374,7 +1375,10 @@ struct FileChooser
     QObject::connect(&inlet, &Control_T::valueChanged, bt, set);
 
     QObject::connect(
-        bt, &score::QGraphicsTextButton::dropUnhandled, &inlet, [=](const QMimeData* m) {
+        bt, &score::QGraphicsTextButton::dropUnhandled, &inlet,
+        [=, &ctx, filter = Process::FileChooserDrop{inlet.filters()}](const QMimeData* m) {
+      if(filter.drop(*m, *bt, ctx, [bt](QString path) { bt->dropped(std::move(path)); }))
+        return;
       auto d = m->data(score::mime::processdata());
       if(!d.isEmpty())
       {

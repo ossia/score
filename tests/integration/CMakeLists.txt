@@ -1929,6 +1929,12 @@ if(TARGET score_plugin_fx)
     PLUGINS score_plugin_fx score_plugin_scenario score_lib_process score_plugin_dataflow)
 endif()
 
+if(TARGET score_plugin_gfx)
+  score_add_test(test_integration_deferred_file_drop
+    SOURCES DeferredFileDropTest.cpp GUI
+    PLUGINS score_plugin_gfx score_plugin_scenario score_lib_process)
+endif()
+
 # Dragging the start of an interval moves it whole, or resizes it with Shift
 # held: the modifiers held decide, whichever widget got their key events.
 score_add_test(test_integration_scenario_lock_modifier

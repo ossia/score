@@ -5,6 +5,7 @@
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
 
+#include <Process/Drop/DeferredFileDrop.hpp>
 #include <Process/Preset.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
@@ -25,8 +26,8 @@ class DropProcessOnStateHelper
 public:
   DropProcessOnStateHelper(
       const StateModel& sourceState, const Scenario::ProcessModel& scenar,
-      const score::DocumentContext& ctx, TimeVal maxdur)
-      : m_sequence{bool(qApp->keyboardModifiers() & Qt::ShiftModifier)}
+      const score::DocumentContext& ctx, TimeVal maxdur, bool sequence)
+      : m_sequence{sequence}
       , m_scenar{scenar}
       , m_macro{new Command::AddProcessInNewBoxMacro, ctx}
   {
@@ -129,9 +130,9 @@ droppedPreset(const QMimeData& mime, const Process::ProcessFactoryList& factorie
   return {};
 }
 
-bool DropProcessOnState::drop(
+static bool dropOnState(
     const StateModel& st, const ProcessModel& scenar, const QMimeData& mime,
-    const score::DocumentContext& ctx)
+    const score::DocumentContext& ctx, bool shift)
 {
   const auto& handlers = ctx.app.interfaces<Process::ProcessDropHandlerList>();
   const auto& factories = ctx.app.interfaces<Process::ProcessFactoryList>();
@@ -139,7 +140,7 @@ bool DropProcessOnState::drop(
   if(auto preset = droppedPreset(mime, factories))
   {
     const auto t = TimeVal::fromMsecs(5000);
-    DropProcessOnStateHelper dropper(st, scenar, ctx, t);
+    DropProcessOnStateHelper dropper(st, scenar, ctx, t, shift);
     dropper.addProcess(
         [&](Scenario::Command::Macro& m, const IntervalModel& itv) {
       return m.loadProcessFromPreset(itv, *preset);
@@ -155,7 +156,7 @@ bool DropProcessOnState::drop(
     bool in_state = true;
     if(res.size() != 1)
       in_state = false;
-    if(!(qApp->keyboardModifiers() & Qt::ShiftModifier))
+    if(!shift)
       in_state = false;
     auto proc_factory = factories.get(res[0].creation.key);
     if(!(proc_factory->flags() & Process::ProcessFlags::SupportsState))
@@ -178,7 +179,7 @@ bool DropProcessOnState::drop(
     {
       auto t = handlers.getMaxDuration(res).value_or(TimeVal::fromMsecs(10000.));
 
-      DropProcessOnStateHelper dropper(st, scenar, ctx, t);
+      DropProcessOnStateHelper dropper(st, scenar, ctx, t, shift);
 
       score::Dispatcher_T disp{dropper.macro()};
       for(const auto& proc : res)
@@ -209,6 +210,23 @@ bool DropProcessOnState::drop(
     return true;
   }
   return true;
+}
+
+bool DropProcessOnState::drop(
+    const StateModel& st, const ProcessModel& scenar, const QMimeData& mime,
+    const score::DocumentContext& ctx)
+{
+  const bool shift = qApp->keyboardModifiers().testFlag(Qt::ShiftModifier);
+  if(const auto suffix = Process::deferredFileDropSuffix(mime); !suffix.isEmpty())
+  {
+    if(!IntervalDropHandlerList::acceptsFile(ctx, suffix))
+      return false;
+    return Process::commitDeferredFileDrop(
+        mime, st, ctx, [&st, &scenar, shift](const QMimeData& local) {
+      dropOnState(st, scenar, local, score::IDocument::documentContext(st), shift);
+    });
+  }
+  return dropOnState(st, scenar, mime, ctx, shift);
 }
 
 }
