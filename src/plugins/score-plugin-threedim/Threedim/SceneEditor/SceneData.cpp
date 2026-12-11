@@ -114,38 +114,72 @@ void SceneData::remove(int32_t id)
   });
 }
 
+std::vector<SceneNode> SceneData::subtree(int32_t id) const
+{
+  std::vector<SceneNode> res;
+  const auto* root = find(id);
+  if(!root)
+    return res;
+  // In list order, parents before their children.
+  std::vector<int32_t> ids{id};
+  for(std::size_t i = 0; i < ids.size(); i++)
+    for(auto& n : nodes)
+      if(n.parent == ids[i] && std::find(ids.begin(), ids.end(), n.id) == ids.end())
+        ids.push_back(n.id);
+  for(int32_t i : ids)
+    res.push_back(*find(i));
+  return res;
+}
+
+int32_t SceneData::paste(const std::vector<SceneNode>& copied, int32_t parent)
+{
+  if(copied.empty())
+    return -1;
+  std::vector<std::pair<int32_t, int32_t>> map;
+  std::vector<SceneNode> fresh;
+  for(const SceneNode& src : copied)
+  {
+    SceneNode c = src;
+    c.id = nextId++;
+    map.emplace_back(src.id, c.id);
+    // The scene keeps the active camera it has.
+    c.activeCamera = false;
+    fresh.push_back(c);
+  }
+  for(std::size_t k = 1; k < fresh.size(); k++)
+  {
+    // Children follow their new parent; what pointed outside the copy goes
+    // under its root.
+    int32_t to = fresh.front().id;
+    for(auto& [o, nw] : map)
+      if(fresh[k].parent == o)
+        to = nw;
+    fresh[k].parent = to;
+  }
+  auto& root = fresh.front();
+  root.parent = find(parent) ? parent : -1;
+  const QString base = root.name;
+  for(int k = 2; k < 10000; k++)
+  {
+    const bool taken = std::any_of(
+        nodes.begin(), nodes.end(), [&](const SceneNode& o) { return o.name == root.name; });
+    if(!taken)
+      break;
+    root.name = QStringLiteral("%1 %2").arg(base).arg(k);
+  }
+  const int32_t res = root.id;
+  nodes.insert(nodes.end(), fresh.begin(), fresh.end());
+  return res;
+}
+
 int32_t SceneData::duplicate(int32_t id)
 {
   const auto* src = find(id);
   if(!src)
     return -1;
-  // Subtree in list order, with the mapping old id -> new id.
-  std::vector<int32_t> sub{id};
-  for(std::size_t i = 0; i < sub.size(); i++)
-    for(auto& n : nodes)
-      if(n.parent == sub[i] && std::find(sub.begin(), sub.end(), n.id) == sub.end())
-        sub.push_back(n.id);
-  std::vector<std::pair<int32_t, int32_t>> map;
-  std::vector<SceneNode> copies;
-  for(int32_t old : sub)
-  {
-    SceneNode c = *find(old);
-    c.id = nextId++;
-    map.emplace_back(old, c.id);
-    c.activeCamera = false;
-    copies.push_back(c);
-  }
-  for(auto& c : copies)
-    for(auto& [o, nw] : map)
-      if(c.parent == o && c.id != map.front().second)
-      {
-        c.parent = nw;
-        break;
-      }
-  copies.front().name += QStringLiteral(" copy");
-  copies.front().position += QVector3D{0.5f, 0.f, 0.5f};
-  const int32_t res = copies.front().id;
-  nodes.insert(nodes.end(), copies.begin(), copies.end());
+  const int32_t res = paste(subtree(id), src->parent);
+  if(auto* n = find(res))
+    n->position += QVector3D{0.5f, 0.f, 0.5f};
   return res;
 }
 

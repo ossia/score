@@ -121,6 +121,11 @@ struct SceneData
   int32_t add(NodeKind kind, int32_t parent = -1);
   //! Removes a node and everything under it.
   void remove(int32_t id);
+  //! A node and everything under it, the node first: what copy keeps.
+  std::vector<SceneNode> subtree(int32_t id) const;
+  //! Adds a copied subtree (its first node is its root) under a parent, with
+  //! new ids and a free name; returns the id of the new root, or -1.
+  int32_t paste(const std::vector<SceneNode>& nodes, int32_t parent = -1);
   //! Copies a node and everything under it next to the original; returns the
   //! id of the copy, or -1.
   int32_t duplicate(int32_t id);

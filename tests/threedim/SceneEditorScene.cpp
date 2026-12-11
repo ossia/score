@@ -715,6 +715,125 @@ TEST_CASE("Scene Editor view: Escape gives a drag up; a click selects, a drag or
   }
 }
 
+TEST_CASE("Scene Editor data: copy and paste of a subtree", "[scene_editor]")
+{
+  SceneData s;
+  const int group = s.add(NodeKind::Empty);
+  const int child = s.add(NodeKind::Camera, group);
+  s.find(child)->activeCamera = true;
+  const int leaf = s.add(NodeKind::Light, child);
+  const int other = s.add(NodeKind::Cube);
+
+  const auto copied = s.subtree(group);
+  REQUIRE(copied.size() == 3);
+  REQUIRE(copied[0].id == group);
+
+  // Into another scene: ids are new, the shape of the tree is kept.
+  SceneData t;
+  const int cube = t.add(NodeKind::Cube);
+  const int root = t.paste(copied, -1);
+  REQUIRE(root >= 0);
+  REQUIRE(root != cube);
+  REQUIRE(t.nodes.size() == 4);
+  const auto under = t.childrenOf(root);
+  REQUIRE(under.size() == 1);
+  REQUIRE(t.find(under[0])->kind == NodeKind::Camera);
+  REQUIRE_FALSE(t.find(under[0])->activeCamera);
+  REQUIRE(t.childrenOf(under[0]).size() == 1);
+
+  // Twice in the same scene: two names, under the parent asked for.
+  const int again = s.paste(copied, other);
+  REQUIRE(s.find(again)->parent == other);
+  REQUIRE(s.find(again)->name != s.find(group)->name);
+  REQUIRE(s.find(child)->activeCamera);
+  (void)leaf;
+}
+
+TEST_CASE("Scene Editor view: keys", "[scene_editor]")
+{
+  ensureApp();
+  SceneData s = oneCube(true);
+  const int cube = s.nodes.back().id;
+  const int cam = s.add(NodeKind::Camera);
+  s.find(cam)->position = {3.f, 2.f, 5.f};
+  s.find(cam)->rotation = {-10.f, 30.f, 0.f};
+  s.find(cam)->fov = 40.f;
+  s.setActiveCamera(cam);
+  Rig rig{s, cube, GizmoMode::Move};
+  auto press = [&](int key, Qt::KeyboardModifiers m = {}) {
+    QKeyEvent ev{QEvent::KeyPress, key, m};
+    QCoreApplication::sendEvent(&rig.vp, &ev);
+  };
+  auto world = [&] { return rig.scene.worldMatrix(cube).column(3).toVector3D(); };
+
+  // Arrows: steps of the world, though the parent is turned and twice as big.
+  const QVector3D start = world();
+  press(Qt::Key_Right);
+  requireNear(world(), start + QVector3D{0.1f, 0.f, 0.f}, 1e-4f);
+  press(Qt::Key_Up, Qt::ShiftModifier);
+  requireNear(world(), start + QVector3D{0.1f, 0.f, -1.f}, 1e-4f);
+  press(Qt::Key_PageUp, Qt::ControlModifier);
+  requireNear(world(), start + QVector3D{0.1f, 0.01f, -1.f}, 1e-4f);
+  REQUIRE(rig.finished == 3);
+
+  // Gizmo, axes, visibility.
+  press(Qt::Key_E);
+  REQUIRE(rig.vp.mode() == GizmoMode::Rotate);
+  press(Qt::Key_R);
+  REQUIRE(rig.vp.mode() == GizmoMode::Scale);
+  press(Qt::Key_T);
+  REQUIRE(rig.vp.mode() == GizmoMode::Universal);
+  press(Qt::Key_X);
+  REQUIRE(rig.vp.localAxes());
+  press(Qt::Key_H);
+  REQUIRE_FALSE(rig.scene.find(cube)->visible);
+  press(Qt::Key_H);
+  REQUIRE(rig.scene.find(cube)->visible);
+
+  // Views.
+  press(Qt::Key_7);
+  REQUIRE(rig.vp.camera().pitch == Approx(89.f));
+  press(Qt::Key_3);
+  REQUIRE(rig.vp.camera().yaw == Approx(90.f));
+  REQUIRE(rig.vp.camera().pitch == Approx(0.f));
+  press(Qt::Key_1, Qt::ControlModifier);
+  REQUIRE(rig.vp.camera().yaw == Approx(180.f));
+  // Through the active camera: its place, its direction, its angle.
+  press(Qt::Key_0);
+  requireNear(rig.vp.camera().eye(), {3.f, 2.f, 5.f}, 1e-3f);
+  const QVector3D forward = s.find(cam)->orientation().rotatedVector({0.f, 0.f, -1.f});
+  requireNear(
+      (rig.vp.camera().target - rig.vp.camera().eye()).normalized(), forward, 1e-3f);
+  REQUIRE(rig.vp.camera().fov == Approx(40.f));
+  const float d = rig.vp.camera().distance;
+  press(Qt::Key_Plus);
+  REQUIRE(rig.vp.camera().distance < d);
+
+  // Tab goes through the nodes and wraps; Escape selects nothing.
+  rig.selectedByClick = -2;
+  press(Qt::Key_Tab);
+  REQUIRE(rig.selectedByClick == cam);
+  press(Qt::Key_Tab);
+  REQUIRE(rig.selectedByClick == rig.scene.nodes.front().id);
+  press(Qt::Key_Backtab);
+  REQUIRE(rig.selectedByClick == cam);
+  press(Qt::Key_Escape);
+  REQUIRE(rig.selectedByClick == -1);
+  REQUIRE(rig.vp.selected() == -1);
+  // With nothing selected the arrows do nothing.
+  const int edits = rig.edits;
+  press(Qt::Key_Left);
+  REQUIRE(rig.edits == edits);
+
+  // A letter with Ctrl is not the view's: the editor's shortcuts get it.
+  QKeyEvent ctrlD{QEvent::KeyPress, Qt::Key_D, Qt::ControlModifier};
+  REQUIRE_FALSE(rig.vp.handleKey(&ctrlD));
+  QKeyEvent ctrlR{QEvent::KeyPress, Qt::Key_R, Qt::ControlModifier};
+  REQUIRE_FALSE(rig.vp.handleKey(&ctrlR));
+  REQUIRE(rig.vp.mode() == GizmoMode::Universal);
+  REQUIRE_FALSE(Viewport::shortcutHelp().isEmpty());
+}
+
 // ---------------------------------------------------------------------------
 // Asset nodes, with a parser of our own in place of the Asset Loader's.
 namespace
