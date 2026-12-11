@@ -8,6 +8,7 @@
 
 #include <score/document/DocumentContext.hpp>
 
+#include <Threedim/SceneEditor/AssetCache.hpp>
 #include <Threedim/SceneEditor/Node.hpp>
 #include <Threedim/SceneEditor/Process.hpp>
 
@@ -42,6 +43,10 @@ ProcessExecutorComponent::ProcessExecutorComponent(
   // The scene as it is now, then every edit while the score plays.
   publish(element);
   connect(&element, &Model::sceneChanged, this, [this, &element] { publish(element); });
+  // An asset that finishes loading while the score plays joins the scene.
+  connect(&AssetCache::instance(), &AssetCache::changed, this, [this, &element] {
+    publish(element);
+  });
 
   auto n = ossia::make_node<scene_editor_exec_node>(
       *ctx.execState, ctx.doc.plugin<DocumentPlugin>().exec);

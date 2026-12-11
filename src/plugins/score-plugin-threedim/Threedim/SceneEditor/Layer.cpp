@@ -1,5 +1,6 @@
 #include "Layer.hpp"
 
+#include <Threedim/SceneEditor/AssetCache.hpp>
 #include <Threedim/SceneEditor/Editor.hpp>
 
 #include <QPainter>
@@ -34,6 +35,9 @@ Presenter::Presenter(
     , m_view{view}
 {
   connect(&model, &Model::sceneChanged, this, [this] { m_view->sceneChanged(); });
+  connect(&AssetCache::instance(), &AssetCache::changed, this, [this] {
+    m_view->sceneChanged();
+  });
 }
 
 Presenter::~Presenter() = default;

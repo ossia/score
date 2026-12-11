@@ -6,6 +6,9 @@
 
 #include <score/application/ApplicationComponents.hpp>
 
+#include <Threedim/AssetLoader.hpp>
+#include <Threedim/SceneEditor/AssetCache.hpp>
+
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -28,8 +31,25 @@ Model::Model(const TimeVal& duration, const Id<Process::ProcessModel>& id, QObje
 
 Model::~Model() = default;
 
+namespace
+{
+std::shared_ptr<const ossia::scene_state>
+parseWithAssetLoader(std::string_view bytes, std::string_view filename)
+{
+  bool dispatched = false;
+  return Threedim::parseAssetFile(
+      halp::text_file_view{.bytes = bytes, .filename = filename}, dispatched);
+}
+}
+
 void Model::init()
 {
+  // Asset nodes read the files the Asset Loader reads, with its parsers.
+  AssetCache::setParser(&parseWithAssetLoader);
+  // The files of a loaded score: on their way before anything asks.
+  for(const auto& n : m_scene.nodes)
+    if(n.kind == NodeKind::Asset)
+      AssetCache::instance().get(n.assetPath);
   if(m_outlets.empty())
     m_outlets.push_back(new GeometryOutlet{"Scene", Id<Process::Port>(0), this});
 }
@@ -58,7 +78,7 @@ void DataStreamReader::read(const Gfx::SceneEditor::SceneNode& n)
            << n.rotation << n.scale << n.color << n.metallic << n.roughness << n.emissive
            << n.emissiveStrength << (int32_t)n.light << n.lightColor << n.intensity
            << n.range << n.innerCone << n.outerCone << n.castShadow << n.fov
-           << n.nearPlane << n.farPlane << n.activeCamera;
+           << n.nearPlane << n.farPlane << n.activeCamera << n.assetPath;
 }
 
 template <>
@@ -69,7 +89,7 @@ void DataStreamWriter::write(Gfx::SceneEditor::SceneNode& n)
       >> n.scale >> n.color >> n.metallic >> n.roughness >> n.emissive
       >> n.emissiveStrength >> light >> n.lightColor >> n.intensity >> n.range
       >> n.innerCone >> n.outerCone >> n.castShadow >> n.fov >> n.nearPlane
-      >> n.farPlane >> n.activeCamera;
+      >> n.farPlane >> n.activeCamera >> n.assetPath;
   n.kind = (Gfx::SceneEditor::NodeKind)kind;
   n.light = (Gfx::SceneEditor::LightKind)light;
 }
@@ -163,6 +183,10 @@ QJsonObject sceneToJson(const Gfx::SceneEditor::SceneData& s)
       o["Far"] = n.farPlane;
       o["Active"] = n.activeCamera;
     }
+    else if(n.kind == Gfx::SceneEditor::NodeKind::Asset)
+    {
+      o["Asset"] = n.assetPath;
+    }
     nodes.push_back(o);
   }
   QJsonObject root;
@@ -183,7 +207,7 @@ Gfx::SceneEditor::SceneData sceneFromJson(const QJsonObject& root)
     n.id = o["Id"].toInt();
     n.parent = o["Parent"].toInt(-1);
     n.name = o["Name"].toString();
-    n.kind = (NodeKind)std::clamp(o["Kind"].toInt(), 0, (int)NodeKind::Camera);
+    n.kind = (NodeKind)std::clamp(o["Kind"].toInt(), 0, (int)NodeKind::Asset);
     n.visible = o["Visible"].toBool(true);
     n.position = vec3(o["Position"], n.position);
     n.rotation = vec3(o["Rotation"], n.rotation);
@@ -204,6 +228,7 @@ Gfx::SceneEditor::SceneData sceneFromJson(const QJsonObject& root)
     n.nearPlane = (float)o["Near"].toDouble(n.nearPlane);
     n.farPlane = (float)o["Far"].toDouble(n.farPlane);
     n.activeCamera = o["Active"].toBool(false);
+    n.assetPath = o["Asset"].toString();
     // Ids are what parents and the GPU caches refer to: no duplicates.
     if(n.id <= 0 || s.find(n.id))
       continue;

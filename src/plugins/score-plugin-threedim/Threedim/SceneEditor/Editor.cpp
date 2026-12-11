@@ -2,6 +2,7 @@
 
 #include <score/document/DocumentContext.hpp>
 
+#include <Threedim/SceneEditor/AssetCache.hpp>
 #include <Threedim/SceneEditor/Commands.hpp>
 #include <Threedim/SceneEditor/Process.hpp>
 
@@ -9,6 +10,8 @@
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -17,6 +20,7 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QToolButton>
@@ -50,15 +54,28 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
       menu->addSeparator();
     menu->addAction(kindName(k), this, [this, k] { addNode(k); });
   }
+  menu->addSeparator();
+  menu->addAction(tr("Asset file..."), this, [this] {
+    const QStringList files = QFileDialog::getOpenFileNames(
+        this, tr("Add assets"), {},
+        tr("3D files (*.obj *.gltf *.glb *.fbx *.ply *.stl *.off *.usd *.usda *.usdc "
+           "*.usdz *.vdb *.nvdb *.splat *.spz);;All files (*)"));
+    if(!files.isEmpty())
+      addAssets(files, m_view->groundPoint(m_view->rect().center()));
+  });
   add->setMenu(menu);
   bar->addWidget(add);
   bar->addSpacing(12);
 
-  const char* modeNames[3] = {"Move", "Rotate", "Scale"};
-  for(int i = 0; i < 3; i++)
+  const char* modeNames[4] = {"All", "Move", "Rotate", "Scale"};
+  const char* modeTips[4]
+      = {"Move, rotate and scale handles together (T)", "Move (W)", "Rotate (E)",
+         "Scale (R)"};
+  for(int i = 0; i < 4; i++)
   {
     auto b = new QToolButton;
     b->setText(tr(modeNames[i]));
+    b->setToolTip(tr(modeTips[i]));
     b->setCheckable(true);
     b->setAutoExclusive(true);
     b->setChecked(i == 0);
@@ -66,6 +83,15 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
     m_modeButtons[i] = b;
     bar->addWidget(b);
   }
+  m_axesButton = new QToolButton;
+  m_axesButton->setText(tr("Own axes"));
+  m_axesButton->setToolTip(
+      tr("Move and rotate along the node's own axes instead of the world's (X)"));
+  m_axesButton->setCheckable(true);
+  connect(m_axesButton, &QToolButton::toggled, this, [this](bool b) {
+    m_view->setLocalAxes(b);
+  });
+  bar->addWidget(m_axesButton);
   bar->addSpacing(12);
   auto frame = new QToolButton;
   frame->setText(tr("Frame"));
@@ -96,6 +122,14 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   connect(del, &QToolButton::clicked, this, doDelete);
   bar->addWidget(del);
   bar->addStretch(1);
+  bar->addWidget(new QLabel{tr("View angle")});
+  auto fov = new QDoubleSpinBox;
+  fov->setRange(10, 120);
+  fov->setDecimals(0);
+  fov->setSingleStep(5);
+  fov->setSuffix(QStringLiteral("°"));
+  fov->setToolTip(tr("Field of view of this editing view (not of the scene's cameras)"));
+  bar->addWidget(fov);
   lay->addLayout(bar);
 
   auto split = new QSplitter{Qt::Horizontal};
@@ -117,6 +151,25 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   m_view->onDeleteRequested = doDelete;
   m_view->onDuplicateRequested = doDuplicate;
   m_view->onModeChanged = [this](GizmoMode m) { m_modeButtons[int(m)]->setChecked(true); };
+  m_view->onLocalAxesChanged = [this](bool b) {
+    QSignalBlocker block{m_axesButton};
+    m_axesButton->setChecked(b);
+  };
+  m_view->onEditCancelled = [this] {
+    // Escape during a drag: the scene as it was, and nothing to undo.
+    if(m_pending)
+    {
+      m_pending = false;
+      m_dispatcher.rollback();
+    }
+  };
+  m_view->onFilesDropped = [this](const QStringList& files, QVector3D at) {
+    addAssets(files, at);
+  };
+  fov->setValue(m_view->camera().fov);
+  connect(fov, &QDoubleSpinBox::valueChanged, this, [this](double v) {
+    m_view->setViewFov(float(v));
+  });
   split->addWidget(m_view);
 
   auto scroll = new QScrollArea;
@@ -224,8 +277,70 @@ void Editor::addNode(NodeKind kind)
   select(id);
 }
 
+void Editor::addAssets(const QStringList& files, QVector3D at)
+{
+  if(files.isEmpty())
+    return;
+  SceneData s = m_model.scene();
+  int32_t last = -1;
+  QVector3D pos = at;
+  for(const QString& file : files)
+  {
+    last = s.add(NodeKind::Asset);
+    auto* n = s.find(last);
+    n->assetPath = file;
+    n->position = pos;
+    // The file's name, kept free among the nodes.
+    const QString base = QFileInfo{file}.completeBaseName();
+    if(!base.isEmpty())
+    {
+      QString name = base;
+      for(int k = 2; k < 10000; k++)
+      {
+        bool taken = false;
+        for(const auto& o : s.nodes)
+          taken = taken || (o.id != last && o.name == name);
+        if(!taken)
+          break;
+        name = QStringLiteral("%1 %2").arg(base).arg(k);
+      }
+      n->name = name;
+    }
+    // Several files: side by side rather than one in another.
+    pos += QVector3D{1.5f, 0.f, 0.f};
+    AssetCache::instance().get(file);
+  }
+  apply(s, false);
+  select(last);
+}
+
 void Editor::refreshTree()
 {
+  // Dragging a node changes numbers, not the tree: leave the tree alone then.
+  QString signature;
+  for(const auto& n : m_model.scene().nodes)
+    signature += QStringLiteral("%1|%2|%3|%4|%5;")
+                     .arg(n.id)
+                     .arg(n.parent)
+                     .arg(int(n.kind))
+                     .arg(int(n.visible))
+                     .arg(n.name);
+  if(signature == m_treeSignature && m_tree->topLevelItemCount() > 0)
+  {
+    QTreeWidgetItem* found{};
+    for(QTreeWidgetItemIterator it{m_tree}; *it; ++it)
+      if((*it)->data(0, Qt::UserRole).toInt() == m_selected)
+        found = *it;
+    if(found != m_tree->currentItem())
+    {
+      m_refreshing = true;
+      m_tree->setCurrentItem(found);
+      m_refreshing = false;
+    }
+    return;
+  }
+  m_treeSignature = signature;
+
   m_refreshing = true;
   m_tree->clear();
   const auto& scene = m_model.scene();
@@ -426,6 +541,38 @@ QWidget* Editor::makeProperties()
     f->addRow(fromView);
     m_kindPages->addWidget(page);
   }
+  {
+    auto page = new QWidget;
+    auto f = new QFormLayout{page};
+    f->setContentsMargins(0, 8, 0, 0);
+    m_assetPath = new QLineEdit;
+    connect(m_assetPath, &QLineEdit::editingFinished, this, [this] {
+      const QString path = m_assetPath->text().trimmed();
+      editSelected([&](SceneData&, SceneNode& n) { n.assetPath = path; });
+    });
+    f->addRow(tr("File"), m_assetPath);
+    auto browse = new QPushButton{tr("Choose...")};
+    connect(browse, &QPushButton::clicked, this, [this] {
+      const auto* n = m_model.scene().find(m_selected);
+      const QString file = QFileDialog::getOpenFileName(
+          this, tr("Asset file"), n ? QFileInfo{n->assetPath}.absolutePath() : QString{});
+      if(!file.isEmpty())
+        editSelected([&](SceneData&, SceneNode& node) { node.assetPath = file; });
+    });
+    auto reload = new QPushButton{tr("Read again")};
+    reload->setToolTip(tr("Load the file again after it changed on disk"));
+    connect(reload, &QPushButton::clicked, this, [this] {
+      if(const auto* n = m_model.scene().find(m_selected))
+        AssetCache::instance().reload(n->assetPath);
+    });
+    auto row = new QWidget;
+    auto h = new QHBoxLayout{row};
+    h->setContentsMargins(0, 0, 0, 0);
+    h->addWidget(browse);
+    h->addWidget(reload);
+    f->addRow(row);
+    m_kindPages->addWidget(page);
+  }
   form->addRow(m_kindPages);
   return m_properties;
 }
@@ -464,7 +611,13 @@ void Editor::refreshProperties()
       if(!m_scale[i]->hasFocus()) m_scale[i]->setValue(n->scale[i]);
     }
     m_kindPages->setCurrentIndex(
-        n->isPrimitive() ? 1 : n->kind == NodeKind::Light ? 2 : n->kind == NodeKind::Camera ? 3 : 0);
+        n->isPrimitive()                 ? 1
+        : n->kind == NodeKind::Light     ? 2
+        : n->kind == NodeKind::Camera    ? 3
+        : n->kind == NodeKind::Asset     ? 4
+                                         : 0);
+    if(!m_assetPath->hasFocus())
+      m_assetPath->setText(n->assetPath);
     auto setIf = [](QDoubleSpinBox* b, float v) { if(!b->hasFocus()) b->setValue(v); };
     setIf(m_metallic, n->metallic);
     setIf(m_roughness, n->roughness);

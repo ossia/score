@@ -1,5 +1,8 @@
 #include "SceneBuilder.hpp"
 
+#include <Threedim/SceneEditor/AssetCache.hpp>
+
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <string>
@@ -155,6 +158,53 @@ SceneBuilder::Shape SceneBuilder::makeShape(NodeKind kind)
   return s;
 }
 
+namespace
+{
+// The nodes of a file for one Asset node. The render graph counts a light or
+// a camera once however many nodes hold it, so each Asset node gets its own:
+// what leads to one is copied, everything else (the meshes) stays shared.
+ossia::scene_node_ptr ownLightsAndCameras(const ossia::scene_node_ptr& node)
+{
+  if(!node || !node->children)
+    return node;
+  std::vector<ossia::scene_payload> children = *node->children;
+  bool changed = false;
+  for(auto& payload : children)
+  {
+    if(auto* sub = ossia::get_if<ossia::scene_node_ptr>(&payload))
+    {
+      auto own = ownLightsAndCameras(*sub);
+      changed = changed || own != *sub;
+      *sub = std::move(own);
+    }
+    else if(auto* light = ossia::get_if<ossia::light_component_ptr>(&payload))
+    {
+      if(!*light)
+        continue;
+      auto own = std::make_shared<ossia::light_component>(**light);
+      own->stable_id = ossia::mint_stable_id();
+      *light = std::move(own);
+      changed = true;
+    }
+    else if(auto* camera = ossia::get_if<ossia::camera_component_ptr>(&payload))
+    {
+      if(!*camera)
+        continue;
+      auto own = std::make_shared<ossia::camera_component>(**camera);
+      own->stable_id = ossia::mint_stable_id();
+      *camera = std::move(own);
+      changed = true;
+    }
+  }
+  if(!changed)
+    return node;
+  auto res = std::make_shared<ossia::scene_node>(*node);
+  res->children
+      = std::make_shared<std::vector<ossia::scene_payload>>(std::move(children));
+  return res;
+}
+}
+
 SceneBuilder::SceneBuilder()
     : m_seed{ossia::mint_stable_id()}
 {
@@ -197,9 +247,7 @@ const SceneBuilder::ShapeBuffers& SceneBuilder::shape(NodeKind kind)
 }
 
 ossia::scene_node_ptr SceneBuilder::buildNode(
-    const SceneData& scene, const SceneNode& node,
-    std::vector<ossia::material_component_ptr>& materials,
-    ossia::scene_node_id& activeCamera)
+    const SceneData& scene, const SceneNode& node, Collected& collected)
 {
   auto& cache = m_nodes[node.id];
   if(cache.transformId == 0)
@@ -302,7 +350,7 @@ ossia::scene_node_ptr SceneBuilder::buildNode(
       cache.emissiveStrength = node.emissiveStrength;
     }
     children->push_back(ossia::mesh_component_ptr(cache.mesh));
-    materials.push_back(cache.material);
+    collected.materials.push_back(cache.material);
   }
   else if(node.kind == NodeKind::Light)
   {
@@ -339,13 +387,44 @@ ossia::scene_node_ptr SceneBuilder::buildNode(
     cc->dirty_index = m_version;
     children->push_back(ossia::camera_component_ptr(std::move(cc)));
     if(node.activeCamera && node.visible)
-      activeCamera = out->id;
+      collected.activeCamera = out->id;
+  }
+  else if(node.kind == NodeKind::Asset)
+  {
+    // The file's own nodes, as they are, under this node's transform.
+    const auto asset = AssetCache::instance().get(node.assetPath);
+    if(asset && asset->state)
+    {
+      const auto& st = *asset->state;
+      // Made once for a file: the lights keep their identity from one build
+      // to the next.
+      if(cache.assetState != asset->state)
+      {
+        cache.assetState = asset->state;
+        cache.assetRoots.clear();
+        if(st.roots)
+          for(const auto& r : *st.roots)
+            if(r)
+              cache.assetRoots.push_back(ownLightsAndCameras(r));
+      }
+      for(const auto& r : cache.assetRoots)
+        children->push_back(r);
+      auto append = [](auto& to, const auto& from) {
+        if(from)
+          for(const auto& x : *from)
+            if(std::find(to.begin(), to.end(), x) == to.end())
+              to.push_back(x);
+      };
+      append(collected.materials, st.materials);
+      append(collected.animations, st.animations);
+      append(collected.skeletons, st.skeletons);
+    }
   }
   cache.kind = node.kind;
 
   for(int32_t child : scene.childrenOf(node.id))
     if(const auto* c = scene.find(child))
-      children->push_back(buildNode(scene, *c, materials, activeCamera));
+      children->push_back(buildNode(scene, *c, collected));
 
   out->children = std::move(children);
   return out;
@@ -359,17 +438,23 @@ std::shared_ptr<const ossia::scene_state> SceneBuilder::build(const SceneData& s
 
   auto state = std::make_shared<ossia::scene_state>();
   auto roots = std::make_shared<std::vector<ossia::scene_node_ptr>>();
-  auto materials = std::make_shared<std::vector<ossia::material_component_ptr>>();
-  ossia::scene_node_id activeCamera{};
+  Collected collected;
   for(const auto& n : scene.nodes)
   {
     // Roots, and nodes whose parent does not exist (a damaged document).
     if(n.parent == -1 || !scene.find(n.parent))
-      roots->push_back(buildNode(scene, n, *materials, activeCamera));
+      roots->push_back(buildNode(scene, n, collected));
   }
   state->roots = std::move(roots);
-  state->materials = std::move(materials);
-  state->active_camera_id = activeCamera;
+  state->materials = std::make_shared<std::vector<ossia::material_component_ptr>>(
+      std::move(collected.materials));
+  if(!collected.animations.empty())
+    state->animations = std::make_shared<std::vector<ossia::animation_component_ptr>>(
+        std::move(collected.animations));
+  if(!collected.skeletons.empty())
+    state->skeletons = std::make_shared<std::vector<ossia::skeleton_component_ptr>>(
+        std::move(collected.skeletons));
+  state->active_camera_id = collected.activeCamera;
   state->version = m_version;
   state->dirty_index = m_version;
   return state;
