@@ -29,6 +29,9 @@ set(HDRS
     Library/Met/Collection.hpp
     Library/Objaverse/Catalog.hpp
     Library/Objaverse/Source.hpp
+    Library/Photos/Catalog.hpp
+    Library/Photos/Source.hpp
+    Library/Photos/Store.hpp
     Library/PortableMedia.hpp
     Library/Preview/LocalPreview.hpp
     Library/Preview/Scene.hpp
@@ -78,6 +81,9 @@ set(SRCS
     Library/Met/Collection.cpp
     Library/Objaverse/Catalog.cpp
     Library/Objaverse/Source.cpp
+    Library/Photos/Catalog.cpp
+    Library/Photos/Source.cpp
+    Library/Photos/Store.cpp
     Library/PortableMedia.cpp
     Library/Preview/LocalPreview.cpp
     Library/Preview/Scene.cpp

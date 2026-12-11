@@ -36,6 +36,15 @@ if(TARGET score_plugin_library)
       "${_discover_dir}/Library/Preview/Scene.cpp"
     STANDALONE LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Gui)
   target_include_directories(test_unit_toxsam_catalog PRIVATE "${_discover_dir}")
+  score_add_test(test_unit_photo_catalog
+    SOURCES PhotoCatalogTest.cpp "${_discover_dir}/Library/Photos/Catalog.cpp"
+      "${_discover_dir}/Library/Photos/Store.cpp" "${_discover_dir}/Library/Preview/TimeMedia.cpp"
+    STANDALONE LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Gui ${QT_PREFIX}::Network)
+  target_include_directories(test_unit_photo_catalog PRIVATE "${_discover_dir}")
+  if(TARGET avformat AND TARGET avcodec AND TARGET avutil AND TARGET swscale)
+    target_link_libraries(test_unit_photo_catalog PRIVATE avformat avcodec avutil swscale)
+    target_compile_definitions(test_unit_photo_catalog PRIVATE SCORE_DISCOVER_FFMPEG=1)
+  endif()
   score_add_test(test_unit_local_scene_preview
     SOURCES LocalScenePreviewTest.cpp "${_discover_dir}/Library/Preview/Scene.cpp"
     STANDALONE LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Gui)

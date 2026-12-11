@@ -10,6 +10,12 @@ if(TARGET score_plugin_library)
     target_link_libraries(test_integration_discover_sources PRIVATE score_plugin_scenario)
     target_compile_definitions(test_integration_discover_sources PRIVATE SCORE_TEST_DISCOVER_TIMELINE=1)
   endif()
+  score_add_test(test_integration_photo_browser
+    SOURCES PhotoBrowserTest.cpp GUI PLUGINS score_plugin_library
+    LIBS ${QT_PREFIX}::Network)
+  if(TARGET avformat AND TARGET avcodec AND TARGET avutil AND TARGET swscale)
+    target_compile_definitions(test_integration_photo_browser PRIVATE SCORE_TEST_PHOTO_VIDEO=1)
+  endif()
 endif()
 
 if(TARGET score_plugin_library AND TARGET score_plugin_fx AND TARGET score_plugin_scenario AND TARGET score_plugin_avnd)

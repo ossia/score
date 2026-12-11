@@ -9,6 +9,7 @@
 #include <Library/LibrarySettings.hpp>
 #include <Library/Objaverse/Source.hpp>
 #include <Library/Panel/LibraryPanelFactory.hpp>
+#include <Library/Photos/Source.hpp>
 #include <Library/ProcessWidget.hpp>
 #include <Library/ToxSam/Source.hpp>
 
@@ -39,7 +40,8 @@ std::vector<score::InterfaceBase*> score_plugin_library::guiFactories(
          Library::ProjectPanelFactory, Library::ProcessPanelFactory>,
       FW<Library::LibraryInterface, Library::LibraryDocumentLoader,
          Library::PresetLibraryHandler>,
-      FW<Library::ContentSource, Library::MetSource, Library::ToxSamSource, Library::ObjaverseSource>,
+      FW<Library::ContentSource, Library::MetSource, Library::UnsplashSource, Library::PexelsSource,
+         Library::ToxSamSource, Library::ObjaverseSource>,
       FW<Library::External::TabFactory, Library::External::UnsplashTabFactory,
          Library::External::PexelsTabFactory>,
       FW<score::SettingsDelegateFactory, Library::Settings::Factory,
