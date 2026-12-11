@@ -2,6 +2,7 @@
 #include <Threedim/SceneEditor/SceneData.hpp>
 
 #include <QLineF>
+#include <QStringList>
 #include <QWidget>
 
 #include <functional>
@@ -19,7 +20,7 @@ struct ViewCamera
   float distance{14.f};
   QVector3D target{0.f, 0.5f, 0.f};
   //! Vertical field of view, degrees.
-  float fov{45.f};
+  float fov{60.f};
 
   QVector3D eye() const noexcept;
   QMatrix4x4 view() const noexcept;
@@ -30,26 +31,62 @@ struct ViewCamera
 
 enum class GizmoMode
 {
+  //! Move, rotate and scale handles together.
+  Universal,
   Move,
   Rotate,
   Scale
 };
 
+//! The parts of a gizmo that can be grabbed.
+namespace Handle
+{
+enum : int
+{
+  None = -1,
+  //! Along one axis.
+  MoveX,
+  MoveY,
+  MoveZ,
+  //! In the plane whose normal is that axis.
+  PlaneX,
+  PlaneY,
+  PlaneZ,
+  //! In the plane of the screen.
+  MoveFree,
+  RotX,
+  RotY,
+  RotZ,
+  //! About the line of sight.
+  RotScreen,
+  ScaleX,
+  ScaleY,
+  ScaleZ,
+  ScaleUniform
+};
+}
+
 /**
  * Draws a SceneData as a wireframe with a QPainter: ground grid, world axes,
  * one figure per node (the edges of its shape, a glyph for a light, a frustum
- * for a camera), the selection, and the gizmo of the selected node. It also
- * answers what is under a point, from what it last painted. No widget in
- * here: the editor's view and the preview in the score both paint through it.
+ * for a camera, a thinned wireframe for an asset), the selection, and the
+ * gizmo of the selected node. It also answers what is under a point, from
+ * what it last painted. No widget in here: the editor's view and the preview
+ * in the score both paint through it.
  */
 class ViewportPainter
 {
 public:
   ViewCamera camera;
-  GizmoMode mode{GizmoMode::Move};
+  GizmoMode mode{GizmoMode::Universal};
+  //! Move and rotate along the node's own axes rather than the world's.
+  bool localAxes{false};
   int32_t selected{-1};
-  //! Axis of the gizmo under the mouse (0, 1, 2; 3: the uniform scale box), or -1.
-  int hoverAxis{-1};
+  //! Handle under the mouse, and handle being dragged (drawn alone).
+  int hover{Handle::None};
+  int active{Handle::None};
+  //! What a drag has done so far, written in a corner of the view.
+  QString readout;
   bool showGrid{true};
   bool showNames{true};
   bool showGizmo{true};
@@ -58,38 +95,62 @@ public:
 
   //! Node drawn nearest to this point of the last painting, or -1.
   int32_t pickNode(QPointF pos) const;
-  //! Gizmo axis at this point of the last painting, or -1.
+  //! Handle of the gizmo at this point of the last painting, or Handle::None.
   int pickGizmo(QPointF pos) const;
 
   //! Screen position of a world point; false behind the eye.
   bool project(QVector3D world, QPointF& out) const;
   //! The ray of the eye through a point of the view.
   void ray(QPointF pos, QVector3D& origin, QVector3D& direction) const;
+  //! Sets the view's matrices for a rectangle without painting.
+  void setViewRect(const QRectF& rect);
 
-  // The gizmo as last painted, for the drags.
+  // The gizmo: where it is and how big, computed by updateGizmo() (which
+  // paint() calls). Moving and turning use gizmoAxis: the world's axes, or
+  // the node's with localAxes. Scaling always uses the node's own.
   QVector3D gizmoOrigin;
   QVector3D gizmoAxis[3];
+  QVector3D scaleAxis[3];
+  //! Length of the arrows, in world units: a fixed part of the view.
   float gizmoLength{1.f};
+  bool updateGizmo(const SceneData& scene);
+
+  //! Whether the current mode shows this handle.
+  bool hasHandle(int handle) const noexcept;
+  //! Radius of the rotation rings, and place of the scale boxes on their axes.
+  float ringRadius() const noexcept;
+  float scaleHandleDistance() const noexcept;
+  //! A world point on a handle, where grabbing it makes sense.
+  QVector3D handlePoint(int handle) const;
+  //! The point of a rotation ring that is drawn nearest to a screen point.
+  QVector3D nearestRingPoint(int handle, QPointF pos) const;
+  //! The axis a rotation handle turns about.
+  QVector3D rotationAxis(int handle) const;
 
   //! Places the camera so that the whole scene (or one node) is in view.
   void frame(const SceneData& scene, int32_t node = -1);
 
 private:
-  void line(QPainter& p, QVector3D a, QVector3D b, int32_t node = -1, int axis = -1);
+  void line(
+      QPainter& p, QVector3D a, QVector3D b, int32_t node = -1, int handle = -1,
+      float bonus = 0.f);
   void polyline(
-      QPainter& p, const std::vector<QVector3D>& pts, bool closed, int32_t node = -1,
-      int axis = -1);
+      QPainter& p, const std::vector<QVector3D>& pts, bool closed, int32_t node = -1);
   void circle(
       QPainter& p, const QMatrix4x4& m, QVector3D centre, QVector3D u, QVector3D v,
-      float radius, int32_t node, int segments = 40, int axis = -1);
+      float radius, int32_t node, int segments = 40);
+  void ring(QPainter& p, int handle, QVector3D axis, float radius);
   void drawNode(QPainter& p, const SceneData& scene, const SceneNode& n);
-  void drawGizmo(QPainter& p, const SceneData& scene);
+  void drawGizmo(QPainter& p);
+  QColor handleColor(int handle) const;
 
   struct PickSegment
   {
     QLineF line;
     int32_t node;
-    int axis;
+    int handle;
+    //! Subtracted from the distance: small handles win over long lines.
+    float bonus;
   };
   std::vector<PickSegment> m_segments;
   QMatrix4x4 m_view, m_proj;
@@ -98,10 +159,13 @@ private:
 
 /**
  * The editing view of the Scene Editor: the wireframe, with the mouse.
- *  - click: select; drag a handle of the gizmo: move, rotate or scale;
- *  - middle button, or Alt + left: orbit; right button, or Shift + middle:
- *    pan; wheel: zoom;
- *  - W, E, R: move, rotate, scale; F: frame; Delete; Ctrl+D: duplicate.
+ *  - click: select; drag a handle of the gizmo: move, rotate or scale
+ *    (Ctrl: in steps; Escape: give up);
+ *  - left drag on nothing, middle button, or Alt + left: orbit; right
+ *    button, or Shift + middle: pan; wheel: zoom;
+ *  - T: all handles; W, E, R: move, rotate, scale; X: world / own axes;
+ *    F: frame; Delete; Ctrl+D: duplicate;
+ *  - files dropped on it become asset nodes.
  * It owns a copy of the scene and reports what the user did through the
  * callbacks; whoever owns it applies the edits (as undoable commands) and
  * gives the scene back with setScene().
@@ -117,16 +181,28 @@ public:
   int32_t selected() const noexcept { return m_painter.selected; }
   void setMode(GizmoMode m);
   GizmoMode mode() const noexcept { return m_painter.mode; }
+  void setLocalAxes(bool local);
+  bool localAxes() const noexcept { return m_painter.localAxes; }
+  void setViewFov(float degrees);
   void frame();
   const ViewCamera& camera() const noexcept { return m_painter.camera; }
+  ViewportPainter& painter() noexcept { return m_painter; }
+  //! Where the ray through a point of the view meets the ground (y = 0), or
+  //! the point the view orbits when it does not.
+  QVector3D groundPoint(QPointF pos) const;
 
   std::function<void(int32_t)> onSelected;
-  //! During a drag: the scene as it would be. Followed by onEditFinished.
+  //! During a drag: the scene as it would be. Followed by onEditFinished,
+  //! or by onEditCancelled when the drag is given up.
   std::function<void(const SceneData&)> onEdited;
   std::function<void()> onEditFinished;
+  std::function<void()> onEditCancelled;
   std::function<void()> onDeleteRequested;
   std::function<void()> onDuplicateRequested;
   std::function<void(GizmoMode)> onModeChanged;
+  std::function<void(bool)> onLocalAxesChanged;
+  //! Files dropped on the view, and where on the ground.
+  std::function<void(const QStringList&, QVector3D)> onFilesDropped;
 
   QSize sizeHint() const override { return {720, 520}; }
 
@@ -137,29 +213,46 @@ protected:
   void mouseReleaseEvent(QMouseEvent*) override;
   void wheelEvent(QWheelEvent*) override;
   void keyPressEvent(QKeyEvent*) override;
+  void dragEnterEvent(QDragEnterEvent*) override;
+  void dragMoveEvent(QDragMoveEvent*) override;
+  void dropEvent(QDropEvent*) override;
 
 private:
   enum class Drag
   {
     None,
+    //! Left button down on something that is not a handle: a click selects,
+    //! a drag orbits.
+    Undecided,
     Orbit,
     Pan,
     Gizmo
   };
-  float axisParameter(QPointF pos, int axis) const;
-  void dragGizmo(QPointF pos);
+  void beginGizmoDrag(int handle, QPointF pos);
+  void dragGizmo(QPointF pos, bool snap);
+  void endGizmoDrag(bool cancel);
 
   SceneData m_scene;
   ViewportPainter m_painter;
   Drag m_drag{Drag::None};
   QPointF m_last, m_pressPos;
-  // A gizmo drag: the node as it was, and where the drag started.
+
+  // A gizmo drag. Everything it measures against is taken once, when the
+  // button goes down: the gizmo follows the node, and measuring the mouse
+  // against a gizmo that moves under it makes the node jump.
   SceneNode m_startNode;
-  int m_dragAxis{-1};
+  int m_handle{Handle::None};
+  QVector3D m_origin, m_axis, m_planeNormal, m_startHit;
+  QVector3D m_frame[3];
+  QMatrix4x4 m_parentInverse;
+  QQuaternion m_parentRotation;
   float m_startParam{};
-  float m_startAngle{};
-  QVector3D m_dragAxisDir;
-  float m_dragLength{1.f};
+  float m_length{1.f};
+  //! Rotation by the mouse's travel along the ring's tangent, for a ring
+  //! seen from its edge: direction on the screen, and pixels per radian.
+  bool m_tangentRotation{false};
+  QPointF m_tangent;
+  float m_pixelsPerRadian{100.f};
   bool m_edited{false};
 };
 }

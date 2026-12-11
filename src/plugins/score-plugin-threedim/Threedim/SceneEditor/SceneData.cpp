@@ -68,6 +68,7 @@ QString kindName(NodeKind k)
     case NodeKind::Torus: return QStringLiteral("Torus");
     case NodeKind::Light: return QStringLiteral("Light");
     case NodeKind::Camera: return QStringLiteral("Camera");
+    case NodeKind::Asset: return QStringLiteral("Asset");
   }
   return QStringLiteral("Node");
 }

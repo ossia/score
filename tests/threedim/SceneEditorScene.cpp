@@ -3,11 +3,15 @@
 // it, and the wireframe view with its picking. No GPU.
 
 #include <Gfx/Graph/SceneGPUState.hpp>
+#include <Threedim/SceneEditor/AssetCache.hpp>
 #include <Threedim/SceneEditor/SceneBuilder.hpp>
 #include <Threedim/SceneEditor/SceneData.hpp>
 #include <Threedim/SceneEditor/Viewport.hpp>
 
-#include <QGuiApplication>
+#include <QApplication>
+#include <QElapsedTimer>
+#include <QMouseEvent>
+#include <QTemporaryDir>
 #include <QImage>
 #include <QPainter>
 
@@ -26,6 +30,18 @@ score::gfx::FlatScene flatten(const std::shared_ptr<const ossia::scene_state>& s
   score::gfx::FlatScene flat;
   score::gfx::flattenScene(spec, flat, 1.f);
   return flat;
+}
+
+// Text and widgets need an application; no window is shown.
+void ensureApp()
+{
+  if(QCoreApplication::instance())
+    return;
+  qputenv("QT_QPA_PLATFORM", "offscreen");
+  static int argc = 1;
+  static char name[] = "test_threedim_scene_editor";
+  static char* argv[] = {name, nullptr};
+  static QApplication app{argc, argv};
 }
 
 void requireNear(QVector3D a, QVector3D b, float eps = 1e-3f)
@@ -246,15 +262,7 @@ TEST_CASE("Scene Editor: moving a node re-uploads no mesh", "[scene_editor]")
 
 TEST_CASE("Scene Editor view: draws, picks nodes and gizmo axes", "[scene_editor]")
 {
-  // Text needs an application; no window is opened.
-  if(!QCoreApplication::instance())
-  {
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-    static int argc = 1;
-    static char name[] = "test_threedim_scene_editor";
-    static char* argv[] = {name, nullptr};
-    static QGuiApplication app{argc, argv};
-  }
+  ensureApp();
   SceneData s = SceneData::defaultScene();
   const int cube = s.nodes[0].id;
 
@@ -283,12 +291,27 @@ TEST_CASE("Scene Editor view: draws, picks nodes and gizmo axes", "[scene_editor
   REQUIRE(vp.pickNode(corner) == cube);
   REQUIRE(vp.pickNode({2., 2.}) == -1);
 
-  // The tip of each move arrow picks its axis.
-  for(int a = 0; a < 3; a++)
+  // Every handle of every gizmo is found where it is drawn.
+  for(auto mode : {GizmoMode::Move, GizmoMode::Rotate, GizmoMode::Scale, GizmoMode::Universal})
   {
-    QPointF tip;
-    REQUIRE(vp.project(vp.gizmoOrigin + 0.8f * vp.gizmoLength * vp.gizmoAxis[a], tip));
-    REQUIRE(vp.pickGizmo(tip) == a);
+    vp.mode = mode;
+    QPainter p{&img};
+    vp.paint(p, QRectF{0, 0, 640, 480}, s);
+    p.end();
+    for(int h = Handle::MoveX; h <= Handle::ScaleUniform; h++)
+    {
+      if(!vp.hasHandle(h))
+        continue;
+      INFO("mode " << int(mode) << " handle " << h);
+      QPointF at;
+      REQUIRE(vp.project(vp.handlePoint(h), at));
+      REQUIRE(vp.pickGizmo(at) == h);
+    }
+  }
+  vp.mode = GizmoMode::Move;
+  {
+    QPainter p{&img};
+    vp.paint(p, QRectF{0, 0, 640, 480}, s);
   }
 
   // The eye's ray through a projected point passes through that point.
@@ -313,14 +336,7 @@ TEST_CASE("Scene Editor view: picture", "[scene_editor][.picture]")
   const QByteArray out = qgetenv("SCENE_EDITOR_TEST_IMAGE");
   if(out.isEmpty())
     return;
-  if(!QCoreApplication::instance())
-  {
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-    static int argc = 1;
-    static char name[] = "test_threedim_scene_editor";
-    static char* argv[] = {name, nullptr};
-    static QGuiApplication app{argc, argv};
-  }
+  ensureApp();
   SceneData s;
   const int floor = s.add(NodeKind::Plane);
   s.find(floor)->scale = {8.f, 1.f, 8.f};
@@ -358,16 +374,25 @@ TEST_CASE("Scene Editor view: picture", "[scene_editor][.picture]")
   s.find(hidden)->position = {-3.f, 0.5f, -3.f};
   s.find(hidden)->visible = false;
 
-  QImage img{1920, 620, QImage::Format_ARGB32_Premultiplied};
+  QImage img{1920, 1240, QImage::Format_ARGB32_Premultiplied};
   img.fill(Qt::black);
   QPainter p{&img};
-  for(int m = 0; m < 3; m++)
+  {
+    ViewportPainter vp;
+    vp.selected = sel;
+    vp.frame(s, sel);
+    vp.camera.distance *= 2.2f;
+    vp.paint(p, QRectF{0, 620, 958, 620}, s);
+    vp.localAxes = true;
+    vp.paint(p, QRectF{960, 620, 958, 620}, s);
+  }
+  for(int m = 1; m < 4; m++)
   {
     ViewportPainter vp;
     vp.selected = sel;
     vp.mode = GizmoMode(m);
     vp.frame(s);
-    vp.paint(p, QRectF{640. * m, 0, 638, 620}, s);
+    vp.paint(p, QRectF{640. * (m - 1), 0, 638, 620}, s);
   }
   p.end();
   REQUIRE(img.save(QString::fromLocal8Bit(out)));
@@ -384,4 +409,523 @@ TEST_CASE("Scene Editor default scene: the camera looks at the cube", "[scene_ed
   REQUIRE(cam->activeCamera);
   const QVector3D forward = cam->orientation().rotatedVector({0.f, 0.f, -1.f});
   requireNear(forward, (QVector3D{0.f, 0.5f, 0.f} - cam->position).normalized());
+}
+
+// ---------------------------------------------------------------------------
+// The view driven with the mouse, the way the editor drives it: every edit
+// comes back through setScene() and a repaint, so the gizmo follows the node
+// while it is dragged.
+namespace
+{
+struct Rig
+{
+  Viewport vp;
+  SceneData scene;
+  int edits{}, finished{}, cancelled{};
+  int32_t selectedByClick{-2};
+
+  explicit Rig(const SceneData& s, int32_t selected, GizmoMode mode)
+      : scene{s}
+  {
+    vp.resize(800, 600);
+    vp.setScene(scene);
+    vp.setSelected(selected);
+    vp.setMode(mode);
+    vp.onEdited = [this](const SceneData& e) {
+      scene = e;
+      edits++;
+      vp.setScene(scene);
+      vp.grab();
+    };
+    vp.onEditFinished = [this] { finished++; };
+    vp.onEditCancelled = [this] { cancelled++; };
+    vp.onSelected = [this](int32_t id) { selectedByClick = id; };
+    vp.grab();
+  }
+
+  void mouse(QEvent::Type t, QPointF pos, Qt::MouseButton b, Qt::MouseButtons bs,
+             Qt::KeyboardModifiers m = {})
+  {
+    QMouseEvent ev{t, pos, vp.mapToGlobal(pos), b, bs, m};
+    QCoreApplication::sendEvent(&vp, &ev);
+  }
+  void press(QPointF p) { mouse(QEvent::MouseButtonPress, p, Qt::LeftButton, Qt::LeftButton); }
+  void move(QPointF p, Qt::KeyboardModifiers m = {})
+  {
+    mouse(QEvent::MouseMove, p, Qt::NoButton, Qt::LeftButton, m);
+  }
+  void release(QPointF p) { mouse(QEvent::MouseButtonRelease, p, Qt::LeftButton, Qt::NoButton); }
+  QPointF at(QVector3D world)
+  {
+    QPointF s;
+    REQUIRE(vp.painter().project(world, s));
+    return s;
+  }
+};
+
+SceneData oneCube(bool underGroup)
+{
+  SceneData s;
+  int parent = -1;
+  if(underGroup)
+  {
+    parent = s.add(NodeKind::Empty);
+    s.find(parent)->position = {-1.f, 0.f, 1.f};
+    s.find(parent)->rotation = {0.f, 40.f, 0.f};
+    s.find(parent)->scale = {2.f, 2.f, 2.f};
+  }
+  const int cube = s.add(NodeKind::Cube, parent);
+  s.find(cube)->position = {1.f, 0.5f, -1.f};
+  s.find(cube)->rotation = {0.f, 20.f, 0.f};
+  return s;
+}
+}
+
+TEST_CASE("Scene Editor gizmo: an axis drag follows the mouse, step after step", "[scene_editor]")
+{
+  ensureApp();
+  for(bool underGroup : {false, true})
+    for(int axis = 0; axis < 3; axis++)
+    {
+      INFO("under a group: " << underGroup << ", axis " << axis);
+      const SceneData s = oneCube(underGroup);
+      const int cube = s.nodes.back().id;
+      Rig rig{s, cube, GizmoMode::Move};
+      const QVector3D start = s.worldMatrix(cube).column(3).toVector3D();
+      const QVector3D dir = rig.vp.painter().gizmoAxis[axis];
+      const QVector3D grab = rig.vp.painter().handlePoint(Handle::MoveX + axis);
+
+      // The screen points are taken before the drag: the mouse does not know
+      // that the gizmo moves.
+      std::vector<QPointF> path;
+      for(int k = 1; k <= 12; k++)
+        path.push_back(rig.at(grab + dir * (0.15f * k)));
+      rig.press(rig.at(grab));
+      for(int k = 1; k <= 12; k++)
+      {
+        rig.move(path[k - 1]);
+        const QVector3D now = rig.scene.worldMatrix(cube).column(3).toVector3D();
+        requireNear(now, start + dir * (0.15f * k), 0.02f);
+      }
+      rig.release(path.back());
+      REQUIRE(rig.edits == 12);
+      REQUIRE(rig.finished == 1);
+    }
+}
+
+TEST_CASE("Scene Editor gizmo: plane and free moves", "[scene_editor]")
+{
+  ensureApp();
+  const SceneData s = oneCube(true);
+  const int cube = s.nodes.back().id;
+  const QVector3D start = s.worldMatrix(cube).column(3).toVector3D();
+  {
+    // The ground plane: normal Y.
+    Rig rig{s, cube, GizmoMode::Move};
+    const QVector3D grab = rig.vp.painter().handlePoint(Handle::PlaneY);
+    const QVector3D delta{1.2f, 0.f, 0.7f};
+    const QPointF to = rig.at(grab + delta);
+    rig.press(rig.at(grab));
+    rig.move(rig.at(grab + 0.5f * delta));
+    rig.move(to);
+    rig.release(to);
+    requireNear(rig.scene.worldMatrix(cube).column(3).toVector3D(), start + delta, 0.02f);
+  }
+  {
+    // The centre: in the plane of the screen, so the depth is kept.
+    Rig rig{s, cube, GizmoMode::Move};
+    const QPointF from = rig.at(start);
+    rig.press(from);
+    rig.move(from + QPointF{60., -40.});
+    rig.release(from + QPointF{60., -40.});
+    const QVector3D now = rig.scene.worldMatrix(cube).column(3).toVector3D();
+    const QVector3D eye = rig.vp.camera().eye();
+    const QVector3D viewDir = (eye - start).normalized();
+    REQUIRE(std::abs(QVector3D::dotProduct(now - start, viewDir)) < 1e-2f);
+    const QPointF where = rig.at(now);
+    REQUIRE(std::abs(where.x() - (from.x() + 60.)) < 1.5);
+    REQUIRE(std::abs(where.y() - (from.y() - 40.)) < 1.5);
+  }
+}
+
+TEST_CASE("Scene Editor gizmo: rotation about each axis", "[scene_editor]")
+{
+  ensureApp();
+  for(bool underGroup : {false, true})
+    for(int axis = 0; axis < 3; axis++)
+    {
+      INFO("under a group: " << underGroup << ", axis " << axis);
+      const SceneData s = oneCube(underGroup);
+      const int cube = s.nodes.back().id;
+      Rig rig{s, cube, GizmoMode::Rotate};
+      auto& vp = rig.vp.painter();
+      const QVector3D o = vp.gizmoOrigin, a = vp.gizmoAxis[axis];
+      const QVector3D grab = vp.handlePoint(Handle::RotX + axis);
+      const float degrees = 35.f;
+      const QVector3D target
+          = o + QQuaternion::fromAxisAndAngle(a, degrees).rotatedVector(grab - o);
+      // Along the ring, as a hand would.
+      std::vector<QPointF> path;
+      for(int k = 1; k <= 7; k++)
+        path.push_back(rig.at(
+            o + QQuaternion::fromAxisAndAngle(a, degrees * k / 7.f).rotatedVector(grab - o)));
+      (void)target;
+      rig.press(rig.at(grab));
+      for(auto& pt : path)
+        rig.move(pt);
+      rig.release(path.back());
+      REQUIRE(rig.finished == 1);
+
+      // The node turned about that world axis, the right way round, and stayed
+      // where it was.
+      auto worldRotation = [&](const SceneData& sc) {
+        QMatrix4x4 m = sc.worldMatrix(cube);
+        QMatrix3x3 r;
+        for(int c = 0; c < 3; c++)
+        {
+          const QVector3D col = m.column(c).toVector3D().normalized();
+          r(0, c) = col.x();
+          r(1, c) = col.y();
+          r(2, c) = col.z();
+        }
+        return QQuaternion::fromRotationMatrix(r);
+      };
+      const QQuaternion delta = worldRotation(rig.scene) * worldRotation(s).inverted();
+      QVector3D gotAxis;
+      float gotAngle{};
+      delta.getAxisAndAngle(&gotAxis, &gotAngle);
+      if(QVector3D::dotProduct(gotAxis, a) < 0.f)
+      {
+        gotAxis = -gotAxis;
+        gotAngle = -gotAngle;
+      }
+      INFO("angle " << gotAngle);
+      REQUIRE(QVector3D::dotProduct(gotAxis, a) > 0.999f);
+      // A ring seen from its edge follows the mouse along its tangent: the
+      // same way round, not to the degree.
+      REQUIRE(gotAngle > 0.6f * degrees);
+      REQUIRE(gotAngle < 1.4f * degrees);
+      requireNear(
+          rig.scene.worldMatrix(cube).column(3).toVector3D(),
+          s.worldMatrix(cube).column(3).toVector3D(), 1e-3f);
+    }
+}
+
+TEST_CASE("Scene Editor gizmo: rotation in the open is exact, and snaps", "[scene_editor]")
+{
+  ensureApp();
+  // Seen from above, the ring about Y is a circle on the screen.
+  const SceneData s = oneCube(false);
+  const int cube = s.nodes.back().id;
+  Rig rig{s, cube, GizmoMode::Rotate};
+  rig.vp.painter().camera.pitch = 70.f;
+  rig.vp.grab();
+  auto& vp = rig.vp.painter();
+  const QVector3D o = vp.gizmoOrigin, a = vp.gizmoAxis[1];
+  const QVector3D grab = vp.handlePoint(Handle::RotY);
+  auto turned = [&](float deg) {
+    return o + QQuaternion::fromAxisAndAngle(a, deg).rotatedVector(grab - o);
+  };
+  const QPointF p1 = rig.at(turned(20.f)), p2 = rig.at(turned(50.f)), p3 = rig.at(turned(53.f));
+  rig.press(rig.at(grab));
+  rig.move(p1);
+  REQUIRE(rig.scene.find(cube)->rotation.y() == Approx(40.f).margin(0.3));
+  rig.move(p2);
+  REQUIRE(rig.scene.find(cube)->rotation.y() == Approx(70.f).margin(0.3));
+  // Ctrl: steps of 15 degrees of turn; 53 is nearest to 60.
+  rig.move(p3, Qt::ControlModifier);
+  REQUIRE(rig.scene.find(cube)->rotation.y() == Approx(80.f).margin(0.05));
+  rig.release(p3);
+}
+
+TEST_CASE("Scene Editor gizmo: scale", "[scene_editor]")
+{
+  ensureApp();
+  for(int axis = 0; axis < 3; axis++)
+  {
+    INFO("axis " << axis);
+    const SceneData s = oneCube(true);
+    const int cube = s.nodes.back().id;
+    Rig rig{s, cube, GizmoMode::Scale};
+    auto& vp = rig.vp.painter();
+    const QVector3D o = vp.gizmoOrigin, a = vp.scaleAxis[axis];
+    const QVector3D grab = vp.handlePoint(Handle::ScaleX + axis);
+    // Twice as far from the centre: twice the size, along the node's own axis.
+    const QPointF mid = rig.at(o + 1.5f * (grab - o)), to = rig.at(o + 2.f * (grab - o));
+    rig.press(rig.at(grab));
+    rig.move(mid);
+    REQUIRE(rig.scene.find(cube)->scale[axis] == Approx(1.5f).margin(0.03));
+    rig.move(to);
+    rig.release(to);
+    for(int k = 0; k < 3; k++)
+      REQUIRE(rig.scene.find(cube)->scale[k] == Approx(k == axis ? 2.f : 1.f).margin(0.03));
+    (void)a;
+  }
+  {
+    const SceneData s = oneCube(false);
+    const int cube = s.nodes.back().id;
+    Rig rig{s, cube, GizmoMode::Scale};
+    const QPointF c = rig.at(rig.vp.painter().gizmoOrigin);
+    rig.press(c);
+    rig.move(c + QPointF{125., 0.});
+    rig.release(c + QPointF{125., 0.});
+    for(int k = 0; k < 3; k++)
+      REQUIRE(rig.scene.find(cube)->scale[k] == Approx(2.f).margin(0.01));
+  }
+}
+
+TEST_CASE("Scene Editor view: Escape gives a drag up; a click selects, a drag orbits", "[scene_editor]")
+{
+  ensureApp();
+  const SceneData s = oneCube(false);
+  const int cube = s.nodes.back().id;
+  {
+    Rig rig{s, cube, GizmoMode::Move};
+    const QVector3D grab = rig.vp.painter().handlePoint(Handle::MoveX);
+    const QPointF to = rig.at(grab + QVector3D{1.f, 0.f, 0.f});
+    rig.press(rig.at(grab));
+    rig.move(to);
+    REQUIRE(rig.scene.find(cube)->position.x() == Approx(2.f).margin(0.02));
+    QKeyEvent esc{QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier};
+    QCoreApplication::sendEvent(&rig.vp, &esc);
+    REQUIRE(rig.cancelled == 1);
+    REQUIRE(rig.finished == 0);
+    REQUIRE(rig.vp.scene().find(cube)->position.x() == Approx(1.f));
+    // The button is still down: moving does nothing more.
+    rig.move(to + QPointF{30., 0.});
+    REQUIRE(rig.edits == 1);
+    rig.release(to);
+  }
+  {
+    Rig rig{s, -1, GizmoMode::Move};
+    const QPointF corner = rig.at(s.worldMatrix(cube).map(QVector3D{0.5f, 0.5f, 0.5f}));
+    rig.press(corner);
+    rig.release(corner);
+    REQUIRE(rig.selectedByClick == cube);
+
+    // A drag from the same place turns the view and leaves the selection.
+    rig.selectedByClick = -2;
+    const float yaw = rig.vp.camera().yaw;
+    rig.press(corner);
+    rig.move(corner + QPointF{50., 0.});
+    rig.release(corner + QPointF{50., 0.});
+    REQUIRE(rig.selectedByClick == -2);
+    REQUIRE(rig.vp.camera().yaw != Approx(yaw));
+    REQUIRE(rig.edits == 0);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Asset nodes, with a parser of our own in place of the Asset Loader's.
+namespace
+{
+std::shared_ptr<const ossia::scene_state> fakeParser(std::string_view bytes, std::string_view name)
+{
+  // "lit": the triangle with a light and a camera next to it.
+  const bool lit = bytes == "lit";
+  if(bytes != "triangle" && !lit)
+    return {};
+  auto verts = std::make_shared<std::vector<float>>(
+      std::vector<float>{0.f, 0.f, 0.f, 2.f, 0.f, 0.f, 0.f, 3.f, 0.f});
+  auto res = std::make_shared<ossia::buffer_resource>();
+  ossia::buffer_data bd;
+  bd.data = std::shared_ptr<const void>(verts, verts->data());
+  bd.byte_size = int64_t(verts->size() * sizeof(float));
+  res->resource = std::move(bd);
+
+  auto mat = std::make_shared<ossia::material_component>();
+  mat->base_color_factor[0] = 0.125f;
+
+  ossia::mesh_primitive prim;
+  prim.vertex_count = 3;
+  prim.vertex_buffers.push_back(res);
+  ossia::vertex_attribute a;
+  a.semantic = ossia::attribute_semantic::position;
+  a.format = ossia::vertex_format::float3;
+  a.byte_stride = 12;
+  prim.attributes.push_back(a);
+  prim.material = mat;
+  prim.stable_id = ossia::mint_stable_id();
+  auto mesh = std::make_shared<ossia::mesh_component>();
+  mesh->primitives.push_back(std::move(prim));
+
+  // The file's own node moves its mesh by 10 along Z.
+  ossia::scene_transform xf;
+  xf.translation[2] = 10.f;
+  auto node = std::make_shared<ossia::scene_node>();
+  node->name = std::string(name);
+  std::vector<ossia::scene_payload> payloads{xf, ossia::mesh_component_ptr(mesh)};
+  if(lit)
+  {
+    payloads.push_back(ossia::light_component_ptr(std::make_shared<ossia::light_component>()));
+    payloads.push_back(ossia::camera_component_ptr(std::make_shared<ossia::camera_component>()));
+  }
+  node->children
+      = std::make_shared<std::vector<ossia::scene_payload>>(std::move(payloads));
+
+  auto st = std::make_shared<ossia::scene_state>();
+  st->roots = std::make_shared<std::vector<ossia::scene_node_ptr>>(
+      std::vector<ossia::scene_node_ptr>{node});
+  st->materials = std::make_shared<std::vector<ossia::material_component_ptr>>(
+      std::vector<ossia::material_component_ptr>{mat});
+  return st;
+}
+
+bool waitFor(const std::function<bool()>& done)
+{
+  QElapsedTimer t;
+  t.start();
+  while(!done() && t.elapsed() < 10000)
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+  return done();
+}
+}
+
+TEST_CASE("Scene Editor assets: a file shown by two nodes has its lights and cameras in both", "[scene_editor]")
+{
+  ensureApp();
+  AssetCache::setParser(&fakeParser);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString file = dir.filePath("lit.obj");
+  {
+    QFile f{file};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("lit");
+  }
+  auto& cache = AssetCache::instance();
+  cache.get(file);
+  REQUIRE(waitFor([&] { return bool(cache.get(file)); }));
+  REQUIRE(cache.get(file)->ok());
+
+  SceneData s;
+  const int a = s.add(NodeKind::Asset);
+  s.find(a)->assetPath = file;
+  s.find(a)->position = {-5.f, 0.f, 0.f};
+  const int b = s.add(NodeKind::Asset);
+  s.find(b)->assetPath = file;
+  s.find(b)->position = {5.f, 0.f, 0.f};
+
+  SceneBuilder builder;
+  const auto flat = flatten(builder.build(s));
+  // One light and one camera for each node, each where its node is (the
+  // file's own node is 10 along Z).
+  REQUIRE(flat.draws.size() == 2);
+  REQUIRE(flat.loaderLights.size() == 2);
+  REQUIRE(flat.cameras.size() == 2);
+  std::vector<float> lightX, cameraX;
+  for(const auto& l : flat.loaderLights)
+    lightX.push_back(l.worldTransform.column(3).x());
+  for(const auto& c : flat.cameras)
+    cameraX.push_back(c.worldTransform.column(3).x());
+  std::sort(lightX.begin(), lightX.end());
+  std::sort(cameraX.begin(), cameraX.end());
+  REQUIRE(lightX == std::vector<float>{-5.f, 5.f});
+  REQUIRE(cameraX == std::vector<float>{-5.f, 5.f});
+  // Still one mesh.
+  REQUIRE(flat.draws[0].stable_id == flat.draws[1].stable_id);
+
+  // The same lights from one build to the next: the GPU side keys on them.
+  SceneData moved = s;
+  moved.find(a)->position = {-6.f, 0.f, 0.f};
+  const auto again = flatten(builder.build(moved));
+  REQUIRE(again.loaderLights.size() == 2);
+  for(const auto& l : again.loaderLights)
+    REQUIRE(std::any_of(flat.loaderLights.begin(), flat.loaderLights.end(), [&](const auto& o) {
+      return o.light == l.light;
+    }));
+  AssetCache::setParser(nullptr);
+}
+
+TEST_CASE("Scene Editor assets: loaded once, drawn, and part of the scene", "[scene_editor]")
+{
+  ensureApp();
+  AssetCache::setParser(&fakeParser);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString good = dir.filePath("tri.obj"), bad = dir.filePath("bad.obj"),
+                missing = dir.filePath("missing.obj");
+  for(auto [file, text] : {std::pair{good, "triangle"}, std::pair{bad, "nonsense"}})
+  {
+    QFile f{file};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(text);
+  }
+
+  // Described on the spot: bounds and wireframe in the asset's space.
+  const auto direct = AssetCache::load(good);
+  REQUIRE(direct->ok());
+  REQUIRE(direct->hasBounds());
+  requireNear(direct->boundsMin, {0.f, 0.f, 10.f});
+  requireNear(direct->boundsMax, {2.f, 3.f, 10.f});
+  REQUIRE(direct->edges.size() == 6);
+  REQUIRE_FALSE(AssetCache::load(bad)->ok());
+  REQUIRE_FALSE(AssetCache::load(missing)->ok());
+
+  SceneData s;
+  const int asset = s.add(NodeKind::Asset);
+  s.find(asset)->assetPath = good;
+  s.find(asset)->position = {1.f, 0.f, 0.f};
+  s.find(asset)->scale = {2.f, 2.f, 2.f};
+  const int broken = s.add(NodeKind::Asset);
+  s.find(broken)->assetPath = bad;
+  const int cube = s.add(NodeKind::Cube);
+  (void)cube;
+
+  // Before the file is read the node is empty; the cache says when it is not.
+  auto& cache = AssetCache::instance();
+  int changes = 0;
+  QObject guard;
+  QObject::connect(&cache, &AssetCache::changed, &guard, [&] { changes++; });
+  SceneBuilder builder;
+  REQUIRE(flatten(builder.build(s)).draws.size() == 1);
+  REQUIRE(waitFor([&] { return changes >= 2; }));
+  REQUIRE(cache.get(good));
+  REQUIRE(cache.get(good)->ok());
+  REQUIRE(cache.get(bad));
+  REQUIRE_FALSE(cache.get(bad)->ok());
+
+  const auto state = builder.build(s);
+  const auto flat = flatten(state);
+  REQUIRE(flat.draws.size() == 2);
+  bool found = false;
+  for(const auto& dc : flat.draws)
+    if(dc.material && dc.material->base_color_factor[0] == Approx(0.125f))
+    {
+      found = true;
+      // The node's transform, then the file's own: (0, 0, 10) scaled by 2, moved by 1.
+      requireNear(dc.worldTransform.column(3).toVector3D(), {1.f, 0.f, 20.f});
+    }
+  REQUIRE(found);
+  REQUIRE(state->materials->size() == 2);
+
+  // The same file twice is one upload: the same mesh id.
+  SceneData twice = s;
+  const int again = twice.add(NodeKind::Asset);
+  twice.find(again)->assetPath = good;
+  const auto state2 = builder.build(twice);
+  const auto flat2 = flatten(state2);
+  REQUIRE(flat2.draws.size() == 3);
+  std::vector<uint64_t> meshIds;
+  for(const auto& dc : flat2.draws)
+    if(dc.material && dc.material->base_color_factor[0] == Approx(0.125f))
+      meshIds.push_back(dc.stable_id);
+  REQUIRE(meshIds.size() == 2);
+  REQUIRE(meshIds[0] != 0);
+  REQUIRE(meshIds[0] == meshIds[1]);
+  // And its material is listed once.
+  REQUIRE(state2->materials->size() == 2);
+
+  // The view frames the asset by its bounds and finds it under the mouse.
+  ViewportPainter vp;
+  vp.frame(s, asset);
+  requireNear(vp.camera.target, {1.f + 2.f, 3.f, 20.f}, 1e-2f);
+  QImage img{640, 480, QImage::Format_ARGB32_Premultiplied};
+  QPainter p{&img};
+  vp.paint(p, QRectF{0, 0, 640, 480}, s);
+  p.end();
+  QPointF corner;
+  REQUIRE(vp.project(s.worldMatrix(asset).map(QVector3D{2.f, 0.f, 10.f}), corner));
+  REQUIRE(vp.pickNode(corner) == asset);
+  AssetCache::setParser(nullptr);
 }

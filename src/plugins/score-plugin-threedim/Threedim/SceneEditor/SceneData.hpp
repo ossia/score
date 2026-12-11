@@ -29,7 +29,9 @@ enum class NodeKind : int32_t
   Cone,
   Torus,
   Light,
-  Camera
+  Camera,
+  //! A file loaded by the Asset Loader's parsers (obj, gltf, glb, fbx, ply, stl, ...).
+  Asset
 };
 
 enum class LightKind : int32_t
@@ -80,6 +82,9 @@ struct SceneNode
   float farPlane{1000.f};
   //! The camera the scene is seen through: one at most.
   bool activeCamera{false};
+
+  // Assets: the file the node shows.
+  QString assetPath;
 
   bool operator==(const SceneNode&) const noexcept = default;
 

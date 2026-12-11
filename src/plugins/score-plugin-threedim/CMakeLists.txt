@@ -308,6 +308,8 @@ Threedim/GeometryViewer/SceneSummary.cpp
   Threedim/SceneEditor/Metadata.hpp
   Threedim/SceneEditor/SceneData.hpp
   Threedim/SceneEditor/SceneData.cpp
+  Threedim/SceneEditor/AssetCache.hpp
+  Threedim/SceneEditor/AssetCache.cpp
   Threedim/SceneEditor/SceneBuilder.hpp
   Threedim/SceneEditor/SceneBuilder.cpp
   Threedim/SceneEditor/Process.hpp

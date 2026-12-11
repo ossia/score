@@ -18,6 +18,10 @@ namespace Gfx::SceneEditor
  * GPU side keys its storage on, so that moving a node uploads nothing but a
  * transform. Not thread-safe: build() is called from one thread, and what it
  * returns is immutable and can go anywhere.
+ *
+ * Asset nodes take their content from AssetCache: a file that is still
+ * loading contributes nothing yet, and AssetCache::changed says when to
+ * build again.
  */
 class SceneBuilder
 {
@@ -53,13 +57,23 @@ private:
     float emissiveStrength{};
     ossia::mesh_component_ptr mesh;
     ossia::material_component_ptr material;
+    //! The nodes of an asset as this node holds them, and the file they
+    //! were made from.
+    std::shared_ptr<const ossia::scene_state> assetState;
+    std::vector<ossia::scene_node_ptr> assetRoots;
   };
 
   const ShapeBuffers& shape(NodeKind kind);
-  ossia::scene_node_ptr buildNode(
-      const SceneData& scene, const SceneNode& node,
-      std::vector<ossia::material_component_ptr>& materials,
-      ossia::scene_node_id& activeCamera);
+  //! What the nodes add to the scene besides themselves.
+  struct Collected
+  {
+    std::vector<ossia::material_component_ptr> materials;
+    std::vector<ossia::animation_component_ptr> animations;
+    std::vector<ossia::skeleton_component_ptr> skeletons;
+    ossia::scene_node_id activeCamera{};
+  };
+  ossia::scene_node_ptr
+  buildNode(const SceneData& scene, const SceneNode& node, Collected& collected);
 
   std::map<NodeKind, ShapeBuffers> m_shapes;
   std::map<int32_t, NodeCache> m_nodes;

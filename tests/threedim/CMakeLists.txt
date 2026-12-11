@@ -311,6 +311,7 @@ threedim_test_includes(test_threedim_pcl_to_geometry)
 score_add_test(test_threedim_scene_editor
   SOURCES SceneEditorScene.cpp
     "${THREEDIM_DIR}/SceneEditor/SceneData.cpp"
+    "${THREEDIM_DIR}/SceneEditor/AssetCache.cpp"
     "${THREEDIM_DIR}/SceneEditor/SceneBuilder.cpp"
     "${THREEDIM_DIR}/SceneEditor/Viewport.cpp"
   PLUGINS score_plugin_gfx
