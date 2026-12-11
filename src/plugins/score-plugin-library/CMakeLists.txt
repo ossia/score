@@ -25,6 +25,8 @@ set(HDRS
     Library/ExternalSettings.hpp
     Library/ExternalSettingsFactory.hpp
     Library/MediaCredit.hpp
+    Library/Met/Source.hpp
+    Library/Met/Collection.hpp
     Library/PortableMedia.hpp
     Library/Preview/LocalPreview.hpp
     Library/Preview/Scene.hpp
@@ -68,6 +70,8 @@ set(SRCS
     Library/Catalog/Release.cpp
     Library/DiscoverNavigation.cpp
     Library/ExternalSettings.cpp
+    Library/Met/Source.cpp
+    Library/Met/Collection.cpp
     Library/PortableMedia.cpp
     Library/Preview/LocalPreview.cpp
     Library/Preview/Scene.cpp

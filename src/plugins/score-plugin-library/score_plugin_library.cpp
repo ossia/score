@@ -5,6 +5,7 @@
 #include <Library/ContentSource.hpp>
 #include <Library/ExternalSettingsFactory.hpp>
 #include <Library/LibraryInterface.hpp>
+#include <Library/Met/Source.hpp>
 #include <Library/LibrarySettings.hpp>
 #include <Library/Panel/LibraryPanelFactory.hpp>
 #include <Library/ProcessWidget.hpp>
@@ -36,6 +37,7 @@ std::vector<score::InterfaceBase*> score_plugin_library::guiFactories(
          Library::ProjectPanelFactory, Library::ProcessPanelFactory>,
       FW<Library::LibraryInterface, Library::LibraryDocumentLoader,
          Library::PresetLibraryHandler>,
+      FW<Library::ContentSource, Library::MetSource>,
       FW<Library::External::TabFactory, Library::External::UnsplashTabFactory,
          Library::External::PexelsTabFactory>,
       FW<score::SettingsDelegateFactory, Library::Settings::Factory,
