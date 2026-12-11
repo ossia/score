@@ -163,8 +163,7 @@ private:
  *    (Ctrl: in steps; Escape: give up);
  *  - left drag on nothing, middle button, or Alt + left: orbit; right
  *    button, or Shift + middle: pan; wheel: zoom;
- *  - T: all handles; W, E, R: move, rotate, scale; X: world / own axes;
- *    F: frame; Delete; Ctrl+D: duplicate;
+ *  - keys: see shortcutHelp() (F1 shows it in the view);
  *  - files dropped on it become asset nodes.
  * It owns a copy of the scene and reports what the user did through the
  * callbacks; whoever owns it applies the edits (as undoable commands) and
@@ -187,6 +186,13 @@ public:
   void frame();
   const ViewCamera& camera() const noexcept { return m_painter.camera; }
   ViewportPainter& painter() noexcept { return m_painter; }
+  //! The key handling of the view, for a neighbour (the node list) that wants
+  //! the same keys; false when the key is not one of the view's.
+  bool handleKey(QKeyEvent* ev);
+  //! Places the editing view where a camera node is, looking its way.
+  void viewThrough(int32_t cameraNode);
+  //! The keys, as shown by F1.
+  static QString shortcutHelp();
   //! Where the ray through a point of the view meets the ground (y = 0), or
   //! the point the view orbits when it does not.
   QVector3D groundPoint(QPointF pos) const;
@@ -213,6 +219,8 @@ protected:
   void mouseReleaseEvent(QMouseEvent*) override;
   void wheelEvent(QWheelEvent*) override;
   void keyPressEvent(QKeyEvent*) override;
+  //! Tab goes through the nodes here, not to the next widget.
+  bool focusNextPrevChild(bool) override { return false; }
   void dragEnterEvent(QDragEnterEvent*) override;
   void dragMoveEvent(QDragMoveEvent*) override;
   void dropEvent(QDropEvent*) override;
@@ -228,6 +236,9 @@ private:
     Pan,
     Gizmo
   };
+  //! An edit made in one go (a key): one undo step.
+  template <typename F>
+  void editSelected(F&& f);
   void beginGizmoDrag(int handle, QPointF pos);
   void dragGizmo(QPointF pos, bool snap);
   void endGizmoDrag(bool cancel);
@@ -254,5 +265,6 @@ private:
   QPointF m_tangent;
   float m_pixelsPerRadian{100.f};
   bool m_edited{false};
+  bool m_showHelp{false};
 };
 }

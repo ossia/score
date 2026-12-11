@@ -916,10 +916,77 @@ void Viewport::paintEvent(QPaintEvent*)
   }
   p.drawText(
       rect().adjusted(8, 6, -8, -6), Qt::AlignLeft | Qt::AlignBottom,
-      QStringLiteral("%1, %2 axes (X)   |   drag: orbit   right drag: pan   wheel: zoom   "
-                     "F: frame   Ctrl: steps")
+      QStringLiteral("%1, %2 axes (X)   |   F1: keys")
           .arg(QLatin1String(modeName))
           .arg(m_painter.localAxes ? QStringLiteral("own") : QStringLiteral("world")));
+
+  if(m_showHelp)
+  {
+    const QString help = shortcutHelp();
+    QFont hf = p.font();
+    hf.setPointSizeF(9);
+    p.setFont(hf);
+    const QRect box
+        = p.boundingRect(rect().adjusted(24, 24, -24, -24), Qt::AlignLeft | Qt::AlignTop, help)
+              .adjusted(-12, -10, 12, 10);
+    p.fillRect(box, QColor(20, 21, 24, 225));
+    p.setPen(QColor(90, 92, 100));
+    p.drawRect(box);
+    p.setPen(QColor(225, 225, 225));
+    p.drawText(box.adjusted(12, 10, -12, -10), Qt::AlignLeft | Qt::AlignTop, help);
+  }
+}
+
+QString Viewport::shortcutHelp()
+{
+  return QStringLiteral(
+      "Gizmo\n"
+      "  T  all handles      W  move      E  rotate      R  scale\n"
+      "  X  world / own axes      Ctrl while dragging: steps      Escape: give the drag up\n"
+      "Selection\n"
+      "  Tab / Shift+Tab  next / previous node      Escape  select nothing\n"
+      "  Arrows  move 0.1 on the ground      Page Up / Down  move 0.1 up / down      Shift: 1, Ctrl: 0.01\n"
+      "  H  hide / show      Delete  remove      F2  rename\n"
+      "  Ctrl+D  duplicate      Ctrl+C / X / V  copy / cut / paste      Ctrl+G  put in a new group\n"
+      "  Ctrl+Z / Ctrl+Shift+Z  undo / redo      Shift+A  add a node\n"
+      "View\n"
+      "  F  frame the selection      A or Home  frame everything\n"
+      "  1 / 3 / 7  front / right / top (Ctrl: back / left / bottom)      0  through the active camera\n"
+      "  + / -  zoom      G  grid      N  names      F1  this list\n"
+      "Mouse\n"
+      "  click  select      drag a handle  transform      drag on nothing or middle  orbit\n"
+      "  right or Shift+middle  pan      wheel  zoom");
+}
+
+void Viewport::viewThrough(int32_t cameraNode)
+{
+  const auto* n = m_scene.find(cameraNode);
+  if(!n)
+    return;
+  const QMatrix4x4 world = m_scene.worldMatrix(n->id);
+  const QVector3D eye = column(world, 3);
+  // A scene camera looks along its -Z.
+  const QVector3D back = column(world, 2).normalized();
+  auto& cam = m_painter.camera;
+  cam.fov = std::clamp(n->fov, 10.f, 120.f);
+  cam.yaw = std::atan2(back.x(), back.z()) * 180.f / pi;
+  cam.pitch = std::clamp(std::asin(std::clamp(back.y(), -1.f, 1.f)) * 180.f / pi, -89.f, 89.f);
+  cam.target = eye - cam.distance * back;
+  update();
+}
+
+template <typename F>
+void Viewport::editSelected(F&& f)
+{
+  auto* node = m_scene.find(m_painter.selected);
+  if(!node || m_drag == Drag::Gizmo)
+    return;
+  f(*node);
+  if(onEdited)
+    onEdited(m_scene);
+  if(onEditFinished)
+    onEditFinished();
+  update();
 }
 
 void Viewport::beginGizmoDrag(int handle, QPointF pos)
@@ -1227,21 +1294,123 @@ void Viewport::wheelEvent(QWheelEvent* ev)
 
 void Viewport::keyPressEvent(QKeyEvent* ev)
 {
+  if(handleKey(ev))
+    ev->accept();
+  else
+    QWidget::keyPressEvent(ev);
+}
+
+bool Viewport::handleKey(QKeyEvent* ev)
+{
   auto setM = [&](GizmoMode m) {
     setMode(m);
     if(onModeChanged)
       onModeChanged(m);
   };
+  const auto mods = ev->modifiers() & ~Qt::KeypadModifier;
+  const bool ctrl = mods & Qt::ControlModifier, shift = mods & Qt::ShiftModifier;
+  auto& cam = m_painter.camera;
+  // Arrow keys: along the ground, in steps.
+  auto nudge = [&](QVector3D d) {
+    const float step = shift ? 1.f : ctrl ? 0.01f : 0.1f;
+    editSelected([&](SceneNode& n) {
+      // A step of the world, whatever the parent's size and turn.
+      n.position += m_scene.parentWorldMatrix(n.id).inverted().mapVector(step * d);
+    });
+  };
+  auto lookFrom = [&](float yaw, float pitch) {
+    cam.yaw = yaw;
+    cam.pitch = pitch;
+    update();
+  };
+
+  // Keys that need no modifier beyond Shift / Ctrl as a variant.
   switch(ev->key())
   {
     case Qt::Key_Escape:
-      if(m_drag != Drag::Gizmo)
+      if(m_drag == Drag::Gizmo)
+        endGizmoDrag(true);
+      else if(m_showHelp)
       {
-        QWidget::keyPressEvent(ev);
-        return;
+        m_showHelp = false;
+        update();
       }
-      endGizmoDrag(true);
+      else if(m_painter.selected >= 0)
+      {
+        m_painter.selected = -1;
+        if(onSelected)
+          onSelected(-1);
+        update();
+      }
+      else
+        return false;
+      return true;
+    case Qt::Key_F1:
+    case Qt::Key_Question:
+      m_showHelp = !m_showHelp;
+      update();
+      return true;
+    case Qt::Key_Left: nudge({-1, 0, 0}); return true;
+    case Qt::Key_Right: nudge({1, 0, 0}); return true;
+    case Qt::Key_Up: nudge({0, 0, -1}); return true;
+    case Qt::Key_Down: nudge({0, 0, 1}); return true;
+    case Qt::Key_PageUp: nudge({0, 1, 0}); return true;
+    case Qt::Key_PageDown: nudge({0, -1, 0}); return true;
+    case Qt::Key_Tab:
+    case Qt::Key_Backtab:
+    {
+      if(m_scene.nodes.empty())
+        return true;
+      const int count = int(m_scene.nodes.size());
+      int at = -1;
+      for(int i = 0; i < count; i++)
+        if(m_scene.nodes[i].id == m_painter.selected)
+          at = i;
+      const bool back = ev->key() == Qt::Key_Backtab || shift;
+      at = at < 0 ? (back ? count - 1 : 0) : (at + (back ? count - 1 : 1)) % count;
+      m_painter.selected = m_scene.nodes[at].id;
+      if(onSelected)
+        onSelected(m_painter.selected);
+      update();
+      return true;
+    }
+    case Qt::Key_1: lookFrom(ctrl ? 180.f : 0.f, 0.f); return true;
+    case Qt::Key_3: lookFrom(ctrl ? -90.f : 90.f, 0.f); return true;
+    case Qt::Key_7: lookFrom(0.f, ctrl ? -89.f : 89.f); return true;
+    case Qt::Key_0:
+      for(const auto& n : m_scene.nodes)
+        if(n.kind == NodeKind::Camera && n.activeCamera)
+          viewThrough(n.id);
+      return true;
+    case Qt::Key_Plus:
+    case Qt::Key_Equal:
+      cam.distance = std::max(0.2f, cam.distance * 0.85f);
+      update();
+      return true;
+    case Qt::Key_Minus:
+      cam.distance = std::min(50000.f, cam.distance / 0.85f);
+      update();
+      return true;
+    case Qt::Key_Home:
+      m_painter.frame(m_scene, -1);
+      update();
+      return true;
+    case Qt::Key_Delete:
+    case Qt::Key_Backspace:
+      if(onDeleteRequested)
+        onDeleteRequested();
+      return true;
+    default:
       break;
+  }
+
+  // Letters: left to the editor's own shortcuts when Ctrl or Alt is held.
+  if(mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
+    return false;
+  if(shift)
+    return false;
+  switch(ev->key())
+  {
     case Qt::Key_T: setM(GizmoMode::Universal); break;
     case Qt::Key_W: setM(GizmoMode::Move); break;
     case Qt::Key_E: setM(GizmoMode::Rotate); break;
@@ -1252,20 +1421,25 @@ void Viewport::keyPressEvent(QKeyEvent* ev)
         onLocalAxesChanged(m_painter.localAxes);
       break;
     case Qt::Key_F: frame(); break;
-    case Qt::Key_Delete:
-    case Qt::Key_Backspace:
-      if(onDeleteRequested)
-        onDeleteRequested();
+    case Qt::Key_A:
+      m_painter.frame(m_scene, -1);
+      update();
       break;
-    case Qt::Key_D:
-      if((ev->modifiers() & Qt::ControlModifier) && onDuplicateRequested)
-        onDuplicateRequested();
+    case Qt::Key_H:
+      editSelected([](SceneNode& n) { n.visible = !n.visible; });
+      break;
+    case Qt::Key_G:
+      m_painter.showGrid = !m_painter.showGrid;
+      update();
+      break;
+    case Qt::Key_N:
+      m_painter.showNames = !m_painter.showNames;
+      update();
       break;
     default:
-      QWidget::keyPressEvent(ev);
-      return;
+      return false;
   }
-  ev->accept();
+  return true;
 }
 
 void Viewport::dragEnterEvent(QDragEnterEvent* ev)
