@@ -1,5 +1,22 @@
 # Unit tests: pure logic, no application context. Fast to build and run.
 
+if(TARGET score_plugin_library)
+  set(_discover_dir "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-library")
+  score_add_test(test_unit_local_scene_preview
+    SOURCES LocalScenePreviewTest.cpp "${_discover_dir}/Library/Preview/Scene.cpp"
+    STANDALONE LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Gui)
+  target_include_directories(test_unit_local_scene_preview PRIVATE "${_discover_dir}")
+  score_add_test(test_unit_local_time_preview
+    SOURCES LocalTimePreviewTest.cpp "${_discover_dir}/Library/Preview/TimeMedia.cpp"
+    STANDALONE LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Gui)
+  target_include_directories(test_unit_local_time_preview PRIVATE "${_discover_dir}")
+  if(TARGET avformat AND TARGET avcodec AND TARGET avutil AND TARGET swscale)
+    target_link_libraries(test_unit_local_time_preview PRIVATE avformat avcodec avutil swscale)
+    target_compile_definitions(test_unit_local_time_preview PRIVATE SCORE_DISCOVER_FFMPEG=1)
+  endif()
+endif()
+
+
 score_add_test(test_unit_uuid_key_stream
   SOURCES UuidKeyStreamTest.cpp)
 

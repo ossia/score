@@ -26,6 +26,7 @@ private:
   FileSystemModel* m_model{};
   FileSystemRecursiveFilterProxy* m_proxy{};
   QTreeView m_tv;
+  QWidget* m_previewChild{};
   QMetaObject::Connection m_con;
 };
 }

@@ -26,28 +26,15 @@ public:
     setIconProvider(&score::IconProvider::instance());
 
     auto& lib_setup = ctx.interfaces<Library::LibraryInterfaceList>();
-    // TODO refactor
-    QSet<QString> types{// score-specific
-                        "*.score",
-                        "*.cue",
-                        "*.device",
-                        "*.oscquery",
-                        "*.json"
-
-                        // JS scripts
-                        ,
-                        "*.js",
-                        "*.qml",
-                        "*.script"
-
-                        // Faust, other audio stuff
-                        ,
-                        "*.dsp",
-                        "*.mid"};
+    QSet<QString> types{
+        "*.score", "*.cue", "*.device", "*.oscquery", "*.json", "*.scp", "*.scenario",
+        "*.js", "*.qml", "*.script", "*.dsp", "*.mid", "*.midi", "*.smf", "*.gm",
+        "*.png", "*.jpg", "*.jpeg", "*.gif", "*.bmp", "*.webp",
+        "*.mp4", "*.m4v", "*.mov", "*.avi", "*.mkv", "*.webm", "*.y4m",
+        "*.obj", "*.glb", "*.gltf", "*.stl", "*.ply", "*.fbx", "*.usd", "*.usda", "*.usdz"};
 
     for(const LibraryInterface& lib : lib_setup)
     {
-      auto lst = lib.acceptedFiles();
       for(const auto& ext : lib.acceptedFiles())
       {
         types.insert("*." + ext);

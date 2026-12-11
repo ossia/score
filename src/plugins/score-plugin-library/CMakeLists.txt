@@ -3,7 +3,7 @@ project(score_plugin_library LANGUAGES CXX)
 score_common_setup()
 
 # Packages
-find_package(${QT_VERSION} REQUIRED COMPONENTS Core Widgets)
+find_package(${QT_VERSION} REQUIRED COMPONENTS Core Widgets Network Concurrent)
 
 set(HDRS
     "${CMAKE_CURRENT_SOURCE_DIR}/score_plugin_library.hpp"
@@ -11,6 +11,9 @@ set(HDRS
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/Panel/LibraryPanelDelegate.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/Panel/LibraryPanelFactory.hpp"
 
+    Library/Preview/LocalPreview.hpp
+    Library/Preview/Scene.hpp
+    Library/Preview/TimeMedia.hpp
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/FileSystemModel.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/ItemModelFilterLineEdit.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/LibraryInterface.hpp"
@@ -37,6 +40,9 @@ set(SRCS
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/Panel/LibraryPanelDelegate.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/Panel/LibraryPanelFactory.cpp"
 
+    Library/Preview/LocalPreview.cpp
+    Library/Preview/Scene.cpp
+    Library/Preview/TimeMedia.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/LibraryInterface.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/LibrarySettings.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/SupportPackages.cpp"
@@ -56,8 +62,14 @@ set(SRCS
 )
 
 add_library(score_plugin_library ${SRCS} ${HDRS})
+if(TARGET avformat AND TARGET avcodec AND TARGET avutil AND TARGET swscale)
+  target_link_libraries(${PROJECT_NAME} PRIVATE avformat avcodec avutil swscale)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE SCORE_DISCOVER_FFMPEG=1)
+endif()
 
 target_link_libraries(score_plugin_library
+  PRIVATE
+      ${QT_PREFIX}::Network ${QT_PREFIX}::Concurrent
   PUBLIC
       ${QT_PREFIX}::Core ${QT_PREFIX}::Widgets
       score_lib_base score_lib_process)
