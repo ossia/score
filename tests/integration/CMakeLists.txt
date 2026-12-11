@@ -2,6 +2,14 @@
 if(TARGET score_plugin_library)
   score_add_test(test_integration_external_settings
     SOURCES ExternalSettingsTest.cpp GUI PLUGINS score_plugin_library)
+  score_add_test(test_integration_discover_sources
+    SOURCES DiscoverSourcesTest.cpp GUI PLUGINS score_plugin_library)
+  target_compile_definitions(test_integration_discover_sources PRIVATE
+    SCORE_TEST_BOOK_MODEL="${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-library/Library/Objaverse/fixtures/Book01.glb")
+  if(TARGET score_plugin_scenario)
+    target_link_libraries(test_integration_discover_sources PRIVATE score_plugin_scenario)
+    target_compile_definitions(test_integration_discover_sources PRIVATE SCORE_TEST_DISCOVER_TIMELINE=1)
+  endif()
 endif()
 
 if(TARGET score_plugin_library AND TARGET score_plugin_fx AND TARGET score_plugin_scenario AND TARGET score_plugin_avnd)
@@ -2563,7 +2571,7 @@ score_add_test(test_integration_piano_roll_selection_scale
 
 # They change the library's root in the test profile they share: one at a time
 foreach(_t test_integration_faust_library_path_saving test_integration_consolidation
-           test_integration_model_catalog)
+           test_integration_discover_sources test_integration_model_catalog)
   if(TEST ${_t})
     set_property(TEST ${_t} APPEND PROPERTY RESOURCE_LOCK score_library_root)
   endif()

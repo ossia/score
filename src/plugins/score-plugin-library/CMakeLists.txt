@@ -27,10 +27,14 @@ set(HDRS
     Library/MediaCredit.hpp
     Library/Met/Source.hpp
     Library/Met/Collection.hpp
+    Library/Objaverse/Catalog.hpp
+    Library/Objaverse/Source.hpp
     Library/PortableMedia.hpp
     Library/Preview/LocalPreview.hpp
     Library/Preview/Scene.hpp
     Library/Preview/TimeMedia.hpp
+    Library/ToxSam/Catalog.hpp
+    Library/ToxSam/Source.hpp
     Library/ProcessSearch.hpp
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/SaveMediaCredits.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/DiscoverAsset.hpp"
@@ -72,10 +76,14 @@ set(SRCS
     Library/ExternalSettings.cpp
     Library/Met/Source.cpp
     Library/Met/Collection.cpp
+    Library/Objaverse/Catalog.cpp
+    Library/Objaverse/Source.cpp
     Library/PortableMedia.cpp
     Library/Preview/LocalPreview.cpp
     Library/Preview/Scene.cpp
     Library/Preview/TimeMedia.cpp
+    Library/ToxSam/Catalog.cpp
+    Library/ToxSam/Source.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/DiscoverImport.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/DiscoverWidget.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/ProjectMediaCredits.cpp"
@@ -99,6 +107,8 @@ set(SRCS
 )
 
 add_library(score_plugin_library ${SRCS} ${HDRS})
+qt_add_resources(_objaverse_catalog Library/Objaverse/objaverse.qrc)
+target_sources(${PROJECT_NAME} PRIVATE ${_objaverse_catalog})
 qt_add_resources(${PROJECT_NAME} "discover_model_catalog"
   PREFIX "/discover"
   BASE "${CMAKE_CURRENT_SOURCE_DIR}/Library/Catalog"

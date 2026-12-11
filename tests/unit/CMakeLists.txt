@@ -4,6 +4,7 @@ if(TARGET score_plugin_library)
   set(_discover_dir "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-library")
   score_add_test(test_unit_discover_import
     SOURCES DiscoverImportTest.cpp "${_discover_dir}/Library/DiscoverImport.cpp"
+      ObjaverseAssetTest.cpp
     STANDALONE
     LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Network)
   target_include_directories(test_unit_discover_import PRIVATE "${_discover_dir}")
@@ -24,6 +25,17 @@ if(TARGET score_plugin_library)
     SOURCES MetCollectionTest.cpp "${_discover_dir}/Library/Met/Collection.cpp"
     STANDALONE LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Gui ${QT_PREFIX}::Network)
   target_include_directories(test_unit_met_collection PRIVATE "${_discover_dir}")
+  qt_add_resources(_objaverse_test "${_discover_dir}/Library/Objaverse/objaverse.qrc")
+  score_add_test(test_unit_objaverse_catalog
+    SOURCES ObjaverseCatalogTest.cpp "${_discover_dir}/Library/Objaverse/Catalog.cpp"
+      "${_discover_dir}/Library/DiscoverImport.cpp" ${_objaverse_test}
+    PLUGINS score_lib_base LIBS ${QT_PREFIX}::Network ${QT_PREFIX}::Gui)
+  target_include_directories(test_unit_objaverse_catalog PRIVATE "${_discover_dir}")
+  score_add_test(test_unit_toxsam_catalog
+    SOURCES ToxSamCatalogTest.cpp "${_discover_dir}/Library/ToxSam/Catalog.cpp"
+      "${_discover_dir}/Library/Preview/Scene.cpp"
+    STANDALONE LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Gui)
+  target_include_directories(test_unit_toxsam_catalog PRIVATE "${_discover_dir}")
   score_add_test(test_unit_local_scene_preview
     SOURCES LocalScenePreviewTest.cpp "${_discover_dir}/Library/Preview/Scene.cpp"
     STANDALONE LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Gui)
@@ -2387,9 +2399,12 @@ score_add_test(test_unit_threedim_loaders
   score_add_test(test_unit_threedim_asset_loader_failure
     SOURCES
       AssetLoaderFailure.cpp
+      ObjaverseAssetLoaderTest.cpp
       ${_threedim_hidden}
     PLUGINS score_plugin_threedim score_plugin_gfx score_plugin_avnd
     LIBS ${_threedim_test_libs} "${QT_PREFIX}::Gui")
+  target_include_directories(test_unit_threedim_asset_loader_failure PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-library")
   target_include_directories(test_unit_threedim_asset_loader_failure SYSTEM PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vcglib"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen")
