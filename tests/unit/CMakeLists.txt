@@ -2,6 +2,15 @@
 
 if(TARGET score_plugin_library)
   set(_discover_dir "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-library")
+  score_add_test(test_unit_discover_import
+    SOURCES DiscoverImportTest.cpp "${_discover_dir}/Library/DiscoverImport.cpp"
+    STANDALONE
+    LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Network)
+  target_include_directories(test_unit_discover_import PRIVATE "${_discover_dir}")
+  score_add_test(test_unit_artwork_bookmarks
+    SOURCES ArtworkBookmarksTest.cpp "${_discover_dir}/Library/ArtworkBookmarks.cpp"
+    GUI STANDALONE LIBS ${QT_PREFIX}::Widgets)
+  target_include_directories(test_unit_artwork_bookmarks PRIVATE "${_discover_dir}")
   find_package(LibArchive QUIET)
   score_add_test(test_unit_model_store
     SOURCES ModelStoreTest.cpp "${_discover_dir}/Library/Catalog/ModelStore.cpp"
@@ -23,6 +32,10 @@ if(TARGET score_plugin_library)
     target_link_libraries(test_unit_local_time_preview PRIVATE avformat avcodec avutil swscale)
     target_compile_definitions(test_unit_local_time_preview PRIVATE SCORE_DISCOVER_FFMPEG=1)
   endif()
+  score_add_test(test_unit_portable_media
+    SOURCES PortableMediaTest.cpp "${_discover_dir}/Library/PortableMedia.cpp"
+    PLUGINS score_lib_base)
+  target_include_directories(test_unit_portable_media PRIVATE "${_discover_dir}")
 endif()
 
 

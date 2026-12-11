@@ -1,9 +1,11 @@
 #include "SystemLibraryWidget.hpp"
 
+#include <Library/DiscoverWidget.hpp>
 #include <Library/FileSystemModel.hpp>
 #include <Library/ItemModelFilterLineEdit.hpp>
 #include <Library/LibrarySettings.hpp>
 #include <Library/LibraryWidget.hpp>
+#include <Library/Preview/LocalPreview.hpp>
 #include <Library/RecursiveFilterProxy.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
@@ -17,6 +19,7 @@
 #include <QClipboard>
 #include <QDesktopServices>
 #include <QMenu>
+#include <QTabWidget>
 #include <QVBoxLayout>
 
 namespace Library
@@ -26,7 +29,6 @@ SystemLibraryWidget::SystemLibraryWidget(
     : QWidget{parent}
     , m_model{new FileSystemModel{ctx, this}}
     , m_proxy{new FileSystemRecursiveFilterProxy{this}}
-    , m_preview{this}
 {
   m_proxy->setRecursiveFilteringEnabled(true);
 
@@ -36,25 +38,30 @@ SystemLibraryWidget::SystemLibraryWidget(
                   "in a subfolder named ossia score library."
                   "A user-provided library is available on : \n"
                   "github.com/ossia/score-user-library"));
-  auto lay = new score::MarginLess<QVBoxLayout>;
-
-  this->setLayout(lay);
+  auto layout = new score::MarginLess<QVBoxLayout>{this};
+  auto* tabs = m_tabs = new QTabWidget{this};
+  layout->addWidget(tabs);
+  auto* files = new QWidget{tabs};
+  auto* discoverPage = new QWidget{tabs};
+  tabs->addTab(files, tr("On this machine"));
+  tabs->addTab(discoverPage, tr("Discover"));
+  connect(tabs, &QTabWidget::currentChanged, discoverPage, [this, tabs, discoverPage, &ctx](int) {
+    if(tabs->currentWidget() != discoverPage || discoverPage->layout())
+      return;
+    auto* discover = m_discover = new DiscoverWidget{ctx, discoverPage};
+    auto* pageLayout = new score::MarginLess<QVBoxLayout>{discoverPage};
+    pageLayout->addWidget(discover);
+  });
+  auto lay = new score::MarginLess<QVBoxLayout>{files};
 
   m_proxy->setSourceModel(m_model);
   m_proxy->setFilterKeyColumn(0);
   auto il = new ItemModelFilterLineEdit{*m_proxy, m_tv, this};
   lay->addWidget(il);
-  lay->addWidget(&m_tv);
-  lay->addWidget(&m_preview);
+  lay->addWidget(&m_tv, 1);
   m_tv.setModel(m_proxy);
   m_tv.setUniformRowHeights(true);
   setup_treeview(m_tv);
-
-  {
-    auto previewLay = new score::MarginLess<QHBoxLayout>{&m_preview};
-    m_preview.setLayout(previewLay);
-    m_preview.hide();
-  }
 
   auto sel = m_tv.selectionModel();
 
@@ -63,27 +70,17 @@ SystemLibraryWidget::SystemLibraryWidget(
 
   connect(
       sel, &QItemSelectionModel::currentRowChanged, this,
-      [&](const QModelIndex& idx, const QModelIndex&) {
-    m_preview.hide();
-    auto doc = ctx.docManager.currentDocument();
-    if(!doc)
-      return;
-    if(!idx.isValid())
-      return;
-
+      [this, files, lay](const QModelIndex& idx, const QModelIndex&) {
     delete m_previewChild;
     m_previewChild = nullptr;
-
+    if(!idx.isValid())
+      return;
     auto path = m_model->filePath(m_proxy->mapToSource(idx));
-    for(auto lib : libraryInterface(path))
-    {
-      if((m_previewChild = lib->previewWidget(path, &m_preview)))
-      {
-        m_preview.layout()->addWidget(m_previewChild);
-        m_preview.show();
-      }
-    }
-      });
+    if(!QFileInfo{path}.isFile())
+      return;
+    m_previewChild = Preview::makeLocalPreview(path, files);
+    lay->addWidget(m_previewChild);
+  });
   connect(&m_tv, &QTreeView::doubleClicked, this, [&](const QModelIndex& idx) {
     auto doc = ctx.docManager.currentDocument();
     if(!doc)
@@ -108,10 +105,21 @@ SystemLibraryWidget::SystemLibraryWidget(
   });
 }
 
+void SystemLibraryWidget::openDiscover(const QString& factory, const QString& effect)
+{
+  m_tabs->setCurrentIndex(1);
+  if(factory.isEmpty())
+    m_discover->showOverview();
+  else
+    m_discover->showCatalog(factory, effect);
+}
+
 SystemLibraryWidget::~SystemLibraryWidget() { }
 
 void SystemLibraryWidget::setRoot(QString path)
 {
+  if(m_model->rootPath() != path)
+    m_tv.setCurrentIndex({});
   auto idx = m_model->setRootPath(path);
   ((FileSystemRecursiveFilterProxy*)m_proxy)->fixedRootIndex = idx;
   if(idx.isValid())

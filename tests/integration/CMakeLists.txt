@@ -1,4 +1,14 @@
 # Integration tests: full headless application + document lifecycle.
+if(TARGET score_plugin_library)
+  score_add_test(test_integration_external_settings
+    SOURCES ExternalSettingsTest.cpp GUI PLUGINS score_plugin_library)
+endif()
+
+if(TARGET score_plugin_library AND TARGET score_plugin_fx AND TARGET score_plugin_scenario AND TARGET score_plugin_avnd)
+  score_add_test(test_integration_model_catalog
+    SOURCES ModelCatalogTest.cpp GUI
+    PLUGINS score_plugin_scenario score_plugin_library score_plugin_fx score_plugin_avnd score_lib_process)
+endif()
 
 # The vendored manual Protocols QML corpus, executed by real Mapper devices
 # against independent local socket peers. No user package or network service.
@@ -2552,7 +2562,8 @@ score_add_test(test_integration_piano_roll_selection_scale
   PLUGINS score_plugin_scenario score_lib_process score_plugin_midi)
 
 # They change the library's root in the test profile they share: one at a time
-foreach(_t test_integration_faust_library_path_saving test_integration_consolidation)
+foreach(_t test_integration_faust_library_path_saving test_integration_consolidation
+           test_integration_model_catalog)
   if(TEST ${_t})
     set_property(TEST ${_t} APPEND PROPERTY RESOURCE_LOCK score_library_root)
   endif()

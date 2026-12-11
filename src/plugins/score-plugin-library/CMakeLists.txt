@@ -15,13 +15,24 @@ set(HDRS
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/Panel/LibraryPanelDelegate.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/Panel/LibraryPanelFactory.hpp"
 
+    "${CMAKE_CURRENT_SOURCE_DIR}/Library/ContentSource.hpp"
+    Library/ArtworkBookmarks.hpp
     Library/Catalog/ModelCatalog.hpp
     Library/Catalog/ModelBrowser.hpp
     Library/Catalog/ModelStore.hpp
     Library/Catalog/Release.hpp
+    Library/DiscoverNavigation.hpp
+    Library/ExternalSettings.hpp
+    Library/ExternalSettingsFactory.hpp
+    Library/MediaCredit.hpp
+    Library/PortableMedia.hpp
     Library/Preview/LocalPreview.hpp
     Library/Preview/Scene.hpp
     Library/Preview/TimeMedia.hpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/Library/SaveMediaCredits.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Library/DiscoverAsset.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Library/DiscoverImport.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Library/DiscoverWidget.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/FileSystemModel.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/ItemModelFilterLineEdit.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/LibraryInterface.hpp"
@@ -48,13 +59,22 @@ set(SRCS
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/Panel/LibraryPanelDelegate.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/Panel/LibraryPanelFactory.cpp"
 
+    "${CMAKE_CURRENT_SOURCE_DIR}/Library/ContentSource.cpp"
+    Library/ArtworkBookmarks.cpp
     Library/Catalog/ModelCatalog.cpp
     Library/Catalog/ModelBrowser.cpp
     Library/Catalog/ModelStore.cpp
     Library/Catalog/Release.cpp
+    Library/DiscoverNavigation.cpp
+    Library/ExternalSettings.cpp
+    Library/PortableMedia.cpp
     Library/Preview/LocalPreview.cpp
     Library/Preview/Scene.cpp
     Library/Preview/TimeMedia.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/Library/DiscoverImport.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Library/DiscoverWidget.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Library/ProjectMediaCredits.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Library/SaveMediaCredits.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/LibraryInterface.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/LibrarySettings.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Library/SupportPackages.cpp"

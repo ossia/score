@@ -2,6 +2,8 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "score_plugin_library.hpp"
 
+#include <Library/ContentSource.hpp>
+#include <Library/ExternalSettingsFactory.hpp>
 #include <Library/LibraryInterface.hpp>
 #include <Library/LibrarySettings.hpp>
 #include <Library/Panel/LibraryPanelFactory.hpp>
@@ -21,7 +23,9 @@ score_plugin_library::~score_plugin_library() { }
 std::vector<std::unique_ptr<score::InterfaceListBase>>
 score_plugin_library::factoryFamilies()
 {
-  return make_ptr_vector<score::InterfaceListBase, Library::LibraryInterfaceList>();
+  return make_ptr_vector<
+      score::InterfaceListBase, Library::LibraryInterfaceList, Library::ContentSourceList,
+      Library::External::TabFactoryList>();
 }
 std::vector<score::InterfaceBase*> score_plugin_library::guiFactories(
     const score::GUIApplicationContext& ctx, const score::InterfaceKey& key) const
@@ -32,7 +36,10 @@ std::vector<score::InterfaceBase*> score_plugin_library::guiFactories(
          Library::ProjectPanelFactory, Library::ProcessPanelFactory>,
       FW<Library::LibraryInterface, Library::LibraryDocumentLoader,
          Library::PresetLibraryHandler>,
-      FW<score::SettingsDelegateFactory, Library::Settings::Factory>>(ctx, key);
+      FW<Library::External::TabFactory, Library::External::UnsplashTabFactory,
+         Library::External::PexelsTabFactory>,
+      FW<score::SettingsDelegateFactory, Library::Settings::Factory,
+         Library::External::Factory>>(ctx, key);
 }
 
 #include <score/plugins/PluginInstances.hpp>
