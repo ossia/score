@@ -75,6 +75,7 @@ else()
   score-plugin-dataflow
 
   score-plugin-media
+  score-plugin-freesound
   score-plugin-gfx
   score-plugin-packagemanager
 

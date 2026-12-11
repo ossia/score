@@ -1,4 +1,14 @@
 # Integration tests: full headless application + document lifecycle.
+
+if(TARGET score_plugin_freesound AND TARGET score_plugin_media AND TARGET score_plugin_scenario)
+  score_add_test(test_integration_freesound_library
+    SOURCES FreesoundLibraryTest.cpp GUI
+    PLUGINS score_plugin_freesound score_plugin_library score_plugin_media score_plugin_scenario)
+  target_compile_definitions(test_integration_freesound_library PRIVATE
+    SCORE_TEST_FREESOUND_PREVIEW="${SCORE_ROOT_SOURCE_DIR}/tests/testdata/freesound-preview.ogg")
+  set_property(TEST test_integration_freesound_library APPEND PROPERTY RESOURCE_LOCK freesound_oauth_port)
+endif()
+
 if(TARGET score_plugin_library)
   score_add_test(test_integration_external_settings
     SOURCES ExternalSettingsTest.cpp GUI PLUGINS score_plugin_library)
@@ -2577,7 +2587,7 @@ score_add_test(test_integration_piano_roll_selection_scale
 
 # They change the library's root in the test profile they share: one at a time
 foreach(_t test_integration_faust_library_path_saving test_integration_consolidation
-           test_integration_discover_sources test_integration_model_catalog)
+           test_integration_freesound_library test_integration_discover_sources test_integration_model_catalog)
   if(TEST ${_t})
     set_property(TEST ${_t} APPEND PROPERTY RESOURCE_LOCK score_library_root)
   endif()

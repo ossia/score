@@ -63,6 +63,24 @@ if(TARGET score_plugin_library)
   target_include_directories(test_unit_portable_media PRIVATE "${_discover_dir}")
 endif()
 
+if(TARGET score_plugin_freesound)
+  set(_fs "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-freesound")
+  score_add_test(test_unit_freesound_auth
+    SOURCES FreesoundAuthTest.cpp "${_fs}/Freesound/Auth.cpp"
+    STANDALONE LIBS ${QT_PREFIX}::Network ${QT_PREFIX}::Gui)
+  score_add_test(test_unit_freesound_catalog
+    SOURCES FreesoundCatalogTest.cpp "${_fs}/Freesound/Catalog.cpp"
+    STANDALONE LIBS ${QT_PREFIX}::Network)
+  score_add_test(test_unit_freesound_original
+    SOURCES FreesoundOriginalTest.cpp "${_fs}/Freesound/Original.cpp" "${_fs}/Freesound/Catalog.cpp"
+    LIBS ${QT_PREFIX}::Network)
+  foreach(_test auth catalog original)
+    target_include_directories(test_unit_freesound_${_test} PRIVATE "${_fs}")
+  endforeach()
+  target_include_directories(test_unit_freesound_auth PRIVATE "${OSSIA_3RDPARTY_FOLDER}/verdigris/src")
+  target_include_directories(test_unit_freesound_original PRIVATE "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-library")
+  set_property(TEST test_unit_freesound_auth APPEND PROPERTY RESOURCE_LOCK freesound_oauth_port)
+endif()
 
 score_add_test(test_unit_uuid_key_stream
   SOURCES UuidKeyStreamTest.cpp)
