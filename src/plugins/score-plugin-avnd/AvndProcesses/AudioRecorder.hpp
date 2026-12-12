@@ -44,9 +44,14 @@ struct AudioRecorder
     ossia::drwav_write_handle f;
     std::string filename;
     std::string actual_filename;
+    //! The file's channel count, fixed from the first audio of a recording.
     int channels = 0;
     int rate = 0;
     bool must_record = false;
+    //! Frames recorded before any audio told the channel count: written as
+    //! silence at the start of the file once it is known.
+    int64_t pending_silence = 0;
+    std::vector<double> zeros;
 
     //! The buffers the audio thread copies its ticks in: taken there, given
     //! back here once written.
@@ -78,12 +83,12 @@ struct AudioRecorder
     {
       if(must_record)
       {
-        // Open the file with the correct substitutions
+        // A recording runs from its start: what comes before the first audio
+        // is silence, not missing.
+        f.close();
+        channels = 0;
+        pending_silence = 0;
         actual_filename = filter_filename(this->filename, context).toStdString();
-        if(actual_filename.empty())
-          return false;
-
-        f.open(actual_filename, channels, rate, 16);
         return false;
       }
       else
@@ -94,29 +99,55 @@ struct AudioRecorder
           must_reply = true;
         }
         f.close();
+        channels = 0;
+        pending_silence = 0;
         return must_reply;
+      }
+    }
+
+    void write_silence(int64_t frames)
+    {
+      constexpr int64_t chunk = 4096;
+      if(std::ssize(zeros) < chunk)
+        zeros.assign(chunk, 0.);
+      const double** arr = (const double**)alloca(channels * sizeof(double*));
+      for(int c = 0; c < channels; ++c)
+        arr[c] = zeros.data();
+      while(frames > 0)
+      {
+        const auto n = std::min(frames, chunk);
+        f.write_pcm_frames(n, arr);
+        frames -= n;
       }
     }
 
     void write(int frames, audio_buffer& data)
     {
-      int these_channels = data.size() / frames;
-      if(these_channels != channels)
-      {
-        channels = these_channels;
-        reopen();
-      }
-
-      if(!f.is_open())
+      if(!must_record || actual_filename.empty() || frames <= 0)
         return;
 
-      // Put addresses to the first sample of each channel in an array,
-      // e.g. arr[0] points to the first channel, arr[1] to the second, etc.
+      const int these_channels = data.size() / frames;
+      if(!f.is_open())
+      {
+        if(these_channels == 0)
+        {
+          pending_silence += frames;
+          return;
+        }
+        channels = these_channels;
+        f.open(actual_filename, channels, rate, 16);
+        if(!f.is_open())
+          return;
+        write_silence(std::exchange(pending_silence, 0));
+      }
+
+      // Channels the input lacks in this buffer are silent, extra ones dropped.
+      if(std::ssize(zeros) < frames)
+        zeros.assign(frames, 0.);
       const double** arr = (const double**)alloca(channels * sizeof(double*));
       for(int c = 0; c < channels; ++c)
-        arr[c] = data.data() + c * frames;
+        arr[c] = c < these_channels ? data.data() + c * frames : zeros.data();
 
-      // Write the data
       f.write_pcm_frames(frames, arr);
     }
   };
@@ -213,8 +244,8 @@ struct AudioRecorder
   int dropped_blocks = 0;
 
   //! The binding prepares again, from the audio thread, when the input's
-  //! channel count or the engine buffer change: the worker follows the
-  //! channel count of what it is given, and only a new rate is told to it.
+  //! channel count or the engine buffer change: the worker keeps the channel
+  //! count of a take's first audio, and only a new rate is told to it.
   void prepare(halp::setup s)
   {
     SCORE_ASSERT(ossia_document_context);

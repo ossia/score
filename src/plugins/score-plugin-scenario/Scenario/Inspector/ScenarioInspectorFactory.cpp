@@ -64,6 +64,11 @@ void InspectorWidgetDelegateFactory::addButtons(
           }
         });
 
+    // Undo, redo and scripts change it as well.
+    QObject::connect(
+        &model, &Scenario::ProcessModel::exclusiveChanged, sigWidg,
+        &QToolButton::setChecked);
+
     layout->addWidget(sigWidg);
   }
 }

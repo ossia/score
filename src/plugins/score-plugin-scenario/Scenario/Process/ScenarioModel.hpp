@@ -172,10 +172,16 @@ public:
   Selection selectableChildren() const noexcept override;
   Selection selectedChildren() const noexcept override;
 
-  INLINE_PROPERTY_VALUE(
-      bool, exclusive, = false, exclusive, setExclusive, exclusiveChanged)
+  //! Starting an interval stops the others.
+  bool exclusive() const noexcept { return m_exclusive; }
+  void setExclusive(bool b);
+  void exclusiveChanged(bool b) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, exclusiveChanged, b)
+
+  PROPERTY(bool, exclusive READ exclusive WRITE setExclusive NOTIFY exclusiveChanged)
 
 private:
+  bool m_exclusive{};
+
   void loadPreset(const Process::Preset& preset) override;
   Process::Preset savePreset() const noexcept override;
 
