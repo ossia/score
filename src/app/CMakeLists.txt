@@ -125,24 +125,33 @@ if(MINGW AND CMAKE_NM AND (TARGET score_plugin_jit OR TARGET score_plugin_faust)
     endif()
   endforeach()
   set(_score_export_targets)
-  if(TARGET rubberband)
-    get_target_property(_rubberband_type rubberband TYPE)
-    if(_rubberband_type STREQUAL "STATIC_LIBRARY")
-      list(APPEND _score_export_archives "$<TARGET_FILE:rubberband>")
-      list(APPEND _score_export_targets rubberband)
+  # Add-ons use score's JavaScript engine, not a second copy of static Qt.
+  # Limit Qt exports to the two JS classes: PE has only 65,535 export ordinals.
+  foreach(_lib rubberband ${QT_PREFIX}::Qml)
+    if(TARGET ${_lib})
+      get_target_property(_lib_type ${_lib} TYPE)
+      if(_lib_type STREQUAL "STATIC_LIBRARY")
+        list(APPEND _score_export_archives "$<TARGET_FILE:${_lib}>")
+        list(APPEND _score_export_targets ${_lib})
+      endif()
     endif()
-  endif()
+  endforeach()
 
   if(_score_export_archives)
     set(_score_exports_def "${CMAKE_CURRENT_BINARY_DIR}/score-exports.def")
     string(JOIN "|" _score_export_archives_arg ${_score_export_archives})
+    string(JOIN "|" _score_export_pattern
+      "^(av|avcodec|avdevice|avfilter|avformat|avio|avutil|avsubtitle|sws|swr|swresample|swscale|rubberband)_"
+      "^_Z(N|NK|TVN|TIN|TSN)10RubberBand(19RubberBandStretcher|21RubberBandLiveShifter)"
+      "^_Z(NK?|TV|TI|TS)(8QJSValue|9QJSEngine)"
+    )
     add_custom_command(
       OUTPUT "${_score_exports_def}"
       COMMAND "${CMAKE_COMMAND}"
         "-DNM=${CMAKE_NM}"
         "-DOUTPUT=${_score_exports_def}"
         "-DARCHIVES=${_score_export_archives_arg}"
-        "-DPATTERN=^(av|avcodec|avdevice|avfilter|avformat|avio|avutil|avsubtitle|sws|swr|swresample|swscale|rubberband)_|^_Z(N|NK|TVN|TIN|TSN)10RubberBand(19RubberBandStretcher|21RubberBandLiveShifter)"
+        "-DPATTERN=${_score_export_pattern}"
         -P "${SCORE_ROOT_SOURCE_DIR}/cmake/ScoreExportArchives.cmake"
       DEPENDS
         ${_score_export_archives}
