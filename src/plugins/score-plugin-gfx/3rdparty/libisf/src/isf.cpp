@@ -5066,6 +5066,8 @@ static void isf_refuse_sampled_storage_images(const std::string& src, const desc
   static constexpr std::string_view reads[]
       = {"IMG_THIS_NORM_PIXEL", "IMG_THIS_PIXEL", "IMG_NORM_PIXEL", "IMG_PIXEL",
          "IMG_TEXEL", "IMG_NORM_PIXEL_PREMULTIPLIED", "IMG_PIXEL_PREMULTIPLIED",
+         "IMG_NORM_PIXEL_LOD", "IMG_NORM_PIXEL_LOD_PREMULTIPLIED", "IMG_CUBE",
+         "IMG_CUBE_LOD",
          "texture", "textureLod", "textureGrad", "textureOffset", "texelFetch",
          "textureSize", "textureProj"};
   auto ident = [](char c) {
