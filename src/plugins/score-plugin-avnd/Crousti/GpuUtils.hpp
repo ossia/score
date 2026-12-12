@@ -2311,6 +2311,17 @@ struct geometry_outputs_storage<T>
   };
   sent_transform transforms[avnd::geometry_output_introspection<T>::size];
 
+  // Whether the mesh published for an outlet was brought up to date with the
+  // object's since the object last ran. upload() runs once per outgoing
+  // cable, and bringing the mesh up to date takes the object's dirty flags:
+  // done for each cable, the second one found nothing dirty and cleared the
+  // marks the first had just set on the published buffers, before any of the
+  // consumers had read them.
+  bool current[avnd::geometry_output_introspection<T>::size]{};
+
+  //! The object's operator()() ran: its geometry outputs may have changed.
+  void objectRan() noexcept { std::fill(std::begin(current), std::end(current), false); }
+
   template <avnd::geometry_port Field>
   void reload_mesh(Field& ctrl, ossia::geometry_spec& spc)
   {
@@ -2344,7 +2355,8 @@ struct geometry_outputs_storage<T>
     {
       ossia::geometry_spec& spc = specs[N];
 
-      // 1. Reload mesh
+      // 1. Reload mesh, once for all the cables of this outlet
+      if(!std::exchange(current[N], true))
       {
         if(ctrl.dirty_mesh)
         {
@@ -2358,6 +2370,12 @@ struct geometry_outputs_storage<T>
 
             bool any_need_reload = false;
             bool any_need_upload = false;
+            // A buffer of a single mesh rewritten where it is. The marks of
+            // its buffers say so to the first rasterizer that uploads the
+            // mesh, which clears them; the list's change counter says so to
+            // every reader, as oscr::update_geometry does itself for an
+            // object that publishes a list of meshes.
+            bool rewritten = false;
             if constexpr(avnd::static_geometry_type<Field> || avnd::dynamic_geometry_type<Field>)
             {
               SCORE_ASSERT(ossia_meshes.meshes.size() == 1);
@@ -2365,6 +2383,7 @@ struct geometry_outputs_storage<T>
                   = update_geometry(ctrl, ossia_meshes.meshes[0]);
               any_need_reload = need_reload;
               any_need_upload = need_upload;
+              rewritten = need_upload;
             }
             else if constexpr(
                 avnd::static_geometry_type<decltype(Field::mesh)>
@@ -2375,6 +2394,7 @@ struct geometry_outputs_storage<T>
                   = update_geometry(ctrl.mesh, ossia_meshes.meshes[0]);
               any_need_reload = need_reload;
               any_need_upload = need_upload;
+              rewritten = need_upload;
             }
             else
             {
@@ -2386,6 +2406,10 @@ struct geometry_outputs_storage<T>
             if(any_need_reload)
             {
               reload_mesh(ctrl, spc);
+            }
+            else if(rewritten)
+            {
+              ossia_meshes.dirty_index++;
             }
           }
         }
@@ -2454,6 +2478,7 @@ struct geometry_outputs_storage<T>
   {
 
   }
+  static void objectRan() noexcept { }
   static void release(auto&&...) noexcept { }
 };
 

@@ -335,6 +335,7 @@ struct GfxRenderer<Node_T> final
 
       parent.drainWorker(renderer.dateFromStepClock);
       if_possible((*state)());
+      geometry_outs.objectRan();
 
       // Push to every existing output edge on scene and geometry ports. The upload
       // helpers use edge.sink to find the downstream renderer and call its
@@ -524,6 +525,7 @@ struct GfxRenderer<Node_T> final
       parent.drainWorker(renderer.dateFromStepClock);
       if_possible(state->runInitialPasses(renderer, commands, res, edge));
       if_possible((*state)());
+      geometry_outs.objectRan();
       parent.clearControlIn(*state);
 
       if constexpr(avnd::buffer_output_introspection<Node_T>::size > 0)
