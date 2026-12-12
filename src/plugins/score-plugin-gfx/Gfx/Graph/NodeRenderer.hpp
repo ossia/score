@@ -32,6 +32,13 @@ public:
   //! sampler (immediately after the color sampler) is also updated.
   virtual void updateInputTexture(const Port& input, QRhiTexture* tex, QRhiTexture* depthTex = nullptr);
 
+  //! An input that takes its source's texture as it is (GrabsFromSource) has
+  //! no source that publishes one: its cable was removed, or its source
+  //! withdrew the texture (textureForOutput is null) and may delete it. The
+  //! input goes back to what it holds when unconnected, by default the render
+  //! list's placeholder of its kind.
+  virtual void clearInputTexture(RenderList& renderer, const Port& input);
+
   //! Updates the sampler filter/address settings for an input port.
   //! Called when the render target spec changes (e.g. linear → nearest).
   virtual void updateInputSamplerFilter(

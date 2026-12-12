@@ -929,6 +929,11 @@ void NodeRenderer::updateInputTexture(const Port& input, QRhiTexture* tex, QRhiT
 {
 }
 
+void NodeRenderer::clearInputTexture(RenderList& renderer, const Port& input)
+{
+  updateInputTexture(input, &renderer.emptyTextureFor(input), nullptr);
+}
+
 void NodeRenderer::inputAboutToFinish(
     RenderList& renderer, const Port& p, QRhiResourceUpdateBatch*&)
 {

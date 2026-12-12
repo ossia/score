@@ -2155,6 +2155,15 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
     HEADERS_FROM score_plugin_threedim)
 endif()
 
+# A STATIC, cube, 3D or array input whose source stops publishing its texture,
+# then deletes it, with the cable still there: the placeholder for a shader, a
+# null handle for an avnd inlet.
+if(TARGET score_plugin_avnd)
+  score_add_gfx_plugin_test(grab_source_withdrawn
+    SOURCES GfxGrabSourceWithdrawn.cpp
+    PLUGINS score_plugin_avnd)
+endif()
+
 # A raw raster with two outgoing edges patches the geometry-matched uniform and
 # storage buffers into the SRB of every pass. Threedim::Cube is
 # hidden-visibility, so Primitive.cpp is compiled in directly.
