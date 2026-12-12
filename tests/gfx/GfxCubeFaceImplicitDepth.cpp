@@ -28,6 +28,13 @@ QString corpus(const QString& file)
   return QString{GFX_TEST_CORPUS_DIR "/"} + file;
 }
 
+// The producers are in a folder of their own: drawn alone by the sweep of the
+// corpus, a cube shows nothing.
+QString alone(const QString& file)
+{
+  return QString{GFX_TEST_CORPUS_DIR "/../unswept/"} + file;
+}
+
 struct Result
 {
   bool skipped{};
@@ -40,7 +47,7 @@ Result run(score::gfx::GraphicsApi be, const QString& name)
   Result r;
   score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
     GfxPipeline p;
-    const int prod = p.addRaster(corpus(name + ".vs"), corpus(name + ".fs"));
+    const int prod = p.addRaster(alone(name + ".vs"), alone(name + ".fs"));
     const int view = p.addIsf(corpus("syn-cube-six-probe.fs"));
     if(prod < 0 || view < 0)
     {
