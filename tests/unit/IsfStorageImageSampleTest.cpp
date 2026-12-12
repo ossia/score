@@ -82,7 +82,9 @@ TEST_CASE("sampling a storage image declared in INPUTS is refused clearly", "[is
   const std::string read = GENERATE(
       std::string{"IMG_NORM_PIXEL(img, vec2(0.5))"}, std::string{"IMG_PIXEL(img, vec2(1.))"},
       std::string{"IMG_THIS_PIXEL(img)"}, std::string{"IMG_THIS_NORM_PIXEL(img)"},
-      std::string{"texture(img, vec2(0.5))"}, std::string{"texelFetch(img, ivec2(0), 0)"});
+      std::string{"texture(img, vec2(0.5))"}, std::string{"texelFetch(img, ivec2(0), 0)"},
+      std::string{"IMG_NORM_PIXEL_LOD(img, vec2(0.5), 0.0)"},
+      std::string{"IMG_CUBE_LOD(img, vec3(1.0), 0.0)"});
   CAPTURE(input, read);
 
   const std::string msg = refusal([&] {
