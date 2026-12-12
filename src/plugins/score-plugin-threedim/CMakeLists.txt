@@ -302,6 +302,7 @@ Threedim/GeometryViewer/Inspector.cpp
 Threedim/GeometryViewer/SceneDrawer.hpp
 Threedim/GeometryViewer/SceneDrawer.cpp
 Threedim/GeometryViewer/SceneMonitor.hpp
+Threedim/GeometryViewer/OrbitHandle.hpp
 Threedim/GeometryViewer/SceneSummary.hpp
 Threedim/GeometryViewer/CloudPoints.hpp
 Threedim/GeometryViewer/CloudPoints.cpp

@@ -1964,6 +1964,17 @@ set_tests_properties(test_integration_threedim_render PROPERTIES
   REQUIRED_FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/threedim-render/fetch-real-assets.sh")
 
+# The Scene Editor in a document: its editor window, what its edits do to
+# the undo stack, and the files of its Asset nodes.
+if(TARGET score_plugin_threedim)
+  score_add_test(test_integration_scene_editor
+    SOURCES SceneEditorDocumentTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process)
+  # Loaded by the application the test starts, not linked.
+  add_dependencies(test_integration_scene_editor score_plugin_threedim)
+endif()
+
 score_add_test(test_integration_port_value_restore
   SOURCES PortValueRestoreTest.cpp
   GUI
@@ -2583,6 +2594,7 @@ foreach(_t
     test_integration_frame_determinism
     test_integration_gfx_nested_interval
     test_integration_gfx_light_live
+    test_integration_scene_editor
     test_integration_threedim_lit_scene
     test_integration_gfx_video_on_geometry
     test_integration_threedim_render

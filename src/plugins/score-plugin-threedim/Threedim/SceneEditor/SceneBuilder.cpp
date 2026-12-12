@@ -358,11 +358,29 @@ ossia::scene_node_ptr SceneBuilder::buildNode(
       cache.lightId = ossia::mint_stable_id();
     auto lc = std::make_shared<ossia::light_component>();
     lc->stable_id = cache.lightId;
-    lc->type = node.light == LightKind::Directional
-                   ? ossia::light_type::directional
-                   : node.light == LightKind::Spot ? ossia::light_type::spot
-                                                   : ossia::light_type::point;
-    lc->decay = ossia::light_decay::quadratic;
+    // As the Light process fills it.
+    switch(node.light)
+    {
+      case LightKind::Directional: lc->type = ossia::light_type::directional; break;
+      case LightKind::Point: lc->type = ossia::light_type::point; break;
+      case LightKind::Spot: lc->type = ossia::light_type::spot; break;
+      case LightKind::Rect: lc->type = ossia::light_type::rect_area; break;
+      case LightKind::Disk: lc->type = ossia::light_type::disk_area; break;
+      case LightKind::Sphere: lc->type = ossia::light_type::sphere_area; break;
+      case LightKind::Dome: lc->type = ossia::light_type::dome; break;
+    }
+    switch(node.decay)
+    {
+      case LightDecay::None: lc->decay = ossia::light_decay::none; break;
+      case LightDecay::Linear: lc->decay = ossia::light_decay::linear; break;
+      case LightDecay::Quadratic: lc->decay = ossia::light_decay::quadratic; break;
+      case LightDecay::Cubic: lc->decay = ossia::light_decay::cubic; break;
+    }
+    lc->width = node.lightWidth;
+    lc->height = node.lightHeight;
+    lc->radius = node.lightRadius;
+    lc->shadow.bias = node.shadowBias;
+    lc->shadow.normal_bias = node.shadowNormalBias;
     lc->color[0] = node.lightColor.x();
     lc->color[1] = node.lightColor.y();
     lc->color[2] = node.lightColor.z();
@@ -392,7 +410,8 @@ ossia::scene_node_ptr SceneBuilder::buildNode(
   else if(node.kind == NodeKind::Asset)
   {
     // The file's own nodes, as they are, under this node's transform.
-    const auto asset = AssetCache::instance().get(node.assetPath);
+    const auto asset
+        = AssetCache::instance().get(locate ? locate(node.assetPath) : node.assetPath);
     if(asset && asset->state)
     {
       const auto& st = *asset->state;

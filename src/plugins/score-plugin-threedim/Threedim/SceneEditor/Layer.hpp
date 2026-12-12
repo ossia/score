@@ -6,10 +6,16 @@
 #include <Threedim/SceneEditor/Process.hpp>
 #include <Threedim/SceneEditor/Viewport.hpp>
 
+namespace Gfx::GeometryViewer
+{
+class OrbitHandle;
+}
 namespace Gfx::SceneEditor
 {
-//! What the process shows in the score: the scene as a wireframe, seen from
-//! a fixed three-quarter view. Editing happens in the window (Editor.hpp).
+//! What the process shows in the score: the scene as a wireframe, with the
+//! handle the Geometry viewer has in its corner: drag it to orbit, wheel to
+//! zoom, double click for the default view. Editing happens in the window
+//! (Editor.hpp).
 class View final : public Process::LayerView
 {
 public:
@@ -20,9 +26,14 @@ public:
 
 private:
   void paint_impl(QPainter*) const override;
+  void heightChanged(qreal) override;
+  void placeOrbit();
 
   const Model& m_model;
   mutable ViewportPainter m_painter;
+  GeometryViewer::OrbitHandle* m_orbit{};
+  //! Over the distance that frames the scene.
+  float m_zoom{1.f};
 };
 
 class Presenter final : public Process::LayerPresenter
