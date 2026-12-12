@@ -6,6 +6,7 @@
 #include <Curve/Segment/CurveSegmentModel.hpp>
 
 #include <Audio/AudioDevice.hpp>
+#include <Audio/AudioTick.hpp>
 #include <Audio/Settings/Model.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
@@ -110,6 +111,10 @@ void CountInHold::startTick(const ossia::audio_tick_state& st)
 {
   m_holding = false;
   if(!m_armed.load(std::memory_order_acquire))
+    return;
+  // Paused or not started yet: neither the count nor the main gain goes on
+  if(Audio::execution_status.load(std::memory_order_relaxed)
+     != ossia::transport_status::playing)
     return;
   // An external transport (JACK) says where the score is: it does not wait,
   // and there is nothing to count in
@@ -327,10 +332,12 @@ void Metronome::aboutToPlay(const Scenario::IntervalModel& root, TimeVal date)
   c.sounds = soundsOf(soundOf(set), rate);
   c.channels = cueChannels(m_playing->context());
   c.volume = float(std::clamp(set.getClickVolume(), 0, 100)) / 100.f;
-  // At the level of the cue output, as what goes through it
+  // At the level of the cue output, as what goes through it. The gain of the main
+  // output comes after, on the whole output.
   if(auto* cue
-     = dynamic_cast<ossia::audio_parameter*>(cueOutput(m_playing->context())))
-    c.volume *= float(cue->m_gain);
+     = dynamic_cast<ossia::audio_parameter*>(cueOutput(m_playing->context()));
+     cue && cue->stage == ossia::audio_parameter::gain_stage::push)
+    c.volume *= cue->gain();
   c.accent = set.getClickAccent();
   c.beatsPerBar = std::max(1, int(sig.upper));
   c.beats = std::clamp(set.getCountInBars(), 1, 16) * c.beatsPerBar;
