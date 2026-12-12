@@ -33,6 +33,19 @@ public:
       QMenu&, QPoint pos, QPointF scenepos,
       const Process::LayerContextMenuManager&) override;
 
+  //! The selected steps or lanes; the whole process when there are none.
+  bool copy() override;
+  bool cut() override;
+  bool paste() override;
+  bool remove() override;
+  bool selectAll() override;
+  bool deselectAll() override;
+
+  //! Every lane keeps a height that can be read and clicked.
+  double minimumAloneHeight() const override;
+
+  View& view() const noexcept { return *m_view; }
+
 private:
   void on_drop(const QPointF& pos, const QMimeData& md);
 

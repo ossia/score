@@ -1,6 +1,11 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "ScenarioDocumentPresenter.hpp"
+#include <QSignalBlocker>
+#include <Scenario/Document/Interval/IntervalHeader.hpp>
+#include <Scenario/Document/Interval/SlotHeader.hpp>
+#include <Process/ProcessHost.hpp>
+#include <Scenario/Document/State/StateModel.hpp>
 
 #include <LocalTree/ScriptableReference.hpp>
 
@@ -26,6 +31,7 @@
 #include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <QCursor>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/DisplayedElements/DisplayedElementsModel.hpp>
 #include <Scenario/Document/DisplayedElements/DisplayedElementsPresenter.hpp>
@@ -52,6 +58,7 @@
 #include <Dataflow/Commands/EditConnection.hpp>
 #include <Library/Panel/LibraryPanelDelegate.hpp>
 #include <Library/ProcessWidget.hpp>
+#include <Library/Snippet.hpp>
 
 #include <score/actions/ActionManager.hpp>
 #include <score/actions/Toolbar.hpp>
@@ -205,6 +212,13 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
   con(view(), &ScenarioDocumentView::requestTransport, this,
       &ScenarioDocumentPresenter::on_requestTransport);
 
+  // Escape is not an action: a layer with its own selection hears it here.
+  con(view().view(), &ProcessGraphicsView::keyPress, this, [this](QKeyEvent* e) {
+    if(e->key() == Qt::Key_Escape)
+      if(auto layer = focusManager().focusedPresenter())
+        layer->deselectAll();
+  });
+
   // Focus
   connect(
       &m_focusDispatcher,
@@ -306,7 +320,36 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
       }
       setDisplayedInterval(itv);
     });
+    con(bar, &AddressBarWidget::processSelected, this,
+        [this, &ctx](Process::ProcessModel* proc) {
+      if(auto docView = ctx.document.view())
+      {
+        auto& views = docView->centralViews();
+        views.showView(views.mainView());
+      }
+      setDisplayedProcess(proc);
+    });
   }
+
+  // Full views requested from a process's header, node or script.
+  Process::setFullViewHandler([](const Process::ProcessModel& proc) {
+    auto doc = score::IDocument::documentFromObject(proc);
+    if(!doc)
+      return;
+    auto pres = score::IDocument::try_presenterDelegate<ScenarioDocumentPresenter>(*doc);
+    if(!pres)
+      return;
+    if(auto docView = doc->context().document.view())
+    {
+      auto& views = docView->centralViews();
+      views.showView(views.mainView());
+    }
+    // Asked again for the process shown alone: leaves it.
+    if(pres->displayedProcess() == &proc)
+      pres->goUpALevel();
+    else
+      pres->setDisplayedProcess(&proc);
+  });
 
   setDisplayedInterval(&model().baseInterval());
   QTimer::singleShot(0, this, [this] {
@@ -361,6 +404,7 @@ void ScenarioDocumentPresenter::recenterNodal()
     void operator()(CentralIntervalDisplay& disp) const noexcept { }
     void operator()(CentralNodalDisplay& disp) const noexcept { disp.recenter(); }
     void operator()(ossia::monostate) const noexcept { }
+    void operator()(CentralProcessDisplay&) const noexcept { }
   } vis{};
 
   ossia::visit(vis, m_centralDisplay);
@@ -373,6 +417,17 @@ void ScenarioDocumentPresenter::recenter()
 
 void ScenarioDocumentPresenter::setNodalMode(bool nodal)
 {
+  // The mode is the interval's: asked for while a process is shown alone, it
+  // is the interval that gets shown, in that mode.
+  if(m_displayedProcess)
+  {
+    auto& itv = displayedInterval();
+    itv.setViewMode(
+        nodal ? IntervalModel::ViewMode::Nodal : IntervalModel::ViewMode::Temporal);
+    setDisplayedInterval(&itv);
+    return;
+  }
+
   // Route through the toolbar action so its checked state stays in sync:
   // toggling it triggers on_timelineModeSwitch() -> switchMode().
   if(m_timelineAction)
@@ -429,6 +484,7 @@ void ScenarioDocumentPresenter::switchMode(bool nodal)
       void operator()(CentralIntervalDisplay& disp) const noexcept { disp.init(); }
       void operator()(CentralNodalDisplay& disp) const noexcept { disp.init(); }
       void operator()(ossia::monostate) const noexcept { }
+      void operator()(CentralProcessDisplay&) const noexcept { }
     } init_vis{};
     ossia::visit(init_vis, m_centralDisplay);
   }
@@ -446,6 +502,12 @@ ScenarioDocumentPresenter::~ScenarioDocumentPresenter()
 {
   delete m_miniLayer;
 
+  m_displayedProcess = nullptr;
+  updateTimelineAction();
+
+  // The view outlives this presenter: nothing of it may still point here.
+  view().setFullViewWidgets(nullptr, nullptr);
+  view().view().timebarPercentage = {};
   m_centralDisplay.emplace<ossia::monostate>();
 
   for(auto& [cable, item] : m_dataflow.cables())
@@ -469,6 +531,8 @@ IntervalPresenter* ScenarioDocumentPresenter::displayedIntervalPresenter() const
 
 void ScenarioDocumentPresenter::selectAll()
 {
+  if(auto layer = focusManager().focusedPresenter(); layer && layer->selectAll())
+    return;
   auto processmodel = focusManager().focusedModel();
   if(processmodel)
   {
@@ -478,6 +542,8 @@ void ScenarioDocumentPresenter::selectAll()
 
 void ScenarioDocumentPresenter::deselectAll()
 {
+  if(auto layer = focusManager().focusedPresenter(); layer && layer->deselectAll())
+    return;
   m_selectionDispatcher.deselect();
 }
 
@@ -509,6 +575,7 @@ void ScenarioDocumentPresenter::setZoomRatio(ZoomRatio newRatio)
     }
     void operator()(CentralNodalDisplay& disp) const noexcept { }
     void operator()(ossia::monostate) const noexcept { }
+    void operator()(CentralProcessDisplay&) const noexcept { }
   } vis{m_zoomRatio};
   ossia::visit(vis, m_centralDisplay);
 
@@ -522,6 +589,10 @@ void ScenarioDocumentPresenter::setZoomRatio(ZoomRatio newRatio)
 void ScenarioDocumentPresenter::on_dropInEmptyFullView(
     QPoint viewPos, const QMimeData* data)
 {
+  // A process shown alone: the rest of its interval is out of sight, nothing
+  // is added there.
+  if(m_displayedProcess)
+    return;
   auto& ctx = m_context;
   ctx.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
       ctx, this->displayedInterval(), QPointF{}, *data);
@@ -529,6 +600,8 @@ void ScenarioDocumentPresenter::on_dropInEmptyFullView(
 
 void ScenarioDocumentPresenter::on_horizontalZoom(QPointF zoom, QPointF scenePoint)
 {
+  if(showsNoTimeline())
+    return;
   auto& map = view().minimap();
 
   // Position in pixels of the scroll in the viewport
@@ -562,6 +635,10 @@ void ScenarioDocumentPresenter::on_verticalZoom(QPointF zoom, QPointF scenePoint
   auto z = ossia::clamp(zoom.y(), -100., 100.);
   if(z == 0.)
     return;
+  // A process shown alone takes the height of the view: the slots of its
+  // interval are not there to resize.
+  if(m_displayedProcess)
+    return;
   auto& c = displayedInterval();
   const FullRack& slts = c.fullView();
   for(std::size_t i = 0; i < slts.size(); i++)
@@ -590,17 +667,33 @@ void ScenarioDocumentPresenter::on_visibleRectChanged(const QRectF& rect)
     {
       disp.on_visibleRectChanged(rect);
     }
+    void operator()(CentralProcessDisplay& disp) const noexcept
+    {
+      disp.on_visibleRectChanged(rect);
+    }
     void operator()(ossia::monostate) const noexcept { }
   } vis{rect};
 
   ossia::visit(vis, this->m_centralDisplay);
+  updateSoloHeight();
+}
+
+bool ScenarioDocumentPresenter::showsNoTimeline() const noexcept
+{
+  return ossia::get_if<CentralProcessDisplay>(&m_centralDisplay);
 }
 
 void ScenarioDocumentPresenter::setLargeView()
 {
+  if(showsNoTimeline())
+    return;
   auto& c = displayedInterval();
 
-  c.duration.setGuiDuration(c.contentDuration());
+  // A process shown alone: its own whole length, hosted ones included.
+  auto whole = c.contentDuration();
+  if(auto proc = m_displayedProcess.data(); proc && m_soloSavedView)
+    whole = std::max(whole, TimeVal{proc->contentDuration() * 1.1});
+  c.duration.setGuiDuration(whole);
 
   updateMinimap();
   // updateMinimap only sizes the minimap once there is a zoom; the large
@@ -630,7 +723,22 @@ void ScenarioDocumentPresenter::stopTimeBar()
 
 bool ScenarioDocumentPresenter::isNodal() const noexcept
 {
-  return m_timelineAction && !m_timelineAction->isChecked();
+  // The interval's mode: a process shown alone in it has none.
+  return displayedElements.initialized()
+         && displayedInterval().viewMode() == IntervalModel::ViewMode::Nodal;
+}
+
+void ScenarioDocumentPresenter::updateTimelineAction()
+{
+  if(!m_timelineAction)
+    return;
+  // The action is shared by every document.
+  auto current = m_context.app.currentDocument();
+  if(current && &current->document != &m_context.document)
+    return;
+  // Timeline or nodes is a choice for an interval: a process shown alone has
+  // one view.
+  m_timelineAction->setEnabled(!m_displayedProcess);
 }
 
 void ScenarioDocumentPresenter::setAutoScroll(bool c)
@@ -653,6 +761,11 @@ void ScenarioDocumentPresenter::on_windowSizeChanged(QSize sz)
 
   // The zoom could not be computed while the view had no width: fit the
   // interval now that it has one.
+  // A full view without a time axis has nothing to zoom: the interval's
+  // view is fitted again when it comes back.
+  if(showsNoTimeline())
+    return;
+
   if(m_zoomPending)
   {
     m_zoomPending = false;
@@ -676,6 +789,7 @@ void ScenarioDocumentPresenter::on_windowSizeChanged(QSize sz)
   }
 
   updateMinimap();
+  updateSoloHeight();
   window_size_set = true;
 }
 
@@ -732,7 +846,8 @@ void ScenarioDocumentPresenter::on_horizontalPositionChanged(int dx)
       TimeVal::fromPixels(visible_scene_rect.x(), m_zoomRatio));
   // dx == 0 (e.g. a time ruler change) did not move the view: the center is
   // the one already saved, recomputing it would only round it.
-  if(userScroll && dx != 0)
+  // Nor is the center of a process shown alone its interval's.
+  if(userScroll && dx != 0 && !m_soloSavedView)
   {
     const auto dur = c.duration.guiDuration();
     double center_pixel_percentage
@@ -968,8 +1083,70 @@ void ScenarioDocumentPresenter::on_addProcessFromLibrary(const Library::ProcessD
       disp.on_addProcessFromLibrary(dat);
     }
     void operator()(ossia::monostate) const noexcept { }
+    void operator()(CentralProcessDisplay&) const noexcept { }
   } vis{dat};
+  // A process shown alone hides the rest of its interval: nothing is added
+  // there out of sight. What is selected in the process takes the new one,
+  // else a host puts it among its children.
+  if(m_displayedProcess)
+  {
+    // A snippet is content of a timeline or a node view, not a process.
+    if(dat.key == Library::snippetKey())
+      return;
+    if(!(selectionIsInShownProcess()
+         && CentralIntervalDisplay::addProcessToSelection(*this, dat)))
+      addToShownHost(&dat, nullptr);
+    return;
+  }
   ossia::visit(vis, m_centralDisplay);
+}
+
+bool ScenarioDocumentPresenter::selectionIsInShownProcess() const noexcept
+{
+  auto shown = m_displayedProcess.data();
+  const auto& sel = m_context.selectionStack.currentSelection();
+  if(!shown || sel.empty())
+    return false;
+  for(const auto& obj : sel)
+  {
+    if(!obj)
+      return false;
+    // A cable is not a child of the processes it links, and what goes next
+    // to a port goes next to its process: a port of the shown process itself
+    // would put it in the hidden interval.
+    const QObject* o = obj.data();
+    if(auto cable = qobject_cast<const Process::Cable*>(o))
+      o = cable->source().try_find(m_context);
+    if(qobject_cast<const Process::Port*>(o))
+      o = o->parent();
+    bool inside = false;
+    for(o = o ? o->parent() : nullptr; o && !inside; o = o->parent())
+      inside = o == shown;
+    if(!inside)
+      return false;
+  }
+  return true;
+}
+
+bool ScenarioDocumentPresenter::addToShownHost(
+    const Library::ProcessData* proc, const Process::Preset* preset)
+{
+  auto shown = m_displayedProcess.data();
+  if(!shown || !shown->asHost())
+    return false;
+  auto& host = const_cast<Process::ProcessModel&>(*shown);
+  const auto& children = host.asHost()->childProcesses();
+  // Next to the last child, as a drop at the same place would.
+  QPointF pos{20., 20.};
+  for(const auto& child : children)
+    pos.setX(std::max(pos.x(), child.position().x() + child.size().width() + 40.));
+  Command::Macro m{new Command::DropChildProcesses, m_context};
+  if(proc)
+    m.createChildProcess(host, proc->key, proc->customData, pos);
+  else if(preset)
+    m.loadChildProcessFromPreset(host, *preset, pos);
+  m.commit();
+  return true;
 }
 
 void ScenarioDocumentPresenter::on_addPresetFromLibrary(const Process::Preset& dat)
@@ -989,7 +1166,15 @@ void ScenarioDocumentPresenter::on_addPresetFromLibrary(const Process::Preset& d
       disp.on_addPresetFromLibrary(dat);
     }
     void operator()(ossia::monostate) const noexcept { }
+    void operator()(CentralProcessDisplay&) const noexcept { }
   } vis{dat};
+  if(m_displayedProcess)
+  {
+    if(!(selectionIsInShownProcess()
+         && CentralIntervalDisplay::addPresetToSelection(*this, dat)))
+      addToShownHost(nullptr, &dat);
+    return;
+  }
   ossia::visit(vis, m_centralDisplay);
 }
 
@@ -1024,7 +1209,8 @@ void ScenarioDocumentPresenter::restoreZoom()
     return;
   }
 
-  if(auto z = displayedInterval().zoom(); z > 0)
+  // A process shown alone is shown whole: the saved zoom is its interval's.
+  if(auto z = displayedInterval().zoom(); z > 0 && !m_soloSavedView)
   {
     auto& c = displayedInterval();
     const auto cstDur = c.duration.guiDuration();
@@ -1084,6 +1270,7 @@ void ScenarioDocumentPresenter::on_viewReady()
         disp.on_visibleRectChanged(rect);
       }
       void operator()(ossia::monostate) const noexcept { }
+      void operator()(CentralProcessDisplay&) const noexcept { }
     } vis{view().view().visibleRect()};
     ossia::visit(vis, m_centralDisplay);
 
@@ -1143,6 +1330,7 @@ void ScenarioDocumentPresenter::on_timeRulerChanged()
     }
     void operator()(CentralNodalDisplay& disp) const noexcept { }
     void operator()(ossia::monostate) const noexcept { }
+    void operator()(CentralProcessDisplay&) const noexcept { }
   } vis{tr};
   ossia::visit(vis, this->m_centralDisplay);
 
@@ -1158,6 +1346,8 @@ void ScenarioDocumentPresenter::on_minimapChanged(double l, double r)
     m_zoomPending = true;
     return;
   }
+  if(showsNoTimeline())
+    return;
 
   m_updatingMinimap = true;
   auto& c = displayedInterval();
@@ -1194,8 +1384,8 @@ void ScenarioDocumentPresenter::on_minimapChanged(double l, double r)
 
   view().timeRuler().setWidth(gv.width());
 
-  // Save state in interval
-  if(!m_reloadingMinimap)
+  // Save state in interval; not that of a process shown alone in it.
+  if(!m_reloadingMinimap && !m_soloSavedView)
   {
     c.setZoom(newZoom);
     c.setMidTime(TimeVal(
@@ -1261,6 +1451,8 @@ void ScenarioDocumentPresenter::autoScroll()
 void ScenarioDocumentPresenter::on_timelineModeSwitch(bool b)
 {
   const bool nodal = !b;
+  if(m_displayedProcess)
+    return;
   const bool m_nodal = ossia::get_if<CentralNodalDisplay>(&this->m_centralDisplay);
   if(nodal && !m_nodal)
     switchMode(true);
@@ -1329,6 +1521,11 @@ void ScenarioDocumentPresenter::updateTimeBar()
   // changes.
   auto* itv_pres = displayedIntervalPresenter();
   gv.currentView = itv_pres ? itv_pres->view() : nullptr;
+  gv.timebarPercentage = [this]() -> std::optional<double> {
+    if(auto fv = dynamic_cast<FullViewIntervalPresenter*>(displayedIntervalPresenter()))
+      return fv->soloPlayPercentage();
+    return std::nullopt;
+  };
   gv.timebarVisible = gv.timebarPlaying && set.getTimeBar() && gv.currentView
                       && (&displayedInterval().duration == gv.currentTimebar);
 }
@@ -1376,8 +1573,9 @@ void ScenarioDocumentPresenter::setDisplayedInterval(IntervalModel* itv)
 {
   // Can't be a ref because of a qmetatype quirk
   auto& interval = *itv;
-  auto& ctx = model().context();
-  if(displayedElements.initialized())
+  const bool leaving = m_displayedProcess;
+  leaveProcess();
+  if(displayedElements.initialized() && !leaving)
   {
     if(&interval == &displayedElements.interval())
     {
@@ -1385,6 +1583,235 @@ void ScenarioDocumentPresenter::setDisplayedInterval(IntervalModel* itv)
       return;
     }
   }
+  displayInterval(interval);
+}
+
+static const Process::ProcessModel* hostProcessOf(const Process::ProcessModel& p) noexcept
+{
+  auto host = qobject_cast<const Process::ProcessModel*>(p.parent());
+  return host && host->asHost() ? host : nullptr;
+}
+
+void ScenarioDocumentPresenter::leaveProcess()
+{
+  if(m_soloSavedView)
+  {
+    if(auto itv = m_soloSavedView->interval.data())
+    {
+      itv->duration.setGuiDurationToSave(std::nullopt);
+      itv->duration.setGuiDuration(m_soloSavedView->guiDuration);
+      itv->setZoom(m_soloSavedView->zoom);
+      itv->setMidTime(m_soloSavedView->midTime);
+    }
+    m_soloSavedView.reset();
+  }
+  m_displayedProcess = nullptr;
+  updateTimelineAction();
+  disconnect(m_processConnection);
+  for(auto removing : m_processContainers)
+    removing->disconnect<&ScenarioDocumentPresenter::on_processRemoving>(this);
+  m_processContainers.clear();
+  view().setFullViewWidgets(nullptr, nullptr);
+}
+
+void ScenarioDocumentPresenter::setDisplayedProcess(const Process::ProcessModel* proc)
+{
+  if(!proc || proc == m_displayedProcess)
+    return;
+  auto factory = m_context.processList.findDefaultFactory(*proc);
+  if(!factory || !factory->hasFullView(*proc))
+    return;
+
+  // The interval the process plays in gives it its time: the closest one
+  // that can be shown.
+  auto& provider = m_context.app.interfaces<DisplayedElementsProviderList>();
+  IntervalModel* itv = closestParentInterval(proc->parent());
+  while(itv && !provider.make(&DisplayedElementsProvider::make, *itv).interval)
+    itv = closestParentInterval(itv->parent());
+  if(!itv)
+    return;
+
+  leaveProcess();
+  m_displayedProcess = proc;
+  m_processInterval = itv;
+  // The view of the interval is its own: kept aside for as long as the
+  // process is shown, whose length is the one shown, and put back after.
+  m_soloSavedView
+      = SavedIntervalView{itv, itv->zoom(), itv->midTime(), itv->duration.guiDuration()};
+  itv->duration.setGuiDurationToSave(itv->duration.guiDuration());
+  QPointer<IntervalModel> around = itv;
+  QPointer<const Process::ProcessModel> host = hostProcessOf(*proc);
+  // Deleted without a container telling first: its layers go now, the view
+  // is rebuilt once out of its destructor.
+  m_processConnection = con(*proc, &QObject::destroyed, this, [this, around, host] {
+    leaveProcess();
+    m_centralDisplay.emplace<ossia::monostate>();
+    showAfterRemoval(nullptr, host, around);
+  });
+
+  // The process, or a host above it, removed: leave before its layer goes.
+  for(const QObject* obj = proc; obj && obj != itv; obj = obj->parent())
+  {
+    auto p = qobject_cast<const Process::ProcessModel*>(obj);
+    if(!p)
+      continue;
+    Nano::Signal<void(const Process::ProcessModel&)>* removing{};
+    if(auto parentItv = qobject_cast<IntervalModel*>(p->parent()))
+      removing = &parentItv->processes.removing;
+    else if(auto parentSt = qobject_cast<StateModel*>(p->parent()))
+      removing = &parentSt->stateProcesses.removing;
+    else if(auto host = Process::asHost(p->parent()))
+      removing = &host->childProcesses().removing;
+    if(removing)
+    {
+      removing->connect<&ScenarioDocumentPresenter::on_processRemoving>(this);
+      m_processContainers.push_back(removing);
+    }
+  }
+
+  displayInterval(*itv);
+  view().addressBar().setTargetObject(score::IDocument::unsafe_path(*proc));
+}
+
+void ScenarioDocumentPresenter::on_processRemoving(const Process::ProcessModel& p)
+{
+  auto shown = m_displayedProcess.data();
+  if(!shown)
+    return;
+  bool above = false;
+  for(const QObject* o = shown; o && !above; o = o->parent())
+    above = o == &p;
+  if(!above)
+    return;
+  // The removal is under way: the interval may still list the process. Drop
+  // its view now, then show it again where it went if it was only moved,
+  // else its host, else the interval.
+  // When the document closes, all of them go before this runs.
+  QPointer<IntervalModel> around = m_processInterval.data();
+  QPointer<const Process::ProcessModel> host = hostProcessOf(p);
+  leaveProcess();
+  m_centralDisplay.emplace<ossia::monostate>();
+  showAfterRemoval(shown, host, around);
+}
+
+void ScenarioDocumentPresenter::showAfterRemoval(
+    QPointer<const Process::ProcessModel> moved,
+    QPointer<const Process::ProcessModel> host, QPointer<IntervalModel> around)
+{
+  QPointer<IntervalModel> base = &model().baseInterval();
+  QTimer::singleShot(
+      0, this, [this, moved, host, around, base, generation = m_displayGeneration] {
+    // Something else was shown since.
+    if(generation != m_displayGeneration)
+      return;
+    for(auto proc : {moved, host})
+    {
+      if(!proc)
+        continue;
+      setDisplayedProcess(proc.data());
+      if(m_displayedProcess)
+        return;
+    }
+    if(around)
+      displayInterval(*around);
+    else if(base)
+      displayInterval(*base);
+  });
+}
+
+void ScenarioDocumentPresenter::showProcessDisplay()
+{
+  auto proc = m_displayedProcess.data();
+  auto factory = m_context.processList.findDefaultFactory(*proc);
+  const bool temporal = factory->fullViewIsTemporal(*proc);
+
+  auto& gv = view().view();
+  // A full view without a time axis fills the view, and only scrolls when
+  // it cannot be made as short.
+  gv.setHorizontalScrollBarPolicy(
+      temporal ? Qt::ScrollBarAlwaysOn : Qt::ScrollBarAlwaysOff);
+  gv.setVerticalScrollBarPolicy(
+      temporal ? Qt::ScrollBarAlwaysOn : Qt::ScrollBarAsNeeded);
+  gv.setDragMode(QGraphicsView::NoDrag);
+  gv.setContextMenuPolicy(Qt::DefaultContextMenu);
+
+  view().setFullViewWidgets(nullptr, nullptr);
+  m_centralDisplay.emplace<ossia::monostate>();
+  updateTimelineAction();
+
+  if(temporal)
+  {
+    // The interval's full view with this process alone, at the view's height:
+    // its ruler, zoom, play bar and tools.
+    m_restoringView = true;
+    m_centralDisplay.emplace<CentralIntervalDisplay>(*this);
+    ossia::get_if<CentralIntervalDisplay>(&m_centralDisplay)->init();
+    if(auto fv = dynamic_cast<FullViewIntervalPresenter*>(displayedIntervalPresenter()))
+      fv->setSolo(proc);
+    updateSoloHeight();
+
+    // The process's whole duration.
+    QPointer<const Process::ProcessModel> shown = proc;
+    QTimer::singleShot(0, this, [this, shown] {
+      if(!shown || shown != m_displayedProcess)
+        return;
+      restoreZoom();
+      setLargeView();
+      if(view().view().timebarPlaying)
+        startTimeBar();
+    });
+    view().showRulers(true);
+  }
+  else
+  {
+    gv.timebarVisible = false;
+    m_centralDisplay.emplace<CentralProcessDisplay>(*this, *proc);
+    ossia::get_if<CentralProcessDisplay>(&m_centralDisplay)->init();
+    view().showRulers(false);
+    // Laid out on the next turn
+    QTimer::singleShot(0, this, [this] { viewSettled(); });
+  }
+
+  // What the process puts around its full view.
+  Process::LayerPresenter* shown{};
+  if(auto d = ossia::get_if<CentralProcessDisplay>(&m_centralDisplay))
+    shown = d->presenter;
+  else if(auto fv = dynamic_cast<FullViewIntervalPresenter*>(displayedIntervalPresenter()))
+    if(!fv->getSlots().empty())
+      if(auto slt = fv->getSlots().front().getLayerSlot(); slt && !slt->layers.empty())
+        shown = slt->layers.front().mainPresenter();
+  if(shown)
+  {
+    auto w = factory->makeFullViewWidgets(
+        const_cast<Process::ProcessModel&>(*proc), m_context, *shown);
+    view().setFullViewWidgets(w.top, w.side);
+    // The process is the one edited here: actions and the inspector follow
+    // it, with either kind of full view.
+    m_context.focusDispatcher.focus(shown);
+    score::SelectionDispatcher{m_context.selectionStack}.select(*proc);
+  }
+}
+
+void ScenarioDocumentPresenter::updateSoloHeight()
+{
+  if(!m_displayedProcess)
+    return;
+  if(auto fv = dynamic_cast<FullViewIntervalPresenter*>(displayedIntervalPresenter()))
+  {
+    // The scene is the interval's view and its margin: the slot takes what
+    // the view has left once the headers and the footer are counted, so that
+    // nothing is left to scroll to.
+    const double h = view().view().viewport()->height();
+    fv->setSoloHeight(
+        h - FullViewSceneMargin - IntervalHeader::headerHeight()
+        - SlotHeader::headerHeight() - SlotFooter::footerHeight());
+  }
+}
+
+void ScenarioDocumentPresenter::displayInterval(IntervalModel& interval)
+{
+  ++m_displayGeneration;
+  auto& ctx = model().context();
 
   auto& provider = ctx.app.interfaces<DisplayedElementsProviderList>();
   DisplayedElementsContainer elements
@@ -1419,22 +1846,41 @@ void ScenarioDocumentPresenter::setDisplayedInterval(IntervalModel* itv)
   m_miniLayer = nullptr;
 
   auto& layerFactoryList = ctx.app.interfaces<Process::LayerFactoryList>();
-  for(auto& proc : interval.processes)
+  auto showInMinimap = [&](const Process::ProcessModel& proc) {
+    auto fac = layerFactoryList.findDefaultFactory(proc);
+    if(!fac || !(m_miniLayer = fac->makeMiniLayer(proc, nullptr)))
+      return false;
+    m_miniLayer->setHeight(40);
+    m_miniLayer->setWidth(view().minimap().width());
+    view().minimap().scene()->addItem(m_miniLayer);
+    con(proc, &Process::ProcessModel::identified_object_destroying, this,
+        [this, layer = m_miniLayer] {
+      // Unless the minimap shows another process by now
+      if(m_miniLayer != layer)
+        return;
+      delete m_miniLayer;
+      m_miniLayer = nullptr;
+    });
+    return true;
+  };
+  // The minimap is an overview of what is shown: the process shown alone,
+  // else the first process of the interval that has one.
+  if(auto shown = m_displayedProcess.data())
   {
-    if(auto fac = layerFactoryList.findDefaultFactory(proc))
-    {
-      if((m_miniLayer = fac->makeMiniLayer(proc, nullptr)))
-      {
-        m_miniLayer->setHeight(40);
-        m_miniLayer->setWidth(view().minimap().width());
-        view().minimap().scene()->addItem(m_miniLayer);
-        con(proc, &Process::ProcessModel::identified_object_destroying, this, [this] {
-          delete m_miniLayer;
-          m_miniLayer = nullptr;
-        });
+    showInMinimap(*shown);
+  }
+  else
+  {
+    for(auto& proc : interval.processes)
+      if(showInMinimap(proc))
         break;
-      }
-    }
+  }
+
+  if(m_displayedProcess)
+  {
+    showProcessDisplay();
+    updateTimeBar();
+    return;
   }
 
   // Setup of the nodal stuff
@@ -1525,14 +1971,33 @@ void ScenarioDocumentPresenter::goUpALevel()
   if(!this->displayedElements.initialized())
     return;
 
-  QObject* itv = &this->displayedElements.interval();
-  while(itv)
+  // From a process shown alone: its host if it is hosted, else its interval.
+  if(auto proc = m_displayedProcess.data())
   {
-    itv = itv->parent();
-    if(auto itv_ = qobject_cast<const IntervalModel*>(itv))
+    if(auto host = qobject_cast<const Process::ProcessModel*>(proc->parent());
+       host && host->asHost())
+      setDisplayedProcess(host);
+    else
+      setDisplayedInterval(&displayedInterval());
+    return;
+  }
+
+  // From an interval: the interval above it, or the process it is in when
+  // that one is hosted, since only its host shows it.
+  for(QObject* obj = displayedElements.interval().parent(); obj; obj = obj->parent())
+  {
+    if(auto itv = qobject_cast<IntervalModel*>(obj))
     {
-      setDisplayedInterval(const_cast<IntervalModel*>(itv_));
+      setDisplayedInterval(itv);
       return;
+    }
+    if(auto proc = qobject_cast<const Process::ProcessModel*>(obj);
+       proc && Process::asHost(proc->parent()))
+    {
+      setDisplayedProcess(proc);
+      // Not one that shows alone: the next step up.
+      if(m_displayedProcess == proc)
+        return;
     }
   }
 }

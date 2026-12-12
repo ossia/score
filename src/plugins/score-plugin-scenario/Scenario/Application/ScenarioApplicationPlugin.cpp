@@ -377,6 +377,9 @@ void ScenarioApplicationPlugin::on_documentChanged(
   if(!newdoc->context().app.mainWindow)
     return;
 
+  if(auto pres = IDocument::try_presenterDelegate<ScenarioDocumentPresenter>(*newdoc))
+    pres->updateTimelineAction();
+
   auto focusManager = processFocusManager();
 
   if(!focusManager)

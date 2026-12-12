@@ -15,6 +15,9 @@ struct SCORE_LIB_PROCESS_EXPORT Pixmaps
   QPixmap show_ui_off;
   QPixmap show_ui_on;
 
+  QPixmap full_view_off;
+  QPixmap full_view_on;
+
   QPixmap show_script_off;
   QPixmap show_script_on;
 

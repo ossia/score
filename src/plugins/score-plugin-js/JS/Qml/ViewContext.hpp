@@ -73,6 +73,17 @@ public:
   W_SLOT(centerOn)
   void goToInterval(QObject* interval);
   W_SLOT(goToInterval)
+  //! Shows a process alone in the main view (its full view); a handle or
+  //! the process.
+  void goToProcess(QObject* process);
+  W_SLOT(goToProcess)
+  //! The process shown alone in the main view, or null.
+  QObject* displayedProcess();
+  W_SLOT(displayedProcess)
+  //! As the "up" action: from a process to its host or interval, from an
+  //! interval to the one above.
+  void goUp();
+  W_SLOT(goUp)
   void fit();
   W_SLOT(fit)
   void recenter();

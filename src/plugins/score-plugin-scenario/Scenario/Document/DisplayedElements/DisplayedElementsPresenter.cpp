@@ -201,7 +201,7 @@ void DisplayedElementsPresenter::on_displayedIntervalHeightChanged(double size)
       qreal(ScenarioLeftSpace), 0.,
       m_intervalPresenter->model().duration.guiDuration().toPixels(
           m_intervalPresenter->zoomRatio()),
-      size + 40};
+      size + FullViewSceneMargin};
 
   if(qApp->mouseButtons() & Qt::MouseButton::LeftButton)
     new_rect.setHeight(std::max(new_rect.height(), cur_rect.height()));

@@ -7,6 +7,7 @@
 #include <Scenario/Document/DisplayedElements/DisplayedElementsModel.hpp>
 #include <Scenario/Document/ScenarioDocument/CentralIntervalDisplay.hpp>
 #include <Scenario/Document/ScenarioDocument/CentralNodalDisplay.hpp>
+#include <Scenario/Document/ScenarioDocument/CentralProcessDisplay.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessFocusManager.hpp>
 #include <Scenario/Palette/ScenarioPoint.hpp>
 #include <Scenario/Palette/Tools/PlayToolState.hpp>
@@ -48,8 +49,9 @@ class ScenarioDocumentPresenter;
 class ScenarioDocumentView;
 class TimeRulerPresenter;
 
-using CentralDisplay
-    = ossia::slow_variant<ossia::monostate, CentralIntervalDisplay, CentralNodalDisplay>;
+using CentralDisplay = ossia::slow_variant<
+    ossia::monostate, CentralIntervalDisplay, CentralNodalDisplay,
+    CentralProcessDisplay>;
 /**
  * @brief The ScenarioDocumentPresenter class
  *
@@ -64,6 +66,7 @@ class SCORE_PLUGIN_SCENARIO_EXPORT ScenarioDocumentPresenter final
   friend class DisplayedElementsPresenter;
   friend class CentralIntervalDisplay;
   friend class CentralNodalDisplay;
+  friend class CentralProcessDisplay;
 
 public:
   ScenarioDocumentPresenter(
@@ -93,6 +96,17 @@ public:
   void setNewSelection(const Selection& old, const Selection& s) override;
 
   void setDisplayedInterval(Scenario::IntervalModel* interval);
+  /**
+   * Shows @p proc alone in the main view, through its factory's full view
+   * (LayerFactory::makeFullView), within the interval it plays in. Going up
+   * or showing an interval leaves it.
+   */
+  void setDisplayedProcess(const Process::ProcessModel* proc);
+  //! The process shown alone, or null when an interval is shown.
+  const Process::ProcessModel* displayedProcess() const noexcept
+  {
+    return m_displayedProcess;
+  }
 
   void on_viewModelDefocused(const Process::ProcessModel* vm);
   void on_viewModelFocused(const Process::ProcessModel* vm);
@@ -108,6 +122,7 @@ public:
   void startTimeBar();
   void stopTimeBar();
 
+  //! Whether the displayed interval shows as nodes.
   bool isNodal() const noexcept;
   // Switch between temporal and dataflow (nodal) mode, keeping the toolbar
   // action in sync. Exposed for JS view automation.
@@ -116,6 +131,10 @@ public:
   void recenter();
 
   void setAutoScroll(bool);
+
+  //! Enables the timeline / nodes toggle for what this document shows, when
+  //! it is the current one.
+  void updateTimelineAction();
 
 public:
   void pressed(QPointF arg_1) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, pressed, arg_1)
@@ -142,6 +161,10 @@ private:
   void updateMinimap();
   double computeReverseZoom(ZoomRatio r);
   void switchMode(bool nodal);
+  void displayInterval(IntervalModel& interval);
+  void showProcessDisplay();
+  void leaveProcess();
+  void updateSoloHeight();
   void recenterNodal();
   void restoreZoom();
   void autoScroll();
@@ -191,6 +214,40 @@ private:
 
   ZoomRatio m_zoomRatio{-1};
   QMetaObject::Connection m_intervalConnection, m_durationConnection;
+  QPointer<const Process::ProcessModel> m_displayedProcess;
+  QMetaObject::Connection m_processConnection;
+  //! Where the shown process and the hosts above it are kept: their removal
+  //! leaves the process before it goes.
+  std::vector<Nano::Signal<void(const Process::ProcessModel&)>*> m_processContainers;
+  QPointer<IntervalModel> m_processInterval;
+  //! The view state of the interval a process is shown alone in, put back
+  //! when it is left: the solo view's zoom is not the interval's.
+  struct SavedIntervalView
+  {
+    QPointer<IntervalModel> interval;
+    ZoomRatio zoom{};
+    TimeVal midTime{};
+    TimeVal guiDuration{};
+  };
+  std::optional<SavedIntervalView> m_soloSavedView;
+  void on_processRemoving(const Process::ProcessModel& p);
+  //! Once the process shown alone is gone, shows what is closest to it: the
+  //! process itself where it went when it was only moved, the host it was
+  //! in, else the interval. Deferred, and dropped if something else is shown
+  //! in the meantime.
+  void showAfterRemoval(
+      QPointer<const Process::ProcessModel> moved,
+      QPointer<const Process::ProcessModel> host, QPointer<IntervalModel> around);
+  //! Counts what is shown in the view, to tell a deferred display it is late.
+  uint64_t m_displayGeneration{};
+  //! A library process or preset added while a host is shown alone goes in
+  //! it. False when no host is shown.
+  bool addToShownHost(const Library::ProcessData* proc, const Process::Preset* preset);
+  //! Whether a process is shown alone without a time axis: no zoom, no
+  //! scroll in time, no minimap.
+  bool showsNoTimeline() const noexcept;
+  //! Whether everything selected is inside the process shown alone.
+  bool selectionIsInShownProcess() const noexcept;
   Process::MiniLayer* m_miniLayer{};
 
   // Children of the UISetup toolbar, which the ToolbarManager owns and may

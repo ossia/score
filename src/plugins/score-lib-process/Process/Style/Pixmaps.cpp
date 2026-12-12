@@ -36,6 +36,9 @@ void Pixmaps::reloadIcons()
   show_ui_off = score::get_pixmap(":/icons/undock_on.png");
   show_ui_on = score::get_pixmap(":/icons/undock_off.png");
 
+  full_view_off = score::get_pixmap(":/icons/full_view_off.png");
+  full_view_on = score::get_pixmap(":/icons/full_view_on.png");
+
   show_script_off = score::get_pixmap(":/icons/process_script_on_16.png");
   show_script_on = score::get_pixmap(":/icons/process_script_off_16.png");
 

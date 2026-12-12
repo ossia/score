@@ -310,6 +310,31 @@ static bool isPortActuallyVisible(QGraphicsItem* port)
   return true;
 }
 
+static const Process::NodeItem* nodeOf(const QGraphicsItem* item) noexcept
+{
+  for(; item; item = item->parentItem())
+    if(item->type() == Process::NodeItem::Type)
+      return static_cast<const Process::NodeItem*>(item);
+  return nullptr;
+}
+
+//! Whether both ports are in one view of nodes: on two of its nodes, or on
+//! one of them and on the edge of the view, where a process that shows what
+//! it hosts has its own ports.
+static bool inOneNodeView(const PortItem& p1, const PortItem& p2) noexcept
+{
+  auto* n1 = nodeOf(&p1);
+  auto* n2 = nodeOf(&p2);
+  if(n1 && n2)
+    return n1->parentItem() == n2->parentItem();
+
+  const auto onViewOf = [](const PortItem& port, const Process::NodeItem* node) {
+    auto* view = port.parentItem();
+    return node && view && view->isAncestorOf(node);
+  };
+  return (!n2 && onViewOf(p2, n1)) || (!n1 && onViewOf(p1, n2));
+}
+
 static CableDisplayMode cableMustBeShown(CableItem& self, PortItem* p1, PortItem* p2)
 {
   if(!p1 || !p2)
@@ -325,6 +350,11 @@ static CableDisplayMode cableMustBeShown(CableItem& self, PortItem* p1, PortItem
     else if(!p1_vis && !p2_vis)
       return None;
   }
+
+  // Nodes are laid out after their ports: where a port is in its node says
+  // nothing of whether it shows.
+  if(inOneNodeView(*p1, *p2))
+    return Full;
 
   auto proc_p1 = Process::parentProcess(&p1->port());
   auto proc_p2 = Process::parentProcess(&p2->port());
@@ -359,14 +389,6 @@ static CableDisplayMode cableMustBeShown(CableItem& self, PortItem* p1, PortItem
   }
 }
 
-static const Process::NodeItem* nodeOf(const QGraphicsItem* item) noexcept
-{
-  for(; item; item = item->parentItem())
-    if(item->type() == Process::NodeItem::Type)
-      return static_cast<const Process::NodeItem*>(item);
-  return nullptr;
-}
-
 bool CableItem::linksSelectedNode() const noexcept
 {
   for(const PortItem* p : {m_p1.data(), m_p2.data()})
@@ -397,8 +419,7 @@ qreal CableItem::restingZ() const noexcept
   // would otherwise hide it.
   if(m_p1 && m_p2)
   {
-    if(auto* n1 = nodeOf(m_p1), *n2 = nodeOf(m_p2);
-       n1 && n2 && n1->parentItem() == n2->parentItem())
+    if(inOneNodeView(*m_p1, *m_p2))
       return nodalZ;
     auto* proc1 = Process::parentProcess(&m_p1->port());
     auto* proc2 = Process::parentProcess(&m_p2->port());

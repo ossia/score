@@ -31,9 +31,14 @@ public:
 
   void setWidth(qreal width);
   void setMini(bool b);
+  //! Whether dragging the handle moves the slot; not for a process shown
+  //! alone, which is not a slot of the interval.
+  void setDraggable(bool b) noexcept { m_draggable = b; }
 
 private:
   void mousePressEvent(QGraphicsSceneMouseEvent* event) final override;
+  //! Shows the slot's process alone in the main view.
+  void mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event) final override;
   void mouseMoveEvent(QGraphicsSceneMouseEvent* event) final override;
   void mouseReleaseEvent(QGraphicsSceneMouseEvent* event) final override;
 
@@ -45,6 +50,7 @@ private:
   qreal m_width{};
   // double m_menupos{};
   int m_slotIndex{};
+  bool m_draggable{true};
   QByteArray dragMimeData(bool temporal);
 };
 

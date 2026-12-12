@@ -28,6 +28,8 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
@@ -1804,5 +1806,119 @@ TEST_CASE(
     CHECK(&presenter->displayedInterval() == box);
     shot("timeline-port-box-after");
     checkShown(*boxOut);
+  });
+}
+
+TEST_CASE(
+    "Connections panel: going to a port leaves the process shown alone, or shows the "
+    "host of a hosted port alone",
+    "[integration][gui][dataflow]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    ShownMainWindow shown{ctx};
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto& dm
+        = static_cast<Scenario::ScenarioDocumentModel&>(doc->model().modelDelegate());
+    auto& base = dm.baseInterval();
+    auto presenter
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            *doc);
+    REQUIRE(presenter != nullptr);
+    auto sview
+        = qobject_cast<Scenario::ScenarioDocumentView*>(&doc->view()->viewDelegate());
+    REQUIRE(sview);
+
+    UuidKey<Process::ProcessModel> nodalKey;
+    for(auto& f : ctx.interfaces<Process::ProcessFactoryList>())
+      if(f.prettyName() == "Nodal")
+        nodalKey = f.concreteKey();
+    if(nodalKey == UuidKey<Process::ProcessModel>{})
+      SKIP("the nodal plug-in is not built");
+
+    // Two mergers of the interval, two in a host of the same interval
+    auto& outerA = addMerger(*doc, base);
+    auto& outerB = addMerger(*doc, base);
+    Process::ProcessModel* host{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+      host = m.createProcessInNewSlot(base, nodalKey, {});
+      m.commit();
+    }
+    REQUIRE(host);
+    REQUIRE(host->asHost());
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto addChild = [&](QPointF pos) -> Process::ProcessModel& {
+      auto cmd = new Scenario::Command::AddChildProcess{*host, mergerKey, {}, pos};
+      disp.submit(cmd);
+      return host->asHost()->childProcesses().at(cmd->processId());
+    };
+    auto& innerA = addChild({50, 50});
+    auto& innerB = addChild({400, 200});
+
+    auto audioOut = [](Process::ProcessModel& p) {
+      return firstPort(&p, Process::PortType::Audio, false);
+    };
+    auto audioIn = [](Process::ProcessModel& p) {
+      return firstPort(&p, Process::PortType::Audio, true);
+    };
+    const auto outerCable = getStrongId(dm.cables);
+    disp.submit<Dataflow::CreateCable>(
+        dm, outerCable, Process::CableType::ImmediateGlutton, *audioOut(outerA),
+        *audioIn(outerB));
+    const auto innerCable = getStrongId(dm.cables);
+    disp.submit<Dataflow::CreateCable>(
+        dm, innerCable, Process::CableType::ImmediateGlutton, *audioOut(innerA),
+        *audioIn(innerB));
+
+    auto panel = ctx.findPanel<Dataflow::ConnectionsPanel>();
+    REQUIRE(panel);
+    auto mainView = qobject_cast<score::View*>(ctx.mainWindow);
+    REQUIRE(mainView);
+    for(auto tabs : {mainView->leftTabs, mainView->rightTabs, mainView->bottomTabs})
+      if(tabs && tabs->actionFor(static_cast<score::PanelDelegate*>(panel)->widget()))
+        tabs->showTab(static_cast<score::PanelDelegate*>(panel)->widget());
+    auto& w = panel->connections();
+    settle();
+    w.refresh();
+    spin();
+
+    auto inSight = [&](const Process::Port& port) {
+      auto& gv = sview->view();
+      const QRectF visible = gv.mapToScene(gv.viewport()->rect()).boundingRect();
+      for(auto item : sview->scene().items())
+        if(auto p = dynamic_cast<Dataflow::PortItem*>(item);
+           p && p->isVisible() && &p->port() == &port
+           && visible.contains(p->sceneBoundingRect().center()))
+          return true;
+      return false;
+    };
+
+    REQUIRE(presenter->displayedProcess() == nullptr);
+    // A port of a hosted process while the interval is shown
+    doubleClickCell(w, rowOfCable(w, dm.cables.at(innerCable)), ConnectionsWidget::ToColumn);
+    settle();
+    CHECK(presenter->displayedProcess() == host);
+    CHECK(inSight(*audioIn(innerB)));
+    CHECK(doc->context().selectionStack.currentSelection().contains(audioIn(innerB)));
+
+    // Its other end: the host stays
+    doubleClickCell(w, rowOfCable(w, dm.cables.at(innerCable)), ConnectionsWidget::FromColumn);
+    settle();
+    CHECK(presenter->displayedProcess() == host);
+    CHECK(inSight(*audioOut(innerA)));
+
+    // A port of the interval while one of its processes is shown alone
+    presenter->setDisplayedProcess(host);
+    settle();
+    REQUIRE(presenter->displayedProcess() == host);
+    REQUIRE(!inSight(*audioOut(outerA)));
+    doubleClickCell(w, rowOfCable(w, dm.cables.at(outerCable)), ConnectionsWidget::FromColumn);
+    settle();
+    CHECK(presenter->displayedProcess() == nullptr);
+    CHECK(&presenter->displayedInterval() == &base);
+    CHECK(inSight(*audioOut(outerA)));
+    CHECK(doc->context().selectionStack.currentSelection().contains(audioOut(outerA)));
   });
 }

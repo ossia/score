@@ -140,7 +140,10 @@ std::optional<double> ProcessGraphicsView::timebarX() const noexcept
 {
   if(!(timebarVisible && currentView && currentTimebar))
     return std::nullopt;
-  const double pctg = currentTimebar->playPercentage();
+  double pctg = currentTimebar->playPercentage();
+  if(timebarPercentage)
+    if(auto p = timebarPercentage())
+      pctg = *p;
 
   // A fraction of the longest the interval can last when that is known,
   // else of its nominal duration: IntervalPresenter::on_playPercentageChanged
@@ -709,7 +712,9 @@ ScenarioDocumentView::ScenarioDocumentView(
 
   lay->addWidget(m_minimapView);
   lay->addWidget(m_timeRulerView);
-  lay->addWidget(m_view);
+  m_viewRow = new score::MarginLess<QHBoxLayout>;
+  m_viewRow->addWidget(m_view, 1);
+  lay->addLayout(m_viewRow, 1);
 
   lay->setSpacing(1);
 
@@ -913,6 +918,22 @@ void ScenarioDocumentView::showRulers(bool b)
 {
   m_minimapView->setVisible(b);
   m_timeRulerView->setVisible(b);
+}
+
+void ScenarioDocumentView::setFullViewWidgets(QWidget* top, QWidget* side)
+{
+  // The top one first: it may update the side one until it goes.
+  delete m_fullViewTop.data();
+  delete m_fullViewSide.data();
+  m_fullViewTop = top;
+  m_fullViewSide = side;
+  if(!m_widget)
+    return;
+  if(top)
+    if(auto lay = qobject_cast<QVBoxLayout*>(m_widget->layout()))
+      lay->insertWidget(0, top);
+  if(side && m_viewRow)
+    m_viewRow->addWidget(side);
 }
 
 void ScenarioDocumentView::ready()
