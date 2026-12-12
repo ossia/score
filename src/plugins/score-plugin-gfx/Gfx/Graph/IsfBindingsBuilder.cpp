@@ -618,6 +618,16 @@ void ensureStorageResources(
       if(declared.width() > 0 && declared.height() > 0)
         sz = declared;
     }
+    // Whatever the node's kind: a side past the device's limit fails to
+    // allocate, and the shader then has no image at all.
+    if(const int maxSize = std::max(1, rhi.resourceLimit(QRhi::TextureSizeMax));
+       sz.width() > maxSize || sz.height() > maxSize)
+    {
+      qWarning() << "Storage image" << e.name.c_str() << ":" << sz
+                 << "exceeds the device limit" << maxSize
+                 << "; clamped, the shader sees the smaller image";
+      sz = sz.boundedTo(QSize(maxSize, maxSize));
+    }
     QRhiTexture::Format fmt = parseImageFormat(e.format);
     if(fmt == QRhiTexture::UnknownFormat)
       continue; // parseImageFormat already warned
@@ -644,7 +654,8 @@ void ensureStorageResources(
         e.depth > 0 ? e.depth : 16, 1, std::max(1, rhi.resourceLimit(QRhi::TextureSizeMax)));
     if((e.is_array && e.layers > arrayLayers) || (e.is3D && e.depth > depth))
       qWarning() << "Storage image" << e.name.c_str()
-                 << ": more layers than the device allows, clamped to"
+                 << (e.is3D ? ": more depth" : ": more layers")
+                 << "than the device allows, clamped to"
                  << (e.is3D ? depth : arrayLayers) << "(the shader sees the smaller image)";
 
     auto make_tex = [&](const char* suffix) -> QRhiTexture* {
