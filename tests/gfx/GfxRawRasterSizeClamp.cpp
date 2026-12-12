@@ -58,3 +58,44 @@ TEST_CASE(
   REQUIRE(err.empty());
   CHECK(near(img.at(8, 8), {0, 255, 0, 255}, 2));
 }
+
+// The storage images declared in INPUTS are allocated by one function for
+// every kind of shader: an ISF's follow the same limit.
+TEST_CASE(
+    "an oversized storage image of an ISF is clamped to the device limit",
+    "[gfx][isf][storage][limits]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  bool skipped = false;
+  std::string err;
+  ReadbackImage img;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int isf = p.addIsf(corpus("isf-storage-image-oversize.fs"));
+    if(isf < 0)
+    {
+      err = p.error();
+      return;
+    }
+    const int sink = p.addSink({16, 16});
+    p.wire(p.imageOut(isf, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      err = skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(3);
+    img = p.readback(sink);
+    if(!img.valid())
+      err = "empty readback";
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
+  INFO(err);
+  REQUIRE(err.empty());
+  CHECK(near(img.at(8, 8), {0, 255, 0, 255}, 2));
+}
