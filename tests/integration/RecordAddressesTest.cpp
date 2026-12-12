@@ -3082,7 +3082,7 @@ TEST_CASE("Counted in before playback, play waits for the bars of clicks, then t
       auto* cue = dynamic_cast<ossia::audio_parameter*>(
           Recording::Metronome::cueOutput(doc->context()));
       REQUIRE(cue);
-      const double gain = cue->m_gain;
+      const double gain = cue->gain();
       settings.setClickVolume(100);
       cue->set_value(0.25f);
       engine.execution().request_play_global(true);
