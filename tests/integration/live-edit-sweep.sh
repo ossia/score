@@ -149,8 +149,13 @@ precondition() { # name -> 0 runnable, 1 not (reason on stdout)
       for d in /dev/video*; do [ -e "$d" ] && return 0; done
       echo "no /dev/video* on this host"; return 1 ;;
     ndi-storm)
-      ldconfig -p 2>/dev/null | grep -q 'libndi\.so' && return 0
-      echo "libndi is not installed"; return 1 ;;
+      if ! ldconfig -p 2>/dev/null | grep -q 'libndi\.so'; then
+        echo "libndi is not installed"; return 1
+      fi
+      # The runtime alone is not enough: the build has to carry the addon
+      # that gives score its NDI devices.
+      [ -e "$BINDIR/plugins/libscore_addon_ndi.so" ] && return 0
+      echo "this build has no NDI addon"; return 1 ;;
   esac
   return 0
 }

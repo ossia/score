@@ -44,6 +44,7 @@
 #include <Avnd/Factories.hpp>
 #include <Crousti/Executor.hpp>
 #include <Crousti/ProcessModel.hpp>
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Commands/SetControllerControlValue.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <examples/Advanced/AI/PromptComposer.hpp>
@@ -165,6 +166,19 @@ void check_registered(
     CHECK(node.root_outputs()[i] != nullptr);
   }
 
+  // The ports an outlet carries (the gain and pan of an audio outlet) are
+  // registered against the ones of its current exec port
+  for(std::size_t i = 0; i < proc.outlets().size(); i++)
+  {
+    proc.outlets()[i]->mapExecution(
+        *node.root_outputs()[i], [&](Process::Inlet& model, ossia::inlet& exec) {
+          auto it = setup.inlets.find(&model);
+          REQUIRE(it != setup.inlets.end());
+          CHECK(it->second.first.get() == &node);
+          CHECK(it->second.second == &exec);
+        });
+  }
+
   // No two model ports share an exec port
   std::set<const void*> seen;
   for(auto* p : node.root_inputs())
@@ -175,6 +189,20 @@ void check_registered(
   auto pm = setup.proc_map.find(&node);
   REQUIRE(pm != setup.proc_map.end());
   CHECK(pm->second == &proc);
+}
+
+//! Every port of the setup maps belongs to a node that is still registered.
+void check_no_stale_ports(Execution::SetupContext& setup)
+{
+  int stale_inlets = 0, stale_outlets = 0;
+  for(auto& [port, exec] : setup.inlets)
+    if(!setup.runtime_connections.contains(exec.first))
+      stale_inlets++;
+  for(auto& [port, exec] : setup.outlets)
+    if(!setup.runtime_connections.contains(exec.first))
+      stale_outlets++;
+  CHECK(stale_inlets == 0);
+  CHECK(stale_outlets == 0);
 }
 
 //! A test object with a message inlet: its exec node has a port that does
@@ -977,6 +1005,89 @@ TEST_CASE("Dynamic audio outlets keep the interval's propagation through resizes
     CHECK(edges_to_interval(node->root_outputs()[1]) == 0);
     CHECK(edges_to_interval(node->root_outputs()[3]) == 1);
     CHECK(total_edges_to_interval() == 2);
+
+    spin(50);
+  });
+}
+
+TEST_CASE("A process removed while executing leaves no port behind in the setup", "[execution][ports][audio]")
+{
+  // The gain and pan inlets of an audio outlet are registered along with it.
+  // Left behind as keys of the setup maps, they point at the node that went
+  // away: the next port allocated at one of those addresses is taken for them,
+  // and a cable made on it during playback goes to the dead node.
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dctx = doc->context();
+    auto& itv = score::test::base_interval(*doc);
+
+    auto* keep = score::test::add_process(*doc, audio_splitter_uuid, {});
+    auto* gone = score::test::add_process(*doc, audio_splitter_uuid, {});
+    if(!keep || !gone)
+      SKIP("ao::AudioSplitter is not built");
+
+    auto& plug = load_execution(*doc);
+    auto& setup = plug.context().setup;
+    check_registered(setup, *keep, *component(plug, *keep)->node);
+    check_registered(setup, *gone, *component(plug, *gone)->node);
+    check_no_stale_ports(setup);
+
+    // What is registered for the process: its ports and the ones they carry
+    std::vector<Process::Inlet*> inlets(gone->inlets().begin(), gone->inlets().end());
+    std::vector<Process::Outlet*> outlets(gone->outlets().begin(), gone->outlets().end());
+    std::size_t carried = 0;
+    for(auto* out : gone->outlets())
+      out->forChildInlets([&](Process::Inlet& p) {
+        inlets.push_back(&p);
+        carried++;
+      });
+    REQUIRE(carried == 2 * gone->outlets().size());
+    for(auto* p : inlets)
+      REQUIRE(setup.inlets.find(p) != setup.inlets.end());
+
+    const std::size_t n_inlets = setup.inlets.size();
+    const std::size_t n_outlets = setup.outlets.size();
+    std::weak_ptr<ossia::graph_node> node = component(plug, *gone)->node;
+
+    const auto id = gone->id();
+    CommandDispatcher<>{dctx.commandStack}.submit(
+        new Scenario::Command::RemoveProcessFromInterval{itv, id});
+    for(int i = 0; i < 3; i++)
+    {
+      run_exec(plug);
+      QApplication::processEvents();
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+    run_exec(plug);
+    REQUIRE(itv.processes.find(id) == itv.processes.end());
+
+    // Only the addresses are looked up: the ports themselves are gone
+    for(auto* p : inlets)
+      CHECK(setup.inlets.find(p) == setup.inlets.end());
+    for(auto* p : outlets)
+      CHECK(setup.outlets.find(p) == setup.outlets.end());
+    CHECK(setup.inlets.size() == n_inlets - inlets.size());
+    CHECK(setup.outlets.size() == n_outlets - outlets.size());
+    check_no_stale_ports(setup);
+    // And nothing in there keeps the node alive
+    for(auto& [port, exec] : setup.inlets)
+      CHECK(exec.first != node.lock());
+    check_registered(setup, *keep, *component(plug, *keep)->node);
+
+    // Undo: the process comes back with new ports, all registered on its new node
+    doc->commandStack().undo();
+    for(int i = 0; i < 3; i++)
+    {
+      run_exec(plug);
+      QApplication::processEvents();
+    }
+    auto it = itv.processes.find(id);
+    REQUIRE(it != itv.processes.end());
+    check_registered(setup, *it, *component(plug, *it)->node);
+    CHECK(setup.inlets.size() == n_inlets);
+    CHECK(setup.outlets.size() == n_outlets);
+    check_no_stale_ports(setup);
 
     spin(50);
   });

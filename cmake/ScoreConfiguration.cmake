@@ -238,6 +238,16 @@ if ("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang")
 
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fbracket-depth=1024")
 
+    # With optimizations, clang turns a dynamic_cast to a final class into a
+    # comparison of the object's vtable pointer with the vtable the caller
+    # sees. Our plug-ins are built with hidden visibility: a class defined in
+    # a header gets one vtable per shared object, the comparison fails and the
+    # cast gives null for an object made by another plug-in.
+    check_cxx_compiler_flag(-fno-assume-unique-vtables has_no_assume_unique_vtables_flag)
+    if(has_no_assume_unique_vtables_flag)
+      set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-assume-unique-vtables")
+    endif()
+
     if(("${CMAKE_CXX_COMPILER_VERSION}" VERSION_GREATER_EQUAL "16") AND ("${CMAKE_CXX_COMPILER_VERSION}" VERSION_LESS "20") AND LLVM_LIBCXX)
       set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fexperimental-library")
     elseif(APPLE)
