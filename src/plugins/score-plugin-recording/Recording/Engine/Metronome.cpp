@@ -330,7 +330,7 @@ void Metronome::aboutToPlay(const Scenario::IntervalModel& root, TimeVal date)
   // At the level of the cue output, as what goes through it
   if(auto* cue
      = dynamic_cast<ossia::audio_parameter*>(cueOutput(m_playing->context())))
-    c.volume *= float(cue->m_gain);
+    c.volume *= cue->gain();
   c.accent = set.getClickAccent();
   c.beatsPerBar = std::max(1, int(sig.upper));
   c.beats = std::clamp(set.getCountInBars(), 1, 16) * c.beatsPerBar;
