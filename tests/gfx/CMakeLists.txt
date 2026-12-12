@@ -765,6 +765,18 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
     PLUGINS score_plugin_avnd score_plugin_threedim)
 endif()
 
+# A real avendish geometry producer with two consumers on its outlet, and the
+# Scene Preprocessor in front of Merge Geometries.
+if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
+  score_add_gfx_plugin_test(geometry_two_consumers
+    SOURCES GfxGeometryTwoConsumers.cpp
+    HIDDEN
+      "${_threedim}/Primitive.cpp"
+      "${_threedim}/Transform3D.cpp"
+    PLUGINS score_plugin_avnd
+    HEADERS_FROM score_plugin_threedim)
+endif()
+
 # PBR Mesh keeps the auxiliaries and the transform of the geometry wired into
 # it, through the real Scene Preprocessor and a raw raster; a Material
 # Override after it changes its material.
