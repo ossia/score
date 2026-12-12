@@ -3,6 +3,7 @@
 
 #include <ossia/dataflow/geometry_port.hpp>
 
+#include <functional>
 #include <map>
 #include <memory>
 
@@ -28,6 +29,10 @@ class SceneBuilder
 public:
   SceneBuilder();
   std::shared_ptr<const ossia::scene_state> build(const SceneData& scene);
+
+  //! The file of an Asset node, from the path the node stores: whoever has
+  //! the document resolves the paths relative to it. Unset: the path as it is.
+  std::function<QString(const QString&)> locate;
 
   //! Positions (3 floats), normals (3), texture coordinates (2) and triangle
   //! indices of the unit shape of a primitive kind.

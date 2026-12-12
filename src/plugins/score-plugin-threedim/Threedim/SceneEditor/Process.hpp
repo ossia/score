@@ -34,6 +34,10 @@ public:
 
   ~Model() override;
 
+  //! The files of the Asset nodes: collected, relinked and archived with
+  //! the project like those of the other processes.
+  void mapExternalFiles(Process::ExternalFileMap& map) override;
+
   const SceneData& scene() const noexcept { return m_scene; }
   void setScene(const SceneData& scene);
   void sceneChanged() W_SIGNAL(sceneChanged);

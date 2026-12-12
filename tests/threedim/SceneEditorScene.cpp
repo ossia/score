@@ -930,22 +930,22 @@ TEST_CASE("Scene Editor assets: a node without a shape says why", "[scene_editor
   auto& cache = AssetCache::instance();
   SceneNode n;
   n.kind = NodeKind::Asset;
-  REQUIRE(ViewportPainter::assetNote(n) == " (no file)");
+  REQUIRE(ViewportPainter{}.assetNote(n) == " (no file)");
   n.assetPath = volume;
-  REQUIRE(ViewportPainter::assetNote(n) == " (loading)");
+  REQUIRE(ViewportPainter{}.assetNote(n) == " (loading)");
   cache.get(good);
   cache.get(bad);
   REQUIRE(waitFor([&] { return cache.get(good) && cache.get(bad) && cache.get(volume); }));
   n.assetPath = bad;
-  REQUIRE(ViewportPainter::assetNote(n) == " (cannot load)");
+  REQUIRE(ViewportPainter{}.assetNote(n) == " (cannot load)");
   n.assetPath = good;
-  REQUIRE(ViewportPainter::assetNote(n) == "");
+  REQUIRE(ViewportPainter{}.assetNote(n) == "");
   // A volume loaded: it is in the scene, and says so rather than "cannot load".
   REQUIRE(cache.get(volume)->ok());
   n.assetPath = volume;
-  REQUIRE(ViewportPainter::assetNote(n) == " (not drawn in this view)");
+  REQUIRE(ViewportPainter{}.assetNote(n) == " (not drawn in this view)");
   n.kind = NodeKind::Cube;
-  REQUIRE(ViewportPainter::assetNote(n) == "");
+  REQUIRE(ViewportPainter{}.assetNote(n) == "");
   AssetCache::setParser(nullptr);
 }
 
@@ -1508,4 +1508,170 @@ TEST_CASE("Cloud points: a plain point cloud keeps its colours and has no width"
     REQUIRE(p.width == 0.f);
   }
   REQUIRE(pts->primitive->attributes.size() == 2);
+}
+
+TEST_CASE("Scene Editor lights carry what the Light process has", "[scene_editor]")
+{
+  SceneData s;
+  const int light = s.add(NodeKind::Light);
+  auto* n = s.find(light);
+  // The defaults of the Light process for what it adds to a plain light.
+  REQUIRE(n->decay == LightDecay::Quadratic);
+  REQUIRE(n->lightWidth == Approx(1.f));
+  REQUIRE(n->lightRadius == Approx(0.5f));
+  REQUIRE(n->shadowBias == Approx(0.001f));
+  REQUIRE(n->shadowNormalBias == Approx(0.01f));
+
+  n->light = LightKind::Rect;
+  n->decay = LightDecay::Linear;
+  n->lightWidth = 3.f;
+  n->lightHeight = 2.f;
+  n->lightRadius = 0.25f;
+  n->shadowBias = 0.02f;
+  n->shadowNormalBias = 0.03f;
+  SceneBuilder builder;
+  auto flat = flatten(builder.build(s));
+  REQUIRE(flat.loaderLights.size() == 1);
+  const auto& lc = *flat.loaderLights[0].light;
+  REQUIRE(lc.type == ossia::light_type::rect_area);
+  REQUIRE(lc.decay == ossia::light_decay::linear);
+  REQUIRE(lc.width == Approx(3.f));
+  REQUIRE(lc.height == Approx(2.f));
+  REQUIRE(lc.radius == Approx(0.25f));
+  REQUIRE(lc.shadow.bias == Approx(0.02f));
+  REQUIRE(lc.shadow.normal_bias == Approx(0.03f));
+
+  const std::pair<LightKind, ossia::light_type> kinds[] = {
+      {LightKind::Disk, ossia::light_type::disk_area},
+      {LightKind::Sphere, ossia::light_type::sphere_area},
+      {LightKind::Dome, ossia::light_type::dome}};
+  for(auto [kind, type] : kinds)
+  {
+    s.find(light)->light = kind;
+    flat = flatten(builder.build(s));
+    REQUIRE(flat.loaderLights.size() == 1);
+    REQUIRE(flat.loaderLights[0].light->type == type);
+  }
+
+  // Each kind has a figure in the view.
+  ensureApp();
+  for(LightKind kind : {LightKind::Rect, LightKind::Disk, LightKind::Sphere, LightKind::Dome})
+  {
+    s.find(light)->light = kind;
+    ViewportPainter vp;
+    QImage img{640, 480, QImage::Format_ARGB32_Premultiplied};
+    QPainter p{&img};
+    vp.paint(p, QRectF{0, 0, 640, 480}, s);
+    p.end();
+    QPointF at;
+    REQUIRE(vp.project(s.find(light)->position, at));
+    REQUIRE(vp.pickNode(at + QPointF{2, 2}) == light);
+  }
+}
+
+TEST_CASE("Scene Editor view: the six keys under the hand move the view, by their place", "[scene_editor]")
+{
+  ensureApp();
+  Rig rig{SceneData::defaultScene(), -1, GizmoMode::Rotate};
+  auto& cam = rig.vp.camera();
+  auto key = [&](QEvent::Type t, int k, quint32 scan, const char* text) {
+    QKeyEvent ev{t, k, Qt::NoModifier, scan, 0, 0, QString::fromLatin1(text)};
+    QCoreApplication::sendEvent(&rig.vp, &ev);
+  };
+  auto wait = [](int ms) {
+    QElapsedTimer t;
+    t.start();
+    while(t.elapsed() < ms)
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+  };
+#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
+  // An AZERTY keyboard: the key where QWERTY has W types a Z.
+  const quint32 forwardPlace = 25, leftPlace = 38;
+  const int forwardLetter = Qt::Key_Z, leftLetter = Qt::Key_Q;
+#else
+  // No place in the event: the QWERTY letters.
+  const quint32 forwardPlace = 0, leftPlace = 0;
+  const int forwardLetter = Qt::Key_W, leftLetter = Qt::Key_A;
+#endif
+
+  // Nothing selected: forward, along the line of sight.
+  const QVector3D eye = cam.eye(), forward = -cam.back();
+  key(QEvent::KeyPress, forwardLetter, forwardPlace, "z");
+  wait(150);
+  key(QEvent::KeyRelease, forwardLetter, forwardPlace, "z");
+  const QVector3D moved = cam.eye() - eye;
+  REQUIRE(moved.length() > 0.05f);
+  requireNear(moved.normalized(), forward, 1e-2f);
+  // The gizmo's tool did not change: the key moved the view, nothing else.
+  REQUIRE(rig.vp.mode() == GizmoMode::Rotate);
+  // Released: the view stays where it is.
+  wait(60);
+  const QVector3D rest = cam.eye();
+  wait(80);
+  requireNear(cam.eye(), rest, 1e-5f);
+
+  // To the left: across the line of sight, level.
+  key(QEvent::KeyPress, leftLetter, leftPlace, "q");
+  wait(120);
+  key(QEvent::KeyRelease, leftLetter, leftPlace, "q");
+  const QVector3D side = cam.eye() - rest;
+  REQUIRE(side.length() > 0.03f);
+  REQUIRE(std::abs(QVector3D::dotProduct(side.normalized(), forward)) < 1e-2f);
+  REQUIRE(std::abs(side.y()) < 1e-3f);
+
+  // With a selection the same key is a tool, and the view stays put.
+  rig.vp.setSelected(rig.scene.nodes.front().id);
+  wait(40);
+  const QVector3D before = cam.eye();
+  key(QEvent::KeyPress, Qt::Key_W, 0, "w");
+  wait(80);
+  key(QEvent::KeyRelease, Qt::Key_W, 0, "w");
+  REQUIRE(rig.vp.mode() == GizmoMode::Move);
+  requireNear(cam.eye(), before, 1e-5f);
+}
+
+TEST_CASE("Scene Editor assets: a path the document resolves", "[scene_editor]")
+{
+  ensureApp();
+  AssetCache::setParser(&fakeParser);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  {
+    QFile f{dir.filePath("tri.obj")};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("triangle");
+  }
+  // The node stores a path relative to its document; who has the document
+  // says where that is.
+  SceneData s;
+  const int asset = s.add(NodeKind::Asset);
+  s.find(asset)->assetPath = QStringLiteral("tri.obj");
+  const auto locate = [&](const QString& stored) { return dir.filePath(stored); };
+
+  auto& cache = AssetCache::instance();
+  SceneBuilder builder;
+  builder.locate = locate;
+  REQUIRE(flatten(builder.build(s)).draws.empty());
+  REQUIRE(waitFor([&] { return bool(cache.get(dir.filePath("tri.obj"))); }));
+  REQUIRE(flatten(builder.build(s)).draws.size() == 1);
+
+  // The view: framed by the file's bounds, drawn, and nothing to say about it.
+  ViewportPainter vp;
+  vp.locate = locate;
+  vp.frame(s, asset);
+  requireNear(vp.camera.target, {1.f, 1.5f, 10.f}, 1e-2f);
+  REQUIRE(vp.assetNote(*s.find(asset)) == "");
+  QImage img{640, 480, QImage::Format_ARGB32_Premultiplied};
+  QPainter p{&img};
+  vp.paint(p, QRectF{0, 0, 640, 480}, s);
+  p.end();
+  vp.setViewRect(QRectF{0, 0, 640, 480});
+  QPointF inside;
+  REQUIRE(vp.project({0.5f, 0.5f, 10.f}, inside));
+  REQUIRE(vp.castRay(s, inside) == asset);
+
+  // Without it the stored path is read as it is: not a file here.
+  ViewportPainter bare;
+  REQUIRE(bare.assetNote(*s.find(asset)) != "");
+  AssetCache::setParser(nullptr);
 }

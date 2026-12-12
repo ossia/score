@@ -1,0 +1,810 @@
+// The Scene Editor in a document, as the application has it: the process made
+// by its factory, its editor opened the way the process header opens it, and
+// what the two do to the document (its undo stack, its saved file, its files).
+//
+// The plug-in is the one the application loads, so this only goes through
+// what the application itself sees: the process, its editor's widgets, and
+// the document as it is saved.
+
+#include <score_test/App.hpp>
+#include <score_test/Document.hpp>
+#include <score_test/Project.hpp>
+
+#include <Process/DocumentPlugin.hpp>
+#include <Process/ExternalFiles.hpp>
+#include <Process/Focus/FocusDispatcher.hpp>
+#include <Process/LayerPresenter.hpp>
+#include <Process/LayerView.hpp>
+#include <Process/Process.hpp>
+#include <Process/ProcessContext.hpp>
+#include <Process/ProcessList.hpp>
+#include <Process/ProjectConsolidation.hpp>
+
+#include <Effect/EffectLayer.hpp>
+
+#include <score/tools/FilePath.hpp>
+
+#include <core/command/CommandStack.hpp>
+#include <core/document/Document.hpp>
+
+#include <QAbstractItemView>
+#include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QDropEvent>
+#include <QElapsedTimer>
+#include <QGraphicsRectItem>
+#include <QGraphicsScene>
+#include <QGraphicsSceneWheelEvent>
+#include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMatrix4x4>
+#include <QMenu>
+#include <QCursor>
+#include <QFocusEvent>
+#include <QGuiApplication>
+#include <QKeyEvent>
+#include <QMimeData>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPointer>
+#include <QPushButton>
+#include <QQuaternion>
+#include <QTemporaryDir>
+#include <QToolButton>
+#include <QTreeWidget>
+#include <QUrl>
+#include <QWidget>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <functional>
+#include <vector>
+
+using namespace score::test;
+
+namespace
+{
+const auto scene_editor_uuid = QStringLiteral("5c1b2f0e-7a44-4d0b-9e3a-2f6d81c47b9a");
+
+//! The editor of a process, opened as its button in the process header does.
+QWidget* openEditor(Process::ProcessModel& proc, const score::DocumentContext& ctx)
+{
+  Process::setupExternalUI(proc, ctx, true);
+  QApplication::processEvents();
+  return proc.externalUI;
+}
+
+bool waitFor(const std::function<bool()>& done, int ms = 10000)
+{
+  QElapsedTimer t;
+  t.start();
+  while(!done() && t.elapsed() < ms)
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+  return done();
+}
+
+//! The scene of the (one) Scene Editor of a document, as the document saves it.
+QJsonObject savedScene(score::Document& doc)
+{
+  QJsonObject found;
+  std::function<void(const QJsonValue&)> look = [&](const QJsonValue& v) {
+    if(v.isArray())
+      for(const auto& e : v.toArray())
+        look(e);
+    else if(v.isObject())
+    {
+      const auto o = v.toObject();
+      if(o["Scene"].isString())
+        found = QJsonDocument::fromJson(o["Scene"].toString().toUtf8()).object();
+      for(const auto& e : o)
+        look(e);
+    }
+  };
+  const auto json = QJsonDocument::fromJson(save_as_json(doc));
+  look(json.object());
+  return found;
+}
+
+//! The nodes of that scene that show a file.
+std::vector<QJsonObject> assetNodes(score::Document& doc)
+{
+  std::vector<QJsonObject> res;
+  for(const auto& n : savedScene(doc)["Nodes"].toArray())
+    if(n.toObject().contains("Asset"))
+      res.push_back(n.toObject());
+  return res;
+}
+
+//! The 3D view of an editor: the one widget of it that takes dropped files
+//! and paints all of itself.
+QWidget* viewOf(QWidget& editor)
+{
+  for(auto* w : editor.findChildren<QWidget*>())
+    if(w->acceptDrops() && w->testAttribute(Qt::WA_OpaquePaintEvent)
+       && !qobject_cast<QAbstractItemView*>(w)
+       && !qobject_cast<QAbstractItemView*>(w->parentWidget()))
+      return w;
+  return nullptr;
+}
+
+void dropFiles(QWidget& view, const QStringList& files)
+{
+  QMimeData mime;
+  QList<QUrl> urls;
+  for(const auto& f : files)
+    urls.push_back(QUrl::fromLocalFile(f));
+  mime.setUrls(urls);
+  // Entering first: a drop goes to the widget that took the drag.
+  const QPoint at = view.rect().center();
+  QDragEnterEvent enter{at, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier};
+  QCoreApplication::sendEvent(&view, &enter);
+  QDropEvent ev{QPointF{at}, Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier};
+  QCoreApplication::sendEvent(&view, &ev);
+}
+
+//! The number boxes of a row of the properties, found by the row's label.
+QList<QDoubleSpinBox*> numberBoxes(QWidget& editor, const QString& label)
+{
+  for(auto* l : editor.findChildren<QLabel*>())
+    if(l->text() == label && l->buddy())
+    {
+      if(auto* box = qobject_cast<QDoubleSpinBox*>(l->buddy()))
+        return {box};
+      return l->buddy()->findChildren<QDoubleSpinBox*>();
+    }
+  return {};
+}
+
+//! The field of a row of the properties, found by the row's label.
+template <typename T>
+T* field(QWidget& editor, const QString& label)
+{
+  for(auto* l : editor.findChildren<QLabel*>())
+    if(l->text() == label)
+      if(auto* w = qobject_cast<T*>(l->buddy()))
+        return w;
+  return nullptr;
+}
+
+//! Selects a node in the list of an editor, by its name.
+bool selectNode(QWidget& editor, const QString& name)
+{
+  auto* tree = editor.findChild<QTreeWidget*>();
+  if(!tree)
+    return false;
+  const auto items = tree->findItems(name, Qt::MatchExactly | Qt::MatchRecursive);
+  if(items.isEmpty())
+    return false;
+  tree->setCurrentItem(items.front());
+  return true;
+}
+
+QJsonObject nodeNamed(score::Document& doc, const QString& name)
+{
+  for(const auto& n : savedScene(doc)["Nodes"].toArray())
+    if(n.toObject()["Name"].toString() == name)
+      return n.toObject();
+  return {};
+}
+
+QVector3D vec3(const QJsonValue& v)
+{
+  const auto a = v.toArray();
+  return {float(a[0].toDouble()), float(a[1].toDouble()), float(a[2].toDouble())};
+}
+
+//! Where a node of the saved scene is in the world, through its parents.
+QMatrix4x4 worldOf(score::Document& doc, const QString& name)
+{
+  const auto nodes = savedScene(doc)["Nodes"].toArray();
+  QMatrix4x4 m;
+  QJsonObject n = nodeNamed(doc, name);
+  for(int guard = 0; !n.isEmpty() && guard < 64; guard++)
+  {
+    QMatrix4x4 local;
+    local.translate(vec3(n["Position"]));
+    local.rotate(QQuaternion::fromEulerAngles(vec3(n["Rotation"])));
+    local.scale(vec3(n["Scale"]));
+    m = local * m;
+    QJsonObject parent;
+    for(const auto& o : nodes)
+      if(o.toObject()["Id"].toInt() == n["Parent"].toInt(-1))
+        parent = o.toObject();
+    n = parent;
+  }
+  return m;
+}
+
+//! Adds a node with the entry of that name of the editor's Add menu.
+bool addNode(QWidget& editor, const QString& kind)
+{
+  for(auto* b : editor.findChildren<QToolButton*>())
+    if(b->menu())
+      for(auto* a : b->menu()->actions())
+        if(a->text() == kind)
+        {
+          a->trigger();
+          return true;
+        }
+  return false;
+}
+
+//! A triangle standing well away from its file's origin, so that resting it
+//! on the point it is dropped at moves its node.
+const QByteArray triangle_obj = "v 10 5 0\nv 12 5 0\nv 10 8 0\nf 1 2 3\n";
+}
+
+TEST_CASE("Scene Editor: its window goes with the process", "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    if(!proc)
+      SKIP("the Scene Editor is not built");
+
+    // Closed by the user: gone, and the process knows it.
+    {
+      const QPointer<QWidget> editor = openEditor(*proc, doc->context());
+      REQUIRE(editor);
+      editor->close();
+      flush_deferred_deletes();
+      CHECK(editor.isNull());
+      CHECK(proc->externalUI == nullptr);
+    }
+
+    // The process removed while its editor is open (here by undoing its
+    // creation): the editor does not outlive what it edits.
+    {
+      const QPointer<QWidget> editor = openEditor(*proc, doc->context());
+      REQUIRE(editor);
+      doc->commandStack().undo();
+      CHECK(editor.isNull());
+    }
+  });
+}
+
+TEST_CASE("Scene Editor: a dropped file is one undo step", "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/tri.obj";
+    write_file(file, triangle_obj);
+
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    if(!proc)
+      SKIP("the Scene Editor is not built");
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    auto* view = viewOf(*editor);
+    REQUIRE(view);
+    auto& stack = doc->commandStack();
+    const int before = stack.size();
+    REQUIRE(assetNodes(*doc).empty());
+
+    dropFiles(*view, {file});
+    // Loaded, and resting on the point it was dropped at (on the ground or
+    // on the cube of a new scene): its base is the triangle's lowest corner,
+    // 5 above the file's origin.
+    REQUIRE(waitFor([&] {
+      const auto nodes = assetNodes(*doc);
+      return nodes.size() == 1 && nodes[0]["Position"].toArray()[1].toDouble() < -3.;
+    }));
+    const auto placed = assetNodes(*doc)[0]["Position"].toArray();
+    // Nothing more comes later.
+    waitFor([] { return false; }, 300);
+    CHECK(stack.size() == before + 1);
+
+    // One step back: no node. One step forward: the node, where it rests.
+    stack.undo();
+    CHECK(assetNodes(*doc).empty());
+    stack.redo();
+    REQUIRE(assetNodes(*doc).size() == 1);
+    CHECK(assetNodes(*doc)[0]["Position"].toArray() == placed);
+  });
+}
+
+TEST_CASE(
+    "Scene Editor: a file that finishes loading during another edit waits for it",
+    "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/tri.obj";
+    write_file(file, triangle_obj);
+
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    if(!proc)
+      SKIP("the Scene Editor is not built");
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    auto* view = viewOf(*editor);
+    REQUIRE(view);
+    auto& stack = doc->commandStack();
+    const int before = stack.size();
+
+    // The file is dropped, and while it loads the cube is moved with its
+    // number box: an edit that goes on until the box is left.
+    dropFiles(*view, {file});
+    REQUIRE(selectNode(*editor, "Cube"));
+    const auto position = numberBoxes(*editor, "Position");
+    REQUIRE(position.size() == 3);
+    position[0]->setValue(3.);
+    REQUIRE(nodeNamed(*doc, "Cube")["Position"].toArray()[0].toDouble() == 3.);
+
+    // Loaded meanwhile: the move is still the edit in progress.
+    waitFor([] { return false; }, 1000);
+    CHECK(assetNodes(*doc).empty());
+    CHECK(stack.size() == before);
+
+    // The box is left: the move, then the file, each an undo step of its own.
+    QMetaObject::invokeMethod(position[0], "editingFinished");
+    REQUIRE(waitFor([&] { return assetNodes(*doc).size() == 1; }));
+    CHECK(stack.size() == before + 2);
+    CHECK(nodeNamed(*doc, "Cube")["Position"].toArray()[0].toDouble() == 3.);
+    stack.undo();
+    CHECK(assetNodes(*doc).empty());
+    CHECK(nodeNamed(*doc, "Cube")["Position"].toArray()[0].toDouble() == 3.);
+    stack.undo();
+    CHECK(nodeNamed(*doc, "Cube")["Position"].toArray()[0].toDouble() == 0.);
+  });
+}
+
+TEST_CASE("Scene Editor: an edit that changes nothing is not an undo step", "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    if(!proc)
+      SKIP("the Scene Editor is not built");
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    auto& stack = doc->commandStack();
+    REQUIRE(selectNode(*editor, "Cube"));
+    const int before = stack.size();
+
+    // The name left as it is (Enter, or the field losing the focus).
+    auto* name = field<QLineEdit>(*editor, "Name");
+    REQUIRE(name);
+    REQUIRE(name->text() == "Cube");
+    QMetaObject::invokeMethod(name, "editingFinished");
+    CHECK(stack.size() == before);
+
+    // The parent it already has, picked again.
+    auto* parent = field<QComboBox>(*editor, "Parent");
+    REQUIRE(parent);
+    QMetaObject::invokeMethod(parent, "activated", Q_ARG(int, parent->currentIndex()));
+    CHECK(stack.size() == before);
+
+    // An edit that does change something still is one.
+    name->setText("Box");
+    QMetaObject::invokeMethod(name, "editingFinished");
+    CHECK(stack.size() == before + 1);
+    CHECK(!nodeNamed(*doc, "Box").isEmpty());
+  });
+}
+
+TEST_CASE(
+    "Scene Editor: zooming the preview of an empty scene in and back out changes nothing",
+    "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    if(!proc)
+      SKIP("the Scene Editor is not built");
+
+    // Everything deleted: a scene with nothing to frame.
+    {
+      auto* editor = openEditor(*proc, doc->context());
+      REQUIRE(editor);
+      auto* view = viewOf(*editor);
+      REQUIRE(view);
+      for(const char* name : {"Cube", "Floor", "Light", "Camera"})
+      {
+        REQUIRE(selectNode(*editor, name));
+        QKeyEvent del{QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier};
+        QCoreApplication::sendEvent(view, &del);
+      }
+      REQUIRE(savedScene(*doc)["Nodes"].toArray().isEmpty());
+      editor->close();
+      flush_deferred_deletes();
+    }
+
+    // The preview the process shows in the score, as the score builds it.
+    Process::DataflowManager dfm;
+    FocusDispatcher fd;
+    Process::Context pctx{doc->context(), dfm, fd};
+    QGraphicsScene scene;
+    QGraphicsRectItem root{QRectF{0., 0., 2000., 1000.}};
+    scene.addItem(&root);
+    auto* factory = ctx.interfaces<Process::LayerFactoryList>().findDefaultFactory(*proc);
+    REQUIRE(factory);
+    auto* layer = factory->makeLayerView(*proc, pctx, &root);
+    REQUIRE(layer);
+    auto* presenter = factory->makeLayerPresenter(*proc, layer, pctx, nullptr);
+    REQUIRE(presenter);
+    presenter->setWidth(400., 400.);
+    presenter->setHeight(300.);
+    auto picture = [&] {
+      QImage img{400, 300, QImage::Format_ARGB32_Premultiplied};
+      img.fill(Qt::black);
+      QPainter p{&img};
+      scene.render(&p, QRectF{}, layer->sceneBoundingRect());
+      return img;
+    };
+    auto differing = [](const QImage& a, const QImage& b) {
+      int n = 0;
+      for(int y = 0; y < a.height(); y++)
+        for(int x = 0; x < a.width(); x++)
+        {
+          const QRgb p = a.pixel(x, y), q = b.pixel(x, y);
+          if(std::abs(qRed(p) - qRed(q)) + std::abs(qGreen(p) - qGreen(q))
+                 + std::abs(qBlue(p) - qBlue(q))
+             > 24)
+            n++;
+        }
+      return n;
+    };
+
+    // The handle in the corner takes the wheel: three notches in, the same
+    // three back out.
+    REQUIRE(layer->childItems().size() == 1);
+    auto* handle = layer->childItems().front();
+    auto wheel = [&](int delta) {
+      QGraphicsSceneWheelEvent ev{QEvent::GraphicsSceneWheel};
+      ev.setDelta(delta);
+      scene.sendEvent(handle, &ev);
+    };
+    const QImage before = picture();
+    for(int i = 0; i < 3; i++)
+      wheel(120);
+    const QImage zoomed = picture();
+    for(int i = 0; i < 3; i++)
+      wheel(-120);
+    const QImage after = picture();
+
+    // The wheel does zoom, and the way back is the way it came.
+    CHECK(differing(before, zoomed) > 200);
+    CHECK(differing(before, after) < 50);
+
+    delete presenter;
+    delete layer;
+    scene.removeItem(&root);
+  });
+}
+
+TEST_CASE(
+    "Scene Editor: a camera placed where the view is looks the way the view does, under a turned group too",
+    "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    if(!proc)
+      SKIP("the Scene Editor is not built");
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+
+    // Where a camera looks from, and along what: -Z, with +Y up.
+    struct Pose
+    {
+      QVector3D eye, forward, up;
+    };
+    auto pose = [&](const QString& name) {
+      const QMatrix4x4 w = worldOf(*doc, name);
+      return Pose{
+          w.map(QVector3D{}), w.mapVector(QVector3D{0.f, 0.f, -1.f}).normalized(),
+          w.mapVector(QVector3D{0.f, 1.f, 0.f}).normalized()};
+    };
+    auto same = [](const Pose& a, const Pose& b) {
+      INFO("eye " << a.eye.x() << " " << a.eye.y() << " " << a.eye.z() << " / " << b.eye.x()
+                  << " " << b.eye.y() << " " << b.eye.z());
+      INFO("forward " << a.forward.x() << " " << a.forward.y() << " " << a.forward.z() << " / "
+                      << b.forward.x() << " " << b.forward.y() << " " << b.forward.z());
+      CHECK((a.eye - b.eye).length() < 1e-2f);
+      CHECK((a.forward - b.forward).length() < 1e-2f);
+      CHECK((a.up - b.up).length() < 1e-2f);
+    };
+
+    // A camera at the root: the view itself.
+    REQUIRE(addNode(*editor, "Camera"));
+    REQUIRE(!nodeNamed(*doc, "Camera 2").isEmpty());
+    const Pose view = pose("Camera 2");
+
+    // A group moved, turned and scaled, and a camera added in it.
+    REQUIRE(addNode(*editor, "Group"));
+    REQUIRE(selectNode(*editor, "Group"));
+    const auto position = numberBoxes(*editor, "Position");
+    const auto rotation = numberBoxes(*editor, "Rotation");
+    const auto scale = numberBoxes(*editor, "Scale");
+    REQUIRE(position.size() == 3);
+    REQUIRE(rotation.size() == 3);
+    REQUIRE(scale.size() == 3);
+    position[0]->setValue(2.);
+    position[1]->setValue(1.);
+    rotation[0]->setValue(30.);
+    rotation[1]->setValue(40.);
+    scale[0]->setValue(2.);
+    QMetaObject::invokeMethod(scale[0], "editingFinished");
+    REQUIRE(vec3(nodeNamed(*doc, "Group")["Rotation"]) == QVector3D{30.f, 40.f, 0.f});
+
+    REQUIRE(addNode(*editor, "Camera"));
+    const QJsonObject inGroup = nodeNamed(*doc, "Camera 3");
+    REQUIRE(inGroup["Parent"].toInt(-1) == nodeNamed(*doc, "Group")["Id"].toInt());
+    same(pose("Camera 3"), view);
+
+    // Turned away, then put back with the button of its properties.
+    REQUIRE(selectNode(*editor, "Camera 3"));
+    const auto camRotation = numberBoxes(*editor, "Rotation");
+    const auto camPosition = numberBoxes(*editor, "Position");
+    camRotation[1]->setValue(75.);
+    camPosition[2]->setValue(-3.);
+    QMetaObject::invokeMethod(camPosition[2], "editingFinished");
+    REQUIRE((pose("Camera 3").eye - view.eye).length() > 0.1f);
+    QPushButton* place{};
+    for(auto* b : editor->findChildren<QPushButton*>())
+      if(b->text() == "Place where the view is")
+        place = b;
+    REQUIRE(place);
+    place->click();
+    same(pose("Camera 3"), view);
+  });
+}
+
+TEST_CASE(
+    "Scene Editor: a number box dragged gives the pointer back when the drag is taken from it",
+    "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    if(!proc)
+      SKIP("the Scene Editor is not built");
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    REQUIRE(selectNode(*editor, "Cube"));
+    const auto position = numberBoxes(*editor, "Position");
+    REQUIRE(position.size() == 3);
+    auto* box = position[1];
+    auto* line = box->findChild<QLineEdit*>();
+    REQUIRE(line);
+    auto& stack = doc->commandStack();
+    const int before = stack.size();
+
+    auto mouse = [&](QEvent::Type t, QPointF pos, Qt::MouseButton b, Qt::MouseButtons bs) {
+      QMouseEvent ev{t, pos, line->mapToGlobal(pos), b, bs, Qt::NoModifier};
+      QCoreApplication::sendEvent(line, &ev);
+    };
+    // What takes a drag away before the button comes up: the window loses the
+    // keyboard (another window, a popup), or Escape.
+    enum Way
+    {
+      FocusLost,
+      Escape
+    };
+    for(Way way : {FocusLost, Escape})
+    {
+      INFO("way " << int(way));
+      const QPointF at{10., 10.};
+      REQUIRE(QGuiApplication::overrideCursor() == nullptr);
+      const double start = box->value();
+      mouse(QEvent::MouseButtonPress, at, Qt::LeftButton, Qt::LeftButton);
+      mouse(QEvent::MouseMove, at - QPointF{0., 6.}, Qt::NoButton, Qt::LeftButton);
+      mouse(QEvent::MouseMove, at - QPointF{0., 12.}, Qt::NoButton, Qt::LeftButton);
+      // Dragging: the pointer is hidden, the value follows.
+      REQUIRE(QGuiApplication::overrideCursor() != nullptr);
+      REQUIRE(QGuiApplication::overrideCursor()->shape() == Qt::BlankCursor);
+      REQUIRE(box->value() > start);
+
+      if(way == FocusLost)
+      {
+        QFocusEvent out{QEvent::FocusOut, Qt::ActiveWindowFocusReason};
+        QCoreApplication::sendEvent(line, &out);
+      }
+      else
+      {
+        QKeyEvent esc{QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier};
+        QCoreApplication::sendEvent(line, &esc);
+      }
+      CHECK(QGuiApplication::overrideCursor() == nullptr);
+      while(QGuiApplication::overrideCursor())
+        QGuiApplication::restoreOverrideCursor();
+
+      // The drag is over: the mouse no longer changes the value, and the
+      // button coming up later is nothing.
+      const double left = box->value();
+      mouse(QEvent::MouseMove, at - QPointF{0., 40.}, Qt::NoButton, Qt::LeftButton);
+      CHECK(box->value() == left);
+      mouse(QEvent::MouseButtonRelease, at - QPointF{0., 40.}, Qt::LeftButton, Qt::NoButton);
+      CHECK(QGuiApplication::overrideCursor() == nullptr);
+      QFocusEvent out{QEvent::FocusOut, Qt::OtherFocusReason};
+      QCoreApplication::sendEvent(line, &out);
+    }
+    // Each drag was one undo step.
+    CHECK(stack.size() == before + 2);
+  });
+}
+
+TEST_CASE(
+    "Scene Editor: the editor's keys are its own, where the application has shortcuts on them too",
+    "[scene_editor][integration]")
+{
+  // Undo, redo, copy, cut and paste are shortcuts of the application's main
+  // window as well. With the editor in a tab or a panel of that window, a
+  // shortcut of the editor on the same key makes two for one key: Qt then
+  // runs neither. Qt asks the widgets first (ShortcutOverride, from the one
+  // with the keyboard up through its parents); a key claimed there is not
+  // looked up among the shortcuts at all, and goes to the widgets as a key
+  // press. That is what is checked here: the editor claims its keys, and
+  // answers their press, once.
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    if(!proc)
+      SKIP("the Scene Editor is not built");
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    auto* view = viewOf(*editor);
+    REQUIRE(view);
+    auto* tree = editor->findChild<QTreeWidget*>();
+    REQUIRE(tree);
+    auto& stack = doc->commandStack();
+
+    // Whether a key is claimed from a widget, as Qt asks before its shortcuts.
+    auto claimed = [](QWidget& w, Qt::Key key, Qt::KeyboardModifiers mods) {
+      QKeyEvent ev{QEvent::ShortcutOverride, key, mods};
+      ev.ignore();
+      QCoreApplication::sendEvent(&w, &ev);
+      return ev.isAccepted();
+    };
+    auto press = [](QWidget& w, Qt::Key key, Qt::KeyboardModifiers mods) {
+      QKeyEvent ev{QEvent::KeyPress, key, mods};
+      QCoreApplication::sendEvent(&w, &ev);
+    };
+
+    // An edit to undo.
+    REQUIRE(selectNode(*editor, "Cube"));
+    auto* name = field<QLineEdit>(*editor, "Name");
+    REQUIRE(name);
+    name->setText("Box");
+    QMetaObject::invokeMethod(name, "editingFinished");
+    REQUIRE(!nodeNamed(*doc, "Box").isEmpty());
+    const int edited = stack.currentIndex();
+
+    for(QWidget* from : {view, static_cast<QWidget*>(tree)})
+    {
+      // Undo: claimed, and one step back for one press.
+      CHECK(claimed(*from, Qt::Key_Z, Qt::ControlModifier));
+      press(*from, Qt::Key_Z, Qt::ControlModifier);
+      CHECK(stack.currentIndex() == edited - 1);
+      CHECK(!nodeNamed(*doc, "Cube").isEmpty());
+      // Redo.
+      CHECK(claimed(*from, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier));
+      press(*from, Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+      CHECK(stack.currentIndex() == edited);
+      CHECK(!nodeNamed(*doc, "Box").isEmpty());
+    }
+
+    // Copy and paste: claimed, and one more node for one paste.
+    REQUIRE(selectNode(*editor, "Box"));
+    const int nodes = int(savedScene(*doc)["Nodes"].toArray().size());
+    CHECK(claimed(*view, Qt::Key_C, Qt::ControlModifier));
+    press(*view, Qt::Key_C, Qt::ControlModifier);
+    CHECK(claimed(*view, Qt::Key_V, Qt::ControlModifier));
+    press(*view, Qt::Key_V, Qt::ControlModifier);
+    CHECK(int(savedScene(*doc)["Nodes"].toArray().size()) == nodes + 1);
+    CHECK(stack.currentIndex() == edited + 1);
+
+    // A field being typed in keeps these keys for its text: undo there is
+    // not an undo of the document.
+    CHECK(claimed(*name, Qt::Key_Z, Qt::ControlModifier));
+    press(*name, Qt::Key_Z, Qt::ControlModifier);
+    CHECK(stack.currentIndex() == edited + 1);
+
+    // A key that is not the editor's is left to whoever wants it.
+    CHECK(!claimed(*view, Qt::Key_S, Qt::ControlModifier));
+  });
+}
+
+TEST_CASE(
+    "Scene Editor: the files of its Asset nodes belong to the project", "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString root = canonical(dir.path());
+    const QString project = root + "/project";
+    const QString inside = project + "/models/tri.obj";
+    const QString outside = root + "/elsewhere/far.obj";
+    write_file(inside, triangle_obj);
+    write_file(outside, triangle_obj);
+
+    auto* doc = project_document(ctx, project);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    if(!proc)
+      SKIP("the Scene Editor is not built");
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    auto* view = viewOf(*editor);
+    REQUIRE(view);
+
+    // Both files dropped, loaded, and resting on their points.
+    dropFiles(*view, {inside, outside});
+    REQUIRE(waitFor([&] { return assetNodes(*doc).size() == 2; }));
+    for(const auto& n : assetNodes(*doc))
+      CHECK(n["Position"].toArray()[1].toDouble() < -3.);
+
+    auto stored = [&](const QString& name) { return nodeNamed(*doc, name)["Asset"].toString(); };
+    // The one in the project folder is stored relative to it, and found from
+    // there; the other one keeps its place.
+    CHECK(QFileInfo{stored("tri")}.isRelative());
+    CHECK(score::locateFilePath(stored("tri"), doc->context()) == inside);
+    CHECK(stored("far") == outside);
+
+    // The process lists them for what the score does with the files of a
+    // project (collect, relink, archive...).
+    auto listed = [&] {
+      std::vector<Process::ExternalFileRef> refs;
+      Process::ExternalFileMap map{[&](const Process::ExternalFileRef& r) {
+        refs.push_back(r);
+        return QString{};
+      }};
+      proc->mapExternalFiles(map);
+      return refs;
+    };
+    {
+      const auto refs = listed();
+      REQUIRE(refs.size() == 2);
+      for(const auto& r : refs)
+      {
+        CHECK(r.kind == score::FileKind::Model3D);
+        CHECK(r.usage == Process::FileUsage::Input);
+        CHECK(r.rewritable);
+        CHECK((r.path == stored("tri") || r.path == stored("far")));
+      }
+    }
+
+    // Collected: the file from elsewhere is copied into the project and the
+    // node refers to the copy, in one undo step.
+    auto& stack = doc->commandStack();
+    const int before = stack.size();
+    const auto report = Process::consolidateProjectFiles(doc->context(), {});
+    CHECK(report.count(Process::FileAction::Collect) == 1);
+    CHECK(report.count(Process::FileAction::Failed) == 0);
+    CHECK(stack.size() == before + 1);
+    const QString collected = score::locateFilePath(stored("far"), doc->context());
+    CHECK(QFileInfo{stored("far")}.isRelative());
+    CHECK(collected.startsWith(project + '/'));
+    CHECK(QFile::exists(collected));
+    // And the node still shows its file: where it was put did not change.
+    CHECK(nodeNamed(*doc, "far")["Position"].toArray()[1].toDouble() < -3.);
+
+    // The project moved: what is saved names the files from the project.
+    REQUIRE(ctx.docManager.saveDocument(*doc));
+    const QString moved = root + "/moved";
+    REQUIRE(QDir{}.rename(project, moved));
+    for(const auto& n : assetNodes(*doc))
+    {
+      const QString path = n["Asset"].toString();
+      const score::PathRoots there{.documentFile = moved + "/project.score", .library = {}};
+      CHECK(QFile::exists(score::locateFilePath(path, there)));
+    }
+    REQUIRE(QDir{}.rename(moved, project));
+  });
+}

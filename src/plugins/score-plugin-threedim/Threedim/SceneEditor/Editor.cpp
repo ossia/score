@@ -8,6 +8,7 @@
 #include <Gfx/Settings/Model.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
+#include <score/tools/FilePath.hpp>
 
 #include <Threedim/SceneEditor/AssetCache.hpp>
 #include <Threedim/SceneEditor/Commands.hpp>
@@ -22,11 +23,12 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QKeyEvent>
-#include <QShortcut>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QCursor>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMouseEvent>
@@ -46,58 +48,157 @@ namespace Gfx::SceneEditor
 {
 namespace
 {
-//! The letter in front of a number box: dragging it left and right changes
-//! the number, as the labels of such boxes do in 3D software.
-class ScrubLabel final : public QLabel
+/**
+ * A number box that is dragged, as the number boxes of the score's nodes
+ * are: press on it and move up or down, as far as wanted (the pointer is
+ * hidden and held in place, so the screen's edge is no limit), faster moves
+ * going further. Shift: slowly; Ctrl: in whole steps. A click without a move
+ * types a value as in any number box.
+ */
+class DragSpinBox final : public QDoubleSpinBox
 {
 public:
-  ScrubLabel(const QString& text, QColor colour, QDoubleSpinBox* box, std::function<void()> done)
-      : QLabel{text}
-      , m_box{box}
-      , m_done{std::move(done)}
+  DragSpinBox()
   {
-    setCursor(Qt::SizeHorCursor);
-    setToolTip(QObject::tr("Drag to change the value (Shift: slowly, Ctrl: fast)"));
-    QPalette pal = palette();
-    pal.setColor(QPalette::WindowText, colour);
-    setPalette(pal);
-    QFont f = font();
-    f.setBold(true);
-    setFont(f);
+    setButtonSymbols(QAbstractSpinBox::NoButtons);
+    lineEdit()->installEventFilter(this);
+    lineEdit()->setCursor(Qt::SizeVerCursor);
+    setToolTip(QObject::tr(
+        "Drag up or down to change (Shift: slowly, Ctrl: in steps); click to type a value"));
   }
+  ~DragSpinBox() override { endDrag(); }
+
+  //! Where the keyboard goes once a drag is over; nowhere when unset.
+  std::function<void()> afterDrag;
 
 protected:
-  void mousePressEvent(QMouseEvent* ev) override
+  bool eventFilter(QObject* o, QEvent* ev) override
   {
-    m_last = ev->globalPosition().x();
-    m_value = m_box->value();
-    m_dragging = true;
-  }
-  void mouseMoveEvent(QMouseEvent* ev) override
-  {
-    if(!m_dragging)
-      return;
-    const double dx = ev->globalPosition().x() - m_last;
-    m_last = ev->globalPosition().x();
-    const double gain = (ev->modifiers() & Qt::ShiftModifier)     ? 0.02
-                        : (ev->modifiers() & Qt::ControlModifier) ? 1.
-                                                                  : 0.2;
-    // Kept apart from the box, which rounds what it shows.
-    m_value += dx * gain * m_box->singleStep();
-    m_box->setValue(m_value);
-  }
-  void mouseReleaseEvent(QMouseEvent*) override
-  {
-    if(m_dragging && m_done)
-      m_done();
-    m_dragging = false;
+    if(o != lineEdit())
+      return QDoubleSpinBox::eventFilter(o, ev);
+    switch(ev->type())
+    {
+      case QEvent::MouseButtonPress:
+      {
+        auto* me = static_cast<QMouseEvent*>(ev);
+        // While a value is being typed, the mouse is the text's. (Not by
+        // the focus: a press gives it before it gets here.)
+        if(me->button() != Qt::LeftButton || m_typing || !isEnabled())
+          break;
+        m_pressed = true;
+        m_press = m_last = me->globalPosition();
+        return true;
+      }
+      case QEvent::MouseMove:
+      {
+        if(!m_pressed)
+          break;
+        auto* me = static_cast<QMouseEvent*>(ev);
+        const QPointF now = me->globalPosition();
+        if(!m_dragging)
+        {
+          if(std::abs(now.y() - m_press.y()) < 3.)
+            return true;
+          m_dragging = true;
+          m_value = value();
+          m_last = now;
+          QGuiApplication::setOverrideCursor(Qt::BlankCursor);
+          // The keyboard too, for the time of the drag: Escape, and the
+          // focus going away, are how a drag ends without its release.
+          lineEdit()->setFocus(Qt::MouseFocusReason);
+          return true;
+        }
+        // Up is more.
+        const double dy = m_last.y() - now.y();
+        // Back to where it was pressed: there is always room to go on.
+        QCursor::setPos(m_press.toPoint());
+        m_last = QCursor::pos() == m_press.toPoint() ? QPointF{m_press.toPoint()} : now;
+        if(dy == 0.)
+          return true;
+        const double slow = (me->modifiers() & Qt::ShiftModifier) ? 0.1 : 1.;
+        m_value += singleStep() * slow * dy * 0.25 * (1. + std::abs(dy) / 8.);
+        m_value = std::clamp(m_value, minimum(), maximum());
+        const double step = singleStep();
+        setValue(
+            (me->modifiers() & Qt::ControlModifier) && step > 0.
+                ? std::round(m_value / step) * step
+                : m_value);
+        return true;
+      }
+      case QEvent::MouseButtonRelease:
+      {
+        if(!m_pressed || static_cast<QMouseEvent*>(ev)->button() != Qt::LeftButton)
+          break;
+        m_pressed = false;
+        if(m_dragging)
+        {
+          endDrag();
+          // One undo step for the whole drag; and the box is no longer
+          // being edited, so that it follows the node again.
+          editingFinished();
+          if(afterDrag)
+            afterDrag();
+          else
+            clearFocus();
+        }
+        else
+        {
+          m_typing = true;
+          lineEdit()->setFocus(Qt::MouseFocusReason);
+          lineEdit()->selectAll();
+        }
+        return true;
+      }
+      case QEvent::KeyPress:
+        if(m_dragging && static_cast<QKeyEvent*>(ev)->key() == Qt::Key_Escape)
+        {
+          stopDrag();
+          if(afterDrag)
+            afterDrag();
+          else
+            clearFocus();
+          return true;
+        }
+        break;
+      case QEvent::FocusOut:
+        m_typing = false;
+        [[fallthrough]];
+      case QEvent::WindowDeactivate:
+      case QEvent::UngrabMouse:
+      case QEvent::Hide:
+        // Another window, a popup: the release will not come here.
+        stopDrag();
+        break;
+      default:
+        break;
+    }
+    return QDoubleSpinBox::eventFilter(o, ev);
   }
 
 private:
-  QDoubleSpinBox* m_box;
-  std::function<void()> m_done;
-  double m_last{}, m_value{};
-  bool m_dragging{false};
+  void endDrag()
+  {
+    if(!m_dragging)
+      return;
+    m_dragging = false;
+    QGuiApplication::restoreOverrideCursor();
+  }
+  //! A drag that ends without the button coming up here: the pointer is
+  //! given back, and what was dragged so far is one undo step.
+  void stopDrag()
+  {
+    m_pressed = false;
+    if(!m_dragging)
+      return;
+    endDrag();
+    editingFinished();
+  }
+
+  QPointF m_press, m_last;
+  double m_value{};
+  bool m_pressed{false}, m_dragging{false};
+  //! Clicked into: a value is being typed, until the box is left.
+  bool m_typing{false};
 };
 
 //! The list of nodes: dropping a row on another makes it its child.
@@ -244,6 +345,8 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
     , m_context{ctx}
 {
   setWindowTitle(tr("Scene Editor"));
+  // Closed is gone: the process makes another one when asked again.
+  setAttribute(Qt::WA_DeleteOnClose);
   auto lay = new QVBoxLayout{this};
   lay->setContentsMargins(4, 4, 4, 4);
   lay->setSpacing(4);
@@ -323,7 +426,8 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   bar->addWidget(m_shading);
   bar->addStretch(1);
   bar->addWidget(new QLabel{tr("View angle")});
-  auto fov = new QDoubleSpinBox;
+  auto fov = new DragSpinBox;
+  fov->afterDrag = [this] { m_view->setFocus(); };
   fov->setRange(10, 120);
   fov->setDecimals(0);
   fov->setSingleStep(5);
@@ -399,6 +503,8 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   split->addWidget(m_tree);
 
   m_view = new Viewport;
+  m_view->painter().locate = m_builder.locate
+      = [this](const QString& stored) { return assetFile(stored); };
   m_view->onSelected = [this](int32_t id) { select(id); };
   m_view->onEdited = [this](const SceneData& s) { apply(s, true); };
   m_view->onEditFinished = [this] { commit(); };
@@ -415,6 +521,7 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
     {
       m_pending = false;
       m_dispatcher.rollback();
+      placeLoaded();
     }
   };
   m_view->onFilesDropped = [this](const QStringList& files, QVector3D at) {
@@ -432,10 +539,7 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   m_view->onRender = [this](const ViewRequest& r) { return m_sceneView->render(r); };
   connect(&AssetCache::instance(), &AssetCache::changed, this, [this] {
     // A file finished loading: it has a shape now, and a size to rest it by.
-    SceneData s = m_model.scene();
-    if(placeLoaded(s))
-      apply(s, false);
-    else
+    if(!placeLoaded())
       publish();
     refreshProperties();
   });
@@ -469,12 +573,14 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
     refreshProperties();
   });
 
-  // Keys of the whole editor. Text being typed in a field keeps its own keys:
-  // a field claims them before a shortcut sees them.
+  // Keys of the whole editor. Not shortcuts: the application has its own on
+  // some of them (undo, redo, copy, cut, paste), and in a tab or a panel of
+  // its window two shortcuts on one key cancel each other. The editor claims
+  // these keys instead (see event()), in its own window or not, and answers
+  // them alone. Text being typed in a field keeps its own keys: a field
+  // claims them first.
   auto key = [this](QKeySequence seq, auto&& f) {
-    auto sc = new QShortcut{seq, this};
-    sc->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(sc, &QShortcut::activated, this, std::forward<decltype(f)>(f));
+    m_keys.emplace_back(seq, std::forward<decltype(f)>(f));
   };
   key(QKeySequence::Copy, [this] { copySelected(); });
   key(QKeySequence::Cut, [this] {
@@ -499,8 +605,10 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
     if(stack.canRedo())
       stack.redo();
   });
-  // The node list answers the view's keys (W, E, R, F, H, Delete...).
+  // The node list answers the view's keys (W, E, R, F, H, Delete...), and
+  // both give the editor's keys to the editor before they use them.
   m_tree->installEventFilter(this);
+  m_view->installEventFilter(this);
   for(auto* b : {add, frame})
     b->setFocusPolicy(Qt::NoFocus);
   for(auto* b : m_modeButtons)
@@ -520,8 +628,18 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
 Editor::~Editor()
 {
   commit();
+  if(m_model.externalUI == this)
+  {
+    m_model.externalUI = nullptr;
+    m_model.externalUIVisible(false);
+  }
   // The view asks it for its picture.
   m_view->onRender = {};
+}
+
+QString Editor::assetFile(const QString& stored) const
+{
+  return score::locateFilePath(stored, m_context);
 }
 
 void Editor::publish()
@@ -589,6 +707,10 @@ void Editor::showMenu(QPoint globalPos)
 
 void Editor::apply(const SceneData& scene, bool ongoing)
 {
+  // The scene as it is, and no edit in progress that it would end: nothing
+  // changed, and nothing to undo.
+  if(!m_pending && scene == m_model.scene())
+    return;
   m_dispatcher.submit<SetSceneEditorScene>(m_model, scene);
   m_pending = true;
   if(!ongoing)
@@ -601,6 +723,8 @@ void Editor::commit()
     return;
   m_pending = false;
   m_dispatcher.commit();
+  // The files that finished loading during this edit.
+  placeLoaded();
 }
 
 template <typename F>
@@ -633,6 +757,29 @@ void Editor::select(int32_t id)
   refreshProperties();
 }
 
+namespace
+{
+//! Puts a node where the editing view is, looking its way. The view is in
+//! world space, the node in its parent's: through the parents' inverse, and
+//! for the rotation through their rotation alone, without their scale.
+void placeAtView(const SceneData& s, SceneNode& n, const ViewCamera& view)
+{
+  const QMatrix4x4 parent = s.parentWorldMatrix(n.id);
+  n.position = parent.inverted().map(view.eye());
+  QMatrix3x3 r;
+  for(int c = 0; c < 3; c++)
+  {
+    const QVector3D col = parent.column(c).toVector3D().normalized();
+    r(0, c) = col.x();
+    r(1, c) = col.y();
+    r(2, c) = col.z();
+  }
+  n.rotation = (QQuaternion::fromRotationMatrix(r).inverted()
+                * QQuaternion::fromEulerAngles(view.eulerRotation()))
+                   .toEulerAngles();
+}
+}
+
 void Editor::addNode(NodeKind kind)
 {
   SceneData s = m_model.scene();
@@ -642,9 +789,8 @@ void Editor::addNode(NodeKind kind)
   auto* n = s.find(id);
   if(kind == NodeKind::Camera)
   {
-    // A new camera sees what the editing view sees.
-    n->position = m_view->camera().eye();
-    n->rotation = m_view->camera().eulerRotation();
+    // A new camera sees what the editing view sees, in a group too.
+    placeAtView(s, *n, m_view->camera());
     n->fov = m_view->camera().fov;
   }
   else if(n->parent == -1)
@@ -731,8 +877,56 @@ void Editor::groupSelected()
   select(group);
 }
 
+const std::function<void()>* Editor::keyAction(const QKeyEvent& event) const
+{
+  const auto mods = event.modifiers()
+                    & (Qt::ShiftModifier | Qt::ControlModifier | Qt::AltModifier
+                       | Qt::MetaModifier);
+  const QKeySequence pressed{QKeyCombination{mods, Qt::Key(event.key())}};
+  for(const auto& [seq, action] : m_keys)
+    if(seq == pressed)
+      return &action;
+  return nullptr;
+}
+
+bool Editor::event(QEvent* event)
+{
+  switch(event->type())
+  {
+    case QEvent::ShortcutOverride:
+      // Asked before any shortcut is looked up: ours, not a shortcut.
+      if(keyAction(*static_cast<QKeyEvent*>(event)))
+      {
+        event->accept();
+        return true;
+      }
+      break;
+    case QEvent::KeyPress:
+      if(const auto* action = keyAction(*static_cast<QKeyEvent*>(event)))
+      {
+        (*action)();
+        event->accept();
+        return true;
+      }
+      break;
+    default:
+      break;
+  }
+  return QWidget::event(event);
+}
+
 bool Editor::eventFilter(QObject* watched, QEvent* event)
 {
+  if((watched == m_tree || watched == m_view) && event->type() == QEvent::KeyPress)
+  {
+    // Before the list (which copies the text of a row) and the view (whose
+    // letters are tools) take them.
+    if(const auto* action = keyAction(*static_cast<QKeyEvent*>(event)))
+    {
+      (*action)();
+      return true;
+    }
+  }
   if(watched == m_tree && event->type() == QEvent::KeyPress)
   {
     auto* ev = static_cast<QKeyEvent*>(event);
@@ -762,83 +956,86 @@ void Editor::addAssets(const QStringList& files, QVector3D at)
 {
   if(files.isEmpty())
     return;
-  SceneData s = m_model.scene();
-  int32_t last = -1;
+  std::vector<AddedFile> added;
   QVector3D pos = at;
   for(const QString& file : files)
   {
-    last = s.add(NodeKind::Asset);
-    auto* n = s.find(last);
-    n->assetPath = file;
-    n->position = pos;
-    // The file's name, kept free among the nodes.
-    const QString base = QFileInfo{file}.completeBaseName();
-    if(!base.isEmpty())
-    {
-      QString name = base;
-      for(int k = 2; k < 10000; k++)
-      {
-        bool taken = false;
-        for(const auto& o : s.nodes)
-          taken = taken || (o.id != last && o.name == name);
-        if(!taken)
-          break;
-        name = QStringLiteral("%1 %2").arg(base).arg(k);
-      }
-      n->name = name;
-    }
-    // Rested on that point once the file is loaded and its size known.
-    m_placing[last] = pos;
+    // As the document stores it: from its folder when the file is in it.
+    const QString stored = score::relativizeFilePath(file, m_context);
+    added.push_back({stored, pos});
     // Several files: side by side rather than one in another.
     pos += QVector3D{1.5f, 0.f, 0.f};
-    AssetCache::instance().get(file);
+    AssetCache::instance().get(assetFile(stored));
   }
-  // Those that are loaded already are placed at once.
-  placeLoaded(s);
-  apply(s, false);
-  select(last);
+  m_adding.push_back(std::move(added));
+  // Those that are loaded already are there at once.
+  placeLoaded();
 }
 
-bool Editor::placeLoaded(SceneData& s)
+bool Editor::placeLoaded()
 {
-  bool changed = false;
-  for(auto it = m_placing.begin(); it != m_placing.end();)
+  // Not into an edit in progress (a drag, a run of steps in a number box):
+  // commit() comes back here.
+  if(m_adding.empty() || m_pending)
+    return false;
+  SceneData s = m_model.scene();
+  int32_t last = -1;
+  bool frameIt = false;
+  for(auto it = m_adding.begin(); it != m_adding.end();)
   {
-    auto* n = s.find(it->first);
-    if(!n || n->kind != NodeKind::Asset)
-    {
-      it = m_placing.erase(it);
-      continue;
-    }
-    const auto asset = AssetCache::instance().get(n->assetPath);
-    if(!asset)
+    const bool loaded = std::all_of(it->begin(), it->end(), [this](const AddedFile& f) {
+      return bool(AssetCache::instance().get(assetFile(f.path)));
+    });
+    if(!loaded)
     {
       ++it;
       continue;
     }
-    if(asset->ok() && asset->hasBounds())
+    for(const AddedFile& f : *it)
     {
-      // Its base on the point, centred on it: a file's origin can be
-      // anywhere, and half of it under the floor is rarely what is meant.
-      const QVector3D lo = asset->boundsMin, hi = asset->boundsMax;
-      n->position = it->second - QVector3D{0.5f * (lo.x() + hi.x()), lo.y(), 0.5f * (lo.z() + hi.z())};
-      changed = true;
-      // Far larger or smaller than what the view shows (other units): the
-      // view goes to it rather than leaving it out of sight.
-      const float radius = 0.5f * (hi - lo).length();
-      const float shown = 0.5f * m_view->camera().heightAtTarget();
-      if(radius > 4.f * shown || radius < shown / 60.f)
+      last = s.add(NodeKind::Asset);
+      auto* n = s.find(last);
+      n->assetPath = f.path;
+      n->position = f.at;
+      // The file's name, kept free among the nodes.
+      const QString base = QFileInfo{assetFile(f.path)}.completeBaseName();
+      if(!base.isEmpty())
       {
-        const int32_t id = n->id;
-        QMetaObject::invokeMethod(this, [this, id] {
-          if(m_selected == id)
-            m_view->frame();
-        }, Qt::QueuedConnection);
+        QString name = base;
+        for(int k = 2; k < 10000; k++)
+        {
+          bool taken = false;
+          for(const auto& o : s.nodes)
+            taken = taken || (o.id != last && o.name == name);
+          if(!taken)
+            break;
+          name = QStringLiteral("%1 %2").arg(base).arg(k);
+        }
+        n->name = name;
+      }
+      const auto asset = AssetCache::instance().get(assetFile(f.path));
+      if(asset->ok() && asset->hasBounds())
+      {
+        // Its base on the point, centred on it: a file's origin can be
+        // anywhere, and half of it under the floor is rarely what is meant.
+        const QVector3D lo = asset->boundsMin, hi = asset->boundsMax;
+        n->position = f.at - QVector3D{0.5f * (lo.x() + hi.x()), lo.y(), 0.5f * (lo.z() + hi.z())};
+        // Far larger or smaller than what the view shows (other units): the
+        // view goes to it rather than leaving it out of sight.
+        const float radius = 0.5f * (hi - lo).length();
+        const float shown = 0.5f * m_view->camera().heightAtTarget();
+        frameIt = radius > 4.f * shown || radius < shown / 60.f;
       }
     }
-    it = m_placing.erase(it);
+    it = m_adding.erase(it);
   }
-  return changed;
+  if(last < 0)
+    return false;
+  apply(s, false);
+  select(last);
+  if(frameIt)
+    m_view->frame();
+  return true;
 }
 
 void Editor::refreshTree()
@@ -931,7 +1128,9 @@ QWidget* Editor::makeProperties()
   form->setContentsMargins(6, 6, 6, 6);
 
   auto spin = [this](double lo, double hi, double step, int decimals) {
-    auto s = new QDoubleSpinBox;
+    auto s = new DragSpinBox;
+    // Back to the view: its keys (undo among them) work at once.
+    s->afterDrag = [this] { m_view->setFocus(); };
     s->setRange(lo, hi);
     s->setSingleStep(step);
     s->setDecimals(decimals);
@@ -939,7 +1138,6 @@ QWidget* Editor::makeProperties()
     // Three of them share a row of a narrow panel: the range, not the box,
     // decides how many digits there can be.
     s->setMinimumWidth(44);
-    s->setButtonSymbols(QAbstractSpinBox::NoButtons);
     s->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     // A run of steps in one box is one undo step, closed when the box is left.
     connect(s, &QDoubleSpinBox::editingFinished, this, [this] { commit(); });
@@ -962,8 +1160,14 @@ QWidget* Editor::makeProperties()
       });
       if(i > 0)
         h->addSpacing(3);
-      h->addWidget(new ScrubLabel{
-          QLatin1String(letters[i]), colours[i], boxes[i], [this] { commit(); }});
+      auto letter = new QLabel{QLatin1String(letters[i])};
+      QPalette pal = letter->palette();
+      pal.setColor(QPalette::WindowText, colours[i]);
+      letter->setPalette(pal);
+      QFont bold = letter->font();
+      bold.setBold(true);
+      letter->setFont(bold);
+      h->addWidget(letter);
       h->addWidget(boxes[i], 1);
     }
     return w;
@@ -1040,24 +1244,37 @@ QWidget* Editor::makeProperties()
     auto f = new QFormLayout{page};
     f->setContentsMargins(0, 8, 0, 0);
     m_lightKind = new QComboBox;
-    m_lightKind->addItems({tr("Directional"), tr("Point"), tr("Spot")});
+    // The parameters of the Light process, under its names.
+    m_lightKind->addItems({tr("Directional"), tr("Point"), tr("Spot"), tr("Rect"), tr("Disk"),
+                           tr("Sphere"), tr("Dome")});
     connect(m_lightKind, &QComboBox::activated, this, [this](int i) {
       editSelected([&](SceneData&, SceneNode& n) { n.light = LightKind(i); });
     });
-    f->addRow(tr("Type"), m_lightKind);
+    f->addRow(tr("Mode"), m_lightKind);
     m_lightColor = colorButton(
         [](const SceneNode& n) { return n.lightColor; },
         [](SceneNode& n, QVector3D c) { n.lightColor = c; });
     f->addRow(tr("Colour"), m_lightColor);
     f->addRow(tr("Intensity"), scalar(m_intensity, 0, 1000000, 1, 2, [](SceneNode& n, float v) { n.intensity = v; }));
-    f->addRow(tr("Range (0: none)"), scalar(m_range, 0, 100000, 1, 2, [](SceneNode& n, float v) { n.range = v; }));
-    f->addRow(tr("Inner cone"), scalar(m_innerCone, 0, 89, 1, 1, [](SceneNode& n, float v) { n.innerCone = v; }));
-    f->addRow(tr("Outer cone"), scalar(m_outerCone, 0, 89, 1, 1, [](SceneNode& n, float v) { n.outerCone = v; }));
+    f->addRow(tr("Range"), scalar(m_range, 0, 100000, 1, 2, [](SceneNode& n, float v) { n.range = v; }));
+    m_lightDecay = new QComboBox;
+    m_lightDecay->addItems({tr("None"), tr("Linear"), tr("Quadratic (physical)"), tr("Cubic")});
+    connect(m_lightDecay, &QComboBox::activated, this, [this](int i) {
+      editSelected([&](SceneData&, SceneNode& n) { n.decay = LightDecay(i); });
+    });
+    f->addRow(tr("Falloff"), m_lightDecay);
+    f->addRow(tr("Inner cone °"), scalar(m_innerCone, 0, 90, 1, 1, [](SceneNode& n, float v) { n.innerCone = v; }));
+    f->addRow(tr("Outer cone °"), scalar(m_outerCone, 0, 90, 1, 1, [](SceneNode& n, float v) { n.outerCone = v; }));
+    f->addRow(tr("Width"), scalar(m_lightWidth, 0.01, 100, 0.1, 2, [](SceneNode& n, float v) { n.lightWidth = v; }));
+    f->addRow(tr("Height"), scalar(m_lightHeight, 0.01, 100, 0.1, 2, [](SceneNode& n, float v) { n.lightHeight = v; }));
+    f->addRow(tr("Radius"), scalar(m_lightRadius, 0.01, 100, 0.1, 2, [](SceneNode& n, float v) { n.lightRadius = v; }));
     m_castShadow = new QCheckBox;
     connect(m_castShadow, &QCheckBox::toggled, this, [this](bool b) {
       editSelected([&](SceneData&, SceneNode& n) { n.castShadow = b; });
     });
-    f->addRow(tr("Shadows"), m_castShadow);
+    f->addRow(tr("Cast shadow"), m_castShadow);
+    f->addRow(tr("Shadow bias"), scalar(m_shadowBias, 0, 0.1, 0.001, 4, [](SceneNode& n, float v) { n.shadowBias = v; }));
+    f->addRow(tr("Shadow normal bias"), scalar(m_shadowNormalBias, 0, 0.1, 0.001, 4, [](SceneNode& n, float v) { n.shadowNormalBias = v; }));
     m_kindPages->addWidget(page);
   }
   {
@@ -1080,12 +1297,7 @@ QWidget* Editor::makeProperties()
     auto fromView = new QPushButton{tr("Place where the view is")};
     connect(fromView, &QPushButton::clicked, this, [this] {
       editSelected([&](SceneData& s, SceneNode& n) {
-        // The view is in world space: through the parent's inverse.
-        const QMatrix4x4 inv = s.parentWorldMatrix(n.id).inverted();
-        n.position = inv.map(m_view->camera().eye());
-        n.rotation = (QQuaternion::fromRotationMatrix(inv.normalMatrix().transposed())
-                      * QQuaternion::fromEulerAngles(m_view->camera().eulerRotation()))
-                         .toEulerAngles();
+        placeAtView(s, n, m_view->camera());
       });
     });
     f->addRow(fromView);
@@ -1105,15 +1317,18 @@ QWidget* Editor::makeProperties()
     connect(browse, &QPushButton::clicked, this, [this] {
       const auto* n = m_model.scene().find(m_selected);
       const QString file = QFileDialog::getOpenFileName(
-          this, tr("Asset file"), n ? QFileInfo{n->assetPath}.absolutePath() : QString{});
+          this, tr("Asset file"),
+          n ? QFileInfo{assetFile(n->assetPath)}.absolutePath() : QString{});
       if(!file.isEmpty())
-        editSelected([&](SceneData&, SceneNode& node) { node.assetPath = file; });
+        editSelected([&](SceneData&, SceneNode& node) {
+          node.assetPath = score::relativizeFilePath(file, m_context);
+        });
     });
     auto reload = new QPushButton{tr("Read again")};
     reload->setToolTip(tr("Load the file again after it changed on disk"));
     connect(reload, &QPushButton::clicked, this, [this] {
       if(const auto* n = m_model.scene().find(m_selected))
-        AssetCache::instance().reload(n->assetPath);
+        AssetCache::instance().reload(assetFile(n->assetPath));
     });
     auto row = new QWidget;
     auto h = new QHBoxLayout{row};
@@ -1185,6 +1400,12 @@ void Editor::refreshProperties()
     setIf(m_innerCone, n->innerCone);
     setIf(m_outerCone, n->outerCone);
     m_castShadow->setChecked(n->castShadow);
+    m_lightDecay->setCurrentIndex(int(n->decay));
+    setIf(m_lightWidth, n->lightWidth);
+    setIf(m_lightHeight, n->lightHeight);
+    setIf(m_lightRadius, n->lightRadius);
+    setIf(m_shadowBias, n->shadowBias);
+    setIf(m_shadowNormalBias, n->shadowNormalBias);
     setIf(m_fov, n->fov);
     setIf(m_near, n->nearPlane);
     setIf(m_far, n->farPlane);
