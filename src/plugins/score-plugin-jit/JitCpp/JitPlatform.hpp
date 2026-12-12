@@ -465,6 +465,13 @@ populateCompileOptions(std::vector<std::string>& args, CompilerOptions opts)
 
   args.push_back("-fvisibility-inlines-hidden");
 
+#if LLVM_VERSION_MAJOR >= 17
+  // Same as for score itself (see ScoreConfiguration.cmake): with hidden
+  // visibility the vtable of a class defined in a header is not unique, and
+  // a dynamic_cast to a final class must not compare vtable pointers.
+  args.push_back("-fno-assume-unique-vtables");
+#endif
+
   // TLS: when an Orc Platform (orc_rt) drives the executor we get *native*
   // thread-locals on every target, and TargetOptions.EmulatedTLS is set false
   // (see Compiler.cpp). In that case we must NOT force emulated TLS here: codegen
