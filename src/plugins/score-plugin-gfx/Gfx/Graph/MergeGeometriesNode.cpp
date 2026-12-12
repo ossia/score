@@ -15,6 +15,7 @@
 #include <functional>
 #include <string>
 #include <tuple>
+#include <utility>
 
 namespace score::gfx
 {
@@ -382,7 +383,16 @@ struct RenderedMergeGeometriesNode final : NodeRenderer
   std::array<ossia::geometry_spec, MergeGeometriesNode::kMaxInputs> m_cachedInputs;
   std::array<ossia::transform3d, MergeGeometriesNode::kMaxInputs> m_transforms;
   std::array<int64_t, MergeGeometriesNode::kMaxInputs> m_cachedDirtyIndex{};
+  std::array<std::size_t, MergeGeometriesNode::kMaxInputs> m_cachedMeshCount{};
   bool m_transformsChanged{};
+  // Per input: one of its CPU buffers was marked when it arrived (process).
+  std::array<bool, MergeGeometriesNode::kMaxInputs> m_inputWritten{};
+  // Which ones: a flag per buffer, mesh after mesh.
+  using ArrivedMarks = std::array<std::vector<bool>, MergeGeometriesNode::kMaxInputs>;
+  ArrivedMarks m_arrivedMarks;
+  // The frame the marks of the published buffers are those of: see
+  // refreshMarks.
+  int64_t m_marksFrame{-1};
 
   struct GpuBake
   {
@@ -434,7 +444,45 @@ struct RenderedMergeGeometriesNode final : NodeRenderer
     for(auto& c : m_cachedInputs)
       c = {};
     m_cachedDirtyIndex = {};
+    m_cachedMeshCount = {};
+    m_marksFrame = -1;
+    m_inputWritten = {};
+    m_arrivedMarks = {};
     m_initialized = false;
+  }
+
+  // The bytes of a CPU buffer rewritten where they are, are known from the
+  // buffer's mark, and from nothing else when the producer does not move its
+  // list's change counter. The mark is there when the geometry arrives, and
+  // may not be any more in update(): a rasterizer wired to the same producer
+  // clears it once it has uploaded the mesh. A mark on a GPU buffer is not
+  // looked at: the buffer is passed as it is, or baked by a pass that runs
+  // in every frame, and the Scene Preprocessor leaves its own set in every
+  // frame.
+  using NodeRenderer::process;
+  void process(
+      int32_t port, const ossia::geometry_spec& v, const void* source_key) override
+  {
+    if(port >= 0 && port < MergeGeometriesNode::kMaxInputs && v.meshes)
+    {
+      auto& marks = m_arrivedMarks[port];
+      std::size_t at = 0;
+      for(const auto& g : v.meshes->meshes)
+      {
+        for(const auto& b : g.buffers)
+        {
+          if(b.dirty && ossia::get_if<ossia::geometry::cpu_buffer>(&b.data))
+          {
+            if(marks.size() <= at)
+              marks.resize(at + 1);
+            marks[at] = true;
+            m_inputWritten[port] = true;
+          }
+          at++;
+        }
+      }
+    }
+    NodeRenderer::process(port, v, source_key);
   }
 
   void process(int32_t port, const ossia::transform3d& v) override
@@ -471,17 +519,96 @@ struct RenderedMergeGeometriesNode final : NodeRenderer
           = found ? *found : ossia::geometry_spec{};
       if(!(cur == m_cachedInputs[i]))
         return true;
-      if(cur.meshes && !isIdentity(m_transforms[i]))
+      if(!cur.meshes)
+        continue;
+      // The same list, changed where it is.
+      if(cur.meshes->dirty_index != m_cachedDirtyIndex[i]
+         || cur.meshes->meshes.size() != m_cachedMeshCount[i])
+        return true;
+      // Rewritten bytes are baked again. Those of an input passed as it is
+      // are shared with it: only their marks follow (refreshMarks). Those of
+      // a GPU buffer are baked by a pass that runs in every frame, whatever
+      // its mark says.
+      if(!isIdentity(m_transforms[i]))
       {
-        if(cur.meshes->dirty_index != m_cachedDirtyIndex[i])
-          return true;
         for(const auto& g : cur.meshes->meshes)
           for(const auto& b : g.buffers)
-            if(b.dirty)
+            if(b.dirty && ossia::get_if<ossia::geometry::cpu_buffer>(&b.data))
               return true;
       }
     }
     return false;
+  }
+
+  int connectedInputs() const
+  {
+    int n = 0;
+    for(int i = 0; i < MergeGeometriesNode::kMaxInputs; ++i)
+      if(const auto* found = findFirstByPort((int32_t)i); found && found->meshes)
+        n++;
+    return n;
+  }
+
+  // A buffer's mark says that its bytes were rewritten, to whoever reads the
+  // geometry in that frame: a rasterizer uploads the buffer again, a ray
+  // tracing node hashes it to know whether its acceleration structure is to
+  // be built again, and does so in every frame in which the mark is set. The
+  // marks of the published list are thus made those of the frame, once per
+  // frame, as the producers built on avendish do (update_buffer in
+  // avnd/binding/ossia/geometry.hpp): set by rebuild() in the frame it bakes,
+  // and here in the others, where
+  //  - a buffer this node made (a baked copy) was not rewritten: not marked;
+  //  - a buffer passed as its input has it carries the mark the input has
+  //    now, not the one it had when the list was made.
+  // Never cleared before the next frame: every reader of a frame sees the
+  // same marks, but for those a rasterizer took after its upload.
+  // `written`: the inputs whose CPU buffers were marked when they arrived.
+  // Their marks may be gone since (a rasterizer on the same producer): the
+  // buffers this node passes on of them are marked all the same.
+  void refreshMarks(const ArrivedMarks& written = {})
+  {
+    if(!m_outputSpec.meshes)
+      return;
+    auto& out = m_outputSpec.meshes->meshes;
+    std::size_t at = 0;
+    for(int i = 0; i < MergeGeometriesNode::kMaxInputs; ++i)
+    {
+      const auto& in = m_cachedInputs[i];
+      if(!in.meshes)
+        continue;
+      // anyInputChanged() found the list as rebuild() left it.
+      std::size_t arrived = 0;
+      for(const auto& src : in.meshes->meshes)
+      {
+        if(at >= out.size())
+          return;
+        auto& dst = out[at++];
+        const std::size_t n = std::min(src.buffers.size(), dst.buffers.size());
+        for(std::size_t b = 0; b < n; b++)
+        {
+          const auto& sb = src.buffers[b];
+          auto& db = dst.buffers[b];
+          bool shared = false;
+          bool arrivedMarked = false;
+          if(auto* sc = ossia::get_if<ossia::geometry::cpu_buffer>(&sb.data))
+          {
+            auto* dc = ossia::get_if<ossia::geometry::cpu_buffer>(&db.data);
+            shared = dc && dc->raw_data == sc->raw_data;
+            arrivedMarked
+                = arrived + b < written[i].size() && written[i][arrived + b];
+          }
+          else if(auto* sg = ossia::get_if<ossia::geometry::gpu_buffer>(&sb.data))
+          {
+            auto* dg = ossia::get_if<ossia::geometry::gpu_buffer>(&db.data);
+            shared = dg && dg->handle == sg->handle;
+          }
+          db.dirty = shared && (sb.dirty || arrivedMarked);
+        }
+        for(std::size_t b = n; b < dst.buffers.size(); b++)
+          dst.buffers[b].dirty = false;
+        arrived += src.buffers.size();
+      }
+    }
   }
 
   bool ensureGpuBake(RenderList& renderer, QRhiBuffer* source, GpuBake& bake)
@@ -790,6 +917,7 @@ struct RenderedMergeGeometriesNode final : NodeRenderer
             std::make_move_iterator(baked.end()));
       }
       m_cachedDirtyIndex[i] = in.meshes->dirty_index;
+      m_cachedMeshCount[i] = in.meshes->meshes.size();
       maxDirty = std::max(maxDirty, in.meshes->dirty_index);
       if(in.filters)
       {
@@ -821,12 +949,34 @@ struct RenderedMergeGeometriesNode final : NodeRenderer
 
   void update(RenderList& renderer, QRhiResourceUpdateBatch&, Edge*) override
   {
-    if(!m_outputSpec.meshes || this->geometryChanged || m_transformsChanged
-       || anyInputChanged())
+    // What changed is found by comparing each input with what the list was
+    // made of (anyInputChanged), and from the marks the CPU buffers had when
+    // they arrived (m_inputWritten). NodeRenderer's geometryChanged is not
+    // used: with several inputs each delivery follows another input's and
+    // raises it, and a GPU buffer that stays marked raises it too, in every
+    // frame. A new list on it had every transformed input baked again, and
+    // whatever reads the merged geometry look it up again, in every frame.
+    this->geometryChanged = false;
+    // An input with a transform is baked again; one passed as it is shares
+    // its buffers with the list, where only the marks are to be set.
+    const auto written = std::exchange(m_inputWritten, {});
+    const auto marks = std::exchange(m_arrivedMarks, {});
+    bool bake = false, mark = false;
+    for(int i = 0; i < MergeGeometriesNode::kMaxInputs; ++i)
+    {
+      if(written[i])
+        (isIdentity(m_transforms[i]) ? mark : bake) = true;
+    }
+    if(!m_outputSpec.meshes || bake || m_transformsChanged || anyInputChanged())
     {
       rebuild(renderer);
-      this->geometryChanged = false;
       m_transformsChanged = false;
+      m_marksFrame = renderer.frame;
+    }
+    else if(m_marksFrame != renderer.frame || mark)
+    {
+      refreshMarks(marks);
+      m_marksFrame = renderer.frame;
     }
   }
 
