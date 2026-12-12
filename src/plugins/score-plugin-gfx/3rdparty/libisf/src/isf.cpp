@@ -671,6 +671,10 @@ struct extent_parser
   std::string_view s;
   std::size_t i{};
   bool ok{true};
+  // Nesting of parentheses and signs: the text comes from a shader header,
+  // and each level is a call.
+  int depth{};
+  static constexpr int max_depth = 64;
 
   void skip()
   {
@@ -680,22 +684,35 @@ struct extent_parser
   int64_t primary()
   {
     skip();
-    if(i < s.size() && s[i] == '(')
+    if(i < s.size() && (s[i] == '(' || s[i] == '-' || s[i] == '+'))
     {
-      i++;
-      const int64_t v = sum();
-      skip();
-      if(i < s.size() && s[i] == ')')
-        i++;
-      else
+      if(depth >= max_depth)
+      {
         ok = false;
+        i = s.size();
+        return 0;
+      }
+      depth++;
+      int64_t v = 0;
+      if(s[i] == '(')
+      {
+        i++;
+        v = sum();
+        skip();
+        if(i < s.size() && s[i] == ')')
+          i++;
+        else
+          ok = false;
+      }
+      else
+      {
+        const bool neg = s[i++] == '-';
+        v = primary();
+        if(neg)
+          v = -v;
+      }
+      depth--;
       return v;
-    }
-    if(i < s.size() && (s[i] == '-' || s[i] == '+'))
-    {
-      const bool neg = s[i++] == '-';
-      const int64_t v = primary();
-      return neg ? -v : v;
     }
     if(i >= s.size() || !std::isdigit((unsigned char)s[i]))
     {
@@ -705,7 +722,11 @@ struct extent_parser
     int64_t v = 0;
     while(i < s.size() && std::isdigit((unsigned char)s[i]))
     {
-      v = v * 10 + (s[i++] - '0');
+      // Out of range once, out of range for good: the digits that follow are
+      // skipped, not added to a value that would overflow.
+      if(ok)
+        v = v * 10 + (s[i] - '0');
+      i++;
       if(v > INT32_MAX)
         ok = false;
     }
