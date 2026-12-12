@@ -153,6 +153,9 @@ public:
   //! -- a library update -- is what the user gets when reopening.
   bool followsRootFile() const noexcept { return !m_root.isEmpty() && !m_modified; }
 
+  //! True once the file holds something else than the version the program was
+  //! taken from. Editing the program does not make it so, however different the
+  //! edit: only a new version of the file does.
   bool externalSourceOutOfDate() const noexcept override { return m_outOfDate; }
   score::Command*
   refreshFromExternalSource(const score::DocumentContext& ctx) const override;
@@ -160,6 +163,17 @@ public:
   //! The sources a .qml holds, together with those of its .ui.qml sibling.
   //! Members the disk has nothing for come back empty.
   static QmlSource readProgramFromFile(const QString& qmlPath) noexcept;
+
+  //! Identifies a version of a program: what rootHash() holds. Stable across
+  //! runs and machines, since documents and presets store it.
+  static uint64_t sourceHash(const QmlSource& source) noexcept;
+
+  //! The version of the root file the program was taken from, as sourceHash()
+  //! gives it. Follows the file while the program is still that file's.
+  uint64_t rootHash() const noexcept { return m_rootHash; }
+  //! Takes effect with the next program change, which recomputes
+  //! externalSourceOutOfDate().
+  void setRootHash(uint64_t h) noexcept { m_rootHash = h; }
 
   //! "foo.qml" -> "foo.ui.qml". Empty if the name is not a .qml at all.
   static QString uiPathFor(const QString& qmlPath) noexcept;
@@ -204,6 +218,7 @@ private:
   bool m_isFile{};
   bool m_modified{true};
   bool m_outOfDate{};
+  uint64_t m_rootHash{};
 };
 }
 

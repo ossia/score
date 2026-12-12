@@ -33,7 +33,7 @@ void DataStreamReader::read(const JS::ProcessModel& proc)
   // alone: embedding a copy would freeze the document on today's version of a
   // library file the user expects to keep receiving updates for.
   m_stream << (proc.followsRootFile() ? JS::QmlSource{} : proc.m_program) << proc.m_state
-           << score::relativizeFilePath(proc.m_root, ctx);
+           << score::relativizeFilePath(proc.m_root, ctx) << proc.m_rootHash;
 
   readPorts(*this, proc.m_inlets, proc.m_outlets);
 
@@ -45,7 +45,7 @@ void DataStreamWriter::write(JS::ProcessModel& proc)
 {
   JS::QmlSource str;
   JS::JSState st;
-  m_stream >> str >> st >> proc.m_root;
+  m_stream >> str >> st >> proc.m_root >> proc.m_rootHash;
   if(!proc.m_root.isEmpty())
   {
     auto& ctx = score::IDocument::documentContext(proc);
@@ -81,6 +81,9 @@ void JSONReader::read(const JS::ProcessModel& proc)
   {
     auto& ctx = score::IDocument::documentContext(proc);
     obj["Root"] = score::relativizeFilePath(proc.m_root, ctx);
+    // The version of the file the edited script was taken from
+    if(!proc.followsRootFile())
+      obj["RootHash"] = proc.m_rootHash;
   }
   readPorts(*this, proc.m_inlets, proc.m_outlets);
 }
@@ -109,6 +112,13 @@ void JSONWriter::write(JS::ProcessModel& proc)
       // Saved as a path alone: the file is the script.
       if(p.execution.isEmpty())
         p = JS::ProcessModel::readProgramFromFile(proc.m_root);
+
+      // Saved before the version was: taken to be the file's when saved, so
+      // that the file differing from the script is news as it was then.
+      if(auto h = obj.tryGet("RootHash"); h && h->obj.IsUint64())
+        proc.m_rootHash = h->toUInt64();
+      else
+        proc.m_rootHash = JS::ProcessModel::sourceHash(p);
     }
   }
 

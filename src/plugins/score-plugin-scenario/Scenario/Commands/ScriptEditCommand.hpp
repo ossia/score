@@ -33,7 +33,7 @@ public:
           Dataflow::SavedPort{port->name(), port->type(), port->saveData()});
   }
 
-private:
+protected:
   void undo(const score::DocumentContext& ctx) const override
   {
     auto& cmt = m_path.find(ctx);
@@ -102,6 +102,7 @@ private:
         >> m_oldCables;
   }
 
+private:
   Path<Process_T> m_path;
   param_type m_newScript;
   param_type m_oldScript;
