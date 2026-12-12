@@ -1245,9 +1245,10 @@ void ViewportPainter::frame(const SceneData& scene, int32_t node)
   if(count == 0)
     return;
   camera.target = 0.5f * (lo + hi);
-  const float radius = std::max(0.5f * (hi - lo).length(), 0.5f);
+  // With room around it: what is framed is not what fills the view.
+  const float radius = std::max(0.5f * (hi - lo).length(), 0.05f);
   camera.distance = std::clamp(
-      radius / std::tan(0.5f * camera.fov * pi / 180.f) * 1.15f, 1.f, 50000.f);
+      radius / std::tan(0.5f * camera.fov * pi / 180.f) * 1.5f, 0.05f, 50000.f);
 }
 
 // ---------------------------------------------------------------------------
