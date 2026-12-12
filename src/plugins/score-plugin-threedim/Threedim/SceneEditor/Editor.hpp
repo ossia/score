@@ -1,8 +1,12 @@
 #pragma once
 #include <score/command/Dispatchers/OngoingCommandDispatcher.hpp>
 
+#include <Threedim/SceneEditor/SceneBuilder.hpp>
 #include <Threedim/SceneEditor/SceneData.hpp>
 #include <Threedim/SceneEditor/Viewport.hpp>
+
+#include <map>
+#include <memory>
 
 #include <QWidget>
 
@@ -22,6 +26,7 @@ struct DocumentContext;
 namespace Gfx::SceneEditor
 {
 class Model;
+class SceneView;
 /**
  * The window of the Scene Editor: the list of nodes on the left, the 3D view
  * in the middle, the properties of the selected node on the right, and a bar
@@ -53,6 +58,14 @@ private:
   void copySelected();
   void pasteCopied();
   void groupSelected();
+  void renameSelected();
+  bool canPaste() const;
+  void showMenu(QPoint globalPos);
+  //! Gives the shaded view the scene as it is now.
+  void publish();
+  //! Rests the files just added on the point they were dropped at, once
+  //! they are loaded and their size is known.
+  bool placeLoaded(SceneData& scene);
   bool eventFilter(QObject* watched, QEvent* event) override;
   QWidget* makeProperties();
   QPushButton* colorButton(std::function<QVector3D(const SceneNode&)> get,
@@ -67,6 +80,14 @@ private:
   int32_t m_selected{-1};
 
   Viewport* m_view{};
+  //! Draws the picture of the view: the scene through the Geometry viewer's
+  //! renderer.
+  std::unique_ptr<SceneView> m_sceneView;
+  SceneBuilder m_builder;
+  //! Asset nodes waiting for their file to load, and where they were dropped.
+  std::map<int32_t, QVector3D> m_placing;
+  QComboBox* m_shading{};
+  QCheckBox* m_scaleLink{};
   QTreeWidget* m_tree{};
   QToolButton* m_modeButtons[4]{};
   QToolButton* m_axesButton{};

@@ -1,6 +1,7 @@
 #pragma once
 #include <ossia/dataflow/geometry_port.hpp>
 
+#include <Threedim/GeometryViewer/CloudPoints.hpp>
 #include <Threedim/GeometryViewer/SceneMonitor.hpp>
 
 #include <QMatrix4x4>
@@ -39,6 +40,18 @@ struct SceneDrawItem
   ossia::material_component_ptr material;
 };
 
+//! A primitive cloud of the scene, as points
+struct SceneCloud
+{
+  //! What is drawn: the points of the cloud, or, until they are made, those
+  //! of the cloud that was there before it. Null: nothing yet.
+  std::shared_ptr<const CloudPoints> points;
+  //! Where they come from. While `waiting`, the scene is to be described
+  //! again once it is ready, see cloudsArrived.
+  std::shared_ptr<const CloudRequest> request;
+  bool waiting{};
+};
+
 //! What the viewer shows of a scene
 struct SceneDescription
 {
@@ -52,6 +65,9 @@ struct SceneDescription
   //! The union of the bounds of what is drawn, in the space of the scene
   ossia::aabb bounds{{1.f, 1.f, 1.f}, {-1.f, -1.f, -1.f}};
   std::vector<SceneGizmo> gizmos;
+  //! The primitive clouds of the scene, in the order of the walk: what their
+  //! draws point into
+  std::vector<SceneCloud> clouds;
 
   void clear()
   {
@@ -61,12 +77,20 @@ struct SceneDescription
     skipped_instances = 0;
     bounds = {{1.f, 1.f, 1.f}, {-1.f, -1.f, -1.f}};
     gizmos.clear();
+    clouds.clear();
   }
 };
 
 //! Walks the scene as the renderers flatten it: transforms apply to the
 //! siblings that follow them, inactive nodes are left out.
+//! `out` is what it was given for the previous scene. Does not wait for the
+//! points of a primitive cloud: they are made by a worker thread, and the
+//! cloud has its row meanwhile.
 void describeScene(const ossia::scene_spec& scene, SceneDescription& out);
+
+//! Whether points the description waits for are there: the same scene
+//! described again has them.
+bool cloudsArrived(const SceneDescription& d) noexcept;
 
 //! The box around a box once transformed; empty stays empty
 ossia::aabb transformBounds(const ossia::aabb& box, const QMatrix4x4& m) noexcept;

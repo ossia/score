@@ -1,6 +1,8 @@
 #pragma once
 #include <Threedim/SceneEditor/SceneData.hpp>
 
+#include <QElapsedTimer>
+#include <QImage>
 #include <QLineF>
 #include <QStringList>
 #include <QWidget>
@@ -21,12 +23,49 @@ struct ViewCamera
   QVector3D target{0.f, 0.5f, 0.f};
   //! Vertical field of view, degrees.
   float fov{60.f};
+  //! Without perspective: what is at the target keeps the size it has there.
+  bool orthographic{false};
 
   QVector3D eye() const noexcept;
   QMatrix4x4 view() const noexcept;
   QMatrix4x4 projection(float aspect) const noexcept;
   //! The Euler rotation a scene node needs to look the way this camera does.
   QVector3D eulerRotation() const noexcept;
+  //! Height, in world units, of what the view shows at the target.
+  float heightAtTarget() const noexcept;
+  //! From the scene towards the eye.
+  QVector3D back() const noexcept;
+  //! The planes between which things are drawn, along the line of sight.
+  float nearPlane() const noexcept;
+  float farPlane() const noexcept;
+  //! "Top", "Front"... when the view is along an axis, else nothing.
+  QString axisName() const;
+  bool operator==(const ViewCamera&) const noexcept = default;
+};
+
+//! How the shaded view draws the shapes.
+enum class ShadingMode : int
+{
+  //! The edges of the triangles; points as dots.
+  Wireframe,
+  //! One grey for everything, lit from the camera: the shapes alone.
+  Solid,
+  //! Materials: base colours and their textures, lit from the camera.
+  Material
+};
+
+//! What the view asks of whatever draws the shaded picture.
+struct ViewRequest
+{
+  ViewCamera camera;
+  //! Size of the picture, in device pixels.
+  QSize pixels;
+  ShadingMode mode{ShadingMode::Material};
+  bool grid{true};
+  //! Side of a square of the ground grid.
+  float cell{1.f};
+  //! Side, in device pixels, of a point that has no size of its own.
+  float pointSize{2.5f};
 };
 
 enum class GizmoMode
@@ -88,13 +127,34 @@ public:
   //! What a drag has done so far, written in a corner of the view.
   QString readout;
   bool showGrid{true};
-  bool showNames{true};
+  bool showNames{false};
   bool showGizmo{true};
+  //! The shapes, the grid and the background are drawn by something else
+  //! (the GPU view): only what lies over them is painted here: icons of
+  //! lights, cameras and groups, the selection's helpers, the gizmo.
+  bool overlayOnly{false};
+  //! Scale of the icons and handles (the screen's pixel ratio is the
+  //! painter's business; this is for a preview smaller than the view).
+  float iconScale{1.f};
 
   void paint(QPainter& p, const QRectF& rect, const SceneData& scene);
 
+  //! The corner compass: the axes as the camera sees them. Clicking an end
+  //! looks along that axis.
+  bool showCompass{false};
+  //! What pickCompass() answers: 0..5 for +X -X +Y -Y +Z -Z, 6 for the
+  //! perspective / orthographic label, -1 for nothing.
+  int pickCompass(QPointF pos) const;
+
   //! Node drawn nearest to this point of the last painting, or -1.
   int32_t pickNode(QPointF pos) const;
+  //! Node whose shape the ray through this point meets first (triangles,
+  //! or the points of a cloud), or -1; `distance` is how far along the ray.
+  int32_t castRay(const SceneData& scene, QPointF pos, float* distance = nullptr) const;
+  //! World units per pixel at a point of the scene.
+  float unitsPerPixel(QVector3D world) const;
+  //! Unit vector from a point of the scene towards the viewer.
+  QVector3D towardsEye(QVector3D world) const;
   //! Handle of the gizmo at this point of the last painting, or Handle::None.
   int pickGizmo(QPointF pos) const;
 
@@ -129,6 +189,9 @@ public:
 
   //! Places the camera so that the whole scene (or one node) is in view.
   void frame(const SceneData& scene, int32_t node = -1);
+  //! What is written next to an asset node that has no shape in the view:
+  //! why. Nothing for the others.
+  static QString assetNote(const SceneNode& node);
 
 private:
   void line(
@@ -141,8 +204,19 @@ private:
       float radius, int32_t node, int segments = 40);
   void ring(QPainter& p, int handle, QVector3D axis, float radius);
   void drawNode(QPainter& p, const SceneData& scene, const SceneNode& n);
+  void drawIcon(QPainter& p, const SceneNode& n, const QMatrix4x4& world, QColor col);
+  void box(QPainter& p, const QMatrix4x4& world, QVector3D lo, QVector3D hi, int32_t node);
   void drawGizmo(QPainter& p);
+  void drawCompass(QPainter& p);
   QColor handleColor(int handle) const;
+
+  struct CompassSpot
+  {
+    QPointF centre;
+    double radius;
+    int what;
+  };
+  std::vector<CompassSpot> m_compass;
 
   struct PickSegment
   {
@@ -155,6 +229,9 @@ private:
   std::vector<PickSegment> m_segments;
   QMatrix4x4 m_view, m_proj;
   QRectF m_rect;
+  //! View-space depth past which a line is cut (behind the eye); none in an
+  //! orthographic view.
+  float m_clip{-0.05f};
 };
 
 /**
@@ -183,7 +260,16 @@ public:
   void setLocalAxes(bool local);
   bool localAxes() const noexcept { return m_painter.localAxes; }
   void setViewFov(float degrees);
+  void setShading(ShadingMode m);
+  ShadingMode shading() const noexcept { return m_shading; }
+  void setOrthographic(bool ortho);
+  //! Frames the selection, or everything when nothing is selected.
   void frame();
+  void frameAll();
+  //! Moves the view there over a fifth of a second (at once with no time).
+  void animateTo(const ViewCamera& to);
+  //! Looks along an axis: 0..5 for +X -X +Y -Y +Z -Z (from that side).
+  void lookAlong(int axis);
   const ViewCamera& camera() const noexcept { return m_painter.camera; }
   ViewportPainter& painter() noexcept { return m_painter; }
   //! The key handling of the view, for a neighbour (the node list) that wants
@@ -196,6 +282,18 @@ public:
   //! Where the ray through a point of the view meets the ground (y = 0), or
   //! the point the view orbits when it does not.
   QVector3D groundPoint(QPointF pos) const;
+  //! Where something dropped at a point of the view lands: on the shape
+  //! under it, else on the ground.
+  QVector3D placementPoint(QPointF pos) const;
+  //! What a click at this point selects, or -1.
+  int32_t nodeAt(QPointF pos) const;
+
+  //! Draws the shaded picture of a view; without it, or when it returns
+  //! nothing, the view draws lines itself.
+  std::function<QImage(const ViewRequest&)> onRender;
+  //! Right click (not a right drag): where, on the screen.
+  std::function<void(QPoint)> onContextMenu;
+  std::function<void(ShadingMode)> onShadingChanged;
 
   std::function<void(int32_t)> onSelected;
   //! During a drag: the scene as it would be. Followed by onEditFinished,
@@ -217,8 +315,13 @@ protected:
   void mousePressEvent(QMouseEvent*) override;
   void mouseMoveEvent(QMouseEvent*) override;
   void mouseReleaseEvent(QMouseEvent*) override;
+  void mouseDoubleClickEvent(QMouseEvent*) override;
   void wheelEvent(QWheelEvent*) override;
   void keyPressEvent(QKeyEvent*) override;
+  void keyReleaseEvent(QKeyEvent*) override;
+  void timerEvent(QTimerEvent*) override;
+  void focusOutEvent(QFocusEvent*) override;
+  bool event(QEvent*) override;
   //! Tab goes through the nodes here, not to the next widget.
   bool focusNextPrevChild(bool) override { return false; }
   void dragEnterEvent(QDragEnterEvent*) override;
@@ -234,19 +337,50 @@ private:
     Undecided,
     Orbit,
     Pan,
+    //! Towards and away from what is looked at.
+    Dolly,
+    //! Right button down: a click opens the menu, a drag looks around.
+    RightUndecided,
+    //! Looking around from where the eye is; W A S D Q E move it.
+    Fly,
     Gizmo
   };
+  void zoomAbout(QPointF pos, float factor);
+  void stopFly();
+  QString statusText() const;
+  QString infoText() const;
   //! An edit made in one go (a key): one undo step.
   template <typename F>
   void editSelected(F&& f);
   void beginGizmoDrag(int handle, QPointF pos);
-  void dragGizmo(QPointF pos, bool snap);
+  void dragGizmo(QPointF pos, bool snap, bool fine = false);
   void endGizmoDrag(bool cancel);
 
   SceneData m_scene;
   ViewportPainter m_painter;
+  ShadingMode m_shading{ShadingMode::Material};
+  ShadingMode m_previousShading{ShadingMode::Wireframe};
   Drag m_drag{Drag::None};
   QPointF m_last, m_pressPos;
+  //! Where the mouse is for the gizmo: behind the real one while Shift
+  //! slows the drag down.
+  QPointF m_dragPos;
+  //! The view went orthographic by looking along an axis: orbiting brings
+  //! the perspective back.
+  bool m_autoOrtho{false};
+
+  // A move of the view over time.
+  ViewCamera m_animFrom, m_animTo;
+  QElapsedTimer m_animClock;
+  int m_animTimer{0};
+
+  // Flying.
+  int m_flyTimer{0};
+  QElapsedTimer m_flyClock;
+  //! Units per second; 0 until the first flight sets it from the view.
+  float m_flySpeed{0.f};
+  //! W S A D Q E held.
+  bool m_flyKeys[6]{};
 
   // A gizmo drag. Everything it measures against is taken once, when the
   // button goes down: the gizmo follows the node, and measuring the mouse

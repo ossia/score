@@ -160,6 +160,7 @@ threedim_test_includes(test_threedim_camera_release)
 # summary of its views. Pure logic, no GPU.
 score_add_test(test_threedim_geometry_viewer_scene
   SOURCES GeometryViewerScene.cpp "${THREEDIM_DIR}/GeometryViewer/SceneSummary.cpp"
+    "${THREEDIM_DIR}/GeometryViewer/CloudPoints.cpp"
   PLUGINS score_plugin_gfx score_lib_process
   LIBS ${QT_PREFIX}::Gui fmt::fmt)
 threedim_test_includes(test_threedim_geometry_viewer_scene)
@@ -169,6 +170,7 @@ if(TARGET score_plugin_threedim)
   score_plugin_hidden_sources(_geometry_viewer_guides_sources
     "${THREEDIM_DIR}/GeometryViewer/Node.cpp"
     "${THREEDIM_DIR}/GeometryViewer/SceneDrawer.cpp"
+    "${THREEDIM_DIR}/GeometryViewer/CloudPoints.cpp"
     "${THREEDIM_DIR}/GeometryViewer/SceneSummary.cpp")
   score_add_test(test_threedim_geometry_viewer_guides
     SOURCES GeometryViewerGuides.cpp ${_geometry_viewer_guides_sources}
@@ -313,6 +315,8 @@ score_add_test(test_threedim_scene_editor
     "${THREEDIM_DIR}/SceneEditor/SceneData.cpp"
     "${THREEDIM_DIR}/SceneEditor/AssetCache.cpp"
     "${THREEDIM_DIR}/SceneEditor/SceneBuilder.cpp"
+    "${THREEDIM_DIR}/SceneEditor/ViewGeometry.cpp"
+    "${THREEDIM_DIR}/GeometryViewer/CloudPoints.cpp"
     "${THREEDIM_DIR}/SceneEditor/Viewport.cpp"
   PLUGINS score_plugin_gfx
   LIBS ${QT_PREFIX}::Gui ${QT_PREFIX}::Widgets)
