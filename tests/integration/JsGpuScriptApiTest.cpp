@@ -40,6 +40,9 @@ Script {
     Editor.strict = true;
 try { Editor.createBox(null, 0, 1, 0); } catch(e) { guard = e.message; }
 Editor.strict = false;
+    let self = "none";
+    try { self = "children " + Self.children.length; } catch(e) { self = e.message; }
+    console.log("[T] self=" + self);
     const names = Score.Controls.names();
     console.log("[T] gpu guard=" + (guard.indexOf("GUI thread") >= 0)
                 + " located=" + (Editor.locateFilePath("x.png").length > 0)
@@ -89,4 +92,7 @@ timer.start();
             "[T] gpu guard=true located=true dir=" + QDir{dir.path()}.canonicalPath()
             + " amt=0.25");
   CHECK(reported);
+  // The document's tree belongs to the execution thread: a script that renders
+  // is told so.
+  CHECK(r.output.contains("[T] self=Self is not available in scripts with texture ports"));
 }

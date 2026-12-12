@@ -31,6 +31,7 @@
 #include <JS/Executor/CPUNode.hpp>
 #include <JS/Executor/Component.hpp>
 #include <JS/Commands/EditScript.hpp>
+#include <JS/Executor/ExecTreeBuilder.hpp>
 #include <JS/JSProcessModel.hpp>
 #include <JS/Qml/EditContext.hpp>
 #include <LocalTree/LocalTreeDocumentPlugin.hpp>
@@ -755,19 +756,6 @@ TEST_CASE("The script a new JS process comes with runs without error", "[integra
   });
 }
 
-namespace
-{
-struct counting_process final : ossia::time_process
-{
-  int starts{};
-  ossia::time_value transported{-1};
-  void start() override { starts++; }
-  void state(const ossia::token_request&) override { }
-  void offset_impl(ossia::time_value) override { }
-  void transport_impl(ossia::time_value t) override { transported = t; }
-};
-}
-
 TEST_CASE("Playing an interval starts the hosts above its scenario that do not play", "[integration][js][host][execution]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -848,6 +836,93 @@ TEST_CASE("Playing an interval starts the hosts above its scenario that do not p
     ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
     plug.clear();
   });
+}
+
+TEST_CASE("A script stops and starts a process that plays with its host", "[integration][js][host][execution]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto h = makeHosted(*doc);
+    auto& root = score::test::base_interval(*doc);
+    // Its children play with it; on its second tick it stops the first one,
+    // on its fourth it starts it again.
+    setScript(*h.js, R"_(import Score
+Script {
+  property int n: 0
+  tick: function(token, state) {
+    if(!Self.exists)
+      return;
+    n++;
+    if(n === 2) Self.children[0].stop();
+    if(n === 4) Self.children[0].start();
+  }
+})_");
+    QCoreApplication::processEvents();
+
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    plug.reload(true, root);
+    score::test::run_exec(plug);
+    // The tree behind Self is built once the execution exists.
+    QCoreApplication::processEvents();
+    score::test::run_exec(plug);
+
+    auto jsComp = score::findComponent<JS::Executor::Component>(h.js->components());
+    REQUIRE(jsComp);
+    auto node = std::dynamic_pointer_cast<JS::js_node>(jsComp->node);
+    REQUIRE(node);
+    REQUIRE(node->m_object);
+    auto scenComp
+        = score::findComponent<Execution::ScenarioComponent>(h.scenario->components());
+    REQUIRE(scenComp);
+    auto& host = static_cast<ossia::hosting_node_process&>(jsComp->OSSIAProcess());
+    auto& scen = *scenComp->OSSIAProcessPtr();
+    REQUIRE(host.children.auto_start);
+
+    ossia::token_request tk{};
+    tk.parent_duration = ossia::time_value{100000000};
+    tk.speed = 1.;
+    // One tick of the host, then of its script.
+    const auto tick = [&] {
+      ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+      tk.prev_date = tk.date;
+      tk.date += ossia::time_value{1000};
+      host.state(tk);
+      node->requested_tokens.clear();
+      node->run(tk, ossia::exec_state_facade{plug.context().execState.get()});
+      ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+    };
+    ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+    host.start();
+    ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+    tick();
+    CHECK(host.children.child_running(scen));
+    tick(); // the script asks for the stop
+    CHECK_FALSE(host.children.child_running(scen));
+    tick(); // the host stops it
+    CHECK_FALSE(host.children.child_running(scen));
+    tick(); // the script asks for the start
+    tick(); // the host starts it
+    CHECK(host.children.child_running(scen));
+    CHECK(host.children.child_date(scen) == ossia::time_value{1000});
+
+    ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+    host.stop();
+    ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+    plug.clear();
+  });
+}
+
+namespace
+{
+struct counting_process final : ossia::time_process
+{
+  int starts{};
+  ossia::time_value transported{-1};
+  void start() override { starts++; }
+  void state(const ossia::token_request&) override { }
+  void offset_impl(ossia::time_value) override { }
+  void transport_impl(ossia::time_value t) override { transported = t; }
+};
 }
 
 TEST_CASE("A child joining a host that plays with its children starts where the host is", "[unit][host]")
@@ -1033,6 +1108,29 @@ TEST_CASE("Undoing a move between intervals gives both their slots back", "[inte
     CHECK(h.box->smallView() == srcSmall);
     CHECK(itv.smallView() == tgtSmall);
     CHECK(itv.smallViewVisible() == tgtVisible);
+  });
+}
+
+TEST_CASE("Scripts learn the executor's mode from the graph that runs", "[integration][js][execution]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& root = score::test::base_interval(*doc);
+    auto& settings = ctx.settings<Execution::Settings::Model>();
+    const bool was = settings.getParallel();
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+
+    settings.setParallel(false);
+    plug.reload(false, root);
+    CHECK(!plug.context().execParallel);
+    // Changed while it runs: the graph is the same until the next play.
+    settings.setParallel(true);
+    CHECK(!plug.context().execParallel);
+    plug.reload(false, root);
+    CHECK(plug.context().execParallel);
+
+    plug.clear();
+    settings.setParallel(was);
   });
 }
 
@@ -1285,9 +1383,154 @@ Script {
 #endif
 
 #if defined(SCORE_HAS_GPU_JS)
+TEST_CASE("Self reads and sets a sibling whose script went to rendering and back", "[integration][js][host][execution]")
+{
+  static const char* sourceScript = R"_(import Score
+Script {
+  FloatSlider { id: c; objectName: "c" }
+  ValueOutlet { id: vout; objectName: "vout" }
+  tick: function(token, state) { vout.value = 40 + c.value; }
+})_";
+  static const char* renderingScript = R"_(import Score
+import QtQuick
+Script {
+  TextureOutlet { id: tout; objectName: "tex out" }
+  tick: function(token, state) { }
+})_";
+  static const char* otherSourceScript = R"_(import Score
+Script {
+  FloatSlider { id: c; objectName: "c" }
+  ValueOutlet { id: vout; objectName: "vout" }
+  tick: function(token, state) { vout.value = 100 + c.value; }
+})_";
+  // Writes what it reads of its sibling, after setting its control when
+  // asked to.
+  static const char* readerScript = R"_(import Score
+Script {
+  ValueOutlet { id: out; objectName: "out" }
+  property real next: -1
+  tick: function(token, state) {
+    if(!Self.exists)
+      return;
+    const src = Self.parent.child("src");
+    if(next >= 0) {
+      src.set("c", next);
+      next = -1;
+    }
+    out.value = src.get("vout");
+  }
+})_";
+
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& root = score::test::base_interval(*doc);
+    auto src = qobject_cast<JS::ProcessModel*>(score::test::add_process(*doc, jsUuid, {}));
+    auto reader
+        = qobject_cast<JS::ProcessModel*>(score::test::add_process(*doc, jsUuid, {}));
+    REQUIRE(src);
+    REQUIRE(reader);
+    src->metadata().setName("src");
+    setScript(*src, sourceScript);
+    setScript(*reader, readerScript);
+    QCoreApplication::processEvents();
+
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    plug.reload(true, root);
+    // Commands from the execution, the trees built after them, the ids of
+    // the nodes that render, and the values set from scripts.
+    const auto settle = [&] {
+      for(int i = 0; i < 3; i++)
+      {
+        score::test::run_exec(plug);
+        QCoreApplication::processEvents();
+        Execution::ExecutionCommand cmd;
+        while(plug.context().editionQueue.try_dequeue(cmd))
+          cmd();
+      }
+      score::test::run_exec(plug);
+    };
+    settle();
+
+    auto srcComp = score::findComponent<JS::Executor::Component>(src->components());
+    auto readerComp = score::findComponent<JS::Executor::Component>(reader->components());
+    REQUIRE(srcComp);
+    REQUIRE(readerComp);
+    const auto readerNode = std::dynamic_pointer_cast<JS::js_node>(readerComp->node);
+    REQUIRE(readerNode);
+    const auto read = [&] {
+      auto node = std::dynamic_pointer_cast<JS::js_node>(srcComp->node);
+      REQUIRE(node);
+      runOnce(*node, plug);
+      const auto v = runOnce(*readerNode, plug);
+      return v.valid() ? ossia::convert<float>(v) : -1.f;
+    };
+    CHECK(read() == 40.5f);
+
+    setScript(*src, renderingScript);
+    REQUIRE(src->isGpu());
+    settle();
+    REQUIRE(dynamic_cast<Gfx::gfx_exec_node*>(srcComp->node.get()));
+
+    // Another node, other ports: what Self reads and sets is of those.
+    setScript(*src, otherSourceScript);
+    REQUIRE_FALSE(src->isGpu());
+    settle();
+    CHECK(read() == 100.5f);
+
+    REQUIRE(readerNode->m_object);
+    readerNode->m_object->setProperty("next", 5.);
+    read();
+    settle();
+    CHECK(ossia::convert<float>(score::test::control_named(*src, "c").value()) == 5.f);
+    CHECK(read() == 105.f);
+
+    plug.clear();
+  });
+}
 #endif
 
 #if defined(SCORE_HAS_GPU_JS)
+TEST_CASE("A document whose scripts all render builds no tree for them", "[integration][js][host][execution]")
+{
+  static const char* rendering = R"_(import Score
+import QtQuick
+Script {
+  TextureOutlet { id: tout; objectName: "tex out" }
+  tick: function(token, state) { }
+})_";
+
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto h = makeHosted(*doc);
+    auto& root = score::test::base_interval(*doc);
+    setScript(*h.js, rendering);
+    REQUIRE(h.js->isGpu());
+    QCoreApplication::processEvents();
+
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    plug.reload(true, root);
+    score::test::run_exec(plug);
+    auto& builder = JS::Executor::ExecTreeBuilder::instance(plug.context());
+    const auto settle = [&] {
+      score::test::run_exec(plug);
+      QCoreApplication::processEvents();
+      score::test::run_exec(plug);
+      return builder.builds();
+    };
+    CHECK(settle() == 0);
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new Scenario::Command::ChangeElementName<Process::ProcessModel>{
+        *h.scenario, "clips"});
+    CHECK(settle() == 0);
+
+    // A script that executes reads the document.
+    setScript(*h.js, valueScript);
+    REQUIRE_FALSE(h.js->isGpu());
+    CHECK(settle() == 1);
+
+    plug.clear();
+  });
+}
 #endif
 
 TEST_CASE("A script's node that was cleared keeps nothing of its script", "[integration][js][execution]")
@@ -1580,4 +1823,190 @@ std::vector<JS::ProcessModel*> makeLargeDocument(score::Document& doc, int boxes
 }
 }
 
+TEST_CASE("The tree scripts read is built once per play, then only when what it holds changes", "[integration][js][host][execution]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto h = makeHosted(*doc);
+    auto& root = score::test::base_interval(*doc);
+    setScript(*h.js, fiveControlsScript);
+    QCoreApplication::processEvents();
+
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    plug.reload(true, root);
+    score::test::run_exec(plug);
+    auto& builder = JS::Executor::ExecTreeBuilder::instance(plug.context());
+    const auto settle = [&] {
+      QCoreApplication::processEvents();
+      score::test::run_exec(plug);
+      return builder.builds();
+    };
+    CHECK(builder.builds() == 1);
+    CHECK(settle() == 1);
+
+    // Values: the tree follows them in place.
+    CommandDispatcher<> disp{doc->context().commandStack};
+    auto& ctl = score::test::control_named(*h.js, "c");
+    disp.submit(new Process::SetControlValue{ctl, 0.25f});
+    CHECK(settle() == 1);
+    disp.submit(new JS::UpdateStateElement{*h.js, "k", ossia::value{1}});
+    CHECK(settle() == 1);
+    doc->commandStack().undo();
+    doc->commandStack().undo();
+    CHECK(settle() == 1);
+    doc->commandStack().redo();
+    CHECK(settle() == 1);
+
+    // A name is in the tree.
+    disp.submit(new Scenario::Command::ChangeElementName<Process::ProcessModel>{
+        *h.scenario, "clips"});
+    CHECK(settle() == 2);
+    doc->commandStack().undo();
+    CHECK(settle() == 3);
+
+    // Several edits in one turn of the event loop make one tree.
+    doc->commandStack().redo();
+    doc->commandStack().undo();
+    CHECK(settle() == 4);
+
+    plug.clear();
+  });
+}
+
+TEST_CASE("The tree scripts read follows the ports and nodes that change without a command", "[integration][js][host][execution]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto h = makeHosted(*doc);
+    auto& root = score::test::base_interval(*doc);
+    setScript(*h.js, fiveControlsScript);
+    QCoreApplication::processEvents();
+
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    plug.reload(true, root);
+    score::test::run_exec(plug);
+    auto& builder = JS::Executor::ExecTreeBuilder::instance(plug.context());
+    const auto settle = [&] {
+      QCoreApplication::processEvents();
+      score::test::run_exec(plug);
+      return builder.builds();
+    };
+    const auto built = settle();
+
+    // The ports of a process were replaced.
+    h.scenario->inletsChanged();
+    CHECK(settle() == built + 1);
+    h.scenario->outletsChanged();
+    CHECK(settle() == built + 2);
+
+    // The execution of a process changed its node, as a sound file does when
+    // it is done loading.
+    auto comp = score::findComponent<Execution::ProcessComponent>(h.scenario->components());
+    REQUIRE(comp);
+    {
+      Execution::Transaction commands{plug.context()};
+      comp->nodeChanged(comp->node, comp->node, &commands);
+      commands.run_all();
+    }
+    CHECK(settle() == built + 3);
+    // Or replaced the ports of the node it keeps.
+    {
+      Execution::Transaction commands{plug.context()};
+      comp->portsReplaced(&commands);
+      commands.run_all();
+    }
+    CHECK(settle() == built + 4);
+
+    plug.clear();
+  });
+}
+
 // Not a pass or fail on time: prints what a tree costs the GUI thread.
+TEST_CASE("The time a document's tree takes to build", "[.benchmark][js]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    auto& root = score::test::base_interval(*doc);
+    auto procs = makeLargeDocument(*doc, 200, 3);
+    QCoreApplication::processEvents();
+
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    // The time this thread spent computing: the machine's load stays out.
+    struct CpuTimer
+    {
+      timespec from{};
+      void restart() { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &from); }
+      double ms() const
+      {
+        timespec to{};
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &to);
+        return (to.tv_sec - from.tv_sec) * 1e3 + (to.tv_nsec - from.tv_nsec) / 1e6;
+      }
+    } t;
+    t.restart();
+    plug.reload(true, root);
+    score::test::run_exec(plug);
+    const double reload = t.ms();
+    auto& builder = JS::Executor::ExecTreeBuilder::instance(plug.context());
+    const auto afterStart = builder.builds();
+    QCoreApplication::processEvents();
+    score::test::run_exec(plug);
+    const auto afterEvents = builder.builds();
+
+    const int runs = 20;
+    double best = 1e9, sum = 0.;
+    for(int i = 0; i < runs; i++)
+    {
+      t.restart();
+      builder.build();
+      const double d = t.ms();
+      best = std::min(best, d);
+      sum += d;
+      score::test::run_exec(plug);
+    }
+
+    // What one edit of a control value costs, with the tree that follows it,
+    // beside the same edit without a tree to build.
+    auto& ctl = score::test::control_named(*procs[procs.size() / 2], "c");
+    CommandDispatcher<> disp{doc->context().commandStack};
+    const auto before = builder.builds();
+    double editBest = 1e9, editSum = 0.;
+    for(int i = 0; i < runs; i++)
+    {
+      t.restart();
+      disp.submit(new Process::SetControlValue{ctl, float(0.01 * (i + 1))});
+      QCoreApplication::processEvents();
+      const double d = t.ms();
+      editBest = std::min(editBest, d);
+      editSum += d;
+      score::test::run_exec(plug);
+    }
+    const auto editBuilds = builder.builds() - before;
+
+    // An edit that changes what the tree holds.
+    const auto renameBefore = builder.builds();
+    double renameBest = 1e9;
+    for(int i = 0; i < runs; i++)
+    {
+      t.restart();
+      disp.submit(new Scenario::Command::ChangeElementName<Process::ProcessModel>{
+          *procs.front(), QString("name %1").arg(i)});
+      QCoreApplication::processEvents();
+      renameBest = std::min(renameBest, t.ms());
+      score::test::run_exec(plug);
+    }
+    const auto renameBuilds = builder.builds() - renameBefore;
+
+    WARN(
+        "tree of 200 boxes x 3 processes x 5 controls, CPU time of the GUI thread: "
+        "start of the execution "
+        << reload << " ms; trees built by a play " << afterStart << " then "
+        << afterEvents << "; one build " << best << " ms best, " << sum / runs
+        << " ms mean; a control value command " << editBest << " ms best, "
+        << editSum / runs << " ms mean, " << editBuilds << " trees for " << runs
+        << " commands; a rename " << renameBest << " ms best, " << renameBuilds
+        << " trees for " << runs << " commands");
+
+    plug.clear();
+  });
+}

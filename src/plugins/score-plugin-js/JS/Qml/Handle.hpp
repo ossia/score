@@ -259,6 +259,12 @@ public:
   W_PROPERTY(double, minDuration READ minDuration NOTIFY changed)
   double maxDuration() const;
   W_PROPERTY(double, maxDuration READ maxDuration NOTIFY changed)
+  //! How long a process's content plays: a sound or video file at its
+  //! tempo, a MIDI clip, an automation's curve. For an interval, its longest
+  //! process's. 0 when there is none.
+  double contentDuration() const;
+  W_PROPERTY(double, contentDuration READ contentDuration NOTIFY changed)
+
 
   //! Whether both name the same place of the same document, whether or not
   //! something is there now.

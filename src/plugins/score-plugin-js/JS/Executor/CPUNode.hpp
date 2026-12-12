@@ -1,5 +1,6 @@
 #pragma once
 
+#include <JS/Executor/ExecTree.hpp>
 #include <JS/Executor/JSAPIWrapper.hpp>
 #include <JS/JSProcessMetadata.hpp>
 #include <JS/Qml/Metatypes.hpp>
@@ -76,10 +77,36 @@ public:
   bool m_namesChanged{};
   //! Score.Controls, Triggers and Conditions of this process
   QJSValue m_namespaces;
+  //! `Self`: this process in the document tree, and the tree waiting for
+  //! the engine when it arrives first.
+  ExecTreeView* m_tree{};
+  std::shared_ptr<const ExecTree> m_pendingTree;
+  QString m_selfKey;
+  std::weak_ptr<Execution::EditionCommandQueue> m_edition;
+  std::weak_ptr<Execution::GCCommandQueue> m_gc;
   //! What the process of this script hosts: the script says whether they
   //! start with it.
   std::weak_ptr<ossia::child_processes> m_children;
-  //! Calls the script's `callback(date)` if it has one.
+  //! Returns the tree replaced, to release on the GUI thread.
+  std::shared_ptr<const ExecTree> setTree(std::shared_ptr<const ExecTree> t);
+  //! The node of a process of a document: its script reads the document
+  //! through Self, and does not run before the tree is there. A process made
+  //! while the document plays is started by its interval before the tree that
+  //! lists it is built.
+  bool m_awaitsTree{};
+  bool waitsForTree() const noexcept
+  {
+    return m_awaitsTree && !m_pendingTree && !(m_tree && m_tree->hasTree());
+  }
+  //! The jumps the process was told of while its script waited for the tree,
+  //! given to the script in order before its start.
+  struct HeldDate
+  {
+    const char* callback{};
+    ossia::time_value date{};
+  };
+  std::vector<HeldDate> m_heldDates;
+  void holdDate(const char* callback, ossia::time_value date);
   void callDate(const char* callback, ossia::time_value date);
   std::optional<QJSValueList> m_tickCall;
   QPointer<QObject> m_uiContext;
@@ -149,7 +176,13 @@ struct js_process final : public ossia::hosting_node_process
     // A script that did not start has nothing to stop: its stop handler runs
     // once, for a start.
     const bool started = std::exchange(m_started, false);
-    if(auto n = js(); n && started)
+    if(auto n = js(); n && started && n->triggerStart && n->waitsForTree())
+    {
+      // The script never saw this run start: it does not see it stop either.
+      n->triggerStart = false;
+      n->m_heldDates.clear();
+    }
+    else if(n && started)
     {
       n->triggerStop = true;
       n->stopAfter = int(n->requested_tokens.size()) - 1;
@@ -178,7 +211,12 @@ struct js_process final : public ossia::hosting_node_process
   //! Calls the script's `name(date)` if it has one.
   void callDate(const char* name, ossia::time_value date)
   {
-    if(auto n = js())
+    auto n = js();
+    if(!n)
+      return;
+    if(n->waitsForTree())
+      n->holdDate(name, date);
+    else
       n->callDate(name, date);
   }
   void transport_impl(ossia::time_value date) override

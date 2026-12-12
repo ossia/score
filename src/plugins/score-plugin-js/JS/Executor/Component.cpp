@@ -5,6 +5,7 @@
 #include <LocalTree/LocalTreeDocumentPlugin.hpp>
 
 #include "CPUNode.hpp"
+#include "ExecTreeBuilder.hpp"
 
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
@@ -24,7 +25,17 @@
 
 #include <score/tools/Bind.hpp>
 
+#include <Scenario/Document/Interval/IntervalExecution.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncExecution.hpp>
+#include <Scenario/Process/ScenarioExecution.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
+
+#include <score/model/ComponentUtils.hpp>
+
 #include <ossia/dataflow/nodes/forward_node.hpp>
+#include <ossia/editor/scenario/scenario.hpp>
+
+#include <QTimer>
 
 #include <stdexcept>
 
@@ -77,7 +88,7 @@ Component::~Component() { }
 bool Component::startsChildren() const noexcept
 {
   // As the execution reads it from its own instance of the script. A script
-  // that renders always plays its children with it.
+  // that renders has no Self to start its children with.
   if(process().isGpu())
     return true;
   auto script = process().currentExecutionObject();
@@ -121,6 +132,11 @@ std::shared_ptr<ossia::graph_node> Component::makeNode(bool gpu)
   }));
 
   // FIXME also process in this GPU
+  node->m_selfKey = score::IDocument::unsafe_path(element).toString();
+  node->m_awaitsTree = true;
+  node->m_heldDates.reserve(4);
+  node->m_edition = ctx.acquireEditionQueue();
+  node->m_gc = ctx.weakGCQueue();
   node->m_modelState = element.state();
   node->m_pathRoots = score::pathRoots(ctx.doc);
   node->m_forwardEdit = ExecutionEditor::forwarderFor(element);
@@ -149,6 +165,25 @@ std::shared_ptr<ossia::graph_node> Component::makeNode(bool gpu)
 void Component::lazy_init()
 {
   m_children->init();
+  ExecTreeBuilder::instance(system()).add(*this);
+}
+
+bool Component::readsTree() const noexcept
+{
+  return dynamic_cast<js_node*>(this->node.get());
+}
+
+void Component::sendTree(const std::shared_ptr<const ExecTree>& tree)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  auto node = std::dynamic_pointer_cast<js_node>(this->node);
+  if(!node)
+    return;
+  in_exec([node, tree, gcq = weak_gc]() mutable {
+    auto old = node->setTree(std::move(tree));
+    if(auto q = gcq.lock())
+      q->enqueue(Execution::gc(std::move(old)));
+  });
 }
 
 void Component::stop()
@@ -177,6 +212,7 @@ void Component::setPropagationTarget(const std::shared_ptr<ossia::graph_node>& t
 
 void Component::cleanup()
 {
+  ExecTreeBuilder::instance(system()).remove(*this);
   m_children->clear();
   system().setup.unregister_node({}, {}, m_childBus);
   m_childBus.reset();
@@ -248,8 +284,8 @@ void Component::on_scriptChange()
       if(auto q = gcq.lock())
         q->enqueue(Execution::gc(std::move(old_node)));
     });
-    // A script that renders plays its children with it. One that executes
-    // says so itself when it is instantiated.
+    // A script that renders has no Self to start its children: they run with
+    // it. One that executes says so itself when it is instantiated.
     if(next_type == Gpu)
       commands.push_back(
           [host = std::static_pointer_cast<ossia::hosting_node_process>(
@@ -304,6 +340,9 @@ void Component::on_scriptChange()
     for(auto cable : cables)
       setup.connectCable(*cable, commands);
     nodeChanged(old_node, node, &commands);
+    // A script that executes reads the document through Self.
+    if(next_type == Cpu)
+      ExecTreeBuilder::instance(system()).schedule();
   }
 
   commands.run_all();

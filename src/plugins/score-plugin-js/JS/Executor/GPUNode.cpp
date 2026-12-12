@@ -27,6 +27,8 @@
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QQmlComponent>
+#include <JS/Executor/ExecTree.hpp>
+
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickGraphicsDevice>
@@ -1305,6 +1307,8 @@ void GpuNode::Engine::init(
       auto names = m_engine->newQObject(new ScriptableNames{&m_names, m_context});
       m_namespaces = ScriptableNames::makeNamespaces(*m_engine, device, names);
       m_context->setContextProperty("Score", QVariant::fromValue(m_namespaces));
+      m_context->setContextProperty(
+          "Self", QVariant::fromValue(unavailableSelf(*m_engine)));
     }
     makeCurrent(node);
     ExecutionEditor::Scope roots{&node.m_pathRoots, &node.m_forwardEdit};

@@ -2603,6 +2603,17 @@ if(TARGET score AND NOT EMSCRIPTEN)
   set_tests_properties(test_integration_js_launch_api PROPERTIES
     TIMEOUT 900 RUN_SERIAL TRUE)
   score_test_app_libpath(test_integration_js_launch_api)
+
+  # Self, the document an execution script reads and drives: the tree, its
+  # values and events, launches and triggers from it, the tree following
+  # edits while playing, the length of sound and video files.
+  score_add_test(test_integration_js_self_api
+    SOURCES JsSelfApiTest.cpp)
+  target_compile_definitions(test_integration_js_self_api PRIVATE
+    "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
+  set_tests_properties(test_integration_js_self_api PROPERTIES
+    TIMEOUT 900 RUN_SERIAL TRUE)
+  score_test_app_libpath(test_integration_js_self_api)
 endif()
 
 # A state played by the execution leaves out the addresses a tween automation

@@ -12,6 +12,8 @@
 
 #include <score/command/PropertyCommand.hpp>
 
+#include <QDateTime>
+
 #include <score_plugin_gfx_export.h>
 namespace Gfx::Video
 {
@@ -65,6 +67,9 @@ public:
   void setTonemap(::Video::Tonemap);
   void tonemapChanged(::Video::Tonemap t) W_SIGNAL(tonemapChanged, t);
 
+  //! How long the whole file plays on the timeline, at its tempo.
+  TimeVal contentDuration() const noexcept override;
+
   bool ignoreTempo() const noexcept;
   void setIgnoreTempo(bool);
   void ignoreTempoChanged(bool t) W_SIGNAL(ignoreTempoChanged, t);
@@ -99,6 +104,11 @@ private:
   ::Video::Tonemap m_tonemap{};
   double m_nativeTempo{};
   bool m_ignoreTempo{};
+  // The length of the file at m_probedPath as it was at m_probedTime, in its
+  // own time: probed again when the file changes.
+  mutable QString m_probedPath;
+  mutable QDateTime m_probedTime;
+  mutable TimeVal m_fileDuration{};
 };
 
 using ProcessFactory = Process::ProcessFactory_T<Gfx::Video::Model>;
