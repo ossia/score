@@ -208,8 +208,8 @@ void StatePresenter::handleDrop(const QMimeData& mime)
         auto& interval = m.createIntervalAfter(
             scenar, m_model.id(), Scenario::Point{t, m_model.heightPercentage()});
 
-        DropLayerInInterval::perform(interval, ctx, m, json);
-        m.commit();
+        if(DropLayerInInterval::perform(interval, ctx, m, json))
+          m.commit();
       }
     }
     else if(auto scenar = qobject_cast<Scenario::ProcessModel*>(m_model.parent()))

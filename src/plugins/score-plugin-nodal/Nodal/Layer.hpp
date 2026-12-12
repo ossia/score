@@ -1,12 +1,13 @@
 #pragma once
 #include <Process/GenericProcessFactory.hpp>
 
-#include <Nodal/Presenter.hpp>
+#include <Dataflow/HostLayer.hpp>
+
 #include <Nodal/Process.hpp>
-#include <Nodal/View.hpp>
 
 namespace Nodal
 {
+//! Its children as nodes.
 using LayerFactory
-    = Process::LayerFactory_T<Nodal::Model, Nodal::Presenter, Nodal::View>;
+    = Process::LayerFactory_T<Nodal::Model, Dataflow::HostPresenter, Dataflow::HostView>;
 }

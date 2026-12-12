@@ -1,0 +1,748 @@
+// Editing what a process hosts (Process::ProcessHost: a Javascript process,
+// Nodal): removing children, copy and paste, script edits and presets, and
+// what each does to the cables of the children.
+
+#include <Process/Commands/LoadPresetCommandFactory.hpp>
+#include <Process/Dataflow/Cable.hpp>
+#include <Process/Dataflow/Port.hpp>
+#include <Process/Preset.hpp>
+#include <Process/Process.hpp>
+#include <Process/ProcessHost.hpp>
+#include <Process/ProcessList.hpp>
+
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
+#include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ProcessFocusManager.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+
+#include <Dataflow/Commands/EditConnection.hpp>
+#include <JS/Commands/EditScript.hpp>
+#include <JS/JSProcessModel.hpp>
+
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/document/DocumentInterface.hpp>
+#include <score/model/ObjectEditor.hpp>
+#include <score/selection/SelectionStack.hpp>
+#include <score/tools/IdentifierGeneration.hpp>
+
+#include <core/command/CommandStack.hpp>
+#include <core/document/Document.hpp>
+
+#include <ossia/network/value/value_conversion.hpp>
+
+#include <QMimeData>
+#include <QPointer>
+
+#include <catch2/catch_test_macros.hpp>
+#include <score_test/App.hpp>
+#include <score_test/Document.hpp>
+#include <score_test/Process.hpp>
+#include <score_test/Project.hpp>
+
+#include <set>
+
+namespace
+{
+const QString jsUuid = QStringLiteral("846a5de5-47f9-46c5-a898-013cb20951d0");
+const QString nodalUuid = QStringLiteral("f5678806-c431-45c5-ae3a-fae5183380fb");
+
+const QString passThrough = QStringLiteral(R"QML(import Score
+Script {
+  ValueInlet { objectName: "in" }
+  ValueOutlet { objectName: "out" }
+}
+)QML");
+
+//! As passThrough, with a control whose value a preset carries.
+const QString withLevel = QStringLiteral(R"QML(import Score
+Script {
+  ValueInlet { objectName: "in" }
+  ValueOutlet { objectName: "out" }
+  FloatSlider { objectName: "level"; min: 0; max: 1; init: 0.25 }
+}
+)QML");
+
+//! As passThrough, with one more outlet: its ports change.
+const QString twoOutlets = QStringLiteral(R"QML(import Score
+Script {
+  ValueInlet { objectName: "in" }
+  ValueOutlet { objectName: "out" }
+  ValueOutlet { objectName: "more" }
+}
+)QML");
+
+struct Doc
+{
+  score::Document& doc;
+  const score::DocumentContext& ctx{doc.context()};
+  Scenario::ScenarioDocumentModel& model{
+      score::IDocument::get<Scenario::ScenarioDocumentModel>(doc)};
+  Scenario::IntervalModel& base{score::test::base_interval(doc)};
+  CommandDispatcher<> disp{ctx.commandStack};
+
+  Process::ProcessModel& js(const QString& script)
+  {
+    auto p = score::test::add_process(doc, jsUuid, script);
+    REQUIRE(p);
+    return *p;
+  }
+
+  Process::ProcessModel& child(Process::ProcessModel& host, const QString& script)
+  {
+    auto cmd = new Scenario::Command::AddChildProcess{
+        host, UuidKey<Process::ProcessModel>::fromString(jsUuid), script,
+        QPointF{100. * host.asHost()->childProcesses().size(), 0.}};
+    const auto id = cmd->processId();
+    disp.submit(cmd);
+    return host.asHost()->childProcesses().at(id);
+  }
+
+  void cable(const Process::Port& from, const Process::Port& to)
+  {
+    disp.submit<Dataflow::CreateCable>(
+        model, getStrongId(model.cables), Process::CableType::ImmediateGlutton, from, to);
+  }
+  void cable(const Process::ProcessModel& from, const Process::ProcessModel& to)
+  {
+    cable(*from.outlets().front(), *to.inlets().front());
+  }
+
+  //! Whether a cable goes from the first outlet of one to the first inlet of
+  //! the other.
+  bool linked(const Process::ProcessModel& from, const Process::ProcessModel& to) const
+  {
+    for(auto& c : model.cables)
+      if(c.source().try_find(ctx) == from.outlets().front()
+         && c.sink().try_find(ctx) == to.inlets().front())
+        return true;
+    return false;
+  }
+
+  //! Every cable has both its ends, and both ends list it.
+  bool cablesAreSound() const
+  {
+    for(auto& c : model.cables)
+    {
+      auto src = c.source().try_find(ctx);
+      auto snk = c.sink().try_find(ctx);
+      if(!src || !snk)
+        return false;
+      for(const Process::Port* port : std::initializer_list<const Process::Port*>{src, snk})
+      {
+        bool listed = false;
+        for(auto& path : port->cables())
+          listed |= path.try_find(ctx) == &c;
+        if(!listed)
+          return false;
+      }
+    }
+    return true;
+  }
+
+  bool remove(const Selection& sel, score::RemovalLinks links)
+  {
+    for(auto& iface : ctx.app.interfaces<score::ObjectEditorList>())
+      if(iface.remove(sel, ctx, links))
+        return true;
+    return false;
+  }
+
+  std::unique_ptr<QMimeData> copy(IdentifiedObjectAbstract& obj)
+  {
+    ctx.selectionStack.pushNewSelection(Selection{&obj});
+    JSONReader r;
+    bool copied = false;
+    for(auto& iface : ctx.app.interfaces<score::ObjectEditorList>())
+      if((copied = iface.copy(r, ctx.selectionStack.currentSelection(), ctx)))
+        break;
+    REQUIRE(copied);
+    auto mime = std::make_unique<QMimeData>();
+    mime->setData("text/plain", QByteArray{r.buffer.GetString(), (int)r.buffer.GetSize()});
+    return mime;
+  }
+
+  //! Ctrl+V with the pointer away from every view.
+  bool paste(const QMimeData& mime)
+  {
+    auto fm = Process::ProcessFocusManager::get(ctx);
+    QObject* focused = fm ? fm->focusedPresenter() : nullptr;
+    for(auto& iface : ctx.app.interfaces<score::ObjectEditorList>())
+      if(iface.paste(QPoint{-100000, -100000}, focused, mime, ctx))
+        return true;
+    return false;
+  }
+
+  score::Command* presetCommand(const Process::ProcessModel& proc, Process::Preset p)
+  {
+    auto& factories = ctx.app.interfaces<Process::LoadPresetCommandFactoryList>();
+    auto cmd = factories.make(&Process::LoadPresetCommandFactory::make, proc, p, ctx);
+    REQUIRE(cmd);
+    return cmd;
+  }
+};
+
+Process::ControlInlet& level(Process::ProcessModel& p)
+{
+  for(auto in : p.inlets())
+    if(auto c = qobject_cast<Process::ControlInlet*>(in))
+      return *c;
+  FAIL("no control");
+  throw;
+}
+
+float levelOf(Process::ProcessModel& p)
+{
+  return ossia::convert<float>(level(p).value());
+}
+
+std::vector<QPointer<Process::ProcessModel>> childrenOf(Process::ProcessModel& host)
+{
+  std::vector<QPointer<Process::ProcessModel>> res;
+  for(auto& c : host.asHost()->childProcesses())
+    res.emplace_back(&c);
+  return res;
+}
+
+bool allAlive(const std::vector<QPointer<Process::ProcessModel>>& v)
+{
+  for(auto& p : v)
+    if(!p)
+      return false;
+  return true;
+}
+
+Process::ProcessModel& childWithId(Process::ProcessModel& host, int id)
+{
+  auto& children = host.asHost()->childProcesses();
+  auto it = children.find(Id<Process::ProcessModel>{id});
+  REQUIRE(it != children.end());
+  return *it;
+}
+}
+
+TEST_CASE(
+    "Removing a hosted process and one inside it removes both in one step",
+    "[integration][js][host]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto document = score::test::new_document(app);
+    Doc d{*document};
+    auto& host = d.js(passThrough);
+    auto& inner = d.child(host, passThrough);
+    auto& innermost = d.child(inner, passThrough);
+    auto& sibling = d.child(host, passThrough);
+    d.cable(innermost, sibling);
+    const auto cables = d.model.cables.size();
+    const auto steps = document->commandStack().undoable().size();
+
+    // The outer one first: removing it takes the inner one away.
+    REQUIRE(d.remove(Selection{&inner, &innermost}, score::RemovalLinks::Disconnect));
+    CHECK(host.asHost()->childProcesses().size() == 1);
+    CHECK(d.model.cables.size() == cables - 1);
+    CHECK(document->commandStack().undoable().size() == steps + 1);
+
+    document->commandStack().undo();
+    REQUIRE(host.asHost()->childProcesses().size() == 2);
+    CHECK(d.model.cables.size() == cables);
+    CHECK(d.cablesAreSound());
+    bool found = false;
+    for(auto& c : host.asHost()->childProcesses())
+      if(c.asHost() && c.asHost()->childProcesses().size() == 1)
+        found = true;
+    CHECK(found);
+  });
+}
+
+TEST_CASE(
+    "Delete keeps a hosted chain connected, Shift+Delete takes the cables along",
+    "[integration][js][host]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto document = score::test::new_document(app);
+    Doc d{*document};
+    for(const QString& kind : {jsUuid, nodalUuid})
+    {
+      auto hostp = score::test::add_process(
+          *document, kind, kind == jsUuid ? passThrough : QString{});
+      REQUIRE(hostp);
+      auto& host = *hostp;
+      auto& a = d.child(host, passThrough);
+      auto& b = d.child(host, passThrough);
+      auto& c = d.child(host, passThrough);
+      const auto bId = b.id().val();
+      d.cable(a, b);
+      d.cable(b, c);
+      const auto cables = d.model.cables.size();
+      auto& stack = document->commandStack();
+
+      auto steps = stack.undoable().size();
+      REQUIRE(d.remove(Selection{&b}, score::RemovalLinks::Reconnect));
+      CHECK(host.asHost()->childProcesses().size() == 2);
+      CHECK(d.linked(a, c));
+      CHECK(d.model.cables.size() == cables - 1);
+      CHECK(stack.undoable().size() == steps + 1);
+      stack.undo();
+      REQUIRE(host.asHost()->childProcesses().size() == 3);
+      CHECK(!d.linked(a, c));
+      CHECK(d.linked(a, childWithId(host, bId)));
+      CHECK(d.linked(childWithId(host, bId), c));
+      CHECK(d.model.cables.size() == cables);
+      CHECK(d.cablesAreSound());
+
+      steps = stack.undoable().size();
+      REQUIRE(d.remove(Selection{&childWithId(host, bId)}, score::RemovalLinks::Disconnect));
+      CHECK(host.asHost()->childProcesses().size() == 2);
+      CHECK(!d.linked(a, c));
+      CHECK(d.model.cables.size() == cables - 2);
+      CHECK(stack.undoable().size() == steps + 1);
+      stack.undo();
+      CHECK(d.model.cables.size() == cables);
+      CHECK(d.cablesAreSound());
+    }
+  });
+}
+
+TEST_CASE("A copied host is pasted next to itself, not in itself", "[integration][js][host][paste]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto document = score::test::new_document(app);
+    Doc d{*document};
+    for(const QString& kind : {jsUuid, nodalUuid})
+    {
+      auto hostp = score::test::add_process(
+          *document, kind, kind == jsUuid ? passThrough : QString{});
+      REQUIRE(hostp);
+      auto& host = *hostp;
+      auto& a = d.child(host, passThrough);
+
+      // Selected from outside: the copy is its sibling.
+      const auto processes = d.base.processes.size();
+      auto mime = d.copy(host);
+      REQUIRE(d.paste(*mime));
+      CHECK(d.base.processes.size() == processes + 1);
+      CHECK(host.asHost()->childProcesses().size() == 1);
+
+      // From one of its children: the copy of the child is hosted too.
+      mime = d.copy(a);
+      REQUIRE(d.paste(*mime));
+      CHECK(d.base.processes.size() == processes + 1);
+      CHECK(host.asHost()->childProcesses().size() == 2);
+    }
+  });
+}
+
+TEST_CASE(
+    "Editing the script of a host keeps the cables of what it hosts",
+    "[integration][js][host]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto document = score::test::new_document(app);
+    Doc d{*document};
+    auto& host = d.js(passThrough);
+    auto& outside = d.js(passThrough);
+    auto& a = d.child(host, passThrough);
+    auto& b = d.child(host, passThrough);
+    d.cable(a, b);       // between children
+    d.cable(b, outside); // from a child to the rest of the document
+    d.cable(b, host);    // from a child to the script
+    d.cable(outside, host);
+    const auto cables = d.model.cables.size();
+    REQUIRE(cables == 4);
+
+    auto check = [&] {
+      CHECK(d.model.cables.size() == cables);
+      CHECK(d.linked(a, b));
+      CHECK(d.linked(b, outside));
+      CHECK(d.linked(b, host));
+      CHECK(d.linked(outside, host));
+      CHECK(d.cablesAreSound());
+    };
+
+    auto& js = static_cast<JS::ProcessModel&>(host);
+    d.disp.submit(new JS::EditScript{js, JS::QmlSource{twoOutlets, {}}, d.ctx});
+    REQUIRE(host.outlets().size() == 2);
+    check();
+    document->commandStack().undo();
+    REQUIRE(host.outlets().size() == 1);
+    check();
+    document->commandStack().redo();
+    check();
+  });
+}
+
+TEST_CASE(
+    "A preset with the children a host has only sets values",
+    "[integration][js][host][preset]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto document = score::test::new_document(app);
+    Doc d{*document};
+    for(const QString& kind : {jsUuid, nodalUuid})
+    {
+      auto hostp = score::test::add_process(
+          *document, kind, kind == jsUuid ? passThrough : QString{});
+      REQUIRE(hostp);
+      auto& host = *hostp;
+      auto& outside = d.js(passThrough);
+      auto& a = d.child(host, withLevel);
+      auto& b = d.child(host, withLevel);
+      auto& c = d.child(host, withLevel);
+      // Something hosted two levels down as well
+      auto& deep = d.child(c, withLevel);
+      d.cable(a, b);
+      d.cable(b, c);
+      d.cable(c, outside);
+      const auto cables = d.model.cables.size();
+      const auto before = childrenOf(host);
+      QPointer<Process::ProcessModel> deepAlive = &deep;
+      auto& stack = document->commandStack();
+
+      const auto saved = std::as_const(host).savePreset();
+      level(a).setValue(0.9f);
+      level(deep).setValue(0.8f);
+      REQUIRE(levelOf(a) == 0.9f);
+
+      auto same = [&] {
+        CHECK(allAlive(before));
+        CHECK(deepAlive);
+        CHECK(childrenOf(host).size() == 3);
+        CHECK(d.model.cables.size() == cables);
+        CHECK(d.linked(a, b));
+        CHECK(d.linked(b, c));
+        CHECK(d.linked(c, outside));
+        CHECK(d.cablesAreSound());
+      };
+
+      // Only values: it can be auditioned, and nothing is rebuilt
+      CHECK(!host.presetChangesPorts(saved));
+      CHECK(Scenario::Command::hostPresetKeepsChildren(host, saved));
+      d.disp.submit(d.presetCommand(host, saved));
+      same();
+      REQUIRE(allAlive(before));
+      CHECK(levelOf(a) == 0.25f);
+      CHECK(levelOf(deep) == 0.25f);
+
+      stack.undo();
+      same();
+      REQUIRE(allAlive(before));
+      CHECK(levelOf(a) == 0.9f);
+      CHECK(levelOf(deep) == 0.8f);
+
+      stack.redo();
+      same();
+      REQUIRE(allAlive(before));
+      CHECK(levelOf(a) == 0.25f);
+    }
+  });
+}
+
+TEST_CASE(
+    "A preset with other children replaces them and undo gives them back with their cables",
+    "[integration][js][host][preset]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto document = score::test::new_document(app);
+    Doc d{*document};
+    for(const QString& kind : {jsUuid, nodalUuid})
+    {
+      auto make = [&] {
+        auto p = score::test::add_process(
+            *document, kind, kind == jsUuid ? passThrough : QString{});
+        REQUIRE(p);
+        return p;
+      };
+      // The one the preset is saved from: A -> B -> C, C to the script when
+      // there is one, and to the rest of the document.
+      auto& source = *make();
+      auto& outside = d.js(passThrough);
+      auto& a = d.child(source, withLevel);
+      auto& b = d.child(source, withLevel);
+      auto& c = d.child(source, withLevel);
+      d.cable(a, b);
+      d.cable(b, c);
+      d.cable(c, outside);
+      const bool script = kind == jsUuid;
+      if(script)
+        d.cable(c, source);
+      const std::size_t inner = script ? 3 : 2;
+      const auto saved = std::as_const(source).savePreset();
+
+      // Loaded on another instance, which has an id of its own
+      auto& target = *make();
+      REQUIRE(target.id() != source.id());
+      auto& stack = document->commandStack();
+      const auto cables = d.model.cables.size();
+
+      CHECK(target.presetChangesPorts(saved));
+      CHECK(!Scenario::Command::hostPresetKeepsChildren(target, saved));
+      d.disp.submit(d.presetCommand(target, saved));
+
+      auto loaded = [&] {
+        REQUIRE(target.asHost()->childProcesses().size() == 3);
+        auto& ta = childWithId(target, a.id().val());
+        auto& tb = childWithId(target, b.id().val());
+        auto& tc = childWithId(target, c.id().val());
+        CHECK(d.model.cables.size() == cables + inner);
+        CHECK(d.linked(ta, tb));
+        CHECK(d.linked(tb, tc));
+        if(script)
+          CHECK(d.linked(tc, target));
+        // The cable out of the saved host is not the preset's
+        CHECK(!d.linked(tc, outside));
+        // Those of the host it was saved from stay there
+        CHECK(d.linked(a, b));
+        CHECK(d.linked(b, c));
+        CHECK(d.linked(c, outside));
+        CHECK(d.cablesAreSound());
+      };
+      loaded();
+
+      stack.undo();
+      CHECK(target.asHost()->childProcesses().empty());
+      CHECK(d.model.cables.size() == cables);
+      CHECK(d.cablesAreSound());
+      stack.redo();
+      loaded();
+
+      // A preset with other children, on the host that has cables to the
+      // rest of the document
+      auto& other = *make();
+      auto& x = d.child(other, withLevel);
+      auto& y = d.child(other, withLevel);
+      auto& z = d.child(other, withLevel);
+      auto& w = d.child(other, withLevel);
+      d.cable(x, y);
+      d.cable(z, w);
+      d.cable(w, x);
+      const auto otherPreset = std::as_const(other).savePreset();
+      const auto total = d.model.cables.size();
+      const auto aId = a.id().val(), bId = b.id().val(), cId = c.id().val();
+
+      auto original = [&] {
+        REQUIRE(source.asHost()->childProcesses().size() == 3);
+        auto& sa = childWithId(source, aId);
+        auto& sb = childWithId(source, bId);
+        auto& sc = childWithId(source, cId);
+        CHECK(d.model.cables.size() == total);
+        CHECK(d.linked(sa, sb));
+        CHECK(d.linked(sb, sc));
+        CHECK(d.linked(sc, outside));
+        if(script)
+          CHECK(d.linked(sc, source));
+        CHECK(d.cablesAreSound());
+      };
+      auto replaced = [&] {
+        REQUIRE(source.asHost()->childProcesses().size() == 4);
+        // Three cables inside, each with its own ends; none to the outside
+        CHECK(d.model.cables.size() == total - inner - 1 + 3);
+        CHECK(d.linked(childWithId(source, x.id().val()), childWithId(source, y.id().val())));
+        CHECK(d.linked(childWithId(source, z.id().val()), childWithId(source, w.id().val())));
+        CHECK(d.linked(childWithId(source, w.id().val()), childWithId(source, x.id().val())));
+        CHECK(outside.inlets().front()->cables().empty());
+        CHECK(d.cablesAreSound());
+      };
+
+      CHECK(source.presetChangesPorts(otherPreset));
+      d.disp.submit(d.presetCommand(source, otherPreset));
+      replaced();
+      stack.undo();
+      original();
+      stack.redo();
+      replaced();
+      stack.undo();
+      original();
+    }
+  });
+}
+
+TEST_CASE(
+    "A preset without children leaves the children of a host alone",
+    "[integration][js][host][preset]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto document = score::test::new_document(app);
+    Doc d{*document};
+    auto& host = d.js(passThrough);
+    auto& outside = d.js(passThrough);
+    auto& a = d.child(host, withLevel);
+    auto& b = d.child(host, withLevel);
+    d.cable(a, b);
+    d.cable(b, outside);
+    d.cable(b, host);
+    const auto cables = d.model.cables.size();
+    const auto before = childrenOf(host);
+    auto& stack = document->commandStack();
+
+    auto same = [&] {
+      REQUIRE(allAlive(before));
+      CHECK(childrenOf(host).size() == 2);
+      CHECK(d.model.cables.size() == cables);
+      CHECK(d.linked(a, b));
+      CHECK(d.linked(b, outside));
+      CHECK(d.linked(b, host));
+      CHECK(d.cablesAreSound());
+    };
+
+    // Of the same script, then of another one: its ports change
+    for(const QString& script : {passThrough, twoOutlets})
+    {
+      auto& lone = d.js(script);
+      const auto preset = std::as_const(lone).savePreset();
+      REQUIRE(!preset.data.contains("Children"));
+
+      d.disp.submit(d.presetCommand(host, preset));
+      CHECK(host.outlets().size() == (script == twoOutlets ? 2u : 1u));
+      same();
+      stack.undo();
+      CHECK(host.outlets().size() == 1);
+      same();
+      stack.redo();
+      same();
+      stack.undo();
+      same();
+    }
+  });
+}
+
+namespace
+{
+std::vector<int> order(const Process::ProcessModel& host)
+{
+  std::vector<int> ids;
+  for(auto& c : host.asHost()->childProcesses())
+    ids.push_back(c.id().val());
+  return ids;
+}
+}
+
+TEST_CASE(
+    "Hosted processes keep their order through removal, undo and saving",
+    "[integration][js][host]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto document = score::test::new_document(app);
+    Doc d{*document};
+    for(const QString& kind : {jsUuid, nodalUuid})
+    {
+      auto hostp = score::test::add_process(
+          *document, kind, kind == jsUuid ? passThrough : QString{});
+      REQUIRE(hostp);
+      auto& host = *hostp;
+      std::vector<int> created;
+      for(int i = 0; i < 6; i++)
+        created.push_back(d.child(host, passThrough).id().val());
+      REQUIRE(order(host) == created);
+      auto& stack = document->commandStack();
+
+      // The first, one in the middle, then two at once
+      for(int index : {0, 3})
+      {
+        REQUIRE(d.remove(
+            Selection{&childWithId(host, created[index])}, score::RemovalLinks::Disconnect));
+        REQUIRE(order(host).size() == 5);
+        stack.undo();
+        CHECK(order(host) == created);
+      }
+      REQUIRE(d.remove(
+          Selection{&childWithId(host, created[1]), &childWithId(host, created[4])},
+          score::RemovalLinks::Disconnect));
+      REQUIRE(order(host).size() == 4);
+      stack.undo();
+      CHECK(order(host) == created);
+
+      // Moved out to the interval and back
+      auto out = new Scenario::Command::ReparentProcess{
+          childWithId(host, created[2]), d.base, std::nullopt};
+      d.disp.submit(out);
+      REQUIRE(order(host).size() == 5);
+      stack.undo();
+      CHECK(order(host) == created);
+    }
+
+    // Saved and loaded: the same order
+    std::vector<std::vector<int>> orders;
+    for(auto& p : d.base.processes)
+      if(p.asHost())
+        orders.push_back(order(p));
+    auto copy = score::test::reload_via_json(app, *document, QStringLiteral("host-order"));
+    REQUIRE(copy);
+    std::vector<std::vector<int>> loaded;
+    for(auto& p : score::test::base_interval(*copy).processes)
+      if(p.asHost())
+        loaded.push_back(order(p));
+    CHECK(loaded == orders);
+  });
+}
+
+TEST_CASE("Pasting nothing in a host is not an undo step", "[integration][js][host][paste]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto document = score::test::new_document(app);
+    Doc d{*document};
+    auto& host = d.js(passThrough);
+    auto& a = d.child(host, passThrough);
+    d.ctx.selectionStack.pushNewSelection(Selection{&a});
+    const auto steps = document->commandStack().undoable().size();
+
+    QMimeData mime;
+    mime.setData("text/plain", R"({"Processes":[],"Cables":[]})");
+    d.paste(mime);
+    CHECK(document->commandStack().undoable().size() == steps);
+    CHECK(host.asHost()->childProcesses().size() == 1);
+  });
+}
+
+TEST_CASE(
+    "A process moved onto a cable takes the box it leaves empty away",
+    "[integration][js][host]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto document = score::test::new_document(app);
+    Doc d{*document};
+    auto& x = d.js(passThrough);
+    auto& y = d.js(passThrough);
+    d.cable(x, y);
+
+    // A box of the scenario with one process
+    auto& scenario = score::test::base_scenario(*document);
+    auto create = new Scenario::Command::CreateInterval_State_Event_TimeSync{
+        scenario, scenario.states.begin()->id(), TimeVal::fromMsecs(10000), 0.1, false};
+    const auto boxId = create->createdInterval();
+    d.disp.submit(create);
+    auto& box = scenario.interval(boxId);
+    auto add = new Scenario::Command::AddOnlyProcessToInterval{
+        box, UuidKey<Process::ProcessModel>::fromString(jsUuid), passThrough, QPointF{}};
+    const auto procId = add->processId();
+    d.disp.submit(add);
+    auto& proc = box.processes.at(procId);
+
+    const auto boxes = scenario.intervals.size();
+    const auto steps = document->commandStack().undoable().size();
+    auto pres
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            *document);
+    REQUIRE(pres);
+    Scenario::moveProcessInCable(pres->context(), d.model, proc, *d.model.cables.begin());
+
+    CHECK(scenario.intervals.size() == boxes - 1);
+    CHECK(document->commandStack().undoable().size() == steps + 1);
+    Process::ProcessModel* moved{};
+    for(auto& p : d.base.processes)
+      if(&p != &x && &p != &y && p.concreteKey() == x.concreteKey())
+        moved = &p;
+    REQUIRE(moved);
+    CHECK(d.linked(x, *moved));
+    CHECK(d.linked(*moved, y));
+
+    document->commandStack().undo();
+    CHECK(scenario.intervals.size() == boxes);
+    CHECK(d.linked(x, y));
+    CHECK(d.cablesAreSound());
+  });
+}

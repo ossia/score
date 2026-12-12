@@ -15,6 +15,7 @@
 #include <Scenario/Document/State/StateModel.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncExecution.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
+#include <Scenario/Execution/ProcessHostExecution.hpp>
 #include <Scenario/Execution/score2OSSIA.hpp>
 #include <Scenario/ExecutionChecker/CSPCoherencyCheckerInterface.hpp>
 #include <Scenario/ExecutionChecker/CSPCoherencyCheckerList.hpp>
@@ -25,6 +26,7 @@
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentInterface.hpp>
+#include <score/model/ComponentUtils.hpp>
 #include <score/model/EntityMap.hpp>
 #include <score/model/IdentifiedObjectMap.hpp>
 #include <score/model/Identifier.hpp>
@@ -100,11 +102,13 @@ void ScenarioComponentBase::playIntervalFrom(
   if(!proc || !ossia_c)
     return;
 
-  in_exec([proc, ossia_c, time = m_ctx.time(t)] {
+  in_exec([proc, ossia_c, time = m_ctx.time(t), host = hostChildren()] {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    if(host)
+      host->start();
     if(ossia_c->running())
       ossia_c->transport(time);
-    else if(proc->running())
+    else if(host || proc->running())
       proc->request_start_interval(*ossia_c, 0., time);
   });
 }
@@ -123,9 +127,12 @@ void ScenarioComponentBase::playInterval(
 
     const ossia::musical_sync quantRate = Scenario::launchQuantization(itv);
 
-    in_exec([proc, ossia_c, rate = quantRate, from = m_ctx.time(from)] {
+    in_exec([proc, ossia_c, rate = quantRate, from = m_ctx.time(from),
+             host = hostChildren()] {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-      if(!proc->running())
+      if(host)
+        host->start();
+      else if(!proc->running())
         return;
       proc->request_start_interval(*ossia_c, rate, from);
     });
@@ -172,11 +179,13 @@ void ScenarioComponentBase::launchInterval(
                                          : Scenario::launchQuantization(itv);
   in_exec([proc, itv = comp->second->OSSIAInterval(), legato, q,
            at = opt.at ? std::optional{m_ctx.time(*opt.at)} : std::nullopt,
-           from = m_ctx.time(opt.from), fade = m_ctx.time(opt.fade)] {
+           from = m_ctx.time(opt.from), host = hostChildren(), fade = m_ctx.time(opt.fade)] {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-    // Asked of a scenario that does not play: it would wait there and start
-    // with the scenario, whenever that is.
-    if(!proc->running())
+    // Asked of a scenario that does not play, and that this does not start:
+    // it would wait there and start with the scenario, whenever that is.
+    if(host)
+      host->start();
+    else if(!proc->running())
       return;
     if(at)
       proc->request_start_interval_at(*itv, *at, from, legato.get());
@@ -816,6 +825,16 @@ void ScenarioComponentBase::intervalEvent(
     }
     return;
   }
+}
+
+bool ScenarioComponentBase::hosted() const
+{
+  return hostChildren() != nullptr;
+}
+
+std::shared_ptr<const HostChain> ScenarioComponentBase::hostChildren() const
+{
+  return hostChain(process());
 }
 
 void ScenarioComponentBase::eventCallback(

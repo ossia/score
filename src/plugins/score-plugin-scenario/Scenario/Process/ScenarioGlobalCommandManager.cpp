@@ -2,6 +2,9 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "ScenarioGlobalCommandManager.hpp"
 
+#include <Process/ProcessHost.hpp>
+
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Commands/ClearSelection.hpp>
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Commands/Scenario/Deletions/ClearInterval.hpp>
@@ -137,12 +140,21 @@ void removeSelection(
 
       if(remove_it)
       {
-        // TODO the qobject_cast is needed because some processes have
-        // non-interval parents (e.g in Nodal) How do we fix this generically ?
         if(auto itv = qobject_cast<IntervalModel*>(proc->parent()))
         {
           cleaner.submit(
               new Scenario::Command::RemoveProcessFromInterval(*itv, proc->id()));
+        }
+        else if(auto host = qobject_cast<Process::ProcessModel*>(proc->parent());
+                host && host->asHost())
+        {
+          // Not when something holding it goes away too.
+          bool ancestorRemoved = false;
+          const auto& all = ctx.selectionStack.currentSelection();
+          for(QObject* o = host; o && !ancestorRemoved; o = o->parent())
+            ancestorRemoved = ossia::any_of(all, [o](const auto& e) { return e.data() == o; });
+          if(!ancestorRemoved)
+            cleaner.submit(new Scenario::Command::RemoveChildProcess{*host, *proc});
         }
       }
     }

@@ -1,5 +1,7 @@
 #include "ScriptableProcessComponent.hpp"
 
+#include <Process/ProcessHost.hpp>
+
 #include <LocalTree/ScriptableReference.hpp>
 
 #include <Process/Commands/EditPort.hpp>
@@ -865,12 +867,14 @@ ScriptableProcessBase* makeScriptableProcess(
   for(auto& factory : factories)
     if(factory.matches(proc))
       return factory.make(roots, proc, ctx, parent);
+  if(auto host = proc.asHost())
+    return new ScriptableProcessGroup{roots, proc, host->childProcesses(), ctx, parent};
   return new ScriptableProcessComponent{roots, proc, ctx, parent};
 }
 
 ScriptableProcessGroup::ScriptableProcessGroup(
     ScriptableRoots roots, Process::ProcessModel& proc,
-    score::EntityMap<Process::ProcessModel>& children, const score::DocumentContext& ctx,
+    score::EntityMap<Process::ProcessModel, true>& children, const score::DocumentContext& ctx,
     QObject* parent)
     : ScriptableProcessBase{roots, proc, ctx, parent}
 {

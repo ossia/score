@@ -10,6 +10,7 @@
 #include <Process/Process.hpp>
 #include <Process/ProcessFactory.hpp>
 #include <Process/ProcessList.hpp>
+#include <Process/ProcessMimeSerialization.hpp>
 #include <Process/Style/Pixmaps.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
@@ -22,6 +23,8 @@
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/command/Dispatchers/RuntimeDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/document/DocumentInterface.hpp>
+#include <score/model/path/PathSerialization.hpp>
 #include <score/graphics/GraphicWidgets.hpp>
 #include <score/graphics/GraphicsLayout.hpp>
 #include <score/graphics/TextItem.hpp>
@@ -37,6 +40,8 @@
 #include <ossia-qt/invoke.hpp>
 
 #include <QCursor>
+#include <QDrag>
+#include <QMimeData>
 #include <QGraphicsScene>
 #include <Process/Dataflow/NodeItemGeometry.hpp>
 
@@ -1174,6 +1179,8 @@ QSizeF origNodeSize{};
 bool nodeDidMove{};
 bool nodeSelectOnRelease{};
 bool nodeSelectCumulation{};
+//! Where the node was held, from its corner, when its drag out started.
+QPointF nodeDragOutGrab{};
 }
 
 void NodeItem::mousePressEvent(QGraphicsSceneMouseEvent* event)
@@ -1328,8 +1335,25 @@ void NodeItem::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
         // mouse.
         if(!ossia::contains(procs, &m_model))
           procs.push_back(&m_model);
+        const bool alone = procs.size() == 1;
         m_dispatcher.submit<Process::MoveNodes>(std::move(procs), p - origp);
         updateDropCableHighlight();
+
+        // Past the edge of the view it is in (a host's layer clips its
+        // nodes; else the whole widget), the move of a single node becomes a
+        // drag and drop: it can go into another host, an interval or a
+        // scenario. A selection of several moves within its view.
+        if(!alone)
+          break;
+        if(auto w = event->widget(); w && isPastItsView(*event))
+        {
+          event->accept();
+          nodeDragOutGrab = mapFromScene(event->scenePos()) - boundingRect().topLeft();
+          // The drop can move the process, and this node goes with it: nothing
+          // of it is used after this.
+          startDragOut(w);
+          return;
+        }
         break;
       }
       default:
@@ -1339,13 +1363,74 @@ void NodeItem::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
   event->accept();
 }
 
+bool NodeItem::isPastItsView(const QGraphicsSceneMouseEvent& event) const
+{
+  const QGraphicsItem* frame = parentItem();
+  while(frame && !(frame->flags() & ItemClipsChildrenToShape))
+    frame = frame->parentItem();
+  if(frame)
+    return !frame->sceneBoundingRect().contains(event.scenePos());
+  auto w = event.widget();
+  return w && !w->rect().contains(w->mapFromGlobal(event.screenPos()));
+}
+
+void NodeItem::startDragOut(QWidget* source)
+{
+  clearDropCableHighlight();
+  m_dispatcher.rollback();
+  nodeItemInteraction = Interaction::None;
+  nodeDidMove = false;
+
+  // As a slot header's drag: the process, its cables, where it is.
+  JSONReader r;
+  r.stream.StartObject();
+  Process::copyProcess(r, m_model);
+  r.obj["Path"] = score::IDocument::path(m_model);
+  // The length of the box it gets when dropped in a scenario.
+  const auto dur = m_model.duration();
+  r.obj["Duration"] = dur > TimeVal::zero() ? dur.msec() : 5000.;
+  r.obj["View"] = QStringLiteral("Nodal");
+  // Where it is held from its corner, for a node view to put it under the
+  // cursor as it was.
+  r.obj["GrabX"] = nodeDragOutGrab.x();
+  r.obj["GrabY"] = nodeDragOutGrab.y();
+  r.stream.EndObject();
+
+  auto mime = new QMimeData;
+  mime->setData(score::mime::layerdata(), r.toByteArray());
+  // The node goes away if the drop moves its process: nothing here is used
+  // once the drag is over.
+  auto drag = new QDrag{source};
+  drag->setMimeData(mime);
+  if(auto sc = scene())
+  {
+    const QRectF r = sceneBoundingRect();
+    const qreal dpr = source->devicePixelRatioF();
+    QPixmap pix{(r.size() * dpr).toSize()};
+    pix.setDevicePixelRatio(dpr);
+    pix.fill(Qt::transparent);
+    {
+      QPainter painter{&pix};
+      painter.setOpacity(0.7);
+      sc->render(&painter, QRectF{QPointF{}, r.size()}, r);
+    }
+    drag->setPixmap(pix);
+    drag->setHotSpot(nodeDragOutGrab.toPoint());
+  }
+  drag->exec();
+  drag->deleteLater();
+}
 
 void NodeItem::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
 {
   if(nodeItemInteraction == Interaction::None)
     return QGraphicsItem::mouseReleaseEvent(event);
 
-  mouseMoveEvent(event);
+  // The last move, unless the button comes up past the edge of the view: a
+  // drag out only starts while it is held, and the node stays where it was
+  // last seen.
+  if(!(nodeItemInteraction == Interaction::Move && isPastItsView(*event)))
+    mouseMoveEvent(event);
 
   clearDropCableHighlight();
 

@@ -1,6 +1,7 @@
 #include "ObjectListModel.hpp"
 
 #include <Process/Process.hpp>
+#include <Process/ProcessHost.hpp>
 
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
@@ -225,6 +226,8 @@ std::vector<QObject*> ObjectListModel::compute() const
   {
     if(auto itv = qobject_cast<Scenario::IntervalModel*>(obj))
       collect(itv->processes);
+    else if(auto host = Process::asHost(obj))
+      collect(host->childProcesses());
   }
 
   if(!m_tag.isEmpty())

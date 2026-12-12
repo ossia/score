@@ -96,7 +96,9 @@ bool DropLayerInScenario::drop(
   if(dropStartsOnPlay())
     addStartOnPlayTrigger(m, Scenario::startTimeSync(interval, scenar));
 
-  DropLayerInInterval::perform(interval, pres.context().context, m, json);
+  // Nothing went in the box: the macro takes it back.
+  if(!DropLayerInInterval::perform(interval, pres.context().context, m, json))
+    return false;
 
   m.submit(new Scenario::Command::ChangeElementName{interval, filename});
   m.commit();

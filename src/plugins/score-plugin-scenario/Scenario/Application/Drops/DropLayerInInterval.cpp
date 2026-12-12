@@ -3,11 +3,13 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/InsertContentInInterval.hpp>
+#include <Scenario/Commands/ProcessHost/ChildProcessCommands.hpp>
 #include <Scenario/Commands/Scenario/PasteAnchors.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioEditor.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
+#include <Process/ProcessHost.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
@@ -69,41 +71,83 @@ draggedProcesses(const rapidjson::Value& json, const score::DocumentContext& ctx
 }
 
 
-void DropLayerInInterval::perform(
+static bool sameDocument(const rapidjson::Value& json, const score::DocumentContext& ctx)
+{
+  if(!json.HasMember("PID") || !json.HasMember("Document"))
+    return false;
+  bool same_doc = (ossia::get_pid() == json["PID"].GetInt());
+  // Document identifiers repeat across open documents
+  if(json.HasMember("OriginDocument"))
+    same_doc &= copiedFromHere(json, ctx);
+  else
+    same_doc &= (ctx.document.id().val() == json["Document"].GetInt());
+  return same_doc;
+}
+
+void removeEmptiedBox(Scenario::Command::Macro& m, const IntervalModel& itv)
+{
+  if(!itv.processes.empty())
+    return;
+  if(auto sm = dynamic_cast<Scenario::ProcessModel*>(itv.parent()))
+  {
+    auto& es = Scenario::endState(itv, *sm);
+    if(es.empty() && !es.nextInterval())
+      m.removeElements(*sm, Selection{const_cast<IntervalModel*>(&itv), &es});
+  }
+}
+
+const Process::ProcessModel*
+draggedFromHere(const rapidjson::Value& json, const score::DocumentContext& ctx)
+{
+  if(!json.IsObject() || json.HasMember("Copy") || !json.HasMember("Path")
+     || !sameDocument(json, ctx))
+    return nullptr;
+  auto path = JsonValue{json["Path"]}.to<Path<Process::ProcessModel>>();
+  return path.try_find(ctx);
+}
+
+bool DropLayerInInterval::perform(
     const IntervalModel& interval, const score::DocumentContext& ctx,
     Scenario::Command::Macro& m, const rapidjson::Document& json)
 {
-  const auto pid = ossia::get_pid();
   bool same_doc = false;
 
   if(!json.HasMember("Path") || !json.HasMember("Cables"))
   {
     // TODO this is the "move the nodal slot" case
-    return;
+    return false;
   }
-  if(json.HasMember("PID") && json.HasMember("Document"))
-  {
-    same_doc = (pid == json["PID"].GetInt());
-    // Document identifiers repeat across open documents
-    if(json.HasMember("OriginDocument"))
-      same_doc &= copiedFromHere(json, ctx);
-    else
-      same_doc &= (ctx.document.id().val() == json["Document"].GetInt());
-  }
+  same_doc = sameDocument(json, ctx);
 
   if(same_doc)
   {
+    bool moved = false;
     auto old_p = JsonValue{json["Path"]}.to<Path<Process::ProcessModel>>();
     if(auto obj = old_p.try_find(ctx))
     {
+      // Out of a host: it keeps its cables, there is nothing to reload.
+      if(Process::asHost(obj->parent()))
+      {
+        if(Command::ReparentProcess::canMove(*obj, interval))
+        {
+          m.submit(new Command::ReparentProcess{*obj, interval, std::nullopt});
+          m.showRack(interval);
+          return true;
+        }
+        return false;
+      }
       if(auto itv = qobject_cast<IntervalModel*>(obj->parent()))
       {
         const int slot_index
             = json.HasMember("SlotIndex") ? json["SlotIndex"].GetInt() : -1;
         if(slot_index == -1)
         {
+          // A node dragged out of its view and back into its own interval.
+          if(itv == &interval)
+            return false;
           // Case of a nodal process, which wasn't in a slot.
           m.moveProcess(*itv, interval, obj->id());
+          removeEmptiedBox(m, *itv);
         }
         else
         {
@@ -123,24 +167,19 @@ void DropLayerInInterval::perform(
             m.moveProcess(*itv, interval, obj->id());
           }
 
-          if(itv->processes.empty())
-          {
-            if(auto sm = dynamic_cast<Scenario::ProcessModel*>(itv->parent()))
-            {
-              auto& es = Scenario::endState(*itv, *sm);
-              if(es.empty() && !es.nextInterval())
-              {
-                m.removeElements(*sm, Selection{itv, &es});
-              }
-            }
-          }
+          removeEmptiedBox(m, *itv);
         }
+        // A move keeps the cables: there is nothing to reload.
+        m.showRack(interval);
+        moved = true;
       }
     }
+    return moved;
   }
   else
   {
     // Just create a new process
+    bool created = false;
     if(auto proc = json.FindMember(score::StringConstant().Process);
        proc != json.MemberEnd())
     {
@@ -169,15 +208,15 @@ void DropLayerInInterval::perform(
 
           std::vector<std::pair<int32_t, int32_t>> ids;
           auto pasted = loadCopiedProcesses(m, interval, copy, ids, ctx);
-          if(!pasted.empty())
-            m.submit(new Command::FollowPasted{std::move(pasted)});
+          if(pasted.empty())
+            return false;
+          m.submit(new Command::FollowPasted{std::move(pasted)});
+          created = true;
         }
       }
     }
-    else
-    {
-      return;
-    }
+    if(!created)
+      return false;
   }
 
   // Reload cables
@@ -203,6 +242,7 @@ void DropLayerInInterval::perform(
 
   // Finally we show the newly created rack
   m.showRack(interval);
+  return true;
 }
 
 bool DropLayerInInterval::drop(
@@ -221,8 +261,8 @@ bool DropLayerInInterval::drop(
     }
 
     Scenario::Command::Macro m{new Scenario::Command::DropProcessInIntervalMacro, ctx};
-    perform(interval, ctx, m, json);
-    m.commit();
+    if(perform(interval, ctx, m, json))
+      m.commit();
     return true;
   }
   else if(mime.hasUrls())
@@ -234,8 +274,7 @@ bool DropLayerInInterval::drop(
       auto path = u.toLocalFile();
       if(QFile f{path}; QFileInfo{f}.suffix() == "layer" && f.open(QIODevice::ReadOnly))
       {
-        ok = true;
-        perform(interval, ctx, m, readJson(f.readAll()));
+        ok |= perform(interval, ctx, m, readJson(f.readAll()));
       }
     }
 

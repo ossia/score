@@ -47,6 +47,7 @@ set(PROCESS_HDRS
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/ProcessFactory.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/GenericProcessFactory.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Process.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Process/ProcessHost.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/ProcessFlags.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/ProcessComponent.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/ProcessMetadata.hpp"

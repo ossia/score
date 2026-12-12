@@ -165,7 +165,9 @@ public:
   void setUnit(QString addr, QString unit);
   W_SLOT(setUnit)
 
-  //! Creates a process in an interval or a state.
+  //! Creates a process in an interval, a state, or a process hosting
+  //! processes (Nodal, a Javascript process): `createProcess(root.process,
+  //! "Scenario", "")` gives a script its own Scenario.
   QObject* createProcess(QObject* parent, QString name, QString data);
   W_SLOT(createProcess)
 

@@ -2,6 +2,8 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "Process.hpp"
 
+#include <Process/ProcessHost.hpp>
+
 #include <Process/Dataflow/PortVisibility.hpp>
 
 #include <Process/Dataflow/Port.hpp>
@@ -199,12 +201,21 @@ ProcessStateDataInterface* ProcessModel::endStateData() const noexcept
 
 Selection ProcessModel::selectableChildren() const noexcept
 {
-  return {};
+  Selection s;
+  if(auto host = asHost())
+    for(auto& child : host->childProcesses())
+      s.append(child);
+  return s;
 }
 
 Selection ProcessModel::selectedChildren() const noexcept
 {
-  return {};
+  Selection s;
+  if(auto host = asHost())
+    for(auto& child : host->childProcesses())
+      if(child.selection.get())
+        s.append(child);
+  return s;
 }
 
 void ProcessModel::setSelection(const Selection& s) const noexcept
@@ -480,5 +491,23 @@ QString processLocalTreeAddress(const ProcessModel& proc)
         lt->node().get_device().get_name() + ":" + lt->node().osc_address());
   }
   return {};
+}
+}
+
+#include <Process/ProcessHost.hpp>
+namespace Process
+{
+ProcessHost::~ProcessHost() = default;
+
+ProcessHost* asHost(QObject* obj) noexcept
+{
+  if(auto p = qobject_cast<ProcessModel*>(obj))
+    return p->asHost();
+  return nullptr;
+}
+
+const ProcessHost* asHost(const QObject* obj) noexcept
+{
+  return asHost(const_cast<QObject*>(obj));
 }
 }

@@ -193,7 +193,7 @@ namespace
 //! A play waiting for its scenario to execute.
 struct WaitingPlay
 {
-  QMetaObject::Connection scenarioStarted;
+  QMetaObject::Connection scenarioStarted, documentStarted;
 };
 //! At most one per interval.
 QHash<const Scenario::IntervalModel*, std::shared_ptr<WaitingPlay>>& waitingPlays()
@@ -210,6 +210,7 @@ bool forgetPlay(const Scenario::IntervalModel* itv, const std::shared_ptr<Waitin
   if(it == w.end() || (play && it.value() != play))
     return false;
   QObject::disconnect(it.value()->scenarioStarted);
+  QObject::disconnect(it.value()->documentStarted);
   w.erase(it);
   return true;
 }
@@ -222,11 +223,13 @@ Execution::ScenarioComponentBase* executionOf(const Scenario::IntervalModel& itv
 }
 
 //! Plays (or stops) an interval as its header buttons do. A play while the
-//! document is stopped starts the document, then launches the interval once
-//! its scenario executes, if it does within a few seconds. A stop meanwhile
-//! drops it. The root interval plays and stops as the document.
+//! document is stopped starts the document, then launches the interval: at
+//! once in a scenario held by a process, which the launch starts; otherwise
+//! once its scenario executes, if it does within a few seconds. A stop
+//! meanwhile drops it. The root interval plays and stops as the document.
 void launchInterval(
-    Scenario::IntervalModel* itv, bool play, const std::function<bool()>& playing)
+    Scenario::IntervalModel* itv, bool play, const std::function<bool()>& playing,
+    ScriptableTreeBase* tree)
 {
   if(!itv)
     return;
@@ -274,20 +277,23 @@ void launchInterval(
   auto waiting = std::make_shared<WaitingPlay>();
   waitingPlays().insert(itv, waiting);
   // After the components of the scenario are all set up.
-  auto launch = [itv = QPointer{itv}, w = std::weak_ptr{waiting}] {
-    QTimer::singleShot(0, [itv, w] {
+  auto launch = [itv = QPointer{itv}, w = std::weak_ptr{waiting}](bool hostedOnly) {
+    QTimer::singleShot(0, [itv, w, hostedOnly] {
       auto waiting = w.lock();
       if(!itv || !waiting)
         return;
       auto comp = executionOf(*itv);
-      if(!comp)
+      if(!comp || (hostedOnly && !comp->hosted()))
         return;
       if(forgetPlay(itv.data(), waiting))
         comp->launchInterval(*itv, {});
     });
   };
-  waiting->scenarioStarted
-      = QObject::connect(sc, &Process::ProcessModel::startExecution, itv, launch);
+  waiting->scenarioStarted = QObject::connect(
+      sc, &Process::ProcessModel::startExecution, itv, [launch] { launch(false); });
+  if(tree)
+    waiting->documentStarted = QObject::connect(
+        tree, &ScriptableTreeBase::executionStarted, itv, [launch] { launch(true); });
   // The play started elsewhere, or the box is not reached soon: no launch
   // much later, in a play that did not ask for it.
   QTimer::singleShot(5000, itv, [itv, w = std::weak_ptr{waiting}] {
@@ -329,10 +335,11 @@ void ScriptableInterval::refresh()
       auto b = std::make_unique<ParameterBinding>(*param);
       b->callback = param->add_callback(
           [itv = QPointer{&interval()}, alive = b->alive, play,
-           playing = m_roots.playing](const ossia::value&) {
-        ossia::qt::run_async(qApp, [itv, alive, play, playing] {
+           playing = m_roots.playing,
+           tree = QPointer{m_roots.tree}](const ossia::value&) {
+        ossia::qt::run_async(qApp, [itv, alive, play, playing, tree] {
           if(*alive && itv)
-            launchInterval(itv.data(), play, playing);
+            launchInterval(itv.data(), play, playing, tree.data());
         });
       });
       m_bindings.push_back(std::move(b));

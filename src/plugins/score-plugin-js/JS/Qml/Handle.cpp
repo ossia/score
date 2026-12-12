@@ -5,6 +5,7 @@
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Process.hpp>
+#include <Process/ProcessHost.hpp>
 #include <Process/ProcessList.hpp>
 
 #include <Scenario/Document/CommentBlock/CommentBlockModel.hpp>
@@ -599,6 +600,11 @@ QVariantList Handle::processes() const
   else if(auto st = qobject_cast<Scenario::StateModel*>(obj))
   {
     for(auto& p : st->stateProcesses)
+      res.push_back(QVariant::fromValue(handleOf(&p)));
+  }
+  else if(auto host = Process::asHost(obj))
+  {
+    for(auto& p : host->childProcesses())
       res.push_back(QVariant::fromValue(handleOf(&p)));
   }
   return res;
