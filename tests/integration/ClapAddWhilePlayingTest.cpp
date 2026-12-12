@@ -19,6 +19,8 @@ namespace
 const auto clap_key
     = UuidKey<Process::ProcessModel>::fromString(QStringLiteral("10e8d26d-1d82-4bfc-a9fb-d85ffdf04e5f"));
 
+// Has to be clap_mono_gain_errors of clap-mono-gain/MonoGain.cpp, field for
+// field: the plug-in returns it by value through a cast function pointer.
 struct errors
 {
   int wrong_thread;
@@ -34,6 +36,8 @@ struct errors
   int active;
   int initialised;
   double last_rate;
+  int wrong_instance;
+  int callbacks_done;
 };
 
 //! What clap-mono-gain counted since the last call
