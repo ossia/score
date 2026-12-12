@@ -12,9 +12,9 @@ $SUDO apt-get install -y --no-install-recommends \
   libicu74 libdouble-conversion3 libb2-1 libglib2.0-0 \
   libpcre2-16-0 libpcre2-8-0 zlib1g libfontconfig1 libgl1 libegl1
 
-# The wasm SDK built by ossia/sdk CI (Qt 6.12, emsdk 5.0.5, ffmpeg 8.1).
+# The wasm SDK built by ossia/sdk CI (Qt 6.12, emsdk 5.0.5, ffmpeg 9.1).
 export SDK_ARCHIVE=sdk-wasm.tar.xz
-wget -nv https://github.com/ossia/sdk/releases/download/sdk44/$SDK_ARCHIVE -O $SDK_ARCHIVE
+wget -nv https://github.com/ossia/sdk/releases/download/sdk46/$SDK_ARCHIVE -O $SDK_ARCHIVE
 
 $SUDO mkdir -p /opt/ossia-sdk-wasm
 $SUDO chown -R "$(whoami)" /opt/ossia-sdk-wasm
