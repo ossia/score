@@ -258,6 +258,7 @@ void GeometryViewerNode::updateCamera()
   // The ground of the world, which the axes lie on: under what is looked at,
   // wherever the geometry is above or below it
   g.origin = {target[0], 0.f, target[2]};
+  g.fade = bool(m_host);
   if(m_host)
   {
     g.spacing = m_host->cell;

@@ -7,6 +7,7 @@
 #include <Gfx/GfxExecNode.hpp>
 
 #include <score/document/DocumentContext.hpp>
+#include <score/tools/FilePath.hpp>
 
 #include <Threedim/SceneEditor/AssetCache.hpp>
 #include <Threedim/SceneEditor/Node.hpp>
@@ -40,6 +41,9 @@ ProcessExecutorComponent::ProcessExecutorComponent(
     : ProcessComponent_T{element, ctx, "sceneEditorComponent", parent}
     , m_mailbox{std::make_shared<SceneMailbox>()}
 {
+  m_builder.locate = [&doc = ctx.doc](const QString& stored) {
+    return score::locateFilePath(stored, doc);
+  };
   // The scene as it is now, then every edit while the score plays.
   publish(element);
   connect(&element, &Model::sceneChanged, this, [this, &element] { publish(element); });

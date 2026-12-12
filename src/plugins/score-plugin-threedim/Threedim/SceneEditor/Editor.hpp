@@ -8,11 +8,16 @@
 #include <map>
 #include <memory>
 
+#include <QKeySequence>
 #include <QWidget>
+
+#include <functional>
+#include <vector>
 
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
+class QKeyEvent;
 class QLineEdit;
 class QPushButton;
 class QStackedWidget;
@@ -63,15 +68,23 @@ private:
   void showMenu(QPoint globalPos);
   //! Gives the shaded view the scene as it is now.
   void publish();
-  //! Rests the files just added on the point they were dropped at, once
-  //! they are loaded and their size is known.
-  bool placeLoaded(SceneData& scene);
+  //! The file a path stored in an Asset node names: paths are kept relative
+  //! to the document when the file is in its folder.
+  QString assetFile(const QString& stored) const;
+  //! Makes the nodes of the files that were added and are loaded by now,
+  //! each resting on its point; true when it made some.
+  bool placeLoaded();
   bool eventFilter(QObject* watched, QEvent* event) override;
+  bool event(QEvent* event) override;
+  //! What a key of the whole editor does, or null when it is not one.
+  const std::function<void()>* keyAction(const QKeyEvent& event) const;
   QWidget* makeProperties();
   QPushButton* colorButton(std::function<QVector3D(const SceneNode&)> get,
                            std::function<void(SceneNode&, QVector3D)> set);
 
   Model& m_model;
+  //! The keys of the whole editor.
+  std::vector<std::pair<QKeySequence, std::function<void()>>> m_keys;
   OngoingCommandDispatcher m_dispatcher;
   bool m_pending{false};
   //! Set while the widgets are being filled from the model: their change
@@ -84,8 +97,15 @@ private:
   //! renderer.
   std::unique_ptr<SceneView> m_sceneView;
   SceneBuilder m_builder;
-  //! Asset nodes waiting for their file to load, and where they were dropped.
-  std::map<int32_t, QVector3D> m_placing;
+  //! Files added to the scene and still loading, and where each goes. Their
+  //! nodes are made once the files of one drop are all loaded and their size
+  //! is known: adding them is then one edit, and one undo step.
+  struct AddedFile
+  {
+    QString path;
+    QVector3D at;
+  };
+  std::vector<std::vector<AddedFile>> m_adding;
   QComboBox* m_shading{};
   QCheckBox* m_scaleLink{};
   QTreeWidget* m_tree{};
@@ -118,6 +138,12 @@ private:
   QDoubleSpinBox* m_innerCone{};
   QDoubleSpinBox* m_outerCone{};
   QCheckBox* m_castShadow{};
+  QComboBox* m_lightDecay{};
+  QDoubleSpinBox* m_lightWidth{};
+  QDoubleSpinBox* m_lightHeight{};
+  QDoubleSpinBox* m_lightRadius{};
+  QDoubleSpinBox* m_shadowBias{};
+  QDoubleSpinBox* m_shadowNormalBias{};
   // Camera
   QDoubleSpinBox* m_fov{};
   QDoubleSpinBox* m_near{};

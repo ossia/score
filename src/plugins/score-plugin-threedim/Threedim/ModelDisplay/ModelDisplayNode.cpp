@@ -1379,8 +1379,10 @@ public:
   //! The background quad, then the lines
   static constexpr int guide_background_vertices = 4;
   static constexpr int guide_grid_cells = 10;
+  //! With Guides::fade: more cells, each line in two halves that fade out
+  static constexpr int guide_fade_cells = 40;
   static constexpr int guide_max_vertices
-      = guide_background_vertices + 2 * 2 * (2 * guide_grid_cells + 1) + 2 * 6;
+      = guide_background_vertices + 2 * 2 * 2 * (2 * guide_fade_cells + 1) + 2 * 6;
   static constexpr int guide_vertex_floats = score::gfx::model_guide_vertex_floats;
   int m_guideLineVertices{};
   std::optional<ModelDisplayNode::Guides> m_guidesUploaded;
@@ -1423,19 +1425,40 @@ public:
     vertex(1, -1, 0, g.bottom);
 
     const float s = g.spacing > 0.f ? g.spacing : 1.f;
-    constexpr int n = guide_grid_cells;
+    const int n = g.fade ? guide_fade_cells : guide_grid_cells;
     if(g.plane)
     {
       // Snapped to the cells, so that the grid stays put when the origin moves
       const float ox = std::round(g.origin[0] / s) * s, oz = std::round(g.origin[2] / s) * s;
       const float y = g.origin[1];
+      // Which lines are the stronger ones is a matter of where they are in
+      // the world, not in the patch: they stay put too
+      const long long cx = std::llround(double(ox) / s), cz = std::llround(double(oz) / s);
       for(int i = -n; i <= n; i++)
       {
-        const std::array<float, 4> c{0.6f, 0.6f, 0.6f, i % 5 == 0 ? 0.45f : 0.2f};
-        vertex(ox + i * s, y, oz - n * s, c);
-        vertex(ox + i * s, y, oz + n * s, c);
-        vertex(ox - n * s, y, oz + i * s, c);
-        vertex(ox + n * s, y, oz + i * s, c);
+        const float ax = (cx + i) % 5 == 0 ? 0.45f : 0.2f, az = (cz + i) % 5 == 0 ? 0.45f : 0.2f;
+        if(!g.fade)
+        {
+          const std::array<float, 4> c{0.6f, 0.6f, 0.6f, ax}, d{0.6f, 0.6f, 0.6f, az};
+          vertex(ox + i * s, y, oz - n * s, c);
+          vertex(ox + i * s, y, oz + n * s, c);
+          vertex(ox - n * s, y, oz + i * s, d);
+          vertex(ox + n * s, y, oz + i * s, d);
+          continue;
+        }
+        // Fading towards the edge of the patch in both directions: the patch
+        // follows what is looked at, and its edge must not be seen moving
+        const float k = 1.f - float(std::abs(i)) / float(n);
+        const std::array<float, 4> c{0.6f, 0.6f, 0.6f, ax * k}, d{0.6f, 0.6f, 0.6f, az * k};
+        const std::array<float, 4> none{0.6f, 0.6f, 0.6f, 0.f};
+        vertex(ox + i * s, y, oz, c);
+        vertex(ox + i * s, y, oz - n * s, none);
+        vertex(ox + i * s, y, oz, c);
+        vertex(ox + i * s, y, oz + n * s, none);
+        vertex(ox, y, oz + i * s, d);
+        vertex(ox - n * s, y, oz + i * s, none);
+        vertex(ox, y, oz + i * s, d);
+        vertex(ox + n * s, y, oz + i * s, none);
       }
     }
     if(g.axes)

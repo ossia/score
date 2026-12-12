@@ -4,10 +4,17 @@
 
 #include <Gfx/TexturePort.hpp>
 
+#include <Process/ExternalFiles.hpp>
+
 #include <score/application/ApplicationComponents.hpp>
+#include <score/document/DocumentInterface.hpp>
+#include <score/tools/FilePath.hpp>
+
+#include <core/document/Document.hpp>
 
 #include <Threedim/AssetLoader.hpp>
 #include <Threedim/SceneEditor/AssetCache.hpp>
+#include <Threedim/SceneEditor/Commands.hpp>
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -29,7 +36,16 @@ Model::Model(const TimeVal& duration, const Id<Process::ProcessModel>& id, QObje
   init();
 }
 
-Model::~Model() = default;
+Model::~Model()
+{
+  // The editor reads this model: it cannot outlive it, not even until a
+  // deferred deletion.
+  if(auto ui = externalUI)
+  {
+    externalUI = nullptr;
+    delete ui;
+  }
+}
 
 namespace
 {
@@ -47,9 +63,10 @@ void Model::init()
   // Asset nodes read the files the Asset Loader reads, with its parsers.
   AssetCache::setParser(&parseWithAssetLoader);
   // The files of a loaded score: on their way before anything asks.
-  for(const auto& n : m_scene.nodes)
-    if(n.kind == NodeKind::Asset)
-      AssetCache::instance().get(n.assetPath);
+  if(auto* doc = score::IDocument::try_documentFromObject(*this))
+    for(const auto& n : m_scene.nodes)
+      if(n.kind == NodeKind::Asset)
+        AssetCache::instance().get(score::locateFilePath(n.assetPath, doc->context()));
   if(m_outlets.empty())
     m_outlets.push_back(new GeometryOutlet{"Scene", Id<Process::Port>(0), this});
 }
@@ -57,6 +74,31 @@ void Model::init()
 QString Model::prettyName() const noexcept
 {
   return tr("Scene Editor");
+}
+
+void Model::mapExternalFiles(Process::ExternalFileMap& map)
+{
+  Process::ProcessModel::mapExternalFiles(map);
+
+  // The paths are in the scene: those that move are rewritten together, as
+  // one edit of it.
+  SceneData scene = m_scene;
+  for(auto& n : scene.nodes)
+  {
+    if(n.kind != NodeKind::Asset || n.assetPath.isEmpty())
+      continue;
+    const QString next = map.map(
+        {.path = n.assetPath,
+         .kind = score::FileKind::Model3D,
+         .usage = Process::FileUsage::Input,
+         .directory = false,
+         .rewritable = true,
+         .owner = map.owner});
+    if(!next.isEmpty())
+      n.assetPath = next;
+  }
+  if(scene != m_scene)
+    map.addCommand(new SetSceneEditorScene{*this, scene});
 }
 
 void Model::setScene(const SceneData& scene)
@@ -78,18 +120,22 @@ void DataStreamReader::read(const Gfx::SceneEditor::SceneNode& n)
            << n.rotation << n.scale << n.color << n.metallic << n.roughness << n.emissive
            << n.emissiveStrength << (int32_t)n.light << n.lightColor << n.intensity
            << n.range << n.innerCone << n.outerCone << n.castShadow << n.fov
-           << n.nearPlane << n.farPlane << n.activeCamera << n.assetPath;
+           << n.nearPlane << n.farPlane << n.activeCamera << n.assetPath
+           << (int32_t)n.decay << n.lightWidth << n.lightHeight << n.lightRadius
+           << n.shadowBias << n.shadowNormalBias;
 }
 
 template <>
 void DataStreamWriter::write(Gfx::SceneEditor::SceneNode& n)
 {
-  int32_t kind{}, light{};
+  int32_t kind{}, light{}, decay{};
   m_stream >> n.id >> n.parent >> n.name >> kind >> n.visible >> n.position >> n.rotation
       >> n.scale >> n.color >> n.metallic >> n.roughness >> n.emissive
       >> n.emissiveStrength >> light >> n.lightColor >> n.intensity >> n.range
       >> n.innerCone >> n.outerCone >> n.castShadow >> n.fov >> n.nearPlane
-      >> n.farPlane >> n.activeCamera >> n.assetPath;
+      >> n.farPlane >> n.activeCamera >> n.assetPath >> decay >> n.lightWidth
+      >> n.lightHeight >> n.lightRadius >> n.shadowBias >> n.shadowNormalBias;
+  n.decay = (Gfx::SceneEditor::LightDecay)decay;
   n.kind = (Gfx::SceneEditor::NodeKind)kind;
   n.light = (Gfx::SceneEditor::LightKind)light;
 }
@@ -175,6 +221,12 @@ QJsonObject sceneToJson(const Gfx::SceneEditor::SceneData& s)
       o["InnerCone"] = n.innerCone;
       o["OuterCone"] = n.outerCone;
       o["CastShadow"] = n.castShadow;
+      o["Falloff"] = (int)n.decay;
+      o["Width"] = n.lightWidth;
+      o["Height"] = n.lightHeight;
+      o["Radius"] = n.lightRadius;
+      o["ShadowBias"] = n.shadowBias;
+      o["ShadowNormalBias"] = n.shadowNormalBias;
     }
     else if(n.kind == Gfx::SceneEditor::NodeKind::Camera)
     {
@@ -217,7 +269,13 @@ Gfx::SceneEditor::SceneData sceneFromJson(const QJsonObject& root)
     n.roughness = (float)o["Roughness"].toDouble(n.roughness);
     n.emissive = vec3(o["Emissive"], n.emissive);
     n.emissiveStrength = (float)o["EmissiveStrength"].toDouble(n.emissiveStrength);
-    n.light = (LightKind)std::clamp(o["Light"].toInt((int)n.light), 0, (int)LightKind::Spot);
+    n.light = (LightKind)std::clamp(o["Light"].toInt((int)n.light), 0, (int)LightKind::Dome);
+    n.decay = (LightDecay)std::clamp(o["Falloff"].toInt((int)n.decay), 0, (int)LightDecay::Cubic);
+    n.lightWidth = (float)o["Width"].toDouble(n.lightWidth);
+    n.lightHeight = (float)o["Height"].toDouble(n.lightHeight);
+    n.lightRadius = (float)o["Radius"].toDouble(n.lightRadius);
+    n.shadowBias = (float)o["ShadowBias"].toDouble(n.shadowBias);
+    n.shadowNormalBias = (float)o["ShadowNormalBias"].toDouble(n.shadowNormalBias);
     n.lightColor = vec3(o["LightColor"], n.lightColor);
     n.intensity = (float)o["Intensity"].toDouble(n.intensity);
     n.range = (float)o["Range"].toDouble(n.range);

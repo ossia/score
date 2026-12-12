@@ -352,6 +352,40 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
           line(p, m.map(o), m.map(o - 0.9f * Z), n.id);
         }
       }
+      else if(n.light == LightKind::Rect)
+      {
+        // The lit rectangle, and the way it shines.
+        const float w = 0.5f * n.lightWidth, h = 0.5f * n.lightHeight;
+        polyline(
+            p,
+            {m.map(QVector3D{-w, -h, 0}), m.map(QVector3D{w, -h, 0}), m.map(QVector3D{w, h, 0}),
+             m.map(QVector3D{-w, h, 0})},
+            true, n.id);
+        line(p, m.map(QVector3D{}), m.map(-0.6f * Z), n.id);
+      }
+      else if(n.light == LightKind::Disk)
+      {
+        circle(p, m, {}, X, Y, n.lightRadius, n.id, 32);
+        line(p, m.map(QVector3D{}), m.map(-0.6f * Z), n.id);
+      }
+      else if(n.light == LightKind::Sphere)
+      {
+        circle(p, m, {}, X, Y, n.lightRadius, n.id, 32);
+        circle(p, m, {}, X, Z, n.lightRadius, n.id, 32);
+        circle(p, m, {}, Y, Z, n.lightRadius, n.id, 32);
+      }
+      else if(n.light == LightKind::Dome)
+      {
+        // Light from all around: a half circle over the node.
+        std::vector<QVector3D> arc;
+        for(int i = 0; i <= 16; i++)
+        {
+          const float a = pi * float(i) / 16.f;
+          arc.push_back(m.map(0.5f * QVector3D{std::cos(a), std::sin(a), 0}));
+        }
+        polyline(p, arc, false, n.id);
+        line(p, m.map(QVector3D{-0.5f, 0, 0}), m.map(QVector3D{0.5f, 0, 0}), n.id);
+      }
       else
       {
         const float d = 1.f, r = d * std::tan(std::clamp(n.outerCone, 1.f, 85.f) * pi / 180.f);
@@ -413,7 +447,7 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
   QString suffix;
   if(n.kind == NodeKind::Asset)
   {
-    const auto asset = AssetCache::instance().get(n.assetPath);
+    const auto asset = this->asset(n);
     if(asset && asset->ok() && asset->hasBounds())
     {
       if(shapes)
@@ -470,13 +504,18 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
   }
 }
 
-QString ViewportPainter::assetNote(const SceneNode& n)
+std::shared_ptr<const LoadedAsset> ViewportPainter::asset(const SceneNode& n) const
+{
+  return AssetCache::instance().get(locate ? locate(n.assetPath) : n.assetPath);
+}
+
+QString ViewportPainter::assetNote(const SceneNode& n) const
 {
   if(n.kind != NodeKind::Asset)
     return {};
   if(n.assetPath.isEmpty())
     return QStringLiteral(" (no file)");
-  const auto asset = AssetCache::instance().get(n.assetPath);
+  const auto asset = this->asset(n);
   if(!asset)
     return QStringLiteral(" (loading)");
   if(!asset->ok())
@@ -550,7 +589,8 @@ void ViewportPainter::drawIcon(
 
   if(n.kind == NodeKind::Light)
   {
-    if(n.light != LightKind::Point && !isSelected)
+    if(n.light != LightKind::Point && n.light != LightKind::Sphere
+       && n.light != LightKind::Dome && !isSelected)
       direction(30. * s);
     p.setPen(QPen{dark, 1.2});
     p.setBrush(col);
@@ -666,7 +706,7 @@ int32_t ViewportPainter::castRay(const SceneData& scene, QPointF pos, float* dis
       g = shapeViewGeometry(n.kind);
     else if(n.kind == NodeKind::Asset)
     {
-      if(const auto asset = AssetCache::instance().get(n.assetPath))
+      if(const auto asset = this->asset(n))
         g = asset->view;
     }
     if(!g || g->empty())
@@ -1227,7 +1267,7 @@ void ViewportPainter::frame(const SceneData& scene, int32_t node)
     bmin = {-h, -h, -h};
     bmax = {h, h, h};
     if(n.kind == NodeKind::Asset)
-      if(auto asset = AssetCache::instance().get(n.assetPath); asset && asset->hasBounds())
+      if(auto asset = this->asset(n); asset && asset->hasBounds())
       {
         bmin = asset->boundsMin;
         bmax = asset->boundsMax;
@@ -1507,7 +1547,7 @@ QString Viewport::infoText() const
   text += n->name;
   if(n->kind == NodeKind::Asset)
   {
-    const auto asset = AssetCache::instance().get(n->assetPath);
+    const auto asset = m_painter.asset(*n);
     if(n->assetPath.isEmpty())
       text += QStringLiteral(": no file");
     else if(!asset)
@@ -1545,7 +1585,7 @@ QString Viewport::statusText() const
     case Drag::Gizmo:
       return QStringLiteral("Ctrl: in steps (with Shift: small steps)    Shift: slow    Esc or right click: cancel");
     case Drag::Fly:
-      return QStringLiteral("W A S D: move    Q E: down, up    Shift: faster    wheel: speed (%1 per second)")
+      return QStringLiteral("W A S D (Z Q S D on AZERTY): move    Q E (A E): down, up    Shift: faster    wheel: speed (%1 per second)")
           .arg(m_flySpeed, 0, 'g', 3);
     case Drag::Orbit:
     case Drag::Pan:
@@ -1570,6 +1610,10 @@ QString Viewport::statusText() const
     return QStringLiteral("Drag: scale along %1").arg(QLatin1String(axis[h - ScaleX]));
   if(h == ScaleUniform)
     return QStringLiteral("Drag: scale");
+  if(m_painter.selected < 0)
+    return QStringLiteral(
+        "Click: select    Drag: orbit    Shift+drag: pan    Wheel: zoom    Right drag: look around    "
+        "W A S D / Z Q S D: move the view    F1: keys");
   return QStringLiteral(
       "Click: select    Drag: orbit    Shift+drag: pan    Wheel: zoom    Right drag: look around    "
       "Right click: menu    F1: keys");
@@ -1656,9 +1700,12 @@ QString Viewport::shortcutHelp()
       "  drag on nothing, middle button, or Alt + drag   orbit\n"
       "  Shift + drag, Shift + middle, or Alt + middle   pan\n"
       "  wheel   zoom towards the mouse      Ctrl + middle or Alt + right drag   zoom\n"
-      "  right drag   look around, with W A S D Q E to move (Shift: faster, wheel: speed)\n"
+      "  right drag   look around\n"
+      "  W A S D   move the view forward, left, back, right; Q E down, up: while looking around,\n"
+      "            and at any time when nothing is selected (Shift: faster; wheel while looking: speed).\n"
+      "            The keys are taken by their place: Z Q S D and A E on an AZERTY keyboard.\n"
       "  double click   centre the view on that point\n"
-      "  F or .  frame the selection      A or Home  frame everything\n"
+      "  F or .  frame the selection      Home  frame everything (also A, with a selection)\n"
       "  1 / 3 / 7  front / right / top (Ctrl: back / left / bottom)      5  perspective / orthographic\n"
       "  0  through the active camera      Z  next shading (Shift+Z: wireframe on / off)      G  grid      N  names\n"
       "Selection\n"
@@ -1907,6 +1954,73 @@ void Viewport::endGizmoDrag(bool cancel)
   update();
 }
 
+namespace
+{
+/**
+ * Which of the six keys that move the view a key event is: 0 forward,
+ * 1 back, 2 left, 3 right, 4 down, 5 up; -1 for another key.
+ *
+ * By the place of the key, not its letter: the hand rests on the same six
+ * keys on every layout (W A S D Q E on QWERTY are Z Q S D A E on AZERTY).
+ * Events that carry no place (made by a program) go by the QWERTY letters.
+ */
+int flyKey(const QKeyEvent* ev)
+{
+#if defined(Q_OS_MACOS)
+  // Virtual key codes are positions on macOS. The code of the A position is
+  // 0, which is also what an event without a code has.
+  switch(ev->nativeVirtualKey())
+  {
+    case 13: return 0;
+    case 1: return 1;
+    case 2: return 3;
+    case 12: return 4;
+    case 14: return 5;
+    case 0:
+      if(!ev->text().isEmpty() && (ev->key() == Qt::Key_A || ev->key() == Qt::Key_Q))
+        return 2;
+      break;
+    default: return -1;
+  }
+#elif defined(Q_OS_WIN)
+  switch(ev->nativeScanCode())
+  {
+    case 0x11: return 0;
+    case 0x1f: return 1;
+    case 0x1e: return 2;
+    case 0x20: return 3;
+    case 0x10: return 4;
+    case 0x12: return 5;
+    case 0: break;
+    default: return -1;
+  }
+#else
+  // X11 and Wayland: the kernel's key code plus 8.
+  switch(ev->nativeScanCode())
+  {
+    case 25: return 0;
+    case 39: return 1;
+    case 38: return 2;
+    case 40: return 3;
+    case 24: return 4;
+    case 26: return 5;
+    case 0: break;
+    default: return -1;
+  }
+#endif
+  switch(ev->key())
+  {
+    case Qt::Key_W: return 0;
+    case Qt::Key_S: return 1;
+    case Qt::Key_A: return 2;
+    case Qt::Key_D: return 3;
+    case Qt::Key_Q: return 4;
+    case Qt::Key_E: return 5;
+    default: return -1;
+  }
+}
+}
+
 void Viewport::stopFly()
 {
   if(m_flyTimer)
@@ -2022,7 +2136,7 @@ void Viewport::mouseMoveEvent(QMouseEvent* ev)
     cam.orthographic = false;
     m_autoOrtho = false;
     if(m_flySpeed <= 0.f)
-      m_flySpeed = std::max(cam.distance, 0.5f) * 0.7f;
+      m_flySpeed = std::max(cam.distance, 0.5f) * 0.4f;
     m_drag = Drag::Fly;
     m_flyClock.start();
     m_flyTimer = startTimer(16);
@@ -2234,6 +2348,10 @@ void Viewport::timerEvent(QTimerEvent* ev)
     const float dt = std::min(0.1f, float(m_flyClock.restart()) / 1000.f);
     const QMatrix4x4 inv = cam.view().inverted();
     const QVector3D forward = -cam.back(), right = column(inv, 0);
+    // Without perspective going forward shows nothing: it zooms instead.
+    if(cam.orthographic && (m_flyKeys[0] != m_flyKeys[1]))
+      cam.distance = std::clamp(
+          cam.distance * std::pow(m_flyKeys[0] ? 0.3f : 1.f / 0.3f, dt), 0.02f, 50000.f);
     QVector3D move = float(m_flyKeys[0] - m_flyKeys[1]) * forward
                      + float(m_flyKeys[3] - m_flyKeys[2]) * right
                      + float(m_flyKeys[5] - m_flyKeys[4]) * QVector3D{0.f, 1.f, 0.f};
@@ -2243,6 +2361,12 @@ void Viewport::timerEvent(QTimerEvent* ev)
       cam.target += move.normalized() * (m_flySpeed * (fast ? 3.f : 1.f) * dt);
       update();
     }
+    else if(m_drag != Drag::Fly)
+    {
+      // The keys alone were moving the view, and the last one is up.
+      stopFly();
+      update();
+    }
     return;
   }
   QWidget::timerEvent(ev);
@@ -2250,45 +2374,49 @@ void Viewport::timerEvent(QTimerEvent* ev)
 
 void Viewport::focusOutEvent(QFocusEvent* ev)
 {
+  // A key released elsewhere would never be seen coming up.
+  stopFly();
   if(m_drag == Drag::Fly)
-  {
-    stopFly();
     m_drag = Drag::None;
-  }
   QWidget::focusOutEvent(ev);
 }
 
 void Viewport::keyReleaseEvent(QKeyEvent* ev)
 {
   if(!ev->isAutoRepeat())
-    switch(ev->key())
-    {
-      case Qt::Key_W: m_flyKeys[0] = false; break;
-      case Qt::Key_S: m_flyKeys[1] = false; break;
-      case Qt::Key_A: m_flyKeys[2] = false; break;
-      case Qt::Key_D: m_flyKeys[3] = false; break;
-      case Qt::Key_Q: m_flyKeys[4] = false; break;
-      case Qt::Key_E: m_flyKeys[5] = false; break;
-      default: break;
-    }
+    if(const int k = flyKey(ev); k >= 0)
+      m_flyKeys[k] = false;
   QWidget::keyReleaseEvent(ev);
 }
 
 void Viewport::keyPressEvent(QKeyEvent* ev)
 {
-  if(m_drag == Drag::Fly)
-  {
-    // While looking around, the letters move the eye.
-    switch(ev->key())
+  // The six keys under the left hand move the view: while the right button
+  // looks around, and whenever nothing is selected (with a selection they
+  // are the tools: move, rotate, scale).
+  const auto mods = ev->modifiers() & ~(Qt::KeypadModifier | Qt::ShiftModifier);
+  const bool flying = m_drag == Drag::Fly;
+  if(flying || (m_drag == Drag::None && m_painter.selected < 0 && mods == Qt::NoModifier))
+    if(const int k = flyKey(ev); k >= 0)
     {
-      case Qt::Key_W: m_flyKeys[0] = true; break;
-      case Qt::Key_S: m_flyKeys[1] = true; break;
-      case Qt::Key_A: m_flyKeys[2] = true; break;
-      case Qt::Key_D: m_flyKeys[3] = true; break;
-      case Qt::Key_Q: m_flyKeys[4] = true; break;
-      case Qt::Key_E: m_flyKeys[5] = true; break;
-      default: break;
+      m_flyKeys[k] = true;
+      if(!m_flyTimer)
+      {
+        if(m_flySpeed <= 0.f)
+          m_flySpeed = std::max(m_painter.camera.distance, 0.5f) * 0.4f;
+        if(m_animTimer)
+        {
+          killTimer(m_animTimer);
+          m_animTimer = 0;
+        }
+        m_flyClock.start();
+        m_flyTimer = startTimer(16);
+      }
+      ev->accept();
+      return;
     }
+  if(flying)
+  {
     ev->accept();
     return;
   }

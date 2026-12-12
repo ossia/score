@@ -8,11 +8,13 @@
 #include <QWidget>
 
 #include <functional>
+#include <memory>
 #include <vector>
 
 class QPainter;
 namespace Gfx::SceneEditor
 {
+struct LoadedAsset;
 //! The camera of the editing view (not a camera of the scene): it orbits a
 //! target point.
 struct ViewCamera
@@ -191,7 +193,13 @@ public:
   void frame(const SceneData& scene, int32_t node = -1);
   //! What is written next to an asset node that has no shape in the view:
   //! why. Nothing for the others.
-  static QString assetNote(const SceneNode& node);
+  QString assetNote(const SceneNode& node) const;
+
+  //! The file of an Asset node, from the path the node stores: whoever has
+  //! the document resolves the paths relative to it. Unset: the path as it is.
+  std::function<QString(const QString&)> locate;
+  //! What is loaded of the file of an Asset node; null while it loads.
+  std::shared_ptr<const LoadedAsset> asset(const SceneNode& node) const;
 
 private:
   void line(

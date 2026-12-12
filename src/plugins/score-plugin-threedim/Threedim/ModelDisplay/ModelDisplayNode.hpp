@@ -110,6 +110,9 @@ public:
     ossia::vec3f origin{};
     //! Size of a cell of the grid, in world units
     float spacing{1.f};
+    //! A larger plane whose lines fade out towards its edge: for a view that
+    //! travels over it, where the edge of a small patch would be seen moving
+    bool fade{};
 
     bool operator==(const Guides&) const noexcept = default;
     bool any() const noexcept { return top[3] > 0.f || bottom[3] > 0.f || plane || axes; }

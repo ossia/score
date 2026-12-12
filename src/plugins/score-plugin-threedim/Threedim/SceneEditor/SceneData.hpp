@@ -34,11 +34,26 @@ enum class NodeKind : int32_t
   Asset
 };
 
+//! The modes of the Light process, in its order.
 enum class LightKind : int32_t
 {
   Directional,
   Point,
-  Spot
+  Spot,
+  Rect,
+  Disk,
+  Sphere,
+  Dome
+};
+
+//! How a light weakens with distance: the Falloff of the Light process.
+enum class LightDecay : int32_t
+{
+  None,
+  Linear,
+  //! Physically correct.
+  Quadratic,
+  Cubic
 };
 
 struct SceneNode
@@ -64,7 +79,7 @@ struct SceneNode
   QVector3D emissive{0.f, 0.f, 0.f};
   float emissiveStrength{1.f};
 
-  // Lights. They shine along the local -Z axis.
+  // Lights: what the Light process has. They shine along the local -Z axis.
   LightKind light{LightKind::Point};
   QVector3D lightColor{1.f, 1.f, 1.f};
   float intensity{5.f};
@@ -74,6 +89,15 @@ struct SceneNode
   float innerCone{20.f};
   float outerCone{35.f};
   bool castShadow{true};
+  // The other parameters of the Light process, with its defaults.
+  LightDecay decay{LightDecay::Quadratic};
+  //! Size of an area light: width and height of a Rect, radius of a Disk or
+  //! a Sphere.
+  float lightWidth{1.f};
+  float lightHeight{1.f};
+  float lightRadius{0.5f};
+  float shadowBias{0.001f};
+  float shadowNormalBias{0.01f};
 
   // Cameras. They look along the local -Z axis, +Y up.
   //! Vertical field of view, degrees.
