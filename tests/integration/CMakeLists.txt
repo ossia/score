@@ -236,6 +236,11 @@ score_add_test(test_integration_project_files_menu
   GUI
   PLUGINS score_lib_process)
 
+score_add_test(test_integration_shadertoy_import_menu
+  SOURCES ShadertoyImportMenuTest.cpp
+  GUI
+  PLUGINS score_plugin_gfx)
+
 # Project consolidation end to end: collect a document's media into its own
 # folder and repoint it. GUI because adding a process to an interval goes
 # through the document presenter.
