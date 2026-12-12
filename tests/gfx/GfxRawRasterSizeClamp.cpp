@@ -11,9 +11,11 @@ using namespace score::test::gfx;
 
 namespace
 {
+// In a folder of its own: drawn alone by the sweep of the corpus, the shader
+// shows nothing.
 QString corpus(const char* f)
 {
-  return QString{GFX_TEST_CORPUS_DIR "/"} + f;
+  return QString{GFX_TEST_CORPUS_DIR "/../unswept/"} + f;
 }
 }
 
