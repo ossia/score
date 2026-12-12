@@ -141,6 +141,7 @@ private:
   ossia::net::node_base* m_controls{};
   ossia::net::node_base* m_triggers{};
   ossia::net::node_base* m_conditions{};
+  ossia::net::node_base* m_intervals{};
   std::vector<std::pair<ossia::net::node_base*, std::string>> m_retired;
   bool m_flushConnected{};
   bool m_stopConnected{};

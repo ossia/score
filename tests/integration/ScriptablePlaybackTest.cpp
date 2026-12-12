@@ -28,8 +28,12 @@
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/Signature/SignatureCommands.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
+#include <ossia/editor/scenario/scenario.hpp>
+#include <Scenario/Document/Interval/IntervalExecution.hpp>
+#include <Scenario/Process/ScenarioExecution.hpp>
 #include <LocalTree/ScriptableScenarioComponent.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
@@ -692,6 +696,129 @@ TEST_CASE(
     process_events();
     REQUIRE(viaInterface == 1);
     QObject::disconnect(counting);
+  });
+}
+
+TEST_CASE(
+    "while playing, an interval published again keeps its play, stop and state nodes",
+    "[integration][scriptable][playback]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    const auto& dctx = doc->context();
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, dctx};
+    auto& itv = m.createBox(
+        score::test::base_scenario(*doc), TimeVal::fromMsecs(1000),
+        TimeVal::fromMsecs(2000), 0.2);
+    m.commit();
+    CommandDispatcher<> disp{dctx.commandStack};
+    disp.submit<Scenario::Command::SetIntervalScriptable>(itv, true);
+    process_events();
+    auto published = [&] {
+      auto c = score::findComponent<LocalTree::ScriptableInterval>(itv.components());
+      REQUIRE(c);
+      return c->node();
+    };
+    auto node = published();
+    REQUIRE(node);
+
+    std::optional<std::size_t> listeners;
+    auto check = [&] {
+      REQUIRE(published() == node);
+      std::vector<std::string> names;
+      for(auto& c : node->children())
+        names.push_back(c->get_name());
+      std::sort(names.begin(), names.end());
+      REQUIRE(
+          names
+          == std::vector<std::string>{"play", "progress", "running", "runs", "stop"});
+      // Each is listened to as when first published.
+      for(auto name : {"play", "stop"})
+      {
+        const auto n
+            = node->find_child(std::string_view{name})->get_parameter()->callback_count();
+        if(!listeners)
+          listeners = n;
+        REQUIRE(n > 0);
+        REQUIRE(n == *listeners);
+      }
+      // What the interval reports reaches the nodes of these names.
+      itv.setRunCount(itv.runCount() + 1);
+      REQUIRE(
+          node->find_child(std::string_view{"runs"})->get_parameter()->value()
+          == ossia::value{itv.runCount()});
+    };
+
+    Playback play{*doc};
+    process_events();
+    check();
+
+    disp.submit<Scenario::Command::SetIntervalScriptable>(itv, false);
+    process_events();
+    disp.submit<Scenario::Command::SetIntervalScriptable>(itv, true);
+    process_events();
+    check();
+
+    doc->commandStack().undo();
+    process_events();
+    doc->commandStack().redo();
+    process_events();
+    check();
+
+    play.stop();
+    REQUIRE(!anyRetired(dctx));
+  });
+}
+
+TEST_CASE(
+    "the start of an interval arriving after its end leaves it stopped, with its run",
+    "[integration][scenario][playback]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    const auto& dctx = doc->context();
+    auto& scenario = score::test::base_scenario(*doc);
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, dctx};
+    auto& itv = m.createBox(scenario, TimeVal::fromMsecs(3000), TimeVal::fromMsecs(4000), 0.2);
+    m.commit();
+    // What a new document posts, a stop among it, is delivered before playing.
+    process_events();
+
+    Playback play{*doc};
+    process_events();
+    auto comp = score::findComponent<Execution::ScenarioComponent>(scenario.components());
+    REQUIRE(comp);
+    const auto engine = comp->intervals().at(itv.id())->OSSIAInterval().get();
+    using ev = ossia::scenario_execution_event;
+
+    // What its views show.
+    bool shown = false;
+    QObject::connect(
+        &itv, &Scenario::IntervalModel::executionEvent, &itv,
+        [&](Scenario::IntervalExecutionEvent e) {
+      shown = e == Scenario::IntervalExecutionEvent::Playing;
+    });
+
+    // In order.
+    comp->intervalEvent(engine, ev::started, 1, 10);
+    REQUIRE(shown);
+    REQUIRE(itv.runCount() == 1);
+    comp->intervalEvent(engine, ev::ended, 1, 11);
+    REQUIRE(!shown);
+
+    // Its second run started in a tick made on this thread, and ended on the
+    // execution thread before the first was delivered: the end comes first.
+    comp->intervalEvent(engine, ev::ended, 2, 13);
+    comp->intervalEvent(engine, ev::started, 2, 12);
+    REQUIRE(!shown);
+    REQUIRE(itv.runCount() == 2);
+
+    // A stop older than the start the interval shows does not stop it.
+    comp->intervalEvent(engine, ev::started, 3, 15);
+    comp->intervalEvent(engine, ev::stopped, 2, 14);
+    REQUIRE(shown);
+    REQUIRE(itv.runCount() == 3);
+    play.stop();
   });
 }
 

@@ -717,8 +717,64 @@ public:
   W_SLOT(stop, ())
 
   //! As the stop button of an interval: the rest of the score keeps playing.
+  //! This is the transport's stop of one interval, whatever it is in: it
+  //! ends at once and what follows it does not play. stop(interval, options)
+  //! below asks the scenario of the interval instead, and is the one that
+  //! quantizes, fades and lets what follows play.
   void stop(QObject* obj);
   W_SLOT(stop, (QObject*))
+
+  //! Launches an interval of a scenario, through the execution, never the
+  //! undo stack. `options`: `quantize` ("now", "bar", "2 bars", "1/4", or a
+  //! rate in grid points per bar, 4 for quarters; default: the interval's
+  //! own), `at` (a date of its scenario), `from` (how far into it),
+  //! `fadeIn` (how long it fades in), all three in milliseconds or as text
+  //! with a unit, `legatoFrom` (an interval whose position, modulo this one's
+  //! duration, is where it starts). While the document is stopped, it starts
+  //! the document first: the launches asked until it has started are carried
+  //! out together, in the order they were asked.
+  void launch(QObject* interval, QJSValue options);
+  W_SLOT(launch, (QObject*, QJSValue))
+  void launch(QObject* interval) { launch(interval, QJSValue{}); }
+  W_SLOT(launch, (QObject*))
+
+  //! Stops an interval: `options` `quantize` and `at` as launch's, `fadeOut`
+  //! (milliseconds or text with a unit), and `mode`: "stop" (default, nothing
+  //! follows), "finish" (it ends there and what follows plays), "loopEnd" (at
+  //! the end of its current loop).
+  void stop(QObject* interval, QJSValue options);
+  W_SLOT(stop, (QObject*, QJSValue))
+
+  //! Forgets the launches and stops of an interval not carried out yet.
+  void cancel(QObject* interval);
+  W_SLOT(cancel)
+
+  //! "parallel", "exclusive" or "groups" (each interval stops the running
+  //! ones of its exclusive group). Undoable.
+  void setExecutionMode(QObject* scenario, QString mode);
+  W_SLOT(setExecutionMode)
+  QString executionMode(QObject* scenario);
+  W_SLOT(executionMode)
+
+  //! -1 for none. Undoable.
+  void setExclusiveGroup(QObject* interval, int group);
+  W_SLOT(setExclusiveGroup)
+
+  //! The launch quantization of an interval, as launch's `quantize`; null for
+  //! none of its own. Undoable.
+  void setQuantization(QObject* interval, QJSValue rate);
+  W_SLOT(setQuantization)
+
+  //! Makes a process loop every `ms`. Undoable.
+  void setLoopDuration(QObject* process, double ms);
+  W_SLOT(setLoopDuration, (QObject*, double))
+  void setLoopDuration(QObject* process, QString duration);
+  W_SLOT(setLoopDuration, (QObject*, QString))
+
+  //! A constant tempo for an interval, through its Tempo process (created if
+  //! needed). Undoable.
+  void setTempo(QObject* interval, double bpm);
+  W_SLOT(setTempo)
 
   void reinitialize();
   W_SLOT(reinitialize)
@@ -825,7 +881,9 @@ public:
    * its ports: {inlets, outlets}), "cables", "executing", "position" (how far
    * an interval has played) and "duration" (intervals, milliseconds), "date" (intervals and syncs,
    * milliseconds), "waiting" (a sync waits for its trigger), "pending" (a
-   * latched sync keeps a trigger it has not fired yet), "triggered" (how
+   * latched sync keeps a trigger it has not fired yet), "runs" (how many
+   * times an interval started since the document started playing),
+   * "triggered" (how
    * many times a sync fired since the observation started), "alive". With a
    * null target, or the two-argument form, on the document: "undoIndex",
    * "devices", "playing".
@@ -927,6 +985,18 @@ private:
   //! naming `function` and the argument `name`, and gives nothing.
   std::optional<TimeVal>
   timeArgument(const QJSValue& v, const char* function, const char* name) const;
+  //! timeArgument for the entry `key` of `options`; false when it is there
+  //! and cannot be read.
+  bool timeOption(
+      const QJSValue& options, const char* function, const char* key,
+      std::optional<TimeVal>& time) const;
+
+  //! The document of `obj` when it is the one shown, which is the one the
+  //! execution plays; raises an error and gives null otherwise.
+  score::Document* shownDocumentOf(const QObject& obj, const char* function) const;
+  //! Whether the document of the calling script is the one the transport acts
+  //! on; fails otherwise.
+  bool onShownDocument(const char* function) const;
 
   void openMacro(QString name, const score::DocumentContext& doc);
   //! Undoes what the macro applied and tells those who follow the document.

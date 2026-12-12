@@ -3,11 +3,15 @@
 
 #include "IntervalInspectorWidget.hpp"
 
+#include <QSpinBox>
+
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Commands/Cohesion/DoForSelectedIntervals.hpp>
 #include <Scenario/Commands/Cohesion/InterpolateStates.hpp>
 #include <Scenario/Commands/Interval/MakeBus.hpp>
 #include <Scenario/Commands/Signature/SignatureCommands.hpp>
+
+#include <LocalTree/ScriptableScenarioComponent.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
@@ -15,6 +19,7 @@
 #include <Scenario/Inspector/Interval/Widgets/DurationSectionWidget.hpp>
 #include <Scenario/Inspector/MetadataWidget.hpp>
 #include <Scenario/Process/ScenarioInterface.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortListWidget.hpp>
@@ -204,6 +209,64 @@ IntervalInspectorWidget::IntervalInspectorWidget(
         &m_model, &IntervalModel::quantizationRateChanged, quantiz,
         &score::QuantificationWidget::setQuantification);
     lay->addRow(tr("Quantization"), quantiz);
+  }
+
+  // Exclusive group: only its scenario's groups mode reads it.
+  if(auto sc = qobject_cast<Scenario::ProcessModel*>(m_model.parent()))
+  {
+    auto group = new QSpinBox{this};
+    group->setRange(-1, 999);
+    group->setSpecialValueText(tr("None"));
+    group->setValue(m_model.exclusiveGroup());
+    // Typing "12" is one change, not 1 then 12.
+    group->setKeyboardTracking(false);
+    score::setHelp(
+        group, tr("In a scenario playing its exclusive groups, starting this interval "
+                  "stops the running intervals of the same group. Turn on Exclusive "
+                  "groups in the scenario to use it."));
+    QObject::connect(group, &QSpinBox::valueChanged, this, [&ctx, &object](int g) {
+      if(g != object.exclusiveGroup())
+        CommandDispatcher<>{ctx.commandStack}
+            .submit<Scenario::Command::SetIntervalExclusiveGroup>(object, g);
+    });
+    connect(&m_model, &IntervalModel::exclusiveGroupChanged, group, [group](int g) {
+      if(group->value() != g)
+        group->setValue(g);
+    });
+    group->setEnabled(sc->exclusiveGroups());
+    connect(
+        sc, &Scenario::ProcessModel::exclusiveGroupsChanged, group, &QWidget::setEnabled);
+    lay->addRow(tr("Exclusive group"), group);
+  }
+
+  // Scriptable
+  {
+    auto scriptable = new QCheckBox{tr("Scriptable"), this};
+    scriptable->setChecked(m_model.scriptable());
+    const QString help
+        = tr("Publish this interval in the local device, under score:/intervals, so "
+             "that scripts and remote controllers play and stop it by name.");
+    score::setHelp(scriptable, help);
+    // The help, and where it is published when it is.
+    auto showAddress = [scriptable, &object, help] {
+      const auto address = LocalTree::scriptableAddress(object).toString();
+      scriptable->setToolTip(address.isEmpty() ? help : help + "\n" + address);
+    };
+    showAddress();
+    connect(scriptable, &QCheckBox::toggled, this, [&ctx, &object](bool b) {
+      if(b != object.scriptable())
+        CommandDispatcher<>{ctx.commandStack}
+            .submit<Scenario::Command::SetIntervalScriptable>(object, b);
+    });
+    connect(&m_model, &IntervalModel::scriptableChanged, scriptable,
+            [scriptable, showAddress](bool b) {
+      if(b != scriptable->isChecked())
+        scriptable->setChecked(b);
+      showAddress();
+    });
+    connect(&m_model.metadata(), &score::ModelMetadata::NameChanged, scriptable,
+            [showAddress] { showAddress(); });
+    lay->addRow(scriptable);
   }
 
   // Durations

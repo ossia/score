@@ -104,11 +104,9 @@ void ScenarioComponentBase::playIntervalFrom(
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
     if(ossia_c->running())
       ossia_c->transport(time);
-    else
+    else if(proc->running())
       proc->request_start_interval(*ossia_c, 0., time);
   });
-
-  startIntervalExecution(itv.id());
 }
 
 void ScenarioComponentBase::playInterval(
@@ -123,31 +121,14 @@ void ScenarioComponentBase::playInterval(
         = std::dynamic_pointer_cast<ossia::scenario>(m_ossia_process);
     auto& ossia_c = c->OSSIAInterval();
 
-    ossia::musical_sync quantRate = itv.quantizationRate();
-    if(quantRate < 0)
-    {
-      auto parent_metrics = Scenario::closestParentWithMusicalMetrics(&itv);
-      if(parent_metrics.parent)
-      {
-        quantRate = parent_metrics.parent->quantizationRate();
-      }
-      else if(parent_metrics.lastFound)
-      {
-        // At worst we use the root interval's quantization rate
-        quantRate = parent_metrics.lastFound->quantizationRate();
-      }
-      if(quantRate < 0)
-      {
-        quantRate = 0.;
-      }
-    }
+    const ossia::musical_sync quantRate = Scenario::launchQuantization(itv);
 
     in_exec([proc, ossia_c, rate = quantRate, from = m_ctx.time(from)] {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+      if(!proc->running())
+        return;
       proc->request_start_interval(*ossia_c, rate, from);
     });
-
-    startIntervalExecution(itv.id());
   }
 }
 
@@ -162,32 +143,86 @@ void ScenarioComponentBase::stopInterval(const Scenario::IntervalModel& itv)
         = std::dynamic_pointer_cast<ossia::scenario>(m_ossia_process);
     auto& ossia_c = c->OSSIAInterval();
 
-    ossia::musical_sync quantRate = itv.quantizationRate();
-    if(quantRate < 0)
-    {
-      auto parent_metrics = Scenario::closestParentWithMusicalMetrics(&itv);
-      if(parent_metrics.parent)
-      {
-        quantRate = parent_metrics.parent->quantizationRate();
-      }
-      else if(parent_metrics.lastFound)
-      {
-        // At worst we use the root interval's quantization rate
-        quantRate = parent_metrics.lastFound->quantizationRate();
-      }
-      if(quantRate < 0)
-      {
-        quantRate = 0.;
-      }
-    }
+    const ossia::musical_sync quantRate = Scenario::launchQuantization(itv);
 
     in_exec([proc, ossia_c, rate = quantRate] {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
       proc->request_stop_interval(*ossia_c, rate);
     });
-
-    stopIntervalExecution(itv.id());
   }
+}
+
+void ScenarioComponentBase::launchInterval(
+    const Scenario::IntervalModel& itv, const LaunchOptions& opt)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  auto comp = m_ossia_intervals.find(itv.id());
+  auto proc = std::dynamic_pointer_cast<ossia::scenario>(m_ossia_process);
+  if(comp == m_ossia_intervals.end() || !proc || !comp->second->OSSIAInterval())
+    return;
+
+  // Ids are only unique within one scenario.
+  std::shared_ptr<ossia::time_interval> legato;
+  if(opt.legatoFrom && opt.legatoFrom->parent() == &process())
+    if(auto other = m_ossia_intervals.find(opt.legatoFrom->id());
+       other != m_ossia_intervals.end())
+      legato = other->second->OSSIAInterval();
+
+  const double q = opt.quantization >= 0. ? opt.quantization
+                                         : Scenario::launchQuantization(itv);
+  in_exec([proc, itv = comp->second->OSSIAInterval(), legato, q,
+           at = opt.at ? std::optional{m_ctx.time(*opt.at)} : std::nullopt,
+           from = m_ctx.time(opt.from), fade = m_ctx.time(opt.fade)] {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    // Asked of a scenario that does not play: it would wait there and start
+    // with the scenario, whenever that is.
+    if(!proc->running())
+      return;
+    if(at)
+      proc->request_start_interval_at(*itv, *at, from, legato.get());
+    else
+      proc->request_start_interval(*itv, q, from, legato.get());
+    if(fade > ossia::time_value{})
+      proc->set_request_fade(*itv, fade);
+  });
+}
+
+void ScenarioComponentBase::stopInterval(
+    const Scenario::IntervalModel& itv, const StopOptions& opt)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  auto comp = m_ossia_intervals.find(itv.id());
+  auto proc = std::dynamic_pointer_cast<ossia::scenario>(m_ossia_process);
+  if(comp == m_ossia_intervals.end() || !proc || !comp->second->OSSIAInterval())
+    return;
+  const double q = opt.quantization >= 0. ? opt.quantization
+                                         : Scenario::launchQuantization(itv);
+  const auto mode = opt.mode == StopMode::Finish    ? ossia::interval_stop_mode::finish
+                    : opt.mode == StopMode::LoopEnd ? ossia::interval_stop_mode::loop_end
+                                                    : ossia::interval_stop_mode::stop;
+  in_exec([proc, itv = comp->second->OSSIAInterval(), q, mode,
+           at = opt.at ? std::optional{m_ctx.time(*opt.at)} : std::nullopt,
+           fade = m_ctx.time(opt.fade)] {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    if(at)
+      proc->request_stop_interval_at(*itv, *at, mode);
+    else
+      proc->request_stop_interval(*itv, q, mode);
+    if(fade > ossia::time_value{})
+      proc->set_request_fade(*itv, fade);
+  });
+}
+
+void ScenarioComponentBase::cancelInterval(const Scenario::IntervalModel& itv)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  auto comp = m_ossia_intervals.find(itv.id());
+  auto proc = std::dynamic_pointer_cast<ossia::scenario>(m_ossia_process);
+  if(comp == m_ossia_intervals.end() || !proc || !comp->second->OSSIAInterval())
+    return;
+  in_exec([proc, itv = comp->second->OSSIAInterval()] {
+    proc->cancel_interval_requests(*itv);
+  });
 }
 
 ScenarioComponent::ScenarioComponent(
@@ -216,16 +251,34 @@ void ScenarioComponent::lazy_init()
     }
   }
 
-  ossia_sc->set_exclusive(process().exclusive());
-  connect(
-      &process(), &Scenario::ProcessModel::exclusiveChanged, this,
-      [this, ossia_sc = std::weak_ptr(ossia_sc)](bool ex) {
+  // Exclusive wins over exclusive groups when both are set.
+  const auto mode = [this] {
+    return process().exclusive() ? ossia::scenario_execution_mode::exclusive
+           : process().exclusiveGroups()
+               ? ossia::scenario_execution_mode::exclusive_groups
+               : ossia::scenario_execution_mode::parallel;
+  };
+  ossia_sc->set_execution_mode(mode());
+  const auto update_mode = [this, mode, ossia_sc = std::weak_ptr(ossia_sc)] {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
-    in_exec([ossia_sc, ex] {
+    in_exec([ossia_sc, m = mode()] {
       if(auto sc = ossia_sc.lock())
-        sc->set_exclusive(ex);
+        sc->set_execution_mode(m);
     });
-  });
+  };
+  connect(&process(), &Scenario::ProcessModel::exclusiveChanged, this, update_mode);
+
+  // Not yet ticked: set before the scenario reaches the execution thread.
+  ossia_sc->on_interval_event
+      = [qed = weak_edit, self = std::weak_ptr{std::dynamic_pointer_cast<ScenarioComponentBase>(
+                              shared_from_this())}](const ossia::scenario_execution_event& e) {
+    if(auto q = qed.lock())
+      q->enqueue([self, itv = e.interval, kind = int(e.kind), runs = e.runs, seq = e.seq] {
+        if(auto sc = self.lock())
+          sc->intervalEvent(itv, kind, runs, seq);
+      });
+  };
+  connect(&process(), &Scenario::ProcessModel::exclusiveGroupsChanged, this, update_mode);
 
   /* TODO reinstate settings
   if (ctx.doc.app.settings<Settings::Model>().getScoreOrder())
@@ -391,6 +444,7 @@ ScenarioComponentBase::removing(const Scenario::IntervalModel& e, IntervalCompon
     return [this, id = e.id()] {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
       m_ossia_intervals.erase(id);
+      m_lastIntervalEvent.erase(id);
     };
   }
   return {};
@@ -704,8 +758,7 @@ void ScenarioComponentBase::startIntervalExecution(const Id<Scenario::IntervalMo
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
   auto& cst = process().intervals.at(id);
-  if(m_executingIntervals.find(id) == m_executingIntervals.end())
-    m_executingIntervals.insert(std::make_pair(cst.id(), &cst));
+  m_executingIntervals.insert(std::make_pair(cst.id(), &cst));
 
   auto it = m_ossia_intervals.find(id);
   if(it != m_ossia_intervals.end())
@@ -729,6 +782,40 @@ void ScenarioComponentBase::stopIntervalExecution(const Id<Scenario::IntervalMod
   auto it = m_ossia_intervals.find(id);
   if(it != m_ossia_intervals.end())
     it->second->executionStopped();
+}
+
+void ScenarioComponentBase::intervalEvent(
+    const ossia::time_interval* itv, int kind, int64_t runs, uint64_t seq)
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  for(auto& [id, comp] : m_ossia_intervals)
+  {
+    if(comp->OSSIAInterval().get() != itv)
+      continue;
+    auto& model = process().intervals.at(id);
+    // The queue the events cross keeps the order of each thread, not the
+    // order between threads: an event older than what the interval already
+    // shows only counts for its runs.
+    auto& last = m_lastIntervalEvent[id];
+    const bool late = seq < last;
+    if(!late)
+      last = seq;
+    switch(kind)
+    {
+      case ossia::scenario_execution_event::started:
+      case ossia::scenario_execution_event::looped:
+        if(!late || runs > model.runCount())
+          model.setRunCount(runs);
+        if(!late)
+          startIntervalExecution(id);
+        break;
+      default:
+        if(!late)
+          stopIntervalExecution(id);
+        break;
+    }
+    return;
+  }
 }
 
 void ScenarioComponentBase::eventCallback(
@@ -761,20 +848,10 @@ void ScenarioComponentBase::eventCallback(
         break;
       case ossia::time_event::status::PENDING:
         break;
-      case ossia::time_event::status::HAPPENED: {
-        // Stop the previous intervals clocks,
-        // start the next intervals clocks
-        if(score_state.previousInterval())
-        {
-          stopIntervalExecution(*score_state.previousInterval());
-        }
-
-        if(score_state.nextInterval())
-        {
-          startIntervalExecution(*score_state.nextInterval());
-        }
+      case ossia::time_event::status::HAPPENED:
+        // The intervals it ends and starts follow intervalEvent: this
+        // arrives later, after what may have stopped them since.
         break;
-      }
 
       case ossia::time_event::status::DISPOSED: {
         // TODO disable the intervals graphically

@@ -7,6 +7,7 @@
 //
 // Ticks are 300 flicks long throughout.
 
+#include <ossia/dataflow/nodes/forward_node.hpp>
 #include <ossia/dataflow/token_request.hpp>
 #include <ossia/editor/expression/expression.hpp>
 #include <ossia/editor/scenario/scenario.hpp>
@@ -15,6 +16,7 @@
 #include <ossia/editor/scenario/time_process.hpp>
 #include <ossia/editor/scenario/time_sync.hpp>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <vector>
@@ -233,6 +235,95 @@ TEST_CASE("A loop that takes no time does not stall the tick", "[unit][scenario]
   f.root->start();
   f.tick_to(900);
   CHECK(f.root->get_date().impl >= 900);
+}
+
+TEST_CASE(
+    "A fading stop goes on through the loops of its interval, then stops it",
+    "[unit][scenario][graphal]")
+{
+  loop_fixture f;
+  auto p = std::make_shared<probe>();
+  auto end = f.sync();
+  auto a = f.rigid(f.start_event(), f.ev(*end), 1000, p);
+  f.graphal(f.ev(*end), f.start_event());
+  auto& node = static_cast<ossia::nodes::interval&>(*a->node);
+
+  // The gains the graph gives the buffers of a, tick after tick.
+  std::vector<double> gains;
+  const auto tick_to = [&](int64_t date) {
+    while(f.root->get_date().impl < date)
+    {
+      f.root->tick(time_value{buffer}, token_request{});
+      for(const auto& tk : node.requested_tokens)
+      {
+        const auto [g0, g1] = node.fade_span(tk);
+        gains.push_back(g0);
+        gains.push_back(g1);
+      }
+      node.requested_tokens.clear();
+    }
+  };
+
+  f.root->start();
+  tick_to(600);
+  // Fades from 600 to 3000, through the loops at 1000 and 2000.
+  f.sc->request_stop_interval_at(*a, time_value{600});
+  f.sc->set_request_fade(*a, time_value{2400});
+  gains.clear();
+  tick_to(2700);
+  REQUIRE(a->running());
+  CHECK(node.fading());
+  CHECK(f.sc->stop_pending(*a));
+  REQUIRE_FALSE(gains.empty());
+  double last = 1.;
+  for(double g : gains)
+  {
+    CHECK(g <= last + 1e-9);
+    last = g;
+  }
+  CHECK(gains.back() == Catch::Approx(1. - 2100. / 2400.));
+
+  tick_to(3300);
+  CHECK_FALSE(a->running());
+  CHECK(gains.back() == Catch::Approx(0.).margin(1e-9));
+  // Stopped for good: the loop does not bring it back.
+  tick_to(4500);
+  CHECK_FALSE(a->running());
+}
+
+TEST_CASE(
+    "A stop landing where an interval loops stops it for good",
+    "[unit][scenario][graphal]")
+{
+  loop_fixture f;
+  auto p = std::make_shared<probe>();
+  auto end = f.sync();
+  auto a = f.rigid(f.start_event(), f.ev(*end), 1000, p);
+  f.graphal(f.ev(*end), f.start_event());
+  f.root->start();
+  f.tick_to(600);
+
+  SECTION("on a tick boundary")
+  {
+    f.sc->request_stop_interval_at(*a, time_value{3000});
+    f.tick_to(3600);
+    CHECK_FALSE(a->running());
+    CHECK(p->tokens.back().date.impl == 1000);
+  }
+  SECTION("inside a tick")
+  {
+    f.sc->request_stop_interval_at(*a, time_value{2000});
+    f.tick_to(2700);
+    CHECK_FALSE(a->running());
+    CHECK(p->tokens.back().date.impl == 1000);
+  }
+  SECTION("a stop asked before a loop is carried out after it")
+  {
+    f.sc->request_stop_interval_at(*a, time_value{2500});
+    f.tick_to(3300);
+    CHECK_FALSE(a->running());
+    CHECK(p->tokens.back().date.impl == 500);
+  }
 }
 
 TEST_CASE(

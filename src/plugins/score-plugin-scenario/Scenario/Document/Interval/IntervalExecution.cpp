@@ -396,6 +396,14 @@ void IntervalComponent::onSetup(
     m_ossia_interval->set_quarter_duration(
         ossia::quarter_duration<double>); // In our ideal musical world, a
                                           // "quarter" is half a logical second
+
+    m_ossia_interval->exclusive_group = interval().exclusiveGroup();
+    con(interval(), &Scenario::IntervalModel::exclusiveGroupChanged, this,
+        [this](int g) {
+      if(m_ossia_interval)
+        in_exec([g, cst = m_ossia_interval] { cst->exclusive_group = g; });
+    });
+    interval().setRunCount(0);
   }
   else
   {

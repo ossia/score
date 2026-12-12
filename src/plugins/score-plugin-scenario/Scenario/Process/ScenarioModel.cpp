@@ -203,6 +203,15 @@ void ProcessModel::setExclusive(bool b)
   }
 }
 
+void ProcessModel::setExclusiveGroups(bool b)
+{
+  if(b != m_exclusiveGroups)
+  {
+    m_exclusiveGroups = b;
+    exclusiveGroupsChanged(b);
+  }
+}
+
 Selection ProcessModel::selectableChildren() const noexcept
 {
   Selection objects;
