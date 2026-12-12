@@ -289,6 +289,12 @@ Threedim/ModelDisplay/Executor.hpp
   Threedim/RenderPipeline/Process.hpp
   Threedim/RenderPipeline/Process.cpp
   Threedim/RenderPipeline/Layer.hpp
+  Threedim/RaytracePipeline/Executor.hpp
+  Threedim/RaytracePipeline/Executor.cpp
+  Threedim/RaytracePipeline/Metadata.hpp
+  Threedim/RaytracePipeline/Process.hpp
+  Threedim/RaytracePipeline/Process.cpp
+  Threedim/RaytracePipeline/Layer.hpp
 
   Threedim/Splat/Executor.hpp
   Threedim/Splat/Executor.cpp
@@ -324,7 +330,7 @@ set_property(TARGET score_plugin_threedim PROPERTY SCORE_CUSTOM_PCH 1)
 setup_score_plugin(score_plugin_threedim)
 
 score_generate_command_list_file(score_plugin_threedim
-  "Threedim/RenderPipeline/Process.hpp;Threedim/GeometryViewer/Commands.hpp") 
+  "Threedim/RenderPipeline/Process.hpp;Threedim/RaytracePipeline/Process.hpp;Threedim/GeometryViewer/Commands.hpp")
 
 set(_t "${3RDPARTY_FOLDER}")
 score_register_license(fastgltf URL "https://github.com/spnda/fastgltf" FILES "${_t}/fastgltf/LICENSE.md")

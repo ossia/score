@@ -395,6 +395,14 @@ struct RenderedMergeGeometriesNode final : NodeRenderer
     GpuBakeParams params{};
     int attributeCount{};
     bool used{};
+    // What `output` holds: the parameters and the content version of the
+    // source (RenderList::bufferContentVersion) of the last pass that wrote
+    // it. The pass runs again only when one of them moved; a source nothing
+    // is known about is baked in every frame.
+    QRhiBuffer* bakedOutput{};
+    GpuBakeParams bakedParams{};
+    uint64_t bakedSource{};
+    bool run{};
   };
   ossia::flat_map<std::pair<int, QRhiBuffer*>, GpuBake> m_gpuBakes;
   QRhiComputePipeline* m_gpuBakePipeline{};
@@ -713,15 +721,66 @@ struct RenderedMergeGeometriesNode final : NodeRenderer
     m_gpuBakeFrame = renderer.frame;
 
     auto& rhi = *renderer.state.rhi;
+    bool active = false;
+    for(auto& [key, bake] : m_gpuBakes)
+    {
+      bake.run = false;
+      if(!bake.used || bake.attributeCount == 0 || !bake.srb
+         || RenderList::hasRetiredBinding(*bake.srb))
+        continue;
+      active = true;
+    }
+    if(!active)
+      return;
+
+    // A frame in which no bake has anything to do commits nothing here. That
+    // can be told before the commit when the versions of the sources are
+    // what their producers reported: a report is made when a write is queued.
+    // (Where QRhi tracks the writes itself, it only sees them at the commit.)
+    {
+      bool mayRun = false;
+      for(auto& [key, bake] : m_gpuBakes)
+      {
+        if(!bake.used || bake.attributeCount == 0 || !bake.srb
+           || RenderList::hasRetiredBinding(*bake.srb))
+          continue;
+        const uint64_t version = RenderList::bufferWritesTracked(bake.boundSource)
+                                     ? 0
+                                     : RenderList::bufferContentVersion(bake.boundSource);
+        if(version == 0 || version != bake.bakedSource || bake.bakedOutput != bake.output
+           || std::memcmp(&bake.bakedParams, &bake.params, sizeof(GpuBakeParams)) != 0)
+        {
+          mayRun = true;
+          break;
+        }
+      }
+      if(!mayRun)
+        return;
+    }
+
+    // What the sources' producers queued in this frame is committed first, as
+    // the compute pass below would have: QRhi has then seen every write to
+    // them (the content versions are current), and the order of the commands
+    // does not depend on whether the pass runs.
+    if(res)
+      commands.resourceUpdate(res);
+    res = rhi.nextResourceUpdateBatch();
+
     bool any = false;
     for(auto& [key, bake] : m_gpuBakes)
     {
       if(!bake.used || bake.attributeCount == 0 || !bake.srb
          || RenderList::hasRetiredBinding(*bake.srb))
         continue;
-      if(!res)
-        res = rhi.nextResourceUpdateBatch();
+      // The output holds what the source and the parameters make it: nothing
+      // to do when neither changed since the pass that wrote it.
+      const bool written
+          = RenderList::bufferContentChanged(bake.boundSource, bake.bakedSource);
+      if(!written && bake.bakedOutput == bake.output
+         && std::memcmp(&bake.bakedParams, &bake.params, sizeof(GpuBakeParams)) == 0)
+        continue;
       res->updateDynamicBuffer(bake.ubo, 0, sizeof(GpuBakeParams), &bake.params);
+      bake.run = true;
       any = true;
     }
     if(!any)
@@ -737,11 +796,15 @@ struct RenderedMergeGeometriesNode final : NodeRenderer
     commands.setComputePipeline(m_gpuBakePipeline);
     for(auto& [key, bake] : m_gpuBakes)
     {
-      if(!bake.used || bake.attributeCount == 0 || !bake.srb
-         || RenderList::hasRetiredBinding(*bake.srb))
+      if(!bake.run)
         continue;
       commands.setShaderResources(bake.srb);
       commands.dispatch(bake.params.counts[2] / kGpuBakeLocalSize, bake.params.counts[3], 1);
+      bake.bakedOutput = bake.output;
+      bake.bakedParams = bake.params;
+      // The pass wrote it: what mirrors it downstream (the Scene
+      // Preprocessor's mesh arena) copies it again.
+      RenderList::noteBufferContent(bake.output);
     }
 
     if(needsComputeBarrier)

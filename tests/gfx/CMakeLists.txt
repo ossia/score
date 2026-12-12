@@ -99,6 +99,7 @@ function(score_add_isf_test name source)
 endfunction()
 
 score_add_isf_test(image          IsfImageInputs.cpp)
+score_add_isf_test(run_once       GfxIsfRunOnce.cpp)
 
 # Regression guard for the storage-buffer-into-uniform_input descriptor mismatch:
 # invalid on Vulkan (VUID-VkWriteDescriptorSet-descriptorType-00330, then a
@@ -141,6 +142,7 @@ score_add_csf_test(image3d  CsfImage3d.cpp)
 # keeps writing the closed form at each size with no stale slice.
 # Green on both backends.
 score_add_csf_test(image3d_resize CsfImage3dResize.cpp)
+score_add_csf_test(run_once GfxCsfRunOnce.cpp)
 # CSF cube + array storage-image compute write, sampled downstream. ISOLATED like
 # image3d: the GL layered-storage workaround must cover cube/array, else
 # faces/layers past 0 read black on OpenGL. Green on both backends.
@@ -612,6 +614,56 @@ score_add_gfx_test(buffer_adoption_lifetime GfxBufferAdoptionLifetime.cpp)
 score_add_gfx_test(retired_address_reuse GfxRetiredAddressReuse.cpp)
 score_add_gfx_test(raw_raster_buffer_input GfxRawRasterBufferInput.cpp)
 score_add_gfx_test(raw_raster_aux_count GfxRawRasterAuxCount.cpp)
+# A raw raster's PERSISTENT AUXILIARY ping-pong pair: one exchange per frame on
+# the single-target, multi-target and MANUAL paths, and with two outgoing edges.
+score_add_gfx_test(raw_raster_persistent_aux GfxRawRasterPersistentAux.cpp)
+# The native Vulkan ray tracing components on a real device: acceleration
+# structures, pipeline and shader binding table, descriptor set, a trace into
+# a QRhi texture inside a QRhi frame, pixels read back. Vulkan with ray
+# tracing only; a SKIP anywhere else. Its shader and the SPIR-V modules
+# precompiled from it are in raytrace/, not in corpus/: QShaderBaker has no
+# ray tracing stage, so test_gfx_shader_corpus_targets cannot bake them.
+score_add_gfx_test(ray_trace_slice GfxRayTraceSlice.cpp)
+target_compile_definitions(test_gfx_ray_trace_slice PRIVATE
+  GFX_TEST_RAYTRACE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace")
+
+# RenderedRawRaytracePipelineNode, the renderer of a RAW_RAYTRACE_PIPELINE
+# shader, in a graph: geometry producer -> node -> sink, pixels read back.
+# Vulkan with ray tracing only (a SKIP that says why anywhere else), except
+# raytrace_node_refusal, which asserts on what the node does where it cannot
+# run. The fixtures rtn-*.rt and their precompiled SPIR-V are in raytrace/;
+# SCORE_RT_WRITE_PRECOMPILED=1 ctest -R test_unit_rt_shader_compiler writes
+# the modules again.
+#   geometry   CPU and GPU meshes, a compute-produced geometry, custom
+#              indices, moving / growing / removed geometry, model transform
+#   inputs     controls, an image input, an auxiliary buffer of the geometry,
+#              the camera block from the geometry and from the Scene input
+#   outputs    two outputs of different formats, MANUAL execution, persistent
+#              inputs, resize, two sinks, edges removed and added
+#   scene      behind the Scene Preprocessor: one instance per draw, with its
+#              world transform and its index
+#   refusal    other backends, devices without ray tracing, shaders the node
+#              cannot run; and run-time compilation when there is a glslang
+#   soak       200 frames of a moving mesh; meant for a validated run
+#              (SCORE_GPU_VALIDATION=2 with the SDK layer)
+#   accumulation  ACCUMULATION_INDEX: counts the frames of a still picture,
+#              and goes back to 0 with a control, an event input, the
+#              geometry, the Camera input, the output size, and the scene or
+#              the camera behind the Scene Preprocessor
+#   procedural boxes carried by a geometry (its `rt_aabbs` auxiliary) and the
+#              hit group whose intersection stage puts spheres in them
+foreach(_rtn geometry inputs outputs scene refusal soak accumulation procedural)
+  string(SUBSTRING "${_rtn}" 0 1 _rtn_first)
+  string(TOUPPER "${_rtn_first}" _rtn_first)
+  string(SUBSTRING "${_rtn}" 1 -1 _rtn_rest)
+  score_add_gfx_test(raytrace_node_${_rtn} GfxRaytraceNode${_rtn_first}${_rtn_rest}.cpp)
+  target_compile_definitions(test_gfx_raytrace_node_${_rtn} PRIVATE
+    GFX_TEST_RAYTRACE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace")
+endforeach()
+if(SCORE_TEST_GLSLANG_OK)
+  target_compile_definitions(test_gfx_raytrace_node_refusal PRIVATE
+    RT_TEST_GLSLANG="${SCORE_TEST_GLSLANG}")
+endif()
 score_add_gfx_test(depth_sampler   GfxDepthSampler.cpp)
 score_add_gfx_test(storage_visibility GfxStorageVisibility.cpp)
 score_add_gfx_test(multiview       GfxMultiview.cpp)
@@ -906,6 +958,97 @@ score_add_gfx_test(scene_gpu_color_uv1 GfxScenePreprocessorGpuColorUv1.cpp)
 score_gfx_test_offset_allocator(test_gfx_scene_gpu_color_uv1)
 score_gfx_test_offset_allocator(test_gfx_material_texture_swap)
 score_gfx_test_offset_allocator(test_gfx_mesh_slabs)
+# The ray tracing node behind the real ScenePreprocessorNode (registered with
+# the other raytrace_node_* tests above).
+score_gfx_test_offset_allocator(test_gfx_raytrace_node_scene)
+score_gfx_test_offset_allocator(test_gfx_raytrace_node_accumulation)
+
+# The scene's acceleration structure and scene geometry for ray tracing, as
+# the Scene Preprocessor builds and publishes them for the consumers that ask
+# (Node::sceneTlasRequest): scene -> preprocessor -> ray tracing node -> sink,
+# pixels read back. The fixtures rts-*.rt and their precompiled SPIR-V are in
+# raytrace/. What needs a device that traces says so in a SKIP elsewhere; the
+# cases about what is published run on every backend.
+#   table      the vertex streams by name and `scene_rt_draws`: a shader reads
+#              the first triangle of every draw through them
+#   tlas       primary rays against the published structure; what transforms,
+#              shared meshes, scene edits, a consumer connected and
+#              disconnected, and a rebuilt render list cost; and that a graph
+#              without a consumer makes nothing
+#   materials  what an instance takes from its material: mask, facing and
+#              opacity flags, hit group; two consumers with different hit
+#              groups; and what is not in the structure yet (instance groups,
+#              skinning)
+#   shading    a closest-hit stage with the SCENE_GEOMETRY helpers: normal,
+#              texture coordinates and textured base colour, against a
+#              rasterization of the same scene (corpus/rr-scene-attributes, and
+#              the library's classic_pbr when SCORE_TEST_LIBRARY_ROOT is set)
+#   dynamic    meshes whose positions, or positions and indices, are GPU
+#              buffers rewritten in place: refitted, or rebuilt, every frame
+#   memory     pooled storage for 2,000 bottom levels, compaction, a scene
+#              swap that returns memory, the build and memory budgets
+#   emitters   the tables of the emissive geometry and the generated helpers
+#              that sample them: the light a point receives, against the
+#              analytic form factors
+foreach(_rts table tlas materials shading dynamic emitters memory)
+  string(SUBSTRING "${_rts}" 0 1 _rts_first)
+  string(TOUPPER "${_rts_first}" _rts_first)
+  string(SUBSTRING "${_rts}" 1 -1 _rts_rest)
+  score_add_gfx_test(raytrace_scene_${_rts} GfxSceneRt${_rts_first}${_rts_rest}.cpp)
+  target_compile_definitions(test_gfx_raytrace_scene_${_rts} PRIVATE
+    GFX_TEST_RAYTRACE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace")
+  score_gfx_test_offset_allocator(test_gfx_raytrace_scene_${_rts})
+endforeach()
+
+# A compute shader that queries the scene's acceleration structure.
+score_add_gfx_test(csf_ray_query GfxCsfRayQuery.cpp)
+target_compile_definitions(test_gfx_csf_ray_query PRIVATE
+  GFX_TEST_RAYTRACE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace")
+score_gfx_test_offset_allocator(test_gfx_csf_ray_query)
+
+# What GPU-resident meshes cost per frame, and what a write to one does: a
+# primitive behind the real PBR Mesh (avnd bridge), a mesh written by a
+# compute shader, traced; and the same primitive rasterized on every backend.
+if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
+  score_add_gfx_plugin_test(raytrace_scene_static
+    SOURCES GfxSceneRtStatic.cpp
+    HIDDEN
+      "${_threedim}/Primitive.cpp"
+      "${_threedim}/PBRMesh.cpp"
+    PLUGINS score_plugin_avnd
+    HEADERS_FROM score_plugin_threedim)
+  target_compile_definitions(test_gfx_raytrace_scene_static PRIVATE
+    GFX_TEST_RAYTRACE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace")
+  score_gfx_test_offset_allocator(test_gfx_raytrace_scene_static)
+
+  # What the producers of GPU buffers (Instancer, Merge Geometries, a raw QRhi
+  # writer) cost a scene per frame, with their reports and with QRhi's own
+  # write tracking alone; rasterized on every backend, traced on Vulkan.
+  score_add_gfx_plugin_test(scene_buffer_writes
+    SOURCES GfxSceneBufferWrites.cpp
+    HIDDEN
+      "${_threedim}/Primitive.cpp"
+      "${_threedim}/PBRMesh.cpp"
+      "${_threedim}/Instancer.cpp"
+    PLUGINS score_plugin_avnd
+    HEADERS_FROM score_plugin_threedim)
+  target_compile_definitions(test_gfx_scene_buffer_writes PRIVATE
+    GFX_TEST_RAYTRACE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace")
+  score_gfx_test_offset_allocator(test_gfx_scene_buffer_writes)
+
+  # Particles a compute shader rewrites in every frame, through the Instancer's
+  # Points inlet: the instances are where the shader put them in that frame.
+  score_add_gfx_plugin_test(particles_through_instancer
+    SOURCES GfxParticlesThroughInstancer.cpp
+    HIDDEN
+      "${_threedim}/Instancer.cpp"
+    PLUGINS score_plugin_avnd
+    HEADERS_FROM score_plugin_threedim)
+  target_compile_definitions(test_gfx_particles_through_instancer PRIVATE
+    GFX_TEST_RAYTRACE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/raytrace"
+    GFX_TEST_PARTICLES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/particles")
+  score_gfx_test_offset_allocator(test_gfx_particles_through_instancer)
+endif()
 
 # The GfxContext incremental edge-to-not-yet-present-node case is a DOCUMENTED
 # GAP: the two-channel GfxContext baseline-diff bug is not reproducible through
@@ -1686,6 +1829,11 @@ score_add_gfx_test(scene_library_shaders GfxSceneLibraryShaders.cpp)
 score_gfx_test_offset_allocator(test_gfx_scene_library_shaders)
 score_gfx_test_offset_allocator(test_gfx_scene_preprocessor_regressions)
 
+# scene_volumes / scene_volume_data: what is published, and that only the
+# grid that changed is uploaded.
+score_add_gfx_test(scene_volumes_published GfxSceneVolumesPublished.cpp)
+score_gfx_test_offset_allocator(test_gfx_scene_volumes_published)
+
 # A raw raster OUTPUTS.WIDTH / HEIGHT expression reading an input sizes the
 # target and follows the input, in 2D and cube outputs.
 score_add_gfx_test(raster_output_size_expression GfxRasterOutputSizeExpression.cpp)
@@ -1810,6 +1958,10 @@ score_gfx_test_offset_allocator(test_gfx_stale_slot_flatten)
 
 # GPUStridedCopy matches the per-element copy regions it replaces.
 score_add_gfx_test(strided_copy GfxStridedCopy.cpp)
+
+# RenderList::bufferContentVersion, operation by operation: QRhi's own write
+# serial where the Qt has it, the producers' reports elsewhere.
+score_add_gfx_test(buffer_write_serial GfxBufferWriteSerial.cpp)
 
 # The buffer view's gather pass reads back the elements asked for, packed, and
 # in an overview the extents of every element.
@@ -2215,6 +2367,13 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
   # node's camera input, and is added to documents saved without it.
   score_add_gfx_process_test(render_pipeline_camera_port
     GfxRenderPipelineCameraPort.cpp score_plugin_threedim score_plugin_avnd)
+
+  # The Ray Tracing Pipeline process: a .rt file becomes a process and a node
+  # with the same ports, without baking QShaders, and round-trips.
+  score_add_gfx_process_test(raytrace_pipeline
+    GfxRaytracePipelineProcess.cpp score_plugin_threedim score_plugin_avnd)
+  target_compile_definitions(test_gfx_process_raytrace_pipeline PRIVATE
+    RT_TEST_FIXTURE_DIR="${SCORE_ROOT_SOURCE_DIR}/tests/unit/raytrace")
 endif()
 
 # A scene filter CSF rewriting indirect_draw_cmds on one branch drives that
