@@ -3,7 +3,7 @@
 if [[ $# > 0 ]]; then
   export SDK_VERSION=$1
 else
-  export SDK_VERSION=sdk44
+  export SDK_VERSION=sdk46
 fi
 
 echo "Running on OSTYPE: '$OSTYPE'"
