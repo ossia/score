@@ -182,3 +182,53 @@ TEST_CASE("A plain geometry is a single draw where it is", "[threedim][viewer]")
   CHECK(d.draws[0].world.isIdentity());
   CHECK(d.gizmos.empty());
 }
+
+TEST_CASE("A primitive cloud is drawn as points, inside its bulk", "[threedim][viewer]")
+{
+  // Rows of x y z and a colour: a point cloud as the PLY parser gives it.
+  using C = ossia::primitive_cloud_component::column;
+  struct Row
+  {
+    float x, y, z;
+    uint8_t r, g, b, pad;
+  };
+  auto rows = std::make_shared<std::vector<Row>>();
+  for(int i = 0; i < 2000; i++)
+    rows->push_back({float(i % 50), float(i / 50), 0.f, 255, 128, 0, 0});
+  auto cloud = std::make_shared<ossia::primitive_cloud_component>();
+  auto buf = std::make_shared<ossia::buffer_resource>();
+  ossia::buffer_data bd;
+  bd.data = std::shared_ptr<const void>(rows, rows->data());
+  bd.byte_size = int64_t(rows->size() * sizeof(Row));
+  buf->resource = std::move(bd);
+  buf->dirty_index = 1;
+  cloud->raw_data = buf;
+  cloud->row_stride = sizeof(Row);
+  cloud->primitive_count = rows->size();
+  cloud->columns = {{"x", C::f32, 0}, {"y", C::f32, 4}, {"z", C::f32, 8},
+                    {"red", C::u8, 12}, {"green", C::u8, 13}, {"blue", C::u8, 14}};
+  cloud->columns_hash
+      = ossia::primitive_cloud_component::column_layout_hash(cloud->columns, cloud->row_stride);
+
+  Gfx::GeometryViewer::SceneDescription d;
+  const auto sc = scene({node(
+      "cloud", {translate(100.f, 0.f, 0.f), ossia::primitive_cloud_component_ptr(cloud)})});
+  describeScene(sc, d);
+  REQUIRE(d.draws.size() == 1);
+  REQUIRE(d.clouds.size() == 1);
+  REQUIRE(d.draws[0].primitive);
+  REQUIRE(d.draws[0].primitive->topology == ossia::primitive_topology::points);
+  REQUIRE(d.draws[0].primitive->vertex_count == 2000);
+  REQUIRE(d.draws[0].world.column(3).x() == Catch::Approx(100.f));
+  // Framed where the points are, once moved.
+  REQUIRE_FALSE(d.bounds.empty());
+  REQUIRE(d.bounds.min[0] >= 100.f);
+  REQUIRE(d.bounds.max[0] <= 149.f);
+  REQUIRE(d.bounds.max[1] <= 39.f);
+
+  // The same scene walked again draws the same points: nothing to upload.
+  const auto* first = d.draws[0].primitive;
+  describeScene(sc, d);
+  REQUIRE(d.draws.size() == 1);
+  REQUIRE(d.draws[0].primitive == first);
+}

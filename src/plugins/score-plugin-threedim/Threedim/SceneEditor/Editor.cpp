@@ -5,23 +5,33 @@
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
+#include <Gfx/Settings/Model.hpp>
+
+#include <score/application/GUIApplicationContext.hpp>
+
 #include <Threedim/SceneEditor/AssetCache.hpp>
 #include <Threedim/SceneEditor/Commands.hpp>
 #include <Threedim/SceneEditor/Process.hpp>
+#include <Threedim/SceneEditor/SceneView.hpp>
 
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QDropEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QKeyEvent>
 #include <QShortcut>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
 #include <QPixmap>
 #include <QPushButton>
 #include <QScrollArea>
@@ -34,6 +44,199 @@
 
 namespace Gfx::SceneEditor
 {
+namespace
+{
+//! The letter in front of a number box: dragging it left and right changes
+//! the number, as the labels of such boxes do in 3D software.
+class ScrubLabel final : public QLabel
+{
+public:
+  ScrubLabel(const QString& text, QColor colour, QDoubleSpinBox* box, std::function<void()> done)
+      : QLabel{text}
+      , m_box{box}
+      , m_done{std::move(done)}
+  {
+    setCursor(Qt::SizeHorCursor);
+    setToolTip(QObject::tr("Drag to change the value (Shift: slowly, Ctrl: fast)"));
+    QPalette pal = palette();
+    pal.setColor(QPalette::WindowText, colour);
+    setPalette(pal);
+    QFont f = font();
+    f.setBold(true);
+    setFont(f);
+  }
+
+protected:
+  void mousePressEvent(QMouseEvent* ev) override
+  {
+    m_last = ev->globalPosition().x();
+    m_value = m_box->value();
+    m_dragging = true;
+  }
+  void mouseMoveEvent(QMouseEvent* ev) override
+  {
+    if(!m_dragging)
+      return;
+    const double dx = ev->globalPosition().x() - m_last;
+    m_last = ev->globalPosition().x();
+    const double gain = (ev->modifiers() & Qt::ShiftModifier)     ? 0.02
+                        : (ev->modifiers() & Qt::ControlModifier) ? 1.
+                                                                  : 0.2;
+    // Kept apart from the box, which rounds what it shows.
+    m_value += dx * gain * m_box->singleStep();
+    m_box->setValue(m_value);
+  }
+  void mouseReleaseEvent(QMouseEvent*) override
+  {
+    if(m_dragging && m_done)
+      m_done();
+    m_dragging = false;
+  }
+
+private:
+  QDoubleSpinBox* m_box;
+  std::function<void()> m_done;
+  double m_last{}, m_value{};
+  bool m_dragging{false};
+};
+
+//! The list of nodes: dropping a row on another makes it its child.
+class NodeTree final : public QTreeWidget
+{
+public:
+  std::function<void(int32_t node, int32_t parent)> onReparent;
+
+protected:
+  void dropEvent(QDropEvent* ev) override
+  {
+    auto* moved = currentItem();
+    auto* target = itemAt(ev->position().toPoint());
+    if(moved && onReparent)
+    {
+      int32_t parent = -1;
+      if(target)
+      {
+        // On a row: into it. Between rows: next to them.
+        if(dropIndicatorPosition() == QAbstractItemView::OnItem)
+          parent = target->data(0, Qt::UserRole).toInt();
+        else if(target->parent())
+          parent = target->parent()->data(0, Qt::UserRole).toInt();
+      }
+      onReparent(moved->data(0, Qt::UserRole).toInt(), parent);
+    }
+    // The list is rebuilt from the scene: nothing for the widget to move.
+    ev->setDropAction(Qt::IgnoreAction);
+    ev->accept();
+  }
+};
+
+//! A small picture for each kind of node, in the list.
+QIcon kindIcon(NodeKind kind)
+{
+  static std::map<NodeKind, QIcon> icons;
+  if(auto it = icons.find(kind); it != icons.end())
+    return it->second;
+  QPixmap pm{32, 32};
+  pm.fill(Qt::transparent);
+  QPainter p{&pm};
+  p.setRenderHint(QPainter::Antialiasing, true);
+  p.setPen(QPen{QColor(205, 205, 210), 2.4});
+  switch(kind)
+  {
+    case NodeKind::Cube: p.drawRect(7, 7, 18, 18); break;
+    case NodeKind::Sphere: p.drawEllipse(6, 6, 20, 20); break;
+    case NodeKind::Plane:
+      p.drawPolygon(QPolygonF{{QPointF{4, 22}, QPointF{12, 10}, QPointF{28, 10}, QPointF{20, 22}}});
+      break;
+    case NodeKind::Cylinder:
+      p.drawEllipse(8, 5, 16, 7);
+      p.drawLine(8, 9, 8, 24);
+      p.drawLine(24, 9, 24, 24);
+      p.drawArc(8, 20, 16, 7, 180 * 16, 180 * 16);
+      break;
+    case NodeKind::Cone:
+      p.drawLine(16, 4, 6, 24);
+      p.drawLine(16, 4, 26, 24);
+      p.drawArc(6, 20, 20, 7, 180 * 16, 180 * 16);
+      break;
+    case NodeKind::Torus:
+      p.drawEllipse(4, 9, 24, 14);
+      p.drawEllipse(11, 13, 10, 5);
+      break;
+    case NodeKind::Light:
+      p.setPen(QPen{QColor(250, 215, 110), 2.4});
+      p.drawEllipse(11, 11, 10, 10);
+      for(int i = 0; i < 8; i++)
+      {
+        const double a = 0.785398 * i;
+        p.drawLine(QPointF{16 + 8 * std::cos(a), 16 + 8 * std::sin(a)},
+                   QPointF{16 + 12 * std::cos(a), 16 + 12 * std::sin(a)});
+      }
+      break;
+    case NodeKind::Camera:
+      p.setPen(QPen{QColor(130, 195, 250), 2.4});
+      p.drawRect(4, 10, 16, 12);
+      p.drawPolygon(QPolygonF{{QPointF{20, 16}, QPointF{28, 10}, QPointF{28, 22}}});
+      break;
+    case NodeKind::Asset:
+      p.setPen(QPen{QColor(200, 185, 235), 2.4});
+      p.drawPolygon(QPolygonF{{QPointF{16, 4}, QPointF{27, 10}, QPointF{27, 22}, QPointF{16, 28},
+                               QPointF{5, 22}, QPointF{5, 10}}});
+      p.drawLine(16, 16, 16, 28);
+      p.drawLine(16, 16, 5, 10);
+      p.drawLine(16, 16, 27, 10);
+      break;
+    case NodeKind::Empty:
+      p.setPen(QPen{QColor(160, 160, 165), 2.4});
+      p.drawLine(16, 5, 16, 27);
+      p.drawLine(5, 16, 27, 16);
+      p.drawLine(9, 23, 23, 9);
+      break;
+  }
+  p.end();
+  return icons[kind] = QIcon{pm};
+}
+
+//! An eye, open or shut: whether a node shows.
+QIcon eyeIcon(bool open)
+{
+  static QIcon icons[2];
+  static bool made = false;
+  if(!made)
+  {
+    for(int k = 0; k < 2; k++)
+    {
+      QPixmap pm{32, 32};
+      pm.fill(Qt::transparent);
+      QPainter p{&pm};
+      p.setRenderHint(QPainter::Antialiasing, true);
+      p.setPen(QPen{k ? QColor(210, 210, 215) : QColor(110, 110, 115), 2.4});
+      QPainterPath lid;
+      lid.moveTo(4, 16);
+      lid.quadTo(16, 4, 28, 16);
+      if(k)
+      {
+        lid.quadTo(16, 28, 4, 16);
+        p.drawPath(lid);
+        p.setBrush(QColor(210, 210, 215));
+        p.drawEllipse(QPointF{16, 16}, 4, 4);
+      }
+      else
+      {
+        QPainterPath shut;
+        shut.moveTo(4, 14);
+        shut.quadTo(16, 26, 28, 14);
+        p.drawPath(shut);
+      }
+      p.end();
+      icons[k] = QIcon{pm};
+    }
+    made = true;
+  }
+  return icons[open ? 1 : 0];
+}
+}
+
 Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
     : QWidget{parent}
     , m_model{model}
@@ -67,7 +270,7 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
         tr("3D files (*.obj *.gltf *.glb *.fbx *.ply *.stl *.off *.usd *.usda *.usdc "
            "*.usdz *.vdb *.nvdb *.splat *.spz);;All files (*)"));
     if(!files.isEmpty())
-      addAssets(files, m_view->groundPoint(m_view->rect().center()));
+      addAssets(files, m_view->placementPoint(m_view->rect().center()));
   });
   add->setMenu(menu);
   m_addButton = add;
@@ -104,16 +307,20 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   frame->setText(tr("Frame"));
   connect(frame, &QToolButton::clicked, this, [this] { m_view->frame(); });
   bar->addWidget(frame);
-  auto dup = new QToolButton;
-  dup->setText(tr("Duplicate"));
   auto doDuplicate = [this] { duplicateSelected(); };
-  connect(dup, &QToolButton::clicked, this, doDuplicate);
-  bar->addWidget(dup);
-  auto del = new QToolButton;
-  del->setText(tr("Delete"));
   auto doDelete = [this] { deleteSelected(); };
-  connect(del, &QToolButton::clicked, this, doDelete);
-  bar->addWidget(del);
+  bar->addSpacing(12);
+  m_shading = new QComboBox;
+  m_shading->addItems({tr("Wireframe"), tr("Solid"), tr("Material")});
+  m_shading->setCurrentIndex(int(ShadingMode::Material));
+  m_shading->setToolTip(
+      tr("How the view draws the shapes (Z: next, Shift+Z: wireframe on and off).\n"
+         "Wireframe: the edges. Solid: one grey, the shapes alone. Material: colours and textures."));
+  m_shading->setFocusPolicy(Qt::NoFocus);
+  connect(m_shading, &QComboBox::activated, this, [this](int i) {
+    m_view->setShading(ShadingMode(i));
+  });
+  bar->addWidget(m_shading);
   bar->addStretch(1);
   bar->addWidget(new QLabel{tr("View angle")});
   auto fov = new QDoubleSpinBox;
@@ -126,9 +333,63 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   lay->addLayout(bar);
 
   auto split = new QSplitter{Qt::Horizontal};
-  m_tree = new QTreeWidget;
+  auto tree = new NodeTree;
+  m_tree = tree;
   m_tree->setHeaderHidden(true);
-  m_tree->setMinimumWidth(110);
+  m_tree->setMinimumWidth(130);
+  // The name, then an eye: whether the node shows.
+  m_tree->setColumnCount(2);
+  m_tree->header()->setStretchLastSection(false);
+  m_tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+  m_tree->header()->setSectionResizeMode(1, QHeaderView::Fixed);
+  m_tree->header()->resizeSection(1, 26);
+  m_tree->setIconSize(QSize{16, 16});
+  m_tree->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
+  m_tree->setDragEnabled(true);
+  m_tree->setAcceptDrops(true);
+  m_tree->setDropIndicatorShown(true);
+  m_tree->setDragDropMode(QAbstractItemView::InternalMove);
+  m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
+  tree->onReparent = [this](int32_t node, int32_t parent) {
+    SceneData s = m_model.scene();
+    if(s.find(node) && s.find(node)->parent != parent && s.reparent(node, parent))
+      apply(s, false);
+  };
+  connect(m_tree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it, int column) {
+    // The eye.
+    if(column != 1 || m_refreshing)
+      return;
+    const int32_t id = it->data(0, Qt::UserRole).toInt();
+    SceneData s = m_model.scene();
+    if(auto* n = s.find(id))
+    {
+      n->visible = !n->visible;
+      apply(s, false);
+    }
+  });
+  connect(m_tree, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem* it, int column) {
+    // A name typed in the list.
+    if(column != 0 || m_refreshing)
+      return;
+    const int32_t id = it->data(0, Qt::UserRole).toInt();
+    const QString name = it->text(0).trimmed();
+    SceneData s = m_model.scene();
+    auto* n = s.find(id);
+    if(!n || name.isEmpty() || name == n->name)
+    {
+      // Refused: the list shows the name there is.
+      m_treeSignature.clear();
+      refreshTree();
+      return;
+    }
+    n->name = name;
+    apply(s, false);
+  });
+  connect(m_tree, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+    if(auto* it = m_tree->itemAt(pos))
+      select(it->data(0, Qt::UserRole).toInt());
+    showMenu(m_tree->viewport()->mapToGlobal(pos));
+  });
   connect(m_tree, &QTreeWidget::currentItemChanged, this,
           [this](QTreeWidgetItem* it, QTreeWidgetItem*) {
     if(m_refreshing)
@@ -159,6 +420,25 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   m_view->onFilesDropped = [this](const QStringList& files, QVector3D at) {
     addAssets(files, at);
   };
+  m_view->onContextMenu = [this](QPoint at) { showMenu(at); };
+  m_view->onShadingChanged = [this](ShadingMode m) {
+    QSignalBlocker block{m_shading};
+    m_shading->setCurrentIndex(int(m));
+  };
+  // The picture of the view: the scene through the renderer of the Geometry
+  // viewer, in the graphics API the application is set to.
+  m_sceneView = std::make_unique<SceneView>(
+      score::AppContext().settings<Gfx::Settings::Model>().graphicsApiEnum());
+  m_view->onRender = [this](const ViewRequest& r) { return m_sceneView->render(r); };
+  connect(&AssetCache::instance(), &AssetCache::changed, this, [this] {
+    // A file finished loading: it has a shape now, and a size to rest it by.
+    SceneData s = m_model.scene();
+    if(placeLoaded(s))
+      apply(s, false);
+    else
+      publish();
+    refreshProperties();
+  });
   fov->setValue(m_view->camera().fov);
   connect(fov, &QDoubleSpinBox::valueChanged, this, [this](double v) {
     m_view->setViewFov(float(v));
@@ -167,7 +447,7 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
 
   auto scroll = new QScrollArea;
   scroll->setWidgetResizable(true);
-  scroll->setMinimumWidth(200);
+  scroll->setMinimumWidth(230);
   scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   scroll->setWidget(makeProperties());
   split->addWidget(scroll);
@@ -176,11 +456,12 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   split->setStretchFactor(2, 0);
   // The view takes what the two side panels leave, also when the editor is a
   // tab of the main window rather than a window of its own.
-  split->setSizes({170, 100000, 270});
+  split->setSizes({190, 100000, 290});
   lay->addWidget(split, 1);
 
   // Undo, redo, or another view of the same process: follow the model.
   connect(&m_model, &Model::sceneChanged, this, [this] {
+    publish();
     m_view->setScene(m_model.scene());
     if(!m_model.scene().find(m_selected))
       m_selected = -1;
@@ -203,13 +484,7 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   key(QKeySequence::Paste, [this] { pasteCopied(); });
   key(Qt::CTRL | Qt::Key_D, [this] { duplicateSelected(); });
   key(Qt::CTRL | Qt::Key_G, [this] { groupSelected(); });
-  key(Qt::Key_F2, [this] {
-    if(m_model.scene().find(m_selected))
-    {
-      m_name->setFocus();
-      m_name->selectAll();
-    }
-  });
+  key(Qt::Key_F2, [this] { renameSelected(); });
   key(Qt::SHIFT | Qt::Key_A, [this] { m_addButton->showMenu(); });
   // Undo and redo reach the document also when this is a window of its own.
   key(QKeySequence::Undo, [this] {
@@ -226,23 +501,90 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   });
   // The node list answers the view's keys (W, E, R, F, H, Delete...).
   m_tree->installEventFilter(this);
-  for(auto* b : {add, frame, dup, del})
+  for(auto* b : {add, frame})
     b->setFocusPolicy(Qt::NoFocus);
-  add->setToolTip(tr("Add a node (Shift+A)"));
-  frame->setToolTip(tr("Frame the selection (F); everything: A"));
-  dup->setToolTip(tr("Duplicate (Ctrl+D)"));
-  del->setToolTip(tr("Delete (Del)"));
+  for(auto* b : m_modeButtons)
+    b->setFocusPolicy(Qt::NoFocus);
+  m_axesButton->setFocusPolicy(Qt::NoFocus);
+  add->setToolTip(tr("Add a node (Shift+A, or right click in the view)"));
+  frame->setToolTip(tr("Frame the selection, or everything when nothing is selected (F); everything: A"));
 
+  publish();
   m_view->setScene(m_model.scene());
-  m_view->frame();
+  m_view->frameAll();
   refreshTree();
   refreshProperties();
-  resize(1180, 680);
+  resize(1280, 760);
 }
 
 Editor::~Editor()
 {
   commit();
+  // The view asks it for its picture.
+  m_view->onRender = {};
+}
+
+void Editor::publish()
+{
+  if(m_sceneView)
+    m_sceneView->setScene(m_builder.build(m_model.scene()));
+}
+
+void Editor::renameSelected()
+{
+  for(QTreeWidgetItemIterator it{m_tree}; *it; ++it)
+    if((*it)->data(0, Qt::UserRole).toInt() == m_selected)
+    {
+      m_tree->setFocus();
+      m_tree->editItem(*it, 0);
+      return;
+    }
+}
+
+void Editor::showMenu(QPoint globalPos)
+{
+  const auto* sel = m_model.scene().find(m_selected);
+  QMenu menu{this};
+  if(auto* add = m_addButton->menu())
+  {
+    auto* sub = menu.addMenu(tr("Add"));
+    sub->addActions(add->actions());
+  }
+  menu.addSeparator();
+  menu.addAction(sel ? tr("Frame\tF") : tr("Frame everything\tF"), this, [this] { m_view->frame(); });
+  if(sel)
+  {
+    menu.addSeparator();
+    menu.addAction(tr("Rename\tF2"), this, [this] { renameSelected(); });
+    menu.addAction(tr("Duplicate\tCtrl+D"), this, [this] { duplicateSelected(); });
+    menu.addAction(tr("Copy\tCtrl+C"), this, [this] { copySelected(); });
+    menu.addAction(tr("Cut\tCtrl+X"), this, [this] {
+      copySelected();
+      deleteSelected();
+    });
+  }
+  auto* paste = menu.addAction(tr("Paste\tCtrl+V"), this, [this] { pasteCopied(); });
+  paste->setEnabled(canPaste());
+  if(sel)
+  {
+    menu.addAction(tr("Put in a new group\tCtrl+G"), this, [this] { groupSelected(); });
+    menu.addAction(sel->visible ? tr("Hide\tH") : tr("Show\tH"), this, [this] {
+      editSelected([](SceneData&, SceneNode& n) { n.visible = !n.visible; });
+    });
+    if(sel->kind == NodeKind::Camera)
+    {
+      menu.addAction(tr("Look through this camera"), this, [this] {
+        m_view->viewThrough(m_selected);
+      });
+      if(!sel->activeCamera)
+        menu.addAction(tr("Make it the active camera"), this, [this] {
+          editSelected([](SceneData& s, SceneNode& n) { s.setActiveCamera(n.id); });
+        });
+    }
+    menu.addSeparator();
+    menu.addAction(tr("Delete\tDel"), this, [this] { deleteSelected(); });
+  }
+  menu.exec(globalPos);
 }
 
 void Editor::apply(const SceneData& scene, bool ongoing)
@@ -323,6 +665,11 @@ std::vector<SceneNode>& copiedNodes()
   static std::vector<SceneNode> nodes;
   return nodes;
 }
+}
+
+bool Editor::canPaste() const
+{
+  return !copiedNodes().empty();
 }
 
 void Editor::duplicateSelected()
@@ -440,12 +787,58 @@ void Editor::addAssets(const QStringList& files, QVector3D at)
       }
       n->name = name;
     }
+    // Rested on that point once the file is loaded and its size known.
+    m_placing[last] = pos;
     // Several files: side by side rather than one in another.
     pos += QVector3D{1.5f, 0.f, 0.f};
     AssetCache::instance().get(file);
   }
+  // Those that are loaded already are placed at once.
+  placeLoaded(s);
   apply(s, false);
   select(last);
+}
+
+bool Editor::placeLoaded(SceneData& s)
+{
+  bool changed = false;
+  for(auto it = m_placing.begin(); it != m_placing.end();)
+  {
+    auto* n = s.find(it->first);
+    if(!n || n->kind != NodeKind::Asset)
+    {
+      it = m_placing.erase(it);
+      continue;
+    }
+    const auto asset = AssetCache::instance().get(n->assetPath);
+    if(!asset)
+    {
+      ++it;
+      continue;
+    }
+    if(asset->ok() && asset->hasBounds())
+    {
+      // Its base on the point, centred on it: a file's origin can be
+      // anywhere, and half of it under the floor is rarely what is meant.
+      const QVector3D lo = asset->boundsMin, hi = asset->boundsMax;
+      n->position = it->second - QVector3D{0.5f * (lo.x() + hi.x()), lo.y(), 0.5f * (lo.z() + hi.z())};
+      changed = true;
+      // Far larger or smaller than what the view shows (other units): the
+      // view goes to it rather than leaving it out of sight.
+      const float radius = 0.5f * (hi - lo).length();
+      const float shown = 0.5f * m_view->camera().heightAtTarget();
+      if(radius > 4.f * shown || radius < shown / 60.f)
+      {
+        const int32_t id = n->id;
+        QMetaObject::invokeMethod(this, [this, id] {
+          if(m_selected == id)
+            m_view->frame();
+        }, Qt::QueuedConnection);
+      }
+    }
+    it = m_placing.erase(it);
+  }
+  return changed;
 }
 
 void Editor::refreshTree()
@@ -487,8 +880,13 @@ void Editor::refreshTree()
       if(!here)
         continue;
       auto item = parentItem ? new QTreeWidgetItem{parentItem} : new QTreeWidgetItem{m_tree};
-      item->setText(0, QStringLiteral("%1  (%2)").arg(n.name, kindName(n.kind)));
+      item->setText(0, n.name);
+      item->setIcon(0, kindIcon(n.kind));
+      item->setToolTip(0, kindName(n.kind));
       item->setData(0, Qt::UserRole, n.id);
+      item->setFlags(item->flags() | Qt::ItemIsEditable | Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
+      item->setIcon(1, eyeIcon(n.visible));
+      item->setToolTip(1, n.visible ? tr("Shown: click to hide (H)") : tr("Hidden: click to show (H)"));
       if(!n.visible)
         item->setForeground(0, QColor(140, 140, 140));
       if(n.id == m_selected)
@@ -540,7 +938,8 @@ QWidget* Editor::makeProperties()
     s->setKeyboardTracking(false);
     // Three of them share a row of a narrow panel: the range, not the box,
     // decides how many digits there can be.
-    s->setMinimumWidth(52);
+    s->setMinimumWidth(44);
+    s->setButtonSymbols(QAbstractSpinBox::NoButtons);
     s->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     // A run of steps in one box is one undo step, closed when the box is left.
     connect(s, &QDoubleSpinBox::editingFinished, this, [this] { commit(); });
@@ -552,13 +951,20 @@ QWidget* Editor::makeProperties()
     auto h = new QHBoxLayout{w};
     h->setContentsMargins(0, 0, 0, 0);
     h->setSpacing(2);
+    // X in red, Y in green, Z in blue, as in the view.
+    const QColor colours[3] = {QColor(240, 95, 95), QColor(125, 215, 100), QColor(100, 155, 250)};
+    const char* letters[3] = {"X", "Y", "Z"};
     for(int i = 0; i < 3; i++)
     {
       boxes[i] = spin(lo, hi, step, dec);
       connect(boxes[i], &QDoubleSpinBox::valueChanged, this, [this, i, set](double v) {
         editSelected([&](SceneData&, SceneNode& n) { set(n, i, float(v)); }, true);
       });
-      h->addWidget(boxes[i]);
+      if(i > 0)
+        h->addSpacing(3);
+      h->addWidget(new ScrubLabel{
+          QLatin1String(letters[i]), colours[i], boxes[i], [this] { commit(); }});
+      h->addWidget(boxes[i], 1);
     }
     return w;
   };
@@ -597,7 +1003,17 @@ QWidget* Editor::makeProperties()
   form->addRow(tr("Rotation"), row3(m_rotation, -360, 360, 5, 2,
                                     [](SceneNode& n, int i, float v) { n.rotation[i] = v; }));
   form->addRow(tr("Scale"), row3(m_scale, 0.001, 100000, 0.1, 3,
-                                 [](SceneNode& n, int i, float v) { n.scale[i] = v; }));
+                                 [this](SceneNode& n, int i, float v) {
+    // The three together, in the proportions they have.
+    if(m_scaleLink->isChecked() && std::abs(n.scale[i]) > 1e-9f)
+      n.scale *= v / n.scale[i];
+    else
+      n.scale[i] = v;
+  }));
+  m_scaleLink = new QCheckBox{tr("Keep proportions")};
+  m_scaleLink->setChecked(true);
+  m_scaleLink->setToolTip(tr("Changing one scale changes the other two by the same ratio"));
+  form->addRow(QString{}, m_scaleLink);
 
   m_kindPages = new QStackedWidget;
   // 0: nothing (groups).

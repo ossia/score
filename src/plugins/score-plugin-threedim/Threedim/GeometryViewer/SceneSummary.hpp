@@ -1,6 +1,7 @@
 #pragma once
 #include <ossia/dataflow/geometry_port.hpp>
 
+#include <Threedim/GeometryViewer/CloudPoints.hpp>
 #include <Threedim/GeometryViewer/SceneMonitor.hpp>
 
 #include <QMatrix4x4>
@@ -52,6 +53,8 @@ struct SceneDescription
   //! The union of the bounds of what is drawn, in the space of the scene
   ossia::aabb bounds{{1.f, 1.f, 1.f}, {-1.f, -1.f, -1.f}};
   std::vector<SceneGizmo> gizmos;
+  //! The primitive clouds of the scene as points: what their draws point into
+  std::vector<std::shared_ptr<const CloudPoints>> clouds;
 
   void clear()
   {
@@ -61,6 +64,7 @@ struct SceneDescription
     skipped_instances = 0;
     bounds = {{1.f, 1.f, 1.f}, {-1.f, -1.f, -1.f}};
     gizmos.clear();
+    clouds.clear();
   }
 };
 

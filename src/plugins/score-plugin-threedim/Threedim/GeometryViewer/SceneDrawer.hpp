@@ -70,7 +70,8 @@ private:
     ossia::geometry_spec spec;
     const score::gfx::Mesh* mesh{};
     score::gfx::MeshBuffers buffers;
-    //! Which attributes the shader reads: normal, uv, colour
+    //! Which attributes the shader reads: normal, uv, colour, width; and
+  //! whether the geometry is made of points
     uint8_t attributes{};
     //! The vertex layout, for sharing pipelines
     uint64_t layout{};
@@ -148,8 +149,8 @@ private:
   ossia::hash_map<uint64_t, TextureEntry> m_textures;
 
   //! Shaders by variant: normal, uv, colour, points
-  std::array<std::optional<std::pair<QShader, QShader>>, 16> m_shaders;
-  std::array<bool, 16> m_shaderFailed{};
+  std::array<std::optional<std::pair<QShader, QShader>>, 32> m_shaders;
+  std::array<bool, 32> m_shaderFailed{};
 
   ossia::small_vector<EdgePass, 2> m_passes;
   QRhiBuffer* m_drawUBO{};
@@ -163,6 +164,7 @@ private:
   QMatrix4x4 m_drawsModel, m_linesModel;
   std::vector<char> m_drawData;
   int m_mode{-1};
+  float m_pointSize{2.f};
 
   QRhiBuffer* m_lineBuffer{};
   int64_t m_lineCapacity{};
