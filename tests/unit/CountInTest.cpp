@@ -2,6 +2,7 @@
 // the beats of the box, on the box's clock, while the takes wait, and is
 // silent once they record.
 
+#include <Audio/AudioTick.hpp>
 #include <Recording/Engine/Metronome.hpp>
 #include <ossia/audio/audio_tick.hpp>
 #include <Recording/Engine/CountIn.hpp>
@@ -116,6 +117,7 @@ TEST_CASE("Under an external transport, playback is not held for a count-in", "[
   st.frames = 64;
 
   // Its own transport: held while counting
+  Audio::execution_status = ossia::transport_status::playing;
   armed();
   hold.startTick(st);
   CHECK(hold.holds());
@@ -127,4 +129,54 @@ TEST_CASE("Under an external transport, playback is not held for a count-in", "[
   hold.startTick(st);
   CHECK(!hold.holds());
   CHECK(!hold.counting());
+}
+
+// The main gain is applied in the ticks that play only: the clicks of a muted
+// main output would be heard in the others.
+TEST_CASE("The count-in waits while the score is paused", "[recording][count-in]")
+{
+  auto sounds = std::make_shared<Media::Metro::sound_set>();
+  sounds->accent.left.assign(64, 1.f);
+  sounds->beat.left.assign(64, 1.f);
+
+  Recording::CountInHold hold;
+  Recording::CountInHold::Count c;
+  c.sounds = sounds;
+  c.channels = {0, 1};
+  c.volume = 1.f;
+  c.beats = 2;
+  c.beatsPerBar = 4;
+  c.beatFrames = 64;
+
+  float out[2][64]{};
+  float* outs[2]{out[0], out[1]};
+  ossia::audio_tick_state st{};
+  st.outputs = outs;
+  st.n_out = 2;
+  st.frames = 64;
+  const auto tick = [&](ossia::transport_status status) {
+    for(auto& c : out)
+      std::fill(std::begin(c), std::end(c), 0.f);
+    Audio::execution_status = status;
+    hold.startTick(st);
+    return out[0][0];
+  };
+
+  hold.arm(std::move(c));
+  // Before the first tick that plays
+  CHECK(tick(ossia::transport_status::stopped) == 0.f);
+  CHECK(!hold.holds());
+  CHECK(hold.counting());
+
+  CHECK(tick(ossia::transport_status::playing) == 1.f);
+  CHECK(hold.holds());
+
+  CHECK(tick(ossia::transport_status::stopped) == 0.f);
+  CHECK(!hold.holds());
+  CHECK(hold.counting());
+
+  // The second beat is still to come
+  CHECK(tick(ossia::transport_status::playing) == 1.f);
+  CHECK(!hold.counting());
+  Audio::execution_status = ossia::transport_status::stopped;
 }
