@@ -147,6 +147,13 @@ struct GfxRenderer<Node_T> final
     }
   }
 
+  // An unwired cube / array / 3D inlet is a null handle, not a placeholder.
+  void clearInputTexture(
+      score::gfx::RenderList&, const score::gfx::Port& input) override
+  {
+    updateInputTexture(input, nullptr, nullptr);
+  }
+
   QRhiTexture* textureForOutput(const score::gfx::Port& output) override
   {
     if constexpr(avnd::texture_output_introspection<Node_T>::size > 0)

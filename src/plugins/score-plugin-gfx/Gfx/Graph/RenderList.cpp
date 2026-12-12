@@ -530,6 +530,17 @@ void RenderList::onEdgeRemoved(
       }
       removeInputRenderTarget(edge.sink);
     }
+
+    // An input that takes its source's texture as it is holds a texture of
+    // the source, whose renderer may be released right after: not every
+    // renderer lets go of it in removeInputEdge (an avnd texture inlet).
+    if(edge.sink->type == Types::Image
+       && (edge.sink->flags & Flag::GrabsFromSource) == Flag::GrabsFromSource)
+    {
+      if(auto sink_it = edge.sink->node->renderedNodes.find(this);
+         sink_it != edge.sink->node->renderedNodes.end())
+        sink_it->second->clearInputTexture(*this, *edge.sink);
+    }
   }
 }
 
@@ -2815,6 +2826,7 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
             continue;
           NodeRenderer* sink_renderer = rendered->second;
 
+          bool published = false;
           for(auto [edge, prev_renderer] : prevRenderers)
           {
             auto* srcTex = edge->source->node == node ? selfFeedbackGrab(*input)
@@ -2825,8 +2837,14 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
             {
               auto rt = renderTargetForInputPort(*input);
               sink_renderer->updateInputTexture(*input, srcTex, rt.depthTexture);
+              published = true;
             }
           }
+          // No source publishes a texture: the one this input was pointed at
+          // in an earlier frame has been withdrawn, and its source may have
+          // deleted it (a Cubemap Composer that cannot make its cube again).
+          if(!published)
+            sink_renderer->clearInputTexture(*this, *input);
 
           if(updateBatch)
           {
