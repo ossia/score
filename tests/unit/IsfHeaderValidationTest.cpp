@@ -283,6 +283,35 @@ TEST_CASE("a run of indexed auxiliary textures collapses into one array", "[isf]
   CHECK(p.fragment().find("sampler2D lonely0;") != std::string::npos);
 }
 
+TEST_CASE("a run of indexed auxiliary textures is one array of 16 at most", "[isf][header][ladder]")
+{
+  // 16 textures is what one QRhi shader resource binding holds: the rungs
+  // past that are bound one by one, as textures outside any run are.
+  std::string aux;
+  for(int i = 0; i < 19; i++)
+    aux += std::string(i ? ",\n" : "") + R"(    { "NAME": "foo)" + std::to_string(i)
+           + R"(", "TYPE": "texture" })";
+  auto p = parseRawRaster("\"AUXILIARY\": [\n" + aux + "\n  ]");
+  const auto d = p.data();
+  REQUIRE(d.auxiliary_textures.size() == 19);
+  for(int i = 0; i < 16; i++)
+  {
+    INFO(i);
+    CHECK(d.auxiliary_textures[i].ladder_base == "foo");
+    CHECK(d.auxiliary_textures[i].ladder_index == i);
+    CHECK(d.auxiliary_textures[i].ladder_size == 16);
+  }
+  for(int i = 16; i < 19; i++)
+  {
+    INFO(i);
+    CHECK(!d.auxiliary_textures[i].in_ladder());
+  }
+  INFO(p.fragment());
+  CHECK(p.fragment().find("texture2D foo_tex[16];") != std::string::npos);
+  CHECK(p.fragment().find("sampler2D foo16;") != std::string::npos);
+  CHECK(p.fragment().find("sampler2D foo18;") != std::string::npos);
+}
+
 TEST_CASE("an auxiliary texture index too large for an int is not a ladder rung", "[isf][header][ladder]")
 {
   // std::stoi threw std::out_of_range on this, which no caller catches.

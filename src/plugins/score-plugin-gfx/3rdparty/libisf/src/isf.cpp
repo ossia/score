@@ -1259,6 +1259,10 @@ static void parse_auxiliary_texture(
 // stage -- start saving there too. The material channels ScenePreprocessor
 // emits are 16 wide; its dynamic slots come in pairs.
 static constexpr std::size_t isf_min_ladder = 2;
+// One array is one shader resource binding, and QRhi's holds 16 textures
+// (QRhiShaderResourceBinding::Data::MAX_TEX_SAMPLER_ARRAY_SIZE). The rungs of
+// a longer run past the 16th stay textures of their own.
+static constexpr std::size_t isf_max_ladder = 16;
 
 static bool isf_is_comparison_sampler(const sampler_config& s);
 
@@ -1306,7 +1310,7 @@ static void isf_group_auxiliary_texture_ladders(
     }
 
     std::size_t run = 1;
-    while(i + run < textures.size())
+    while(run < isf_max_ladder && i + run < textures.size())
     {
       const auto& nxt = textures[i + run];
       if(nxt.is_storage || !same_shape(textures[i], nxt))
