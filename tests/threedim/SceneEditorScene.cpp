@@ -17,6 +17,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 using namespace Gfx::SceneEditor;
 using Catch::Approx;
@@ -1508,4 +1509,25 @@ TEST_CASE("Cloud points: a plain point cloud keeps its colours and has no width"
     REQUIRE(p.width == 0.f);
   }
   REQUIRE(pts->primitive->attributes.size() == 2);
+}
+
+TEST_CASE("Scene Editor view: what is framed has room around it", "[scene_editor]")
+{
+  ensureApp();
+  const float scale = GENERATE(0.1f, 1.f, 20.f);
+  CAPTURE(scale);
+  SceneData s;
+  const int cube = s.add(NodeKind::Cube);
+  s.find(cube)->position = {3.f, 1.f, -2.f};
+  s.find(cube)->scale = {scale, scale, scale};
+
+  ViewportPainter vp;
+  vp.frame(s, cube);
+  requireNear(vp.camera.target, s.find(cube)->position);
+  // The sphere around the cube, of side 1, in the height of the view.
+  const float radius = 0.5f * std::sqrt(3.f) * scale;
+  const float filled
+      = radius / (vp.camera.distance * std::tan(qDegreesToRadians(0.5f * vp.camera.fov)));
+  CHECK(filled > 0.5f);
+  CHECK(filled < 0.75f);
 }
