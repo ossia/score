@@ -4,6 +4,7 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/State/MessageNode.hpp>
 
+#include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Event/SetCondition.hpp>
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Commands/TimeSync/SetTrigger.hpp>
@@ -20,11 +21,11 @@
 
 namespace Scenario::Command
 {
-void rebindReference(
+template <typename Submit>
+static void submitRebind(
     QObject& referrer, const ::State::Address& from, const ::State::Address& to,
-    const score::DocumentContext& ctx)
+    Submit&& submit)
 {
-  RedoMacroCommandDispatcher<RebindReferenceMacro> disp{ctx.commandStack};
   auto mapping = [&](const ::State::AddressAccessor& acc)
       -> std::optional<::State::AddressAccessor> {
     if(acc.address != from)
@@ -57,13 +58,13 @@ void rebindReference(
     {
       for(auto& acc : removed)
         updateTreeWithRemovedUserMessage(tree, acc);
-      disp.submit(new ReplaceState{*state, state->messages().rootNode(), tree, moved});
+      submit(new ReplaceState{*state, state->messages().rootNode(), tree, moved});
     }
   }
   else if(auto port = qobject_cast<Process::Port*>(&referrer))
   {
     if(auto next = mapping(port->address()))
-      disp.submit(new Process::ChangePortAddress{*port, *next});
+      submit(new Process::ChangePortAddress{*port, *next});
   }
   else if(auto ev = qobject_cast<EventModel*>(&referrer))
   {
@@ -71,7 +72,7 @@ void rebindReference(
     bool changed = false;
     LocalTree::mapAddresses(e, mapping, changed);
     if(changed)
-      disp.submit(new SetCondition{*ev, std::move(e)});
+      submit(new SetCondition{*ev, std::move(e)});
   }
   else if(auto ts = qobject_cast<TimeSyncModel*>(&referrer))
   {
@@ -79,8 +80,23 @@ void rebindReference(
     bool changed = false;
     LocalTree::mapAddresses(e, mapping, changed);
     if(changed)
-      disp.submit(new SetTrigger{*ts, std::move(e)});
+      submit(new SetTrigger{*ts, std::move(e)});
   }
+}
+
+void rebindReference(
+    QObject& referrer, const ::State::Address& from, const ::State::Address& to,
+    const score::DocumentContext& ctx)
+{
+  RedoMacroCommandDispatcher<RebindReferenceMacro> disp{ctx.commandStack};
+  submitRebind(referrer, from, to, [&](score::Command* cmd) { disp.submit(cmd); });
   disp.commit();
+}
+
+void rebindReference(
+    QObject& referrer, const ::State::Address& from, const ::State::Address& to,
+    Macro& macro)
+{
+  submitRebind(referrer, from, to, [&](score::Command* cmd) { macro.submit(cmd); });
 }
 }

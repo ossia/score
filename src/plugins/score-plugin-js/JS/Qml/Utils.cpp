@@ -17,6 +17,7 @@
 #include <QFileDialog>
 #include <QFontMetrics>
 #include <QImageReader>
+#include <QJSEngine>
 #include <QMainWindow>
 #include <QProcess>
 #include <QTemporaryFile>
@@ -70,6 +71,24 @@ bool JsUtils::canReadFile(QString path)
 bool JsUtils::canWriteFile(QString path)
 {
   return QFile(path).open(QIODevice::ReadOnly);
+}
+
+QJSValue JsUtils::include(QString path)
+{
+  auto engine = qjsEngine(this);
+  if(!engine)
+    return {};
+  const auto source = readFile(path);
+  if(source.isNull())
+  {
+    engine->throwError(
+        QJSValue::URIError, QStringLiteral("Util.include: cannot read %1").arg(path));
+    return {};
+  }
+  auto res = engine->evaluate(QString::fromUtf8(source), path);
+  if(res.isError())
+    engine->throwError(res);
+  return res;
 }
 
 QByteArray JsUtils::readFile(QString path)

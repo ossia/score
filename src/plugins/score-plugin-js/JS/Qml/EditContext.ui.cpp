@@ -61,10 +61,11 @@ void EditJsContext::scroll(double dx, double dy)
 
 bool EditJsContext::hasProcessUI(QObject* process)
 {
+  process = unwrap(process);
   auto doc = ctx();
   if(!doc)
     return false;
-  auto* proc = qobject_cast<Process::ProcessModel*>(process);
+  auto* proc = expect<Process::ProcessModel>(process, "hasProcessUI", "a process");
   if(!proc)
     return false;
 
@@ -75,10 +76,11 @@ bool EditJsContext::hasProcessUI(QObject* process)
 
 void EditJsContext::showProcessUI(QObject* process, bool show)
 {
+  process = unwrap(process);
   auto doc = ctx();
   if(!doc)
     return;
-  auto* proc = qobject_cast<Process::ProcessModel*>(process);
+  auto* proc = expect<Process::ProcessModel>(process, "showProcessUI", "a process");
   if(!proc)
     return;
 
@@ -87,7 +89,8 @@ void EditJsContext::showProcessUI(QObject* process, bool show)
 
 bool EditJsContext::hasProcessScriptEditor(QObject* process)
 {
-  auto* proc = qobject_cast<Process::ProcessModel*>(process);
+  process = unwrap(process);
+  auto* proc = expect<Process::ProcessModel>(process, "hasProcessScriptEditor", "a process");
   if(!proc)
     return false;
 
@@ -96,10 +99,11 @@ bool EditJsContext::hasProcessScriptEditor(QObject* process)
 
 void EditJsContext::showProcessScriptEditor(QObject* process, bool show)
 {
+  process = unwrap(process);
   auto doc = ctx();
   if(!doc)
     return;
-  auto* proc = qobject_cast<Process::ProcessModel*>(process);
+  auto* proc = expect<Process::ProcessModel>(process, "showProcessScriptEditor", "a process");
   if(!proc)
     return;
 
@@ -108,6 +112,7 @@ void EditJsContext::showProcessScriptEditor(QObject* process, bool show)
 
 void EditJsContext::setProcessScriptEditorPlacement(QObject* process, QString placement)
 {
+  process = unwrap(process);
   auto doc = ctx();
   if(!doc)
     return;
@@ -117,6 +122,7 @@ void EditJsContext::setProcessScriptEditorPlacement(QObject* process, QString pl
 
 void EditJsContext::setProcessUIPlacement(QObject* process, QString placement)
 {
+  process = unwrap(process);
   auto doc = ctx();
   if(!doc)
     return;

@@ -65,6 +65,8 @@ Component::Component(
 
     // FIXME also process in this GPU
     node->m_modelState = element.state();
+    node->m_pathRoots = score::pathRoots(ctx.doc);
+    node->m_forwardEdit = ExecutionEditor::forwarderFor(element);
     node->m_uiContext = this;
     node->m_modelContext = &element;
     node->m_messageToUi = [this] (const QVariant& v){
@@ -79,8 +81,8 @@ Component::Component(
     }, Qt::QueuedConnection);
     connect(
         &element, &JS::ProcessModel::stateElementChanged, this,
-        [this, node](const QString& k, const ossia::value& v) {
-      in_exec([node, k=k, v=v] { node->stateElementChanged(k, v); });
+        [this, node](const QString& k, const ossia::value& v, int origin) {
+      in_exec([node, k = k, v = v, origin] { node->stateElementChanged(k, v, origin); });
     }, Qt::QueuedConnection);
 
     auto proc = std::make_shared<js_process>(node);

@@ -231,9 +231,11 @@ void EditJsContext::removeDevice(QString name)
   {
     if(exec->isPlaying())
     {
-      qWarning() << "Score.removeDevice(" << name
-                 << "): refused -- a device cannot be removed while the score "
-                    "is executing. Call Score.stop() first.";
+      fail(QStringLiteral(
+               "Editor.removeDevice(\"%1\"): a device cannot be removed while the "
+               "score is executing. Stop first and wait for it: "
+               "Editor.stop().then(() => Editor.removeDevice(\"%1\"))")
+               .arg(name));
       return;
     }
   }
@@ -241,12 +243,20 @@ void EditJsContext::removeDevice(QString name)
   auto& plug = doc->plugin<Explorer::DeviceDocumentPlugin>();
 
   auto cmd = new Explorer::Command::RemoveNodes;
+  bool found = false;
   for(auto& node : plug.explorer().rootNode().children())
   {
     if(node.is<Device::DeviceSettings>() && node.displayName() == name)
     {
       cmd->addCommand(new Explorer::Command::Remove{plug, node});
+      found = true;
     }
+  }
+  if(!found)
+  {
+    delete cmd;
+    fail(QStringLiteral("Editor.removeDevice: there is no device named \"%1\"").arg(name));
+    return;
   }
 
   auto [m, _] = macro(*doc);
@@ -374,7 +384,12 @@ void EditJsContext::createDevice(QString name, QString uuid, QVariant var)
   if(!doc)
     return;
   if(uuid.length() != 36)
+  {
+    fail(QStringLiteral("Editor.createDevice: \"%1\" is not a protocol uuid; "
+                        "Editor.availableProtocols() lists them")
+             .arg(uuid));
     return;
+  }
 
   auto& pl = score::AppContext().interfaces<Device::ProtocolFactoryList>();
   auto& plug = doc->plugin<Explorer::DeviceDocumentPlugin>();
@@ -386,7 +401,9 @@ void EditJsContext::createDevice(QString name, QString uuid, QVariant var)
   auto* prot_factory = pl.get(set.protocol);
   if(!prot_factory)
   {
-    qDebug() << "Cannot create device: missing protocol" << name << uuid;
+    fail(QStringLiteral("Editor.createDevice(\"%1\"): there is no protocol %2 in this "
+                        "build")
+             .arg(name, uuid));
     return;
   }
 
@@ -399,9 +416,9 @@ void EditJsContext::createDevice(QString name, QString uuid, QVariant var)
   // transport state.
   if(deviceNameTaken(plug, name))
   {
-    qWarning() << "Score.createDevice(" << name
-               << "): refused -- a device with this name already exists. "
-                  "Remove it first, or pick another name.";
+    fail(QStringLiteral("Editor.createDevice(\"%1\"): a device with this name already "
+                        "exists. Remove it first, or pick another name.")
+             .arg(name));
     return;
   }
 
@@ -419,9 +436,19 @@ void EditJsContext::createDevice(QString name, QString uuid, QVariant var)
     set.deviceSpecificSettings
         = prot_factory->makeProtocolSpecificSettings(wrt.toVariant());
   }
+  else if(var.isValid() && !var.isNull())
+  {
+    fail(QStringLiteral("Editor.createDevice(\"%1\"): the settings must be an object")
+             .arg(name));
+    return;
+  }
 
   auto [m, _] = macro(*doc);
   submit(*m, new Explorer::Command::LoadDevice{plug, std::move(set)});
+  if(!plug.list().findDevice(name))
+    fail(QStringLiteral("Editor.createDevice(\"%1\"): the protocol could not create the "
+                        "device with these settings")
+             .arg(name));
 }
 
 void EditJsContext::createQMLWebSocketDevice(QString name, QString text)
@@ -462,7 +489,8 @@ void EditJsContext::createQMLSerialDevice(QString name, QString port, QString te
   }
   if(info.port_name.empty())
   {
-    qDebug() << "Serial port " << port << " was not found";
+    fail(QStringLiteral("Editor.createQMLSerialDevice: serial port \"%1\" was not found")
+             .arg(port));
     return;
   }
 
@@ -525,15 +553,15 @@ QString EditJsContext::deviceToJson(QString name)
       }
       catch(const std::exception& e)
       {
-        qWarning() << "deviceToJson:" << name
-                   << "has a parameter the preset serializer cannot read:"
-                   << e.what();
+        fail(QStringLiteral("Editor.deviceToJson: \"%1\" has a parameter the preset "
+                            "serializer cannot read: %2")
+                 .arg(name, QString::fromUtf8(e.what())));
         return {};
       }
       catch(...)
       {
-        qWarning() << "deviceToJson:" << name
-                   << "could not be serialised (unknown exception)";
+        fail(QStringLiteral("Editor.deviceToJson: \"%1\" could not be serialised")
+                 .arg(name));
         return {};
       }
     }
@@ -566,15 +594,16 @@ void EditJsContext::createAddress(QString addr, QString type)
     return;
   auto a = State::Address::fromString(addr);
   if(!a)
+  {
+    fail(QStringLiteral("Editor.createAddress: \"%1\" is not an address").arg(addr));
     return;
+  }
 
   auto& plug = doc->plugin<Explorer::DeviceDocumentPlugin>();
-
-
-
   if(!plug.list().findDevice(a->device))
   {
-    qDebug() << "createAddress: no such device:" << a->device;
+    fail(QStringLiteral("Editor.createAddress: there is no device named \"%1\"")
+             .arg(a->device));
     return;
   }
 
@@ -611,13 +640,16 @@ void EditJsContext::setUnit(QString addr, QString unit)
 
   auto a = State::Address::fromString(addr);
   if(!a)
+  {
+    fail(QStringLiteral("Editor.setUnit: \"%1\" is not an address").arg(addr));
     return;
+  }
 
   auto& plug = doc->plugin<Explorer::DeviceDocumentPlugin>();
   auto* node = Device::try_getNodeFromAddress(plug.rootNode(), *a);
   if(!node || !node->is<Device::AddressSettings>())
   {
-    qDebug() << "setUnit: no such address:" << addr;
+    fail(QStringLiteral("Editor.setUnit: there is no address \"%1\"").arg(addr));
     return;
   }
 
@@ -625,7 +657,7 @@ void EditJsContext::setUnit(QString addr, QString unit)
   const auto u = ossia::parse_pretty_unit(unit.toStdString());
   if(!unit.isEmpty() && !u)
   {
-    qDebug() << "setUnit: unknown unit:" << unit;
+    fail(QStringLiteral("Editor.setUnit: unknown unit \"%1\"").arg(unit));
     return;
   }
 

@@ -11,6 +11,9 @@
 
 #include <ossia-qt/js_utilities.hpp>
 
+#include <QJsonDocument>
+#include <QJsonObject>
+
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(score::ModelMetadata)
 namespace score
@@ -158,6 +161,121 @@ void ModelMetadata::setLabel(const QString& arg) noexcept
   metadataChanged();
 }
 
+
+const QVariantMap& ModelMetadata::getTags() const noexcept
+{
+  return m_tags;
+}
+
+void ModelMetadata::setTags(const QVariantMap& arg) noexcept
+{
+  if(m_tags == arg)
+    return;
+
+  m_tags = arg;
+  TagsChanged(m_tags);
+  metadataChanged();
+}
+}
+
+namespace
+{
+void writeJsonVariant(JSONReader& r, const QVariant& v)
+{
+  auto& s = r.stream;
+  switch(v.typeId())
+  {
+    case QMetaType::UnknownType:
+    case QMetaType::Nullptr:
+      s.Null();
+      break;
+    case QMetaType::Bool:
+      s.Bool(v.toBool());
+      break;
+    case QMetaType::Int:
+    case QMetaType::Short:
+    case QMetaType::Char:
+    case QMetaType::SChar:
+      s.Int(v.toInt());
+      break;
+    case QMetaType::LongLong:
+    case QMetaType::Long:
+      s.Int64(v.toLongLong());
+      break;
+    case QMetaType::UInt:
+    case QMetaType::UShort:
+    case QMetaType::UChar:
+    case QMetaType::ULong:
+    case QMetaType::ULongLong:
+      s.Uint64(v.toULongLong());
+      break;
+    case QMetaType::Float:
+    case QMetaType::Double:
+      s.Double(v.toDouble());
+      break;
+    case QMetaType::QVariantMap: {
+      s.StartObject();
+      const auto m = v.toMap();
+      for(auto it = m.cbegin(); it != m.cend(); ++it)
+      {
+        const auto k = it.key().toUtf8();
+        s.Key(k.data(), k.size());
+        writeJsonVariant(r, it.value());
+      }
+      s.EndObject();
+      break;
+    }
+    case QMetaType::QVariantList:
+    case QMetaType::QStringList: {
+      s.StartArray();
+      for(const auto& e : v.toList())
+        writeJsonVariant(r, e);
+      s.EndArray();
+      break;
+    }
+    default: {
+      const auto str = v.toString().toUtf8();
+      s.String(str.data(), str.size());
+      break;
+    }
+  }
+}
+
+QVariant readJsonVariant(const rapidjson::Value& v)
+{
+  switch(v.GetType())
+  {
+    case rapidjson::kNullType:
+      return QVariant::fromValue(nullptr);
+    case rapidjson::kFalseType:
+      return false;
+    case rapidjson::kTrueType:
+      return true;
+    case rapidjson::kStringType:
+      return QString::fromUtf8(v.GetString(), v.GetStringLength());
+    case rapidjson::kNumberType:
+      if(v.IsInt())
+        return v.GetInt();
+      if(v.IsInt64())
+        return qlonglong(v.GetInt64());
+      return v.GetDouble();
+    case rapidjson::kArrayType: {
+      QVariantList l;
+      for(const auto& e : v.GetArray())
+        l.push_back(readJsonVariant(e));
+      return l;
+    }
+    case rapidjson::kObjectType: {
+      QVariantMap m;
+      for(const auto& e : v.GetObject())
+        m.insert(
+            QString::fromUtf8(e.name.GetString(), e.name.GetStringLength()),
+            readJsonVariant(e.value));
+      return m;
+    }
+  }
+  return {};
+}
 }
 
 // MOVEME
@@ -182,7 +300,9 @@ template <>
 SCORE_LIB_BASE_EXPORT void DataStreamReader::read(const score::ModelMetadata& md)
 {
   m_stream << md.m_scriptingName << md.m_comment << md.m_color << md.m_label
-           << md.m_touchedName;
+           << md.m_touchedName
+           << QJsonDocument(QJsonObject::fromVariantMap(md.m_tags))
+                  .toJson(QJsonDocument::Compact);
 
   insertDelimiter();
 }
@@ -190,8 +310,10 @@ SCORE_LIB_BASE_EXPORT void DataStreamReader::read(const score::ModelMetadata& md
 template <>
 SCORE_LIB_BASE_EXPORT void DataStreamWriter::write(score::ModelMetadata& md)
 {
+  QByteArray tags;
   m_stream >> md.m_scriptingName >> md.m_comment >> md.m_color >> md.m_label
-      >> md.m_touchedName;
+      >> md.m_touchedName >> tags;
+  md.m_tags = QJsonDocument::fromJson(tags).object().toVariantMap();
 
   checkDelimiter();
 }
@@ -205,6 +327,11 @@ SCORE_LIB_BASE_EXPORT void JSONReader::read(const score::ModelMetadata& md)
   obj[strings.Color] = md.m_color.name();
   obj[strings.Label] = md.m_label;
   obj[strings.Touched] = md.m_touchedName;
+  if(!md.m_tags.isEmpty())
+  {
+    stream.Key("Tags");
+    writeJsonVariant(*this, md.m_tags);
+  }
   stream.EndObject();
 }
 
@@ -233,4 +360,7 @@ SCORE_LIB_BASE_EXPORT void JSONWriter::write(score::ModelMetadata& md)
 
   if(auto touched = obj.tryGet(strings.Touched))
     md.m_touchedName = touched->toBool();
+
+  if(auto tags = obj.tryGet("Tags"); tags && tags->obj.IsObject())
+    md.m_tags = readJsonVariant(tags->obj).toMap();
 }

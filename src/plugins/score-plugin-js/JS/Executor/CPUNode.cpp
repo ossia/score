@@ -5,7 +5,9 @@
 #include <JS/ConsolePanel.hpp>
 #include <JS/ThreadLocalQmlEngine.hpp>
 #include <JS/Executor/ExecutionHelpers.hpp>
+#include <JS/Qml/ExecutionEditor.hpp>
 #include <JS/Qml/Utils.hpp>
+#include <JS/JSProcessModel.hpp>
 
 #include <score/serialization/AnySerialization.hpp>
 #include <score/serialization/MapSerialization.hpp>
@@ -55,6 +57,38 @@ void js_node::clear() noexcept
   m_engine.reset();
 }
 
+void js_node::uiMessage(const QVariant& v)
+{
+  if(!m_object)
+    return;
+
+  const auto& on_ui = this->m_object->uiEvent();
+  if(!on_ui.isCallable())
+    return;
+
+  ExecutionEditor::Scope roots{&m_pathRoots, &m_forwardEdit};
+  on_ui.call({JS::variantToJs(*m_engine, v)});
+}
+
+void js_node::stateElementChanged(const QString& k, const ossia::value& v, int origin)
+{
+  if(!m_object)
+    return;
+
+  const auto& on_stateUpdated = this->m_object->stateUpdated();
+  if(!on_stateUpdated.isCallable())
+    return;
+
+  ExecutionEditor::Scope roots{&m_pathRoots, &m_forwardEdit};
+  QJSValue value;
+  if(v.valid())
+    if(auto res = v.apply(ossia::qt::ossia_to_qvariant{}); res.isValid())
+      value = JS::variantToJs(*m_engine, res);
+  on_stateUpdated.call(
+      {k, value,
+       ProcessModel::stateOriginName(origin, ProcessModel::ExecutionOrigin)});
+}
+
 void js_node::setupComponent()
 {
   OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Audio);
@@ -93,7 +127,12 @@ void js_node::setupComponent()
     if(auto imp_in = qobject_cast<Impulse*>(n))
     {
       m_jsInlets.push_back(imp_in);
-      m_impulseInlets.push_back({imp_in, m_inlets[input_i++]});
+      auto& inl = m_inlets[input_i++];
+      // A bang is not a state: an address mapped here delivers what it
+      // received, not its current value on every tick.
+      if(auto port = inl->target<ossia::value_port>())
+        port->is_event = true;
+      m_impulseInlets.push_back({imp_in, inl});
     }
     else if(auto ctrl_in = qobject_cast<ControlInlet*>(n))
     {
@@ -139,9 +178,11 @@ static const QString& currentNamespacesKey()
 void js_node::setScript(const QString& rootPath, const QString& val)
 {
   OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Audio);
+  ExecutionEditor::Scope roots{&m_pathRoots, &m_forwardEdit};
   if(!m_engine)
   {
     m_engine = JS::acquireThreadLocalEngine([] (QQmlEngine& newEngine) {
+      ExecutionEditor::markExecutionEngine(newEngine);
       const auto& paths = score::AppContext().settings<Library::Settings::Model>().getIncludePaths();
       for(auto& path : paths) {
         newEngine.addImportPath(path);
@@ -197,10 +238,11 @@ void js_node::run(
   if(!m_engine || !m_object)
     return;
 
+  // A Script without tick still gets its inputs (onImpulse, onValueChanged)
+  // and its start / stop callbacks.
   auto& tick = m_object->tick();
-  if(!tick.isCallable())
-    return;
   m_engine->globalObject().setProperty(currentNamespacesKey(), m_namespaces);
+  ExecutionEditor::Scope roots{&m_pathRoots, &m_forwardEdit};
 
   if(std::exchange(m_namesChanged, false) && m_execFuncs)
     m_execFuncs->setDevices(m_st.exec_devices());
@@ -208,8 +250,23 @@ void js_node::run(
   //   return;
 
   QEventLoop e;
-  if(std::exchange(triggerStart, false))
+  const auto& tokens = requested_tokens;
+  const int token_index
+      = (!tokens.empty() && &tk >= tokens.data() && &tk < tokens.data() + tokens.size())
+            ? int(&tk - tokens.data())
+            : 0;
+  const auto call_stop = [this] {
+    triggerStop = false;
+    stopAfter = -1;
+    if(m_object->stop().isCallable())
+      m_object->stop().call();
+  };
+  if(triggerStop && stopAfter < token_index)
+    call_stop();
+  if(triggerStart && startBefore <= token_index)
   {
+    triggerStart = false;
+    startBefore = 0;
     if(m_object->start().isCallable())
       m_object->start().call();
   }
@@ -306,17 +363,20 @@ void js_node::run(
     m_midInlets[i].first->setMidi(dat);
   }
 
-  if(!m_tickCall || m_tickCall->empty())
-    m_tickCall = QJSValueList{{}, {}};
-
-  (*m_tickCall)[0] = m_engine->toScriptValue(TokenRequestValueType{tk});
-  (*m_tickCall)[1] = m_engine->toScriptValue(ExecutionStateValueType{estate});
-
-  auto res = tick.call(*m_tickCall);
-  if(res.isError())
+  if(tick.isCallable())
   {
-    qDebug() << "JS Error at " << res.property("lineNumber").toInt() << ": "
-             << res.toString();
+    if(!m_tickCall || m_tickCall->empty())
+      m_tickCall = QJSValueList{{}, {}};
+
+    (*m_tickCall)[0] = m_engine->toScriptValue(TokenRequestValueType{tk});
+    (*m_tickCall)[1] = m_engine->toScriptValue(ExecutionStateValueType{estate});
+
+    auto res = tick.call(*m_tickCall);
+    if(res.isError())
+    {
+      qDebug() << "JS Error at " << res.property("lineNumber").toInt() << ": "
+               << res.toString();
+    }
   }
 
   const auto [tick_start, d] = estate.timings(tk);
@@ -379,11 +439,8 @@ void js_node::run(
     m_audOutlets[out].first->clear();
   }
 
-  if(std::exchange(triggerStop, false))
-  {
-    if(m_object->stop().isCallable())
-      m_object->stop().call();
-  }
+  if(triggerStop && stopAfter <= token_index)
+    call_stop();
   e.processEvents();
   if(m_gcIndex++ % 64 == 0)
     m_engine->collectGarbage();

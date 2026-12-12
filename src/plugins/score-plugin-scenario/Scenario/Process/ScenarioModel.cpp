@@ -103,6 +103,7 @@ void ProcessModel::init()
     for(auto& ts : timeSyncs)
     {
       ts.setWaiting(false);
+      ts.setAwaitingTrigger(false);
     }
 
     for(auto& event : events)

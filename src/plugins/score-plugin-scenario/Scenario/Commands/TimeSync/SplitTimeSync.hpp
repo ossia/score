@@ -18,12 +18,13 @@ class EventModel;
 class TimeSyncModel;
 namespace Command
 {
-class SplitTimeSync final : public score::Command
+class SCORE_PLUGIN_SCENARIO_EXPORT SplitTimeSync final : public score::Command
 {
   SCORE_COMMAND_DECL(CommandFactoryName(), SplitTimeSync, "Desynchronize")
 public:
   SplitTimeSync(
       const TimeSyncModel& path, std::vector<Id<EventModel>> eventsInNewTimeSync);
+  const Id<TimeSyncModel>& newTimeSync() const noexcept { return m_newTimeSyncId; }
   void undo(const score::DocumentContext& ctx) const override;
   void redo(const score::DocumentContext& ctx) const override;
 
