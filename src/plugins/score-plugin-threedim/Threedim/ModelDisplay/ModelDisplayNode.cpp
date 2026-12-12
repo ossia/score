@@ -2080,7 +2080,7 @@ private:
   QRhiTexture* inputTexture(RenderList& renderer) noexcept
   {
     auto& in = *this->node.input[0];
-    if(in.edges.empty())
+    if(in.edges.empty() || static_cast<const ModelDisplayNode&>(this->node).force_fallback)
     {
       const int pattern = static_cast<const ModelDisplayNode&>(this->node).fallback_pattern;
       if(auto* tex = patternTexture(renderer, pattern))
@@ -2295,11 +2295,15 @@ private:
       QMatrix4x4 projection;
       // FIXME should use the size of the target instead
       // Since we can render on multiple target, this means that we must have one UBO for each
-      projection.perspective(
-          n.fov,
-          qreal(renderer.state.renderSize.width()) / renderer.state.renderSize.height(),
-          n.near,
-          n.far);
+      const qreal aspect
+          = qreal(renderer.state.renderSize.width()) / renderer.state.renderSize.height();
+      if(n.ortho_height > 0.f)
+      {
+        const float h = n.ortho_height * 0.5f, w = h * float(aspect);
+        projection.ortho(-w, w, -h, h, n.near, n.far);
+      }
+      else
+        projection.perspective(n.fov, aspect, n.near, n.far);
 
       // Project-wide reverse-Z convention: near=1, far=0, depth cleared to
       // 0.0, depth op Greater. QMatrix4x4::perspective() produces standard

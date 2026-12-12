@@ -1,4 +1,6 @@
 #pragma once
+#include <Threedim/SceneEditor/ViewGeometry.hpp>
+
 #include <ossia/dataflow/geometry_port.hpp>
 
 #include <QObject>
@@ -21,6 +23,8 @@ struct LoadedAsset
   std::shared_ptr<const ossia::scene_state> state;
   //! Bounds of everything in it, in the asset's own space. min > max: none.
   QVector3D boundsMin{1.f, 1.f, 1.f}, boundsMax{-1.f, -1.f, -1.f};
+  //! What the shaded view draws: triangles, textures, points. Null with state.
+  std::shared_ptr<const ViewGeometry> view;
   //! A thinned-out wireframe: pairs of points.
   std::vector<QVector3D> edges;
 
@@ -49,7 +53,7 @@ public:
 
   //! Reads and parses a file, on the calling thread.
   static std::shared_ptr<const LoadedAsset> load(const QString& path);
-  //! Bounds and wireframe of a scene, with the state itself.
+  //! Bounds, wireframe and view geometry of a scene, with the state itself.
   static std::shared_ptr<const LoadedAsset>
   describe(std::shared_ptr<const ossia::scene_state> state);
 

@@ -149,7 +149,14 @@ bool GeometryViewerNode::fit()
   m_fitted = true;
   m_fitCenter = center;
   m_fitRadius = radius;
-  return m_autofit;
+  return m_autofit && !m_host;
+}
+
+void GeometryViewerNode::setHostView(const HostView& v)
+{
+  m_host = v;
+  m_pointSize = v.point_size;
+  updateCamera();
 }
 
 void GeometryViewerNode::updateCamera()
@@ -178,13 +185,29 @@ void GeometryViewerNode::updateCamera()
   fov = m_fov;
   near = distance * 0.001f;
   far = (distance + radius * 20.f) * 10.f;
+  ortho_height = 0.f;
+  if(m_host)
+  {
+    center = m_host->target;
+    position = m_host->eye;
+    up = m_host->up;
+    fov = m_host->fov;
+    near = m_host->near_plane;
+    far = m_host->far_plane;
+    ortho_height = m_host->ortho_height;
+  }
 
   texture_projection = projection_light;
   draw_mode = draw_triangles;
   fallback_pattern = 0;
+  force_fallback = false;
   prefer_vertex_colors = false;
   switch(Mode(m_mode))
   {
+    case Mode::Solid:
+      // Lit, without the texture
+      force_fallback = true;
+      break;
     case Mode::Wireframe:
       texture_projection = projection_barycentric;
       fallback_pattern = 2;
@@ -235,6 +258,11 @@ void GeometryViewerNode::updateCamera()
   // The ground of the world, which the axes lie on: under what is looked at,
   // wherever the geometry is above or below it
   g.origin = {target[0], 0.f, target[2]};
+  if(m_host)
+  {
+    g.spacing = m_host->cell;
+    g.origin = m_host->plane_origin;
+  }
 
   if(monitor)
     monitor->view.produce(SceneMonitor::View{

@@ -303,6 +303,8 @@ Threedim/GeometryViewer/SceneDrawer.hpp
 Threedim/GeometryViewer/SceneDrawer.cpp
 Threedim/GeometryViewer/SceneMonitor.hpp
 Threedim/GeometryViewer/SceneSummary.hpp
+Threedim/GeometryViewer/CloudPoints.hpp
+Threedim/GeometryViewer/CloudPoints.cpp
 Threedim/GeometryViewer/SceneSummary.cpp
 
   Threedim/SceneEditor/Metadata.hpp
@@ -320,6 +322,10 @@ Threedim/GeometryViewer/SceneSummary.cpp
   Threedim/SceneEditor/Node.cpp
   Threedim/SceneEditor/Executor.hpp
   Threedim/SceneEditor/Executor.cpp
+  Threedim/SceneEditor/ViewGeometry.hpp
+  Threedim/SceneEditor/ViewGeometry.cpp
+  Threedim/SceneEditor/SceneView.hpp
+  Threedim/SceneEditor/SceneView.cpp
   Threedim/SceneEditor/Viewport.hpp
   Threedim/SceneEditor/Viewport.cpp
   Threedim/SceneEditor/Editor.hpp

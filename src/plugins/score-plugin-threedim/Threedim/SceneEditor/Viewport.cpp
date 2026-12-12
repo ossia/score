@@ -1,14 +1,20 @@
 #include "Viewport.hpp"
 
 #include <Threedim/SceneEditor/AssetCache.hpp>
+#include <Threedim/SceneEditor/ViewGeometry.hpp>
 
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QGuiApplication>
 #include <QKeyEvent>
 #include <QMimeData>
 #include <QMouseEvent>
+#if QT_CONFIG(gestures)
+#include <QNativeGestureEvent>
+#endif
 #include <QPainter>
 #include <QPainterPath>
+#include <QTimerEvent>
 #include <QUrl>
 #include <QWheelEvent>
 
@@ -19,8 +25,6 @@ namespace Gfx::SceneEditor
 {
 namespace
 {
-constexpr float nearPlane = 0.05f;
-
 const QColor axisColors[3] = {QColor(235, 80, 80), QColor(110, 210, 90), QColor(80, 140, 245)};
 const QColor selectionColor{255, 165, 40};
 
@@ -40,11 +44,50 @@ float distanceToSegment(QPointF p, const QLineF& l)
 }
 }
 
-QVector3D ViewCamera::eye() const noexcept
+QVector3D ViewCamera::back() const noexcept
 {
   const float y = yaw * pi / 180.f, p = pitch * pi / 180.f;
-  return target
-         + distance * QVector3D{std::cos(p) * std::sin(y), std::sin(p), std::cos(p) * std::cos(y)};
+  return QVector3D{std::cos(p) * std::sin(y), std::sin(p), std::cos(p) * std::cos(y)};
+}
+
+QVector3D ViewCamera::eye() const noexcept
+{
+  return target + distance * back();
+}
+
+float ViewCamera::heightAtTarget() const noexcept
+{
+  return 2.f * distance * std::tan(0.5f * fov * pi / 180.f);
+}
+
+float ViewCamera::farPlane() const noexcept
+{
+  return orthographic ? std::max(1000.f, distance * 100.f) : std::max(10000.f, distance * 1000.f);
+}
+
+float ViewCamera::nearPlane() const noexcept
+{
+  // An orthographic view has no eye to be behind: it shows what is on both
+  // sides of where it stands.
+  return orthographic ? -farPlane() : std::clamp(distance * 0.002f, 0.0005f, 1.f);
+}
+
+QString ViewCamera::axisName() const
+{
+  if(pitch >= 88.5f)
+    return QStringLiteral("Top");
+  if(pitch <= -88.5f)
+    return QStringLiteral("Bottom");
+  if(std::abs(pitch) > 0.01f)
+    return {};
+  float y = std::fmod(yaw, 360.f);
+  if(y < 0.f)
+    y += 360.f;
+  const char* names[4] = {"Front", "Right", "Back", "Left"};
+  for(int k = 0; k < 4; k++)
+    if(std::abs(y - 90.f * k) < 0.01f || (k == 0 && std::abs(y - 360.f) < 0.01f))
+      return QString::fromLatin1(names[k]);
+  return {};
 }
 
 QMatrix4x4 ViewCamera::view() const noexcept
@@ -57,7 +100,13 @@ QMatrix4x4 ViewCamera::view() const noexcept
 QMatrix4x4 ViewCamera::projection(float aspect) const noexcept
 {
   QMatrix4x4 m;
-  m.perspective(fov, aspect, nearPlane, 10000.f);
+  if(orthographic)
+  {
+    const float h = 0.5f * heightAtTarget(), w = h * aspect;
+    m.ortho(-w, w, -h, h, nearPlane(), farPlane());
+  }
+  else
+    m.perspective(fov, aspect, nearPlane(), farPlane());
   return m;
 }
 
@@ -70,7 +119,7 @@ QVector3D ViewCamera::eulerRotation() const noexcept
 bool ViewportPainter::project(QVector3D world, QPointF& out) const
 {
   const QVector4D v = m_view * QVector4D{world, 1.f};
-  if(v.z() > -nearPlane)
+  if(v.z() > m_clip)
     return false;
   const QVector4D c = m_proj * v;
   if(std::abs(c.w()) < 1e-9f)
@@ -97,7 +146,7 @@ void ViewportPainter::line(
   // is cut there instead of wrapping across the picture.
   QVector3D va = (m_view * QVector4D{a, 1.f}).toVector3D();
   QVector3D vb = (m_view * QVector4D{b, 1.f}).toVector3D();
-  const float lim = -nearPlane;
+  const float lim = m_clip;
   if(va.z() > lim && vb.z() > lim)
     return;
   if(va.z() > lim)
@@ -148,6 +197,15 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
 
   const QMatrix4x4 world = scene.worldMatrix(n.id);
   const bool isSelected = n.id == selected;
+  // Over the shaded picture: it does not show what is hidden, and neither do
+  // we, unless it is what is being edited.
+  if(overlayOnly && !visible && !isSelected)
+    return;
+  // The shapes themselves are in the picture: here only what marks them.
+  const bool shapes = !overlayOnly;
+  // The full figure of a light or a camera (cone, frustum): always in the
+  // line view, for the selection only over the picture, which has icons.
+  const bool figure = !overlayOnly || isSelected;
 
   QColor col;
   if(n.isPrimitive())
@@ -182,6 +240,8 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
   {
     case NodeKind::Empty:
     {
+      if(overlayOnly)
+        break;
       const float s = 0.25f;
       line(p, world.map(-s * X), world.map(s * X), n.id);
       line(p, world.map(-s * Y), world.map(s * Y), n.id);
@@ -190,6 +250,8 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
     }
     case NodeKind::Cube:
     {
+      if(!shapes)
+        break;
       QVector3D c[8];
       for(int i = 0; i < 8; i++)
         c[i] = world.map(QVector3D{(i & 1) ? 0.5f : -0.5f, (i & 2) ? 0.5f : -0.5f,
@@ -202,6 +264,8 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
     }
     case NodeKind::Plane:
     {
+      if(!shapes)
+        break;
       const float h = 0.5f;
       polyline(
           p,
@@ -213,11 +277,15 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
       break;
     }
     case NodeKind::Sphere:
+      if(!shapes)
+        break;
       circle(p, world, {}, X, Y, 0.5f, n.id);
       circle(p, world, {}, X, Z, 0.5f, n.id);
       circle(p, world, {}, Y, Z, 0.5f, n.id);
       break;
     case NodeKind::Cylinder:
+      if(!shapes)
+        break;
       circle(p, world, {0, 0.5f, 0}, X, Z, 0.5f, n.id);
       circle(p, world, {0, -0.5f, 0}, X, Z, 0.5f, n.id);
       for(int i = 0; i < 4; i++)
@@ -228,6 +296,8 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
       }
       break;
     case NodeKind::Cone:
+      if(!shapes)
+        break;
       circle(p, world, {0, -0.5f, 0}, X, Z, 0.5f, n.id);
       for(int i = 0; i < 4; i++)
       {
@@ -237,6 +307,8 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
       }
       break;
     case NodeKind::Torus:
+      if(!shapes)
+        break;
       circle(p, world, {}, X, Z, 0.5f, n.id);
       circle(p, world, {}, X, Z, 0.2f, n.id);
       for(int i = 0; i < 4; i++)
@@ -248,6 +320,8 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
       break;
     case NodeKind::Light:
     {
+      if(!figure)
+        break;
       // A glyph of fixed size, placed and turned like the node but not scaled.
       QMatrix4x4 m;
       m.translate(column(world, 3));
@@ -294,6 +368,8 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
       break;
     case NodeKind::Camera:
     {
+      if(!figure)
+        break;
       QMatrix4x4 m;
       m.translate(column(world, 3));
       QMatrix4x4 rot = world;
@@ -319,28 +395,51 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
     }
   }
 
+  if(overlayOnly)
+  {
+    // Lights, cameras and groups have no shape in the picture: an icon, of
+    // the same size wherever it is, that can be clicked.
+    if(n.kind == NodeKind::Light || n.kind == NodeKind::Camera || n.kind == NodeKind::Empty)
+      drawIcon(p, n, world, col);
+    // The selection: the corners of its box.
+    if(isSelected && n.isPrimitive())
+    {
+      p.setPen(QPen{selectionColor, 1.6});
+      const float t = n.kind == NodeKind::Plane ? 0.f : 0.5f;
+      box(p, world, {-0.5f, -t, -0.5f}, {0.5f, t, 0.5f}, -1);
+    }
+  }
+
   QString suffix;
   if(n.kind == NodeKind::Asset)
   {
     const auto asset = AssetCache::instance().get(n.assetPath);
     if(asset && asset->ok() && asset->hasBounds())
     {
-      for(std::size_t i = 0; i + 1 < asset->edges.size(); i += 2)
-        line(p, world.map(asset->edges[i]), world.map(asset->edges[i + 1]), n.id);
-      // Its box, lighter: what the gizmo and the framing go by.
-      QPen box = pen;
-      box.setStyle(Qt::DashLine);
-      box.setWidthF(1.0);
-      p.setPen(box);
-      const QVector3D lo = asset->boundsMin, hi = asset->boundsMax;
-      QVector3D c[8];
-      for(int i = 0; i < 8; i++)
-        c[i] = world.map(QVector3D{(i & 1) ? hi.x() : lo.x(), (i & 2) ? hi.y() : lo.y(),
-                                   (i & 4) ? hi.z() : lo.z()});
-      const int e[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3},
-                            {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
-      for(auto& k : e)
-        line(p, c[k[0]], c[k[1]], n.id);
+      if(shapes)
+      {
+        for(std::size_t i = 0; i + 1 < asset->edges.size(); i += 2)
+          line(p, world.map(asset->edges[i]), world.map(asset->edges[i + 1]), n.id);
+        // Its box, lighter: what the gizmo and the framing go by.
+        QPen box = pen;
+        box.setStyle(Qt::DashLine);
+        box.setWidthF(1.0);
+        p.setPen(box);
+        const QVector3D lo = asset->boundsMin, hi = asset->boundsMax;
+        QVector3D c[8];
+        for(int i = 0; i < 8; i++)
+          c[i] = world.map(QVector3D{(i & 1) ? hi.x() : lo.x(), (i & 2) ? hi.y() : lo.y(),
+                                     (i & 4) ? hi.z() : lo.z()});
+        const int e[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3},
+                              {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+        for(auto& k : e)
+          line(p, c[k[0]], c[k[1]], n.id);
+      }
+      else if(isSelected)
+      {
+        p.setPen(QPen{selectionColor, 1.6});
+        box(p, world, asset->boundsMin, asset->boundsMax, -1);
+      }
     }
     else
     {
@@ -356,13 +455,11 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
                             {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
       for(auto& k : e)
         line(p, c[k[0]], c[k[1]], n.id);
-      suffix = n.assetPath.isEmpty() ? QStringLiteral(" (no file)")
-               : !asset              ? QStringLiteral(" (loading)")
-                                     : QStringLiteral(" (cannot load)");
+      suffix = assetNote(n);
     }
   }
 
-  if(showNames)
+  if(showNames || !suffix.isEmpty())
   {
     QPointF at;
     if(project(column(world, 3), at))
@@ -371,6 +468,351 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
       p.drawText(at + QPointF{8, -6}, n.name + suffix);
     }
   }
+}
+
+QString ViewportPainter::assetNote(const SceneNode& n)
+{
+  if(n.kind != NodeKind::Asset)
+    return {};
+  if(n.assetPath.isEmpty())
+    return QStringLiteral(" (no file)");
+  const auto asset = AssetCache::instance().get(n.assetPath);
+  if(!asset)
+    return QStringLiteral(" (loading)");
+  if(!asset->ok())
+    return QStringLiteral(" (cannot load)");
+  // Loaded, and part of the scene: a volume, for one, which only the
+  // renderers of the score draw.
+  if(!asset->hasBounds())
+    return QStringLiteral(" (not drawn in this view)");
+  return {};
+}
+
+void ViewportPainter::box(
+    QPainter& p, const QMatrix4x4& world, QVector3D lo, QVector3D hi, int32_t node)
+{
+  // The eight corners, each with a quarter of the three edges that meet there.
+  for(int i = 0; i < 8; i++)
+  {
+    const QVector3D c{(i & 1) ? hi.x() : lo.x(), (i & 2) ? hi.y() : lo.y(),
+                      (i & 4) ? hi.z() : lo.z()};
+    for(int a = 0; a < 3; a++)
+    {
+      QVector3D d = c;
+      d[a] = c[a] + 0.25f * (((i >> a) & 1) ? lo[a] - hi[a] : hi[a] - lo[a]);
+      if(d != c)
+        line(p, world.map(c), world.map(d), node);
+    }
+  }
+}
+
+float ViewportPainter::unitsPerPixel(QVector3D world) const
+{
+  const float h = float(std::max(1., m_rect.height()));
+  if(camera.orthographic)
+    return camera.heightAtTarget() / h;
+  const float depth
+      = std::max(1e-4f, QVector3D::dotProduct(camera.eye() - world, camera.back()));
+  return 2.f * depth * std::tan(0.5f * camera.fov * pi / 180.f) / h;
+}
+
+QVector3D ViewportPainter::towardsEye(QVector3D world) const
+{
+  return camera.orthographic ? camera.back() : (camera.eye() - world).normalized();
+}
+
+void ViewportPainter::drawIcon(
+    QPainter& p, const SceneNode& n, const QMatrix4x4& world, QColor col)
+{
+  const QVector3D origin = column(world, 3);
+  QPointF c;
+  if(!project(origin, c))
+    return;
+  const double s = iconScale;
+  const bool isSelected = n.id == selected;
+  const QColor dark{20, 21, 24, 200};
+  auto pick = [&](double r) {
+    m_segments.push_back({QLineF{c - QPointF{r, 0}, c + QPointF{r, 0}}, n.id, -1, 6.f});
+    m_segments.push_back({QLineF{c - QPointF{0, r}, c + QPointF{0, r}}, n.id, -1, 6.f});
+  };
+  // Which way it points: a short line of fixed length on the screen.
+  auto direction = [&](double pixels) {
+    const QVector3D dir = -column(world, 2).normalized();
+    QPointF tip;
+    if(project(origin + dir * (float(pixels) * unitsPerPixel(origin)), tip))
+    {
+      p.setPen(QPen{dark, 3.4});
+      p.drawLine(c, tip);
+      p.setPen(QPen{col, 1.6});
+      p.drawLine(c, tip);
+    }
+  };
+
+  if(n.kind == NodeKind::Light)
+  {
+    if(n.light != LightKind::Point && !isSelected)
+      direction(30. * s);
+    p.setPen(QPen{dark, 1.2});
+    p.setBrush(col);
+    p.drawEllipse(c, 5.5 * s, 5.5 * s);
+    p.setBrush(Qt::NoBrush);
+    for(int i = 0; i < 8; i++)
+    {
+      const double a = 0.25 * pi * i;
+      const QPointF d{std::cos(a), std::sin(a)};
+      p.setPen(QPen{dark, 3.0});
+      p.drawLine(c + 8. * s * d, c + 11.5 * s * d);
+      p.setPen(QPen{col, 1.4});
+      p.drawLine(c + 8. * s * d, c + 11.5 * s * d);
+    }
+    pick(9. * s);
+  }
+  else if(n.kind == NodeKind::Camera)
+  {
+    if(!isSelected)
+      direction(26. * s);
+    // A body and a lens, as cameras are drawn everywhere.
+    p.setPen(QPen{dark, 1.2});
+    p.setBrush(col);
+    const QRectF body{c.x() - 8. * s, c.y() - 5. * s, 11. * s, 10. * s};
+    p.drawRoundedRect(body, 1.5, 1.5);
+    p.drawPolygon(QPolygonF{{QPointF{body.right(), c.y()},
+                             QPointF{body.right() + 6. * s, c.y() - 5. * s},
+                             QPointF{body.right() + 6. * s, c.y() + 5. * s}}});
+    p.setBrush(Qt::NoBrush);
+    if(n.activeCamera)
+    {
+      // The one the scene is seen through.
+      p.setBrush(QColor(255, 255, 255));
+      p.setPen(Qt::NoPen);
+      p.drawEllipse(body.center(), 2. * s, 2. * s);
+      p.setBrush(Qt::NoBrush);
+    }
+    pick(9. * s);
+  }
+  else
+  {
+    // A group: its three axes, short.
+    const float len = float(10. * s) * unitsPerPixel(origin);
+    for(int a = 0; a < 3; a++)
+    {
+      const QVector3D axis = column(world, a).normalized() * len;
+      QPointF a0, a1;
+      if(project(origin - axis, a0) && project(origin + axis, a1))
+      {
+        p.setPen(QPen{dark, 3.0});
+        p.drawLine(a0, a1);
+        p.setPen(QPen{col, 1.3});
+        p.drawLine(a0, a1);
+      }
+    }
+    pick(8. * s);
+  }
+  if(isSelected)
+  {
+    p.setPen(QPen{selectionColor, 1.6});
+    p.drawEllipse(c, 15. * s, 15. * s);
+  }
+}
+
+namespace
+{
+//! Whether a ray (any length of direction) meets a box.
+bool hitsBox(QVector3D o, QVector3D d, QVector3D lo, QVector3D hi)
+{
+  float t0 = 0.f, t1 = 1e30f;
+  for(int a = 0; a < 3; a++)
+  {
+    if(std::abs(d[a]) < 1e-12f)
+    {
+      if(o[a] < lo[a] || o[a] > hi[a])
+        return false;
+      continue;
+    }
+    float ta = (lo[a] - o[a]) / d[a], tb = (hi[a] - o[a]) / d[a];
+    if(ta > tb)
+      std::swap(ta, tb);
+    t0 = std::max(t0, ta);
+    t1 = std::min(t1, tb);
+    if(t0 > t1)
+      return false;
+  }
+  return true;
+}
+}
+
+int32_t ViewportPainter::castRay(const SceneData& scene, QPointF pos, float* distance) const
+{
+  QVector3D ro, rd;
+  ray(pos, ro, rd);
+  // A point of a cloud is hit when the click is within five pixels of it.
+  const float h = float(std::max(1., m_rect.height()));
+  const float tangent
+      = camera.orthographic ? 0.f : 5.f * 2.f * std::tan(0.5f * camera.fov * pi / 180.f) / h;
+  const float slack = camera.orthographic ? 5.f * camera.heightAtTarget() / h : 0.f;
+
+  float best = 1e30f;
+  int32_t res = -1;
+  for(const auto& n : scene.nodes)
+  {
+    bool visible = true;
+    int guard = 0;
+    for(auto* a = &n; a && guard < 256; a = scene.find(a->parent), guard++)
+      visible = visible && a->visible;
+    if(!visible)
+      continue;
+    std::shared_ptr<const ViewGeometry> g;
+    if(n.isPrimitive())
+      g = shapeViewGeometry(n.kind);
+    else if(n.kind == NodeKind::Asset)
+    {
+      if(const auto asset = AssetCache::instance().get(n.assetPath))
+        g = asset->view;
+    }
+    if(!g || g->empty())
+      continue;
+    bool invertible = false;
+    const QMatrix4x4 inv = scene.worldMatrix(n.id).inverted(&invertible);
+    if(!invertible)
+      continue;
+    // In the node's own space the direction is not of unit length, and a
+    // parameter along it is a distance in the world.
+    const QVector3D o = inv.map(ro), d = inv.mapVector(rd);
+    const float len = d.length();
+    if(len < 1e-12f)
+      continue;
+    float t = -1.f;
+    if(!g->indices.empty())
+    {
+      const QVector3D margin = 0.01f * (g->boundsMax - g->boundsMin) + QVector3D{1e-4f, 1e-4f, 1e-4f};
+      if(!g->points.empty() || hitsBox(o, d, g->boundsMin - margin, g->boundsMax + margin))
+        t = g->intersect(o, d);
+    }
+    if(!g->points.empty())
+    {
+      float along = 0.f;
+      if(g->nearestPoint(o, d / len, tangent, slack * len, along) >= 0.f)
+      {
+        const float tw = along / len;
+        if(t < 0.f || tw < t)
+          t = tw;
+      }
+    }
+    if(t > 0.f && t < best)
+    {
+      best = t;
+      res = n.id;
+    }
+  }
+  if(distance)
+    *distance = res >= 0 ? best : -1.f;
+  return res;
+}
+
+void ViewportPainter::drawCompass(QPainter& p)
+{
+  m_compass.clear();
+  const double s = iconScale;
+  const QPointF c{m_rect.right() - 46. * s, m_rect.top() + 46. * s};
+  const double len = 28. * s;
+  // The world's axes as the camera sees them.
+  const QVector3D right{m_view(0, 0), m_view(0, 1), m_view(0, 2)};
+  const QVector3D up{m_view(1, 0), m_view(1, 1), m_view(1, 2)};
+  const QVector3D back{m_view(2, 0), m_view(2, 1), m_view(2, 2)};
+  struct End
+  {
+    int what;
+    QVector3D dir;
+    float depth;
+  };
+  End ends[6];
+  for(int a = 0; a < 3; a++)
+    for(int neg = 0; neg < 2; neg++)
+    {
+      QVector3D d{float(a == 0), float(a == 1), float(a == 2)};
+      if(neg)
+        d = -d;
+      ends[2 * a + neg] = {2 * a + neg, d, QVector3D::dotProduct(d, back)};
+    }
+  // The farthest first: the nearest stays on top.
+  std::sort(std::begin(ends), std::end(ends), [](const End& a, const End& b) {
+    return a.depth < b.depth;
+  });
+  p.setPen(Qt::NoPen);
+  p.setBrush(QColor(0, 0, 0, 70));
+  p.drawEllipse(c, 40. * s, 40. * s);
+  QFont f = p.font();
+  f.setPointSizeF(7.5);
+  f.setBold(true);
+  p.setFont(f);
+  const char* names[3] = {"X", "Y", "Z"};
+  for(const End& e : ends)
+  {
+    const int axis = e.what / 2;
+    const bool negative = e.what & 1;
+    const QPointF tip
+        = c + QPointF{QVector3D::dotProduct(e.dir, right) * len, -QVector3D::dotProduct(e.dir, up) * len};
+    QColor col = axisColors[axis];
+    // Dimmer when it points away.
+    if(e.depth < 0.f)
+      col = col.darker(100 + int(-e.depth * 70.f));
+    if(!negative)
+    {
+      p.setPen(QPen{col, 2.0});
+      p.drawLine(c, tip);
+      p.setPen(Qt::NoPen);
+      p.setBrush(col);
+      p.drawEllipse(tip, 8. * s, 8. * s);
+      p.setPen(QColor(15, 15, 18));
+      p.drawText(QRectF{tip.x() - 8. * s, tip.y() - 8. * s, 16. * s, 16. * s}, Qt::AlignCenter,
+                 QLatin1String(names[axis]));
+      m_compass.push_back({tip, 9. * s, e.what});
+    }
+    else
+    {
+      p.setPen(QPen{col, 1.4});
+      p.setBrush(QColor(col.red(), col.green(), col.blue(), 70));
+      p.drawEllipse(tip, 5.5 * s, 5.5 * s);
+      m_compass.push_back({tip, 7. * s, e.what});
+    }
+  }
+  p.setBrush(Qt::NoBrush);
+  // Under it: which projection, and a click changes it.
+  f.setBold(false);
+  f.setPointSizeF(8);
+  p.setFont(f);
+  const QRectF label{c.x() - 44. * s, c.y() + 42. * s, 88. * s, 16. * s};
+  p.setPen(QColor(255, 255, 255, 150));
+  p.drawText(label, Qt::AlignCenter,
+             camera.orthographic ? QStringLiteral("Orthographic") : QStringLiteral("Perspective"));
+  m_compass.push_back({label.center(), 0., 6});
+}
+
+int ViewportPainter::pickCompass(QPointF pos) const
+{
+  // The nearest end wins: they overlap when an axis points at the viewer.
+  int res = -1;
+  double best = 1e9;
+  for(auto it = m_compass.rbegin(); it != m_compass.rend(); ++it)
+  {
+    if(it->what == 6)
+    {
+      const QRectF label{it->centre.x() - 44. * iconScale, it->centre.y() - 8. * iconScale,
+                         88. * iconScale, 16. * iconScale};
+      if(label.contains(pos))
+        return 6;
+      continue;
+    }
+    const double d = std::hypot(pos.x() - it->centre.x(), pos.y() - it->centre.y());
+    if(d <= it->radius && d < best)
+    {
+      best = d;
+      res = it->what;
+      // Drawn last, on top: no need to look further.
+      break;
+    }
+  }
+  return res;
 }
 
 // ---------------------------------------------------------------------------
@@ -403,7 +845,7 @@ QVector3D ViewportPainter::rotationAxis(int handle) const
 {
   if(handle >= Handle::RotX && handle <= Handle::RotZ)
     return gizmoAxis[handle - Handle::RotX];
-  return (camera.eye() - gizmoOrigin).normalized();
+  return towardsEye(gizmoOrigin);
 }
 
 bool ViewportPainter::updateGizmo(const SceneData& scene)
@@ -422,8 +864,10 @@ bool ViewportPainter::updateGizmo(const SceneData& scene)
     gizmoAxis[a] = localAxes ? scaleAxis[a] : unit;
   }
   // A fixed part of the picture's height, whatever the distance.
-  gizmoLength = 0.16f * (camera.eye() - gizmoOrigin).length() * 2.f
-                * std::tan(0.5f * camera.fov * pi / 180.f);
+  gizmoLength = camera.orthographic
+                    ? 0.16f * camera.heightAtTarget()
+                    : 0.16f * (camera.eye() - gizmoOrigin).length() * 2.f
+                          * std::tan(0.5f * camera.fov * pi / 180.f);
   return true;
 }
 
@@ -442,7 +886,7 @@ QVector3D ViewportPainter::nearestRingPoint(int handle, QPointF pos) const
 {
   const QVector3D axis = rotationAxis(handle);
   const float r = handle == Handle::RotScreen ? ringRadius() * 1.22f : ringRadius();
-  const QVector3D toEye = (camera.eye() - gizmoOrigin).normalized();
+  const QVector3D toEye = towardsEye(gizmoOrigin);
   QVector3D u, v;
   ringBasis(axis, u, v);
   QVector3D best = gizmoOrigin + r * u;
@@ -508,7 +952,7 @@ QColor ViewportPainter::handleColor(int h) const
 
 void ViewportPainter::ring(QPainter& p, int handle, QVector3D axis, float radius)
 {
-  const QVector3D toEye = (camera.eye() - gizmoOrigin).normalized();
+  const QVector3D toEye = towardsEye(gizmoOrigin);
   QVector3D u, v;
   ringBasis(axis, u, v);
   const int segments = 72;
@@ -649,6 +1093,7 @@ void ViewportPainter::drawGizmo(QPainter& p)
 void ViewportPainter::setViewRect(const QRectF& rect)
 {
   m_rect = rect;
+  m_clip = camera.orthographic ? 1e30f : -camera.nearPlane();
   m_view = camera.view();
   m_proj = camera.projection(float(rect.width() / std::max(1., rect.height())));
 }
@@ -661,12 +1106,15 @@ void ViewportPainter::paint(QPainter& p, const QRectF& rect, const SceneData& sc
   p.save();
   p.setClipRect(rect);
   p.setRenderHint(QPainter::Antialiasing, true);
-  QLinearGradient bg{rect.topLeft(), rect.bottomLeft()};
-  bg.setColorAt(0, QColor(46, 48, 54));
-  bg.setColorAt(1, QColor(28, 29, 33));
-  p.fillRect(rect, bg);
+  if(!overlayOnly)
+  {
+    QLinearGradient bg{rect.topLeft(), rect.bottomLeft()};
+    bg.setColorAt(0, QColor(46, 48, 54));
+    bg.setColorAt(1, QColor(28, 29, 33));
+    p.fillRect(rect, bg);
+  }
 
-  if(showGrid)
+  if(showGrid && !overlayOnly)
   {
     // The ground, 1 m squares, a stronger line every 5; centred near the target.
     const int ext = 20;
@@ -702,7 +1150,12 @@ void ViewportPainter::paint(QPainter& p, const QRectF& rect, const SceneData& sc
       drawGizmo(p);
   }
 
-  if(!readout.isEmpty())
+  if(showCompass)
+    drawCompass(p);
+  else
+    m_compass.clear();
+
+  if(!readout.isEmpty() && !showCompass)
   {
     p.setPen(QColor(255, 235, 90));
     QFont rf = p.font();
@@ -755,9 +1208,17 @@ void ViewportPainter::frame(const SceneData& scene, int32_t node)
 {
   QVector3D lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
   int count = 0;
+  // Everything: the shapes, when there are any. The lights and cameras
+  // around them are placed to light and see them, and framing those too
+  // makes what matters small.
+  bool anyShape = false;
+  for(const auto& n : scene.nodes)
+    anyShape = anyShape || n.isPrimitive() || n.kind == NodeKind::Asset;
   for(const auto& n : scene.nodes)
   {
     if(node >= 0 && n.id != node)
+      continue;
+    if(node < 0 && anyShape && !n.isPrimitive() && n.kind != NodeKind::Asset)
       continue;
     const QMatrix4x4 w = scene.worldMatrix(n.id);
     // The unit box of the node, or a small one for what has no extent.
@@ -841,6 +1302,8 @@ Viewport::Viewport(QWidget* parent)
   setFocusPolicy(Qt::StrongFocus);
   setMinimumSize(240, 180);
   setAcceptDrops(true);
+  setAttribute(Qt::WA_OpaquePaintEvent, true);
+  m_painter.showCompass = true;
   // An asset that finishes loading has a shape to draw.
   connect(&AssetCache::instance(), &AssetCache::changed, this, [this] { update(); });
 }
@@ -882,10 +1345,91 @@ void Viewport::setViewFov(float degrees)
   update();
 }
 
+void Viewport::setShading(ShadingMode m)
+{
+  if(m == m_shading)
+    return;
+  m_previousShading = m_shading;
+  m_shading = m;
+  update();
+}
+
+void Viewport::setOrthographic(bool ortho)
+{
+  m_painter.camera.orthographic = ortho;
+  m_autoOrtho = false;
+  update();
+}
+
+void Viewport::animateTo(const ViewCamera& to)
+{
+  auto& cam = m_painter.camera;
+  if(m_animTimer)
+  {
+    killTimer(m_animTimer);
+    m_animTimer = 0;
+  }
+  // Nothing to see it move: there at once.
+  if(!isVisible() || to == cam)
+  {
+    cam = to;
+    update();
+    return;
+  }
+  // The projection changes at once; the rest glides.
+  cam.orthographic = to.orthographic;
+  m_animFrom = cam;
+  m_animTo = to;
+  // The short way round.
+  float turn = std::fmod(to.yaw - cam.yaw, 360.f);
+  if(turn > 180.f)
+    turn -= 360.f;
+  if(turn < -180.f)
+    turn += 360.f;
+  m_animTo.yaw = cam.yaw + turn;
+  m_animClock.start();
+  m_animTimer = startTimer(15);
+}
+
 void Viewport::frame()
 {
+  const ViewCamera keep = m_painter.camera;
   m_painter.frame(m_scene, m_painter.selected);
-  update();
+  const ViewCamera to = m_painter.camera;
+  m_painter.camera = keep;
+  animateTo(to);
+}
+
+void Viewport::frameAll()
+{
+  const ViewCamera keep = m_painter.camera;
+  m_painter.frame(m_scene, -1);
+  const ViewCamera to = m_painter.camera;
+  m_painter.camera = keep;
+  animateTo(to);
+}
+
+void Viewport::lookAlong(int axis)
+{
+  ViewCamera to = m_painter.camera;
+  switch(axis)
+  {
+    case 0: to.yaw = 90.f; to.pitch = 0.f; break;
+    case 1: to.yaw = -90.f; to.pitch = 0.f; break;
+    case 2: to.yaw = 0.f; to.pitch = 89.f; break;
+    case 3: to.yaw = 0.f; to.pitch = -89.f; break;
+    case 4: to.yaw = 0.f; to.pitch = 0.f; break;
+    case 5: to.yaw = 180.f; to.pitch = 0.f; break;
+    default: return;
+  }
+  // Along an axis, perspective only hides what lines up: flat until the view
+  // is turned again.
+  if(!to.orthographic)
+  {
+    to.orthographic = true;
+    m_autoOrtho = true;
+  }
+  animateTo(to);
 }
 
 QVector3D Viewport::groundPoint(QPointF pos) const
@@ -898,27 +1442,194 @@ QVector3D Viewport::groundPoint(QPointF pos) const
   return {m_painter.camera.target.x(), 0.f, m_painter.camera.target.z()};
 }
 
+QVector3D Viewport::placementPoint(QPointF pos) const
+{
+  float t = -1.f;
+  if(m_painter.castRay(m_scene, pos, &t) >= 0 && t > 0.f)
+  {
+    QVector3D ro, rd;
+    m_painter.ray(pos, ro, rd);
+    return ro + t * rd;
+  }
+  return groundPoint(pos);
+}
+
+int32_t Viewport::nodeAt(QPointF pos) const
+{
+  // What is drawn in lines over the picture (icons, the selection's figure)
+  // first, then the shapes of the picture themselves.
+  const int32_t marked = m_painter.pickNode(pos);
+  if(marked >= 0 || !m_painter.overlayOnly)
+    return marked;
+  return m_painter.castRay(m_scene, pos);
+}
+
+namespace
+{
+//! Text that reads on any picture: on a dark plate of its own size.
+void drawLabel(QPainter& p, const QRectF& r, int flags, const QString& text, QColor col)
+{
+  if(text.isEmpty())
+    return;
+  const QRectF plate = p.boundingRect(r, flags, text).adjusted(-5, -2, 5, 2);
+  p.setPen(Qt::NoPen);
+  p.setBrush(QColor(12, 13, 16, 150));
+  p.drawRoundedRect(plate, 3, 3);
+  p.setBrush(Qt::NoBrush);
+  p.setPen(col);
+  p.drawText(r, flags, text);
+}
+
+QString countText(uint64_t n, const char* one, const char* many)
+{
+  QString number;
+  if(n >= 10'000'000)
+    number = QStringLiteral("%1 M").arg(double(n) / 1e6, 0, 'f', 1);
+  else if(n >= 1'000'000)
+    number = QStringLiteral("%1 M").arg(double(n) / 1e6, 0, 'f', 2);
+  else if(n >= 10'000)
+    number = QStringLiteral("%1 k").arg(double(n) / 1e3, 0, 'f', 1);
+  else
+    number = QString::number(n);
+  return number + QLatin1Char(' ') + QLatin1String(n == 1 ? one : many);
+}
+}
+
+QString Viewport::infoText() const
+{
+  QString text = m_painter.camera.axisName();
+  const auto* n = m_scene.find(m_painter.selected);
+  if(!n)
+    return text;
+  if(!text.isEmpty())
+    text += QLatin1Char('\n');
+  text += n->name;
+  if(n->kind == NodeKind::Asset)
+  {
+    const auto asset = AssetCache::instance().get(n->assetPath);
+    if(n->assetPath.isEmpty())
+      text += QStringLiteral(": no file");
+    else if(!asset)
+      text += QStringLiteral(": loading...");
+    else if(!asset->ok())
+      text += QStringLiteral(": cannot load the file");
+    else if(asset->view)
+    {
+      QStringList parts;
+      if(asset->view->triangles() > 0)
+        parts << countText(asset->view->triangles(), "triangle", "triangles");
+      if(asset->view->sourcePoints > 0)
+        parts << (asset->view->splats ? countText(asset->view->sourcePoints, "splat", "splats")
+                                      : countText(asset->view->sourcePoints, "point", "points"));
+      if(asset->hasBounds())
+      {
+        const QVector3D size = (asset->boundsMax - asset->boundsMin) * n->scale;
+        parts << QStringLiteral("%1 x %2 x %3")
+                     .arg(size.x(), 0, 'g', 3)
+                     .arg(size.y(), 0, 'g', 3)
+                     .arg(size.z(), 0, 'g', 3);
+      }
+      if(!parts.isEmpty())
+        text += QStringLiteral(": ") + parts.join(QStringLiteral(", "));
+    }
+  }
+  return text;
+}
+
+QString Viewport::statusText() const
+{
+  using namespace Handle;
+  switch(m_drag)
+  {
+    case Drag::Gizmo:
+      return QStringLiteral("Ctrl: in steps (with Shift: small steps)    Shift: slow    Esc or right click: cancel");
+    case Drag::Fly:
+      return QStringLiteral("W A S D: move    Q E: down, up    Shift: faster    wheel: speed (%1 per second)")
+          .arg(m_flySpeed, 0, 'g', 3);
+    case Drag::Orbit:
+    case Drag::Pan:
+    case Drag::Dolly:
+      return {};
+    default:
+      break;
+  }
+  const int h = m_painter.hover;
+  const char* axis[3] = {"X", "Y", "Z"};
+  if(h >= MoveX && h <= MoveZ)
+    return QStringLiteral("Drag: move along %1").arg(QLatin1String(axis[h - MoveX]));
+  if(h >= PlaneX && h <= PlaneZ)
+    return QStringLiteral("Drag: move in the plane across %1").arg(QLatin1String(axis[h - PlaneX]));
+  if(h == MoveFree)
+    return QStringLiteral("Drag: move in the plane of the screen");
+  if(h >= RotX && h <= RotZ)
+    return QStringLiteral("Drag: turn about %1").arg(QLatin1String(axis[h - RotX]));
+  if(h == RotScreen)
+    return QStringLiteral("Drag: turn about the line of sight");
+  if(h >= ScaleX && h <= ScaleZ)
+    return QStringLiteral("Drag: scale along %1").arg(QLatin1String(axis[h - ScaleX]));
+  if(h == ScaleUniform)
+    return QStringLiteral("Drag: scale");
+  return QStringLiteral(
+      "Click: select    Drag: orbit    Shift+drag: pan    Wheel: zoom    Right drag: look around    "
+      "Right click: menu    F1: keys");
+}
+
 void Viewport::paintEvent(QPaintEvent*)
 {
   QPainter p{this};
+  QImage picture;
+  if(onRender)
+  {
+    const qreal dpr = devicePixelRatioF();
+    ViewRequest r;
+    r.camera = m_painter.camera;
+    r.pixels = QSize{std::max(1, int(width() * dpr)), std::max(1, int(height() * dpr))};
+    r.mode = m_shading;
+    r.grid = m_painter.showGrid;
+    // Squares of 1, 10, 100...: about ten of them across the view.
+    r.cell = std::pow(
+        10.f, std::floor(std::log10(std::max(1e-6f, m_painter.camera.heightAtTarget() / 6.f))));
+    r.pointSize = float(2.5 * dpr);
+    picture = onRender(r);
+  }
+  m_painter.overlayOnly = !picture.isNull();
+  if(!picture.isNull())
+    p.drawImage(QRectF{rect()}, picture);
   m_painter.paint(p, rect(), m_scene);
-  p.setPen(QColor(255, 255, 255, 90));
+
   QFont f = p.font();
-  f.setPointSizeF(8);
+  f.setPointSizeF(8.5);
   p.setFont(f);
-  const char* modeName = "All (T)";
+  const QRectF inner = QRectF{rect()}.adjusted(10, 8, -10, -8);
+  drawLabel(p, inner, Qt::AlignLeft | Qt::AlignTop, infoText(), QColor(235, 235, 235, 220));
+  if(!m_painter.readout.isEmpty())
+  {
+    QFont rf = f;
+    rf.setPointSizeF(10);
+    p.setFont(rf);
+    // Under the two lines of the corner.
+    drawLabel(
+        p, inner.adjusted(0, 34, 0, 0), Qt::AlignLeft | Qt::AlignTop, m_painter.readout,
+        QColor(255, 235, 90));
+    p.setFont(f);
+  }
+  const char* modeName = "All";
   switch(m_painter.mode)
   {
     case GizmoMode::Universal: break;
-    case GizmoMode::Move: modeName = "Move (W)"; break;
-    case GizmoMode::Rotate: modeName = "Rotate (E)"; break;
-    case GizmoMode::Scale: modeName = "Scale (R)"; break;
+    case GizmoMode::Move: modeName = "Move"; break;
+    case GizmoMode::Rotate: modeName = "Rotate"; break;
+    case GizmoMode::Scale: modeName = "Scale"; break;
   }
-  p.drawText(
-      rect().adjusted(8, 6, -8, -6), Qt::AlignLeft | Qt::AlignBottom,
-      QStringLiteral("%1, %2 axes (X)   |   F1: keys")
+  f.setPointSizeF(8);
+  p.setFont(f);
+  drawLabel(p, inner, Qt::AlignLeft | Qt::AlignBottom, statusText(), QColor(255, 255, 255, 170));
+  drawLabel(
+      p, inner, Qt::AlignRight | Qt::AlignBottom,
+      QStringLiteral("%1, %2 axes")
           .arg(QLatin1String(modeName))
-          .arg(m_painter.localAxes ? QStringLiteral("own") : QStringLiteral("world")));
+          .arg(m_painter.localAxes ? QStringLiteral("own") : QStringLiteral("world")),
+      QColor(255, 255, 255, 130));
 
   if(m_showHelp)
   {
@@ -929,7 +1640,7 @@ void Viewport::paintEvent(QPaintEvent*)
     const QRect box
         = p.boundingRect(rect().adjusted(24, 24, -24, -24), Qt::AlignLeft | Qt::AlignTop, help)
               .adjusted(-12, -10, 12, 10);
-    p.fillRect(box, QColor(20, 21, 24, 225));
+    p.fillRect(box, QColor(20, 21, 24, 235));
     p.setPen(QColor(90, 92, 100));
     p.drawRect(box);
     p.setPen(QColor(225, 225, 225));
@@ -940,22 +1651,26 @@ void Viewport::paintEvent(QPaintEvent*)
 QString Viewport::shortcutHelp()
 {
   return QStringLiteral(
-      "Gizmo\n"
-      "  T  all handles      W  move      E  rotate      R  scale\n"
-      "  X  world / own axes      Ctrl while dragging: steps      Escape: give the drag up\n"
+      "View\n"
+      "  drag on nothing, middle button, or Alt + drag   orbit\n"
+      "  Shift + drag, Shift + middle, or Alt + middle   pan\n"
+      "  wheel   zoom towards the mouse      Ctrl + middle or Alt + right drag   zoom\n"
+      "  right drag   look around, with W A S D Q E to move (Shift: faster, wheel: speed)\n"
+      "  double click   centre the view on that point\n"
+      "  F or .  frame the selection      A or Home  frame everything\n"
+      "  1 / 3 / 7  front / right / top (Ctrl: back / left / bottom)      5  perspective / orthographic\n"
+      "  0  through the active camera      Z  next shading (Shift+Z: wireframe on / off)      G  grid      N  names\n"
       "Selection\n"
-      "  Tab / Shift+Tab  next / previous node      Escape  select nothing\n"
-      "  Arrows  move 0.1 on the ground      Page Up / Down  move 0.1 up / down      Shift: 1, Ctrl: 0.01\n"
-      "  H  hide / show      Delete  remove      F2  rename\n"
+      "  click  select      Escape  select nothing      Tab / Shift+Tab  next / previous node\n"
+      "  right click  menu      H  hide / show      Delete  remove      F2  rename\n"
       "  Ctrl+D  duplicate      Ctrl+C / X / V  copy / cut / paste      Ctrl+G  put in a new group\n"
       "  Ctrl+Z / Ctrl+Shift+Z  undo / redo      Shift+A  add a node\n"
-      "View\n"
-      "  F  frame the selection      A or Home  frame everything\n"
-      "  1 / 3 / 7  front / right / top (Ctrl: back / left / bottom)      0  through the active camera\n"
-      "  + / -  zoom      G  grid      N  names      F1  this list\n"
-      "Mouse\n"
-      "  click  select      drag a handle  transform      drag on nothing or middle  orbit\n"
-      "  right or Shift+middle  pan      wheel  zoom");
+      "Transform\n"
+      "  T  all handles      W  move      E  rotate      R  scale      X  world / own axes\n"
+      "  while dragging:  Ctrl  steps (0.25, 15 degrees, 0.1; with Shift 0.05, 5 degrees, 0.01)\n"
+      "                   Shift  slow      Escape or right click  cancel\n"
+      "  Arrows  move 0.1 on the ground      Page Up / Down  move 0.1 up / down      Shift: 1, Ctrl: 0.01\n"
+      "F1  this list");
 }
 
 void Viewport::viewThrough(int32_t cameraNode)
@@ -967,12 +1682,14 @@ void Viewport::viewThrough(int32_t cameraNode)
   const QVector3D eye = column(world, 3);
   // A scene camera looks along its -Z.
   const QVector3D back = column(world, 2).normalized();
-  auto& cam = m_painter.camera;
-  cam.fov = std::clamp(n->fov, 10.f, 120.f);
-  cam.yaw = std::atan2(back.x(), back.z()) * 180.f / pi;
-  cam.pitch = std::clamp(std::asin(std::clamp(back.y(), -1.f, 1.f)) * 180.f / pi, -89.f, 89.f);
-  cam.target = eye - cam.distance * back;
-  update();
+  ViewCamera to = m_painter.camera;
+  to.orthographic = false;
+  to.fov = std::clamp(n->fov, 10.f, 120.f);
+  to.yaw = std::atan2(back.x(), back.z()) * 180.f / pi;
+  to.pitch = std::clamp(std::asin(std::clamp(back.y(), -1.f, 1.f)) * 180.f / pi, -89.f, 89.f);
+  to.target = eye - to.distance * back;
+  m_autoOrtho = false;
+  animateTo(to);
 }
 
 template <typename F>
@@ -1018,7 +1735,7 @@ void Viewport::beginGizmoDrag(int handle, QPointF pos)
 
   QVector3D ro, rd;
   m_painter.ray(pos, ro, rd);
-  const QVector3D viewDir = (m_painter.camera.eye() - m_origin).normalized();
+  const QVector3D viewDir = m_painter.towardsEye(m_origin);
   m_tangentRotation = false;
 
   if(handle >= MoveX && handle <= MoveZ)
@@ -1077,7 +1794,7 @@ void Viewport::beginGizmoDrag(int handle, QPointF pos)
   update();
 }
 
-void Viewport::dragGizmo(QPointF pos, bool snap)
+void Viewport::dragGizmo(QPointF pos, bool snap, bool fine)
 {
   using namespace Handle;
   auto* node = m_scene.find(m_startNode.id);
@@ -1094,7 +1811,7 @@ void Viewport::dragGizmo(QPointF pos, bool snap)
       // In steps along the gizmo's axes.
       QVector3D s{};
       for(int a = 0; a < 3; a++)
-        s += m_frame[a] * snapTo(QVector3D::dotProduct(worldDelta, m_frame[a]), 0.25f);
+        s += m_frame[a] * snapTo(QVector3D::dotProduct(worldDelta, m_frame[a]), fine ? 0.05f : 0.25f);
       worldDelta = s;
     }
     node->position = m_startNode.position + m_parentInverse.mapVector(worldDelta);
@@ -1136,7 +1853,7 @@ void Viewport::dragGizmo(QPointF pos, bool snap)
       return;
     float degrees = angle * 180.f / pi;
     if(snap)
-      degrees = snapTo(degrees, 15.f);
+      degrees = snapTo(degrees, fine ? 5.f : 15.f);
     // About an axis of the world: through the parent's rotation and back.
     const QQuaternion world = QQuaternion::fromAxisAndAngle(m_axis, degrees);
     const QQuaternion q = m_parentRotation.inverted() * world * m_parentRotation
@@ -1149,7 +1866,7 @@ void Viewport::dragGizmo(QPointF pos, bool snap)
     const float t = axisParameter(ro, rd, m_origin, m_axis);
     float f = std::clamp(t / m_startParam, 0.01f, 1000.f);
     if(snap)
-      f = std::max(0.1f, snapTo(f, 0.1f));
+      f = fine ? std::max(0.01f, snapTo(f, 0.01f)) : std::max(0.1f, snapTo(f, 0.1f));
     node->scale[h - ScaleX] = m_startNode.scale[h - ScaleX] * f;
     m_painter.readout = QStringLiteral("scale  x %1").arg(f, 0, 'f', 2);
   }
@@ -1159,7 +1876,7 @@ void Viewport::dragGizmo(QPointF pos, bool snap)
         0.01f,
         1.f + float((pos.x() - m_pressPos.x()) - (pos.y() - m_pressPos.y())) * 0.008f);
     if(snap)
-      f = std::max(0.1f, snapTo(f, 0.1f));
+      f = fine ? std::max(0.01f, snapTo(f, 0.01f)) : std::max(0.1f, snapTo(f, 0.1f));
     node->scale = m_startNode.scale * f;
     m_painter.readout = QStringLiteral("scale  x %1").arg(f, 0, 'f', 2);
   }
@@ -1189,25 +1906,96 @@ void Viewport::endGizmoDrag(bool cancel)
   update();
 }
 
+void Viewport::stopFly()
+{
+  if(m_flyTimer)
+  {
+    killTimer(m_flyTimer);
+    m_flyTimer = 0;
+  }
+  for(bool& k : m_flyKeys)
+    k = false;
+}
+
+void Viewport::zoomAbout(QPointF pos, float factor)
+{
+  auto& cam = m_painter.camera;
+  m_painter.setViewRect(rect());
+  // What is under the mouse, in the plane that faces the viewer through the
+  // point the view orbits, stays under the mouse.
+  QVector3D ro, rd, about = cam.target;
+  m_painter.ray(pos, ro, rd);
+  QVector3D hit;
+  if(rayPlane(ro, rd, cam.target, cam.back(), hit) || rayPlane(ro, rd, cam.target, -cam.back(), hit))
+    about = hit;
+  constexpr float nearest = 0.02f;
+  if(cam.distance * factor < nearest && factor < 1.f)
+  {
+    // Nothing left to zoom into: the view goes forward instead of stalling.
+    cam.target -= cam.back() * (cam.distance * (1.f - factor));
+  }
+  else
+  {
+    const float d = std::clamp(cam.distance * factor, nearest, 50000.f);
+    const float f = d / cam.distance;
+    cam.target = about + (cam.target - about) * f;
+    cam.distance = d;
+  }
+  update();
+}
+
 void Viewport::mousePressEvent(QMouseEvent* ev)
 {
   setFocus();
-  m_last = m_pressPos = ev->position();
-  const bool alt = ev->modifiers() & Qt::AltModifier, shift = ev->modifiers() & Qt::ShiftModifier;
+  const auto mods = ev->modifiers();
+  const bool alt = mods & Qt::AltModifier, shift = mods & Qt::ShiftModifier,
+             ctrl = mods & Qt::ControlModifier;
   if(m_drag == Drag::Gizmo)
-    return;
-  if(ev->button() == Qt::MiddleButton || (ev->button() == Qt::LeftButton && alt))
   {
-    m_drag = shift ? Drag::Pan : Drag::Orbit;
+    // The other button gives the drag up, as Escape does.
+    if(ev->button() == Qt::RightButton)
+      endGizmoDrag(true);
+    return;
+  }
+  // Another button during a drag: the drag keeps where it started.
+  if(m_drag != Drag::None)
+    return;
+  m_last = m_pressPos = m_dragPos = ev->position();
+  // The hand takes over from a move in progress.
+  if(m_animTimer)
+  {
+    killTimer(m_animTimer);
+    m_animTimer = 0;
+  }
+  if(ev->button() == Qt::MiddleButton)
+  {
+    m_drag = (shift || alt) ? Drag::Pan : ctrl ? Drag::Dolly : Drag::Orbit;
     return;
   }
   if(ev->button() == Qt::RightButton)
   {
-    m_drag = Drag::Pan;
+    m_drag = alt ? Drag::Dolly : Drag::RightUndecided;
     return;
   }
   if(ev->button() != Qt::LeftButton)
     return;
+  if(alt)
+  {
+    m_drag = Drag::Orbit;
+    return;
+  }
+
+  // The compass: an end looks along that axis, the label changes projection.
+  if(const int spot = m_painter.pickCompass(ev->position()); spot == 6)
+  {
+    setOrthographic(!m_painter.camera.orthographic);
+    return;
+  }
+  else if(spot >= 0)
+  {
+    lookAlong(spot);
+    return;
+  }
 
   const int handle = m_painter.pickGizmo(ev->position());
   if(handle != Handle::None && m_scene.find(m_painter.selected))
@@ -1215,7 +2003,7 @@ void Viewport::mousePressEvent(QMouseEvent* ev)
     beginGizmoDrag(handle, ev->position());
     return;
   }
-  m_drag = Drag::Undecided;
+  m_drag = shift ? Drag::Pan : Drag::Undecided;
 }
 
 void Viewport::mouseMoveEvent(QMouseEvent* ev)
@@ -1223,33 +2011,69 @@ void Viewport::mouseMoveEvent(QMouseEvent* ev)
   const QPointF d = ev->position() - m_last;
   m_last = ev->position();
   auto& cam = m_painter.camera;
-  if(m_drag == Drag::Undecided)
+  const QPointF total = ev->position() - m_pressPos;
+  const bool moved = std::hypot(total.x(), total.y()) > 4.;
+  if(m_drag == Drag::Undecided && moved)
+    m_drag = Drag::Orbit;
+  if(m_drag == Drag::RightUndecided && moved)
   {
-    const QPointF total = ev->position() - m_pressPos;
-    if(std::hypot(total.x(), total.y()) > 4.)
-      m_drag = Drag::Orbit;
+    // Looking around is from an eye: there is none without perspective.
+    cam.orthographic = false;
+    m_autoOrtho = false;
+    if(m_flySpeed <= 0.f)
+      m_flySpeed = std::max(cam.distance, 0.5f) * 0.7f;
+    m_drag = Drag::Fly;
+    m_flyClock.start();
+    m_flyTimer = startTimer(16);
   }
   switch(m_drag)
   {
     case Drag::Orbit:
+      // Turning a view that went flat to look along an axis brings the
+      // perspective back.
+      if(m_autoOrtho)
+      {
+        cam.orthographic = false;
+        m_autoOrtho = false;
+      }
       cam.yaw -= float(d.x()) * 0.4f;
       cam.pitch = std::clamp(cam.pitch + float(d.y()) * 0.4f, -89.f, 89.f);
       update();
       break;
     case Drag::Pan:
     {
-      // Along the view's own right and up, at the target's distance.
+      // Along the view's own right and up: what is at the target follows the
+      // mouse.
       const QMatrix4x4 inv = cam.view().inverted();
-      const float k = cam.distance * std::tan(0.5f * cam.fov * pi / 180.f) * 2.f
-                      / std::max(1, height());
+      const float k = cam.heightAtTarget() / std::max(1, height());
       cam.target += (-float(d.x()) * column(inv, 0) + float(d.y()) * column(inv, 1)) * k;
       update();
       break;
     }
-    case Drag::Gizmo:
-      dragGizmo(ev->position(), ev->modifiers() & Qt::ControlModifier);
+    case Drag::Dolly:
+      zoomAbout(QPointF{width() * 0.5, height() * 0.5}, std::pow(1.006f, float(d.y() - d.x())));
       break;
+    case Drag::Fly:
+    {
+      // The eye stays where it is; what it looks at turns around it.
+      const QVector3D eye = cam.eye();
+      cam.yaw -= float(d.x()) * 0.25f;
+      cam.pitch = std::clamp(cam.pitch + float(d.y()) * 0.25f, -89.f, 89.f);
+      cam.target = eye - cam.distance * cam.back();
+      update();
+      break;
+    }
+    case Drag::Gizmo:
+    {
+      const bool ctrl = ev->modifiers() & Qt::ControlModifier,
+                 shift = ev->modifiers() & Qt::ShiftModifier;
+      // Shift alone: the node moves a tenth of what the mouse does.
+      m_dragPos += d * ((shift && !ctrl) ? 0.1 : 1.0);
+      dragGizmo(m_dragPos, ctrl, ctrl && shift);
+      break;
+    }
     case Drag::Undecided:
+    case Drag::RightUndecided:
       break;
     case Drag::None:
     {
@@ -1257,6 +2081,7 @@ void Viewport::mouseMoveEvent(QMouseEvent* ev)
       if(handle != m_painter.hover)
       {
         m_painter.hover = handle;
+        setCursor(handle != Handle::None ? Qt::PointingHandCursor : Qt::ArrowCursor);
         update();
       }
       break;
@@ -1268,32 +2093,204 @@ void Viewport::mouseReleaseEvent(QMouseEvent* ev)
 {
   if(m_drag == Drag::Gizmo)
   {
-    endGizmoDrag(false);
+    if(ev->button() == Qt::LeftButton)
+      endGizmoDrag(false);
     return;
   }
   if(m_drag == Drag::Undecided)
   {
     // A click: select what is under it, or nothing.
-    const int32_t hit = m_painter.pickNode(ev->position());
+    const int32_t hit = nodeAt(ev->position());
     m_painter.selected = hit;
     if(onSelected)
       onSelected(hit);
-    update();
   }
+  else if(m_drag == Drag::RightUndecided)
+  {
+    // A right click: the menu, for what is under it.
+    m_drag = Drag::None;
+    const int32_t hit = nodeAt(ev->position());
+    if(hit >= 0 && hit != m_painter.selected)
+    {
+      m_painter.selected = hit;
+      if(onSelected)
+        onSelected(hit);
+    }
+    update();
+    if(onContextMenu)
+      onContextMenu(ev->globalPosition().toPoint());
+    return;
+  }
+  else if(m_drag == Drag::Fly)
+    stopFly();
   m_drag = Drag::None;
+  update();
+}
+
+void Viewport::mouseDoubleClickEvent(QMouseEvent* ev)
+{
+  if(ev->button() != Qt::LeftButton || m_drag != Drag::None)
+    return;
+  if(m_painter.pickGizmo(ev->position()) != Handle::None
+     || m_painter.pickCompass(ev->position()) >= 0)
+    return;
+  // The point under the mouse becomes what the view turns around.
+  float t = -1.f;
+  m_painter.setViewRect(rect());
+  if(m_painter.castRay(m_scene, ev->position(), &t) < 0 || t <= 0.f)
+    return;
+  QVector3D ro, rd;
+  m_painter.ray(ev->position(), ro, rd);
+  ViewCamera to = m_painter.camera;
+  to.target = ro + t * rd;
+  to.distance = std::clamp(
+      QVector3D::dotProduct(m_painter.camera.eye() - to.target, to.back()), 0.05f, 50000.f);
+  animateTo(to);
 }
 
 void Viewport::wheelEvent(QWheelEvent* ev)
 {
   auto& cam = m_painter.camera;
-  cam.distance = std::clamp(
-      cam.distance * std::pow(0.999f, float(ev->angleDelta().y())), 0.2f, 50000.f);
-  update();
   ev->accept();
+  if(m_drag == Drag::Fly)
+  {
+    m_flySpeed = std::clamp(
+        m_flySpeed * std::pow(1.15f, float(ev->angleDelta().y()) / 120.f), 1e-3f, 1e5f);
+    update();
+    return;
+  }
+  // Two fingers on a pad scroll in both directions, in phases: they turn the
+  // view (Shift: pan, Ctrl: zoom). A wheel zooms.
+  if(ev->phase() != Qt::NoScrollPhase)
+  {
+    const QPointF d = !ev->pixelDelta().isNull() ? QPointF{ev->pixelDelta()}
+                                                 : QPointF{ev->angleDelta()} / 4.;
+    if(ev->modifiers() & Qt::ControlModifier)
+      zoomAbout(ev->position(), std::pow(0.995f, float(d.y())));
+    else if(ev->modifiers() & Qt::ShiftModifier)
+    {
+      const QMatrix4x4 inv = cam.view().inverted();
+      const float k = cam.heightAtTarget() / std::max(1, height());
+      cam.target += (-float(d.x()) * column(inv, 0) + float(d.y()) * column(inv, 1)) * k;
+    }
+    else
+    {
+      if(m_autoOrtho)
+      {
+        cam.orthographic = false;
+        m_autoOrtho = false;
+      }
+      cam.yaw -= float(d.x()) * 0.3f;
+      cam.pitch = std::clamp(cam.pitch + float(d.y()) * 0.3f, -89.f, 89.f);
+    }
+    update();
+    return;
+  }
+  zoomAbout(ev->position(), std::pow(0.999f, float(ev->angleDelta().y())));
+}
+
+bool Viewport::event(QEvent* ev)
+{
+#if QT_CONFIG(gestures)
+  // Two fingers pinching on a pad.
+  if(ev->type() == QEvent::NativeGesture)
+  {
+    auto* g = static_cast<QNativeGestureEvent*>(ev);
+    if(g->gestureType() == Qt::ZoomNativeGesture)
+    {
+      zoomAbout(g->position(), 1.f / std::max(0.2f, 1.f + float(g->value())));
+      return true;
+    }
+  }
+#endif
+  return QWidget::event(ev);
+}
+
+void Viewport::timerEvent(QTimerEvent* ev)
+{
+  auto& cam = m_painter.camera;
+  if(ev->timerId() == m_animTimer && m_animTimer)
+  {
+    const float t = std::clamp(float(m_animClock.elapsed()) / 200.f, 0.f, 1.f);
+    // Quick to leave, slow to arrive.
+    const float e = 1.f - (1.f - t) * (1.f - t) * (1.f - t);
+    auto mix = [e](float a, float b) { return a + (b - a) * e; };
+    cam.yaw = mix(m_animFrom.yaw, m_animTo.yaw);
+    cam.pitch = mix(m_animFrom.pitch, m_animTo.pitch);
+    cam.distance = mix(m_animFrom.distance, m_animTo.distance);
+    cam.fov = mix(m_animFrom.fov, m_animTo.fov);
+    cam.target = m_animFrom.target + (m_animTo.target - m_animFrom.target) * e;
+    if(t >= 1.f)
+    {
+      killTimer(m_animTimer);
+      m_animTimer = 0;
+    }
+    update();
+    return;
+  }
+  if(ev->timerId() == m_flyTimer && m_flyTimer)
+  {
+    const float dt = std::min(0.1f, float(m_flyClock.restart()) / 1000.f);
+    const QMatrix4x4 inv = cam.view().inverted();
+    const QVector3D forward = -cam.back(), right = column(inv, 0);
+    QVector3D move = float(m_flyKeys[0] - m_flyKeys[1]) * forward
+                     + float(m_flyKeys[3] - m_flyKeys[2]) * right
+                     + float(m_flyKeys[5] - m_flyKeys[4]) * QVector3D{0.f, 1.f, 0.f};
+    if(!move.isNull())
+    {
+      const bool fast = QGuiApplication::keyboardModifiers() & Qt::ShiftModifier;
+      cam.target += move.normalized() * (m_flySpeed * (fast ? 3.f : 1.f) * dt);
+      update();
+    }
+    return;
+  }
+  QWidget::timerEvent(ev);
+}
+
+void Viewport::focusOutEvent(QFocusEvent* ev)
+{
+  if(m_drag == Drag::Fly)
+  {
+    stopFly();
+    m_drag = Drag::None;
+  }
+  QWidget::focusOutEvent(ev);
+}
+
+void Viewport::keyReleaseEvent(QKeyEvent* ev)
+{
+  if(!ev->isAutoRepeat())
+    switch(ev->key())
+    {
+      case Qt::Key_W: m_flyKeys[0] = false; break;
+      case Qt::Key_S: m_flyKeys[1] = false; break;
+      case Qt::Key_A: m_flyKeys[2] = false; break;
+      case Qt::Key_D: m_flyKeys[3] = false; break;
+      case Qt::Key_Q: m_flyKeys[4] = false; break;
+      case Qt::Key_E: m_flyKeys[5] = false; break;
+      default: break;
+    }
+  QWidget::keyReleaseEvent(ev);
 }
 
 void Viewport::keyPressEvent(QKeyEvent* ev)
 {
+  if(m_drag == Drag::Fly)
+  {
+    // While looking around, the letters move the eye.
+    switch(ev->key())
+    {
+      case Qt::Key_W: m_flyKeys[0] = true; break;
+      case Qt::Key_S: m_flyKeys[1] = true; break;
+      case Qt::Key_A: m_flyKeys[2] = true; break;
+      case Qt::Key_D: m_flyKeys[3] = true; break;
+      case Qt::Key_Q: m_flyKeys[4] = true; break;
+      case Qt::Key_E: m_flyKeys[5] = true; break;
+      default: break;
+    }
+    ev->accept();
+    return;
+  }
   if(handleKey(ev))
     ev->accept();
   else
@@ -1307,6 +2304,11 @@ bool Viewport::handleKey(QKeyEvent* ev)
     if(onModeChanged)
       onModeChanged(m);
   };
+  auto shade = [&](ShadingMode m) {
+    setShading(m);
+    if(onShadingChanged)
+      onShadingChanged(m_shading);
+  };
   const auto mods = ev->modifiers() & ~Qt::KeypadModifier;
   const bool ctrl = mods & Qt::ControlModifier, shift = mods & Qt::ShiftModifier;
   auto& cam = m_painter.camera;
@@ -1317,11 +2319,6 @@ bool Viewport::handleKey(QKeyEvent* ev)
       // A step of the world, whatever the parent's size and turn.
       n.position += m_scene.parentWorldMatrix(n.id).inverted().mapVector(step * d);
     });
-  };
-  auto lookFrom = [&](float yaw, float pitch) {
-    cam.yaw = yaw;
-    cam.pitch = pitch;
-    update();
   };
 
   // Keys that need no modifier beyond Shift / Ctrl as a variant.
@@ -1374,9 +2371,12 @@ bool Viewport::handleKey(QKeyEvent* ev)
       update();
       return true;
     }
-    case Qt::Key_1: lookFrom(ctrl ? 180.f : 0.f, 0.f); return true;
-    case Qt::Key_3: lookFrom(ctrl ? -90.f : 90.f, 0.f); return true;
-    case Qt::Key_7: lookFrom(0.f, ctrl ? -89.f : 89.f); return true;
+    case Qt::Key_1: lookAlong(ctrl ? 5 : 4); return true;
+    case Qt::Key_3: lookAlong(ctrl ? 1 : 0); return true;
+    case Qt::Key_7: lookAlong(ctrl ? 3 : 2); return true;
+    case Qt::Key_5:
+      setOrthographic(!cam.orthographic);
+      return true;
     case Qt::Key_0:
       for(const auto& n : m_scene.nodes)
         if(n.kind == NodeKind::Camera && n.activeCamera)
@@ -1384,21 +2384,32 @@ bool Viewport::handleKey(QKeyEvent* ev)
       return true;
     case Qt::Key_Plus:
     case Qt::Key_Equal:
-      cam.distance = std::max(0.2f, cam.distance * 0.85f);
-      update();
+      zoomAbout(QPointF{width() * 0.5, height() * 0.5}, 0.85f);
       return true;
     case Qt::Key_Minus:
-      cam.distance = std::min(50000.f, cam.distance / 0.85f);
-      update();
+      zoomAbout(QPointF{width() * 0.5, height() * 0.5}, 1.f / 0.85f);
       return true;
     case Qt::Key_Home:
-      m_painter.frame(m_scene, -1);
-      update();
+      frameAll();
+      return true;
+    case Qt::Key_Period:
+      frame();
       return true;
     case Qt::Key_Delete:
     case Qt::Key_Backspace:
       if(onDeleteRequested)
         onDeleteRequested();
+      return true;
+    case Qt::Key_Z:
+      if(mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))
+        return false;
+      if(shift)
+        // Wireframe, and back to what it was.
+        shade(m_shading == ShadingMode::Wireframe ? m_previousShading : ShadingMode::Wireframe);
+      else
+        shade(m_shading == ShadingMode::Material ? ShadingMode::Solid
+              : m_shading == ShadingMode::Solid  ? ShadingMode::Wireframe
+                                                 : ShadingMode::Material);
       return true;
     default:
       break;
@@ -1421,10 +2432,7 @@ bool Viewport::handleKey(QKeyEvent* ev)
         onLocalAxesChanged(m_painter.localAxes);
       break;
     case Qt::Key_F: frame(); break;
-    case Qt::Key_A:
-      m_painter.frame(m_scene, -1);
-      update();
-      break;
+    case Qt::Key_A: frameAll(); break;
     case Qt::Key_H:
       editSelected([](SceneNode& n) { n.visible = !n.visible; });
       break;
@@ -1463,7 +2471,7 @@ void Viewport::dropEvent(QDropEvent* ev)
     if(u.isLocalFile())
       files.push_back(u.toLocalFile());
   if(onFilesDropped)
-    onFilesDropped(files, groundPoint(ev->position()));
+    onFilesDropped(files, placementPoint(ev->position()));
   ev->acceptProposedAction();
 }
 }

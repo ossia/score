@@ -840,6 +840,18 @@ namespace
 {
 std::shared_ptr<const ossia::scene_state> fakeParser(std::string_view bytes, std::string_view name)
 {
+  // "volume": a file that loads, with nothing the 3D view draws.
+  if(bytes == "volume")
+  {
+    auto node = std::make_shared<ossia::scene_node>();
+    node->children = std::make_shared<std::vector<ossia::scene_payload>>(
+        std::vector<ossia::scene_payload>{
+            ossia::volume_component_ptr(std::make_shared<ossia::volume_component>())});
+    auto st = std::make_shared<ossia::scene_state>();
+    st->roots = std::make_shared<std::vector<ossia::scene_node_ptr>>(
+        std::vector<ossia::scene_node_ptr>{node});
+    return st;
+  }
   // "lit": the triangle with a light and a camera next to it.
   const bool lit = bytes == "lit";
   if(bytes != "triangle" && !lit)
@@ -898,6 +910,43 @@ bool waitFor(const std::function<bool()>& done)
     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
   return done();
 }
+}
+
+TEST_CASE("Scene Editor assets: a node without a shape says why", "[scene_editor]")
+{
+  ensureApp();
+  AssetCache::setParser(&fakeParser);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString good = dir.filePath("tri.obj"), bad = dir.filePath("bad.obj"),
+                volume = dir.filePath("fog.vdb");
+  for(auto [file, text] : {std::pair{good, "triangle"}, std::pair{bad, "nonsense"},
+                           std::pair{volume, "volume"}})
+  {
+    QFile f{file};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(text);
+  }
+  auto& cache = AssetCache::instance();
+  SceneNode n;
+  n.kind = NodeKind::Asset;
+  REQUIRE(ViewportPainter::assetNote(n) == " (no file)");
+  n.assetPath = volume;
+  REQUIRE(ViewportPainter::assetNote(n) == " (loading)");
+  cache.get(good);
+  cache.get(bad);
+  REQUIRE(waitFor([&] { return cache.get(good) && cache.get(bad) && cache.get(volume); }));
+  n.assetPath = bad;
+  REQUIRE(ViewportPainter::assetNote(n) == " (cannot load)");
+  n.assetPath = good;
+  REQUIRE(ViewportPainter::assetNote(n) == "");
+  // A volume loaded: it is in the scene, and says so rather than "cannot load".
+  REQUIRE(cache.get(volume)->ok());
+  n.assetPath = volume;
+  REQUIRE(ViewportPainter::assetNote(n) == " (not drawn in this view)");
+  n.kind = NodeKind::Cube;
+  REQUIRE(ViewportPainter::assetNote(n) == "");
+  AssetCache::setParser(nullptr);
 }
 
 TEST_CASE("Scene Editor assets: a file shown by two nodes has its lights and cameras in both", "[scene_editor]")
@@ -1047,4 +1096,416 @@ TEST_CASE("Scene Editor assets: loaded once, drawn, and part of the scene", "[sc
   REQUIRE(vp.project(s.worldMatrix(asset).map(QVector3D{2.f, 0.f, 10.f}), corner));
   REQUIRE(vp.pickNode(corner) == asset);
   AssetCache::setParser(nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// The view as 3D editors have it: orthographic views, picking by a ray,
+// zooming towards the mouse, slow and stepped drags.
+
+#include <Threedim/GeometryViewer/CloudPoints.hpp>
+#include <Threedim/SceneEditor/ViewGeometry.hpp>
+
+#include <QWheelEvent>
+
+#include <random>
+
+TEST_CASE("Scene Editor view: an orthographic view has no perspective", "[scene_editor]")
+{
+  ViewportPainter vp;
+  vp.camera.orthographic = true;
+  vp.setViewRect(QRectF{0, 0, 800, 600});
+  // Two points on one line of sight land on one point of the screen.
+  const QVector3D p{1.f, 0.5f, -2.f};
+  QPointF a, b;
+  REQUIRE(vp.project(p, a));
+  REQUIRE(vp.project(p + 7.f * vp.camera.back(), b));
+  REQUIRE(std::hypot(a.x() - b.x(), a.y() - b.y()) < 1e-2);
+  // Also behind where the camera stands: nothing is cut.
+  REQUIRE(vp.project(p + 1000.f * vp.camera.back(), b));
+  // Every ray goes the same way.
+  QVector3D o1, d1, o2, d2;
+  vp.ray({10, 10}, o1, d1);
+  vp.ray({700, 500}, o2, d2);
+  requireNear(d1, -vp.camera.back(), 1e-3f);
+  requireNear(d2, -vp.camera.back(), 1e-3f);
+  // And a length is the same number of pixels wherever it is.
+  REQUIRE(vp.unitsPerPixel(p) == Approx(vp.camera.heightAtTarget() / 600.f));
+  REQUIRE(vp.unitsPerPixel(p + 30.f * vp.camera.back()) == Approx(vp.unitsPerPixel(p)));
+
+  // In perspective, twice as far is twice as many units per pixel.
+  vp.camera.orthographic = false;
+  vp.setViewRect(QRectF{0, 0, 800, 600});
+  const QVector3D t = vp.camera.target;
+  REQUIRE(vp.unitsPerPixel(t - vp.camera.distance * vp.camera.back())
+          == Approx(2.f * vp.unitsPerPixel(t)).epsilon(1e-3));
+}
+
+TEST_CASE("Scene Editor view: a ray finds the shape under the mouse", "[scene_editor]")
+{
+  ensureApp();
+  SceneData s;
+  const int front = s.add(NodeKind::Cube);
+  s.find(front)->position = {0.f, 0.5f, 0.f};
+  const int behind = s.add(NodeKind::Sphere);
+  s.find(behind)->scale = {3.f, 3.f, 3.f};
+  const int light = s.add(NodeKind::Light);
+  s.find(light)->position = {4.f, 4.f, 0.f};
+
+  ViewportPainter vp;
+  vp.camera.yaw = 0.f;
+  vp.camera.pitch = 0.f;
+  vp.camera.target = {0.f, 0.5f, 0.f};
+  vp.camera.distance = 10.f;
+  s.find(behind)->position = {0.f, 0.5f, -5.f};
+  for(bool ortho : {false, true})
+  {
+    INFO("orthographic: " << ortho);
+    vp.camera.orthographic = ortho;
+    vp.setViewRect(QRectF{0, 0, 800, 600});
+    QPointF centre, side, nowhere;
+    REQUIRE(vp.project({0.f, 0.5f, 0.f}, centre));
+    float t = 0.f;
+    // The cube's near face is half a unit before its centre.
+    REQUIRE(vp.castRay(s, centre, &t) == front);
+    QVector3D ro, rd;
+    vp.ray(centre, ro, rd);
+    requireNear(ro + t * rd, {0.f, 0.5f, 0.5f}, 2e-2f);
+    // Beside the cube, the sphere behind it.
+    REQUIRE(vp.project({1.2f, 0.5f, -5.f}, side));
+    REQUIRE(vp.castRay(s, side, &t) == behind);
+    // A light has no shape; the sky has none either.
+    REQUIRE(vp.project({4.f, 4.f, 0.f}, nowhere));
+    REQUIRE(vp.castRay(s, nowhere) == -1);
+    // What is hidden is not in the way.
+    SceneData hidden = s;
+    hidden.find(front)->visible = false;
+    REQUIRE(vp.castRay(hidden, centre) == behind);
+  }
+}
+
+namespace
+{
+QPointF planePoint(Viewport& view, QVector3D world)
+{
+  QPointF s;
+  REQUIRE(view.painter().project(world, s));
+  return s;
+}
+}
+
+TEST_CASE("Scene Editor view: the wheel zooms towards the mouse, and never stalls", "[scene_editor]")
+{
+  ensureApp();
+  Rig rig{SceneData::defaultScene(), -1, GizmoMode::Move};
+  auto& cam = rig.vp.camera();
+  // A point of the plane that faces the viewer through what the view orbits.
+  const QMatrix4x4 inv = cam.view().inverted();
+  const QVector3D world
+      = cam.target + 2.5f * inv.column(0).toVector3D() - 1.5f * inv.column(1).toVector3D();
+  const QPointF at = planePoint(rig.vp, world);
+  const float before = cam.distance;
+  for(int k = 0; k < 5; k++)
+  {
+    QWheelEvent ev{at, rig.vp.mapToGlobal(at), QPoint{}, QPoint{0, 120}, Qt::NoButton,
+                   Qt::NoModifier, Qt::NoScrollPhase, false};
+    QCoreApplication::sendEvent(&rig.vp, &ev);
+    rig.vp.grab();
+    const QPointF now = planePoint(rig.vp, world);
+    REQUIRE(std::hypot(now.x() - at.x(), now.y() - at.y()) < 0.5);
+  }
+  REQUIRE(cam.distance < before * 0.6f);
+
+  // Wheel after wheel: the view keeps going forward once it is as near to
+  // its target as it gets.
+  const QPointF middle{400, 300};
+  QVector3D last = cam.eye();
+  for(int k = 0; k < 120; k++)
+  {
+    QWheelEvent ev{middle, rig.vp.mapToGlobal(middle), QPoint{}, QPoint{0, 120}, Qt::NoButton,
+                   Qt::NoModifier, Qt::NoScrollPhase, false};
+    QCoreApplication::sendEvent(&rig.vp, &ev);
+  }
+  REQUIRE(cam.distance >= 0.02f);
+  const QVector3D eye = cam.eye();
+  for(int k = 0; k < 10; k++)
+  {
+    QWheelEvent ev{middle, rig.vp.mapToGlobal(middle), QPoint{}, QPoint{0, 120}, Qt::NoButton,
+                   Qt::NoModifier, Qt::NoScrollPhase, false};
+    QCoreApplication::sendEvent(&rig.vp, &ev);
+  }
+  // Forward: against the direction that points back at the viewer.
+  REQUIRE(QVector3D::dotProduct(cam.eye() - eye, cam.back()) < -1e-4f);
+  (void)last;
+}
+
+TEST_CASE("Scene Editor view: looking along an axis is flat until the view is turned", "[scene_editor]")
+{
+  ensureApp();
+  Rig rig{SceneData::defaultScene(), -1, GizmoMode::Move};
+  auto& cam = rig.vp.camera();
+  REQUIRE_FALSE(cam.orthographic);
+  QKeyEvent top{QEvent::KeyPress, Qt::Key_7, Qt::NoModifier};
+  REQUIRE(rig.vp.handleKey(&top));
+  REQUIRE(cam.orthographic);
+  REQUIRE(cam.pitch == Approx(89.f));
+  REQUIRE(cam.axisName() == QStringLiteral("Top"));
+  rig.vp.grab();
+  // Orbiting brings the perspective back.
+  rig.press({700, 80});
+  rig.move({730, 30});
+  rig.release({730, 30});
+  REQUIRE_FALSE(cam.orthographic);
+  REQUIRE(cam.axisName().isEmpty());
+
+  // Asked for with its own key, it stays through an orbit.
+  QKeyEvent five{QEvent::KeyPress, Qt::Key_5, Qt::NoModifier};
+  REQUIRE(rig.vp.handleKey(&five));
+  REQUIRE(cam.orthographic);
+  rig.vp.grab();
+  rig.press({700, 80});
+  rig.move({730, 110});
+  rig.release({730, 110});
+  REQUIRE(cam.orthographic);
+
+  // The compass in the corner: an end looks along its axis.
+  rig.vp.lookAlong(0);
+  REQUIRE(cam.yaw == Approx(90.f));
+  REQUIRE(cam.axisName() == QStringLiteral("Right"));
+  rig.vp.grab();
+  REQUIRE(rig.vp.painter().pickCompass({400, 300}) == -1);
+}
+
+TEST_CASE("Scene Editor gizmo: Shift slows the drag, Ctrl+Shift takes small steps, the right button cancels", "[scene_editor]")
+{
+  ensureApp();
+  const SceneData s = oneCube(false);
+  const int cube = s.nodes.back().id;
+  const QVector3D start = s.worldMatrix(cube).column(3).toVector3D();
+  {
+    Rig rig{s, cube, GizmoMode::Move};
+    const QVector3D dir = rig.vp.painter().gizmoAxis[0];
+    const QVector3D grab = rig.vp.painter().handlePoint(Handle::MoveX);
+    const QPointF from = rig.at(grab), to = rig.at(grab + dir * 2.f);
+    rig.press(from);
+    // The node goes a tenth of the way the mouse does.
+    rig.move(to, Qt::ShiftModifier);
+    const float moved = QVector3D::dotProduct(
+        rig.scene.worldMatrix(cube).column(3).toVector3D() - start, dir);
+    REQUIRE(moved == Approx(0.2f).margin(0.04));
+    rig.release(to);
+    REQUIRE(rig.finished == 1);
+  }
+  {
+    Rig rig{s, cube, GizmoMode::Move};
+    const QVector3D dir = rig.vp.painter().gizmoAxis[0];
+    const QVector3D grab = rig.vp.painter().handlePoint(Handle::MoveX);
+    const QPointF from = rig.at(grab), to = rig.at(grab + dir * 0.33f);
+    rig.press(from);
+    rig.move(to, Qt::ControlModifier);
+    float moved = QVector3D::dotProduct(
+        rig.scene.worldMatrix(cube).column(3).toVector3D() - start, dir);
+    REQUIRE(moved == Approx(0.25f).margin(1e-3));
+    // A second move of nothing, with both keys: the same place, small steps.
+    rig.move(to, Qt::ControlModifier | Qt::ShiftModifier);
+    moved = QVector3D::dotProduct(
+        rig.scene.worldMatrix(cube).column(3).toVector3D() - start, dir);
+    REQUIRE(moved == Approx(0.35f).margin(1e-3));
+
+    // The other button: as it was, and nothing to undo.
+    rig.mouse(QEvent::MouseButtonPress, to, Qt::RightButton, Qt::LeftButton | Qt::RightButton);
+    REQUIRE(rig.cancelled == 1);
+    REQUIRE(rig.finished == 0);
+    requireNear(rig.vp.scene().worldMatrix(cube).column(3).toVector3D(), start);
+  }
+}
+
+TEST_CASE("Scene Editor gizmo: another button pressed during a drag does not move what it measures from", "[scene_editor]")
+{
+  ensureApp();
+  const SceneData s = oneCube(false);
+  const int cube = s.nodes.back().id;
+  // The uniform scale goes by how far the mouse is from where it was pressed.
+  Rig rig{s, cube, GizmoMode::Scale};
+  const QPointF c = rig.at(rig.vp.painter().gizmoOrigin);
+  rig.press(c);
+  rig.move(c + QPointF{125., 0.});
+  REQUIRE(rig.scene.find(cube)->scale.x() == Approx(2.f).margin(0.01));
+  // The middle button, by accident, where the mouse is: nothing changes.
+  rig.mouse(
+      QEvent::MouseButtonPress, c + QPointF{125., 0.}, Qt::MiddleButton,
+      Qt::LeftButton | Qt::MiddleButton);
+  rig.mouse(
+      QEvent::MouseButtonRelease, c + QPointF{125., 0.}, Qt::MiddleButton, Qt::LeftButton);
+  rig.move(c + QPointF{250., 0.});
+  REQUIRE(rig.scene.find(cube)->scale.x() == Approx(3.f).margin(0.01));
+  rig.release(c + QPointF{250., 0.});
+  REQUIRE(rig.finished == 1);
+}
+
+TEST_CASE("Scene Editor view: a right click asks for the menu, a right drag looks around", "[scene_editor]")
+{
+  ensureApp();
+  Rig rig{SceneData::defaultScene(), -1, GizmoMode::Move};
+  int menus = 0;
+  rig.vp.onContextMenu = [&](QPoint) { menus++; };
+  auto& cam = rig.vp.camera();
+  const QPointF at{300, 500};
+  rig.mouse(QEvent::MouseButtonPress, at, Qt::RightButton, Qt::RightButton);
+  rig.mouse(QEvent::MouseButtonRelease, at, Qt::RightButton, Qt::NoButton);
+  REQUIRE(menus == 1);
+
+  const QVector3D eye = cam.eye();
+  const float yaw = cam.yaw;
+  rig.mouse(QEvent::MouseButtonPress, at, Qt::RightButton, Qt::RightButton);
+  rig.mouse(QEvent::MouseMove, at + QPointF{40, 10}, Qt::NoButton, Qt::RightButton);
+  rig.mouse(QEvent::MouseMove, at + QPointF{80, 20}, Qt::NoButton, Qt::RightButton);
+  rig.mouse(QEvent::MouseButtonRelease, at + QPointF{80, 20}, Qt::RightButton, Qt::NoButton);
+  REQUIRE(menus == 1);
+  // The view turned about the eye, which did not move.
+  REQUIRE(std::abs(cam.yaw - yaw) > 5.f);
+  requireNear(cam.eye(), eye, 1e-3f);
+}
+
+namespace
+{
+//! Rows of x y z, three colour terms, an opacity, three log scales: what a
+//! gaussian splat file holds.
+ossia::primitive_cloud_component_ptr makeSplats(int rows, std::vector<float>& data)
+{
+  using C = ossia::primitive_cloud_component::column;
+  std::mt19937 rng{7};
+  std::uniform_real_distribution<float> pos{-1.f, 1.f};
+  data.resize(std::size_t(rows) * 10);
+  for(int i = 0; i < rows; i++)
+  {
+    float* r = data.data() + i * 10;
+    r[0] = pos(rng) * 4.f;
+    r[1] = pos(rng);
+    r[2] = pos(rng) * 2.f;
+    r[3] = 1.f;  // 0.5 + 0.282 = 0.782
+    r[4] = 0.f;  // 0.5
+    r[5] = -1.f; // 0.218
+    r[6] = 4.f;  // nearly opaque
+    r[7] = std::log(0.004f);
+    r[8] = std::log(0.002f);
+    r[9] = std::log(0.001f);
+  }
+  // One of them is haze.
+  data[6] = -6.f;
+  auto cloud = std::make_shared<ossia::primitive_cloud_component>();
+  auto buf = std::make_shared<ossia::buffer_resource>();
+  ossia::buffer_data bd;
+  auto held = std::make_shared<std::vector<float>>(data);
+  bd.data = std::shared_ptr<const void>(held, held->data());
+  bd.byte_size = int64_t(held->size() * sizeof(float));
+  buf->resource = std::move(bd);
+  buf->dirty_index = 1;
+  cloud->raw_data = buf;
+  cloud->row_stride = 40;
+  cloud->primitive_count = uint64_t(rows);
+  const char* names[10] = {"x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity",
+                           "scale_0", "scale_1", "scale_2"};
+  for(int k = 0; k < 10; k++)
+    cloud->columns.push_back({names[k], C::f32, uint32_t(4 * k)});
+  cloud->columns_hash
+      = ossia::primitive_cloud_component::column_layout_hash(cloud->columns, cloud->row_stride);
+  return cloud;
+}
+}
+
+TEST_CASE("Cloud points: splats become coloured discs the viewer can draw", "[scene_editor]")
+{
+  std::vector<float> data;
+  const auto cloud = makeSplats(5000, data);
+  const auto pts = Gfx::GeometryViewer::cloudPoints(*cloud);
+  REQUIRE(pts);
+  REQUIRE(pts->splats);
+  REQUIRE(pts->source_count == 5000);
+  // The transparent one is left out.
+  REQUIRE(pts->points->size() == 4999);
+  const auto& p = pts->points->front();
+  REQUIRE(int(p.rgba[0]) == Approx(199).margin(1));
+  REQUIRE(int(p.rgba[1]) == Approx(128).margin(1));
+  REQUIRE(int(p.rgba[2]) == Approx(56).margin(1));
+  // The two larger axes, one standard deviation each way.
+  REQUIRE(p.width == Approx(2.f * std::sqrt(0.004f * 0.002f)).epsilon(1e-3));
+  // The bulk of them, not their extremes.
+  REQUIRE(pts->bounds.min[0] > -4.f);
+  REQUIRE(pts->bounds.min[0] < -3.8f);
+  REQUIRE(pts->bounds.max[0] < 4.f);
+  REQUIRE(pts->bounds.max[0] > 3.8f);
+
+  // As a primitive: points, with a position, a colour and a width.
+  REQUIRE(pts->primitive);
+  REQUIRE(pts->primitive->topology == ossia::primitive_topology::points);
+  REQUIRE(pts->primitive->vertex_count == 4999);
+  REQUIRE(pts->primitive->attributes.size() == 3);
+  REQUIRE(pts->primitive->attributes[2].semantic == ossia::attribute_semantic::width);
+
+  // Converted once: whoever asks again gets the same object.
+  REQUIRE(Gfx::GeometryViewer::cloudPoints(*cloud) == pts);
+
+  // For the editor: bounds, and points a click can find.
+  auto node = std::make_shared<ossia::scene_node>();
+  ossia::scene_transform xf;
+  xf.translation[1] = 10.f;
+  node->children = std::make_shared<std::vector<ossia::scene_payload>>(
+      std::vector<ossia::scene_payload>{xf, ossia::primitive_cloud_component_ptr(cloud)});
+  ossia::scene_state st;
+  st.roots = std::make_shared<std::vector<ossia::scene_node_ptr>>(
+      std::vector<ossia::scene_node_ptr>{node});
+  const auto view = extractViewGeometry(st);
+  REQUIRE(view->splats);
+  REQUIRE(view->sourcePoints == 5000);
+  REQUIRE(view->points.size() == 4999);
+  REQUIRE(view->hasBounds());
+  REQUIRE(view->boundsMin.y() > 8.9f);
+  REQUIRE(view->boundsMax.y() < 11.1f);
+  // A ray straight at one of them.
+  const auto& q = view->points[17];
+  const QVector3D target{q.position[0], q.position[1], q.position[2]};
+  const QVector3D origin = target + QVector3D{0.f, 0.f, 30.f};
+  float along = 0.f;
+  REQUIRE(view->nearestPoint(origin, {0.f, 0.f, -1.f}, 0.f, 1e-4f, along) >= 0.f);
+  REQUIRE(along <= 30.f + 1e-3f);
+  // And one that passes far from all of them.
+  REQUIRE(view->nearestPoint({100.f, 100.f, 30.f}, {0.f, 0.f, -1.f}, 0.f, 1e-4f, along) < 0.f);
+}
+
+TEST_CASE("Cloud points: a plain point cloud keeps its colours and has no width", "[scene_editor]")
+{
+  using C = ossia::primitive_cloud_component::column;
+  struct Row
+  {
+    float x, y, z;
+    uint8_t r, g, b, pad;
+  };
+  auto rows = std::make_shared<std::vector<Row>>();
+  for(int i = 0; i < 100; i++)
+    rows->push_back({float(i), 0.f, 0.f, uint8_t(i), 200, 10, 0});
+  auto cloud = std::make_shared<ossia::primitive_cloud_component>();
+  auto buf = std::make_shared<ossia::buffer_resource>();
+  ossia::buffer_data bd;
+  bd.data = std::shared_ptr<const void>(rows, rows->data());
+  bd.byte_size = int64_t(rows->size() * sizeof(Row));
+  buf->resource = std::move(bd);
+  buf->dirty_index = 1;
+  cloud->raw_data = buf;
+  cloud->row_stride = sizeof(Row);
+  cloud->primitive_count = 100;
+  cloud->columns = {{"x", C::f32, 0}, {"y", C::f32, 4}, {"z", C::f32, 8},
+                    {"red", C::u8, 12}, {"green", C::u8, 13}, {"blue", C::u8, 14}};
+  cloud->columns_hash
+      = ossia::primitive_cloud_component::column_layout_hash(cloud->columns, cloud->row_stride);
+  const auto pts = Gfx::GeometryViewer::cloudPoints(*cloud);
+  REQUIRE(pts);
+  REQUIRE_FALSE(pts->splats);
+  REQUIRE(pts->points->size() == 100);
+  for(const auto& p : *pts->points)
+  {
+    REQUIRE(int(p.rgba[0]) == int(std::lround(p.position[0])));
+    REQUIRE(int(p.rgba[1]) == 200);
+    REQUIRE(p.width == 0.f);
+  }
+  REQUIRE(pts->primitive->attributes.size() == 2);
 }

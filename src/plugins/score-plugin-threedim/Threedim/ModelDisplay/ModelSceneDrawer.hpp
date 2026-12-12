@@ -30,7 +30,8 @@ class ModelSceneDrawer
 public:
   virtual ~ModelSceneDrawer() = default;
 
-  //! The scene the renderer received; returns whether it is another one
+  //! The scene the renderer received, at every update; returns whether what
+  //! it draws of it changed
   virtual bool setScene(const ossia::scene_spec& scene) = 0;
   //! Whether it draws the scene rather than the renderer its first geometry
   virtual bool active() const noexcept = 0;
