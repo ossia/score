@@ -273,8 +273,24 @@ if [[ -n "$APP_ENVIRONMENT" ]]; then
         fi
         name="${BASH_REMATCH[1]}"
         value="${BASH_REMATCH[2]}"
-        if [[ "$value" =~ ^\"(.*)\"$ || "$value" =~ ^\'(.*)\'$ ]]; then
-            value="${BASH_REMATCH[1]}"
+        quote="${value:0:1}"
+        if [[ "$quote" == '"' || "$quote" == "'" ]]; then
+            # The whole value is quoted, or it is something only a shell reads:
+            # "a" # comment, "a""b", 'a' b
+            inner="${value:1}"
+            if [[ "${inner: -1}" != "$quote" ]]; then
+                echo "Error: $APP_ENVIRONMENT:$line_number: nothing may follow a quoted value: $line"
+                exit 1
+            fi
+            inner="${inner%?}"
+            if [[ "$inner" == *"$quote"* ]]; then
+                echo "Error: $APP_ENVIRONMENT:$line_number: nothing may follow a quoted value: $line"
+                exit 1
+            fi
+            value="$inner"
+        elif [[ "$value" =~ [[:space:]]# ]]; then
+            echo "Error: $APP_ENVIRONMENT:$line_number: comments go on their own line: $line"
+            exit 1
         fi
         rest="${value//\$\{RESOURCES_DIR\}/}"
         rest="${rest//\$RESOURCES_DIR/}"

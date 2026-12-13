@@ -43,8 +43,11 @@ bool ExternalInput::notifyFormatChange(
 
 struct CameraInput::PendingStart
 {
-  //! Held while the answer is acted on, so that the input cannot die meanwhile
-  std::mutex mutex;
+  //! Held while the answer is acted on, so that the input can neither die nor be
+  //! stopped from another thread while the device is being opened.
+  //! Recursive: libavdevice runs the main run loop while it opens the device,
+  //! which can deliver a stop() on that same thread.
+  std::recursive_mutex mutex;
   CameraInput* self{};
 
   std::atomic_bool requested{};
@@ -74,6 +77,11 @@ CameraInput::~CameraInput() noexcept
 bool CameraInput::start_when_authorized() noexcept
 {
   if(m_inputKind != "avfoundation")
+    return true;
+
+  // libavdevice's "Capture screen N" devices are screens, not cameras: they are
+  // covered by the screen recording permission, which macOS asks for by itself.
+  if(m_inputDevice.starts_with("Capture screen"))
     return true;
 
   switch(cameraAuthorization())
@@ -255,6 +263,9 @@ bool CameraInput::start() noexcept
 
 void CameraInput::stop() noexcept
 {
+  // The answer to the camera prompt starts the device on the main thread, while
+  // stop() may come from the render thread: one after the other.
+  std::lock_guard lock{m_pendingStart->mutex};
   close_file();
 }
 

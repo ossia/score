@@ -6,6 +6,7 @@
 #include <Gfx/Settings/Model.hpp>
 #include <Gfx/Widgets/RhiPreviewWidget.hpp>
 
+#include <Video/CameraPermission.hpp>
 #include <Video/ExternalInput.hpp>
 
 #include <QVBoxLayout>
@@ -46,8 +47,13 @@ void CameraPreviewWidget::setInput(std::shared_ptr<Video::ExternalInput> input)
   m_input = std::move(input);
   if(!m_input->start())
   {
-    m_input.reset();
-    return;
+    // A camera waiting for the user to answer the OS camera prompt starts by
+    // itself once they agree: keep it, so that the preview then shows it.
+    if(Video::cameraAuthorization() != Video::CameraAuthorization::NotDetermined)
+    {
+      m_input.reset();
+      return;
+    }
   }
 
   m_node = std::make_unique<score::gfx::CameraNode>(m_input);
