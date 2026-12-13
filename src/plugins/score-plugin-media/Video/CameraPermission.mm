@@ -3,6 +3,8 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Foundation/Foundation.h>
 
+#include <QCoreApplication>
+
 #include <memory>
 
 namespace Video
@@ -32,10 +34,22 @@ void requestCameraAuthorization(std::function<void(bool)> on_answer) noexcept
   auto callback = std::make_shared<std::function<void(bool)>>(std::move(on_answer));
   [AVCaptureDevice requestAccessForMediaType:AVMediaTypeVideo
                            completionHandler:^(BOOL granted) {
-                             // Called on an arbitrary queue
-                             dispatch_async(dispatch_get_main_queue(), ^{
-                               (*callback)(granted);
-                             });
+                             // Called on an arbitrary queue. Through Qt's event
+                             // loop when there is one: the main dispatch queue is
+                             // only drained by the Cocoa platform's event loop,
+                             // not by the offscreen or minimal ones.
+                             if(auto app = QCoreApplication::instance())
+                             {
+                               QMetaObject::invokeMethod(
+                                   app, [callback, granted] { (*callback)(granted); },
+                                   Qt::QueuedConnection);
+                             }
+                             else
+                             {
+                               dispatch_async(dispatch_get_main_queue(), ^{
+                                 (*callback)(granted);
+                               });
+                             }
                            }];
 }
 }
