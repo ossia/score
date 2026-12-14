@@ -281,9 +281,8 @@ void TemporalIntervalPresenter::on_requestOverlayMenu(QPointF)
       [self](const Library::PickedProcess& p) {
     if(!self)
       return;
-    Command::Macro m{new Command::AddProcessInNewSlot, self->context()};
-    if(addPickedProcess(m, self->model(), p))
-      m.commit();
+    addPickedProcessAndSelect(
+        self->context(), new Command::AddProcessInNewSlot, self->model(), p);
   });
 }
 

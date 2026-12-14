@@ -168,12 +168,16 @@ void Presenter::openProcessPicker(QPointF pos)
         layer, pos, p.preset ? p.preset->key.key : p.key,
         p.preset ? p.preset->key.effect : p.customData, getStrongId(layer.nodes));
     cmd.submit(create);
+    const auto id = create->nodeId();
     if(p.preset)
-      if(auto node = layer.nodes.find(create->nodeId()); node != layer.nodes.end())
+      if(auto node = layer.nodes.find(id); node != layer.nodes.end())
         if(auto load = ctx.app.interfaces<Process::LoadPresetCommandFactoryList>().make(
                &Process::LoadPresetCommandFactory::make, *node, *p.preset, ctx))
           cmd.submit(load);
     cmd.commit();
+    // Looked up again: loading a preset may have remade the node
+    if(auto node = layer.nodes.find(id); node != layer.nodes.end())
+      ctx.selectionStack.pushNewSelection({&*node});
   });
 }
 

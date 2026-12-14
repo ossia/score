@@ -149,11 +149,9 @@ void IntervalActions::addProcessInInterval(const Library::PickedProcess& picked)
 
   using namespace Scenario::Command;
 
-  Macro m{new AddProcessInNewSlot, m_parent->currentDocument()->context()};
-  if(addPickedProcess(m, **selectedIntervals.begin(), picked))
-  {
-    m.commit();
-  }
+  addPickedProcessAndSelect(
+      m_parent->currentDocument()->context(), new AddProcessInNewSlot,
+      **selectedIntervals.begin(), picked);
 }
 
 void IntervalActions::on_showRacks()

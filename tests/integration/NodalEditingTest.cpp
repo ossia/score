@@ -989,13 +989,53 @@ TEST_CASE("Tab in the score asks for a process to add to the selected box", "[in
     REQUIRE(pickFloat());
     run_events_for(50);
     REQUIRE(itv.processes.size() == before + 1);
-    bool found = false;
+    Process::ProcessModel* added{};
     for(auto& p : itv.processes)
-      found |= p.concreteKey() == float_key;
-    CHECK(found);
+      if(p.concreteKey() == float_key)
+        added = &p;
+    REQUIRE(added);
+
+    // What was added is selected: its inspector shows, Tab goes on from it
+    const auto& sel = doc->context().selectionStack.currentSelection();
+    REQUIRE(sel.size() == 1);
+    CHECK(sel.at(0) == added);
 
     doc->commandStack().undo();
     CHECK(itv.processes.size() == before);
+  });
+}
+
+TEST_CASE("Tab in the node view selects the process it adds", "[integration][picker][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& itv = newInterval(*doc);
+    auto pr = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc);
+    REQUIRE(pr);
+    pr->setDisplayedInterval(&itv);
+    pr->setNodalMode(true);
+    run_events_for(200);
+    doc->context().selectionStack.deselect();
+
+    QKeyEvent tab{QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier};
+    QApplication::sendEvent(&pr->view().view(), &tab);
+    run_events_for(100);
+
+    const auto before = itv.processes.size();
+    REQUIRE(pickFloat());
+    run_events_for(50);
+    REQUIRE(itv.processes.size() == before + 1);
+    Process::ProcessModel* added{};
+    for(auto& p : itv.processes)
+      if(p.concreteKey() == float_key)
+        added = &p;
+    REQUIRE(added);
+    const auto& sel = doc->context().selectionStack.currentSelection();
+    REQUIRE(sel.size() == 1);
+    CHECK(sel.at(0) == added);
   });
 }
 

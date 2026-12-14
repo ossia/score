@@ -11,6 +11,8 @@
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
+#include <score/document/DocumentContext.hpp>
+#include <score/selection/SelectionStack.hpp>
 
 #include <QCursor>
 
@@ -25,7 +27,7 @@ void pickProcess(
       ctx, acceptable, QCursor::pos(), std::move(picked), std::move(options));
 }
 
-const IntervalModel* addPickedProcessInNewBox(
+Process::ProcessModel* addPickedProcessInNewBox(
     const score::DocumentContext& ctx, const Scenario::ProcessModel& scenario,
     const Scenario::Point& pt, const Library::PickedProcess& p)
 {
@@ -36,13 +38,29 @@ const IntervalModel* addPickedProcessInNewBox(
   auto& box = m.createBox(scenario, pt.date, pt.date + duration, pt.y);
   addStartOnPlayTrigger(m, startTimeSync(box, scenario));
   // Nothing is made if the process cannot be
-  if(!addPickedProcess(m, box, p))
+  auto proc = addPickedProcess(m, box, p);
+  if(!proc)
     return nullptr;
   m.showRack(box);
   if(const QString& name = p.preset ? p.preset->name : p.name; !name.isEmpty())
     m.submit(new Command::ChangeElementName{box, name});
   m.commit();
-  return &box;
+  return proc;
+}
+
+Process::ProcessModel* addPickedProcessAndSelect(
+    const score::DocumentContext& ctx, score::AggregateCommand* macro,
+    const IntervalModel& interval, const Library::PickedProcess& p,
+    std::optional<QPointF> pos)
+{
+  Command::Macro m{macro, ctx};
+  auto proc = addPickedProcess(m, interval, p, pos);
+  if(!proc)
+    return nullptr;
+  m.commit();
+  // What was just added is what the user goes on with: its inspector, Tab again...
+  ctx.selectionStack.pushNewSelection({proc});
+  return proc;
 }
 
 Library::PortFilter portFilter(const Process::Port& port)

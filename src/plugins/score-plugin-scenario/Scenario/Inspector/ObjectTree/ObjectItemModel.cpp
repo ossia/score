@@ -1209,9 +1209,7 @@ void ObjectWidget::contextMenuEvent(QContextMenuEvent* ev)
             [ctx = &m_ctx, itv](const Library::PickedProcess& p) {
           if(!itv)
             return;
-          Command::Macro m{new Command::AddProcessInNewSlot, *ctx};
-          if(addPickedProcess(m, *itv, p))
-            m.commit();
+          addPickedProcessAndSelect(*ctx, new Command::AddProcessInNewSlot, *itv, p);
         });
       });
     }
