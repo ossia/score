@@ -232,9 +232,9 @@ Execution::DocumentPlugin* executionOf(const score::DocumentContext& ctx)
 //! A sound card's input: what it gives arrives late
 bool isHardwareInput(ossia::net::parameter_base* p) noexcept
 {
-  // An input routed from channels of the sound card in the explorer
-  if(auto* m = dynamic_cast<ossia::mapped_audio_parameter*>(p))
-    return !m->is_output;
+  // A bus that takes channels of the sound card
+  if(auto* b = dynamic_cast<ossia::virtual_audio_parameter*>(p))
+    return !b->input_mapping.empty();
   // The sound card's own: /in/main and /in/1, /in/2...
   auto* a = dynamic_cast<ossia::audio_parameter*>(p);
   if(!a)

@@ -42,11 +42,11 @@ std::vector<Audio::RoutedPort> twoPorts()
   return {{"a", {0, 1}}, {"b", {unrouted, unrouted, unrouted}}};
 }
 
-ossia::mapped_audio_parameter*
-findMapped(Dataflow::AudioDevice& dev, const std::string& path)
+ossia::virtual_audio_parameter*
+findBus(Dataflow::AudioDevice& dev, const std::string& path)
 {
   auto node = ossia::net::find_node(dev.getDevice()->get_root_node(), path);
-  return node ? dynamic_cast<ossia::mapped_audio_parameter*>(node->get_parameter())
+  return node ? dynamic_cast<ossia::virtual_audio_parameter*>(node->get_parameter())
               : nullptr;
 }
 
@@ -207,18 +207,19 @@ TEST_CASE("A routing gesture is one undo step", "[audio][routing]")
     REQUIRE(dev->getProtocol());
 
     addPorts(dctx, {portSettings("mic", "in", {0}), portSettings("pa", "out", {0, 1})});
-    auto* mic = findMapped(*dev, "/mic");
-    auto* pa = findMapped(*dev, "/pa");
+    auto* mic = findBus(*dev, "/mic");
+    auto* pa = findBus(*dev, "/pa");
     REQUIRE(mic);
     REQUIRE(pa);
 
+    using D = RoutingMatrix::Direction;
     Audio::applyRouting(
-        dctx, {{State::Address{"audio", {"mic"}}, {1}},
-               {State::Address{"audio", {"pa"}}, {unrouted, 0}}});
-    CHECK(mic->mapping == ossia::audio_mapping{1});
-    CHECK(pa->mapping[0] == std::numeric_limits<int>::max());
-    CHECK(pa->mapping[1] == 0);
-    CHECK(findMapped(*dev, "/pa") == pa);
+        dctx, {{State::Address{"audio", {"mic"}}, D::FromCard, {1}},
+               {State::Address{"audio", {"pa"}}, D::ToCard, {unrouted, 0}}});
+    CHECK(mic->input_mapping == ossia::audio_mapping{1});
+    CHECK(pa->output_mapping[0] == std::numeric_limits<int>::max());
+    CHECK(pa->output_mapping[1] == 0);
+    CHECK(findBus(*dev, "/pa") == pa);
 
     auto node = Device::try_getNodeFromAddress(
         dctx.plugin<Explorer::DeviceDocumentPlugin>().rootNode(),
@@ -231,11 +232,23 @@ TEST_CASE("A routing gesture is one undo step", "[audio][routing]")
     spin(100);
 
     doc->commandStack().undo();
-    CHECK(mic->mapping == ossia::audio_mapping{0});
-    CHECK(pa->mapping == ossia::audio_mapping{0, 1});
+    CHECK(mic->input_mapping == ossia::audio_mapping{0});
+    CHECK(pa->output_mapping == ossia::audio_mapping{0, 1});
     doc->commandStack().redo();
-    CHECK(mic->mapping == ossia::audio_mapping{1});
-    CHECK(pa->mapping[1] == 0);
+    CHECK(mic->input_mapping == ossia::audio_mapping{1});
+    CHECK(pa->output_mapping[1] == 0);
+
+    SECTION("a bus routed in both directions by one gesture monitors")
+    {
+      Audio::applyRouting(
+          dctx, {{State::Address{"audio", {"mic"}}, D::ToCard, {1}},
+                 {State::Address{"audio", {"mic"}}, D::FromCard, {0}}});
+      CHECK(mic->input_mapping == ossia::audio_mapping{0});
+      CHECK(mic->output_mapping == ossia::audio_mapping{1});
+      doc->commandStack().undo();
+      CHECK(mic->input_mapping == ossia::audio_mapping{1});
+      CHECK(mic->output_mapping.empty());
+    }
   });
 }
 

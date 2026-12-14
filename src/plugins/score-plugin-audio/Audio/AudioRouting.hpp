@@ -2,6 +2,7 @@
 #include <State/Address.hpp>
 
 #include <Audio/PortGain.hpp>
+#include <Audio/RoutingMatrix.hpp>
 
 #include <score/command/AggregateCommand.hpp>
 
@@ -31,7 +32,14 @@ class SCORE_PLUGIN_AUDIO_EXPORT ChangeRouting final : public score::AggregateCom
       Audio::CommandFactoryName(), ChangeRouting, "Change the audio routing")
 };
 
-using Routes = std::vector<std::pair<State::Address, ossia::int_vector>>;
+//! The card channels a bus takes, or those it is sent to.
+struct Route
+{
+  State::Address address;
+  RoutingMatrix::Direction direction{};
+  ossia::int_vector mapping;
+};
+using Routes = std::vector<Route>;
 
 SCORE_PLUGIN_AUDIO_EXPORT
 void applyRouting(const score::DocumentContext& ctx, Routes routes);

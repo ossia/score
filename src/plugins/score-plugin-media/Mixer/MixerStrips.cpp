@@ -192,7 +192,7 @@ PanSlider::PanSlider(QWidget* parent)
 {
   setRange(-100., 100., 0.);
   score::setHelp(
-      this, QObject::tr("Balance between the first two channels. A mono bus is "
+      this, QObject::tr("Balance between the first two channels. A mono group is "
                         "panned once upmixed to two channels (right-click the "
                         "strip). Double-click to centre."));
 }
@@ -525,7 +525,7 @@ BusStrip::BusStrip(
   auto buttons = static_cast<QHBoxLayout*>(m_buttons->layout());
   m_mute = makeToggle("M", tr("Mute"), QColor{230, 120, 50}, m_buttons);
   m_solo = makeToggle(
-      "S", tr("Solo: silence the buses that neither contain this one nor are in it"),
+      "S", tr("Solo: silence the groups that neither contain this one nor are in it"),
       QColor{226, 196, 64}, m_buttons);
   m_propagate = makeToggle(
       "P",
@@ -645,7 +645,7 @@ void BusStrip::syncTitle()
   f.setItalic(m_model.soloMuted());
   m_title->setFont(f);
   m_title->setToolTip(
-      m_model.soloMuted() ? tr("%1\nSilenced: another bus is soloed").arg(name)
+      m_model.soloMuted() ? tr("%1\nSilenced: another group is soloed").arg(name)
                           : name);
 }
 
@@ -674,7 +674,7 @@ void BusStrip::updateMeter(const Execution::Telemetry& t)
     m_badge->setText(
         m_badge->text() + QStringLiteral(" · ") + QString::number(100. * load, 'f', 1)
         + QStringLiteral("%"));
-    m_badge->setToolTip(tr("Channels the bus carries, and the share of the real time "
+    m_badge->setToolTip(tr("Channels the group carries, and the share of the real time "
                            "its processes take to run."));
   }
 }
@@ -780,7 +780,7 @@ void BusStrip::fillContextMenu(QMenu& menu)
     }
   }
 
-  auto remove = menu.addAction(tr("Remove from the buses"));
+  auto remove = menu.addAction(tr("Remove from the groups"));
   connect(remove, &QAction::triggered, this, [this] {
     auto& doc = m_context.model<Scenario::ScenarioDocumentModel>();
     CommandDispatcher<>{m_context.commandStack}.submit<Scenario::Command::SetBus>(
@@ -894,9 +894,8 @@ void PortStrip::onNodeRemoved(const ossia::net::node_base&)
 
 void PortStrip::fillContextMenu(QMenu& menu)
 {
-  // Only the ports the user made can be edited.
-  if(!m_param || !(dynamic_cast<ossia::mapped_audio_parameter*>(m_param)
-                   || dynamic_cast<ossia::virtual_audio_parameter*>(m_param)))
+  // Only the buses can be edited: the channels of the card come with it.
+  if(!m_param || !dynamic_cast<ossia::virtual_audio_parameter*>(m_param))
     return;
 
   auto& plug = m_context.plugin<Explorer::DeviceDocumentPlugin>();
@@ -908,7 +907,7 @@ void PortStrip::fillContextMenu(QMenu& menu)
   if(!address)
     return;
 
-  auto edit = menu.addAction(tr("Edit the port..."));
+  auto edit = menu.addAction(tr("Edit the bus..."));
   connect(edit, &QAction::triggered, this, [this, dev, addr = *address] {
     // The strips are rebuilt when the ports change, which may happen while the
     // dialog is open: past this point, nothing of this strip is used.
@@ -931,15 +930,12 @@ void PortStrip::fillContextMenu(QMenu& menu)
         plug, Device::NodePath{*node}, dial->getSettings());
   });
 
-  if(dynamic_cast<ossia::mapped_audio_parameter*>(m_param))
-  {
-    auto routing = menu.addAction(tr("Audio routing..."));
-    connect(routing, &QAction::triggered, this, [&ctx = m_context] {
-      Audio::showAudioRouting(ctx);
-    });
-  }
+  auto routing = menu.addAction(tr("Audio routing..."));
+  connect(routing, &QAction::triggered, this, [&ctx = m_context] {
+    Audio::showAudioRouting(ctx);
+  });
 
-  auto remove = menu.addAction(tr("Remove the port"));
+  auto remove = menu.addAction(tr("Remove the bus"));
   connect(remove, &QAction::triggered, this, [this, addr = *address] {
     auto& plug = m_context.plugin<Explorer::DeviceDocumentPlugin>();
     if(auto node = Device::try_getNodeFromAddress(plug.rootNode(), addr))
