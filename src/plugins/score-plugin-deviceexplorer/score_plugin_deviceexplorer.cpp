@@ -29,6 +29,11 @@ struct audio_mapping_attr
   using type = ossia::audio_mapping;
   static constexpr auto text() { return "audio-mapping"; }
 };
+struct audio_out_mapping_attr
+{
+  using type = ossia::audio_mapping;
+  static constexpr auto text() { return "audio-out-mapping"; }
+};
 struct audio_kind_attr
 {
   using type = std::string;
@@ -60,7 +65,8 @@ score_plugin_deviceexplorer::score_plugin_deviceexplorer()
           ossia::net::extended_type_attribute, ossia::net::app_name_attribute,
           ossia::net::app_creator_attribute, ossia::net::app_version_attribute,
           ossia::net::hidden_attribute, ossia::net::default_value_attribute,
-          audio_mapping_attr, audio_kind_attr, audio_channels_attr, audio_gain_attr>(),
+          audio_mapping_attr, audio_out_mapping_attr, audio_kind_attr,
+          audio_channels_attr, audio_gain_attr>(),
       [&](auto arg) {
     using type = decltype(arg);
     anySer.emplace(

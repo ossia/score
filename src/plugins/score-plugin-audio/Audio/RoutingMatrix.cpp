@@ -198,15 +198,6 @@ public:
     endResetModel();
   }
 
-  void setDirection(RoutingMatrix::Direction d)
-  {
-    if(d == m_direction)
-      return;
-    beginResetModel();
-    m_direction = d;
-    endResetModel();
-  }
-
   void setColumns(int c)
   {
     if(c == columns)
@@ -321,11 +312,6 @@ RoutingMatrix::RoutingMatrix(Direction d, QWidget* parent)
 }
 
 RoutingMatrix::~RoutingMatrix() = default;
-
-void RoutingMatrix::setDirection(Direction d)
-{
-  m_model->setDirection(d);
-}
 
 void RoutingMatrix::setCardChannels(int count)
 {

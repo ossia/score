@@ -12,6 +12,7 @@
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 
+#include <Audio/AudioBus.hpp>
 #include <Audio/AudioDevice.hpp>
 #include <Audio/RoutingMatrix.hpp>
 #include <Audio/Settings/Model.hpp>
@@ -36,6 +37,8 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 namespace Audio
 {
 namespace
@@ -56,28 +59,24 @@ struct Ports
   std::vector<State::Address> addresses;
 };
 
-void collectPorts(const Device::Node& node, const std::string& kind, Ports& res)
+void collectBuses(const Device::Node& node, RoutingMatrix::Direction d, Ports& res)
 {
   for(auto& child : node)
   {
     if(child.is<Device::AddressSettings>())
     {
       const auto& attr = child.get<Device::AddressSettings>().extendedAttributes;
-      auto k = attr.find("audio-kind");
-      auto m = attr.find("audio-mapping");
-      if(k != attr.end() && m != attr.end())
+      if(isBus(attr))
       {
-        auto k_str = ossia::any_cast<std::string>(&k->second);
-        auto mapping = ossia::any_cast<ossia::audio_mapping>(&m->second);
-        if(k_str && mapping && *k_str == kind)
-        {
-          auto addr = Device::address(child).address;
-          res.ports.push_back({addr.path.join('/'), *mapping});
-          res.addresses.push_back(std::move(addr));
-        }
+        const auto bus = readBus(attr);
+        auto mapping = d == RoutingMatrix::Direction::FromCard ? bus.inputs : bus.outputs;
+        mapping.resize(bus.channels, unrouted);
+        auto addr = Device::address(child).address;
+        res.ports.push_back({addr.path.join('/'), std::move(mapping)});
+        res.addresses.push_back(std::move(addr));
       }
     }
-    collectPorts(child, kind, res);
+    collectBuses(child, d, res);
   }
 }
 
@@ -150,22 +149,20 @@ public:
     auto split = new QSplitter{Qt::Vertical, this};
     split->setChildrenCollapsible(false);
     m_inputs = new RoutingSection{
-        tr("Inputs: the sound card's channels that each input port takes"),
-        tr("No input port. Add one to bring channels of the sound card into the "
-           "score."),
+        tr("From the sound card: the channels each bus takes"),
+        tr("No bus. Add one to bring channels of the sound card into the score."),
         RoutingMatrix::Direction::FromCard, split};
     m_outputs = new RoutingSection{
-        tr("Outputs: the sound card's channels where each output port goes"),
-        tr("No output port. Add one to send sound to chosen channels of the sound "
-           "card."),
+        tr("To the sound card: the channels each bus is sent to"),
+        tr("No bus. Add one to send sound to chosen channels of the sound card."),
         RoutingMatrix::Direction::ToCard, split};
     split->addWidget(m_inputs);
     split->addWidget(m_outputs);
     lay->addWidget(split, 1);
 
     auto note = new QLabel{
-        tr("Virtual ports are not here: they carry sound between processes, not to "
-           "the sound card. Set the output or the input of a process to one."),
+        tr("A bus routed in both tables monitors the inputs it takes. A bus routed "
+           "in neither carries sound between processes only."),
         this};
     note->setWordWrap(true);
     note->setEnabled(false);
@@ -180,8 +177,8 @@ public:
     lay->addLayout(bottom);
 
     for(auto [sec, kind, text] :
-        {std::tuple{m_inputs, std::string{"in"}, tr("Add an input port...")},
-         std::tuple{m_outputs, std::string{"out"}, tr("Add an output port...")}})
+        {std::tuple{m_inputs, std::string{"in"}, tr("Add a bus from the card...")},
+         std::tuple{m_outputs, std::string{"out"}, tr("Add a bus to the card...")}})
     {
       sec->add->setText(text);
       sec->add->setAutoRaise(true);
@@ -235,8 +232,8 @@ private:
       auto& plug = m_context.plugin<Explorer::DeviceDocumentPlugin>();
       if(auto node = explorerNode(plug, *m_device))
       {
-        collectPorts(*node, "in", ins);
-        collectPorts(*node, "out", outs);
+        collectBuses(*node, RoutingMatrix::Direction::FromCard, ins);
+        collectBuses(*node, RoutingMatrix::Direction::ToCard, outs);
       }
     }
     const auto [n_in, n_out] = cardChannels();
@@ -250,7 +247,11 @@ private:
     for(auto& [sec, c] : changes)
       for(auto& [port, mapping] : c)
         if(port >= 0 && port < int(sec->addresses.size()))
-          routes.emplace_back(sec->addresses[port], std::move(mapping));
+          routes.push_back(
+              {sec->addresses[port],
+               sec == m_inputs ? RoutingMatrix::Direction::FromCard
+                               : RoutingMatrix::Direction::ToCard,
+               std::move(mapping)});
     applyRouting(m_context, std::move(routes));
   }
 
@@ -287,16 +288,27 @@ void applyRouting(const score::DocumentContext& ctx, Routes routes)
 {
   auto& plug = ctx.plugin<Explorer::DeviceDocumentPlugin>();
   MacroCommandDispatcher<ChangeRouting> disp{ctx.commandStack};
-  for(auto& [address, mapping] : routes)
+  // The two directions of a bus may change in one gesture: each node is
+  // updated once, from the settings the previous routes of the gesture made.
+  std::vector<std::pair<Device::Node*, Device::AddressSettings>> updates;
+  for(auto& route : routes)
   {
-    auto node = Device::try_getNodeFromAddress(plug.rootNode(), address);
+    auto node = Device::try_getNodeFromAddress(plug.rootNode(), route.address);
     if(!node || !node->is<Device::AddressSettings>())
       continue;
-    auto settings = node->get<Device::AddressSettings>();
-    settings.extendedAttributes["audio-mapping"] = std::move(mapping);
+    auto it = ossia::find_if(
+        updates, [&](const auto& u) { return u.first == node; });
+    if(it == updates.end())
+      it = updates.insert(updates.end(), {node, node->get<Device::AddressSettings>()});
+    auto& attrs = it->second.extendedAttributes;
+    auto bus = readBus(attrs);
+    (route.direction == RoutingMatrix::Direction::FromCard ? bus.inputs : bus.outputs)
+        = std::move(route.mapping);
+    writeBus(attrs, bus);
+  }
+  for(auto& [node, settings] : updates)
     disp.submit(new Explorer::Command::UpdateAddressSettings{
         plug, Device::NodePath{*node}, settings});
-  }
   disp.commit();
 }
 
@@ -308,9 +320,14 @@ void addAudioPort(
       = ctx.app.interfaces<Device::ProtocolFactoryList>().get(dev.settings().protocol);
   if(!proto)
     return;
+  // A bus that takes or sends the first channels of the card, or neither.
   Device::AddressSettings proposed;
-  proposed.extendedAttributes["audio-kind"] = kind;
-  proposed.extendedAttributes["audio-channels"] = 2;
+  BusSettings bus;
+  if(kind == "in")
+    bus.inputs = {0, 1};
+  else if(kind == "out")
+    bus.outputs = {0, 1};
+  writeBus(proposed.extendedAttributes, bus);
   std::unique_ptr<Device::AddressDialog> dial{
       proto->makeEditAddressDialog(proposed, dev, ctx, parent)};
   if(!dial || dial->exec() != QDialog::Accepted)

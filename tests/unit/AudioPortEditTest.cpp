@@ -1,5 +1,5 @@
-// App test: a mapped or virtual port of the audio device is edited in place,
-// while the engine runs. Running processes may hold a pointer to the port, so
+// App test: a bus of the audio device is edited in place, while the engine
+// runs. Running processes may hold a pointer to the port, so
 // it has to stay the same object.
 
 #include <Device/Address/AddressSettings.hpp>
@@ -11,6 +11,7 @@
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
 #include <Audio/AudioApplicationPlugin.hpp>
+#include <Audio/AudioBus.hpp>
 #include <Audio/AudioDevice.hpp>
 #include <Audio/PortGain.hpp>
 
@@ -73,27 +74,27 @@ TEST_CASE("A port of the audio device is edited in place", "[audio][ports]")
     QObject::connect(
         dev, &Dataflow::AudioDevice::portsChanged, [&] { ports_changed++; });
 
-    SECTION("a mapped output gets a new mapping, then becomes an input")
+    SECTION("a bus sent to the card gets a new mapping, then takes card inputs")
     {
       dev->addAddress(port("fx", "out", {0, 1}));
-      auto* p = dynamic_cast<ossia::mapped_audio_parameter*>(find(*dev, "/fx"));
+      auto* p = dynamic_cast<ossia::virtual_audio_parameter*>(find(*dev, "/fx"));
       REQUIRE(p);
-      CHECK(ossia::contains(proto.out_mappings, p));
+      CHECK(ossia::contains(proto.virtaudio, p));
+      CHECK(p->output_mapping == ossia::audio_mapping{0, 1});
+      CHECK(p->input_mapping.empty());
 
       dev->updateAddress(State::Address{"audio", {"fx"}}, port("fx", "out", {1}));
       CHECK(find(*dev, "/fx") == p);
-      CHECK(p->mapping == ossia::audio_mapping{1});
+      CHECK(p->output_mapping == ossia::audio_mapping{1});
 
       dev->updateAddress(State::Address{"audio", {"fx"}}, port("fx", "in", {0}));
       CHECK(find(*dev, "/fx") == p);
-      CHECK(!p->is_output);
-      CHECK(!ossia::contains(proto.out_mappings, p));
-      CHECK(ossia::contains(proto.in_mappings, p));
-      CHECK(p->upstream == proto.main_audio_in);
+      CHECK(p->input_mapping == ossia::audio_mapping{0});
+      CHECK(p->output_mapping.empty());
 
       dev->removeNode(State::Address{"audio", {"fx"}});
       CHECK(!find(*dev, "/fx"));
-      CHECK(!ossia::contains(proto.in_mappings, p));
+      CHECK(!ossia::contains(proto.virtaudio, p));
       CHECK(ports_changed == 4);
     }
 
@@ -185,5 +186,118 @@ TEST_CASE("A port's gain is undoable and saved with the document", "[audio][port
     auto* rmaster = find(*rdev, "/out/main");
     REQUIRE(rmaster);
     CHECK(rmaster->gain() == Catch::Approx(0.5));
+  });
+}
+
+TEST_CASE("The ports of earlier versions are buses", "[audio][ports][bus]")
+{
+  using Audio::BusSettings;
+  auto attrs = [](const std::string& kind, ossia::audio_mapping m, int channels) {
+    ossia::extended_attributes a;
+    a["audio-kind"] = kind;
+    a["audio-channels"] = channels;
+    if(!m.empty())
+      a["audio-mapping"] = std::move(m);
+    return a;
+  };
+
+  SECTION("as their dialog saved them")
+  {
+    CHECK(Audio::readBus(attrs("in", {2, 3}, 2)) == BusSettings{2, {2, 3}, {}});
+    CHECK(Audio::readBus(attrs("out", {-1, 1}, 2)) == BusSettings{2, {}, {-1, 1}});
+    CHECK(Audio::readBus(attrs("virtual", {}, 4)) == BusSettings{4, {}, {}});
+    // A port routed nowhere is a bus that only carries sound between processes.
+    CHECK(Audio::readBus(attrs("out", {-1, -1}, 2)) == BusSettings{2, {}, {}});
+  }
+
+  SECTION("and are saved as one of them")
+  {
+    auto write = [](BusSettings b) {
+      ossia::extended_attributes a;
+      a["audio-gain"] = 0.5;
+      Audio::writeBus(a, b);
+      return a;
+    };
+    auto kind = [](const ossia::extended_attributes& a) {
+      return ossia::any_cast<std::string>(a.at("audio-kind"));
+    };
+    auto mapping = [](const ossia::extended_attributes& a, std::string_view key) {
+      return ossia::any_cast<ossia::audio_mapping>(a.at(key));
+    };
+
+    auto in = write({2, {0, 1}, {}});
+    CHECK(kind(in) == "in");
+    CHECK(mapping(in, "audio-mapping") == ossia::audio_mapping{0, 1});
+    CHECK(!in.contains("audio-out-mapping"));
+    CHECK(in.contains("audio-gain"));
+
+    auto out = write({2, {}, {3}});
+    CHECK(kind(out) == "out");
+    CHECK(mapping(out, "audio-mapping") == ossia::audio_mapping{3, -1});
+
+    auto both = write({2, {0, 1}, {1, 0}});
+    CHECK(kind(both) == "in");
+    CHECK(mapping(both, "audio-mapping") == ossia::audio_mapping{0, 1});
+    CHECK(mapping(both, "audio-out-mapping") == ossia::audio_mapping{1, 0});
+    CHECK(Audio::readBus(both) == BusSettings{2, {0, 1}, {1, 0}});
+
+    auto none = write({3, {-1, -1, -1}, {}});
+    CHECK(kind(none) == "virtual");
+    CHECK(!none.contains("audio-mapping"));
+    CHECK(ossia::any_cast<int>(none.at("audio-channels")) == 3);
+  }
+}
+
+TEST_CASE("A bus that monitors card inputs is saved with the document", "[audio][ports][bus]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    auto* dev = static_cast<Dataflow::AudioDevice*>(plug.list().audioDevice());
+    REQUIRE(dev);
+
+    Device::AddressSettings mon;
+    mon.name = "mon";
+    Audio::writeBus(mon.extendedAttributes, {2, {1, 0}, {0, 1}});
+    Device::AddressSettings legacy_out;
+    legacy_out.name = "pa";
+    legacy_out.extendedAttributes["audio-kind"] = std::string{"out"};
+    legacy_out.extendedAttributes["audio-channels"] = 2;
+    legacy_out.extendedAttributes["audio-mapping"] = ossia::audio_mapping{0, 1};
+
+    RedoMacroCommandDispatcher<Explorer::Command::AddAddresses> disp{
+        doc->context().commandStack};
+    disp.submit(new Explorer::Command::LoadDevice{plug, dev->settings()});
+    Device::Node* node{};
+    for(auto& n : plug.rootNode())
+      if(n.is<Device::DeviceSettings>()
+         && n.get<Device::DeviceSettings>().name == dev->settings().name)
+        node = &n;
+    REQUIRE(node);
+    for(auto& s : {mon, legacy_out})
+      disp.submit(new Explorer::Command::AddAddress{
+          plug, Device::NodePath{*node}, InsertMode::AsChild, s});
+    disp.commit();
+
+    auto check = [](Dataflow::AudioDevice& d) {
+      auto* m = dynamic_cast<ossia::virtual_audio_parameter*>(find(d, "/mon"));
+      REQUIRE(m);
+      CHECK(m->input_mapping == ossia::audio_mapping{1, 0});
+      CHECK(m->output_mapping == ossia::audio_mapping{0, 1});
+      auto* pa = dynamic_cast<ossia::virtual_audio_parameter*>(find(d, "/pa"));
+      REQUIRE(pa);
+      CHECK(pa->input_mapping.empty());
+      CHECK(pa->output_mapping == ossia::audio_mapping{0, 1});
+      CHECK(pa->audio.size() == 2);
+    };
+    check(*dev);
+
+    auto* reloaded = score::test::reload_via_json(ctx, *doc);
+    REQUIRE(reloaded);
+    auto* rdev = static_cast<Dataflow::AudioDevice*>(
+        reloaded->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
+    REQUIRE(rdev);
+    check(*rdev);
   });
 }

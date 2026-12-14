@@ -35,7 +35,6 @@
 #include <ossia/network/base/node_functions.hpp>
 
 #include <QApplication>
-#include <QComboBox>
 #include <QTableView>
 
 #include <score_test/App.hpp>
@@ -94,13 +93,12 @@ TEST_CASE(
     std::unique_ptr<Device::AddressDialog> dialog{
         proto->makeAddAddressDialog(*dev, doc->context(), nullptr)};
     REQUIRE(dialog);
-    auto* matrix = static_cast<Audio::RoutingMatrix*>(dialog->findChild<QTableView*>());
-    auto* type = dialog->findChild<QComboBox*>();
-    REQUIRE(matrix);
-    REQUIRE(type);
-    CHECK(matrix->cardChannels() == 0); // In: "No device"
-    type->setCurrentIndex(1);            // Out
-    CHECK(matrix->cardChannels() == system_outputs);
+    const auto matrices = dialog->findChildren<QTableView*>();
+    REQUIRE(matrices.size() == 2);
+    auto* from_card = static_cast<Audio::RoutingMatrix*>(matrices[0]);
+    auto* to_card = static_cast<Audio::RoutingMatrix*>(matrices[1]);
+    CHECK(from_card->cardChannels() == 0); // "No device"
+    CHECK(to_card->cardChannels() == system_outputs);
 
     // The count saved for the other backends is left alone
     CHECK(set.getDefaultOut() == 0);
