@@ -44,6 +44,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
 #include <QSignalBlocker>
@@ -92,6 +93,32 @@ void setSkinHeight(QWidget* w, int h)
 {
   score::onSkinChange(w, [w, h] { w->setFixedHeight(score::scaledPixels(h)); });
 }
+
+class GainReadout final : public QLabel
+{
+public:
+  GainReadout(GainFader& fader, QWidget* parent)
+      : QLabel{parent}
+      , m_fader{fader}
+  {
+    setCursor(Qt::PointingHandCursor);
+  }
+
+protected:
+  void mousePressEvent(QMouseEvent* e) override
+  {
+    if(e->button() != Qt::LeftButton)
+    {
+      QLabel::mousePressEvent(e);
+      return;
+    }
+    m_fader.createPopup(mapToGlobal(rect().bottomLeft()));
+    e->accept();
+  }
+
+private:
+  GainFader& m_fader;
+};
 
 QToolButton* makeToggle(
     const QString& text, const QString& help, const QColor& on, QWidget* parent)
@@ -304,6 +331,11 @@ void GainFader::paintEvent(QPaintEvent*)
   p.drawLine(QPointF{2., y + cap_h / 2.}, QPointF{w - 2., y + cap_h / 2.});
 }
 
+void GainFader::contextMenuEvent(QContextMenuEvent* e)
+{
+  e->accept();
+}
+
 PanSlider::PanSlider(QWidget* parent)
     : DragSlider{Qt::Horizontal, parent}
 {
@@ -400,7 +432,8 @@ Strip::Strip(const score::DocumentContext& ctx, QWidget* parent)
   row->addWidget(m_fader);
   m_layout->addLayout(row, 1);
 
-  m_readout = new QLabel{this};
+  m_readout = new GainReadout{*m_fader, this};
+  score::setHelp(m_readout, tr("Gain. Click to type a value in dB."));
   m_readout->setAlignment(Qt::AlignCenter);
   m_readout->setFont(skin.SansFontSmall);
   keepPlace(m_readout);
@@ -473,6 +506,17 @@ void StripTitle::setColor(const QColor& c)
     m_color = c;
     update();
   }
+}
+
+void StripTitle::mouseDoubleClickEvent(QMouseEvent* e)
+{
+  if(doubleClicked && e->button() == Qt::LeftButton)
+  {
+    doubleClicked();
+    e->accept();
+    return;
+  }
+  QAbstractButton::mouseDoubleClickEvent(e);
 }
 
 void StripTitle::paintEvent(QPaintEvent*)
@@ -953,7 +997,16 @@ PortStrip::PortStrip(
 {
   const auto address = QString::fromStdString(param.get_node().osc_address());
   setTitle(address);
-  m_title->setToolTip(tr("audio:%1").arg(address));
+  score::setHelp(
+      m_title, tr("audio:%1").arg(address),
+      tr("audio:%1. Double-click to show it in the device explorer.").arg(address));
+  m_title->doubleClicked = [this] {
+    if(!m_param)
+      return;
+    if(auto addr = State::Address::fromString(
+           "audio:" + QString::fromStdString(m_param->get_node().osc_address())))
+      Audio::revealPort(m_context, *addr);
+  };
   // No controls: the meter and the fader take their room.
   m_controls->hide();
 
