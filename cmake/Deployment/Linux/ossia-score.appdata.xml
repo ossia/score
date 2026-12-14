@@ -48,7 +48,7 @@
     </screenshot>
   </screenshots>
   <releases>
-    <release version="3.9.1" date="2026-12-10">
+    <release version="3.9.1" date="2026-12-14">
       <url type="details">https://github.com/ossia/score/releases/tag/v3.9.1</url>
       <description>
         <p>ossia score 3.9.1 brings recording and looping to the whole score, a complete set of monitoring tools, snippets and presets in the library, an ASIO driver and a generic HID device, along with four new add-ons and a large round of plug-in hosting fixes.</p>
