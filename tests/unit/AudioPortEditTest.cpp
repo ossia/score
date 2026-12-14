@@ -4,17 +4,22 @@
 
 #include <Device/Address/AddressSettings.hpp>
 #include <Device/Node/DeviceNode.hpp>
+#include <Device/Protocol/ProtocolFactoryInterface.hpp>
+#include <Device/Protocol/ProtocolList.hpp>
+#include <Device/Protocol/ProtocolSettingsWidget.hpp>
 
 #include <Explorer/Commands/Add/AddAddress.hpp>
 #include <Explorer/Commands/Add/LoadDevice.hpp>
 #include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+#include <Explorer/Explorer/DeviceExplorerModel.hpp>
 
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioBus.hpp>
 #include <Audio/AudioDevice.hpp>
 #include <Audio/PortGain.hpp>
 
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
 
 #include <core/document/Document.hpp>
@@ -24,6 +29,12 @@
 #include <ossia/audio/audio_protocol.hpp>
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/network/base/node_functions.hpp>
+#include <ossia/network/value/value_conversion.hpp>
+
+#include <QApplication>
+#include <QDialogButtonBox>
+#include <QLineEdit>
+#include <QPushButton>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -56,6 +67,18 @@ ossia::audio_parameter* find(Dataflow::AudioDevice& dev, const std::string& path
   auto node = ossia::net::find_node(dev.getDevice()->get_root_node(), path);
   return node ? static_cast<ossia::audio_parameter*>(node->get_parameter()) : nullptr;
 }
+
+//! An engine as opened on a sound card: only its channels matter here.
+struct OpenedEngine final : ossia::audio_engine
+{
+  OpenedEngine(int inputs, int outputs)
+  {
+    effective_inputs = inputs;
+    effective_outputs = outputs;
+  }
+  bool running() const override { return false; }
+  void stop() override { }
+};
 }
 
 TEST_CASE("A port of the audio device is edited in place", "[audio][ports]")
@@ -299,5 +322,306 @@ TEST_CASE("A bus that monitors card inputs is saved with the document", "[audio]
         reloaded->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
     REQUIRE(rdev);
     check(*rdev);
+  });
+}
+
+TEST_CASE("A gain typed in the device explorer is undoable", "[audio][ports][gain]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    auto* dev = static_cast<Dataflow::AudioDevice*>(plug.list().audioDevice());
+    REQUIRE(dev);
+    CHECK(dev->capabilities().canListen);
+    auto* master = find(*dev, "/out/main");
+    REQUIRE(master);
+
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Explorer::Command::LoadDevice{plug, dev->settings()});
+    const State::Address addr{"audio", {"out", "main"}};
+    auto node = Device::try_getNodeFromAddress(plug.rootNode(), addr);
+    REQUIRE(node);
+    auto& model = plug.explorer();
+    const auto index = model.modelIndexFromNode(*node, int(Explorer::Column::Value));
+    const auto value = [&] {
+      return ossia::convert<float>(node->get<Device::AddressSettings>().value);
+    };
+
+    const auto steps = doc->commandStack().size();
+    REQUIRE(model.setData(index, QVariant::fromValue(ossia::value{0.25f}), Qt::EditRole));
+    CHECK(doc->commandStack().size() == steps + 1);
+    CHECK(master->gain() == Catch::Approx(0.25));
+    CHECK(value() == Catch::Approx(0.25));
+    CHECK(
+        ossia::any_cast<double>(
+            node->get<Device::AddressSettings>().extendedAttributes.at("audio-gain"))
+        == Catch::Approx(0.25));
+
+    doc->commandStack().undo();
+    CHECK(master->gain() == Catch::Approx(1.));
+    CHECK(value() == Catch::Approx(1.));
+
+    // Beyond the fader: the gain stops at 0 dB.
+    doc->commandStack().redo();
+    REQUIRE(model.setData(index, QVariant::fromValue(ossia::value{3.f}), Qt::EditRole));
+    CHECK(master->gain() == Catch::Approx(1.));
+    CHECK(value() == Catch::Approx(1.));
+  });
+}
+
+TEST_CASE("A bus cannot take the name of the card's ports", "[audio][ports][bus]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    auto* dev = static_cast<Dataflow::AudioDevice*>(plug.list().audioDevice());
+    REQUIRE(dev);
+    auto& audio = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>();
+    const auto running = audio.audio;
+    audio.audio = std::make_shared<OpenedEngine>(2, 2);
+    dev->reconnect();
+    auto* master = find(*dev, "/out/main");
+    auto* first = find(*dev, "/out/1");
+    REQUIRE(master);
+    REQUIRE(first);
+
+    SECTION("adding one then undoing keeps the ports of the card")
+    {
+      RedoMacroCommandDispatcher<Explorer::Command::AddAddresses> disp{
+          doc->context().commandStack};
+      disp.submit(new Explorer::Command::LoadDevice{plug, dev->settings()});
+      Device::Node* node{};
+      for(auto& n : plug.rootNode())
+        if(n.is<Device::DeviceSettings>()
+           && n.get<Device::DeviceSettings>().name == dev->settings().name)
+          node = &n;
+      REQUIRE(node);
+      Device::AddressSettings s;
+      s.name = "out";
+      s.extendedAttributes = port("out", "out", {0, 1}).extendedAttributes;
+      disp.submit(new Explorer::Command::AddAddress{
+          plug, Device::NodePath{*node}, InsertMode::AsChild, s});
+      disp.commit();
+      CHECK(!find(*dev, "/out"));
+
+      doc->commandStack().undo();
+      CHECK(find(*dev, "/out/main") == master);
+      CHECK(find(*dev, "/out/1") == first);
+      CHECK(dev->getProtocol()->main_audio_out == master);
+    }
+
+    SECTION("the dialog refuses it, and the names of the other buses")
+    {
+      dev->addAddress(virtual_port("rev", 2));
+      dev->addAddress(virtual_port("fx", 2));
+      auto proto
+          = ctx.interfaces<Device::ProtocolFactoryList>().get(dev->settings().protocol);
+      REQUIRE(proto);
+      Device::AddressSettings s;
+      s.name = "rev";
+      s.extendedAttributes = virtual_port("rev", 2).extendedAttributes;
+      std::unique_ptr<Device::AddressDialog> dial{
+          proto->makeEditAddressDialog(s, *dev, doc->context(), nullptr)};
+      auto name = dial->findChild<QLineEdit*>();
+      auto buttons = dial->findChild<QDialogButtonBox*>();
+      REQUIRE(name);
+      REQUIRE(buttons);
+      auto ok = buttons->button(QDialogButtonBox::Ok);
+      CHECK(ok->isEnabled());
+      for(auto taken : {"in", "out", "fx"})
+      {
+        name->setText(taken);
+        CHECK(!ok->isEnabled());
+      }
+      for(auto free : {"rev", "delay"})
+      {
+        name->setText(free);
+        CHECK(ok->isEnabled());
+      }
+    }
+    audio.audio = running;
+    dev->reconnect();
+  });
+}
+
+TEST_CASE("A renamed bus does not come back under its old name", "[audio][ports][bus]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* dev = static_cast<Dataflow::AudioDevice*>(
+        doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
+    REQUIRE(dev);
+    auto& audio = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>();
+    const auto running = audio.audio;
+
+    dev->addAddress(virtual_port("a", 2));
+    dev->updateAddress(State::Address{"audio", {"a"}}, virtual_port("b", 2));
+    REQUIRE(find(*dev, "/b"));
+    REQUIRE(!find(*dev, "/a"));
+
+    audio.audio = std::make_shared<OpenedEngine>(3, 5);
+    dev->reconnect();
+    CHECK(find(*dev, "/b"));
+    CHECK(!find(*dev, "/a"));
+
+    audio.audio = running;
+    dev->reconnect();
+  });
+}
+
+TEST_CASE("The gain set last survives a failed audio engine", "[audio][ports][gain]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* dev = static_cast<Dataflow::AudioDevice*>(
+        doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
+    REQUIRE(dev);
+    auto& audio = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>();
+    const auto running = audio.audio;
+
+    auto saved = virtual_port("a", 2);
+    saved.value = 1.f;
+    saved.extendedAttributes["audio-gain"] = 1.;
+    dev->addAddress(saved);
+    dev->setGain(State::Address{"audio", {"a"}}, 0.1);
+    REQUIRE(find(*dev, "/a")->gain() == Catch::Approx(0.1));
+
+    audio.audio.reset();
+    dev->reconnect();
+    audio.audio = std::make_shared<OpenedEngine>(2, 2);
+    dev->reconnect();
+    REQUIRE(find(*dev, "/a"));
+    CHECK(find(*dev, "/a")->gain() == Catch::Approx(0.1));
+
+    audio.audio = running;
+    dev->reconnect();
+  });
+}
+
+TEST_CASE("Editing a bus leaves its automated gain alone", "[audio][ports][gain]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* dev = static_cast<Dataflow::AudioDevice*>(
+        doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
+    REQUIRE(dev);
+
+    auto bus = virtual_port("a", 2);
+    bus.extendedAttributes["audio-gain"] = 0.8;
+    dev->addAddress(bus);
+    auto* p = find(*dev, "/a");
+    REQUIRE(p);
+    REQUIRE(p->gain() == Catch::Approx(0.8));
+    p->push_value(0.3f);
+
+    bus.extendedAttributes["audio-channels"] = 4;
+    dev->updateAddress(bus.address, bus);
+    CHECK(p->gain() == Catch::Approx(0.3));
+
+    bus.extendedAttributes["audio-gain"] = 0.6;
+    dev->updateAddress(bus.address, bus);
+    CHECK(p->gain() == Catch::Approx(0.6));
+  });
+}
+
+TEST_CASE("A tree of buses is published once", "[audio][ports][bus]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* dev = static_cast<Dataflow::AudioDevice*>(
+        doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
+    REQUIRE(dev);
+    int published = 0;
+    QObject::connect(dev, &Dataflow::AudioDevice::portsChanged, [&] { published++; });
+
+    Device::Node root{dev->settings(), nullptr};
+    Device::AddressSettings group;
+    group.name = "grp";
+    auto& grp = root.emplace_back(group, &root);
+    for(int i = 0; i < 20; i++)
+    {
+      Device::AddressSettings s;
+      s.name = QString("b%1").arg(i);
+      s.extendedAttributes = virtual_port("b", 2).extendedAttributes;
+      grp.emplace_back(s, &grp);
+    }
+    dev->addNode(grp);
+    CHECK(published == 1);
+    for(int i = 0; i < 20; i++)
+    {
+      auto* p = find(*dev, "/grp/b" + std::to_string(i));
+      REQUIRE(p);
+      CHECK(ossia::contains(
+          dev->getProtocol()->virtaudio, dynamic_cast<ossia::virtual_audio_parameter*>(p)));
+    }
+  });
+}
+
+TEST_CASE("A bus made in the dialog has a value to edit", "[audio][ports][bus]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* dev = static_cast<Dataflow::AudioDevice*>(
+        doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
+    REQUIRE(dev);
+    auto proto
+        = ctx.interfaces<Device::ProtocolFactoryList>().get(dev->settings().protocol);
+    REQUIRE(proto);
+    std::unique_ptr<Device::AddressDialog> add{
+        proto->makeAddAddressDialog(*dev, doc->context(), nullptr)};
+    REQUIRE(add);
+    const auto made = add->getSettings();
+    CHECK(made.ioType == ossia::access_mode::BI);
+    CHECK(ossia::convert<float>(made.value) == Catch::Approx(1.f));
+
+    Device::AddressSettings s = made;
+    s.name = "a";
+    s.value = 0.4f;
+    std::unique_ptr<Device::AddressDialog> edit{
+        proto->makeEditAddressDialog(s, *dev, doc->context(), nullptr)};
+    REQUIRE(edit);
+    CHECK(ossia::convert<float>(edit->getSettings().value) == Catch::Approx(0.4f));
+  });
+}
+
+TEST_CASE("A document saved without the cue bus shows it", "[audio][ports][bus]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    auto* dev = static_cast<Dataflow::AudioDevice*>(plug.list().audioDevice());
+    REQUIRE(dev);
+    const State::Address cue{"audio", {"out", "cue"}};
+
+    // As 3.9 saved it.
+    Device::Node saved = static_cast<Device::DeviceInterface*>(dev)->refresh();
+    Device::Node* out{};
+    for(auto& n : saved)
+      if(n.is<Device::AddressSettings>() && n.get<Device::AddressSettings>().name == "out")
+        out = &n;
+    REQUIRE(out);
+    for(auto it = out->begin(); it != out->end(); ++it)
+      if(it->get<Device::AddressSettings>().name == "cue")
+      {
+        out->erase(it);
+        break;
+      }
+    plug.explorer().addDevice(std::move(saved));
+    REQUIRE(!Device::try_getNodeFromAddress(plug.rootNode(), cue));
+
+    auto* reloaded = score::test::reload_via_json(ctx, *doc);
+    REQUIRE(reloaded);
+    for(int i = 0; i < 4; i++)
+      QApplication::processEvents();
+    auto& rplug = reloaded->context().plugin<Explorer::DeviceDocumentPlugin>();
+    CHECK(Device::try_getNodeFromAddress(rplug.rootNode(), cue));
   });
 }
