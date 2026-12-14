@@ -131,7 +131,8 @@ set(CPACK_DEB_COMPONENT_INSTALL ON)
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 
 # dpkg-shlibdeps fails on optional CUDA/TensorRT provider libraries from
-# onnxruntime because the CUDA shared libraries are not present on the build
+# onnxruntime and from librediffusion (shipped by score-addon-librediffusion),
+# which link CUDA and TensorRT: those shared libraries are not present on the build
 # system. We still ship these providers for users who have CUDA installed.
 # Fix: wrap dpkg-shlibdeps to skip scanning those specific .so files.
 # CPACK_PROJECT_CONFIG_FILE pre-sets the SHLIBDEPS_EXECUTABLE cache variable
@@ -143,7 +144,7 @@ if(_DPKG_SHLIBDEPS_REAL)
 filtered_args=""
 for arg in "$@"; do
   case "$arg" in
-    *libonnxruntime_providers_cuda*|*libonnxruntime_providers_tensorrt*)
+    *libonnxruntime_providers_cuda*|*libonnxruntime_providers_tensorrt*|*liblibrediffusion*)
       ;;
     *)
       filtered_args="$filtered_args $arg"
