@@ -106,8 +106,8 @@ IntervalInspectorWidget::IntervalInspectorWidget(
         QStringLiteral(":/icons/audio_bus_off.png"),
         QStringLiteral(":/icons/audio_bus_off.png")));
     score::setHelp(
-        busWidg, tr("Audio bus"),
-        tr("Add audio output controls to the bus section of the audio mixer"));
+        busWidg, tr("Audio group"),
+        tr("Add audio output controls to the groups section of the audio mixer"));
 
     busWidg->setCheckable(true);
     busWidg->setChecked(ossia::contains(doc.busIntervals, &m_model));
