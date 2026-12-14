@@ -5,6 +5,7 @@
 #include <Explorer/Commands/Add/LoadDevice.hpp>
 #include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+#include <Explorer/Explorer/DeviceExplorerModel.hpp>
 #include <Explorer/Explorer/DeviceExplorerWidget.hpp>
 
 #include <Audio/AudioDevice.hpp>
@@ -43,7 +44,10 @@ void SetPortGain::apply(const score::DocumentContext& ctx, double gain) const
   auto& plug = ctx.plugin<Explorer::DeviceDocumentPlugin>();
   if(auto node = Device::try_getNodeFromAddress(plug.rootNode(), m_address);
      node && node->is<Device::AddressSettings>())
+  {
     node->get<Device::AddressSettings>().extendedAttributes["audio-gain"] = gain;
+    plug.explorer().updateValue(node, State::AddressAccessor{m_address}, float(gain));
+  }
 
   if(auto dev = static_cast<Dataflow::AudioDevice*>(plug.list().audioDevice()))
     dev->setGain(m_address, gain);

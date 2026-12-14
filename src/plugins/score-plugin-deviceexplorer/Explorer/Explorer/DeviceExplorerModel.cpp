@@ -27,6 +27,7 @@
 #include <score/application/ApplicationContext.hpp>
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/CommandStackFacade.hpp>
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <score/model/path/Path.hpp>
@@ -584,11 +585,21 @@ bool DeviceExplorerModel::setData(
       if(copy.v.which() != orig.v.which() && !State::convert::convert(orig, copy))
         return false;
 
+      const auto addr = Device::address(n).address;
+      if(auto dev = m_devicePlugin.list().findDevice(addr.device))
+      {
+        if(auto cmd = dev->valueCommand(addr, orig, copy))
+        {
+          CommandDispatcher<>{m_devicePlugin.context().commandStack}.submit(cmd);
+          return true;
+        }
+      }
+
       n.get<Device::AddressSettings>().value = copy;
 
       // Note : if we want to disable remote updating, we have to do it
       // here (e.g. if this becomes a settings)
-      m_devicePlugin.updateProxy.updateRemoteValue(Device::address(n).address, copy);
+      m_devicePlugin.updateProxy.updateRemoteValue(addr, copy);
 
       dataChanged(index, index);
       valueUpdated(&n);

@@ -9,12 +9,14 @@
 #include <Explorer/Commands/Add/LoadDevice.hpp>
 #include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+#include <Explorer/Explorer/DeviceExplorerModel.hpp>
 
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Audio/AudioBus.hpp>
 #include <Audio/AudioDevice.hpp>
 #include <Audio/PortGain.hpp>
 
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
 
 #include <core/document/Document.hpp>
@@ -24,6 +26,7 @@
 #include <ossia/audio/audio_protocol.hpp>
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/network/base/node_functions.hpp>
+#include <ossia/network/value/value_conversion.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -299,5 +302,50 @@ TEST_CASE("A bus that monitors card inputs is saved with the document", "[audio]
         reloaded->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
     REQUIRE(rdev);
     check(*rdev);
+  });
+}
+
+TEST_CASE("A gain typed in the device explorer is undoable", "[audio][ports][gain]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    auto* dev = static_cast<Dataflow::AudioDevice*>(plug.list().audioDevice());
+    REQUIRE(dev);
+    CHECK(dev->capabilities().canListen);
+    auto* master = find(*dev, "/out/main");
+    REQUIRE(master);
+
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Explorer::Command::LoadDevice{plug, dev->settings()});
+    const State::Address addr{"audio", {"out", "main"}};
+    auto node = Device::try_getNodeFromAddress(plug.rootNode(), addr);
+    REQUIRE(node);
+    auto& model = plug.explorer();
+    const auto index = model.modelIndexFromNode(*node, int(Explorer::Column::Value));
+    const auto value = [&] {
+      return ossia::convert<float>(node->get<Device::AddressSettings>().value);
+    };
+
+    const auto steps = doc->commandStack().size();
+    REQUIRE(model.setData(index, QVariant::fromValue(ossia::value{0.25f}), Qt::EditRole));
+    CHECK(doc->commandStack().size() == steps + 1);
+    CHECK(master->gain() == Catch::Approx(0.25));
+    CHECK(value() == Catch::Approx(0.25));
+    CHECK(
+        ossia::any_cast<double>(
+            node->get<Device::AddressSettings>().extendedAttributes.at("audio-gain"))
+        == Catch::Approx(0.25));
+
+    doc->commandStack().undo();
+    CHECK(master->gain() == Catch::Approx(1.));
+    CHECK(value() == Catch::Approx(1.));
+
+    // Beyond the fader: the gain stops at 0 dB.
+    doc->commandStack().redo();
+    REQUIRE(model.setData(index, QVariant::fromValue(ossia::value{3.f}), Qt::EditRole));
+    CHECK(master->gain() == Catch::Approx(1.));
+    CHECK(value() == Catch::Approx(1.));
   });
 }
