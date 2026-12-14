@@ -3686,3 +3686,12 @@ if(TARGET score_plugin_audio)
     APP
     PLUGINS score_plugin_audio score_plugin_deviceexplorer score_lib_device)
 endif()
+
+# The strips of the mixer panel, through their widgets.
+if(TARGET score_plugin_audio AND TARGET score_plugin_media)
+  score_add_test(test_unit_mixer_strips
+    SOURCES MixerStripTest.cpp
+    GUI
+    PLUGINS score_plugin_audio score_plugin_media score_plugin_deviceexplorer
+            score_lib_device)
+endif()
