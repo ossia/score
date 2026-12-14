@@ -215,6 +215,27 @@ constexpr float unorderedFloat(uint32_t u) noexcept
   return std::bit_cast<float>((u & 0x80000000u) ? (u & 0x7fffffffu) : ~u);
 }
 
+//! orderedFloat and unorderedFloat for the shaders, as ordered() and
+//! unordered(), with nonFinite(): NaN or infinite, told on the bits, as fast
+//! math (with which Metal compiles) may fold isnan and isinf away.
+inline constexpr const char* ordered_float_glsl = R"_(
+uint ordered(float f)
+{
+  const uint u = floatBitsToUint(f);
+  return (u & 0x80000000u) != 0u ? ~u : (u | 0x80000000u);
+}
+
+float unordered(uint u)
+{
+  return uintBitsToFloat((u & 0x80000000u) != 0u ? (u & 0x7fffffffu) : ~u);
+}
+
+bool nonFinite(float f)
+{
+  return (floatBitsToUint(f) & 0x7f800000u) == 0x7f800000u;
+}
+)_";
+
 //! What the header of a staging buffer says of the elements measured.
 struct GatherRange
 {

@@ -1740,9 +1740,11 @@ void RenderList::releasePreviewTaps()
 namespace
 {
 //! What a preview tap draws its texture with, in the orientation of the
-//! preview outputs (InvertYRenderer).
-QString previewTapShader(TextureKind kind, const QRhi& rhi)
+//! preview outputs (InvertYRenderer). `grey`: the first channel, of one
+//! channel or depth, on all three.
+QString previewTapShader(TextureKind kind, bool grey, const QRhi& rhi)
 {
+  const QString shown = grey ? QStringLiteral("vec4(c.rrr, 1.0)") : QStringLiteral("c");
   if(kind == TextureKind::Texture2D)
     return QStringLiteral(R"_(#version 450
           layout(location = 0) in vec2 v_texcoord;
@@ -1751,12 +1753,14 @@ QString previewTapShader(TextureKind kind, const QRhi& rhi)
           void main()
           {
 #if defined(QSHADER_MSL) || defined(QSHADER_HLSL)
-            fragColor = texture(tex, v_texcoord);
+            vec4 c = texture(tex, v_texcoord);
 #else
-            fragColor = texture(tex, vec2(v_texcoord.x, 1. - v_texcoord.y));
+            vec4 c = texture(tex, vec2(v_texcoord.x, 1. - v_texcoord.y));
 #endif
+            fragColor = %1;
           }
-          )_");
+          )_")
+        .arg(shown);
 
   // Everything it holds, tiled: see ShownTexture
   QString s = QStringLiteral(R"_(#version 450
@@ -1774,11 +1778,25 @@ void main()
 #endif
   bool inside;
   vec4 c = shownSample(uv, 1, 0, %1, inside);
-  fragColor = inside ? c : vec4(0.12, 0.12, 0.12, 1.0);
+  fragColor = inside ? %2 : vec4(0.12, 0.12, 0.12, 1.0);
 }
 )_")
-           .arg(rhi.isYUpInNDC() ? QStringLiteral("true") : QStringLiteral("false"));
+           .arg(rhi.isYUpInNDC() ? QStringLiteral("true") : QStringLiteral("false"))
+           .arg(shown);
   return s;
+}
+
+//! What a tap draws a texture of these values into. Values outside of
+//! [0, 1] are kept in a float target, for the consumer to show over their
+//! range (Gfx::previewImage); the others fit 8 bits.
+QRhiTexture::Format previewTapFormat(const QRhi& rhi, TextureValues values)
+{
+  // Not every float format reads back on GLES: grey in 8 bits then, clamped
+  if(values == TextureValues::Ranged && rhi.isFeatureSupported(QRhi::ReadBackAnyTextureFormat))
+    for(auto fmt : {QRhiTexture::R32F, QRhiTexture::R16F})
+      if(rhi.isTextureFormatSupported(fmt))
+        return fmt;
+  return QRhiTexture::RGBA8;
 }
 }
 
@@ -1828,6 +1846,7 @@ void RenderList::renderPreviewTaps(QRhiCommandBuffer& commands, QRhiResourceUpda
       // As large as asked, with the aspect of the texture; a texture of
       // several images shows them all, tiled as the views' Overview does
       const TextureShape shape = TextureShape::of(*src);
+      const TextureValues values = textureValues(*src);
       const QSize in
           = shape.kind == TextureKind::Texture2D
                 ? src->pixelSize()
@@ -1840,45 +1859,68 @@ void RenderList::renderPreviewTaps(QRhiCommandBuffer& commands, QRhiResourceUpda
       if(!res)
         break;
 
-      // The pipeline is built once per kind of texture: a target of another
-      // size has the same format, so its render pass is compatible with it
-      if(!t.rt.texture || t.rt.texture->pixelSize() != sz)
+      // The pipeline is built once per kind of texture and of values: a
+      // target of another size has the same format, so its render pass is
+      // compatible with it
+      if(t.pipeline.pipeline && (t.kind != shape.kind || t.values != values))
+        t.pipeline.release();
+      // Depth and float textures are not filterable everywhere
+      const auto filter
+          = values == TextureValues::Ranged ? QRhiSampler::Nearest : QRhiSampler::Linear;
+      if(t.sampler && t.sampler->magFilter() != filter)
       {
+        t.pipeline.release();
+        t.sampler->deleteLater();
+        t.sampler = nullptr;
+      }
+      const auto format = previewTapFormat(*state.rhi, values);
+      if(!t.rt.texture || t.rt.texture->pixelSize() != sz || t.rt.texture->format() != format)
+      {
+        if(t.rt.texture && t.rt.texture->format() != format)
+          t.pipeline.release();
         t.rt.release();
-        t.rt = createRenderTarget(state, QRhiTexture::RGBA8, sz, 1, false);
+        t.rt = createRenderTarget(state, format, sz, 1, false);
         if(!t.rt.texture)
           continue;
       }
-      if(t.pipeline.pipeline && t.kind != shape.kind)
-        t.pipeline.release();
       if(!t.pipeline.pipeline)
       {
         const auto& mesh = defaultTriangle();
         t.mesh = initMeshBuffer(mesh, *res);
         try
         {
-          auto& shaders = m_previewShaders[int(shape.kind)];
+          const bool grey = values != TextureValues::Color;
+          auto& shaders = m_previewShaders[int(shape.kind)][grey];
           if(!shaders.first.isValid() || !shaders.second.isValid())
             shaders = makeShaders(
-                state, mesh.defaultVertexShader(), previewTapShader(shape.kind, *state.rhi));
+                state, mesh.defaultVertexShader(),
+                previewTapShader(shape.kind, grey, *state.rhi));
           if(!t.sampler)
           {
             t.sampler = state.rhi->newSampler(
-                QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
+                filter, filter, QRhiSampler::None,
                 QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge,
                 QRhiSampler::ClampToEdge);
             t.sampler->setName("RenderList::previewTap");
             t.sampler->create();
           }
           const Sampler samplers[]{{t.sampler, src}};
-          t.pipeline = buildPipeline(
-              *this, mesh, shaders.first, shaders.second, t.rt, nullptr, nullptr, samplers);
+          // Opaque colour is written as it is, so that no float target needs
+          // blending, which is optional for them
+          t.pipeline
+              = grey ? buildPipeline(
+                           *this, mesh, shaders.first, shaders.second, t.rt, nullptr,
+                           nullptr, samplers, QRhiGraphicsPipeline::TargetBlend{})
+                     : buildPipeline(
+                           *this, mesh, shaders.first, shaders.second, t.rt, nullptr,
+                           nullptr, samplers);
         }
         catch(...)
         {
         }
         t.source = src;
         t.kind = shape.kind;
+        t.values = values;
         if(!t.pipeline.pipeline)
           continue;
       }

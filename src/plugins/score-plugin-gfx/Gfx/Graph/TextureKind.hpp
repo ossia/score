@@ -51,6 +51,28 @@ struct SCORE_PLUGIN_GFX_EXPORT TextureShape
 };
 
 /**
+ * What the values of a texture are, for the views that show it.
+ *
+ * Colour is shown as it is. One channel would read as red: a normalized one
+ * (a mask) is shown as grey. A floating-point one (a depth map computed by a
+ * model, in metres or in any unit) or a depth buffer (all close to 1) is
+ * often far outside [0, 1] or within a sliver of it: it is shown as a grey
+ * spanning the values it holds. Integer formats are not sampled as floats, so
+ * are not among them.
+ */
+enum class TextureValues : uint8_t
+{
+  Color,
+  //! One channel in [0, 1]
+  Grey,
+  //! One float channel, or depth: shown over its range
+  Ranged
+};
+
+SCORE_PLUGIN_GFX_EXPORT
+TextureValues textureValues(const QRhiTexture& tex) noexcept;
+
+/**
  * How the views show a texture that holds several images: one of them, or
  * as many as fit side by side.
  */

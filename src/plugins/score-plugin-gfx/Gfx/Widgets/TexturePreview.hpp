@@ -19,6 +19,15 @@ class GfxContext;
 using port_index = ossia::gfx::port_index;
 
 /**
+ * The image a preview readback shows: colour as it is, one float channel
+ * (what the taps read back of a depth or float texture) as a grey spanning
+ * the values it holds. A colour image refers to the readback's memory; empty
+ * if the readback is of no format it knows.
+ */
+SCORE_PLUGIN_GFX_EXPORT
+QImage previewImage(const QRhiReadbackResult& rb);
+
+/**
  * @brief What a texture outlet produces, as an image any view can paint: an
  *        inspector widget, an item of the scene.
  *
@@ -54,8 +63,9 @@ public:
   bool onHub() const noexcept;
 
   //! The latest frame, empty until one was read back. It keeps the aspect of
-  //! the texture. It refers to the readback's memory: copy it to keep it past
-  //! the next frame. Taking it asks for the next frame to be read back.
+  //! the texture. It may refer to the readback's memory: copy it to keep it
+  //! past the next frame. Taking it asks for the next frame to be read back.
+  //! See previewImage.
   QImage image() const;
 
   //! Where an image of `size` goes in `box`: as large as fits, centred.

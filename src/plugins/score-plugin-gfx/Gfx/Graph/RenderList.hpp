@@ -695,6 +695,9 @@ private:
     QRhiTexture* source{};
     //! The kind of texture the pipeline samples
     TextureKind kind{};
+    //! And what its values are: one channel or depth is drawn as grey, with a
+    //! sampler that does not filter, into a float target if not in [0, 1]
+    TextureValues values{};
     //! What the last readback recorded writes into, when its frame completes
     std::shared_ptr<QRhiReadbackResult> readback;
     //! The last frame of the list that hosted the tap
@@ -702,8 +705,10 @@ private:
     void release();
   };
   std::vector<PreviewTapTarget> m_previewTaps;
-  //! The shaders the taps draw with, per kind of texture, compiled once
-  std::array<std::pair<QShader, QShader>, texture_kind_count> m_previewShaders;
+  //! The shaders the taps draw with, per kind of texture, as colour or as
+  //! grey, compiled once
+  std::array<std::array<std::pair<QShader, QShader>, 2>, texture_kind_count>
+      m_previewShaders;
   //! The readbacks of taps gone away, kept until the frames that may still
   //! complete them have: on a swapchain a readback completes frames later.
   struct RetiredPreviewReadback

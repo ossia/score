@@ -89,12 +89,10 @@ float read_component(uint b)
   }
 }
 
-uint ordered(float f)
-{
-  const uint u = floatBitsToUint(f);
-  return (u & 0x80000000u) != 0u ? ~u : (u | 0x80000000u);
-}
+)_";
 
+// After ordered_float_glsl
+const constexpr auto gather_main = R"_(
 void main()
 {
   const uint threads = groups_x * groups_y * 256u;
@@ -128,7 +126,7 @@ void main()
     for(uint c = 0u; c < components; c++)
     {
       const float v = read_component(at + c * component_bytes);
-      if((floatBitsToUint(v) & 0x7f800000u) == 0x7f800000u)
+      if(nonFinite(v))
       {
         bad++;
         continue;
@@ -187,7 +185,8 @@ bool GatherPass::ensurePipeline(score::gfx::RenderState& state)
   auto& rhi = *state.rhi;
   try
   {
-    m_shader = score::gfx::makeCompute(state, gather_shader);
+    m_shader = score::gfx::makeCompute(
+        state, QString{gather_shader} + ordered_float_glsl + gather_main);
   }
   catch(const std::exception& e)
   {

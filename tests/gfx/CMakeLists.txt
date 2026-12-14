@@ -235,6 +235,9 @@ score_add_gfx_test(orientation GfxOrientation.cpp)
 score_add_gfx_test(preview_tap GfxPreviewTap.cpp)
 # The same previews of 3D textures, arrays and cube maps: every image, tiled.
 score_add_gfx_test(preview_tap_kinds GfxPreviewTapKinds.cpp)
+# And of one float channel or depth: read back as a float, shown as a grey
+# over their range.
+score_add_gfx_test(preview_tap_values GfxPreviewTapValues.cpp)
 
 # Which way up each video output hands its pixels over: the InvertYRenderer
 # readback that Libav/GStreamer/Shmdata/Sh4lt/NDI/PipeWire share, against the
@@ -1825,6 +1828,15 @@ score_gfx_test_offset_allocator(test_gfx_stale_slot_flatten)
 
 # GPUStridedCopy matches the per-element copy regions it replaces.
 score_add_gfx_test(strided_copy GfxStridedCopy.cpp)
+
+# The Texture view shows one float channel or depth as a grey over their range.
+if(TARGET score_plugin_ui AND TARGET score_plugin_avnd)
+  score_add_gfx_plugin_test(texture_view_values
+    SOURCES GfxTextureViewValues.cpp
+    HIDDEN
+      "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-ui/Ui/TextureView.cpp"
+    PLUGINS score_plugin_avnd score_plugin_ui)
+endif()
 
 # The buffer view's gather pass reads back the elements asked for, packed, and
 # in an overview the extents of every element.
