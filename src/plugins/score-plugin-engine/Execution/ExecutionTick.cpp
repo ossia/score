@@ -233,6 +233,7 @@ struct AudioTickHelper
       main_tick(t);
 
     // Before the actions: the library preview is not part of the mix.
+    m_proto->finish_tick(t);
     m_proto->apply_main_gain(t);
 
     if(auto* telemetry = m_context->telemetry.get())

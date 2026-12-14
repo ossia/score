@@ -235,8 +235,8 @@ ossia::net::parameter_base* Metronome::cueOutput(const score::DocumentContext& c
 
 std::vector<int> Metronome::cueChannels(const score::DocumentContext& ctx)
 {
-  if(auto* p = dynamic_cast<ossia::mapped_audio_parameter*>(cueOutput(ctx)))
-    return {p->mapping.begin(), p->mapping.end()};
+  if(auto* b = dynamic_cast<ossia::virtual_audio_parameter*>(cueOutput(ctx)))
+    return {b->output_mapping.begin(), b->output_mapping.end()};
   return {0, 1};
 }
 
@@ -332,11 +332,10 @@ void Metronome::aboutToPlay(const Scenario::IntervalModel& root, TimeVal date)
   c.sounds = soundsOf(soundOf(set), rate);
   c.channels = cueChannels(m_playing->context());
   c.volume = float(std::clamp(set.getClickVolume(), 0, 100)) / 100.f;
-  // At the level of the cue output, as what goes through it. The gain of the main
-  // output comes after, on the whole output.
+  // At the level of the cue bus, as what goes through it. The master gain comes
+  // after, on the whole output.
   if(auto* cue
-     = dynamic_cast<ossia::audio_parameter*>(cueOutput(m_playing->context()));
-     cue && cue->stage == ossia::audio_parameter::gain_stage::push)
+     = dynamic_cast<ossia::virtual_audio_parameter*>(cueOutput(m_playing->context())))
     c.volume *= cue->gain();
   c.accent = set.getClickAccent();
   c.beatsPerBar = std::max(1, int(sig.upper));

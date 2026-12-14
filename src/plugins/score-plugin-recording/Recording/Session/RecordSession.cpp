@@ -236,9 +236,9 @@ Execution::DocumentPlugin* executionOf(const score::DocumentContext& ctx)
 //! A sound card's input: what it gives arrives late
 bool isHardwareInput(ossia::net::parameter_base* p) noexcept
 {
-  // An input routed from channels of the sound card in the explorer
-  if(auto* m = dynamic_cast<ossia::mapped_audio_parameter*>(p))
-    return !m->is_output;
+  // A bus that takes channels of the sound card
+  if(auto* b = dynamic_cast<ossia::virtual_audio_parameter*>(p))
+    return !b->input_mapping.empty();
   // The sound card's own: /in/main and /in/1, /in/2...
   auto* a = dynamic_cast<ossia::audio_parameter*>(p);
   if(!a)
@@ -354,7 +354,9 @@ bool RecordSession::addSource(const Process::Port& port)
   {
     s->audio = std::make_shared<AudioTake>(8, 1024, 512);
     s->audio->maxChannels = m_options.maxChannels;
-    s->hardwareInput = isHardwareInput(parameterOf(m_ctx, port.address().address));
+    // What an outlet plays in a bus does not come from the sound card.
+    s->hardwareInput = qobject_cast<const Process::Inlet*>(&port)
+                       && isHardwareInput(parameterOf(m_ctx, port.address().address));
   }
   else if(type == Process::PortType::Midi)
     s->midi = std::make_shared<MidiTake>(65536);

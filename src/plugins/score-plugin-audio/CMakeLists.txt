@@ -57,6 +57,8 @@ add_library(${PROJECT_NAME} ${SRCS} ${HDRS})
 
 if(OSSIA_PROTOCOL_AUDIO)
     target_sources(${PROJECT_NAME} PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/Audio/AudioBus.hpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/Audio/AudioBus.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/Audio/AudioDevice.hpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/Audio/AudioDevice.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/Audio/PortGain.hpp"

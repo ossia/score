@@ -16,7 +16,7 @@ namespace Scenario::Command
 {
 class SetBus final : public score::Command
 {
-  SCORE_COMMAND_DECL(CommandFactoryName(), SetBus, "Make an interval a bus")
+  SCORE_COMMAND_DECL(CommandFactoryName(), SetBus, "Make an interval a group")
 public:
   SetBus(const ScenarioDocumentModel& src, const IntervalModel& tgt, bool bus)
       : m_doc{src}

@@ -22,8 +22,10 @@
 #include <ossia/audio/audio_protocol.hpp>
 #include <ossia/network/base/node_functions.hpp>
 
-#include <QCoreApplication>
+#include <QApplication>
+#include <QKeyEvent>
 #include <QMouseEvent>
+#include <QSpinBox>
 #include <QElapsedTimer>
 
 #include <catch2/catch_test_macros.hpp>
@@ -42,11 +44,11 @@ std::vector<Audio::RoutedPort> twoPorts()
   return {{"a", {0, 1}}, {"b", {unrouted, unrouted, unrouted}}};
 }
 
-ossia::mapped_audio_parameter*
-findMapped(Dataflow::AudioDevice& dev, const std::string& path)
+ossia::virtual_audio_parameter*
+findBus(Dataflow::AudioDevice& dev, const std::string& path)
 {
   auto node = ossia::net::find_node(dev.getDevice()->get_root_node(), path);
-  return node ? dynamic_cast<ossia::mapped_audio_parameter*>(node->get_parameter())
+  return node ? dynamic_cast<ossia::virtual_audio_parameter*>(node->get_parameter())
               : nullptr;
 }
 
@@ -207,18 +209,19 @@ TEST_CASE("A routing gesture is one undo step", "[audio][routing]")
     REQUIRE(dev->getProtocol());
 
     addPorts(dctx, {portSettings("mic", "in", {0}), portSettings("pa", "out", {0, 1})});
-    auto* mic = findMapped(*dev, "/mic");
-    auto* pa = findMapped(*dev, "/pa");
+    auto* mic = findBus(*dev, "/mic");
+    auto* pa = findBus(*dev, "/pa");
     REQUIRE(mic);
     REQUIRE(pa);
 
+    using D = RoutingMatrix::Direction;
     Audio::applyRouting(
-        dctx, {{State::Address{"audio", {"mic"}}, {1}},
-               {State::Address{"audio", {"pa"}}, {unrouted, 0}}});
-    CHECK(mic->mapping == ossia::audio_mapping{1});
-    CHECK(pa->mapping[0] == std::numeric_limits<int>::max());
-    CHECK(pa->mapping[1] == 0);
-    CHECK(findMapped(*dev, "/pa") == pa);
+        dctx, {{State::Address{"audio", {"mic"}}, D::FromCard, {1}},
+               {State::Address{"audio", {"pa"}}, D::ToCard, {unrouted, 0}}});
+    CHECK(mic->input_mapping == ossia::audio_mapping{1});
+    CHECK(pa->output_mapping[0] == std::numeric_limits<int>::max());
+    CHECK(pa->output_mapping[1] == 0);
+    CHECK(findBus(*dev, "/pa") == pa);
 
     auto node = Device::try_getNodeFromAddress(
         dctx.plugin<Explorer::DeviceDocumentPlugin>().rootNode(),
@@ -231,11 +234,23 @@ TEST_CASE("A routing gesture is one undo step", "[audio][routing]")
     spin(100);
 
     doc->commandStack().undo();
-    CHECK(mic->mapping == ossia::audio_mapping{0});
-    CHECK(pa->mapping == ossia::audio_mapping{0, 1});
+    CHECK(mic->input_mapping == ossia::audio_mapping{0});
+    CHECK(pa->output_mapping == ossia::audio_mapping{0, 1});
     doc->commandStack().redo();
-    CHECK(mic->mapping == ossia::audio_mapping{1});
-    CHECK(pa->mapping[1] == 0);
+    CHECK(mic->input_mapping == ossia::audio_mapping{1});
+    CHECK(pa->output_mapping[1] == 0);
+
+    SECTION("a bus routed in both directions by one gesture monitors")
+    {
+      Audio::applyRouting(
+          dctx, {{State::Address{"audio", {"mic"}}, D::ToCard, {1}},
+                 {State::Address{"audio", {"mic"}}, D::FromCard, {0}}});
+      CHECK(mic->input_mapping == ossia::audio_mapping{0});
+      CHECK(mic->output_mapping == ossia::audio_mapping{1});
+      doc->commandStack().undo();
+      CHECK(mic->input_mapping == ossia::audio_mapping{1});
+      CHECK(mic->output_mapping.empty());
+    }
   });
 }
 
@@ -282,5 +297,44 @@ TEST_CASE("The port dialog keeps what it does not edit", "[audio][routing]")
         == "virtual");
     CHECK(ossia::any_cast<int>(res.extendedAttributes.at("audio-channels")) == 4);
     CHECK(!res.extendedAttributes.contains("audio-mapping"));
+  });
+}
+
+TEST_CASE("Typing a channel count in the port dialog keeps the routes", "[audio][routing]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* dev = static_cast<Dataflow::AudioDevice*>(
+        doc->context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice());
+    REQUIRE(dev);
+    auto proto
+        = ctx.interfaces<Device::ProtocolFactoryList>().get(dev->settings().protocol);
+    REQUIRE(proto);
+
+    const ossia::audio_mapping eight{7, 6, 5, 4, 3, 2, 1, 0};
+    std::unique_ptr<Device::AddressDialog> dial{proto->makeEditAddressDialog(
+        portSettings("w", "out", eight), *dev, doc->context(), nullptr)};
+    dial->show();
+    auto count = dial->findChild<QSpinBox*>();
+    REQUIRE(count);
+    count->selectAll();
+    for(auto [key, text] : {std::pair{Qt::Key_1, "1"}, std::pair{Qt::Key_2, "2"}})
+    {
+      QKeyEvent press{QEvent::KeyPress, key, Qt::NoModifier, QString::fromLatin1(text)};
+      QApplication::sendEvent(count, &press);
+    }
+    REQUIRE(count->value() == 12);
+
+    auto mapping = [&] {
+      return ossia::any_cast<ossia::audio_mapping>(
+          dial->getSettings().extendedAttributes.at("audio-mapping"));
+    };
+    auto twelve = eight;
+    twelve.resize(12, unrouted);
+    CHECK(mapping() == twelve);
+
+    count->setValue(2);
+    CHECK(mapping() == ossia::audio_mapping{7, 6});
   });
 }

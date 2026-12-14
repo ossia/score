@@ -33,7 +33,6 @@
 #include <ossia/audio/audio_parameter.hpp>
 
 #include <QApplication>
-#include <QComboBox>
 #include <QTableView>
 
 #include <catch2/catch_all.hpp>
@@ -63,8 +62,8 @@ struct Columns
   int out{-1};
 };
 
-//! The columns of the mapping matrix of the "Add address" dialog of the
-//! document's audio device, for an input then for an output.
+//! The columns of the two routing matrices of the "Add address" dialog of the
+//! document's audio device: from the card, then to it.
 Columns dialogColumns(const score::GUIApplicationContext& ctx, score::Document& doc)
 {
   auto* dev = doc.context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice();
@@ -76,18 +75,11 @@ Columns dialogColumns(const score::GUIApplicationContext& ctx, score::Document& 
   std::unique_ptr<Device::AddressDialog> dialog{
       proto->makeAddAddressDialog(*dev, doc.context(), nullptr)};
   REQUIRE(dialog);
-  auto* matrix = static_cast<Audio::RoutingMatrix*>(dialog->findChild<QTableView*>());
-  auto* type = dialog->findChild<QComboBox*>();
-  REQUIRE(matrix);
-  REQUIRE(type);
-
-  Columns res;
-  REQUIRE(type->currentIndex() == 0); // In
-  res.in = matrix->cardChannels();
-
-  type->setCurrentIndex(1); // Out
-  res.out = matrix->cardChannels();
-  return res;
+  const auto matrices = dialog->findChildren<QTableView*>();
+  REQUIRE(matrices.size() == 2);
+  return {
+      static_cast<Audio::RoutingMatrix*>(matrices[0])->cardChannels(),
+      static_cast<Audio::RoutingMatrix*>(matrices[1])->cardChannels()};
 }
 }
 
