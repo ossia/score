@@ -12,6 +12,7 @@
 
 #include <nano_signal_slot.hpp>
 
+#include <functional>
 #include <utility>
 #include <string>
 #include <vector>
@@ -58,8 +59,11 @@ public:
   using QAbstractButton::QAbstractButton;
   void setColor(const QColor& c);
 
+  std::function<void()> doubleClicked;
+
 protected:
   void paintEvent(QPaintEvent*) override;
+  void mouseDoubleClickEvent(QMouseEvent*) override;
 
 private:
   QColor m_color{Qt::transparent};
@@ -124,6 +128,8 @@ public:
 protected:
   double travel() const override;
   void paintEvent(QPaintEvent*) override;
+  //! A right click types a value: the strip's menu stays closed.
+  void contextMenuEvent(QContextMenuEvent*) override;
 };
 
 //! Balance between the first two channels: centre is unity on both.
