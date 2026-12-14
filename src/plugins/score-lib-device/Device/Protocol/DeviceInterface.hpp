@@ -18,6 +18,7 @@ class QMenu;
 namespace score
 {
 struct DocumentContext;
+class Command;
 }
 namespace ossia
 {
@@ -182,6 +183,12 @@ public:
 
   virtual QMimeData* mimeData() const;
   virtual void setupContextMenu(QMenu&) const;
+
+  //! The command that sets a value typed in the device explorer, when the
+  //! value is part of the document. Null when the value is only sent.
+  virtual score::Command* valueCommand(
+      const State::Address&, const ossia::value& before,
+      const ossia::value& after) const;
 
   void nodeCreated(const ossia::net::node_base&);
   void nodeRemoving(const ossia::net::node_base&);
