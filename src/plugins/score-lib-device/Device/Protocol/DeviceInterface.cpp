@@ -314,6 +314,12 @@ QMimeData* DeviceInterface::mimeData() const
 
 void DeviceInterface::setupContextMenu(QMenu&) const { }
 
+score::Command* DeviceInterface::valueCommand(
+    const State::Address&, const ossia::value&, const ossia::value&) const
+{
+  return nullptr;
+}
+
 DeviceInterface::DeviceInterface(Device::DeviceSettings s)
     : m_settings(std::move(s))
 {
