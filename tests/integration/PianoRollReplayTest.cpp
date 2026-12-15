@@ -186,8 +186,11 @@ TEST_CASE(
     // Selecting every note makes one document selection holding them all
     auto& selection = doc->context().selectionStack;
     int pushes = 0;
+    // Not &selection: the document, and its selection stack, outlive this
+    // scope, and a selection change on close would count into a dead local.
+    QObject pushesScope;
     QObject::connect(
-        &selection, &score::SelectionStack::currentSelectionChanged, &selection,
+        &selection, &score::SelectionStack::currentSelectionChanged, &pushesScope,
         [&] { pushes++; });
     for(auto* n : notes)
       n->setSelected(true);

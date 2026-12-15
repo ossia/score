@@ -156,7 +156,8 @@ TEST_CASE("Ports of an unknown type load as generic ports (binary)", "[process][
     int i = 0;
     for(auto* port : saved.unknown())
     {
-      const auto& known = port->concreteKey().impl();
+      // concreteKey() returns the key by value: keep the uuid, not a reference into it
+      const auto known = port->concreteKey().impl();
       const auto unknown = score::uuids::string_generator::compute(
           unknown_uuids[i], unknown_uuids[i] + 36);
       const QByteArray from{(const char*)known.data, sizeof(known.data)};
