@@ -276,17 +276,19 @@ TEST_CASE("Switch by index selects the case at the input's position", "[avnd][sw
     CHECK(f.index.get_data()[i].timestamp == i + 1);
   }
 
-  // An object is no value: its case receives the event, Matched sends nothing.
-  REQUIRE(f.matched.get_data().size() == 4);
+  // {} is an empty map, which Matched sends like any other case value
+  REQUIRE(f.matched.get_data().size() == 5);
   CHECK(
       f.matched.get_data()[0].value
       == ossia::value{std::vector<ossia::value>{0.0625f, 1}});
   CHECK(f.matched.get_data()[1].value == ossia::value{std::string{"zero"}});
+  CHECK(f.matched.get_data()[2].value == ossia::value{ossia::value_map_type{}});
+  CHECK(f.matched.get_data()[2].timestamp == 3);
   CHECK(
-      f.matched.get_data()[2].value
+      f.matched.get_data()[3].value
       == ossia::value{std::vector<ossia::value>{0.0625f, 1}});
-  CHECK(f.matched.get_data()[3].value == ossia::value{true});
-  CHECK(f.matched.get_data()[3].timestamp == 5);
+  CHECK(f.matched.get_data()[4].value == ossia::value{true});
+  CHECK(f.matched.get_data()[4].timestamp == 5);
 
   REQUIRE(f.unmatched.get_data().size() == 4);
   CHECK(f.unmatched.get_data()[0].timestamp == 6);
@@ -343,7 +345,9 @@ TEST_CASE("Switch case outlets send the input or the case value", "[avnd][switch
       f.cases[1].get_data()[0].value
       == ossia::value{std::vector<ossia::value>{0.5f, 1.f}});
   CHECK(f.cases[1].get_data()[0].timestamp == 3);
-  CHECK(f.cases[2].get_data().empty());
+  // {} is an empty map
+  REQUIRE(f.cases[2].get_data().size() == 1);
+  CHECK(f.cases[2].get_data()[0].value == ossia::value{ossia::value_map_type{}});
   REQUIRE(f.cases[0].get_data().size() == 1);
   CHECK(f.cases[0].get_data()[0].value == ossia::value{1.f});
 
@@ -355,4 +359,165 @@ TEST_CASE("Switch case outlets send the input or the case value", "[avnd][switch
   f.run();
   REQUIRE(f.cases[1].get_data().size() == 1);
   CHECK(f.cases[1].get_data()[0].value == ossia::value{1});
+}
+
+namespace
+{
+// The index of the case each input went to, -1 for Unmatched, in input order
+std::vector<int> routes(SwitchFixture& f, const std::vector<ossia::value>& inputs)
+{
+  f.input.clear();
+  f.index.clear();
+  f.unmatched.clear();
+  for(std::size_t i = 0; i < inputs.size(); ++i)
+    f.input.write_value(inputs[i], int64_t(i));
+  f.run();
+  std::vector<int> res(inputs.size(), -1);
+  for(auto& v : f.index.get_data())
+    res[std::size_t(v.timestamp)] = *v.value.target<int>();
+  return res;
+}
+}
+
+TEST_CASE("Switch cases are written with decimals", "[avnd][switch]")
+{
+  CHECK(ao::Switch::written_decimals("15") == ao::Switch::integer_decimals);
+  CHECK(ao::Switch::written_decimals("-7") == 6);
+  CHECK(ao::Switch::written_decimals("10.") == 0);
+  CHECK(ao::Switch::written_decimals(".5") == 1);
+  CHECK(ao::Switch::written_decimals("-0.15") == 2);
+  CHECK(ao::Switch::written_decimals("0.01") == 2);
+  CHECK(ao::Switch::written_decimals("0.01000000") == 8);
+  CHECK(ao::Switch::written_decimals("1e3") == 0);
+  CHECK(ao::Switch::written_decimals("1.5e-3") == 4);
+  CHECK(ao::Switch::written_decimals("2.5E+1") == 0);
+  CHECK(ao::Switch::written_decimals("0.000000000000000000001") == 17);
+  const auto n
+      = ao::Switch::c_numbers(R"([0.5, "0.12.", 1e-2, {"k.1": 2.25}, 7, 10., -.5])");
+  CHECK(n.decimals == std::vector<int>{1, 2, 2, 6, 0, 1});
+  CHECK(n.json == R"([0.5, "0.12.", 1e-2, {"k.1": 2.25}, 7, 10.0, -0.5])");
+}
+
+TEST_CASE("Switch matches floats at the precision of the case", "[avnd][switch]")
+{
+  SwitchFixture f;
+  f.edit(
+      {{10000, "0.15"},
+       {10001, "0.1"},
+       {10002, "0.5"},
+       {10003, "0.01000000"},
+       {10004, "1e3"},
+       {10005, "0.150"},
+       {10006, "-2.25"}});
+
+  // What a Float object or a script sends: single-precision floats
+  CHECK(routes(f, {0.15f, 0.1f, 0.5f, 0.01f, 1000.f, -2.25f})
+        == std::vector<int>{0, 1, 2, 3, 4, 6});
+  // Rounded at the case's decimals: 0.151 and 0.149 are 0.15 at two;
+  // 0.0100001 is not 0.01000000 at eight
+  CHECK(routes(f, {0.151f, 0.149f, 0.16f, 0.0100001f, 1000.4f, 999.4f})
+        == std::vector<int>{0, 0, -1, -1, 4, -1});
+  // Integers compare the same way
+  CHECK(routes(f, {1000, 0, -2})
+        == std::vector<int>{4, -1, -1});
+
+  f.edit({{10000, "0.150"}, {10001, "15.5"}, {10002, "15.0"}});
+  CHECK(routes(f, {0.151f, 0.15f, 15, 15.5f, 15.04f})
+        == std::vector<int>{-1, 0, 2, 1, 2});
+  // Not numbers
+  CHECK(routes(f, {std::string{"0.15"}, true, ossia::impulse{}})
+        == std::vector<int>{-1, -1, -1});
+}
+
+TEST_CASE("Switch matches vectors and lists element by element", "[avnd][switch]")
+{
+  SwitchFixture f;
+  f.edit(
+      {{10000, "[1,1,1,1]"},
+       {10001, "[0.1, 0.2, 0.3]"},
+       {10002, "[1, 0.5]"},
+       {10003, R"([1, 0.25, "on", null, [true]])"},
+       {10004, R"(["0.5", 0.125])"}});
+
+  CHECK(
+      routes(
+          f,
+          {ossia::vec4f{1.f, 1.f, 1.f, 1.f}, ossia::vec3f{0.1f, 0.2f, 0.3f},
+           ossia::vec2f{1.f, 0.5f}, ossia::vec4f{1.f, 1.f, 1.f, 0.5f},
+           ossia::vec3f{1.f, 1.f, 1.f}, ossia::vec2f{0.5f, 1.f}})
+      == std::vector<int>{0, 1, 2, -1, -1, -1});
+
+  const std::vector<ossia::value> nested{
+      1, 0.25f, std::string{"on"}, ossia::impulse{}, std::vector<ossia::value>{true}};
+  CHECK(
+      routes(
+          f,
+          {std::vector<ossia::value>{1, 1, 1, 1},
+           std::vector<ossia::value>{1.f, 0.5f}, nested,
+           std::vector<ossia::value>{std::string{"0.5"}, 0.125f},
+           std::vector<ossia::value>{0.5f, 0.125f},
+           std::vector<ossia::value>{1, 1, 1}})
+      == std::vector<int>{0, 2, 3, 4, -1, -1});
+  // A list of floats is not a string
+  CHECK(routes(f, {std::string{"[1,1,1,1]"}}) == std::vector<int>{-1});
+  // Integer elements take floats equal to them to six decimals
+  CHECK(
+      routes(f, {ossia::vec4f{1.0000001f, 0.9999999f, 1.f, 1.f}, ossia::vec4f{1.f, 1.f, 1.f, 1.01f}})
+      == std::vector<int>{0, -1});
+}
+
+TEST_CASE("Switch matches maps by key, in any order", "[avnd][switch]")
+{
+  SwitchFixture f;
+  f.object.inputs.output.value = ao::Switch::SendCase;
+  f.edit(
+      {{10000, R"({"x": 0.1, "y": "on"})"},
+       {10001, R"({"pos": [0.5, 0.25], "n": {"k": 3}})"},
+       {10002, "{}"}});
+
+  const ossia::value xy{ossia::value_map_type{{"y", std::string{"on"}}, {"x", 0.1f}}};
+  const ossia::value nested{ossia::value_map_type{
+      {"n", ossia::value_map_type{{"k", 3}}},
+      {"pos", ossia::vec2f{0.5f, 0.25f}}}};
+  CHECK(
+      routes(
+          f,
+          {xy, nested, ossia::value_map_type{},
+           ossia::value_map_type{{"x", 0.1f}},
+           ossia::value_map_type{{"x", 0.1f}, {"y", std::string{"on"}}, {"z", 1}},
+           ossia::value_map_type{{"x", 0.2f}, {"y", std::string{"on"}}},
+           ossia::value_map_type{{"X", 0.1f}, {"y", std::string{"on"}}}})
+      == std::vector<int>{0, 1, 2, -1, -1, -1, -1});
+  // The case value is the map as written
+  REQUIRE(f.matched.get_data().size() >= 1);
+  CHECK(
+      f.matched.get_data()[0].value
+      == ossia::value{ossia::value_map_type{{"x", 0.1f}, {"y", std::string{"on"}}}});
+}
+
+TEST_CASE(
+    "Switch integer cases match floats only to six decimals, C-style ones are rounded",
+    "[avnd][switch]")
+{
+  SwitchFixture f;
+  f.edit({{10000, "3"}, {10001, "10."}, {10002, ".5"}, {10003, "15"}, {10004, "-.25"}});
+  // 3.0000002 is 3 left with float error; 3.4 and 2.6 are other numbers
+  CHECK(routes(f, {3, 3.0000002f, 3.4f, 2.6f, 15, 15.4f, 14.9999999f})
+        == std::vector<int>{0, 0, -1, -1, 3, -1, 3});
+  // Written with a point: rounded at the decimals written, none for "10."
+  CHECK(routes(f, {10, 9.6f, 10.4f, 10.6f, 0.5f, 0.54f, 0.56f, -0.25f, -0.254f})
+        == std::vector<int>{1, 1, 1, -1, 2, 2, -1, 4, 4});
+  // C-style numbers send what they denote: 10. is a float
+  f.matched.clear();
+  routes(f, {10});
+  REQUIRE(f.matched.get_data().size() == 1);
+  CHECK(f.matched.get_data()[0].value == ossia::value{10.f});
+
+  // Bare words that only look like numbers stay strings
+  f.edit({{10000, "."}, {10001, "-"}, {10002, "v1."}, {10003, "1.2.3"}});
+  CHECK(
+      routes(
+          f, {std::string{"."}, std::string{"-"}, std::string{"v1."}, std::string{"1.2.3"},
+              0.f, 1.2f})
+      == std::vector<int>{0, 1, 2, 3, -1, -1});
 }
