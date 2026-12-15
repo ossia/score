@@ -1,6 +1,13 @@
 #include "Commands.hpp"
 
+#include <Process/Dataflow/Port.hpp>
+
+#include <score/document/DocumentInterface.hpp>
 #include <score/model/path/PathSerialization.hpp>
+
+#include <core/document/Document.hpp>
+
+#include <algorithm>
 
 namespace Gfx
 {
@@ -10,6 +17,15 @@ SetSceneEditorScene::SetSceneEditorScene(
     , m_old{model.scene()}
     , m_new{scene}
 {
+  QObjectList gone;
+  const auto kept = m_new.inputs();
+  for(int32_t node : m_old.inputs())
+    if(std::find(kept.begin(), kept.end(), node) == kept.end())
+      if(auto* inlet = model.inputInlet(node))
+        gone.push_back(inlet);
+  if(!gone.empty())
+    if(auto* doc = score::IDocument::try_documentFromObject(model))
+      m_cables = Dataflow::saveCables(gone, doc->context());
 }
 
 SetSceneEditorScene::~SetSceneEditorScene() = default;
@@ -17,10 +33,15 @@ SetSceneEditorScene::~SetSceneEditorScene() = default;
 void SetSceneEditorScene::undo(const score::DocumentContext& ctx) const
 {
   m_path.find(ctx).setScene(m_old);
+  // The inlets are back, under the ids they had.
+  if(!m_cables.empty())
+    (void)Dataflow::restoreCables(m_cables, ctx);
 }
 
 void SetSceneEditorScene::redo(const score::DocumentContext& ctx) const
 {
+  if(!m_cables.empty())
+    Dataflow::removeCables(m_cables, ctx);
   m_path.find(ctx).setScene(m_new);
 }
 
@@ -32,11 +53,11 @@ void SetSceneEditorScene::update(
 
 void SetSceneEditorScene::serializeImpl(DataStreamInput& stream) const
 {
-  stream << m_path << m_old << m_new;
+  stream << m_path << m_old << m_new << m_cables;
 }
 
 void SetSceneEditorScene::deserializeImpl(DataStreamOutput& stream)
 {
-  stream >> m_path >> m_old >> m_new;
+  stream >> m_path >> m_old >> m_new >> m_cables;
 }
 }

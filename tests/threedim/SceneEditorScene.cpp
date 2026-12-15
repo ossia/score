@@ -1675,3 +1675,141 @@ TEST_CASE("Scene Editor assets: a path the document resolves", "[scene_editor]")
   REQUIRE(bare.assetNote(*s.find(asset)) != "");
   AssetCache::setParser(nullptr);
 }
+
+TEST_CASE("Scene Editor inputs: what an inlet receives goes under its node", "[scene_editor]")
+{
+  // The document: a group moved and turned, an Input node under it, a cube.
+  SceneData s;
+  const int group = s.add(NodeKind::Empty);
+  s.find(group)->position = {10.f, 0.f, 0.f};
+  s.find(group)->rotation = {0.f, 90.f, 0.f};
+  const int cube = s.add(NodeKind::Cube);
+  const int input = s.add(NodeKind::Input, group);
+  s.find(input)->position = {0.f, 0.f, 2.f};
+  s.find(input)->scale = {2.f, 2.f, 2.f};
+  const int other = s.add(NodeKind::Input);
+  REQUIRE(s.inputs() == std::vector<int32_t>{input, other});
+  REQUIRE(s.find(input)->name == "Input");
+  REQUIRE(s.find(other)->name == "Input 2");
+
+  SceneBuilder builder;
+  const BuiltScene built = builder.buildWithInputs(s);
+  REQUIRE(built.state);
+  REQUIRE(built.inputs.size() == 2);
+  REQUIRE(built.inputs[0].node == input);
+  REQUIRE(built.inputs[1].node == other);
+
+  // What comes in, made elsewhere: a sphere one unit along X, and a light.
+  SceneData in;
+  const int sphere = in.add(NodeKind::Sphere);
+  in.find(sphere)->position = {1.f, 0.f, 0.f};
+  in.find(sphere)->color = {0.f, 0.5f, 1.f, 1.f};
+  in.add(NodeKind::Light);
+  SceneBuilder upstream;
+  const auto incoming = upstream.build(in);
+
+  // Nothing connected: the scene of the document, as it is.
+  REQUIRE(graft(built, {}) == built.state);
+  {
+    const InputContent none{.node = input, .scenes = {}};
+    REQUIRE(graft(built, std::span<const InputContent>{&none, 1}) == built.state);
+  }
+
+  const InputContent content{.node = input, .scenes = {incoming}};
+  const auto out = graft(built, std::span<const InputContent>{&content, 1});
+  REQUIRE(out);
+  REQUIRE(out != built.state);
+  REQUIRE(out->version != built.state->version);
+  // The roots that hold no input are the same objects: nothing of theirs is
+  // sent to the GPU again.
+  REQUIRE(out->roots->size() == built.state->roots->size());
+  REQUIRE((*out->roots)[1] == (*built.state->roots)[1]);
+  REQUIRE((*out->roots)[2] == (*built.state->roots)[2]);
+  REQUIRE((*out->roots)[0] != (*built.state->roots)[0]);
+
+  auto flat = flatten(out);
+  REQUIRE(flat.draws.size() == 2);
+  REQUIRE(flat.loaderLights.size() == 1);
+  bool foundSphere = false;
+  for(const auto& dc : flat.draws)
+  {
+    REQUIRE(dc.material);
+    if(dc.material->base_color_factor[1] == Approx(0.5f))
+    {
+      foundSphere = true;
+      // In the input: (1, 0, 0). The input doubles it and puts it 2 along Z;
+      // the group turns that 90 degrees about Y (its X is the world's -Z,
+      // its Z the world's X) and puts it at x = 10.
+      requireNear(dc.worldTransform.column(3).toVector3D(), {12.f, 0.f, -2.f});
+      // Twice as large.
+      REQUIRE(dc.worldTransform.column(0).toVector3D().length() == Approx(2.f));
+    }
+  }
+  REQUIRE(foundSphere);
+  // Its material is part of the scene, with the document's own.
+  REQUIRE(out->materials);
+  REQUIRE(out->materials->size() == 2);
+
+  // The same scene on the two inputs: its shapes once under each. Its light
+  // is one light for the renderers, which know a light by its identity: it
+  // is counted once (an Asset node gives its lights an identity of their
+  // own; an input does not, yet).
+  const InputContent both[2]
+      = {{.node = input, .scenes = {incoming}}, {.node = other, .scenes = {incoming}}};
+  flat = flatten(graft(built, both));
+  REQUIRE(flat.draws.size() == 3);
+  REQUIRE(flat.loaderLights.size() == 1);
+
+  // An input that is not in the document any more: left out.
+  const InputContent gone{.node = 9999, .scenes = {incoming}};
+  flat = flatten(graft(built, std::span<const InputContent>{&gone, 1}));
+  REQUIRE(flat.draws.size() == 1);
+
+  // A hidden input shows nothing of what it receives.
+  s.find(input)->visible = false;
+  const BuiltScene hidden = builder.buildWithInputs(s);
+  flat = flatten(graft(hidden, std::span<const InputContent>{&content, 1}));
+  REQUIRE(flat.draws.size() == 1);
+  REQUIRE(flat.loaderLights.empty());
+
+  // Moving the input moves what it holds, and the incoming scene is not
+  // touched: its nodes are the same objects in both.
+  s.find(input)->visible = true;
+  s.find(input)->position = {0.f, 0.f, 0.f};
+  s.find(input)->scale = {1.f, 1.f, 1.f};
+  s.find(group)->rotation = {0.f, 0.f, 0.f};
+  const BuiltScene moved = builder.buildWithInputs(s);
+  flat = flatten(graft(moved, std::span<const InputContent>{&content, 1}));
+  REQUIRE(flat.draws.size() == 2);
+  for(const auto& dc : flat.draws)
+    if(dc.material->base_color_factor[1] == Approx(0.5f))
+      requireNear(dc.worldTransform.column(3).toVector3D(), {11.f, 0.f, 0.f});
+  (void)cube;
+}
+
+TEST_CASE("Scene Editor inputs: the document's camera is the one that counts", "[scene_editor]")
+{
+  SceneData s = SceneData::defaultScene();
+  const int input = s.add(NodeKind::Input);
+  SceneBuilder builder;
+  const BuiltScene built = builder.buildWithInputs(s);
+  REQUIRE(built.state->active_camera_id.value != 0);
+
+  // What comes in has an active camera too.
+  SceneBuilder upstream;
+  const auto incoming = upstream.build(SceneData::defaultScene());
+  REQUIRE(incoming->active_camera_id.value != 0);
+  REQUIRE(incoming->active_camera_id != built.state->active_camera_id);
+
+  const InputContent content{.node = input, .scenes = {incoming}};
+  const auto out = graft(built, std::span<const InputContent>{&content, 1});
+  REQUIRE(out->active_camera_id == built.state->active_camera_id);
+
+  // Without one in the document, the input's is used.
+  for(auto& n : s.nodes)
+    n.activeCamera = false;
+  const BuiltScene noCamera = builder.buildWithInputs(s);
+  REQUIRE(noCamera.state->active_camera_id.value == 0);
+  const auto out2 = graft(noCamera, std::span<const InputContent>{&content, 1});
+  REQUIRE(out2->active_camera_id == incoming->active_camera_id);
+}

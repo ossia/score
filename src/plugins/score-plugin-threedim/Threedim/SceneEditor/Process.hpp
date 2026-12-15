@@ -42,8 +42,25 @@ public:
   void setScene(const SceneData& scene);
   void sceneChanged() W_SIGNAL(sceneChanged);
 
+  /**
+   * The inlet of an Input node; null when the node is not one.
+   *
+   * Each Input node of the scene has one inlet, whose id is made from the id
+   * of the node: a node that is renamed, moved in the tree or put under
+   * another parent keeps its inlet and its cables, and a node that comes
+   * back (undo) gets the inlet it had.
+   */
+  Process::Inlet* inputInlet(int32_t node) const noexcept;
+  static Id<Process::Port> inputInletId(int32_t node) noexcept
+  {
+    return Id<Process::Port>{10000 + node};
+  }
+
 private:
   void init();
+  //! Makes the inlets those of the Input nodes of the scene, in their order.
+  //! removeCables: the cables of the inlets that go away go with them.
+  void syncInlets(bool removeCables);
   QString prettyName() const noexcept override;
 
   SceneData m_scene;

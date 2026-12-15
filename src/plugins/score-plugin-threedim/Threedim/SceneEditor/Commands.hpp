@@ -2,6 +2,8 @@
 #include <score/command/Command.hpp>
 #include <score/model/path/Path.hpp>
 
+#include <Dataflow/Commands/CableHelpers.hpp>
+
 #include <Gfx/CommandFactory.hpp>
 
 #include <Threedim/SceneEditor/Process.hpp>
@@ -32,5 +34,8 @@ private:
 
   Path<SceneEditor::Model> m_path;
   SceneEditor::SceneData m_old, m_new;
+  //! The cables of the inlets of the Input nodes this edit removes: taken
+  //! away with them, put back when it is undone.
+  Dataflow::SerializedCables m_cables;
 };
 }
