@@ -3516,7 +3516,11 @@ if(TARGET score_plugin_vst3 AND TARGET base AND TARGET pluginterfaces AND UNIX A
     "${_sdk}/main/pluginfactory.cpp"
     "${_sdk}/common/commoniids.cpp"
     "${_sdk}/common/pluginview.cpp")
-  target_link_options(score_test_vst3_edited_gain PRIVATE "-Wl,--no-undefined")
+  # A sanitized module calls into the runtime the host executable carries
+  # (__asan_report_*, ...): those stay undefined until it is loaded.
+  if(NOT SCORE_HAS_SANITIZERS)
+    target_link_options(score_test_vst3_edited_gain PRIVATE "-Wl,--no-undefined")
+  endif()
   target_include_directories(score_test_vst3_edited_gain PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vst3")
   target_link_libraries(score_test_vst3_edited_gain PRIVATE base pluginterfaces)
@@ -3559,7 +3563,11 @@ if(TARGET score_plugin_vst3 AND TARGET base AND TARGET pluginterfaces AND UNIX A
     "${_sdk}/main/pluginfactory.cpp"
     "${_sdk}/common/commoniids.cpp"
     "${_sdk}/common/pluginview.cpp")
-  target_link_options(score_test_vst3_resizable_view PRIVATE "-Wl,--no-undefined")
+  # A sanitized module calls into the runtime the host executable carries
+  # (__asan_report_*, ...): those stay undefined until it is loaded.
+  if(NOT SCORE_HAS_SANITIZERS)
+    target_link_options(score_test_vst3_resizable_view PRIVATE "-Wl,--no-undefined")
+  endif()
   target_include_directories(score_test_vst3_resizable_view PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vst3")
   target_link_libraries(score_test_vst3_resizable_view PRIVATE

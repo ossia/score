@@ -416,6 +416,33 @@ if("${CMAKE_CXX_FLAGS}" MATCHES ".*sanitize.*")
   set(SCORE_HAS_SANITIZERS 1)
 endif()
 
+# A version script that names its node (SCORE_1.0 in the AppImage one) versions
+# every symbol the executable exports, the sanitizers' malloc / free / new /
+# delete interceptors included. Shared libraries ask for malloc@GLIBC_2.2.5,
+# which a SCORE_1.0 definition does not satisfy: they keep using glibc's
+# allocator, and every free across that boundary (an xcb reply, a driver's
+# buffer) is reported as a bad-free before score's main window even opens.
+# Sanitizer builds link against a copy whose node is anonymous: the exports are
+# unversioned, so the interceptors interpose again, and what the script hides
+# stays hidden.
+if(SCORE_HAS_SANITIZERS)
+  foreach(_kind EXE SHARED MODULE)
+    set(_flags "${CMAKE_${_kind}_LINKER_FLAGS}")
+    if(_flags MATCHES "--version-script,([^ ;]+)")
+      set(_script "${CMAKE_MATCH_1}")
+      set(_unversioned "${CMAKE_BINARY_DIR}/sanitizers.version")
+      if(EXISTS "${_script}")
+        file(READ "${_script}" _contents)
+        string(REGEX REPLACE "^[A-Za-z0-9_.]+ *{" "{" _contents "${_contents}")
+        file(WRITE "${_unversioned}" "${_contents}")
+        string(REPLACE "--version-script,${_script}" "--version-script,${_unversioned}"
+               _flags "${_flags}")
+        set(CMAKE_${_kind}_LINKER_FLAGS "${_flags}")
+      endif()
+    endif()
+  endforeach()
+endif()
+
 # Commit and version information
 if(EXISTS "${CMAKE_SOURCE_DIR}/.git")
   include(GetGitRevisionDescription)
