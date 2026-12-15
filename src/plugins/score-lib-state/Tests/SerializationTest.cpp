@@ -3,9 +3,18 @@
 #define CATCH_CONFIG_MAIN
 #include "Utils.hpp"
 
+#include <State/ValueConversion.hpp>
+
 #include <catch2/catch_all.hpp>
 
 using namespace score;
+TEST_CASE("State vector text accepts signed decimals and zeroes invalid components")
+{
+  const ossia::value text{std::string{"[+1.25, -2e-1, 3oops, +-1]"}};
+  const ossia::vec4f expected{1.25f, -.2f, 0.f, 0.f};
+  CHECK(State::convert::value<ossia::vec4f>(text) == expected);
+}
+
 TEST_CASE("serializationTest", "serializationTest")
 {
   State::Message m;

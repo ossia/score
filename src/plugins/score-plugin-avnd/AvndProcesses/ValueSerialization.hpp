@@ -1,5 +1,6 @@
 #pragma once
 #include <ossia/detail/json.hpp>
+#include <ossia/detail/parse_strict.hpp>
 #include <ossia/network/value/format_value.hpp>
 #include <ossia/network/value/value.hpp>
 
@@ -34,24 +35,6 @@
 #include <utility>
 #include <vector>
 
-// std::from_chars' floating-point overloads cannot be called on every platform
-// score builds for: libc++ deletes them where its runtime has no support, and
-// Apple's availability annotations gate them behind macOS 26 while our
-// deployment target is 12. The integer overloads are available everywhere.
-// Definable from the build to exercise the fallback on a platform that does not
-// need it.
-#if !defined(SCORE_HAS_STD_FLOAT_FROM_CHARS)
-#if defined(__cpp_lib_to_chars) && !defined(_LIBCPP_VERSION)
-#define SCORE_HAS_STD_FLOAT_FROM_CHARS 1
-#else
-#define SCORE_HAS_STD_FLOAT_FROM_CHARS 0
-#endif
-#endif
-
-#if !SCORE_HAS_STD_FLOAT_FROM_CHARS
-#include <boost/lexical_cast/try_lexical_convert.hpp>
-#endif
-
 namespace avnd_tools::value_serialization
 {
 // Deliberately ordinary JSON/CBOR, not OSCQuery's typetag-dependent wire format.
@@ -72,29 +55,14 @@ struct codec_error : std::runtime_error
   using std::runtime_error::runtime_error;
 };
 
-// Parses exactly what std::from_chars accepts, so the two implementations below
-// cannot disagree about which tokens are valid. Boost differs in two ways that
-// are corrected here: it takes a leading '+', and it returns zero for a token
-// that underflows instead of reporting it, where from_chars fails outright.
 inline bool parse_float64(std::string_view text, double& out) noexcept
 {
-#if SCORE_HAS_STD_FLOAT_FROM_CHARS
-  const auto* const last = text.data() + text.size();
-  const auto parsed = std::from_chars(text.data(), last, out);
-  return parsed.ec == std::errc{} && parsed.ptr == last;
-#else
-  if(text.starts_with('+'))
-    return false;
-  if(!boost::conversion::try_lexical_convert(text, out))
-    return false;
-  if(out == 0.)
+  if(auto value = ossia::parse_strict<double>(text))
   {
-    const auto mantissa = text.substr(0, text.find_first_of("eE"));
-    if(mantissa.find_first_of("123456789") != std::string_view::npos)
-      return false;
+    out = *value;
+    return true;
   }
-  return true;
-#endif
+  return false;
 }
 
 struct limits
