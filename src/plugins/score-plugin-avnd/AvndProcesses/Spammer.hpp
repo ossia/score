@@ -152,9 +152,12 @@ struct Spammer : PatternObject
   static_assert(std::atomic<std::chrono::nanoseconds>::is_always_lock_free);
   std::atomic<std::chrono::nanoseconds> m_delay{std::chrono::nanoseconds{100000}};
   std::atomic<float> m_smooth{};
-  std::jthread m_thread;
   ossia::triple_buffer<ossia::value> m_buffer{ossia::value{}};
 
   ossia::value m_prev;
+
+  // Last, so that it is destroyed first: ~jthread stops and joins the thread,
+  // which reads m_buffer, m_delay, m_smooth and this object's roots until then.
+  std::jthread m_thread;
 };
 }
