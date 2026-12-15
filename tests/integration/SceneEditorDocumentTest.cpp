@@ -20,7 +20,12 @@
 #include <Process/ProcessList.hpp>
 #include <Process/ProjectConsolidation.hpp>
 
+#include <Process/Dataflow/Cable.hpp>
+#include <Process/Dataflow/Port.hpp>
+
 #include <Effect/EffectLayer.hpp>
+
+#include <Dataflow/Commands/EditConnection.hpp>
 
 #include <score/tools/FilePath.hpp>
 
@@ -797,5 +802,143 @@ TEST_CASE(
       CHECK(QFile::exists(score::locateFilePath(path, there)));
     }
     REQUIRE(QDir{}.rename(moved, project));
+  });
+}
+
+namespace
+{
+//! The inlet of a process that has this name.
+Process::Inlet* inletNamed(Process::ProcessModel& proc, const QString& name)
+{
+  for(auto* p : proc.inlets())
+    if(p->name() == name)
+      return p;
+  return nullptr;
+}
+
+//! The Scene Editors of a document, in the order of its root interval.
+std::vector<Process::ProcessModel*> sceneEditors(score::Document& doc)
+{
+  std::vector<Process::ProcessModel*> res;
+  const auto key = UuidKey<Process::ProcessModel>::fromString(scene_editor_uuid);
+  for(auto& p : base_interval(doc).processes)
+    if(p.concreteKey() == key)
+      res.push_back(&p);
+  return res;
+}
+}
+
+TEST_CASE(
+    "Scene Editor: an Input node has an inlet, which stays with it",
+    "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    // Two editors: the first one is what the second receives.
+    auto* source = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(source);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(proc);
+    REQUIRE(source->outlets().size() == 1);
+    // No input, no inlet.
+    REQUIRE(proc->inlets().empty());
+
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    auto* view = viewOf(*editor);
+    REQUIRE(view);
+    auto& stack = doc->commandStack();
+
+    // An Input node: one inlet, named as the node, and one undo step.
+    const int before = stack.size();
+    REQUIRE(addNode(*editor, "Input"));
+    CHECK(stack.size() == before + 1);
+    REQUIRE(proc->inlets().size() == 1);
+    Process::Inlet* first = proc->inlets()[0];
+    CHECK(first->name() == "Input");
+    const auto firstId = first->id();
+    CHECK(first->type() == Process::PortType::Geometry);
+    // Where it is added: nothing that comes in is moved before the node is.
+    CHECK(vec3(nodeNamed(*doc, "Input")["Position"]).length() == 0.f);
+
+    // Something connected to it.
+    Dataflow::onCreateCable(doc->context(), *source->outlets()[0], *first);
+    REQUIRE(first->cables().size() == 1);
+    REQUIRE(source->outlets()[0]->cables().size() == 1);
+
+    // Moved, renamed, put under a group: the same inlet, with its cable.
+    REQUIRE(selectNode(*editor, "Input"));
+    const auto position = numberBoxes(*editor, "Position");
+    REQUIRE(position.size() == 3);
+    position[1]->setValue(2.5);
+    QMetaObject::invokeMethod(position[1], "editingFinished");
+    CHECK(nodeNamed(*doc, "Input")["Position"].toArray()[1].toDouble() == 2.5);
+    auto* name = field<QLineEdit>(*editor, "Name");
+    REQUIRE(name);
+    name->setText("Depth camera");
+    QMetaObject::invokeMethod(name, "editingFinished");
+    REQUIRE(proc->inlets().size() == 1);
+    CHECK(proc->inlets()[0] == first);
+    CHECK(first->name() == "Depth camera");
+    CHECK(first->cables().size() == 1);
+
+    // A second one, after the first.
+    REQUIRE(addNode(*editor, "Input"));
+    REQUIRE(proc->inlets().size() == 2);
+    CHECK(proc->inlets()[0] == first);
+    Process::Inlet* second = proc->inlets()[1];
+    CHECK(second->name() == "Input");
+    CHECK(second->id() != firstId);
+    const auto secondId = second->id();
+
+    // The first one deleted: its inlet and its cable go, the other stays.
+    REQUIRE(selectNode(*editor, "Depth camera"));
+    {
+      QKeyEvent del{QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier};
+      QCoreApplication::sendEvent(view, &del);
+    }
+    REQUIRE(nodeNamed(*doc, "Depth camera").isEmpty());
+    REQUIRE(proc->inlets().size() == 1);
+    CHECK(proc->inlets()[0] == second);
+    CHECK(source->outlets()[0]->cables().empty());
+
+    // Undone: the inlet is back under its id, before the other, with its
+    // cable.
+    stack.undo();
+    REQUIRE(proc->inlets().size() == 2);
+    CHECK(proc->inlets()[0]->id() == firstId);
+    CHECK(proc->inlets()[0]->name() == "Depth camera");
+    CHECK(proc->inlets()[1] == second);
+    CHECK(proc->inlets()[0]->cables().size() == 1);
+    CHECK(source->outlets()[0]->cables().size() == 1);
+    // And redone, and undone again.
+    stack.redo();
+    REQUIRE(proc->inlets().size() == 1);
+    CHECK(source->outlets()[0]->cables().empty());
+    stack.undo();
+    REQUIRE(proc->inlets().size() == 2);
+    CHECK(source->outlets()[0]->cables().size() == 1);
+
+    // Saved and loaded, in both formats: the inlets, their cable, and where
+    // the node was put.
+    for(const bool json : {true, false})
+    {
+      INFO((json ? "json" : "binary"));
+      auto* again = json ? reload_via_json(ctx, *doc) : reload_via_bytes(ctx, *doc);
+      REQUIRE(again);
+      const auto editors = sceneEditors(*again);
+      REQUIRE(editors.size() == 2);
+      auto* loaded = editors[1];
+      REQUIRE(loaded->inlets().size() == 2);
+      CHECK(loaded->inlets()[0]->id() == firstId);
+      CHECK(loaded->inlets()[0]->name() == "Depth camera");
+      CHECK(loaded->inlets()[1]->id() == secondId);
+      CHECK(loaded->inlets()[0]->cables().size() == 1);
+      CHECK(loaded->inlets()[1]->cables().empty());
+      CHECK(editors[0]->outlets()[0]->cables().size() == 1);
+      CHECK(nodeNamed(*again, "Depth camera")["Position"].toArray()[1].toDouble() == 2.5);
+      ctx.docManager.forceCloseDocument(ctx, *again);
+    }
   });
 }

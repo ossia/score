@@ -289,6 +289,13 @@ QIcon kindIcon(NodeKind kind)
       p.drawLine(16, 16, 5, 10);
       p.drawLine(16, 16, 27, 10);
       break;
+    case NodeKind::Input:
+      p.setPen(QPen{QColor(140, 215, 160), 2.4});
+      p.drawEllipse(13, 8, 16, 16);
+      p.drawLine(2, 16, 19, 16);
+      p.drawLine(19, 16, 14, 11);
+      p.drawLine(19, 16, 14, 21);
+      break;
     case NodeKind::Empty:
       p.setPen(QPen{QColor(160, 160, 165), 2.4});
       p.drawLine(16, 5, 16, 27);
@@ -377,6 +384,12 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
     if(!files.isEmpty())
       addAssets(files, m_view->placementPoint(m_view->rect().center()));
   });
+  // What the process receives while the score plays: the node gets an inlet.
+  menu->addAction(tr("Input"), this, [this] { addNode(NodeKind::Input); })
+      ->setToolTip(tr(
+          "A place for a scene or a geometry made by another process: the node gets an "
+          "inlet, and what is connected to it is shown there while the score plays"));
+  menu->setToolTipsVisible(true);
   add->setMenu(menu);
   m_addButton = add;
   bar->addWidget(add);
@@ -794,6 +807,10 @@ void Editor::addNode(NodeKind kind)
     // A new camera sees what the editing view sees, in a group too.
     placeAtView(s, *n, m_view->camera());
     n->fov = m_view->camera().fov;
+  }
+  else if(kind == NodeKind::Input)
+  {
+    // Where it is: what comes in is not moved until the node is.
   }
   else if(n->parent == -1)
   {

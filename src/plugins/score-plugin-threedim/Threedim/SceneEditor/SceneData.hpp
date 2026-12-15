@@ -31,7 +31,10 @@ enum class NodeKind : int32_t
   Light,
   Camera,
   //! A file loaded by the Asset Loader's parsers (obj, gltf, glb, fbx, ply, stl, ...).
-  Asset
+  Asset,
+  //! What an inlet of the process receives while the score plays: a scene or
+  //! a geometry made elsewhere (a depth camera, a generator), placed here.
+  Input
 };
 
 //! The modes of the Light process, in its order.
@@ -156,6 +159,8 @@ struct SceneData
   //! Moves a node under another parent (-1: the root), keeping it where it is
   //! in the world. Refused (false) when the parent is the node or under it.
   bool reparent(int32_t id, int32_t newParent);
+  //! Ids of the Input nodes, in list order: one inlet of the process each.
+  std::vector<int32_t> inputs() const;
   //! Makes this camera the active one and the others not.
   void setActiveCamera(int32_t id);
 

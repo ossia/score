@@ -69,6 +69,7 @@ QString kindName(NodeKind k)
     case NodeKind::Light: return QStringLiteral("Light");
     case NodeKind::Camera: return QStringLiteral("Camera");
     case NodeKind::Asset: return QStringLiteral("Asset");
+    case NodeKind::Input: return QStringLiteral("Input");
   }
   return QStringLiteral("Node");
 }
@@ -98,6 +99,15 @@ int32_t SceneData::add(NodeKind kind, int32_t parent)
   }
   nodes.push_back(n);
   return n.id;
+}
+
+std::vector<int32_t> SceneData::inputs() const
+{
+  std::vector<int32_t> res;
+  for(auto& n : nodes)
+    if(n.kind == NodeKind::Input)
+      res.push_back(n.id);
+  return res;
 }
 
 void SceneData::remove(int32_t id)
