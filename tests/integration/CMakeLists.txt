@@ -1904,7 +1904,8 @@ if(TARGET score_plugin_threedim)
   score_add_test(test_integration_scene_editor
     SOURCES SceneEditorDocumentTest.cpp
     GUI
-    PLUGINS score_plugin_scenario score_lib_process)
+    PLUGINS score_plugin_scenario score_lib_process score_plugin_engine
+            score_plugin_audio score_plugin_dataflow score_plugin_deviceexplorer)
   # Loaded by the application the test starts, not linked.
   add_dependencies(test_integration_scene_editor score_plugin_threedim)
 endif()
