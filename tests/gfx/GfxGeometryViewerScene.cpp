@@ -298,3 +298,134 @@ TEST_CASE(
   // Solid is the cube as it is with no picture at all.
   CHECK(differing(solid.img, bare.img) == 0);
 }
+
+namespace
+{
+//! A Scene Editor node with one Input node, moved by `x`, and a cube made by
+//! another process on its inlet (or nothing): what the viewer shows of it,
+//! from a camera that does not move.
+Shot inputShot(score::gfx::GraphicsApi api, bool connected, float x)
+{
+  // The document's scene: an Input node at the root, and nothing else.
+  auto node = std::make_shared<ossia::scene_node>();
+  node->name = "Input";
+  ossia::scene_transform xf;
+  xf.translation[0] = x;
+  node->children = std::make_shared<std::vector<ossia::scene_payload>>(
+      std::vector<ossia::scene_payload>{xf});
+  auto state = std::make_shared<ossia::scene_state>();
+  state->roots = std::make_shared<std::vector<ossia::scene_node_ptr>>(
+      std::vector<ossia::scene_node_ptr>{node});
+  state->version = 1;
+  state->dirty_index = 1;
+  const int32_t key = 7;
+  Gfx::SceneEditor::BuiltScene built{
+      .state = state, .inputs = {Gfx::SceneEditor::InputSlot{.node = key, .path = {0}}}};
+
+  Shot s;
+  run_in_gui_app([&](const score::GUIApplicationContext& app) {
+    auto* doc = new_document(app);
+    if(!doc)
+    {
+      s.error = "no document";
+      return;
+    }
+    HalpProcesses procs;
+    GfxPipeline p;
+    const int cube = p.addNode(procs.make<Threedim::Cube>(doc->context()));
+    auto mailbox = std::make_shared<Gfx::SceneEditor::SceneMailbox>();
+    mailbox->set(built);
+    auto ed = std::make_unique<Gfx::SceneEditor::Node>(mailbox, std::vector<int32_t>{key});
+    auto* edNode = ed.get();
+    auto gv = std::make_unique<Gfx::GeometryViewer::GeometryViewerNode>();
+    gv->processControl(11, false);
+    gv->processControl(12, false);
+    gv->setHostView({});
+    auto* gvNode = gv.get();
+    const int editor = p.addNode(std::move(ed));
+    const int viewer = p.addNode(std::move(gv));
+    if(cube < 0 || editor < 0 || viewer < 0)
+    {
+      s.error = "node build failed: " + p.error();
+      return;
+    }
+    if(connected)
+      p.wire(p.nodeSceneOut(cube, 0), edNode->input[0]);
+    p.wire(edNode->output[0], gvNode->input[1]);
+    const int sink = p.addSink({96, 96});
+    p.wire(p.nodeImageOut(viewer, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      s.skipped = p.skipped();
+      s.error = s.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    s.img = p.readback(sink);
+    if(!s.img.valid())
+      s.error = "empty readback";
+  });
+  return s;
+}
+
+//! How many pixels of a picture are not those of another, and the mean of
+//! their columns.
+std::pair<int, double> differingColumns(const ReadbackImage& a, const ReadbackImage& b)
+{
+  int n = 0;
+  double sum = 0.;
+  if(a.width != b.width || a.height != b.height)
+    return {0, 0.};
+  for(int y = 0; y < a.height; y++)
+    for(int x = 0; x < a.width; x++)
+    {
+      const auto p = a.at(x, y), q = b.at(x, y);
+      for(int c = 0; c < 3; c++)
+        if(std::abs(int(p[c]) - int(q[c])) > 8)
+        {
+          n++;
+          sum += x;
+          break;
+        }
+    }
+  return {n, n ? sum / n : 0.};
+}
+}
+
+TEST_CASE(
+    "Scene Editor input: what its inlet receives is drawn where the Input node is",
+    "[gfx][threedim][viewer][scene_editor]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+
+  const Shot empty = inputShot(api, false, 0.f);
+  if(empty.skipped)
+    SKIP("backend unavailable");
+  const Shot centre = inputShot(api, true, 0.f);
+  const Shot right = inputShot(api, true, 1.5f);
+  const Shot left = inputShot(api, true, -1.5f);
+  INFO("errors: " << empty.error << " / " << centre.error << " / " << right.error << " / "
+                  << left.error);
+  REQUIRE(empty.error.empty());
+  REQUIRE(centre.error.empty());
+  REQUIRE(right.error.empty());
+  REQUIRE(left.error.empty());
+
+  // Nothing connected: the background.
+  CHECK(brightest(empty.img) < 100);
+
+  // The cube of the other process, in the middle; then where the node is.
+  const auto [nc, xc] = differingColumns(centre.img, empty.img);
+  const auto [nr, xr] = differingColumns(right.img, empty.img);
+  const auto [nl, xl] = differingColumns(left.img, empty.img);
+  CAPTURE(nc, xc, nr, xr, nl, xl);
+  REQUIRE(nc > 100);
+  REQUIRE(nr > 100);
+  REQUIRE(nl > 100);
+  // The faces that are lit are what stands out of the background, and which
+  // ones are depends on the side the cube is seen from: the columns say
+  // which side of the picture it is on, not exactly where.
+  CHECK(xr > xc + 10.);
+  CHECK(xl < xc - 10.);
+}
