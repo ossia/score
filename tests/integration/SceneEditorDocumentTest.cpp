@@ -25,7 +25,11 @@
 
 #include <Effect/EffectLayer.hpp>
 
+#include <Audio/AudioApplicationPlugin.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
+#include <Engine/ApplicationPlugin.hpp>
+#include <Execution/DocumentPlugin.hpp>
+#include <Execution/ExecutionController.hpp>
 
 #include <score/tools/FilePath.hpp>
 
@@ -940,5 +944,101 @@ TEST_CASE(
       CHECK(nodeNamed(*again, "Depth camera")["Position"].toArray()[1].toDouble() == 2.5);
       ctx.docManager.forceCloseDocument(ctx, *again);
     }
+  });
+}
+
+TEST_CASE(
+    "Scene Editor: Input nodes added and removed while the score plays",
+    "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* source = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(source);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(proc);
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    auto* view = viewOf(*editor);
+    REQUIRE(view);
+    auto& stack = doc->commandStack();
+
+    REQUIRE(ctx.guiApplicationPlugin<Audio::ApplicationPlugin>().audio);
+    auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    auto& plugin = doc->context().plugin<Execution::DocumentPlugin>();
+    exec.request_play_global(true);
+    waitFor([] { return false; }, 300);
+    REQUIRE(plugin.isPlaying());
+    //! The document goes on playing: its time moves.
+    const auto playsOn = [&] {
+      const auto t0 = exec.execution_time();
+      waitFor([] { return false; }, 250);
+      CHECK(plugin.isPlaying());
+      CHECK(exec.execution_time() > t0);
+    };
+
+    // An input appears, and is connected.
+    REQUIRE(addNode(*editor, "Input"));
+    REQUIRE(proc->inlets().size() == 1);
+    playsOn();
+    Dataflow::onCreateCable(doc->context(), *source->outlets()[0], *proc->inlets()[0]);
+    REQUIRE(proc->inlets()[0]->cables().size() == 1);
+    playsOn();
+
+    // A second one, connected too; then the first one goes, with its cable,
+    // and the second keeps its own.
+    REQUIRE(addNode(*editor, "Input"));
+    REQUIRE(proc->inlets().size() == 2);
+    playsOn();
+    Dataflow::onCreateCable(doc->context(), *source->outlets()[0], *proc->inlets()[1]);
+    REQUIRE(proc->inlets()[1]->cables().size() == 1);
+    playsOn();
+    REQUIRE(selectNode(*editor, "Input"));
+    {
+      QKeyEvent del{QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier};
+      QCoreApplication::sendEvent(view, &del);
+    }
+    REQUIRE(proc->inlets().size() == 1);
+    CHECK(proc->inlets()[0]->name() == "Input 2");
+    CHECK(proc->inlets()[0]->cables().size() == 1);
+    CHECK(source->outlets()[0]->cables().size() == 1);
+    playsOn();
+
+    // Undone and redone while it plays.
+    stack.undo();
+    REQUIRE(proc->inlets().size() == 2);
+    CHECK(source->outlets()[0]->cables().size() == 2);
+    playsOn();
+    stack.redo();
+    REQUIRE(proc->inlets().size() == 1);
+    playsOn();
+    stack.undo();
+    REQUIRE(proc->inlets().size() == 2);
+    playsOn();
+
+    // The node moved while it plays: an edit of the scene only.
+    REQUIRE(selectNode(*editor, "Input 2"));
+    const auto position = numberBoxes(*editor, "Position");
+    REQUIRE(position.size() == 3);
+    position[0]->setValue(1.5);
+    QMetaObject::invokeMethod(position[0], "editingFinished");
+    CHECK(proc->inlets().size() == 2);
+    playsOn();
+
+    exec.request_stop();
+    waitFor([] { return false; }, 300);
+    CHECK(!plugin.isPlaying());
+
+    // Stopped and started again: the inlets and cables are those of the
+    // document.
+    exec.request_play_global(true);
+    waitFor([] { return false; }, 300);
+    REQUIRE(plugin.isPlaying());
+    playsOn();
+    CHECK(proc->inlets().size() == 2);
+    CHECK(source->outlets()[0]->cables().size() == 2);
+    exec.request_stop();
+    waitFor([] { return false; }, 300);
   });
 }
