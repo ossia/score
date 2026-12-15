@@ -12,6 +12,8 @@
 
 #include <core/document/Document.hpp>
 
+#include <Dataflow/Commands/CableHelpers.hpp>
+
 #include <Threedim/AssetLoader.hpp>
 #include <Threedim/SceneEditor/AssetCache.hpp>
 #include <Threedim/SceneEditor/Commands.hpp>
@@ -69,6 +71,59 @@ void Model::init()
         AssetCache::instance().get(score::locateFilePath(n.assetPath, doc->context()));
   if(m_outlets.empty())
     m_outlets.push_back(new GeometryOutlet{"Scene", Id<Process::Port>(0), this});
+  // A saved score has its inlets already; this only repairs one whose inlets
+  // and scene do not go together.
+  syncInlets(false);
+}
+
+Process::Inlet* Model::inputInlet(int32_t node) const noexcept
+{
+  const auto id = inputInletId(node);
+  for(auto* p : m_inlets)
+    if(p->id() == id)
+      return p;
+  return nullptr;
+}
+
+void Model::syncInlets(bool removeCables)
+{
+  Process::Inlets next;
+  for(int32_t node : m_scene.inputs())
+  {
+    const QString name = m_scene.find(node)->name;
+    auto* inlet = inputInlet(node);
+    if(!inlet)
+      inlet = new GeometryInlet{name, inputInletId(node), this};
+    else if(inlet->name() != name)
+      inlet->setName(name);
+    next.push_back(inlet);
+  }
+
+  if(std::equal(next.begin(), next.end(), m_inlets.begin(), m_inlets.end()))
+    return;
+
+  QObjectList gone;
+  for(auto* p : m_inlets)
+    if(std::find(next.begin(), next.end(), p) == next.end())
+      gone.push_back(p);
+  m_inlets = std::move(next);
+
+  // A cable whose end no longer exists is a dangling path in the document.
+  // The command that removes an Input node has saved and removed them
+  // already (and puts them back when undone), so this finds none then.
+  if(removeCables && !gone.empty())
+  {
+    score::Document* doc{};
+    for(QObject* o = this->parent(); o && !doc; o = o->parent())
+      doc = qobject_cast<score::Document*>(o);
+    if(doc)
+      if(auto cables = Dataflow::saveCables(gone, doc->context()); !cables.empty())
+        Dataflow::removeCables(cables, doc->context());
+  }
+
+  inletsChanged();
+  for(auto* p : gone)
+    delete p;
 }
 
 QString Model::prettyName() const noexcept
@@ -106,6 +161,7 @@ void Model::setScene(const SceneData& scene)
   if(scene == m_scene)
     return;
   m_scene = scene;
+  syncInlets(true);
   sceneChanged();
 }
 }
@@ -259,7 +315,7 @@ Gfx::SceneEditor::SceneData sceneFromJson(const QJsonObject& root)
     n.id = o["Id"].toInt();
     n.parent = o["Parent"].toInt(-1);
     n.name = o["Name"].toString();
-    n.kind = (NodeKind)std::clamp(o["Kind"].toInt(), 0, (int)NodeKind::Asset);
+    n.kind = (NodeKind)std::clamp(o["Kind"].toInt(), 0, (int)NodeKind::Input);
     n.visible = o["Visible"].toBool(true);
     n.position = vec3(o["Position"], n.position);
     n.rotation = vec3(o["Rotation"], n.rotation);

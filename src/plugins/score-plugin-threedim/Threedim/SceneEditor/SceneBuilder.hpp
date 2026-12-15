@@ -1,5 +1,6 @@
 #pragma once
 #include <Threedim/SceneEditor/SceneData.hpp>
+#include <Threedim/SceneEditor/SceneGraft.hpp>
 
 #include <ossia/dataflow/geometry_port.hpp>
 
@@ -29,6 +30,15 @@ class SceneBuilder
 public:
   SceneBuilder();
   std::shared_ptr<const ossia::scene_state> build(const SceneData& scene);
+  //! Where the Input nodes are in the scene build() returned last: what
+  //! graft() needs to put under them what their inlets receive.
+  const std::vector<InputSlot>& inputs() const noexcept { return m_inputs; }
+  //! The scene and the places of its inputs, together.
+  BuiltScene buildWithInputs(const SceneData& scene)
+  {
+    auto state = build(scene);
+    return BuiltScene{.state = std::move(state), .inputs = m_inputs};
+  }
 
   //! The file of an Asset node, from the path the node stores: whoever has
   //! the document resolves the paths relative to it. Unset: the path as it is.
@@ -77,11 +87,14 @@ private:
     std::vector<ossia::skeleton_component_ptr> skeletons;
     ossia::scene_node_id activeCamera{};
   };
-  ossia::scene_node_ptr
-  buildNode(const SceneData& scene, const SceneNode& node, Collected& collected);
+  //! path: where the node is, from the roots (see InputSlot).
+  ossia::scene_node_ptr buildNode(
+      const SceneData& scene, const SceneNode& node, Collected& collected,
+      std::vector<uint32_t>& path);
 
   std::map<NodeKind, ShapeBuffers> m_shapes;
   std::map<int32_t, NodeCache> m_nodes;
+  std::vector<InputSlot> m_inputs;
   //! Distinguishes the node ids of two editors in one document.
   uint64_t m_seed{};
   int64_t m_version{};

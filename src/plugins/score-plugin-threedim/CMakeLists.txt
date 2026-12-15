@@ -314,6 +314,7 @@ Threedim/GeometryViewer/SceneSummary.cpp
   Threedim/SceneEditor/AssetCache.hpp
   Threedim/SceneEditor/AssetCache.cpp
   Threedim/SceneEditor/SceneBuilder.hpp
+  Threedim/SceneEditor/SceneGraft.hpp
   Threedim/SceneEditor/SceneBuilder.cpp
   Threedim/SceneEditor/Process.hpp
   Threedim/SceneEditor/Process.cpp

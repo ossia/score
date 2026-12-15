@@ -222,6 +222,8 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
     col = n.activeCamera ? QColor(120, 200, 255) : QColor(110, 140, 175);
   else if(n.kind == NodeKind::Asset)
     col = QColor(200, 190, 230);
+  else if(n.kind == NodeKind::Input)
+    col = QColor(140, 215, 160);
   else
     col = QColor(170, 170, 170);
   if(isSelected)
@@ -399,6 +401,8 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
       break;
     }
     case NodeKind::Asset:
+    // What an input holds is not known here: its place only, as an icon.
+    case NodeKind::Input:
       break;
     case NodeKind::Camera:
     {
@@ -433,7 +437,8 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
   {
     // Lights, cameras and groups have no shape in the picture: an icon, of
     // the same size wherever it is, that can be clicked.
-    if(n.kind == NodeKind::Light || n.kind == NodeKind::Camera || n.kind == NodeKind::Empty)
+    if(n.kind == NodeKind::Light || n.kind == NodeKind::Camera || n.kind == NodeKind::Empty
+       || n.kind == NodeKind::Input)
       drawIcon(p, n, world, col);
     // The selection: the corners of its box.
     if(isSelected && n.isPrimitive())
@@ -627,6 +632,23 @@ void ViewportPainter::drawIcon(
       p.setPen(Qt::NoPen);
       p.drawEllipse(body.center(), 2. * s, 2. * s);
       p.setBrush(Qt::NoBrush);
+    }
+    pick(9. * s);
+  }
+  else if(n.kind == NodeKind::Input)
+  {
+    // A socket: a ring, and an arrow coming into it.
+    p.setPen(QPen{dark, 3.4});
+    p.drawEllipse(c, 6.5 * s, 6.5 * s);
+    p.setPen(QPen{col, 1.8});
+    p.drawEllipse(c, 6.5 * s, 6.5 * s);
+    const QPointF tail = c - QPointF{15. * s, 0.}, tip = c - QPointF{2. * s, 0.};
+    for(const auto& pen : {QPen{dark, 3.4}, QPen{col, 1.8}})
+    {
+      p.setPen(pen);
+      p.drawLine(tail, tip);
+      p.drawLine(tip, tip + QPointF{-4. * s, -3.5 * s});
+      p.drawLine(tip, tip + QPointF{-4. * s, 3.5 * s});
     }
     pick(9. * s);
   }

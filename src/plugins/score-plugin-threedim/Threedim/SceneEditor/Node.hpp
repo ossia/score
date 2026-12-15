@@ -1,10 +1,13 @@
 #pragma once
 #include <Gfx/Graph/Node.hpp>
 
+#include <Threedim/SceneEditor/SceneGraft.hpp>
+
 #include <ossia/dataflow/geometry_port.hpp>
 
 #include <memory>
 #include <mutex>
+#include <vector>
 
 namespace Gfx::SceneEditor
 {
@@ -15,31 +18,44 @@ namespace Gfx::SceneEditor
  */
 struct SceneMailbox
 {
+  //! A scene without Input nodes.
   void set(std::shared_ptr<const ossia::scene_state> s)
   {
-    std::lock_guard l{m_mutex};
-    m_state = std::move(s);
+    set(BuiltScene{.state = std::move(s), .inputs = {}});
   }
-  std::shared_ptr<const ossia::scene_state> get() const
+  void set(BuiltScene s)
+  {
+    auto p = std::make_shared<const BuiltScene>(std::move(s));
+    std::lock_guard l{m_mutex};
+    m_built = std::move(p);
+  }
+  //! Null until a scene was set.
+  std::shared_ptr<const BuiltScene> get() const
   {
     std::lock_guard l{m_mutex};
-    return m_state;
+    return m_built;
   }
 
 private:
   mutable std::mutex m_mutex;
-  std::shared_ptr<const ossia::scene_state> m_state;
+  std::shared_ptr<const BuiltScene> m_built;
 };
 
-//! The node of the render graph: no input, one scene output.
+/**
+ * The node of the render graph: one scene input per Input node of the
+ * document, one scene output. What an input receives (scenes, or geometries,
+ * which arrive as scenes of one mesh) goes out under its Input node.
+ */
 class Node final : public score::gfx::ProcessNode
 {
 public:
-  explicit Node(std::shared_ptr<SceneMailbox> mailbox);
+  //! inputKeys: the ids of the Input nodes, in the order of the inlets.
+  explicit Node(std::shared_ptr<SceneMailbox> mailbox, std::vector<int32_t> inputKeys = {});
   ~Node() override;
 
   score::gfx::NodeRenderer* createRenderer(score::gfx::RenderList&) const noexcept override;
 
   std::shared_ptr<SceneMailbox> mailbox;
+  const std::vector<int32_t> inputKeys;
 };
 }

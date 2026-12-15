@@ -6,6 +6,7 @@
 #include <Threedim/SceneEditor/SceneBuilder.hpp>
 
 #include <memory>
+#include <vector>
 
 namespace Gfx::SceneEditor
 {
@@ -22,6 +23,14 @@ public:
 
 private:
   void publish(const Model& element);
+  //! The Input nodes of the scene changed while the score plays: the node
+  //! gets the inlets of the new ones, those that stay keep their cables.
+  void on_inletsChanged();
+
+  Process::Inlets m_oldInlets;
+  Process::Outlets m_oldOutlets;
+  //! The ids of the Input nodes the node has an inlet for, in their order.
+  std::vector<int32_t> m_keys;
 
   //! Lives on the GUI thread, with the model.
   SceneBuilder m_builder;
