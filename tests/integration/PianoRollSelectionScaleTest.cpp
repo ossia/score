@@ -195,8 +195,11 @@ TEST_CASE(
 
     auto& selection = doc->context().selectionStack;
     int pushes = 0;
+    // Not &selection: the document, and its selection stack, outlive this
+    // scope, and a selection change on close would count into a dead local.
+    QObject pushesScope;
     QObject::connect(
-        &selection, &score::SelectionStack::currentSelectionChanged, &selection,
+        &selection, &score::SelectionStack::currentSelectionChanged, &pushesScope,
         [&] { pushes++; });
 
     // The document presenter forwards the selection to the process, which
@@ -295,8 +298,11 @@ TEST_CASE(
     PianoRoll roll{*doc, *p};
     auto& selection = doc->context().selectionStack;
     int changes = 0;
+    // Not &selection: the document, and its selection stack, outlive this
+    // scope, and a selection change on close would count into a dead local.
+    QObject changesScope;
     QObject::connect(
-        &selection, &score::SelectionStack::currentSelectionChanged, &selection,
+        &selection, &score::SelectionStack::currentSelectionChanged, &changesScope,
         [&] { changes++; });
 
     // Each command replaces every note while all of them are selected.
@@ -349,8 +355,11 @@ TEST_CASE(
     PianoRoll roll{*doc, *p};
     auto& selection = doc->context().selectionStack;
     int changes = 0;
+    // Not &selection: the document, and its selection stack, outlive this
+    // scope, and a selection change on close would count into a dead local.
+    QObject changesScope;
     QObject::connect(
-        &selection, &score::SelectionStack::currentSelectionChanged, &selection,
+        &selection, &score::SelectionStack::currentSelectionChanged, &changesScope,
         [&] { changes++; });
 
     std::vector<Midi::NoteData> replacement;
