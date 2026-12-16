@@ -4023,18 +4023,25 @@ void RenderedRawRasterPipelineNode::refreshStorageBuffers(F&& refresh)
   // The bind helpers skip an entry whose pointer is unchanged, so a per-SRB
   // call would only reach the first SRB: diff against the previous pointers
   // and patch every SRB from that.
-  // A pointer and the offset of its published range (U42).
-  using Bound = std::pair<QRhiBuffer*, int64_t>;
+  // A pointer and its published range (U42): a producer that publishes more
+  // of the buffer it published before changes the size alone.
+  struct Bound
+  {
+    QRhiBuffer* buffer{};
+    int64_t offset{};
+    int64_t size{};
+  };
   ossia::small_vector<Bound, 8> prevSsbos, prevUbos;
   for(const auto& e : m_storage.ssbos)
-    prevSsbos.push_back({e.buffer, e.offset});
+    prevSsbos.push_back({e.buffer, e.offset, e.size});
   for(const auto& e : m_storage.ubos)
-    prevUbos.push_back({e.buffer, e.offset});
+    prevUbos.push_back({e.buffer, e.offset, e.size});
 
   refresh();
 
   const auto moved = [](const auto& e, const Bound& prev) {
-    return e.buffer != prev.first || e.offset != prev.second;
+    return e.buffer != prev.buffer || e.offset != prev.offset
+           || (!e.owned && e.size != prev.size);
   };
   bool changed = false;
   for(std::size_t i = 0; i < m_storage.ssbos.size(); ++i)
@@ -4378,9 +4385,23 @@ void RenderedRawRasterPipelineNode::update(
                                                                   : gpu->byte_size;
                         aux.size != sz)
                 {
+                  // The same buffer, more or less of it: the block's range
+                  // is the published extent, in every SRB that holds it.
                   aux.size = sz;
                   if(outputSizeReadsBufferSizes())
                     mustRecreatePasses = true;
+                  else if(!aux.owned && aux.binding >= 0)
+                  {
+                    const auto range = bindableRange(
+                        aux.buffer, aux.offset, aux.size, aux.name.c_str(),
+                        aux.is_uniform);
+                    for(auto& [e, pass] : m_passes)
+                      if(pass.p.srb)
+                        replaceBuffer(*pass.p.srb, aux.binding, aux.buffer, range);
+                    for(auto* invSrb : m_perInvocationSRBs)
+                      if(invSrb)
+                        replaceBuffer(*invSrb, aux.binding, aux.buffer, range);
+                  }
                 }
               }
             }

@@ -864,6 +864,57 @@ bool syncBinding(QRhiShaderResourceBindings* srb, int binding, QRhiBuffer* buf)
   replaceBuffer(*srb, binding, buf);
   return true;
 }
+
+// Whether `binding` holds `buf` at `range` in `srb`.
+bool bindsRange(
+    const QRhiShaderResourceBindings& srb, int binding, const QRhiBuffer* buf,
+    BufferRange range)
+{
+  for(auto it = srb.cbeginBindings(); it != srb.cendBindings(); ++it)
+  {
+    const auto* d = reinterpret_cast<const QRhiShaderResourceBinding::Data*>(&*it);
+    if(d->binding != binding)
+      continue;
+    switch(d->type)
+    {
+      case QRhiShaderResourceBinding::Type::UniformBuffer:
+        return d->u.ubuf.buf == buf && quint32(d->u.ubuf.offset) == range.offset
+               && quint32(d->u.ubuf.maybeSize) == range.size;
+      case QRhiShaderResourceBinding::Type::BufferLoad:
+      case QRhiShaderResourceBinding::Type::BufferStore:
+      case QRhiShaderResourceBinding::Type::BufferLoadStore:
+        return d->u.sbuf.buf == buf && quint32(d->u.sbuf.offset) == range.offset
+               && quint32(d->u.sbuf.maybeSize) == range.size;
+      default:
+        return false;
+    }
+  }
+  return false;
+}
+
+// The range a borrowed entry is bound at, as the bindings are first built
+// with: a producer that publishes more or fewer bytes of the buffer it
+// published before changes the range, not the buffer.
+template <typename Entry>
+BufferRange rangeOf(const Entry& e, bool uniform)
+{
+  return e.owned ? BufferRange{}
+                 : bindableRange(e.buffer, e.offset, e.size, e.name.c_str(), uniform);
+}
+
+// As syncBinding, for an entry borrowed from a producer: also when the buffer
+// is the one bound and its published range is another.
+template <typename Entry>
+bool syncBorrowedBinding(QRhiShaderResourceBindings* srb, const Entry& e, bool uniform)
+{
+  if(!srb || e.binding < 0 || !e.buffer)
+    return false;
+  const auto range = rangeOf(e, uniform);
+  if(bindsRange(*srb, e.binding, e.buffer, range))
+    return false;
+  replaceBuffer(*srb, e.binding, e.buffer, range);
+  return true;
+}
 }
 
 void GraphicsStorageResources::release(RenderList& renderer)
@@ -1017,7 +1068,7 @@ void bindUpstreamBuffers(
       {
         if(!e.owned && e.from_port && view.byte_size > 0)
           e.size = view.byte_size;
-        syncBinding(srb, e.binding, buf);
+        syncBorrowedBinding(srb, e, false);
         continue;
       }
 
@@ -1097,7 +1148,9 @@ void bindUpstreamBuffers(
 
     if(found == e.buffer && (int64_t)view.byte_offset == e.offset)
     {
-      if(syncBinding(srb, e.binding, found))
+      if(found && !e.owned && e.from_port && view.byte_size > 0)
+        e.size = view.byte_size;
+      if(found && syncBorrowedBinding(srb, e, true))
         ubo_srb_changed = true;
       continue;
     }
@@ -1294,9 +1347,18 @@ void bindUpstreamBuffersFromGeometry(
         [&](const QRhiBuffer* b, int64_t off, int64_t sz) {
       return refuses(e, b, false, off, sz, 0);
     });
-    if(!resolved.handle
-       || (resolved.handle == e.buffer && resolved.byte_offset == e.offset))
+    if(!resolved.handle)
       continue;
+    if(resolved.handle == e.buffer && resolved.byte_offset == e.offset)
+    {
+      // The same buffer, published with another extent: the Scene
+      // Preprocessor's per_draws when a draw comes or goes within its
+      // capacity. The block's range is that extent.
+      if(!e.owned)
+        e.size = resolved.byte_size;
+      syncBorrowedBinding(srb, e, false);
+      continue;
+    }
     if(resolved.owned)
     {
       letGoOf(rhi, e);
@@ -1322,9 +1384,15 @@ void bindUpstreamBuffersFromGeometry(
         [&](const QRhiBuffer* b, int64_t off, int64_t sz) {
       return refuses(e, b, true, off, sz, e.min_size);
     });
-    if(!resolved.handle
-       || (resolved.handle == e.buffer && resolved.byte_offset == e.offset))
+    if(!resolved.handle)
       continue;
+    if(resolved.handle == e.buffer && resolved.byte_offset == e.offset)
+    {
+      if(!e.owned)
+        e.size = resolved.byte_size;
+      syncBorrowedBinding(srb, e, true);
+      continue;
+    }
     if(resolved.owned)
     {
       letGoOf(rhi, e);
