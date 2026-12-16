@@ -24,7 +24,7 @@ try
 
   auto n = ossia::make_node<filter_node>(
       *ctx.execState, desc, shader.vertex, shader.fragment,
-      ctx.doc.plugin<DocumentPlugin>().exec);
+      ctx.doc.plugin<DocumentPlugin>().exec, shader.file);
   n->m_label = process().metadata().getName().toStdString();
 
   for(auto* outlet : process().outlets())
@@ -107,7 +107,7 @@ void ISFExecutorComponent::on_shaderChanged(const Gfx::ProcessedProgram& shader)
 
   // 2. Change the script
   commands.push_back([n, shader = std::make_unique<ProcessedProgram>(shader)] {
-    n->set_script(shader->descriptor, shader->vertex, shader->fragment);
+    n->set_script(shader->descriptor, shader->vertex, shader->fragment, shader->file);
   });
 
   // 3. Register the inlets / outlets

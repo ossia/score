@@ -11,6 +11,8 @@
 #include <Gfx/Graph/Utils.hpp>
 #include <isf.hpp>
 
+#include <ossia/detail/small_vector.hpp>
+
 #include <QtGui/private/qrhi_p.h>
 
 #include <score_plugin_gfx_export.h>
@@ -185,6 +187,15 @@ struct GraphicsStorageResources
 // --- API ------------------------------------------------------------------
 
 /**
+ * @brief Which VISIBILITY strings of an INPUTS resource take a binding.
+ *
+ * It has to be the predicate the GLSL was generated with. Null: the one of
+ * the raster stages (fragment, vertex, vertex+fragment). A ray tracing
+ * pipeline passes isf::raytrace_visibility.
+ */
+using IsfVisibilityPredicate = bool (*)(std::string_view);
+
+/**
  * @brief Walk desc.inputs once and populate `out` with the storage buffers
  *        and images declared by the shader.
  *
@@ -199,14 +210,16 @@ struct GraphicsStorageResources
 SCORE_PLUGIN_GFX_EXPORT
 void collectGraphicsStorageResources(
     const isf::descriptor& desc, int firstBinding, GraphicsStorageResources& out,
-    int firstInlet = 0, int firstImageBinding = -1);
+    int firstInlet = 0, int firstImageBinding = -1,
+    IsfVisibilityPredicate visible = nullptr);
 
 /**
  * @brief Number of bindings the graphics-visible csf_image_input's of `desc`
  *        take, `_prev` slots included.
  */
 SCORE_PLUGIN_GFX_EXPORT
-int graphicsStorageImageBindingCount(const isf::descriptor& desc) noexcept;
+int graphicsStorageImageBindingCount(
+    const isf::descriptor& desc, IsfVisibilityPredicate visible = nullptr) noexcept;
 
 /**
  * @brief Indices, in the list initInputSamplers() returns for `ports`, of the
@@ -259,6 +272,13 @@ bool resizeCountedStorage(
 SCORE_PLUGIN_GFX_EXPORT
 QVarLengthArray<QRhiShaderResourceBinding, 8> buildExtraBindings(
     const GraphicsStorageResources& store);
+
+//! The same bindings appended to `out`, whose storage is the caller's: for a
+//! renderer that builds the list every frame.
+SCORE_PLUGIN_GFX_EXPORT
+void appendExtraBindings(
+    const GraphicsStorageResources& store,
+    ossia::small_vector<QRhiShaderResourceBinding, 4>& out);
 
 /**
  * @brief Wire read-only SSBOs to upstream geometry buffers.
@@ -334,6 +354,20 @@ SCORE_PLUGIN_GFX_EXPORT
 void bindUpstreamImagesFromGeometry(
     GraphicsStorageResources& store, const ossia::geometry& geometry,
     QRhiShaderResourceBindings* srb = nullptr);
+
+/**
+ * @brief Give up the storage images adopted from a geometry that no longer
+ *        publishes them.
+ *
+ * An adopted texture belongs to its producer and dies with it. `geometry` is
+ * what is cabled now, or null when nothing is: every adopted image whose name
+ * it does not publish becomes an owned image without a texture again.
+ * @return whether an image was given up: ensureStorageResources() must then
+ *         run before the images are bound, to create their placeholders.
+ */
+SCORE_PLUGIN_GFX_EXPORT
+bool forgetUpstreamImages(
+    GraphicsStorageResources& store, const ossia::geometry* geometry) noexcept;
 
 /**
  * @brief Wire INPUTS storage_input / uniform_input bindings to upstream

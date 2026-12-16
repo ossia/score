@@ -3,6 +3,9 @@
 #include <Gfx/Graph/RenderList.hpp>
 #include <Gfx/Graph/RhiClearBuffer.hpp>
 #include <Gfx/Graph/SceneGPUState.hpp>  // MaterialGPU layout
+#include <Gfx/Graph/rt/RtSceneAccel.hpp>
+
+#include <score/gfx/Vulkan.hpp>
 
 #include <score/tools/Debug.hpp>
 
@@ -250,6 +253,7 @@ void GpuResourceRegistry::uploadDefaultMaterial(QRhiResourceUpdateBatch& batch)
 
 void GpuResourceRegistry::destroy(RenderList& renderer)
 {
+  rtDestroyBlasCache();
   // Route every arena buffer release through RenderList::releaseBuffer
   // so the RenderList's bookkeeping sees the release and the buffer is
   // destroyed through the same code path as every other QRhiBuffer in
@@ -336,6 +340,7 @@ void GpuResourceRegistry::destroyOwned()
   // `delete` on a QRhiBuffer / QRhiTexture / QRhiSampler destroys the GPU
   // resource and frees the wrapper, mirroring RenderList::release's direct
   // deletes -- same contract, QRhi still alive.
+  rtDestroyBlasCache();
   for(auto& a : m_arenas)
   {
     delete a.buffer;
@@ -394,6 +399,12 @@ void GpuResourceRegistry::destroyOwned()
 
 void GpuResourceRegistry::destroy()
 {
+#if QT_HAS_VULKAN && defined(SCORE_HAS_VULKAN_RAYTRACING)
+  // Reached with a cache only when the QRhi went away without destroyOwned():
+  // the device its structures belong to cannot be used any more.
+  delete m_rtBlas;
+  m_rtBlas = nullptr;
+#endif
   // Destructor fallback — nulls the buffer pointers without touching
   // the QRhi. Safe when destroy(RenderList&) already ran; leaks the
   // QRhiBuffer wrapper if QRhi has been torn down without a prior
@@ -733,6 +744,32 @@ void GpuResourceRegistry::updateSlot(
   const uint32_t offset = slotOffset(slot);
   SCORE_ASSERT(offset + size <= a.slot_stride * a.slot_count);
 
+  if(m_contentTracking)
+  {
+    // A hash of the bytes and their count, eight bytes at a time (this runs
+    // for every producer slot in every frame): a slot written with other
+    // bytes than last time moves the serial.
+    uint64_t h = 0xcbf29ce484222325ull ^ size;
+    const auto* p = static_cast<const unsigned char*>(data);
+    uint32_t i = 0;
+    for(; i + 8 <= size; i += 8)
+    {
+      uint64_t w;
+      std::memcpy(&w, p + i, 8);
+      h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+      h ^= h >> 29;
+    }
+    for(; i < size; i++)
+      h = (h ^ p[i]) * 0x100000001b3ull;
+    if(a.slot_content.size() < a.slot_count)
+      a.slot_content.resize(a.slot_count, 0);
+    if(slot.slot_index < a.slot_content.size() && a.slot_content[slot.slot_index] != h)
+    {
+      a.slot_content[slot.slot_index] = h;
+      m_contentSerial++;
+    }
+  }
+
   if(a.type == QRhiBuffer::Dynamic)
     res.updateDynamicBuffer(a.buffer, offset, size, data);
   else
@@ -791,6 +828,7 @@ GpuResourceRegistry::MeshSlab* GpuResourceRegistry::acquireMeshSlab(
     pr.index_slot = slab.index_slot;
     m_pendingReleases.push_back(pr);
     m_meshSlabs.erase(it);
+    rtEvictBlas(stable_id);
   }
 
   // Drain pending releases that have served their grace BEFORE the fresh
@@ -946,6 +984,7 @@ void GpuResourceRegistry::sweepMeshSlabs(
       pr.vertex_slot = it->second.vertex_slot;
       pr.index_slot = it->second.index_slot;
       m_pendingReleases.push_back(pr);
+      rtEvictBlas(pr.stable_id);
       it = m_meshSlabs.erase(it);
     }
     else
@@ -994,7 +1033,102 @@ void GpuResourceRegistry::releaseMeshSlab(
   pr.index_slot = it->second.index_slot;
   m_pendingReleases.push_back(pr);
   m_meshSlabs.erase(it);
+  rtEvictBlas(stable_id);
 }
+
+// ─── Ray tracing ─────────────────────────────────────────────────
+
+#if QT_HAS_VULKAN && defined(SCORE_HAS_VULKAN_RAYTRACING)
+GpuResourceRegistry::RtSceneStats GpuResourceRegistry::rtSceneStats() const noexcept
+{
+  RtSceneStats out;
+  if(!m_rtBlas)
+    return out;
+  const auto s = m_rtBlas->stats();
+  out.exists = true;
+  out.generation = m_rtBlasGeneration;
+  out.blasBuilds = s.builds;
+  out.blasRefits = s.refits;
+  out.blasEvictions = s.evictions;
+  out.copies = s.copies;
+  out.blasCount = s.count;
+  out.blasBytes = s.bytes;
+  out.stagingBytes = s.stagingBytes;
+  out.compactions = s.compactions;
+  out.compactedFrom = s.compactedFrom;
+  out.compactedTo = s.compactedTo;
+  out.deferredBuilds = s.deferredBuilds;
+  out.refusedForMemory = s.refusedForMemory;
+  out.poolBlocks = s.pool.blocks;
+  out.poolReserved = s.pool.reserved;
+  out.poolBlocksOpened = s.pool.blocksOpened;
+  out.poolBlocksClosed = s.pool.blocksClosed;
+  return out;
+}
+
+RtBlasCache& GpuResourceRegistry::rtBlasCacheFor(const RtDevice& device)
+{
+  if(!m_rtBlas)
+  {
+    m_rtBlas = new RtBlasCache{device};
+    m_rtBlasGeneration++;
+  }
+  return *m_rtBlas;
+}
+
+void GpuResourceRegistry::rtBlasCacheAddUser(const RtDevice& device)
+{
+  rtBlasCacheFor(device).users++;
+}
+
+void GpuResourceRegistry::rtBlasCacheRemoveUser(RtRetireQueue* retire)
+{
+  if(!m_rtBlas)
+    return;
+  if(m_rtBlas->users > 0)
+    m_rtBlas->users--;
+  // Nobody follows the content serial any more: the slot writes are not
+  // hashed until a preprocessor with a ray tracing consumer asks again.
+  if(m_rtBlas->users == 0)
+    m_contentTracking = false;
+  if(retire && m_rtBlas->users == 0)
+    rtDropBlasCache(*retire);
+}
+
+void GpuResourceRegistry::rtDropBlasCache(RtRetireQueue& retire)
+{
+  if(!m_rtBlas)
+    return;
+  m_rtBlas->retireAll(retire);
+  delete m_rtBlas;
+  m_rtBlas = nullptr;
+}
+
+void GpuResourceRegistry::rtEvictBlas(uint64_t stable_id) noexcept
+{
+  if(m_rtBlas)
+    m_rtBlas->evict(stable_id);
+}
+
+void GpuResourceRegistry::rtDestroyBlasCache() noexcept
+{
+  if(!m_rtBlas)
+    return;
+  // Nothing submitted may still refer to the structures.
+  if(m_rhi && !m_rtBlas->empty())
+    m_rhi->finish();
+  m_rtBlas->destroyAll();
+  delete m_rtBlas;
+  m_rtBlas = nullptr;
+}
+#else
+GpuResourceRegistry::RtSceneStats GpuResourceRegistry::rtSceneStats() const noexcept
+{
+  return {};
+}
+void GpuResourceRegistry::rtEvictBlas(uint64_t) noexcept { }
+void GpuResourceRegistry::rtDestroyBlasCache() noexcept { }
+#endif
 
 uint32_t GpuResourceRegistry::meshSlabOffsetBytes(
     const MeshSlab& slab, MeshStream stream) const noexcept

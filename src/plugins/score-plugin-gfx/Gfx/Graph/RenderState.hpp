@@ -2,6 +2,7 @@
 #include <QOffscreenSurface>
 #include <QtGui/private/qrhi_p.h>
 #include <Gfx/Graph/RhiIndirectCompat.hpp>
+#include <Gfx/Graph/rt/RayTracingCaps.hpp>
 
 #include <score/gfx/OpenGL.hpp>
 
@@ -139,6 +140,12 @@ struct RenderState
     // (4 GiB - 1 on most Vulkan devices, 2 GiB - 1 on GL on NVIDIA).
     // SCORE_GFX_MAX_STORAGE_BUFFER_SIZE=<bytes> lowers it.
     int64_t maxStorageBufferSize{std::numeric_limits<quint32>::max()};
+
+    // Ray tracing on the VkDevice behind this state. Not something QRhi can
+    // report: createRenderState copies it from the shared VkDevice it imports
+    // (SharedVulkanDevice::rayTracing) before populate(), which leaves it as
+    // is. Stays all-false on the other backends and on a QRhi-created device.
+    RayTracingCaps rayTracing;
 
     void populate(QRhi& rhi);
   } caps;
