@@ -298,7 +298,7 @@ TEST_CASE("Scene Editor view: draws, picks nodes and gizmo axes", "[scene_editor
     QPainter p{&img};
     vp.paint(p, QRectF{0, 0, 640, 480}, s);
     p.end();
-    for(int h = Handle::MoveX; h <= Handle::ScaleUniform; h++)
+    for(int h = Gfx::SceneEditor::Handle::MoveX; h <= Gfx::SceneEditor::Handle::ScaleUniform; h++)
     {
       if(!vp.hasHandle(h))
         continue;
@@ -493,7 +493,7 @@ TEST_CASE("Scene Editor gizmo: an axis drag follows the mouse, step after step",
       Rig rig{s, cube, GizmoMode::Move};
       const QVector3D start = s.worldMatrix(cube).column(3).toVector3D();
       const QVector3D dir = rig.vp.painter().gizmoAxis[axis];
-      const QVector3D grab = rig.vp.painter().handlePoint(Handle::MoveX + axis);
+      const QVector3D grab = rig.vp.painter().handlePoint(Gfx::SceneEditor::Handle::MoveX + axis);
 
       // The screen points are taken before the drag: the mouse does not know
       // that the gizmo moves.
@@ -522,7 +522,7 @@ TEST_CASE("Scene Editor gizmo: plane and free moves", "[scene_editor]")
   {
     // The ground plane: normal Y.
     Rig rig{s, cube, GizmoMode::Move};
-    const QVector3D grab = rig.vp.painter().handlePoint(Handle::PlaneY);
+    const QVector3D grab = rig.vp.painter().handlePoint(Gfx::SceneEditor::Handle::PlaneY);
     const QVector3D delta{1.2f, 0.f, 0.7f};
     const QPointF to = rig.at(grab + delta);
     rig.press(rig.at(grab));
@@ -560,7 +560,7 @@ TEST_CASE("Scene Editor gizmo: rotation about each axis", "[scene_editor]")
       Rig rig{s, cube, GizmoMode::Rotate};
       auto& vp = rig.vp.painter();
       const QVector3D o = vp.gizmoOrigin, a = vp.gizmoAxis[axis];
-      const QVector3D grab = vp.handlePoint(Handle::RotX + axis);
+      const QVector3D grab = vp.handlePoint(Gfx::SceneEditor::Handle::RotX + axis);
       const float degrees = 35.f;
       const QVector3D target
           = o + QQuaternion::fromAxisAndAngle(a, degrees).rotatedVector(grab - o);
@@ -622,7 +622,7 @@ TEST_CASE("Scene Editor gizmo: rotation in the open is exact, and snaps", "[scen
   rig.vp.grab();
   auto& vp = rig.vp.painter();
   const QVector3D o = vp.gizmoOrigin, a = vp.gizmoAxis[1];
-  const QVector3D grab = vp.handlePoint(Handle::RotY);
+  const QVector3D grab = vp.handlePoint(Gfx::SceneEditor::Handle::RotY);
   auto turned = [&](float deg) {
     return o + QQuaternion::fromAxisAndAngle(a, deg).rotatedVector(grab - o);
   };
@@ -649,7 +649,7 @@ TEST_CASE("Scene Editor gizmo: scale", "[scene_editor]")
     Rig rig{s, cube, GizmoMode::Scale};
     auto& vp = rig.vp.painter();
     const QVector3D o = vp.gizmoOrigin, a = vp.scaleAxis[axis];
-    const QVector3D grab = vp.handlePoint(Handle::ScaleX + axis);
+    const QVector3D grab = vp.handlePoint(Gfx::SceneEditor::Handle::ScaleX + axis);
     // Twice as far from the centre: twice the size, along the node's own axis.
     const QPointF mid = rig.at(o + 1.5f * (grab - o)), to = rig.at(o + 2.f * (grab - o));
     rig.press(rig.at(grab));
@@ -681,7 +681,7 @@ TEST_CASE("Scene Editor view: Escape gives a drag up; a click selects, a drag or
   const int cube = s.nodes.back().id;
   {
     Rig rig{s, cube, GizmoMode::Move};
-    const QVector3D grab = rig.vp.painter().handlePoint(Handle::MoveX);
+    const QVector3D grab = rig.vp.painter().handlePoint(Gfx::SceneEditor::Handle::MoveX);
     const QPointF to = rig.at(grab + QVector3D{1.f, 0.f, 0.f});
     rig.press(rig.at(grab));
     rig.move(to);
@@ -1284,7 +1284,7 @@ TEST_CASE("Scene Editor gizmo: Shift slows the drag, Ctrl+Shift takes small step
   {
     Rig rig{s, cube, GizmoMode::Move};
     const QVector3D dir = rig.vp.painter().gizmoAxis[0];
-    const QVector3D grab = rig.vp.painter().handlePoint(Handle::MoveX);
+    const QVector3D grab = rig.vp.painter().handlePoint(Gfx::SceneEditor::Handle::MoveX);
     const QPointF from = rig.at(grab), to = rig.at(grab + dir * 2.f);
     rig.press(from);
     // The node goes a tenth of the way the mouse does.
@@ -1298,7 +1298,7 @@ TEST_CASE("Scene Editor gizmo: Shift slows the drag, Ctrl+Shift takes small step
   {
     Rig rig{s, cube, GizmoMode::Move};
     const QVector3D dir = rig.vp.painter().gizmoAxis[0];
-    const QVector3D grab = rig.vp.painter().handlePoint(Handle::MoveX);
+    const QVector3D grab = rig.vp.painter().handlePoint(Gfx::SceneEditor::Handle::MoveX);
     const QPointF from = rig.at(grab), to = rig.at(grab + dir * 0.33f);
     rig.press(from);
     rig.move(to, Qt::ControlModifier);
