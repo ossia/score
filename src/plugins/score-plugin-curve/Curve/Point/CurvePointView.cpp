@@ -30,14 +30,18 @@ static const QPolygonF ellipsePath{[] {
 }()};
 PointView::PointView(
     const PointModel* model, const Curve::Style& style, QGraphicsItem* parent)
-    : QGraphicsItem{parent}
+    : QGraphicsItem{nullptr}
     , m_style{style}
 {
   this->setZValue(2);
+  // Before it is in the scene: an item of a scene under the mouse asks the
+  // window system where the mouse is when its cursor is set, a round trip to
+  // the display server for every point of a curve
   this->setCursor(score::Skin::instance().cursor(Qt::CrossCursor));
   this->setFlag(ItemIsFocusable, false);
   // Bad on retina. :(
   // this->setCacheMode(QGraphicsItem::DeviceCoordinateCache);
+  this->setParentItem(parent);
 
   setModel(model);
 }
