@@ -847,6 +847,10 @@ void NodeRenderer::process(
     geom = ossia::extract_first_geometry(v);
     seen.state = v.state;
     seen.version = v.state ? v.state->version : 0;
+    // A scene that no longer holds a mesh must not hand its previous one back
+    // on the next cache hit.
+    if(!geom)
+      m_portGeometries.erase(key);
   }
   if(geom)
   {

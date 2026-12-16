@@ -109,6 +109,21 @@ TEST_CASE(
     CHECK(r.geometry == a);
   }
 
+  SECTION("an input whose scene lost its mesh does not bring it back")
+  {
+    // This input's scene stops holding a mesh, another input publishes one,
+    // then this input publishes its unchanged scene again: the cache hit must
+    // not hand back the mesh it held before.
+    state->roots = std::make_shared<const std::vector<ossia::scene_node_ptr>>();
+    state->version++;
+    r.process(0, ossia::scene_spec{state}, &key);
+    const int otherKey{};
+    r.process(0, ossia::scene_spec{makeState(c)}, &otherKey);
+    CHECK(r.geometry == c);
+    r.process(0, ossia::scene_spec{state}, &key);
+    CHECK(r.geometry == c);
+  }
+
   SECTION("a scene without meshes leaves the geometry, every time")
   {
     auto empty = std::make_shared<ossia::scene_state>();
