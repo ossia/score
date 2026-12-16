@@ -2732,6 +2732,13 @@ if(TARGET score_plugin_recording AND TARGET score_plugin_automation)
   set_tests_properties(test_integration_record_addresses PROPERTIES TIMEOUT 1800)
 endif()
 
+# The full view adds and removes one slot at a time: the others are kept
+score_add_test(test_integration_fullview_slots
+  SOURCES FullViewSlotsTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_automation
+    score_plugin_curve)
+
 score_add_test(test_integration_note_drag_zoom
   SOURCES NoteDragZoomTest.cpp
   GUI

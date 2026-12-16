@@ -85,6 +85,11 @@ private:
 
   void updateProcessesShape();
   void updatePositions();
+  //! After a slot is added or removed: positions and height only
+  void updateSlotPositions();
+  void updateVerticalPositions();
+  //! The slot that shows a process, wherever it is now
+  LayerSlotPresenter* layerSlotOf(const Process::ProcessModel& proc) noexcept;
 
   double rackHeight() const;
   void on_rackChanged();
