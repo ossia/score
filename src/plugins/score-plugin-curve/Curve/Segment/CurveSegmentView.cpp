@@ -139,7 +139,7 @@ void SegmentView::paintSampled(QPainter& painter, QRectF exposed)
   const double scalex = m_rect.width() / len;
   const double h = m_rect.height();
   const double device = std::abs(painter.deviceTransform().m11());
-  const auto cols = pixelColumns(exposed.left(), exposed.right(), device);
+  const auto cols = score::pixelColumns(exposed.left(), exposed.right(), device);
   if(cols.count <= 0)
     return;
   auto to_curve = [&](double item_x) { return start + item_x / scalex; };

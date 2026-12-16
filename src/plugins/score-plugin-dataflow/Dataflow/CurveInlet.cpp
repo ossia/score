@@ -180,6 +180,8 @@ struct CurveItem
     m_presenter->setRect(m_rect);
     m_presenter->enable();
     m_presenter->enableActions(true);
+    // An editor: its points can be grabbed whatever their number
+    m_presenter->setEdited(true);
     m_presenter->setBoundedMove(true);
 
     // The edition settings are the application's, shared with the automation
