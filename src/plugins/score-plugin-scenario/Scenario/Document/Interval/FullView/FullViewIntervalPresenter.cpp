@@ -132,14 +132,31 @@ FullViewIntervalPresenter::FullViewIntervalPresenter(
       on_rackChanged();
   });
 
+  // One slot at a time: the others keep their presenters, which rebuilding
+  // the whole rack would destroy and make again for every process added
   con(m_model, &IntervalModel::slotAdded, this, [this](const SlotId& s) {
-    if(s.fullView())
+    if(!s.fullView())
+      return;
+    if(s.index < 0 || s.index > std::ssize(m_slots)
+       || s.index >= std::ssize(m_model.fullView()))
+    {
       on_rackChanged();
+      return;
+    }
+    createSlot(s.index, m_model.fullView()[s.index]);
+    updateSlotPositions();
   });
 
   con(m_model, &IntervalModel::slotRemoved, this, [this](const SlotId& s) {
-    if(s.fullView())
+    if(!s.fullView())
+      return;
+    if(s.index < 0 || s.index >= std::ssize(m_slots))
+    {
       on_rackChanged();
+      return;
+    }
+    on_slotRemoved(s.index);
+    updateSlotPositions();
   });
 
   con(m_model, &IntervalModel::slotsSwapped, this,
@@ -235,6 +252,16 @@ void FullViewIntervalPresenter::createSlot(int slot_i, const FullSlot& s)
   }
 }
 
+LayerSlotPresenter*
+FullViewIntervalPresenter::layerSlotOf(const Process::ProcessModel& proc) noexcept
+{
+  for(auto& slot : m_slots)
+    if(auto* s = slot.getLayerSlot(); s && !s->layers.empty()
+                                      && &s->layers.front().model() == &proc)
+      return s;
+  return nullptr;
+}
+
 void FullViewIntervalPresenter::setupSlot(NodalSlotPresenter& slot, int slot_i)
 {
   updateProcessShape(slot_i);
@@ -274,12 +301,10 @@ void FullViewIntervalPresenter::setupSlot(
   // Connect loop things
   LayerData::disconnect(proc, *this);
 
-  con(proc, &Process::ProcessModel::loopsChanged, this, [this, slot_i](bool b) {
-    SCORE_ASSERT(slot_i < int(m_slots.size()));
-    auto slt = this->m_slots[slot_i].getLayerSlot();
-
-    SCORE_ASSERT(slt);
-    SCORE_ASSERT(!slt->layers.empty());
+  con(proc, &Process::ProcessModel::loopsChanged, this, [this, p = &proc](bool b) {
+    auto slt = layerSlotOf(*p);
+    if(!slt || slt->layers.empty())
+      return;
     LayerData& ld = slt->layers.front();
     const auto gui_width = m_model.duration.guiDuration().toPixels(m_zoomRatio);
     const auto def_width = m_model.duration.defaultDuration().toPixels(m_zoomRatio);
@@ -296,12 +321,10 @@ void FullViewIntervalPresenter::setupSlot(
     }
   });
 
-  con(proc, &Process::ProcessModel::startOffsetChanged, this, [this, slot_i] {
-    SCORE_ASSERT(slot_i < int(m_slots.size()));
-    auto slt = this->m_slots[slot_i].getLayerSlot();
-
-    SCORE_ASSERT(slt);
-    SCORE_ASSERT(!slt->layers.empty());
+  con(proc, &Process::ProcessModel::startOffsetChanged, this, [this, p = &proc] {
+    auto slt = layerSlotOf(*p);
+    if(!slt || slt->layers.empty())
+      return;
     auto& ld = slt->layers.front();
 
     if(!(ld.model().flags() & Process::ProcessFlags::HandlesLooping))
@@ -313,12 +336,10 @@ void FullViewIntervalPresenter::setupSlot(
       ld.parentGeometryChanged();
     }
   });
-  con(proc, &Process::ProcessModel::loopDurationChanged, this, [this, slot_i] {
-    SCORE_ASSERT(slot_i < int(m_slots.size()));
-    auto slt = this->m_slots[slot_i].getLayerSlot();
-
-    SCORE_ASSERT(slt);
-    SCORE_ASSERT(!slt->layers.empty());
+  con(proc, &Process::ProcessModel::loopDurationChanged, this, [this, p = &proc] {
+    auto slt = layerSlotOf(*p);
+    if(!slt || slt->layers.empty())
+      return;
     LayerData& ld = slt->layers.front();
     if(!(ld.model().flags() & Process::ProcessFlags::HandlesLooping))
     {
@@ -427,6 +448,25 @@ void FullViewIntervalPresenter::updateProcessesShape()
 
 void FullViewIntervalPresenter::updatePositions()
 {
+  updateVerticalPositions();
+
+  // Horizontal shape
+  on_defaultDurationChanged(m_model.duration.defaultDuration());
+  on_guiDurationChanged(m_model.duration.guiDuration());
+
+  updateProcessesShape();
+  updateHeight();
+}
+
+void FullViewIntervalPresenter::updateSlotPositions()
+{
+  // The slots made or kept have their width: only where they are changes
+  updateVerticalPositions();
+  updateHeight();
+}
+
+void FullViewIntervalPresenter::updateVerticalPositions()
+{
   using namespace std;
   // Vertical shape
   m_view->setHeight(rackHeight() + IntervalHeader::headerHeight());
@@ -478,13 +518,6 @@ void FullViewIntervalPresenter::updatePositions()
       currentSlotY += SlotFooter::footerHeight();
     });
   }
-
-  // Horizontal shape
-  on_defaultDurationChanged(m_model.duration.defaultDuration());
-  on_guiDurationChanged(m_model.duration.guiDuration());
-
-  updateProcessesShape();
-  updateHeight();
 }
 
 double FullViewIntervalPresenter::rackHeight() const

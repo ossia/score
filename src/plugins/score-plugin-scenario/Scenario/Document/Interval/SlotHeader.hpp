@@ -1,4 +1,5 @@
 #pragma once
+#include <score_plugin_scenario_export.h>
 #include <QEvent>
 #include <Scenario/Document/Interval/Slot.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentViewConstants.hpp>
@@ -19,7 +20,7 @@ public:
   static const constexpr int Type = ItemType::SlotHeader;
   int type() const final override { return Type; }
 
-  int slotIndex() const;
+  SCORE_PLUGIN_SCENARIO_TEST_EXPORT int slotIndex() const;
   void setSlotIndex(int);
   static constexpr double headerHeight() { return 16.; }
   static constexpr double handleWidth() { return 16.; }
