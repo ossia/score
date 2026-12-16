@@ -46,8 +46,7 @@ std::vector<score::InterfaceBase*> score_plugin_ui::factories(
   oscr::instantiate_fx<Ui::VideoScope::Node>(fx, ctx, key);
 
   auto probes = instantiate_factories<
-      score::ApplicationContext, FW<Process::PortProbeFactory, Ui::ProbeFactory>,
-      FW<Execution::ExecutionAction, Execution::TapTicker>>(ctx, key);
+      score::ApplicationContext, FW<Process::PortProbeFactory, Ui::ProbeFactory>>(ctx, key);
   fx.insert(
       fx.end(), std::make_move_iterator(probes.begin()),
       std::make_move_iterator(probes.end()));

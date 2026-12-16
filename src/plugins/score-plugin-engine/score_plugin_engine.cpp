@@ -3,6 +3,8 @@
 
 #include "score_plugin_engine.hpp"
 
+#include <Process/Execution/PortTap.hpp>
+
 #include <Device/Protocol/ProtocolFactoryInterface.hpp>
 
 #include <Process/Execution/ProcessComponent.hpp>
@@ -71,6 +73,9 @@ std::vector<score::InterfaceBase*> score_plugin_engine::factories(
       FW<Device::ProtocolFactory, Protocols::LocalProtocolFactory>,
       FW<Explorer::ListeningHandlerFactory, Execution::PlayListeningHandlerFactory>,
       FW<score::SettingsDelegateFactory, Execution::Settings::Factory>,
+      // Ticks the nodes that watch ports and addresses: value displays,
+      // recordings. One for the application, whatever uses it.
+      FW<Execution::ExecutionAction, Execution::TapTicker>,
 #if defined(OSSIA_AUDIO_JACK)
       FW<Execution::TransportInterface, Execution::JackTransport>,
 #endif
