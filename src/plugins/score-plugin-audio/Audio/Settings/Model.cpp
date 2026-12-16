@@ -1,6 +1,8 @@
 #include <Audio/DummyInterface.hpp>
 #include <Audio/Settings/Model.hpp>
 
+#include <Process/PropagationSettings.hpp>
+
 #include <score/application/GUIApplicationContext.hpp>
 
 #include <optional>
@@ -40,6 +42,8 @@ SETTINGS_PARAMETER_IMPL(Rate){QStringLiteral("Audio/SamplingRate"), 44100};
 SETTINGS_PARAMETER_IMPL(DefaultIn){QStringLiteral("Audio/DefaultIn"), 2};
 SETTINGS_PARAMETER_IMPL(DefaultOut){QStringLiteral("Audio/DefaultOut"), 2};
 SETTINGS_PARAMETER_IMPL(AutoStereo){QStringLiteral("Audio/AutoStereo"), true};
+SETTINGS_PARAMETER_IMPL(PropagateNewProcesses){
+    QStringLiteral("Audio/PropagateNewProcesses"), true};
 SETTINGS_PARAMETER_IMPL(AutoConnect){QStringLiteral("Audio/AutoConnect"), true};
 SETTINGS_PARAMETER_IMPL(LockMemory){QStringLiteral("Audio/LockMemory"), true};
 SETTINGS_PARAMETER_IMPL(JackTransport){
@@ -49,7 +53,7 @@ static auto list()
 {
   return std::tie(
       Rate, InputNames, OutputNames, CardIn, CardOut, BufferSize, DefaultIn, DefaultOut,
-      AutoStereo, AutoConnect, LockMemory, JackTransport, Driver);
+      AutoStereo, PropagateNewProcesses, AutoConnect, LockMemory, JackTransport, Driver);
 }
 }
 
@@ -100,6 +104,10 @@ Model::Model(
     : score::SettingsDelegateModel{k, nullptr}
 {
   score::setupDefaultSettings(set, Parameters::list(), *this);
+  Process::setPropagateNewProcesses(m_PropagateNewProcesses);
+  connect(this, &Model::PropagateNewProcessesChanged, this, [](bool b) {
+    Process::setPropagateNewProcesses(b);
+  });
   using namespace std::literals;
   if(m_Driver
      == Audio::AudioFactory::ConcreteKey::fromString(
@@ -327,6 +335,7 @@ SCORE_SETTINGS_PARAMETER_CPP(QString, Model, CardOut)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, DefaultIn)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, DefaultOut)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, AutoStereo)
+SCORE_SETTINGS_PARAMETER_CPP(bool, Model, PropagateNewProcesses)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, LockMemory)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, AutoConnect)
 SCORE_SETTINGS_PARAMETER_CPP(Audio::Settings::ExternalTransport, Model, JackTransport)

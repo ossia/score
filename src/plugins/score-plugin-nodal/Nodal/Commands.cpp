@@ -1,5 +1,6 @@
 #include <Process/Dataflow/CableCopy.hpp>
 #include <Process/ProcessList.hpp>
+#include <Process/PropagationSettings.hpp>
 
 #include <Scenario/Commands/Scenario/ScenarioPaste.hpp>
 
@@ -45,6 +46,7 @@ void CreateNode::redo(const score::DocumentContext& ctx) const
   // todo handle these asserts
   proc->setSize({100, 100});
   proc->setPosition(m_pos);
+  Process::initNewProcessPropagation(*proc);
   nodal.nodes.add(proc);
 }
 
