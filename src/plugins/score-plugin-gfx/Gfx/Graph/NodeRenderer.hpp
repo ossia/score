@@ -240,6 +240,15 @@ public:
   /// Per-(port, source) scene storage. See m_portGeometries comment.
   ossia::small_flat_map<PortSourceKey, ossia::scene_spec, 4> m_portScenes;
 
+  /// The scene state and version each (port, source) last extracted its
+  /// legacy geometry from, so an unchanged scene is not walked again.
+  struct ExtractedFrom
+  {
+    std::shared_ptr<const ossia::scene_state> state;
+    int64_t version{};
+  };
+  ossia::small_flat_map<PortSourceKey, ExtractedFrom, 4> m_portExtracted;
+
   /// Merge cache: the set of (scene_state pointer, version) pairs we
   /// last merged, and the resulting merged scene_spec. Keyed on BOTH
   /// pointer and version because halp-style producers (Camera,
