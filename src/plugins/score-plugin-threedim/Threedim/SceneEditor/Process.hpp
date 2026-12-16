@@ -7,8 +7,28 @@
 #include <Threedim/SceneEditor/Metadata.hpp>
 #include <Threedim/SceneEditor/SceneData.hpp>
 
+class QImage;
 namespace Gfx::SceneEditor
 {
+struct ViewRequest;
+
+/**
+ * The picture of the editing view, taken where the score plays.
+ *
+ * While the score plays, what the Input nodes receive only exists in the
+ * running render graph, on its device. The execution of the process puts a
+ * view of its output there, and the editor asks it for its picture instead of
+ * drawing the scene of the document on its own: it then shows what goes out,
+ * live content included.
+ */
+struct LiveView
+{
+  virtual ~LiveView();
+  //! The latest picture of this view; null until there is one. Asking is
+  //! what makes the next one: a view nobody asks is not rendered.
+  virtual QImage render(const ViewRequest& request) = 0;
+};
+
 /**
  * A scene made by hand: primitives, lights and cameras placed in a 3D view,
  * sent out as scene graph nodes for the Scene Preprocessor and the renderers.
@@ -56,6 +76,12 @@ public:
     return Id<Process::Port>{10000 + node};
   }
 
+  //! Set by the execution of the process while the score plays, null
+  //! otherwise. GUI thread.
+  LiveView* liveView() const noexcept { return m_liveView; }
+  void setLiveView(LiveView* v);
+  void liveViewChanged() W_SIGNAL(liveViewChanged);
+
 private:
   void init();
   //! Makes the inlets those of the Input nodes of the scene, in their order.
@@ -64,6 +90,7 @@ private:
   QString prettyName() const noexcept override;
 
   SceneData m_scene;
+  LiveView* m_liveView{};
 };
 
 using ProcessFactory = Process::ProcessFactory_T<Gfx::SceneEditor::Model>;

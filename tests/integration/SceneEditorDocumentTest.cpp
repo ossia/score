@@ -1042,3 +1042,136 @@ TEST_CASE(
     waitFor([] { return false; }, 300);
   });
 }
+
+namespace
+{
+//! Pixels of two pictures of the view that are not the same.
+int differingPixels(const QImage& a, const QImage& b)
+{
+  if(a.size() != b.size())
+    return a.width() * a.height();
+  int n = 0;
+  for(int y = 0; y < a.height(); y++)
+    for(int x = 0; x < a.width(); x++)
+    {
+      const QRgb p = a.pixel(x, y), q = b.pixel(x, y);
+      if(std::abs(qRed(p) - qRed(q)) > 12 || std::abs(qGreen(p) - qGreen(q)) > 12
+         || std::abs(qBlue(p) - qBlue(q)) > 12)
+        n++;
+    }
+  return n;
+}
+}
+
+TEST_CASE(
+    "Scene Editor: while the score plays, the view shows what the inputs receive",
+    "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    // The source keeps its default scene: a cube on a floor.
+    auto* source = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(source);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(proc);
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    editor->resize(900, 600);
+    editor->show();
+    auto* view = viewOf(*editor);
+    REQUIRE(view);
+
+    // The edited scene: nothing but an Input node, which the source goes to.
+    for(const char* name : {"Cube", "Floor", "Light", "Camera"})
+    {
+      REQUIRE(selectNode(*editor, name));
+      QKeyEvent del{QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier};
+      QCoreApplication::sendEvent(view, &del);
+    }
+    REQUIRE(addNode(*editor, "Input"));
+    REQUIRE(proc->inlets().size() == 1);
+    Dataflow::onCreateCable(doc->context(), *source->outlets()[0], *proc->inlets()[0]);
+    // Nothing selected: no gizmo over the picture.
+    if(auto* tree = editor->findChild<QTreeWidget*>())
+      tree->setCurrentItem(nullptr);
+    waitFor([] { return false; }, 300);
+
+    // Stopped: the view has nothing to show of the input. Once the window
+    // has the size it keeps.
+    QImage settled = view->grab().toImage();
+    waitFor(
+        [&] {
+          waitFor([] { return false; }, 150);
+          QImage next = view->grab().toImage();
+          const bool same = next.size() == settled.size();
+          settled = std::move(next);
+          return same;
+        },
+        5000);
+    const QImage stopped = view->grab().toImage();
+    REQUIRE(!stopped.isNull());
+    if(stopped.width() < 100 || stopped.height() < 100)
+      SKIP("no view to look at");
+    // It is a steady picture.
+    CHECK(differingPixels(view->grab().toImage(), stopped) < 50);
+
+    REQUIRE(ctx.guiApplicationPlugin<Audio::ApplicationPlugin>().audio);
+    auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    auto& plugin = doc->context().plugin<Execution::DocumentPlugin>();
+    exec.request_play_global(true);
+    waitFor([] { return false; }, 300);
+    REQUIRE(plugin.isPlaying());
+
+    // Playing: the cube and the floor of the source are in the view.
+    int most = 0;
+    QImage playing;
+    const bool shown = waitFor(
+        [&] {
+          playing = view->grab().toImage();
+          most = std::max(most, differingPixels(playing, stopped));
+          return most > stopped.width() * stopped.height() / 50;
+        },
+        8000);
+    CAPTURE(most, stopped.width(), stopped.height());
+    CHECK(shown);
+    if(qEnvironmentVariableIsSet("SCORE_TEST_KEEP_IMAGES"))
+    {
+      stopped.save(qEnvironmentVariable("SCORE_TEST_KEEP_IMAGES") + "/live-stopped.png");
+      playing.save(qEnvironmentVariable("SCORE_TEST_KEEP_IMAGES") + "/live-playing.png");
+    }
+
+    // The Input node moved while it plays: what it holds moves in the view.
+    REQUIRE(selectNode(*editor, "Input"));
+    const auto position = numberBoxes(*editor, "Position");
+    REQUIRE(position.size() == 3);
+    position[0]->setValue(3.);
+    QMetaObject::invokeMethod(position[0], "editingFinished");
+    if(auto* tree = editor->findChild<QTreeWidget*>())
+      tree->setCurrentItem(nullptr);
+    int movedMost = 0;
+    QImage moved;
+    const bool didMove = waitFor(
+        [&] {
+          moved = view->grab().toImage();
+          movedMost = std::max(movedMost, differingPixels(moved, playing));
+          return movedMost > stopped.width() * stopped.height() / 100;
+        },
+        8000);
+    CAPTURE(movedMost);
+    CHECK(didMove);
+    if(qEnvironmentVariableIsSet("SCORE_TEST_KEEP_IMAGES"))
+      moved.save(qEnvironmentVariable("SCORE_TEST_KEEP_IMAGES") + "/live-moved.png");
+
+    // Stopped again: the view draws the document's scene on its own again.
+    exec.request_stop();
+    waitFor([] { return false; }, 500);
+    CHECK(!plugin.isPlaying());
+    position[0]->setValue(0.);
+    QMetaObject::invokeMethod(position[0], "editingFinished");
+    if(auto* tree = editor->findChild<QTreeWidget*>())
+      tree->setCurrentItem(nullptr);
+    waitFor([] { return false; }, 300);
+    CHECK(differingPixels(view->grab().toImage(), stopped) < stopped.width() * stopped.height() / 200);
+  });
+}

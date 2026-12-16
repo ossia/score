@@ -18,6 +18,7 @@ class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QKeyEvent;
+class QTimer;
 class QLineEdit;
 class QPushButton;
 class QStackedWidget;
@@ -96,6 +97,8 @@ private:
   //! Draws the picture of the view: the scene through the Geometry viewer's
   //! renderer.
   std::unique_ptr<SceneView> m_sceneView;
+  //! Repaints the view while the score plays.
+  QTimer* m_liveTimer{};
   SceneBuilder m_builder;
   //! Files added to the scene and still loading, and where each goes. Their
   //! nodes are made once the files of one drop are all loaded and their size
