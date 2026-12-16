@@ -24,6 +24,9 @@
 #include <core/document/DocumentModel.hpp>
 
 #include <catch2/catch_approx.hpp>
+
+#include <cmath>
+#include <memory>
 #include <catch2/catch_test_macros.hpp>
 
 using Catch::Approx;
@@ -282,5 +285,146 @@ TEST_CASE("Automation curve offset from zero keeps every later segment", "[autom
     CHECK(curve->value_at(0.6) == Approx(0.f).margin(1e-6));
     CHECK(curve->value_at(0.8) == Approx(0.5f).margin(1e-6));
     CHECK(curve->value_at(1.) == Approx(1.f).margin(1e-6));
+  });
+}
+
+namespace
+{
+//! An automation of [0, 1] with the curve given, as the segments' ends
+struct JumpCurve
+{
+  std::unique_ptr<Automation::ProcessModel> proc;
+  explicit JumpCurve(score::Document& doc, std::vector<std::pair<QPointF, QPointF>> segs)
+  {
+    QObject* owner = new QObject{&doc.model()};
+    proc = std::make_unique<Automation::ProcessModel>(
+        TimeVal::fromMsecs(1000.), Id<Process::ProcessModel>{1}, owner);
+    proc->setMin(0.);
+    proc->setMax(1.);
+    auto& cm = proc->curve();
+    cm.clear();
+    int id = 1;
+    for(auto& [a, b] : segs)
+    {
+      auto seg = new Curve::LinearSegment{Id<Curve::SegmentModel>{id++}, &cm};
+      seg->setStart(a);
+      seg->setEnd(b);
+      cm.addSegment(seg);
+    }
+  }
+};
+
+double after(double x)
+{
+  return std::nextafter(x, 2.);
+}
+}
+
+TEST_CASE("A vertical segment is a jump in playback, just after where it is", "[automation][values][jump]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    // Up to 0.2 at 0.5, up to 0.8 there, then to 1
+    JumpCurve c{*doc, {{{0., 0.}, {0.5, 0.2}}, {{0.5, 0.2}, {0.5, 0.8}}, {{0.5, 0.8}, {1., 1.}}}};
+    auto curve = make_execution_curve(*c.proc);
+    CHECK(curve->value_at(0.25) == Approx(0.1f).margin(1e-6));
+    // At it, the value before; one step after, the value after
+    CHECK(curve->value_at(0.5) == Approx(0.2f).margin(1e-6));
+    CHECK(curve->value_at(after(0.5)) == Approx(0.8f).margin(1e-5));
+    // And on from there, as drawn
+    CHECK(curve->value_at(0.6) == Approx(0.84f).margin(1e-5));
+    CHECK(curve->value_at(0.75) == Approx(0.9f).margin(1e-5));
+    CHECK(curve->value_at(1.) == Approx(1.f).margin(1e-6));
+  });
+}
+
+TEST_CASE("Jumps one after the other at the same place are each a step later", "[automation][values][jump]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    JumpCurve c{*doc, {{{0., 0.}, {0.5, 0.2}},
+                       {{0.5, 0.2}, {0.5, 0.8}},
+                       {{0.5, 0.8}, {0.5, 0.4}},
+                       {{0.5, 0.4}, {1., 0.4}}}};
+    auto curve = make_execution_curve(*c.proc);
+    CHECK(curve->value_at(0.5) == Approx(0.2f).margin(1e-6));
+    CHECK(curve->value_at(after(0.5)) == Approx(0.8f).margin(1e-5));
+    CHECK(curve->value_at(after(after(0.5))) == Approx(0.4f).margin(1e-5));
+    CHECK(curve->value_at(0.6) == Approx(0.4f).margin(1e-6));
+    CHECK(curve->value_at(0.9) == Approx(0.4f).margin(1e-6));
+  });
+}
+
+TEST_CASE("A curve that starts with a jump starts from the value it jumps from", "[automation][values][jump]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    JumpCurve c{*doc, {{{0.2, 0.1}, {0.2, 0.9}}, {{0.2, 0.9}, {1., 0.5}}}};
+    auto curve = make_execution_curve(*c.proc);
+    CHECK(curve->value_at(0.) == Approx(0.1f).margin(1e-6));
+    CHECK(curve->value_at(0.2) == Approx(0.1f).margin(1e-6));
+    CHECK(curve->value_at(after(0.2)) == Approx(0.9f).margin(1e-5));
+    CHECK(curve->value_at(0.6) == Approx(0.7f).margin(1e-5));
+  });
+}
+
+TEST_CASE("In a hole of a curve, playback holds the last value", "[automation][values][hole]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    // Up to 0.3 at 0.3, nothing until 0.7, from 0.9 there to 1
+    JumpCurve c{*doc, {{{0., 0.}, {0.3, 0.3}}, {{0.7, 0.9}, {1., 1.}}}};
+    auto curve = make_execution_curve(*c.proc);
+    CHECK(curve->value_at(0.15) == Approx(0.15f).margin(1e-6));
+    CHECK(curve->value_at(0.3) == Approx(0.3f).margin(1e-6));
+    CHECK(curve->value_at(0.5) == Approx(0.3f).margin(1e-6));
+    CHECK(curve->value_at(0.7) == Approx(0.3f).margin(1e-6));
+    CHECK(curve->value_at(after(0.7)) == Approx(0.9f).margin(1e-5));
+    CHECK(curve->value_at(0.85) == Approx(0.95f).margin(1e-5));
+    CHECK(curve->value_at(1.) == Approx(1.f).margin(1e-6));
+  });
+}
+
+TEST_CASE("On an integer time, a jump is one unit later", "[automation][values][jump]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    JumpCurve c{*doc, {{{0., 0.}, {0.5, 0.2}}, {{0.5, 0.2}, {0.5, 0.8}}, {{0.5, 0.8}, {1., 0.8}}}};
+    // As a tempo curve is: dates in flicks, values as they are
+    auto curve = Engine::score_to_ossia::curve<int64_t, double>(
+        [](double x) { return int64_t(x * 1000000.); }, [](double y) { return y; },
+        c.proc->curve().sortedSegments(), {});
+    CHECK(curve->value_at(500000) == Approx(0.2).margin(1e-9));
+    CHECK(curve->value_at(500001) == Approx(0.8).margin(1e-9));
+    CHECK(curve->value_at(700000) == Approx(0.8).margin(1e-9));
+  });
+}
+
+TEST_CASE("A continuous curve has no jump where its scaled values differ by rounding", "[automation][values][jump]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    JumpCurve c{*doc, {{{0., 0.}, {0.3, 0.7}}, {{0.3, 0.7}, {0.6, 0.2}}, {{0.6, 0.2}, {1., 0.9}}}};
+    // The same model value (y, or x) scaled in two places of the conversion, a step
+    // apart: as -ffast-math may round two inlined evaluations differently
+    int calls = 0, xcalls = 0;
+    auto scale_x = [&](double x) { return xcalls++ % 2 ? std::nextafter(x, 2.) : x; };
+    auto scale_y = [&](double y) -> float {
+      const float v = float(y * 10.);
+      return calls++ % 2 ? std::nextafter(v, 100.f) : v;
+    };
+    auto curve = Engine::score_to_ossia::curve<double, float>(
+        scale_x, scale_y, c.proc->curve().sortedSegments(), {});
+    // A point at the end of each segment, none for a jump or a hole
+    CHECK(curve->get_points().size() == 3);
+    CHECK(curve->value_at(0.15) == Approx(3.5f).margin(1e-4));
+    CHECK(curve->value_at(0.45) == Approx(4.5f).margin(1e-4));
+    CHECK(curve->value_at(0.8) == Approx(5.5f).margin(1e-4));
   });
 }
