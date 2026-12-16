@@ -120,3 +120,86 @@ TEST_CASE(
     CHECK(r.geometry == a);
   }
 }
+
+// A geometry published to a node is wrapped into a scene for scene-aware
+// consumers, which cache each input by state and version. A producer that
+// keeps its mesh_list and swaps GPU handles in place (the CSF fast path)
+// flags the buffers dirty: the wrapper must then be a new state, or those
+// consumers keep reading the released buffer. A producer that leaves its marks
+// on (the Scene Preprocessor) does not get a new wrapper in every frame.
+TEST_CASE(
+    "A geometry whose buffers are dirty is wrapped into a new scene state",
+    "[gfx][scene]")
+{
+  MergeGeometriesNode merge;
+  score::test::gfx::CpuRenderList cpu{merge};
+  REQUIRE(cpu.valid());
+  auto& r = *cpu.renderer;
+  const int key{};
+  const NodeRenderer::PortSourceKey port{0, &key};
+
+  int handleA{}, handleB{};
+  auto spec = makeMesh(3);
+  auto& mesh = spec.meshes->meshes[0];
+  mesh.buffers.push_back(
+      {.data = ossia::geometry::gpu_buffer{.handle = &handleA, .byte_size = 64}});
+
+  r.process(0, spec, &key);
+  REQUIRE(r.m_portScenes.find(port) != r.m_portScenes.end());
+  const auto first = r.m_portScenes[port].state;
+  REQUIRE(first);
+
+  SECTION("the same clean geometry keeps its wrapper")
+  {
+    r.process(0, spec, &key);
+    CHECK(r.m_portScenes[port].state == first);
+  }
+
+  SECTION("a handle swapped in place gives a new wrapper")
+  {
+    auto& buf = mesh.buffers[0];
+    ossia::get<ossia::geometry::gpu_buffer>(buf.data).handle = &handleB;
+    buf.dirty = true;
+    r.geometryChanged = false;
+    r.process(0, spec, &key);
+    const auto second = r.m_portScenes[port].state;
+    CHECK(second != first);
+    CHECK(r.geometryChanged);
+    CHECK(ossia::extract_first_geometry(r.m_portScenes[port]) == spec);
+
+    // The mark stays on, the buffer is the one just wrapped: the same state,
+    // for as many frames as it is published.
+    for(int frame = 0; frame < 3; ++frame)
+    {
+      r.geometryChanged = false;
+      r.process(0, spec, &key);
+      CHECK(r.m_portScenes[port].state == second);
+      CHECK(r.geometryChanged);
+    }
+
+    // And one more swap is seen under a mark that was never taken off.
+    ossia::get<ossia::geometry::gpu_buffer>(buf.data).handle = &handleA;
+    r.process(0, spec, &key);
+    CHECK(r.m_portScenes[port].state != second);
+  }
+
+  SECTION("another count under a marked buffer gives a new wrapper")
+  {
+    mesh.buffers[0].dirty = true;
+    mesh.vertices = 6;
+    r.process(0, spec, &key);
+    CHECK(r.m_portScenes[port].state != first);
+  }
+
+  SECTION("bytes marked as changed on the CPU give a new wrapper")
+  {
+    mesh.buffers[0]
+        = {.data = ossia::geometry::cpu_buffer{std::make_shared<int>(1), sizeof(int)},
+           .dirty = true};
+    r.process(0, spec, &key);
+    const auto second = r.m_portScenes[port].state;
+    CHECK(second != first);
+    r.process(0, spec, &key);
+    CHECK(r.m_portScenes[port].state != second);
+  }
+}

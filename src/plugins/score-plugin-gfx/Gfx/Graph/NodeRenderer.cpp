@@ -10,6 +10,7 @@
 #include <QQuaternion>
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/hash.hpp>
 
 namespace
 {
@@ -30,6 +31,43 @@ inline void drawWithPlan(
     }
   }
   mesh.draw(bufs, cb);
+}
+
+struct GeometryBuffers
+{
+  uint64_t identity{};
+  bool cpuDirty{};
+};
+
+// Which GPU buffers the meshes of a geometry are in and how many elements they
+// draw of them, and whether bytes that it carries on the CPU are marked as
+// changed.
+GeometryBuffers geometryBuffers(const ossia::geometry_spec& spec) noexcept
+{
+  GeometryBuffers ret;
+  if(!spec.meshes)
+    return ret;
+  ossia::hash_combine(ret.identity, uint64_t(spec.meshes->dirty_index));
+  for(const auto& mesh : spec.meshes->meshes)
+  {
+    ossia::hash_combine(ret.identity, uint64_t(mesh.vertices));
+    ossia::hash_combine(ret.identity, uint64_t(mesh.indices));
+    ossia::hash_combine(ret.identity, uint64_t(mesh.instances));
+    for(const auto& buf : mesh.buffers)
+    {
+      if(const auto* gpu = ossia::get_if<ossia::geometry::gpu_buffer>(&buf.data))
+      {
+        ossia::hash_combine(ret.identity, uint64_t(uintptr_t(gpu->handle)));
+        ossia::hash_combine(ret.identity, uint64_t(gpu->byte_size));
+        ossia::hash_combine(ret.identity, uint64_t(buf.active_element_count));
+      }
+      else
+      {
+        ret.cpuDirty |= buf.dirty;
+      }
+    }
+  }
+  return ret;
 }
 }
 
@@ -718,26 +756,34 @@ void NodeRenderer::process(
 
   // Backward compat: keep the single geometry field updated
   // (used by GenericNodeRenderer, RenderedRawRasterPipelineNode, etc.)
-  if(this->geometry != v)
+  // A producer may keep its mesh_list and swap buffer handles in place,
+  // flagging them dirty (the CSF fast path does).
+  bool buffersDirty = false;
+  if(v.meshes)
   {
-    this->geometry = v;
-    geometryChanged = true;
-  }
-  else if(this->geometry.meshes)
-  {
-    for(auto& mesh : this->geometry.meshes->meshes)
+    for(auto& mesh : v.meshes->meshes)
     {
       for(auto& buf : mesh.buffers)
       {
         if(buf.dirty)
         {
-          geometryChanged = true;
+          buffersDirty = true;
           break;
         }
       }
-      if(geometryChanged)
+      if(buffersDirty)
         break;
     }
+  }
+
+  if(this->geometry != v)
+  {
+    this->geometry = v;
+    geometryChanged = true;
+  }
+  else if(buffersDirty)
+  {
+    geometryChanged = true;
   }
 
   // Auto-wrap into scene for scene-aware renderers. The wrap is cached
@@ -746,13 +792,26 @@ void NodeRenderer::process(
   // frame even when nothing changed) the wrapper's scene_state shared_ptr
   // stays stable across frames, which is what the merge memoization
   // relies on.
+  // Dirty buffers mean that the handles or the bytes under the same spec may
+  // have changed: scene consumers cache their inputs by state and version, so
+  // they must get a new state, or they would keep reading the released
+  // buffers. A producer may leave its marks on for as long as it publishes the
+  // mesh_list, though (the Scene Preprocessor): GPU buffers that are the same
+  // ones as in the last wrapper do not make a new one. What is written into
+  // them is followed through the buffer itself.
   auto& cache_entry = m_wrapCache[key];
-  if(cache_entry.first != v || !cache_entry.second.state)
+  bool wrap = cache_entry.geometry != v || !cache_entry.scene.state;
+  if(wrap || buffersDirty)
   {
-    cache_entry.first = v;
-    cache_entry.second = ossia::wrap_geometry_as_scene(v);
+    const auto [buffers, cpuDirty] = geometryBuffers(v);
+    if(wrap || cpuDirty || buffers != cache_entry.buffers)
+    {
+      cache_entry.geometry = v;
+      cache_entry.scene = ossia::wrap_geometry_as_scene(v);
+      cache_entry.buffers = buffers;
+    }
   }
-  m_portScenes[key] = cache_entry.second;
+  m_portScenes[key] = cache_entry.scene;
   sceneChanged = true;
   rebuildMergedScene();
 }
