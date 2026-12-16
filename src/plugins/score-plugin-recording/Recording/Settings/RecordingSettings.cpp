@@ -1,8 +1,8 @@
 #include <ossia/detail/flicks.hpp>
 #include "RecordingSettings.hpp"
+#include <Recording/Takes/PlaceAddressTakes.hpp>
 
 #if SCORE_RECORDING_TEXTURES
-#include <Recording/Takes/PlaceAddressTakes.hpp>
 #include <Recording/Video/VideoEncoding.hpp>
 #include <Gfx/Libav/LibavSettingsWidget.hpp>
 #endif
