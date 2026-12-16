@@ -11,7 +11,7 @@
 #include <Curve/Commands/UpdateCurve.hpp>
 #include <Curve/CurveConversion.hpp>
 #include <Curve/CurveModel.hpp>
-#include <Curve/Envelope.hpp>
+#include <score/graphics/Envelope.hpp>
 #include <Curve/CurvePresenter.hpp>
 #include <Curve/CurveView.hpp>
 #include <Curve/Palette/CommandObjects/CreatePointCommandObject.hpp>
@@ -363,7 +363,8 @@ struct CurveUi
   std::unique_ptr<Curve::Presenter> presenter;
   std::unique_ptr<Curve::ToolPalette> palette;
 
-  explicit CurveUi(const CurveDoc& d, QRectF r = {0., 0., 1000., 200.})
+  //! `edited`: as the layer with the focus is; else as any other layer
+  explicit CurveUi(const CurveDoc& d, QRectF r = {0., 0., 1000., 200.}, bool edited = true)
       : d{d}
       , rect{r}
   {
@@ -374,6 +375,7 @@ struct CurveUi
     view->setRect(rect);
     view->setDefaultWidth(rect.width());
     presenter->setRect(rect);
+    presenter->setEdited(edited);
     palette = std::make_unique<Curve::ToolPalette>(d.context(), *presenter);
     settings().setTool(Curve::Tool::Select);
     // As ScenarioDocumentPresenter does for the focused process.
@@ -1461,6 +1463,350 @@ TEST_CASE("A few samples stay points that can be edited", "[curve][sampled]")
     CHECK(s.type == Metadata<ConcreteKey_k, Curve::LinearSegment>::get());
 }
 
+namespace
+{
+Curve::SegmentData seg(int id, QPointF a, QPointF b, std::optional<int> prev, std::optional<int> next)
+{
+  Curve::SegmentData d;
+  d.id = Id<Curve::SegmentModel>{id};
+  d.start = a;
+  d.end = b;
+  d.previous = prev ? OptionalId<Curve::SegmentModel>{Id<Curve::SegmentModel>{*prev}}
+                    : OptionalId<Curve::SegmentModel>{};
+  d.following = next ? OptionalId<Curve::SegmentModel>{Id<Curve::SegmentModel>{*next}}
+                     : OptionalId<Curve::SegmentModel>{};
+  d.type = Metadata<ConcreteKey_k, Curve::LinearSegment>::get();
+  d.specificSegmentData = QVariant::fromValue(Curve::LinearSegmentData{});
+  return d;
+}
+
+//! A chain of segments through `pts`, ids from `id0`
+void chainThrough(std::vector<Curve::SegmentData>& out, const Points& pts, int id0)
+{
+  for(std::size_t i = 0; i + 1 < pts.size(); i++)
+    out.push_back(seg(
+        id0 + int(i), pts[i], pts[i + 1], i > 0 ? std::optional<int>{id0 + int(i) - 1} : std::nullopt,
+        i + 2 < pts.size() ? std::optional<int>{id0 + int(i) + 1} : std::nullopt));
+}
+
+//! A curve's layer as it is drawn, not edited, in a scene of its own
+struct CurveDrawing
+{
+  QGraphicsScene scene;
+  TestStyle colors;
+  QObject parent;
+  Curve::View* view = new Curve::View{nullptr};
+  std::unique_ptr<Curve::Presenter> presenter;
+  QRectF rect{0., 0., 1000., 200.};
+  explicit CurveDrawing(const CurveDoc& d)
+  {
+    scene.addItem(view);
+    presenter = std::make_unique<Curve::Presenter>(
+        d.context(), colors.style, d.curve(), view, &parent);
+    view->setRect(rect);
+    view->setDefaultWidth(rect.width());
+    presenter->setRect(rect);
+    settle();
+  }
+  QImage render()
+  {
+    QImage img{int(rect.width()), int(rect.height()), QImage::Format_ARGB32};
+    img.fill(Qt::transparent);
+    QPainter p{&img};
+    scene.render(&p, rect, rect);
+    return img;
+  }
+  //! A drawn pixel in column x within `margin` of y
+  static bool litNear(const QImage& img, int x, double y, double margin)
+  {
+    for(int py = 0; py < img.height(); py++)
+      if(qAlpha(img.pixel(x, py)) > 0 && std::abs(py - y) <= margin)
+        return true;
+    return false;
+  }
+};
+}
+
+TEST_CASE("A curve of many points has views of its points only while it is edited", "[curve][views]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    CurveDoc d{ctx};
+    // 500 points, a curved segment from 30% to 90%, 500 more points
+    std::vector<Curve::SegmentData> segs;
+    Points left, right;
+    for(int i = 0; i < 500; i++)
+      left.emplace_back(0.3 * i / 499., 0.5 + 0.1 * std::sin(i * 0.3));
+    for(int i = 0; i < 500; i++)
+      right.emplace_back(0.9 + 0.1 * i / 499., 0.5 + 0.1 * std::sin(i * 0.3));
+    chainThrough(segs, left, 1000);
+    auto curved = seg(1999, left.back(), {0.9, right.front().y()}, 1498, 2000);
+    curved.end.setY(right.front().y());
+    curved.type = Metadata<ConcreteKey_k, Curve::PowerSegment>::get();
+    curved.specificSegmentData = QVariant::fromValue(Curve::PowerSegmentData{12.});
+    segs.back().following = Id<Curve::SegmentModel>{1999};
+    std::vector<Curve::SegmentData> r;
+    chainThrough(r, right, 2000);
+    r.front().previous = Id<Curve::SegmentModel>{1999};
+    segs.push_back(curved);
+    segs.insert(segs.end(), r.begin(), r.end());
+    // A visible bend: from 0.6 to 0.4 at the ends
+    segs[498].end.setY(0.6);
+    segs[499].start.setY(0.6);
+    segs[499].end.setY(0.2);
+    segs[500].start.setY(0.2);
+    CommandDispatcher<>{d.context().commandStack}.submit(
+        new Curve::UpdateCurve{d.curve(), std::move(segs)});
+    settle();
+    REQUIRE(d.curve().points().size() == 1000);
+
+    CurveDrawing draw{d};
+    auto& presenter = *draw.presenter;
+    // Not edited: drawn by its view alone, no item for its points
+    CHECK(presenter.points().empty());
+    CHECK(presenter.segments().empty());
+    CHECK(draw.view->directDraw());
+    CHECK(draw.view->childItems().empty());
+
+    // Drawn as with the views: the curved segment bends, away from its chord
+    const auto img = draw.render();
+    const Curve::SegmentModel* bend{};
+    for(auto* s : d.curve().sortedSegments())
+      if(s->start().x() > 0.29 && s->end().x() < 0.91 && s->end().x() - s->start().x() > 0.5)
+        bend = s;
+    REQUIRE(bend);
+    for(double x : {0.45, 0.6, 0.75})
+    {
+      INFO("x " << x);
+      const double y = (1. - bend->valueAt(x)) * 200.;
+      const double t = (x - bend->start().x()) / (bend->end().x() - bend->start().x());
+      const double chord = (1. - (bend->start().y() + t * (bend->end().y() - bend->start().y()))) * 200.;
+      REQUIRE(std::abs(y - chord) > 15.);
+      CHECK(CurveDrawing::litNear(img, int(x * 1000.), y, 2.5));
+      CHECK(!CurveDrawing::litNear(img, int(x * 1000.), chord, 2.5));
+    }
+
+    // Edited: a view for every point and segment, to grab them
+    presenter.setEdited(true);
+    settle();
+    CHECK(presenter.points().size() == 1000);
+    CHECK(presenter.segments().size() == 999);
+    CHECK(!draw.view->directDraw());
+
+    // Edited no more: back to the view alone
+    presenter.setEdited(false);
+    settle();
+    CHECK(presenter.points().empty());
+    CHECK(draw.view->directDraw());
+
+    // A curve of a few points keeps its views, edited or not
+    CurveDoc small{ctx};
+    small.setPolyline({{0., 0.}, {0.5, 1.}, {1., 0.5}});
+    CurveDrawing smallDraw{small};
+    CHECK(smallDraw.presenter->points().size() == 3);
+    CHECK(!smallDraw.view->directDraw());
+  });
+}
+
+TEST_CASE("Every curve that can be edited by its points has views of them when edited", "[curve][views]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    for(std::size_t n : {Curve::editableSegmentsMax, Curve::editableSegmentsMax + 1})
+    {
+      INFO(n << " points");
+      CurveDoc d{ctx};
+      Points pts;
+      for(std::size_t i = 0; i < n; i++)
+        pts.emplace_back(double(i) / double(n - 1), 0.5 + 0.3 * std::sin(i * 0.01));
+      d.setPolyline(pts);
+      CurveDrawing draw{d};
+      draw.presenter->setEdited(true);
+      settle();
+      if(n <= Curve::editableSegmentsMax)
+      {
+        CHECK(draw.presenter->points().size() == n);
+        CHECK(!draw.view->directDraw());
+      }
+      else
+      {
+        CHECK(draw.presenter->points().empty());
+        CHECK(draw.view->directDraw());
+      }
+    }
+    // Made from as many samples: points that can be edited, one past: sampled
+    std::vector<float> v(Curve::editableSegmentsMax, 0.5f);
+    CHECK(Curve::curveFromSamples(v).size() == Curve::editableSegmentsMax - 1);
+    v.push_back(0.5f);
+    CHECK(Curve::curveFromSamples(v).size() == 1);
+  });
+}
+
+TEST_CASE("A curve with a hole is drawn with the hole when it is not edited", "[curve][views]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    CurveDoc d{ctx};
+    // Two chains, from 0 to 30% and from 70% to 100%, nothing between
+    std::vector<Curve::SegmentData> segs;
+    Points a, b;
+    for(int i = 0; i < 300; i++)
+      a.emplace_back(0.3 * i / 299., 0.2 + 0.05 * (i % 2));
+    for(int i = 0; i < 300; i++)
+      b.emplace_back(0.7 + 0.3 * i / 299., 0.8 - 0.05 * (i % 2));
+    chainThrough(segs, a, 1000);
+    chainThrough(segs, b, 2000);
+    CommandDispatcher<>{d.context().commandStack}.submit(
+        new Curve::UpdateCurve{d.curve(), std::move(segs)});
+    settle();
+    REQUIRE(curveError(d.curve()) == "");
+
+    CurveDrawing draw{d};
+    REQUIRE(draw.view->directDraw());
+    const auto img = draw.render();
+    // The chains are drawn, the hole is not
+    CHECK(CurveDrawing::litNear(img, 150, (1. - 0.22) * 200., 10.));
+    CHECK(CurveDrawing::litNear(img, 850, (1. - 0.78) * 200., 10.));
+    for(int x : {350, 500, 650})
+    {
+      INFO("x " << x);
+      CHECK(!CurveDrawing::litNear(img, x, 100., 100.));
+    }
+  });
+}
+
+TEST_CASE("The first drag on a curve of many points that is not edited moves its point", "[curve][views][edition]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    CurveDoc d{ctx};
+    // 600 points, one alone at the top in the middle
+    Points pts;
+    for(int i = 0; i < 300; i++)
+      pts.emplace_back(0.4 * i / 299., 0.2);
+    pts.emplace_back(0.5, 0.9);
+    for(int i = 0; i < 300; i++)
+      pts.emplace_back(0.6 + 0.4 * i / 299., 0.2);
+    d.setPolyline(pts);
+
+    // Not edited: its layer does not have the focus yet, the press gives it
+    CurveUi ui{d, {0., 0., 1000., 200.}, false};
+    REQUIRE(ui.presenter->points().empty());
+    ui.drag({0.5, 0.9}, {{0.5, 0.8}, {0.5, 0.6}});
+    CHECK(curveError(d.curve()) == "");
+    CHECK(pointAt(d.curve(), {0.5, 0.6}));
+    CHECK(!pointAt(d.curve(), {0.5, 0.9}));
+  });
+}
+
+TEST_CASE("A pyramid grown a point at a time is the one built at once", "[curve][sampled][envelope]")
+{
+  std::vector<float> ys;
+  uint32_t seed = 12345;
+  for(int i = 0; i < 5000; i++)
+  {
+    seed = seed * 1664525u + 1013904223u;
+    ys.push_back(float(seed % 10000) / 100.f - 50.f);
+  }
+  score::MinMaxPyramid grown;
+  for(std::size_t n = 1; n <= ys.size(); n++)
+  {
+    grown.push_back(ys[n - 1]);
+    // Every few sizes, against one built from scratch
+    if(n < 70 || n % 997 == 0 || n == ys.size())
+    {
+      score::MinMaxPyramid built;
+      built.build(n, [&](std::size_t i) { return ys[i]; });
+      REQUIRE(grown.size() == n);
+      for(std::size_t a = 0; a < n; a += 1 + n / 23)
+        for(std::size_t b = a + 1; b <= n; b += 1 + n / 17)
+        {
+          INFO("n " << n << " [" << a << ", " << b << ")");
+          REQUIRE(grown.range(a, b) == built.range(a, b));
+        }
+    }
+  }
+}
+
+TEST_CASE("A pyramid with points inserted anywhere is the one built at once", "[curve][sampled][envelope]")
+{
+  std::vector<float> ys;
+  score::MinMaxPyramid grown;
+  uint32_t seed = 4242;
+  const auto next = [&] {
+    seed = seed * 1664525u + 1013904223u;
+    return seed;
+  };
+  for(int k = 0; k < 3000; k++)
+  {
+    const float y = float(next() % 10000) / 100.f - 50.f;
+    // Mostly near the end, as values a little late are; some anywhere
+    std::size_t at = ys.size();
+    if(!ys.empty())
+    {
+      const auto r = next();
+      at = r % 4 == 0 ? r / 4 % (ys.size() + 1) : ys.size() - std::min<std::size_t>(ys.size(), r / 4 % 3);
+    }
+    ys.insert(ys.begin() + std::ptrdiff_t(at), y);
+    grown.insert(at, y);
+    const std::size_t n = ys.size();
+    if(n < 70 || n % 499 == 0 || n == 3000)
+    {
+      score::MinMaxPyramid built;
+      built.build(n, [&](std::size_t i) { return ys[i]; });
+      REQUIRE(grown.size() == n);
+      for(std::size_t i = 0; i < n; i++)
+        REQUIRE(grown.value(i) == ys[i]);
+      for(std::size_t a = 0; a < n; a += 1 + n / 23)
+        for(std::size_t b = a + 1; b <= n; b += 1 + n / 17)
+        {
+          INFO("n " << n << " [" << a << ", " << b << ")");
+          REQUIRE(grown.range(a, b) == built.range(a, b));
+        }
+    }
+  }
+}
+
+TEST_CASE("Points at uneven dates make editable segments, or one sampled segment past the limit", "[curve][sampled]")
+{
+  // Uneven x, a vertical jump at 0.5, a point that is not a number
+  std::vector<QPointF> pts;
+  for(int i = 0; i < 200; i++)
+  {
+    const double x = 0.5 * std::pow(i / 199., 2.);
+    pts.emplace_back(x, 0.2 + 0.1 * (i % 2));
+  }
+  pts.emplace_back(0.5, 0.9);
+  pts.emplace_back(0.6, std::numeric_limits<double>::quiet_NaN());
+  pts.emplace_back(1., 0.9);
+
+  // Under the limit: a chain of the segments asked for, through every point
+  const auto lin = Curve::curveFromPoints(pts, 1000);
+  CHECK(Curve::isValidCurve(lin));
+  CHECK(lin.size() == 201);
+  for(const auto& s : lin)
+    CHECK(s.type == Metadata<ConcreteKey_k, Curve::LinearSegment>::get());
+  const auto pow = Curve::curveFromPoints(pts, 1000, Curve::EditableSegments::Power);
+  REQUIRE(!pow.empty());
+  CHECK(pow.front().type == Metadata<ConcreteKey_k, Curve::PowerSegment>::get());
+
+  // Past it: one sampled segment, from the first point to the last
+  const auto s = Curve::curveFromPoints(pts, 100);
+  REQUIRE(s.size() == 1);
+  CHECK(s.front().type == Metadata<ConcreteKey_k, Curve::PointArraySegment>::get());
+  CHECK(s.front().start == QPointF(0., 0.2));
+  CHECK(s.front().end == QPointF(1., 0.9));
+  Curve::PointArraySegment seg{s.front(), nullptr};
+  // Every point where it was, though they are not evenly spaced
+  for(int i = 1; i < 199; i++)
+  {
+    INFO("point " << i);
+    CHECK(seg.valueAt(pts[i].x()) == Approx(pts[i].y()).margin(1e-9));
+  }
+  // The jump is kept: up to it the value before, from it the one after
+  CHECK(seg.valueAt(std::nextafter(0.5, 0.)) == Approx(0.2 + 0.1 * (199 % 2)).margin(1e-6));
+  CHECK(seg.valueAt(0.5) == Approx(0.9));
+  CHECK(seg.valueAt(0.75) == Approx(0.9));
+  // The point that is not a number is skipped
+  CHECK(seg.points().size() == 202);
+}
+
 TEST_CASE("A sampled curve saves and reloads", "[curve][sampled][serialization]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -1633,7 +1979,7 @@ TEST_CASE("The min/max pyramid answers any range as a scan would", "[curve][rend
     std::uniform_real_distribution<float> val{-5.f, 5.f};
     for(auto& y : ys)
       y = val(rng);
-    Curve::MinMaxPyramid pyramid;
+    score::MinMaxPyramid pyramid;
     pyramid.build(n, [&](std::size_t i) { return ys[i]; });
 
     std::uniform_int_distribution<std::size_t> idx{0, n - 1};
@@ -1661,11 +2007,11 @@ TEST_CASE("An envelope keeps each column's extremes at a cost set by the columns
   for(auto& y : ys)
     y = val(rng);
   auto x = [](std::size_t i) { return double(i) / (n - 1); };
-  Curve::MinMaxPyramid pyramid;
+  score::MinMaxPyramid pyramid;
   pyramid.build(n, [&](std::size_t i) { return ys[i]; });
 
   std::vector<QPointF> line;
-  Curve::envelope(
+  score::envelope(
       n, x, [&](std::size_t i) { return ys[i]; }, pyramid, 0, 0., 1., columns, line);
   CHECK(line.size() <= 4 * columns + 4);
 
@@ -1980,10 +2326,10 @@ TEST_CASE("A waveform column spans the line across its edges", "[curve][renderin
   // Two points far apart: each column between them covers the part of the
   // line inside it, no more.
   std::vector<double> xs{0., 4.}, ys{0., 1.};
-  Curve::MinMaxPyramid pyramid;
+  score::MinMaxPyramid pyramid;
   pyramid.build(2, [&](std::size_t i) { return ys[i]; });
   std::vector<QLineF> lines;
-  Curve::envelopeColumns(
+  score::envelopeColumns(
       2, [&](std::size_t i) { return xs[i]; }, [&](std::size_t i) { return ys[i]; },
       pyramid, 0, 0., 1., 4, lines);
   REQUIRE(lines.size() == 4);
@@ -2003,7 +2349,7 @@ TEST_CASE("A waveform column spans the line across its edges", "[curve][renderin
     ys.push_back(1.);
   }
   pyramid.build(xs.size(), [&](std::size_t i) { return ys[i]; });
-  Curve::envelopeColumns(
+  score::envelopeColumns(
       xs.size(), [&](std::size_t i) { return xs[i]; },
       [&](std::size_t i) { return ys[i]; }, pyramid, 0, 95., 1., 10, lines);
   for(const auto& l : lines)
@@ -2012,7 +2358,7 @@ TEST_CASE("A waveform column spans the line across its edges", "[curve][renderin
     CHECK(std::min(l.y1(), l.y2()) > 0.9);
   }
   // Outside the points: nothing.
-  Curve::envelopeColumns(
+  score::envelopeColumns(
       2, [&](std::size_t i) { return xs[i]; }, [&](std::size_t i) { return ys[i]; },
       pyramid, 0, -10., 1., 5, lines);
   CHECK(lines.empty());
@@ -2874,33 +3220,33 @@ TEST_CASE("Points dragged across vertical steps and chain ends", "[curve][editio
 TEST_CASE("Envelope edge cases", "[curve][rendering]")
 {
   std::vector<double> xs{0., 1., 2., 3., 4., 5., 6., 7.}, ys{0., 1., 0., 1., 0., 1., 0., 1.};
-  Curve::MinMaxPyramid pyramid;
+  score::MinMaxPyramid pyramid;
   pyramid.build(xs.size(), [&](std::size_t i) { return ys[i]; });
   auto x = [&](std::size_t i) { return xs[i]; };
   auto y = [&](std::size_t i) { return ys[i]; };
 
   std::vector<QPointF> line;
-  Curve::envelope(0, x, y, pyramid, 0, 0., 1., 10, line);
+  score::envelope(0, x, y, pyramid, 0, 0., 1., 10, line);
   CHECK(line.empty());
-  Curve::envelope(xs.size(), x, y, pyramid, 0, 0., 7., 0, line);
+  score::envelope(xs.size(), x, y, pyramid, 0, 0., 7., 0, line);
   CHECK(line.empty());
-  Curve::envelope(xs.size(), x, y, pyramid, 0, 3., 1., 10, line);
+  score::envelope(xs.size(), x, y, pyramid, 0, 3., 1., 10, line);
   CHECK(line.empty());
   // Inside the points: their neighbours on both sides, to reach the edges.
-  Curve::envelope(xs.size(), x, y, pyramid, 0, 2.5, 4.5, 2, line);
+  score::envelope(xs.size(), x, y, pyramid, 0, 2.5, 4.5, 2, line);
   REQUIRE(!line.empty());
   CHECK(line.front().x() == 2.);
   CHECK(line.back().x() >= 5.);
 
   std::vector<QLineF> cols;
-  Curve::envelopeColumns(0, x, y, pyramid, 0, 0., 1., 10, cols);
+  score::envelopeColumns(0, x, y, pyramid, 0, 0., 1., 10, cols);
   CHECK(cols.empty());
-  Curve::envelopeColumns(xs.size(), x, y, pyramid, 0, 0., 0., 10, cols);
+  score::envelopeColumns(xs.size(), x, y, pyramid, 0, 0., 0., 10, cols);
   CHECK(cols.empty());
 
-  CHECK(Curve::pixelColumns(0., 10., 0.).count == 0);
-  CHECK(Curve::pixelColumns(10., 0., 1.).count == 0);
-  const auto c = Curve::pixelColumns(0.3, 10.2, 2.);
+  CHECK(score::pixelColumns(0., 10., 0.).count == 0);
+  CHECK(score::pixelColumns(10., 0., 1.).count == 0);
+  const auto c = score::pixelColumns(0.3, 10.2, 2.);
   CHECK(c.width == 0.5);
   CHECK(c.first == 0.);
   CHECK(c.count == 21);
