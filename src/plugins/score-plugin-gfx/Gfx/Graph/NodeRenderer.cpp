@@ -91,6 +91,7 @@ void NodeRenderer::removeInputEdge(RenderList&, Edge& edge)
 
   m_portGeometries.erase(key);
   m_portScenes.erase(key);
+  m_portExtracted.erase(key);
   m_wrapCache.erase(key);
 
   // Also drop the legacy nullptr-keyed slot in case this edge was the sole
@@ -98,6 +99,7 @@ void NodeRenderer::removeInputEdge(RenderList&, Edge& edge)
   const PortSourceKey legacyKey{port, nullptr};
   m_portGeometries.erase(legacyKey);
   m_portScenes.erase(legacyKey);
+  m_portExtracted.erase(legacyKey);
   m_wrapCache.erase(legacyKey);
 
   // Force rebuildMergedScene to recompute from scratch next time.
@@ -747,7 +749,23 @@ void NodeRenderer::process(
 
   // For backward compatibility: extract the first geometry from the scene
   // so that renderers that only understand geometry_spec still work.
-  auto geom = ossia::extract_first_geometry(v);
+  // Producers publish every frame; the walk is O(nodes), and finds nothing
+  // in a scene whose meshes are all instanced, so only redo it when the
+  // state or its version changed. Holding the state keeps its address from
+  // being reused by a different scene.
+  ossia::geometry_spec geom;
+  auto& seen = m_portExtracted[key];
+  if(v.state && seen.state == v.state && seen.version == v.state->version)
+  {
+    if(auto it = m_portGeometries.find(key); it != m_portGeometries.end())
+      geom = it->second;
+  }
+  else
+  {
+    geom = ossia::extract_first_geometry(v);
+    seen.state = v.state;
+    seen.version = v.state ? v.state->version : 0;
+  }
   if(geom)
   {
     m_portGeometries[key] = geom;
