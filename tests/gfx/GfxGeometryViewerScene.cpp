@@ -1,0 +1,340 @@
+// What the Geometry viewer's renderer draws for the Scene Editor's view, read
+// back from the GPU.
+#include "GfxHalpNodes.hpp"
+#include "IsfTestCommon.hpp"
+
+#include <score_test/Document.hpp>
+
+#include <Threedim/GeometryViewer/Node.hpp>
+#include <Threedim/GeometryViewer/Process.hpp>
+#include <Threedim/Primitive.hpp>
+#include <Threedim/SceneEditor/Node.hpp>
+
+#include <Crousti/CpuAnalysisNode.hpp>
+#include <Crousti/CpuFilterNode.hpp>
+#include <Crousti/GfxNode.hpp>
+#include <Crousti/ProcessModel.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
+
+#include <algorithm>
+
+using namespace score::test;
+using namespace score::test::gfx;
+using score::test::gfx::isf::corpus;
+
+namespace
+{
+struct Shot
+{
+  bool skipped{};
+  std::string error;
+  ReadbackImage img;
+};
+
+//! The brightest channel of the picture.
+int brightest(const ReadbackImage& img)
+{
+  int res = 0;
+  for(int y = 0; y < img.height; y++)
+    for(int x = 0; x < img.width; x++)
+    {
+      const auto p = img.at(x, y);
+      res = std::max({res, int(p[0]), int(p[1]), int(p[2])});
+    }
+  return res;
+}
+}
+
+TEST_CASE(
+    "Geometry viewer: a scene with nothing to draw shows the background",
+    "[gfx][threedim][viewer]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  // No node at all, and a node that is hidden.
+  const bool hidden = GENERATE(false, true);
+  CAPTURE(backend_name(api), hidden);
+
+  auto state = std::make_shared<ossia::scene_state>();
+  std::vector<ossia::scene_node_ptr> roots;
+  if(hidden)
+  {
+    auto n = std::make_shared<ossia::scene_node>();
+    n->visible = false;
+    n->active = false;
+    n->children = std::make_shared<std::vector<ossia::scene_payload>>(
+        std::vector<ossia::scene_payload>{ossia::scene_transform{}});
+    roots.push_back(std::move(n));
+  }
+  state->roots = std::make_shared<std::vector<ossia::scene_node_ptr>>(std::move(roots));
+  state->version = 1;
+  state->dirty_index = 1;
+
+  Shot s;
+  run_in_gui_app([&](const score::GUIApplicationContext& app) {
+    GfxPipeline p;
+    auto mailbox = std::make_shared<Gfx::SceneEditor::SceneMailbox>();
+    mailbox->set(state);
+    auto src = std::make_unique<Gfx::SceneEditor::Node>(mailbox);
+    auto* srcNode = src.get();
+    auto gv = std::make_unique<Gfx::GeometryViewer::GeometryViewerNode>();
+    // The background alone: no plane, no axes.
+    gv->processControl(11, false);
+    gv->processControl(12, false);
+    auto* gvNode = gv.get();
+    const int source = p.addNode(std::move(src));
+    const int viewer = p.addNode(std::move(gv));
+    if(source < 0 || viewer < 0)
+    {
+      s.error = "node build failed: " + p.error();
+      return;
+    }
+    p.wire(srcNode->output[0], gvNode->input[1]);
+    const int sink = p.addSink({96, 96});
+    p.wire(p.nodeImageOut(viewer, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      s.skipped = p.skipped();
+      s.error = s.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    s.img = p.readback(sink);
+    if(!s.img.valid())
+      s.error = "empty readback";
+  });
+  if(s.skipped)
+    SKIP("backend unavailable");
+  INFO("error=" << s.error);
+  REQUIRE(s.error.empty());
+
+  // The gradient of the background is dark from top to bottom; the quad a
+  // renderer with no geometry draws is white.
+  CHECK(brightest(s.img) < 100);
+}
+
+namespace
+{
+//! A cube, with or without a picture (red over blue) on the viewer's texture
+//! inlet: one geometry, which the renderer draws on its own.
+Shot cubeShot(score::gfx::GraphicsApi api, Gfx::GeometryViewer::Mode mode, bool textured)
+{
+  Shot s;
+  run_in_gui_app([&](const score::GUIApplicationContext& app) {
+    auto* doc = new_document(app);
+    if(!doc)
+    {
+      s.error = "no document";
+      return;
+    }
+    HalpProcesses procs;
+    GfxPipeline p;
+    const int image = textured ? p.addIsf(corpus("syn-red-over-blue.fs")) : 0;
+    const int cube = p.addNode(procs.make<Threedim::Cube>(doc->context()));
+    auto gv = std::make_unique<Gfx::GeometryViewer::GeometryViewerNode>();
+    gv->processControl(2, int(mode));
+    gv->processControl(11, false);
+    gv->processControl(12, false);
+    auto* gvNode = gv.get();
+    const int viewer = p.addNode(std::move(gv));
+    if(image < 0 || cube < 0 || viewer < 0)
+    {
+      s.error = "node build failed: " + p.error();
+      return;
+    }
+    if(textured)
+      p.wire(p.imageOut(image, 0), gvNode->input[0]);
+    p.wire(p.nodeSceneOut(cube, 0), gvNode->input[1]);
+    const int sink = p.addSink({96, 96});
+    p.wire(p.nodeImageOut(viewer, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      s.skipped = p.skipped();
+      s.error = s.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    s.img = p.readback(sink);
+    if(!s.img.valid())
+      s.error = "empty readback";
+  });
+  return s;
+}
+
+//! Pixels that differ by more than a rounding between two pictures.
+int differing(const ReadbackImage& a, const ReadbackImage& b)
+{
+  if(a.width != b.width || a.height != b.height)
+    return a.width * a.height;
+  int n = 0;
+  for(int y = 0; y < a.height; y++)
+    for(int x = 0; x < a.width; x++)
+    {
+      const auto p = a.at(x, y), q = b.at(x, y);
+      for(int c = 0; c < 3; c++)
+        if(std::abs(int(p[c]) - int(q[c])) > 2)
+        {
+          n++;
+          break;
+        }
+    }
+  return n;
+}
+}
+
+TEST_CASE(
+    "Geometry viewer: Solid draws a plain geometry without its texture",
+    "[gfx][threedim][viewer]")
+{
+  using Gfx::GeometryViewer::Mode;
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+
+  const Shot bare = cubeShot(api, Mode::Shaded, false);
+  if(bare.skipped)
+    SKIP("backend unavailable");
+  const Shot shaded = cubeShot(api, Mode::Shaded, true);
+  const Shot solid = cubeShot(api, Mode::Solid, true);
+  INFO("errors: " << bare.error << " / " << shaded.error << " / " << solid.error);
+  REQUIRE(bare.error.empty());
+  REQUIRE(shaded.error.empty());
+  REQUIRE(solid.error.empty());
+
+  // Shaded shows the picture on the cube.
+  CHECK(differing(shaded.img, bare.img) > 100);
+  // Solid is the cube as it is with no picture at all.
+  CHECK(differing(solid.img, bare.img) == 0);
+}
+
+namespace
+{
+//! A Scene Editor node with one Input node, moved by `x`, and a cube made by
+//! another process on its inlet (or nothing): what the viewer shows of it,
+//! from a camera that does not move.
+Shot inputShot(score::gfx::GraphicsApi api, bool connected, float x)
+{
+  // The document's scene: an Input node at the root, and nothing else.
+  auto node = std::make_shared<ossia::scene_node>();
+  node->name = "Input";
+  ossia::scene_transform xf;
+  xf.translation[0] = x;
+  node->children = std::make_shared<std::vector<ossia::scene_payload>>(
+      std::vector<ossia::scene_payload>{xf});
+  auto state = std::make_shared<ossia::scene_state>();
+  state->roots = std::make_shared<std::vector<ossia::scene_node_ptr>>(
+      std::vector<ossia::scene_node_ptr>{node});
+  state->version = 1;
+  state->dirty_index = 1;
+  const int32_t key = 7;
+  Gfx::SceneEditor::BuiltScene built{
+      .state = state, .inputs = {Gfx::SceneEditor::InputSlot{.node = key, .path = {0}}}};
+
+  Shot s;
+  run_in_gui_app([&](const score::GUIApplicationContext& app) {
+    auto* doc = new_document(app);
+    if(!doc)
+    {
+      s.error = "no document";
+      return;
+    }
+    HalpProcesses procs;
+    GfxPipeline p;
+    const int cube = p.addNode(procs.make<Threedim::Cube>(doc->context()));
+    auto mailbox = std::make_shared<Gfx::SceneEditor::SceneMailbox>();
+    mailbox->set(built);
+    auto ed = std::make_unique<Gfx::SceneEditor::Node>(mailbox, std::vector<int32_t>{key});
+    auto* edNode = ed.get();
+    auto gv = std::make_unique<Gfx::GeometryViewer::GeometryViewerNode>();
+    gv->processControl(11, false);
+    gv->processControl(12, false);
+    gv->setHostView({});
+    auto* gvNode = gv.get();
+    const int editor = p.addNode(std::move(ed));
+    const int viewer = p.addNode(std::move(gv));
+    if(cube < 0 || editor < 0 || viewer < 0)
+    {
+      s.error = "node build failed: " + p.error();
+      return;
+    }
+    if(connected)
+      p.wire(p.nodeSceneOut(cube, 0), edNode->input[0]);
+    p.wire(edNode->output[0], gvNode->input[1]);
+    const int sink = p.addSink({96, 96});
+    p.wire(p.nodeImageOut(viewer, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      s.skipped = p.skipped();
+      s.error = s.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    s.img = p.readback(sink);
+    if(!s.img.valid())
+      s.error = "empty readback";
+  });
+  return s;
+}
+
+//! How many pixels of a picture are not those of another, and the mean of
+//! their columns.
+std::pair<int, double> differingColumns(const ReadbackImage& a, const ReadbackImage& b)
+{
+  int n = 0;
+  double sum = 0.;
+  if(a.width != b.width || a.height != b.height)
+    return {0, 0.};
+  for(int y = 0; y < a.height; y++)
+    for(int x = 0; x < a.width; x++)
+    {
+      const auto p = a.at(x, y), q = b.at(x, y);
+      for(int c = 0; c < 3; c++)
+        if(std::abs(int(p[c]) - int(q[c])) > 8)
+        {
+          n++;
+          sum += x;
+          break;
+        }
+    }
+  return {n, n ? sum / n : 0.};
+}
+}
+
+TEST_CASE(
+    "Scene Editor input: what its inlet receives is drawn where the Input node is",
+    "[gfx][threedim][viewer][scene_editor]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+
+  const Shot empty = inputShot(api, false, 0.f);
+  if(empty.skipped)
+    SKIP("backend unavailable");
+  const Shot centre = inputShot(api, true, 0.f);
+  const Shot right = inputShot(api, true, 1.5f);
+  const Shot left = inputShot(api, true, -1.5f);
+  INFO("errors: " << empty.error << " / " << centre.error << " / " << right.error << " / "
+                  << left.error);
+  REQUIRE(empty.error.empty());
+  REQUIRE(centre.error.empty());
+  REQUIRE(right.error.empty());
+  REQUIRE(left.error.empty());
+
+  // Nothing connected: the background.
+  CHECK(brightest(empty.img) < 100);
+
+  // The cube of the other process, in the middle; then where the node is.
+  const auto [nc, xc] = differingColumns(centre.img, empty.img);
+  const auto [nr, xr] = differingColumns(right.img, empty.img);
+  const auto [nl, xl] = differingColumns(left.img, empty.img);
+  CAPTURE(nc, xc, nr, xr, nl, xl);
+  REQUIRE(nc > 100);
+  REQUIRE(nr > 100);
+  REQUIRE(nl > 100);
+  // The faces that are lit are what stands out of the background, and which
+  // ones are depends on the side the cube is seen from: the columns say
+  // which side of the picture it is on, not exactly where.
+  CHECK(xr > xc + 10.);
+  CHECK(xl < xc - 10.);
+}

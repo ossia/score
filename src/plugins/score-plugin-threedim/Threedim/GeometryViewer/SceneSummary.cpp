@@ -410,9 +410,23 @@ struct Walker
     else if(auto* prc = ossia::get_if<ossia::primitive_cloud_component_ptr>(&p))
     {
       if(*prc)
-        addRow(
+      {
+        const int32_t row = addRow(
             parent, K::PrimitiveCloud, "Primitive cloud",
             plural((*prc)->primitive_count, "primitive", "primitives"));
+        // Drawn as points: where each primitive is, with its colour, and for
+        // gaussian splats its size
+        if(out.draws.size() < SceneDescription::max_draws)
+          if(auto points = cloudPoints(**prc); points && points->primitive)
+          {
+            out.draws.push_back(
+                {.primitive = points->primitive.get(), .world = world, .material = nullptr});
+            const ossia::aabb box = transformBounds(points->bounds, world);
+            unite(out.summary.rows[row].bounds, box);
+            unite(out.bounds, box);
+            out.clouds.push_back(std::move(points));
+          }
+      }
     }
   }
 
@@ -527,6 +541,10 @@ std::string materialName(
 
 void describeScene(const ossia::scene_spec& scene, SceneDescription& out)
 {
+  // The points of the clouds are converted once and shared for as long as
+  // somebody holds them: held across the walk, a scene that only moves keeps
+  // the ones it had
+  const auto previous = std::move(out.clouds);
   out.clear();
   if(!scene.state || !scene.state->roots)
     return;

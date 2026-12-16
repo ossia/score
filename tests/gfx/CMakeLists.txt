@@ -742,6 +742,22 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
     HEADERS_FROM score_plugin_threedim)
 endif()
 
+# The Geometry viewer's renderer as the Scene Editor's view uses it.
+if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
+  score_add_gfx_plugin_test(geometry_viewer_scene
+    SOURCES GfxGeometryViewerScene.cpp
+    HIDDEN
+      "${_threedim}/Primitive.cpp"
+      "${_threedim}/ModelDisplay/ModelDisplayNode.cpp"
+      "${_threedim}/GeometryViewer/Node.cpp"
+      "${_threedim}/GeometryViewer/SceneDrawer.cpp"
+      "${_threedim}/GeometryViewer/CloudPoints.cpp"
+      "${_threedim}/GeometryViewer/SceneSummary.cpp"
+      "${_threedim}/SceneEditor/Node.cpp"
+    PLUGINS score_plugin_avnd
+    HEADERS_FROM score_plugin_threedim)
+endif()
+
 if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
   score_add_gfx_plugin_test(voxel_mesh_facing
     SOURCES GfxVoxelMeshFacing.cpp

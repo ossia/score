@@ -132,6 +132,15 @@ void TexturePreview::attach(GfxContext* ctx, port_index producer, QSize size)
   m_producer = producer;
   m_readback = std::make_shared<QRhiReadbackResult>();
   m_id = ctx->add_preview(producer, size, m_readback);
+  if(m_onDemand)
+    ctx->set_preview_on_demand(m_id, true);
+}
+
+void TexturePreview::setOnDemand(bool onDemand)
+{
+  m_onDemand = onDemand;
+  if(attached())
+    m_ctx->set_preview_on_demand(m_id, onDemand);
 }
 
 void TexturePreview::setProducer(port_index producer)

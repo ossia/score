@@ -332,6 +332,12 @@ void GfxContext::releaseUnusedPreviewHub()
   }
 }
 
+void GfxContext::set_preview_on_demand(int32_t id, bool onDemand) noexcept
+{
+  if(auto it = m_previews.find(id); it != m_previews.end())
+    it->second.tap->onDemand.store(onDemand, std::memory_order_relaxed);
+}
+
 void GfxContext::want_preview_frame(int32_t id) const noexcept
 {
   if(auto it = m_previews.find(id); it != m_previews.end())
@@ -363,6 +369,7 @@ bool GfxContext::joinPreviewHub(Preview& p)
     if(p.hubInput < 0)
       return false;
     m_previewHub->setInputSize(p.hubInput, p.size);
+    m_previewHub->setInputTap(p.hubInput, p.tap);
   }
   if(p.hubProducer != p.producer)
   {

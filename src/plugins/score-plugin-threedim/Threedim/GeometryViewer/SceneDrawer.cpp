@@ -29,7 +29,9 @@ enum VariantBits : uint8_t
   variant_normal = 1,
   variant_uv = 2,
   variant_color = 4,
-  variant_points = 8
+  variant_points = 8,
+  //! Points with a width of their own (gaussian splats)
+  variant_size = 16
 };
 
 // The uniforms every shader of the Model Display renderer declares: renderer
@@ -106,6 +108,9 @@ layout(location = 2) in vec2 texcoord;
 #if defined(SCENE_COLOR)
 layout(location = 3) in vec4 color;
 #endif
+#if defined(SCENE_SIZE)
+layout(location = 4) in float width;
+#endif
 
 layout(location = 0) out vec3 v_world;
 layout(location = 1) out vec3 v_normal;
@@ -150,7 +155,18 @@ void main()
   gl_Position.y = -gl_Position.y;
 #endif
 #if defined(SCENE_POINTS)
-  gl_PointSize = draw.params.z;
+  float size = draw.params.z;
+#if defined(SCENE_SIZE)
+  // The point's own width as seen from here, in pixels; dots in wireframe
+  if(int(draw.params.x + 0.5) != 1)
+  {
+    const float scale = length(draw.model[0].xyz);
+    const float perUnit = 0.5 * renderer.renderSize.y * abs(camera.matrixProjection[1][1]);
+    const float depth = camera.matrixProjection[3][3] > 0.5 ? 1.0 : max(abs(gl_Position.w), 1e-6);
+    size = clamp(max(size, width * scale * perUnit / depth), 1.0, 40.0);
+  }
+#endif
+  gl_PointSize = size;
 #endif
 }
 )_";
@@ -171,6 +187,7 @@ const int MODE_WIREFRAME = 1;
 const int MODE_POINTS = 2;
 const int MODE_VERTEX_COLORS = 3;
 const int MODE_TEXCOORDS = 4;
+const int MODE_SOLID = 5;
 
 // Lighting is computed in linear light, then encoded for the 8-bit target
 vec3 encode(vec3 c)
@@ -205,6 +222,37 @@ void main()
   if(score_feat(m.feature_mask, SCORE_FEAT_ALPHA_MASK) && base.a < m.alpha_cutoff)
     discard;
 
+#if defined(SCENE_POINTS)
+  float rim = 1.0;
+#if defined(SCENE_SIZE)
+  {
+    // A disc, darker towards its edge: each one reads as a small ball
+    const vec2 d = gl_PointCoord * 2.0 - 1.0;
+    const float r2 = dot(d, d);
+    if(r2 > 1.0)
+      discard;
+    rim = 1.0 - 0.25 * r2;
+  }
+#endif
+  // Points have no surface to light: their colour as it is
+  if(mode == MODE_SHADED || mode == MODE_WIREFRAME || mode == MODE_SOLID)
+  {
+#if defined(SCENE_COLOR)
+    // Solid: without their hue, but with their light and dark, which is all
+    // that tells one point of a cloud from the next
+    const vec3 c = mode == MODE_SOLID
+                       ? vec3(0.3 + 0.6 * dot(v_color.rgb, vec3(0.299, 0.587, 0.114)))
+                       : v_color.rgb;
+#else
+    const vec3 c = mode == MODE_SOLID ? vec3(0.74) : encode(m.baseColor.rgb);
+#endif
+    fragColor = vec4(c * rim, 1.0);
+    return;
+  }
+#endif
+  if(mode == MODE_SOLID)
+    base = vec4(0.5, 0.5, 0.5, 1.0);
+
   if(mode == MODE_WIREFRAME)
   {
     // Rasterised as lines
@@ -238,7 +286,7 @@ void main()
     return;
   }
 
-  if(score_feat(m.feature_mask, SCORE_FEAT_UNLIT))
+  if(mode != MODE_SOLID && score_feat(m.feature_mask, SCORE_FEAT_UNLIT))
   {
     fragColor = vec4(encode(base.rgb), 1.0);
     return;
@@ -262,6 +310,11 @@ void main()
   s.base = base.rgb;
   s.metallic = clamp(m.metallicRoughnessOcclusionUnlit.x, 0.0, 1.0);
   s.roughness = clamp(m.metallicRoughnessOcclusionUnlit.y, 0.04, 1.0);
+  if(mode == MODE_SOLID)
+  {
+    s.metallic = 0.0;
+    s.roughness = 0.6;
+  }
 
   // A key light and a fill light, both turning with the camera, over a
   // little ambient
@@ -286,7 +339,8 @@ void main()
   if(score_feat(m.feature_mask, SCORE_FEAT_HAS_EMISSIVE_TEX))
     emissive = vec3(0.0);
 #endif
-  color += emissive;
+  if(mode != MODE_SOLID)
+    color += emissive;
   fragColor = vec4(encode(color), 1.0);
 }
 )_";
@@ -336,7 +390,7 @@ uint64_t bufferIdentity(const ossia::buffer_resource_ptr& b) noexcept
 //! The attributes of a geometry the shaders read
 uint8_t attributesOf(const ossia::geometry& g) noexcept
 {
-  uint8_t bits = 0;
+  uint8_t bits = g.topology == ossia::geometry::points ? variant_points : 0;
   for(const auto& a : g.attributes)
   {
     switch(a.semantic)
@@ -349,6 +403,9 @@ uint8_t attributesOf(const ossia::geometry& g) noexcept
         break;
       case ossia::attribute_semantic::color0:
         bits |= variant_color;
+        break;
+      case ossia::attribute_semantic::width:
+        bits |= variant_size;
         break;
       default:
         break;
@@ -484,6 +541,10 @@ void SceneDrawer::walk()
   // renderer draws on its own, filters included
   m_active = !(plain && m_desc.gizmos.empty() && m_desc.skipped_instances == 0)
              && (!m_draws.empty() || !m_desc.gizmos.empty());
+  // A scene that holds nothing to draw (empty, or all of it hidden) is drawn
+  // as such: the renderer on its own would draw its default quad
+  if(m_state && m_desc.draws.empty())
+    m_active = true;
 
   // What the scene no longer uses goes; its GPU mesh stays in the cache of
   // the RenderList until nothing else holds its geometry
@@ -711,6 +772,8 @@ bool SceneDrawer::ensureShaders(score::gfx::RenderList& renderer, int variant)
     defines += QStringLiteral("#define SCENE_HAS_COLOR false\n");
   if(variant & variant_points)
     defines += QStringLiteral("#define SCENE_POINTS 1\n");
+  if((variant & variant_points) && (variant & variant_size))
+    defines += QStringLiteral("#define SCENE_SIZE 1\n");
 
   const QString vs = defines + QString::fromUtf8(scene_vertex_shader);
   const QString fs = defines + QString::fromUtf8(scene_default_uniforms)
@@ -742,7 +805,9 @@ score::gfx::Pipeline SceneDrawer::makePipeline(
   const auto* geom = m.mesh ? m.mesh->semanticGeometry() : nullptr;
   if(!geom || !m.mesh->hasGeometry())
     return {};
-  const bool points = Mode(m_mode) == Mode::Points;
+  // Asked for, or what the geometry is made of
+  const bool cloud = m.attributes & variant_points;
+  const bool points = Mode(m_mode) == Mode::Points || cloud;
   const int variant = m.attributes | (points ? variant_points : 0);
   if(!ensureShaders(renderer, variant))
     return {};
@@ -845,7 +910,7 @@ void SceneDrawer::uploadDraws(
       u.uv_offset_scale[3] = tr.scale[1];
       u.params[0] = float(m_mode);
       u.params[1] = float((textureOf(d.texture) ? 1 : 0) | (textureOf(d.emissive) ? 2 : 0));
-      u.params[2] = 2.f;
+      u.params[2] = m_pointSize;
       u.params[3] = tr.rotation;
       std::memcpy(data.data() + i * m_drawStride, &u, sizeof(u));
     }
@@ -1045,6 +1110,11 @@ void SceneDrawer::update(
       pass.pipelines.clear();
     }
     m_passesDirty = true;
+  }
+  if(const float size = m_node.scenePointSize(); size != m_pointSize)
+  {
+    m_pointSize = size;
+    m_drawsDirty = true;
   }
   if(m_node.sceneGizmos() != m_gizmos)
   {

@@ -1,0 +1,185 @@
+#pragma once
+#include <QMatrix4x4>
+#include <QQuaternion>
+#include <QString>
+#include <QVector3D>
+#include <QVector4D>
+
+#include <cstdint>
+#include <numbers>
+#include <vector>
+
+/**
+ * The document of a Scene Editor: a flat list of nodes, each with a parent, a
+ * transform and what it is (a primitive, a light, a camera, or nothing: a
+ * group). This is plain data, with no engine type in it: the editor edits it,
+ * SceneBuilder turns it into the scene the render graph consumes.
+ */
+namespace Gfx::SceneEditor
+{
+inline constexpr float pi = std::numbers::pi_v<float>;
+
+enum class NodeKind : int32_t
+{
+  Empty,
+  Cube,
+  Sphere,
+  Plane,
+  Cylinder,
+  Cone,
+  Torus,
+  Light,
+  Camera,
+  //! A file loaded by the Asset Loader's parsers (obj, gltf, glb, fbx, ply, stl, ...).
+  Asset,
+  //! What an inlet of the process receives while the score plays: a scene or
+  //! a geometry made elsewhere (a depth camera, a generator), placed here.
+  Input,
+  /**
+   * Some of the nodes an Input node receives, named by their path in what
+   * comes in: its transform is applied to them, on top of the one they come
+   * with, and hiding it hides them. Always under its Input node. It is kept
+   * with the scene whether or not such nodes are there at the moment.
+   */
+  Part
+};
+
+//! The modes of the Light process, in its order.
+enum class LightKind : int32_t
+{
+  Directional,
+  Point,
+  Spot,
+  Rect,
+  Disk,
+  Sphere,
+  Dome
+};
+
+//! How a light weakens with distance: the Falloff of the Light process.
+enum class LightDecay : int32_t
+{
+  None,
+  Linear,
+  //! Physically correct.
+  Quadratic,
+  Cubic
+};
+
+struct SceneNode
+{
+  int32_t id{};
+  //! id of the parent node, -1 at the root.
+  int32_t parent{-1};
+  QString name;
+  NodeKind kind{NodeKind::Empty};
+  //! A hidden node hides its children too.
+  bool visible{true};
+
+  QVector3D position{0.f, 0.f, 0.f};
+  //! Euler angles in degrees, applied as QQuaternion::fromEulerAngles does
+  //! (the convention of the Light, Transform and primitive processes).
+  QVector3D rotation{0.f, 0.f, 0.f};
+  QVector3D scale{1.f, 1.f, 1.f};
+
+  // Primitives: a PBR material. Colours are what the colour picker shows.
+  QVector4D color{0.8f, 0.8f, 0.8f, 1.f};
+  float metallic{0.f};
+  float roughness{0.5f};
+  QVector3D emissive{0.f, 0.f, 0.f};
+  float emissiveStrength{1.f};
+
+  // Lights: what the Light process has. They shine along the local -Z axis.
+  LightKind light{LightKind::Point};
+  QVector3D lightColor{1.f, 1.f, 1.f};
+  float intensity{5.f};
+  //! 0: no limit.
+  float range{0.f};
+  //! Degrees, for spots.
+  float innerCone{20.f};
+  float outerCone{35.f};
+  bool castShadow{true};
+  // The other parameters of the Light process, with its defaults.
+  LightDecay decay{LightDecay::Quadratic};
+  //! Size of an area light: width and height of a Rect, radius of a Disk or
+  //! a Sphere.
+  float lightWidth{1.f};
+  float lightHeight{1.f};
+  float lightRadius{0.5f};
+  float shadowBias{0.001f};
+  float shadowNormalBias{0.01f};
+
+  // Cameras. They look along the local -Z axis, +Y up.
+  //! Vertical field of view, degrees.
+  float fov{50.f};
+  float nearPlane{0.1f};
+  float farPlane{1000.f};
+  //! The camera the scene is seen through: one at most.
+  bool activeCamera{false};
+
+  // Assets: the file the node shows.
+  QString assetPath;
+
+  // Parts: which nodes of what the Input node above receives. Their names
+  // from the roots down, separated by '/', with the wildcards of the scene
+  // tools (Scene Graph Filter...): '*' any name or part of one, '**' any
+  // number of levels, '?' one character. Empty: none.
+  QString partPath;
+
+  bool operator==(const SceneNode&) const noexcept = default;
+
+  bool isPrimitive() const noexcept
+  {
+    return kind >= NodeKind::Cube && kind <= NodeKind::Torus;
+  }
+  QQuaternion orientation() const noexcept
+  {
+    return QQuaternion::fromEulerAngles(rotation);
+  }
+  //! Translation x rotation x scale, relative to the parent.
+  QMatrix4x4 localMatrix() const noexcept;
+};
+
+struct SceneData
+{
+  std::vector<SceneNode> nodes;
+  int32_t nextId{1};
+
+  bool operator==(const SceneData&) const noexcept = default;
+
+  const SceneNode* find(int32_t id) const noexcept;
+  SceneNode* find(int32_t id) noexcept;
+  //! Ids of the nodes whose parent is `id` (-1: the roots), in list order.
+  std::vector<int32_t> childrenOf(int32_t id) const;
+  //! Local-to-world matrix of a node, through its parents.
+  QMatrix4x4 worldMatrix(int32_t id) const;
+  //! Local-to-world matrix of the parent of a node (identity at the root).
+  QMatrix4x4 parentWorldMatrix(int32_t id) const;
+
+  //! Adds a node of this kind with its default properties and a free name;
+  //! returns its id.
+  int32_t add(NodeKind kind, int32_t parent = -1);
+  //! Removes a node and everything under it.
+  void remove(int32_t id);
+  //! A node and everything under it, the node first: what copy keeps.
+  std::vector<SceneNode> subtree(int32_t id) const;
+  //! Adds a copied subtree (its first node is its root) under a parent, with
+  //! new ids and a free name; returns the id of the new root, or -1.
+  int32_t paste(const std::vector<SceneNode>& nodes, int32_t parent = -1);
+  //! Copies a node and everything under it next to the original; returns the
+  //! id of the copy, or -1.
+  int32_t duplicate(int32_t id);
+  //! Moves a node under another parent (-1: the root), keeping it where it is
+  //! in the world. Refused (false) when the parent is the node or under it.
+  bool reparent(int32_t id, int32_t newParent);
+  //! Ids of the Input nodes, in list order: one inlet of the process each.
+  std::vector<int32_t> inputs() const;
+  //! Makes this camera the active one and the others not.
+  void setActiveCamera(int32_t id);
+
+  //! What a new process starts with: a cube, a light and a camera.
+  static SceneData defaultScene();
+};
+
+QString kindName(NodeKind k);
+}
