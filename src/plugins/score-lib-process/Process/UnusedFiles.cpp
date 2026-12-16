@@ -1,8 +1,10 @@
 #include <Process/TakeFiles.hpp>
+#include <Process/MediaTrimmer.hpp>
 #include <Process/MissingFiles.hpp>
 #include <Process/ProjectConsolidation.hpp>
 #include <Process/UnusedFiles.hpp>
 
+#include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/File.hpp>
 
@@ -243,6 +245,7 @@ FileReport removeUnusedFiles(
 
   const QString aside = target.folder + '/' + unusedFolderName();
   const UsedFiles used = usedFiles(ctx, target);
+  const auto& releasers = ctx.app.interfaces<MediaTrimmerList>();
 
   for(const QString& path : absolutePaths)
   {
@@ -282,6 +285,8 @@ FileReport removeUnusedFiles(
       refuse(QObject::tr("not a file"));
       continue;
     }
+
+    releasers.release(path);
 
     if(opts.disposal == UnusedDisposal::Delete)
     {

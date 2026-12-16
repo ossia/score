@@ -179,6 +179,8 @@ TEST_CASE("a raw raster iteration honours its target's SAMPLES", "[gfx][raster][
   const auto msaa = renderEdge(api, m.type, m.extra, 4, depth);
   if(msaa.skipped)
     SKIP("backend unavailable");
+  if(const char* why = multisample_texture_skip_reason(api))
+    SKIP(why);
   INFO("SAMPLES 4: " << msaa.err << " partial=" << msaa.partial << " lit=" << msaa.lit);
   REQUIRE(msaa.err.empty());
   const auto single = renderEdge(api, m.type, m.extra, 1, depth);
@@ -200,6 +202,8 @@ TEST_CASE("a PER_MIP iteration resolves into each level", "[gfx][raster][msaa][R
   const auto msaa = renderEdge(api, "PER_MIP", "", 4, false, 1);
   if(msaa.skipped)
     SKIP("backend unavailable");
+  if(const char* why = multisample_texture_skip_reason(api))
+    SKIP(why);
   INFO("SAMPLES 4, level 1: " << msaa.err << " partial=" << msaa.partial << " lit=" << msaa.lit);
   REQUIRE(msaa.err.empty());
   const auto single = renderEdge(api, "PER_MIP", "", 1, false, 1);
@@ -233,6 +237,8 @@ TEST_CASE(
   const auto a2 = allocations(2, two);
   if(two.skipped)
     SKIP("backend unavailable");
+  if(const char* why = multisample_texture_skip_reason(api))
+    SKIP(why);
   const auto a4 = allocations(4, four);
   INFO(two.err << four.err);
   REQUIRE(two.err.empty());

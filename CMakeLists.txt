@@ -112,7 +112,7 @@ list(GET QT_VERSION 0 QT_PREFIX)
 
 set(SCORE_VERSION_MAJOR 3)
 set(SCORE_VERSION_MINOR 9)
-set(SCORE_VERSION_PATCH 0)
+set(SCORE_VERSION_PATCH 1)
 set(SCORE_VERSION_EXTRA "")
 set(SCORE_CODENAME "Load-bearing")
 
@@ -351,6 +351,7 @@ set(SCORE_COMPILE_JOBS "" CACHE STRING "Ninja: maximum concurrent compilations, 
 set(SCORE_HEAVY_COMPILE_JOBS "" CACHE STRING "Ninja: maximum concurrent compilations of SCORE_HEAVY_COMPILE_TARGETS (empty: no limit)")
 set(SCORE_HEAVY_COMPILE_TARGETS
     score_plugin_avnd score_plugin_avnd_pch score_plugin_fx score_plugin_threedim score_plugin_gfx score_plugin_scenario
+    score_addon_synthimi score_addon_essentia score_addon_librediffusion
     CACHE STRING "Targets compiled in the SCORE_HEAVY_COMPILE_JOBS pool")
 if(CMAKE_GENERATOR MATCHES "Ninja")
   if(SCORE_COMPILE_JOBS)
@@ -397,9 +398,10 @@ endif()
 
 # Static builds: complete application-based tester links with the full plugin
 # list after add_subdirectory(src) has populated SCORE_PLUGINS_LIST.
-if(SCORE_TESTING)
-  score_link_plugins_for_static(EncoderTester)
-  score_link_plugins_for_static(ReadbackTester)
+score_link_plugins_for_static(EncoderTester)
+score_link_plugins_for_static(ReadbackTester)
+if(SCORE_STATIC_PLUGINS)
+  cmake_language(DEFER CALL _score_link_static_plugin_tests)
 endif()
 
 include(cmake/ScoreFeatureCheck.cmake)

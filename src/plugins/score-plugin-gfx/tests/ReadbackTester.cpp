@@ -7,6 +7,8 @@
 #include <Gfx/Graph/RhiTextureReadback.hpp>
 #include <Gfx/Graph/interop/VkHostImportUpload.hpp>
 
+#include <score/gfx/OpenGL.hpp>
+
 #include <core/application/MinimalApplication.hpp>
 
 #include <QApplication>
@@ -236,6 +238,7 @@ int main(int argc, char** argv)
   qputenv("SCORE_DISABLE_AUDIOPLUGINS", "1");
   qputenv("SCORE_AUDIO_BACKEND", "dummy");
 
+  score::setupDefaultOpenGLFormat();
   score::MinimalGUIApplication app(argc, argv);
 
   QTimer dialogKiller;

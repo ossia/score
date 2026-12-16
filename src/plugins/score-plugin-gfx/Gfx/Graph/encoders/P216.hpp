@@ -251,10 +251,9 @@ struct P216Encoder : GPUVideoEncoder
 {
   static constexpr const char* common = R"_(
     int flip_y_int(int y, int h) {
-    // See GPUVideoEncoder::y_flip_glsl: only OpenGL. The rest of the engine
-    // negates Y through renderer.clipSpaceCorrMatrix on Vulkan; this pass
-    // indexes texels directly and does not, so it must not flip there.
-    #if defined(QSHADER_SPIRV) || defined(QSHADER_MSL) || defined(QSHADER_HLSL)
+    // Texel rows are memory rows, and only Vulkan holds the source top row
+    // first (RowOrder.hpp).
+    #if defined(QSHADER_SPIRV)
       return y;
     #else
       return h - 1 - y;

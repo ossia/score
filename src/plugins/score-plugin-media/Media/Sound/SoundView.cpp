@@ -91,6 +91,11 @@ void LayerView::setData(const std::shared_ptr<AudioFile>& data)
 
   SCORE_ASSERT(data);
 
+  if(m_data != data)
+  {
+    m_lastRequest.reset();
+    m_cpt->recompute(WaveformRequest{});
+  }
   m_data = data;
   m_numChan = data->channels();
   if(m_data)

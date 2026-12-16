@@ -53,6 +53,7 @@ private:
   void mouseReleaseEvent(QGraphicsSceneMouseEvent*) override;
   void mouseDoubleClickEvent(QGraphicsSceneMouseEvent*) override;
   void keyPressEvent(QKeyEvent*) override;
+  void dragEnterEvent(QGraphicsSceneDragDropEvent* event) override;
   void dropEvent(QGraphicsSceneDragDropEvent* event) override;
 
   void updateBackground(double height);

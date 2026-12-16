@@ -108,6 +108,7 @@ inline result run_script(const QString& script, const options& opts = {})
     p.waitForFinished(5000);
   }
   r.output = QString::fromUtf8(p.readAll());
+  r.output.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
   if(r.finished)
   {
     r.crashed = p.exitStatus() != QProcess::NormalExit;

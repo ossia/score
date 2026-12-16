@@ -138,6 +138,41 @@
 
 namespace
 {
+void defaultRecordingSettings(const score::GUIApplicationContext& ctx)
+{
+  namespace RS = Recording::Settings;
+  auto& s = ctx.settings<RS::Model>();
+  s.setStart(RS::Starts{}.now);
+  s.setStartOn(RS::Grids{}.none);
+  s.setLengthBars(0.);
+  s.setMuteSource(false);
+  s.setCountIn(false);
+  s.setPasses(RS::PassKinds{}.one);
+  s.setPlayFromHere(false);
+  s.setLoopFixedLength(true);
+  s.setPlacement(RS::Placements{}.wherePlayed);
+  s.setMidiQuantize(RS::Quantizes{}.none);
+  s.setTouchRelease(500);
+  s.setCaptureBars(4);
+  s.setInputLatency(0);
+  s.setEngineLatency(false);
+  s.setClickSound(RS::ClickSounds{}.classic);
+  s.setClickVolume(100);
+  s.setClickAccent(true);
+  s.setCountInBars(1);
+  s.setMetronome(false);
+  s.setCountInOnPlay(false);
+}
+
+template <typename F>
+void run_recording_test(F&& f)
+{
+  score::test::run_in_app([&](const score::GUIApplicationContext& ctx) {
+    defaultRecordingSettings(ctx);
+    f(ctx);
+  });
+}
+
 using score::test::spin;
 using score::test::spin_until;
 //! A device of the explorer whose addresses the test sets
@@ -227,7 +262,7 @@ TEST_CASE(
     "Recording addresses as automations starts on the first value and places a box",
     "[recording][addresses]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -333,7 +368,7 @@ TEST_CASE(
     "Recording addresses as messages places their values as states",
     "[recording][addresses]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -386,7 +421,7 @@ TEST_CASE(
 
 TEST_CASE("A recording of addresses stopped before any value places nothing", "[recording][addresses]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -423,7 +458,7 @@ TEST_CASE("A recording of addresses stopped before any value places nothing", "[
 
 TEST_CASE("An audio address is recorded to a sound in the new box", "[recording][addresses][audio]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     auto* doc = score::test::new_document(ctx);
@@ -479,7 +514,7 @@ TEST_CASE("An audio address is recorded to a sound in the new box", "[recording]
 
 TEST_CASE("Addresses recorded into a box: its processes, from where they started", "[recording][addresses][box]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     Addresses dev{ctx, *doc};
@@ -548,7 +583,7 @@ TEST_CASE("Addresses recorded into a box: its processes, from where they started
 
 TEST_CASE("Addresses recorded into a box at its start: their processes start with it", "[recording][addresses][box][placement]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     Addresses dev{ctx, *doc};
@@ -609,7 +644,7 @@ void write_dc(const QString& path, int rate, int frames, float value)
 
 TEST_CASE("A path received by a Sound's File inlet plays that file, the document keeping its own", "[recording][sound][file-inlet]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     const int rate = ctx.settings<Audio::Settings::Model>().getRate();
@@ -736,7 +771,7 @@ void write_dc_aiff(const QString& path, int rate, int frames, double value)
 
 TEST_CASE("A Sound whose file changes kind while playing keeps the cable into its File inlet", "[recording][sound][file-inlet][cable]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     const int rate = ctx.settings<Audio::Settings::Model>().getRate();
@@ -803,7 +838,7 @@ TEST_CASE("A Sound whose file changes kind while playing keeps the cable into it
 
 TEST_CASE("The File control of a Sound is its file", "[recording][sound][file-inlet]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     const int rate = ctx.settings<Audio::Settings::Model>().getRate();
@@ -842,7 +877,7 @@ TEST_CASE("The File control of a Sound is its file", "[recording][sound][file-in
 
 TEST_CASE("A sound card input is recorded earlier by the latency set", "[recording][addresses][latency]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     // Two input channels: the audio engine starts again with them
     auto& audio_settings = ctx.settings<Audio::Settings::Model>();
     if(audio_settings.getDefaultIn() < 2)
@@ -945,7 +980,7 @@ QString alsaPort(const QString& name)
 
 TEST_CASE("A MIDI device of the explorer is recorded as notes", "[recording][addresses][midi-device]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     if(QStandardPaths::findExecutable("aseqsend").isEmpty()
        || QStandardPaths::findExecutable("aconnect").isEmpty())
       SKIP("needs ALSA's aseqsend and aconnect");
@@ -1023,7 +1058,7 @@ TEST_CASE("A MIDI device of the explorer is recorded as notes", "[recording][add
 
 TEST_CASE("Addresses recorded for a number of bars loop as a port's take does", "[recording][addresses][bars]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -1107,7 +1142,7 @@ Scenario::IntervalModel* playingBox(
 
 TEST_CASE("Numbers of addresses recorded for a number of bars are automations placed as a loop", "[recording][addresses][bars][values]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     Addresses dev{ctx, *doc};
@@ -1182,7 +1217,7 @@ TEST_CASE("Numbers of addresses recorded for a number of bars are automations pl
 
 TEST_CASE("Numbers of addresses recorded in passes are automations, as the passes of a port", "[recording][addresses][passes][values]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     using P = Recording::RecordOptions::Passes;
     for(auto kind : {P::Alternatives, P::LastOnly, P::SideBySide})
     {
@@ -1321,7 +1356,7 @@ QStringList under(const QStringList& tree, const QString& prefix)
 
 TEST_CASE("Every background's Record menu has the same entries", "[recording][menus]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     Addresses dev{ctx, *doc};
@@ -1560,7 +1595,7 @@ bool press(const QMenu& m, const QString& path, const QString& name)
 
 TEST_CASE("The Record menu's choices are highlighted under the mouse and explained", "[recording][menus][help]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     Addresses dev{ctx, *doc};
@@ -1670,7 +1705,7 @@ TEST_CASE("The Record menu's choices are highlighted under the mouse and explain
 
 TEST_CASE("The Record menu's buttons start as they say, with its toggles", "[recording][menus][options]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -1805,7 +1840,7 @@ TEST_CASE("The Record menu's buttons start as they say, with its toggles", "[rec
 
 TEST_CASE("Addresses recorded at a point of a scenario inside a box start playback where that point is in the document", "[recording][addresses][nested]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -1850,7 +1885,7 @@ TEST_CASE("Addresses recorded at a point of a scenario inside a box start playba
 
 TEST_CASE("A recording that has to start playback is refused in a document that is not the one shown", "[recording][session][documents]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -1883,7 +1918,7 @@ TEST_CASE("A recording that has to start playback is refused in a document that 
 
 TEST_CASE("A port selected with its process is recorded once", "[recording][session][selection]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -1910,7 +1945,7 @@ TEST_CASE("A port selected with its process is recorded once", "[recording][sess
 
 TEST_CASE("An outlet goes on writing to its address while watched, by one tap or by two", "[recording][taps][address]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -1974,7 +2009,7 @@ TEST_CASE("An outlet goes on writing to its address while watched, by one tap or
 
 TEST_CASE("A box started by a trigger quantized to the bar starts on the bar line, to the sample", "[execution][trigger][quantized]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     const int rate = ctx.settings<Audio::Settings::Model>().getRate();
@@ -2196,7 +2231,7 @@ Scenario::IntervalModel* floatingBox(score::Document& doc, const QString& tone)
 
 TEST_CASE("A box with nothing before its trigger starts on the next point of its quantization, to the sample", "[execution][trigger][quantized][floating]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     const int sr = ctx.settings<Audio::Settings::Model>().getRate();
     // Per bar: a bar, half, quarter, eighth notes, two bars; none
     for(double rate : {1., 2., 4., 8., 0.5, 0.})
@@ -2233,7 +2268,7 @@ TEST_CASE("A box with nothing before its trigger starts on the next point of its
 
 TEST_CASE("A box after a trigger starts on the next point of its quantization, whatever its rate", "[execution][trigger][quantized][rates]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     const int sr = ctx.settings<Audio::Settings::Model>().getRate();
     for(double rate : {2., 4., 8., 0.5})
     {
@@ -2275,7 +2310,7 @@ TEST_CASE("A box after a trigger starts on the next point of its quantization, w
 
 TEST_CASE("The play and stop buttons of a quantized box act on the next point of its quantization, to the sample", "[execution][quantized][play-button]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     const int sr = ctx.settings<Audio::Settings::Model>().getRate();
     auto& execution = ctx.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>().execution();
     for(double rate : {1., 4., 0.})
@@ -2343,7 +2378,7 @@ void triggerStart(score::Document& doc, Scenario::IntervalModel& box)
 
 TEST_CASE("Quantized starts and stops land on their point at any speed of the document", "[execution][quantized][speed]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     const int sr = ctx.settings<Audio::Settings::Model>().getRate();
     auto& execution = ctx.guiApplicationPlugin<Scenario::ScenarioApplicationPlugin>().execution();
     for(double speed : odd_speeds)
@@ -2410,7 +2445,7 @@ TEST_CASE("Quantized starts and stops land on their point at any speed of the do
 
 TEST_CASE("A box after a quantized trigger starts on its point whatever the speed of the box before it", "[execution][quantized][speed][before]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     const int sr = ctx.settings<Audio::Settings::Model>().getRate();
     for(double speed : odd_speeds)
     {
@@ -2434,7 +2469,7 @@ TEST_CASE("A box after a quantized trigger starts on its point whatever the spee
 
 TEST_CASE("A pattern in a box started by a trigger quantized to the bar plays its first step", "[execution][trigger][quantized][pattern]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -2524,7 +2559,7 @@ TEST_CASE("A pattern in a box started by a trigger quantized to the bar plays it
 
 TEST_CASE("The Record menu of an element of a scenario records into it, or after it", "[recording][menus][target]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -2572,7 +2607,7 @@ TEST_CASE("The Record menu of an element of a scenario records into it, or after
 
 TEST_CASE("Addresses recorded after a state go into a new box from it, or from a new state of its event", "[recording][addresses][after]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -2649,7 +2684,7 @@ TEST_CASE("Addresses recorded after a state go into a new box from it, or from a
 
 TEST_CASE("The count-in's menu sets how it clicks, and a recording counted in for two bars waits two bars", "[recording][countin][menu]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     struct Restore
     {
       Recording::Settings::Model& s;
@@ -2766,7 +2801,7 @@ TEST_CASE("The count-in's menu sets how it clicks, and a recording counted in fo
 
 TEST_CASE("The takes of a process go into the box the menu was opened on, or into a new box after its state", "[recording][menus][target][ports]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -2954,7 +2989,7 @@ struct MetronomeSettings
 
 TEST_CASE("The audio device has a cue output on its first two channels", "[recording][metronome][cue]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto* param = Recording::Metronome::cueOutput(doc->context());
@@ -2970,7 +3005,7 @@ TEST_CASE("The audio device has a cue output on its first two channels", "[recor
 
 TEST_CASE("Counted in before playback, play waits for the bars of clicks, then the score starts", "[recording][metronome][countin][play]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     MetronomeSettings restore{ctx.settings<Recording::Settings::Model>()};
     auto& settings = restore.s;
     settings.setMetronome(false);
@@ -3073,7 +3108,7 @@ TEST_CASE("Counted in before playback, play waits for the bars of clicks, then t
 
 TEST_CASE("The metronome clicks the beats while playing, on the cue output, and not when off", "[recording][metronome][heard]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     MetronomeSettings restore{ctx.settings<Recording::Settings::Model>()};
     auto& settings = restore.s;
     settings.setCountInOnPlay(false);
@@ -3134,7 +3169,7 @@ TEST_CASE("The metronome clicks the beats while playing, on the cue output, and 
 
 TEST_CASE("The metronome clicks the first beat of playback", "[recording][metronome][first-beat]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     MetronomeSettings restore{ctx.settings<Recording::Settings::Model>()};
     auto& settings = restore.s;
     settings.setCountInOnPlay(false);
@@ -3162,7 +3197,7 @@ TEST_CASE("The metronome clicks the first beat of playback", "[recording][metron
 
 TEST_CASE("Record now from a port's menu while playing records at once", "[recording][menus][now]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
     const QString file = dir.filePath("ramp.wav");
     const int rate = ctx.settings<Audio::Settings::Model>().getRate();
@@ -3215,14 +3250,18 @@ TEST_CASE("Record now from a port's menu while playing records at once", "[recor
     CHECK(spin_until([&] { return session->running() && !session->waiting(); }, 300));
     spin(1000);
     bool finished = false;
-    QObject::connect(session, &Recording::RecordSession::finished, [&] { finished = true; });
+    std::vector<Recording::RecordSession::Take> takes;
+    QObject::connect(session, &Recording::RecordSession::finished, [&] {
+      takes = session->takes();
+      finished = true;
+    });
     plug.stopSession();
     REQUIRE(spin_until([&] { return finished; }));
     engine.execution().request_stop();
     spin(300);
     // Its take starts where the entry was chosen, within a buffer or two
-    REQUIRE(session->takes().size() == 1);
-    const double started = double(session->takes()[0].startDate);
+    REQUIRE(takes.size() == 1);
+    const double started = double(takes[0].startDate);
     INFO("asked at " << asked / 705600000. << " s, started at " << started / 705600000. << " s");
     CHECK(std::abs(started - asked) < 0.1 * 705600000.);
   });
@@ -3230,7 +3269,7 @@ TEST_CASE("Record now from a port's menu while playing records at once", "[recor
 
 TEST_CASE("Only the file, the values of an address are written to a file and not placed", "[recording][addresses][fileonly]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -3287,7 +3326,7 @@ TEST_CASE("Only the file, the values of an address are written to a file and not
 
 TEST_CASE("Addresses recorded from a scenario's menu for a bar, while playing, end by themselves in a new box", "[recording][addresses][menus][scenario-bars]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -3345,7 +3384,7 @@ TEST_CASE("Addresses recorded from a scenario's menu for a bar, while playing, e
 
 TEST_CASE("The count-in clicks are heard on the cue output, then stop", "[recording][countin][heard]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     // At full volume, then at none: the setting reaches what is heard
     for(float volume : {1.f, 0.f})
     {
@@ -3473,7 +3512,7 @@ TEST_CASE("The count-in clicks are heard on the cue output, then stop", "[record
 
 TEST_CASE("Addresses recorded from the first value while playing let playback go on, and wait where it plays", "[recording][addresses][playing]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -3533,7 +3572,7 @@ TEST_CASE("Addresses recorded from the first value while playing let playback go
 
 TEST_CASE("Each sound of the metronome is heard after another one, and a change is heard while playing", "[recording][metronome][heard][sounds]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     MetronomeSettings restore{ctx.settings<Recording::Settings::Model>()};
     auto& settings = restore.s;
     settings.setCountInOnPlay(false);
@@ -3590,11 +3629,12 @@ TEST_CASE("Each sound of the metronome is heard after another one, and a change 
     // While playing: silent, then heard again, in another sound
     settings.setClickSound(sounds.back());
     play();
+    const auto nodes = [&] { return exec.context().execGraph->get_nodes().size(); };
+    const auto before = nodes();
     CHECK(hear(1500) >= 2);
     // A change replaces the metronome's node, it does not add one
     {
-      const auto nodes = [&] { return exec.context().execGraph->get_nodes().size(); };
-      const auto before = nodes();
+      REQUIRE(spin_until([&] { return nodes() == before; }));
       for(int i = 0; i < 4; i++)
       {
         settings.setClickVolume(90 - i);
@@ -3615,7 +3655,7 @@ TEST_CASE("Each sound of the metronome is heard after another one, and a change 
 
 TEST_CASE("The live take of an address of several numbers shows each of them", "[recording][addresses][live]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& root = score::test::base_interval(*doc);
@@ -3652,7 +3692,7 @@ TEST_CASE("The live take of an address of several numbers shows each of them", "
 
 TEST_CASE("A channel of a MIDI device selected in the explorer is chosen alone, as a stream of notes", "[recording][addresses][midi-device][channel]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& devices = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
@@ -3723,7 +3763,7 @@ TEST_CASE("A channel of a MIDI device selected in the explorer is chosen alone, 
 TEST_CASE("The metronome plays the Classic sound from the first playback after starting score", "[recording][metronome][heard][classic]")
 {
   // A new application: the Classic sounds have not been decoded yet
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     MetronomeSettings restore{ctx.settings<Recording::Settings::Model>()};
     auto& settings = restore.s;
     settings.setCountInOnPlay(false);
@@ -3837,7 +3877,7 @@ Scenario::IntervalModel* afterTrueCondition(
 
 TEST_CASE("A quantized trigger whose condition is already true starts its box on the first point after the minimum, to the sample", "[execution][trigger][quantized][condition]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     const int sr = ctx.settings<Audio::Settings::Model>().getRate();
     // Not a multiple of a buffer at any usual size: the minimum falls inside
     // one. At 3.6113 s most grids give 4 s; at 2.3377 s they differ.
@@ -3964,7 +4004,7 @@ void addBackgroundMenu(QMenu& menu, score::Document& doc, Recording::Application
 
 TEST_CASE("Every entry of a scenario's Record menu records an OSC address fed from outside", "[recording][osc][background]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto& plug = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
     auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
 
@@ -4072,7 +4112,7 @@ TEST_CASE("Every entry of a scenario's Record menu records an OSC address fed fr
 
 TEST_CASE("Play from here: recording while stopped starts playback from the box", "[recording][menus][here]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto& plug = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
     auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
     for(bool here : {true, false})
@@ -4120,7 +4160,7 @@ TEST_CASE("Play from here: recording while stopped starts playback from the box"
 
 TEST_CASE("Play from here: from the box, the state or the point the menu was opened on", "[recording][menus][here]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto& plug = ctx.guiApplicationPlugin<Recording::ApplicationPlugin>();
     auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
     enum Where
@@ -4199,7 +4239,7 @@ TEST_CASE("Play from here: from the box, the state or the point the menu was ope
 
 TEST_CASE("Recorded into a process, a take is neither a loop nor in passes", "[recording][menus][into]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);
@@ -4272,7 +4312,7 @@ TEST_CASE("Recorded into a process, a take is neither a loop nor in passes", "[r
 
 TEST_CASE("Counted in, addresses recorded from their first value start playback for the clicks", "[recording][addresses][count-in]")
 {
-  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
     auto* doc = score::test::new_document(ctx);
     REQUIRE(doc);
     auto& scenar = score::test::base_scenario(*doc);

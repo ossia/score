@@ -20,7 +20,8 @@ namespace Execution
 TapLink::TapLink(
     const Process::Port& port, const Execution::Context& ctx,
     std::shared_ptr<ossia::graph_node> node)
-    : m_queue{ctx.weakExecutionQueue()}
+    : m_context{ctx.weakSelf()}
+    , m_queue{ctx.weakExecutionQueue()}
     , m_gc{ctx.weakGCQueue()}
     , m_graph{ctx.execGraph}
     , m_state{ctx.execState}
@@ -68,7 +69,8 @@ TapLink::TapLink(
 TapLink::TapLink(
     ossia::net::parameter_base& address, const Execution::Context& ctx,
     std::shared_ptr<ossia::graph_node> node)
-    : m_queue{ctx.weakExecutionQueue()}
+    : m_context{ctx.weakSelf()}
+    , m_queue{ctx.weakExecutionQueue()}
     , m_gc{ctx.weakGCQueue()}
     , m_graph{ctx.execGraph}
     , m_state{ctx.execState}
@@ -81,7 +83,8 @@ TapLink::TapLink(
 TapLink::TapLink(
     ossia::net::node_base& device_node, const Execution::Context& ctx,
     std::shared_ptr<ossia::graph_node> node)
-    : m_queue{ctx.weakExecutionQueue()}
+    : m_context{ctx.weakSelf()}
+    , m_queue{ctx.weakExecutionQueue()}
     , m_gc{ctx.weakGCQueue()}
     , m_graph{ctx.execGraph}
     , m_state{ctx.execState}
@@ -92,7 +95,8 @@ TapLink::TapLink(
 }
 
 TapLink::TapLink(const Execution::Context& ctx, std::shared_ptr<ossia::graph_node> node)
-    : m_queue{ctx.weakExecutionQueue()}
+    : m_context{ctx.weakSelf()}
+    , m_queue{ctx.weakExecutionQueue()}
     , m_gc{ctx.weakGCQueue()}
     , m_graph{ctx.execGraph}
     , m_state{ctx.execState}
@@ -137,13 +141,16 @@ TapLink::~TapLink()
     ticker->remove(m_node.get());
 
   // Gone with its execution otherwise, and the graph with it
+  auto ctx = m_context.lock();
+  if(!ctx || ctx->retired)
+    return;
   auto q = m_queue.lock();
   if(!q)
     return;
   q->enqueue([wg = m_graph, ws = m_state, gcq = m_gc, node = std::move(m_node),
               edges = std::move(m_edges)]() mutable {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-    if(auto s = ws.lock())
+    if(auto s = ws.lock(); s && !node->root_inputs().empty())
       s->unregister_port(*node->root_inputs().front());
     if(auto g = wg.lock())
     {

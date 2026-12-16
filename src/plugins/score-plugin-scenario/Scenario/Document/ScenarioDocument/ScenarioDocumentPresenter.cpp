@@ -929,8 +929,8 @@ void ScenarioDocumentPresenter::pickProcessToAdd()
           [s, pt, &ctx](const Library::PickedProcess& p) {
         if(!s)
           return;
-        if(auto box = addPickedProcessInNewBox(ctx, *s, pt, p))
-          score::SelectionDispatcher{ctx.selectionStack}.select(*box);
+        if(auto proc = addPickedProcessInNewBox(ctx, *s, pt, p))
+          ctx.selectionStack.pushNewSelection({proc});
       });
       return;
     }
@@ -945,9 +945,7 @@ void ScenarioDocumentPresenter::pickProcessToAdd()
       [itv, &ctx](const Library::PickedProcess& p) {
     if(!itv)
       return;
-    Command::Macro m{new Command::AddProcessInNewSlot, ctx};
-    if(addPickedProcess(m, *itv, p))
-      m.commit();
+    addPickedProcessAndSelect(ctx, new Command::AddProcessInNewSlot, *itv, p);
   });
 }
 

@@ -3,7 +3,7 @@
 if [[ $# > 0 ]]; then
   export SDK_VERSION=$1
 else
-  export SDK_VERSION=sdk44
+  export SDK_VERSION=sdk46
 fi
 
 echo "Running on OSTYPE: '$OSTYPE'"
@@ -12,7 +12,7 @@ export LATEST_TAG=$(git describe --tags --abbrev=0)
 export LATEST_TAG_NOV=$(echo "$LATEST_TAG" | sed "s/v//")
 export BASE_SDK=https://github.com/ossia/score-sdk/releases/download/$SDK_VERSION
 export BOOST_SDK=https://github.com/ossia/score-sdk/releases/download/sdk31
-export BOOST_VER=boost_1_90_0
+export BOOST_VER=boost_1_93_0
 export LATEST_RELEASE=https://github.com/ossia/score/releases/download/$LATEST_TAG
 export CMAKE_VERSION=4.3.2
 
@@ -135,7 +135,12 @@ else
 
   echo "CMake not found, installing..."
   fetch "https://github.com/Kitware/CMake/releases/download/v$CMAKE_VERSION/cmake-$CMAKE_VERSION-windows-x86_64.zip" cmake.zip || exit 1
-  unzip -qq cmake.zip || exit 1
+  # Runner images do not all ship unzip; they do ship the full 7-Zip.
+  if command -v 7z >/dev/null 2>&1; then
+    7z x -y -bso0 -bsp0 cmake.zip || exit 1
+  else
+    unzip -qq cmake.zip || exit 1
+  fi
   mv cmake-$CMAKE_VERSION-windows-x86_64 cmake
 
   if [[ -d "$SDK_DIR/cmake" ]] ; then

@@ -41,6 +41,7 @@ struct DecodedNote
 {
   std::uint8_t pitch{};    // Source identity, BEFORE transposition / randomization.
   std::uint8_t velocity{}; // Zero is an explicit release.
+  bool release_all{};      // Releases every note of this node, whatever its source.
 };
 
 inline std::optional<int> midi_number(double x) noexcept
@@ -533,7 +534,9 @@ public:
       while(input < input_count_ && inputs_[input].frame == now)
       {
         const auto note = inputs_[input++].note;
-        if(note.velocity == 0)
+        if(note.release_all)
+          ok = cancel_all(now, sink);
+        else if(note.velocity == 0)
           ok = cancel_source(note.pitch, now, sink);
         else
           enqueue(note, now, settings, b, grid);
@@ -792,6 +795,21 @@ private:
           v.state = State::free;
       }
     return true; // Unmatched releases never stop notes owned by other processors.
+  }
+  template <typename Sink>
+  bool cancel_all(int frame, Sink& sink) noexcept
+  {
+    for(auto& v : voices_)
+    {
+      if(v.state == State::active)
+      {
+        if(!release(v, frame, sink))
+          return false;
+      }
+      else
+        v.state = State::free;
+    }
+    return true;
   }
   void enqueue(
       DecodedNote note, int frame, const Settings& s, const Block& b,

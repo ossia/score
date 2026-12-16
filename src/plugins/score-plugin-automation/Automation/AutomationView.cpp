@@ -3,11 +3,15 @@
 
 #include "AutomationView.hpp"
 
+#include <State/MessageListSerialization.hpp>
+
 #include <Process/LayerView.hpp>
 
 #include <score/model/Skin.hpp>
 
 #include <QGraphicsItem>
+#include <QGraphicsSceneDragDropEvent>
+#include <QMimeData>
 #include <QPainter>
 #include <qnamespace.h>
 
@@ -28,10 +32,20 @@ LayerView::~LayerView() { }
 
 void LayerView::paint_impl(QPainter* painter) const { }
 
+void LayerView::dragEnterEvent(QGraphicsSceneDragDropEvent* event)
+{
+  if(event->mimeData()->hasFormat(score::mime::messagelist()))
+    event->accept();
+  else
+    Process::LayerView::dragEnterEvent(event);
+}
+
 void LayerView::dropEvent(QGraphicsSceneDragDropEvent* event)
 {
-  if(event->mimeData())
+  if(event->mimeData()->hasFormat(score::mime::messagelist()))
     dropReceived(event->pos(), *event->mimeData());
+  else
+    Process::LayerView::dropEvent(event);
 }
 
 QPixmap LayerView::pixmap() noexcept

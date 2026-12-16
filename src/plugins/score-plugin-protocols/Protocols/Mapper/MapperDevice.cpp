@@ -52,6 +52,15 @@
 #include <verdigris>
 namespace ossia::net
 {
+static QQmlEngine* make_mapper_engine(QObject* parent = nullptr)
+{
+  static std::mutex mtx;
+  std::lock_guard l{mtx};
+  auto engine = new QQmlEngine{parent};
+  engine->importPathList();
+  return engine;
+}
+
 class observable_device_roots final : public QObject
 {
   W_OBJECT(observable_device_roots)
@@ -476,7 +485,7 @@ public:
 
   void init_engine()
   {
-    m_engine = new QQmlEngine{};
+    m_engine = make_mapper_engine();
     m_component = new QQmlComponent{m_engine};
 
     auto device_obj = new ossia::qt::qml_device_engine_functions{
@@ -1359,7 +1368,7 @@ void MapperProtocolSettingsWidget::validate()
   if(code.isEmpty())
     return;
 
-  auto engine = new QQmlEngine{this};
+  auto engine = ossia::net::make_mapper_engine(this);
   auto comp = new QQmlComponent{engine};
 
   connect(

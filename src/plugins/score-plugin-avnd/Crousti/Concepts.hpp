@@ -443,6 +443,11 @@ make_control_in(avnd::field_index<N>, Id<Process::Port>&& id, QObject* parent)
   else if constexpr(widg.widget == avnd::widget_type::multi_slider)
   {
     std::vector<ossia::value> init;
+    if constexpr(requires(const T& t) { std::begin(t.value), std::end(t.value); })
+    {
+      const T t{};
+      init.assign(std::begin(t.value), std::end(t.value));
+    }
     return new Process::MultiSlider{init, qname, id, parent};
   }
   else if constexpr(widg.widget == avnd::widget_type::multi_slider_xy)

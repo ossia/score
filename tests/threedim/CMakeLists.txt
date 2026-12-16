@@ -166,10 +166,12 @@ threedim_test_includes(test_threedim_geometry_viewer_scene)
 
 # The plane and the axes of the Geometry viewer are one frame of reference.
 if(TARGET score_plugin_threedim)
+  score_plugin_hidden_sources(_geometry_viewer_guides_sources
+    "${THREEDIM_DIR}/GeometryViewer/Node.cpp"
+    "${THREEDIM_DIR}/GeometryViewer/SceneDrawer.cpp"
+    "${THREEDIM_DIR}/GeometryViewer/SceneSummary.cpp")
   score_add_test(test_threedim_geometry_viewer_guides
-    SOURCES GeometryViewerGuides.cpp "${THREEDIM_DIR}/GeometryViewer/Node.cpp"
-      "${THREEDIM_DIR}/GeometryViewer/SceneDrawer.cpp"
-      "${THREEDIM_DIR}/GeometryViewer/SceneSummary.cpp"
+    SOURCES GeometryViewerGuides.cpp ${_geometry_viewer_guides_sources}
     PLUGINS score_plugin_threedim score_plugin_gfx score_lib_process
     LIBS ${QT_PREFIX}::Gui)
   threedim_test_includes(test_threedim_geometry_viewer_guides)

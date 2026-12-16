@@ -21,6 +21,7 @@
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/gfx/OpenGL.hpp>
 
+#include <core/application/ApplicationSettings.hpp>
 #include <core/application/MinimalApplication.hpp>
 #include <core/document/Document.hpp>
 #include <score_test/DocumentIds.hpp>
@@ -32,6 +33,7 @@
 #include <QApplication>
 #include <QDialog>
 #include <QDir>
+#include <QTemporaryDir>
 
 #include <clocale>
 #include <utility>
@@ -114,13 +116,21 @@ inline void prepare_test_environment(bool headless)
   if(!qEnvironmentVariableIsSet("SCORE_LOCAL_WS_PORT"))
     qputenv("SCORE_LOCAL_WS_PORT", "0");
 
-  // Hermetic settings: keep tests from reading or polluting the developer's
-  // real score configuration.
-  if(!qEnvironmentVariableIsSet("XDG_CONFIG_HOME"))
+  // Hermetic settings, per process: neither the developer's configuration nor
+  // that of a test running concurrently. ctest hands every test the same
+  // directory; a test that picked its own keeps it.
   {
-    const QString cfg = QDir::tempPath() + "/score-tests/config";
-    QDir{}.mkpath(cfg);
-    qputenv("XDG_CONFIG_HOME", cfg.toUtf8());
+    const QString current = QDir::cleanPath(qEnvironmentVariable("XDG_CONFIG_HOME"));
+    QString shared = QDir::tempPath() + "/score-tests/config";
+    if(current.endsWith(QStringLiteral("/test-home/config")))
+      shared = current;
+    if(qEnvironmentVariableIsEmpty("XDG_CONFIG_HOME") || current == shared)
+    {
+      QDir{}.mkpath(shared);
+      static const QTemporaryDir cfg{shared + "-XXXXXX"};
+      if(cfg.isValid())
+        qputenv("XDG_CONFIG_HOME", cfg.path().toUtf8());
+    }
   }
   // The same for data: the takes of unsaved documents are written there
   if(!qEnvironmentVariableIsSet("XDG_DATA_HOME"))
@@ -129,6 +139,15 @@ inline void prepare_test_environment(bool headless)
     QDir{}.mkpath(data);
     qputenv("XDG_DATA_HOME", data.toUtf8());
   }
+
+  // The native settings of macOS and Windows are a preferences domain and the
+  // registry, which no directory moves: ini files under the same folder.
+#if defined(__APPLE__) || defined(_WIN32)
+  if(!qEnvironmentVariableIsSet("SCORE_CUSTOM_APP_SETTINGS_PATH"))
+    qputenv("SCORE_CUSTOM_APP_SETTINGS_PATH", qgetenv("XDG_CONFIG_HOME"));
+#endif
+  static const bool settings_path_set = (score::setSettingsPathFromEnvironment(), true);
+  (void)settings_path_set;
 
   // Run under a name of our own: it decides the QSettings file, the standard
   // paths, and the crash-recovery document list the start screen offers to

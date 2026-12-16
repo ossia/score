@@ -109,6 +109,7 @@ TEST_CASE("a duplicate-ridden legacy CLAP cache is healed on boot", "[pluginscan
   // be racy.
   static QTemporaryDir settings_dir;
   REQUIRE(settings_dir.isValid());
+  QSettings::setDefaultFormat(QSettings::IniFormat);
   QSettings::setPath(
       QSettings::NativeFormat, QSettings::UserScope, settings_dir.path());
   QSettings::setPath(

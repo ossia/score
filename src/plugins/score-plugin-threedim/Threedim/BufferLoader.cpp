@@ -22,7 +22,9 @@ void SplatLoader::update(
   {
     m_last_buffer = renderer.state.rhi->newBuffer(
         QRhiBuffer::Immutable,
-        QRhiBuffer::UsageFlag::VertexBuffer | QRhiBuffer::UsageFlag::StorageBuffer,
+        score::gfx::compatibleBufferUsage(
+            *renderer.state.rhi,
+            QRhiBuffer::UsageFlag::VertexBuffer | QRhiBuffer::UsageFlag::StorageBuffer),
         splats_byte_size);
     if(!m_last_buffer->create())
     {

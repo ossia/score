@@ -24,6 +24,7 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Platform.hpp>
 
 #include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/base/parameter.hpp>
@@ -99,6 +100,7 @@ TEST_CASE("Window device parameter tree", "[gfx][window][device]")
   bool connected{};
   std::vector<std::string> missing;
   QPoint posAfter;
+  bool positioned{};
   QSize sizeAfter;
   bool cursorBlankAfter{}, cursorShownAfter{};
   QSize renderSizeAfter;
@@ -113,6 +115,7 @@ TEST_CASE("Window device parameter tree", "[gfx][window][device]")
   std::vector<QString> inletAddresses, outletAddresses;
 
   run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    positioned = score::test::windows_have_positions();
     if(!can_present())
     {
       o = {true, "no windowing system able to expose a native window"};
@@ -306,9 +309,12 @@ TEST_CASE("Window device parameter tree", "[gfx][window][device]")
   CHECK(missing.empty());
 
   CHECK(sizeAfter == QSize{360, 260});
-  CHECK(posAfter == QPoint{180, 140});
-  CHECK(posParamAfterMove[0] == Approx(240.f).margin(1.f));
-  CHECK(posParamAfterMove[1] == Approx(200.f).margin(1.f));
+  if(positioned)
+  {
+    CHECK(posAfter == QPoint{180, 140});
+    CHECK(posParamAfterMove[0] == Approx(240.f).margin(1.f));
+    CHECK(posParamAfterMove[1] == Approx(200.f).margin(1.f));
+  }
   CHECK(cursorBlankAfter);
   CHECK(cursorShownAfter);
   CHECK(renderSizeAfter == QSize{200, 120});

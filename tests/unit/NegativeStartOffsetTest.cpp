@@ -32,7 +32,6 @@
 #include <vector>
 
 using Catch::Approx;
-using ossia::time_value;
 
 namespace
 {
@@ -119,15 +118,15 @@ struct recording_process final : ossia::looping_process<recording_process>
 {
   std::vector<ossia::token_request> seen;
   void state_impl(const ossia::token_request& tk) { seen.push_back(tk); }
-  void offset_impl(time_value) override { }
-  void transport_impl(time_value) override { }
+  void offset_impl(ossia::time_value) override { }
+  void transport_impl(ossia::time_value) override { }
 };
 
 ossia::token_request tick(int64_t from, int64_t to)
 {
   ossia::token_request tk;
-  tk.prev_date = time_value{from};
-  tk.date = time_value{to};
+  tk.prev_date = ossia::time_value{from};
+  tk.date = ossia::time_value{to};
   tk.start_sample = 0;
   tk.length_sample = int32_t(std::abs(to - from));
   return tk;
@@ -159,9 +158,9 @@ TEST_CASE("clip_before_zero keeps the part of a tick at or after 0", "[ossia][of
   {
     const auto tk = tick(-50, 150);
     REQUIRE(tk.clip_before_zero(out));
-    CHECK(out.prev_date == time_value{0});
-    CHECK(out.date == time_value{150});
-    CHECK(out.offset == time_value{50});
+    CHECK(out.prev_date == ossia::time_value{0});
+    CHECK(out.date == ossia::time_value{150});
+    CHECK(out.offset == ossia::time_value{50});
     CHECK(out.start_sample == 50);
     CHECK(out.length_sample == 150);
   }
@@ -177,9 +176,9 @@ TEST_CASE("clip_before_zero keeps the part of a tick at or after 0", "[ossia][of
   {
     const auto tk = tick(60, -40);
     REQUIRE(tk.clip_before_zero(out));
-    CHECK(out.prev_date == time_value{60});
-    CHECK(out.date == time_value{0});
-    CHECK(out.offset == time_value{0});
+    CHECK(out.prev_date == ossia::time_value{60});
+    CHECK(out.date == ossia::time_value{0});
+    CHECK(out.offset == ossia::time_value{0});
     CHECK(out.start_sample == 0);
     CHECK(out.length_sample == 60);
     CHECK(!tick(-10, -40).clip_before_zero(out));
@@ -193,14 +192,14 @@ TEST_CASE(
 
   SECTION("not looping")
   {
-    p.set_start_offset(time_value{-100});
+    p.set_start_offset(ossia::time_value{-100});
     p.state(tick(0, 60));
     CHECK(p.seen.empty());
     p.state(tick(60, 250));
     REQUIRE(p.seen.size() == 1);
-    CHECK(p.seen[0].prev_date == time_value{0});
-    CHECK(p.seen[0].date == time_value{150});
-    CHECK(p.seen[0].offset == time_value{40});
+    CHECK(p.seen[0].prev_date == ossia::time_value{0});
+    CHECK(p.seen[0].date == ossia::time_value{150});
+    CHECK(p.seen[0].offset == ossia::time_value{40});
     CHECK(p.seen[0].start_sample == 40);
     CHECK(p.seen[0].length_sample == 150);
   }
@@ -208,30 +207,30 @@ TEST_CASE(
   SECTION("looping: every loop starts with the delay")
   {
     p.set_loops(true);
-    p.set_loop_duration(time_value{1000});
-    p.set_start_offset(time_value{-200});
+    p.set_loop_duration(ossia::time_value{1000});
+    p.set_start_offset(ossia::time_value{-200});
     // [900; 1100[ is [700; 800[ of the first loop, then [-200; -100[ of the
     // second, which is before its content.
     p.state(tick(900, 1100));
     REQUIRE(p.seen.size() == 1);
-    CHECK(p.seen[0].prev_date == time_value{700});
-    CHECK(p.seen[0].date == time_value{800});
+    CHECK(p.seen[0].prev_date == ossia::time_value{700});
+    CHECK(p.seen[0].date == ossia::time_value{800});
     // [1150; 1300[ is [-50; 100[ of the second loop: from 0, 50 into the tick.
     p.seen.clear();
     p.state(tick(1150, 1300));
     REQUIRE(p.seen.size() == 1);
-    CHECK(p.seen[0].prev_date == time_value{0});
-    CHECK(p.seen[0].date == time_value{100});
-    CHECK(p.seen[0].offset == time_value{50});
+    CHECK(p.seen[0].prev_date == ossia::time_value{0});
+    CHECK(p.seen[0].date == ossia::time_value{100});
+    CHECK(p.seen[0].offset == ossia::time_value{50});
   }
 
   SECTION("a positive offset is unchanged")
   {
-    p.set_start_offset(time_value{100});
+    p.set_start_offset(ossia::time_value{100});
     p.state(tick(0, 60));
     REQUIRE(p.seen.size() == 1);
-    CHECK(p.seen[0].prev_date == time_value{100});
-    CHECK(p.seen[0].date == time_value{160});
+    CHECK(p.seen[0].prev_date == ossia::time_value{100});
+    CHECK(p.seen[0].date == ossia::time_value{160});
   }
 }
 
@@ -362,10 +361,10 @@ std::vector<int64_t> run_midi(ossia::nodes::midi& node, ossia::exec_state_facade
 ossia::token_request box_tick(int64_t from, int64_t to)
 {
   return ossia::token_request{
-      time_value{from},
-      time_value{to},
-      time_value{100000},
-      time_value{0},
+      ossia::time_value{from},
+      ossia::time_value{to},
+      ossia::time_value{100000},
+      ossia::time_value{0},
       1.,
       ossia::time_signature{4, 4},
       120.};
@@ -380,13 +379,13 @@ TEST_CASE("A MIDI process joins a playing box in step", "[midi][offset]")
   SECTION("looping, added mid-loop: the notes still to come in this loop play")
   {
     auto node = std::make_shared<ossia::nodes::midi>(8);
-    node->add_note({time_value{800}, time_value{50}, 60, 100});
+    node->add_note({ossia::time_value{800}, ossia::time_value{50}, 60, 100});
     ossia::nodes::midi_node_process p{node};
     p.set_loops(true);
-    p.set_loop_duration(time_value{1000});
+    p.set_loop_duration(ossia::time_value{1000});
 
     // Added while its box is at 2600: the interval transports it there.
-    p.transport(time_value{2600});
+    p.transport(ossia::time_value{2600});
     p.state(box_tick(2600, 2750));
     CHECK(run_midi(*node, fac).empty());
     // Content [750; 850[: the note at 800 starts 50 into the tick.
@@ -402,9 +401,9 @@ TEST_CASE("A MIDI process joins a playing box in step", "[midi][offset]")
   SECTION("a negative start offset delays the notes")
   {
     auto node = std::make_shared<ossia::nodes::midi>(8);
-    node->add_note({time_value{100}, time_value{50}, 60, 100});
+    node->add_note({ossia::time_value{100}, ossia::time_value{50}, 60, 100});
     ossia::nodes::midi_node_process p{node};
-    p.set_start_offset(time_value{-500});
+    p.set_start_offset(ossia::time_value{-500});
     p.state(box_tick(0, 450));
     CHECK(run_midi(*node, fac).empty());
     // Box [450; 650[ is content [-50; 150[: run from content 0, 50 into the

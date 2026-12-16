@@ -41,6 +41,7 @@ constexpr float kHeight = kPixelSize * 0.7f;
 QRawFont resolveFont(bool bold, bool italic)
 {
   QFont qf(QStringLiteral("Sans"));
+  qf.setStyleHint(QFont::SansSerif);
   qf.setPixelSize(kPixelSize);
   qf.setBold(bold);
   qf.setItalic(italic);

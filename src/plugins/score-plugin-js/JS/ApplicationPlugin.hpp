@@ -66,6 +66,14 @@ public:
    * behind.
    */
   //! @p engine is the one @p fn belongs to; the payload is built there.
+  /** Runs @p code in the console engine, from any thread.
+   *
+   * Only the "/script" node of the local device calls this, and only when the
+   * remote control settings allow it: whoever can reach the local OSC port
+   * can run anything score can.
+   */
+  void evaluateFromNetwork(const QString& code);
+
   void registerCommandHandler(const QString& name, const QJSValue& fn, QJSEngine* engine);
   void callCommandHandler(const QString& name, const QByteArray& payload);
 

@@ -47,4 +47,7 @@ struct SCORE_PLUGIN_MIDI_TEST_EXPORT MidiTrack
   parse(const QMimeData& dat, const score::DocumentContext& ctx);
   static MidiSong parse(const QByteArray& dat, const score::DocumentContext& ctx);
 };
+
+//! Whether a drag carries what MidiTrack::parse reads: MIDI data or a MIDI file.
+bool acceptsDrop(const QMimeData& mime) noexcept;
 }

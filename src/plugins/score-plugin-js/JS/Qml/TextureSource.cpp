@@ -56,6 +56,11 @@ public:
       auto& graph = m_gfxPlugin->context;
       graph.disconnect_preview_node(Gfx::EdgeSpec{m_source, {m_screenId, 0}});
       graph.unregister_preview_node(m_screenId);
+      // The node renders on the window's QRhi: it goes before the window can,
+      // not with a tick that a stopped document never has.
+      QMetaObject::invokeMethod(
+          m_gfxPlugin.data(), [plugin = m_gfxPlugin] { flush(plugin); },
+          Qt::QueuedConnection);
     }
 
     m_source = {-1, -1};
@@ -67,11 +72,19 @@ public:
   ~TextureSourceRenderer()
   {
     clear();
+    flush(m_registeredWith);
+  }
+
+  static void flush(const QPointer<Gfx::DocumentPlugin>& plugin)
+  {
+    if(plugin && !plugin->context.renderInProgress())
+      plugin->context.updateGraph();
   }
 
 private:
   score::gfx::OutputNode* m_extractionNode{};
   QPointer<Gfx::DocumentPlugin> m_gfxPlugin{};
+  QPointer<Gfx::DocumentPlugin> m_registeredWith{};
 
   QRhi* m_rhi = nullptr;
   int m_sampleCount = 1;
@@ -170,6 +183,7 @@ void TextureSourceRenderer::rebuild()
       // Remember who we registered with: clear() also runs from our
       // destructor, which Qt calls after the item is already gone.
       m_gfxPlugin = plugin;
+      m_registeredWith = plugin;
       m_source = m_nextSource;
       graph.connect_preview_node(Gfx::EdgeSpec{m_source, {m_screenId, 0}});
       m_needsRebuild = false;

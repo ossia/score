@@ -52,6 +52,7 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QGuiApplication>
 #include <QOffscreenSurface>
 #include <QScreen>
 #include <QOpenGLDebugLogger>
@@ -59,6 +60,7 @@
 #include <QThreadPool>
 #include <QWindow>
 
+#include <algorithm>
 #include <utility>
 
 namespace score::gfx
@@ -262,7 +264,7 @@ static void tryStorePipelineCacheAsync(QRhi* rhi, GraphicsApi api)
 
 std::shared_ptr<RenderState> createRenderState(
     GraphicsApi graphicsApi, QSize sz, QWindow* window,
-    SharedDeviceMode deviceMode)
+    SharedDeviceMode deviceMode, const QSurfaceFormat* windowFormat)
 {
   auto st = std::make_shared<RenderState>();
   RenderState& state = *st;
@@ -299,6 +301,13 @@ std::shared_ptr<RenderState> createRenderState(
     // RenderList::m_samples (16) and what QRhi actually uses on render
     // targets (8 — clamped via effectiveSampleCount), which breaks
     // pipeline/RT sample-count matching on Vulkan.
+    if(s.rhi && s.samples > 1 && !s.caps.multisampleTexture)
+    {
+      qWarning() << "createRenderState: requested samples=" << s.samples
+                 << "but this backend cannot create multisample textures"
+                 << "— rendering without anti-aliasing";
+      s.samples = 1;
+    }
     if(s.rhi && s.samples > 1)
     {
       const auto supported = s.rhi->supportedSampleCounts();
@@ -355,6 +364,10 @@ std::shared_ptr<RenderState> createRenderState(
     {
       params.format = window->format();
       params.window = window;
+    }
+    else if(windowFormat)
+    {
+      params.format = *windowFormat;
     }
 
     // Pin the renderable type before anything is built from this format: an EGL config
@@ -995,6 +1008,8 @@ void ScreenNode::setFullScreen(bool b)
   {
     if(b)
     {
+      if(!(m_window->windowStates() & Qt::WindowFullScreen))
+        m_normalGeometry = m_window->geometry();
       // Same as at show time: land on the screen's top-left pixel at its full
       // size first, or the platform may keep the offset the window had.
       if(auto* scr = m_screen ? m_screen : m_window->screen())
@@ -1021,6 +1036,29 @@ void ScreenNode::setCursor(bool b)
       m_window->setCursor(Qt::BlankCursor);
     }
   }
+}
+
+static bool titleBarIsOnAScreen(QPoint pos, QSize size)
+{
+  const int w = std::clamp(size.isValid() ? size.width() : 1280, 1, 200);
+  const QRect titleBar{QPoint{pos.x(), pos.y() - 24}, QSize{w, 24}};
+  for(const QScreen* s : QGuiApplication::screens())
+  {
+    if(!s)
+      continue;
+    const QRect visible = s->availableGeometry().intersected(titleBar);
+    if(visible.width() >= std::min(w, 40) && visible.height() >= 12)
+      return true;
+  }
+  return false;
+}
+
+static QPoint centredOn(const QScreen& screen, QSize size)
+{
+  const QRect a = screen.availableGeometry();
+  return {
+      a.x() + std::max(0, (a.width() - size.width()) / 2),
+      a.y() + std::max(48, (a.height() - size.height()) / 2)};
 }
 
 void ScreenNode::createOutput(score::gfx::OutputConfiguration conf)
@@ -1050,6 +1088,14 @@ void ScreenNode::createOutput(score::gfx::OutputConfiguration conf)
   // the configuration, so they are connected once per window.
   if(!reusingWindow)
   {
+  QObject::connect(
+      m_window.get(), &QWindow::windowStateChanged, [this](Qt::WindowState st) {
+    if(st != Qt::WindowNoState || !m_normalGeometry || !m_window)
+      return;
+    const QRect g = *m_normalGeometry;
+    m_normalGeometry.reset();
+    m_window->setGeometry(g);
+  });
   QObject::connect(m_window.get(), &Window::xChanged, [this](int x) {
     if(onWindowMove)
       onWindowMove(QPointF(x, m_window->y()));
@@ -1217,6 +1263,11 @@ void ScreenNode::createOutput(score::gfx::OutputConfiguration conf)
       // screen, so a window that was anywhere else stays offset by that much
       // and paints outside the display. The screen's own geometry is the
       // answer: its top-left pixel in the virtual desktop, and its size.
+      const QSize size = m_sz ? *m_sz : QSize{1280, 720};
+      if(auto* scr = m_screen ? m_screen : QGuiApplication::primaryScreen())
+        m_normalGeometry = QRect{
+            m_pos && titleBarIsOnAScreen(*m_pos, size) ? *m_pos : centredOn(*scr, size),
+            size};
       if(auto* scr = m_screen ? m_screen : m_window->screen())
         m_window->setGeometry(scr->geometry());
       m_window->showFullScreen();
@@ -1225,6 +1276,18 @@ void ScreenNode::createOutput(score::gfx::OutputConfiguration conf)
     {
       if(m_pos)
       {
+        const QSize size = m_sz ? *m_sz : QSize{1280, 720};
+        auto* scr = m_screen ? m_screen : QGuiApplication::primaryScreen();
+        if(!titleBarIsOnAScreen(*m_pos, size) && scr)
+        {
+          const QPoint centred = centredOn(*scr, size);
+          qWarning().nospace() << "score.gfx: " << m_title << ": its saved position "
+                               << m_pos->x() << "," << m_pos->y()
+                               << " leaves its title bar off every screen; opening "
+                                  "it at "
+                               << centred.x() << "," << centred.y() << " instead.";
+          m_pos = centred;
+        }
         m_window->setPosition(*m_pos);
       }
 
@@ -1370,6 +1433,8 @@ void ScreenNode::updateGraphicsAPI(GraphicsApi api)
           samples_request = chosen;
         }
       }
+      if(!s->caps.multisampleTexture)
+        samples_request = 1;
 
       if(this->m_window->state->samples != samples_request)
       {

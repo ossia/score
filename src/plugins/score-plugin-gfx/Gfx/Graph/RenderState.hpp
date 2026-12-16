@@ -3,6 +3,8 @@
 #include <QtGui/private/qrhi_p.h>
 #include <Gfx/Graph/RhiIndirectCompat.hpp>
 
+#include <score/gfx/OpenGL.hpp>
+
 #include <score_plugin_gfx_export.h>
 
 #include <functional>
@@ -131,6 +133,7 @@ struct RenderState
     bool textureViewFormat{false};
     bool depthClamp{false};
     bool triangleFan{false};
+    bool multisampleTexture{true};
 
     // Largest storage buffer a node allocates, in bytes: storageBufferSizeLimit()
     // (4 GiB - 1 on most Vulkan devices, 2 GiB - 1 on GL on NVIDIA).
@@ -195,10 +198,16 @@ enum class SharedDeviceMode
   Cached
 };
 
+/**
+ * @param windowFormat With no \p window: the format of the windows the state
+ * will present to. An OpenGL context only becomes current on a surface of its
+ * own configuration.
+ */
 SCORE_PLUGIN_GFX_EXPORT
 std::shared_ptr<RenderState> createRenderState(
     GraphicsApi graphicsApi, QSize sz, QWindow* window,
-    SharedDeviceMode deviceMode = SharedDeviceMode::Owned);
+    SharedDeviceMode deviceMode = SharedDeviceMode::Owned,
+    const QSurfaceFormat* windowFormat = nullptr);
 
 static const constexpr int32_t invalid_node_index = -1;
 
@@ -339,15 +348,33 @@ inline bool shadersBindTextures(std::initializer_list<const QShader*> shaders) n
  * routes it through a uniform the CSF node fills before each dispatch. An
  * INDIRECT dispatch's count is decided on the GPU, so there the uniform can
  * only hold the WORKGROUPS ceiling (shader board C33): every other backend
- * keeps the built-in, which ShaderCache restores. RenderedCSFNode asks the
- * same function to warn when an INDIRECT pass reads it through the uniform.
- * SCORE_GFX_NO_NATIVE_NUM_WORKGROUPS forces the uniform everywhere.
+ * keeps the built-in, which ShaderCache restores. On D3D an INDIRECT pass
+ * reads it from a copy of its dispatch arguments instead, see
+ * numWorkGroupsFromDispatchArgs(). RenderedCSFNode asks the same function to
+ * warn when an INDIRECT pass reads it through the uniform.
+ * SCORE_GFX_NO_NATIVE_NUM_WORKGROUPS forces the uniform everywhere, INDIRECT
+ * passes on D3D included.
  */
 inline bool numWorkGroupsThroughUniform(GraphicsApi api) noexcept
 {
   if(api == GraphicsApi::D3D11 || api == GraphicsApi::D3D12)
     return true;
   return qEnvironmentVariableIntValue("SCORE_GFX_NO_NATIVE_NUM_WORKGROUPS") > 0;
+}
+
+/**
+ * @brief Whether an INDIRECT compute pass reads gl_NumWorkGroups from a copy
+ *        of its dispatch arguments.
+ *
+ * Where numWorkGroupsThroughUniform() holds because HLSL has no built-in,
+ * RenderedCSFNode copies each INDIRECT dispatch's {x, y, z} into a storage
+ * buffer on the GPU just before the dispatch, and the pass reads
+ * gl_NumWorkGroups from that buffer.
+ */
+inline bool numWorkGroupsFromDispatchArgs(GraphicsApi api) noexcept
+{
+  return (api == GraphicsApi::D3D11 || api == GraphicsApi::D3D12)
+         && qEnvironmentVariableIntValue("SCORE_GFX_NO_NATIVE_NUM_WORKGROUPS") <= 0;
 }
 
 /**
@@ -378,6 +405,10 @@ inline bool viewIndexNeedsPassIndexFallback(
   // testable everywhere.
   if(qEnvironmentVariableIsSet("SCORE_GFX_DISABLE_MULTIVIEW"))
     return true;
+
+  // gl_ViewIndex becomes GL_OVR_multiview2's gl_ViewID_OVR.
+  if(api == GraphicsApi::OpenGL)
+    return !score::openGLCompilesMultiviewShaders();
 
   if(api != GraphicsApi::D3D11 && api != GraphicsApi::D3D12)
     return false;

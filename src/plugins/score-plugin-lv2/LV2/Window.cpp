@@ -11,19 +11,214 @@
 
 #include <QDebug>
 #include <QFile>
+#include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QResizeEvent>
 #include <QTimer>
+#include <QTimerEvent>
 
 #include <wobjectimpl.h>
 
 #include <suil-0/suil/suil.h>
 
 #include <array>
+#include <cstdlib>
 #include <cstring>
+#include <optional>
+
+#if defined(SCORE_LV2_HAS_XCB) && QT_CONFIG(xcb)
+#define SCORE_LV2_X11_EMBED 1
+#include <xcb/xcb.h>
+#endif
 
 W_OBJECT_IMPL(LV2::Window)
 namespace LV2
 {
+#if defined(SCORE_LV2_X11_EMBED)
+static xcb_connection_t* x11_connection()
+{
+  auto* app = qobject_cast<QGuiApplication*>(QCoreApplication::instance());
+  if(!app)
+    return nullptr;
+  if(auto* x11 = app->nativeInterface<QNativeInterface::QX11Application>())
+    return x11->connection();
+  return nullptr;
+}
+
+//! The window of an X11 UI, as a widget: the UI makes its window in this
+//! one's, which follows its size and runs its idle interface.
+class X11UiWidget final : public QWidget
+{
+public:
+  explicit X11UiWidget(QWidget* parent)
+      : QWidget{parent}
+      , m_resize{this, &X11UiWidget::ui_resize}
+  {
+    setAttribute(Qt::WA_NativeWindow);
+  }
+
+  const LV2UI_Resize& resizeFeature() const noexcept { return m_resize; }
+
+  void embed(xcb_window_t window, const libsuil& suil, SuilInstance* instance)
+  {
+    m_window = window;
+
+    if(const auto hints = normalHints())
+    {
+      if(hints->flags & base_size_flag)
+        setBaseSize(fromNative(hints->base_width, hints->base_height));
+      if(hints->flags & min_size_flag)
+        setMinimumSize(fromNative(hints->min_width, hints->min_height));
+      if((hints->flags & max_size_flag) && hints->max_width > 0
+         && hints->max_height > 0)
+        setMaximumSize(fromNative(hints->max_width, hints->max_height)
+                           .boundedTo(QSize{QWIDGETSIZE_MAX, QWIDGETSIZE_MAX}));
+    }
+
+    m_idle = static_cast<const LV2UI_Idle_Interface*>(
+        suil.instance_extension_data(instance, LV2_UI__idleInterface));
+    m_handle = suil.instance_get_handle(instance);
+    if(m_idle && m_idle->idle && m_timer == 0)
+      m_timer = startTimer(30, Qt::CoarseTimer);
+
+    const QSize size = sizeHint();
+    if(!size.isEmpty())
+      resize(size);
+  }
+
+  void release()
+  {
+    if(m_timer)
+    {
+      killTimer(m_timer);
+      m_timer = 0;
+    }
+    m_idle = nullptr;
+    m_handle = nullptr;
+    m_window = 0;
+  }
+
+  QSize sizeHint() const override
+  {
+    auto* c = x11_connection();
+    if(!m_window || !c)
+      return {0, 0};
+    auto* geom = xcb_get_geometry_reply(c, xcb_get_geometry(c, m_window), nullptr);
+    if(!geom)
+      return {0, 0};
+    const QSize res = fromNative(geom->width, geom->height);
+    std::free(geom);
+    return res;
+  }
+
+  QSize minimumSizeHint() const override
+  {
+    if(const auto hints = normalHints(); hints && (hints->flags & min_size_flag))
+      return fromNative(hints->min_width, hints->min_height);
+    return {0, 0};
+  }
+
+private:
+  static constexpr uint32_t min_size_flag = 1 << 4;
+  static constexpr uint32_t max_size_flag = 1 << 5;
+  static constexpr uint32_t base_size_flag = 1 << 8;
+  struct size_hints
+  {
+    uint32_t flags;
+    int32_t x, y, width, height;
+    int32_t min_width, min_height;
+    int32_t max_width, max_height;
+    int32_t width_inc, height_inc;
+    int32_t min_aspect_num, min_aspect_den;
+    int32_t max_aspect_num, max_aspect_den;
+    int32_t base_width, base_height;
+    uint32_t win_gravity;
+  };
+
+  std::optional<size_hints> normalHints() const
+  {
+    auto* c = x11_connection();
+    if(!m_window || !c)
+      return std::nullopt;
+    auto* reply = xcb_get_property_reply(
+        c,
+        xcb_get_property(
+            c, 0, m_window, XCB_ATOM_WM_NORMAL_HINTS, XCB_ATOM_WM_SIZE_HINTS, 0,
+            sizeof(size_hints) / 4),
+        nullptr);
+    if(!reply)
+      return std::nullopt;
+    std::optional<size_hints> res;
+    if(reply->format == 32
+       && xcb_get_property_value_length(reply) >= int(sizeof(size_hints)))
+    {
+      res.emplace();
+      std::memcpy(&*res, xcb_get_property_value(reply), sizeof(size_hints));
+    }
+    std::free(reply);
+    return res;
+  }
+
+  QSize fromNative(int w, int h) const
+  {
+    const double ratio = score::PluginWindow::editorPixelRatio(*this);
+    return QSize{qRound(w / ratio), qRound(h / ratio)};
+  }
+
+  static int ui_resize(LV2UI_Feature_Handle handle, int width, int height)
+  {
+    auto* self = static_cast<X11UiWidget*>(handle);
+    self->resize(self->fromNative(width, height));
+    return 0;
+  }
+
+  void resizeEvent(QResizeEvent* event) override
+  {
+    QWidget::resizeEvent(event);
+    auto* c = x11_connection();
+    if(!m_window || !c)
+      return;
+    const double ratio = score::PluginWindow::editorPixelRatio(*this);
+    const uint32_t values[2]{
+        uint32_t(qMax(1, qRound(event->size().width() * ratio))),
+        uint32_t(qMax(1, qRound(event->size().height() * ratio)))};
+    xcb_configure_window(
+        c, m_window, XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, values);
+    xcb_flush(c);
+  }
+
+  void timerEvent(QTimerEvent* event) override
+  {
+    if(event->timerId() == m_timer && m_idle && m_handle)
+      m_idle->idle(m_handle);
+    QWidget::timerEvent(event);
+  }
+
+  LV2UI_Resize m_resize;
+  const LV2UI_Idle_Interface* m_idle{};
+  LV2UI_Handle m_handle{};
+  xcb_window_t m_window{};
+  int m_timer{};
+};
+#endif
+
+unsigned uiSupported(const char* host_type_uri, const char* ui_type_uri)
+{
+  if(!std::strcmp(ui_type_uri, LV2_UI__X11UI))
+  {
+#if defined(SCORE_LV2_X11_EMBED)
+    if(x11_connection())
+      return 2;
+#endif
+    return 0;
+  }
+#if !defined(QT_STATIC)
+  if(!std::strcmp(host_type_uri, ui_type_uri))
+    return 1;
+#endif
+  return 0;
+}
+
 //! An X11UI binary linked against another Qt major version cannot run in
 //! this process: Qt keeps the same mangled names across majors for the
 //! exported QString/QByteArray operators, so the other Qt's internal calls
@@ -114,7 +309,7 @@ Window::Window(const Model& fx, const score::DocumentContext& ctx, QWidget* pare
       const LilvUI* this_ui = lilv_uis_get(the_uis, u);
       const LilvNode* ui_type{};
       const unsigned quality
-          = lilv_ui_is_supported(this_ui, p.suil.ui_supported, native_ui_type, &ui_type);
+          = lilv_ui_is_supported(this_ui, LV2::uiSupported, native_ui_type, &ui_type);
       if(quality == 0 || (best_quality != 0 && quality >= best_quality))
         continue;
 
@@ -147,8 +342,19 @@ Window::Window(const Model& fx, const score::DocumentContext& ctx, QWidget* pare
     throw std::runtime_error("UI not supported");
 
   auto& plug = score::GUIAppContext().applicationPlugin<LV2::ApplicationPlugin>();
+  const char* ui_type_uri = lilv_node_as_uri(fx.effectContext.ui_type);
+  void* ui_parent = this;
+  LV2_Feature resize_feature = {LV2_UI__resize, nullptr};
+#if defined(SCORE_LV2_X11_EMBED)
+  if(!std::strcmp(ui_type_uri, LV2_UI__X11UI))
+  {
+    m_embed = new X11UiWidget{this};
+    ui_parent = reinterpret_cast<void*>(static_cast<uintptr_t>(m_embed->winId()));
+    resize_feature.data = const_cast<LV2UI_Resize*>(&m_embed->resizeFeature());
+  }
+#endif
   // Set-up features and instantiate the plug-in ui
-  const LV2_Feature parent_feature = {LV2_UI__parent, this};
+  const LV2_Feature parent_feature = {LV2_UI__parent, ui_parent};
   const LV2_Feature instance_feature
       = {"http://lv2plug.in/ns/ext/instance-access",
          lilv_instance_get_handle(fx.effectContext.instance)};
@@ -165,6 +371,7 @@ Window::Window(const Model& fx, const score::DocumentContext& ctx, QWidget* pare
       &parent_feature,
       &plug.lv2_context->options_feature,
       &idle_feature,
+      resize_feature.data ? &resize_feature : nullptr,
       nullptr};
 
   const char* bundle_uri = lilv_node_as_uri(lilv_ui_get_bundle_uri(fx.effectContext.ui));
@@ -174,10 +381,10 @@ Window::Window(const Model& fx, const score::DocumentContext& ctx, QWidget* pare
 
   auto& suil = plug.suil;
   fx.effectContext.ui_instance = suil.instance_new(
-      plug.lv2_context->ui_host, (Model*)&fx, native_ui_type_uri,
+      plug.lv2_context->ui_host, (Model*)&fx, ui_type_uri,
       lilv_node_as_uri(lilv_plugin_get_uri(fx.effectContext.plugin)),
-      lilv_node_as_uri(lilv_ui_get_uri(fx.effectContext.ui)),
-      lilv_node_as_uri(fx.effectContext.ui_type), bundle_path, binary_path, ui_features);
+      lilv_node_as_uri(lilv_ui_get_uri(fx.effectContext.ui)), ui_type_uri, bundle_path,
+      binary_path, ui_features);
 
   lilv_free(binary_path);
   lilv_free(bundle_path);
@@ -188,9 +395,21 @@ Window::Window(const Model& fx, const score::DocumentContext& ctx, QWidget* pare
   fx.uiChannel->listening.store(true, std::memory_order_release);
 
   // Setup the widget stuff
-  auto widget = (QWidget*)suil.instance_get_widget(fx.effectContext.ui_instance);
+  QWidget* widget{};
+#if defined(SCORE_LV2_X11_EMBED)
+  if(m_embed)
+  {
+    m_embed->embed(
+        static_cast<xcb_window_t>(reinterpret_cast<uintptr_t>(
+            suil.instance_get_widget(fx.effectContext.ui_instance))),
+        suil, fx.effectContext.ui_instance);
+    widget = m_embed;
+  }
+#endif
+  if(!widget)
+    widget = (QWidget*)suil.instance_get_widget(fx.effectContext.ui_instance);
 
-  // The size the UI made itself: what suil's widget says of the window it
+  // The size the UI made itself: what the widget says of the window it
   // embeds. Its own size is Qt's default for a window never shown, 640x480.
   QSize ui_size = widget->sizeHint();
   if(ui_size.isEmpty())
@@ -201,9 +420,7 @@ Window::Window(const Model& fx, const score::DocumentContext& ctx, QWidget* pare
   // An embedded window resizes itself (DPF's resize handle, a UI growing a
   // panel) without telling the host: its size is read on each update, as
   // Carla follows its ConfigureNotify.
-  m_followUiSize = strcmp(
-                       lilv_node_as_uri(fx.effectContext.ui_type), native_ui_type_uri)
-                   != 0;
+  m_followUiSize = m_embed != nullptr;
   m_uiSize = ui_size;
 
   lay->addWidget(widget);
@@ -339,7 +556,11 @@ void Window::drainUiEvents()
 
 void Window::closeEvent(QCloseEvent* event)
 {
-  if(m_widget)
+#if defined(SCORE_LV2_X11_EMBED)
+  if(m_embed)
+    m_embed->release();
+#endif
+  if(m_widget && !m_embed)
     m_widget->setParent(nullptr);
 
   auto& p = score::GUIAppContext().applicationPlugin<LV2::ApplicationPlugin>();

@@ -7,6 +7,7 @@
 #include <Process/Dataflow/AddressAccessorEditWidget.hpp>
 #include <Process/Dataflow/CableDragAutoScroller.hpp>
 #include <Process/Dataflow/CableItem.hpp>
+#include <Process/Dataflow/ControlClipboard.hpp>
 #include <Process/Dataflow/PortContextMenu.hpp>
 #include <Process/Dataflow/PortItem.hpp>
 #include <Process/DocumentPlugin.hpp>
@@ -16,7 +17,9 @@
 #include <LocalTree/ScriptableReference.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
+#include <score/application/GUIApplicationContext.hpp>
 #include <score/application/ApplicationContext.hpp>
+#include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
@@ -68,6 +71,7 @@ static QLineF portDragLineCoords{};
 static PortItem* magneticDropPort{};
 static std::vector<Process::Cable*> portDragCables{};
 static DroppedAwayCablesHandler dropped_away_cables{};
+static PortDragLoop port_drag_loop{};
 
 struct PortStyle
 {
@@ -628,6 +632,7 @@ PortItem::PortItem(
         [&](QPointF sp, QPoint p) {
       auto menu = new QMenu{};
       setupMenu(*menu, ctx);
+      addControlValueActions(*menu, m_port, ctx);
       for(auto& fac : m_context.app.interfaces<Process::PortContextMenuFactoryList>())
         fac.setupMenu(*menu, m_port, m_context);
       addLearnAction(*menu, ctx);
@@ -992,6 +997,11 @@ void setDroppedAwayCablesHandler(DroppedAwayCablesHandler h) noexcept
   dropped_away_cables = h;
 }
 
+void setPortDragLoop(PortDragLoop loop) noexcept
+{
+  port_drag_loop = loop;
+}
+
 std::span<Process::Cable* const> portDragMovedCables() noexcept
 {
   return portDragCables;
@@ -1038,7 +1048,10 @@ void beginPortDrag(
       drag_move_filter = nullptr;
     });
 
-    d->exec();
+    if(port_drag_loop)
+      port_drag_loop(*d);
+    else
+      d->exec();
     if(d)
     {
       delete d;
@@ -1330,17 +1343,32 @@ score::SimpleTextItem* makePortLabel(const Process::Port& port, QGraphicsItem* p
   const auto& brush = Process::labelBrush(port);
 
   auto lab = new PortLabel{port, brush, parent};
-  lab->setText(Process::displayName(port));
+  lab->setMaximumWidth(150.);
+  setPortLabelText(*lab, port, Process::displayName(port));
 
   QObject::connect(&port.selection, &Selectable::changed, lab, [lab, &port](bool b) {
     lab->setColor(Process::labelBrush(port));
   });
 
-  auto update = [lab, &port] { lab->setText(Process::displayName(port)); };
+  auto update
+      = [lab, &port] { setPortLabelText(*lab, port, Process::displayName(port)); };
   QObject::connect(&port, &Process::Port::nameChanged, lab, update);
   QObject::connect(&port, &Process::Port::exposedChanged, lab, update);
 
   return lab;
+}
+
+void setPortLabelText(
+    score::SimpleTextItem& label, const Process::Port& port, const QString& text)
+{
+  label.setText(text);
+  const auto& desc = port.description();
+  if(!label.elided())
+    label.setToolTip(desc);
+  else if(desc.isEmpty())
+    label.setToolTip(text);
+  else
+    label.setToolTip(text + QLatin1Char('\n') + desc);
 }
 
 }

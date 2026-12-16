@@ -6,6 +6,7 @@
 #include <QPainter>
 #include <QtGui/private/qrhi_p.h>
 
+#include <Ui/Monitor/BufferGather.hpp>
 #include <Ui/Monitor/Paint.hpp>
 
 #include <cmath>
@@ -25,7 +26,8 @@ struct Params
   float view2[4];
   //! width, height
   int32_t sizes[4];
-  //! layout, slice, layer or face, rows reversed: see shownTextureGlsl
+  //! layout, slice, layer or face, rows reversed: see shownTextureGlsl;
+  //! values: see score::gfx::TextureValues
   int32_t shown[4];
 };
 static_assert(sizeof(Params) == 96);
@@ -43,6 +45,44 @@ layout(std140, binding = 0) uniform Params
   ivec4 sizes;
   ivec4 shown;
 };
+
+// The lowest and highest finite value of the input, ordered() as the buffer
+// view's gather pass does: the Range pass finds them for the Show pass
+layout(std430, binding = 4) buffer RangeBuffer
+{
+  uint lowest;
+  uint highest;
+} range;
+)_";
+
+// Emptiest range: the lowest above everything, the highest below. On the GPU,
+// in order with the passes of the frames still in flight that read it.
+const char* const reset_main = R"_(
+void main()
+{
+  if(gl_GlobalInvocationID.x == 0u && gl_GlobalInvocationID.y == 0u)
+  {
+    range.lowest = 0xFFFFFFFFu;
+    range.highest = 0u;
+  }
+}
+)_";
+
+// The input, of any kind, is read through shownTexel: binding 1
+const char* const range_main = R"_(
+void main()
+{
+  ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+  if(p.x >= sizes.x || p.y >= sizes.y)
+    return;
+  bool inside;
+  float v = shownTexel(p, sizes.xy, shown.x, shown.y, shown.z != 0, inside).r;
+  if(!inside || nonFinite(v))
+    return;
+  uint k = ordered(v);
+  atomicMin(range.lowest, k);
+  atomicMax(range.highest, k);
+}
 )_";
 
 // The input, of any kind, is read through shownTexel: binding 1
@@ -69,9 +109,30 @@ vec3 false_color(float L)
   return vec3(1.0, 0.0, 1.0);
 }
 
-vec4 inputAt(ivec2 p, out bool inside)
+vec4 rawInputAt(ivec2 p, out bool inside)
 {
   return shownTexel(p, sizes.xy, shown.x, shown.y, shown.z != 0, inside);
+}
+
+// One channel or depth would read as red: it is shown as grey, spanning the
+// range of the values of a float channel or of depth
+vec4 shownValue(vec4 src)
+{
+  if(shown.w == 0)
+    return src;
+  float v = src.r;
+  if(shown.w == 2 && range.highest >= range.lowest)
+  {
+    float lo = unordered(range.lowest);
+    float hi = unordered(range.highest);
+    v = hi > lo ? (v - lo) / (hi - lo) : clamp(v, 0.0, 1.0);
+  }
+  return vec4(v, v, v, 1.0);
+}
+
+vec4 inputAt(ivec2 p, out bool inside)
+{
+  return shownValue(rawInputAt(p, inside));
 }
 
 float lumaAt(ivec2 p)
@@ -87,7 +148,8 @@ void main()
   if(p.x >= sizes.x || p.y >= sizes.y)
     return;
   bool inside;
-  vec4 src = inputAt(p, inside);
+  vec4 raw = rawInputAt(p, inside);
+  vec4 src = shownValue(raw);
   // Between the tiles of an overview
   if(!inside)
   {
@@ -175,7 +237,8 @@ void main()
     }
   }
 
-  if(config.y != 0 && (any(isnan(src)) || any(isinf(src))))
+  if(config.y != 0
+     && (nonFinite(raw.r) || nonFinite(raw.g) || nonFinite(raw.b) || nonFinite(raw.a)))
   {
     // Blinks, so that it cannot be mistaken for content
     outc = (int(view2.z) / 15) % 2 == 0 ? vec3(1.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
@@ -196,6 +259,8 @@ void Node::init(score::gfx::RenderList& r, QRhiResourceUpdateBatch& res)
   auto& rhi = *m_rhi;
   m_params = rhi.newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, sizeof(Params));
   m_params->create();
+  m_range = rhi.newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer, 2 * sizeof(uint32_t));
+  m_range->create();
   m_sampler = rhi.newSampler(
       QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
       QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge);
@@ -214,22 +279,25 @@ void Node::init(score::gfx::RenderList& r, QRhiResourceUpdateBatch& res)
     m_srb = nullptr;
     return;
   }
-  pipeline(r, score::gfx::TextureKind::Texture2D);
+  pipeline(r, Show, score::gfx::TextureKind::Texture2D);
 }
 
-QRhiComputePipeline* Node::pipeline(score::gfx::RenderList& r, score::gfx::TextureKind kind)
+QRhiComputePipeline*
+Node::pipeline(score::gfx::RenderList& r, Pass pass, score::gfx::TextureKind kind)
 {
   // The variants differ only in the type of binding 1: all of them work with
   // the bindings, whatever texture these point at
   const int k = int(kind);
-  if(m_pipelines[k] || m_failed[k] || !m_srb)
-    return m_pipelines[k];
+  auto& built = m_pipelines[pass][k];
+  if(built || m_failed[pass][k] || !m_srb)
+    return built;
   QRhiComputePipeline* pl{};
   try
   {
     QString src = shader_header;
+    src += Ui::Monitor::Buffer::ordered_float_glsl;
     src += score::gfx::shownTextureGlsl(kind, 1, "inTex");
-    src += shader_main;
+    src += pass == Show ? shader_main : pass == Range ? range_main : reset_main;
     pl = m_rhi->newComputePipeline();
     pl->setShaderStage({QRhiShaderStage::Compute, score::gfx::makeCompute(r.state, src)});
     pl->setShaderResourceBindings(m_srb);
@@ -244,8 +312,8 @@ QRhiComputePipeline* Node::pipeline(score::gfx::RenderList& r, score::gfx::Textu
     delete pl;
     pl = nullptr;
   }
-  m_pipelines[k] = pl;
-  m_failed[k] = !pl;
+  built = pl;
+  m_failed[pass][k] = !pl;
   return pl;
 }
 
@@ -270,7 +338,8 @@ void Node::setBindings(QRhiTexture* input, QRhiTexture* reference)
   constexpr auto stage = B::ComputeStage;
   m_srb->setBindings(
       {B::uniformBuffer(0, stage, m_params), B::sampledTexture(1, stage, input, m_sampler),
-       B::sampledTexture(2, stage, reference, m_sampler), B::imageStore(3, stage, m_out, 0)});
+       B::sampledTexture(2, stage, reference, m_sampler), B::imageStore(3, stage, m_out, 0),
+       B::bufferLoadStore(4, stage, m_range)});
 }
 
 void Node::runInitialPasses(
@@ -291,9 +360,14 @@ void Node::runInitialPasses(
   // The reference is compared as a 2D image
   if(reference && TextureShape::of(*reference).kind != TextureKind::Texture2D)
     reference = nullptr;
-  auto* const pl = pipeline(r, shape.kind);
+  auto* const pl = pipeline(r, Show, shape.kind);
   if(!pl)
     return;
+  const auto values = input ? textureValues(*input) : TextureValues::Color;
+  auto* rangePl = values == TextureValues::Ranged ? pipeline(r, Range, shape.kind) : nullptr;
+  auto* const resetPl = rangePl ? pipeline(r, Reset, shape.kind) : nullptr;
+  if(!resetPl)
+    rangePl = nullptr;
 
   const QSize in_size = input ? input->pixelSize() : QSize{16, 16};
   const ShownTexture shown = Ui::Monitor::shownTexture(
@@ -323,14 +397,36 @@ void Node::runInitialPasses(
       .view = {std::exp2(inputs.exposure.value), inputs.zebra_high.value, inputs.zebra_low.value, inputs.peaking.value},
       .view2 = {inputs.blend.value, inputs.wipe.value, float(m_frame++), 0.f},
       .sizes = {out_size.width(), out_size.height(), 0, 0},
-      .shown = {shown.overview() ? 1 : 0, shown.index, rhi.isYUpInNDC() ? 1 : 0, 0}};
+      .shown = {shown.overview() ? 1 : 0, shown.index, rhi.isYUpInNDC() ? 1 : 0,
+                // Without its range, a float channel is shown as it is
+                values == TextureValues::Color ? 0 : rangePl ? 2 : 1}};
   res->updateDynamicBuffer(m_params, 0, sizeof(Params), &params);
+
+  const QSize groups{(out_size.width() + 15) / 16, (out_size.height() + 15) / 16};
+  if(rangePl)
+  {
+    // Not uploaded: on Metal a storage buffer is a single one, which the CPU
+    // would write while the previous frame may still read it
+    cb.beginComputePass(res);
+    res = rhi.nextResourceUpdateBatch();
+    cb.setComputePipeline(resetPl);
+    cb.setShaderResources(m_srb);
+    cb.dispatch(1, 1, 1);
+    cb.endComputePass();
+
+    cb.beginComputePass(res);
+    res = rhi.nextResourceUpdateBatch();
+    cb.setComputePipeline(rangePl);
+    cb.setShaderResources(m_srb);
+    cb.dispatch(groups.width(), groups.height(), 1);
+    cb.endComputePass();
+  }
 
   cb.beginComputePass(res);
   res = rhi.nextResourceUpdateBatch();
   cb.setComputePipeline(pl);
   cb.setShaderResources(m_srb);
-  cb.dispatch((out_size.width() + 15) / 16, (out_size.height() + 15) / 16, 1);
+  cb.dispatch(groups.width(), groups.height(), 1);
   cb.endComputePass();
 
   outputs.resolution.value = {float(in_size.width()), float(in_size.height())};
@@ -340,19 +436,21 @@ void Node::runInitialPasses(
 
 void Node::release(score::gfx::RenderList& r)
 {
-  for(auto*& pl : m_pipelines)
-  {
-    if(pl)
-      pl->deleteLater();
-    pl = nullptr;
-  }
+  for(auto& pass : m_pipelines)
+    for(auto*& pl : pass)
+    {
+      if(pl)
+        pl->deleteLater();
+      pl = nullptr;
+    }
   m_failed = {};
   for(QRhiResource* res : std::initializer_list<QRhiResource*>{
-          m_srb, m_params, m_out, m_sampler})
+          m_srb, m_params, m_range, m_out, m_sampler})
     if(res)
       res->deleteLater();
   m_srb = nullptr;
   m_params = nullptr;
+  m_range = nullptr;
   m_out = nullptr;
   m_sampler = nullptr;
   m_boundInput = m_boundReference = nullptr;

@@ -972,12 +972,18 @@ bool DirectVideoNodeRenderer::peekNextPacketRaw()
 
 bool DirectVideoNodeRenderer::readNext()
 {
-  return m_useAVCodec ? readNextPacketAVCodec() : readNextPacketRaw();
+  const bool ok = m_useAVCodec ? readNextPacketAVCodec() : readNextPacketRaw();
+  if(ok)
+    m_shownIsLast = false;
+  return ok;
 }
 
 bool DirectVideoNodeRenderer::peekNext()
 {
-  return m_useAVCodec ? peekNextFrame() : peekNextPacketRaw();
+  const bool ok = m_useAVCodec ? peekNextFrame() : peekNextPacketRaw();
+  if(!ok)
+    m_shownIsLast = true;
+  return ok;
 }
 
 static int64_t displayTimestamp(const AVFrame& f) noexcept
@@ -1174,6 +1180,10 @@ bool DirectVideoNodeRenderer::holdsTime(int64_t flicks) const noexcept
   const int64_t pts = flicksToPts(flicks);
   if(pts < m_lastDecodedDts)
     return false;
+  // Nothing follows this frame: without this, every time past its stated
+  // duration sought back and decoded it again (an 8K EXR on every frame).
+  if(m_shownIsLast)
+    return true;
   if((m_hasPeekedFrame || m_hasPeekedPacket) && m_peekedDts != AV_NOPTS_VALUE)
     return pts < m_peekedDts;
   const int64_t duration
@@ -1189,6 +1199,7 @@ bool DirectVideoNodeRenderer::seekTo(int64_t pts)
   // the demuxer may pick the nearest keyframe after it, which on an
   // all-intra file is the next frame.
   dropPeekedFrame();
+  m_shownIsLast = false;
   const int index = m_avstream->index;
   if(m_noTimestamps)
   {

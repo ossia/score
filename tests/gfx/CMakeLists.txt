@@ -235,6 +235,9 @@ score_add_gfx_test(orientation GfxOrientation.cpp)
 score_add_gfx_test(preview_tap GfxPreviewTap.cpp)
 # The same previews of 3D textures, arrays and cube maps: every image, tiled.
 score_add_gfx_test(preview_tap_kinds GfxPreviewTapKinds.cpp)
+# And of one float channel or depth: read back as a float, shown as a grey
+# over their range.
+score_add_gfx_test(preview_tap_values GfxPreviewTapValues.cpp)
 
 # Which way up each video output hands its pixels over: the InvertYRenderer
 # readback that Libav/GStreamer/Shmdata/Sh4lt/NDI/PipeWire share, against the
@@ -661,6 +664,13 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
       "${_threedim}/ModelDisplay/ModelDisplayNode.cpp"
     PLUGINS score_plugin_avnd
     HEADERS_FROM score_plugin_threedim)
+  score_add_gfx_plugin_test(model_display_bounds_shader
+    SOURCES GfxModelDisplayBoundsShader.cpp
+    HIDDEN
+      "${_threedim}/Primitive.cpp"
+      "${_threedim}/ModelDisplay/ModelDisplayNode.cpp"
+    PLUGINS score_plugin_avnd
+    HEADERS_FROM score_plugin_threedim)
   score_add_gfx_plugin_test(model_display_unwired_texture
     SOURCES GfxModelDisplayUnwiredTexture.cpp
     HIDDEN
@@ -756,6 +766,18 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
       "${_threedim}/StructureSynth.cpp"
       "${_threedim}/TinyObj.cpp"
     PLUGINS score_plugin_avnd score_plugin_threedim)
+endif()
+
+# A real avendish geometry producer with two consumers on its outlet, and the
+# Scene Preprocessor in front of Merge Geometries.
+if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
+  score_add_gfx_plugin_test(geometry_two_consumers
+    SOURCES GfxGeometryTwoConsumers.cpp
+    HIDDEN
+      "${_threedim}/Primitive.cpp"
+      "${_threedim}/Transform3D.cpp"
+    PLUGINS score_plugin_avnd
+    HEADERS_FROM score_plugin_threedim)
 endif()
 
 # PBR Mesh keeps the auxiliaries and the transform of the geometry wired into
@@ -1161,6 +1183,14 @@ if(TARGET score_plugin_js)
 endif()
 target_link_libraries(test_gfx_window_device_tree PRIVATE score_plugin_deviceexplorer)
 
+# A document whose graph-update timer stalls must still create its windows.
+score_add_gfx_test(window_device_graph_stall WindowDeviceGraphStall.cpp)
+target_link_libraries(test_gfx_window_device_graph_stall PRIVATE score_plugin_deviceexplorer)
+
+# A window device whose saved position is on no screen still opens on one.
+score_add_gfx_test(window_device_offscreen_position WindowDeviceOffscreenPosition.cpp)
+target_link_libraries(test_gfx_window_device_offscreen_position PRIVATE score_plugin_deviceexplorer)
+
 
 # -----------------------------------------------------------------------------
 # The GStreamer input device (Gfx/GStreamer/GStreamerDevice.cpp, 1010 lines at
@@ -1311,6 +1341,9 @@ score_add_gfx_process_test(shader_load_error GfxShaderLoadError.cpp)
 score_add_gfx_process_test(long_input_control GfxLongInputControl.cpp)
 # A point4D input is a vec4 control; its value survives save, reload and a re-read.
 score_add_gfx_process_test(point4d_control GfxPoint4dControl.cpp)
+
+# An ISF process created from its source text (Score.createProcess) runs it.
+score_add_gfx_process_test(isf_inline_source GfxIsfInlineSource.cpp)
 score_add_gfx_process_test(images          GfxImagesProcess.cpp)
 score_add_gfx_process_test(video_text      GfxVideoTextProcess.cpp)
 
@@ -1796,12 +1829,21 @@ score_gfx_test_offset_allocator(test_gfx_stale_slot_flatten)
 # GPUStridedCopy matches the per-element copy regions it replaces.
 score_add_gfx_test(strided_copy GfxStridedCopy.cpp)
 
+# The Texture view shows one float channel or depth as a grey over their range.
+if(TARGET score_plugin_ui AND TARGET score_plugin_avnd)
+  score_add_gfx_plugin_test(texture_view_values
+    SOURCES GfxTextureViewValues.cpp
+    HIDDEN
+      "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-ui/Ui/TextureView.cpp"
+    PLUGINS score_plugin_avnd score_plugin_ui)
+endif()
+
 # The buffer view's gather pass reads back the elements asked for, packed, and
 # in an overview the extents of every element.
 if(TARGET score_plugin_ui)
   score_add_gfx_plugin_test(buffer_view_gather
-    SOURCES
-      GfxBufferViewGather.cpp
+    SOURCES GfxBufferViewGather.cpp
+    HIDDEN
       "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-ui/Ui/Monitor/BufferGatherPass.cpp"
     HEADERS_FROM score_plugin_ui)
 endif()
@@ -2137,6 +2179,15 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
     HEADERS_FROM score_plugin_threedim)
 endif()
 
+# A STATIC, cube, 3D or array input whose source stops publishing its texture,
+# then deletes it, with the cable still there: the placeholder for a shader, a
+# null handle for an avnd inlet.
+if(TARGET score_plugin_avnd)
+  score_add_gfx_plugin_test(grab_source_withdrawn
+    SOURCES GfxGrabSourceWithdrawn.cpp
+    PLUGINS score_plugin_avnd)
+endif()
+
 # A raw raster with two outgoing edges patches the geometry-matched uniform and
 # storage buffers into the SRB of every pass. Threedim::Cube is
 # hidden-visibility, so Primitive.cpp is compiled in directly.
@@ -2364,3 +2415,25 @@ endforeach()
 
 # The Graphics settings' GPU index selects the Vulkan physical device.
 score_add_gfx_test(gpu_selection GfxGpuSelection.cpp)
+
+# A PER_CUBE_FACE raw raster without a depth output depth-tests every face,
+# with its DEPTH_COMPARE.
+score_add_gfx_test(cube_face_implicit_depth GfxCubeFaceImplicitDepth.cpp)
+
+# A raw raster's own storage images are clamped to the device's TextureSizeMax.
+score_add_gfx_test(raw_raster_size_clamp GfxRawRasterSizeClamp.cpp)
+
+# CSF: a write-only image after a PERSISTENT one publishes its own content; a
+# TYPE cubemap resource is a samplerCube.
+score_add_gfx_test(csf_resource_fixes GfxCsfResourceFixes.cpp)
+
+# Script values convert to a texture inlet's optional sampler settings.
+score_add_test(test_gfx_texture_port_converters
+  SOURCES GfxTexturePortConverters.cpp
+  PLUGINS score_plugin_gfx)
+
+# The converters are there once the gfx library is loaded, with no call of
+# its own: a process of its own, so no other test registers them first.
+score_add_test(test_gfx_texture_port_converters_at_load
+  SOURCES GfxTexturePortConvertersAtLoad.cpp
+  PLUGINS score_plugin_gfx)

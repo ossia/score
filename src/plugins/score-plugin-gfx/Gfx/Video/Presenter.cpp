@@ -58,12 +58,9 @@ void Presenter::parentGeometryChanged() { }
 
 void Presenter::on_drop(const QPointF& pos, const QMimeData& md)
 {
-  if(md.urls().empty())
+  if(!acceptsDrop(md))
     return;
-  const auto& handler = Video::DropHandler{};
   auto file = QFileInfo{md.urls().front().toLocalFile()};
-  if(!handler.fileExtensions().contains(file.suffix().toLower()))
-    return;
 
   auto path
       = score::relativizeFilePath(file.absoluteFilePath(), this->m_context.context);

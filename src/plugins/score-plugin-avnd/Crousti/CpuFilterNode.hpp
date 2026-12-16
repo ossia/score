@@ -147,6 +147,13 @@ struct GfxRenderer<Node_T> final
     }
   }
 
+  // An unwired cube / array / 3D inlet is a null handle, not a placeholder.
+  void clearInputTexture(
+      score::gfx::RenderList&, const score::gfx::Port& input) override
+  {
+    updateInputTexture(input, nullptr, nullptr);
+  }
+
   QRhiTexture* textureForOutput(const score::gfx::Port& output) override
   {
     if constexpr(avnd::texture_output_introspection<Node_T>::size > 0)
@@ -328,6 +335,7 @@ struct GfxRenderer<Node_T> final
 
       parent.drainWorker(renderer.dateFromStepClock);
       if_possible((*state)());
+      geometry_outs.objectRan();
 
       // Push to every existing output edge on scene and geometry ports. The upload
       // helpers use edge.sink to find the downstream renderer and call its
@@ -444,7 +452,11 @@ struct GfxRenderer<Node_T> final
         || avnd::buffer_input_introspection<Node_T>::size > 0
         || avnd::geometry_input_introspection<Node_T>::size > 0)
     {
-      res = renderer.state.rhi->nextResourceUpdateBatch();
+      // The render list may hand a batch it has not given back yet (an input
+      // kept from the last frame): take another only without one. One
+      // overwritten here was lost, one per frame, until the 64 ran out.
+      if(!res)
+        res = renderer.state.rhi->nextResourceUpdateBatch();
 
       if constexpr(avnd::texture_input_introspection<Node_T>::size > 0)
         texture_ins.inputAboutToFinish(*this, renderer, p, res);
@@ -513,6 +525,7 @@ struct GfxRenderer<Node_T> final
       parent.drainWorker(renderer.dateFromStepClock);
       if_possible(state->runInitialPasses(renderer, commands, res, edge));
       if_possible((*state)());
+      geometry_outs.objectRan();
       parent.clearControlIn(*state);
 
       if constexpr(avnd::buffer_output_introspection<Node_T>::size > 0)

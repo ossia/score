@@ -281,9 +281,8 @@ void TemporalIntervalPresenter::on_requestOverlayMenu(QPointF)
       [self](const Library::PickedProcess& p) {
     if(!self)
       return;
-    Command::Macro m{new Command::AddProcessInNewSlot, self->context()};
-    if(addPickedProcess(m, self->model(), p))
-      m.commit();
+    addPickedProcessAndSelect(
+        self->context(), new Command::AddProcessInNewSlot, self->model(), p);
   });
 }
 
@@ -1204,7 +1203,7 @@ void TemporalIntervalPresenter::on_defaultDurationChanged(const TimeVal& val)
         ld.updateLoops(m_context, m_zoomRatio, w, w, slot_height, m_view, this);
       }
 
-      if(!slot.layers.empty())
+      if(!slot.layers.empty() && !slot.headerDelegate)
       {
         on_layerModelPutToFront(i, slot.layers.front().model());
       }

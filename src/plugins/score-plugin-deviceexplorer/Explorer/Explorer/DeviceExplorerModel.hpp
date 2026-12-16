@@ -162,6 +162,13 @@ public:
       const QMimeData* mimeData, Qt::DropAction action, int row, int column,
       const QModelIndex& parent) override;
 
+  //! What Copy puts on the clipboard for the nodes at `indexes`: the nodes,
+  //! their addresses as text, and the value of a single parameter.
+  QMimeData* copyMimeData(const QModelIndexList& indexes) const;
+  //! The parameters at `indexes` take the value mime holds; false if none can.
+  bool pasteValue(const QModelIndexList& indexes, const QMimeData* mime);
+  bool canPasteValue(const QModelIndexList& indexes, const QMimeData* mime) const;
+
   SelectedNodes uniqueSelectedNodes(const QModelIndexList& indexes)
       const; // Note : filters so that only parents are given.
   void checkAndLoadDevice(Device::Node n);

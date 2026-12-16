@@ -684,9 +684,9 @@ void NodalIntervalView::openProcessPicker(QPointF nodePos)
       [self, nodePos](const Library::PickedProcess& p) {
     if(!self)
       return;
-    Command::Macro m{new Command::DropProcessInIntervalMacro, self->m_context};
-    if(addPickedProcess(m, self->m_model, p, nodePos))
-      m.commit();
+    addPickedProcessAndSelect(
+        self->m_context, new Command::DropProcessInIntervalMacro, self->m_model, p,
+        nodePos);
   });
 }
 
@@ -996,7 +996,9 @@ void NodalIntervalView::setupNode(Process::NodeItem* item)
       recenterRelativeToView();
   });
   connect(item, &Process::NodeItem::geometryChanged, this, [this, item] {
-    if(m_nodeToShow == item)
+    if(m_autoCenter)
+      recenterRelativeToView();
+    else if(m_nodeToShow == item)
       showNode(*item);
   });
   connect(

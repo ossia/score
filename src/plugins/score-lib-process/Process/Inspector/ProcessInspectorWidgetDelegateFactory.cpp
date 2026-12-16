@@ -349,9 +349,10 @@ public:
       update->setText(tr("Update"));
       update->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
       score::setHelp(
-          update, tr("Replace this process with the current version of the file it "
-                     "was taken from"));
-      update->setToolTip(tr("Update to the new version"));
+          update, tr("The file this process was taken from has a new version. Updating "
+                     "replaces the process's contents with it, including any changes "
+                     "made to them since; Undo brings them back."));
+      update->setToolTip(tr("Update to the new version of the file"));
       update->setAutoRaise(true);
       score::setSkinIconSize(update, 28);
       update->setVisible(process.externalSourceOutOfDate());

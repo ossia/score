@@ -466,6 +466,25 @@ struct Image
 };
 
 /**
+ * @brief Whether a texture with more than one sample can be created.
+ *
+ * Stricter than QRhi::MultisampleTexture on OpenGL, where the backend
+ * allocates them with glTexStorage2DMultisample (GL 4.3 / ES 3.1) whatever
+ * the context version.
+ */
+SCORE_PLUGIN_GFX_EXPORT
+bool multisampleTextureSupported(QRhi& rhi) noexcept;
+
+/**
+ * @brief Whether a pipeline can render several views in one draw.
+ *
+ * Stricter than QRhi::MultiView on OpenGL, where the shader also has to
+ * compile (score::openGLCompilesMultiviewShaders).
+ */
+SCORE_PLUGIN_GFX_EXPORT
+bool multiviewSupported(QRhi& rhi) noexcept;
+
+/**
  * @brief Create a render target from a texture.
  */
 SCORE_PLUGIN_GFX_EXPORT

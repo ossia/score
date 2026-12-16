@@ -13,6 +13,12 @@ namespace LV2
 SCORE_PLUGIN_LV2_TEST_EXPORT
 bool uiLinksIncompatibleQt(const QString& binary_path);
 
+//! Whether score shows a UI of this type: 0 if not, 1 as it is, 2 embedded
+//! (the result lilv_ui_is_supported wants). An X11 UI is embedded by score
+//! itself, a Qt UI is a widget of the Qt this process runs.
+unsigned uiSupported(const char* host_type_uri, const char* ui_type_uri);
+
+class X11UiWidget;
 class Window final : public score::PluginWindow
 {
   W_OBJECT(Window)
@@ -32,6 +38,7 @@ private:
 
   const Model& m_model;
   QWidget* m_widget{};
+  X11UiWidget* m_embed{};
   QSize m_uiSize;
   bool m_followUiSize{};
 };

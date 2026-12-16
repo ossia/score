@@ -947,11 +947,9 @@ ModelDisplayNode::~ModelDisplayNode()
   m_materialData.release();
 }
 
-namespace
-{
 // Bounds of positions on the GPU: floats mapped to unsigned integers in the
 // same order, for atomic min and max
-const constexpr auto model_display_bounds_shader = R"_(#version 450
+const char model_display_bounds_shader[] = R"_(#version 450
 layout(local_size_x = 256) in;
 
 layout(std140, binding = 0) uniform Params
@@ -959,7 +957,7 @@ layout(std140, binding = 0) uniform Params
   uint count;
   uint first;  // floats
   uint stride; // floats
-  uint pad;
+  uint rowGroups;
 };
 layout(std430, binding = 1) readonly buffer Positions { float positions[]; };
 layout(std430, binding = 2) buffer Box { uint lo[3]; uint hi[3]; };
@@ -972,7 +970,7 @@ uint ordered(float f)
 
 void main()
 {
-  const uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
+  const uint i = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * rowGroups * 256u;
   if(i >= count)
     return;
   const uint at = first + i * stride;
@@ -987,6 +985,8 @@ void main()
 }
 )_";
 
+namespace
+{
 float unordered(uint32_t u)
 {
   const uint32_t bits = (u & 0x80000000u) ? (u & 0x7fffffffu) : ~u;
@@ -1324,16 +1324,16 @@ public:
 
     if(!res)
       res = rhi.nextResourceUpdateBatch();
-    const uint32_t params[4]{src.count, src.first, src.stride, 0};
-    res->updateDynamicBuffer(m_bounds.params, 0, sizeof(params), params);
-    const uint32_t reset[6]{0xffffffffu, 0xffffffffu, 0xffffffffu, 0u, 0u, 0u};
-    res->uploadStaticBuffer(m_bounds.box, 0, sizeof(reset), reset);
-
     // Wider than a dimension allows: the rows of groups go on y
     const int64_t groups = (int64_t(src.count) + 255) / 256;
     const int64_t maxDim = std::max(1, rhi.resourceLimit(QRhi::MaxThreadGroupsPerDimension));
     const int x = int(std::min<int64_t>(groups, maxDim));
     const int y = int((groups + x - 1) / x);
+
+    const uint32_t params[4]{src.count, src.first, src.stride, uint32_t(x)};
+    res->updateDynamicBuffer(m_bounds.params, 0, sizeof(params), params);
+    const uint32_t reset[6]{0xffffffffu, 0xffffffffu, 0xffffffffu, 0u, 0u, 0u};
+    res->uploadStaticBuffer(m_bounds.box, 0, sizeof(reset), reset);
 
     const bool gl = rhi.backend() == QRhi::OpenGLES2;
     cb.beginComputePass(

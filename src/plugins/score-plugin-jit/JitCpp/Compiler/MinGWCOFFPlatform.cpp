@@ -303,7 +303,7 @@ Error MinGWCOFFPlatform::setupJITDylib(JITDylib& JD)
   else
     consumeError(G.takeError());
 
-  JD.addGenerator(DLLImportDefinitionGenerator::Create(ES, ObjLinkingLayer));
+  JD.addGenerator(std::make_unique<ReadyDLLImportGenerator>(ES, ObjLinkingLayer));
   return Error::success();
 }
 
@@ -787,6 +787,42 @@ Error COFFImportLibWeakAliasGenerator::tryToGenerate(
     return Error::success();
 
   return JD.define(symbolAliases(std::move(Aliases)));
+}
+
+ReadyDLLImportGenerator::ReadyDLLImportGenerator(
+    ExecutionSession& ES, ObjectLinkingLayer& L)
+    : ES(ES)
+    , Stubs(DLLImportDefinitionGenerator::Create(ES, L))
+{
+}
+
+Error ReadyDLLImportGenerator::tryToGenerate(
+    LookupState& LS, LookupKind K, JITDylib& JD, JITDylibLookupFlags JDLookupFlags,
+    const SymbolLookupSet& Symbols)
+{
+  JITDylibSearchOrder LinkOrder;
+  JD.withLinkOrderDo([&](const JITDylibSearchOrder& LO) {
+    for(auto& KV : LO)
+      if(KV.first != &JD)
+        LinkOrder.push_back(KV);
+  });
+
+  SymbolLookupSet Targets;
+  for(auto& KV : Symbols)
+  {
+    StringRef Name = *KV.first;
+    Name.consume_front("__imp_");
+    Targets.add(ES.intern(Name), SymbolLookupFlags::WeaklyReferencedSymbol);
+  }
+  Targets.sortByAddress();
+  Targets.removeDuplicates();
+
+  if(auto Ready
+     = ES.lookup(LinkOrder, std::move(Targets), LookupKind::Static, SymbolState::Ready);
+     !Ready)
+    consumeError(Ready.takeError());
+
+  return Stubs->tryToGenerate(LS, K, JD, JDLookupFlags, Symbols);
 }
 
 Error MinGWCOFFPlatform::bootstrapCOFFRuntime(JITDylib& PlatformJD)

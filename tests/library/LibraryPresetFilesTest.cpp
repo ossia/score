@@ -487,6 +487,7 @@ TEST_CASE(
     REQUIRE(lib.row(name) >= 0);
 
     REQUIRE(presets.movePreset(lib.row(name), category));
+    QCoreApplication::processEvents();
     CHECK(presets.folderPath(presets.indexOfPreset(lib.row(name)))
           == (QStringList{QStringLiteral("打击乐"), QStringLiteral("低音")}));
     CHECK(presets.categories().contains(category));

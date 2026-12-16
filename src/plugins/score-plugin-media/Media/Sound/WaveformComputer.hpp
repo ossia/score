@@ -77,6 +77,7 @@ public:
   void claim(const QVector<QImage*>& img);
 
 public:
+  //! A request without a file makes the computer let go of the one it has.
   void recompute(WaveformRequest req)
       E_SIGNAL(SCORE_PLUGIN_MEDIA_EXPORT, recompute, req);
 

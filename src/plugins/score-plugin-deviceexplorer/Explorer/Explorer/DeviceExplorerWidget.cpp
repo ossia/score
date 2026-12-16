@@ -15,6 +15,7 @@
 
 #include <State/Address.hpp>
 #include <State/Value.hpp>
+#include <State/ValueClipboard.hpp>
 
 #include <Device/Address/AddressSettings.hpp>
 #include <Device/Loading/JamomaDeviceLoader.hpp>
@@ -67,6 +68,7 @@
 #include <QAbstractProxyModel>
 #include <QAction>
 #include <QClipboard>
+#include <QMimeData>
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QDialog>
@@ -85,7 +87,6 @@
 #include <optional>
 #include <QPair>
 #include <QRegularExpression>
-#include <QShortcut>
 #include <QSize>
 #include <QStackedLayout>
 #include <QString>
@@ -259,12 +260,35 @@ void DeviceExplorerWidget::buildGUI()
   m_addressModel = new AddressItemModel{this};
   m_addressView = new QTableView{this};
   {
-    auto qs = new QShortcut(QKeySequence::Copy, m_addressView, m_addressView, [this]() {
-      auto idx = m_addressView->currentIndex();
-      auto data = m_addressView->model()->data(idx);
-      qApp->clipboard()->setText(data.toString());
-    }, [] {});
-    qs->setContext(Qt::WidgetShortcut);
+    auto copy = new QAction{tr("Copy"), m_addressView};
+    copy->setShortcut(QKeySequence::Copy);
+    copy->setShortcutContext(Qt::WidgetShortcut);
+    connect(copy, &QAction::triggered, this, &DeviceExplorerWidget::copyAddressCell);
+    auto paste = new QAction{tr("Paste"), m_addressView};
+    paste->setShortcut(QKeySequence::Paste);
+    paste->setShortcutContext(Qt::WidgetShortcut);
+    connect(paste, &QAction::triggered, this, &DeviceExplorerWidget::pasteAddressCell);
+    m_addressView->addAction(copy);
+    m_addressView->addAction(paste);
+
+    m_addressView->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(
+        m_addressView, &QWidget::customContextMenuRequested, this,
+        [this, copy, paste](const QPoint& pos) {
+      const auto idx = m_addressView->indexAt(pos);
+      if(!idx.isValid())
+        return;
+      m_addressView->setCurrentIndex(idx);
+      std::unique_ptr<QMimeData> data{m_addressModel->copyMimeData(idx)};
+      copy->setEnabled(bool(data));
+      paste->setEnabled(m_addressModel->canPaste(idx, qApp->clipboard()->mimeData()));
+      QMenu menu;
+      menu.addAction(copy);
+      menu.addAction(paste);
+      menu.exec(m_addressView->viewport()->mapToGlobal(pos));
+      copy->setEnabled(true);
+      paste->setEnabled(true);
+    });
   }
   auto delegate = new AddressItemDelegate{m_addressView};
   m_addressView->setItemDelegate(delegate);
@@ -315,6 +339,23 @@ void DeviceExplorerWidget::buildGUI()
   m_exportDeviceAction = new QAction{tr("Export device"), this};
   m_learnAction = new QAction{tr("Learn"), this};
   m_findUsageAction = new QAction{tr("Find usage"), this};
+
+  m_copyAction = new QAction{tr("Copy address"), m_ntView};
+  m_copyAction->setShortcut(QKeySequence::Copy);
+  m_copyAction->setShortcutContext(Qt::WidgetShortcut);
+  m_copyValueAction = new QAction{tr("Copy value"), m_ntView};
+  m_pasteValueAction = new QAction{tr("Paste value"), m_ntView};
+  m_pasteValueAction->setShortcut(QKeySequence::Paste);
+  m_pasteValueAction->setShortcutContext(Qt::WidgetShortcut);
+  m_copyAction->setEnabled(false);
+  m_copyValueAction->setEnabled(false);
+  m_pasteValueAction->setEnabled(false);
+  m_ntView->addAction(m_copyAction);
+  m_ntView->addAction(m_pasteValueAction);
+  connect(m_copyAction, &QAction::triggered, this, &DeviceExplorerWidget::copyNodes);
+  connect(m_copyValueAction, &QAction::triggered, this, &DeviceExplorerWidget::copyValue);
+  connect(m_pasteValueAction, &QAction::triggered, this, &DeviceExplorerWidget::pasteValue);
+  connect(qApp->clipboard(), &QClipboard::dataChanged, this, [this] { updateActions(); });
 
 #ifdef __APPLE__
   m_removeNodeAction->setShortcut(QKeySequence(tr("Ctrl+Backspace")));
@@ -547,6 +588,11 @@ void DeviceExplorerWidget::contextMenuEvent(QContextMenuEvent* event)
   contextMenu->addAction(m_reconnect);
 
   contextMenu->addSeparator();
+  contextMenu->addAction(m_copyAction);
+  contextMenu->addAction(m_copyValueAction);
+  contextMenu->addAction(m_pasteValueAction);
+
+  contextMenu->addSeparator();
   contextMenu->addAction(m_addDeviceAction);
   contextMenu->addAction(m_importDeviceAction);
   contextMenu->addAction(m_addSiblingAction);
@@ -755,6 +801,18 @@ void DeviceExplorerWidget::updateActions()
   m_findUsageAction->setEnabled(false);
   m_reconnect->setEnabled(false);
   m_disconnect->setEnabled(false);
+
+  {
+    const auto sel = selectedSourceIndexes();
+    m_copyAction->setEnabled(!sel.isEmpty());
+    bool oneValue = false;
+    if(sel.size() == 1)
+      if(auto* as = m->nodeFromModelIndex(sel.front()).target<Device::AddressSettings>())
+        oneValue = as->value.valid();
+    m_copyValueAction->setEnabled(oneValue);
+    m_pasteValueAction->setEnabled(
+        editable && m->canPasteValue(sel, qApp->clipboard()->mimeData()));
+  }
 
   if(!m->isEmpty())
   {
@@ -1056,6 +1114,55 @@ void DeviceExplorerWidget::refreshValue()
       expl->editData(*node, Explorer::Column::Value, *val, Qt::EditRole);
     }
   }
+}
+
+QModelIndexList DeviceExplorerWidget::selectedSourceIndexes() const
+{
+  QModelIndexList res;
+  for(const auto& idx : m_ntView->selectedIndexes())
+    if(auto src = sourceIndex(idx); src.isValid())
+      res.push_back(src);
+  return res;
+}
+
+void DeviceExplorerWidget::copyNodes()
+{
+  auto m = model();
+  if(!m)
+    return;
+  if(auto mime = m->copyMimeData(selectedSourceIndexes()))
+    qApp->clipboard()->setMimeData(mime);
+}
+
+void DeviceExplorerWidget::copyValue()
+{
+  auto m = model();
+  if(!m)
+    return;
+  const auto sel = selectedSourceIndexes();
+  if(sel.size() != 1)
+    return;
+  if(auto* as = m->nodeFromModelIndex(sel.front()).target<Device::AddressSettings>())
+    State::copyValueToClipboard(as->value);
+}
+
+void DeviceExplorerWidget::pasteValue()
+{
+  auto m = model();
+  if(!m || !editable())
+    return;
+  m->pasteValue(selectedSourceIndexes(), qApp->clipboard()->mimeData());
+}
+
+void DeviceExplorerWidget::copyAddressCell()
+{
+  if(auto mime = m_addressModel->copyMimeData(m_addressView->currentIndex()))
+    qApp->clipboard()->setMimeData(mime);
+}
+
+void DeviceExplorerWidget::pasteAddressCell()
+{
+  m_addressModel->paste(m_addressView->currentIndex(), qApp->clipboard()->mimeData());
 }
 
 void DeviceExplorerWidget::disconnect()

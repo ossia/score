@@ -1254,18 +1254,18 @@ TEST_CASE("A continuous pen catches the reference lines unless Alt is held", "[w
     SceneEditor editor{*continuous, document->context(), {0., 0., 400., 180.}};
     REQUIRE(score::test::showAndActivate(editor.view));
     // Two pixels from a line: caught; Alt draws where the pen is.
-    const double near = 2. * 2. / Dataflow::waveformItemState(*editor.editor).plot.height();
+    const double nearby = 2. * 2. / Dataflow::waveformItemState(*editor.editor).plot.height();
     const auto draw = [&](std::size_t sample, double amplitude, Qt::KeyboardModifiers modifiers) {
       editor.mouse(QEvent::MouseButtonPress, editor.sample(sample, 32, amplitude), modifiers);
       editor.mouse(QEvent::MouseButtonRelease, editor.sample(sample, 32, amplitude), modifiers);
     };
-    draw(5, near, {});
+    draw(5, nearby, {});
     CHECK(continuous->wavetable().samples[5] == 0.f);
-    draw(6, .5 - near, {});
+    draw(6, .5 - nearby, {});
     CHECK(continuous->wavetable().samples[6] == .5f);
-    draw(7, near, Qt::AltModifier);
+    draw(7, nearby, Qt::AltModifier);
     CHECK(continuous->wavetable().samples[7] != 0.f);
-    CHECK(std::abs(continuous->wavetable().samples[7] - near) < .015);
+    CHECK(std::abs(continuous->wavetable().samples[7] - nearby) < .015);
     draw(8, .3, {});
     CHECK(std::abs(continuous->wavetable().samples[8] - .3) < .015);
 

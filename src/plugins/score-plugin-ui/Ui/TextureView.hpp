@@ -186,17 +186,31 @@ struct Node
 private:
   void setBindings(QRhiTexture* input, QRhiTexture* reference);
   bool resizeOutput(QSize sz);
+  enum Pass
+  {
+    //! Writes the shown image
+    Show,
+    //! Finds the range of the values of a float channel or of depth, which
+    //! Show then spans: see score::gfx::TextureValues
+    Range,
+    //! Empties that range before Range
+    Reset
+  };
   //! The pass for an input of `kind`, built the first time it is asked for.
-  QRhiComputePipeline* pipeline(score::gfx::RenderList& r, score::gfx::TextureKind kind);
+  QRhiComputePipeline*
+  pipeline(score::gfx::RenderList& r, Pass pass, score::gfx::TextureKind kind);
 
   QRhi* m_rhi{};
   QRhiBuffer* m_params{};
+  //! The lowest and highest value of the input, as ordered keys
+  QRhiBuffer* m_range{};
   QRhiTexture* m_out{};
   QRhiSampler* m_sampler{};
   QRhiShaderResourceBindings* m_srb{};
-  std::array<QRhiComputePipeline*, score::gfx::texture_kind_count> m_pipelines{};
-  //! The kinds whose shader did not build, not tried again
-  std::array<bool, score::gfx::texture_kind_count> m_failed{};
+  std::array<std::array<QRhiComputePipeline*, score::gfx::texture_kind_count>, 3>
+      m_pipelines{};
+  //! The passes whose shader did not build, not tried again
+  std::array<std::array<bool, score::gfx::texture_kind_count>, 3> m_failed{};
   void* m_boundInput{};
   void* m_boundReference{};
   int m_frame{};

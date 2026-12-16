@@ -199,3 +199,90 @@ TEST_CASE("VelToNote decodes unreadable values as impulses", "[nodes][veltonote]
     REQUIRE(run(ossia::value{}).empty());
   }
 }
+
+namespace
+{
+std::vector<Packet> run_values(
+    const std::vector<std::pair<ossia::value, int>>& values, bool falsy_is_off,
+    bool fixed_duration = false)
+{
+  MidiGraph f;
+  auto& effect = f.source->impl.effect;
+  effect.inputs.falsy_is_off.value = falsy_is_off;
+  if(fixed_duration)
+  {
+    effect.inputs.fixed_duration.value = true;
+    effect.inputs.duration.value = 0.010f;
+  }
+  for(const auto& [v, t] : values)
+    effect.inputs.port.value->write_value(v, t);
+  f.source->request(MidiGraph::token(0, 16));
+  f.publish();
+  return f.consumer->received;
+}
+}
+
+TEST_CASE("VelToNote Falsy is note off turns a boolean into a gate", "[nodes][veltonote][sdk]")
+{
+  REQUIRE(
+      run_values({{true, 2}, {false, 9}}, true)
+      == std::vector<Packet>{{2, 0x903c64}, {9, 0x803c00}});
+}
+
+TEST_CASE("VelToNote Falsy is note off releases on zero numbers", "[nodes][veltonote][sdk]")
+{
+  SECTION("int")
+  {
+    REQUIRE(
+        run_values({{64, 0}, {0, 5}}, true)
+        == std::vector<Packet>{{0, 0x904064}, {5, 0x804000}});
+  }
+  SECTION("float")
+  {
+    REQUIRE(
+        run_values({{64.f, 0}, {0.f, 5}}, true)
+        == std::vector<Packet>{{0, 0x904064}, {5, 0x804000}});
+  }
+  SECTION("two held pitches are both released")
+  {
+    REQUIRE(
+        run_values({{64, 0}, {67, 1}, {0, 5}}, true)
+        == std::vector<Packet>{{0, 0x904064}, {1, 0x904364}, {5, 0x804000}, {5, 0x804300}});
+  }
+}
+
+TEST_CASE("VelToNote Falsy is note off releases on empty values", "[nodes][veltonote][sdk]")
+{
+  SECTION("string")
+  {
+    REQUIRE(
+        run_values({{std::string{"go"}, 0}, {std::string{}, 4}}, true)
+        == std::vector<Packet>{{0, 0x903c64}, {4, 0x803c00}});
+  }
+  SECTION("list")
+  {
+    REQUIRE(
+        run_values({{true, 0}, {std::vector<ossia::value>{}, 4}}, true)
+        == std::vector<Packet>{{0, 0x903c64}, {4, 0x803c00}});
+  }
+}
+
+TEST_CASE(
+    "VelToNote Falsy is note off keeps a fixed duration", "[nodes][veltonote][sdk]")
+{
+  REQUIRE(
+      run_values({{true, 0}}, true, true)
+      == std::vector<Packet>{{0, 0x903c64}, {10, 0x803c00}});
+  REQUIRE(
+      run_values({{true, 0}, {false, 3}}, true, true)
+      == std::vector<Packet>{{0, 0x903c64}, {3, 0x803c00}});
+}
+
+TEST_CASE(
+    "VelToNote without Falsy is note off still plays falsy values",
+    "[nodes][veltonote][sdk]")
+{
+  REQUIRE(
+      run_values({{false, 2}}, false) == std::vector<Packet>{{2, 0x903c64}, {3, 0x803c00}});
+  REQUIRE(run_values({{0, 2}}, false) == std::vector<Packet>{{2, 0x900064}, {3, 0x800000}});
+}

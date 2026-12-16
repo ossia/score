@@ -17,6 +17,7 @@
 #include <span>
 
 #include <vector>
+class QDrag;
 namespace Process
 {
 class Cable;
@@ -172,6 +173,11 @@ using DroppedAwayCablesHandler
 SCORE_LIB_PROCESS_EXPORT
 void setDroppedAwayCablesHandler(DroppedAwayCablesHandler) noexcept;
 
+//! When set, runs the drag started by beginPortDrag() in place of QDrag::exec().
+using PortDragLoop = void (*)(QDrag&);
+SCORE_LIB_PROCESS_EXPORT
+void setPortDragLoop(PortDragLoop) noexcept;
+
 //! Whether the ongoing drag is looking for an outlet, i.e. it is moving a
 //! cable's source end. Only meaningful while portDragMovedCables() is non-empty.
 SCORE_LIB_PROCESS_EXPORT
@@ -179,6 +185,12 @@ bool portDragWantsOutlet() noexcept;
 
 SCORE_LIB_PROCESS_EXPORT
 score::SimpleTextItem* makePortLabel(const Process::Port& port, QGraphicsItem* parent);
+
+//! The text of a port label, elided past its maximum width; the tooltip then
+//! gives the whole of it, before the port's description.
+SCORE_LIB_PROCESS_EXPORT
+void setPortLabelText(
+    score::SimpleTextItem& label, const Process::Port& port, const QString& text);
 
 ossia::small_vector<const Process::Port*, 16>
 getProcessPorts(const Process::ProcessModel& proc);

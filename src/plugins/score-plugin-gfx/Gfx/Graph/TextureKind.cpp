@@ -8,6 +8,29 @@
 
 namespace score::gfx
 {
+TextureValues textureValues(const QRhiTexture& tex) noexcept
+{
+  switch(tex.format())
+  {
+    case QRhiTexture::D16:
+    case QRhiTexture::D24:
+    case QRhiTexture::D24S8:
+    case QRhiTexture::D32F:
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    case QRhiTexture::D32FS8:
+#endif
+    case QRhiTexture::R16F:
+    case QRhiTexture::R32F:
+      return TextureValues::Ranged;
+    // Not RED_OR_ALPHA8, which is alpha on some OpenGL
+    case QRhiTexture::R8:
+    case QRhiTexture::R16:
+      return TextureValues::Grey;
+    default:
+      return TextureValues::Color;
+  }
+}
+
 TextureShape TextureShape::of(const QRhiTexture& tex) noexcept
 {
   TextureShape s;

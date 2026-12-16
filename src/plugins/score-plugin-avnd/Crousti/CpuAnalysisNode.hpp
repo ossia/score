@@ -175,7 +175,11 @@ struct GfxRenderer<Node_T> final
         || avnd::geometry_input_introspection<Node_T>::size > 0
         || scene_input_introspection<Node_T>::size > 0)
     {
-      res = renderer.state.rhi->nextResourceUpdateBatch();
+      // The render list may hand a batch it has not given back yet (an input
+      // kept from the last frame): take another only without one. One
+      // overwritten here was lost, one per frame, until the 64 ran out.
+      if(!res)
+        res = renderer.state.rhi->nextResourceUpdateBatch();
 
       if constexpr(avnd::texture_input_introspection<Node_T>::size > 0)
         texture_ins.inputAboutToFinish(*this, renderer, p, res);

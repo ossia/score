@@ -197,7 +197,7 @@ public:
     init_common();
     init_before_port_creation();
     vis.writeTo(*this);
-    check_all_ports();
+    const auto lost = check_all_ports();
     // What is hidden follows the object, not what was saved
     if constexpr(oscr::has_ossia_layer<Info> && avnd::tag_fully_custom_item<Info>)
       if(!requires { Info::ossia_show_ports_by_default; })
@@ -207,6 +207,7 @@ public:
     upgrade_controls_to_value_inlets();
     upgrade_changed_control_types();
     init_after_port_creation();
+    report_lost_ports(lost);
   }
 
   ~ProcessModel() override { }
@@ -503,14 +504,22 @@ private:
         });
     }
   }
-  void check_all_ports()
+  //! A saved port that matched none of the rebuilt ones.
+  struct lost_port
+  {
+    bool inlet{};
+    int id{};
+    QString name;
+  };
+
+  std::vector<lost_port> check_all_ports()
   {
     if(std::ssize(m_inlets) == expected_input_ports()
        && std::ssize(m_outlets) == expected_output_ports())
     {
       rename_former_kept_ports();
       upgrade_former_values();
-      return;
+      return {};
     }
 
     std::vector<Dataflow::SavedPort> oldInlets, oldOutlets;
@@ -541,20 +550,47 @@ private:
     // A port the spec gained since the save just comes back at its default:
     // only a saved port that matched nothing actually lost its value.
     std::vector<int> inletMatches, outletMatches;
-    const auto lost = Dataflow::reloadPortsInNewProcess(
+    Dataflow::reloadPortsInNewProcess(
         oldInlets, oldOutlets, *this, &inletMatches, &outletMatches);
     keep_saved_ids(m_inlets, inletMatches, oldInletInfo);
     keep_saved_ids(m_outlets, outletMatches, oldOutletInfo);
     upgrade_rebuilt_control_kinds(inletMatches, oldInletInfo);
     upgrade_former_values();
-    if(!lost.empty())
+
+    std::vector<lost_port> lost;
+    const auto unmatched = [&](bool inlet, const auto& saved, const auto& info,
+                               const std::vector<int>& matches) {
+      for(std::size_t j = 0; j < saved.size(); j++)
+        if(!ossia::contains(matches, int(j)))
+          lost.push_back({inlet, info[j].id, saved[j].name});
+    };
+    unmatched(true, oldInlets, oldInletInfo, inletMatches);
+    unmatched(false, oldOutlets, oldOutletInfo, outletMatches);
+    return lost;
+  }
+
+  //! Keyed dynamic ports come back with their rows, after the rebuild: a saved
+  //! port that is there again under its id and name was not lost.
+  void report_lost_ports(const std::vector<lost_port>& lost)
+  {
+    QStringList names;
+    for(const auto& p : lost)
     {
-      const std::string_view type_name = avnd::get_name<Info>();
-      qWarning() << QLatin1String(type_name.data(), type_name.size())
-                 << this->metadata().getName()
-                 << ": saved ports lost on load (renamed or removed since):"
-                 << lost.join(", ");
+      const auto back = [&](const auto& ports) {
+        return ossia::any_of(ports, [&](auto* port) {
+          return port->id().val() == p.id && port->name() == p.name;
+        });
+      };
+      if(p.inlet ? !back(m_inlets) : !back(m_outlets))
+        names.push_back(p.name);
     }
+    if(names.empty())
+      return;
+    const std::string_view type_name = avnd::get_name<Info>();
+    qWarning() << QLatin1String(type_name.data(), type_name.size())
+               << this->metadata().getName()
+               << ": saved ports lost on load (renamed or removed since):"
+               << names.join(", ");
   }
 
   //! What check_all_ports keeps of a saved port besides its data.

@@ -50,7 +50,12 @@ public:
     if(bytes <= 0)
       return;
 
-    buf = renderer.state.rhi->newBuffer(QRhiBuffer::Static, QRhiBuffer::StorageBuffer | QRhiBuffer::VertexBuffer, bytes);
+    buf = renderer.state.rhi->newBuffer(
+        QRhiBuffer::Static,
+        score::gfx::compatibleBufferUsage(
+            *renderer.state.rhi,
+            QRhiBuffer::StorageBuffer | QRhiBuffer::VertexBuffer),
+        bytes);
     if(!buf->create())
     {
       delete buf;

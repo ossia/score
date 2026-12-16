@@ -13,7 +13,9 @@
 #include <ossia/detail/closest_element.hpp>
 #include <ossia/detail/flicks.hpp>
 
+#include <QGraphicsSceneDragDropEvent>
 #include <QGraphicsView>
+#include <QMimeData>
 #include <QPainter>
 
 namespace Gfx::Video
@@ -231,9 +233,24 @@ void View::paint_impl(QPainter* painter) const
   }
 }
 
+void View::dragEnterEvent(QGraphicsSceneDragDropEvent* event)
+{
+  if(acceptsDrop(*event->mimeData()))
+    event->accept();
+  else
+    Process::LayerView::dragEnterEvent(event);
+}
+
 void View::dropEvent(QGraphicsSceneDragDropEvent* event)
 {
-  dropReceived(event->pos(), *event->mimeData());
-  event->accept();
+  if(acceptsDrop(*event->mimeData()))
+  {
+    dropReceived(event->pos(), *event->mimeData());
+    event->accept();
+  }
+  else
+  {
+    Process::LayerView::dropEvent(event);
+  }
 }
 }

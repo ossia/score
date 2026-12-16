@@ -345,6 +345,8 @@ TEST_CASE(
   const auto shot = render_edge(api, "rr-msaa-edge-samples4.fs", 1);
   if(shot.skipped)
     SKIP("backend unavailable");
+  if(const char* why = multisample_texture_skip_reason(api))
+    SKIP(why);
   INFO("error=" << shot.err);
   REQUIRE(shot.err.empty());
   INFO("renderer samples " << shot.rendererSamples << ", SAMPLES 4: partial="

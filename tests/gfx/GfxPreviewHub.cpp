@@ -58,7 +58,8 @@ struct ValidationErrors
     const bool layer = msg.startsWith(QLatin1String("vkDebug:"))
                        || msg.contains(QLatin1String("Validation Error"));
     if(layer && !msg.contains(QLatin1String("VK_IMAGE_LAYOUT_PREINITIALIZED"))
-       && !msg.contains(QLatin1String("duplicate_message_limit")))
+       && !msg.contains(QLatin1String("duplicate_message_limit"))
+       && !msg.contains(QLatin1String("is not supported by this layer")))
     {
       if(count++ == 0)
       {

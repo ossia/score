@@ -85,19 +85,18 @@ if [ -z "$BIN" ]; then
   : "${BIN:=$SRCROOT/build/ossia-score}"
 fi
 
-# Resolve the tests-scene corpus without assuming one machine's layout: an
-# explicit variable wins, then a sibling checkout of the csf-examples package
-# next to the repo, then the historical path under $HOME. Every caller SKIPs
-# when none of them exists, so a machine without the package is not a failure.
+# Resolve the tests-scene corpus: an explicit variable wins, then a checkout of
+# the csf-examples package next to or inside the repo, then SCORE_PACKAGES_DIR.
+# Never the library of whoever runs this: nothing is printed when none of them
+# exists, and every caller SKIPs then.
 _resolve_scene_scripts() {
   local root="$1" tail="$2" c
   for c in "$root/../csf-examples/$tail" \
            "$root/packages/csf-examples/$tail" \
-           "${SCORE_PACKAGES_DIR:-}/csf-examples/$tail" \
-           "$HOME/Documents/ossia/score/packages/csf-examples/$tail"; do
+           "${SCORE_PACKAGES_DIR:+$SCORE_PACKAGES_DIR/csf-examples/$tail}"; do
     [ -n "$c" ] && [ -d "$c" ] && { printf '%s' "$c"; return 0; }
   done
-  printf '%s' "$HOME/Documents/ossia/score/packages/csf-examples/$tail"
+  return 1
 }
 
 SCRIPTS="${SCRIPTS:-$(_resolve_scene_scripts "$SRCROOT" "csf-testers/tests-scene/scripts")}"
@@ -180,6 +179,7 @@ command -v convert  >/dev/null || { echo "SKIP: ImageMagick not found";     exit
 python3 -c 'import numpy, PIL, scipy' 2>/dev/null \
                                || { echo "SKIP: python3 numpy/PIL/scipy missing"; exit 77; }
 [ -x "$BIN" ]                  || { echo "SKIP: $BIN not built";            exit 77; }
+[ -n "$SCRIPTS" ]             || { echo "SKIP: no tests-scene corpus: set SCRIPTS to its scripts directory, or SCORE_PACKAGES_DIR to the packages directory that holds csf-examples"; exit 77; }
 [ -d "$SCRIPTS" ]             || { echo "SKIP: corpus missing ($SCRIPTS)";  exit 77; }
 
 # GOLDEN_ENV_OVERRIDE / GOLDEN_EXPECT_OVERRIDE exist so the backend-identity
@@ -240,7 +240,8 @@ fi
 # Only the library root is inherited, because the corpus resolves
 # "<LIBRARY>:/packages/...".
 CFG="$OUT/config-home"
-rm -rf "$CFG"; mkdir -p "$CFG/ossia"
+rm -rf "$CFG"; mkdir -p "$CFG/ossia" "$CFG/cache"
+export XDG_CACHE_HOME="$CFG/cache"
 LIBROOT="${SCORE_LIBRARY_ROOT:-$(cd "$SCRIPTS/../../../../.." && pwd)}"
 cat > "$CFG/ossia/score.conf" <<EOF
 [Library]

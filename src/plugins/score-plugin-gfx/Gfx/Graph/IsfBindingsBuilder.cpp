@@ -618,6 +618,16 @@ void ensureStorageResources(
       if(declared.width() > 0 && declared.height() > 0)
         sz = declared;
     }
+    // Whatever the node's kind: a side past the device's limit fails to
+    // allocate, and the shader then has no image at all.
+    if(const int maxSize = std::max(1, rhi.resourceLimit(QRhi::TextureSizeMax));
+       sz.width() > maxSize || sz.height() > maxSize)
+    {
+      qWarning() << "Storage image" << e.name.c_str() << ":" << sz
+                 << "exceeds the device limit" << maxSize
+                 << "; clamped, the shader sees the smaller image";
+      sz = sz.boundedTo(QSize(maxSize, maxSize));
+    }
     QRhiTexture::Format fmt = parseImageFormat(e.format);
     if(fmt == QRhiTexture::UnknownFormat)
       continue; // parseImageFormat already warned
@@ -637,16 +647,23 @@ void ensureStorageResources(
       const int edge = std::min(sz.width(), sz.height());
       sz = QSize(edge, edge);
     }
-    const int arrayLayers = e.layers > 0 ? e.layers : 4; // matches doc default
+    const int arrayLayers = std::clamp(
+        e.layers > 0 ? e.layers : 4, 1,
+        std::max(1, rhi.resourceLimit(QRhi::TextureArraySizeMax)));
+    const int depth = std::clamp(
+        e.depth > 0 ? e.depth : 16, 1, std::max(1, rhi.resourceLimit(QRhi::TextureSizeMax)));
+    if((e.is_array && e.layers > arrayLayers) || (e.is3D && e.depth > depth))
+      qWarning() << "Storage image" << e.name.c_str()
+                 << (e.is3D ? ": more depth" : ": more layers")
+                 << "than the device allows, clamped to"
+                 << (e.is3D ? depth : arrayLayers) << "(the shader sees the smaller image)";
 
     auto make_tex = [&](const char* suffix) -> QRhiTexture* {
       QRhiTexture* t = nullptr;
       if(e.cubemap)
         t = rhi.newTexture(fmt, sz, 1, flags);
       else if(e.is3D)
-        t = rhi.newTexture(
-            fmt, sz.width(), sz.height(),
-            e.depth > 0 ? e.depth : 16, 1, flags);
+        t = rhi.newTexture(fmt, sz.width(), sz.height(), depth, 1, flags);
       else if(e.is_array)
         t = rhi.newTextureArray(fmt, arrayLayers, sz, 1, flags);
       else

@@ -41,22 +41,44 @@ struct NumericValue
 struct ValueDecoder
 {
   int base_pitch{}, base_velocity{};
+  bool falsy_is_off{};
+
+  static constexpr DecodedNote release_all{.release_all = true};
+
   std::optional<DecodedNote> operator()() const noexcept { return std::nullopt; }
   std::optional<DecodedNote> operator()(ossia::impulse) const noexcept
   {
     return decode_pair(base_pitch, base_velocity, false);
   }
+  std::optional<DecodedNote> operator()(bool b) const noexcept
+  {
+    if(falsy_is_off && !b)
+      return release_all;
+    return operator()(ossia::impulse{});
+  }
   std::optional<DecodedNote> operator()(int pitch) const noexcept
   {
+    if(falsy_is_off && pitch == 0)
+      return release_all;
     return decode_pair(pitch, base_velocity, false);
   }
   std::optional<DecodedNote> operator()(char pitch) const noexcept
   {
+    if(falsy_is_off && pitch == 0)
+      return release_all;
     return decode_pair(pitch, base_velocity, false);
   }
   std::optional<DecodedNote> operator()(float pitch) const noexcept
   {
+    if(falsy_is_off && pitch == 0.f)
+      return release_all;
     return decode_pair(pitch, base_velocity, false);
+  }
+  std::optional<DecodedNote> operator()(const std::string& str) const noexcept
+  {
+    if(falsy_is_off && str.empty())
+      return release_all;
+    return operator()(ossia::impulse{});
   }
   // Types this process has no reading for -- booleans, strings, maps -- still
   // carry the fact that something arrived: they trigger the default note.
@@ -69,7 +91,11 @@ struct ValueDecoder
   operator()(const std::vector<ossia::value>& list) const noexcept
   {
     if(list.empty())
+    {
+      if(falsy_is_off)
+        return release_all;
       return operator()(ossia::impulse{});
+    }
     const auto pitch = list[0].apply(NumericValue{});
     if(!pitch)
       return operator()(ossia::impulse{});
@@ -163,7 +189,8 @@ struct Node
       "Starts may be quantized; ends use a grid or a duration. "
       "In quantized mode, min duration extends to the next grid point and, "
       "when limit duration is on, max duration caps the hold exactly. "
-      "Tightness blends from immediate (0) to the next grid point (1).")
+      "Tightness blends from immediate (0) to the next grid point (1). "
+      "With Falsy is note off, false, 0 or an empty value releases the held notes.")
 
   struct ins
   {
@@ -186,6 +213,13 @@ struct Node
     halp::time_chooser<"Max duration", halp::range{0., 10., 1.}> max_duration;
     // Gates max duration: off is exactly a zero maximum.
     halp::toggle<"Limit duration", halp::toggle_setup{.init = true}> limit_duration;
+    struct : halp::toggle<"Falsy is note off">
+    {
+      halp_meta(
+          description,
+          "false, 0, an empty string or an empty list releases every held note. "
+          "Unless the duration is fixed, notes are then held until released.")
+    } falsy_is_off;
   } inputs;
   struct
   {
@@ -262,6 +296,7 @@ struct Node
         halp_meta(layout, halp::layouts::vbox)
         halp::item<&ins::fixed_duration> fixed_duration;
         halp::item<&ins::duration> duration;
+        halp::item<&ins::falsy_is_off> falsy_is_off;
       } mode;
 
       halp::spacing sp{.width = 12, .height = 1};
@@ -390,7 +425,8 @@ struct Node
         .discontinuity = tk.start_discontinuous,
         .end_discontinuity = tk.end_discontinuous};
 
-    const detail::ValueDecoder decoder{inputs.basenote.value, inputs.basevel.value};
+    const detail::ValueDecoder decoder{
+        inputs.basenote.value, inputs.basevel.value, inputs.falsy_is_off.value};
     if(inputs.port.value && b.frames > 0)
     {
       const auto& data = inputs.port.value->get_data();
@@ -413,7 +449,9 @@ struct Node
     detail::Settings settings{
         .start_quant = inputs.start_quant.value,
         .tightness = inputs.tightness.value,
-        .end_quant = inputs.end_quant.value,
+        .end_quant = inputs.falsy_is_off.value && !inputs.fixed_duration.value
+                         ? -1.
+                         : double(inputs.end_quant.value),
         .end_mode = inputs.fixed_duration.value ? detail::EndMode::duration
                                                 : detail::EndMode::quantized,
         .channel = inputs.channel.value,

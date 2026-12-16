@@ -13,6 +13,7 @@ namespace score
 {
 struct GUIApplicationContext;
 struct DocumentContext;
+class AggregateCommand;
 }
 namespace Process
 {
@@ -45,10 +46,19 @@ Process::ProcessModel* addPickedProcess(
     Command::Macro& m, const IntervalModel& interval, const Library::PickedProcess& p,
     std::optional<QPointF> pos = {});
 
-//! Makes a box starting at `pt` in `scenario`, with the picked process in it.
+//! Adds the picked process to `interval` as addPickedProcess does, in one
+//! `macro` (taken over) that is committed, then selects the new process.
+SCORE_PLUGIN_SCENARIO_EXPORT
+Process::ProcessModel* addPickedProcessAndSelect(
+    const score::DocumentContext& ctx, score::AggregateCommand* macro,
+    const IntervalModel& interval, const Library::PickedProcess& p,
+    std::optional<QPointF> pos = {});
+
+//! Makes a box starting at `pt` in `scenario`, with the picked process in it,
+//! and returns that process.
 //! It starts when the score plays, as a state made by double-clicking does.
 SCORE_PLUGIN_SCENARIO_EXPORT
-const IntervalModel* addPickedProcessInNewBox(
+Process::ProcessModel* addPickedProcessInNewBox(
     const score::DocumentContext& ctx, const Scenario::ProcessModel& scenario,
     const Scenario::Point& pt, const Library::PickedProcess& p);
 

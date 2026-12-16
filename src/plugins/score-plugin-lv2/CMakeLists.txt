@@ -56,6 +56,17 @@ target_link_libraries(
                          ${CMAKE_DL_LIBS} score_plugin_media)
 
 target_link_libraries(${PROJECT_NAME} PRIVATE Lilv)
+
+if(UNIX AND NOT APPLE)
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(SCORE_LV2_XCB QUIET IMPORTED_TARGET xcb)
+  endif()
+  if(SCORE_LV2_XCB_FOUND)
+    target_link_libraries(${PROJECT_NAME} PRIVATE PkgConfig::SCORE_LV2_XCB)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE SCORE_LV2_HAS_XCB=1)
+  endif()
+endif()
 target_include_directories(${PROJECT_NAME} PRIVATE
     $<TARGET_PROPERTY:Suil,INTERFACE_INCLUDE_DIRECTORIES>
     "${OSSIA_3RDPARTY_FOLDER}/readerwriterqueue"

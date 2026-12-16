@@ -629,7 +629,7 @@ bool Model::hasExternalUI() const noexcept
   {
     const LilvUI* this_ui = lilv_uis_get(the_uis, u);
     supported |= lilv_ui_is_supported(
-        this_ui, p.suil.ui_supported, host_ui_uri.me, &effectContext.ui_type);
+        this_ui, LV2::uiSupported, host_ui_uri.me, &effectContext.ui_type);
 
     if(supported)
       break;

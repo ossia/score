@@ -11,6 +11,13 @@ score_add_test(test_unit_address
   SOURCES AddressParseTest.cpp
   PLUGINS score_lib_state)
 
+# The stepped clock's gate leaves the audio thread when the tick is replaced.
+if(TARGET score_plugin_engine)
+  score_add_test(test_unit_step_gate_release
+    SOURCES StepGateReleaseTest.cpp
+    PLUGINS score_plugin_engine)
+endif()
+
 # --- project archives (zip) -------------------------------------------------
 score_add_test(test_unit_zip_tools
   SOURCES ZipToolsTest.cpp
@@ -129,6 +136,20 @@ if(TARGET score_plugin_fx)
     SOURCES AddressAnchorTest.cpp
     APP
     PLUGINS score_plugin_fx score_plugin_scenario)
+endif()
+
+# A value on the clipboard: as score data and as text, and fitted to its target.
+score_add_test(test_unit_value_clipboard
+  SOURCES ValueClipboardTest.cpp
+  APP
+  PLUGINS score_lib_state)
+
+# "Copy value" / "Paste value" on a control, and the undo of a paste.
+if(TARGET score_plugin_fx)
+  score_add_test(test_unit_control_clipboard
+    SOURCES ControlClipboardTest.cpp
+    APP
+    PLUGINS score_plugin_fx score_lib_process score_plugin_scenario)
 endif()
 
 # Scriptable namespace of the local device.
@@ -370,6 +391,14 @@ if(TARGET Qt6::Quick AND TARGET score_plugin_js)
     APP
     PLUGINS score_plugin_js
     LIBS Qt6::Quick)
+  # The test imports QtQuick from QML, and is not a GUI test: with a static Qt
+  # nothing else links the module's plug-in.
+  if(TARGET Qt6::qtquick2plugin)
+    get_target_property(_quick_plugin_type Qt6::qtquick2plugin TYPE)
+    if(_quick_plugin_type STREQUAL "STATIC_LIBRARY")
+      target_link_libraries(test_unit_imported_ui PRIVATE Qt6::qtquick2plugin)
+    endif()
+  endif()
 
   score_add_test(test_unit_js_image
     SOURCES JsImageTest.cpp
@@ -472,6 +501,51 @@ if(LINUX AND TARGET score_plugin_protocols AND TARGET score_plugin_library)
   target_include_directories(test_unit_can_enumerator PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-protocols")
   target_compile_definitions(test_unit_can_enumerator PRIVATE OSSIA_PROTOCOL_CAN)
+endif()
+
+# The HID protocol's device browser entry: on Linux against the /dev/hidraw
+# nodes the user can open, elsewhere it must at least list one device.
+if(TARGET score_plugin_protocols AND OSSIA_PROTOCOL_HID)
+  score_add_test(test_unit_hid_enumerator
+    SOURCES HIDEnumeratorTest.cpp
+    APP
+    PLUGINS score_plugin_protocols score_lib_device)
+  target_include_directories(test_unit_hid_enumerator PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-protocols")
+  target_compile_definitions(test_unit_hid_enumerator PRIVATE OSSIA_PROTOCOL_HID)
+
+  # Every HID device the browser lists, added as the Device Explorer adds it:
+  # connected, or not with the reason why; and input reports reaching the tree.
+  score_add_test(test_unit_hid_connect
+    SOURCES HIDConnectTest.cpp
+    APP
+    PLUGINS score_plugin_protocols score_plugin_deviceexplorer score_lib_device)
+  target_include_directories(test_unit_hid_connect PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-protocols")
+  target_compile_definitions(test_unit_hid_connect PRIVATE OSSIA_PROTOCOL_HID)
+
+  # The usage page and usage a HID device is saved with, and the collection it
+  # reconnects to when its path changed.
+  score_add_test(test_unit_hid_settings
+    SOURCES HIDSettingsTest.cpp
+    APP
+    PLUGINS score_plugin_protocols score_lib_device)
+  target_include_directories(test_unit_hid_settings PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-protocols")
+
+  # Raw Input mouse events written as the device's own input reports: every
+  # wheel lands in the usage the report descriptor declares for it.
+  score_add_test(test_unit_hid_rawinput
+    SOURCES HIDRawInputReportTest.cpp)
+
+  # Keyboard input reports as the names of the keys going down and up.
+  score_add_test(test_unit_hid_key_events
+    SOURCES HIDKeyEventsTest.cpp)
+
+  # The default keyboard and mouse: every keyboard or mouse merged into the
+  # parameters of one.
+  score_add_test(test_unit_hid_default_input
+    SOURCES HIDDefaultInputTest.cpp)
 endif()
 
 # End-to-end CAN, driven through score's JavaScript scripting API (the `Score`
@@ -1509,6 +1583,9 @@ if(TARGET score_plugin_vst3 AND TARGET score_plugin_clap)
   target_include_directories(test_unit_plugin_path_settings PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-vst3"
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-clap")
+  if(TARGET score_plugin_lv2)
+    target_compile_definitions(test_unit_plugin_path_settings PRIVATE SCORE_TEST_HAS_LV2)
+  endif()
 endif()
 
 # --- beat tracker DSP -------------------------------------------------------
@@ -1567,6 +1644,16 @@ score_add_test(test_unit_midi_missing_api
   SOURCES MidiMissingApiTest.cpp
   APP
   PLUGINS score_plugin_protocols score_plugin_deviceexplorer score_lib_device score_lib_state)
+
+# The MIDI device browser on Windows Multimedia: every port the OS lists, once,
+# under the OS's name for it.
+if(WIN32)
+  score_add_test(test_unit_midi_winmm_enumeration
+    SOURCES MidiWinmmEnumerationTest.cpp
+    APP
+    PLUGINS score_plugin_protocols score_plugin_deviceexplorer score_lib_device score_lib_state)
+  target_link_libraries(test_unit_midi_winmm_enumeration PRIVATE winmm)
+endif()
 
 # MIDI data bytes come from the wire: notes, controllers and program numbers
 # above 127, and messages shorter than their status byte implies, must be
@@ -2763,6 +2850,26 @@ if(TARGET score_plugin_avnd AND TARGET score_plugin_fx AND TARGET score_plugin_e
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd")
 endif()
 
+# A Switch saved before Mode, Matched and Index, or before Send: its cables
+# stay on the outlets they were on and Mode keeps its value as Select, in JSON
+# and in the binary format.
+if(TARGET score_plugin_avnd)
+  score_add_test(test_unit_avnd_switch_upgrade
+    SOURCES AvndSwitchUpgradeTest.cpp
+    APP
+    PLUGINS score_plugin_avnd score_plugin_dataflow score_plugin_engine score_plugin_scenario score_lib_process)
+  target_include_directories(test_unit_avnd_switch_upgrade PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd")
+
+  # Long, bracketed, numeric-list and non-latin port names in a node and in
+  # the inspector.
+  score_add_test(test_unit_port_label_rendering
+    SOURCES PortLabelRenderingTest.cpp
+    APP
+    PLUGINS score_plugin_avnd score_plugin_dataflow score_plugin_scenario score_lib_process)
+endif()
+
 # "Restart at bar lines" on a synced time chooser: which objects offer it, the
 # mode the binding reads, the menu and its command, and the modes through a
 # save and a load, values saved before the choice existed included.
@@ -3043,6 +3150,18 @@ if(TARGET score_plugin_jit)
     PLUGINS score_plugin_jit score_plugin_engine score_plugin_scenario score_lib_process)
   target_include_directories(test_unit_bytebeat PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-jit")
+  if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
+    set_target_properties(test_unit_bytebeat PROPERTIES ENABLE_EXPORTS 1)
+  endif()
+  if(((UNIX AND NOT APPLE AND NOT EMSCRIPTEN) OR WIN32)
+     AND SCORE_DEPLOYMENT_BUILD AND TEST test_unit_bytebeat)
+    cmake_path(GET CMAKE_CXX_COMPILER PARENT_PATH _bytebeat_sdk)
+    cmake_path(GET _bytebeat_sdk PARENT_PATH _bytebeat_sdk)
+    if(IS_DIRECTORY "${_bytebeat_sdk}/include/c++")
+      set_property(TEST test_unit_bytebeat APPEND PROPERTY
+        ENVIRONMENT_MODIFICATION "SCORE_JIT_SDK=set:${_bytebeat_sdk}")
+    endif()
+  endif()
 
   # The JIT's resource directory, runtimes, multiarch and build tree arguments
   score_add_test(test_unit_jit_search_paths
@@ -3349,9 +3468,10 @@ foreach(_preset_test
   endif()
 endforeach()
 
-# They change the library's root in the test profile they share: one at a time
+# They change the library's root in the test profile they share, or write
+# files under it: one at a time
 foreach(_t test_unit_locate_file_path test_unit_midi_device_picker test_unit_packagemanager_firstrun
-           test_unit_startscreen_library)
+           test_unit_startscreen_library test_unit_can_enumerator)
   if(TEST ${_t})
     set_property(TEST ${_t} APPEND PROPERTY RESOURCE_LOCK score_library_root)
   endif()
@@ -3396,7 +3516,11 @@ if(TARGET score_plugin_vst3 AND TARGET base AND TARGET pluginterfaces AND UNIX A
     "${_sdk}/main/pluginfactory.cpp"
     "${_sdk}/common/commoniids.cpp"
     "${_sdk}/common/pluginview.cpp")
-  target_link_options(score_test_vst3_edited_gain PRIVATE "-Wl,--no-undefined")
+  # A sanitized module calls into the runtime the host executable carries
+  # (__asan_report_*, ...): those stay undefined until it is loaded.
+  if(NOT SCORE_HAS_SANITIZERS)
+    target_link_options(score_test_vst3_edited_gain PRIVATE "-Wl,--no-undefined")
+  endif()
   target_include_directories(score_test_vst3_edited_gain PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vst3")
   target_link_libraries(score_test_vst3_edited_gain PRIVATE base pluginterfaces)
@@ -3439,7 +3563,11 @@ if(TARGET score_plugin_vst3 AND TARGET base AND TARGET pluginterfaces AND UNIX A
     "${_sdk}/main/pluginfactory.cpp"
     "${_sdk}/common/commoniids.cpp"
     "${_sdk}/common/pluginview.cpp")
-  target_link_options(score_test_vst3_resizable_view PRIVATE "-Wl,--no-undefined")
+  # A sanitized module calls into the runtime the host executable carries
+  # (__asan_report_*, ...): those stay undefined until it is loaded.
+  if(NOT SCORE_HAS_SANITIZERS)
+    target_link_options(score_test_vst3_resizable_view PRIVATE "-Wl,--no-undefined")
+  endif()
   target_include_directories(score_test_vst3_resizable_view PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vst3")
   target_link_libraries(score_test_vst3_resizable_view PRIVATE

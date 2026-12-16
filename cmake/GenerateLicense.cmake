@@ -17,6 +17,7 @@ endfunction()
 # will contain a byte array and integer variable holding the size of the array.
 # Parameters
 #   SOURCE_FILE     - The path of source file whose contents will be embedded in the header file.
+#   CONTENT_VARIABLE - Instead of SOURCE_FILE: the name of the variable holding the contents.
 #   VARIABLE_NAME   - The name of the variable for the byte array. The string "_SIZE" will be append
 #                     to this name and will be used a variable name for size variable.
 #   HEADER_FILE     - The path of header file.
@@ -29,11 +30,15 @@ endfunction()
 #   bin2h(SOURCE_FILE "Logo.png" HEADER_FILE "Logo.h" VARIABLE_NAME "LOGO_PNG")
 function(BIN2H)
   set(options APPEND NULL_TERMINATE)
-  set(oneValueArgs SOURCE_FILE VARIABLE_NAME HEADER_FILE)
+  set(oneValueArgs SOURCE_FILE CONTENT_VARIABLE VARIABLE_NAME HEADER_FILE)
   cmake_parse_arguments(BIN2H "${options}" "${oneValueArgs}" "" ${ARGN})
 
   # reads source file contents as hex string
-  file(READ ${BIN2H_SOURCE_FILE} hexString HEX)
+  if(BIN2H_CONTENT_VARIABLE)
+    string(HEX "${${BIN2H_CONTENT_VARIABLE}}" hexString)
+  else()
+    file(READ ${BIN2H_SOURCE_FILE} hexString HEX)
+  endif()
   string(LENGTH ${hexString} hexStringLength)
 
   # appends null byte if asked
@@ -262,9 +267,10 @@ function(score_generate_licenses _header)
     if(_text STREQUAL "")
       string(APPEND _arrays "\nstatic const unsigned char score_license_${_id}[] = { 0 };\n\nstatic const std::size_t score_license_${_id}_SIZE = 0;\n\n")
     else()
+      string(REPLACE "\r" "" _text "${_text}")
       file(WRITE "${_dir}/${_id}.txt" "${_text}")
       bin2h(
-        SOURCE_FILE "${_dir}/${_id}.txt"
+        CONTENT_VARIABLE _text
         HEADER_FILE _arrays
         VARIABLE_NAME "score_license_${_id}"
         APPEND

@@ -671,6 +671,10 @@ struct extent_parser
   std::string_view s;
   std::size_t i{};
   bool ok{true};
+  // Nesting of parentheses and signs: the text comes from a shader header,
+  // and each level is a call.
+  int depth{};
+  static constexpr int max_depth = 64;
 
   void skip()
   {
@@ -680,22 +684,35 @@ struct extent_parser
   int64_t primary()
   {
     skip();
-    if(i < s.size() && s[i] == '(')
+    if(i < s.size() && (s[i] == '(' || s[i] == '-' || s[i] == '+'))
     {
-      i++;
-      const int64_t v = sum();
-      skip();
-      if(i < s.size() && s[i] == ')')
-        i++;
-      else
+      if(depth >= max_depth)
+      {
         ok = false;
+        i = s.size();
+        return 0;
+      }
+      depth++;
+      int64_t v = 0;
+      if(s[i] == '(')
+      {
+        i++;
+        v = sum();
+        skip();
+        if(i < s.size() && s[i] == ')')
+          i++;
+        else
+          ok = false;
+      }
+      else
+      {
+        const bool neg = s[i++] == '-';
+        v = primary();
+        if(neg)
+          v = -v;
+      }
+      depth--;
       return v;
-    }
-    if(i < s.size() && (s[i] == '-' || s[i] == '+'))
-    {
-      const bool neg = s[i++] == '-';
-      const int64_t v = primary();
-      return neg ? -v : v;
     }
     if(i >= s.size() || !std::isdigit((unsigned char)s[i]))
     {
@@ -705,7 +722,11 @@ struct extent_parser
     int64_t v = 0;
     while(i < s.size() && std::isdigit((unsigned char)s[i]))
     {
-      v = v * 10 + (s[i++] - '0');
+      // Out of range once, out of range for good: the digits that follow are
+      // skipped, not added to a value that would overflow.
+      if(ok)
+        v = v * 10 + (s[i] - '0');
+      i++;
       if(v > INT32_MAX)
         ok = false;
     }
@@ -1238,6 +1259,10 @@ static void parse_auxiliary_texture(
 // stage -- start saving there too. The material channels ScenePreprocessor
 // emits are 16 wide; its dynamic slots come in pairs.
 static constexpr std::size_t isf_min_ladder = 2;
+// One array is one shader resource binding, and QRhi's holds 16 textures
+// (QRhiShaderResourceBinding::Data::MAX_TEX_SAMPLER_ARRAY_SIZE). The rungs of
+// a longer run past the 16th stay textures of their own.
+static constexpr std::size_t isf_max_ladder = 16;
 
 static bool isf_is_comparison_sampler(const sampler_config& s);
 
@@ -1285,7 +1310,7 @@ static void isf_group_auxiliary_texture_ladders(
     }
 
     std::size_t run = 1;
-    while(i + run < textures.size())
+    while(run < isf_max_ladder && i + run < textures.size())
     {
       const auto& nxt = textures[i + run];
       if(nxt.is_storage || !same_shape(textures[i], nxt))
@@ -5041,6 +5066,8 @@ static void isf_refuse_sampled_storage_images(const std::string& src, const desc
   static constexpr std::string_view reads[]
       = {"IMG_THIS_NORM_PIXEL", "IMG_THIS_PIXEL", "IMG_NORM_PIXEL", "IMG_PIXEL",
          "IMG_TEXEL", "IMG_NORM_PIXEL_PREMULTIPLIED", "IMG_PIXEL_PREMULTIPLIED",
+         "IMG_NORM_PIXEL_LOD", "IMG_NORM_PIXEL_LOD_PREMULTIPLIED", "IMG_CUBE",
+         "IMG_CUBE_LOD",
          "texture", "textureLod", "textureGrad", "textureOffset", "texelFetch",
          "textureSize", "textureProj"};
   auto ident = [](char c) {
@@ -6208,6 +6235,7 @@ void parser::parse_raw_raster_pipeline()
   if(mv_fragment_plumbing)
   {
     m_vertex += "#extension GL_EXT_multiview : require\n";
+    m_vertex += "#define gl_ViewIndex int(uint(gl_ViewIndex))\n";
   }
 
   {
@@ -9084,6 +9112,17 @@ void parser::parse_csf()
       tex.is_array = img->is_array;
       tex.is_static = img->is_static;
       tex.sampler = img->sampler;
+      inp.data = std::move(tex);
+    }
+    else if(auto* cube = ossia::get_if<cubemap_input>(&inp.data))
+    {
+      if(cube->depth)
+        throw invalid_file{
+            "CSF input \"" + inp.name
+            + "\": TYPE cubemap with IS_DEPTH is not supported in a compute shader."};
+      texture_input tex;
+      tex.cube = true;
+      tex.sampler = cube->sampler;
       inp.data = std::move(tex);
     }
     else if(auto* st = ossia::get_if<storage_input>(&inp.data); st && st->layout.empty())

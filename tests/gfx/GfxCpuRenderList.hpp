@@ -120,13 +120,15 @@ public:
   bool valid() const noexcept { return m_rhi && m_cb && m_batch && renderer; }
 
   /// One frame of the renderer: update, then the initial passes that publish
-  /// its output to the sink.
+  /// its output to the sink. The list's frame counter moves as it does at the
+  /// end of RenderList::render: what a renderer does once per frame keys on it.
   void frame()
   {
     if(!m_batch)
       m_batch = m_rhi->nextResourceUpdateBatch();
     renderer->update(m_list, *m_batch, nullptr);
     renderer->runInitialPasses(m_list, *m_cb, m_batch, m_edge);
+    m_list.frame++;
   }
 
   /// What the renderer last published on its first outlet, or nullptr.

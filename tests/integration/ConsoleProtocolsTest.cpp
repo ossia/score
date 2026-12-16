@@ -206,6 +206,13 @@ void expectSilence(QUdpSocket& socket, int ms = 400)
   }
 }
 
+//! Binds only a port no other socket holds, on the address the app listens on.
+bool bindAlone(QUdpSocket& socket, quint16 port)
+{
+  return socket.bind(
+      QHostAddress{QHostAddress::AnyIPv4}, port, QAbstractSocket::DontShareAddress);
+}
+
 void sendUdp(QUdpSocket& socket, quint16 target, const QByteArray& data)
 {
   REQUIRE(socket.writeDatagram(data, QHostAddress::LocalHost, target) == data.size());
@@ -654,11 +661,12 @@ struct console_app
   int count() const { return root->property("inCount").toInt(); }
 
   //! Listen on `port` and wait for the socket createInputDevice() defers with
-  //! Qt.callLater to be in place.
+  //! Qt.callLater to be in place and bound.
   void startListening(quint16 port)
   {
     call("listen", true, int(port));
     REQUIRE(spin([&] { return get("inputListening").toBool(); }));
+    QCoreApplication::sendPostedEvents();
   }
 };
 }
@@ -914,6 +922,11 @@ TEST_CASE(
     ping(first, 1);
     REQUIRE(spin([&] { return app.count() == 1; }));
 
+    {
+      QUdpSocket early;
+      REQUIRE(!bindAlone(early, first));
+    }
+
     // InputSection's Listen checkbox, off and on again on the same port.
     // Three times: a listener leaked on any cycle keeps the port and keeps
     // delivering.
@@ -927,7 +940,7 @@ TEST_CASE(
       // either side -- libossia only sets it for multicast -- so this bind
       // succeeding means the app's socket is really gone.
       QUdpSocket squatter;
-      REQUIRE(spin([&] { return squatter.bind(QHostAddress{QHostAddress::LocalHost}, first); }));
+      REQUIRE(spin([&] { return bindAlone(squatter, first); }));
 
       // And nothing of the app's is still listening: the datagram goes to the
       // squatter, and the script never sees it.
@@ -948,9 +961,10 @@ TEST_CASE(
     const int before = app.count();
     app.call("editPort", int(second));
     REQUIRE(spin([&] { return app.get("inputListening").toBool(); }));
+    QCoreApplication::sendPostedEvents();
 
     QUdpSocket squatter;
-    REQUIRE(spin([&] { return squatter.bind(QHostAddress{QHostAddress::LocalHost}, first); }));
+    REQUIRE(spin([&] { return bindAlone(squatter, first); }));
     ping(first, 300);
     REQUIRE(!receive(squatter).isEmpty());
     REQUIRE(app.count() == before);

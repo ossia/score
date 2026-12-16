@@ -35,7 +35,7 @@ TEST_CASE("a preset's data survives its file, JSON or not", "[presets]")
 
     for(const QByteArray& data :
         {QByteArray(R"({"Controls":[1,2]})"), QByteArray("[]"),
-         QByteArray("urn:not json\x01\x00\xff", 17), QByteArray("{broken")})
+         QByteArray("urn:not json\x01\x00\xff", 15), QByteArray("{broken")})
     {
       INFO(data.toStdString());
       const auto json = preset(data).toJson();

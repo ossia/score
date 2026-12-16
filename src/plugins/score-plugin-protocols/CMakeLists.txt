@@ -8,6 +8,7 @@ find_package(${QT_VERSION} OPTIONAL_COMPONENTS Qml)
 
 # Files & main target
 set(HDRS
+  "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/Settings/MidiApis.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/Settings/Model.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/Settings/Presenter.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/Settings/View.hpp"
@@ -23,6 +24,7 @@ set(HDRS
 )
 
 set(SRCS
+  "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/Settings/MidiApis.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/Settings/Model.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/Settings/Presenter.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/Settings/View.cpp"

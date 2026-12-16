@@ -126,10 +126,12 @@ struct GpuColorUv1Renderer final : score::test::gfx::scene::SourceRenderer
   {
     auto* buf = r.state.rhi->newBuffer(
         QRhiBuffer::Static,
-        QRhiBuffer::VertexBuffer | QRhiBuffer::StorageBuffer,
+        score::gfx::compatibleBufferUsage(
+            *r.state.rhi, QRhiBuffer::VertexBuffer | QRhiBuffer::StorageBuffer),
         quint32(data.size() * sizeof(float)));
     buf->setName(name);
-    buf->create();
+    if(!buf->create())
+      qFatal("%s: create() failed", name);
     res.uploadStaticBuffer(buf, data.data());
     return buf;
   }

@@ -118,6 +118,13 @@ TEST_CASE("MSAA_SAMPLES is the sample count the pass renders at", "[gfx][raster]
     return;
   }
 
+  if(c.pass > 1)
+    if(const char* why = multisample_texture_skip_reason(api))
+    {
+      WARN(why);
+      return;
+    }
+
   const int pass = c.pass ? c.pass : s.rendererSamples;
   INFO("renderer samples " << s.rendererSamples << ", pass samples " << pass
                            << ", red " << s.red);

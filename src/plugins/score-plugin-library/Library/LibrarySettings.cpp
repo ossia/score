@@ -56,13 +56,7 @@ Model::Model(
   {
     // Note : not done in the SETTINGS_PARAMETER_IMPL as it does not work well due to
     // being init before main()
-    auto paths = QStandardPaths::standardLocations(QStandardPaths::DocumentsLocation);
-    QString default_root = QString("%1/%2/%3")
-                               .arg(
-                                   paths[0], QCoreApplication::organizationName(),
-                                   QCoreApplication::applicationName());
-
-    setRootPath(default_root);
+    setRootPath(score::defaultLibraryRootPath());
   }
 
   for(auto& path : {getPackagesPath(), getUserLibraryPath()})

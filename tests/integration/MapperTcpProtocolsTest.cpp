@@ -616,7 +616,7 @@ TEST_CASE("Mapper raw TCP inbound broadcasts and observes disconnect", "[mapper]
                 QString{"Bind: \"127.0.0.1\", Port: %1"}.arg(port));
     reservation.close();
     f.createMapper(device, qml);
-    REQUIRE(f.spin([&] { return f.contents(device).contains(QString{device} + ":/broadcast"); }));
+    expectValue(f, "/status", "listening");
     QTcpSocket a, b;
     connect(f, a, port);
     connect(f, b, port);

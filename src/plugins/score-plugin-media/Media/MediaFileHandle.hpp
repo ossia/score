@@ -298,6 +298,14 @@ public:
   //! the data they have.
   void invalidate(const QString& absolutePath);
 
+  //! Forgets the files mapped in memory that nothing reads any more:
+  //! Windows does not delete, move or overwrite a file while it is mapped.
+  void releaseUnusedMappings();
+
+  //! Forgets a file about to be deleted or moved, and on Windows gives what
+  //! was still reading it on other threads the time to let go of it.
+  void release(const QString& absolutePath);
+
 private:
   //! The cached file, or a new one when there is none or the file changed
   //! on disk since it was loaded (another take recorded to the same path).

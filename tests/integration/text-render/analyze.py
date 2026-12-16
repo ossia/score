@@ -13,7 +13,7 @@ Assertions are VALUES, not just non-blankness:
   default-pos0 position (0,0) with default string/font/size: MUST be visible
   base        solid coverage; reference bbox/centroid for the movement cases
   sizes       coverage(96pt) > coverage(48pt) > coverage(24pt), bbox grows
-  font        DejaVu Sans Mono vs Noto Sans rasterize differently
+  font        IBM Plex Mono vs IBM Plex Sans rasterize differently
   color       red case: R channel dominates G/B on text pixels
   position    pos-right centroid right of pos-left; pos-down moves centroid
               DOWN in image coords (clip -y = screen down); y-cases share x

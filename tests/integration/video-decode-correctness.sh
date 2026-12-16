@@ -38,6 +38,7 @@ set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRCROOT="$(cd "$HERE/../.." && pwd)"
+. "$HERE/common/hermetic-config.sh"
 TESTER="${VIDEO_TESTER:-$SRCROOT/build-sanitizers/VideoDecoderTester}"
 [ -x "$TESTER" ] || TESTER="./VideoDecoderTester"
 MEDIA="${MEDIA:-${TMPDIR:-/tmp}/score-video-decode-$(id -u)}"
@@ -233,11 +234,11 @@ run_tester() { # clip ref thresh logfile -> tester rc
   # PLAY_MS_OVERRIDE shortens the in-app deadline (used by the fuzz runs,
   # which are expected to never render anything).
   local clip="$1" ref="$2" thresh="$3" log="$4"
-  rm -f "${XDG_CONFIG_HOME:-$HOME/.config}/ossia/failsafe.bit"
+  write_score_config "$MEDIA/config-home" || return 4
   local expect_args=()
   [ -n "$ref" ] && expect_args=(--expect "$ref" --psnr "$thresh")
   flock /tmp/score-harness.lock env \
-    DISPLAY="$DISP" QT_QPA_PLATFORM=xcb \
+    DISPLAY="$DISP" QT_QPA_PLATFORM=xcb XDG_CONFIG_HOME="$MEDIA/config-home" \
     SCORE_AUDIO_BACKEND=dummy \
     LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe \
     ASAN_OPTIONS="$ASAN" \

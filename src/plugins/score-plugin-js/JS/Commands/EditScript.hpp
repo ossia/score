@@ -13,6 +13,57 @@ class EditScript
 public:
   using Scenario::EditScript<JS::ProcessModel, JS::ProcessModel::p_program>::EditScript;
 };
+
+//! Takes the current version of the file a script came from. Undoing it goes
+//! back to the version the script was taken from before, as well as to its
+//! text, so that the update is offered again.
+class UpdateScriptFromFile final
+    : public Scenario::EditScript<JS::ProcessModel, JS::ProcessModel::p_program>
+{
+  SCORE_COMMAND_DECL(
+      CommandFactoryName(), UpdateScriptFromFile, "Update a JS script from its file")
+  using base_type = Scenario::EditScript<JS::ProcessModel, JS::ProcessModel::p_program>;
+
+public:
+  UpdateScriptFromFile(
+      const JS::ProcessModel& model, const JS::QmlSource& fromFile,
+      const score::DocumentContext& ctx)
+      : base_type{model, fromFile, ctx}
+      , m_path{model}
+      , m_oldRootHash{model.rootHash()}
+      , m_newRootHash{JS::ProcessModel::sourceHash(fromFile)}
+  {
+  }
+
+private:
+  void undo(const score::DocumentContext& ctx) const override
+  {
+    m_path.find(ctx).setRootHash(m_oldRootHash);
+    base_type::undo(ctx);
+  }
+
+  void redo(const score::DocumentContext& ctx) const override
+  {
+    m_path.find(ctx).setRootHash(m_newRootHash);
+    base_type::redo(ctx);
+  }
+
+  void serializeImpl(DataStreamInput& s) const override
+  {
+    base_type::serializeImpl(s);
+    s << m_path << m_oldRootHash << m_newRootHash;
+  }
+
+  void deserializeImpl(DataStreamOutput& s) override
+  {
+    base_type::deserializeImpl(s);
+    s >> m_path >> m_oldRootHash >> m_newRootHash;
+  }
+
+  Path<JS::ProcessModel> m_path;
+  uint64_t m_oldRootHash{};
+  uint64_t m_newRootHash{};
+};
 }
 
 namespace score

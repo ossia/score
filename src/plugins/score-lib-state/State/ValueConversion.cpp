@@ -11,11 +11,11 @@
 
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/apply.hpp>
+#include <ossia/detail/parse_strict.hpp>
 #include <ossia/network/value/value.hpp>
 
 #include <ossia-qt/js_utilities.hpp>
 
-#include <boost/lexical_cast.hpp>
 #include <boost/tokenizer.hpp>
 
 #include <QLocale>
@@ -337,12 +337,9 @@ auto string_to_vec(std::string_view s0)
   if(!s0.empty() && s0.back() == ']')
     s0.remove_suffix(1);
 
-  // todo check when boost updates
-  // to have this work without malloc
-  std::string s{s0};
-  using tok_t = boost::tokenizer<boost::escaped_list_separator<char>>;
-
-  tok_t tok(s);
+  using tok_t = boost::tokenizer<
+      boost::escaped_list_separator<char>, std::string_view::const_iterator>;
+  tok_t tok(s0.begin(), s0.end());
   std::size_t i = 0;
   for(std::string_view f : tok)
   {
@@ -351,8 +348,10 @@ auto string_to_vec(std::string_view s0)
     if(auto trim_pos = f.find(' '); trim_pos != f.npos)
       f.remove_suffix(f.size() - trim_pos);
 
-    if(!boost::conversion::detail::try_lexical_convert(f, o[i]))
-      o[i] = 0.f;
+    // Vector text also accepts an explicit positive sign.
+    if(f.starts_with('+') && !f.starts_with("+-"))
+      f.remove_prefix(1);
+    o[i] = ossia::parse_strict<float>(f).value_or(0.f);
 
     i++;
     if(i >= N)

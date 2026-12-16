@@ -28,7 +28,9 @@
 #include <ossia/audio/audio_protocol.hpp>
 
 #include <QDebug>
+#include <QLibraryInfo>
 #include <QTimer>
+#include <QVersionNumber>
 #include <QLabel>
 #include <QToolBar>
 
@@ -62,9 +64,18 @@ void ApplicationPlugin::initialize()
       Qt::QueuedConnection);
 
 #if !defined(__EMSCRIPTEN__)
-  ossia::lock_process_memory(set.getLockMemory());
-  con(set, &Audio::Settings::Model::LockMemoryChanged, this,
-      [](bool lock) { ossia::lock_process_memory(lock); });
+  static constexpr auto lockMemory = [](bool lock) {
+    if(lock && QLibraryInfo::version() < QVersionNumber(6, 6, 3))
+    {
+      qWarning() << "Memory not locked: Qt" << QLibraryInfo::version().toString()
+                 << "crashes when locked memory is released (QTBUG-120450), "
+                    "fixed in Qt 6.6.3";
+      return;
+    }
+    ossia::lock_process_memory(lock);
+  };
+  lockMemory(set.getLockMemory());
+  con(set, &Audio::Settings::Model::LockMemoryChanged, this, lockMemory);
 #endif
 }
 

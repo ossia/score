@@ -40,6 +40,8 @@
 
 namespace score::gfx
 {
+extern const char model_display_bounds_shader[];
+
 class ModelSceneDrawer;
 
 /**

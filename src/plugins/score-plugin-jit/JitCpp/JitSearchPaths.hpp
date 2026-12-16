@@ -72,6 +72,36 @@ inline QString newestClangResourceDir(const QString& clangDir)
   return best;
 }
 
+//! The resource directory of <clangDir> whose include/ the JIT compiles
+//! against: the one of clang <major> when it has headers, else the newest one
+//! that has. The macOS SDK puts AppleClang's headers under Xcode's clang
+//! version, and only the ORC runtime under the JIT's own major.
+inline QString clangHeaderResourceDir(
+    const QString& clangDir, int major, const QString& fullVersion)
+{
+  auto hasHeaders = [&](const QString& v) {
+    return !v.isEmpty() && QFileInfo(clangDir + "/" + v + "/include").isDir();
+  };
+  if(QString v = selectClangResourceDir(clangDir, major, fullVersion); hasHeaders(v))
+    return v;
+
+  QString best;
+  QVersionNumber bestVersion;
+  for(const QString& e :
+      QDir(clangDir).entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name))
+  {
+    const auto v = QVersionNumber::fromString(e);
+    if(v.isNull() || !hasHeaders(e))
+      continue;
+    if(best.isEmpty() || v > bestVersion)
+    {
+      best = e;
+      bestVersion = v;
+    }
+  }
+  return best;
+}
+
 //! Looks for a compiler-rt archive matching <filter> in the resource
 //! directory of clang <major> under each of <roots>/lib/clang, in order.
 //! Within a root, the first archive whose path contains one of <preferred>

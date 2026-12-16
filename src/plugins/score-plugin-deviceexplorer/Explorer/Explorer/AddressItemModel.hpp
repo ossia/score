@@ -70,7 +70,16 @@ public:
   QVariant valueColumnData(const State::Value& val, int role) const;
   QVariant data(const QModelIndex& index, int role) const override;
 
+  //! The row of `index` for the clipboard: the value of a value row, its text
+  //! otherwise. Null for an empty row.
+  QMimeData* copyMimeData(const QModelIndex& index) const;
+  //! Sets the row of `index` from mime, as an edit of it would.
+  bool paste(const QModelIndex& index, const QMimeData* mime);
+  bool canPaste(const QModelIndex& index, const QMimeData* mime) const;
+
 private:
+  std::optional<ossia::value>
+  pastableValue(int row, const ossia::value& current, const QMimeData* mime) const;
   void pushedValue(const State::Address& addr, const ossia::value& v);
   bool editableProperties() const;
   bool editableName() const;

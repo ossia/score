@@ -8,6 +8,8 @@
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QGraphicsSceneMouseEvent>
+#include <QMouseEvent>
+#include <QWindow>
 #include <QTimer>
 
 #include <catch2/catch_all.hpp>
@@ -431,4 +433,46 @@ TEST_CASE("infinite scroller keeps the lock through replayed moves")
   REQUIRE(score::PointerLock::active());
 
   REQUIRE(drag.synthesized({0., 1.}) == Catch::Approx(0.5 - 61. / h));
+}
+
+// A gaming mouse reports a thousand times a second, and each move can cost the
+// control a relayout of the whole document: a burst of motion has to reach the
+// window as a single move, or the event loop never gets to paint.
+TEST_CASE("infinite scroller sends one move for a burst of relative motion")
+{
+  LockedDrag drag;
+  auto* win = drag.view.window()->windowHandle();
+  REQUIRE(win != nullptr);
+  REQUIRE(g_lock.motion != nullptr);
+
+  struct MoveCounter : QObject
+  {
+    int count{};
+    QPointF last{};
+    bool eventFilter(QObject*, QEvent* e) override
+    {
+      if(e->type() == QEvent::MouseMove)
+      {
+        ++count;
+        last = static_cast<QMouseEvent*>(e)->globalPosition();
+      }
+      return false;
+    }
+  } counter;
+  spin(20);
+  win->installEventFilter(&counter);
+
+  for(int i = 0; i < 100; i++)
+    g_lock.motion({0., 1.});
+  REQUIRE(counter.count == 0);
+
+  spin(20);
+  REQUIRE(counter.count == 1);
+  REQUIRE(counter.last == QPointF(drag.press) + QPointF(0., 100.));
+
+  g_lock.motion({0., 1.});
+  spin(20);
+  REQUIRE(counter.count == 2);
+
+  win->removeEventFilter(&counter);
 }

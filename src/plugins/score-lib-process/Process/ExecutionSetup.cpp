@@ -253,7 +253,8 @@ void SetupContext::register_inlet_impl(
   bind_address(
       proc_port, ossia_port, node, runtime_connections[node].inlets[proc_port.id()], impl);
 
-  inlets.insert({&proc_port, std::make_pair(node, ossia_port)});
+  // Assigned: an entry left at this address must not win over the port
+  inlets.insert_or_assign(&proc_port, std::make_pair(node, ossia_port));
 }
 
 template <typename Impl>
@@ -595,7 +596,7 @@ void SetupContext::register_outlet_impl(
   auto& cons = runtime_connections[node].outlets[proc_port.id()];
   bind_address(proc_port, ossia_port, node, cons, impl);
 
-  outlets.insert({&proc_port, std::make_pair(node, ossia_port)});
+  outlets.insert_or_assign(&proc_port, std::make_pair(node, ossia_port));
 
   // The gain trim of every audio output, process or interval, scales what it
   // sends. The commands hold the node weakly and check that it still owns the
@@ -692,12 +693,10 @@ void SetupContext::unregister_outlet(
         QObject::disconnect(con);
       runtime_connection.erase(it);
     }
-
-    proc_port.forChildInlets([&](Process::Inlet& model_inl) {
-      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-      unregister_inlet(model_inl, node);
-    });
   }
+
+  proc_port.forChildInlets(
+      [&](Process::Inlet& model_inl) { unregister_inlet(model_inl, node); });
 
   outlets.erase(const_cast<Process::Outlet*>(&proc_port));
 }
@@ -752,14 +751,43 @@ void SetupContext::unregister_outlet(
         QObject::disconnect(con);
       runtime_connection.erase(it);
     }
-
-    proc_port.forChildInlets([&](Process::Inlet& model_inl) {
-      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-      unregister_inlet(model_inl, node);
-    });
   }
 
+  proc_port.forChildInlets(
+      [&](Process::Inlet& model_inl) { unregister_inlet(model_inl, node); });
+
   outlets.erase(const_cast<Process::Outlet*>(&proc_port));
+}
+
+// The ports of a process that goes away, with the inlets its outlets carry
+// (mapExecution() registers the gain and pan of an audio outlet): left in the
+// maps they would be taken for the next port allocated at their address, and
+// its cables would go to the node that was removed.
+template <typename Inlets, typename Outlets>
+static void erase_ports(
+    Inlets& inlets, Outlets& outlets, const Process::Inlets& proc_inlets,
+    const Process::Outlets& proc_outlets)
+{
+  for(auto ptr : proc_inlets)
+    inlets.erase(ptr);
+  for(auto ptr : proc_outlets)
+  {
+    ptr->forChildInlets([&](Process::Inlet& model_inl) { inlets.erase(&model_inl); });
+    outlets.erase(ptr);
+  }
+}
+
+template <typename Ports>
+static void
+erase_ports_of(Ports& ports, const std::shared_ptr<ossia::graph_node>& node)
+{
+  for(auto it = ports.begin(); it != ports.end();)
+  {
+    if(it->second.first == node)
+      it = ports.erase(it);
+    else
+      ++it;
+  }
 }
 
 void SetupContext::replace_node(
@@ -806,10 +834,7 @@ void SetupContext::unregister_node(
     proc_map.erase(node.get());
   }
 
-  for(auto ptr : proc_inlets)
-    inlets.erase(ptr);
-  for(auto ptr : proc_outlets)
-    outlets.erase(ptr);
+  erase_ports(inlets, outlets, proc_inlets, proc_outlets);
 }
 
 void SetupContext::unregister_node(
@@ -840,10 +865,7 @@ void SetupContext::unregister_node(
     proc_map.erase(node.get());
   }
 
-  for(auto ptr : proc_inlets)
-    inlets.erase(ptr);
-  for(auto ptr : proc_outlets)
-    outlets.erase(ptr);
+  erase_ports(inlets, outlets, proc_inlets, proc_outlets);
 }
 
 void SetupContext::unregister_node_soft(
@@ -866,6 +888,11 @@ void SetupContext::unregister_node_soft(
     runtime_connections.erase(node);
 
     proc_map.erase(node.get());
+
+    // The ports given here may be gone already (a process that rebuilt them):
+    // what they carried is found through the node instead.
+    erase_ports_of(inlets, node);
+    erase_ports_of(outlets, node);
   }
 
   for(auto ptr : proc_inlets)

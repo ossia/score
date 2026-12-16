@@ -108,6 +108,7 @@ TEST_CASE(
   bool isD3D11 = false;
   bool remapped = false;
   QStringList warnings;
+  QStringList dropped;
   score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
     auto state = createRenderState(api, QSize(16, 16), nullptr);
     if(!state || !state->rhi)
@@ -148,6 +149,10 @@ void main() { frag = v_sum; }
       for(const auto& m : log.messages())
         if(m.text.contains(QStringLiteral("D3D11 backend records only 8")))
           warnings << m.text;
+      const auto layout = pipeline->vertexInputLayout();
+      for(auto it = layout.cbeginAttributes(); it != layout.cendAttributes(); ++it)
+        if(it->binding() >= 8 && it->location() >= 0 && it->location() < kStreamCount)
+          dropped << QString::fromLatin1(kStreams[it->location()].name);
       ran = true;
     }
     state->destroy();
@@ -160,7 +165,8 @@ void main() { frag = v_sum; }
   if(isD3D11)
   {
     REQUIRE(warnings.size() == 1);
-    CHECK(warnings.front().contains(QStringLiteral("color1")));
+    REQUIRE(dropped.size() == 1);
+    CHECK(warnings.front().endsWith(QStringLiteral("Reading zeroes: \"%1\"").arg(dropped.front())));
   }
   else
   {

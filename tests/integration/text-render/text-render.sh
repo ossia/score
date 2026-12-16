@@ -47,6 +47,7 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRCROOT="$(cd "$HERE/../../.." && pwd)"   # tests/integration/text-render -> repo root
 . "$HERE/../common/control-ports.sh"
+. "$HERE/../common/hermetic-config.sh"
 BIN="${OSSIA_SCORE:-$SRCROOT/build-sanitizers/ossia-score}"
 OUT="${OUT:-/tmp/text-render}"
 # One golden per case, shared by every backend; compare.py owns the tolerance.
@@ -123,21 +124,9 @@ echo "display=$DISP$([ -n "$XVFB_PID" ] && echo ' (own Xvfb)' || echo ' (inherit
 EXPECT_RENDERER='llvmpipe'
 NULL_RHI='NULL RHI BACKEND'
 
-# Hermetic config home, GraphicsApi pinned to OpenGL (user conf may say Vulkan).
-CFG="$OUT/config-home"; mkdir -p "$CFG/ossia"
-python3 - "${XDG_CONFIG_HOME:-$HOME/.config}/ossia/score.conf" "$CFG/ossia/score.conf" <<'EOF'
-import re, sys, pathlib
-src, dst = sys.argv[1], sys.argv[2]
-try: text = pathlib.Path(src).read_text()
-except OSError: text = ""
-if "[score_plugin_gfx]" not in text:
-    text += "\n[score_plugin_gfx]\nGraphicsApi=OpenGL\n"
-elif re.search(r"^GraphicsApi=.*$", text, re.M):
-    text = re.sub(r"^GraphicsApi=.*$", "GraphicsApi=OpenGL", text, flags=re.M)
-else:
-    text = text.replace("[score_plugin_gfx]", "[score_plugin_gfx]\nGraphicsApi=OpenGL")
-pathlib.Path(dst).write_text(text)
-EOF
+# Hermetic config home, GraphicsApi pinned to OpenGL.
+CFG="$OUT/config-home"
+write_score_config "$CFG" OpenGL || { echo "cannot write $CFG/ossia/score.conf"; exit 4; }
 
 # text-cases.js writes its readiness marker and its saved documents through a
 # single OUT_DIR constant. Point it at the directory this script uses, or under
@@ -164,7 +153,7 @@ run_sequence() { # outdir -> writes <outdir>/<case>.png + run.log + run.rc
   local dir="$1"
   mkdir -p "$dir"
   rm -f "$dir"/*.png "$dir/run.log" "$dir/run.rc" "$OUT/text-init.score" \
-        "${XDG_CONFIG_HOME:-$HOME/.config}/ossia/failsafe.bit"
+        "$CFG/ossia/failsafe.bit"
   (
     pick_control_ports || { echo 97 > "$dir/run.rc"; exit 0; }
     env -u DISPLAY XDG_CONFIG_HOME="$CFG" \

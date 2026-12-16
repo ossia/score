@@ -106,7 +106,11 @@ TEST_CASE("every plug-in format has a settings tab that builds", "[pluginscan][s
     }
     names.sort();
 
+#if defined(SCORE_TEST_HAS_LV2)
     CHECK(names == QStringList{"CLAP", "LV2", "VST", "VST3"});
+#else
+    CHECK(names == QStringList{"CLAP", "VST", "VST3"});
+#endif
   });
 }
 

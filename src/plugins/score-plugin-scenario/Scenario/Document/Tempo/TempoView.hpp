@@ -37,11 +37,6 @@ private:
   }
 
   void paint_impl(QPainter* painter) const override { }
-  void dropEvent(QGraphicsSceneDragDropEvent* event) override
-  {
-    if(event->mimeData())
-      dropReceived(event->pos(), *event->mimeData());
-  }
 
   Curve::View* m_curveView{};
 };

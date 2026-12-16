@@ -2,9 +2,10 @@
 // dispatch, because SPIRV-Cross cannot emit the built-in for HLSL. On an
 // INDIRECT pass the CPU does not know the count the GPU dispatches, and the
 // uniform held the WORKGROUPS ceiling instead (shader board C33). Where the
-// backend has the built-in (Vulkan, OpenGL, Metal) the shader must read it.
+// backend has the built-in (Vulkan, OpenGL, Metal) the shader must read it; on
+// D3D it reads a copy of the dispatch arguments made on the GPU.
 // Without dispatchIndirect (a Qt without it, or the kill switch) the pass runs
-// its WORKGROUPS ceiling, which the built-in then reports.
+// its WORKGROUPS ceiling, which gl_NumWorkGroups then reports.
 #include <score_test/Gfx.hpp>
 
 #include "GfxLogCapture.hpp"
@@ -86,9 +87,10 @@ TEST_CASE(
   }
 }
 
-// D3D has no built-in: the uniform holds the ceiling, and the user is told.
-// SCORE_GFX_NO_NATIVE_NUM_WORKGROUPS takes that path here. Only the warning is
-// checked: ShaderCache keeps the bake of the previous case for this source.
+// SCORE_GFX_NO_NATIVE_NUM_WORKGROUPS routes gl_NumWorkGroups through the
+// uniform on every backend, D3D's INDIRECT passes included: the uniform holds
+// the ceiling, and the user is told. Only the warning is checked: elsewhere
+// than D3D, ShaderCache keeps the bake of the previous case for this source.
 TEST_CASE(
     "gl_NumWorkGroups through the uniform in an INDIRECT pass warns",
     "[gfx][csf][indirect][C33]")

@@ -99,6 +99,13 @@ private:
   void learn();
   void findUsage();
 
+  QModelIndexList selectedSourceIndexes() const;
+  void copyNodes();
+  void copyValue();
+  void pasteValue();
+  void copyAddressCell();
+  void pasteAddressCell();
+
   // Answer to user interaction
   void updateActions();
   void updateAddressView();
@@ -136,6 +143,9 @@ private:
   QAction* m_removeNodeAction{};
   QAction* m_learnAction{};
   QAction* m_findUsageAction{};
+  QAction* m_copyAction{};
+  QAction* m_copyValueAction{};
+  QAction* m_pasteValueAction{};
 
   QComboBox* m_columnCBox{};
   ExplorerSearchLineEdit* m_nameLEdit{};

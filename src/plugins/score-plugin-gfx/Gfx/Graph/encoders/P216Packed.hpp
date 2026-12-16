@@ -37,14 +37,21 @@ struct P216PackedEncoder : GPUVideoEncoder
     )_" "%1" R"_(
 
     vec2 flip_y(vec2 tc) {
-    // Only OpenGL. The rest of the engine puts its geometry through
-    // renderer.clipSpaceCorrMatrix, which negates Y on Vulkan; this pass draws
-    // a hardcoded triangle in raw NDC and does not, so the correction it needs
-    // is not the same one.
-    #if defined(QSHADER_SPIRV) || defined(QSHADER_MSL) || defined(QSHADER_HLSL)
+    // The source row is addressed from the target row, not interpolated: only
+    // Vulkan holds the source top row first (RowOrder.hpp).
+    #if defined(QSHADER_SPIRV)
       return tc;
     #else
       return vec2(tc.x, 1.0 - tc.y);
+    #endif
+    }
+
+    // 0 at the first row of the readback.
+    float target_y(float y) {
+    #if defined(QSHADER_MSL) || defined(QSHADER_HLSL)
+      return 1.0 - y;
+    #else
+      return y;
     #endif
     }
 
@@ -66,7 +73,7 @@ struct P216PackedEncoder : GPUVideoEncoder
 
       // Which row of the framestore this fragment is on, and therefore which
       // plane: the luma rows come first, then the chroma rows.
-      float outRow = floor(v_texcoord.y * outRows);
+      float outRow = floor(target_y(v_texcoord.y) * outRows);
       bool chroma = outRow >= srcSz.y;
       float row = chroma ? outRow - srcSz.y : outRow;
 

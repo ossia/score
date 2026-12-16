@@ -11,6 +11,9 @@ FS="$HERE/../../gfx/corpus/isf-passthrough-plain.fs"
 [ -f "$FS" ] || { echo "FAIL: $FS missing"; exit 1; }
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/gfx-cycle-label.XXXXXX")"
 trap 'rm -rf "$OUT"' EXIT
+. "$HERE/../common/hermetic-config.sh"
+CFG="$OUT/config-home"
+write_score_config "$CFG" || { echo "FAIL: cannot write $CFG/ossia/score.conf"; exit 1; }
 
 cat > "$OUT/cycle.js" <<JS
 var itv = Score.rootInterval();
@@ -24,7 +27,8 @@ Score.play();
 console.log("CYCLE-PLAYING");
 JS
 
-env SCORE_AUDIO_BACKEND=dummy SCORE_DISABLE_AUDIOPLUGINS=1 SCORE_DISABLE_LV2=1 \
+env XDG_CONFIG_HOME="$CFG" SCORE_CUSTOM_APP_SETTINGS_PATH="$CFG" \
+    SCORE_AUDIO_BACKEND=dummy SCORE_DISABLE_AUDIOPLUGINS=1 SCORE_DISABLE_LV2=1 \
     SCORE_DISABLE_FAILSAFE=1 SCORE_DISABLE_LIBRARY=1 QT_FORCE_STDERR_LOGGING=1 \
     "$SCORE" --no-restore --script "$OUT/cycle.js" > "$OUT/log" 2>&1 &
 PID=$!

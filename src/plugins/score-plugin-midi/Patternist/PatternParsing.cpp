@@ -212,4 +212,17 @@ std::vector<std::vector<Pattern>> parsePatternFiles(const QMimeData& mime) noexc
   return pat;
 }
 
+bool acceptsDrop(const QMimeData& mime) noexcept
+{
+  if(mime.hasUrls() || mime.hasFormat("audio/midi") || mime.hasFormat("audio/x-midi"))
+    return true;
+  if(mime.hasFormat(score::mime::processdata()))
+  {
+    Mime<Process::ProcessData>::Deserializer des{mime};
+    return des.deserialize().key
+           == Metadata<ConcreteKey_k, Patternist::ProcessModel>::get();
+  }
+  return false;
+}
+
 }

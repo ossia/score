@@ -75,4 +75,16 @@ struct SCORE_LIB_BASE_EXPORT ApplicationSettings
 
 SCORE_LIB_BASE_EXPORT
 void setQApplicationMetadata();
+
+//! With SCORE_CUSTOM_APP_SETTINGS_PATH set, the settings are ini files under
+//! that folder on every platform, instead of the native store of the
+//! application name (preferences domain, registry).
+SCORE_LIB_BASE_EXPORT
+void setSettingsPathFromEnvironment();
+
+//! The library root of an installation that never stored one:
+//! SCORE_CUSTOM_APP_LIBRARY_PATH, or the folder of the application in the
+//! user's documents. Empty without a documents folder.
+SCORE_LIB_BASE_EXPORT
+QString defaultLibraryRootPath();
 }

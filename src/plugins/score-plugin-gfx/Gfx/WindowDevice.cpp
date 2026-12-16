@@ -296,8 +296,16 @@ void WindowDevice::grabTo(const QString& path) const
     // it fills the result when the frame it was queued in completes, which with
     // a buffered swapchain is not the frame that queued it.
     //
-    for(int i = 0; i < 60 && rbp->data.isEmpty() && !screen->deviceLost(); ++i)
+    QElapsedTimer waited;
+    waited.start();
+    for(int i = 0; rbp->data.isEmpty() && !screen->deviceLost(); ++i)
     {
+      if(i >= 60)
+      {
+        if(waited.elapsed() >= 2000)
+          break;
+        QThread::msleep(2);
+      }
       QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents, 16);
       if(!alive())
         return closed();

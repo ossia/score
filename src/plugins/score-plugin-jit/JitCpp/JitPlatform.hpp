@@ -228,13 +228,17 @@ static inline std::string locateOrcRuntime()
   const QStringList roots{base,           parent,
                           parent + "/llvm", parent + "/llvm-libs",
                           base + "/llvm",   base + "/llvm-libs"};
-  const QString arch = QString::fromStdString(
-      llvm::Triple::getArchTypeName(llvm::Triple{llvm::sys::getProcessTriple()}.getArch())
-          .str());
+  const llvm::Triple host{llvm::sys::getProcessTriple()};
+  const QString arch
+      = QString::fromStdString(llvm::Triple::getArchTypeName(host.getArch()).str());
+  QStringList preferred;
+  if(host.isOSBinFormatCOFF())
+    preferred.push_back("/windows/liborc_rt-" + arch + ".a");
+  preferred.push_back("/" + arch + "-");
+  preferred.push_back("-" + arch + ".a");
   return findClangRuntimeArchive(
              roots, LLVM_VERSION_MAJOR, QStringLiteral(SCORE_LLVM_VERSION),
-             QStringLiteral("liborc_rt*.a"),
-             {"/" + arch + "-", "-" + arch + ".a"})
+             QStringLiteral("liborc_rt*.a"), preferred)
       .toStdString();
 }
 
@@ -460,6 +464,13 @@ populateCompileOptions(std::vector<std::string>& args, CompilerOptions opts)
   args.push_back("-fvisibility=hidden");
 
   args.push_back("-fvisibility-inlines-hidden");
+
+#if LLVM_VERSION_MAJOR >= 17
+  // Same as for score itself (see ScoreConfiguration.cmake): with hidden
+  // visibility the vtable of a class defined in a header is not unique, and
+  // a dynamic_cast to a final class must not compare vtable pointers.
+  args.push_back("-fno-assume-unique-vtables");
+#endif
 
   // TLS: when an Orc Platform (orc_rt) drives the executor we get *native*
   // thread-locals on every target, and TargetOptions.EmulatedTLS is set false
@@ -917,15 +928,18 @@ static inline void populateIncludeDirs(std::vector<std::string>& args)
 
   {
     const QString clangDir = qsdk + "/lib/clang";
-    QString v = selectClangResourceDir(
+    QString v = clangHeaderResourceDir(
         clangDir, LLVM_VERSION_MAJOR, QStringLiteral(SCORE_LLVM_VERSION));
     if(v.isEmpty())
     {
       v = newestClangResourceDir(clangDir);
       if(!v.isEmpty())
-        qDebug() << "JIT: no resource directory of clang" << LLVM_VERSION_MAJOR << "in"
-                 << clangDir << ", using" << v;
+        qDebug() << "JIT: no resource directory with headers in" << clangDir
+                 << ", using" << v;
     }
+    else if(v != QString::number(LLVM_VERSION_MAJOR))
+      qDebug() << "JIT: headers of clang" << v << "for a clang" << LLVM_VERSION_MAJOR
+               << "JIT";
     if(!v.isEmpty())
       llvm_lib_version = v.toStdString();
   }

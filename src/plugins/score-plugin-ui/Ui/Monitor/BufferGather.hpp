@@ -53,9 +53,14 @@ struct GatherParams
   uint32_t type{};
   uint32_t components{};
   uint32_t component_bytes{};
-  uint32_t pad{};
+  //! Workgroups of the dispatch on x and y
+  uint32_t groups_x{};
+  uint32_t groups_y{};
+  uint32_t pad0{};
+  uint32_t pad1{};
+  uint32_t pad2{};
 };
-static_assert(sizeof(GatherParams) == 48);
+static_assert(sizeof(GatherParams) == 64);
 
 //! Words before the elements in the staging buffer: the minimum of each
 //! component, their maximum, then the count of values not finite
@@ -159,6 +164,8 @@ constexpr GatherPlan planGather(
   const int64_t max_dim = std::max(1, max_groups_per_dim);
   p.groups_x = int(std::min(groups, max_dim));
   p.groups_y = int((groups + p.groups_x - 1) / p.groups_x);
+  g.groups_x = uint32_t(p.groups_x);
+  g.groups_y = uint32_t(p.groups_y);
   p.valid = true;
   return p;
 }
@@ -207,6 +214,27 @@ constexpr float unorderedFloat(uint32_t u) noexcept
 {
   return std::bit_cast<float>((u & 0x80000000u) ? (u & 0x7fffffffu) : ~u);
 }
+
+//! orderedFloat and unorderedFloat for the shaders, as ordered() and
+//! unordered(), with nonFinite(): NaN or infinite, told on the bits, as fast
+//! math (with which Metal compiles) may fold isnan and isinf away.
+inline constexpr const char* ordered_float_glsl = R"_(
+uint ordered(float f)
+{
+  const uint u = floatBitsToUint(f);
+  return (u & 0x80000000u) != 0u ? ~u : (u | 0x80000000u);
+}
+
+float unordered(uint u)
+{
+  return uintBitsToFloat((u & 0x80000000u) != 0u ? (u & 0x7fffffffu) : ~u);
+}
+
+bool nonFinite(float f)
+{
+  return (floatBitsToUint(f) & 0x7f800000u) == 0x7f800000u;
+}
+)_";
 
 //! What the header of a staging buffer says of the elements measured.
 struct GatherRange

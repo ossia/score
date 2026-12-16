@@ -181,6 +181,16 @@ MidiTrack::parse(const QMimeData& mime, const score::DocumentContext& ctx)
   return {};
 }
 
+bool acceptsDrop(const QMimeData& mime) noexcept
+{
+  if(mime.hasFormat("audio/midi") || mime.hasFormat("audio/x-midi"))
+    return true;
+  for(const auto& url : mime.urls())
+    if(is_midi_file(url.toLocalFile()))
+      return true;
+  return false;
+}
+
 using midi_note_map = ossia::flat_map<int, Midi::NoteData>;
 
 static constexpr const char* gm_midi_names[]

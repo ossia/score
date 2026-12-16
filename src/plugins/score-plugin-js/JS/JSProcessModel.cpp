@@ -26,6 +26,9 @@
 #include <score/tools/DeleteAll.hpp>
 #include <score/tools/File.hpp>
 
+#include <ossia/detail/hash.hpp>
+
+#include <array>
 #include <optional>
 
 #include <core/document/Document.hpp>
@@ -174,6 +177,14 @@ QmlSource ProcessModel::readProgramFromFile(const QString& qmlPath) noexcept
   return {read(qmlPath), read(uiPathFor(qmlPath))};
 }
 
+uint64_t ProcessModel::sourceHash(const QmlSource& source) noexcept
+{
+  // Fixed-width on every platform: size_t is 32 bits on wasm
+  const std::array<uint64_t, 2> parts{
+      ossia::hash<QString>{}(source.execution), ossia::hash<QString>{}(source.ui)};
+  return ossia::hash_trivial(parts);
+}
+
 void ProcessModel::updateFileLink() noexcept
 {
   const auto file = m_root.isEmpty() ? QmlSource{} : readProgramFromFile(m_root);
@@ -181,7 +192,16 @@ void ProcessModel::updateFileLink() noexcept
 
   // An unreadable file has nothing to offer: leave the copy the document holds
   // alone rather than proposing to replace it with nothing.
-  const bool outOfDate = m_modified && !file.execution.isEmpty();
+  bool outOfDate = false;
+  if(!file.execution.isEmpty())
+  {
+    const auto fileHash = sourceHash(file);
+    if(!m_modified)
+      m_rootHash = fileHash;
+    // An edit, however far from the file, is the user's: only a version of the
+    // file other than the one the program was taken from is something new.
+    outOfDate = m_modified && fileHash != m_rootHash;
+  }
   if(outOfDate != m_outOfDate)
   {
     m_outOfDate = outOfDate;
@@ -199,7 +219,7 @@ ProcessModel::refreshFromExternalSource(const score::DocumentContext& ctx) const
   if(next.execution.isEmpty())
     return nullptr;
 
-  return new JS::EditScript{*this, std::move(next), ctx};
+  return new JS::UpdateScriptFromFile{*this, std::move(next), ctx};
 }
 
 QString ProcessModel::rootPath() const noexcept
@@ -945,6 +965,14 @@ void ProcessModel::loadPreset(const Process::Preset& preset)
           QString::fromUtf8(it->value.GetString(), it->value.GetStringLength()), {}};
       if(auto ui = doc.FindMember("Ui"); ui != doc.MemberEnd() && ui->value.IsString())
         p.ui = QString::fromUtf8(ui->value.GetString(), ui->value.GetStringLength());
+
+      // Saved before the version was: taken to be the file's when saved, so
+      // that the file differing from the script is news as it was then.
+      if(auto h = doc.FindMember("RootHash");
+         h != doc.MemberEnd() && h->value.IsUint64())
+        m_rootHash = h->value.GetUint64();
+      else
+        m_rootHash = sourceHash(p);
       program = std::move(p);
     }
     else if(!root.isEmpty())
@@ -1001,6 +1029,8 @@ Process::Preset ProcessModel::savePreset() const noexcept
     r.obj["Script"] = m_program.execution;
     if(!m_program.ui.isEmpty())
       r.obj["Ui"] = m_program.ui;
+    if(!m_root.isEmpty())
+      r.obj["RootHash"] = m_rootHash;
   }
   r.stream.Key("Controls");
   Process::saveFixedControls(r, *this);

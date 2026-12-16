@@ -18,6 +18,8 @@
 #include <score/tools/File.hpp>
 
 #include <QFileInfo>
+#include <QMimeData>
+#include <QUrl>
 
 #include <wobjectimpl.h>
 
@@ -281,6 +283,15 @@ QSet<QString> DropHandler::fileExtensions() const noexcept
 {
   return {"mkv", "mov", "mp4", "h264", "avi", "hap",  "mpg", "mpeg",
           "imf", "mxf", "mts", "m2ts", "mj2", "webm", "y4m", "nut", "ts"};
+}
+
+bool acceptsDrop(const QMimeData& mime) noexcept
+{
+  const auto urls = mime.urls();
+  if(urls.empty())
+    return false;
+  const QFileInfo file{urls.front().toLocalFile()};
+  return DropHandler{}.fileExtensions().contains(file.suffix().toLower());
 }
 
 void DropHandler::dropPath(

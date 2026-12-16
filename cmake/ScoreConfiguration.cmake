@@ -238,6 +238,16 @@ if ("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang")
 
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fbracket-depth=1024")
 
+    # With optimizations, clang turns a dynamic_cast to a final class into a
+    # comparison of the object's vtable pointer with the vtable the caller
+    # sees. Our plug-ins are built with hidden visibility: a class defined in
+    # a header gets one vtable per shared object, the comparison fails and the
+    # cast gives null for an object made by another plug-in.
+    check_cxx_compiler_flag(-fno-assume-unique-vtables has_no_assume_unique_vtables_flag)
+    if(has_no_assume_unique_vtables_flag)
+      set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-assume-unique-vtables")
+    endif()
+
     if(("${CMAKE_CXX_COMPILER_VERSION}" VERSION_GREATER_EQUAL "16") AND ("${CMAKE_CXX_COMPILER_VERSION}" VERSION_LESS "20") AND LLVM_LIBCXX)
       set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fexperimental-library")
     elseif(APPLE)
@@ -404,6 +414,33 @@ endif()
 # Detect usage of asan / ubsan
 if("${CMAKE_CXX_FLAGS}" MATCHES ".*sanitize.*")
   set(SCORE_HAS_SANITIZERS 1)
+endif()
+
+# A version script that names its node (SCORE_1.0 in the AppImage one) versions
+# every symbol the executable exports, the sanitizers' malloc / free / new /
+# delete interceptors included. Shared libraries ask for malloc@GLIBC_2.2.5,
+# which a SCORE_1.0 definition does not satisfy: they keep using glibc's
+# allocator, and every free across that boundary (an xcb reply, a driver's
+# buffer) is reported as a bad-free before score's main window even opens.
+# Sanitizer builds link against a copy whose node is anonymous: the exports are
+# unversioned, so the interceptors interpose again, and what the script hides
+# stays hidden.
+if(SCORE_HAS_SANITIZERS)
+  foreach(_kind EXE SHARED MODULE)
+    set(_flags "${CMAKE_${_kind}_LINKER_FLAGS}")
+    if(_flags MATCHES "--version-script,([^ ;]+)")
+      set(_script "${CMAKE_MATCH_1}")
+      set(_unversioned "${CMAKE_BINARY_DIR}/sanitizers.version")
+      if(EXISTS "${_script}")
+        file(READ "${_script}" _contents)
+        string(REGEX REPLACE "^[A-Za-z0-9_.]+ *{" "{" _contents "${_contents}")
+        file(WRITE "${_unversioned}" "${_contents}")
+        string(REPLACE "--version-script,${_script}" "--version-script,${_unversioned}"
+               _flags "${_flags}")
+        set(CMAKE_${_kind}_LINKER_FLAGS "${_flags}")
+      endif()
+    endif()
+  endforeach()
 endif()
 
 # Commit and version information

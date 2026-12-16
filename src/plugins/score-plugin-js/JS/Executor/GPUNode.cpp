@@ -38,6 +38,7 @@
 
 #include <algorithm>
 #include <set>
+#include <mutex>
 #include <utility>
 #include <JS/Qml/VariantToJs.hpp>
 namespace JS
@@ -163,6 +164,8 @@ public:
 
     ossia::spsc_queue<js_message_type> ui_messages;
 
+    std::vector<QVariant> m_inheritedUiMessages;
+
     void init(
         GpuRenderer& renderer, GpuNode& node, QQuickWindow* window,
         score::gfx::RenderList& rl);
@@ -228,18 +231,37 @@ public:
   // run on another thread than the acquire.
   std::shared_ptr<Engine> acquireEngine(const GpuRenderer* renderer)
   {
+    std::lock_guard lock{m_uiMessagesMutex};
     std::shared_ptr<Engine> res;
-    m_engines.try_emplace_and_visit(
+    const bool created = m_engines.try_emplace_and_visit(
         renderer,
         std::make_shared<Engine>(),
         [&](auto& slot) { res = slot.second; },   // newly-inserted visitor
         [&](auto& slot) { res = slot.second; });  // existing-key visitor
+    if(created && res)
+      res->m_inheritedUiMessages = std::exchange(m_pendingUiMessages, {});
     return res;
   }
 
   void releaseEngine(const GpuRenderer* renderer)
   {
-    m_engines.erase(renderer);
+    std::shared_ptr<Engine> released;
+    {
+      std::lock_guard lock{m_uiMessagesMutex};
+      m_engines.erase_if(renderer, [&](auto& slot) {
+        released = slot.second;
+        return true;
+      });
+      if(released && m_engines.empty())
+      {
+        for(auto& v : released->m_inheritedUiMessages)
+          keepUiMessage(std::move(v));
+        js_message_type m;
+        while(released->ui_messages.try_dequeue(m))
+          if(auto v = ossia::get_if<QVariant>(&m))
+            keepUiMessage(std::move(*v));
+      }
+    }
     // Hand the role back if this runtime held it: the next one to run claims
     // it, so closing the panel that owned the process's outputs does not
     // silence the ones still open.
@@ -268,15 +290,29 @@ public:
            || m_publisher.load(std::memory_order_acquire) == renderer;
   }
 
+  void keepUiMessage(QVariant v)
+  {
+    static constexpr std::size_t max_pending = 256;
+    if(m_pendingUiMessages.size() >= max_pending)
+      m_pendingUiMessages.erase(m_pendingUiMessages.begin());
+    m_pendingUiMessages.push_back(std::move(v));
+  }
+
   boost::concurrent_flat_map<const GpuRenderer*, std::shared_ptr<Engine>> m_engines;
   std::atomic<const GpuRenderer*> m_publisher{};
+
+  std::mutex m_uiMessagesMutex;
+  std::vector<QVariant> m_pendingUiMessages;
 };
 
 void GpuNode::uiMessage(const QVariant& v)
 {
-  m_engines.visit_all([&] (auto& elt) {
+  std::lock_guard lock{m_uiMessagesMutex};
+  const auto delivered = m_engines.visit_all([&] (auto& elt) {
     elt.second->ui_messages.enqueue(v);
   });
+  if(delivered == 0)
+    keepUiMessage(v);
 }
 
 void GpuNode::stateElementChanged(const QString& k, const ossia::value& v)
@@ -496,7 +532,9 @@ void main ()
     m_engine->m_quickWindow->setGraphicsDevice(
         QQuickGraphicsDevice::fromRhi(&rhi));
     m_engine->m_quickWindow->setColor(Qt::transparent);
-    m_engine->m_quickRenderControl->initialize();
+    m_sceneGraphReady = m_engine->m_quickRenderControl->initialize();
+    if(!m_sceneGraphReady)
+      qWarning() << "JS::GPUNode: Qt Quick cannot render on this graphics backend";
     // Mark the window as "visible" so QQuickItem::grabToImage() works.
     // The window is driven by QQuickRenderControl (no native OS
     // window) — this only sets the internal flag.
@@ -669,6 +707,9 @@ void main ()
           item->update();
       }
     }
+    if(!m_sceneGraphReady)
+      return;
+
     // 2. Render
     m_window->beforeRendering();
 
@@ -765,6 +806,7 @@ void main ()
     // acquireEngine would return a stale entry with m_quickWindow already set.
     m_window = nullptr;
     m_renderControl = nullptr;
+    m_sceneGraphReady = false;
     if(m_engine)
     {
       m_engine.reset();
@@ -782,6 +824,7 @@ void main ()
 
   QQuickRenderControl* m_renderControl{};
   QQuickWindow* m_window{};
+  bool m_sceneGraphReady{};
 
   ossia::spsc_queue<score::gfx::Message> m_messages;
   std::shared_ptr<GpuNode::Engine> m_engine;
@@ -862,6 +905,9 @@ void GpuNode::Engine::tick()
 
   // Process messages that may come from UI
   {
+    for(const auto& v : std::exchange(m_inheritedUiMessages, {}))
+      uiMessage(v);
+
     js_message_type m;
     while(ui_messages.try_dequeue(m)) {
       struct {

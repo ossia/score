@@ -70,6 +70,7 @@ private:
             ossia::net::parameter_base* address,
             ossia::net::node_base* node_address = nullptr);
 
+  std::weak_ptr<const Context> m_context;
   std::weak_ptr<ExecutionCommandQueue> m_queue;
   std::weak_ptr<GCCommandQueue> m_gc;
   std::weak_ptr<ossia::graph_interface> m_graph;

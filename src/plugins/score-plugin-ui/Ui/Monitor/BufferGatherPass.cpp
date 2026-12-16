@@ -31,7 +31,11 @@ layout(std140, binding = 0) uniform Params
   uint type;
   uint components;
   uint component_bytes;
-  uint pad;
+  uint groups_x;
+  uint groups_y;
+  uint pad0;
+  uint pad1;
+  uint pad2;
 };
 layout(std430, binding = 1) readonly buffer Source { uint src[]; };
 // header: the lowest value of each of the 6 components an element has at
@@ -72,7 +76,7 @@ uint gathered(uint w)
   return v;
 }
 
-float component(uint b)
+float read_component(uint b)
 {
   switch(type)
   {
@@ -85,16 +89,14 @@ float component(uint b)
   }
 }
 
-uint ordered(float f)
-{
-  const uint u = floatBitsToUint(f);
-  return (u & 0x80000000u) != 0u ? ~u : (u | 0x80000000u);
-}
+)_";
 
+// After ordered_float_glsl
+const constexpr auto gather_main = R"_(
 void main()
 {
-  const uint threads = gl_NumWorkGroups.x * gl_NumWorkGroups.y * 256u;
-  const uint id = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u;
+  const uint threads = groups_x * groups_y * 256u;
+  const uint id = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * groups_x * 256u;
   for(uint w = id; w < out_words; w += threads)
     samples[w] = gathered(w);
 
@@ -123,8 +125,8 @@ void main()
     const uint at = reduce_base + i * reduce_stride;
     for(uint c = 0u; c < components; c++)
     {
-      const float v = component(at + c * component_bytes);
-      if(isnan(v) || isinf(v))
+      const float v = read_component(at + c * component_bytes);
+      if(nonFinite(v))
       {
         bad++;
         continue;
@@ -183,7 +185,8 @@ bool GatherPass::ensurePipeline(score::gfx::RenderState& state)
   auto& rhi = *state.rhi;
   try
   {
-    m_shader = score::gfx::makeCompute(state, gather_shader);
+    m_shader = score::gfx::makeCompute(
+        state, QString{gather_shader} + ordered_float_glsl + gather_main);
   }
   catch(const std::exception& e)
   {

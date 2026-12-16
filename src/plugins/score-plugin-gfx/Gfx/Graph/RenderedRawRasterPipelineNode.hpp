@@ -420,6 +420,16 @@ private:
     //! target declares SAMPLES (shader board R31) — owned here.
     std::vector<QRhiRenderBuffer*> msaa;
     int samples{1};
+    //! Resolved pictures to copy into their level once the pass has ended,
+    //! where the backend cannot resolve into a level other than the first.
+    struct ResolveCopy
+    {
+      QRhiTexture* source{};
+      QRhiTexture* destination{};
+      int level{};
+      int layer{};
+    };
+    std::vector<ResolveCopy> resolveCopies;
   };
   std::vector<MipRT> m_mipRTs;
 

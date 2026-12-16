@@ -272,6 +272,22 @@ private:
   llvm::StringMap<std::string> WeakToAlt; // weak name -> alternative name
 };
 
+class ReadyDLLImportGenerator : public llvm::orc::DefinitionGenerator
+{
+public:
+  ReadyDLLImportGenerator(
+      llvm::orc::ExecutionSession& ES, llvm::orc::ObjectLinkingLayer& L);
+
+  llvm::Error tryToGenerate(
+      llvm::orc::LookupState& LS, llvm::orc::LookupKind K, llvm::orc::JITDylib& JD,
+      llvm::orc::JITDylibLookupFlags JDLookupFlags,
+      const llvm::orc::SymbolLookupSet& Symbols) override;
+
+private:
+  llvm::orc::ExecutionSession& ES;
+  std::unique_ptr<llvm::orc::DefinitionGenerator> Stubs;
+};
+
 /// LLJIT PlatformSupport that runs add-on static initializers via the platform's
 /// direct path instead of orc_rt's MSVC-coupled COFF dlopen init (which segfaults
 /// on MinGW). LLJIT::initialize(JD) -> this -> MinGWCOFFPlatform::initializeJITDylib.

@@ -158,7 +158,7 @@ TEST_CASE("a scriptable port is published by name, and unpublished by undo")
     REQUIRE(
         addr.path
         == QStringList{"controls", proc->metadata().getName(), ctl.exposed()});
-    const auto path = "/" + addr.path.join('/');
+    const QString path = "/" + addr.path.join('/');
     auto node = local_node(*doc, path);
     REQUIRE(node);
     REQUIRE(node->get_parameter());
@@ -198,7 +198,7 @@ TEST_CASE("the scripting name follows the model, and a collision is written back
     disp.submit<Process::SetPortScriptable>(a, true);
     disp.submit<Process::SetPortScriptable>(b, true);
     disp.submit<Process::SetPortScriptingName>(a, QStringLiteral("wet"));
-    const auto procPath = "/controls/" + proc->metadata().getName();
+    const QString procPath = "/controls/" + proc->metadata().getName();
     REQUIRE(local_node(*doc, procPath + "/wet"));
     REQUIRE(a.exposed() == "wet");
 

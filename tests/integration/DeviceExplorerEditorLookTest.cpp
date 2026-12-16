@@ -6,7 +6,9 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
 #include <score_test/Keyboard.hpp>
+#include <score_test/Platform.hpp>
 
 #include <State/Widgets/Values/ExpandableTextEdit.hpp>
 
@@ -142,8 +144,7 @@ struct Tree
     // the X server rather than something show() already did.
     view->raise();
     view->activateWindow();
-    for(int i = 0; i < 200 && !view->isActiveWindow(); i++)
-      QApplication::processEvents(QEventLoop::AllEvents, 10);
+    score::test::wait_until([&] { return view->isActiveWindow(); }, 2000);
   }
 
   //! Whether a focus change in this window produces focus events at all.
@@ -155,6 +156,12 @@ struct Tree
     return model->index(child, (int)Explorer::Column::Value, devIdx);
   }
 };
+
+void navigate(QWidget& widget, QKeySequence::StandardKey move)
+{
+  const QKeyCombination keys = QKeySequence::keyBindings(move).value(0)[0];
+  score::test::keyClick(widget, keys.key(), keys.keyboardModifiers());
+}
 
 //! The editor the delegate put in the row, whatever kind it is.
 QWidget* openEditor(QTreeView& v, const QModelIndex& idx)
@@ -339,6 +346,8 @@ TEST_CASE("the full editor gives each view the whole panel",
           "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     for(auto [row, name] : {std::pair{3, "prose"}, std::pair{9, "blob"}})
@@ -384,6 +393,8 @@ TEST_CASE("the full editor gives each view the whole panel",
 TEST_CASE("the hex column cannot be made invalid", "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     const auto idx = t.valueIndex(9); // the blob
@@ -418,7 +429,7 @@ TEST_CASE("the hex column cannot be made invalid", "[integration][explorer][look
 
     // A digit overwrites one nibble; the byte count does not move.
     hex->setFocus();
-    score::test::keyClick(*hex, Qt::Key_Home);
+    navigate(*hex, QKeySequence::MoveToStartOfLine);
     score::test::keyClicks(*hex, "ff");
     QApplication::processEvents();
 
@@ -426,7 +437,7 @@ TEST_CASE("the hex column cannot be made invalid", "[integration][explorer][look
     CHECK(digitsOf().startsWith("ff504e47"));
 
     // Space types a zero.
-    score::test::keyClick(*hex, Qt::Key_Home);
+    navigate(*hex, QKeySequence::MoveToStartOfLine);
     score::test::keyClicks(*hex, " 1");
     QApplication::processEvents();
 
@@ -446,6 +457,8 @@ TEST_CASE("the hex column cannot be made invalid", "[integration][explorer][look
 TEST_CASE("the hex column can grow and shrink", "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     const auto idx = t.valueIndex(9); // the blob
@@ -471,7 +484,7 @@ TEST_CASE("the hex column can grow and shrink", "[integration][explorer][look]")
 
     // Two bytes typed past the end of the data are two bytes added.
     hex->setFocus();
-    score::test::keyClick(*hex, Qt::Key_End, Qt::ControlModifier);
+    navigate(*hex, QKeySequence::MoveToEndOfDocument);
     score::test::keyClicks(*hex, "abcd");
     QApplication::processEvents();
 
@@ -487,7 +500,7 @@ TEST_CASE("the hex column can grow and shrink", "[integration][explorer][look]")
 
     // Delete takes the first byte off, and the whole thing is still whole
     // bytes. (Adding one in the middle is insert mode's job, tested below.)
-    score::test::keyClick(*hex, Qt::Key_Home, Qt::ControlModifier);
+    navigate(*hex, QKeySequence::MoveToStartOfDocument);
     score::test::keyClick(*hex, Qt::Key_Delete);
     QApplication::processEvents();
 
@@ -507,6 +520,8 @@ TEST_CASE("the hex column appends however the caret got there",
           "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     const auto idx = t.valueIndex(9); // the blob
@@ -556,8 +571,8 @@ TEST_CASE("the hex column appends however the caret got there",
       {
         case EndKey:
           // Only the last line's end is the end of the data.
-          score::test::keyClick(*hex, Qt::Key_End, Qt::ControlModifier);
-          score::test::keyClick(*hex, Qt::Key_End);
+          navigate(*hex, QKeySequence::MoveToEndOfDocument);
+          navigate(*hex, QKeySequence::MoveToEndOfLine);
           break;
 
         case ClickPastLastByte:
@@ -598,6 +613,8 @@ TEST_CASE("a plain string can be appended to in hex",
           "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     for(int row : {2, 3}) // "hello", and the multi-line one
@@ -639,7 +656,7 @@ TEST_CASE("a plain string can be appended to in hex",
     INFO("row " << row << ", " << before / 2 << " bytes");
 
     hex->setFocus();
-    score::test::keyClick(*hex, Qt::Key_End, Qt::ControlModifier);
+    navigate(*hex, QKeySequence::MoveToEndOfDocument);
     score::test::keyClicks(*hex, "7f");
     QApplication::processEvents();
 
@@ -660,6 +677,8 @@ TEST_CASE("a byte can be added anywhere, by key or by button",
           "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     const auto idx = t.valueIndex(9); // the blob
@@ -701,7 +720,7 @@ TEST_CASE("a byte can be added anywhere, by key or by button",
     // At the front, nowhere near the end: a byte opens, two digits fill it,
     // and nothing that was there is lost.
     hex->setFocus();
-    score::test::keyClick(*hex, Qt::Key_Home, Qt::ControlModifier);
+    navigate(*hex, QKeySequence::MoveToStartOfDocument);
     score::test::keyClick(*hex, Qt::Key_Insert);
     score::test::keyClicks(*hex, "7f");
     QApplication::processEvents();
@@ -710,7 +729,7 @@ TEST_CASE("a byte can be added anywhere, by key or by button",
     CHECK(digits().startsWith("7f89504e47"));
 
     // The button does the same and leaves the caret in the byte it opened.
-    score::test::keyClick(*hex, Qt::Key_Home, Qt::ControlModifier);
+    navigate(*hex, QKeySequence::MoveToStartOfDocument);
     insert->click();
     score::test::keyClicks(*hex, "01");
     QApplication::processEvents();
@@ -719,7 +738,7 @@ TEST_CASE("a byte can be added anywhere, by key or by button",
     CHECK(digits().startsWith("017f89504e47"));
 
     // And Remove is Delete, on whichever byte the caret sits on.
-    score::test::keyClick(*hex, Qt::Key_Home, Qt::ControlModifier);
+    navigate(*hex, QKeySequence::MoveToStartOfDocument);
     remove->click();
     QApplication::processEvents();
 
@@ -738,6 +757,8 @@ TEST_CASE("the status line does not move between views",
           "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     openEditor(*t.view, t.valueIndex(9)); // the blob, which opens on hex
@@ -788,6 +809,8 @@ TEST_CASE("a selection in the hex column deletes as one",
           "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     const auto idx = t.valueIndex(9); // the blob
@@ -851,6 +874,8 @@ TEST_CASE("a selection in the hex column deletes as one",
 TEST_CASE("the hex column undoes and redoes", "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     const auto idx = t.valueIndex(9); // the blob
@@ -874,7 +899,7 @@ TEST_CASE("the hex column undoes and redoes", "[integration][explorer][look]")
     const QString before = digits();
     hex->setFocus();
 
-    score::test::keyClick(*hex, Qt::Key_Home, Qt::ControlModifier);
+    navigate(*hex, QKeySequence::MoveToStartOfDocument);
     score::test::keyClicks(*hex, "ff");
     QApplication::processEvents();
     REQUIRE(digits().startsWith("ff"));
@@ -908,6 +933,8 @@ TEST_CASE("the hex column undoes and redoes", "[integration][explorer][look]")
 TEST_CASE("the character column writes bytes too", "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     const auto idx = t.valueIndex(9); // the blob, whose bytes 12-15 are IHDR
@@ -954,6 +981,8 @@ TEST_CASE("the byte columns agree with their own line wrapping",
           "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
     const auto idx = t.valueIndex(9); // the blob
 
@@ -997,7 +1026,7 @@ TEST_CASE("the byte columns agree with their own line wrapping",
 
         // The end of the text is the append spot, whatever the last line holds.
         col->setFocus();
-        score::test::keyClick(*col, Qt::Key_End, Qt::ControlModifier);
+        navigate(*col, QKeySequence::MoveToEndOfDocument);
         score::test::keyClicks(*col, col == hex ? "41" : "A");
         QApplication::processEvents();
 
@@ -1015,8 +1044,8 @@ TEST_CASE("the byte columns agree with their own line wrapping",
       if(n > 16)
       {
         ascii->setFocus();
-        score::test::keyClick(*ascii, Qt::Key_End, Qt::ControlModifier);
-        score::test::keyClick(*ascii, Qt::Key_Home);
+        navigate(*ascii, QKeySequence::MoveToEndOfDocument);
+        navigate(*ascii, QKeySequence::MoveToStartOfLine);
         score::test::keyClicks(*ascii, "Z");
         QApplication::processEvents();
 
@@ -1078,6 +1107,8 @@ TEST_CASE("the byte panel commits, and Escape throws the edit away",
           "[integration][explorer][look]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    if(!score::test::popups_open_on_synthesized_input())
+      SKIP("Wayland maps a popup only for a client the compositor sent input to");
     Tree t{ctx};
 
     // Every check below is about what happens when the focus leaves the
@@ -1103,7 +1134,7 @@ TEST_CASE("the byte panel commits, and Escape throws the edit away",
       REQUIRE(hex != nullptr);
 
       hex->setFocus();
-      score::test::keyClick(*hex, Qt::Key_End, Qt::ControlModifier);
+      navigate(*hex, QKeySequence::MoveToEndOfDocument);
       score::test::keyClicks(*hex, QLatin1String(keys));
       QApplication::processEvents();
 

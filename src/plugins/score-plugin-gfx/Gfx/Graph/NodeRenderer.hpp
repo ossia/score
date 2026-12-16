@@ -32,6 +32,13 @@ public:
   //! sampler (immediately after the color sampler) is also updated.
   virtual void updateInputTexture(const Port& input, QRhiTexture* tex, QRhiTexture* depthTex = nullptr);
 
+  //! An input that takes its source's texture as it is (GrabsFromSource) has
+  //! no source that publishes one: its cable was removed, or its source
+  //! withdrew the texture (textureForOutput is null) and may delete it. The
+  //! input goes back to what it holds when unconnected, by default the render
+  //! list's placeholder of its kind.
+  virtual void clearInputTexture(RenderList& renderer, const Port& input);
+
   //! Updates the sampler filter/address settings for an input port.
   //! Called when the render target spec changes (e.g. linear → nearest).
   virtual void updateInputSamplerFilter(
@@ -152,7 +159,11 @@ public:
   /// storage slot, so their scenes accumulate additively instead of
   /// overwriting each other. Callers that don't care pass nullptr — all such
   /// callers then share a single per-port slot.
-  void process(int32_t port, const ossia::geometry_spec& v, const void* source_key);
+  /// Virtual: a renderer may need what the buffers said when the geometry
+  /// arrived. Their marks are cleared by the first rasterizer that uploads
+  /// the mesh, which may be before this renderer's update().
+  virtual void
+  process(int32_t port, const ossia::geometry_spec& v, const void* source_key);
   void process(int32_t port, const ossia::scene_spec& v, const void* source_key);
 
   /// Find the first geometry stored on the given sink port (across all

@@ -87,6 +87,7 @@ private:
   std::optional<QPoint> m_pos{};
   std::optional<QSize> m_sz{};
   std::optional<QSize> m_renderSz{};
+  std::optional<QRect> m_normalGeometry{};
   std::function<void()> m_vsyncCallback;
 
   Gfx::SwapchainFlag m_swapchainFlag{};

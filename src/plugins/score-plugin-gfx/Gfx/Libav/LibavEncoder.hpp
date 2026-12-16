@@ -8,6 +8,7 @@
 
 #include <ossia/detail/pod_vector.hpp>
 
+#include <chrono>
 #include <mutex>
 #include <span>
 #include <vector>
@@ -36,6 +37,9 @@ struct SCORE_PLUGIN_GFX_EXPORT LibavEncoder
   int add_frame_converted(
       const unsigned char* const planes[], const int strides[], int planeCount,
       int width, int height);
+  //! The video starts at t0 rather than at its first frame: the time until
+  //! that frame comes is part of what is recorded
+  void start_video_clock(std::chrono::steady_clock::time_point t0);
   int stop();
   int stop_impl(); // Must be called with m_muxMutex held
 

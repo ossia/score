@@ -140,3 +140,7 @@ else()
 endif()
 
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/3rdparty/libossia")
+
+if(TARGET ossia)
+  set_target_properties(ossia PROPERTIES UNITY_BUILD_BATCH_SIZE 36)
+endif()

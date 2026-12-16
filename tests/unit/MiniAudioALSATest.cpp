@@ -13,6 +13,7 @@
 #include <catch2/catch_all.hpp>
 
 #if defined(OSSIA_ENABLE_MINIAUDIO) && defined(__linux__)
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -139,7 +140,8 @@ void run(ossia::miniaudio_engine& engine, std::atomic_int& calls)
   REQUIRE(calls.load() >= 20);
 }
 
-//! The interleaved frames played: those after the first silent ones.
+//! The interleaved frames played: those between the silent ones the device
+//! plays before the tick is set and after the engine is asked to stop.
 std::vector<float> played(const fs::path& file, int channels)
 {
   std::ifstream f{file, std::ios::binary};
@@ -149,7 +151,15 @@ std::vector<float> played(const fs::path& file, int channels)
   while(first < all.size() && all[first] == 0.f)
     first++;
   first -= first % channels;
-  return {all.begin() + first, all.end() - all.size() % channels};
+  std::size_t last = all.size() - all.size() % channels;
+  const auto silent = [&](std::size_t frame_end) {
+    return std::all_of(
+        all.begin() + (frame_end - channels), all.begin() + frame_end,
+        [](float v) { return v == 0.f; });
+  };
+  while(last > first && silent(last))
+    last -= channels;
+  return {all.begin() + first, all.begin() + last};
 }
 }
 

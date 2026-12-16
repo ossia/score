@@ -27,6 +27,7 @@ private:
   //! Sizes a thumbnail to the slot and asks for them at that resolution.
   void updateFrameSize();
 
+  void dragEnterEvent(QGraphicsSceneDragDropEvent* event) override;
   void dropEvent(QGraphicsSceneDragDropEvent* event) override;
   void paint_impl(QPainter*) const override;
 

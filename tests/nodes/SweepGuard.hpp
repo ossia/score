@@ -9,6 +9,9 @@
 
 #include <QtGlobal>
 
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
 #include <unistd.h>
 
 #include <csetjmp>
@@ -42,8 +45,43 @@ inline volatile sig_atomic_t in_guard = 0;
 inline volatile sig_atomic_t teardown_guard = 0;
 inline volatile sig_atomic_t last_signal = 0;
 
+#if !defined(_WIN32)
+inline pthread_t guard_thread;
+inline void set_guard_thread() noexcept
+{
+  guard_thread = pthread_self();
+}
+
+// The checkpoints are the sweep thread's: jumping to one from another thread
+// would run two threads on one stack.
+inline bool leave_to_guard_thread(int sig) noexcept
+{
+  if(pthread_equal(pthread_self(), guard_thread))
+    return false;
+  if(sig == SIGALRM)
+  {
+    pthread_kill(guard_thread, sig);
+    return true;
+  }
+  static const char msg[]
+      = "sweep: fatal signal on a thread the guard cannot recover from\n";
+  [[maybe_unused]] const auto written = ::write(2, msg, sizeof(msg) - 1);
+  std::signal(sig, SIG_DFL);
+  std::raise(sig);
+  return true;
+}
+#else
+inline void set_guard_thread() noexcept { }
+inline bool leave_to_guard_thread(int) noexcept
+{
+  return false;
+}
+#endif
+
 extern "C" inline void crash_handler(int sig)
 {
+  if((in_guard || teardown_guard) && leave_to_guard_thread(sig))
+    return;
   if(in_guard)
   {
     in_guard = 0;
@@ -155,6 +193,7 @@ bool guarded(F&& f, std::string& detail)
     f();
     return true;
   }
+  set_guard_thread();
   in_guard = 1;
   last_signal = 0;
   if(sigsetjmp(crash_jmp, 1) == 0)
@@ -184,6 +223,7 @@ bool run_with_teardown_guard(F&& f)
     f();
     return true;
   }
+  set_guard_thread();
   install_crash_handlers();
   bool ok = true;
   if(sigsetjmp(teardown_jmp, 1) == 0)

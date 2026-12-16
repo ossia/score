@@ -19,8 +19,8 @@ QCoreApplication& app()
   static char* argv[] = {arg0, nullptr};
   if(auto* existing = QCoreApplication::instance())
     return *existing;
-  static QCoreApplication a{argc, argv};
-  return a;
+  static auto* a = new QCoreApplication{argc, argv};
+  return *a;
 }
 
 int ticksDuring(score::HighResolutionTimer& timer, int ms)

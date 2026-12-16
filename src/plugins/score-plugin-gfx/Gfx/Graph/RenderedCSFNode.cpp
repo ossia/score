@@ -26,6 +26,8 @@
 
 #include <boost/algorithm/string/replace.hpp>
 
+#include <QRegularExpression>
+
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -4619,7 +4621,12 @@ layout(binding = 3) uniform usampler2D outputTexture;
 layout(location = 0) in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
-void main() { fragColor = vec4(vec3(clamp(float(texture(outputTexture, v_texcoord).r), 0.0, 1.0)), 1.0); }
+void main()
+{
+  const ivec2 size = textureSize(outputTexture, 0);
+  const ivec2 p = min(ivec2(v_texcoord * vec2(size)), size - 1);
+  fragColor = vec4(vec3(clamp(float(texelFetch(outputTexture, p, 0).r), 0.0, 1.0)), 1.0);
+}
 )_";
   static const constexpr auto fragment_shader_uint_3d = R"_(#version 450
 layout(std140, binding = 0) uniform renderer_t {
@@ -4632,7 +4639,12 @@ layout(binding = 3) uniform usampler3D outputTexture;
 layout(location = 0) in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
-void main() { fragColor = vec4(vec3(clamp(float(texture(outputTexture, vec3(v_texcoord, 0.5)).r), 0.0, 1.0)), 1.0); }
+void main()
+{
+  const ivec3 size = textureSize(outputTexture, 0);
+  const ivec2 p = min(ivec2(v_texcoord * vec2(size.xy)), size.xy - 1);
+  fragColor = vec4(vec3(clamp(float(texelFetch(outputTexture, ivec3(p, size.z / 2), 0).r), 0.0, 1.0)), 1.0);
+}
 )_";
   static const constexpr auto fragment_shader_uint_array = R"_(#version 450
 layout(std140, binding = 0) uniform renderer_t {
@@ -4645,7 +4657,12 @@ layout(binding = 3) uniform usampler2DArray outputTexture;
 layout(location = 0) in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
-void main() { fragColor = vec4(vec3(clamp(float(texture(outputTexture, vec3(v_texcoord, 0.0)).r), 0.0, 1.0)), 1.0); }
+void main()
+{
+  const ivec2 size = textureSize(outputTexture, 0).xy;
+  const ivec2 p = min(ivec2(v_texcoord * vec2(size)), size - 1);
+  fragColor = vec4(vec3(clamp(float(texelFetch(outputTexture, ivec3(p, 0), 0).r), 0.0, 1.0)), 1.0);
+}
 )_";
   static const constexpr auto fragment_shader_uint_cube = R"_(#version 450
 layout(std140, binding = 0) uniform renderer_t {
@@ -4671,7 +4688,12 @@ layout(binding = 3) uniform isampler2D outputTexture;
 layout(location = 0) in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
-void main() { fragColor = vec4(vec3(clamp(float(texture(outputTexture, v_texcoord).r), 0.0, 1.0)), 1.0); }
+void main()
+{
+  const ivec2 size = textureSize(outputTexture, 0);
+  const ivec2 p = min(ivec2(v_texcoord * vec2(size)), size - 1);
+  fragColor = vec4(vec3(clamp(float(texelFetch(outputTexture, p, 0).r), 0.0, 1.0)), 1.0);
+}
 )_";
   static const constexpr auto fragment_shader_iint_3d = R"_(#version 450
 layout(std140, binding = 0) uniform renderer_t {
@@ -4684,7 +4706,12 @@ layout(binding = 3) uniform isampler3D outputTexture;
 layout(location = 0) in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
-void main() { fragColor = vec4(vec3(clamp(float(texture(outputTexture, vec3(v_texcoord, 0.5)).r), 0.0, 1.0)), 1.0); }
+void main()
+{
+  const ivec3 size = textureSize(outputTexture, 0);
+  const ivec2 p = min(ivec2(v_texcoord * vec2(size.xy)), size.xy - 1);
+  fragColor = vec4(vec3(clamp(float(texelFetch(outputTexture, ivec3(p, size.z / 2), 0).r), 0.0, 1.0)), 1.0);
+}
 )_";
   static const constexpr auto fragment_shader_iint_array = R"_(#version 450
 layout(std140, binding = 0) uniform renderer_t {
@@ -4697,7 +4724,12 @@ layout(binding = 3) uniform isampler2DArray outputTexture;
 layout(location = 0) in vec2 v_texcoord;
 layout(location = 0) out vec4 fragColor;
 
-void main() { fragColor = vec4(vec3(clamp(float(texture(outputTexture, vec3(v_texcoord, 0.0)).r), 0.0, 1.0)), 1.0); }
+void main()
+{
+  const ivec2 size = textureSize(outputTexture, 0).xy;
+  const ivec2 p = min(ivec2(v_texcoord * vec2(size)), size - 1);
+  fragColor = vec4(vec3(clamp(float(texelFetch(outputTexture, ivec3(p, 0), 0).r), 0.0, 1.0)), 1.0);
+}
 )_";
   static const constexpr auto fragment_shader_iint_cube = R"_(#version 450
 layout(std140, binding = 0) uniform renderer_t {
@@ -5076,6 +5108,15 @@ void RenderedCSFNode::rebuildComputePipelines(RenderList& renderer)
     p->deleteLater();
 }
 
+static int nextFreeBinding(const QString& source)
+{
+  static const QRegularExpression binding{QStringLiteral(R"(\bbinding\s*=\s*(\d+))")};
+  int next = 0;
+  for(auto it = binding.globalMatch(source); it.hasNext();)
+    next = std::max(next, it.next().captured(1).toInt() + 1);
+  return next;
+}
+
 bool RenderedCSFNode::compileComputePipelines(
     RenderList& renderer, CompiledComputePipelines& out)
 {
@@ -5099,12 +5140,28 @@ bool RenderedCSFNode::compileComputePipelines(
     }
     warnStorageImageUnits(rhi, "CSF", {&out.source});
 
-    // Compile one pipeline per unique LOCAL_SIZE, reuse when passes share the same size.
-    std::map<std::array<int, 3>, QRhiComputePipeline*> pipelineCache;
+    // One pipeline per LOCAL_SIZE; on D3D one per pass, its PASSINDEX a constant.
+    const bool constantPassIndex = renderer.state.api == GraphicsApi::D3D11
+                                   || renderer.state.api == GraphicsApi::D3D12;
+    static constexpr char numWorkGroupsAlias[]
+        = "#define gl_NumWorkGroups isf_process_uniforms.NUMWORKGROUPS_\n";
+    const bool dispatchedCount
+        = constantPassIndex && renderer.state.caps.dispatchIndirect
+          && n.m_descriptor.csf_reads_num_workgroups
+          && numWorkGroupsFromDispatchArgs(renderer.state.api)
+          && out.source.contains(QLatin1String(numWorkGroupsAlias));
+    if(dispatchedCount)
+      out.dispatchedCountBinding = nextFreeBinding(out.source);
+
+    std::map<std::pair<std::array<int, 3>, int>, QRhiComputePipeline*> pipelineCache;
     for(std::size_t passIdx = 0; passIdx < n.m_descriptor.csf_passes.size(); passIdx++)
     {
       const auto& passDesc = n.m_descriptor.csf_passes[passIdx];
-      const auto key = passDesc.local_size;
+      const auto key = std::make_pair(
+          passDesc.local_size, constantPassIndex ? int(passIdx) : -1);
+      const bool passDispatchedCount
+          = dispatchedCount && passDesc.execution_type == "INDIRECT";
+      out.dispatchedCountPasses.push_back(passDispatchedCount);
 
       auto it = pipelineCache.find(key);
       if(it != pipelineCache.end())
@@ -5114,9 +5171,26 @@ bool RenderedCSFNode::compileComputePipelines(
       else
       {
         QString src = out.source;
-        src.replace("ISF_LOCAL_SIZE_X", QString::number(key[0]));
-        src.replace("ISF_LOCAL_SIZE_Y", QString::number(key[1]));
-        src.replace("ISF_LOCAL_SIZE_Z", QString::number(key[2]));
+        src.replace("ISF_LOCAL_SIZE_X", QString::number(key.first[0]));
+        src.replace("ISF_LOCAL_SIZE_Y", QString::number(key.first[1]));
+        src.replace("ISF_LOCAL_SIZE_Z", QString::number(key.first[2]));
+        if(key.second >= 0)
+          src.replace(
+              "#define PASSINDEX isf_process_uniforms.PASSINDEX_",
+              QStringLiteral("#define PASSINDEX %1").arg(key.second));
+        if(passDispatchedCount)
+        {
+          src.replace(
+              QLatin1String(numWorkGroupsAlias),
+              QStringLiteral("layout(std430, binding = %1) readonly buffer "
+                             "isf_dispatched_workgroups_t { uvec4 count; } "
+                             "isf_dispatched_workgroups;\n"
+                             "#define gl_NumWorkGroups isf_dispatched_workgroups.count.xyz\n")
+                  .arg(out.dispatchedCountBinding));
+          src.replace(
+              "#define isf_NumWorkGroups isf_process_uniforms.NUMWORKGROUPS_",
+              "#define isf_NumWorkGroups gl_NumWorkGroups");
+        }
 
         QShader compiled = score::gfx::makeCompute(renderer.state, src);
 
@@ -5148,6 +5222,8 @@ void RenderedCSFNode::commitComputePipelines(CompiledComputePipelines& c)
   m_computeShaderSource = std::move(c.source);
   m_columnSpec = std::move(c.spec);
   m_columnSpecGeneration = m_columnTablesGeneration;
+  m_dispatchedCountPasses = std::move(c.dispatchedCountPasses);
+  m_dispatchedCountBinding = c.dispatchedCountBinding;
 }
 
 void RenderedCSFNode::createComputePipeline(RenderList& renderer)
@@ -5572,16 +5648,17 @@ void RenderedCSFNode::buildComputeSrbBindings(
                 if(!gp.pipeline.srb || !gp.outputSampler)
                   continue;
                 bool mine = false;
+                bool own = false;
                 for(const auto& [port, index] : m_outStorageImages)
                 {
                   if(port == e2->source)
                   {
                     mine = (index == myIndex);
+                    own = true;
                     break;
                   }
                 }
-                // Fallback-path passes sample m_outputTexture.
-                if(mine || m_outputTexture == oldTex)
+                if(mine || (!own && m_outputTexture == oldTex))
                   score::gfx::replaceTexture(
                       *gp.pipeline.srb, gp.outputSampler, newTex);
               }
@@ -6075,6 +6152,30 @@ void RenderedCSFNode::buildComputeSrbBindings(
     {
       input_port_index++;
     }
+  }
+
+  if(m_dispatchedCountBinding >= 0)
+  {
+    if(!m_dispatchedCount)
+    {
+      m_dispatchedCount = rhi.newBuffer(
+          QRhiBuffer::Static, QRhiBuffer::StorageBuffer, 4 * sizeof(quint32));
+      m_dispatchedCount->setName("RenderedCSFNode::dispatchedWorkGroups");
+      if(m_dispatchedCount->create())
+      {
+        const quint32 one[4]{1, 1, 1, 0};
+        res.uploadStaticBuffer(m_dispatchedCount, 0, sizeof(one), one);
+      }
+      else
+      {
+        delete m_dispatchedCount;
+        m_dispatchedCount = nullptr;
+      }
+    }
+    if(m_dispatchedCount)
+      bindings.append(QRhiShaderResourceBinding::bufferLoad(
+          m_dispatchedCountBinding, QRhiShaderResourceBinding::ComputeStage,
+          m_dispatchedCount));
   }
 
   for(auto* b : m_srbPreviousAdoptions)
@@ -6729,6 +6830,13 @@ void RenderedCSFNode::releaseState(RenderList& r)
   m_ownedPipelines.clear();
   m_perPassPipelines.clear();
   m_computePipeline = nullptr;
+  m_dispatchedCountPasses.clear();
+  m_dispatchedCountBinding = -1;
+  if(m_dispatchedCount)
+  {
+    r.releaseBuffer(m_dispatchedCount);
+    m_dispatchedCount = nullptr;
+  }
 
   for(auto& storageBuffer : m_storageBuffers)
   {
@@ -7655,6 +7763,9 @@ void RenderedCSFNode::runGeometryPasses(
     // reading its own arguments, so both paths execute the same work.
     QRhiBuffer* indirectDispatchArgs = nullptr;
     quint32 indirectDispatchArgsOffset = 0;
+    const bool readsDispatchedCount
+        = m_dispatchedCount && passIndex < m_dispatchedCountPasses.size()
+          && m_dispatchedCountPasses[passIndex];
 
     // Resolve per-axis stride expressions
     const int strideX = resolveDispatchExpression(passDesc.stride[0]);
@@ -7780,7 +7891,7 @@ void RenderedCSFNode::runGeometryPasses(
       // Where gl_NumWorkGroups is the NUMWORKGROUPS_ uniform (D3D), it holds
       // the ceiling stamped below, not the count the GPU dispatches.
       if(indirectDispatchArgs && m_numWorkGroupsUniform
-         && n.m_descriptor.csf_reads_num_workgroups
+         && n.m_descriptor.csf_reads_num_workgroups && !readsDispatchedCount
          && !std::exchange(m_warnedIndirectNumWorkGroups, true))
         qWarning().noquote()
             << "CSF: on this backend gl_NumWorkGroups in an INDIRECT pass reads its"
@@ -7956,7 +8067,11 @@ void RenderedCSFNode::runGeometryPasses(
       const int limit = renderer.state.rhi->resourceLimit(QRhi::MaxThreadGroupsPerDimension);
       const int64_t maxWorkgroups = limit > 0 ? limit : 65535;
 
-      if(totalWorkgroups > maxWorkgroups * maxWorkgroups * maxWorkgroups)
+      const int64_t maxWorkgroupsPerSlice = maxWorkgroups * maxWorkgroups;
+      const int64_t slices
+          = totalWorkgroups / maxWorkgroupsPerSlice
+            + (totalWorkgroups % maxWorkgroupsPerSlice != 0 ? 1 : 0);
+      if(slices > maxWorkgroups)
       {
         // Workgroup count overflow: skip this pass only. No compute pass is open at
         // this point -- the begin/end is hoisted after the size calculation -- so there
@@ -7967,7 +8082,7 @@ void RenderedCSFNode::runGeometryPasses(
                      << "(" << maxWorkgroups << "per dimension); skipped.";
         continue;
       }
-      if(totalWorkgroups > maxWorkgroups * maxWorkgroups)
+      if(totalWorkgroups > maxWorkgroupsPerSlice)
       {
         dispatchX = maxWorkgroups;
         int64_t remaining = (totalWorkgroups + maxWorkgroups - 1) / maxWorkgroups;
@@ -8022,6 +8137,15 @@ void RenderedCSFNode::runGeometryPasses(
           pass.processUBO, uboOffset, sizeof(ProcessUBO), &n.standardUBO);
     }
 
+    const bool gpuIndirect = indirectDispatchArgs && renderer.state.caps.dispatchIndirect;
+    if(readsDispatchedCount && !gpuIndirect)
+    {
+      if(!res)
+        res = renderer.state.rhi->nextResourceUpdateBatch();
+      const quint32 ceiling[4]{quint32(dispatchX), quint32(dispatchY), quint32(dispatchZ), 0};
+      res->uploadStaticBuffer(m_dispatchedCount, 0, sizeof(ceiling), ceiling);
+    }
+
     // QRhi inserts no compute-to-compute barrier across pass boundaries on the
     // OpenGL backend, so a node reading an SSBO a previous node wrote this
     // frame gets the pre-dispatch contents. Every other backend orders it
@@ -8057,14 +8181,27 @@ void RenderedCSFNode::runGeometryPasses(
     if(!renderer.checkBindingsLive(*pass.srb, m_liveCheckLabel.constData())
        && RenderList::strictBindingsEnabled())
       throw std::runtime_error("CSF compute pass binds a retired buffer");
-    if(repeats)
+    const auto setShaderResources = [&] {
+      if(repeats)
+      {
+        const QRhiCommandBuffer::DynamicOffset offset{1, uboOffset};
+        commands.setShaderResources(pass.srb, 1, &offset);
+      }
+      else
+      {
+        commands.setShaderResources(pass.srb);
+      }
+    };
+    setShaderResources();
+    if(readsDispatchedCount && gpuIndirect)
     {
-      const QRhiCommandBuffer::DynamicOffset offset{1, uboOffset};
-      commands.setShaderResources(pass.srb, 1, &offset);
-    }
-    else
-    {
-      commands.setShaderResources(pass.srb);
+      commands.beginExternal();
+      copyBuffer(
+          *renderer.state.rhi, commands, indirectDispatchArgs, m_dispatchedCount,
+          3 * sizeof(quint32), int(indirectDispatchArgsOffset), 0);
+      commands.endExternal();
+      commands.setComputePipeline(pass.pipeline);
+      setShaderResources();
     }
     // Qt's GL backend binds layered (3D / cube / array) storage images non-layered,
     // so an image3D / imageCube / image2DArray imageStore would only write slice 0.
@@ -8072,7 +8209,7 @@ void RenderedCSFNode::runGeometryPasses(
     // it layered and issues the dispatch; it returns false on every other backend
     // and for the 2D path.
     bool dispatchedIndirect = false;
-    if(indirectDispatchArgs && renderer.state.caps.dispatchIndirect)
+    if(gpuIndirect)
     {
       dispatchedIndirect = score::gfx::dispatchIndirectCompat(
           commands, indirectDispatchArgs, indirectDispatchArgsOffset);
@@ -8274,6 +8411,7 @@ void RenderedCSFNode::runInitialPasses(
         if(!gp.pipeline.srb || !gp.outputSampler)
           continue;
         QRhiTexture* newTex = nullptr;
+        bool ownImage = false;
         for(const auto& [port, index] : m_outStorageImages)
         {
           if(port == e->source && index < (int)m_storageImages.size())
@@ -8281,10 +8419,11 @@ void RenderedCSFNode::runInitialPasses(
             const auto& si = m_storageImages[index];
             if(si.persistent)
               newTex = si.read_texture;
+            ownImage = true;
             break;
           }
         }
-        if(!newTex)
+        if(!ownImage)
         {
           // Fallback path — graphics pass uses m_outputTexture, one of a pair.
           if(auto it = written.find(m_outputTexture); it != written.end())

@@ -133,10 +133,12 @@ struct GpuPosRenderer final : score::test::gfx::scene::SourceRenderer
     const auto data = want == 1 ? quad(-0.9f, -0.1f) : quad(0.1f, 0.9f);
     auto* buf = r.state.rhi->newBuffer(
         QRhiBuffer::Static,
-        QRhiBuffer::VertexBuffer | QRhiBuffer::StorageBuffer,
+        score::gfx::compatibleBufferUsage(
+            *r.state.rhi, QRhiBuffer::VertexBuffer | QRhiBuffer::StorageBuffer),
         sizeof(float) * data.size());
     buf->setName(want == 1 ? "gpu_pos_left" : "gpu_pos_right");
-    buf->create();
+    if(!buf->create())
+      qFatal("gpu position buffer: create() failed");
     res.uploadStaticBuffer(buf, data.data());
     if(m_current)
       m_current->deleteLater();

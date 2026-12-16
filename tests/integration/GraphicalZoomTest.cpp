@@ -1,5 +1,6 @@
 // Does the live zoom actually reach a running score UI?
 #include <score_test/App.hpp>
+#include <score_test/Events.hpp>
 
 #include <score/model/Skin.hpp>
 
@@ -28,7 +29,7 @@ TEST_CASE("The graphical zoom applies to a running application", "[integration][
     const double before = QApplication::primaryScreen()->devicePixelRatio();
 
     REQUIRE(score::setGlobalScaleFactor(2.0));
-    QApplication::processEvents();
+    score::test::wait_until([&] { return w->devicePixelRatioF() == 2.0; }, 5000);
 
     const double after = QApplication::primaryScreen()->devicePixelRatio();
     INFO("screen dpr " << before << " -> " << after);
@@ -38,7 +39,7 @@ TEST_CASE("The graphical zoom applies to a running application", "[integration][
 
     // And back: the window has to follow in this direction too.
     REQUIRE(score::setGlobalScaleFactor(1.0));
-    QApplication::processEvents();
+    score::test::wait_until([&] { return w->devicePixelRatioF() == 1.0; }, 5000);
     CHECK(QApplication::primaryScreen()->devicePixelRatio() == 1.0);
     CHECK(w->devicePixelRatioF() == 1.0);
 

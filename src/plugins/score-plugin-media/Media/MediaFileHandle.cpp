@@ -25,7 +25,11 @@
 #include <QRegularExpression>
 #include <QtGlobal>
 
+#include <algorithm>
+#include <chrono>
 #include <optional>
+#include <thread>
+#include <vector>
 namespace Media
 {
 
@@ -363,6 +367,45 @@ void AudioFileManager::invalidate(const QString& abspath)
   for(auto it = m_handles.begin(); it != m_handles.end();)
   {
     if(it->first.file == abspath)
+      it = m_handles.erase(it);
+    else
+      ++it;
+  }
+}
+
+void AudioFileManager::release(const QString& abspath)
+{
+  const QFileInfo info{abspath};
+  std::vector<std::weak_ptr<AudioFile>> released;
+  for(auto it = m_handles.begin(); it != m_handles.end();)
+  {
+    if(it->first.file == abspath || QFileInfo{it->first.file} == info)
+    {
+      released.push_back(it->second.file);
+      it = m_handles.erase(it);
+    }
+    else
+      ++it;
+  }
+
+#if defined(_WIN32)
+  using namespace std::chrono;
+  const auto deadline = steady_clock::now() + 2s;
+  const auto held = [&] {
+    return std::any_of(
+        released.begin(), released.end(), [](auto& f) { return !f.expired(); });
+  };
+  while(held() && steady_clock::now() < deadline)
+    std::this_thread::sleep_for(5ms);
+#endif
+}
+
+void AudioFileManager::releaseUnusedMappings()
+{
+  for(auto it = m_handles.begin(); it != m_handles.end();)
+  {
+    const auto& file = it->second.file;
+    if(file.use_count() == 1 && file->unsafe_handle().target<AudioFile::mmap_ptr>())
       it = m_handles.erase(it);
     else
       ++it;

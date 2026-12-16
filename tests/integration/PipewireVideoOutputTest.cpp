@@ -592,6 +592,8 @@ TEST_CASE(
   // the node, so it is already in the pipe.
   if(pub.drain().contains("this Vulkan device cannot export a DMA-BUF image"))
     SKIP("this Vulkan device cannot export a DMA-BUF image");
+  if(pub.drain().contains("EGL/GBM DMA-BUF unavailable"))
+    SKIP("this OpenGL device cannot render into a GBM DMA-BUF");
 
   REQUIRE(serial >= 0);
 

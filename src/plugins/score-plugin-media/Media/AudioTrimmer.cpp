@@ -99,4 +99,9 @@ QString AudioTrimmer::trim(
 
   return {};
 }
+
+void AudioTrimmer::release(const QString& absolutePath) const
+{
+  AudioFileManager::instance().release(absolutePath);
+}
 }

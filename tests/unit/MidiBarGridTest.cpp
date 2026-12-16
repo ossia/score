@@ -193,9 +193,9 @@ TEST_CASE(
     // Near the score's second bar in the box, half a bar after its start
     const double bar = barPx / 2. + barPx;
     REQUIRE(has_line_at(lines.bars, bar));
-    const auto near = grid.nearestLine(bar + 3.);
-    REQUIRE(near);
-    CHECK(*near == Approx(bar));
+    const auto nearby = grid.nearestLine(bar + 3.);
+    REQUIRE(nearby);
+    CHECK(*nearby == Approx(bar));
     for(double x : {bar + 3., bar - 4., barPx * 3.2})
     {
       const auto line = grid.nearestLine(x);

@@ -672,6 +672,33 @@ TEST_CASE("A MIDI recording stopped at any moment, in any way, leaves no note on
 }
 
 
+TEST_CASE("A tap let go of once playback stopped leaves the stopped execution alone", "[recording][midi-flow][tap-after-stop]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto s = makeSetup(ctx);
+    auto& exec = s.doc->context().plugin<Execution::DocumentPlugin>();
+    auto& engine = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+    REQUIRE(playSteadily(ctx, *s.doc));
+    QElapsedTimer clock;
+    clock.start();
+    auto stopped = exec.contextData();
+    auto log = std::make_unique<NoteLog>(*s.source->outlets()[0], exec.context(), clock);
+    REQUIRE(log->linked());
+    spinReading(600, {log.get()});
+    CHECK(!log->notes.empty());
+
+    engine.execution().request_stop();
+    REQUIRE(spin_until([&] { return !exec.isPlaying(); }, 5000));
+    spin(300);
+    CHECK(stopped->context.retired);
+    CHECK(!log->linked());
+    log.reset();
+    spin(500);
+    stopped.reset();
+    spin(100);
+  });
+}
+
 TEST_CASE("An armed MIDI inlet is what the Record button records, again and again", "[recording][midi-flow][arm]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {

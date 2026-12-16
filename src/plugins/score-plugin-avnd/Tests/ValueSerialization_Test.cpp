@@ -65,6 +65,18 @@ ossia::value sample()
 }
 }
 
+TEST_CASE("Float tokens require a complete decimal and preserve output on failure",
+          "[value_serialization]")
+{
+  double number{};
+  REQUIRE(parse_float64("1.25e+1", number));
+  for(auto token : {"+1", " 1", "1,5", "1.25x", "1e-999", "1e999"})
+  {
+    CHECK_FALSE(parse_float64(token, number));
+    CHECK(number == 12.5);
+  }
+}
+
 TEST_CASE(
     "JSON maps and nested arrays round trip through update ports",
     "[value_serialization]")

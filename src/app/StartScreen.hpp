@@ -66,8 +66,10 @@ template <typename OnSuccess, typename OnError>
 class HTTPGet final : public QNetworkAccessManager
 {
 public:
-  explicit HTTPGet(QUrl url, OnSuccess on_success, OnError on_error) noexcept
-      : m_callback{std::move(on_success)}
+  explicit HTTPGet(
+      QUrl url, OnSuccess on_success, OnError on_error, QObject* parent) noexcept
+      : QNetworkAccessManager{parent}
+      , m_callback{std::move(on_success)}
       , m_error{std::move(on_error)}
   {
     connect(this, &QNetworkAccessManager::finished, this, [this](QNetworkReply* reply) {
@@ -2115,7 +2117,7 @@ void StartScreen::requestThumbnail(const OnlineExample& ex, ExampleCard* card)
     if(QImage img; img.loadFromData(data))
       card->setThumbnailImage(img);
   },
-      [] { }};
+      [] { }, this};
 }
 
 void StartScreen::refreshExamplesPage()
@@ -2426,30 +2428,12 @@ void StartScreen::checkForNewVersion()
 #if defined(__EMSCRIPTEN__)
   return;
 #else
-  // The request itself is asynchronous (QNetworkAccessManager); the reply is
-  // handled on the GUI thread and only then touches the widgets.
-  auto& tp = score::ThreadPool::instance();
-  auto t = tp.acquireThread();
-  QMetaObject::invokeMethod(t, [t, self = QPointer{this}] {
-    auto getLastVersion = new HTTPGet{
-        QUrl("https://ossia.io/score-last-version.txt"), [self](const QByteArray& data) {
-      const auto version = QString::fromUtf8(data.simplified());
-      if(QVersionNumber::fromString(version)
-         > QVersionNumber::fromString(SCORE_TAG_NO_V))
-      {
-        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, version] {
-          if(self)
-            self->showUpdateAvailable(version);
-        });
-      }
-    }, [] { }};
-    connect(getLastVersion, &QObject::destroyed, t, [] {
-      QMetaObject::invokeMethod(QCoreApplication::instance(), [] {
-        auto& tp = score::ThreadPool::instance();
-        tp.releaseThread();
-      });
-    });
-  });
+  new HTTPGet{
+      QUrl("https://ossia.io/score-last-version.txt"), [this](const QByteArray& data) {
+    const auto version = QString::fromUtf8(data.simplified());
+    if(QVersionNumber::fromString(version) > QVersionNumber::fromString(SCORE_TAG_NO_V))
+      showUpdateAvailable(version);
+  }, [] { }, this};
 #endif
 }
 

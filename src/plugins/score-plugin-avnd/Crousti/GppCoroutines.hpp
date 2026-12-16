@@ -291,8 +291,11 @@ struct handle_update
       else if constexpr(requires { C::texture; })
       {
         // FIXME format
+        int sampleCount = samples(command);
+        if(sampleCount > 1 && !score::gfx::multisampleTextureSupported(rhi))
+          sampleCount = 1;
         auto tex = rhi.newTexture(
-            QRhiTexture::RGBA8, QSize{command.width, command.height}, samples(command));
+            QRhiTexture::RGBA8, QSize{command.width, command.height}, sampleCount);
         tex->create();
 
         score::gfx::replaceTexture(srb, command.binding, tex);

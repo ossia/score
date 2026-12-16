@@ -1,6 +1,7 @@
 #include "AddressItemModel.hpp"
 
 #include <State/Expression.hpp>
+#include <State/ValueClipboard.hpp>
 #include <State/ValueConversion.hpp>
 #include <State/Widgets/UnitWidget.hpp>
 #include <State/Widgets/Values/ExpandableTextEdit.hpp>
@@ -27,6 +28,7 @@
 
 #include <QHBoxLayout>
 #include <QLineEdit>
+#include <QMimeData>
 #include <QPainter>
 #include <QPointer>
 #include <QSpinBox>
@@ -673,6 +675,102 @@ QVariant AddressItemModel::data(const QModelIndex& index, int role) const
   }
 
   return {};
+}
+
+QMimeData* AddressItemModel::copyMimeData(const QModelIndex& idx) const
+{
+  if(!idx.isValid() || idx.row() >= rowCount({}))
+    return nullptr;
+
+  const auto cell = index(idx.row(), 1, {});
+  const auto edit = data(cell, Qt::EditRole);
+  if(edit.metaType() == QMetaType::fromType<ossia::value>())
+  {
+    if(const auto v = edit.value<ossia::value>(); v.valid())
+    {
+      auto mime = new QMimeData;
+      State::setValueMimeData(*mime, v);
+      return mime;
+    }
+  }
+
+  const auto text = edit.typeId() == QMetaType::QString
+                        ? edit.toString()
+                        : data(cell, Qt::DisplayRole).toString();
+  if(text.isEmpty())
+    return nullptr;
+  auto mime = new QMimeData;
+  mime->setText(text);
+  return mime;
+}
+
+std::optional<ossia::value> AddressItemModel::pastableValue(
+    int row, const ossia::value& current, const QMimeData* mime) const
+{
+  auto v = State::valueFromMimeData(mime);
+  if(!v)
+    return std::nullopt;
+  switch(row)
+  {
+    case Rows::Value:
+      return State::conformValue(
+          std::move(*v), current, m_settings.domain.get(), m_settings.clipMode);
+    case Rows::Values:
+      return v;
+    default:
+      return State::conformValue(
+          std::move(*v), m_settings.value, {}, ossia::bounding_mode::FREE);
+  }
+}
+
+bool AddressItemModel::canPaste(const QModelIndex& idx, const QMimeData* mime) const
+{
+  if(!idx.isValid() || !mime || idx.row() >= rowCount({}))
+    return false;
+
+  const auto cell = index(idx.row(), 1, {});
+  if(!(flags(cell) & Qt::ItemIsEditable))
+    return false;
+
+  const auto edit = data(cell, Qt::EditRole);
+  if(edit.metaType() == QMetaType::fromType<ossia::value>())
+    return bool(pastableValue(idx.row(), edit.value<ossia::value>(), mime));
+
+  const auto text = mime->text();
+  if(text.trimmed().isEmpty())
+    return false;
+  switch(edit.typeId())
+  {
+    case QMetaType::QString:
+      return true;
+    case QMetaType::Int:
+    case QMetaType::Double:
+    case QMetaType::Float:
+      if(idx.row() < Rows::Count)
+        return false;
+      {
+        bool ok{};
+        text.trimmed().toDouble(&ok);
+        return ok;
+      }
+    default:
+      return edit.metaType() == QMetaType::fromType<ossia::net::tags>();
+  }
+}
+
+bool AddressItemModel::paste(const QModelIndex& idx, const QMimeData* mime)
+{
+  if(!canPaste(idx, mime))
+    return false;
+
+  const auto cell = index(idx.row(), 1, {});
+  const auto edit = data(cell, Qt::EditRole);
+  if(edit.metaType() == QMetaType::fromType<ossia::value>())
+  {
+    auto v = pastableValue(idx.row(), edit.value<ossia::value>(), mime);
+    return setData(cell, QVariant::fromValue(std::move(*v)), Qt::EditRole);
+  }
+  return setData(cell, mime->text().trimmed(), Qt::EditRole);
 }
 
 bool AddressItemModel::editableProperties() const

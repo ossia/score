@@ -25,6 +25,8 @@
 
 #include <QTimer>
 
+#include <chrono>
+
 #if SCORE_HAS_LIBAV
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -163,6 +165,7 @@ bool TextureRecorder::start()
   auto* plug = m_ctx.findPlugin<Gfx::DocumentPlugin>();
   if(!m_producer || !plug)
     return false;
+  const auto t0 = std::chrono::steady_clock::now();
   const auto set = outputSettings(m_file, m_settings);
   m_encoder = std::make_shared<Gfx::LibavEncoder>(set);
   if(m_encoder->start() != 0)
@@ -170,6 +173,7 @@ bool TextureRecorder::start()
     m_encoder.reset();
     return false;
   }
+  m_encoder->start_video_clock(t0);
   m_node = plug->context.register_preview_node(
       std::make_unique<TakeEncoderNode>(set, m_encoder));
   follow();

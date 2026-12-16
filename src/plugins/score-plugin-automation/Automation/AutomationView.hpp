@@ -23,6 +23,7 @@ public:
 private:
   QPixmap pixmap() noexcept override;
   void paint_impl(QPainter* painter) const override;
+  void dragEnterEvent(QGraphicsSceneDragDropEvent* event) override;
   void dropEvent(QGraphicsSceneDragDropEvent* event) override;
 
   Curve::View* m_curveView{};

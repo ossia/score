@@ -459,13 +459,23 @@ QImage renderCursorArtwork(CursorArtwork a, const CursorGeometry& g)
   return {};
 }
 
-QPixmap renderDragCursor(CursorArtwork a, const CursorGeometry& g, bool topLeft)
+DragCursorLayout dragCursorLayout(const QString& platformName) noexcept
+{
+  if(platformName == QLatin1String("windows"))
+    return DragCursorLayout::TopLeftPixels;
+  if(platformName == QLatin1String("cocoa"))
+    return DragCursorLayout::TopLeftPoints;
+  return DragCursorLayout::Centred;
+}
+
+QPixmap renderDragCursor(
+    CursorArtwork a, const CursorGeometry& g, DragCursorLayout layout)
 {
   QImage art = renderCursorArtwork(a, g);
   if(art.isNull())
     return {};
 
-  if(topLeft)
+  if(layout != DragCursorLayout::Centred)
   {
     // From the top left of what is drawn: the apex of an arrow with its
     // outline, the whole of the other artworks.
@@ -479,7 +489,9 @@ QPixmap renderDragCursor(CursorArtwork a, const CursorGeometry& g, bool topLeft)
     }
     if(drawn.isEmpty())
       drawn = QRect{QPoint{}, art.size()};
-    return toPixmap(art.copy(drawn), 1.);
+    return toPixmap(
+        art.copy(drawn),
+        layout == DragCursorLayout::TopLeftPoints ? g.devicePixelRatio : 1.);
   }
 
   // The default hotspot of QCursor is width / 2 / devicePixelRatio in device
@@ -681,13 +693,13 @@ const CursorTheme::Set& CursorTheme::set(double screenScale) const
     impl.known[s.cursors[i].pixmap().cacheKey()] = {a, -1, s.id};
   }
 
-  const bool windowsDrag = QGuiApplication::platformName() == QLatin1String("windows");
+  const auto dragLayout = dragCursorLayout(QGuiApplication::platformName());
   for(std::size_t i = 0; i < drag_artworks.size(); i++)
   {
     const auto a = drag_artworks[i].second;
     const auto& info = artworks()[std::size_t(a)];
     const auto g = cursorGeometry(m_platform, info.size, info.hotspot, m_zoom, screenScale);
-    s.drag[i] = renderDragCursor(a, g, windowsDrag);
+    s.drag[i] = renderDragCursor(a, g, dragLayout);
     if(!s.drag[i].isNull())
       impl.known[s.drag[i].cacheKey()] = {a, int8_t(i), s.id};
   }

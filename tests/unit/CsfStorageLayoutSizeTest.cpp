@@ -142,3 +142,30 @@ TEST_CASE("isf::parse_array_type", "[gfx][isf][storage][C09]")
   CHECK(isf::parse_array_type("float[N]").extents == V{-1});
   CHECK(isf::parse_array_type("float[2 - 2]").extents == V{-1});
 }
+
+TEST_CASE("isf::parse_array_type: an extent with more digits than an integer holds", "[gfx][isf][storage]")
+{
+  // Not a size, however long the run of digits: the value stops being added
+  // to once it is out of range. (It used to go on and overflow a 64-bit
+  // integer, which only a sanitizer shows: the answer was -1 already.)
+  using V = std::vector<int64_t>;
+  CHECK(isf::parse_array_type("float[99999999999999999999999999]").extents == V{-1});
+  CHECK(isf::parse_array_type("float[" + std::string(4000, '9') + "]").extents == V{-1});
+  CHECK(isf::parse_array_type("float[2][99999999999999999999999999u]").extents == V{2, -1});
+  CHECK(isf::parse_array_type("float[1 + 99999999999999999999999999]").extents == V{-1});
+  CHECK(isf::parse_array_type("float[2147483648]").extents == V{-1});
+  // The largest extent there is.
+  CHECK(isf::parse_array_type("float[2147483647]").extents == V{2147483647});
+}
+
+TEST_CASE("isf::parse_array_type: an extent nested deeper than any size is written", "[gfx][isf][storage]")
+{
+  // Each sign and each parenthesis is a call: a header with a million of
+  // them ran out of stack. Past 64 levels it is not a size.
+  using V = std::vector<int64_t>;
+  CHECK(isf::parse_array_type("float[" + std::string(1000000, '-') + "1]").extents == V{-1});
+  CHECK(isf::parse_array_type("float[" + std::string(1000000, '(') + "1]").extents == V{-1});
+  // What is written by hand still is one.
+  CHECK(isf::parse_array_type("float[((2 + 2))]").extents == V{4});
+  CHECK(isf::parse_array_type("float[- - 3]").extents == V{3});
+}

@@ -35,7 +35,7 @@ const Reassociate g_reassociate;
 }
 
 bool PointerLock::beginRelative(
-    QWindow*, MotionCallback onMotion, ReleaseCallback onRelease) noexcept
+    QWindow* window, MotionCallback onMotion, ReleaseCallback onRelease) noexcept
 {
   // An application that went away mid-lock leaves g_active set and g_monitor
   // pointing at a monitor its NSApplication already dropped. The watchdog dying
@@ -50,6 +50,9 @@ bool PointerLock::beginRelative(
 
   if(g_active)
     return true;
+
+  if(!window)
+    return false;
 
   if(CGAssociateMouseAndMouseCursorPosition(false) != kCGErrorSuccess)
     return false;

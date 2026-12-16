@@ -1381,6 +1381,7 @@ void GfxContext::updateGraph()
     refuseNestedRender("updateGraph");
     return;
   }
+  m_lastGraphUpdate = std::chrono::steady_clock::now();
 
   updatePreviews();
 
@@ -1461,13 +1462,14 @@ void GfxContext::on_no_vsync_timer(score::HighResolutionTimer* self)
 
 void GfxContext::on_watchdog_timer(score::HighResolutionTimer* self)
 {
-  if(m_renderClocks.empty() && !m_no_vsync_timer && !m_freewheel_timer)
-  {
-    if(refuseNestedRender("watchdog timer"))
-      return;
-    const RenderDepth scope{m_renderDepth};
-    updateGraph();
-  }
+  using namespace std::chrono_literals;
+  const bool noClock = m_renderClocks.empty() && !m_no_vsync_timer && !m_freewheel_timer;
+  if(!noClock && std::chrono::steady_clock::now() - m_lastGraphUpdate < 250ms)
+    return;
+  if(refuseNestedRender("watchdog timer"))
+    return;
+  const RenderDepth scope{m_renderDepth};
+  updateGraph();
 }
 
 bool GfxContext::frameInProgress() const noexcept
