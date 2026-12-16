@@ -679,6 +679,29 @@ void NodeRenderer::rebuildMergedScene()
   m_mergeCacheOutput = this->scene;
 }
 
+auto NodeRenderer::mergedSceneInputs() const
+    -> ossia::small_vector<const ossia::scene_spec*, 4>
+{
+  ossia::small_vector<const ossia::scene_spec*, 4> inputs;
+  if(!this->scene.state || this->scene.state != m_mergeCacheOutput.state)
+    return inputs;
+
+  for(const auto* kv : portScenesInEdgeOrder())
+  {
+    const auto& s = kv->second;
+    if(!s.state)
+      continue;
+    const std::size_t i = inputs.size();
+    if(i >= m_mergeCacheInputs.size()
+       || m_mergeCacheInputs[i] != MergeCacheKey{s.state.get(), s.state->version})
+      return {};
+    inputs.push_back(&s);
+  }
+  if(inputs.size() != m_mergeCacheInputs.size())
+    inputs.clear();
+  return inputs;
+}
+
 void NodeRenderer::process(int32_t port, const ossia::geometry_spec& v)
 {
   process(port, v, nullptr);

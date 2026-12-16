@@ -341,87 +341,6 @@ QMatrix4x4 transformToMatrix(const ossia::scene_transform& t)
   return mat;
 }
 
-bool isDrawablePayload(const ossia::scene_payload& p) noexcept
-{
-  return ossia::get_if<ossia::mesh_component_ptr>(&p)
-         || ossia::get_if<ossia::instance_component_ptr>(&p)
-         || ossia::get_if<ossia::primitive_cloud_component_ptr>(&p)
-         || ossia::get_if<ossia::gaussian_splat_component_ptr>(&p)
-         || ossia::get_if<ossia::point_cloud_component_ptr>(&p)
-         || ossia::get_if<ossia::voxel_field_component_ptr>(&p)
-         || ossia::get_if<ossia::volume_component_ptr>(&p);
-}
-
-// A node with visible == false keeps its transforms, lights and cameras but
-// draws nothing, and neither does its subtree. Returns `n` itself when nothing
-// under it is hidden, so an all-visible scene is not copied.
-ossia::scene_node_ptr withoutHiddenDrawables(
-    const ossia::scene_node_ptr& n, bool hidden)
-{
-  if(!n || !n->has_children())
-    return n;
-  hidden = hidden || !n->visible;
-
-  std::shared_ptr<std::vector<ossia::scene_payload>> rewritten;
-  const auto& children = *n->children;
-  for(std::size_t i = 0; i < children.size(); ++i)
-  {
-    const auto& child = children[i];
-    ossia::scene_payload kept;
-    bool drop = false;
-    bool changed = false;
-    if(auto* sub = ossia::get_if<ossia::scene_node_ptr>(&child))
-    {
-      auto r = withoutHiddenDrawables(*sub, hidden);
-      changed = (r != *sub);
-      kept = std::move(r);
-    }
-    else if(hidden && isDrawablePayload(child))
-    {
-      drop = true;
-    }
-
-    if((drop || changed) && !rewritten)
-    {
-      rewritten = std::make_shared<std::vector<ossia::scene_payload>>();
-      rewritten->reserve(children.size());
-      rewritten->insert(rewritten->end(), children.begin(), children.begin() + i);
-    }
-    if(!rewritten || drop)
-      continue;
-    rewritten->push_back(changed ? std::move(kept) : child);
-  }
-  if(!rewritten)
-    return n;
-  auto copy = std::make_shared<ossia::scene_node>(*n);
-  copy->children = std::move(rewritten);
-  return copy;
-}
-
-ossia::scene_spec withoutHiddenDrawables(const ossia::scene_spec& in)
-{
-  if(!in.state || !in.state->roots)
-    return in;
-  std::shared_ptr<std::vector<ossia::scene_node_ptr>> roots;
-  const auto& src = *in.state->roots;
-  for(std::size_t i = 0; i < src.size(); ++i)
-  {
-    auto r = withoutHiddenDrawables(src[i], false);
-    if(r != src[i] && !roots)
-      roots = std::make_shared<std::vector<ossia::scene_node_ptr>>(
-          src.begin(), src.begin() + i);
-    if(roots)
-      roots->push_back(std::move(r));
-  }
-  if(!roots)
-    return in;
-  auto state = std::make_shared<ossia::scene_state>(*in.state);
-  state->roots = std::move(roots);
-  ossia::scene_spec out = in;
-  out.state = std::move(state);
-  return out;
-}
-
 // writeMat4 comes from Gfx/Graph/CameraMath.hpp (included above) — same
 // signature, column-major memcpy. Keeping a local copy would create an
 // ambiguous overload at every call site.
@@ -522,14 +441,21 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // the camera-prev semantics only hold on the first call. -1 = not yet run.
   int64_t m_lastCameraUploadFrame{-1};
 
-  // The scene's cameras and active-camera index, flattened when the scene
-  // changes rather than every frame: they are a function of the scene_state,
-  // under the same pointer + version content test as the mesh rebuild. A full
-  // flattenScene() is O(nodes), which a large static scene paid every frame
-  // just to find its cameras.
-  FlatScene m_cameraFs;
-  std::shared_ptr<const ossia::scene_state> m_cameraFsState;
-  int64_t m_cameraFsVersion{-1};
+  // The flattened scene, brought up to date when the merged scene changes
+  // rather than every frame, under the same pointer + version content test as
+  // the mesh rebuild. Each input is walked on its own and only when it
+  // changed: a walk is O(nodes), which a large static asset paid in full
+  // every time the camera next to it moved.
+  IncrementalFlatScene m_flatScene;
+  std::shared_ptr<const ossia::scene_state> m_flatSceneState;
+  int64_t m_flatSceneVersion{-1};
+  // What m_flatScene changed since the last rebuild consumed it.
+  IncrementalFlatScene::Change m_flatSceneChange{IncrementalFlatScene::Change::Full};
+  // The last full rebuild still stands for the draws, instances, clouds,
+  // scene_data, materials and skins: a change of lightweight inputs only
+  // (camera, light, environment) then goes through updateLightweight().
+  bool m_meshSideValid{false};
+  std::vector<uint32_t> m_freshLightIndices;
 
   // Per-preprocessor world-transforms SSBO, one WorldTransformMat4 per
   // producer-authored scene_transform in walk order. Not a shared arena:
@@ -1068,8 +994,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // sees stable identity across frames when the scene is unchanged.
   ossia::geometry_spec m_outputSpec;
 
-  // Cache: identity of last input scene (raw scene_state* pointer + version).
-  const ossia::scene_state* m_cachedSceneState{};
+  // Cache: identity of the last scene rebuilt from (state + version). Held, so
+  // that a new state cannot take the address of the one this compares against.
+  std::shared_ptr<const ossia::scene_state> m_cachedSceneState;
   int64_t m_cachedVersion{-1};
 
   RenderedScenePreprocessorNode(const ScenePreprocessorNode& n)
@@ -1100,6 +1027,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     m_onceCopiesIssued = false;
     m_lastGpuCopiesFrame = -1;
     m_cachedMeshFingerprint.clear();
+    // The walks hold what the departing producer published, and the rebuild
+    // has to republish what is stripped below.
+    resetFlatScene();
 
     // The published geometry also carries textures the departing producer
     // owns: dynamic material textures (an upstream node's render target,
@@ -1111,6 +1041,15 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // the registry owns; consumers fall back to their empty texture until the
     // rebuild.
     stripBorrowedTexturesAndRepublish(renderer);
+  }
+
+  void resetFlatScene()
+  {
+    m_flatScene.clear();
+    m_flatSceneState.reset();
+    m_flatSceneVersion = -1;
+    m_flatSceneChange = IncrementalFlatScene::Change::Full;
+    m_meshSideValid = false;
   }
 
   void stripBorrowedTexturesAndRepublish(RenderList& renderer)
@@ -1241,9 +1180,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     m_cachedMaterialWraps.clear();
     m_cachedCameras.clear();
     m_lastCameraUploadFrame = -1;
-    m_cameraFs = FlatScene{};
-    m_cameraFsState.reset();
-    m_cameraFsVersion = -1;
+    resetFlatScene();
     m_cachedInstDrawIds.clear();
     m_cachedLightIndices.clear();
     m_lastEnvUpload = {};
@@ -5142,6 +5079,215 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // name without a dedicated cable.
   }
 
+  // Pack the MERGED scene_environment into the env UBO, when it changed.
+  void uploadEnvironment(QRhiResourceUpdateBatch& res)
+  {
+    if(!m_envBuffer || !this->scene.state)
+      return;
+    const auto& env = this->scene.state->environment;
+    EnvParamsUBO gpu{};
+    gpu.ambient[0] = env.ambient_color[0];
+    gpu.ambient[1] = env.ambient_color[1];
+    gpu.ambient[2] = env.ambient_color[2];
+    gpu.ambient[3] = env.ambient_intensity;
+    gpu.fog_color_density[0] = env.fog.color[0];
+    gpu.fog_color_density[1] = env.fog.color[1];
+    gpu.fog_color_density[2] = env.fog.color[2];
+    gpu.fog_color_density[3] = env.fog.density;
+    gpu.fog_range[0] = env.fog.start;
+    gpu.fog_range[1] = env.fog.end;
+    gpu.fog_range[2] = float(env.fog.mode);
+    gpu.fog_range[3] = env.fog.enabled ? 1.f : 0.f;
+    gpu.exposure_gamma[0] = env.exposure;
+    gpu.exposure_gamma[1] = env.gamma;
+    gpu.exposure_gamma[2] = 0.f;
+    gpu.exposure_gamma[3] = 0.f;
+    if(!m_envSlotSeeded
+       || std::memcmp(&gpu, &m_lastEnvUpload, sizeof(EnvParamsUBO)) != 0)
+    {
+      res.updateDynamicBuffer(m_envBuffer, 0, sizeof(gpu), &gpu);
+      m_lastEnvUpload = gpu;
+      m_envSlotSeeded = true;
+    }
+  }
+
+  // Queue the world matrix of every producer transform of the walk, and of
+  // the loader lights, whose transform slot this preprocessor holds.
+  void stashWorldTransforms(const FlatScene& fs)
+  {
+    m_pendingWorldXformWrites.clear();
+    m_pendingWorldXformWrites.reserve(
+        fs.worldTransforms.size() + fs.loaderLights.size());
+    for(const auto& wt : fs.worldTransforms)
+    {
+      WorldTransformMat4 m;
+      writeMat4(m.m, wt.world);
+      m_pendingWorldXformWrites.emplace_back(wt.transform_slot, m);
+    }
+    for(const auto& ll : fs.loaderLights)
+    {
+      const auto it = m_loaderLightSlots.find(ll.light.get());
+      if(it == m_loaderLightSlots.end() || !it->second.light.valid()
+         || !it->second.transform.valid())
+        continue;
+      WorldTransformMat4 m;
+      writeMat4(m.m, ll.worldTransform);
+      m_pendingWorldXformWrites.emplace_back(it->second.transform.slot_index, m);
+    }
+  }
+
+  // scene_counts SSBO: the authoritative N per SSBO, so shaders do not use
+  // .length(), which reports capacity and includes zeroed tail slots after
+  // a shrink. Uploaded only when a count changed. light_count is the
+  // arena-addressable subset and drives the shaders' index-buffer loop.
+  void uploadSceneCounts(QRhiResourceUpdateBatch& res, const FlatScene& fs)
+  {
+    SceneCountsUBO sc{
+        (uint32_t)m_cachedLightIndices.size(),
+        (uint32_t)fs.materials.size(),
+        (uint32_t)m_mdi.drawCount,
+        0u};
+    if(std::memcmp(&sc, &m_cachedSceneCounts, sizeof(sc)) != 0)
+    {
+      // Allocation is Static + StorageBuffer on every backend, so the
+      // upload always goes through uploadStaticBuffer — at 16 bytes
+      // the difference vs updateDynamicBuffer is negligible anyway.
+      res.uploadStaticBuffer(m_sceneCountsBuffer, 0, sizeof(sc), &sc);
+      m_cachedSceneCounts = sc;
+    }
+  }
+
+  void uploadShadowCascades(QRhiResourceUpdateBatch& res)
+  {
+    // shadow_cascades UBO, straight struct copy from
+    // scene_state.shadow_cascades: light_view_proj[8] column-major,
+    // split_view_depths[9] compacted into cascade_split_distances[8],
+    // cascade_count. Diff-uploaded, so frames without topology or camera
+    // changes cost nothing. Published even with cascade_count == 0 so shaders
+    // declaring it as INPUT have a valid binding.
+    ShadowCascadesUBO sh{};
+    if(this->scene.state)
+    {
+      const auto& src = this->scene.state->shadow_cascades;
+      sh.cascade_count
+          = std::min<uint32_t>(src.cascade_count,
+                               ossia::shadow_cascades_info::max_cascades);
+      std::memcpy(
+          sh.light_view_proj, src.light_view_proj,
+          sizeof(sh.light_view_proj));
+      // Shaders sample cascade_split_distances[k] as the far-plane view-space
+      // Z of cascade k. The CPU side stores count+1 boundaries in
+      // split_view_depths[], where entry k is the NEAR plane of cascade k, so
+      // slot k must take boundary k+1.
+      const uint32_t kLayoutSlots = ossia::shadow_cascades_info::max_cascades; // 8
+      for(uint32_t k = 0; k < kLayoutSlots; ++k)
+      {
+        sh.cascade_split_distances[k]
+            = (k < sh.cascade_count)
+                  ? src.split_view_depths[k + 1]
+                  : 0.f;
+      }
+      // The light the cascades belong to, as recorded by Shadow Cascade
+      // Setup. When its input had no directional light with a RawLight
+      // slot, they go to the first directional light with Cast shadow on;
+      // a loader light (glTF, FBX) has the slot this preprocessor gave it.
+      if(m_registry
+         && m_registry->isLiveIn(src.light_slot, GpuResourceRegistry::Arena::RawLight))
+      {
+        sh.light_slot = src.light_slot.internal_index;
+      }
+      else if(m_registry && sh.cascade_count > 0 && this->scene.state->roots)
+      {
+        auto find = [&](auto& self, const ossia::scene_node& n) -> bool {
+          if(!n.children)
+            return false;
+          for(const auto& p : *n.children)
+          {
+            if(auto* lc = ossia::get_if<ossia::light_component_ptr>(&p))
+            {
+              if(*lc && (*lc)->type == ossia::light_type::directional
+                 && (*lc)->shadow.enabled)
+              {
+                if(m_registry->isLiveIn(
+                       (*lc)->raw_slot, GpuResourceRegistry::Arena::RawLight))
+                {
+                  sh.light_slot = (*lc)->raw_slot.internal_index;
+                  return true;
+                }
+                auto it = m_loaderLightSlots.find(lc->get());
+                if(it != m_loaderLightSlots.end() && it->second.light.valid())
+                {
+                  sh.light_slot = it->second.light.slot_index;
+                  return true;
+                }
+              }
+            }
+            else if(auto* sub = ossia::get_if<ossia::scene_node_ptr>(&p))
+            {
+              if(*sub && self(self, **sub))
+                return true;
+            }
+          }
+          return false;
+        };
+        for(const auto& r : *this->scene.state->roots)
+          if(r && find(find, *r))
+            break;
+      }
+    }
+    if(!m_shadowCascadesSeeded
+       || std::memcmp(&sh, &m_cachedShadowCascades,
+                      sizeof(ShadowCascadesUBO)) != 0)
+    {
+      res.updateDynamicBuffer(
+          m_shadowCascadesBuffer, 0, sizeof(sh), &sh);
+      m_cachedShadowCascades = sh;
+      m_shadowCascadesSeeded = true;
+    }
+  }
+
+  // What update() does when only lightweight inputs of the scene changed
+  // (see IncrementalFlatScene::Change::Lightweight): a camera, a light with
+  // its own slot, a transform or a scene-wide setting. The cameras are packed
+  // by update() every frame. False when the change reaches something only the
+  // full rebuild republishes; nothing was uploaded then.
+  bool updateLightweight(QRhiResourceUpdateBatch& res)
+  {
+    FlatScene& fs = m_flatScene.flat();
+    // The published geometry names the environment, shadow and dynamic
+    // material textures by pointer.
+    if(computeSceneTextureFingerprint() != m_cachedSceneTextureFingerprint
+       || computeDynamicSlotFingerprint() != m_cachedDynamicSlotFingerprint)
+      return false;
+
+    // Loader lights keep the slots the last rebuild gave them; their position
+    // among the lights follows the other inputs.
+    for(const auto& ll : fs.loaderLights)
+    {
+      const auto it = m_loaderLightSlots.find(ll.light.get());
+      if(it == m_loaderLightSlots.end())
+        return false;
+      if(it->second.light.valid() && it->second.transform.valid())
+        fs.lightArenaSlots[ll.index] = it->second.light.slot_index;
+    }
+    m_freshLightIndices.clear();
+    m_freshLightIndices.reserve(fs.lightArenaSlots.size());
+    for(uint32_t s : fs.lightArenaSlots)
+      if(s != 0xFFFFFFFFu)
+        m_freshLightIndices.push_back(s);
+    // Growing scene_light_indices reallocates a buffer the geometry names.
+    if(!m_lightIndicesBuffer
+       || (int64_t)m_freshLightIndices.size() * 4 > m_lightIndicesCap)
+      return false;
+
+    diffUpload(res, m_lightIndicesBuffer, m_cachedLightIndices, m_freshLightIndices);
+    uploadEnvironment(res);
+    stashWorldTransforms(fs);
+    uploadSceneCounts(res, fs);
+    uploadShadowCascades(res);
+    return true;
+  }
+
   void update(RenderList& renderer, QRhiResourceUpdateBatch& res, Edge*) override
   {
     // Re-flatten on content change, not on "a push happened this frame":
@@ -5154,44 +5300,46 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       m_defaultMaterialUploaded = true;
     }
 
-    bool needsRebuild = !m_outputSpec.meshes;
+    bool needsRebuild = !m_outputSpec.meshes || !m_meshSideValid;
     if(m_registry && m_registry->texturePool().generation != m_seenPoolGeneration)
       needsRebuild = true;
-    if(this->scene.state.get() != m_cachedSceneState)
+    if(this->scene.state != m_cachedSceneState)
       needsRebuild = true;
     if(this->scene.state && this->scene.state->version != m_cachedVersion)
       needsRebuild = true;
 
-    // Always refresh the camera UBOs every frame, regardless of whether
-    // mesh-rebuild fires: motion-vector reprojection needs a per-frame
-    // camera_prev refresh, which the rebuild gate cannot guarantee.
-    // packAndUploadCameras synthesises a default camera when fs.cameras
-    // is empty, so this runs unconditionally — keeps m_camerasBuffer
-    // allocated and bound even when no scene producer is wired yet.
-    //
-    // Gate the whole camera flatten+upload on a per-frame token: update()
-    // is dispatched once per outgoing edge, and the flattenScene() feeding
-    // it is NOT free, so it must run at most once per frame regardless of
-    // edge count.
-    if(m_lastCameraUploadFrame != renderer.frame)
+    // Bring the flattened scene up to date when the merged scene changed:
+    // the inputs that changed are walked again, the others kept.
     {
       const auto& state = this->scene.state;
-      if(!m_cameraFsState || state != m_cameraFsState
-         || (state && state->version != m_cameraFsVersion))
+      if(state != m_flatSceneState
+         || (state && state->version != m_flatSceneVersion))
       {
-        FlatScene full;
-        flattenScene(this->scene, full, /*aspectRatio=*/1.f, m_registry);
-        m_cameraFs = FlatScene{};
-        m_cameraFs.cameras = std::move(full.cameras);
-        m_cameraFs.activeCameraIndex = full.activeCameraIndex;
-        m_cameraFsState = state;
-        m_cameraFsVersion = state ? state->version : -1;
+        const auto inputs = this->mergedSceneInputs();
+        m_flatSceneChange = std::max(
+            m_flatSceneChange,
+            m_flatScene.update(
+                std::span<const ossia::scene_spec* const>{inputs.data(), inputs.size()},
+                this->scene, m_registry));
+        m_flatSceneState = state;
+        m_flatSceneVersion = state ? state->version : -1;
       }
-      // Still uploaded every frame: the render size and camera_prev move on.
-      packAndUploadCameras(renderer, res, m_cameraFs);
     }
+    // Always refresh the camera UBOs every frame, regardless of whether
+    // mesh-rebuild fires: motion-vector reprojection needs a per-frame
+    // camera_prev refresh, which the rebuild gate cannot guarantee, and the
+    // render size moves on. packAndUploadCameras synthesises a default camera
+    // when fs.cameras is empty, so this runs unconditionally — keeps
+    // m_camerasBuffer allocated and bound even when no scene producer is
+    // wired yet. Once per frame: update() is dispatched once per outgoing
+    // edge.
+    if(m_lastCameraUploadFrame != renderer.frame)
+      packAndUploadCameras(renderer, res, m_flatScene.flat());
+
     // A camera came or went: the published camera extents are stale.
-    if(m_outputSpec.meshes && m_publishedCameraCount != m_cachedCameras.size())
+    const bool cameraCountChanged
+        = m_outputSpec.meshes && m_publishedCameraCount != m_cachedCameras.size();
+    if(cameraCountChanged)
       needsRebuild = true;
 
     if(!needsRebuild)
@@ -5200,14 +5348,20 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       return;
     }
 
+    // Only lightweight inputs changed since a rebuild that still stands: the
+    // draws, materials and published geometry are left alone.
+    const bool lightweight
+        = m_meshSideValid && m_outputSpec.meshes && !cameraCountChanged
+          && m_flatSceneChange != IncrementalFlatScene::Change::Full && m_registry
+          && m_registry->texturePool().generation == m_seenPoolGeneration
+          && updateLightweight(res);
+    m_flatSceneChange = IncrementalFlatScene::Change::None;
 
-    // Walk the scene. flattenScene is O(nodes) — cheap compared to any
-    // GPU upload — so we always do it. The expensive work (vertex/index
-    // concat + upload) is then gated by the mesh fingerprint below.
+    // The walks are done; the expensive work (vertex/index concat + upload)
+    // is gated by the mesh fingerprint below.
+    if(!lightweight)
     {
-      FlatScene fs;
-      flattenScene(
-          withoutHiddenDrawables(this->scene), fs, /*aspectRatio=*/1.f, m_registry);
+      FlatScene& fs = m_flatScene.flat();
 
       std::vector<uint32_t> materialTagHashes;
       if(this->scene.state && this->scene.state->materials)
@@ -5330,7 +5484,6 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
 
           const auto raw = rawLightData(*ll.light, slots.transform.slot_index);
           m_registry->updateSlot(res, slots.light, &raw, sizeof(raw));
-          fs.worldTransforms.push_back({ll.worldTransform, slots.transform.slot_index});
           fs.lightArenaSlots[ll.index] = slots.light.slot_index;
         }
         for(auto it = m_loaderLightSlots.begin(); it != m_loaderLightSlots.end();)
@@ -5745,34 +5898,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         }
         m_envSlotSeeded = false;
       }
-      if(m_envBuffer && this->scene.state)
-      {
-        const auto& env = this->scene.state->environment;
-        EnvParamsUBO gpu{};
-        gpu.ambient[0] = env.ambient_color[0];
-        gpu.ambient[1] = env.ambient_color[1];
-        gpu.ambient[2] = env.ambient_color[2];
-        gpu.ambient[3] = env.ambient_intensity;
-        gpu.fog_color_density[0] = env.fog.color[0];
-        gpu.fog_color_density[1] = env.fog.color[1];
-        gpu.fog_color_density[2] = env.fog.color[2];
-        gpu.fog_color_density[3] = env.fog.density;
-        gpu.fog_range[0] = env.fog.start;
-        gpu.fog_range[1] = env.fog.end;
-        gpu.fog_range[2] = float(env.fog.mode);
-        gpu.fog_range[3] = env.fog.enabled ? 1.f : 0.f;
-        gpu.exposure_gamma[0] = env.exposure;
-        gpu.exposure_gamma[1] = env.gamma;
-        gpu.exposure_gamma[2] = 0.f;
-        gpu.exposure_gamma[3] = 0.f;
-        if(!m_envSlotSeeded
-           || std::memcmp(&gpu, &m_lastEnvUpload, sizeof(EnvParamsUBO)) != 0)
-        {
-          res.updateDynamicBuffer(m_envBuffer, 0, sizeof(gpu), &gpu);
-          m_lastEnvUpload = gpu;
-          m_envSlotSeeded = true;
-        }
-      }
+      uploadEnvironment(res);
 
       // Upload this preprocessor's private world-transforms buffer.
       // Per-preprocessor (not a shared registry arena) because two
@@ -5843,14 +5969,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         // submitted writes) reads frame N-1 contents of current. Here
         // we just stash (slot, matrix) pairs; runInitialPasses drains
         // the list into the post-snapshot resource batch.
-        m_pendingWorldXformWrites.clear();
-        m_pendingWorldXformWrites.reserve(fs.worldTransforms.size());
-        for(const auto& wt : fs.worldTransforms)
-        {
-          WorldTransformMat4 m;
-          writeMat4(m.m, wt.world);
-          m_pendingWorldXformWrites.emplace_back(wt.transform_slot, m);
-        }
+        stashWorldTransforms(fs);
       }
 
       // Pack per-draw data: one struct copy plus one aabb copy per draw.
@@ -6228,113 +6347,12 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // pre-sized capacity keeps those pointers stable across parameter
       // changes on the fast path (no re-rebuild needed).
 
-      // scene_counts SSBO: the authoritative N per SSBO, so shaders do not use
-      // .length(), which reports capacity and includes zeroed tail slots after
-      // a shrink. Uploaded only when a count changed. light_count is the
-      // arena-addressable subset and drives the shaders' index-buffer loop.
-      SceneCountsUBO sc{
-          (uint32_t)m_cachedLightIndices.size(),
-          (uint32_t)fs.materials.size(),
-          (uint32_t)m_mdi.drawCount,
-          0u};
-      if(std::memcmp(&sc, &m_cachedSceneCounts, sizeof(sc)) != 0)
-      {
-        // Allocation is Static + StorageBuffer on every backend, so the
-        // upload always goes through uploadStaticBuffer — at 16 bytes
-        // the difference vs updateDynamicBuffer is negligible anyway.
-        res.uploadStaticBuffer(m_sceneCountsBuffer, 0, sizeof(sc), &sc);
-        m_cachedSceneCounts = sc;
-      }
-
-      // shadow_cascades UBO, straight struct copy from
-      // scene_state.shadow_cascades: light_view_proj[8] column-major,
-      // split_view_depths[9] compacted into cascade_split_distances[8],
-      // cascade_count. Diff-uploaded, so frames without topology or camera
-      // changes cost nothing. Published even with cascade_count == 0 so shaders
-      // declaring it as INPUT have a valid binding.
-      ShadowCascadesUBO sh{};
-      if(this->scene.state)
-      {
-        const auto& src = this->scene.state->shadow_cascades;
-        sh.cascade_count
-            = std::min<uint32_t>(src.cascade_count,
-                                 ossia::shadow_cascades_info::max_cascades);
-        std::memcpy(
-            sh.light_view_proj, src.light_view_proj,
-            sizeof(sh.light_view_proj));
-        // Shaders sample cascade_split_distances[k] as the far-plane view-space
-        // Z of cascade k. The CPU side stores count+1 boundaries in
-        // split_view_depths[], where entry k is the NEAR plane of cascade k, so
-        // slot k must take boundary k+1.
-        const uint32_t kLayoutSlots = ossia::shadow_cascades_info::max_cascades; // 8
-        for(uint32_t k = 0; k < kLayoutSlots; ++k)
-        {
-          sh.cascade_split_distances[k]
-              = (k < sh.cascade_count)
-                    ? src.split_view_depths[k + 1]
-                    : 0.f;
-        }
-        // The light the cascades belong to, as recorded by Shadow Cascade
-        // Setup. When its input had no directional light with a RawLight
-        // slot, they go to the first directional light with Cast shadow on;
-        // a loader light (glTF, FBX) has the slot this preprocessor gave it.
-        if(m_registry
-           && m_registry->isLiveIn(src.light_slot, GpuResourceRegistry::Arena::RawLight))
-        {
-          sh.light_slot = src.light_slot.internal_index;
-        }
-        else if(m_registry && sh.cascade_count > 0 && this->scene.state->roots)
-        {
-          auto find = [&](auto& self, const ossia::scene_node& n) -> bool {
-            if(!n.children)
-              return false;
-            for(const auto& p : *n.children)
-            {
-              if(auto* lc = ossia::get_if<ossia::light_component_ptr>(&p))
-              {
-                if(*lc && (*lc)->type == ossia::light_type::directional
-                   && (*lc)->shadow.enabled)
-                {
-                  if(m_registry->isLiveIn(
-                         (*lc)->raw_slot, GpuResourceRegistry::Arena::RawLight))
-                  {
-                    sh.light_slot = (*lc)->raw_slot.internal_index;
-                    return true;
-                  }
-                  auto it = m_loaderLightSlots.find(lc->get());
-                  if(it != m_loaderLightSlots.end() && it->second.light.valid())
-                  {
-                    sh.light_slot = it->second.light.slot_index;
-                    return true;
-                  }
-                }
-              }
-              else if(auto* sub = ossia::get_if<ossia::scene_node_ptr>(&p))
-              {
-                if(*sub && self(self, **sub))
-                  return true;
-              }
-            }
-            return false;
-          };
-          for(const auto& r : *this->scene.state->roots)
-            if(r && find(find, *r))
-              break;
-        }
-      }
-      if(!m_shadowCascadesSeeded
-         || std::memcmp(&sh, &m_cachedShadowCascades,
-                        sizeof(ShadowCascadesUBO)) != 0)
-      {
-        res.updateDynamicBuffer(
-            m_shadowCascadesBuffer, 0, sizeof(sh), &sh);
-        m_cachedShadowCascades = sh;
-        m_shadowCascadesSeeded = true;
-      }
-
+      uploadSceneCounts(res, fs);
+      uploadShadowCascades(res);
+      m_meshSideValid = true;
     }
 
-    m_cachedSceneState = this->scene.state.get();
+    m_cachedSceneState = this->scene.state;
     m_cachedVersion = this->scene.state ? this->scene.state->version : -1;
     this->sceneChanged = false;
 

@@ -191,6 +191,12 @@ public:
         fn(kv->second);
   }
 
+  /// The scenes `scene` is the merge of, in merge order. Empty when `scene`
+  /// is not that merge any more: an input was removed, or changed in place,
+  /// since the last scene was published to this renderer, or `scene` was
+  /// replaced (a transform3d input).
+  ossia::small_vector<const ossia::scene_spec*, 4> mergedSceneInputs() const;
+
 private:
   /// Recompute `this->scene` from the current per-port inputs, reusing the
   /// memoized merge when the set of input scene_state pointers is unchanged.
