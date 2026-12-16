@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -496,6 +497,12 @@ struct FlattenVisitor
 
   const GpuResourceRegistry* registry{};
 
+  // Set when one input of a merged scene is walked on its own: records what
+  // composing it with the other inputs needs.
+  FlatSceneFragment* fragment{};
+
+  uint64_t walkedNodes{};
+
   bool stamped(
       const ossia::gpu_slot_ref& ref, GpuResourceRegistry::Arena arena) const noexcept
   {
@@ -541,7 +548,14 @@ struct FlattenVisitor
     {
       if(*mesh
          && seenMeshes.insert(makeInstanceKey(mesh->get(), parentWorld)).second)
+      {
         visitMesh(**mesh);
+        if(fragment)
+        {
+          fragment->drawMeshes.resize(out.draws.size(), mesh->get());
+          fragment->payloads.insert(mesh->get());
+        }
+      }
     }
     else if(auto* light = ossia::get_if<ossia::light_component_ptr>(&payload))
     {
@@ -554,12 +568,16 @@ struct FlattenVisitor
         if(stamped((*light)->raw_slot, GpuResourceRegistry::Arena::RawLight))
         {
           out.lightArenaSlots.push_back((*light)->raw_slot.internal_index);
+          if(fragment && registry)
+            fragment->liveSlots.push_back((*light)->raw_slot);
         }
         else
         {
           out.loaderLights.push_back({*light, parentWorld, out.lightArenaSlots.size()});
           out.lightArenaSlots.push_back(0xFFFFFFFFu);
         }
+        if(fragment)
+          fragment->lights.push_back(light->get());
       }
     }
     else if(auto* camera = ossia::get_if<ossia::camera_component_ptr>(&payload))
@@ -590,6 +608,8 @@ struct FlattenVisitor
         // subsequent sibling / child draws can reference it for
         // motion-vector / TAA lookups via world_transforms_prev[slot].
         currentTransformSlot = xform->raw_slot.internal_index;
+        if(fragment && registry)
+          fragment->liveSlots.push_back(xform->raw_slot);
       }
     }
     else if(auto* sd = ossia::get_if<ossia::scene_data_ptr>(&payload))
@@ -597,14 +617,22 @@ struct FlattenVisitor
       // Generic escape hatch: stash it; the ScenePreprocessor forwards every entry
       // as an auxiliary_buffer on the output geometry.
       if(*sd && seenSceneData.insert(sd->get()).second)
+      {
         out.scene_data.push_back(*sd);
+        if(fragment)
+          fragment->payloads.insert(sd->get());
+      }
     }
     else if(auto* inst = ossia::get_if<ossia::instance_component_ptr>(&payload))
     {
       // GPU-instanced mesh: collect — the ScenePreprocessor emits one DrawCall with
       // instances=instance_count and forwards the instance SSBOs.
       if(*inst && seenInstances.insert(inst->get()).second)
+      {
         out.instances.push_back({*inst, parentWorld});
+        if(fragment)
+          fragment->payloads.insert(inst->get());
+      }
     }
     else if(auto* pc
             = ossia::get_if<ossia::primitive_cloud_component_ptr>(&payload))
@@ -633,6 +661,10 @@ struct FlattenVisitor
           d.worldTransform = parentWorld;
           d.transform_slot = currentTransformSlot;
           out.primitive_clouds.push_back(std::move(d));
+          if(fragment)
+            fragment->payloads.insert(
+                raw ? static_cast<const void*>(raw)
+                    : static_cast<const void*>(pc->get()));
         }
       }
     }
@@ -648,6 +680,7 @@ struct FlattenVisitor
     // re-activate without re-uploading geometry.
     if(!node.active)
       return;
+    ++walkedNodes;
 
     // scene_node has no transform of its own: transforms are scene_payload
     // children (scene_transform). Children are processed in order, and a
@@ -827,8 +860,26 @@ static SkeletonGPU packSkeleton(const ossia::skeleton_component& sk)
 // of the draw's world-space bounds (its origin when it has none): intersecting
 // or nested blended surfaces, or the faces of one blended mesh, can still come
 // out in the wrong order.
-static void sortBlendedDraws(std::vector<DrawCall>& draws, QVector3D eye)
+static float blendedDistance(const DrawCall& dc, QVector3D eye)
 {
+  const auto& b = dc.local_bounds;
+  const QVector3D centre
+      = b.empty() ? QVector3D{}
+                  : QVector3D{
+                        0.5f * (b.min[0] + b.max[0]), 0.5f * (b.min[1] + b.max[1]),
+                        0.5f * (b.min[2] + b.max[2])};
+  return (dc.worldTransform.map(centre) - eye).lengthSquared();
+}
+
+// `ranks`, when given, receives the position each sorted blended draw had
+// among the blended draws in walk order: what blendedOrderHolds needs to tell
+// whether another eye would sort them differently.
+static void sortBlendedDraws(
+    std::vector<DrawCall>& draws, QVector3D eye,
+    std::vector<uint32_t>* ranks = nullptr)
+{
+  if(ranks)
+    ranks->clear();
   const auto blended = [](const DrawCall& dc) {
     return dc.material && dc.material->alpha == ossia::alpha_mode::blend;
   };
@@ -837,19 +888,11 @@ static void sortBlendedDraws(std::vector<DrawCall>& draws, QVector3D eye)
   if(std::distance(first, draws.end()) < 2)
     return;
 
-  const auto distance = [&](const DrawCall& dc) {
-    const auto& b = dc.local_bounds;
-    const QVector3D centre
-        = b.empty() ? QVector3D{}
-                    : QVector3D{
-                          0.5f * (b.min[0] + b.max[0]), 0.5f * (b.min[1] + b.max[1]),
-                          0.5f * (b.min[2] + b.max[2])};
-    return (dc.worldTransform.map(centre) - eye).lengthSquared();
-  };
+  const std::size_t firstIndex = std::size_t(first - draws.begin());
   std::vector<std::pair<float, std::size_t>> order;
   order.reserve(std::size_t(std::distance(first, draws.end())));
   for(auto it = first; it != draws.end(); ++it)
-    order.emplace_back(distance(*it), std::size_t(it - draws.begin()));
+    order.emplace_back(blendedDistance(*it, eye), std::size_t(it - draws.begin()));
   std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) {
     return a.first > b.first;
   });
@@ -858,41 +901,146 @@ static void sortBlendedDraws(std::vector<DrawCall>& draws, QVector3D eye)
   for(const auto& [d, i] : order)
     sorted.push_back(std::move(draws[i]));
   std::move(sorted.begin(), sorted.end(), first);
+  if(ranks)
+  {
+    ranks->reserve(order.size());
+    for(const auto& [d, i] : order)
+      ranks->push_back(uint32_t(i - firstIndex));
+  }
 }
 
-void flattenScene(
-    const ossia::scene_spec& scene, FlatScene& out, float aspectRatio,
-    const GpuResourceRegistry* registry)
+// Whether sortBlendedDraws from `eye` would leave the blended draws at the
+// tail of `draws` in the order they are in. `ranks` is what the sort that put
+// them there returned: equal distances keep the walk order.
+static bool blendedOrderHolds(
+    const std::vector<DrawCall>& draws, const std::vector<uint32_t>& ranks,
+    QVector3D eye)
 {
-  struct FlatProbeSummary
+  const std::size_t n = ranks.size();
+  if(n < 2)
+    return true;
+  if(n > draws.size())
+    return false;
+  const auto first = draws.end() - std::ptrdiff_t(n);
+  float previous = blendedDistance(first[0], eye);
+  for(std::size_t i = 1; i < n; ++i)
   {
-    FlatScene& o;
-    ~FlatProbeSummary()
+    const float d = blendedDistance(first[std::ptrdiff_t(i)], eye);
+    if(!(previous > d || (previous == d && ranks[i - 1] < ranks[i])))
+      return false;
+    previous = d;
+  }
+  return true;
+}
+
+static bool isDrawablePayload(const ossia::scene_payload& p) noexcept
+{
+  return ossia::get_if<ossia::mesh_component_ptr>(&p)
+         || ossia::get_if<ossia::instance_component_ptr>(&p)
+         || ossia::get_if<ossia::primitive_cloud_component_ptr>(&p)
+         || ossia::get_if<ossia::gaussian_splat_component_ptr>(&p)
+         || ossia::get_if<ossia::point_cloud_component_ptr>(&p)
+         || ossia::get_if<ossia::voxel_field_component_ptr>(&p)
+         || ossia::get_if<ossia::volume_component_ptr>(&p);
+}
+
+// Returns `n` itself when nothing under it is hidden.
+static ossia::scene_node_ptr
+withoutHiddenDrawables(const ossia::scene_node_ptr& n, bool hidden)
+{
+  if(!n || !n->has_children())
+    return n;
+  hidden = hidden || !n->visible;
+
+  std::shared_ptr<std::vector<ossia::scene_payload>> rewritten;
+  const auto& children = *n->children;
+  for(std::size_t i = 0; i < children.size(); ++i)
+  {
+    const auto& child = children[i];
+    ossia::scene_payload kept;
+    bool drop = false;
+    bool changed = false;
+    if(auto* sub = ossia::get_if<ossia::scene_node_ptr>(&child))
     {
+      auto r = withoutHiddenDrawables(*sub, hidden);
+      changed = (r != *sub);
+      kept = std::move(r);
     }
-  } _flatProbeSummary{out};
-  out.clear();
+    else if(hidden && isDrawablePayload(child))
+    {
+      drop = true;
+    }
 
-  if(!scene.state)
-    return;
+    if((drop || changed) && !rewritten)
+    {
+      rewritten = std::make_shared<std::vector<ossia::scene_payload>>();
+      rewritten->reserve(children.size());
+      rewritten->insert(rewritten->end(), children.begin(), children.begin() + i);
+    }
+    if(!rewritten || drop)
+      continue;
+    rewritten->push_back(changed ? std::move(kept) : child);
+  }
+  if(!rewritten)
+    return n;
+  auto copy = std::make_shared<ossia::scene_node>(*n);
+  copy->children = std::move(rewritten);
+  return copy;
+}
 
+ossia::scene_spec withoutHiddenDrawables(const ossia::scene_spec& in)
+{
+  if(!in.state || !in.state->roots)
+    return in;
+  std::shared_ptr<std::vector<ossia::scene_node_ptr>> roots;
+  const auto& src = *in.state->roots;
+  for(std::size_t i = 0; i < src.size(); ++i)
+  {
+    auto r = withoutHiddenDrawables(src[i], false);
+    if(r != src[i] && !roots)
+      roots = std::make_shared<std::vector<ossia::scene_node_ptr>>(
+          src.begin(), src.begin() + i);
+    if(roots)
+      roots->push_back(std::move(r));
+  }
+  if(!roots)
+    return in;
+  auto state = std::make_shared<ossia::scene_state>(*in.state);
+  state->roots = std::move(roots);
+  ossia::scene_spec out = in;
+  out.state = std::move(state);
+  return out;
+}
+
+// flattenScene runs in four steps, so that a scene merged from several inputs
+// can run the walk once per input (IncrementalFlatScene) and the rest on the
+// merged state: beginFlatten, walkRoots, resolveIndices, resolveCameras.
+
+static bool hasContent(const ossia::scene_state& st) noexcept
+{
   // scene_state::empty() reports on `roots` ALONE, but a scene_state also
   // carries cameras, materials and skeletons as independent vectors: a
-  // camera-only scene is legitimate, as the camera block further down says
-  // in as many words ("producers that don't want to embed a camera node
-  // can publish via `cameras` only").
+  // camera-only scene is legitimate, as resolveCameras says in as many words
+  // ("producers that don't want to embed a camera node can publish via
+  // `cameras` only").
   //
   // Bailing on roots-empty would drop such a scene whole and leave the
   // consumer on the default eye, as though no camera had been published
   // at all. Bail only when there is genuinely nothing to flatten.
-  const bool hasRoots = scene.state->roots && !scene.state->roots->empty();
-  const bool hasCameras = scene.state->cameras && !scene.state->cameras->empty();
-  const bool hasMaterials
-      = scene.state->materials && !scene.state->materials->empty();
-  const bool hasSkeletons
-      = scene.state->skeletons && !scene.state->skeletons->empty();
-  if(!hasRoots && !hasCameras && !hasMaterials && !hasSkeletons)
-    return;
+  const bool hasRoots = st.roots && !st.roots->empty();
+  const bool hasCameras = st.cameras && !st.cameras->empty();
+  const bool hasMaterials = st.materials && !st.materials->empty();
+  const bool hasSkeletons = st.skeletons && !st.skeletons->empty();
+  return hasRoots || hasCameras || hasMaterials || hasSkeletons;
+}
+
+// Clears `out` and packs the scene-wide material and skeleton lists. False
+// when there is nothing to flatten: `out` is then left cleared.
+static bool beginFlatten(const ossia::scene_state& st, FlatScene& out)
+{
+  out.clear();
+  if(!hasContent(st))
+    return false;
 
   // Pack materials — base + extensions in lockstep. Both vectors grow
   // together so `material_extensions[i]` always corresponds to
@@ -901,9 +1049,9 @@ void flattenScene(
   // which is the OpenPBR spec default (all lobe weights = 0, IORs at
   // 1.5, etc.) — consumer shaders can blindly read it and get
   // identity behaviour where the file didn't opt in.
-  if(scene.state->materials)
+  if(st.materials)
   {
-    for(auto& mat : *scene.state->materials)
+    for(auto& mat : *st.materials)
     {
       if(mat)
       {
@@ -918,27 +1066,41 @@ void flattenScene(
     }
   }
 
-  if(scene.state->skeletons)
+  if(st.skeletons)
   {
-    out.skins.reserve(scene.state->skeletons->size());
-    for(const auto& sk : *scene.state->skeletons)
+    out.skins.reserve(st.skeletons->size());
+    for(const auto& sk : *st.skeletons)
       out.skins.push_back(sk ? packSkeleton(*sk) : SkeletonGPU{});
   }
+  return true;
+}
 
-  // Walk the node tree. mesh_primitive / mesh_component now carry
-  // direct shared_ptr references to their material and skin, so no
-  // per-root index-bias bookkeeping is required.
+static std::atomic<uint64_t> g_walkedNodes{0};
+
+uint64_t flattenedSceneNodeCount() noexcept
+{
+  return g_walkedNodes.load(std::memory_order_relaxed);
+}
+
+// Walk the node tree. mesh_primitive / mesh_component carry direct shared_ptr
+// references to their material and skin, so no per-root index-bias
+// bookkeeping is required.
+static void walkRoots(
+    const ossia::scene_state& st, int32_t activeVariant, FlatScene& out,
+    const GpuResourceRegistry* registry, FlatSceneFragment* fragment)
+{
   QMatrix4x4 identity;
   FlattenVisitor vis{out, identity};
   vis.registry = registry;
+  vis.fragment = fragment;
   // KHR_materials_variants: seed the visitor from scene_state. When
   // no variants are declared (typical) this stays at -1 and the
   // per-draw override branch compiles to a cheap null-check.
-  vis.activeVariant = scene.state->active_variant_index;
+  vis.activeVariant = activeVariant;
   // Null-safe: reaching here does not imply roots exist -- a camera-only
   // scene has none, and `roots` is a shared_ptr that is unset then.
   const std::vector<ossia::scene_node_ptr> no_roots;
-  const auto& roots = scene.state->roots ? *scene.state->roots : no_roots;
+  const auto& roots = st.roots ? *st.roots : no_roots;
   for(std::size_t ri = 0; ri < roots.size(); ++ri)
   {
     // Same dedup contract as visitPayload's scene_node_ptr branch:
@@ -953,19 +1115,23 @@ void flattenScene(
       continue;
     vis.visitNode(*roots[ri]);
   }
+  g_walkedNodes.fetch_add(vis.walkedNodes, std::memory_order_relaxed);
+}
 
-  // Resolve DrawCall::materialIndex / ::skinIndex from the direct
-  // shared_ptr references stamped on each draw. materialIndex is the
-  // position of dc.material inside scene.state->materials (packed
-  // above into out.materials in the same order), so the shaders can
-  // continue to SSBO-index into scene_materials[draw.material_index].
-  if(scene.state->materials && !scene.state->materials->empty())
+// Resolve DrawCall::materialIndex / ::skinIndex from the direct
+// shared_ptr references stamped on each draw. materialIndex is the
+// position of dc.material inside scene.state->materials (packed
+// by beginFlatten into out.materials in the same order), so the shaders can
+// continue to SSBO-index into scene_materials[draw.material_index].
+static void resolveIndices(const ossia::scene_state& st, FlatScene& out)
+{
+  if(st.materials && !st.materials->empty())
   {
     ossia::hash_map<const ossia::material_component*, int> mat_index;
-    mat_index.reserve(scene.state->materials->size());
-    for(std::size_t i = 0; i < scene.state->materials->size(); ++i)
+    mat_index.reserve(st.materials->size());
+    for(std::size_t i = 0; i < st.materials->size(); ++i)
     {
-      const auto& m = (*scene.state->materials)[i];
+      const auto& m = (*st.materials)[i];
       if(m)
         mat_index[m.get()] = (int)i;
     }
@@ -988,17 +1154,17 @@ void flattenScene(
       id.materialIndex = (it != mat_index.end()) ? it->second : -1;
     }
   }
-  if(scene.state->skeletons && !scene.state->skeletons->empty())
+  if(st.skeletons && !st.skeletons->empty())
   {
     ossia::hash_map<const ossia::skeleton_component*, int> skin_index;
-    skin_index.reserve(scene.state->skeletons->size());
-    for(std::size_t i = 0; i < scene.state->skeletons->size(); ++i)
+    skin_index.reserve(st.skeletons->size());
+    for(std::size_t i = 0; i < st.skeletons->size(); ++i)
     {
-      const auto& s = (*scene.state->skeletons)[i];
+      const auto& s = (*st.skeletons)[i];
       if(s)
         skin_index[s.get()] = (int)i;
     }
-    const auto& skels = *scene.state->skeletons;
+    const auto& skels = *st.skeletons;
     for(auto& dc : out.draws)
     {
       if(!dc.skin)
@@ -1030,7 +1196,15 @@ void flattenScene(
       dc.skinIndex = it->second;
     }
   }
+}
 
+// Completes out.cameras, which holds the cameras of the tree walk and `seen`
+// their components, then selects the active one. Returns the eye the blended
+// draws are sorted from.
+static QVector3D resolveCameras(
+    const ossia::scene_state& st, FlatScene& out, float aspectRatio,
+    ossia::ptr_set<const ossia::camera_component*>& seen)
+{
   // Also surface any cameras registered at scene_state level (producers
   // that don't want to embed a camera node can publish via `cameras` only).
   // Dedup against the set the tree walk already collected: a camera that
@@ -1038,11 +1212,11 @@ void flattenScene(
   // scene_state.cameras would otherwise be entered twice — once with
   // its real placement, once at identity — and the active-camera resolver
   // would pick the wrong one half the time.
-  if(scene.state->cameras)
+  if(st.cameras)
   {
-    for(const auto& cam : *scene.state->cameras)
+    for(const auto& cam : *st.cameras)
     {
-      if(!cam || !vis.seenCameras.insert(cam.get()).second)
+      if(!cam || !seen.insert(cam.get()).second)
         continue;
       FlatScene::CameraEntry e;
       e.component = cam;
@@ -1056,14 +1230,15 @@ void flattenScene(
   // collected camera entries; fall back to the first camera if the id is
   // unset or not found.
   bool cameraSelected = false;
+  out.activeCameraIndex = -1;
   if(!out.cameras.empty())
   {
     out.activeCameraIndex = 0;
-    if(scene.state->active_camera_id.value != 0)
+    if(st.active_camera_id.value != 0)
     {
       for(std::size_t i = 0; i < out.cameras.size(); ++i)
       {
-        if(out.cameras[i].node_id == scene.state->active_camera_id)
+        if(out.cameras[i].node_id == st.active_camera_id)
         {
           out.activeCameraIndex = (int)i;
           cameraSelected = true;
@@ -1118,7 +1293,335 @@ void flattenScene(
       sortEye += e.worldTransform.column(3).toVector3D();
     sortEye /= float(out.cameras.size());
   }
+  return sortEye;
+}
+
+void flattenScene(
+    const ossia::scene_spec& scene, FlatScene& out, float aspectRatio,
+    const GpuResourceRegistry* registry)
+{
+  if(!scene.state)
+  {
+    out.clear();
+    return;
+  }
+  const auto& st = *scene.state;
+  if(!beginFlatten(st, out))
+    return;
+
+  walkRoots(st, st.active_variant_index, out, registry, nullptr);
+  resolveIndices(st, out);
+
+  ossia::ptr_set<const ossia::camera_component*> seenCameras;
+  seenCameras.reserve(out.cameras.size());
+  for(const auto& e : out.cameras)
+    seenCameras.insert(e.component.get());
+  const QVector3D sortEye = resolveCameras(st, out, aspectRatio, seenCameras);
   sortBlendedDraws(out.draws, sortEye);
+}
+
+// ---- A merged scene, one walk per input ------------------------------------
+
+static void flattenFragment(
+    const ossia::scene_spec& input, int32_t activeVariant, FlatSceneFragment& out,
+    const GpuResourceRegistry* registry)
+{
+  out.clear();
+  const auto& st = *input.state;
+  walkRoots(st, activeVariant, out.flat, registry, &out);
+
+  const auto& f = out.flat;
+  out.lightweight
+      = f.draws.empty() && f.instances.empty() && f.primitive_clouds.empty()
+        && f.scene_data.empty() && f.loaderLights.empty()
+        && !(st.materials && !st.materials->empty())
+        && !(st.skeletons && !st.skeletons->empty()) && st.inject_buffers.empty()
+        && st.inject_textures.empty();
+}
+
+static bool sharePayloads(std::span<const FlatSceneFragment* const> fragments) noexcept
+{
+  for(std::size_t i = 0; i < fragments.size(); ++i)
+  {
+    for(std::size_t j = i + 1; j < fragments.size(); ++j)
+    {
+      const auto* fewer = &fragments[i]->payloads;
+      const auto* more = &fragments[j]->payloads;
+      if(fewer->size() > more->size())
+        std::swap(fewer, more);
+      for(const void* p : *fewer)
+        if(more->contains(p))
+          return true;
+    }
+  }
+  return false;
+}
+
+// The walk of the merged scene keeps one entry per payload reached under one
+// world transform (meshes, clouds) or at all (instances, scene_data), also
+// when two inputs reach it. An input's own walk has done so within the input.
+static void appendDrawables(
+    std::span<const FlatSceneFragment* const> fragments, FlatScene& out)
+{
+  std::size_t draws = 0, instances = 0, clouds = 0, data = 0;
+  for(const auto* frag : fragments)
+  {
+    draws += frag->flat.draws.size();
+    instances += frag->flat.instances.size();
+    clouds += frag->flat.primitive_clouds.size();
+    data += frag->flat.scene_data.size();
+  }
+  out.draws.reserve(draws);
+  out.instances.reserve(instances);
+  out.primitive_clouds.reserve(clouds);
+  out.scene_data.reserve(data);
+
+  if(fragments.size() < 2 || !sharePayloads(fragments))
+  {
+    for(const auto* frag : fragments)
+    {
+      const auto& f = frag->flat;
+      out.draws.insert(out.draws.end(), f.draws.begin(), f.draws.end());
+      out.instances.insert(out.instances.end(), f.instances.begin(), f.instances.end());
+      out.primitive_clouds.insert(
+          out.primitive_clouds.end(), f.primitive_clouds.begin(),
+          f.primitive_clouds.end());
+      out.scene_data.insert(
+          out.scene_data.end(), f.scene_data.begin(), f.scene_data.end());
+    }
+    return;
+  }
+
+  const auto cloudKey = [](const FlatScene::PrimitiveCloudDraw& d) {
+    const ossia::buffer_resource* raw = d.cloud->raw_data.get();
+    return makeInstanceKey(
+        raw ? static_cast<const void*>(raw) : static_cast<const void*>(d.cloud.get()),
+        d.worldTransform);
+  };
+  // What the inputs before the current one reached.
+  ossia::hash_set<InstanceKey, InstanceKeyHash> placed;
+  ossia::hash_set<const void*> unique;
+  for(const auto* frag : fragments)
+  {
+    const auto& f = frag->flat;
+    for(std::size_t i = 0; i < f.draws.size(); ++i)
+      if(!placed.contains(
+             makeInstanceKey(frag->drawMeshes[i], f.draws[i].worldTransform)))
+        out.draws.push_back(f.draws[i]);
+    for(const auto& d : f.primitive_clouds)
+      if(!placed.contains(cloudKey(d)))
+        out.primitive_clouds.push_back(d);
+    for(const auto& id : f.instances)
+      if(unique.insert(id.instance.get()).second)
+        out.instances.push_back(id);
+    for(const auto& sd : f.scene_data)
+      if(unique.insert(sd.get()).second)
+        out.scene_data.push_back(sd);
+
+    for(std::size_t i = 0; i < f.draws.size(); ++i)
+      placed.insert(makeInstanceKey(frag->drawMeshes[i], f.draws[i].worldTransform));
+    for(const auto& d : f.primitive_clouds)
+      placed.insert(cloudKey(d));
+  }
+}
+
+// Lights and cameras are one entry per component across the whole scene.
+// World transforms are per slot: an input reaching a transform another input
+// reached under the same parents emits the same matrix again.
+static void appendLightweight(
+    std::span<const FlatSceneFragment* const> fragments, FlatScene& out,
+    ossia::ptr_set<const ossia::light_component*>& seenLights,
+    ossia::ptr_set<const ossia::camera_component*>& seenCameras)
+{
+  out.lightArenaSlots.clear();
+  out.loaderLights.clear();
+  out.cameras.clear();
+  out.worldTransforms.clear();
+  seenLights.clear();
+  seenCameras.clear();
+
+  for(const auto* frag : fragments)
+  {
+    const auto& f = frag->flat;
+    // f.loaderLights is in increasing index order.
+    std::size_t loader = 0;
+    for(std::size_t i = 0; i < f.lightArenaSlots.size(); ++i)
+    {
+      const bool isLoader
+          = loader < f.loaderLights.size() && f.loaderLights[loader].index == i;
+      if(seenLights.insert(frag->lights[i]).second)
+      {
+        if(isLoader)
+        {
+          out.loaderLights.push_back(f.loaderLights[loader]);
+          out.loaderLights.back().index = out.lightArenaSlots.size();
+        }
+        out.lightArenaSlots.push_back(f.lightArenaSlots[i]);
+      }
+      if(isLoader)
+        ++loader;
+    }
+
+    for(const auto& cam : f.cameras)
+      if(seenCameras.insert(cam.component.get()).second)
+        out.cameras.push_back(cam);
+
+    out.worldTransforms.insert(
+        out.worldTransforms.end(), f.worldTransforms.begin(),
+        f.worldTransforms.end());
+  }
+}
+
+bool IncrementalFlatScene::upToDate(
+    const Input& in, int32_t variant,
+    const GpuResourceRegistry* registry) const noexcept
+{
+  if(!in.walked || in.version != in.state->version || in.variant != variant
+     || in.registry != registry)
+    return false;
+  // A slot is freed without the scene that names it changing, and is never
+  // live again once freed.
+  if(registry)
+    for(const auto& ref : in.fragment.liveSlots)
+      if(!registry->isLive(ref))
+        return false;
+  return true;
+}
+
+void IncrementalFlatScene::composeFull(const ossia::scene_state& merged)
+{
+  m_composed = true;
+  m_blendedRanks.clear();
+  if(!beginFlatten(merged, m_flat))
+    return;
+
+  appendDrawables(m_fragments, m_flat);
+  appendLightweight(m_fragments, m_flat, m_seenLights, m_seenCameras);
+  resolveIndices(merged, m_flat);
+  // The Scene Preprocessor's cameras are packed against the render size
+  // later on: the mirror fields take a square aspect.
+  const QVector3D sortEye = resolveCameras(merged, m_flat, 1.f, m_seenCameras);
+  sortBlendedDraws(m_flat.draws, sortEye, &m_blendedRanks);
+}
+
+bool IncrementalFlatScene::composeLightweight(const ossia::scene_state& merged)
+{
+  appendLightweight(m_fragments, m_flat, m_seenLights, m_seenCameras);
+  const QVector3D sortEye = resolveCameras(merged, m_flat, 1.f, m_seenCameras);
+  // The camera the blended draws are sorted from moved: their order is part
+  // of the draws.
+  return blendedOrderHolds(m_flat.draws, m_blendedRanks, sortEye);
+}
+
+auto IncrementalFlatScene::update(
+    std::span<const ossia::scene_spec* const> inputs,
+    const ossia::scene_spec& merged, const GpuResourceRegistry* registry) -> Change
+{
+  if(!merged.state)
+  {
+    const bool had = m_composed;
+    clear();
+    return had ? Change::Full : Change::None;
+  }
+  const auto& st = *merged.state;
+  const int32_t variant = st.active_variant_index;
+  const ossia::scene_spec* const whole[1]{&merged};
+  if(inputs.empty())
+    inputs = whole;
+
+  // Keep the walk of each input that is still there, whatever its position.
+  std::swap(m_inputs, m_previous);
+  m_inputs.clear();
+  m_inputs.reserve(inputs.size());
+  bool structural = !m_composed || inputs.size() != m_previous.size();
+  ossia::small_vector<int, 8> match(inputs.size(), -1);
+  ossia::small_vector<bool, 8> claimed(m_previous.size(), false);
+  for(std::size_t i = 0; i < inputs.size(); ++i)
+  {
+    const auto it
+        = std::ranges::find(m_previous, inputs[i]->state, &Input::state);
+    if(!inputs[i]->state || it == m_previous.end())
+      continue;
+    match[i] = int(it - m_previous.begin());
+    claimed[std::size_t(match[i])] = true;
+    // Found once: the same state on two inputs is two walks.
+    it->state.reset();
+  }
+
+  bool heavy = false;
+  bool light = false;
+  for(std::size_t i = 0; i < inputs.size(); ++i)
+  {
+    const auto& state = inputs[i]->state;
+    if(!state)
+    {
+      structural = true;
+      continue;
+    }
+    // An input that publishes a new state for each change is the one at the
+    // same place whose state is gone.
+    const bool replaced
+        = match[i] < 0 && !structural && i < m_previous.size() && !claimed[i];
+    bool known = true;
+    if(match[i] >= 0)
+    {
+      structural |= std::size_t(match[i]) != i;
+      m_inputs.push_back(std::move(m_previous[std::size_t(match[i])]));
+    }
+    else if(replaced)
+    {
+      m_inputs.push_back(std::move(m_previous[i]));
+      m_inputs.back().walked = false;
+    }
+    else
+    {
+      structural = true;
+      known = false;
+      m_inputs.emplace_back();
+    }
+
+    auto& in = m_inputs.back();
+    in.state = state;
+    if(upToDate(in, variant, registry))
+      continue;
+    const bool wasLightweight = known && in.fragment.lightweight;
+    flattenFragment(
+        withoutHiddenDrawables(*inputs[i]), variant, in.fragment, registry);
+    in.version = state->version;
+    in.variant = variant;
+    in.registry = registry;
+    in.walked = true;
+    ++m_walks;
+    (wasLightweight && in.fragment.lightweight ? light : heavy) = true;
+  }
+  m_previous.clear();
+
+  m_fragments.clear();
+  m_fragments.reserve(m_inputs.size());
+  for(const auto& in : m_inputs)
+    m_fragments.push_back(&in.fragment);
+
+  if(!structural && !heavy)
+  {
+    if(!light)
+      return Change::None;
+    // A scene with nothing to flatten is left cleared, default camera
+    // included: composeFull does that.
+    if(hasContent(st) && composeLightweight(st))
+      return Change::Lightweight;
+  }
+  composeFull(st);
+  return Change::Full;
+}
+
+void IncrementalFlatScene::clear()
+{
+  m_inputs.clear();
+  m_previous.clear();
+  m_fragments.clear();
+  m_flat.clear();
+  m_blendedRanks.clear();
+  m_composed = false;
 }
 
 }
