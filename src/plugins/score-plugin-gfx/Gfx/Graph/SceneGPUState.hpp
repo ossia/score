@@ -2,9 +2,13 @@
 #include <score_plugin_gfx_export.h>
 #include <ossia/dataflow/geometry_port.hpp>
 
+#include <ossia/detail/ptr_set.hpp>
+
 #include <QMatrix4x4>
 
 #include <cstdint>
+#include <memory>
+#include <span>
 #include <vector>
 
 namespace score::gfx
@@ -625,6 +629,122 @@ void flattenScene(
     FlatScene& out,
     float aspectRatio,
     const GpuResourceRegistry* registry = nullptr);
+
+// Scene nodes the walks of flattenScene and IncrementalFlatScene entered since
+// the process started: what a test measures a walk it expects not to happen by.
+SCORE_PLUGIN_GFX_TEST_EXPORT
+uint64_t flattenedSceneNodeCount() noexcept;
+
+// A node with visible == false keeps its transforms, lights and cameras but
+// draws nothing, and neither does its subtree. Returns `in` itself when nothing
+// in it is hidden, so an all-visible scene is not copied.
+SCORE_PLUGIN_GFX_EXPORT
+ossia::scene_spec withoutHiddenDrawables(const ossia::scene_spec& in);
+
+// One input of a merged scene, walked on its own: what the tree walk of
+// flattenScene() collects, before anything that depends on the other inputs
+// (material and skin indices, the active camera, the order of blended draws).
+struct FlatSceneFragment
+{
+  FlatScene flat;
+
+  // Parallel to flat.draws and flat.lightArenaSlots: the payload each entry
+  // came from, which the walk deduplicates on. Two inputs can reach the same
+  // payload; the merged walk keeps it once.
+  std::vector<const ossia::mesh_component*> drawMeshes;
+  std::vector<const ossia::light_component*> lights;
+
+  // The meshes, instances, clouds and scene_data payloads of this input. Two
+  // inputs with none in common are composed without a per-entry lookup.
+  ossia::hash_set<const void*> payloads;
+
+  // Slot refs the walk found live in the registry. A producer freeing its
+  // slot does not change the scene that still names it.
+  std::vector<ossia::gpu_slot_ref> liveSlots;
+
+  // Only cameras, lights with a slot of their own, transforms and scene-wide
+  // settings: nothing the draws, instances, materials or skins are built from.
+  bool lightweight{};
+
+  void clear()
+  {
+    flat.clear();
+    drawMeshes.clear();
+    lights.clear();
+    payloads.clear();
+    liveSlots.clear();
+    lightweight = false;
+  }
+};
+
+// flattenScene(withoutHiddenDrawables(merged)) for a scene merged from several
+// inputs, where an input that changed costs its own walk and the others are
+// kept. Producers publish their scene separately (an imported asset, a camera,
+// a light, an environment): moving the camera then walks the camera's scene,
+// not the asset's.
+class SCORE_PLUGIN_GFX_EXPORT IncrementalFlatScene
+{
+public:
+  enum class Change : uint8_t
+  {
+    // flat() is what it was.
+    None,
+    // Only lightweight inputs changed (see FlatSceneFragment::lightweight):
+    // cameras, activeCameraIndex, the camera mirror fields, lightArenaSlots,
+    // loaderLights[].index and worldTransforms were composed again. Draws,
+    // instances, clouds, scene_data, materials and skins are untouched, in
+    // content and in order.
+    Lightweight,
+    // Everything was composed again.
+    Full
+  };
+
+  // `inputs` are the scenes `merged` is the ossia::merge_scenes of, in merge
+  // order. Empty when they are not known: `merged` is then walked as a whole.
+  // An input is walked again when its state, its version, the merged active
+  // variant or the liveness of a slot it names changed.
+  Change update(
+      std::span<const ossia::scene_spec* const> inputs,
+      const ossia::scene_spec& merged, const GpuResourceRegistry* registry);
+
+  // The consumer may write to what a Change::Lightweight update composes
+  // again, and to the material texture refs.
+  FlatScene& flat() noexcept { return m_flat; }
+  const FlatScene& flat() const noexcept { return m_flat; }
+
+  void clear();
+
+  // Number of input walks done so far.
+  uint64_t walkCount() const noexcept { return m_walks; }
+
+private:
+  struct Input
+  {
+    std::shared_ptr<const ossia::scene_state> state;
+    int64_t version{};
+    int32_t variant{-1};
+    const GpuResourceRegistry* registry{};
+    bool walked{};
+    FlatSceneFragment fragment;
+  };
+
+  bool upToDate(
+      const Input& in, int32_t variant,
+      const GpuResourceRegistry* registry) const noexcept;
+  void composeFull(const ossia::scene_state& merged);
+  bool composeLightweight(const ossia::scene_state& merged);
+
+  std::vector<Input> m_inputs;
+  std::vector<Input> m_previous;
+  std::vector<const FlatSceneFragment*> m_fragments;
+  FlatScene m_flat;
+  // Walk-order rank of each blended draw at the tail of m_flat.draws.
+  std::vector<uint32_t> m_blendedRanks;
+  ossia::ptr_set<const ossia::light_component*> m_seenLights;
+  ossia::ptr_set<const ossia::camera_component*> m_seenCameras;
+  uint64_t m_walks{};
+  bool m_composed{};
+};
 
 // Build a transient ossia::geometry that wraps a mesh_primitive's buffers
 // and attributes. The result is heap-allocated and owned by shared_ptr so
