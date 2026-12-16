@@ -5,8 +5,11 @@
 #include <QVector3D>
 #include <QVector4D>
 
+#include <ossia/detail/hash_map.hpp>
+
 #include <cstdint>
 #include <numbers>
+#include <span>
 #include <vector>
 
 /**
@@ -34,8 +37,16 @@ enum class NodeKind : int32_t
   Asset,
   //! What an inlet of the process receives while the score plays: a scene or
   //! a geometry made elsewhere (a depth camera, a generator), placed here.
-  Input
+  Input,
+  /**
+   * Some of the nodes an Input node receives, named by their path in what
+   * comes in: its transform is applied to them, on top of the one they come
+   * with, and hiding it hides them. Always under its Input node. It is kept
+   * with the scene whether or not such nodes are there at the moment.
+   */
+  Part
 };
+inline constexpr std::size_t nodeKindCount = std::size_t(NodeKind::Part) + 1;
 
 //! The modes of the Light process, in its order.
 enum class LightKind : int32_t
@@ -113,6 +124,12 @@ struct SceneNode
   // Assets: the file the node shows.
   QString assetPath;
 
+  // Parts: which nodes of what the Input node above receives. Their names
+  // from the roots down, separated by '/', with the wildcards of the scene
+  // tools (Scene Graph Filter...): '*' any name or part of one, '**' any
+  // number of levels, '?' one character. Empty: none.
+  QString partPath;
+
   bool operator==(const SceneNode&) const noexcept = default;
 
   bool isPrimitive() const noexcept
@@ -137,6 +154,7 @@ struct SceneData
   const SceneNode* find(int32_t id) const noexcept;
   SceneNode* find(int32_t id) noexcept;
   //! Ids of the nodes whose parent is `id` (-1: the roots), in list order.
+  //! For one node. For all of them, see SceneIndex.
   std::vector<int32_t> childrenOf(int32_t id) const;
   //! Local-to-world matrix of a node, through its parents.
   QMatrix4x4 worldMatrix(int32_t id) const;
@@ -150,15 +168,39 @@ struct SceneData
   void remove(int32_t id);
   //! A node and everything under it, the node first: what copy keeps.
   std::vector<SceneNode> subtree(int32_t id) const;
+  //! Whether a node of this kind can be under that parent (-1: the root). A
+  //! Part is only something under its Input node, and nothing is under a Part:
+  //! it is not a node of the scene that is sent out.
+  bool canHold(int32_t parent, NodeKind kind) const noexcept;
+  //! Whether a node is this one, or somewhere under it.
+  bool isUnder(int32_t id, int32_t ancestor) const noexcept;
   //! Adds a copied subtree (its first node is its root) under a parent, with
-  //! new ids and a free name; returns the id of the new root, or -1.
+  //! new ids and a free name; returns the id of the new root, or -1 when the
+  //! parent cannot hold it.
   int32_t paste(const std::vector<SceneNode>& nodes, int32_t parent = -1);
   //! Copies a node and everything under it next to the original; returns the
   //! id of the copy, or -1.
   int32_t duplicate(int32_t id);
+  /**
+   * Whether a node put under that parent could not keep its shape.
+   *
+   * A node has a translation, a rotation and a scale. Under a parent scaled
+   * more along one axis than another, a node turned to the side is slanted,
+   * whatever those three are: nothing makes it look as it did.
+   *
+   * A node its present parents already slant can always go where nothing does
+   * (the root, an evenly scaled parent): it is straightened there.
+   */
+  bool wouldDeform(int32_t id, int32_t newParent) const;
   //! Moves a node under another parent (-1: the root), keeping it where it is
-  //! in the world. Refused (false) when the parent is the node or under it.
+  //! in the world, with its shape. Refused (false) when the parent is the node
+  //! or under it, cannot hold it, or would deform it.
   bool reparent(int32_t id, int32_t newParent);
+  //! Moves a node by steps for as long as another one with the same parent is
+  //! at the same place: two nodes there look like one.
+  void moveApart(int32_t id, QVector3D step);
+  //! This name, or the first of "name 2", "name 3"... that no node has.
+  QString freeName(const QString& base) const;
   //! Ids of the Input nodes, in list order: one inlet of the process each.
   std::vector<int32_t> inputs() const;
   //! Makes this camera the active one and the others not.
@@ -167,6 +209,58 @@ struct SceneData
   //! What a new process starts with: a cube, a light and a camera.
   static SceneData defaultScene();
 };
+
+/**
+ * What going through the nodes of a scene needs and their list alone does not
+ * give: where a node is in the list, its children, its place in the world.
+ * It is made in one pass, where asking the scene for each node goes through the
+ * whole list every time. Right for the scene it was made from, as it was then.
+ *
+ * Nodes are named by their position in SceneData::nodes. A node whose parent is
+ * not in the scene is a root. One in a cycle of parents (a damaged document) is
+ * under no root.
+ */
+class SceneIndex
+{
+public:
+  SceneIndex() = default;
+  explicit SceneIndex(const SceneData& scene) { build(scene); }
+
+  void build(const SceneData& scene);
+  //! Position of the node with this id, or -1.
+  int32_t find(int32_t id) const noexcept;
+  //! The children of a node, or the roots for -1, in list order.
+  std::span<const int32_t> children(int32_t node) const noexcept;
+  //! A node and everything under it, parents before their children.
+  std::vector<int32_t> subtree(int32_t node) const;
+
+  //! Where the nodes are in the world, and whether they show, through their
+  //! parents: for world() and visible(), after build().
+  void place(const SceneData& scene);
+  const QMatrix4x4& world(int32_t node) const noexcept { return m_places[node].world; }
+  bool visible(int32_t node) const noexcept { return m_places[node].visible; }
+
+private:
+  struct Place
+  {
+    QMatrix4x4 world;
+    bool visible{true};
+  };
+  ossia::hash_map<int32_t, int32_t> m_positions;
+  std::vector<int32_t> m_parents;
+  //! The children of all the nodes, one node after the other, the roots
+  //! first; those of node n are from m_first[n + 1] to m_first[n + 2].
+  std::vector<int32_t> m_children, m_first;
+  std::vector<int32_t> m_order;
+  std::vector<Place> m_places;
+};
+
+//! Whether a node of a kind can be under one of another kind: see
+//! SceneData::canHold.
+constexpr bool canBeUnder(NodeKind parent, NodeKind child) noexcept
+{
+  return child == NodeKind::Part ? parent == NodeKind::Input : parent != NodeKind::Part;
+}
 
 QString kindName(NodeKind k);
 }

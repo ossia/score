@@ -12,7 +12,6 @@
 #include <ossia/dataflow/port.hpp>
 
 #include <score/document/DocumentContext.hpp>
-#include <score/tools/FilePath.hpp>
 
 #include <Gfx/Widgets/TexturePreview.hpp>
 
@@ -26,6 +25,9 @@
 #include <QTimer>
 #include <Threedim/SceneEditor/Node.hpp>
 #include <Threedim/SceneEditor/Process.hpp>
+
+#include <atomic>
+#include <utility>
 
 namespace Gfx::SceneEditor
 {
@@ -41,8 +43,8 @@ public:
 
   void init(std::shared_ptr<SceneMailbox> mailbox, std::vector<int32_t> keys)
   {
-    m_mailbox = std::move(mailbox);
-    id = exec_context->ui->register_node(std::make_unique<Node>(m_mailbox, std::move(keys)));
+    id = exec_context->ui->register_node(
+        std::make_unique<Node>(std::move(mailbox), std::move(keys)));
 
     // The editor's view of what goes out. Nothing renders it until a preview
     // asks for its picture: it costs nothing while the editor is closed.
@@ -56,6 +58,7 @@ public:
   void run(const ossia::token_request& tk, ossia::exec_state_facade st) noexcept override
   {
     gfx_exec_node::run(tk, st);
+    ticks.fetch_add(1, std::memory_order_relaxed);
     if(view_id == score::gfx::invalid_node_index)
       return;
     // The scene goes to the view as it goes to the cables: geometry inlet of
@@ -76,19 +79,24 @@ public:
     }
   }
 
+  //! Whether the process plays is only known here, by its ticks: counted for
+  //! the editor. Its interval stopping makes the tick that comes with it the
+  //! last one.
+  std::atomic<int64_t> ticks{0}, last_tick{0};
+
   int32_t view_id{score::gfx::invalid_node_index};
   //! Applied to the viewer node at the next tick, where the graph renders.
   score::gfx::FunctionMessage view_setup;
 
   //! Another set of inputs: another node of the render graph, which reads
   //! the same mailbox. The cables find it again at the next tick.
-  void set_inputs(std::vector<int32_t> keys)
+  void set_node(std::unique_ptr<Node> node)
   {
-    exec_context->ui->unregister_node(id);
-    id = exec_context->ui->register_node(std::make_unique<Node>(m_mailbox, std::move(keys)));
+    const auto previous = id;
+    id = exec_context->ui->register_node(std::move(node));
+    exec_context->ui->place_node(id, previous);
+    exec_context->ui->unregister_node(previous);
   }
-
-  std::shared_ptr<SceneMailbox> m_mailbox;
 
   ~scene_editor_exec_node() override
   {
@@ -98,6 +106,19 @@ public:
   }
 
   std::string label() const noexcept override { return "Gfx::SceneEditor_node"; }
+};
+
+class scene_editor_process final : public ossia::node_process
+{
+public:
+  using ossia::node_process::node_process;
+  void stop() override
+  {
+    ossia::node_process::stop();
+    auto& n = static_cast<scene_editor_exec_node&>(*node);
+    n.last_tick.store(
+        n.ticks.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+  }
 };
 }
 
@@ -113,7 +134,16 @@ struct ProcessExecutorComponent::View
   //! What the viewer node was last told, so that it is told only changes.
   ViewRequest sent;
   bool anySent{};
-  QElapsedTimer lastAsked;
+  //! Counts what it is told, and what of it reached the node. The graph is
+  //! asked for pictures once the first one since the process plays did:
+  //! until then the node looks from where it was, or from nowhere.
+  int told{}, firstTold{};
+  std::shared_ptr<std::atomic<int>> applied = std::make_shared<std::atomic<int>>(0);
+  //! The last tick that was seen, and when.
+  int64_t tick{};
+  QElapsedTimer lastTick;
+  //! Turns of the timer since the editor last asked for its picture.
+  int unasked{};
   QTimer idle;
 };
 
@@ -123,9 +153,7 @@ ProcessExecutorComponent::ProcessExecutorComponent(
     , m_mailbox{std::make_shared<SceneMailbox>()}
     , m_view{std::make_unique<View>()}
 {
-  m_builder.locate = [&doc = ctx.doc](const QString& stored) {
-    return score::locateFilePath(stored, doc);
-  };
+  m_builder.locate = AssetPaths{ctx.doc};
   // The scene as it is now, then every edit while the score plays.
   publish(element);
   connect(&element, &Model::sceneChanged, this, [this, &element] { publish(element); });
@@ -144,7 +172,7 @@ ProcessExecutorComponent::ProcessExecutorComponent(
   n->init(m_mailbox, m_keys);
 
   this->node = n;
-  m_ossia_process = std::make_shared<ossia::node_process>(n);
+  m_ossia_process = std::make_shared<scene_editor_process>(n);
 
   m_oldInlets = element.inlets();
   m_oldOutlets = element.outlets();
@@ -159,7 +187,9 @@ ProcessExecutorComponent::ProcessExecutorComponent(
   m_view->preview.setOnDemand(true);
   m_view->idle.setInterval(1000);
   connect(&m_view->idle, &QTimer::timeout, this, [this] {
-    if(m_view->preview.attached() && m_view->lastAsked.elapsed() > 2000)
+    // Turns rather than time: pictures that are long to render are not an
+    // editor that stopped asking.
+    if(++m_view->unasked > 2)
     {
       m_view->preview.detach();
       m_view->idle.stop();
@@ -177,25 +207,37 @@ void ProcessExecutorComponent::cleanup()
   ProcessComponent_T::cleanup();
 }
 
+bool ProcessExecutorComponent::running()
+{
+  // Long enough for the largest audio buffers, short enough for a pause.
+  static constexpr int longest_tick_ms = 250;
+  auto& v = *m_view;
+  auto n = std::dynamic_pointer_cast<scene_editor_exec_node>(this->node);
+  if(!n)
+    return false;
+  const auto tick = n->ticks.load(std::memory_order_relaxed);
+  if(tick != std::exchange(v.tick, tick))
+    v.lastTick.restart();
+  return tick > n->last_tick.load(std::memory_order_relaxed) && v.lastTick.isValid()
+         && v.lastTick.elapsed() < longest_tick_ms;
+}
+
 QImage ProcessExecutorComponent::render(const ViewRequest& r)
 {
   auto& v = *m_view;
+  if(!running())
+  {
+    // Nothing moves the view then, nor what it shows. The next picture is one
+    // made once the process plays again.
+    v.preview.detach();
+    v.idle.stop();
+    v.anySent = false;
+    return {};
+  }
   auto n = std::dynamic_pointer_cast<scene_editor_exec_node>(this->node);
   if(!n || v.node == score::gfx::invalid_node_index || r.pixels.width() < 2
      || r.pixels.height() < 2)
     return {};
-
-  v.lastAsked.restart();
-  if(!v.preview.attached())
-  {
-    auto& gfx = system().doc.plugin<DocumentPlugin>().context;
-    v.preview.attach(&gfx, port_index{v.node, 0}, r.pixels);
-    v.idle.start();
-  }
-  else if(r.pixels != v.sent.pixels)
-  {
-    v.preview.setSize(r.pixels);
-  }
 
   // The camera and the shading, when they changed: applied to the viewer
   // node where the graph renders, at the next tick.
@@ -226,18 +268,42 @@ QImage ProcessExecutorComponent::render(const ViewRequest& r)
     hv.plane_origin = {cam.target.x(), 0.f, cam.target.z()};
     hv.point_size = r.pointSize;
     const bool grid = r.grid;
-    in_exec([n, hv, mode, grid] {
-      n->view_setup = [hv, mode, grid](score::gfx::Node& node) {
-        auto& viewer = static_cast<GeometryViewer::GeometryViewerNode&>(node);
-        viewer.processControl(2, mode);
-        viewer.processControl(11, grid);
-        viewer.processControl(12, grid);
-        viewer.setHostView(hv);
-      };
+    v.told++;
+    if(!v.anySent)
+      v.firstTold = v.told;
+    score::gfx::FunctionMessage setup
+        = [hv, mode, grid, told = v.told, applied = v.applied](score::gfx::Node& node) {
+      auto& viewer = static_cast<GeometryViewer::GeometryViewerNode&>(node);
+      viewer.processControl(2, mode);
+      viewer.processControl(11, grid);
+      viewer.processControl(12, grid);
+      viewer.setHostView(hv);
+      applied->store(told, std::memory_order_relaxed);
+    };
+    in_exec([n, setup = std::move(setup), gcq = weak_gc]() mutable {
+      std::swap(n->view_setup, setup);
+      // One that no tick took: released here.
+      if(setup)
+        if(auto q = gcq.lock())
+          q->enqueue(Execution::gc(std::move(setup)));
     });
   }
-  v.sent = r;
+  const bool resized = r.pixels != std::exchange(v.sent, r).pixels;
   v.anySent = true;
+
+  if(v.applied->load(std::memory_order_relaxed) < v.firstTold)
+    return {};
+  v.unasked = 0;
+  if(!v.preview.attached())
+  {
+    auto& gfx = system().doc.plugin<DocumentPlugin>().context;
+    v.preview.attach(&gfx, port_index{v.node, 0}, r.pixels);
+    v.idle.start();
+  }
+  else if(resized)
+  {
+    v.preview.setSize(r.pixels);
+  }
 
   // Taking the image asks for the next one. It refers to memory the next
   // readback writes: a copy.
@@ -273,8 +339,18 @@ void ProcessExecutorComponent::on_inletsChanged()
   {
     std::shared_ptr<scene_editor_exec_node> node;
     ossia::recabler recabler;
+    //! The new inlets, then the ones they replaced.
     ossia::inlets inls;
+    bool swapped{};
     std::vector<int32_t> oldKeys, newKeys;
+    std::unique_ptr<Node> gfxNode;
+
+    ~Swap()
+    {
+      if(swapped)
+        for(auto* p : inls)
+          delete p;
+    }
     void operator()()
     {
       auto& old = node->root_inputs();
@@ -287,18 +363,26 @@ void ProcessExecutorComponent::on_inletsChanged()
           recabler.copy_port(old[k], inls[std::size_t(it - newKeys.begin())]);
         else
           recabler.clear_cables(*old[k]);
-        delete old[k];
       }
-      old.clear();
       using namespace std;
-      swap(node->root_inputs(), inls);
-      node->set_inputs(newKeys);
+      swap(old, inls);
+      swapped = true;
+      node->set_node(std::move(gfxNode));
     }
   };
-  commands.push_back(
-      [s = std::make_shared<Swap>(Swap{
-           n, ossia::recabler{n, system().execGraph, {}, {}}, inls, m_keys, keys})] {
-    (*s)();
+  auto swap = std::make_shared<Swap>();
+  swap->node = n;
+  swap->recabler.node = n;
+  swap->recabler.graph = system().execGraph;
+  swap->inls = inls;
+  swap->oldKeys = m_keys;
+  swap->newKeys = keys;
+  swap->gfxNode = std::make_unique<Node>(m_mailbox, keys);
+  commands.push_back([swap = std::move(swap), gcq = weak_gc]() mutable {
+    (*swap)();
+    // What it replaced is released here, not there.
+    if(auto q = gcq.lock())
+      q->enqueue(Execution::gc(std::move(swap)));
   });
 
   // 2. The ports as they are now join the tables.

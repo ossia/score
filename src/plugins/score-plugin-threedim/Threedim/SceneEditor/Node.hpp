@@ -4,9 +4,9 @@
 #include <Threedim/SceneEditor/SceneGraft.hpp>
 
 #include <ossia/dataflow/geometry_port.hpp>
+#include <ossia/detail/triple_buffer.hpp>
 
 #include <memory>
-#include <mutex>
 #include <vector>
 
 namespace Gfx::SceneEditor
@@ -25,20 +25,20 @@ struct SceneMailbox
   }
   void set(BuiltScene s)
   {
-    auto p = std::make_shared<const BuiltScene>(std::move(s));
-    std::lock_guard l{m_mutex};
-    m_built = std::move(p);
+    m_built.produce(std::make_shared<const BuiltScene>(std::move(s)));
+    // What the renderer is done with, or never took, is freed here.
+    m_built.write_buffer().reset();
   }
+  //! Render thread: the latest one, whichever renderer asks and however often.
   //! Null until a scene was set.
-  std::shared_ptr<const BuiltScene> get() const
+  std::shared_ptr<const BuiltScene> get()
   {
-    std::lock_guard l{m_mutex};
-    return m_built;
+    m_built.consume();
+    return m_built.read_buffer();
   }
 
 private:
-  mutable std::mutex m_mutex;
-  std::shared_ptr<const BuiltScene> m_built;
+  ossia::triple_buffer<std::shared_ptr<const BuiltScene>> m_built;
 };
 
 /**

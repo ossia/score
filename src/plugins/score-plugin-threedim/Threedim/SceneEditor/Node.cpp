@@ -22,6 +22,11 @@ struct Renderer final : score::gfx::NodeRenderer
   std::shared_ptr<const BuiltScene> m_built;
   std::vector<Source> m_sources;
 
+  // What the inputs hold now: filled at each frame, in the memory of the
+  // last one.
+  std::vector<InputContent> m_contents;
+  std::vector<Source> m_current;
+
   explicit Renderer(const Node& n)
       : score::gfx::NodeRenderer{n}
       , m_node{n}
@@ -37,6 +42,7 @@ struct Renderer final : score::gfx::NodeRenderer
     m_scene = {};
     m_built = {};
     m_sources.clear();
+    m_contents.clear();
     m_initialized = false;
   }
   void update(score::gfx::RenderList&, QRhiResourceUpdateBatch&, score::gfx::Edge*) override
@@ -56,30 +62,31 @@ struct Renderer final : score::gfx::NodeRenderer
       m_scene = {};
       m_built = {};
       m_sources.clear();
+      m_contents.clear();
       return;
     }
 
-    std::vector<InputContent> contents;
-    std::vector<Source> sources;
+    m_contents.resize(m_node.inputKeys.size());
+    m_current.clear();
     for(std::size_t port = 0; port < m_node.inputKeys.size(); port++)
     {
-      InputContent c{.node = m_node.inputKeys[port], .scenes = {}};
+      auto& content = m_contents[port];
+      content.node = m_node.inputKeys[port];
+      content.scenes.clear();
       this->forEachSceneOnPort(int32_t(port), [&](const ossia::scene_spec& s) {
-        c.scenes.push_back(s.state);
-        sources.emplace_back(s.state.get(), s.state->version);
+        content.scenes.push_back(s.state);
+        m_current.emplace_back(s.state.get(), s.state->version);
       });
       // Between two inputs, so that a scene moving from one inlet to the
       // next is not taken for no change.
-      sources.emplace_back(nullptr, int64_t(port));
-      if(!c.scenes.empty())
-        contents.push_back(std::move(c));
+      m_current.emplace_back(nullptr, int64_t(port));
     }
 
-    if(built == m_built && sources == m_sources && m_scene.state)
+    if(built == m_built && m_current == m_sources && m_scene.state)
       return;
-    m_scene.state = graft(*built, contents);
+    m_scene.state = graft(*built, m_contents);
     m_built = std::move(built);
-    m_sources = std::move(sources);
+    std::swap(m_sources, m_current);
   }
 
   void runInitialPasses(

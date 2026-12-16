@@ -4,8 +4,8 @@
 
 #include <ossia/dataflow/geometry_port.hpp>
 
+#include <array>
 #include <functional>
-#include <map>
 #include <memory>
 
 namespace Gfx::SceneEditor
@@ -85,15 +85,21 @@ private:
     std::vector<ossia::material_component_ptr> materials;
     std::vector<ossia::animation_component_ptr> animations;
     std::vector<ossia::skeleton_component_ptr> skeletons;
+    //! Those of the files: two nodes of one file have the same.
+    ossia::hash_set<const void*> fromAssets;
     ossia::scene_node_id activeCamera{};
   };
-  //! path: where the node is, from the roots (see InputSlot).
+  //! at: the node, as m_index counts them; path: where it is, from the roots
+  //! (see InputSlot).
   ossia::scene_node_ptr buildNode(
-      const SceneData& scene, const SceneNode& node, Collected& collected,
+      const SceneData& scene, int32_t at, Collected& collected,
       std::vector<uint32_t>& path);
 
-  std::map<NodeKind, ShapeBuffers> m_shapes;
-  std::map<int32_t, NodeCache> m_nodes;
+  //! By kind; made when first used.
+  std::array<ShapeBuffers, nodeKindCount> m_shapes;
+  ossia::hash_map<int32_t, NodeCache> m_nodes;
+  //! Of the scene being built.
+  SceneIndex m_index;
   std::vector<InputSlot> m_inputs;
   //! Distinguishes the node ids of two editors in one document.
   uint64_t m_seed{};

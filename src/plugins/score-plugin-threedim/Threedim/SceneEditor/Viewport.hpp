@@ -12,6 +12,7 @@
 #include <vector>
 
 class QPainter;
+class QPlainTextEdit;
 namespace Gfx::SceneEditor
 {
 struct LoadedAsset;
@@ -211,7 +212,8 @@ private:
       QPainter& p, const QMatrix4x4& m, QVector3D centre, QVector3D u, QVector3D v,
       float radius, int32_t node, int segments = 40);
   void ring(QPainter& p, int handle, QVector3D axis, float radius);
-  void drawNode(QPainter& p, const SceneData& scene, const SceneNode& n);
+  void drawNode(
+      QPainter& p, const SceneNode& n, const QMatrix4x4& world, bool visible);
   void drawIcon(QPainter& p, const SceneNode& n, const QMatrix4x4& world, QColor col);
   void box(QPainter& p, const QMatrix4x4& world, QVector3D lo, QVector3D hi, int32_t node);
   void drawGizmo(QPainter& p);
@@ -235,6 +237,8 @@ private:
     float bonus;
   };
   std::vector<PickSegment> m_segments;
+  //! Of the scene being painted.
+  SceneIndex m_index;
   QMatrix4x4 m_view, m_proj;
   QRectF m_rect;
   //! View-space depth past which a line is cut (behind the eye); none in an
@@ -285,6 +289,13 @@ public:
   bool handleKey(QKeyEvent* ev);
   //! Places the editing view where a camera node is, looking its way.
   void viewThrough(int32_t cameraNode);
+  //! The line at the bottom: what the mouse does here, and the tool.
+  struct BottomLine
+  {
+    QString hint, tool;
+    QRectF hintRect, toolRect;
+  };
+  BottomLine bottomLine(const QFont& font) const;
   //! The keys, as shown by F1.
   static QString shortcutHelp();
   //! Where the ray through a point of the view meets the ground (y = 0), or
@@ -329,6 +340,7 @@ protected:
   void keyReleaseEvent(QKeyEvent*) override;
   void timerEvent(QTimerEvent*) override;
   void focusOutEvent(QFocusEvent*) override;
+  void resizeEvent(QResizeEvent*) override;
   bool event(QEvent*) override;
   //! Tab goes through the nodes here, not to the next widget.
   bool focusNextPrevChild(bool) override { return false; }
@@ -355,6 +367,8 @@ private:
   };
   void zoomAbout(QPointF pos, float factor);
   void stopFly();
+  void showHelp(bool show);
+  void placeHelp();
   QString statusText() const;
   QString infoText() const;
   //! An edit made in one go (a key): one undo step.
@@ -407,6 +421,7 @@ private:
   QPointF m_tangent;
   float m_pixelsPerRadian{100.f};
   bool m_edited{false};
-  bool m_showHelp{false};
+  //! The list of the keys, over the view, once it was asked for.
+  QPlainTextEdit* m_help{};
 };
 }

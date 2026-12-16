@@ -212,8 +212,9 @@ SceneBuilder::SceneBuilder()
 
 const SceneBuilder::ShapeBuffers& SceneBuilder::shape(NodeKind kind)
 {
-  if(auto it = m_shapes.find(kind); it != m_shapes.end())
-    return it->second;
+  ShapeBuffers& sb = m_shapes[std::size_t(kind)];
+  if(sb.positions)
+    return sb;
 
   const Shape s = makeShape(kind);
   auto floats = [](const std::shared_ptr<std::vector<float>>& b) {
@@ -226,7 +227,6 @@ const SceneBuilder::ShapeBuffers& SceneBuilder::shape(NodeKind kind)
     r->dirty_index = 1;
     return r;
   };
-  ShapeBuffers sb;
   sb.positions = floats(s.positions);
   sb.normals = floats(s.normals);
   sb.texcoords = floats(s.texcoords);
@@ -243,13 +243,14 @@ const SceneBuilder::ShapeBuffers& SceneBuilder::shape(NodeKind kind)
   sb.vertexCount = uint32_t(s.positions->size() / 3);
   sb.indexCount = uint32_t(s.indices->size());
   sb.bounds = ossia::compute_aabb_from_positions(s.positions->data(), sb.vertexCount);
-  return m_shapes.emplace(kind, std::move(sb)).first->second;
+  return sb;
 }
 
 ossia::scene_node_ptr SceneBuilder::buildNode(
-    const SceneData& scene, const SceneNode& node, Collected& collected,
+    const SceneData& scene, int32_t at, Collected& collected,
     std::vector<uint32_t>& path)
 {
+  const SceneNode& node = scene.nodes[at];
   auto& cache = m_nodes[node.id];
   if(cache.transformId == 0)
     cache.transformId = ossia::mint_stable_id();
@@ -429,10 +430,10 @@ ossia::scene_node_ptr SceneBuilder::buildNode(
       }
       for(const auto& r : cache.assetRoots)
         children->push_back(r);
-      auto append = [](auto& to, const auto& from) {
+      auto append = [&](auto& to, const auto& from) {
         if(from)
           for(const auto& x : *from)
-            if(std::find(to.begin(), to.end(), x) == to.end())
+            if(collected.fromAssets.insert(x.get()).second)
               to.push_back(x);
       };
       append(collected.materials, st.materials);
@@ -444,17 +445,48 @@ ossia::scene_node_ptr SceneBuilder::buildNode(
   {
     // Nothing of its own: what its inlet receives is put under it later,
     // where the scenes are (see graft()).
-    m_inputs.push_back(InputSlot{.node = node.id, .path = path});
+    InputSlot slot{.node = node.id, .path = path, .parts = {}};
+    for(int32_t child : m_index.children(at))
+    {
+      const auto* c = &scene.nodes[child];
+      if(c->kind != NodeKind::Part)
+        continue;
+      auto& partCache = m_nodes[c->id];
+      if(partCache.transformId == 0)
+        partCache.transformId = ossia::mint_stable_id();
+      partCache.kind = NodeKind::Part;
+      PartOverride part;
+      part.path = c->partPath.toStdString();
+      part.visible = c->visible;
+      part.node = c->id;
+      part.transform.stable_id = partCache.transformId;
+      part.transform.translation[0] = c->position.x();
+      part.transform.translation[1] = c->position.y();
+      part.transform.translation[2] = c->position.z();
+      const QQuaternion pq = c->orientation();
+      part.transform.rotation[0] = pq.x();
+      part.transform.rotation[1] = pq.y();
+      part.transform.rotation[2] = pq.z();
+      part.transform.rotation[3] = pq.scalar();
+      part.transform.scale[0] = c->scale.x();
+      part.transform.scale[1] = c->scale.y();
+      part.transform.scale[2] = c->scale.z();
+      slot.parts.push_back(std::move(part));
+    }
+    m_inputs.push_back(std::move(slot));
   }
   cache.kind = node.kind;
 
-  for(int32_t child : scene.childrenOf(node.id))
-    if(const auto* c = scene.find(child))
-    {
-      path.push_back(uint32_t(children->size()));
-      children->push_back(buildNode(scene, *c, collected, path));
-      path.pop_back();
-    }
+  for(int32_t child : m_index.children(at))
+  {
+    // The Part nodes of an input are not nodes of the scene: they say what
+    // to do to nodes of what it receives.
+    if(node.kind == NodeKind::Input && scene.nodes[child].kind == NodeKind::Part)
+      continue;
+    path.push_back(uint32_t(children->size()));
+    children->push_back(buildNode(scene, child, collected, path));
+    path.pop_back();
+  }
 
   out->children = std::move(children);
   return out;
@@ -464,21 +496,22 @@ std::shared_ptr<const ossia::scene_state> SceneBuilder::build(const SceneData& s
 {
   ++m_version;
   // Forget the nodes that are gone, so that their ids do not accumulate.
-  std::erase_if(m_nodes, [&](const auto& kv) { return !scene.find(kv.first); });
+  m_index.build(scene);
+  std::erase_if(m_nodes, [&](const auto& kv) { return m_index.find(kv.first) < 0; });
+  // All of them have their place before any is used: adding one moves the
+  // others, and buildNode() holds on to its own.
+  for(const auto& n : scene.nodes)
+    m_nodes.try_emplace(n.id);
 
   auto state = std::make_shared<ossia::scene_state>();
   auto roots = std::make_shared<std::vector<ossia::scene_node_ptr>>();
   Collected collected;
   m_inputs.clear();
   std::vector<uint32_t> path;
-  for(const auto& n : scene.nodes)
+  for(int32_t root : m_index.children(-1))
   {
-    // Roots, and nodes whose parent does not exist (a damaged document).
-    if(n.parent == -1 || !scene.find(n.parent))
-    {
-      path.assign(1, uint32_t(roots->size()));
-      roots->push_back(buildNode(scene, n, collected, path));
-    }
+    path.assign(1, uint32_t(roots->size()));
+    roots->push_back(buildNode(scene, root, collected, path));
   }
   state->roots = std::move(roots);
   state->materials = std::make_shared<std::vector<ossia::material_component_ptr>>(
