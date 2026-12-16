@@ -1,6 +1,7 @@
 // GUI test: the strips of the mixer panel, driven through their widgets. A
 // port's name shows the port in the device explorer; the gain readout under a
-// fader takes a typed value.
+// fader takes a typed value; the metronome's cue bus says what it is for and
+// cannot be removed.
 
 #include <Device/Node/DeviceNode.hpp>
 
@@ -22,10 +23,13 @@
 
 #include <QAbstractButton>
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QDoubleSpinBox>
 #include <QItemSelectionModel>
 #include <QLabel>
+#include <QMenu>
 #include <QMouseEvent>
+#include <QTimer>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -183,5 +187,43 @@ TEST_CASE("The gain readout under a fader takes a typed value", "[mixer][gui]")
     doc->commandStack().undo();
     settle();
     CHECK(master.gain() == Catch::Approx(1.));
+  });
+}
+
+TEST_CASE("The cue bus says what it is for and cannot be removed", "[mixer][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    settle();
+
+    auto mixer = mixerPanel(ctx);
+    REQUIRE(mixer);
+    auto strip = portStrip(*mixer, "/out/cue");
+    REQUIRE(strip);
+    auto title = titleOf(*strip, "/out/cue");
+    REQUIRE(title);
+    CHECK(title->whatsThis().contains("metronome"));
+
+    bool seen = false;
+    bool removable = true;
+    QTimer::singleShot(0, [&] {
+      if(auto menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
+      {
+        for(auto act : menu->actions())
+          if(act->text() == QObject::tr("Remove the bus"))
+          {
+            seen = true;
+            removable = act->isEnabled();
+          }
+        menu->close();
+      }
+    });
+    QContextMenuEvent ev{QContextMenuEvent::Mouse, QPoint{5, 5}, strip->mapToGlobal(QPoint{5, 5})};
+    QApplication::sendEvent(strip, &ev);
+    settle();
+
+    CHECK(seen);
+    CHECK(!removable);
   });
 }
