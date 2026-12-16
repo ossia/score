@@ -7,6 +7,7 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
+#include <Audio/AudioBus.hpp>
 #include <Audio/AudioDevice.hpp>
 #include <Audio/AudioRouting.hpp>
 #include <Execution/DocumentPlugin.hpp>
@@ -41,28 +42,25 @@ namespace
 {
 enum class Section
 {
-  Buses,
+  Groups,
   Inputs,
   Outputs,
-  Mapped,
-  Virtual,
+  Buses,
 };
-constexpr int section_count = 5;
+constexpr int section_count = 4;
 
 QString sectionName(Section s)
 {
   switch(s)
   {
-    case Section::Buses:
-      return QObject::tr("Buses");
+    case Section::Groups:
+      return QObject::tr("Groups");
     case Section::Inputs:
       return QObject::tr("Inputs");
     case Section::Outputs:
       return QObject::tr("Outputs");
-    case Section::Mapped:
-      return QObject::tr("Mapped");
-    case Section::Virtual:
-      return QObject::tr("Virtual");
+    case Section::Buses:
+      return QObject::tr("Buses");
   }
   return {};
 }
@@ -71,21 +69,23 @@ QString sectionHelp(Section s)
 {
   switch(s)
   {
-    case Section::Buses:
-      return QObject::tr("Intervals marked as buses in their inspector.");
+    case Section::Groups:
+      return QObject::tr(
+          "Intervals marked as groups in their inspector: the output of each one.");
     case Section::Inputs:
       return QObject::tr(
-          "The sound card's inputs, one per channel. A fader trims its channel for "
-          "everything that reads it: the main input and the mapped ports too.");
+          "The main input, then the sound card's inputs, one per channel. A fader "
+          "trims its channel for everything that reads it: the main input and the "
+          "buses that take it too.");
     case Section::Outputs:
       return QObject::tr(
           "The sound card's outputs, one per channel. A fader sets the level of "
-          "everything its channel gets: the main output and the mapped ports too.");
-    case Section::Mapped:
+          "everything its channel gets: the main output and the buses sent to it "
+          "too.");
+    case Section::Buses:
       return QObject::tr(
-          "The main input, and the ports mapped onto some channels of the card.");
-    case Section::Virtual:
-      return QObject::tr("Virtual ports, which carry sound between processes.");
+          "Buses sum what processes send to them, for the processes that read them. "
+          "A bus can also take channels of the sound card, and send to others.");
   }
   return {};
 }
@@ -202,31 +202,26 @@ public:
       tab->setChecked(!(hidden & (1 << i)));
       score::setHelp(tab, sectionHelp(Section(i)));
       side_lay->addWidget(tab, 1);
-      if(Section(i) == Section::Mapped || Section(i) == Section::Virtual)
+      if(Section(i) == Section::Buses)
       {
         auto add = new QToolButton{side};
         add->setText(QStringLiteral("+"));
         add->setAutoRaise(true);
         add->setFixedSize(tab_w, tab_w);
-        score::setHelp(
-            add, tr("Add a port to the audio device: some channels of the sound "
-                    "card, or a virtual port."));
-        const std::string kind = Section(i) == Section::Virtual ? "virtual" : "in";
-        connect(add, &QToolButton::clicked, this, [this, kind] {
+        score::setHelp(add, tr("Add a bus to the audio device."));
+        connect(add, &QToolButton::clicked, this, [this] {
           if(m_device)
-            Audio::addAudioPort(m_context, *m_device, this, kind);
+            Audio::addAudioPort(m_context, *m_device, this, "virtual");
         });
         side_lay->addWidget(add);
-      }
-      if(Section(i) == Section::Mapped)
-      {
+
         auto routing = new QToolButton{side};
         routing->setText(QStringLiteral("▦"));
         routing->setAutoRaise(true);
         routing->setFixedSize(tab_w, tab_w);
         score::setHelp(
-            routing, tr("Audio routing: every input and output port against the "
-                        "channels of the sound card."));
+            routing, tr("Audio routing: every bus against the channels of the "
+                        "sound card."));
         connect(routing, &QToolButton::clicked, this, [this] {
           Audio::showAudioRouting(m_context);
         });
@@ -392,12 +387,12 @@ private:
     m_busStrips.clear();
 
     auto& doc = m_context.model<Scenario::ScenarioDocumentModel>();
-    auto lay = stripsLayout(Section::Buses);
+    auto lay = stripsLayout(Section::Groups);
     for(auto itv : doc.busIntervals)
     {
       if(itv->graphal())
         continue;
-      auto s = new BusStrip{*itv, m_context, m_strips[int(Section::Buses)]};
+      auto s = new BusStrip{*itv, m_context, m_strips[int(Section::Groups)]};
       s->setStripWidth(width());
       lay->addWidget(s);
       m_busStrips.push_back(s);
@@ -428,6 +423,7 @@ private:
       m_portStrips.push_back(s);
     };
 
+    add(Section::Inputs, proto.main_audio_in, PortStrip::Meter::HardwareInputs);
     int i = 0;
     for(auto p : proto.audio_ins)
       add(Section::Inputs, p, PortStrip::Meter::HardwareInputs, {i++});
@@ -435,17 +431,12 @@ private:
     for(auto p : proto.audio_outs)
       add(Section::Outputs, p, PortStrip::Meter::HardwareOutputs, {i++});
 
-    // A mapped port is a set of hardware channels: its meter is theirs.
-    auto mapping = [](const ossia::mapped_audio_parameter& p) {
-      return std::vector<int>(p.mapping.begin(), p.mapping.end());
-    };
-    add(Section::Mapped, proto.main_audio_in, PortStrip::Meter::HardwareInputs);
-    for(auto p : proto.in_mappings)
-      add(Section::Mapped, p, PortStrip::Meter::HardwareInputs, mapping(*p));
-    for(auto p : proto.out_mappings)
-      add(Section::Mapped, p, PortStrip::Meter::HardwareOutputs, mapping(*p));
-    for(auto p : proto.virtaudio)
-      add(Section::Virtual, p, PortStrip::Meter::Virtual);
+    auto buses = proto.virtaudio;
+    std::stable_partition(buses.begin(), buses.end(), [](auto* p) {
+      return p->get_node().osc_address() == Audio::cueBus;
+    });
+    for(auto p : buses)
+      add(Section::Buses, p, PortStrip::Meter::Virtual);
 
     // The master: every output, after the master gain.
     if(auto p = proto.main_audio_out)
@@ -477,9 +468,9 @@ PanelDelegate::PanelDelegate(const score::GUIApplicationContext& ctx)
   m_widget->setLayout(new score::MarginLess<QHBoxLayout>);
   score::setHelp(
       m_widget,
-      QObject::tr("The audio mixer: the buses of the score, and the ports of the audio "
-                  "device.\nRight-click a strip, or a section's side, to change the "
-                  "width of the strips."));
+      QObject::tr("The audio mixer: the groups of the score, the channels of the sound "
+                  "card and the buses of the audio device.\nRight-click a strip, or a "
+                  "section's side, to change the width of the strips."));
 }
 
 QWidget* PanelDelegate::widget()

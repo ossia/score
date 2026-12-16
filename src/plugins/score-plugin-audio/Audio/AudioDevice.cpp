@@ -7,6 +7,7 @@
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
 #include <Audio/AudioApplicationPlugin.hpp>
+#include <Audio/AudioBus.hpp>
 #include <Audio/RoutingMatrix.hpp>
 #include <Audio/Settings/Model.hpp>
 
@@ -23,10 +24,10 @@
 #include <functional>
 #include <limits>
 
-#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QLabel>
+#include <QSpinBox>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Dataflow::AudioDevice)
@@ -174,9 +175,7 @@ void AudioDevice::removeNode(const State::Address& currentAddr)
       collectParameters(*node, params);
       for(auto p : params)
       {
-        if(auto m = dynamic_cast<ossia::mapped_audio_parameter*>(p))
-          m_protocol->unregister_parameter(*m);
-        else if(auto v = dynamic_cast<ossia::virtual_audio_parameter*>(p))
+        if(auto v = dynamic_cast<ossia::virtual_audio_parameter*>(p))
           m_protocol->unregister_parameter(*v);
       }
       publishPorts();
@@ -305,7 +304,7 @@ bool AudioDevice::reconnect()
 
     // The output of the metronome and the count-in: the first two outputs
     // until it is routed elsewhere in the explorer
-    if(!ossia::net::find_node(m_dev->get_root_node(), "/out/cue"))
+    if(!ossia::net::find_node(m_dev->get_root_node(), Audio::cueBus))
     {
       // Channels the sound card does not have are left out when it plays
       ossia::audio_mapping mapping{0, 1};
@@ -351,61 +350,51 @@ std::function<void()> AudioDevice::setupNode(
     ossia::net::node_base& node, const ossia::extended_attributes& attr)
 try
 {
-  auto kind_it = attr.find("audio-kind");
-  if(kind_it == attr.end())
-    return {}; // it will be added automatically
-
-  // An existing port is changed in place: running processes may hold a
-  // pointer to it. Changing it from mapped to virtual or back takes a
-  // reconnection. What the audio callback reads changes between two ticks,
-  // in the function returned here; everything else is prepared here.
-  std::function<void()> change;
-  auto kind = ossia::any_cast<std::string>(kind_it->second);
-  auto param = node.get_parameter();
-  if(kind == "in" || kind == "out")
-  {
-    const bool output = kind == "out";
-    auto chans = ossia::any_cast<ossia::audio_mapping>(attr.at("audio-mapping"));
-    for(auto& c : chans)
+  // An existing bus is changed in place: running processes may hold a pointer
+  // to it. What the audio callback reads changes between two ticks, in the
+  // function returned here; everything else is prepared here.
+  if(!Audio::isBus(attr))
+    return {};
+  auto bus = Audio::readBus(attr);
+  auto engineMapping = [](ossia::audio_mapping m) {
+    for(auto& c : m)
       if(c < 0)
         c = std::numeric_limits<int>::max();
-    if(!param)
-    {
-      node.set_parameter(
-          std::make_unique<ossia::mapped_audio_parameter>(output, chans, node));
-    }
-    else if(auto mapped = dynamic_cast<ossia::mapped_audio_parameter*>(param))
-    {
-      if(mapped->is_output != output && m_protocol)
-      {
-        m_protocol->unregister_parameter(*mapped);
-        (output ? m_protocol->out_mappings : m_protocol->in_mappings).push_back(mapped);
-      }
-      change = [mapped, output, upstream = m_protocol ? m_protocol->main_audio_in : nullptr,
-                mapping = std::make_shared<ossia::audio_mapping>(std::move(chans))] {
-        mapped->is_output = output;
-        mapped->stage = output ? ossia::audio_parameter::gain_stage::push
-                               : ossia::audio_parameter::gain_stage::pull;
-        mapped->upstream = output ? nullptr : upstream;
-        std::swap(mapped->mapping, *mapping);
-      };
-    }
-  }
-  else if(kind == "virtual")
+    return m;
+  };
+  auto inputs = engineMapping(bus.inputs);
+  auto outputs = engineMapping(bus.outputs);
+
+  std::function<void()> change;
+  auto param = node.get_parameter();
+  if(!param)
   {
-    auto chans = ossia::any_cast<int>(attr.at("audio-channels"));
-    if(!param)
+    auto p = std::make_unique<ossia::virtual_audio_parameter>(bus.channels, node);
+    // Not walked by the callback before the next publishPorts.
+    p->input_mapping = std::move(inputs);
+    p->output_mapping = std::move(outputs);
+    node.set_parameter(std::move(p));
+  }
+  else if(auto virt = dynamic_cast<ossia::virtual_audio_parameter*>(param))
+  {
+    struct Next
     {
-      node.set_parameter(std::make_unique<ossia::virtual_audio_parameter>(chans, node));
-    }
-    else if(auto virt = dynamic_cast<ossia::virtual_audio_parameter*>(param))
-    {
-      change = [virt, buffers = std::make_shared<ossia::virtual_audio_parameter::channels>(
-                          virt->make_channels(chans))] { virt->swap_channels(*buffers); };
-    }
+      ossia::virtual_audio_parameter::channels buffers;
+      ossia::audio_mapping inputs, outputs;
+    };
+    auto next = std::make_shared<Next>(
+        Next{virt->make_channels(bus.channels), std::move(inputs), std::move(outputs)});
+    change = [virt, next] {
+      virt->swap_channels(next->buffers);
+      std::swap(virt->input_mapping, next->inputs);
+      std::swap(virt->output_mapping, next->outputs);
+    };
   }
 
+  // A refresh of the explorer reads the bus back from here.
   auto x = node.get_extended_attributes();
+  x.erase("audio-mapping");
+  x.erase("audio-out-mapping");
   for(auto& e : attr)
   {
     x[e.first] = e.second;
@@ -491,11 +480,10 @@ public:
       , m_device{dev}
       , m_layout{this}
       , m_nameEdit{this}
-      , m_type{this}
       , m_channels{this}
       , m_help{new QLabel{this}}
-      , m_mapping{
-            new Audio::RoutingMatrix{Audio::RoutingMatrix::Direction::FromCard, this}}
+      , m_inputs{new Audio::RoutingMatrix{Audio::RoutingMatrix::Direction::FromCard, this}}
+      , m_outputs{new Audio::RoutingMatrix{Audio::RoutingMatrix::Direction::ToCard, this}}
       , m_buttons{
             QDialogButtonBox::StandardButton::Ok
                 | QDialogButtonBox::StandardButton::Cancel,
@@ -504,28 +492,38 @@ public:
     this->setMinimumWidth(500);
     m_layout.addRow(tr("Name"), &m_nameEdit);
     m_layout.addRow(tr("Channels"), &m_channels);
-    m_layout.addRow(tr("Type"), &m_type);
     m_help->setWordWrap(true);
+    m_help->setText(
+        tr("A bus sums what the processes set to output to it send, for the "
+           "processes set to read it. It can also take channels of the sound card, "
+           "and send to others. With both, it monitors the inputs it takes.\n")
+        + Audio::RoutingMatrix::help());
     m_layout.addRow(m_help);
-    m_mapping->setMinimumHeight(160);
-    m_layout.addRow(m_mapping);
+    for(auto [m, title] :
+        {std::pair{m_inputs, tr("From the sound card")},
+         std::pair{m_outputs, tr("To the sound card")}})
+    {
+      m->setMinimumHeight(120);
+      m_layout.addRow(new QLabel{title, this});
+      m_layout.addRow(m);
+    }
     m_layout.addWidget(&m_buttons);
 
     connect(&m_buttons, &QDialogButtonBox::accepted, this, &AudioAddressDialog::accept);
     connect(&m_buttons, &QDialogButtonBox::rejected, this, &AudioAddressDialog::reject);
 
-    m_type.addItems({tr("In"), tr("Out"), tr("Virtual")});
     m_channels.setRange(1, 127);
     m_channels.setValue(2);
-    m_type.setCurrentIndex(0);
 
-    con(m_type, SignalUtils::QComboBox_currentIndexChanged_int(), this,
-        [this] { updateType(); });
+    auto& set = score::AppContext().settings<Audio::Settings::Model>();
+    m_inputs->setCardChannels(set.getDefaultIn());
+    m_outputs->setCardChannels(set.getDefaultOut());
+
     con(m_channels, SignalUtils::QSpinBox_valueChanged_int(), this,
-        [this] { updateType(); });
-    con(m_nameEdit, &QLineEdit::textChanged, this, [this] { updateType(); });
+        [this] { updatePorts(); });
+    con(m_nameEdit, &QLineEdit::textChanged, this, [this] { updatePorts(); });
 
-    updateType();
+    updatePorts();
   }
 
   AudioAddressDialog(
@@ -535,56 +533,30 @@ public:
   {
     m_original = addr.extendedAttributes;
     m_nameEdit.setText(addr.name);
-    const auto& x = addr.extendedAttributes;
-    if(auto it = x.find("audio-channels"); it != x.end())
-      if(auto c = ossia::any_cast<int>(&it->second))
-        m_channels.setValue(*c);
-    if(auto it = x.find("audio-kind"); it != x.end())
-      if(auto k = ossia::any_cast<std::string>(&it->second))
-        m_type.setCurrentIndex(*k == "out" ? 1 : *k == "virtual" ? 2 : 0);
-    if(auto it = x.find("audio-mapping"); it != x.end())
-      if(auto m = ossia::any_cast<ossia::audio_mapping>(&it->second))
-        m_mapping->setPorts({{portName(), *m}});
-    updateType();
+    const auto bus = Audio::readBus(addr.extendedAttributes);
+    m_channels.setValue(bus.channels);
+    m_inputs->setPorts({{portName(), bus.inputs}});
+    m_outputs->setPorts({{portName(), bus.outputs}});
+    updatePorts();
   }
 
   QString portName() const
   {
     auto n = m_nameEdit.text().trimmed();
-    return n.isEmpty() ? tr("Port") : n;
+    return n.isEmpty() ? tr("Bus") : n;
   }
 
-  void updateType()
+  void updatePorts()
   {
-    const int k = m_type.currentIndex();
-    if(k == 2)
-    {
-      m_help->setText(
-          tr("A virtual port carries sound between processes, not to the sound "
-             "card: set the output of some processes to it, and the input of "
-             "others."));
-      m_mapping->hide();
-      return;
-    }
-    m_help->setText(Audio::RoutingMatrix::help());
-    m_mapping->show();
-
-    auto& set = score::AppContext().settings<Audio::Settings::Model>();
-    const int cards = k == 0 ? set.getDefaultIn() : set.getDefaultOut();
-    m_mapping->setDirection(
-        k == 0 ? Audio::RoutingMatrix::Direction::FromCard
-               : Audio::RoutingMatrix::Direction::ToCard);
-    m_mapping->setCardChannels(cards);
-
-    ossia::int_vector m;
-    if(!m_mapping->ports().empty())
-      m = m_mapping->ports().front().mapping;
     const int n = m_channels.value();
-    const int old = int(m.size());
-    m.resize(n);
-    for(int i = old; i < n; i++)
-      m[i] = i < cards ? i : Audio::unrouted;
-    m_mapping->setPorts({{portName(), std::move(m)}});
+    for(auto m : {m_inputs, m_outputs})
+    {
+      ossia::int_vector mapping;
+      if(!m->ports().empty())
+        mapping = m->ports().front().mapping;
+      mapping.resize(n, Audio::unrouted);
+      m->setPorts({{portName(), std::move(mapping)}});
+    }
   }
 
   Device::AddressSettings getSettings() const override
@@ -593,23 +565,13 @@ public:
     addr.name = m_nameEdit.text();
     addr.value = ossia::value{};
     addr.extendedAttributes = m_original;
-    switch(m_type.currentIndex())
-    {
-      case 0:
-        addr.extendedAttributes["audio-kind"] = std::string("in");
-        break;
-      case 1:
-        addr.extendedAttributes["audio-kind"] = std::string("out");
-        break;
-      case 2:
-        addr.extendedAttributes["audio-kind"] = std::string("virtual");
-        break;
-    }
-    addr.extendedAttributes["audio-channels"] = m_channels.value();
-    if(m_type.currentIndex() != 2 && !m_mapping->ports().empty())
-      addr.extendedAttributes["audio-mapping"] = m_mapping->ports().front().mapping;
-    else
-      addr.extendedAttributes.erase("audio-mapping");
+    Audio::BusSettings bus;
+    bus.channels = m_channels.value();
+    if(!m_inputs->ports().empty())
+      bus.inputs = m_inputs->ports().front().mapping;
+    if(!m_outputs->ports().empty())
+      bus.outputs = m_outputs->ports().front().mapping;
+    Audio::writeBus(addr.extendedAttributes, bus);
     return addr;
   }
 
@@ -617,10 +579,10 @@ public:
 
   QFormLayout m_layout;
   State::AddressFragmentLineEdit m_nameEdit;
-  QComboBox m_type;
   QSpinBox m_channels;
   QLabel* m_help{};
-  Audio::RoutingMatrix* m_mapping{};
+  Audio::RoutingMatrix* m_inputs{};
+  Audio::RoutingMatrix* m_outputs{};
   QDialogButtonBox m_buttons;
   ossia::extended_attributes m_original;
 };

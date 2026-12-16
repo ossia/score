@@ -169,7 +169,7 @@ private:
   bool m_highlighted{};
 };
 
-//! An interval marked as a bus.
+//! An interval marked as a group.
 class BusStrip final : public Strip
 {
 public:
@@ -201,7 +201,7 @@ private:
 };
 
 //! A parameter of the audio device: a hardware channel, the main input or
-//! output, a mapped or a virtual port.
+//! output, or a bus.
 class PortStrip final
     : public Strip
     , public Nano::Observer
@@ -212,7 +212,7 @@ public:
     None,
     HardwareInputs,
     HardwareOutputs,
-    //! What the graph writes to a virtual port.
+    //! What a bus carries.
     Virtual,
   };
   //! `channels`: which channels of the hardware meter are this port's, all

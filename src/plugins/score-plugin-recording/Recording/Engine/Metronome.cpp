@@ -230,8 +230,8 @@ ossia::net::parameter_base* Metronome::cueOutput(const score::DocumentContext& c
 
 std::vector<int> Metronome::cueChannels(const score::DocumentContext& ctx)
 {
-  if(auto* p = dynamic_cast<ossia::mapped_audio_parameter*>(cueOutput(ctx)))
-    return {p->mapping.begin(), p->mapping.end()};
+  if(auto* b = dynamic_cast<ossia::virtual_audio_parameter*>(cueOutput(ctx)))
+    return {b->output_mapping.begin(), b->output_mapping.end()};
   return {0, 1};
 }
 
