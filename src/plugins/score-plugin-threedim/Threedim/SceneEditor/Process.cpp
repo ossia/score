@@ -188,7 +188,7 @@ void DataStreamReader::read(const Gfx::SceneEditor::SceneNode& n)
            << n.range << n.innerCone << n.outerCone << n.castShadow << n.fov
            << n.nearPlane << n.farPlane << n.activeCamera << n.assetPath
            << (int32_t)n.decay << n.lightWidth << n.lightHeight << n.lightRadius
-           << n.shadowBias << n.shadowNormalBias;
+           << n.shadowBias << n.shadowNormalBias << n.partPath;
 }
 
 template <>
@@ -200,7 +200,8 @@ void DataStreamWriter::write(Gfx::SceneEditor::SceneNode& n)
       >> n.emissiveStrength >> light >> n.lightColor >> n.intensity >> n.range
       >> n.innerCone >> n.outerCone >> n.castShadow >> n.fov >> n.nearPlane
       >> n.farPlane >> n.activeCamera >> n.assetPath >> decay >> n.lightWidth
-      >> n.lightHeight >> n.lightRadius >> n.shadowBias >> n.shadowNormalBias;
+      >> n.lightHeight >> n.lightRadius >> n.shadowBias >> n.shadowNormalBias
+      >> n.partPath;
   n.decay = (Gfx::SceneEditor::LightDecay)decay;
   n.kind = (Gfx::SceneEditor::NodeKind)kind;
   n.light = (Gfx::SceneEditor::LightKind)light;
@@ -305,6 +306,10 @@ QJsonObject sceneToJson(const Gfx::SceneEditor::SceneData& s)
     {
       o["Asset"] = n.assetPath;
     }
+    else if(n.kind == Gfx::SceneEditor::NodeKind::Part)
+    {
+      o["Part"] = n.partPath;
+    }
     nodes.push_back(o);
   }
   QJsonObject root;
@@ -325,7 +330,7 @@ Gfx::SceneEditor::SceneData sceneFromJson(const QJsonObject& root)
     n.id = o["Id"].toInt();
     n.parent = o["Parent"].toInt(-1);
     n.name = o["Name"].toString();
-    n.kind = (NodeKind)std::clamp(o["Kind"].toInt(), 0, (int)NodeKind::Input);
+    n.kind = (NodeKind)std::clamp(o["Kind"].toInt(), 0, (int)NodeKind::Part);
     n.visible = o["Visible"].toBool(true);
     n.position = vec3(o["Position"], n.position);
     n.rotation = vec3(o["Rotation"], n.rotation);
@@ -353,6 +358,7 @@ Gfx::SceneEditor::SceneData sceneFromJson(const QJsonObject& root)
     n.farPlane = (float)o["Far"].toDouble(n.farPlane);
     n.activeCamera = o["Active"].toBool(false);
     n.assetPath = o["Asset"].toString();
+    n.partPath = o["Part"].toString();
     // Ids are what parents and the GPU caches refer to: no duplicates.
     if(n.id <= 0 || s.find(n.id))
       continue;

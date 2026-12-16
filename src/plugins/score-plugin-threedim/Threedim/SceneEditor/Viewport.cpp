@@ -224,6 +224,8 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
     col = QColor(200, 190, 230);
   else if(n.kind == NodeKind::Input)
     col = QColor(140, 215, 160);
+  else if(n.kind == NodeKind::Part)
+    col = QColor(120, 185, 140);
   else
     col = QColor(170, 170, 170);
   if(isSelected)
@@ -403,6 +405,9 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
     case NodeKind::Asset:
     // What an input holds is not known here: its place only, as an icon.
     case NodeKind::Input:
+    // A part of what comes in: where its transform puts the origin of the
+    // input, as an icon.
+    case NodeKind::Part:
       break;
     case NodeKind::Camera:
     {
@@ -438,7 +443,7 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
     // Lights, cameras and groups have no shape in the picture: an icon, of
     // the same size wherever it is, that can be clicked.
     if(n.kind == NodeKind::Light || n.kind == NodeKind::Camera || n.kind == NodeKind::Empty
-       || n.kind == NodeKind::Input)
+       || n.kind == NodeKind::Input || n.kind == NodeKind::Part)
       drawIcon(p, n, world, col);
     // The selection: the corners of its box.
     if(isSelected && n.isPrimitive())
@@ -651,6 +656,17 @@ void ViewportPainter::drawIcon(
       p.drawLine(tip, tip + QPointF{-4. * s, 3.5 * s});
     }
     pick(9. * s);
+  }
+  else if(n.kind == NodeKind::Part)
+  {
+    // A piece taken out of a whole: a small square in the corner of a larger one.
+    for(const auto& pen : {QPen{dark, 3.4}, QPen{col, 1.6}})
+    {
+      p.setPen(pen);
+      p.drawRect(QRectF{c.x() - 7. * s, c.y() - 7. * s, 14. * s, 14. * s});
+      p.drawRect(QRectF{c.x() - 1. * s, c.y() - 1. * s, 8. * s, 8. * s});
+    }
+    pick(8. * s);
   }
   else
   {

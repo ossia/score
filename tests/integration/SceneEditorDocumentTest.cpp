@@ -1180,6 +1180,59 @@ TEST_CASE(
     if(qEnvironmentVariableIsSet("SCORE_TEST_KEEP_IMAGES"))
       moved.save(qEnvironmentVariable("SCORE_TEST_KEEP_IMAGES") + "/live-moved.png");
 
+    // A part of what comes in, lifted while it plays: the cube of the source
+    // leaves its floor.
+    REQUIRE(selectNode(*editor, "Input"));
+    REQUIRE(addNode(*editor, "Part of an input"));
+    REQUIRE(!nodeNamed(*doc, "Part").isEmpty());
+    CHECK(nodeNamed(*doc, "Part")["Parent"].toInt() == nodeNamed(*doc, "Input")["Id"].toInt());
+    // A part is not an input: no inlet of its own.
+    CHECK(proc->inlets().size() == 1);
+    REQUIRE(selectNode(*editor, "Part"));
+    auto* nodes = field<QLineEdit>(*editor, "Nodes");
+    REQUIRE(nodes);
+    nodes->setText("Cube");
+    QMetaObject::invokeMethod(nodes, "editingFinished");
+    CHECK(nodeNamed(*doc, "Part")["Part"].toString() == "Cube");
+    const auto partPosition = numberBoxes(*editor, "Position");
+    REQUIRE(partPosition.size() == 3);
+    partPosition[1]->setValue(2.);
+    QMetaObject::invokeMethod(partPosition[1], "editingFinished");
+    if(auto* tree = editor->findChild<QTreeWidget*>())
+      tree->setCurrentItem(nullptr);
+    int liftedMost = 0;
+    QImage lifted;
+    const bool didLift = waitFor(
+        [&] {
+          lifted = view->grab().toImage();
+          liftedMost = std::max(liftedMost, differingPixels(lifted, moved));
+          return liftedMost > 300;
+        },
+        8000);
+    CAPTURE(liftedMost);
+    CHECK(didLift);
+    if(qEnvironmentVariableIsSet("SCORE_TEST_KEEP_IMAGES"))
+      lifted.save(qEnvironmentVariable("SCORE_TEST_KEEP_IMAGES") + "/live-part.png");
+    // Saved with the scene, in both formats.
+    for(const bool json : {true, false})
+    {
+      INFO((json ? "json" : "binary"));
+      auto* again = json ? reload_via_json(ctx, *doc) : reload_via_bytes(ctx, *doc);
+      REQUIRE(again);
+      CHECK(nodeNamed(*again, "Part")["Part"].toString() == "Cube");
+      CHECK(nodeNamed(*again, "Part")["Position"].toArray()[1].toDouble() == 2.);
+      REQUIRE(sceneEditors(*again).size() == 2);
+      CHECK(sceneEditors(*again)[1]->inlets().size() == 1);
+      ctx.docManager.forceCloseDocument(ctx, *again);
+    }
+    {
+      // Out of the way for what follows.
+      REQUIRE(selectNode(*editor, "Part"));
+      QKeyEvent del{QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier};
+      QCoreApplication::sendEvent(view, &del);
+      REQUIRE(nodeNamed(*doc, "Part").isEmpty());
+    }
+
     // Stopped again: the view draws the document's scene on its own again.
     exec.request_stop();
     waitFor([] { return false; }, 500);

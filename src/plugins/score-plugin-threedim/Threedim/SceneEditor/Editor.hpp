@@ -14,6 +14,7 @@
 #include <functional>
 #include <vector>
 
+class QAction;
 class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
@@ -154,6 +155,8 @@ private:
   QCheckBox* m_active{};
   // Asset
   QLineEdit* m_assetPath{};
+  QLineEdit* m_partPath{};
+  QAction* m_addPart{};
   std::vector<std::pair<QPushButton*, std::function<QVector3D(const SceneNode&)>>> m_colorButtons;
 };
 }

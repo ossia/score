@@ -34,7 +34,14 @@ enum class NodeKind : int32_t
   Asset,
   //! What an inlet of the process receives while the score plays: a scene or
   //! a geometry made elsewhere (a depth camera, a generator), placed here.
-  Input
+  Input,
+  /**
+   * Some of the nodes an Input node receives, named by their path in what
+   * comes in: its transform is applied to them, on top of the one they come
+   * with, and hiding it hides them. Always under its Input node. It is kept
+   * with the scene whether or not such nodes are there at the moment.
+   */
+  Part
 };
 
 //! The modes of the Light process, in its order.
@@ -112,6 +119,12 @@ struct SceneNode
 
   // Assets: the file the node shows.
   QString assetPath;
+
+  // Parts: which nodes of what the Input node above receives. Their names
+  // from the roots down, separated by '/', with the wildcards of the scene
+  // tools (Scene Graph Filter...): '*' any name or part of one, '**' any
+  // number of levels, '?' one character. Empty: none.
+  QString partPath;
 
   bool operator==(const SceneNode&) const noexcept = default;
 

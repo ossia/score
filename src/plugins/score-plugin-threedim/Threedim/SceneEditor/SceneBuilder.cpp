@@ -444,13 +444,45 @@ ossia::scene_node_ptr SceneBuilder::buildNode(
   {
     // Nothing of its own: what its inlet receives is put under it later,
     // where the scenes are (see graft()).
-    m_inputs.push_back(InputSlot{.node = node.id, .path = path});
+    InputSlot slot{.node = node.id, .path = path, .parts = {}};
+    for(int32_t child : scene.childrenOf(node.id))
+    {
+      const auto* c = scene.find(child);
+      if(!c || c->kind != NodeKind::Part)
+        continue;
+      auto& partCache = m_nodes[c->id];
+      if(partCache.transformId == 0)
+        partCache.transformId = ossia::mint_stable_id();
+      partCache.kind = NodeKind::Part;
+      PartOverride part;
+      part.path = c->partPath.toStdString();
+      part.visible = c->visible;
+      part.node = c->id;
+      part.transform.stable_id = partCache.transformId;
+      part.transform.translation[0] = c->position.x();
+      part.transform.translation[1] = c->position.y();
+      part.transform.translation[2] = c->position.z();
+      const QQuaternion pq = c->orientation();
+      part.transform.rotation[0] = pq.x();
+      part.transform.rotation[1] = pq.y();
+      part.transform.rotation[2] = pq.z();
+      part.transform.rotation[3] = pq.scalar();
+      part.transform.scale[0] = c->scale.x();
+      part.transform.scale[1] = c->scale.y();
+      part.transform.scale[2] = c->scale.z();
+      slot.parts.push_back(std::move(part));
+    }
+    m_inputs.push_back(std::move(slot));
   }
   cache.kind = node.kind;
 
   for(int32_t child : scene.childrenOf(node.id))
     if(const auto* c = scene.find(child))
     {
+      // The Part nodes of an input are not nodes of the scene: they say what
+      // to do to nodes of what it receives.
+      if(node.kind == NodeKind::Input && c->kind == NodeKind::Part)
+        continue;
       path.push_back(uint32_t(children->size()));
       children->push_back(buildNode(scene, *c, collected, path));
       path.pop_back();

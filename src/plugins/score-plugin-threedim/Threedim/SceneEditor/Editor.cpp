@@ -295,6 +295,11 @@ QIcon kindIcon(NodeKind kind)
       p.drawLine(19, 16, 14, 11);
       p.drawLine(19, 16, 14, 21);
       break;
+    case NodeKind::Part:
+      p.setPen(QPen{QColor(120, 185, 140), 2.4});
+      p.drawRect(5, 5, 22, 22);
+      p.drawRect(15, 15, 12, 12);
+      break;
     case NodeKind::Empty:
       p.setPen(QPen{QColor(160, 160, 165), 2.4});
       p.drawLine(16, 5, 16, 27);
@@ -388,6 +393,15 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
       ->setToolTip(tr(
           "A place for a scene or a geometry made by another process: the node gets an "
           "inlet, and what is connected to it is shown there while the score plays"));
+  m_addPart = menu->addAction(tr("Part of an input"), this, [this] { addNode(NodeKind::Part); });
+  m_addPart->setToolTip(tr(
+      "Moves or hides some of the nodes the selected Input receives, named by their "
+      "path in what comes in. Select an Input node first"));
+  connect(menu, &QMenu::aboutToShow, this, [this] {
+    const auto* sel = m_model.scene().find(m_selected);
+    m_addPart->setEnabled(
+        sel && (sel->kind == NodeKind::Input || sel->kind == NodeKind::Part));
+  });
   menu->setToolTipsVisible(true);
   add->setMenu(menu);
   m_addButton = add;
@@ -824,7 +838,16 @@ void Editor::addNode(NodeKind kind)
   SceneData s = m_model.scene();
   // Under the selected group, else at the root.
   const auto* sel = s.find(m_selected);
-  const int32_t id = s.add(kind, sel && sel->kind == NodeKind::Empty ? sel->id : -1);
+  int32_t parent = sel && sel->kind == NodeKind::Empty ? sel->id : -1;
+  if(kind == NodeKind::Part)
+  {
+    // Under the Input node it is a part of: the selected one, or the one of
+    // the selected part.
+    if(!sel || (sel->kind != NodeKind::Input && sel->kind != NodeKind::Part))
+      return;
+    parent = sel->kind == NodeKind::Input ? sel->id : sel->parent;
+  }
+  const int32_t id = s.add(kind, parent);
   auto* n = s.find(id);
   if(kind == NodeKind::Camera)
   {
@@ -832,7 +855,7 @@ void Editor::addNode(NodeKind kind)
     placeAtView(s, *n, m_view->camera());
     n->fov = m_view->camera().fov;
   }
-  else if(kind == NodeKind::Input)
+  else if(kind == NodeKind::Input || kind == NodeKind::Part)
   {
     // Where it is: what comes in is not moved until the node is.
   }
@@ -1381,6 +1404,27 @@ QWidget* Editor::makeProperties()
     f->addRow(row);
     m_kindPages->addWidget(page);
   }
+  {
+    auto page = new QWidget;
+    auto f = new QFormLayout{page};
+    f->setContentsMargins(0, 8, 0, 0);
+    m_partPath = new QLineEdit;
+    m_partPath->setPlaceholderText(tr("Name, Group/Name, **/Name..."));
+    m_partPath->setToolTip(tr(
+        "The nodes of what the Input receives that this moves: their names from the top "
+        "down, separated by '/'.\n"
+        "'*' stands for any name or part of one, '**' for any number of levels, '?' for "
+        "one character.\n"
+        "A geometry connected directly is one node without a name: '*' names it.\n"
+        "The transform is applied on top of the one the nodes come with; hiding this "
+        "hides them."));
+    connect(m_partPath, &QLineEdit::editingFinished, this, [this] {
+      const QString path = m_partPath->text().trimmed();
+      editSelected([&](SceneData&, SceneNode& n) { n.partPath = path; });
+    });
+    f->addRow(tr("Nodes"), m_partPath);
+    m_kindPages->addWidget(page);
+  }
   form->addRow(m_kindPages);
   return m_properties;
 }
@@ -1430,7 +1474,10 @@ void Editor::refreshProperties()
         : n->kind == NodeKind::Light     ? 2
         : n->kind == NodeKind::Camera    ? 3
         : n->kind == NodeKind::Asset     ? 4
+        : n->kind == NodeKind::Part      ? 5
                                          : 0);
+    if(!m_partPath->hasFocus())
+      m_partPath->setText(n->partPath);
     if(!m_assetPath->hasFocus())
       m_assetPath->setText(n->assetPath);
     auto setIf = [](QDoubleSpinBox* b, float v) { if(!b->hasFocus()) b->setValue(v); };

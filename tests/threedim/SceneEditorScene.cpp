@@ -1819,3 +1819,166 @@ TEST_CASE("Scene Editor inputs: the document's camera is the one that counts", "
   const auto out2 = graft(noCamera, std::span<const InputContent>{&content, 1});
   REQUIRE(out2->active_camera_id == incoming->active_camera_id);
 }
+
+TEST_CASE("Scene Editor inputs: a Part node moves and hides nodes of what comes in", "[scene_editor]")
+{
+  // What comes in: a group "Rig" at x = 1 holding a cube "Hand" at y = 2 and
+  // a sphere "Head"; and a cylinder "Prop" at the root.
+  SceneData in;
+  const int rig = in.add(NodeKind::Empty);
+  in.find(rig)->name = "Rig";
+  in.find(rig)->position = {1.f, 0.f, 0.f};
+  const int hand = in.add(NodeKind::Cube, rig);
+  in.find(hand)->name = "Hand";
+  in.find(hand)->position = {0.f, 2.f, 0.f};
+  in.find(hand)->color = {0.f, 0.25f, 0.f, 1.f};
+  const int head = in.add(NodeKind::Sphere, rig);
+  in.find(head)->name = "Head";
+  in.find(head)->color = {0.f, 0.5f, 0.f, 1.f};
+  const int prop = in.add(NodeKind::Cylinder);
+  in.find(prop)->name = "Prop";
+  in.find(prop)->color = {0.f, 0.75f, 0.f, 1.f};
+  SceneBuilder upstream;
+  const auto incoming = upstream.build(in);
+
+  // Where the draw of a given green is.
+  const auto where = [](const score::gfx::FlatScene& flat, float green) -> std::optional<QVector3D> {
+    for(const auto& dc : flat.draws)
+      if(dc.material && dc.material->base_color_factor[1] == Approx(green))
+        return dc.worldTransform.column(3).toVector3D();
+    return std::nullopt;
+  };
+
+  SceneData s;
+  const int input = s.add(NodeKind::Input);
+  s.find(input)->position = {0.f, 0.f, 10.f};
+  const int part = s.add(NodeKind::Part, input);
+  REQUIRE(s.find(part)->name == "Part");
+  SceneBuilder builder;
+  const InputContent content{.node = input, .scenes = {incoming}};
+  const auto shown = [&] {
+    const BuiltScene built = builder.buildWithInputs(s);
+    return flatten(graft(built, std::span<const InputContent>{&content, 1}));
+  };
+
+  // A Part node is not a node of the scene, and one that names nothing
+  // changes nothing.
+  {
+    const BuiltScene built = builder.buildWithInputs(s);
+    REQUIRE(built.inputs.size() == 1);
+    REQUIRE(built.inputs[0].parts.size() == 1);
+    REQUIRE(flatten(built.state).draws.empty());
+    auto flat = shown();
+    REQUIRE(flat.draws.size() == 3);
+    requireNear(*where(flat, 0.25f), {1.f, 2.f, 10.f});
+    requireNear(*where(flat, 0.5f), {1.f, 0.f, 10.f});
+    requireNear(*where(flat, 0.75f), {0.f, 0.f, 10.f});
+  }
+
+  // A node under a group, by its path: moved on top of where it comes, in
+  // the space of its parent. The others stay.
+  s.find(part)->partPath = "Rig/Hand";
+  s.find(part)->position = {0.f, 0.f, 5.f};
+  {
+    auto flat = shown();
+    REQUIRE(flat.draws.size() == 3);
+    requireNear(*where(flat, 0.25f), {1.f, 2.f, 15.f});
+    requireNear(*where(flat, 0.5f), {1.f, 0.f, 10.f});
+    requireNear(*where(flat, 0.75f), {0.f, 0.f, 10.f});
+  }
+
+  // Anywhere below, by its name alone.
+  s.find(part)->partPath = "**/Head";
+  {
+    auto flat = shown();
+    requireNear(*where(flat, 0.25f), {1.f, 2.f, 10.f});
+    requireNear(*where(flat, 0.5f), {1.f, 0.f, 15.f});
+  }
+
+  // A root, with what is under it; scaled about the origin of the input.
+  s.find(part)->partPath = "Rig";
+  s.find(part)->position = {0.f, 0.f, 0.f};
+  s.find(part)->scale = {2.f, 2.f, 2.f};
+  {
+    auto flat = shown();
+    requireNear(*where(flat, 0.25f), {2.f, 4.f, 10.f});
+    requireNear(*where(flat, 0.5f), {2.f, 0.f, 10.f});
+    requireNear(*where(flat, 0.75f), {0.f, 0.f, 10.f});
+  }
+
+  // A path that matches at every level moves the top one only: once.
+  s.find(part)->partPath = "**";
+  s.find(part)->scale = {1.f, 1.f, 1.f};
+  s.find(part)->position = {0.f, 1.f, 0.f};
+  {
+    auto flat = shown();
+    requireNear(*where(flat, 0.25f), {1.f, 3.f, 10.f});
+    requireNear(*where(flat, 0.5f), {1.f, 1.f, 10.f});
+    requireNear(*where(flat, 0.75f), {0.f, 1.f, 10.f});
+  }
+
+  // Hidden: the nodes it names are, the others are not.
+  s.find(part)->partPath = "Rig/*";
+  s.find(part)->visible = false;
+  {
+    auto flat = shown();
+    REQUIRE(flat.draws.size() == 1);
+    REQUIRE(where(flat, 0.75f));
+  }
+
+  // Two parts: each its nodes; and nodes that are not there (yet) are no
+  // trouble.
+  s.find(part)->visible = true;
+  s.find(part)->partPath = "Prop";
+  s.find(part)->position = {0.f, 0.f, 1.f};
+  const int part2 = s.add(NodeKind::Part, input);
+  s.find(part2)->partPath = "Rig/Hand";
+  s.find(part2)->position = {0.f, 0.f, 2.f};
+  const int part3 = s.add(NodeKind::Part, input);
+  s.find(part3)->partPath = "Nothing/Here";
+  s.find(part3)->position = {9.f, 9.f, 9.f};
+  {
+    auto flat = shown();
+    REQUIRE(flat.draws.size() == 3);
+    requireNear(*where(flat, 0.75f), {0.f, 0.f, 11.f});
+    requireNear(*where(flat, 0.25f), {1.f, 2.f, 12.f});
+    requireNear(*where(flat, 0.5f), {1.f, 0.f, 10.f});
+  }
+
+  // The incoming scene is not touched: what no part names is the same
+  // object in what goes out.
+  {
+    const BuiltScene built = builder.buildWithInputs(s);
+    const auto out = graft(built, std::span<const InputContent>{&content, 1});
+    REQUIRE(flatten(incoming).draws.size() == 3);
+    requireNear(*where(flatten(incoming), 0.25f), {1.f, 2.f, 0.f});
+    (void)out;
+  }
+  (void)prop;
+}
+
+TEST_CASE("Scene Editor inputs: a geometry without a name is a part too", "[scene_editor]")
+{
+  // What a geometry connected directly arrives as: one node with no name.
+  auto node = std::make_shared<ossia::scene_node>();
+  SceneBuilder shapes;
+  SceneData one;
+  one.add(NodeKind::Cube);
+  const auto cube = shapes.build(one);
+  node->children = (*cube->roots)[0]->children;
+  auto incoming = std::make_shared<ossia::scene_state>(*cube);
+  incoming->roots = std::make_shared<std::vector<ossia::scene_node_ptr>>(
+      std::vector<ossia::scene_node_ptr>{node});
+
+  SceneData s;
+  const int input = s.add(NodeKind::Input);
+  const int part = s.add(NodeKind::Part, input);
+  s.find(part)->partPath = "*";
+  s.find(part)->position = {0.f, 4.f, 0.f};
+  SceneBuilder builder;
+  const BuiltScene built = builder.buildWithInputs(s);
+  const InputContent content{.node = input, .scenes = {incoming}};
+  const auto flat = flatten(graft(built, std::span<const InputContent>{&content, 1}));
+  REQUIRE(flat.draws.size() == 1);
+  requireNear(flat.draws[0].worldTransform.column(3).toVector3D(), {0.f, 4.f, 0.f});
+}
