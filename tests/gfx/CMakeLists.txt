@@ -2329,6 +2329,9 @@ score_add_gfx_test(csf_empty_target_count GfxCsfEmptyTargetCount.cpp)
 # A feedback receiver's geometry auxiliary keeps its contents (C45).
 score_add_gfx_test(csf_aux_feedback_counter GfxCsfAuxFeedbackCounter.cpp)
 
+# A 3D_IMAGE pass targeting a geometry auxiliary is sized from it.
+score_add_gfx_test(csf_aux_image_dispatch GfxCsfAuxImageDispatch.cpp)
+
 # An image input samples with the sampler its JSON declares (U34).
 score_add_gfx_test(isf_sampler_json GfxIsfSamplerJson.cpp)
 
