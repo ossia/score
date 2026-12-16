@@ -27,7 +27,7 @@ Fix the layer that owns the behavior. Prove the result through the path the musi
 - Always reserve relevant sizes on containers. Consider cache, proper atomics rules such as acquire-release semantics, etc. Make sure nothing ever blocks the main GUI thread or one of our real-time audio or video threads. Prepare data in advance, leverage constexpr and compile-time data structures as much as possible.
 - Consider that tests will be ran under ASAN, UBSAN, TSAN.
 - Always validate assumptions against actual library source code (FFMPEG, Qt, libc++, etc.), never against memory. For performance, always benchmark and validate.
-
+- Avoid spurious allocations. Instead of allocating a temporary data structure that may grow large, for instance a vector as part of an algorithm, store the container and make sure its allocated memory gets reused as much as possible.
 
 ## From a bug report to a verified fix
 
