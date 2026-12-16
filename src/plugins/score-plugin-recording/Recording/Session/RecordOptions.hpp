@@ -11,6 +11,7 @@
 
 #include <optional>
 
+#include <cstddef>
 #include <cstdint>
 
 namespace Process
@@ -25,6 +26,10 @@ class ProcessModel;
 }
 namespace Recording
 {
+//! The memory the values of a session's addresses and message ports share
+//! by default, between two drains of its writer (see valueTakeCapacity)
+inline constexpr std::size_t defaultValueMemory = std::size_t(64) << 20;
+
 //! How a video take is encoded
 struct VideoSettings
 {
@@ -169,5 +174,8 @@ struct RecordOptions
   int maxChannels{64};
   bool engineLatency{false};
   int64_t touchRelease{ossia::quarter_duration<int64_t>};
+  //! Bytes the queues of the values recorded share, allocated when the
+  //! session starts; each source keeps at least valueTakeMinCapacity values
+  std::size_t valueMemory{defaultValueMemory};
 };
 }

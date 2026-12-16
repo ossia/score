@@ -1,5 +1,6 @@
 #include <ossia/detail/flicks.hpp>
 #include "RecordingSettings.hpp"
+#include <Recording/Engine/ValueRecorder.hpp>
 #include <Recording/Takes/PlaceAddressTakes.hpp>
 
 #if SCORE_RECORDING_TEXTURES
@@ -69,6 +70,8 @@ SETTINGS_PARAMETER_IMPL(InputLatency){
     QStringLiteral("score_plugin_recording/InputLatency"), 0};
 SETTINGS_PARAMETER_IMPL(MaxChannels){
     QStringLiteral("score_plugin_recording/MaxChannels"), 64};
+SETTINGS_PARAMETER_IMPL(ValueMemory){
+    QStringLiteral("score_plugin_recording/ValueMemory"), int(defaultValueMemory >> 20)};
 SETTINGS_PARAMETER_IMPL(EngineLatency){
     QStringLiteral("score_plugin_recording/EngineLatency"), false};
 SETTINGS_PARAMETER_IMPL(CaptureBars){
@@ -93,8 +96,8 @@ static auto list()
   return std::tie(
       AudioFormat, Start, StartOn, LengthBars, MuteSource, LoopFixedLength, CountIn,
       Passes, PlayFromHere,
-      MidiQuantize, Placement, VideoEncoder, TouchRelease, CaptureBars, InputLatency, MaxChannels, EngineLatency,
-      ClickSound, ClickVolume, ClickAccent, CountInBars, Metronome, CountInOnPlay);
+      MidiQuantize, Placement, VideoEncoder, TouchRelease, CaptureBars, InputLatency, MaxChannels, ValueMemory,
+      EngineLatency, ClickSound, ClickVolume, ClickAccent, CountInBars, Metronome, CountInOnPlay);
 }
 }
 
@@ -170,6 +173,7 @@ RecordOptions Model::options() const
   o.inputLatencyMs = std::clamp(m_InputLatency, 0, 500);
   o.maxChannels = std::clamp(m_MaxChannels, 1, 1024);
   o.engineLatency = m_EngineLatency;
+  o.valueMemory = std::size_t(std::clamp(m_ValueMemory, 1, 65536)) << 20;
   o.touchRelease = int64_t(std::max(0, m_TouchRelease)) * ossia::flicks_per_millisecond<int64_t>;
   o.video.encoder = m_VideoEncoder;
   const QStringList sounds = ClickSounds{};
@@ -196,6 +200,7 @@ SCORE_SETTINGS_PARAMETER_CPP(int, Model, TouchRelease)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, CaptureBars)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, InputLatency)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, MaxChannels)
+SCORE_SETTINGS_PARAMETER_CPP(int, Model, ValueMemory)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, EngineLatency)
 SCORE_SETTINGS_PARAMETER_CPP(QString, Model, ClickSound)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, ClickVolume)
@@ -251,6 +256,16 @@ View::View()
       m_CaptureBars,
       tr("Capture places the last whole bars the armed processes played, up to this "
          "many, as loops."));
+
+  SETTINGS_UI_SPINBOX_SETUP("Memory for values", ValueMemory);
+  m_ValueMemory->setRange(1, 65536);
+  m_ValueMemory->setSuffix(tr(" MB"));
+  score::setHelp(
+      m_ValueMemory,
+      tr("What the values of the addresses and message ports recorded together may "
+         "take while they wait to be written, shared among them. Each keeps at least "
+         "%1 values; values that come faster are counted, and a warning says so.")
+          .arg(valueTakeMinCapacity));
 
   SETTINGS_UI_TOGGLE_SETUP("Place one take as a loop", LoopFixedLength);
   score::setHelp(
@@ -514,6 +529,7 @@ SETTINGS_UI_SPINBOX_IMPL(TouchRelease)
 SETTINGS_UI_SPINBOX_IMPL(CaptureBars)
 SETTINGS_UI_SPINBOX_IMPL(InputLatency)
 SETTINGS_UI_SPINBOX_IMPL(MaxChannels)
+SETTINGS_UI_SPINBOX_IMPL(ValueMemory)
 SETTINGS_UI_TOGGLE_IMPL(EngineLatency)
 SETTINGS_UI_COMBOBOX_IMPL(ClickSound)
 SETTINGS_UI_SPINBOX_IMPL(ClickVolume)
@@ -545,6 +561,7 @@ Presenter::Presenter(Model& m, View& v, QObject* parent)
   SETTINGS_PRESENTER(CaptureBars);
   SETTINGS_PRESENTER(InputLatency);
   SETTINGS_PRESENTER(MaxChannels);
+  SETTINGS_PRESENTER(ValueMemory);
   SETTINGS_PRESENTER(EngineLatency);
   SETTINGS_PRESENTER(ClickSound);
   SETTINGS_PRESENTER(ClickVolume);

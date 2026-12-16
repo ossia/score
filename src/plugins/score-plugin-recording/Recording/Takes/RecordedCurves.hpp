@@ -1,4 +1,5 @@
 #pragma once
+#include <Curve/Segment/PointArray/PointArraySegment.hpp>
 #include <Curve/Segment/CurveSegmentData.hpp>
 
 #include <Recording/Engine/ValueRecorder.hpp>
@@ -6,6 +7,7 @@
 #include <score_plugin_recording_export.h>
 
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -35,6 +37,9 @@ struct CurveOptions
   //! Fewer points, as the Pen tool does, with the Recording settings' ratio
   bool simplify{true};
   double simplificationRatio{10.};
+  //! Above this many points, a curve is one sampled segment, as an imported
+  //! file's is
+  std::size_t editableMax{Curve::editableSegmentsMax};
 
   //! As the settings say curves are recorded
   SCORE_PLUGIN_RECORDING_EXPORT
@@ -50,6 +55,14 @@ SCORE_PLUGIN_RECORDING_EXPORT
 std::optional<RecordedCurve> curveOf(
     const std::vector<ValueTake::Event>& events, int component, int64_t start,
     int64_t end, CurveOptions options);
+
+//! The same, `counts` being numberCounts(events): for the curves of each
+//! number of the values, which are then gone through once and not once per
+//! number.
+SCORE_PLUGIN_RECORDING_EXPORT
+std::optional<RecordedCurve> curveOf(
+    const std::vector<ValueTake::Event>& events, std::span<const std::size_t> counts,
+    int component, int64_t start, int64_t end, CurveOptions options);
 
 /**
  * Values recorded into an existing automation of the box (dates in the box,

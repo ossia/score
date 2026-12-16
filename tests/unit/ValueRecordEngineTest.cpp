@@ -40,12 +40,16 @@ struct Rig
   ossia::execution_state st;
   std::shared_ptr<ossia::nodes::forward_node> clock
       = std::make_shared<ossia::nodes::forward_node>();
-  std::shared_ptr<ValueTake> take = std::make_shared<ValueTake>(4096);
-  value_record_node node{take, clock};
+  std::shared_ptr<ValueTake> take;
+  value_record_node node;
   int64_t boxDate = 0;
   std::vector<ValueTake::Event> events;
+  //! The session's writer drains the take after each tick; false: it stalls
+  bool drain{true};
 
-  Rig()
+  explicit Rig(std::size_t capacity = 4096)
+      : take{std::make_shared<ValueTake>(capacity)}
+      , node{take, clock}
   {
     st.sampleRate = rate;
     st.bufferSize = buffer;
@@ -97,7 +101,7 @@ struct Rig
     boxDate += tick_flicks;
 
     ValueTake::Event ev;
-    while(take->queue.try_dequeue(ev))
+    while(drain && take->queue.try_dequeue(ev))
       events.push_back(ev);
   }
 };
@@ -226,4 +230,88 @@ TEST_CASE("A value take is the loopers' value take format", "[recording][values]
   CHECK(numericComponents(list(24)) == 24);
   CHECK(numericComponents(list(32)) == 32);
   CHECK(numericComponents(list(33)) == 0);
+}
+
+TEST_CASE("Values that come faster than the writer drains are counted, never blocked on", "[recording][values]")
+{
+  // The writer stalls: what does not fit is dropped and counted, the rest
+  // kept in order, and the audio thread never waits for it. Numbers fit the
+  // queue's storage, allocated up front; a string or a list value is still
+  // copied with its own allocation.
+  Rig r{valueTakeMaxCapacity};
+  r.drain = false;
+  r.take->startRequested = true;
+  int sent = 0;
+  for(int t = 0; t < 30; t++)
+  {
+    std::vector<std::pair<int, ossia::value>> vals;
+    for(int i = 0; i < 400; i++)
+      vals.emplace_back(i, ossia::value{float(sent++)});
+    r.tick(std::move(vals));
+  }
+  const int64_t kept = r.take->events.load();
+  const int64_t dropped = r.take->droppedEvents.load();
+  CHECK(kept + dropped == sent);
+  CHECK(kept >= int64_t(valueTakeMaxCapacity));
+  CHECK(dropped > 0);
+
+  // The writer comes back: what was kept is there, the first values first
+  r.drain = true;
+  r.tick();
+  REQUIRE(int64_t(r.events.size()) == kept);
+  for(std::size_t i = 0; i < r.events.size(); i++)
+    REQUIRE(*r.events[i].value.target<float>() == float(i));
+}
+
+TEST_CASE("The values of many takes share a memory budget, each keeping a minimum", "[recording][values][memory]")
+{
+  constexpr std::size_t budget = std::size_t(64) << 20;
+  // Few addresses: the most values, as before
+  CHECK(valueTakeCapacity(0, budget) == valueTakeMaxCapacity);
+  CHECK(valueTakeCapacity(1, budget) == valueTakeMaxCapacity);
+  CHECK(valueTakeCapacity(114, budget) == valueTakeMaxCapacity);
+  // Many: a share of the budget, then the minimum
+  CHECK(valueTakeCapacity(1002, budget) == 1023);
+  CHECK(valueTakeCapacity(10000, budget) == valueTakeMinCapacity);
+  CHECK(valueTakeCapacity(20004, budget) == valueTakeMinCapacity);
+  CHECK(valueTakeCapacity(1, 0) == valueTakeMinCapacity);
+
+  // Above the minimum, what the queues allocate stays in the budget, and one
+  // value more each would not
+  for(std::size_t takes = 1; takes <= 4000; takes += 7)
+  {
+    for(std::size_t b : {budget, std::size_t(1) << 20, std::size_t(5) << 20})
+    {
+      const std::size_t c = valueTakeCapacity(takes, b);
+      REQUIRE(c >= valueTakeMinCapacity);
+      REQUIRE(c <= valueTakeMaxCapacity);
+      if(c == valueTakeMinCapacity || c == valueTakeMaxCapacity)
+        continue;
+      INFO(takes << " takes, " << b << " bytes: " << c);
+      REQUIRE(takes * valueTakeSlots(c) * sizeof(ValueTake::Event) <= b);
+      REQUIRE(takes * valueTakeSlots(c + 1) * sizeof(ValueTake::Event) > b);
+    }
+  }
+
+  // A take holds what it was sized for: the writer stalled, the values past
+  // it are counted
+  for(std::size_t c : {valueTakeMinCapacity, std::size_t(1023), std::size_t(6643)})
+  {
+    Rig r{c};
+    r.drain = false;
+    r.take->startRequested = true;
+    r.tick();
+    int sent = 0;
+    for(int t = 0; t < 20; t++)
+    {
+      std::vector<std::pair<int, ossia::value>> vals;
+      for(int i = 0; i < 400; i++)
+        vals.emplace_back(i, ossia::value{float(sent++)});
+      r.tick(std::move(vals));
+    }
+    INFO(c);
+    CHECK(r.take->events.load() >= int64_t(c));
+    CHECK(r.take->events.load() + r.take->droppedEvents.load() == sent);
+    CHECK(r.take->droppedEvents.load() > 0);
+  }
 }

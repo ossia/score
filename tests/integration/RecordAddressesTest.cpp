@@ -3675,9 +3675,9 @@ TEST_CASE("The live take of an address of several numbers shows each of them", "
     {
       const auto& takes = Process::LiveTakes::instance().takes();
       REQUIRE(takes.size() == 1);
-      int first = 0, second = 0;
-      for(const auto& p : takes[0]->values)
-        (p.component == 0 ? first : second)++;
+      REQUIRE(takes[0]->values.size() == 2);
+      const int first = int(takes[0]->values[0].dates.size());
+      const int second = int(takes[0]->values[1].dates.size());
       CHECK(first >= 5);
       CHECK(second == first);
     }
@@ -4338,5 +4338,47 @@ TEST_CASE("Counted in, addresses recorded from their first value start playback 
     REQUIRE(spin_until([&] { return !rec.session(); }, 5000));
     engine.execution().request_stop();
     spin(300);
+  });
+}
+
+namespace
+{
+//! An audio input whose value (its gain) is read on the execution thread
+//! only: counts the reads
+struct CountingAudioParameter final : ossia::audio_parameter
+{
+  using ossia::audio_parameter::audio_parameter;
+  mutable std::atomic_int reads{0};
+  ossia::value value() const override
+  {
+    reads++;
+    return ossia::audio_parameter::value();
+  }
+};
+}
+
+TEST_CASE("Recording an audio input does not read its value from the GUI thread", "[recording][addresses][audio]")
+{
+  run_recording_test([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    Addresses dev{ctx, *doc};
+    // A value address, and an audio input of the same device
+    const auto v = dev.add("level", 0.25f);
+    spin(100);
+    auto* odev = dev.plug.list().findDevice(dev.name)->getDevice();
+    REQUIRE(odev);
+    auto& node = *odev->get_root_node().create_child("in");
+    auto param = std::make_unique<CountingAudioParameter>(node);
+    auto* counting = param.get();
+    node.set_parameter(std::move(param));
+
+    Recording::RecordOptions opt;
+    Recording::RecordSession session{doc->context(), opt};
+    REQUIRE(session.addAddress(State::Address{dev.name, {"in"}}));
+    CHECK(counting->reads == 0);
+    // A value address takes the value it holds, to start its take with
+    REQUIRE(session.addAddress(v));
+    CHECK(session.sources() == 2);
   });
 }

@@ -2741,6 +2741,25 @@ if(TARGET score_plugin_recording AND TARGET score_plugin_automation)
       score_plugin_deviceexplorer score_plugin_protocols score_plugin_media score_plugin_midi)
   # About seventeen minutes of playback in all
   set_tests_properties(test_integration_record_addresses PROPERTIES TIMEOUT 1800)
+
+  # Every address of a device streaming a blob tracker's values, recorded
+  # with the window shown: the takes are placed quickly, the view keeps up
+  score_add_test(test_integration_record_many_addresses
+    SOURCES RecordManyAddressesTest.cpp
+    GUI
+    PLUGINS score_plugin_recording score_plugin_automation score_plugin_curve
+      score_plugin_engine score_plugin_scenario score_lib_process
+      score_plugin_deviceexplorer score_plugin_protocols score_plugin_media score_plugin_midi)
+  set_tests_properties(test_integration_record_many_addresses PROPERTIES TIMEOUT 600)
+
+  # The values a session records from addresses: the memory their queues
+  # share
+  score_add_test(test_integration_record_session_values
+    SOURCES RecordSessionValuesTest.cpp
+    APP
+    PLUGINS score_plugin_recording score_plugin_automation score_plugin_curve
+      score_plugin_engine score_plugin_scenario score_lib_process
+      score_plugin_deviceexplorer score_plugin_audio)
 endif()
 
 # The full view adds and removes one slot at a time: the others are kept
@@ -2765,6 +2784,8 @@ score_add_test(test_integration_sound_file_control
 # Recording settings: one at a time, or a loaded machine moves their bars
 foreach(_t
     test_integration_record_addresses
+    test_integration_record_many_addresses
+    test_integration_record_session_values
     test_integration_record_close
     test_integration_record_midi_flow
     test_integration_record_session

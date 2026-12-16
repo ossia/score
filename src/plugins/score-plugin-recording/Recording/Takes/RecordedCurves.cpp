@@ -13,7 +13,9 @@
 #include <Recording/Takes/RecordedValues.hpp>
 
 #include <algorithm>
+#include <limits>
 #include <memory>
+#include <optional>
 
 namespace Recording
 {
@@ -26,27 +28,27 @@ CurveOptions CurveOptions::from(const Curve::Settings::Model& settings)
   return c;
 }
 
-std::optional<RecordedCurve> curveOf(
-    const std::vector<ValueTake::Event>& events, int component, int64_t start,
-    int64_t end, CurveOptions options)
+namespace
 {
-  if(end <= start || component < 0)
-    return std::nullopt;
+//! `number(e)`: the number of the event e a curve goes through, if any
+template <typename Number>
+std::optional<RecordedCurve> curveOfNumbers(
+    const std::vector<ValueTake::Event>& events, int64_t start, int64_t end,
+    CurveOptions options, Number number)
+{
   constexpr double flicks_per_msec = ossia::flicks_per_millisecond<double>;
   const double length = double(end - start) / flicks_per_msec;
 
-  // The points in milliseconds from the start
-  std::vector<std::pair<double, double>> points;
-  points.reserve(events.size());
+  // The points in milliseconds from the start, read from the values as they
+  // go into the segment: they are not copied before
+  std::size_t count = 0;
+  std::optional<double> first;
   for(const auto& e : events)
-  {
-    const auto n = numbersOf(e.value);
-    if(!n || int(n->size()) <= component)
-      continue;
-    const double x = std::clamp(double(e.date - start) / flicks_per_msec, 0., length);
-    points.emplace_back(x, (*n)[component]);
-  }
-  if(points.empty())
+    // Not a number, or not a finite one: no point there
+    if(const auto v = number(e))
+      if(count++ == 0)
+        first = *v;
+  if(!first)
     return std::nullopt;
 
   Curve::SegmentData data;
@@ -54,22 +56,25 @@ std::optional<RecordedCurve> curveOf(
   data.start = {0., 0.};
   data.end = {1., 1.};
   data.specificSegmentData = QVariant::fromValue(Curve::PointArraySegmentData{
-      0., length, points.front().second, points.front().second,
-      std::make_shared<Curve::PointArraySamples>()});
+      0., length, *first, *first, std::make_shared<Curve::PointArraySamples>()});
   Curve::PointArraySegment seg{data, nullptr};
-  seg.reserve(points.size() * 2 + 2);
+  seg.reserve((options.stepped ? count * 2 : count) + 2);
 
   // The first value from the start
-  seg.addPoint(0., points.front().second);
-  double prev_x = 0., prev_y = points.front().second;
-  for(const auto& [x, y] : points)
+  seg.addPoint(0., *first);
+  double prev_x = 0., prev_y = *first;
+  for(const auto& e : events)
   {
+    const auto v = number(e);
+    if(!v)
+      continue;
+    const double x = std::clamp(double(e.date - start) / flicks_per_msec, 0., length);
     // A value holds until just before the next one
     if(options.stepped && x > prev_x)
       seg.addPoint(x - std::min(1., (x - prev_x) / 2.), prev_y);
-    seg.addPoint(x, y);
+    seg.addPoint(x, *v);
     prev_x = x;
-    prev_y = y;
+    prev_y = *v;
   }
   // The last one up to the end
   if(length > prev_x)
@@ -81,10 +86,45 @@ std::optional<RecordedCurve> curveOf(
   RecordedCurve c;
   c.min = seg.min();
   c.max = seg.max();
-  c.segments = seg.toPowerSegments();
+  // As a curve imported from a file: segments that can be edited, or one
+  // sampled segment for more points than can be edited one by one, which is
+  // this one, its samples handed over
+  if(seg.points().size() > options.editableMax)
+  {
+    c.segments.push_back(seg.sharedSegmentData());
+    return c;
+  }
+  const auto pts = seg.mappedPoints();
+  c.segments = Curve::curveFromPoints(
+      pts, options.editableMax, Curve::EditableSegments::Power);
   if(c.segments.empty())
     return std::nullopt;
   return c;
+}
+}
+
+std::optional<RecordedCurve> curveOf(
+    const std::vector<ValueTake::Event>& events, int component, int64_t start,
+    int64_t end, CurveOptions options)
+{
+  if(end <= start || component < 0)
+    return std::nullopt;
+  return curveOfNumbers(events, start, end, options, [component](const ValueTake::Event& e) {
+    return numberOf(e.value, component);
+  });
+}
+
+std::optional<RecordedCurve> curveOf(
+    const std::vector<ValueTake::Event>& events, std::span<const std::size_t> counts,
+    int component, int64_t start, int64_t end, CurveOptions options)
+{
+  if(end <= start || component < 0 || counts.size() != events.size())
+    return std::nullopt;
+  const auto* first = events.data();
+  return curveOfNumbers(
+      events, start, end, options, [component, counts, first](const ValueTake::Event& e) {
+    return numberOf(e.value, component, counts[std::size_t(&e - first)]);
+  });
 }
 
 std::optional<RecordedCurve> spliceCurve(
@@ -98,10 +138,16 @@ std::vector<std::pair<int64_t, int64_t>> touchedSpans(
     const std::vector<ValueTake::Event>& events, int64_t start, int64_t end,
     int64_t release)
 {
-  std::vector<std::pair<int64_t, int64_t>> spans;
+  // In the order of their dates: values of one tick may come in another
+  std::vector<int64_t> dates;
+  dates.reserve(events.size());
   for(const auto& e : events)
+    dates.push_back(e.date);
+  std::sort(dates.begin(), dates.end());
+  std::vector<std::pair<int64_t, int64_t>> spans;
+  for(const int64_t date : dates)
   {
-    const int64_t d = std::clamp(e.date, start, end);
+    const int64_t d = std::clamp(date, start, end);
     const int64_t until = std::min(end, d + release);
     if(!spans.empty() && d <= spans.back().second)
       spans.back().second = std::max(spans.back().second, until);
@@ -109,6 +155,36 @@ std::vector<std::pair<int64_t, int64_t>> touchedSpans(
       spans.emplace_back(d, std::max(until, d));
   }
   return spans;
+}
+
+namespace
+{
+//! Of a segment of a curve whose values `lo + y * (hi - lo)` become
+//! `(value - min) / span`: y' = a * y + b. A sampled segment's samples are
+//! mapped through its own range, which is changed rather than the samples.
+void rescale(Curve::SegmentData& d, double a, double b)
+{
+  d.start.setY(a * d.start.y() + b);
+  d.end.setY(a * d.end.y() + b);
+  if(d.type != Metadata<ConcreteKey_k, Curve::PointArraySegment>::get())
+    return;
+  if(std::abs(a) < 1e-15)
+  {
+    // From a range of a single value: its samples all play it
+    d.type = Metadata<ConcreteKey_k, Curve::LinearSegment>::get();
+    d.specificSegmentData = QVariant::fromValue(Curve::LinearSegmentData{});
+    return;
+  }
+  auto dat = d.specificSegmentData.value<Curve::PointArraySegmentData>();
+  const double span = dat.max_y - dat.min_y;
+  if(std::abs(span) < 1e-15)
+    return;
+  // (v - min') / span' = a (v - min) / span + b
+  const double newSpan = span / a;
+  dat.min_y = dat.min_y - b * newSpan;
+  dat.max_y = dat.min_y + newSpan;
+  d.specificSegmentData = QVariant::fromValue(std::move(dat));
+}
 }
 
 std::optional<RecordedCurve> spliceCurve(
@@ -176,22 +252,51 @@ std::optional<RecordedCurve> spliceCurve(
                                            : value(segs.back()->end().y());
     return lo;
   };
-  std::vector<std::pair<double, double>> existing;
+
+  //! A point the new curve goes through. `run`: a recorded value or a sample
+  //! of a sampled segment, which a run of may become a sampled segment again
+  struct Point
+  {
+    double x{}, v{};
+    bool run{};
+  };
+  // The existing curve, as points: a sampled segment by its samples, so that
+  // what a span does not reach of it keeps every one of them
+  std::vector<Point> existing;
   for(auto* seg : segs)
   {
-    constexpr int steps = 16;
     const double sx = seg->start().x(), ex = seg->end().x();
+    if(auto* sampled = qobject_cast<const Curve::PointArraySegment*>(seg))
+    {
+      existing.push_back({sx, value(seg->start().y()), false});
+      for(const auto& p : sampled->mappedPoints())
+        if(p.x() > sx && p.x() < ex)
+          existing.push_back({p.x(), value(p.y()), true});
+      existing.push_back({ex, value(seg->end().y()), false});
+      continue;
+    }
+    constexpr int steps = 16;
     for(int i = 0; i <= steps; i++)
     {
       const double x = sx + (ex - sx) * i / steps;
       const double v = i == 0 ? value(seg->start().y())
                        : i == steps ? value(seg->end().y())
                                     : value(seg->valueAt(x));
-      existing.emplace_back(x, v);
+      existing.push_back({x, v, false});
     }
   }
 
-  std::vector<std::pair<double, double>> pts;
+  std::vector<Point> pts;
+  pts.reserve(existing.size() + events.size() * 2 + 8);
+  const auto add = [&](double x, double v, bool run) {
+    // The same point twice is one
+    if(!pts.empty() && pts.back().x == x && pts.back().v == v)
+    {
+      pts.back().run = pts.back().run && run;
+      return;
+    }
+    pts.push_back({x, v, run});
+  };
   // Where the values replace the curve
   std::vector<std::pair<double, double>> replaced;
   std::size_t next_existing = 0;
@@ -204,21 +309,28 @@ std::optional<RecordedCurve> spliceCurve(
     // piece of a single span holds what came before it
     std::vector<std::pair<double, double>> rec;
     std::optional<double> before;
+    int64_t beforeDate = std::numeric_limits<int64_t>::lowest();
     for(const auto& e : events)
     {
-      const auto n = numbersOf(e.value);
-      if(!n || int(n->size()) <= component)
+      const auto v = numberOf(e.value, component);
+      if(!v)
         continue;
       if(e.date < start)
       {
-        if(single || !piece.first)
-          before = (*n)[component];
+        // The latest before the span, whatever order they came in
+        if((single || !piece.first) && e.date >= beforeDate)
+        {
+          before = *v;
+          beforeDate = e.date;
+        }
         continue;
       }
       if(e.date > end)
         continue;
-      rec.emplace_back(x_in(piece, e.date), (*n)[component]);
+      rec.emplace_back(x_in(piece, e.date), *v);
     }
+    // In the order of their dates: values of one tick may come in another
+    std::stable_sort(rec.begin(), rec.end(), [](auto& l, auto& r) { return l.first < r.first; });
     // Cut from a span: it goes on with the value it had there
     if(before && (rec.empty() || rec.front().first > x_in(piece, start)))
       rec.insert(rec.begin(), {x_in(piece, start), *before});
@@ -231,38 +343,42 @@ std::optional<RecordedCurve> spliceCurve(
     replaced.emplace_back(x0, x1);
 
     // The curve up to the span
-    for(; next_existing < existing.size() && existing[next_existing].first < x0;
+    for(; next_existing < existing.size() && existing[next_existing].x < x0;
         next_existing++)
-      if(existing[next_existing].first > prev_x1)
-        pts.push_back(existing[next_existing]);
-    pts.emplace_back(x0, existing_at(x0));
-    // The values, from the start of the span to its end
+      if(existing[next_existing].x > prev_x1)
+        add(existing[next_existing].x, existing[next_existing].v,
+            existing[next_existing].run);
+    add(x0, existing_at(x0), false);
+    // The values, from the start of the span to its end: the first one from
+    // the start if it comes later
     double held = rec.front().second;
-    pts.emplace_back(x0, held);
+    if(rec.front().first > x0)
+      add(x0, held, true);
     for(const auto& [x, v] : rec)
     {
-      if(options.stepped && x > pts.back().first)
-        pts.emplace_back(x, held);
-      pts.emplace_back(x, v);
+      if(options.stepped && x > pts.back().x)
+        add(x, held, true);
+      add(x, v, true);
       held = v;
     }
-    pts.emplace_back(x1, held);
-    pts.emplace_back(x1, existing_at(x1));
+    add(x1, held, true);
+    add(x1, existing_at(x1), false);
     prev_x1 = x1;
   }
   if(!any)
     return std::nullopt;
   for(; next_existing < existing.size(); next_existing++)
-    if(existing[next_existing].first > prev_x1)
-      pts.push_back(existing[next_existing]);
+    if(existing[next_existing].x > prev_x1)
+      add(existing[next_existing].x, existing[next_existing].v, existing[next_existing].run);
   // An automation's curve goes from 0 to 1
-  if(pts.front().first > 0.)
-    pts.insert(pts.begin(), {0., existing_at(0.)});
-  if(pts.back().first < 1.)
-    pts.emplace_back(1., pts.back().second);
+  if(pts.front().x > 0.)
+    pts.insert(pts.begin(), Point{0., existing_at(0.), false});
+  if(pts.back().x < 1.)
+    add(1., pts.back().v, false);
 
   // The segments no span reaches stay what they are, whatever their kind: the
-  // points drawn through them are left out, their ends kept
+  // points drawn through them are left out, their ends kept. In the order of
+  // the curve, as the points are.
   std::vector<const Curve::SegmentModel*> kept;
   for(auto* seg : segs)
   {
@@ -272,53 +388,94 @@ std::optional<RecordedCurve> spliceCurve(
     if(!reached && ex > sx)
       kept.push_back(seg);
   }
-  const auto kept_over = [&](double a, double b) {
-    return ossia::any_of(
-        kept, [&](auto* seg) { return seg->start().x() >= a && seg->end().x() <= b; });
-  };
-  std::erase_if(pts, [&](const auto& pt) {
-    return ossia::any_of(kept, [&](auto* seg) {
-      return pt.first > seg->start().x() && pt.first < seg->end().x();
-    });
-  });
+  {
+    std::size_t out = 0, k = 0;
+    for(std::size_t i = 0; i < pts.size(); i++)
+    {
+      const double x = pts[i].x;
+      while(k < kept.size() && kept[k]->end().x() <= x)
+        k++;
+      if(k < kept.size() && x > kept[k]->start().x() && x < kept[k]->end().x())
+        continue;
+      pts[out++] = pts[i];
+    }
+    pts.resize(out);
+  }
 
   RecordedCurve c;
   c.min = std::min(lo, hi);
   c.max = std::max(lo, hi);
-  for(auto& [x, v] : pts)
+  for(auto& p : pts)
   {
-    c.min = std::min(c.min, v);
-    c.max = std::max(c.max, v);
+    c.min = std::min(c.min, p.v);
+    c.max = std::max(c.max, p.v);
   }
   const double span = c.max > c.min ? c.max - c.min : 1.;
   const auto y_of = [&](double v) { return (v - c.min) / span; };
-  for(std::size_t i = 0; i + 1 < pts.size(); i++)
-  {
+  const auto linear = [&](const Point& a, const Point& b) {
     // Vertical jumps are kept; points at the same place are one
-    if(pts[i + 1].first == pts[i].first && pts[i + 1].second == pts[i].second)
-      continue;
-    // A kept segment goes there
-    if(pts[i + 1].first > pts[i].first && kept_over(pts[i].first, pts[i + 1].first))
-      continue;
+    if(a.x == b.x && a.v == b.v)
+      return;
     Curve::SegmentData d;
-    d.start = {pts[i].first, y_of(pts[i].second)};
-    d.end = {pts[i + 1].first, y_of(pts[i + 1].second)};
+    d.start = {a.x, y_of(a.v)};
+    d.end = {b.x, y_of(b.v)};
     d.type = Metadata<ConcreteKey_k, Curve::LinearSegment>::get();
     d.specificSegmentData = QVariant::fromValue(Curve::LinearSegmentData{});
     c.segments.push_back(std::move(d));
-  }
-  for(auto* seg : kept)
+  };
+  // A kept segment, in the range the curve has now
+  const double ka = (hi - lo) / span, kb = (lo - c.min) / span;
+
+  std::size_t k = 0;
+  for(std::size_t i = 0; i + 1 < pts.size();)
   {
-    // In the range the curve has now: its shape is between its ends
-    Curve::SegmentData d = seg->toSegmentData();
-    d.start.setY(y_of(value(d.start.y())));
-    d.end.setY(y_of(value(d.end.y())));
-    c.segments.push_back(std::move(d));
+    const double a = pts[i].x, b = pts[i + 1].x;
+    while(k < kept.size() && kept[k]->end().x() <= a)
+      k++;
+    // Kept segments go there
+    if(b > a && k < kept.size() && kept[k]->start().x() >= a && kept[k]->end().x() <= b)
+    {
+      for(; k < kept.size() && kept[k]->end().x() <= b; k++)
+      {
+        Curve::SegmentData d = kept[k]->toSegmentData();
+        rescale(d, ka, kb);
+        c.segments.push_back(std::move(d));
+      }
+      i++;
+      continue;
+    }
+    // A run of recorded values or samples: one sampled segment past what can
+    // be edited one by one, as curveOf makes, else segments
+    if(pts[i].run && pts[i + 1].run)
+    {
+      std::size_t j = i + 1;
+      while(j + 1 < pts.size() && pts[j + 1].run)
+        j++;
+      if(j - i + 1 > options.editableMax)
+      {
+        // Read where they are: the samples are the only copy
+        auto sampled = Curve::curveFromPoints(
+            Curve::PointsRef::of(
+                j - i + 1,
+                [&, i](std::size_t m) { return QPointF{pts[i + m].x, y_of(pts[i + m].v)}; }),
+            options.editableMax);
+        if(sampled.size() == 1)
+        {
+          c.segments.push_back(std::move(sampled.front()));
+          i = j;
+          continue;
+        }
+      }
+      for(std::size_t m = i; m < j; m++)
+        linear(pts[m], pts[m + 1]);
+      i = j;
+      continue;
+    }
+    linear(pts[i], pts[i + 1]);
+    i++;
   }
-  // One after the other
-  std::stable_sort(c.segments.begin(), c.segments.end(), [](const auto& a, const auto& b) {
-    return a.start.x() != b.start.x() ? a.start.x() < b.start.x() : a.end.x() < b.end.x();
-  });
+
+  // One after the other, in the order they were made
   for(std::size_t i = 0; i < c.segments.size(); i++)
   {
     c.segments[i].id = Id<Curve::SegmentModel>{int(i)};
