@@ -1676,3 +1676,137 @@ TEST_CASE(
   CHECK(yellow(c0));
   CHECK(yellow(c1));
 }
+
+// An instance_component whose per-instance transforms and colors are CPU
+// buffer_data -- as scene importers (USD point instancers and instanceable
+// prims) produce them -- places and tints every instance. Only GPU-resident
+// streams were read: CPU ones were ignored, so every instance sat at the
+// prototype's origin with the default white. A narrow quad at x = 0, two
+// instances: red at x = -0.5, green at x = +0.5 (scaled 2x in x). The centre
+// must stay clear.
+namespace
+{
+constexpr const char* kInstanceVert = R"(void main()
+{
+  isf_vertShaderInit();
+  v_drawID = draw_id;
+  vec3 p = mat3(inst_matrix0.xyz, inst_matrix1.xyz, inst_matrix2.xyz) * position
+           + inst_translation;
+  v_color = inst_color0;
+  gl_Position = clipSpaceCorrMatrix * vec4(p.xy, 0.5, 1.0);
+  isf_vertShaderFinish();
+}
+)";
+
+// For a translation-only group: its compact slots carry no matrix.
+constexpr const char* kTranslationVert = R"(void main()
+{
+  isf_vertShaderInit();
+  v_drawID = draw_id;
+  v_color = inst_color0;
+  gl_Position = clipSpaceCorrMatrix * vec4(position.xy + inst_translation.xy, 0.5, 1.0);
+  isf_vertShaderFinish();
+}
+)";
+
+constexpr const char* kInstanceFrag = R"(/*{
+  "ISFVSN": "2.0",
+  "MODE": "RAW_RASTER_PIPELINE",
+  "VERTEX_INPUTS": [
+    { "TYPE": "vec3", "NAME": "position" },
+    { "TYPE": "vec3", "NAME": "inst_translation", "SEMANTIC": "translation", "REQUIRED": false },
+    { "TYPE": "vec4", "NAME": "inst_color0", "SEMANTIC": "instance_color0", "REQUIRED": false },
+    { "TYPE": "vec4", "NAME": "inst_matrix0", "REQUIRED": false },
+    { "TYPE": "vec4", "NAME": "inst_matrix1", "REQUIRED": false },
+    { "TYPE": "vec4", "NAME": "inst_matrix2", "REQUIRED": false },
+    { "TYPE": "uint", "NAME": "draw_id", "SEMANTIC": "instance_draw_id", "REQUIRED": true }
+  ],
+  "VERTEX_OUTPUTS": [ { "TYPE": "uint", "NAME": "v_drawID" }, { "TYPE": "vec4", "NAME": "v_color" } ],
+  "FRAGMENT_INPUTS": [ { "TYPE": "uint", "NAME": "v_drawID" }, { "TYPE": "vec4", "NAME": "v_color" } ],
+  "FRAGMENT_OUTPUTS": [ { "TYPE": "vec4", "NAME": "isf_FragColor" } ],
+  "PIPELINE_STATE": { "CULL_MODE": "none" },
+  "INPUTS": []
+}*/
+void main()
+{
+  isf_FragColor = vec4(v_color.rgb, 1.0);
+}
+)";
+}
+
+TEST_CASE(
+    "CPU-resident instance transforms and colors place and tint each instance",
+    "[gfx][scene][instancing]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const bool matrices = GENERATE(true, false);
+  CAPTURE(backend_name(api), matrices);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString vs
+      = writeText(dir, "scenepp_cpu_inst.vert", matrices ? kInstanceVert : kTranslationVert);
+  const QString fs = writeText(dir, "scenepp_cpu_inst.frag", kInstanceFrag);
+
+  auto inst = std::make_shared<ossia::instance_component>();
+  inst->prototype = quad(-0.1f, 0.1f, 0xF1A00C1u);
+  inst->instance_count = 2;
+  using TF = ossia::instance_component::transform_format;
+  if(matrices)
+  {
+    // Column-major: identity at x = -0.5; scale x 2 at x = +0.5.
+    inst->transform_type = TF::mat4;
+    inst->instance_transforms = cpuBuffer(
+        {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -0.5f, 0, 0, 1,
+         2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.5f, 0, 0, 1},
+        ossia::buffer_data::usage::storage_buffer);
+  }
+  else
+  {
+    // instance_component's `translation` layout: a tight vec3 per instance.
+    inst->transform_type = TF::translation;
+    inst->instance_transforms = cpuBuffer(
+        {-0.5f, 0, 0, 0.5f, 0, 0}, ossia::buffer_data::usage::storage_buffer);
+  }
+  inst->instance_colors = cpuBuffer(
+      {1, 0, 0, 1, 0, 1, 0, 1}, ossia::buffer_data::usage::storage_buffer);
+  inst->dirty_index = 1;
+  auto st = stateWith({nodeWith(ossia::instance_component_ptr{inst}, 0xC1)});
+
+  Result r;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int raster = sceneChain(p, st, vs, fs);
+    if(raster < 0)
+    {
+      r.err = "chain build failed: " + p.error();
+      return;
+    }
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.err = r.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(5);
+    r.img = p.readback(sink);
+  });
+  if(r.skipped)
+    SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
+  REQUIRE(r.err.empty());
+  REQUIRE(r.img.valid());
+  const auto left = r.img.at(kSize / 4, kSize / 2);
+  const auto right = r.img.at(3 * kSize / 4, kSize / 2);
+  const auto centre = r.img.center();
+  INFO("left " << scene::rgba_string(left) << " right " << scene::rgba_string(right)
+               << " centre " << scene::rgba_string(centre));
+  CHECK(left[0] > 200);
+  CHECK(left[1] < 50);
+  CHECK(right[1] > 200);
+  CHECK(right[0] < 50);
+  CHECK(centre[0] < 50);
+  CHECK(centre[1] < 50);
+}

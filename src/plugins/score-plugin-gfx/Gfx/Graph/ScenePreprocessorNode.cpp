@@ -522,6 +522,15 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // the camera-prev semantics only hold on the first call. -1 = not yet run.
   int64_t m_lastCameraUploadFrame{-1};
 
+  // The scene's cameras and active-camera index, flattened when the scene
+  // changes rather than every frame: they are a function of the scene_state,
+  // under the same pointer + version content test as the mesh rebuild. A full
+  // flattenScene() is O(nodes), which a large static scene paid every frame
+  // just to find its cameras.
+  FlatScene m_cameraFs;
+  std::shared_ptr<const ossia::scene_state> m_cameraFsState;
+  int64_t m_cameraFsVersion{-1};
+
   // Per-preprocessor world-transforms SSBO, one WorldTransformMat4 per
   // producer-authored scene_transform in walk order. Not a shared arena:
   // different filtered views of one scene yield different world matrices.
@@ -685,6 +694,94 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   int64_t m_instDrawIdsCap{};
   uint32_t m_instSlotsUsed{};
 
+  // CPU-resident per-instance streams (instance_component transforms, colors
+  // or custom data held as buffer_data, as scene importers produce them),
+  // uploaded once into a buffer the instance copies below read like an
+  // upstream Instancer's. Keyed by the source resource, which the entry keeps
+  // alive so its address cannot be reused while cached; re-uploaded when the
+  // resource's data or dirty_index changes; swept after each rebuild.
+  struct CpuInstanceStream
+  {
+    ossia::buffer_resource_ptr source;
+    QRhiBuffer* buffer{};
+    const void* data{};
+    int64_t size{};
+    int64_t dirty{};
+    bool seen{};
+  };
+  ossia::hash_map<const ossia::buffer_resource*, CpuInstanceStream> m_cpuInstanceStreams;
+
+  // The GPU buffer holding `src`'s bytes: `src` itself when it is GPU-resident,
+  // else its cached upload. `pad_vec3` widens tight vec3 elements to the vec4
+  // slots the instance copies read (a CPU `translation` stream is vec3 per
+  // instance_component's layout; GPU emitters write vec4). Null when there is
+  // nothing usable yet.
+  QRhiBuffer* instanceSource(
+      RenderList& renderer, QRhiResourceUpdateBatch& res,
+      const ossia::buffer_resource_ptr& src, uint32_t& offset, bool pad_vec3,
+      bool& fromCpu)
+  {
+    offset = 0;
+    fromCpu = false;
+    if(!src)
+      return nullptr;
+    if(auto* gpu = ossia::get_if<ossia::gpu_buffer_handle>(&src->resource))
+    {
+      offset = (uint32_t)gpu->byte_offset;
+      return static_cast<QRhiBuffer*>(gpu->native_handle);
+    }
+    auto* cpu = ossia::get_if<ossia::buffer_data>(&src->resource);
+    if(!cpu || !cpu->data || cpu->byte_size <= 0)
+      return nullptr;
+
+    fromCpu = true;
+    auto& e = m_cpuInstanceStreams[src.get()];
+    e.seen = true;
+    if(e.buffer && e.data == cpu->data.get() && e.size == cpu->byte_size
+       && e.dirty == src->dirty_index)
+      return e.buffer;
+
+    const auto* bytes = static_cast<const char*>(cpu->data.get());
+    std::vector<float> padded;
+    int64_t size = cpu->byte_size;
+    if(pad_vec3)
+    {
+      const std::size_t n = std::size_t(cpu->byte_size) / 12;
+      padded.assign(n * 4, 0.f);
+      const auto* f = reinterpret_cast<const float*>(bytes);
+      for(std::size_t i = 0; i < n; ++i)
+        std::copy_n(f + i * 3, 3, padded.data() + i * 4);
+      bytes = reinterpret_cast<const char*>(padded.data());
+      size = int64_t(padded.size() * sizeof(float));
+    }
+    if(size <= 0)
+      return nullptr;
+    if(!e.buffer || e.buffer->size() < (quint32)size)
+    {
+      if(e.buffer)
+        renderer.releaseBuffer(e.buffer);
+      auto* rhi = renderer.state.rhi;
+      e.buffer = rhi->newBuffer(
+          QRhiBuffer::Static,
+          QRhiBuffer::UsageFlags(score::gfx::compatibleBufferUsage(
+              *rhi, QRhiBuffer::StorageBuffer | QRhiBuffer::VertexBuffer)),
+          (quint32)size);
+      e.buffer->setName("ScenePreprocessor::inst.cpu_source");
+      if(!e.buffer->create())
+      {
+        delete e.buffer;
+        e.buffer = nullptr;
+        return nullptr;
+      }
+    }
+    res.uploadStaticBuffer(e.buffer, 0, (quint32)size, bytes);
+    e.source = src;
+    e.data = cpu->data.get();
+    e.size = cpu->byte_size;
+    e.dirty = src->dirty_index;
+    return e.buffer;
+  }
+
   // CPU mirror of the draw_ids stream so we can diff-upload + cheaply
   // pre-fill identity values for regular cmds. Translations / colors
   // are GPU-resident sources for instance groups (no CPU mirror —
@@ -732,8 +829,13 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     MdiAttr attr{};
     bool widen{};        // uint16 indices widened by m_indexWiden, not copied
     bool on_compute{};   // this frame: gathered by m_stridedCopy, not copied
+    bool once{};         // src is a static upload of this node (a CPU instance
+                         // stream): its bytes only change in a rebuild, which
+                         // queues the list again, so one copy is enough
   };
   std::vector<PendingGpuCopy> m_pendingGpuCopies;
+  // The `once` copies of the current list ran.
+  bool m_onceCopiesIssued{false};
 
   // Capacity in bytes of m_materialsExtBuffer — growth-only.
   int64_t m_materialsExtCap{};
@@ -987,6 +1089,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // preprocessor, examples/3d/instancing-full.score). Drop it and force the
     // next update to rebuild.
     m_pendingGpuCopies.clear();
+    m_onceCopiesIssued = false;
     m_lastGpuCopiesFrame = -1;
     m_cachedMeshFingerprint.clear();
 
@@ -1130,6 +1233,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     m_cachedMaterialWraps.clear();
     m_cachedCameras.clear();
     m_lastCameraUploadFrame = -1;
+    m_cameraFs = FlatScene{};
+    m_cameraFsState.reset();
+    m_cameraFsVersion = -1;
     m_cachedInstDrawIds.clear();
     m_cachedLightIndices.clear();
     m_lastEnvUpload = {};
@@ -1264,6 +1370,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     m_primitiveCloudBuckets.clear();
     dropBuf(m_instAttribs);
     dropBuf(m_instDrawIds);
+    for(auto& [k, e] : m_cpuInstanceStreams)
+      dropBuf(e.buffer);
+    m_cpuInstanceStreams.clear();
     m_instAttribsCap = 0;
     m_instDrawIdsCap = 0;
     m_instSlotsUsed = 0;
@@ -1289,6 +1398,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // buffers dropBuf just released.
     m_pendingGpuCopies.clear();
     m_pendingGpuCopies.shrink_to_fit();
+    m_onceCopiesIssued = false;
     m_lastGpuCopiesFrame = -1;
     for(auto& op : m_widenOps)
       score::gfx::GPUIndexWiden::releaseOp(op);
@@ -2465,6 +2575,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // Reset pending GPU copies for this frame — populated below when a
     // draw's attributes are GPU-resident; issued in runInitialPasses.
     m_pendingGpuCopies.clear();
+    m_onceCopiesIssued = false;
 
     // Queue one copy op targeting a slab's byte offset in the arena
     // stream. No accumulator pre-reservation here: dst_offset is the
@@ -2524,6 +2635,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       uint32_t src_matrix_offset;
       QRhiBuffer* src_custom;
       uint32_t src_custom_offset;
+      bool translations_cpu, colors_cpu, custom_cpu;
     };
     std::vector<InstanceSlotRecord> instanceRecords;
 
@@ -2977,30 +3089,30 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // is a follow-up.
       QRhiBuffer* srcTranslations = nullptr;
       uint32_t srcTranslationOffset = 0;
+      bool translationsCpu = false, colorsCpu = false, customCpu = false;
       uint32_t srcTranslationStride = 16; // CSF emitters pad to vec4.
       // Per-format byte offset of the translation within the source
       // element. For column-major mat4 (64 B), the translation is
       // column 3 at offset 48; vec4 / trs put translation at offset 0.
       uint32_t srcTranslationColumnOffset = 0;
+      using TF = ossia::instance_component::transform_format;
       if(inst.instance_transforms)
       {
-        if(auto* gpu = ossia::get_if<ossia::gpu_buffer_handle>(
-               &inst.instance_transforms->resource))
+        // A GPU source whose handle is not there yet: the upstream
+        // Instancer is mid-rebuild, retry next frame.
+        srcTranslations = instanceSource(
+            renderer, res, inst.instance_transforms, srcTranslationOffset,
+            inst.transform_type == TF::translation, translationsCpu);
+        if(!srcTranslations)
+          continue;
+        switch(inst.transform_type)
         {
-          if(!gpu->native_handle)
-            continue;
-          srcTranslations = static_cast<QRhiBuffer*>(gpu->native_handle);
-          srcTranslationOffset = (uint32_t)gpu->byte_offset;
-          using TF = ossia::instance_component::transform_format;
-          switch(inst.transform_type)
-          {
-            case TF::translation: srcTranslationStride = 16; break;
-            case TF::trs:         srcTranslationStride = 40; break;
-            case TF::mat4:
-              srcTranslationStride = 64;
-              srcTranslationColumnOffset = 48;
-              break;
-          }
+          case TF::translation: srcTranslationStride = 16; break;
+          case TF::trs:         srcTranslationStride = 40; break;
+          case TF::mat4:
+            srcTranslationStride = 64;
+            srcTranslationColumnOffset = 48;
+            break;
         }
       }
       QRhiBuffer* srcMatrices = nullptr;
@@ -3014,29 +3126,16 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       QRhiBuffer* srcCustom = nullptr;
       uint32_t srcCustomOffset = 0;
       if(inst.instance_custom)
-      {
-        if(auto* gpu = ossia::get_if<ossia::gpu_buffer_handle>(
-               &inst.instance_custom->resource))
-        {
-          if(gpu->native_handle)
-          {
-            srcCustom = static_cast<QRhiBuffer*>(gpu->native_handle);
-            srcCustomOffset = (uint32_t)gpu->byte_offset;
-          }
-        }
-      }
+        srcCustom = instanceSource(
+            renderer, res, inst.instance_custom, srcCustomOffset, false, customCpu);
       QRhiBuffer* srcColors = nullptr;
       uint32_t srcColorOffset = 0;
       if(inst.instance_colors)
       {
-        if(auto* gpu = ossia::get_if<ossia::gpu_buffer_handle>(
-               &inst.instance_colors->resource))
-        {
-          if(!gpu->native_handle)
-            continue;
-          srcColors = static_cast<QRhiBuffer*>(gpu->native_handle);
-          srcColorOffset = (uint32_t)gpu->byte_offset;
-        }
+        srcColors = instanceSource(
+            renderer, res, inst.instance_colors, srcColorOffset, false, colorsCpu);
+        if(!srcColors)
+          continue;
       }
 
       // Build a transient ossia::geometry from the prototype primitive
@@ -3078,7 +3177,31 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       rec.src_matrix_offset = srcMatrixOffset;
       rec.src_custom = srcCustom;
       rec.src_custom_offset = srcCustomOffset;
+      rec.translations_cpu = translationsCpu;
+      rec.colors_cpu = colorsCpu;
+      rec.custom_cpu = customCpu;
       instanceRecords.push_back(rec);
+    }
+
+    // CPU instance streams no instance group used in this rebuild. The copies
+    // queued above only read streams seen here.
+    {
+      ossia::small_vector<const ossia::buffer_resource*, 8> stale;
+      for(auto& [key, e] : m_cpuInstanceStreams)
+      {
+        if(!e.seen)
+          stale.push_back(key);
+        e.seen = false;
+      }
+      for(auto* key : stale)
+      {
+        if(auto it = m_cpuInstanceStreams.find(key); it != m_cpuInstanceStreams.end())
+        {
+          if(it->second.buffer)
+            renderer.releaseBuffer(it->second.buffer);
+          m_cpuInstanceStreams.erase(it);
+        }
+      }
     }
 
     // GC slabs not seen this frame. Grace = 2 protects against the CB
@@ -3284,7 +3407,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       auto queueInstanceCopy = [&](
           QRhiBuffer* src, uint32_t srcOffset, uint32_t srcStride,
           QRhiBuffer* dst, uint32_t dstOffset, uint32_t dstStride,
-          uint32_t count, uint32_t elemSize)
+          uint32_t count, uint32_t elemSize, bool once)
       {
         if(!src || !dst || count == 0)
           return;
@@ -3302,6 +3425,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
             = (op.src_stride == 0 || op.src_stride == op.element_size)
               && (op.dst_stride == 0 || op.dst_stride == op.element_size);
         op.size = tight ? op.vertex_count * op.element_size : op.element_size;
+        op.once = once;
         m_pendingGpuCopies.push_back(op);
       };
       for(const auto& rec : instanceRecords)
@@ -3319,7 +3443,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
               m_instAttribs,
               rec.slot_base * kInstSlotStride + m_instSlot.translation,
               kInstSlotStride, rec.count,
-              /*elemSize=*/16);
+              /*elemSize=*/16, rec.translations_cpu);
         }
         if(rec.src_colors)
         {
@@ -3328,7 +3452,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
               m_instAttribs,
               rec.slot_base * kInstSlotStride + m_instSlot.color,
               kInstSlotStride, rec.count,
-              /*elemSize=*/16);
+              /*elemSize=*/16, rec.colors_cpu);
         }
         if(rec.src_matrices && kInstSlotStride == kFullInstSlot.stride)
         {
@@ -3338,7 +3462,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
                 m_instAttribs,
                 rec.slot_base * kInstSlotStride + m_instSlot.matrix + col * 16,
                 kInstSlotStride, rec.count,
-                /*elemSize=*/16);
+                /*elemSize=*/16, rec.translations_cpu);
         }
         if(rec.src_custom && kInstSlotStride == kFullInstSlot.stride)
         {
@@ -3347,7 +3471,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
               m_instAttribs,
               rec.slot_base * kInstSlotStride + m_instSlot.custom,
               kInstSlotStride, rec.count,
-              /*elemSize=*/16);
+              /*elemSize=*/16, rec.custom_cpu);
         }
       }
     }
@@ -5039,9 +5163,20 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // edge count.
     if(m_lastCameraUploadFrame != renderer.frame)
     {
-      FlatScene cameraFs;
-      flattenScene(this->scene, cameraFs, /*aspectRatio=*/1.f, m_registry);
-      packAndUploadCameras(renderer, res, cameraFs);
+      const auto& state = this->scene.state;
+      if(!m_cameraFsState || state != m_cameraFsState
+         || (state && state->version != m_cameraFsVersion))
+      {
+        FlatScene full;
+        flattenScene(this->scene, full, /*aspectRatio=*/1.f, m_registry);
+        m_cameraFs = FlatScene{};
+        m_cameraFs.cameras = std::move(full.cameras);
+        m_cameraFs.activeCameraIndex = full.activeCameraIndex;
+        m_cameraFsState = state;
+        m_cameraFsVersion = state ? state->version : -1;
+      }
+      // Still uploaded every frame: the render size and camera_prev move on.
+      packAndUploadCameras(renderer, res, m_cameraFs);
     }
     // A camera came or went: the published camera extents are stale.
     if(m_outputSpec.meshes && m_publishedCameraCount != m_cachedCameras.size())
@@ -6271,7 +6406,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     ossia::small_vector<score::gfx::GPUStridedCopy::Params, 8> gathers;
     for(auto& op : m_pendingGpuCopies)
     {
-      if(op.widen || !op.src || op.vertex_count <= 0)
+      if(op.widen || !op.src || op.vertex_count <= 0
+         || (op.once && m_onceCopiesIssued))
         continue;
       const auto l = layoutOf(op);
       if(l.tight || !l.dst)
@@ -6371,7 +6507,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     {
       const auto& op = m_pendingGpuCopies[k];
       // Already gathered by the compute pass of runPendingComputeCopies.
-      if(op.on_compute)
+      if(op.on_compute || (op.once && m_onceCopiesIssued))
         continue;
       const auto [dst, src_stride, dst_stride, tight] = layoutOf(op);
       if(!op.src || !dst || op.widen)
@@ -6440,6 +6576,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     {
       runPendingComputeCopies(renderer, commands, res);
       issuePendingGpuCopies(renderer, commands);
+      m_onceCopiesIssued = true;
       m_lastGpuCopiesFrame = renderer.frame;
     }
 
