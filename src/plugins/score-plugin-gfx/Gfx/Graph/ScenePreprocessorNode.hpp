@@ -28,6 +28,21 @@ widensGpuIndices(QRhi::Implementation backend, ossia::index_format format) noexc
 SCORE_PLUGIN_GFX_TEST_EXPORT void forceGpuIndexWidening(bool force) noexcept;
 
 /**
+ * @brief What the Scene Preprocessors of the process did so far: what a test
+ *        measures work it expects not to happen by.
+ */
+struct ScenePreprocessorStats
+{
+  /// Rebuilds of the indirect draw batch and of the published geometry.
+  uint64_t mdiRebuilds{};
+  /// Changes of scene transforms applied to the draws in place.
+  uint64_t transformUpdates{};
+  /// Bytes of vertex attributes and indices read from CPU-resident meshes.
+  uint64_t vertexBytesRead{};
+};
+SCORE_PLUGIN_GFX_TEST_EXPORT ScenePreprocessorStats scenePreprocessorStats() noexcept;
+
+/**
  * @brief Bridge from `scene_spec` (hierarchical, CPU) to `geometry_spec`
  *        (flat, GPU-resident).
  *
