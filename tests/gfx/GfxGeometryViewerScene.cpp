@@ -7,19 +7,26 @@
 
 #include <Threedim/GeometryViewer/Node.hpp>
 #include <Threedim/GeometryViewer/Process.hpp>
+#include <Threedim/Light.hpp>
 #include <Threedim/Primitive.hpp>
 #include <Threedim/SceneEditor/Node.hpp>
+
+#include <Gfx/Graph/ScenePreprocessorNode.hpp>
 
 #include <Crousti/CpuAnalysisNode.hpp>
 #include <Crousti/CpuFilterNode.hpp>
 #include <Crousti/GfxNode.hpp>
 #include <Crousti/ProcessModel.hpp>
 
+#include <QFile>
+#include <QTemporaryDir>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <thread>
 
@@ -428,4 +435,174 @@ TEST_CASE(
   // which side of the picture it is on, not exactly where.
   CHECK(xr > xc + 10.);
   CHECK(xl < xc - 10.);
+}
+
+namespace
+{
+constexpr const char* lights_vs = R"__(void main()
+{
+  gl_Position = vec4(sign(position.xy), 0.5, 1.0);
+}
+)__";
+
+//! The x of the world position of the first light in red, of the second one
+//! in green, the number of lights in blue.
+constexpr const char* lights_fs = R"__(/*{
+  "DESCRIPTION": "probe: where the first two lights of the scene are.",
+  "CREDIT": "test",
+  "ISFVSN": "2.0",
+  "MODE": "RAW_RASTER_PIPELINE",
+  "CATEGORIES": ["TEST-SYNTHETIC", "TEST-SCENE"],
+  "VERTEX_INPUTS": [ { "TYPE": "vec4", "NAME": "position" } ],
+  "VERTEX_OUTPUTS": [],
+  "FRAGMENT_INPUTS": [],
+  "FRAGMENT_OUTPUTS": [ { "TYPE": "vec4", "NAME": "isf_FragColor" } ],
+  "TYPES": [
+    { "NAME": "Light", "LAYOUT": [
+        { "NAME": "color",           "TYPE": "vec4" },
+        { "NAME": "local_direction", "TYPE": "vec4" },
+        { "NAME": "range_cone",      "TYPE": "vec4" },
+        { "NAME": "shadow_enabled",  "TYPE": "uint" },
+        { "NAME": "decay_mode",      "TYPE": "uint" },
+        { "NAME": "transform_slot",  "TYPE": "uint" },
+        { "NAME": "normal_bias",     "TYPE": "float" }
+    ] }
+  ],
+  "PIPELINE_STATE": { "CULL_MODE": "none" },
+  "INPUTS": [
+    { "NAME": "scene_counts", "TYPE": "storage", "ACCESS": "read_only", "VISIBILITY": "fragment",
+      "LAYOUT": [
+        { "NAME": "light_count", "TYPE": "uint" }, { "NAME": "material_count", "TYPE": "uint" },
+        { "NAME": "draw_count", "TYPE": "uint" }, { "NAME": "_pad", "TYPE": "uint" } ] },
+    { "NAME": "scene_lights", "TYPE": "storage", "ACCESS": "read_only", "VISIBILITY": "fragment",
+      "LAYOUT": [ { "NAME": "entries", "TYPE": "Light[]" } ] },
+    { "NAME": "scene_light_indices", "TYPE": "storage", "ACCESS": "read_only", "VISIBILITY": "fragment",
+      "LAYOUT": [ { "NAME": "data", "TYPE": "uint[]" } ] },
+    { "NAME": "world_transforms", "TYPE": "storage", "ACCESS": "read_only", "VISIBILITY": "fragment",
+      "LAYOUT": [ { "NAME": "data", "TYPE": "mat4[]" } ] }
+  ]
+}*/
+
+float lightX(uint i)
+{
+  if(i >= scene_counts.light_count)
+    return 0.0;
+  return world_transforms.data[scene_lights.entries[scene_light_indices.data[i]].transform_slot][3].x;
+}
+
+void main()
+{
+  isf_FragColor = vec4(lightX(0u), lightX(1u), 0.25 * float(scene_counts.light_count), 1.0);
+}
+)__";
+
+//! One Light process on two Input nodes, at x = 0.25 and x = 0.75.
+Shot twoInputsShot(score::gfx::GraphicsApi api)
+{
+  std::vector<ossia::scene_node_ptr> roots;
+  for(float x : {0.25f, 0.75f})
+  {
+    auto node = std::make_shared<ossia::scene_node>();
+    ossia::scene_transform xf;
+    xf.translation[0] = x;
+    node->children = std::make_shared<std::vector<ossia::scene_payload>>(
+        std::vector<ossia::scene_payload>{xf});
+    roots.push_back(std::move(node));
+  }
+  auto state = std::make_shared<ossia::scene_state>();
+  state->roots = std::make_shared<std::vector<ossia::scene_node_ptr>>(std::move(roots));
+  state->version = 1;
+  state->dirty_index = 1;
+  using Gfx::SceneEditor::InputSlot;
+  const Gfx::SceneEditor::BuiltScene built{
+      .state = state,
+      .inputs = {InputSlot{.node = 7, .path = {0}}, InputSlot{.node = 8, .path = {1}}}};
+
+  Shot s;
+  run_in_gui_app([&](const score::GUIApplicationContext& app) {
+    auto* doc = new_document(app);
+    QTemporaryDir dir;
+    if(!doc || !dir.isValid())
+    {
+      s.error = "no document";
+      return;
+    }
+    const QString vs = dir.filePath("lights.vs"), fs = dir.filePath("lights.fs");
+    for(auto [path, text] : {std::pair{vs, lights_vs}, std::pair{fs, lights_fs}})
+    {
+      QFile f{path};
+      if(!f.open(QIODevice::WriteOnly) || f.write(text) <= 0)
+      {
+        s.error = "cannot write the shader";
+        return;
+      }
+    }
+
+    HalpProcesses procs;
+    GfxPipeline p;
+    const int cube = p.addNode(procs.make<Threedim::Cube>(doc->context()));
+    const int light = p.addNode(procs.make<Threedim::Light>(doc->context()));
+    auto mailbox = std::make_shared<Gfx::SceneEditor::SceneMailbox>();
+    mailbox->set(built);
+    auto ed = std::make_unique<Gfx::SceneEditor::Node>(mailbox, std::vector<int32_t>{7, 8});
+    auto* edNode = ed.get();
+    const int editor = p.addNode(std::move(ed));
+    const int prep = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int raster = p.addRaster(vs, fs);
+    if(cube < 0 || light < 0 || editor < 0 || prep < 0 || raster < 0)
+    {
+      s.error = "node build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeSceneOut(light, 0), edNode->input[0]);
+    p.wire(p.nodeSceneOut(light, 0), edNode->input[1]);
+    p.wire(edNode->output[0], p.nodeSceneIn(prep, 0));
+    p.wire(p.nodeSceneOut(cube, 0), p.nodeSceneIn(prep, 0));
+    p.wire(p.nodeGeometryOut(prep, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({32, 32});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    // Light ins: 13 position.
+    {
+      score::gfx::Message m;
+      m.node_id = p.node(light)->nodeId;
+      m.input.resize(14);
+      m.input[13] = ossia::value{ossia::vec3f{0.f, 0.f, 0.f}};
+      p.node(light)->process(std::move(m));
+    }
+    if(!p.create(api))
+    {
+      s.skipped = p.skipped();
+      s.error = s.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(6);
+    s.img = p.readback(sink);
+    if(!s.img.valid())
+      s.error = "empty readback";
+  });
+  return s;
+}
+}
+
+TEST_CASE(
+    "Scene Editor input: one Light process on two inputs is at the place of each",
+    "[gfx][threedim][viewer][scene_editor]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  const Shot s = twoInputsShot(api);
+  if(s.skipped)
+    SKIP("backend unavailable");
+  INFO("error: " << s.error);
+  REQUIRE(s.error.empty());
+  // The same colour wherever the probe drew.
+  std::array<int, 3> p{};
+  for(int y = 0; y < s.img.height; y++)
+    for(int x = 0; x < s.img.width; x++)
+      for(int c = 0; c < 3; c++)
+        p[c] = std::max(p[c], int(s.img.at(x, y)[c]));
+  CAPTURE(p[0], p[1], p[2]);
+  CHECK(std::abs(p[2] - 128) <= 2);
+  CHECK(std::abs(std::min(p[0], p[1]) - 64) <= 2);
+  CHECK(std::abs(std::max(p[0], p[1]) - 191) <= 2);
 }

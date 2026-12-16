@@ -1751,15 +1751,21 @@ TEST_CASE("Scene Editor inputs: what an inlet receives goes under its node", "[s
   REQUIRE(out->materials);
   REQUIRE(out->materials->size() == 2);
 
-  // The same scene on the two inputs: its shapes once under each. Its light
-  // is one light for the renderers, which know a light by its identity: it
-  // is counted once (an Asset node gives its lights an identity of their
-  // own; an input does not, yet).
+  // The same scene on the two inputs: its shapes and its light once under
+  // each. The renderers know a light by its identity, so the second input
+  // has a light of its own, which is the same one at every frame.
   const InputContent both[2]
       = {{.node = input, .scenes = {incoming}}, {.node = other, .scenes = {incoming}}};
   flat = flatten(graft(built, both));
   REQUIRE(flat.draws.size() == 3);
-  REQUIRE(flat.loaderLights.size() == 1);
+  REQUIRE(flat.loaderLights.size() == 2);
+  REQUIRE(flat.loaderLights[0].light->stable_id != flat.loaderLights[1].light->stable_id);
+  {
+    const auto again = flatten(graft(built, both));
+    REQUIRE(again.loaderLights.size() == 2);
+    for(int i = 0; i < 2; i++)
+      REQUIRE(again.loaderLights[i].light->stable_id == flat.loaderLights[i].light->stable_id);
+  }
 
   // An input that is not in the document any more: left out.
   const InputContent gone{.node = 9999, .scenes = {incoming}};

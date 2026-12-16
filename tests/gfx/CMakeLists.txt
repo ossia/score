@@ -757,6 +757,7 @@ if(TARGET score_plugin_threedim AND TARGET score_plugin_avnd)
     SOURCES GfxGeometryViewerScene.cpp
     HIDDEN
       "${_threedim}/Primitive.cpp"
+      "${_threedim}/Light.cpp"
       "${_threedim}/ModelDisplay/ModelDisplayNode.cpp"
       "${_threedim}/GeometryViewer/Node.cpp"
       "${_threedim}/GeometryViewer/SceneDrawer.cpp"
