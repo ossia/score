@@ -77,6 +77,11 @@ public:
     return m_dev;
   }
   ossia::net::device_base* getDevice() const override { return m_dev.get(); }
+
+  //! The gain of a port, typed in the device explorer: an undoable change.
+  score::Command* valueCommand(
+      const State::Address& addr, const ossia::value& before,
+      const ossia::value& after) const override;
   ossia::audio_protocol* getProtocol() const { return m_protocol; }
 
   //! The whole device was rebuilt: every audio_parameter pointer is new.
