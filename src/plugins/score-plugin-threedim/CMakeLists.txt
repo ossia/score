@@ -98,6 +98,7 @@ add_library(
   Threedim/ArrayToTexture.hpp
   Threedim/ArrayToTexture.cpp
   Threedim/CubemapComposer.hpp
+  Threedim/CubemapComposer.cpp
   Threedim/CubemapLoader.hpp
   Threedim/CubemapLoader.cpp
   Threedim/ArrayToGeometry.hpp
@@ -123,6 +124,18 @@ add_library(
   Threedim/RecentParseCache.hpp
   Threedim/AssetLoader.hpp
   Threedim/AssetLoader.cpp
+  Threedim/AssetSequence.hpp
+  Threedim/AssetSequenceFiles.hpp
+  Threedim/AssetSequencePolicy.hpp
+  Threedim/AssetSequence.cpp
+  Threedim/Vdb/Blosc.hpp
+  Threedim/Vdb/Blosc.cpp
+  Threedim/Vdb/VdbReader.hpp
+  Threedim/Vdb/VdbReader.cpp
+  Threedim/Vdb/NanoVdb.hpp
+  Threedim/Vdb/NanoVdb.cpp
+  Threedim/Vdb/SceneFromVolume.hpp
+  Threedim/Vdb/SceneFromVolume.cpp
   Threedim/GltfLiveLink.hpp
   Threedim/GltfLiveLink.cpp
   Threedim/LiveLink/Protocol.hpp
@@ -335,6 +348,7 @@ score_generate_command_list_file(score_plugin_threedim
 set(_t "${3RDPARTY_FOLDER}")
 score_register_license(fastgltf URL "https://github.com/spnda/fastgltf" FILES "${_t}/fastgltf/LICENSE.md")
 score_register_license(simdjson URL "https://github.com/simdjson/simdjson" FILES "${_t}/simdjson/LICENSE")
+score_register_license(nanovdb URL "https://github.com/AcademySoftwareFoundation/openvdb" FILES "${_t}/nanovdb/LICENSE")
 score_register_license(spz URL "https://github.com/nianticlabs/spz" FILES "${_t}/spz/LICENSE")
 score_register_license(zstd URL "https://github.com/facebook/zstd" FILES "${_t}/zstd/LICENSE")
 score_register_license(ufbx URL "https://github.com/ufbx/ufbx" FILES "${_t}/ufbx/LICENSE")
@@ -359,3 +373,34 @@ target_link_libraries(
                                 score_plugin_gfx fmt::fmt ssynth Eigen3::Eigen
                                 miniply mikktspace vcglib opengametools
                                 fastgltf::fastgltf spz)
+
+# OpenVDB / NanoVDB volumes (Threedim/Vdb). NanoVDB is header-only; the file
+# readers and the Blosc decoder are ours, and only zlib is needed besides, for
+# the files compressed with it: the same one spz found or fetched above.
+target_include_directories(
+  score_plugin_threedim SYSTEM
+  PRIVATE
+    "${3RDPARTY_FOLDER}/nanovdb")
+find_package(ZLIB QUIET)
+if(TARGET ZLIB::ZLIB)
+  target_link_libraries(score_plugin_threedim PRIVATE ZLIB::ZLIB)
+elseif(TARGET zlib)
+  target_link_libraries(score_plugin_threedim PRIVATE zlib)
+else()
+  # Said here and by the readers, which refuse such a file by that name,
+  # instead of a link error or of a file that does not decompress.
+  message(WARNING
+    "score-plugin-threedim: zlib not found. OpenVDB and NanoVDB files "
+    "compressed with zlib will not load (THREEDIM_VDB_NO_ZLIB).")
+  target_compile_definitions(score_plugin_threedim PRIVATE THREEDIM_VDB_NO_ZLIB)
+endif()
+if(MSVC AND (TARGET ZLIB::ZLIB OR TARGET zlib))
+  # The prebuilt sysroot's zconf.h includes <unistd.h> unconditionally (see spz
+  # above): the same stub, for the one file that includes zlib.h, kept out of
+  # the unity sources so that nothing else sees it.
+  file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/vdb-msvc-compat/unistd.h"
+       "#include <io.h>\n#include <process.h>\n")
+  set_source_files_properties(Threedim/Vdb/Blosc.cpp PROPERTIES
+    SKIP_UNITY_BUILD_INCLUSION ON
+    INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}/vdb-msvc-compat")
+endif()

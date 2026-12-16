@@ -98,9 +98,27 @@ private:
   void bindInputSampler(std::size_t samplerIndex, QRhiTexture* tex);
   void prepareSelfFeedbackInputs(RenderList& renderer, QRhiResourceUpdateBatch& res);
 
-  // Expression evaluation helper
+  // Expression evaluation helper. Sink: ossia::math_expression, or a collector
+  // with the same add_constant(name, double&) that only gathers the values.
+  template <typename Sink>
   void registerCommonExpressionVariables(
-      ossia::math_expression& e, ossia::small_pod_vector<double, 16>& data) const;
+      Sink& e, ossia::small_pod_vector<double, 16>& data) const;
+
+  //! Value of a size / dispatch expression, memoized: the variables' values are
+  //! gathered without exprtk, and the expression is only compiled again when one
+  //! of them (or the expression) changed. Compiling every expression every frame
+  //! cost ~60 us of CPU per filter node.
+  std::optional<double> evaluateCached(const std::string& expr) const;
+  struct CachedExpression
+  {
+    std::vector<double> values;
+    std::optional<double> result;
+    //! `result` is what the expression gave for `values`: an entry that was
+    //! never evaluated has no values either, like an expression with no
+    //! variable in scope.
+    bool evaluated{false};
+  };
+  mutable ossia::hash_map<std::string, CachedExpression> m_expressionCache;
 
   // Upper bound on the number of doubles registerCommonExpressionVariables (+
   // the small extra a caller adds, e.g. $USER) will emplace into the backing

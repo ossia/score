@@ -987,34 +987,13 @@ QSize RenderedCSFNode::computeTextureSize(
     }
   }
 
-  ossia::math_expression e;
-  ossia::small_pod_vector<double, 16> data;
-
-  // Note : reserve is super important here,
-  // as the expression parser takes *references* to the variables.
-  data.reserve(expressionSymbolReserveCount());
-
-  registerCommonExpressionVariables(e, data);
-
   QSize res;
-  if(auto expr = pass.width_expression; !expr.empty())
-  {
-    boost::algorithm::replace_all(expr, "$", "var_");
-    e.register_symbol_table();
-    if(!e.set_expression(expr))
-      qDebug() << e.error().c_str() << expr.c_str();
-    else if(const double v = e.value(); is_texture_dimension(v))
-      res.setWidth(v);
-  }
-  if(auto expr = pass.height_expression; !expr.empty())
-  {
-    boost::algorithm::replace_all(expr, "$", "var_");
-    e.register_symbol_table();
-    if(!e.set_expression(expr))
-      qDebug() << e.error().c_str() << expr.c_str();
-    else if(const double v = e.value(); is_texture_dimension(v))
-      res.setHeight(v);
-  }
+  if(const auto& expr = pass.width_expression; !expr.empty())
+    if(const auto v = evaluateCached(expr); v && is_texture_dimension(*v))
+      res.setWidth(*v);
+  if(const auto& expr = pass.height_expression; !expr.empty())
+    if(const auto v = evaluateCached(expr); v && is_texture_dimension(*v))
+      res.setHeight(*v);
 
   return res;
 }
@@ -1150,8 +1129,9 @@ std::size_t RenderedCSFNode::expressionSymbolReserveCount() const noexcept
   return 16 + 6 * desc.inputs.size() + 6 * m_geometryBindings.size() + 2 * buffers;
 }
 
+template <typename Sink>
 void RenderedCSFNode::registerCommonExpressionVariables(
-    ossia::math_expression& e, ossia::small_pod_vector<double, 16>& data) const
+    Sink& e, ossia::small_pod_vector<double, 16>& data) const
 {
   const auto& desc = n.descriptor();
 
@@ -1462,40 +1442,58 @@ int RenderedCSFNode::resolveDispatchExpression(const std::string& expr) const
     }
   }
 
-  // Build expression evaluator
-  ossia::math_expression e;
+  if(const auto v = evaluateCached(expr))
+    return is_texture_dimension(*v) ? int(*v) : 1;
+  return 1;
+}
+
+namespace
+{
+// Stands in for ossia::math_expression in registerCommonExpressionVariables:
+// only the values matter, in the order they are registered.
+struct ExpressionValueCollector
+{
+  template <typename Name>
+  void add_constant(Name&&, double&) noexcept
+  {
+  }
+};
+}
+
+std::optional<double> RenderedCSFNode::evaluateCached(const std::string& expr) const
+{
   ossia::small_pod_vector<double, 16> data;
   data.reserve(expressionSymbolReserveCount());
+  {
+    ExpressionValueCollector collect;
+    registerCommonExpressionVariables(collect, data);
+  }
+  auto& cached = m_expressionCache[expr];
+  if(cached.evaluated && cached.values.size() == data.size()
+     && std::equal(data.begin(), data.end(), cached.values.begin()))
+    return cached.result;
 
-  registerCommonExpressionVariables(e, data);
-
-  // Evaluate expression
+  ossia::math_expression e;
+  ossia::small_pod_vector<double, 16> bound;
+  bound.reserve(expressionSymbolReserveCount());
+  registerCommonExpressionVariables(e, bound);
   auto eval_expr = expr;
   boost::algorithm::replace_all(eval_expr, "$", "var_");
   e.register_symbol_table();
-  bool ok = e.set_expression(eval_expr);
-  if(ok)
-    if(const double v = e.value(); is_texture_dimension(v))
-      return int(v);
-    else
-      return 1;
-
-  qDebug() << "resolveDispatchExpression failed:" << e.error().c_str() << eval_expr.c_str();
-  return 1;
+  std::optional<double> result;
+  if(e.set_expression(eval_expr))
+    result = e.value();
+  else
+    qDebug() << "CSF expression failed:" << e.error().c_str() << eval_expr.c_str();
+  cached.values.assign(data.begin(), data.end());
+  cached.result = result;
+  cached.evaluated = true;
+  return result;
 }
 
 std::optional<double> RenderedCSFNode::evaluateExpression(const std::string& expr) const
 {
-  ossia::math_expression e;
-  ossia::small_pod_vector<double, 16> data;
-  data.reserve(expressionSymbolReserveCount());
-  registerCommonExpressionVariables(e, data);
-  auto eval_expr = expr;
-  boost::algorithm::replace_all(eval_expr, "$", "var_");
-  e.register_symbol_table();
-  if(!e.set_expression(eval_expr))
-    return std::nullopt;
-  return e.value();
+  return evaluateCached(expr);
 }
 
 bool RenderedCSFNode::hasRepeats() const noexcept

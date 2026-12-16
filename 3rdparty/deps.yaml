@@ -228,6 +228,13 @@ deps:
     upstream: tinyobjloader/tinyobjloader
     upstream_version: "v2.0.0rc13"
 
+  # Headers only, copied from nanovdb/nanovdb of the tag: the top-level
+  # headers and io/, math/, tools/, util/. PNanoVDB.h must stay the version
+  # of the copy the shader library walks the grids with.
+  - name: nanovdb
+    upstream: AcademySoftwareFoundation/openvdb
+    upstream_version: "v14.0.0"
+
 
 # ======================================================================
 # libossia/3rdparty   —   submodules tracked at the libossia repo

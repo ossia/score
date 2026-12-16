@@ -771,7 +771,12 @@ constexpr score::gfx::Flag port_flags_for_field() noexcept
     static_assert(
         !(single_cable_port<Field> && (depth || nonD2)),
         "single_cable is only supported on 2D texture inputs without depth");
-    if constexpr(single_cable_port<Field>)
+    static_assert(
+        !source_texture_port<Field> || single_cable_port<Field>,
+        "source_texture needs single_cable");
+    if constexpr(single_cable_port<Field> && source_texture_port<Field>)
+      return score::gfx::Flag::SingleCable | score::gfx::Flag::SourceTexture;
+    else if constexpr(single_cable_port<Field>)
       return score::gfx::Flag::SingleCable;
     else if constexpr(nonD2 && depth)
       return score::gfx::Flag::GrabsFromSource | score::gfx::Flag::SamplableDepth;
