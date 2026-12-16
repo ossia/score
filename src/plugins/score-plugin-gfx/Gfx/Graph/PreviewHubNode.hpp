@@ -32,6 +32,10 @@ struct SCORE_PLUGIN_GFX_EXPORT PreviewHubNode final : OutputNode
   void releaseInput(int k);
   bool anyInputUsed() const noexcept;
   //! The size the node on input `k` renders at.
+  //! The preview that reads input `k`: what says whether a frame is wanted.
+  void setInputTap(int k, std::shared_ptr<PreviewTap> tap);
+  //! Whether a frame would be read by no one: see PreviewTap::onDemand.
+  bool idle() const noexcept;
   void setInputSize(int k, QSize size);
   QSize inputSize(int k) const noexcept;
 
@@ -68,6 +72,7 @@ private:
   std::shared_ptr<RenderState> m_renderState;
   std::function<void()> m_onResize;
   std::vector<QSize> m_sizes;
+  std::vector<std::shared_ptr<PreviewTap>> m_taps;
   // The list's own target, which nothing draws into: it gives the render
   // state the descriptor the passes of the list are compatible with
   QRhiTexture* m_texture{};

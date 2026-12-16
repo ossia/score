@@ -1,6 +1,7 @@
 #include "PreviewHubNode.hpp"
 
 #include <Gfx/Graph/NodeRenderer.hpp>
+#include <Gfx/Graph/PreviewTap.hpp>
 #include <Gfx/Graph/RenderState.hpp>
 #include <Gfx/Graph/Utils.hpp>
 #include <Gfx/Settings/Model.hpp>
@@ -90,8 +91,34 @@ int PreviewHubNode::acquireInput()
   return -1;
 }
 
+void PreviewHubNode::setInputTap(int k, std::shared_ptr<PreviewTap> tap)
+{
+  if(k < 0 || k >= max_inputs)
+    return;
+  if(std::ssize(m_taps) < max_inputs)
+    m_taps.resize(max_inputs);
+  m_taps[k] = std::move(tap);
+}
+
+bool PreviewHubNode::idle() const noexcept
+{
+  bool any = false;
+  for(const auto& tap : m_taps)
+  {
+    if(!tap)
+      continue;
+    any = true;
+    if(!tap->onDemand.load(std::memory_order_relaxed)
+       || tap->wanted.load(std::memory_order_relaxed))
+      return false;
+  }
+  return any;
+}
+
 void PreviewHubNode::releaseInput(int k)
 {
+  if(k >= 0 && k < std::ssize(m_taps))
+    m_taps[k].reset();
   if(k >= 0 && k < max_inputs && !m_sizes[k].isEmpty())
   {
     m_sizes[k] = {};
@@ -150,6 +177,9 @@ void PreviewHubNode::render()
     return;
   auto renderer = m_renderer.lock();
   if(!renderer || !m_renderState || renderer->renderers.size() <= 1)
+    return;
+  // Views nobody is waiting for the image of.
+  if(idle())
     return;
   auto& rhi = *m_renderState->rhi;
   OffscreenFrame frame{rhi};

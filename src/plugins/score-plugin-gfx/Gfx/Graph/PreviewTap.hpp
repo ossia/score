@@ -38,6 +38,16 @@ struct PreviewTap
   //! glReadPixels: the views repaint far less often than the outputs render.
   std::atomic_bool wanted{true};
 
+  /**
+   * The producer is only worth rendering when its image is wanted: a view
+   * made for this preview alone (the Scene Editor's view in the running
+   * graph), not a part of the patch that has a state of its own to advance.
+   * When every preview of the shared output is like this and none wants a
+   * frame, the output skips its frame: the view renders as often as its
+   * consumer takes images, and costs nothing in between.
+   */
+  std::atomic_bool onDemand{false};
+
   //! False while the hub, hosting the tap, cannot read the port (no texture it
   //! could sample): the preview then renders it on an output of its own.
   bool readable{true};

@@ -2650,6 +2650,14 @@ void ModelDisplayNode::process(Message&& msg)
 
       p++;
     }
+    else if(auto fun = ossia::get_if<FunctionMessage>(&m))
+    {
+      // Something to do to the node where the graph renders (a host placing
+      // the camera of a viewer it does not own).
+      if(*fun)
+        (*fun)(*this);
+      p++;
+    }
     else
     {
       p++;

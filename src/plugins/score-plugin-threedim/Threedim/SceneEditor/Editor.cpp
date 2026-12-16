@@ -40,6 +40,7 @@
 #include <QSignalBlocker>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -549,7 +550,32 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   // viewer, in the graphics API the application is set to.
   m_sceneView = std::make_unique<SceneView>(
       score::AppContext().settings<Gfx::Settings::Model>().graphicsApiEnum());
-  m_view->onRender = [this](const ViewRequest& r) { return m_sceneView->render(r); };
+  m_view->onRender = [this](const ViewRequest& r) {
+    // While the score plays: the picture the running graph has of what goes
+    // out, with what the Input nodes receive. Until its first picture, and
+    // when the score does not play, the scene of the document drawn here.
+    if(auto* live = m_model.liveView())
+      if(QImage img = live->render(r); !img.isNull())
+        return img;
+    return m_sceneView->render(r);
+  };
+  // What comes in moves on its own: the view is painted again at a steady,
+  // modest rate while the score plays, and only then.
+  m_liveTimer = new QTimer{this};
+  m_liveTimer->setInterval(1000 / 30);
+  connect(m_liveTimer, &QTimer::timeout, this, [this] {
+    if(m_view->isVisible())
+      m_view->update();
+  });
+  auto followLive = [this] {
+    if(m_model.liveView())
+      m_liveTimer->start();
+    else
+      m_liveTimer->stop();
+    m_view->update();
+  };
+  connect(&m_model, &Model::liveViewChanged, this, followLive);
+  followLive();
   connect(&AssetCache::instance(), &AssetCache::changed, this, [this] {
     // A file finished loading: it has a shape now, and a size to rest it by.
     if(!placeLoaded())
