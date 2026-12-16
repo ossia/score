@@ -188,17 +188,30 @@ else
 fi
 
 # Compile the launcher
-# Try clang first, then fall back to CC (usually gcc or msvc cl)
+# Prefer the ossia SDK's clang (the MinGW toolchain score itself is built with):
+# $OSSIA_SDK, else the path ci/win32.deps.sh installs to. Otherwise try the clang++
+# on PATH, then CXX, then g++. A clang++ on PATH that targets MSVC (e.g. the
+# runner's C:\Program Files\LLVM) uses the installed MSVC STL, which can refuse it:
+# VS 2026's MSVC 14.52 requires Clang 22 (error STL1000).
 COMPILER=""
-if command -v 'clang++' &> /dev/null; then
-    COMPILER="clang++"
+SDK_CLANG=""
+for sdk in "${OSSIA_SDK:-}" "/c/ossia-sdk-$ARCH"; do
+    [[ -n "$sdk" ]] || continue
+    if [[ -x "$sdk/llvm/bin/clang++.exe" ]]; then
+        SDK_CLANG="$sdk/llvm/bin/clang++.exe"
+        break
+    fi
+done
+if [[ -n "$SDK_CLANG" ]] || command -v 'clang++' &> /dev/null; then
+    COMPILER="${SDK_CLANG:-clang++}"
     # -SUBSYSTEM:WINDOWS is an MSVC/lld-link spelling; a MinGW clang's lld rejects it.
-    if clang++ -dumpmachine 2>/dev/null | grep -q -- "-gnu"; then
-        CXXFLAGS="-O3 -std=c++20 -mwindows"
+    if "$COMPILER" -dumpmachine 2>/dev/null | grep -q -- "-gnu"; then
+        # -static: the launcher must not need the toolchain's libc++/libunwind DLLs.
+        CXXFLAGS="-O3 -std=c++20 -mwindows -static"
     else
         CXXFLAGS="-O3 -std=c++20 -Xlinker -SUBSYSTEM:WINDOWS"
     fi
-    echo "Using clang++ to compile launcher"
+    echo "Using $COMPILER to compile launcher"
 elif [[ -n "${CXX:-}" ]] && command -v "$CXX" &> /dev/null; then
     COMPILER="$CXX"
     CXXFLAGS="-O3 -std=c++20 -mwindows"
@@ -213,7 +226,7 @@ else
     exit 1
 fi
 
-$COMPILER $CXXFLAGS -o "${APP_NAME}.exe" launcher.cpp -luser32 -lshell32
+"$COMPILER" $CXXFLAGS -o "${APP_NAME}.exe" launcher.cpp -luser32 -lshell32
 rm -f launcher.cpp launcher-defines.h
 
 # Set icon and properties
