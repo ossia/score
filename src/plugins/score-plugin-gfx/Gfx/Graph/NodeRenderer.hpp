@@ -271,9 +271,15 @@ public:
   /// geometry source re-pushing the same geometry_spec every frame
   /// produces a stable wrapped-scene shared_ptr (otherwise every frame
   /// produces a new wrapper → merge cache miss → full re-upload).
-  ossia::small_flat_map<
-      PortSourceKey, std::pair<ossia::geometry_spec, ossia::scene_spec>, 4>
-      m_wrapCache;
+  struct WrappedGeometry
+  {
+    ossia::geometry_spec geometry;
+    ossia::scene_spec scene;
+    /// Of the buffers the meshes had when they were wrapped: a producer may
+    /// replace them in the mesh_list it published.
+    uint64_t buffers{};
+  };
+  ossia::small_flat_map<PortSourceKey, WrappedGeometry, 4> m_wrapCache;
 
   int32_t nodeId{-1};
   bool materialChanged{false};
