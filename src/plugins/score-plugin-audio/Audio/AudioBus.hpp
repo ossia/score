@@ -4,8 +4,14 @@
 
 #include <score_plugin_audio_export.h>
 
+#include <string_view>
+
 namespace Audio
 {
+//! The metronome and the count-in click on this bus. The device creates it on
+//! the first two outputs of the card when it connects, if it is missing.
+inline constexpr std::string_view cueBus = "/out/cue";
+
 //! A bus of the audio device, as the attributes of its node describe it: its
 //! channels, the card inputs each starts from and the card outputs each is sent
 //! to. A mapping is empty when no channel of it is routed.

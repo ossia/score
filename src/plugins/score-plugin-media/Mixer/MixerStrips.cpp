@@ -21,6 +21,7 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
+#include <Audio/AudioBus.hpp>
 #include <Audio/AudioDevice.hpp>
 #include <Audio/AudioRouting.hpp>
 #include <Audio/PortGain.hpp>
@@ -997,9 +998,18 @@ PortStrip::PortStrip(
 {
   const auto address = QString::fromStdString(param.get_node().osc_address());
   setTitle(address);
-  score::setHelp(
-      m_title, tr("audio:%1").arg(address),
-      tr("audio:%1. Double-click to show it in the device explorer.").arg(address));
+  if(param.get_node().osc_address() == Audio::cueBus)
+    score::setHelp(
+        m_title, tr("audio:%1").arg(address),
+        tr("audio:%1. The metronome and the count-in click on this bus while the "
+           "score plays. Route it to the channels of your headphones to keep the "
+           "clicks out of the main outputs. Double-click to show it in the device "
+           "explorer.")
+            .arg(address));
+  else
+    score::setHelp(
+        m_title, tr("audio:%1").arg(address),
+        tr("audio:%1. Double-click to show it in the device explorer.").arg(address));
   m_title->doubleClicked = [this] {
     if(!m_param)
       return;
@@ -1146,6 +1156,12 @@ void PortStrip::fillContextMenu(QMenu& menu)
   });
 
   auto remove = menu.addAction(tr("Remove the bus"));
+  // The device creates the cue bus again when it reconnects.
+  if(m_param->get_node().osc_address() == Audio::cueBus)
+  {
+    remove->setEnabled(false);
+    return;
+  }
   connect(remove, &QAction::triggered, this, [this, addr = *address] {
     auto& plug = m_context.plugin<Explorer::DeviceDocumentPlugin>();
     if(auto node = Device::try_getNodeFromAddress(plug.rootNode(), addr))

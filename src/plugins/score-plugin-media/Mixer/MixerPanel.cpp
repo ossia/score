@@ -7,6 +7,7 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 
+#include <Audio/AudioBus.hpp>
 #include <Audio/AudioDevice.hpp>
 #include <Audio/AudioRouting.hpp>
 #include <Execution/DocumentPlugin.hpp>
@@ -444,7 +445,11 @@ private:
     for(auto p : proto.audio_outs)
       add(Section::Outputs, p, PortStrip::Meter::HardwareOutputs, {i++});
 
-    for(auto p : proto.virtaudio)
+    auto buses = proto.virtaudio;
+    std::stable_partition(buses.begin(), buses.end(), [](auto* p) {
+      return p->get_node().osc_address() == Audio::cueBus;
+    });
+    for(auto p : buses)
       add(Section::Buses, p, PortStrip::Meter::Virtual);
 
     // The master: every output, after the master gain.
