@@ -374,7 +374,7 @@ bool AudioDevice::reconnect()
 
     // The output of the metronome and the count-in: the first two outputs
     // until it is routed elsewhere in the explorer
-    if(!ossia::net::find_node(m_dev->get_root_node(), "/out/cue"))
+    if(!ossia::net::find_node(m_dev->get_root_node(), Audio::cueBus))
     {
       // Channels the sound card does not have are left out when it plays
       ossia::audio_mapping mapping{0, 1};
