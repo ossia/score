@@ -3645,6 +3645,13 @@ if(TARGET score_plugin_recording)
     SOURCES RecordedCurvesTest.cpp
     PLUGINS score_plugin_recording score_plugin_curve)
 
+  # Values recorded into an automation: a long run is one sampled segment.
+  score_add_test(test_unit_recorded_splice
+    SOURCES RecordedSpliceTest.cpp
+    APP
+    PLUGINS score_plugin_recording score_plugin_curve score_plugin_automation
+      score_plugin_scenario score_plugin_engine score_lib_process)
+
   # The count-in of a recording: the metronome while the takes wait.
   score_add_test(test_unit_record_count_in
     SOURCES CountInTest.cpp

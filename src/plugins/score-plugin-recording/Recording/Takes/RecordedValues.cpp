@@ -1,4 +1,6 @@
 #include "RecordedValues.hpp"
+
+#include <ossia/math/safe_math.hpp>
 #include <Process/TakeFiles.hpp>
 #include <Process/ValueTakeFile.hpp>
 
@@ -30,41 +32,81 @@ fileEvents(const std::vector<ValueTake::Event>& events, int64_t start, int rate)
 }
 }
 
-std::optional<std::vector<double>> numbersOf(const ossia::value& v)
+std::optional<std::size_t> numberCount(const ossia::value& v)
 {
   switch(v.get_type())
   {
     case ossia::val_type::INT:
     case ossia::val_type::FLOAT:
     case ossia::val_type::BOOL:
-      return std::vector<double>{ossia::convert<double>(v)};
-    case ossia::val_type::VEC2F: {
-      auto x = v.get<ossia::vec2f>();
-      return std::vector<double>{x[0], x[1]};
-    }
-    case ossia::val_type::VEC3F: {
-      auto x = v.get<ossia::vec3f>();
-      return std::vector<double>{x[0], x[1], x[2]};
-    }
-    case ossia::val_type::VEC4F: {
-      auto x = v.get<ossia::vec4f>();
-      return std::vector<double>{x[0], x[1], x[2], x[3]};
-    }
+      return 1;
+    case ossia::val_type::VEC2F:
+      return 2;
+    case ossia::val_type::VEC3F:
+      return 3;
+    case ossia::val_type::VEC4F:
+      return 4;
     case ossia::val_type::LIST: {
-      std::vector<double> r;
-      for(const auto& e : v.get<std::vector<ossia::value>>())
+      // A list of numbers only
+      const auto& l = v.get<std::vector<ossia::value>>();
+      for(const auto& e : l)
       {
         const auto t = e.get_type();
         if(t != ossia::val_type::INT && t != ossia::val_type::FLOAT
            && t != ossia::val_type::BOOL)
           return std::nullopt;
-        r.push_back(ossia::convert<double>(e));
       }
-      return r;
+      return l.size();
     }
     default:
       return std::nullopt;
   }
+}
+
+namespace
+{
+//! The number c of a value numberCount counts more than c numbers of
+double numberAt(const ossia::value& v, std::size_t c)
+{
+  switch(v.get_type())
+  {
+    case ossia::val_type::VEC2F:
+      return v.get<ossia::vec2f>()[c];
+    case ossia::val_type::VEC3F:
+      return v.get<ossia::vec3f>()[c];
+    case ossia::val_type::VEC4F:
+      return v.get<ossia::vec4f>()[c];
+    case ossia::val_type::LIST:
+      return ossia::convert<double>(v.get<std::vector<ossia::value>>()[c]);
+    default:
+      return ossia::convert<double>(v);
+  }
+}
+}
+
+std::optional<std::vector<double>> numbersOf(const ossia::value& v)
+{
+  const auto n = numberCount(v);
+  if(!n)
+    return std::nullopt;
+  std::vector<double> r;
+  r.reserve(*n);
+  for(std::size_t c = 0; c < *n; c++)
+    r.push_back(numberAt(v, c));
+  return r;
+}
+
+std::optional<double> numberOf(const ossia::value& v, int component)
+{
+  if(component < 0)
+    return std::nullopt;
+  const auto n = numberCount(v);
+  if(!n || std::size_t(component) >= *n)
+    return std::nullopt;
+  const double r = numberAt(v, std::size_t(component));
+  if(!ossia::safe_isfinite(r))
+    return std::nullopt;
+  return r;
 }
 
 int numericComponents(const std::vector<ValueTake::Event>& events)

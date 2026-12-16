@@ -41,6 +41,7 @@ namespace Process
 struct ProcessData;
 class Port;
 class ProcessModel;
+class LiveTake;
 }
 namespace Scenario
 {
@@ -221,6 +222,8 @@ private:
   const score::DocumentContext& m_ctx;
   RecordOptions m_options;
   std::vector<std::unique_ptr<Source>> m_sources;
+  //! The live takes updateLiveTakes changed, kept from one tick to the next
+  std::vector<Process::LiveTake*> m_changedTakes;
   std::vector<Take> m_takes;
   QTimer m_poll;
   std::thread m_writer;

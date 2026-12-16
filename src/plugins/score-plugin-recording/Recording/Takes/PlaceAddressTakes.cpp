@@ -91,11 +91,18 @@ namespace
 struct Placer
 {
   std::optional<QPointF> pos;
+  //! Where the last one went: the next goes under it. Searching from the top
+  //! of the box again for each would go past all the takes placed so far.
+  std::optional<QPointF> last;
   Process::ProcessModel* operator()(
       Scenario::Command::Macro& macro, const Scenario::IntervalModel& box,
       const Process::ProcessData& data)
   {
-    return macro.createProcessInNewSlot(box, data, takeNodePosition(box, pos));
+    const QPointF at = last ? freeNodePosition(box, *last) : takeNodePosition(box, pos);
+    auto* p = macro.createProcessInNewSlot(box, data, at);
+    if(p)
+      last = p->position();
+    return p;
   }
 };
 

@@ -1,4 +1,5 @@
 #include <ossia/detail/flicks.hpp>
+#include <ossia/math/safe_math.hpp>
 #include "LiveTake.hpp"
 
 #include <score/model/Skin.hpp>
@@ -12,12 +13,14 @@
 #include <core/document/Document.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <QPainterPath>
+#include <QStyleOptionGraphicsItem>
 #include <QRectF>
 
 #include <wobjectimpl.h>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 W_OBJECT_IMPL(Process::LiveTake)
 W_OBJECT_IMPL(Process::LiveTakes)
@@ -64,6 +67,44 @@ LiveTake::LiveTake(QObject* itv, Kind k, QString n)
 }
 
 LiveTake::~LiveTake() = default;
+
+void LiveTake::addValue(int64_t date, double value, int component)
+{
+  // A value that is no number is not drawn, nor counted in the range
+  if(component < 0 || !ossia::safe_isfinite(value))
+    return;
+  if(std::size_t(component) >= values.size())
+    values.resize(std::size_t(component) + 1);
+  auto& s = values[std::size_t(component)];
+  if(s.dates.empty())
+    s.base = value;
+  const float relative = float(value - s.base);
+  // In the order of their dates, as they are searched: values of one tick
+  // can come in another order, after those of the same date
+  if(!s.dates.empty() && date < s.dates.back())
+  {
+    const auto it = std::upper_bound(s.dates.begin(), s.dates.end(), date);
+    const auto i = std::size_t(it - s.dates.begin());
+    s.dates.insert(it, date);
+    s.relative.insert(i, relative);
+  }
+  else
+  {
+    s.dates.push_back(date);
+    s.relative.push_back(relative);
+  }
+  lowest = std::min(lowest, value);
+  highest = std::max(highest, value);
+  changedFrom = std::min(changedFrom, date);
+}
+
+std::size_t LiveTake::valueCount() const noexcept
+{
+  std::size_t n = 0;
+  for(auto& s : values)
+    n += s.dates.size();
+  return n;
+}
 
 QString LiveTake::status() const
 {
@@ -140,14 +181,9 @@ void LiveTake::paintContent(
     }
     case Values:
     {
-      if(values.empty())
+      if(values.empty() || !(highest >= lowest))
         break;
-      double lo = values.front().value, hi = lo;
-      for(auto& v : values)
-      {
-        lo = std::min(lo, v.value);
-        hi = std::max(hi, v.value);
-      }
+      double lo = lowest, hi = highest;
       if(range)
         std::tie(lo, hi) = *range;
       if(hi - lo < 1e-9)
@@ -161,37 +197,64 @@ void LiveTake::paintContent(
         return r.bottom() - margin
                - (v - lo) / (hi - lo) * (r.height() - 2. * margin);
       };
-      // A line for each number of the values, as the signal display does
-      int components = 1;
-      for(auto& v : values)
-        components = std::max(components, v.component + 1);
-      p.setBrush(Qt::NoBrush);
-      for(int c = 0; c < components; c++)
+      // One line a pixel column of the device, wherever the part drawn
+      // starts: the value held into the column and those that came in it.
+      // A take costs as much to draw after an hour as after a second, drawn
+      // whole or in parts alike.
+      double device = std::abs(p.deviceTransform().m11());
+      if(!(device > 0.))
+        device = 1.;
+      const auto cols = score::pixelColumns(r.left(), r.right(), device);
+      if(cols.count <= 0)
+        break;
+      const auto dateAt = [&](double x) { return from + (x - r.left()) / r.width() * span; };
+      // Drawn on the GUI thread only: kept from one paint to the next
+      static std::vector<QLineF> lines;
+      lines.reserve(std::size_t(cols.count));
+      for(std::size_t c = 0; c < values.size(); c++)
       {
-        QPainterPath path;
-        const Point* prev{};
-        for(auto& v : values)
-        {
-          if(v.component != c)
-            continue;
-          if(!prev)
-            path.moveTo(xOf(v.date), yOf(v.value));
-          else
-          {
-            // Each value holds until the next
-            path.lineTo(xOf(v.date), yOf(prev->value));
-            path.lineTo(xOf(v.date), yOf(v.value));
-          }
-          prev = &v;
-        }
-        if(!prev)
+        const auto& s = values[c];
+        const std::size_t n = s.dates.size();
+        if(n == 0)
           continue;
-        path.lineTo(xOf(end), yOf(prev->value));
+        const auto x = [&](std::size_t i) { return double(s.dates[i]); };
+        lines.clear();
+        std::size_t i = score::detail::seek(x, n, 0, dateAt(cols.first));
+        for(int k = 0; k < cols.count; k++)
+        {
+          const double left = cols.first + k * cols.width;
+          const double d0 = dateAt(left), d1 = dateAt(left + cols.width);
+          // Past where the take is: the last value holds up to there only
+          if(d0 >= double(end))
+            break;
+          const std::size_t j = score::detail::seek(x, n, i, d1);
+          double vlo = std::numeric_limits<double>::max();
+          double vhi = std::numeric_limits<double>::lowest();
+          if(i > 0)
+            vlo = vhi = s.value(i - 1);
+          if(j > i)
+          {
+            const auto [a, b] = s.range(i, j);
+            vlo = std::min(vlo, a);
+            vhi = std::max(vhi, b);
+          }
+          i = j;
+          if(vlo > vhi)
+            continue;
+          const double px = left + cols.width / 2.;
+          const double ya = yOf(vhi), yb = yOf(vlo);
+          // A pixel at least: a column of one value is a line of no length,
+          // which is not drawn
+          lines.push_back(
+              yb - ya < 1. ? QLineF{px, ya - 0.5, px, ya + 0.5} : QLineF{px, ya, px, yb});
+        }
         const QColor color
-            = c == 0 ? recordedColor()
-                     : QColor::fromHsv((20 + c * 67) % 360, 110, 255);
-        p.setPen(QPen{color, 1.5});
-        p.drawPath(path);
+            = c == 0 ? recordedColor() : QColor::fromHsv((20 + int(c) * 67) % 360, 110, 255);
+        // Thin cosmetic lines: the raster engine draws them directly
+        QPen pen{color, 0.};
+        pen.setCosmetic(true);
+        p.setPen(pen);
+        p.drawLines(lines.data(), int(lines.size()));
       }
       break;
     }
@@ -386,6 +449,12 @@ LiveTakeSpan::LiveTakeSpan(LiveTake& take, QGraphicsItem* parent)
 {
   setZValue(10.);
   setAcceptedMouseButtons(Qt::NoButton);
+  // The part to redraw, in paint()
+  setFlag(ItemUsesExtendedStyleOption, true);
+  // Drawn once into a pixmap and shown from it: the views of a box redraw
+  // all of it at their refresh rate while playing, the take only changes
+  // where it grew
+  setCacheMode(QGraphicsItem::DeviceCoordinateCache);
   connect(&take, &LiveTake::changed, this, [this] { layout(); });
   layout();
 }
@@ -421,20 +490,70 @@ void LiveTakeSpan::layout()
     const double x1 = std::max(x0 + 60., to / m_zoom);
     r = QRectF{x0, m_top, x1 - x0, m_height};
   }
-  if(r != m_rect)
+  const QRectF before = m_rect;
+  m_rect = r;
   {
-    prepareGeometryChange();
-    m_rect = r;
+    // The bounds grow by steps, not with each value
+    constexpr double step = 512.;
+    QRectF bounds = r;
+    if(!r.isEmpty())
+      bounds.setWidth(std::ceil(r.width() / step) * step);
+    // A header wider than a short take
+    bounds.setWidth(std::max(bounds.width(), 360.));
+    if(bounds != m_bounds)
+    {
+      prepareGeometryChange();
+      m_bounds = bounds;
+    }
   }
-  update();
+  if(!m_take)
+  {
+    update();
+    return;
+  }
+  const auto& t = *m_take;
+  const QString status = t.status();
+  // Values that only came after those drawn, at the same scale, in a take
+  // that only grew to the right: what changed is from the first of them
+  // At the same scale (time and values) from the same origin: the values
+  // drawn are where they were
+  const bool sameScale = m_drawnZoom == m_zoom && t.range == m_range
+                         && (t.range || (t.lowest == m_lowest && t.highest == m_highest));
+  const bool grew = t.kind == LiveTake::Values && !before.isEmpty() && sameScale
+                    && before.left() == r.left() && before.top() == r.top()
+                    && before.height() == r.height() && r.right() >= before.right()
+                    && !(t.recording && t.length > 0) && t.recording == m_recording;
+  if(grew)
+  {
+    double from = before.right();
+    if(t.changedFrom != std::numeric_limits<int64_t>::max())
+      from = std::min(from, t.changedFrom / m_zoom);
+    // A few pixels before: the last value held up to there is drawn again
+    from = std::max(r.left(), from - 4.);
+    update(QRectF{from, r.top(), r.right() - from + 1., r.height()});
+    // The header follows the right of the take, its status right-aligned in
+    // it: all of it, where it was and where it is
+    if(status != m_status || r.width() != before.width())
+      update(QRectF{r.left(), r.top(), std::max(r.width(), 160.) + 200., 20.});
+  }
+  else
+  {
+    update();
+  }
+  m_status = status;
+  m_lowest = t.lowest;
+  m_highest = t.highest;
+  m_range = t.range;
+  m_drawnZoom = m_zoom;
+  m_recording = t.recording;
 }
 
 QRectF LiveTakeSpan::boundingRect() const
 {
-  return m_rect;
+  return m_bounds;
 }
 
-void LiveTakeSpan::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
+void LiveTakeSpan::paint(QPainter* p, const QStyleOptionGraphicsItem* opt, QWidget*)
 {
   if(!m_take || m_rect.isEmpty())
     return;
@@ -443,7 +562,10 @@ void LiveTakeSpan::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
   // Over a curve it replaces: what it replaces is dimmed, the values drawn
   // at the curve's own scale
   const bool aligned = m_overlay && t.range;
-  p->setPen(QPen{recordRed(), 1.5, Qt::DashLine});
+  // Cosmetic: dashed along the part redrawn only, not around the whole take
+  QPen border{recordRed(), 1., Qt::DashLine};
+  border.setCosmetic(true);
+  p->setPen(border);
   p->setBrush(
       aligned     ? takeFill(190, 0.)
       : m_overlay ? takeFill(90, 0.15)
@@ -470,8 +592,19 @@ void LiveTakeSpan::paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*)
   }
   else
   {
-    t.paintContent(
-        *p, content, t.start, t.start + int64_t(content.width() * m_zoom));
+    // What is shown of it: the columns of the part redrawn
+    QRectF shown = content;
+    if(opt && !opt->exposedRect.isEmpty())
+      shown = content.intersected(opt->exposedRect.adjusted(-1., 0., 1., 0.));
+    if(!shown.isEmpty())
+    {
+      shown.setTop(content.top());
+      shown.setBottom(content.bottom());
+      const auto at = [&](double x) {
+        return t.start + int64_t((x - content.left()) * m_zoom);
+      };
+      t.paintContent(*p, shown, at(shown.left()), at(shown.right()));
+    }
   }
   p->restore();
   const QRectF header{r.left(), r.top(), std::max(r.width(), 160.), 18.};
