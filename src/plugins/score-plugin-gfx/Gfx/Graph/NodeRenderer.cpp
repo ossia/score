@@ -718,26 +718,34 @@ void NodeRenderer::process(
 
   // Backward compat: keep the single geometry field updated
   // (used by GenericNodeRenderer, RenderedRawRasterPipelineNode, etc.)
-  if(this->geometry != v)
+  // A producer may keep its mesh_list and swap buffer handles in place,
+  // flagging them dirty (the CSF fast path does).
+  bool buffersDirty = false;
+  if(v.meshes)
   {
-    this->geometry = v;
-    geometryChanged = true;
-  }
-  else if(this->geometry.meshes)
-  {
-    for(auto& mesh : this->geometry.meshes->meshes)
+    for(auto& mesh : v.meshes->meshes)
     {
       for(auto& buf : mesh.buffers)
       {
         if(buf.dirty)
         {
-          geometryChanged = true;
+          buffersDirty = true;
           break;
         }
       }
-      if(geometryChanged)
+      if(buffersDirty)
         break;
     }
+  }
+
+  if(this->geometry != v)
+  {
+    this->geometry = v;
+    geometryChanged = true;
+  }
+  else if(buffersDirty)
+  {
+    geometryChanged = true;
   }
 
   // Auto-wrap into scene for scene-aware renderers. The wrap is cached
@@ -746,8 +754,11 @@ void NodeRenderer::process(
   // frame even when nothing changed) the wrapper's scene_state shared_ptr
   // stays stable across frames, which is what the merge memoization
   // relies on.
+  // Dirty buffers mean the handles under the same spec changed: scene
+  // consumers cache their inputs by state and version, so they must get a
+  // new state, or they would keep reading the released buffers.
   auto& cache_entry = m_wrapCache[key];
-  if(cache_entry.first != v || !cache_entry.second.state)
+  if(cache_entry.first != v || !cache_entry.second.state || buffersDirty)
   {
     cache_entry.first = v;
     cache_entry.second = ossia::wrap_geometry_as_scene(v);
