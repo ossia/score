@@ -341,6 +341,12 @@ void GfxContext::releaseUnusedPreviewHub()
   }
 }
 
+void GfxContext::set_preview_on_demand(int32_t id, bool onDemand) noexcept
+{
+  if(auto it = m_previews.find(id); it != m_previews.end())
+    it->second.tap->onDemand.store(onDemand, std::memory_order_relaxed);
+}
+
 void GfxContext::want_preview_frame(int32_t id) const noexcept
 {
   if(auto it = m_previews.find(id); it != m_previews.end())
@@ -372,6 +378,7 @@ bool GfxContext::joinPreviewHub(Preview& p)
     if(p.hubInput < 0)
       return false;
     m_previewHub->setInputSize(p.hubInput, p.size);
+    m_previewHub->setInputTap(p.hubInput, p.tap);
   }
   if(p.hubProducer != p.producer)
   {
@@ -1072,6 +1079,16 @@ void GfxContext::incrementalEdgeUpdate(
   m_graph->updateAllSinkSamplers();
 }
 
+void GfxContext::recycle(score::gfx::Message&& msg)
+{
+  if(msg.input.capacity() == 0)
+    return;
+  // Here rather than where the memory is taken again, in the audio thread:
+  // what a message holds (scenes, functions) can be long to free.
+  msg.input.clear();
+  m_buffers.release(std::move(msg.input));
+}
+
 void GfxContext::update_inputs()
 {
   // Controls are edge-triggered upstream: the exec node clears its `changed`
@@ -1089,8 +1106,7 @@ void GfxContext::update_inputs()
       if(auto it = nodes.find(m.node_id); it != nodes.end())
       {
         it->second->process(std::move(m));
-        if(m.input.capacity() > 0)
-          m_buffers.release(std::move(m).input);
+        recycle(std::move(m));
       }
       else if(tries < 8)
       {
@@ -1101,8 +1117,7 @@ void GfxContext::update_inputs()
         // Normal on stop: messages in flight for a node just removed.
         if(qEnvironmentVariableIsSet("SCORE_GFX_TRACE"))
           fprintf(stderr, "GFX-MSG dropped for unregistered node %d\n", m.node_id);
-        if(m.input.capacity() > 0)
-          m_buffers.release(std::move(m).input);
+        recycle(std::move(m));
       }
     }
   }
@@ -1137,8 +1152,7 @@ void GfxContext::update_inputs()
       continue;
     }
 
-    if(msg.input.capacity() > 0)
-      m_buffers.release(std::move(msg).input);
+    recycle(std::move(msg));
   }
   m_drainedMessages.clear();
 

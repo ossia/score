@@ -57,6 +57,10 @@ public:
   //! Rewires the preview to another producer, or to none.
   void setProducer(port_index producer);
   void setSize(QSize size);
+  //! Render the producer only when an image is taken (see
+  //! score::gfx::PreviewTap::onDemand). For a view that exists for this
+  //! preview; kept across attach().
+  void setOnDemand(bool onDemand);
   void detach();
 
   bool attached() const noexcept;
@@ -89,5 +93,6 @@ private:
   std::shared_ptr<QRhiReadbackResult> m_readback;
   //! What image() draws one float channel in, at each repaint
   mutable QImage m_grey;
+  bool m_onDemand{};
 };
 }

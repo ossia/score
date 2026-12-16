@@ -76,6 +76,16 @@ void Model::init()
   syncInlets(false);
 }
 
+LiveView::~LiveView() = default;
+
+void Model::setLiveView(LiveView* v)
+{
+  if(v == m_liveView)
+    return;
+  m_liveView = v;
+  liveViewChanged();
+}
+
 Process::Inlet* Model::inputInlet(int32_t node) const noexcept
 {
   const auto id = inputInletId(node);

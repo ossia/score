@@ -25,6 +25,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <memory>
 #include <thread>
 #include <vector>
 
@@ -110,4 +111,43 @@ TEST_CASE(
   for(int t = 0; t < ticks; t++)
     expected.push_back(t);
   CHECK(received == expected);
+}
+
+TEST_CASE(
+    "what a message holds is freed where the graph runs, not by the next message",
+    "[gfx][exec][gui]")
+{
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+
+    auto& plug = doc->context().plugin<Gfx::DocumentPlugin>();
+    auto& g = plug.context;
+    auto& exec = plug.exec;
+
+    std::vector<int> received;
+    auto node = std::make_unique<RecordingNode>();
+    node->received = &received;
+    const int32_t id = g.register_node(std::move(node));
+    g.updateGraph();
+
+    // One for a node that is there, and one for a node that is not: that one
+    // is dropped after some tries.
+    for(const int32_t to : {id, id + 1000})
+    {
+      auto held = std::make_shared<int>(1);
+      auto msg = exec.allocateMessage(1);
+      msg.node_id = to;
+      msg.input.push_back(
+          score::gfx::FunctionMessage{[held](score::gfx::Node&) { }});
+      g.send_message(std::move(msg));
+      REQUIRE(held.use_count() == 2);
+      for(int frame = 0; frame < 20; frame++)
+        g.updateGraph();
+      CHECK(held.use_count() == 1);
+    }
+
+    g.unregister_node(id);
+    g.updateGraph();
+  });
 }
