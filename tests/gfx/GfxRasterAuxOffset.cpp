@@ -9,7 +9,10 @@
 // alignment, 2 here: Intel aligns to 4, the others higher) is refused like a buffer of
 // the wrong kind or size: the block keeps its zero placeholder, with one
 // warning. It was bound from byte 0, so the shader read the data that many
-// bytes off. A range that moves at run time is followed.
+// bytes off. A range that moves at run time is followed, and so is one that
+// grows or shrinks in place: the block's range is the published extent, and
+// items past the extent it was first bound with read as nothing (the Scene
+// Preprocessor's per_draws when a draw is added within its capacity).
 #include "GfxLogCapture.hpp"
 #include "IsfTestCommon.hpp"
 
@@ -23,6 +26,7 @@
 
 #include <array>
 #include <string>
+#include <vector>
 
 using namespace score::test::gfx;
 using score::test::gfx::isf::corpus;
@@ -213,4 +217,186 @@ TEST_CASE(
   REQUIRE(s.err.empty());
   CHECK(int(s.before[0]) == 1);
   CHECK(int(s.after[0]) == 512 / 16 + 1);
+}
+
+namespace
+{
+constexpr int kProbed = 20;
+
+// Red: item kProbed. Green: how many items the block holds.
+std::string probeFragment(bool nested, bool procedural)
+{
+  const std::string block = R"({ "NAME": "items", )"
+                            + std::string(nested ? "" : R"("TYPE": "storage", )")
+                            + R"("ACCESS": "read_only", "LAYOUT": [ { "NAME": "data", "TYPE": "vec4[]" } ] })";
+  return R"_(/*{
+  "ISFVSN": "2.0",
+  "MODE": "RAW_RASTER_PIPELINE",
+  "VERTEX_INPUTS": [ )_"
+         + std::string(procedural ? "" : R"({ "TYPE": "vec4", "NAME": "position" })")
+         + R"_( ],
+  "FRAGMENT_OUTPUTS": [ { "TYPE": "vec4", "NAME": "first" } ],
+  )_" + std::string(nested ? R"("AUXILIARY": [ )" + block + " ],\n  \"INPUTS\": []"
+                           : R"("INPUTS": [ )" + block + " ]")
+         + R"_(,
+  "PIPELINE_STATE": { "DEPTH_TEST": false, "DEPTH_WRITE": false, "CULL_MODE": "none")_"
+         + std::string(procedural ? R"(, "VERTEX_COUNT": 3, "TOPOLOGY": "triangles")" : "")
+         + R"_( }
+}*/
+void main()
+{
+  first = vec4(items.data[)_"
+         + std::to_string(kProbed) + R"_(].x / 255.0, float(items.data.length()) / 255.0, 0.0, 1.0);
+}
+)_";
+}
+
+// `count` vec4 of one fixed 4096-byte storage buffer, published on a Buffer
+// port; item i holds (i + 1, 0, 0, 0).
+struct ItemsBufferNode final : score::gfx::ProcessNode
+{
+  static constexpr int kCapacity = 4096;
+  int count{8};
+  ItemsBufferNode()
+  {
+    output.push_back(new score::gfx::Port{this, {}, score::gfx::Types::Buffer, {}});
+  }
+  score::gfx::NodeRenderer* createRenderer(score::gfx::RenderList&) const noexcept override;
+};
+
+struct ItemsBufferRenderer final : score::gfx::NodeRenderer
+{
+  const ItemsBufferNode& node;
+  QRhiBuffer* items{};
+  explicit ItemsBufferRenderer(const ItemsBufferNode& n)
+      : NodeRenderer{n}
+      , node{n}
+  {
+  }
+  score::gfx::BufferView bufferForOutput(const score::gfx::Port&) override
+  {
+    return {.handle = items, .byte_offset = 0, .byte_size = items ? node.count * 16 : 0};
+  }
+  void init(score::gfx::RenderList& renderer, QRhiResourceUpdateBatch& res) override
+  {
+    items = renderer.state.rhi->newBuffer(
+        QRhiBuffer::Static, QRhiBuffer::StorageBuffer, ItemsBufferNode::kCapacity);
+    items->setName("aux_range.port_items");
+    items->create();
+    std::vector<float> v(ItemsBufferNode::kCapacity / 4, 0.f);
+    for(int i = 0; i < ItemsBufferNode::kCapacity / 16; i++)
+      v[i * 4] = float(i + 1);
+    res.uploadStaticBuffer(items, 0, ItemsBufferNode::kCapacity, v.data());
+    m_initialized = true;
+  }
+  void update(score::gfx::RenderList&, QRhiResourceUpdateBatch&, score::gfx::Edge*) override { }
+  void runRenderPass(score::gfx::RenderList&, QRhiCommandBuffer&, score::gfx::Edge&) override { }
+  void removeOutputPass(score::gfx::RenderList&, score::gfx::Edge&) override { }
+  void release(score::gfx::RenderList& renderer) override
+  {
+    renderer.releaseBuffer(items);
+    items = nullptr;
+    m_initialized = false;
+  }
+};
+
+score::gfx::NodeRenderer*
+ItemsBufferNode::createRenderer(score::gfx::RenderList&) const noexcept
+{
+  return new ItemsBufferRenderer{*this};
+}
+
+struct Extent
+{
+  bool skipped = false;
+  std::string err;
+  // What the block reported with 8, 24 then 8 items published.
+  std::array<uint8_t, 4> few{}, many{}, fewAgain{};
+};
+}
+
+TEST_CASE(
+    "a raw raster follows an auxiliary that grows and shrinks inside its buffer",
+    "[gfx][auxiliary][extent]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  // The upstream geometry's auxiliary read as a nested block or name-matched
+  // into a storage INPUT, or a storage INPUT fed through a Buffer port.
+  enum Source { Nested, Matched, Port };
+  const auto source = GENERATE(Nested, Matched, Port);
+  CAPTURE(backend_name(api), int(source));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString fs = dir.filePath("aux-extent.fs");
+  {
+    QFile f{fs};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(QByteArray::fromStdString(probeFragment(source == Nested, source == Port)));
+  }
+
+  Extent x;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    int* count{};
+    int raster = -1;
+    if(source == Port)
+    {
+      auto n = std::make_unique<ItemsBufferNode>();
+      count = &n->count;
+      const int producer = p.addNode(std::move(n));
+      raster = p.addRaster(corpus("rr-input-buffer-count.vs"), fs);
+      if(producer < 0 || raster < 0 || !p.bufferIn(raster, 0))
+      {
+        x.err = "build failed: " + p.error();
+        return;
+      }
+      p.wire(p.nodeBufferOut(producer, 0), p.bufferIn(raster, 0));
+    }
+    else
+    {
+      auto n = std::make_unique<aux_range::AuxProducerNode>();
+      n->count = 8;
+      count = &n->count;
+      const int producer = p.addNode(std::move(n));
+      raster = p.addRaster(corpus("rr-aux-count.vs"), fs);
+      if(producer < 0 || raster < 0)
+      {
+        x.err = "build failed: " + p.error();
+        return;
+      }
+      p.wire(p.nodeGeometryOut(producer, 0), p.geometryIn(raster, 0));
+    }
+    const int sink = p.addSink({16, 16});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      x.skipped = p.skipped();
+      x.err = x.skipped ? std::string{} : p.error();
+      return;
+    }
+    const auto shot = [&](int items, std::array<uint8_t, 4>& into) {
+      *count = items;
+      p.render(3);
+      const auto img = p.readback(sink);
+      if(!img.valid())
+        x.err = "readback failed";
+      else
+        into = img.center();
+    };
+    shot(8, x.few);
+    shot(24, x.many);
+    shot(8, x.fewAgain);
+  });
+  if(x.skipped)
+    SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
+  INFO("error=" << x.err);
+  REQUIRE(x.err.empty());
+
+  CHECK(int(x.few[1]) == 8);
+  // The item the buffer gained is read, and counted.
+  CHECK(int(x.many[0]) == kProbed + 1);
+  CHECK(int(x.many[1]) == 24);
+  CHECK(int(x.fewAgain[1]) == 8);
 }

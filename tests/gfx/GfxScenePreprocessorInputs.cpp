@@ -795,6 +795,8 @@ TEST_CASE(
   // A mesh more is a rebuild, which reads that mesh only: six positions. The
   // two it already holds are not read again.
   CHECK(lit(at("grown", -0.25f)));
+  CHECK(lit(at("grown", -0.75f)));
+  CHECK(lit(at("grown", 0.25f)));
   CHECK(lit(at("grown", 0.9f)));
   CHECK(grown.stats.mdiRebuilds > back.stats.mdiRebuilds);
   CHECK(grown.stats.vertexBytesRead - back.stats.vertexBytesRead == 6 * 12);
