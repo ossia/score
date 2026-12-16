@@ -1613,6 +1613,13 @@ score_add_test(test_gfx_merge_geometries_transform
   LIBS test_gfx_engine_glue)
 score_link_plugins_for_static(test_gfx_merge_geometries_transform)
 
+# A node walks a published scene for its first mesh only when it changed.
+score_add_test(test_gfx_node_renderer_legacy_geometry
+  SOURCES NodeRendererLegacyGeometry.cpp
+  PLUGINS score_plugin_gfx score_lib_process
+  LIBS test_gfx_engine_glue)
+score_link_plugins_for_static(test_gfx_node_renderer_legacy_geometry)
+
 # Academy Texture Loader cubemaps (equirect faces + orientation, cross/strip
 # slicing and the over-read guard), driven directly on a QRhi.
 if(TARGET score_addon_academy AND TARGET score_plugin_avnd)
