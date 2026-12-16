@@ -14,6 +14,7 @@ csf-aux-count-undeclared.cs	blank
 csf-aux-depth-binding.cs	render
 csf-aux-feedback-counter.cs	blank
 csf-aux-flexible-fallback.cs	render
+csf-aux-image-3d-dispatch.cs	blank
 csf-auxiliary-buffer.cs	blank
 csf-buffer-range-probe.cs	render
 csf-copyfrom-aux-middle.cs	blank
