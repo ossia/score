@@ -10,7 +10,10 @@
 
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QFontMetricsF>
 #include <QMouseEvent>
+#include <QPlainTextEdit>
+#include <QScrollBar>
 #include <QTemporaryDir>
 #include <QImage>
 #include <QPainter>
@@ -18,6 +21,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+
+#include <algorithm>
+#include <limits>
+#include <random>
 
 using namespace Gfx::SceneEditor;
 using Catch::Approx;
@@ -83,6 +90,32 @@ TEST_CASE("Scene Editor data: names, removal, duplication", "[scene_editor]")
   REQUIRE(s.find(a) != nullptr);
 }
 
+TEST_CASE("Scene Editor data: a new node is not in another one", "[scene_editor]")
+{
+  SceneData s;
+  const QVector3D step{0.5f, 0.f, 0.5f};
+  const int first = s.add(NodeKind::Cube);
+  s.find(first)->position = {1.f, 2.f, 3.f};
+  const auto copied = s.subtree(first);
+  // One after the other, however many.
+  for(int i = 1; i <= 4; i++)
+  {
+    const int id = s.paste(copied);
+    s.moveApart(id, step);
+    requireNear(s.find(id)->position, QVector3D{1.f, 2.f, 3.f} + float(i) * step);
+  }
+  // A place that was left is free again.
+  s.remove(first);
+  const int id = s.paste(copied);
+  s.moveApart(id, step);
+  requireNear(s.find(id)->position, {1.f, 2.f, 3.f});
+  // Under another parent it is another place.
+  const int group = s.add(NodeKind::Empty);
+  const int in = s.paste(copied, group);
+  s.moveApart(in, step);
+  requireNear(s.find(in)->position, {1.f, 2.f, 3.f});
+}
+
 TEST_CASE("Scene Editor data: one active camera", "[scene_editor]")
 {
   SceneData s;
@@ -117,6 +150,187 @@ TEST_CASE("Scene Editor data: reparenting keeps the node where it is", "[scene_e
   REQUIRE_FALSE(s.reparent(group, group));
   REQUIRE(s.reparent(cube, -1));
   requireNear(before.column(3).toVector3D(), s.worldMatrix(cube).column(3).toVector3D(), 2e-3f);
+}
+
+TEST_CASE("Scene Editor data: a node is not put where it would be deformed", "[scene_editor]")
+{
+  SceneData s;
+  const int floor = s.add(NodeKind::Plane);
+  s.find(floor)->position = {1.f, 0.f, 0.f};
+  s.find(floor)->scale = {10.f, 1.f, 10.f};
+  const int cube = s.add(NodeKind::Cube);
+  s.find(cube)->position = {2.f, 3.f, -1.f};
+  auto same = [&](const QMatrix4x4& a, const QMatrix4x4& b) {
+    for(int c = 0; c < 4; c++)
+      requireNear(a.column(c).toVector3D(), b.column(c).toVector3D(), 2e-3f);
+  };
+
+  // Straight, or turned by a right angle: it keeps its shape there.
+  for(const QVector3D turn : {QVector3D{}, QVector3D{90.f, 0.f, 0.f}})
+  {
+    s.find(cube)->rotation = turn;
+    const QMatrix4x4 before = s.worldMatrix(cube);
+    REQUIRE(s.reparent(cube, floor));
+    same(s.worldMatrix(cube), before);
+    REQUIRE(s.reparent(cube, -1));
+    same(s.worldMatrix(cube), before);
+  }
+
+  // Turned to the side: no transform keeps it a cube there, and it stays.
+  s.find(cube)->rotation = {30.f, 0.f, 0.f};
+  const SceneData before = s;
+  REQUIRE(s.wouldDeform(cube, floor));
+  REQUIRE_FALSE(s.reparent(cube, floor));
+  REQUIRE(s == before);
+
+  // Turned once it is there, it is slanted, and can still be taken out: where
+  // it was, straightened.
+  s.find(cube)->rotation = {};
+  REQUIRE(s.reparent(cube, floor));
+  s.find(cube)->rotation = {30.f, 0.f, 0.f};
+  const QVector3D at = s.worldMatrix(cube).column(3).toVector3D();
+  REQUIRE(s.reparent(cube, -1));
+  const QMatrix4x4 out = s.worldMatrix(cube);
+  requireNear(out.column(3).toVector3D(), at, 2e-3f);
+  for(int a = 0; a < 3; a++)
+    REQUIRE(std::abs(QVector3D::dotProduct(
+                out.column(a).toVector3D().normalized(),
+                out.column((a + 1) % 3).toVector3D().normalized()))
+            < 1e-3f);
+
+  // A mirrored node stays mirrored.
+  s.find(cube)->rotation = {20.f, 40.f, 10.f};
+  s.find(cube)->scale = {1.f, -2.f, 1.f};
+  const int group = s.add(NodeKind::Empty);
+  s.find(group)->rotation = {0.f, 35.f, 0.f};
+  s.find(group)->scale = {3.f, 3.f, 3.f};
+  const QMatrix4x4 mirrored = s.worldMatrix(cube);
+  REQUIRE(s.reparent(cube, group));
+  same(s.worldMatrix(cube), mirrored);
+}
+
+TEST_CASE("Scene Editor data: a Part is under its Input, and nothing is under a Part", "[scene_editor]")
+{
+  SceneData s;
+  const int input = s.add(NodeKind::Input), other = s.add(NodeKind::Input);
+  const int part = s.add(NodeKind::Part, input);
+  const int cube = s.add(NodeKind::Cube);
+  const int group = s.add(NodeKind::Empty);
+
+  REQUIRE_FALSE(s.reparent(cube, part));
+  REQUIRE(s.paste(s.subtree(cube), part) == -1);
+  for(int parent : {-1, group, cube, part})
+  {
+    REQUIRE_FALSE(s.reparent(part, parent));
+    REQUIRE(s.paste(s.subtree(part), parent) == -1);
+  }
+  REQUIRE(s.find(part)->parent == input);
+  REQUIRE(s.nodes.size() == 5);
+
+  // Another Input takes it, and so does a copy of its Input.
+  REQUIRE(s.reparent(part, other));
+  REQUIRE(s.paste(s.subtree(part), input) >= 0);
+  const int copy = s.duplicate(other);
+  REQUIRE(copy >= 0);
+  REQUIRE(s.childrenOf(copy).size() == 1);
+}
+
+namespace
+{
+//! Groups in groups and shapes, some hidden, under nodes that can be anywhere
+//! in the list.
+SceneData manyNodes(int count)
+{
+  std::mt19937 rng{42};
+  auto pick = [&](int n) { return int(rng() % std::uint32_t(n)); };
+  SceneData s;
+  s.nodes.resize(count);
+  s.nextId = count + 1;
+  for(int i = 0; i < count; i++)
+  {
+    auto& n = s.nodes[i];
+    n.id = i + 1;
+    n.kind = i % 3 == 0 ? NodeKind::Empty : NodeKind::Cube;
+    n.name = QStringLiteral("node %1").arg(i);
+    n.position = {float(pick(9)), float(pick(9)), float(pick(9))};
+    n.rotation = {0.f, float(pick(360)), 0.f};
+    n.visible = pick(10) != 0;
+    // A node with a lower id: never under itself.
+    n.parent = i == 0 || pick(8) == 0 ? -1 : 1 + pick(i);
+  }
+  std::shuffle(s.nodes.begin(), s.nodes.end(), rng);
+  return s;
+}
+}
+
+TEST_CASE("Scene Editor index: what the scene says node by node", "[scene_editor]")
+{
+  SceneData s = manyNodes(500);
+  // A damaged document: the parent does not exist.
+  s.nodes[17].parent = 100000;
+  SceneIndex index{s};
+  index.place(s);
+  REQUIRE(index.find(100000) == -1);
+  std::size_t underSomething = 0;
+  for(int32_t i = 0; i < int32_t(s.nodes.size()); i++)
+  {
+    const auto& n = s.nodes[i];
+    REQUIRE(index.find(n.id) == i);
+    std::vector<int32_t> children;
+    for(int32_t c : index.children(i))
+      children.push_back(s.nodes[c].id);
+    REQUIRE(children == s.childrenOf(n.id));
+    underSomething += children.size();
+
+    const QMatrix4x4 world = s.worldMatrix(n.id);
+    for(int c = 0; c < 4; c++)
+      requireNear(
+          index.world(i).column(c).toVector3D(), world.column(c).toVector3D(), 1e-2f);
+    bool visible = true;
+    for(auto* a = &n; a; a = s.find(a->parent))
+      visible = visible && a->visible;
+    REQUIRE(index.visible(i) == visible);
+  }
+  REQUIRE(index.children(-1).size() + underSomething == s.nodes.size());
+
+  // Made again for another scene, and for none.
+  SceneData two;
+  two.add(NodeKind::Cube, two.add(NodeKind::Empty));
+  index.build(two);
+  REQUIRE(index.children(-1).size() == 1);
+  REQUIRE(index.children(0).size() == 1);
+  index.build({});
+  REQUIRE(index.children(-1).empty());
+  REQUIRE(index.find(1) == -1);
+}
+
+TEST_CASE("Scene Editor index: ten times the nodes is about ten times the work", "[scene_editor]")
+{
+  ensureApp();
+  // The best of a few runs, against a bound far from both what is expected
+  // (10) and what going through the list for each node costs (100).
+  auto cost = [](int count) {
+    const SceneData s = manyNodes(count);
+    SceneBuilder b;
+    b.build(s);
+    ViewportPainter vp;
+    vp.setViewRect({0, 0, 800, 600});
+    qint64 best = std::numeric_limits<qint64>::max();
+    for(int k = 0; k < 7; k++)
+    {
+      QElapsedTimer t;
+      t.start();
+      b.build(s);
+      vp.castRay(s, {400, 300});
+      SceneData edited = s;
+      edited.remove(edited.nodes.front().id);
+      best = std::min(best, t.nsecsElapsed());
+    }
+    return double(best);
+  };
+  const double few = cost(800), many = cost(8000);
+  INFO(few << " ns, then " << many << " ns");
+  REQUIRE(many < 40. * few);
 }
 
 TEST_CASE("Scene Editor shapes are closed, outward and inside the unit box", "[scene_editor]")
@@ -299,7 +513,7 @@ TEST_CASE("Scene Editor view: draws, picks nodes and gizmo axes", "[scene_editor
     QPainter p{&img};
     vp.paint(p, QRectF{0, 0, 640, 480}, s);
     p.end();
-    for(int h = Handle::MoveX; h <= Handle::ScaleUniform; h++)
+    for(int h = Gfx::SceneEditor::Handle::MoveX; h <= Gfx::SceneEditor::Handle::ScaleUniform; h++)
     {
       if(!vp.hasHandle(h))
         continue;
@@ -494,7 +708,7 @@ TEST_CASE("Scene Editor gizmo: an axis drag follows the mouse, step after step",
       Rig rig{s, cube, GizmoMode::Move};
       const QVector3D start = s.worldMatrix(cube).column(3).toVector3D();
       const QVector3D dir = rig.vp.painter().gizmoAxis[axis];
-      const QVector3D grab = rig.vp.painter().handlePoint(Handle::MoveX + axis);
+      const QVector3D grab = rig.vp.painter().handlePoint(Gfx::SceneEditor::Handle::MoveX + axis);
 
       // The screen points are taken before the drag: the mouse does not know
       // that the gizmo moves.
@@ -523,7 +737,7 @@ TEST_CASE("Scene Editor gizmo: plane and free moves", "[scene_editor]")
   {
     // The ground plane: normal Y.
     Rig rig{s, cube, GizmoMode::Move};
-    const QVector3D grab = rig.vp.painter().handlePoint(Handle::PlaneY);
+    const QVector3D grab = rig.vp.painter().handlePoint(Gfx::SceneEditor::Handle::PlaneY);
     const QVector3D delta{1.2f, 0.f, 0.7f};
     const QPointF to = rig.at(grab + delta);
     rig.press(rig.at(grab));
@@ -561,7 +775,7 @@ TEST_CASE("Scene Editor gizmo: rotation about each axis", "[scene_editor]")
       Rig rig{s, cube, GizmoMode::Rotate};
       auto& vp = rig.vp.painter();
       const QVector3D o = vp.gizmoOrigin, a = vp.gizmoAxis[axis];
-      const QVector3D grab = vp.handlePoint(Handle::RotX + axis);
+      const QVector3D grab = vp.handlePoint(Gfx::SceneEditor::Handle::RotX + axis);
       const float degrees = 35.f;
       const QVector3D target
           = o + QQuaternion::fromAxisAndAngle(a, degrees).rotatedVector(grab - o);
@@ -623,7 +837,7 @@ TEST_CASE("Scene Editor gizmo: rotation in the open is exact, and snaps", "[scen
   rig.vp.grab();
   auto& vp = rig.vp.painter();
   const QVector3D o = vp.gizmoOrigin, a = vp.gizmoAxis[1];
-  const QVector3D grab = vp.handlePoint(Handle::RotY);
+  const QVector3D grab = vp.handlePoint(Gfx::SceneEditor::Handle::RotY);
   auto turned = [&](float deg) {
     return o + QQuaternion::fromAxisAndAngle(a, deg).rotatedVector(grab - o);
   };
@@ -650,7 +864,7 @@ TEST_CASE("Scene Editor gizmo: scale", "[scene_editor]")
     Rig rig{s, cube, GizmoMode::Scale};
     auto& vp = rig.vp.painter();
     const QVector3D o = vp.gizmoOrigin, a = vp.scaleAxis[axis];
-    const QVector3D grab = vp.handlePoint(Handle::ScaleX + axis);
+    const QVector3D grab = vp.handlePoint(Gfx::SceneEditor::Handle::ScaleX + axis);
     // Twice as far from the centre: twice the size, along the node's own axis.
     const QPointF mid = rig.at(o + 1.5f * (grab - o)), to = rig.at(o + 2.f * (grab - o));
     rig.press(rig.at(grab));
@@ -682,7 +896,7 @@ TEST_CASE("Scene Editor view: Escape gives a drag up; a click selects, a drag or
   const int cube = s.nodes.back().id;
   {
     Rig rig{s, cube, GizmoMode::Move};
-    const QVector3D grab = rig.vp.painter().handlePoint(Handle::MoveX);
+    const QVector3D grab = rig.vp.painter().handlePoint(Gfx::SceneEditor::Handle::MoveX);
     const QPointF to = rig.at(grab + QVector3D{1.f, 0.f, 0.f});
     rig.press(rig.at(grab));
     rig.move(to);
@@ -913,9 +1127,78 @@ bool waitFor(const std::function<bool()>& done)
 }
 }
 
+namespace
+{
+//! Keeps the files that are loaded, as the process does for its nodes.
+struct KeepAssets
+{
+  QObject guard;
+  std::vector<std::shared_ptr<const LoadedAsset>> assets;
+  KeepAssets()
+  {
+    auto& cache = AssetCache::instance();
+    QObject::connect(&cache, &AssetCache::changed, &guard, [this, &cache](const QString& path) {
+      assets.push_back(cache.get(path));
+    });
+  }
+};
+
+void writeText(const QString& file, const char* text)
+{
+  QFile f{file};
+  REQUIRE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+  f.write(text);
+}
+}
+
+TEST_CASE("Scene Editor assets: a file is let go with its last user", "[scene_editor]")
+{
+  ensureApp();
+  AssetCache::setParser(&fakeParser);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString file = dir.filePath("tri.obj");
+  writeText(file, "triangle");
+  auto& cache = AssetCache::instance();
+  std::weak_ptr<const LoadedAsset> asset;
+  std::weak_ptr<const ossia::scene_state> state;
+  {
+    KeepAssets keep;
+    REQUIRE_FALSE(cache.get(file));
+    REQUIRE(waitFor([&] { return keep.assets.size() == 1; }));
+    asset = keep.assets[0];
+    state = keep.assets[0]->state;
+    // One for everybody.
+    REQUIRE(cache.get(file) == keep.assets[0]);
+    // Not written since: not read again.
+    cache.reloadIfChanged(file);
+    REQUIRE(cache.get(file) == keep.assets[0]);
+
+    // Written again, with another size: the two writes can be in the same
+    // millisecond.
+    writeText(file, "not a mesh");
+    cache.reloadIfChanged(file);
+    REQUIRE(waitFor([&] { return keep.assets.size() == 2; }));
+    REQUIRE(cache.get(file) == keep.assets[1]);
+    REQUIRE_FALSE(keep.assets[1]->ok());
+    REQUIRE_FALSE(asset.expired());
+  }
+  REQUIRE(asset.expired());
+  REQUIRE(state.expired());
+
+  // Asked again, it is read again.
+  writeText(file, "triangle");
+  KeepAssets keep;
+  REQUIRE_FALSE(cache.get(file));
+  REQUIRE(waitFor([&] { return keep.assets.size() == 1; }));
+  REQUIRE(keep.assets[0]->ok());
+  AssetCache::setParser(nullptr);
+}
+
 TEST_CASE("Scene Editor assets: a node without a shape says why", "[scene_editor]")
 {
   ensureApp();
+  KeepAssets keep;
   AssetCache::setParser(&fakeParser);
   QTemporaryDir dir;
   REQUIRE(dir.isValid());
@@ -953,6 +1236,7 @@ TEST_CASE("Scene Editor assets: a node without a shape says why", "[scene_editor
 TEST_CASE("Scene Editor assets: a file shown by two nodes has its lights and cameras in both", "[scene_editor]")
 {
   ensureApp();
+  KeepAssets keep;
   AssetCache::setParser(&fakeParser);
   QTemporaryDir dir;
   REQUIRE(dir.isValid());
@@ -1009,6 +1293,7 @@ TEST_CASE("Scene Editor assets: a file shown by two nodes has its lights and cam
 TEST_CASE("Scene Editor assets: loaded once, drawn, and part of the scene", "[scene_editor]")
 {
   ensureApp();
+  KeepAssets keep;
   AssetCache::setParser(&fakeParser);
   QTemporaryDir dir;
   REQUIRE(dir.isValid());
@@ -1285,7 +1570,7 @@ TEST_CASE("Scene Editor gizmo: Shift slows the drag, Ctrl+Shift takes small step
   {
     Rig rig{s, cube, GizmoMode::Move};
     const QVector3D dir = rig.vp.painter().gizmoAxis[0];
-    const QVector3D grab = rig.vp.painter().handlePoint(Handle::MoveX);
+    const QVector3D grab = rig.vp.painter().handlePoint(Gfx::SceneEditor::Handle::MoveX);
     const QPointF from = rig.at(grab), to = rig.at(grab + dir * 2.f);
     rig.press(from);
     // The node goes a tenth of the way the mouse does.
@@ -1299,7 +1584,7 @@ TEST_CASE("Scene Editor gizmo: Shift slows the drag, Ctrl+Shift takes small step
   {
     Rig rig{s, cube, GizmoMode::Move};
     const QVector3D dir = rig.vp.painter().gizmoAxis[0];
-    const QVector3D grab = rig.vp.painter().handlePoint(Handle::MoveX);
+    const QVector3D grab = rig.vp.painter().handlePoint(Gfx::SceneEditor::Handle::MoveX);
     const QPointF from = rig.at(grab), to = rig.at(grab + dir * 0.33f);
     rig.press(from);
     rig.move(to, Qt::ControlModifier);
@@ -1343,9 +1628,127 @@ TEST_CASE("Scene Editor gizmo: another button pressed during a drag does not mov
   REQUIRE(rig.finished == 1);
 }
 
+TEST_CASE("Scene Editor gizmo: a click that shakes moves nothing", "[scene_editor]")
+{
+  ensureApp();
+  const SceneData s = oneCube(false);
+  const int cube = s.nodes.back().id;
+  Rig rig{s, cube, GizmoMode::Move};
+  const QPointF at = rig.at(rig.vp.painter().handlePoint(Gfx::SceneEditor::Handle::MoveX));
+  rig.press(at);
+  rig.move(at + QPointF{1., 1.});
+  rig.release(at + QPointF{1., 1.});
+  REQUIRE(rig.edits == 0);
+  REQUIRE(rig.finished == 0);
+  // Once it is a drag, it follows the mouse back to where it started.
+  rig.press(at);
+  rig.move(at + QPointF{20., 0.});
+  rig.move(at + QPointF{1., 0.});
+  rig.release(at + QPointF{1., 0.});
+  REQUIRE(rig.edits == 2);
+  REQUIRE(rig.finished == 1);
+}
+
+TEST_CASE("Scene Editor view: a group is framed as what is in it", "[scene_editor]")
+{
+  ensureApp();
+  SceneData s;
+  const int group = s.add(NodeKind::Empty);
+  s.find(group)->position = {5.f, 0.f, 0.f};
+  const int sphere = s.add(NodeKind::Sphere, group);
+  s.find(sphere)->position = {0.f, 1.f, 0.f};
+  s.find(sphere)->scale = {3.f, 3.f, 3.f};
+  s.add(NodeKind::Light, group);
+  Rig rig{s, -1, GizmoMode::Move};
+  auto& painter = rig.vp.painter();
+  painter.frame(s, sphere);
+  const auto alone = painter.camera;
+  painter.camera = {};
+  painter.frame(s, group);
+  REQUIRE(painter.camera.distance == Approx(alone.distance));
+  requireNear(painter.camera.target, alone.target);
+}
+
+TEST_CASE("Scene Editor view: its labels and its keys fit in a small view", "[scene_editor]")
+{
+  ensureApp();
+  const SceneData s = SceneData::defaultScene();
+  for(const QSize size : {QSize{370, 300}, QSize{240, 180}, QSize{1600, 1000}})
+  {
+    INFO(size.width() << " x " << size.height());
+    Rig rig{s, -1, GizmoMode::Scale};
+    rig.vp.resize(size);
+    rig.vp.grab();
+    QFont font = rig.vp.font();
+    font.setPointSizeF(8);
+    const auto line = rig.vp.bottomLine(font);
+    const QFontMetricsF fm{font};
+    REQUIRE(fm.horizontalAdvance(line.tool) <= line.toolRect.width());
+    REQUIRE(fm.horizontalAdvance(line.hint) <= line.hintRect.width() + 1.);
+    REQUIRE(!line.hint.isEmpty());
+    REQUIRE(line.hintRect.right() < line.toolRect.left());
+
+    // F1: all of it can be read, inside the view.
+    QKeyEvent f1{QEvent::KeyPress, Qt::Key_F1, Qt::NoModifier};
+    QCoreApplication::sendEvent(&rig.vp, &f1);
+    auto* help = rig.vp.findChild<QPlainTextEdit*>();
+    REQUIRE(help);
+    REQUIRE(!help->isHidden());
+    REQUIRE(rig.vp.rect().contains(help->geometry()));
+    rig.vp.grab();
+    REQUIRE(help->horizontalScrollBar()->maximum() == 0);
+    // Escape: gone, and the selection is not touched.
+    rig.selectedByClick = -2;
+    QKeyEvent esc{QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier};
+    QCoreApplication::sendEvent(&rig.vp, &esc);
+    REQUIRE(help->isHidden());
+    REQUIRE(rig.selectedByClick == -2);
+  }
+}
+
+#if defined(Q_OS_LINUX)
+TEST_CASE("Scene Editor view: the digits go by their place", "[scene_editor]")
+{
+  ensureApp();
+  Rig rig{oneCube(false), -1, GizmoMode::Move};
+  // The keys of the row of digits on an AZERTY keyboard: & " ( e-grave a-grave.
+  auto press = [&](quint32 place, Qt::Key key, Qt::KeyboardModifiers mods = {}) {
+    QKeyEvent ev{QEvent::KeyPress, key, mods, place, 0, 0};
+    QCoreApplication::sendEvent(&rig.vp, &ev);
+  };
+  press(16, Qt::Key_Egrave);
+  REQUIRE(rig.vp.camera().pitch == Approx(89.f));
+  press(12, Qt::Key_QuoteDbl);
+  REQUIRE(rig.vp.camera().yaw == Approx(90.f));
+  REQUIRE(rig.vp.camera().pitch == Approx(0.f));
+  press(10, Qt::Key_Ampersand, Qt::ControlModifier);
+  REQUIRE(rig.vp.camera().yaw == Approx(180.f));
+  const bool ortho = rig.vp.camera().orthographic;
+  press(14, Qt::Key_ParenLeft);
+  REQUIRE(rig.vp.camera().orthographic != ortho);
+}
+#endif
+
 TEST_CASE("Scene Editor view: a right click asks for the menu, a right drag looks around", "[scene_editor]")
 {
   ensureApp();
+  {
+    // On nothing, the menu is for nothing: not for the node selected before.
+    const SceneData s = oneCube(false);
+    const int cube = s.nodes.back().id;
+    Rig rig{s, cube, GizmoMode::Move};
+    int32_t menuFor = -2;
+    rig.vp.onContextMenu = [&](QPoint) { menuFor = rig.vp.selected(); };
+    auto rightClick = [&](QPointF at) {
+      rig.mouse(QEvent::MouseButtonPress, at, Qt::RightButton, Qt::RightButton);
+      rig.mouse(QEvent::MouseButtonRelease, at, Qt::RightButton, Qt::NoButton);
+    };
+    rightClick({780, 580});
+    REQUIRE(menuFor == -1);
+    REQUIRE(rig.selectedByClick == -1);
+    rightClick(rig.at(s.worldMatrix(cube).map(QVector3D{0.5f, 0.5f, 0.5f})));
+    REQUIRE(menuFor == cube);
+  }
   Rig rig{SceneData::defaultScene(), -1, GizmoMode::Move};
   int menus = 0;
   rig.vp.onContextMenu = [&](QPoint) { menus++; };
@@ -1634,6 +2037,7 @@ TEST_CASE("Scene Editor view: the six keys under the hand move the view, by thei
 TEST_CASE("Scene Editor assets: a path the document resolves", "[scene_editor]")
 {
   ensureApp();
+  KeepAssets keep;
   AssetCache::setParser(&fakeParser);
   QTemporaryDir dir;
   REQUIRE(dir.isValid());
@@ -1819,6 +2223,184 @@ TEST_CASE("Scene Editor inputs: the document's camera is the one that counts", "
   REQUIRE(noCamera.state->active_camera_id.value == 0);
   const auto out2 = graft(noCamera, std::span<const InputContent>{&content, 1});
   REQUIRE(out2->active_camera_id == incoming->active_camera_id);
+}
+
+TEST_CASE("Scene Editor inputs: a Part node moves and hides nodes of what comes in", "[scene_editor]")
+{
+  // What comes in: a group "Rig" at x = 1 holding a cube "Hand" at y = 2 and
+  // a sphere "Head"; and a cylinder "Prop" at the root.
+  SceneData in;
+  const int rig = in.add(NodeKind::Empty);
+  in.find(rig)->name = "Rig";
+  in.find(rig)->position = {1.f, 0.f, 0.f};
+  const int hand = in.add(NodeKind::Cube, rig);
+  in.find(hand)->name = "Hand";
+  in.find(hand)->position = {0.f, 2.f, 0.f};
+  in.find(hand)->color = {0.f, 0.25f, 0.f, 1.f};
+  const int head = in.add(NodeKind::Sphere, rig);
+  in.find(head)->name = "Head";
+  in.find(head)->color = {0.f, 0.5f, 0.f, 1.f};
+  const int prop = in.add(NodeKind::Cylinder);
+  in.find(prop)->name = "Prop";
+  in.find(prop)->color = {0.f, 0.75f, 0.f, 1.f};
+  SceneBuilder upstream;
+  const auto incoming = upstream.build(in);
+
+  // Where the draw of a given green is.
+  const auto where = [](const score::gfx::FlatScene& flat, float green) -> std::optional<QVector3D> {
+    for(const auto& dc : flat.draws)
+      if(dc.material && dc.material->base_color_factor[1] == Approx(green))
+        return dc.worldTransform.column(3).toVector3D();
+    return std::nullopt;
+  };
+
+  SceneData s;
+  const int input = s.add(NodeKind::Input);
+  s.find(input)->position = {0.f, 0.f, 10.f};
+  const int part = s.add(NodeKind::Part, input);
+  REQUIRE(s.find(part)->name == "Part");
+  SceneBuilder builder;
+  const InputContent content{.node = input, .scenes = {incoming}};
+  const auto shown = [&] {
+    const BuiltScene built = builder.buildWithInputs(s);
+    return flatten(graft(built, std::span<const InputContent>{&content, 1}));
+  };
+
+  // However many of them there are, each does what it says.
+  {
+    const SceneData before = s;
+    for(int i = 0; i < 70; i++)
+    {
+      const int other = s.add(NodeKind::Part, input);
+      s.find(other)->partPath = QStringLiteral("nothing %1").arg(i);
+    }
+    const int last = s.add(NodeKind::Part, input);
+    s.find(last)->partPath = "Prop";
+    s.find(last)->position = {0.f, 5.f, 0.f};
+    requireNear(*where(shown(), 0.75f), {0.f, 5.f, 10.f});
+    s = before;
+  }
+
+  // A Part node is not a node of the scene, and one that names nothing
+  // changes nothing.
+  {
+    const BuiltScene built = builder.buildWithInputs(s);
+    REQUIRE(built.inputs.size() == 1);
+    REQUIRE(built.inputs[0].parts.size() == 1);
+    REQUIRE(flatten(built.state).draws.empty());
+    auto flat = shown();
+    REQUIRE(flat.draws.size() == 3);
+    requireNear(*where(flat, 0.25f), {1.f, 2.f, 10.f});
+    requireNear(*where(flat, 0.5f), {1.f, 0.f, 10.f});
+    requireNear(*where(flat, 0.75f), {0.f, 0.f, 10.f});
+  }
+
+  // A node under a group, by its path: moved on top of where it comes, in
+  // the space of its parent. The others stay.
+  s.find(part)->partPath = "Rig/Hand";
+  s.find(part)->position = {0.f, 0.f, 5.f};
+  {
+    auto flat = shown();
+    REQUIRE(flat.draws.size() == 3);
+    requireNear(*where(flat, 0.25f), {1.f, 2.f, 15.f});
+    requireNear(*where(flat, 0.5f), {1.f, 0.f, 10.f});
+    requireNear(*where(flat, 0.75f), {0.f, 0.f, 10.f});
+  }
+
+  // Anywhere below, by its name alone.
+  s.find(part)->partPath = "**/Head";
+  {
+    auto flat = shown();
+    requireNear(*where(flat, 0.25f), {1.f, 2.f, 10.f});
+    requireNear(*where(flat, 0.5f), {1.f, 0.f, 15.f});
+  }
+
+  // A root, with what is under it; scaled about the origin of the input.
+  s.find(part)->partPath = "Rig";
+  s.find(part)->position = {0.f, 0.f, 0.f};
+  s.find(part)->scale = {2.f, 2.f, 2.f};
+  {
+    auto flat = shown();
+    requireNear(*where(flat, 0.25f), {2.f, 4.f, 10.f});
+    requireNear(*where(flat, 0.5f), {2.f, 0.f, 10.f});
+    requireNear(*where(flat, 0.75f), {0.f, 0.f, 10.f});
+  }
+
+  // A path that matches at every level moves the top one only: once.
+  s.find(part)->partPath = "**";
+  s.find(part)->scale = {1.f, 1.f, 1.f};
+  s.find(part)->position = {0.f, 1.f, 0.f};
+  {
+    auto flat = shown();
+    requireNear(*where(flat, 0.25f), {1.f, 3.f, 10.f});
+    requireNear(*where(flat, 0.5f), {1.f, 1.f, 10.f});
+    requireNear(*where(flat, 0.75f), {0.f, 1.f, 10.f});
+  }
+
+  // Hidden: the nodes it names are, the others are not.
+  s.find(part)->partPath = "Rig/*";
+  s.find(part)->visible = false;
+  {
+    auto flat = shown();
+    REQUIRE(flat.draws.size() == 1);
+    REQUIRE(where(flat, 0.75f));
+  }
+
+  // Two parts: each its nodes; and nodes that are not there (yet) are no
+  // trouble.
+  s.find(part)->visible = true;
+  s.find(part)->partPath = "Prop";
+  s.find(part)->position = {0.f, 0.f, 1.f};
+  const int part2 = s.add(NodeKind::Part, input);
+  s.find(part2)->partPath = "Rig/Hand";
+  s.find(part2)->position = {0.f, 0.f, 2.f};
+  const int part3 = s.add(NodeKind::Part, input);
+  s.find(part3)->partPath = "Nothing/Here";
+  s.find(part3)->position = {9.f, 9.f, 9.f};
+  {
+    auto flat = shown();
+    REQUIRE(flat.draws.size() == 3);
+    requireNear(*where(flat, 0.75f), {0.f, 0.f, 11.f});
+    requireNear(*where(flat, 0.25f), {1.f, 2.f, 12.f});
+    requireNear(*where(flat, 0.5f), {1.f, 0.f, 10.f});
+  }
+
+  // The incoming scene is not touched: what no part names is the same
+  // object in what goes out.
+  {
+    const BuiltScene built = builder.buildWithInputs(s);
+    const auto out = graft(built, std::span<const InputContent>{&content, 1});
+    REQUIRE(flatten(incoming).draws.size() == 3);
+    requireNear(*where(flatten(incoming), 0.25f), {1.f, 2.f, 0.f});
+    (void)out;
+  }
+  (void)prop;
+}
+
+TEST_CASE("Scene Editor inputs: a geometry without a name is a part too", "[scene_editor]")
+{
+  // What a geometry connected directly arrives as: one node with no name.
+  auto node = std::make_shared<ossia::scene_node>();
+  SceneBuilder shapes;
+  SceneData one;
+  one.add(NodeKind::Cube);
+  const auto cube = shapes.build(one);
+  node->children = (*cube->roots)[0]->children;
+  auto incoming = std::make_shared<ossia::scene_state>(*cube);
+  incoming->roots = std::make_shared<std::vector<ossia::scene_node_ptr>>(
+      std::vector<ossia::scene_node_ptr>{node});
+
+  SceneData s;
+  const int input = s.add(NodeKind::Input);
+  const int part = s.add(NodeKind::Part, input);
+  s.find(part)->partPath = "*";
+  s.find(part)->position = {0.f, 4.f, 0.f};
+  SceneBuilder builder;
+  const BuiltScene built = builder.buildWithInputs(s);
+  const InputContent content{.node = input, .scenes = {incoming}};
+  const auto flat = flatten(graft(built, std::span<const InputContent>{&content, 1}));
+  REQUIRE(flat.draws.size() == 1);
+  requireNear(flat.draws[0].worldTransform.column(3).toVector3D(), {0.f, 4.f, 0.f});
 }
 
 TEST_CASE("Scene Editor view: what is framed has room around it", "[scene_editor]")

@@ -9,6 +9,7 @@
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/tools/FilePath.hpp>
+#include <score/widgets/SpinBoxes.hpp>
 
 #include <Threedim/SceneEditor/AssetCache.hpp>
 #include <Threedim/SceneEditor/Commands.hpp>
@@ -16,6 +17,7 @@
 #include <Threedim/SceneEditor/SceneView.hpp>
 
 #include <QCheckBox>
+#include <QClipboard>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDoubleSpinBox>
@@ -31,6 +33,7 @@
 #include <QCursor>
 #include <QLineEdit>
 #include <QMenu>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -42,10 +45,14 @@
 #include <QStackedWidget>
 #include <QTimer>
 #include <QToolButton>
+#include <QToolTip>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <utility>
 
 namespace Gfx::SceneEditor
 {
@@ -58,7 +65,7 @@ namespace
  * going further. Shift: slowly; Ctrl: in whole steps. A click without a move
  * types a value as in any number box.
  */
-class DragSpinBox final : public QDoubleSpinBox
+class DragSpinBox final : public score::MaxRangeSpinBox<score::TemplatedSpinBox<double>>
 {
 public:
   DragSpinBox()
@@ -71,10 +78,37 @@ public:
   }
   ~DragSpinBox() override { endDrag(); }
 
-  //! Where the keyboard goes once a drag is over; nowhere when unset.
-  std::function<void()> afterDrag;
+  QLineEdit* text() const { return lineEdit(); }
+
+  //! Where the keyboard goes once a drag is over, or a value is entered or
+  //! given up; nowhere when unset.
+  std::function<void()> done;
+
+  //! With a comma or a point, whichever the language writes: the other one is
+  //! not a separator of thousands to be left out.
+  QValidator::State validate(QString& input, int& pos) const override
+  {
+    input = withDecimalPoint(std::move(input));
+    return QDoubleSpinBox::validate(input, pos);
+  }
+  double valueFromText(const QString& text) const override
+  {
+    return QDoubleSpinBox::valueFromText(withDecimalPoint(text));
+  }
 
 protected:
+  bool event(QEvent* ev) override
+  {
+    // The box has the keyboard, for the line in it.
+    if(ev->type() == QEvent::ShortcutOverride
+       && static_cast<QKeyEvent*>(ev)->key() == Qt::Key_Escape)
+    {
+      ev->accept();
+      return true;
+    }
+    return keyboardEvent(ev) || QDoubleSpinBox::event(ev);
+  }
+
   bool eventFilter(QObject* o, QEvent* ev) override
   {
     if(o != lineEdit())
@@ -139,10 +173,7 @@ protected:
           // One undo step for the whole drag; and the box is no longer
           // being edited, so that it follows the node again.
           editingFinished();
-          if(afterDrag)
-            afterDrag();
-          else
-            clearFocus();
+          leave();
         }
         else
         {
@@ -152,20 +183,6 @@ protected:
         }
         return true;
       }
-      case QEvent::KeyPress:
-        if(m_dragging && static_cast<QKeyEvent*>(ev)->key() == Qt::Key_Escape)
-        {
-          stopDrag();
-          if(afterDrag)
-            afterDrag();
-          else
-            clearFocus();
-          return true;
-        }
-        break;
-      case QEvent::FocusOut:
-        m_typing = false;
-        [[fallthrough]];
       case QEvent::WindowDeactivate:
       case QEvent::UngrabMouse:
       case QEvent::Hide:
@@ -173,12 +190,66 @@ protected:
         stopDrag();
         break;
       default:
+        if(keyboardEvent(ev))
+          return true;
         break;
     }
     return QDoubleSpinBox::eventFilter(o, ev);
   }
 
 private:
+  QString withDecimalPoint(QString text) const
+  {
+    const QString point = locale().decimalPoint();
+    return text.replace(QLatin1Char(point == QLatin1String(",") ? '.' : ','), point);
+  }
+
+  void leave()
+  {
+    if(done)
+      done();
+    else
+      clearFocus();
+  }
+
+  //! The keys that end what is done in the box, and the keyboard going away.
+  bool keyboardEvent(QEvent* ev)
+  {
+    if(ev->type() == QEvent::FocusOut)
+    {
+      m_typing = false;
+      stopDrag();
+      return false;
+    }
+    if(ev->type() != QEvent::KeyPress)
+      return false;
+    switch(static_cast<QKeyEvent*>(ev)->key())
+    {
+      case Qt::Key_Escape:
+        if(m_dragging)
+        {
+          stopDrag();
+        }
+        else
+        {
+          // The value there was: nothing is entered on leaving.
+          lineEdit()->setModified(false);
+          setValue(value());
+        }
+        leave();
+        return true;
+      case Qt::Key_Return:
+      case Qt::Key_Enter:
+        stopDrag();
+        interpretText();
+        editingFinished();
+        leave();
+        return true;
+      default:
+        return false;
+    }
+  }
+
   void endDrag()
   {
     if(!m_dragging)
@@ -203,6 +274,13 @@ private:
   //! Clicked into: a value is being typed, until the box is left.
   bool m_typing{false};
 };
+
+//! The files an Asset node can show, for a file dialog.
+QString assetFilter()
+{
+  return QObject::tr("3D files (*.obj *.gltf *.glb *.fbx *.ply *.stl *.off *.usd *.usda *.usdc "
+                     "*.usdz *.vdb *.nvdb *.splat *.spz);;All files (*)");
+}
 
 //! The list of nodes: dropping a row on another makes it its child.
 class NodeTree final : public QTreeWidget
@@ -237,9 +315,10 @@ protected:
 //! A small picture for each kind of node, in the list.
 QIcon kindIcon(NodeKind kind)
 {
-  static std::map<NodeKind, QIcon> icons;
-  if(auto it = icons.find(kind); it != icons.end())
-    return it->second;
+  static std::array<QIcon, nodeKindCount> icons;
+  QIcon& icon = icons[std::size_t(kind)];
+  if(!icon.isNull())
+    return icon;
   QPixmap pm{32, 32};
   pm.fill(Qt::transparent);
   QPainter p{&pm};
@@ -297,6 +376,11 @@ QIcon kindIcon(NodeKind kind)
       p.drawLine(19, 16, 14, 11);
       p.drawLine(19, 16, 14, 21);
       break;
+    case NodeKind::Part:
+      p.setPen(QPen{QColor(120, 185, 140), 2.4});
+      p.drawRect(5, 5, 22, 22);
+      p.drawRect(15, 15, 12, 12);
+      break;
     case NodeKind::Empty:
       p.setPen(QPen{QColor(160, 160, 165), 2.4});
       p.drawLine(16, 5, 16, 27);
@@ -305,7 +389,7 @@ QIcon kindIcon(NodeKind kind)
       break;
   }
   p.end();
-  return icons[kind] = QIcon{pm};
+  return icon = QIcon{pm};
 }
 
 //! An eye, open or shut: whether a node shows.
@@ -353,6 +437,7 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
     , m_model{model}
     , m_dispatcher{ctx.commandStack}
     , m_context{ctx}
+    , m_files{ctx}
 {
   setWindowTitle(tr("Scene Editor"));
   // Closed is gone: the process makes another one when asked again.
@@ -378,10 +463,8 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   }
   menu->addSeparator();
   menu->addAction(tr("Asset file..."), this, [this] {
-    const QStringList files = QFileDialog::getOpenFileNames(
-        this, tr("Add assets"), {},
-        tr("3D files (*.obj *.gltf *.glb *.fbx *.ply *.stl *.off *.usd *.usda *.usdc "
-           "*.usdz *.vdb *.nvdb *.splat *.spz);;All files (*)"));
+    const QStringList files
+        = QFileDialog::getOpenFileNames(this, tr("Add assets"), {}, assetFilter());
     if(!files.isEmpty())
       addAssets(files, m_view->placementPoint(m_view->rect().center()));
   });
@@ -390,6 +473,15 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
       ->setToolTip(tr(
           "A place for a scene or a geometry made by another process: the node gets an "
           "inlet, and what is connected to it is shown there while the score plays"));
+  m_addPart = menu->addAction(tr("Part of an input"), this, [this] { addNode(NodeKind::Part); });
+  m_addPart->setToolTip(tr(
+      "Moves or hides some of the nodes the selected Input receives, named by their "
+      "path in what comes in. Select an Input node first"));
+  connect(menu, &QMenu::aboutToShow, this, [this] {
+    const auto* sel = m_model.scene().find(m_selected);
+    m_addPart->setEnabled(
+        sel && (sel->kind == NodeKind::Input || sel->kind == NodeKind::Part));
+  });
   menu->setToolTipsVisible(true);
   add->setMenu(menu);
   m_addButton = add;
@@ -402,22 +494,25 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
          "Scale (R)"};
   for(int i = 0; i < 4; i++)
   {
-    auto b = new QToolButton;
+    // The style shows the checked state of push buttons only.
+    auto b = new QPushButton;
+    b->setFlat(true);
     b->setText(tr(modeNames[i]));
     b->setToolTip(tr(modeTips[i]));
     b->setCheckable(true);
     b->setAutoExclusive(true);
     b->setChecked(i == 0);
-    connect(b, &QToolButton::clicked, this, [this, i] { m_view->setMode(GizmoMode(i)); });
+    connect(b, &QPushButton::clicked, this, [this, i] { m_view->setMode(GizmoMode(i)); });
     m_modeButtons[i] = b;
     bar->addWidget(b);
   }
-  m_axesButton = new QToolButton;
+  m_axesButton = new QPushButton;
+  m_axesButton->setFlat(true);
   m_axesButton->setText(tr("Own axes"));
   m_axesButton->setToolTip(
       tr("Move and rotate along the node's own axes instead of the world's (X)"));
   m_axesButton->setCheckable(true);
-  connect(m_axesButton, &QToolButton::toggled, this, [this](bool b) {
+  connect(m_axesButton, &QPushButton::toggled, this, [this](bool b) {
     m_view->setLocalAxes(b);
   });
   bar->addWidget(m_axesButton);
@@ -443,7 +538,7 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   bar->addStretch(1);
   bar->addWidget(new QLabel{tr("View angle")});
   auto fov = new DragSpinBox;
-  fov->afterDrag = [this] { m_view->setFocus(); };
+  fov->done = [this] { m_view->setFocus(); };
   fov->setRange(10, 120);
   fov->setDecimals(0);
   fov->setSingleStep(5);
@@ -470,11 +565,7 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   m_tree->setDropIndicatorShown(true);
   m_tree->setDragDropMode(QAbstractItemView::InternalMove);
   m_tree->setContextMenuPolicy(Qt::CustomContextMenu);
-  tree->onReparent = [this](int32_t node, int32_t parent) {
-    SceneData s = m_model.scene();
-    if(s.find(node) && s.find(node)->parent != parent && s.reparent(node, parent))
-      apply(s, false);
-  };
+  tree->onReparent = [this](int32_t node, int32_t parent) { moveUnder(node, parent); };
   connect(m_tree, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* it, int column) {
     // The eye.
     if(column != 1 || m_refreshing)
@@ -498,7 +589,7 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
     if(!n || name.isEmpty() || name == n->name)
     {
       // Refused: the list shows the name there is.
-      m_treeSignature.clear();
+      m_rows.clear();
       refreshTree();
       return;
     }
@@ -506,8 +597,9 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
     apply(s, false);
   });
   connect(m_tree, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
-    if(auto* it = m_tree->itemAt(pos))
-      select(it->data(0, Qt::UserRole).toInt());
+    // On nothing: the menu is not for a node selected before.
+    auto* it = m_tree->itemAt(pos);
+    select(it ? it->data(0, Qt::UserRole).toInt() : -1);
     showMenu(m_tree->viewport()->mapToGlobal(pos));
   });
   connect(m_tree, &QTreeWidget::currentItemChanged, this,
@@ -535,10 +627,14 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
     // Escape during a drag: the scene as it was, and nothing to undo.
     if(m_pending)
     {
-      m_pending = false;
+      editIsOver();
       m_dispatcher.rollback();
+      m_context.document.commandStack().endPendingEdit();
       placeLoaded();
     }
+    // What the drag did may already be a step of the history: the view goes
+    // back to the scene there is, not to where the drag started.
+    m_view->setScene(m_model.scene());
   };
   m_view->onFilesDropped = [this](const QStringList& files, QVector3D at) {
     addAssets(files, at);
@@ -555,18 +651,21 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   m_view->onRender = [this](const ViewRequest& r) {
     // While the score plays: the picture the running graph has of what goes
     // out, with what the Input nodes receive. Until its first picture, and
-    // when the score does not play, the scene of the document drawn here.
+    // when this process does not play, the scene of the document drawn here.
     if(auto* live = m_model.liveView())
       if(QImage img = live->render(r); !img.isNull())
         return img;
     return m_sceneView->render(r);
   };
   // What comes in moves on its own: the view is painted again at a steady,
-  // modest rate while the score plays, and only then.
+  // modest rate while the process plays, and only then.
   m_liveTimer = new QTimer{this};
   m_liveTimer->setInterval(1000 / 30);
   connect(m_liveTimer, &QTimer::timeout, this, [this] {
-    if(m_view->isVisible())
+    auto* live = m_model.liveView();
+    const bool running = live && live->running();
+    // Once more when it no longer does: back to the scene drawn here.
+    if((std::exchange(m_liveRunning, running) || running) && m_view->isVisible())
       m_view->update();
   });
   auto followLive = [this] {
@@ -594,7 +693,16 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   scroll->setWidgetResizable(true);
   scroll->setMinimumWidth(230);
   scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  scroll->setWidget(makeProperties());
+  auto side = new QWidget;
+  auto sideLayout = new QVBoxLayout{side};
+  sideLayout->setContentsMargins(0, 0, 0, 0);
+  m_nothing = new QLabel{tr("Nothing selected")};
+  m_nothing->setAlignment(Qt::AlignCenter);
+  m_nothing->setMargin(12);
+  sideLayout->addWidget(m_nothing);
+  sideLayout->addWidget(makeProperties());
+  sideLayout->addStretch(1);
+  scroll->setWidget(side);
   split->addWidget(scroll);
   split->setStretchFactor(0, 0);
   split->setStretchFactor(1, 1);
@@ -664,23 +772,37 @@ Editor::Editor(Model& model, const score::DocumentContext& ctx, QWidget* parent)
   refreshTree();
   refreshProperties();
   resize(1280, 760);
+  // The first to have the keyboard, once this is shown.
+  m_view->setFocus();
 }
 
 Editor::~Editor()
 {
-  commit();
   if(m_model.externalUI == this)
   {
+    closeEdit();
     m_model.externalUI = nullptr;
     m_model.externalUIVisible(false);
+  }
+  else if(m_pending)
+  {
+    // The model goes, and what was being done to it with it.
+    editIsOver();
+    m_dispatcher.rollback_without_undo();
+    m_context.document.commandStack().endPendingEdit();
   }
   // The view asks it for its picture.
   m_view->onRender = {};
 }
 
-QString Editor::assetFile(const QString& stored) const
+void Editor::closeEvent(QCloseEvent* event)
 {
-  return score::locateFilePath(stored, m_context);
+  // Nothing done here is lost: what is being typed or dragged, and the files
+  // that still load.
+  finishTyping();
+  closeEdit();
+  placeAll();
+  QWidget::closeEvent(event);
 }
 
 void Editor::publish()
@@ -691,13 +813,26 @@ void Editor::publish()
 
 void Editor::renameSelected()
 {
+  if(auto* row = rowOf(m_selected))
+  {
+    m_tree->setFocus();
+    m_tree->editItem(row, 0);
+  }
+}
+
+QTreeWidgetItem* Editor::rowOf(int32_t id) const
+{
+  if(id < 0)
+    return nullptr;
+  const auto isIt = [id](QTreeWidgetItem* row) {
+    return row && row->data(0, Qt::UserRole).toInt() == id;
+  };
+  if(auto* current = m_tree->currentItem(); isIt(current))
+    return current;
   for(QTreeWidgetItemIterator it{m_tree}; *it; ++it)
-    if((*it)->data(0, Qt::UserRole).toInt() == m_selected)
-    {
-      m_tree->setFocus();
-      m_tree->editItem(*it, 0);
-      return;
-    }
+    if(isIt(*it))
+      return *it;
+  return nullptr;
 }
 
 void Editor::showMenu(QPoint globalPos)
@@ -748,52 +883,116 @@ void Editor::showMenu(QPoint globalPos)
 
 void Editor::apply(const SceneData& scene, bool ongoing)
 {
-  // The scene as it is, and no edit in progress that it would end: nothing
-  // changed, and nothing to undo.
-  if(!m_pending && scene == m_model.scene())
+  // An edit made at once is a command of its own, made from the scene as it is
+  // now: the one of a drag only keeps the last scene it is given, not what
+  // else goes away with a node (its cables).
+  const bool closed = !ongoing && closeEdit();
+  // Otherwise nothing changed, and there is nothing to undo.
+  if(m_pending || scene != m_model.scene())
+  {
+    if(ongoing)
+      openEdit();
+    m_dispatcher.submit<SetSceneEditorScene>(m_model, scene);
+    if(!ongoing)
+      m_dispatcher.commit();
+  }
+  if(closed)
+    placeLoaded();
+}
+
+void Editor::openEdit()
+{
+  if(m_pending)
     return;
-  m_dispatcher.submit<SetSceneEditorScene>(m_model, scene);
   m_pending = true;
-  if(!ongoing)
-    commit();
+  auto& stack = m_context.document.commandStack();
+  stack.beginPendingEdit();
+  m_aboutToChange = connect(&stack, &score::CommandStack::aboutToChange, this, [this] {
+    closeEdit();
+    // Not from inside the change of the history that asked for this.
+    QMetaObject::invokeMethod(this, [this] { placeLoaded(); }, Qt::QueuedConnection);
+  });
+}
+
+void Editor::editIsOver()
+{
+  m_pending = false;
+  disconnect(m_aboutToChange);
+}
+
+bool Editor::closeEdit()
+{
+  if(!m_pending)
+    return false;
+  editIsOver();
+  m_dispatcher.commit();
+  m_context.document.commandStack().endPendingEdit();
+  return true;
 }
 
 void Editor::commit()
 {
-  if(!m_pending)
-    return;
-  m_pending = false;
-  m_dispatcher.commit();
-  // The files that finished loading during this edit.
-  placeLoaded();
+  // The files that finished loading during this edit have been waiting.
+  if(closeEdit())
+    placeLoaded();
 }
 
 template <typename F>
-void Editor::editSelected(F&& f, bool ongoing)
+void Editor::editNode(int32_t id, F&& f, bool ongoing)
 {
   if(m_refreshing)
     return;
   SceneData s = m_model.scene();
-  auto* n = s.find(m_selected);
+  auto* n = s.find(id);
   if(!n)
     return;
   f(s, *n);
   apply(s, ongoing);
 }
 
+template <typename F>
+void Editor::editSelected(F&& f, bool ongoing)
+{
+  editNode(m_selected, std::forward<F>(f), ongoing);
+}
+
+bool Editor::isTyping() const
+{
+  return std::any_of(m_fields.begin(), m_fields.end(), [](const auto& field) {
+    return field.first->isModified();
+  });
+}
+
+void Editor::finishTyping()
+{
+  for(auto& [text, box] : m_fields)
+  {
+    if(!text->isModified())
+      continue;
+    if(box)
+    {
+      box->interpretText();
+      box->editingFinished();
+    }
+    else
+    {
+      text->editingFinished();
+    }
+  }
+}
+
 void Editor::select(int32_t id)
 {
-  // What was being typed for the previous node is its own undo step.
+  // What was being typed or dragged is for the previous node, and is its own
+  // undo step.
+  if(id != m_selected)
+    finishTyping();
   commit();
   m_selected = m_model.scene().find(id) ? id : -1;
   m_view->setSelected(m_selected);
   // The row of the tree, without the tree telling us back.
   m_refreshing = true;
-  QTreeWidgetItem* found{};
-  for(QTreeWidgetItemIterator it{m_tree}; *it; ++it)
-    if((*it)->data(0, Qt::UserRole).toInt() == m_selected)
-      found = *it;
-  m_tree->setCurrentItem(found);
+  m_tree->setCurrentItem(rowOf(m_selected));
   m_refreshing = false;
   refreshProperties();
 }
@@ -826,7 +1025,16 @@ void Editor::addNode(NodeKind kind)
   SceneData s = m_model.scene();
   // Under the selected group, else at the root.
   const auto* sel = s.find(m_selected);
-  const int32_t id = s.add(kind, sel && sel->kind == NodeKind::Empty ? sel->id : -1);
+  int32_t parent = sel && sel->kind == NodeKind::Empty ? sel->id : -1;
+  if(kind == NodeKind::Part)
+  {
+    // Under the Input node it is a part of: the selected one, or the one of
+    // the selected part.
+    if(!sel || (sel->kind != NodeKind::Input && sel->kind != NodeKind::Part))
+      return;
+    parent = sel->kind == NodeKind::Input ? sel->id : sel->parent;
+  }
+  const int32_t id = s.add(kind, parent);
   auto* n = s.find(id);
   if(kind == NodeKind::Camera)
   {
@@ -834,7 +1042,7 @@ void Editor::addNode(NodeKind kind)
     placeAtView(s, *n, m_view->camera());
     n->fov = m_view->camera().fov;
   }
-  else if(kind == NodeKind::Input)
+  else if(kind == NodeKind::Input || kind == NodeKind::Part)
   {
     // Where it is: what comes in is not moved until the node is.
   }
@@ -844,23 +1052,24 @@ void Editor::addNode(NodeKind kind)
     n->position = m_view->camera().target;
     n->position.setY(n->isPrimitive() && kind != NodeKind::Plane ? 0.5f : kind == NodeKind::Light ? 3.f : 0.f);
   }
+  // Next to what is there already, not in it.
+  if(n->isPrimitive() || kind == NodeKind::Light)
+    s.moveApart(id, {1.5f, 0.f, 0.f});
   apply(s, false);
   select(id);
 }
 
 namespace
 {
-//! What Ctrl+C keeps: shared by every Scene Editor of the application.
-std::vector<SceneNode>& copiedNodes()
-{
-  static std::vector<SceneNode> nodes;
-  return nodes;
-}
+//! What Ctrl+C puts on the clipboard: a node and what is under it, as a scene,
+//! for every Scene Editor of this score or another.
+const QString nodes_mime = QStringLiteral("application/x-score-scene-nodes");
 }
 
 bool Editor::canPaste() const
 {
-  return !copiedNodes().empty();
+  const auto* mime = QGuiApplication::clipboard()->mimeData();
+  return mime && mime->hasFormat(nodes_mime);
 }
 
 void Editor::duplicateSelected()
@@ -885,23 +1094,42 @@ void Editor::deleteSelected()
 
 void Editor::copySelected()
 {
-  if(m_model.scene().find(m_selected))
-    copiedNodes() = m_model.scene().subtree(m_selected);
+  SceneData copied;
+  copied.nodes = m_model.scene().subtree(m_selected);
+  if(copied.nodes.empty())
+    return;
+  // The files themselves: a path from the folder of this document names
+  // nothing, or something else, in another one.
+  for(auto& n : copied.nodes)
+    n.assetPath = assetFile(n.assetPath);
+  auto mime = std::make_unique<QMimeData>();
+  mime->setData(nodes_mime, sceneToJson(copied));
+  QGuiApplication::clipboard()->setMimeData(mime.release());
 }
 
 void Editor::pasteCopied()
 {
-  if(copiedNodes().empty())
+  if(!canPaste())
     return;
+  auto copied = sceneFromJson(QGuiApplication::clipboard()->mimeData()->data(nodes_mime));
+  if(!copied || copied->nodes.empty())
+    return;
+  for(auto& n : copied->nodes)
+    n.assetPath = score::relativizeFilePath(n.assetPath, m_context);
   SceneData s = m_model.scene();
   // Next to what is selected: under the same parent, or in a selected group.
+  // A Part goes in the Input it is pasted on.
   int32_t parent = -1;
   if(const auto* sel = s.find(m_selected))
-    parent = sel->kind == NodeKind::Empty ? sel->id : sel->parent;
-  const int32_t id = s.paste(copiedNodes(), parent);
+  {
+    const auto in = copied->nodes.front().kind == NodeKind::Part ? NodeKind::Input
+                                                                 : NodeKind::Empty;
+    parent = sel->kind == in ? sel->id : sel->parent;
+  }
+  const int32_t id = s.paste(copied->nodes, parent);
   if(id < 0)
     return;
-  s.find(id)->position += QVector3D{0.5f, 0.f, 0.5f};
+  s.moveApart(id, {0.5f, 0.f, 0.5f});
   apply(s, false);
   select(id);
 }
@@ -912,14 +1140,39 @@ void Editor::groupSelected()
   const auto* sel = s.find(m_selected);
   if(!sel)
     return;
+  // A Part is under its Input and nowhere else.
+  if(sel->kind == NodeKind::Part)
+    return;
   // A group where the node is, with the node in it, unmoved.
-  const int32_t node = sel->id, parent = sel->parent;
-  const QVector3D at = sel->position;
-  const int32_t group = s.add(NodeKind::Empty, parent);
-  s.find(group)->position = at;
-  s.reparent(node, group);
+  const int32_t node = sel->id;
+  const int32_t group = s.add(NodeKind::Empty, sel->parent);
+  auto* n = s.find(node);
+  s.find(group)->position = n->position;
+  n->position = {};
+  n->parent = group;
   apply(s, false);
   select(group);
+}
+
+void Editor::moveUnder(int32_t node, int32_t parent)
+{
+  SceneData s = m_model.scene();
+  const auto* n = s.find(node);
+  if(!n || n->parent == parent)
+    return;
+  if(s.reparent(node, parent))
+  {
+    apply(s, false);
+    return;
+  }
+  const auto* p = s.find(parent);
+  if(p && s.canHold(parent, n->kind) && !s.isUnder(parent, node))
+    QToolTip::showText(
+        QCursor::pos(),
+        tr("\"%1\" would be deformed under \"%2\", which is not scaled evenly.\n"
+           "Put both in a group instead, or give \"%2\" the same scale on its three axes.")
+            .arg(n->name, p->name),
+        this);
 }
 
 const std::function<void()>* Editor::keyAction(const QKeyEvent& event) const
@@ -994,6 +1247,28 @@ bool Editor::eventFilter(QObject* watched, QEvent* event)
     if(m_view->handleKey(ev))
       return true;
   }
+  if(event->type() == QEvent::Wheel && qobject_cast<QComboBox*>(watched))
+  {
+    // For the panel it is in, which scrolls.
+    event->ignore();
+    return true;
+  }
+  if((event->type() == QEvent::KeyPress || event->type() == QEvent::ShortcutOverride)
+     && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Escape)
+  {
+    if(auto* text = qobject_cast<QLineEdit*>(watched))
+    {
+      // What the node has, and nothing entered on leaving.
+      event->accept();
+      if(event->type() == QEvent::KeyPress)
+      {
+        text->setModified(false);
+        refreshProperties();
+        m_view->setFocus();
+      }
+      return true;
+    }
+  }
   return QWidget::eventFilter(watched, event);
 }
 
@@ -1007,10 +1282,9 @@ void Editor::addAssets(const QStringList& files, QVector3D at)
   {
     // As the document stores it: from its folder when the file is in it.
     const QString stored = score::relativizeFilePath(file, m_context);
-    added.push_back({stored, pos});
+    added.push_back({stored, pos, AssetCache::instance().get(assetFile(stored))});
     // Several files: side by side rather than one in another.
     pos += QVector3D{1.5f, 0.f, 0.f};
-    AssetCache::instance().get(assetFile(stored));
   }
   m_adding.push_back(std::move(added));
   // Those that are loaded already are there at once.
@@ -1019,24 +1293,42 @@ void Editor::addAssets(const QStringList& files, QVector3D at)
 
 bool Editor::placeLoaded()
 {
+  for(auto& drop : m_adding)
+    for(auto& f : drop)
+      if(!f.asset)
+        f.asset = AssetCache::instance().get(assetFile(f.path));
   // Not into an edit in progress (a drag, a run of steps in a number box):
   // commit() comes back here.
   if(m_adding.empty() || m_pending)
     return false;
+  const auto waiting
+      = std::stable_partition(m_adding.begin(), m_adding.end(), [](const auto& drop) {
+    return std::all_of(drop.begin(), drop.end(), [](const AddedFile& f) {
+      return bool(f.asset);
+    });
+  });
+  if(waiting == m_adding.begin())
+    return false;
+  const std::vector<std::vector<AddedFile>> loaded(
+      std::make_move_iterator(m_adding.begin()), std::make_move_iterator(waiting));
+  m_adding.erase(m_adding.begin(), waiting);
+  place(loaded);
+  return true;
+}
+
+void Editor::placeAll()
+{
+  if(!m_adding.empty())
+    place(std::exchange(m_adding, {}));
+}
+
+void Editor::place(const std::vector<std::vector<AddedFile>>& drops)
+{
   SceneData s = m_model.scene();
   int32_t last = -1;
   bool frameIt = false;
-  for(auto it = m_adding.begin(); it != m_adding.end();)
-  {
-    const bool loaded = std::all_of(it->begin(), it->end(), [this](const AddedFile& f) {
-      return bool(AssetCache::instance().get(assetFile(f.path)));
-    });
-    if(!loaded)
-    {
-      ++it;
-      continue;
-    }
-    for(const AddedFile& f : *it)
+  for(const auto& drop : drops)
+    for(const AddedFile& f : drop)
     {
       last = s.add(NodeKind::Asset);
       auto* n = s.find(last);
@@ -1046,20 +1338,11 @@ bool Editor::placeLoaded()
       const QString base = QFileInfo{assetFile(f.path)}.completeBaseName();
       if(!base.isEmpty())
       {
-        QString name = base;
-        for(int k = 2; k < 10000; k++)
-        {
-          bool taken = false;
-          for(const auto& o : s.nodes)
-            taken = taken || (o.id != last && o.name == name);
-          if(!taken)
-            break;
-          name = QStringLiteral("%1 %2").arg(base).arg(k);
-        }
-        n->name = name;
+        n->name.clear();
+        n->name = s.freeName(base);
       }
-      const auto asset = AssetCache::instance().get(assetFile(f.path));
-      if(asset->ok() && asset->hasBounds())
+      const auto& asset = f.asset;
+      if(asset && asset->hasBounds())
       {
         // Its base on the point, centred on it: a file's origin can be
         // anywhere, and half of it under the floor is rarely what is meant.
@@ -1072,35 +1355,28 @@ bool Editor::placeLoaded()
         frameIt = radius > 4.f * shown || radius < shown / 60.f;
       }
     }
-    it = m_adding.erase(it);
-  }
-  if(last < 0)
-    return false;
   apply(s, false);
+  // The fields and the view stay on the node a value is being typed for.
+  if(isTyping())
+    return;
   select(last);
   if(frameIt)
     m_view->frame();
-  return true;
 }
 
 void Editor::refreshTree()
 {
+  const auto& scene = m_model.scene();
   // Dragging a node changes numbers, not the tree: leave the tree alone then.
-  QString signature;
-  for(const auto& n : m_model.scene().nodes)
-    signature += QStringLiteral("%1|%2|%3|%4|%5;")
-                     .arg(n.id)
-                     .arg(n.parent)
-                     .arg(int(n.kind))
-                     .arg(int(n.visible))
-                     .arg(n.name);
-  if(signature == m_treeSignature && m_tree->topLevelItemCount() > 0)
+  const bool same = std::equal(
+      m_rows.begin(), m_rows.end(), scene.nodes.begin(), scene.nodes.end(),
+      [](const Row& row, const SceneNode& n) {
+    return row.id == n.id && row.parent == n.parent && row.kind == n.kind
+           && row.visible == n.visible && row.name == n.name;
+  });
+  if(same)
   {
-    QTreeWidgetItem* found{};
-    for(QTreeWidgetItemIterator it{m_tree}; *it; ++it)
-      if((*it)->data(0, Qt::UserRole).toInt() == m_selected)
-        found = *it;
-    if(found != m_tree->currentItem())
+    if(auto* found = rowOf(m_selected); found != m_tree->currentItem())
     {
       m_refreshing = true;
       m_tree->setCurrentItem(found);
@@ -1108,37 +1384,66 @@ void Editor::refreshTree()
     }
     return;
   }
-  m_treeSignature = signature;
+  m_rows.clear();
+  m_rows.reserve(scene.nodes.size());
+  for(const auto& n : scene.nodes)
+    m_rows.push_back({n.id, n.parent, n.kind, n.visible, n.name});
+  m_treeVersion++;
 
   m_refreshing = true;
   m_tree->clear();
-  const auto& scene = m_model.scene();
-  std::function<void(QTreeWidgetItem*, int32_t)> fill
-      = [&](QTreeWidgetItem* parentItem, int32_t parent) {
-    for(const auto& n : scene.nodes)
-    {
-      // Nodes whose parent is missing are shown at the root.
-      const bool here = n.parent == parent || (parent == -1 && n.parent != -1 && !scene.find(n.parent));
-      if(!here)
-        continue;
-      auto item = parentItem ? new QTreeWidgetItem{parentItem} : new QTreeWidgetItem{m_tree};
-      item->setText(0, n.name);
-      item->setIcon(0, kindIcon(n.kind));
-      item->setToolTip(0, kindName(n.kind));
-      item->setData(0, Qt::UserRole, n.id);
-      item->setFlags(item->flags() | Qt::ItemIsEditable | Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
-      item->setIcon(1, eyeIcon(n.visible));
-      item->setToolTip(1, n.visible ? tr("Shown: click to hide (H)") : tr("Hidden: click to show (H)"));
-      if(!n.visible)
-        item->setForeground(0, QColor(140, 140, 140));
-      if(n.id == m_selected)
-        m_tree->setCurrentItem(item);
-      fill(item, n.id);
-    }
+  const SceneIndex index{scene};
+  QTreeWidgetItem* current{};
+  auto makeRow = [&](const SceneNode& n) {
+    auto item = new QTreeWidgetItem;
+    item->setText(0, n.name);
+    item->setIcon(0, kindIcon(n.kind));
+    item->setToolTip(0, kindName(n.kind));
+    item->setData(0, Qt::UserRole, n.id);
+    item->setFlags(item->flags() | Qt::ItemIsEditable | Qt::ItemIsDragEnabled | Qt::ItemIsDropEnabled);
+    item->setIcon(1, eyeIcon(n.visible));
+    item->setToolTip(1, n.visible ? tr("Shown: click to hide (H)") : tr("Hidden: click to show (H)"));
+    if(!n.visible)
+      item->setForeground(0, QColor(140, 140, 140));
+    if(n.id == m_selected)
+      current = item;
+    return item;
   };
-  fill(nullptr, -1);
+  auto fill = [&](auto& self, int32_t node) -> QList<QTreeWidgetItem*> {
+    QList<QTreeWidgetItem*> rows;
+    for(int32_t child : index.children(node))
+    {
+      auto* row = makeRow(scene.nodes[child]);
+      row->addChildren(self(self, child));
+      rows.push_back(row);
+    }
+    return rows;
+  };
+  // Nodes whose parent is missing are shown at the root.
+  m_tree->addTopLevelItems(fill(fill, -1));
   m_tree->expandAll();
+  m_tree->setCurrentItem(current);
   m_refreshing = false;
+}
+
+void Editor::refreshParents(const SceneNode& n)
+{
+  const auto& scene = m_model.scene();
+  if(std::exchange(m_parentsOf, {n.id, m_treeVersion}) != std::pair{n.id, m_treeVersion})
+  {
+    // Not itself, nor anything under it.
+    const SceneIndex index{scene};
+    std::vector<bool> under(scene.nodes.size());
+    for(int32_t i : index.subtree(index.find(n.id)))
+      under[i] = true;
+    m_parent->clear();
+    if(scene.canHold(-1, n.kind))
+      m_parent->addItem(tr("(none)"), -1);
+    for(std::size_t i = 0; i < scene.nodes.size(); i++)
+      if(const auto& o = scene.nodes[i]; !under[i] && canBeUnder(o.kind, n.kind))
+        m_parent->addItem(o.name, o.id);
+  }
+  m_parent->setCurrentIndex(std::max(0, m_parent->findData(n.parent)));
 }
 
 QPushButton* Editor::colorButton(
@@ -1151,6 +1456,8 @@ QPushButton* Editor::colorButton(
     const auto* n = m_model.scene().find(m_selected);
     if(!n)
       return;
+    // The selection can change before the dialog is closed.
+    const int32_t id = n->id;
     const QVector3D c = get(*n);
     const QColor picked = QColorDialog::getColor(
         QColor::fromRgbF(
@@ -1158,7 +1465,7 @@ QPushButton* Editor::colorButton(
         this);
     if(!picked.isValid())
       return;
-    editSelected([&](SceneData&, SceneNode& node) {
+    editNode(id, [&](SceneData&, SceneNode& node) {
       set(node, {float(picked.redF()), float(picked.greenF()), float(picked.blueF())});
     });
   });
@@ -1175,7 +1482,7 @@ QWidget* Editor::makeProperties()
   auto spin = [this](double lo, double hi, double step, int decimals) {
     auto s = new DragSpinBox;
     // Back to the view: its keys (undo among them) work at once.
-    s->afterDrag = [this] { m_view->setFocus(); };
+    s->done = [this] { m_view->setFocus(); };
     s->setRange(lo, hi);
     s->setSingleStep(step);
     s->setDecimals(decimals);
@@ -1185,8 +1492,34 @@ QWidget* Editor::makeProperties()
     s->setMinimumWidth(44);
     s->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     // A run of steps in one box is one undo step, closed when the box is left.
-    connect(s, &QDoubleSpinBox::editingFinished, this, [this] { commit(); });
+    connect(s, &QDoubleSpinBox::editingFinished, this, [this, s] {
+      s->text()->setModified(false);
+      // Also sent by a field that is hidden while the fields are filled.
+      if(!m_refreshing)
+        commit();
+    });
+    m_fields.emplace_back(s->text(), s);
     return s;
+  };
+  auto textField = [this](std::function<void(const QString&)> enter) {
+    auto t = new QLineEdit;
+    connect(t, &QLineEdit::editingFinished, this, [this, t, enter = std::move(enter)] {
+      t->setModified(false);
+      if(m_refreshing)
+        return;
+      enter(t->text().trimmed());
+      // What the node has: a value that was refused is not left there.
+      refreshProperties();
+    });
+    // Entered: back to the view, as from a number box. Not from inside the
+    // field, which is not done with the key.
+    connect(
+        t, &QLineEdit::returnPressed, m_view, [this] { m_view->setFocus(); },
+        Qt::QueuedConnection);
+    // Escape: see eventFilter.
+    t->installEventFilter(this);
+    m_fields.emplace_back(t, nullptr);
+    return t;
   };
   auto row3 = [&](QDoubleSpinBox* boxes[3], double lo, double hi, double step, int dec,
                   std::function<void(SceneNode&, int, float)> set) {
@@ -1226,9 +1559,7 @@ QWidget* Editor::makeProperties()
     return box;
   };
 
-  m_name = new QLineEdit;
-  connect(m_name, &QLineEdit::editingFinished, this, [this] {
-    const QString name = m_name->text().trimmed();
+  m_name = textField([this](const QString& name) {
     if(!name.isEmpty())
       editSelected([&](SceneData&, SceneNode& n) { n.name = name; });
   });
@@ -1242,8 +1573,9 @@ QWidget* Editor::makeProperties()
 
   m_parent = new QComboBox;
   connect(m_parent, &QComboBox::activated, this, [this](int i) {
-    const int32_t parent = m_parent->itemData(i).toInt();
-    editSelected([&](SceneData& s, SceneNode& n) { s.reparent(n.id, parent); });
+    moveUnder(m_selected, m_parent->itemData(i).toInt());
+    // The parent there is, when that one was refused.
+    refreshProperties();
   });
   form->addRow(tr("Parent"), m_parent);
 
@@ -1352,20 +1684,22 @@ QWidget* Editor::makeProperties()
     auto page = new QWidget;
     auto f = new QFormLayout{page};
     f->setContentsMargins(0, 8, 0, 0);
-    m_assetPath = new QLineEdit;
-    connect(m_assetPath, &QLineEdit::editingFinished, this, [this] {
-      const QString path = m_assetPath->text().trimmed();
+    m_assetPath = textField([this](const QString& path) {
       editSelected([&](SceneData&, SceneNode& n) { n.assetPath = path; });
     });
     f->addRow(tr("File"), m_assetPath);
     auto browse = new QPushButton{tr("Choose...")};
     connect(browse, &QPushButton::clicked, this, [this] {
       const auto* n = m_model.scene().find(m_selected);
+      if(!n)
+        return;
+      // The selection can change before the dialog is closed.
+      const int32_t id = n->id;
       const QString file = QFileDialog::getOpenFileName(
-          this, tr("Asset file"),
-          n ? QFileInfo{assetFile(n->assetPath)}.absolutePath() : QString{});
+          this, tr("Asset file"), QFileInfo{assetFile(n->assetPath)}.absolutePath(),
+          assetFilter());
       if(!file.isEmpty())
-        editSelected([&](SceneData&, SceneNode& node) {
+        editNode(id, [&](SceneData&, SceneNode& node) {
           node.assetPath = score::relativizeFilePath(file, m_context);
         });
     });
@@ -1383,7 +1717,32 @@ QWidget* Editor::makeProperties()
     f->addRow(row);
     m_kindPages->addWidget(page);
   }
+  {
+    auto page = new QWidget;
+    auto f = new QFormLayout{page};
+    f->setContentsMargins(0, 8, 0, 0);
+    m_partPath = textField([this](const QString& path) {
+      editSelected([&](SceneData&, SceneNode& n) { n.partPath = path; });
+    });
+    m_partPath->setPlaceholderText(tr("Name, Group/Name, **/Name..."));
+    m_partPath->setToolTip(tr(
+        "The nodes of what the Input receives that this moves: their names from the top "
+        "down, separated by '/'.\n"
+        "'*' stands for any name or part of one, '**' for any number of levels, '?' for "
+        "one character.\n"
+        "A geometry connected directly is one node without a name: '*' names it.\n"
+        "The transform is applied on top of the one the nodes come with; hiding this "
+        "hides them."));
+    f->addRow(tr("Nodes"), m_partPath);
+    m_kindPages->addWidget(page);
+  }
   form->addRow(m_kindPages);
+  for(auto* combo : m_properties->findChildren<QComboBox*>())
+  {
+    // The wheel scrolls the panel: it changes what is under it by accident.
+    combo->installEventFilter(this);
+    combo->setFocusPolicy(Qt::StrongFocus);
+  }
   return m_properties;
 }
 
@@ -1392,68 +1751,61 @@ void Editor::refreshProperties()
   m_refreshing = true;
   const auto& scene = m_model.scene();
   const auto* n = scene.find(m_selected);
-  m_properties->setEnabled(n != nullptr);
-  if(!n)
-  {
-    // Nothing selected: not the last node's values, greyed.
-    m_name->clear();
-    m_parent->clear();
-    m_kindPages->setCurrentIndex(0);
-  }
+  // Nothing selected: not the last node's values.
+  m_properties->setVisible(n != nullptr);
+  m_nothing->setVisible(n == nullptr);
+  // A value being typed stays, for the node it is typed for.
+  if(std::exchange(m_shown, m_selected) != m_selected)
+    for(auto& field : m_fields)
+      field.first->setModified(false);
+  auto setText = [](QLineEdit* t, const QString& text) {
+    if(!t->isModified() && t->text() != text)
+      t->setText(text);
+  };
+  auto setValue = [](QDoubleSpinBox* b, float v) {
+    if(!static_cast<DragSpinBox*>(b)->text()->isModified())
+      b->setValue(v);
+  };
   if(n)
   {
-    // Not while the user types in it.
-    if(!m_name->hasFocus())
-      m_name->setText(n->name);
+    setText(m_name, n->name);
     m_visible->setChecked(n->visible);
 
-    m_parent->clear();
-    m_parent->addItem(tr("(none)"), -1);
-    for(const auto& o : scene.nodes)
-    {
-      // Not itself, nor anything under it.
-      bool under = false;
-      int guard = 0;
-      for(auto* a = &o; a && guard < 256; a = scene.find(a->parent), guard++)
-        under = under || a->id == n->id;
-      if(!under)
-        m_parent->addItem(o.name, o.id);
-    }
-    m_parent->setCurrentIndex(std::max(0, m_parent->findData(n->parent)));
+    refreshParents(*n);
 
     for(int i = 0; i < 3; i++)
     {
-      if(!m_position[i]->hasFocus()) m_position[i]->setValue(n->position[i]);
-      if(!m_rotation[i]->hasFocus()) m_rotation[i]->setValue(n->rotation[i]);
-      if(!m_scale[i]->hasFocus()) m_scale[i]->setValue(n->scale[i]);
+      setValue(m_position[i], n->position[i]);
+      setValue(m_rotation[i], n->rotation[i]);
+      setValue(m_scale[i], n->scale[i]);
     }
     m_kindPages->setCurrentIndex(
         n->isPrimitive()                 ? 1
         : n->kind == NodeKind::Light     ? 2
         : n->kind == NodeKind::Camera    ? 3
         : n->kind == NodeKind::Asset     ? 4
+        : n->kind == NodeKind::Part      ? 5
                                          : 0);
-    if(!m_assetPath->hasFocus())
-      m_assetPath->setText(n->assetPath);
-    auto setIf = [](QDoubleSpinBox* b, float v) { if(!b->hasFocus()) b->setValue(v); };
-    setIf(m_metallic, n->metallic);
-    setIf(m_roughness, n->roughness);
-    setIf(m_emissiveStrength, n->emissiveStrength);
+    setText(m_partPath, n->partPath);
+    setText(m_assetPath, n->assetPath);
+    setValue(m_metallic, n->metallic);
+    setValue(m_roughness, n->roughness);
+    setValue(m_emissiveStrength, n->emissiveStrength);
     m_lightKind->setCurrentIndex(int(n->light));
-    setIf(m_intensity, n->intensity);
-    setIf(m_range, n->range);
-    setIf(m_innerCone, n->innerCone);
-    setIf(m_outerCone, n->outerCone);
+    setValue(m_intensity, n->intensity);
+    setValue(m_range, n->range);
+    setValue(m_innerCone, n->innerCone);
+    setValue(m_outerCone, n->outerCone);
     m_castShadow->setChecked(n->castShadow);
     m_lightDecay->setCurrentIndex(int(n->decay));
-    setIf(m_lightWidth, n->lightWidth);
-    setIf(m_lightHeight, n->lightHeight);
-    setIf(m_lightRadius, n->lightRadius);
-    setIf(m_shadowBias, n->shadowBias);
-    setIf(m_shadowNormalBias, n->shadowNormalBias);
-    setIf(m_fov, n->fov);
-    setIf(m_near, n->nearPlane);
-    setIf(m_far, n->farPlane);
+    setValue(m_lightWidth, n->lightWidth);
+    setValue(m_lightHeight, n->lightHeight);
+    setValue(m_lightRadius, n->lightRadius);
+    setValue(m_shadowBias, n->shadowBias);
+    setValue(m_shadowNormalBias, n->shadowNormalBias);
+    setValue(m_fov, n->fov);
+    setValue(m_near, n->nearPlane);
+    setValue(m_far, n->farPlane);
     m_active->setChecked(n->activeCamera);
     for(auto& [button, get] : m_colorButtons)
     {

@@ -12,13 +12,18 @@
 #if QT_CONFIG(gestures)
 #include <QNativeGestureEvent>
 #endif
+#include <QFontMetricsF>
 #include <QPainter>
+#include <QPlainTextEdit>
+#include <QScrollBar>
 #include <QPainterPath>
 #include <QTimerEvent>
 #include <QUrl>
 #include <QWheelEvent>
 
+#include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <numbers>
 
 namespace Gfx::SceneEditor
@@ -187,15 +192,9 @@ void ViewportPainter::circle(
   polyline(p, pts, true, node);
 }
 
-void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneNode& n)
+void ViewportPainter::drawNode(
+    QPainter& p, const SceneNode& n, const QMatrix4x4& world, bool visible)
 {
-  // Hidden when it or one of its parents is.
-  bool visible = true;
-  int guard = 0;
-  for(auto* a = &n; a && guard < 256; a = scene.find(a->parent), guard++)
-    visible = visible && a->visible;
-
-  const QMatrix4x4 world = scene.worldMatrix(n.id);
   const bool isSelected = n.id == selected;
   // Over the shaded picture: it does not show what is hidden, and neither do
   // we, unless it is what is being edited.
@@ -224,6 +223,8 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
     col = QColor(200, 190, 230);
   else if(n.kind == NodeKind::Input)
     col = QColor(140, 215, 160);
+  else if(n.kind == NodeKind::Part)
+    col = QColor(120, 185, 140);
   else
     col = QColor(170, 170, 170);
   if(isSelected)
@@ -403,6 +404,9 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
     case NodeKind::Asset:
     // What an input holds is not known here: its place only, as an icon.
     case NodeKind::Input:
+    // A part of what comes in: where its transform puts the origin of the
+    // input, as an icon.
+    case NodeKind::Part:
       break;
     case NodeKind::Camera:
     {
@@ -438,7 +442,7 @@ void ViewportPainter::drawNode(QPainter& p, const SceneData& scene, const SceneN
     // Lights, cameras and groups have no shape in the picture: an icon, of
     // the same size wherever it is, that can be clicked.
     if(n.kind == NodeKind::Light || n.kind == NodeKind::Camera || n.kind == NodeKind::Empty
-       || n.kind == NodeKind::Input)
+       || n.kind == NodeKind::Input || n.kind == NodeKind::Part)
       drawIcon(p, n, world, col);
     // The selection: the corners of its box.
     if(isSelected && n.isPrimitive())
@@ -652,6 +656,17 @@ void ViewportPainter::drawIcon(
     }
     pick(9. * s);
   }
+  else if(n.kind == NodeKind::Part)
+  {
+    // A piece taken out of a whole: a small square in the corner of a larger one.
+    for(const auto& pen : {QPen{dark, 3.4}, QPen{col, 1.6}})
+    {
+      p.setPen(pen);
+      p.drawRect(QRectF{c.x() - 7. * s, c.y() - 7. * s, 14. * s, 14. * s});
+      p.drawRect(QRectF{c.x() - 1. * s, c.y() - 1. * s, 8. * s, 8. * s});
+    }
+    pick(8. * s);
+  }
   else
   {
     // A group: its three axes, short.
@@ -715,13 +730,12 @@ int32_t ViewportPainter::castRay(const SceneData& scene, QPointF pos, float* dis
 
   float best = 1e30f;
   int32_t res = -1;
-  for(const auto& n : scene.nodes)
+  SceneIndex index{scene};
+  index.place(scene);
+  for(int32_t i = 0; i < int32_t(scene.nodes.size()); i++)
   {
-    bool visible = true;
-    int guard = 0;
-    for(auto* a = &n; a && guard < 256; a = scene.find(a->parent), guard++)
-      visible = visible && a->visible;
-    if(!visible)
+    const auto& n = scene.nodes[i];
+    if(!index.visible(i))
       continue;
     std::shared_ptr<const ViewGeometry> g;
     if(n.isPrimitive())
@@ -734,7 +748,7 @@ int32_t ViewportPainter::castRay(const SceneData& scene, QPointF pos, float* dis
     if(!g || g->empty())
       continue;
     bool invertible = false;
-    const QMatrix4x4 inv = scene.worldMatrix(n.id).inverted(&invertible);
+    const QMatrix4x4 inv = index.world(i).inverted(&invertible);
     if(!invertible)
       continue;
     // In the node's own space the direction is not of unit length, and a
@@ -1201,13 +1215,19 @@ void ViewportPainter::paint(QPainter& p, const QRectF& rect, const SceneData& sc
   QFont f = p.font();
   f.setPointSizeF(8.5);
   p.setFont(f);
-  for(const auto& n : scene.nodes)
-    if(n.id != selected)
-      drawNode(p, scene, n);
+  m_index.build(scene);
+  m_index.place(scene);
+  auto draw = [&](int32_t i) {
+    drawNode(p, scene.nodes[i], m_index.world(i), m_index.visible(i));
+  };
+  const int32_t sel = m_index.find(selected);
+  for(int32_t i = 0; i < int32_t(scene.nodes.size()); i++)
+    if(i != sel)
+      draw(i);
   // The selection last: on top, and first found when picking a shared edge.
-  if(const auto* s = scene.find(selected))
+  if(sel >= 0)
   {
-    drawNode(p, scene, *s);
+    draw(sel);
     if(showGizmo && updateGizmo(scene))
       drawGizmo(p);
   }
@@ -1273,16 +1293,32 @@ void ViewportPainter::frame(const SceneData& scene, int32_t node)
   // Everything: the shapes, when there are any. The lights and cameras
   // around them are placed to light and see them, and framing those too
   // makes what matters small.
-  bool anyShape = false;
-  for(const auto& n : scene.nodes)
-    anyShape = anyShape || n.isPrimitive() || n.kind == NodeKind::Asset;
-  for(const auto& n : scene.nodes)
+  // The same goes for what is under a node, and for a group, which is what is
+  // in it.
+  const auto isShape
+      = [](const SceneNode& n) { return n.isPrimitive() || n.kind == NodeKind::Asset; };
+  SceneIndex index{scene};
+  index.place(scene);
+  std::vector<int32_t> framed;
+  if(node >= 0)
   {
-    if(node >= 0 && n.id != node)
+    if(const int32_t at = index.find(node); at >= 0)
+      framed = index.subtree(at);
+  }
+  else
+  {
+    framed.resize(scene.nodes.size());
+    std::iota(framed.begin(), framed.end(), 0);
+  }
+  const bool anyShape = std::any_of(framed.begin(), framed.end(), [&](int32_t k) {
+    return isShape(scene.nodes[k]);
+  });
+  for(const int32_t k : framed)
+  {
+    const auto& n = scene.nodes[k];
+    if(anyShape && !isShape(n) && (n.id != node || n.kind == NodeKind::Empty))
       continue;
-    if(node < 0 && anyShape && !n.isPrimitive() && n.kind != NodeKind::Asset)
-      continue;
-    const QMatrix4x4 w = scene.worldMatrix(n.id);
+    const QMatrix4x4& w = index.world(k);
     // The unit box of the node, or a small one for what has no extent.
     QVector3D bmin, bmax;
     const float h = n.isPrimitive() ? 0.5f : 0.15f;
@@ -1543,7 +1579,7 @@ void drawLabel(QPainter& p, const QRectF& r, int flags, const QString& text, QCo
   p.drawText(r, flags, text);
 }
 
-QString countText(uint64_t n, const char* one, const char* many)
+QString countText(uint64_t n, const QString& one, const QString& many)
 {
   QString number;
   if(n >= 10'000'000)
@@ -1554,7 +1590,7 @@ QString countText(uint64_t n, const char* one, const char* many)
     number = QStringLiteral("%1 k").arg(double(n) / 1e3, 0, 'f', 1);
   else
     number = QString::number(n);
-  return number + QLatin1Char(' ') + QLatin1String(n == 1 ? one : many);
+  return number + QLatin1Char(' ') + (n == 1 ? one : many);
 }
 }
 
@@ -1571,19 +1607,19 @@ QString Viewport::infoText() const
   {
     const auto asset = m_painter.asset(*n);
     if(n->assetPath.isEmpty())
-      text += QStringLiteral(": no file");
+      text += tr(": no file");
     else if(!asset)
-      text += QStringLiteral(": loading...");
+      text += tr(": loading...");
     else if(!asset->ok())
-      text += QStringLiteral(": cannot load the file");
+      text += tr(": cannot load the file");
     else if(asset->view)
     {
       QStringList parts;
       if(asset->view->triangles() > 0)
-        parts << countText(asset->view->triangles(), "triangle", "triangles");
+        parts << countText(asset->view->triangles(), tr("triangle"), tr("triangles"));
       if(asset->view->sourcePoints > 0)
-        parts << (asset->view->splats ? countText(asset->view->sourcePoints, "splat", "splats")
-                                      : countText(asset->view->sourcePoints, "point", "points"));
+        parts << (asset->view->splats ? countText(asset->view->sourcePoints, tr("splat"), tr("splats"))
+                                      : countText(asset->view->sourcePoints, tr("point"), tr("points")));
       if(asset->hasBounds())
       {
         const QVector3D size = (asset->boundsMax - asset->boundsMin) * n->scale;
@@ -1605,9 +1641,9 @@ QString Viewport::statusText() const
   switch(m_drag)
   {
     case Drag::Gizmo:
-      return QStringLiteral("Ctrl: in steps (with Shift: small steps)    Shift: slow    Esc or right click: cancel");
+      return tr("Ctrl: in steps (with Shift: small steps)    Shift: slow    Esc or right click: cancel");
     case Drag::Fly:
-      return QStringLiteral("W A S D (Z Q S D on AZERTY): move    Q E (A E): down, up    Shift: faster    wheel: speed (%1 per second)")
+      return tr("W A S D (Z Q S D on AZERTY): move    Q E (A E): down, up    Shift: faster    wheel: speed (%1 per second)")
           .arg(m_flySpeed, 0, 'g', 3);
     case Drag::Orbit:
     case Drag::Pan:
@@ -1619,24 +1655,24 @@ QString Viewport::statusText() const
   const int h = m_painter.hover;
   const char* axis[3] = {"X", "Y", "Z"};
   if(h >= MoveX && h <= MoveZ)
-    return QStringLiteral("Drag: move along %1").arg(QLatin1String(axis[h - MoveX]));
+    return tr("Drag: move along %1").arg(QLatin1String(axis[h - MoveX]));
   if(h >= PlaneX && h <= PlaneZ)
-    return QStringLiteral("Drag: move in the plane across %1").arg(QLatin1String(axis[h - PlaneX]));
+    return tr("Drag: move in the plane across %1").arg(QLatin1String(axis[h - PlaneX]));
   if(h == MoveFree)
-    return QStringLiteral("Drag: move in the plane of the screen");
+    return tr("Drag: move in the plane of the screen");
   if(h >= RotX && h <= RotZ)
-    return QStringLiteral("Drag: turn about %1").arg(QLatin1String(axis[h - RotX]));
+    return tr("Drag: turn about %1").arg(QLatin1String(axis[h - RotX]));
   if(h == RotScreen)
-    return QStringLiteral("Drag: turn about the line of sight");
+    return tr("Drag: turn about the line of sight");
   if(h >= ScaleX && h <= ScaleZ)
-    return QStringLiteral("Drag: scale along %1").arg(QLatin1String(axis[h - ScaleX]));
+    return tr("Drag: scale along %1").arg(QLatin1String(axis[h - ScaleX]));
   if(h == ScaleUniform)
-    return QStringLiteral("Drag: scale");
+    return tr("Drag: scale");
   if(m_painter.selected < 0)
-    return QStringLiteral(
+    return tr(
         "Click: select    Drag: orbit    Shift+drag: pan    Wheel: zoom    Right drag: look around    "
         "W A S D / Z Q S D: move the view    F1: keys");
-  return QStringLiteral(
+  return tr(
       "Click: select    Drag: orbit    Shift+drag: pan    Wheel: zoom    Right drag: look around    "
       "Right click: menu    F1: keys");
 }
@@ -1680,52 +1716,91 @@ void Viewport::paintEvent(QPaintEvent*)
         QColor(255, 235, 90));
     p.setFont(f);
   }
-  const char* modeName = "All";
-  switch(m_painter.mode)
-  {
-    case GizmoMode::Universal: break;
-    case GizmoMode::Move: modeName = "Move"; break;
-    case GizmoMode::Rotate: modeName = "Rotate"; break;
-    case GizmoMode::Scale: modeName = "Scale"; break;
-  }
   f.setPointSizeF(8);
   p.setFont(f);
-  drawLabel(p, inner, Qt::AlignLeft | Qt::AlignBottom, statusText(), QColor(255, 255, 255, 170));
+  const BottomLine line = bottomLine(f);
   drawLabel(
-      p, inner, Qt::AlignRight | Qt::AlignBottom,
-      QStringLiteral("%1, %2 axes")
-          .arg(QLatin1String(modeName))
-          .arg(m_painter.localAxes ? QStringLiteral("own") : QStringLiteral("world")),
-      QColor(255, 255, 255, 130));
+      p, line.hintRect, Qt::AlignLeft | Qt::AlignBottom, line.hint, QColor(255, 255, 255, 170));
+  drawLabel(
+      p, line.toolRect, Qt::AlignRight | Qt::AlignBottom, line.tool, QColor(255, 255, 255, 130));
+}
 
-  if(m_showHelp)
+Viewport::BottomLine Viewport::bottomLine(const QFont& font) const
+{
+  BottomLine res;
+  switch(m_painter.mode)
   {
-    const QString help = shortcutHelp();
-    QFont hf = p.font();
-    hf.setPointSizeF(9);
-    p.setFont(hf);
-    const QRect box
-        = p.boundingRect(rect().adjusted(24, 24, -24, -24), Qt::AlignLeft | Qt::AlignTop, help)
-              .adjusted(-12, -10, 12, 10);
-    p.fillRect(box, QColor(20, 21, 24, 235));
-    p.setPen(QColor(90, 92, 100));
-    p.drawRect(box);
-    p.setPen(QColor(225, 225, 225));
-    p.drawText(box.adjusted(12, 10, -12, -10), Qt::AlignLeft | Qt::AlignTop, help);
+    case GizmoMode::Universal: res.tool = tr("All"); break;
+    case GizmoMode::Move: res.tool = tr("Move"); break;
+    case GizmoMode::Rotate: res.tool = tr("Rotate"); break;
+    case GizmoMode::Scale: res.tool = tr("Scale"); break;
   }
+  res.tool = (m_painter.localAxes ? tr("%1, own axes") : tr("%1, world axes")).arg(res.tool);
+
+  // The tool in full, the hint in what is left of it.
+  const QFontMetricsF fm{font};
+  const QRectF inner = QRectF{rect()}.adjusted(10, 8, -10, -8);
+  res.toolRect = inner;
+  res.toolRect.setLeft(inner.right() - std::ceil(fm.horizontalAdvance(res.tool)) - 1.);
+  res.hintRect = inner;
+  // The plates of the two labels, and some room between them.
+  res.hintRect.setRight(std::max(inner.left(), res.toolRect.left() - 20.));
+  res.hint = fm.elidedText(statusText(), Qt::ElideRight, res.hintRect.width());
+  return res;
+}
+
+void Viewport::showHelp(bool show)
+{
+  if(show && !m_help)
+  {
+    m_help = new QPlainTextEdit{shortcutHelp(), this};
+    m_help->setReadOnly(true);
+    // The keys stay the view's.
+    m_help->setFocusPolicy(Qt::NoFocus);
+    m_help->setTextInteractionFlags(Qt::NoTextInteraction);
+    m_help->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_help->viewport()->setCursor(Qt::ArrowCursor);
+  }
+  if(m_help)
+  {
+    placeHelp();
+    m_help->setVisible(show);
+  }
+}
+
+void Viewport::placeHelp()
+{
+  // As large as its text where there is room; else the lines are wrapped,
+  // and it scrolls.
+  const QRect room = rect().adjusted(16, 16, -16, -16);
+  const int around = 2 * (m_help->frameWidth() + int(std::ceil(m_help->document()->documentMargin())));
+  const QSize text = m_help->fontMetrics().size(0, shortcutHelp());
+  QSize size = text + QSize{around + 4, around + 4};
+  if(size.width() > room.width())
+    size.setHeight(room.height());
+  else if(size.height() > room.height())
+    size.rwidth() += m_help->verticalScrollBar()->sizeHint().width();
+  m_help->setGeometry(QRect{room.topLeft(), size.boundedTo(room.size())});
+}
+
+void Viewport::resizeEvent(QResizeEvent* ev)
+{
+  QWidget::resizeEvent(ev);
+  if(m_help)
+    placeHelp();
 }
 
 QString Viewport::shortcutHelp()
 {
-  return QStringLiteral(
+  return tr(
       "View\n"
       "  drag on nothing, middle button, or Alt + drag   orbit\n"
       "  Shift + drag, Shift + middle, or Alt + middle   pan\n"
       "  wheel   zoom towards the mouse      Ctrl + middle or Alt + right drag   zoom\n"
       "  right drag   look around\n"
       "  W A S D   move the view forward, left, back, right; Q E down, up: while looking around,\n"
-      "            and at any time when nothing is selected (Shift: faster; wheel while looking: speed).\n"
-      "            The keys are taken by their place: Z Q S D and A E on an AZERTY keyboard.\n"
+      "      and at any time when nothing is selected (Shift: faster; wheel while looking: speed).\n"
+      "      The keys are taken by their place: Z Q S D and A E on an AZERTY keyboard.\n"
       "  double click   centre the view on that point\n"
       "  F or .  frame the selection      Home  frame everything (also A, with a selection)\n"
       "  1 / 3 / 7  front / right / top (Ctrl: back / left / bottom)      5  perspective / orthographic\n"
@@ -1738,7 +1813,7 @@ QString Viewport::shortcutHelp()
       "Transform\n"
       "  T  all handles      W  move      E  rotate      R  scale      X  world / own axes\n"
       "  while dragging:  Ctrl  steps (0.25, 15 degrees, 0.1; with Shift 0.05, 5 degrees, 0.01)\n"
-      "                   Shift  slow      Escape or right click  cancel\n"
+      "      Shift  slow      Escape or right click  cancel\n"
       "  Arrows  move 0.1 on the ground      Page Up / Down  move 0.1 up / down      Shift: 1, Ctrl: 0.01\n"
       "F1  this list");
 }
@@ -2043,6 +2118,39 @@ int flyKey(const QKeyEvent* ev)
 }
 }
 
+namespace
+{
+/**
+ * The key, with the digits by their place: on AZERTY the row of digits gives
+ * them with Shift only.
+ */
+int keyOrDigit(const QKeyEvent* ev)
+{
+  if(ev->modifiers() & (Qt::ShiftModifier | Qt::KeypadModifier))
+    return ev->key();
+#if defined(Q_OS_MACOS)
+  switch(ev->nativeVirtualKey())
+  {
+    case 18: return Qt::Key_1;
+    case 20: return Qt::Key_3;
+    case 23: return Qt::Key_5;
+    case 26: return Qt::Key_7;
+    case 29: return Qt::Key_0;
+    default: return ev->key();
+  }
+#else
+#if defined(Q_OS_WIN)
+  constexpr quint32 first = 0x02;
+#else
+  // X11 and Wayland: the kernel's key code plus 8.
+  constexpr quint32 first = 10;
+#endif
+  const quint32 place = ev->nativeScanCode() - first;
+  return place < 9 ? int(Qt::Key_1 + place) : place == 9 ? int(Qt::Key_0) : ev->key();
+#endif
+}
+}
+
 void Viewport::stopFly()
 {
   if(m_flyTimer)
@@ -2206,6 +2314,9 @@ void Viewport::mouseMoveEvent(QMouseEvent* ev)
                  shift = ev->modifiers() & Qt::ShiftModifier;
       // Shift alone: the node moves a tenth of what the mouse does.
       m_dragPos += d * ((shift && !ctrl) ? 0.1 : 1.0);
+      // A click with a hand that is not still moves nothing.
+      if(!m_edited && std::hypot(total.x(), total.y()) <= 2.)
+        break;
       dragGizmo(m_dragPos, ctrl, ctrl && shift);
       break;
     }
@@ -2247,7 +2358,8 @@ void Viewport::mouseReleaseEvent(QMouseEvent* ev)
     // A right click: the menu, for what is under it.
     m_drag = Drag::None;
     const int32_t hit = nodeAt(ev->position());
-    if(hit >= 0 && hit != m_painter.selected)
+    // On nothing: the menu is not for a node selected before.
+    if(hit != m_painter.selected)
     {
       m_painter.selected = hit;
       if(onSelected)
@@ -2473,16 +2585,13 @@ bool Viewport::handleKey(QKeyEvent* ev)
   };
 
   // Keys that need no modifier beyond Shift / Ctrl as a variant.
-  switch(ev->key())
+  switch(keyOrDigit(ev))
   {
     case Qt::Key_Escape:
       if(m_drag == Drag::Gizmo)
         endGizmoDrag(true);
-      else if(m_showHelp)
-      {
-        m_showHelp = false;
-        update();
-      }
+      else if(m_help && !m_help->isHidden())
+        m_help->hide();
       else if(m_painter.selected >= 0)
       {
         m_painter.selected = -1;
@@ -2495,8 +2604,7 @@ bool Viewport::handleKey(QKeyEvent* ev)
       return true;
     case Qt::Key_F1:
     case Qt::Key_Question:
-      m_showHelp = !m_showHelp;
-      update();
+      showHelp(!m_help || m_help->isHidden());
       return true;
     case Qt::Key_Left: nudge({-1, 0, 0}); return true;
     case Qt::Key_Right: nudge({1, 0, 0}); return true;

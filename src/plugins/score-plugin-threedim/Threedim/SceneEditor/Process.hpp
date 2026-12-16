@@ -4,13 +4,22 @@
 
 #include <Gfx/CommandFactory.hpp>
 
+#include <Threedim/SceneEditor/AssetCache.hpp>
 #include <Threedim/SceneEditor/Metadata.hpp>
 #include <Threedim/SceneEditor/SceneData.hpp>
+
+#include <optional>
 
 class QImage;
 namespace Gfx::SceneEditor
 {
 struct ViewRequest;
+
+//! A scene as JSON: in a saved score, in a preset, on the clipboard.
+QByteArray sceneToJson(const SceneData& scene);
+//! Fields it does not know are skipped, those it does not find have their
+//! default value; nothing when the text is not a scene.
+std::optional<SceneData> sceneFromJson(const QByteArray& json);
 
 /**
  * The picture of the editing view, taken where the score plays.
@@ -19,11 +28,14 @@ struct ViewRequest;
  * running render graph, on its device. The execution of the process puts a
  * view of its output there, and the editor asks it for its picture instead of
  * drawing the scene of the document on its own: it then shows what goes out,
- * live content included.
+ * live content included. Only while the process itself plays: its interval
+ * may not have started, be over, or be paused.
  */
 struct LiveView
 {
   virtual ~LiveView();
+  //! Whether the process plays now: there is no picture otherwise.
+  virtual bool running() = 0;
   //! The latest picture of this view; null until there is one. Asking is
   //! what makes the next one: a view nobody asks is not rendered.
   virtual QImage render(const ViewRequest& request) = 0;
@@ -82,14 +94,24 @@ public:
   void setLiveView(LiveView* v);
   void liveViewChanged() W_SIGNAL(liveViewChanged);
 
+  //! A preset is the whole scene.
+  void loadPreset(const Process::Preset& preset) override;
+  Process::Preset savePreset() const noexcept override;
+  bool presetChangesPorts(const Process::Preset& preset) const noexcept override;
+
 private:
   void init();
   //! Makes the inlets those of the Input nodes of the scene, in their order.
   //! removeCables: the cables of the inlets that go away go with them.
   void syncInlets(bool removeCables);
+  //! Keeps the files the Asset nodes show, and lets go of the others.
+  void holdAssets();
   QString prettyName() const noexcept override;
 
   SceneData m_scene;
+  std::vector<std::shared_ptr<const LoadedAsset>> m_assets;
+  //! None outside of a document.
+  std::optional<AssetPaths> m_files;
   LiveView* m_liveView{};
 };
 

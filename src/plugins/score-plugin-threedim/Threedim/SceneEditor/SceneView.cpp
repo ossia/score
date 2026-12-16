@@ -121,6 +121,16 @@ QImage SceneView::render(const ViewRequest& r)
   m->viewer->setHostView(v);
 
   m->output->render();
+  if(m->output->deviceLost())
+  {
+    // What was read back is of an earlier view. The next picture is asked of
+    // another graph, for the same scene.
+    auto fresh = std::make_unique<Impl>();
+    fresh->api = m->api;
+    fresh->mailbox = m->mailbox;
+    m = std::move(fresh);
+    return {};
+  }
 
   const auto& rb = *m->readback;
   const int w = rb.pixelSize.width(), h = rb.pixelSize.height();

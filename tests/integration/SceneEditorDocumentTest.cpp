@@ -15,15 +15,21 @@
 #include <Process/Focus/FocusDispatcher.hpp>
 #include <Process/LayerPresenter.hpp>
 #include <Process/LayerView.hpp>
+#include <Process/Preset.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessContext.hpp>
 #include <Process/ProcessList.hpp>
 #include <Process/ProjectConsolidation.hpp>
 
+#include <Process/Commands/LoadPresetCommandFactory.hpp>
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
 
 #include <Effect/EffectLayer.hpp>
+
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Audio/AudioApplicationPlugin.hpp>
 #include <Dataflow/Commands/EditConnection.hpp>
@@ -31,6 +37,7 @@
 #include <Execution/DocumentPlugin.hpp>
 #include <Execution/ExecutionController.hpp>
 
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/tools/FilePath.hpp>
 
 #include <core/command/CommandStack.hpp>
@@ -62,10 +69,13 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QQuaternion>
+#include <QSplitter>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QUrl>
+#include <QWheelEvent>
 #include <QWidget>
 
 #include <catch2/catch_test_macros.hpp>
@@ -116,6 +126,12 @@ QJsonObject savedScene(score::Document& doc)
   const auto json = QJsonDocument::fromJson(save_as_json(doc));
   look(json.object());
   return found;
+}
+
+//! The scene of one process, as its preset holds it.
+QJsonObject sceneOf(const Process::ProcessModel& proc)
+{
+  return QJsonDocument::fromJson(proc.savePreset().data).object();
 }
 
 //! The nodes of that scene that show a file.
@@ -240,6 +256,17 @@ bool addNode(QWidget& editor, const QString& kind)
           return true;
         }
   return false;
+}
+
+//! The Scene Editors of a document, in the order of its root interval.
+std::vector<Process::ProcessModel*> sceneEditors(score::Document& doc)
+{
+  std::vector<Process::ProcessModel*> res;
+  const auto key = UuidKey<Process::ProcessModel>::fromString(scene_editor_uuid);
+  for(auto& p : base_interval(doc).processes)
+    if(p.concreteKey() == key)
+      res.push_back(&p);
+  return res;
 }
 
 //! A triangle standing well away from its file's origin, so that resting it
@@ -397,6 +424,507 @@ TEST_CASE("Scene Editor: an edit that changes nothing is not an undo step", "[sc
     QMetaObject::invokeMethod(name, "editingFinished");
     CHECK(stack.size() == before + 1);
     CHECK(!nodeNamed(*doc, "Box").isEmpty());
+  });
+}
+
+TEST_CASE("Scene Editor: what is typed is for the node it is typed for", "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/tri.obj";
+    write_file(file, triangle_obj);
+
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(proc);
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    auto* view = viewOf(*editor);
+    REQUIRE(view);
+    auto& stack = doc->commandStack();
+    // As the keyboard does it: the text changes, and is not entered yet.
+    auto type = [](QLineEdit* line, const QString& text) {
+      line->setText(text);
+      line->setModified(true);
+    };
+
+    // A name, then another node is selected.
+    REQUIRE(selectNode(*editor, "Cube"));
+    const int cube = nodeNamed(*doc, "Cube")["Id"].toInt();
+    auto* name = field<QLineEdit>(*editor, "Name");
+    REQUIRE(name);
+    int before = stack.size();
+    type(name, "Box");
+    REQUIRE(selectNode(*editor, "Light"));
+    CHECK(stack.size() == before + 1);
+    CHECK(nodeNamed(*doc, "Box")["Id"].toInt() == cube);
+    CHECK(!nodeNamed(*doc, "Light").isEmpty());
+    CHECK(name->text() == "Light");
+    // Leaving the field afterwards changes nothing.
+    QMetaObject::invokeMethod(name, "editingFinished");
+    CHECK(stack.size() == before + 1);
+
+    // A number.
+    REQUIRE(selectNode(*editor, "Box"));
+    // By value: operator[] refers into the object, which is a temporary here.
+    const QJsonValue light = nodeNamed(*doc, "Light")["Position"];
+    const auto position = numberBoxes(*editor, "Position");
+    REQUIRE(position.size() == 3);
+    before = stack.size();
+    type(position[0]->findChild<QLineEdit*>(), position[0]->locale().toString(4.));
+    REQUIRE(selectNode(*editor, "Light"));
+    CHECK(stack.size() == before + 1);
+    CHECK(vec3(nodeNamed(*doc, "Box")["Position"]).x() == 4.f);
+    CHECK(nodeNamed(*doc, "Light")["Position"] == light);
+    CHECK(position[0]->value() == vec3(light).x());
+
+    // An empty name is refused, and the field shows the one there is.
+    type(name, "");
+    QMetaObject::invokeMethod(name, "editingFinished");
+    CHECK(name->text() == "Light");
+
+    // A file dropped before finishes loading: its node is made, and the
+    // field stays on the node whose name is being typed.
+    dropFiles(*view, {file});
+    type(name, "Lam");
+    REQUIRE(waitFor([&] { return assetNodes(*doc).size() == 1; }));
+    CHECK(name->text() == "Lam");
+    type(name, "Lamp");
+    QMetaObject::invokeMethod(name, "editingFinished");
+    CHECK(nodeNamed(*doc, "Lamp")["Position"] == light);
+    CHECK(!nodeNamed(*doc, "tri").isEmpty());
+  });
+}
+
+TEST_CASE("Scene Editor: what the keys do in a field", "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(proc);
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    editor->show();
+    auto* view = viewOf(*editor);
+    REQUIRE(view);
+    // The first to have the keyboard, not a number box.
+    CHECK(editor->focusWidget() == view);
+    auto& stack = doc->commandStack();
+
+    REQUIRE(selectNode(*editor, "Cube"));
+    const auto position = numberBoxes(*editor, "Position");
+    REQUIRE(position.size() == 3);
+    auto* box = position[0];
+    auto* line = box->findChild<QLineEdit*>();
+    REQUIRE(line);
+    auto* name = field<QLineEdit>(*editor, "Name");
+    REQUIRE(name);
+    auto key = [](QWidget& w, int k, const QString& text = {},
+                  Qt::KeyboardModifiers mods = Qt::NoModifier) {
+      QKeyEvent ev{QEvent::KeyPress, k, mods, text};
+      QCoreApplication::sendEvent(&w, &ev);
+    };
+    // The keyboard is the box's, which hands it to its line.
+    auto type = [&](QWidget& w, QLineEdit& l, const QString& text) {
+      w.setFocus();
+      l.selectAll();
+      for(QChar c : text)
+        key(w, c.toUpper().unicode(), c);
+    };
+    auto x = [&] { return vec3(nodeNamed(*doc, "Cube")["Position"]).x(); };
+    const float start = x();
+    const int before = stack.currentIndex();
+
+    // Entered: one step, and undo is the document's at once.
+    type(*box, *line, "2");
+    CHECK(x() == start);
+    key(*box, Qt::Key_Return);
+    CHECK(x() == 2.f);
+    CHECK(stack.currentIndex() == before + 1);
+    CHECK(editor->focusWidget() == view);
+    key(*editor->focusWidget(), Qt::Key_Z, {}, Qt::ControlModifier);
+    CHECK(x() == start);
+    CHECK(stack.currentIndex() == before);
+
+    // A comma is a decimal point.
+    type(*box, *line, "0,75");
+    key(*box, Qt::Key_Return);
+    CHECK(x() == 0.75f);
+    type(*box, *line, "0.25");
+    key(*box, Qt::Key_Return);
+    CHECK(x() == 0.25f);
+    const int entered = stack.currentIndex();
+
+    // Given up: nothing changes, then or later.
+    type(*box, *line, "3");
+    key(*box, Qt::Key_Escape);
+    CHECK(editor->focusWidget() == view);
+    CHECK(box->value() == 0.25);
+    CHECK(!line->text().startsWith('3'));
+    type(*name, *name, "Box");
+    key(*name, Qt::Key_Escape);
+    CHECK(editor->focusWidget() == view);
+    CHECK(name->text() == "Cube");
+    REQUIRE(selectNode(*editor, "Light"));
+    REQUIRE(selectNode(*editor, "Cube"));
+    CHECK(x() == 0.25f);
+    CHECK(stack.currentIndex() == entered);
+
+    // A name, entered: the keyboard goes back to the view.
+    type(*name, *name, "Box");
+    key(*name, Qt::Key_Return);
+    QCoreApplication::processEvents();
+    CHECK(!nodeNamed(*doc, "Box").isEmpty());
+    CHECK(stack.currentIndex() == entered + 1);
+    CHECK(editor->focusWidget() == view);
+
+    // Typed, not entered, and a node is added: the value is the one of the
+    // node it was typed for, the box shows the new one's.
+    type(*box, *line, "4");
+    REQUIRE(addNode(*editor, "Sphere"));
+    CHECK(vec3(nodeNamed(*doc, "Box")["Position"]).x() == 4.f);
+    CHECK(std::abs(box->value() - vec3(nodeNamed(*doc, "Sphere")["Position"]).x()) < 0.001);
+    // Another one is not in it.
+    REQUIRE(addNode(*editor, "Sphere"));
+    CHECK(nodeNamed(*doc, "Sphere 2")["Position"] != nodeNamed(*doc, "Sphere")["Position"]);
+  });
+}
+
+TEST_CASE("Scene Editor: the wheel over a field is for the panel", "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(proc);
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    auto& stack = doc->commandStack();
+    const int before = stack.size();
+    // Whether the wheel over this widget is left to what it is in. An event
+    // that is sent, unlike one of the mouse, goes to this widget alone.
+    auto passed = [](QWidget& w) {
+      const QPointF at = QRectF{w.rect()}.center();
+      QWheelEvent ev{at, w.mapToGlobal(at), {}, {0, 120}, Qt::NoButton, Qt::NoModifier,
+                     Qt::NoScrollPhase, false};
+      QCoreApplication::sendEvent(&w, &ev);
+      return !ev.isAccepted();
+    };
+    REQUIRE(selectNode(*editor, "Light"));
+    const auto light = nodeNamed(*doc, "Light");
+    for(auto* box : numberBoxes(*editor, "Position"))
+      CHECK(passed(*box));
+    for(const char* row : {"Parent", "Mode", "Falloff"})
+    {
+      INFO(row);
+      auto* combo = field<QComboBox>(*editor, row);
+      REQUIRE(combo);
+      CHECK(passed(*combo));
+    }
+    CHECK(nodeNamed(*doc, "Light") == light);
+    CHECK(stack.size() == before);
+  });
+}
+
+TEST_CASE("Scene Editor: what is shown with nothing selected", "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(proc);
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    auto* tree = editor->findChild<QTreeWidget*>();
+    REQUIRE(tree);
+    auto shown = [&](QWidget* w) { return w->isVisibleTo(editor); };
+    const auto position = numberBoxes(*editor, "Position");
+    REQUIRE(position.size() == 3);
+
+    // No values: neither at first, nor those of the last node.
+    CHECK(!shown(position[0]));
+    REQUIRE(selectNode(*editor, "Cube"));
+    CHECK(shown(position[0]));
+
+    // The menu of a right click on the empty part of the list.
+    QStringList entries;
+    QTimer look;
+    QObject::connect(&look, &QTimer::timeout, &look, [&] {
+      auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+      if(!menu)
+        return;
+      look.stop();
+      for(auto* a : menu->actions())
+        entries.push_back(a->text().section('\t', 0, 0));
+      menu->close();
+    });
+    look.start(20);
+    tree->customContextMenuRequested(QPoint{5, 100000});
+    look.stop();
+    CHECK(entries.contains("Add"));
+    CHECK(entries.contains("Paste"));
+    for(const char* node : {"Rename", "Cut", "Hide", "Delete"})
+      CHECK(!entries.contains(node));
+    CHECK(!shown(position[0]));
+
+    // The main window is never shown here, and its splitters may give the
+    // documents no width.
+    for(QWidget* w = editor; w; w = w->parentWidget())
+      if(auto* splitter = qobject_cast<QSplitter*>(w))
+        splitter->setSizes(QList<int>(splitter->count(), 1000));
+    // The tool in use looks in use.
+    for(auto* b : editor->findChildren<QPushButton*>())
+      if(b->text() == "Rotate")
+      {
+        const QImage off = b->grab().toImage();
+        REQUIRE(!off.isNull());
+        b->setChecked(true);
+        CHECK(b->grab().toImage() != off);
+      }
+  });
+}
+
+TEST_CASE("Scene Editor: an edit in progress is part of the document's history", "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(proc);
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    auto& stack = doc->commandStack();
+    REQUIRE(selectNode(*editor, "Cube"));
+    const auto position = numberBoxes(*editor, "Position");
+    REQUIRE(position.size() == 3);
+    const auto x = [&] { return vec3(nodeNamed(*doc, "Cube")["Position"]).x(); };
+    stack.markCurrentIndexAsSaved();
+    REQUIRE(stack.isAtSavedIndex());
+
+    // A box stepped and not left yet: there is something to save.
+    position[0]->setValue(3.);
+    CHECK(!stack.isAtSavedIndex());
+    // (Reading it saves the document.)
+    REQUIRE(x() == 3.f);
+
+    // Undo from the main window: that edit, not the one before it.
+    stack.undo();
+    CHECK(x() == 0.f);
+    CHECK(sceneEditors(*doc).size() == 1);
+    CHECK(stack.isAtSavedIndex());
+    CHECK(position[0]->value() == 0.);
+    stack.redo();
+    CHECK(x() == 3.f);
+
+    // An edit made elsewhere meanwhile: each is its own step, in the order
+    // they were made.
+    const int before = stack.size();
+    position[0]->setValue(5.);
+    REQUIRE(add_process(*doc, scene_editor_uuid, {}));
+    CHECK(stack.size() == before + 2);
+    stack.undo();
+    CHECK(sceneEditors(*doc).size() == 1);
+    CHECK(x() == 5.f);
+    stack.undo();
+    CHECK(x() == 3.f);
+  });
+}
+
+TEST_CASE(
+    "Scene Editor: an Input deleted during an edit comes back with its cable",
+    "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* source = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(source);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(proc);
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    auto* view = viewOf(*editor);
+    REQUIRE(view);
+    auto& stack = doc->commandStack();
+    REQUIRE(addNode(*editor, "Input"));
+    REQUIRE(proc->inlets().size() == 1);
+    Dataflow::onCreateCable(doc->context(), *source->outlets()[0], *proc->inlets()[0]);
+    REQUIRE(source->outlets()[0]->cables().size() == 1);
+
+    // Being moved, and deleted before that is over.
+    const auto position = numberBoxes(*editor, "Position");
+    REQUIRE(position.size() == 3);
+    const int before = stack.size();
+    position[1]->setValue(2.);
+    QKeyEvent del{QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier};
+    QCoreApplication::sendEvent(view, &del);
+    REQUIRE(proc->inlets().empty());
+    CHECK(source->outlets()[0]->cables().empty());
+    CHECK(stack.size() == before + 2);
+
+    stack.undo();
+    REQUIRE(proc->inlets().size() == 1);
+    CHECK(proc->inlets()[0]->cables().size() == 1);
+    CHECK(source->outlets()[0]->cables().size() == 1);
+    CHECK(vec3(nodeNamed(*doc, "Input")["Position"]).y() == 2.f);
+    stack.undo();
+    CHECK(vec3(nodeNamed(*doc, "Input")["Position"]).y() == 0.f);
+    CHECK(source->outlets()[0]->cables().size() == 1);
+  });
+}
+
+TEST_CASE("Scene Editor: a preset is the whole scene", "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* source = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(source);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(proc);
+    auto* editor = openEditor(*proc, doc->context());
+    REQUIRE(editor);
+    auto& stack = doc->commandStack();
+    const auto apply = [&](const Process::Preset& preset) {
+      auto& factories = ctx.interfaces<Process::LoadPresetCommandFactoryList>();
+      auto cmd = factories.make(
+          &Process::LoadPresetCommandFactory::make, *proc, preset, doc->context());
+      REQUIRE(cmd);
+      CommandDispatcher<>{doc->context().commandStack}.submit(cmd);
+    };
+    const auto scene = [&] { return sceneOf(*proc); };
+
+    // The scene of a new process, and one with an input and another place for
+    // the cube.
+    const Process::Preset fresh = proc->savePreset();
+    const QJsonObject freshScene = scene();
+    REQUIRE(freshScene["Nodes"].toArray().size() == 4);
+    REQUIRE(addNode(*editor, "Input"));
+    REQUIRE(selectNode(*editor, "Cube"));
+    const auto position = numberBoxes(*editor, "Position");
+    REQUIRE(position.size() == 3);
+    position[0]->setValue(3.);
+    QMetaObject::invokeMethod(position[0], "editingFinished");
+    const Process::Preset edited = proc->savePreset();
+    const QJsonObject editedScene = scene();
+    REQUIRE(editedScene != freshScene);
+    REQUIRE(proc->inlets().size() == 1);
+    Dataflow::onCreateCable(doc->context(), *source->outlets()[0], *proc->inlets()[0]);
+    CHECK(proc->presetChangesPorts(fresh));
+    CHECK(!proc->presetChangesPorts(edited));
+
+    // Without the input: its inlet and its cable go, and come back undone.
+    apply(fresh);
+    CHECK(scene() == freshScene);
+    CHECK(proc->inlets().empty());
+    stack.undo();
+    CHECK(scene() == editedScene);
+    REQUIRE(proc->inlets().size() == 1);
+    CHECK(proc->inlets()[0]->cables().size() == 1);
+    stack.redo();
+    CHECK(scene() == freshScene);
+    apply(edited);
+    CHECK(scene() == editedScene);
+    CHECK(proc->inlets().size() == 1);
+
+    // Something else than a scene changes nothing.
+    Process::Preset other = edited;
+    other.data = "[]";
+    proc->loadPreset(other);
+    CHECK(scene() == editedScene);
+  });
+}
+
+TEST_CASE(
+    "Scene Editor: a node pasted in another project still shows its file",
+    "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString root = canonical(dir.path());
+    const QString file = root + "/one/models/tri.obj";
+    write_file(file, triangle_obj);
+    // Another file has that place in the other project.
+    write_file(root + "/two/models/tri.obj", "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+
+    const auto press = [](QWidget& editor, Qt::Key key) {
+      QKeyEvent ev{QEvent::KeyPress, key, Qt::ControlModifier};
+      QCoreApplication::sendEvent(viewOf(editor), &ev);
+    };
+    auto* one = project_document(ctx, root + "/one");
+    auto* first = add_process(*one, scene_editor_uuid, {});
+    REQUIRE(first);
+    auto* from = openEditor(*first, one->context());
+    REQUIRE(from);
+    dropFiles(*viewOf(*from), {file});
+    REQUIRE(waitFor([&] { return assetNodes(*one).size() == 1; }));
+    REQUIRE(QFileInfo{nodeNamed(*one, "tri")["Asset"].toString()}.isRelative());
+    REQUIRE(selectNode(*from, "tri"));
+    press(*from, Qt::Key_C);
+
+    auto* two = project_document(ctx, root + "/two");
+    auto* second = add_process(*two, scene_editor_uuid, {});
+    REQUIRE(second);
+    auto* to = openEditor(*second, two->context());
+    REQUIRE(to);
+    press(*to, Qt::Key_V);
+    REQUIRE(assetNodes(*two).size() == 1);
+    CHECK(
+        score::locateFilePath(nodeNamed(*two, "tri")["Asset"].toString(), two->context())
+        == file);
+
+    // In its own project the path stays one of the project.
+    press(*from, Qt::Key_V);
+    REQUIRE(assetNodes(*one).size() == 2);
+    CHECK(nodeNamed(*one, "tri 2")["Asset"] == nodeNamed(*one, "tri")["Asset"]);
+  });
+}
+
+TEST_CASE("Scene Editor: closing it loses nothing", "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/tri.obj";
+    write_file(file, triangle_obj);
+
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = add_process(*doc, scene_editor_uuid, {});
+    REQUIRE(proc);
+    auto& stack = doc->commandStack();
+    // Closed from its window, and from the button of the process.
+    for(const bool button : {false, true})
+    {
+      INFO((button ? "button" : "window"));
+      auto* editor = openEditor(*proc, doc->context());
+      REQUIRE(editor);
+      auto* view = viewOf(*editor);
+      REQUIRE(view);
+      const std::size_t files = assetNodes(*doc).size();
+      const int before = stack.size();
+      REQUIRE(selectNode(*editor, "Cube"));
+      const auto position = numberBoxes(*editor, "Position");
+      REQUIRE(position.size() == 3);
+      const double to = button ? 7. : 3.;
+      dropFiles(*view, {file});
+      REQUIRE(selectNode(*editor, "Cube"));
+      position[0]->setValue(to);
+      if(button)
+        Process::setupExternalUI(*proc, doc->context(), false);
+      else
+        editor->close();
+      flush_deferred_deletes();
+      REQUIRE(proc->externalUI == nullptr);
+
+      CHECK(assetNodes(*doc).size() == files + 1);
+      CHECK(vec3(nodeNamed(*doc, "Cube")["Position"]).x() == float(to));
+      CHECK(stack.size() == before + 2);
+    }
   });
 }
 
@@ -819,17 +1347,6 @@ Process::Inlet* inletNamed(Process::ProcessModel& proc, const QString& name)
       return p;
   return nullptr;
 }
-
-//! The Scene Editors of a document, in the order of its root interval.
-std::vector<Process::ProcessModel*> sceneEditors(score::Document& doc)
-{
-  std::vector<Process::ProcessModel*> res;
-  const auto key = UuidKey<Process::ProcessModel>::fromString(scene_editor_uuid);
-  for(auto& p : base_interval(doc).processes)
-    if(p.concreteKey() == key)
-      res.push_back(&p);
-  return res;
-}
 }
 
 TEST_CASE(
@@ -1061,6 +1578,114 @@ int differingPixels(const QImage& a, const QImage& b)
     }
   return n;
 }
+
+//! The picture of a view with nothing selected, once it has the size it keeps.
+QImage settledPicture(QWidget& editor, QWidget& view)
+{
+  if(auto* tree = editor.findChild<QTreeWidget*>())
+    tree->setCurrentItem(nullptr);
+  waitFor([] { return false; }, 300);
+  QImage settled = view.grab().toImage();
+  waitFor(
+      [&] {
+        waitFor([] { return false; }, 150);
+        QImage next = view.grab().toImage();
+        const bool same = next.size() == settled.size();
+        settled = std::move(next);
+        return same;
+      },
+      5000);
+  return settled;
+}
+
+//! Orbits: the middle button dragged across the view.
+void orbit(QWidget& view)
+{
+  auto mouse = [&](QEvent::Type t, QPointF pos, Qt::MouseButton b, Qt::MouseButtons bs) {
+    QMouseEvent ev{t, pos, view.mapToGlobal(pos), b, bs, Qt::NoModifier};
+    QCoreApplication::sendEvent(&view, &ev);
+  };
+  const QPointF at = QRectF{view.rect()}.center();
+  mouse(QEvent::MouseButtonPress, at, Qt::MiddleButton, Qt::MiddleButton);
+  for(int i = 1; i <= 10; i++)
+    mouse(QEvent::MouseMove, at + QPointF{12. * i, 0.}, Qt::NoButton, Qt::MiddleButton);
+  mouse(QEvent::MouseButtonRelease, at + QPointF{120., 0.}, Qt::MiddleButton, Qt::NoButton);
+}
+}
+
+TEST_CASE(
+    "Scene Editor: the view follows while the score plays and its interval does not",
+    "[scene_editor][integration]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    enum Way
+    {
+      NeverStarts,
+      Paused
+    };
+    for(Way way : {NeverStarts, Paused})
+    {
+      INFO("way " << int(way));
+      auto* doc = new_document(ctx);
+      REQUIRE(doc);
+      Process::ProcessModel* proc{};
+      if(way == Paused)
+      {
+        proc = add_process(*doc, scene_editor_uuid, {});
+      }
+      else
+      {
+        // A box that nothing leads to.
+        auto& processes = base_interval(*doc).processes;
+        REQUIRE(!processes.empty());
+        auto* scenario = qobject_cast<Scenario::ProcessModel*>(&*processes.begin());
+        REQUIRE(scenario);
+        Scenario::Command::Macro m{
+            new Scenario::Command::AddProcessInNewBoxMacro, doc->context()};
+        auto& box = m.createBox(
+            *scenario, TimeVal::fromMsecs(1000), TimeVal::fromMsecs(60000), 0.4);
+        proc = m.createProcessInNewSlot(
+            box, UuidKey<Process::ProcessModel>::fromString(scene_editor_uuid), {}, {});
+        m.commit();
+      }
+      REQUIRE(proc);
+      auto* editor = openEditor(*proc, doc->context());
+      REQUIRE(editor);
+      editor->resize(900, 600);
+      editor->show();
+      auto* view = viewOf(*editor);
+      REQUIRE(view);
+      const QImage stopped = settledPicture(*editor, *view);
+      REQUIRE(!stopped.isNull());
+      if(stopped.width() < 100 || stopped.height() < 100)
+        SKIP("no view to look at");
+      const int few = stopped.width() * stopped.height() / 200;
+
+      REQUIRE(ctx.guiApplicationPlugin<Audio::ApplicationPlugin>().audio);
+      auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+      auto& plugin = doc->context().plugin<Execution::DocumentPlugin>();
+      exec.request_play_global(true);
+      waitFor([] { return false; }, 1500);
+      REQUIRE(plugin.isPlaying());
+      if(way == Paused)
+      {
+        exec.request_play_global(false);
+        waitFor([] { return false; }, 1000);
+      }
+      CHECK(differingPixels(view->grab().toImage(), stopped) < few);
+
+      // Turned: another picture, and the one there is without playing.
+      orbit(*view);
+      waitFor([] { return false; }, 300);
+      const QImage turned = view->grab().toImage();
+      CHECK(differingPixels(turned, stopped) > few);
+      exec.request_stop();
+      waitFor([] { return false; }, 500);
+      CHECK(!plugin.isPlaying());
+      CHECK(differingPixels(view->grab().toImage(), turned) < few);
+      ctx.docManager.forceCloseDocument(ctx, *doc);
+    }
+  });
 }
 
 TEST_CASE(
@@ -1081,6 +1706,9 @@ TEST_CASE(
     editor->show();
     auto* view = viewOf(*editor);
     REQUIRE(view);
+    // What is to be seen, from the same place: the scene of the source, which
+    // is still the one of this editor.
+    const QImage expected = settledPicture(*editor, *view);
 
     // The edited scene: nothing but an Input node, which the source goes to.
     for(const char* name : {"Cube", "Floor", "Light", "Camera"})
@@ -1092,24 +1720,9 @@ TEST_CASE(
     REQUIRE(addNode(*editor, "Input"));
     REQUIRE(proc->inlets().size() == 1);
     Dataflow::onCreateCable(doc->context(), *source->outlets()[0], *proc->inlets()[0]);
-    // Nothing selected: no gizmo over the picture.
-    if(auto* tree = editor->findChild<QTreeWidget*>())
-      tree->setCurrentItem(nullptr);
-    waitFor([] { return false; }, 300);
-
-    // Stopped: the view has nothing to show of the input. Once the window
-    // has the size it keeps.
-    QImage settled = view->grab().toImage();
-    waitFor(
-        [&] {
-          waitFor([] { return false; }, 150);
-          QImage next = view->grab().toImage();
-          const bool same = next.size() == settled.size();
-          settled = std::move(next);
-          return same;
-        },
-        5000);
-    const QImage stopped = view->grab().toImage();
+    // Stopped: the view has nothing to show of the input. Nothing selected:
+    // no gizmo over the picture.
+    const QImage stopped = settledPicture(*editor, *view);
     REQUIRE(!stopped.isNull());
     if(stopped.width() < 100 || stopped.height() < 100)
       SKIP("no view to look at");
@@ -1135,6 +1748,18 @@ TEST_CASE(
         8000);
     CAPTURE(most, stopped.width(), stopped.height());
     CHECK(shown);
+    // Those, and not something else: it is far closer to their picture than
+    // the empty view is.
+    const int empty = differingPixels(stopped, expected);
+    int least = differingPixels(playing, expected);
+    CHECK(waitFor(
+        [&] {
+          playing = view->grab().toImage();
+          least = std::min(least, differingPixels(playing, expected));
+          return least < empty / 2;
+        },
+        3000));
+    CAPTURE(least, empty);
     if(qEnvironmentVariableIsSet("SCORE_TEST_KEEP_IMAGES"))
     {
       stopped.save(qEnvironmentVariable("SCORE_TEST_KEEP_IMAGES") + "/live-stopped.png");
@@ -1162,6 +1787,59 @@ TEST_CASE(
     CHECK(didMove);
     if(qEnvironmentVariableIsSet("SCORE_TEST_KEEP_IMAGES"))
       moved.save(qEnvironmentVariable("SCORE_TEST_KEEP_IMAGES") + "/live-moved.png");
+
+    // A part of what comes in, lifted while it plays: the cube of the source
+    // leaves its floor.
+    REQUIRE(selectNode(*editor, "Input"));
+    REQUIRE(addNode(*editor, "Part of an input"));
+    REQUIRE(!nodeNamed(*doc, "Part").isEmpty());
+    CHECK(nodeNamed(*doc, "Part")["Parent"].toInt() == nodeNamed(*doc, "Input")["Id"].toInt());
+    // A part is not an input: no inlet of its own.
+    CHECK(proc->inlets().size() == 1);
+    REQUIRE(selectNode(*editor, "Part"));
+    auto* nodes = field<QLineEdit>(*editor, "Nodes");
+    REQUIRE(nodes);
+    nodes->setText("Cube");
+    QMetaObject::invokeMethod(nodes, "editingFinished");
+    CHECK(nodeNamed(*doc, "Part")["Part"].toString() == "Cube");
+    const auto partPosition = numberBoxes(*editor, "Position");
+    REQUIRE(partPosition.size() == 3);
+    partPosition[1]->setValue(2.);
+    QMetaObject::invokeMethod(partPosition[1], "editingFinished");
+    if(auto* tree = editor->findChild<QTreeWidget*>())
+      tree->setCurrentItem(nullptr);
+    int liftedMost = 0;
+    QImage lifted;
+    const bool didLift = waitFor(
+        [&] {
+          lifted = view->grab().toImage();
+          liftedMost = std::max(liftedMost, differingPixels(lifted, moved));
+          return liftedMost > 300;
+        },
+        8000);
+    CAPTURE(liftedMost);
+    CHECK(didLift);
+    if(qEnvironmentVariableIsSet("SCORE_TEST_KEEP_IMAGES"))
+      lifted.save(qEnvironmentVariable("SCORE_TEST_KEEP_IMAGES") + "/live-part.png");
+    // Saved with the scene, in both formats.
+    for(const bool json : {true, false})
+    {
+      INFO((json ? "json" : "binary"));
+      auto* again = json ? reload_via_json(ctx, *doc) : reload_via_bytes(ctx, *doc);
+      REQUIRE(again);
+      CHECK(nodeNamed(*again, "Part")["Part"].toString() == "Cube");
+      CHECK(nodeNamed(*again, "Part")["Position"].toArray()[1].toDouble() == 2.);
+      REQUIRE(sceneEditors(*again).size() == 2);
+      CHECK(sceneEditors(*again)[1]->inlets().size() == 1);
+      ctx.docManager.forceCloseDocument(ctx, *again);
+    }
+    {
+      // Out of the way for what follows.
+      REQUIRE(selectNode(*editor, "Part"));
+      QKeyEvent del{QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier};
+      QCoreApplication::sendEvent(view, &del);
+      REQUIRE(nodeNamed(*doc, "Part").isEmpty());
+    }
 
     // Stopped again: the view draws the document's scene on its own again.
     exec.request_stop();

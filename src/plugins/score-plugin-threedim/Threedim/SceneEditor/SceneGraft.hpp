@@ -1,11 +1,15 @@
 #pragma once
 #include <ossia/dataflow/geometry_port.hpp>
+#include <Threedim/SceneGlob.hpp>
+
 #include <ossia/detail/ptr_set.hpp>
+#include <ossia/detail/small_vector.hpp>
 
 #include <atomic>
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <string>
 #include <vector>
 
 /**
@@ -21,6 +25,19 @@
  */
 namespace Gfx::SceneEditor
 {
+//! A Part node: what is done to the nodes of an input its path names.
+struct PartOverride
+{
+  //! See SceneNode::partPath.
+  std::string path;
+  //! Applied on top of the transform the node comes with, in the space of
+  //! its parent: for a root of what comes in, the space of the Input node.
+  ossia::scene_transform transform;
+  bool visible{true};
+  //! The id of the Part node in the document.
+  int32_t node{};
+};
+
 //! Where an Input node is in a built scene.
 struct InputSlot
 {
@@ -28,6 +45,8 @@ struct InputSlot
   int32_t node{};
   //! The index of a root, then of a child at each level, down to the node.
   std::vector<uint32_t> path;
+  //! Its Part nodes, in the order of the document.
+  std::vector<PartOverride> parts;
 };
 
 //! A scene as SceneBuilder made it, with the places its inputs go.
@@ -140,6 +159,95 @@ inline ossia::scene_node_ptr ownLightsAndCameras(const ossia::scene_node_ptr& no
   return res;
 }
 
+//! A set of Part nodes, by their place in the list.
+struct PartSet
+{
+  ossia::small_vector<uint64_t, 4> bits;
+
+  explicit PartSet(std::size_t parts) { bits.resize((parts + 63) / 64); }
+  bool has(std::size_t i) const noexcept { return (bits[i / 64] >> (i % 64)) & 1; }
+  void add(std::size_t i) noexcept { bits[i / 64] |= uint64_t(1) << (i % 64); }
+};
+
+/**
+ * A node of what an input receives, with the Part nodes applied: a node a
+ * Part names goes under a new node that holds the Part's transform and
+ * visibility, and what is under it is left as it is for that Part (a path
+ * that matches at every level moves the top one only). The other nodes are
+ * looked into, and copied only when something under them changed.
+ *
+ * path: the names from the roots down to the parent, each followed by '/'.
+ */
+inline ossia::scene_node_ptr applyParts(
+    const ossia::scene_node_ptr& node, std::span<const PartOverride> parts,
+    std::string& path, const PartSet& done)
+{
+  if(!node)
+    return node;
+  const std::size_t base = path.size();
+  path += node->name;
+
+  // The Part nodes that name this node, outermost first; `done`: those that
+  // took a node above it.
+  ossia::scene_node_ptr res = node;
+  PartSet mine = done;
+  for(std::size_t i = 0; i < parts.size(); i++)
+  {
+    if(done.has(i))
+      continue;
+    if(parts[i].path.empty() || !Threedim::scene_glob_match(parts[i].path, path))
+      continue;
+    mine.add(i);
+  }
+
+  // What is under it first, with the Part nodes that did not take this one.
+  if(node->children)
+  {
+    path += '/';
+    std::shared_ptr<std::vector<ossia::scene_payload>> children;
+    for(std::size_t k = 0; k < node->children->size(); k++)
+    {
+      auto* sub = ossia::get_if<ossia::scene_node_ptr>(&(*node->children)[k]);
+      if(!sub)
+        continue;
+      auto next = applyParts(*sub, parts, path, mine);
+      if(next == *sub)
+        continue;
+      if(!children)
+        children = std::make_shared<std::vector<ossia::scene_payload>>(*node->children);
+      (*children)[k] = std::move(next);
+    }
+    if(children)
+    {
+      auto copy = std::make_shared<ossia::scene_node>(*node);
+      copy->children = std::move(children);
+      res = std::move(copy);
+    }
+  }
+  path.resize(base);
+
+  for(std::size_t i = parts.size(); i-- > 0;)
+  {
+    if(!mine.has(i) || done.has(i))
+      continue;
+    const PartOverride& part = parts[i];
+    auto wrapper = std::make_shared<ossia::scene_node>();
+    const std::string tag = "part:" + std::to_string(part.node);
+    wrapper->id = ossia::scene_node_id::from_parent(node->id, tag);
+    wrapper->name = node->name;
+    wrapper->visible = part.visible;
+    wrapper->active = part.visible;
+    wrapper->dirty_index = node->dirty_index;
+    ossia::scene_transform xf = part.transform;
+    // One transform per node moved: a path can name several.
+    xf.stable_id = saltedId(part.transform.stable_id, node->id.value);
+    wrapper->children = std::make_shared<std::vector<ossia::scene_payload>>(
+        std::vector<ossia::scene_payload>{xf, res});
+    res = std::move(wrapper);
+  }
+  return res;
+}
+
 //! Never the version of a scene made before: a consumer that compares the
 //! address of a scene and its version must not take a new one for an old one
 //! allocated at the same place.
@@ -191,10 +299,17 @@ graft(const BuiltScene& built, std::span<const InputContent> contents)
       if(s->roots)
         for(const auto& r : *s->roots)
           if(r && seen.insert(r.get()).second)
-            add.push_back(
-                shown.insert(r.get()).second
-                    ? r
-                    : detail::ownLightsAndCameras(r, uint64_t(content.node)));
+          {
+            auto root = shown.insert(r.get()).second
+                            ? r
+                            : detail::ownLightsAndCameras(r, uint64_t(content.node));
+            if(!slot->parts.empty())
+            {
+              std::string path;
+              root = detail::applyParts(root, slot->parts, path, detail::PartSet{slot->parts.size()});
+            }
+            add.push_back(std::move(root));
+          }
       // The rest of the scene, without its roots: they are under the node.
       auto rest = std::make_shared<ossia::scene_state>(*s);
       rest->roots.reset();

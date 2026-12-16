@@ -7,9 +7,9 @@
 #include <QQuaternion>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
-#include <map>
 
 namespace Gfx::SceneEditor
 {
@@ -526,10 +526,10 @@ std::shared_ptr<const ViewGeometry> extractViewGeometry(const ossia::scene_state
 
 std::shared_ptr<const ViewGeometry> shapeViewGeometry(NodeKind kind)
 {
-  static std::map<NodeKind, std::shared_ptr<const ViewGeometry>> shapes;
+  static std::array<std::shared_ptr<const ViewGeometry>, nodeKindCount> shapes;
   if(kind < NodeKind::Cube || kind > NodeKind::Torus)
     return {};
-  auto& slot = shapes[kind];
+  auto& slot = shapes[std::size_t(kind)];
   if(slot)
     return slot;
   const auto shape = SceneBuilder::makeShape(kind);

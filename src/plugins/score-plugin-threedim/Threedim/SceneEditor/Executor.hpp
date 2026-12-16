@@ -24,6 +24,7 @@ public:
   ~ProcessExecutorComponent() override;
 
   void cleanup() override;
+  bool running() override;
   //! The picture of the view the running graph has of the output of the
   //! process, with the camera and the shading the editor asks.
   QImage render(const ViewRequest& request) override;

@@ -26,8 +26,11 @@ struct SceneMailbox
   void set(BuiltScene s)
   {
     auto p = std::make_shared<const BuiltScene>(std::move(s));
-    std::lock_guard l{m_mutex};
-    m_built = std::move(p);
+    {
+      std::lock_guard l{m_mutex};
+      std::swap(m_built, p);
+    }
+    // The previous one goes here, if nothing renders it: outside of the lock.
   }
   //! Null until a scene was set.
   std::shared_ptr<const BuiltScene> get() const

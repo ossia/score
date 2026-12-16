@@ -1,7 +1,6 @@
 #include "Layer.hpp"
 
 #include <score/document/DocumentInterface.hpp>
-#include <score/tools/FilePath.hpp>
 
 #include <Threedim/GeometryViewer/OrbitHandle.hpp>
 #include <Threedim/SceneEditor/AssetCache.hpp>
@@ -17,9 +16,7 @@ View::View(const Model& model, QGraphicsItem* parent)
 {
   m_painter.showGizmo = false;
   m_painter.showNames = false;
-  m_painter.locate = [this](const QString& stored) {
-    return score::locateFilePath(stored, score::IDocument::documentContext(m_model));
-  };
+  m_painter.locate = AssetPaths{score::IDocument::documentContext(m_model)};
   m_painter.frame(m_model.scene());
 
   // The camera of this preview is its own: turning it edits nothing.
