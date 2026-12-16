@@ -4,7 +4,7 @@
 #include <QLineF>
 #include <QPointF>
 
-#include <score_plugin_curve_export.h>
+#include <score_lib_base_export.h>
 
 #include <algorithm>
 #include <cstddef>
@@ -13,11 +13,11 @@
 #include <utility>
 #include <vector>
 
-namespace Curve
+namespace score
 {
 //! The lowest and highest y over any range of a sequence, in O(log N): each
 //! level holds the extremes of pairs of blocks of the level below.
-class SCORE_PLUGIN_CURVE_TEST_EXPORT MinMaxPyramid
+class SCORE_LIB_BASE_EXPORT MinMaxPyramid
 {
 public:
   float value(std::size_t i) const noexcept { return m_y[i]; }
@@ -31,6 +31,17 @@ public:
       m_y[i] = float(y(i));
     buildLevels();
   }
+
+  //! y of one more point, after those there are: O(log N), the levels as
+  //! build() makes them. For a sequence that grows while it is drawn.
+  void push_back(float y);
+
+  //! y of a point at i, before those from i on: O(N - i), the blocks from i on
+  //! built again.
+  //! For a point that comes later than those after it.
+  void insert(std::size_t i, float y);
+
+  std::size_t size() const noexcept { return m_y.size(); }
 
   //! Over [first, last), which must not be empty.
   std::pair<float, float> range(std::size_t first, std::size_t last) const noexcept;
@@ -190,6 +201,6 @@ struct PixelColumns
   double width{};  // in item coordinates: one device pixel
   int count{};
 };
-SCORE_PLUGIN_CURVE_EXPORT
+SCORE_LIB_BASE_EXPORT
 PixelColumns pixelColumns(double left, double right, double devicePixelsPerUnit);
 }

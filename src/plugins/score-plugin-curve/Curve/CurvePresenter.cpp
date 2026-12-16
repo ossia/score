@@ -113,13 +113,50 @@ void Presenter::setPos(SegmentView& segment)
   segment.setRect({0., 0., endx - startx, m_localRect.height()});
 }
 
-static constexpr int direct_draw_cutoff = 3000;
+//! Past it, drawn by the view alone: as many as a curve made from data has
+//! points that can be edited
+static constexpr std::size_t direct_draw_cutoff = editableSegmentsMax;
+//! Up to this many points, a curve has views of its points and segments
+//! whether it is edited or not; past it, only while it is edited (focused):
+//! a box of many recorded or imported curves would otherwise make and draw a
+//! view for every point of every curve. Edited: its layer has the focus.
+static constexpr std::size_t always_editable_points = 256;
+
+bool Presenter::wantsViews() const noexcept
+{
+  const std::size_t n = m_model.points().size();
+  return n <= direct_draw_cutoff && (m_edited || n <= always_editable_points);
+}
+
+void Presenter::updateViews()
+{
+  const bool want = wantsViews();
+  const bool have = !m_points.empty() || !m_segments.empty();
+  if(want && !have)
+  {
+    for(const auto& segment : m_model.segments())
+      addSegment(new SegmentView{&segment, m_style, m_view});
+    for(PointModel* pt : m_model.points())
+      addPoint(new PointView{pt, m_style, m_view});
+  }
+  else if(!want && have)
+  {
+    m_points.remove_all();
+    m_segments.remove_all();
+  }
+  m_view->setDirectDraw(!want);
+  m_view->update();
+}
+
 void Presenter::setupSignals()
 {
   con(m_model, &Model::segmentAdded, this, [&](const SegmentModel* segment) {
-    if(m_model.points().size() > direct_draw_cutoff)
+    const bool have = !m_points.empty() || !m_segments.empty();
+    // Past the limit, or under it with no view yet for the others: all of
+    // the curve, one way or the other
+    if(!wantsViews() || (!have && m_model.segments().size() > 1))
     {
-      m_view->setDirectDraw(true);
+      updateViews();
       return;
     }
     addSegment(new SegmentView{segment, m_style, m_view});
@@ -147,23 +184,7 @@ void Presenter::setupView()
 {
   // Initialize the elements
   m_view->setModel(this, &m_model);
-  if(m_model.points().size() < 3000)
-  {
-    for(const auto& segment : m_model.segments())
-    {
-      addSegment(new SegmentView{&segment, m_style, m_view});
-    }
-
-    for(PointModel* pt : m_model.points())
-    {
-      addPoint(new PointView{pt, m_style, m_view});
-    }
-    m_view->setDirectDraw(false);
-  }
-  else
-  {
-    m_view->setDirectDraw(true);
-  }
+  updateViews();
 }
 
 void Presenter::fillContextMenu(QMenu& menu, const QPoint& pos, const QPointF& scenepos)
@@ -292,8 +313,7 @@ void Presenter::setupSegmentConnections(SegmentView* seg_view)
 
 void Presenter::modelReset()
 {
-  const int64_t model_points_n = m_model.points().size();
-  if(model_points_n > direct_draw_cutoff)
+  if(!wantsViews())
   {
     m_points.remove_all();
     m_segments.remove_all();
@@ -443,6 +463,14 @@ void Presenter::modelReset()
 void Presenter::enableActions(bool b)
 {
   m_view->setFocus();
+}
+
+void Presenter::setEdited(bool b)
+{
+  if(std::exchange(m_edited, b) == b)
+    return;
+  // The views of its points and segments, to grab them
+  updateViews();
 }
 
 void Presenter::enable()

@@ -284,6 +284,7 @@ set(HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/score/graphics/ArrowDialog.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/graphics/BackgroundRenderer.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/graphics/BangPainting.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/score/graphics/Envelope.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/graphics/GraphicWidgets.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/graphics/GraphicsItem.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/graphics/GraphicsLayout.hpp"
@@ -509,6 +510,7 @@ set(SRCS
 "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/ThreadPool.cpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/score/graphics/ArrowDialog.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/score/graphics/Envelope.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/graphics/GraphicsItem.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/graphics/WasmInputMethod.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/graphics/GraphicsLayout.cpp"

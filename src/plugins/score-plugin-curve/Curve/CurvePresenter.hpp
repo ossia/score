@@ -61,6 +61,9 @@ public:
   // Changes the colors
   void enable();
   void disable();
+  //! Being edited (its layer has the focus): the views of its points and
+  //! segments are made for a curve of many points too
+  void setEdited(bool);
 
   Curve::EditionSettings& editionSettings() noexcept { return m_editionSettings; }
 
@@ -111,6 +114,11 @@ private:
   void setupPointConnections(PointView*);
   void setupSegmentConnections(SegmentView*);
   void modelReset();
+  //! Whether the points and segments have views now, see updateViews
+  bool wantsViews() const noexcept;
+  //! Views of the points and segments for a curve that is edited or small,
+  //! else the curve drawn by its view alone
+  void updateViews();
 
   const SegmentList& m_curveSegments;
   QRectF m_localRect;
@@ -131,6 +139,7 @@ private:
   QMenu* m_contextMenu{};
 
   bool m_enabled = true;
+  bool m_edited = false;
   bool m_boundedMove = true;
 };
 }

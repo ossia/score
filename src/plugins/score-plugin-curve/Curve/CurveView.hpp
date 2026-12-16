@@ -6,7 +6,7 @@
 
 #include <score_plugin_curve_export.h>
 
-#include <Curve/Envelope.hpp>
+#include <score/graphics/Envelope.hpp>
 
 #include <verdigris>
 
@@ -78,9 +78,14 @@ private:
   const Curve::Presenter* m_presenter{};
   const Curve::Model* m_model{};
   // Of the model's points, rebuilt on the next paint after a change.
-  MinMaxPyramid m_pyramid;
+  score::MinMaxPyramid m_pyramid;
   // Their abscissas, contiguous: searched on every paint.
   ossia::pod_vector<double> m_xs;
+  //! The chains of segments of the curve, [first, last) in m_xs: a curve can
+  //! have holes, which are not drawn across
+  std::vector<std::pair<std::size_t, std::size_t>> m_chains;
+  //! The points the curve is drawn through, kept from one rebuild to the next
+  std::vector<QPointF> m_shape;
   bool m_pyramidDirty{true};
   QRectF m_rect; // The rect in which the whole curve must fit.
   QRectF m_selectArea;

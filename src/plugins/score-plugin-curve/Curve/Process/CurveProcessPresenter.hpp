@@ -60,6 +60,7 @@ public:
 
     // TODO Same for Scenario please.
     m_curve.enableActions(b);
+    m_curve.setEdited(b);
 
     m_curve.editionSettings().setTool(Curve::Tool::Select);
   }

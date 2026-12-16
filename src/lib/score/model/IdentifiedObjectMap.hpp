@@ -329,6 +329,9 @@ public:
   using model_type = Model;
   ossia::hash_map<Id<Model>, Element*> m_map;
 
+  OSSIA_INLINE std::size_t size() const INLINE_EXPORT { return m_map.size(); }
+  OSSIA_INLINE bool empty() const INLINE_EXPORT { return m_map.empty(); }
+
   std::vector<Element*> as_vec() const INLINE_EXPORT
   {
     std::vector<Element*> v;

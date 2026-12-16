@@ -46,6 +46,10 @@ void ToolPalette::on_pressed(QPointF point)
   if(m_pressed)
     on_released(scenePoint);
   m_pressed = true;
+  // Edited from this press: the views of its points and segments, which the
+  // tools grab, are there for this press already. The layer's focus, which
+  // also says so, comes later.
+  m_presenter.setEdited(true);
 
   scenePoint = point;
   auto curvePoint = ScenePointToCurvePoint(m_presenter.view().mapFromScene(point));

@@ -28,6 +28,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
+#include <optional>
 #include <functional>
 #include <memory>
 #include <type_traits>
@@ -187,7 +189,7 @@ PointArraySamples& PointArraySegment::editPoints()
   return const_cast<PointArraySamples&>(*m_points);
 }
 
-const MinMaxPyramid& PointArraySegment::pyramid() const
+const score::MinMaxPyramid& PointArraySegment::pyramid() const
 {
   if(m_pyramidOf.owner_before(m_points) || m_points.owner_before(m_pyramidOf)
      || m_pyramidOf.expired())
@@ -224,6 +226,22 @@ std::vector<QPointF> PointArraySegment::mappedPoints() const
     res.push_back(
         {m_start.x() + w * (it->first - min_x) / sx, (it->second - min_y) / sy});
   return res;
+}
+
+SegmentData PointArraySegment::sharedSegmentData() const
+{
+  SegmentData d = toSegmentData();
+  d.id = Id<SegmentModel>{0};
+  d.previous = std::nullopt;
+  d.following = std::nullopt;
+  const auto& pts = *m_points;
+  if(!pts.empty())
+  {
+    const double sy = safeSpan(min_y, max_y);
+    d.start.setY((pts.begin()->second - min_y) / sy);
+    d.end.setY((pts.rbegin()->second - min_y) / sy);
+  }
+  return d;
 }
 
 void PointArraySegment::updateData(int numInterp) const
@@ -275,7 +293,7 @@ void PointArraySegment::envelope(
   if(from_start)
     out.emplace_back(lo, interpolate(pts, lo));
   static std::vector<QPointF> inner;
-  Curve::envelope(
+  score::envelope(
       last - first, [&](std::size_t i) { return base[i].first; },
       [&](std::size_t i) { return base[i].second; }, pyramid(), first, u0, u1,
       columnsIn, inner);
@@ -320,7 +338,7 @@ void PointArraySegment::envelopeColumns(
   const auto base = pts.begin() + first;
   const double k = sx / w;
 
-  Curve::envelopeColumns(
+  score::envelopeColumns(
       last - first, [&](std::size_t i) { return base[i].first; },
       [&](std::size_t i) { return base[i].second; }, pyramid(), first,
       min_x + (x0 - m_start.x()) * k, width * k, columns, out);
@@ -581,25 +599,27 @@ void setSegmentExtent(SegmentData& seg, QPointF start, QPointF end)
   seg.end = end;
 }
 
-std::vector<SegmentData>
-curveFromSamples(std::span<const float> values, std::size_t editable_max)
+std::vector<SegmentData> curveFromPoints(
+    PointsRef points, std::size_t editable_max, EditableSegments kind)
 {
   std::vector<SegmentData> segs;
-  const std::size_t n = values.size();
 
-  // Non-finite values are gaps: the others keep their place.
-  std::vector<std::pair<double, double>> pts;
-  pts.reserve(n);
-  const double last = n > 1 ? double(n - 1) : 1.;
-  for(std::size_t i = 0; i < n; i++)
-    if(ossia::safe_isfinite(values[i]))
-      pts.emplace_back(double(i), double(values[i]));
-  if(pts.empty())
+  // Non-finite points are gaps: the others keep their place.
+  const auto read = [&](std::size_t i, QPointF& p) {
+    p = points(i);
+    return ossia::safe_isfinite(p.x()) && ossia::safe_isfinite(p.y());
+  };
+  std::size_t m = 0;
+  QPointF first;
+  for(std::size_t i = 0; i < points.size; i++)
+    if(QPointF p; read(i, p) && m++ == 0)
+      first = p;
+  if(m == 0)
     return segs;
 
-  if(pts.size() == 1)
+  if(m == 1)
   {
-    const double v = pts.front().second;
+    const double v = first.y();
     segs.emplace_back(
         Id<SegmentModel>{0}, QPointF{0., v}, QPointF{1., v}, std::nullopt, std::nullopt,
         Metadata<ConcreteKey_k, LinearSegment>::get(),
@@ -607,36 +627,85 @@ curveFromSamples(std::span<const float> values, std::size_t editable_max)
     return segs;
   }
 
-  const std::size_t m = pts.size();
   if(m <= editable_max)
   {
+    const auto key = kind == EditableSegments::Power
+                         ? Metadata<ConcreteKey_k, PowerSegment>::get()
+                         : Metadata<ConcreteKey_k, LinearSegment>::get();
+    const auto data = kind == EditableSegments::Power
+                          ? QVariant::fromValue(PowerSegmentData{})
+                          : QVariant::fromValue(LinearSegmentData{});
     segs.reserve(m - 1);
-    for(std::size_t i = 0; i + 1 < m; i++)
+    std::optional<QPointF> prev;
+    for(std::size_t i = 0; i < points.size; i++)
     {
-      const int id = int(i);
-      segs.emplace_back(
-          Id<SegmentModel>{id}, QPointF{pts[i].first / last, pts[i].second},
-          QPointF{pts[i + 1].first / last, pts[i + 1].second},
-          i > 0 ? OptionalId<SegmentModel>{Id<SegmentModel>{id - 1}} : std::nullopt,
-          i + 2 < m ? OptionalId<SegmentModel>{Id<SegmentModel>{id + 1}} : std::nullopt,
-          Metadata<ConcreteKey_k, LinearSegment>::get(),
-          QVariant::fromValue(LinearSegmentData{}));
+      QPointF p;
+      if(!read(i, p))
+        continue;
+      if(prev)
+      {
+        const int id = int(segs.size());
+        segs.emplace_back(
+            Id<SegmentModel>{id}, *prev, p,
+            id > 0 ? OptionalId<SegmentModel>{Id<SegmentModel>{id - 1}} : std::nullopt,
+            std::size_t(id) + 2 < m ? OptionalId<SegmentModel>{Id<SegmentModel>{id + 1}}
+                                    : std::nullopt,
+            key, data);
+      }
+      prev = p;
     }
     return segs;
   }
 
-  // Sample i at x = i: already sorted.
-  const QPointF start{pts.front().first / last, pts.front().second};
-  const QPointF end{pts.back().first / last, pts.back().second};
-  const double min_x = pts.front().first, max_x = pts.back().first;
-  auto samples = std::make_shared<PointArraySamples>(
-      boost::container::ordered_unique_range, pts.begin(), pts.end());
+  // In curve coordinates already: the samples map to themselves. Made where
+  // they are kept: the sampled segment adopts them.
+  PointArraySamples::sequence_type samples;
+  samples.reserve(m);
+  for(std::size_t i = 0; i < points.size; i++)
+  {
+    QPointF p;
+    if(!read(i, p))
+      continue;
+    if(!samples.empty() && samples.back().first >= p.x())
+    {
+      if(samples.back().first > p.x())
+        continue;
+      // A vertical jump: the point before it just before it, if it can be.
+      // At the very start there is nothing to jump from: the curve starts
+      // where its points do, with the later value.
+      const double before = std::nextafter(p.x(), -std::numeric_limits<double>::infinity());
+      if(samples.size() == 1
+         || (samples.size() >= 2 && samples[samples.size() - 2].first >= before))
+      {
+        samples.back().second = p.y();
+        continue;
+      }
+      samples.back().first = before;
+    }
+    samples.emplace_back(p.x(), p.y());
+  }
+  const QPointF start{samples.front().first, samples.front().second};
+  const QPointF end{samples.back().first, samples.back().second};
+  const double min_x = samples.front().first, max_x = samples.back().first;
+  auto shared = std::make_shared<PointArraySamples>();
+  shared->adopt_sequence(boost::container::ordered_unique_range, std::move(samples));
 
   segs.emplace_back(
       Id<SegmentModel>{0}, start, end, std::nullopt, std::nullopt,
       Metadata<ConcreteKey_k, PointArraySegment>::get(),
-      QVariant::fromValue(PointArraySegmentData{min_x, max_x, 0., 1., std::move(samples)}));
+      QVariant::fromValue(PointArraySegmentData{min_x, max_x, 0., 1., std::move(shared)}));
   return segs;
+}
+
+std::vector<SegmentData>
+curveFromSamples(std::span<const float> values, std::size_t editable_max)
+{
+  const std::size_t n = values.size();
+  const double last = n > 1 ? double(n - 1) : 1.;
+  return curveFromPoints(
+      PointsRef::of(
+          n, [&](std::size_t i) { return QPointF{double(i) / last, double(values[i])}; }),
+      editable_max, EditableSegments::Linear);
 }
 
 std::vector<SegmentData> editableSegments(
