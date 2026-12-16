@@ -77,6 +77,69 @@ inline ossia::scene_node_ptr graftAt(
   return copy;
 }
 
+//! An id for the copy of a light or a camera under another input: always the
+//! same for the same original and the same input, so that the GPU side keeps
+//! what it has for it from one frame to the next.
+inline uint64_t saltedId(uint64_t id, uint64_t salt) noexcept
+{
+  uint64_t x = id ^ (salt + 0x9e3779b97f4a7c15ULL + (id << 6) + (id >> 2));
+  x ^= x >> 30;
+  x *= 0xbf58476d1ce4e5b9ULL;
+  x ^= x >> 27;
+  x *= 0x94d049bb133111ebULL;
+  x ^= x >> 31;
+  return x ? x : 1;
+}
+
+/**
+ * The nodes of a scene for one more Input node that shows it. The render
+ * graph counts a light or a camera once however many nodes hold it, so the
+ * second input that receives a scene gets lights and cameras of its own: what
+ * leads to one is copied, everything else (the meshes) stays shared.
+ */
+inline ossia::scene_node_ptr ownLightsAndCameras(const ossia::scene_node_ptr& node, uint64_t salt)
+{
+  if(!node || !node->children)
+    return node;
+  std::vector<ossia::scene_payload> children = *node->children;
+  bool changed = false;
+  for(auto& payload : children)
+  {
+    if(auto* sub = ossia::get_if<ossia::scene_node_ptr>(&payload))
+    {
+      auto own = ownLightsAndCameras(*sub, salt);
+      changed = changed || own != *sub;
+      *sub = std::move(own);
+    }
+    else if(auto* light = ossia::get_if<ossia::light_component_ptr>(&payload))
+    {
+      if(!*light)
+        continue;
+      auto own = std::make_shared<ossia::light_component>(**light);
+      own->stable_id = saltedId(
+          (*light)->stable_id ? (*light)->stable_id : uint64_t(uintptr_t(light->get())), salt);
+      *light = std::move(own);
+      changed = true;
+    }
+    else if(auto* camera = ossia::get_if<ossia::camera_component_ptr>(&payload))
+    {
+      if(!*camera)
+        continue;
+      auto own = std::make_shared<ossia::camera_component>(**camera);
+      own->stable_id = saltedId(
+          (*camera)->stable_id ? (*camera)->stable_id : uint64_t(uintptr_t(camera->get())),
+          salt);
+      *camera = std::move(own);
+      changed = true;
+    }
+  }
+  if(!changed)
+    return node;
+  auto res = std::make_shared<ossia::scene_node>(*node);
+  res->children = std::make_shared<std::vector<ossia::scene_payload>>(std::move(children));
+  return res;
+}
+
 //! Never the version of a scene made before: a consumer that compares the
 //! address of a scene and its version must not take a new one for an old one
 //! allocated at the same place.
@@ -105,6 +168,9 @@ graft(const BuiltScene& built, std::span<const InputContent> contents)
   std::shared_ptr<std::vector<ossia::scene_node_ptr>> roots;
   std::vector<ossia::scene_spec> merge;
   merge.emplace_back();
+  // The roots an input already shows: the next input that receives one of
+  // them shows it with lights and cameras of its own.
+  ossia::ptr_set<const ossia::scene_node*> shown;
 
   for(const auto& content : contents)
   {
@@ -125,7 +191,10 @@ graft(const BuiltScene& built, std::span<const InputContent> contents)
       if(s->roots)
         for(const auto& r : *s->roots)
           if(r && seen.insert(r.get()).second)
-            add.push_back(r);
+            add.push_back(
+                shown.insert(r.get()).second
+                    ? r
+                    : detail::ownLightsAndCameras(r, uint64_t(content.node)));
       // The rest of the scene, without its roots: they are under the node.
       auto rest = std::make_shared<ossia::scene_state>(*s);
       rest->roots.reset();
