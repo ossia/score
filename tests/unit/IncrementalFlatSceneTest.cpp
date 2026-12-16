@@ -10,6 +10,10 @@
 //  - a change of cameras, lights with their own slot, transforms or scene-wide
 //    settings leaves the draws alone (Change::Lightweight), unless the camera
 //    moved past blended draws, whose order is part of the draws.
+//  - an input that draws and only moved (the transform a producer wraps its
+//    scene in) keeps its draws and takes new world matrices
+//    (Change::Transforms), unless which entries exist or their order follows
+//    the matrices.
 
 #include <Gfx/Graph/SceneGPUState.hpp>
 
@@ -19,6 +23,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cmath>
 #include <cstring>
 #include <memory>
 #include <span>
@@ -758,4 +763,336 @@ TEST_CASE(
     CHECK(inc.flat().cameras.size() == 2);
     requireSame(inc.flat(), in.reference());
   }
+}
+
+namespace
+{
+ossia::scene_transform
+placed(float x, float y, float z, float scale = 1.f, float turn = 0.f, int slot = -1)
+{
+  auto t = slot >= 0 ? slotted(x, y, z, uint32_t(slot)) : translation(x, y, z);
+  // A turn around Y.
+  t.rotation[1] = std::sin(turn * 0.5f);
+  t.rotation[3] = std::cos(turn * 0.5f);
+  t.scale[0] = t.scale[1] = t.scale[2] = scale;
+  return t;
+}
+
+// What Threedim::wrapSceneWithTransform publishes: a new state whose one root
+// holds the producer's transform, then the roots of the scene it loaded.
+std::shared_ptr<ossia::scene_state>
+wrapped(const ossia::scene_state& raw, ossia::scene_transform t, int64_t version)
+{
+  payloads children{ossia::scene_payload{t}};
+  for(const auto& root : *raw.roots)
+    children.push_back(ossia::scene_payload{root});
+  auto st = std::make_shared<ossia::scene_state>(raw);
+  setRoots(*st, {makeNode(0, std::move(children))});
+  st->version = version;
+  return st;
+}
+}
+
+TEST_CASE(
+    "IncrementalFlatScene: an asset that moves keeps its draws",
+    "[scene][flatten][incremental][transform]")
+{
+  Asset a{1000}, b{2000};
+  // A camera of the file, which follows the asset.
+  auto withCamera = std::make_shared<ossia::scene_state>(*a.st);
+  {
+    auto roots = *a.st->roots;
+    roots.push_back(makeNode(
+        1200, {ossia::scene_payload{translation(0.f, 0.f, 4.f)},
+               ossia::scene_payload{std::make_shared<ossia::camera_component>()}}));
+    setRoots(*withCamera, std::move(roots));
+  }
+  int64_t version = 1;
+  auto camera = cameraState(0.f, 1.f, 5.f);
+  Inputs in{{wrapped(*withCamera, placed(0.f, 0.f, 0.f, 1.f, 0.f, 21), version), camera,
+             b.st, lightState(2.f)}};
+
+  IncrementalFlatScene inc;
+  REQUIRE(in.update(inc) == Change::Full);
+  requireSame(inc.flat(), in.reference());
+  const auto walks = inc.walkCount();
+  const auto draws = drawWrappers(inc.flat());
+  REQUIRE(draws.size() == 6);
+  REQUIRE(inc.flat().instances.size() == 2);
+  REQUIRE(inc.flat().primitive_clouds.size() == 2);
+  REQUIRE(inc.flat().loaderLights.size() == 2);
+
+  const auto move = [&](ossia::scene_transform t) {
+    in.specs[0].state = wrapped(*withCamera, t, ++version);
+  };
+
+  SECTION("translated, turned and scaled")
+  {
+    for(const auto& t :
+        {placed(3.f, -1.f, 2.f, 1.f, 0.f, 21), placed(3.f, -1.f, 2.f, 2.5f, 1.2f, 21),
+         placed(0.f, 0.f, 0.f, 1.f, 0.f, 21)})
+    {
+      move(t);
+      CHECK(in.update(inc) == Change::Transforms);
+      requireSame(inc.flat(), in.reference());
+      CHECK(drawWrappers(inc.flat()) == draws);
+    }
+    CHECK(inc.walkCount() == walks + 3);
+    CHECK(inc.transformWalkCount() == 3);
+  }
+
+  SECTION("scaled to nothing and back")
+  {
+    move(placed(1.f, 2.f, 3.f, 0.f, 0.f, 21));
+    CHECK(in.update(inc) == Change::Transforms);
+    requireSame(inc.flat(), in.reference());
+    move(placed(1.f, 2.f, 3.f, 1.f, 0.f, 21));
+    CHECK(in.update(inc) == Change::Transforms);
+    requireSame(inc.flat(), in.reference());
+    CHECK(drawWrappers(inc.flat()) == draws);
+  }
+
+  SECTION("the same state, changed in place with a new version")
+  {
+    auto st = std::const_pointer_cast<ossia::scene_state>(in.specs[0].state);
+    st->roots = wrapped(*withCamera, placed(-2.f, 0.f, 1.f, 1.f, 0.f, 21), 0)->roots;
+    st->version++;
+    CHECK(in.update(inc) == Change::Transforms);
+    requireSame(inc.flat(), in.reference());
+    CHECK(drawWrappers(inc.flat()) == draws);
+  }
+
+  SECTION("the camera moves in the same update")
+  {
+    move(placed(3.f, 0.f, 0.f, 1.f, 0.f, 21));
+    moveCamera(*camera, 4.f, 4.f, 4.f);
+    CHECK(in.update(inc) == Change::Transforms);
+    CHECK(inc.walkCount() == walks + 2);
+    requireSame(inc.flat(), in.reference());
+    CHECK(drawWrappers(inc.flat()) == draws);
+  }
+
+  SECTION("the asset's own camera is the active one")
+  {
+    in.specs[1].state = environmentState(0.5f);
+    in.update(inc);
+    requireSame(inc.flat(), in.reference());
+    const auto kept = drawWrappers(inc.flat());
+    move(placed(3.f, 1.f, 0.f, 1.f, 0.7f, 21));
+    CHECK(in.update(inc) == Change::Transforms);
+    requireSame(inc.flat(), in.reference());
+    CHECK(drawWrappers(inc.flat()) == kept);
+  }
+
+  SECTION("a transform without a slot")
+  {
+    move(placed(0.f, 0.f, 0.f));
+    // The slot is gone from the published world transforms: not only a move.
+    CHECK(in.update(inc) == Change::Full);
+    requireSame(inc.flat(), in.reference());
+    move(placed(5.f, 0.f, 0.f));
+    CHECK(in.update(inc) == Change::Transforms);
+    requireSame(inc.flat(), in.reference());
+  }
+
+  SECTION("another scene under the same transform is composed again")
+  {
+    Asset c{3000};
+    in.specs[0].state = wrapped(*c.st, placed(3.f, 0.f, 0.f, 1.f, 0.f, 21), ++version);
+    CHECK(in.update(inc) == Change::Full);
+    CHECK(inc.transformWalkCount() == 0);
+    requireSame(inc.flat(), in.reference());
+  }
+
+  SECTION("a payload more under the same transform is composed again")
+  {
+    auto more = std::make_shared<ossia::scene_state>(*withCamera);
+    auto roots = *withCamera->roots;
+    roots.push_back(makeNode(1300, {ossia::scene_payload{mesh(1301)}}));
+    setRoots(*more, std::move(roots));
+    in.specs[0].state = wrapped(*more, placed(3.f, 0.f, 0.f, 1.f, 0.f, 21), ++version);
+    CHECK(in.update(inc) == Change::Full);
+    requireSame(inc.flat(), in.reference());
+    REQUIRE(inc.flat().draws.size() == 7);
+  }
+
+  SECTION("other materials under the same tree are composed again")
+  {
+    auto other = std::make_shared<ossia::scene_state>(*withCamera);
+    other->materials = std::make_shared<const std::vector<ossia::material_component_ptr>>(
+        std::vector<ossia::material_component_ptr>{a.green, a.red});
+    in.specs[0].state = wrapped(*other, placed(3.f, 0.f, 0.f, 1.f, 0.f, 21), ++version);
+    CHECK(in.update(inc) == Change::Full);
+    requireSame(inc.flat(), in.reference());
+  }
+
+  SECTION("a buffer replaced behind the same payloads is composed again")
+  {
+    // What a producer that reallocates does: the mesh and its buffer
+    // resource stay, the resource names other data, a new state says so.
+    const auto& prim = ossia::get<ossia::mesh_component_ptr>(
+                           (*withCamera->roots->front()->children)[1])
+                           ->primitives[0];
+    auto& resource = const_cast<ossia::buffer_resource&>(*prim.vertex_buffers[0]);
+    auto verts = std::make_shared<std::vector<float>>(9, 2.f);
+    ossia::buffer_data bd;
+    bd.data = std::shared_ptr<const void>(verts, verts->data());
+    bd.byte_size = (int64_t)(verts->size() * sizeof(float));
+    resource.resource = bd;
+    move(placed(3.f, 0.f, 0.f, 1.f, 0.f, 21));
+    CHECK(in.update(inc) == Change::Full);
+    CHECK(inc.transformWalkCount() == 0);
+    requireSame(inc.flat(), in.reference());
+    // The draws name the buffer the mesh has now.
+    CHECK(drawWrappers(inc.flat()) != draws);
+  }
+
+  SECTION("the other asset is not walked")
+  {
+    const auto nodes = flattenedSceneNodeCount();
+    move(placed(3.f, 0.f, 0.f, 1.f, 0.f, 21));
+    REQUIRE(in.update(inc) == Change::Transforms);
+    // The wrapper, the asset's root, its child, its hidden node and the
+    // camera's node.
+    CHECK(flattenedSceneNodeCount() == nodes + 5);
+  }
+}
+
+TEST_CASE(
+    "IncrementalFlatScene: a move that changes which entries exist composes "
+    "them again",
+    "[scene][flatten][incremental][transform]")
+{
+  // One prototype node placed twice: two draws, unless the placements come
+  // to the same matrix, as under a scale of zero.
+  auto prototype = makeNode(10, {ossia::scene_payload{mesh(11)}});
+  auto raw = state(
+      {makeNode(
+          1, {ossia::scene_payload{translation(1.f, 0.f, 0.f)},
+              ossia::scene_payload{ossia::scene_node_ptr{prototype}}}),
+       makeNode(
+           2, {ossia::scene_payload{translation(-1.f, 0.f, 0.f)},
+               ossia::scene_payload{ossia::scene_node_ptr{prototype}}})});
+  int64_t version = 1;
+  Inputs in{{wrapped(*raw, placed(0.f, 0.f, 0.f), version), cameraState(0.f, 1.f, 5.f)}};
+
+  IncrementalFlatScene inc;
+  REQUIRE(in.update(inc) == Change::Full);
+  REQUIRE(inc.flat().draws.size() == 2);
+
+  in.specs[0].state = wrapped(*raw, placed(2.f, 0.f, 0.f, 3.f), ++version);
+  CHECK(in.update(inc) == Change::Transforms);
+  requireSame(inc.flat(), in.reference());
+
+  in.specs[0].state = wrapped(*raw, placed(2.f, 0.f, 0.f, 0.f), ++version);
+  CHECK(in.update(inc) == Change::Full);
+  REQUIRE(inc.flat().draws.size() == 1);
+  requireSame(inc.flat(), in.reference());
+
+  in.specs[0].state = wrapped(*raw, placed(2.f, 0.f, 0.f, 1.f), ++version);
+  CHECK(in.update(inc) == Change::Full);
+  REQUIRE(inc.flat().draws.size() == 2);
+  requireSame(inc.flat(), in.reference());
+}
+
+TEST_CASE(
+    "IncrementalFlatScene: blended draws that move keep or change their order",
+    "[scene][flatten][incremental][transform]")
+{
+  const auto glass = material(31, ossia::alpha_mode::blend);
+  const auto pane = [&](uint64_t id, float z) {
+    return makeNode(
+        id, {ossia::scene_payload{translation(0.f, 0.f, z)},
+             ossia::scene_payload{mesh(id, glass)}});
+  };
+  auto panes = state(
+      {pane(1, -1.f), makeNode(5, {ossia::scene_payload{mesh(5)}}), pane(2, 1.f)},
+      {glass});
+  auto fixed = state({pane(3, 0.f), makeNode(6, {ossia::scene_payload{mesh(6)}})}, {glass});
+  int64_t version = 1;
+  Inputs in{{wrapped(*panes, placed(0.f, 0.f, 0.f), version), fixed,
+             cameraState(0.f, 0.f, 10.f)}};
+
+  IncrementalFlatScene inc;
+  REQUIRE(in.update(inc) == Change::Full);
+  const auto order = [&] {
+    std::vector<uint64_t> ids;
+    for(const auto& dc : inc.flat().draws)
+      ids.push_back(dc.stable_id);
+    return ids;
+  };
+  REQUIRE(order() == std::vector<uint64_t>{5, 6, 1, 3, 2});
+  const auto draws = drawWrappers(inc.flat());
+
+  // Sideways: each pane is as far from the camera's plane as it was.
+  in.specs[0].state = wrapped(*panes, placed(0.5f, 0.f, -0.2f), ++version);
+  CHECK(in.update(inc) == Change::Transforms);
+  CHECK(order() == std::vector<uint64_t>{5, 6, 1, 3, 2});
+  CHECK(drawWrappers(inc.flat()) == draws);
+  requireSame(inc.flat(), in.reference());
+
+  // Half a turn: the far pane is now the near one.
+  in.specs[0].state = wrapped(*panes, placed(0.f, 0.f, 0.f, 1.f, 3.14159265f), ++version);
+  CHECK(in.update(inc) == Change::Full);
+  CHECK(order() == std::vector<uint64_t>{5, 6, 2, 3, 1});
+  requireSame(inc.flat(), in.reference());
+
+  // Past the other input's pane.
+  in.specs[0].state = wrapped(*panes, placed(0.f, 0.f, 5.f, 1.f, 3.14159265f), ++version);
+  CHECK(in.update(inc) == Change::Full);
+  CHECK(order() == std::vector<uint64_t>{5, 6, 3, 2, 1});
+  requireSame(inc.flat(), in.reference());
+}
+
+TEST_CASE(
+    "IncrementalFlatScene: a moving asset that shares a payload with another "
+    "input is composed again",
+    "[scene][flatten][incremental][transform]")
+{
+  auto shared = mesh(41);
+  auto raw = state({makeNode(1, {ossia::scene_payload{shared}})});
+  auto other = state(
+      {makeNode(
+          2, {ossia::scene_payload{translation(4.f, 0.f, 0.f)},
+              ossia::scene_payload{shared}})});
+  int64_t version = 1;
+  Inputs in{{wrapped(*raw, placed(0.f, 0.f, 0.f), version), other}};
+
+  IncrementalFlatScene inc;
+  REQUIRE(in.update(inc) == Change::Full);
+  REQUIRE(inc.flat().draws.size() == 2);
+
+  // Onto the other input's placement: the merged walk keeps one of the two.
+  in.specs[0].state = wrapped(*raw, placed(4.f, 0.f, 0.f), ++version);
+  CHECK(in.update(inc) == Change::Full);
+  REQUIRE(inc.flat().draws.size() == 1);
+  requireSame(inc.flat(), in.reference());
+
+  in.specs[0].state = wrapped(*raw, placed(1.f, 0.f, 0.f), ++version);
+  CHECK(in.update(inc) == Change::Full);
+  REQUIRE(inc.flat().draws.size() == 2);
+  requireSame(inc.flat(), in.reference());
+}
+
+TEST_CASE(
+    "IncrementalFlatScene: one input, known as the merge only, that moves",
+    "[scene][flatten][incremental][transform]")
+{
+  Asset a{1000};
+  int64_t version = 1;
+  ossia::scene_spec spec{wrapped(*a.st, placed(0.f, 0.f, 0.f, 1.f, 0.f, 21), version)};
+  const auto reference = [&] {
+    FlatScene fs;
+    flattenScene(withoutHiddenDrawables(spec), fs, 1.f);
+    return fs;
+  };
+
+  IncrementalFlatScene inc;
+  REQUIRE(inc.update({}, spec, nullptr) == Change::Full);
+  const auto draws = drawWrappers(inc.flat());
+
+  spec.state = wrapped(*a.st, placed(2.f, 1.f, 0.f, 0.5f, 0.3f, 21), ++version);
+  CHECK(inc.update({}, spec, nullptr) == Change::Transforms);
+  CHECK(drawWrappers(inc.flat()) == draws);
+  requireSame(inc.flat(), reference());
 }

@@ -2,6 +2,7 @@
 
 #include <Gfx/Graph/GpuResourceRegistry.hpp>
 
+#include <ossia/detail/hash.hpp>
 #include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/ptr_set.hpp>
 
@@ -479,11 +480,140 @@ static InstanceKey makeInstanceKey(const void* p, const QMatrix4x4& m)
   return k;
 }
 
+// Identity-based dedup for shared payload pointers reachable through several
+// tree paths: the visitor's contract is one entry per unique payload object.
+// merge_scenes and SceneGroup already dedup roots, so this only fires on
+// genuinely shared sub-tree references.
+//
+// Nodes, meshes and clouds dedup by (pointer, accumulated world transform) so
+// distinct instances of a shared prototype survive -- see InstanceKey. Lights,
+// cameras, scene_data and instances keep plain pointer dedup: the duplicator
+// path does not multiply them.
+struct FlatSceneFragment::WalkScratch
+{
+  ossia::hash_set<InstanceKey, InstanceKeyHash> nodes;
+  ossia::hash_set<InstanceKey, InstanceKeyHash> clouds;
+  // Secondary dedup key for clouds: the raw_data pointer. FormatOverride clones
+  // the primitive_cloud_component to rewrite format_id but keeps the underlying
+  // raw_data shared, so two components pointing at the same raw_data are one
+  // upload's worth of GPU bytes. Falls back to the component pointer when
+  // raw_data is null, and is still combined with the world transform.
+  ossia::hash_set<InstanceKey, InstanceKeyHash> cloudRawData;
+  ossia::hash_set<InstanceKey, InstanceKeyHash> meshes;
+  ossia::ptr_set<const ossia::light_component*> lights;
+  ossia::ptr_set<const ossia::camera_component*> cameras;
+  ossia::ptr_set<const ossia::scene_data*> sceneData;
+  ossia::ptr_set<const ossia::instance_component*> instances;
+
+  void clear()
+  {
+    nodes.clear();
+    clouds.clear();
+    cloudRawData.clear();
+    meshes.clear();
+    lights.clear();
+    cameras.clear();
+    sceneData.clear();
+    instances.clear();
+  }
+};
+
+static bool sameSlot(const ossia::gpu_slot_ref& a, const ossia::gpu_slot_ref& b) noexcept
+{
+  return a.arena == b.arena && a.offset == b.offset && a.size == b.size
+         && a.internal_index == b.internal_index && a.generation == b.generation;
+}
+
+// What a walk keeps of a payload's content, see FlatSceneFragment::drawStamps.
+static void stamp(uint64_t& h, const ossia::buffer_resource* r) noexcept
+{
+  if(!r)
+  {
+    ossia::hash_combine(h, uint64_t(0));
+    return;
+  }
+  ossia::hash_combine(h, uint64_t(r->dirty_index));
+  ossia::hash_combine(h, r->content_hash);
+  if(auto* gpu = ossia::get_if<ossia::gpu_buffer_handle>(&r->resource))
+  {
+    ossia::hash_combine(h, uint64_t(reinterpret_cast<uintptr_t>(gpu->native_handle)));
+    ossia::hash_combine(h, uint64_t(gpu->byte_offset));
+    ossia::hash_combine(h, uint64_t(gpu->byte_size));
+  }
+  else if(auto* cpu = ossia::get_if<ossia::buffer_data>(&r->resource))
+  {
+    ossia::hash_combine(h, uint64_t(reinterpret_cast<uintptr_t>(cpu->data.get())));
+    ossia::hash_combine(h, uint64_t(cpu->byte_size));
+  }
+}
+
+static uint64_t stampOf(const ossia::mesh_component& mc) noexcept
+{
+  uint64_t h = uint64_t(mc.dirty_index);
+  for(const auto& prim : mc.primitives)
+  {
+    ossia::hash_combine(h, uint64_t(prim.vertex_count));
+    ossia::hash_combine(h, uint64_t(prim.index_count));
+    for(const auto& vb : prim.vertex_buffers)
+      stamp(h, vb.get());
+    stamp(h, prim.index_buffer.get());
+  }
+  if(const auto* meshes = mc.legacy_geometry.meshes.get())
+  {
+    ossia::hash_combine(h, uint64_t(meshes->dirty_index));
+    for(const auto& g : meshes->meshes)
+    {
+      ossia::hash_combine(h, uint64_t(g.vertices));
+      ossia::hash_combine(h, uint64_t(g.indices));
+      for(const auto& b : g.buffers)
+      {
+        if(auto* gpu = ossia::get_if<ossia::geometry::gpu_buffer>(&b.data))
+          ossia::hash_combine(h, uint64_t(reinterpret_cast<uintptr_t>(gpu->handle)));
+        else if(auto* cpu = ossia::get_if<ossia::geometry::cpu_buffer>(&b.data))
+          ossia::hash_combine(
+              h, uint64_t(reinterpret_cast<uintptr_t>(cpu->raw_data.get())));
+      }
+    }
+  }
+  return h;
+}
+
+static uint64_t stampOf(const ossia::instance_component& ic) noexcept
+{
+  uint64_t h = uint64_t(ic.dirty_index);
+  ossia::hash_combine(h, uint64_t(ic.instance_count));
+  ossia::hash_combine(h, uint64_t(ic.transform_type));
+  stamp(h, ic.instance_transforms.get());
+  stamp(h, ic.instance_colors.get());
+  stamp(h, ic.instance_custom.get());
+  ossia::hash_combine(h, uint64_t(reinterpret_cast<uintptr_t>(ic.prototype.get())));
+  if(ic.prototype)
+    ossia::hash_combine(h, stampOf(*ic.prototype));
+  return h;
+}
+
+static uint64_t stampOf(const ossia::primitive_cloud_component& pc) noexcept
+{
+  uint64_t h = uint64_t(pc.dirty_index);
+  ossia::hash_combine(h, uint64_t(pc.primitive_count));
+  ossia::hash_combine(h, uint64_t(pc.row_stride));
+  stamp(h, pc.raw_data.get());
+  return h;
+}
+
+static uint64_t stampOf(const ossia::scene_data& sd) noexcept
+{
+  uint64_t h = uint64_t(sd.dirty_index);
+  stamp(h, sd.data.get());
+  return h;
+}
+
 // Visitor that walks the scene_payload tree and collects draw calls, lights, cameras.
 struct FlattenVisitor
 {
   FlatScene& out;
   QMatrix4x4 parentWorld;
+  FlatSceneFragment::WalkScratch& seen;
   ossia::scene_node_id currentNodeId{};
   // KHR_materials_variants: set from scene_state::active_variant_index
   // at flatten-start. -1 = use each primitive's default material.
@@ -501,7 +631,54 @@ struct FlattenVisitor
   // composing it with the other inputs needs.
   FlatSceneFragment* fragment{};
 
+  // With `fragment`, when it holds the walk of a tree with these payloads at
+  // these places: nothing is added, each entry the walk reaches is checked to
+  // be the one the fragment holds there, and takes its world matrix. The
+  // dedup runs as in any walk, since which entries exist depends on the
+  // matrices. `diverged` at the first entry that is not the one expected.
+  bool retransform{};
+  bool diverged{};
+  struct
+  {
+    std::size_t draws{}, lights{}, loaderLights{}, cameras{}, worldTransforms{},
+        sceneData{}, instances{}, clouds{}, liveSlots{};
+  } at;
+
   uint64_t walkedNodes{};
+
+  bool expectLiveSlot(const ossia::gpu_slot_ref& ref) noexcept
+  {
+    if(!registry)
+      return true;
+    const auto& slots = fragment->liveSlots;
+    return at.liveSlots < slots.size() && sameSlot(slots[at.liveSlots++], ref);
+  }
+
+  bool expectDraw(const ossia::mesh_component& mc, uint64_t stable_id, uint64_t stamp)
+  {
+    if(at.draws >= out.draws.size() || fragment->drawMeshes[at.draws] != &mc
+       || fragment->drawStamps[at.draws] != stamp)
+      return false;
+    auto& dc = out.draws[at.draws];
+    if(dc.stable_id != stable_id || dc.transform_slot != currentTransformSlot)
+      return false;
+    dc.worldTransform = parentWorld;
+    ++at.draws;
+    return true;
+  }
+
+  bool reachedEveryEntry() const noexcept
+  {
+    return !diverged && at.draws == out.draws.size()
+           && at.lights == out.lightArenaSlots.size()
+           && at.loaderLights == out.loaderLights.size()
+           && at.cameras == out.cameras.size()
+           && at.worldTransforms == out.worldTransforms.size()
+           && at.sceneData == out.scene_data.size()
+           && at.instances == out.instances.size()
+           && at.clouds == out.primitive_clouds.size()
+           && (!registry || at.liveSlots == fragment->liveSlots.size());
+  }
 
   bool stamped(
       const ossia::gpu_slot_ref& ref, GpuResourceRegistry::Arena arena) const noexcept
@@ -511,29 +688,6 @@ struct FlattenVisitor
     return !registry || registry->isLiveIn(ref, arena);
   }
 
-  // Identity-based dedup for shared payload pointers reachable through several
-  // tree paths: the visitor's contract is one entry per unique payload object.
-  // merge_scenes and SceneGroup already dedup roots, so this only fires on
-  // genuinely shared sub-tree references.
-  //
-  // Nodes, meshes and clouds dedup by (pointer, accumulated world transform) so
-  // distinct instances of a shared prototype survive -- see InstanceKey. Lights,
-  // cameras, scene_data and instances keep plain pointer dedup: the duplicator
-  // path does not multiply them.
-  ossia::hash_set<InstanceKey, InstanceKeyHash> seenNodes;
-  ossia::hash_set<InstanceKey, InstanceKeyHash> seenClouds;
-  // Secondary dedup key for clouds: the raw_data pointer. FormatOverride clones
-  // the primitive_cloud_component to rewrite format_id but keeps the underlying
-  // raw_data shared, so two components pointing at the same raw_data are one
-  // upload's worth of GPU bytes. Falls back to the component pointer when
-  // raw_data is null, and is still combined with the world transform.
-  ossia::hash_set<InstanceKey, InstanceKeyHash> seenCloudRawData;
-  ossia::hash_set<InstanceKey, InstanceKeyHash> seenMeshes;
-  ossia::ptr_set<const ossia::light_component*> seenLights;
-  ossia::ptr_set<const ossia::camera_component*> seenCameras;
-  ossia::ptr_set<const ossia::scene_data*> seenSceneData;
-  ossia::ptr_set<const ossia::instance_component*> seenInstances;
-
   void visitPayload(const ossia::scene_payload& payload)
   {
     if(auto* subnode = ossia::get_if<ossia::scene_node_ptr>(&payload))
@@ -541,31 +695,59 @@ struct FlattenVisitor
       // Key on (node, parentWorld): the same prototype node reached under a
       // different accumulated transform (duplicator) is a distinct instance.
       if(*subnode
-         && seenNodes.insert(makeInstanceKey(subnode->get(), parentWorld)).second)
+         && seen.nodes.insert(makeInstanceKey(subnode->get(), parentWorld)).second)
         visitNode(**subnode);
     }
     else if(auto* mesh = ossia::get_if<ossia::mesh_component_ptr>(&payload))
     {
       if(*mesh
-         && seenMeshes.insert(makeInstanceKey(mesh->get(), parentWorld)).second)
+         && seen.meshes.insert(makeInstanceKey(mesh->get(), parentWorld)).second)
       {
-        visitMesh(**mesh);
-        if(fragment)
+        const uint64_t content = fragment ? stampOf(**mesh) : 0;
+        visitMesh(**mesh, content);
+        if(fragment && !retransform)
         {
           fragment->drawMeshes.resize(out.draws.size(), mesh->get());
+          fragment->drawStamps.resize(out.draws.size(), content);
           fragment->payloads.insert(mesh->get());
         }
       }
     }
     else if(auto* light = ossia::get_if<ossia::light_component_ptr>(&payload))
     {
-      if(*light && seenLights.insert(light->get()).second)
+      if(*light && seen.lights.insert(light->get()).second)
       {
         // Arena slot index for shader-side arena-direct light reads.
         // Producer-less lights (FBX/glTF-embedded) get the 0xFFFFFFFF
         // sentinel here and are recorded with their world transform, for
         // the preprocessor to give them a slot.
-        if(stamped((*light)->raw_slot, GpuResourceRegistry::Arena::RawLight))
+        const bool own
+            = stamped((*light)->raw_slot, GpuResourceRegistry::Arena::RawLight);
+        if(retransform)
+        {
+          const std::size_t i = at.lights;
+          if(i >= fragment->lights.size() || fragment->lights[i] != light->get())
+          {
+            diverged = true;
+          }
+          else if(own)
+          {
+            diverged = out.lightArenaSlots[i] != (*light)->raw_slot.internal_index
+                       || !expectLiveSlot((*light)->raw_slot);
+          }
+          else if(
+              at.loaderLights < out.loaderLights.size()
+              && out.loaderLights[at.loaderLights].index == i)
+          {
+            out.loaderLights[at.loaderLights++].worldTransform = parentWorld;
+          }
+          else
+          {
+            diverged = true;
+          }
+          ++at.lights;
+        }
+        else if(own)
         {
           out.lightArenaSlots.push_back((*light)->raw_slot.internal_index);
           if(fragment && registry)
@@ -576,13 +758,25 @@ struct FlattenVisitor
           out.loaderLights.push_back({*light, parentWorld, out.lightArenaSlots.size()});
           out.lightArenaSlots.push_back(0xFFFFFFFFu);
         }
-        if(fragment)
+        if(fragment && !retransform)
           fragment->lights.push_back(light->get());
       }
     }
     else if(auto* camera = ossia::get_if<ossia::camera_component_ptr>(&payload))
     {
-      if(*camera && seenCameras.insert(camera->get()).second)
+      if(!*camera || !seen.cameras.insert(camera->get()).second)
+      {
+      }
+      else if(retransform)
+      {
+        if(at.cameras < out.cameras.size()
+           && out.cameras[at.cameras].component == *camera
+           && out.cameras[at.cameras].node_id == currentNodeId)
+          out.cameras[at.cameras++].worldTransform = parentWorld;
+        else
+          diverged = true;
+      }
+      else
       {
         FlatScene::CameraEntry e;
         e.component = *camera;
@@ -602,36 +796,78 @@ struct FlattenVisitor
       // but aren't individually addressable on GPU.
       if(stamped(xform->raw_slot, GpuResourceRegistry::Arena::RawTransform))
       {
-        out.worldTransforms.push_back(
-            WorldTransformEmit{parentWorld, xform->raw_slot.internal_index});
+        if(retransform)
+        {
+          if(at.worldTransforms < out.worldTransforms.size()
+             && out.worldTransforms[at.worldTransforms].transform_slot
+                    == xform->raw_slot.internal_index
+             && expectLiveSlot(xform->raw_slot))
+            out.worldTransforms[at.worldTransforms++].world = parentWorld;
+          else
+            diverged = true;
+        }
+        else
+        {
+          out.worldTransforms.push_back(
+              WorldTransformEmit{parentWorld, xform->raw_slot.internal_index});
+          if(fragment && registry)
+            fragment->liveSlots.push_back(xform->raw_slot);
+        }
         // Remember this slot as the "nearest producer transform" so
         // subsequent sibling / child draws can reference it for
         // motion-vector / TAA lookups via world_transforms_prev[slot].
         currentTransformSlot = xform->raw_slot.internal_index;
-        if(fragment && registry)
-          fragment->liveSlots.push_back(xform->raw_slot);
       }
     }
     else if(auto* sd = ossia::get_if<ossia::scene_data_ptr>(&payload))
     {
       // Generic escape hatch: stash it; the ScenePreprocessor forwards every entry
       // as an auxiliary_buffer on the output geometry.
-      if(*sd && seenSceneData.insert(sd->get()).second)
+      if(!*sd || !seen.sceneData.insert(sd->get()).second)
+      {
+      }
+      else if(retransform)
+      {
+        if(at.sceneData < out.scene_data.size() && out.scene_data[at.sceneData] == *sd
+           && fragment->dataStamps[at.sceneData] == stampOf(**sd))
+          ++at.sceneData;
+        else
+          diverged = true;
+      }
+      else
       {
         out.scene_data.push_back(*sd);
         if(fragment)
+        {
           fragment->payloads.insert(sd->get());
+          fragment->dataStamps.push_back(stampOf(**sd));
+        }
       }
     }
     else if(auto* inst = ossia::get_if<ossia::instance_component_ptr>(&payload))
     {
       // GPU-instanced mesh: collect — the ScenePreprocessor emits one DrawCall with
       // instances=instance_count and forwards the instance SSBOs.
-      if(*inst && seenInstances.insert(inst->get()).second)
+      if(!*inst || !seen.instances.insert(inst->get()).second)
+      {
+      }
+      else if(retransform)
+      {
+        if(at.instances < out.instances.size()
+           && out.instances[at.instances].instance == *inst
+           && fragment->instanceStamps[at.instances] == stampOf(**inst))
+          out.instances[at.instances++].worldTransform = parentWorld;
+        else
+          diverged = true;
+      }
+      else
       {
         out.instances.push_back({*inst, parentWorld});
         if(fragment)
+        {
           fragment->payloads.insert(inst->get());
+          fragment->instanceStamps.push_back(stampOf(**inst));
+        }
       }
     }
     else if(auto* pc
@@ -650,11 +886,22 @@ struct FlattenVisitor
       {
         const ossia::buffer_resource* raw = (*pc)->raw_data.get();
         const bool unique
-            = raw ? seenCloudRawData.insert(makeInstanceKey(raw, parentWorld))
+            = raw ? seen.cloudRawData.insert(makeInstanceKey(raw, parentWorld))
                         .second
-                  : seenClouds.insert(makeInstanceKey(pc->get(), parentWorld))
+                  : seen.clouds.insert(makeInstanceKey(pc->get(), parentWorld))
                         .second;
-        if(unique)
+        if(unique && retransform)
+        {
+          if(at.clouds < out.primitive_clouds.size()
+             && out.primitive_clouds[at.clouds].cloud == *pc
+             && out.primitive_clouds[at.clouds].transform_slot
+                    == currentTransformSlot
+             && fragment->cloudStamps[at.clouds] == stampOf(**pc))
+            out.primitive_clouds[at.clouds++].worldTransform = parentWorld;
+          else
+            diverged = true;
+        }
+        else if(unique)
         {
           FlatScene::PrimitiveCloudDraw d;
           d.cloud = *pc;
@@ -662,9 +909,12 @@ struct FlattenVisitor
           d.transform_slot = currentTransformSlot;
           out.primitive_clouds.push_back(std::move(d));
           if(fragment)
+          {
             fragment->payloads.insert(
                 raw ? static_cast<const void*>(raw)
                     : static_cast<const void*>(pc->get()));
+            fragment->cloudStamps.push_back(stampOf(**pc));
+          }
         }
       }
     }
@@ -701,6 +951,8 @@ struct FlattenVisitor
     for(auto& child : *node.children)
     {
       visitPayload(child);
+      if(diverged)
+        return;
     }
 
     parentWorld = savedWorld;
@@ -708,7 +960,7 @@ struct FlattenVisitor
     currentTransformSlot = savedTransformSlot;
   }
 
-  void visitMesh(const ossia::mesh_component& mc)
+  void visitMesh(const ossia::mesh_component& mc, uint64_t content)
   {
     for(const auto& prim : mc.primitives)
     {
@@ -716,17 +968,23 @@ struct FlattenVisitor
       {
         continue;
       }
-      DrawCall dc;
-      dc.owned_mesh = primitiveToGeometry(prim);
-      dc.mesh = dc.owned_mesh.get();
       // Prefer the producer-stamped stable_id (identity survives merge
       // reshuffles AND source-primitive pointer churn on rebuilds).
       // Fall back to the pointer bits when the producer hasn't stamped
       // one yet — legacy behaviour.
-      dc.stable_id
-          = prim.stable_id != 0
-                ? prim.stable_id
-                : reinterpret_cast<uint64_t>(&prim);
+      const uint64_t stable_id
+          = prim.stable_id != 0 ? prim.stable_id : reinterpret_cast<uint64_t>(&prim);
+      if(retransform)
+      {
+        if(expectDraw(mc, stable_id, content))
+          continue;
+        diverged = true;
+        return;
+      }
+      DrawCall dc;
+      dc.owned_mesh = primitiveToGeometry(prim);
+      dc.mesh = dc.owned_mesh.get();
+      dc.stable_id = stable_id;
       dc.worldTransform = parentWorld;
       // Direct pointers — identity survives merge_scenes without a bias
       // table. flattenScene dedups these into FlatScene::materials /
@@ -754,6 +1012,13 @@ struct FlattenVisitor
     {
       for(auto& geom : geom_spec.meshes->meshes)
       {
+        if(retransform)
+        {
+          if(expectDraw(mc, reinterpret_cast<uint64_t>(&geom), content))
+            continue;
+          diverged = true;
+          return;
+        }
         DrawCall dc;
         dc.mesh = &geom;
         // Legacy geometry has no producer-stamped stable_id field;
@@ -860,6 +1125,11 @@ static SkeletonGPU packSkeleton(const ossia::skeleton_component& sk)
 // of the draw's world-space bounds (its origin when it has none): intersecting
 // or nested blended surfaces, or the faces of one blended mesh, can still come
 // out in the wrong order.
+static bool isBlended(const DrawCall& dc) noexcept
+{
+  return dc.material && dc.material->alpha == ossia::alpha_mode::blend;
+}
+
 static float blendedDistance(const DrawCall& dc, QVector3D eye)
 {
   const auto& b = dc.local_bounds;
@@ -880,11 +1150,8 @@ static void sortBlendedDraws(
 {
   if(ranks)
     ranks->clear();
-  const auto blended = [](const DrawCall& dc) {
-    return dc.material && dc.material->alpha == ossia::alpha_mode::blend;
-  };
   const auto first = std::stable_partition(
-      draws.begin(), draws.end(), [&](const DrawCall& dc) { return !blended(dc); });
+      draws.begin(), draws.end(), [](const DrawCall& dc) { return !isBlended(dc); });
   if(std::distance(first, draws.end()) < 2)
     return;
 
@@ -1085,14 +1352,30 @@ uint64_t flattenedSceneNodeCount() noexcept
 // Walk the node tree. mesh_primitive / mesh_component carry direct shared_ptr
 // references to their material and skin, so no per-root index-bias
 // bookkeeping is required.
-static void walkRoots(
+//
+// With `retransform`, `fragment` holds the walk of a tree and takes the world
+// matrices of this one when its payloads are those, at the same places. False
+// when they are not: the fragment is then to be walked afresh.
+static bool walkRoots(
     const ossia::scene_state& st, int32_t activeVariant, FlatScene& out,
-    const GpuResourceRegistry* registry, FlatSceneFragment* fragment)
+    const GpuResourceRegistry* registry, FlatSceneFragment* fragment,
+    bool retransform = false)
 {
+  // An input that moves is walked again and again: its sets are kept.
+  FlatSceneFragment::WalkScratch local;
+  FlatSceneFragment::WalkScratch* seen = &local;
+  if(retransform)
+  {
+    if(!fragment->scratch)
+      fragment->scratch = std::make_shared<FlatSceneFragment::WalkScratch>();
+    seen = fragment->scratch.get();
+    seen->clear();
+  }
   QMatrix4x4 identity;
-  FlattenVisitor vis{out, identity};
+  FlattenVisitor vis{out, identity, *seen};
   vis.registry = registry;
   vis.fragment = fragment;
+  vis.retransform = retransform;
   // KHR_materials_variants: seed the visitor from scene_state. When
   // no variants are declared (typical) this stays at -1 and the
   // per-draw override branch compiles to a cheap null-check.
@@ -1110,12 +1393,17 @@ static void walkRoots(
     // in `roots[]` more than once. Roots are walked at the visitor's
     // current world (identity here), matching the key visitPayload uses.
     if(!roots[ri]
-       || !vis.seenNodes.insert(makeInstanceKey(roots[ri].get(), vis.parentWorld))
+       || !seen->nodes.insert(makeInstanceKey(roots[ri].get(), vis.parentWorld))
                .second)
       continue;
     vis.visitNode(*roots[ri]);
+    if(vis.diverged)
+      return false;
   }
+  if(retransform && !vis.reachedEveryEntry())
+    return false;
   g_walkedNodes.fetch_add(vis.walkedNodes, std::memory_order_relaxed);
+  return true;
 }
 
 // Resolve DrawCall::materialIndex / ::skinIndex from the direct
@@ -1360,7 +1648,9 @@ static bool sharePayloads(std::span<const FlatSceneFragment* const> fragments) n
 // The walk of the merged scene keeps one entry per payload reached under one
 // world transform (meshes, clouds) or at all (instances, scene_data), also
 // when two inputs reach it. An input's own walk has done so within the input.
-static void appendDrawables(
+// True when no payload is reached by two inputs: `out` then holds every entry
+// of every fragment.
+static bool appendDrawables(
     std::span<const FlatSceneFragment* const> fragments, FlatScene& out)
 {
   std::size_t draws = 0, instances = 0, clouds = 0, data = 0;
@@ -1389,7 +1679,7 @@ static void appendDrawables(
       out.scene_data.insert(
           out.scene_data.end(), f.scene_data.begin(), f.scene_data.end());
     }
-    return;
+    return true;
   }
 
   const auto cloudKey = [](const FlatScene::PrimitiveCloudDraw& d) {
@@ -1423,6 +1713,7 @@ static void appendDrawables(
     for(const auto& d : f.primitive_clouds)
       placed.insert(cloudKey(d));
   }
+  return false;
 }
 
 // Lights and cameras are one entry per component across the whole scene.
@@ -1492,10 +1783,29 @@ void IncrementalFlatScene::composeFull(const ossia::scene_state& merged)
 {
   m_composed = true;
   m_blendedRanks.clear();
+  m_concatenated = false;
   if(!beginFlatten(merged, m_flat))
     return;
 
-  appendDrawables(m_fragments, m_flat);
+  m_concatenated = appendDrawables(m_fragments, m_flat);
+  if(m_concatenated)
+  {
+    std::size_t draws = 0, blended = 0, instances = 0, clouds = 0;
+    for(auto& in : m_inputs)
+    {
+      const auto& f = in.fragment.flat;
+      const auto b = std::size_t(std::ranges::count_if(f.draws, isBlended));
+      in.firstDraw = draws;
+      in.firstBlended = blended;
+      in.firstInstance = instances;
+      in.firstCloud = clouds;
+      draws += f.draws.size() - b;
+      blended += b;
+      instances += f.instances.size();
+      clouds += f.primitive_clouds.size();
+    }
+    m_firstBlended = draws;
+  }
   appendLightweight(m_fragments, m_flat, m_seenLights, m_seenCameras);
   resolveIndices(merged, m_flat);
   // The Scene Preprocessor's cameras are packed against the render size
@@ -1511,6 +1821,62 @@ bool IncrementalFlatScene::composeLightweight(const ossia::scene_state& merged)
   // The camera the blended draws are sorted from moved: their order is part
   // of the draws.
   return blendedOrderHolds(m_flat.draws, m_blendedRanks, sortEye);
+}
+
+// The world matrices of the inputs that moved, written over those m_flat
+// holds: sortBlendedDraws left the draws that are not blended in fragment
+// order, and m_blendedRanks tells where each blended one went.
+bool IncrementalFlatScene::composeTransforms(const ossia::scene_state& merged)
+{
+  if(!m_concatenated)
+    return false;
+  auto& draws = m_flat.draws;
+  const std::size_t blendedCount = draws.size() - m_firstBlended;
+  if(!m_blendedRanks.empty() && m_blendedRanks.size() != blendedCount)
+    return false;
+  m_blendedPlaces.resize(m_blendedRanks.size());
+  for(std::size_t i = 0; i < m_blendedRanks.size(); ++i)
+  {
+    if(m_blendedRanks[i] >= blendedCount)
+      return false;
+    m_blendedPlaces[m_blendedRanks[i]] = uint32_t(i);
+  }
+  const auto blendedPlace = [&](std::size_t rank) {
+    return m_firstBlended
+           + (rank < m_blendedPlaces.size() ? m_blendedPlaces[rank] : rank);
+  };
+
+  for(const auto& in : m_inputs)
+  {
+    if(!in.moved)
+      continue;
+    const auto& f = in.fragment.flat;
+    std::size_t opaque = in.firstDraw, blended = in.firstBlended;
+    for(const auto& dc : f.draws)
+    {
+      const std::size_t i = isBlended(dc) ? blendedPlace(blended++) : opaque++;
+      if(i >= draws.size())
+        return false;
+      draws[i].worldTransform = dc.worldTransform;
+    }
+    if(in.firstInstance + f.instances.size() > m_flat.instances.size()
+       || in.firstCloud + f.primitive_clouds.size() > m_flat.primitive_clouds.size())
+      return false;
+    for(std::size_t k = 0; k < f.instances.size(); ++k)
+      m_flat.instances[in.firstInstance + k].worldTransform
+          = f.instances[k].worldTransform;
+    for(std::size_t k = 0; k < f.primitive_clouds.size(); ++k)
+      m_flat.primitive_clouds[in.firstCloud + k].worldTransform
+          = f.primitive_clouds[k].worldTransform;
+  }
+  return composeLightweight(merged);
+}
+
+bool IncrementalFlatScene::sameSources(
+    const Input& in, const ossia::scene_state& st) const noexcept
+{
+  return in.materials == st.materials && in.skeletons == st.skeletons && !in.injects
+         && st.inject_buffers.empty() && st.inject_textures.empty();
 }
 
 auto IncrementalFlatScene::update(
@@ -1550,6 +1916,7 @@ auto IncrementalFlatScene::update(
 
   bool heavy = false;
   bool light = false;
+  bool moved = false;
   for(std::size_t i = 0; i < inputs.size(); ++i)
   {
     const auto& state = inputs[i]->state;
@@ -1582,17 +1949,36 @@ auto IncrementalFlatScene::update(
 
     auto& in = m_inputs.back();
     in.state = state;
+    in.moved = false;
     if(upToDate(in, variant, registry))
       continue;
     const bool wasLightweight = known && in.fragment.lightweight;
-    flattenFragment(
-        withoutHiddenDrawables(*inputs[i]), variant, in.fragment, registry);
+    const auto visible = withoutHiddenDrawables(*inputs[i]);
+    // A lightweight input is as cheap to walk afresh.
+    in.moved = in.holdsWalk && !in.fragment.lightweight && in.variant == variant
+               && in.registry == registry && sameSources(in, *state)
+               && walkRoots(
+                   *visible.state, variant, in.fragment.flat, registry,
+                   &in.fragment, true);
+    if(in.moved)
+    {
+      moved = true;
+      ++m_transformWalks;
+    }
+    else
+    {
+      flattenFragment(visible, variant, in.fragment, registry);
+      (wasLightweight && in.fragment.lightweight ? light : heavy) = true;
+    }
     in.version = state->version;
     in.variant = variant;
     in.registry = registry;
     in.walked = true;
+    in.holdsWalk = true;
+    in.materials = state->materials;
+    in.skeletons = state->skeletons;
+    in.injects = !state->inject_buffers.empty() || !state->inject_textures.empty();
     ++m_walks;
-    (wasLightweight && in.fragment.lightweight ? light : heavy) = true;
   }
   m_previous.clear();
 
@@ -1603,12 +1989,17 @@ auto IncrementalFlatScene::update(
 
   if(!structural && !heavy)
   {
-    if(!light)
+    if(!light && !moved)
       return Change::None;
     // A scene with nothing to flatten is left cleared, default camera
     // included: composeFull does that.
-    if(hasContent(st) && composeLightweight(st))
-      return Change::Lightweight;
+    if(hasContent(st))
+    {
+      if(moved && composeTransforms(st))
+        return Change::Transforms;
+      if(!moved && composeLightweight(st))
+        return Change::Lightweight;
+    }
   }
   composeFull(st);
   return Change::Full;
@@ -1621,6 +2012,8 @@ void IncrementalFlatScene::clear()
   m_fragments.clear();
   m_flat.clear();
   m_blendedRanks.clear();
+  m_firstBlended = 0;
+  m_concatenated = false;
   m_composed = false;
 }
 

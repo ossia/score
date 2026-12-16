@@ -34,12 +34,16 @@
 #include <chrono>
 #include <cstring>
 #include <limits>
+#include <numeric>
 
 namespace score::gfx
 {
 
 namespace
 {
+std::atomic<uint64_t> g_mdiRebuilds{0};
+std::atomic<uint64_t> g_transformUpdates{0};
+std::atomic<uint64_t> g_vertexBytesRead{0};
 
 // std430 layout matching the `per_draws` AUXILIARY block in the preset
 // rasterizer shaders. tag_hash is rapidhash(material.tag) truncated to 32 bits.
@@ -55,6 +59,19 @@ struct PerDrawGPU
   uint32_t skeleton_offset{0xFFFFFFFFu};
 };
 static_assert(sizeof(PerDrawGPU) == 144, "PerDrawGPU layout must match shader");
+
+// The matrices of a draw placed at `world`. The last column of `normal` is
+// left as it is: an instance group's cmd keeps flags there.
+inline void packDrawMatrices(PerDrawGPU& pd, const QMatrix4x4& world) noexcept
+{
+  const float flags[3]{pd.normal[12], pd.normal[13], pd.normal[14]};
+  writeMat4(pd.model, world);
+  QMatrix4x4 nm = world.inverted().transposed();
+  nm.setColumn(3, QVector4D(0, 0, 0, 1));
+  nm.setRow(3, QVector4D(0, 0, 0, 1));
+  writeMat4(pd.normal, nm);
+  std::copy_n(flags, 3, pd.normal + 12);
+}
 
 // Local-space AABB per draw, emitted as the `per_draw_bounds` SSBO alongside
 // `per_draws` and indexed the same way. A mesh without bounds gets an infinite
@@ -518,6 +535,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     uint32_t totalVertices{};
     uint32_t totalIndices{};
     uint32_t drawCount{};
+    // How many of them are instance groups: the last ones.
+    uint32_t instanceCmdCount{};
     // The alpha-blended draws' cmds in indirect_draw_cmds.
     uint32_t blendCmdFirst{};
     uint32_t blendCmdCount{};
@@ -887,7 +906,15 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // republish them, which only rebuildMDI does.
   std::size_t m_publishedCameraCount{};
   std::vector<MaterialExtensionsGPU> m_cachedMaterialExt;
+  // Mirror of the whole per_draws SSBO: the draws' cmds, then those of the
+  // instance groups.
   std::vector<PerDrawGPU> m_cachedPerDraws;
+  // The cmd the last rebuild gave each of FlatScene::draws and ::instances,
+  // kCmdSkipped for those it did not emit: where updateTransforms() writes
+  // the matrices of a draw that moved.
+  static constexpr uint32_t kCmdSkipped = 0xFFFFFFFFu;
+  std::vector<uint32_t> m_drawCmds;
+  std::vector<uint32_t> m_instanceCmds;
   // Mirror of the per_draw_bounds SSBO for diff-upload on the fast-path
   // (transforms/materials change but topology doesn't → tiny range
   // upload instead of full rewrite). Grow-only; same indexing as
@@ -1165,6 +1192,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     m_cachedMaterialExt.clear();
     m_cachedPerDraws.clear();
     m_cachedPerDrawBounds.clear();
+    m_drawCmds.clear();
+    m_instanceCmds.clear();
     m_cachedShadowCascades = {};
     m_shadowCascadesSeeded = false;
     m_cachedSceneCounts = {~0u, ~0u, ~0u, 0u};
@@ -1400,13 +1429,28 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     }
   }
 
-  // Read a single vertex attribute's full range from a CPU-backed source
-  // geometry into a freshly-allocated contiguous byte buffer. Returns empty
-  // if the source uses a GPU handle, is missing, or has an unsupported
-  // format. `BytesPerVertex` is the consumer's expected element size.
-  template <int BytesPerVertex>
-  static std::vector<std::byte> extractCpuAttribute(
-      const ossia::geometry& g, ossia::attribute_semantic sem)
+  // Where a vertex attribute of a CPU-backed source geometry is. `base` is
+  // null if the source uses a GPU handle, is missing, or starts past the end
+  // of its buffer.
+  struct CpuAttrView
+  {
+    const std::byte* base{};
+    // Of `base` in the buffer, and the buffer's size (0 when it states none).
+    int64_t offset{};
+    int64_t bytes{};
+    // Of its binding; negative without one: the elements are then tight.
+    int stride{-1};
+    // Byte size of one element in the source format, 0 when unknown.
+    int elem{};
+
+    explicit operator bool() const noexcept { return base; }
+    int strideFor(int bytesPerVertex) const noexcept
+    {
+      return stride >= 0 ? stride : bytesPerVertex;
+    }
+  };
+  static CpuAttrView
+  cpuAttribute(const ossia::geometry& g, ossia::attribute_semantic sem) noexcept
   {
     const auto* a = g.find(sem);
     if(!a)
@@ -1421,18 +1465,6 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     if(!cpu || !cpu->raw_data)
       return {};
 
-    const int stride = (a->binding < (int)g.bindings.size())
-        ? (int)g.bindings[a->binding].byte_stride
-        : BytesPerVertex;
-
-    // Copy at most the source element's byte size into the destination
-    // element (the rest stays zero-filled). An attribute whose source
-    // format is narrower than BytesPerVertex (e.g. unorm-byte4 color, 4 B,
-    // consumed as float4, 16 B) must not pull 12 stray bytes per vertex.
-    const int srcElem = geomAttrFormatByteSize(a->format);
-    const int copyPerVertex
-        = (srcElem > 0) ? std::min(BytesPerVertex, srcElem) : BytesPerVertex;
-
     // Bound every read against the source buffer's actual byte_size:
     // an inconsistent producer (short buffer, wrong vertex_count) must not
     // over-read off the end of the heap allocation.
@@ -1441,25 +1473,89 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     if(baseOff < 0 || (srcBytes > 0 && baseOff >= srcBytes))
       return {};
 
-    std::vector<std::byte> out(std::size_t(g.vertices) * BytesPerVertex);
-    const auto* raw = reinterpret_cast<const std::byte*>(cpu->raw_data.get());
-    const auto* base = raw + baseOff;
+    CpuAttrView v;
+    v.base = reinterpret_cast<const std::byte*>(cpu->raw_data.get()) + baseOff;
+    v.offset = baseOff;
+    v.bytes = srcBytes;
+    if(a->binding < (int)g.bindings.size())
+      v.stride = (int)g.bindings[a->binding].byte_stride;
+    v.elem = geomAttrFormatByteSize(a->format);
+    return v;
+  }
+
+  // How many bytes of each source element go into a `bytesPerVertex` one: an
+  // attribute whose source format is narrower (e.g. unorm-byte4 color, 4 B,
+  // consumed as float4, 16 B) must not pull 12 stray bytes per vertex.
+  static int copiedBytes(const CpuAttrView& v, int bytesPerVertex) noexcept
+  {
+    return v.elem > 0 ? std::min(bytesPerVertex, v.elem) : bytesPerVertex;
+  }
+
+  // Whether the attribute's `vertices` elements are `bytesPerVertex` bytes
+  // each, one after the other and all inside the buffer: they can then be
+  // read where they are.
+  static bool
+  contiguous(const CpuAttrView& v, int bytesPerVertex, int vertices) noexcept
+  {
+    return v.strideFor(bytesPerVertex) == bytesPerVertex
+           && copiedBytes(v, bytesPerVertex) == bytesPerVertex
+           && (v.bytes <= 0
+               || v.offset + (int64_t)vertices * bytesPerVertex <= v.bytes);
+  }
+
+  // Write a vertex attribute's full range into `out` as `g.vertices` elements
+  // of `dstStride` bytes, of which the first `bytesPerVertex` are the
+  // consumer's element; what the source does not provide stays zero.
+  static void packCpuAttribute(
+      const ossia::geometry& g, const CpuAttrView& v, int bytesPerVertex,
+      int dstStride, std::vector<std::byte>& out)
+  {
+    out.assign(std::size_t(g.vertices) * dstStride, std::byte{});
+    const int stride = v.strideFor(bytesPerVertex);
+    const int copyPerVertex = copiedBytes(v, bytesPerVertex);
+    g_vertexBytesRead.fetch_add(
+        uint64_t(g.vertices) * copyPerVertex, std::memory_order_relaxed);
+    if(g.vertices <= 0)
+      return;
+
+    auto* dst = out.data();
+    const int64_t last = v.offset + (int64_t)(g.vertices - 1) * stride;
+    if(v.bytes <= 0 || last + copyPerVertex <= v.bytes)
+    {
+      if(stride == dstStride && copyPerVertex == dstStride)
+      {
+        std::memcpy(dst, v.base, out.size());
+        return;
+      }
+      for(int i = 0; i < g.vertices; ++i)
+        std::memcpy(
+            dst + std::size_t(i) * dstStride, v.base + (int64_t)i * stride,
+            copyPerVertex);
+      return;
+    }
     for(int i = 0; i < g.vertices; ++i)
     {
-      const int64_t off = baseOff + (int64_t)i * stride;
       // Clamp this element's copy so it never reads past byte_size.
-      int n = copyPerVertex;
-      if(srcBytes > 0)
-      {
-        const int64_t avail = srcBytes - off;
-        if(avail <= 0)
-          break; // remaining vertices stay zero-filled
-        if(avail < n)
-          n = (int)avail;
-      }
-      std::memcpy(out.data() + std::size_t(i) * BytesPerVertex,
-                  base + (int64_t)i * stride, n);
+      const int64_t avail = v.bytes - (v.offset + (int64_t)i * stride);
+      if(avail <= 0)
+        break; // remaining vertices stay zero-filled
+      std::memcpy(
+          dst + std::size_t(i) * dstStride, v.base + (int64_t)i * stride,
+          std::min<int64_t>(copyPerVertex, avail));
     }
+  }
+
+  // Read a single vertex attribute's full range from a CPU-backed source
+  // geometry into a freshly-allocated contiguous byte buffer. Returns empty
+  // if the source uses a GPU handle, is missing, or has an unsupported
+  // format. `BytesPerVertex` is the consumer's expected element size.
+  template <int BytesPerVertex>
+  static std::vector<std::byte> extractCpuAttribute(
+      const ossia::geometry& g, ossia::attribute_semantic sem)
+  {
+    std::vector<std::byte> out;
+    if(const auto v = cpuAttribute(g, sem))
+      packCpuAttribute(g, v, BytesPerVertex, BytesPerVertex, out);
     return out;
   }
 
@@ -1559,24 +1655,35 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     return v;
   }
 
-  static std::vector<uint32_t> extractCpuIndices(const ossia::geometry& g)
+  // The CPU-resident index buffer of `g`, null when its indices are in a GPU
+  // buffer, missing, or start past the end of their buffer.
+  static const ossia::geometry::cpu_buffer* cpuIndices(const ossia::geometry& g) noexcept
   {
-    if(g.index.buffer < 0 || g.index.buffer >= (int)g.buffers.size())
-      return {};
+    if(g.indices <= 0 || g.index.buffer < 0
+       || g.index.buffer >= (int)g.buffers.size())
+      return nullptr;
     const auto& b = g.buffers[g.index.buffer];
     const auto* cpu = ossia::get_if<ossia::geometry::cpu_buffer>(&b.data);
     if(!cpu || !cpu->raw_data)
-      return {};
+      return nullptr;
+    const int64_t baseOff = (int64_t)g.index.byte_offset;
+    if(baseOff < 0 || (cpu->byte_size > 0 && baseOff >= cpu->byte_size))
+      return nullptr;
+    return cpu;
+  }
 
+  // The indices of `g` as uint32, `cpu` being its cpuIndices().
+  static void packCpuIndices(
+      const ossia::geometry& g, const ossia::geometry::cpu_buffer& cpu,
+      std::vector<uint32_t>& out)
+  {
     // Bound the index read against the source byte_size: a
     // short / inconsistent index buffer must not over-read the heap. Clamp
     // the readable index count to what fits past byte_offset.
     const int idxBytes
         = (g.index.format == decltype(g.index)::uint16) ? 2 : 4;
     const int64_t baseOff = (int64_t)g.index.byte_offset;
-    const int64_t srcBytes = cpu->byte_size;
-    if(baseOff < 0 || (srcBytes > 0 && baseOff >= srcBytes))
-      return {};
+    const int64_t srcBytes = cpu.byte_size;
     int readable = g.indices;
     if(srcBytes > 0)
     {
@@ -1585,8 +1692,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         readable = (int)std::max<int64_t>(avail, 0);
     }
 
-    std::vector<uint32_t> out(g.indices); // tail (if clamped) stays 0
-    const auto* base = reinterpret_cast<const std::byte*>(cpu->raw_data.get())
+    out.assign(std::size_t(g.indices), 0u); // tail (if clamped) stays 0
+    g_vertexBytesRead.fetch_add(
+        uint64_t(readable) * idxBytes, std::memory_order_relaxed);
+    const auto* base = reinterpret_cast<const std::byte*>(cpu.raw_data.get())
                        + baseOff;
     if(g.index.format == decltype(g.index)::uint16)
     {
@@ -1598,10 +1707,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     {
       std::memcpy(out.data(), base, std::size_t(readable) * 4);
     }
-    return out;
   }
 
-  // GPU-backed counterpart of extractCpuIndices: the index buffer, the byte
+  // GPU-backed counterpart of cpuIndices: the index buffer, the byte
   // offset of the first index and the index size (2 or 4) as the stride. Empty
   // when the indices are CPU-resident or missing, or would read past the
   // buffer. The arena holds uint32 indices, so uint16 ones are widened, by
@@ -1657,17 +1765,14 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // resident.
   static bool meshEmitsDraw(const ossia::geometry& mesh, GpuIndexRules indexRules)
   {
-    const bool hasCpuPos
-        = !extractCpuAttribute<12>(mesh, ossia::attribute_semantic::position)
-               .empty();
-    if(!hasCpuPos)
+    if(!cpuAttribute(mesh, ossia::attribute_semantic::position))
     {
       const auto gpu_pos
           = extractGpuAttribute(mesh, ossia::attribute_semantic::position);
       if(!gpu_pos.buf)
         return false; // no positions → emitDraw skips
     }
-    if(mesh.indices > 0 && extractCpuIndices(mesh).empty()
+    if(mesh.indices > 0 && !cpuIndices(mesh)
        && !extractGpuIndices(mesh, indexRules).buf)
       return false; // no usable indices → emitDraw skips
     return true;
@@ -2429,6 +2534,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       RenderList& renderer, QRhiResourceUpdateBatch& res, const FlatScene& fs,
       const std::vector<uint32_t>& materialTagHashes)
   {
+    g_mdiRebuilds.fetch_add(1, std::memory_order_relaxed);
     // Merges the slab uploads below; they reach `res` when this returns.
     GpuResourceRegistry::MeshUploadBatch meshUploads{m_registry};
 
@@ -2540,6 +2646,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // (1,0,0,1) tangents. Grow-only; never shrinks. Avoids re-allocating
     // for each per-draw upload.
     std::vector<std::byte> scratch;
+    std::vector<uint32_t> indexScratch;
 
     uint32_t totalVertices = 0;
     uint32_t totalIndices = 0;
@@ -2581,7 +2688,6 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // per_draw_bounds push, indirect cmd push with firstInstance = slot_cursor,
     // then slot_cursor += instanceCount. Returns the emitted cmd_index, or
     // kCmdSkipped.
-    constexpr uint32_t kCmdSkipped = 0xFFFFFFFFu;
     auto emitDraw = [&](
         const ossia::geometry* mesh, uint64_t stable_id,
         const QMatrix4x4& worldTransform,
@@ -2611,26 +2717,27 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
           stable_id = 1;
       }
 
-      // CPU extraction: the hot path for loaded glTF/FBX scenes.
-      auto pos = extractCpuAttribute<12>(*mesh, ossia::attribute_semantic::position);
-      auto nrm = extractCpuAttribute<12>(*mesh, ossia::attribute_semantic::normal);
-      auto uv  = extractCpuAttribute<8>(*mesh, ossia::attribute_semantic::texcoord0);
-      auto uv1 = extractCpuAttribute<8>(*mesh, ossia::attribute_semantic::texcoord1);
-      auto col = extractCpuAttribute<16>(*mesh, ossia::attribute_semantic::color0);
-      auto tan = extractCpuAttribute<16>(*mesh, ossia::attribute_semantic::tangent);
+      // CPU sources, the hot path for loaded glTF/FBX scenes: located here,
+      // read only when their slab is uploaded.
+      const auto pos = cpuAttribute(*mesh, ossia::attribute_semantic::position);
+      const auto nrm = cpuAttribute(*mesh, ossia::attribute_semantic::normal);
+      const auto uv = cpuAttribute(*mesh, ossia::attribute_semantic::texcoord0);
+      const auto uv1 = cpuAttribute(*mesh, ossia::attribute_semantic::texcoord1);
+      const auto col = cpuAttribute(*mesh, ossia::attribute_semantic::color0);
+      const auto tan = cpuAttribute(*mesh, ossia::attribute_semantic::tangent);
 
       GpuAttrView gpu_pos, gpu_nrm, gpu_uv, gpu_tan, gpu_col, gpu_uv1;
-      if(pos.empty())
+      if(!pos)
         gpu_pos = extractGpuAttribute(*mesh, ossia::attribute_semantic::position);
-      if(nrm.empty())
+      if(!nrm)
         gpu_nrm = extractGpuAttribute(*mesh, ossia::attribute_semantic::normal);
-      if(uv.empty())
+      if(!uv)
         gpu_uv = extractGpuAttribute(*mesh, ossia::attribute_semantic::texcoord0);
-      if(tan.empty())
+      if(!tan)
         gpu_tan = extractGpuAttribute(*mesh, ossia::attribute_semantic::tangent);
-      if(uv1.empty())
+      if(!uv1)
         gpu_uv1 = extractGpuAttribute(*mesh, ossia::attribute_semantic::texcoord1);
-      if(col.empty())
+      if(!col)
       {
         // Only float colours can be copied as-is into the float4 stream; a
         // float3 one leaves the alpha of the (1,1,1,1) fallback in place.
@@ -2644,17 +2751,16 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         }
       }
 
-      if(pos.empty() && !gpu_pos.buf)
+      if(!pos && !gpu_pos.buf)
       {
         return kCmdSkipped;
       }
 
-      std::vector<uint32_t> idx;
+      const auto* cpu_idx = cpuIndices(*mesh);
       GpuAttrView gpu_idx;
       if(mesh->indices > 0)
       {
-        idx = extractCpuIndices(*mesh);
-        if(idx.empty())
+        if(!cpu_idx)
         {
           const auto indexRules = gpuIndexRules(rhi);
           gpu_idx = extractGpuIndices(*mesh, indexRules);
@@ -2674,15 +2780,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
           }
         }
       }
-      else
-      {
-        idx.resize(mesh->vertices);
-        for(int v = 0; v < mesh->vertices; ++v)
-          idx[v] = (uint32_t)v;
-      }
 
       const uint32_t drawIndexCount
-          = gpu_idx.buf ? (uint32_t)mesh->indices : (uint32_t)idx.size();
+          = mesh->indices > 0 ? (uint32_t)mesh->indices : (uint32_t)mesh->vertices;
       const int vc = mesh->vertices;
 
       auto* slab = m_registry->acquireMeshSlab(
@@ -2696,109 +2796,81 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
 
       if(slab->freshly_allocated)
       {
-        // ── Position ── vec3→vec4 padding when CPU-sourced.
-        const uint32_t posOff
-            = m_registry->meshSlabOffsetBytes(*slab, Stream::Positions);
-        if(!pos.empty())
-        {
-          scratch.assign(std::size_t(vc) * 16, std::byte{});
-          for(int v = 0; v < vc; ++v)
-            std::memcpy(scratch.data() + v * 16, pos.data() + v * 12, 12);
+        // A CPU source laid out as its stream is uploaded from where it is.
+        const auto uploadCpu = [&](Stream stream, const CpuAttrView& src,
+                                   int bytesPerVertex, int stride) {
+          if(stride == bytesPerVertex && contiguous(src, bytesPerVertex, vc))
+          {
+            g_vertexBytesRead.fetch_add(
+                uint64_t(vc) * stride, std::memory_order_relaxed);
+            m_registry->uploadMeshStream(
+                res, *slab, stream, src.base, uint32_t(vc) * uint32_t(stride));
+            return;
+          }
+          packCpuAttribute(*mesh, src, bytesPerVertex, stride, scratch);
           m_registry->uploadMeshStream(
-              res, *slab, Stream::Positions,
-              scratch.data(), (uint32_t)scratch.size());
-        }
+              res, *slab, stream, scratch.data(), (uint32_t)scratch.size());
+        };
+        const auto uploadFill = [&](Stream stream, int stride, const float* value) {
+          scratch.assign(std::size_t(vc) * stride, std::byte{});
+          if(value)
+            for(int v = 0; v < vc; ++v)
+              std::memcpy(scratch.data() + std::size_t(v) * stride, value, stride);
+          m_registry->uploadMeshStream(
+              res, *slab, stream, scratch.data(), (uint32_t)scratch.size());
+        };
+
+        // ── Position ── vec3→vec4 padding when CPU-sourced.
+        if(pos)
+          uploadCpu(Stream::Positions, pos, 12, 16);
         else
-        {
-          queueSlabCopy(MdiAttr::Positions, gpu_pos, 16, vc, posOff);
-        }
+          queueSlabCopy(
+              MdiAttr::Positions, gpu_pos, 16, vc,
+              m_registry->meshSlabOffsetBytes(*slab, Stream::Positions));
 
         // ── Normals ── vec3→vec4 padding; zero fallback when missing.
-        const uint32_t nrmOff
-            = m_registry->meshSlabOffsetBytes(*slab, Stream::Normals);
-        if(!nrm.empty())
-        {
-          scratch.assign(std::size_t(vc) * 16, std::byte{});
-          for(int v = 0; v < vc; ++v)
-            std::memcpy(scratch.data() + v * 16, nrm.data() + v * 12, 12);
-          m_registry->uploadMeshStream(
-              res, *slab, Stream::Normals,
-              scratch.data(), (uint32_t)scratch.size());
-        }
+        if(nrm)
+          uploadCpu(Stream::Normals, nrm, 12, 16);
         else if(gpu_nrm.buf)
-        {
-          queueSlabCopy(MdiAttr::Normals, gpu_nrm, 16, vc, nrmOff);
-        }
+          queueSlabCopy(
+              MdiAttr::Normals, gpu_nrm, 16, vc,
+              m_registry->meshSlabOffsetBytes(*slab, Stream::Normals));
         else
-        {
-          scratch.assign(std::size_t(vc) * 16, std::byte{});
-          m_registry->uploadMeshStream(
-              res, *slab, Stream::Normals,
-              scratch.data(), (uint32_t)scratch.size());
-        }
+          uploadFill(Stream::Normals, 16, nullptr);
 
         // ── Texcoords ── vec2; zero fallback when missing.
-        const uint32_t uvOff
-            = m_registry->meshSlabOffsetBytes(*slab, Stream::Texcoords);
-        if(!uv.empty())
-        {
-          m_registry->uploadMeshStream(
-              res, *slab, Stream::Texcoords,
-              uv.data(), (uint32_t)uv.size());
-        }
+        if(uv)
+          uploadCpu(Stream::Texcoords, uv, 8, 8);
         else if(gpu_uv.buf)
-        {
-          queueSlabCopy(MdiAttr::Texcoords, gpu_uv, 8, vc, uvOff);
-        }
+          queueSlabCopy(
+              MdiAttr::Texcoords, gpu_uv, 8, vc,
+              m_registry->meshSlabOffsetBytes(*slab, Stream::Texcoords));
         else
-        {
-          scratch.assign(std::size_t(vc) * 8, std::byte{});
-          m_registry->uploadMeshStream(
-              res, *slab, Stream::Texcoords,
-              scratch.data(), (uint32_t)scratch.size());
-        }
+          uploadFill(Stream::Texcoords, 8, nullptr);
 
         // ── Tangents ── vec4; (1,0,0,1) fallback.
-        const uint32_t tanOff
-            = m_registry->meshSlabOffsetBytes(*slab, Stream::Tangents);
-        if(!tan.empty())
-        {
-          m_registry->uploadMeshStream(
-              res, *slab, Stream::Tangents,
-              tan.data(), (uint32_t)tan.size());
-        }
+        if(tan)
+          uploadCpu(Stream::Tangents, tan, 16, 16);
         else if(gpu_tan.buf)
-        {
-          queueSlabCopy(MdiAttr::Tangents, gpu_tan, 16, vc, tanOff);
-        }
+          queueSlabCopy(
+              MdiAttr::Tangents, gpu_tan, 16, vc,
+              m_registry->meshSlabOffsetBytes(*slab, Stream::Tangents));
         else
         {
-          scratch.assign(std::size_t(vc) * 16, std::byte{});
-          float fb[4] = {1.f, 0.f, 0.f, 1.f};
-          for(int v = 0; v < vc; ++v)
-            std::memcpy(scratch.data() + v * 16, fb, 16);
-          m_registry->uploadMeshStream(
-              res, *slab, Stream::Tangents,
-              scratch.data(), (uint32_t)scratch.size());
+          const float fb[4] = {1.f, 0.f, 0.f, 1.f};
+          uploadFill(Stream::Tangents, 16, fb);
         }
 
         // ── Colors ── vec4; (1,1,1,1) fallback, which a GPU copy then
         // overwrites.
-        if(!col.empty())
+        if(col)
         {
-          m_registry->uploadMeshStream(
-              res, *slab, Stream::Colors,
-              col.data(), (uint32_t)col.size());
+          uploadCpu(Stream::Colors, col, 16, 16);
         }
         else
         {
-          scratch.assign(std::size_t(vc) * 16, std::byte{});
-          float fb[4] = {1.f, 1.f, 1.f, 1.f};
-          for(int v = 0; v < vc; ++v)
-            std::memcpy(scratch.data() + v * 16, fb, 16);
-          m_registry->uploadMeshStream(
-              res, *slab, Stream::Colors,
-              scratch.data(), (uint32_t)scratch.size());
+          const float fb[4] = {1.f, 1.f, 1.f, 1.f};
+          uploadFill(Stream::Colors, 16, fb);
           if(gpu_col.buf)
             queueSlabCopy(
                 MdiAttr::Colors, gpu_col, 16, vc,
@@ -2806,31 +2878,31 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         }
 
         // ── Texcoords1 ── vec2; zero fallback.
-        const uint32_t uv1Off
-            = m_registry->meshSlabOffsetBytes(*slab, Stream::Texcoords1);
-        if(!uv1.empty())
-        {
-          m_registry->uploadMeshStream(
-              res, *slab, Stream::Texcoords1,
-              uv1.data(), (uint32_t)uv1.size());
-        }
+        if(uv1)
+          uploadCpu(Stream::Texcoords1, uv1, 8, 8);
         else if(gpu_uv1.buf)
-        {
-          queueSlabCopy(MdiAttr::Texcoords1, gpu_uv1, 8, vc, uv1Off);
-        }
+          queueSlabCopy(
+              MdiAttr::Texcoords1, gpu_uv1, 8, vc,
+              m_registry->meshSlabOffsetBytes(*slab, Stream::Texcoords1));
         else
-        {
-          scratch.assign(std::size_t(vc) * 8, std::byte{});
-          m_registry->uploadMeshStream(
-              res, *slab, Stream::Texcoords1,
-              scratch.data(), (uint32_t)scratch.size());
-        }
+          uploadFill(Stream::Texcoords1, 8, nullptr);
 
         // ── Indices ──
-        if(!gpu_idx.buf)
+        if(cpu_idx)
+        {
+          packCpuIndices(*mesh, *cpu_idx, indexScratch);
           m_registry->uploadMeshStream(
-              res, *slab, Stream::Indices,
-              idx.data(), (uint32_t)(idx.size() * 4));
+              res, *slab, Stream::Indices, indexScratch.data(),
+              (uint32_t)(indexScratch.size() * 4));
+        }
+        else if(!gpu_idx.buf)
+        {
+          indexScratch.resize(std::size_t(vc));
+          std::iota(indexScratch.begin(), indexScratch.end(), 0u);
+          m_registry->uploadMeshStream(
+              res, *slab, Stream::Indices, indexScratch.data(),
+              (uint32_t)(indexScratch.size() * 4));
+        }
       }
       else
       {
@@ -2886,11 +2958,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
 
       // Per-draw GPU record.
       PerDrawGPU pd{};
-      writeMat4(pd.model, worldTransform);
-      QMatrix4x4 nm = worldTransform.inverted().transposed();
-      nm.setColumn(3, QVector4D(0, 0, 0, 1));
-      nm.setRow(3, QVector4D(0, 0, 0, 1));
-      writeMat4(pd.normal, nm);
+      packDrawMatrices(pd, worldTransform);
       pd.material_index = arenaSlotForMaterial(materialPtr);
       pd.tag_hash
           = (materialIndex >= 0
@@ -2926,6 +2994,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // their own.
     uint32_t blendCmdFirst = kCmdSkipped;
     uint32_t blendCmdEnd = 0;
+    m_drawCmds.assign(fs.draws.size(), kCmdSkipped);
+    m_instanceCmds.assign(fs.instances.size(), kCmdSkipped);
     for(std::size_t i = 0; i < fs.draws.size(); ++i)
     {
       const auto& dc = fs.draws[i];
@@ -2933,6 +3003,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
           dc.mesh, dc.stable_id, dc.worldTransform, dc.material.get(),
           dc.materialIndex, dc.transform_slot, dc.skinIndex, dc.local_bounds,
           /*instanceCount=*/1u);
+      m_drawCmds[i] = cmd;
       if(cmd != kCmdSkipped && dc.material
          && dc.material->alpha == ossia::alpha_mode::blend)
       {
@@ -3094,6 +3165,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
           inst.instance_count);
       if(cmd_index == kCmdSkipped)
         continue;
+      m_instanceCmds[k] = cmd_index;
       {
         auto& flags = acc.perDraws[cmd_index].normal;
         flags[12] = srcMatrices ? 1.f : 0.f;
@@ -3169,6 +3241,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     m_mdi.totalVertices = totalVertices;
     m_mdi.totalIndices = totalIndices;
     m_mdi.drawCount = (uint32_t)acc.indirectCmds.size();
+    m_mdi.instanceCmdCount = (uint32_t)instanceRecords.size();
     m_lastDrawCount = std::max(m_lastDrawCount, acc.indirectCmds.size());
     m_instSlotsUsed = slot_cursor;
 
@@ -3230,15 +3303,13 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       res.uploadStaticBuffer(
           m_mdi.per_draw_bounds, 0, pdbBytes, acc.perDrawBounds.data());
 
-    // Seed the fast-path diff-upload mirror from the ACTUALLY-EMITTED set
-    // (acc.perDraws / acc.perDrawBounds), restricted to the fs.draws prefix
-    // (instance-group entries are never compared on the fast path — it's
-    // gated on fs.instances.empty()). Seeding from `freshPerDraws` (filtered
+    // Seed the diff-upload mirrors from the ACTUALLY-EMITTED set
+    // (acc.perDraws / acc.perDrawBounds). Seeding from `freshPerDraws` (filtered
     // only by vertices>0) would diverge whenever emitDraw skipped a draw,
     // making diffUpload write a neighbour's model matrix into the wrong slot.
-    m_cachedPerDraws.assign(
-        acc.perDraws.begin(),
-        acc.perDraws.begin() + (std::ptrdiff_t)meshDrawCount);
+    // The fast path compares the fs.draws prefix, and is not taken while
+    // instance-group cmds follow it: per_draw_bounds is mirrored for it alone.
+    m_cachedPerDraws.assign(acc.perDraws.begin(), acc.perDraws.end());
     m_cachedPerDrawBounds.assign(
         acc.perDrawBounds.begin(),
         acc.perDrawBounds.begin() + (std::ptrdiff_t)meshDrawCount);
@@ -5276,6 +5347,74 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     return true;
   }
 
+  static uint64_t cloudTransformFingerprint(const FlatScene& fs) noexcept
+  {
+    uint64_t fp = 0;
+    for(const auto& d : fs.primitive_clouds)
+      if(d.cloud)
+        ossia::hash_combine(fp, ossia::hash_bytes(d.worldTransform.constData(), 64));
+    return fp;
+  }
+
+  // What update() does when the inputs that draw only moved (see
+  // IncrementalFlatScene::Change::Transforms): besides what a lightweight
+  // change uploads, the model and normal matrices of the draws and instance
+  // groups that moved are written over theirs in per_draws, where the last
+  // rebuild put them, and the clouds' meta follows. Nothing the published
+  // geometry names is reallocated. False when the change reaches something
+  // only the full rebuild republishes.
+  bool updateTransforms(RenderList& renderer, QRhiResourceUpdateBatch& res)
+  {
+    const FlatScene& fs = m_flatScene.flat();
+    if(!m_mdi.per_draws || m_drawCmds.size() != fs.draws.size()
+       || m_instanceCmds.size() != fs.instances.size()
+       || m_cachedPerDraws.size() != m_mdi.drawCount)
+      return false;
+    if(!updateLightweight(res))
+      return false;
+
+    // The cmds are visited in increasing order: each run of changed ones is
+    // one upload.
+    std::size_t runFirst = 0, runEnd = 0;
+    const auto flush = [&] {
+      if(runEnd > runFirst)
+        res.uploadStaticBuffer(
+            m_mdi.per_draws, quint32(runFirst * sizeof(PerDrawGPU)),
+            quint32((runEnd - runFirst) * sizeof(PerDrawGPU)),
+            &m_cachedPerDraws[runFirst]);
+    };
+    const auto place = [&](uint32_t cmd, const QMatrix4x4& world) {
+      if(cmd >= m_cachedPerDraws.size())
+        return;
+      auto& pd = m_cachedPerDraws[cmd];
+      float model[16];
+      writeMat4(model, world);
+      if(std::memcmp(model, pd.model, sizeof(model)) == 0)
+        return;
+      packDrawMatrices(pd, world);
+      if(cmd != runEnd)
+      {
+        flush();
+        runFirst = cmd;
+      }
+      runEnd = std::size_t(cmd) + 1;
+    };
+    for(std::size_t i = 0; i < fs.draws.size(); ++i)
+      place(m_drawCmds[i], fs.draws[i].worldTransform);
+    for(std::size_t k = 0; k < fs.instances.size(); ++k)
+      place(m_instanceCmds[k], fs.instances[k].worldTransform);
+    flush();
+
+    const uint64_t cloudTransforms = cloudTransformFingerprint(fs);
+    if(cloudTransforms != m_cachedCloudTransformFingerprint)
+    {
+      refreshPrimitiveCloudMeta(renderer, res, fs);
+      m_cachedCloudTransformFingerprint = cloudTransforms;
+    }
+    g_transformUpdates.fetch_add(1, std::memory_order_relaxed);
+    return true;
+  }
+
   void update(RenderList& renderer, QRhiResourceUpdateBatch& res, Edge*) override
   {
     // Re-flatten on content change, not on "a push happened this frame":
@@ -5336,13 +5475,16 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       return;
     }
 
-    // Only lightweight inputs changed since a rebuild that still stands: the
-    // draws, materials and published geometry are left alone.
+    // Only lightweight inputs changed since a rebuild that still stands, or
+    // inputs that draw moved: the materials and the published geometry are
+    // left alone, and so are the draws but for their matrices.
     const bool lightweight
         = m_meshSideValid && m_outputSpec.meshes && !cameraCountChanged
           && m_flatSceneChange != IncrementalFlatScene::Change::Full && m_registry
           && m_registry->texturePool().generation == m_seenPoolGeneration
-          && updateLightweight(res);
+          && (m_flatSceneChange == IncrementalFlatScene::Change::Transforms
+                  ? updateTransforms(renderer, res)
+                  : updateLightweight(res));
     m_flatSceneChange = IncrementalFlatScene::Change::None;
 
     // The walks are done; the expensive work (vertex/index concat + upload)
@@ -5993,11 +6135,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         if(!meshEmitsDraw(*dc.mesh, gpuIndexRules(*renderer.state.rhi)))
           continue;
         PerDrawGPU pd{};
-        writeMat4(pd.model, dc.worldTransform);
-        QMatrix4x4 nm = dc.worldTransform.inverted().transposed();
-        nm.setColumn(3, QVector4D(0, 0, 0, 1));
-        nm.setRow(3, QVector4D(0, 0, 0, 1));
-        writeMat4(pd.normal, nm);
+        packDrawMatrices(pd, dc.worldTransform);
         pd.material_index = arenaSlotForMaterial(dc.material.get());
         // tag_hash is keyed on the scene-material index (CPU-only
         // per-pass filter — not shader-visible as material identity).
@@ -6068,7 +6206,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // only reach cloud_meta and the bucket bounds: they have their own
       // fingerprint, which the fast path follows.
       uint64_t freshCloudFingerprint = 0;
-      uint64_t freshCloudTransformFingerprint = 0;
+      const uint64_t freshCloudTransformFingerprint = cloudTransformFingerprint(fs);
       ossia::hash_combine(
           freshCloudFingerprint, (uint64_t)fs.primitive_clouds.size());
       for(const auto& d : fs.primitive_clouds)
@@ -6102,9 +6240,6 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
             freshCloudFingerprint, (uint64_t)d.cloud->primitive_count);
         ossia::hash_combine(
             freshCloudFingerprint, (uint64_t)d.transform_slot);
-        ossia::hash_combine(
-            freshCloudTransformFingerprint,
-            ossia::hash_bytes(d.worldTransform.constData(), 64));
       }
 
       // scene_data fingerprint: name, payload identity and version, and the
@@ -6227,8 +6362,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
             && freshSceneDataFingerprint == m_cachedSceneDataFingerprint
             // freshPerDraws / freshMeshFingerprint cover fs.draws only;
             // fs.instances cmds are processed exclusively inside rebuildMDI(),
-            // so any instance group present forces the full rebuild.
-            && fs.instances.empty();
+            // so any instance group, present now or in the cmds the last
+            // rebuild emitted, forces the full rebuild.
+            && fs.instances.empty() && m_mdi.instanceCmdCount == 0;
 
       if(meshesUnchanged)
       {
@@ -6656,6 +6792,14 @@ bool copiesGpuIndices(QRhi::Implementation backend, ossia::index_format format) 
 }
 
 static std::atomic_bool g_forceGpuIndexWidening{false};
+
+ScenePreprocessorStats scenePreprocessorStats() noexcept
+{
+  return {
+      g_mdiRebuilds.load(std::memory_order_relaxed),
+      g_transformUpdates.load(std::memory_order_relaxed),
+      g_vertexBytesRead.load(std::memory_order_relaxed)};
+}
 
 bool widensGpuIndices(QRhi::Implementation backend, ossia::index_format format) noexcept
 {

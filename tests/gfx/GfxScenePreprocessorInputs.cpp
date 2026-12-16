@@ -4,6 +4,9 @@
 //  - Moving the camera walks the camera's scene only, and leaves the
 //    published geometry alone: its consumers see the new camera in the
 //    `camera` buffer, not a new mesh list.
+//  - Moving an asset (the transform its producer wraps its scene in) writes
+//    the matrices of its draws and instance groups in place: no rebuild of
+//    the draw batch, no new mesh list, no vertex data read again.
 //  - The picture follows a camera change, a geometry change in one of several
 //    inputs (a new state, or the same state changed in place with a new
 //    version), and an input whose edge is removed.
@@ -582,4 +585,217 @@ TEST_CASE(
 
   CHECK(shows(at(r["camera removed"].img, -0.5f), kDefaultEye));
   CHECK(empty(at(r["camera removed"].img, 0.5f)));
+}
+
+namespace
+{
+constexpr const char* kPlacedVert = R"(void main()
+{
+  isf_vertShaderInit();
+  mat4 M = per_draws.data[draw_id].model;
+  gl_Position = clipSpaceCorrMatrix * (M * vec4(position.xy + inst_translation.xy, 0.5, 1.0));
+  isf_vertShaderFinish();
+}
+)";
+
+constexpr const char* kPlacedFrag = R"(/*{
+  "ISFVSN": "2.0",
+  "MODE": "RAW_RASTER_PIPELINE",
+  "VERTEX_INPUTS": [
+    { "TYPE": "vec3", "NAME": "position" },
+    { "TYPE": "vec3", "NAME": "inst_translation", "SEMANTIC": "translation", "REQUIRED": false },
+    { "TYPE": "uint", "NAME": "draw_id", "SEMANTIC": "instance_draw_id", "REQUIRED": true }
+  ],
+  "FRAGMENT_OUTPUTS": [ { "TYPE": "vec4", "NAME": "isf_FragColor" } ],
+  "PIPELINE_STATE": { "CULL_MODE": "none" },
+  "INPUTS": [
+    { "NAME": "per_draws", "TYPE": "storage", "ACCESS": "read_only",
+      "VISIBILITY": "vertex",
+      "LAYOUT": [ { "NAME": "data", "TYPE": "PerDraw[]" } ]
+    }
+  ],
+  "TYPES": [
+    { "NAME": "PerDraw", "LAYOUT": [
+        { "NAME": "model",           "TYPE": "mat4" },
+        { "NAME": "normal",          "TYPE": "mat4" },
+        { "NAME": "material_index",  "TYPE": "uint" },
+        { "NAME": "tag_hash",        "TYPE": "uint" },
+        { "NAME": "transform_slot",  "TYPE": "uint" },
+        { "NAME": "skeleton_offset", "TYPE": "uint" }
+    ] }
+  ]
+}*/
+void main()
+{
+  isf_FragColor = vec4(1.0);
+}
+)";
+
+bool lit(std::array<uint8_t, 4> px)
+{
+  return px[0] > 200 && px[1] > 200 && px[2] > 200;
+}
+
+// What an asset producer loaded: a quad around x = 0, and a group of two
+// narrower ones around x = -0.5 and x = 0.5.
+struct LoadedAsset
+{
+  ossia::scene_node_ptr mesh = nodeWith({quad(-0.1f, 0.1f, 0x4A01)}, 0x4A10);
+  ossia::scene_node_ptr group = [] {
+    auto inst = std::make_shared<ossia::instance_component>();
+    inst->prototype = quad(-0.05f, 0.05f, 0x4A02);
+    inst->instance_count = 2;
+    inst->transform_type = ossia::instance_component::transform_format::translation;
+    inst->instance_transforms = cpuBuffer(
+        {-0.5f, 0, 0, 0.5f, 0, 0}, ossia::buffer_data::usage::storage_buffer);
+    inst->dirty_index = 1;
+    return nodeWith({ossia::instance_component_ptr{inst}}, 0x4A11);
+  }();
+
+  // As Threedim::wrapSceneWithTransform: a new state for each placement, one
+  // root holding the transform then the loaded roots.
+  std::shared_ptr<ossia::scene_state>
+  placedAt(float x, float scale, int64_t version, ossia::scene_node_ptr more = {}) const
+  {
+    ossia::scene_transform t;
+    t.translation[0] = x;
+    t.scale[0] = scale;
+    std::vector<ossia::scene_payload> children{t, mesh, group};
+    if(more)
+      children.push_back(std::move(more));
+    auto st = stateWith({nodeWith(std::move(children), 0)});
+    st->version = version;
+    return st;
+  }
+};
+
+struct PlacedShot
+{
+  ReadbackImage img;
+  mesh_list_ptr meshes;
+  score::gfx::ScenePreprocessorStats stats;
+};
+}
+
+TEST_CASE(
+    "moving an asset writes its matrices in place: no rebuild of the draws, "
+    "no new geometry for the consumers",
+    "[gfx][scene][transform][instancing]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  // Alone, the preprocessor knows its scene as the merge only.
+  const bool withCamera = GENERATE(true, false);
+  CAPTURE(backend_name(api), withCamera);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString vs = writeText(dir, "placed.vert", kPlacedVert);
+  const QString fs = writeText(dir, "placed.frag", kPlacedFrag);
+
+  bool skipped = false;
+  std::string err;
+  std::map<std::string, PlacedShot> shots;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const LoadedAsset loaded;
+    int64_t version = 1;
+    auto assetNode = std::make_unique<StaticSceneNode>(loaded.placedAt(0.f, 1.f, version));
+    auto* asset = assetNode.get();
+    const int geo = p.addNode(std::move(assetNode));
+    const int cam
+        = withCamera ? p.addNode(std::make_unique<StaticSceneNode>(cameraState(kEyeA)))
+                     : 0;
+    const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int raster = p.addRaster(vs, fs);
+    if(geo < 0 || cam < 0 || flat < 0 || raster < 0)
+    {
+      err = "chain build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeSceneOut(geo, 0), p.nodeSceneIn(flat, 0));
+    if(withCamera)
+      p.wire(p.nodeSceneOut(cam, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      err = skipped ? std::string{} : p.error();
+      return;
+    }
+    const auto shot = [&](const char* name) {
+      p.render(3);
+      shots[name] = {
+          p.readback(sink), publishedTo(p, raster), score::gfx::scenePreprocessorStats()};
+    };
+    shot("start");
+
+    asset->state = loaded.placedAt(0.25f, 1.f, ++version);
+    shot("moved");
+
+    asset->state = loaded.placedAt(0.25f, 0.f, ++version);
+    shot("scaled to nothing");
+
+    asset->state = loaded.placedAt(-0.25f, 1.f, ++version);
+    shot("moved back");
+
+    // One more mesh, on the far right in the asset's frame.
+    asset->state = loaded.placedAt(
+        -0.25f, 1.f, ++version, nodeWith({quad(1.1f, 1.2f, 0x4A03)}, 0x4A12));
+    shot("grown");
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
+  REQUIRE(err.empty());
+  for(const auto& [name, s] : shots)
+    REQUIRE(s.img.valid());
+  const auto at = [&](const char* name, float x) { return ::at(shots.at(name).img, x); };
+  const auto& start = shots.at("start");
+  const auto& moved = shots.at("moved");
+  const auto& gone = shots.at("scaled to nothing");
+  const auto& back = shots.at("moved back");
+  const auto& grown = shots.at("grown");
+
+  CHECK(lit(at("start", 0.f)));
+  CHECK(lit(at("start", -0.5f)));
+  CHECK(lit(at("start", 0.5f)));
+  CHECK(empty(at("start", 0.25f)));
+
+  // The mesh and both instances are a quarter to the right.
+  CHECK(lit(at("moved", 0.25f)));
+  CHECK(lit(at("moved", -0.25f)));
+  CHECK(lit(at("moved", 0.75f)));
+  CHECK(empty(at("moved", 0.f)));
+  CHECK(empty(at("moved", -0.5f)));
+  CHECK(empty(at("moved", 0.5f)));
+
+  for(float x : {-0.75f, -0.5f, -0.25f, 0.f, 0.25f, 0.5f, 0.75f})
+    CHECK(empty(at("scaled to nothing", x)));
+
+  CHECK(lit(at("moved back", -0.25f)));
+  CHECK(lit(at("moved back", -0.75f)));
+  CHECK(lit(at("moved back", 0.25f)));
+  CHECK(empty(at("moved back", 0.f)));
+  CHECK(empty(at("moved back", 0.75f)));
+
+  // None of the three moves rebuilt the draw batch, read a vertex or handed
+  // the consumer another mesh list.
+  CHECK(moved.stats.mdiRebuilds == start.stats.mdiRebuilds);
+  CHECK(back.stats.mdiRebuilds == start.stats.mdiRebuilds);
+  CHECK(moved.stats.transformUpdates > start.stats.transformUpdates);
+  CHECK(gone.stats.transformUpdates > moved.stats.transformUpdates);
+  CHECK(back.stats.transformUpdates > gone.stats.transformUpdates);
+  CHECK(back.stats.vertexBytesRead == start.stats.vertexBytesRead);
+  CHECK(moved.meshes == start.meshes);
+  CHECK(gone.meshes == start.meshes);
+  CHECK(back.meshes == start.meshes);
+
+  // A mesh more is a rebuild, which reads that mesh only: six positions. The
+  // two it already holds are not read again.
+  CHECK(lit(at("grown", -0.25f)));
+  CHECK(lit(at("grown", 0.9f)));
+  CHECK(grown.stats.mdiRebuilds > back.stats.mdiRebuilds);
+  CHECK(grown.stats.vertexBytesRead - back.stats.vertexBytesRead == 6 * 12);
 }
