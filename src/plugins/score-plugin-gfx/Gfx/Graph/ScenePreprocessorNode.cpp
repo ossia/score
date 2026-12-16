@@ -645,6 +645,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // upstream Instancer's. Keyed by the source resource, which the entry keeps
   // alive so its address cannot be reused while cached; re-uploaded when the
   // resource's data or dirty_index changes; swept after each rebuild.
+  // One upload per packing: the same resource read as a vec3 translation
+  // stream (widened to vec4) and as anything else (bytes as they are) needs
+  // both, whether its format changes or two groups read it differently.
   struct CpuInstanceStream
   {
     ossia::buffer_resource_ptr source;
@@ -654,7 +657,12 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     int64_t dirty{};
     bool seen{};
   };
-  ossia::hash_map<const ossia::buffer_resource*, CpuInstanceStream> m_cpuInstanceStreams;
+  struct CpuInstanceStreams
+  {
+    CpuInstanceStream packing[2]; // [0] as is, [1] vec3 widened to vec4
+  };
+  ossia::hash_map<const ossia::buffer_resource*, CpuInstanceStreams>
+      m_cpuInstanceStreams;
 
   // The GPU buffer holding `src`'s bytes: `src` itself when it is GPU-resident,
   // else its cached upload. `pad_vec3` widens tight vec3 elements to the vec4
@@ -680,7 +688,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       return nullptr;
 
     fromCpu = true;
-    auto& e = m_cpuInstanceStreams[src.get()];
+    auto& e = m_cpuInstanceStreams[src.get()].packing[pad_vec3 ? 1 : 0];
     e.seen = true;
     if(e.buffer && e.data == cpu->data.get() && e.size == cpu->byte_size
        && e.dirty == src->dirty_index)
@@ -1336,8 +1344,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     m_primitiveCloudBuckets.clear();
     dropBuf(m_instAttribs);
     dropBuf(m_instDrawIds);
-    for(auto& [k, e] : m_cpuInstanceStreams)
-      dropBuf(e.buffer);
+    for(auto& [k, streams] : m_cpuInstanceStreams)
+      for(auto& e : streams.packing)
+        dropBuf(e.buffer);
     m_cpuInstanceStreams.clear();
     m_instAttribsCap = 0;
     m_instDrawIdsCap = 0;
@@ -3196,21 +3205,24 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // queued above only read streams seen here.
     {
       ossia::small_vector<const ossia::buffer_resource*, 8> stale;
-      for(auto& [key, e] : m_cpuInstanceStreams)
+      for(auto& [key, streams] : m_cpuInstanceStreams)
       {
-        if(!e.seen)
+        bool any = false;
+        for(auto& e : streams.packing)
+        {
+          if(!e.seen && e.buffer)
+          {
+            renderer.releaseBuffer(e.buffer);
+            e = {};
+          }
+          any = any || e.buffer;
+          e.seen = false;
+        }
+        if(!any)
           stale.push_back(key);
-        e.seen = false;
       }
       for(auto* key : stale)
-      {
-        if(auto it = m_cpuInstanceStreams.find(key); it != m_cpuInstanceStreams.end())
-        {
-          if(it->second.buffer)
-            renderer.releaseBuffer(it->second.buffer);
-          m_cpuInstanceStreams.erase(it);
-        }
-      }
+        m_cpuInstanceStreams.erase(key);
     }
 
     // GC slabs not seen this frame. Grace = 2 protects against the CB

@@ -1810,3 +1810,84 @@ TEST_CASE(
   CHECK(centre[0] < 50);
   CHECK(centre[1] < 50);
 }
+
+// One CPU buffer read with two packings: group A takes it as tight vec3
+// translations, widened to vec4 slots on upload; group B takes the same bytes
+// as vec4 colors. Each needs its own upload: sharing one handed B the widened
+// bytes, so its second instance read (1, 0.5, 1, 0) instead of (0.5, 1, 0, 1).
+TEST_CASE(
+    "a CPU instance stream read with two packings keeps an upload for each",
+    "[gfx][scene][instancing]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString vs = writeText(dir, "scenepp_cpu_shared.vert", kTranslationVert);
+  const QString fs = writeText(dir, "scenepp_cpu_shared.frag", kInstanceFrag);
+
+  using TF = ossia::instance_component::transform_format;
+  // As vec3 translations: (-0.5, 0, 0) and (1, 0.5, 1).
+  // As vec4 colors: (-0.5, 0, 0, 1) and (0.5, 1, 0, 1).
+  const auto shared = cpuBuffer(
+      {-0.5f, 0, 0, 1, 0.5f, 1, 0, 1}, ossia::buffer_data::usage::storage_buffer);
+
+  auto a = std::make_shared<ossia::instance_component>();
+  a->prototype = quad(-0.1f, 0.1f, 0xF1A00C2u);
+  a->instance_count = 2;
+  a->transform_type = TF::translation;
+  a->instance_transforms = shared;
+  a->instance_colors = cpuBuffer(
+      {0, 0, 1, 1, 0, 0, 1, 1}, ossia::buffer_data::usage::storage_buffer);
+  a->dirty_index = 1;
+
+  auto b = std::make_shared<ossia::instance_component>();
+  b->prototype = quad(-0.1f, 0.1f, 0xF1A00C3u);
+  b->instance_count = 2;
+  b->transform_type = TF::translation;
+  b->instance_transforms
+      = cpuBuffer({0, 0.5f, 0, 0.5f, 0, 0}, ossia::buffer_data::usage::storage_buffer);
+  b->instance_colors = shared;
+  b->dirty_index = 1;
+
+  auto st = stateWith(
+      {nodeWith(ossia::instance_component_ptr{a}, 0xC2),
+       nodeWith(ossia::instance_component_ptr{b}, 0xC3)});
+
+  Result r;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int raster = sceneChain(p, st, vs, fs);
+    if(raster < 0)
+    {
+      r.err = "chain build failed: " + p.error();
+      return;
+    }
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.err = r.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(5);
+    r.img = p.readback(sink);
+  });
+  if(r.skipped)
+    SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
+  REQUIRE(r.err.empty());
+  REQUIRE(r.img.valid());
+  // A's first instance, at x = -0.5, in A's own blue.
+  const auto left = r.img.at(kSize / 4, kSize / 2);
+  // B's second instance, at x = +0.5, in the second vec4 of the shared bytes.
+  const auto right = r.img.at(3 * kSize / 4, kSize / 2);
+  INFO("left " << scene::rgba_string(left) << " right " << scene::rgba_string(right));
+  CHECK(left[2] > 200);
+  CHECK(left[0] < 50);
+  CHECK(right[1] > 200);
+  CHECK(std::abs(int(right[0]) - 128) <= 8);
+  CHECK(right[2] < 50);
+}
