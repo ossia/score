@@ -41,6 +41,7 @@ namespace Process
 struct ProcessData;
 class Port;
 class ProcessModel;
+class LiveTake;
 }
 namespace Scenario
 {
@@ -155,6 +156,9 @@ public:
   const QStringList& warnings() const noexcept { return m_warnings; }
   //! Once playback ran: whether any source could be recorded at all
   bool linkedAny() const noexcept { return m_linkedAny; }
+  //! Once started: the values each message source holds between two drains
+  //! of the writer (RecordOptions::valueMemory shared among them)
+  std::size_t valueCapacity() const noexcept { return m_valueCapacity; }
 
 private:
   struct Source;
@@ -178,6 +182,7 @@ private:
   void removeFiles();
   bool m_discard{};
   bool m_linkedAny{};
+  std::size_t m_valueCapacity{};
   //! A Sound take's tempo and stretch, said rather than guessed from its file
   void setTiming(
       Scenario::Command::Macro& macro, Process::ProcessModel& take, double tempo,
@@ -221,6 +226,8 @@ private:
   const score::DocumentContext& m_ctx;
   RecordOptions m_options;
   std::vector<std::unique_ptr<Source>> m_sources;
+  //! The live takes updateLiveTakes changed, kept from one tick to the next
+  std::vector<Process::LiveTake*> m_changedTakes;
   std::vector<Take> m_takes;
   QTimer m_poll;
   std::thread m_writer;

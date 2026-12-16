@@ -10,6 +10,20 @@
 
 namespace Recording
 {
+std::size_t valueTakeCapacity(std::size_t takes, std::size_t budget) noexcept
+{
+  if(takes == 0)
+    return valueTakeMaxCapacity;
+  const std::size_t share = budget / takes / sizeof(ValueTake::Event);
+  if(share >= valueTakeSlots(valueTakeMaxCapacity))
+    return valueTakeMaxCapacity;
+  // The most values whose slots fit the share: one block, or blocks of 512
+  std::size_t capacity = share > 0 ? std::bit_floor(std::min<std::size_t>(share, 1024)) - 1 : 0;
+  if(share >= 1024)
+    capacity = std::max<std::size_t>(capacity, 511 * (share / 512 - 1));
+  return std::clamp(capacity, valueTakeMinCapacity, valueTakeMaxCapacity);
+}
+
 ValueTake::ValueTake(std::size_t capacity)
     : queue(std::max<std::size_t>(16, capacity))
 {

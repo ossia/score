@@ -30,6 +30,26 @@ QByteArray valueTakeJson(
 SCORE_PLUGIN_RECORDING_EXPORT
 std::optional<std::vector<double>> numbersOf(const ossia::value& v);
 
+//! How many numbers a value an automation can play has, as numbersOf gives
+//! them, without allocating
+SCORE_PLUGIN_RECORDING_EXPORT
+std::optional<std::size_t> numberCount(const ossia::value& v);
+
+//! The number `component` of a value an automation can play, if it has one and
+//! it is finite: what a curve can go through. Allocates nothing.
+SCORE_PLUGIN_RECORDING_EXPORT
+std::optional<double> numberOf(const ossia::value& v, int component);
+
+//! The same, for a value of which numberCount gave `count`: without going
+//! through a list again, for a value read number by number.
+SCORE_PLUGIN_RECORDING_EXPORT
+std::optional<double> numberOf(const ossia::value& v, int component, std::size_t count);
+
+//! numberCount of each value, 0 for none: what numberOf(v, component, count)
+//! needs, for values read for several of their numbers
+SCORE_PLUGIN_RECORDING_EXPORT
+std::vector<std::size_t> numberCounts(const std::vector<ValueTake::Event>& events);
+
 //! How many numbers the values have when an automation can play them, else 0
 SCORE_PLUGIN_RECORDING_EXPORT
 int numericComponents(const std::vector<ValueTake::Event>& events);
