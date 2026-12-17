@@ -42,7 +42,11 @@ function(score_target_use_allocator target)
     # Thread teardown through pthread keys: the default, __cxa_thread_atexit,
     # takes glibc's loader lock on a thread's first allocation, which waits
     # for any dlopen() in progress (plug-in scan).
+    # The pagemap (256 GiB on x86-64) is reserved inaccessible and committed
+    # where used: jack1 clients mlockall(MCL_CURRENT) without MCL_ONFAULT,
+    # which would otherwise fault all of it in (ossia/snmalloc).
     list(APPEND _defs
+      SNMALLOC_PAGEMAP_COMMIT_ON_DEMAND
       SNMALLOC_USE_PTHREAD_DESTRUCTORS
       SNMALLOC_HAS_LINUX_FUTEX_H
       SNMALLOC_HAS_LINUX_RANDOM_H
