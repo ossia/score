@@ -3287,6 +3287,32 @@ if(TARGET score_plugin_jit)
     endif()
   endif()
 
+  # SCORE_ALLOCATOR=snmalloc: JIT'd code allocates with score's allocator.
+  if(SCORE_ALLOCATOR STREQUAL "snmalloc" AND NOT APPLE)
+    score_add_test(test_unit_jit_allocator
+      SOURCES JitAllocatorTest.cpp
+      APP
+      PLUGINS score_plugin_jit)
+    score_target_use_allocator(test_unit_jit_allocator)
+    target_include_directories(test_unit_jit_allocator PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-jit")
+    if(UNIX)
+      set_target_properties(test_unit_jit_allocator PROPERTIES ENABLE_EXPORTS 1)
+      if(NOT CMAKE_EXE_LINKER_FLAGS MATCHES "version-script")
+        target_link_options(test_unit_jit_allocator PRIVATE
+          "LINKER:--version-script,${SCORE_ROOT_SOURCE_DIR}/cmake/Deployment/Linux/AppImage/version")
+      endif()
+    endif()
+    if(SCORE_DEPLOYMENT_BUILD)
+      cmake_path(GET CMAKE_CXX_COMPILER PARENT_PATH _jit_alloc_sdk)
+      cmake_path(GET _jit_alloc_sdk PARENT_PATH _jit_alloc_sdk)
+      if(IS_DIRECTORY "${_jit_alloc_sdk}/include/c++")
+        set_property(TEST test_unit_jit_allocator APPEND PROPERTY
+          ENVIRONMENT_MODIFICATION "SCORE_JIT_SDK=set:${_jit_alloc_sdk}")
+      endif()
+    endif()
+  endif()
+
   # The JIT's resource directory, runtimes, multiarch and build tree arguments
   score_add_test(test_unit_jit_search_paths
     SOURCES JitSearchPathsTest.cpp
