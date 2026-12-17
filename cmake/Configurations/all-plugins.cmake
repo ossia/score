@@ -36,6 +36,7 @@ if(CMAKE_SYSTEM_NAME MATCHES Emscripten)
   score-plugin-controlsurface
   score-plugin-remotecontrol
   score-plugin-spline
+  score-plugin-dataset
   score-plugin-spline3d
 
 
@@ -88,6 +89,7 @@ else()
   score-plugin-controlsurface
   score-plugin-remotecontrol
   score-plugin-spline
+  score-plugin-dataset
 
 
 
