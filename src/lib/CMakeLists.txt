@@ -653,7 +653,10 @@ set(SRCS
 
 add_library(score_lib_base ${SRCS} ${HEADERS} ${QRCS})
 
-if(SCORE_ALLOCATOR STREQUAL "snmalloc")
+# Add-ons allocate through score's allocator (AllocatorABI.hpp) on Linux. On
+# macOS they need nothing: operator new/delete are the executable's in every
+# image, and its malloc zone takes back what an add-on free()s.
+if(SCORE_ALLOCATOR STREQUAL "snmalloc" AND NOT APPLE)
   target_compile_definitions(score_lib_base PRIVATE SCORE_ALLOCATOR_SNMALLOC=1)
 endif()
 
