@@ -868,6 +868,54 @@ TEST_CASE("NPY arrays", "[dataset][npy]")
   }
 }
 
+// An int column holds its numbers as floats: 2147483647 is stored as 2^31,
+// which no int holds. Played, shown and converted, it is the nearest int;
+// an infinity makes the column one of floats, as no int holds it either.
+TEST_CASE("Integer columns: numbers past what an int holds", "[dataset][table]")
+{
+  constexpr int imax = std::numeric_limits<int32_t>::max();
+  constexpr int imin = std::numeric_limits<int32_t>::min();
+  constexpr float inf = std::numeric_limits<float>::infinity();
+  const auto asInt = [](float f) {
+    return numericValue(std::span<const float>{&f, 1}, ossia::val_type::INT);
+  };
+  CHECK(asInt(7.f) == ossia::value{7});
+  CHECK(asInt(-7.f) == ossia::value{-7});
+  CHECK(asInt(2147483520.f) == ossia::value{2147483520});
+  CHECK(asInt(2147483648.f) == ossia::value{imax});
+  CHECK(asInt(-2147483648.f) == ossia::value{imin});
+  CHECK(asInt(1e10f) == ossia::value{imax});
+  CHECK(asInt(-1e10f) == ossia::value{imin});
+  CHECK(asInt(inf) == ossia::value{imax});
+  CHECK(asInt(-inf) == ossia::value{imin});
+
+  auto t = csv("x\n1\n2147483647\n-2147483647\n");
+  REQUIRE(t->columns[0].type == ossia::val_type::INT);
+  CHECK(t->value(0, 1) == ossia::value{imax});
+  CHECK(t->value(0, 2) == ossia::value{imin});
+
+  t = json(R"([{"x":1},{"x":2147483647}])");
+  REQUIRE(t->columns[0].type == ossia::val_type::INT);
+  CHECK(t->value(0, 1) == ossia::value{imax});
+
+  for(std::string_view text : {"x\n1\ninf\n2\n", "x\n1\n-inf\n2\n"})
+  {
+    INFO(text);
+    t = csv(text);
+    CHECK(t->columns[0].type == ossia::val_type::FLOAT);
+    CHECK(ossia::safe_isinf(num(*t, 0, 1)));
+    CHECK(t->value(0, 2) == ossia::value{2.f});
+  }
+
+  TableBuilder b{1};
+  b.number(0, 3., true);
+  b.endRow();
+  b.number(0, -std::numeric_limits<double>::infinity(), false);
+  b.endRow();
+  t = b.finalize();
+  CHECK(t->columns[0].type == ossia::val_type::FLOAT);
+}
+
 TEST_CASE("TableBuilder demotes a column by itself", "[dataset][table]")
 {
   TableBuilder b{3};

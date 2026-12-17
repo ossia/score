@@ -15,6 +15,10 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Commands/Commands.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Metadata.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Model.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/PlaybackTypes.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Playback.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Node.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Executor.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Serialization.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/Model.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/View.hpp"
@@ -32,6 +36,9 @@ set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/NPYReader.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Commands/CommandFactory.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Model.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Playback.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Node.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Executor.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Serialization.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/Model.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/View.cpp"
@@ -66,5 +73,21 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     SOURCES tests/ModelSerializationTest.cpp
     PLUGINS score_plugin_dataset score_lib_process)
   target_include_directories(score_plugin_dataset_model_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
+  # Timing, interpolation and missing values as functions, then the node
+  # run on hand-made ticks: where each row lands in the buffer.
+  score_add_test(score_plugin_dataset_playback_test
+    SOURCES tests/PlaybackTest.cpp
+    PLUGINS score_plugin_dataset)
+
+  # The executor in a playing document: its node is rebuilt with the
+  # outlets and the table, registered port for port, and reports the row.
+  score_add_test(score_plugin_dataset_executor_test
+    APP
+    SOURCES tests/ExecutorTest.cpp
+    PLUGINS score_plugin_dataset score_plugin_engine score_plugin_scenario
+            score_lib_process)
+  target_include_directories(score_plugin_dataset_executor_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 endif()

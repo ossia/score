@@ -4,6 +4,7 @@
 #include <score/serialization/VisitorCommon.hpp>
 
 #include <Dataset/Metadata.hpp>
+#include <Dataset/PlaybackTypes.hpp>
 #include <Dataset/Reader.hpp>
 #include <Dataset/Table.hpp>
 
@@ -22,53 +23,6 @@ struct Toggle;
 
 namespace Dataset
 {
-//! Whether the .score keeps a reference to the file or the table itself.
-enum class StorageMode : int8_t
-{
-  Reference,
-  Embedded
-};
-
-//! FollowsParent: the data span is stretched over the process duration.
-//! Internal: the rows play at their own times, scaled by Speed.
-enum class Timing : int8_t
-{
-  FollowsParent,
-  Internal
-};
-
-enum class Interpolation : int8_t
-{
-  Step,
-  Linear,
-  Cubic
-};
-
-//! What happens with a missing (NaN) cell.
-enum class MissingPolicy : int8_t
-{
-  Hold,
-  Interpolate,
-  Skip,
-  Flag
-};
-
-//! An extra outlet with the whole row.
-enum class RowOutput : int8_t
-{
-  None,
-  List,
-  Map
-};
-
-//! The rows played; last = -1: up to the end.
-struct RowRange
-{
-  int64_t first{0};
-  int64_t last{-1};
-  bool operator==(const RowRange&) const noexcept = default;
-};
-
 class SCORE_PLUGIN_DATASET_EXPORT ProcessModel final : public Process::ProcessModel
 {
   SCORE_SERIALIZE_FRIENDS
@@ -148,6 +102,12 @@ public:
   //! installed with setTable() when it arrives.
   void reload();
 
+  //! Execution feedback, neither saved nor undoable: the row playing and
+  //! its time in seconds from the first row played; -1 when stopped.
+  int64_t playheadRow() const noexcept { return m_playheadRow; }
+  double playheadTime() const noexcept { return m_playheadTime; }
+  void setPlayhead(int64_t row, double time);
+
   Process::FloatSlider& speed() const noexcept;
   Process::Toggle& loop() const noexcept;
   Process::ValueInlet& position() const noexcept;
@@ -174,6 +134,7 @@ public:
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, maxEventsPerTickChanged, m)
   void tableChanged() E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, tableChanged)
   void statusChanged() E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, statusChanged)
+  void playheadChanged() E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, playheadChanged)
 
   PROPERTY(QString, source READ source WRITE setSource NOTIFY sourceChanged)
   PROPERTY(Dataset::Recipe, recipe READ recipe WRITE setRecipe NOTIFY recipeChanged)
@@ -218,6 +179,9 @@ private:
   TablePtr m_table;
   Status m_status{Status::Empty};
   QString m_loadError;
+
+  int64_t m_playheadRow{-1};
+  double m_playheadTime{-1.};
 
   //! The read in flight; a newer one makes its result stale.
   uint64_t m_loadToken{};

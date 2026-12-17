@@ -28,15 +28,33 @@ bool all_nan(std::span<const float> v) noexcept
   return true;
 }
 
-ossia::value numeric_to_value(
-    std::span<const float> v, ossia::val_type type) noexcept
+//! An int column holds floats: 2147483647 is stored as 2^31, which no int
+//! holds. Past the ints, infinities included, the nearest one; converting
+//! such a float is undefined.
+int saturatingInt(float f) noexcept
+{
+  if(!(f < 2147483648.f))
+    return std::numeric_limits<int32_t>::max();
+  if(f < -2147483648.f)
+    return std::numeric_limits<int32_t>::min();
+  return int(f);
+}
+
+bool same_bits(std::span<const float> a, std::span<const float> b) noexcept
+{
+  return a.size() == b.size()
+         && (a.empty() || std::memcmp(a.data(), b.data(), a.size_bytes()) == 0);
+}
+}
+
+ossia::value numericValue(std::span<const float> v, ossia::val_type type)
 {
   if(v.empty() || all_nan(v))
     return {};
   switch(type)
   {
     case ossia::val_type::INT:
-      return int(v[0]);
+      return saturatingInt(v[0]);
     case ossia::val_type::BOOL:
       return v[0] != 0.f;
     case ossia::val_type::VEC2F:
@@ -64,13 +82,6 @@ ossia::value numeric_to_value(
   return v[0];
 }
 
-bool same_bits(std::span<const float> a, std::span<const float> b) noexcept
-{
-  return a.size() == b.size()
-         && (a.empty() || std::memcmp(a.data(), b.data(), a.size_bytes()) == 0);
-}
-}
-
 ossia::value Table::value(std::size_t col, int64_t row) const
 {
   if(col >= columns.size() || row < 0 || row >= rows)
@@ -79,7 +90,7 @@ ossia::value Table::value(std::size_t col, int64_t row) const
   switch(c.storage)
   {
     case Storage::Numeric:
-      return numeric_to_value(numeric(col, row), c.type);
+      return numericValue(numeric(col, row), c.type);
     case Storage::Ragged: {
       auto l = list(col, row);
       std::vector<ossia::value> v;
@@ -408,7 +419,7 @@ void TableBuilder::toGeneric(Column& c)
       c.gen.reserve(std::max(c.reserved, c.filled + 1));
       for(int64_t r = 0; r < c.filled; r++)
         c.gen.push_back(
-            numeric_to_value({c.flat.data() + r * c.width, c.width}, t));
+            numericValue({c.flat.data() + r * c.width, c.width}, t));
       c.flat = {};
       break;
     }
@@ -452,6 +463,12 @@ void TableBuilder::number(std::size_t col, double v, bool integral)
     c.integral = c.integral && integral;
     c.boolean = false;
     c.max_abs = std::max(c.max_abs, std::abs(v));
+  }
+  else if(!ossia::safe_isnan(v))
+  {
+    // No int or bool holds an infinity
+    c.integral = false;
+    c.boolean = false;
   }
 
   if(c.kind == Column::Empty)
