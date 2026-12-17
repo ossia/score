@@ -62,6 +62,13 @@ private:
   TablePtr m_embedded;
 };
 
+//! The automations made from the columns, in their slots, as one step.
+class ConvertToAutomationsMacro final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(
+      Dataset::CommandFactoryName(), ConvertToAutomationsMacro, "Convert to automations")
+};
+
 //! Another file and the recipe its probe suggests, as one step.
 class ChangeFile final : public score::AggregateCommand
 {

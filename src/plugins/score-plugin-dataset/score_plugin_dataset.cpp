@@ -9,6 +9,7 @@
 
 #include <Dataset/Commands/CommandFactory.hpp>
 #include <Dataset/Commands/Commands.hpp>
+#include <Dataset/ConvertToAutomations.hpp>
 #include <Dataset/DropHandler.hpp>
 #include <Dataset/Executor.hpp>
 #include <Dataset/Inspector.hpp>
@@ -22,6 +23,7 @@
 #include <Dataset/Settings/Factory.hpp>
 
 #include <score_lib_process.hpp>
+#include <score_plugin_automation.hpp>
 #include <score_plugin_scenario.hpp>
 #include <score_plugin_dataset_commands_files.hpp>
 
@@ -53,7 +55,8 @@ std::vector<score::InterfaceBase*> score_plugin_dataset::factories(
       FW<Inspector::InspectorWidgetFactory, Dataset::InspectorFactory>,
       FW<Execution::ProcessComponentFactory, Dataset::ExecutorFactory>,
       FW<score::SettingsDelegateFactory, Dataset::Settings::Factory>,
-      FW<Process::ProcessDropHandler, Dataset::DropHandler>>(ctx, key);
+      FW<Process::ProcessDropHandler, Dataset::DropHandler>,
+      FW<Process::OfflineAction, Dataset::ConvertToAutomations>>(ctx, key);
 }
 
 std::pair<const CommandGroupKey, CommandGeneratorMap>
@@ -72,7 +75,9 @@ score_plugin_dataset::make_commands()
 
 std::vector<score::PluginKey> score_plugin_dataset::required() const
 {
-  return {score_lib_process::static_key(), score_plugin_scenario::static_key()};
+  return {
+      score_lib_process::static_key(), score_plugin_automation::static_key(),
+      score_plugin_scenario::static_key()};
 }
 
 #include <score/plugins/PluginInstances.hpp>
