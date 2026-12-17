@@ -1,5 +1,7 @@
 #include "Inspector.hpp"
 
+#include <Process/OfflineAction/OfflineAction.hpp>
+
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
@@ -20,6 +22,7 @@
 #include <QStandardItemModel>
 
 #include <Dataset/Commands/Commands.hpp>
+#include <Dataset/ConvertToAutomations.hpp>
 #include <Dataset/ImportDialog.hpp>
 
 #include <algorithm>
@@ -206,6 +209,18 @@ InspectorWidget::InspectorWidget(
   lay->addRow(tr("Columns"), m_columns);
   connect(m_columns, &QListWidget::itemChanged, this, [this] { submitColumns(); });
 
+  m_convert = new QPushButton{tr("Convert to automations"), this};
+  m_convert->setObjectName(QStringLiteral("convert"));
+  m_convert->setToolTip(
+      tr("An automation per numeric column with an outlet, one per float of a vector"));
+  lay->addRow(m_convert);
+  connect(m_convert, &QPushButton::clicked, this, [this] {
+    // The action of the process's menu, as the plug-ins registered it
+    auto& actions = m_ctx.app.interfaces<Process::OfflineActionList>();
+    if(auto* act = actions.get(ConvertToAutomations::static_concreteKey()))
+      act->apply(const_cast<ProcessModel&>(process()), m_ctx);
+  });
+
   con(proc, &ProcessModel::sourceChanged, this, [this] {
     updateSource();
     probeFileColumns();
@@ -308,6 +323,7 @@ void InspectorWidget::updateStorage()
   setItemEnabled(*m_storage, 0, embedded ? !p.source().isEmpty() : true);
   setItemEnabled(*m_storage, 1, embedded ? true : bool(p.table()));
   m_reload->setEnabled(!embedded && !p.source().isEmpty());
+  m_convert->setEnabled(bool(p.table()));
 }
 
 void InspectorWidget::probeFileColumns()

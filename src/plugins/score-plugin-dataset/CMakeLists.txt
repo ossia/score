@@ -24,6 +24,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerView.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerPresenter.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Inspector.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ConvertToAutomations.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Serialization.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/Model.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/View.hpp"
@@ -50,6 +51,7 @@ set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerView.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerPresenter.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Inspector.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ConvertToAutomations.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Serialization.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/Model.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/View.cpp"
@@ -64,7 +66,8 @@ score_generate_command_list_file(${PROJECT_NAME} "${HDRS}")
 
 target_link_libraries(${PROJECT_NAME}
   PUBLIC ${QT_PREFIX}::Core ${QT_PREFIX}::Widgets
-         score_lib_base score_lib_state score_lib_process score_plugin_scenario
+         score_lib_base score_lib_state score_lib_process score_plugin_curve
+         score_plugin_automation score_plugin_scenario
 )
 
 setup_score_plugin(${PROJECT_NAME})
@@ -137,5 +140,15 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     SOURCES tests/InspectorTest.cpp
     PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
   target_include_directories(score_plugin_dataset_inspector_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
+  # The columns made automations in the interval of the process: where the
+  # rows are in time, the range of the values, one undo step.
+  score_add_test(score_plugin_dataset_automation_test
+    APP
+    SOURCES tests/ConvertToAutomationsTest.cpp
+    PLUGINS score_plugin_dataset score_plugin_automation score_plugin_curve
+            score_plugin_scenario score_lib_process)
+  target_include_directories(score_plugin_dataset_automation_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 endif()
