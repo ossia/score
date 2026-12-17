@@ -73,6 +73,10 @@ struct Probe
   //! The first row was taken as a header but every column holds text: it may
   //! as well be data.
   bool headerAmbiguous{};
+  //! The tables of the file, for formats that hold several (sheets,
+  //! datasets): the names Recipe::sheetOrDataset takes. The rest of the probe
+  //! is of suggested.sheetOrDataset. Empty for formats of one table.
+  std::vector<QString> parts;
 };
 
 //! Shared between a reader on a worker thread and the GUI.
@@ -164,9 +168,9 @@ public:
   //! Bounded: reads at most the first 64 KiB or 64 rows.
   virtual std::optional<Probe> probe(const QString& path, QString& error) const = 0;
 
-  //! The same, read with the delimiter, header and skipped rows of @p hint,
-  //! for an import dialog whose user changed them. By default the plain probe:
-  //! formats without these settings.
+  //! The same, read with the delimiter, header, skipped rows and part of
+  //! @p hint, for an import dialog whose user changed them. By default the
+  //! plain probe: formats without these settings.
   virtual std::optional<Probe>
   reprobe(const QString& path, const Recipe& hint, QString& error) const;
 
@@ -239,10 +243,12 @@ Probe probeFromTable(const Table& t, const QString& format);
 //! The unit suggestTimeUnit gives these cells is a guess, and the cells are
 //! whole numbers: seconds, milliseconds and frame counts all look alike.
 //! Fractional values read as seconds without doubt.
+SCORE_PLUGIN_DATASET_EXPORT
 bool timeUnitAmbiguous(std::string_view name, std::span<const std::string> cells) noexcept;
 
 //! The columns a recipe asks for, in order, without the time column and the
 //! ones that do not exist.
+SCORE_PLUGIN_DATASET_EXPORT
 std::vector<int> selectedColumns(const Recipe& r, int fileColumns);
 }
 }

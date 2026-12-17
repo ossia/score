@@ -71,6 +71,22 @@ ImportDialog::ImportDialog(
   auto* form = new QFormLayout;
   settings->addLayout(form, 1);
 
+  // Only for files of several tables
+  if(m_probe.parts.size() > 1)
+  {
+    m_part = new QComboBox{this};
+    m_part->setObjectName(QStringLiteral("part"));
+    // As wide as the dialog lets it, whatever the names of the tables
+    m_part->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_part->setMinimumContentsLength(12);
+    for(const auto& part : m_probe.parts)
+      m_part->addItem(part);
+    const int idx = m_part->findText(m_probe.suggested.sheetOrDataset);
+    m_part->setCurrentIndex(idx < 0 ? 0 : idx);
+    m_part->setToolTip(tr("The sheet or dataset of the file to read"));
+    form->addRow(tr("Table"), m_part);
+  }
+
   // Only for formats that have one: the probe of the others leaves it at 0
   if(m_probe.suggested.delimiter != 0)
   {
@@ -163,6 +179,8 @@ ImportDialog::ImportDialog(
     m_timeUnit->setCurrentIndex(m_timeUnit->findData(int(m_probe.suggested.timeUnit)));
   }
 
+  if(m_part)
+    connect(m_part, &QComboBox::currentIndexChanged, this, [this] { reprobe(true); });
   if(m_delimiter)
     connect(m_delimiter, &QComboBox::currentIndexChanged, this, [this] { reprobe(); });
   connect(m_header, &QCheckBox::toggled, this, [this] { reprobe(); });
@@ -180,6 +198,8 @@ ImportDialog::~ImportDialog() = default;
 Recipe ImportDialog::recipe() const
 {
   Recipe r = m_probe.suggested;
+  if(m_part)
+    r.sheetOrDataset = m_part->currentText();
   if(m_delimiter)
     r.delimiter = char(m_delimiter->currentData().toInt());
   r.header = m_header->isChecked();
@@ -214,19 +234,30 @@ bool ImportDialog::rememberStorage() const
   return m_remember->isChecked();
 }
 
-void ImportDialog::reprobe()
+void ImportDialog::reprobe(bool partChanged)
 {
   const Recipe hint = recipe();
   QString error;
   auto p = m_reader.reprobe(m_path, hint, error);
   if(!p)
+  {
+    // Back to the table the rest of the dialog shows
+    if(partChanged && m_part)
+    {
+      const QSignalBlocker b{m_part};
+      m_part->setCurrentIndex(m_part->findText(m_probe.suggested.sheetOrDataset));
+    }
     return;
+  }
 
-  const bool sameColumns = p->names.size() == m_probe.names.size();
-  const int tc = hint.timeColumn < std::ssize(p->names) ? hint.timeColumn
-                                                         : p->suggested.timeColumn;
+  const bool sameColumns = !partChanged && p->names.size() == m_probe.names.size();
+  const int tc = !partChanged && hint.timeColumn < std::ssize(p->names)
+                     ? hint.timeColumn
+                     : p->suggested.timeColumn;
+  const TimeUnit unit = partChanged ? p->suggested.timeUnit : hint.timeUnit;
   m_probe = std::move(*p);
   // The settings stay as chosen
+  m_probe.suggested.sheetOrDataset = hint.sheetOrDataset;
   m_probe.suggested.delimiter = hint.delimiter;
   m_probe.suggested.header = hint.header;
   m_probe.suggested.skipRows = hint.skipRows;
@@ -240,7 +271,7 @@ void ImportDialog::reprobe()
   {
     const QSignalBlocker b{m_timeUnit};
     onTimeColumnChanged();
-    m_timeUnit->setCurrentIndex(m_timeUnit->findData(int(hint.timeUnit)));
+    m_timeUnit->setCurrentIndex(m_timeUnit->findData(int(unit)));
   }
   updateAccept();
 }

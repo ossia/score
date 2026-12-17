@@ -20,10 +20,10 @@ namespace Dataset
 /**
  * @brief How a dropped data file is read, asked before the drop.
  *
- * Starts from the reader's probe; a change of delimiter, header or skipped
- * rows probes the file again with them. The widgets have object names
- * ("delimiter", "header", "skipRows", "timeColumn", "timeUnit", "rate",
- * "columns", "storage", "remember") for the tests that answer it.
+ * Starts from the reader's probe; a change of part, delimiter, header or
+ * skipped rows probes the file again with them. The widgets have object names
+ * ("part", "delimiter", "header", "skipRows", "timeColumn", "timeUnit",
+ * "rate", "columns", "storage", "remember") for the tests that answer it.
  */
 class SCORE_PLUGIN_DATASET_EXPORT ImportDialog final : public QDialog
 {
@@ -42,7 +42,8 @@ public:
   bool rememberStorage() const;
 
 private:
-  void reprobe();
+  //! @p partChanged: another table, whose columns and time column are its own
+  void reprobe(bool partChanged = false);
   void fillPreview();
   void fillTimeColumns(int current);
   void fillColumns(const std::vector<int>& checked);
@@ -54,6 +55,7 @@ private:
   Probe m_probe;
 
   QTableWidget* m_preview{};
+  QComboBox* m_part{};
   QComboBox* m_delimiter{};
   QCheckBox* m_header{};
   QSpinBox* m_skip{};
