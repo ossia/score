@@ -117,7 +117,7 @@ TEST_CASE("CSV with a header: names, types and values", "[dataset][csv]")
   CHECK(t->columns[2].type == ossia::val_type::STRING);
   CHECK(t->any(2, 1) == ossia::value{std::string("y")});
   CHECK(t->time.empty());
-  CHECK(t->stride == 2);
+  CHECK(t->numericBlocks.size() == 2);
 }
 
 TEST_CASE("CSV delimiters are detected", "[dataset][csv]")
@@ -1113,7 +1113,7 @@ TEST_CASE("TableBuilder demotes a column by itself", "[dataset][table]")
   CHECK(t->rows == 3);
   CHECK(t->columns[0].storage == Storage::Numeric);
   CHECK(t->columns[0].offset == 0);
-  CHECK(t->stride == 1);
+  CHECK(t->numericBlocks.size() == 1);
   REQUIRE(t->columns[1].storage == Storage::Generic);
   CHECK(t->any(1, 0) == ossia::value{2.f});
   CHECK(t->any(1, 1) == ossia::value{std::string("x")});
@@ -1123,9 +1123,11 @@ TEST_CASE("TableBuilder demotes a column by itself", "[dataset][table]")
 
   auto copy = std::make_shared<Table>(*t);
   CHECK(sameContents(*t, *copy));
-  copy->block[0] = 2.f;
+  copy->numericBlocks[0].mut()[0] = 2.f;
   CHECK(!sameContents(*t, *copy));
-  copy->block[0] = 1.f;
-  copy->ragged[0].offsets[1] = 5;
+  // The copy changed, the original did not
+  CHECK(t->numeric(0, 0)[0] == 1.f);
+  copy->numericBlocks[0].mut()[0] = 1.f;
+  copy->ragged[0].offsets.mut()[1] = 5;
   CHECK(!copy->valid());
 }

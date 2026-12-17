@@ -25,7 +25,7 @@ namespace Dataset
  *
  * The widgets have object names ("source", "browse", "reload", "storage",
  * "timing", "timeColumn", "timeUnit", "rate", "interpolation", "missing",
- * "rowOutput", "maxEvents", "columns", "convert") for the tests that drive them.
+ * "rowOutput", "maxEvents", "columns", "editor", "convert") for the tests that drive them.
  */
 class SCORE_PLUGIN_DATASET_EXPORT InspectorWidget final
     : public Process::InspectorWidgetDelegate_T<ProcessModel>
@@ -68,6 +68,7 @@ private:
   QComboBox* m_rowOutput{};
   QSpinBox* m_maxEvents{};
   QListWidget* m_columns{};
+  QPushButton* m_editor{};
   QPushButton* m_convert{};
 };
 

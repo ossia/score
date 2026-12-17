@@ -35,8 +35,7 @@ struct ColumnInfo
   ossia::val_type type{ossia::val_type::FLOAT};
   //! Numeric: floats per row.
   uint32_t width{1};
-  //! Numeric: first float of the column in a row of the block.
-  //! Ragged / Generic: index in Table::ragged / Table::generic.
+  //! Index in Table::numericBlocks, Table::ragged or Table::generic.
   uint32_t offset{};
 
   // Computed once when the table is built, over the finite values.
@@ -48,36 +47,107 @@ struct ColumnInfo
   bool operator==(const ColumnInfo&) const noexcept = default;
 };
 
+/**
+ * @brief A block of a table shared between the tables made from one another.
+ *
+ * Read like the vector it holds. An edit of a table copies the Table, which
+ * copies only pointers, then mut() copies the one block it changes: the
+ * other blocks stay shared, so a cell edit costs one column.
+ */
+template <typename T>
+class SharedVector
+{
+public:
+  using vector_type = std::vector<T>;
+
+  SharedVector() noexcept = default;
+  SharedVector(vector_type v)
+      : m_p{v.empty() ? nullptr : std::make_shared<vector_type>(std::move(v))}
+  {
+  }
+  SharedVector& operator=(vector_type v)
+  {
+    *this = SharedVector{std::move(v)};
+    return *this;
+  }
+
+  const vector_type& get() const noexcept { return m_p ? *m_p : empty_vector(); }
+  operator const vector_type&() const noexcept { return get(); }
+  operator std::span<const T>() const noexcept { return get(); }
+
+  std::size_t size() const noexcept { return m_p ? m_p->size() : 0; }
+  bool empty() const noexcept { return !m_p || m_p->empty(); }
+  const T* data() const noexcept { return m_p ? m_p->data() : nullptr; }
+  const T& operator[](std::size_t i) const noexcept { return (*m_p)[i]; }
+  auto begin() const noexcept { return get().begin(); }
+  auto end() const noexcept { return get().end(); }
+  const T& front() const noexcept { return m_p->front(); }
+  const T& back() const noexcept { return m_p->back(); }
+
+  //! The vector to change: copied first when another table shares it.
+  vector_type& mut()
+  {
+    if(!m_p)
+      m_p = std::make_shared<vector_type>();
+    else if(m_p.use_count() != 1)
+      m_p = std::make_shared<vector_type>(*m_p);
+    // Always created non-const by this class
+    return const_cast<vector_type&>(*m_p);
+  }
+
+  //! What the storage is: equal for two tables that share it.
+  const void* identity() const noexcept { return m_p.get(); }
+
+  friend bool operator==(const SharedVector& a, const SharedVector& b) noexcept
+  {
+    return a.m_p == b.m_p || a.get() == b.get();
+  }
+  friend bool operator==(const SharedVector& a, const vector_type& b) noexcept
+  {
+    return a.get() == b;
+  }
+
+private:
+  static const vector_type& empty_vector() noexcept
+  {
+    static const vector_type e;
+    return e;
+  }
+  std::shared_ptr<const vector_type> m_p;
+};
+
 //! An imported data file. Immutable once built: shared as a TablePtr.
+//! Every column has its own block, so that tables made from one another by
+//! edits share the columns that did not change.
 struct SCORE_PLUGIN_DATASET_EXPORT Table
 {
   int64_t rows{};
   //! Nanoseconds, sorted. Empty: the rows are spaced by 1 / rate.
-  std::vector<int64_t> time;
+  SharedVector<int64_t> time;
   //! Rows per second when there is no time column.
   double rate{1.};
   std::vector<ColumnInfo> columns;
 
-  //! Numeric columns, row-major: rows × stride floats. NaN: missing.
-  uint32_t stride{};
-  std::vector<float> block;
+  //! Numeric columns, one block each, by the column's offset: rows × width
+  //! floats, a row after the other. NaN: missing.
+  std::vector<SharedVector<float>> numericBlocks;
 
   struct RaggedColumn
   {
-    std::vector<float> values;
+    SharedVector<float> values;
     //! rows + 1 entries: row r is values[offsets[r], offsets[r + 1]).
-    std::vector<uint64_t> offsets;
+    SharedVector<uint64_t> offsets;
     bool operator==(const RaggedColumn&) const noexcept = default;
   };
   std::vector<RaggedColumn> ragged;
 
   //! Generic columns: one value per row. A none value is missing.
-  std::vector<std::vector<ossia::value>> generic;
+  std::vector<SharedVector<ossia::value>> generic;
 
   std::span<const float> numeric(std::size_t col, int64_t row) const noexcept
   {
     const auto& c = columns[col];
-    return {block.data() + row * stride + c.offset, c.width};
+    return {numericBlocks[c.offset].data() + row * c.width, c.width};
   }
 
   std::span<const float> list(std::size_t col, int64_t row) const noexcept
@@ -115,6 +185,9 @@ ossia::value numericValue(std::span<const float> v, ossia::val_type type);
 //! Fills each column's min / max / mean / nonFinite.
 SCORE_PLUGIN_DATASET_EXPORT
 void computeStatistics(Table& t) noexcept;
+//! Those of one column.
+SCORE_PLUGIN_DATASET_EXPORT
+void computeStatistics(Table& t, std::size_t column) noexcept;
 
 /**
  * @brief Builds a Table row by row; used by the readers.

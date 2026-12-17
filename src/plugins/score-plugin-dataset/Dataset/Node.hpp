@@ -71,9 +71,11 @@ public:
   ossia::value_inlet loop_in;
   ossia::value_inlet position_in;
 
-  //! Read by the UI: the row playing and its data time, -1 when none.
+  //! Read by the UI: the row playing and its data time, -1 when none, and
+  //! the repetition of a loop that plays it, from 0.
   std::atomic<int64_t> shown_row{-1};
   std::atomic<int64_t> shown_time{-1};
+  std::atomic<int64_t> shown_loop{0};
 
 private:
   struct Pending
@@ -87,10 +89,15 @@ private:
     std::unique_ptr<ossia::value_outlet> port;
     NodeOutput::Kind kind{};
     int column{-1};
+    //! Numeric columns: their block, `width` floats per row
+    const float* numeric{};
+    uint32_t width{};
     Pending pending;
   };
 
   void readControls() noexcept;
+  //! m_pos into the loop, counting the repetitions it skips.
+  void wrapLoops() noexcept;
   int64_t playSegment(
       const ossia::token_request& t, double ratio, double from, double to,
       bool inclusive, double flicksAtFrom, double flicksPerNs, bool search) noexcept;
@@ -119,6 +126,7 @@ private:
   // Playback state
   ossia::time_value m_lastDate{};
   double m_pos{};    // Internal: data time at the end of the last tick
+  int64_t m_loops{}; // Internal, looping: repetitions before m_pos
   double m_offset{}; // FollowsParent: scrubbed away from the timeline
   double m_lastTo{-1.};
   int64_t m_cursor{};

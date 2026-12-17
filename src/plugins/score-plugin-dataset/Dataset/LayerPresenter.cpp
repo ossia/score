@@ -126,6 +126,8 @@ void LayerPresenter::updateMessage()
 
 void LayerPresenter::updatePlayhead()
 {
-  m_view->setPlayhead(m_model.playheadRow() >= 0 ? m_model.playheadTime() * 1e9 : -1.);
+  m_view->setPlayhead(
+      m_model.playheadRow() >= 0 ? m_model.playheadTime() * 1e9 : -1.,
+      m_model.playheadRepetition());
 }
 }

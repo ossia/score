@@ -108,11 +108,24 @@ bool validType(int t) noexcept
          || t == int(ossia::val_type::NONE);
 }
 
+// Raw data in parts an int can count: Qt before 6.7 takes an int length, and
+// a block can be larger.
+constexpr qint64 rawPart = qint64(1) << 30;
+
 template <typename T>
 void writeRaw(QDataStream& s, const std::vector<T>& v)
 {
   s << quint64(v.size());
-  s.writeRawData(reinterpret_cast<const char*>(v.data()), int(v.size() * sizeof(T)));
+  auto p = reinterpret_cast<const char*>(v.data());
+  for(qint64 left = qint64(v.size() * sizeof(T)); left > 0 && s.status() == QDataStream::Ok;)
+  {
+    const int n = int(std::min(left, rawPart));
+    // A destination that cannot hold it: the stream says so
+    if(s.writeRawData(p, n) != n)
+      s.setStatus(QDataStream::WriteFailed);
+    p += n;
+    left -= n;
+  }
 }
 
 template <typename T>
@@ -125,8 +138,26 @@ bool readRaw(QDataStream& s, std::vector<T>& v)
      || n > quint64(dev->bytesAvailable()) / sizeof(T))
     return false;
   v.resize(n);
-  const auto bytes = qint64(n * sizeof(T));
-  return n == 0 || s.readRawData(reinterpret_cast<char*>(v.data()), bytes) == bytes;
+  auto p = reinterpret_cast<char*>(v.data());
+  for(qint64 left = qint64(n * sizeof(T)); left > 0;)
+  {
+    const int k = int(std::min(left, rawPart));
+    if(s.readRawData(p, k) != k)
+      return false;
+    p += k;
+    left -= k;
+  }
+  return true;
+}
+
+template <typename T>
+bool readRaw(QDataStream& s, SharedVector<T>& out)
+{
+  std::vector<T> v;
+  if(!readRaw(s, v))
+    return false;
+  out = std::move(v);
+  return true;
 }
 }
 
@@ -138,11 +169,10 @@ void serializeTable(JSONReader& r, const Table& t)
   r.stream.StartObject();
   r.obj["Rows"] = t.rows;
   r.obj["Rate"] = t.rate;
-  r.obj["Stride"] = t.stride;
   if(!t.time.empty())
   {
     r.stream.Key("Time");
-    writeBlock(r, t.time, small);
+    writeBlock(r, t.time.get(), small);
   }
 
   r.stream.Key("Columns");
@@ -160,8 +190,11 @@ void serializeTable(JSONReader& r, const Table& t)
   }
   r.stream.EndArray();
 
-  r.stream.Key("Block");
-  writeBlock(r, t.block, small);
+  r.stream.Key("Numeric");
+  r.stream.StartArray();
+  for(const auto& b : t.numericBlocks)
+    writeBlock(r, b.get(), small);
+  r.stream.EndArray();
 
   r.stream.Key("Ragged");
   r.stream.StartArray();
@@ -169,9 +202,9 @@ void serializeTable(JSONReader& r, const Table& t)
   {
     r.stream.StartObject();
     r.stream.Key("Values");
-    writeBlock(r, rc.values, small);
+    writeBlock(r, rc.values.get(), small);
     r.stream.Key("Offsets");
-    writeBlock(r, rc.offsets, small);
+    writeBlock(r, rc.offsets.get(), small);
     r.stream.EndObject();
   }
   r.stream.EndArray();
@@ -200,11 +233,13 @@ std::shared_ptr<Table> deserializeTable(const rapidjson::Value& v)
   if(!score::parseJsonField(obj, "Rows", t->rows) || t->rows < 0)
     return {};
   score::parseJsonField(obj, "Rate", t->rate);
-  if(!score::parseJsonField(obj, "Stride", t->stride))
-    return {};
   if(auto time = obj.tryGet("Time"))
-    if(!readBlock(time->obj, t->time))
+  {
+    std::vector<int64_t> v;
+    if(!readBlock(time->obj, v))
       return {};
+    t->time = std::move(v);
+  }
 
   auto cols = obj.tryGet("Columns");
   if(!cols || !cols->obj.IsArray())
@@ -232,9 +267,17 @@ std::shared_ptr<Table> deserializeTable(const rapidjson::Value& v)
     t->columns.push_back(std::move(c));
   }
 
-  auto block = obj.tryGet("Block");
-  if(!block || !readBlock(block->obj, t->block))
+  auto numeric = obj.tryGet("Numeric");
+  if(!numeric || !numeric->obj.IsArray())
     return {};
+  t->numericBlocks.reserve(numeric->obj.Size());
+  for(const auto& bv : numeric->obj.GetArray())
+  {
+    std::vector<float> v;
+    if(!readBlock(bv, v))
+      return {};
+    t->numericBlocks.emplace_back(std::move(v));
+  }
 
   if(auto ragged = obj.tryGet("Ragged"))
   {
@@ -249,9 +292,11 @@ std::shared_ptr<Table> deserializeTable(const rapidjson::Value& v)
       auto offsets = rv.FindMember("Offsets");
       if(values == rv.MemberEnd() || offsets == rv.MemberEnd())
         return {};
-      auto& rc = t->ragged.emplace_back();
-      if(!readBlock(values->value, rc.values) || !readBlock(offsets->value, rc.offsets))
+      std::vector<float> vals;
+      std::vector<uint64_t> offs;
+      if(!readBlock(values->value, vals) || !readBlock(offsets->value, offs))
         return {};
+      t->ragged.push_back({std::move(vals), std::move(offs)});
     }
   }
 
@@ -264,7 +309,7 @@ std::shared_ptr<Table> deserializeTable(const rapidjson::Value& v)
     {
       if(!gv.IsArray())
         return {};
-      auto& g = t->generic.emplace_back();
+      std::vector<ossia::value> g;
       g.reserve(gv.Size());
       for(const auto& e : gv.GetArray())
       {
@@ -273,6 +318,7 @@ std::shared_ptr<Table> deserializeTable(const rapidjson::Value& v)
         ew.writeTo(val);
         g.push_back(std::move(val));
       }
+      t->generic.emplace_back(std::move(g));
     }
   }
 
@@ -286,9 +332,8 @@ std::shared_ptr<Table> deserializeTable(const rapidjson::Value& v)
 void serializeTable(DataStreamReader& r, const Table& t)
 {
   auto& s = r.stream().stream;
-  s << qint64(t.rows) << t.rate << quint32(t.stride);
-  writeRaw(s, t.time);
-  writeRaw(s, t.block);
+  s << qint64(t.rows) << t.rate;
+  writeRaw(s, t.time.get());
 
   s << quint32(t.columns.size());
   for(const auto& c : t.columns)
@@ -301,11 +346,15 @@ void serializeTable(DataStreamReader& r, const Table& t)
     s << qint64(c.nonFinite);
   }
 
+  s << quint32(t.numericBlocks.size());
+  for(const auto& b : t.numericBlocks)
+    writeRaw(s, b.get());
+
   s << quint32(t.ragged.size());
   for(const auto& rc : t.ragged)
   {
-    writeRaw(s, rc.values);
-    writeRaw(s, rc.offsets);
+    writeRaw(s, rc.values.get());
+    writeRaw(s, rc.offsets.get());
   }
 
   s << quint32(t.generic.size());
@@ -325,11 +374,9 @@ std::shared_ptr<Table> deserializeTable(DataStreamWriter& w)
   bool ok = true;
 
   qint64 rows{};
-  quint32 stride{};
-  s >> rows >> t->rate >> stride;
+  s >> rows >> t->rate;
   t->rows = rows;
-  t->stride = stride;
-  ok = ok && rows >= 0 && readRaw(s, t->time) && readRaw(s, t->block);
+  ok = ok && rows >= 0 && readRaw(s, t->time);
 
   auto bounded = [&](quint64 n, std::size_t min_bytes) {
     auto dev = s.device();
@@ -366,6 +413,20 @@ std::shared_ptr<Table> deserializeTable(DataStreamWriter& w)
     }
   }
 
+  quint32 nnumeric{};
+  if(ok)
+  {
+    s >> nnumeric;
+    ok = bounded(nnumeric, 8);
+  }
+  if(ok)
+  {
+    t->numericBlocks.resize(nnumeric);
+    for(auto& b : t->numericBlocks)
+      if(!(ok = readRaw(s, b)))
+        break;
+  }
+
   quint32 nragged{};
   if(ok)
   {
@@ -389,13 +450,14 @@ std::shared_ptr<Table> deserializeTable(DataStreamWriter& w)
   if(ok)
   {
     t->generic.resize(ngeneric);
-    for(auto& g : t->generic)
+    for(auto& shared : t->generic)
     {
       quint64 n{};
       s >> n;
       // A value is at least its type and its delimiter
       if(!(ok = bounded(n, 12)))
         break;
+      auto& g = shared.mut();
       g.resize(n);
       for(auto& v : g)
       {

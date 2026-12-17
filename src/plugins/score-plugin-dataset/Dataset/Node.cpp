@@ -14,6 +14,16 @@
 namespace Dataset
 {
 using namespace Playback;
+namespace
+{
+bool allNaN(std::span<const float> v) noexcept
+{
+  for(float f : v)
+    if(!ossia::safe_isnan(f))
+      return false;
+  return true;
+}
+}
 
 dataset_node::dataset_node(
     TablePtr table, std::span<const NodeOutput> outputs, Timing timing, RowRange range,
@@ -51,8 +61,14 @@ dataset_node::dataset_node(
     {
       if(m_table && o.column >= 0 && o.column < std::ssize(m_table->columns))
       {
+        const auto& c = m_table->columns[o.column];
         out.column = o.column;
-        width = std::max(width, m_table->columns[o.column].width);
+        width = std::max(width, c.width);
+        if(c.storage == Storage::Numeric)
+        {
+          out.numeric = m_table->numericBlocks[c.offset].data();
+          out.width = c.width;
+        }
       }
     }
     (*out.port)->get_data().reserve(reserved);
@@ -135,11 +151,16 @@ void dataset_node::run(
   else
   {
     if(scrubbed)
+    {
       m_pos = m_scrubTarget;
+    }
     else if(transport_jump)
+    {
       m_pos = toData(t.prev_date.impl, flicks_per_ns);
+      m_loops = 0;
+    }
     if(looping)
-      m_pos = wrap(m_pos, loop_ns);
+      wrapLoops();
     from = m_pos;
   }
   const bool jump = transport_jump || scrubbed;
@@ -180,6 +201,8 @@ void dataset_node::run(
           if(pieces == 16)
           {
             // A loop much shorter than a tick: the rest is not played
+            if(loop_ns > 0)
+              m_loops += int64_t(std::floor(to / double(loop_ns)));
             end = wrap(to, loop_ns);
             m_lastTo = -1.;
             break;
@@ -196,6 +219,7 @@ void dataset_node::run(
               search);
           flicks_at += (double(loop_ns) - seg_from) * flicks_per_ns;
           to -= double(loop_ns);
+          m_loops++;
           seg_from = 0.;
           m_cursor = m_span.first;
           m_lastTo = 0.;
@@ -213,8 +237,9 @@ void dataset_node::run(
     else
     {
       m_pos = toData(t.date.impl, flicks_per_ns);
+      m_loops = 0;
       if(looping)
-        m_pos = wrap(m_pos, loop_ns);
+        wrapLoops();
       from = m_pos;
     }
     end = from;
@@ -233,6 +258,16 @@ void dataset_node::run(
   const int64_t row = rowAt(*m_table, m_span, end);
   shown_row.store(row >= m_span.first ? row : -1, std::memory_order_relaxed);
   shown_time.store(std::llround(end), std::memory_order_relaxed);
+  shown_loop.store(looping ? m_loops : 0, std::memory_order_relaxed);
+}
+
+void dataset_node::wrapLoops() noexcept
+{
+  const int64_t loop_ns = m_span.loopNs;
+  if(loop_ns <= 0)
+    return;
+  m_loops += int64_t(std::floor(m_pos / double(loop_ns)));
+  m_pos = wrap(m_pos, loop_ns);
 }
 
 int64_t dataset_node::playSegment(
@@ -282,7 +317,8 @@ void dataset_node::onRow(int64_t row, int64_t frame) noexcept
       case NodeOutput::Column:
         if(o.column < 0)
           break;
-        if(missing(*m_table, o.column, row))
+        if(o.numeric ? allNaN({o.numeric + row * o.width, o.width})
+                     : missing(*m_table, o.column, row))
         {
           any_missing = true;
           if(skip)
@@ -356,10 +392,15 @@ void dataset_node::writeNumeric(Out& o, std::span<const float> v, int64_t frame)
 void dataset_node::writeColumn(Out& o, int64_t row, int64_t frame) noexcept
 {
   const Table& table = *m_table;
-  const auto& c = table.columns[o.column];
-  if(c.storage == Storage::Numeric)
+  if(o.numeric)
   {
-    const std::span<float> out{m_scratch.data(), c.width};
+    if(const std::span<const float> v{o.numeric + row * o.width, o.width}; !allNaN(v))
+    {
+      writeNumeric(o, v, frame);
+      return;
+    }
+    // Missing: the policy decides
+    const std::span<float> out{m_scratch.data(), o.width};
     if(cell(table, m_span, o.column, row, m_params.missing, out))
       writeNumeric(o, out, frame);
   }

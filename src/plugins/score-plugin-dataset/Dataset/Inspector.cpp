@@ -2,6 +2,8 @@
 
 #include <Process/OfflineAction/OfflineAction.hpp>
 
+#include <Effect/EffectLayer.hpp>
+
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
@@ -209,6 +211,14 @@ InspectorWidget::InspectorWidget(
   lay->addRow(tr("Columns"), m_columns);
   connect(m_columns, &QListWidget::itemChanged, this, [this] { submitColumns(); });
 
+  m_editor = new QPushButton{tr("Open editor"), this};
+  m_editor->setObjectName(QStringLiteral("editor"));
+  m_editor->setToolTip(tr("The rows and their statistics, a filter, the rows played"));
+  lay->addRow(m_editor);
+  connect(m_editor, &QPushButton::clicked, this, [this] {
+    Process::setupExternalUI(const_cast<ProcessModel&>(process()), m_ctx, true);
+  });
+
   m_convert = new QPushButton{tr("Convert to automations"), this};
   m_convert->setObjectName(QStringLiteral("convert"));
   m_convert->setToolTip(
@@ -293,7 +303,15 @@ void InspectorWidget::setFile(const QString& path)
   if(auto* reader = readers.forPath(path))
   {
     QString error;
-    if(auto p = reader->probe(path, error))
+    // The settings in place still hold for a file of the same columns, read
+    // the same way; for any other, those its probe suggests
+    const Recipe& old = process().recipe();
+    std::optional<Probe> same;
+    if(old.format == reader->format() && !m_fileColumns.empty())
+      same = reader->reprobe(path, old, error);
+    if(same && same->names == m_fileColumns)
+      r = old;
+    else if(auto p = reader->probe(path, error))
       r = p->suggested;
     else
       r.format = reader->format();

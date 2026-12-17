@@ -188,13 +188,83 @@ void ProcessModel::setMissing(MissingPolicy m)
   rebuildOutlets();
 }
 
+void ProcessModel::setSelection(const ColumnSelection& s)
+{
+  auto sel = s;
+  auto cols = resolve(sel);
+  if(sel == m_selection && cols == m_selectedColumns)
+    return;
+  m_selection = std::move(sel);
+  const bool moved = cols != m_selectedColumns;
+  m_selectedColumns = std::move(cols);
+  selectionChanged(m_selection);
+  if(moved)
+    selectedColumnsChanged(m_selectedColumns);
+  rebuildOutlets();
+}
+
 void ProcessModel::setSelectedColumns(const std::vector<int>& c)
 {
-  if(m_selectedColumns == c)
-    return;
-  m_selectedColumns = c;
-  selectedColumnsChanged(c);
-  rebuildOutlets();
+  setSelection(selectionOf(c));
+}
+
+ColumnSelection ProcessModel::selectionOf(const std::vector<int>& c) const
+{
+  ColumnSelection s;
+  s.reserve(c.size());
+  const int n = m_table ? int(std::ssize(m_table->columns)) : 0;
+  for(int i : c)
+  {
+    if(i < 0)
+      continue;
+    s.push_back({i < n ? m_table->columns[i].name : std::string{}, int32_t(i)});
+  }
+  return s;
+}
+
+std::vector<int> ProcessModel::resolve(ColumnSelection& s) const
+{
+  std::vector<int> cols;
+  cols.reserve(s.size());
+  if(!m_table)
+  {
+    for(const auto& r : s)
+      if(r.index >= 0)
+        cols.push_back(r.index);
+    return cols;
+  }
+
+  const auto& tc = m_table->columns;
+  const int n = int(std::ssize(tc));
+  for(auto& r : s)
+  {
+    int found = -1;
+    if(r.name.empty())
+    {
+      if(r.index >= 0 && r.index < n)
+        found = r.index;
+    }
+    else if(r.index >= 0 && r.index < n && tc[r.index].name == r.name)
+    {
+      // Among columns of the same name, the one chosen
+      found = r.index;
+    }
+    else
+    {
+      for(int k = 0; k < n; k++)
+        if(tc[k].name == r.name)
+        {
+          found = k;
+          break;
+        }
+    }
+    if(found >= 0 && std::find(cols.begin(), cols.end(), found) == cols.end())
+    {
+      r.index = found;
+      cols.push_back(found);
+    }
+  }
+  return cols;
 }
 
 void ProcessModel::setRowOutput(RowOutput r)
@@ -229,7 +299,7 @@ std::vector<int> ProcessModel::outputColumns() const
   if(!m_table)
     return cols;
   const int n = std::ssize(m_table->columns);
-  if(m_selectedColumns.empty())
+  if(m_selection.empty())
   {
     cols.resize(n);
     for(int i = 0; i < n; i++)
@@ -237,6 +307,8 @@ std::vector<int> ProcessModel::outputColumns() const
   }
   else
   {
+    // None of the columns chosen is in the table: no column outlet, until a
+    // file that has them is read
     cols.reserve(m_selectedColumns.size());
     for(int c : m_selectedColumns)
       if(c >= 0 && c < n && std::find(cols.begin(), cols.end(), c) == cols.end())
@@ -249,46 +321,33 @@ void ProcessModel::setTable(TablePtr t)
 {
   // The columns chosen are those of the same name in the new table: a file
   // read again can have gained, lost or reordered columns.
-  bool remapped = false;
-  if(m_table && t && !m_selectedColumns.empty())
-  {
-    std::vector<int> cols;
-    cols.reserve(m_selectedColumns.size());
-    const int n = std::ssize(m_table->columns);
-    for(int c : m_selectedColumns)
-    {
-      if(c < 0 || c >= n)
-        continue;
-      const auto& name = m_table->columns[c].name;
-      for(std::size_t k = 0; k < t->columns.size(); k++)
-        if(t->columns[k].name == name)
-        {
-          cols.push_back(int(k));
-          break;
-        }
-    }
-    if(!cols.empty() && cols != m_selectedColumns)
-    {
-      m_selectedColumns = std::move(cols);
-      remapped = true;
-    }
-  }
-
   m_table = std::move(t);
-  if(remapped)
+  auto sel = m_selection;
+  auto cols = resolve(sel);
+  if(sel != m_selection)
+  {
+    m_selection = std::move(sel);
+    selectionChanged(m_selection);
+  }
+  if(cols != m_selectedColumns)
+  {
+    m_selectedColumns = std::move(cols);
     selectedColumnsChanged(m_selectedColumns);
+  }
   rebuildOutlets();
   tableChanged();
   if(m_table)
     setStatus(Status::Ready);
 }
 
-void ProcessModel::setPlayhead(int64_t row, double time)
+void ProcessModel::setPlayhead(int64_t row, double time, int64_t repetition)
 {
-  if(m_playheadRow == row && m_playheadTime == time)
+  if(m_playheadRow == row && m_playheadTime == time
+     && m_playheadRepetition == repetition)
     return;
   m_playheadRow = row;
   m_playheadTime = time;
+  m_playheadRepetition = repetition;
   playheadChanged();
 }
 
@@ -574,7 +633,7 @@ void DataStreamReader::read(const Dataset::ProcessModel& p)
   m_stream.stream << int8_t(p.m_storage) << int8_t(p.m_timing)
                   << int8_t(p.m_interpolation) << int8_t(p.m_missing)
                   << int8_t(p.m_rowOutput);
-  m_stream << p.m_selectedColumns << p.m_range << int32_t(p.m_maxEventsPerTick);
+  m_stream << p.m_selection << p.m_range << int32_t(p.m_maxEventsPerTick);
 
   const bool embedded = p.m_storage == Dataset::StorageMode::Embedded && p.m_table;
   m_stream << embedded;
@@ -597,13 +656,14 @@ void DataStreamWriter::write(Dataset::ProcessModel& p)
   readEnum(*this, p.m_missing, MissingPolicy::Flag);
   readEnum(*this, p.m_rowOutput, RowOutput::Map);
   int32_t max_events{};
-  m_stream >> p.m_selectedColumns >> p.m_range >> max_events;
+  m_stream >> p.m_selection >> p.m_range >> max_events;
   p.m_maxEventsPerTick = std::max(0, max_events);
 
   bool embedded{};
   m_stream >> embedded;
   if(embedded)
     p.m_table = deserializeTable(*this);
+  p.m_selectedColumns = p.resolve(p.m_selection);
   checkDelimiter();
 }
 
@@ -618,7 +678,19 @@ void JSONReader::read(const Dataset::ProcessModel& p)
   obj["Interpolation"] = int(p.m_interpolation);
   obj["Missing"] = int(p.m_missing);
   obj["RowOutput"] = int(p.m_rowOutput);
-  obj["Columns"] = p.m_selectedColumns;
+  {
+    std::vector<int> indices;
+    indices.reserve(p.m_selection.size());
+    stream.Key("ColumnNames");
+    stream.StartArray();
+    for(const auto& r : p.m_selection)
+    {
+      indices.push_back(r.index);
+      stream.String(r.name.data(), rapidjson::SizeType(r.name.size()));
+    }
+    stream.EndArray();
+    obj["Columns"] = indices;
+  }
   stream.Key("Range");
   stream.StartArray();
   stream.Int64(p.m_range.first);
@@ -651,14 +723,26 @@ void JSONWriter::write(Dataset::ProcessModel& p)
   readEnum(*this, "Missing", p.m_missing, MissingPolicy::Flag);
   readEnum(*this, "RowOutput", p.m_rowOutput, RowOutput::Map);
 
-  p.m_selectedColumns.clear();
+  p.m_selection.clear();
   if(auto c = obj.tryGet("Columns"); c && c->obj.IsArray())
   {
     const auto& arr = c->obj.GetArray();
-    p.m_selectedColumns.reserve(arr.Size());
-    for(const auto& v : arr)
-      if(v.IsInt() && v.GetInt() >= 0)
-        p.m_selectedColumns.push_back(v.GetInt());
+    // Names next to the indices; older documents have the indices only
+    auto names = obj.tryGet("ColumnNames");
+    const bool named
+        = names && names->obj.IsArray() && names->obj.Size() == arr.Size();
+    p.m_selection.reserve(arr.Size());
+    for(rapidjson::SizeType i = 0; i < arr.Size(); i++)
+    {
+      const auto& v = arr[i];
+      if(!v.IsInt() || v.GetInt() < -1)
+        continue;
+      ColumnRef r{{}, v.GetInt()};
+      if(named && names->obj[i].IsString())
+        r.name.assign(names->obj[i].GetString(), names->obj[i].GetStringLength());
+      if(r.index >= 0 || !r.name.empty())
+        p.m_selection.push_back(std::move(r));
+    }
   }
   if(auto r = obj.tryGet("Range"); r && r->obj.IsArray() && r->obj.Size() == 2
                                    && r->obj[0].IsInt64() && r->obj[1].IsInt64())
@@ -672,4 +756,5 @@ void JSONWriter::write(Dataset::ProcessModel& p)
   if(p.m_storage == StorageMode::Embedded)
     if(auto t = obj.tryGet("Table"); t && t->obj.IsObject())
       p.m_table = deserializeTable(t->obj);
+  p.m_selectedColumns = p.resolve(p.m_selection);
 }

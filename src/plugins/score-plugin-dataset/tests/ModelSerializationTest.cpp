@@ -20,6 +20,7 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QIODevice>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QThread>
@@ -31,6 +32,8 @@
 #include <Dataset/Settings/Model.hpp>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <cstring>
 
 using namespace Dataset;
 
@@ -205,8 +208,8 @@ TEST_CASE("Dataset table encodings round trip bit for bit", "[dataset][serializa
       serializeTable(r, *t);
       const QByteArray json = r.toByteArray();
       const bool small = rows * 5 < jsonArrayCellLimit;
-      CHECK(json.contains("\"Block\":[") == small);
-      CHECK(json.contains("\"Block\":\"") == !small);
+      CHECK(json.contains("\"Numeric\":[[") == small);
+      CHECK(json.contains("\"Numeric\":[\"") == !small);
 
       const auto doc = readJson(json);
       auto back = deserializeTable(doc);
@@ -249,6 +252,157 @@ TEST_CASE("Dataset table encodings round trip bit for bit", "[dataset][serializa
   });
 }
 
+namespace
+{
+//! Keeps what is written; a large write as its size, first and last bytes,
+//! after checking that the bytes between are zeros.
+class Recorder final : public QIODevice
+{
+public:
+  struct Segment
+  {
+    QByteArray bytes;
+    qint64 size{};
+  };
+  std::vector<Segment> segments;
+  qint64 total{};
+  bool zeros{true};
+  static constexpr qint64 edge = 16;
+
+  Recorder() { open(QIODevice::WriteOnly | QIODevice::Unbuffered); }
+
+  //! The recorded stream, played back.
+  class Player;
+
+protected:
+  qint64 readData(char*, qint64) override { return -1; }
+  qint64 writeData(const char* d, qint64 n) override
+  {
+    total += n;
+    if(n <= 4 * edge)
+    {
+      if(segments.empty() || segments.back().size)
+        segments.emplace_back();
+      segments.back().bytes.append(d, n);
+      return n;
+    }
+    static const std::vector<char> zero(1 << 16);
+    for(qint64 at = edge; at < n - edge && zeros;)
+    {
+      const qint64 k = std::min<qint64>(zero.size(), n - edge - at);
+      zeros = std::memcmp(d + at, zero.data(), k) == 0;
+      at += k;
+    }
+    Segment s;
+    s.size = n;
+    s.bytes.append(d, edge);
+    s.bytes.append(d + n - edge, edge);
+    segments.push_back(std::move(s));
+    return n;
+  }
+};
+
+class Recorder::Player final : public QIODevice
+{
+public:
+  explicit Player(const Recorder& r)
+      : m_rec{r}
+  {
+    open(QIODevice::ReadOnly | QIODevice::Unbuffered);
+  }
+  qint64 size() const override { return m_rec.total; }
+
+protected:
+  qint64 writeData(const char*, qint64) override { return -1; }
+  qint64 readData(char* out, qint64 n) override
+  {
+    qint64 at = pos(), done = 0;
+    qint64 start = 0;
+    for(const auto& s : m_rec.segments)
+    {
+      const qint64 len = s.size ? s.size : s.bytes.size();
+      if(at < start + len && done < n)
+      {
+        const qint64 off = at - start;
+        const qint64 k = std::min(len - off, n - done);
+        if(!s.size)
+          std::memcpy(out + done, s.bytes.constData() + off, k);
+        else
+        {
+          std::memset(out + done, 0, k);
+          for(qint64 i = 0; i < k; i++)
+          {
+            const qint64 b = off + i;
+            if(b < edge)
+              out[done + i] = s.bytes[b];
+            else if(b >= len - edge)
+              out[done + i] = s.bytes[edge + (b - (len - edge))];
+            else
+              i = std::max(i, len - edge - off - 1);
+          }
+        }
+        done += k;
+        at += k;
+      }
+      start += len;
+    }
+    return done;
+  }
+
+private:
+  const Recorder& m_rec;
+};
+}
+
+// A numeric block of 2 GiB is written whole and read back: its size does not
+// go through an int. 64-bit only: such a block does not fit a 32-bit process.
+TEST_CASE(
+    "Dataset table: a block of 2 GiB through the binary format",
+    "[dataset][serialization][large]")
+{
+  if constexpr(sizeof(void*) < 8)
+    return;
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    constexpr int64_t rows = int64_t(1) << 29;
+    Recorder rec;
+    {
+      auto t = std::make_shared<Table>();
+      t->rows = rows;
+      t->rate = 1.;
+      ColumnInfo c;
+      c.name = "big";
+      c.storage = Storage::Numeric;
+      c.type = ossia::val_type::FLOAT;
+      c.width = 1;
+      t->columns.push_back(c);
+      std::vector<float> v(rows);
+      v.front() = 1.5f;
+      v.back() = -2.5f;
+      t->numericBlocks.emplace_back(std::move(v));
+      REQUIRE(t->valid());
+
+      DataStreamReader w{&rec};
+      serializeTable(w, *t);
+      CHECK(w.stream().stream.status() == QDataStream::Ok);
+    }
+    CHECK(rec.zeros);
+    REQUIRE(rec.total > rows * qint64(sizeof(float)));
+
+    Recorder::Player play{rec};
+    DataStreamWriter r{&play};
+    auto back = deserializeTable(r);
+    REQUIRE(back);
+    REQUIRE(back->rows == rows);
+    REQUIRE(back->numericBlocks.size() == 1);
+    const auto& b = back->numericBlocks[0].get();
+    REQUIRE(int64_t(b.size()) == rows);
+    CHECK(b.front() == 1.5f);
+    CHECK(b.back() == -2.5f);
+    CHECK(b[rows / 2] == 0.f);
+    CHECK(b[rows - 2] == 0.f);
+  });
+}
+
 TEST_CASE("Dataset table: malformed documents give no table", "[dataset][serialization]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext&) {
@@ -267,9 +421,9 @@ TEST_CASE("Dataset table: malformed documents give no table", "[dataset][seriali
     broken("\"Rows\":9", "\"Rows\":10");
     broken("\"Rows\":9", "\"Rows\":-1");
     broken("\"Rows\":9", "\"Rows\":\"9\"");
-    broken("\"Stride\":4", "\"Stride\":5");
-    broken("\"Block\":[", "\"Block\":[1,");
-    broken("\"Block\":[", "\"Nope\":[");
+    broken("\"Numeric\":[[", "\"Numeric\":[[1,");
+    broken("\"Numeric\":[[", "\"Numeric\":[[],[");
+    broken("\"Numeric\":[", "\"Nope\":[");
     broken("\"Offsets\":[0", "\"Offsets\":[1");
     broken("\"Columns\":[", "\"Columns\":{},\"X\":[");
     broken("\"Storage\":2", "\"Storage\":7");
@@ -285,13 +439,13 @@ TEST_CASE("Dataset table: malformed documents give no table", "[dataset][seriali
     JSONReader rb;
     serializeTable(rb, *big);
     std::string bj = rb.toByteArray().toStdString();
-    const auto p = bj.find("\"Block\":\"");
+    const auto p = bj.find("\"Numeric\":[\"");
     REQUIRE(p != std::string::npos);
     auto s1 = bj;
-    s1.insert(p + 9, "!!");
+    s1.insert(p + 12, "!!");
     CHECK(!deserializeTable(readJson(QByteArray::fromStdString(s1))));
     auto s2 = bj;
-    s2.insert(p + 9, "AAAA");
+    s2.insert(p + 12, "AAAA");
     CHECK(!deserializeTable(readJson(QByteArray::fromStdString(s2))));
 
     // Truncated binary data. Not past the generic values: score's value
@@ -307,6 +461,94 @@ TEST_CASE("Dataset table: malformed documents give no table", "[dataset][seriali
       DataStreamWriter rd{bytes.left(cut)};
       CHECK(!deserializeTable(rd));
     }
+  });
+}
+
+// Rows and widths are the document's to choose: 2^62 rows of 4 floats is 2^64
+// floats, which wraps to the size of an empty block. A table with such
+// sizes gives rows backed by nothing; it is not loaded, also in a process.
+TEST_CASE("Dataset table: sizes that wrap give no table", "[dataset][serialization]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    const std::string wraps
+        = R"({"Rows":4611686018427387904,"Rate":1.0,"Columns":[)"
+          R"({"Name":"p","Unit":"","Storage":0,"Type":4,"Width":4,"Offset":0}],)"
+          R"("Numeric":[[]],"Ragged":[],"Generic":[]})";
+    CHECK(!deserializeTable(readJson(QByteArray::fromStdString(wraps))));
+
+    // The same table with its 2 rows: loads
+    const std::string fine
+        = R"({"Rows":2,"Rate":1.0,"Columns":[)"
+          R"({"Name":"p","Unit":"","Storage":0,"Type":4,"Width":4,"Offset":0}],)"
+          R"("Numeric":[[1,2,3,4,5,6,7,8]],"Ragged":[],"Generic":[]})";
+    auto t = deserializeTable(readJson(QByteArray::fromStdString(fine)));
+    REQUIRE(t);
+    CHECK(t->value(0, 1) == ossia::value{ossia::vec4f{5.f, 6.f, 7.f, 8.f}});
+
+    // A ragged column of as many rows as an int64 holds: rows + 1 offsets
+    const std::string ragged
+        = R"({"Rows":9223372036854775807,"Rate":1.0,"Columns":[)"
+          R"({"Name":"l","Unit":"","Storage":1,"Type":8,"Width":0,"Offset":0}],)"
+          R"("Numeric":[],"Ragged":[{"Values":[],"Offsets":[0]}],"Generic":[]})";
+    CHECK(!deserializeTable(readJson(QByteArray::fromStdString(ragged))));
+
+    // A width the type does not have: vec3 of 2 floats, int of 2
+    const auto typed = [](int type, int width, std::string_view values) {
+      return R"({"Rows":1,"Rate":1.0,"Columns":[{"Name":"p","Unit":"","Storage":0,"Type":)"
+             + std::to_string(type) + R"(,"Width":)" + std::to_string(width)
+             + R"(,"Offset":0}],"Numeric":[[)" + std::string(values)
+             + R"(]],"Ragged":[],"Generic":[]})";
+    };
+    CHECK(!deserializeTable(readJson(QByteArray::fromStdString(typed(3, 2, "1,2")))));
+    CHECK(!deserializeTable(readJson(QByteArray::fromStdString(typed(1, 2, "1,2")))));
+    CHECK(deserializeTable(readJson(QByteArray::fromStdString(typed(2, 2, "1,2")))));
+    CHECK(deserializeTable(readJson(QByteArray::fromStdString(typed(8, 5, "1,2,3,4,5")))));
+
+    // In an embedded process
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    QObject* owner = new QObject{&doc->model()};
+    ProcessModel proc{TimeVal::fromMsecs(1000.), Id<Process::ProcessModel>{1}, owner};
+    proc.setStorage(StorageMode::Embedded);
+    proc.setTable(deserializeTable(readJson(QByteArray::fromStdString(fine))));
+    REQUIRE(proc.table());
+    std::string json = processJson(proc).toStdString();
+    const auto from = json.find(R"("Rows":2,)");
+    REQUIRE(from != std::string::npos);
+    const auto to = json.find(R"("Ragged")", from);
+    REQUIRE(to != std::string::npos);
+    json.replace(from, to - from, wraps.substr(1, wraps.find(R"("Ragged")") - 1));
+    auto clone = fromJson(QByteArray::fromStdString(json), doc->context(), owner);
+    REQUIRE(clone);
+    CHECK(!clone->table());
+    CHECK(clone->storage() == StorageMode::Embedded);
+    delete clone;
+  });
+}
+
+// Numeric columns side by side in one row-major block ("Stride", "Block") was
+// the layout of an intermediate version that no release saved: such a table
+// is not read.
+TEST_CASE(
+    "Dataset table: numeric columns not in blocks of their own give no table",
+    "[dataset][serialization]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    const std::string columns
+        = R"([{"Name":"a","Unit":"s","Storage":0,"Type":0,"Width":1,"Offset":0},)"
+          R"({"Name":"v","Unit":"","Storage":0,"Type":2,"Width":2,"Offset":1}])";
+    const std::string json = R"({"Rows":2,"Rate":1.0,"Stride":3,"Time":[0,10],"Columns":)"
+                             + columns
+                             + R"(,"Block":[0.5,1,2,1.5,3,4],"Ragged":[],"Generic":[]})";
+    CHECK(!deserializeTable(readJson(QByteArray::fromStdString(json))));
+
+    // The same table in the current layout is read
+    const std::string current
+        = R"({"Rows":2,"Rate":1.0,"Time":[0,10],"Columns":)" + columns
+          + R"(,"Numeric":[[0.5,1.5],[1,2,3,4]],"Ragged":[],"Generic":[]})";
+    auto t = deserializeTable(readJson(QByteArray::fromStdString(current)));
+    REQUIRE(t);
+    CHECK(t->value(1, 1) == ossia::value{ossia::vec2f{3.f, 4.f}});
   });
 }
 

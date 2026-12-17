@@ -293,6 +293,135 @@ TEST_CASE("Dataset inspector: a cable stays on its column", "[dataset][inspector
   });
 }
 
+TEST_CASE(
+    "Dataset inspector: a column selection is by name, through undo and reloads",
+    "[dataset][inspector][columns]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/sensors.csv";
+    write_file(file, "time,a,b,c\n0,1,2,3\n1,2,3,4\n2,3,4,5\n");
+
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& stack = doc->commandStack();
+    auto& data = addDataset(*doc);
+    loadFile(*doc, data, file);
+
+    auto selectedNames = [&] {
+      QStringList n;
+      for(int c : data.selectedColumns())
+        n.push_back(QString::fromStdString(data.table()->columns[c].name));
+      return n;
+    };
+
+    CommandDispatcher<> disp{dc.commandStack};
+    disp.submit(new SetSelectedColumns{data, {1}, dc});
+    REQUIRE(outletNames(data) == QStringList{"b"});
+    disp.submit(new SetSelectedColumns{data, {1, 2}, dc});
+    REQUIRE(outletNames(data) == QStringList{"b", "c"});
+
+    // The file read again: b moves from 1 to 2, a new column takes 1
+    write_file(file, "time,c,z,b,a\n0,3,9,2,1\n1,4,9,3,2\n2,5,9,4,3\n");
+    data.reload();
+    waitLoaded(data);
+    CHECK(data.selectedColumns() == std::vector<int>{2, 0});
+    CHECK(outletNames(data) == QStringList{"b", "c"});
+
+    // The selections made before the reload are of b and c, not of 1 and 2
+    stack.undo();
+    CHECK(selectedNames() == QStringList{"b"});
+    CHECK(outletNames(data) == QStringList{"b"});
+    stack.undo();
+    CHECK(data.selectedColumns().empty());
+    CHECK(outletNames(data) == QStringList{"c", "z", "b", "a"});
+    stack.redo();
+    CHECK(selectedNames() == QStringList{"b"});
+    CHECK(outletNames(data) == QStringList{"b"});
+    stack.redo();
+    CHECK(selectedNames() == QStringList{"b", "c"});
+
+    // Saved, then the file changes again before the document is opened
+    stack.undo();
+    CHECK(selectedNames() == QStringList{"b"});
+    write_file(file, "time,b,a,c,z\n0,2,1,3,9\n1,3,2,4,9\n2,4,3,5,9\n");
+    for(auto* loaded :
+        {score::test::reload_via_json(ctx, *doc), score::test::reload_via_bytes(ctx, *doc)})
+    {
+      REQUIRE(loaded);
+      ProcessModel* copy{};
+      for(auto& p : base_interval(*loaded).processes)
+        if(auto d = qobject_cast<ProcessModel*>(&p))
+          copy = d;
+      REQUIRE(copy);
+      waitLoaded(*copy);
+      CHECK(copy->selectedColumns() == std::vector<int>{0});
+      CHECK(outletNames(*copy) == QStringList{"b"});
+    }
+  });
+}
+
+TEST_CASE(
+    "Dataset inspector: another file keeps the settings only when its columns are the same",
+    "[dataset][inspector]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString first = canonical(dir.path()) + "/first.csv";
+    const QString same = canonical(dir.path()) + "/same.csv";
+    const QString other = canonical(dir.path()) + "/other.csv";
+    write_file(first, "time;x;y\n0;1;2\n100;2;3\n200;3;4\n");
+    write_file(same, "time;x;y\n0;5;6\n300;6;7\n");
+    write_file(other, "t,a,b,c\n0,1,2,3\n0.5,2,3,4\n");
+
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& data = addDataset(*doc);
+
+    // Settings the probe would not suggest: milliseconds, y only
+    Recipe r;
+    r.format = "csv";
+    r.delimiter = ';';
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::Milliseconds;
+    r.columns = {2};
+    {
+      CommandDispatcher<> disp{dc.commandStack};
+      disp.submit(new SetRecipe{data, r});
+      disp.submit(new SetSource{data, first});
+    }
+    waitLoaded(data);
+
+    InspectorWidget inspector{data, dc, nullptr};
+    auto* time = inspector.findChild<QComboBox*>("timeColumn");
+    REQUIRE(time);
+    // The columns of the file are known once its probe is back
+    REQUIRE(waitFor([&] { return time->findText("y") >= 0; }));
+
+    // The same columns: the settings stay
+    inspector.setFile(same);
+    CHECK(data.source() == same);
+    CHECK(data.recipe() == r);
+    waitLoaded(data);
+    CHECK(outletNames(data) == QStringList{"y"});
+    CHECK(data.table()->time.back() == 300'000'000);
+
+    // Other columns: as Browse… suggests for that file
+    REQUIRE(waitFor([&] { return time->findText("y") >= 0; }));
+    inspector.setFile(other);
+    QString error;
+    const auto probe = ctx.interfaces<ReaderList>().forPath(other)->probe(other, error);
+    REQUIRE(probe);
+    CHECK(data.recipe() == probe->suggested);
+    waitLoaded(data);
+    CHECK(outletNames(data) == QStringList{"a", "b", "c"});
+  });
+}
+
 TEST_CASE("Dataset inspector: one undo step per edit", "[dataset][inspector]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {

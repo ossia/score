@@ -10,6 +10,7 @@
 #include <Dataset/Commands/CommandFactory.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Serialization.hpp>
+#include <Dataset/TableEdit.hpp>
 
 PROPERTY_COMMAND_T(Dataset, SetSource, ProcessModel::p_source, "Set data file")
 PROPERTY_COMMAND_T(Dataset, SetRecipe, ProcessModel::p_recipe, "Set import settings")
@@ -60,6 +61,34 @@ private:
   Path<ProcessModel> m_path;
   StorageMode m_old{}, m_new{};
   TablePtr m_embedded;
+};
+
+/**
+ * @brief One cell of an embedded table changed.
+ *
+ * Keeps the cell before and after, not the tables: each way makes a new
+ * table from the one there, with that cell, so undo gives the cell back bit
+ * for bit.
+ */
+class SCORE_PLUGIN_DATASET_EXPORT EditCell final : public score::Command
+{
+  SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), EditCell, "Edit a cell")
+public:
+  EditCell(const ProcessModel& p, int64_t row, int column, Cell value);
+  ~EditCell() override;
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+private:
+  void apply(const Cell& c, const score::DocumentContext& ctx) const;
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+  Path<ProcessModel> m_path;
+  int64_t m_row{};
+  int32_t m_column{};
+  Cell m_old, m_new;
 };
 
 //! The automations made from the columns, in their slots, as one step.
@@ -135,11 +164,20 @@ private:
   Dataflow::SerializedCables m_cables;
 };
 
-class SetSelectedColumns final : public SetOutletProperty<ProcessModel::p_selectedColumns>
+//! Keeps the columns by name: undone or redone after the file was read
+//! again, it selects the same columns wherever they went.
+class SetSelectedColumns final : public SetOutletProperty<ProcessModel::p_selection>
 {
   SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetSelectedColumns, "Select columns")
 public:
   using SetOutletProperty::SetOutletProperty;
+  //! The columns at these indices of the process's table.
+  SetSelectedColumns(
+      const ProcessModel& p, const std::vector<int>& columns,
+      const score::DocumentContext& ctx)
+      : SetOutletProperty{p, p.selectionOf(columns), ctx}
+  {
+  }
 };
 
 class SetRowOutput final : public SetOutletProperty<ProcessModel::p_rowOutput>

@@ -1,6 +1,10 @@
 #include "Commands.hpp"
 
 #include <score/document/DocumentContext.hpp>
+#include <State/ValueSerialization.hpp>
+
+#include <cstring>
+
 namespace Dataset
 {
 SetStorage::SetStorage(const ProcessModel& p, StorageMode s)
@@ -51,5 +55,69 @@ void SetStorage::deserializeImpl(DataStreamOutput& s)
     DataStreamWriter w{table};
     m_embedded = deserializeTable(w);
   }
+}
+
+EditCell::EditCell(const ProcessModel& p, int64_t row, int column, Cell value)
+    : m_path{p}
+    , m_row{row}
+    , m_column{column}
+    , m_new{std::move(value)}
+{
+  if(const auto& t = p.table())
+    m_old = cellOf(*t, row, column);
+}
+
+EditCell::~EditCell() = default;
+
+void EditCell::undo(const score::DocumentContext& ctx) const
+{
+  apply(m_old, ctx);
+}
+
+void EditCell::redo(const score::DocumentContext& ctx) const
+{
+  apply(m_new, ctx);
+}
+
+void EditCell::apply(const Cell& c, const score::DocumentContext& ctx) const
+{
+  auto& p = m_path.find(ctx);
+  if(const auto& t = p.table())
+    if(auto next = withCell(*t, m_row, m_column, c))
+      p.setTable(std::move(next));
+}
+
+namespace
+{
+void writeCell(DataStreamInput& s, const Cell& c)
+{
+  s << QByteArray(
+      reinterpret_cast<const char*>(c.floats.data()), qsizetype(c.floats.size() * sizeof(float)));
+  s << c.value;
+}
+
+void readCell(DataStreamOutput& s, Cell& c)
+{
+  QByteArray floats;
+  s >> floats;
+  c.floats.resize(floats.size() / sizeof(float));
+  if(!c.floats.empty())
+    std::memcpy(c.floats.data(), floats.constData(), c.floats.size() * sizeof(float));
+  s >> c.value;
+}
+}
+
+void EditCell::serializeImpl(DataStreamInput& s) const
+{
+  s << m_path << m_row << m_column;
+  writeCell(s, m_old);
+  writeCell(s, m_new);
+}
+
+void EditCell::deserializeImpl(DataStreamOutput& s)
+{
+  s >> m_path >> m_row >> m_column;
+  readCell(s, m_old);
+  readCell(s, m_new);
 }
 }
