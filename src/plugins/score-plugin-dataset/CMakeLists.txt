@@ -21,6 +21,8 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Executor.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ImportDialog.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DropHandler.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerView.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerPresenter.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Serialization.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/Model.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/View.hpp"
@@ -43,6 +45,8 @@ set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Executor.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ImportDialog.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DropHandler.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerView.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerPresenter.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Serialization.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/Model.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/View.cpp"
@@ -111,5 +115,14 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     SOURCES tests/DropTest.cpp
     PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
   target_include_directories(score_plugin_dataset_drop_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
+  # The layer painted offscreen: a lane per column, the envelope of a
+  # million rows within a frame, the states drawn instead of the data.
+  score_add_test(score_plugin_dataset_layer_test
+    APP
+    SOURCES tests/LayerTest.cpp
+    PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
+  target_include_directories(score_plugin_dataset_layer_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 endif()

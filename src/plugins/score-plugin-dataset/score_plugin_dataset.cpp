@@ -11,6 +11,8 @@
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/DropHandler.hpp>
 #include <Dataset/Executor.hpp>
+#include <Dataset/LayerPresenter.hpp>
+#include <Dataset/LayerView.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Reader.hpp>
 #include <Dataset/Readers/CSVReader.hpp>
@@ -25,6 +27,8 @@
 namespace Dataset
 {
 using ProcessFactory = Process::ProcessFactory_T<Dataset::ProcessModel>;
+using LayerFactory
+    = Process::LayerFactory_T<Dataset::ProcessModel, Dataset::LayerPresenter, Dataset::LayerView>;
 }
 
 score_plugin_dataset::score_plugin_dataset() = default;
@@ -44,6 +48,7 @@ std::vector<score::InterfaceBase*> score_plugin_dataset::factories(
       FW<Dataset::Reader, Dataset::CSVReader, Dataset::JSONDataReader,
          Dataset::NPYReader>,
       FW<Process::ProcessModelFactory, Dataset::ProcessFactory>,
+      FW<Process::LayerFactory, Dataset::LayerFactory>,
       FW<Execution::ProcessComponentFactory, Dataset::ExecutorFactory>,
       FW<score::SettingsDelegateFactory, Dataset::Settings::Factory>,
       FW<Process::ProcessDropHandler, Dataset::DropHandler>>(ctx, key);
