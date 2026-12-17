@@ -37,7 +37,7 @@ include(3rdparty/r8brain.cmake)
 
 if(NOT EMSCRIPTEN)
 include(3rdparty/libsimpleio.cmake)
-include(3rdparty/mimalloc.cmake)
+include(3rdparty/snmalloc.cmake)
 include(3rdparty/sh4lt.cmake)
 include(3rdparty/shmdata.cmake)
 include(3rdparty/snappy.cmake)

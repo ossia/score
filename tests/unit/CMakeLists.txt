@@ -11,6 +11,34 @@ score_add_test(test_unit_address
   SOURCES AddressParseTest.cpp
   PLUGINS score_lib_state)
 
+# SCORE_ALLOCATOR=snmalloc: the executable-local allocator hands libc's and
+# shared libraries' memory back to glibc, and an RTLD_DEEPBIND library keeps
+# the system allocator.
+if(SCORE_ALLOCATOR STREQUAL "snmalloc")
+  add_library(test_unit_exe_local_allocator_fixture MODULE ExeLocalAllocatorFixture.c)
+  set_target_properties(test_unit_exe_local_allocator_fixture PROPERTIES FOLDER "Tests")
+  score_add_test(test_unit_exe_local_allocator
+    SOURCES ExeLocalAllocatorTest.cpp
+    STANDALONE)
+  score_target_use_allocator(test_unit_exe_local_allocator)
+  add_dependencies(test_unit_exe_local_allocator test_unit_exe_local_allocator_fixture)
+  target_compile_definitions(test_unit_exe_local_allocator PRIVATE
+    "SCORE_ALLOC_TEST_FIXTURE=\"$<TARGET_FILE:test_unit_exe_local_allocator_fixture>\"")
+  target_link_libraries(test_unit_exe_local_allocator PRIVATE ${CMAKE_DL_LIBS})
+  if(UNIX AND NOT APPLE)
+    # An allocator preloaded in front of glibc serves libc's strdup, ...:
+    # score hands those back to it, not to glibc.
+    find_library(SCORE_TEST_JEMALLOC NAMES libjemalloc.so.2 jemalloc)
+    if(SCORE_TEST_JEMALLOC)
+      add_test(NAME test_unit_exe_local_allocator_preloaded
+        COMMAND test_unit_exe_local_allocator
+          "memory from libc is freed by glibc,realloc of a libc pointer keeps its contents")
+      set_tests_properties(test_unit_exe_local_allocator_preloaded PROPERTIES
+        ENVIRONMENT "LD_PRELOAD=${SCORE_TEST_JEMALLOC}")
+    endif()
+  endif()
+endif()
+
 # The stepped clock's gate leaves the audio thread when the tick is replaced.
 if(TARGET score_plugin_engine)
   score_add_test(test_unit_step_gate_release
