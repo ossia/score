@@ -18,6 +18,9 @@ if(SCORE_ALLOCATOR STREQUAL "snmalloc")
   if(APPLE)
     add_library(test_unit_exe_local_allocator_fixture MODULE ExeLocalAllocatorAppleFixture.cpp)
     set(_alloc_test ExeLocalAllocatorAppleTest.cpp)
+  elseif(WIN32)
+    add_library(test_unit_exe_local_allocator_fixture MODULE ExeLocalAllocatorWindowsFixture.cpp)
+    set(_alloc_test ExeLocalAllocatorWindowsTest.cpp)
   else()
     add_library(test_unit_exe_local_allocator_fixture MODULE ExeLocalAllocatorFixture.c)
     set(_alloc_test ExeLocalAllocatorTest.cpp)
@@ -31,6 +34,10 @@ if(SCORE_ALLOCATOR STREQUAL "snmalloc")
   target_compile_definitions(test_unit_exe_local_allocator PRIVATE
     "SCORE_ALLOC_TEST_FIXTURE=\"$<TARGET_FILE:test_unit_exe_local_allocator_fixture>\"")
   target_link_libraries(test_unit_exe_local_allocator PRIVATE ${CMAKE_DL_LIBS})
+  if(WIN32)
+    target_include_directories(test_unit_exe_local_allocator PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/src/lib")
+  endif()
   # An add-on built with the SDK's allocator shim (Linux, Windows).
   if(NOT APPLE)
     add_library(test_unit_exe_local_allocator_shim_fixture MODULE
@@ -43,9 +50,25 @@ if(SCORE_ALLOCATOR STREQUAL "snmalloc")
       UNITY_BUILD OFF
       DISABLE_PRECOMPILE_HEADERS ON
       CXX_VISIBILITY_PRESET hidden)
+    if(WIN32)
+      # No C++ runtime: it also loads where no libc++.dll / score_alloc.dll is.
+      target_link_options(test_unit_exe_local_allocator_shim_fixture PRIVATE -nostdlib++)
+    endif()
     add_dependencies(test_unit_exe_local_allocator test_unit_exe_local_allocator_shim_fixture)
     target_compile_definitions(test_unit_exe_local_allocator PRIVATE
       "SCORE_ALLOC_TEST_SHIM_FIXTURE=\"$<TARGET_FILE:test_unit_exe_local_allocator_shim_fixture>\"")
+  endif()
+  if(WIN32)
+    # score_alloc.dll's first call is about a UCRT block.
+    add_executable(test_unit_exe_local_allocator_first_call
+      ExeLocalAllocatorWindowsFirstCall.c)
+    set_target_properties(test_unit_exe_local_allocator_first_call PROPERTIES FOLDER "Tests")
+    target_include_directories(test_unit_exe_local_allocator_first_call PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/src/lib")
+    target_link_libraries(test_unit_exe_local_allocator_first_call PRIVATE score_alloc)
+    _score_stage_allocator_dll(test_unit_exe_local_allocator_first_call)
+    add_test(NAME test_unit_exe_local_allocator_first_call
+      COMMAND test_unit_exe_local_allocator_first_call)
   endif()
   if(UNIX AND NOT APPLE)
     # A C++ plug-in built against the system's shared libstdc++, as most
@@ -121,6 +144,20 @@ if(NOT APPLE AND NOT EMSCRIPTEN)
       DISABLE_PRECOMPILE_HEADERS ON
       CXX_VISIBILITY_PRESET hidden)
   endforeach()
+  if(WIN32)
+    target_link_options(test_unit_addon_allocator_marked_fixture PRIVATE -nostdlib++)
+  endif()
+  if(MINGW)
+    # A host without score_alloc.dll: the shimmed add-on stays on UCRT.
+    add_executable(test_unit_alloc_shim_without_score_alloc AllocShimWithoutScoreAlloc.c)
+    set_target_properties(test_unit_alloc_shim_without_score_alloc PROPERTIES
+      FOLDER "Tests" LINKER_LANGUAGE C)
+    add_dependencies(test_unit_alloc_shim_without_score_alloc
+      test_unit_addon_allocator_marked_fixture)
+    add_test(NAME test_unit_alloc_shim_without_score_alloc
+      COMMAND test_unit_alloc_shim_without_score_alloc
+              "$<TARGET_FILE:test_unit_addon_allocator_marked_fixture>")
+  endif()
   score_add_test(test_unit_addon_allocator_marker
     SOURCES AddonAllocatorMarkerTest.cpp)
   add_dependencies(test_unit_addon_allocator_marker

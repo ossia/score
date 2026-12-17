@@ -17,6 +17,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <malloc.h>
+#include <new>
+
+// Declared by <new> only with -fsized-deallocation; pinned for JIT'd code.
+void operator delete(void*, std::size_t) noexcept;
+void operator delete[](void*, std::size_t) noexcept;
+void operator delete(void*, std::size_t, std::align_val_t) noexcept;
+void operator delete[](void*, std::size_t, std::align_val_t) noexcept;
 #endif
 
 #if ((defined(_WIN32) && !defined(_MSC_VER)) || defined(__APPLE__)) \
@@ -401,16 +408,55 @@ static std::unique_ptr<llvm::orc::LLJIT> jitBuilder(JitCompiler& self)
               = {llvm::orc::ExecutorAddr::fromPtr(reinterpret_cast<void*>(f)),
                  llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable};
         };
+        // The whole compatible family: with SCORE_ALLOCATOR=snmalloc these
+        // are score_alloc_shim.cpp's, and a CRT _recalloc, _aligned_msize,
+        // ... would read UCRT metadata from a score_alloc.dll block.
         pin("malloc", &std::malloc);
         pin("free", &std::free);
         pin("calloc", &std::calloc);
         pin("realloc", &std::realloc);
         pin("_msize", &_msize);
+        pin("_recalloc", &_recalloc);
+        pin("_expand", &_expand);
         pin("_strdup", &_strdup);
         pin("_wcsdup", &_wcsdup);
+        pin("strdup", &_strdup);
+        pin("wcsdup", &_wcsdup);
         pin("_aligned_malloc", &_aligned_malloc);
         pin("_aligned_realloc", &_aligned_realloc);
+        pin("_aligned_recalloc", &_aligned_recalloc);
         pin("_aligned_free", &_aligned_free);
+        pin("_aligned_msize", &_aligned_msize);
+        pin("_aligned_offset_malloc", &_aligned_offset_malloc);
+        pin("_aligned_offset_realloc", &_aligned_offset_realloc);
+        pin("_aligned_offset_recalloc", &_aligned_offset_recalloc);
+
+        // operator new/delete: score's own, i.e. libc++.dll's (forwarded to
+        // score_alloc.dll with SCORE_ALLOCATOR=snmalloc). A process-wide
+        // lookup could bind them to another runtime that exports the same
+        // names, such as a plug-in's libstdc++-6.dll on UCRT.
+        using al = std::align_val_t;
+        using nt = const std::nothrow_t&;
+        pin("_Znwy", static_cast<void* (*)(std::size_t)>(&::operator new));
+        pin("_Znay", static_cast<void* (*)(std::size_t)>(&::operator new[]));
+        pin("_ZnwyRKSt9nothrow_t", static_cast<void* (*)(std::size_t, nt) noexcept>(&::operator new));
+        pin("_ZnayRKSt9nothrow_t", static_cast<void* (*)(std::size_t, nt) noexcept>(&::operator new[]));
+        pin("_ZnwySt11align_val_t", static_cast<void* (*)(std::size_t, al)>(&::operator new));
+        pin("_ZnaySt11align_val_t", static_cast<void* (*)(std::size_t, al)>(&::operator new[]));
+        pin("_ZnwySt11align_val_tRKSt9nothrow_t", static_cast<void* (*)(std::size_t, al, nt) noexcept>(&::operator new));
+        pin("_ZnaySt11align_val_tRKSt9nothrow_t", static_cast<void* (*)(std::size_t, al, nt) noexcept>(&::operator new[]));
+        pin("_ZdlPv", static_cast<void (*)(void*) noexcept>(&::operator delete));
+        pin("_ZdaPv", static_cast<void (*)(void*) noexcept>(&::operator delete[]));
+        pin("_ZdlPvy", static_cast<void (*)(void*, std::size_t) noexcept>(&::operator delete));
+        pin("_ZdaPvy", static_cast<void (*)(void*, std::size_t) noexcept>(&::operator delete[]));
+        pin("_ZdlPvRKSt9nothrow_t", static_cast<void (*)(void*, nt) noexcept>(&::operator delete));
+        pin("_ZdaPvRKSt9nothrow_t", static_cast<void (*)(void*, nt) noexcept>(&::operator delete[]));
+        pin("_ZdlPvSt11align_val_t", static_cast<void (*)(void*, al) noexcept>(&::operator delete));
+        pin("_ZdaPvSt11align_val_t", static_cast<void (*)(void*, al) noexcept>(&::operator delete[]));
+        pin("_ZdlPvySt11align_val_t", static_cast<void (*)(void*, std::size_t, al) noexcept>(&::operator delete));
+        pin("_ZdaPvySt11align_val_t", static_cast<void (*)(void*, std::size_t, al) noexcept>(&::operator delete[]));
+        pin("_ZdlPvSt11align_val_tRKSt9nothrow_t", static_cast<void (*)(void*, al, nt) noexcept>(&::operator delete));
+        pin("_ZdaPvSt11align_val_tRKSt9nothrow_t", static_cast<void (*)(void*, al, nt) noexcept>(&::operator delete[]));
         if(auto Err
            = ProcessSymbolsJD->define(llvm::orc::absoluteSymbols(std::move(m))))
           llvm::consumeError(std::move(Err));

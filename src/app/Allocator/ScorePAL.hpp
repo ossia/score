@@ -18,13 +18,22 @@
 // Only the release is skipped. On macOS a range that was released must be
 // taken back with MADV_FREE_REUSE before it is written again, or the kernel
 // may discard what is written, so notify_using stays as upstream there.
+//
+// Windows: freed ranges are never decommitted. Upstream's MEM_DECOMMIT cost
+// 1.77 M page faults per 10 s of a mixed workload and ~220 us per 4 MiB free,
+// on any thread; kept committed, a 4 MiB free takes 0.2 us. The process's
+// commit charge stays at its peak.
 // snmalloc's PAL headers call abort() without including <cstdlib>.
 #include <cstdlib>
 
 #include <snmalloc/aal/aal.h>
 #include <snmalloc/mitigations/mitigations_all.h>
 
-#if defined(__APPLE__)
+#if defined(_WIN32)
+#include <snmalloc/pal/pal_windows.h>
+
+#include <cstring>
+#elif defined(__APPLE__)
 #include <snmalloc/pal/pal_apple.h>
 
 #include <mach/mach.h>
@@ -50,7 +59,9 @@ inline std::atomic<unsigned> g_skipped_since_refusal{0};
 inline std::atomic<std::size_t> g_released_to_os{0};
 inline std::atomic<std::size_t> g_kept_on_realtime_thread{0};
 inline std::atomic<std::size_t> g_kept_after_refusal{0};
+inline std::atomic<std::size_t> g_kept_committed{0};
 
+#if !defined(_WIN32)
 // The kernel reports SCHED_RESET_ON_FORK or'ed into the policy.
 constexpr bool is_realtime_policy(int policy) noexcept
 {
@@ -83,11 +94,41 @@ inline bool current_thread_is_realtime() noexcept
   return is_realtime_policy(::sched_getscheduler(0));
 #endif
 }
+#endif
 }
 
 namespace snmalloc
 {
-#if defined(__APPLE__)
+#if defined(_WIN32)
+class PALWindowsScore : public PALWindows
+{
+public:
+  static void notify_not_using(void*, size_t) noexcept
+  {
+    score::alloc::g_kept_committed.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  template <ZeroMem zero_mem>
+  static bool notify_using(void* p, size_t size) noexcept
+  {
+    if(!PALWindows::notify_using<NoZero>(p, size))
+      return false;
+    // Upstream gets zeroed pages from decommitting. snmalloc zeroes calloc'd
+    // memory itself and asks for NoZero only; a kept range is not fresh, so
+    // should zeroed pages be requested, they are zeroed here.
+    if constexpr(zero_mem == YesZero)
+      ::memset(p, 0, size);
+    return true;
+  }
+
+  // Upstream zeroes by decommitting and committing again.
+  template <bool page_aligned = false>
+  static void zero(void* p, size_t size) noexcept
+  {
+    ::memset(p, 0, size);
+  }
+};
+#elif defined(__APPLE__)
 class PALAppleScore : public PALApple<>
 {
 public:
@@ -150,7 +191,9 @@ public:
 #endif
 }
 
-#if defined(__APPLE__)
+#if defined(_WIN32)
+#define SNMALLOC_MEMORY_PROVIDER PALWindowsScore
+#elif defined(__APPLE__)
 #define SNMALLOC_MEMORY_PROVIDER PALAppleScore
 #else
 #define SNMALLOC_MEMORY_PROVIDER PALLinuxScore

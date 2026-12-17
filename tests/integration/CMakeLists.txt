@@ -2510,6 +2510,20 @@ if(TARGET score AND SCORE_ALLOCATOR STREQUAL "snmalloc" AND APPLE)
     COMMAND sh -c "syms=$(nm -gU \"$1\" | awk '{print $NF}'); c=$(echo \"$syms\" | grep -cxE '_(malloc|free|calloc|realloc|reallocf|reallocarray|reallocarr|memalign|aligned_alloc|posix_memalign|valloc|pvalloc|malloc_size|malloc_usable_size|malloc_good_size|free_sized|free_aligned_sized|cfree|__malloc_end_pointer)'); n=$(echo \"$syms\" | grep -cxE '__Zn[wa]m.*|__Zd[la]Pv.*'); echo \"exported C allocator symbols: $c, operator new/delete: $n\"; test \"$c\" -eq 0 && test \"$n\" -eq 20" _ $<TARGET_FILE:score>)
 endif()
 
+if(TARGET score AND SCORE_ALLOCATOR STREQUAL "snmalloc" AND WIN32)
+  _score_mingw_target_runtime_dir(_score_rt)
+  get_filename_component(_score_llvm_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+  find_program(SCORE_LLVM_READOBJ llvm-readobj HINTS "${_score_llvm_bin}")
+  if(SCORE_LLVM_READOBJ)
+    add_test(NAME test_app_allocator_is_local
+      COMMAND "${CMAKE_COMMAND}"
+        "-DEXE=$<TARGET_FILE:score>" "-DDLL=$<TARGET_FILE:score_alloc>"
+        "-DLIBCXX=${_score_rt}/libc++.dll"
+        "-DREADOBJ=${SCORE_LLVM_READOBJ}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/AllocatorExportsWindows.cmake")
+  endif()
+endif()
+
 # Neither liblsl's C API nor its bundled Asio / pugixml / loguru (renamed lsl_asio / lsl_pugi / lsl_loguru) leave the app.
 if(TARGET score AND TARGET score_addon_lsl AND UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
   add_test(NAME test_app_hides_lsl_symbols

@@ -13,11 +13,19 @@
 #include <cstdlib>
 #include <cstring>
 
+#if defined(_WIN32)
+#include <score/tools/AllocatorABIWindows.hpp>
+static bool owns(const void* p)
+{
+  return score_alloc_owns(p) != 0;
+}
+#else
 extern "C" bool score_alloc_owns(const void* p) noexcept;
 static bool owns(const void* p)
 {
   return score_alloc_owns(p);
 }
+#endif
 
 namespace
 {
@@ -28,6 +36,12 @@ extern "C" {
 void* malloc(size_t);
 void* realloc(void*, size_t);
 void free(void*);
+#if defined(_WIN32)
+void* _recalloc(void*, size_t, size_t);
+void* _aligned_malloc(size_t, size_t);
+size_t _aligned_msize(void*, size_t, size_t);
+void _aligned_free(void*);
+#endif
 }
 
 extern "C" void* jit_alloc_entry(int what, void* p)
@@ -39,6 +53,20 @@ extern "C" void* jit_alloc_entry(int what, void* p)
     case 2: free(p); return nullptr;
     case 3: delete[] static_cast<char*>(p); return nullptr;
     case 4: return realloc(p, 4096);
+#if defined(_WIN32)
+    case 5: {
+      // [0, 64) set, then recalloc'd to 128: [64, 128) is zero.
+      auto* q = static_cast<unsigned char*>(malloc(64));
+      for(int i = 0; i < 64; i++) q[i] = 0xAA;
+      return _recalloc(q, 2, 64);
+    }
+    case 6: {
+      void* a = _aligned_malloc(256, 64);
+      size_t n = _aligned_msize(a, 64, 0);
+      _aligned_free(a);
+      return reinterpret_cast<void*>(n);
+    }
+#endif
   }
   return nullptr;
 }
@@ -87,5 +115,18 @@ TEST_CASE("JIT'd code allocates with score's allocator", "[jit]")
     CHECK(owns(g));
     CHECK(std::strcmp(g, "host") == 0);
     std::free(g);
+
+#if defined(_WIN32)
+    auto* z = static_cast<unsigned char*>(entry(5, nullptr));
+    REQUIRE(z);
+    CHECK(owns(z));
+    bool zero = true;
+    for(int i = 64; i < 128; i++)
+      zero = zero && z[i] == 0;
+    CHECK(zero);
+    std::free(z);
+
+    CHECK(reinterpret_cast<std::size_t>(entry(6, nullptr)) >= 256);
+#endif
   });
 }
