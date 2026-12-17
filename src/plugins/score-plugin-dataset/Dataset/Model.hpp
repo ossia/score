@@ -64,6 +64,14 @@ public:
 
   QString prettyName() const noexcept override;
 
+  //! The file of a table the document does not hold (embedsTable()),
+  //! relocated through its `source`: the table is read again from where the
+  //! file went.
+  void mapExternalFiles(Process::ExternalFileMap& map) override;
+  //! Whether the document holds the table: embedded and read. Otherwise the
+  //! document needs the file.
+  bool embedsTable() const noexcept;
+
   const QString& source() const noexcept { return m_source; }
   void setSource(const QString& s);
   const Recipe& recipe() const noexcept { return m_recipe; }
