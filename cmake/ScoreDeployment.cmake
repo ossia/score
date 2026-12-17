@@ -62,6 +62,7 @@ set(SCORE_VERSION \"${SCORE_VERSION}\")
       ${SCORE_ROOT_SOURCE_DIR}/cmake/ScoreExternalAddon.cmake
       ${SCORE_ROOT_SOURCE_DIR}/cmake/ScoreExternalAddon.developer.cmake
       ${SCORE_ROOT_SOURCE_DIR}/cmake/ScoreExternalAddon.sdk.cmake
+      ${SCORE_ROOT_SOURCE_DIR}/cmake/score_alloc_shim.cpp
       ${SCORE_ROOT_SOURCE_DIR}/cmake/ScoreFunctions.cmake
       ${SCORE_ROOT_SOURCE_DIR}/cmake/ScoreTargetSetup.cmake
     DESTINATION lib/cmake/score

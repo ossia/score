@@ -25,7 +25,60 @@ if(SCORE_ALLOCATOR STREQUAL "snmalloc")
   target_compile_definitions(test_unit_exe_local_allocator PRIVATE
     "SCORE_ALLOC_TEST_FIXTURE=\"$<TARGET_FILE:test_unit_exe_local_allocator_fixture>\"")
   target_link_libraries(test_unit_exe_local_allocator PRIVATE ${CMAKE_DL_LIBS})
+  # An add-on built with the SDK's allocator shim (Linux, Windows).
+  if(NOT APPLE)
+    add_library(test_unit_exe_local_allocator_shim_fixture MODULE
+      ExeLocalAllocatorShimFixture.cpp
+      "${SCORE_ROOT_SOURCE_DIR}/cmake/score_alloc_shim.cpp")
+    target_include_directories(test_unit_exe_local_allocator_shim_fixture PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/src/lib")
+    set_target_properties(test_unit_exe_local_allocator_shim_fixture PROPERTIES
+      FOLDER "Tests"
+      UNITY_BUILD OFF
+      DISABLE_PRECOMPILE_HEADERS ON
+      CXX_VISIBILITY_PRESET hidden)
+    add_dependencies(test_unit_exe_local_allocator test_unit_exe_local_allocator_shim_fixture)
+    target_compile_definitions(test_unit_exe_local_allocator PRIVATE
+      "SCORE_ALLOC_TEST_SHIM_FIXTURE=\"$<TARGET_FILE:test_unit_exe_local_allocator_shim_fixture>\"")
+  endif()
   if(UNIX AND NOT APPLE)
+    # A C++ plug-in built against the system's shared libstdc++, as most
+    # third-party plug-ins are (with clang and the SDK's libc++, if the
+    # system's libstdc++ is there to build one).
+    include(CheckCXXSourceCompiles)
+    set(_cxx_fixture_flags "")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      set(_cxx_fixture_flags -stdlib=libstdc++)
+    endif()
+    set(CMAKE_REQUIRED_FLAGS ${_cxx_fixture_flags})
+    set(CMAKE_REQUIRED_LINK_OPTIONS ${_cxx_fixture_flags})
+    check_cxx_source_compiles("#include <string>\nint main() { return std::string(64, 'x').size() == 0; }"
+      SCORE_TEST_SYSTEM_LIBSTDCXX)
+    unset(CMAKE_REQUIRED_FLAGS)
+    unset(CMAKE_REQUIRED_LINK_OPTIONS)
+    if(SCORE_TEST_SYSTEM_LIBSTDCXX)
+      add_library(test_unit_exe_local_allocator_cxx_fixture MODULE
+        ExeLocalAllocatorCxxFixture.cpp)
+      set_target_properties(test_unit_exe_local_allocator_cxx_fixture PROPERTIES
+        FOLDER "Tests"
+        UNITY_BUILD OFF
+        DISABLE_PRECOMPILE_HEADERS ON)
+      target_compile_options(test_unit_exe_local_allocator_cxx_fixture PRIVATE ${_cxx_fixture_flags})
+      target_link_options(test_unit_exe_local_allocator_cxx_fixture PRIVATE ${_cxx_fixture_flags})
+      add_dependencies(test_unit_exe_local_allocator test_unit_exe_local_allocator_cxx_fixture)
+      target_compile_definitions(test_unit_exe_local_allocator PRIVATE
+        "SCORE_ALLOC_TEST_CXX_FIXTURE=\"$<TARGET_FILE:test_unit_exe_local_allocator_cxx_fixture>\"")
+    endif()
+
+    # The add-on shim reaches the executable's score_alloc_v1 table.
+    target_sources(test_unit_exe_local_allocator PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/src/lib/score/tools/AllocatorABI.cpp")
+    set_target_properties(test_unit_exe_local_allocator PROPERTIES ENABLE_EXPORTS 1)
+    if(NOT CMAKE_EXE_LINKER_FLAGS MATCHES "version-script")
+      target_link_options(test_unit_exe_local_allocator PRIVATE
+        "LINKER:--version-script,${SCORE_ROOT_SOURCE_DIR}/cmake/Deployment/Linux/AppImage/version")
+    endif()
+
     # An allocator preloaded in front of glibc serves libc's strdup, ...:
     # score hands those back to it, not to glibc.
     find_library(SCORE_TEST_JEMALLOC NAMES libjemalloc.so.2 jemalloc)
@@ -36,6 +89,43 @@ if(SCORE_ALLOCATOR STREQUAL "snmalloc")
       set_tests_properties(test_unit_exe_local_allocator_preloaded PROPERTIES
         ENVIRONMENT "LD_PRELOAD=${SCORE_TEST_JEMALLOC}")
     endif()
+  endif()
+endif()
+
+# The allocator marker of add-ons, where score_alloc_shim.cpp has an
+# implementation (same condition as there).
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles("
+#include <stdlib.h>
+#if !((defined(__linux__) && defined(__GLIBC__)))
+#error no allocator shim
+#endif
+int main() { return 0; }"
+  SCORE_TEST_HAS_ALLOC_SHIM)
+if(SCORE_TEST_HAS_ALLOC_SHIM)
+  add_library(test_unit_addon_allocator_marked_fixture MODULE
+    ExeLocalAllocatorShimFixture.cpp
+    "${SCORE_ROOT_SOURCE_DIR}/cmake/score_alloc_shim.cpp")
+  add_library(test_unit_addon_allocator_unmarked_fixture MODULE
+    AddonAllocatorMarkerUnmarkedFixture.cpp)
+  foreach(_fixture test_unit_addon_allocator_marked_fixture test_unit_addon_allocator_unmarked_fixture)
+    target_include_directories(${_fixture} PRIVATE "${SCORE_ROOT_SOURCE_DIR}/src/lib")
+    set_target_properties(${_fixture} PROPERTIES
+      FOLDER "Tests"
+      UNITY_BUILD OFF
+      DISABLE_PRECOMPILE_HEADERS ON
+      CXX_VISIBILITY_PRESET hidden)
+  endforeach()
+  score_add_test(test_unit_addon_allocator_marker
+    SOURCES AddonAllocatorMarkerTest.cpp)
+  add_dependencies(test_unit_addon_allocator_marker
+    test_unit_addon_allocator_marked_fixture test_unit_addon_allocator_unmarked_fixture)
+  target_compile_definitions(test_unit_addon_allocator_marker PRIVATE
+    "SCORE_TEST_MARKED_ADDON=\"$<TARGET_FILE:test_unit_addon_allocator_marked_fixture>\""
+    "SCORE_TEST_UNMARKED_ADDON=\"$<TARGET_FILE:test_unit_addon_allocator_unmarked_fixture>\"")
+  if(SCORE_ALLOCATOR STREQUAL "snmalloc")
+    target_compile_definitions(test_unit_addon_allocator_marker PRIVATE
+      SCORE_TEST_ALLOCATOR_REQUIRES_MARKER=1)
   endif()
 endif()
 

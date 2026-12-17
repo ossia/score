@@ -241,6 +241,8 @@ set(HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/X11CursorScale.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/DeleteAll.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/File.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/AllocatorABI.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/AllocatorABIMarker.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/FindStringInFile.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/FolderFiles.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/IdentifierGeneration.hpp"
@@ -496,6 +498,8 @@ set(SRCS
 "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/std/String.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/Cuda.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/File.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/score/tools/AllocatorABI.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/score/tools/AllocatorABIMarker.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/FileContains.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/FileWatch.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/ProjectFiles.cpp"
@@ -648,6 +652,10 @@ set(SRCS
 )
 
 add_library(score_lib_base ${SRCS} ${HEADERS} ${QRCS})
+
+if(SCORE_ALLOCATOR STREQUAL "snmalloc")
+  target_compile_definitions(score_lib_base PRIVATE SCORE_ALLOCATOR_SNMALLOC=1)
+endif()
 
 get_property(CMAKE_GENERATOR_IS_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 set_source_files_properties( "${CMAKE_CURRENT_SOURCE_DIR}/core/plugin/PluginManager.cpp"
