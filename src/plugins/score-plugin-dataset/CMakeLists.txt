@@ -23,6 +23,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DropHandler.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerView.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerPresenter.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Inspector.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Serialization.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/Model.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/View.hpp"
@@ -39,6 +40,7 @@ set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/JSONDataReader.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/NPYReader.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Commands/CommandFactory.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Commands/Commands.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Model.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Playback.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Node.cpp"
@@ -47,6 +49,7 @@ set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DropHandler.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerView.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerPresenter.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Inspector.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Serialization.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/Model.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/View.cpp"
@@ -124,5 +127,15 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     SOURCES tests/LayerTest.cpp
     PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
   target_include_directories(score_plugin_dataset_layer_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
+  # The inspector's edits as commands: one undo step each, and the outlets
+  # rebuilt by a change of columns keep the cables of the columns that stay,
+  # also when the file read again moves them.
+  score_add_test(score_plugin_dataset_inspector_test
+    APP
+    SOURCES tests/InspectorTest.cpp
+    PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
+  target_include_directories(score_plugin_dataset_inspector_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 endif()

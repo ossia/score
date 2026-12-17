@@ -11,6 +11,7 @@
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/DropHandler.hpp>
 #include <Dataset/Executor.hpp>
+#include <Dataset/Inspector.hpp>
 #include <Dataset/LayerPresenter.hpp>
 #include <Dataset/LayerView.hpp>
 #include <Dataset/Model.hpp>
@@ -49,6 +50,7 @@ std::vector<score::InterfaceBase*> score_plugin_dataset::factories(
          Dataset::NPYReader>,
       FW<Process::ProcessModelFactory, Dataset::ProcessFactory>,
       FW<Process::LayerFactory, Dataset::LayerFactory>,
+      FW<Inspector::InspectorWidgetFactory, Dataset::InspectorFactory>,
       FW<Execution::ProcessComponentFactory, Dataset::ExecutorFactory>,
       FW<score::SettingsDelegateFactory, Dataset::Settings::Factory>,
       FW<Process::ProcessDropHandler, Dataset::DropHandler>>(ctx, key);
