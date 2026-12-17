@@ -12,6 +12,8 @@
  * A `Policy` supplies the small per-vendor deltas:
  *   - `has_dma_lock` : page-lock each slot for the card's DMA engine (AJA
  *     `DMABufferLock(inRDMA=false)`); the CPU-only vendors leave it false.
+ *     Such a policy provides `dmaLock(ptr, bytes)` and `dmaUnlock(ptr, bytes)`;
+ *     release() unpins every slot before freeing it.
  *   - `has_gl_fast_path` : on the GL backend, upload via a single raw
  *     `glTexSubImage2D` (one driver copy) instead of the portable
  *     `QRhiResourceUpdateBatch::uploadTexture` (which stages an extra
@@ -246,8 +248,18 @@ struct CpuStagedCapture final : VideoCaptureStrategy
     m_d3dImport.release();
     for(std::size_t i = 0; i < kSlotCount; ++i)
     {
-      // NB: no DMA unlock here — the vendor capture session's close() does the
-      // unlock-all, and by teardown the card object may already be gone.
+      // Unpin before freeing. The AJA driver caches pins by virtual address and
+      // size, so a slot freed while still pinned and re-allocated at the same
+      // address would have the card DMA into the old pages. The capture node
+      // stops the vendor thread before calling release() and drops the card
+      // after it, so no DMA is in flight and the card is still open here.
+      if constexpr(requires(Policy& p, void* ptr, std::uint32_t n) {
+                     p.dmaUnlock(ptr, n);
+                   })
+      {
+        if(m_dmaLocked[i])
+          m_policy.dmaUnlock(m_slots[i], cfg.frameByteSize);
+      }
       m_dmaLocked[i] = false;
       if(m_slotsImportable)
         importableFree(m_slots[i]);

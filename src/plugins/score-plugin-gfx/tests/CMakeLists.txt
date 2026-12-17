@@ -34,6 +34,12 @@ score_add_test(test_gfx_borrowed_host_import
   PLUGINS score_plugin_gfx
   LIBS ${QT_PREFIX}::Gui)
 
+# The CPU-staged capture rung unpins its DMA-locked slots before freeing them.
+score_add_test(test_gfx_cpu_staged_capture
+  SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/CpuStagedCaptureTest.cpp"
+  PLUGINS score_plugin_gfx
+  LIBS ${QT_PREFIX}::Gui)
+
 score_add_test(test_gfx_capture_correlator
   SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/CaptureCorrelatorTest.cpp"
   PLUGINS score_plugin_gfx)
