@@ -35,6 +35,14 @@ fi
 
 export LD_LIBRARY_PATH="${APPIMAGE_LIBRARY_PATH}:${APPDIR}/usr/lib:${LD_LIBRARY_PATH}"
 
+# Static TLS reserve for libraries loaded at run time with initial-exec TLS,
+# such as a jemalloc pulled in by a system library: glibc refuses the dlopen
+# once its reserve is used up, and this optional part of it is 512 bytes by
+# default. The reserve is carved out of every thread's stack, and jack2 creates
+# its process thread with 512 KiB, so keep it small.
+# A value set by the user comes later and wins.
+export GLIBC_TUNABLES="glibc.rtld.optional_static_tls=16384${GLIBC_TUNABLES:+:$GLIBC_TUNABLES}"
+
 # The fontconfig linked into ossia-score reads the host's /etc/fonts/fonts.conf;
 # a host without one gets the usual font directories from the bundled file.
 if [[ ! -f /etc/fonts/fonts.conf && -z "${FONTCONFIG_FILE-}" && -z "${FONTCONFIG_PATH-}" ]]; then
