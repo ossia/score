@@ -1,16 +1,28 @@
 #include "score_plugin_dataset.hpp"
 
+#include <Process/GenericProcessFactory.hpp>
+#include <Process/ProcessFactory.hpp>
+
 #include <score/plugins/FactorySetup.hpp>
 #include <score/tools/std/HashMap.hpp>
 
 #include <Dataset/Commands/CommandFactory.hpp>
+#include <Dataset/Commands/Commands.hpp>
+#include <Dataset/Model.hpp>
 #include <Dataset/Reader.hpp>
 #include <Dataset/Readers/CSVReader.hpp>
 #include <Dataset/Readers/JSONDataReader.hpp>
 #include <Dataset/Readers/NPYReader.hpp>
+#include <Dataset/Settings/Factory.hpp>
 
 #include <score_lib_process.hpp>
+#include <score_plugin_scenario.hpp>
 #include <score_plugin_dataset_commands_files.hpp>
+
+namespace Dataset
+{
+using ProcessFactory = Process::ProcessFactory_T<Dataset::ProcessModel>;
+}
 
 score_plugin_dataset::score_plugin_dataset() = default;
 score_plugin_dataset::~score_plugin_dataset() = default;
@@ -27,7 +39,9 @@ std::vector<score::InterfaceBase*> score_plugin_dataset::factories(
   return instantiate_factories<
       score::ApplicationContext,
       FW<Dataset::Reader, Dataset::CSVReader, Dataset::JSONDataReader,
-         Dataset::NPYReader>>(ctx, key);
+         Dataset::NPYReader>,
+      FW<Process::ProcessModelFactory, Dataset::ProcessFactory>,
+      FW<score::SettingsDelegateFactory, Dataset::Settings::Factory>>(ctx, key);
 }
 
 std::pair<const CommandGroupKey, CommandGeneratorMap>
@@ -46,7 +60,7 @@ score_plugin_dataset::make_commands()
 
 std::vector<score::PluginKey> score_plugin_dataset::required() const
 {
-  return {score_lib_process::static_key()};
+  return {score_lib_process::static_key(), score_plugin_scenario::static_key()};
 }
 
 #include <score/plugins/PluginInstances.hpp>

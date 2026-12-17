@@ -115,7 +115,15 @@ bool Table::valid() const noexcept
     if(std::ssize(g) != rows)
       return false;
 
+  // Numeric columns tile the stride exactly, without overlapping
   uint64_t numeric_width = 0;
+  for(const auto& c : columns)
+    if(c.storage == Storage::Numeric)
+      numeric_width += c.width;
+  if(numeric_width != stride || stride > (1u << 24))
+    return false;
+
+  std::vector<uint8_t> used_floats(stride);
   std::vector<uint8_t> used_ragged(ragged.size()), used_generic(generic.size());
   for(const auto& c : columns)
   {
@@ -124,7 +132,9 @@ bool Table::valid() const noexcept
       case Storage::Numeric:
         if(c.width == 0 || uint64_t(c.offset) + c.width > stride)
           return false;
-        numeric_width += c.width;
+        for(uint32_t k = c.offset; k < c.offset + c.width; k++)
+          if(used_floats[k]++)
+            return false;
         break;
       case Storage::Ragged:
         if(c.offset >= ragged.size() || used_ragged[c.offset]++)
@@ -138,7 +148,7 @@ bool Table::valid() const noexcept
         return false;
     }
   }
-  return numeric_width == stride;
+  return true;
 }
 
 bool sameContents(const Table& lhs, const Table& rhs) noexcept
