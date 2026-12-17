@@ -1,0 +1,617 @@
+#include "Reader.hpp"
+
+#include <ossia/detail/from_chars.hpp>
+#include <ossia/math/safe_math.hpp>
+#include <ossia/network/value/value_conversion.hpp>
+
+#include <QFileInfo>
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <limits>
+
+namespace Dataset
+{
+Reader::~Reader() = default;
+ReaderList::~ReaderList() = default;
+
+const Reader* ReaderList::forFormat(const QString& format) const noexcept
+{
+  for(const auto& r : *this)
+    if(r.format().compare(format, Qt::CaseInsensitive) == 0)
+      return &r;
+  return nullptr;
+}
+
+const Reader* ReaderList::forPath(const QString& path) const noexcept
+{
+  const auto ext = QFileInfo{path}.suffix().toLower();
+  for(const auto& r : *this)
+    if(r.extensions().contains(ext))
+      return &r;
+  return nullptr;
+}
+
+namespace
+{
+std::string_view trim(std::string_view s) noexcept
+{
+  while(!s.empty() && (s.front() == ' ' || s.front() == '\t'))
+    s.remove_prefix(1);
+  while(!s.empty() && (s.back() == ' ' || s.back() == '\t'))
+    s.remove_suffix(1);
+  return s;
+}
+
+char lower(char c) noexcept
+{
+  return (c >= 'A' && c <= 'Z') ? char(c - 'A' + 'a') : c;
+}
+
+bool iequals(std::string_view a, std::string_view b) noexcept
+{
+  if(a.size() != b.size())
+    return false;
+  for(std::size_t i = 0; i < a.size(); i++)
+    if(lower(a[i]) != lower(b[i]))
+      return false;
+  return true;
+}
+
+constexpr int64_t scale(TimeUnit u) noexcept
+{
+  switch(u)
+  {
+    case TimeUnit::Seconds:
+    case TimeUnit::EpochSeconds:
+      return 1'000'000'000;
+    case TimeUnit::Milliseconds:
+    case TimeUnit::EpochMilliseconds:
+      return 1'000'000;
+    case TimeUnit::Microseconds:
+    case TimeUnit::EpochMicroseconds:
+      return 1'000;
+    default:
+      return 1;
+  }
+}
+
+// Howard Hinnant's days_from_civil
+constexpr int64_t days_from_civil(int64_t y, unsigned m, unsigned d) noexcept
+{
+  y -= m <= 2;
+  const int64_t era = (y >= 0 ? y : y - 399) / 400;
+  const unsigned yoe = static_cast<unsigned>(y - era * 400);
+  const unsigned doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+  const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + static_cast<int64_t>(doe) - 719468;
+}
+
+constexpr unsigned days_in_month(int64_t y, unsigned m) noexcept
+{
+  constexpr unsigned days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  if(m == 2 && (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)))
+    return 29;
+  return days[m - 1];
+}
+
+struct cursor
+{
+  std::string_view s;
+  std::size_t i{};
+  bool done() const noexcept { return i >= s.size(); }
+  char peek() const noexcept { return done() ? '\0' : s[i]; }
+  bool eat(char c) noexcept
+  {
+    if(peek() == c)
+    {
+      i++;
+      return true;
+    }
+    return false;
+  }
+  //! Exactly n digits
+  bool digits(int n, int& out) noexcept
+  {
+    out = 0;
+    for(int k = 0; k < n; k++)
+    {
+      const char c = peek();
+      if(c < '0' || c > '9')
+        return false;
+      out = out * 10 + (c - '0');
+      i++;
+    }
+    return true;
+  }
+};
+}
+
+std::optional<int64_t> toNanoseconds(double v, TimeUnit unit) noexcept
+{
+  if(!ossia::safe_isfinite(v))
+    return std::nullopt;
+  const double ns = v * double(scale(unit));
+  // 2^63 is exactly representable; anything at or past it does not fit
+  if(ns >= 9223372036854775808. || ns < -9223372036854775808.)
+    return std::nullopt;
+  return int64_t(std::llround(ns));
+}
+
+std::optional<int64_t> toNanoseconds(int64_t v, TimeUnit unit) noexcept
+{
+  int64_t out{};
+  if(detail::mul_overflow(v, scale(unit), &out))
+    return std::nullopt;
+  return out;
+}
+
+std::optional<int64_t> parseIso8601(std::string_view str) noexcept
+{
+  cursor c{trim(str)};
+  int y{}, mo{}, d{};
+  if(!c.digits(4, y) || !c.eat('-') || !c.digits(2, mo) || !c.eat('-')
+     || !c.digits(2, d))
+    return std::nullopt;
+  if(mo < 1 || mo > 12 || d < 1 || unsigned(d) > days_in_month(y, mo))
+    return std::nullopt;
+
+  int h{}, mi{}, sec{};
+  int64_t frac_ns{};
+  if(c.eat('T') || c.eat(' ') || c.eat('t'))
+  {
+    if(!c.digits(2, h) || !c.eat(':') || !c.digits(2, mi))
+      return std::nullopt;
+    if(c.eat(':'))
+    {
+      if(!c.digits(2, sec))
+        return std::nullopt;
+      if(c.eat('.') || c.eat(','))
+      {
+        int n = 0;
+        int64_t scale_ns = 100'000'000;
+        while(!c.done() && c.peek() >= '0' && c.peek() <= '9')
+        {
+          if(n < 9)
+          {
+            frac_ns += (c.peek() - '0') * scale_ns;
+            scale_ns /= 10;
+          }
+          n++;
+          c.i++;
+        }
+        if(n == 0)
+          return std::nullopt;
+      }
+    }
+    if(h > 24 || mi > 59 || sec > 60 || (h == 24 && (mi != 0 || sec != 0 || frac_ns)))
+      return std::nullopt;
+
+    // Offset from UTC
+    int off_min = 0;
+    if(c.eat('Z') || c.eat('z'))
+    {
+    }
+    else if(c.peek() == '+' || c.peek() == '-')
+    {
+      const int sign = c.peek() == '-' ? -1 : 1;
+      c.i++;
+      int oh{}, om{};
+      if(!c.digits(2, oh))
+        return std::nullopt;
+      if(c.eat(':'))
+      {
+        if(!c.digits(2, om))
+          return std::nullopt;
+      }
+      else if(!c.done())
+      {
+        if(!c.digits(2, om))
+          return std::nullopt;
+      }
+      if(oh > 23 || om > 59)
+        return std::nullopt;
+      off_min = sign * (oh * 60 + om);
+    }
+    mi -= off_min;
+  }
+  if(!c.done())
+    return std::nullopt;
+
+  const int64_t days = days_from_civil(y, mo, d);
+  const int64_t secs = days * 86400 + int64_t(h) * 3600 + int64_t(mi) * 60 + sec;
+  int64_t ns{};
+  if(detail::mul_overflow(secs, int64_t(1'000'000'000), &ns)
+     || detail::add_overflow(ns, frac_ns, &ns))
+    return std::nullopt;
+  return ns;
+}
+
+bool parseNumber(std::string_view s, double& out, bool& integral) noexcept
+{
+  s = trim(s);
+  if(!s.empty() && s.front() == '+')
+    s.remove_prefix(1);
+  if(s.empty())
+    return false;
+
+  const char* b = s.data();
+  const char* e = b + s.size();
+  integral = std::none_of(b, e, [](char c) {
+    return c == '.' || c == 'e' || c == 'E' || c == 'n' || c == 'N' || c == 'i'
+           || c == 'I';
+  });
+
+  if(integral)
+  {
+    int64_t i{};
+    auto [p, ec] = std::from_chars(b, e, i);
+    if(ec == std::errc{} && p == e)
+    {
+      out = double(i);
+      return true;
+    }
+  }
+
+  double d{};
+  auto [p, ec] = ossia::from_chars(b, e, d);
+  if(ec != std::errc{} || p != e)
+    return false;
+  out = d;
+  return true;
+}
+
+std::optional<int64_t> parseTime(std::string_view s, TimeUnit unit) noexcept
+{
+  s = trim(s);
+  if(s.empty())
+    return std::nullopt;
+
+  if(unit != TimeUnit::Iso8601)
+  {
+    if(s.front() == '+')
+      s.remove_prefix(1);
+    int64_t i{};
+    if(auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), i);
+       ec == std::errc{} && p == s.data() + s.size())
+      return toNanoseconds(i, unit);
+
+    double d{};
+    bool integral{};
+    if(parseNumber(s, d, integral))
+      return toNanoseconds(d, unit);
+  }
+  return parseIso8601(s);
+}
+
+bool isMissingMarker(std::string_view s) noexcept
+{
+  s = trim(s);
+  return s.empty() || iequals(s, "na") || iequals(s, "n/a") || iequals(s, "null")
+         || iequals(s, "none");
+}
+
+bool looksLikeTimeColumn(std::string_view name) noexcept
+{
+  name = trim(name);
+  for(std::string_view n :
+      {"time", "t", "timestamp", "date", "datetime", "time_ns", "time_ms", "time_s",
+       "time_us", "seconds", "elapsed", "ts"})
+    if(iequals(name, n))
+      return true;
+
+  // "time (s)", "Time [ms]"
+  const auto sp = name.find_first_of(" ([");
+  if(sp != std::string_view::npos)
+    return looksLikeTimeColumn(name.substr(0, sp));
+  return false;
+}
+
+namespace
+{
+std::optional<TimeUnit> unitFromName(std::string_view name) noexcept
+{
+  // The last token of the name: "t_ms", "time (us)", "Time[ns]", "time.s"
+  std::string_view tok = trim(name);
+  while(!tok.empty() && (tok.back() == ')' || tok.back() == ']'))
+    tok.remove_suffix(1);
+  const auto sep = tok.find_last_of(" _-([.");
+  if(sep == std::string_view::npos)
+    return std::nullopt;
+  tok = trim(tok.substr(sep + 1));
+
+  if(iequals(tok, "s") || iequals(tok, "sec") || iequals(tok, "seconds"))
+    return TimeUnit::Seconds;
+  if(iequals(tok, "ms") || iequals(tok, "msec") || iequals(tok, "millis"))
+    return TimeUnit::Milliseconds;
+  if(iequals(tok, "us") || tok == "\xc2\xb5s" || iequals(tok, "usec")
+     || iequals(tok, "micros"))
+    return TimeUnit::Microseconds;
+  if(iequals(tok, "ns") || iequals(tok, "nsec") || iequals(tok, "nanos"))
+    return TimeUnit::Nanoseconds;
+  return std::nullopt;
+}
+}
+
+TimeUnit suggestTimeUnit(
+    std::string_view name, std::span<const std::string> cells, bool* ambiguous) noexcept
+{
+  if(ambiguous)
+    *ambiguous = false;
+
+  std::size_t numbers = 0, dates = 0;
+  double first{}, prev{};
+  bool increasing = true;
+  for(const auto& cell : cells)
+  {
+    if(isMissingMarker(cell))
+      continue;
+    double d{};
+    bool integral{};
+    if(parseNumber(cell, d, integral))
+    {
+      if(numbers == 0)
+        first = d;
+      else if(d < prev)
+        increasing = false;
+      prev = d;
+      numbers++;
+    }
+    else if(parseIso8601(cell))
+    {
+      dates++;
+    }
+  }
+
+  if(dates > 0 && dates >= numbers)
+    return TimeUnit::Iso8601;
+
+  if(numbers > 0 && increasing)
+  {
+    const double m = std::abs(first);
+    if(m >= 1e17)
+      return TimeUnit::EpochNanoseconds;
+    if(m >= 1e14)
+      return TimeUnit::EpochMicroseconds;
+    if(m >= 1e11)
+      return TimeUnit::EpochMilliseconds;
+    if(m >= 1e8)
+      return TimeUnit::EpochSeconds;
+  }
+
+  if(auto u = unitFromName(name))
+    return *u;
+
+  if(ambiguous)
+    *ambiguous = true;
+  return TimeUnit::Seconds;
+}
+
+void splitNameAndUnit(std::string_view in, std::string& name, std::string& unit)
+{
+  in = trim(in);
+  unit.clear();
+  if(in.size() > 2 && (in.back() == ')' || in.back() == ']'))
+  {
+    const char open = in.back() == ')' ? '(' : '[';
+    if(const auto p = in.rfind(open); p != std::string_view::npos && p > 0)
+    {
+      const auto u = trim(in.substr(p + 1, in.size() - p - 2));
+      const auto n = trim(in.substr(0, p));
+      if(!u.empty() && !n.empty())
+      {
+        name.assign(n);
+        unit.assign(u);
+        return;
+      }
+    }
+  }
+  name.assign(in);
+}
+
+std::string sanitizeColumnName(std::string_view name, std::size_t index)
+{
+  std::string out;
+  out.reserve(std::min<std::size_t>(name.size(), 32));
+  for(char c : trim(name))
+  {
+    if(out.size() >= 32)
+      break;
+    const auto u = static_cast<unsigned char>(c);
+    // OSC address and pattern characters, separators, control characters
+    if(u < 0x20 || c == ' ' || c == '/' || c == '#' || c == '*' || c == ','
+       || c == '?' || c == '[' || c == ']' || c == '{' || c == '}' || c == '\\'
+       || c == ':' || c == '"' || c == '\'' || c == '(' || c == ')' || c == '@'
+       || c == '$' || c == '\t')
+    {
+      if(!out.empty() && out.back() != '_')
+        out.push_back('_');
+    }
+    else
+    {
+      out.push_back(c);
+    }
+  }
+  // Not cut inside a character of several bytes
+  if(out.size() >= 32)
+  {
+    std::size_t lead = out.size() - 1;
+    while(lead > 0 && (static_cast<unsigned char>(out[lead]) & 0xC0) == 0x80)
+      lead--;
+    const auto u = static_cast<unsigned char>(out[lead]);
+    const std::size_t bytes = u >= 0xF0 ? 4 : u >= 0xE0 ? 3 : u >= 0xC0 ? 2 : 1;
+    if(out.size() - lead < bytes)
+      out.resize(lead);
+  }
+  while(!out.empty() && out.back() == '_')
+    out.pop_back();
+  if(out.empty())
+    out = "col" + std::to_string(index);
+  return out;
+}
+
+namespace detail
+{
+namespace
+{
+void appendNumber(std::string& out, double v, bool integral)
+{
+  if(!ossia::safe_isfinite(v))
+  {
+    if(ossia::safe_isinf(v))
+      out += v > 0 ? "inf" : "-inf";
+    return;
+  }
+  char buf[64];
+  auto res = integral ? std::to_chars(buf, buf + sizeof(buf), int64_t(v))
+                      : std::to_chars(buf, buf + sizeof(buf), float(v));
+  if(res.ec == std::errc{})
+    out.append(buf, res.ptr);
+}
+
+void appendValue(std::string& out, const ossia::value& v)
+{
+  switch(v.get_type())
+  {
+    case ossia::val_type::FLOAT:
+      appendNumber(out, *v.target<float>(), false);
+      break;
+    case ossia::val_type::INT:
+      appendNumber(out, *v.target<int>(), true);
+      break;
+    case ossia::val_type::BOOL:
+      out += *v.target<bool>() ? "true" : "false";
+      break;
+    case ossia::val_type::STRING:
+      out += *v.target<std::string>();
+      break;
+    case ossia::val_type::VEC2F:
+    case ossia::val_type::VEC3F:
+    case ossia::val_type::VEC4F:
+    case ossia::val_type::LIST: {
+      const auto l = ossia::convert<std::vector<ossia::value>>(v);
+      out += '[';
+      for(std::size_t i = 0; i < l.size(); i++)
+      {
+        if(i > 0)
+          out += ", ";
+        appendValue(out, l[i]);
+      }
+      out += ']';
+      break;
+    }
+    case ossia::val_type::MAP: {
+      out += '{';
+      bool first = true;
+      for(const auto& [k, e] : *v.target<ossia::value_map_type>())
+      {
+        if(!first)
+          out += ", ";
+        first = false;
+        out += k;
+        out += ": ";
+        appendValue(out, e);
+      }
+      out += '}';
+      break;
+    }
+    default:
+      break;
+  }
+}
+}
+
+std::string cellText(const Table& t, std::size_t col, int64_t row)
+{
+  std::string out;
+  if(col >= t.columns.size() || row < 0 || row >= t.rows)
+    return out;
+  const auto& c = t.columns[col];
+  if(c.storage == Storage::Numeric && c.width == 1)
+  {
+    const float f = t.numeric(col, row)[0];
+    appendNumber(
+        out, f, c.type == ossia::val_type::INT || c.type == ossia::val_type::BOOL);
+    if(c.type == ossia::val_type::BOOL && !out.empty())
+      out = (f != 0.f) ? "true" : "false";
+    return out;
+  }
+  appendValue(out, t.value(col, row));
+  return out;
+}
+
+Probe probeFromTable(const Table& t, const QString& format)
+{
+  Probe p;
+  p.suggested.format = format;
+  const auto n = t.columns.size();
+  p.names.reserve(n);
+  p.types.reserve(n);
+  for(const auto& c : t.columns)
+  {
+    p.names.push_back(c.unit.empty() ? c.name : c.name + " (" + c.unit + ")");
+    p.types.push_back(c.type);
+  }
+  const int64_t rows = std::min<int64_t>(t.rows, 64);
+  p.preview.resize(rows);
+  for(int64_t r = 0; r < rows; r++)
+  {
+    p.preview[r].reserve(n);
+    for(std::size_t c = 0; c < n; c++)
+      p.preview[r].push_back(cellText(t, c, r));
+  }
+
+  std::vector<std::string> cells;
+  auto column_cells = [&](std::size_t c) {
+    cells.clear();
+    cells.reserve(rows);
+    for(int64_t r = 0; r < rows; r++)
+      cells.push_back(p.preview[r][c]);
+  };
+  int tc = -1;
+  for(std::size_t c = 0; c < n; c++)
+  {
+    if(looksLikeTimeColumn(t.columns[c].name))
+    {
+      tc = int(c);
+      break;
+    }
+  }
+  if(tc == -1 && n > 0 && t.columns[0].type == ossia::val_type::STRING)
+  {
+    column_cells(0);
+    if(suggestTimeUnit({}, cells) == TimeUnit::Iso8601)
+      tc = 0;
+  }
+  if(tc >= 0)
+  {
+    column_cells(tc);
+    p.suggested.timeColumn = tc;
+    p.suggested.timeUnit = suggestTimeUnit(p.names[tc], cells);
+  }
+  return p;
+}
+
+std::vector<int> selectedColumns(const Recipe& r, int fileColumns)
+{
+  std::vector<int> cols;
+  if(r.columns.empty())
+  {
+    cols.reserve(fileColumns);
+    for(int i = 0; i < fileColumns; i++)
+      if(i != r.timeColumn)
+        cols.push_back(i);
+  }
+  else
+  {
+    cols.reserve(r.columns.size());
+    for(int i : r.columns)
+      if(i >= 0 && i < fileColumns && i != r.timeColumn
+         && std::find(cols.begin(), cols.end(), i) == cols.end())
+        cols.push_back(i);
+  }
+  return cols;
+}
+}
+}

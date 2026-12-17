@@ -1,0 +1,529 @@
+#include "CSVReader.hpp"
+
+#include <Dataset/Readers/MappedFile.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+
+namespace Dataset
+{
+namespace
+{
+using detail::probe_bytes;
+constexpr int probe_rows = 64;
+
+std::string_view skipBom(std::string_view data) noexcept
+{
+  if(data.starts_with("\xEF\xBB\xBF"))
+    data.remove_prefix(3);
+  return data;
+}
+
+//! At most 64 KiB, cut after the last complete line when the file is longer.
+std::string_view probeWindow(std::string_view data) noexcept
+{
+  if(data.size() <= probe_bytes)
+    return data;
+  auto w = data.substr(0, probe_bytes);
+  if(auto nl = w.find_last_of('\n'); nl != std::string_view::npos)
+    w = w.substr(0, nl + 1);
+  return w;
+}
+
+bool isBlank(const std::vector<std::string_view>& fields) noexcept
+{
+  return fields.size() == 1 && fields[0].find_first_not_of(" \t") == std::string_view::npos;
+}
+
+//! A number, also with a decimal comma when the delimiter is not a comma.
+bool parseCellNumber(
+    std::string_view f, char delim, double& v, bool& integral, std::string& tmp) noexcept
+{
+  if(parseNumber(f, v, integral))
+    return true;
+  if(delim == ',' || f.size() > 64)
+    return false;
+  const auto comma = f.find(',');
+  if(comma == std::string_view::npos || f.find(',', comma + 1) != std::string_view::npos
+     || f.find('.') != std::string_view::npos)
+    return false;
+  tmp.assign(f);
+  tmp[comma] = '.';
+  return parseNumber(tmp, v, integral);
+}
+
+struct Layout
+{
+  char delimiter{','};
+  bool header{true};
+  std::vector<std::string> headerCells;
+  int columns{};
+  //! Average bytes per record in the probe window: to reserve the table.
+  double bytesPerRecord{};
+};
+
+//! Delimiter, header and column count from the beginning of the file.
+Layout analyze(std::string_view data, const Recipe* recipe)
+{
+  Layout l;
+  const auto window = probeWindow(data);
+  l.delimiter = (recipe && recipe->delimiter) ? recipe->delimiter : detectDelimiter(window);
+
+  CsvTokenizer tok{window, l.delimiter};
+  std::vector<std::string_view> fields;
+  fields.reserve(64);
+  int skip = recipe ? std::max(0, recipe->skipRows) : 0;
+  while(skip > 0 && tok.next(fields))
+    skip--;
+
+  const std::size_t start = tok.position();
+  int records = 0;
+  bool first = true;
+  while(records < probe_rows && tok.next(fields))
+  {
+    if(isBlank(fields))
+      continue;
+    if(first)
+    {
+      first = false;
+      if(recipe)
+      {
+        l.header = recipe->header;
+      }
+      else
+      {
+        // A header has at least one cell that is not a number
+        double v{};
+        bool integral{};
+        l.header = std::any_of(fields.begin(), fields.end(), [&](std::string_view f) {
+          return !isMissingMarker(f) && !parseNumber(f, v, integral);
+        });
+      }
+      if(l.header)
+      {
+        l.headerCells.assign(fields.begin(), fields.end());
+        l.columns = std::ssize(fields);
+        continue;
+      }
+    }
+    l.columns = std::max(l.columns, int(std::ssize(fields)));
+    records++;
+  }
+  if(records > 0)
+    l.bytesPerRecord = double(tok.position() - start) / records;
+  return l;
+}
+
+void headerNames(
+    const Layout& l, std::vector<std::string>& names, std::vector<std::string>& units)
+{
+  names.resize(l.columns);
+  units.resize(l.columns);
+  for(int i = 0; i < l.columns; i++)
+  {
+    if(i < std::ssize(l.headerCells))
+      splitNameAndUnit(l.headerCells[i], names[i], units[i]);
+    if(names[i].empty())
+      names[i] = "col" + std::to_string(i);
+  }
+}
+}
+
+CsvTokenizer::CsvTokenizer(std::string_view data, char delimiter) noexcept
+    : m_data{data}
+    , m_delim{delimiter}
+{
+}
+
+bool CsvTokenizer::next(std::vector<std::string_view>& fields)
+{
+  fields.clear();
+  const std::size_t n = m_data.size();
+  if(m_pos >= n)
+    return false;
+
+  m_scratch.clear();
+  m_fields.clear();
+  const char* d = m_data.data();
+  const char delim = m_delim;
+
+  for(;;)
+  {
+    if(m_pos < n && d[m_pos] == '"')
+    {
+      const std::size_t start = ++m_pos;
+      std::size_t end = n;
+      bool doubled = false;
+      for(;;)
+      {
+        const void* q = std::memchr(d + m_pos, '"', n - m_pos);
+        if(!q)
+        {
+          // Unterminated quote: the rest of the data
+          end = n;
+          m_pos = n;
+          break;
+        }
+        const std::size_t qi = static_cast<const char*>(q) - d;
+        if(qi + 1 < n && d[qi + 1] == '"')
+        {
+          doubled = true;
+          m_pos = qi + 2;
+          continue;
+        }
+        end = qi;
+        m_pos = qi + 1;
+        break;
+      }
+
+      if(doubled)
+      {
+        const std::size_t off = m_scratch.size();
+        for(std::size_t i = start; i < end; i++)
+        {
+          m_scratch.push_back(d[i]);
+          if(d[i] == '"' && i + 1 < end && d[i + 1] == '"')
+            i++;
+        }
+        m_fields.push_back({nullptr, m_scratch.size() - off, off, true});
+      }
+      else
+      {
+        m_fields.push_back({d + start, end - start, 0, false});
+      }
+
+      // Anything between the closing quote and the delimiter is dropped
+      while(m_pos < n && d[m_pos] != delim && d[m_pos] != '\n' && d[m_pos] != '\r')
+        m_pos++;
+    }
+    else
+    {
+      const std::size_t start = m_pos;
+      while(m_pos < n)
+      {
+        const char c = d[m_pos];
+        if(c == delim || c == '\n' || c == '\r')
+          break;
+        m_pos++;
+      }
+      m_fields.push_back({d + start, m_pos - start, 0, false});
+    }
+
+    if(m_pos >= n)
+      break;
+    const char c = d[m_pos];
+    if(c == delim)
+    {
+      m_pos++;
+      if(m_pos >= n)
+      {
+        m_fields.push_back({d + n, 0, 0, false});
+        break;
+      }
+      continue;
+    }
+    // End of record
+    m_pos++;
+    if(c == '\r' && m_pos < n && d[m_pos] == '\n')
+      m_pos++;
+    break;
+  }
+
+  fields.reserve(m_fields.size());
+  for(const auto& f : m_fields)
+    fields.emplace_back(f.in_scratch ? m_scratch.data() + f.scratch_offset : f.data, f.size);
+  return true;
+}
+
+char detectDelimiter(std::string_view data) noexcept
+{
+  data = probeWindow(skipBom(data));
+  // On a tie the first wins: a semicolon file often has decimal commas
+  constexpr std::array<char, 4> candidates{'\t', ';', '|', ','};
+  char best = ',';
+  int best_score = 0;
+
+  std::vector<std::string_view> fields;
+  fields.reserve(64);
+  std::array<int, 65> counts{};
+  for(char c : candidates)
+  {
+    counts.fill(0);
+    CsvTokenizer tok{data, c};
+    int records = 0;
+    while(records < probe_rows && tok.next(fields))
+    {
+      if(isBlank(fields))
+        continue;
+      counts[std::min<std::size_t>(fields.size(), 64)]++;
+      records++;
+    }
+    // How many records have the most common field count above one
+    int score = 0;
+    for(int k = 2; k < 65; k++)
+      score = std::max(score, counts[k]);
+    if(score > best_score)
+    {
+      best = c;
+      best_score = score;
+    }
+  }
+  return best;
+}
+
+QString CSVReader::format() const noexcept
+{
+  return QStringLiteral("csv");
+}
+
+QSet<QString> CSVReader::extensions() const noexcept
+{
+  return {QStringLiteral("csv"), QStringLiteral("tsv")};
+}
+
+std::optional<Probe> CSVReader::probe(const QString& path, QString& error) const
+{
+  try
+  {
+    QFile f{path};
+    if(!f.open(QIODevice::ReadOnly))
+    {
+      error = QObject::tr("Cannot open %1: %2").arg(path, f.errorString());
+      return std::nullopt;
+    }
+    const QByteArray head = f.read(probe_bytes);
+    return probeData(std::string_view(head.constData(), head.size()), error);
+  }
+  catch(...)
+  {
+    error = QObject::tr("Cannot read %1").arg(path);
+    return std::nullopt;
+  }
+}
+
+std::optional<Probe> CSVReader::probeData(std::string_view data, QString& error)
+{
+  data = probeWindow(skipBom(data));
+  if(data.find_first_not_of(" \t\r\n") == std::string_view::npos)
+  {
+    error = QObject::tr("The file is empty");
+    return std::nullopt;
+  }
+
+  const Layout l = analyze(data, nullptr);
+  Probe p;
+  std::vector<std::string> units;
+  headerNames(l, p.names, units);
+  p.suggested.format = QStringLiteral("csv");
+  p.suggested.delimiter = l.delimiter;
+  p.suggested.header = l.header;
+
+  CsvTokenizer tok{data, l.delimiter};
+  std::vector<std::string_view> fields;
+  if(l.header)
+    while(tok.next(fields) && isBlank(fields))
+      ;
+  while(std::ssize(p.preview) < probe_rows && tok.next(fields))
+  {
+    if(isBlank(fields))
+      continue;
+    auto& row = p.preview.emplace_back();
+    row.reserve(l.columns);
+    for(int i = 0; i < l.columns; i++)
+      row.emplace_back(i < std::ssize(fields) ? fields[i] : std::string_view{});
+  }
+
+  p.types.assign(l.columns, ossia::val_type::FLOAT);
+  std::string tmp;
+  for(int i = 0; i < l.columns; i++)
+  {
+    bool any = false, all_int = true, text = false;
+    for(const auto& row : p.preview)
+    {
+      if(isMissingMarker(row[i]))
+        continue;
+      double v{};
+      bool integral{};
+      if(parseCellNumber(row[i], l.delimiter, v, integral, tmp))
+      {
+        any = true;
+        all_int = all_int && integral;
+      }
+      else
+      {
+        text = true;
+        break;
+      }
+    }
+    p.types[i] = text                ? ossia::val_type::STRING
+                 : (any && all_int) ? ossia::val_type::INT
+                                     : ossia::val_type::FLOAT;
+  }
+
+  // The time column: named like one, or a first column of dates
+  int tc = -1;
+  for(int i = 0; i < l.columns && l.header; i++)
+  {
+    if(looksLikeTimeColumn(p.names[i]))
+    {
+      tc = i;
+      break;
+    }
+  }
+  std::vector<std::string> cells;
+  auto column_cells = [&](int c) {
+    cells.clear();
+    cells.reserve(p.preview.size());
+    for(const auto& row : p.preview)
+      cells.push_back(row[c]);
+  };
+  if(tc == -1 && l.columns > 0 && p.types[0] == ossia::val_type::STRING)
+  {
+    column_cells(0);
+    if(suggestTimeUnit({}, cells) == TimeUnit::Iso8601)
+      tc = 0;
+  }
+  if(tc >= 0)
+  {
+    column_cells(tc);
+    const std::string header_cell
+        = tc < std::ssize(l.headerCells) ? l.headerCells[tc] : p.names[tc];
+    p.suggested.timeColumn = tc;
+    p.suggested.timeUnit = suggestTimeUnit(header_cell, cells);
+  }
+  return p;
+}
+
+TablePtr CSVReader::read(
+    const QString& path, const Recipe& recipe, Progress& progress, QString& error) const
+{
+  try
+  {
+    detail::MappedFile f{path};
+    if(!f.ok)
+    {
+      error = f.error;
+      return {};
+    }
+    return readData(f.data, recipe, progress, error);
+  }
+  catch(const std::bad_alloc&)
+  {
+    error = QObject::tr("Not enough memory to read %1").arg(path);
+  }
+  catch(...)
+  {
+    error = QObject::tr("Cannot read %1").arg(path);
+  }
+  return {};
+}
+
+TablePtr CSVReader::readData(
+    std::string_view data, const Recipe& recipe, Progress& progress, QString& error)
+{
+  const std::size_t total = data.size();
+  data = skipBom(data);
+  if(data.find_first_not_of(" \t\r\n") == std::string_view::npos)
+  {
+    error = QObject::tr("The file is empty");
+    return {};
+  }
+
+  const Layout l = analyze(data, &recipe);
+  std::vector<std::string> names, units;
+  headerNames(l, names, units);
+
+  if(recipe.timeColumn >= l.columns)
+  {
+    error = QObject::tr("No time column %1").arg(recipe.timeColumn);
+    return {};
+  }
+  const auto cols = detail::selectedColumns(recipe, l.columns);
+  const int tc = recipe.timeColumn;
+
+  TableBuilder b{cols.size()};
+  for(std::size_t k = 0; k < cols.size(); k++)
+  {
+    b.setName(k, names[cols[k]]);
+    b.setUnit(k, units[cols[k]]);
+  }
+  b.setRate(recipe.rate > 0. ? recipe.rate : 1.);
+  if(l.bytesPerRecord > 0.)
+  {
+    int64_t estimate = int64_t(double(data.size()) / l.bytesPerRecord) + 1;
+    if(recipe.maxRows >= 0)
+      estimate = std::min(estimate, recipe.maxRows);
+    b.reserve(estimate);
+  }
+
+  CsvTokenizer tok{data, l.delimiter};
+  std::vector<std::string_view> fields;
+  fields.reserve(l.columns + 4);
+  for(int skip = std::max(0, recipe.skipRows); skip > 0 && tok.next(fields); skip--)
+    ;
+  if(l.header)
+    while(tok.next(fields) && isBlank(fields))
+      ;
+
+  std::string tmp;
+  int64_t records = 0, without_time = 0;
+  progress.set(0, int64_t(total));
+  while(tok.next(fields))
+  {
+    if(isBlank(fields))
+      continue;
+    if(recipe.maxRows >= 0 && b.rows() >= recipe.maxRows)
+      break;
+
+    if((++records & 4095) == 0)
+    {
+      progress.set(int64_t(tok.position()), int64_t(total));
+      if(progress.cancelled())
+      {
+        error = QObject::tr("Cancelled");
+        return {};
+      }
+    }
+
+    if(tc >= 0)
+    {
+      auto t = tc < std::ssize(fields) ? parseTime(fields[tc], recipe.timeUnit)
+                                        : std::nullopt;
+      if(!t)
+      {
+        without_time++;
+        continue;
+      }
+      b.time(*t);
+    }
+
+    for(std::size_t k = 0; k < cols.size(); k++)
+    {
+      const int c = cols[k];
+      if(c >= std::ssize(fields) || isMissingMarker(fields[c]))
+      {
+        b.missing(k);
+        continue;
+      }
+      double v{};
+      bool integral{};
+      if(parseCellNumber(fields[c], l.delimiter, v, integral, tmp))
+        b.number(k, v, integral);
+      else
+        b.text(k, fields[c]);
+    }
+    b.endRow();
+  }
+
+  if(tc >= 0 && b.rows() == 0 && without_time > 0)
+  {
+    error = QObject::tr("No cell of column %1 is a time in the chosen unit")
+                .arg(QString::fromStdString(names[tc]));
+    return {};
+  }
+
+  progress.set(int64_t(total), int64_t(total));
+  return b.finalize();
+}
+}

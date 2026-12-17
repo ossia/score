@@ -1,0 +1,903 @@
+#include <Dataset/Reader.hpp>
+#include <Dataset/Readers/CSVReader.hpp>
+#include <Dataset/Readers/JSONDataReader.hpp>
+#include <Dataset/Readers/NPYReader.hpp>
+#include <Dataset/Table.hpp>
+
+#include <ossia/math/safe_math.hpp>
+
+#include <QFile>
+#include <QTemporaryDir>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <charconv>
+#include <chrono>
+#include <cstring>
+#include <string>
+
+using namespace Dataset;
+
+namespace
+{
+TablePtr csv(std::string_view text, const Recipe& r = {})
+{
+  Progress p;
+  QString err;
+  auto t = CSVReader::readData(text, r, p, err);
+  INFO(err.toStdString());
+  REQUIRE(t);
+  REQUIRE(t->valid());
+  return t;
+}
+
+TablePtr json(std::string_view text, const Recipe& r = {})
+{
+  Progress p;
+  QString err;
+  auto t = JSONDataReader::readData(text, r, p, err);
+  INFO(err.toStdString());
+  REQUIRE(t);
+  REQUIRE(t->valid());
+  return t;
+}
+
+float num(const Table& t, std::size_t col, int64_t row, std::size_t k = 0)
+{
+  REQUIRE(t.columns[col].storage == Storage::Numeric);
+  return t.numeric(col, row)[k];
+}
+
+//! Not "isnan": libc++ 23 declares a global ::isnan(float) as well
+bool isMissing(float f)
+{
+  return ossia::safe_isnan(f);
+}
+
+QString writeFile(QTemporaryDir& dir, const char* name, std::string_view bytes)
+{
+  const QString path = dir.filePath(QString::fromUtf8(name));
+  QFile f{path};
+  REQUIRE(f.open(QIODevice::WriteOnly));
+  REQUIRE(f.write(bytes.data(), bytes.size()) == qint64(bytes.size()));
+  return path;
+}
+
+std::string npy(std::string_view descr, std::string_view shape, std::string_view data,
+                int version = 1, bool fortran = false)
+{
+  std::string dict = "{'descr': '" + std::string(descr) + "', 'fortran_order': "
+                     + (fortran ? "True" : "False") + ", 'shape': "
+                     + std::string(shape) + ", }";
+  const std::size_t prefix = version == 1 ? 10 : 12;
+  while((prefix + dict.size() + 1) % 64 != 0)
+    dict += ' ';
+  dict += '\n';
+
+  std::string out = "\x93NUMPY";
+  out += char(version);
+  out += char(0);
+  const uint32_t len = dict.size();
+  if(version == 1)
+  {
+    out += char(len & 0xff);
+    out += char(len >> 8);
+  }
+  else
+  {
+    out.append(reinterpret_cast<const char*>(&len), 4);
+  }
+  out += dict;
+  out += data;
+  return out;
+}
+
+template <typename T>
+std::string bytes(std::initializer_list<T> v)
+{
+  std::string s;
+  for(T t : v)
+    s.append(reinterpret_cast<const char*>(&t), sizeof(T));
+  return s;
+}
+}
+
+TEST_CASE("CSV with a header: names, types and values", "[dataset][csv]")
+{
+  auto t = csv("a,b,c\n1,2.5,x\n3,4,y\n");
+  REQUIRE(t->rows == 2);
+  REQUIRE(t->columns.size() == 3);
+  CHECK(t->columns[0].name == "a");
+  CHECK(t->columns[0].type == ossia::val_type::INT);
+  CHECK(t->columns[1].type == ossia::val_type::FLOAT);
+  CHECK(num(*t, 0, 1) == 3.f);
+  CHECK(num(*t, 1, 0) == 2.5f);
+  REQUIRE(t->columns[2].storage == Storage::Generic);
+  CHECK(t->columns[2].type == ossia::val_type::STRING);
+  CHECK(t->any(2, 1) == ossia::value{std::string("y")});
+  CHECK(t->time.empty());
+  CHECK(t->stride == 2);
+}
+
+TEST_CASE("CSV delimiters are detected", "[dataset][csv]")
+{
+  CHECK(detectDelimiter("a,b,c\n1,2,3\n") == ',');
+  CHECK(detectDelimiter("a;b;c\n1,5;2,5;3\n") == ';');
+  CHECK(detectDelimiter("a\tb\n1\t2\n") == '\t');
+  CHECK(detectDelimiter("a|b\n1|2\n") == '|');
+  CHECK(detectDelimiter("\"x,y\";b\n\"1,2\";3\n") == ';');
+
+  SECTION("semicolons and decimal commas")
+  {
+    auto t = csv("x;y\n1,5;2\n-0,25;3\n");
+    REQUIRE(t->columns.size() == 2);
+    CHECK(num(*t, 0, 0) == 1.5f);
+    CHECK(num(*t, 0, 1) == -0.25f);
+    CHECK(t->columns[0].type == ossia::val_type::FLOAT);
+  }
+  SECTION("tabs")
+  {
+    auto t = csv("x\ty\n1\t2\n");
+    REQUIRE(t->columns.size() == 2);
+    CHECK(num(*t, 1, 0) == 2.f);
+  }
+  SECTION("explicit delimiter")
+  {
+    Recipe r;
+    r.delimiter = '|';
+    auto t = csv("x|y,z\n1|2,5\n", r);
+    REQUIRE(t->columns.size() == 2);
+    CHECK(t->columns[1].name == "y,z");
+  }
+}
+
+TEST_CASE("CSV quotes, doubled quotes, CRLF and BOM", "[dataset][csv]")
+{
+  const std::string_view text
+      = "\xEF\xBB\xBFname,\"value\",note\r\n"
+        "\"a, b\",1,\"he said \"\"hi\"\"\"\r\n"
+        "\"multi\nline\",2,plain\r\n";
+  auto t = csv(text);
+  REQUIRE(t->rows == 2);
+  REQUIRE(t->columns.size() == 3);
+  CHECK(t->columns[0].name == "name");
+  CHECK(t->columns[1].name == "value");
+  CHECK(t->any(0, 0) == ossia::value{std::string("a, b")});
+  CHECK(t->any(0, 1) == ossia::value{std::string("multi\nline")});
+  CHECK(t->any(2, 0) == ossia::value{std::string("he said \"hi\"")});
+  CHECK(t->any(2, 1) == ossia::value{std::string("plain")});
+  CHECK(num(*t, 1, 1) == 2.f);
+
+  SECTION("tokenizer")
+  {
+    CsvTokenizer tok{"a,\"b\"\"c\",\n\"x\"\r\ny", ','};
+    std::vector<std::string_view> f;
+    REQUIRE(tok.next(f));
+    REQUIRE(f.size() == 3);
+    CHECK(f[0] == "a");
+    CHECK(f[1] == "b\"c");
+    CHECK(f[2] == "");
+    REQUIRE(tok.next(f));
+    REQUIRE(f.size() == 1);
+    CHECK(f[0] == "x");
+    REQUIRE(tok.next(f));
+    CHECK(f[0] == "y");
+    CHECK(!tok.next(f));
+  }
+}
+
+TEST_CASE("CSV header detection and missing cells", "[dataset][csv]")
+{
+  SECTION("no header: detected by the probe")
+  {
+    QString err;
+    auto p = CSVReader::probeData("1,2\n3,4\n", err);
+    REQUIRE(p);
+    CHECK(!p->suggested.header);
+    CHECK(p->names == std::vector<std::string>{"col0", "col1"});
+    CHECK(p->preview.size() == 2);
+    auto t = csv("1,2\n3,4\n", p->suggested);
+    REQUIRE(t->rows == 2);
+    CHECK(t->columns[0].name == "col0");
+    CHECK(t->columns[1].name == "col1");
+    CHECK(num(*t, 0, 0) == 1.f);
+  }
+  SECTION("forced header off")
+  {
+    Recipe r;
+    r.header = false;
+    auto t = csv("x,y\n1,2\n", r);
+    REQUIRE(t->rows == 2);
+    CHECK(t->columns[0].storage == Storage::Generic);
+    CHECK(t->any(0, 0) == ossia::value{std::string("x")});
+    // "y" then 2: a column is demoted by itself, keeping its earlier cells
+    CHECK(t->any(1, 1) == ossia::value{2});
+  }
+  SECTION("empty cells and markers are NaN")
+  {
+    auto t = csv("a,b\n1,\n,NA\n3,4\n5\n");
+    REQUIRE(t->rows == 4);
+    CHECK(num(*t, 0, 0) == 1.f);
+    CHECK(isMissing(num(*t, 0, 1)));
+    CHECK(isMissing(num(*t, 1, 0)));
+    CHECK(isMissing(num(*t, 1, 1)));
+    CHECK(num(*t, 1, 2) == 4.f);
+    CHECK(isMissing(num(*t, 1, 3)));
+    CHECK(t->columns[1].nonFinite == 3);
+    CHECK(t->columns[0].nonFinite == 1);
+    CHECK(t->columns[0].min == 1.f);
+    CHECK(t->columns[0].max == 5.f);
+    CHECK(t->columns[0].mean == 3.);
+  }
+  SECTION("units in the header")
+  {
+    auto t = csv("speed (m/s),t [ms]\n1,2\n");
+    CHECK(t->columns[0].name == "speed");
+    CHECK(t->columns[0].unit == "m/s");
+    CHECK(t->columns[1].name == "t");
+    CHECK(t->columns[1].unit == "ms");
+  }
+  SECTION("blank lines are skipped")
+  {
+    auto t = csv("a\n1\n\n2\n\n");
+    CHECK(t->rows == 2);
+  }
+}
+
+TEST_CASE("CSV recipe: time column, skip, selection, max rows, rate", "[dataset][csv]")
+{
+  const std::string_view text = "# comment\ntime,x,y,label\n0.5,1,10,a\n0,2,20,b\n1,3,30,c\n";
+  Recipe r;
+  r.skipRows = 1;
+  r.timeColumn = 0;
+  r.timeUnit = TimeUnit::Seconds;
+  auto t = csv(text, r);
+  REQUIRE(t->rows == 3);
+  REQUIRE(t->columns.size() == 3);
+  CHECK(t->columns[0].name == "x");
+  // Sorted by time, the cells move with their row
+  REQUIRE(t->time == std::vector<int64_t>{0, 500'000'000, 1'000'000'000});
+  CHECK(num(*t, 0, 0) == 2.f);
+  CHECK(num(*t, 0, 1) == 1.f);
+  CHECK(num(*t, 1, 1) == 10.f);
+  CHECK(t->any(2, 0) == ossia::value{std::string("b")});
+  CHECK(t->any(2, 1) == ossia::value{std::string("a")});
+
+  SECTION("selection and max rows")
+  {
+    r.columns = {2, 0, 9};
+    r.maxRows = 2;
+    auto s = csv(text, r);
+    REQUIRE(s->columns.size() == 1);
+    CHECK(s->columns[0].name == "y");
+    CHECK(s->rows == 2);
+  }
+  SECTION("rate")
+  {
+    Recipe rr;
+    rr.skipRows = 1;
+    rr.rate = 100.;
+    auto s = csv(text, rr);
+    CHECK(s->time.empty());
+    CHECK(s->rate == 100.);
+    CHECK(s->columns.size() == 4);
+  }
+  SECTION("ISO dates")
+  {
+    Recipe ri;
+    ri.timeColumn = 0;
+    ri.timeUnit = TimeUnit::Iso8601;
+    auto s = csv("date,v\n2024-02-29,1\n2024-03-01T12:30:00.5+02:00,2\n", ri);
+    REQUIRE(s->time.size() == 2);
+    CHECK(s->time[0] == int64_t(1709164800) * 1'000'000'000);
+    CHECK(s->time[1] == int64_t(1709289000500000000));
+  }
+  SECTION("rows without a time are dropped")
+  {
+    Recipe ri;
+    ri.timeColumn = 0;
+    auto s = csv("t,v\n1,1\nnope,2\n,3\n2,4\n", ri);
+    REQUIRE(s->rows == 2);
+    CHECK(num(*s, 0, 1) == 4.f);
+  }
+  SECTION("no row with a time is an error")
+  {
+    Recipe ri;
+    ri.timeColumn = 1;
+    Progress p;
+    QString err;
+    CHECK(!CSVReader::readData("t,v\n1,a\n", ri, p, err));
+    CHECK(!err.isEmpty());
+  }
+}
+
+TEST_CASE("CSV probe", "[dataset][csv]")
+{
+  QString err;
+  auto p = CSVReader::probeData("timestamp;value;name\n1700000000;1,5;a\n1700000001;2;b\n", err);
+  REQUIRE(p);
+  CHECK(p->suggested.format == "csv");
+  CHECK(p->suggested.delimiter == ';');
+  CHECK(p->suggested.header);
+  CHECK(p->names == std::vector<std::string>{"timestamp", "value", "name"});
+  CHECK(p->types[0] == ossia::val_type::INT);
+  CHECK(p->types[1] == ossia::val_type::FLOAT);
+  CHECK(p->types[2] == ossia::val_type::STRING);
+  REQUIRE(p->preview.size() == 2);
+  CHECK(p->preview[1][2] == "b");
+  CHECK(p->suggested.timeColumn == 0);
+  CHECK(p->suggested.timeUnit == TimeUnit::EpochSeconds);
+
+  SECTION("probe is bounded")
+  {
+    std::string big = "a,b\n";
+    for(int i = 0; i < 100000; i++)
+      big += std::to_string(i) + "," + std::to_string(i * 2) + "\n";
+    auto pb = CSVReader::probeData(big, err);
+    REQUIRE(pb);
+    CHECK(pb->preview.size() == 64);
+  }
+  SECTION("first column of dates")
+  {
+    auto pd = CSVReader::probeData("when,v\n2024-01-01T00:00:00Z,1\n", err);
+    REQUIRE(pd);
+    CHECK(pd->suggested.timeColumn == 0);
+    CHECK(pd->suggested.timeUnit == TimeUnit::Iso8601);
+  }
+}
+
+TEST_CASE("CSV malformed and truncated input", "[dataset][csv]")
+{
+  Progress p;
+  QString err;
+  CHECK(!CSVReader::readData("", {}, p, err));
+  CHECK(!err.isEmpty());
+  err.clear();
+  CHECK(!CSVReader::readData("\xEF\xBB\xBF \r\n", {}, p, err));
+  CHECK(!err.isEmpty());
+
+  // Unterminated quote: the rest is one field
+  auto t = csv("a,b\n1,\"open\n2,3\n");
+  REQUIRE(t->rows == 1);
+  CHECK(t->any(1, 0) == ossia::value{std::string("open\n2,3\n")});
+
+  // A cut in the middle of a row
+  auto c = csv("a,b,c\n1,2,3\n4,5");
+  REQUIRE(c->rows == 2);
+  CHECK(num(*c, 1, 1) == 5.f);
+  CHECK(isMissing(num(*c, 2, 1)));
+
+  Recipe r;
+  r.timeColumn = 7;
+  err.clear();
+  CHECK(!CSVReader::readData("a,b\n1,2\n", r, p, err));
+  CHECK(!err.isEmpty());
+
+  CSVReader reader;
+  err.clear();
+  CHECK(!reader.read("/nonexistent/dir/file.csv", {}, p, err));
+  CHECK(!err.isEmpty());
+  err.clear();
+  CHECK(!reader.probe("/nonexistent/dir/file.csv", err));
+  CHECK(!err.isEmpty());
+}
+
+TEST_CASE("CSV reading stops when cancelled", "[dataset][csv]")
+{
+  std::string big = "a\n";
+  for(int i = 0; i < 20000; i++)
+    big += std::to_string(i) + "\n";
+  Progress p;
+  p.cancel = true;
+  QString err;
+  CHECK(!CSVReader::readData(big, {}, p, err));
+  CHECK(err == "Cancelled");
+
+  Progress ok;
+  auto t = CSVReader::readData(big, {}, ok, err);
+  REQUIRE(t);
+  CHECK(t->rows == 20000);
+  CHECK(ok.done.load() == ok.total.load());
+  CHECK(ok.total.load() == int64_t(big.size()));
+}
+
+TEST_CASE("CSV from a file", "[dataset][csv]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const auto path = writeFile(dir, "data.tsv", "t\tx\n0\t1\n0.5\t2\n");
+  CSVReader reader;
+  CHECK(reader.extensions().contains("tsv"));
+  QString err;
+  auto probe = reader.probe(path, err);
+  REQUIRE(probe);
+  CHECK(probe->suggested.delimiter == '\t');
+  CHECK(probe->suggested.timeColumn == 0);
+  CHECK(probe->suggested.timeUnit == TimeUnit::Seconds);
+
+  Progress p;
+  auto t = reader.read(path, probe->suggested, p, err);
+  REQUIRE(t);
+  CHECK(t->time == std::vector<int64_t>{0, 500'000'000});
+  REQUIRE(t->columns.size() == 1);
+  CHECK(num(*t, 0, 1) == 2.f);
+}
+
+TEST_CASE("Time units and parsing", "[dataset][time]")
+{
+  bool ambiguous{};
+  std::vector<std::string> cells;
+
+  cells = {"1700000000", "1700000001"};
+  CHECK(suggestTimeUnit("t", cells, &ambiguous) == TimeUnit::EpochSeconds);
+  CHECK(!ambiguous);
+  cells = {"1700000000000", "1700000000100"};
+  CHECK(suggestTimeUnit("t", cells) == TimeUnit::EpochMilliseconds);
+  cells = {"1700000000000000", "1700000000000100"};
+  CHECK(suggestTimeUnit("t", cells) == TimeUnit::EpochMicroseconds);
+  cells = {"1700000000000000000", "1700000000000000100"};
+  CHECK(suggestTimeUnit("t", cells) == TimeUnit::EpochNanoseconds);
+  cells = {"2024-01-01", "2024-01-02T10:00:00Z"};
+  CHECK(suggestTimeUnit("date", cells) == TimeUnit::Iso8601);
+  // Not increasing: not a clock
+  cells = {"1700000001", "1700000000"};
+  CHECK(suggestTimeUnit("t", cells, &ambiguous) == TimeUnit::Seconds);
+  CHECK(ambiguous);
+  cells = {"0", "10", "20"};
+  CHECK(suggestTimeUnit("t_ms", cells, &ambiguous) == TimeUnit::Milliseconds);
+  CHECK(!ambiguous);
+  CHECK(suggestTimeUnit("time (us)", cells) == TimeUnit::Microseconds);
+  CHECK(suggestTimeUnit("Time[ns]", cells) == TimeUnit::Nanoseconds);
+  CHECK(suggestTimeUnit("time", cells, &ambiguous) == TimeUnit::Seconds);
+  CHECK(ambiguous);
+  // "timestamps" ends with "ms" but is not in milliseconds
+  CHECK(suggestTimeUnit("timestamps", cells) == TimeUnit::Seconds);
+
+  CHECK(looksLikeTimeColumn("Time"));
+  CHECK(looksLikeTimeColumn("timestamp"));
+  CHECK(looksLikeTimeColumn("t"));
+  CHECK(looksLikeTimeColumn("time (s)"));
+  CHECK(!looksLikeTimeColumn("temperature"));
+
+  CHECK(parseIso8601("1970-01-01T00:00:00Z") == 0);
+  CHECK(parseIso8601("2001-09-09T01:46:40") == int64_t(1'000'000'000) * 1'000'000'000);
+  CHECK(parseIso8601("2001-09-09 03:46:40+02:00") == int64_t(1'000'000'000) * 1'000'000'000);
+  CHECK(parseIso8601("2001-09-09T01:46:40.123456789Z")
+        == int64_t(1'000'000'000) * 1'000'000'000 + 123456789);
+  CHECK(parseIso8601("1969-12-31T23:59:59Z") == -1'000'000'000);
+  CHECK(!parseIso8601("2023-02-29"));
+  CHECK(!parseIso8601("2024-13-01"));
+  CHECK(!parseIso8601("2024-01-01T25:00"));
+  CHECK(!parseIso8601("2024-01-01X"));
+  CHECK(!parseIso8601("hello"));
+
+  CHECK(parseTime("1.5", TimeUnit::Seconds) == 1'500'000'000);
+  CHECK(parseTime("250", TimeUnit::Milliseconds) == 250'000'000);
+  CHECK(parseTime("1700000000123456789", TimeUnit::EpochNanoseconds)
+        == 1700000000123456789);
+  CHECK(parseTime("3", TimeUnit::Microseconds) == 3000);
+  CHECK(!parseTime("1e300", TimeUnit::Seconds));
+  CHECK(!parseTime("9223372036854775807", TimeUnit::Seconds));
+  CHECK(!parseTime("", TimeUnit::Seconds));
+  CHECK(!parseTime("nan", TimeUnit::Seconds));
+
+  double d{};
+  bool integral{};
+  CHECK(parseNumber(" +12 ", d, integral));
+  CHECK((d == 12. && integral));
+  CHECK(parseNumber("1e3", d, integral));
+  CHECK((d == 1000. && !integral));
+  CHECK(!parseNumber("12abc", d, integral));
+  CHECK(!parseNumber("", d, integral));
+
+  CHECK(sanitizeColumnName("speed (m/s)", 0) == "speed_m_s");
+  CHECK(sanitizeColumnName("  ", 3) == "col3");
+  CHECK(sanitizeColumnName("a/b#c", 0) == "a_b_c");
+}
+
+TEST_CASE("JSON: array of objects", "[dataset][json]")
+{
+  auto t = json(R"([
+    {"t": 0, "x": 1, "on": true, "pos": [1, 2, 3], "meta": {"k": "v", "n": 2}},
+    {"t": 1, "x": 2.5, "on": false, "pos": [4, 5, 6], "meta": null, "extra": "e"},
+    {"x": null, "t": 2, "pos": [7, 8, 9]}
+  ])");
+  REQUIRE(t->rows == 3);
+  REQUIRE(t->columns.size() == 6);
+  CHECK(t->columns[0].name == "t");
+  CHECK(t->columns[5].name == "extra");
+
+  CHECK(t->columns[1].type == ossia::val_type::FLOAT);
+  CHECK(isMissing(num(*t, 1, 2)));
+
+  CHECK(t->columns[2].type == ossia::val_type::BOOL);
+  CHECK(num(*t, 2, 0) == 1.f);
+  CHECK(isMissing(num(*t, 2, 2)));
+  CHECK(t->value(2, 0) == ossia::value{true});
+
+  CHECK(t->columns[3].storage == Storage::Numeric);
+  CHECK(t->columns[3].width == 3);
+  CHECK(t->columns[3].type == ossia::val_type::VEC3F);
+  CHECK(num(*t, 3, 2, 2) == 9.f);
+  CHECK(t->value(3, 1) == ossia::value{ossia::vec3f{4, 5, 6}});
+
+  REQUIRE(t->columns[4].storage == Storage::Generic);
+  CHECK(t->columns[4].type == ossia::val_type::MAP);
+  ossia::value_map_type m;
+  m.emplace_back("k", std::string("v"));
+  m.emplace_back("n", 2);
+  CHECK(t->any(4, 0) == ossia::value{m});
+  CHECK(!t->any(4, 1).valid());
+  CHECK(t->columns[4].nonFinite == 2);
+
+  SECTION("time column")
+  {
+    Recipe r;
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::Milliseconds;
+    auto s = json(R"([{"t": 10, "x": 1}, {"t": 5, "x": 2}])", r);
+    CHECK(s->time == std::vector<int64_t>{5'000'000, 10'000'000});
+    CHECK(num(*s, 0, 0) == 2.f);
+  }
+}
+
+TEST_CASE("JSON: object of arrays, array of arrays, array of values", "[dataset][json]")
+{
+  SECTION("object of arrays")
+  {
+    auto t = json(R"({"time": [0, 1, 2], "v": [1, 2], "name": "ignored"})");
+    REQUIRE(t->columns.size() == 2);
+    REQUIRE(t->rows == 3);
+    CHECK(isMissing(num(*t, 1, 2)));
+    CHECK(t->columns[0].type == ossia::val_type::INT);
+  }
+  SECTION("array of arrays with a header")
+  {
+    auto t = json(R"([["a", "b"], [1, 2], [3, 4, 5]])");
+    REQUIRE(t->rows == 2);
+    REQUIRE(t->columns.size() == 3);
+    CHECK(t->columns[0].name == "a");
+    CHECK(t->columns[2].name == "col2");
+    CHECK(num(*t, 2, 1) == 5.f);
+  }
+  SECTION("array of arrays without a header")
+  {
+    auto t = json(R"([[1, 2], [3, 4]])");
+    REQUIRE(t->rows == 2);
+    CHECK(t->columns[0].name == "col0");
+  }
+  SECTION("array of values")
+  {
+    auto t = json(R"([1, 2, "three"])");
+    REQUIRE(t->columns.size() == 1);
+    CHECK(t->columns[0].name == "value");
+    REQUIRE(t->columns[0].storage == Storage::Generic);
+    CHECK(t->any(0, 0) == ossia::value{1});
+    CHECK(t->any(0, 2) == ossia::value{std::string("three")});
+  }
+}
+
+TEST_CASE("JSON: ragged and mixed lists", "[dataset][json]")
+{
+  auto t = json(R"([
+    {"l": [1, 2]}, {"l": [3]}, {"l": null}, {"l": [4, 5, 6, 7]},
+    {"m": [1, "a"]}, {"m": [2]}
+  ])");
+  REQUIRE(t->rows == 6);
+  REQUIRE(t->columns[0].storage == Storage::Ragged);
+  const auto& r = t->ragged[t->columns[0].offset];
+  CHECK(r.offsets == std::vector<uint64_t>{0, 2, 3, 3, 7, 7, 7});
+  CHECK(r.values == std::vector<float>{1, 2, 3, 4, 5, 6, 7});
+  CHECK(t->list(0, 3).size() == 4);
+  CHECK(t->columns[0].type == ossia::val_type::LIST);
+
+  REQUIRE(t->columns[1].storage == Storage::Generic);
+  CHECK(t->any(1, 4) == ossia::value{std::vector<ossia::value>{1, std::string("a")}});
+  CHECK(t->any(1, 5) == ossia::value{std::vector<ossia::value>{2.f}});
+}
+
+// A byte order mark: the probe that lets the drop through reads the file as
+// the read does (rapidjson's parse of a buffer of known length skips it).
+TEST_CASE("JSON with a byte order mark", "[dataset][json]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const auto path = writeFile(dir, "bom.json", "\xEF\xBB\xBF[{\"t\":0,\"x\":1},{\"t\":2,\"x\":3}]");
+  JSONDataReader reader;
+  QString err;
+  auto p = reader.probe(path, err);
+  INFO(err.toStdString());
+  REQUIRE(p);
+  CHECK(p->names == std::vector<std::string>{"t", "x"});
+  CHECK(p->suggested.timeColumn == 0);
+  Progress progress;
+  auto t = reader.read(path, p->suggested, progress, err);
+  REQUIRE(t);
+  CHECK(t->time == std::vector<int64_t>{0, 2'000'000'000});
+
+  // Longer than the probe reads
+  std::string big = "\xEF\xBB\xBF[";
+  for(int i = 0; i < 10000; i++)
+    big += (i ? "," : "") + std::string(R"({"t":)") + std::to_string(i) + R"(,"x":1})";
+  big += "]";
+  REQUIRE(big.size() > 64 * 1024);
+  p = reader.probe(writeFile(dir, "bigbom.json", big), err);
+  INFO(err.toStdString());
+  REQUIRE(p);
+  CHECK(p->preview.size() == 64);
+}
+
+// Times with a fraction parsed to the nearest double, as score reads its
+// documents: the default parsing of numbers is off by one unit in the last
+// place for some of them, hundreds of nanoseconds for a date in seconds.
+TEST_CASE("JSON times with a fraction are exact", "[dataset][json]")
+{
+  std::string text = "[";
+  std::vector<int64_t> expected;
+  char buf[64];
+  for(int i = 0; i < 2000; i++)
+  {
+    const double v = 1'700'000'000. + i * 0.123456789012345;
+    const auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), v);
+    REQUIRE(ec == std::errc{});
+    const std::string_view s{buf, std::size_t(end - buf)};
+    double back{};
+    std::from_chars(s.data(), s.data() + s.size(), back);
+    REQUIRE(back == v);
+    expected.push_back(*toNanoseconds(back, TimeUnit::EpochSeconds));
+    text += (i ? "," : "") + std::string(R"({"t":)") + std::string(s) + R"(,"x":1})";
+  }
+  text += "]";
+  Recipe r;
+  r.timeColumn = 0;
+  r.timeUnit = TimeUnit::EpochSeconds;
+  auto t = json(text, r);
+  int wrong = 0;
+  for(int i = 0; i < 2000; i++)
+    wrong += t->time[i] != expected[i];
+  CHECK(wrong == 0);
+}
+
+// The depth of a document is the file's to choose: a parse that recurses
+// once per level runs out of stack, on the GUI thread for the probe.
+TEST_CASE("JSON nested deeper than a stack holds", "[dataset][json]")
+{
+  constexpr int depth = 300'000;
+  std::string deep(depth, '[');
+  deep += "1";
+  deep.append(depth, ']');
+  Progress p;
+  QString err;
+  auto t = JSONDataReader::readData(deep, {}, p, err);
+  CHECK((t || !err.isEmpty()));
+  if(t)
+  {
+    REQUIRE(t->valid());
+    CHECK(t->rows == 1);
+  }
+
+  // The probe of a longer file: its first 64 KiB, closed
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  std::string probe(50'000, '[');
+  for(int i = 0; i < 10'000; i++)
+    probe += "1,";
+  probe += "1";
+  probe.append(50'000, ']');
+  err.clear();
+  auto pr = JSONDataReader{}.probe(writeFile(dir, "deep.json", probe), err);
+  CHECK((pr || !err.isEmpty()));
+
+  // Within a cell, as deep as a few levels: kept
+  t = json(R"([{"t":0,"m":[[[1]],{"a":[2]}]}])");
+  REQUIRE(t->columns.size() == 2);
+  const auto m = t->value(1, 0);
+  REQUIRE(m.get_type() == ossia::val_type::LIST);
+  const auto& l = *m.target<std::vector<ossia::value>>();
+  REQUIRE(l.size() == 2);
+  CHECK(l[0] == ossia::value{std::vector<ossia::value>{std::vector<ossia::value>{1}}});
+  CHECK(l[1].get_type() == ossia::val_type::MAP);
+}
+
+// One key in each object of an array: as many columns as rows, every row a
+// cell of each. Refused past a number of cells, before any is made.
+TEST_CASE("JSON objects of a different key each", "[dataset][json]")
+{
+  const auto document = [](int n) {
+    std::string s = "[";
+    for(int i = 0; i < n; i++)
+      s += (i ? "," : "") + std::string(R"({"t":)") + std::to_string(i) + R"(,"k)"
+           + std::to_string(i) + R"(":1})";
+    s += "]";
+    return s;
+  };
+  Recipe r;
+  r.timeColumn = 0;
+  r.timeUnit = TimeUnit::Seconds;
+
+  // Under the limit: read
+  auto t = json(document(200), r);
+  CHECK(t->rows == 200);
+  CHECK(t->columns.size() == 200);
+  CHECK(t->value(37, 37) == ossia::value{1});
+  CHECK(!t->value(37, 38).valid());
+
+  // 17000 × 17000 cells: refused at once
+  Progress p;
+  QString err;
+  const auto big = document(17'000);
+  const auto t0 = std::chrono::steady_clock::now();
+  auto refused = JSONDataReader::readData(big, r, p, err);
+  const auto elapsed = std::chrono::steady_clock::now() - t0;
+  CHECK_FALSE(refused);
+  CHECK(err.contains("too many cells"));
+  CHECK(elapsed < std::chrono::seconds(5));
+}
+
+TEST_CASE("JSON: malformed input and probe", "[dataset][json]")
+{
+  Progress p;
+  QString err;
+  CHECK(!JSONDataReader::readData("[{\"a\": 1}, ", {}, p, err));
+  CHECK(err.contains("Invalid JSON"));
+  err.clear();
+  CHECK(!JSONDataReader::readData("42", {}, p, err));
+  CHECK(!err.isEmpty());
+  err.clear();
+  CHECK(!JSONDataReader::readData("{\"a\": 1}", {}, p, err));
+  CHECK(!err.isEmpty());
+  err.clear();
+  CHECK(!JSONDataReader::readData("", {}, p, err));
+  CHECK(!err.isEmpty());
+
+  // A probe of a long file reads its first 64 KiB
+  QTemporaryDir dir;
+  std::string big = "[";
+  for(int i = 0; i < 20000; i++)
+    big += (i ? "," : "") + std::string(R"({"time": )") + std::to_string(i)
+           + R"(, "v": [1, 2], "s": "a,b]}"})";
+  big += "]";
+  REQUIRE(big.size() > 64 * 1024);
+  const auto path = writeFile(dir, "big.json", big);
+  JSONDataReader reader;
+  auto probe = reader.probe(path, err);
+  INFO(err.toStdString());
+  REQUIRE(probe);
+  CHECK(probe->names == std::vector<std::string>{"time", "v", "s"});
+  CHECK(probe->preview.size() == 64);
+  CHECK(probe->preview[3][1] == "[1, 2]");
+  CHECK(probe->preview[3][2] == "a,b]}");
+  CHECK(probe->suggested.timeColumn == 0);
+
+  auto t = reader.read(path, probe->suggested, p, err);
+  REQUIRE(t);
+  CHECK(t->rows == 20000);
+  CHECK(t->time.back() == int64_t(19999) * 1'000'000'000);
+}
+
+TEST_CASE("NPY arrays", "[dataset][npy]")
+{
+  QTemporaryDir dir;
+  NPYReader reader;
+  Progress p;
+  QString err;
+
+  SECTION("2D float32, version 1")
+  {
+    const auto path = writeFile(
+        dir, "a.npy", npy("<f4", "(3, 2)", bytes<float>({0.f, 1.f, 0.5f, 2.f, 1.f, 3.f})));
+    auto t = reader.read(path, {}, p, err);
+    INFO(err.toStdString());
+    REQUIRE(t);
+    REQUIRE(t->rows == 3);
+    REQUIRE(t->columns.size() == 2);
+    CHECK(t->columns[1].name == "col1");
+    CHECK(num(*t, 1, 2) == 3.f);
+
+    Recipe r;
+    r.timeColumn = 0;
+    auto s = reader.read(path, r, p, err);
+    REQUIRE(s);
+    CHECK(s->time == std::vector<int64_t>{0, 500'000'000, 1'000'000'000});
+    REQUIRE(s->columns.size() == 1);
+
+    auto probe = reader.probe(path, err);
+    REQUIRE(probe);
+    CHECK(probe->preview.size() == 3);
+    CHECK(probe->preview[1][0] == "0.5");
+  }
+  SECTION("1D int64, version 2, exact epoch nanoseconds")
+  {
+    const auto path = writeFile(
+        dir, "b.npy",
+        npy("<i8", "(2,)", bytes<int64_t>({1700000000123456789, 1700000000123456790}), 2));
+    Recipe r;
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::EpochNanoseconds;
+    auto t = reader.read(path, r, p, err);
+    REQUIRE(t);
+    CHECK(t->time == std::vector<int64_t>{1700000000123456789, 1700000000123456790});
+
+    auto v = reader.read(path, {}, p, err);
+    REQUIRE(v);
+    CHECK(v->columns[0].name == "value");
+    CHECK(v->columns[0].type == ossia::val_type::FLOAT);
+  }
+  SECTION("other types, version 3")
+  {
+    auto t = reader.read(
+        writeFile(dir, "c.npy", npy("|b1", "(3,)", std::string("\x01\x00\x01", 3), 3)),
+        {}, p, err);
+    REQUIRE(t);
+    CHECK(t->columns[0].type == ossia::val_type::BOOL);
+    CHECK(t->value(0, 1) == ossia::value{false});
+
+    auto u = reader.read(
+        writeFile(dir, "d.npy", npy("<u2", "(2,)", bytes<uint16_t>({65535, 7}))), {}, p,
+        err);
+    REQUIRE(u);
+    CHECK(u->columns[0].type == ossia::val_type::INT);
+    CHECK(num(*u, 0, 0) == 65535.f);
+
+    auto d = reader.read(
+        writeFile(dir, "e.npy", npy("<f8", "(1,)", bytes<double>({0.1}))), {}, p, err);
+    REQUIRE(d);
+    CHECK(num(*d, 0, 0) == 0.1f);
+  }
+  SECTION("errors")
+  {
+    auto bad = [&](const char* name, const std::string& content) {
+      err.clear();
+      CHECK(!reader.read(writeFile(dir, name, content), {}, p, err));
+      CHECK(!err.isEmpty());
+      err.clear();
+      CHECK(!reader.probe(dir.filePath(name), err));
+      CHECK(!err.isEmpty());
+    };
+    bad("be.npy", npy(">f8", "(1,)", bytes<double>({1.})));
+    bad("fortran.npy", npy("<f4", "(1, 1)", bytes<float>({1.f}), 1, true));
+    bad("3d.npy", npy("<f4", "(1, 1, 1)", bytes<float>({1.f})));
+    bad("short.npy", npy("<f4", "(4,)", bytes<float>({1.f})));
+    bad("type.npy", npy("<c8", "(1,)", bytes<float>({1.f, 2.f})));
+    bad("struct.npy", npy("V8", "(1,)", bytes<float>({1.f, 2.f})));
+    bad("magic.npy", "not a numpy file at all");
+    bad("header.npy", std::string("\x93NUMPY\x01\x00\xff\x00{", 11));
+    bad("empty.npy", "");
+    std::string huge = npy("<f4", "(9223372036854775807, 4)", "");
+    bad("huge.npy", huge);
+  }
+}
+
+TEST_CASE("TableBuilder demotes a column by itself", "[dataset][table]")
+{
+  TableBuilder b{3};
+  b.number(0, 1, true);
+  b.number(1, 2, false);
+  b.list(2, std::vector<float>{1, 2});
+  b.endRow();
+  b.missing(0);
+  b.text(1, "x");
+  b.list(2, std::vector<float>{3});
+  b.endRow();
+  b.endRow();
+  auto t = b.finalize();
+  REQUIRE(t->valid());
+  CHECK(t->rows == 3);
+  CHECK(t->columns[0].storage == Storage::Numeric);
+  CHECK(t->columns[0].offset == 0);
+  CHECK(t->stride == 1);
+  REQUIRE(t->columns[1].storage == Storage::Generic);
+  CHECK(t->any(1, 0) == ossia::value{2.f});
+  CHECK(t->any(1, 1) == ossia::value{std::string("x")});
+  CHECK(!t->any(1, 2).valid());
+  REQUIRE(t->columns[2].storage == Storage::Ragged);
+  CHECK(t->ragged[0].offsets == std::vector<uint64_t>{0, 2, 3, 3});
+
+  auto copy = std::make_shared<Table>(*t);
+  CHECK(sameContents(*t, *copy));
+  copy->block[0] = 2.f;
+  CHECK(!sameContents(*t, *copy));
+  copy->block[0] = 1.f;
+  copy->ragged[0].offsets[1] = 5;
+  CHECK(!copy->valid());
+}

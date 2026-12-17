@@ -1,0 +1,225 @@
+#pragma once
+#include <score/plugins/Interface.hpp>
+#include <score/plugins/InterfaceList.hpp>
+
+#include <ossia/network/common/parameter_properties.hpp>
+
+#include <QSet>
+#include <QString>
+
+#include <Dataset/Table.hpp>
+
+#include <score_plugin_dataset_export.h>
+
+#include <atomic>
+#include <limits>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace Dataset
+{
+//! How the cells of the time column are read. The Epoch units and Iso8601 are
+//! absolute dates; the others are durations from the start of the recording.
+enum class TimeUnit : uint8_t
+{
+  Seconds,
+  Milliseconds,
+  Microseconds,
+  Nanoseconds,
+  EpochSeconds,
+  EpochMilliseconds,
+  EpochMicroseconds,
+  EpochNanoseconds,
+  Iso8601
+};
+constexpr bool isAbsolute(TimeUnit u) noexcept
+{
+  return u >= TimeUnit::EpochSeconds;
+}
+
+//! Saved with the file reference: reading the file again with it gives the
+//! same table.
+struct Recipe
+{
+  QString format; //!< "csv", "json", "npy", ...: a Reader's format()
+  char delimiter{0}; //!< 0: detect
+  bool header{true};
+  int skipRows{0};
+  QString sheetOrDataset; //!< xlsx sheet, hdf5 dataset path
+  int timeColumn{-1};     //!< in the file's columns; -1: no time column
+  TimeUnit timeUnit{TimeUnit::Seconds};
+  double rate{1.};          //!< rows per second when there is no time column
+  std::vector<int> columns; //!< the file's columns to read; empty: all
+  int64_t maxRows{-1};
+
+  bool operator==(const Recipe&) const noexcept = default;
+};
+
+//! The beginning of a file: enough for an import dialog.
+struct Probe
+{
+  std::vector<std::string> names;
+  std::vector<ossia::val_type> types;
+  //! Rows of cells as text
+  std::vector<std::vector<std::string>> preview;
+  Recipe suggested;
+};
+
+//! Shared between a reader on a worker thread and the GUI.
+struct Progress
+{
+  std::atomic<int64_t> done{};
+  std::atomic<int64_t> total{};
+  std::atomic_bool cancel{};
+
+  bool cancelled() const noexcept { return cancel.load(std::memory_order_relaxed); }
+  void set(int64_t d, int64_t t) noexcept
+  {
+    total.store(t, std::memory_order_relaxed);
+    done.store(d, std::memory_order_relaxed);
+  }
+};
+
+/// Time parsing ///
+
+//! A duration or date in @p unit, as nanoseconds. nullopt if out of range.
+SCORE_PLUGIN_DATASET_EXPORT
+std::optional<int64_t> toNanoseconds(double v, TimeUnit unit) noexcept;
+//! Exact for integers.
+SCORE_PLUGIN_DATASET_EXPORT
+std::optional<int64_t> toNanoseconds(int64_t v, TimeUnit unit) noexcept;
+
+//! ISO-8601 date as nanoseconds since the Unix epoch: "2024-03-01",
+//! "2024-03-01T12:30:00", "2024-03-01 12:30:00.125", with "Z" or "+02:00".
+//! A date without offset is taken as UTC.
+SCORE_PLUGIN_DATASET_EXPORT
+std::optional<int64_t> parseIso8601(std::string_view s) noexcept;
+
+//! A cell of the time column: a number in @p unit, or an ISO date.
+SCORE_PLUGIN_DATASET_EXPORT
+std::optional<int64_t> parseTime(std::string_view s, TimeUnit unit) noexcept;
+
+//! A number spelled the whole of @p s (spaces around it allowed).
+//! @p integral: no fraction, exponent, nan or inf.
+SCORE_PLUGIN_DATASET_EXPORT
+bool parseNumber(std::string_view s, double& out, bool& integral) noexcept;
+
+//! Cells that mean "no value": empty, NA, N/A, null, None.
+SCORE_PLUGIN_DATASET_EXPORT
+bool isMissingMarker(std::string_view s) noexcept;
+
+//! "time", "t", "timestamp", "date", ...
+SCORE_PLUGIN_DATASET_EXPORT
+bool looksLikeTimeColumn(std::string_view name) noexcept;
+
+/**
+ * @brief The unit of a time column, from its name and first cells.
+ *
+ * ISO dates give Iso8601. Increasing numbers around 1e9 suggest epoch
+ * seconds, 1e12 epoch milliseconds, 1e15 epoch microseconds and 1e18 epoch
+ * nanoseconds. Otherwise a unit in the name ("t_ms", "time (us)") or seconds.
+ * @p ambiguous is set when nothing but the default decided.
+ */
+SCORE_PLUGIN_DATASET_EXPORT
+TimeUnit suggestTimeUnit(
+    std::string_view name, std::span<const std::string> cells,
+    bool* ambiguous = nullptr) noexcept;
+
+//! "speed (m/s)" or "speed [m/s]" -> "speed" and "m/s".
+SCORE_PLUGIN_DATASET_EXPORT
+void splitNameAndUnit(std::string_view in, std::string& name, std::string& unit);
+
+//! Short and usable as an OSC node: no spaces, slashes or OSC pattern
+//! characters. Empty names get "col<index>".
+SCORE_PLUGIN_DATASET_EXPORT
+std::string sanitizeColumnName(std::string_view name, std::size_t index);
+
+/**
+ * @brief Reads one kind of data file into a Table.
+ *
+ * Plug-ins add readers for their formats. probe() and read() never throw:
+ * they report problems in @p error and return nothing.
+ */
+class SCORE_PLUGIN_DATASET_EXPORT Reader : public score::InterfaceBase
+{
+  SCORE_INTERFACE(Reader, "0dc0d8d2-8c6b-4b08-9a8b-61b4d9c7fd06")
+public:
+  ~Reader() override;
+
+  //! The Recipe::format this reader handles.
+  virtual QString format() const noexcept = 0;
+  //! Lower-case file extensions, without the dot.
+  virtual QSet<QString> extensions() const noexcept = 0;
+
+  //! Bounded: reads at most the first 64 KiB or 64 rows.
+  virtual std::optional<Probe> probe(const QString& path, QString& error) const = 0;
+
+  //! Called on a worker thread; checks @p progress for cancellation.
+  virtual TablePtr
+  read(const QString& path, const Recipe& recipe, Progress& progress, QString& error)
+      const = 0;
+};
+
+class SCORE_PLUGIN_DATASET_EXPORT ReaderList final
+    : public score::InterfaceList<Reader>
+{
+public:
+  ~ReaderList() override;
+
+  const Reader* forFormat(const QString& format) const noexcept;
+  const Reader* forPath(const QString& path) const noexcept;
+};
+
+/// Shared by the readers ///
+namespace detail
+{
+inline constexpr bool mul_overflow(int64_t a, int64_t b, int64_t* out) noexcept
+{
+#if defined(__GNUC__) || defined(__clang__)
+  return __builtin_mul_overflow(a, b, out);
+#else
+  constexpr int64_t hi = std::numeric_limits<int64_t>::max();
+  constexpr int64_t lo = std::numeric_limits<int64_t>::min();
+  // b is a positive scale in every caller
+  if(b > 0 && (a > hi / b || a < lo / b))
+    return true;
+  *out = a * b;
+  return false;
+#endif
+}
+
+inline constexpr bool add_overflow(int64_t a, int64_t b, int64_t* out) noexcept
+{
+#if defined(__GNUC__) || defined(__clang__)
+  return __builtin_add_overflow(a, b, out);
+#else
+  constexpr int64_t hi = std::numeric_limits<int64_t>::max();
+  constexpr int64_t lo = std::numeric_limits<int64_t>::min();
+  if((b > 0 && a > hi - b) || (b < 0 && a < lo - b))
+    return true;
+  *out = a + b;
+  return false;
+#endif
+}
+
+//! How much of a text file a probe reads.
+inline constexpr std::size_t probe_bytes = 64 * 1024;
+
+//! A cell as text, for previews.
+SCORE_PLUGIN_DATASET_EXPORT
+std::string cellText(const Table& t, std::size_t col, int64_t row);
+
+//! A probe of the first rows of a table read with every column and no time
+//! column: the suggested time column comes from the names and the cells.
+SCORE_PLUGIN_DATASET_EXPORT
+Probe probeFromTable(const Table& t, const QString& format);
+
+//! The columns a recipe asks for, in order, without the time column and the
+//! ones that do not exist.
+std::vector<int> selectedColumns(const Recipe& r, int fileColumns);
+}
+}
