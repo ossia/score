@@ -2,6 +2,7 @@
 #include <JS/Qml/Utils.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
+#include <score/plugins/settingsdelegate/SettingsDelegateModel.hpp>
 #include <score/tools/Cuda.hpp>
 #include <score/tools/File.hpp>
 #include <score/tools/MDMEnrollmentDetection.hpp>
