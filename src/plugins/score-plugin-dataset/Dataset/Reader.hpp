@@ -67,6 +67,12 @@ struct Probe
   //! Rows of cells as text
   std::vector<std::vector<std::string>> preview;
   Recipe suggested;
+  //! Nothing but the default decided the time unit: integers without a unit
+  //! in their name could be seconds, milliseconds or frames.
+  bool timeUnitAmbiguous{};
+  //! The first row was taken as a header but every column holds text: it may
+  //! as well be data.
+  bool headerAmbiguous{};
 };
 
 //! Shared between a reader on a worker thread and the GUI.
@@ -158,6 +164,18 @@ public:
   //! Bounded: reads at most the first 64 KiB or 64 rows.
   virtual std::optional<Probe> probe(const QString& path, QString& error) const = 0;
 
+  //! The same, read with the delimiter, header and skipped rows of @p hint,
+  //! for an import dialog whose user changed them. By default the plain probe:
+  //! formats without these settings.
+  virtual std::optional<Probe>
+  reprobe(const QString& path, const Recipe& hint, QString& error) const;
+
+  //! Last minus first time of the rows @p recipe reads, in nanoseconds, if
+  //! it has a time column. Bounded, on the GUI thread: by default only files
+  //! of at most 1 MiB, read whole; a reader that can seek to its last rows
+  //! does better.
+  virtual std::optional<int64_t> timeSpan(const QString& path, const Recipe& recipe) const;
+
   //! Called on a worker thread; checks @p progress for cancellation.
   virtual TablePtr
   read(const QString& path, const Recipe& recipe, Progress& progress, QString& error)
@@ -217,6 +235,11 @@ std::string cellText(const Table& t, std::size_t col, int64_t row);
 //! column: the suggested time column comes from the names and the cells.
 SCORE_PLUGIN_DATASET_EXPORT
 Probe probeFromTable(const Table& t, const QString& format);
+
+//! The unit suggestTimeUnit gives these cells is a guess, and the cells are
+//! whole numbers: seconds, milliseconds and frame counts all look alike.
+//! Fractional values read as seconds without doubt.
+bool timeUnitAmbiguous(std::string_view name, std::span<const std::string> cells) noexcept;
 
 //! The columns a recipe asks for, in order, without the time column and the
 //! ones that do not exist.

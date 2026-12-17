@@ -72,7 +72,8 @@ ProcessModel::~ProcessModel()
 
 void ProcessModel::init()
 {
-  if(m_storage == StorageMode::Reference && !m_source.isEmpty() && !m_table)
+  // An embedded table saved before its file was read is read from the file
+  if(!m_source.isEmpty() && !m_table)
   {
     // Once the document this process is loaded in is complete: the path may
     // be relative to it.
@@ -376,7 +377,9 @@ void ProcessModel::reload()
     m_progress->cancel = true;
   m_progress.reset();
 
-  if(m_storage != StorageMode::Reference || m_source.isEmpty())
+  // Embedded: the file is read only for the first table, as when the drop of
+  // a file to embed made this process.
+  if(m_source.isEmpty() || (m_storage == StorageMode::Embedded && m_table))
     return;
 
   QString path;

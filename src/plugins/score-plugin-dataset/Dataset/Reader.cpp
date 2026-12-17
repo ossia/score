@@ -14,6 +14,25 @@
 namespace Dataset
 {
 Reader::~Reader() = default;
+
+std::optional<Probe>
+Reader::reprobe(const QString& path, const Recipe&, QString& error) const
+{
+  return probe(path, error);
+}
+
+std::optional<int64_t> Reader::timeSpan(const QString& path, const Recipe& recipe) const
+{
+  constexpr qint64 max_size = 1024 * 1024;
+  if(recipe.timeColumn < 0 || QFileInfo{path}.size() > max_size)
+    return std::nullopt;
+  Progress progress;
+  QString error;
+  auto t = read(path, recipe, progress, error);
+  if(!t || t->time.empty())
+    return std::nullopt;
+  return t->time.back() - t->time.front();
+}
 ReaderList::~ReaderList() = default;
 
 const Reader* ReaderList::forFormat(const QString& format) const noexcept
@@ -589,8 +608,27 @@ Probe probeFromTable(const Table& t, const QString& format)
     column_cells(tc);
     p.suggested.timeColumn = tc;
     p.suggested.timeUnit = suggestTimeUnit(p.names[tc], cells);
+    p.timeUnitAmbiguous = timeUnitAmbiguous(p.names[tc], cells);
   }
   return p;
+}
+
+bool timeUnitAmbiguous(std::string_view name, std::span<const std::string> cells) noexcept
+{
+  bool ambiguous{};
+  suggestTimeUnit(name, cells, &ambiguous);
+  if(!ambiguous)
+    return false;
+  for(const auto& cell : cells)
+  {
+    if(isMissingMarker(cell))
+      continue;
+    double v{};
+    bool integral{};
+    if(parseNumber(cell, v, integral) && !integral)
+      return false;
+  }
+  return true;
 }
 
 std::vector<int> selectedColumns(const Recipe& r, int fileColumns)

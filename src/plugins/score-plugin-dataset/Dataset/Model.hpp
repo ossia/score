@@ -106,8 +106,8 @@ public:
   Status status() const noexcept { return m_status; }
   const QString& loadError() const noexcept { return m_loadError; }
 
-  //! Reference mode: reads the file again on a worker thread. The table is
-  //! installed with setTable() when it arrives.
+  //! Reference mode, or embedded without a table yet: reads the file again on
+  //! a worker thread. The table is installed with setTable() when it arrives.
   void reload();
 
   //! Execution feedback, neither saved nor undoable: the row playing and

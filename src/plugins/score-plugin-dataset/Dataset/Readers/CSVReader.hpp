@@ -51,12 +51,26 @@ public:
   QString format() const noexcept override;
   QSet<QString> extensions() const noexcept override;
   std::optional<Probe> probe(const QString& path, QString& error) const override;
+  std::optional<Probe>
+  reprobe(const QString& path, const Recipe& hint, QString& error) const override;
+  //! From the first and the last 64 KiB of the file; with a row limit, from
+  //! the first 64 KiB only, unknown when they hold fewer rows than the limit.
+  std::optional<int64_t> timeSpan(const QString& path, const Recipe& recipe) const override;
   TablePtr read(
       const QString& path, const Recipe& recipe, Progress& progress,
       QString& error) const override;
 
-  //! The same, on text already in memory.
-  static std::optional<Probe> probeData(std::string_view data, QString& error);
+  //! The same, on text already in memory. @p hint: its delimiter (0 still
+  //! detects), header and skipped rows instead of the detected ones.
+  static std::optional<Probe>
+  probeData(std::string_view data, QString& error, const Recipe* hint = nullptr);
+  //! The earliest and latest times of the rows in @p data, a window of the
+  //! file that may start or end in the middle of a record. @p fromStart: the
+  //! beginning of the file, whose skipped rows, header and the rows past
+  //! the recipe's limit are not rows, as for read(); @p rows: the rows found.
+  static std::optional<std::pair<int64_t, int64_t>> timeRange(
+      std::string_view data, const Recipe& recipe, bool fromStart,
+      int64_t* rows = nullptr);
   static TablePtr readData(
       std::string_view data, const Recipe& recipe, Progress& progress,
       QString& error);
