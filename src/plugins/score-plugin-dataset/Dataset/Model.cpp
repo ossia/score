@@ -227,6 +227,15 @@ void ProcessModel::setTable(TablePtr t)
     setStatus(Status::Ready);
 }
 
+void ProcessModel::setPlayhead(int64_t row, double time)
+{
+  if(m_playheadRow == row && m_playheadTime == time)
+    return;
+  m_playheadRow = row;
+  m_playheadTime = time;
+  playheadChanged();
+}
+
 void ProcessModel::setStatus(Status s, QString error)
 {
   if(m_status == s && m_loadError == error)

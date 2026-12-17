@@ -1,0 +1,445 @@
+#include "Node.hpp"
+
+#include <ossia/dataflow/exec_state_facade.hpp>
+#include <ossia/dataflow/token_request.hpp>
+#include <ossia/dataflow/value_port.hpp>
+#include <ossia/math/safe_math.hpp>
+#include <ossia/network/value/value_conversion.hpp>
+
+#include <cmath>
+
+#include <algorithm>
+#include <utility>
+
+namespace Dataset
+{
+using namespace Playback;
+
+dataset_node::dataset_node(
+    TablePtr table, std::span<const NodeOutput> outputs, Timing timing, RowRange range,
+    NodeParams params, float speed, bool loop, int bufferSize)
+    : m_table{std::move(table)}
+    , m_timing{timing}
+    , m_params{params}
+    , m_loop{loop}
+{
+  set_speed(speed);
+  m_inlets.push_back(&speed_in);
+  m_inlets.push_back(&loop_in);
+  m_inlets.push_back(&position_in);
+
+  if(m_table)
+    m_span = computeSpan(*m_table, range);
+
+  // One value per frame at most: enough room for a tick of dense data, so
+  // that writing a tick of scalars does not allocate.
+  int64_t reserved = std::clamp<int64_t>(bufferSize, 1, 1024);
+  if(params.maxEventsPerTick > 0)
+    reserved = std::min<int64_t>(reserved, params.maxEventsPerTick);
+  if(!m_span.empty())
+    reserved = std::min<int64_t>(reserved, m_span.last - m_span.first + 1);
+
+  uint32_t width = 1;
+  m_outs.reserve(outputs.size());
+  m_outlets.reserve(outputs.size());
+  for(const auto& o : outputs)
+  {
+    Out out;
+    out.port = std::make_unique<ossia::value_outlet>();
+    out.kind = o.kind;
+    if(o.kind == NodeOutput::Column)
+    {
+      if(m_table && o.column >= 0 && o.column < std::ssize(m_table->columns))
+      {
+        out.column = o.column;
+        width = std::max(width, m_table->columns[o.column].width);
+      }
+    }
+    (*out.port)->get_data().reserve(reserved);
+    m_outlets.push_back(out.port.get());
+    m_outs.push_back(std::move(out));
+  }
+  m_scratch.resize(width);
+}
+
+dataset_node::~dataset_node() = default;
+
+std::string dataset_node::label() const noexcept
+{
+  return "Dataset";
+}
+
+void dataset_node::set_speed(float s) noexcept
+{
+  m_speed = (ossia::safe_isfinite(s) && s > 0.f) ? s : 0.f;
+}
+
+void dataset_node::scrub(double position) noexcept
+{
+  m_scrubTarget = std::clamp(position, 0., 1.) * double(m_span.dataNs);
+  m_scrubPending = true;
+}
+
+void dataset_node::readControls() noexcept
+{
+  if(auto& d = speed_in->get_data(); !d.empty())
+    set_speed(ossia::convert<float>(d.back().value));
+  if(auto& d = loop_in->get_data(); !d.empty())
+    m_loop = ossia::convert<bool>(d.back().value);
+  for(auto& v : position_in->get_data())
+  {
+    if(!v.value.valid())
+      continue;
+    const float p = ossia::convert<float>(v.value);
+    if(ossia::safe_isfinite(p) && p >= 0.f && p <= 1.f)
+      scrub(p);
+  }
+}
+
+void dataset_node::run(
+    const ossia::token_request& t, ossia::exec_state_facade e) noexcept
+{
+  readControls();
+
+  const bool scrubbed = std::exchange(m_scrubPending, false);
+  const bool transport_jump
+      = !m_started || t.start_discontinuous || t.prev_date != m_lastDate;
+  m_lastDate = t.date;
+  m_started = true;
+
+  if(!m_table || m_span.empty())
+    return;
+
+  const auto [tick_start, len] = e.timings(t);
+  m_tickStart = tick_start;
+  m_tickLength = len;
+  const double ratio = e.modelToSamples();
+  const bool follows = m_timing == Timing::FollowsParent;
+  const double flicks_per_ns
+      = follows ? followsParentFlicksPerNs(m_span, t.parent_duration.impl)
+                : internalFlicksPerNs(m_speed);
+  const int64_t loop_ns = m_span.loopNs;
+  const bool looping = !follows && m_loop;
+
+  // Data time at the start of the tick. FollowsParent is a function of the
+  // date; Internal accumulates, so that a speed change does not jump.
+  double from{};
+  if(follows)
+  {
+    if(scrubbed)
+      m_offset = m_scrubTarget - toData(t.prev_date.impl, flicks_per_ns);
+    else if(transport_jump)
+      m_offset = 0.;
+    from = toData(t.prev_date.impl, flicks_per_ns) + m_offset;
+  }
+  else
+  {
+    if(scrubbed)
+      m_pos = m_scrubTarget;
+    else if(transport_jump)
+      m_pos = toData(t.prev_date.impl, flicks_per_ns);
+    if(looping)
+      m_pos = wrap(m_pos, loop_ns);
+    from = m_pos;
+  }
+  const bool jump = transport_jump || scrubbed;
+
+  int64_t rows = 0;
+  double end = from;
+  if(t.forward() && flicks_per_ns > 0.)
+  {
+    if(follows)
+    {
+      // From the date and not from + advance: the next tick starts exactly
+      // where this one ends.
+      const double to = toData(t.date.impl, flicks_per_ns) + m_offset;
+      // The last row sits on the end of the parent: the tick that reaches it
+      // plays it.
+      const bool inclusive
+          = m_offset == 0. && t.parent_duration.impl > 0 && t.date >= t.parent_duration;
+      rows += playSegment(
+          t, ratio, from, to, inclusive, double(t.prev_date.impl), flicks_per_ns, jump);
+      end = to;
+    }
+    else
+    {
+      double to = from + double((t.date - t.prev_date).impl) / flicks_per_ns;
+      if(!looping || to <= double(loop_ns))
+      {
+        rows += playSegment(
+            t, ratio, from, to, false, double(t.prev_date.impl), flicks_per_ns, jump);
+        end = to;
+      }
+      else
+      {
+        double seg_from = from;
+        double flicks_at = double(t.prev_date.impl);
+        bool search = jump;
+        for(int pieces = 0;; pieces++)
+        {
+          if(pieces == 16)
+          {
+            // A loop much shorter than a tick: the rest is not played
+            end = wrap(to, loop_ns);
+            m_lastTo = -1.;
+            break;
+          }
+          if(to <= double(loop_ns))
+          {
+            rows += playSegment(
+                t, ratio, seg_from, to, false, flicks_at, flicks_per_ns, search);
+            end = to;
+            break;
+          }
+          rows += playSegment(
+              t, ratio, seg_from, double(loop_ns), false, flicks_at, flicks_per_ns,
+              search);
+          flicks_at += (double(loop_ns) - seg_from) * flicks_per_ns;
+          to -= double(loop_ns);
+          seg_from = 0.;
+          m_cursor = m_span.first;
+          m_lastTo = 0.;
+          search = false;
+        }
+      }
+      m_pos = end;
+    }
+  }
+  else if(t.backward())
+  {
+    // No rows are played backwards: the state where the tick ends
+    if(follows)
+      from = toData(t.date.impl, flicks_per_ns) + m_offset;
+    else
+    {
+      m_pos = toData(t.date.impl, flicks_per_ns);
+      if(looping)
+        m_pos = wrap(m_pos, loop_ns);
+      from = m_pos;
+    }
+    end = from;
+    m_lastTo = -1.;
+  }
+  flushAll();
+
+  if(rows == 0)
+  {
+    if(jump || t.backward())
+      emitAt(from, tick_start, false);
+    else if(m_params.interpolation != Interpolation::Step && t.forward())
+      emitAt(from, tick_start, true);
+  }
+
+  const int64_t row = rowAt(*m_table, m_span, end);
+  shown_row.store(row >= m_span.first ? row : -1, std::memory_order_relaxed);
+  shown_time.store(std::llround(end), std::memory_order_relaxed);
+}
+
+int64_t dataset_node::playSegment(
+    const ossia::token_request& t, double ratio, double from, double to, bool inclusive,
+    double flicksAtFrom, double flicksPerNs, bool search) noexcept
+{
+  const Table& table = *m_table;
+  int64_t r = m_cursor;
+  if(search || from != m_lastTo)
+  {
+    r = lowerBound(table, m_span, from);
+    m_searches++;
+  }
+
+  const int64_t last_frame = m_tickStart + std::max<int64_t>(m_tickLength, 1) - 1;
+  int64_t n = 0;
+  for(; r <= m_span.last; ++r)
+  {
+    const double rt = double(rowTime(table, m_span, r));
+    if(rt > to || (rt == to && !inclusive))
+      break;
+    const int64_t flicks = std::llround(flicksAtFrom + (rt - from) * flicksPerNs);
+    const int64_t frame = std::clamp<int64_t>(
+        t.to_physical_time_in_tick(flicks, ratio), m_tickStart, last_frame);
+    onRow(r, frame);
+    n++;
+  }
+  m_cursor = r;
+  m_lastTo = to;
+  return n;
+}
+
+void dataset_node::onRow(int64_t row, int64_t frame) noexcept
+{
+  const int64_t bucket = m_params.maxEventsPerTick > 0
+                             ? (frame - m_tickStart) * m_params.maxEventsPerTick
+                                   / std::max<int64_t>(m_tickLength, 1)
+                             : frame;
+  const bool skip = m_params.missing == MissingPolicy::Skip
+                    || m_params.missing == MissingPolicy::Flag;
+
+  bool any_missing = false;
+  for(auto& o : m_outs)
+  {
+    switch(o.kind)
+    {
+      case NodeOutput::Column:
+        if(o.column < 0)
+          break;
+        if(missing(*m_table, o.column, row))
+        {
+          any_missing = true;
+          if(skip)
+            break;
+        }
+        pend(o, row, frame, bucket);
+        break;
+      case NodeOutput::Row:
+        pend(o, row, frame, bucket);
+        break;
+      case NodeOutput::Flags:
+        break;
+    }
+  }
+
+  if(any_missing)
+    for(auto& o : m_outs)
+      if(o.kind == NodeOutput::Flags)
+        pend(o, row, frame, bucket);
+}
+
+void dataset_node::pend(Out& o, int64_t row, int64_t frame, int64_t bucket) noexcept
+{
+  if(o.pending.row >= 0 && o.pending.bucket != bucket)
+    flush(o);
+  o.pending = {row, frame, bucket};
+}
+
+void dataset_node::flush(Out& o) noexcept
+{
+  const auto [row, frame, bucket] = std::exchange(o.pending, Pending{});
+  if(row < 0)
+    return;
+  switch(o.kind)
+  {
+    case NodeOutput::Column:
+      writeColumn(o, row, frame);
+      break;
+    case NodeOutput::Row:
+      (*o.port)->write_value(rowValue(row), frame);
+      break;
+    case NodeOutput::Flags:
+      (*o.port)->write_value(flagsValue(row), frame);
+      break;
+  }
+}
+
+void dataset_node::flushAll() noexcept
+{
+  for(auto& o : m_outs)
+    flush(o);
+}
+
+void dataset_node::writeNumeric(Out& o, std::span<const float> v, int64_t frame) noexcept
+{
+  const auto type = m_table->columns[o.column].type;
+  ossia::value val;
+  if(type == ossia::val_type::INT)
+  {
+    const float r = std::nearbyint(v[0]);
+    val = numericValue({&r, 1}, type);
+  }
+  else
+  {
+    val = numericValue(v, type);
+  }
+  if(val.valid())
+    (*o.port)->write_value(std::move(val), frame);
+}
+
+void dataset_node::writeColumn(Out& o, int64_t row, int64_t frame) noexcept
+{
+  const Table& table = *m_table;
+  const auto& c = table.columns[o.column];
+  if(c.storage == Storage::Numeric)
+  {
+    const std::span<float> out{m_scratch.data(), c.width};
+    if(cell(table, m_span, o.column, row, m_params.missing, out))
+      writeNumeric(o, out, frame);
+  }
+  else if(
+      const int64_t r = heldRow(table, m_span, o.column, row, m_params.missing); r >= 0)
+  {
+    (*o.port)->write_value(table.value(o.column, r), frame);
+  }
+}
+
+void dataset_node::emitAt(double ns, int64_t frame, bool interpolatedOnly) noexcept
+{
+  const Table& table = *m_table;
+  const int64_t i = rowAt(table, m_span, ns);
+  if(interpolatedOnly && (i < m_span.first || i >= m_span.last))
+    return;
+
+  for(auto& o : m_outs)
+  {
+    switch(o.kind)
+    {
+      case NodeOutput::Column: {
+        if(o.column < 0)
+          break;
+        const auto& c = table.columns[o.column];
+        if(c.storage == Storage::Numeric)
+        {
+          if(interpolatedOnly && c.type == ossia::val_type::BOOL)
+            break;
+          const std::span<float> out{m_scratch.data(), c.width};
+          if(sample(
+                 table, m_span, o.column, ns, m_params.interpolation, m_params.missing,
+                 out))
+            writeNumeric(o, out, frame);
+        }
+        else if(!interpolatedOnly)
+        {
+          if(const int64_t r = heldRow(table, m_span, o.column, i, m_params.missing);
+             r >= 0)
+            (*o.port)->write_value(table.value(o.column, r), frame);
+        }
+        break;
+      }
+      case NodeOutput::Row:
+        if(!interpolatedOnly && i >= m_span.first)
+          (*o.port)->write_value(rowValue(i), frame);
+        break;
+      case NodeOutput::Flags:
+        break;
+    }
+  }
+}
+
+ossia::value dataset_node::rowValue(int64_t row) const
+{
+  const Table& table = *m_table;
+  if(m_params.rowOutput == RowOutput::Map)
+  {
+    ossia::value_map_type m;
+    m.reserve(m_outs.size());
+    for(const auto& o : m_outs)
+      if(o.kind == NodeOutput::Column && o.column >= 0)
+        m.emplace_back(table.columns[o.column].name, table.value(o.column, row));
+    return m;
+  }
+
+  std::vector<ossia::value> l;
+  l.reserve(m_outs.size());
+  for(const auto& o : m_outs)
+    if(o.kind == NodeOutput::Column && o.column >= 0)
+      l.push_back(table.value(o.column, row));
+  return l;
+}
+
+ossia::value dataset_node::flagsValue(int64_t row) const
+{
+  std::vector<ossia::value> l;
+  for(const auto& o : m_outs)
+    if(o.kind == NodeOutput::Column && o.column >= 0 && missing(*m_table, o.column, row))
+      l.emplace_back(m_table->columns[o.column].name);
+  return l;
+}
+}

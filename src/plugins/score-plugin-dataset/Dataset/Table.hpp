@@ -107,6 +107,11 @@ using TablePtr = std::shared_ptr<const Table>;
 SCORE_PLUGIN_DATASET_EXPORT
 bool sameContents(const Table& lhs, const Table& rhs) noexcept;
 
+//! The floats of a numeric cell as a value of the column's type; none when
+//! they are all NaN. Allocates only for LIST.
+SCORE_PLUGIN_DATASET_EXPORT
+ossia::value numericValue(std::span<const float> v, ossia::val_type type);
+
 //! Fills each column's min / max / mean / nonFinite.
 SCORE_PLUGIN_DATASET_EXPORT
 void computeStatistics(Table& t) noexcept;

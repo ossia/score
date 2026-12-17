@@ -1,0 +1,132 @@
+#pragma once
+#include <ossia/dataflow/graph_node.hpp>
+#include <ossia/dataflow/port.hpp>
+
+#include <Dataset/Playback.hpp>
+#include <Dataset/PlaybackTypes.hpp>
+#include <Dataset/Table.hpp>
+
+#include <score_plugin_dataset_export.h>
+
+#include <atomic>
+#include <memory>
+#include <span>
+#include <vector>
+
+namespace Dataset
+{
+//! What the node can change without being rebuilt.
+struct NodeParams
+{
+  Interpolation interpolation{Interpolation::Step};
+  MissingPolicy missing{MissingPolicy::Hold};
+  RowOutput rowOutput{RowOutput::None};
+  int maxEventsPerTick{};
+  bool operator==(const NodeParams&) const noexcept = default;
+};
+
+//! One outlet of the node, in the order of the process's outlets.
+struct NodeOutput
+{
+  enum Kind : uint8_t
+  {
+    Column,
+    Row,
+    Flags
+  } kind{Column};
+  //! Column: index in the table.
+  int column{-1};
+};
+
+/**
+ * @brief Plays the rows of a table, each at its sample in the tick.
+ *
+ * Built on the UI thread with everything it needs: running it allocates only
+ * for list and generic values, and when more values are written in one tick
+ * than the outlets were reserved for.
+ */
+class SCORE_PLUGIN_DATASET_EXPORT dataset_node final : public ossia::nonowning_graph_node
+{
+public:
+  dataset_node(
+      TablePtr table, std::span<const NodeOutput> outputs, Timing timing, RowRange range,
+      NodeParams params, float speed, bool loop, int bufferSize);
+  ~dataset_node() override;
+
+  std::string label() const noexcept override;
+  void run(const ossia::token_request&, ossia::exec_state_facade) noexcept override;
+
+  void set_params(const NodeParams& p) noexcept { m_params = p; }
+  void set_speed(float s) noexcept;
+  void set_loop(bool l) noexcept { m_loop = l; }
+  //! Jumps to a point in [0, 1] of the data on the next tick.
+  void scrub(double position) noexcept;
+
+  const Playback::Span& span() const noexcept { return m_span; }
+  const TablePtr& table() const noexcept { return m_table; }
+  //! How many times the rows were looked up instead of followed.
+  int64_t searches() const noexcept { return m_searches; }
+
+  ossia::value_inlet speed_in;
+  ossia::value_inlet loop_in;
+  ossia::value_inlet position_in;
+
+  //! Read by the UI: the row playing and its data time, -1 when none.
+  std::atomic<int64_t> shown_row{-1};
+  std::atomic<int64_t> shown_time{-1};
+
+private:
+  struct Pending
+  {
+    int64_t row{-1};
+    int64_t frame{};
+    int64_t bucket{};
+  };
+  struct Out
+  {
+    std::unique_ptr<ossia::value_outlet> port;
+    NodeOutput::Kind kind{};
+    int column{-1};
+    Pending pending;
+  };
+
+  void readControls() noexcept;
+  int64_t playSegment(
+      const ossia::token_request& t, double ratio, double from, double to,
+      bool inclusive, double flicksAtFrom, double flicksPerNs, bool search) noexcept;
+  void onRow(int64_t row, int64_t frame) noexcept;
+  void pend(Out& o, int64_t row, int64_t frame, int64_t bucket) noexcept;
+  void flush(Out& o) noexcept;
+  void flushAll() noexcept;
+  //! The values at data time `ns`, written at `frame`; `interpolatedOnly`:
+  //! only the numeric columns between two rows, for a tick without a row.
+  void emitAt(double ns, int64_t frame, bool interpolatedOnly) noexcept;
+  void writeColumn(Out& o, int64_t row, int64_t frame) noexcept;
+  void writeNumeric(Out& o, std::span<const float> v, int64_t frame) noexcept;
+  ossia::value rowValue(int64_t row) const;
+  ossia::value flagsValue(int64_t row) const;
+
+  TablePtr m_table;
+  Playback::Span m_span;
+  std::vector<Out> m_outs;
+  std::vector<float> m_scratch;
+
+  Timing m_timing{};
+  NodeParams m_params;
+  float m_speed{1.f};
+  bool m_loop{};
+
+  // Playback state
+  ossia::time_value m_lastDate{};
+  double m_pos{};    // Internal: data time at the end of the last tick
+  double m_offset{}; // FollowsParent: scrubbed away from the timeline
+  double m_lastTo{-1.};
+  int64_t m_cursor{};
+  int64_t m_searches{};
+  double m_scrubTarget{};
+  int64_t m_tickStart{};
+  int64_t m_tickLength{};
+  bool m_started{};
+  bool m_scrubPending{};
+};
+}

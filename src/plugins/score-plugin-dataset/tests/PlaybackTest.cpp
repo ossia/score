@@ -1,0 +1,702 @@
+#include <ossia/dataflow/exec_state_facade.hpp>
+#include <ossia/dataflow/execution_state.hpp>
+#include <ossia/dataflow/token_request.hpp>
+#include <ossia/dataflow/value_port.hpp>
+#include <ossia/math/safe_math.hpp>
+
+#include <Dataset/Node.hpp>
+#include <Dataset/Playback.hpp>
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <limits>
+
+using namespace Dataset;
+using namespace Dataset::Playback;
+using Catch::Approx;
+
+namespace
+{
+constexpr int64_t second = 1'000'000'000;
+constexpr int64_t flicksPerSecond = 705'600'000;
+constexpr int sampleRate = 48000;
+constexpr int64_t flicksPerSample = flicksPerSecond / sampleRate; // 14700
+constexpr int bufferSize = 512;
+
+float nan_f()
+{
+  return std::numeric_limits<float>::quiet_NaN();
+}
+
+//! One float column "x", with a time column when times are given.
+TablePtr scalarTable(std::span<const int64_t> times, std::span<const float> values)
+{
+  TableBuilder b{1};
+  b.setName(0, "x");
+  for(std::size_t i = 0; i < values.size(); i++)
+  {
+    if(!times.empty())
+      b.time(times[i]);
+    if(ossia::safe_isnan(values[i]))
+      b.missing(0);
+    else
+      b.number(0, values[i], false);
+    b.endRow();
+  }
+  return b.finalize();
+}
+
+//! Rows spaced by 1 / rate, value = row index.
+TablePtr rateTable(int rows, double rate)
+{
+  TableBuilder b{1};
+  b.setName(0, "x");
+  b.setRate(rate);
+  for(int i = 0; i < rows; i++)
+  {
+    b.number(0, i + 0.5, false);
+    b.endRow();
+  }
+  return b.finalize();
+}
+
+struct Fixture
+{
+  ossia::execution_state st;
+  Fixture()
+  {
+    st.sampleRate = sampleRate;
+    st.bufferSize = bufferSize;
+    st.modelToSamplesRatio = double(sampleRate) / flicksPerSecond;
+    st.samplesToModelRatio = double(flicksPerSecond) / sampleRate;
+  }
+
+  static ossia::token_request tick(
+      int64_t prevSample, int64_t dateSample,
+      int64_t parentFlicks = 100 * flicksPerSecond)
+  {
+    return {
+        ossia::time_value{prevSample * flicksPerSample},
+        ossia::time_value{dateSample * flicksPerSample},
+        ossia::time_value{parentFlicks},
+        ossia::time_value{0},
+        1.,
+        ossia::time_signature{4, 4},
+        120.};
+  }
+
+  void run(dataset_node& n, const ossia::token_request& t)
+  {
+    for(auto* o : n.root_outputs())
+      o->target<ossia::value_port>()->clear();
+    static_cast<ossia::graph_node&>(n).run(t, ossia::exec_state_facade{&st});
+  }
+
+  static const auto& out(dataset_node& n, int i)
+  {
+    return n.root_outputs()[i]->target<ossia::value_port>()->get_data();
+  }
+};
+
+std::shared_ptr<dataset_node> makeNode(
+    TablePtr t, Timing timing, NodeParams p = {}, std::vector<NodeOutput> outs = {},
+    float speed = 1.f, bool loop = false)
+{
+  if(outs.empty())
+    for(int c = 0; c < std::ssize(t->columns); c++)
+      outs.push_back({NodeOutput::Column, c});
+  return std::make_shared<dataset_node>(
+      std::move(t), outs, timing, RowRange{}, p, speed, loop, bufferSize);
+}
+}
+
+TEST_CASE(
+    "Dataset timing: FollowsParent stretches the data over the parent",
+    "[dataset][playback]")
+{
+  const int64_t times[]{0, 1 * second, 2 * second, 4 * second};
+  const float values[]{0, 1, 2, 3};
+  auto t = scalarTable(times, values);
+
+  const Span s = computeSpan(*t, {});
+  CHECK(s.first == 0);
+  CHECK(s.last == 3);
+  CHECK(s.dataNs == 4 * second);
+  // Intervals 1, 1, 2 s: the last row is held for the median, 1 s
+  CHECK(s.loopNs == 5 * second);
+
+  // Over 10 s of parent: 2.5 times slower
+  const double k = followsParentFlicksPerNs(s, 10 * flicksPerSecond);
+  CHECK(toFlicks(double(rowTime(*t, s, 2)), k) == 5 * flicksPerSecond);
+  CHECK(toFlicks(double(rowTime(*t, s, 3)), k) == 10 * flicksPerSecond);
+  CHECK(toData(5 * flicksPerSecond, k) == Approx(2. * second));
+
+  // No parent duration: the rows play at their own time
+  const double own = followsParentFlicksPerNs(s, 0);
+  CHECK(toFlicks(double(rowTime(*t, s, 1)), own) == flicksPerSecond);
+
+  // A range: its first row is the origin
+  const Span r = computeSpan(*t, {1, 2});
+  CHECK(r.first == 1);
+  CHECK(r.last == 2);
+  CHECK(rowTime(*t, r, 1) == 0);
+  CHECK(r.dataNs == 1 * second);
+  CHECK(r.loopNs == 2 * second);
+  CHECK(
+      toFlicks(
+          double(rowTime(*t, r, 2)), followsParentFlicksPerNs(r, 3 * flicksPerSecond))
+      == 3 * flicksPerSecond);
+
+  // Out of the table: clamped
+  const Span c = computeSpan(*t, {2, 99});
+  CHECK(c.first == 2);
+  CHECK(c.last == 3);
+  CHECK(computeSpan(*t, {3, 1}).empty());
+}
+
+TEST_CASE(
+    "Dataset timing: Internal plays at speed, loops over the span",
+    "[dataset][playback]")
+{
+  const int64_t times[]{0, 1 * second, 2 * second, 4 * second};
+  const float values[]{0, 1, 2, 3};
+  auto t = scalarTable(times, values);
+  const Span s = computeSpan(*t, {});
+
+  CHECK(toFlicks(2. * second, internalFlicksPerNs(1.)) == 2 * flicksPerSecond);
+  CHECK(toFlicks(2. * second, internalFlicksPerNs(2.)) == 1 * flicksPerSecond);
+  CHECK(toFlicks(2. * second, internalFlicksPerNs(0.5)) == 4 * flicksPerSecond);
+  CHECK(internalFlicksPerNs(0.) == 0.);
+
+  CHECK(wrap(5.5 * second, s.loopNs) == Approx(0.5 * second));
+  CHECK(wrap(4.5 * second, s.loopNs) == Approx(4.5 * second));
+  CHECK(wrap(-1. * second, s.loopNs) == Approx(4. * second));
+
+  // Rate-based: rows 1 / rate apart, the last one held for one period
+  auto r = rateTable(4, 10.);
+  const Span rs = computeSpan(*r, {});
+  CHECK(rowTime(*r, rs, 3) == 300'000'000);
+  CHECK(rs.dataNs == 300'000'000);
+  CHECK(rs.loopNs == 400'000'000);
+  const Span rr = computeSpan(*r, {2, -1});
+  CHECK(rowTime(*r, rr, 3) == 100'000'000);
+
+  CHECK(lowerBound(*t, s, 1. * second) == 1);
+  CHECK(lowerBound(*t, s, 1.5 * second) == 2);
+  CHECK(lowerBound(*t, s, 5. * second) == 4);
+  CHECK(upperBound(*t, s, 1. * second) == 2);
+  CHECK(rowAt(*t, s, 3.9 * second) == 2);
+  CHECK(rowAt(*t, s, -1.) == -1);
+}
+
+TEST_CASE(
+    "Dataset timing: a span int64 nanoseconds cannot hold plays nothing",
+    "[dataset][playback]")
+{
+  // Each time is a valid date; their distance, or a loop of them, is not
+  // an int64 of nanoseconds
+  const auto playable = [](const Span& s) {
+    return s.empty() || (s.dataNs >= 0 && s.loopNs > s.dataNs);
+  };
+  const float values[]{0, 1, 2};
+
+  const int64_t apart[]{0, 5'000'000'000'000'000'000};
+  const Span a = computeSpan(*scalarTable(apart, std::span{values}.first(2)), {});
+  CHECK(playable(a));
+  CHECK(a.empty());
+
+  const int64_t across[]{-5'000'000'000'000'000'000, 0, 5'000'000'000'000'000'000};
+  const Span b = computeSpan(*scalarTable(across, values), {});
+  CHECK(playable(b));
+  CHECK(b.empty());
+  // Its last two rows alone are 5e18 ns apart: a loop of 1e19 ns, too long
+  CHECK(computeSpan(*scalarTable(across, values), {1, 2}).empty());
+
+  // One row every 31 710 years
+  auto slow = rateTable(3, 1e-12);
+  const Span c = computeSpan(*slow, {});
+  CHECK(playable(c));
+  CHECK(c.empty());
+
+  // Long, but within: played
+  const int64_t long_[]{0, 1'000'000'000'000'000'000, 2'000'000'000'000'000'000};
+  const Span d = computeSpan(*scalarTable(long_, values), {});
+  CHECK(!d.empty());
+  CHECK(d.dataNs == 2'000'000'000'000'000'000);
+  CHECK(d.loopNs == 3'000'000'000'000'000'000);
+}
+
+TEST_CASE("Dataset interpolation values", "[dataset][playback]")
+{
+  CHECK(lerp(2.f, 6.f, 0.25f) == 3.f);
+
+  const int64_t times[]{0, 1 * second, 2 * second, 3 * second};
+  const float values[]{0, 1, 4, 9};
+  auto t = scalarTable(times, values);
+  const Span s = computeSpan(*t, {});
+  float out[1]{};
+  auto at = [&](double ns, Interpolation i) {
+    out[0] = -1000.f;
+    REQUIRE(sample(*t, s, 0, ns, i, MissingPolicy::Hold, out));
+    return out[0];
+  };
+
+  CHECK(at(1.5 * second, Interpolation::Step) == 1.f);
+  CHECK(at(1.5 * second, Interpolation::Linear) == 2.5f);
+  // Slopes 1, 3, 5: tangents 1.5 at row 1 and 3.75 at row 2 (harmonic means)
+  // 0.5·1 + 0.125·1.5 + 0.5·4 − 0.125·3.75
+  CHECK(at(1.5 * second, Interpolation::Cubic) == 2.21875f);
+  CHECK(at(1.25 * second, Interpolation::Linear) == 1.75f);
+  // At the first row the tangent is the slope of the first segment, 1:
+  // 0.125·1 + 0.5·1 − 0.125·1.5
+  CHECK(at(0.5 * second, Interpolation::Cubic) == 0.4375f);
+  // On a row: its value
+  CHECK(at(1. * second, Interpolation::Cubic) == 1.f);
+  CHECK(at(2. * second, Interpolation::Cubic) == 4.f);
+  // Past the last row: the last row
+  CHECK(at(5. * second, Interpolation::Linear) == 9.f);
+  CHECK(!sample(*t, s, 0, -1., Interpolation::Linear, MissingPolicy::Hold, out));
+}
+
+TEST_CASE("Dataset cubic interpolation follows the row times", "[dataset][playback]")
+{
+  // Rows 1 s, 2 s and 1 s apart: slopes 2, 0.5 and 4 per second
+  const int64_t times[]{0, 1 * second, 3 * second, 4 * second};
+  const float values[]{0, 2, 3, 7};
+  auto t = scalarTable(times, values);
+  const Span s = computeSpan(*t, {});
+  float out[1]{};
+  auto at = [&](double ns) {
+    out[0] = -1000.f;
+    REQUIRE(sample(*t, s, 0, ns, Interpolation::Cubic, MissingPolicy::Hold, out));
+    return out[0];
+  };
+
+  // Tangents, harmonic means weighted by the intervals:
+  // row 1: 9 / (5/2 + 4/0.5) = 6/7, row 2: 9 / (4/0.5 + 5/4) = 36/37
+  // At 2 s, u = 0.5 over 2 s: 0.5·2 + 0.125·2·6/7 + 0.5·3 − 0.125·2·36/37
+  CHECK(at(2. * second) == Approx(2.5 + (6. / 7. - 36. / 37.) / 4.).epsilon(1e-6));
+  // At 1.5 s, u = 0.25: 0.84375·2 + 0.140625·2·6/7 + 0.15625·3 − 0.046875·2·36/37
+  CHECK(
+      at(1.5 * second)
+      == Approx(1.6875 + 0.28125 * 6. / 7. + 0.46875 - 0.09375 * 36. / 37.)
+             .epsilon(1e-6));
+  // The rows themselves
+  CHECK(at(1. * second) == 2.f);
+  CHECK(at(3. * second) == 3.f);
+  CHECK(at(4. * second) == 7.f);
+
+  // The same rows with their times scaled play the same curve, scaled
+  const int64_t slow[]{0, 10 * second, 30 * second, 40 * second};
+  auto t10 = scalarTable(slow, values);
+  const Span s10 = computeSpan(*t10, {});
+  for(double x : {0.3, 1.5, 2., 2.7, 3.6})
+  {
+    REQUIRE(sample(*t10, s10, 0, 10. * x * second, Interpolation::Cubic,
+                   MissingPolicy::Hold, out));
+    const float slowValue = out[0];
+    CHECK(slowValue == Approx(at(x * second)).epsilon(1e-5));
+  }
+}
+
+TEST_CASE("Dataset cubic interpolation does not overshoot", "[dataset][playback]")
+{
+  // A step, and a plateau between rows far apart and close together
+  const int64_t times[]{0, 1 * second, 2 * second, 2'100'000'000, 5 * second, 6 * second};
+  const float values[]{0, 0, 0, 1, 1, 1};
+  auto t = scalarTable(times, values);
+  const Span s = computeSpan(*t, {});
+  float out[1]{};
+  float prev = 0.f;
+  for(int64_t ns = 0; ns <= 6 * second; ns += 10'000'000)
+  {
+    REQUIRE(sample(*t, s, 0, double(ns), Interpolation::Cubic, MissingPolicy::Hold, out));
+    INFO(ns);
+    CHECK(out[0] >= 0.f);
+    CHECK(out[0] <= 1.f);
+    CHECK(out[0] >= prev);
+    prev = out[0];
+  }
+
+  // Monotone data stays monotone even with uneven spacing
+  const int64_t ramp[]{0, 100'000'000, 3 * second, 3'050'000'000, 7 * second};
+  const float rising[]{0, 5, 6, 20, 21};
+  auto r = scalarTable(ramp, rising);
+  const Span rs = computeSpan(*r, {});
+  prev = 0.f;
+  for(int64_t ns = 0; ns <= 7 * second; ns += 5'000'000)
+  {
+    REQUIRE(sample(*r, rs, 0, double(ns), Interpolation::Cubic, MissingPolicy::Hold, out));
+    INFO(ns);
+    CHECK(out[0] >= prev);
+    CHECK(out[0] <= 21.f);
+    prev = out[0];
+  }
+}
+
+TEST_CASE("Dataset missing values policies", "[dataset][playback]")
+{
+  const int64_t times[]{0, 1 * second, 2 * second, 3 * second};
+  const float values[]{0, nan_f(), 4, 6};
+  auto t = scalarTable(times, values);
+  const Span s = computeSpan(*t, {});
+  REQUIRE(missing(*t, 0, 1));
+  REQUIRE(!missing(*t, 0, 2));
+
+  float out[1]{};
+  auto cellOf = [&](int64_t row, MissingPolicy p) -> std::optional<float> {
+    if(cell(*t, s, 0, row, p, out))
+      return out[0];
+    return std::nullopt;
+  };
+  CHECK(cellOf(1, MissingPolicy::Hold) == 0.f);
+  CHECK(cellOf(1, MissingPolicy::Interpolate) == 2.f);
+  CHECK(!cellOf(1, MissingPolicy::Skip));
+  CHECK(!cellOf(1, MissingPolicy::Flag));
+  CHECK(cellOf(2, MissingPolicy::Skip) == 4.f);
+
+  auto sampleOf
+      = [&](double ns, Interpolation i, MissingPolicy p) -> std::optional<float> {
+    if(sample(*t, s, 0, ns, i, p, out))
+      return out[0];
+    return std::nullopt;
+  };
+  // In the missing row: hold the value before, or go from 0 at 0 s to 4 at 2 s
+  CHECK(sampleOf(1.5 * second, Interpolation::Linear, MissingPolicy::Hold) == 0.f);
+  CHECK(
+      sampleOf(1.5 * second, Interpolation::Linear, MissingPolicy::Interpolate) == 3.f);
+  CHECK(!sampleOf(1.5 * second, Interpolation::Linear, MissingPolicy::Skip));
+  CHECK(!sampleOf(1.5 * second, Interpolation::Linear, MissingPolicy::Flag));
+  // A step in the missing row takes its interpolated cell
+  CHECK(sampleOf(1.5 * second, Interpolation::Step, MissingPolicy::Interpolate) == 2.f);
+  // Before it, towards it: Hold steps, Interpolate goes to the next valid row
+  CHECK(sampleOf(0.5 * second, Interpolation::Linear, MissingPolicy::Hold) == 0.f);
+  CHECK(
+      sampleOf(0.5 * second, Interpolation::Linear, MissingPolicy::Interpolate) == 1.f);
+
+  CHECK(heldRow(*t, s, 0, 1, MissingPolicy::Hold) == 0);
+  CHECK(heldRow(*t, s, 0, 1, MissingPolicy::Skip) == -1);
+  CHECK(heldRow(*t, s, 0, 2, MissingPolicy::Skip) == 2);
+
+  // Nothing valid before: nothing to hold
+  const float none[]{nan_f(), nan_f(), 1};
+  auto u = scalarTable(std::span{times}.first(3), none);
+  const Span us = computeSpan(*u, {});
+  CHECK(!cell(*u, us, 0, 1, MissingPolicy::Hold, out));
+  CHECK(!cell(*u, us, 0, 1, MissingPolicy::Interpolate, out));
+  CHECK(findValid(*u, us, 0, 0, +1) == 2);
+  CHECK(findValid(*u, us, 0, 1, -1) == -1);
+}
+
+TEST_CASE("Dataset node: a row is written at its sample", "[dataset][playback][node]")
+{
+  Fixture f;
+  // 488 samples at 48 kHz, to the nanosecond
+  const int64_t row488 = 10'166'667;
+  const int64_t times[]{0, row488, 1 * second};
+  const float values[]{1, 2, 3};
+  auto t = scalarTable(times, values);
+
+  SECTION("Internal")
+  {
+    auto n = makeNode(t, Timing::Internal);
+    f.run(*n, Fixture::tick(0, 512));
+    const auto& d = Fixture::out(*n, 0);
+    REQUIRE(d.size() == 2);
+    CHECK(d[0].timestamp == 0);
+    CHECK(d[0].value == ossia::value{1.f});
+    CHECK(d[1].timestamp == 488);
+    CHECK(d[1].value == ossia::value{2.f});
+  }
+
+  SECTION("FollowsParent, over its own duration; the last row on the end")
+  {
+    auto n = makeNode(t, Timing::FollowsParent);
+    const int64_t parent = flicksPerSecond;
+    f.run(*n, Fixture::tick(0, 512, parent));
+    const auto& d = Fixture::out(*n, 0);
+    REQUIRE(d.size() == 2);
+    CHECK(d[1].timestamp == 488);
+
+    // Through to the end, tick by tick; the last row comes in the last tick
+    int64_t s = 512;
+    int64_t seen = 0;
+    while(s < 48000)
+    {
+      const int64_t e = std::min<int64_t>(s + 512, 48000);
+      f.run(*n, Fixture::tick(s, e, parent));
+      for(auto& v : Fixture::out(*n, 0))
+      {
+        seen++;
+        CHECK(v.value == ossia::value{3.f});
+        CHECK(e == 48000);
+        CHECK(v.timestamp == 48000 - s - 1);
+      }
+      s = e;
+    }
+    CHECK(seen == 1);
+    CHECK(n->searches() == 1);
+  }
+
+  SECTION("FollowsParent, stretched twice")
+  {
+    auto n = makeNode(t, Timing::FollowsParent);
+    // Row 1 now at 976 samples: in the second tick, at 464
+    f.run(*n, Fixture::tick(0, 512, 2 * flicksPerSecond));
+    CHECK(Fixture::out(*n, 0).size() == 1);
+    f.run(*n, Fixture::tick(512, 1024, 2 * flicksPerSecond));
+    const auto& d = Fixture::out(*n, 0);
+    REQUIRE(d.size() == 1);
+    CHECK(d[0].timestamp == 976 - 512);
+  }
+}
+
+TEST_CASE("Dataset node: dense rows, one per frame", "[dataset][playback][node]")
+{
+  Fixture f;
+  // Two rows per sample frame
+  auto t = rateTable(4096, 2. * sampleRate);
+
+  SECTION("The last row of each frame")
+  {
+    auto n = makeNode(t, Timing::Internal);
+    f.run(*n, Fixture::tick(0, 512));
+    const auto& d = Fixture::out(*n, 0);
+    REQUIRE(d.size() == 512);
+    for(int i = 0; i < 512; i++)
+    {
+      CHECK(d[i].timestamp == i);
+      CHECK(d[i].value == ossia::value{float(2 * i + 1) + 0.5f});
+    }
+  }
+
+  SECTION("maxEventsPerTick: the last row of each quarter of the tick")
+  {
+    auto n = makeNode(t, Timing::Internal, NodeParams{.maxEventsPerTick = 4});
+    f.run(*n, Fixture::tick(0, 512));
+    const auto& d = Fixture::out(*n, 0);
+    REQUIRE(d.size() == 4);
+    for(int b = 0; b < 4; b++)
+    {
+      CHECK(d[b].timestamp == 128 * b + 127);
+      CHECK(d[b].value == ossia::value{float(256 * b + 255) + 0.5f});
+    }
+  }
+}
+
+TEST_CASE(
+    "Dataset node: sparse rows interpolated at the tick start",
+    "[dataset][playback][node]")
+{
+  Fixture f;
+  const int64_t times[]{0, 1 * second};
+  const float values[]{0, 10};
+  auto t = scalarTable(times, values);
+
+  auto n = makeNode(
+      t, Timing::Internal, NodeParams{.interpolation = Interpolation::Linear});
+  f.run(*n, Fixture::tick(0, 512));
+  REQUIRE(Fixture::out(*n, 0).size() == 1);
+  CHECK(Fixture::out(*n, 0)[0].value == ossia::value{0.f});
+
+  f.run(*n, Fixture::tick(512, 1024));
+  const auto& d = Fixture::out(*n, 0);
+  REQUIRE(d.size() == 1);
+  CHECK(d[0].timestamp == 0);
+  CHECK(ossia::convert<float>(d[0].value) == Approx(10. * 512 / 48000));
+
+  // Step: nothing between the rows
+  auto s = makeNode(t, Timing::Internal);
+  f.run(*s, Fixture::tick(0, 512));
+  f.run(*s, Fixture::tick(512, 1024));
+  CHECK(Fixture::out(*s, 0).empty());
+}
+
+TEST_CASE("Dataset node: a jump finds its rows again", "[dataset][playback][node]")
+{
+  Fixture f;
+  std::vector<int64_t> times;
+  std::vector<float> values;
+  for(int i = 0; i < 1000; i++)
+  {
+    times.push_back(i * 1'000'000);
+    values.push_back(i);
+  }
+  auto t = scalarTable(times, values);
+  auto n = makeNode(t, Timing::Internal);
+
+  f.run(*n, Fixture::tick(0, 512));
+  CHECK(Fixture::out(*n, 0).size() == 11);
+  CHECK(n->searches() == 1);
+  f.run(*n, Fixture::tick(512, 1024));
+  CHECK(n->searches() == 1);
+
+  // To 500 ms
+  f.run(*n, Fixture::tick(24000, 24512));
+  CHECK(n->searches() == 2);
+  const auto& d = Fixture::out(*n, 0);
+  REQUIRE(d.size() == 11);
+  for(int i = 0; i <= 10; i++)
+  {
+    CHECK(d[i].value == ossia::value{float(500 + i)});
+    CHECK(d[i].timestamp == i * 48);
+  }
+  CHECK(n->shown_row.load() == 510);
+
+  // And on from there without searching
+  f.run(*n, Fixture::tick(24512, 25024));
+  CHECK(n->searches() == 2);
+  REQUIRE(!Fixture::out(*n, 0).empty());
+  CHECK(Fixture::out(*n, 0)[0].value == ossia::value{511.f});
+
+  // A jump to between two rows gives the row playing there at once
+  f.run(*n, Fixture::tick(24010, 24020));
+  REQUIRE(Fixture::out(*n, 0).size() == 1);
+  CHECK(Fixture::out(*n, 0)[0].value == ossia::value{500.f});
+  CHECK(Fixture::out(*n, 0)[0].timestamp == 0);
+}
+
+TEST_CASE("Dataset node: loop and position", "[dataset][playback][node]")
+{
+  Fixture f;
+  // 4 rows, 10 ms apart: one loop is 40 ms = 1920 samples
+  const int64_t times[]{0, 10'000'000, 20'000'000, 30'000'000};
+  const float values[]{0, 1, 2, 3};
+  auto t = scalarTable(times, values);
+  auto n = makeNode(t, Timing::Internal, {}, {}, 1.f, true);
+
+  // [1536, 2048): row 3 at 1440 is past; the loop starts again at 1920
+  f.run(*n, Fixture::tick(0, 1536));
+  f.run(*n, Fixture::tick(1536, 2048));
+  const auto& d = Fixture::out(*n, 0);
+  REQUIRE(d.size() == 1);
+  CHECK(d[0].value == ossia::value{0.f});
+  CHECK(d[0].timestamp == 1920 - 1536);
+
+  // Speed 2 from 2048: row 1, 10 ms after the loop start at 1920, has
+  // 128 samples at speed 1 behind it and comes 176 samples later
+  n->set_speed(2.f);
+  f.run(*n, Fixture::tick(2048, 2560));
+  REQUIRE(Fixture::out(*n, 0).size() == 2);
+  CHECK(Fixture::out(*n, 0)[0].value == ossia::value{1.f});
+  CHECK(Fixture::out(*n, 0)[0].timestamp == 176);
+
+  // Position 2/3 of the data: row 2, at once
+  auto& pos = *n->position_in;
+  pos.write_value(2.f / 3.f, 0);
+  f.run(*n, Fixture::tick(2560, 2561));
+  pos.clear();
+  REQUIRE(!Fixture::out(*n, 0).empty());
+  CHECK(Fixture::out(*n, 0)[0].value == ossia::value{2.f});
+  CHECK(Fixture::out(*n, 0)[0].timestamp == 0);
+}
+
+TEST_CASE("Dataset node: values keep their type", "[dataset][playback][node]")
+{
+  Fixture f;
+  TableBuilder b{4};
+  b.setName(0, "pos");
+  b.setName(1, "meta");
+  b.setName(2, "count");
+  b.setName(3, "spectrum");
+  ossia::value_map_type m;
+  m.emplace_back("name", std::string("first"));
+  m.emplace_back("nested", std::vector<ossia::value>{1.5f, std::string("x")});
+  for(int r = 0; r < 2; r++)
+  {
+    b.time(r * 5'000'000);
+    const float p[3]{1.f + r, 2.f, 3.f};
+    b.list(0, p);
+    if(r == 0)
+      b.value(1, m);
+    else
+      b.missing(1);
+    b.number(2, 7 + r, true);
+    std::vector<float> l(r + 1, 0.25f);
+    b.list(3, l);
+    b.endRow();
+  }
+  auto t = b.finalize();
+  REQUIRE(t->columns[0].type == ossia::val_type::VEC3F);
+  REQUIRE(t->columns[1].storage == Storage::Generic);
+  REQUIRE(t->columns[2].type == ossia::val_type::INT);
+  REQUIRE(t->columns[3].storage == Storage::Ragged);
+
+  std::vector<NodeOutput> outs{{NodeOutput::Column, 0}, {NodeOutput::Column, 1},
+                               {NodeOutput::Column, 2}, {NodeOutput::Column, 3},
+                               {NodeOutput::Row, -1},   {NodeOutput::Flags, -1}};
+
+  auto n = makeNode(
+      t, Timing::Internal,
+      NodeParams{.missing = MissingPolicy::Flag, .rowOutput = RowOutput::Map}, outs);
+  f.run(*n, Fixture::tick(0, 480));
+
+  const auto& vec = Fixture::out(*n, 0);
+  REQUIRE(vec.size() == 2);
+  REQUIRE(vec[0].value.get_type() == ossia::val_type::VEC3F);
+  CHECK(vec[0].value == ossia::value{ossia::vec3f{1.f, 2.f, 3.f}});
+  CHECK(vec[1].value == ossia::value{ossia::vec3f{2.f, 2.f, 3.f}});
+  CHECK(vec[1].timestamp == 240);
+
+  // The map as it was stored; the missing cell is not played but flagged
+  const auto& meta = Fixture::out(*n, 1);
+  REQUIRE(meta.size() == 1);
+  CHECK(meta[0].value.get_type() == ossia::val_type::MAP);
+  CHECK(meta[0].value == ossia::value{m});
+
+  const auto& count = Fixture::out(*n, 2);
+  REQUIRE(count.size() == 2);
+  CHECK(count[0].value == ossia::value{7});
+
+  const auto& spectrum = Fixture::out(*n, 3);
+  REQUIRE(spectrum.size() == 2);
+  CHECK(spectrum[1].value == ossia::value{std::vector<ossia::value>{0.25f, 0.25f}});
+
+  const auto& row = Fixture::out(*n, 4);
+  REQUIRE(row.size() == 2);
+  const auto* rm = row[0].value.target<ossia::value_map_type>();
+  REQUIRE(rm);
+  REQUIRE(rm->size() == 4);
+  CHECK(rm->at(0).first == "pos");
+  CHECK(rm->at(2).second == ossia::value{7});
+
+  const auto& flags = Fixture::out(*n, 5);
+  REQUIRE(flags.size() == 1);
+  CHECK(flags[0].timestamp == 240);
+  CHECK(flags[0].value == ossia::value{std::vector<ossia::value>{std::string("meta")}});
+}
+
+// Rows at 10 per second, a range of one row: it lasts 100 ms, and loops at
+// that pace, not once a second.
+TEST_CASE("Dataset node: a range of one row at a rate loops at its row's interval", "[dataset][playback][node]")
+{
+  TableBuilder b{1};
+  b.setRate(10.);
+  for(int r = 0; r < 8; r++)
+  {
+    b.number(0, r, false);
+    b.endRow();
+  }
+  const auto t = b.finalize();
+  const Span s = computeSpan(*t, {3, 3});
+  CHECK(s.loopNs == 100'000'000);
+  CHECK(computeSpan(*t, {}).loopNs == 800'000'000);
+
+  auto n = std::make_shared<dataset_node>(
+      t, std::vector<NodeOutput>{{NodeOutput::Column, 0}}, Timing::Internal, RowRange{3, 3},
+      NodeParams{}, 1.f, true, bufferSize);
+  Fixture f;
+  std::vector<int64_t> frames;
+  for(int64_t smp = 0; smp < sampleRate * 3 / 10 + bufferSize; smp += bufferSize)
+  {
+    f.run(*n, Fixture::tick(smp, smp + bufferSize));
+    for(const auto& v : Fixture::out(*n, 0))
+    {
+      CHECK(ossia::convert<float>(v.value) == 3.f);
+      frames.push_back(smp + v.timestamp);
+    }
+  }
+  REQUIRE(frames.size() >= 3);
+  for(std::size_t k = 1; k < frames.size(); k++)
+    CHECK(frames[k] - frames[k - 1] == sampleRate / 10);
+}

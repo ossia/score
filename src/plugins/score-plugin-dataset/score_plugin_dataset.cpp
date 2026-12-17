@@ -8,6 +8,7 @@
 
 #include <Dataset/Commands/CommandFactory.hpp>
 #include <Dataset/Commands/Commands.hpp>
+#include <Dataset/Executor.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Reader.hpp>
 #include <Dataset/Readers/CSVReader.hpp>
@@ -41,6 +42,7 @@ std::vector<score::InterfaceBase*> score_plugin_dataset::factories(
       FW<Dataset::Reader, Dataset::CSVReader, Dataset::JSONDataReader,
          Dataset::NPYReader>,
       FW<Process::ProcessModelFactory, Dataset::ProcessFactory>,
+      FW<Execution::ProcessComponentFactory, Dataset::ExecutorFactory>,
       FW<score::SettingsDelegateFactory, Dataset::Settings::Factory>>(ctx, key);
 }
 
