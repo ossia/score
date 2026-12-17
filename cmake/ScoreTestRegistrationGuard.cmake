@@ -113,6 +113,9 @@ set(SCORE_TEST_GUARD_ALLOWED_TARGETS
   # Helper the plugin-scanner test spawns (static-Qt builds only), started
   # through SCORE_FAKE_PUPPET, never by ctest.
   score_test_fake_puppet
+  # Takes the place of score behind the AppImage's start script, started by
+  # test_unit_apprun.
+  score_test_apprun_probe
   # Hidden playback-throughput benchmark (every Catch2 case is a [.tag]):
   # it needs media files handed in through VIDEO_BENCH_FILES and prints
   # numbers instead of asserting them, so a bare ctest entry can only ever

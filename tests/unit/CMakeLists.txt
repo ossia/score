@@ -2799,6 +2799,24 @@ if(TARGET ossia::sdl2)
     LIBS ossia::sdl2)
 endif()
 
+# The start script of the AppImage, with a small program in the place of score.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_library(score_test_apprun_tls_library MODULE apprun/tls_library.c)
+  add_executable(score_test_apprun_probe apprun/probe.c)
+  target_link_libraries(score_test_apprun_probe PRIVATE ${CMAKE_DL_LIBS})
+  set_target_properties(score_test_apprun_tls_library score_test_apprun_probe
+    PROPERTIES FOLDER "Tests" SCORE_CUSTOM_PCH 1 UNITY_BUILD OFF)
+
+  score_add_test(test_unit_apprun
+    SOURCES StartScriptTest.cpp)
+  add_dependencies(test_unit_apprun
+    score_test_apprun_tls_library score_test_apprun_probe)
+  target_compile_definitions(test_unit_apprun PRIVATE
+    SCORE_APPRUN_SCRIPT="${SCORE_ROOT_SOURCE_DIR}/cmake/Deployment/Linux/AppImage/AppRun"
+    SCORE_APPRUN_PROBE="$<TARGET_FILE:score_test_apprun_probe>"
+    SCORE_APPRUN_TLS_LIBRARY="$<TARGET_FILE:score_test_apprun_tls_library>")
+endif()
+
 # The miniaudio engine on ALSA, through ALSA's own plug-ins: headless.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   score_add_test(test_unit_miniaudio_alsa
