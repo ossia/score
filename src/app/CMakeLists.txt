@@ -92,12 +92,9 @@ if(SCORE_STATIC_PLUGINS)
   target_link_libraries(${APPNAME} PUBLIC ${SCORE_PLUGINS_LIST})
 endif()
 
-if(TARGET snmalloc)
-  target_link_libraries(${APPNAME} PUBLIC snmalloc)
+if(SCORE_ALLOCATOR STREQUAL "snmalloc")
+  score_target_use_allocator(${APPNAME})
   score_register_license(snmalloc URL "https://github.com/microsoft/snmalloc" FILES "${3RDPARTY_FOLDER}/snmalloc/LICENSE")
-  if(NOT WIN32)
-  #  target_link_libraries(${APPNAME} PUBLIC snmallocshim-static)
-  endif()
 endif()
 
 if(TARGET "${QT_PREFIX}::WebView")
@@ -216,7 +213,15 @@ if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN AND NOT ANDROID
    AND (TARGET score_plugin_jit OR TARGET score_plugin_faust))
   # ENABLE_EXPORTS exports the static LLVM; a system libLLVM loaded by Mesa
   # would otherwise bind to it and run its static destructors on our objects.
-  set(SCORE_LINKER_SCRIPT "${SCORE_ROOT_SOURCE_DIR}/cmake/Deployment/Linux/hide-llvm.version")
+  if(SCORE_ALLOCATOR STREQUAL "snmalloc")
+    # The exported static C++ runtime must be versioned under a node of its
+    # own: unversioned, a plug-in's GLIBCXX_* references bind to it, grow its
+    # strings with the executable's hidden allocator and free them with
+    # glibc's. No allocator can be interposed in this build anyway.
+    set(SCORE_LINKER_SCRIPT "${SCORE_ROOT_SOURCE_DIR}/cmake/Deployment/Linux/AppImage/version")
+  else()
+    set(SCORE_LINKER_SCRIPT "${SCORE_ROOT_SOURCE_DIR}/cmake/Deployment/Linux/hide-llvm.version")
+  endif()
 endif()
 
 if(SCORE_LINKER_SCRIPT)
