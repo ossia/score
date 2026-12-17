@@ -92,8 +92,8 @@ if(SCORE_STATIC_PLUGINS)
   target_link_libraries(${APPNAME} PUBLIC ${SCORE_PLUGINS_LIST})
 endif()
 
+score_target_use_allocator(${APPNAME})
 if(SCORE_ALLOCATOR STREQUAL "snmalloc")
-  score_target_use_allocator(${APPNAME})
   score_register_license(snmalloc URL "https://github.com/microsoft/snmalloc" FILES "${3RDPARTY_FOLDER}/snmalloc/LICENSE")
 endif()
 

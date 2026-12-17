@@ -243,6 +243,7 @@ set(HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/File.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/AllocatorABI.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/AllocatorABIMarker.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/AllocatorABIWindows.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/FindStringInFile.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/FolderFiles.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/IdentifierGeneration.hpp"
@@ -653,9 +654,10 @@ set(SRCS
 
 add_library(score_lib_base ${SRCS} ${HEADERS} ${QRCS})
 
-# Add-ons allocate through score's allocator (AllocatorABI.hpp) on Linux. On
-# macOS they need nothing: operator new/delete are the executable's in every
-# image, and its malloc zone takes back what an add-on free()s.
+# Add-ons allocate through score's allocator (AllocatorABI.hpp on Linux,
+# score_alloc.dll on Windows) and carry its ABI marker. On macOS they need
+# nothing: operator new/delete are the executable's in every image, and its
+# malloc zone takes back what an add-on free()s.
 if(SCORE_ALLOCATOR STREQUAL "snmalloc" AND NOT APPLE)
   target_compile_definitions(score_lib_base PRIVATE SCORE_ALLOCATOR_SNMALLOC=1)
 endif()

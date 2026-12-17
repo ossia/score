@@ -3,8 +3,6 @@
 // executable, so getbytes() must still allocate with the C library's.
 #include <catch2/catch_test_macros.hpp>
 
-#include <dlfcn.h>
-
 #include <cstddef>
 #include <cstring>
 
@@ -12,21 +10,71 @@ extern "C" {
 void* getbytes(std::size_t nbytes);
 void* resizebytes(void* old, std::size_t oldsize, std::size_t newsize);
 void freebytes(void* x, std::size_t nbytes);
-bool score_alloc_owns(const void* p) noexcept;
 }
+
+#if defined(_WIN32)
+#include <score/tools/AllocatorABIWindows.hpp>
+
+#include <windows.h>
+namespace
+{
+bool owns(const void* p)
+{
+  return score_alloc_owns(p) != 0;
+}
+using library = HMODULE;
+library open_library(const char* path)
+{
+  return LoadLibraryA(path);
+}
+void* symbol(library lib, const char* name)
+{
+  return lib ? reinterpret_cast<void*>(GetProcAddress(lib, name)) : nullptr;
+}
+void close_library(library lib)
+{
+  if(lib)
+    FreeLibrary(lib);
+}
+}
+#else
+#include <dlfcn.h>
+extern "C" bool score_alloc_owns(const void* p) noexcept;
+namespace
+{
+bool owns(const void* p)
+{
+  return score_alloc_owns(p);
+}
+using library = void*;
+library open_library(const char* path)
+{
+  return dlopen(path, RTLD_NOW | RTLD_LOCAL);
+}
+void* symbol(library lib, const char* name)
+{
+  return lib ? dlsym(lib, name) : nullptr;
+}
+void close_library(library lib)
+{
+  if(lib)
+    dlclose(lib);
+}
+}
+#endif
 
 namespace
 {
 struct external
 {
-  void* lib = dlopen(SCORE_TEST_PD_EXTERNAL, RTLD_NOW | RTLD_LOCAL);
+  library lib = open_library(SCORE_TEST_PD_EXTERNAL);
   void* (*malloc_)(std::size_t)
-      = reinterpret_cast<decltype(malloc_)>(dlsym(lib, "pd_test_external_malloc"));
+      = reinterpret_cast<decltype(malloc_)>(symbol(lib, "pd_test_external_malloc"));
   void* (*realloc_)(void*, std::size_t)
-      = reinterpret_cast<decltype(realloc_)>(dlsym(lib, "pd_test_external_realloc"));
+      = reinterpret_cast<decltype(realloc_)>(symbol(lib, "pd_test_external_realloc"));
   void (*free_)(void*)
-      = reinterpret_cast<decltype(free_)>(dlsym(lib, "pd_test_external_free"));
-  ~external() { dlclose(lib); }
+      = reinterpret_cast<decltype(free_)>(symbol(lib, "pd_test_external_free"));
+  ~external() { close_library(lib); }
 };
 }
 
@@ -40,7 +88,7 @@ TEST_CASE("an external can free() and realloc() getbytes() memory")
 
   void* p = getbytes(64);
   REQUIRE(p);
-  CHECK_FALSE(score_alloc_owns(p));
+  CHECK_FALSE(owns(p));
   ext.free_(p);
 
   auto* q = static_cast<char*>(getbytes(32));

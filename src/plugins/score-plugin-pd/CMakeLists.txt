@@ -95,6 +95,9 @@ if(SCORE_TESTING AND SCORE_ALLOCATOR STREQUAL "snmalloc" AND TARGET libpd_static
     STANDALONE
     LIBS libpd_static ${CMAKE_DL_LIBS})
   score_target_use_allocator(test_pd_external_memory)
+  if(WIN32)
+    target_include_directories(test_pd_external_memory PRIVATE "${SCORE_ROOT_SOURCE_DIR}/src/lib")
+  endif()
   target_compile_definitions(test_pd_external_memory PRIVATE
     "SCORE_TEST_PD_EXTERNAL=\"$<TARGET_FILE:score_test_pd_external>\"")
   add_dependencies(test_pd_external_memory score_test_pd_external)
