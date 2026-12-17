@@ -9,7 +9,10 @@
 #include <pthread.h>
 #include <sched.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -161,6 +164,74 @@ TEST_CASE("a real-time thread does not return memory to the kernel")
     CHECK(after.kept_on_realtime_thread > before.kept_on_realtime_thread);
     CHECK(after.released_to_os == before.released_to_os);
   }
+}
+
+static std::size_t rss_kib()
+{
+  std::size_t kib = 0;
+  if(FILE* f = std::fopen("/proc/self/status", "r"))
+  {
+    char line[256];
+    while(std::fgets(line, sizeof(line), f))
+      if(std::sscanf(line, "VmRSS: %zu", &kib) == 1)
+        break;
+    std::fclose(f);
+  }
+  return kib;
+}
+
+TEST_CASE("a jack1 client locking all memory does not fault in the pagemap")
+{
+  // jack1 clients call mlockall(MCL_CURRENT | MCL_FUTURE) without
+  // MCL_ONFAULT, which faults in every readable mapping. snmalloc's pagemap
+  // reserves 256 GiB: it must be inaccessible until used.
+  std::free(std::malloc(1));
+  int large = 0;
+  if(FILE* f = std::fopen("/proc/self/maps", "r"))
+  {
+    char line[512];
+    while(std::fgets(line, sizeof(line), f))
+    {
+      unsigned long start{}, end{};
+      char perms[5]{};
+      if(std::sscanf(line, "%lx-%lx %4s", &start, &end, perms) != 3)
+        continue;
+      if(end - start >= (64ul << 30))
+      {
+        INFO(line);
+        large++;
+        REQUIRE(perms[0] == '-');
+      }
+    }
+    std::fclose(f);
+  }
+  REQUIRE(large > 0);
+
+  // In a child: what it locks cannot leak into the other test cases.
+  const pid_t pid = fork();
+  REQUIRE(pid >= 0);
+  if(pid == 0)
+  {
+    if(mlockall(MCL_CURRENT | MCL_FUTURE) != 0)
+      _exit(77);
+    std::vector<void*> blocks;
+    for(int i = 0; i < 64; i++)
+    {
+      void* p = std::malloc(1 << 20);
+      std::memset(p, 1, 1 << 20);
+      blocks.push_back(p);
+    }
+    const bool small = rss_kib() < (2u << 20);
+    for(void* p : blocks)
+      std::free(p);
+    _exit(small ? 0 : 1);
+  }
+  int status = 0;
+  REQUIRE(waitpid(pid, &status, 0) == pid);
+  if(WIFEXITED(status) && WEXITSTATUS(status) == 77)
+    SKIP("mlockall(MCL_CURRENT | MCL_FUTURE) refused (RLIMIT_MEMLOCK)");
+  CHECK(WIFEXITED(status));
+  CHECK(WEXITSTATUS(status) == 0);
 }
 
 #if defined(SCORE_ALLOC_TEST_SHIM_FIXTURE)
