@@ -517,8 +517,8 @@ TEST_CASE("Dataset process in a document: save and load", "[dataset][serializati
     CHECK(proc->storage() == StorageMode::Embedded);
     auto table = makeTable(50);
     proc->setTable(table);
-    disp.submit(new SetSelectedColumns{*proc, std::vector<int>{3, 2}});
-    disp.submit(new SetRowOutput{*proc, RowOutput::List});
+    disp.submit(new SetSelectedColumns{*proc, std::vector<int>{3, 2}, doc->context()});
+    disp.submit(new SetRowOutput{*proc, RowOutput::List, doc->context()});
     CHECK(
         outlets(*proc)
         == std::vector<OutletInfo>{

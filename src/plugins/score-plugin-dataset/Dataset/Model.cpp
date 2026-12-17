@@ -149,7 +149,18 @@ void ProcessModel::setStorage(StorageMode s)
   m_storage = s;
   storageChanged(s);
   if(m_storage == StorageMode::Reference && !m_table)
+  {
     reload();
+  }
+  else if(m_storage == StorageMode::Embedded && m_table && m_status == Status::Loading)
+  {
+    // The table there is the one embedded: a read in flight does not replace it
+    if(m_progress)
+      m_progress->cancel = true;
+    m_progress.reset();
+    ++m_loadToken;
+    setStatus(Status::Ready);
+  }
 }
 
 void ProcessModel::setTiming(Timing t)
@@ -236,7 +247,36 @@ std::vector<int> ProcessModel::outputColumns() const
 
 void ProcessModel::setTable(TablePtr t)
 {
+  // The columns chosen are those of the same name in the new table: a file
+  // read again can have gained, lost or reordered columns.
+  bool remapped = false;
+  if(m_table && t && !m_selectedColumns.empty())
+  {
+    std::vector<int> cols;
+    cols.reserve(m_selectedColumns.size());
+    const int n = std::ssize(m_table->columns);
+    for(int c : m_selectedColumns)
+    {
+      if(c < 0 || c >= n)
+        continue;
+      const auto& name = m_table->columns[c].name;
+      for(std::size_t k = 0; k < t->columns.size(); k++)
+        if(t->columns[k].name == name)
+        {
+          cols.push_back(int(k));
+          break;
+        }
+    }
+    if(!cols.empty() && cols != m_selectedColumns)
+    {
+      m_selectedColumns = std::move(cols);
+      remapped = true;
+    }
+  }
+
   m_table = std::move(t);
+  if(remapped)
+    selectedColumnsChanged(m_selectedColumns);
   rebuildOutlets();
   tableChanged();
   if(m_table)
@@ -323,32 +363,103 @@ void ProcessModel::rebuildOutlets()
         {flagsOutletId, QStringLiteral("Flags"),
          tr("The columns whose cell is missing in the row")});
 
+  // A wanted outlet takes the outlet of its name, so that the cables of a
+  // column stay with it when it moves in a file read again; else the outlet
+  // of its id, as when a column is renamed in place.
+  const std::size_t count = m_outlets.size();
+  std::vector<bool> taken(count);
+  std::vector<Process::Outlet*> chosen(wanted.size());
+  for(std::size_t i = 0; i < wanted.size(); i++)
+    for(std::size_t j = 0; j < count; j++)
+      if(!taken[j] && m_outlets[j]->name() == wanted[i].name)
+      {
+        chosen[i] = m_outlets[j];
+        taken[j] = true;
+        break;
+      }
+  for(std::size_t i = 0; i < wanted.size(); i++)
+    if(!chosen[i])
+      for(std::size_t j = 0; j < count; j++)
+        if(!taken[j] && m_outlets[j]->id().val() == wanted[i].id)
+        {
+          chosen[i] = m_outlets[j];
+          taken[j] = true;
+          break;
+        }
+
+  std::vector<Process::Outlet*> removed;
+  for(std::size_t j = 0; j < count; j++)
+    if(!taken[j])
+      removed.push_back(m_outlets[j]);
+
+  bool changed = !removed.empty() || wanted.size() != count;
+  for(std::size_t i = 0; i < wanted.size() && !changed; i++)
+    changed = chosen[i] != m_outlets[i] || chosen[i]->id().val() != wanted[i].id;
+  if(!changed)
+  {
+    for(std::size_t i = 0; i < wanted.size(); i++)
+    {
+      m_outlets[i]->setName(wanted[i].name);
+      m_outlets[i]->setDescription(wanted[i].description);
+    }
+    return;
+  }
+
+  // While every id is still unique: the cables are found by the path of
+  // their ports
+  removeCablesOfPorts(removed);
+  auto* doc = documentOf(this);
+  struct Moved
+  {
+    Process::Outlet* port;
+    Dataflow::SerializedCables cables;
+  };
+  std::vector<Moved> moved;
+  for(std::size_t i = 0; i < wanted.size(); i++)
+  {
+    if(chosen[i] && chosen[i]->id().val() != wanted[i].id && doc)
+    {
+      auto cables = Dataflow::saveCables({chosen[i]}, doc->context());
+      Dataflow::removeCables(cables, doc->context());
+      moved.push_back({chosen[i], std::move(cables)});
+    }
+  }
+  // Out of the paths before an outlet takes their id
+  for(auto* p : removed)
+    p->setParent(nullptr);
+
   Process::Outlets next;
   next.reserve(wanted.size());
-  for(const auto& w : wanted)
+  for(std::size_t i = 0; i < wanted.size(); i++)
   {
-    auto* port = portWithId<Process::Outlet>(m_outlets, w.id);
+    const auto& w = wanted[i];
+    auto* port = chosen[i];
     if(!port)
       port = new Process::ValueOutlet{w.name, Id<Process::Port>(w.id), this};
     else
+    {
+      if(port->id().val() != w.id)
+        port->setId(Id<Process::Port>(w.id));
       port->setName(w.name);
+    }
     port->setDescription(w.description);
     next.push_back(port);
   }
-
-  std::vector<Process::Outlet*> removed;
-  for(auto* p : m_outlets)
-    if(std::find(next.begin(), next.end(), p) == next.end())
-      removed.push_back(p);
-
-  const bool changed = !removed.empty() || next.size() != m_outlets.size()
-                       || !std::equal(next.begin(), next.end(), m_outlets.begin());
-  if(!changed)
-    return;
-
   m_outlets = std::move(next);
-  removeCablesOfPorts(removed);
+
+  for(auto& m : moved)
+  {
+    const Path<Process::Outlet> path{*m.port};
+    for(auto& [id, data] : m.cables)
+      data.source = path;
+  }
   outletsChanged();
+
+  // After the executor has its new outlets, as a script edit does
+  if(doc)
+    for(auto& m : moved)
+      (void)Dataflow::restoreCables(m.cables, doc->context());
+
   for(auto* p : removed)
     delete p;
 }
