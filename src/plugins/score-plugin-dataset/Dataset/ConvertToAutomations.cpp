@@ -83,9 +83,9 @@ AutomationCurves automationCurves(const ProcessModel& proc)
 
     for(uint32_t k = 0; k < info.width; k++)
     {
-      const float* base = t.block.data() + info.offset + k;
+      const float* base = t.numericBlocks[info.offset].data() + k;
       const auto y = [&](int64_t row) {
-        const float v = base[row * t.stride];
+        const float v = base[row * info.width];
         return ossia::safe_isfinite(v) ? (double(v) - lo) / range
                                        : std::numeric_limits<double>::quiet_NaN();
       };

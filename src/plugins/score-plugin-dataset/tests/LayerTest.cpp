@@ -8,21 +8,32 @@
 #include <Process/ProcessContext.hpp>
 #include <Process/ProcessList.hpp>
 
+#include <Execution/BaseScenarioComponent.hpp>
+#include <Execution/DocumentPlugin.hpp>
+#include <Scenario/Document/Interval/IntervalExecution.hpp>
+
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 
 #include <core/document/Document.hpp>
 
+#include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QThread>
+#include <QTimer>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QImage>
 #include <QPainter>
 #include <QTemporaryDir>
 
+#include <ossia/dataflow/exec_state_facade.hpp>
+#include <ossia/dataflow/execution_state.hpp>
+#include <ossia/dataflow/token_request.hpp>
 #include <ossia/detail/hash_map.hpp>
 
 #include <Dataset/Commands/Commands.hpp>
+#include <Dataset/Executor.hpp>
 #include <Dataset/LayerView.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Readers/JSONDataReader.hpp>
@@ -30,6 +41,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Execution.hpp>
 #include <score_test/Project.hpp>
 
 #include <algorithm>
@@ -261,6 +273,91 @@ TEST_CASE("Dataset layer: Internal timing draws the rows at their times", "[data
       const int x = int(k * period);
       CHECK(painted(img, QRect{QPoint{x + 300, 20}, QPoint{x + 390, H - 1}}) > 0);
     }
+  });
+}
+
+TEST_CASE(
+    "Dataset layer: a loop's playhead is in the repetition playing", "[dataset][layer]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& proc = addDataset(*doc);
+    proc.setStorage(StorageMode::Embedded);
+    proc.setTable(bigTable(10'000));
+    proc.setSelectedColumns({1});
+    proc.setTiming(Timing::Internal);
+    proc.loop().setValue(true);
+
+    // 10 s of data and a 1 ms row interval, at 40 px per second: a
+    // repetition every 400 px, four in the layer
+    constexpr int W = 1600, H = 200;
+    Layer layer{*doc, proc, QSizeF(W, H), 705'600'000. / 40.};
+    REQUIRE(std::abs(layer.view->periodPx() - 400.) < 0.01);
+    const QImage before = layer.render();
+
+    // Played from 22.5 s of the process: the third repetition, at 2.5 s
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    plug.reload(true, base_interval(*doc));
+    run_exec(plug);
+    REQUIRE(plug.baseScenario());
+    auto& state = *plug.contextData()->execState;
+    state.bufferSize = 512;
+    state.sampleRate = 48000;
+    state.modelToSamplesRatio = 48000. / 705'600'000.;
+    auto& procs = plug.baseScenario()->baseInterval().processes();
+    auto it = procs.find(proc.id());
+    REQUIRE(it != procs.end());
+    auto node = std::dynamic_pointer_cast<dataset_node>(it->second->node);
+    REQUIRE(node);
+    constexpr int64_t flicksPerSample = 705'600'000 / 48000;
+    constexpr int64_t start = 1'080'000; // 22.5 s
+    for(int64_t s = start; s < start + 2048; s += 512)
+    {
+      ossia::token_request t{
+          ossia::time_value{s * flicksPerSample},
+          ossia::time_value{(s + 512) * flicksPerSample},
+          ossia::time_value{100 * 705'600'000LL},
+          ossia::time_value{0},
+          1.,
+          ossia::time_signature{4, 4},
+          120.};
+      static_cast<ossia::graph_node&>(*node).run(t, ossia::exec_state_facade{&state});
+    }
+
+    // The row playing comes back on the execution timer
+    auto& timer = doc->context().execTimer;
+    timer.start(5);
+    QElapsedTimer wait;
+    wait.start();
+    while(proc.playheadRow() < 0 && wait.elapsed() < 5000)
+    {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+      QThread::msleep(1);
+    }
+    timer.stop();
+    REQUIRE(proc.playheadRow() >= 0);
+    CHECK(proc.playheadTime() > 2.5);
+    CHECK(proc.playheadTime() < 2.6);
+
+    const QImage after = layer.render();
+    const int x = int(std::lround(proc.playheadTime() * 40.));
+    auto changed = [&](int x0) {
+      int n = 0;
+      for(int y = 0; y < H; y++)
+        for(int dx = -1; dx <= 1; dx++)
+          n += before.pixel(x0 + dx, y) != after.pixel(x0 + dx, y);
+      return n;
+    };
+    for(int k = 0; k < 4; k++)
+    {
+      INFO("repetition " << k);
+      if(k == 2)
+        CHECK(changed(800 + x) > H / 2);
+      else
+        CHECK(changed(400 * k + x) == 0);
+    }
+    plug.clear();
   });
 }
 

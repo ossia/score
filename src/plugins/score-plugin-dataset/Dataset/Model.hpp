@@ -23,6 +23,22 @@ struct Toggle;
 
 namespace Dataset
 {
+/**
+ * @brief A selected column: by its name, and where it was when chosen.
+ *
+ * A file read again can gain, lose or reorder columns: the name finds it
+ * again. The index serves for a column without a name, and until the table
+ * is read.
+ */
+struct ColumnRef
+{
+  std::string name;
+  int32_t index{-1};
+  bool operator==(const ColumnRef&) const noexcept = default;
+};
+//! Empty: all the columns.
+using ColumnSelection = std::vector<ColumnRef>;
+
 class SCORE_PLUGIN_DATASET_EXPORT ProcessModel final : public Process::ProcessModel
 {
   SCORE_SERIALIZE_FRIENDS
@@ -84,9 +100,15 @@ public:
   void setInterpolation(Interpolation i);
   MissingPolicy missing() const noexcept { return m_missing; }
   void setMissing(MissingPolicy m);
-  //! Indices in the table's columns; empty: all of them.
+  const ColumnSelection& selection() const noexcept { return m_selection; }
+  void setSelection(const ColumnSelection& s);
+  //! The columns of the selection that the table has, by index. Empty with an
+  //! empty selection: all of them.
   const std::vector<int>& selectedColumns() const noexcept { return m_selectedColumns; }
+  //! Selects the columns at these indices of the current table.
   void setSelectedColumns(const std::vector<int>& c);
+  //! The selection of the columns at these indices of the current table.
+  ColumnSelection selectionOf(const std::vector<int>& c) const;
   RowOutput rowOutput() const noexcept { return m_rowOutput; }
   void setRowOutput(RowOutput r);
   RowRange range() const noexcept { return m_range; }
@@ -114,7 +136,9 @@ public:
   //! its time in seconds from the first row played; -1 when stopped.
   int64_t playheadRow() const noexcept { return m_playheadRow; }
   double playheadTime() const noexcept { return m_playheadTime; }
-  void setPlayhead(int64_t row, double time);
+  //! Internal timing, looping: the repetition playing, from 0.
+  int64_t playheadRepetition() const noexcept { return m_playheadRepetition; }
+  void setPlayhead(int64_t row, double time, int64_t repetition = 0);
 
   Process::FloatSlider& speed() const noexcept;
   Process::Toggle& loop() const noexcept;
@@ -132,6 +156,8 @@ public:
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, interpolationChanged, i)
   void missingChanged(Dataset::MissingPolicy m)
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, missingChanged, m)
+  void selectionChanged(const Dataset::ColumnSelection& s)
+      E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, selectionChanged, s)
   void selectedColumnsChanged(const std::vector<int>& c)
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, selectedColumnsChanged, c)
   void rowOutputChanged(Dataset::RowOutput r)
@@ -155,9 +181,8 @@ public:
   PROPERTY(
       Dataset::MissingPolicy, missing READ missing WRITE setMissing NOTIFY missingChanged)
   PROPERTY(
-      std::vector<int>,
-      selectedColumns READ selectedColumns WRITE setSelectedColumns NOTIFY
-          selectedColumnsChanged)
+      Dataset::ColumnSelection,
+      selection READ selection WRITE setSelection NOTIFY selectionChanged)
   PROPERTY(
       Dataset::RowOutput,
       rowOutput READ rowOutput WRITE setRowOutput NOTIFY rowOutputChanged)
@@ -172,6 +197,8 @@ private:
   void rebuildOutlets();
   void setStatus(Status s, QString error = {});
   void removeCablesOfPorts(const std::vector<Process::Outlet*>& ports);
+  //! The indices of `s` in the table; updates those of its columns found.
+  std::vector<int> resolve(ColumnSelection& s) const;
 
   QString m_source;
   Recipe m_recipe;
@@ -179,6 +206,7 @@ private:
   Timing m_timing{Timing::FollowsParent};
   Interpolation m_interpolation{Interpolation::Step};
   MissingPolicy m_missing{MissingPolicy::Hold};
+  ColumnSelection m_selection;
   std::vector<int> m_selectedColumns;
   RowOutput m_rowOutput{RowOutput::None};
   RowRange m_range;
@@ -190,6 +218,7 @@ private:
 
   int64_t m_playheadRow{-1};
   double m_playheadTime{-1.};
+  int64_t m_playheadRepetition{};
 
   //! The read in flight; a newer one makes its result stale.
   uint64_t m_loadToken{};
@@ -211,4 +240,31 @@ Q_DECLARE_METATYPE(Dataset::RowOutput)
 W_REGISTER_ARGTYPE(Dataset::RowOutput)
 Q_DECLARE_METATYPE(Dataset::RowRange)
 W_REGISTER_ARGTYPE(Dataset::RowRange)
+Q_DECLARE_METATYPE(Dataset::ColumnSelection)
+W_REGISTER_ARGTYPE(Dataset::ColumnSelection)
+
+template <>
+struct is_custom_serialized<Dataset::ColumnRef> : std::true_type
+{
+};
+
+template <>
+struct TSerializer<DataStream, Dataset::ColumnRef>
+{
+  static void readFrom(DataStream::Serializer& s, const Dataset::ColumnRef& r)
+  {
+    s.stream() << QString::fromStdString(r.name);
+    s.stream().stream << qint32(r.index);
+  }
+
+  static void writeTo(DataStream::Deserializer& s, Dataset::ColumnRef& r)
+  {
+    QString name;
+    qint32 index{};
+    s.stream() >> name;
+    s.stream().stream >> index;
+    r.name = name.toStdString();
+    r.index = std::max(-1, int(index));
+  }
+};
 W_REGISTER_ARGTYPE(std::vector<int>)

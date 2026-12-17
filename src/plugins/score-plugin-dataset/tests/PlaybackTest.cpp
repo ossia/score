@@ -567,7 +567,10 @@ TEST_CASE("Dataset node: loop and position", "[dataset][playback][node]")
 
   // [1536, 2048): row 3 at 1440 is past; the loop starts again at 1920
   f.run(*n, Fixture::tick(0, 1536));
+  CHECK(n->shown_loop == 0);
   f.run(*n, Fixture::tick(1536, 2048));
+  // The repetition playing: the second
+  CHECK(n->shown_loop == 1);
   const auto& d = Fixture::out(*n, 0);
   REQUIRE(d.size() == 1);
   CHECK(d[0].value == ossia::value{0.f});
@@ -589,6 +592,22 @@ TEST_CASE("Dataset node: loop and position", "[dataset][playback][node]")
   REQUIRE(!Fixture::out(*n, 0).empty());
   CHECK(Fixture::out(*n, 0)[0].value == ossia::value{2.f});
   CHECK(Fixture::out(*n, 0)[0].timestamp == 0);
+  // In the repetition it was in
+  CHECK(n->shown_loop == 1);
+
+  // A jump of the transport to 5 loops and 15 ms: the sixth repetition
+  n->set_speed(1.f);
+  f.run(*n, Fixture::tick(5 * 1920 + 720, 5 * 1920 + 721));
+  CHECK(n->shown_loop == 5);
+  CHECK(n->shown_row == 1);
+  // A tick across 3 loops of 40 ms
+  f.run(*n, Fixture::tick(5 * 1920 + 721, 8 * 1920 + 721));
+  CHECK(n->shown_loop == 8);
+
+  // Not looping: the data plays once, no repetition
+  n->set_loop(false);
+  f.run(*n, Fixture::tick(20 * 1920, 20 * 1920 + 1));
+  CHECK(n->shown_loop == 0);
 }
 
 TEST_CASE("Dataset node: values keep their type", "[dataset][playback][node]")

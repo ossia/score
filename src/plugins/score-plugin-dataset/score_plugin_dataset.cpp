@@ -13,6 +13,7 @@
 #include <Dataset/DropHandler.hpp>
 #include <Dataset/Executor.hpp>
 #include <Dataset/Inspector.hpp>
+#include <Dataset/LayerFactory.hpp>
 #include <Dataset/LayerPresenter.hpp>
 #include <Dataset/LayerView.hpp>
 #include <Dataset/Model.hpp>
@@ -30,8 +31,6 @@
 namespace Dataset
 {
 using ProcessFactory = Process::ProcessFactory_T<Dataset::ProcessModel>;
-using LayerFactory
-    = Process::LayerFactory_T<Dataset::ProcessModel, Dataset::LayerPresenter, Dataset::LayerView>;
 }
 
 score_plugin_dataset::score_plugin_dataset() = default;

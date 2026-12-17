@@ -21,7 +21,11 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Executor.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ImportDialog.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DropHandler.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Plot.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerView.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerFactory.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/TableEdit.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Editor.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerPresenter.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Inspector.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ConvertToAutomations.hpp"
@@ -48,7 +52,11 @@ set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Executor.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ImportDialog.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DropHandler.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Plot.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerView.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerFactory.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/TableEdit.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Editor.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerPresenter.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Inspector.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ConvertToAutomations.cpp"
@@ -124,11 +132,13 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 
   # The layer painted offscreen: a lane per column, the envelope of a
-  # million rows within a frame, the states drawn instead of the data.
+  # million rows within a frame, the states drawn instead of the data, the
+  # playhead of a loop where the executor says it plays.
   score_add_test(score_plugin_dataset_layer_test
     APP
     SOURCES tests/LayerTest.cpp
-    PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
+    PLUGINS score_plugin_dataset score_plugin_engine score_plugin_scenario
+            score_lib_process)
   target_include_directories(score_plugin_dataset_layer_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 
@@ -150,5 +160,14 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     PLUGINS score_plugin_dataset score_plugin_automation score_plugin_curve
             score_plugin_scenario score_lib_process)
   target_include_directories(score_plugin_dataset_automation_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
+  # The editor offscreen: the grid read from the table, the filter, the
+  # range chosen on the plot and cells edited, each one undo step.
+  score_add_test(score_plugin_dataset_editor_test
+    APP
+    SOURCES tests/EditorTest.cpp
+    PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
+  target_include_directories(score_plugin_dataset_editor_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 endif()

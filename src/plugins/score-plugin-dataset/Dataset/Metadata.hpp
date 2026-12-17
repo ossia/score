@@ -19,4 +19,6 @@ PROCESS_METADATA(
         Process::PortType::Message, Process::PortType::Message,
         Process::PortType::Message}),
     {std::vector<Process::PortType>{Process::PortType::Message}}, QUrl{},
-    Process::ProcessFlags::SupportsTemporal | Process::ProcessFlags::DynamicPorts)
+    Process::ProcessFlags::SupportsTemporal | Process::ProcessFlags::DynamicPorts
+        | Process::ProcessFlags::ExternalUIAvailable
+        | Process::ProcessFlags::ExternalUIEmbeddable)

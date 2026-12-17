@@ -97,7 +97,8 @@ Executor::Executor(ProcessModel& element, const Execution::Context& ctx, QObject
     {
       const int64_t row = n->shown_row.load(std::memory_order_relaxed);
       const int64_t ns = n->shown_time.load(std::memory_order_relaxed);
-      element->setPlayhead(row, row >= 0 ? double(ns) * 1e-9 : -1.);
+      const int64_t loop = n->shown_loop.load(std::memory_order_relaxed);
+      element->setPlayhead(row, row >= 0 ? double(ns) * 1e-9 : -1., loop);
     }
   });
 }

@@ -40,6 +40,28 @@ int saturatingInt(float f) noexcept
   return int(f);
 }
 
+//! The types a numeric cell of @p width floats is emitted as.
+bool numericType(ossia::val_type t, uint32_t width) noexcept
+{
+  switch(t)
+  {
+    case ossia::val_type::FLOAT:
+    case ossia::val_type::INT:
+    case ossia::val_type::BOOL:
+      return width == 1;
+    case ossia::val_type::VEC2F:
+      return width == 2;
+    case ossia::val_type::VEC3F:
+      return width == 3;
+    case ossia::val_type::VEC4F:
+      return width == 4;
+    case ossia::val_type::LIST:
+      return true;
+    default:
+      return false;
+  }
+}
+
 bool same_bits(std::span<const float> a, std::span<const float> b) noexcept
 {
   return a.size() == b.size()
@@ -107,17 +129,17 @@ ossia::value Table::value(std::size_t col, int64_t row) const
 
 bool Table::valid() const noexcept
 {
+  // Sizes are compared by division, never multiplied: a document chooses
+  // rows and widths, and their product can wrap to the size of a block.
   if(rows < 0)
     return false;
   if(!time.empty() && std::ssize(time) != rows)
     return false;
   if(!std::is_sorted(time.begin(), time.end()))
     return false;
-  if(uint64_t(block.size()) != uint64_t(rows) * stride)
-    return false;
   for(const auto& r : ragged)
   {
-    if(std::ssize(r.offsets) != rows + 1 || r.offsets.front() != 0
+    if(r.offsets.empty() || std::ssize(r.offsets) - 1 != rows || r.offsets.front() != 0
        || r.offsets.back() != r.values.size()
        || !std::is_sorted(r.offsets.begin(), r.offsets.end()))
       return false;
@@ -126,27 +148,23 @@ bool Table::valid() const noexcept
     if(std::ssize(g) != rows)
       return false;
 
-  // Numeric columns tile the stride exactly, without overlapping
-  uint64_t numeric_width = 0;
-  for(const auto& c : columns)
-    if(c.storage == Storage::Numeric)
-      numeric_width += c.width;
-  if(numeric_width != stride || stride > (1u << 24))
-    return false;
-
-  std::vector<uint8_t> used_floats(stride);
+  // Each block belongs to exactly one column of its kind
+  std::vector<uint8_t> used_numeric(numericBlocks.size());
   std::vector<uint8_t> used_ragged(ragged.size()), used_generic(generic.size());
   for(const auto& c : columns)
   {
     switch(c.storage)
     {
       case Storage::Numeric:
-        if(c.width == 0 || uint64_t(c.offset) + c.width > stride)
+      {
+        if(c.width == 0 || c.width > (1u << 24) || !numericType(c.type, c.width)
+           || c.offset >= numericBlocks.size() || used_numeric[c.offset]++)
           return false;
-        for(uint32_t k = c.offset; k < c.offset + c.width; k++)
-          if(used_floats[k]++)
-            return false;
+        const auto size = numericBlocks[c.offset].size();
+        if(size % c.width != 0 || int64_t(size / c.width) != rows)
+          return false;
         break;
+      }
       case Storage::Ragged:
         if(c.offset >= ragged.size() || used_ragged[c.offset]++)
           return false;
@@ -159,13 +177,16 @@ bool Table::valid() const noexcept
         return false;
     }
   }
-  return true;
+  return std::ranges::all_of(used_numeric, [](uint8_t u) { return u == 1; })
+         && std::ranges::all_of(used_ragged, [](uint8_t u) { return u == 1; })
+         && std::ranges::all_of(used_generic, [](uint8_t u) { return u == 1; });
 }
 
 bool sameContents(const Table& lhs, const Table& rhs) noexcept
 {
-  if(lhs.rows != rhs.rows || lhs.time != rhs.time || lhs.stride != rhs.stride
+  if(lhs.rows != rhs.rows || lhs.time != rhs.time
      || lhs.columns.size() != rhs.columns.size()
+     || lhs.numericBlocks.size() != rhs.numericBlocks.size()
      || lhs.ragged.size() != rhs.ragged.size() || lhs.generic != rhs.generic)
     return false;
   if(std::memcmp(&lhs.rate, &rhs.rate, sizeof(double)) != 0)
@@ -182,8 +203,9 @@ bool sameContents(const Table& lhs, const Table& rhs) noexcept
        || std::memcmp(&a.mean, &b.mean, sizeof(double)) != 0)
       return false;
   }
-  if(!same_bits(lhs.block, rhs.block))
-    return false;
+  for(std::size_t i = 0; i < lhs.numericBlocks.size(); i++)
+    if(!same_bits(lhs.numericBlocks[i], rhs.numericBlocks[i]))
+      return false;
   for(std::size_t i = 0; i < lhs.ragged.size(); i++)
   {
     if(lhs.ragged[i].offsets != rhs.ragged[i].offsets
@@ -193,7 +215,7 @@ bool sameContents(const Table& lhs, const Table& rhs) noexcept
   return true;
 }
 
-void computeStatistics(Table& t) noexcept
+void computeStatistics(Table& t, std::size_t column) noexcept
 {
   struct acc
   {
@@ -231,49 +253,51 @@ void computeStatistics(Table& t) noexcept
     }
   };
 
-  for(auto& c : t.columns)
+  if(column >= t.columns.size())
+    return;
+  auto& c = t.columns[column];
+  acc a;
+  switch(c.storage)
   {
-    acc a;
-    switch(c.storage)
-    {
-      case Storage::Numeric:
-        for(int64_t r = 0; r < t.rows; r++)
+    case Storage::Numeric:
+      for(float f : t.numericBlocks[c.offset])
+        a(f);
+      a.store(c);
+      break;
+    case Storage::Ragged:
+      for(float f : t.ragged[c.offset].values)
+        a(f);
+      a.store(c);
+      break;
+    case Storage::Generic: {
+      int64_t empty = 0;
+      for(const auto& v : t.generic[c.offset])
+      {
+        switch(v.get_type())
         {
-          const float* row = t.block.data() + r * t.stride + c.offset;
-          for(uint32_t k = 0; k < c.width; k++)
-            a(row[k]);
+          case ossia::val_type::NONE:
+            empty++;
+            break;
+          case ossia::val_type::FLOAT:
+          case ossia::val_type::INT:
+          case ossia::val_type::BOOL:
+            a(ossia::convert<float>(v));
+            break;
+          default:
+            break;
         }
-        a.store(c);
-        break;
-      case Storage::Ragged:
-        for(float f : t.ragged[c.offset].values)
-          a(f);
-        a.store(c);
-        break;
-      case Storage::Generic: {
-        int64_t empty = 0;
-        for(const auto& v : t.generic[c.offset])
-        {
-          switch(v.get_type())
-          {
-            case ossia::val_type::NONE:
-              empty++;
-              break;
-            case ossia::val_type::FLOAT:
-            case ossia::val_type::INT:
-            case ossia::val_type::BOOL:
-              a(ossia::convert<float>(v));
-              break;
-            default:
-              break;
-          }
-        }
-        a.store(c);
-        c.nonFinite = empty;
-        break;
       }
+      a.store(c);
+      c.nonFinite = empty;
+      break;
     }
   }
+}
+
+void computeStatistics(Table& t) noexcept
+{
+  for(std::size_t c = 0; c < t.columns.size(); c++)
+    computeStatistics(t, c);
 }
 
 /// Builder ///
@@ -653,7 +677,6 @@ std::shared_ptr<Table> TableBuilder::finalize()
   t->rate = m_rate;
   t->columns.resize(m_cols.size());
 
-  uint32_t stride = 0;
   for(std::size_t i = 0; i < m_cols.size(); i++)
   {
     auto& c = m_cols[i];
@@ -673,8 +696,10 @@ std::shared_ptr<Table> TableBuilder::finalize()
       case Column::Numeric:
         info.storage = Storage::Numeric;
         info.width = c.width;
-        info.offset = stride;
-        stride += c.width;
+        info.offset = t->numericBlocks.size();
+        // Missing cells at the end of a column that was given none
+        c.flat.resize(std::size_t(m_rows) * c.width, nan_f());
+        t->numericBlocks.push_back(std::move(c.flat));
         if(c.width == 1)
         {
           constexpr double int_max = std::numeric_limits<int32_t>::max();
@@ -728,25 +753,6 @@ std::shared_ptr<Table> TableBuilder::finalize()
     }
   }
 
-  t->stride = stride;
-  t->block.resize(std::size_t(m_rows) * stride);
-  for(std::size_t i = 0; i < m_cols.size(); i++)
-  {
-    auto& c = m_cols[i];
-    if(c.kind != Column::Numeric)
-      continue;
-    const auto& info = t->columns[i];
-    const float* src = c.flat.data();
-    float* dst = t->block.data() + info.offset;
-    for(int64_t r = 0; r < m_rows; r++)
-    {
-      std::copy_n(src, c.width, dst);
-      src += c.width;
-      dst += stride;
-    }
-    c.flat = {};
-  }
-
   if(m_hasTime)
   {
     t->time = std::move(m_time);
@@ -764,34 +770,45 @@ std::shared_ptr<Table> TableBuilder::finalize()
         time[r] = t->time[perm[r]];
       t->time = std::move(time);
 
-      std::vector<float> block(t->block.size());
-      for(int64_t r = 0; r < m_rows; r++)
-        std::copy_n(
-            t->block.data() + perm[r] * stride, stride, block.data() + r * stride);
-      t->block = std::move(block);
+      for(std::size_t i = 0; i < t->columns.size(); i++)
+      {
+        const auto& info = t->columns[i];
+        if(info.storage != Storage::Numeric)
+          continue;
+        const std::vector<float>& src = t->numericBlocks[info.offset];
+        std::vector<float> sorted(src.size());
+        for(int64_t r = 0; r < m_rows; r++)
+          std::copy_n(
+              src.data() + perm[r] * info.width, info.width,
+              sorted.data() + r * info.width);
+        t->numericBlocks[info.offset] = std::move(sorted);
+      }
 
       for(auto& rc : t->ragged)
       {
-        Table::RaggedColumn sorted;
-        sorted.values.reserve(rc.values.size());
-        sorted.offsets.reserve(rc.offsets.size());
-        sorted.offsets.push_back(0);
+        std::vector<float> values;
+        std::vector<uint64_t> offsets;
+        values.reserve(rc.values.size());
+        offsets.reserve(rc.offsets.size());
+        offsets.push_back(0);
         for(int64_t r = 0; r < m_rows; r++)
         {
           auto b = rc.values.begin() + rc.offsets[perm[r]];
           auto e = rc.values.begin() + rc.offsets[perm[r] + 1];
-          sorted.values.insert(sorted.values.end(), b, e);
-          sorted.offsets.push_back(sorted.values.size());
+          values.insert(values.end(), b, e);
+          offsets.push_back(values.size());
         }
-        rc = std::move(sorted);
+        rc.values = std::move(values);
+        rc.offsets = std::move(offsets);
       }
 
       for(auto& g : t->generic)
       {
+        auto& src = g.mut();
         std::vector<ossia::value> sorted;
-        sorted.reserve(g.size());
+        sorted.reserve(src.size());
         for(int64_t r = 0; r < m_rows; r++)
-          sorted.push_back(std::move(g[perm[r]]));
+          sorted.push_back(std::move(src[perm[r]]));
         g = std::move(sorted);
       }
     }
