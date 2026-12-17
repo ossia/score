@@ -1,26 +1,41 @@
 #pragma once
-// snmalloc platform layer for score: as upstream on Linux, except that freed
-// ranges are not handed back to the kernel when that would cost a real-time
-// thread a syscall it does not need, or when the kernel refuses it anyway.
+// snmalloc platform layer for score: as upstream, except that freed ranges
+// are not handed back to the kernel when that would cost a real-time thread a
+// syscall it does not need, or (Linux) when the kernel refuses it anyway.
 //
-// madvise(MADV_FREE) runs on the thread that owns the range, typically a
-// decoder or the GUI thread. With transparent huge pages off it measured
-// ~0.1-0.8 ms per call. It is skipped:
-// - on SCHED_FIFO / SCHED_RR threads, with or without SCHED_RESET_ON_FORK,
-//   whatever created them (JACK, PipeWire through rtkit, score's own audio
-//   threads);
-// - once the kernel answered EINVAL: the range is locked (score's "lock
-//   memory" setting, mlockall(MCL_FUTURE)), so the call can never succeed.
-//   Every 256th skipped call retries, in case the process unlocked memory.
+// Releasing a range (madvise MADV_FREE on Linux, MADV_FREE_REUSABLE on macOS)
+// runs on the thread that owns it, which can be an audio thread. With
+// transparent huge pages off it measured ~0.1-0.8 ms per call on Linux. It is
+// skipped:
+// - on real-time threads, whatever created them: SCHED_FIFO / SCHED_RR, with
+//   or without SCHED_RESET_ON_FORK (JACK, PipeWire through rtkit, score's own
+//   audio threads) and, on macOS, time-constraint
+//   threads (CoreAudio's I/O thread);
+// - on Linux, once the kernel answered EINVAL: the range is locked (score's
+//   "lock memory" setting, mlockall(MCL_FUTURE)), so the call can never
+//   succeed. Every 256th skipped call retries, in case memory was unlocked.
+//
+// Only the release is skipped. On macOS a range that was released must be
+// taken back with MADV_FREE_REUSE before it is written again, or the kernel
+// may discard what is written, so notify_using stays as upstream there.
 // snmalloc's PAL headers call abort() without including <cstdlib>.
 #include <cstdlib>
 
 #include <snmalloc/aal/aal.h>
 #include <snmalloc/mitigations/mitigations_all.h>
+
+#if defined(__APPLE__)
+#include <snmalloc/pal/pal_apple.h>
+
+#include <mach/mach.h>
+#include <mach/thread_policy.h>
+#include <pthread.h>
+#else
 #include <snmalloc/pal/pal_linux.h>
 
 #include <sched.h>
 #include <sys/mman.h>
+#endif
 
 #include <atomic>
 #include <cerrno>
@@ -47,12 +62,50 @@ constexpr bool is_realtime_policy(int policy) noexcept
 
 inline bool current_thread_is_realtime() noexcept
 {
+#if defined(__APPLE__)
+  int policy{};
+  sched_param param{};
+  if(::pthread_getschedparam(::pthread_self(), &policy, &param) == 0
+     && is_realtime_policy(policy))
+    return true;
+
+  // pthread_mach_thread_np does not take a port reference.
+  thread_time_constraint_policy_data_t tc{};
+  mach_msg_type_number_t count = THREAD_TIME_CONSTRAINT_POLICY_COUNT;
+  boolean_t get_default = false;
+  if(::thread_policy_get(
+         ::pthread_mach_thread_np(::pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
+         reinterpret_cast<thread_policy_t>(&tc), &count, &get_default)
+     != KERN_SUCCESS)
+    return false;
+  return !get_default;
+#else
   return is_realtime_policy(::sched_getscheduler(0));
+#endif
 }
 }
 
 namespace snmalloc
 {
+#if defined(__APPLE__)
+class PALAppleScore : public PALApple<>
+{
+public:
+  static void notify_not_using(void* p, size_t size) noexcept
+  {
+    if constexpr(!mitigations(pal_enforce_access))
+    {
+      if(score::alloc::current_thread_is_realtime())
+      {
+        score::alloc::g_kept_on_realtime_thread.fetch_add(1, std::memory_order_relaxed);
+        return;
+      }
+    }
+    score::alloc::g_released_to_os.fetch_add(1, std::memory_order_relaxed);
+    PALApple<>::notify_not_using(p, size);
+  }
+};
+#else
 class PALLinuxScore : public PALLinux
 {
 public:
@@ -94,6 +147,11 @@ public:
     }
   }
 };
+#endif
 }
 
+#if defined(__APPLE__)
+#define SNMALLOC_MEMORY_PROVIDER PALAppleScore
+#else
 #define SNMALLOC_MEMORY_PROVIDER PALLinuxScore
+#endif

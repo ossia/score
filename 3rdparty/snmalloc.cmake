@@ -1,7 +1,8 @@
 # Allocator of the score executable.
 #   system   : the platform's malloc and operator new/delete.
 #   snmalloc : snmalloc, local to the executable (src/app/Allocator). Shared
-#              libraries and plug-ins keep the system allocator.
+#              libraries and plug-ins keep the system malloc; on macOS the
+#              executable's operator new/delete serve the whole process.
 set(SCORE_ALLOCATOR "system" CACHE STRING "Allocator of the score executable: system or snmalloc")
 set_property(CACHE SCORE_ALLOCATOR PROPERTY STRINGS system snmalloc)
 
@@ -27,23 +28,32 @@ function(score_target_use_allocator target)
       VERBATIM)
   endif()
 
-  set(_defs
-    "SNMALLOC_EXPORT="
-    SNMALLOC_USE_PTHREAD_DESTRUCTORS
-    SNMALLOC_HAS_LINUX_FUTEX_H
-    SNMALLOC_USE_WAIT_ON_ADDRESS=1
-    SNMALLOC_HAS_LINUX_RANDOM_H
-    SNMALLOC_PLATFORM_HAS_GETENTROPY)
+  set(_defs "SNMALLOC_EXPORT=" SNMALLOC_USE_WAIT_ON_ADDRESS=1)
   set(_opts
     -isystem "${SCORE_SNMALLOC_INCLUDE_DIR}"
     -fvisibility=hidden
-    -fvisibility-inlines-hidden
-    -ftls-model=initial-exec)
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
-    list(APPEND _opts -mcx16 -mprfchw)
-  elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
-    # 64 KiB is the largest arm64 page: one build runs on 4, 16 and 64 KiB kernels.
-    list(APPEND _defs SNMALLOC_PAGESIZE=65536)
+    -fvisibility-inlines-hidden)
+  if(APPLE)
+    if(CMAKE_OSX_ARCHITECTURES MATCHES "x86_64"
+       OR (NOT CMAKE_OSX_ARCHITECTURES AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64"))
+      list(APPEND _opts -mcx16)
+    endif()
+  else()
+    # Thread teardown through pthread keys: the default, __cxa_thread_atexit,
+    # takes glibc's loader lock on a thread's first allocation, which waits
+    # for any dlopen() in progress (plug-in scan).
+    list(APPEND _defs
+      SNMALLOC_USE_PTHREAD_DESTRUCTORS
+      SNMALLOC_HAS_LINUX_FUTEX_H
+      SNMALLOC_HAS_LINUX_RANDOM_H
+      SNMALLOC_PLATFORM_HAS_GETENTROPY)
+    list(APPEND _opts -ftls-model=initial-exec)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+      list(APPEND _opts -mcx16 -mprfchw)
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+      # 64 KiB is the largest arm64 page: one build runs on 4, 16 and 64 KiB kernels.
+      list(APPEND _defs SNMALLOC_PAGESIZE=65536)
+    endif()
   endif()
 
   set_source_files_properties("${_src}" TARGET_DIRECTORY ${target} PROPERTIES
@@ -65,8 +75,8 @@ endif()
 # a shared libc++/libstdc++ or Qt would grow buffers allocated here with
 # their own operator new.
 set(_score_alloc_refused "")
-if(NOT (UNIX AND NOT APPLE AND NOT EMSCRIPTEN AND NOT ANDROID))
-  set(_score_alloc_refused "it is only implemented for Linux")
+if(NOT (UNIX AND NOT EMSCRIPTEN AND NOT ANDROID AND (APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")))
+  set(_score_alloc_refused "it is only implemented for Linux and macOS")
 elseif(SCORE_HAS_SANITIZERS)
   set(_score_alloc_refused "sanitizers intercept malloc")
 elseif(NOT SCORE_STATIC_QT OR NOT SCORE_STATIC_PLUGINS)
