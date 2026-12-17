@@ -30,6 +30,7 @@
 
 #include <Dataset/ImportDialog.hpp>
 #include <Dataset/Model.hpp>
+#include <Dataset/Readers/CSVReader.hpp>
 #include <Dataset/Settings/Model.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -174,6 +175,8 @@ TEST_CASE("Dataset drop: without the dialog, the file is referenced", "[dataset]
     DialogAnswer none{[](QWidget& w) { w.close(); }};
     const auto res = drop(*doc, file);
     CHECK_FALSE(none.asked);
+    // Only the Dataset: no other plug-in loaded claims the file too
+    CHECK(res.drops == 1);
     REQUIRE(res.datasets == 1);
     REQUIRE(res.dataset);
     auto& proc = *res.dataset;
@@ -419,5 +422,127 @@ TEST_CASE("Dataset drop: the dialog probes again with the header changed", "[dat
     CHECK(res.dataset->recipe().timeColumn == 0);
     REQUIRE(waitFor([&] { return ready(*res.dataset); }));
     CHECK(res.dataset->table()->rows == 2);
+  });
+}
+
+namespace
+{
+//! A file of tables: "a" has one column; "b" a time column and two more;
+//! "broken" cannot be read.
+struct TablesReader final : Reader
+{
+  SCORE_CONCRETE("6f0d4b8e-3c51-4f7a-a2c9-1d5e8b7f3a60")
+public:
+  mutable int reprobes{};
+
+  QString format() const noexcept override { return QStringLiteral("two"); }
+  QSet<QString> extensions() const noexcept override { return {QStringLiteral("two")}; }
+
+  std::optional<Probe> probe(const QString&, QString&) const override { return of("a"); }
+  std::optional<Probe>
+  reprobe(const QString&, const Recipe& hint, QString& error) const override
+  {
+    reprobes++;
+    if(hint.sheetOrDataset == "broken")
+    {
+      error = QStringLiteral("broken");
+      return std::nullopt;
+    }
+    return of(hint.sheetOrDataset);
+  }
+  TablePtr read(const QString&, const Recipe&, Progress&, QString&) const override
+  {
+    return {};
+  }
+
+  static Probe of(const QString& part)
+  {
+    Probe p;
+    p.parts = {QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("broken")};
+    p.suggested.format = QStringLiteral("two");
+    p.suggested.sheetOrDataset = part;
+    if(part == "b")
+    {
+      p.names = {"time", "y", "z"};
+      p.preview = {{"0.5", "1", "2"}, {"1.5", "3", "4"}};
+      p.suggested.timeColumn = 0;
+      p.suggested.timeUnit = TimeUnit::Seconds;
+    }
+    else
+    {
+      p.names = {"x"};
+      p.preview = {{"1"}, {"2"}};
+    }
+    return p;
+  }
+};
+
+QStringList items(const QComboBox& c)
+{
+  QStringList res;
+  for(int i = 0; i < c.count(); i++)
+    res.push_back(c.itemText(i));
+  return res;
+}
+}
+
+TEST_CASE("Dataset import dialog: a file of several tables reads the one chosen", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    TablesReader reader;
+    ImportDialog d{reader, QStringLiteral("/nowhere/file.two"), TablesReader::of("a"), false};
+    auto* part = d.findChild<QComboBox*>("part");
+    auto* time = d.findChild<QComboBox*>("timeColumn");
+    auto* columns = d.findChild<QListWidget*>("columns");
+    REQUIRE(part);
+    REQUIRE(time);
+    REQUIRE(columns);
+    CHECK(items(*part) == QStringList{"a", "b", "broken"});
+    CHECK(part->currentText() == "a");
+    CHECK(items(*time) == QStringList{"None", "x"});
+    CHECK(d.recipe().sheetOrDataset == "a");
+
+    // Another table: its own columns and the time column its probe suggests
+    part->setCurrentIndex(1);
+    CHECK(reader.reprobes == 1);
+    CHECK(items(*time) == QStringList{"None", "time", "y", "z"});
+    CHECK(time->currentData().toInt() == 0);
+    CHECK(columns->count() == 3);
+    const Recipe r = d.recipe();
+    CHECK(r.sheetOrDataset == "b");
+    CHECK(r.timeColumn == 0);
+    CHECK(r.columns.empty());
+
+    // Probed again for another setting, it stays on the table chosen
+    d.findChild<QCheckBox*>("header")->setChecked(false);
+    CHECK(reader.reprobes == 2);
+    CHECK(part->currentText() == "b");
+    CHECK(d.recipe().sheetOrDataset == "b");
+    CHECK(items(*time) == QStringList{"None", "time", "y", "z"});
+
+    // A table that cannot be read: the dialog stays on the one it shows
+    part->setCurrentIndex(2);
+    CHECK(reader.reprobes == 3);
+    CHECK(part->currentText() == "b");
+    CHECK(d.recipe().sheetOrDataset == "b");
+    CHECK(items(*time) == QStringList{"None", "time", "y", "z"});
+  });
+}
+
+TEST_CASE("Dataset import dialog: a file of one table has no table to choose", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/one.csv";
+    write_file(file, "time,x\n0,1\n0.5,2\n");
+    CSVReader reader;
+    QString error;
+    auto probe = reader.probe(file, error);
+    REQUIRE(probe);
+    CHECK(probe->parts.empty());
+    ImportDialog d{reader, file, std::move(*probe), false};
+    CHECK_FALSE(d.findChild<QComboBox*>("part"));
+    CHECK(d.recipe().sheetOrDataset.isEmpty());
   });
 }

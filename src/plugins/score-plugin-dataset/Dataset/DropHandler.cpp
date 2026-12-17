@@ -61,9 +61,10 @@ void DropHandler::dropPath(
   Recipe recipe = probe->suggested;
   bool embed = settings.embedOnDrop();
 
+  // Which sheet or dataset of the file is a choice only the user can make
   const bool ask = settings.getShowImportDialog()
                    || (recipe.timeColumn >= 0 && probe->timeUnitAmbiguous)
-                   || probe->headerAmbiguous;
+                   || probe->headerAmbiguous || probe->parts.size() > 1;
   if(ask && hasGui())
   {
     ImportDialog dialog{*reader, file, std::move(*probe), embed};
