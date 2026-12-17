@@ -1,0 +1,8 @@
+@prefix doap:  <http://usefulinc.com/ns/doap#> .
+@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
+@prefix state: <http://lv2plug.in/ns/ext/state#> .
+
+<urn:ossia:test:old-state-free>
+	a lv2:Plugin ;
+	doap:name "ossia test: pre-freePath state" ;
+	lv2:extensionData state:interface .
