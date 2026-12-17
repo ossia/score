@@ -1821,6 +1821,13 @@ if(TARGET score_plugin_gfx)
     PLUGINS score_plugin_gfx)
 endif()
 
+# Which capture backend Linux tries first: X11, or the screen sharing portal.
+if(TARGET score_plugin_gfx AND UNIX AND NOT APPLE)
+  score_add_test(test_unit_window_capture_backend_choice
+    SOURCES WindowCaptureBackendChoiceTest.cpp
+    PLUGINS score_plugin_gfx)
+endif()
+
 # What the X11 capture backend hands out when a capture fails after a resize.
 # The backend is built into the test: the plug-in does not export it.
 if(TARGET score_plugin_gfx AND "window_capture_x11" IN_LIST SCORE_FEATURES_LIST)

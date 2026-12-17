@@ -1,10 +1,12 @@
 #include <Gfx/Graph/interop/DrmFourcc.hpp>
 #include <Gfx/WindowCapture/WindowCaptureBackend.hpp>
+#include <Gfx/WindowCapture/WindowCapture_linux.hpp>
 
 #include <ossia/detail/dylib_loader.hpp>
 
 #include <QDebug>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -54,11 +56,6 @@ using sd_bus_message_handler_t
 
 namespace Gfx::WindowCapture
 {
-
-// Forward declaration from the X11 backend
-#if defined(HAS_X11_WINDOW_CAPTURE)
-std::unique_ptr<WindowCaptureBackend> createX11Backend();
-#endif
 
 namespace
 {
@@ -724,9 +721,10 @@ static void closePortalSession(sd_bus* bus, std::string& session)
   session.clear();
 }
 
-static bool portalAvailable()
+// What the portal can capture, see portalSupportsMode(); 0 without a portal
+static uint32_t portalSourceTypes()
 {
-  return portalScreenCastProperty("AvailableSourceTypes").has_value();
+  return portalScreenCastProperty("AvailableSourceTypes").value_or(0);
 }
 
 } // anonymous namespace
@@ -746,21 +744,12 @@ public:
   bool available() const override
   {
     auto& pw = libremidi::pipewire::load();
-    return pw.stream_available && pw.context_connect_fd && portalAvailable();
+    return pw.stream_available && pw.context_connect_fd && sourceTypes() != 0;
   }
 
   bool supportsMode(CaptureMode mode) const override
   {
-    switch(mode)
-    {
-      case CaptureMode::Window:
-      case CaptureMode::SingleScreen:
-      case CaptureMode::AllScreens:
-        return true;
-      case CaptureMode::Region:
-        return false;
-    }
-    return false;
+    return portalSupportsMode(sourceTypes(), mode);
   }
 
   std::vector<CapturableWindow> enumerate() override
@@ -778,6 +767,7 @@ public:
   }
 
   std::string problem() const override { return m_problem; }
+  bool asksUser(CaptureMode mode) const override { return supportsMode(mode); }
 
   bool start(const CaptureTarget& target) override
   {
@@ -787,6 +777,20 @@ public:
     auto& pw = libremidi::pipewire::load();
     if(!pw.stream_available || !pw.context_connect_fd)
       return false;
+
+    if(!supportsMode(target.mode))
+    {
+      m_problem = target.mode == CaptureMode::Region
+                      ? "A region of the screen cannot be captured through the "
+                        "screen sharing service of the desktop: capture a screen "
+                        "or a window instead."
+                  : target.mode == CaptureMode::Window
+                      ? "The screen sharing service of the desktop cannot capture "
+                        "a single window: capture a screen instead."
+                      : "The screen sharing service of the desktop cannot capture "
+                        "a screen: capture a window instead.";
+      return false;
+    }
 
     // Choose portal source type based on capture mode
     uint32_t sourceType = PORTAL_SOURCE_WINDOW;
@@ -800,10 +804,6 @@ public:
         sourceType = PORTAL_SOURCE_MONITOR;
         break;
       case CaptureMode::Region:
-        m_problem
-            = "A region of the screen cannot be captured through the "
-              "screen sharing service of the desktop: capture a screen "
-              "or a window instead.";
         return false;
     }
 
@@ -1203,6 +1203,19 @@ private:
   int m_dmabufStride{0};
   int m_dmabufOffset{0};
 
+  // AvailableSourceTypes, read once
+  uint32_t sourceTypes() const
+  {
+    if(!m_sourceTypesRead)
+    {
+      m_sourceTypes = portalSourceTypes();
+      m_sourceTypesRead = true;
+    }
+    return m_sourceTypes;
+  }
+  mutable uint32_t m_sourceTypes{};
+  mutable bool m_sourceTypesRead{};
+
   std::string m_problem;
   // From the last portal session: lets the next one skip the picker.
   std::string m_restoreToken;
@@ -1222,42 +1235,66 @@ private:
   std::string m_portalSession;
 };
 
-// ─── Linux factory: X11 first, then PipeWire ────────────────────────────────
-
-std::unique_ptr<WindowCaptureBackend> createWindowCaptureBackend()
-{
-  // Try X11 first (works on X11 sessions and XWayland)
-#if defined(HAS_X11_WINDOW_CAPTURE)
-  if(auto x11 = createX11Backend())
-    return x11;
-#endif
-
-  // Try PipeWire (native Wayland via xdg-desktop-portal)
-  auto pw = std::make_unique<PipeWireWindowCaptureBackend>();
-  if(pw->available())
-    return pw;
-
-  return nullptr;
-}
-
-} // namespace Gfx::WindowCapture
-
-#else // !SCORE_HAS_PIPEWIRE_VIDEO_IO
-
-namespace Gfx::WindowCapture
-{
-#if defined(HAS_X11_WINDOW_CAPTURE)
-std::unique_ptr<WindowCaptureBackend> createX11Backend();
-#endif
-
-std::unique_ptr<WindowCaptureBackend> createWindowCaptureBackend()
-{
-#if defined(HAS_X11_WINDOW_CAPTURE)
-  return createX11Backend();
-#else
-  return nullptr;
-#endif
-}
 } // namespace Gfx::WindowCapture
 
 #endif // SCORE_HAS_PIPEWIRE_VIDEO_IO
+
+// ─── Linux factory ──────────────────────────────────────────────────────────
+
+namespace Gfx::WindowCapture
+{
+
+std::unique_ptr<WindowCaptureBackend> createWindowCaptureBackend()
+{
+#if defined(HAS_X11_WINDOW_CAPTURE)
+  const auto x11 = probeX11Display();
+#else
+  const auto x11 = X11Display::Absent;
+#endif
+  const bool wayland = isWaylandSession(
+      std::getenv("WAYLAND_DISPLAY"), std::getenv("XDG_SESSION_TYPE"));
+
+  const auto order = linuxBackendOrder(x11, wayland);
+  for(const auto backend : order)
+  {
+    switch(backend)
+    {
+      case LinuxBackend::X11:
+#if defined(HAS_X11_WINDOW_CAPTURE)
+        if(auto x = createX11Backend(false))
+          return x;
+#endif
+        break;
+      case LinuxBackend::Portal:
+#if defined(SCORE_HAS_PIPEWIRE_VIDEO_IO)
+        if(auto pw = std::make_unique<PipeWireWindowCaptureBackend>(); pw->available())
+        {
+#if defined(HAS_X11_WINDOW_CAPTURE)
+          // The windows of X11 applications remain capturable through
+          // Xwayland when the portal does not offer windows.
+          if(std::ranges::find(order, LinuxBackend::X11OnXWayland) != order.end())
+            if(auto x = createX11Backend(true))
+              return std::make_unique<FirstSupportingBackend>(
+                  std::move(pw), std::move(x));
+#endif
+          return pw;
+        }
+#endif
+        break;
+      case LinuxBackend::X11OnXWayland:
+#if defined(HAS_X11_WINDOW_CAPTURE)
+        if(auto x = createX11Backend(true))
+        {
+          qWarning() << "Window capture: Wayland session without a screen "
+                        "sharing service (xdg-desktop-portal): only windows of "
+                        "X11 applications can be captured.";
+          return x;
+        }
+#endif
+        break;
+    }
+  }
+  return nullptr;
+}
+
+} // namespace Gfx::WindowCapture

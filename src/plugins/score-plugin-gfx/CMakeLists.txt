@@ -128,6 +128,7 @@ if(NOT EMSCRIPTEN)
     )
   else()
     list(APPEND WINDOW_CAPTURE_SRCS
+      Gfx/WindowCapture/WindowCapture_linux.hpp
       Gfx/WindowCapture/WindowCapture_pipewire.cpp
     )
     set_source_files_properties(
