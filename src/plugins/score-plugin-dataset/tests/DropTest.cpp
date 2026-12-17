@@ -1,0 +1,423 @@
+// A data file dropped on the timeline, through score's drop handlers with
+// every plug-in of the build loaded: one Dataset reads it, as the import
+// dialog or the settings say.
+
+#include <Process/Drop/ProcessDropHandler.hpp>
+#include <Process/Process.hpp>
+
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
+
+#include <score/application/GUIApplicationContext.hpp>
+#include <score/tools/FilePath.hpp>
+
+#include <core/command/CommandStack.hpp>
+#include <core/document/Document.hpp>
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QElapsedTimer>
+#include <QListWidget>
+#include <QMimeData>
+#include <QSpinBox>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QTimer>
+#include <QUrl>
+
+#include <Dataset/ImportDialog.hpp>
+#include <Dataset/Model.hpp>
+#include <Dataset/Settings/Model.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <score_test/App.hpp>
+#include <score_test/Document.hpp>
+#include <score_test/Project.hpp>
+
+#include <functional>
+
+using namespace score::test;
+using namespace Dataset;
+
+namespace
+{
+template <typename F>
+bool waitFor(F&& pred, int ms = 10000)
+{
+  QElapsedTimer timer;
+  timer.start();
+  while(!pred() && timer.elapsed() < ms)
+  {
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    QThread::msleep(1);
+  }
+  return pred();
+}
+
+Scenario::ProcessModel* mainScenario(score::Document& doc)
+{
+  for(auto& p : base_interval(doc).processes)
+    if(auto s = qobject_cast<Scenario::ProcessModel*>(&p))
+      return s;
+  return nullptr;
+}
+
+struct Dropped
+{
+  //! The drops of every handler that took the file
+  int drops{};
+  //! The Dataset among them, set up as its drop says
+  ProcessModel* dataset{};
+  int datasets{};
+  std::optional<TimeVal> duration;
+};
+
+//! `file` dropped in an empty spot of the main scenario, as one undo step:
+//! each drop's process in a new box.
+Dropped drop(score::Document& doc, const QString& file)
+{
+  auto* scenario = mainScenario(doc);
+  REQUIRE(scenario);
+
+  QMimeData mime;
+  mime.setUrls({QUrl::fromLocalFile(file)});
+  const auto& handlers = doc.context().app.interfaces<Process::ProcessDropHandlerList>();
+  auto drops = handlers.getDrop(mime, doc.context());
+
+  Dropped res;
+  res.drops = int(drops.size());
+  if(drops.empty())
+    return res;
+
+  const auto datasetKey = Metadata<ConcreteKey_k, ProcessModel>::get();
+  Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, doc.context()};
+  for(auto& d : drops)
+  {
+    const TimeVal length = d.duration.value_or(TimeVal::fromMsecs(5000));
+    auto& box
+        = m.createBox(*scenario, TimeVal::fromMsecs(1000), TimeVal::fromMsecs(1000) + length, 0.1);
+    auto* p = m.createProcessInNewSlot(box, d.creation);
+    REQUIRE(p);
+    score::Dispatcher_T disp{m};
+    if(d.setup)
+      d.setup(*p, disp);
+    if(d.creation.key == datasetKey)
+    {
+      res.datasets++;
+      res.dataset = qobject_cast<ProcessModel*>(p);
+      res.duration = d.duration;
+    }
+  }
+  m.commit();
+  return res;
+}
+
+//! Calls `answer` with the next modal dialog once it is open, from inside its
+//! event loop. It runs inside the drop handler, which is noexcept: no REQUIRE.
+struct DialogAnswer
+{
+  QTimer timer;
+  bool asked = false;
+
+  explicit DialogAnswer(std::function<void(QWidget&)> answer)
+  {
+    timer.setInterval(10);
+    QObject::connect(&timer, &QTimer::timeout, [this, answer = std::move(answer)] {
+      if(auto* w = QApplication::activeModalWidget())
+      {
+        timer.stop();
+        asked = true;
+        answer(*w);
+      }
+    });
+    timer.start();
+  }
+};
+
+//! `w` as a T, or nothing after closing it
+template <typename T>
+T* expectDialog(QWidget& w)
+{
+  auto* d = qobject_cast<T*>(&w);
+  CHECK(d);
+  if(!d)
+    w.close();
+  return d;
+}
+
+void setDropSettings(const score::GUIApplicationContext& ctx, bool dialog, bool embed)
+{
+  auto& s = ctx.settings<Settings::Model>();
+  s.setShowImportDialog(dialog);
+  s.setDropStorage(embed ? Settings::DropStorages{}.embed : Settings::DropStorages{}.reference);
+}
+
+bool ready(const ProcessModel& p)
+{
+  return p.status() == ProcessModel::Status::Ready && p.table();
+}
+}
+
+TEST_CASE("Dataset drop: without the dialog, the file is referenced", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString project = canonical(dir.path());
+    auto* doc = project_document(ctx, project);
+    const QString file = project + "/data/sensors.csv";
+    write_file(file, "time,x,y\n0,1,10\n0.5,2,20\n1.5,3,30\n");
+
+    setDropSettings(ctx, false, false);
+    DialogAnswer none{[](QWidget& w) { w.close(); }};
+    const auto res = drop(*doc, file);
+    CHECK_FALSE(none.asked);
+    REQUIRE(res.datasets == 1);
+    REQUIRE(res.dataset);
+    auto& proc = *res.dataset;
+
+    // Relative to the project, read with what the probe found
+    CHECK(proc.source() == score::relativizeFilePath(file, doc->context()));
+    CHECK(proc.source() != file);
+    CHECK(proc.storage() == StorageMode::Reference);
+    CHECK(proc.recipe().format == "csv");
+    CHECK(proc.recipe().delimiter == ',');
+    CHECK(proc.recipe().header);
+    CHECK(proc.recipe().timeColumn == 0);
+    CHECK(proc.recipe().timeUnit == TimeUnit::Seconds);
+    CHECK(proc.recipe().columns.empty());
+
+    // As long as the data: 1.5 s
+    REQUIRE(res.duration);
+    CHECK(*res.duration == TimeVal::fromMsecs(1500));
+
+    REQUIRE(waitFor([&] { return ready(proc); }));
+    CHECK(proc.table()->rows == 3);
+    REQUIRE(proc.table()->columns.size() == 2);
+    CHECK(proc.table()->columns[0].name == "x");
+    CHECK(proc.table()->columns[1].name == "y");
+    CHECK(proc.outlets().size() == 2);
+
+    // One undo step for the whole drop
+    const auto id = proc.id();
+    auto& stack = doc->commandStack();
+    stack.undo();
+    for(auto& itv : mainScenario(*doc)->intervals)
+      for(auto& p : itv.processes)
+        CHECK(p.id() != id);
+  });
+}
+
+TEST_CASE("Dataset drop: rows at a rate have no duration", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    const QString file = canonical(dir.path()) + "/values.csv";
+    write_file(file, "a,b\n1,2\n3,4\n");
+
+    setDropSettings(ctx, false, false);
+    const auto res = drop(*doc, file);
+    REQUIRE(res.datasets == 1);
+    CHECK(res.dataset->recipe().timeColumn == -1);
+    CHECK_FALSE(res.duration);
+  });
+}
+
+// The box is as long as the rows read: the end of the first 64 KiB the span
+// reads cuts a time, "10" of "1005460.5", which is not a row.
+TEST_CASE("Dataset drop: the box lasts as long as the rows of a large CSV file", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    const QString file = canonical(dir.path()) + "/cut.csv";
+    std::string big = "time,xxxxxxxx\n";
+    for(int i = 0; i < 10000; i++)
+      big += std::to_string(1'000'000 + i) + ".5,5\n";
+    REQUIRE(big.substr(65536 - 2, 2) == "10");
+    write_file(file, QByteArray::fromStdString(big));
+
+    setDropSettings(ctx, false, false);
+    const auto res = drop(*doc, file);
+    REQUIRE(res.datasets == 1);
+    CHECK(res.dataset->recipe().timeColumn == 0);
+    CHECK(res.dataset->recipe().timeUnit == TimeUnit::Seconds);
+    REQUIRE(res.duration);
+    CHECK(*res.duration == TimeVal::fromMsecs(9'999'000));
+  });
+}
+
+TEST_CASE("Dataset drop: whole-number times ask for their unit", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    // Seconds? Milliseconds? The dialog asks even when it is turned off
+    const QString file = canonical(dir.path()) + "/ticks.csv";
+    write_file(file, "t,x\n0,1\n10,2\n20,3\n");
+
+    setDropSettings(ctx, false, false);
+    QString unit;
+    DialogAnswer answer{[&](QWidget& w) {
+      if(auto* d = expectDialog<ImportDialog>(w))
+      {
+        if(auto* c = d->findChild<QComboBox*>("timeUnit"))
+          unit = c->currentText();
+        d->accept();
+      }
+    }};
+    const auto res = drop(*doc, file);
+    CHECK(answer.asked);
+    CHECK(unit == timeUnitName(TimeUnit::Seconds));
+    REQUIRE(res.datasets == 1);
+    CHECK(res.dataset->recipe().timeColumn == 0);
+  });
+}
+
+TEST_CASE("Dataset drop: the import dialog decides", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString project = canonical(dir.path());
+    auto* doc = project_document(ctx, project);
+    const QString file = project + "/sensors.csv";
+    write_file(file, "time,x,y,label\n0,1,10,a\n0.5,2,20,b\n1.5,3,30,c\n");
+
+    setDropSettings(ctx, true, false);
+
+    SECTION("accepted, in milliseconds, embedded, remembered")
+    {
+      QStringList timeColumns;
+      DialogAnswer answer{[&](QWidget& w) {
+        auto* d = expectDialog<ImportDialog>(w);
+        if(!d)
+          return;
+        auto* time = d->findChild<QComboBox*>("timeColumn");
+        auto* unit = d->findChild<QComboBox*>("timeUnit");
+        auto* storage = d->findChild<QComboBox*>("storage");
+        auto* remember = d->findChild<QCheckBox*>("remember");
+        auto* columns = d->findChild<QListWidget*>("columns");
+        if(!time || !unit || !storage || !remember || !columns)
+        {
+          d->reject();
+          return;
+        }
+        for(int i = 0; i < time->count(); i++)
+          timeColumns.push_back(time->itemText(i));
+        // As the probe suggested: reference, seconds
+        CHECK(storage->currentIndex() == 0);
+        CHECK(unit->currentData().toInt() == int(TimeUnit::Seconds));
+        unit->setCurrentIndex(unit->findData(int(TimeUnit::Milliseconds)));
+        storage->setCurrentIndex(1);
+        remember->setChecked(true);
+        // Without the text column
+        columns->item(3)->setCheckState(Qt::Unchecked);
+        d->accept();
+      }};
+      const auto res = drop(*doc, file);
+      CHECK(answer.asked);
+      CHECK(timeColumns == QStringList{"None", "time", "x", "y", "label"});
+      REQUIRE(res.datasets == 1);
+      auto& proc = *res.dataset;
+      CHECK(proc.recipe().timeUnit == TimeUnit::Milliseconds);
+      CHECK(proc.recipe().columns == std::vector<int>{1, 2});
+      CHECK(proc.storage() == StorageMode::Embedded);
+      REQUIRE(res.duration);
+      CHECK(*res.duration == TimeVal::fromMsecs(1.5));
+      CHECK(ctx.settings<Settings::Model>().getDropStorage() == "Embedded");
+
+      // The table read from the file is the one embedded
+      REQUIRE(waitFor([&] { return ready(proc); }));
+      CHECK(proc.storage() == StorageMode::Embedded);
+      REQUIRE(proc.table()->columns.size() == 2);
+      CHECK(proc.table()->time.back() == 1'500'000);
+
+      // and the document keeps it: the file can go
+      REQUIRE(QFile::remove(file));
+      const QByteArray json = save_as_json(*doc);
+      CHECK(json.contains("\"Table\""));
+      auto* loaded = reload_via_json(ctx, *doc);
+      REQUIRE(loaded);
+      ProcessModel* copy{};
+      for(auto& itv : mainScenario(*loaded)->intervals)
+        for(auto& p : itv.processes)
+          if(auto d = qobject_cast<ProcessModel*>(&p))
+            copy = d;
+      REQUIRE(copy);
+      CHECK(copy->storage() == StorageMode::Embedded);
+      REQUIRE(copy->table());
+      CHECK(sameContents(*copy->table(), *proc.table()));
+      // No read of the missing file replaces it
+      waitFor([] { return false; }, 100);
+      CHECK(copy->status() == ProcessModel::Status::Ready);
+      CHECK(copy->table()->rows == 3);
+    }
+
+    SECTION("cancelled")
+    {
+      DialogAnswer answer{[](QWidget& w) {
+        if(auto* d = expectDialog<ImportDialog>(w))
+          d->reject();
+      }};
+      const auto res = drop(*doc, file);
+      CHECK(answer.asked);
+      CHECK(res.datasets == 0);
+      // The setting is untouched
+      CHECK(ctx.settings<Settings::Model>().getDropStorage() == "Linked");
+    }
+  });
+}
+
+TEST_CASE("Dataset drop: the dialog probes again with the header changed", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    const QString file = canonical(dir.path()) + "/two.csv";
+    write_file(file, "# comment\ntime;v\n0;1\n1;2\n");
+
+    setDropSettings(ctx, true, false);
+    QStringList before, after;
+    DialogAnswer answer{[&](QWidget& w) {
+      auto* d = expectDialog<ImportDialog>(w);
+      if(!d)
+        return;
+      auto* time = d->findChild<QComboBox*>("timeColumn");
+      auto* skip = d->findChild<QSpinBox*>("skipRows");
+      if(!time || !skip)
+      {
+        d->reject();
+        return;
+      }
+      for(int i = 0; i < time->count(); i++)
+        before.push_back(time->itemText(i));
+      skip->setValue(1);
+      for(int i = 0; i < time->count(); i++)
+        after.push_back(time->itemText(i));
+      time->setCurrentIndex(1);
+      d->accept();
+    }};
+    const auto res = drop(*doc, file);
+    CHECK(answer.asked);
+    CHECK(after == QStringList{"None", "time", "v"});
+    CHECK(before != after);
+    REQUIRE(res.datasets == 1);
+    CHECK(res.dataset->recipe().skipRows == 1);
+    CHECK(res.dataset->recipe().delimiter == ';');
+    CHECK(res.dataset->recipe().timeColumn == 0);
+    REQUIRE(waitFor([&] { return ready(*res.dataset); }));
+    CHECK(res.dataset->table()->rows == 2);
+  });
+}

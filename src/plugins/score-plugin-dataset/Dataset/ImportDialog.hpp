@@ -1,0 +1,72 @@
+#pragma once
+#include <QDialog>
+
+#include <Dataset/Reader.hpp>
+
+#include <score_plugin_dataset_export.h>
+
+#include <verdigris>
+
+class QCheckBox;
+class QComboBox;
+class QDialogButtonBox;
+class QDoubleSpinBox;
+class QListWidget;
+class QSpinBox;
+class QTableWidget;
+
+namespace Dataset
+{
+/**
+ * @brief How a dropped data file is read, asked before the drop.
+ *
+ * Starts from the reader's probe; a change of delimiter, header or skipped
+ * rows probes the file again with them. The widgets have object names
+ * ("delimiter", "header", "skipRows", "timeColumn", "timeUnit", "rate",
+ * "columns", "storage", "remember") for the tests that answer it.
+ */
+class SCORE_PLUGIN_DATASET_EXPORT ImportDialog final : public QDialog
+{
+  W_OBJECT(ImportDialog)
+public:
+  ImportDialog(
+      const Reader& reader, const QString& path, Probe probe, bool embed,
+      QWidget* parent = nullptr);
+  ~ImportDialog() override;
+
+  //! The recipe the widgets describe.
+  Recipe recipe() const;
+  //! Embed the table in the document rather than reference the file.
+  bool embed() const;
+  //! The storage chosen becomes the default of the next drops.
+  bool rememberStorage() const;
+
+private:
+  void reprobe();
+  void fillPreview();
+  void fillTimeColumns(int current);
+  void fillColumns(const std::vector<int>& checked);
+  void onTimeColumnChanged();
+  void updateAccept();
+
+  const Reader& m_reader;
+  QString m_path;
+  Probe m_probe;
+
+  QTableWidget* m_preview{};
+  QComboBox* m_delimiter{};
+  QCheckBox* m_header{};
+  QSpinBox* m_skip{};
+  QComboBox* m_timeColumn{};
+  QComboBox* m_timeUnit{};
+  QDoubleSpinBox* m_rate{};
+  QListWidget* m_columns{};
+  QComboBox* m_storage{};
+  QCheckBox* m_remember{};
+  QDialogButtonBox* m_buttons{};
+};
+
+//! The names of the time units, in TimeUnit order.
+SCORE_PLUGIN_DATASET_EXPORT
+QString timeUnitName(TimeUnit u);
+}

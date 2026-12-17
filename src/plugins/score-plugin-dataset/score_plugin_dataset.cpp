@@ -1,5 +1,6 @@
 #include "score_plugin_dataset.hpp"
 
+#include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/GenericProcessFactory.hpp>
 #include <Process/ProcessFactory.hpp>
 
@@ -8,6 +9,7 @@
 
 #include <Dataset/Commands/CommandFactory.hpp>
 #include <Dataset/Commands/Commands.hpp>
+#include <Dataset/DropHandler.hpp>
 #include <Dataset/Executor.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Reader.hpp>
@@ -43,7 +45,8 @@ std::vector<score::InterfaceBase*> score_plugin_dataset::factories(
          Dataset::NPYReader>,
       FW<Process::ProcessModelFactory, Dataset::ProcessFactory>,
       FW<Execution::ProcessComponentFactory, Dataset::ExecutorFactory>,
-      FW<score::SettingsDelegateFactory, Dataset::Settings::Factory>>(ctx, key);
+      FW<score::SettingsDelegateFactory, Dataset::Settings::Factory>,
+      FW<Process::ProcessDropHandler, Dataset::DropHandler>>(ctx, key);
 }
 
 std::pair<const CommandGroupKey, CommandGeneratorMap>

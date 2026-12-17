@@ -19,6 +19,8 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Playback.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Node.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Executor.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ImportDialog.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DropHandler.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Serialization.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/Model.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/View.hpp"
@@ -39,6 +41,8 @@ set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Playback.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Node.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Executor.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ImportDialog.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DropHandler.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Serialization.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/Model.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/View.cpp"
@@ -98,5 +102,14 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     SOURCES tests/ProjectFilesTest.cpp
     PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
   target_include_directories(score_plugin_dataset_files_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
+  # A data file dropped on the timeline, with the import dialog answered or
+  # not shown: one Dataset reading it as the dialog said, or nothing.
+  score_add_test(score_plugin_dataset_drop_test
+    APP
+    SOURCES tests/DropTest.cpp
+    PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
+  target_include_directories(score_plugin_dataset_drop_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 endif()

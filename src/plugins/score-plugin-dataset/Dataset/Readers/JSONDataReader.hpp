@@ -19,11 +19,16 @@ public:
   QString format() const noexcept override;
   QSet<QString> extensions() const noexcept override;
   std::optional<Probe> probe(const QString& path, QString& error) const override;
+  //! With the header of @p hint: the first array of an array of arrays read
+  //! as the names or as a row.
+  std::optional<Probe>
+  reprobe(const QString& path, const Recipe& hint, QString& error) const override;
   TablePtr read(
       const QString& path, const Recipe& recipe, Progress& progress,
       QString& error) const override;
 
-  static std::optional<Probe> probeData(std::string_view data, QString& error);
+  static std::optional<Probe>
+  probeData(std::string_view data, QString& error, const Recipe* hint = nullptr);
   static TablePtr readData(
       std::string_view data, const Recipe& recipe, Progress& progress,
       QString& error);

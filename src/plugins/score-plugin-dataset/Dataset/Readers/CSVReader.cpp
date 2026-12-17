@@ -302,7 +302,143 @@ std::optional<Probe> CSVReader::probe(const QString& path, QString& error) const
   }
 }
 
-std::optional<Probe> CSVReader::probeData(std::string_view data, QString& error)
+std::optional<Probe>
+CSVReader::reprobe(const QString& path, const Recipe& hint, QString& error) const
+{
+  try
+  {
+    QFile f{path};
+    if(!f.open(QIODevice::ReadOnly))
+    {
+      error = QObject::tr("Cannot open %1: %2").arg(path, f.errorString());
+      return std::nullopt;
+    }
+    const QByteArray head = f.read(probe_bytes);
+    return probeData(std::string_view(head.constData(), head.size()), error, &hint);
+  }
+  catch(...)
+  {
+    error = QObject::tr("Cannot read %1").arg(path);
+    return std::nullopt;
+  }
+}
+
+std::optional<int64_t> CSVReader::timeSpan(const QString& path, const Recipe& recipe) const
+{
+  if(recipe.timeColumn < 0)
+    return std::nullopt;
+  try
+  {
+    QFile f{path};
+    if(!f.open(QIODevice::ReadOnly))
+      return std::nullopt;
+    const qint64 size = f.size();
+    const QByteArray head = f.read(probe_bytes);
+    const bool whole = size <= qint64(probe_bytes);
+    std::string_view first{head.constData(), std::size_t(head.size())};
+    if(!whole)
+    {
+      // Not the beginning of a record cut by the window
+      const auto nl = first.find_last_of('\n');
+      if(nl == std::string_view::npos)
+        return std::nullopt;
+      first = first.substr(0, nl + 1);
+    }
+    int64_t rows = 0;
+    auto range = timeRange(first, recipe, true, &rows);
+    if(recipe.maxRows >= 0)
+    {
+      // The first rows only: known when they are all in the window
+      if(!range || (!whole && rows < recipe.maxRows))
+        return std::nullopt;
+      return range->second - range->first;
+    }
+    if(!whole && f.seek(size - qint64(probe_bytes)))
+    {
+      const QByteArray tail = f.read(probe_bytes);
+      if(auto r = timeRange({tail.constData(), std::size_t(tail.size())}, recipe, false))
+      {
+        if(range)
+          range = std::pair{std::min(range->first, r->first), std::max(range->second, r->second)};
+        else
+          range = r;
+      }
+    }
+    if(!range)
+      return std::nullopt;
+    return range->second - range->first;
+  }
+  catch(...)
+  {
+    return std::nullopt;
+  }
+}
+
+std::optional<std::pair<int64_t, int64_t>>
+CSVReader::timeRange(
+    std::string_view data, const Recipe& recipe, bool fromStart, int64_t* rows)
+{
+  const int tc = recipe.timeColumn;
+  if(tc < 0)
+    return std::nullopt;
+
+  char delim = recipe.delimiter;
+  if(fromStart)
+  {
+    data = skipBom(data);
+    if(!delim)
+      delim = detectDelimiter(data);
+  }
+  else
+  {
+    // From the first record that starts in the window. A quoted newline
+    // before it can make the first one wrong: it then rarely parses as a time.
+    const auto nl = data.find('\n');
+    if(nl == std::string_view::npos)
+      return std::nullopt;
+    data.remove_prefix(nl + 1);
+    if(!delim)
+      delim = detectDelimiter(data);
+  }
+
+  CsvTokenizer tok{data, delim};
+  std::vector<std::string_view> fields;
+  fields.reserve(tc + 8);
+  const int64_t limit = fromStart && recipe.maxRows >= 0
+                            ? recipe.maxRows
+                            : std::numeric_limits<int64_t>::max();
+  if(fromStart)
+  {
+    // As read() does: the skipped rows, then the header
+    for(int skip = std::max(0, recipe.skipRows); skip > 0 && tok.next(fields); skip--)
+      ;
+    if(recipe.header)
+      while(tok.next(fields) && isBlank(fields))
+        ;
+  }
+
+  std::optional<std::pair<int64_t, int64_t>> range;
+  int64_t found = 0;
+  while(found < limit && tok.next(fields))
+  {
+    if(tc >= std::ssize(fields))
+      continue;
+    if(auto t = parseTime(fields[tc], recipe.timeUnit))
+    {
+      found++;
+      if(range)
+        range = std::pair{std::min(range->first, *t), std::max(range->second, *t)};
+      else
+        range = std::pair{*t, *t};
+    }
+  }
+  if(rows)
+    *rows = found;
+  return range;
+}
+
+std::optional<Probe>
+CSVReader::probeData(std::string_view data, QString& error, const Recipe* hint)
 {
   data = probeWindow(skipBom(data));
   if(data.find_first_not_of(" \t\r\n") == std::string_view::npos)
@@ -311,16 +447,19 @@ std::optional<Probe> CSVReader::probeData(std::string_view data, QString& error)
     return std::nullopt;
   }
 
-  const Layout l = analyze(data, nullptr);
+  const Layout l = analyze(data, hint);
   Probe p;
   std::vector<std::string> units;
   headerNames(l, p.names, units);
   p.suggested.format = QStringLiteral("csv");
   p.suggested.delimiter = l.delimiter;
   p.suggested.header = l.header;
+  p.suggested.skipRows = hint ? std::max(0, hint->skipRows) : 0;
 
   CsvTokenizer tok{data, l.delimiter};
   std::vector<std::string_view> fields;
+  for(int skip = p.suggested.skipRows; skip > 0 && tok.next(fields); skip--)
+    ;
   if(l.header)
     while(tok.next(fields) && isBlank(fields))
       ;
@@ -391,7 +530,13 @@ std::optional<Probe> CSVReader::probeData(std::string_view data, QString& error)
         = tc < std::ssize(l.headerCells) ? l.headerCells[tc] : p.names[tc];
     p.suggested.timeColumn = tc;
     p.suggested.timeUnit = suggestTimeUnit(header_cell, cells);
+    p.timeUnitAmbiguous = detail::timeUnitAmbiguous(header_cell, cells);
   }
+  p.headerAmbiguous
+      = l.header && !p.preview.empty()
+        && std::all_of(p.types.begin(), p.types.end(), [](ossia::val_type t) {
+    return t == ossia::val_type::STRING;
+  });
   return p;
 }
 

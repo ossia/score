@@ -466,6 +466,12 @@ QSet<QString> JSONDataReader::extensions() const noexcept
 
 std::optional<Probe> JSONDataReader::probe(const QString& path, QString& error) const
 {
+  return reprobe(path, Recipe{}, error);
+}
+
+std::optional<Probe>
+JSONDataReader::reprobe(const QString& path, const Recipe& hint, QString& error) const
+{
   try
   {
     QFile f{path};
@@ -477,7 +483,7 @@ std::optional<Probe> JSONDataReader::probe(const QString& path, QString& error) 
     const bool truncated = f.size() > qint64(probe_bytes);
     const QByteArray head = f.read(probe_bytes);
     if(!truncated)
-      return probeData(std::string_view(head.constData(), head.size()), error);
+      return probeData(std::string_view(head.constData(), head.size()), error, &hint);
 
     const auto closed = closeTruncated(std::string_view(head.constData(), head.size()));
     if(closed.empty())
@@ -485,7 +491,7 @@ std::optional<Probe> JSONDataReader::probe(const QString& path, QString& error) 
       error = QObject::tr("Cannot read the beginning of %1").arg(path);
       return std::nullopt;
     }
-    return probeData(closed, error);
+    return probeData(closed, error, &hint);
   }
   catch(...)
   {
@@ -494,7 +500,8 @@ std::optional<Probe> JSONDataReader::probe(const QString& path, QString& error) 
   }
 }
 
-std::optional<Probe> JSONDataReader::probeData(std::string_view data, QString& error)
+std::optional<Probe>
+JSONDataReader::probeData(std::string_view data, QString& error, const Recipe* hint)
 {
   try
   {
@@ -504,11 +511,14 @@ std::optional<Probe> JSONDataReader::probeData(std::string_view data, QString& e
 
     Recipe r;
     r.maxRows = 64;
+    r.header = hint ? hint->header : true;
     Progress progress;
     auto t = readDocument(doc, r, progress, error);
     if(!t)
       return std::nullopt;
-    return detail::probeFromTable(*t, QStringLiteral("json"));
+    auto p = detail::probeFromTable(*t, QStringLiteral("json"));
+    p.suggested.header = r.header;
+    return p;
   }
   catch(...)
   {

@@ -13,6 +13,7 @@
 
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <string>
 
@@ -344,6 +345,147 @@ TEST_CASE("CSV probe", "[dataset][csv]")
     CHECK(pd->suggested.timeColumn == 0);
     CHECK(pd->suggested.timeUnit == TimeUnit::Iso8601);
   }
+}
+
+TEST_CASE("CSV probe: what the import dialog has to ask", "[dataset][csv]")
+{
+  QString err;
+  // Epoch magnitudes and fractional seconds decide; whole numbers do not
+  auto epoch = CSVReader::probeData("time,v\n1700000000,1\n1700000001,2\n", err);
+  REQUIRE(epoch);
+  CHECK_FALSE(epoch->timeUnitAmbiguous);
+  auto seconds = CSVReader::probeData("time,v\n0,1\n0.5,2\n", err);
+  REQUIRE(seconds);
+  CHECK_FALSE(seconds->timeUnitAmbiguous);
+  auto named = CSVReader::probeData("t (ms),v\n0,1\n10,2\n", err);
+  REQUIRE(named);
+  CHECK(named->suggested.timeUnit == TimeUnit::Milliseconds);
+  CHECK_FALSE(named->timeUnitAmbiguous);
+  auto ticks = CSVReader::probeData("t,v\n0,1\n10,2\n", err);
+  REQUIRE(ticks);
+  CHECK(ticks->suggested.timeUnit == TimeUnit::Seconds);
+  CHECK(ticks->timeUnitAmbiguous);
+
+  // A first row of text over columns of text could be data
+  auto text = CSVReader::probeData("a,b\nx,y\nz,w\n", err);
+  REQUIRE(text);
+  CHECK(text->suggested.header);
+  CHECK(text->headerAmbiguous);
+  CHECK_FALSE(seconds->headerAmbiguous);
+}
+
+TEST_CASE("CSV probe with the dialog's settings", "[dataset][csv]")
+{
+  QString err;
+  const std::string_view data = "# exported\ntime;v\n0;1,5\n1;2\n";
+  Recipe hint;
+  hint.delimiter = ';';
+  hint.skipRows = 1;
+  auto p = CSVReader::probeData(data, err, &hint);
+  REQUIRE(p);
+  CHECK(p->names == std::vector<std::string>{"time", "v"});
+  CHECK(p->suggested.skipRows == 1);
+  REQUIRE(p->preview.size() == 2);
+  CHECK(p->preview[0][1] == "1,5");
+  CHECK(p->suggested.timeColumn == 0);
+
+  hint.header = false;
+  auto raw = CSVReader::probeData(data, err, &hint);
+  REQUIRE(raw);
+  CHECK_FALSE(raw->suggested.header);
+  REQUIRE(raw->preview.size() == 3);
+  CHECK(raw->preview[0][0] == "time");
+}
+
+TEST_CASE("CSV time span from the ends of the file", "[dataset][csv]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  // Larger than the two windows read: the middle is never parsed
+  std::string big = "x,time\n";
+  for(int i = 0; i < 50000; i++)
+    big += std::to_string(i % 7) + "," + std::to_string(2 + i * 0.01) + "\n";
+  REQUIRE(big.size() > 4 * 64 * 1024);
+  const auto path = writeFile(dir, "big.csv", big);
+
+  CSVReader reader;
+  Recipe r;
+  r.timeColumn = 1;
+  r.timeUnit = TimeUnit::Seconds;
+  auto span = reader.timeSpan(path, r);
+  REQUIRE(span);
+  CHECK(std::abs(*span - int64_t(49999) * 10'000'000) < 1000);
+
+  r.timeUnit = TimeUnit::Milliseconds;
+  span = reader.timeSpan(path, r);
+  REQUIRE(span);
+  CHECK(std::abs(*span - int64_t(49999) * 10'000) < 10);
+
+  r.timeColumn = -1;
+  CHECK_FALSE(reader.timeSpan(path, r));
+
+  // A small file, by the default of a reader: read whole
+  const auto small = writeFile(dir, "small.json", R"([{"t":1,"v":2},{"t":4,"v":3}])");
+  JSONDataReader json;
+  Recipe rj;
+  rj.timeColumn = 0;
+  span = json.timeSpan(small, rj);
+  REQUIRE(span);
+  CHECK(*span == 3'000'000'000);
+}
+
+// The span the drop gives the box is that of the rows read: not the header,
+// whose time cell can be a number, nor the rows past the limit, nor a row the
+// end of the first window cuts.
+TEST_CASE("CSV time span of the rows read", "[dataset][csv]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  CSVReader reader;
+  const auto spanOfRead = [&](const QString& path, const Recipe& r) {
+    Progress p;
+    QString err;
+    auto t = reader.read(path, r, p, err);
+    REQUIRE(t);
+    REQUIRE(!t->time.empty());
+    return t->time.back() - t->time.front();
+  };
+
+  Recipe r;
+  r.timeColumn = 0;
+  r.timeUnit = TimeUnit::Seconds;
+  r.header = true;
+  r.delimiter = ',';
+  const auto small = writeFile(dir, "header.csv", "1000,v\n0,1\n1,2\n2,3\n");
+  CHECK(spanOfRead(small, r) == 2'000'000'000);
+  CHECK(reader.timeSpan(small, r) == 2'000'000'000);
+  r.maxRows = 2;
+  CHECK(spanOfRead(small, r) == 1'000'000'000);
+  CHECK(reader.timeSpan(small, r) == 1'000'000'000);
+  r.maxRows = -1;
+  r.skipRows = 1;
+  r.header = false;
+  CHECK(reader.timeSpan(small, r) == spanOfRead(small, r));
+
+  // 10000 rows of 10 bytes after a header of 14: the first window of 64 KiB
+  // ends with the first two digits of a time, "10"
+  std::string big = "time,xxxxxxxx\n";
+  for(int i = 0; i < 10000; i++)
+    big += std::to_string(1'000'000 + i) + ",5\n";
+  REQUIRE(big.substr(65536 - 2, 2) == "10");
+  const auto path = writeFile(dir, "cut.csv", big);
+  Recipe rb;
+  rb.timeColumn = 0;
+  rb.timeUnit = TimeUnit::Seconds;
+  rb.header = true;
+  rb.delimiter = ',';
+  CHECK(reader.timeSpan(path, rb) == int64_t(9999) * 1'000'000'000);
+  CHECK(reader.timeSpan(path, rb) == spanOfRead(path, rb));
+  // A limit within the first window: exact; past it, not known from the ends
+  rb.maxRows = 100;
+  CHECK(reader.timeSpan(path, rb) == int64_t(99) * 1'000'000'000);
+  rb.maxRows = 9000;
+  CHECK_FALSE(reader.timeSpan(path, rb));
 }
 
 TEST_CASE("CSV malformed and truncated input", "[dataset][csv]")
@@ -773,6 +915,44 @@ TEST_CASE("JSON: malformed input and probe", "[dataset][json]")
   REQUIRE(t);
   CHECK(t->rows == 20000);
   CHECK(t->time.back() == int64_t(19999) * 1'000'000'000);
+}
+
+// The import dialog unchecks Header for an array of arrays: its preview and
+// the table read are both of the first array as a row.
+TEST_CASE("JSON probe with the dialog's header", "[dataset][json]")
+{
+  QTemporaryDir dir;
+  const auto path = writeFile(dir, "rows.json", R"([["t", "x"], [0, 2], [1, 3]])");
+  JSONDataReader reader;
+  QString err;
+  Recipe hint;
+  hint.format = "json";
+  for(const bool header : {true, false})
+  {
+    INFO("header: " << header);
+    hint.header = header;
+    auto p = reader.reprobe(path, hint, err);
+    INFO(err.toStdString());
+    REQUIRE(p);
+    CHECK(p->suggested.header == header);
+    const auto names = header ? std::vector<std::string>{"t", "x"}
+                              : std::vector<std::string>{"col0", "col1"};
+    CHECK(p->names == names);
+    REQUIRE(p->preview.size() == (header ? 2u : 3u));
+    if(!header)
+      CHECK(p->preview[0] == std::vector<std::string>{"t", "x"});
+
+    // What is read with the settings of the preview is what it shows
+    Recipe r = p->suggested;
+    r.timeColumn = -1;
+    Progress progress;
+    auto t = reader.read(path, r, progress, err);
+    REQUIRE(t);
+    REQUIRE(t->columns.size() == 2);
+    CHECK(t->columns[0].name == names[0]);
+    CHECK(t->columns[1].name == names[1]);
+    CHECK(t->rows == std::ssize(p->preview));
+  }
 }
 
 TEST_CASE("NPY arrays", "[dataset][npy]")
