@@ -90,4 +90,13 @@ if(SCORE_TESTING AND COMMAND score_add_test)
             score_lib_process)
   target_include_directories(score_plugin_dataset_executor_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
+  # A referenced file in the project file operations: missing-file scan,
+  # relink and consolidation, which point the process at the file again.
+  score_add_test(score_plugin_dataset_files_test
+    APP
+    SOURCES tests/ProjectFilesTest.cpp
+    PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
+  target_include_directories(score_plugin_dataset_files_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 endif()

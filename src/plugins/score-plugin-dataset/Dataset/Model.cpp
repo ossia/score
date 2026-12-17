@@ -3,6 +3,7 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortFactory.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/ExternalFiles.hpp>
 
 #include <Dataflow/Commands/CableHelpers.hpp>
 
@@ -88,6 +89,20 @@ QString ProcessModel::prettyName() const noexcept
   if(!m_source.isEmpty())
     return QFileInfo{m_source}.completeBaseName();
   return tr("Dataset");
+}
+
+void ProcessModel::mapExternalFiles(Process::ExternalFileMap& map)
+{
+  Process::ProcessModel::mapExternalFiles(map);
+  // Embedded without the table in the document (still being read): the file
+  // is what the document reads it from
+  if(!embedsTable() && !m_source.isEmpty())
+    map.property(*this, "source", score::FileKind::Data);
+}
+
+bool ProcessModel::embedsTable() const noexcept
+{
+  return m_storage == StorageMode::Embedded && m_table;
 }
 
 Process::FloatSlider& ProcessModel::speed() const noexcept
