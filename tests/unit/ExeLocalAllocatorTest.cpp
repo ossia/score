@@ -162,3 +162,65 @@ TEST_CASE("a real-time thread does not return memory to the kernel")
     CHECK(after.released_to_os == before.released_to_os);
   }
 }
+
+#if defined(SCORE_ALLOC_TEST_SHIM_FIXTURE)
+TEST_CASE("an add-on built with the SDK's shim allocates with score's allocator")
+{
+  // The add-on's malloc and operator new are hidden in it and go through the
+  // executable's score_alloc_v1 table: blocks cross in both directions.
+  void* lib = dlopen(SCORE_ALLOC_TEST_SHIM_FIXTURE, RTLD_NOW | RTLD_LOCAL);
+  if(!lib)
+    FAIL(dlerror());
+  REQUIRE(lib);
+  auto lib_malloc = reinterpret_cast<void* (*)(size_t)>(dlsym(lib, "shim_fixture_malloc"));
+  auto lib_realloc
+      = reinterpret_cast<void* (*)(void*, size_t)>(dlsym(lib, "shim_fixture_realloc"));
+  auto lib_free = reinterpret_cast<void (*)(void*)>(dlsym(lib, "shim_fixture_free"));
+  auto lib_new = reinterpret_cast<char* (*)(size_t)>(dlsym(lib, "shim_fixture_new"));
+  auto lib_delete = reinterpret_cast<void (*)(char*)>(dlsym(lib, "shim_fixture_delete"));
+  REQUIRE(lib_malloc);
+  REQUIRE(lib_realloc);
+  REQUIRE(lib_free);
+  REQUIRE(lib_new);
+  REQUIRE(lib_delete);
+
+  const auto before = score_alloc_statistics().forwarded_frees;
+
+  void* p = lib_malloc(64);
+  CHECK(score_alloc_owns(p));
+  std::free(p);
+
+  char* n = lib_new(100);
+  CHECK(score_alloc_owns(n));
+  delete[] n;
+
+  void* q = std::malloc(32);
+  std::memcpy(q, "score", 6);
+  auto* r = static_cast<char*>(lib_realloc(q, 1 << 16));
+  REQUIRE(r);
+  CHECK(score_alloc_owns(r));
+  CHECK(std::strcmp(r, "score") == 0);
+  lib_free(r);
+  lib_delete(new char[100]);
+
+  // Nothing went to the system allocator.
+  CHECK(score_alloc_statistics().forwarded_frees == before);
+  dlclose(lib);
+}
+#endif
+
+#if defined(SCORE_ALLOC_TEST_CXX_FIXTURE)
+TEST_CASE("a C++ plug-in on the shared libstdc++ keeps the system allocator")
+{
+  // Its GLIBCXX_* references must not bind to the C++ runtime the executable
+  // exports, which allocates with score's allocator.
+  void* lib = dlopen(SCORE_ALLOC_TEST_CXX_FIXTURE, RTLD_NOW | RTLD_LOCAL);
+  if(!lib)
+    FAIL(dlerror());
+  REQUIRE(lib);
+  auto grow = reinterpret_cast<std::size_t (*)()>(dlsym(lib, "fixture_string_grow"));
+  REQUIRE(grow);
+  CHECK(grow() == 64 * 16);
+  dlclose(lib);
+}
+#endif
