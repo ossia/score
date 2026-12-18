@@ -1395,7 +1395,10 @@ TEST_CASE(
                      .arg(waitedMs));
     if(check_budgets)
     {
-      // Two seconds of event loop that took two seconds: the GUI kept up
+      // Two seconds of event loop that took two seconds: the GUI kept up.
+      // Measured in a debug build at 60000 values a second: 76 to 84 % busy
+      // when each value searched its address among its siblings, 63 to 66 %
+      // since
       CHECK(waitedMs < 3000);
       if(busy)
         CHECK(*busy < 95.);
