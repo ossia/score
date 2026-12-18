@@ -2286,6 +2286,8 @@ if(TARGET score_plugin_avnd AND TARGET score_plugin_engine)
   target_include_directories(test_unit_avnd_utilities_exec PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/Gamma")
+  target_compile_definitions(test_unit_avnd_utilities_exec PRIVATE
+    SCORE_TEST_DATA_DIR="${SCORE_ROOT_SOURCE_DIR}/tests/testdata")
 endif()
 # AssetTable is pure CPU logic; TextureLoader upload paths run on QRhi's Null
 # backend (score_plugin_gfx links Qt::GuiPrivate PUBLIC, providing qrhi_p.h).

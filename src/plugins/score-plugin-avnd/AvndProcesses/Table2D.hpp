@@ -8,6 +8,9 @@
 #include <halp/meta.hpp>
 
 #include <algorithm>
+#include <optional>
+#include <utility>
+#include <vector>
 
 namespace avnd_tools
 {
@@ -21,10 +24,16 @@ struct Table2D
   halp_meta(c_name, "avnd_table_2d")
   halp_meta(uuid, "b8c4d2e3-5f60-7890-bcde-f01234567892")
   halp_meta(manual_url, "https://ossia.io/score-docs/processes/table.html")
+  halp_flag(process_exec);
 
   using value_type = ossia::value;
   using array_type = boost::multi_array<value_type, 2>;
 
+  // Edits (Set cell to Transpose, Clear) are ignored while Lock is held. Rows,
+  // Columns and Size are sent when they change, when the process starts and
+  // on Dump; Output, Row and Column when a read finds what it asks for, and
+  // Output on Dump. The content is kept when the process restarts, and is not
+  // saved in the document.
   struct
   {
     struct : halp::val_port<"Read", std::optional<std::pair<int64_t, int64_t>>>
@@ -32,11 +41,7 @@ struct Table2D
       void update(Table2D& t)
       {
         if(value)
-        {
-          if(t.read(value->first, value->second))
-            return;
-        }
-        t.outputs.output.value = ossia::value{};
+          t.read(value->first, value->second);
       }
     } read;
 
@@ -45,7 +50,7 @@ struct Table2D
       void update(Table2D& t)
       {
         if(value)
-          t.outputs.row_output.value = t.get_row(*value);
+          t.row_result = t.get_row(*value);
       }
     } read_row;
 
@@ -54,7 +59,7 @@ struct Table2D
       void update(Table2D& t)
       {
         if(value)
-          t.outputs.column_output.value = t.get_column(*value);
+          t.column_result = t.get_column(*value);
       }
     } read_column;
 
@@ -63,7 +68,7 @@ struct Table2D
       void update(Table2D& t)
       {
         // Expects [row, col, value]
-        if(value.size() != 3)
+        if(value.size() != 3 || t.inputs.lock)
           return;
         const int64_t row = ossia::convert<int>(value[0]);
         const int64_t col = ossia::convert<int>(value[1]);
@@ -73,74 +78,126 @@ struct Table2D
 
     struct : halp::val_port<"Set row", std::pair<int64_t, ossia::value>>
     {
-      void update(Table2D& t) { t.set_row(value.first, value.second); }
+      void update(Table2D& t)
+      {
+        if(!t.inputs.lock)
+          t.set_row(value.first, value.second);
+      }
     } set_row;
 
     struct : halp::val_port<"Set column", std::pair<int64_t, ossia::value>>
     {
-      void update(Table2D& t) { t.set_column(value.first, value.second); }
+      void update(Table2D& t)
+      {
+        if(!t.inputs.lock)
+          t.set_column(value.first, value.second);
+      }
     } set_column;
 
     struct : halp::val_port<"Clear cell", std::pair<int64_t, int64_t>>
     {
-      void update(Table2D& t) { t.clear_cell(value.first, value.second); }
+      void update(Table2D& t)
+      {
+        if(!t.inputs.lock)
+          t.clear_cell(value.first, value.second);
+      }
     } clear_cell;
 
     struct : halp::val_port<"Clear row", int64_t>
     {
-      void update(Table2D& t) { t.clear_row(value); }
+      void update(Table2D& t)
+      {
+        if(!t.inputs.lock)
+          t.clear_row(value);
+      }
     } clear_row;
 
     struct : halp::val_port<"Clear column", int64_t>
     {
-      void update(Table2D& t) { t.clear_column(value); }
+      void update(Table2D& t)
+      {
+        if(!t.inputs.lock)
+          t.clear_column(value);
+      }
     } clear_column;
 
     struct : halp::val_port<"Insert row", std::pair<int64_t, ossia::value>>
     {
-      void update(Table2D& t) { t.insert_row(value.first, value.second); }
+      void update(Table2D& t)
+      {
+        if(!t.inputs.lock)
+          t.insert_row(value.first, value.second);
+      }
     } insert_row;
 
     struct : halp::val_port<"Insert column", std::pair<int64_t, ossia::value>>
     {
-      void update(Table2D& t) { t.insert_column(value.first, value.second); }
+      void update(Table2D& t)
+      {
+        if(!t.inputs.lock)
+          t.insert_column(value.first, value.second);
+      }
     } insert_column;
 
     struct : halp::val_port<"Erase row", int64_t>
     {
-      void update(Table2D& t) { t.erase_row(value); }
+      void update(Table2D& t)
+      {
+        if(!t.inputs.lock)
+          t.erase_row(value);
+      }
     } erase_row;
 
     struct : halp::val_port<"Erase column", int64_t>
     {
-      void update(Table2D& t) { t.erase_column(value); }
+      void update(Table2D& t)
+      {
+        if(!t.inputs.lock)
+          t.erase_column(value);
+      }
     } erase_column;
 
     struct : halp::val_port<"Append row", ossia::value>
     {
-      void update(Table2D& t) { t.append_row(value); }
+      void update(Table2D& t)
+      {
+        if(!t.inputs.lock)
+          t.append_row(value);
+      }
     } append_row;
 
     struct : halp::val_port<"Append column", ossia::value>
     {
-      void update(Table2D& t) { t.append_column(value); }
+      void update(Table2D& t)
+      {
+        if(!t.inputs.lock)
+          t.append_column(value);
+      }
     } append_column;
 
     struct : halp::val_port<"Resize", std::pair<int64_t, int64_t>>
     {
-      void update(Table2D& t) { t.resize(value.first, value.second); }
+      void update(Table2D& t)
+      {
+        if(!t.inputs.lock)
+          t.resize(value.first, value.second);
+      }
     } resize;
 
     struct : halp::val_port<"Fill", ossia::value>
     {
-      void update(Table2D& t) { t.fill(value); }
+      void update(Table2D& t)
+      {
+        if(!t.inputs.lock)
+          t.fill(value);
+      }
     } fill_port;
 
     struct : halp::val_port<"Transpose", bool>
     {
       void update(Table2D& t)
       {
-        if(value)
+        if(value && !t.inputs.lock)
           t.transpose();
       }
     } transpose;
@@ -149,22 +206,32 @@ struct Table2D
     halp::maintained_button<"Lock"> lock;
     struct : halp::impulse_button<"Dump">
     {
-      void update(Table2D& t) { t.outputs.output.value = t.dump(); }
+      void update(Table2D& t)
+      {
+        t.read_result = t.dump();
+        t.resend = true;
+      }
     } dump;
-    halp::toggle<"Preserve"> preserve;
   } inputs;
 
   struct
   {
-    halp::val_port<"Output", ossia::value> output;
-    halp::val_port<"Row", std::vector<ossia::value>> row_output;
-    halp::val_port<"Column", std::vector<ossia::value>> column_output;
-    halp::val_port<"Rows", int64_t> rows;
-    halp::val_port<"Columns", int64_t> columns;
-    halp::val_port<"Size", int64_t> size;
+    halp::val_port<"Output", std::optional<ossia::value>> output;
+    halp::val_port<"Row", std::optional<std::vector<ossia::value>>> row_output;
+    halp::val_port<"Column", std::optional<std::vector<ossia::value>>> column_output;
+    halp::val_port<"Rows", std::optional<int64_t>> rows;
+    halp::val_port<"Columns", std::optional<int64_t>> columns;
+    halp::val_port<"Size", std::optional<int64_t>> size;
   } outputs;
 
   array_type buffer;
+  std::optional<ossia::value> read_result;
+  std::optional<std::vector<ossia::value>> row_result;
+  std::optional<std::vector<ossia::value>> column_result;
+  std::size_t sent_rows{}, sent_cols{};
+  bool resend{true};
+
+  void start() { resend = true; }
 
   std::size_t num_rows() const { return buffer.shape()[0]; }
   std::size_t num_cols() const { return buffer.shape()[1]; }
@@ -177,13 +244,10 @@ struct Table2D
            && static_cast<std::size_t>(col) < num_cols();
   }
 
-  bool read(int64_t row, int64_t col)
+  void read(int64_t row, int64_t col)
   {
-    if(!in_bounds(row, col))
-      return false;
-
-    outputs.output.value = buffer[row][col];
-    return true;
+    if(in_bounds(row, col))
+      read_result = buffer[row][col];
   }
 
   void set(int64_t row, int64_t col, const value_type& value)
@@ -450,14 +514,28 @@ struct Table2D
 
   void operator()()
   {
-    if(inputs.clear)
-    {
-      do_clear();
-    }
+    outputs.output.value = std::exchange(read_result, std::nullopt);
+    outputs.row_output.value = std::exchange(row_result, std::nullopt);
+    outputs.column_output.value = std::exchange(column_result, std::nullopt);
 
-    outputs.rows.value = static_cast<int64_t>(num_rows());
-    outputs.columns.value = static_cast<int64_t>(num_cols());
-    outputs.size.value = static_cast<int64_t>(buffer.num_elements());
+    if(inputs.clear && !inputs.lock)
+      do_clear();
+
+    const std::size_t rows = num_rows(), cols = num_cols();
+    if(std::exchange(resend, false) || rows != sent_rows || cols != sent_cols)
+    {
+      sent_rows = rows;
+      sent_cols = cols;
+      outputs.rows.value = static_cast<int64_t>(rows);
+      outputs.columns.value = static_cast<int64_t>(cols);
+      outputs.size.value = static_cast<int64_t>(buffer.num_elements());
+    }
+    else
+    {
+      outputs.rows.value.reset();
+      outputs.columns.value.reset();
+      outputs.size.value.reset();
+    }
   }
 };
 
