@@ -96,7 +96,7 @@ public:
   // Set the value
   virtual void setControl(ControllerHandle index, const ossia::value& val);
 
-  // For numeric controls, applies val as a proportional offset.
+  // Steps for integers and choices, percent of the range for continuous controls.
   virtual void offsetControl(ControllerHandle index, double val);
 
   // score -> Device
