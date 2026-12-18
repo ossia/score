@@ -43,22 +43,28 @@ class Segmented;
  *   columns selected there grouped as one vector outlet (with a unit:
  *   position, colour, orientation), ungrouped, or grouped as their names
  *   suggest.
- * - The editor and the conversion to automations.
+ * - GPU (with the gfx plug-in): the GPU outputs, buffers and geometries
+ *   made of columns (GpuOutputsEditor).
+ * - Convert: the conversion to automations. The editor opens from the
+ *   process's own button above the sections.
+ *
+ * Every section's labels are as wide, so that the fields start at one x.
  *
  * The widgets have object names ("source", "fileMenu", "browse", "reload",
  * "reveal", "storage", "timing", "timeColumn", "timeUnit", "rate",
  * "interpolation", "missing", "advanced", "rowOutput", "timeOutput",
  * "rowIndexOutput", "maxEvents",
- * "columnSearch", "columns", "group", "ungroup", "suggestGroups", "editor",
- * "convert") for the tests that drive
- * them.
+ * "columnSearch", "allColumns", "noColumns", "columns", "group", "ungroup",
+ * "suggestGroups", "convertSection", "convert", "gpu") for the tests that
+ * drive them.
  */
 class SCORE_PLUGIN_DATASET_EXPORT InspectorWidget final
     : public Process::InspectorWidgetDelegate_T<ProcessModel>
 {
 public:
-  //! The list of columns is as tall as this many rows, then scrolls
-  static constexpr int maxColumnRows = 10;
+  //! The list of columns is as tall as this many rows, then scrolls; past
+  //! searchColumns a search shows: as many as it holds without one
+  static constexpr int maxColumnRows = 12;
   //! More columns than this: a search above them
   static constexpr int searchColumns = 12;
 
@@ -78,6 +84,8 @@ private:
   void updateRecipe();
   void updateColumns();
   void fitColumns();
+  //! The labels of every section as wide as the widest
+  void alignLabels();
   void probeFileColumns();
   void submitRecipe(Recipe r);
   void submitColumns();
@@ -125,12 +133,18 @@ private:
   QSpinBox* m_maxEvents{};
   QLineEdit* m_columnSearch{};
   QListWidget* m_columns{};
-  QToolButton* m_group{};
+  QPushButton* m_group{};
+  QPushButton* m_allColumns{};
+  QPushButton* m_noColumns{};
   QPushButton* m_ungroup{};
   QPushButton* m_suggestGroups{};
-  QPushButton* m_editor{};
   QPushButton* m_convert{};
+  QFormLayout* m_sourceForm{};
   QLabel* m_streamInfo{};
+  QLabel* m_malformed{};
+  QWidget* m_tooLarge{};
+  QLabel* m_tooLargeText{};
+  QPushButton* m_loadWhole{};
 };
 
 class InspectorFactory final

@@ -124,6 +124,31 @@ private:
   std::shared_ptr<const vector_type> m_p;
 };
 
+//! Records of a file that were not as they should be, read anyway (CSV: more
+//! fields than the columns, a quote never closed), and parts of it that could
+//! not be read. Reported, not saved.
+struct MalformedRecords
+{
+  int64_t count{};
+  //! The first of them: its record in the file, from 1, the header and the
+  //! rows skipped included; -1: none.
+  int64_t first{-1};
+  //! A quote is never closed: the rest of the file is in one cell.
+  bool unterminatedQuote{};
+  //! A part of the file that could not be read and what the table lacks
+  //! for it, one sentence each, as the user reads them (a workbook's styles:
+  //! dates shown as numbers).
+  std::vector<std::string> notes;
+
+  void add(int64_t record, bool unterminated) noexcept
+  {
+    if(count++ == 0)
+      first = record;
+    unterminatedQuote = unterminatedQuote || unterminated;
+  }
+  bool operator==(const MalformedRecords&) const noexcept = default;
+};
+
 //! An imported data file. Immutable once built: shared as a TablePtr.
 //! Every column has its own block, so that tables made from one another by
 //! edits share the columns that did not change.
@@ -151,6 +176,9 @@ struct SCORE_PLUGIN_DATASET_EXPORT Table
 
   //! Generic columns: one value per row. A none value is missing.
   std::vector<SharedVector<ossia::value>> generic;
+
+  //! What the reader could not read as it was, if anything
+  MalformedRecords malformed;
 
   std::span<const float> numeric(std::size_t col, int64_t row) const noexcept
   {

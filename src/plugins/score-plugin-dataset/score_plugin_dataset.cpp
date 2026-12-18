@@ -34,6 +34,9 @@
 #include <score_plugin_automation.hpp>
 #include <score_plugin_scenario.hpp>
 #include <score_plugin_dataset_commands_files.hpp>
+#if defined(SCORE_DATASET_GPU)
+#include <score_plugin_gfx.hpp>
+#endif
 
 namespace Dataset
 {
@@ -99,7 +102,12 @@ std::vector<score::PluginKey> score_plugin_dataset::required() const
 {
   return {
       score_lib_process::static_key(), score_plugin_automation::static_key(),
-      score_plugin_scenario::static_key()};
+      score_plugin_scenario::static_key()
+#if defined(SCORE_DATASET_GPU)
+          ,
+      score_plugin_gfx::static_key()
+#endif
+  };
 }
 
 #include <score/plugins/PluginInstances.hpp>

@@ -1,8 +1,10 @@
 #pragma once
+#include <Process/Dataflow/CableData.hpp>
 #include <Process/Process.hpp>
 
 #include <score/serialization/VisitorCommon.hpp>
 
+#include <Dataset/GpuOutputs.hpp>
 #include <Dataset/Groups.hpp>
 #include <Dataset/Metadata.hpp>
 #include <Dataset/PlaybackTypes.hpp>
@@ -17,6 +19,7 @@
 
 namespace Process
 {
+class Cable;
 class ValueInlet;
 struct FloatSlider;
 struct Toggle;
@@ -40,6 +43,15 @@ struct ColumnRef
 //! Empty: all the columns.
 using ColumnSelection = std::vector<ColumnRef>;
 
+//! The cables of an outlet, with what finds the outlet again in other ports:
+//! its name and its kind (ProcessModel::outletKind).
+struct OutletCables
+{
+  QString name;
+  int kind{};
+  std::vector<std::pair<Id<Process::Cable>, Process::CableData>> cables;
+};
+
 class SCORE_PLUGIN_DATASET_EXPORT ProcessModel final : public Process::ProcessModel
 {
   SCORE_SERIALIZE_FRIENDS
@@ -56,7 +68,25 @@ public:
   static constexpr int flagsOutletId = 901;
   static constexpr int timeOutletId = 902;
   static constexpr int rowIndexOutletId = 903;
-  //! Row, Flags, Time, Index: under the lanes, not one of them
+  //! The GPU outlets, last: the other outlets are those of the node, in
+  //! their order, and these those of the GPU node, in the order of
+  //! gpuOutputs(). An output's outlet has the id of its key.
+  static constexpr int gpuOutletId(int key) noexcept { return 910 + key; }
+  static constexpr bool isGpuOutlet(int id) noexcept
+  {
+    return id >= gpuOutletId(0) && id < gpuOutletId(maxGpuOutputs);
+  }
+  //! Whether this build has the GPU outlets: with the gfx plug-in
+  static constexpr bool gpuAvailable() noexcept
+  {
+#if defined(SCORE_DATASET_GPU)
+    return true;
+#else
+    return false;
+#endif
+  }
+  //! Row, Flags, Time, Index, the GPU outlets: under the lanes, not one of
+  //! them
   static constexpr bool isExtraOutlet(int id) noexcept
   {
     return id >= rowOutletId && id < columnOutletId(0);
@@ -72,6 +102,18 @@ public:
   static constexpr bool isGroupOutlet(int id) noexcept
   {
     return id >= groupOutletId(0) && id < groupOutletId(maxColumnGroups);
+  }
+  //! Column outlets are one kind, group outlets another, GPU outlets
+  //! another; each other outlet (Row, Time...) is its own. An outlet is
+  //! matched by name only with one of its kind: a column named Row is not
+  //! the Row outlet. GPU outlets are matched by id only: their names are the
+  //! user's.
+  static constexpr int outletKind(int id) noexcept
+  {
+    return id >= columnOutletId(0) ? columnOutletId(0)
+           : isGroupOutlet(id)     ? groupOutletId(0)
+           : isGpuOutlet(id)       ? gpuOutletId(0)
+                                   : id;
   }
 
   //! What a column outlet plays: one column, or the columns of a group as
@@ -161,6 +203,12 @@ public:
   const ColumnGroups& groups() const noexcept { return m_groups; }
   void setGroups(const ColumnGroups& g);
 
+  //! Buffers and geometries made of columns, an outlet each. Normalised as
+  //! normalizeGpuOutputs() says; the outlets are rebuilt only when the
+  //! outputs' keys, kinds or names change.
+  const GpuOutputs& gpuOutputs() const noexcept { return m_gpuOutputs; }
+  void setGpuOutputs(const GpuOutputs& o);
+
   //! The table; for a streamed file, its columns only, without rows.
   const TablePtr& table() const noexcept { return m_table; }
   //! GUI thread: installs a new table and rebuilds the column outlets.
@@ -193,6 +241,16 @@ public:
   //! a worker thread. The table is installed with setTable() when it arrives.
   //! A read started before is not installed. Without a file, no table.
   void reload();
+
+  //! The cables of each outlet, as the file and its settings give them now.
+  std::vector<OutletCables> outletCables() const;
+  //! When the table being read is installed, the cables of `c` that are not
+  //! there are put back on the outlet of the same name and kind, if it is
+  //! there: the undo of a change of file or settings, whose outlets come with
+  //! the read. Nothing without a read in flight.
+  void restoreCablesOnRead(std::vector<OutletCables> c);
+  //! No cables put back at the next read: another change was made since.
+  void forgetCablesToRestore() noexcept;
 
   /**
    * @brief Changes of the outlets notified once, at its end.
@@ -264,6 +322,7 @@ public:
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, rangeChanged, r)
   void maxEventsPerTickChanged(int m)
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, maxEventsPerTickChanged, m)
+  void gpuOutputsChanged() E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, gpuOutputsChanged)
   void viewModeChanged(Dataset::ViewMode m)
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, viewModeChanged, m)
   void stripDeltaChanged(bool d)
@@ -305,6 +364,9 @@ public:
       maxEventsPerTick READ maxEventsPerTick WRITE setMaxEventsPerTick NOTIFY
           maxEventsPerTickChanged)
   PROPERTY(
+      Dataset::GpuOutputs,
+      gpuOutputs READ gpuOutputs WRITE setGpuOutputs NOTIFY gpuOutputsChanged)
+  PROPERTY(
       Dataset::ViewMode, viewMode READ viewMode WRITE setViewMode NOTIFY viewModeChanged)
   PROPERTY(bool, stripDelta READ stripDelta WRITE setStripDelta NOTIFY stripDeltaChanged)
 
@@ -312,12 +374,15 @@ private:
   void init();
   void installTable(TablePtr t);
   void rebuildOutlets();
+  //! What the outlet of @p g says: its kind and layout
+  QString gpuOutletDescription(const GpuOutput& g) const;
   //! Each outlet declares the unit of what it emits: not saved with the
   //! ports, declared again once the table is there. True when one changed.
   bool applyUnits();
   void setStatus(Status s, QString error = {});
   //! outletsChanged(), now or at the end of the OutletChanges in progress
   void notifyOutlets();
+  void restorePendingCables();
   void removeCablesOfPorts(const std::vector<Process::Outlet*>& ports);
   //! The indices of `s` in the table; updates those of its columns found.
   std::vector<int> resolve(ColumnSelection& s) const;
@@ -338,6 +403,7 @@ private:
   int m_maxEventsPerTick{0};
   ViewMode m_viewMode{ViewMode::Curves};
   bool m_stripDelta{};
+  GpuOutputs m_gpuOutputs;
 
   TablePtr m_table;
   StreamPtr m_stream;
@@ -357,6 +423,7 @@ private:
   uint64_t m_loadToken{};
   std::shared_ptr<Progress> m_progress;
 
+  std::vector<OutletCables> m_cablesToRestore;
   int m_outletChanges{};
   bool m_outletsChanged{};
   //! Outlets removed within OutletChanges, deleted after it notified them
@@ -386,6 +453,8 @@ Q_DECLARE_METATYPE(Dataset::RowRange)
 W_REGISTER_ARGTYPE(Dataset::RowRange)
 Q_DECLARE_METATYPE(Dataset::ColumnSelection)
 W_REGISTER_ARGTYPE(Dataset::ColumnSelection)
+Q_DECLARE_METATYPE(Dataset::GpuOutputs)
+W_REGISTER_ARGTYPE(Dataset::GpuOutputs)
 
 template <>
 struct is_custom_serialized<Dataset::ColumnRef> : std::true_type
@@ -449,5 +518,16 @@ struct TSerializer<DataStream, Dataset::ColumnGroup>
     g.name = name.toStdString();
     g.unit = unit.toStdString();
   }
+};
+template <>
+struct is_custom_serialized<Dataset::GpuOutput> : std::true_type
+{
+};
+
+template <>
+struct SCORE_PLUGIN_DATASET_EXPORT TSerializer<DataStream, Dataset::GpuOutput>
+{
+  static void readFrom(DataStream::Serializer& s, const Dataset::GpuOutput& o);
+  static void writeTo(DataStream::Deserializer& s, Dataset::GpuOutput& o);
 };
 W_REGISTER_ARGTYPE(std::vector<int>)

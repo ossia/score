@@ -912,4 +912,42 @@ filterRows(const Table& t, const RowFilter& f, const std::atomic_bool* cancel)
   }
   return rows;
 }
+
+QString columnTypeText(const ColumnInfo& c)
+{
+  switch(c.storage)
+  {
+    case Storage::Numeric:
+      switch(c.type)
+      {
+        case ossia::val_type::INT:
+          return QObject::tr("int");
+        case ossia::val_type::BOOL:
+          return QObject::tr("bool");
+        case ossia::val_type::VEC2F:
+          return QObject::tr("vec2");
+        case ossia::val_type::VEC3F:
+          return QObject::tr("vec3");
+        case ossia::val_type::VEC4F:
+          return QObject::tr("vec4");
+        case ossia::val_type::LIST:
+          return QObject::tr("list of %1").arg(c.width);
+        default:
+          return QObject::tr("float");
+      }
+    case Storage::Ragged:
+      return QObject::tr("lists");
+    case Storage::Generic:
+      switch(c.type)
+      {
+        case ossia::val_type::STRING:
+          return QObject::tr("string");
+        case ossia::val_type::MAP:
+          return QObject::tr("maps");
+        default:
+          return QObject::tr("values");
+      }
+  }
+  return {};
+}
 }

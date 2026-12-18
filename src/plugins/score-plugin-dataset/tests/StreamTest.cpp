@@ -19,6 +19,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QLoggingCategory>
 #include <QTemporaryDir>
 #include <QThread>
 
@@ -36,6 +37,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
 #include <score_test/Execution.hpp>
 #include <score_test/Project.hpp>
 
@@ -1514,6 +1516,150 @@ struct MemorySource final : RowSource
     return true;
   }
 };
+}
+
+namespace
+{
+//! Rows from memory, or the error given while `fail` is set.
+struct SwitchingSource final : RowSource
+{
+  TablePtr table;
+  std::atomic_bool fail{};
+  bool read(int64_t first, int64_t count, Table& out, QString& error) const override
+  {
+    if(fail.load())
+    {
+      error = QStringLiteral("the disk went away");
+      return false;
+    }
+    prepareChunk(*table, count, out);
+    for(std::size_t k = 0; k < table->numericBlocks.size(); k++)
+    {
+      auto& v = out.numericBlocks[k].mut();
+      for(int64_t r = 0; r < count; r++)
+        v[r] = table->numericBlocks[k][first + r];
+    }
+    return true;
+  }
+};
+
+//! The warnings and infos logged while it lives, whatever the logging rules
+//! of the environment say.
+struct Logged
+{
+  static inline QStringList* current{};
+  static inline QLoggingCategory::CategoryFilter previousFilter{};
+  QStringList list;
+  QtMessageHandler previous{};
+  Logged()
+  {
+    current = &list;
+    previousFilter = QLoggingCategory::installFilter([](QLoggingCategory* c) {
+      if(previousFilter)
+        previousFilter(c);
+      if(qstrcmp(c->categoryName(), "default") == 0)
+      {
+        c->setEnabled(QtWarningMsg, true);
+        c->setEnabled(QtInfoMsg, true);
+      }
+    });
+    previous = qInstallMessageHandler([](QtMsgType t, const QMessageLogContext&, const QString& m) {
+      if((t == QtWarningMsg || t == QtInfoMsg) && current && m.startsWith("Dataset: "))
+        current->push_back(m);
+    });
+  }
+  ~Logged()
+  {
+    qInstallMessageHandler(previous);
+    QLoggingCategory::installFilter(previousFilter);
+    current = nullptr;
+  }
+};
+}
+
+TEST_CASE(
+    "Dataset stream: a read error goes to the message log once, until the reads succeed",
+    "[dataset][stream][app]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    // Rows wide enough for chunks of a few thousand rows: the last ones are
+    // not read with the first ones
+    constexpr int columns = 32;
+    constexpr int64_t rows = 200'000;
+    TableBuilder b{columns};
+    for(int c = 0; c < columns; c++)
+      b.setName(c, "x" + std::to_string(c));
+    for(int64_t r = 0; r < rows; r++)
+    {
+      b.time(r * 1'000'000);
+      for(int c = 0; c < columns; c++)
+        b.number(c, float(r), false);
+      b.endRow();
+    }
+    auto source = std::make_shared<SwitchingSource>();
+    source->table = b.finalize();
+    auto stream = std::make_shared<Stream>();
+    stream->source = source;
+    stream->schema = *source->table;
+    for(auto& blk : stream->schema.numericBlocks)
+      blk = std::vector<float>{};
+
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = dynamic_cast<ProcessModel*>(score::test::add_process(
+        *doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+    REQUIRE(proc);
+    proc->setStream(stream);
+    source->fail = true;
+
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    plug.reload(true, score::test::base_interval(*doc));
+    score::test::run_exec(plug);
+    auto& procs = plug.baseScenario()->baseInterval().processes();
+    auto it = procs.find(proc->id());
+    REQUIRE(it != procs.end());
+    auto n = std::dynamic_pointer_cast<dataset_node>(it->second->node);
+    REQUIRE(n);
+    auto& w = *n->window();
+
+    Logged log;
+    auto& timer = doc->context().execTimer;
+    timer.start(5);
+    const auto ask = [&](int64_t row) {
+      StreamWindow::Request r;
+      r.row = row;
+      w.update(r);
+    };
+    // Failing: one message, however many retries and polls
+    REQUIRE(waitFor([&] {
+      ask(0);
+      return w.failures() >= 3 && !log.list.empty();
+    }));
+    score::test::run_events_for(200);
+    REQUIRE(log.list.size() == 1);
+    CHECK(log.list[0].contains("cannot read"));
+    CHECK(log.list[0].contains(": the disk went away"));
+
+    // Read again: said once
+    source->fail = false;
+    REQUIRE(waitForRow(w, 0, 10000));
+    REQUIRE(waitFor([&] { return log.list.size() == 2; }));
+    CHECK(log.list[1].contains("reloaded"));
+    score::test::run_events_for(100);
+    CHECK(log.list.size() == 2);
+
+    // A new failure is new
+    source->fail = true;
+    REQUIRE(w.chunkRows() * 4 < rows);
+    REQUIRE(waitFor([&] {
+      ask(rows - 10);
+      return log.list.size() == 3;
+    }));
+    CHECK(log.list[2].contains("cannot read"));
+    timer.stop();
+    source->fail = false;
+    plug.clear();
+  });
 }
 
 // The prefetch thread serves every streamed table: a source that throws

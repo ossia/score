@@ -242,6 +242,59 @@ TEST_CASE("CSV quotes, doubled quotes, CRLF and BOM", "[dataset][csv]")
   }
 }
 
+TEST_CASE("CSV records that are not as they should be: read, counted, the first named", "[dataset][csv]")
+{
+  SECTION("more fields than the columns")
+  {
+    // The columns are those of the first 64 records; records 72 and 74 (the
+    // header is record 1) have more fields
+    std::string text = "t,a,b\n";
+    for(int i = 0; i < 80; i++)
+      text += std::to_string(i) + ",1,2" + (i == 70 ? ",99" : i == 72 ? ",99,98" : "") + "\n";
+    auto t = csv(text);
+    CHECK(t->rows == 80);
+    CHECK(t->columns.size() == 3);
+    CHECK(t->malformed.count == 2);
+    CHECK(t->malformed.first == 72);
+    CHECK_FALSE(t->malformed.unterminatedQuote);
+    CHECK(malformedText(t->malformed).contains("row 72"));
+
+    // The probe reads the first records only: none of them
+    QString err;
+    auto p = CSVReader::probeData(text, err);
+    REQUIRE(p);
+    CHECK(p->malformed.count == 0);
+
+    // The rows skipped count as records
+    Recipe r;
+    r.skipRows = 1;
+    auto s = csv("# exported\n" + text, r);
+    CHECK(s->malformed.first == 73);
+  }
+  SECTION("a quote never closed")
+  {
+    const std::string_view text = "t,a,b\n0,1,2\n1,\"open,3\n2,3,4\n";
+    auto t = csv(text);
+    // The rest of the file is the last cell of record 3
+    CHECK(t->rows == 2);
+    CHECK(t->malformed.count == 1);
+    CHECK(t->malformed.first == 3);
+    CHECK(t->malformed.unterminatedQuote);
+    CHECK(malformedText(t->malformed).contains("unclosed quote"));
+    QString err;
+    auto p = CSVReader::probeData(text, err);
+    REQUIRE(p);
+    CHECK(p->malformed == t->malformed);
+  }
+  SECTION("none")
+  {
+    auto t = csv("t,a\n0,1\n1,\"2\"\n");
+    CHECK(t->malformed.count == 0);
+    CHECK(t->malformed.first == -1);
+    CHECK(malformedText(t->malformed).isEmpty());
+  }
+}
+
 TEST_CASE("CSV header detection and missing cells", "[dataset][csv]")
 {
   SECTION("no header: detected by the probe")

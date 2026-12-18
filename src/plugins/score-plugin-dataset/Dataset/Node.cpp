@@ -1,5 +1,7 @@
 #include "Node.hpp"
 
+#include <Dataset/GpuOutputs.hpp>
+
 #include <Dataset/StreamWindow.hpp>
 
 #include <ossia/dataflow/exec_state_facade.hpp>
@@ -12,6 +14,7 @@
 #include <cstdint>
 
 #include <algorithm>
+#include <limits>
 #include <utility>
 
 namespace Dataset
@@ -50,13 +53,10 @@ dataset_node::dataset_node(
   if(m_rows.columns)
     m_span = computeSpan(m_rows, range);
 
-  // One value per frame at most: enough room for a tick of dense data, so
-  // that writing a tick of scalars does not allocate.
-  int64_t reserved = std::clamp<int64_t>(bufferSize, 1, 1024);
-  if(params.maxEventsPerTick > 0)
-    reserved = std::min<int64_t>(reserved, params.maxEventsPerTick);
-  if(!m_span.empty())
-    reserved = std::min<int64_t>(reserved, m_span.last - m_span.first + 1);
+  // The values written in a buffer are on distinct frames: one per frame of
+  // the largest buffer, whatever maxEventsPerTick, the loop and the controls
+  // become while playing.
+  const int64_t reserved = std::max(bufferSize, 1);
 
   uint32_t width = 1;
   m_outs.reserve(outputs.size());
@@ -116,40 +116,185 @@ void dataset_node::scrub(double position) noexcept
   m_scrubPending = true;
 }
 
-void dataset_node::readControls() noexcept
+void dataset_node::begin_execution() noexcept
 {
-  if(auto& d = speed_in->get_data(); !d.empty())
-    set_speed(ossia::convert<float>(d.back().value));
-  if(auto& d = loop_in->get_data(); !d.empty())
-    m_loop = ossia::convert<bool>(d.back().value);
-  for(auto& v : position_in->get_data())
+  m_controlsFrom = std::numeric_limits<int64_t>::min();
+}
+
+namespace
+{
+//! The values of a control inlet received for [lower, end) of the buffer, at
+//! their sample, not before `start`.
+template <typename F>
+void forEachControl(
+    const ossia::value_inlet& in, int64_t lower, int64_t end, int64_t start, F&& f)
+{
+  for(const auto& v : in->get_data())
+    if(v.timestamp >= lower && v.timestamp < end)
+      f(std::max<int64_t>(v.timestamp, start), v.value);
+}
+
+//! The first date of a forward request that falls on `frame` or after.
+int64_t dateAtFrame(const ossia::token_request& t, double ratio, int64_t frame) noexcept
+{
+  int64_t lo = t.prev_date.impl, hi = t.date.impl;
+  while(hi - lo > 1)
   {
-    if(!v.value.valid())
-      continue;
-    const float p = ossia::convert<float>(v.value);
-    if(ossia::safe_isfinite(p) && p >= 0.f && p <= 1.f)
-      scrub(p);
+    const int64_t mid = lo + (hi - lo) / 2;
+    if(t.to_physical_time_in_tick(mid, ratio) >= frame)
+      hi = mid;
+    else
+      lo = mid;
   }
+  return hi;
+}
+
+bool position(const ossia::value& v, float& p) noexcept
+{
+  if(!v.valid())
+    return false;
+  p = ossia::convert<float>(v);
+  return ossia::safe_isfinite(p) && p >= 0.f && p <= 1.f;
+}
+}
+
+void dataset_node::applyControls(int64_t from, int64_t to) noexcept
+{
+  // The last of each, in the order of the samples; at one sample, the last
+  // received
+  constexpr int64_t none = std::numeric_limits<int64_t>::min();
+  const auto latest = [&](const ossia::value_inlet& in, auto&& accept) {
+    int64_t at = none;
+    forEachControl(
+        in, m_controlsFrom, m_controlsTo, m_tickStart,
+        [&](int64_t f, const ossia::value& v) {
+      if(f >= from && f <= to && f >= at && accept(v))
+        at = f;
+    });
+    return at;
+  };
+  float speed{};
+  if(latest(speed_in, [&](const ossia::value& v) {
+       speed = ossia::convert<float>(v);
+       return true;
+     }) != none)
+    set_speed(speed);
+  bool loop{};
+  if(latest(loop_in, [&](const ossia::value& v) {
+       loop = ossia::convert<bool>(v);
+       return true;
+     }) != none)
+    m_loop = loop;
+  float p{};
+  float accepted{};
+  if(latest(position_in, [&](const ossia::value& v) {
+       if(!position(v, p))
+         return false;
+       accepted = p;
+       return true;
+     }) != none)
+    scrub(accepted);
+}
+
+int64_t dataset_node::nextControl(int64_t after) const noexcept
+{
+  int64_t next = m_controlsTo;
+  const auto earliest = [&](const ossia::value_inlet& in, bool positions) {
+    forEachControl(
+        in, m_controlsFrom, m_controlsTo, m_tickStart,
+        [&](int64_t f, const ossia::value& v) {
+      float p;
+      if(f > after && f < next && (!positions || position(v, p)))
+        next = f;
+    });
+  };
+  earliest(speed_in, false);
+  earliest(loop_in, false);
+  earliest(position_in, true);
+  return next;
 }
 
 void dataset_node::run(
     const ossia::token_request& t, ossia::exec_state_facade e) noexcept
 {
-  readControls();
+  const auto [tick_start, len] = e.timings(t);
+  m_tickStart = tick_start;
+  m_tickLength = len;
+  const int64_t tick_end = tick_start + std::max<int64_t>(len, 1);
+  // The controls received for this request's samples; those received before
+  // them that no request of this buffer took yet, on its first sample
+  m_controlsTo = tick_end;
 
-  const bool scrubbed = std::exchange(m_scrubPending, false);
   const bool transport_jump
       = !m_started || t.start_discontinuous || t.prev_date != m_lastDate;
   m_lastDate = t.date;
   m_started = true;
 
   if(!m_rows.columns || m_span.empty())
+  {
+    applyControls(tick_start, tick_end - 1);
+    m_controlsFrom = tick_end;
     return;
+  }
 
-  const auto [tick_start, len] = e.timings(t);
-  m_tickStart = tick_start;
-  m_tickLength = len;
   const double ratio = e.modelToSamples();
+  const int64_t missesBefore = m_misses;
+  m_tickFirst = m_tickLast = -1;
+
+  // Forward, a control applies from its sample on: the request is played in
+  // parts that start on each. Otherwise all of them apply at its start.
+  int64_t frame = tick_start;
+  int64_t prev = t.prev_date.impl;
+  bool jump = transport_jump;
+  for(;;)
+  {
+    int64_t next = tick_end;
+    if(t.forward())
+    {
+      applyControls(frame, frame);
+      next = nextControl(frame);
+    }
+    else
+    {
+      applyControls(tick_start, tick_end - 1);
+    }
+    const int64_t date = next < tick_end ? dateAtFrame(t, ratio, next) : t.date.impl;
+    runSegment(t, ratio, prev, date, frame, next - 1, jump, next == tick_end);
+    if(next >= tick_end)
+      break;
+    frame = next;
+    prev = date;
+    jump = false;
+  }
+  m_controlsFrom = tick_end;
+
+  if(m_window && m_misses != missesBefore)
+    m_window->miss(m_misses - missesBefore);
+
+  if(m_tickFirst >= 0)
+  {
+    m_groupFirst = m_tickFirst;
+    m_groupLast = m_tickLast;
+  }
+  const bool follows = m_timing == Timing::FollowsParent;
+  const int64_t row = rowAt(m_rows, m_span, m_end);
+  if(m_gpu)
+    m_gpu->playhead.store(row >= m_span.first ? row : -1, std::memory_order_relaxed);
+  shown.produce(Shown{
+      .row = row >= m_span.first ? row : -1,
+      .time = std::llround(m_end),
+      .groupFirst = m_groupFirst,
+      .groupLast = m_groupLast});
+  m_repetition = (!follows && m_loop) ? m_loops : 0;
+}
+
+void dataset_node::runSegment(
+    const ossia::token_request& t, double ratio, int64_t prev, int64_t date,
+    int64_t frameLo, int64_t frameHi, bool transport_jump, bool last) noexcept
+{
+  m_frameLo = frameLo;
+  m_frameHi = std::max(frameLo, frameHi);
+  const bool scrubbed = std::exchange(m_scrubPending, false);
   const bool follows = m_timing == Timing::FollowsParent;
   const double flicks_per_ns
       = follows ? followsParentFlicksPerNs(m_span, t.parent_duration.impl)
@@ -157,22 +302,21 @@ void dataset_node::run(
   const int64_t loop_ns = m_span.loopNs;
   const bool looping = !follows && m_loop;
 
-  // Data time at the start of the tick. FollowsParent is a function of the
+  // Data time at the start of the part. FollowsParent is a function of the
   // date; Internal maps the date from an anchor that a speed change moves.
   double from{};
   if(follows)
   {
     if(scrubbed)
-      m_offset = m_scrubTarget - toData(t.prev_date.impl, flicks_per_ns);
+      m_offset = m_scrubTarget - toData(prev, flicks_per_ns);
     else if(transport_jump)
       m_offset = 0.;
-    from = toData(t.prev_date.impl, flicks_per_ns) + m_offset;
+    from = toData(prev, flicks_per_ns) + m_offset;
   }
   else
   {
     // Each date maps to the data from the clock's anchor: a row due on a
     // tick boundary is in the tick that starts there, however long it plays.
-    const int64_t prev = t.prev_date.impl;
     if(scrubbed)
     {
       m_clock.reset(prev, std::llround(m_scrubTarget), m_speed);
@@ -225,8 +369,6 @@ void dataset_node::run(
     m_window->update(r);
     m_rows = m_window->rows();
   }
-  const int64_t missesBefore = m_misses;
-  m_tickFirst = m_tickLast = -1;
 
   int64_t rows = 0;
   double end = from;
@@ -234,33 +376,34 @@ void dataset_node::run(
   {
     if(follows)
     {
-      // From the date and not from + advance: the next tick starts exactly
-      // where this one ends.
-      const double to = toData(t.date.impl, flicks_per_ns) + m_offset;
       // The last row sits on the end of the parent: the tick that reaches it
       // plays it.
-      const bool inclusive
-          = m_offset == 0. && t.parent_duration.impl > 0 && t.date >= t.parent_duration;
-      rows += playSegment(
-          t, ratio, from, to, inclusive, double(t.prev_date.impl), flicks_per_ns, jump);
-      end = to;
+      const bool inclusive = last && m_offset == 0. && t.parent_duration.impl > 0
+                             && t.date >= t.parent_duration;
+      rows += playSegment(t, ratio, from, prev, date, inclusive, flicks_per_ns, jump);
+      // From the date and not from + advance: the next tick starts exactly
+      // where this one ends.
+      end = toData(date, flicks_per_ns) + m_offset;
     }
     else
     {
-      const int64_t prev = t.prev_date.impl;
-      const int64_t date = t.date.impl;
       bool search = jump;
-      for(int pieces = 0;; pieces++)
+      // Each repetition starts in a later bucket than the one before
+      // (skipLoops): at most one piece per frame, and one more.
+      const int64_t maxPieces = m_frameHi - m_frameLo + 2;
+      for(int64_t pieces = 0;; pieces++)
       {
+        if(looping && loop_ns > 0 && !search && m_cursorValid
+           && m_cursor == m_span.first)
+          skipLoops(t, ratio, date);
         // The loop ends within the tick: its rows, then the next repetition's
         const bool wraps = looping && loop_ns > 0 && m_clock.dueFlick(loop_ns) < date;
         rows += playDue(t, ratio, prev, date, search);
         search = false;
         if(!wraps)
           break;
-        if(pieces == 16)
+        if(pieces == maxPieces)
         {
-          // A loop much shorter than a tick: the rest is not played
           wrapLoops(date);
           m_cursorValid = false;
           break;
@@ -296,26 +439,11 @@ void dataset_node::run(
   if(rows == 0)
   {
     if(jump || t.backward())
-      emitAt(from, tick_start, false);
+      emitAt(from, frameLo, false);
     else if(m_params.interpolation != Interpolation::Step && t.forward())
-      emitAt(from, tick_start, true);
+      emitAt(from, frameLo, true);
   }
-
-  if(m_window && m_misses != missesBefore)
-    m_window->miss(m_misses - missesBefore);
-
-  if(m_tickFirst >= 0)
-  {
-    m_groupFirst = m_tickFirst;
-    m_groupLast = m_tickLast;
-  }
-  const int64_t row = rowAt(m_rows, m_span, end);
-  shown.produce(Shown{
-      .row = row >= m_span.first ? row : -1,
-      .time = std::llround(end),
-      .groupFirst = m_groupFirst,
-      .groupLast = m_groupLast});
-  m_repetition = looping ? m_loops : 0;
+  m_end = end;
 }
 
 bool dataset_node::wrapLoops(int64_t date) noexcept
@@ -324,23 +452,33 @@ bool dataset_node::wrapLoops(int64_t date) noexcept
   if(loop_ns <= 0)
     return true;
   int64_t n = 0;
-  // Far away (a jump): estimated, then settled exactly below
-  const double d = m_clock.dataAt(date) / double(loop_ns);
-  if(d >= 2. || d < -1.)
+  if(m_clock.speed <= 0.)
   {
-    const auto k = int64_t(std::floor(d));
-    m_clock.shiftLoops(k, loop_ns);
-    n += k;
+    // Stopped: the data time does not depend on the date, and no data time
+    // is ever reached. Into the loop, by whole loops.
+    n = int64_t(std::floor(m_clock.dataAt(date) / double(loop_ns)));
+    m_clock.shiftLoops(n, loop_ns);
   }
-  for(int i = 0; i < 4 && m_clock.reached(date, loop_ns); i++)
+  else
   {
-    m_clock.shiftLoops(1, loop_ns);
-    n++;
-  }
-  for(int i = 0; i < 4 && !m_clock.reached(date, 0); i++)
-  {
-    m_clock.shiftLoops(-1, loop_ns);
-    n--;
+    // Far away (a jump): estimated, then settled exactly below
+    const double d = m_clock.dataAt(date) / double(loop_ns);
+    if(d >= 2. || d < -1.)
+    {
+      const auto k = int64_t(std::floor(d));
+      m_clock.shiftLoops(k, loop_ns);
+      n += k;
+    }
+    for(int i = 0; i < 4 && m_clock.reached(date, loop_ns); i++)
+    {
+      m_clock.shiftLoops(1, loop_ns);
+      n++;
+    }
+    for(int i = 0; i < 4 && !m_clock.reached(date, 0); i++)
+    {
+      m_clock.shiftLoops(-1, loop_ns);
+      n--;
+    }
   }
   if(n == 0)
     return true;
@@ -348,6 +486,110 @@ bool dataset_node::wrapLoops(int64_t date) noexcept
   // Into the next repetition: its first row comes next
   m_cursor = m_span.first;
   return n == 1;
+}
+
+int64_t dataset_node::frameAt(
+    const ossia::token_request& t, double ratio, int64_t flicks) const noexcept
+{
+  return std::clamp<int64_t>(t.to_physical_time_in_tick(flicks, ratio), m_frameLo, m_frameHi);
+}
+
+int64_t dataset_node::bucketOf(int64_t frame) const noexcept
+{
+  return m_params.maxEventsPerTick > 0 ? (frame - m_tickStart) * m_params.maxEventsPerTick
+                                             / std::max<int64_t>(m_tickLength, 1)
+                                       : frame;
+}
+
+void dataset_node::skipLoops(
+    const ossia::token_request& t, double ratio, int64_t date) noexcept
+{
+  const int64_t loop_ns = m_span.loopNs;
+  const int64_t first = rowTime(m_rows, m_span, m_span.first);
+  const auto start = [&](int64_t j) { return m_clock.dueFlick(first + j * loop_ns); };
+  const int64_t s0 = start(0);
+  if(s0 >= date)
+    return;
+  const int64_t bucket = bucketOf(frameAt(t, ratio, s0));
+  const auto same = [&](int64_t j) {
+    const int64_t f = start(j);
+    return f < date && bucketOf(frameAt(t, ratio, f)) == bucket;
+  };
+  // The last repetition that starts in this bucket: those before it start
+  // and end there, and the rows it plays there come after theirs.
+  int64_t lo = 0, hi = -1;
+  for(int64_t step = 1; step <= (int64_t(1) << 40); step *= 2)
+  {
+    if(!same(lo + step))
+    {
+      hi = lo + step;
+      break;
+    }
+    lo += step;
+  }
+  if(hi < 0)
+    return;
+  while(hi - lo > 1)
+  {
+    const int64_t mid = lo + (hi - lo) / 2;
+    if(same(mid))
+      lo = mid;
+    else
+      hi = mid;
+  }
+  if(lo > 0)
+  {
+    m_clock.shiftLoops(lo, loop_ns);
+    m_loops += lo;
+  }
+}
+
+template <typename Due>
+int64_t dataset_node::playRows(
+    const ossia::token_request& t, double ratio, int64_t r, int64_t to,
+    bool inclusive, Due due) noexcept
+{
+  const auto in = [&](int64_t flicks) {
+    return flicks < to || (inclusive && flicks == to);
+  };
+  const auto frameOf = [&](int64_t row) { return frameAt(t, ratio, due(row)); };
+  int64_t n = 0;
+  while(r <= m_span.last)
+  {
+    const int64_t f0 = due(r);
+    if(!in(f0))
+      break;
+    // The rows due in the bucket of this one: the last of them, found in
+    // O(log) of their count. The times are sorted, so the buckets too.
+    const int64_t bucket = bucketOf(frameAt(t, ratio, f0));
+    const auto same = [&](int64_t row) {
+      const int64_t f = due(row);
+      return in(f) && bucketOf(frameAt(t, ratio, f)) == bucket;
+    };
+    int64_t lo = r, hi = m_span.last + 1;
+    for(int64_t step = 1; lo + step <= m_span.last; step *= 2)
+    {
+      if(!same(lo + step))
+      {
+        hi = lo + step;
+        break;
+      }
+      lo += step;
+    }
+    while(hi - lo > 1)
+    {
+      const int64_t mid = lo + (hi - lo) / 2;
+      if(same(mid))
+        lo = mid;
+      else
+        hi = mid;
+    }
+    playBucket(r, lo, bucket, frameOf);
+    n += lo - r + 1;
+    r = lo + 1;
+  }
+  m_cursor = r;
+  return n;
 }
 
 int64_t dataset_node::playDue(
@@ -369,69 +611,82 @@ int64_t dataset_node::playDue(
       r++;
     m_searches++;
   }
-
-  const int64_t last_frame = m_tickStart + std::max<int64_t>(m_tickLength, 1) - 1;
-  int64_t n = 0;
-  for(; r <= m_span.last; ++r)
-  {
-    const int64_t flicks = due(r);
-    if(flicks >= to)
-      break;
-    const int64_t frame = std::clamp<int64_t>(
-        t.to_physical_time_in_tick(flicks, ratio), m_tickStart, last_frame);
-    onRow(r, frame);
-    n++;
-  }
-  m_cursor = r;
+  const int64_t n = playRows(t, ratio, r, to, false, due);
   m_cursorValid = true;
   return n;
 }
 
 int64_t dataset_node::playSegment(
-    const ossia::token_request& t, double ratio, double from, double to, bool inclusive,
-    double flicksAtFrom, double flicksPerNs, bool search) noexcept
+    const ossia::token_request& t, double ratio, double from, int64_t prev, int64_t date,
+    bool inclusive, double flicksPerNs, bool search) noexcept
 {
   const Rows& table = m_rows;
+  // Each row is due on the flick nearest to its date: the ticks are told
+  // apart in flicks, as Internal does, not in data time.
+  const double offset = m_offset;
+  const auto due = [&](int64_t row) {
+    return std::llround((double(rowTime(table, m_span, row)) - offset) * flicksPerNs);
+  };
   int64_t r = m_cursor;
   if(search || from != m_lastTo)
   {
     r = lowerBound(table, m_span, from);
+    while(r > m_span.first && due(r - 1) >= prev)
+      r--;
+    while(r <= m_span.last && due(r) < prev)
+      r++;
     m_searches++;
   }
-
-  const int64_t last_frame = m_tickStart + std::max<int64_t>(m_tickLength, 1) - 1;
-  int64_t n = 0;
-  for(; r <= m_span.last; ++r)
-  {
-    const double rt = double(rowTime(table, m_span, r));
-    if(rt > to || (rt == to && !inclusive))
-      break;
-    const int64_t flicks = std::llround(flicksAtFrom + (rt - from) * flicksPerNs);
-    const int64_t frame = std::clamp<int64_t>(
-        t.to_physical_time_in_tick(flicks, ratio), m_tickStart, last_frame);
-    onRow(r, frame);
-    n++;
-  }
-  m_cursor = r;
-  m_lastTo = to;
+  const int64_t n = playRows(t, ratio, r, date, inclusive, due);
+  m_lastTo = toData(date, flicksPerNs) + offset;
   return n;
 }
 
-void dataset_node::onRow(int64_t row, int64_t frame) noexcept
+bool dataset_node::anyMissing(int64_t row) const noexcept
 {
-  const int64_t bucket = m_params.maxEventsPerTick > 0
-                             ? (frame - m_tickStart) * m_params.maxEventsPerTick
-                                   / std::max<int64_t>(m_tickLength, 1)
-                             : frame;
+  for(const auto& o : m_outs)
+  {
+    if(o.kind == NodeOutput::Column && o.column >= 0 && missing(m_rows, o.column, row))
+      return true;
+    if(o.kind == NodeOutput::Group)
+      for(int k = 0; k < o.count; k++)
+        if(missing(m_rows, o.members[k], row))
+          return true;
+  }
+  return false;
+}
+
+template <typename FrameOf>
+void dataset_node::playBucket(
+    int64_t first, int64_t last, int64_t bucket, FrameOf frameOf) noexcept
+{
+  // Streamed: the rows that play must be loaded
+  const auto loaded = [&](int64_t row) { return !m_window || m_rows.available(row); };
+  if(!loaded(last))
+  {
+    m_misses += last - first + 1;
+    return;
+  }
+  if(m_tickFirst < 0)
+    m_tickFirst = first;
+  m_tickLast = last;
+
+  // Skip and Flag: the last row of the bucket whose cell is there
   const bool skip = m_params.missing == MissingPolicy::Skip
                     || m_params.missing == MissingPolicy::Flag;
-  if(m_window && unavailable(row))
-    return;
-  if(m_tickFirst < 0)
-    m_tickFirst = row;
-  m_tickLast = row;
+  const int64_t lowest = std::max(first, last - maxBucketScan + 1);
+  const auto lastWhere = [&](auto&& pred) -> int64_t {
+    for(int64_t row = last; row >= lowest; row--)
+      if(loaded(row) && pred(row))
+        return row;
+    return -1;
+  };
+  const auto pendAt = [&](Out& o, int64_t row) {
+    if(row >= 0)
+      pend(o, row, frameOf(row), bucket);
+  };
 
-  bool any_missing = false;
+  bool flags = false;
   for(auto& o : m_outs)
   {
     switch(o.kind)
@@ -439,43 +694,43 @@ void dataset_node::onRow(int64_t row, int64_t frame) noexcept
       case NodeOutput::Column:
         if(o.column < 0)
           break;
-        if(missing(m_rows, o.column, row))
-        {
-          any_missing = true;
-          if(skip)
-            break;
-        }
-        pend(o, row, frame, bucket);
+        if(!skip)
+          pendAt(o, last);
+        else
+          pendAt(o, lastWhere([&](int64_t row) { return !missing(m_rows, o.column, row); }));
         break;
-      case NodeOutput::Group: {
+      case NodeOutput::Group:
         if(o.count == 0)
           break;
-        bool absent = false;
-        for(int k = 0; k < o.count; k++)
-          absent = absent || missing(m_rows, o.members[k], row);
-        if(absent)
-        {
-          any_missing = true;
-          if(skip)
-            break;
-        }
-        pend(o, row, frame, bucket);
+        if(!skip)
+          pendAt(o, last);
+        else
+          pendAt(o, lastWhere([&](int64_t row) {
+            for(int k = 0; k < o.count; k++)
+              if(missing(m_rows, o.members[k], row))
+                return false;
+            return true;
+          }));
         break;
-      }
       case NodeOutput::Row:
       case NodeOutput::Time:
       case NodeOutput::RowIndex:
-        pend(o, row, frame, bucket);
+        pendAt(o, last);
         break;
       case NodeOutput::Flags:
+        flags = true;
         break;
     }
   }
 
-  if(any_missing)
+  // The last row of the bucket where a cell played is missing
+  if(flags)
+  {
+    const int64_t row = lastWhere([&](int64_t row) { return anyMissing(row); });
     for(auto& o : m_outs)
       if(o.kind == NodeOutput::Flags)
-        pend(o, row, frame, bucket);
+        pendAt(o, row);
+  }
 }
 
 void dataset_node::pend(Out& o, int64_t row, int64_t frame, int64_t bucket) noexcept

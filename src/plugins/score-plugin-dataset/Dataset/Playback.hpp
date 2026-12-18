@@ -26,6 +26,11 @@ inline constexpr double flicksPerNs = 705'600'000. / 1'000'000'000.;
 //! for one cell on the audio thread; past it the cell has no neighbour.
 inline constexpr int64_t maxMissingScan = 4096;
 
+//! How far back from the last row of a frame (or bucket) the node looks for
+//! one an outlet plays under Skip or Flag. Bounds the work of a frame of many
+//! rows; past it, the outlet plays nothing for that frame.
+inline constexpr int64_t maxBucketScan = 64;
+
 //! a - b in out; true when it does not fit.
 constexpr bool subOverflows(int64_t a, int64_t b, int64_t& out) noexcept
 {

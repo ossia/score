@@ -40,3 +40,13 @@ template <>
 SCORE_PLUGIN_DATASET_EXPORT void DataStreamReader::read(const Dataset::RowRange& r);
 template <>
 SCORE_PLUGIN_DATASET_EXPORT void DataStreamWriter::write(Dataset::RowRange& r);
+
+namespace Dataset
+{
+//! The GPU outputs as a JSON array
+SCORE_PLUGIN_DATASET_EXPORT
+void writeGpuOutputs(JSONReader& r, const GpuOutputs& outs);
+//! Normalised (normalizeGpuOutputs); empty when @p v is not an array
+SCORE_PLUGIN_DATASET_EXPORT
+GpuOutputs readGpuOutputs(const rapidjson::Value& v);
+}
