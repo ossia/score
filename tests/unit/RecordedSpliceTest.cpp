@@ -27,7 +27,11 @@
 #include <QElapsedTimer>
 
 #include <cmath>
+#include <memory>
 #include <random>
+#include <tuple>
+
+#include <ossia/detail/flicks.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -456,6 +460,65 @@ TEST_CASE("Values recorded into an automation play back as they are drawn, back 
     CHECK(played->value_at(0.605) == Catch::Approx(0.605f).margin(2e-3));
     CHECK(played->value_at(0.61) == Catch::Approx(0.61f).margin(2e-3));
     CHECK(played->value_at(0.8) == Catch::Approx(0.8f).margin(1e-5));
+  });
+}
+
+namespace
+{
+//! What an automation with the curve of `c` plays, as its executor is made
+auto playedCurve(const score::GUIApplicationContext& ctx, const Recording::RecordedCurve& c)
+{
+  auto a = std::make_unique<Autom>(ctx, c.segments, c.min, c.max);
+  const double lo = a->autom->min(), hi = a->autom->max();
+  auto played = Engine::score_to_ossia::curve<double, float>(
+      [](double x) { return x; }, [=](double y) -> float { return lo + y * (hi - lo); },
+      a->autom->curve().sortedSegments(), {});
+  return std::make_pair(std::move(a), std::move(played));
+}
+}
+
+// A new automation of recorded values (Recording::curveOf), editable or
+// sampled: each value from its date on, the one before up to the sample
+// before, whatever order they came in.
+TEST_CASE("A recorded automation plays each value from its date, in the order of the dates", "[recording][curves][jump]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    // 10 s at 48 kHz: a sample
+    const int64_t end = 10 * ossia::flicks_per_second<int64_t>;
+    const double sample = 1. / (10. * 48000.);
+    for(std::size_t editable : {std::size_t(Curve::editableSegmentsMax), std::size_t(2)})
+    {
+      INFO("editable segments up to " << editable);
+      Recording::CurveOptions opt;
+      opt.simplify = false;
+      opt.stepped = true;
+      opt.editableMax = editable;
+
+      // Dated out of order: 8 at 8 s came before 2 at 2 s, then 5 at 5 s
+      std::vector<Recording::ValueTake::Event> ev{
+          {8 * end / 10, ossia::value{8.f}},
+          {2 * end / 10, ossia::value{2.f}},
+          {5 * end / 10, ossia::value{5.f}}};
+      const auto c = Recording::curveOf(ev, 0, 0, end, opt);
+      REQUIRE(c);
+      REQUIRE(!c->segments.empty());
+      CHECK((editable == 2) == sampled(c->segments.front()));
+      auto [a, played] = playedCurve(ctx, *c);
+      // The first value from the start, the last to the end
+      CHECK(played->value_at(0.) == Approx(2.f));
+      CHECK(played->value_at(0.35) == Approx(2.f));
+      CHECK(played->value_at(0.65) == Approx(5.f));
+      CHECK(played->value_at(0.95) == Approx(8.f));
+      CHECK(played->value_at(1.) == Approx(8.f));
+      // At the sample before a value, on it and after it
+      for(auto [x, before, v] : {std::tuple{0.5, 2.f, 5.f}, std::tuple{0.8, 5.f, 8.f}})
+      {
+        INFO("at " << x);
+        CHECK(played->value_at(x - sample) == Approx(before));
+        CHECK(played->value_at(x) == Approx(v));
+        CHECK(played->value_at(x + sample) == Approx(v));
+      }
+    }
   });
 }
 
