@@ -69,6 +69,9 @@ private:
   void on_slotRemoved(int pos);
   void updateProcessesShape();
   void updatePositions();
+  //! updatePositions, except past the first few calls of a pass of the event
+  //! loop: those are laid out once, at the next pass
+  void updatePositionsSoon();
   void on_layerModelPutToFront(int slot, const Process::ProcessModel& proc);
   void on_layerModelPutToBack(int slot, const Process::ProcessModel& proc);
   void on_rackChanged();
@@ -89,5 +92,7 @@ private:
   void fitNewNodalSlot(const Slot& slt);
 
   bool m_handles{true};
+  int m_layoutsThisPass{};
+  bool m_layoutPending{};
 };
 }

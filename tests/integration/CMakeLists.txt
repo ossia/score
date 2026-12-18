@@ -2758,6 +2758,14 @@ score_add_test(test_integration_fullview_slots
   PLUGINS score_plugin_scenario score_lib_process score_plugin_automation
     score_plugin_curve)
 
+# Many processes added to a box in one step: laid out as when they are added
+# one at a time
+score_add_test(test_integration_many_layers
+  SOURCES ManyLayersTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_automation
+    score_plugin_curve)
+
 score_add_test(test_integration_note_drag_zoom
   SOURCES NoteDragZoomTest.cpp
   GUI

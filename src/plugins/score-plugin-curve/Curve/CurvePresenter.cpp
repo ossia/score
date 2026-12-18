@@ -475,6 +475,11 @@ void Presenter::setEdited(bool b)
 
 void Presenter::enable()
 {
+  // Each view takes the presenter's state when it is added: only a change
+  // has something to redraw. A box of thousands of layers puts all but one
+  // behind again for each layer it shows.
+  if(m_enabled)
+    return;
   for(auto& segment : m_segments)
   {
     segment.enable();
@@ -489,6 +494,8 @@ void Presenter::enable()
 
 void Presenter::disable()
 {
+  if(!m_enabled)
+    return;
   for(auto& segment : m_segments)
   {
     segment.disable();
