@@ -55,6 +55,7 @@ std::vector<score::InterfaceBase*> score_plugin_dataset::factories(
       FW<Execution::ProcessComponentFactory, Dataset::ExecutorFactory>,
       FW<score::SettingsDelegateFactory, Dataset::Settings::Factory>,
       FW<Process::ProcessDropHandler, Dataset::DropHandler>,
+      FW<Process::FileDropOnProcessHandler, Dataset::NodeDropHandler>,
       FW<Process::OfflineAction, Dataset::ConvertToAutomations>>(ctx, key);
 }
 

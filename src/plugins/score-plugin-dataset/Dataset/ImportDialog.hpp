@@ -40,6 +40,9 @@ public:
   bool embed() const;
   //! The storage chosen becomes the default of the next drops.
   bool rememberStorage() const;
+  //! For a file that replaces the one of a linked Dataset: it is linked too,
+  //! so the storage is not asked.
+  void hideStorage();
 
 private:
   //! @p partChanged: another table, whose columns and time column are its own

@@ -131,6 +131,16 @@ if(SCORE_TESTING AND COMMAND score_add_test)
   target_include_directories(score_plugin_dataset_drop_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 
+  # A data file dragged onto the node of a Dataset: its new source in one
+  # undo step, a file no reader takes refused, the dialog when the probe
+  # cannot decide.
+  score_add_test(score_plugin_dataset_node_drop_test
+    GUI
+    SOURCES tests/NodeDropTest.cpp
+    PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
+  target_include_directories(score_plugin_dataset_node_drop_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
   # The layer painted offscreen: a lane per column, the envelope of a
   # million rows within a frame, the states drawn instead of the data, the
   # playhead of a loop where the executor says it plays.

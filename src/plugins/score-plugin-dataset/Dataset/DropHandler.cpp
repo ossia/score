@@ -2,6 +2,7 @@
 
 #include <score/application/ApplicationContext.hpp>
 #include <score/application/GUIApplicationContext.hpp>
+#include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/FilePath.hpp>
 
@@ -24,6 +25,56 @@ bool hasGui()
 {
   return qobject_cast<QApplication*>(qApp) != nullptr;
 }
+
+struct Import
+{
+  Recipe recipe;
+  bool embed{};
+};
+
+//! How a dropped file is read: as its probe suggests, or as the user says in
+//! the import dialog when the settings ask for it or the probe could not
+//! decide. Nothing when it cannot be read or the user cancels.
+//! @p askStorage: whether the storage is the drop's to choose.
+std::optional<Import> chooseImport(
+    const Reader& reader, const QString& file, const score::DocumentContext& ctx,
+    bool askStorage)
+{
+  QString error;
+  auto probe = reader.probe(file, error);
+  if(!probe)
+  {
+    qWarning() << "Dataset:" << error;
+    if(hasGui())
+      QMessageBox::warning(
+          nullptr, QObject::tr("Import"),
+          QObject::tr("Could not import %1.\n\n%2")
+              .arg(QFileInfo{file}.fileName(), error));
+    return std::nullopt;
+  }
+
+  auto& settings = ctx.app.settings<Settings::Model>();
+  Import res{probe->suggested, askStorage && settings.embedOnDrop()};
+
+  // Which sheet or dataset of the file is a choice only the user can make
+  const bool ask = settings.getShowImportDialog()
+                   || (res.recipe.timeColumn >= 0 && probe->timeUnitAmbiguous)
+                   || probe->headerAmbiguous || probe->parts.size() > 1;
+  if(ask && hasGui())
+  {
+    ImportDialog dialog{reader, file, std::move(*probe), res.embed};
+    if(!askStorage)
+      dialog.hideStorage();
+    if(dialog.exec() != QDialog::Accepted)
+      return std::nullopt;
+    res.recipe = dialog.recipe();
+    res.embed = askStorage && dialog.embed();
+    if(askStorage && dialog.rememberStorage())
+      settings.setDropStorage(
+          res.embed ? Settings::DropStorages{}.embed : Settings::DropStorages{}.reference);
+  }
+  return res;
+}
 }
 
 QSet<QString> DropHandler::fileExtensions() const noexcept
@@ -44,38 +95,10 @@ void DropHandler::dropPath(
   if(!reader)
     return;
 
-  QString error;
-  auto probe = reader->probe(file, error);
-  if(!probe)
-  {
-    qWarning() << "Dataset:" << error;
-    if(hasGui())
-      QMessageBox::warning(
-          nullptr, QObject::tr("Import"),
-          QObject::tr("Could not import %1.\n\n%2")
-              .arg(QFileInfo{file}.fileName(), error));
+  auto import = chooseImport(*reader, file, ctx, true);
+  if(!import)
     return;
-  }
-
-  auto& settings = ctx.app.settings<Settings::Model>();
-  Recipe recipe = probe->suggested;
-  bool embed = settings.embedOnDrop();
-
-  // Which sheet or dataset of the file is a choice only the user can make
-  const bool ask = settings.getShowImportDialog()
-                   || (recipe.timeColumn >= 0 && probe->timeUnitAmbiguous)
-                   || probe->headerAmbiguous || probe->parts.size() > 1;
-  if(ask && hasGui())
-  {
-    ImportDialog dialog{*reader, file, std::move(*probe), embed};
-    if(dialog.exec() != QDialog::Accepted)
-      return;
-    recipe = dialog.recipe();
-    embed = dialog.embed();
-    if(dialog.rememberStorage())
-      settings.setDropStorage(
-          embed ? Settings::DropStorages{}.embed : Settings::DropStorages{}.reference);
-  }
+  auto& [recipe, embed] = *import;
 
   ProcessDrop drop;
   drop.creation.key = Metadata<ConcreteKey_k, ProcessModel>::get();
@@ -96,5 +119,34 @@ void DropHandler::dropPath(
       disp.submit(new SetStorage{proc, StorageMode::Embedded});
   };
   vec.push_back(std::move(drop));
+}
+
+bool NodeDropHandler::accepts(
+    const Process::ProcessModel& proc, const QString& path) const noexcept
+{
+  return qobject_cast<const ProcessModel*>(&proc)
+         && score::AppContext().interfaces<ReaderList>().forPath(path);
+}
+
+void NodeDropHandler::drop(
+    const Process::ProcessModel& p, const score::FilePath& path,
+    const score::DocumentContext& ctx) const
+{
+  auto* proc = qobject_cast<const ProcessModel*>(&p);
+  const Reader* reader = ctx.app.interfaces<ReaderList>().forPath(path.absolute);
+  if(!proc || !reader)
+    return;
+  auto import = chooseImport(*reader, path.absolute, ctx, false);
+  if(!import)
+    return;
+
+  // As the inspector changes the file: referenced. Embedding it would take
+  // the table being read, which is not there until the read ends.
+  MacroCommandDispatcher<ChangeFile> disp{ctx.commandStack};
+  disp.submit(new SetRecipe{*proc, import->recipe});
+  if(proc->storage() == StorageMode::Embedded)
+    disp.submit(new SetStorage{*proc, StorageMode::Reference});
+  disp.submit(new SetSource{*proc, path.relative});
+  disp.commit();
 }
 }
