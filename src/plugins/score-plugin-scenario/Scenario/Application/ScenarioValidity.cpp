@@ -8,9 +8,15 @@
 
 #include <Curve/CurveModel.hpp>
 
+#include <Scenario/Document/Event/EventModel.hpp>
+#include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
+#include <score/model/Component.hpp>
+#include <score/model/ModelMetadata.hpp>
+#include <score/selection/Selectable.hpp>
 #include <score/tools/MapCopy.hpp>
 
 #include <core/document/Document.hpp>
@@ -22,16 +28,55 @@ ScenarioValidityChecker::~ScenarioValidityChecker() { }
 
 namespace
 {
-// Runs twice per command: a curve's segments and points, which cannot hold a
-// scenario, are not walked.
+//! How many elements list an id, each counted once, and the last of them.
+//! A list may repeat an id (a time sync adds an event without looking, a
+//! loaded document keeps its lists as they were saved): what matters is which
+//! elements list it, as the check always did.
+template <typename T>
+struct Owner
+{
+  int count{};
+  Id<T> last;
+  //! The entries of an element are added one after the other.
+  void add(const Id<T>& id)
+  {
+    if(count == 0 || last != id)
+    {
+      count++;
+      last = id;
+    }
+  }
+  //! Exactly one element lists it: `id`.
+  bool only(const Id<T>& id) const noexcept { return count == 1 && last == id; }
+};
+
+//! What cannot own a process, so neither a scenario, most frequent first:
+//! the components and selection state of every model, the ports and their
+//! controls, the metadata, the cables, a curve's segments and points. Any
+//! other object may: a process holds processes (an interval its processes, a
+//! state its state processes, a Nodal process its nodes...), at any depth.
+bool cannotOwnProcess(const QMetaObject& mo) noexcept
+{
+  return &mo == &Selectable::staticMetaObject
+         || mo.inherits(&score::Component::staticMetaObject)
+         || mo.inherits(&Process::Port::staticMetaObject)
+         || &mo == &score::ModelMetadata::staticMetaObject
+         || &mo == &Process::Cable::staticMetaObject
+         || mo.inherits(&Curve::Model::staticMetaObject);
+}
+
+// Runs twice per command, over the whole document: what cannot own a process
+// is not walked.
 void findScenarios(const QObject& obj, std::vector<Scenario::ProcessModel*>& out)
 {
   for(QObject* child : obj.children())
   {
-    if(qobject_cast<Curve::Model*>(child))
+    const auto& mo = *child->metaObject();
+    if(cannotOwnProcess(mo))
       continue;
-    if(auto scenar = qobject_cast<Scenario::ProcessModel*>(child))
-      out.push_back(scenar);
+    // Scenario::ProcessModel is final
+    if(&mo == &Scenario::ProcessModel::staticMetaObject)
+      out.push_back(static_cast<Scenario::ProcessModel*>(child));
     findScenarios(*child, out);
   }
 }
@@ -173,6 +218,24 @@ void ScenarioValidityChecker::checkValidity(const ProcessModel& scenar)
     */
   }
 
+  // Which events list each state, and which time syncs list each event, in
+  // one pass: this runs twice per command over every scenario, and searching
+  // the lists of all the events for every state would be quadratic in the size
+  // of the scenario. The tables are this scenario's, sized for it: a small
+  // scenario does not pay for a large one checked before it, and a check
+  // started while this one runs (by an observer of the removal of a state
+  // below) does not change them.
+  ossia::hash_map<Id<StateModel>, Owner<EventModel>> state_owners;
+  ossia::hash_map<Id<EventModel>, Owner<TimeSyncModel>> event_owners;
+  state_owners.reserve(scenar.states.size());
+  event_owners.reserve(scenar.events.size());
+  for(const EventModel& event : scenar.events)
+    for(auto& state : event.states())
+      state_owners[state].add(event.id());
+  for(const TimeSyncModel& tn : scenar.timeSyncs)
+    for(auto& event : tn.events())
+      event_owners[event].add(tn.id());
+
   std::vector st = shallow_copy(scenar.states);
   for(StateModel* sstate : st)
   {
@@ -180,7 +243,8 @@ void ScenarioValidityChecker::checkValidity(const ProcessModel& scenar)
     if(auto ev = scenar.findEvent(state.eventId()))
     {
       SCORE_ASSERT(ev);
-      SCORE_ASSERT(ossia::contains(ev->states(), state.id()));
+      auto owner = state_owners.find(state.id());
+      SCORE_ASSERT(owner != state_owners.end() && owner->second.only(ev->id()));
 
       if(state.previousInterval())
       {
@@ -195,11 +259,6 @@ void ScenarioValidityChecker::checkValidity(const ProcessModel& scenar)
         SCORE_ASSERT(cst);
         SCORE_ASSERT(cst->startState() == state.id());
       }
-
-      auto num = ossia::count_if(scenar.events, [&](auto& ev) {
-        return ossia::contains(ev.states(), state.id());
-      });
-      SCORE_ASSERT(num == 1);
     }
     else
     {
@@ -211,7 +270,8 @@ void ScenarioValidityChecker::checkValidity(const ProcessModel& scenar)
   {
     auto tn = scenar.findTimeSync(event.timeSync());
     SCORE_ASSERT(tn);
-    SCORE_ASSERT(ossia::contains(tn->events(), event.id()));
+    auto owner = event_owners.find(event.id());
+    SCORE_ASSERT(owner != event_owners.end() && owner->second.only(tn->id()));
     SCORE_ASSERT(tn->date().impl == event.date().impl);
 
     SCORE_ASSERT(!event.states().empty());
@@ -226,11 +286,6 @@ void ScenarioValidityChecker::checkValidity(const ProcessModel& scenar)
       }*/
       SCORE_ASSERT(st->eventId() == event.id());
     }
-
-    auto num = ossia::count_if(scenar.timeSyncs, [&](auto& ev) {
-      return ossia::contains(ev.events(), event.id());
-    });
-    SCORE_ASSERT(num == 1);
   }
 
   for(const TimeSyncModel& tn : scenar.timeSyncs)
