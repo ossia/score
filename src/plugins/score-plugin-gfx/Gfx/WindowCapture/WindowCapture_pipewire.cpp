@@ -1,16 +1,19 @@
 #include <Gfx/Graph/interop/DrmFourcc.hpp>
 #include <Gfx/WindowCapture/WindowCaptureBackend.hpp>
+#include <Gfx/WindowCapture/WindowCapture_linux.hpp>
 
 #include <ossia/detail/dylib_loader.hpp>
 
 #include <QDebug>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <fcntl.h>
 #include <unistd.h>
@@ -53,11 +56,6 @@ using sd_bus_message_handler_t
 
 namespace Gfx::WindowCapture
 {
-
-// Forward declaration from the X11 backend
-#if defined(HAS_X11_WINDOW_CAPTURE)
-std::unique_ptr<WindowCaptureBackend> createX11Backend();
-#endif
 
 namespace
 {
@@ -262,6 +260,7 @@ struct PortalResponse
   std::string session_handle;
   uint32_t pipewire_node{0}; // PipeWire node ID from Start response
   bool received{false};
+  std::string restore_token; // Start response, ScreenCast version 4+
 };
 
 // sd-bus callback for the Response(u, a{sv}) signal
@@ -290,6 +289,17 @@ static int onPortalResponse(
           sd.message_read_basic(m, 's', &val);
           if(val)
             resp->session_handle = val;
+          sd.message_exit_container(m);
+        }
+      }
+      else if(key && std::strcmp(key, "restore_token") == 0)
+      {
+        if(sd.message_enter_container(m, 'v', "s") >= 0)
+        {
+          const char* val = nullptr;
+          sd.message_read_basic(m, 's', &val);
+          if(val)
+            resp->restore_token = val;
           sd.message_exit_container(m);
         }
       }
@@ -397,20 +407,66 @@ struct PortalScreenCastResult
 {
   int fd{-1};
   uint32_t pipewire_node{0};
+  // Set as soon as the portal made it, also when a later step failed: the
+  // caller closes it with closePortalSession().
+  std::string session;
 };
 
+// A uint32 property of the portal's ScreenCast interface: version,
+// AvailableSourceTypes, AvailableCursorModes. Empty when there is no
+// portal, no ScreenCast in it, or no answer within 5 s.
+static std::optional<uint32_t> portalScreenCastProperty(const char* name)
+{
+  auto& sd = libsdbus::instance();
+  if(!sd.available)
+    return std::nullopt;
+
+  sd_bus* bus = nullptr;
+  if(sd.open_user(&bus) < 0 || !bus)
+    return std::nullopt;
+
+  std::optional<uint32_t> value;
+  sd_bus_message* msg = nullptr;
+  if(sd.message_new_method_call(
+         bus, &msg, PORTAL_DEST, PORTAL_PATH, "org.freedesktop.DBus.Properties", "Get")
+         >= 0
+     && msg)
+  {
+    sd.message_append_basic(msg, 's', PORTAL_SCREENCAST_IFACE);
+    sd.message_append_basic(msg, 's', name);
+
+    sd_bus_error error{nullptr, nullptr, 0};
+    sd_bus_message* reply = nullptr;
+    if(sd.call(bus, msg, 5000000, &error, &reply) >= 0 && reply)
+    {
+      uint32_t v{};
+      if(sd.message_enter_container(reply, 'v', "u") >= 0
+         && sd.message_read_basic(reply, 'u', &v) >= 0)
+        value = v;
+    }
+    sd.message_unref(msg);
+    if(reply)
+      sd.message_unref(reply);
+    sd.error_free(&error);
+  }
+  sd.unref(bus);
+  return value;
+}
+
 // Perform the full portal ScreenCast flow and return the PipeWire fd + node ID.
-// sourceType: 1=MONITOR, 2=WINDOW
-static PortalScreenCastResult openPortalScreenCast(uint32_t sourceType)
+// sourceType: 1=MONITOR, 2=WINDOW. restoreToken: the one of the last
+// session, given back to the portal so that it may skip its picker; replaced
+// by the one the portal gives for this session.
+static PortalScreenCastResult
+openPortalScreenCast(sd_bus* bus, uint32_t sourceType, std::string& restoreToken)
 {
   auto& sd = libsdbus::instance();
   if(!sd.available)
     return {};
 
-  sd_bus* bus = nullptr;
-  if(sd.open_user(&bus) < 0 || !bus)
+  if(!bus)
   {
-    qDebug() << "WindowCapture PipeWire: sd_bus_open_user failed";
+    qDebug() << "WindowCapture PipeWire: no session bus";
     return {};
   }
 
@@ -422,7 +478,7 @@ static PortalScreenCastResult openPortalScreenCast(uint32_t sourceType)
   std::string requestToken = makeToken();
   std::string requestPath = makeRequestPath(sd, bus, requestToken);
 
-  PortalResponse resp{&sd, {}, {}, {}, false};
+  PortalResponse resp{&sd, {}, {}, {}, false, {}};
   sd_bus_slot* slot = nullptr;
 
   {
@@ -456,8 +512,7 @@ static PortalScreenCastResult openPortalScreenCast(uint32_t sourceType)
                << (error.message ? error.message : "unknown");
       sd.error_free(&error);
       sd.slot_unref(slot);
-      sd.unref(bus);
-      return {};
+      return result;
     }
   }
 
@@ -465,25 +520,26 @@ static PortalScreenCastResult openPortalScreenCast(uint32_t sourceType)
   {
     qDebug() << "WindowCapture PipeWire: CreateSession rejected or timed out";
     sd.slot_unref(slot);
-    sd.unref(bus);
-    return {};
+    return result;
   }
 
   std::string sessionHandle = resp.session_handle;
+  result.session = sessionHandle;
   sd.slot_unref(slot);
   slot = nullptr;
 
   if(sessionHandle.empty())
   {
     qDebug() << "WindowCapture PipeWire: no session handle in response";
-    sd.unref(bus);
-    return {};
+    return result;
   }
 
   // ── Step 2: SelectSources ──
+  const auto cursorModes = portalScreenCastProperty("AvailableCursorModes");
+  const auto version = portalScreenCastProperty("version");
   requestToken = makeToken();
   requestPath = makeRequestPath(sd, bus, requestToken);
-  resp = PortalResponse{&sd, {}, {}, {}, false};
+  resp = PortalResponse{&sd, {}, {}, {}, false, {}};
 
   {
     std::string matchRule
@@ -503,7 +559,18 @@ static PortalScreenCastResult openPortalScreenCast(uint32_t sourceType)
     appendDictString(sd, msg, "handle_token", requestToken.c_str());
     appendDictUint32(sd, msg, "types", sourceType);
     appendDictBool(sd, msg, "multiple", false);
-    appendDictUint32(sd, msg, "cursor_mode", PORTAL_CURSOR_EMBEDDED);
+    // A cursor mode the portal does not offer fails the whole request
+    if(cursorModes && (*cursorModes & PORTAL_CURSOR_EMBEDDED))
+      appendDictUint32(sd, msg, "cursor_mode", PORTAL_CURSOR_EMBEDDED);
+    // Version 4: the portal hands a token with which the next session on
+    // this connection can have the same source, without the picker. Each
+    // start() of the backend, at every rebuild of the render graph, is one.
+    if(version && *version >= 4)
+    {
+      appendDictUint32(sd, msg, "persist_mode", 1); // while the connection lives
+      if(!restoreToken.empty())
+        appendDictString(sd, msg, "restore_token", restoreToken.c_str());
+    }
     sd.message_close_container(msg);
 
     sd_bus_message* reply = nullptr;
@@ -518,8 +585,7 @@ static PortalScreenCastResult openPortalScreenCast(uint32_t sourceType)
                << (error.message ? error.message : "unknown");
       sd.error_free(&error);
       sd.slot_unref(slot);
-      sd.unref(bus);
-      return {};
+      return result;
     }
   }
 
@@ -527,8 +593,7 @@ static PortalScreenCastResult openPortalScreenCast(uint32_t sourceType)
   {
     qDebug() << "WindowCapture PipeWire: SelectSources rejected or timed out";
     sd.slot_unref(slot);
-    sd.unref(bus);
-    return {};
+    return result;
   }
   sd.slot_unref(slot);
   slot = nullptr;
@@ -536,7 +601,7 @@ static PortalScreenCastResult openPortalScreenCast(uint32_t sourceType)
   // ── Step 3: Start (user confirms the picker) ──
   requestToken = makeToken();
   requestPath = makeRequestPath(sd, bus, requestToken);
-  resp = PortalResponse{&sd, {}, {}, {}, false};
+  resp = PortalResponse{&sd, {}, {}, {}, false, {}};
 
   {
     std::string matchRule
@@ -569,8 +634,7 @@ static PortalScreenCastResult openPortalScreenCast(uint32_t sourceType)
                << (error.message ? error.message : "unknown");
       sd.error_free(&error);
       sd.slot_unref(slot);
-      sd.unref(bus);
-      return {};
+      return result;
     }
   }
 
@@ -578,12 +642,13 @@ static PortalScreenCastResult openPortalScreenCast(uint32_t sourceType)
   {
     qDebug() << "WindowCapture PipeWire: Start rejected or timed out";
     sd.slot_unref(slot);
-    sd.unref(bus);
-    return {};
+    return result;
   }
 
   // Extract the PipeWire node ID from the Start response
   result.pipewire_node = resp.pipewire_node;
+  if(!resp.restore_token.empty())
+    restoreToken = resp.restore_token;
   qDebug() << "WindowCapture PipeWire: got node id:" << result.pipewire_node;
 
   sd.slot_unref(slot);
@@ -610,63 +675,56 @@ static PortalScreenCastResult openPortalScreenCast(uint32_t sourceType)
       sd.error_free(&error);
       if(reply)
         sd.message_unref(reply);
-      sd.unref(bus);
-      return {};
+      return result;
     }
 
+    // The fd read from a message belongs to it, and is closed with it:
+    // duplicate it first.
     int fd = -1;
     sd.message_read_basic(reply, 'h', &fd);
+    result.fd = fd >= 0 ? ::fcntl(fd, F_DUPFD_CLOEXEC, 0) : -1;
     sd.message_unref(reply);
 
-    if(fd < 0)
+    if(result.fd < 0)
     {
       qDebug() << "WindowCapture PipeWire: invalid fd from OpenPipeWireRemote";
-      sd.unref(bus);
-      return {};
+      return result;
     }
-
-    // dup() so the fd outlives the bus connection
-    result.fd = ::dup(fd);
   }
 
-  sd.unref(bus);
   return result;
 }
 
-static bool portalAvailable()
+// Ends a portal session: the desktop stops sharing. The connection stays:
+// the restore tokens of its sessions are only valid on it.
+static void closePortalSession(sd_bus* bus, std::string& session)
 {
   auto& sd = libsdbus::instance();
-  if(!sd.available)
-    return false;
-
-  sd_bus* bus = nullptr;
-  if(sd.open_user(&bus) < 0 || !bus)
-    return false;
-
-  // Try to introspect the portal — just create a method call to verify it exists
-  sd_bus_message* msg = nullptr;
-  int r = sd.message_new_method_call(
-      bus, &msg, PORTAL_DEST, PORTAL_PATH,
-      "org.freedesktop.DBus.Properties", "Get");
-  if(r >= 0 && msg)
+  if(bus && !session.empty())
   {
-    sd.message_append_basic(msg, 's', PORTAL_SCREENCAST_IFACE);
-    sd.message_append_basic(msg, 's', "AvailableSourceTypes");
-
-    sd_bus_error error{nullptr, nullptr, 0};
-    sd_bus_message* reply = nullptr;
-    r = sd.call(bus, msg, 5000000, &error, &reply); // 5s timeout
-    sd.message_unref(msg);
-    if(reply)
-      sd.message_unref(reply);
-    sd.error_free(&error);
-
-    sd.unref(bus);
-    return r >= 0;
+    sd_bus_message* msg = nullptr;
+    if(sd.message_new_method_call(
+           bus, &msg, PORTAL_DEST, session.c_str(), "org.freedesktop.portal.Session",
+           "Close")
+           >= 0
+       && msg)
+    {
+      sd_bus_error error{nullptr, nullptr, 0};
+      sd_bus_message* reply = nullptr;
+      sd.call(bus, msg, 5000000, &error, &reply);
+      sd.message_unref(msg);
+      if(reply)
+        sd.message_unref(reply);
+      sd.error_free(&error);
+    }
   }
+  session.clear();
+}
 
-  sd.unref(bus);
-  return false;
+// What the portal can capture, see portalSupportsMode(); 0 without a portal
+static uint32_t portalSourceTypes()
+{
+  return portalScreenCastProperty("AvailableSourceTypes").value_or(0);
 }
 
 } // anonymous namespace
@@ -676,26 +734,22 @@ static bool portalAvailable()
 class PipeWireWindowCaptureBackend final : public WindowCaptureBackend
 {
 public:
-  ~PipeWireWindowCaptureBackend() override { stop(); }
+  ~PipeWireWindowCaptureBackend() override
+  {
+    stop();
+    if(m_portalBus)
+      libsdbus::instance().unref(m_portalBus);
+  }
 
   bool available() const override
   {
     auto& pw = libremidi::pipewire::load();
-    return pw.stream_available && pw.context_connect_fd && portalAvailable();
+    return pw.stream_available && pw.context_connect_fd && sourceTypes() != 0;
   }
 
   bool supportsMode(CaptureMode mode) const override
   {
-    switch(mode)
-    {
-      case CaptureMode::Window:
-      case CaptureMode::SingleScreen:
-      case CaptureMode::AllScreens:
-        return true;
-      case CaptureMode::Region:
-        return false;
-    }
-    return false;
+    return portalSupportsMode(sourceTypes(), mode);
   }
 
   std::vector<CapturableWindow> enumerate() override
@@ -712,13 +766,31 @@ public:
     return {};
   }
 
+  std::string problem() const override { return m_problem; }
+  bool asksUser(CaptureMode mode) const override { return supportsMode(mode); }
+
   bool start(const CaptureTarget& target) override
   {
     stop();
+    m_problem.clear();
 
     auto& pw = libremidi::pipewire::load();
     if(!pw.stream_available || !pw.context_connect_fd)
       return false;
+
+    if(!supportsMode(target.mode))
+    {
+      m_problem = target.mode == CaptureMode::Region
+                      ? "A region of the screen cannot be captured through the "
+                        "screen sharing service of the desktop: capture a screen "
+                        "or a window instead."
+                  : target.mode == CaptureMode::Window
+                      ? "The screen sharing service of the desktop cannot capture "
+                        "a single window: capture a screen instead."
+                      : "The screen sharing service of the desktop cannot capture "
+                        "a screen: capture a window instead.";
+      return false;
+    }
 
     // Choose portal source type based on capture mode
     uint32_t sourceType = PORTAL_SOURCE_WINDOW;
@@ -732,15 +804,20 @@ public:
         sourceType = PORTAL_SOURCE_MONITOR;
         break;
       case CaptureMode::Region:
-        // Region not supported on PipeWire
         return false;
     }
 
     // Run the portal flow to get a PipeWire fd and node ID.
-    auto portalResult = openPortalScreenCast(sourceType);
+    auto portalResult = openPortalScreenCast(portalBus(), sourceType, m_restoreToken);
+    m_portalSession = portalResult.session;
     if(portalResult.fd < 0)
     {
       qDebug() << "WindowCapture PipeWire: portal flow failed";
+      closePortalSession(m_portalBus, m_portalSession);
+      m_problem
+          = "The screen sharing service of the desktop gave nothing to "
+            "capture: the request was cancelled, refused, or not "
+            "answered within a minute.";
       return false;
     }
     m_pipewireNode = portalResult.pipewire_node;
@@ -764,6 +841,7 @@ public:
       qDebug()
           << "WindowCapture PipeWire: context attach to portal fd failed";
       m_pwContext.reset();
+      closePortalSession(m_portalBus, m_portalSession);
       return false;
     }
 
@@ -878,6 +956,7 @@ public:
     // No "wrong context" errors because everything proxy-shaped is
     // destroyed while the loop is still alive.
     m_pwContext.reset();
+    closePortalSession(m_portalBus, m_portalSession);
 
     {
       std::lock_guard lock(m_frameMutex);
@@ -1123,44 +1202,99 @@ private:
   uint64_t m_drmModifier{0};
   int m_dmabufStride{0};
   int m_dmabufOffset{0};
+
+  // AvailableSourceTypes, read once
+  uint32_t sourceTypes() const
+  {
+    if(!m_sourceTypesRead)
+    {
+      m_sourceTypes = portalSourceTypes();
+      m_sourceTypesRead = true;
+    }
+    return m_sourceTypes;
+  }
+  mutable uint32_t m_sourceTypes{};
+  mutable bool m_sourceTypesRead{};
+
+  std::string m_problem;
+  // From the last portal session: lets the next one skip the picker.
+  std::string m_restoreToken;
+  // The connection to the portal, for as long as the backend lives: the
+  // portal ends a session with the connection that made it, and only
+  // honours a restore token (persist_mode 1) on the connection it was
+  // given on.
+  sd_bus* portalBus()
+  {
+    auto& sd = libsdbus::instance();
+    if(!m_portalBus && sd.available && (sd.open_user(&m_portalBus) < 0 || !m_portalBus))
+      m_portalBus = nullptr;
+    return m_portalBus;
+  }
+  sd_bus* m_portalBus{};
+  // The session being captured
+  std::string m_portalSession;
 };
 
-// ─── Linux factory: X11 first, then PipeWire ────────────────────────────────
-
-std::unique_ptr<WindowCaptureBackend> createWindowCaptureBackend()
-{
-  // Try X11 first (works on X11 sessions and XWayland)
-#if defined(HAS_X11_WINDOW_CAPTURE)
-  if(auto x11 = createX11Backend())
-    return x11;
-#endif
-
-  // Try PipeWire (native Wayland via xdg-desktop-portal)
-  auto pw = std::make_unique<PipeWireWindowCaptureBackend>();
-  if(pw->available())
-    return pw;
-
-  return nullptr;
-}
-
-} // namespace Gfx::WindowCapture
-
-#else // !SCORE_HAS_PIPEWIRE_VIDEO_IO
-
-namespace Gfx::WindowCapture
-{
-#if defined(HAS_X11_WINDOW_CAPTURE)
-std::unique_ptr<WindowCaptureBackend> createX11Backend();
-#endif
-
-std::unique_ptr<WindowCaptureBackend> createWindowCaptureBackend()
-{
-#if defined(HAS_X11_WINDOW_CAPTURE)
-  return createX11Backend();
-#else
-  return nullptr;
-#endif
-}
 } // namespace Gfx::WindowCapture
 
 #endif // SCORE_HAS_PIPEWIRE_VIDEO_IO
+
+// ─── Linux factory ──────────────────────────────────────────────────────────
+
+namespace Gfx::WindowCapture
+{
+
+std::unique_ptr<WindowCaptureBackend> createWindowCaptureBackend()
+{
+#if defined(HAS_X11_WINDOW_CAPTURE)
+  const auto x11 = probeX11Display();
+#else
+  const auto x11 = X11Display::Absent;
+#endif
+  const bool wayland = isWaylandSession(
+      std::getenv("WAYLAND_DISPLAY"), std::getenv("XDG_SESSION_TYPE"));
+
+  const auto order = linuxBackendOrder(x11, wayland);
+  for(const auto backend : order)
+  {
+    switch(backend)
+    {
+      case LinuxBackend::X11:
+#if defined(HAS_X11_WINDOW_CAPTURE)
+        if(auto x = createX11Backend(false))
+          return x;
+#endif
+        break;
+      case LinuxBackend::Portal:
+#if defined(SCORE_HAS_PIPEWIRE_VIDEO_IO)
+        if(auto pw = std::make_unique<PipeWireWindowCaptureBackend>(); pw->available())
+        {
+#if defined(HAS_X11_WINDOW_CAPTURE)
+          // The windows of X11 applications remain capturable through
+          // Xwayland when the portal does not offer windows.
+          if(std::ranges::find(order, LinuxBackend::X11OnXWayland) != order.end())
+            if(auto x = createX11Backend(true))
+              return std::make_unique<FirstSupportingBackend>(
+                  std::move(pw), std::move(x));
+#endif
+          return pw;
+        }
+#endif
+        break;
+      case LinuxBackend::X11OnXWayland:
+#if defined(HAS_X11_WINDOW_CAPTURE)
+        if(auto x = createX11Backend(true))
+        {
+          qWarning() << "Window capture: Wayland session without a screen "
+                        "sharing service (xdg-desktop-portal): only windows of "
+                        "X11 applications can be captured.";
+          return x;
+        }
+#endif
+        break;
+    }
+  }
+  return nullptr;
+}
+
+} // namespace Gfx::WindowCapture

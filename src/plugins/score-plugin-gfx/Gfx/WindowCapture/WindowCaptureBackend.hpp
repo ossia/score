@@ -126,6 +126,10 @@ struct WindowCaptureBackend
   //! Why the last start() or grab() gave nothing, in words for the user;
   //! empty when there is nothing to say.
   virtual std::string problem() const { return {}; }
+  //! Whether start(), in this mode, has the desktop ask the user what to
+  //! capture, and waits for the answer: the target is not chosen in score
+  //! then, and nothing should start a capture only to show a preview.
+  virtual bool asksUser(CaptureMode) const { return false; }
 };
 
 // Returns the appropriate backend for the current platform and session type.

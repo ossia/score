@@ -457,6 +457,15 @@ private:
     auto mode = static_cast<CaptureMode>(
         m_modeCombo->currentData().toInt());
 
+    if(m_previewBackend->asksUser(mode))
+    {
+      m_preview->setWordWrap(true);
+      m_preview->setText(
+          tr("The desktop asks which screen or window to share when the "
+             "capture starts: there is no preview here."));
+      return;
+    }
+
     CaptureTarget target;
     target.mode = mode;
 

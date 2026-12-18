@@ -1,4 +1,5 @@
 #include <Gfx/WindowCapture/WindowCaptureBackend.hpp>
+#include <Gfx/WindowCapture/WindowCapture_linux.hpp>
 
 #include <score/tools/DynamicLibrary.hpp>
 
@@ -43,6 +44,7 @@ using XQueryTree_t = Status (*)(
     Display*, Window, Window*, Window*, Window**, unsigned int*);
 using XFreePixmap_t = int (*)(Display*, Pixmap);
 using XSync_t = int (*)(Display*, Bool);
+using XQueryExtension_t = Bool (*)(Display*, const char*, int*, int*, int*);
 
 // XComposite
 using XCompositeQueryExtension_t = Bool (*)(Display*, int*, int*);
@@ -83,6 +85,7 @@ struct libx11
   XDestroyImage_t DestroyImage{};
   XFreePixmap_t FreePixmap{};
   XSync_t Sync{};
+  XQueryExtension_t QueryExtension{};
 
   // XShm (from libXext)
   XShmQueryExtension_t ShmQueryExtension{};
@@ -148,6 +151,7 @@ private:
     DestroyImage = sym<XDestroyImage_t>(*m_x11, "XDestroyImage");
     FreePixmap = sym<XFreePixmap_t>(*m_x11, "XFreePixmap");
     Sync = sym<XSync_t>(*m_x11, "XSync");
+    QueryExtension = sym<XQueryExtension_t>(*m_x11, "XQueryExtension");
 
     ShmQueryExtension = sym<XShmQueryExtension_t>(*m_xext, "XShmQueryExtension");
     ShmCreateImage = sym<XShmCreateImage_t>(*m_xext, "XShmCreateImage");
@@ -200,10 +204,18 @@ private:
 class X11WindowCaptureBackend final : public WindowCaptureBackend
 {
 public:
+  explicit X11WindowCaptureBackend(bool xwayland)
+      : m_xwayland{xwayland}
+  {
+  }
+
   bool available() const override { return libx11::instance().available; }
 
   bool supportsMode(CaptureMode mode) const override
   {
+    // Xwayland has no image of the screen
+    if(m_xwayland)
+      return mode == CaptureMode::Window;
     switch(mode)
     {
       case CaptureMode::Window:
@@ -406,6 +418,18 @@ public:
     if(!x11.available)
     {
       m_problem = "The X11 libraries could not be loaded.";
+      return false;
+    }
+
+    // Xwayland gives the root window as all black, without an error: it
+    // only has the image of its own X11 clients, not of the desktop.
+    if(m_xwayland && target.mode != CaptureMode::Window)
+    {
+      m_problem
+          = "The screen cannot be captured through Xwayland, and the "
+            "screen sharing service of the desktop (xdg-desktop-portal) "
+            "is not available. Only windows of X11 applications can be "
+            "captured.";
       return false;
     }
 
@@ -854,13 +878,60 @@ private:
   int m_captureY{};
   bool m_running{};
   bool m_useComposite{};
+  bool m_xwayland{};
 };
+
+namespace
+{
+// Xwayland names itself with the XWAYLAND extension since 23.1. Before
+// (Debian 12 has 22.1), there is no such extension, but its RandR outputs
+// may be named XWAYLAND0, XWAYLAND1... Neither proves the contrary: later
+// versions report the compositor's own output names, so the caller also
+// looks at the session.
+bool isXWayland(const libx11& x11, Display* dpy)
+{
+  int opcode{}, event{}, error{};
+  if(x11.QueryExtension && x11.QueryExtension(dpy, "XWAYLAND", &opcode, &event, &error))
+    return true;
+
+  if(!x11.hasRandR)
+    return false;
+  bool found = false;
+  if(auto* res = x11.RRGetScreenResourcesCurrent(dpy, x11.DefaultRootWindow(dpy)))
+  {
+    for(int i = 0; i < res->noutput && !found; i++)
+    {
+      if(auto* out = x11.RRGetOutputInfo(dpy, res, res->outputs[i]))
+      {
+        found = out->name && std::strncmp(out->name, "XWAYLAND", 8) == 0;
+        x11.RRFreeOutputInfo(out);
+      }
+    }
+    x11.RRFreeScreenResources(res);
+  }
+  return found;
+}
+}
+
+X11Display probeX11Display()
+{
+  auto& x11 = libx11::instance();
+  if(!x11.available)
+    return X11Display::Absent;
+
+  Display* dpy = x11.OpenDisplay(nullptr);
+  if(!dpy)
+    return X11Display::Absent;
+  const bool xwayland = isXWayland(x11, dpy);
+  x11.CloseDisplay(dpy);
+  return xwayland ? X11Display::XWayland : X11Display::Native;
+}
 
 // Platform factory function for Linux — X11 backend
 // (PipeWire backend is in WindowCapture_pipewire.cpp; selection happens
 // in createWindowCaptureBackend())
 
-std::unique_ptr<WindowCaptureBackend> createX11Backend()
+std::unique_ptr<WindowCaptureBackend> createX11Backend(bool xwayland)
 {
   auto& x11 = libx11::instance();
   if(!x11.available)
@@ -872,7 +943,6 @@ std::unique_ptr<WindowCaptureBackend> createX11Backend()
     return nullptr;
   x11.CloseDisplay(dpy);
 
-  auto backend = std::make_unique<X11WindowCaptureBackend>();
-  return backend;
+  return std::make_unique<X11WindowCaptureBackend>(xwayland);
 }
 }

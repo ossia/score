@@ -7,7 +7,7 @@
 // of the screen cannot be read that way (the server answers BadMatch), which
 // makes the capture that follows a resize fail on demand.
 
-#include <Gfx/WindowCapture/WindowCaptureBackend.hpp>
+#include <Gfx/WindowCapture/WindowCapture_linux.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -29,11 +29,6 @@
 #include <unistd.h>
 
 extern char** environ;
-
-namespace Gfx::WindowCapture
-{
-std::unique_ptr<WindowCaptureBackend> createX11Backend();
-}
 
 using namespace Gfx::WindowCapture;
 
@@ -134,7 +129,7 @@ TEST_CASE(
   XMapWindow(dpy, win);
   XSync(dpy, false);
 
-  auto backend = createX11Backend();
+  auto backend = createX11Backend(false);
   REQUIRE(backend);
   CaptureTarget target;
   target.mode = CaptureMode::Window;
@@ -198,7 +193,7 @@ TEST_CASE(
   XMapWindow(dpy, win);
   XSync(dpy, false);
 
-  auto backend = createX11Backend();
+  auto backend = createX11Backend(false);
   REQUIRE(backend);
   CaptureTarget target;
   target.mode = CaptureMode::Window;
@@ -243,7 +238,7 @@ TEST_CASE("a capture that has no image says why", "[unit][windowcapture]")
   XMapWindow(dpy, win);
   XSync(dpy, false);
 
-  auto backend = createX11Backend();
+  auto backend = createX11Backend(false);
   REQUIRE(backend);
   CaptureTarget target;
   target.mode = CaptureMode::Window;
@@ -292,7 +287,7 @@ TEST_CASE("a capture that has no image says why", "[unit][windowcapture]")
 TEST_CASE("a capture of the session's screen is opaque", "[.session][windowcapture]")
 {
   XSetErrorHandler(ignoreXErrors);
-  auto backend = createX11Backend();
+  auto backend = createX11Backend(false);
   if(!backend)
     SKIP("no X display");
   CaptureTarget target;
@@ -310,4 +305,77 @@ TEST_CASE("a capture of the session's screen is opaque", "[.session][windowcaptu
       transparent += frame.data[std::size_t(y) * frame.stride + x * 4 + 3] != 255;
   CHECK(transparent == 0);
   backend->stop();
+}
+
+TEST_CASE("an X server is not taken for Xwayland", "[unit][windowcapture]")
+{
+  PrivateXvfb xvfb;
+  if(xvfb.display.empty())
+    SKIP("Xvfb is not available");
+  setenv("DISPLAY", xvfb.display.c_str(), 1);
+  XSetErrorHandler(ignoreXErrors);
+
+  CHECK(probeX11Display() == X11Display::Native);
+}
+
+// Xwayland answers a capture of its root window with black, and no error:
+// such a capture is refused, with the reason, rather than started.
+TEST_CASE(
+    "through Xwayland, the screen is refused with a reason and windows are captured",
+    "[unit][windowcapture]")
+{
+  PrivateXvfb xvfb;
+  if(xvfb.display.empty())
+    SKIP("Xvfb is not available");
+  setenv("DISPLAY", xvfb.display.c_str(), 1);
+  XSetErrorHandler(ignoreXErrors);
+
+  Display* dpy = XOpenDisplay(xvfb.display.c_str());
+  REQUIRE(dpy);
+  const Window win
+      = XCreateSimpleWindow(dpy, DefaultRootWindow(dpy), 0, 0, 300, 120, 0, 0, 0x336699);
+  XMapWindow(dpy, win);
+  XSync(dpy, false);
+
+  auto xwayland = createX11Backend(true);
+  REQUIRE(xwayland);
+  CHECK(xwayland->supportsMode(CaptureMode::Window));
+  CHECK_FALSE(xwayland->supportsMode(CaptureMode::AllScreens));
+  CHECK_FALSE(xwayland->supportsMode(CaptureMode::SingleScreen));
+  CHECK_FALSE(xwayland->supportsMode(CaptureMode::Region));
+  for(auto mode :
+      {CaptureMode::AllScreens, CaptureMode::SingleScreen, CaptureMode::Region})
+  {
+    CaptureTarget target;
+    target.mode = mode;
+    target.regionW = 64;
+    target.regionH = 64;
+    CHECK_FALSE(xwayland->start(target));
+    CHECK_FALSE(xwayland->problem().empty());
+    CHECK(xwayland->grab().type == CapturedFrame::None);
+  }
+
+  CaptureTarget window;
+  window.mode = CaptureMode::Window;
+  window.windowId = win;
+  REQUIRE(xwayland->start(window));
+  CHECK(xwayland->grab().type == CapturedFrame::CPU_BGRA);
+  xwayland->stop();
+
+  // The same screen, on an X server
+  auto x11 = createX11Backend(false);
+  REQUIRE(x11);
+  CHECK(x11->supportsMode(CaptureMode::AllScreens));
+  CHECK(x11->supportsMode(CaptureMode::Region));
+  CaptureTarget screen;
+  screen.mode = CaptureMode::AllScreens;
+  REQUIRE(x11->start(screen));
+  const auto frame = x11->grab();
+  CHECK(frame.type == CapturedFrame::CPU_BGRA);
+  CHECK(frame.width == 640);
+  CHECK(frame.height == 480);
+  x11->stop();
+
+  XDestroyWindow(dpy, win);
+  XCloseDisplay(dpy);
 }
