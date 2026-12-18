@@ -15,6 +15,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QLabel>
 #include <QHBoxLayout>
 #include <QLineEdit>
 #include <QListWidget>
@@ -206,6 +207,16 @@ InspectorWidget::InspectorWidget(
       m_disp.submit(new SetMaxEventsPerTick{process(), m_maxEvents->value()});
   });
 
+  m_streamInfo = new QLabel{this};
+  m_streamInfo->setObjectName(QStringLiteral("streamInfo"));
+  m_streamInfo->setWordWrap(true);
+  m_streamInfo->setToolTip(
+      tr("Larger than the memory budget (Settings > Data): played from the file, a "
+         "part at a time. Rows that were not read in time when they played are "
+         "missed: their outlets keep their last value."));
+  lay->addRow(m_streamInfo);
+  con(proc, &ProcessModel::streamMissesChanged, this, [this] { updateStorage(); });
+
   m_columns = new QListWidget{this};
   m_columns->setObjectName(QStringLiteral("columns"));
   lay->addRow(tr("Columns"), m_columns);
@@ -339,9 +350,31 @@ void InspectorWidget::updateStorage()
   m_storage->setCurrentIndex(embedded ? 1 : 0);
   // Referencing needs a file; embedding, a table to keep
   setItemEnabled(*m_storage, 0, embedded ? !p.source().isEmpty() : true);
-  setItemEnabled(*m_storage, 1, embedded ? true : bool(p.table()));
+  // A streamed table is too large to be kept in the document
+  setItemEnabled(*m_storage, 1, embedded ? true : bool(p.table()) && !p.stream());
   m_reload->setEnabled(!embedded && !p.source().isEmpty());
-  m_convert->setEnabled(bool(p.table()));
+  const QString refused = cannotConvert(p);
+  m_convert->setEnabled(bool(p.table()) && refused.isEmpty());
+  m_convert->setToolTip(
+      refused.isEmpty()
+          ? tr("An automation per numeric column with an outlet, one per float of a "
+               "vector")
+          : refused);
+
+  if(const auto& s = p.stream())
+  {
+    QString text = tr("Streamed: %n row(s) played from the file", nullptr,
+                      int(std::min<int64_t>(s->schema.rows, INT32_MAX)));
+    if(p.streamMisses() > 0)
+      text += tr(", %1 missed").arg(p.streamMisses());
+    m_streamInfo->setText(text);
+    m_streamInfo->setVisible(true);
+  }
+  else
+  {
+    m_streamInfo->clear();
+    m_streamInfo->setVisible(false);
+  }
 }
 
 void InspectorWidget::probeFileColumns()

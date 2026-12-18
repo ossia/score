@@ -170,6 +170,10 @@ convertToAutomations(const ProcessModel& proc, const score::DocumentContext& ctx
   if(!interval)
     return res;
 
+  res.refused = cannotConvert(proc);
+  if(!res.refused.isEmpty())
+    return res;
+
   auto curves = automationCurves(proc);
   res.skipped = std::move(curves.skipped);
   res.empty = std::move(curves.empty);
@@ -200,6 +204,14 @@ convertToAutomations(const ProcessModel& proc, const score::DocumentContext& ctx
   return res;
 }
 
+QString cannotConvert(const ProcessModel& proc)
+{
+  // Its rows are not in memory, and as many points would not be either
+  if(proc.stream())
+    return QObject::tr("Streamed data cannot be converted to automations");
+  return {};
+}
+
 QString ConvertToAutomations::title() const noexcept
 {
   return QObject::tr("Convert to automations");
@@ -219,6 +231,16 @@ void ConvertToAutomations::apply(
   const auto res = convertToAutomations(*p, ctx);
   if(!qobject_cast<QApplication*>(qApp))
     return;
+  if(!res.refused.isEmpty())
+  {
+    auto* box = new QMessageBox{
+        QMessageBox::Information, title(), res.refused, QMessageBox::Ok,
+        qApp->activeWindow()};
+    box->setAttribute(Qt::WA_DeleteOnClose);
+    box->setObjectName(QStringLiteral("DatasetCannotConvert"));
+    box->open();
+    return;
+  }
   if(res.skipped.isEmpty() && res.empty.isEmpty())
     return;
 

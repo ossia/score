@@ -1,5 +1,6 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
 #include <score_test/Project.hpp>
 
 #include <Process/Dataflow/Port.hpp>
@@ -33,6 +34,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
 #include <cstring>
 
 using namespace Dataset;
@@ -701,6 +703,124 @@ TEST_CASE("Dataset process: referenced file reloads", "[dataset][serialization]"
   });
 }
 
+namespace
+{
+//! Reads that wait until released, then give one row whatever was asked:
+//! a read that ends after the process moved on.
+struct HeldReader final : Reader
+{
+  SCORE_CONCRETE("c4f0e2a7-1b9d-4f3e-8a2c-6d5e7f9a0b31")
+public:
+  static inline std::atomic_bool released{};
+  static inline std::atomic_bool honourCancel{};
+  static inline std::atomic_int started{};
+  static inline std::atomic_int ended{};
+
+  QString format() const noexcept override { return QStringLiteral("held"); }
+  QSet<QString> extensions() const noexcept override { return {QStringLiteral("held")}; }
+  std::optional<Probe> probe(const QString&, QString& error) const override
+  {
+    error = QStringLiteral("not probed in this test");
+    return {};
+  }
+  TablePtr read(const QString&, const Recipe&, Progress& progress, QString& error)
+      const override
+  {
+    started++;
+    while(!released)
+      QThread::msleep(1);
+    TablePtr t;
+    if(honourCancel && progress.cancelled())
+      error = QStringLiteral("Cancelled");
+    else
+    {
+      TableBuilder b{1};
+      b.setName(0, "held");
+      b.number(0, 42., true);
+      b.endRow();
+      t = b.finalize();
+    }
+    ended++;
+    return t;
+  }
+};
+
+void registerHeldReader(const score::GUIApplicationContext& ctx)
+{
+  auto& readers = const_cast<ReaderList&>(ctx.interfaces<ReaderList>());
+  if(!readers.forFormat(QStringLiteral("held")))
+    readers.insert(std::make_unique<HeldReader>());
+}
+
+//! The read of `file` started by `start`, held; then `then`, then released:
+//! what the read gave has been delivered to the process.
+template <typename Start, typename Then>
+void overtake(Start start, Then then)
+{
+  HeldReader::released = false;
+  const int started = HeldReader::started;
+  const int ended = HeldReader::ended;
+  start();
+  REQUIRE(waitFor([&] { return HeldReader::started == started + 1; }));
+  then();
+  HeldReader::released = true;
+  REQUIRE(waitFor([&] { return HeldReader::ended == ended + 1; }));
+  // Its result is posted to the GUI thread
+  for(int i = 0; i < 20; i++)
+  {
+    QCoreApplication::processEvents();
+    QThread::msleep(1);
+  }
+}
+}
+
+// The read of a file the process no longer reads is not installed: not when
+// the source is cleared (the undo of a first file chosen), nor when a file
+// that no reader takes is chosen. A cleared source leaves no table, as the
+// document saved then would, and does not stay Loading.
+TEST_CASE(
+    "Dataset process: a read overtaken by a clear or another file is not installed",
+    "[dataset][serialization][async]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    registerHeldReader(ctx);
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    QObject* owner = new QObject{&doc->model()};
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = dir.filePath("data.held");
+    score::test::write_file(file, "x");
+
+    for(bool honour : {false, true})
+    {
+      INFO("the read sees its cancel: " << honour);
+      HeldReader::honourCancel = honour;
+      ProcessModel p{TimeVal::fromMsecs(1000.), Id<Process::ProcessModel>{1}, owner};
+      overtake([&] { p.setSource(file); }, [&] {
+        CHECK(p.status() == ProcessModel::Status::Loading);
+        p.setSource(QString{});
+      });
+      CHECK(!p.table());
+      CHECK(p.status() == ProcessModel::Status::Empty);
+      CHECK(p.outlets().empty());
+
+      // Then a file with a table, then one no reader takes: the error
+      // stays, the table of the file overtaken does not come
+      overtake([&] { p.setSource(file); }, [] {});
+      REQUIRE(p.table());
+      REQUIRE(p.table()->rows == 1);
+      const TablePtr before = p.table();
+      overtake([&] { p.setSource(dir.filePath("other.held")); }, [&] {
+        p.setSource(dir.filePath("data.nothing"));
+        CHECK(p.status() == ProcessModel::Status::Error);
+      });
+      CHECK(p.status() == ProcessModel::Status::Error);
+      CHECK(p.table() == before);
+    }
+  });
+}
+
 TEST_CASE("Dataset process: malformed process document", "[dataset][serialization]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -788,6 +908,71 @@ TEST_CASE("Dataset process in a document: save and load", "[dataset][serializati
       REQUIRE(back->table());
       CHECK(sameContents(*table, *back->table()));
     }
+  });
+}
+
+// Embedding keeps the table it embedded: redone after the file was read again
+// (Reload, outside the history), and replayed as the command is saved for
+// crash recovery on a process whose file is still being read.
+TEST_CASE(
+    "Dataset process: embedding keeps the table it embedded, through undo and redo",
+    "[dataset][serialization][storage]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = dir.filePath("data.csv");
+    score::test::write_file(file, "time,x\n0,1\n1,2\n");
+
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = dynamic_cast<ProcessModel*>(score::test::add_process(
+        *doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+    REQUIRE(proc);
+    Recipe r;
+    r.format = "csv";
+    r.timeColumn = 0;
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new SetRecipe{*proc, r});
+    disp.submit(new SetSource{*proc, file});
+    REQUIRE(waitFor([&] { return proc->status() == ProcessModel::Status::Ready; }));
+    const TablePtr embedded = proc->table();
+    REQUIRE(embedded);
+    REQUIRE(embedded->value(0, 1) == ossia::value{2});
+
+    disp.submit(new SetStorage{*proc, StorageMode::Embedded});
+    CHECK(proc->table() == embedded);
+    const QByteArray saved = doc->commandStack().command(doc->commandStack().currentIndex() - 1)->serialize();
+    doc->commandStack().undo();
+    CHECK(proc->storage() == StorageMode::Reference);
+
+    // The file changes and is read again
+    score::test::write_file(file, "time,x\n0,1\n1,7\n");
+    proc->reload();
+    REQUIRE(waitFor([&] { return proc->status() == ProcessModel::Status::Ready; }));
+    REQUIRE(proc->table()->value(0, 1) == ossia::value{7});
+
+    doc->commandStack().redo();
+    CHECK(proc->storage() == StorageMode::Embedded);
+    CHECK(proc->table() == embedded);
+    doc->commandStack().undo();
+    proc->reload();
+    REQUIRE(waitFor([&] { return proc->status() == ProcessModel::Status::Ready; }));
+    REQUIRE(proc->table()->value(0, 1) == ossia::value{7});
+
+    // Replayed from what was saved, while the file is being read
+    proc->reload();
+    REQUIRE(proc->status() == ProcessModel::Status::Loading);
+    SetStorage replayed;
+    replayed.deserialize(saved);
+    replayed.redo(doc->context());
+    CHECK(proc->storage() == StorageMode::Embedded);
+    REQUIRE(proc->table());
+    CHECK(sameContents(*proc->table(), *embedded));
+    score::test::run_events_for(200);
+    CHECK(proc->status() == ProcessModel::Status::Ready);
+    REQUIRE(proc->table());
+    CHECK(sameContents(*proc->table(), *embedded));
   });
 }
 

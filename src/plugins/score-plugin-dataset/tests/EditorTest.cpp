@@ -30,9 +30,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
 #include <score_test/Project.hpp>
 
+#include <atomic>
 #include <cstring>
+#include <stdexcept>
 #include <limits>
 
 using namespace score::test;
@@ -620,6 +623,102 @@ TEST_CASE("Dataset editor: a referenced table is embedded to be edited", "[datas
     stack.redo();
     REQUIRE(m.setData(m.index(2, 1), "30", Qt::EditRole));
     CHECK(asked == 2);
+  });
+}
+
+namespace
+{
+//! A streamed table's pages read from memory, held while `hold` is set
+struct HeldPages final : RowSource
+{
+  TablePtr table;
+  mutable std::atomic<int> reads{}, inFlight{}, mostInFlight{}, throws{};
+  std::atomic<bool> hold{true};
+  bool read(int64_t first, int64_t count, Table& out, QString&) const override
+  {
+    reads++;
+    const int n = ++inFlight;
+    for(int m = mostInFlight; n > m && !mostInFlight.compare_exchange_weak(m, n);)
+      ;
+    while(hold)
+      QThread::msleep(1);
+    inFlight--;
+    if(throws > 0)
+    {
+      throws--;
+      throw std::runtime_error("the disk went away");
+    }
+    prepareChunk(*table, count, out);
+    const auto& c = table->columns[0];
+    auto& dst = out.numericBlocks[c.offset].mut();
+    const auto& src = table->numericBlocks[c.offset];
+    std::copy_n(src.begin() + first, count, dst.begin());
+    return true;
+  }
+};
+}
+
+// The grid of a streamed table scrolled quickly over 40 pages while its file
+// is slow: two pages read at once, the last asked first, the oldest dropped;
+// a read that throws is answered; a closed grid reads nothing more.
+TEST_CASE("Dataset editor: the pages of a slow streamed table", "[dataset][editor][stream]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    constexpr int64_t pages = 60;
+    TableBuilder b{1};
+    b.setName(0, "v");
+    for(int64_t r = 0; r < pages * TableModel::pageRows; r++)
+    {
+      b.time(r * 1'000'000);
+      b.number(0, double(r), false);
+      b.endRow();
+    }
+    auto source = std::make_shared<HeldPages>();
+    source->table = b.finalize();
+    auto stream = std::make_shared<Stream>();
+    stream->source = source;
+    stream->schema = *source->table;
+
+    auto m = std::make_unique<TableModel>();
+    m->setStream(stream, TimeUnit::Seconds);
+    const auto ask = [&](int64_t page) {
+      return cell(*m, int(page * TableModel::pageRows), 1);
+    };
+    for(int64_t p = 0; p < 40; p++)
+      CHECK(ask(p) == QStringLiteral("..."));
+    run_events_for(100);
+    CHECK(source->mostInFlight <= int(TableModel::maxReads));
+    CHECK(source->reads <= int(TableModel::maxReads));
+    CHECK(m->pendingPages() <= TableModel::maxPages + TableModel::maxReads);
+
+    source->hold = false;
+    REQUIRE(waitFor([&] { return m->pendingPages() == 0; }));
+    CHECK(source->mostInFlight <= int(TableModel::maxReads));
+    // The two first, then the 32 last asked, the last first; the 6 between
+    // were scrolled away. The 32 pages kept are those read last: 8 to 39.
+    CHECK(source->reads == int(TableModel::maxReads + TableModel::maxPages));
+    CHECK(ask(39) == QStringLiteral("9984"));
+    CHECK(ask(8) == QStringLiteral("2048"));
+
+    // A read that throws is answered: the page is read again when shown
+    source->throws = 1;
+    CHECK(ask(50) == QStringLiteral("..."));
+    REQUIRE(waitFor([&] { return m->pendingPages() == 0; }));
+    CHECK(ask(50) == QStringLiteral("..."));
+    REQUIRE(waitFor([&] { return ask(50) == QStringLiteral("12800"); }));
+
+    // Closed while its file is slow: the pages not started are not read
+    source->hold = true;
+    const int before = source->reads;
+    for(int64_t p = 51; p < 59; p++)
+      (void)ask(p);
+    run_events_for(100);
+    const int started = source->reads - before;
+    CHECK(started <= int(TableModel::maxReads));
+    m.reset();
+    source->hold = false;
+    run_events_for(300);
+    CHECK(source->reads - before == started);
   });
 }
 

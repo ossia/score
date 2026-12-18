@@ -25,7 +25,10 @@ LayerView::~LayerView() = default;
 void LayerView::rebuild()
 {
   const auto cols = m_model.outputColumns();
-  m_plot.build(m_model.table(), m_model.range(), cols);
+  if(const auto& s = m_model.stream())
+    m_plot.build(s, m_model.range(), cols);
+  else
+    m_plot.build(m_model.table(), m_model.range(), cols);
   update();
 }
 
@@ -66,6 +69,18 @@ void LayerView::paint_impl(QPainter* painter) const
 
   m_plot.paint(
       p, bounds, exposed, m_pxPerNs, m_periodPx, m_playheadNs, m_playheadRepetition);
+
+  if(m_model.stream() && m_message.isEmpty())
+  {
+    // Played from the file: what is drawn is an overview
+    const auto& skin = score::Skin::instance();
+    p.setFont(skin.Medium7Pt);
+    p.setPen(skin.Gray.main.pen_cosmetic);
+    QString text = tr("streaming");
+    if(const auto m = m_model.streamMisses(); m > 0)
+      text += tr(", %n row(s) missed", nullptr, int(std::min<int64_t>(m, INT32_MAX)));
+    p.drawText(bounds.adjusted(4., 2., -4., -2.), Qt::AlignRight | Qt::AlignTop, text);
+  }
 
   if(!m_message.isEmpty())
   {

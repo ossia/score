@@ -2,8 +2,15 @@
 
 #include <Dataset/Readers/MappedFile.hpp>
 
+#include <ossia/math/safe_math.hpp>
+
+#include <algorithm>
 #include <charconv>
+#include <cmath>
+#include <limits>
 #include <cstring>
+#include <mutex>
+#include <string>
 
 namespace Dataset
 {
@@ -402,6 +409,181 @@ TablePtr NPYReader::readData(
   catch(...)
   {
     error = QObject::tr("Cannot read the .npy data");
+  }
+  return {};
+}
+}
+
+namespace Dataset
+{
+namespace
+{
+//! A streamed .npy file: its rows read from the file by ranges once indexed.
+class NpyRowSource final : public RowSource
+{
+public:
+  //! Not mapped once indexed
+  std::unique_ptr<detail::MappedFile> file;
+  Header header;
+  std::vector<int> cols;
+  Table layout;
+
+  bool read(int64_t first, int64_t count, Table& out, QString& error) const override
+  {
+    if(first < 0 || count < 0 || first + count > header.rows)
+    {
+      error = QObject::tr("Rows out of the file");
+      return false;
+    }
+    prepareChunk(layout, count, out);
+    const int64_t row_bytes = header.cols * int64_t(header.size);
+    std::lock_guard lock{m_mutex};
+    if(!file->readAt(
+           int64_t(header.data_offset) + first * row_bytes, count * row_bytes, m_bytes,
+           error))
+      return false;
+    for(std::size_t k = 0; k < cols.size(); k++)
+    {
+      auto& dst = out.numericBlocks[layout.columns[k].offset].mut();
+      const char* p = m_bytes.data() + cols[k] * header.size;
+      for(int64_t r = 0; r < count; r++, p += row_bytes)
+        dst[r] = float(element(header, p).d);
+    }
+    return true;
+  }
+
+private:
+  mutable std::mutex m_mutex;
+  mutable std::string m_bytes;
+};
+}
+
+int64_t NPYReader::memoryEstimate(const QString& path, const Recipe& recipe) const
+{
+  detail::MappedFile f{path};
+  if(!f.ok)
+    return 0;
+  Header h;
+  QString error;
+  if(!parseHeader(f.data, h, error))
+    return int64_t(f.data.size());
+  const auto cols = detail::selectedColumns(recipe, int(h.cols));
+  const int64_t rows = recipe.maxRows >= 0 ? std::min(recipe.maxRows, h.rows) : h.rows;
+  return rows * (int64_t(cols.size()) * 4 + (recipe.timeColumn >= 0 ? 8 : 0));
+}
+
+StreamPtr NPYReader::openStream(
+    const QString& path, const Recipe& recipe, Progress& progress, QString& error) const
+{
+  try
+  {
+    auto src = std::make_shared<NpyRowSource>();
+    src->file = std::make_unique<detail::MappedFile>(path);
+    if(!src->file->ok)
+    {
+      error = src->file->error;
+      return {};
+    }
+    const auto data = src->file->data;
+    auto& h = src->header;
+    if(!parseHeader(data, h, error))
+      return {};
+    if(recipe.timeColumn >= h.cols)
+    {
+      error = QObject::tr("No time column %1").arg(recipe.timeColumn);
+      return {};
+    }
+    src->cols = detail::selectedColumns(recipe, int(h.cols));
+    const auto& cols = src->cols;
+    const int tc = recipe.timeColumn;
+    if(recipe.maxRows >= 0)
+      h.rows = std::min(recipe.maxRows, h.rows);
+    const int64_t rows = h.rows;
+
+    std::vector<ColumnInfo> columns(cols.size());
+    StreamStats stats{columns};
+    std::vector<int64_t> times;
+    if(tc >= 0)
+      times.reserve(rows);
+    // Floats never make an integer column, even of NaN and infinities only
+    std::vector<uint8_t> integral(cols.size(), h.kind == Kind::Float ? 0 : 1);
+    std::vector<double> maxAbs(cols.size());
+
+    const char* base = data.data() + h.data_offset;
+    const std::size_t row_bytes = std::size_t(h.cols) * h.size;
+    progress.set(0, rows);
+    for(int64_t r = 0; r < rows; r++)
+    {
+      if((r & 65535) == 65535)
+      {
+        progress.set(r, rows);
+        if(progress.cancelled())
+        {
+          error = QObject::tr("Cancelled");
+          return {};
+        }
+        src->file->release(
+            h.data_offset + std::size_t(r - 65535) * row_bytes, 65536 * row_bytes);
+      }
+      const char* row = base + r * row_bytes;
+      if(tc >= 0)
+      {
+        const auto e = element(h, row + tc * h.size);
+        auto t = e.integral ? toNanoseconds(e.i, recipe.timeUnit)
+                            : toNanoseconds(e.d, recipe.timeUnit);
+        if(!t || (!times.empty() && *t < times.back()))
+        {
+          error = rowsNotInTimeOrder();
+          return {};
+        }
+        times.push_back(*t);
+      }
+      for(std::size_t k = 0; k < cols.size(); k++)
+      {
+        const auto e = element(h, row + cols[k] * h.size);
+        if(ossia::safe_isfinite(e.d))
+        {
+          integral[k] = integral[k] && e.integral;
+          maxAbs[k] = std::max(maxAbs[k], std::abs(e.d));
+        }
+        stats.number(k, 0, float(e.d));
+      }
+      stats.endRow();
+    }
+
+    auto s = std::make_shared<Stream>();
+    auto& schema = s->schema;
+    schema.rows = rows;
+    schema.rate = recipe.rate > 0. ? recipe.rate : 1.;
+    schema.columns = std::move(columns);
+    for(std::size_t k = 0; k < cols.size(); k++)
+    {
+      auto& info = schema.columns[k];
+      info.name = h.two_d ? "col" + std::to_string(cols[k]) : std::string("value");
+      constexpr double int_max = std::numeric_limits<int32_t>::max();
+      info.type = h.kind == Kind::Bool ? ossia::val_type::BOOL
+                  : (rows > 0 && integral[k] && maxAbs[k] <= int_max)
+                      ? ossia::val_type::INT
+                      : ossia::val_type::FLOAT;
+    }
+    assignOffsets(schema.columns);
+    stats.finish(schema.columns, s->overview);
+    if(tc >= 0)
+      schema.time = std::move(times);
+    src->file->unmap();
+    src->layout.columns = schema.columns;
+    src->layout.rate = schema.rate;
+    s->source = std::move(src);
+    progress.set(rows, rows);
+    return s;
+  }
+  catch(const std::bad_alloc&)
+  {
+    error = QObject::tr("Not enough memory to index %1").arg(path);
+  }
+  catch(...)
+  {
+    error = QObject::tr("Cannot read %1").arg(path);
   }
   return {};
 }

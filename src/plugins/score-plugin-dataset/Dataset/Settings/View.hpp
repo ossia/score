@@ -5,6 +5,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QSpinBox;
 
 namespace score
 {
@@ -21,6 +22,8 @@ public:
 
   SETTINGS_UI_COMBOBOX_HPP(DropStorage)
   SETTINGS_UI_TOGGLE_HPP(ShowImportDialog)
+  SETTINGS_UI_SPINBOX_HPP(MemoryBudget)
+  SETTINGS_UI_SPINBOX_HPP(InMemoryFiles)
 
 private:
   QWidget* getWidget() override;

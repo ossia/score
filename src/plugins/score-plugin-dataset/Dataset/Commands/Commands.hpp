@@ -41,8 +41,10 @@ namespace Dataset
 /**
  * @brief Reference or embed.
  *
- * Referencing an embedded table keeps it here: the file read in its place may
- * differ, and undo gives the embedded table back.
+ * Keeps the table embedded: undone or redone, that table is embedded again,
+ * whatever was read meanwhile. Referencing an embedded table keeps it here:
+ * the file read in its place may differ, and undo gives the embedded table
+ * back.
  */
 class SCORE_PLUGIN_DATASET_EXPORT SetStorage final : public score::Command
 {

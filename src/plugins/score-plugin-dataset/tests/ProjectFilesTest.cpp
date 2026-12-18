@@ -15,6 +15,7 @@
 
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/Model.hpp>
+#include <Dataset/Settings/Model.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -226,5 +227,56 @@ TEST_CASE(
       REQUIRE(back->table());
       CHECK(back->table()->rows == 2);
     }
+  });
+}
+
+// Embedded, but larger than the memory budget: played from its file, which
+// the document does not hold. Its file stays one the document needs.
+TEST_CASE(
+    "Dataset files: an embedded table streamed from its file keeps its file",
+    "[dataset][files][stream]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir projectDir, dataDir;
+    REQUIRE(projectDir.isValid());
+    REQUIRE(dataDir.isValid());
+    const QString project = canonical(projectDir.path());
+    const QString data = canonical(dataDir.path());
+    {
+      // About 2 MB
+      QByteArray csv = "time,x\n";
+      for(int i = 0; i < 160'000; i++)
+        csv += QByteArray::number(i) + "," + QByteArray::number(i % 97) + "\n";
+      write_file(data + "/big.csv", csv);
+    }
+    auto& settings = ctx.settings<Dataset::Settings::Model>();
+    const int budget = settings.getMemoryBudget();
+    settings.setMemoryBudget(1);
+
+    auto* doc = project_document(ctx, project);
+    auto* proc = dynamic_cast<ProcessModel*>(
+        add_process(*doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+    REQUIRE(proc);
+    Recipe r;
+    r.format = "csv";
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::Milliseconds;
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new SetRecipe{*proc, r});
+    disp.submit(new SetSource{*proc, data + "/big.csv"});
+    disp.submit(new SetStorage{*proc, StorageMode::Embedded});
+    REQUIRE(waitFor([&] { return proc->status() == ProcessModel::Status::Ready; }));
+    settings.setMemoryBudget(budget);
+    REQUIRE(proc->stream());
+    REQUIRE(proc->storage() == StorageMode::Embedded);
+
+    const auto scan = Process::scanMissingFiles(doc->context());
+    const auto* e = entry_for(scan, "big.csv");
+    REQUIRE(e);
+    CHECK(e->action == Process::FileAction::Unchanged);
+    const auto report = Process::consolidateProjectFiles(doc->context(), {});
+    REQUIRE(entry_for(report, "big.csv"));
+    CHECK(QFileInfo::exists(project + "/Data/big.csv"));
+    CHECK(proc->source() == "<PROJECT>:Data/big.csv");
   });
 }

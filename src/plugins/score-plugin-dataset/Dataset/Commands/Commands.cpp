@@ -12,7 +12,9 @@ SetStorage::SetStorage(const ProcessModel& p, StorageMode s)
     , m_old{p.storage()}
     , m_new{s}
 {
-  if(m_old == StorageMode::Embedded && m_new != m_old)
+  // The table embedded on one side: kept by the other. None yet when a file
+  // being read is embedded (a drop): the table read is.
+  if(m_new != m_old && !p.stream())
     m_embedded = p.table();
 }
 
@@ -22,13 +24,16 @@ void SetStorage::undo(const score::DocumentContext& ctx) const
 {
   auto& p = m_path.find(ctx);
   p.setStorage(m_old);
-  if(m_embedded && p.table() != m_embedded)
+  if(m_old == StorageMode::Embedded && m_embedded && p.table() != m_embedded)
     p.setTable(m_embedded);
 }
 
 void SetStorage::redo(const score::DocumentContext& ctx) const
 {
-  m_path.find(ctx).setStorage(m_new);
+  auto& p = m_path.find(ctx);
+  p.setStorage(m_new);
+  if(m_new == StorageMode::Embedded && m_embedded && p.table() != m_embedded)
+    p.setTable(m_embedded);
 }
 
 void SetStorage::serializeImpl(DataStreamInput& s) const

@@ -10,6 +10,9 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <optional>
+#include <span>
 #include <new>
 #include <type_traits>
 
@@ -388,7 +391,7 @@ struct ParquetFile
 
 //! A column chunk read whole: definition and repetition levels, and the
 //! values of the entries that have one, side by side.
-struct Chunk
+struct ColumnChunk
 {
   ColumnReaderPtr reader;
   std::vector<uint8_t> vals;
@@ -599,7 +602,7 @@ std::string_view textAt(const uint8_t* vals, int64_t k) noexcept
 
 template <typename T>
 void appendDense(
-    const ParquetLeaf& l, const Chunk& c, int64_t take, std::vector<float>& out, bool& wide)
+    const ParquetLeaf& l, const ColumnChunk& c, int64_t take, std::vector<float>& out, bool& wide)
 {
   const auto* v = reinterpret_cast<const T*>(c.vals.data());
   const auto base = out.size();
@@ -639,7 +642,7 @@ void appendDense(
   }
 }
 
-void appendFlat(const ParquetLeaf& l, const Chunk& c, int64_t take, ColumnarTable::Column& col)
+void appendFlat(const ParquetLeaf& l, const ColumnChunk& c, int64_t take, ColumnarTable::Column& col)
 {
   const uint8_t* vals = c.vals.data();
   switch(l.plan.kind)
@@ -719,7 +722,7 @@ void appendFlat(const ParquetLeaf& l, const Chunk& c, int64_t take, ColumnarTabl
 //! Rows of a list column: a repetition level of 0 starts a row. Returns the
 //! rows appended.
 int64_t appendLists(
-    const ParquetLeaf& l, const Chunk& c, int64_t take, ColumnarTable::Column& col,
+    const ParquetLeaf& l, const ColumnChunk& c, int64_t take, ColumnarTable::Column& col,
     QString& error)
 {
   const uint8_t* vals = c.vals.data();
@@ -771,7 +774,7 @@ int64_t appendLists(
 }
 
 void appendTimes(
-    const ParquetLeaf& l, const Chunk& c, int64_t take, TimeUnit unit,
+    const ParquetLeaf& l, const ColumnChunk& c, int64_t take, TimeUnit unit,
     std::vector<int64_t>& time, std::vector<uint8_t>& missing)
 {
   const uint8_t* vals = c.vals.data();
@@ -820,6 +823,81 @@ bool canHoldTimes(const ParquetLeaf& l) noexcept
              || l.plan.kind == ColumnPlan::Text);
 }
 
+//! The columns @p cols of the file, without rows yet.
+ColumnarTable emptyTable(const ParquetFile& f, std::span<const int> cols, int tc)
+{
+  ColumnarTable table;
+  for(int c : cols)
+    table.addColumn(f.leaves[c].plan, f.leaves[c].plan.name, f.leaves[c].plan.unit);
+  table.setTimeColumn(tc >= 0);
+  return table;
+}
+
+//! The first @p take of the @p rows rows of row group @p rg, after the rows
+//! of @p table.
+bool appendRowGroup(
+    ParquetFile& f, int32_t rg, int64_t rows, int64_t take, std::span<const int> cols,
+    int tc, TimeUnit unit, ColumnarTable& table, ColumnChunk& chunk, QString& error)
+{
+  if(tc >= 0)
+  {
+    if(!chunk.read(f, rg, tc, rows, take, error))
+      return false;
+    appendTimes(f.leaves[tc], chunk, take, unit, table.time(), table.timeMissing());
+  }
+  for(std::size_t k = 0; k < cols.size(); k++)
+  {
+    const auto& leaf = f.leaves[cols[k]];
+    auto& col = table.column(k);
+    if(!leaf.supported)
+    {
+      if(col.info.storage == Storage::Ragged)
+        col.offsets.insert(col.offsets.end(), std::size_t(take), col.offsets.back());
+      else
+        col.gen.resize(col.gen.size() + std::size_t(take));
+      continue;
+    }
+    if(!chunk.read(f, rg, cols[k], rows, take, error))
+      return false;
+    if(leaf.maxRep == 0)
+      appendFlat(leaf, chunk, take, col);
+    else
+    {
+      const int64_t got = appendLists(leaf, chunk, take, col, error);
+      if(got < 0)
+        return false;
+      if(got != take)
+      {
+        error = QObject::tr("Parquet: column %1 of row group %2 has %3 rows, not %4")
+                    .arg(QString::fromStdString(leaf.plan.name))
+                    .arg(rg)
+                    .arg(got)
+                    .arg(take);
+        return false;
+      }
+    }
+  }
+  table.endBatch(take);
+  return true;
+}
+
+//! The checks of a recipe against the file: false with @p error.
+bool checkTimeColumn(const ParquetFile& f, int tc, QString& error)
+{
+  if(tc >= int(f.leaves.size()))
+  {
+    error = QObject::tr("No time column %1").arg(tc);
+    return false;
+  }
+  if(tc >= 0 && !canHoldTimes(f.leaves[tc]))
+  {
+    error = QObject::tr("Column %1 cannot hold times")
+                .arg(QString::fromStdString(f.leaves[tc].plan.name));
+    return false;
+  }
+  return true;
+}
+
 TablePtr readParquet(
     std::string_view data, const Recipe& recipe, Progress& progress, QString& error,
     std::vector<ColumnPlan>* plansOut)
@@ -830,23 +908,11 @@ TablePtr readParquet(
 
   const int ncols = int(f.leaves.size());
   const int tc = recipe.timeColumn;
-  if(tc >= ncols)
-  {
-    error = QStringLiteral("There is no column %1 for the time").arg(tc);
+  if(!checkTimeColumn(f, tc, error))
     return {};
-  }
-  if(tc >= 0 && !canHoldTimes(f.leaves[tc]))
-  {
-    error = QStringLiteral("Column %1 cannot hold times")
-                .arg(QString::fromStdString(f.leaves[tc].plan.name));
-    return {};
-  }
   const auto cols = detail::selectedColumns(recipe, ncols);
 
-  ColumnarTable table;
-  for(int c : cols)
-    table.addColumn(f.leaves[c].plan, f.leaves[c].plan.name, f.leaves[c].plan.unit);
-  table.setTimeColumn(tc >= 0);
+  ColumnarTable table = emptyTable(f, cols, tc);
 
   const int64_t total = carquet_reader_num_rows(f.reader);
   const int64_t limit
@@ -854,7 +920,7 @@ TablePtr readParquet(
   if(total > 0)
     table.reserve(std::min(total, limit));
 
-  Chunk chunk;
+  ColumnChunk chunk;
   const int32_t groups = carquet_reader_num_row_groups(f.reader);
   progress.set(0, total);
   for(int32_t rg = 0; rg < groups && table.rows() < limit; rg++)
@@ -871,46 +937,9 @@ TablePtr readParquet(
       return {};
     }
     const int64_t take = std::min(md.num_rows, limit - table.rows());
-
-    if(tc >= 0)
-    {
-      if(!chunk.read(f, rg, tc, md.num_rows, take, error))
-        return {};
-      appendTimes(f.leaves[tc], chunk, take, recipe.timeUnit, table.time(), table.timeMissing());
-    }
-    for(std::size_t k = 0; k < cols.size(); k++)
-    {
-      const auto& leaf = f.leaves[cols[k]];
-      auto& col = table.column(k);
-      if(!leaf.supported)
-      {
-        if(col.info.storage == Storage::Ragged)
-          col.offsets.insert(col.offsets.end(), std::size_t(take), col.offsets.back());
-        else
-          col.gen.resize(col.gen.size() + std::size_t(take));
-        continue;
-      }
-      if(!chunk.read(f, rg, cols[k], md.num_rows, take, error))
-        return {};
-      if(leaf.maxRep == 0)
-        appendFlat(leaf, chunk, take, col);
-      else
-      {
-        const int64_t got = appendLists(leaf, chunk, take, col, error);
-        if(got < 0)
-          return {};
-        if(got != take)
-        {
-          error = QStringLiteral("Parquet: column %1 of row group %2 has %3 rows, not %4")
-                      .arg(QString::fromStdString(leaf.plan.name))
-                      .arg(rg)
-                      .arg(got)
-                      .arg(take);
-          return {};
-        }
-      }
-    }
-    table.endBatch(take);
+    if(!appendRowGroup(
+           f, rg, md.num_rows, take, cols, tc, recipe.timeUnit, table, chunk, error))
+      return {};
     progress.set(table.rows(), total);
   }
 
@@ -922,6 +951,270 @@ TablePtr readParquet(
       plansOut->push_back(l.plan);
   }
   return table.finish(recipe.rate, error);
+}
+
+/**
+ * @brief A streamed Parquet file: a range of rows is copied from the row
+ * groups it spans, each decoded whole. The last two decoded stay, for
+ * consecutive ranges of the same group.
+ */
+class ParquetRowSource final : public RowSource
+{
+public:
+  std::unique_ptr<detail::MappedFile> file;
+  std::vector<int> cols;
+  int timeColumn{-1};
+  Recipe recipe;
+  Table layout;
+  //! The row groups that have rows, and the first row of each; one more
+  //! entry: the number of rows.
+  std::vector<int32_t> groups;
+  std::vector<int64_t> starts;
+
+  bool init(QString& error)
+  {
+    return m_file.open(file->data, error);
+  }
+
+  //! Row group @p rg decoded, as read() decodes it.
+  TablePtr decodeGroup(int32_t rg, QString& error) const
+  {
+    carquet_row_group_metadata_t md{};
+    if(carquet_reader_row_group_metadata(m_file.reader, rg, &md) != CARQUET_OK
+       || md.num_rows < 0)
+    {
+      error = QObject::tr("Parquet: invalid row group %1").arg(rg);
+      return {};
+    }
+    ColumnarTable t = emptyTable(m_file, cols, timeColumn);
+    t.reserve(md.num_rows);
+    const bool ok = appendRowGroup(
+        m_file, rg, md.num_rows, md.num_rows, cols, timeColumn, recipe.timeUnit, t,
+        m_chunk, error);
+    // The decoded rows are copies: the file read is not kept in memory
+    file->release(0, file->data.size());
+    if(!ok)
+      return {};
+    return t.finish(recipe.rate, error);
+  }
+
+  bool read(int64_t first, int64_t count, Table& out, QString& error) const override
+  {
+    if(first < 0 || count < 0 || first + count > starts.back())
+    {
+      error = QStringLiteral("Rows out of the file");
+      return false;
+    }
+    prepareChunk(layout, count, out);
+
+    // carquet's reader is not to be shared between threads
+    std::lock_guard lock{m_mutex};
+    int64_t row = first;
+    while(row < first + count)
+    {
+      const auto g = std::upper_bound(starts.begin(), starts.end(), row) - starts.begin() - 1;
+      const TablePtr t = cached(int(g), error);
+      if(!t)
+        return false;
+      const int64_t from = row - starts[g];
+      const int64_t n = std::min(first + count - row, t->rows - from);
+      if(n <= 0)
+      {
+        error = QStringLiteral("The file changed since it was indexed");
+        return false;
+      }
+      copyRows(*t, from, n, out, row - first);
+      row += n;
+    }
+    return true;
+  }
+
+private:
+  TablePtr cached(int g, QString& error) const
+  {
+    for(auto& c : m_cache)
+      if(c.group == g && c.table)
+        return c.table;
+    auto t = decodeGroup(groups[g], error);
+    if(!t)
+      return {};
+    auto& slot = m_cache[m_next];
+    m_next = (m_next + 1) % std::size(m_cache);
+    slot = {g, t};
+    return t;
+  }
+
+  void copyRows(const Table& src, int64_t from, int64_t n, Table& out, int64_t at) const
+  {
+    for(std::size_t c = 0; c < layout.columns.size(); c++)
+    {
+      const auto& d = layout.columns[c];
+      const auto& s = src.columns[c];
+      switch(d.storage)
+      {
+        case Storage::Numeric: {
+          const float* p = src.numericBlocks[s.offset].data() + from * s.width;
+          std::copy_n(
+              p, n * d.width, out.numericBlocks[d.offset].mut().data() + at * d.width);
+          break;
+        }
+        case Storage::Ragged: {
+          const auto& sr = src.ragged[s.offset];
+          auto& dr = out.ragged[d.offset];
+          auto& values = dr.values.mut();
+          auto& offsets = dr.offsets.mut();
+          // Rows are copied in order: the offsets before `at` are set
+          for(int64_t r = 0; r < n; r++)
+          {
+            const auto b = sr.offsets[from + r], e = sr.offsets[from + r + 1];
+            values.insert(values.end(), sr.values.begin() + b, sr.values.begin() + e);
+            offsets[at + r + 1] = values.size();
+          }
+          break;
+        }
+        case Storage::Generic: {
+          const auto& sg = src.generic[s.offset];
+          std::copy_n(
+              sg.begin() + from, n, out.generic[d.offset].mut().begin() + at);
+          break;
+        }
+      }
+    }
+  }
+
+  struct Cached
+  {
+    int group{-1};
+    TablePtr table;
+  };
+  mutable std::mutex m_mutex;
+  mutable ParquetFile m_file;
+  mutable ColumnChunk m_chunk;
+  mutable Cached m_cache[2];
+  mutable std::size_t m_next{};
+};
+
+//! Two row groups decoded alike: same storage and width for each column.
+bool sameLayout(const Table& a, const Table& b) noexcept
+{
+  if(a.columns.size() != b.columns.size())
+    return false;
+  for(std::size_t i = 0; i < a.columns.size(); i++)
+    if(a.columns[i].storage != b.columns[i].storage
+       || a.columns[i].width != b.columns[i].width)
+      return false;
+  return true;
+}
+
+StreamPtr openParquetStream(
+    const QString& path, const Recipe& recipe, Progress& progress, QString& error)
+{
+  auto src = std::make_shared<ParquetRowSource>();
+  src->file = std::make_unique<detail::MappedFile>(path);
+  if(!src->file->ok)
+  {
+    error = src->file->error;
+    return {};
+  }
+  if(!src->init(error))
+    return {};
+  ParquetFile f;
+  if(!f.open(src->file->data, error))
+    return {};
+  const int tc = recipe.timeColumn;
+  if(!checkTimeColumn(f, tc, error))
+    return {};
+  src->cols = detail::selectedColumns(recipe, int(f.leaves.size()));
+  src->timeColumn = tc;
+  src->recipe = recipe;
+
+  const int64_t total = carquet_reader_num_rows(f.reader);
+  const int64_t limit
+      = recipe.maxRows >= 0 ? recipe.maxRows : std::numeric_limits<int64_t>::max();
+  const int32_t groups = carquet_reader_num_row_groups(f.reader);
+
+  auto s = std::make_shared<Stream>();
+  std::optional<StreamStats> stats;
+  std::vector<int64_t> times;
+  if(tc >= 0 && total > 0)
+    times.reserve(std::min(total, limit));
+  std::vector<uint8_t> floats;
+
+  int64_t rows = 0;
+  progress.set(0, total);
+  for(int32_t rg = 0; rg < groups && rows < limit; rg++)
+  {
+    if(progress.cancelled())
+    {
+      error = QStringLiteral("Cancelled");
+      return {};
+    }
+    auto t = src->decodeGroup(rg, error);
+    if(!t)
+      return {};
+    if(t->rows <= 0)
+      continue;
+    if(recipe.maxRows >= 0 && rows + t->rows > limit)
+    {
+      // As read() does: the first rows of the file, before they are sorted
+      error = QStringLiteral("A row limit within a row group cannot be streamed");
+      return {};
+    }
+
+    if(!stats)
+    {
+      s->schema.columns = t->columns;
+      s->schema.rate = t->rate;
+      floats.assign(t->columns.size(), 0);
+      stats.emplace(s->schema.columns);
+    }
+    else if(!sameLayout(s->schema, *t))
+    {
+      error = QStringLiteral("The row groups of the file hold their columns differently");
+      return {};
+    }
+    for(std::size_t c = 0; c < t->columns.size(); c++)
+    {
+      const auto ty = t->columns[c].type;
+      auto& sc = s->schema.columns[c];
+      if(ty == ossia::val_type::FLOAT && sc.storage == Storage::Numeric)
+        floats[c] = 1;
+      else if(sc.storage == Storage::Generic && ty != sc.type)
+        sc.type = ossia::val_type::NONE;
+    }
+    if(tc >= 0)
+    {
+      if(!times.empty() && t->time.front() < times.back())
+      {
+        error = QStringLiteral("The rows are not in time order");
+        return {};
+      }
+      times.insert(times.end(), t->time.begin(), t->time.end());
+    }
+    stats->add(*t);
+    src->groups.push_back(rg);
+    src->starts.push_back(rows);
+    rows += t->rows;
+    progress.set(rows, total);
+  }
+  src->starts.push_back(rows);
+
+  auto& schema = s->schema;
+  schema.rows = rows;
+  if(stats)
+  {
+    for(std::size_t c = 0; c < schema.columns.size(); c++)
+      if(floats[c] && schema.columns[c].type == ossia::val_type::INT)
+        schema.columns[c].type = ossia::val_type::FLOAT;
+    stats->finish(schema.columns, s->overview);
+  }
+  if(tc >= 0)
+    schema.time = std::move(times);
+  src->layout.columns = schema.columns;
+  src->layout.rate = schema.rate;
+  s->source = std::move(src);
+  progress.set(total, total);
+  return s;
 }
 
 QString cannotReadParquet(const QString& path)
@@ -1051,7 +1344,7 @@ ParquetReader::timeSpan(const QString& path, const Recipe& recipe) const
       hi.reset();
       if(carquet_reader_num_rows(f.reader) > detail::spanScanRows)
         return std::nullopt;
-      Chunk chunk;
+      ColumnChunk chunk;
       std::vector<int64_t> time;
       std::vector<uint8_t> missing;
       for(int32_t rg = 0; rg < groups; rg++)
@@ -1094,6 +1387,70 @@ TablePtr ParquetReader::read(
   catch(const std::bad_alloc&)
   {
     error = QObject::tr("Not enough memory to read %1").arg(path);
+  }
+  catch(...)
+  {
+    error = cannotReadParquet(path);
+  }
+  return {};
+}
+
+int64_t ParquetReader::memoryEstimate(const QString& path, const Recipe& recipe) const
+{
+  try
+  {
+    detail::MappedFile mf{path};
+    if(!mf.ok)
+      return 0;
+    ParquetFile f;
+    QString error;
+    if(!f.open(mf.data, error))
+      return int64_t(mf.data.size());
+    int64_t rows = carquet_reader_num_rows(f.reader);
+    if(recipe.maxRows >= 0)
+      rows = std::min(rows, recipe.maxRows);
+    const auto cols = detail::selectedColumns(recipe, int(f.leaves.size()));
+    std::vector<ColumnPlan> plans;
+    plans.reserve(f.leaves.size());
+    for(const auto& l : f.leaves)
+      plans.push_back(l.plan);
+    // Lists and text: their contents, as the row groups store them
+    // uncompressed
+    int64_t variable = 0;
+    const int32_t groups = carquet_reader_num_row_groups(f.reader);
+    for(int c : cols)
+    {
+      if(!f.leaves[c].supported || !detail::variableSize(plans[c]))
+        continue;
+      for(int32_t rg = 0; rg < groups; rg++)
+      {
+        carquet_column_chunk_metadata_t md{};
+        if(carquet_reader_column_chunk_metadata(f.reader, rg, c, &md) == CARQUET_OK
+           && md.total_uncompressed_size > 0)
+          variable = md.total_uncompressed_size
+                             > std::numeric_limits<int64_t>::max() - variable
+                         ? std::numeric_limits<int64_t>::max()
+                         : variable + md.total_uncompressed_size;
+      }
+    }
+    return detail::columnarEstimate(plans, cols, rows, recipe.timeColumn >= 0, variable);
+  }
+  catch(...)
+  {
+  }
+  return 0;
+}
+
+StreamPtr ParquetReader::openStream(
+    const QString& path, const Recipe& recipe, Progress& progress, QString& error) const
+{
+  try
+  {
+    return openParquetStream(path, recipe, progress, error);
+  }
+  catch(const std::bad_alloc&)
+  {
+    error = QObject::tr("Not enough memory to index %1").arg(path);
   }
   catch(...)
   {

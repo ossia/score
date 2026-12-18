@@ -11,6 +11,53 @@
 
 namespace Dataset::detail
 {
+int64_t columnarEstimate(
+    std::span<const ColumnPlan> plans, std::span<const int> cols, int64_t rows,
+    bool timeColumn, int64_t variableBytes) noexcept
+{
+  // What a row of each column holds once read
+  double perRow = timeColumn ? double(sizeof(int64_t)) : 0.;
+  for(int c : cols)
+  {
+    if(c < 0 || c >= std::ssize(plans))
+      continue;
+    const auto& p = plans[c];
+    switch(p.kind)
+    {
+      case ColumnPlan::Number:
+      case ColumnPlan::Boolean:
+        perRow += sizeof(float);
+        break;
+      case ColumnPlan::Fixed:
+        perRow += double(sizeof(float)) * p.width;
+        break;
+      case ColumnPlan::List:
+        perRow += sizeof(uint64_t);
+        break;
+      case ColumnPlan::Time:
+        // Durations are seconds; dates ISO 8601 text
+        perRow += p.time == NativeTime::Duration ? double(sizeof(float))
+                                                 : double(sizeof(ossia::value)) + 32.;
+        break;
+      case ColumnPlan::Text:
+      case ColumnPlan::Other:
+        perRow += sizeof(ossia::value);
+        break;
+    }
+  }
+  // A row of no column costs too: what an Index or Time output packs of it
+  perRow = std::max(perRow, double(sizeof(float)));
+  const double total = double(std::max<int64_t>(rows, 0)) * perRow
+                       + double(std::max<int64_t>(variableBytes, 0));
+  return total >= 0x1p63 ? std::numeric_limits<int64_t>::max() : int64_t(total);
+}
+
+bool variableSize(const ColumnPlan& p) noexcept
+{
+  return p.kind == ColumnPlan::List || p.kind == ColumnPlan::Text
+         || p.kind == ColumnPlan::Other;
+}
+
 TimeUnit suggestedUnit(const ColumnPlan& p) noexcept
 {
   const bool date = p.time == NativeTime::Date;

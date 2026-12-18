@@ -6,6 +6,7 @@
 #include <score/plugins/qt_interfaces/CommandFactory_QtInterface.hpp>
 #include <score/plugins/qt_interfaces/FactoryFamily_QtInterface.hpp>
 #include <score/plugins/qt_interfaces/FactoryInterface_QtInterface.hpp>
+#include <score/plugins/qt_interfaces/GUIApplicationPlugin_QtInterface.hpp>
 #include <score/plugins/qt_interfaces/PluginRequirements_QtInterface.hpp>
 
 #include <utility>
@@ -23,6 +24,7 @@ class score_plugin_dataset final
     , public score::FactoryList_QtInterface
     , public score::FactoryInterface_QtInterface
     , public score::CommandFactory_QtInterface
+    , public score::ApplicationPlugin_QtInterface
 {
   SCORE_PLUGIN_METADATA(1, "e5a9c1f4-7d0b-4a3e-9c2f-6b8d0e1f2a3b")
 
@@ -40,4 +42,7 @@ private:
   std::pair<const CommandGroupKey, CommandGeneratorMap> make_commands() override;
 
   std::vector<score::PluginKey> required() const override;
+
+  score::GUIApplicationPlugin*
+  make_guiApplicationPlugin(const score::GUIApplicationContext& app) override;
 };

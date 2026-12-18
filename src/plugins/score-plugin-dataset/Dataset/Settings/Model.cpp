@@ -1,5 +1,9 @@
 #include "Model.hpp"
 
+#include <Dataset/Readers/MappedFile.hpp>
+
+#include <algorithm>
+
 namespace Dataset::Settings
 {
 namespace Parameters
@@ -8,10 +12,13 @@ SETTINGS_PARAMETER_IMPL(DropStorage){
     QStringLiteral("Dataset/DropStorage"), DropStorages{}.reference};
 SETTINGS_PARAMETER_IMPL(ShowImportDialog){
     QStringLiteral("Dataset/ShowImportDialog"), true};
+SETTINGS_PARAMETER_IMPL(MemoryBudget){QStringLiteral("Dataset/MemoryBudget"), 1024};
+SETTINGS_PARAMETER_IMPL(InMemoryFiles){
+    QStringLiteral("Dataset/InMemoryFiles"), int(detail::defaultInMemoryFileLimit >> 20)};
 
 static auto list()
 {
-  return std::tie(DropStorage, ShowImportDialog);
+  return std::tie(DropStorage, ShowImportDialog, MemoryBudget, InMemoryFiles);
 }
 }
 
@@ -28,6 +35,11 @@ Model::Model(
                                                             : DropStorages{}.reference;
     set.setValue(Parameters::DropStorage.key, m_DropStorage);
   }
+  // The readers run on workers: they read the limit, not this model
+  detail::setInMemoryFileLimit(int64_t(std::max(0, m_InMemoryFiles)) << 20);
+  QObject::connect(this, &Model::InMemoryFilesChanged, this, [](int mib) {
+    detail::setInMemoryFileLimit(int64_t(std::max(0, mib)) << 20);
+  });
 }
 
 bool Model::embedOnDrop() const noexcept
@@ -37,4 +49,11 @@ bool Model::embedOnDrop() const noexcept
 
 SCORE_SETTINGS_PARAMETER_CPP(QString, Model, DropStorage)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, ShowImportDialog)
+SCORE_SETTINGS_PARAMETER_CPP(int, Model, MemoryBudget)
+SCORE_SETTINGS_PARAMETER_CPP(int, Model, InMemoryFiles)
+
+int64_t Model::memoryBudgetBytes() const noexcept
+{
+  return int64_t(std::max(1, m_MemoryBudget)) << 20;
+}
 }

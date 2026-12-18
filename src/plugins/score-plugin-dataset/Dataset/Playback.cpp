@@ -7,7 +7,7 @@
 
 namespace Dataset::Playback
 {
-int64_t medianInterval(const Table& t, int64_t first, int64_t last)
+int64_t medianInterval(const Rows& t, int64_t first, int64_t last)
 {
   // Rows at a rate: one row apart, a range of one row too
   if(t.time.empty())
@@ -30,7 +30,7 @@ int64_t medianInterval(const Table& t, int64_t first, int64_t last)
   return *mid;
 }
 
-Span computeSpan(const Table& t, RowRange range)
+Span computeSpan(const Rows& t, RowRange range)
 {
   Span s;
   if(t.rows <= 0)
@@ -72,7 +72,7 @@ Span computeSpan(const Table& t, RowRange range)
   return s;
 }
 
-int64_t lowerBound(const Table& t, const Span& s, double ns) noexcept
+int64_t lowerBound(const Rows& t, const Span& s, double ns) noexcept
 {
   int64_t lo = s.first, hi = s.last + 1;
   while(lo < hi)
@@ -86,7 +86,7 @@ int64_t lowerBound(const Table& t, const Span& s, double ns) noexcept
   return lo;
 }
 
-int64_t upperBound(const Table& t, const Span& s, double ns) noexcept
+int64_t upperBound(const Rows& t, const Span& s, double ns) noexcept
 {
   int64_t lo = s.first, hi = s.last + 1;
   while(lo < hi)
@@ -100,9 +100,9 @@ int64_t upperBound(const Table& t, const Span& s, double ns) noexcept
   return lo;
 }
 
-bool missing(const Table& t, std::size_t col, int64_t row) noexcept
+bool missing(const Rows& t, std::size_t col, int64_t row) noexcept
 {
-  const auto& c = t.columns[col];
+  const auto& c = t.column(col);
   switch(c.storage)
   {
     case Storage::Numeric:
@@ -112,14 +112,16 @@ bool missing(const Table& t, std::size_t col, int64_t row) noexcept
       return true;
     case Storage::Ragged:
       return t.list(col, row).empty();
-    case Storage::Generic:
-      return !t.any(col, row).valid();
+    case Storage::Generic: {
+      const auto* v = t.any(col, row);
+      return !v || !v->valid();
+    }
   }
   return true;
 }
 
 int64_t
-findValid(const Table& t, const Span& s, std::size_t col, int64_t row, int dir) noexcept
+findValid(const Rows& t, const Span& s, std::size_t col, int64_t row, int dir) noexcept
 {
   for(int64_t k = 0; k < maxMissingScan && row >= s.first && row <= s.last;
       k++, row += dir)
@@ -131,7 +133,7 @@ findValid(const Table& t, const Span& s, std::size_t col, int64_t row, int dir) 
 }
 
 int64_t heldRow(
-    const Table& t, const Span& s, std::size_t col, int64_t row,
+    const Rows& t, const Span& s, std::size_t col, int64_t row,
     MissingPolicy policy) noexcept
 {
   if(row < s.first || row > s.last)
@@ -151,7 +153,7 @@ int64_t heldRow(
 namespace
 {
 void copyCell(
-    const Table& t, std::size_t col, int64_t row, std::span<float> out) noexcept
+    const Rows& t, std::size_t col, int64_t row, std::span<float> out) noexcept
 {
   const auto v = t.numeric(col, row);
   std::copy_n(v.begin(), std::min(v.size(), out.size()), out.begin());
@@ -159,7 +161,7 @@ void copyCell(
 
 //! Linear in time between rows a and b, at time ns.
 void between(
-    const Table& t, const Span& s, std::size_t col, int64_t a, int64_t b, double ns,
+    const Rows& t, const Span& s, std::size_t col, int64_t a, int64_t b, double ns,
     std::span<float> out) noexcept
 {
   const double ta = double(rowTime(t, s, a));
@@ -173,10 +175,10 @@ void between(
 }
 
 bool cell(
-    const Table& t, const Span& s, std::size_t col, int64_t row, MissingPolicy policy,
+    const Rows& t, const Span& s, std::size_t col, int64_t row, MissingPolicy policy,
     std::span<float> out) noexcept
 {
-  if(row < s.first || row > s.last || t.columns[col].storage != Storage::Numeric)
+  if(row < s.first || row > s.last || t.column(col).storage != Storage::Numeric)
     return false;
   if(!missing(t, col, row))
   {
@@ -210,10 +212,10 @@ bool cell(
 }
 
 bool sample(
-    const Table& t, const Span& s, std::size_t col, double ns, Interpolation interp,
+    const Rows& t, const Span& s, std::size_t col, double ns, Interpolation interp,
     MissingPolicy policy, std::span<float> out) noexcept
 {
-  const auto& c = t.columns[col];
+  const auto& c = t.column(col);
   if(c.storage != Storage::Numeric || s.empty())
     return false;
 

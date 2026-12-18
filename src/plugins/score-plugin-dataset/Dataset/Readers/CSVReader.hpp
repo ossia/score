@@ -59,6 +59,11 @@ public:
   TablePtr read(
       const QString& path, const Recipe& recipe, Progress& progress,
       QString& error) const override;
+  //! One pass that keeps the times and the position of every 1024th row:
+  //! a range of rows is parsed from the nearest one before it.
+  StreamPtr openStream(
+      const QString& path, const Recipe& recipe, Progress& progress,
+      QString& error) const override;
 
   //! The same, on text already in memory. @p hint: its delimiter (0 still
   //! detects), header and skipped rows instead of the detected ones.

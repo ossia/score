@@ -21,6 +21,8 @@ class SCORE_PLUGIN_DATASET_EXPORT Model : public score::SettingsDelegateModel
 
   QString m_DropStorage;
   bool m_ShowImportDialog{};
+  int m_MemoryBudget{};
+  int m_InMemoryFiles{};
 
 public:
   Model(
@@ -29,11 +31,19 @@ public:
 
   //! A dropped file is embedded in the document rather than referenced.
   bool embedOnDrop() const noexcept;
+  //! A file that would take more memory than this is streamed.
+  int64_t memoryBudgetBytes() const noexcept;
 
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_DATASET_EXPORT, QString, DropStorage)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_DATASET_EXPORT, bool, ShowImportDialog)
+  //! MiB
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_DATASET_EXPORT, int, MemoryBudget)
+  //! MiB: files up to this size are read into memory rather than mapped
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_DATASET_EXPORT, int, InMemoryFiles)
 };
 
 SCORE_SETTINGS_PARAMETER(Model, DropStorage)
 SCORE_SETTINGS_PARAMETER(Model, ShowImportDialog)
+SCORE_SETTINGS_PARAMETER(Model, MemoryBudget)
+SCORE_SETTINGS_PARAMETER(Model, InMemoryFiles)
 }

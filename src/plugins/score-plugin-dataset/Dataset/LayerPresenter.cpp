@@ -39,6 +39,7 @@ LayerPresenter::LayerPresenter(
   con(model, &ProcessModel::statusChanged, this, [this] { updateMessage(); });
   con(model, &ProcessModel::sourceChanged, this, [this] { updateMessage(); });
   con(model, &ProcessModel::playheadChanged, this, [this] { updatePlayhead(); });
+  con(model, &ProcessModel::streamMissesChanged, this, [this] { m_view->update(); });
 
   connect(m_view, &LayerView::pressed, this, [this] { requestFocus(); });
 
@@ -110,6 +111,10 @@ void LayerPresenter::updateMessage()
       const QString path = score::locateFilePath(m_model.source(), m_context.context);
       if(!m_model.source().isEmpty() && !QFileInfo::exists(path))
         m_view->setMessage(tr("Missing file: %1").arg(m_model.source()));
+      else if(m_model.wholeFileSize() > 0)
+        m_view->setMessage(
+            m_model.loadError() + QStringLiteral("\n")
+            + tr("Open the editor to load it anyway"));
       else
         m_view->setMessage(m_model.loadError());
       break;

@@ -9,6 +9,7 @@
 #include <QApplication>
 #include <QDebug>
 #include <QFileInfo>
+#include <QLocale>
 #include <QMessageBox>
 
 #include <Dataset/Commands/Commands.hpp>
@@ -99,6 +100,25 @@ void DropHandler::dropPath(
   if(!import)
     return;
   auto& [recipe, embed] = *import;
+
+  // Too large for the document: linked, and played from the file
+  if(embed)
+  {
+    const int64_t budget = ctx.app.settings<Settings::Model>().memoryBudgetBytes();
+    if(const int64_t size = reader->memoryEstimate(file, recipe); size > budget)
+    {
+      embed = false;
+      const QLocale loc;
+      qWarning().noquote() << QObject::tr(
+                                  "Data import: %1 (%2) is larger than the memory "
+                                  "budget (%3, Settings > Data). It is linked, not "
+                                  "embedded: the document needs the file.")
+                                  .arg(
+                                      QFileInfo{file}.fileName(),
+                                      loc.formattedDataSize(size),
+                                      loc.formattedDataSize(budget));
+    }
+  }
 
   ProcessDrop drop;
   drop.creation.key = Metadata<ConcreteKey_k, ProcessModel>::get();

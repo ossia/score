@@ -6,6 +6,7 @@
 #include <QWidget>
 
 #include <Dataset/Reader.hpp>
+#include <Dataset/Stream.hpp>
 #include <Dataset/Table.hpp>
 
 #include <score_plugin_dataset_export.h>
@@ -39,6 +40,13 @@ QString timeText(const Table& t, int64_t row, TimeUnit unit);
  *
  * Column 0 is the time of the row, then the columns of the table. The rows
  * shown are all of them, or those of a filter: a list of row indices.
+ *
+ * The rows of a streamed table are read by pages on a worker thread when
+ * they are shown; a cell reads as "…" until its page is there. The last
+ * pages read are kept. At most maxReads pages are read at once; the pages
+ * asked for meanwhile wait, the last asked read first, the oldest dropped
+ * past maxPages: a page scrolled away is not read. Nothing of a streamed
+ * table can be edited.
  */
 class SCORE_PLUGIN_DATASET_EXPORT TableModel final : public QAbstractTableModel
 {
@@ -48,8 +56,17 @@ public:
   explicit TableModel(QObject* parent = nullptr);
   ~TableModel() override;
 
+  static constexpr int64_t pageRows = 256;
+  static constexpr std::size_t maxPages = 32;
+  static constexpr std::size_t maxReads = 2;
+
   //! A table of the same shape keeps the view where it is.
   void setTable(TablePtr t, TimeUnit unit);
+  //! The rows of a streamed table.
+  void setStream(StreamPtr s, TimeUnit unit);
+  const StreamPtr& stream() const noexcept { return m_stream; }
+  //! Pages being read or waiting to be.
+  std::size_t pendingPages() const noexcept { return m_pending.size() + m_wanted.size(); }
   //! nullptr: every row.
   void setRows(RowList rows);
 
@@ -70,9 +87,35 @@ public:
   bool setData(const QModelIndex& index, const QVariant& value, int role) override;
 
 private:
+  struct Page
+  {
+    int64_t index{-1};
+    std::shared_ptr<const Table> rows;
+  };
+  //! The page of `row`, nullptr while it is read.
+  const Page* page(int64_t row) const;
+  //! Reads the pages wanted, the last asked first, up to maxReads at once.
+  void readPages() const;
+  void received(uint64_t generation, int64_t index, std::shared_ptr<const Table> rows);
+  //! The pages asked for are no longer those of the current stream
+  void retire();
+  //! The table whose columns are shown: the table, or the stream's schema.
+  const Table* shown() const noexcept;
+
   TablePtr m_table;
+  StreamPtr m_stream;
   TimeUnit m_unit{};
   RowList m_rows;
+
+  mutable std::vector<Page> m_pages;
+  //! Being read
+  mutable std::vector<int64_t> m_pending;
+  //! Asked for, not read yet; the last asked last
+  mutable std::vector<int64_t> m_wanted;
+  uint64_t m_generation{};
+  //! The generation of the current stream, for the reads not started yet
+  std::shared_ptr<std::atomic<uint64_t>> m_current{
+      std::make_shared<std::atomic<uint64_t>>(0)};
 };
 
 /**

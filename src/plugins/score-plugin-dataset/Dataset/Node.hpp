@@ -4,6 +4,7 @@
 
 #include <Dataset/Playback.hpp>
 #include <Dataset/PlaybackTypes.hpp>
+#include <Dataset/Rows.hpp>
 #include <Dataset/Table.hpp>
 
 #include <score_plugin_dataset_export.h>
@@ -15,6 +16,7 @@
 
 namespace Dataset
 {
+class StreamWindow;
 //! What the node can change without being rebuilt.
 struct NodeParams
 {
@@ -44,13 +46,18 @@ struct NodeOutput
  * Built on the UI thread with everything it needs: running it allocates only
  * for list and generic values, and when more values are written in one tick
  * than the outlets were reserved for.
+ *
+ * A streamed table plays from the chunks of its window: a row that is not
+ * loaded when it plays is skipped (the outlets keep their last value),
+ * counted as a miss, and its chunk asked for at once.
  */
 class SCORE_PLUGIN_DATASET_EXPORT dataset_node final : public ossia::nonowning_graph_node
 {
 public:
   dataset_node(
       TablePtr table, std::span<const NodeOutput> outputs, Timing timing, RowRange range,
-      NodeParams params, float speed, bool loop, int bufferSize);
+      NodeParams params, float speed, bool loop, int bufferSize,
+      std::shared_ptr<StreamWindow> window = {});
   ~dataset_node() override;
 
   std::string label() const noexcept override;
@@ -64,6 +71,9 @@ public:
 
   const Playback::Span& span() const noexcept { return m_span; }
   const TablePtr& table() const noexcept { return m_table; }
+  const std::shared_ptr<StreamWindow>& window() const noexcept { return m_window; }
+  //! Rows a streamed table did not have loaded when they played.
+  int64_t misses() const noexcept { return m_misses; }
   //! How many times the rows were looked up instead of followed.
   int64_t searches() const noexcept { return m_searches; }
 
@@ -89,8 +99,7 @@ private:
     std::unique_ptr<ossia::value_outlet> port;
     NodeOutput::Kind kind{};
     int column{-1};
-    //! Numeric columns: their block, `width` floats per row
-    const float* numeric{};
+    //! Numeric columns: floats per row; 0 for the others
     uint32_t width{};
     Pending pending;
   };
@@ -113,7 +122,12 @@ private:
   ossia::value rowValue(int64_t row) const;
   ossia::value flagsValue(int64_t row) const;
 
+  //! Streamed and not loaded: counted, and asked for.
+  bool unavailable(int64_t row) noexcept;
+
   TablePtr m_table;
+  std::shared_ptr<StreamWindow> m_window;
+  Rows m_rows;
   Playback::Span m_span;
   std::vector<Out> m_outs;
   std::vector<float> m_scratch;
@@ -131,6 +145,7 @@ private:
   double m_lastTo{-1.};
   int64_t m_cursor{};
   int64_t m_searches{};
+  int64_t m_misses{};
   double m_scrubTarget{};
   int64_t m_tickStart{};
   int64_t m_tickLength{};
