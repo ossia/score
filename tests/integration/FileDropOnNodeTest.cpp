@@ -58,6 +58,8 @@ const auto looper_key
 // Image loader (LDR), avnd, threedim: one "Image" file port that takes images.
 const auto image_loader_key
     = UuidKey<Process::ProcessModel>{"e6b2c1d8-3f45-4a92-8b17-9c4e0d5a6f3b"};
+const auto video_key
+    = UuidKey<Process::ProcessModel>{"32dc5341-7748-4c31-a226-82e6bd685744"};
 const auto js_key
     = UuidKey<Process::ProcessModel>{"846a5de5-47f9-46c5-a898-013cb20951d0"};
 
@@ -491,6 +493,32 @@ TEST_CASE(
     settle();
     CHECK(valueOf(*port) == t.relative(wav).toStdString());
     CHECK(t.undoSteps() == before + 1);
+  });
+}
+
+TEST_CASE("A video file dropped on a Video node is its video", "[integration][nodal][drop][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    Nodal t{app};
+    auto* video = add(*t.doc, *t.itv, video_key);
+    if(!video)
+      SKIP("The Video process is not in this build");
+    t.show();
+    QPointer<Process::ProcessModel> alive = video;
+    const auto processes = t.itv->processes.size();
+    const int before = t.undoSteps();
+    const QString clip = t.file("clip.mp4");
+
+    CHECK(score::test::dragFiles(t.view(), t.nodeBody(*video), {clip}).accepted);
+    settle();
+    REQUIRE(alive);
+    CHECK(t.itv->processes.size() == processes);
+    CHECK(video->property("path").toString() == t.relative(clip));
+    CHECK(t.undoSteps() == before + 1);
+
+    t.doc->commandStack().undo();
+    settle();
+    CHECK(video->property("path").toString().isEmpty());
   });
 }
 

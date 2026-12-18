@@ -177,6 +177,7 @@ std::vector<score::InterfaceBase*> score_plugin_gfx::factories(
          Gfx::Images::DropHandler, Gfx::Filter::VideoTextureDropHandler,
          Gfx::CSF::DropHandler, Gfx::GeometryFilter::DropHandler,
          Gfx::VSA::DropHandler>,
+      FW<Process::FileDropOnProcessHandler, Gfx::Video::NodeDropHandler>,
 
       FW<Library::LibraryInterface, Gfx::Filter::LibraryHandler,
          Gfx::VSA::LibraryHandler, Gfx::Video::LibraryHandler,
