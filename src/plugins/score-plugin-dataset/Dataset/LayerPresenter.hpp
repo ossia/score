@@ -3,6 +3,12 @@
 
 #include <score_plugin_dataset_export.h>
 
+#include <vector>
+
+namespace Scenario
+{
+class BarGrid;
+}
 namespace Dataset
 {
 class ProcessModel;
@@ -29,9 +35,13 @@ public:
 private:
   void updateScale();
   void updateMessage();
+  //! The x of the timeline's grid between left and right: its bars and
+  //! beats in musical mode, else the time ruler's graduations.
+  void grid(double left, double right, std::vector<double>& out);
 
   const ProcessModel& m_model;
   LayerView* m_view{};
   ZoomRatio m_zoom{1.};
+  Scenario::BarGrid* m_bars{};
 };
 }

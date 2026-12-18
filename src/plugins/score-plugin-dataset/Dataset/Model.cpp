@@ -422,6 +422,22 @@ void ProcessModel::installTable(TablePtr t)
     setStatus(Status::Ready);
 }
 
+void ProcessModel::setViewMode(ViewMode m)
+{
+  if(m_viewMode == m)
+    return;
+  m_viewMode = m;
+  viewModeChanged(m);
+}
+
+void ProcessModel::setStripDelta(bool d)
+{
+  if(m_stripDelta == d)
+    return;
+  m_stripDelta = d;
+  stripDeltaChanged(d);
+}
+
 void ProcessModel::setPlayhead(
     int64_t row, double time, int64_t playedFirst, int64_t playedLast)
 {
@@ -770,6 +786,7 @@ void DataStreamReader::read(const Dataset::ProcessModel& p)
                   << int8_t(p.m_interpolation) << int8_t(p.m_missing)
                   << int8_t(p.m_rowOutput);
   m_stream << p.m_selection << p.m_range << int32_t(p.m_maxEventsPerTick);
+  m_stream.stream << int8_t(p.m_viewMode) << p.m_stripDelta;
 
   // A streamed table is not embedded: it is read from its file again
   const bool embedded
@@ -796,6 +813,8 @@ void DataStreamWriter::write(Dataset::ProcessModel& p)
   int32_t max_events{};
   m_stream >> p.m_selection >> p.m_range >> max_events;
   p.m_maxEventsPerTick = std::max(0, max_events);
+  readEnum(*this, p.m_viewMode, ViewMode::Rows);
+  m_stream.stream >> p.m_stripDelta;
 
   bool embedded{};
   m_stream >> embedded;
@@ -835,6 +854,8 @@ void JSONReader::read(const Dataset::ProcessModel& p)
   stream.Int64(p.m_range.last);
   stream.EndArray();
   obj["MaxEventsPerTick"] = p.m_maxEventsPerTick;
+  obj["ViewMode"] = int(p.m_viewMode);
+  obj["StripDelta"] = p.m_stripDelta;
   if(p.m_storage == Dataset::StorageMode::Embedded && p.m_table && !p.m_stream)
   {
     stream.Key("Table");
@@ -890,6 +911,8 @@ void JSONWriter::write(Dataset::ProcessModel& p)
   int max_events = 0;
   score::parseJsonField(obj, "MaxEventsPerTick", max_events);
   p.m_maxEventsPerTick = std::max(0, max_events);
+  readEnum(*this, "ViewMode", p.m_viewMode, ViewMode::Rows);
+  score::parseJsonField(obj, "StripDelta", p.m_stripDelta);
 
   if(p.m_storage == StorageMode::Embedded)
     if(auto t = obj.tryGet("Table"); t && t->obj.IsObject())

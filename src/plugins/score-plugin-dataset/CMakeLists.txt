@@ -26,6 +26,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ImportDialog.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DropHandler.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Plot.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DataView.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerView.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerFactory.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/TableEdit.hpp"
@@ -62,6 +63,7 @@ set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ImportDialog.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DropHandler.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Plot.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DataView.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerView.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerFactory.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/TableEdit.cpp"
@@ -235,6 +237,25 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     SOURCES tests/NodeDropTest.cpp
     PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
   target_include_directories(score_plugin_dataset_node_drop_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
+  # The three readings of a table painted offscreen: Curves with its lanes,
+  # labels, runs and gaps, Strip against the node's output, Rows following
+  # the rows played; a million rows in each.
+  score_add_test(score_plugin_dataset_view_test
+    APP
+    SOURCES tests/DataViewTest.cpp
+    PLUGINS score_plugin_dataset score_lib_process)
+  target_include_directories(score_plugin_dataset_view_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
+  # The node in the nodal view: an outlet at the middle of each lane, the Row
+  # and Flags outlets under them.
+  score_add_test(score_plugin_dataset_node_outlets_test
+    GUI
+    SOURCES tests/NodeOutletsTest.cpp
+    PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
+  target_include_directories(score_plugin_dataset_node_outlets_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 
   # The layer painted offscreen: a lane per column, the envelope of a

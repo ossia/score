@@ -153,6 +153,13 @@ public:
   //! A read started before is not installed. Without a file, no table.
   void reload();
 
+  //! How the layer and the node show the data.
+  ViewMode viewMode() const noexcept { return m_viewMode; }
+  void setViewMode(ViewMode m);
+  //! Strip: each cell shows the change since the cell before it.
+  bool stripDelta() const noexcept { return m_stripDelta; }
+  void setStripDelta(bool d);
+
   //! Execution feedback, neither saved nor undoable: the row playing and
   //! its time in seconds from the first row played; -1 when stopped.
   int64_t playheadRow() const noexcept { return m_playheadRow; }
@@ -191,6 +198,10 @@ public:
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, rangeChanged, r)
   void maxEventsPerTickChanged(int m)
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, maxEventsPerTickChanged, m)
+  void viewModeChanged(Dataset::ViewMode m)
+      E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, viewModeChanged, m)
+  void stripDeltaChanged(bool d)
+      E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, stripDeltaChanged, d)
   void tableChanged() E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, tableChanged)
   void statusChanged() E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, statusChanged)
   void playheadChanged() E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, playheadChanged)
@@ -218,6 +229,9 @@ public:
       int,
       maxEventsPerTick READ maxEventsPerTick WRITE setMaxEventsPerTick NOTIFY
           maxEventsPerTickChanged)
+  PROPERTY(
+      Dataset::ViewMode, viewMode READ viewMode WRITE setViewMode NOTIFY viewModeChanged)
+  PROPERTY(bool, stripDelta READ stripDelta WRITE setStripDelta NOTIFY stripDeltaChanged)
 
 private:
   void init();
@@ -239,6 +253,8 @@ private:
   RowOutput m_rowOutput{RowOutput::None};
   RowRange m_range;
   int m_maxEventsPerTick{0};
+  ViewMode m_viewMode{ViewMode::Curves};
+  bool m_stripDelta{};
 
   TablePtr m_table;
   StreamPtr m_stream;
@@ -272,6 +288,8 @@ Q_DECLARE_METATYPE(Dataset::MissingPolicy)
 W_REGISTER_ARGTYPE(Dataset::MissingPolicy)
 Q_DECLARE_METATYPE(Dataset::RowOutput)
 W_REGISTER_ARGTYPE(Dataset::RowOutput)
+Q_DECLARE_METATYPE(Dataset::ViewMode)
+W_REGISTER_ARGTYPE(Dataset::ViewMode)
 Q_DECLARE_METATYPE(Dataset::RowRange)
 W_REGISTER_ARGTYPE(Dataset::RowRange)
 Q_DECLARE_METATYPE(Dataset::ColumnSelection)

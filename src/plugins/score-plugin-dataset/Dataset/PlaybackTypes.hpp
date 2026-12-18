@@ -44,6 +44,15 @@ enum class RowOutput : int8_t
   Map
 };
 
+//! How the layer and the node show the data: curves along time, a strip of
+//! the values played at the timeline's grid, or the rows as a table.
+enum class ViewMode : int8_t
+{
+  Curves,
+  Strip,
+  Rows
+};
+
 //! The rows played; last = -1: up to the end.
 struct RowRange
 {
