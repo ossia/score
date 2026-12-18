@@ -83,6 +83,8 @@ endif()
 
 if(NOT EMSCRIPTEN)
   set(GSTREAMER_SRCS
+    Gfx/GStreamer/GStreamerBundle.hpp
+    Gfx/GStreamer/GStreamerBundle.cpp
     Gfx/GStreamer/GStreamerLoader.hpp
     Gfx/GStreamer/GStreamerDevice.hpp
     Gfx/GStreamer/GStreamerDevice.cpp

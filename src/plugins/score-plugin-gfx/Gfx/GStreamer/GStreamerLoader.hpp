@@ -1,4 +1,6 @@
 #pragma once
+#include <Gfx/GStreamer/GStreamerBundle.hpp>
+
 #include <score/tools/DynamicLibrary.hpp>
 
 #include <ossia/detail/dylib_loader.hpp>
@@ -490,11 +492,24 @@ private:
 
   libgstreamer()
   {
-    m_core = load_core_library();
-    m_app = load_app_library();
-    m_gobject = load_gobject_library();
-    m_glib = load_glib_library();
-    m_video = load_video_library();
+    // A GStreamer shipped with the application is used alone: falling back
+    // to the system's would mix its libraries with the bundle's.
+    if(applicationBundle())
+    {
+      m_core = loadBundledLibrary("gstreamer");
+      m_app = loadBundledLibrary("app");
+      m_gobject = loadBundledLibrary("gobject");
+      m_glib = loadBundledLibrary("glib");
+      m_video = loadBundledLibrary("video");
+    }
+    else
+    {
+      m_core = load_core_library();
+      m_app = load_app_library();
+      m_gobject = load_gobject_library();
+      m_glib = load_glib_library();
+      m_video = load_video_library();
+    }
 
     // Not installed: available stays false and every entry point bails out
     if(!m_core || !m_app || !m_gobject || !m_glib)
