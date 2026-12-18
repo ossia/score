@@ -122,12 +122,10 @@ bool codecAvailable(int c) noexcept
     case CARQUET_COMPRESSION_UNCOMPRESSED:
     case CARQUET_COMPRESSION_SNAPPY:
     case CARQUET_COMPRESSION_ZSTD:
-      return true;
     case CARQUET_COMPRESSION_GZIP:
-      return SCORE_CARQUET_HAS_ZLIB;
     case CARQUET_COMPRESSION_LZ4:
     case CARQUET_COMPRESSION_LZ4_RAW:
-      return SCORE_CARQUET_HAS_LZ4;
+      return true;
     default:
       return false;
   }

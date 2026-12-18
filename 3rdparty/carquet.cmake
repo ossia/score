@@ -1,9 +1,7 @@
 # carquet, for the Dataset process's Parquet reader: through its own
 # CMakeLists, with every codec it would otherwise look for or download given
-# here. zstd is score's; zlib and lz4 are the system's (or the SDK's), and when
-# one is missing a stand-in (3rdparty/carquet-stubs) fails its codec: the
-# reader then refuses the files that use it, and reads the others. Snappy is
-# carquet's own; brotli is left out.
+# here. zstd, zlib (zlib-ng) and lz4 are score's submodules, or the system's
+# with OSSIA_USE_SYSTEM_LIBRARIES. Snappy is carquet's own; brotli is left out.
 if(TARGET carquet)
   return()
 endif()
@@ -26,39 +24,11 @@ else()
   return()
 endif()
 
-set(_cq_stubs "${CMAKE_CURRENT_LIST_DIR}/carquet-stubs")
-
-if(NOT TARGET ZLIB::ZLIB AND NOT (WIN32 AND NOT MINGW))
-  find_package(ZLIB QUIET)
+include("${CMAKE_CURRENT_LIST_DIR}/zlib.cmake")
+if(NOT TARGET score_zlib OR NOT TARGET score_lz4)
+  message(WARNING "carquet: zlib or lz4 is missing, Parquet files will not be read")
+  return()
 endif()
-if(TARGET ZLIB::ZLIB)
-  set(_cq_zlib ZLIB::ZLIB)
-  set(SCORE_CARQUET_HAS_ZLIB 1)
-else()
-  add_library(score_carquet_zlib_stub STATIC "${_cq_stubs}/zlib/zlib_stub.c")
-  target_include_directories(score_carquet_zlib_stub PUBLIC "${_cq_stubs}/zlib")
-  set(_cq_zlib score_carquet_zlib_stub)
-  set(SCORE_CARQUET_HAS_ZLIB 0)
-endif()
-
-if(TARGET score_lz4)
-  set(_cq_lz4 score_lz4)
-  set(SCORE_CARQUET_HAS_LZ4 1)
-else()
-  add_library(score_carquet_lz4_stub STATIC "${_cq_stubs}/lz4/lz4_stub.c")
-  target_include_directories(score_carquet_lz4_stub PUBLIC "${_cq_stubs}/lz4")
-  set(_cq_lz4 score_carquet_lz4_stub)
-  set(SCORE_CARQUET_HAS_LZ4 0)
-endif()
-
-foreach(_t score_carquet_zlib_stub score_carquet_lz4_stub)
-  if(TARGET ${_t})
-    set_target_properties(${_t} PROPERTIES
-      C_VISIBILITY_PRESET hidden
-      POSITION_INDEPENDENT_CODE ON
-      UNITY_BUILD OFF)
-  endif()
-endforeach()
 
 block()
   set(CARQUET_BUILD_SHARED OFF)
@@ -71,8 +41,8 @@ block()
   set(CARQUET_ENABLE_BROTLI OFF)
   set(CARQUET_NATIVE_ARCH OFF)
   set(CARQUET_ZSTD_TARGET ${_cq_zstd})
-  set(CARQUET_ZLIB_TARGET ${_cq_zlib})
-  set(CARQUET_LZ4_TARGET ${_cq_lz4})
+  set(CARQUET_ZLIB_TARGET score_zlib)
+  set(CARQUET_LZ4_TARGET score_lz4)
   # Nothing is downloaded. OpenMP would only serve its batch reader, and would
   # make the plug-in depend on an OpenMP runtime.
   set(FETCHCONTENT_FULLY_DISCONNECTED ON)
