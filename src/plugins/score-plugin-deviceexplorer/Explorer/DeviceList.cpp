@@ -51,6 +51,12 @@ DeviceInterface* DeviceList::findDevice(const QString& name) const
   return it != m_devices.cend() ? *it : nullptr;
 }
 
+DeviceInterface* DeviceList::findDevice(const Device::DeviceSettings& node) const
+{
+  auto dev = findDevice(node.name);
+  return dev && dev->settings().protocol == node.protocol ? dev : nullptr;
+}
+
 void DeviceList::addDevice(DeviceInterface* dev)
 {
   if(!dev)
