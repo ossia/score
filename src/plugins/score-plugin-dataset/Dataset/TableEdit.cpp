@@ -208,7 +208,8 @@ parseCell(const Table& t, int column, const QString& text, QString& error)
     case Storage::Numeric: {
       if(empty)
       {
-        c.floats.assign(info.width, std::numeric_limits<float>::quiet_NaN());
+        c.floats.clear();
+        resizeMissing(c.floats, info.width);
         return c;
       }
       auto n = numbersOf(text);

@@ -1,0 +1,143 @@
+#pragma once
+#include <Dataset/Reader.hpp>
+
+#include <ossia/math/safe_math.hpp>
+
+#include <cstdint>
+#include <span>
+#include <string>
+#include <vector>
+
+/**
+ * Shared by the readers of columnar files (Arrow IPC / Feather, Parquet): the
+ * file says the type of each column before any row is read, so each column of
+ * the table is given its tier once and filled a batch of rows at a time.
+ */
+namespace Dataset::detail
+{
+//! Sets @p f to NaN, a missing number. In place: under -ffast-math a NaN
+//! returned or passed by value can be folded into another number.
+inline void setMissing(float& f) noexcept
+{
+  ossia::safe_set_nan(f);
+}
+
+//! Appends @p n missing numbers to @p v.
+inline void appendMissing(std::vector<float>& v, std::size_t n)
+{
+  resizeMissing(v, v.size() + n);
+}
+
+//! The unit of a native time type, as a multiple of nanoseconds.
+enum class NativeTime : uint8_t
+{
+  None,
+  //! A date or a date and time since the epoch
+  Date,
+  //! A duration or a time of day: no date
+  Duration
+};
+
+//! How a column of the file is read.
+struct ColumnPlan
+{
+  enum Kind : uint8_t
+  {
+    Number,  //!< integers, floats: one float per row
+    Boolean, //!< one float per row, emitted as bool
+    Fixed,   //!< lists of `width` numbers: `width` floats per row
+    List,    //!< lists of numbers of any length: Ragged
+    Time,    //!< native date / time / duration: see `time`
+    Text,    //!< strings: Generic
+    Other    //!< anything else: Generic, as the reader can make it
+  } kind{Number};
+
+  NativeTime time{NativeTime::None};
+  //! Time: nanoseconds per unit of the stored integer
+  int64_t nsPerUnit{1};
+  //! Fixed: the length of the lists
+  uint32_t width{1};
+  //! Number: the file's integers, which are emitted as int while they fit
+  bool integral{};
+  //! List: equal lengths make a Fixed column. For formats whose schema cannot
+  //! tell fixed-size lists apart (Parquet), as JSON arrays of numbers are read.
+  bool fixedIfUniform{};
+
+  std::string name;
+  std::string unit;
+};
+
+//! The epoch-based unit of the dialog that a native time unit stands for.
+SCORE_PLUGIN_DATASET_EXPORT
+TimeUnit suggestedUnit(const ColumnPlan& p) noexcept;
+
+//! "2024-03-01T12:30:00.125Z": a date as nanoseconds since the epoch, to
+//! the nanosecond when it has a fraction, without one otherwise. "" when out
+//! of the range of years 0 to 9999.
+SCORE_PLUGIN_DATASET_EXPORT
+std::string formatIso8601(int64_t ns, bool dateOnly = false);
+
+//! IEEE 754 half precision to single precision.
+SCORE_PLUGIN_DATASET_EXPORT
+float halfToFloat(uint16_t h) noexcept;
+
+/**
+ * @brief The columns of a table being read, appended a batch at a time.
+ *
+ * Each column is given its tier when it is added. The reader appends exactly
+ * `n` rows to every column for a batch of `n` rows, then calls endBatch(n).
+ */
+class SCORE_PLUGIN_DATASET_EXPORT ColumnarTable
+{
+public:
+  struct Column
+  {
+    ColumnInfo info;
+    ColumnPlan plan;
+    std::vector<float> flat;
+    std::vector<float> values;
+    std::vector<uint64_t> offsets;
+    std::vector<ossia::value> gen;
+    //! Integers beyond int32 seen: the column is emitted as float
+    bool wide{};
+  };
+
+  //! The column that a cell of @p plan goes to.
+  std::size_t addColumn(const ColumnPlan& plan, std::string name, std::string unit);
+  void setTimeColumn(bool t) noexcept { m_hasTime = t; }
+  bool hasTime() const noexcept { return m_hasTime; }
+  void reserve(int64_t rows);
+
+  Column& column(std::size_t i) noexcept { return m_cols[i]; }
+  std::size_t columnCount() const noexcept { return m_cols.size(); }
+
+  //! The times of the rows of the batch, appended by the reader; a row
+  //! without a time (missing, or out of range) is marked in timeMissing().
+  std::vector<int64_t>& time() noexcept { return m_time; }
+  std::vector<uint8_t>& timeMissing() noexcept { return m_timeMissing; }
+
+  int64_t rows() const noexcept { return m_rows; }
+  void endBatch(int64_t n) noexcept { m_rows += n; }
+
+  //! Drops the rows without time, sorts by time, chooses the emitted types
+  //! and computes the statistics.
+  TablePtr finish(double rate, QString& error);
+
+private:
+  std::vector<Column> m_cols;
+  std::vector<int64_t> m_time;
+  std::vector<uint8_t> m_timeMissing;
+  int64_t m_rows{};
+  bool m_hasTime{};
+};
+
+/**
+ * @brief The probe of a table read with every column of a columnar file:
+ * probeFromTable(), then the first native date column as the suggested time
+ * column, with the unit of its type.
+ *
+ * @p plans: one per column of @p t.
+ */
+SCORE_PLUGIN_DATASET_EXPORT
+Probe probeColumnar(const Table& t, std::span<const ColumnPlan> plans, const QString& format);
+}

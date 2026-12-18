@@ -11,6 +11,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/CSVReader.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/JSONDataReader.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/NPYReader.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/Columnar.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Commands/CommandFactory.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Commands/Commands.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Metadata.hpp"
@@ -44,6 +45,7 @@ set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/CSVReader.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/JSONDataReader.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/NPYReader.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/Columnar.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Commands/CommandFactory.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Commands/Commands.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Model.cpp"
@@ -68,7 +70,35 @@ set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/score_plugin_dataset.cpp"
 )
 
+# Columnar formats, from submodules built into the plug-in.
+# Feather v2 / Arrow IPC: nanoarrow, plain C11, builds everywhere score does.
+set(_dataset_arrow_default OFF)
+if(EXISTS "${SCORE_ROOT_SOURCE_DIR}/3rdparty/nanoarrow/src/nanoarrow/nanoarrow.h")
+  set(_dataset_arrow_default ON)
+endif()
+option(SCORE_DATASET_ARROW "Read Feather / Arrow IPC files in the Dataset process" ${_dataset_arrow_default})
+if(SCORE_DATASET_ARROW)
+  include("${SCORE_ROOT_SOURCE_DIR}/3rdparty/nanoarrow.cmake")
+  if(NOT TARGET score_nanoarrow)
+    message(WARNING "SCORE_DATASET_ARROW: 3rdparty/nanoarrow is missing, Feather files will not be read")
+    set(SCORE_DATASET_ARROW OFF)
+  endif()
+endif()
+if(SCORE_DATASET_ARROW)
+  list(APPEND HDRS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/ArrowReader.hpp")
+  list(APPEND SRCS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/ArrowIpc.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/ArrowIpc.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/ArrowReader.cpp")
+endif()
+
 add_library(${PROJECT_NAME} ${SRCS} ${HDRS})
+
+if(SCORE_DATASET_ARROW)
+  target_link_libraries(${PROJECT_NAME} PRIVATE score_nanoarrow)
+  target_compile_definitions(${PROJECT_NAME} PUBLIC SCORE_DATASET_ARROW=1)
+endif()
 
 score_generate_command_list_file(${PROJECT_NAME} "${HDRS}")
 
@@ -87,6 +117,31 @@ if(SCORE_TESTING AND COMMAND score_add_test)
   score_add_test(score_plugin_dataset_reader_test
     SOURCES tests/ReaderTest.cpp
     PLUGINS score_plugin_dataset)
+
+  # The Feather and Parquet readers on files of every codec written by pyarrow
+  # and polars, and on damaged copies of them.
+  # The table code built again with -ffast-math into the test, which calls it
+  # directly: missing cells must stay NaN where the optimizer assumes there is
+  # none. Dynamic builds only: in a static one the plug-in's copy of these
+  # sources would be linked too.
+  if(SCORE_DYNAMIC_PLUGINS AND NOT WIN32
+     AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    score_add_test(score_plugin_dataset_fastmath_test
+      SOURCES
+        tests/FastMathTest.cpp
+        Dataset/Table.cpp
+        Dataset/Playback.cpp
+        Dataset/TableEdit.cpp
+      PLUGINS score_plugin_dataset)
+    target_compile_options(score_plugin_dataset_fastmath_test PRIVATE
+      -O2 -ffast-math)
+  endif()
+
+  score_add_test(score_plugin_dataset_columnar_test
+    SOURCES tests/ColumnarReaderTest.cpp
+    PLUGINS score_plugin_dataset)
+  target_compile_definitions(score_plugin_dataset_columnar_test PRIVATE
+    DATASET_COLUMNAR_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/columnar")
 
   # The process saved and loaded in a document, JSON and binary, with the
   # table referenced or embedded.
@@ -130,6 +185,8 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
   target_include_directories(score_plugin_dataset_drop_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+  target_compile_definitions(score_plugin_dataset_drop_test PRIVATE
+    DATASET_COLUMNAR_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/columnar")
 
   # A data file dragged onto the node of a Dataset: its new source in one
   # undo step, a file no reader takes refused, the dialog when the probe

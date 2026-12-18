@@ -1,10 +1,14 @@
 #pragma once
+#include <ossia/math/safe_math.hpp>
 #include <ossia/network/common/parameter_properties.hpp>
 #include <ossia/network/value/value.hpp>
 
 #include <score_plugin_dataset_export.h>
 
 #include <bit>
+#include <concepts>
+#include <cstring>
+#include <type_traits>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -172,6 +176,34 @@ struct SCORE_PLUGIN_DATASET_EXPORT Table
 
 using TablePtr = std::shared_ptr<const Table>;
 
+//! A missing number (NaN) to return by value. Its bits are hidden from the
+//! optimizer: under -ffast-math a NaN constant can be folded into another
+//! number, and a select between a value and a NaN into the value.
+template <typename T>
+  requires(std::same_as<T, float> || std::same_as<T, double>)
+inline T missingNumber() noexcept
+{
+  using U = std::conditional_t<sizeof(T) == 4, uint32_t, uint64_t>;
+  U bits = sizeof(T) == 4 ? U(0x7fc00000u) : U(0x7ff8000000000000ull);
+#if defined(__GNUC__) || defined(__clang__)
+  asm("" : "+r"(bits));
+#endif
+  T f;
+  std::memcpy(&f, &bits, sizeof(f));
+  return f;
+}
+
+//! Grows or shrinks @p v to @p size floats; the new ones are missing (NaN).
+//! Written in place: under -ffast-math a NaN passed or returned by value is
+//! folded into another number.
+inline void resizeMissing(std::vector<float>& v, std::size_t size)
+{
+  const auto old = v.size();
+  v.resize(size);
+  for(auto i = old; i < size; i++)
+    ossia::safe_set_nan(v[i]);
+}
+
 //! Same rows, columns, statistics and values. Floats are compared bit by bit,
 //! so a NaN equals the same NaN.
 SCORE_PLUGIN_DATASET_EXPORT
@@ -188,6 +220,11 @@ void computeStatistics(Table& t) noexcept;
 //! Those of one column.
 SCORE_PLUGIN_DATASET_EXPORT
 void computeStatistics(Table& t, std::size_t column) noexcept;
+
+//! Puts the rows of @p t in the order of its time column, one row per time:
+//! rows at the same time keep their order. Nothing when it is sorted.
+SCORE_PLUGIN_DATASET_EXPORT
+void sortRowsByTime(Table& t);
 
 /**
  * @brief Builds a Table row by row; used by the readers.

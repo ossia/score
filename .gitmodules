@@ -152,3 +152,6 @@
 	path = 3rdparty/csv2
 	url = https://github.com/jcelerier/csv2
 	branch = fix/field-start-quotes
+[submodule "3rdparty/nanoarrow"]
+	path = 3rdparty/nanoarrow
+	url = https://github.com/apache/arrow-nanoarrow

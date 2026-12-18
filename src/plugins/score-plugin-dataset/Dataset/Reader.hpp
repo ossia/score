@@ -176,8 +176,9 @@ public:
 
   //! Last minus first time of the rows @p recipe reads, in nanoseconds, if
   //! it has a time column. Bounded, on the GUI thread: by default only files
-  //! of at most 1 MiB, read whole; a reader that can seek to its last rows
-  //! does better.
+  //! of at most 1 MiB, read whole; a reader that can read the time column
+  //! alone does better. The rows need not be in time order: the extremes
+  //! of all of them, not the first and the last.
   virtual std::optional<int64_t> timeSpan(const QString& path, const Recipe& recipe) const;
 
   //! Called on a worker thread; checks @p progress for cancellation.
@@ -230,6 +231,12 @@ inline constexpr bool add_overflow(int64_t a, int64_t b, int64_t* out) noexcept
 
 //! How much of a text file a probe reads.
 inline constexpr std::size_t probe_bytes = 64 * 1024;
+
+//! The most rows whose times Reader::timeSpan reads for their extremes: rows
+//! need not be in time order, so the first and the last ones do not give
+//! the span. Past it, the span is not known, unless the file gives the
+//! extremes.
+inline constexpr int64_t spanScanRows = int64_t(1) << 24;
 
 //! A cell as text, for previews.
 SCORE_PLUGIN_DATASET_EXPORT

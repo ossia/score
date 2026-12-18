@@ -20,6 +20,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QListWidget>
 #include <QMimeData>
 #include <QSpinBox>
@@ -31,6 +32,9 @@
 #include <Dataset/ImportDialog.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Readers/CSVReader.hpp>
+#if defined(SCORE_DATASET_ARROW)
+#include <Dataset/Readers/ArrowIpc.hpp>
+#endif
 #include <Dataset/Settings/Model.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -38,6 +42,8 @@
 #include <score_test/Project.hpp>
 
 #include <functional>
+#include <utility>
+#include <vector>
 
 using namespace score::test;
 using namespace Dataset;
@@ -544,5 +550,56 @@ TEST_CASE("Dataset import dialog: a file of one table has no table to choose", "
     ImportDialog d{reader, file, std::move(*probe), false};
     CHECK_FALSE(d.findChild<QComboBox*>("part"));
     CHECK(d.recipe().sheetOrDataset.isEmpty());
+  });
+}
+
+TEST_CASE("Dataset drop: Feather and Parquet files read with their own types", "[dataset][drop]")
+{
+  std::vector<std::pair<QString, QString>> files;
+#if defined(SCORE_DATASET_ARROW)
+  files.emplace_back(
+      detail::arrowHasLZ4() ? "table_lz4.feather" : "table_uncompressed.feather",
+      "arrow");
+  files.emplace_back("table.arrows", "arrow");
+#endif
+#if defined(SCORE_DATASET_PARQUET)
+  files.emplace_back("pyarrow_snappy.parquet", "parquet");
+  files.emplace_back("polars_zstd.parquet", "parquet");
+#endif
+  run_in_app([&](const score::GUIApplicationContext& ctx) {
+    for(const auto& [name, format] : files)
+    {
+      INFO(name.toStdString());
+      QTemporaryDir dir;
+      REQUIRE(dir.isValid());
+      auto* doc = new_document(ctx);
+      REQUIRE(doc);
+      const QString file = canonical(dir.path()) + "/" + name;
+      REQUIRE(QFile::copy(QStringLiteral(DATASET_COLUMNAR_FIXTURES "/") + name, file));
+
+      // The timestamp column has a unit of its own: nothing to ask
+      setDropSettings(ctx, false, false);
+      DialogAnswer none{[](QWidget& w) { w.close(); }};
+      const auto res = drop(*doc, file);
+      CHECK_FALSE(none.asked);
+      REQUIRE(res.datasets == 1);
+      auto& proc = *res.dataset;
+      CHECK(proc.recipe().format == format);
+      CHECK(proc.recipe().timeColumn == 0);
+      CHECK(proc.recipe().timeUnit == TimeUnit::EpochMilliseconds);
+      REQUIRE(res.duration);
+      CHECK(*res.duration == TimeVal::fromMsecs(2990));
+
+      REQUIRE(waitFor([&] { return ready(proc); }));
+      const auto& t = *proc.table();
+      CHECK(t.rows == 300);
+      REQUIRE(t.columns.size() >= 7);
+      CHECK(t.columns[0].name == "x");
+      CHECK(t.columns[5].name == "vec");
+      CHECK(t.columns[5].type == ossia::val_type::VEC3F);
+      CHECK(t.columns[6].storage == Storage::Ragged);
+      CHECK(t.time.size() == 300);
+      CHECK(proc.outlets().size() == t.columns.size());
+    }
   });
 }
