@@ -24,6 +24,7 @@
 
 #include <Dataset/ConvertToAutomations.hpp>
 #include <Dataset/Editor.hpp>
+#include <Dataset/GpuOutputs.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Node.hpp>
 #include <Dataset/DataView.hpp>
@@ -370,6 +371,94 @@ TEST_CASE(
   REQUIRE(t->rows == 1);
   REQUIRE(t->columns.size() == 1u);
   CHECK(std::ssize(t->list(0, 0)) == n);
+}
+#endif
+
+#if defined(SCORE_DATASET_ARROW)
+// A record batch of no column but 2^62 + 1 rows: its estimate is past the
+// memory budget, and a GPU buffer or geometry of its rows is refused rather
+// than wrapping around its size.
+TEST_CASE(
+    "Dataset stream: a record batch of no column and 2^62 + 1 rows",
+    "[dataset][stream][arrow][gpu][limits]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-limits-XXXXXX")};
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("empty.arrow"));
+  constexpr int64_t rows = (int64_t(1) << 62) + 1;
+  {
+    ArrowError err{};
+    ArrowSchema schema{};
+    ArrowSchemaInit(&schema);
+    REQUIRE(ArrowSchemaSetTypeStruct(&schema, 0) == NANOARROW_OK);
+    FILE* f = std::fopen(path.toStdString().c_str(), "wb");
+    REQUIRE(f);
+    ArrowIpcOutputStream out{};
+    REQUIRE(ArrowIpcOutputStreamInitFile(&out, f, 1) == NANOARROW_OK);
+    ArrowIpcWriter w{};
+    REQUIRE(ArrowIpcWriterInit(&w, &out) == NANOARROW_OK);
+    REQUIRE(ArrowIpcWriterStartFile(&w, &err) == NANOARROW_OK);
+    REQUIRE(ArrowIpcWriterWriteSchema(&w, &schema, &err) == NANOARROW_OK);
+    ArrowArray a{};
+    REQUIRE(ArrowArrayInitFromSchema(&a, &schema, &err) == NANOARROW_OK);
+    a.length = rows;
+    a.null_count = 0;
+    ArrowArrayView view{};
+    REQUIRE(ArrowArrayViewInitFromSchema(&view, &schema, &err) == NANOARROW_OK);
+    REQUIRE(ArrowArrayViewSetArray(&view, &a, &err) == NANOARROW_OK);
+    REQUIRE(ArrowIpcWriterWriteArrayView(&w, &view, &err) == NANOARROW_OK);
+    a.release(&a);
+    REQUIRE(ArrowIpcWriterFinalizeFile(&w, &err) == NANOARROW_OK);
+    ArrowArrayViewReset(&view);
+    ArrowIpcWriterReset(&w);
+    schema.release(&schema);
+  }
+
+  ArrowReader reader;
+  Recipe r;
+  r.format = QStringLiteral("arrow");
+  r.timeColumn = -1;
+  // Streamed, not read whole
+  CHECK(reader.memoryEstimate(path, r) > int64_t(1024) << 20);
+  Progress progress;
+  QString error;
+  auto t = reader.read(path, r, progress, error);
+  INFO(error.toStdString());
+  REQUIRE(t);
+  REQUIRE(t->rows == rows);
+
+  const auto rowsOf = PackRows::of(*t);
+  const auto refused = [&](const GpuOutput& o) {
+    std::string what;
+    try
+    {
+      (void)packOutput(rowsOf, 0, t->rows, resolveOutput(o, rowsOf));
+    }
+    catch(const std::length_error& e)
+    {
+      what = e.what();
+    }
+    INFO(what);
+    CHECK(what.find("4294967296") != std::string::npos);
+  };
+  GpuField index;
+  index.name = "i";
+  index.sources.push_back({GpuSource::Index, "", -1, 0, 0.f});
+  GpuOutput buffer;
+  buffer.kind = GpuOutputKind::Buffer;
+  buffer.name = "Buffer";
+  buffer.packing = GpuPacking::Tight;
+  buffer.fields = {index};
+  refused(buffer);
+  GpuOutput points;
+  points.kind = GpuOutputKind::Geometry;
+  points.name = "Points";
+  points.packing = GpuPacking::Tight;
+  points.primitive = GpuPrimitive::Points;
+  GpuField position = index;
+  position.semantic = GpuSemantic::Position;
+  points.fields = {position};
+  refused(points);
 }
 #endif
 
