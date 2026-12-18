@@ -5,6 +5,7 @@
 #include "LayerView.hpp"
 
 #include <Process/Commands/LoadPresetCommandFactory.hpp>
+#include <Process/Drop/FileDrop.hpp>
 #include <Process/Focus/FocusDispatcher.hpp>
 #include <Process/Preset.hpp>
 #include <Process/Process.hpp>
@@ -13,6 +14,8 @@
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
+
+#include <QPointer>
 
 #include <wobjectimpl.h>
 
@@ -39,6 +42,15 @@ LayerPresenter::LayerPresenter(
     , m_process{model}
 {
   connect(view, &LayerView::presetDropReceived, this, &LayerPresenter::handlePresetDrop);
+
+  // The view of a presenter is its own, made for it
+  const_cast<LayerView*>(view)->takesFileDrop
+      = [self = QPointer{this}](const QMimeData& mime) {
+    return self
+           && FileDropOnProcess::viewTakes(
+               self->m_process, mime, self->m_context.context.app);
+  };
+  connect(view, &LayerView::fileDropReceived, this, &LayerPresenter::handleFileDrop);
 
   connect(
       view, &Process::LayerView::pressed, this, &Process::LayerPresenter::requestFocus);
@@ -67,6 +79,16 @@ void LayerPresenter::handlePresetDrop(const QPointF&, const QMimeData& mime)
         CommandDispatcher<>{m_context.context.commandStack}.submit(cmd);
     }
   }
+}
+
+void LayerPresenter::handleFileDrop(const QMimeData& mime)
+{
+  const QString file = singleDroppedFile(mime);
+  if(file.isEmpty())
+    return;
+  const auto& ctx = m_context.context;
+  FileDropOnProcess::resolve(m_process, file, ctx.app)
+      .applyLater(m_process, file, ctx, this);
 }
 
 void LayerPresenter::requestFocus()

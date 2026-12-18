@@ -5,6 +5,8 @@
 #include <Device/Node/NodeListMimeSerialization.hpp>
 
 #include <Process/Commands/EditPort.hpp>
+#include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/Drop/FileDrop.hpp>
 #include <Process/ProcessContext.hpp>
 
 #include <Curve/Commands/UpdateCurve.hpp>
@@ -32,6 +34,7 @@
 
 #include <QMenu>
 #include <QMimeData>
+#include <QPointer>
 
 #include <algorithm>
 #include <cmath>
@@ -241,6 +244,29 @@ void AutomatablePortItem::dropEvent(QGraphicsSceneDragDropEvent* event)
   auto& mime = *event->mimeData();
 
   auto& ctx = score::IDocument::documentContext(m_port);
+  if(auto* file = qobject_cast<const Process::FileChooserBase*>(&m_port);
+     file && Process::isPlainFileDrag(mime))
+  {
+    clickedPort = nullptr;
+    const QString path = Process::singleDroppedFile(mime);
+    if(path.isEmpty() || !Process::fileInletAccepts(*file, path))
+    {
+      event->ignore();
+      return;
+    }
+    // The command may change the ports of the process, this one among them:
+    // not while its item is handling the drop
+    QMetaObject::invokeMethod(
+        this, [file = QPointer{file}, path, &ctx] {
+      if(!file)
+        return;
+      if(auto* cmd = Process::setFileInletCommand(*file, path, ctx))
+        CommandDispatcher<>{ctx.commandStack}.submit(cmd);
+    }, Qt::QueuedConnection);
+    event->accept();
+    return;
+  }
+
   if(mime.hasFormat(score::mime::port()))
   {
     if(clickedPort && this != clickedPort)

@@ -72,6 +72,7 @@ public:
 
 protected:
   void handlePresetDrop(const QPointF& pt, const QMimeData& mime);
+  void handleFileDrop(const QMimeData& mime);
   void requestFocus();
 
   Process::LayerContext m_context;

@@ -1995,6 +1995,17 @@ if(TARGET score_plugin_fx)
     PLUGINS score_plugin_fx score_plugin_scenario score_lib_process score_plugin_dataflow)
 endif()
 
+# A file dragged onto a node, its port or its file control: refused when the
+# process does not take it or two file controls could, else in the process in
+# one undo step; a node that takes no file is still replaced as before.
+if(TARGET score_plugin_media)
+  score_add_test(test_integration_file_drop_on_node
+    SOURCES FileDropOnNodeTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_plugin_media score_plugin_dataflow
+            score_lib_process)
+endif()
+
 # Dragging the start of an interval moves it whole, or resizes it with Shift
 # held: the modifiers held decide, whichever widget got their key events.
 score_add_test(test_integration_scenario_lock_modifier

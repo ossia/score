@@ -128,6 +128,12 @@ bool byKey(const ProcessDropHandler* lhs, const ProcessDropHandler* rhs) noexcep
 }
 }
 
+bool ProcessDropHandlerList::supportsFileExtension(const QString& suffix) const
+{
+  initCaches();
+  return m_perFileExtension.find(suffix.toLower().toStdString())
+         != m_perFileExtension.end();
+}
 
 std::vector<ProcessDropHandler::ProcessDrop> ProcessDropHandlerList::getDrop(
     const QMimeData& originalMime, const score::DocumentContext& ctx,

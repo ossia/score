@@ -1,11 +1,13 @@
 #include <score/graphics/widgets/Constants.hpp>
 #include <score/graphics/widgets/QGraphicsTextButton.hpp>
 #include <score/model/Skin.hpp>
+#include <score/tools/FileDrag.hpp>
 
 #include <QFileInfo>
 #include <QFontMetricsF>
 #include <QGraphicsSceneMouseEvent>
 #include <QMimeData>
+#include <QUrl>
 #include <QPainter>
 #include <QTextLayout>
 #include <QTimer>
@@ -62,12 +64,13 @@ void QGraphicsTextButton::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
 
 void QGraphicsTextButton::dragEnterEvent(QGraphicsSceneDragDropEvent* event)
 {
+  // Taken even when refused, which the move that follows shows
   event->accept();
 }
 
 void QGraphicsTextButton::dragMoveEvent(QGraphicsSceneDragDropEvent* event)
 {
-  event->accept();
+  event->setAccepted(!refusesFileDrag(*this, *event->mimeData()));
 }
 
 void QGraphicsTextButton::dragLeaveEvent(QGraphicsSceneDragDropEvent* event)
@@ -78,7 +81,13 @@ void QGraphicsTextButton::dragLeaveEvent(QGraphicsSceneDragDropEvent* event)
 void QGraphicsTextButton::dropEvent(QGraphicsSceneDragDropEvent* event)
 {
   auto m = event->mimeData();
-  if(m->hasUrls())
+  if(refusesFileDrag(*this, *m))
+  {
+    event->ignore();
+    return;
+  }
+  // score's own data, even with files, is for dropUnhandled
+  if(isPlainFileDrag(*m))
   {
     const auto& urls = m->urls();
     auto url = urls.front().toLocalFile();

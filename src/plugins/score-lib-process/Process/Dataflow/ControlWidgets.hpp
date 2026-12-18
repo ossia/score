@@ -7,6 +7,7 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/TimeSignature.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/Drop/FileDrop.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 #include <Process/Script/ScriptEditor.hpp>
@@ -1373,6 +1374,8 @@ struct FileChooser
   {
     auto bt = new score::QGraphicsTextButton{"Choose a file...", parent};
     initWidgetProperties(inlet, *bt);
+    if constexpr(std::is_base_of_v<Process::FileChooserBase, Control_T>)
+      Process::setAcceptedFiles(*bt, inlet);
     auto on_open = [&inlet, &ctx] {
       const auto current = QString::fromStdString(ossia::convert<std::string>(inlet.value()));
       openFileToImport(

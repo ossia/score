@@ -2,6 +2,7 @@
 
 #include <score/tools/FilePath.hpp>
 #include <Process/Dataflow/ControlWidgets.hpp>
+#include <Process/Drop/FileDrop.hpp>
 
 #include <Media/MediaFileHandle.hpp>
 
@@ -73,29 +74,25 @@ struct AudioFileChooser : WidgetFactory::FileChooser
       QGraphicsItem* parent, QObject* context)
   {
     auto bt = new score::QGraphicsWaveformButton{parent};
-    auto on_open = [&inlet, &ctx] {
-      const auto current = QString::fromStdString(ossia::convert<std::string>(inlet.value()));
-      WidgetFactory::openFileToImport(
-          inlet.filters(), score::pickerStartFolder(current, ctx),
-          [&inlet, &ctx](const QString& filename) {
-        // On wasm `filename` is the staged MEMFS path; relativize so it is
-        // stored consistently with drops.
-        auto path = score::relativizeFilePath(filename, ctx);
-        CommandDispatcher<>{ctx.commandStack}
-            .submit<WidgetFactory::SetControlValue<Control_T>>(
-                inlet, path.toStdString());
-      });
-    };
+    Process::setAcceptedFiles(*bt, inlet);
+    // As the file dialog does: the path relativized, the process's own
+    // command when it has one (a Sound's file brings its tempo...)
     auto on_set = [&inlet, &ctx](const QString& filename) {
       if(filename.isEmpty())
         return;
-
-      CommandDispatcher<>{ctx.commandStack}
-          .submit<WidgetFactory::SetControlValue<Control_T>>(
-              inlet, filename.toStdString());
+      if(auto* cmd = Process::setFileInletCommand(inlet, filename, ctx))
+        CommandDispatcher<>{ctx.commandStack}.submit(cmd);
+    };
+    auto on_open = [&inlet, &ctx, on_set] {
+      const auto current = QString::fromStdString(ossia::convert<std::string>(inlet.value()));
+      WidgetFactory::openFileToImport(
+          inlet.filters(), score::pickerStartFolder(current, ctx), on_set);
     };
     QObject::connect(bt, &score::QGraphicsWaveformButton::pressed, &inlet, on_open);
-    QObject::connect(bt, &score::QGraphicsWaveformButton::dropped, &inlet, on_set);
+    // Queued: the command may rebuild the item that is handling the drop
+    QObject::connect(
+        bt, &score::QGraphicsWaveformButton::dropped, &inlet, on_set,
+        Qt::QueuedConnection);
     auto set = [bt, &ctx](const ossia::value& val) {
       auto str = QString::fromStdString(ossia::convert<std::string>(val));
       if(str != bt->text())

@@ -5,6 +5,7 @@
 #include <Process/Dataflow/PortItem.hpp>
 #include <Process/Dataflow/PortVisibility.hpp>
 #include <Process/DocumentPlugin.hpp>
+#include <Process/Drop/FileDrop.hpp>
 #include <Process/Focus/FocusDispatcher.hpp>
 #include <Process/LiveTake.hpp>
 #include <Process/Process.hpp>
@@ -668,6 +669,8 @@ void NodeItem::createContentItem()
     {
       m_fx = fx;
       m_presenter = factory->makeLayerPresenter(model, fx, ctx, this);
+      // The node takes the files dropped on it, its view among them
+      fx->takesFileDrop = {};
       m_contentSize = m_model.size();
       m_presenter->setWidth(m_contentSize.width(), m_contentSize.width());
       m_presenter->setHeight(m_contentSize.height());
@@ -1528,16 +1531,17 @@ void NodeItem::keyReleaseEvent(QKeyEvent* event)
 }
 void NodeItem::dragEnterEvent(QGraphicsSceneDragDropEvent* event)
 {
-  m_dropping = true;
+  // Taken even when refused, so that the canvas under the node does not make
+  // a new process of it: the move that follows shows that it is refused.
+  m_dropping = FileDropOnProcess::nodeAccepts(m_model, *event->mimeData(), m_context.app);
   event->accept();
   update();
 }
 
 void NodeItem::dragMoveEvent(QGraphicsSceneDragDropEvent* event)
 {
-  m_dropping = true;
-  event->accept();
-  update();
+  // What is dragged does not change during the drag: decided on enter
+  event->setAccepted(m_dropping);
 }
 
 void NodeItem::dragLeaveEvent(QGraphicsSceneDragDropEvent* event)
