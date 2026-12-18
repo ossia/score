@@ -19,7 +19,10 @@ sign_app() {
  local folder=${2}
 
  if [[ -d "$folder" ]]; then
-   find "$folder" -name '*.dylib' \
+   # Libraries loaded at run time are named .so on macOS too, such as the
+   # ggml backends of the GGUF add-on (libggml-cpu.so): one left unsigned
+   # fails the signature of the whole app, and its notarization.
+   find "$folder" \( -name '*.dylib' -o -name '*.so' \) \
      -exec \
        codesign --force --timestamp --sign "ossia.io" {} \
      \;
