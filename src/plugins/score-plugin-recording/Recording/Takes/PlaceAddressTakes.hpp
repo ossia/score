@@ -1,6 +1,5 @@
 #pragma once
 #include <State/Address.hpp>
-#include <map>
 #include <State/Message.hpp>
 #include <State/Unit.hpp>
 
@@ -8,7 +7,10 @@
 #include <QSizeF>
 #include <QString>
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <optional>
+#include <span>
 
 #include <Recording/Engine/ValueRecorder.hpp>
 #include <Recording/Takes/RecordedCurves.hpp>
@@ -48,6 +50,9 @@ QPointF takeNodePosition(
 //! The highest simplification ratio of the settings: as close as can be
 inline constexpr double maxSimplificationRatio = 10000.;
 
+//! Messages by date, the dates in order
+using MessagesByDate = ossia::flat_map<int64_t, State::MessageList>;
+
 /**
  * Messages recorded at distinct dates (box dates, from 0), merged as the
  * simplification of curves says: at most `simplificationRatio` states a second,
@@ -55,8 +60,7 @@ inline constexpr double maxSimplificationRatio = 10000.;
  * each address. Kept as they came at the highest ratio, or not simplified.
  */
 SCORE_PLUGIN_RECORDING_EXPORT
-std::map<int64_t, State::MessageList>
-mergeMessages(std::map<int64_t, State::MessageList> by_date, CurveOptions curves);
+MessagesByDate mergeMessages(MessagesByDate by_date, CurveOptions curves);
 
 struct AddressTake
 {
@@ -66,6 +70,11 @@ struct AddressTake
   int64_t startDate{};
   int64_t endDate{};
 };
+
+//! The values of the takes by date from `start` (what came before at 0); at
+//! a date, in the order of the takes, then of their values
+SCORE_PLUGIN_RECORDING_TEST_EXPORT
+MessagesByDate messagesByDate(std::span<const AddressTake* const> takes, int64_t start);
 
 //! A take written to a file (an audio or a texture input), dated in the
 //! scenario it is placed in
