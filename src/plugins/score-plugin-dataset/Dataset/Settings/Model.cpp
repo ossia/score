@@ -12,7 +12,8 @@ SETTINGS_PARAMETER_IMPL(DropStorage){
     QStringLiteral("Dataset/DropStorage"), DropStorages{}.reference};
 SETTINGS_PARAMETER_IMPL(ShowImportDialog){
     QStringLiteral("Dataset/ShowImportDialog"), true};
-SETTINGS_PARAMETER_IMPL(MemoryBudget){QStringLiteral("Dataset/MemoryBudget"), 1024};
+SETTINGS_PARAMETER_IMPL(MemoryBudget){
+    QStringLiteral("Dataset/MemoryBudget"), int(detail::defaultMemoryBudget >> 20)};
 SETTINGS_PARAMETER_IMPL(InMemoryFiles){
     QStringLiteral("Dataset/InMemoryFiles"), int(detail::defaultInMemoryFileLimit >> 20)};
 
@@ -39,6 +40,11 @@ Model::Model(
   detail::setInMemoryFileLimit(int64_t(std::max(0, m_InMemoryFiles)) << 20);
   QObject::connect(this, &Model::InMemoryFilesChanged, this, [](int mib) {
     detail::setInMemoryFileLimit(int64_t(std::max(0, mib)) << 20);
+  });
+  // What a record batch may say it decompresses to
+  detail::setMemoryBudget(memoryBudgetBytes());
+  QObject::connect(this, &Model::MemoryBudgetChanged, this, [this](int) {
+    detail::setMemoryBudget(memoryBudgetBytes());
   });
 }
 

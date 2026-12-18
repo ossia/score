@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <string_view>
+#include <utility>
 
 struct ArrowSchema;
 struct ArrowArrayView;
@@ -47,10 +48,20 @@ public:
   //! footer, only the next one otherwise. False at the end, or on an error
   //! (then @p error is set).
   bool seek(int64_t i, QString& error);
+  //! Offset and length in the file of record batch @p i of a file read
+  //! through its footer: its metadata, then its body.
+  std::pair<int64_t, int64_t> blockRange(int64_t i) const noexcept;
+  //! Goes to record batch @p i, read from @p block: the bytes of
+  //! blockRange(i), which must outlive the batch's columns. The bytes given to
+  //! open() are then needed only for the footer.
+  bool seek(int64_t i, std::string_view block, QString& error);
   //! The next record batch.
   bool next(QString& error);
   //! Rows of the current record batch.
   int64_t batchRows() const noexcept;
+  //! Rows of record batch @p i of a file read through its footer, as its
+  //! header says
+  int64_t batchRows(int64_t i) const noexcept;
 
   //! Column @p c of the current record batch, decoded and validated; null
   //! (and @p error set) when it cannot be. Valid until the next seek().

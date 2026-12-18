@@ -1,5 +1,7 @@
 #include "Table.hpp"
 
+#include <Dataset/Reader.hpp>
+
 #include <ossia/math/safe_math.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
@@ -388,6 +390,31 @@ struct TableBuilder::Column
   int64_t reserved{};
 };
 
+namespace detail
+{
+int64_t valueBytes(const ossia::value& v) noexcept
+{
+  int64_t n = sizeof(ossia::value);
+  if(auto s = v.target<std::string>())
+    n += int64_t(s->size());
+  else if(auto l = v.target<std::vector<ossia::value>>())
+    for(const auto& e : *l)
+      n += valueBytes(e);
+  else if(auto m = v.target<ossia::value_map_type>())
+    for(const auto& [k, e] : *m)
+      n += int64_t(sizeof(std::string) + k.size()) + valueBytes(e);
+  return n;
+}
+}
+
+namespace
+{
+constexpr int64_t floatBytes = sizeof(float);
+constexpr int64_t offsetBytes = sizeof(uint64_t);
+constexpr int64_t valueSlot = sizeof(ossia::value);
+constexpr int64_t exactBytes = sizeof(int64_t);
+}
+
 TableBuilder::TableBuilder(std::size_t columns)
     : m_cols(columns)
 {
@@ -416,48 +443,68 @@ void TableBuilder::reserve(int64_t rows)
 {
   if(rows <= 0)
     return;
-  m_time.reserve(rows);
+  // A guess of the file's: no more than the budget holds
+  m_time.reserve(std::min(rows, m_budget.room() / exactBytes));
   for(auto& c : m_cols)
     c.reserved = rows;
 }
 
-void TableBuilder::fill(Column& c)
+int64_t TableBuilder::capacityFor(int64_t used, int64_t n, int64_t elem) const noexcept
+{
+  return std::min(n, used + m_budget.room() / elem);
+}
+
+bool TableBuilder::fill(Column& c)
 {
   // Cells of the rows before this column had a kind are missing
   switch(c.kind)
   {
-    case Column::Numeric:
-      c.flat.reserve(std::max(c.reserved, c.filled + 1) * c.width);
-      resizeMissing(c.flat, c.filled * c.width);
+    case Column::Numeric: {
+      int64_t bytes{};
+      if(detail::mul_overflow(c.filled * floatBytes, int64_t(c.width), &bytes)
+         || !m_budget.charge(bytes))
+        return false;
+      const int64_t cells = c.filled * c.width;
+      c.flat.reserve(capacityFor(cells, std::max(c.reserved, c.filled + 1) * c.width, floatBytes));
+      resizeMissing(c.flat, cells);
       break;
+    }
     case Column::Ragged:
-      c.offsets.reserve(std::max(c.reserved, c.filled + 1) + 1);
+      if(!m_budget.charge((c.filled + 1) * offsetBytes))
+        return false;
+      c.offsets.reserve(capacityFor(c.filled + 1, std::max(c.reserved, c.filled + 1) + 1, offsetBytes));
       c.offsets.assign(c.filled + 1, 0);
       break;
     case Column::Generic:
-      c.gen.reserve(std::max(c.reserved, c.filled + 1));
+      if(!m_budget.charge(c.filled * valueSlot))
+        return false;
+      c.gen.reserve(capacityFor(c.filled, std::max(c.reserved, c.filled + 1), valueSlot));
       c.gen.resize(c.filled);
       break;
     default:
       break;
   }
+  return true;
 }
 
-void TableBuilder::toRagged(Column& c)
+bool TableBuilder::toRagged(Column& c)
 {
   if(c.kind == Column::Empty)
   {
     c.kind = Column::Ragged;
-    fill(c);
-    return;
+    return fill(c);
   }
   if(c.kind != Column::Numeric)
-    return;
+    return true;
 
+  // At most the floats it has, and an offset per row
+  const int64_t held = int64_t(c.flat.size()) * floatBytes;
+  if(!m_budget.charge(held + (c.filled + 1) * offsetBytes))
+    return false;
   c.values.clear();
   c.values.reserve(c.flat.size());
   c.offsets.clear();
-  c.offsets.reserve(std::max(c.reserved, c.filled + 1) + 1);
+  c.offsets.reserve(capacityFor(c.filled + 1, std::max(c.reserved, c.filled + 1) + 1, offsetBytes));
   c.offsets.push_back(0);
   for(int64_t r = 0; r < c.filled; r++)
   {
@@ -466,19 +513,28 @@ void TableBuilder::toRagged(Column& c)
       c.values.insert(c.values.end(), row.begin(), row.end());
     c.offsets.push_back(c.values.size());
   }
+  // What it holds now was counted as all the floats: give back the padding
+  m_budget.release(held - int64_t(c.values.size()) * floatBytes);
+  m_budget.release(held);
   c.flat = {};
   c.kind = Column::Ragged;
+  return true;
 }
 
-void TableBuilder::toGeneric(Column& c)
+bool TableBuilder::toGeneric(Column& c)
 {
   switch(c.kind)
   {
     case Column::Empty:
       c.kind = Column::Generic;
-      fill(c);
-      return;
+      return fill(c);
     case Column::Numeric: {
+      // A value per row; lists of more than 4 numbers hold one per number
+      int64_t bytes{};
+      if(detail::mul_overflow(
+             c.filled, valueSlot * (c.width > 4 ? int64_t(c.width) + 1 : 1), &bytes)
+         || !m_budget.charge(bytes))
+        return false;
       ossia::val_type t = ossia::val_type::FLOAT;
       if(c.width == 1)
         t = (c.any_number && c.boolean)  ? ossia::val_type::BOOL
@@ -493,16 +549,19 @@ void TableBuilder::toGeneric(Column& c)
       else
         t = ossia::val_type::LIST;
       c.gen.clear();
-      c.gen.reserve(std::max(c.reserved, c.filled + 1));
+      c.gen.reserve(capacityFor(c.filled, std::max(c.reserved, c.filled + 1), valueSlot));
       for(int64_t r = 0; r < c.filled; r++)
         c.gen.push_back(
             numericValue({c.flat.data() + r * c.width, c.width}, t));
+      m_budget.release(int64_t(c.flat.size()) * floatBytes);
       c.flat = {};
       break;
     }
     case Column::Ragged: {
+      if(!m_budget.charge((c.filled + int64_t(c.values.size())) * valueSlot))
+        return false;
       c.gen.clear();
-      c.gen.reserve(std::max(c.reserved, c.filled + 1));
+      c.gen.reserve(capacityFor(c.filled, std::max(c.reserved, c.filled + 1), valueSlot));
       for(int64_t r = 0; r < c.filled; r++)
       {
         const auto b = c.offsets[r], e = c.offsets[r + 1];
@@ -517,19 +576,22 @@ void TableBuilder::toGeneric(Column& c)
           l.emplace_back(c.values[i]);
         c.gen.emplace_back(std::move(l));
       }
+      m_budget.release(
+          int64_t(c.values.size()) * floatBytes + int64_t(c.offsets.size()) * offsetBytes);
       c.values = {};
       c.offsets = {};
       break;
     }
     default:
-      return;
+      return true;
   }
   c.kind = Column::Generic;
+  return true;
 }
 
 void TableBuilder::number(std::size_t col, double v, bool integral)
 {
-  if(col >= m_cols.size() || m_cols[col].set)
+  if(col >= m_cols.size() || m_cols[col].set || m_budget.exceeded())
     return;
   auto& c = m_cols[col];
   c.set = true;
@@ -552,23 +614,31 @@ void TableBuilder::number(std::size_t col, double v, bool integral)
   {
     c.kind = Column::Numeric;
     c.width = 1;
-    fill(c);
+    if(!fill(c))
+      return;
   }
   else if(c.kind == Column::Numeric && c.width != 1)
   {
-    toRagged(c);
+    if(!toRagged(c))
+      return;
   }
 
   switch(c.kind)
   {
     case Column::Numeric:
+      if(!m_budget.charge(floatBytes))
+        return;
       c.flat.push_back(f);
       break;
     case Column::Ragged:
+      if(!m_budget.charge(floatBytes + offsetBytes))
+        return;
       c.values.push_back(f);
       c.offsets.push_back(c.values.size());
       break;
     case Column::Generic:
+      if(!m_budget.charge(valueSlot))
+        return;
       if(integral && std::abs(v) <= double(std::numeric_limits<int32_t>::max()))
         c.gen.emplace_back(int32_t(v));
       else
@@ -581,13 +651,14 @@ void TableBuilder::number(std::size_t col, double v, bool integral)
 
 void TableBuilder::boolean(std::size_t col, bool v)
 {
-  if(col >= m_cols.size() || m_cols[col].set)
+  if(col >= m_cols.size() || m_cols[col].set || m_budget.exceeded())
     return;
   auto& c = m_cols[col];
   if(c.kind == Column::Generic)
   {
     c.set = true;
-    c.gen.emplace_back(v);
+    if(m_budget.charge(valueSlot))
+      c.gen.emplace_back(v);
     return;
   }
   // number() clears c.boolean: a column of only booleans stays BOOL
@@ -598,7 +669,7 @@ void TableBuilder::boolean(std::size_t col, bool v)
 
 void TableBuilder::list(std::size_t col, std::span<const float> v)
 {
-  if(col >= m_cols.size() || m_cols[col].set)
+  if(col >= m_cols.size() || m_cols[col].set || m_budget.exceeded())
     return;
   auto& c = m_cols[col];
   c.set = true;
@@ -616,30 +687,41 @@ void TableBuilder::list(std::size_t col, std::span<const float> v)
   {
     if(v.empty())
     {
-      toRagged(c);
+      if(!toRagged(c))
+        return;
     }
     else
     {
       c.kind = Column::Numeric;
       c.width = v.size();
-      fill(c);
+      // As wide as this list, the rows before too
+      if(!fill(c))
+        return;
     }
   }
   else if(c.kind == Column::Numeric && c.width != v.size())
   {
-    toRagged(c);
+    if(!toRagged(c))
+      return;
   }
 
+  const int64_t n = std::ssize(v);
   switch(c.kind)
   {
     case Column::Numeric:
+      if(!m_budget.charge(n * floatBytes))
+        return;
       c.flat.insert(c.flat.end(), v.begin(), v.end());
       break;
     case Column::Ragged:
+      if(!m_budget.charge(n * floatBytes + offsetBytes))
+        return;
       c.values.insert(c.values.end(), v.begin(), v.end());
       c.offsets.push_back(c.values.size());
       break;
     case Column::Generic: {
+      if(!m_budget.charge((n + 1) * valueSlot))
+        return;
       std::vector<ossia::value> l;
       l.reserve(v.size());
       for(float f : v)
@@ -654,12 +736,20 @@ void TableBuilder::list(std::size_t col, std::span<const float> v)
 
 void TableBuilder::text(std::size_t col, std::string_view v)
 {
+  // Counted before it is copied: a field can be as long as its file
+  if(col < m_cols.size() && !m_cols[col].set && !m_budget.exceeded()
+     && int64_t(v.size()) > m_budget.room())
+  {
+    m_cols[col].set = true;
+    m_budget.charge(int64_t(v.size()) + valueSlot);
+    return;
+  }
   value(col, std::string(v));
 }
 
 void TableBuilder::value(std::size_t col, ossia::value v)
 {
-  if(col >= m_cols.size() || m_cols[col].set)
+  if(col >= m_cols.size() || m_cols[col].set || m_budget.exceeded())
     return;
   auto& c = m_cols[col];
   if(!v.valid())
@@ -668,25 +758,33 @@ void TableBuilder::value(std::size_t col, ossia::value v)
     return;
   }
   c.set = true;
-  toGeneric(c);
+  if(!toGeneric(c) || !m_budget.charge(detail::valueBytes(v)))
+    return;
   c.gen.push_back(std::move(v));
 }
 
 void TableBuilder::missing(std::size_t col)
 {
-  if(col >= m_cols.size() || m_cols[col].set)
+  if(col >= m_cols.size() || m_cols[col].set || m_budget.exceeded())
     return;
   auto& c = m_cols[col];
   c.set = true;
   switch(c.kind)
   {
     case Column::Numeric:
+      // A row without the list takes as much as one
+      if(!m_budget.charge(c.width * floatBytes))
+        return;
       resizeMissing(c.flat, c.flat.size() + c.width);
       break;
     case Column::Ragged:
+      if(!m_budget.charge(offsetBytes))
+        return;
       c.offsets.push_back(c.values.size());
       break;
     case Column::Generic:
+      if(!m_budget.charge(valueSlot))
+        return;
       c.gen.emplace_back();
       break;
     default:
@@ -696,7 +794,7 @@ void TableBuilder::missing(std::size_t col)
 
 void TableBuilder::time(int64_t ns)
 {
-  if(std::ssize(m_time) > m_rows)
+  if(std::ssize(m_time) > m_rows || m_budget.exceeded())
     return;
   if(!m_hasTime)
   {
@@ -704,11 +802,14 @@ void TableBuilder::time(int64_t ns)
       return;
     m_hasTime = true;
   }
-  m_time.push_back(ns);
+  if(m_budget.charge(exactBytes))
+    m_time.push_back(ns);
 }
 
 void TableBuilder::endRow()
 {
+  if(m_budget.exceeded())
+    return;
   if(m_hasTime && std::ssize(m_time) == m_rows)
     m_time.push_back(m_time.empty() ? 0 : m_time.back());
 
@@ -725,6 +826,8 @@ void TableBuilder::endRow()
 
 std::shared_ptr<Table> TableBuilder::finalize()
 {
+  if(m_budget.exceeded())
+    return {};
   auto t = std::make_shared<Table>();
   t->rows = m_rows;
   t->rate = m_rate;
@@ -737,11 +840,13 @@ std::shared_ptr<Table> TableBuilder::finalize()
     info.name = std::move(c.name);
     info.unit = std::move(c.unit);
 
+    // A column no row had a cell of: missing in each row
     if(c.kind == Column::Empty)
     {
       c.kind = Column::Numeric;
       c.width = 1;
-      fill(c);
+      if(!fill(c))
+        return {};
     }
 
     switch(c.kind)

@@ -8,6 +8,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <vector>
 
@@ -18,6 +19,10 @@
  */
 namespace Dataset
 {
+struct Progress;
+struct Stream;
+using StreamPtr = std::shared_ptr<const Stream>;
+
 /**
  * @brief The lowest and highest value of each float of the numeric columns
  * (the mean of each list of a ragged column) over buckets of consecutive
@@ -115,6 +120,58 @@ public:
   virtual bool read(int64_t first, int64_t count, Table& out, QString& error) const = 0;
 };
 
+/**
+ * @brief A file read by blocks of rows decoded whole: Parquet row groups,
+ * Arrow record batches, HDF5 hyperslabs.
+ *
+ * A range of rows is copied from the blocks it spans; the last two decoded
+ * stay, for the consecutive ranges of a block. Blocks are decoded one at a
+ * time, under the source's lock.
+ */
+class SCORE_PLUGIN_DATASET_EXPORT BlockRowSource : public RowSource
+{
+public:
+  ~BlockRowSource() override;
+  bool read(int64_t first, int64_t count, Table& out, QString& error) const final;
+
+  /**
+   * @brief Indexes the file: each of its @p blocks decoded once, in order,
+   * for the times, the statistics and the overview.
+   *
+   * Every block must hold its columns as the first one with rows does
+   * (integers that turn to floats in a block are floats), and its times must
+   * not go back before those of the blocks before it. @p maxRows: the first
+   * rows of the file, at a block boundary; -1: all. @p totalRows: for the
+   * progress, -1 if unknown.
+   */
+  static StreamPtr index(
+      std::shared_ptr<BlockRowSource> source, int64_t blocks, int64_t maxRows,
+      int64_t totalRows, Progress& progress, QString& error);
+
+protected:
+  //! Block @p b as read() would read it: its rows, in time order when there
+  //! is a time column. An empty table for a block without rows.
+  virtual TablePtr decodeBlock(int64_t b, QString& error) const = 0;
+
+private:
+  TablePtr cached(std::size_t block, QString& error) const;
+
+  Table m_layout;
+  //! The blocks that have rows and the first row of each; one more start:
+  //! the number of rows.
+  std::vector<int64_t> m_blocks;
+  std::vector<int64_t> m_starts;
+
+  struct Cached
+  {
+    std::size_t block{};
+    TablePtr table;
+  };
+  mutable std::mutex m_mutex;
+  mutable Cached m_cache[2];
+  mutable std::size_t m_next{};
+};
+
 //! A table played from its file.
 struct SCORE_PLUGIN_DATASET_EXPORT Stream
 {
@@ -129,7 +186,6 @@ struct SCORE_PLUGIN_DATASET_EXPORT Stream
   //! A view of the rows with these chunks loaded.
   Rows rows(const Chunk* const* chunks, int count) const noexcept;
 };
-using StreamPtr = std::shared_ptr<const Stream>;
 
 //! Lays @p out out for @p count rows of @p schema's columns, every cell
 //! missing, reusing its storage.

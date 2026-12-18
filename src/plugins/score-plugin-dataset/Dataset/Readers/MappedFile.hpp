@@ -28,6 +28,20 @@ int64_t inMemoryFileLimit() noexcept;
 SCORE_PLUGIN_DATASET_EXPORT
 void setInMemoryFileLimit(int64_t bytes) noexcept;
 
+//! The memory budget of Settings > Data by default, 1 GiB
+inline constexpr int64_t defaultMemoryBudget = int64_t(1024) << 20;
+//! The most a record batch of a columnar file may say it holds once
+//! decompressed, whatever the budget: 64 GiB
+inline constexpr int64_t maxDecodedBatch = int64_t(64) << 30;
+//! The most a record batch may say it holds once decompressed, checked
+//! before anything is allocated for it: the memory budget, at most
+//! maxDecodedBatch. Any thread.
+SCORE_PLUGIN_DATASET_EXPORT
+int64_t decodeLimit() noexcept;
+//! The memory budget in use, in bytes
+SCORE_PLUGIN_DATASET_EXPORT
+void setMemoryBudget(int64_t bytes) noexcept;
+
 //! The bytes of a whole file: read into memory up to inMemoryFileLimit(),
 //! mapped read-only above it.
 struct MappedFile

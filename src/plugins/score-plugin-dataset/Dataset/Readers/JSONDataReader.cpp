@@ -93,6 +93,9 @@ void setCell(TableBuilder& b, std::size_t k, const rapidjson::Value& v, std::vec
       b.text(k, str(v));
       break;
     case rapidjson::kArrayType: {
+      // Its floats in the memory budget before they are copied
+      if(!b.admit(int64_t(v.Size()) * int64_t(sizeof(float))))
+        return;
       scratch.clear();
       scratch.reserve(v.Size());
       for(const auto& e : v.GetArray())
@@ -221,6 +224,8 @@ struct Reading
         setCell(b, k, v ? *v : null_value, scratch);
       }
       b.endRow();
+      if(b.overBudget())
+        break;
     }
     if(tc >= 0 && b.rows() == 0 && without_time > 0)
     {
@@ -229,7 +234,10 @@ struct Reading
       return {};
     }
     progress.set(rows, rows);
-    return b.finalize();
+    auto t = b.finalize();
+    if(!t)
+      error = budgetError(b.budget());
+    return t;
   }
 };
 

@@ -16,6 +16,12 @@ row i of 300, in record batches / row groups of 128 rows, has
   samples list<float64>        i % 4 times the value i, null when i % 17 == 2
 and, in the Arrow files only,
   meta    struct<a: int32, b: string>  {a: i, b: "m<i % 3>"}
+
+constant_lz4.feather and constant_zstd.feather hold 8192 rows, in record
+batches of 2048, of
+  time    int64                i
+  one     float64              1.0
+whose constant buffers ZSTD compresses about 560 times (16 KiB in 29 bytes).
 """
 import datetime as dt
 import os
@@ -74,6 +80,12 @@ def main():
     })
     feather.write_feather(d, os.path.join(out, "dictionary.feather"),
                           compression="uncompressed")
+
+    c = pa.table({"time": pa.array(range(8192), pa.int64()),
+                  "one": pa.array([1.0] * 8192, pa.float64())})
+    for codec in ("lz4", "zstd"):
+        feather.write_feather(c, os.path.join(out, f"constant_{codec}.feather"),
+                              compression=codec, chunksize=2048)
 
     p = columns(False)
     for codec in ("none", "snappy", "zstd", "gzip", "lz4"):

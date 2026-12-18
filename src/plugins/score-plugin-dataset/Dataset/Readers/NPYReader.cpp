@@ -404,7 +404,10 @@ TablePtr NPYReader::readData(
       b.endRow();
     }
     progress.set(rows, rows);
-    return b.finalize();
+    auto t = b.finalize();
+    if(!t)
+      error = budgetError(b.budget());
+    return t;
   }
   catch(...)
   {

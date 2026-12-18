@@ -117,6 +117,12 @@ public:
     std::vector<ossia::value> gen;
     //! Integers beyond int32 seen: the column is emitted as float
     bool wide{};
+    //! The table's: what texts, lists and other values hold, charged by
+    //! the reader before they are made (ColumnarTable::budget())
+    detail::DecodeBudget* budget{};
+
+    //! Room for @p bytes more; false past the memory budget
+    bool charge(int64_t bytes) noexcept { return !budget || budget->charge(bytes); }
   };
 
   //! The column that a cell of @p plan goes to.
@@ -134,17 +140,33 @@ public:
   std::vector<uint8_t>& timeMissing() noexcept { return m_timeMissing; }
 
   int64_t rows() const noexcept { return m_rows; }
-  void endBatch(int64_t n) noexcept { m_rows += n; }
+  //! Counts what the batch of @p n rows added to the columns against the
+  //! memory budget
+  void endBatch(int64_t n) noexcept;
+  //! Counts what the columns hold now, in the middle of a batch
+  void tally() noexcept;
+  //! What a row takes at least in the columns and the time: lists, texts
+  //! and other values hold more
+  int64_t rowBytes() const noexcept;
+
+  //! What all the columns take, with the cells' contents the readers
+  //! charge: past the memory budget, finish() gives no table
+  detail::DecodeBudget& budget() noexcept { return *m_budget; }
+  bool overBudget() const noexcept { return m_budget->exceeded(); }
 
   //! Drops the rows without time, sorts by time, chooses the emitted types
   //! and computes the statistics.
   TablePtr finish(double rate, QString& error);
 
 private:
+  //! Where it stays when the table is moved: the columns point to it
+  std::unique_ptr<detail::DecodeBudget> m_budget{std::make_unique<detail::DecodeBudget>()};
   std::vector<Column> m_cols;
   std::vector<int64_t> m_time;
   std::vector<uint8_t> m_timeMissing;
   int64_t m_rows{};
+  //! The bytes of the columns counted by endBatch()
+  int64_t m_counted{};
   bool m_hasTime{};
 };
 

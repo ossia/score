@@ -12,6 +12,9 @@
 // RecordBatch flatbuffer here.
 #include "ArrowIpc.hpp"
 
+#include <Dataset/Reader.hpp>
+#include <Dataset/Readers/MappedFile.hpp>
+
 #include <nanoarrow/nanoarrow.h>
 #include <nanoarrow/nanoarrow_ipc.h>
 
@@ -59,6 +62,110 @@ int64_t recordBatchLength(const uint8_t* block) noexcept
   const uint8_t* rb = hdr + rd_le<uint32_t>(hdr);
   const uint8_t* len = fb_field(rb, 0); // RecordBatch.length
   return len ? rd_le<int64_t>(len) : 0;
+}
+
+//! The vector of a flatbuffer table's field, and its length
+const uint8_t* fb_vector(const uint8_t* table, int field, uint32_t& n) noexcept
+{
+  n = 0;
+  const uint8_t* f = fb_field(table, field);
+  if(!f)
+    return nullptr;
+  const uint8_t* v = f + rd_le<uint32_t>(f);
+  n = rd_le<uint32_t>(v);
+  return v + 4;
+}
+
+//! The most @p n compressed bytes can give. LZ4: a sequence of 3 + k bytes
+//! gives at most 19 + 255 k bytes. ZSTD: a 4-byte RLE block at most 128 KiB.
+int64_t maxDecompressed(bool lz4, int64_t n) noexcept
+{
+  const int64_t ratio = lz4 ? 255 : 32768;
+  return n > std::numeric_limits<int64_t>::max() / ratio
+             ? std::numeric_limits<int64_t>::max()
+             : n * ratio;
+}
+
+//! nanoarrow allocates the uncompressed length that heads each compressed
+//! buffer before decompressing it: a length the file chooses, which is checked
+//! here against what the compressed bytes can hold. @p message is a record or
+//! dictionary batch whose header ArrowIpcDecoderVerifyHeader accepted, so the
+//! offsets followed are inside the verified flatbuffer; @p body is its body.
+bool checkCompressedLengths(
+    const uint8_t* message, const uint8_t* body, int64_t bodyLength, QString& error)
+{
+  const int32_t prefix = rd_le<uint32_t>(message) == 0xFFFFFFFFu ? 8 : 4;
+  const uint8_t* buf = message + prefix;
+  const uint8_t* msg = buf + rd_le<uint32_t>(buf);
+  const uint8_t* type = fb_field(msg, 1); // Message.header_type
+  const uint8_t* hdr = fb_field(msg, 2);  // Message.header
+  if(!type || !hdr)
+    return true;
+  const uint8_t* rb = hdr + rd_le<uint32_t>(hdr);
+  switch(*type)
+  {
+    case 2: // DictionaryBatch: its RecordBatch is its field "data"
+      if(const uint8_t* d = fb_field(rb, 1))
+        rb = d + rd_le<uint32_t>(d);
+      else
+        return true;
+      break;
+    case 3: // RecordBatch
+      break;
+    default:
+      return true;
+  }
+
+  const uint8_t* comp = fb_field(rb, 3); // RecordBatch.compression
+  if(!comp)
+    return true;
+  comp += rd_le<uint32_t>(comp);
+  // BodyCompression.codec is the flatbuffer's CompressionType, LZ4_FRAME = 0
+  // (also when absent) and ZSTD = 1: not nanoarrow's ArrowIpcCompressionType,
+  // which starts with NONE = 0.
+  const uint8_t* codecField = fb_field(comp, 0);
+  const bool lz4 = !codecField || *codecField == 0;
+
+  // What all of them decompress to, against the memory budget: each buffer
+  // alone can say up to ZSTD's ratio
+  const int64_t limit = tableLimit();
+  int64_t declared = 0;
+  uint32_t n{};
+  const uint8_t* buffers = fb_vector(rb, 2, n); // RecordBatch.buffers: {offset, length}
+  for(uint32_t i = 0; i < n; i++)
+  {
+    const int64_t off = rd_le<int64_t>(buffers + 16 * i);
+    const int64_t len = rd_le<int64_t>(buffers + 16 * i + 8);
+    if(len < 8)
+      continue; // empty, or refused by nanoarrow
+    if(off < 0 || off > bodyLength || len > bodyLength - off)
+    {
+      error = QObject::tr("Arrow: a buffer is outside of its record batch");
+      return false;
+    }
+    const int64_t uncompressed = rd_le<int64_t>(body + off);
+    if(uncompressed == -1) // stored uncompressed
+      continue;
+    if(uncompressed < 0 || uncompressed > maxDecompressed(lz4, len - 8))
+    {
+      error = QObject::tr(
+                  "Arrow: a compressed buffer of %1 bytes says it holds %2 bytes: "
+                  "the file is damaged")
+                  .arg(len - 8)
+                  .arg(uncompressed);
+      return false;
+    }
+    if(add_overflow(declared, uncompressed, &declared) || declared > limit)
+    {
+      error = QObject::tr(
+                  "Arrow: a record batch says it holds more than %1 bytes once "
+                  "decompressed, past the memory budget of %2 bytes (Settings > Data)")
+                  .arg(std::max(declared, uncompressed))
+                  .arg(limit);
+      return false;
+    }
+  }
+  return true;
 }
 
 int64_t countFields(const ArrowSchema* s) noexcept
@@ -253,7 +360,14 @@ struct ArrowIpcSource::Impl
       error = QObject::tr("Arrow: record batch %1 is outside of the file").arg(i);
       return false;
     }
-    const ArrowBufferView h{{data + b.offset}, b.metadata_length};
+    return decodeHeader(i, data + b.offset, error);
+  }
+
+  //! Block i from @p block, its metadata then its body.
+  bool decodeHeader(std::size_t i, const uint8_t* block, QString& error)
+  {
+    const auto& b = blocks[i];
+    const ArrowBufferView h{{block}, b.metadata_length};
     if(ArrowIpcDecoderVerifyHeader(&dec, h, &err) != NANOARROW_OK
        || ArrowIpcDecoderDecodeHeader(&dec, h, &err) != NANOARROW_OK)
     {
@@ -271,12 +385,48 @@ struct ArrowIpcSource::Impl
       error = codecError(dec.codec);
       return false;
     }
-    body = ArrowBufferView{{data + b.offset + b.metadata_length}, b.body_length};
+    if(!checkCompressedLengths(block, block + b.metadata_length, b.body_length, error))
+      return false;
+    body = ArrowBufferView{{block + b.metadata_length}, b.body_length};
     return true;
+  }
+
+  //! The compressed lengths of every batch of a stream, before nanoarrow's
+  //! stream reader allocates them. A message that does not verify ends the
+  //! scan: the reader reports it when it gets there.
+  bool checkStream(int64_t begin, int64_t end, QString& error)
+  {
+    ArrowIpcDecoder scan{};
+    if(ArrowIpcDecoderInit(&scan) != NANOARROW_OK)
+    {
+      error = QObject::tr("Arrow: cannot create a decoder");
+      return false;
+    }
+    bool ok = true;
+    for(int64_t pos = begin; pos < end;)
+    {
+      const ArrowBufferView h{{data + pos}, end - pos};
+      if(ArrowIpcDecoderVerifyHeader(&scan, h, &err) != NANOARROW_OK)
+        break;
+      const int64_t hs = scan.header_size_bytes;
+      const int64_t bs = scan.body_size_bytes;
+      if(hs <= 0 || bs < 0 || hs > end - pos || bs > end - pos - hs)
+        break;
+      if(!checkCompressedLengths(data + pos, data + pos + hs, bs, error))
+      {
+        ok = false;
+        break;
+      }
+      pos += hs + bs;
+    }
+    ArrowIpcDecoderReset(&scan);
+    return ok;
   }
 
   bool openStream(int64_t begin, int64_t end, QString& error)
   {
+    if(!checkStream(begin, end, error))
+      return false;
     input = {data + begin, end - begin, 0};
     ArrowIpcInputStream in{&readMemory, &releaseMemory, &input};
     ArrowIpcArrayStreamReaderOptions opt{-1, 0, NANOARROW_VALIDATION_LEVEL_FULL};
@@ -389,6 +539,11 @@ int64_t ArrowIpcSource::rowCount() const noexcept
   return m->footer ? m->rows : -1;
 }
 
+int64_t ArrowIpcSource::batchRows(int64_t i) const noexcept
+{
+  return m->footer && i >= 0 && i < std::ssize(m->blockRows) ? m->blockRows[i] : 0;
+}
+
 bool ArrowIpcSource::seek(int64_t i, QString& error)
 {
   if(!m->footer)
@@ -403,6 +558,32 @@ bool ArrowIpcSource::seek(int64_t i, QString& error)
   if(i < 0 || i >= int64_t(m->blocks.size()))
     return false;
   if(!m->header(std::size_t(i), error))
+    return false;
+  m->current = i;
+  m->currentRows = m->blockRows[i];
+  return true;
+}
+
+std::pair<int64_t, int64_t> ArrowIpcSource::blockRange(int64_t i) const noexcept
+{
+  if(!m->footer || i < 0 || i >= int64_t(m->blocks.size()))
+    return {0, 0};
+  const auto& b = m->blocks[i];
+  return {b.offset, int64_t(b.metadata_length) + b.body_length};
+}
+
+bool ArrowIpcSource::seek(int64_t i, std::string_view block, QString& error)
+{
+  if(!m->footer || i < 0 || i >= int64_t(m->blocks.size()))
+    return false;
+  const auto& b = m->blocks[i];
+  if(b.metadata_length < 8 || b.body_length < 0
+     || int64_t(block.size()) != int64_t(b.metadata_length) + b.body_length)
+  {
+    error = QObject::tr("Arrow: record batch %1 is outside of the file").arg(i);
+    return false;
+  }
+  if(!m->decodeHeader(std::size_t(i), reinterpret_cast<const uint8_t*>(block.data()), error))
     return false;
   m->current = i;
   m->currentRows = m->blockRows[i];
