@@ -27,6 +27,11 @@
 #include <QThread>
 #include <QTimer>
 
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+
+#include <core/command/CommandStack.hpp>
+
+#include <Dataset/Commands/Commands.hpp>
 #include <Dataset/Executor.hpp>
 #include <Dataset/Model.hpp>
 #include <catch2/catch_approx.hpp>
@@ -241,6 +246,38 @@ TEST_CASE(
   });
 }
 
+// One gesture on the outlets, one node: built once for the outlets and their
+// cables, not once more when their saved ports are loaded. Undone too.
+TEST_CASE(
+    "Dataset executor: a command on the outlets replaces the node once",
+    "[dataset][execution]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Played p{ctx};
+    auto component = p.component();
+    int replaced = 0;
+    QObject::connect(
+        component.get(), &Execution::ProcessComponent::nodeChanged, component.get(),
+        [&] { replaced++; });
+    auto& dc = p.doc->context();
+    CommandDispatcher<> disp{dc.commandStack};
+    const auto once = [&](auto&& what) {
+      replaced = 0;
+      what();
+      score::test::run_exec(*p.plug);
+      CHECK(replaced == 1);
+      p.checkRegistration(*p.node());
+    };
+    once([&] { disp.submit(new SetRowOutput{*p.proc, RowOutput::Map, dc}); });
+    once([&] { p.doc->commandStack().undo(); });
+    once([&] { p.doc->commandStack().redo(); });
+    once([&] {
+      disp.submit(new SetSelectedColumns{*p.proc, std::vector<int>{2}, dc});
+    });
+    CHECK(p.proc->outlets().size() == 2);
+  });
+}
+
 TEST_CASE("Dataset executor: controls and feedback", "[dataset][execution]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -391,5 +428,51 @@ TEST_CASE(
     score::test::run_exec(*p.plug);
     state.unregister_device(&dev);
     onAudio([&] { state.apply_device_changes(); });
+  });
+}
+
+TEST_CASE("Dataset executor: the Time and Index outlets", "[dataset][execution]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Played p{ctx};
+    p.proc->setTimeOutput(TimeOutput::Milliseconds);
+    p.proc->setRowIndexOutput(true);
+    score::test::run_exec(*p.plug);
+    auto n = p.node();
+    REQUIRE(p.proc->outlets().size() == 5);
+    CHECK(p.proc->outlets()[3]->id().val() == ProcessModel::timeOutletId);
+    CHECK(p.proc->outlets()[4]->id().val() == ProcessModel::rowIndexOutletId);
+    p.checkRegistration(*n);
+
+    // Declared in milliseconds to what it is sent to
+    auto* time = n->root_outputs()[3]->target<ossia::value_port>();
+    REQUIRE(time->type.target<ossia::unit_t>());
+    CHECK(*time->type.target<ossia::unit_t>() == ossia::parse_pretty_unit("time.ms"));
+
+    // Rows 5 ms apart: 0, 240, 480
+    p.tick(*n, 0, 512);
+    const auto& t = Played::out(*n, 3);
+    const auto& i = Played::out(*n, 4);
+    REQUIRE(t.size() == 3);
+    REQUIRE(i.size() == 3);
+    for(int r = 0; r < 3; r++)
+    {
+      CHECK(t[r].timestamp == 240 * r);
+      CHECK(ossia::convert<float>(t[r].value) == Catch::Approx(5.f * r));
+      CHECK(i[r].timestamp == 240 * r);
+      CHECK(i[r].value == ossia::value{r});
+    }
+
+    // In seconds: a new node, whose port says so
+    p.proc->setTimeOutput(TimeOutput::Seconds);
+    score::test::run_exec(*p.plug);
+    auto n2 = p.node();
+    CHECK(n2 != n);
+    auto* time2 = n2->root_outputs()[3]->target<ossia::value_port>();
+    REQUIRE(time2->type.target<ossia::unit_t>());
+    CHECK(*time2->type.target<ossia::unit_t>() == ossia::parse_pretty_unit("time.second"));
+    p.tick(*n2, 0, 512);
+    REQUIRE(Played::out(*n2, 3).size() == 3);
+    CHECK(ossia::convert<float>(Played::out(*n2, 3)[2].value) == Catch::Approx(0.01f));
   });
 }

@@ -159,6 +159,8 @@ void checkProperties(const ProcessModel& a, const ProcessModel& b)
   CHECK(a.maxEventsPerTick() == b.maxEventsPerTick());
   CHECK(a.viewMode() == b.viewMode());
   CHECK(a.stripDelta() == b.stripDelta());
+  CHECK(a.timeOutput() == b.timeOutput());
+  CHECK(a.rowIndexOutput() == b.rowIndexOutput());
   CHECK(outlets(a) == outlets(b));
   // Not saved with the ports: declared again on load
   CHECK(outletUnits(a) == outletUnits(b));
@@ -189,6 +191,8 @@ void setNonDefaults(ProcessModel& p)
   p.setMaxEventsPerTick(4);
   p.setViewMode(ViewMode::Rows);
   p.setStripDelta(true);
+  p.setTimeOutput(TimeOutput::Seconds);
+  p.setRowIndexOutput(true);
   p.setSelectedColumns({4, 0, 2, 3});
 }
 
@@ -612,7 +616,12 @@ TEST_CASE("Dataset process: embedded table round trip", "[dataset][serialization
               {1002, "spectrum"},
               {1003, "meta"},
               {ProcessModel::rowOutletId, "Row"},
-              {ProcessModel::flagsOutletId, "Flags"}});
+              {ProcessModel::flagsOutletId, "Flags"},
+              {ProcessModel::timeOutletId, "Time"},
+              {ProcessModel::rowIndexOutletId, "Index"}});
+      CHECK(
+          outletUnits(proc)
+          == std::vector<QString>{{}, "speed.m/s", {}, {}, {}, {}, "time.second", {}});
       // The recipe changed, but an embedded table is not read again
       CHECK(proc.status() == ProcessModel::Status::Ready);
       CHECK(proc.table() == table);
@@ -946,6 +955,28 @@ TEST_CASE("Dataset process in a document: save and load", "[dataset][serializati
     doc->commandStack().redo();
     CHECK(proc->rowOutput() == RowOutput::List);
 
+    // The Time and Index outlets, one step each, after the others
+    disp.submit(new SetTimeOutput{*proc, TimeOutput::Milliseconds, doc->context()});
+    disp.submit(new SetRowIndexOutput{*proc, true, doc->context()});
+    CHECK(
+        outlets(*proc)
+        == std::vector<OutletInfo>{
+            {1003, "meta"},
+            {1002, "spectrum"},
+            {ProcessModel::rowOutletId, "Row"},
+            {ProcessModel::timeOutletId, "Time"},
+            {ProcessModel::rowIndexOutletId, "Index"}});
+    CHECK(outletUnits(*proc) == std::vector<QString>{{}, {}, {}, "time.ms", {}});
+    disp.submit(new SetTimeOutput{*proc, TimeOutput::Seconds, doc->context()});
+    CHECK(outletUnits(*proc) == std::vector<QString>{{}, {}, {}, "time.second", {}});
+    doc->commandStack().undo();
+    CHECK(outletUnits(*proc) == std::vector<QString>{{}, {}, {}, "time.ms", {}});
+    doc->commandStack().undo();
+    CHECK(!proc->rowIndexOutput());
+    CHECK(outlets(*proc).size() == 4);
+    doc->commandStack().redo();
+    CHECK(proc->rowIndexOutput());
+
     // How the layer shows it: saved, one undo step each
     CHECK(proc->viewMode() == ViewMode::Curves);
     CHECK(!proc->stripDelta());
@@ -1044,6 +1075,45 @@ TEST_CASE(
     CHECK(proc->status() == ProcessModel::Status::Ready);
     REQUIRE(proc->table());
     CHECK(sameContents(*proc->table(), *embedded));
+  });
+}
+
+// One gesture that changes the outlets tells it once: the executor builds its
+// node once, the layer its view once.
+TEST_CASE(
+    "Dataset process: an outlet command notifies its outlets once",
+    "[dataset][serialization][outlets]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = dynamic_cast<ProcessModel*>(score::test::add_process(
+        *doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+    REQUIRE(proc);
+    proc->setStorage(StorageMode::Embedded);
+    proc->setTable(makeTable(10));
+    int notified = 0;
+    QObject::connect(
+        proc, &Process::ProcessModel::outletsChanged, proc, [&] { notified++; });
+    auto& dc = doc->context();
+    CommandDispatcher<> disp{dc.commandStack};
+    auto& stack = doc->commandStack();
+
+    const auto once = [&](auto&& what) {
+      notified = 0;
+      what();
+      CHECK(notified == 1);
+    };
+    once([&] { disp.submit(new SetTimeOutput{*proc, TimeOutput::Seconds, dc}); });
+    once([&] { stack.undo(); });
+    once([&] { stack.redo(); });
+    once([&] { disp.submit(new SetSelectedColumns{*proc, std::vector<int>{2, 0}, dc}); });
+    once([&] { stack.undo(); });
+    once([&] { disp.submit(new SetRowOutput{*proc, RowOutput::List, dc}); });
+    once([&] { disp.submit(new SetMissing{*proc, MissingPolicy::Flag, dc}); });
+    // The unit of the Time outlet changes, not the outlets: still once
+    once([&] { disp.submit(new SetTimeOutput{*proc, TimeOutput::Milliseconds, dc}); });
+    CHECK(proc->outlets().size() == 8);
   });
 }
 

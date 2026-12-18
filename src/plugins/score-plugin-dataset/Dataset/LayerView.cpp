@@ -127,7 +127,7 @@ DataView::Options LayerView::options() const
     for(auto* outlet : m_model.outlets())
     {
       const int id = outlet->id().val();
-      extra += id == ProcessModel::rowOutletId || id == ProcessModel::flagsOutletId;
+      extra += ProcessModel::isExtraOutlet(id);
     }
     o.extraOutlets = extra;
   }
@@ -296,7 +296,7 @@ void LayerView::placePorts()
   {
     const int id = outlets[i]->id().val();
     double y{};
-    if(id == ProcessModel::rowOutletId || id == ProcessModel::flagsOutletId)
+    if(ProcessModel::isExtraOutlet(id))
     {
       y = l.footer.top() + 4. + (extra++ + 0.5) * DataView::extraOutletHeight;
     }

@@ -25,6 +25,9 @@ struct NodeParams
   MissingPolicy missing{MissingPolicy::Hold};
   RowOutput rowOutput{RowOutput::None};
   int maxEventsPerTick{};
+  TimeOutput timeOutput{TimeOutput::Milliseconds};
+  //! The Time outlet counts from the first row: the times are dates
+  bool timeFromFirstRow{};
   bool operator==(const NodeParams&) const noexcept = default;
 };
 
@@ -35,7 +38,11 @@ struct NodeOutput
   {
     Column,
     Row,
-    Flags
+    Flags,
+    //! The time of the row, in NodeParams::timeOutput
+    Time,
+    //! The index of the row in the table
+    RowIndex
   } kind{Column};
   //! Column: index in the table.
   int column{-1};
@@ -138,6 +145,7 @@ private:
   void writeNumeric(Out& o, std::span<const float> v, int64_t frame) noexcept;
   ossia::value rowValue(int64_t row) const;
   ossia::value flagsValue(int64_t row) const;
+  float timeValue(int64_t row) const noexcept;
 
   //! Streamed and not loaded: counted, and asked for.
   bool unavailable(int64_t row) noexcept;
