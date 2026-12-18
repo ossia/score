@@ -14,6 +14,9 @@
 
 #include <LocalTree/ScriptableReference.hpp>
 
+#include <core/command/CommandStack.hpp>
+#include <core/document/Document.hpp>
+
 #include <QDebug>
 
 namespace Execution
@@ -24,6 +27,7 @@ StateComponentBase::StateComponentBase(
     : Execution::Component{ctx, "Executor::State", nullptr}
     , m_model{&element}
     , m_ev{std::move(ev)}
+    , m_execState{ctx.execState}
     , m_node{ossia::make_node<ossia::nodes::state_writer>(
           *ctx.execState,
           Engine::score_to_ossia::state(
@@ -34,22 +38,20 @@ StateComponentBase::StateComponentBase(
 
   system().setup.register_node({}, {}, m_node);
 
-  auto rebuild = [this, st = std::weak_ptr{ctx.execState}] {
+  // Each conversion is of the whole state: the changes made together, e.g.
+  // thousands of processes added to the interval this state starts, are
+  // converted once, when the command that makes them is done (or undone,
+  // redone), else at the next pass of the event loop. Until then the node
+  // plays the state it had, never a part of the changes.
+  auto rebuild = [this] {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
-    if(!m_model)
+    if(std::exchange(m_rebuildPending, true))
       return;
-    if(auto dl = st.lock())
-    {
-      in_exec(
-          [n = m_node,
-           x = Engine::score_to_ossia::state(
-               *m_model, *dl, Engine::score_to_ossia::StatePlay::Execution),
-           dl]() mutable {
-        OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-        n->data = std::move(x);
-      });
-    }
+    QMetaObject::invokeMethod(this, [this] { flushRebuild(); }, Qt::QueuedConnection);
   };
+  connect(
+      &ctx.doc.document.commandStack(), &score::CommandStack::stackChanged, this,
+      [this] { flushRebuild(); });
   connect(&element, &Scenario::StateModel::sig_statesUpdated, this, rebuild);
   // Addresses that start or stop resolving, e.g. a control published while playing
   if(auto tree = ctx.doc.findPlugin<LocalTree::ScriptableTreeBase>())
@@ -59,6 +61,33 @@ StateComponentBase::StateComponentBase(
       if(!referrer || referrer == m_model.data())
         rebuild();
     });
+}
+
+void StateComponentBase::flushRebuild()
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  if(std::exchange(m_rebuildPending, false))
+    rebuildNow();
+}
+
+void StateComponentBase::rebuildNow()
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  if(!m_model || !m_node)
+    return;
+  if(auto dl = m_execState.lock())
+  {
+    in_exec(
+        [n = m_node,
+         x = Engine::score_to_ossia::state(
+             *m_model, *dl, Engine::score_to_ossia::StatePlay::Execution),
+         dl]() mutable {
+      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+      // The previous state goes with this command, freed off the audio thread
+      using std::swap;
+      swap(n->data, x);
+    });
+  }
 }
 
 void StateComponentBase::onDelete() const
