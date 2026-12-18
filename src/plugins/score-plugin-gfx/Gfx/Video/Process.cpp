@@ -1,5 +1,6 @@
 #include "Process.hpp"
 
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/tools/ProjectFiles.hpp>
 
 #include <Process/Dataflow/Port.hpp>
@@ -284,6 +285,23 @@ QSet<QString> DropHandler::fileExtensions() const noexcept
 {
   return {"mkv", "mov", "mp4", "h264", "avi", "hap",  "mpg", "mpeg",
           "imf", "mxf", "mts", "m2ts", "mj2", "webm", "y4m", "nut", "ts"};
+}
+
+bool NodeDropHandler::accepts(
+    const Process::ProcessModel& proc, const QString& path) const noexcept
+{
+  return qobject_cast<const Model*>(&proc)
+         && DropHandler{}.fileExtensions().contains(QFileInfo{path}.suffix().toLower());
+}
+
+void NodeDropHandler::drop(
+    const Process::ProcessModel& proc, const score::FilePath& path,
+    const score::DocumentContext& ctx) const
+{
+  auto* video = qobject_cast<const Model*>(&proc);
+  if(!video || video->path() == path.relative)
+    return;
+  CommandDispatcher<>{ctx.commandStack}.submit<ChangeVideo>(*video, path.relative);
 }
 
 bool acceptsDrop(const QMimeData& mime) noexcept
