@@ -22,6 +22,11 @@ Reader::reprobe(const QString& path, const Recipe&, QString& error) const
   return probe(path, error);
 }
 
+ParseSettings Reader::parseSettings() const noexcept
+{
+  return {};
+}
+
 std::optional<int64_t> Reader::timeSpan(const QString& path, const Recipe& recipe) const
 {
   constexpr qint64 max_size = 1024 * 1024;
@@ -730,10 +735,12 @@ Probe probeFromTable(const Table& t, const QString& format)
   const auto n = t.columns.size();
   p.names.reserve(n);
   p.types.reserve(n);
+  p.units.reserve(n);
   for(const auto& c : t.columns)
   {
     p.names.push_back(c.unit.empty() ? c.name : c.name + " (" + c.unit + ")");
     p.types.push_back(c.type);
+    p.units.push_back(c.unit);
   }
   const int64_t rows = std::min<int64_t>(t.rows, 64);
   p.preview.resize(rows);

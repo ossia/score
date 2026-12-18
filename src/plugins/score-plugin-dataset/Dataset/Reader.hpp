@@ -90,6 +90,17 @@ struct Probe
   //! datasets): the names Recipe::sheetOrDataset takes. The rest of the probe
   //! is of suggested.sheetOrDataset. Empty for formats of one table.
   std::vector<QString> parts;
+  //! The unit of each column, when the file gives one; empty: none known
+  std::vector<std::string> units;
+};
+
+//! The settings of a Recipe a reader reads files with, besides the part and
+//! the columns: what an import dialog offers.
+struct ParseSettings
+{
+  bool delimiter{}; //!< Recipe::delimiter
+  bool header{};    //!< Recipe::header
+  bool skipRows{};  //!< Recipe::skipRows
 };
 
 //! Shared between a reader on a worker thread and the GUI.
@@ -218,6 +229,10 @@ public:
   //! plain probe: formats without these settings.
   virtual std::optional<Probe>
   reprobe(const QString& path, const Recipe& hint, QString& error) const;
+
+  //! The settings of the recipe this reader reads with, which an import
+  //! dialog offers. By default none: the files say how they are read.
+  virtual ParseSettings parseSettings() const noexcept;
 
   //! Last minus first time of the rows @p recipe reads, in nanoseconds, if
   //! it has a time column. Bounded, on the GUI thread: by default only files

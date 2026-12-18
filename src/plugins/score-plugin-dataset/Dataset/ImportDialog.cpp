@@ -1,7 +1,16 @@
 #include "ImportDialog.hpp"
 
+#include <score/model/Skin.hpp>
+#include <score/tools/ThreadPool.hpp>
+
+#include <ossia-qt/invoke.hpp>
+
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QTimeZone>
+#include <QToolButton>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QFileInfo>
@@ -9,12 +18,17 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QPointer>
 #include <QListWidget>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QTableWidget>
 #include <QVBoxLayout>
+
+#include <Dataset/Segmented.hpp>
+
+#include <cmath>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Dataset::ImportDialog)
@@ -49,6 +63,62 @@ QString timeUnitName(TimeUnit u)
   return {};
 }
 
+namespace
+{
+QString typeName(ossia::val_type t)
+{
+  switch(t)
+  {
+    case ossia::val_type::FLOAT:
+      return QObject::tr("float");
+    case ossia::val_type::INT:
+      return QObject::tr("int");
+    case ossia::val_type::BOOL:
+      return QObject::tr("bool");
+    case ossia::val_type::STRING:
+      return QObject::tr("string");
+    case ossia::val_type::VEC2F:
+      return QObject::tr("vec2");
+    case ossia::val_type::VEC3F:
+      return QObject::tr("vec3");
+    case ossia::val_type::VEC4F:
+      return QObject::tr("vec4");
+    case ossia::val_type::LIST:
+      return QObject::tr("list");
+    case ossia::val_type::MAP:
+      return QObject::tr("map");
+    default:
+      return {};
+  }
+}
+
+QString summarySeconds(double s)
+{
+  return QString::number(s, 'g', std::abs(s) >= 100. ? 6 : 4);
+}
+
+QString durationText(double s)
+{
+  if(s < 120.)
+    return summarySeconds(s) + QStringLiteral(" s");
+  if(s < 7200.)
+    return QObject::tr("%1 min %2 s").arg(int(s / 60.)).arg(int(std::fmod(s, 60.)));
+  return QObject::tr("%1 h %2 min").arg(int(s / 3600.)).arg(int(std::fmod(s, 3600.) / 60.));
+}
+
+//! What the probes of the readers read at most: a preview shorter than both
+//! is the whole file
+constexpr int probeRows = 64;
+constexpr qint64 probeBytes = 64 * 1024;
+
+//! The settings a probe reads the file with
+bool sameParse(const Recipe& a, const Recipe& b) noexcept
+{
+  return a.sheetOrDataset == b.sheetOrDataset && a.delimiter == b.delimiter
+         && a.header == b.header && a.skipRows == b.skipRows;
+}
+}
+
 ImportDialog::ImportDialog(
     const Reader& reader, const QString& path, Probe probe, bool embed, QWidget* parent)
     : QDialog{parent}
@@ -68,12 +138,28 @@ ImportDialog::ImportDialog(
       m_preview->fontMetrics().height() + 4);
   lay->addWidget(m_preview, 1);
 
+  m_summary = new QLabel{this};
+  m_summary->setObjectName(QStringLiteral("summary"));
+  m_summary->setWordWrap(true);
+  lay->addWidget(m_summary);
+  // What may be wrong, apart: shown only then
+  m_warning = new QLabel{this};
+  m_warning->setObjectName(QStringLiteral("summaryWarning"));
+  m_warning->setWordWrap(true);
+  {
+    QPalette pal = m_warning->palette();
+    pal.setColor(QPalette::WindowText, score::Skin::instance().Warn1.color());
+    m_warning->setPalette(pal);
+  }
+  m_warning->hide();
+  lay->addWidget(m_warning);
+
   auto* settings = new QHBoxLayout;
   lay->addLayout(settings);
-  auto* form = new QFormLayout;
-  settings->addLayout(form, 1);
+  m_form = new QFormLayout;
+  settings->addLayout(m_form, 3);
 
-  // Only for files of several tables
+  // Only for files of several tables: first, as the rest is of that table
   if(m_probe.parts.size() > 1)
   {
     m_part = new QComboBox{this};
@@ -85,12 +171,14 @@ ImportDialog::ImportDialog(
       m_part->addItem(part);
     const int idx = m_part->findText(m_probe.suggested.sheetOrDataset);
     m_part->setCurrentIndex(idx < 0 ? 0 : idx);
-    m_part->setToolTip(tr("The sheet or dataset of the file to read"));
-    form->addRow(tr("Table"), m_part);
+    m_form->addRow(tr("Table"), m_part);
   }
 
+  // Only what the reader reads files with: the others are not offered, and
+  // the recipe keeps the probe's
+  const ParseSettings offered = reader.parseSettings();
   // Only for formats that have one: the probe of the others leaves it at 0
-  if(m_probe.suggested.delimiter != 0)
+  if(offered.delimiter && m_probe.suggested.delimiter != 0)
   {
     m_delimiter = new QComboBox{this};
     m_delimiter->setObjectName(QStringLiteral("delimiter"));
@@ -106,63 +194,62 @@ ImportDialog::ImportDialog(
       idx = m_delimiter->count() - 1;
     }
     m_delimiter->setCurrentIndex(idx);
-    form->addRow(tr("Delimiter"), m_delimiter);
+    m_form->addRow(tr("Delimiter"), m_delimiter);
   }
-
-  m_header = new QCheckBox{tr("The first row names the columns"), this};
+  m_header = new QCheckBox{this};
   m_header->setObjectName(QStringLiteral("header"));
   m_header->setChecked(m_probe.suggested.header);
-  form->addRow(tr("Header"), m_header);
-
+  m_form->addRow(tr("Header row"), m_header);
+  m_form->setRowVisible(m_header, offered.header);
   m_skip = new QSpinBox{this};
   m_skip->setObjectName(QStringLiteral("skipRows"));
   m_skip->setRange(0, 100000);
   m_skip->setValue(m_probe.suggested.skipRows);
-  form->addRow(tr("Skip rows"), m_skip);
+  m_form->addRow(tr("Skip rows"), m_skip);
+  m_form->setRowVisible(m_skip, offered.skipRows);
 
   m_timeColumn = new QComboBox{this};
   m_timeColumn->setObjectName(QStringLiteral("timeColumn"));
   // As wide as the dialog lets it, whatever the names of the columns
   m_timeColumn->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
   m_timeColumn->setMinimumContentsLength(12);
-  form->addRow(tr("Time column"), m_timeColumn);
+  m_form->addRow(tr("Time column"), m_timeColumn);
 
   m_timeUnit = new QComboBox{this};
   m_timeUnit->setObjectName(QStringLiteral("timeUnit"));
   for(int u = 0; u <= int(lastTimeUnit); u++)
     m_timeUnit->addItem(timeUnitName(TimeUnit(u)), u);
   m_timeUnit->setCurrentIndex(m_timeUnit->findData(int(m_probe.suggested.timeUnit)));
-  form->addRow(tr("Time unit"), m_timeUnit);
+  m_form->addRow(tr("Unit"), m_timeUnit);
 
   // What else ambiguous whole numbers may be
   m_timeUnitHint = new QLabel{this};
   m_timeUnitHint->setObjectName(QStringLiteral("timeUnitHint"));
   m_timeUnitHint->setWordWrap(true);
-  form->addRow(QString{}, m_timeUnitHint);
+  {
+    QPalette pal = m_timeUnitHint->palette();
+    pal.setColor(QPalette::WindowText, score::Skin::instance().Warn1.color());
+    m_timeUnitHint->setPalette(pal);
+  }
+  m_form->addRow(QString{}, m_timeUnitHint);
 
   m_rate = new QDoubleSpinBox{this};
   m_rate->setObjectName(QStringLiteral("rate"));
   m_rate->setDecimals(3);
   m_rate->setRange(0.001, 1e9);
   m_rate->setValue(m_probe.suggested.rate > 0. ? m_probe.suggested.rate : 1.);
-  form->addRow(tr("Rate"), m_rate);
+  m_form->addRow(tr("Rate"), m_rate);
 
-  m_storage = new QComboBox{this};
+  m_storage = new Segmented{{tr("Linked"), tr("Embedded")}, this};
   m_storage->setObjectName(QStringLiteral("storage"));
-  m_storage->addItem(tr("Reference the file"));
-  m_storage->addItem(tr("Embed the data in the document"));
   m_storage->setCurrentIndex(embed ? 1 : 0);
-  m_storage->setToolTip(
-      tr("Reference: the document keeps the path of the file and reads it when "
-         "loaded.\nEmbed: the document keeps a copy of the data."));
-  form->addRow(tr("Storage"), m_storage);
-
-  m_remember = new QCheckBox{tr("Remember as default"), this};
+  m_form->addRow(tr("Storage"), m_storage);
+  m_remember = new QCheckBox{tr("Make default"), this};
   m_remember->setObjectName(QStringLiteral("remember"));
-  form->addRow(QString{}, m_remember);
+  m_form->addRow(QString{}, m_remember);
 
   auto* cols = new QVBoxLayout;
-  settings->addLayout(cols, 1);
+  settings->addLayout(cols, 2);
   cols->addWidget(new QLabel{tr("Columns"), this});
   m_columns = new QListWidget{this};
   m_columns->setObjectName(QStringLiteral("columns"));
@@ -172,6 +259,7 @@ ImportDialog::ImportDialog(
   lay->addWidget(m_buttons);
   connect(m_buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
   connect(m_buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+  m_shown = recipe();
 
   fillPreview();
   fillTimeColumns(m_probe.suggested.timeColumn);
@@ -199,10 +287,14 @@ ImportDialog::ImportDialog(
     onTimeColumnChanged();
   });
   connect(m_timeUnit, &QComboBox::currentIndexChanged, this, [this] { updateRate(); });
+  connect(m_rate, &QDoubleSpinBox::valueChanged, this, [this] { updateSummary(); });
   updateRate();
-  connect(m_columns, &QListWidget::itemChanged, this, [this] { updateAccept(); });
+  connect(m_columns, &QListWidget::itemChanged, this, [this] {
+    updateAccept();
+    updateSummary();
+  });
   updateAccept();
-  resize(900, 600);
+  resize(900, 640);
 }
 
 ImportDialog::~ImportDialog() = default;
@@ -241,6 +333,165 @@ bool ImportDialog::embed() const
   return m_storage->currentIndex() == 1;
 }
 
+ImportDialog::Summary ImportDialog::summary() const
+{
+  Summary s;
+  const Recipe r = recipe();
+  for(int i = 0; i < m_columns->count(); i++)
+  {
+    auto* item = m_columns->item(i);
+    s.columns += item->flags().testFlag(Qt::ItemIsEnabled) && item->checkState() == Qt::Checked;
+  }
+
+  // The rows: all of them in the preview of a small file; else, for text,
+  // from the bytes of the rows of the preview
+  const qint64 bytes = QFileInfo{m_path}.size();
+  const int64_t n = std::ssize(m_probe.preview);
+  if(n < probeRows && bytes < probeBytes)
+  {
+    s.rows = n;
+  }
+  else if(n > 0 && (m_reader.format() == QLatin1String("csv")))
+  {
+    double perRow = 0.;
+    for(const auto& row : m_probe.preview)
+      for(const auto& cell : row)
+        perRow += double(cell.size()) + 1.;
+    perRow /= double(n);
+    if(perRow > 0.)
+    {
+      s.rows = std::max<int64_t>(n, int64_t(double(bytes) / perRow));
+      s.estimated = true;
+    }
+  }
+
+  // The times
+  const TimeFormat fmt = TimeFormat::of(r);
+  const bool timed = r.timeColumn >= 0;
+  // Times extrapolated from the preview rather than read from the file
+  bool timesEstimated = false;
+  if(timed)
+  {
+    std::optional<double> p0, p1;
+    for(const auto& row : m_probe.preview)
+      if(r.timeColumn < std::ssize(row))
+        if(auto t = parseTime(row[r.timeColumn], fmt))
+        {
+          if(!p0)
+            p0 = double(*t) * 1e-9;
+          p1 = double(*t) * 1e-9;
+        }
+    if(p0)
+    {
+      s.first = *p0;
+      Recipe key = r;
+      key.columns.clear();
+      if(m_spanFor == key && m_span && *m_span >= 0)
+        s.last = *p0 + double(*m_span) * 1e-9;
+      else if(s.rows > 1 && n > 1 && p1)
+      {
+        s.last = *p0 + (*p1 - *p0) / double(n - 1) * double(s.rows - 1);
+        timesEstimated = s.estimated;
+      }
+    }
+  }
+  else if(s.rows > 0 && r.rate > 0.)
+  {
+    s.first = 0.;
+    s.last = double(s.rows - 1) / r.rate;
+    timesEstimated = s.estimated;
+  }
+
+  QStringList parts;
+  if(s.rows >= 0)
+    parts << (s.estimated ? tr("about %1 rows") : tr("%1 rows")).arg(s.rows);
+  parts << (s.columns == 1 ? tr("1 column") : tr("%1 columns").arg(s.columns));
+  if(s.first && s.last)
+  {
+    const double d = *s.last - *s.first;
+    QString t;
+    // Without a time column the unit is not used: times from 0 at the rate
+    if(timed && isAbsolute(r.timeUnit))
+      t = tr("%1 from %2")
+              .arg(durationText(d))
+              .arg(QDateTime::fromMSecsSinceEpoch(qint64(*s.first * 1e3), QTimeZone::utc())
+                       .toString(Qt::ISODate));
+    else if(*s.first == 0.)
+      t = durationText(d);
+    else
+      t = tr("%1 to %2 s").arg(summarySeconds(*s.first), summarySeconds(*s.last));
+    if(timed && r.timeUnit == TimeUnit::SampleIndex)
+      t += QChar(' ') + tr("at %1 samples/s").arg(r.rate);
+    else if(!timed)
+      t += QChar(' ') + tr("at %1 rows/s").arg(r.rate);
+    if(timesEstimated)
+      t = tr("about %1").arg(t);
+    parts << t;
+    s.warning = (s.rows > 1 || n > 1) && (d < 1. || d > 3600.);
+    if(s.warning)
+      s.warningText = timed && r.timeUnit != TimeUnit::SampleIndex
+                          ? tr("Lasts %1, check the time unit").arg(durationText(d))
+                          : tr("Lasts %1, check the rate").arg(durationText(d));
+  }
+  s.text = parts.join(QStringLiteral(", "));
+  return s;
+}
+
+void ImportDialog::requestSpan(const Recipe& r)
+{
+  Recipe key = r;
+  key.columns.clear();
+  if(key.timeColumn < 0 || m_spanFor == key)
+    return;
+  m_spanFor = key;
+  m_span.reset();
+  // One read at a time: the settings asked meanwhile are read when it returns
+  if(m_spanning)
+    return;
+  m_spanning = true;
+  struct Job
+  {
+    QPointer<ImportDialog> self;
+    const Reader* reader{};
+    QString path;
+    Recipe recipe;
+  };
+  auto job = std::make_shared<Job>(Job{this, &m_reader, m_path, std::move(key)});
+  score::TaskPool::instance().post([job] {
+    auto span = job->reader->timeSpan(job->path, job->recipe);
+    ossia::qt::run_async(qApp, [job, span] {
+      auto* self = job->self.data();
+      if(!self)
+        return;
+      self->m_spanning = false;
+      if(self->m_spanFor != job->recipe)
+      {
+        auto wanted = *std::exchange(self->m_spanFor, std::nullopt);
+        self->requestSpan(wanted);
+        return;
+      }
+      self->m_span = span;
+      self->updateSummary();
+    });
+  });
+}
+
+void ImportDialog::updateSummary()
+{
+  requestSpan(recipe());
+  const auto s = summary();
+  m_summary->setText(s.text);
+  QStringList warnings;
+  if(!m_probeError.isEmpty())
+    warnings << m_probeError;
+  else if(s.warning)
+    warnings << s.warningText;
+  m_warning->setText(warnings.join(QChar('\n')));
+  m_warning->setToolTip(
+      m_probeError.isEmpty() ? QString{} : tr("Preview shows the previous settings"));
+  m_warning->setVisible(!warnings.isEmpty());
+}
+
 bool ImportDialog::rememberStorage() const
 {
   return m_remember->isChecked();
@@ -250,18 +501,51 @@ void ImportDialog::hideStorage()
 {
   m_storage->setCurrentIndex(0);
   m_remember->setChecked(false);
-  for(auto* form : findChildren<QFormLayout*>())
-  {
-    form->setRowVisible(m_storage, false);
-    form->setRowVisible(m_remember, false);
-  }
+  m_form->setRowVisible(m_storage, false);
+  m_form->setRowVisible(m_remember, false);
 }
 
 void ImportDialog::reprobe(bool partChanged)
 {
-  const Recipe hint = recipe();
-  QString error;
-  auto p = m_reader.reprobe(m_path, hint, error);
+  if(m_probing)
+  {
+    m_probeAgain = true;
+    m_probeAgainPart = m_probeAgainPart || partChanged;
+    return;
+  }
+  m_probing = true;
+  updateAccept();
+  struct Job
+  {
+    QPointer<ImportDialog> self;
+    const Reader* reader{};
+    QString path;
+    Recipe hint;
+    bool partChanged{};
+  };
+  auto job = std::make_shared<Job>(Job{this, &m_reader, m_path, recipe(), partChanged});
+  score::TaskPool::instance().post([job] {
+    QString error;
+    auto p = job->reader->reprobe(job->path, job->hint, error);
+    ossia::qt::run_async(qApp, [job, p = std::move(p), error]() mutable {
+      auto* self = job->self.data();
+      if(!self)
+        return;
+      self->m_probing = false;
+      if(std::exchange(self->m_probeAgain, false))
+      {
+        // Settings changed meanwhile: only the last ones are shown
+        self->reprobe(job->partChanged || std::exchange(self->m_probeAgainPart, false));
+        return;
+      }
+      self->applyProbe(std::move(p), job->hint, job->partChanged, error);
+    });
+  });
+}
+
+void ImportDialog::applyProbe(
+    std::optional<Probe> p, const Recipe& hint, bool partChanged, const QString& error)
+{
   if(!p)
   {
     // Back to the table the rest of the dialog shows
@@ -270,8 +554,15 @@ void ImportDialog::reprobe(bool partChanged)
       const QSignalBlocker b{m_part};
       m_part->setCurrentIndex(m_part->findText(m_probe.suggested.sheetOrDataset));
     }
+    // The preview is still that of the settings before: not imported with
+    // these ones
+    m_probeError = error.isEmpty() ? tr("The file cannot be read with these settings") : error;
+    updateAccept();
+    updateSummary();
     return;
   }
+  m_probeError.clear();
+  m_shown = hint;
 
   const bool sameColumns = !partChanged && p->names.size() == m_probe.names.size();
   const int tc = !partChanged && hint.timeColumn < std::ssize(p->names)
@@ -300,6 +591,26 @@ void ImportDialog::reprobe(bool partChanged)
   updateAccept();
 }
 
+void ImportDialog::markTimeColumn()
+{
+  const int tc = m_timeColumn->currentData().toInt();
+  QColor mark = score::Skin::instance().Emphasis2.color();
+  mark.setAlpha(60);
+  for(int c = 0; c < m_preview->columnCount(); c++)
+  {
+    const bool time = c == tc;
+    if(auto* h = m_preview->horizontalHeaderItem(c))
+    {
+      QFont f = h->font();
+      f.setBold(time);
+      h->setFont(f);
+    }
+    for(int r = 0; r < m_preview->rowCount(); r++)
+      if(auto* item = m_preview->item(r, c))
+        item->setBackground(time ? QBrush{mark} : QBrush{});
+  }
+}
+
 void ImportDialog::fillPreview()
 {
   const int cols = int(m_probe.names.size());
@@ -307,17 +618,30 @@ void ImportDialog::fillPreview()
   m_preview->clear();
   m_preview->setColumnCount(cols);
   m_preview->setRowCount(rows);
-  QStringList labels;
-  labels.reserve(cols);
-  for(const auto& n : m_probe.names)
-    labels.push_back(QString::fromStdString(n));
-  m_preview->setHorizontalHeaderLabels(labels);
+  // "name (unit)", the type in its tooltip
+  for(int c = 0; c < cols; c++)
+  {
+    std::string name, unit;
+    splitNameAndUnit(m_probe.names[c], name, unit);
+    if(c < std::ssize(m_probe.units) && !m_probe.units[c].empty())
+      unit = m_probe.units[c];
+    QString h = QString::fromStdString(name.empty() ? m_probe.names[c] : name);
+    if(!unit.empty())
+      h += QStringLiteral(" (%1)").arg(QString::fromStdString(unit));
+    auto* item = new QTableWidgetItem{h};
+    if(c < std::ssize(m_probe.types))
+      item->setToolTip(typeName(m_probe.types[c]));
+    m_preview->setHorizontalHeaderItem(c, item);
+  }
   for(int r = 0; r < rows; r++)
   {
     const auto& row = m_probe.preview[r];
     for(int c = 0; c < cols && c < std::ssize(row); c++)
       m_preview->setItem(r, c, new QTableWidgetItem{QString::fromStdString(row[c])});
   }
+  m_preview->resizeColumnsToContents();
+  for(int c = 0; c < cols; c++)
+    m_preview->setColumnWidth(c, std::clamp(m_preview->columnWidth(c), 60, 220));
 }
 
 void ImportDialog::fillTimeColumns(int current)
@@ -390,7 +714,7 @@ void ImportDialog::onTimeColumnChanged()
   {
     m_timeUnitHint->clear();
   }
-  m_timeUnitHint->setVisible(!m_timeUnitHint->text().isEmpty());
+  markTimeColumn();
   updateRate();
   updateAccept();
 }
@@ -400,8 +724,12 @@ void ImportDialog::updateRate()
   const int tc = m_timeColumn->currentData().toInt();
   const bool samples
       = tc >= 0 && TimeUnit(m_timeUnit->currentData().toInt()) == TimeUnit::SampleIndex;
-  m_rate->setEnabled(tc < 0 || samples);
+  m_form->setRowVisible(m_timeUnit, tc >= 0);
+  m_form->setRowVisible(m_timeUnitHint, tc >= 0 && !m_timeUnitHint->text().isEmpty());
+  // Times in a unit need no rate: not even shown
+  m_form->setRowVisible(m_rate, tc < 0 || samples);
   m_rate->setSuffix(samples ? tr(" samples/s") : tr(" rows/s"));
+  updateSummary();
 }
 
 void ImportDialog::updateAccept()
@@ -412,7 +740,9 @@ void ImportDialog::updateAccept()
     auto* item = m_columns->item(i);
     any = item->flags().testFlag(Qt::ItemIsEnabled) && item->checkState() == Qt::Checked;
   }
+  // The columns shown are those of the settings once probed, and only
+  // those settings are imported
   if(auto* ok = m_buttons->button(QDialogButtonBox::Ok))
-    ok->setEnabled(any);
+    ok->setEnabled(any && !m_probing && sameParse(recipe(), m_shown));
 }
 }

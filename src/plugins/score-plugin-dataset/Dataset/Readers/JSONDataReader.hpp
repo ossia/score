@@ -23,6 +23,8 @@ public:
   //! as the names or as a row.
   std::optional<Probe>
   reprobe(const QString& path, const Recipe& hint, QString& error) const override;
+  //! The header, for arrays of arrays
+  ParseSettings parseSettings() const noexcept override { return {.header = true}; }
   TablePtr read(
       const QString& path, const Recipe& recipe, Progress& progress,
       QString& error) const override;
