@@ -102,6 +102,15 @@ if [[ -n "$APP_QRC" ]]; then
     rcc "$APP_QRC" -o "usr/bin/resources.rcc"
 fi
 
+# score looks for it in ../lib/gstreamer from its executable (GStreamerBundle.hpp).
+# Out of usr/lib, which AppRun puts on LD_LIBRARY_PATH: the bundle's libraries
+# find each other through their rpath and must not shadow the host's.
+if [[ -n "$APP_GSTREAMER" ]]; then
+    echo "Adding GStreamer..."
+    mkdir -p usr/lib/gstreamer
+    cp -a "$APP_GSTREAMER"/. usr/lib/gstreamer/
+fi
+
 # Create custom AppRun script
 echo "Creating custom launcher..."
 

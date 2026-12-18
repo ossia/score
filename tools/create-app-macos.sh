@@ -205,6 +205,17 @@ if [[ -n "$APP_QRC" ]]; then
     rcc "$APP_QRC" -o "$BUNDLE_MACOS/resources.rcc"
 fi
 
+# score looks for it in Contents/Resources/GStreamer (GStreamerBundle.hpp). Its
+# libraries find each other through @loader_path rpaths, so any prefix works,
+# but not Contents/Frameworks: codesign takes everything there for code, and
+# refuses a prefix's directories and data files.
+BUNDLE_GSTREAMER="$BUNDLE_RESOURCES/GStreamer"
+if [[ -n "$APP_GSTREAMER" ]]; then
+    echo "Adding GStreamer..."
+    mkdir -p "$BUNDLE_GSTREAMER"
+    cp -R "$APP_GSTREAMER"/. "$BUNDLE_GSTREAMER"/
+fi
+
 # Update Info.plist
 echo "Updating app metadata..."
 if [[ -f "$BUNDLE_CONTENTS/Info.plist" ]]; then
@@ -395,6 +406,24 @@ ENTITLEMENTS_EOF
     echo "  Signing dynamic libraries..."
     find "$APP_BUNDLE" -name '*.dylib' -type f -exec \
         codesign --force --timestamp --sign "$MAC_CODESIGN_IDENTITY" {} \; 2>/dev/null || true
+
+    # GStreamer's: its plug-ins and GIO modules are .so as well as .dylib,
+    # and its programs (the plug-in scanner, gst-launch-1.0...) are outside
+    # Contents/MacOS. Notarization wants the hardened runtime on programs.
+    if [[ -d "$BUNDLE_GSTREAMER" ]]; then
+        echo "  Signing GStreamer..."
+        find "$BUNDLE_GSTREAMER" -type f | while read -r f; do
+            kind="$(file -b "$f")"
+            case "$kind" in
+                *Mach-O*executable*)
+                    codesign --force --timestamp --options=runtime \
+                        --entitlements "$WORK_DIR/entitlements.plist" \
+                        --sign "$MAC_CODESIGN_IDENTITY" "$f" ;;
+                *Mach-O*)
+                    codesign --force --timestamp --sign "$MAC_CODESIGN_IDENTITY" "$f" ;;
+            esac
+        done
+    fi
 
     # Sign all frameworks
     echo "  Signing frameworks..."
