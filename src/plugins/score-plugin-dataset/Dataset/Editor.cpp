@@ -37,6 +37,7 @@
 #include <QWidgetAction>
 
 #include <Dataset/Commands/Commands.hpp>
+#include <Dataset/Units.hpp>
 #include <Dataset/DataView.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Segmented.hpp>
@@ -440,7 +441,7 @@ QVariant TableModel::headerData(int section, Qt::Orientation o, int role) const
   const auto& c = t->columns[col];
   QString name = QString::fromStdString(c.name);
   if(!c.unit.empty())
-    name += QStringLiteral(" (%1)").arg(QString::fromStdString(c.unit));
+    name += QStringLiteral(" (%1)").arg(unitLabel(c.unit));
   return name;
 }
 
@@ -1273,7 +1274,7 @@ void Editor::updateColumns()
     const auto& c = t.columns[i];
     QString label = QString::fromStdString(c.name);
     if(!c.unit.empty())
-      label += QStringLiteral(" (%1)").arg(QString::fromStdString(c.unit));
+      label += QStringLiteral(" (%1)").arg(unitLabel(c.unit));
     auto* item = new QListWidgetItem{label, m_columns};
     item->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled);
     item->setCheckState(
@@ -1323,7 +1324,13 @@ void Editor::updateCard()
     return clear();
   const int column = m_cardColumn;
   const auto& c = t.columns[column];
-  m_cardUnit->setText(c.unit.empty() ? dash : QString::fromStdString(c.unit));
+  m_cardUnit->setText(c.unit.empty() ? dash : unitLabel(c.unit));
+  // Mapped to an ossia unit: what the file says too
+  m_cardUnit->setToolTip(
+      unitFromText(c.unit)
+          ? tr("In the file: %1. The outlet converts to the unit of what it is sent to.")
+                .arg(QString::fromStdString(c.unit))
+          : QString{});
   m_cardType->setText(QStringLiteral("%1 (%2)").arg(typeText(c), tierText(c.storage)));
   const bool numbers = c.storage != Storage::Generic;
   m_cardMin->setText(numbers ? number(c.min) : dash);

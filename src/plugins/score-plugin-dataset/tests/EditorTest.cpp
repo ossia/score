@@ -807,7 +807,9 @@ TEST_CASE("Dataset editor: the card of a column", "[dataset][editor][card]")
     // The first column with an outlet
     CHECK(editor.cardColumn() == 0);
     CHECK(box->currentText() == "speed");
-    CHECK(text("cardUnit") == "m/s");
+    // The ossia unit the outlet declares; the file's text in the tooltip
+    CHECK(text("cardUnit") == "speed.m/s");
+    CHECK(editor.findChild<QLabel*>("cardUnit")->toolTip().contains("In the file: m/s."));
     CHECK(text("cardType") == "float (numeric)");
     CHECK(text("cardMin") == "0");
     CHECK(text("cardMax") == "15");

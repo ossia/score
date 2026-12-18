@@ -632,7 +632,7 @@ void ProcessModel::rebuildOutlets()
     const auto& info = m_table->columns[c];
     QString desc;
     if(!info.unit.empty())
-      desc += tr("Unit: %1. ").arg(QString::fromStdString(info.unit));
+      desc += tr("Unit: %1. ").arg(unitLabel(info.unit));
     if(info.storage != Storage::Generic)
       desc += tr("Range: %1 to %2.").arg(info.min).arg(info.max);
     wanted.push_back(
