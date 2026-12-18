@@ -22,12 +22,18 @@ PROPERTY_COMMAND_T(
     Dataset, SetMaxEventsPerTick, ProcessModel::p_maxEventsPerTick,
     "Set maximum events per tick")
 
+PROPERTY_COMMAND_T(Dataset, SetViewMode, ProcessModel::p_viewMode, "Show data as")
+PROPERTY_COMMAND_T(
+    Dataset, SetStripDelta, ProcessModel::p_stripDelta, "Show changes in the strip")
+
 SCORE_COMMAND_DECL_T(Dataset::SetSource)
 SCORE_COMMAND_DECL_T(Dataset::SetRecipe)
 SCORE_COMMAND_DECL_T(Dataset::SetTiming)
 SCORE_COMMAND_DECL_T(Dataset::SetInterpolation)
 SCORE_COMMAND_DECL_T(Dataset::SetRange)
 SCORE_COMMAND_DECL_T(Dataset::SetMaxEventsPerTick)
+SCORE_COMMAND_DECL_T(Dataset::SetViewMode)
+SCORE_COMMAND_DECL_T(Dataset::SetStripDelta)
 
 namespace Dataset
 {

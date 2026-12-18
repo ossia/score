@@ -540,7 +540,11 @@ public:
     setCursor(score::Skin::instance().CursorScaleFDiag);
   }
 
-  QRectF boundingRect() const override { return {-10., -10., 10., 10.}; }
+  QRectF boundingRect() const override
+  {
+    constexpr qreal s = NodeItemGeometry::ResizeCornerSize;
+    return {-s, -s, s, s};
+  }
   void paint(QPainter* p, const QStyleOptionGraphicsItem*, QWidget*) override
   {
     p->setPen(Process::Style::instance().IntervalWarning().main.pen0_solid_round);

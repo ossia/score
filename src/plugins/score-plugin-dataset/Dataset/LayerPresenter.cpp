@@ -8,6 +8,11 @@
 
 #include <ossia/network/value/value_conversion.hpp>
 
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/BarGrid.hpp>
+#include <Scenario/Document/TimeRuler/TimeRuler.hpp>
+#include <Scenario/Settings/ScenarioSettingsModel.hpp>
+
 #include <QFileInfo>
 
 #include <Dataset/LayerView.hpp>
@@ -42,6 +47,14 @@ LayerPresenter::LayerPresenter(
 
   connect(m_view, &LayerView::pressed, this, [this] { requestFocus(); });
 
+  m_bars = new Scenario::BarGrid{
+      model, ctx.app.settings<Scenario::Settings::Model>(), this};
+  m_bars->setLoopIndex(view->loopIndex);
+  connect(m_bars, &Scenario::BarGrid::changed, m_view, [this] { m_view->update(); });
+  m_view->setGrid([this](double left, double right, std::vector<double>& out) {
+    grid(left, right, out);
+  });
+
   updateScale();
   updateMessage();
 }
@@ -72,7 +85,64 @@ void LayerPresenter::putBehind()
 void LayerPresenter::on_zoomRatioChanged(ZoomRatio r)
 {
   m_zoom = r;
+  m_bars->setZoom(r);
   updateScale();
+}
+
+void LayerPresenter::grid(double left, double right, std::vector<double>& out)
+{
+  out.clear();
+  if(!(m_zoom > 0.) || !(right > left))
+    return;
+
+  // Wide enough around what is drawn to hold the ticks before and after it
+  const double margin = std::max(400., right - left);
+  const auto& lines = m_bars->lines(left - margin, right - left + 2. * margin);
+  if(!lines.bars.empty())
+  {
+    out.reserve(lines.bars.size() + lines.subdivisions.size());
+    std::merge(
+        lines.bars.begin(), lines.bars.end(), lines.subdivisions.begin(),
+        lines.subdivisions.end(), std::back_inserter(out));
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+  }
+  else
+  {
+    // The time ruler's graduations, where the ruler has them: from the date
+    // of the layer's left edge in the root interval. A node has its own time.
+    const auto g = Scenario::timeRulerGraduations(705'600'000. / m_zoom);
+    if(!(g.spacing > 0.))
+      return;
+    double origin = 0.;
+    if(!m_view->inNode())
+    {
+      TimeVal date = TimeVal::zero();
+      for(auto itv = Scenario::closestParentInterval(m_model.parent()); itv;
+          itv = Scenario::closestParentInterval(itv->parent()))
+        date += itv->date();
+      date = date - m_model.startOffset();
+      origin = double(date.impl) / m_zoom;
+    }
+    const double step = g.spacing;
+    const double k0 = std::floor((left + origin) / step) - 1.;
+    const double k1 = std::ceil((right + origin) / step) + 1.;
+    if(k1 - k0 > 20000.)
+      return;
+    out.reserve(std::size_t(k1 - k0 + 1.));
+    for(double k = k0; k <= k1; k += 1.)
+      out.push_back(k * step - origin);
+    return;
+  }
+
+  // One tick before and one after what is drawn
+  auto first = std::upper_bound(out.begin(), out.end(), left);
+  if(first != out.begin())
+    --first;
+  auto last = std::lower_bound(out.begin(), out.end(), right);
+  if(last != out.end())
+    ++last;
+  out.erase(last, out.end());
+  out.erase(out.begin(), first);
 }
 
 void LayerPresenter::parentGeometryChanged() { }

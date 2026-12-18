@@ -142,6 +142,8 @@ void checkProperties(const ProcessModel& a, const ProcessModel& b)
   CHECK(a.rowOutput() == b.rowOutput());
   CHECK(a.range() == b.range());
   CHECK(a.maxEventsPerTick() == b.maxEventsPerTick());
+  CHECK(a.viewMode() == b.viewMode());
+  CHECK(a.stripDelta() == b.stripDelta());
   CHECK(outlets(a) == outlets(b));
   CHECK(a.speed().id().val() == ProcessModel::speedId);
   CHECK(b.speed().id().val() == ProcessModel::speedId);
@@ -168,6 +170,8 @@ void setNonDefaults(ProcessModel& p)
   p.setRowOutput(RowOutput::Map);
   p.setRange({3, 17});
   p.setMaxEventsPerTick(4);
+  p.setViewMode(ViewMode::Rows);
+  p.setStripDelta(true);
   p.setSelectedColumns({4, 0, 2, 3});
 }
 
@@ -920,6 +924,22 @@ TEST_CASE("Dataset process in a document: save and load", "[dataset][serializati
     CHECK(outlets(*proc) == std::vector<OutletInfo>{{1003, "meta"}, {1002, "spectrum"}});
     doc->commandStack().redo();
     CHECK(proc->rowOutput() == RowOutput::List);
+
+    // How the layer shows it: saved, one undo step each
+    CHECK(proc->viewMode() == ViewMode::Curves);
+    CHECK(!proc->stripDelta());
+    disp.submit(new SetViewMode{*proc, ViewMode::Strip});
+    disp.submit(new SetStripDelta{*proc, true});
+    CHECK(proc->viewMode() == ViewMode::Strip);
+    doc->commandStack().undo();
+    CHECK(!proc->stripDelta());
+    CHECK(proc->viewMode() == ViewMode::Strip);
+    doc->commandStack().undo();
+    CHECK(proc->viewMode() == ViewMode::Curves);
+    doc->commandStack().redo();
+    doc->commandStack().redo();
+    CHECK(proc->viewMode() == ViewMode::Strip);
+    CHECK(proc->stripDelta());
 
     auto find = [](score::Document& d) -> ProcessModel* {
       for(auto& p : score::test::base_interval(d).processes)

@@ -18,7 +18,7 @@ namespace Dataset
 {
 namespace
 {
-constexpr double lanePad = 2.;
+constexpr double plotLanePad = 2.;
 
 QString number(float v)
 {
@@ -355,8 +355,8 @@ void LanePlot::drawSeries(
     double offsetPx, double left, double right, double device, bool columns) const
 {
   const double a = pxPerNs;
-  const double top = rect.top() + lanePad;
-  const double h = std::max(1., rect.height() - 2. * lanePad);
+  const double top = rect.top() + plotLanePad;
+  const double h = std::max(1., rect.height() - 2. * plotLanePad);
   const double lo = lane.lo, range = double(lane.hi) - double(lane.lo);
   const auto X = [&](double ns) { return a * ns + offsetPx; };
   const auto Y = [&](double v) { return top + (1. - (v - lo) / range) * h; };
@@ -425,7 +425,7 @@ void LanePlot::drawTicks(
   const QFontMetricsF fm{skin.Medium7Pt};
   const bool text = rect.height() >= 2. * fm.height();
   const double tickTop = rect.top() + rect.height() * 0.5;
-  const double tickBottom = rect.bottom() - lanePad;
+  const double tickBottom = rect.bottom() - plotLanePad;
 
   m_lines.clear();
   double textRight = -1e300;

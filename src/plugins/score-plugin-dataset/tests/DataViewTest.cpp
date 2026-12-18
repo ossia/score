@@ -1,0 +1,760 @@
+// The three readings of a table, painted offscreen as the layer and the node
+// paint them, from a table like a sensor log: six numeric columns, a text
+// column, a vec3 column and missing cells.
+
+#include <Process/Monitoring/Paint.hpp>
+
+
+#include <score/model/Skin.hpp>
+
+
+#include <ossia/dataflow/exec_state_facade.hpp>
+#include <ossia/dataflow/execution_state.hpp>
+#include <ossia/dataflow/token_request.hpp>
+#include <ossia/dataflow/value_port.hpp>
+#include <ossia/math/safe_math.hpp>
+#include <ossia/network/value/value_conversion.hpp>
+
+#include <QElapsedTimer>
+#include <QImage>
+#include <QPainter>
+
+#include <Dataset/DataView.hpp>
+#include <Dataset/Node.hpp>
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <score_test/App.hpp>
+
+#include "SensorsTable.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <optional>
+#include <string>
+#include <vector>
+
+using namespace Dataset;
+using namespace Dataset::test;
+using Catch::Approx;
+namespace M = Process::Monitoring;
+
+namespace
+{
+constexpr int64_t flicksPerSecond = 705'600'000;
+
+DataView view(TablePtr t)
+{
+  DataView v;
+  DataView::Source src;
+  src.table = std::move(t);
+  for(int c = 0; c < 8; c++)
+    src.columns.push_back(c);
+  v.build(src);
+  return v;
+}
+
+struct Render
+{
+  QSize size{1200, 420};
+  DataView::Options options;
+  DataView::TimeMap map;
+  DataView::Emit em{};
+  std::vector<double> grid;
+  DataView::Playhead playhead;
+
+  //! The whole data across the width, a grid tick every `step` pixels
+  Render(const DataView& v, QSize s, ViewMode mode, double step = 40.)
+      : size{s}
+  {
+    options.mode = mode;
+    map.pxPerNs = double(s.width()) / double(v.dataNs());
+    for(double x = -step; x <= s.width() + step; x += step)
+      grid.push_back(x);
+  }
+
+  QRectF bounds() const { return QRectF{QPointF{}, QSizeF{size}}; }
+  DataView::Layout layout(const DataView& v) const { return v.layout(bounds(), options); }
+
+  QImage operator()(const DataView& v) const
+  {
+    QImage img{size, QImage::Format_ARGB32_Premultiplied};
+    img.fill(Qt::transparent);
+    QPainter p{&img};
+    v.paint(p, bounds(), bounds(), options, map, em, grid, playhead);
+    p.end();
+    if(const auto dir = qEnvironmentVariable("DATASET_VIEW_SHOTS"); !dir.isEmpty())
+    {
+      static int n = 0;
+      img.save(QStringLiteral("%1/dataview_%2.png").arg(dir).arg(n++));
+    }
+    return img;
+  }
+};
+
+bool near(QRgb a, QColor b, int tol = 30)
+{
+  return qAlpha(a) > 128 && std::abs(qRed(a) - b.red()) <= tol
+         && std::abs(qGreen(a) - b.green()) <= tol && std::abs(qBlue(a) - b.blue()) <= tol;
+}
+
+int count(const QImage& img, QRect r, QColor c, int tol = 30)
+{
+  r &= img.rect();
+  int n = 0;
+  for(int y = r.top(); y <= r.bottom(); y++)
+    for(int x = r.left(); x <= r.right(); x++)
+      n += near(img.pixel(x, y), c, tol);
+  return n;
+}
+
+//! Rows of `r` with a pixel near `c`
+std::pair<int, int> extent(const QImage& img, QRect r, QColor c)
+{
+  r &= img.rect();
+  int top = -1, bottom = -1;
+  for(int y = r.top(); y <= r.bottom(); y++)
+    for(int x = r.left(); x <= r.right(); x++)
+      if(near(img.pixel(x, y), c))
+      {
+        if(top < 0)
+          top = y;
+        bottom = y;
+        break;
+      }
+  return {top, bottom};
+}
+
+//! What a node emits for its outlet `outlet` when the transport is put at
+//! `date` flicks of a parent lasting `parent`: nothing, or one value.
+std::optional<float> emitted(
+    const TablePtr& t, Interpolation interp, MissingPolicy missing, int outlet,
+    int64_t date, int64_t parent)
+{
+  std::vector<NodeOutput> outs;
+  for(int c = 0; c < std::ssize(t->columns); c++)
+    outs.push_back({NodeOutput::Column, c});
+  NodeParams params;
+  params.interpolation = interp;
+  params.missing = missing;
+  dataset_node n{t, outs, Timing::FollowsParent, RowRange{}, params, 1.f, false, 512};
+  ossia::execution_state st;
+  st.sampleRate = 48000;
+  st.bufferSize = 512;
+  st.modelToSamplesRatio = 48000. / double(flicksPerSecond);
+  st.samplesToModelRatio = double(flicksPerSecond) / 48000.;
+  // No time passes: a jump, the values at that date
+  const ossia::token_request tick{
+      ossia::time_value{date}, ossia::time_value{date}, ossia::time_value{parent},
+      ossia::time_value{0},    1.,                     ossia::time_signature{4, 4},
+      120.};
+  static_cast<ossia::graph_node&>(n).run(tick, ossia::exec_state_facade{&st});
+  const auto& d = n.root_outputs()[outlet]->target<ossia::value_port>()->get_data();
+  if(d.empty())
+    return std::nullopt;
+  return ossia::convert<float>(d.back().value);
+}
+}
+
+TEST_CASE("Dataset view: Curves, a lane per column", "[dataset][view]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    auto table = sensors(5000);
+    REQUIRE(table->columns[7].storage == Storage::Numeric);
+    REQUIRE(table->columns[7].width == 3);
+    REQUIRE(table->columns[6].storage == Storage::Generic);
+    const DataView v = view(table);
+    REQUIRE(v.laneCount() == 8);
+
+    Render r{v, QSize{1200, 420}, ViewMode::Curves};
+    const auto l = r.layout(v);
+    REQUIRE(l.shown == ViewMode::Curves);
+    CHECK(!l.collapsed);
+    REQUIRE(l.lanes.size() == 8);
+    for(const auto& lane : l.lanes)
+      CHECK(lane.rect.height() >= DataView::minLaneHeight);
+
+    const QImage img = r(v);
+
+    SECTION("the vec3 column: three sub-lanes, each on its own scale")
+    {
+      CHECK(v.components(7) == 3);
+      REQUIRE(l.lanes[7].sub.size() == 3);
+      for(int k = 0; k < 3; k++)
+      {
+        INFO("component " << k);
+        const QRectF sub = l.lanes[7].sub[k];
+        CHECK(sub.height() >= DataView::minSubLaneHeight);
+        // Right of the labels: y, of 0.2 around 0, and z, of 0.1 around
+        // 9.8, each fill most of their height
+        const auto [t, b] = extent(
+            img, QRect{QPoint{600, int(sub.top())}, QPoint{1150, int(sub.bottom()) - 1}},
+            v.color(7, k));
+        REQUIRE(t >= 0);
+        CHECK(b - t >= 0.6 * (sub.height() - 16.));
+        CHECK(t >= sub.top());
+        CHECK(b < sub.bottom());
+      }
+    }
+
+    SECTION("the names are on opaque labels that no trace crosses")
+    {
+      // The same table mirrored: other traces, the same labels
+      const DataView mirrored = view(sensors(5000, -1.f));
+      const QImage other = r(mirrored);
+      for(std::size_t lane = 0; lane < 8; lane++)
+      {
+        INFO("lane " << lane);
+        const QRect pill = v.nameRect(l, lane, r.bounds()).toAlignedRect().adjusted(2, 1, -2, -1);
+        REQUIRE(pill.width() > 10);
+        REQUIRE(pill == mirrored.nameRect(r.layout(mirrored), lane, r.bounds()).toAlignedRect().adjusted(2, 1, -2, -1));
+        CHECK(img.copy(pill) == other.copy(pill));
+      }
+      // The fast x of accel does run at the height of its label, right of it
+      const QRectF pill = v.nameRect(l, 7, r.bounds());
+      CHECK(
+          count(
+              img, QRect{QPoint{int(pill.right()) + 40, int(pill.top())},
+                         QPoint{int(pill.right()) + 120, int(pill.bottom())}},
+              v.color(7, 0))
+          > 0);
+    }
+
+    SECTION("the text column: a block per run of equal values")
+    {
+      // 5000 rows, a state every 400 rows
+      const std::size_t runs = (5000 + stateRun - 1) / stateRun;
+      CHECK(v.runCount(6) == runs);
+      // Along a line through the blocks, above their text: the colour of
+      // their value, which changes once per run, each value its own colour
+      const int y = int(l.lanes[6].rect.top() + 2. + 12. + 3.);
+      std::size_t changes = 0;
+      QRgb last = 0;
+      std::vector<QRgb> colours;
+      for(int x = 0; x < 1200; x++)
+      {
+        const QRgb px = img.pixel(x, y);
+        // The pixel between two runs
+        if(qAlpha(px) != 255)
+          continue;
+        if(last != 0 && px != last)
+          changes++;
+        last = px;
+        if(std::find(colours.begin(), colours.end(), px) == colours.end())
+          colours.push_back(px);
+      }
+      CHECK(changes + 1 == runs);
+      CHECK(colours.size() == 3);
+    }
+
+    SECTION("missing cells: counted, and a hatched gap where the trace stops")
+    {
+      CHECK(v.missingCount(0) == 0);
+      CHECK(v.missingCount(1) == humidityGap1 - humidityGap0);
+      CHECK(v.missingCount(5) == 10);
+      CHECK(v.missingCount(6) == 0);
+      // In the middle of the gap no humidity is drawn
+      const double ns = double(humidityGap0 + humidityGap1) / 2. * 9e6;
+      const int x = int(ns * r.map.pxPerNs);
+      const QRectF lane = l.lanes[1].rect;
+      CHECK(count(img, QRect{QPoint{x - 1, int(lane.top()) + 16}, QPoint{x + 1, int(lane.bottom()) - 2}}, v.color(1)) == 0);
+      // Next to it, it is
+      const int before = int(double(humidityGap0 - 60) * 9e6 * r.map.pxPerNs);
+      CHECK(count(img, QRect{QPoint{before - 3, int(lane.top())}, QPoint{before + 3, int(lane.bottom())}}, v.color(1)) > 0);
+      // The hatching: light pixels that are no trace, in the gap
+      int hatch = 0;
+      for(int yy = int(lane.top()) + 16; yy < int(lane.bottom()) - 2; yy++)
+        hatch += qAlpha(img.pixel(x, yy)) > 0;
+      CHECK(hatch > 2);
+    }
+  });
+}
+
+namespace
+{
+//! Hue in degrees, -1 for a grey
+double hueOf(QRgb c)
+{
+  return QColor::fromRgb(c).hsvHueF() * 360.;
+}
+double hueDistance(double a, double b)
+{
+  const double d = std::abs(a - b);
+  return std::min(d, 360. - d);
+}
+//! Opaque pixels of `r`, and the x extent of those whose alpha is past `alpha`
+struct Ink
+{
+  int left{-1}, right{-1}, n{};
+};
+Ink ink(const QImage& img, QRect r, int alpha = 150)
+{
+  r &= img.rect();
+  Ink k;
+  for(int y = r.top(); y <= r.bottom(); y++)
+    for(int x = r.left(); x <= r.right(); x++)
+      if(qAlpha(img.pixel(x, y)) > alpha)
+      {
+        k.n++;
+        k.left = k.left < 0 ? x : std::min(k.left, x);
+        k.right = std::max(k.right, x);
+      }
+  return k;
+}
+}
+
+TEST_CASE("Dataset view: Curves, the names left and the ticks right of what is shown", "[dataset][view]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    auto table = sensors(5000);
+    const DataView v = view(table);
+    for(QRectF vis : {QRectF{}, QRectF{300., 0., 600., 420.}})
+    {
+      INFO("visible " << vis.left() << " " << vis.width());
+      Render r{v, QSize{1200, 420}, ViewMode::Curves};
+      r.options.visible = vis;
+      const auto l = r.layout(v);
+      REQUIRE(l.shown == ViewMode::Curves);
+      const double left = vis.isEmpty() ? 0. : vis.left();
+      const double right = vis.isEmpty() ? 1200. : vis.right();
+      CHECK(l.visible.left() == left);
+      CHECK(l.visible.right() == right);
+      const QImage img = r(v);
+
+      // The data in the first pixels only: right of them, labels and ticks
+      Render tiny = r;
+      tiny.map.pxPerNs = 6. / double(v.dataNs());
+      const QImage names = tiny(v);
+      for(std::size_t lane = 0; lane < 8; lane++)
+      {
+        INFO("lane " << lane);
+        const QRectF box = l.lanes[lane].rect;
+        const QRectF name = v.nameRect(l, lane, r.bounds());
+        CHECK(name.left() == left + 3.);
+        CHECK(ink(names, name.toAlignedRect().adjusted(1, 1, -1, -1), 0).n > 20);
+        // Nothing floats right of the names, as the max did
+        CHECK(
+            ink(names, QRect{QPoint{int(name.right()) + 70, int(box.top())}, QPoint{int(right) - 1, int(box.top()) + 12}}, 0).n
+            == 0);
+        if(lane == 6)
+          continue;
+        // The ticks: at the right of what is shown, the max at the top of
+        // the lane, in the colour of text where traces have theirs
+        int n = 0, rightmost = -1;
+        for(int y = int(box.top()); y < int(box.top()) + 12; y++)
+          for(int x = int(right) - 80; x < std::min(1200, int(right) + 20); x++)
+            if(near(img.pixel(x, y), M::textColor(), 35))
+            {
+              n++;
+              rightmost = std::max(rightmost, x);
+            }
+        CHECK(n > 4);
+        CHECK(rightmost <= int(right) - 2);
+        CHECK(rightmost >= int(right) - 8);
+        if(!vis.isEmpty())
+          CHECK(ink(names, QRect{QPoint{int(right) + 1, int(box.top())}, QPoint{1199, int(box.bottom())}}, 0).n == 0);
+      }
+    }
+  });
+}
+
+TEST_CASE("Dataset view: a run's label starts where the run is on screen", "[dataset][view]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    const DataView v = view(sensors(5000));
+    Render r{v, QSize{1200, 420}, ViewMode::Curves};
+    // The run under x = 300 started before it
+    r.options.visible = QRectF{300., 0., 600., 420.};
+    const auto l = r.layout(v);
+    const QRectF lane = l.lanes[6].rect;
+    const double runPx = double(stateRun) * 9e6 * r.map.pxPerNs;
+    const int k = int(300. / runPx);
+    REQUIRE(k * runPx < 290.);
+    REQUIRE((k + 1) * runPx > 340.);
+    const QImage img = r(v);
+    // Its text, which is not the colour of the run
+    const int y0 = int(lane.top() + 16.), y1 = int(lane.bottom() - 3.);
+    const QRgb bg = img.pixel(int((k + 1) * runPx) - 3, y0);
+    int first = -1;
+    for(int x = int(k * runPx) + 1; x < int((k + 1) * runPx) - 2 && first < 0; x++)
+      for(int y = y0; y <= y1; y++)
+      {
+        const QRgb px = img.pixel(x, y);
+        if(std::abs(qRed(px) - qRed(bg)) + std::abs(qGreen(px) - qGreen(bg)) > 60)
+        {
+          first = x;
+          break;
+        }
+      }
+    CHECK(first >= 302);
+    CHECK(first <= 308);
+  });
+}
+
+TEST_CASE("Dataset view: each value of a text column has a colour far from the others", "[dataset][view]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    // The palette: halves the gaps
+    for(int n : {2, 3, 4, 8})
+    {
+      double least = 360.;
+      for(int a = 0; a < n; a++)
+        for(int b = a + 1; b < n; b++)
+          least = std::min(
+              least, hueDistance(
+                         DataView::categoryColor(a).hsvHueF() * 360.,
+                         DataView::categoryColor(b).hsvHueF() * 360.));
+      INFO(n << " values");
+      CHECK(least >= (n <= 2 ? 179. : n <= 4 ? 89. : 44.));
+    }
+
+    // In Strip: idle, walking and running, each one colour, far apart
+    const DataView v = view(sensors(5000));
+    Render r{v, QSize{1200, 420}, ViewMode::Strip, 20.};
+    const auto l = r.layout(v);
+    const QRectF row = l.lanes[6].sub[0];
+    const QImage img = r(v);
+    std::vector<DataView::Cell> cells;
+    v.stripCells(6, 0, 0., r.grid, r.map, r.em, false, cells);
+    std::vector<std::pair<QString, QRgb>> seen;
+    for(const auto& c : cells)
+    {
+      if(c.text.isEmpty() || c.x0 < 200. || c.x1 > 1199.)
+        continue;
+      CHECK(c.category >= 0);
+      const QRgb px = img.pixel(int(c.x0) + 2, int(row.top()) + 1);
+      auto it = std::find_if(seen.begin(), seen.end(), [&](auto& e) { return e.first == c.text; });
+      if(it == seen.end())
+        seen.emplace_back(c.text, px);
+      else
+        CHECK(it->second == px);
+    }
+    REQUIRE(seen.size() == 3);
+    double least = 360.;
+    for(std::size_t a = 0; a < seen.size(); a++)
+      for(std::size_t b = a + 1; b < seen.size(); b++)
+        least = std::min(least, hueDistance(hueOf(seen[a].second), hueOf(seen[b].second)));
+    CHECK(least >= 85.);
+  });
+}
+
+TEST_CASE("Dataset view: Strip keeps its first cell readable next to the names", "[dataset][view]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    const DataView v = view(sensors(5000));
+    for(QRectF vis : {QRectF{}, QRectF{300., 0., 700., 420.}})
+    {
+      INFO("visible " << vis.left());
+      Render r{v, QSize{1200, 420}, ViewMode::Strip, 150.};
+      r.options.visible = vis;
+      const auto l = r.layout(v);
+      const double gutter = v.labelGutter(l);
+      REQUIRE(gutter > 30.);
+      // Long enough for "temperature"
+      CHECK(gutter < 120.);
+      const QImage img = r(v);
+      std::vector<DataView::Cell> cells;
+      v.stripCells(0, 0, 0., r.grid, r.map, r.em, false, cells);
+      // The cell the names are over
+      const double left = l.visible.left();
+      auto first = std::find_if(cells.begin(), cells.end(), [&](const auto& c) {
+        return c.x0 <= left && c.x1 > left + gutter + 30.;
+      });
+      REQUIRE(first != cells.end());
+      REQUIRE(first->valid);
+      const QRectF row = l.lanes[0].sub[0];
+      // Its value, right of the names, in a colour other than the cell's
+      const QRgb bg = img.pixel(int(first->x1) - 2, int(row.top()) + 2);
+      int text = 0;
+      for(int x = int(left + gutter) + 1; x < int(first->x1) - 1; x++)
+        for(int y = int(row.center().y()) - 3; y <= int(row.center().y()) + 3; y++)
+        {
+          const QRgb px = img.pixel(x, y);
+          text += std::abs(qRed(px) - qRed(bg)) + std::abs(qGreen(px) - qGreen(bg))
+                      + std::abs(qBlue(px) - qBlue(bg))
+                  > 120;
+        }
+      CHECK(text > 8);
+      // The name, whole, in the column of names
+      const QRectF name = v.nameRect(l, 0, r.bounds());
+      CHECK(name.left() == left + 3.);
+      CHECK(name.right() <= left + gutter);
+    }
+  });
+}
+
+TEST_CASE("Dataset view: Rows, each header over its column's values", "[dataset][view]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    const DataView v = view(sensors(5000));
+    for(QRectF vis : {QRectF{}, QRectF{500., 0., 900., 400.}})
+    {
+      INFO("visible " << vis.left());
+      Render r{v, QSize{1600, 400}, ViewMode::Rows};
+      r.options.visible = vis;
+      const auto l = r.layout(v);
+      // The table is where the timeline is shown
+      REQUIRE(!l.columns.empty());
+      CHECK(l.columns.front().rect.left() > l.visible.left());
+      CHECK(l.visible.left() == (vis.isEmpty() ? 0. : 500.));
+      CHECK(l.columns.back().rect.right() <= l.visible.right() + 1.);
+      const QImage img = r(v);
+      const double y0 = l.body.top();
+      for(const auto& col : l.columns)
+      {
+        INFO("column " << col.lane << "." << col.component);
+        const QRect c = col.rect.toAlignedRect();
+        const auto head = ink(img, QRect{QPoint{c.left() + 1, int(y0) + 1}, QPoint{c.right() - 1, int(y0 + DataView::rowHeight) - 2}});
+        const auto cells = ink(img, QRect{QPoint{c.left() + 1, int(y0 + DataView::rowHeight) + 1}, QPoint{c.right() - 1, int(y0 + 4 * DataView::rowHeight)}});
+        REQUIRE(head.n > 0);
+        REQUIRE(cells.n > 0);
+        if(col.lane == 6)
+          CHECK(std::abs(head.left - cells.left) <= 2); // text: from the left
+        else
+          CHECK(std::abs(head.right - cells.right) <= 2); // numbers: from the right
+        CHECK(head.left >= c.left());
+        CHECK(head.right <= c.right());
+      }
+    }
+  });
+}
+
+TEST_CASE("Dataset view: Curves too low for its lanes shows Strip", "[dataset][view]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    const DataView v = view(sensors(2000));
+    // The minimum heights: 28 px per lane, 20 per float of the vec3
+    const double needed = 7 * DataView::minLaneHeight + 3 * DataView::minSubLaneHeight
+                          + DataView::headerHeight;
+    {
+      Render r{v, QSize{800, int(needed) + 1}, ViewMode::Curves};
+      CHECK(r.layout(v).shown == ViewMode::Curves);
+    }
+    {
+      Render r{v, QSize{800, int(needed) - 2}, ViewMode::Curves};
+      const auto l = r.layout(v);
+      CHECK(l.shown == ViewMode::Strip);
+      CHECK(l.collapsed);
+      CHECK(v.status(r.options, l.collapsed).contains("8 columns, showing as strips"));
+      // A row per float
+      CHECK(l.lanes[7].sub.size() == 3);
+      const QImage img = r(v);
+      // Heat cells across the rows of the first column
+      const QRectF row = l.lanes[0].sub[0];
+      int coloured = 0;
+      for(int x = 200; x < 780; x += 10)
+        coloured += qAlpha(img.pixel(x, int(row.center().y()))) == 255;
+      CHECK(coloured > 50);
+    }
+    {
+      // Strip asked for: not a collapse
+      Render r{v, QSize{800, 100}, ViewMode::Strip};
+      CHECK(r.layout(v).shown == ViewMode::Strip);
+      CHECK(!r.layout(v).collapsed);
+    }
+  });
+}
+
+TEST_CASE("Dataset view: Strip shows what the outlets emit at each tick", "[dataset][view]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    // Few rows, many cells: cells between rows
+    auto table = sensors(60);
+    const DataView v = view(table);
+    Render r{v, QSize{1200, 300}, ViewMode::Strip, 7.};
+    const int64_t parent = 10 * flicksPerSecond;
+
+    for(auto interp : {Interpolation::Step, Interpolation::Linear})
+    {
+      INFO("interpolation " << int(interp));
+      r.em.interpolation = interp;
+      std::vector<DataView::Cell> cells;
+      v.stripCells(0, 0, 0., r.grid, r.map, r.em, false, cells);
+      REQUIRE(cells.size() == r.grid.size() - 1);
+      int checked = 0, between = 0;
+      for(const auto& c : cells)
+      {
+        if(c.x0 < 0. || c.x0 > 1200.)
+        {
+          CHECK((c.x0 >= 0. || !c.valid));
+          continue;
+        }
+        // The node at the date of the tick
+        const int64_t date = std::llround(c.x0 / 1200. * double(parent));
+        const auto out = emitted(table, interp, MissingPolicy::Hold, 0, date, parent);
+        REQUIRE(c.valid == out.has_value());
+        if(!out)
+          continue;
+        CHECK(c.value == Approx(*out).epsilon(1e-5));
+        checked++;
+        // Between two rows, linear is not the row before
+        const float row = table->numeric(0, c.row)[0];
+        between += c.value != row;
+      }
+      CHECK(checked > 100);
+      if(interp == Interpolation::Step)
+        CHECK(between == 0);
+      else
+        CHECK(between > 50);
+    }
+
+    SECTION("missing cells under each policy")
+    {
+      auto t = sensors(2000);
+      const DataView mv = view(t);
+      Render mr{mv, QSize{2000, 300}, ViewMode::Strip, 2.};
+      const int64_t p = 18 * flicksPerSecond;
+      for(auto policy : {MissingPolicy::Hold, MissingPolicy::Skip, MissingPolicy::Interpolate})
+      {
+        INFO("policy " << int(policy));
+        mr.em.missing = policy;
+        std::vector<DataView::Cell> cells;
+        mv.stripCells(1, 0, 0., mr.grid, mr.map, mr.em, false, cells);
+        int inGap = 0;
+        for(const auto& c : cells)
+        {
+          if(c.ns < 0.)
+            continue;
+          const int64_t row = std::llround(std::floor(c.ns / 9e6));
+          if(row < humidityGap0 || row >= humidityGap1)
+            continue;
+          inGap++;
+          const int64_t date = std::llround(c.x0 / 2000. * double(p));
+          const auto out = emitted(t, Interpolation::Step, policy, 1, date, p);
+          CHECK(c.valid == out.has_value());
+          if(out && c.valid)
+            CHECK(c.value == Approx(*out).epsilon(1e-5));
+        }
+        CHECK(inGap > 10);
+      }
+    }
+
+    SECTION("changes since the cell before")
+    {
+      std::vector<DataView::Cell> values, deltas;
+      // The fast x of accel
+      v.stripCells(7, 0, 0., r.grid, r.map, r.em, false, values);
+      v.stripCells(7, 0, 0., r.grid, r.map, r.em, true, deltas);
+      REQUIRE(values.size() == deltas.size());
+      int n = 0, up = 0, down = 0;
+      for(std::size_t i = 1; i < values.size(); i++)
+      {
+        if(!values[i].valid || !values[i - 1].valid)
+        {
+          CHECK(!deltas[i].hasDelta);
+          continue;
+        }
+        REQUIRE(deltas[i].hasDelta);
+        CHECK(deltas[i].delta == values[i].value - values[i - 1].value);
+        up += deltas[i].delta > 0.f;
+        down += deltas[i].delta < 0.f;
+        n++;
+      }
+      CHECK(n > 100);
+      CHECK(up > 0);
+      CHECK(down > 0);
+
+      // Drawn tinted by their sign: green up, red down
+      r.options.delta = true;
+      r.em.interpolation = Interpolation::Linear;
+      v.stripCells(7, 0, 0., r.grid, r.map, r.em, true, deltas);
+      const QImage img = r(v);
+      const QRectF row = r.layout(v).lanes[7].sub[0];
+      int green = 0, red = 0;
+      for(const auto& c : deltas)
+      {
+        if(!c.hasDelta || c.x0 < 80. || c.x1 > 1200. || c.delta == 0.f)
+          continue;
+        const QRgb px = img.pixel(int(c.x0) + 1, int(row.bottom()) - 2);
+        if(c.delta > 0.f)
+          green += qGreen(px) > qRed(px);
+        else
+          red += qRed(px) > qGreen(px);
+      }
+      CHECK(green > 10);
+      CHECK(red > 10);
+    }
+  });
+}
+
+TEST_CASE("Dataset view: Rows follows the rows played", "[dataset][view]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    const DataView v = view(sensors(5000));
+    Render r{v, QSize{900, 400}, ViewMode::Rows};
+    r.playhead = {.row = 2000, .groupFirst = 1990, .groupLast = 2000, .lastRow = 2000};
+    const auto l = r.layout(v);
+    REQUIRE(l.shown == ViewMode::Rows);
+    // A column per float, the text one too
+    CHECK(l.columns.size() == 6 + 1 + 3);
+    // The row playing starts on the "now" line, at a third of the table
+    const auto [top, shown] = v.rowsShown(l, r.playhead);
+    const double y0 = l.body.top() + DataView::rowHeight;
+    CHECK(y0 + double(2000 - top) * DataView::rowHeight == Approx(l.nowY).margin(DataView::rowHeight));
+    CHECK(l.nowY - l.body.top() == Approx((l.body.height() - DataView::rowHeight) / 3. + DataView::rowHeight));
+
+    const QImage img = r(v);
+    // The rows of the tick are marked, and only they
+    const QColor mark = score::Skin::instance().Base4.main.brush.color();
+    int first = -1, last = -1, marked = 0;
+    const int x = int(l.body.left());
+    for(int y = int(y0); y < int(l.body.bottom()); y++)
+      if(near(img.pixel(x, y), mark, 40))
+      {
+        if(first < 0)
+          first = y;
+        last = y;
+        marked++;
+      }
+    // Row 1990 is above the table: the group starts at its top
+    const double g0 = std::max(y0, y0 + double(1990 - top) * DataView::rowHeight);
+    const double g1 = y0 + double(2001 - top) * DataView::rowHeight;
+    CHECK(std::abs(first - g0) <= 1.);
+    CHECK(std::abs(last + 1 - g1) <= 1.);
+    CHECK(marked >= int(g1 - g0) - 2);
+
+    // An inline bar behind each number: wider for larger values
+    {
+      const auto& col = l.columns[3]; // light
+      const QColor bar = v.color(3);
+      const int y = int(y0 + double(2000 - top) * DataView::rowHeight + 6.);
+      int w = 0;
+      for(int xx = int(col.rect.left()); xx < int(col.rect.right()); xx++)
+        w += qAlpha(img.pixel(xx, y)) > 0;
+      CHECK(w > 2);
+    }
+
+    // Stopped: it stays on the last row played
+    r.playhead = {.lastRow = 3000};
+    CHECK(v.rowsShown(l, r.playhead).first == top + 1000);
+  });
+}
+
+TEST_CASE("Dataset view: a million rows paint within a frame", "[dataset][view][perf]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    QElapsedTimer build;
+    build.start();
+    const DataView v = view(sensors(1'000'000));
+    std::printf("dataset view build 1M rows x 8 columns: %.1f ms\n", build.nsecsElapsed() / 1e6);
+    for(auto mode : {ViewMode::Curves, ViewMode::Strip, ViewMode::Rows})
+    {
+      Render r{v, QSize{1600, 600}, mode, 12.};
+      REQUIRE(r.layout(v).shown == mode);
+      std::vector<double> ms;
+      for(int k = 0; k < 5; k++)
+      {
+        QElapsedTimer t;
+        t.start();
+        const QImage img = r(v);
+        ms.push_back(t.nsecsElapsed() / 1e6);
+        CHECK(qAlpha(img.pixel(800, 300)) >= 0);
+      }
+      std::sort(ms.begin(), ms.end());
+      std::printf("dataset view paint 1M rows, mode %d, 1600x600: %.2f ms\n", int(mode), ms[2]);
+      std::fflush(stdout);
+      // Generous for unoptimized and sanitized builds
+      CHECK(ms[2] < 250.);
+    }
+  });
+}

@@ -33,6 +33,7 @@
 #include <ossia/detail/hash_map.hpp>
 
 #include <Dataset/Commands/Commands.hpp>
+#include <Dataset/DataView.hpp>
 #include <Dataset/Executor.hpp>
 #include <Dataset/LayerView.hpp>
 #include <Dataset/Model.hpp>
@@ -133,17 +134,27 @@ int painted(const QImage& img, QRect r)
   return n;
 }
 
-//! Rows of `r` with something painted in its columns [x0, x1]
-std::pair<int, int> verticalExtent(const QImage& img, int x0, int x1, int y0, int y1)
+//! Whether two colours are within `tol` on each channel
+bool near(QRgb a, QColor b, int tol = 40)
+{
+  return std::abs(qRed(a) - b.red()) <= tol && std::abs(qGreen(a) - b.green()) <= tol
+         && std::abs(qBlue(a) - b.blue()) <= tol && qAlpha(a) > 128;
+}
+
+//! Rows of [y0, y1] with a pixel near `c` in the columns [x0, x1]: the trace,
+//! not the grid lines
+std::pair<int, int> traceExtent(const QImage& img, int x0, int x1, int y0, int y1, QColor c)
 {
   int top = -1, bottom = -1;
-  for(int y = y0; y <= y1; y++)
-    if(painted(img, QRect{QPoint{x0, y}, QPoint{x1, y}}) > 0)
-    {
-      if(top < 0)
-        top = y;
-      bottom = y;
-    }
+  for(int y = std::max(0, y0); y <= std::min(img.height() - 1, y1); y++)
+    for(int x = x0; x <= x1; x++)
+      if(near(img.pixel(x, y), c))
+      {
+        if(top < 0)
+          top = y;
+        bottom = y;
+        break;
+      }
   return {top, bottom};
 }
 
@@ -192,28 +203,44 @@ TEST_CASE("Dataset layer: a million rows paint within a frame", "[dataset][layer
     if(const auto dir = qEnvironmentVariable("DATASET_LAYER_SHOTS"); !dir.isEmpty())
       img.save(dir + "/dataset_layer_1M.png");
     REQUIRE(img.size() == QSize(W, H));
-    // Every lane draws, right of its label, up to the end of the data
+    // Under the header line, three lanes sharing the height
+    const auto l = layer.view->currentLayout();
+    REQUIRE(l.shown == ViewMode::Curves);
+    REQUIRE(l.lanes.size() == 3);
+    CHECK(l.body.top() == DataView::headerHeight);
+    // Every lane draws, right of its labels, up to the end of the data
     for(int lane = 0; lane < 3; lane++)
     {
       INFO("lane " << lane);
-      const int top = lane * 200;
-      CHECK(painted(img, QRect{QPoint{300, top + 20}, QPoint{W - 1, top + 199}}) > 100);
-      CHECK(painted(img, QRect{QPoint{W - 40, top + 1}, QPoint{W - 1, top + 199}}) > 0);
+      const QRect r = l.lanes[lane].rect.toAlignedRect();
+      CHECK(painted(img, QRect{QPoint{300, r.top() + 20}, QPoint{W - 1, r.bottom()}}) > 100);
+      CHECK(painted(img, QRect{QPoint{W - 40, r.top() + 1}, QPoint{W - 1, r.bottom()}}) > 0);
     }
 
-    // The sine fills its lane from its min to its max in any part of it
+    // The sine fills its lane from its min to its max in any part of it,
+    // below the line of its name
     {
-      const auto [t, b] = verticalExtent(img, 800, 810, 0, 199);
+      const QRectF r = l.lanes[0].rect;
+      const auto [t, b] = traceExtent(
+          img, 800, 810, int(r.top()), int(r.bottom()) - 1,
+          layer.view->dataView().color(0));
       CHECK(t >= 0);
-      CHECK(t <= 6);
-      CHECK(b >= 192);
+      CHECK(t <= r.top() + 10.);
+      CHECK(b >= r.bottom() - 8.);
     }
     // The ramp goes up across the width: low on the left, high on the right
     {
-      const auto [lt, lb] = verticalExtent(img, 310, 312, 202, 399);
-      const auto [rt, rb] = verticalExtent(img, W - 12, W - 10, 202, 399);
-      CHECK(lt > 300);
-      CHECK(rb < 220);
+      const QRectF r = l.lanes[1].rect;
+      const QColor c = layer.view->dataView().color(1);
+      const auto [lt, lb]
+          = traceExtent(img, 310, 312, int(r.top()) + 2, int(r.bottom()) - 1, c);
+      // Left of the ticks, which are at the right of the data
+      const auto [rt, rb]
+          = traceExtent(img, W - 80, W - 78, int(r.top()) + 2, int(r.bottom()) - 1, c);
+      CHECK(lt >= 0);
+      CHECK(rt >= 0);
+      CHECK(lt > r.center().y());
+      CHECK(rb < r.top() + 30.);
     }
 
     // The row playing changes nothing: score draws the playhead over the layer
