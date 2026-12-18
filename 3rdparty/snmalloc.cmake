@@ -6,6 +6,26 @@
 set(SCORE_ALLOCATOR "system" CACHE STRING "Allocator of the score executable: system or snmalloc")
 set_property(CACHE SCORE_ALLOCATOR PROPERTY STRINGS system snmalloc)
 
+# snmalloc's per-thread cache of chunks (ossia/snmalloc): log2 of the most it
+# takes from the global range at a time, and of the largest block it keeps.
+# Empty: snmalloc's default, 21 (2 MiB) for both. Each thread keeps the unused
+# part of its last refill committed: 64 KiB refills hold 22 to 50 MB less
+# than 2 MiB ones with ~25 threads, at the same speed (2026-12-18). The refill
+# is at least log2 of the page size snmalloc is built for (16 on Linux arm64).
+set(SCORE_SNMALLOC_LOCAL_CACHE_REFILL_BITS "16" CACHE STRING "snmalloc: log2 of a thread's chunk cache refill")
+set(SCORE_SNMALLOC_LOCAL_CACHE_SIZE_BITS "" CACHE STRING "snmalloc: log2 of the largest block a thread's chunk cache keeps")
+
+function(_score_snmalloc_cache_defs out)
+  set(_d "")
+  if(NOT SCORE_SNMALLOC_LOCAL_CACHE_REFILL_BITS STREQUAL "")
+    list(APPEND _d SNMALLOC_LOCAL_CACHE_REFILL_BITS=${SCORE_SNMALLOC_LOCAL_CACHE_REFILL_BITS})
+  endif()
+  if(NOT SCORE_SNMALLOC_LOCAL_CACHE_SIZE_BITS STREQUAL "")
+    list(APPEND _d SNMALLOC_LOCAL_CACHE_SIZE_BITS=${SCORE_SNMALLOC_LOCAL_CACHE_SIZE_BITS})
+  endif()
+  set(${out} "${_d}" PARENT_SCOPE)
+endfunction()
+
 # Builds the executable-local allocator (src/app/Allocator) into an
 # executable target when SCORE_ALLOCATOR is snmalloc. On Windows it also
 # stages, next to the executable, the score_alloc.dll its libc++.dll imports:
@@ -50,6 +70,8 @@ function(score_target_use_allocator target)
   endif()
 
   set(_defs "SNMALLOC_EXPORT=" SNMALLOC_USE_WAIT_ON_ADDRESS=1)
+  _score_snmalloc_cache_defs(_cache_defs)
+  list(APPEND _defs ${_cache_defs})
   set(_opts
     -isystem "${SCORE_SNMALLOC_INCLUDE_DIR}"
     -fvisibility=hidden
@@ -146,6 +168,8 @@ function(_score_alloc_windows_dll)
     "SNMALLOC_EXPORT="
     SNMALLOC_USE_WAIT_ON_ADDRESS=1
     _WIN32_WINNT=0x0A00 WINVER=0x0A00 NOMINMAX WIN32_LEAN_AND_MEAN)
+  _score_snmalloc_cache_defs(_cache_defs)
+  target_compile_definitions(score_alloc PRIVATE ${_cache_defs})
   # libc++.dll imports operator new/delete from this DLL: it must not import
   # libc++.dll itself, so no C++ runtime, exceptions or RTTI. Its frames keep
   # unwind tables, for the std::bad_alloc that libc++.dll throws through them.
