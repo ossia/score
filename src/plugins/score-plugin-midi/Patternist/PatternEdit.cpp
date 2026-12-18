@@ -1,5 +1,6 @@
 #include "PatternEdit.hpp"
 
+#include <score/serialization/JSONParseFlags.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 
 #include <ossia/detail/math.hpp>
@@ -224,7 +225,7 @@ std::optional<Pattern> patternFromMime(const QMimeData& mime)
     return std::nullopt;
 
   rapidjson::Document doc;
-  doc.Parse(json.constData(), json.size());
+  doc.Parse<score::jsonParseFlags>(json.constData(), json.size());
   if(doc.HasParseError() || !doc.IsObject() || !doc.HasMember("Lanes")
      || !doc["Lanes"].IsArray() || !doc.HasMember("Length")
      || !doc.HasMember("Division"))
@@ -323,7 +324,7 @@ static std::optional<Pattern> fromMime(const QMimeData& mime, const char* type)
   if(!json.startsWith('{'))
     return std::nullopt;
   rapidjson::Document doc;
-  doc.Parse(json.constData(), json.size());
+  doc.Parse<score::jsonParseFlags>(json.constData(), json.size());
   if(doc.HasParseError() || !doc.IsObject() || !doc.HasMember("Lanes"))
     return std::nullopt;
   JSONWriter wr{doc};

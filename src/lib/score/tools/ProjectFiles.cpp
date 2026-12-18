@@ -1,5 +1,7 @@
 #include <score/tools/ProjectFiles.hpp>
 
+#include <score/serialization/JSONParseFlags.hpp>
+
 #include <core/document/Document.hpp>
 
 #include <QDir>
@@ -336,7 +338,7 @@ template <typename F>
 QByteArray rewritePresetStrings(const QByteArray& data, const F& f)
 {
   rapidjson::Document doc;
-  doc.Parse<rapidjson::kParseNanAndInfFlag>(data.constData(), std::size_t(data.size()));
+  doc.Parse<score::jsonParseFlags>(data.constData(), std::size_t(data.size()));
   if(doc.HasParseError())
     return data;
 

@@ -761,6 +761,11 @@ score_add_test(test_unit_automation_values
   APP
   PLUGINS score_plugin_automation score_plugin_curve score_lib_process)
 
+score_add_test(test_unit_json_double_roundtrip
+  SOURCES JsonDoubleRoundtripTest.cpp
+  APP
+  PLUGINS score_plugin_automation score_plugin_curve score_plugin_scenario score_lib_process)
+
 if(TARGET score_plugin_mapping)
   score_add_test(test_unit_mapping_values
     SOURCES MappingTest.cpp
