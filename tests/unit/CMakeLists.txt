@@ -2720,6 +2720,13 @@ if(APPLE)
       "${OSSIA_3RDPARTY_FOLDER}/miniaudio")
     set_tests_properties(test_hw_coreaudio_app PROPERTIES
       LABELS "hardware;coreaudio" RUN_SERIAL TRUE TIMEOUT 600)
+    # The audio warnings are read from the log: not filtered out by logging
+    # rules the tests inherit (Qt does not call the handler for those), nor
+    # made fatal.
+    set_property(TEST test_hw_coreaudio_app APPEND PROPERTY ENVIRONMENT_MODIFICATION
+      "QT_LOGGING_RULES=set:default.warning=true"
+      "QT_LOGGING_CONF=unset:"
+      "QT_FATAL_WARNINGS=unset:")
   endif()
 endif()
 

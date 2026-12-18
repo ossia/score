@@ -29,6 +29,8 @@
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 
+#include <atomic>
+
 using namespace coreaudio_test;
 
 namespace
@@ -86,13 +88,45 @@ void run_with_coreaudio(auto&& f)
   score::test::run_in_app(f);
 }
 
-//! Answers the modal message boxes as a user would, and remembers them
+//! The audio warnings score gives: logged, as a test is not an interactive
+//! session (score::interactiveSession()), or modal message boxes, answered as
+//! a user would. Nested scopes record into the innermost one.
+//!
+//! Qt calls the message handler from any thread that logs, also while it is
+//! being replaced: once installed it stays, as the application of a test
+//! case replaces it with its own (then it is installed again), and it only
+//! reads what is safe from any thread. The warnings recorded are the ones of
+//! the thread of the scope, the UI thread where score gives them; the list
+//! belongs to that thread.
+thread_local QStringList* t_audio_warnings{};
+std::atomic<QtMessageHandler> g_base_handler{};
+void recordAudioWarning(QtMsgType type, const QMessageLogContext& ctx, const QString& msg)
+{
+  if(type == QtWarningMsg && t_audio_warnings && msg.startsWith(QLatin1String("Audio ")))
+    t_audio_warnings->push_back(msg);
+  if(auto base = g_base_handler.load(std::memory_order_acquire))
+    base(type, ctx, msg);
+}
+
+void installAudioWarningRecorder()
+{
+  // A message of another thread between the two lines goes to the handler
+  // before the current one, or nowhere the first time: a log line, not a
+  // warning of the test's thread.
+  if(auto previous = qInstallMessageHandler(recordAudioWarning);
+     previous != recordAudioWarning)
+    g_base_handler.store(previous, std::memory_order_release);
+}
+
 struct MessageBoxes
 {
   QStringList texts;
   QTimer timer;
+  QStringList* outer{t_audio_warnings};
   MessageBoxes()
   {
+    installAudioWarningRecorder();
+    t_audio_warnings = &texts;
     QObject::connect(&timer, &QTimer::timeout, [this] {
       if(auto box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
       {
@@ -102,6 +136,7 @@ struct MessageBoxes
     });
     timer.start(20);
   }
+  ~MessageBoxes() { t_audio_warnings = outer; }
 };
 
 Audio::ApplicationPlugin& audioPlugin(const score::GUIApplicationContext& ctx)
