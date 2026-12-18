@@ -10,6 +10,7 @@
 
 #include <score_plugin_dataset_export.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <limits>
@@ -31,6 +32,8 @@ struct NodeParams
   TimeOutput timeOutput{TimeOutput::Milliseconds};
   //! The Time outlet counts from the first row: the times are dates
   bool timeFromFirstRow{};
+  //! Interpolate crosses at most this many missing rows in a row
+  int64_t maxGap{Playback::maxMissingScan};
   bool operator==(const NodeParams&) const noexcept = default;
 };
 
@@ -85,7 +88,17 @@ public:
   void begin_execution() noexcept override;
   void run(const ossia::token_request&, ossia::exec_state_facade) noexcept override;
 
-  void set_params(const NodeParams& p) noexcept { m_params = p; }
+  //! The parameters of the process; the gap stays the one its control gave
+  void set_params(const NodeParams& p) noexcept
+  {
+    const int64_t gap = m_params.maxGap;
+    m_params = p;
+    m_params.maxGap = gap;
+  }
+  void set_max_gap(int64_t g) noexcept
+  {
+    m_params.maxGap = std::clamp<int64_t>(g, 0, Playback::maxMissingScan);
+  }
   void set_speed(float s) noexcept;
   void set_loop(bool l) noexcept { m_loop = l; }
   //! Jumps to a point in [0, 1] of the data on the next tick.
@@ -107,6 +120,7 @@ public:
   ossia::value_inlet speed_in;
   ossia::value_inlet loop_in;
   ossia::value_inlet position_in;
+  ossia::value_inlet max_gap_in;
 
   //! What the UI shows of the playback, published once per tick.
   struct Shown

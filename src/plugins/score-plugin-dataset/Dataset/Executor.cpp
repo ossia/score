@@ -60,7 +60,9 @@ NodeParams Executor::params(const ProcessModel& proc) noexcept
       .maxEventsPerTick = proc.maxEventsPerTick(),
       .timeOutput = proc.timeOutput(),
       .timeFromFirstRow
-      = proc.recipe().timeColumn >= 0 && isAbsolute(proc.recipe().timeUnit)};
+      = proc.recipe().timeColumn >= 0 && isAbsolute(proc.recipe().timeUnit),
+      .maxGap = std::clamp<int64_t>(
+          ossia::convert<int>(proc.maxGap().value()), 0, Playback::maxMissingScan)};
 }
 
 std::shared_ptr<dataset_node>
@@ -163,6 +165,11 @@ Executor::Executor(ProcessModel& element, const Execution::Context& ctx, QObject
       [this](const ossia::value& v) {
     if(auto n = currentNode())
       in_exec([n, s = ossia::convert<float>(v)] { n->set_speed(s); });
+  });
+  con(element.maxGap(), &Process::ControlInlet::valueChanged, this,
+      [this](const ossia::value& v) {
+    if(auto n = currentNode())
+      in_exec([n, g = ossia::convert<int>(v)] { n->set_max_gap(g); });
   });
   con(element.loop(), &Process::ControlInlet::valueChanged, this,
       [this](const ossia::value& v) {

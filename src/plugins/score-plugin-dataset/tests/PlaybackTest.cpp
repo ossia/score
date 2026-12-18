@@ -398,6 +398,90 @@ TEST_CASE("Dataset missing values policies", "[dataset][playback]")
   CHECK(findValid(*u, us, 0, 1, -1) == -1);
 }
 
+// A strip looks back from the rows of its cells left to right: what it finds
+// with the rows it saved is what a look back of its own finds, also across
+// gaps longer than maxMissingScan, at the first row, and going back.
+TEST_CASE("Dataset missing values: a look back that saves its rows finds the same", "[dataset][playback]")
+{
+  constexpr int n = 3 * int(maxMissingScan);
+  std::vector<int64_t> times(n);
+  std::vector<float> values(n, nan_f());
+  for(int i = 0; i < n; i++)
+    times[i] = int64_t(i) * 1000;
+  // Valid rows here and there, gaps short and longer than the scan
+  for(int i : {0, 3, 4, 100, 5000, 5001, 9000})
+    values[i] = float(i);
+  auto t = scalarTable(times, values);
+  for(auto range : {RowRange{}, RowRange{2, n - 10}})
+  {
+    const Span s = computeSpan(*t, range);
+    Lookback lb;
+    std::vector<int64_t> rows;
+    for(int64_t r = s.first - 1; r <= s.last; r += 37)
+      rows.push_back(r);
+    // Again from the start: going back
+    for(int64_t r = s.first; r <= s.last; r += 1013)
+      rows.push_back(r);
+    for(int64_t r : rows)
+    {
+      INFO("row " << r);
+      CHECK(findValid(*t, s, 0, r, -1, maxMissingScan, &lb) == findValid(*t, s, 0, r, -1));
+    }
+  }
+}
+
+TEST_CASE("Dataset missing values: Interpolate crosses at most the maximum gap", "[dataset][playback]")
+{
+  // 0 at 0 s, three missing rows, 40 at 4 s
+  const int64_t times[]{0, 1 * second, 2 * second, 3 * second, 4 * second, 5 * second};
+  const float values[]{0, nan_f(), nan_f(), nan_f(), 40, nan_f()};
+  auto t = scalarTable(times, values);
+  const Span s = computeSpan(*t, {});
+  float out[1]{};
+  const auto cellOf = [&](int64_t row, int64_t gap) -> std::optional<float> {
+    if(cell(*t, s, 0, row, MissingPolicy::Interpolate, out, gap))
+      return out[0];
+    return std::nullopt;
+  };
+  const auto sampleOf = [&](double ns, int64_t gap) -> std::optional<float> {
+    if(sample(*t, s, 0, ns, Interpolation::Linear, MissingPolicy::Interpolate, out, gap))
+      return out[0];
+    return std::nullopt;
+  };
+  // Three missing rows: crossed from a gap of 3 on
+  for(int64_t gap : {3, 4, 4096})
+  {
+    INFO("gap " << gap);
+    CHECK(cellOf(1, gap) == 10.f);
+    CHECK(cellOf(3, gap) == 30.f);
+    CHECK(sampleOf(0.5 * second, gap) == 5.f);
+    CHECK(sampleOf(2.5 * second, gap) == 25.f);
+    CHECK(sampleOf(3.5 * second, gap) == 35.f);
+  }
+  // Below: the last value holds, as Hold does
+  for(int64_t gap : {0, 1, 2})
+  {
+    INFO("gap " << gap);
+    CHECK(cellOf(1, gap) == 0.f);
+    CHECK(cellOf(3, gap) == 0.f);
+    CHECK(sampleOf(0.5 * second, gap) == 0.f);
+    CHECK(sampleOf(2.5 * second, gap) == 0.f);
+    // In the last missing row, the next valid one just after: still held
+    CHECK(sampleOf(3.5 * second, gap) == 0.f);
+  }
+  // Nothing valid after: holds whatever the gap
+  CHECK(cellOf(5, 4096) == 40.f);
+  CHECK(cellOf(5, 0) == 40.f);
+  // A gap of one missing row, crossed by 1 but not 0
+  const float one[]{0, nan_f(), 20, 30, 40, 50};
+  auto u = scalarTable(times, one);
+  const Span us = computeSpan(*u, {});
+  CHECK(cell(*u, us, 0, 1, MissingPolicy::Interpolate, out, 1));
+  CHECK(out[0] == 10.f);
+  CHECK(cell(*u, us, 0, 1, MissingPolicy::Interpolate, out, 0));
+  CHECK(out[0] == 0.f);
+}
+
 TEST_CASE("Dataset node: a row is written at its sample", "[dataset][playback][node]")
 {
   Fixture f;

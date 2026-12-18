@@ -101,6 +101,7 @@ public:
   {
     Interpolation interpolation{Interpolation::Step};
     MissingPolicy missing{MissingPolicy::Hold};
+    int64_t maxGap{Playback::maxMissingScan};
   };
 
   //! Where data time is along x: x = left + ns × pxPerNs, again every

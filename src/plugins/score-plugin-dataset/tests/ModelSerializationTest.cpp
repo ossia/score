@@ -34,6 +34,10 @@
 #include <Dataset/Units.hpp>
 #include <ossia/network/dataspace/dataspace_visitors.hpp>
 
+#include <rapidjson/stringbuffer.h>
+#include <tuple>
+#include <rapidjson/writer.h>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
@@ -159,6 +163,7 @@ void checkProperties(const ProcessModel& a, const ProcessModel& b)
   CHECK(a.maxEventsPerTick() == b.maxEventsPerTick());
   CHECK(a.viewMode() == b.viewMode());
   CHECK(a.stripDelta() == b.stripDelta());
+  CHECK(a.editorReading() == b.editorReading());
   CHECK(a.timeOutput() == b.timeOutput());
   CHECK(a.rowIndexOutput() == b.rowIndexOutput());
   CHECK(outlets(a) == outlets(b));
@@ -191,6 +196,8 @@ void setNonDefaults(ProcessModel& p)
   p.setMaxEventsPerTick(4);
   p.setViewMode(ViewMode::Rows);
   p.setStripDelta(true);
+  // Apart from the layer's
+  p.setEditorReading({ViewMode::Strip, false});
   p.setTimeOutput(TimeOutput::Seconds);
   p.setRowIndexOutput(true);
   p.setSelectedColumns({4, 0, 2, 3});
@@ -576,6 +583,92 @@ TEST_CASE(
     auto t = deserializeTable(readJson(QByteArray::fromStdString(current)));
     REQUIRE(t);
     CHECK(t->value(1, 1) == ossia::value{ossia::vec2f{3.f, 4.f}});
+  });
+}
+
+TEST_CASE("Dataset process: the Max gap control, saved and added to older documents", "[dataset][serialization]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    QObject* owner = new QObject{&doc->model()};
+    ProcessModel proc{TimeVal::fromMsecs(1000.), Id<Process::ProcessModel>{1}, owner};
+    CHECK(proc.maxGap().value() == ossia::value{4096});
+    proc.maxGap().setValue(12);
+
+    std::unique_ptr<ProcessModel> back{fromJson(processJson(proc), dc, owner)};
+    REQUIRE(back);
+    CHECK(back->maxGap().value() == ossia::value{12});
+    std::unique_ptr<ProcessModel> back2{
+        fromBytes(score::marshall<DataStream>(static_cast<Process::ProcessModel&>(proc)), dc, owner)};
+    REQUIRE(back2);
+    CHECK(back2->maxGap().value() == ossia::value{12});
+
+    // Saved before it existed: Speed, Loop and Position only
+    rapidjson::Document old = readJson(processJson(proc));
+    auto& inlets = old["Inlets"];
+    REQUIRE(inlets.IsArray());
+    REQUIRE(inlets.Size() == 4);
+    inlets.PopBack();
+    rapidjson::StringBuffer buf;
+    rapidjson::Writer<rapidjson::StringBuffer> wr{buf};
+    old.Accept(wr);
+    std::unique_ptr<ProcessModel> older{
+        fromJson(QByteArray{buf.GetString(), qsizetype(buf.GetSize())}, dc, owner)};
+    REQUIRE(older);
+    REQUIRE(older->inlets().size() == 4);
+    CHECK(older->inlets()[3] == &older->maxGap());
+    CHECK(older->maxGap().value() == ossia::value{4096});
+  });
+}
+
+TEST_CASE("Dataset process: the editor's reading, saved, and that of older documents", "[dataset][serialization]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    QObject* owner = new QObject{&doc->model()};
+    ProcessModel proc{TimeVal::fromMsecs(1000.), Id<Process::ProcessModel>{1}, owner};
+    CHECK(proc.editorReading() == Reading{});
+    proc.setViewMode(ViewMode::Rows);
+    proc.setEditorReading({ViewMode::Strip, true});
+    // Never Rows: the editor's grid is the rows
+    {
+      ProcessModel other{TimeVal::fromMsecs(1000.), Id<Process::ProcessModel>{2}, owner};
+      other.setEditorReading({ViewMode::Rows, false});
+      CHECK(other.editorReading() == Reading{});
+    }
+
+    std::unique_ptr<ProcessModel> json{fromJson(processJson(proc), dc, owner)};
+    REQUIRE(json);
+    CHECK(json->editorReading() == Reading{ViewMode::Strip, true});
+    CHECK(json->viewMode() == ViewMode::Rows);
+    std::unique_ptr<ProcessModel> bytes{
+        fromBytes(score::marshall<DataStream>(static_cast<Process::ProcessModel&>(proc)), dc, owner)};
+    REQUIRE(bytes);
+    CHECK(bytes->editorReading() == Reading{ViewMode::Strip, true});
+
+    // Saved when the editor followed the layer: the layer's reading, as shown
+    // then; Rows was Curves in the editor
+    for(auto [mode, delta, expected] :
+        {std::tuple{ViewMode::Strip, true, Reading{ViewMode::Strip, true}},
+         std::tuple{ViewMode::Rows, false, Reading{}}})
+    {
+      proc.setViewMode(mode);
+      proc.setStripDelta(delta);
+      rapidjson::Document old = readJson(processJson(proc));
+      old.RemoveMember("EditorViewMode");
+      old.RemoveMember("EditorStripDelta");
+      rapidjson::StringBuffer buf;
+      rapidjson::Writer<rapidjson::StringBuffer> wr{buf};
+      old.Accept(wr);
+      std::unique_ptr<ProcessModel> older{
+          fromJson(QByteArray{buf.GetString(), qsizetype(buf.GetSize())}, dc, owner)};
+      REQUIRE(older);
+      CHECK(older->editorReading() == expected);
+    }
   });
 }
 

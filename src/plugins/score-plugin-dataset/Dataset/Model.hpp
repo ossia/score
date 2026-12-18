@@ -22,6 +22,7 @@ namespace Process
 class Cable;
 class ValueInlet;
 struct FloatSlider;
+struct IntSpinBox;
 struct Toggle;
 }
 
@@ -64,6 +65,7 @@ public:
   static constexpr int speedId = 0;
   static constexpr int loopId = 1;
   static constexpr int positionId = 2;
+  static constexpr int maxGapId = 3;
   static constexpr int rowOutletId = 900;
   static constexpr int flagsOutletId = 901;
   static constexpr int timeOutletId = 902;
@@ -143,6 +145,7 @@ public:
       : Process::ProcessModel{vis, parent}
   {
     vis.writeTo(*this);
+    addMaxGap();
     init();
   }
 
@@ -277,6 +280,10 @@ public:
   //! Strip: each cell shows the change since the cell before it.
   bool stripDelta() const noexcept { return m_stripDelta; }
   void setStripDelta(bool d);
+  //! The editor's reading: Curves, Strip or Strip Δ, its own, not the
+  //! layer's. Never Rows: the editor's grid is the rows.
+  Reading editorReading() const noexcept { return m_editorReading; }
+  void setEditorReading(Reading r);
 
   //! Execution feedback, neither saved nor undoable: the row playing and
   //! its time in seconds from the first row played; -1 when stopped.
@@ -293,6 +300,8 @@ public:
   Process::FloatSlider& speed() const noexcept;
   Process::Toggle& loop() const noexcept;
   Process::ValueInlet& position() const noexcept;
+  //! How many missing rows in a row Interpolate crosses; beyond, it holds.
+  Process::IntSpinBox& maxGap() const noexcept;
 
   void sourceChanged(const QString& s)
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, sourceChanged, s)
@@ -327,6 +336,7 @@ public:
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, viewModeChanged, m)
   void stripDeltaChanged(bool d)
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, stripDeltaChanged, d)
+  void editorReadingChanged() E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, editorReadingChanged)
   void tableChanged() E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, tableChanged)
   void statusChanged() E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, statusChanged)
   void playheadChanged() E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, playheadChanged)
@@ -372,6 +382,8 @@ public:
 
 private:
   void init();
+  //! The Max gap control, also in a document saved before it existed
+  void addMaxGap();
   void installTable(TablePtr t);
   void rebuildOutlets();
   //! What the outlet of @p g says: its kind and layout
@@ -403,6 +415,7 @@ private:
   int m_maxEventsPerTick{0};
   ViewMode m_viewMode{ViewMode::Curves};
   bool m_stripDelta{};
+  Reading m_editorReading{};
   GpuOutputs m_gpuOutputs;
 
   TablePtr m_table;

@@ -1,5 +1,7 @@
 #include "Playback.hpp"
 
+#include <limits>
+
 #include <ossia/math/safe_math.hpp>
 
 #include <algorithm>
@@ -120,16 +122,36 @@ bool missing(const Rows& t, std::size_t col, int64_t row) noexcept
   return true;
 }
 
-int64_t
-findValid(const Rows& t, const Span& s, std::size_t col, int64_t row, int dir) noexcept
+int64_t findValid(
+    const Rows& t, const Span& s, std::size_t col, int64_t row, int dir,
+    int64_t limit, Lookback* lb) noexcept
 {
-  for(int64_t k = 0; k < maxMissingScan && row >= s.first && row <= s.last;
+  limit = std::min(limit, maxMissingScan);
+  // Backwards from a row after the last look back of the column: the rows up
+  // to it, then what it found, if still within the limit
+  int64_t stop = std::numeric_limits<int64_t>::min();
+  const bool cached = lb && dir < 0 && limit == maxMissingScan && lb->col == col
+                      && lb->from >= 0 && row >= lb->from;
+  if(cached)
+    stop = lb->from;
+  const int64_t start = row;
+  int64_t res = -1;
+  bool found = false;
+  for(int64_t k = 0; k < limit && row >= s.first && row <= s.last && row > stop;
       k++, row += dir)
   {
     if(!missing(t, col, row))
-      return row;
+    {
+      res = row;
+      found = true;
+      break;
+    }
   }
-  return -1;
+  if(cached && !found && row == stop)
+    res = (lb->found >= 0 && start - lb->found < limit) ? lb->found : -1;
+  if(lb && dir < 0 && limit == maxMissingScan)
+    *lb = {col, start, res};
+  return res;
 }
 
 int64_t heldRow(
@@ -172,11 +194,22 @@ void between(
   for(std::size_t k = 0; k < out.size(); k++)
     out[k] = lerp(va[k], vb[k], u);
 }
+
+//! The valid row after `from` that ends a gap of at most `maxGap` missing
+//! rows after the valid row `a`; -1 when the gap is longer. Looks at no more
+//! rows than the gap allows.
+int64_t gapEnd(
+    const Rows& t, const Span& s, std::size_t col, int64_t a, int64_t from,
+    int64_t maxGap) noexcept
+{
+  const int64_t limit = a + std::clamp<int64_t>(maxGap, 0, maxMissingScan) + 2 - from;
+  return limit > 0 ? findValid(t, s, col, from, +1, limit) : -1;
+}
 }
 
 bool cell(
     const Rows& t, const Span& s, std::size_t col, int64_t row, MissingPolicy policy,
-    std::span<float> out) noexcept
+    std::span<float> out, int64_t maxGap, Lookback* lb) noexcept
 {
   if(row < s.first || row > s.last || t.column(col).storage != Storage::Numeric)
     return false;
@@ -189,17 +222,17 @@ bool cell(
   switch(policy)
   {
     case MissingPolicy::Hold: {
-      const int64_t a = findValid(t, s, col, row - 1, -1);
+      const int64_t a = findValid(t, s, col, row - 1, -1, maxMissingScan, lb);
       if(a < 0)
         return false;
       copyCell(t, col, a, out);
       return true;
     }
     case MissingPolicy::Interpolate: {
-      const int64_t a = findValid(t, s, col, row - 1, -1);
+      const int64_t a = findValid(t, s, col, row - 1, -1, maxMissingScan, lb);
       if(a < 0)
         return false;
-      const int64_t b = findValid(t, s, col, row + 1, +1);
+      const int64_t b = gapEnd(t, s, col, a, row + 1, maxGap);
       if(b < 0)
         copyCell(t, col, a, out);
       else
@@ -213,7 +246,7 @@ bool cell(
 
 bool sample(
     const Rows& t, const Span& s, std::size_t col, double ns, Interpolation interp,
-    MissingPolicy policy, std::span<float> out) noexcept
+    MissingPolicy policy, std::span<float> out, int64_t maxGap, Lookback* lb) noexcept
 {
   const auto& c = t.column(col);
   if(c.storage != Storage::Numeric || s.empty())
@@ -231,14 +264,14 @@ bool sample(
     // Skip and Flag emit nothing for the row; Hold keeps what came before
     if(policy != MissingPolicy::Hold)
       return false;
-    const int64_t a = findValid(t, s, col, i - 1, -1);
+    const int64_t a = findValid(t, s, col, i - 1, -1, maxMissingScan, lb);
     if(a < 0)
       return false;
     copyCell(t, col, a, out);
     return true;
   }
 
-  const int64_t a = i_missing ? findValid(t, s, col, i - 1, -1) : i;
+  const int64_t a = i_missing ? findValid(t, s, col, i - 1, -1, maxMissingScan, lb) : i;
   if(a < 0)
     return false;
 
@@ -247,14 +280,15 @@ bool sample(
   if(step)
   {
     if(i_missing)
-      return cell(t, s, col, i, policy, out);
+      return cell(t, s, col, i, policy, out, maxGap, lb);
     copyCell(t, col, a, out);
     return true;
   }
 
+  // Across missing rows, as cell(): at most maxGap of them
   int64_t b = i + 1;
-  if(b > s.last || missing(t, col, b))
-    b = policy == MissingPolicy::Interpolate ? findValid(t, s, col, i + 1, +1) : -1;
+  if(i_missing || b > s.last || missing(t, col, b))
+    b = policy == MissingPolicy::Interpolate ? gapEnd(t, s, col, a, i + 1, maxGap) : -1;
   if(b < 0)
   {
     copyCell(t, col, a, out);

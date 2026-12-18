@@ -31,6 +31,7 @@
 
 #include <utility>
 
+#include <Dataset/Playback.hpp>
 #include <Dataset/Serialization.hpp>
 #include <Dataset/Readers/MappedFile.hpp>
 #include <Dataset/Settings/Model.hpp>
@@ -76,6 +77,7 @@ ProcessModel::ProcessModel(
   m_inlets.push_back(new Process::Toggle{false, "Loop", Id<Process::Port>(loopId), this});
   m_inlets.push_back(new Process::ValueInlet{"Position", Id<Process::Port>(positionId), this});
   position().setDescription(tr("Jump to a position, 0 to 1"));
+  addMaxGap();
 
   init();
   metadata().setInstanceName(*this);
@@ -144,6 +146,24 @@ Process::Toggle& ProcessModel::loop() const noexcept
 Process::ValueInlet& ProcessModel::position() const noexcept
 {
   return *portWithId<Process::ValueInlet>(m_inlets, positionId);
+}
+
+Process::IntSpinBox& ProcessModel::maxGap() const noexcept
+{
+  return *portWithId<Process::IntSpinBox>(m_inlets, maxGapId);
+}
+
+void ProcessModel::addMaxGap()
+{
+  // After Position: the node's inlets are matched by index
+  if(portWithId<Process::IntSpinBox>(m_inlets, maxGapId))
+    return;
+  auto* gap = new Process::IntSpinBox{
+      0, int(Playback::maxMissingScan), int(Playback::maxMissingScan), "Max gap",
+      Id<Process::Port>(maxGapId), this};
+  gap->setDescription(
+      tr("Longest run of missing rows to interpolate"));
+  m_inlets.push_back(gap);
 }
 
 void ProcessModel::setSource(const QString& s)
@@ -658,6 +678,18 @@ void ProcessModel::setViewMode(ViewMode m)
   viewModeChanged(m);
 }
 
+void ProcessModel::setEditorReading(Reading r)
+{
+  if(r.mode == ViewMode::Rows)
+    r = {};
+  if(r.mode != ViewMode::Strip)
+    r.delta = false;
+  if(m_editorReading == r)
+    return;
+  m_editorReading = r;
+  editorReadingChanged();
+}
+
 void ProcessModel::setStripDelta(bool d)
 {
   if(m_stripDelta == d)
@@ -1107,6 +1139,7 @@ void DataStreamReader::read(const Dataset::ProcessModel& p)
                   << int8_t(p.m_rowOutput);
   m_stream << p.m_selection << p.m_range << int32_t(p.m_maxEventsPerTick);
   m_stream.stream << int8_t(p.m_viewMode) << p.m_stripDelta;
+  m_stream.stream << int8_t(p.m_editorReading.mode) << p.m_editorReading.delta;
   m_stream.stream << int8_t(p.m_timeOutput) << p.m_rowIndexOutput;
   m_stream << p.m_groups;
   m_stream << p.m_gpuOutputs;
@@ -1138,6 +1171,14 @@ void DataStreamWriter::write(Dataset::ProcessModel& p)
   p.m_maxEventsPerTick = std::max(0, max_events);
   readEnum(*this, p.m_viewMode, ViewMode::Rows);
   m_stream.stream >> p.m_stripDelta;
+  {
+    ViewMode m{};
+    bool d{};
+    readEnum(*this, m, ViewMode::Rows);
+    m_stream.stream >> d;
+    p.m_editorReading = {};
+    p.setEditorReading({m, d});
+  }
   readEnum(*this, p.m_timeOutput, TimeOutput::Seconds);
   m_stream.stream >> p.m_rowIndexOutput;
   m_stream >> p.m_groups;
@@ -1186,6 +1227,8 @@ void JSONReader::read(const Dataset::ProcessModel& p)
   obj["MaxEventsPerTick"] = p.m_maxEventsPerTick;
   obj["ViewMode"] = int(p.m_viewMode);
   obj["StripDelta"] = p.m_stripDelta;
+  obj["EditorViewMode"] = int(p.m_editorReading.mode);
+  obj["EditorStripDelta"] = p.m_editorReading.delta;
   obj["TimeOutput"] = int(p.m_timeOutput);
   obj["RowIndexOutput"] = p.m_rowIndexOutput;
   if(!p.m_groups.empty())
@@ -1273,6 +1316,18 @@ void JSONWriter::write(Dataset::ProcessModel& p)
   p.m_maxEventsPerTick = std::max(0, max_events);
   readEnum(*this, "ViewMode", p.m_viewMode, ViewMode::Rows);
   score::parseJsonField(obj, "StripDelta", p.m_stripDelta);
+  {
+    // Saved before the editor had its own: the layer's, which it followed
+    Reading r{p.m_viewMode, p.m_stripDelta};
+    if(obj.tryGet("EditorViewMode"))
+    {
+      readEnum(*this, "EditorViewMode", r.mode, ViewMode::Rows);
+      r.delta = false;
+      score::parseJsonField(obj, "EditorStripDelta", r.delta);
+    }
+    p.m_editorReading = {};
+    p.setEditorReading(r);
+  }
   readEnum(*this, "TimeOutput", p.m_timeOutput, TimeOutput::Seconds);
   score::parseJsonField(obj, "RowIndexOutput", p.m_rowIndexOutput);
   p.m_groups.clear();

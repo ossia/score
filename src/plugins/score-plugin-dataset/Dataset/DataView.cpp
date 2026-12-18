@@ -1402,6 +1402,9 @@ void DataView::stripCells(
   m_scratch.resize(std::max<std::size_t>(1, info.width));
 
   const Cell* prev = nullptr;
+  // The cells are in the order of the rows: a missing one looks back only
+  // as far as the one before it
+  Playback::Lookback lookback;
   for(std::size_t i = 0; i + 1 < grid.size(); i++)
   {
     Cell c;
@@ -1439,7 +1442,7 @@ void DataView::stripCells(
       {
         if(Playback::sample(
                r, m_span, column, c.ns, em.interpolation, em.missing,
-               {m_scratch.data(), info.width}))
+               {m_scratch.data(), info.width}, em.maxGap, &lookback))
         {
           c.valid = true;
           c.value = m_scratch[std::min<std::size_t>(part, info.width - 1)];
@@ -1611,6 +1614,10 @@ void DataView::paintStrip(
   // The same text at every scale: what fits in the narrowest cell
   const double budget = minimum - 4.;
 
+  // Hundreds of columns share a few hundred pixels: a row that adds no line
+  // of pixels to those already painted is not drawn, nor its cells sampled
+  const QTransform& toDevice = p.deviceTransform();
+  double paintedTo = -std::numeric_limits<double>::infinity();
   for(std::size_t li = 0; li < m_lanes.size(); li++)
   {
     const auto& lane = m_lanes[li];
@@ -1622,6 +1629,10 @@ void DataView::paintStrip(
       const QRectF row = box.sub[k];
       if(!row.intersects(exposed))
         continue;
+      const QRectF onDevice = toDevice.mapRect(row);
+      if(std::round(onDevice.bottom()) <= paintedTo)
+        continue;
+      paintedTo = std::max(std::round(onDevice.bottom()), std::round(onDevice.top()) + 1.);
       stripCells(li, k, bounds.left(), m_edges, map, em, o.delta, m_cells);
       const bool numeric = lane.storage != Storage::Generic;
       float lo = 0.f, hi = 0.f;

@@ -174,6 +174,28 @@ private:
 };
 
 /**
+ * @brief How the editor shows the data, as one step: Curves, Strip or Strip
+ * Δ, apart from the layer's reading.
+ */
+class SCORE_PLUGIN_DATASET_EXPORT SetEditorReading final : public score::Command
+{
+  SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetEditorReading, "Show data in the editor as")
+public:
+  SetEditorReading(const ProcessModel& p, Reading r);
+  ~SetEditorReading() override;
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+private:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+  Path<ProcessModel> m_path;
+  Reading m_old, m_new;
+};
+
+/**
  * @brief Cells of an embedded table changed: one, or a range of them (a
  * paste, a fill, a delete).
  *

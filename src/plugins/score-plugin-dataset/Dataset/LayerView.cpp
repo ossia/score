@@ -35,6 +35,8 @@
 #include <QTextDocument>
 #include <QTimer>
 
+#include <Process/Dataflow/WidgetInlets.hpp>
+
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/TableEdit.hpp>
@@ -203,6 +205,7 @@ LayerView::LayerView(
   const auto repaint = [this] { update(); };
   con(m_model, &ProcessModel::interpolationChanged, this, repaint);
   con(m_model, &ProcessModel::missingChanged, this, repaint);
+  con(m_model.maxGap(), &Process::ControlInlet::valueChanged, this, repaint);
   con(m_model, &ProcessModel::streamMissesChanged, this, repaint);
   con(m_model, &ProcessModel::sourceChanged, this, repaint);
 
@@ -269,7 +272,9 @@ DataView::Options LayerView::options() const
 
 DataView::Emit LayerView::playback() const noexcept
 {
-  return {m_model.interpolation(), m_model.missing()};
+  return {
+      m_model.interpolation(), m_model.missing(),
+      ossia::convert<int>(m_model.maxGap().value())};
 }
 
 DataView::Playhead LayerView::playhead() const noexcept
