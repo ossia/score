@@ -15,6 +15,8 @@
 #include <QCoreApplication>
 #include <QFormLayout>
 
+#include <utility>
+
 #include <version>
 #if OSSIA_ENABLE_MINIAUDIO
 
@@ -93,14 +95,34 @@ public:
 
   static constexpr int DefaultDeviceItemData = -1;
 
-  int defaultDeviceChannels(ma_device_type tp) const noexcept
+  //! Channels of the device the system currently uses by default in this
+  //! direction, asked of the system at each call: endpoints come and go while
+  //! score runs. 0 when there is none: a direction asked for channels it does
+  //! not have makes miniaudio open a duplex device that fails, playback too.
+  virtual int systemDefaultChannels(ma_device_type tp)
   {
-    for(const auto& d : devices)
+    auto ctx = acquireContext();
+    ma_device_info info{};
+    if(ma_context_get_device_info(&ctx->context, tp, nullptr, &info) != MA_SUCCESS)
+      return 0;
+    return info.nativeDataFormatCount > 0 ? int(info.nativeDataFormats[0].channels) : 0;
+  }
+
+  //! The inputs and outputs make_engine opens. "Default device" follows the
+  //! system's default devices as they are when the engine starts; the counts
+  //! saved in the settings, which other backends read, are left alone.
+  std::pair<int, int> engineChannels(const Audio::Settings::Model& set)
+  {
+    int inputs = set.getDefaultIn();
+    int outputs = set.getDefaultOut();
+    if(followsDefaultDevice())
     {
-      if(d.type == tp && d.info.isDefault && d.info.nativeDataFormatCount > 0)
-        return d.info.nativeDataFormats[0].channels;
+      if(set.getCardIn() == "Default")
+        inputs = systemDefaultChannels(ma_device_type_capture);
+      if(set.getCardOut() == "Default")
+        outputs = systemDefaultChannels(ma_device_type_playback);
     }
-    return 2;
+    return {inputs, outputs};
   }
 
   void
@@ -197,8 +219,7 @@ public:
 
     if(followsDefaultDevice() && set.getCardIn() == "Default")
     {
-      const MiniAudioCard* ref = default_in ? default_in : first_viable_in;
-      set.setDefaultIn(ref ? ref->info.nativeDataFormats[0].channels : 2);
+      // The channels are those of the default device when the engine starts
     }
     else if(keep_in)
     {
@@ -217,12 +238,12 @@ public:
     if(followsDefaultDevice() && set.getCardOut() == "Default")
     {
       // Keep the "Default device" sentinel so make_engine passes a NULL device
-      // id and miniaudio follows the OS default output. Derive channels/rate
-      // from the current OS default device.
+      // id and miniaudio follows the OS default output, with the channels it
+      // has when the engine starts. Derive the rate from the current OS
+      // default device.
       const MiniAudioCard* ref = default_out ? default_out : first_viable_out;
       if(ref)
       {
-        set.setDefaultOut(ref->info.nativeDataFormats[0].channels);
         int current_rate = set.getRate();
         if(int fmt_count = ref->info.nativeDataFormatCount; fmt_count > 0)
         {
@@ -234,10 +255,6 @@ public:
             set.setRate(ref->info.nativeDataFormats[0].sampleRate);
           }
         }
-      }
-      else
-      {
-        set.setDefaultOut(2);
       }
     }
     else if(keep_out)
@@ -348,9 +365,10 @@ public:
     if(!found_out && explicit_device(set.getCardOut()))
       setDeviceId(info_out, set.getCardOut());
 
+    const auto [inputs, outputs] = engineChannels(set);
     return std::make_shared<ossia::miniaudio_engine>(
-        acquireContext(), "ossia score", info_in, info_out, set.getDefaultIn(),
-        set.getDefaultOut(), set.getRate(), set.getBufferSize(), shareMode());
+        acquireContext(), "ossia score", info_in, info_out, inputs, outputs,
+        set.getRate(), set.getBufferSize(), shareMode());
   }
 
   void setCard(QComboBox* combo, ma_device_type tp, QString val)
@@ -479,10 +497,11 @@ public:
       auto update_default_in = [this, &m, &m_disp]() {
         if(m.getCardIn() != "Default")
         {
+          // The channels are those of the default device when the engine
+          // starts
           m_disp.submitDeferredCommand<Audio::Settings::SetModelCardIn>(
               m, QStringLiteral("Default"));
-          m_disp.submitDeferredCommand<Audio::Settings::SetModelDefaultIn>(
-              m, defaultDeviceChannels(ma_device_type_capture));
+          m_disp.discardDeferred<Audio::Settings::SetModelDefaultIn>();
         }
       };
 
@@ -527,8 +546,7 @@ public:
         {
           m_disp.submitDeferredCommand<Audio::Settings::SetModelCardOut>(
               m, QStringLiteral("Default"));
-          m_disp.submitDeferredCommand<Audio::Settings::SetModelDefaultOut>(
-              m, defaultDeviceChannels(ma_device_type_playback));
+          m_disp.discardDeferred<Audio::Settings::SetModelDefaultOut>();
         }
       };
 

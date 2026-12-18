@@ -10,7 +10,7 @@
 
 namespace Audio
 {
-class WASAPIMiniAudioFactory final : public GenericMiniAudioFactory
+class WASAPIMiniAudioFactory : public GenericMiniAudioFactory
 {
   SCORE_CONCRETE("2838b52b-9c0c-466e-a2b0-8c6d8cb8fc6d")
 public:
