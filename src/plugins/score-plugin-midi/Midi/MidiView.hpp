@@ -11,9 +11,13 @@
 
 #include <verdigris>
 
-namespace Midi
+namespace Scenario
 {
 class BarGrid;
+}
+namespace Midi
+{
+using BarGrid = Scenario::BarGrid;
 class NoteView;
 class SCORE_PLUGIN_MIDI_EXPORT View final : public Process::LayerView
 {
