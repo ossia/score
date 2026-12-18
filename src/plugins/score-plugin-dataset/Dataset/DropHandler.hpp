@@ -1,4 +1,5 @@
 #pragma once
+#include <Process/Drop/FileDrop.hpp>
 #include <Process/Drop/ProcessDropHandler.hpp>
 
 #include <score_plugin_dataset_export.h>
@@ -24,5 +25,23 @@ private:
   void dropPath(
       std::vector<ProcessDrop>& vec, const score::FilePath& filename,
       const score::DocumentContext& ctx) const noexcept override;
+};
+
+/**
+ * @brief A data file dropped on the node of a Dataset: its new source.
+ *
+ * Probed and asked about as a drop on the timeline is; one undo step with
+ * the recipe the probe or the dialog gives.
+ */
+class SCORE_PLUGIN_DATASET_EXPORT NodeDropHandler final
+    : public Process::FileDropOnProcessHandler
+{
+  SCORE_CONCRETE("a8e18a9d-5835-4282-a78e-e012d7b8d19a")
+
+public:
+  bool accepts(const Process::ProcessModel& proc, const QString& path) const noexcept override;
+  void drop(
+      const Process::ProcessModel& proc, const score::FilePath& path,
+      const score::DocumentContext& ctx) const override;
 };
 }

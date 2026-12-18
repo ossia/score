@@ -234,6 +234,17 @@ bool ImportDialog::rememberStorage() const
   return m_remember->isChecked();
 }
 
+void ImportDialog::hideStorage()
+{
+  m_storage->setCurrentIndex(0);
+  m_remember->setChecked(false);
+  for(auto* form : findChildren<QFormLayout*>())
+  {
+    form->setRowVisible(m_storage, false);
+    form->setRowVisible(m_remember, false);
+  }
+}
+
 void ImportDialog::reprobe(bool partChanged)
 {
   const Recipe hint = recipe();
