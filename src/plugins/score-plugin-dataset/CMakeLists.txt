@@ -310,4 +310,17 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
   target_include_directories(score_plugin_dataset_editor_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
+  # The editor as the process's UI, in every placement, goes with its
+  # process: removed, undone, or with the document. The Pattern sequencer's
+  # editor, placed the same way, too.
+  if(TARGET score_plugin_midi)
+    score_add_test(score_plugin_dataset_external_ui_test
+      GUI
+      SOURCES tests/ExternalUITest.cpp
+      PLUGINS score_plugin_dataset score_plugin_midi score_plugin_scenario
+              score_lib_process)
+    target_include_directories(score_plugin_dataset_external_ui_test PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+  endif()
 endif()

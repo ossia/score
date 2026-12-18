@@ -72,6 +72,13 @@ ProcessModel::~ProcessModel()
 {
   if(m_progress)
     m_progress->cancel = true;
+  // The editor reads this process: it goes now, wherever it is placed, not
+  // at a deferred deletion that would find the process gone.
+  if(auto ui = externalUI)
+  {
+    externalUI = nullptr;
+    delete ui;
+  }
 }
 
 void ProcessModel::init()
