@@ -6,35 +6,61 @@
 
 #include <Dataset/Model.hpp>
 
+#include <QDateTime>
+
 #include <score_plugin_dataset_export.h>
 
 #include <string>
 #include <vector>
 
+class QAction;
 class QComboBox;
 class QLabel;
 class QDoubleSpinBox;
+class QFormLayout;
 class QLineEdit;
 class QListWidget;
 class QPushButton;
 class QSpinBox;
+class QToolButton;
 
 namespace Dataset
 {
+class Segmented;
+
 /**
- * @brief The settings of a Dataset, each edit one undo step.
+ * @brief The settings of a Dataset in sections, each edit one undo step.
  *
- * The widgets have object names ("source", "browse", "reload", "storage",
- * "timing", "timeColumn", "timeUnit", "rate", "interpolation", "missing",
- * "rowOutput", "maxEvents", "columns", "editor", "convert") for the tests that drive them.
+ * - Source: the file as a chip with a menu (browse, reload, reveal), linked
+ *   or embedded.
+ * - Time: the time column, its unit, and the rate only where it applies
+ *   (sample indices, no time column).
+ * - Playback: following the box or its own clock, interpolation, missing
+ *   values; the row outlet and the events per tick under Advanced.
+ * - Columns: the columns with an outlet, with a search when they are many.
+ * - The editor and the conversion to automations.
+ *
+ * The widgets have object names ("source", "fileMenu", "browse", "reload",
+ * "reveal", "storage", "timing", "timeColumn", "timeUnit", "rate",
+ * "interpolation", "missing", "advanced", "rowOutput", "maxEvents",
+ * "columnSearch", "columns", "editor", "convert") for the tests that drive
+ * them.
  */
 class SCORE_PLUGIN_DATASET_EXPORT InspectorWidget final
     : public Process::InspectorWidgetDelegate_T<ProcessModel>
 {
 public:
+  //! The list of columns is as tall as this many rows, then scrolls
+  static constexpr int maxColumnRows = 10;
+  //! More columns than this: a search above them
+  static constexpr int searchColumns = 12;
+
   InspectorWidget(
       const ProcessModel& proc, const score::DocumentContext& ctx, QWidget* parent);
   ~InspectorWidget() override;
+
+  //! The referenced file is being probed, on a worker, for its columns.
+  bool busy() const noexcept { return m_probing; }
 
   //! Points the process at another file, read with what its probe suggests.
   void setFile(const QString& path);
@@ -44,6 +70,7 @@ private:
   void updateStorage();
   void updateRecipe();
   void updateColumns();
+  void fitColumns();
   void probeFileColumns();
   void submitRecipe(Recipe r);
   void submitColumns();
@@ -55,12 +82,28 @@ private:
   //! choice: from a probe of the referenced file.
   std::vector<std::string> m_fileColumns;
   std::vector<std::vector<std::string>> m_preview;
+  //! What the probe was asked of: a file, as it was, read with these settings
+  struct ProbeKey
+  {
+    QString path;
+    Recipe recipe;
+    qint64 size{-1};
+    QDateTime modified;
+    bool operator==(const ProbeKey&) const noexcept = default;
+  };
+  ProbeKey m_probeKey;
+  uint64_t m_probeToken{};
+  bool m_probing{};
 
-  QLineEdit* m_source{};
-  QPushButton* m_browse{};
-  QPushButton* m_reload{};
-  QComboBox* m_storage{};
-  QComboBox* m_timing{};
+  QToolButton* m_source{};
+  QAction* m_browse{};
+  QAction* m_reload{};
+  QAction* m_reveal{};
+  QWidget* m_storage{};
+  QLabel* m_storageState{};
+  QPushButton* m_embed{};
+  Segmented* m_timing{};
+  QFormLayout* m_timeForm{};
   QComboBox* m_timeColumn{};
   QComboBox* m_timeUnit{};
   QDoubleSpinBox* m_rate{};
@@ -68,6 +111,7 @@ private:
   QComboBox* m_missing{};
   QComboBox* m_rowOutput{};
   QSpinBox* m_maxEvents{};
+  QLineEdit* m_columnSearch{};
   QListWidget* m_columns{};
   QPushButton* m_editor{};
   QPushButton* m_convert{};

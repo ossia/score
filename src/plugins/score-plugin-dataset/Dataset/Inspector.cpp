@@ -9,24 +9,37 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/tools/FilePath.hpp>
+#include <score/tools/ThreadPool.hpp>
+#include <score/widgets/CollapsibleSection.hpp>
+
+#include <Inspector/InspectorLayout.hpp>
+
+#include <ossia-qt/invoke.hpp>
 
 #include <QComboBox>
+#include <QCoreApplication>
+#include <QDesktopServices>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
-#include <QLabel>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
+#include <QPointer>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStandardItemModel>
+#include <QToolButton>
+#include <QUrl>
 
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/ConvertToAutomations.hpp>
 #include <Dataset/ImportDialog.hpp>
+#include <Dataset/Segmented.hpp>
 
 #include <algorithm>
 
@@ -34,13 +47,6 @@ namespace Dataset
 {
 namespace
 {
-void setItemEnabled(QComboBox& c, int index, bool enabled)
-{
-  if(auto* m = qobject_cast<QStandardItemModel*>(c.model()))
-    if(auto* item = m->item(index))
-      item->setEnabled(enabled);
-}
-
 const Reader* readerFor(const ProcessModel& p, const QString& path)
 {
   const auto& readers = score::AppContext().interfaces<ReaderList>();
@@ -56,29 +62,41 @@ InspectorWidget::InspectorWidget(
     , m_ctx{ctx}
     , m_disp{ctx.commandStack}
 {
-  auto* lay = new QFormLayout{this};
+  auto* lay = new Inspector::VBoxLayout{this};
+  const auto section = [&](const QString& name) {
+    auto* sec = new score::CollapsibleSection{name, this};
+    auto* form = new Inspector::Layout;
+    sec->setContentLayout(form, score::CollapsibleSection::Margins::Column);
+    lay->addWidget(sec);
+    return std::pair{sec, form};
+  };
 
-  // File
+  // Source
   {
+    auto [sec, form] = section(tr("Source"));
     auto* row = new QHBoxLayout;
-    m_source = new QLineEdit{this};
+    row->setSpacing(2);
+    m_source = new ChipButton{QString{}, this};
     m_source->setObjectName(QStringLiteral("source"));
-    m_browse = new QPushButton{tr("Browse…"), this};
+    m_source->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    row->addWidget(m_source, 1);
+    auto* more = new ChipButton{QStringLiteral("⋯"), this};
+    more->setObjectName(QStringLiteral("fileMenu"));
+    more->setToolTip(tr("Choose another file, read it again, or show its folder"));
+    more->setPopupMode(QToolButton::InstantPopup);
+    auto* menu = new QMenu{more};
+    m_browse = menu->addAction(tr("Browse…"));
     m_browse->setObjectName(QStringLiteral("browse"));
-    m_reload = new QPushButton{tr("Reload"), this};
+    m_reload = menu->addAction(tr("Reload"));
     m_reload->setObjectName(QStringLiteral("reload"));
     m_reload->setToolTip(tr("Read the file again"));
-    row->addWidget(m_source, 1);
-    row->addWidget(m_browse);
-    row->addWidget(m_reload);
-    lay->addRow(tr("File"), row);
+    m_reveal = menu->addAction(tr("Reveal in file manager"));
+    m_reveal->setObjectName(QStringLiteral("reveal"));
+    more->setMenu(menu);
+    row->addWidget(more);
+    form->addRow(tr("File"), row);
 
-    connect(m_source, &QLineEdit::editingFinished, this, [this] {
-      const QString s = m_source->text().trimmed();
-      if(s != process().source())
-        m_disp.submit(new SetSource{process(), s});
-    });
-    connect(m_browse, &QPushButton::clicked, this, [this] {
+    const auto browse = [this] {
       QStringList patterns;
       for(const auto& r : m_ctx.app.interfaces<ReaderList>())
         for(const auto& ext : r.extensions())
@@ -89,158 +107,223 @@ InspectorWidget::InspectorWidget(
           tr("Data files (%1)").arg(patterns.join(' ')));
       if(!file.isEmpty())
         setFile(file);
-    });
-    connect(m_reload, &QPushButton::clicked, this, [this] {
+    };
+    connect(m_source, &QToolButton::clicked, this, browse);
+    connect(m_browse, &QAction::triggered, this, browse);
+    connect(m_reload, &QAction::triggered, this, [this] {
       const_cast<ProcessModel&>(process()).reload();
     });
+    connect(m_reveal, &QAction::triggered, this, [this] {
+      const QString path = score::locateFilePath(process().source(), m_ctx);
+      QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo{path}.absolutePath()));
+    });
+
+    // Embedding is one way: undo is the only way back to the file
+    m_storage = new QWidget{this};
+    m_storage->setObjectName(QStringLiteral("storage"));
+    auto* storageRow = new QHBoxLayout{m_storage};
+    storageRow->setContentsMargins(0, 0, 0, 0);
+    storageRow->setSpacing(4);
+    m_storageState = new QLabel{m_storage};
+    m_storageState->setObjectName(QStringLiteral("storageState"));
+    storageRow->addWidget(m_storageState, 1);
+    m_embed = new QPushButton{tr("Embed"), m_storage};
+    m_embed->setObjectName(QStringLiteral("embed"));
+    m_embed->setToolTip(
+        tr("Keep a copy of the data in the document, which then no longer needs the "
+           "file. Undo is the only way back."));
+    storageRow->addWidget(m_embed);
+    form->addRow(tr("Storage"), m_storage);
+    connect(m_embed, &QPushButton::clicked, this, [this] {
+      const auto& p = process();
+      if(p.storage() != StorageMode::Embedded && p.table() && !p.stream())
+        m_disp.submit(new SetStorage{p, StorageMode::Embedded});
+    });
+
+    m_streamInfo = new QLabel{this};
+    m_streamInfo->setObjectName(QStringLiteral("streamInfo"));
+    m_streamInfo->setWordWrap(true);
+    m_streamInfo->setToolTip(
+        tr("Larger than the memory budget (Settings > Data): played from the file, a "
+           "part at a time. Rows that were not read in time when they played are "
+           "missed: their outlets keep their last value."));
+    form->addRow(m_streamInfo);
+    con(proc, &ProcessModel::streamMissesChanged, this, [this] { updateStorage(); });
+    (void)sec;
   }
 
-  m_storage = new QComboBox{this};
-  m_storage->setObjectName(QStringLiteral("storage"));
-  m_storage->addItem(tr("Reference the file"));
-  m_storage->addItem(tr("Embedded in the document"));
-  lay->addRow(tr("Storage"), m_storage);
-  connect(m_storage, &QComboBox::currentIndexChanged, this, [this](int i) {
-    const auto s = i == 1 ? StorageMode::Embedded : StorageMode::Reference;
-    if(s != process().storage())
-      m_disp.submit(new SetStorage{process(), s});
-  });
+  // Time
+  {
+    auto [sec, form] = section(tr("Time"));
+    m_timeForm = form;
+    m_timeColumn = new QComboBox{this};
+    m_timeColumn->setObjectName(QStringLiteral("timeColumn"));
+    form->addRow(tr("Column"), m_timeColumn);
+    connect(m_timeColumn, &QComboBox::currentIndexChanged, this, [this] {
+      const int tc = m_timeColumn->currentData().toInt();
+      Recipe r = process().recipe();
+      if(tc == r.timeColumn)
+        return;
+      // The only column read cannot become the time: no column would be
+      // left, and an empty selection reads all the others
+      if(!r.columns.empty() && std::erase(r.columns, tc) > 0 && r.columns.empty())
+      {
+        updateRecipe();
+        return;
+      }
+      r.timeColumn = tc;
+      if(tc >= 0 && tc < std::ssize(m_fileColumns))
+      {
+        std::vector<std::string> cells;
+        cells.reserve(m_preview.size());
+        for(const auto& row : m_preview)
+          if(tc < std::ssize(row))
+            cells.push_back(row[tc]);
+        r.timeUnit = suggestTimeUnit(m_fileColumns[tc], cells);
+      }
+      submitRecipe(std::move(r));
+    });
 
-  m_timing = new QComboBox{this};
-  m_timing->setObjectName(QStringLiteral("timing"));
-  m_timing->addItem(tr("Stretched over the process"));
-  m_timing->addItem(tr("At the times of the data"));
-  lay->addRow(tr("Timing"), m_timing);
-  connect(m_timing, &QComboBox::currentIndexChanged, this, [this](int i) {
-    if(Timing(i) != process().timing())
-      m_disp.submit(new SetTiming{process(), Timing(i)});
-  });
+    m_timeUnit = new QComboBox{this};
+    m_timeUnit->setObjectName(QStringLiteral("timeUnit"));
+    for(int u = 0; u <= int(lastTimeUnit); u++)
+      m_timeUnit->addItem(timeUnitName(TimeUnit(u)), u);
+    form->addRow(tr("Unit"), m_timeUnit);
+    connect(m_timeUnit, &QComboBox::currentIndexChanged, this, [this] {
+      Recipe r = process().recipe();
+      const auto u = TimeUnit(m_timeUnit->currentData().toInt());
+      if(u == r.timeUnit)
+        return;
+      r.timeUnit = u;
+      submitRecipe(std::move(r));
+    });
 
-  m_timeColumn = new QComboBox{this};
-  m_timeColumn->setObjectName(QStringLiteral("timeColumn"));
-  lay->addRow(tr("Time column"), m_timeColumn);
-  connect(m_timeColumn, &QComboBox::currentIndexChanged, this, [this] {
-    const int tc = m_timeColumn->currentData().toInt();
-    Recipe r = process().recipe();
-    if(tc == r.timeColumn)
-      return;
-    r.timeColumn = tc;
-    std::erase(r.columns, tc);
-    if(tc >= 0 && tc < std::ssize(m_fileColumns))
-    {
-      std::vector<std::string> cells;
-      cells.reserve(m_preview.size());
-      for(const auto& row : m_preview)
-        if(tc < std::ssize(row))
-          cells.push_back(row[tc]);
-      r.timeUnit = suggestTimeUnit(m_fileColumns[tc], cells);
-    }
-    submitRecipe(std::move(r));
-  });
+    m_rate = new QDoubleSpinBox{this};
+    m_rate->setObjectName(QStringLiteral("rate"));
+    m_rate->setDecimals(3);
+    m_rate->setRange(0.001, 1e9);
+    m_rate->setSuffix(tr(" rows/s"));
+    form->addRow(tr("Rate"), m_rate);
+    connect(m_rate, &QDoubleSpinBox::editingFinished, this, [this] {
+      Recipe r = process().recipe();
+      if(m_rate->value() == r.rate)
+        return;
+      r.rate = m_rate->value();
+      submitRecipe(std::move(r));
+    });
+    (void)sec;
+  }
 
-  m_timeUnit = new QComboBox{this};
-  m_timeUnit->setObjectName(QStringLiteral("timeUnit"));
-  for(int u = 0; u <= int(lastTimeUnit); u++)
-    m_timeUnit->addItem(timeUnitName(TimeUnit(u)), u);
-  lay->addRow(tr("Time unit"), m_timeUnit);
-  connect(m_timeUnit, &QComboBox::currentIndexChanged, this, [this] {
-    Recipe r = process().recipe();
-    const auto u = TimeUnit(m_timeUnit->currentData().toInt());
-    if(u == r.timeUnit)
-      return;
-    r.timeUnit = u;
-    submitRecipe(std::move(r));
-  });
+  // Playback
+  {
+    auto [sec, form] = section(tr("Playback"));
+    m_timing = new Segmented{{tr("Follow box"), tr("Own clock")}, this};
+    m_timing->setObjectName(QStringLiteral("timing"));
+    m_timing->button(0)->setToolTip(tr("The rows are stretched over the box"));
+    m_timing->button(1)->setToolTip(
+        tr("The rows play at the times of the data, scaled by Speed"));
+    form->addRow(tr("Timing"), m_timing);
+    m_timing->onChanged = [this](int i) {
+      if(Timing(i) != process().timing())
+        m_disp.submit(new SetTiming{process(), Timing(i)});
+    };
 
-  m_rate = new QDoubleSpinBox{this};
-  m_rate->setObjectName(QStringLiteral("rate"));
-  m_rate->setDecimals(3);
-  m_rate->setRange(0.001, 1e9);
-  m_rate->setSuffix(tr(" rows/s"));
-  lay->addRow(tr("Rate"), m_rate);
-  connect(m_rate, &QDoubleSpinBox::editingFinished, this, [this] {
-    Recipe r = process().recipe();
-    if(m_rate->value() == r.rate)
-      return;
-    r.rate = m_rate->value();
-    submitRecipe(std::move(r));
-  });
+    m_interpolation = new QComboBox{this};
+    m_interpolation->setObjectName(QStringLiteral("interpolation"));
+    m_interpolation->addItems({tr("Step"), tr("Linear"), tr("Cubic")});
+    form->addRow(tr("Interpolation"), m_interpolation);
+    connect(m_interpolation, &QComboBox::currentIndexChanged, this, [this](int i) {
+      if(Interpolation(i) != process().interpolation())
+        m_disp.submit(new SetInterpolation{process(), Interpolation(i)});
+    });
 
-  m_interpolation = new QComboBox{this};
-  m_interpolation->setObjectName(QStringLiteral("interpolation"));
-  m_interpolation->addItems({tr("Step"), tr("Linear"), tr("Cubic")});
-  lay->addRow(tr("Interpolation"), m_interpolation);
-  connect(m_interpolation, &QComboBox::currentIndexChanged, this, [this](int i) {
-    if(Interpolation(i) != process().interpolation())
-      m_disp.submit(new SetInterpolation{process(), Interpolation(i)});
-  });
+    m_missing = new QComboBox{this};
+    m_missing->setObjectName(QStringLiteral("missing"));
+    m_missing->addItems(
+        {tr("Hold the last value"), tr("Interpolate"), tr("Skip"), tr("Skip and flag")});
+    m_missing->setToolTip(tr("What a missing cell plays. Flag adds a Flags outlet."));
+    form->addRow(tr("Missing"), m_missing);
+    connect(m_missing, &QComboBox::currentIndexChanged, this, [this](int i) {
+      if(MissingPolicy(i) != process().missing())
+        m_disp.submit(new SetMissing{process(), MissingPolicy(i), m_ctx});
+    });
 
-  m_missing = new QComboBox{this};
-  m_missing->setObjectName(QStringLiteral("missing"));
-  m_missing->addItems(
-      {tr("Hold the last value"), tr("Interpolate"), tr("Skip"), tr("Skip and flag")});
-  m_missing->setToolTip(tr("What a missing cell plays. Flag adds a Flags outlet."));
-  lay->addRow(tr("Missing values"), m_missing);
-  connect(m_missing, &QComboBox::currentIndexChanged, this, [this](int i) {
-    if(MissingPolicy(i) != process().missing())
-      m_disp.submit(new SetMissing{process(), MissingPolicy(i), m_ctx});
-  });
+    auto* advanced = new score::CollapsibleSection{tr("Advanced"), this};
+    advanced->setObjectName(QStringLiteral("advanced"));
+    auto* advForm = new Inspector::Layout;
+    advanced->setContentLayout(advForm, score::CollapsibleSection::Margins::Column);
+    form->addRow(advanced);
 
-  m_rowOutput = new QComboBox{this};
-  m_rowOutput->setObjectName(QStringLiteral("rowOutput"));
-  m_rowOutput->addItems({tr("None"), tr("List"), tr("Map")});
-  m_rowOutput->setToolTip(tr("An outlet with the whole row"));
-  lay->addRow(tr("Row outlet"), m_rowOutput);
-  connect(m_rowOutput, &QComboBox::currentIndexChanged, this, [this](int i) {
-    if(RowOutput(i) != process().rowOutput())
-      m_disp.submit(new SetRowOutput{process(), RowOutput(i), m_ctx});
-  });
+    m_rowOutput = new QComboBox{this};
+    m_rowOutput->setObjectName(QStringLiteral("rowOutput"));
+    m_rowOutput->addItems({tr("None"), tr("List"), tr("Map")});
+    m_rowOutput->setToolTip(tr("An outlet with the whole row"));
+    advForm->addRow(tr("Row outlet"), m_rowOutput);
+    connect(m_rowOutput, &QComboBox::currentIndexChanged, this, [this](int i) {
+      if(RowOutput(i) != process().rowOutput())
+        m_disp.submit(new SetRowOutput{process(), RowOutput(i), m_ctx});
+    });
 
-  m_maxEvents = new QSpinBox{this};
-  m_maxEvents->setObjectName(QStringLiteral("maxEvents"));
-  m_maxEvents->setRange(0, 1 << 20);
-  m_maxEvents->setSpecialValueText(tr("One per sample"));
-  m_maxEvents->setToolTip(tr("At most this many rows per column in a buffer"));
-  lay->addRow(tr("Max events per tick"), m_maxEvents);
-  connect(m_maxEvents, &QSpinBox::editingFinished, this, [this] {
-    if(m_maxEvents->value() != process().maxEventsPerTick())
-      m_disp.submit(new SetMaxEventsPerTick{process(), m_maxEvents->value()});
-  });
+    m_maxEvents = new QSpinBox{this};
+    m_maxEvents->setObjectName(QStringLiteral("maxEvents"));
+    m_maxEvents->setRange(0, 1 << 20);
+    m_maxEvents->setSpecialValueText(tr("One per sample"));
+    m_maxEvents->setToolTip(tr("At most this many rows per column in a buffer"));
+    advForm->addRow(tr("Events per tick"), m_maxEvents);
+    connect(m_maxEvents, &QSpinBox::editingFinished, this, [this] {
+      if(m_maxEvents->value() != process().maxEventsPerTick())
+        m_disp.submit(new SetMaxEventsPerTick{process(), m_maxEvents->value()});
+    });
+    advanced->setExpanded(false);
+    (void)sec;
+  }
 
-  m_streamInfo = new QLabel{this};
-  m_streamInfo->setObjectName(QStringLiteral("streamInfo"));
-  m_streamInfo->setWordWrap(true);
-  m_streamInfo->setToolTip(
-      tr("Larger than the memory budget (Settings > Data): played from the file, a "
-         "part at a time. Rows that were not read in time when they played are "
-         "missed: their outlets keep their last value."));
-  lay->addRow(m_streamInfo);
-  con(proc, &ProcessModel::streamMissesChanged, this, [this] { updateStorage(); });
+  // Columns
+  {
+    auto [sec, form] = section(tr("Columns"));
+    m_columnSearch = new QLineEdit{this};
+    m_columnSearch->setObjectName(QStringLiteral("columnSearch"));
+    m_columnSearch->setPlaceholderText(tr("Search"));
+    m_columnSearch->setClearButtonEnabled(true);
+    form->addRow(m_columnSearch);
+    m_columns = new QListWidget{this};
+    m_columns->setObjectName(QStringLiteral("columns"));
+    m_columns->setToolTip(tr("Checked: the column has an outlet"));
+    m_columns->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    form->addRow(m_columns);
+    connect(m_columns, &QListWidget::itemChanged, this, [this] { submitColumns(); });
+    connect(m_columnSearch, &QLineEdit::textChanged, this, [this](const QString& text) {
+      for(int i = 0; i < m_columns->count(); i++)
+        m_columns->item(i)->setHidden(
+            !text.isEmpty()
+            && !m_columns->item(i)->text().contains(text, Qt::CaseInsensitive));
+    });
+    (void)sec;
+  }
 
-  m_columns = new QListWidget{this};
-  m_columns->setObjectName(QStringLiteral("columns"));
-  lay->addRow(tr("Columns"), m_columns);
-  connect(m_columns, &QListWidget::itemChanged, this, [this] { submitColumns(); });
+  // Actions
+  {
+    auto* row = new QHBoxLayout;
+    row->setContentsMargins(0, 4, 0, 0);
+    m_editor = new QPushButton{tr("Edit…"), this};
+    m_editor->setObjectName(QStringLiteral("editor"));
+    m_editor->setToolTip(tr("The rows and their statistics, a filter, the rows played"));
+    row->addWidget(m_editor);
+    connect(m_editor, &QPushButton::clicked, this, [this] {
+      Process::setupExternalUI(const_cast<ProcessModel&>(process()), m_ctx, true);
+    });
 
-  m_editor = new QPushButton{tr("Open editor"), this};
-  m_editor->setObjectName(QStringLiteral("editor"));
-  m_editor->setToolTip(tr("The rows and their statistics, a filter, the rows played"));
-  lay->addRow(m_editor);
-  connect(m_editor, &QPushButton::clicked, this, [this] {
-    Process::setupExternalUI(const_cast<ProcessModel&>(process()), m_ctx, true);
-  });
-
-  m_convert = new QPushButton{tr("Convert to automations"), this};
-  m_convert->setObjectName(QStringLiteral("convert"));
-  m_convert->setToolTip(
-      tr("An automation per numeric column with an outlet, one per float of a vector"));
-  lay->addRow(m_convert);
-  connect(m_convert, &QPushButton::clicked, this, [this] {
-    // The action of the process's menu, as the plug-ins registered it
-    auto& actions = m_ctx.app.interfaces<Process::OfflineActionList>();
-    if(auto* act = actions.get(ConvertToAutomations::static_concreteKey()))
-      act->apply(const_cast<ProcessModel&>(process()), m_ctx);
-  });
+    m_convert = new QPushButton{tr("To automations…"), this};
+    m_convert->setObjectName(QStringLiteral("convert"));
+    row->addWidget(m_convert);
+    connect(m_convert, &QPushButton::clicked, this, [this] {
+      // The action of the process's menu, as the plug-ins registered it
+      auto& actions = m_ctx.app.interfaces<Process::OfflineActionList>();
+      if(auto* act = actions.get(ConvertToAutomations::static_concreteKey()))
+        act->apply(const_cast<ProcessModel&>(process()), m_ctx);
+    });
+    lay->addLayout(row);
+  }
 
   con(proc, &ProcessModel::sourceChanged, this, [this] {
     updateSource();
@@ -265,7 +348,6 @@ InspectorWidget::InspectorWidget(
   });
   con(proc, &ProcessModel::selectedColumnsChanged, this, [this] { updateColumns(); });
   con(proc, &ProcessModel::timingChanged, this, [this] {
-    const QSignalBlocker b{m_timing};
     m_timing->setCurrentIndex(int(process().timing()));
   });
   con(proc, &ProcessModel::interpolationChanged, this, [this] {
@@ -286,8 +368,8 @@ InspectorWidget::InspectorWidget(
   });
 
   {
-    const QSignalBlocker b1{m_timing}, b2{m_interpolation}, b3{m_missing},
-        b4{m_rowOutput}, b5{m_maxEvents};
+    const QSignalBlocker b2{m_interpolation}, b3{m_missing}, b4{m_rowOutput},
+        b5{m_maxEvents};
     m_timing->setCurrentIndex(int(proc.timing()));
     m_interpolation->setCurrentIndex(int(proc.interpolation()));
     m_missing->setCurrentIndex(int(proc.missing()));
@@ -339,20 +421,26 @@ void InspectorWidget::setFile(const QString& path)
 
 void InspectorWidget::updateSource()
 {
-  m_source->setText(process().source());
+  const QString& src = process().source();
+  const QString name = src.isEmpty() ? tr("No file: choose one…") : QFileInfo{src}.fileName();
+  m_source->setText(name);
+  m_source->setToolTip(src.isEmpty() ? tr("Choose a data file") : src);
 }
 
 void InspectorWidget::updateStorage()
 {
   const auto& p = process();
   const bool embedded = p.storage() == StorageMode::Embedded;
-  const QSignalBlocker b{m_storage};
-  m_storage->setCurrentIndex(embedded ? 1 : 0);
-  // Referencing needs a file; embedding, a table to keep
-  setItemEnabled(*m_storage, 0, embedded ? !p.source().isEmpty() : true);
-  // A streamed table is too large to be kept in the document
-  setItemEnabled(*m_storage, 1, embedded ? true : bool(p.table()) && !p.stream());
+  m_storageState->setText(embedded ? tr("Embedded in the document") : tr("Linked to the file"));
+  m_storageState->setToolTip(
+      embedded ? tr("The document keeps a copy of the data")
+               : tr("The document keeps the path of the file and reads it when loaded"));
+  m_embed->setVisible(!embedded);
+  // Embedding needs a table to keep; a streamed one is too large for the
+  // document
+  m_embed->setEnabled(bool(p.table()) && !p.stream());
   m_reload->setEnabled(!embedded && !p.source().isEmpty());
+  m_reveal->setEnabled(!p.source().isEmpty());
   const QString refused = cannotConvert(p);
   m_convert->setEnabled(bool(p.table()) && refused.isEmpty());
   m_convert->setToolTip(
@@ -379,21 +467,70 @@ void InspectorWidget::updateStorage()
 
 void InspectorWidget::probeFileColumns()
 {
-  m_fileColumns.clear();
-  m_preview.clear();
   const auto& p = process();
+  const auto clear = [this] {
+    m_probeKey = {};
+    ++m_probeToken;
+    m_probing = false;
+    m_fileColumns.clear();
+    m_preview.clear();
+  };
   if(p.storage() != StorageMode::Reference || p.source().isEmpty())
-    return;
+    return clear();
   const QString path = score::locateFilePath(p.source(), m_ctx);
-  if(auto* reader = readerFor(p, path))
+  const Reader* reader = readerFor(p, path);
+  if(!reader)
+    return clear();
+
+  // What the probe reads of the recipe: the same file read the same way
+  // gives the same columns, not asked again for each change of the process
+  ProbeKey key{.path = path, .recipe = {}};
+  key.recipe.format = p.recipe().format;
+  key.recipe.delimiter = p.recipe().delimiter;
+  key.recipe.header = p.recipe().header;
+  key.recipe.skipRows = p.recipe().skipRows;
+  key.recipe.sheetOrDataset = p.recipe().sheetOrDataset;
+  const QFileInfo info{path};
+  key.size = info.size();
+  key.modified = info.lastModified();
+  if(key == m_probeKey)
+    return;
+  if(key.path != m_probeKey.path)
   {
-    QString error;
-    if(auto probe = reader->reprobe(path, p.recipe(), error))
-    {
-      m_fileColumns = std::move(probe->names);
-      m_preview = std::move(probe->preview);
-    }
+    m_fileColumns.clear();
+    m_preview.clear();
   }
+  m_probeKey = key;
+  m_probing = true;
+
+  // Off the GUI: a sheet read whole, a file another read holds
+  struct Job
+  {
+    QPointer<InspectorWidget> self;
+    const Reader* reader{};
+    QString path;
+    Recipe recipe;
+    uint64_t token{};
+  };
+  auto job = std::make_shared<Job>(Job{this, reader, path, p.recipe(), ++m_probeToken});
+  score::TaskPool::instance().post([job] {
+    QString error;
+    auto probe = job->reader->reprobe(job->path, job->recipe, error);
+    ossia::qt::run_async(qApp, [job, probe = std::move(probe)]() mutable {
+      auto* self = job->self.data();
+      if(!self || self->m_probeToken != job->token)
+        return;
+      self->m_probing = false;
+      self->m_fileColumns.clear();
+      self->m_preview.clear();
+      if(probe)
+      {
+        self->m_fileColumns = std::move(probe->names);
+        self->m_preview = std::move(probe->preview);
+      }
+      self->updateRecipe();
+    });
+  });
 }
 
 void InspectorWidget::updateRecipe()
@@ -417,19 +554,35 @@ void InspectorWidget::updateRecipe()
     }
     m_timeColumn->setCurrentIndex(idx);
     m_timeColumn->setEnabled(editable && !m_fileColumns.empty());
+    if(auto* items = qobject_cast<QStandardItemModel*>(m_timeColumn->model()))
+      for(int i = 0; i < m_timeColumn->count(); i++)
+      {
+        const int c = m_timeColumn->itemData(i).toInt();
+        const bool only = c >= 0 && !r.columns.empty()
+                          && std::ranges::all_of(r.columns, [c](int x) { return x == c; });
+        auto* item = items->item(i);
+        item->setEnabled(!only);
+        item->setToolTip(
+            only ? tr("The only column read from the file: it cannot be the time")
+                 : QString{});
+      }
   }
   {
     const QSignalBlocker b{m_timeUnit};
     m_timeUnit->setCurrentIndex(m_timeUnit->findData(int(r.timeUnit)));
-    m_timeUnit->setEnabled(editable && r.timeColumn >= 0);
+    m_timeUnit->setEnabled(editable);
+    // Without a time column there is no unit
+    m_timeForm->setRowVisible(m_timeUnit, r.timeColumn >= 0);
   }
   {
     const QSignalBlocker b{m_rate};
-    // Without a time column, the rows; with sample indices, the samples
+    // Without a time column, the rows; with sample indices, the samples.
+    // Otherwise the times say it all: no rate.
     const bool samples = r.timeColumn >= 0 && r.timeUnit == TimeUnit::SampleIndex;
     m_rate->setValue(r.rate);
     m_rate->setSuffix(samples ? tr(" samples/s") : tr(" rows/s"));
-    m_rate->setEnabled(editable && (r.timeColumn < 0 || samples));
+    m_rate->setEnabled(editable);
+    m_timeForm->setRowVisible(m_rate, r.timeColumn < 0 || samples);
   }
 }
 
@@ -439,7 +592,10 @@ void InspectorWidget::updateColumns()
   m_columns->clear();
   const auto& t = process().table();
   if(!t)
+  {
+    fitColumns();
     return;
+  }
   const auto out = process().outputColumns();
   for(std::size_t i = 0; i < t->columns.size(); i++)
   {
@@ -452,7 +608,19 @@ void InspectorWidget::updateColumns()
     item->setCheckState(
         std::find(out.begin(), out.end(), int(i)) != out.end() ? Qt::Checked
                                                                : Qt::Unchecked);
+    const QString search = m_columnSearch->text();
+    item->setHidden(!search.isEmpty() && !label.contains(search, Qt::CaseInsensitive));
   }
+  fitColumns();
+}
+
+void InspectorWidget::fitColumns()
+{
+  // As tall as its rows up to ten, then scrolled: a list is not one row tall
+  const int n = m_columns->count();
+  const int row = n > 0 ? m_columns->sizeHintForRow(0) : m_columns->fontMetrics().height() + 4;
+  m_columns->setFixedHeight(std::clamp(n, 1, maxColumnRows) * row + 2 * m_columns->frameWidth());
+  m_columnSearch->setVisible(n > searchColumns);
 }
 
 void InspectorWidget::submitRecipe(Recipe r)

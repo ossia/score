@@ -39,6 +39,7 @@
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/DataView.hpp>
 #include <Dataset/Model.hpp>
+#include <Dataset/Segmented.hpp>
 #include <Dataset/TableEdit.hpp>
 
 #include <algorithm>
@@ -887,15 +888,11 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
     m_status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     filterRow->addWidget(m_status, 1);
 
-    m_rangeChip = new QToolButton{this};
+    auto* rangeChip = new ChipButton{QString{}, this};
+    rangeChip->setCloseMark(true);
+    m_rangeChip = rangeChip;
     m_rangeChip->setObjectName(QStringLiteral("rangeChip"));
     m_rangeChip->setToolTip(tr("Click to play all rows"));
-    m_rangeChip->setIcon(style()->standardIcon(QStyle::SP_DialogCloseButton));
-    {
-      const int side = fontMetrics().height() - 2;
-      m_rangeChip->setIconSize({side, side});
-    }
-    m_rangeChip->setAutoRaise(false);
     bar->addWidget(m_rangeChip);
     connect(m_rangeChip, &QToolButton::clicked, this, [this] {
       if(m_model && m_model->range() != RowRange{})
@@ -908,9 +905,8 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
         {"modeCurves", tr("Curves")}, {"modeStrip", tr("Strip")}, {"modeRows", tr("Rows")}};
     for(int i = 0; i < 3; i++)
     {
-      auto* b = new QToolButton{this};
+      auto* b = new ChipButton{names[i].second, this};
       b->setObjectName(QString::fromLatin1(names[i].first));
-      b->setText(names[i].second);
       b->setCheckable(true);
       modes->addButton(b, i);
       bar->addWidget(b);
@@ -924,9 +920,8 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
     m_modes[0]->setToolTip(tr("A lane per column along time"));
     m_modes[1]->setToolTip(tr("The values played at regular times, as cells"));
     m_modes[2]->setToolTip(tr("The rows as a table"));
-    m_delta = new QToolButton{this};
+    m_delta = new ChipButton{QStringLiteral("Δ"), this};
     m_delta->setObjectName(QStringLiteral("delta"));
-    m_delta->setText(QStringLiteral("Δ"));
     m_delta->setCheckable(true);
     m_delta->setToolTip(tr("Show in each cell how it changed since the cell before"));
     bar->addWidget(m_delta);
@@ -936,9 +931,8 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
     });
 
     bar->addSpacing(8);
-    auto* columnsButton = new QToolButton{this};
+    auto* columnsButton = new ChipButton{tr("Columns"), this};
     columnsButton->setObjectName(QStringLiteral("columnsButton"));
-    columnsButton->setText(tr("Columns"));
     columnsButton->setPopupMode(QToolButton::InstantPopup);
     bar->addWidget(columnsButton);
     {
@@ -952,12 +946,10 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
       m_columnSearch->setClearButtonEnabled(true);
       cl->addWidget(m_columnSearch);
       auto* allNone = new QHBoxLayout;
-      auto* all = new QToolButton{chooser};
+      auto* all = new ChipButton{tr("All"), chooser};
       all->setObjectName(QStringLiteral("allColumns"));
-      all->setText(tr("All"));
-      auto* none = new QToolButton{chooser};
+      auto* none = new ChipButton{tr("None"), chooser};
       none->setObjectName(QStringLiteral("noColumns"));
-      none->setText(tr("None"));
       none->setToolTip(tr("Uncheck the listed columns"));
       allNone->addWidget(all);
       allNone->addWidget(none);
@@ -998,9 +990,8 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
       connect(m_columns, &QListWidget::itemChanged, this, [this] { submitColumns(); });
     }
 
-    m_cardToggle = new QToolButton{this};
+    m_cardToggle = new ChipButton{tr("Stats"), this};
     m_cardToggle->setObjectName(QStringLiteral("cardToggle"));
-    m_cardToggle->setText(tr("Card"));
     m_cardToggle->setCheckable(true);
     m_cardToggle->setChecked(true);
     m_cardToggle->setToolTip(tr("Click a lane or cell to choose the column"));
