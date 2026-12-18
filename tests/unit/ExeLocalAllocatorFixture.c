@@ -16,3 +16,8 @@ void* fixture_malloc(size_t n)
 {
   return malloc(n);
 }
+
+void fixture_free(void* p)
+{
+  free(p);
+}

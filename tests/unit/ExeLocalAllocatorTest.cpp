@@ -4,6 +4,8 @@
 // executable's dynamic symbol table.
 #include <catch2/catch_test_macros.hpp>
 
+#include <ossia/detail/system_alloc.hpp>
+
 #include <dlfcn.h>
 #include <malloc.h>
 #include <pthread.h>
@@ -232,6 +234,25 @@ TEST_CASE("a jack1 client locking all memory does not fault in the pagemap")
     SKIP("mlockall(MCL_CURRENT | MCL_FUTURE) refused (RLIMIT_MEMLOCK)");
   CHECK(WIFEXITED(status));
   CHECK(WEXITSTATUS(status) == 0);
+}
+
+TEST_CASE("ossia::system_malloc memory is the C library's, not score's")
+{
+  // For memory handed to code that frees it with the C library (a plug-in,
+  // a C library): it must not come from score's allocator.
+  void* lib = dlopen(SCORE_ALLOC_TEST_FIXTURE, RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
+  REQUIRE(lib);
+  auto lib_free = reinterpret_cast<void (*)(void*)>(dlsym(lib, "fixture_free"));
+  REQUIRE(lib_free);
+  void* p = ossia::system_malloc(64);
+  REQUIRE(p);
+  CHECK_FALSE(score_alloc_owns(p));
+  lib_free(p);
+  char* s = ossia::system_strdup("freed by the library");
+  REQUIRE(s);
+  CHECK_FALSE(score_alloc_owns(s));
+  lib_free(s);
+  dlclose(lib);
 }
 
 #if defined(SCORE_ALLOC_TEST_SHIM_FIXTURE)

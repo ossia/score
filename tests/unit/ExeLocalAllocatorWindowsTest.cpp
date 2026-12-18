@@ -6,6 +6,8 @@
 
 #include <score/tools/AllocatorABIWindows.hpp>
 
+#include <ossia/detail/system_alloc.hpp>
+
 #include <windows.h>
 
 #include <malloc.h>
@@ -166,6 +168,24 @@ TEST_CASE("calloc returns zeroed memory after reuse, ranges kept committed")
     }
   }
   CHECK(score_alloc_statistics().kept_committed > before);
+}
+
+TEST_CASE("ossia::system_malloc memory is the C library's, not score's")
+{
+  // For memory handed to code that frees it with the C library (a plug-in,
+  // a C library): it must not come from score's allocator.
+  fixture f;
+  REQUIRE(f.lib);
+  auto lib_free = f.get<void(void*)>("fixture_free");
+  REQUIRE(lib_free);
+  void* p = ossia::system_malloc(64);
+  REQUIRE(p);
+  CHECK_FALSE(owns(p));
+  lib_free(p);
+  char* s = ossia::system_strdup("freed by the library");
+  REQUIRE(s);
+  CHECK_FALSE(owns(s));
+  lib_free(s);
 }
 
 TEST_CASE("an aligned operator new block of another runtime goes to _aligned_free")

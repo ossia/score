@@ -3,6 +3,8 @@
 // free(), realloc() and malloc_size() accept the executable's memory.
 #include <catch2/catch_test_macros.hpp>
 
+#include <ossia/detail/system_alloc.hpp>
+
 #include <dlfcn.h>
 #include <malloc/malloc.h>
 #include <mach/mach.h>
@@ -289,4 +291,22 @@ TEST_CASE("an ordinary thread returns memory to the kernel")
   }};
   t.join();
   CHECK(score_alloc_statistics().released_to_os > before.released_to_os);
+}
+
+TEST_CASE("ossia::system_malloc memory is the C library's, not score's")
+{
+  // For memory handed to code that frees it with the C library (a plug-in,
+  // a C library): it must not come from score's allocator.
+  fixture f;
+  REQUIRE(f.lib);
+  auto lib_free = f.get<void(void*)>("fixture_free");
+  REQUIRE(lib_free);
+  void* p = ossia::system_malloc(64);
+  REQUIRE(p);
+  CHECK_FALSE(score_alloc_owns(p));
+  lib_free(p);
+  char* s = ossia::system_strdup("freed by the library");
+  REQUIRE(s);
+  CHECK_FALSE(score_alloc_owns(s));
+  lib_free(s);
 }
