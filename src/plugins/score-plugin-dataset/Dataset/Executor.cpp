@@ -38,9 +38,24 @@ Executor::makeNode(const ProcessModel& proc, int bufferSize)
   // From the outlets themselves: the setup maps them to the node's by index.
   std::vector<NodeOutput> outputs;
   outputs.reserve(proc.outlets().size());
+  const auto columns = proc.columnOutputs();
   for(auto* outlet : proc.outlets())
   {
     const int id = outlet->id().val();
+    if(ProcessModel::isGroupOutlet(id))
+    {
+      NodeOutput o{NodeOutput::Group, -1};
+      auto it = std::find_if(columns.begin(), columns.end(), [&](const auto& c) {
+        return c.id == id;
+      });
+      if(it != columns.end() && it->columns.size() <= o.members.size())
+      {
+        o.count = int(it->columns.size());
+        std::copy(it->columns.begin(), it->columns.end(), o.members.begin());
+      }
+      outputs.push_back(o);
+      continue;
+    }
     if(id == ProcessModel::rowOutletId)
       outputs.push_back({NodeOutput::Row, -1});
     else if(id == ProcessModel::flagsOutletId)

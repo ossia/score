@@ -476,3 +476,67 @@ TEST_CASE("Dataset executor: the Time and Index outlets", "[dataset][execution]"
     CHECK(ossia::convert<float>(Played::out(*n2, 3)[2].value) == Catch::Approx(0.01f));
   });
 }
+
+TEST_CASE("Dataset executor: grouped columns, one vector outlet", "[dataset][execution][groups]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    TableBuilder b{4};
+    b.setName(0, "pos_x");
+    b.setName(1, "label");
+    b.setName(2, "pos_y");
+    b.setName(3, "pos_z");
+    for(int c : {0, 2, 3})
+      b.setUnit(c, "m");
+    for(int r = 0; r < 8; r++)
+    {
+      b.time(r * 5'000'000);
+      b.number(0, r, false);
+      b.text(1, "a");
+      b.number(2, 10 + r, false);
+      b.number(3, 20 + r, false);
+      b.endRow();
+    }
+    Played p{ctx, b.finalize()};
+    auto first = p.node();
+    REQUIRE(p.proc->outlets().size() == 4);
+
+    p.proc->setGroups(suggestGroups(p.proc->table()->columns));
+    REQUIRE(p.proc->groups().size() == 1);
+    score::test::run_exec(*p.plug);
+    auto n = p.node();
+    CHECK(n != first);
+    // The group where its first column was; its other columns have no outlet
+    REQUIRE(p.proc->outlets().size() == 2);
+    CHECK(p.proc->outlets()[0]->id().val() == ProcessModel::groupOutletId(0));
+    CHECK(p.proc->outlets()[0]->name() == "pos");
+    CHECK(p.proc->outlets()[1]->name() == "label");
+    const auto cart3D = ossia::unit_t{ossia::cartesian_3d_u{}};
+    CHECK(p.proc->outlets()[0]->unit().get() == cart3D);
+    p.checkRegistration(*n);
+
+    auto* port = n->root_outputs()[0]->target<ossia::value_port>();
+    REQUIRE(port->type.target<ossia::unit_t>());
+    CHECK(*port->type.target<ossia::unit_t>() == cart3D);
+
+    // Rows 5 ms apart: 0, 240, 480
+    p.tick(*n, 0, 512);
+    const auto& d = Played::out(*n, 0);
+    REQUIRE(d.size() == 3);
+    for(int r = 0; r < 3; r++)
+    {
+      CHECK(d[r].timestamp == 240 * r);
+      CHECK(d[r].value == ossia::value{ossia::vec3f{float(r), 10.f + r, 20.f + r}});
+    }
+
+    // A column of the group no longer played: the group waits, its columns
+    // have their outlets
+    p.proc->setSelectedColumns({0, 1, 2});
+    score::test::run_exec(*p.plug);
+    QStringList names;
+    for(auto* o : p.proc->outlets())
+      names.push_back(o->name());
+    CHECK(names == QStringList{"pos_x", "label", "pos_y"});
+    CHECK(p.proc->outlets()[0]->unit().get() == ossia::parse_pretty_unit("distance.m"));
+    p.checkRegistration(*p.node());
+  });
+}

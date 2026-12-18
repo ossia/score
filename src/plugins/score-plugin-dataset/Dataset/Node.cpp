@@ -77,11 +77,25 @@ dataset_node::dataset_node(
           out.width = c.width;
       }
     }
+    else if(o.kind == NodeOutput::Group && m_rows.columns)
+    {
+      const int n = std::ssize(*m_rows.columns);
+      bool ok = o.count >= 2 && o.count <= 4;
+      for(int k = 0; ok && k < o.count; k++)
+        ok = o.members[k] >= 0 && o.members[k] < n
+             && m_rows.column(o.members[k]).storage == Storage::Numeric
+             && m_rows.column(o.members[k]).width == 1;
+      if(ok)
+      {
+        out.members = o.members;
+        out.count = o.count;
+      }
+    }
     (*out.port)->get_data().reserve(reserved);
     m_outlets.push_back(out.port.get());
     m_outs.push_back(std::move(out));
   }
-  m_scratch.resize(width);
+  m_scratch.resize(std::max<uint32_t>(width, 4));
 }
 
 dataset_node::~dataset_node() = default;
@@ -433,6 +447,21 @@ void dataset_node::onRow(int64_t row, int64_t frame) noexcept
         }
         pend(o, row, frame, bucket);
         break;
+      case NodeOutput::Group: {
+        if(o.count == 0)
+          break;
+        bool absent = false;
+        for(int k = 0; k < o.count; k++)
+          absent = absent || missing(m_rows, o.members[k], row);
+        if(absent)
+        {
+          any_missing = true;
+          if(skip)
+            break;
+        }
+        pend(o, row, frame, bucket);
+        break;
+      }
       case NodeOutput::Row:
       case NodeOutput::Time:
       case NodeOutput::RowIndex:
@@ -477,6 +506,41 @@ void dataset_node::flush(Out& o) noexcept
       break;
     case NodeOutput::RowIndex:
       (*o.port)->write_value(int(std::min<int64_t>(row, INT32_MAX)), frame);
+      break;
+    case NodeOutput::Group:
+      writeGroup(o, row, frame);
+      break;
+  }
+}
+
+void dataset_node::writeGroup(Out& o, int64_t row, int64_t frame) noexcept
+{
+  for(int k = 0; k < o.count; k++)
+  {
+    const auto v = m_rows.numeric(o.members[k], row);
+    if(!v.empty() && !ossia::safe_isnan(v[0]))
+      m_scratch[k] = v[0];
+    else if(!cell(m_rows, m_span, o.members[k], row, m_params.missing, {&m_scratch[k], 1}))
+      return;
+  }
+  writeVector(o, frame);
+}
+
+void dataset_node::writeVector(Out& o, int64_t frame) noexcept
+{
+  const float* v = m_scratch.data();
+  switch(o.count)
+  {
+    case 2:
+      (*o.port)->write_value(ossia::vec2f{v[0], v[1]}, frame);
+      break;
+    case 3:
+      (*o.port)->write_value(ossia::vec3f{v[0], v[1], v[2]}, frame);
+      break;
+    case 4:
+      (*o.port)->write_value(ossia::vec4f{v[0], v[1], v[2], v[3]}, frame);
+      break;
+    default:
       break;
   }
 }
@@ -565,6 +629,18 @@ void dataset_node::emitAt(double ns, int64_t frame, bool interpolatedOnly) noexc
         if(!interpolatedOnly && i >= m_span.first)
           (*o.port)->write_value(rowValue(i), frame);
         break;
+      case NodeOutput::Group: {
+        if(o.count == 0)
+          break;
+        bool ok = true;
+        for(int k = 0; ok && k < o.count; k++)
+          ok = sample(
+              table, m_span, o.members[k], ns, m_params.interpolation, m_params.missing,
+              {&m_scratch[k], 1});
+        if(ok)
+          writeVector(o, frame);
+        break;
+      }
       case NodeOutput::Time:
         if(!interpolatedOnly && i >= m_span.first)
           (*o.port)->write_value(timeValue(i), frame);
@@ -602,18 +678,29 @@ ossia::value dataset_node::rowValue(int64_t row) const
   if(m_params.rowOutput == RowOutput::Map)
   {
     ossia::value_map_type m;
-    m.reserve(m_outs.size());
+    m.reserve(m_outs.size() + 3);
     for(const auto& o : m_outs)
+    {
       if(o.kind == NodeOutput::Column && o.column >= 0)
         m.emplace_back(table.column(o.column).name, table.value(o.column, row));
+      else if(o.kind == NodeOutput::Group)
+        for(int k = 0; k < o.count; k++)
+          m.emplace_back(
+              table.column(o.members[k]).name, table.value(o.members[k], row));
+    }
     return m;
   }
 
   std::vector<ossia::value> l;
-  l.reserve(m_outs.size());
+  l.reserve(m_outs.size() + 3);
   for(const auto& o : m_outs)
+  {
     if(o.kind == NodeOutput::Column && o.column >= 0)
       l.push_back(table.value(o.column, row));
+    else if(o.kind == NodeOutput::Group)
+      for(int k = 0; k < o.count; k++)
+        l.push_back(table.value(o.members[k], row));
+  }
   return l;
 }
 
@@ -621,8 +708,14 @@ ossia::value dataset_node::flagsValue(int64_t row) const
 {
   std::vector<ossia::value> l;
   for(const auto& o : m_outs)
+  {
     if(o.kind == NodeOutput::Column && o.column >= 0 && missing(m_rows, o.column, row))
       l.emplace_back(m_rows.column(o.column).name);
+    else if(o.kind == NodeOutput::Group)
+      for(int k = 0; k < o.count; k++)
+        if(missing(m_rows, o.members[k], row))
+          l.emplace_back(m_rows.column(o.members[k]).name);
+  }
   return l;
 }
 

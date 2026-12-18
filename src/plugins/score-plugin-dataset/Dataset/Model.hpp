@@ -3,6 +3,7 @@
 
 #include <score/serialization/VisitorCommon.hpp>
 
+#include <Dataset/Groups.hpp>
 #include <Dataset/Metadata.hpp>
 #include <Dataset/PlaybackTypes.hpp>
 #include <Dataset/Reader.hpp>
@@ -64,6 +65,24 @@ public:
   {
     return 1000 + int(column);
   }
+  static constexpr int groupOutletId(std::size_t group) noexcept
+  {
+    return 500 + int(group);
+  }
+  static constexpr bool isGroupOutlet(int id) noexcept
+  {
+    return id >= groupOutletId(0) && id < groupOutletId(maxColumnGroups);
+  }
+
+  //! What a column outlet plays: one column, or the columns of a group as
+  //! one vector.
+  struct ColumnOutput
+  {
+    int id{};
+    //! Index in groups(); -1: one column
+    int group{-1};
+    std::vector<int> columns;
+  };
 
   enum class Status : int8_t
   {
@@ -130,8 +149,17 @@ public:
   int maxEventsPerTick() const noexcept { return m_maxEventsPerTick; }
   void setMaxEventsPerTick(int m);
 
-  //! The columns that have an outlet, in outlet order.
+  //! The columns played, in outlet order: those of a group where the group
+  //! is.
   std::vector<int> outputColumns() const;
+  //! The outlets of the columns: a group of columns played has one, at its
+  //! first column, its other columns none.
+  std::vector<ColumnOutput> columnOutputs() const;
+
+  //! Columns played as one vector. A group whose columns are not all there
+  //! and played is left out until they are.
+  const ColumnGroups& groups() const noexcept { return m_groups; }
+  void setGroups(const ColumnGroups& g);
 
   //! The table; for a streamed file, its columns only, without rows.
   const TablePtr& table() const noexcept { return m_table; }
@@ -226,6 +254,8 @@ public:
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, selectedColumnsChanged, c)
   void rowOutputChanged(Dataset::RowOutput r)
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, rowOutputChanged, r)
+  void groupsChanged(const Dataset::ColumnGroups& g)
+      E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, groupsChanged, g)
   void timeOutputChanged(Dataset::TimeOutput t)
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, timeOutputChanged, t)
   void rowIndexOutputChanged(bool r)
@@ -260,6 +290,8 @@ public:
   PROPERTY(
       Dataset::RowOutput,
       rowOutput READ rowOutput WRITE setRowOutput NOTIFY rowOutputChanged)
+  PROPERTY(
+      Dataset::ColumnGroups, groups READ groups WRITE setGroups NOTIFY groupsChanged)
   PROPERTY(
       Dataset::TimeOutput,
       timeOutput READ timeOutput WRITE setTimeOutput NOTIFY timeOutputChanged)
@@ -299,6 +331,7 @@ private:
   ColumnSelection m_selection;
   std::vector<int> m_selectedColumns;
   RowOutput m_rowOutput{RowOutput::None};
+  ColumnGroups m_groups;
   TimeOutput m_timeOutput{TimeOutput::None};
   bool m_rowIndexOutput{};
   RowRange m_range;
@@ -343,6 +376,8 @@ Q_DECLARE_METATYPE(Dataset::MissingPolicy)
 W_REGISTER_ARGTYPE(Dataset::MissingPolicy)
 Q_DECLARE_METATYPE(Dataset::RowOutput)
 W_REGISTER_ARGTYPE(Dataset::RowOutput)
+Q_DECLARE_METATYPE(Dataset::ColumnGroups)
+W_REGISTER_ARGTYPE(Dataset::ColumnGroups)
 Q_DECLARE_METATYPE(Dataset::TimeOutput)
 W_REGISTER_ARGTYPE(Dataset::TimeOutput)
 Q_DECLARE_METATYPE(Dataset::ViewMode)
@@ -374,6 +409,45 @@ struct TSerializer<DataStream, Dataset::ColumnRef>
     s.stream().stream >> index;
     r.name = name.toStdString();
     r.index = std::max(-1, int(index));
+  }
+};
+template <>
+struct is_custom_serialized<Dataset::ColumnGroup> : std::true_type
+{
+};
+
+template <>
+struct TSerializer<DataStream, Dataset::ColumnGroup>
+{
+  static void readFrom(DataStream::Serializer& s, const Dataset::ColumnGroup& g)
+  {
+    s.stream() << QString::fromStdString(g.name);
+    s.stream().stream << qint32(g.members.size());
+    for(const auto& m : g.members)
+      s.stream() << QString::fromStdString(m);
+    s.stream() << QString::fromStdString(g.unit);
+  }
+
+  static void writeTo(DataStream::Deserializer& s, Dataset::ColumnGroup& g)
+  {
+    QString name, unit;
+    qint32 count{};
+    s.stream() >> name;
+    s.stream().stream >> count;
+    g.members.clear();
+    if(count > 0 && count <= 4)
+    {
+      g.members.reserve(count);
+      for(qint32 i = 0; i < count; i++)
+      {
+        QString m;
+        s.stream() >> m;
+        g.members.push_back(m.toStdString());
+      }
+    }
+    s.stream() >> unit;
+    g.name = name.toStdString();
+    g.unit = unit.toStdString();
   }
 };
 W_REGISTER_ARGTYPE(std::vector<int>)

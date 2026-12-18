@@ -38,6 +38,8 @@
 #include <QTimer>
 #include <QUrl>
 
+#include <ossia/network/dataspace/dataspace.hpp>
+
 #include <Dataset/ImportDialog.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Readers/CSVReader.hpp>
@@ -150,6 +152,9 @@ struct DialogAnswer
     QObject::connect(&timer, &QTimer::timeout, [this, answer = std::move(answer)] {
       if(auto* w = QApplication::activeModalWidget())
       {
+        // Still reading the file: answered once it shows it
+        if(auto* d = qobject_cast<ImportDialog*>(w); d && !d->ready() && d->readError().isEmpty())
+          return;
         timer.stop();
         asked = true;
         answer(*w);
@@ -597,6 +602,73 @@ TEST_CASE("Dataset drop: the import dialog decides", "[dataset][drop]")
       // The setting is untouched
       CHECK(ctx.settings<Settings::Model>().getDropStorage() == "Linked");
     }
+  });
+}
+
+TEST_CASE("Dataset drop: the dialog offers the groups the names suggest", "[dataset][drop][groups]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    const QString file = canonical(dir.path()) + "/motion.csv";
+    write_file(
+        file,
+        "time,pos_x (m),pos_y (m),pos_z (m),label\n0,1,2,3,a\n0.5,2,3,4,b\n1,3,4,5,c\n");
+
+    for(const bool take : {false, true})
+    {
+      INFO("taken: " << take);
+      setDropSettings(ctx, true, false);
+      QString offer;
+      bool checked = true;
+      DialogAnswer answer{[&](QWidget& w) {
+        auto* d = expectDialog<ImportDialog>(w);
+        if(!d)
+          return;
+        auto* groups = d->findChild<QCheckBox*>("groups");
+        if(!groups)
+        {
+          d->reject();
+          return;
+        }
+        offer = groups->isVisible() ? groups->text() : QString{};
+        checked = groups->isChecked();
+        groups->setChecked(take);
+        d->accept();
+      }};
+      const auto res = drop(*doc, file);
+      CHECK(answer.asked);
+      INFO(offer.toStdString());
+      // Offered, not taken unless asked
+      CHECK(offer == QStringLiteral("Group pos (pos_x, pos_y, pos_z)"));
+      CHECK_FALSE(checked);
+      REQUIRE(res.datasets == 1);
+      auto& proc = *res.dataset;
+      REQUIRE(waitFor([&] { return ready(proc); }));
+      QStringList names;
+      for(auto* o : proc.outlets())
+        names.push_back(o->name());
+      if(take)
+      {
+        CHECK(names == QStringList{"pos", "label"});
+        REQUIRE(proc.groups().size() == 1);
+        CHECK(proc.groups()[0].unit == "position.cart3D");
+        CHECK(proc.outlets()[0]->unit().get() == ossia::unit_t{ossia::cartesian_3d_u{}});
+      }
+      else
+      {
+        CHECK(names == QStringList{"pos_x", "pos_y", "pos_z", "label"});
+        CHECK(proc.groups().empty());
+      }
+    }
+
+    // Without the dialog: no group
+    setDropSettings(ctx, false, false);
+    const auto res = drop(*doc, file);
+    REQUIRE(res.datasets == 1);
+    CHECK(res.dataset->groups().empty());
   });
 }
 
@@ -1100,6 +1172,45 @@ TEST_CASE("Dataset drop: Feather and Parquet files read with their own types", "
       CHECK(t.time.size() == 300);
       CHECK(proc.outlets().size() == t.columns.size());
     }
+  });
+}
+
+TEST_CASE("Dataset import dialog: opens at once, the file read on a worker", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    CSVReader reader;
+    const QString file = canonical(dir.path()) + "/sensors.csv";
+    write_file(file, "time,x,y\n0,1,10\n0.5,2,20\n1.5,3,30\n");
+
+    ImportDialog d{reader, file, false};
+    // Before the event loop turns: open, reading, nothing to accept
+    CHECK_FALSE(d.ready());
+    CHECK(d.busy());
+    auto* reading = d.findChild<QWidget*>("reading");
+    REQUIRE(reading);
+    CHECK(d.findChild<QLabel*>("readingText")->text() == "Reading sensors.csv...");
+    CHECK(d.findChild<QTableWidget*>("preview") == nullptr);
+    d.hideStorage();
+
+    REQUIRE(waitFor([&] { return d.ready(); }));
+    auto* preview = d.findChild<QTableWidget*>("preview");
+    REQUIRE(preview);
+    CHECK(preview->rowCount() == 3);
+    CHECK(d.recipe().timeColumn == 0);
+    CHECK_FALSE(d.findChild<QWidget*>("storage")->isVisibleTo(&d));
+    CHECK_FALSE(d.findChild<QWidget*>("remember")->isVisibleTo(&d));
+    CHECK(d.findChild<QWidget*>("reading") == nullptr);
+
+    // A file that cannot be read: why, in the dialog
+    const QString empty = canonical(dir.path()) + "/empty.csv";
+    write_file(empty, "");
+    ImportDialog e{reader, empty, false};
+    REQUIRE(waitFor([&] { return !e.busy(); }));
+    CHECK_FALSE(e.ready());
+    CHECK_FALSE(e.readError().isEmpty());
+    CHECK(e.findChild<QLabel*>("readingText")->text().contains("Could not import empty.csv"));
   });
 }
 

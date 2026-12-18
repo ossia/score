@@ -1097,6 +1097,7 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
     updatePlot();
     updateCard();
   });
+  con(model, &ProcessModel::groupsChanged, this, [this] { updatePlot(); });
   con(model, &ProcessModel::rangeChanged, this, [this](RowRange r) {
     m_plot->setRange(r);
     updateRangeChip();
@@ -1204,12 +1205,9 @@ void Editor::updatePlot()
 {
   if(!m_model)
     return;
-  DataView::Source src;
-  src.columns = m_model->outputColumns();
-  if(const auto& s = m_model->stream())
-    src.stream = s;
-  else
-    src.table = m_model->table();
+  // All the rows: the range is chosen on them
+  auto src = viewSource(*m_model);
+  src.range = {};
   m_plot->rebuild(src);
 }
 

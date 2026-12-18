@@ -39,14 +39,18 @@ class Segmented;
  * - Playback: following the box or its own clock, interpolation, missing
  *   values; the row, time and index outlets and the events per tick under
  *   Advanced.
- * - Columns: the columns with an outlet, with a search when they are many.
+ * - Columns: the columns with an outlet, with a search when they are many;
+ *   columns selected there grouped as one vector outlet (with a unit:
+ *   position, colour, orientation), ungrouped, or grouped as their names
+ *   suggest.
  * - The editor and the conversion to automations.
  *
  * The widgets have object names ("source", "fileMenu", "browse", "reload",
  * "reveal", "storage", "timing", "timeColumn", "timeUnit", "rate",
  * "interpolation", "missing", "advanced", "rowOutput", "timeOutput",
  * "rowIndexOutput", "maxEvents",
- * "columnSearch", "columns", "editor", "convert") for the tests that drive
+ * "columnSearch", "columns", "group", "ungroup", "suggestGroups", "editor",
+ * "convert") for the tests that drive
  * them.
  */
 class SCORE_PLUGIN_DATASET_EXPORT InspectorWidget final
@@ -77,6 +81,9 @@ private:
   void probeFileColumns();
   void submitRecipe(Recipe r);
   void submitColumns();
+  void updateGroupButtons();
+  //! The columns selected in the list, by index in the table
+  std::vector<int> selectedRows() const;
 
   const score::DocumentContext& m_ctx;
   CommandDispatcher<> m_disp;
@@ -118,6 +125,9 @@ private:
   QSpinBox* m_maxEvents{};
   QLineEdit* m_columnSearch{};
   QListWidget* m_columns{};
+  QToolButton* m_group{};
+  QPushButton* m_ungroup{};
+  QPushButton* m_suggestGroups{};
   QPushButton* m_editor{};
   QPushButton* m_convert{};
   QLabel* m_streamInfo{};

@@ -1,5 +1,9 @@
 #include "DataView.hpp"
 
+#include <Dataset/Model.hpp>
+#include <Dataset/Groups.hpp>
+#include <Dataset/Units.hpp>
+
 #include <Process/Monitoring/Paint.hpp>
 
 #include <score/model/Skin.hpp>
@@ -251,9 +255,7 @@ void DataView::build(const Source& src)
         m_ns.push_back(ns);
       }
     }
-    m_lanes.resize(src.columns.size());
-    for(std::size_t i = 0; i < src.columns.size(); i++)
-      buildOverviewLane(m_lanes[i], src.columns[i], b0, b1);
+    buildLanes(src, b0, b1);
     return;
   }
 
@@ -261,9 +263,123 @@ void DataView::build(const Source& src)
   m_ns.resize(n);
   for(int64_t i = 0; i < n; i++)
     m_ns[i] = double(Playback::rowTime(r, m_span, m_span.first + i));
-  m_lanes.resize(src.columns.size());
-  for(std::size_t i = 0; i < src.columns.size(); i++)
-    buildTableLane(m_lanes[i], src.columns[i]);
+  buildLanes(src, 0, -1);
+}
+
+void DataView::buildLanes(const Source& src, int64_t b0, int64_t b1)
+{
+  // A group is a lane where its first column played is
+  std::vector<const Source::Group*> placed;
+  placed.reserve(src.groups.size());
+  m_lanes.reserve(src.columns.size());
+  for(int c : src.columns)
+  {
+    const Source::Group* g = nullptr;
+    for(const auto& gr : src.groups)
+      if(std::find(gr.columns.begin(), gr.columns.end(), c) != gr.columns.end())
+      {
+        g = &gr;
+        break;
+      }
+    if(g && g->columns.size() >= 2 && g->columns.size() <= 4)
+    {
+      if(std::find(placed.begin(), placed.end(), g) != placed.end())
+        continue;
+      placed.push_back(g);
+      buildGroupLane(m_lanes.emplace_back(), *g, b0, b1);
+    }
+    else if(m_stream)
+      buildOverviewLane(m_lanes.emplace_back(), c, b0, b1);
+    else
+      buildTableLane(m_lanes.emplace_back(), c);
+  }
+}
+
+void DataView::buildGroupLane(Lane& lane, const Source::Group& g, int64_t b0, int64_t b1)
+{
+  const int n = int(g.columns.size());
+  for(int k = 0; k < n; k++)
+  {
+    Lane part;
+    if(m_stream)
+      buildOverviewLane(part, g.columns[k], b0, b1);
+    else
+      buildTableLane(part, g.columns[k]);
+    if(k == 0)
+    {
+      lane = std::move(part);
+      lane.series.resize(std::min<std::size_t>(lane.series.size(), 1));
+    }
+    else if(!part.series.empty())
+    {
+      lane.series.push_back(std::move(part.series[0]));
+    }
+    lane.unknown = lane.unknown || part.unknown;
+  }
+  if(std::ssize(lane.series) != n)
+  {
+    lane.unknown = true;
+    lane.series.clear();
+  }
+  lane.width = int(lane.series.size());
+  lane.members = g.columns;
+  lane.name = g.name;
+  lane.unit = g.unit;
+
+  // A sub-lane is named after its column, less the group's name: "x" for
+  // "pos_x" in "pos"
+  const auto& cols = m_stream ? m_stream->schema.columns : m_table->columns;
+  lane.parts.reserve(n);
+  for(int c : g.columns)
+  {
+    QString name = QString::fromStdString(cols[c].name);
+    if(name.size() > g.name.size() && name.startsWith(g.name, Qt::CaseInsensitive))
+    {
+      QString rest = name.mid(g.name.size());
+      while(!rest.isEmpty()
+            && (rest[0] == '_' || rest[0] == '.' || rest[0] == '-' || rest[0] == ' '))
+        rest.remove(0, 1);
+      if(!rest.isEmpty())
+        name = rest;
+    }
+    lane.parts.push_back(name);
+  }
+
+  // A row is missing where one of the columns is: the vector is not whole
+  if(!m_stream)
+  {
+    const Rows rows{*m_table};
+    const std::size_t count = m_ns.size();
+    const auto absent = [&](std::size_t i) {
+      for(int c : g.columns)
+        if(Playback::missing(rows, c, m_span.first + int64_t(i)))
+          return true;
+      return false;
+    };
+    lane.missing.clear();
+    lane.missingCount = 0;
+    uint32_t i = 0;
+    while(i < count)
+    {
+      while(i < count && !absent(i))
+        i++;
+      const uint32_t begin = i;
+      while(i < count && absent(i))
+        i++;
+      if(i > begin)
+      {
+        lane.missing.push_back({begin, i});
+        lane.missingCount += i - begin;
+      }
+    }
+  }
+}
+
+QString DataView::partName(const Lane& l, int k)
+{
+  if(k >= 0 && k < std::ssize(l.parts))
+    return l.parts[k];
+  return componentName(k);
 }
 
 void DataView::buildTableLane(Lane& lane, int column)
@@ -934,7 +1050,7 @@ QRectF DataView::nameRect(const Layout& l, std::size_t lane, QRectF bounds) cons
     const QRectF row = l.lanes[lane].sub.front();
     QString name = m_lanes[lane].name;
     if(m_lanes[lane].width > 1)
-      name += QStringLiteral(" ") + componentName(0);
+      name += QStringLiteral(" ") + partName(m_lanes[lane], 0);
     const double gutter = labelGutter(l);
     double w = fm.horizontalAdvance(name) + 8.;
     if(gutter > 0.)
@@ -1025,7 +1141,7 @@ void DataView::paintLaneLabels(
   {
     for(std::size_t k = 0; k < lane.series.size() && k < box.sub.size(); k++)
     {
-      const QString letter = componentName(int(k));
+      const QString letter = partName(lane, int(k));
       const QPointF at{k == 0 ? x : x0, k == 0 ? namePos.y() : box.sub[k].top() + lanePad};
       const double w = fm.horizontalAdvance(letter) + 8.;
       if(at.x() + w >= xr)
@@ -1090,7 +1206,10 @@ void DataView::stripCells(
     return;
   const auto& lane = m_lanes[li];
   const Rows r = rows();
-  const auto& info = r.column(lane.column);
+  // Of a group: the column of the sub-lane
+  const int column = sourceColumn(lane, component);
+  const int part = sourceComponent(lane, component);
+  const auto& info = r.column(column);
   out.reserve(grid.size() - 1);
   m_scratch.resize(std::max<std::size_t>(1, info.width));
 
@@ -1112,10 +1231,10 @@ void DataView::stripCells(
         // The overview: the middle of the bucket played there
         const auto& ov = m_stream->overview;
         const int32_t s0
-            = lane.column < std::ssize(ov.firstSeries) ? ov.firstSeries[lane.column] : -1;
+            = column < std::ssize(ov.firstSeries) ? ov.firstSeries[column] : -1;
         if(s0 >= 0 && row >= m_span.first && m_bucketRows > 0)
         {
-          const auto& src = ov.series[s0 + std::min(component, lane.width - 1)];
+          const auto& src = ov.series[s0 + std::min(part, std::max(1, int(info.width)) - 1)];
           const auto q = std::min<int64_t>(row / m_bucketRows, ov.buckets() - 1);
           const float lo = src.min[q], hi = src.max[q];
           if(ossia::safe_isfinite(lo) && ossia::safe_isfinite(hi))
@@ -1131,11 +1250,11 @@ void DataView::stripCells(
       else if(info.storage == Storage::Numeric)
       {
         if(Playback::sample(
-               r, m_span, lane.column, c.ns, em.interpolation, em.missing,
+               r, m_span, column, c.ns, em.interpolation, em.missing,
                {m_scratch.data(), info.width}))
         {
           c.valid = true;
-          c.value = m_scratch[std::min<std::size_t>(component, info.width - 1)];
+          c.value = m_scratch[std::min<std::size_t>(part, info.width - 1)];
           c.row = row;
           const bool step = em.interpolation == Interpolation::Step
                             || info.type == ossia::val_type::BOOL || row >= m_span.last;
@@ -1146,13 +1265,13 @@ void DataView::stripCells(
       }
       else
       {
-        const int64_t held = Playback::heldRow(r, m_span, lane.column, row, em.missing);
+        const int64_t held = Playback::heldRow(r, m_span, column, row, em.missing);
         if(held >= 0)
         {
           c.row = c.next = held;
           if(info.storage == Storage::Ragged)
           {
-            const auto l = r.list(lane.column, held);
+            const auto l = r.list(column, held);
             double sum = 0.;
             int count = 0;
             for(float v : l)
@@ -1164,7 +1283,7 @@ void DataView::stripCells(
             c.valid = count > 0;
             c.value = count > 0 ? float(sum / count) : 0.f;
           }
-          else if(const auto* v = r.any(lane.column, held))
+          else if(const auto* v = r.any(column, held))
           {
             c.text = shortText(*v);
             c.category = category(li, *v);
@@ -1199,7 +1318,7 @@ double DataView::labelGutter(const Layout& l) const
   {
     w = std::max(w, fm.horizontalAdvance(lane.name));
     if(lane.width > 1)
-      w = std::max(w, fm.horizontalAdvance(lane.name + QStringLiteral(" ") + componentName(0)));
+      w = std::max(w, fm.horizontalAdvance(lane.name + QStringLiteral(" ") + partName(lane, 0)));
   }
   // Longer names are elided: the data stays wider than the names
   constexpr double maxGutter = 140.;
@@ -1345,7 +1464,7 @@ void DataView::paintStrip(
       // Its label: in the column of names, or over the first cells
       QString name = k == 0 ? lane.name : QString{};
       if(lane.width > 1)
-        name += (k == 0 ? QStringLiteral(" ") : QString{}) + componentName(k);
+        name += (k == 0 ? QStringLiteral(" ") : QString{}) + partName(lane, k);
       if(gutter > 0.)
         p.fillRect(QRectF{l.visible.left(), row.top(), gutter, row.height()}, sep);
       if(row.height() >= pillHeight - 1.)
@@ -1405,7 +1524,7 @@ void DataView::paintRows(QPainter& p, const Layout& l, const Playhead& ph) const
   {
     const auto& lane = m_lanes[col.lane];
     QString name = lane.width > 1 ? (col.component == 0 ? lane.name + QChar(' ') : QString{})
-                                        + componentName(col.component)
+                                        + partName(lane, col.component)
                                   : lane.name;
     const QRectF t = rowTextRect(col, body.top());
     p.setPen(color(col.lane, col.component));
@@ -1449,7 +1568,8 @@ void DataView::paintRows(QPainter& p, const Layout& l, const Playhead& ph) const
     for(const auto& col : l.columns)
     {
       const auto& lane = m_lanes[col.lane];
-      const auto& info = r.column(lane.column);
+      const int column = sourceColumn(lane, col.component);
+      const auto& info = r.column(column);
       const QRectF cell{col.rect.left() + 2., y + 1., col.rect.width() - 4., rowHeight - 2.};
       const QRectF t = rowTextRect(col, y);
       const auto align = rowAlignment(col.lane);
@@ -1462,7 +1582,7 @@ void DataView::paintRows(QPainter& p, const Layout& l, const Playhead& ph) const
       QString text;
       if(info.storage == Storage::Numeric)
       {
-        const float v = r.numeric(lane.column, row)[col.component];
+        const float v = r.numeric(column, row)[sourceComponent(lane, col.component)];
         if(ossia::safe_isfinite(v))
         {
           const auto& s = lane.series[col.component];
@@ -1558,9 +1678,10 @@ QString DataView::describe(
         if(!r.available(row))
           return viewTr("Row %1: not loaded").arg(row);
         QString v;
-        const auto& info = r.column(lane.column);
+        const int column = sourceColumn(lane, col.component);
+        const auto& info = r.column(column);
         if(info.storage == Storage::Numeric)
-          v = viewNumber(r.numeric(lane.column, row)[col.component]);
+          v = viewNumber(r.numeric(column, row)[sourceComponent(lane, col.component)]);
         else
           v = shortText(r.value(lane.column, row));
         return viewTr("%1, row %2: %3 at %4 s")
@@ -1583,7 +1704,7 @@ QString DataView::describe(
       if(box.sub[s].contains(pos))
         k = s;
     const QString name
-        = lane.width > 1 ? lane.name + QChar('.') + componentName(k) : lane.name;
+        = lane.width > 1 ? lane.name + QChar('.') + partName(lane, k) : lane.name;
 
     // The cell under the mouse in Strip; in Curves the value at that time
     std::vector<double> local;
@@ -1604,7 +1725,7 @@ QString DataView::describe(
       QString value = !c.text.isEmpty() ? c.text
                       : c.valid         ? viewNumber(c.value)
                                         : viewTr("missing");
-      if(!lane.unit.isEmpty() && c.valid)
+      if(!lane.unit.isEmpty() && c.valid && lane.members.empty())
         value += QChar(' ') + lane.unit;
       QString s = viewTr("%1 = %2 at %3 s").arg(name, value, seconds(c.ns * 1e-9));
       if(c.approximate)
@@ -1618,5 +1739,27 @@ QString DataView::describe(
     }
   }
   return {};
+}
+
+DataView::Source viewSource(const ProcessModel& p)
+{
+  DataView::Source src;
+  src.range = p.range();
+  if(const auto& s = p.stream())
+    src.stream = s;
+  else
+    src.table = p.table();
+  src.columns = p.outputColumns();
+  for(const auto& o : p.columnOutputs())
+  {
+    if(o.group < 0)
+      continue;
+    const auto& g = p.groups()[o.group];
+    // Named as the user knows it ("Position (x y z)"), not as ossia does
+    src.groups.push_back(
+        {o.columns, QString::fromStdString(g.name),
+         groupUnitName(groupUnit(g) ? g.unit : std::string{}, int(o.columns.size()))});
+  }
+  return src;
 }
 }

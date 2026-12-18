@@ -1149,3 +1149,104 @@ TEST_CASE("Dataset settings: the storage values of earlier builds", "[dataset][s
     }
   });
 }
+
+TEST_CASE("Dataset process: column groups are saved", "[dataset][serialization][groups]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    QObject* owner = new QObject{&doc->model()};
+
+    TableBuilder b{4};
+    for(auto [c, name] : {std::pair{0, "x"}, {1, "y"}, {2, "z"}, {3, "w"}})
+      b.setName(c, name);
+    for(int r = 0; r < 4; r++)
+    {
+      b.time(r * 1'000'000);
+      for(int c = 0; c < 4; c++)
+        b.number(c, r * 0.1 + c * 0.01, false);
+      b.endRow();
+    }
+    ProcessModel proc{TimeVal::fromMsecs(1000.), Id<Process::ProcessModel>{1}, owner};
+    proc.setStorage(StorageMode::Embedded);
+    proc.setTable(b.finalize());
+    // A quaternion, and a group by hand of what is left: none; then a plain
+    // vector of two of them by hand
+    const ColumnGroups groups{
+        {"q", {"x", "y", "z", "w"}, "orientation.quaternion"},
+        {"pair", {"x", "y"}, ""}};
+    proc.setGroups(groups);
+    // The second group shares columns with the first: left out
+    CHECK(outlets(proc) == std::vector<OutletInfo>{{ProcessModel::groupOutletId(0), "q"}});
+    CHECK(outletUnits(proc) == std::vector<QString>{"orientation.quaternion"});
+
+    const Process::ProcessModel& base = proc;
+    {
+      const QByteArray json = processJson(base);
+      CHECK(json.contains("\"Groups\""));
+      auto clone = fromJson(json, doc->context(), owner);
+      REQUIRE(clone);
+      CHECK(clone->groups() == groups);
+      checkProperties(proc, *clone);
+      CHECK(processJson(*clone) == json);
+      delete clone;
+    }
+    {
+      const QByteArray bytes = score::marshall<DataStream>(base);
+      auto clone = fromBytes(bytes, doc->context(), owner);
+      REQUIRE(clone);
+      CHECK(clone->groups() == groups);
+      checkProperties(proc, *clone);
+      delete clone;
+    }
+
+    // Malformed groups in a document are left out, not half read
+    {
+      QByteArray json = processJson(base);
+      json.replace("\"orientation.quaternion\"", "42");
+      json.replace("\"pair\"", "[]");
+      auto clone = fromJson(json, doc->context(), owner);
+      REQUIRE(clone);
+      REQUIRE(clone->groups().size() == 1);
+      CHECK(clone->groups()[0].name == "q");
+      CHECK(clone->groups()[0].unit.empty());
+      delete clone;
+    }
+  });
+}
+
+TEST_CASE("Dataset process: grouping is one undo step", "[dataset][serialization][groups]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = dynamic_cast<ProcessModel*>(score::test::add_process(
+        *doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+    REQUIRE(proc);
+    TableBuilder b{3};
+    for(auto [c, name] : {std::pair{0, "r"}, {1, "g"}, {2, "b"}})
+      b.setName(c, name);
+    for(int r = 0; r < 4; r++)
+    {
+      for(int c = 0; c < 3; c++)
+        b.number(c, 0.25 * r, false);
+      b.endRow();
+    }
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new SetStorage{*proc, StorageMode::Embedded});
+    proc->setTable(b.finalize());
+    CHECK(outlets(*proc).size() == 3);
+
+    const auto suggested = suggestGroups(proc->table()->columns);
+    REQUIRE(suggested.size() == 1);
+    CHECK(suggested[0].unit == "color.rgb");
+    disp.submit(new SetGroups{*proc, suggested, doc->context()});
+    CHECK(outlets(*proc) == std::vector<OutletInfo>{{ProcessModel::groupOutletId(0), "color"}});
+    CHECK(outletUnits(*proc) == std::vector<QString>{"color.rgb"});
+    doc->commandStack().undo();
+    CHECK(proc->groups().empty());
+    CHECK(outlets(*proc) == std::vector<OutletInfo>{{1000, "r"}, {1001, "g"}, {1002, "b"}});
+    doc->commandStack().redo();
+    CHECK(proc->groups() == suggested);
+  });
+}

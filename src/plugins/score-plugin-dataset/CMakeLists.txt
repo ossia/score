@@ -7,6 +7,7 @@ find_package(${QT_VERSION} REQUIRED COMPONENTS Core Widgets)
 set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Table.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Units.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Groups.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Rows.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Stream.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/StreamWindow.hpp"
@@ -49,6 +50,7 @@ set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Table.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ApplicationPlugin.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Units.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Groups.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Stream.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/StreamWindow.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Reader.cpp"
@@ -161,9 +163,10 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     SOURCES tests/ReaderTest.cpp
     PLUGINS score_plugin_dataset)
 
-  # The unit texts of files mapped to ossia units, or kept as text.
+  # The unit texts of files mapped to ossia units, or kept as text; the
+  # columns whose names go together grouped as one vector.
   score_add_test(score_plugin_dataset_units_test
-    SOURCES tests/UnitsTest.cpp
+    SOURCES tests/UnitsTest.cpp tests/GroupsTest.cpp
     PLUGINS score_plugin_dataset)
 
   # The Feather and Parquet readers on files of every codec written by pyarrow

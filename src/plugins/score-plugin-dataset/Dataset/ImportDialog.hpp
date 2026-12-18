@@ -1,6 +1,7 @@
 #pragma once
 #include <QDialog>
 
+#include <Dataset/Groups.hpp>
 #include <Dataset/Reader.hpp>
 
 #include <score_plugin_dataset_export.h>
@@ -18,6 +19,7 @@ class QLabel;
 class QListWidget;
 class QSpinBox;
 class QTableWidget;
+class QVBoxLayout;
 
 namespace Dataset
 {
@@ -34,10 +36,10 @@ class Segmented;
  * The settings are one form: the table, how the file is parsed, the time
  * (the rate only where it applies) and the storage.
  *
- * The widgets have object names ("part", "preview", "summary", "delimiter",
- * "header", "skipRows", "timeColumn", "timeUnit", "timeUnitHint", "rate",
- * "columns", "storageGroup", "storage", "remember") for the tests that
- * answer it.
+ * The widgets have object names ("part", "preview", "summary",
+ * "summaryWarning", "delimiter", "header", "skipRows", "timeColumn", "timeUnit",
+ * "timeUnitHint", "rate", "columns", "groups", "storage", "remember")
+ * for the tests that answer it.
  */
 class SCORE_PLUGIN_DATASET_EXPORT ImportDialog final : public QDialog
 {
@@ -46,12 +48,26 @@ public:
   ImportDialog(
       const Reader& reader, const QString& path, Probe probe, bool embed,
       QWidget* parent = nullptr);
+  //! Opens at once, "Reading…", and probes the file on a worker: the rest
+  //! appears when the probe is back, or why it could not be read.
+  ImportDialog(
+      const Reader& reader, const QString& path, bool embed, QWidget* parent = nullptr);
   ~ImportDialog() override;
+
+  //! The probe is there and the widgets with it. Until then, only Cancel.
+  bool ready() const noexcept { return m_ready; }
+  //! Why the file could not be read, when it could not.
+  const QString& readError() const noexcept { return m_readError; }
+  //! The probe the dialog started from, or the last one asked.
+  const Probe& probe() const noexcept { return m_probe; }
 
   //! The recipe the widgets describe.
   Recipe recipe() const;
   //! Embed the table in the document rather than reference the file.
   bool embed() const;
+  //! The columns to play as one vector: those the names suggest, among the
+  //! columns read, when the user takes the suggestion.
+  ColumnGroups groups() const;
   //! The storage chosen becomes the default of the next drops.
   bool rememberStorage() const;
   //! For a file that replaces the one of a linked Dataset: it is linked too,
@@ -79,6 +95,7 @@ public:
   bool busy() const noexcept { return m_probing || m_spanning; }
 
 private:
+  void build(Probe probe, bool embed);
   //! @p partChanged: another table, whose columns and time column are its own.
   //! On a worker; one at a time, the last settings read when it returns.
   void reprobe(bool partChanged = false);
@@ -95,10 +112,17 @@ private:
   void updateAccept();
   void updateSummary();
   void markTimeColumn();
+  void updateGroups();
 
   const Reader& m_reader;
   QString m_path;
   Probe m_probe;
+  QVBoxLayout* m_top{};
+  QWidget* m_reading{};
+  QLabel* m_readingText{};
+  QString m_readError;
+  bool m_ready{};
+  bool m_hideStorage{};
 
   bool m_probing{};
   bool m_probeAgain{};
@@ -126,10 +150,17 @@ private:
   QLabel* m_timeUnitHint{};
   QDoubleSpinBox* m_rate{};
   QListWidget* m_columns{};
+  QCheckBox* m_groups{};
+  ColumnGroups m_suggestedGroups;
   Segmented* m_storage{};
   QCheckBox* m_remember{};
   QDialogButtonBox* m_buttons{};
 };
+
+//! The groups the names of the columns of a probe suggest, among the
+//! columns @p r reads: what the import dialog offers.
+SCORE_PLUGIN_DATASET_EXPORT
+ColumnGroups suggestGroups(const Probe& p, const Recipe& r);
 
 //! The names of the time units, in TimeUnit order.
 SCORE_PLUGIN_DATASET_EXPORT

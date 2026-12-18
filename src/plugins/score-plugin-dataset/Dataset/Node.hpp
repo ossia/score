@@ -10,6 +10,7 @@
 
 #include <score_plugin_dataset_export.h>
 
+#include <array>
 #include <atomic>
 #include <memory>
 #include <span>
@@ -42,10 +43,15 @@ struct NodeOutput
     //! The time of the row, in NodeParams::timeOutput
     Time,
     //! The index of the row in the table
-    RowIndex
+    RowIndex,
+    //! Columns of one number each, as one vecN
+    Group
   } kind{Column};
   //! Column: index in the table.
   int column{-1};
+  //! Group: the columns, in the order of the vector
+  std::array<int, 4> members{-1, -1, -1, -1};
+  int count{};
 };
 
 /**
@@ -120,6 +126,9 @@ private:
     int column{-1};
     //! Numeric columns: floats per row; 0 for the others
     uint32_t width{};
+    //! Group: its columns
+    std::array<int, 4> members{};
+    int count{};
     Pending pending;
   };
 
@@ -143,6 +152,8 @@ private:
   void emitAt(double ns, int64_t frame, bool interpolatedOnly) noexcept;
   void writeColumn(Out& o, int64_t row, int64_t frame) noexcept;
   void writeNumeric(Out& o, std::span<const float> v, int64_t frame) noexcept;
+  void writeGroup(Out& o, int64_t row, int64_t frame) noexcept;
+  void writeVector(Out& o, int64_t frame) noexcept;
   ossia::value rowValue(int64_t row) const;
   ossia::value flagsValue(int64_t row) const;
   float timeValue(int64_t row) const noexcept;

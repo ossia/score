@@ -202,6 +202,14 @@ public:
   using SetOutletProperty::SetOutletProperty;
 };
 
+//! Columns played as one vector, or no longer.
+class SetGroups final : public SetOutletProperty<ProcessModel::p_groups>
+{
+  SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetGroups, "Group columns")
+public:
+  using SetOutletProperty::SetOutletProperty;
+};
+
 class SetTimeOutput final : public SetOutletProperty<ProcessModel::p_timeOutput>
 {
   SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetTimeOutput, "Set time outlet")

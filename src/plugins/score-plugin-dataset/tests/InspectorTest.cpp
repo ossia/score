@@ -23,6 +23,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QMenu>
 #include <QCoreApplication>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
@@ -377,6 +378,112 @@ TEST_CASE(
     CHECK(sm.cables.find(cable) == sm.cables.end());
     stack.undo();
     CHECK(onTime());
+    requireConsistentCables(sm, {&data, &other}, dc);
+  });
+}
+
+TEST_CASE(
+    "Dataset inspector: columns grouped as one vector outlet", "[dataset][inspector][groups]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/motion.csv";
+    write_file(
+        file,
+        "time,x (m),y (m),z (m),yaw (deg),pitch (deg),roll (deg),label\n"
+        "0,1,2,3,10,20,30,a\n1,2,3,4,11,21,31,b\n");
+
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+    auto& stack = doc->commandStack();
+    auto& data = addDataset(*doc);
+    auto& other = addDataset(*doc);
+    loadFile(*doc, data, file);
+    REQUIRE(outletNames(data) == QStringList{"x", "y", "z", "yaw", "pitch", "roll", "label"});
+
+    InspectorWidget inspector{data, dc, nullptr};
+    auto* columns = inspector.findChild<QListWidget*>("columns");
+    auto* group = inspector.findChild<QToolButton*>("group");
+    auto* ungroup = inspector.findChild<QPushButton*>("ungroup");
+    auto* suggest = inspector.findChild<QPushButton*>("suggestGroups");
+    REQUIRE(columns);
+    REQUIRE(group);
+    REQUIRE(ungroup);
+    REQUIRE(suggest);
+    const auto select = [&](std::initializer_list<int> rows) {
+      columns->clearSelection();
+      for(int r : rows)
+        columns->item(r)->setSelected(true);
+    };
+
+    // Two numbers to group; not text, not one alone
+    select({0});
+    CHECK(!group->isEnabled());
+    select({0, 6});
+    CHECK(!group->isEnabled());
+    select({0, 1, 2});
+    REQUIRE(group->isEnabled());
+    CHECK(!ungroup->isEnabled());
+
+    // The menu: a plain vec3, or with a unit
+    group->menu()->aboutToShow();
+    auto* asPosition = group->menu()->findChild<QAction*>("position.cart3D");
+    REQUIRE(asPosition);
+    REQUIRE(group->menu()->findChild<QAction*>("vec"));
+    const int before = stack.currentIndex();
+    asPosition->trigger();
+    CHECK(stack.currentIndex() == before + 1);
+    REQUIRE(data.groups().size() == 1);
+    CHECK(data.groups()[0].members == std::vector<std::string>{"x", "y", "z"});
+    CHECK(outletNames(data) == QStringList{"position", "yaw", "pitch", "roll", "label"});
+    auto* pos = outletNamed(data, "position");
+    CHECK(pos->unit().get() == ossia::unit_t{ossia::cartesian_3d_u{}});
+    // The list says where each column is played
+    CHECK(columns->item(0)->text().contains(QStringLiteral("→ position")));
+
+    // A cable on the group
+    const auto cable = getStrongId(sm.cables);
+    CommandDispatcher<>{dc.commandStack}.submit(new Dataflow::CreateCable{
+        sm, cable, Process::CableType::ImmediateGlutton, *pos, other.position()});
+    const auto onGroup = [&] {
+      auto [src, snk] = ends(sm, cable, dc);
+      return src && src->name() == "position" && snk == &other.position();
+    };
+    REQUIRE(onGroup());
+
+    // The rest as the names suggest: yaw pitch roll in degrees
+    suggest->click();
+    REQUIRE(data.groups().size() == 2);
+    CHECK(data.groups()[1].unit == "orientation.euler");
+    CHECK(outletNames(data) == QStringList{"position", "orientation", "label"});
+    CHECK(onGroup());
+
+    // The file read again with a column before them: the groups and the cable
+    // stay
+    write_file(
+        file,
+        "time,n,x (m),y (m),z (m),yaw (deg),pitch (deg),roll (deg),label\n"
+        "0,9,1,2,3,10,20,30,a\n1,9,2,3,4,11,21,31,b\n");
+    data.reload();
+    waitLoaded(data);
+    CHECK(outletNames(data) == QStringList{"n", "position", "orientation", "label"});
+    CHECK(onGroup());
+    requireConsistentCables(sm, {&data, &other}, dc);
+
+    // Ungrouped: the columns again, the cable of the group goes with it; undo
+    // gives both back
+    select({1});
+    REQUIRE(ungroup->isEnabled());
+    ungroup->click();
+    CHECK(data.groups().size() == 1);
+    CHECK(outletNames(data) == QStringList{"n", "x", "y", "z", "orientation", "label"});
+    CHECK(sm.cables.find(cable) == sm.cables.end());
+    stack.undo();
+    CHECK(outletNames(data) == QStringList{"n", "position", "orientation", "label"});
+    CHECK(onGroup());
     requireConsistentCables(sm, {&data, &other}, dc);
   });
 }
