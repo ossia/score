@@ -129,3 +129,35 @@ TEST_CASE("On Windows the bundle's DLLs come first on the PATH", "[gstreamer]")
     CHECK(find(env, "PATH") == std::optional<std::string>{"C:\\A\\gstreamer\\bin"});
   }
 }
+
+TEST_CASE("The GLib version is read from the library's file name", "[gstreamer]")
+{
+  CHECK(glibMinorVersion("libglib-2.0.so.0.8200.4") == 82);
+  CHECK(glibMinorVersion("libglib-2.0.so.0.9002.2") == 90);
+  CHECK(glibMinorVersion("libglib-2.0.so.0.6800.4") == 68);
+  CHECK(glibMinorVersion("/usr/lib64/libglib-2.0.so.0.7400.6") == 74);
+  CHECK(glibMinorVersion("libglib-2.0.so.0") == -1);
+  CHECK(glibMinorVersion("libgobject-2.0.so.0.8200.4") == -1);
+}
+
+TEST_CASE("The newer GLib serves the whole process", "[gstreamer]")
+{
+  // Arch, Fedora: the system's, which its GTK 4 needs
+  CHECK(useSystemGLib(82, 90));
+  // AlmaLinux 9, Debian 12: the bundle's, which GStreamer needs
+  CHECK(!useSystemGLib(82, 68));
+  CHECK(!useSystemGLib(82, 74));
+  CHECK(!useSystemGLib(82, 82));
+  // No GLib on the system
+  CHECK(!useSystemGLib(82, -1));
+}
+
+TEST_CASE("On the system's GLib, GIO keeps the system's modules", "[gstreamer]")
+{
+  auto b = bundleLayout("/app/usr/bin", BundlePlatform::Linux);
+  b.systemGLib = true;
+  const auto env = bundleEnvironment(b, "/r.bin", BundlePlatform::Linux, "");
+  CHECK(!find(env, "GIO_MODULE_DIR"));
+  CHECK(!find(env, "GIO_EXTRA_MODULES"));
+  CHECK(find(env, "GST_PLUGIN_SYSTEM_PATH_1_0").has_value());
+}
