@@ -8,6 +8,7 @@
 #include <Explorer/Explorer/Column.hpp>
 
 #include <score/document/DocumentContext.hpp>
+#include <score/tools/std/HashMap.hpp>
 
 #include <QAbstractItemModel>
 #include <QString>
@@ -74,6 +75,11 @@ public:
   explicit DeviceExplorerModel(DeviceDocumentPlugin&, QObject* parent);
 
   ~DeviceExplorerModel();
+
+  //! The node of an address, as Device::try_getNodeFromAddress finds it: by
+  //! the names of its parents the first time, then at once until the tree's
+  //! rows or names change
+  Device::Node* findNode(const State::Address& addr) const;
 
   Device::Node& rootNode() override { return m_rootNode; }
 
@@ -209,6 +215,8 @@ private:
   const score::CommandStackFacade& m_cmdQ;
 
   DeviceExplorerView* m_view{};
+
+  mutable score::hash_map<State::Address, Device::Node*> m_nodeOfAddress;
 };
 
 // Will update the tree and return the messages corresponding to the selected

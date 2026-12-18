@@ -1697,6 +1697,12 @@ score_add_test(test_unit_device_tree_reload
   APP
   PLUGINS score_plugin_deviceexplorer score_lib_device score_lib_state)
 
+# A value reported for an address reaches the node it names, and only it
+score_add_test(test_unit_explorer_value_lookup
+  SOURCES ExplorerValueLookupTest.cpp
+  APP
+  PLUGINS score_plugin_deviceexplorer score_lib_device score_lib_state)
+
 # Cancelling a Learn takes back what it added without taking the device down.
 score_add_test(test_unit_learn_rollback
   SOURCES LearnRollbackTest.cpp
