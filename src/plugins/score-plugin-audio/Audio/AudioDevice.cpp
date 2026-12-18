@@ -28,6 +28,8 @@
 #include <QRadioButton>
 #include <QTableWidget>
 
+#include <algorithm>
+
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Dataflow::AudioDevice)
 namespace Dataflow
@@ -348,8 +350,19 @@ class AudioAddressDialog final : public Device::AddressDialog
 public:
   void updateType(int idx)
   {
+    // The channels the device has, not the counts saved in the settings: with
+    // "Default device" they are those of the system's default device. At
+    // least the saved ones still: an engine without outputs (the dummy one)
+    // or not running yet does not hide those of the sound card a document is
+    // prepared for, and mapping channels a card does not have is harmless.
+    // An address being edited keeps the channels it is mapped to, whatever the
+    // card of the moment has.
     auto& set = score::AppContext().settings<Audio::Settings::Model>();
-    updateType(idx, set.getDefaultIn(), set.getDefaultOut());
+    auto& audio = score::GUIAppContext().guiApplicationPlugin<Audio::ApplicationPlugin>();
+    const auto [inputs, outputs] = audio.channels();
+    updateType(
+        idx, std::max({inputs, set.getDefaultIn(), m_mappedInputs}),
+        std::max({outputs, set.getDefaultOut(), m_mappedOutputs}));
   }
   void init()
   {
@@ -413,6 +426,24 @@ public:
       : AudioAddressDialog{dev, ctx, parent}
   {
     m_nameEdit.setText(addr.name);
+    if(auto it = addr.extendedAttributes.find("audio-mapping");
+       it != addr.extendedAttributes.end())
+    {
+      if(auto mpng = ossia::any_cast<ossia::audio_mapping>(&it->second))
+      {
+        int mapped = 0;
+        for(int c : *mpng)
+          mapped = std::max(mapped, c + 1);
+        auto kind = addr.extendedAttributes.find("audio-kind");
+        if(kind != addr.extendedAttributes.end())
+        {
+          if(auto k = ossia::any_cast<std::string>(&kind->second); k && *k == "in")
+            m_mappedInputs = mapped;
+          else if(k && *k == "out")
+            m_mappedOutputs = mapped;
+        }
+      }
+    }
     {
       auto it = addr.extendedAttributes.find("audio-channels");
       if(it == addr.extendedAttributes.end())
@@ -490,7 +521,7 @@ public:
         }
         for(int j = 0; j < m_channels.value(); j++)
         {
-          auto g = new QButtonGroup;
+          auto g = new QButtonGroup{this};
           g->setExclusive(true);
           m_groups.push_back(g);
           for(int i = 0; i < inputs; i++)
@@ -512,7 +543,7 @@ public:
 
         for(int j = 0; j < m_channels.value(); j++)
         {
-          auto g = new QButtonGroup;
+          auto g = new QButtonGroup{this};
           g->setExclusive(true);
           m_groups.push_back(g);
           for(int i = 0; i < outputs; i++)
@@ -581,6 +612,9 @@ public:
   QDialogButtonBox m_buttons;
   std::vector<QButtonGroup*> m_groups;
   std::vector<std::vector<QRadioButton*>> m_checkboxes;
+  //! The channels of the card the edited address is mapped to
+  int m_mappedInputs{};
+  int m_mappedOutputs{};
 };
 
 Device::AddressDialog* AudioProtocolFactory::makeAddAddressDialog(

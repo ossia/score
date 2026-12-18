@@ -2730,6 +2730,41 @@ if(APPLE)
   endif()
 endif()
 
+# The WASAPI (miniaudio) backend, Windows' default driver, on the machine's
+# default devices: it must play on a machine with no capture endpoint.
+# Opens a real playback endpoint in shared mode and plays silence.
+if(WIN32 AND TARGET score_plugin_audio)
+  score_add_test(test_hw_wasapi_default_device
+    SOURCES WasapiDefaultDeviceTest.cpp
+    APP
+    PLUGINS score_plugin_audio)
+  # As score-plugin-audio: the declarations only, the implementation is in ossia
+  target_include_directories(test_hw_wasapi_default_device SYSTEM PRIVATE
+    "${OSSIA_3RDPARTY_FOLDER}/miniaudio")
+  set_tests_properties(test_hw_wasapi_default_device PROPERTIES
+    LABELS "hardware;wasapi" RUN_SERIAL TRUE TIMEOUT 300)
+
+  # ... and a document's audio device has the channels of the default output,
+  # whatever the count saved in the settings. Plays silence.
+  score_add_test(test_hw_wasapi_audio_device_channels
+    SOURCES WasapiAudioDeviceChannelsTest.cpp
+    APP
+    PLUGINS score_plugin_audio score_plugin_deviceexplorer score_lib_device)
+  target_include_directories(test_hw_wasapi_audio_device_channels SYSTEM PRIVATE
+    "${OSSIA_3RDPARTY_FOLDER}/miniaudio")
+  set_tests_properties(test_hw_wasapi_audio_device_channels PROPERTIES
+    LABELS "hardware;wasapi" RUN_SERIAL TRUE TIMEOUT 300)
+endif()
+
+# The "Add address" dialog of the audio device maps the channels the engine
+# opened, not the counts saved in the settings.
+if(TARGET score_plugin_audio)
+  score_add_test(test_unit_audio_device_channels
+    SOURCES AudioDeviceChannelsTest.cpp
+    APP
+    PLUGINS score_plugin_audio score_plugin_deviceexplorer score_lib_device)
+endif()
+
 score_add_test(test_unit_vector_domain_scalar
   SOURCES VectorDomainScalarTest.cpp)
 if(TARGET score_plugin_avnd)

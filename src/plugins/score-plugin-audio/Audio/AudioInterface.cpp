@@ -12,6 +12,11 @@ namespace Audio
 
 AudioFactory::~AudioFactory() { }
 
+std::pair<int, int> AudioFactory::engineChannels(const Settings::Model& set)
+{
+  return {set.getDefaultIn(), set.getDefaultOut()};
+}
+
 QComboBox*
 AudioFactory::addBufferSizeWidget(QWidget& widg, Settings::Model& m, Settings::View& v)
 {

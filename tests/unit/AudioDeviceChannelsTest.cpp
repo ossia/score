@@ -1,0 +1,251 @@
+// App test: the channels the "Add address" dialog of the audio device maps.
+//
+// The dialog sized its matrix with the counts saved in the audio settings. With
+// "Default device", the engine opens the channels of the system's default
+// device, which the settings do not hold: with an 8-channel default output and
+// 2 saved, outputs 3 to 8 could not be mapped, and after "No device" (0 saved)
+// then "Default device", there was nothing to map at all. The dialog now asks
+// the audio plug-in for the channels of the running engine.
+//
+// The engine here stands for one opened on such a default device: its
+// channels differ from the saved ones. The WASAPI test does it with a real one.
+
+#include <Explorer/DeviceList.hpp>
+#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
+
+#include <Device/Protocol/DeviceInterface.hpp>
+#include <Device/Protocol/ProtocolFactoryInterface.hpp>
+#include <Device/Protocol/ProtocolList.hpp>
+
+#include <Audio/AudioApplicationPlugin.hpp>
+#include <Audio/AudioDevice.hpp>
+#include <Audio/PipeWireInterface.hpp>
+#include <Audio/Settings/Model.hpp>
+
+#include <score/application/GUIApplicationContext.hpp>
+#include <score/document/DocumentContext.hpp>
+
+#include <core/document/Document.hpp>
+
+#include <ossia/audio/audio_engine.hpp>
+#include <ossia/audio/audio_parameter.hpp>
+
+#include <QApplication>
+#include <QComboBox>
+#include <QTableWidget>
+
+#include <catch2/catch_all.hpp>
+#include <score_test/App.hpp>
+#include <score_test/Document.hpp>
+
+#include <memory>
+#include <optional>
+
+namespace
+{
+//! An engine as opened on a device: only its channels matter here.
+struct OpenedEngine final : ossia::audio_engine
+{
+  OpenedEngine(int inputs, int outputs)
+  {
+    effective_inputs = inputs;
+    effective_outputs = outputs;
+  }
+  bool running() const override { return false; }
+  void stop() override { }
+};
+
+struct Columns
+{
+  int in{-1};
+  int out{-1};
+};
+
+//! The columns of the mapping matrix of the "Add address" dialog of the
+//! document's audio device, for an input then for an output.
+Columns dialogColumns(const score::GUIApplicationContext& ctx, score::Document& doc)
+{
+  auto* dev = doc.context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice();
+  REQUIRE(dev);
+  auto* proto = ctx.interfaces<Device::ProtocolFactoryList>().get(
+      Dataflow::AudioProtocolFactory::static_concreteKey());
+  REQUIRE(proto);
+
+  std::unique_ptr<Device::AddressDialog> dialog{
+      proto->makeAddAddressDialog(*dev, doc.context(), nullptr)};
+  REQUIRE(dialog);
+  auto* matrix = dialog->findChild<QTableWidget*>();
+  auto* type = dialog->findChild<QComboBox*>();
+  REQUIRE(matrix);
+  REQUIRE(type);
+
+  Columns res;
+  REQUIRE(type->currentIndex() == 0); // In
+  res.in = matrix->columnCount();
+
+  type->setCurrentIndex(1); // Out: updated through a queued connection
+  QApplication::processEvents();
+  QApplication::processEvents();
+  res.out = matrix->columnCount();
+  return res;
+}
+}
+
+TEST_CASE(
+    "The audio address dialog maps the channels the engine opened",
+    "[audio][device][dialog]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& audio = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>();
+    auto& set = ctx.settings<Audio::Settings::Model>();
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    REQUIRE(audio.audio);
+    const auto running = audio.audio;
+
+    // An 8-channel default output, 2 saved
+    set.setDefaultIn(2);
+    set.setDefaultOut(2);
+    audio.audio = std::make_shared<OpenedEngine>(4, 8);
+    CHECK(audio.channels() == std::pair{4, 8});
+    {
+      const auto c = dialogColumns(ctx, *doc);
+      CHECK(c.in == 4);
+      CHECK(c.out == 8);
+    }
+
+    // "No device", which saved 0, then "Default device", a stereo one
+    set.setDefaultIn(0);
+    set.setDefaultOut(0);
+    audio.audio = std::make_shared<OpenedEngine>(0, 2);
+    {
+      const auto c = dialogColumns(ctx, *doc);
+      CHECK(c.in == 0);
+      CHECK(c.out == 2);
+    }
+
+    // What the engine opened is not saved over the settings
+    CHECK(set.getDefaultIn() == 0);
+    CHECK(set.getDefaultOut() == 0);
+
+    // The dummy engine opens no output: those saved for the sound card the
+    // document is prepared for are still offered
+    audio.audio = running;
+    set.setDefaultIn(2);
+    set.setDefaultOut(6);
+    CHECK(audio.channels().second == 0);
+    {
+      const auto c = dialogColumns(ctx, *doc);
+      CHECK(c.out == 6);
+    }
+
+    // No engine running: the channels the engine of the settings will open
+    audio.audio.reset();
+    CHECK(audio.channels() == std::pair{2, 0});
+    audio.audio = running;
+    set.setDefaultOut(2);
+  });
+}
+
+namespace
+{
+//! An address of the audio device, accepted unchanged in its "Edit" dialog
+Device::AddressSettings
+editUnchanged(score::Document& doc, const Device::AddressSettings& addr)
+{
+  auto& ctx = score::GUIAppContext();
+  auto* dev = doc.context().plugin<Explorer::DeviceDocumentPlugin>().list().audioDevice();
+  REQUIRE(dev);
+  auto* proto = ctx.interfaces<Device::ProtocolFactoryList>().get(
+      Dataflow::AudioProtocolFactory::static_concreteKey());
+  REQUIRE(proto);
+  std::unique_ptr<Device::AddressDialog> dialog{
+      proto->makeEditAddressDialog(addr, *dev, doc.context(), nullptr)};
+  REQUIRE(dialog);
+  QApplication::processEvents();
+  QApplication::processEvents();
+  return dialog->getSettings();
+}
+
+Device::AddressSettings mapped(std::string kind, ossia::audio_mapping channels)
+{
+  Device::AddressSettings addr;
+  addr.name = "mapped";
+  addr.extendedAttributes["audio-kind"] = std::move(kind);
+  addr.extendedAttributes["audio-channels"] = int(channels.size());
+  addr.extendedAttributes["audio-mapping"] = std::move(channels);
+  return addr;
+}
+
+std::optional<ossia::audio_mapping> mappingOf(const Device::AddressSettings& addr)
+{
+  auto it = addr.extendedAttributes.find("audio-mapping");
+  if(it == addr.extendedAttributes.end())
+    return std::nullopt;
+  return ossia::any_cast<ossia::audio_mapping>(it->second);
+}
+}
+
+TEST_CASE(
+    "Editing an audio address keeps the channels it is mapped to",
+    "[audio][device][dialog]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& audio = ctx.guiApplicationPlugin<Audio::ApplicationPlugin>();
+    auto& set = ctx.settings<Audio::Settings::Model>();
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    REQUIRE(audio.audio);
+
+    // Mapped on an 8-channel card, edited with a smaller one, the dummy
+    // engine, or none at all: OK without a change keeps the mapping.
+    const ossia::audio_mapping out{6, 7};
+    const ossia::audio_mapping in{4, 5};
+    for(int saved : {8, 2, 0})
+    {
+      INFO("saved: " << saved);
+      set.setDefaultIn(saved);
+      set.setDefaultOut(saved);
+      CHECK(mappingOf(editUnchanged(*doc, mapped("out", out))) == out);
+      CHECK(mappingOf(editUnchanged(*doc, mapped("in", in))) == in);
+    }
+
+    // Within what the card has, as before
+    set.setDefaultIn(2);
+    set.setDefaultOut(2);
+    const ossia::audio_mapping swapped{1, 0};
+    CHECK(mappingOf(editUnchanged(*doc, mapped("out", swapped))) == swapped);
+  });
+}
+
+#if defined(OSSIA_AUDIO_PIPEWIRE)
+TEST_CASE(
+    "PipeWire opens a port per output name saved", "[audio][device][pipewire]")
+{
+  // No connection to the session's PipeWire daemon: only the counts matter
+  qputenv("PIPEWIRE_REMOTE", "score-test-no-such-server");
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& set = ctx.settings<Audio::Settings::Model>();
+    const auto names_in = set.getInputNames();
+    const auto names_out = set.getOutputNames();
+    Audio::PipeWireAudioFactory pipewire;
+
+    set.setInputNames({"a", "b", "c"});
+    set.setOutputNames({"1", "2", "3", "4", "5", "6", "7", "8"});
+    set.setDefaultIn(2);
+    set.setDefaultOut(2);
+    CHECK(pipewire.engineChannels(set) == std::pair{3, 8});
+
+    set.setInputNames({});
+    set.setOutputNames({"1"});
+    set.setDefaultIn(2);
+    set.setDefaultOut(4);
+    CHECK(pipewire.engineChannels(set) == std::pair{2, 4});
+
+    set.setInputNames(names_in);
+    set.setOutputNames(names_out);
+    set.setDefaultOut(2);
+  });
+  qunsetenv("PIPEWIRE_REMOTE");
+}
+#endif

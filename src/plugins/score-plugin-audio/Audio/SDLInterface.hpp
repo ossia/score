@@ -35,6 +35,12 @@ public:
     return std::make_shared<ossia::sdl_protocol>(rate, bs);
   }
 
+  //! A stereo output, and no input
+  std::pair<int, int> engineChannels(const Audio::Settings::Model&) override
+  {
+    return {0, 2};
+  }
+
   QWidget* make_settings(
       Audio::Settings::Model& m, Audio::Settings::View& v,
       score::SettingsCommandDispatcher& m_disp, QWidget* parent) override

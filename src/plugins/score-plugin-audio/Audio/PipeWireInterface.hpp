@@ -34,6 +34,7 @@ public:
   QString prettyName() const override;
   std::shared_ptr<ossia::audio_engine> make_engine(
       const Audio::Settings::Model& set, const score::ApplicationContext& ctx) override;
+  std::pair<int, int> engineChannels(const Audio::Settings::Model& set) override;
 
   void setupSettingsWidget(
       QWidget* w, QFormLayout* lay, Audio::Settings::Model& m, Audio::Settings::View& v,
