@@ -5,7 +5,6 @@
 #include <Execution/DocumentPlugin.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
-#include <Gfx/Window/CollapsibleSection.hpp>
 #include <Gfx/Window/DesktopLayout.hpp>
 #include <Gfx/Window/OutputMapping.hpp>
 #include <Gfx/Window/OutputPreview.hpp>
@@ -13,14 +12,11 @@
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/widgets/CollapsibleSection.hpp>
 
 #include <QApplication>
 #include <QSplitter>
 
-#include <wobjectimpl.h>
-
-W_OBJECT_IMPL(Gfx::FlatHeaderButton)
-W_OBJECT_IMPL(Gfx::CollapsibleSection)
 namespace Gfx
 {
 
@@ -93,7 +89,7 @@ WindowSettingsWidget::WindowSettingsWidget(QWidget* parent)
 
     // -- Section: Global Settings (always visible) --
     {
-      auto* section = new CollapsibleSection(tr("Global Settings"));
+      auto* section = new score::CollapsibleSection(tr("Global Settings"));
       auto* globalLayout = new QFormLayout;
 
       m_inputWidth = new QSpinBox;
@@ -167,7 +163,7 @@ WindowSettingsWidget::WindowSettingsWidget(QWidget* parent)
 
     // -- Section: Outputs (add/remove + selector buttons) --
     {
-      auto* section = new CollapsibleSection(tr("Outputs"));
+      auto* section = new score::CollapsibleSection(tr("Outputs"));
       auto* outputsLayout = new QVBoxLayout;
 
       auto* addRemoveLayout = new QHBoxLayout;
@@ -240,7 +236,7 @@ WindowSettingsWidget::WindowSettingsWidget(QWidget* parent)
 
     // -- Section: Source UV Mapping (expanded) --
     {
-      auto* section = new CollapsibleSection(tr("Source UV Mapping"));
+      auto* section = new score::CollapsibleSection(tr("Source UV Mapping"));
       auto* srcLayout = new QFormLayout;
 
       m_srcX = new QDoubleSpinBox;
@@ -281,7 +277,7 @@ WindowSettingsWidget::WindowSettingsWidget(QWidget* parent)
 
     // -- Section: Window Properties (expanded) --
     {
-      auto* section = new CollapsibleSection(tr("Window Properties"));
+      auto* section = new score::CollapsibleSection(tr("Window Properties"));
       auto* winLayout = new QFormLayout;
 
       m_screenCombo = new QComboBox;
@@ -331,7 +327,7 @@ WindowSettingsWidget::WindowSettingsWidget(QWidget* parent)
 
     // -- Section: Soft-Edge Blending (collapsed) --
     {
-      auto* section = new CollapsibleSection(tr("Soft-Edge Blending"));
+      auto* section = new score::CollapsibleSection(tr("Soft-Edge Blending"));
       auto* blendLayout = new QFormLayout;
 
       auto makeBlendRow = [&](const QString& label, QDoubleSpinBox*& widthSpin,
@@ -367,7 +363,7 @@ WindowSettingsWidget::WindowSettingsWidget(QWidget* parent)
 
     // -- Section: Transform (rotation + mirror, collapsed) --
     {
-      auto* section = new CollapsibleSection(tr("Transform"));
+      auto* section = new score::CollapsibleSection(tr("Transform"));
       auto* transformLayout = new QFormLayout;
 
       m_rotationCombo = new QComboBox;
