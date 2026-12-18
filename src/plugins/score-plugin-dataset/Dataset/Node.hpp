@@ -76,16 +76,17 @@ public:
   int64_t misses() const noexcept { return m_misses; }
   //! How many times the rows were looked up instead of followed.
   int64_t searches() const noexcept { return m_searches; }
+  //! The repetition of the loop that played last, from 0; 0 when not
+  //! looping. On the thread that runs the node.
+  int64_t repetition() const noexcept { return m_repetition; }
 
   ossia::value_inlet speed_in;
   ossia::value_inlet loop_in;
   ossia::value_inlet position_in;
 
-  //! Read by the UI: the row playing and its data time, -1 when none, and
-  //! the repetition of a loop that plays it, from 0.
+  //! Read by the UI: the row playing and its data time, -1 when none.
   std::atomic<int64_t> shown_row{-1};
   std::atomic<int64_t> shown_time{-1};
-  std::atomic<int64_t> shown_loop{0};
 
 private:
   struct Pending
@@ -145,6 +146,7 @@ private:
   // Playback state
   ossia::time_value m_lastDate{};
   Playback::InternalClock m_clock; // Internal: data time of a date
+  int64_t m_repetition{};
   int64_t m_loops{};               // Internal, looping: repetitions before
   double m_offset{}; // FollowsParent: scrubbed away from the timeline
   double m_lastTo{-1.};

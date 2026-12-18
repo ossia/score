@@ -216,17 +216,11 @@ TEST_CASE("Dataset layer: a million rows paint within a frame", "[dataset][layer
       CHECK(rb < 220);
     }
 
-    // The playhead is drawn where the row playing is
+    // The row playing changes nothing: score draws the playhead over the layer
     {
-      const int x = int(std::lround(2.5e9 * layer.view->pxPerNs()));
       const QImage before = layer.render();
       proc.setPlayhead(250'000, 2.5);
-      const QImage after = layer.render();
-      int changed = 0;
-      for(int y = 0; y < H; y++)
-        for(int dx = -1; dx <= 1; dx++)
-          changed += before.pixel(x + dx, y) != after.pixel(x + dx, y);
-      CHECK(changed > H / 2);
+      CHECK(layer.render() == before);
       proc.setPlayhead(-1, -1.);
     }
   });
@@ -277,7 +271,7 @@ TEST_CASE("Dataset layer: Internal timing draws the rows at their times", "[data
 }
 
 TEST_CASE(
-    "Dataset layer: a loop's playhead is in the repetition playing", "[dataset][layer]")
+    "Dataset layer: playing a loop draws no playhead of its own", "[dataset][layer]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
     auto* doc = new_document(ctx);
@@ -340,23 +334,8 @@ TEST_CASE(
     CHECK(proc.playheadTime() > 2.5);
     CHECK(proc.playheadTime() < 2.6);
 
-    const QImage after = layer.render();
-    const int x = int(std::lround(proc.playheadTime() * 40.));
-    auto changed = [&](int x0) {
-      int n = 0;
-      for(int y = 0; y < H; y++)
-        for(int dx = -1; dx <= 1; dx++)
-          n += before.pixel(x0 + dx, y) != after.pixel(x0 + dx, y);
-      return n;
-    };
-    for(int k = 0; k < 4; k++)
-    {
-      INFO("repetition " << k);
-      if(k == 2)
-        CHECK(changed(800 + x) > H / 2);
-      else
-        CHECK(changed(400 * k + x) == 0);
-    }
+    // Still reported for the editor, not drawn in the layer
+    CHECK(layer.render() == before);
     plug.clear();
   });
 }

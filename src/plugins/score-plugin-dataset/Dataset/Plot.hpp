@@ -49,11 +49,10 @@ public:
 
   //! Lanes in `bounds`, painted where they meet `exposed`. pxPerNs: pixels
   //! per nanosecond of data time from the first row; periodPx > 0: the data
-  //! repeats every periodPx pixels. playheadNs >= 0: a line there, in the
-  //! repetition `playheadRepetition` when the data repeats.
+  //! repeats every periodPx pixels. playheadNs >= 0: a line there.
   void paint(
       QPainter& p, QRectF bounds, QRectF exposed, double pxPerNs, double periodPx,
-      double playheadNs, int64_t playheadRepetition = 0) const;
+      double playheadNs) const;
 
   std::size_t laneCount() const noexcept { return m_lanes.size(); }
   const TablePtr& table() const noexcept { return m_table; }

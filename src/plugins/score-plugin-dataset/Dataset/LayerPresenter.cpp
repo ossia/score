@@ -38,14 +38,12 @@ LayerPresenter::LayerPresenter(
 
   con(model, &ProcessModel::statusChanged, this, [this] { updateMessage(); });
   con(model, &ProcessModel::sourceChanged, this, [this] { updateMessage(); });
-  con(model, &ProcessModel::playheadChanged, this, [this] { updatePlayhead(); });
   con(model, &ProcessModel::streamMissesChanged, this, [this] { m_view->update(); });
 
   connect(m_view, &LayerView::pressed, this, [this] { requestFocus(); });
 
   updateScale();
   updateMessage();
-  updatePlayhead();
 }
 
 LayerPresenter::~LayerPresenter() = default;
@@ -127,12 +125,5 @@ void LayerPresenter::updateMessage()
       m_view->setMessage({});
       break;
   }
-}
-
-void LayerPresenter::updatePlayhead()
-{
-  m_view->setPlayhead(
-      m_model.playheadRow() >= 0 ? m_model.playheadTime() * 1e9 : -1.,
-      m_model.playheadRepetition());
 }
 }

@@ -238,8 +238,8 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 
   # The layer painted offscreen: a lane per column, the envelope of a
-  # million rows within a frame, the states drawn instead of the data, the
-  # playhead of a loop where the executor says it plays.
+  # million rows within a frame, the states drawn instead of the data, and
+  # no playhead of its own while it plays.
   score_add_test(score_plugin_dataset_layer_test
     APP
     SOURCES tests/LayerTest.cpp

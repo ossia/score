@@ -158,8 +158,7 @@ public:
   int64_t playheadRow() const noexcept { return m_playheadRow; }
   double playheadTime() const noexcept { return m_playheadTime; }
   //! Internal timing, looping: the repetition playing, from 0.
-  int64_t playheadRepetition() const noexcept { return m_playheadRepetition; }
-  void setPlayhead(int64_t row, double time, int64_t repetition = 0);
+  void setPlayhead(int64_t row, double time);
 
   Process::FloatSlider& speed() const noexcept;
   Process::Toggle& loop() const noexcept;
@@ -246,7 +245,6 @@ private:
 
   int64_t m_playheadRow{-1};
   double m_playheadTime{-1.};
-  int64_t m_playheadRepetition{};
 
   //! The read in flight; a newer one makes its result stale.
   uint64_t m_loadToken{};

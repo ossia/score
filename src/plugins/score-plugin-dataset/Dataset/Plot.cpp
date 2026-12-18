@@ -266,7 +266,7 @@ void LanePlot::buildLane(Lane& lane, int column)
 
 void LanePlot::paint(
     QPainter& p, QRectF bounds, QRectF exposed, double pxPerNs, double periodPx,
-    double playheadNs, int64_t playheadRepetition) const
+    double playheadNs) const
 {
   if(m_lanes.empty() || !(pxPerNs > 0.) || exposed.isEmpty())
     return;
@@ -340,8 +340,7 @@ void LanePlot::paint(
 
   if(playheadNs >= 0.)
   {
-    const double k = periodPx > 0. ? double(std::max<int64_t>(0, playheadRepetition)) : 0.;
-    const double x = bounds.left() + playheadNs * pxPerNs + k * periodPx;
+    const double x = bounds.left() + playheadNs * pxPerNs;
     if(x >= exposed.left() && x <= exposed.right())
     {
       p.setRenderHint(QPainter::Antialiasing, false);
