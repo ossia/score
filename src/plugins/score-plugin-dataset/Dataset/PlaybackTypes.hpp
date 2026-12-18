@@ -62,6 +62,43 @@ enum class ViewMode : int8_t
   Rows
 };
 
+//! The entries of the choice of how the data is shown: Strip is offered as
+//! its values and as their changes (ProcessModel::stripDelta).
+struct Reading
+{
+  ViewMode mode{ViewMode::Curves};
+  bool delta{};
+
+  static constexpr int count = 4;
+  static constexpr Reading at(int index) noexcept
+  {
+    switch(index)
+    {
+      case 1:
+        return {ViewMode::Strip, false};
+      case 2:
+        return {ViewMode::Strip, true};
+      case 3:
+        return {ViewMode::Rows, false};
+      default:
+        return {ViewMode::Curves, false};
+    }
+  }
+  constexpr int index() const noexcept
+  {
+    switch(mode)
+    {
+      case ViewMode::Strip:
+        return delta ? 2 : 1;
+      case ViewMode::Rows:
+        return 3;
+      default:
+        return 0;
+    }
+  }
+  constexpr bool operator==(const Reading&) const noexcept = default;
+};
+
 //! The rows played; last = -1: up to the end.
 struct RowRange
 {

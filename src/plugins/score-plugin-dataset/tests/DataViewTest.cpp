@@ -20,6 +20,7 @@
 #include <QPainter>
 
 #include <Dataset/DataView.hpp>
+#include <Dataset/TableEdit.hpp>
 #include <Dataset/Node.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -414,8 +415,12 @@ TEST_CASE("Dataset view: each value of a text column has a colour far from the o
     const auto l = r.layout(v);
     const QRectF row = l.lanes[6].sub[0];
     const QImage img = r(v);
+    // The cells as painted: the grid's ticks, every other one when closer
+    // than a text
+    std::vector<double> edges;
+    v.stripEdges(0., r.grid, edges);
     std::vector<DataView::Cell> cells;
-    v.stripCells(6, 0, 0., r.grid, r.map, r.em, false, cells);
+    v.stripCells(6, 0, 0., edges, r.map, r.em, false, cells);
     std::vector<std::pair<QString, QRgb>> seen;
     for(const auto& c : cells)
     {
@@ -446,6 +451,10 @@ TEST_CASE("Dataset view: Strip keeps its first cell readable next to the names",
     {
       INFO("visible " << vis.left());
       Render r{v, QSize{1200, 420}, ViewMode::Strip, 150.};
+      // Zoomed in past the threshold where Strip shows text: a text-wide cell
+      // holds fewer than maxRowsPerTextCell rows
+      r.map.pxPerNs *= 4.;
+      REQUIRE(v.stripShowsText(r.map));
       r.options.visible = vis;
       const auto l = r.layout(v);
       const double gutter = v.labelGutter(l);
@@ -535,7 +544,8 @@ TEST_CASE("Dataset view: Curves too low for its lanes shows Strip", "[dataset][v
       const auto l = r.layout(v);
       CHECK(l.shown == ViewMode::Strip);
       CHECK(l.collapsed);
-      CHECK(v.status(r.options, l.collapsed).contains("8 columns, showing as strips"));
+      // Said by the mode switch's tooltip, not by a line in the header
+      CHECK(v.status(r.options, l.collapsed).isEmpty());
       // A row per float
       CHECK(l.lanes[7].sub.size() == 3);
       const QImage img = r(v);
@@ -730,6 +740,80 @@ TEST_CASE("Dataset view: Rows follows the rows played", "[dataset][view]")
   });
 }
 
+// A change of outlets rebuilds the view of the same cells: with the yellow
+// taxis of June 2025 (4.3 million rows), a GPU outlet added held the GUI for
+// 18 s while all of it was prepared again.
+TEST_CASE("Dataset view: built again from the same cells, it prepares nothing again", "[dataset][view][perf]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    auto t = sensors(1'000'000);
+    DataView::Source src;
+    src.table = t;
+    for(int c = 0; c < 8; c++)
+      src.columns.push_back(c);
+    DataView v;
+    QElapsedTimer first;
+    first.start();
+    v.build(src);
+    const double a = first.nsecsElapsed() / 1e6;
+    QElapsedTimer again;
+    again.start();
+    v.build(src);
+    const double b = again.nsecsElapsed() / 1e6;
+    std::printf("dataset view build 1M rows: %.1f ms, again: %.1f ms\n", a, b);
+    std::fflush(stdout);
+    CHECK(b < a / 4.);
+    CHECK(v.laneCount() == 8);
+  });
+}
+
+// The 357,704 rows of PhysioNet's accelerometer read with another delimiter:
+// a column of text, a value per row. A run narrower than a pixel is not
+// drawn, nor labelled, after the run drawn in that pixel.
+TEST_CASE("Dataset view: runs of text in a pixel cost a pixel", "[dataset][view][perf]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    const auto texts = [](int rows) {
+      TableBuilder b{1};
+      b.setName(0, "text");
+      for(int r = 0; r < rows; r++)
+      {
+        b.time(int64_t(r) * 1'000'000);
+        // Each a value of its own, as "-3,-62,12": no category of them
+        b.text(0, std::to_string(r % 97) + "," + std::to_string(r));
+        b.endRow();
+      }
+      DataView v;
+      DataView::Source src;
+      src.table = b.finalize();
+      src.columns = {0};
+      v.build(src);
+      return v;
+    };
+    const auto paintMs = [](const DataView& v) {
+      Render r{v, QSize{1600, 200}, ViewMode::Curves};
+      std::vector<double> ms;
+      for(int k = 0; k < 3; k++)
+      {
+        QElapsedTimer t;
+        t.start();
+        (void)r(v);
+        ms.push_back(t.nsecsElapsed() / 1e6);
+      }
+      std::sort(ms.begin(), ms.end());
+      return ms[1];
+    };
+    const DataView few = texts(10'000), many = texts(300'000);
+    REQUIRE(few.runCount(0) == 10'000);
+    REQUIRE(many.runCount(0) == 300'000);
+    const double a = paintMs(few), b = paintMs(many);
+    std::printf("dataset view runs, 10k: %.2f ms, 300k: %.2f ms\n", a, b);
+    std::fflush(stdout);
+    // Thirty times the runs in the same pixels
+    CHECK(b < 5. * a + 50.);
+  });
+}
+
 TEST_CASE("Dataset view: a million rows paint within a frame", "[dataset][view][perf]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext&) {
@@ -756,6 +840,66 @@ TEST_CASE("Dataset view: a million rows paint within a frame", "[dataset][view][
       // Generous for unoptimized and sanitized builds
       CHECK(ms[2] < 250.);
     }
+  });
+}
+
+TEST_CASE(
+    "Dataset view: the views of a table share what they draw, an edit rebuilds its column",
+    "[dataset][view][perf]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    const int64_t rows = 1'000'000;
+    const TablePtr t = sensors(rows);
+    const auto ms = [](QElapsedTimer& timer) { return timer.nsecsElapsed() / 1e6; };
+    QElapsedTimer timer;
+
+    // The layer, the node and the editor of one process
+    timer.start();
+    const DataView a = view(t);
+    const double first = ms(timer);
+    timer.restart();
+    const DataView b = view(t);
+    const double second = ms(timer);
+    std::printf(
+        "dataset view: a first view of 1M rows %.1f ms, a second one %.1f ms\n", first,
+        second);
+    std::fflush(stdout);
+    REQUIRE(a.laneCount() == b.laneCount());
+    CHECK(&a.pointTimes() == &b.pointTimes());
+    for(std::size_t l = 0; l < a.laneCount(); l++)
+      for(int k = 0; k < a.components(l); k++)
+      {
+        INFO("lane " << l << " component " << k);
+        CHECK(a.series(l, k) == b.series(l, k));
+      }
+    CHECK(second < first / 2.);
+
+    // A cell of humidity edited: its series only is made again, in each view
+    const int columns[]{1};
+    auto cells = cellsOf(*t, 500, 1, columns);
+    cells.columns[0].floats[0] = 1234.f;
+    const TablePtr edited = withCells(*t, cells);
+    REQUIRE(edited);
+    timer.restart();
+    const DataView c = view(edited);
+    const double rebuilt = ms(timer);
+    const DataView d = view(edited);
+    std::printf("dataset view: rebuilt after a cell edit %.1f ms\n", rebuilt);
+    std::fflush(stdout);
+    for(std::size_t l = 0; l < c.laneCount(); l++)
+      for(int k = 0; k < c.components(l); k++)
+      {
+        INFO("lane " << l << " component " << k);
+        CHECK(c.series(l, k) == d.series(l, k));
+        if(l == 1)
+          CHECK(c.series(l, k) != a.series(l, k));
+        else
+          CHECK(c.series(l, k) == a.series(l, k));
+      }
+    CHECK(c.series(1, 0)->pyramid.value(500) == 1234.f);
+    CHECK(a.series(1, 0)->pyramid.value(500) == t->numeric(1, 500)[0]);
+    CHECK(c.series(1, 0)->hi == 1234.f);
+    CHECK(rebuilt < first / 2.);
   });
 }
 

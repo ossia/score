@@ -34,6 +34,9 @@ public:
 
 private:
   void updateScale();
+  //! The width given, and that of the start offset the layer is moved by in
+  //! its slot: the data reaches the end of the slot
+  void updateWidth();
   void updateMessage();
   //! The x of the timeline's grid between left and right: its bars and
   //! beats in musical mode, else the time ruler's graduations.
@@ -42,6 +45,8 @@ private:
   const ProcessModel& m_model;
   LayerView* m_view{};
   ZoomRatio m_zoom{1.};
+  //! That of the slot: of the parent's duration
+  qreal m_width{};
   Scenario::BarGrid* m_bars{};
 };
 }

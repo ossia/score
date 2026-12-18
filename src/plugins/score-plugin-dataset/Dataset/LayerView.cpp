@@ -14,21 +14,142 @@
 #include <score/model/Skin.hpp>
 #include <score/tools/Bind.hpp>
 
+#include <ossia/math/safe_math.hpp>
+
+#include <QApplication>
+#include <QClipboard>
 #include <QFileInfo>
 #include <QGraphicsScene>
 #include <QGraphicsSceneHoverEvent>
+#include <QGraphicsSceneMouseEvent>
+#include <QGraphicsTextItem>
 #include <QGraphicsView>
+#include <QKeyEvent>
+#include <QMimeData>
+#include <QPaintEngine>
+#include <QMessageBox>
 #include <QPainter>
 #include <QScrollBar>
+#include <QStyleOptionGraphicsItem>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QTimer>
 
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/Model.hpp>
+#include <Dataset/TableEdit.hpp>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Dataset::LayerView)
 
 namespace Dataset
 {
+namespace M = Process::Monitoring;
+
+/**
+ * @brief The text typed in a cell of Rows, over it.
+ *
+ * Enter, Tab, Shift+Tab, the up and down arrows commit and move; Escape
+ * cancels; the focus going elsewhere commits. Those keys are taken before
+ * the score's shortcuts and the scene's focus chain.
+ */
+class CellEditor final : public QGraphicsTextItem
+{
+public:
+  using Finish = std::function<void(int how, int rows, int columns)>;
+  explicit CellEditor(QGraphicsItem* parent)
+      : QGraphicsTextItem{parent}
+  {
+    setTextInteractionFlags(Qt::TextEditorInteraction);
+    document()->setDocumentMargin(1.);
+    setFont(M::smallFont());
+    setDefaultTextColor(M::textColor());
+    setZValue(80.);
+  }
+
+  Finish onFinish;
+  bool done{};
+
+  void finish(int how, int rows, int columns)
+  {
+    if(done)
+      return;
+    done = true;
+    if(onFinish)
+      onFinish(how, rows, columns);
+  }
+
+private:
+  void paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
+      override
+  {
+    const auto& skin = score::Skin::instance();
+    const QRectF r = boundingRect();
+    painter->fillRect(r, M::background());
+    painter->setPen(QPen{skin.Base2.color(), 1.});
+    painter->setBrush(Qt::NoBrush);
+    painter->drawRect(r.adjusted(0.5, 0.5, -0.5, -0.5));
+    // Without the dashed frame QGraphicsTextItem draws around what has the
+    // focus: the frame is the one above
+    QStyleOptionGraphicsItem o{*option};
+    o.state &= ~(QStyle::State_Selected | QStyle::State_HasFocus);
+    QGraphicsTextItem::paint(painter, &o, widget);
+  }
+
+  bool sceneEvent(QEvent* e) override
+  {
+    if(e->type() == QEvent::ShortcutOverride || e->type() == QEvent::KeyPress)
+    {
+      const auto& k = static_cast<QKeyEvent&>(*e);
+      const bool shift = k.modifiers() & Qt::ShiftModifier;
+      int how = 1, rows = 0, columns = 0;
+      switch(k.key())
+      {
+        case Qt::Key_Return:
+        case Qt::Key_Enter:
+          rows = shift ? -1 : 1;
+          break;
+        case Qt::Key_Tab:
+          columns = shift ? -1 : 1;
+          break;
+        case Qt::Key_Backtab:
+          columns = -1;
+          break;
+        case Qt::Key_Up:
+          rows = -1;
+          break;
+        case Qt::Key_Down:
+          rows = 1;
+          break;
+        case Qt::Key_Escape:
+          how = 0;
+          break;
+        default:
+          return QGraphicsTextItem::sceneEvent(e);
+      }
+      e->accept();
+      if(e->type() == QEvent::KeyPress)
+        finish(how, rows, columns);
+      return true;
+    }
+    return QGraphicsTextItem::sceneEvent(e);
+  }
+
+  void focusOutEvent(QFocusEvent* e) override
+  {
+    QGraphicsTextItem::focusOutEvent(e);
+    // A dialog or a menu over the window: the edit goes on after it
+    switch(e->reason())
+    {
+      case Qt::ActiveWindowFocusReason:
+      case Qt::PopupFocusReason:
+      case Qt::MenuBarFocusReason:
+        return;
+      default:
+        finish(2, 0, 0);
+    }
+  }
+};
 LayerView::LayerView(
     const ProcessModel& m, const Process::Context& ctx, QGraphicsItem* parent)
     : Process::LayerView{parent}
@@ -37,6 +158,9 @@ LayerView::LayerView(
     , m_inNode{parent && parent->type() == Process::NodeItem::Type}
 {
   setFlag(ItemClipsToShape, true);
+  // Moved in its slot by the start offset: what stays in the visible part
+  // follows
+  setFlag(ItemSendsGeometryChanges, true);
   setAcceptHoverEvents(true);
 
   // The mode switch: the combo box of the monitoring views
@@ -50,31 +174,28 @@ LayerView::LayerView(
     return c;
   };
   m_mode = makeSwitch(
-      {tr("Curves"), tr("Strip"), tr("Rows")}, int(m_model.viewMode()));
-  m_mode->setToolTip(tr("Show the data as curves, as the values played at the grid's ticks, or as rows"));
-  m_delta = makeSwitch({tr("Values"), tr("Δ changes")}, m_model.stripDelta() ? 1 : 0);
-  m_delta->setToolTip(tr("Show in each cell its value, or how it changed since the cell before"));
+      {tr("Curves"), tr("Strip"), tr("Changes"), tr("Rows")},
+      Reading{m_model.viewMode(), m_model.stripDelta()}.index());
+  // Shown in the help panel when hovered, once rather than on every cell
+  m_mode->setToolTip(
+      tr("Curves too low for their lanes are shown as Strip.\nIn Rows, double-click "
+         "a cell to edit it. Ctrl+C, Ctrl+V, Ctrl+D (fill down) and Delete also work."));
 
   connect(m_mode, &score::QGraphicsCombo::sliderReleased, this, [this] {
-    const auto v = ViewMode(std::clamp(m_mode->value(), 0, 2));
-    if(v != m_model.viewMode())
-      CommandDispatcher<>{m_context.commandStack}.submit(new SetViewMode{m_model, v});
+    const auto r = Reading::at(std::clamp(m_mode->value(), 0, Reading::count - 1));
+    if(r != Reading{m_model.viewMode(), m_model.stripDelta()})
+      CommandDispatcher<>{m_context.commandStack}.submit(new SetReading{m_model, r});
   });
-  connect(m_delta, &score::QGraphicsCombo::sliderReleased, this, [this] {
-    const bool d = m_delta->value() == 1;
-    if(d != m_model.stripDelta())
-      CommandDispatcher<>{m_context.commandStack}.submit(new SetStripDelta{m_model, d});
-  });
-  con(m_model, &ProcessModel::viewModeChanged, this, [this](ViewMode v) {
-    m_mode->setValue(int(v));
+  const auto readingChanged = [this] {
+    if(m_model.viewMode() != ViewMode::Rows)
+      clearCellSelection();
+    m_mode->setValue(Reading{m_model.viewMode(), m_model.stripDelta()}.index());
     updateSwitches();
     placePorts();
     update();
-  });
-  con(m_model, &ProcessModel::stripDeltaChanged, this, [this](bool d) {
-    m_delta->setValue(d ? 1 : 0);
-    update();
-  });
+  };
+  con(m_model, &ProcessModel::viewModeChanged, this, readingChanged);
+  con(m_model, &ProcessModel::stripDeltaChanged, this, readingChanged);
   con(m_model, &ProcessModel::playheadChanged, this, [this] {
     if(currentLayout().shown == ViewMode::Rows)
       update();
@@ -84,6 +205,20 @@ LayerView::LayerView(
   con(m_model, &ProcessModel::missingChanged, this, repaint);
   con(m_model, &ProcessModel::streamMissesChanged, this, repaint);
   con(m_model, &ProcessModel::sourceChanged, this, repaint);
+
+  m_noticeTimer = new QTimer{this};
+  m_noticeTimer->setSingleShot(true);
+  m_noticeTimer->setInterval(5000);
+  connect(m_noticeTimer, &QTimer::timeout, this, [this] {
+    m_notice.clear();
+    update();
+  });
+  m_confirmEmbed = [] {
+    return QMessageBox::question(
+               qApp->activeWindow(), tr("Embed data"),
+               tr("Embed a copy in the document to edit it? The file is not changed."))
+           == QMessageBox::Yes;
+  };
 
   rebuild();
 }
@@ -95,6 +230,7 @@ void LayerView::rebuild()
   m_data.build(viewSource(m_model));
   rebuildPorts();
   updateSwitches();
+  clampSelection();
   update();
 }
 
@@ -108,10 +244,14 @@ DataView::Options LayerView::options() const
   o.chipWidth = m_mode && m_mode->isVisible()
                     ? m_mode->pos().x() + m_mode->boundingRect().width() - left
                     : 0.;
-  if(m_delta && m_delta->isVisible())
-    o.chipWidth = m_delta->pos().x() + m_delta->boundingRect().width() - left;
   o.name = QFileInfo{m_model.source()}.fileName();
   o.misses = m_model.streamMisses();
+  o.notice = m_notice;
+  if(hasCellSelection())
+  {
+    o.rowsTop = m_top;
+    o.selection = m_sel;
+  }
   if(m_inNode)
   {
     o.rightMargin = DataView::portColumn;
@@ -148,7 +288,15 @@ DataView::Layout LayerView::currentLayout() const
 
 QRectF LayerView::visibleRect() const
 {
-  const QRectF b = boundingRect();
+  QRectF b = boundingRect();
+  for(auto* p = parentItem(); p; p = p->parentItem())
+    if(p->flags() & ItemClipsChildrenToShape)
+    {
+      const QRectF clipped = b & mapRectFromItem(p, p->boundingRect());
+      if(clipped.width() > 0.)
+        b = clipped;
+      break;
+    }
   auto* s = scene();
   if(!s)
     return b;
@@ -180,6 +328,7 @@ void LayerView::watchView() const
   auto* self = const_cast<LayerView*>(this);
   connect(v->horizontalScrollBar(), &QScrollBar::valueChanged, self, [self] {
     self->updateSwitches();
+    self->placeEditor();
     self->update();
   });
 }
@@ -220,12 +369,27 @@ void LayerView::heightChanged(qreal)
 {
   updateSwitches();
   placePorts();
+  clampSelection();
+  placeEditor();
 }
 
 void LayerView::widthChanged(qreal)
 {
   updateSwitches();
   placePorts();
+  clampSelection();
+  placeEditor();
+}
+
+QVariant LayerView::itemChange(GraphicsItemChange change, const QVariant& value)
+{
+  if(change == ItemPositionHasChanged)
+  {
+    updateSwitches();
+    placeEditor();
+    update();
+  }
+  return Process::LayerView::itemChange(change, value);
 }
 
 void LayerView::updateSwitches()
@@ -238,19 +402,6 @@ void LayerView::updateSwitches()
                     && MS::fits(vis.width(), height(), m_mode->boundingRect().width());
   m_mode->setPos(at);
   m_mode->setVisible(show);
-
-  // The changes are a reading of Strip: shown with it
-  bool strip = false;
-  if(show)
-  {
-    auto o = options();
-    o.chipWidth = 0.;
-    strip = m_data.layout(boundingRect(), o).shown == ViewMode::Strip;
-  }
-  const double dx = at.x() + m_mode->boundingRect().width() + 2.;
-  m_delta->setPos(dx, at.y());
-  m_delta->setVisible(
-      strip && vis.right() >= dx + m_delta->boundingRect().width() + 2.);
 }
 
 void LayerView::rebuildPorts()
@@ -314,18 +465,45 @@ void LayerView::hoverMoveEvent(QGraphicsSceneHoverEvent* event)
   std::vector<double> g;
   if(m_grid)
     m_grid(event->pos().x() - 1., event->pos().x() + 1., g);
-  setToolTip(
-      m_message.isEmpty() ? m_data.describe(event->pos(), b, o, m_map, playback(), g, playhead())
-                          : QString{});
+  QString tip
+      = m_message.isEmpty()
+            ? m_data.describe(event->pos(), b, o, m_map, playback(), g, playhead())
+            : QString{};
+  int64_t row{};
+  int column{};
+  if(!tip.isEmpty() && m_model.stream() && cellAt(event->pos(), row, column))
+    tip += QChar('\n') + streamedReadOnlyText();
+  setToolTip(tip);
   Process::LayerView::hoverMoveEvent(event);
 }
 
 void LayerView::paint_impl(QPainter* painter) const
 {
+  // A device that cannot be painted on, as a GL viewport where GL is not
+  // supported: every call would only warn, thousands a frame for a table of
+  // hundreds of columns
+  if(!painter->isActive())
+    return;
   auto& p = *painter;
   const QRectF bounds = boundingRect();
-  const QRectF exposed
-      = p.hasClipping() ? p.clipBoundingRect().intersected(bounds) : bounds;
+  // The clip is the shape of the item, all of it: zoomed in, a layer is wider
+  // than its view by a factor of a billion, and past the range of the view's
+  // scroll bars its mapping of the viewport to the scene is wrong. What is
+  // drawn is bounded by the device painted on: the window's backing store,
+  // or an image.
+  QRectF exposed = p.hasClipping() ? p.clipBoundingRect().intersected(bounds) : bounds;
+  const QPaintDevice* target = p.paintEngine() ? p.paintEngine()->paintDevice() : p.device();
+  if(target)
+  {
+    bool invertible{};
+    const QTransform toItem = p.deviceTransform().inverted(&invertible);
+    if(invertible)
+    {
+      const double dpr = std::max(1., target->devicePixelRatioF());
+      exposed = exposed.intersected(
+          toItem.mapRect(QRectF{0., 0., target->width() * dpr, target->height() * dpr}));
+    }
+  }
   if(exposed.isEmpty())
     return;
   watchView();
@@ -347,5 +525,705 @@ void LayerView::paint_impl(QPainter* painter) const
   if(m_grid)
     m_grid(exposed.left(), exposed.right(), m_gridScratch);
   m_data.paint(p, bounds, exposed, options(), m_map, playback(), m_gridScratch, playhead());
+}
+
+QGraphicsTextItem* LayerView::cellEditor() const noexcept
+{
+  return m_editor;
+}
+
+void LayerView::setEmbedConfirmation(std::function<bool()> f)
+{
+  m_confirmEmbed = std::move(f);
+}
+
+void LayerView::showNotice(const QString& s)
+{
+  m_notice = s;
+  m_noticeTimer->start();
+  update();
+}
+
+bool LayerView::cellAt(QPointF pos, int64_t& row, int& column) const
+{
+  if(!m_message.isEmpty())
+    return false;
+  return m_data.rowsCellAt(currentLayout(), playhead(), pos, row, column);
+}
+
+QPointF LayerView::cellCenter(int64_t row, int column) const
+{
+  const QRectF r = m_data.rowsCellRect(currentLayout(), playhead(), row, column);
+  return r.isEmpty() ? QPointF{} : r.center();
+}
+
+void LayerView::selectCell(int64_t row, int column, bool extend)
+{
+  const auto l = currentLayout();
+  if(l.shown != ViewMode::Rows || column < 0 || column >= std::ssize(l.columns)
+     || !m_data.hasRows())
+    return;
+  const auto& span = m_data.span();
+  row = std::clamp(row, span.first, span.last);
+  if(!hasCellSelection())
+  {
+    // From here on the table stays where it is
+    m_top = m_data.rowsShown(l, playhead()).first;
+    extend = false;
+  }
+  if(extend)
+  {
+    m_sel.row1 = row;
+    m_sel.col1 = column;
+  }
+  else
+  {
+    m_sel
+        = {.row0 = row,
+           .row1 = row,
+           .col0 = column,
+           .col1 = column,
+           .row = row,
+           .col = column};
+  }
+  setFlag(ItemIsFocusable, true);
+  // Typing in a cell edits it; the view gives such an item the Tab key
+  setFlag(ItemAcceptsInputMethod, true);
+  if(!m_editor)
+    setFocus(Qt::MouseFocusReason);
+  reveal(row);
+  update();
+}
+
+void LayerView::clearCellSelection()
+{
+  if(m_editor)
+    finishEdit(Finish::Cancel, 0, 0);
+  if(!hasCellSelection())
+    return;
+  m_sel = {};
+  m_top = -1;
+  m_dragging = false;
+  if(hasFocus())
+    clearFocus();
+  setFlag(ItemAcceptsInputMethod, false);
+  setFlag(ItemIsFocusable, false);
+  update();
+}
+
+void LayerView::clampSelection()
+{
+  if(!hasCellSelection())
+    return;
+  const auto l = currentLayout();
+  if(l.shown != ViewMode::Rows || l.columns.empty() || !m_data.hasRows()
+     || !m_message.isEmpty())
+  {
+    clearCellSelection();
+    return;
+  }
+  const auto& span = m_data.span();
+  const int last = int(l.columns.size()) - 1;
+  for(int64_t* r : {&m_sel.row0, &m_sel.row1, &m_sel.row})
+    *r = std::clamp(*r, span.first, span.last);
+  for(int* c : {&m_sel.col0, &m_sel.col1, &m_sel.col})
+    *c = std::clamp(*c, 0, last);
+}
+
+void LayerView::reveal(int64_t row)
+{
+  const auto l = currentLayout();
+  const int n = std::max(1, m_data.rowsFullyShown(l));
+  if(row < m_top)
+    m_top = row;
+  else if(row >= m_top + n)
+    m_top = row - n + 1;
+}
+
+void LayerView::moveCell(int64_t rows, int columns, bool extend)
+{
+  const auto l = currentLayout();
+  if(!hasCellSelection() || l.columns.empty())
+    return;
+  const auto& span = m_data.span();
+  const int last = int(l.columns.size()) - 1;
+  if(extend)
+  {
+    m_sel.row1 = std::clamp(m_sel.row1 + rows, span.first, span.last);
+    m_sel.col1 = std::clamp(m_sel.col1 + columns, 0, last);
+    reveal(m_sel.row1);
+  }
+  else
+  {
+    const int64_t r = std::clamp(m_sel.row + rows, span.first, span.last);
+    const int c = std::clamp(m_sel.col + columns, 0, last);
+    m_sel = {.row0 = r, .row1 = r, .col0 = c, .col1 = c, .row = r, .col = c};
+    reveal(r);
+  }
+  update();
+}
+
+bool LayerView::handlesKey(const QKeyEvent& e) const noexcept
+{
+  const auto mods = e.modifiers() & ~Qt::KeypadModifier;
+  if(e.matches(QKeySequence::Copy) || e.matches(QKeySequence::Paste)
+     || e.matches(QKeySequence::Cut))
+    return true;
+  if(mods == Qt::ControlModifier && e.key() == Qt::Key_D)
+    return true;
+  switch(e.key())
+  {
+    case Qt::Key_Up:
+    case Qt::Key_Down:
+    case Qt::Key_Left:
+    case Qt::Key_Right:
+    case Qt::Key_PageUp:
+    case Qt::Key_PageDown:
+    case Qt::Key_Tab:
+    case Qt::Key_Backtab:
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+    case Qt::Key_F2:
+    case Qt::Key_Escape:
+    case Qt::Key_Delete:
+    case Qt::Key_Backspace:
+      return (mods & ~Qt::ShiftModifier) == Qt::NoModifier;
+    case Qt::Key_Home:
+    case Qt::Key_End:
+      return mods == Qt::ControlModifier;
+    default:
+      break;
+  }
+  // Typing starts an edit. Not the space bar: it plays.
+  const QString t = e.text();
+  return (mods & ~Qt::ShiftModifier) == Qt::NoModifier && !t.isEmpty() && t[0].isPrint()
+         && !t[0].isSpace();
+}
+
+void LayerView::cellKey(const QKeyEvent& e)
+{
+  const bool shift = e.modifiers() & Qt::ShiftModifier;
+  if(e.matches(QKeySequence::Copy))
+    return copyCells();
+  if(e.matches(QKeySequence::Cut))
+  {
+    copyCells();
+    return clearCells();
+  }
+  if(e.matches(QKeySequence::Paste))
+    return pasteCells();
+  if((e.modifiers() & ~Qt::KeypadModifier) == Qt::ControlModifier
+     && e.key() == Qt::Key_D)
+    return fillDown();
+  const int page = std::max(1, m_data.rowsFullyShown(currentLayout()) - 1);
+  switch(e.key())
+  {
+    case Qt::Key_Up:
+      return moveCell(-1, 0, shift);
+    case Qt::Key_Down:
+      return moveCell(1, 0, shift);
+    case Qt::Key_Left:
+      return moveCell(0, -1, shift);
+    case Qt::Key_Right:
+      return moveCell(0, 1, shift);
+    case Qt::Key_PageUp:
+      return moveCell(-page, 0, shift);
+    case Qt::Key_PageDown:
+      return moveCell(page, 0, shift);
+    case Qt::Key_Home:
+      return moveCell(m_data.span().first - m_sel.row, 0, false);
+    case Qt::Key_End:
+      return moveCell(m_data.span().last - m_sel.row, 0, false);
+    case Qt::Key_Tab:
+      return moveCell(0, shift ? -1 : 1, false);
+    case Qt::Key_Backtab:
+      return moveCell(0, -1, false);
+    case Qt::Key_Return:
+    case Qt::Key_Enter:
+    case Qt::Key_F2:
+      return startEdit(nullptr);
+    case Qt::Key_Escape:
+      return clearCellSelection();
+    case Qt::Key_Delete:
+    case Qt::Key_Backspace:
+      return clearCells();
+    default: {
+      const QString t = e.text();
+      return startEdit(&t);
+    }
+  }
+}
+
+bool LayerView::sceneEvent(QEvent* event)
+{
+  // Before the score's shortcuts, and before the scene's Tab focus chain
+  if(hasCellSelection() && !m_editor
+     && (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress))
+  {
+    const auto& k = static_cast<QKeyEvent&>(*event);
+    if(handlesKey(k))
+    {
+      event->accept();
+      if(event->type() == QEvent::KeyPress)
+        cellKey(k);
+      return true;
+    }
+  }
+  return Process::LayerView::sceneEvent(event);
+}
+
+void LayerView::mousePressEvent(QGraphicsSceneMouseEvent* event)
+{
+  int64_t row{};
+  int column{};
+  if(event->button() == Qt::LeftButton && cellAt(event->pos(), row, column))
+  {
+    Process::LayerView::mousePressEvent(event);
+    selectCell(row, column, event->modifiers() & Qt::ShiftModifier);
+    m_dragging = true;
+    return;
+  }
+  clearCellSelection();
+  Process::LayerView::mousePressEvent(event);
+}
+
+void LayerView::mouseMoveEvent(QGraphicsSceneMouseEvent* event)
+{
+  if(!m_dragging || !hasCellSelection())
+    return Process::LayerView::mouseMoveEvent(event);
+  // Out of the cells: the nearest one
+  const auto l = currentLayout();
+  const auto [top, count] = m_data.rowsShown(l, playhead());
+  const double y0 = l.body.top() + DataView::rowHeight;
+  const auto& span = m_data.span();
+  const int64_t last
+      = std::min(span.last, top + std::max(0, m_data.rowsFullyShown(l) - 1));
+  const int64_t row = std::clamp(
+      top + int64_t(std::floor((event->pos().y() - y0) / DataView::rowHeight)),
+      std::max(span.first, top), std::max(span.first, last));
+  int column = 0;
+  for(std::size_t i = 0; i < l.columns.size(); i++)
+    if(event->pos().x() >= l.columns[i].rect.left())
+      column = int(i);
+  if(row != m_sel.row1 || column != m_sel.col1)
+  {
+    m_sel.row1 = row;
+    m_sel.col1 = column;
+    update();
+  }
+  event->accept();
+}
+
+void LayerView::mouseReleaseEvent(QGraphicsSceneMouseEvent* event)
+{
+  m_dragging = false;
+  Process::LayerView::mouseReleaseEvent(event);
+}
+
+void LayerView::mouseDoubleClickEvent(QGraphicsSceneMouseEvent* event)
+{
+  int64_t row{};
+  int column{};
+  if(event->button() == Qt::LeftButton && cellAt(event->pos(), row, column))
+  {
+    selectCell(row, column);
+    startEdit(nullptr);
+    event->accept();
+    return;
+  }
+  Process::LayerView::mouseDoubleClickEvent(event);
+}
+
+void LayerView::focusOutEvent(QFocusEvent* event)
+{
+  Process::LayerView::focusOutEvent(event);
+  switch(event->reason())
+  {
+    case Qt::ActiveWindowFocusReason:
+    case Qt::PopupFocusReason:
+    case Qt::MenuBarFocusReason:
+      return;
+    default:
+      break;
+  }
+  // Once the focus has settled: still on the cells or their editor, they
+  // stay selected
+  QTimer::singleShot(0, this, [this] {
+    auto* s = scene();
+    if(!s || !s->isActive())
+      return;
+    auto* f = s->focusItem();
+    if(f == this || (m_editor && f == m_editor))
+      return;
+    clearCellSelection();
+  });
+}
+
+void LayerView::startEdit(const QString* typed)
+{
+  if(!hasCellSelection() || m_editor)
+    return;
+  if(m_model.stream())
+    return showNotice(streamedReadOnlyText());
+  const auto& t = m_model.table();
+  const auto l = currentLayout();
+  if(!t || m_sel.col < 0 || m_sel.col >= std::ssize(l.columns))
+    return;
+  // The edit is of the current cell only
+  m_sel.row0 = m_sel.row1 = m_sel.row;
+  m_sel.col0 = m_sel.col1 = m_sel.col;
+  reveal(m_sel.row);
+
+  const auto& col = l.columns[m_sel.col];
+  const auto [column, k] = m_data.cellSource(col.lane, col.component);
+  m_editor = new CellEditor{this};
+  {
+    // Aligned as the cells of its column
+    QTextOption opt = m_editor->document()->defaultTextOption();
+    opt.setAlignment(
+        m_data.rowAlignment(std::size_t(col.lane)) & Qt::AlignHorizontal_Mask);
+    opt.setWrapMode(QTextOption::NoWrap);
+    m_editor->document()->setDefaultTextOption(opt);
+  }
+  m_editor->setPlainText(typed ? *typed : cellEditText(*t, column, k, m_sel.row));
+  m_editor->onFinish = [this](int how, int rows, int columns) {
+    finishEdit(Finish(how), rows, columns);
+  };
+  placeEditor();
+  QTextCursor c = m_editor->textCursor();
+  if(typed)
+    c.movePosition(QTextCursor::End);
+  else
+    c.select(QTextCursor::Document);
+  m_editor->setTextCursor(c);
+  m_editor->setFocus(Qt::OtherFocusReason);
+  update();
+}
+
+void LayerView::placeEditor()
+{
+  if(!m_editor)
+    return;
+  const QRectF r
+      = m_data.rowsCellRect(currentLayout(), playhead(), m_sel.row, m_sel.col);
+  if(r.isEmpty())
+  {
+    m_editor->hide();
+    return;
+  }
+  const double h = m_editor->boundingRect().height();
+  m_editor->setTextWidth(std::max(40., r.width()));
+  m_editor->setPos(r.left(), r.center().y() - h / 2.);
+  m_editor->show();
+}
+
+void LayerView::finishEdit(Finish how, int rows, int columns)
+{
+  auto* ed = m_editor;
+  if(!ed)
+    return;
+  if(how != Finish::Cancel)
+  {
+    QString text = ed->toPlainText();
+    text.replace(QChar('\n'), QChar(' '));
+    if(!commitText(text) && how == Finish::Commit)
+    {
+      // Still being typed: what is wrong can be fixed
+      ed->done = false;
+      ed->setFocus(Qt::OtherFocusReason);
+      QTextCursor c = ed->textCursor();
+      c.select(QTextCursor::Document);
+      ed->setTextCursor(c);
+      return;
+    }
+  }
+  m_editor = nullptr;
+  ed->onFinish = {};
+  ed->hide();
+  ed->deleteLater();
+  if(hasCellSelection())
+  {
+    setFocus(Qt::OtherFocusReason);
+    if(rows != 0 || columns != 0)
+      moveCell(rows, columns, false);
+  }
+  update();
+}
+
+bool LayerView::commitText(const QString& text)
+{
+  const auto& t = m_model.table();
+  const auto l = currentLayout();
+  if(!t || m_sel.col < 0 || m_sel.col >= std::ssize(l.columns))
+    return false;
+  const auto& col = l.columns[m_sel.col];
+  const auto [column, k] = m_data.cellSource(col.lane, col.component);
+  // Unchanged: no step in the history
+  if(text == cellEditText(*t, column, k, m_sel.row))
+    return true;
+
+  const int columns[]{column};
+  CellRange range = cellsOf(*t, m_sel.row, 1, columns);
+  if(range.columns.empty())
+    return false;
+  const auto& info = t->columns[column];
+  QString error;
+  if(k >= 0)
+  {
+    const auto f = parseComponent(*t, column, text, error);
+    if(!f)
+    {
+      showNotice(error);
+      return false;
+    }
+    range.columns[0].floats[k] = *f;
+  }
+  else
+  {
+    const auto cell = parseCell(*t, column, text, error);
+    if(!cell || !setCell(range.columns[0], info, 0, *cell))
+    {
+      showNotice(error);
+      return false;
+    }
+  }
+  return submit(std::move(range));
+}
+
+bool LayerView::submit(CellRange range)
+{
+  const auto why
+      = submitCells(m_model, m_context.commandStack, std::move(range), m_confirmEmbed);
+  if(!why.isEmpty())
+  {
+    showNotice(why);
+    return false;
+  }
+  m_notice.clear();
+  m_noticeTimer->stop();
+  update();
+  return true;
+}
+
+bool LayerView::rangeOf(
+    int64_t r0, int64_t r1, int c0, int c1, CellRange& range,
+    std::vector<std::pair<int, int>>& targets) const
+{
+  const auto& t = m_model.table();
+  const auto l = currentLayout();
+  if(!t || c0 < 0 || c1 >= std::ssize(l.columns) || c1 < c0 || r1 < r0)
+    return false;
+  std::vector<int> columns;
+  columns.reserve(c1 - c0 + 1);
+  targets.clear();
+  targets.reserve(c1 - c0 + 1);
+  for(int c = c0; c <= c1; c++)
+  {
+    const auto [column, k]
+        = m_data.cellSource(l.columns[c].lane, l.columns[c].component);
+    auto it = std::find(columns.begin(), columns.end(), column);
+    if(it == columns.end())
+    {
+      columns.push_back(column);
+      it = columns.end() - 1;
+    }
+    targets.emplace_back(int(it - columns.begin()), k);
+  }
+  range = cellsOf(*t, r0, r1 - r0 + 1, columns);
+  return !range.columns.empty();
+}
+
+namespace
+{
+//! Sets a cell of a block, or the float k of it, from cell `i` of row `r` of
+//! what was copied: false with `error` set when it does not fit.
+bool setFromClipboard(
+    CellRange::Block& b, const Table& t, int k, int64_t row, const ClipboardCells& from,
+    std::size_t r, std::size_t i, QString& error)
+{
+  const auto& info = t.columns[b.column];
+  if(k >= 0)
+  {
+    const auto f = from.exact ? componentFromValue(t, b.column, from.values[r][i], error)
+                              : parseComponent(t, b.column, from.text[r][i], error);
+    if(!f)
+      return false;
+    b.floats[row * info.width + k] = *f;
+    return true;
+  }
+  const auto cell = from.exact ? cellFromValue(t, b.column, from.values[r][i], error)
+                               : parseCell(t, b.column, from.text[r][i], error);
+  if(!cell)
+    return false;
+  if(!setCell(b, info, row, *cell))
+  {
+    error = QObject::tr("%1 expects %2 numbers per row")
+                .arg(QString::fromStdString(info.name))
+                .arg(info.width);
+    return false;
+  }
+  return true;
+}
+}
+
+void LayerView::copyCells()
+{
+  if(!hasCellSelection())
+    return;
+  if(m_model.stream())
+    return showNotice(streamedReadOnlyText());
+  const auto& t = m_model.table();
+  const auto l = currentLayout();
+  if(!t)
+    return;
+  const int64_t r0 = std::min(m_sel.row0, m_sel.row1),
+                r1 = std::max(m_sel.row0, m_sel.row1);
+  const int c0 = std::min(m_sel.col0, m_sel.col1), c1 = std::max(m_sel.col0, m_sel.col1);
+  std::vector<std::pair<int, int>> sources;
+  sources.reserve(c1 - c0 + 1);
+  for(int c = c0; c <= c1; c++)
+    sources.push_back(m_data.cellSource(l.columns[c].lane, l.columns[c].component));
+  QGuiApplication::clipboard()->setMimeData(cellsMimeData(*t, sources, r0, r1));
+}
+
+void LayerView::pasteCells()
+{
+  if(!hasCellSelection())
+    return;
+  if(m_model.stream())
+    return showNotice(streamedReadOnlyText());
+  const auto& t = m_model.table();
+  const auto l = currentLayout();
+  if(!t || l.columns.empty())
+    return;
+  const auto grid = clipboardCells(QGuiApplication::clipboard()->mimeData());
+  if(!grid || grid->rows() == 0)
+    return showNotice(tr("Nothing to paste"));
+
+  const auto& span = m_data.span();
+  int64_t r0 = std::min(m_sel.row0, m_sel.row1);
+  int c0 = std::min(m_sel.col0, m_sel.col1);
+  int64_t r1{};
+  int c1{};
+  int64_t clippedRows = 0;
+  int clippedColumns = 0;
+  // One value over several cells: in each of them
+  const bool fill = grid->rows() == 1 && grid->columns(0) == 1;
+  if(fill)
+  {
+    r1 = std::max(m_sel.row0, m_sel.row1);
+    c1 = std::max(m_sel.col0, m_sel.col1);
+  }
+  else
+  {
+    std::size_t width = 0;
+    for(std::size_t r = 0; r < grid->rows(); r++)
+      width = std::max(width, grid->columns(r));
+    const int64_t wantRows = int64_t(grid->rows());
+    const int wantColumns = int(width);
+    r1 = std::min(span.last, r0 + wantRows - 1);
+    c1 = std::min(int(l.columns.size()) - 1, c0 + wantColumns - 1);
+    clippedRows = wantRows - (r1 - r0 + 1);
+    clippedColumns = wantColumns - (c1 - c0 + 1);
+  }
+
+  CellRange range;
+  std::vector<std::pair<int, int>> targets;
+  if(!rangeOf(r0, r1, c0, c1, range, targets))
+    return;
+  for(int64_t r = r0; r <= r1; r++)
+  {
+    const std::size_t line = fill ? 0 : std::size_t(r - r0);
+    for(int c = c0; c <= c1; c++)
+    {
+      const std::size_t i = fill ? 0 : std::size_t(c - c0);
+      if(i >= grid->columns(line))
+        continue;
+      const auto [b, k] = targets[c - c0];
+      QString error;
+      if(!setFromClipboard(range.columns[b], *t, k, r - r0, *grid, line, i, error))
+        return showNotice(tr("Row %1, column %2: %3").arg(r).arg(c - c0 + 1).arg(error));
+    }
+  }
+  if(!submit(std::move(range)))
+    return;
+  m_sel = {.row0 = r0, .row1 = r1, .col0 = c0, .col1 = c1, .row = r0, .col = c0};
+  if(clippedRows > 0 || clippedColumns > 0)
+    showNotice(tr("%1 rows and %2 columns did not fit")
+                   .arg(clippedRows)
+                   .arg(clippedColumns));
+  update();
+}
+
+void LayerView::fillDown()
+{
+  if(!hasCellSelection())
+    return;
+  if(m_model.stream())
+    return showNotice(streamedReadOnlyText());
+  const int64_t r0 = std::min(m_sel.row0, m_sel.row1),
+                r1 = std::max(m_sel.row0, m_sel.row1);
+  const int c0 = std::min(m_sel.col0, m_sel.col1), c1 = std::max(m_sel.col0, m_sel.col1);
+  if(r1 == r0)
+    return showNotice(tr("Select rows to fill down"));
+  const auto& t = m_model.table();
+  CellRange range;
+  std::vector<std::pair<int, int>> targets;
+  if(!t || !rangeOf(r0, r1, c0, c1, range, targets))
+    return;
+  for(const auto [b, k] : targets)
+  {
+    auto& block = range.columns[b];
+    const auto& info = t->columns[block.column];
+    if(k >= 0)
+    {
+      for(int64_t r = 1; r < range.rows; r++)
+        block.floats[r * info.width + k] = block.floats[k];
+      continue;
+    }
+    const Cell first = cellOf(block, info, 0);
+    for(int64_t r = 1; r < range.rows; r++)
+      setCell(block, info, r, first);
+  }
+  submit(std::move(range));
+}
+
+void LayerView::clearCells()
+{
+  if(!hasCellSelection())
+    return;
+  if(m_model.stream())
+    return showNotice(streamedReadOnlyText());
+  const int64_t r0 = std::min(m_sel.row0, m_sel.row1),
+                r1 = std::max(m_sel.row0, m_sel.row1);
+  const int c0 = std::min(m_sel.col0, m_sel.col1), c1 = std::max(m_sel.col0, m_sel.col1);
+  const auto& t = m_model.table();
+  CellRange range;
+  std::vector<std::pair<int, int>> targets;
+  if(!t || !rangeOf(r0, r1, c0, c1, range, targets))
+    return;
+  for(const auto [b, k] : targets)
+  {
+    auto& block = range.columns[b];
+    const auto& info = t->columns[block.column];
+    switch(info.storage)
+    {
+      case Storage::Numeric:
+        for(int64_t r = 0; r < range.rows; r++)
+          for(uint32_t j = 0; j < info.width; j++)
+            if(k < 0 || int(j) == k)
+              ossia::safe_set_nan(block.floats[r * info.width + j]);
+        break;
+      case Storage::Ragged:
+        for(int64_t r = 0; r < range.rows; r++)
+          setCell(block, info, r, Cell{});
+        break;
+      case Storage::Generic:
+        for(auto& v : block.values)
+          v = ossia::value{};
+        break;
+    }
+  }
+  submit(std::move(range));
 }
 }
