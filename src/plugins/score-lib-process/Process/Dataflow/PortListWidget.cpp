@@ -18,6 +18,7 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/ArrowButton.hpp>
+#include <score/widgets/CollapsibleSection.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/SetIcons.hpp>
@@ -108,7 +109,7 @@ PortListWidget::PortListWidget(
     , m_process{proc}
     , m_ctx{ctx}
 {
-  setLayout(new Inspector::Layout);
+  setLayout(new Inspector::VBoxLayout);
   reload();
 
   con(proc, &Process::ProcessModel::controlAdded, this, &PortListWidget::reload);
@@ -121,24 +122,41 @@ PortListWidget::PortListWidget(
 
 void PortListWidget::reload()
 {
-  auto& old_lay = *(Inspector::Layout*)layout();
-  auto& lay = *new Inspector::Layout;
-  QWidget{}.setLayout(&old_lay);
+  // A section folded by the user stays folded when the ports change
+  const auto folded = [this](const QString& name) {
+    auto sec = findChild<score::CollapsibleSection*>(name);
+    return sec && !sec->isExpanded();
+  };
+  const bool inputsFolded = folded(QStringLiteral("PortListInputs"));
+  const bool outputsFolded = folded(QStringLiteral("PortListOutputs"));
+
+  auto old_lay = layout();
+  auto& lay = *new Inspector::VBoxLayout;
+  QWidget{}.setLayout(old_lay);
   setLayout(&lay);
 
+  // One foldable section per direction, as the other sections of the inspectors
+  const auto section = [&](const QString& title, const QString& name, bool fold,
+                           const auto& ports) {
+    auto sec = new score::CollapsibleSection{title, this};
+    sec->setObjectName(name);
+    auto rows = sec->content();
+    rows->setObjectName(name + QStringLiteral("Rows"));
+    auto& form = *new Inspector::Layout;
+    sec->setContentLayout(&form, score::CollapsibleSection::Margins::Column);
+    for(auto port : ports)
+      PortWidgetSetup::setupInInspector(*port, m_ctx, form, rows);
+    sec->setExpanded(!fold);
+    lay.addWidget(sec);
+  };
+
   if(!m_process.inlets().empty())
-  {
-    lay.addRow(tr("<b>Inputs</b>"), (QWidget*)nullptr);
-    for(auto port : m_process.inlets())
-      PortWidgetSetup::setupInInspector(*port, m_ctx, lay, this);
-  }
+    section(tr("Inputs"), QStringLiteral("PortListInputs"), inputsFolded,
+            m_process.inlets());
 
   if(!m_process.outlets().empty())
-  {
-    lay.addRow(tr("<b>Outputs</b>"), (QWidget*)nullptr);
-    for(auto port : m_process.outlets())
-      PortWidgetSetup::setupInInspector(*port, m_ctx, lay, this);
-  }
+    section(tr("Outputs"), QStringLiteral("PortListOutputs"), outputsFolded,
+            m_process.outlets());
 }
 
 AddressStatus

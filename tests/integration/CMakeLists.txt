@@ -2075,6 +2075,18 @@ score_add_test(test_integration_port_inspector
   GUI
   PLUGINS ${_port_inspector_plugins})
 
+# Process inspectors at narrow to wide and short to tall sizes: no row overlaps
+# another or is stretched, and the list of ports stays reachable.
+if(TARGET score_plugin_dataset AND TARGET score_plugin_automation
+   AND TARGET score_plugin_fx AND TARGET score_plugin_js AND TARGET score_plugin_faust)
+  score_add_test(test_integration_process_inspector_layout
+    SOURCES ProcessInspectorLayoutTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process score_lib_inspector
+            score_plugin_dataset score_plugin_automation score_plugin_fx
+            score_plugin_avnd score_plugin_js score_plugin_faust)
+endif()
+
 # score's video output against gstreamer consumers of several shapes. Needs the
 # PipewirePublish tool, which only exists when the pipewire tester is built.
 if(SCORE_HAS_SHELL_HARNESS AND TARGET PipewirePublish)
