@@ -4,6 +4,8 @@
 #include <Process/Dataflow/PortItem.hpp>
 #include <Process/Dataflow/PortContextMenu.hpp>
 
+#include <Process/Drop/DeferredFileDrop.hpp>
+
 #include <Scenario/Application/Drops/DropOnCable.hpp>
 #include <Scenario/Application/Drops/DropProcessInInterval.hpp>
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
@@ -388,14 +390,19 @@ NodalIntervalView::~NodalIntervalView()
 
 void NodalIntervalView::on_drop(QPointF pos, const QMimeData* data)
 {
-  QScopedValueRollback dropping{m_dropping, true};
-  const bool ok = m_context.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
-      m_context, m_model, m_container->mapFromParent(pos), *data);
-  if(ok)
+  auto dropHere = [this, pos, mapped = m_container->mapFromParent(pos)](const QMimeData& mime) {
+    QScopedValueRollback dropping{m_dropping, true};
+    if(!m_context.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
+           m_context, m_model, mapped, mime))
+      Scenario::DropProcessInInterval{}.drop(m_context, m_model, pos, mime);
+  };
+  if(const auto suffix = Process::deferredFileDropSuffix(*data); !suffix.isEmpty())
+  {
+    if(Scenario::IntervalDropHandlerList::acceptsFile(m_context, suffix))
+      Process::commitDeferredFileDrop(*data, *this, m_context, dropHere);
     return;
-
-  Scenario::DropProcessInInterval d;
-  d.drop(m_context, m_model, pos, *data);
+  }
+  dropHere(*data);
 }
 
 void NodalIntervalView::on_playPercentageChanged(double t, TimeVal parent_dur)
@@ -1023,6 +1030,15 @@ void NodalIntervalView::on_dropOnNode(const QPointF& pos, const QMimeData& mime)
   auto item = static_cast<Process::NodeItem*>(QObject::sender());
   if(!item)
     return;
+
+  if(const auto suffix = Process::deferredFileDropSuffix(mime); !suffix.isEmpty())
+  {
+    if(m_context.app.interfaces<Process::ProcessDropHandlerList>().supportsFileExtension(suffix))
+      Process::commitDeferredFileDrop(
+          mime, *item, m_context,
+          [item, pos](const QMimeData& local) { item->dropReceived(pos, local); });
+    return;
+  }
 
   QScopedValueRollback dropping{m_dropping, true};
   auto& doc = score::IDocument::modelDelegate<Scenario::ScenarioDocumentModel>(

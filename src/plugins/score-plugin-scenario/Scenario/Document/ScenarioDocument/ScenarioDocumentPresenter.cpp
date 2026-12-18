@@ -7,6 +7,7 @@
 #include "ZoomPolicy.hpp"
 
 #include <Process/DocumentPlugin.hpp>
+#include <Process/Drop/DeferredFileDrop.hpp>
 #include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/LayerPresenter.hpp>
 #include <Process/LayerView.hpp>
@@ -523,6 +524,17 @@ void ScenarioDocumentPresenter::on_dropInEmptyFullView(
     QPoint viewPos, const QMimeData* data)
 {
   auto& ctx = m_context;
+  if(const auto suffix = Process::deferredFileDropSuffix(*data); !suffix.isEmpty())
+  {
+    if(IntervalDropHandlerList::acceptsFile(ctx, suffix))
+      Process::commitDeferredFileDrop(
+          *data, *this, ctx, [this, viewPos, interval = QPointer{&displayedInterval()}](
+                                 const QMimeData& local) {
+        if(interval && interval == &displayedInterval())
+          on_dropInEmptyFullView(viewPos, &local);
+      });
+    return;
+  }
   ctx.app.interfaces<Scenario::IntervalDropHandlerList>().drop(
       ctx, this->displayedInterval(), QPointF{}, *data);
 }
@@ -1003,6 +1015,15 @@ void ScenarioDocumentPresenter::on_dropOnCable(const QPointF& pos, const QMimeDa
   auto item = qobject_cast<Dataflow::CableItem*>(QObject::sender());
   if(!item)
     return;
+
+  if(const auto suffix = Process::deferredFileDropSuffix(mime); !suffix.isEmpty())
+  {
+    if(m_context.app.interfaces<Process::ProcessDropHandlerList>().supportsFileExtension(suffix))
+      Process::commitDeferredFileDrop(
+          mime, *item, m_context,
+          [item, pos](const QMimeData& local) { item->dropReceived(pos, local); });
+    return;
+  }
 
   auto dropOnCable = new Scenario::DropOnCable{*item, model(), m_context};
   dropOnCable->drop(pos, mime);

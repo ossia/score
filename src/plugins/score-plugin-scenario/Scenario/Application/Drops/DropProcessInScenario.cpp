@@ -1,3 +1,5 @@
+#include <Process/Drop/DeferredFileDrop.hpp>
+
 #include <Scenario/Application/Drops/DropProcessInScenario.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
@@ -6,6 +8,7 @@
 #include <Scenario/Process/ScenarioPresenter.hpp>
 
 #include <QApplication>
+#include <QPointer>
 
 namespace Scenario
 {
@@ -14,17 +17,16 @@ class DropProcessInScenarioHelper
 {
 public:
   DropProcessInScenarioHelper(
-      MagneticStates m_magnetic, const Scenario::ScenarioPresenter& pres, QPointF pos,
-      TimeVal maxdur)
-      : m_sequence{bool(qApp->keyboardModifiers() & Qt::ShiftModifier)}
-      , m_magnetism{!bool(qApp->keyboardModifiers() & Qt::AltModifier)}
+      MagneticStates m_magnetic, const Scenario::ScenarioPresenter& pres, Scenario::Point pt,
+      TimeVal maxdur, Qt::KeyboardModifiers modifiers)
+      : m_sequence{modifiers.testFlag(Qt::ShiftModifier)}
+      , m_magnetism{!modifiers.testFlag(Qt::AltModifier)}
       , m_pres{pres}
-      , m_pos{pos}
+      , m_point{pt}
       , m_macro{new Command::AddProcessInNewBoxMacro, pres.context().context}
   {
     auto& m = m_macro;
     const auto& scenar = pres.model();
-    Scenario::Point pt = pres.toScenarioPoint(pos);
 
     auto [x_state, y_state, magnetic] = m_magnetic;
     if(m_magnetism && y_state)
@@ -66,7 +68,7 @@ public:
       const auto& [t, e, s] = m.createDot(scenar, pt);
       m_intervalY = pt.y;
       m_createdState = s.id();
-      if(dropStartsOnPlay())
+      if(!m_magnetism)
         addStartOnPlayTrigger(m, t);
     }
 
@@ -85,7 +87,7 @@ public:
     if(m_sequence)
     {
       const Scenario::ProcessModel& scenar = m_pres.model();
-      Scenario::Point pt = m_pres.toScenarioPoint(m_pos);
+      Scenario::Point pt = m_point;
       if(m_itv)
       {
         // We already created the first interval / process
@@ -129,7 +131,7 @@ private:
   const bool m_magnetism{};
   double m_intervalY{};
   const Scenario::ScenarioPresenter& m_pres;
-  QPointF m_pos;
+  Scenario::Point m_point;
   Scenario::Command::Macro m_macro;
   Scenario::IntervalModel* m_itv{};
   Id<StateModel> m_createdState;
@@ -149,8 +151,9 @@ void DropProcessInScenario::init()
       m_acceptableSuffixes.push_back(ext);
   }
 }
-bool DropProcessInScenario::drop(
-    const ScenarioPresenter& pres, QPointF pos, const QMimeData& mime)
+static bool dropProcessFile(
+    const ScenarioPresenter& pres, Scenario::Point pt, MagneticStates magnetic,
+    Qt::KeyboardModifiers modifiers, const QMimeData& mime)
 {
   const auto& ctx = pres.context().context;
   const auto& handlers = ctx.app.interfaces<Process::ProcessDropHandlerList>();
@@ -158,7 +161,7 @@ bool DropProcessInScenario::drop(
   if(auto res = handlers.getDrop(mime, ctx); !res.empty())
   {
     auto t = handlers.getMaxDuration(res).value_or(TimeVal::fromMsecs(10000.));
-    DropProcessInScenarioHelper dropper(m_magnetic, pres, pos, t);
+    DropProcessInScenarioHelper dropper(magnetic, pres, pt, t, modifiers);
 
     score::Dispatcher_T disp{dropper.macro()};
     for(const auto& proc : res)
@@ -189,5 +192,28 @@ bool DropProcessInScenario::drop(
     return true;
   }
   return false;
+}
+
+bool DropProcessInScenario::drop(
+    const ScenarioPresenter& pres, QPointF pos, const QMimeData& mime)
+{
+  const auto pt = pres.toScenarioPoint(pos);
+  const auto modifiers = qApp->keyboardModifiers();
+  if(const auto suffix = Process::deferredFileDropSuffix(mime); !suffix.isEmpty())
+  {
+    const auto& ctx = pres.context().context;
+    if(!ctx.app.interfaces<Process::ProcessDropHandlerList>().supportsFileExtension(suffix))
+      return false;
+
+    auto [x, y, magnetic] = m_magnetic;
+    return Process::commitDeferredFileDrop(
+        mime, pres, ctx,
+        [&pres, pt, modifiers, magnetic, hasX = bool(x), hasY = bool(y),
+         x = QPointer{x}, y = QPointer{y}](const QMimeData& local) {
+      if((!hasX || x) && (!hasY || y))
+        dropProcessFile(pres, pt, {x.data(), y.data(), magnetic}, modifiers, local);
+    });
+  }
+  return dropProcessFile(pres, pt, m_magnetic, modifiers, mime);
 }
 }

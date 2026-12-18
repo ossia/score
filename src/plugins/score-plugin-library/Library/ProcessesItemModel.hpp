@@ -17,6 +17,9 @@
 
 #include <QDir>
 #include <QIcon>
+#include <QTimer>
+
+#include <memory>
 
 #include <nano_observer.hpp>
 #include <score_plugin_library_export.h>
@@ -26,6 +29,7 @@
 namespace score
 {
 struct GUIApplicationContext;
+class CancellationToken;
 }
 
 namespace Library
@@ -36,8 +40,12 @@ class SCORE_PLUGIN_LIBRARY_EXPORT ProcessesItemModel
     : public TreeNodeBasedItemModel<ProcessNode>
     , public Nano::Observer
 {
+  W_OBJECT(ProcessesItemModel)
 public:
+  void searchIndexChanged() E_SIGNAL(SCORE_PLUGIN_LIBRARY_EXPORT, searchIndexChanged)
+
   ProcessesItemModel(const score::GUIApplicationContext& ctx, QObject* parent);
+  ~ProcessesItemModel();
 
   void rescan();
   QModelIndex find(const Process::ProcessModelFactory::ConcreteKey& k);
@@ -121,6 +129,22 @@ private:
   QModelIndex indexFromNode(ProcessNode& n);
   void publishRun(PendingEntry* entries, std::size_t count);
   void scheduleFlush();
+  struct SearchIndexItem
+  {
+    ProcessNode* node{};
+    Process::ProcessModelFactory* factory{};
+    QString customData;
+    QString prettyName;
+  };
+  struct SearchIndexRun;
+  void indexForSearch();
+  void indexOnGuiThread(
+      std::shared_ptr<SearchIndexRun> run,
+      std::shared_ptr<std::vector<SearchIndexItem>> items, std::size_t first);
+  void finishSearchIndexPart(const std::shared_ptr<SearchIndexRun>& run);
+  void removeSource(const QString& path);
+  void registerFile(ProcessNode& node, const Process::ProcessModelFactory::ConcreteKey& anchor);
+  ossia::hash_map<Process::ProcessModelFactory::ConcreteKey, QHash<QString, ProcessNode*>> m_files;
 
   const score::GUIApplicationContext& context;
   ProcessNode m_root;
@@ -134,6 +158,11 @@ private:
   score::RecursiveWatch m_watch;
   bool m_flushQueued{};
   bool m_inReset{};
+
+  QTimer m_searchIndexTimer, m_searchNotifyTimer;
+  std::shared_ptr<SearchIndexRun> m_searchIndexRun;
+  bool m_searchIndexPending{};
+  std::shared_ptr<score::CancellationToken> m_searchIndexToken;
 };
 
 }

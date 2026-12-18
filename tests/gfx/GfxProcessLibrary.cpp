@@ -594,3 +594,19 @@ TEST_CASE(
     CHECK(filter->fragment().contains("gl_FragColor = vec4(vec3(level), 1.0)"));
   });
 }
+
+TEST_CASE("ISF header categories update without compiling the shader", "[gfx][library][search]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto factory = ctx.interfaces<Process::ProcessFactoryList>().get(pkey(UUID_P_FILTER));
+    REQUIRE(factory);
+    const auto file = file_with("library-index-test.fs", R"(/*{"CATEGORIES":["Keying"],"CREDIT":"Ada"}*/ invalid GLSL)");
+    const auto original = factory->descriptor(file);
+    CHECK(original.tags.contains("Keying"));
+    file_with("library-index-test.fs", R"(/*{"CATEGORIES":["Video blend"],"DESCRIPTION":"Key based on hue"}*/ still invalid)");
+    const auto changed = factory->descriptor(file);
+    CHECK_FALSE(changed.tags.contains("Keying"));
+    CHECK(changed.tags.contains("Video blend"));
+    CHECK(changed.description == "Key based on hue");
+  });
+}

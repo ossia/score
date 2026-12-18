@@ -20,6 +20,8 @@
 #include <QListWidget>
 #include <QPainter>
 #include <QScreen>
+#include <QScrollBar>
+#include <QSet>
 #include <QSettings>
 #include <QSizeGrip>
 #include <QStyledItemDelegate>
@@ -28,6 +30,7 @@
 #include <QToolButton>
 #include <QTreeView>
 #include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 
 #include <Library/Panel/LibraryPanelDelegate.hpp>
 #include <Library/ProcessWidget.hpp>
@@ -114,12 +117,12 @@ struct Entry
   QString where;
   const Process::ProcessModelFactory* factory{};
   //! Asked when first shown: building it can be costly (plug-ins)
-  mutable std::optional<Process::Descriptor> descriptor;
+  mutable std::shared_ptr<const Process::Descriptor> descriptor;
 
   const Process::Descriptor& describe() const
   {
     if(!descriptor)
-      descriptor = factory->descriptor(id.effect);
+      descriptor = std::make_shared<const Process::Descriptor>(factory->descriptor(id.effect));
     return *descriptor;
   }
 };
@@ -172,7 +175,7 @@ struct Snapshot
           byId[Ident{child.key, child.customData}] = begin;
           entries.push_back(Entry{
               Ident{child.key, child.customData}, child.prettyName, childIcon,
-              child.searchText, path, path.join(QStringLiteral(" / ")), fact, {}});
+              child.searchText, path, path.join(QStringLiteral(" / ")), fact, child.descriptor});
           count++;
         }
 
@@ -238,6 +241,7 @@ private:
     connect(&model, &QAbstractItemModel::modelReset, this, outdated);
     connect(&model, &QAbstractItemModel::layoutChanged, this, outdated);
     connect(&model, &QAbstractItemModel::dataChanged, this, outdated);
+    connect(&model, &ProcessesItemModel::searchIndexChanged, this, outdated);
   }
 
   std::shared_ptr<const Snapshot> m_snapshot;
@@ -274,16 +278,17 @@ class Results final : public QAbstractTableModel
 {
 public:
   Results(
-      const Snapshot& s, const std::vector<Process::Preset>& p, QObject* parent)
+      std::shared_ptr<const Snapshot> s, const std::vector<Process::Preset>& p, QObject* parent)
       : QAbstractTableModel{parent}
-      , snapshot{s}
+      , snapshot{std::move(s)}
       , presets{p}
   {
   }
 
-  void setRows(std::vector<Row> r, std::vector<QString> h, int depth)
+  void setRows(std::shared_ptr<const Snapshot> s, std::vector<Row> r, std::vector<QString> h, int depth)
   {
     beginResetModel();
+    snapshot = std::move(s);
     rows = std::move(r);
     headings = std::move(h);
     shownDepth = depth;
@@ -328,7 +333,7 @@ public:
       }
       return {};
     }
-    const auto& e = snapshot.entries[r.entry];
+    const auto& e = snapshot->entries[r.entry];
     switch(role)
     {
       case Qt::DisplayRole:
@@ -349,7 +354,7 @@ public:
     return {};
   }
 
-  const Snapshot& snapshot;
+  std::shared_ptr<const Snapshot> snapshot;
   const std::vector<Process::Preset>& presets;
   std::vector<Row> rows;
   std::vector<QString> headings;
@@ -685,6 +690,7 @@ struct ProcessPicker::Impl
       const ProcessesItemModel& library, Process::ProcessFlags acceptable,
       Callback picked, PickerOptions options)
       : self{self}
+      , library{library}
       , factories{ctx.interfaces<Process::ProcessFactoryList>()}
       , plugin{ctx.applicationPlugin<Process::ApplicationPlugin>()}
       , snapshot{LibraryIndex::of(library, factories)}
@@ -723,9 +729,11 @@ struct ProcessPicker::Impl
   }
 
   ProcessPicker& self;
+  const ProcessesItemModel& library;
+  bool libraryChanged{};
+  bool indexChanged{};
   const Process::ProcessFactoryList& factories;
   Process::ApplicationPlugin& plugin;
-  //! Kept as it was at the opening, whatever the library does meanwhile
   std::shared_ptr<const Snapshot> snapshot;
   Process::ProcessFlags acceptable{};
   PickerOptions options;
@@ -756,6 +764,8 @@ struct ProcessPicker::Impl
     QLabel* icon{};
     QLabel* name{};
     QLabel* where{};
+    QWidget* pane{};
+    QLabel* empty{};
     QLabel* text{};
     QLabel* ports{};
     QLabel* presetsTitle{};
@@ -827,6 +837,39 @@ struct ProcessPicker::Impl
     if(!recentRows.empty())
       first = addSpecial(0, QObject::tr("Recent"), Recent, recentRows.size());
     return first ? first : all;
+  }
+
+  static QString categoryPath(const QTreeWidgetItem* item)
+  {
+    QStringList path;
+    for(; item; item = item->parent())
+      path.prepend(item->text(0));
+    return path.join(QLatin1Char('\n'));
+  }
+
+  void refillCategories()
+  {
+    QSet<QString> expanded;
+    for(QTreeWidgetItemIterator it{categories}; *it; ++it)
+      if((*it)->isExpanded())
+        expanded.insert(categoryPath(*it));
+    const QString current = categoryPath(categories->currentItem());
+    const int scroll = categories->verticalScrollBar()->value();
+
+    QSignalBlocker block{categories};
+    auto* first = fillCategories();
+    QTreeWidgetItem* restored{};
+    for(QTreeWidgetItemIterator it{categories}; *it; ++it)
+    {
+      const QString path = categoryPath(*it);
+      if(expanded.contains(path))
+        (*it)->setExpanded(true);
+      if(!restored && path == current)
+        restored = *it;
+    }
+    categories->setCurrentItem(
+        !search->text().isEmpty() ? all : restored ? restored : first);
+    categories->verticalScrollBar()->setValue(scroll);
   }
 
   //! Offers everything, not only what can be cabled to the port
@@ -1002,7 +1045,7 @@ struct ProcessPicker::Impl
 
   void setRows(std::vector<Row> rows, int depth, std::vector<QString> headings = {})
   {
-    results->setRows(std::move(rows), std::move(headings), depth);
+    results->setRows(snapshot, std::move(rows), std::move(headings), depth);
     // The first process: the headings cannot be chosen
     const auto& shown = results->rows;
     const auto first = std::find_if(
@@ -1073,6 +1116,8 @@ struct ProcessPicker::Impl
   {
     for(QLabel* l : {details.icon, details.name, details.where, details.text, details.ports})
       l->clear();
+    details.pane->setVisible(row != nullptr);
+    details.empty->setVisible(results->rowCount({}) == 0);
     if(!row)
       return;
     const auto& e = snapshot->entries[row->entry];
@@ -1109,7 +1154,18 @@ struct ProcessPicker::Impl
     if(const Row* row = currentRow())
       process = snapshot->entries[row->entry].id;
     const auto chosen = chosenPreset;
-
+    const int scroll = processes->verticalScrollBar()->value();
+    if(libraryChanged || indexChanged)
+    {
+      snapshot = LibraryIndex::of(library, factories);
+      if(libraryChanged || accepted.size() != snapshot->entries.size() + 1)
+      {
+        computeAccepted();
+        refillCategories();
+      }
+      libraryChanged = false;
+      indexChanged = false;
+    }
     runSearch(search->text());
 
     if(process)
@@ -1120,6 +1176,7 @@ struct ProcessPicker::Impl
           processes->setCurrentIndex(results->index(r, 0));
           break;
         }
+    processes->verticalScrollBar()->setValue(scroll);
     if(chosen)
       for(int i = 0; i < presets->count(); i++)
       {
@@ -1253,6 +1310,7 @@ ProcessPicker::ProcessPicker(
   top->setSpacing(6);
   lay->addLayout(top);
   m->search = new QLineEdit{this};
+  m->search->setObjectName(QStringLiteral("pickerSearch"));
   m->search->setPlaceholderText(
       m->options.presets ? tr("Search processes and presets") : tr("Search processes"));
   m->search->setClearButtonEnabled(true);
@@ -1314,14 +1372,18 @@ ProcessPicker::ProcessPicker(
   };
 
   m->categories = new QTreeWidget{this};
+  m->categories->setObjectName(QStringLiteral("pickerCategories"));
+  m->categories->setAccessibleName(tr("Process categories"));
   m->categories->setHeaderHidden(true);
   m->categories->setUniformRowHeights(true);
   m->categories->setIndentation(14);
   setupView(*m->categories, *delegate(nullptr));
   columns->addWidget(m->categories, 3);
 
-  m->results = new Results{*m->snapshot, m->plugin.presets, this};
+  m->results = new Results{m->snapshot, m->plugin.presets, this};
   m->processes = new QTreeView{this};
+  m->processes->setObjectName(QStringLiteral("pickerResults"));
+  m->processes->setAccessibleName(tr("Matching processes"));
   m->processes->setModel(m->results);
   m->processes->setHeaderHidden(true);
   m->processes->setRootIsDecorated(false);
@@ -1329,10 +1391,16 @@ ProcessPicker::ProcessPicker(
   m->processes->setSelectionMode(QAbstractItemView::SingleSelection);
   m->processes->setEditTriggers(QAbstractItemView::NoEditTriggers);
   setupView(*m->processes, *delegate(&m->words));
-  columns->addWidget(m->processes, 7);
+  auto* resultsColumn = new QVBoxLayout;
+  columns->addLayout(resultsColumn, 7);
+  m->details.empty = new QLabel{tr("No matching processes"), this};
+  m->details.empty->setObjectName(QStringLiteral("pickerEmpty"));
+  resultsColumn->addWidget(m->details.empty);
+  resultsColumn->addWidget(m->processes, 1);
 
   // What the current process is, and its presets where they can be loaded
   auto detailsPane = new QWidget{this};
+  m->details.pane = detailsPane;
   {
     QPalette dp = pal;
     dp.setColor(QPalette::Window, pal.color(QPalette::Base));
@@ -1355,6 +1423,7 @@ ProcessPicker::ProcessPicker(
       f.setPointSizeF(f.pointSizeF() * 1.2);
     m->details.name->setFont(f);
     m->details.name->setTextFormat(Qt::PlainText);
+    m->details.name->setWordWrap(true);
     head->addWidget(m->details.name, 1);
     dl->addLayout(head);
   }
@@ -1376,6 +1445,8 @@ ProcessPicker::ProcessPicker(
   dl->addWidget(m->details.ports);
 
   m->presets = new QListWidget{detailsPane};
+  m->presets->setObjectName(QStringLiteral("pickerPresets"));
+  m->presets->setAccessibleName(tr("Presets"));
   if(m->options.presets)
   {
     m->details.presetsTitle = new QLabel{tr("Presets"), detailsPane};
@@ -1451,6 +1522,17 @@ ProcessPicker::ProcessPicker(
   });
   connect(m->processes, &QTreeView::doubleClicked, this, [this] { accept(); });
   connect(m->presets, &QListWidget::itemDoubleClicked, this, [this] { accept(); });
+
+  const auto libraryChanged = [this] { m->libraryChanged = true; m->presetsChanged(); };
+  connect(&library, &QAbstractItemModel::dataChanged, this, libraryChanged);
+  connect(&library, &QAbstractItemModel::rowsInserted, this, libraryChanged);
+  connect(&library, &QAbstractItemModel::rowsRemoved, this, libraryChanged);
+  connect(&library, &QAbstractItemModel::rowsMoved, this, libraryChanged);
+  connect(&library, &QAbstractItemModel::modelReset, this, libraryChanged);
+  connect(&library, &ProcessesItemModel::searchIndexChanged, this, [this] {
+    m->indexChanged = true;
+    m->presetsChanged();
+  });
 
   // Presets come and go as the library is scanned: shown again once it settled
   const auto changed = [this] { m->presetsChanged(); };

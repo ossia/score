@@ -15,6 +15,10 @@
 #include <ossia/detail/flat_map.hpp>
 
 #include <QFile>
+#include <QFileInfo>
+#include <QDateTime>
+#include <QCache>
+#include <mutex>
 
 #include <isf.hpp>
 
@@ -47,6 +51,19 @@ struct ISFHelpers
     // a file that credits nobody has no known author.
     base.author.clear();
 
+    struct Record { qint64 bytes, modified, changed; Process::Descriptor descriptor; };
+    static QCache<QString, Record> cache{32768};
+    static std::mutex mutex;
+    const QFileInfo info{path};
+    const qint64 bytes = info.size(), modified = info.lastModified().toMSecsSinceEpoch();
+    const qint64 changed = info.metadataChangeTime().toMSecsSinceEpoch();
+    const QString key = info.absoluteFilePath();
+    {
+      std::lock_guard lock{mutex};
+      if(const auto* r = cache.object(key); r && r->bytes == bytes
+         && r->modified == modified && r->changed == changed)
+        return r->descriptor;
+    }
     QFile f{path};
     if(!f.open(QIODevice::ReadOnly))
       return base;
@@ -69,6 +86,10 @@ struct ISFHelpers
     {
     }
 
+    {
+      std::lock_guard lock{mutex};
+      cache.insert(key, new Record{bytes, modified, changed, base});
+    }
     return base;
   }
 

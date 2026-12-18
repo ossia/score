@@ -153,7 +153,8 @@ std::optional<Library::ProcessEntry> snippetEntry(std::string_view path)
 {
   score::PathInfo info{path};
   const std::string suffix = std::string{"."} + Library::snippetSuffix();
-  if(!info.fileName.ends_with(suffix))
+  if(!QString::fromUtf8(info.fileName.data(), qsizetype(info.fileName.size())).endsWith(
+         QString::fromStdString(suffix), Qt::CaseInsensitive))
     return std::nullopt;
 
   Library::ProcessData data;
@@ -162,9 +163,14 @@ std::optional<Library::ProcessEntry> snippetEntry(std::string_view path)
       = QString::fromUtf8(info.completeBaseName.data(), info.completeBaseName.size());
   data.customData
       = QString::fromUtf8(info.absoluteFilePath.data(), info.absoluteFilePath.size());
+  data.sourcePath = data.customData;
   // Its words, not its thumbnail: there may be many to scan
-  data.searchText
-      = Library::snippetSearchText(Library::readSnippetInfoFile(data.customData, false));
+  auto metadata = Library::readSnippetInfoFile(data.customData, false);
+  data.searchText = Library::snippetSearchText(metadata);
+  auto desc = std::make_shared<Process::Descriptor>();
+  desc->inlets = std::move(metadata.inputs);
+  desc->outlets = std::move(metadata.outputs);
+  data.descriptor = std::move(desc);
   return Library::ProcessEntry{
       data.key, snippetCategories(info.absolutePath), {std::move(data), {}}};
 }

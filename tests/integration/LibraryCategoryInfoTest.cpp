@@ -12,9 +12,11 @@
 #include <score/application/GUIApplicationContext.hpp>
 
 #include <QApplication>
+#include <QComboBox>
 #include <QElapsedTimer>
 #include <QLabel>
 #include <QScrollArea>
+#include <QToolButton>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -98,6 +100,21 @@ TEST_CASE(
     auto& widget = panel->processWidget();
     auto* info = widget.findChild<QScrollArea*>(QStringLiteral("ProcessInfo"));
     REQUIRE(info);
+    auto* filters = widget.findChild<QToolButton*>("processFilters");
+    auto* input = widget.findChild<QComboBox*>("processInputFilter");
+    REQUIRE(filters);
+    REQUIRE(input);
+    CHECK_FALSE(input->isVisibleTo(&widget));
+    filters->click();
+    CHECK(input->isVisibleTo(&widget));
+    input->setCurrentIndex(input->findText("MIDI"));
+    filters->click();
+    CHECK_FALSE(input->isVisibleTo(&widget));
+    CHECK(filters->text().contains("1"));
+    CHECK(input->currentText() == "MIDI");
+    filters->click();
+    input->setCurrentIndex(0);
+    filters->click();
 
     auto& tree = widget.processView();
     auto& m = *tree.model();

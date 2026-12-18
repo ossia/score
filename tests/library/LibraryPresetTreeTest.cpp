@@ -146,6 +146,14 @@ TEST_CASE("a search keeps the presets it matches and their folders", "[library][
     CHECK(rows(m) == QStringList{"A"});
     CHECK(rows(m, m.index(0, 0, {})) == QStringList{"B"});
 
+    model.setFilterText("aftertouch");
+    CHECK(rows(m).isEmpty());
+    auto newPreset = preset("Breath", "Keyboard");
+    newPreset.description = "Use polyphonic aftertouch";
+    lib.plug.addPreset(std::move(newPreset));
+    CHECK(rows(m) == QStringList{"Keyboard"});
+    lib.plug.removePreset(lib.row("Breath"));
+
     // A category matches too: every preset in it
     model.setFilterText("z");
     CHECK(rows(m) == QStringList{"Z"});

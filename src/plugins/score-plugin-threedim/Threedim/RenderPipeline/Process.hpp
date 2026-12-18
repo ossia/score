@@ -81,6 +81,7 @@ struct ProcessFactory final : Process::ProcessFactory_T<Gfx::RenderPipeline::Mod
 {
 public:
   Process::Descriptor descriptor(QString) const noexcept override;
+  bool descriptorIsThreadSafe() const noexcept override { return true; }
 };
 }
 

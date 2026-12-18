@@ -94,6 +94,22 @@ void ProcessDropHandler::dropData(
 
 ProcessDropHandlerList::~ProcessDropHandlerList() { }
 
+bool ProcessDropHandlerList::supportsFileExtension(const QString& suffix) const
+{
+  initCaches();
+  return m_perFileExtension.find(suffix.toLower().toStdString()) != m_perFileExtension.end();
+}
+
+bool ProcessDropHandlerList::sameFileHandlers(
+    const QString& offered, const QString& resolved) const
+{
+  initCaches();
+  const auto a = m_perFileExtension.find(offered.toLower().toStdString());
+  const auto b = m_perFileExtension.find(resolved.toLower().toStdString());
+  return a != m_perFileExtension.end() && b != m_perFileExtension.end()
+         && a->second == b->second;
+}
+
 std::vector<ProcessDropHandler::ProcessDrop> ProcessDropHandlerList::getDrop(
     const QMimeData& originalMime, const score::DocumentContext& ctx) const noexcept
 {
@@ -279,6 +295,7 @@ void ProcessDropHandlerList::initCaches() const
         m_perMimeTypes[ext.toLower().toStdString()] = &handler;
       }
     }
+    m_lastCacheSize = this->size();
   }
 }
 }

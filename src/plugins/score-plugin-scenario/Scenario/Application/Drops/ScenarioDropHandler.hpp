@@ -118,6 +118,7 @@ class SCORE_PLUGIN_SCENARIO_TEST_EXPORT IntervalDropHandlerList final
 {
 public:
   ~IntervalDropHandlerList() override;
+  static bool acceptsFile(const score::DocumentContext&, const QString& suffix);
 
   bool drop(
       const score::DocumentContext& ctx, const Scenario::IntervalModel&, QPointF pos,

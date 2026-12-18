@@ -1,3 +1,5 @@
+#include <Process/Drop/DeferredFileDrop.hpp>
+
 #include <Scenario/Application/Drops/DropPresetInInterval.hpp>
 #include <Scenario/Application/Drops/DropLayerInInterval.hpp>
 #include <Scenario/Application/Drops/DropPresetInScenario.hpp>
@@ -23,6 +25,14 @@ DropPresetInScenario::DropPresetInScenario()
 bool DropPresetInScenario::drop(
     const ScenarioPresenter& pres, QPointF pos, const QMimeData& mime)
 {
+  if(Process::deferredFileDropSuffix(mime) == QStringLiteral("scp"))
+  {
+    const auto point = pres.toScenarioPoint(pos);
+    return Process::commitDeferredFileDrop(
+        mime, pres, pres.context().context, [this, &pres, point](const QMimeData& local) {
+      drop(pres, pres.fromScenarioPoint(point), local);
+    });
+  }
   if(isProcessesDrag(mime))
     return false;
   auto& procs = pres.context().context.app.interfaces<Process::ProcessFactoryList>();

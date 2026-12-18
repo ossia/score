@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/discover/objaverse">
+    <file compress="0">catalog.tsv.z</file>
+  </qresource>
+</RCC>

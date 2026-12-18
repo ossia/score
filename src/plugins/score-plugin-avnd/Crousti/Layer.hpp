@@ -1,6 +1,7 @@
 #pragma once
 #include <Process/Commands/SetControlValue.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/Drop/FileChooserDrop.hpp>
 #include <Process/LayerPresenter.hpp>
 #include <Process/LayerView.hpp>
 
@@ -32,7 +33,6 @@
 #include <QFileInfo>
 #include <QMimeData>
 #include <QPointer>
-#include <QRegularExpression>
 #include <QTimer>
 #include <QUrl>
 #include <QFontMetricsF>
@@ -844,32 +844,16 @@ struct LayoutBuilder final : Process::LayoutBuilderBase
     if(!cell)
       return;
 
-    // "Sound files (*.wav *.flac)" -> wav, flac. None: any file.
-    QStringList extensions;
-    static const QRegularExpression pattern{QStringLiteral("\\*\\.([A-Za-z0-9]+)")};
-    for(auto it = pattern.globalMatch(port.filters()); it.hasNext();)
-      extensions.push_back(it.next().captured(1).toLower());
-
-    auto file_of = [extensions](const QMimeData& data) -> QString {
-      for(const QUrl& url : data.urls())
-      {
-        if(!url.isLocalFile())
-          continue;
-        const QString path = url.toLocalFile();
-        if(extensions.isEmpty()
-           || extensions.contains(QFileInfo{path}.suffix().toLower()))
-          return path;
-      }
-      return {};
+    Process::FileChooserDrop filter{port.filters()};
+    auto set = [port = QPointer{&port}, &doc = this->doc](QString path) {
+      if(port)
+        CommandDispatcher<>{doc.commandStack}.submit<Process::SetControlValue>(
+            *port, ossia::value{score::relativizeFilePath(path, doc).toStdString()});
     };
     cell->setDropHandler(
-        [file_of](const QMimeData& data) { return !file_of(data).isEmpty(); },
-        [file_of, &port, &doc = this->doc](const QMimeData& data) {
-      const QString path = file_of(data);
-      if(path.isEmpty())
-        return;
-      CommandDispatcher<>{doc.commandStack}.submit<Process::SetControlValue>(
-          port, ossia::value{score::relativizeFilePath(path, doc).toStdString()});
+        [filter](const QMimeData& data) { return filter.accepts(data); },
+        [filter, cell, set, &doc = this->doc](const QMimeData& data) {
+      filter.drop(data, *cell, doc, set);
     });
   }
 

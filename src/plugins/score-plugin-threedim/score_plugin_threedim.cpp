@@ -297,7 +297,7 @@ class AssetDropHandler final : public Process::ProcessDropHandler
     {
       Process::ProcessDropHandler::ProcessDrop p;
       p.creation.key = Metadata<ConcreteKey_k, proc>::get();
-      p.creation.prettyName = filename.basename;
+      p.creation.prettyName = filename.filename.left(filename.filename.lastIndexOf('.'));
       p.setup = [s = filename.relative](
                     Process::ProcessModel& m, score::Dispatcher& disp) mutable
       {

@@ -6,10 +6,12 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Project.hpp>
 
 #include <State/MessageListSerialization.hpp>
 
 #include <Effect/EffectLayer.hpp>
+#include <Process/Drop/DeferredFileDrop.hpp>
 #include <Process/Preset.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 
@@ -58,6 +60,7 @@
 
 #include <ossia/detail/algorithms.hpp>
 
+#include <memory>
 #include <vector>
 
 namespace
@@ -701,5 +704,83 @@ TEST_CASE(
     stack.redo();
     QApplication::processEvents();
     check();
+  });
+}
+
+TEST_CASE(
+    "A GLB drops as an Asset Loader with one undo",
+    "[integration][scenario][drop][glb][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    const UuidKey<Process::ProcessModel> assetLoader{"2f6a8c41-7d93-4e5b-b1c8-4e3f9a7d2c5b"};
+    if(!ctx.interfaces<Process::ProcessFactoryList>().get(assetLoader))
+      SKIP("Asset Loader not built");
+
+    QTemporaryDir folder;
+    REQUIRE(folder.isValid());
+    auto* doc = score::test::project_document(ctx, folder.path());
+    REQUIRE(doc);
+    auto& root = score::test::base_interval(*doc);
+    auto& scenario = static_cast<Scenario::ProcessModel&>(*root.processes.begin());
+    const QDir here{QFileInfo{QString::fromUtf8(__FILE__)}.absolutePath()};
+    const QString path = folder.filePath("UpperLights02.glb");
+    REQUIRE(QFile::copy(here.filePath(
+        "../../src/plugins/score-plugin-library/Library/ToxSam/fixtures/UpperLights02.glb"), path));
+
+    auto checkLoader = [&](const Scenario::IntervalModel& itv) {
+      int loaders{};
+      for(auto& proc : itv.processes)
+      {
+        if(proc.concreteKey() != assetLoader)
+          continue;
+        ++loaders;
+        auto* inlet = score::test::file_control(proc);
+        REQUIRE(inlet);
+        CHECK(score::test::control_string(*inlet) == QStringLiteral("<PROJECT>:UpperLights02.glb"));
+      }
+      CHECK(loaders == 1);
+    };
+
+    SECTION("a local file in the empty timeline creates its own interval")
+    {
+      const auto before = intervalIds(scenario);
+      QMimeData mime;
+      mime.setUrls({QUrl::fromLocalFile(path)});
+      sendDrop(rootScenarioPresenter(ctx, *doc, scenario), {300., 60.}, mime);
+      auto check = [&] {
+        REQUIRE(scenario.intervals.size() == before.size() + 1);
+        auto* itv = newInterval(scenario, before);
+        REQUIRE(itv);
+        REQUIRE(itv->processes.size() == 1);
+        checkLoader(*itv);
+      };
+      check();
+      doc->commandStack().undo();
+      CHECK(scenario.intervals.size() == before.size());
+      doc->commandStack().redo();
+      check();
+    }
+
+    SECTION("a deferred file on the root interval has the identical binding")
+    {
+      const auto before = root.processes.size();
+      QObject owner;
+      Process::FileDropReady acquired;
+      auto mime = std::unique_ptr<QMimeData>{Process::makeDeferredFileDrop(
+          owner, "glb", [&](Process::FileDropReady cb) { acquired = std::move(cb); })};
+      REQUIRE_FALSE(acquired);
+      REQUIRE(ctx.interfaces<Scenario::IntervalDropHandlerList>().drop(doc->context(), root, {}, *mime));
+      REQUIRE(acquired);
+      mime.reset(); // Like a completed QDrag: the payload need not outlive the download.
+      REQUIRE(root.processes.size() == before);
+      acquired(path);
+      QApplication::processEvents();
+      REQUIRE(root.processes.size() == before + 1);
+      checkLoader(root);
+      doc->commandStack().undo();
+      CHECK(root.processes.size() == before);
+      doc->commandStack().redo();
+      checkLoader(root);
+    }
   });
 }

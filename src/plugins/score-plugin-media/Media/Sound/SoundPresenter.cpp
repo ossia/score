@@ -2,6 +2,8 @@
 
 #include "SoundView.hpp"
 
+#include <Process/Drop/DeferredFileDrop.hpp>
+
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
 #include <Media/Commands/ChangeAudioFile.hpp>
@@ -102,6 +104,14 @@ void LayerPresenter::parentGeometryChanged()
 
 void LayerPresenter::onDrop(const QPointF& p, const QMimeData& mime)
 {
+  if(const auto suffix = Process::deferredFileDropSuffix(mime); !suffix.isEmpty())
+  {
+    if(DropHandler{}.fileExtensions().contains(suffix))
+      Process::commitDeferredFileDrop(
+          mime, *this, context().context,
+          [this, p](const QMimeData& local) { onDrop(p, local); });
+    return;
+  }
   DroppedAudioFiles drops{context().context, mime};
   if(!drops.valid() || drops.files.size() != 1)
   {

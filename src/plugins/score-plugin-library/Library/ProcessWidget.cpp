@@ -7,6 +7,10 @@
 #include <Process/ProcessList.hpp>
 
 #include <Library/Snippet.hpp>
+#include <Library/DiscoverNavigation.hpp>
+#include <QComboBox>
+#include <QFormLayout>
+#include <QSignalBlocker>
 #include <Library/PresetFile.hpp>
 #include <Library/ItemModelFilterLineEdit.hpp>
 #include <Library/LibrarySettings.hpp>
@@ -165,7 +169,8 @@ private:
          = score::GUIAppContext().interfaces<Process::ProcessFactoryList>().get(d->key))
       {
         setVisible(true);
-        auto desc = f->descriptor(d->customData);
+        const auto fallback = d->descriptor ? Process::Descriptor{} : f->descriptor(d->customData);
+        const auto& desc = d->descriptor ? *d->descriptor : fallback;
 
         if(!d->prettyName.isEmpty())
           m_name.setText(d->prettyName);
@@ -284,7 +289,91 @@ ProcessWidget::ProcessWidget(const score::GUIApplicationContext& ctx, QWidget* p
     processFilterProxy->setFilterKeyColumn(0);
     filter = new ItemModelFilterLineEdit{*processFilterProxy, m_tv, this};
     m_processFilter = filter;
-    slay->addWidget(filter);
+    filter->setObjectName(QStringLiteral("processSearch"));
+    filter->setPlaceholderText(tr("Search processes"));
+    filter->setAccessibleName(tr("Search processes"));
+    filter->setToolTip(tr("Search by name, alias, tag or category"));
+    auto* row = new QHBoxLayout;
+    slay->addLayout(row);
+    row->addWidget(filter, 1);
+    auto* toggle = new QToolButton{this};
+    toggle->setObjectName(QStringLiteral("processFilters"));
+    toggle->setText(tr("Filters"));
+    toggle->setCheckable(true);
+    row->addWidget(toggle);
+    auto* filters = new QWidget{this};
+    auto* facets = new QFormLayout{filters};
+    facets->setContentsMargins(4, 2, 4, 4);
+    facets->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    slay->addWidget(filters);
+    filters->hide();
+    connect(toggle, &QToolButton::toggled, filters, &QWidget::setVisible);
+    auto category = new QComboBox{filters};
+    category->setObjectName(QStringLiteral("processCategoryFilter"));
+    category->setAccessibleName(tr("Filter by category"));
+    category->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    auto updateCategories = [category, processFilterProxy, &ctx] {
+      QSignalBlocker block{category};
+      const QString current = category->currentData().toString();
+      QStringList names{QObject::tr("Snippets")};
+      for(const auto& factory : ctx.interfaces<Process::ProcessFactoryList>())
+      {
+        if(factory.flags() & Process::ProcessFlags::Deprecated) continue;
+        QString path = factory.category();
+        while(!path.isEmpty())
+        {
+          names.push_back(path);
+          const auto slash = path.lastIndexOf('/');
+          if(slash < 0) break;
+          path.truncate(slash);
+        }
+      }
+      names.removeDuplicates();
+      names.sort(Qt::CaseInsensitive);
+      category->clear();
+      category->addItem(QObject::tr("Any category"), QString{});
+      for(const auto& name : names) category->addItem(name, name);
+      category->setCurrentIndex(std::max(0, category->findData(current)));
+      if(category->currentData().toString() != current)
+        processFilterProxy->setCategory(category->currentData().toString());
+    };
+    updateCategories();
+    connect(m_processModel, &QAbstractItemModel::modelReset, category, updateCategories);
+    connect(category, &QComboBox::currentIndexChanged, this, [category, processFilterProxy] {
+      processFilterProxy->setCategory(category->currentData().toString());
+    });
+    facets->addRow(tr("Category"), category);
+    const auto portMenu = [&](const QString& title, const QString& any, const QString& label) {
+      auto menu = new QComboBox{filters};
+      menu->setAccessibleName(label);
+      menu->setToolTip(label);
+      menu->addItem(any, int(ProcessFacets::AnyPort));
+      menu->addItem(tr("Dynamic / unknown"), int(ProcessFacets::DynamicPorts));
+      menu->addItem(tr("Message"), int(Process::PortType::Message));
+      menu->addItem(tr("Audio"), int(Process::PortType::Audio));
+      menu->addItem(tr("MIDI"), int(Process::PortType::Midi));
+      menu->addItem(tr("Texture"), int(Process::PortType::Texture));
+      menu->addItem(tr("Geometry"), int(Process::PortType::Geometry));
+      facets->addRow(title, menu);
+      return menu;
+    };
+    auto in = portMenu(tr("Input"), tr("Any input"), tr("Filter by input type"));
+    auto out = portMenu(tr("Output"), tr("Any output"), tr("Filter by output type"));
+    in->setObjectName(QStringLiteral("processInputFilter"));
+    out->setObjectName(QStringLiteral("processOutputFilter"));
+    const auto showCount = [toggle, category, in, out] {
+      const int n = (category->currentIndex() > 0) + (in->currentIndex() > 0)
+                    + (out->currentIndex() > 0);
+      toggle->setText(n ? tr("Filters (%1)").arg(n) : tr("Filters"));
+    };
+    for(auto* combo : {category, in, out})
+      connect(combo, &QComboBox::currentIndexChanged, toggle, showCount);
+    connect(m_processModel, &QAbstractItemModel::modelReset, toggle, showCount);
+    const auto updatePorts = [processFilterProxy, in, out] {
+      processFilterProxy->setPorts(in->currentData().toInt(), out->currentData().toInt());
+    };
+    connect(in, &QComboBox::currentIndexChanged, this, updatePorts);
+    connect(out, &QComboBox::currentIndexChanged, this, updatePorts);
     slay->addWidget(&m_tv, 3);
     m_tv.setModel(processFilterProxy);
     // Only snippets can be edited, by their name: F2 or their menu
@@ -355,15 +444,38 @@ ProcessWidget::ProcessWidget(const score::GUIApplicationContext& ctx, QWidget* p
     slay->addWidget(&m_targetBar);
   }
 
+  auto more = new QPushButton{tr("Find in Discover"), this};
+  more->setToolTip(tr("Find files for the selected process"));
+  more->setObjectName(QStringLiteral("discoverForProcess"));
+  more->hide();
+  connect(more, &QPushButton::clicked, this, [this, &ctx] {
+    if(const auto& id = m_presetModel->process())
+      openDiscover(ctx, QString::fromLatin1(score::uuids::toByteArray(id->key.impl())), id->effect);
+  });
   {
     auto search = new QLineEdit{this};
     m_presetSearch = search;
+    search->setObjectName(QStringLiteral("presetSearch"));
+    search->setAccessibleName(tr("Search presets"));
     search->setPlaceholderText(tr("Search presets"));
     search->setClearButtonEnabled(true);
     connect(search, &QLineEdit::textChanged, m_presetModel, &PresetItemModel::setFilterText);
-    slay->addWidget(search);
+    auto row = new QHBoxLayout;
+    row->addWidget(search, 1);
+    row->addWidget(more);
+    slay->addLayout(row);
     m_presets.setPresetModel(m_presetModel);
     slay->addWidget(&m_presets, 2);
+    const auto updatePresets = [this, more] {
+      const auto& id = m_presetModel->process();
+      const bool process = id && id->key != snippetKey();
+      const bool browse = process && (m_presetModel->rowCount({}) > 0
+                          || !m_presetModel->filterText().isEmpty() || m_presetModel->target());
+      more->setVisible(process);
+      m_presets.setMaximumHeight(browse ? QWIDGETSIZE_MAX : 3 * m_presets.fontMetrics().lineSpacing());
+    };
+    connect(m_presetModel, &QAbstractItemModel::modelReset, this, updatePresets);
+    updatePresets();
   }
 
   slay->addWidget(&m_preview);
@@ -388,6 +500,13 @@ ProcessWidget::ProcessWidget(const score::GUIApplicationContext& ctx, QWidget* p
   auto infoWidg = m_info = new InfoWidget{this};
   score::setHelp(infoWidg, statusTip());
   slay->addWidget(infoWidg);
+  connect(m_processModel, &ProcessesItemModel::searchIndexChanged, this, [this, infoWidg] {
+    const auto current = m_tv.currentIndex();
+    if(!current.isValid() || m_presets.currentIndex().isValid()) return;
+    auto proxy = static_cast<QSortFilterProxyModel*>(m_tv.model());
+    const auto& node = m_processModel->nodeFromModelIndex(proxy->mapToSource(current));
+    if(node.descriptor && node.key != snippetKey()) infoWidg->setData(node);
+  });
 
   {
     m_descriptionEdit = new DescriptionEdit{[this] { commitDescription(); }, this};
@@ -715,7 +834,26 @@ void PresetLibraryHandler::addPath(std::string_view path)
 {
   if(auto p = Process::Preset::fromFile(
          *processes, QString::fromUtf8(path.data(), qsizetype(path.length()))))
+  {
+    for(int i = 0; i < int(presetLib->presets.size()); ++i)
+      if(presetLib->presets[i].path == p->path)
+      {
+        if(presetLib->presets[i] == *p)
+          return;
+        if(presetLib->presets[i].key != p->key) { presetLib->removePreset(i); break; }
+        presetLib->presets[i] = std::move(*p);
+        presetLib->presetChanged(i);
+        return;
+      }
     presetLib->addPreset(std::move(*p));
+  }
+}
+
+void PresetLibraryHandler::removePath(std::string_view path)
+{
+  const auto file = QString::fromUtf8(path.data(), qsizetype(path.size()));
+  for(int i = 0; i < int(presetLib->presets.size()); ++i)
+    if(presetLib->presets[i].path == file) { presetLib->removePreset(i); return; }
 }
 
 bool PresetLibraryHandler::onDrop(

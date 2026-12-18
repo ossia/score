@@ -9,6 +9,12 @@
 
 namespace Library
 {
+namespace
+{
+constexpr const char* portNames[]{"message", "audio", "midi", "texture", "geometry"};
+static_assert(int(Process::PortType::Geometry) == 4);
+}
+
 SnippetInfo readSnippetInfo(const QByteArray& json, bool thumbnail)
 {
   SnippetInfo info;
@@ -26,6 +32,18 @@ SnippetInfo readSnippetInfo(const QByteArray& json, bool thumbnail)
     for(const auto& tag : t->value.GetArray())
       if(tag.IsString())
         info.tags.push_back(QString::fromUtf8(tag.GetString(), tag.GetStringLength()));
+  const auto readPorts = [&](const char* key, std::optional<std::vector<Process::PortType>>& ports) {
+    auto it = obj.FindMember(key);
+    if(it == obj.MemberEnd() || !it->value.IsArray()) return;
+    ports.emplace();
+    for(auto& val : it->value.GetArray())
+      if(val.IsString())
+        for(int i = 0; i < int(std::size(portNames)); ++i)
+          if(std::string_view{val.GetString(), val.GetStringLength()} == portNames[i])
+            ports->push_back(static_cast<Process::PortType>(i));
+  };
+  readPorts("InputTypes", info.inputs);
+  readPorts("OutputTypes", info.outputs);
   if(!thumbnail)
     return info;
   if(auto th = obj.FindMember("Thumbnail"); th != obj.MemberEnd() && th->value.IsString())
@@ -105,6 +123,15 @@ void addSnippetInfo(rapidjson::Document& doc, const SnippetInfo& info)
     }
     obj.AddMember("Tags", tags, alloc);
   }
+  const auto writePorts = [&](const char* key, const std::optional<std::vector<Process::PortType>>& ports) {
+    if(!ports) return;
+    rapidjson::Value array(rapidjson::kArrayType);
+    for(auto type : *ports)
+      array.PushBack(rapidjson::Value{rapidjson::StringRef(portNames[int(type)])}, alloc);
+    obj.AddMember(rapidjson::Value{rapidjson::StringRef(key)}, array, alloc);
+  };
+  writePorts("InputTypes", info.inputs);
+  writePorts("OutputTypes", info.outputs);
   if(!info.thumbnail.isNull())
   {
     QByteArray png;

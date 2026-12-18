@@ -37,15 +37,10 @@ class SCORE_PLUGIN_GFX_EXPORT DropHandler final : public Process::ProcessDropHan
 {
   SCORE_CONCRETE("d1e16bba-4c53-4d24-8b6b-71b94daef68d")
 
-  QSet<QString> mimeTypes() const noexcept override;
   QSet<QString> fileExtensions() const noexcept override;
   void dropPath(
       std::vector<ProcessDrop>&, const score::FilePath& data,
       const score::DocumentContext& ctx) const noexcept override;
-
-  void dropCustom(
-      std::vector<ProcessDrop>& drops, const QMimeData& mime,
-      const score::DocumentContext& ctx) const override;
 };
 
 struct SCORE_PLUGIN_GFX_TEST_EXPORT VideoTextureDropHandler

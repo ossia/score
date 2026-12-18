@@ -5,11 +5,6 @@ score_common_setup()
 
 # Packages
 find_package(${QT_VERSION} REQUIRED COMPONENTS Core Widgets)
-# POSTPROC is not requested: libpostproc was removed in ffmpeg 8, so naming it
-# as a component only makes find_package report FFmpeg missing. FindFFmpeg still
-# looks it up opportunistically for an older distro ffmpeg, and every use of it
-# below is guarded by if(TARGET postproc).
-find_package(FFmpeg COMPONENTS AVCODEC AVFORMAT AVDEVICE AVUTIL SWRESAMPLE SWSCALE)
 
 if(UNIX AND NOT APPLE)
   find_package(ZLIB QUIET)
@@ -110,6 +105,7 @@ set(SRCS
 
     "${CMAKE_CURRENT_SOURCE_DIR}/Media/Inspector/AudioInspector.cpp"
 
+    "${CMAKE_CURRENT_SOURCE_DIR}/Media/Sound/SoundLibraryHandler.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Media/Sound/SoundModel.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Media/Sound/SoundPresenter.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Media/Sound/SoundView.cpp"

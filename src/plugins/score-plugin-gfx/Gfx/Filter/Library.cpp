@@ -4,10 +4,8 @@
 #include <Gfx/Filter/Process.hpp>
 #include <Gfx/ShaderProgram.hpp>
 #include <Gfx/GfxDevice.hpp>
-#include <Library/LibrarySettings.hpp>
 #include <Library/ProcessesItemModel.hpp>
 #include <State/MessageListSerialization.hpp>
-#include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
 #include <Device/Node/NodeListMimeSerialization.hpp>
 #include <Process/Commands/EditPort.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
@@ -16,83 +14,8 @@
 #include <ossia/gfx/texture_parameter.hpp>
 #include <ossia/network/base/device.hpp>
 
-#include <QDebug>
-#include <QDir>
-#include <QGuiApplication>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QMessageBox>
-#include <QNetworkAccessManager>
-#include <QNetworkReply>
-#include <QNetworkRequest>
-#include <QTemporaryFile>
-#include <QTextStream>
-#include <QUrlQuery>
-
-#include <wobjectimpl.h>
-
 namespace Gfx::Filter
 {
-
-class ShadertoyDownloader : public QObject
-{
-  W_OBJECT(ShadertoyDownloader)
-public:
-  QByteArray response;
-  ShadertoyDownloader(QObject* parent = nullptr) : QObject(parent)
-  {
-    m_networkManager = new QNetworkAccessManager(this);
-  }
-
-  void downloadShader(const QString& shaderId)
-  {
-    // Create POST request to Shadertoy API
-    QNetworkRequest request(QUrl("https://www.shadertoy.com/shadertoy"));
-    request.setRawHeader("Referer", "https://www.shadertoy.com/");
-    request.setHeader(QNetworkRequest::ContentTypeHeader, "application/x-www-form-urlencoded");
-    
-    // Prepare POST data
-    QUrlQuery postData;
-    postData.addQueryItem("s", "{\"shaders\":[\"" + shaderId + "\"]}");
-
-    QNetworkReply* reply = m_networkManager->post(
-        request, postData.toString(QUrl::FullyEncoded).toUtf8());
-
-    connect(reply, &QNetworkReply::finished, this, [this, reply, shaderId]() {
-      if(reply->error() == QNetworkReply::NoError)
-      {
-        response = reply->readAll();
-      }
-      else
-      {
-        qWarning() << "Failed to download shader:" << reply->errorString();
-      }
-      reply->deleteLater();
-    });
-
-    uint count = 0;
-    bool waiting = reply->isFinished();
-    while(!waiting)
-    {
-      qApp->processEvents(QEventLoop::ExcludeUserInputEvents);
-      count++;
-      waiting = reply->isFinished();
-      QThread::msleep(1);
-      if(count > 3000)
-      {
-        waiting = true;
-      }
-    }
-  }
-
-  QNetworkAccessManager* m_networkManager{};
-};
-
-QSet<QString> DropHandler::mimeTypes() const noexcept
-{
-  return {"text/uri-list"}; // TODO
-}
 
 QSet<QString> LibraryHandler::acceptedFiles() const noexcept
 {
@@ -167,71 +90,6 @@ void DropHandler::dropPath(
   p.creation.customData = filename.relative;
 
   vec.push_back(std::move(p));
-}
-
-void DropHandler::dropCustom(
-    std::vector<ProcessDrop>& vec, const QMimeData& mime,
-    const score::DocumentContext& ctx) const
-{
-  // FIXME handle multipass / multibuffer
-  for(const auto& uri : mime.urls())
-  {
-    const auto& host = uri.host();
-    if(uri.host().endsWith("shadertoy.com"))
-    {
-      // Extract shader ID from URL
-      // URL format: https://www.shadertoy.com/view/XXXXXX
-      QString path = uri.path();
-      if(path.startsWith("/view/")) {
-        QString shaderId = path.mid(6); // Remove "/view/"
-        
-        if(!shaderId.isEmpty()) {
-          // Download shader asynchronously
-          auto* downloader = new ShadertoyDownloader();
-          downloader->downloadShader(shaderId);
-          auto shader_json = downloader->response.toStdString();
-          if(shader_json.empty())
-          {
-            continue;
-          }
-          // The ISF parser throws invalid_file on malformed Shadertoy
-          // JSON (empty body, non-JSON response, missing fields, parse-
-          // time validation failures like non-numeric LOCATION). Catch
-          // per URL so one bad URL doesn't abort the whole drop batch.
-          try
-          {
-            isf::parser parser("", shader_json, 450, isf::parser::ShaderType::ShaderToy);
-            auto isf = parser.write_isf();
-            auto spec = parser.data();
-            if(isf.empty())
-            {
-              continue;
-            }
-            // For immediate feedback, add a placeholder
-            Process::ProcessDropHandler::ProcessDrop p;
-            p.creation.key = Metadata<ConcreteKey_k, Gfx::Filter::Model>::get();
-            p.creation.prettyName = "Shadertoy " + shaderId;
-            p.setup = [isf](Process::ProcessModel& p, score::Dispatcher& d) {
-              auto& filter = (Gfx::Filter::Model&)p;
-              Gfx::ShaderSource source;
-              source.vertex = "";
-              source.fragment = QString::fromStdString(isf);
-              auto cmd = new Gfx::ChangeShader{
-                  filter, source, score::IDocument::documentContext(p)};
-              d.submit(cmd);
-            };
-
-            vec.push_back(std::move(p));
-          }
-          catch(const std::exception& e)
-          {
-            qWarning() << "Shadertoy drop failed for" << shaderId << ":" << e.what();
-            continue;
-          }
-        }
-      }
-    }
-  }
 }
 
 QSet<QString> VideoTextureDropHandler::mimeTypes() const noexcept
@@ -346,5 +204,3 @@ void VideoTextureDropHandler::dropCustom(std::vector<ProcessDrop> &drops, const 
 }
 
 }
-
-W_OBJECT_IMPL(Gfx::Filter::ShadertoyDownloader)

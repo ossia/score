@@ -1,5 +1,6 @@
 #pragma once
 #include <score/tools/Debug.hpp>
+#include <Library/ProcessSearch.hpp>
 
 #include <QFileSystemModel>
 #include <QSortFilterProxyModel>
@@ -18,6 +19,7 @@ public:
 
 protected:
   QString m_textPattern;
+  QStringList m_words;
 
   int columnCount(const QModelIndex& parent = QModelIndex()) const override;
   bool filterAcceptsRow(int srcRow, const QModelIndex& srcParent) const override;
@@ -29,8 +31,16 @@ protected:
 class SCORE_PLUGIN_LIBRARY_TEST_EXPORT ProcessFilterProxy : public RecursiveFilterProxy
 {
 public:
-  using RecursiveFilterProxy::RecursiveFilterProxy;
+  explicit ProcessFilterProxy(QObject* parent = nullptr);
+  void setSourceModel(QAbstractItemModel* model) override;
+  void setPorts(int input, int output);
+  void setCategory(const QString& path);
+  bool filterAcceptsRow(int row, const QModelIndex& parent) const override
+  { return filterAcceptsRowItself(row, parent); }
   bool filterAcceptsRowItself(int srcRow, const QModelIndex& srcParent) const final;
+private:
+  ProcessFacets m_facets;
+  QMetaObject::Connection m_indexReady;
 };
 
 class FileSystemRecursiveFilterProxy final : public RecursiveFilterProxy

@@ -1,5 +1,87 @@
 # Unit tests: pure logic, no application context. Fast to build and run.
 
+if(TARGET score_plugin_library)
+  set(_discover_dir "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-library")
+  score_add_test(test_unit_discover_import
+    SOURCES DiscoverImportTest.cpp "${_discover_dir}/Library/DiscoverImport.cpp"
+      ObjaverseAssetTest.cpp
+    STANDALONE
+    LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Network)
+  target_include_directories(test_unit_discover_import PRIVATE "${_discover_dir}")
+  score_add_test(test_unit_artwork_bookmarks
+    SOURCES ArtworkBookmarksTest.cpp "${_discover_dir}/Library/ArtworkBookmarks.cpp"
+    GUI STANDALONE LIBS ${QT_PREFIX}::Widgets)
+  target_include_directories(test_unit_artwork_bookmarks PRIVATE "${_discover_dir}")
+  find_package(LibArchive QUIET)
+  score_add_test(test_unit_model_store
+    SOURCES ModelStoreTest.cpp "${_discover_dir}/Library/Catalog/ModelStore.cpp"
+    STANDALONE LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Network)
+  target_include_directories(test_unit_model_store PRIVATE "${_discover_dir}")
+  if(TARGET LibArchive::LibArchive)
+    target_link_libraries(test_unit_model_store PRIVATE LibArchive::LibArchive)
+    target_compile_definitions(test_unit_model_store PRIVATE SCORE_MODEL_STORE_LIBARCHIVE=1)
+  endif()
+  score_add_test(test_unit_met_collection
+    SOURCES MetCollectionTest.cpp "${_discover_dir}/Library/Met/Collection.cpp"
+    STANDALONE LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Gui ${QT_PREFIX}::Network)
+  target_include_directories(test_unit_met_collection PRIVATE "${_discover_dir}")
+  qt_add_resources(_objaverse_test "${_discover_dir}/Library/Objaverse/objaverse.qrc")
+  score_add_test(test_unit_objaverse_catalog
+    SOURCES ObjaverseCatalogTest.cpp "${_discover_dir}/Library/Objaverse/Catalog.cpp"
+      "${_discover_dir}/Library/DiscoverImport.cpp" ${_objaverse_test}
+    PLUGINS score_lib_base LIBS ${QT_PREFIX}::Network ${QT_PREFIX}::Gui)
+  target_include_directories(test_unit_objaverse_catalog PRIVATE "${_discover_dir}")
+  score_add_test(test_unit_toxsam_catalog
+    SOURCES ToxSamCatalogTest.cpp "${_discover_dir}/Library/ToxSam/Catalog.cpp"
+      "${_discover_dir}/Library/Preview/Scene.cpp"
+    STANDALONE LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Gui)
+  target_include_directories(test_unit_toxsam_catalog PRIVATE "${_discover_dir}")
+  score_add_test(test_unit_photo_catalog
+    SOURCES PhotoCatalogTest.cpp "${_discover_dir}/Library/Photos/Catalog.cpp"
+      "${_discover_dir}/Library/Photos/Store.cpp" "${_discover_dir}/Library/Preview/TimeMedia.cpp"
+    STANDALONE LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Gui ${QT_PREFIX}::Network)
+  target_include_directories(test_unit_photo_catalog PRIVATE "${_discover_dir}")
+  if(TARGET avformat AND TARGET avcodec AND TARGET avutil AND TARGET swscale)
+    target_link_libraries(test_unit_photo_catalog PRIVATE avformat avcodec avutil swscale)
+    target_compile_definitions(test_unit_photo_catalog PRIVATE SCORE_DISCOVER_FFMPEG=1)
+  endif()
+  score_add_test(test_unit_local_scene_preview
+    SOURCES LocalScenePreviewTest.cpp "${_discover_dir}/Library/Preview/Scene.cpp"
+    STANDALONE LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Gui)
+  target_include_directories(test_unit_local_scene_preview PRIVATE "${_discover_dir}")
+  score_add_test(test_unit_local_time_preview
+    SOURCES LocalTimePreviewTest.cpp "${_discover_dir}/Library/Preview/TimeMedia.cpp"
+    STANDALONE LIBS ${QT_PREFIX}::Core ${QT_PREFIX}::Gui)
+  target_include_directories(test_unit_local_time_preview PRIVATE "${_discover_dir}")
+  if(TARGET avformat AND TARGET avcodec AND TARGET avutil AND TARGET swscale)
+    target_link_libraries(test_unit_local_time_preview PRIVATE avformat avcodec avutil swscale)
+    target_compile_definitions(test_unit_local_time_preview PRIVATE SCORE_DISCOVER_FFMPEG=1)
+  endif()
+  score_add_test(test_unit_portable_media
+    SOURCES PortableMediaTest.cpp "${_discover_dir}/Library/PortableMedia.cpp"
+    PLUGINS score_lib_base)
+  target_include_directories(test_unit_portable_media PRIVATE "${_discover_dir}")
+endif()
+
+if(TARGET score_plugin_freesound)
+  set(_fs "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-freesound")
+  score_add_test(test_unit_freesound_auth
+    SOURCES FreesoundAuthTest.cpp "${_fs}/Freesound/Auth.cpp"
+    STANDALONE LIBS ${QT_PREFIX}::Network ${QT_PREFIX}::Gui)
+  score_add_test(test_unit_freesound_catalog
+    SOURCES FreesoundCatalogTest.cpp "${_fs}/Freesound/Catalog.cpp"
+    STANDALONE LIBS ${QT_PREFIX}::Network)
+  score_add_test(test_unit_freesound_original
+    SOURCES FreesoundOriginalTest.cpp "${_fs}/Freesound/Original.cpp" "${_fs}/Freesound/Catalog.cpp"
+    LIBS ${QT_PREFIX}::Network)
+  foreach(_test auth catalog original)
+    target_include_directories(test_unit_freesound_${_test} PRIVATE "${_fs}")
+  endforeach()
+  target_include_directories(test_unit_freesound_auth PRIVATE "${OSSIA_3RDPARTY_FOLDER}/verdigris/src")
+  target_include_directories(test_unit_freesound_original PRIVATE "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-library")
+  set_property(TEST test_unit_freesound_auth APPEND PROPERTY RESOURCE_LOCK freesound_oauth_port)
+endif()
+
 score_add_test(test_unit_uuid_key_stream
   SOURCES UuidKeyStreamTest.cpp)
 
@@ -27,6 +109,9 @@ score_add_test(test_unit_zip_tools
 score_add_test(test_unit_recursive_watch_cancel
   SOURCES RecursiveWatchCancelTest.cpp
   PLUGINS score_lib_base)
+
+score_add_test(test_unit_cancellation_token
+  SOURCES CancellationTokenTest.cpp PLUGINS score_lib_base)
 
 # A FileWatch's poll timer stays on the thread that armed it, so ~FileWatch
 # can kill it. Armed on one thread and destroyed from another, the timer was
@@ -1812,6 +1897,8 @@ if(TARGET score_plugin_gfx)
     SOURCES ShaderCreditsTest.cpp
     APP
     PLUGINS score_plugin_gfx)
+  score_add_test(test_unit_shadertoy_review
+    SOURCES ShadertoyReviewTest.cpp APP PLUGINS score_plugin_gfx)
 endif()
 
 # Which window or screen a capture device opens from its stored id and title.
@@ -2355,9 +2442,12 @@ score_add_test(test_unit_threedim_loaders
   score_add_test(test_unit_threedim_asset_loader_failure
     SOURCES
       AssetLoaderFailure.cpp
+      ObjaverseAssetLoaderTest.cpp
       ${_threedim_hidden}
     PLUGINS score_plugin_threedim score_plugin_gfx score_plugin_avnd
     LIBS ${_threedim_test_libs} "${QT_PREFIX}::Gui")
+  target_include_directories(test_unit_threedim_asset_loader_failure PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-library")
   target_include_directories(test_unit_threedim_asset_loader_failure SYSTEM PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/vcglib"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/eigen")

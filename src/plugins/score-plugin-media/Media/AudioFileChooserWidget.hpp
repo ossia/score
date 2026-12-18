@@ -31,6 +31,8 @@ public:
 
   void pressed() E_SIGNAL(SCORE_PLUGIN_MEDIA_EXPORT, pressed);
   void dropped(QString filename) E_SIGNAL(SCORE_PLUGIN_MEDIA_EXPORT, dropped, filename);
+  void dropUnhandled(const QMimeData* mime)
+      E_SIGNAL(SCORE_PLUGIN_MEDIA_EXPORT, dropUnhandled, mime);
   void bang();
 
   const QString& text() const noexcept { return m_string; }
@@ -96,6 +98,11 @@ struct AudioFileChooser : WidgetFactory::FileChooser
     };
     QObject::connect(bt, &score::QGraphicsWaveformButton::pressed, &inlet, on_open);
     QObject::connect(bt, &score::QGraphicsWaveformButton::dropped, &inlet, on_set);
+    QObject::connect(
+        bt, &score::QGraphicsWaveformButton::dropUnhandled, &inlet,
+        [bt, &ctx, filter = Process::FileChooserDrop{inlet.filters()}](const QMimeData* m) {
+      filter.drop(*m, *bt, ctx, [bt](QString path) { bt->dropped(std::move(path)); });
+    });
     auto set = [bt, &ctx](const ossia::value& val) {
       auto str = QString::fromStdString(ossia::convert<std::string>(val));
       if(str != bt->text())

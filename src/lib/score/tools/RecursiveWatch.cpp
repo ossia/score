@@ -4,6 +4,11 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QMetaObject>
+#include <QDateTime>
+#include <QFileSystemWatcher>
+#include <QSet>
+#include <QThread>
+#include <QTimer>
 #include <QPointer>
 #include <Qt>
 
@@ -486,13 +491,176 @@ void RecursiveWatch::scanAsync(QObject* context)
   });
 }
 
+namespace
+{
+class LiveScan final : public QObject
+{
+public:
+  explicit LiveScan(AsyncScanState state) : s{std::move(state)} { }
+
+  void start()
+  {
+    if(s.scan->cancelled) return;
+    watcher = new QFileSystemWatcher{this};
+    connect(watcher, &QFileSystemWatcher::directoryChanged, this,
+            [this](const QString& path) { schedule(path); });
+    root = QDir{QString::fromStdString(s.root)}.absolutePath();
+    startRoot();
+  }
+
+private:
+  void startRoot()
+  {
+    if(!ancestor.isEmpty()) watcher->removePath(ancestor);
+    ancestor.clear();
+    if(!QFileInfo{root}.isDir())
+    {
+      auto dir = QFileInfo{root}.absoluteDir();
+      while(!dir.exists() && !dir.isRoot()) dir = QFileInfo{dir.absolutePath()}.absoluteDir();
+      ancestor = dir.absolutePath();
+      watcher->addPath(ancestor);
+    }
+    else
+      addDirectory(root);
+  }
+
+  struct Stamp { qint64 size, modified; bool operator==(const Stamp&) const = default; };
+  struct Directory { QSet<QString> children; QHash<QString, Stamp> files; QString canonical; };
+  void schedule(const QString& path)
+  {
+    if(s.scan->cancelled || pending.contains(path)) return;
+    pending.insert(path);
+    QTimer::singleShot(0, this, [this, path] {
+      pending.remove(path);
+      if(s.scan->cancelled) return;
+      if(!ancestor.isEmpty() && path == ancestor) startRoot();
+      else if(dirs.contains(path)) list(path);
+    });
+  }
+  void addDirectory(const QString& path)
+  {
+    const auto resolved = QFileInfo{path}.canonicalFilePath();
+    if(resolved.isEmpty() || canonical.contains(resolved)) return;
+    canonical.insert(resolved);
+    dirs[path].canonical = resolved;
+    watcher->addPath(path);
+    schedule(path);
+  }
+  void file(const QString& path, bool remove)
+  {
+    const auto name = path.toStdString();
+    const auto suffix = watched_suffix(name, s.root);
+    if(!suffix) return;
+    const auto it = s.watched.find(RecursiveWatch::lowercase(std::string{*suffix}));
+    if(it == s.watched.end()) return;
+    for(auto& handler : it->second)
+    {
+      if(remove)
+      {
+        if(handler.removed) actions.emplace_back([cb=handler.removed, name] { cb(name); });
+      }
+      else if(auto action = handler.filter(name))
+        actions.emplace_back(std::move(action));
+    }
+    if(actions.size() >= 255) flush();
+  }
+  void flush()
+  {
+    if(actions.empty()) return;
+    QMetaObject::invokeMethod(QCoreApplication::instance(),
+        [ctx=s.ctx, scan=s.scan, batch=std::move(actions)] {
+      if(ctx && !scan->cancelled) for(auto& a : batch) a();
+    }, Qt::QueuedConnection);
+    actions.clear();
+  }
+  void removeDirectory(const QString& path)
+  {
+    const auto d = dirs.take(path);
+    if(d.canonical.isEmpty()) return;
+    canonical.remove(d.canonical);
+    for(const auto& child : d.children) removeDirectory(child);
+    for(auto it = d.files.begin(); it != d.files.end(); ++it)
+      file(it.key(), true);
+    watcher->removePath(path);
+  }
+  void list(const QString& path)
+  {
+    if(!QFileInfo{path}.isDir())
+    {
+      removeDirectory(path);
+      if(path == root) startRoot();
+      flush();
+      return;
+    }
+    Directory next;
+    auto previous = dirs.value(path);
+    next.canonical = previous.canonical;
+    const auto entries = QDir{path}.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot, QDir::NoSort);
+    QStringList added, changed, removed;
+    for(const QFileInfo& f : entries)
+    {
+      if(s.scan->cancelled) return;
+      const auto name = f.absoluteFilePath();
+      if(f.isDir()) { next.children.insert(name); continue; }
+      if(!f.isFile()) continue;
+      const auto str = name.toStdString();
+      const auto suffix = watched_suffix(str, s.root);
+      if(!suffix || s.watched.find(RecursiveWatch::lowercase(std::string{*suffix})) == s.watched.end()) continue;
+      const Stamp stamp{f.size(), f.lastModified().toMSecsSinceEpoch()};
+      next.files.insert(name, stamp);
+      if(auto it = previous.files.constFind(name); it == previous.files.cend()) added << name;
+      else if(*it != stamp) changed << name;
+    }
+    for(auto it = previous.files.cbegin(); it != previous.files.cend(); ++it)
+      if(!next.files.contains(it.key())) removed << it.key();
+    for(const auto& child : previous.children)
+      if(!next.children.contains(child)) removeDirectory(child);
+    for(const auto& child : next.children)
+      if(!previous.children.contains(child)) addDirectory(child);
+    for(const auto& name : removed) file(name, true);
+    for(const auto& name : changed) { if(s.scan->cancelled) return; file(name, true); file(name, false); }
+    for(const auto& name : added) { if(s.scan->cancelled) return; file(name, false); }
+    dirs[path] = std::move(next);
+    flush();
+  }
+
+  AsyncScanState s;
+  QFileSystemWatcher* watcher{};
+  QString root, ancestor;
+  QSet<QString> canonical, pending;
+  QHash<QString, Directory> dirs;
+  std::vector<std::function<void()>> actions;
+};
+}
+
+void RecursiveWatch::watchAsync(QObject* context)
+{
+#if !defined(SCORE_DEPLOYMENT_BUILD)
+  if(qEnvironmentVariableIsSet("SCORE_DISABLE_LIBRARY")) return;
+#endif
+  cancelAsync();
+  m_scan = std::make_shared<AsyncScan>();
+  m_liveThread = std::make_unique<QThread>();
+  auto* worker = new LiveScan{{std::move(m_asyncWatched), m_root, context, m_scan}};
+  worker->moveToThread(m_liveThread.get());
+  QObject::connect(m_liveThread.get(), &QThread::started, worker, &LiveScan::start);
+  QObject::connect(m_liveThread.get(), &QThread::finished, worker, &QObject::deleteLater);
+  m_liveThread->start();
+}
+
 void RecursiveWatch::cancelAsync() noexcept
 {
   if(!m_scan)
     return;
   m_scan->cancelled = true;
-  std::lock_guard handler_lock{m_scan->handler_mutex};
-  m_scan.reset();
+  if(m_liveThread)
+  {
+    m_liveThread->quit();
+    m_liveThread->wait();
+    m_liveThread.reset();
+  }
+  auto scan = std::move(m_scan);
+  std::lock_guard handler_lock{scan->handler_mutex};
 }
 
 namespace

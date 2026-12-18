@@ -12,12 +12,10 @@ const QString& RecursiveFilterProxy::pattern() const noexcept
 
 void RecursiveFilterProxy::setPattern(const QString& p)
 {
-  beginResetModel();
-  // auto old = m_textPattern;
+  if(m_textPattern == p) return;
   m_textPattern = p;
-  endResetModel();
-  // if(!p.contains(old))
-  //  invalidateFilter();
+  m_words = p.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+  invalidateFilter();
 }
 
 int RecursiveFilterProxy::columnCount(const QModelIndex& parent) const
@@ -70,14 +68,39 @@ bool RecursiveFilterProxy::hasAcceptedChildren(
   return false;
 }
 
-bool ProcessFilterProxy::filterAcceptsRowItself(
-    int srcRow, const QModelIndex& srcParent) const
+ProcessFilterProxy::ProcessFilterProxy(QObject* parent) : RecursiveFilterProxy{parent}
 {
-  QModelIndex index = sourceModel()->index(srcRow, 0, srcParent);
-  auto model = static_cast<ProcessesItemModel*>(sourceModel());
-  auto& node = model->nodeFromModelIndex(index);
+  setRecursiveFilteringEnabled(true);
+}
 
-  return node.prettyName.contains(m_textPattern, Qt::CaseInsensitive)
-         || node.searchText.contains(m_textPattern, Qt::CaseInsensitive);
+void ProcessFilterProxy::setSourceModel(QAbstractItemModel* model)
+{
+  disconnect(m_indexReady);
+  RecursiveFilterProxy::setSourceModel(model);
+  if(auto processes = qobject_cast<ProcessesItemModel*>(model))
+    m_indexReady = connect(processes, &ProcessesItemModel::searchIndexChanged, this, [this] {
+      if(!m_words.isEmpty() || m_facets.input != ProcessFacets::AnyPort || m_facets.output != ProcessFacets::AnyPort) invalidateFilter();
+    });
+}
+
+void ProcessFilterProxy::setPorts(int input, int output)
+{
+  if(input == m_facets.input && output == m_facets.output) return;
+  m_facets.input = input;
+  m_facets.output = output;
+  invalidateFilter();
+}
+
+void ProcessFilterProxy::setCategory(const QString& path)
+{
+  m_facets.category = path.split(QLatin1Char('/'), Qt::SkipEmptyParts);
+  invalidateFilter();
+}
+
+bool ProcessFilterProxy::filterAcceptsRowItself(int row, const QModelIndex& parent) const
+{
+  const auto model = static_cast<const ProcessesItemModel*>(sourceModel());
+  const auto& node = model->nodeFromModelIndex(model->index(row, 0, parent));
+  return m_facets.matches(node, m_words);
 }
 }

@@ -3,6 +3,7 @@
 #include "View.hpp"
 
 #include <Library/SupportPackages.hpp>
+#include <Library/DiscoverNavigation.hpp>
 #include <PackageManager/Install.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
@@ -17,6 +18,7 @@
 #include <QBuffer>
 #include <QComboBox>
 #include <QDesktopServices>
+#include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QGridLayout>
@@ -153,6 +155,13 @@ PluginSettingsView::PluginSettingsView()
   vlay->addWidget(m_update);
   vlay->addWidget(m_updateAll);
   vlay->addStretch();
+  auto discover = new QPushButton{tr("Apply settings and open Discover"), side_widget};
+  discover->setToolTip(tr("Browse individual items in User Library instead of whole packages"));
+  vlay->addWidget(discover);
+  connect(discover, &QPushButton::clicked, this, [discover] {
+    if(auto dialog = qobject_cast<QDialog*>(discover->window())) dialog->accept();
+    Library::openDiscover(score::GUIAppContext());
+  });
 
   set_info();
   vlay->addWidget(m_storage);
