@@ -66,7 +66,30 @@ struct Layout
   int columns{};
   //! Average bytes per record in the probe window: to reserve the table.
   double bytesPerRecord{};
+  //! The same without the header: what the rows after it take
+  double bytesPerRow{};
+  //! Where the rows start, after the skipped rows and the header
+  std::size_t rowsStart{};
 };
+
+//! What the rows of @p data, laid out as @p l, take read whole: each as wide
+//! as the header, a float a cell at least, and the time; the largest int64
+//! when it does not fit one
+int64_t tableBytes(
+    const Layout& l, std::size_t dataSize, std::size_t cols, const Recipe& recipe) noexcept
+{
+  int64_t rows = 0;
+  if(l.bytesPerRow > 0. && dataSize > l.rowsStart)
+    rows = int64_t(double(dataSize - l.rowsStart) / l.bytesPerRow) + 1;
+  if(recipe.maxRows >= 0)
+    rows = std::min(rows, recipe.maxRows);
+  const int64_t row = int64_t(cols) * int64_t(sizeof(float))
+                      + (recipe.timeColumn >= 0 ? int64_t(sizeof(int64_t)) : 0);
+  int64_t bytes{};
+  if(detail::mul_overflow(rows, row, &bytes))
+    return std::numeric_limits<int64_t>::max();
+  return bytes;
+}
 
 //! Delimiter, header and column count from the beginning of the file.
 Layout analyze(std::string_view data, const Recipe* recipe)
@@ -109,6 +132,7 @@ Layout analyze(std::string_view data, const Recipe* recipe)
       {
         l.headerCells.assign(fields.begin(), fields.end());
         l.columns = std::ssize(fields);
+        l.rowsStart = tok.position();
         continue;
       }
     }
@@ -116,7 +140,12 @@ Layout analyze(std::string_view data, const Recipe* recipe)
     records++;
   }
   if(records > 0)
+  {
     l.bytesPerRecord = double(tok.position() - start) / records;
+    if(!l.header)
+      l.rowsStart = start;
+    l.bytesPerRow = double(tok.position() - l.rowsStart) / records;
+  }
   return l;
 }
 
@@ -599,12 +628,29 @@ TablePtr CSVReader::readData(
     b.setUnit(k, units[cols[k]]);
   }
   b.setRate(recipe.rate > 0. ? recipe.rate : 1.);
+  // Every row as wide as the header: a short row takes all its cells too.
+  // Past the budget, nothing is read: the file plays from itself.
+  const int64_t limit = detail::tableLimit();
+  const int64_t rowBytes = std::max<int64_t>(
+      int64_t(cols.size()) * int64_t(sizeof(float)) + (tc >= 0 ? int64_t(sizeof(int64_t)) : 0),
+      1);
+  const auto pastBudget = [&](int64_t bytes) {
+    error = QObject::tr(
+                "CSV: the rows of %1 columns take more than %2 bytes once read, past the "
+                "memory budget of %3 bytes (Settings > Data)")
+                .arg(cols.size())
+                .arg(bytes)
+                .arg(limit);
+    return TablePtr{};
+  };
+  if(const int64_t bytes = tableBytes(l, data.size(), cols.size(), recipe); bytes > limit)
+    return pastBudget(bytes);
   if(l.bytesPerRecord > 0.)
   {
     int64_t estimate = int64_t(double(data.size()) / l.bytesPerRecord) + 1;
     if(recipe.maxRows >= 0)
       estimate = std::min(estimate, recipe.maxRows);
-    b.reserve(estimate);
+    b.reserve(std::min(estimate, limit / rowBytes));
   }
 
   CsvTokenizer tok{data, l.delimiter};
@@ -625,6 +671,9 @@ TablePtr CSVReader::readData(
       continue;
     if(recipe.maxRows >= 0 && b.rows() >= recipe.maxRows)
       break;
+    // Rows shorter than the probe's: counted as they come
+    if(b.rows() >= limit / rowBytes)
+      return pastBudget((b.rows() + 1) * rowBytes);
 
     if((++records & 4095) == 0)
     {
@@ -779,6 +828,25 @@ private:
   mutable std::mutex m_mutex;
   mutable std::string m_bytes;
 };
+}
+
+int64_t CSVReader::memoryEstimate(const QString& path, const Recipe& recipe) const
+{
+  try
+  {
+    detail::MappedFile f{path};
+    if(!f.ok)
+      return 0;
+    const std::string_view data = skipBom(f.data);
+    const Layout l = analyze(data, &recipe);
+    const auto cols = detail::selectedColumns(recipe, l.columns);
+    return std::max(
+        int64_t(f.data.size()), tableBytes(l, data.size(), cols.size(), recipe));
+  }
+  catch(...)
+  {
+  }
+  return Reader::memoryEstimate(path, recipe);
 }
 
 StreamPtr CSVReader::openStream(

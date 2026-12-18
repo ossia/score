@@ -242,13 +242,57 @@ ColumnarTable::addColumn(const ColumnPlan& plan, std::string name, std::string u
       c.info.width = 0;
       break;
   }
+  m_cols.back().budget = m_budget.get();
   return m_cols.size() - 1;
+}
+
+namespace
+{
+//! The bytes the vectors of the columns and the times hold
+int64_t heldBytes(
+    std::span<const ColumnarTable::Column> cols, std::size_t times, std::size_t marks) noexcept
+{
+  int64_t n = int64_t(times * sizeof(int64_t) + marks);
+  for(const auto& c : cols)
+    n += int64_t(
+        (c.flat.size() + c.values.size()) * sizeof(float)
+        + c.offsets.size() * sizeof(uint64_t)
+        + c.gen.size() * sizeof(ossia::value));
+  return n;
+}
+}
+
+void ColumnarTable::endBatch(int64_t n) noexcept
+{
+  m_rows += n;
+  tally();
+}
+
+void ColumnarTable::tally() noexcept
+{
+  const int64_t held = heldBytes(m_cols, m_time.size(), m_timeMissing.size());
+  m_budget->charge(held - m_counted);
+  m_counted = held;
+}
+
+int64_t ColumnarTable::rowBytes() const noexcept
+{
+  int64_t perRow = m_hasTime ? int64_t(sizeof(int64_t) + 1) : 0;
+  for(const auto& c : m_cols)
+    perRow += c.info.storage == Storage::Numeric  ? int64_t(c.info.width * sizeof(float))
+              : c.info.storage == Storage::Ragged ? int64_t(sizeof(uint64_t))
+                                                  : int64_t(sizeof(ossia::value));
+  return perRow;
 }
 
 void ColumnarTable::reserve(int64_t rows)
 {
   if(rows <= 0)
     return;
+  // What the metadata say, no more than the budget of a whole read holds:
+  // a guess, which a block of a streamed file grows past as it is decoded
+  rows = std::min(
+      rows, std::min(m_budget->room(), tableLimit()) / std::max<int64_t>(rowBytes(), 1));
   if(m_hasTime)
   {
     m_time.reserve(rows);
@@ -293,6 +337,11 @@ void keepRows(std::vector<T>& v, std::span<const uint8_t> missing, std::size_t w
 
 TablePtr ColumnarTable::finish(double rate, QString& error)
 {
+  if(m_budget->exceeded())
+  {
+    error = budgetError(*m_budget);
+    return {};
+  }
   int64_t rows = m_rows;
   for(const auto& c : m_cols)
   {
@@ -387,7 +436,13 @@ TablePtr ColumnarTable::finish(double rate, QString& error)
         else if(n != width)
           uniform = false;
       }
-      if(uniform && width > 0 && width <= 4096)
+      // As wide as the widest list, empty rows too: kept as lists past the
+      // memory budget
+      const int64_t held = int64_t(c.values.size() * sizeof(float) + c.offsets.size() * sizeof(uint64_t));
+      int64_t bytes{};
+      if(uniform && width > 0 && width <= 4096
+         && !mul_overflow(rows * int64_t(sizeof(float)), int64_t(width), &bytes)
+         && (bytes <= held || m_budget->charge(bytes - held)))
       {
         c.flat.clear();
         c.flat.reserve(std::size_t(rows) * width);

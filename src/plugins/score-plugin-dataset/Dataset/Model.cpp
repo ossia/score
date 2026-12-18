@@ -24,6 +24,7 @@
 #include <QPointer>
 
 #include <Dataset/Serialization.hpp>
+#include <Dataset/Readers/MappedFile.hpp>
 #include <Dataset/Settings/Model.hpp>
 
 #include <wobjectimpl.h>
@@ -700,6 +701,10 @@ void ProcessModel::reload()
     else if(!stream && !job->progress->cancelled())
     {
       error.clear();
+      // Asked for whole past the budget: as much as a table may hold
+      std::optional<detail::TableLimit> whole;
+      if(job->budget == std::numeric_limits<int64_t>::max())
+        whole.emplace(detail::maxDecodedBatch);
       table = job->reader->read(job->path, job->recipe, *job->progress, error);
     }
     ossia::qt::run_async(

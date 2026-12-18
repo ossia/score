@@ -1,5 +1,8 @@
 #include "Stream.hpp"
 
+#include <Dataset/Reader.hpp>
+#include <Dataset/Readers/MappedFile.hpp>
+
 #include <ossia/math/safe_math.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
@@ -7,6 +10,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
+#include <optional>
 
 #if defined(_WIN32)
 #if !defined(NOMINMAX)
@@ -399,6 +404,216 @@ void prepareChunk(const Table& schema, int64_t count, Table& out)
       }
     }
   }
+}
+
+namespace
+{
+//! Two blocks decoded alike: same storage and width for each column.
+bool sameLayout(const Table& a, const Table& b) noexcept
+{
+  if(a.columns.size() != b.columns.size())
+    return false;
+  for(std::size_t i = 0; i < a.columns.size(); i++)
+    if(a.columns[i].storage != b.columns[i].storage
+       || a.columns[i].width != b.columns[i].width)
+      return false;
+  return true;
+}
+}
+
+BlockRowSource::~BlockRowSource() = default;
+
+TablePtr BlockRowSource::cached(std::size_t block, QString& error) const
+{
+  for(auto& c : m_cache)
+    if(c.table && c.block == block)
+      return c.table;
+  auto t = decodeBlock(m_blocks[block], error);
+  if(!t)
+    return {};
+  m_cache[m_next] = {block, t};
+  m_next = (m_next + 1) % std::size(m_cache);
+  return t;
+}
+
+bool BlockRowSource::read(int64_t first, int64_t count, Table& out, QString& error) const
+{
+  if(m_starts.empty() || first < 0 || count < 0 || first + count > m_starts.back())
+  {
+    error = QObject::tr("Rows out of the file");
+    return false;
+  }
+  prepareChunk(m_layout, count, out);
+
+  std::lock_guard lock{m_mutex};
+  int64_t row = first;
+  while(row < first + count)
+  {
+    const auto b = std::size_t(
+        std::upper_bound(m_starts.begin(), m_starts.end(), row) - m_starts.begin() - 1);
+    const TablePtr t = cached(b, error);
+    if(!t)
+      return false;
+    // A block decoded again is laid out as when the file was indexed, or the
+    // file changed: its cells are not copied by the indexed layout
+    const int64_t from = row - m_starts[b];
+    const int64_t n = std::min(first + count - row, t->rows - from);
+    if(n <= 0 || t->rows != m_starts[b + 1] - m_starts[b] || !sameLayout(m_layout, *t))
+    {
+      error = QObject::tr("The file changed since it was indexed");
+      return false;
+    }
+    const int64_t at = row - first;
+    for(std::size_t c = 0; c < m_layout.columns.size(); c++)
+    {
+      const auto& d = m_layout.columns[c];
+      const auto& s = t->columns[c];
+      switch(d.storage)
+      {
+        case Storage::Numeric: {
+          const float* p = t->numericBlocks[s.offset].data() + from * s.width;
+          std::copy_n(
+              p, n * d.width, out.numericBlocks[d.offset].mut().data() + at * d.width);
+          break;
+        }
+        case Storage::Ragged: {
+          const auto& sr = t->ragged[s.offset];
+          auto& dr = out.ragged[d.offset];
+          auto& values = dr.values.mut();
+          auto& offsets = dr.offsets.mut();
+          // Rows are copied in order: the offsets before `at` are set
+          for(int64_t r = 0; r < n; r++)
+          {
+            const auto vb = sr.offsets[from + r], ve = sr.offsets[from + r + 1];
+            values.insert(values.end(), sr.values.begin() + vb, sr.values.begin() + ve);
+            offsets[at + r + 1] = values.size();
+          }
+          break;
+        }
+        case Storage::Generic: {
+          const auto& sg = t->generic[s.offset];
+          std::copy_n(sg.begin() + from, n, out.generic[d.offset].mut().begin() + at);
+          break;
+        }
+      }
+    }
+    row += n;
+  }
+  return true;
+}
+
+StreamPtr BlockRowSource::index(
+    std::shared_ptr<BlockRowSource> src, int64_t blocks, int64_t maxRows,
+    int64_t totalRows, Progress& progress, QString& error)
+{
+  const int64_t limit = maxRows >= 0 ? maxRows : std::numeric_limits<int64_t>::max();
+  auto s = std::make_shared<Stream>();
+  auto& schema = s->schema;
+  std::optional<StreamStats> stats;
+  std::vector<int64_t> times;
+  // Rows the file says it has: reserved up to the budget, more as they come
+  if(totalRows > 0)
+    times.reserve(std::min(
+        {totalRows, limit, detail::decodeLimit() / int64_t(sizeof(int64_t))}));
+  std::vector<uint8_t> floats;
+  bool hasTime = false;
+
+  int64_t rows = 0;
+  const auto report = [&](int64_t b) {
+    if(totalRows > 0)
+      progress.set(std::min(rows, totalRows), totalRows);
+    else
+      progress.set(b, blocks);
+  };
+  report(0);
+  for(int64_t b = 0; b < blocks && rows < limit; b++)
+  {
+    if(progress.cancelled())
+    {
+      error = QObject::tr("Cancelled");
+      return {};
+    }
+    TablePtr t;
+    {
+      std::lock_guard lock{src->m_mutex};
+      t = src->decodeBlock(b, error);
+    }
+    if(!t)
+    {
+      // A block past the budget: the file can still be read whole
+      if(error.contains(QStringLiteral("memory budget")))
+        error += QChar('\n')
+                 + QObject::tr(
+                     "Raise the memory budget in Settings > Data, or choose \"Load the "
+                     "whole file anyway\".");
+      return {};
+    }
+    if(t->rows <= 0)
+      continue;
+    if(rows + t->rows > limit)
+    {
+      // As read() does: the first rows of the file, before they are sorted
+      error = QObject::tr("A row limit within a block of rows cannot be streamed");
+      return {};
+    }
+
+    if(!stats)
+    {
+      schema.columns = t->columns;
+      schema.rate = t->rate;
+      floats.assign(t->columns.size(), 0);
+      stats.emplace(schema.columns);
+      hasTime = !t->time.empty();
+    }
+    else if(!sameLayout(schema, *t) || hasTime != !t->time.empty())
+    {
+      error = QObject::tr("The blocks of rows of the file hold their columns differently");
+      return {};
+    }
+    for(std::size_t c = 0; c < t->columns.size(); c++)
+    {
+      const auto ty = t->columns[c].type;
+      auto& sc = schema.columns[c];
+      if(ty == ossia::val_type::FLOAT && sc.storage == Storage::Numeric)
+        floats[c] = 1;
+      else if(sc.storage == Storage::Generic && ty != sc.type)
+        sc.type = ossia::val_type::NONE;
+    }
+    if(hasTime)
+    {
+      if(!times.empty() && t->time.front() < times.back())
+      {
+        error = rowsNotInTimeOrder();
+        return {};
+      }
+      times.insert(times.end(), t->time.begin(), t->time.end());
+    }
+    stats->add(*t);
+    src->m_blocks.push_back(b);
+    src->m_starts.push_back(rows);
+    rows += t->rows;
+    report(b + 1);
+  }
+  src->m_starts.push_back(rows);
+
+  schema.rows = rows;
+  if(stats)
+  {
+    for(std::size_t c = 0; c < schema.columns.size(); c++)
+      if(floats[c] && schema.columns[c].type == ossia::val_type::INT)
+        schema.columns[c].type = ossia::val_type::FLOAT;
+    stats->finish(schema.columns, s->overview);
+  }
+  if(hasTime)
+    schema.time = std::move(times);
+  src->m_layout.columns = schema.columns;
+  src->m_layout.rate = schema.rate;
+  s->source = std::move(src);
+  if(totalRows > 0)
+    progress.set(totalRows, totalRows);
+  else
+    progress.set(blocks, blocks);
+  return s;
 }
 
 namespace detail

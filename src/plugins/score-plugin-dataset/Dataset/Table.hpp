@@ -5,9 +5,11 @@
 
 #include <score_plugin_dataset_export.h>
 
+#include <algorithm>
 #include <bit>
 #include <concepts>
 #include <cstring>
+#include <limits>
 #include <type_traits>
 #include <cstdint>
 #include <memory>
@@ -193,6 +195,90 @@ inline T missingNumber() noexcept
   return f;
 }
 
+namespace detail
+{
+SCORE_PLUGIN_DATASET_EXPORT
+int64_t decodeLimit() noexcept;
+
+//! What a file read whole on this thread may hold, the checks of what it
+//! says it holds included: decodeLimit(), or the limit of the innermost
+//! TableLimit alive on it
+SCORE_PLUGIN_DATASET_EXPORT
+int64_t tableLimit() noexcept;
+
+//! While it lives, the files read on this thread may hold up to @p bytes: a
+//! file the user asked to read whole past the memory budget
+class SCORE_PLUGIN_DATASET_EXPORT TableLimit
+{
+public:
+  explicit TableLimit(int64_t bytes) noexcept;
+  ~TableLimit();
+  TableLimit(const TableLimit&) = delete;
+  TableLimit& operator=(const TableLimit&) = delete;
+
+private:
+  int64_t m_previous;
+};
+
+/**
+ * @brief What a table being read takes, all its columns together, against
+ * decodeLimit(): charged before it is allocated.
+ *
+ * What the contents of a file make, not its length: lists padded to the
+ * widest of their column, a text a dictionary repeats in every row, cells
+ * of keys a row does not have. Once refused, refused for good.
+ */
+class DecodeBudget
+{
+public:
+  DecodeBudget() noexcept
+      : m_limit{std::max<int64_t>(tableLimit(), 0)}
+  {
+  }
+
+  //! @p bytes more; false, now and from then on, past the limit
+  bool charge(int64_t bytes) noexcept
+  {
+    if(m_over)
+      return false;
+    if(bytes <= 0)
+      return true;
+    if(bytes > m_limit - m_used)
+    {
+      m_over = true;
+      m_needed = bytes > std::numeric_limits<int64_t>::max() - m_used
+                     ? std::numeric_limits<int64_t>::max()
+                     : m_used + bytes;
+      return false;
+    }
+    m_used += bytes;
+    return true;
+  }
+  //! Bytes given back: what a column held before it changed its kind
+  void release(int64_t bytes) noexcept
+  {
+    m_used -= std::clamp<int64_t>(bytes, 0, m_used);
+  }
+  //! The bytes that still fit
+  int64_t room() const noexcept { return m_over ? 0 : m_limit - m_used; }
+  bool exceeded() const noexcept { return m_over; }
+  int64_t used() const noexcept { return m_used; }
+  //! What was asked for when it was refused
+  int64_t needed() const noexcept { return m_needed; }
+  int64_t limit() const noexcept { return m_limit; }
+
+private:
+  int64_t m_limit{};
+  int64_t m_used{};
+  int64_t m_needed{};
+  bool m_over{};
+};
+
+//! The bytes @p v takes, what its texts, lists and maps hold included
+SCORE_PLUGIN_DATASET_EXPORT
+int64_t valueBytes(const ossia::value& v) noexcept;
+}
+
 //! Grows or shrinks @p v to @p size floats; the new ones are missing (NaN).
 //! Written in place: under -ffast-math a NaN passed or returned by value is
 //! folded into another number.
@@ -260,17 +346,37 @@ public:
   int64_t rows() const noexcept { return m_rows; }
   std::size_t columnCount() const noexcept;
 
-  //! Sorts the rows by time when needed and computes the statistics.
+  //! What the columns take, all together, before they are allocated: past
+  //! the memory budget, the cells given are not kept, and finalize() gives
+  //! no table.
+  const detail::DecodeBudget& budget() const noexcept { return m_budget; }
+  bool overBudget() const noexcept { return m_budget.exceeded(); }
+  //! Room for @p bytes a reader is about to take to give a cell: false, and
+  //! the budget refused, past it
+  bool admit(int64_t bytes) noexcept
+  {
+    if(bytes <= m_budget.room())
+      return true;
+    m_budget.charge(bytes);
+    return false;
+  }
+
+  //! Sorts the rows by time when needed and computes the statistics. None
+  //! past the memory budget (overBudget()).
   std::shared_ptr<Table> finalize();
 
 private:
   struct Column;
-  void fill(Column& c);
-  void toRagged(Column& c);
-  void toGeneric(Column& c);
+  //! False past the budget
+  bool fill(Column& c);
+  bool toRagged(Column& c);
+  bool toGeneric(Column& c);
+  //! Room for @p n more elements of @p elem bytes after @p used ones
+  int64_t capacityFor(int64_t used, int64_t n, int64_t elem) const noexcept;
 
   std::vector<Column> m_cols;
   std::vector<int64_t> m_time;
+  detail::DecodeBudget m_budget;
   int64_t m_rows{};
   double m_rate{1.};
   bool m_hasTime{};

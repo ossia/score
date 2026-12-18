@@ -23,6 +23,11 @@
 
 namespace Dataset
 {
+//! "The table takes more than … bytes once read, past the memory budget":
+//! what a reader says when @p b was refused.
+SCORE_PLUGIN_DATASET_EXPORT
+QString budgetError(const detail::DecodeBudget& b);
+
 //! How the cells of the time column are read. The Epoch units and Iso8601 are
 //! absolute dates; the others are durations from the start of the recording.
 enum class TimeUnit : uint8_t

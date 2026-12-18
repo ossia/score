@@ -34,6 +34,15 @@ std::optional<int64_t> Reader::timeSpan(const QString& path, const Recipe& recip
     return std::nullopt;
   return detail::spanBetween(t->time.front(), t->time.back());
 }
+QString budgetError(const detail::DecodeBudget& b)
+{
+  return QObject::tr(
+             "The table takes more than %1 bytes once read, past the memory budget of "
+             "%2 bytes (Settings > Data)")
+      .arg(b.needed())
+      .arg(b.limit());
+}
+
 int64_t Reader::memoryEstimate(const QString& path, const Recipe&) const
 {
   return QFileInfo{path}.size();
@@ -44,6 +53,34 @@ namespace detail
 namespace
 {
 std::atomic<int64_t> g_inMemoryFileLimit{defaultInMemoryFileLimit};
+std::atomic<int64_t> g_memoryBudget{defaultMemoryBudget};
+//! The limit of the innermost TableLimit of the thread; -1: none
+thread_local int64_t t_tableLimit{-1};
+}
+
+int64_t tableLimit() noexcept
+{
+  return t_tableLimit >= 0 ? t_tableLimit : decodeLimit();
+}
+
+TableLimit::TableLimit(int64_t bytes) noexcept
+    : m_previous{std::exchange(t_tableLimit, std::max<int64_t>(bytes, 0))}
+{
+}
+
+TableLimit::~TableLimit()
+{
+  t_tableLimit = m_previous;
+}
+
+int64_t decodeLimit() noexcept
+{
+  return std::min(g_memoryBudget.load(std::memory_order_relaxed), maxDecodedBatch);
+}
+
+void setMemoryBudget(int64_t bytes) noexcept
+{
+  g_memoryBudget.store(std::max<int64_t>(bytes, 0), std::memory_order_relaxed);
 }
 
 int64_t inMemoryFileLimit() noexcept

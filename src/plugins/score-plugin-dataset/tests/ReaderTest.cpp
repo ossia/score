@@ -1247,3 +1247,115 @@ TEST_CASE("NPY: a float column without a finite value stays a float column", "[d
     CHECK(chunk.value(0, 1) == ossia::value{inf});
   }
 }
+
+// A header of 9,000 names over 20,000 rows of one field: a file of 90 KiB
+// whose rows, read whole, are 9,000 cells each. Its estimate counts them, a
+// whole read past the budget is refused, and it plays from the file.
+TEST_CASE("CSV: a wide header over short rows counts its cells", "[dataset][csv][limits]")
+{
+  constexpr int columns = 9000, rows = 20000;
+  std::string text;
+  text.reserve(columns * 8 + rows * 2);
+  for(int c = 0; c < columns; c++)
+  {
+    if(c)
+      text += ',';
+    text += 'c';
+    text += std::to_string(c);
+  }
+  text += '\n';
+  for(int r = 0; r < rows; r++)
+    text += "1\n";
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString path = writeFile(dir, "wide.csv", text);
+
+  struct Budget
+  {
+    Budget() { detail::setMemoryBudget(int64_t(16) << 20); }
+    ~Budget() { detail::setMemoryBudget(detail::defaultMemoryBudget); }
+  } budget;
+  CSVReader reader;
+  Recipe r;
+  r.format = "csv";
+  r.timeColumn = -1;
+  const int64_t estimate = reader.memoryEstimate(path, r);
+  INFO("estimate " << estimate);
+  CHECK(estimate >= int64_t(columns) * rows * int64_t(sizeof(float)));
+  Progress progress;
+  QString error;
+  CHECK(!reader.read(path, r, progress, error));
+  INFO(error.toStdString());
+  CHECK(error.contains("budget"));
+
+  error.clear();
+  auto s = reader.openStream(path, r, progress, error);
+  INFO(error.toStdString());
+  REQUIRE(s);
+  CHECK(std::ssize(s->schema.columns) == columns);
+  CHECK(s->schema.rows == rows);
+  Table chunk;
+  REQUIRE(s->source->read(10, 2, chunk, error));
+  CHECK(chunk.numeric(0, 0)[0] == 1.f);
+  CHECK(isMissing(chunk.numeric(1, 0)[0]));
+}
+
+// Each row a key of its own holding a list of 256 numbers: 137 KiB of JSON
+// lines, and every other row a row without that list, as wide as it. 256
+// columns of 256 rows of 256 floats are 64 MiB once read, all the columns
+// together, each alone under any limit of cells: refused past a budget of
+// 16 MiB, read under the default one.
+TEST_CASE("JSON: lists of keys of their own count all the columns against the budget", "[dataset][json][limits]")
+{
+  struct Budget
+  {
+    Budget() { detail::setMemoryBudget(int64_t(16) << 20); }
+    ~Budget() { detail::setMemoryBudget(detail::defaultMemoryBudget); }
+  };
+  constexpr int n = 256;
+  std::string lines, objects = "[";
+  for(int r = 0; r < n; r++)
+  {
+    std::string row = "{\"k" + std::to_string(r) + "\":[";
+    for(int i = 0; i < n; i++)
+      row += i ? ",1" : "1";
+    row += "]}";
+    lines += row + "\n";
+    objects += (r ? "," : "") + row;
+  }
+  objects += "]";
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const auto write = [&](const char* name, const std::string& text) {
+    const QString path = dir.filePath(QString::fromUtf8(name));
+    QFile f{path};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(text.data(), qint64(text.size()));
+    return path;
+  };
+  const QString jsonl = write("lists.jsonl", lines), json = write("lists.json", objects);
+  JSONDataReader reader;
+  Recipe r;
+  r.timeColumn = -1;
+  for(const QString& path : {jsonl, json})
+  {
+    INFO(path.toStdString());
+    Progress progress;
+    QString error;
+    {
+      Budget budget;
+      CHECK(!reader.read(path, r, progress, error));
+      INFO(error.toStdString());
+      CHECK(error.contains("memory budget"));
+    }
+    error.clear();
+    auto t = reader.read(path, r, progress, error);
+    INFO(error.toStdString());
+    REQUIRE(t);
+    CHECK(t->rows == n);
+    REQUIRE(std::ssize(t->columns) == n);
+    CHECK(t->columns[7].width == uint32_t(n));
+    CHECK(t->numeric(7, 7)[0] == 1.f);
+    CHECK(ossia::safe_isnan(t->numeric(7, 8)[0]));
+  }
+}

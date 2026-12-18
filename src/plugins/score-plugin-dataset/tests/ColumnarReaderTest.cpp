@@ -359,6 +359,119 @@ TEST_CASE("Feather: damaged and foreign files", "[dataset][arrow]")
   CHECK_FALSE(reader.probe(fixture("does-not-exist.feather"), error));
   CHECK_FALSE(error.isEmpty());
 }
+
+// Each compressed buffer starts with the length it decompresses to, which
+// nanoarrow allocates: a damaged one is refused before, in the file and in the
+// stream format, rather than asking for petabytes.
+TEST_CASE("Feather: a damaged uncompressed length is refused, not allocated", "[dataset][arrow]")
+{
+  auto read = [](std::string_view data, QString& error) {
+    Progress p;
+    Recipe r;
+    r.timeColumn = 0;
+    return ArrowReader::readData(data, r, p, error);
+  };
+  auto le64 = [](std::string& s, std::size_t at, int64_t v) {
+    std::memcpy(s.data() + at, &v, sizeof(v));
+  };
+
+  struct Codec
+  {
+    const char* file;
+    bool available;
+    std::string_view magic; // of an LZ4 or ZSTD frame
+  };
+  for(const auto& c :
+      {Codec{"table_lz4.feather", detail::arrowHasLZ4(), std::string_view("\x04\x22\x4d\x18", 4)},
+       Codec{"table_zstd.feather", detail::arrowHasZstd(), std::string_view("\x28\xb5\x2f\xfd", 4)}})
+  {
+    if(!c.available)
+      continue;
+    DYNAMIC_SECTION(c.file)
+    {
+      const std::string file = bytesOf(fixture(c.file));
+      // The same messages as a stream: what lies between the file's magic and
+      // its footer
+      int32_t footerLen{};
+      std::memcpy(&footerLen, file.data() + file.size() - 10, 4);
+      REQUIRE(footerLen > 0);
+      const std::string stream = file.substr(8, file.size() - 10 - footerLen - 8);
+
+      for(const auto& [what, good] :
+          {std::pair{"file", std::cref(file)}, std::pair{"stream", std::cref(stream)}})
+      {
+        INFO(what);
+        QString error;
+        REQUIRE(read(good.get(), error));
+
+        // The 8 bytes before each frame are its buffer's uncompressed length
+        int frames = 0;
+        for(auto at = good.get().find(c.magic, 8); at != std::string::npos;
+            at = good.get().find(c.magic, at + 1))
+        {
+          int64_t len{};
+          std::memcpy(&len, good.get().data() + at - 8, 8);
+          if(len <= 0 || len > (1 << 20))
+            continue;
+          frames++;
+          // 0x5a in the 7th byte, as the damage test found it, and the largest
+          for(int64_t bad : {int64_t(0x005a000000000010), std::numeric_limits<int64_t>::max()})
+          {
+            std::string damaged = good.get();
+            le64(damaged, at - 8, bad);
+            error.clear();
+            CHECK_FALSE(read(damaged, error));
+            CHECK(error.contains("says it holds"));
+          }
+        }
+        CHECK(frames > 0);
+      }
+    }
+  }
+}
+
+TEST_CASE("Feather: a buffer compressed past LZ4's ratio is read under ZSTD", "[dataset][arrow]")
+{
+  // 8192 rows of 1.0 in record batches of 2048: ZSTD writes each 16 KiB buffer
+  // in 29 bytes, past LZ4's bound of 255 times. Both files are valid, as the
+  // file and as the stream format.
+  for(const auto& [file, available] :
+      {std::pair{"constant_lz4.feather", detail::arrowHasLZ4()},
+       std::pair{"constant_zstd.feather", detail::arrowHasZstd()}})
+  {
+    if(!available)
+      continue;
+    DYNAMIC_SECTION(file)
+    {
+      const std::string bytes = bytesOf(fixture(file));
+      int32_t footerLen{};
+      std::memcpy(&footerLen, bytes.data() + bytes.size() - 10, 4);
+      REQUIRE(footerLen > 0);
+      const std::string stream = bytes.substr(8, bytes.size() - 10 - footerLen - 8);
+
+      for(const auto& [what, data] :
+          {std::pair{"file", std::cref(bytes)}, std::pair{"stream", std::cref(stream)}})
+      {
+        INFO(what);
+        Progress p;
+        Recipe r;
+        r.timeColumn = 0;
+        QString error;
+        auto t = ArrowReader::readData(data.get(), r, p, error);
+        INFO(error.toStdString());
+        REQUIRE(t);
+        REQUIRE(t->rows == 8192);
+        REQUIRE(t->columns.size() == 1u);
+        REQUIRE(std::ssize(t->time) == 8192);
+        CHECK(t->time[8191] > t->time[0]);
+        int64_t ones = 0;
+        for(int64_t i = 0; i < t->rows; i++)
+          ones += t->value(0, i) == ossia::value{1.f};
+        CHECK(ones == 8192);
+      }
+    }
+  }
+}
 #endif
 
 #if defined(SCORE_DATASET_PARQUET)
@@ -526,3 +639,47 @@ TEST_CASE("Columnar files: the plug-in does not export its zstd", "[dataset]")
   dlclose(lib);
 }
 #endif
+
+namespace
+{
+//! What a table read holds in memory, its generic values' own storage aside
+int64_t heldBytes(const Table& t)
+{
+  int64_t b = std::ssize(t.time) * int64_t(sizeof(int64_t));
+  for(const auto& blk : t.numericBlocks)
+    b += std::ssize(blk) * int64_t(sizeof(float));
+  for(const auto& r : t.ragged)
+    b += std::ssize(r.values) * int64_t(sizeof(float))
+         + std::ssize(r.offsets) * int64_t(sizeof(uint64_t));
+  for(const auto& g : t.generic)
+    b += std::ssize(g) * int64_t(sizeof(ossia::value));
+  return b;
+}
+}
+
+// The estimate that decides whether a file is streamed counts what a column
+// holds once read: the floats of a fixed-size list, the values of text and
+// other cells, the contents of lists; not four bytes per column.
+TEST_CASE("Columnar files: the memory estimate counts what the columns hold", "[dataset]")
+{
+  const auto check = [](const Reader& reader, const QString& path) {
+    QString error;
+    auto p = reader.probe(path, error);
+    REQUIRE(p);
+    Progress progress;
+    auto t = reader.read(path, p->suggested, progress, error);
+    REQUIRE(t);
+    const int64_t held = heldBytes(*t);
+    const int64_t estimate = reader.memoryEstimate(path, p->suggested);
+    INFO(path.toStdString() << ": " << estimate << " estimated, " << held << " held");
+    CHECK(estimate >= held);
+    // Not by orders of magnitude either
+    CHECK(estimate < 20 * held);
+  };
+#if defined(SCORE_DATASET_ARROW)
+  check(ArrowReader{}, fixture("table_uncompressed.feather"));
+#endif
+#if defined(SCORE_DATASET_PARQUET)
+  check(ParquetReader{}, fixture("pyarrow_none.parquet"));
+#endif
+}

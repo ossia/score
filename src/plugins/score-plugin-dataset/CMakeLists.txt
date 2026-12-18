@@ -284,6 +284,20 @@ if(SCORE_TESTING AND COMMAND score_add_test)
   if(SCORE_DATASET_PARQUET)
     target_link_libraries(score_plugin_dataset_stream_test PRIVATE carquet)
   endif()
+  if(SCORE_DATASET_ARROW)
+    # nanoarrow's IPC writer, for the files read back
+    set(_na_writer "${SCORE_ROOT_SOURCE_DIR}/3rdparty/nanoarrow/src/nanoarrow/ipc/writer.c")
+    target_sources(score_plugin_dataset_stream_test PRIVATE "${_na_writer}")
+    set_source_files_properties("${_na_writer}" PROPERTIES
+      SKIP_UNITY_BUILD_INCLUSION ON
+      SKIP_PRECOMPILE_HEADERS ON
+      COMPILE_OPTIONS "$<$<NOT:$<C_COMPILER_ID:MSVC>>:-w>")
+    target_include_directories(score_plugin_dataset_stream_test PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/3rdparty/nanoarrow/thirdparty/flatcc/include")
+    target_link_libraries(score_plugin_dataset_stream_test PRIVATE score_nanoarrow)
+    target_compile_definitions(score_plugin_dataset_stream_test PRIVATE
+      DATASET_COLUMNAR_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/columnar")
+  endif()
   if(TEST score_plugin_dataset_stream_test)
     set_tests_properties(score_plugin_dataset_stream_test PROPERTIES TIMEOUT 600)
   endif()

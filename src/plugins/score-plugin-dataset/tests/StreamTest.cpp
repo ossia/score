@@ -18,6 +18,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QTemporaryDir>
 #include <QThread>
 
@@ -42,9 +43,17 @@
 #include <carquet/carquet.h>
 #endif
 
+#if defined(SCORE_DATASET_ARROW)
+#include <Dataset/Readers/ArrowIpc.hpp>
+#include <Dataset/Readers/ArrowReader.hpp>
+#include <nanoarrow/nanoarrow.h>
+#include <nanoarrow/nanoarrow_ipc.h>
+#endif
+
 #include "AllocCounter.hpp"
 
 #include <algorithm>
+#include <random>
 #include <array>
 #include <atomic>
 #include <charconv>
@@ -52,9 +61,11 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
 
 #if defined(__linux__)
 #include <unistd.h>
@@ -199,6 +210,323 @@ Recipe parquetRecipe()
 }
 #endif
 
+#if defined(SCORE_DATASET_ARROW)
+//! An Arrow IPC file of the generated rows, t_ns / a / b, by record batches
+//! of @p batchRows, written with nanoarrow.
+void writeArrow(const QString& path, int64_t rows, int64_t batchRows, bool lz4)
+{
+  ArrowError err{};
+  ArrowSchema schema{};
+  ArrowSchemaInit(&schema);
+  REQUIRE(ArrowSchemaSetTypeStruct(&schema, 3) == NANOARROW_OK);
+  REQUIRE(ArrowSchemaSetType(schema.children[0], NANOARROW_TYPE_INT64) == NANOARROW_OK);
+  REQUIRE(ArrowSchemaSetName(schema.children[0], "t_ns") == NANOARROW_OK);
+  REQUIRE(ArrowSchemaSetType(schema.children[1], NANOARROW_TYPE_FLOAT) == NANOARROW_OK);
+  REQUIRE(ArrowSchemaSetName(schema.children[1], "a") == NANOARROW_OK);
+  REQUIRE(ArrowSchemaSetType(schema.children[2], NANOARROW_TYPE_INT32) == NANOARROW_OK);
+  REQUIRE(ArrowSchemaSetName(schema.children[2], "b") == NANOARROW_OK);
+
+  FILE* f = std::fopen(path.toStdString().c_str(), "wb");
+  REQUIRE(f);
+  ArrowIpcOutputStream out{};
+  REQUIRE(ArrowIpcOutputStreamInitFile(&out, f, 1) == NANOARROW_OK);
+  ArrowIpcWriter w{};
+  REQUIRE(ArrowIpcWriterInit(&w, &out) == NANOARROW_OK);
+  if(lz4)
+    REQUIRE(
+        ArrowIpcWriterSetCompression(
+            &w, NANOARROW_IPC_COMPRESSION_TYPE_LZ4_FRAME,
+            NANOARROW_IPC_COMPRESSION_LEVEL_DEFAULT, &err)
+        == NANOARROW_OK);
+  REQUIRE(ArrowIpcWriterStartFile(&w, &err) == NANOARROW_OK);
+  REQUIRE(ArrowIpcWriterWriteSchema(&w, &schema, &err) == NANOARROW_OK);
+
+  ArrowArrayView view{};
+  REQUIRE(ArrowArrayViewInitFromSchema(&view, &schema, &err) == NANOARROW_OK);
+  for(int64_t first = 0; first < rows; first += batchRows)
+  {
+    const int64_t n = std::min(batchRows, rows - first);
+    ArrowArray a{};
+    REQUIRE(ArrowArrayInitFromSchema(&a, &schema, &err) == NANOARROW_OK);
+    REQUIRE(ArrowArrayStartAppending(&a) == NANOARROW_OK);
+    REQUIRE(ArrowArrayReserve(&a, n) == NANOARROW_OK);
+    for(int64_t i = 0; i < n; i++)
+    {
+      const int64_t r = first + i;
+      ArrowArrayAppendInt(a.children[0], r * 1'000'000);
+      ArrowArrayAppendDouble(a.children[1], aOf(r));
+      ArrowArrayAppendInt(a.children[2], bOf(r));
+      ArrowArrayFinishElement(&a);
+    }
+    REQUIRE(ArrowArrayFinishBuildingDefault(&a, &err) == NANOARROW_OK);
+    REQUIRE(ArrowArrayViewSetArray(&view, &a, &err) == NANOARROW_OK);
+    REQUIRE(ArrowIpcWriterWriteArrayView(&w, &view, &err) == NANOARROW_OK);
+    a.release(&a);
+  }
+  REQUIRE(ArrowIpcWriterFinalizeFile(&w, &err) == NANOARROW_OK);
+  ArrowArrayViewReset(&view);
+  ArrowIpcWriterReset(&w);
+  schema.release(&schema);
+}
+
+Recipe arrowRecipe()
+{
+  Recipe r;
+  r.format = QStringLiteral("arrow");
+  r.timeColumn = 0;
+  r.timeUnit = TimeUnit::Nanoseconds;
+  return r;
+}
+
+QString columnarFixture(const char* name)
+{
+  return QStringLiteral(DATASET_COLUMNAR_FIXTURES "/") + QString::fromUtf8(name);
+}
+#endif
+
+#if defined(SCORE_DATASET_PARQUET)
+namespace
+{
+//! A Parquet file of one row: a list "samples" of @p n floats, all 1,
+//! compressed with ZSTD when it can be: a few bytes on disk
+void writeOneLongList(const QString& path, int64_t n)
+{
+  carquet_error_t err = CARQUET_ERROR_INIT;
+  carquet_schema_t* schema = carquet_schema_create(&err);
+  REQUIRE(schema);
+  REQUIRE(
+      carquet_schema_add_list(
+          schema, "samples", CARQUET_PHYSICAL_FLOAT, nullptr, CARQUET_REPETITION_OPTIONAL,
+          0, 0)
+      >= 0);
+  carquet_writer_options_t opts;
+  carquet_writer_options_init(&opts);
+  opts.compression = CARQUET_COMPRESSION_ZSTD;
+  carquet_writer_t* w = carquet_writer_create(path.toStdString().c_str(), schema, &opts, &err);
+  if(!w)
+  {
+    opts.compression = CARQUET_COMPRESSION_UNCOMPRESSED;
+    err = CARQUET_ERROR_INIT;
+    w = carquet_writer_create(path.toStdString().c_str(), schema, &opts, &err);
+  }
+  REQUIRE(w);
+  const std::vector<float> values(std::size_t(n), 1.f);
+  const int32_t offsets[]{0, int32_t(n)};
+  REQUIRE(
+      carquet_writer_write_list_column(w, 0, 1, offsets, nullptr, values.data(), nullptr, &err)
+      == CARQUET_OK);
+  REQUIRE(carquet_writer_close(w) == CARQUET_OK);
+  carquet_schema_free(schema);
+}
+}
+
+// The entries of a list are the file's to say, up to 2^31 for one row: a
+// row group whose lists decode past the memory budget is refused before
+// anything is sized for them, when probed and when read; under the budget
+// the same file loads.
+TEST_CASE(
+    "Dataset stream: a Parquet list said to hold more than the memory budget is refused",
+    "[dataset][stream][parquet][limits]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-limits-XXXXXX")};
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("long-list.parquet"));
+  constexpr int64_t n = int64_t(1) << 20;
+  writeOneLongList(path, n);
+
+  Recipe r;
+  r.format = QStringLiteral("parquet");
+  r.timeColumn = -1;
+  ParquetReader reader;
+  Progress progress;
+  QString error;
+  {
+    // A budget of 1 MiB: 2^20 floats and their two levels are 8 MiB decoded
+    struct Budget
+    {
+      Budget() { detail::setMemoryBudget(int64_t(1) << 20); }
+      ~Budget() { detail::setMemoryBudget(detail::defaultMemoryBudget); }
+    } budget;
+    const auto refused = [&](const QString& e) {
+      INFO(e.toStdString());
+      CHECK(e.contains(QString::number(n)));
+      CHECK(e.contains(QString::number(int64_t(1) << 20)));
+      CHECK(e.contains(QStringLiteral("budget")));
+    };
+    CHECK(!reader.probe(path, error));
+    refused(error);
+    error.clear();
+    CHECK(!reader.read(path, r, progress, error));
+    refused(error);
+    // Asked for whole: read, past the budget
+    detail::TableLimit whole{detail::maxDecodedBatch};
+    error.clear();
+    auto w = reader.read(path, r, progress, error);
+    INFO(error.toStdString());
+    REQUIRE(w);
+    CHECK(w->rows == 1);
+  }
+
+  // The default budget: read, its row a list of 2^20 values
+  error.clear();
+  auto t = reader.read(path, r, progress, error);
+  INFO(error.toStdString());
+  REQUIRE(t);
+  REQUIRE(t->rows == 1);
+  REQUIRE(t->columns.size() == 1u);
+  CHECK(std::ssize(t->list(0, 0)) == n);
+}
+#endif
+
+#if defined(SCORE_DATASET_ARROW)
+namespace
+{
+//! An Arrow IPC file of one float column "x" of @p rows random values, by
+//! record batches of @p batchRows, compressed with ZSTD
+void writeRandomFloats(const QString& path, int64_t rows, int64_t batchRows)
+{
+  ArrowError err{};
+  ArrowSchema schema{};
+  ArrowSchemaInit(&schema);
+  REQUIRE(ArrowSchemaSetTypeStruct(&schema, 1) == NANOARROW_OK);
+  REQUIRE(ArrowSchemaSetType(schema.children[0], NANOARROW_TYPE_FLOAT) == NANOARROW_OK);
+  REQUIRE(ArrowSchemaSetName(schema.children[0], "x") == NANOARROW_OK);
+  FILE* f = std::fopen(path.toStdString().c_str(), "wb");
+  REQUIRE(f);
+  ArrowIpcOutputStream out{};
+  REQUIRE(ArrowIpcOutputStreamInitFile(&out, f, 1) == NANOARROW_OK);
+  ArrowIpcWriter w{};
+  REQUIRE(ArrowIpcWriterInit(&w, &out) == NANOARROW_OK);
+  REQUIRE(
+      ArrowIpcWriterSetCompression(
+          &w, NANOARROW_IPC_COMPRESSION_TYPE_ZSTD, NANOARROW_IPC_COMPRESSION_LEVEL_DEFAULT,
+          &err)
+      == NANOARROW_OK);
+  REQUIRE(ArrowIpcWriterStartFile(&w, &err) == NANOARROW_OK);
+  REQUIRE(ArrowIpcWriterWriteSchema(&w, &schema, &err) == NANOARROW_OK);
+  ArrowArrayView view{};
+  REQUIRE(ArrowArrayViewInitFromSchema(&view, &schema, &err) == NANOARROW_OK);
+  std::mt19937 gen{42};
+  std::uniform_real_distribution<float> dist{-1.f, 1.f};
+  for(int64_t first = 0; first < rows; first += batchRows)
+  {
+    const int64_t n = std::min(batchRows, rows - first);
+    ArrowArray a{};
+    REQUIRE(ArrowArrayInitFromSchema(&a, &schema, &err) == NANOARROW_OK);
+    REQUIRE(ArrowArrayStartAppending(&a) == NANOARROW_OK);
+    REQUIRE(ArrowArrayReserve(&a, n) == NANOARROW_OK);
+    for(int64_t i = 0; i < n; i++)
+    {
+      ArrowArrayAppendDouble(a.children[0], dist(gen));
+      ArrowArrayFinishElement(&a);
+    }
+    REQUIRE(ArrowArrayFinishBuildingDefault(&a, &err) == NANOARROW_OK);
+    REQUIRE(ArrowArrayViewSetArray(&view, &a, &err) == NANOARROW_OK);
+    REQUIRE(ArrowIpcWriterWriteArrayView(&w, &view, &err) == NANOARROW_OK);
+    a.release(&a);
+  }
+  REQUIRE(ArrowIpcWriterFinalizeFile(&w, &err) == NANOARROW_OK);
+  ArrowArrayViewReset(&view);
+  ArrowIpcWriterReset(&w);
+  schema.release(&schema);
+}
+
+QByteArray bytesOfFile(const QString& path)
+{
+  QFile f{path};
+  REQUIRE(f.open(QIODevice::ReadOnly));
+  return f.readAll();
+}
+
+void writeBytes(const QString& path, const QByteArray& b)
+{
+  QFile f{path};
+  REQUIRE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
+  REQUIRE(f.write(b) == b.size());
+}
+}
+
+// The length heading each compressed buffer is the file's to say, up to
+// ZSTD's ratio of the bytes after it: a record batch that says it holds more
+// than the memory budget is refused before anything is allocated for it,
+// when the file is probed and when it is read.
+TEST_CASE(
+    "Dataset stream: a record batch said to hold more than the memory budget is refused",
+    "[dataset][stream][arrow][limits]")
+{
+  if(!detail::arrowHasZstd())
+    return;
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-limits-XXXXXX")};
+  REQUIRE(dir.isValid());
+  // The default memory budget
+  constexpr int64_t limit = int64_t(1024) << 20;
+
+  // 64 Ki random floats hardly compress: 256 KiB of ZSTD, which may say up
+  // to 8 GiB; it says 4 GiB
+  const QString path = dir.filePath(QStringLiteral("random.arrow"));
+  writeRandomFloats(path, 65536, 65536);
+  QByteArray bytes = bytesOfFile(path);
+  constexpr int64_t floats = 65536 * 4, declared = int64_t(4) << 30;
+  int patched = 0;
+  for(qsizetype at = bytes.indexOf(QByteArrayView("\x28\xb5\x2f\xfd", 4)); at >= 8;
+      at = bytes.indexOf(QByteArrayView("\x28\xb5\x2f\xfd", 4), at + 1))
+  {
+    int64_t len{};
+    std::memcpy(&len, bytes.constData() + at - 8, 8);
+    if(len != floats)
+      continue;
+    std::memcpy(bytes.data() + at - 8, &declared, 8);
+    patched++;
+  }
+  REQUIRE(patched == 1);
+  const QString hostile = dir.filePath(QStringLiteral("hostile.arrow"));
+  writeBytes(hostile, bytes);
+
+  ArrowReader reader;
+  const auto refused = [&](const QString& error) {
+    INFO(error.toStdString());
+    CHECK(error.contains(QString::number(declared)));
+    CHECK(error.contains(QString::number(limit)));
+  };
+  QString error;
+  CHECK(!reader.probe(hostile, error));
+  refused(error);
+  Recipe r;
+  r.format = QStringLiteral("arrow");
+  r.timeColumn = -1;
+  Progress progress;
+  error.clear();
+  CHECK(!reader.read(hostile, r, progress, error));
+  refused(error);
+
+  // 64 MiB of floats, under the budget: read
+  const QString large = dir.filePath(QStringLiteral("large.arrow"));
+  writeRandomFloats(large, int64_t(16) << 20, int64_t(1) << 20);
+  error.clear();
+  auto t = reader.read(large, r, progress, error);
+  INFO(error.toStdString());
+  REQUIRE(t);
+  CHECK(t->rows == int64_t(16) << 20);
+
+  // Past a budget of 2 MiB each batch of 4 MiB is refused; asked for whole,
+  // the file is read
+  struct Budget
+  {
+    Budget() { detail::setMemoryBudget(int64_t(2) << 20); }
+    ~Budget() { detail::setMemoryBudget(detail::defaultMemoryBudget); }
+  } budget;
+  error.clear();
+  CHECK(!reader.read(large, r, progress, error));
+  CHECK(error.contains("memory budget"));
+  detail::TableLimit whole{detail::maxDecodedBatch};
+  error.clear();
+  auto w = reader.read(large, r, progress, error);
+  INFO(error.toStdString());
+  REQUIRE(w);
+  CHECK(w->rows == int64_t(16) << 20);
+}
+#endif
+
 int64_t residentBytes()
 {
 #if defined(__linux__)
@@ -226,6 +554,7 @@ struct BigFiles
   QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-stream-XXXXXX")};
   QString csv;
   QString parquet;
+  QString arrow;
 
   static BigFiles& instance()
   {
@@ -242,6 +571,10 @@ private:
 #if defined(SCORE_DATASET_PARQUET)
     parquet = dir.filePath(QStringLiteral("big.parquet"));
     writeParquet(parquet, rows, 1 << 17);
+#endif
+#if defined(SCORE_DATASET_ARROW)
+    arrow = dir.filePath(QStringLiteral("big.arrow"));
+    writeArrow(arrow, rows, 1 << 17, false);
 #endif
   }
 };
@@ -500,9 +833,46 @@ void requireOverview(const Stream& s, const Table& full)
   for(std::size_t c = 0; c < full.columns.size(); c++)
   {
     const auto& info = full.columns[c];
-    if(info.storage != Storage::Numeric)
+    if(info.storage == Storage::Generic)
     {
       CHECK(ov.firstSeries[c] < 0);
+      continue;
+    }
+    if(info.storage == Storage::Ragged)
+    {
+      // One series: the mean of the finite values of each list
+      REQUIRE(ov.firstSeries[c] >= 0);
+      const auto& series = ov.series[ov.firstSeries[c]];
+      for(int64_t b = 0; b < ov.buckets(); b++)
+      {
+        bool any = false;
+        float lo{}, hi{};
+        for(int64_t r = b * B; r < std::min(full.rows, (b + 1) * B); r++)
+        {
+          double sum = 0.;
+          int64_t n = 0;
+          for(float f : full.list(c, r))
+            if(ossia::safe_isfinite(f))
+            {
+              sum += f;
+              n++;
+            }
+          if(n == 0)
+            continue;
+          const float mean = float(sum / double(n));
+          lo = any ? std::min(lo, mean) : mean;
+          hi = any ? std::max(hi, mean) : mean;
+          any = true;
+        }
+        INFO("column " << info.name << ", bucket " << b);
+        if(!any)
+        {
+          CHECK(ossia::safe_isnan(series.min[b]));
+          continue;
+        }
+        REQUIRE(series.min[b] == lo);
+        REQUIRE(series.max[b] == hi);
+      }
       continue;
     }
     for(uint32_t k = 0; k < info.width; k++)
@@ -764,6 +1134,150 @@ TEST_CASE("Dataset stream: a Parquet file streamed reads as it loads", "[dataset
 }
 #endif
 
+#if defined(SCORE_DATASET_ARROW)
+// Record batches of seconds [0, 1], [20, 21], [2, 3]: valid data, its rows not
+// in time order. The span is that of the table read, 21 s.
+TEST_CASE("Dataset stream: the time span of an Arrow IPC file not in time order", "[dataset][stream]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath("unsorted.arrow");
+  {
+    ArrowError err{};
+    ArrowSchema schema{};
+    ArrowSchemaInit(&schema);
+    REQUIRE(ArrowSchemaSetTypeStruct(&schema, 2) == NANOARROW_OK);
+    REQUIRE(ArrowSchemaSetType(schema.children[0], NANOARROW_TYPE_INT64) == NANOARROW_OK);
+    REQUIRE(ArrowSchemaSetName(schema.children[0], "t_ns") == NANOARROW_OK);
+    REQUIRE(ArrowSchemaSetType(schema.children[1], NANOARROW_TYPE_FLOAT) == NANOARROW_OK);
+    REQUIRE(ArrowSchemaSetName(schema.children[1], "a") == NANOARROW_OK);
+    FILE* f = std::fopen(path.toStdString().c_str(), "wb");
+    REQUIRE(f);
+    ArrowIpcOutputStream out{};
+    REQUIRE(ArrowIpcOutputStreamInitFile(&out, f, 1) == NANOARROW_OK);
+    ArrowIpcWriter w{};
+    REQUIRE(ArrowIpcWriterInit(&w, &out) == NANOARROW_OK);
+    REQUIRE(ArrowIpcWriterStartFile(&w, &err) == NANOARROW_OK);
+    REQUIRE(ArrowIpcWriterWriteSchema(&w, &schema, &err) == NANOARROW_OK);
+    ArrowArrayView view{};
+    REQUIRE(ArrowArrayViewInitFromSchema(&view, &schema, &err) == NANOARROW_OK);
+    for(const auto& batch : {std::vector<int64_t>{0, 1}, {20, 21}, {2, 3}})
+    {
+      ArrowArray a{};
+      REQUIRE(ArrowArrayInitFromSchema(&a, &schema, &err) == NANOARROW_OK);
+      REQUIRE(ArrowArrayStartAppending(&a) == NANOARROW_OK);
+      for(int64_t s : batch)
+      {
+        ArrowArrayAppendInt(a.children[0], s * 1'000'000'000);
+        ArrowArrayAppendDouble(a.children[1], double(s));
+        ArrowArrayFinishElement(&a);
+      }
+      REQUIRE(ArrowArrayFinishBuildingDefault(&a, &err) == NANOARROW_OK);
+      REQUIRE(ArrowArrayViewSetArray(&view, &a, &err) == NANOARROW_OK);
+      REQUIRE(ArrowIpcWriterWriteArrayView(&w, &view, &err) == NANOARROW_OK);
+      a.release(&a);
+    }
+    REQUIRE(ArrowIpcWriterFinalizeFile(&w, &err) == NANOARROW_OK);
+    ArrowArrayViewReset(&view);
+    ArrowIpcWriterReset(&w);
+    schema.release(&schema);
+  }
+
+  ArrowReader reader;
+  Progress p;
+  QString error;
+  auto t = reader.read(path, arrowRecipe(), p, error);
+  INFO(error.toStdString());
+  REQUIRE(t);
+  REQUIRE(t->rows == 6);
+  CHECK(t->time.back() - t->time.front() == 21'000'000'000);
+  CHECK(reader.timeSpan(path, arrowRecipe()) == std::optional<int64_t>{21'000'000'000});
+}
+
+TEST_CASE(
+    "Dataset stream: Arrow IPC files streamed read as they load", "[dataset][stream]")
+{
+  ArrowReader reader;
+  Progress p;
+  QString error;
+  auto same = [&](const QString& path, const Recipe& r) {
+    INFO(path.toStdString());
+    auto full = reader.read(path, r, p, error);
+    INFO(error.toStdString());
+    REQUIRE(full);
+    auto s = reader.openStream(path, r, p, error);
+    INFO(error.toStdString());
+    REQUIRE(s);
+    requireSameColumns(s->schema, *full);
+    requireSameRows(*s, *full);
+    requireOverview(*s, *full);
+    return s;
+  };
+
+  SECTION("pyarrow's files: every type, nulls, 3 record batches, each codec")
+  {
+    // Timestamps as the time, then numbers, integers past int32, booleans,
+    // text, fixed lists, lists, structs
+    Recipe r;
+    r.format = QStringLiteral("arrow");
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::EpochMilliseconds;
+    for(const auto& [f, decodable] :
+        {std::pair{"table_uncompressed.feather", true},
+         std::pair{"table_lz4.feather", detail::arrowHasLZ4()},
+         std::pair{"table_zstd.feather", detail::arrowHasZstd()}})
+    {
+      if(!decodable)
+        continue;
+      auto s = same(columnarFixture(f), r);
+      CHECK(s->schema.rows == 300);
+      // Text, lists and structs count more than four bytes a row: checked
+      // against what the table holds in the columnar reader test
+      CHECK(reader.memoryEstimate(columnarFixture(f), r) > 300 * (8 * 4 + 8));
+    }
+    // Without a time column, some columns
+    Recipe c;
+    c.format = QStringLiteral("arrow");
+    c.columns = {1, 6, 7};
+    same(
+        columnarFixture(
+            detail::arrowHasLZ4() ? "table_lz4.feather" : "table_uncompressed.feather"),
+        c);
+  }
+
+  SECTION("Batches that ranges straddle, uncompressed and LZ4")
+  {
+    QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-stream-XXXXXX")};
+    REQUIRE(dir.isValid());
+    for(bool lz4 : {false, true})
+    {
+      if(lz4 && !detail::arrowHasLZ4())
+        continue;
+      const QString path = dir.filePath(lz4 ? QStringLiteral("small_lz4.arrow")
+                                            : QStringLiteral("small.arrow"));
+      writeArrow(path, 100000, 7000, lz4);
+      same(path, arrowRecipe());
+      CHECK(reader.memoryEstimate(path, arrowRecipe()) == 100000 * (2 * 4 + 8));
+    }
+  }
+
+  SECTION("Read in order: streams and dictionaries are loaded whole")
+  {
+    Recipe r;
+    r.format = QStringLiteral("arrow");
+    for(const char* f : {"table.arrows", "dictionary.feather"})
+    {
+      INFO(f);
+      error.clear();
+      CHECK(!reader.openStream(columnarFixture(f), r, p, error));
+      CHECK(error.contains(QStringLiteral("read in order")));
+      CHECK(reader.memoryEstimate(columnarFixture(f), r)
+            == QFileInfo{columnarFixture(f)}.size());
+    }
+  }
+}
+#endif
+
 TEST_CASE("Dataset stream: the chunks wanted around the cursor", "[dataset][stream]")
 {
   using W = StreamWindow;
@@ -856,6 +1370,31 @@ TEST_CASE(
   REQUIRE(s->schema.rows == BigFiles::rows);
   CHECK(s->schema.columns[1].type == ossia::val_type::INT);
   playThrough(StreamWindow::create(s, 1024), "Parquet");
+}
+#endif
+
+#if defined(SCORE_DATASET_ARROW)
+TEST_CASE(
+    "Dataset stream: a large Arrow IPC file plays from its file", "[dataset][stream][large]")
+{
+  auto& files = BigFiles::instance();
+  const auto fileBytes = QFileInfo{files.arrow}.size();
+  ArrowReader reader;
+  CHECK(reader.memoryEstimate(files.arrow, arrowRecipe()) == BigFiles::rows * 16);
+  Progress p;
+  QString error;
+  const auto t0 = std::chrono::steady_clock::now();
+  auto s = reader.openStream(files.arrow, arrowRecipe(), p, error);
+  const double indexing = seconds(std::chrono::steady_clock::now() - t0);
+  INFO(error.toStdString());
+  REQUIRE(s);
+  std::printf(
+      "Arrow: %.0f MB indexed in %.2f s: %.0f MB/s\n", double(fileBytes) / 1e6, indexing,
+      double(fileBytes) / 1e6 / indexing);
+  REQUIRE(s->schema.rows == BigFiles::rows);
+  CHECK(s->schema.columns[1].type == ossia::val_type::INT);
+  CHECK(s->schema.time.back() == (BigFiles::rows - 1) * 1'000'000);
+  playThrough(StreamWindow::create(s, 1024), "Arrow");
 }
 #endif
 
@@ -1368,3 +1907,385 @@ TEST_CASE("Dataset stream: a NPY file truncated while it plays", "[dataset][stre
   truncate(path, 4096);
   requireTruncatedReadFails(*s);
 }
+
+namespace
+{
+//! Blocks of 100 rows of one numeric column; after indexing, decoded with
+//! another layout, as a file rewritten in place gives.
+struct ChangingSource final : BlockRowSource
+{
+  mutable std::atomic<bool> changed{false};
+  uint32_t widthAfter{2};
+  Storage storageAfter{Storage::Numeric};
+
+protected:
+  TablePtr decodeBlock(int64_t b, QString&) const override
+  {
+    const bool c = changed.load();
+    TableBuilder t{1};
+    std::vector<float> v(c ? widthAfter : 1);
+    for(int r = 0; r < 100; r++)
+    {
+      t.time((b * 100 + r) * 1'000'000);
+      if(c && storageAfter == Storage::Generic)
+        t.text(0, "x");
+      else if(c)
+        t.list(0, v);
+      else
+        t.number(0, float(b * 100 + r), false);
+      t.endRow();
+    }
+    return t.finalize();
+  }
+};
+}
+
+// A block decoded again is copied by the layout the file was indexed with:
+// another layout is a file that changed, not cells to copy.
+TEST_CASE("Dataset stream: a block decoded with another layout", "[dataset][stream]")
+{
+  for(const auto storage : {Storage::Numeric, Storage::Generic})
+  {
+    auto src = std::make_shared<ChangingSource>();
+    src->widthAfter = 64;
+    src->storageAfter = storage;
+    Progress p;
+    QString error;
+    auto s = BlockRowSource::index(src, 4, -1, 400, p, error);
+    REQUIRE(s);
+    Table out;
+    REQUIRE(s->source->read(250, 20, out, error));
+    CHECK(out.numericBlocks[0][5] == 255.f);
+    src->changed = true;
+    // Block 2 is cached: block 0 is decoded again
+    Table out2;
+    error.clear();
+    CHECK_FALSE(s->source->read(10, 20, out2, error));
+    CHECK(error == "The file changed since it was indexed");
+  }
+}
+
+#if defined(SCORE_DATASET_PARQUET)
+TEST_CASE("Dataset stream: a Parquet file truncated while it plays", "[dataset][stream]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-stream-XXXXXX")};
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("t.parquet"));
+  writeParquet(path, 200'000, 20'000);
+  Progress p;
+  QString error;
+  auto s = ParquetReader{}.openStream(path, parquetRecipe(), p, error);
+  INFO(error.toStdString());
+  REQUIRE(s);
+  Table out;
+  REQUIRE(s->source->read(150'000, 10, out, error));
+  CHECK(out.numericBlocks[0][0] == aOf(150'000));
+  truncate(path, 4096);
+  Table out2;
+  error.clear();
+  CHECK_FALSE(s->source->read(s->schema.rows - 10, 10, out2, error));
+  CHECK_FALSE(error.isEmpty());
+}
+#endif
+
+#if defined(SCORE_DATASET_ARROW)
+TEST_CASE("Dataset stream: an Arrow IPC file truncated while it plays", "[dataset][stream]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-stream-XXXXXX")};
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("t.arrow"));
+  writeArrow(path, 200'000, 20'000, false);
+  Progress p;
+  QString error;
+  auto s = ArrowReader{}.openStream(path, arrowRecipe(), p, error);
+  INFO(error.toStdString());
+  REQUIRE(s);
+  Table out;
+  REQUIRE(s->source->read(150'000, 10, out, error));
+  CHECK(out.numericBlocks[0][0] == aOf(150'000));
+  truncate(path, 4096);
+  requireTruncatedReadFails(*s);
+}
+#endif
+
+#if defined(SCORE_DATASET_ARROW)
+// The footer of a file says where each record batch is: offset, metadata
+// length and body length, each in range, their sum wrapping past 2^64 to a
+// few bytes. The batch is out of the file: refused before it is read.
+TEST_CASE("Dataset Arrow: record batches the footer puts out of the file", "[dataset][arrow]")
+{
+  QFile in{columnarFixture("table_uncompressed.feather")};
+  REQUIRE(in.open(QIODevice::ReadOnly));
+  const QByteArray good = in.readAll();
+
+  // Where block 0 is described in the footer
+  ArrowIpcDecoder dec{};
+  ArrowError err{};
+  REQUIRE(ArrowIpcDecoderInit(&dec) == NANOARROW_OK);
+  const ArrowBufferView all{{good.constData()}, good.size()};
+  REQUIRE(ArrowIpcDecoderVerifyFooter(&dec, all, &err) == NANOARROW_OK);
+  REQUIRE(ArrowIpcDecoderDecodeFooter(&dec, all, &err) == NANOARROW_OK);
+  REQUIRE(dec.footer->record_batch_blocks.size_bytes >= int64_t(sizeof(ArrowIpcFileBlock)));
+  const auto block0 = *reinterpret_cast<const ArrowIpcFileBlock*>(
+      dec.footer->record_batch_blocks.data);
+  ArrowIpcDecoderReset(&dec);
+  char pattern[12];
+  std::memcpy(pattern, &block0.offset, 8);
+  std::memcpy(pattern + 8, &block0.metadata_length, 4);
+  const auto at = good.lastIndexOf(QByteArray(pattern, 12));
+  REQUIRE(at > 0);
+
+  const auto patched = [&](int64_t offset, int32_t meta, int64_t body) {
+    QByteArray b = good;
+    std::memcpy(b.data() + at, &offset, 8);
+    std::memcpy(b.data() + at + 8, &meta, 4);
+    std::memcpy(b.data() + at + 16, &body, 8);
+    return b;
+  };
+  constexpr int64_t max = std::numeric_limits<int64_t>::max();
+  for(const auto& [offset, meta, body] : std::vector<std::tuple<int64_t, int32_t, int64_t>>{
+          {max, 16, max},
+          {max - 4, 8, max - 4},
+          {8, block0.metadata_length, max},
+          {int64_t(good.size()) + 8, 8, 0}})
+  {
+    INFO(offset << " " << meta << " " << body);
+    const auto b = patched(offset, meta, body);
+    Progress p;
+    QString error;
+    Recipe r;
+    CHECK_FALSE(ArrowReader::readData(std::string_view(b.constData(), b.size()), r, p, error));
+    CHECK(error.contains("outside of the file"));
+  }
+}
+#endif
+
+#if defined(SCORE_DATASET_PARQUET)
+namespace
+{
+struct SmallBudget
+{
+  SmallBudget() { detail::setMemoryBudget(int64_t(16) << 20); }
+  ~SmallBudget() { detail::setMemoryBudget(detail::defaultMemoryBudget); }
+};
+}
+
+// A list column of 4096 rows, the first a list of 4096 numbers and the
+// others empty: 32 KiB of entries, 64 MiB once each row is as wide as the
+// first. Past a budget of 16 MiB it stays a column of lists.
+TEST_CASE("Dataset stream: Parquet lists all as long as one are lists past the budget", "[dataset][stream][parquet][limits]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-limits-XXXXXX")};
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("one-wide.parquet"));
+  constexpr int32_t n = 4096;
+  {
+    carquet_error_t err = CARQUET_ERROR_INIT;
+    carquet_schema_t* schema = carquet_schema_create(&err);
+    REQUIRE(schema);
+    REQUIRE(
+        carquet_schema_add_list(
+            schema, "samples", CARQUET_PHYSICAL_FLOAT, nullptr, CARQUET_REPETITION_OPTIONAL,
+            0, 0)
+        >= 0);
+    carquet_writer_options_t opts;
+    carquet_writer_options_init(&opts);
+    carquet_writer_t* w = carquet_writer_create(path.toStdString().c_str(), schema, &opts, &err);
+    REQUIRE(w);
+    const std::vector<float> values(std::size_t(n), 1.f);
+    std::vector<int32_t> offsets(std::size_t(n) + 1, n);
+    offsets[0] = 0;
+    REQUIRE(
+        carquet_writer_write_list_column(w, 0, n, offsets.data(), nullptr, values.data(), nullptr, &err)
+        == CARQUET_OK);
+    REQUIRE(carquet_writer_close(w) == CARQUET_OK);
+    carquet_schema_free(schema);
+  }
+  Recipe r;
+  r.format = QStringLiteral("parquet");
+  r.timeColumn = -1;
+  ParquetReader reader;
+  Progress progress;
+  QString error;
+  {
+    SmallBudget budget;
+    auto t = reader.read(path, r, progress, error);
+    INFO(error.toStdString());
+    REQUIRE(t);
+    REQUIRE(t->rows == n);
+    REQUIRE(t->columns[0].storage == Storage::Ragged);
+    CHECK(std::ssize(t->list(0, 0)) == n);
+    CHECK(t->list(0, 1).empty());
+  }
+  auto t = reader.read(path, r, progress, error);
+  REQUIRE(t);
+  CHECK(t->columns[0].storage == Storage::Numeric);
+  CHECK(t->columns[0].width == uint32_t(n));
+}
+
+// A text of 32 KiB that a dictionary repeats in 2048 rows: 64 MiB once read,
+// a few KiB in the file. Refused past a budget of 16 MiB, read under the
+// default one.
+TEST_CASE("Dataset stream: a Parquet text repeated by its dictionary counts each row against the budget", "[dataset][stream][parquet][limits]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-limits-XXXXXX")};
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("repeated.parquet"));
+  constexpr int64_t n = 2048;
+  std::string text(32768, 'x');
+  {
+    carquet_error_t err = CARQUET_ERROR_INIT;
+    carquet_schema_t* schema = carquet_schema_create(&err);
+    REQUIRE(schema);
+    REQUIRE(
+        carquet_schema_add_column(
+            schema, "label", CARQUET_PHYSICAL_BYTE_ARRAY, nullptr, CARQUET_REPETITION_REQUIRED, 0, 0)
+        == CARQUET_OK);
+    carquet_writer_options_t opts;
+    carquet_writer_options_init(&opts);
+    carquet_writer_t* w = carquet_writer_create(path.toStdString().c_str(), schema, &opts, &err);
+    REQUIRE(w);
+    REQUIRE(carquet_writer_set_column_encoding(w, 0, CARQUET_ENCODING_RLE_DICTIONARY) == CARQUET_OK);
+    std::vector<carquet_byte_array_t> cells(
+        std::size_t(n), carquet_byte_array_t{reinterpret_cast<uint8_t*>(text.data()), int32_t(text.size())});
+    REQUIRE(carquet_writer_write_batch(w, 0, cells.data(), n, nullptr, nullptr) == CARQUET_OK);
+    REQUIRE(carquet_writer_close(w) == CARQUET_OK);
+    carquet_schema_free(schema);
+  }
+  CHECK(QFileInfo{path}.size() < int64_t(1) << 20);
+  Recipe r;
+  r.format = QStringLiteral("parquet");
+  r.timeColumn = -1;
+  ParquetReader reader;
+  Progress progress;
+  QString error;
+  {
+    SmallBudget budget;
+    CHECK(!reader.read(path, r, progress, error));
+    INFO(error.toStdString());
+    CHECK(error.contains("memory budget"));
+  }
+  error.clear();
+  auto t = reader.read(path, r, progress, error);
+  INFO(error.toStdString());
+  REQUIRE(t);
+  CHECK(t->rows == n);
+  CHECK(t->value(0, n - 1) == ossia::value{text});
+}
+#endif
+
+#if defined(SCORE_DATASET_ARROW)
+namespace
+{
+struct SmallArrowBudget
+{
+  SmallArrowBudget() { detail::setMemoryBudget(int64_t(16) << 20); }
+  ~SmallArrowBudget() { detail::setMemoryBudget(detail::defaultMemoryBudget); }
+};
+
+//! An Arrow IPC file of a text column "label": @p batches record batches of
+//! @p rows rows of @p text, LZ4 compressed; or, with @p dictionary, one
+//! batch whose rows all point to @p text in its dictionary
+void writeTexts(
+    const QString& path, const std::string& text, int64_t rows, int batches, bool dictionary)
+{
+  ArrowError err{};
+  ArrowSchema schema{};
+  ArrowSchemaInit(&schema);
+  REQUIRE(ArrowSchemaSetTypeStruct(&schema, 1) == NANOARROW_OK);
+  REQUIRE(ArrowSchemaSetName(schema.children[0], "label") == NANOARROW_OK);
+  if(dictionary)
+  {
+    REQUIRE(ArrowSchemaSetType(schema.children[0], NANOARROW_TYPE_INT32) == NANOARROW_OK);
+    REQUIRE(ArrowSchemaAllocateDictionary(schema.children[0]) == NANOARROW_OK);
+    REQUIRE(ArrowSchemaInitFromType(schema.children[0]->dictionary, NANOARROW_TYPE_STRING) == NANOARROW_OK);
+  }
+  else
+    REQUIRE(ArrowSchemaSetType(schema.children[0], NANOARROW_TYPE_STRING) == NANOARROW_OK);
+
+  FILE* f = std::fopen(path.toStdString().c_str(), "wb");
+  REQUIRE(f);
+  ArrowIpcOutputStream out{};
+  REQUIRE(ArrowIpcOutputStreamInitFile(&out, f, 1) == NANOARROW_OK);
+  ArrowIpcWriter w{};
+  REQUIRE(ArrowIpcWriterInit(&w, &out) == NANOARROW_OK);
+  if(!dictionary)
+    REQUIRE(
+        ArrowIpcWriterSetCompression(
+            &w, NANOARROW_IPC_COMPRESSION_TYPE_LZ4_FRAME,
+            NANOARROW_IPC_COMPRESSION_LEVEL_DEFAULT, &err)
+        == NANOARROW_OK);
+  REQUIRE(ArrowIpcWriterStartFile(&w, &err) == NANOARROW_OK);
+  REQUIRE(ArrowIpcWriterWriteSchema(&w, &schema, &err) == NANOARROW_OK);
+  ArrowArrayView view{};
+  REQUIRE(ArrowArrayViewInitFromSchema(&view, &schema, &err) == NANOARROW_OK);
+  const ArrowStringView sv{text.data(), int64_t(text.size())};
+  for(int b = 0; b < batches; b++)
+  {
+    ArrowArray a{};
+    REQUIRE(ArrowArrayInitFromSchema(&a, &schema, &err) == NANOARROW_OK);
+    REQUIRE(ArrowArrayStartAppending(&a) == NANOARROW_OK);
+    if(dictionary)
+      REQUIRE(ArrowArrayAppendString(a.children[0]->dictionary, sv) == NANOARROW_OK);
+    for(int64_t i = 0; i < rows; i++)
+    {
+      if(dictionary)
+        REQUIRE(ArrowArrayAppendInt(a.children[0], 0) == NANOARROW_OK);
+      else
+        REQUIRE(ArrowArrayAppendString(a.children[0], sv) == NANOARROW_OK);
+      REQUIRE(ArrowArrayFinishElement(&a) == NANOARROW_OK);
+    }
+    REQUIRE(ArrowArrayFinishBuildingDefault(&a, &err) == NANOARROW_OK);
+    REQUIRE(ArrowArrayViewSetArray(&view, &a, &err) == NANOARROW_OK);
+    if(dictionary)
+      REQUIRE(ArrowIpcWriterWriteArrayViewWithDictionaries(&w, &view, &err) == NANOARROW_OK);
+    else
+      REQUIRE(ArrowIpcWriterWriteArrayView(&w, &view, &err) == NANOARROW_OK);
+    a.release(&a);
+  }
+  REQUIRE(ArrowIpcWriterFinalizeFile(&w, &err) == NANOARROW_OK);
+  ArrowArrayViewReset(&view);
+  ArrowIpcWriterReset(&w);
+  schema.release(&schema);
+}
+}
+
+// Texts of 24 KiB: 4 record batches each of 6 MiB once decompressed, each
+// under a budget of 16 MiB, 24 MiB all together; and one batch whose 2048
+// rows a dictionary of one text of 32 KiB fills, 64 MiB once read. Refused
+// past a budget of 16 MiB, read under the default one.
+TEST_CASE("Dataset stream: Arrow texts count all their batches and their dictionary's repeats against the budget", "[dataset][stream][arrow][limits]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-limits-XXXXXX")};
+  REQUIRE(dir.isValid());
+  const QString batches = dir.filePath(QStringLiteral("batches.arrow"));
+  const QString dictionary = dir.filePath(QStringLiteral("dictionary.arrow"));
+  writeTexts(batches, std::string(24576, 'x'), 256, 4, false);
+  writeTexts(dictionary, std::string(32768, 'y'), 2048, 1, true);
+  CHECK(QFileInfo{batches}.size() < int64_t(4) << 20);
+  CHECK(QFileInfo{dictionary}.size() < int64_t(1) << 20);
+
+  Recipe r;
+  r.format = QStringLiteral("arrow");
+  r.timeColumn = -1;
+  ArrowReader reader;
+  for(const auto& [path, rows] : {std::pair{batches, int64_t(1024)}, std::pair{dictionary, int64_t(2048)}})
+  {
+    INFO(path.toStdString());
+    Progress progress;
+    QString error;
+    {
+      SmallArrowBudget budget;
+      CHECK(!reader.read(path, r, progress, error));
+      INFO(error.toStdString());
+      CHECK(error.contains("memory budget"));
+    }
+    error.clear();
+    auto t = reader.read(path, r, progress, error);
+    INFO(error.toStdString());
+    REQUIRE(t);
+    CHECK(t->rows == rows);
+    CHECK(t->value(0, rows - 1).get_type() == ossia::val_type::STRING);
+  }
+}
+#endif
