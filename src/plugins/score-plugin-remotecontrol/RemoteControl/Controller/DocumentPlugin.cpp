@@ -1,15 +1,18 @@
 #include <Process/Dataflow/Port.hpp>
+#include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/Process.hpp>
 
 #include <Engine/ApplicationPlugin.hpp>
 
-#include <score/tools/IdentifierGeneration.hpp>
-
-#include <ossia/network/domain/domain_functions.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <RemoteControl/Controller/DocumentPlugin.hpp>
 #include <RemoteControl/Controller/RemoteControlProvider.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <numeric>
 
 namespace RemoteControl::Controller
 {
@@ -45,41 +48,21 @@ void DocumentPlugin::deselectProcess()
 {
   m_currentProcess = nullptr;
   m_currentControls.clear();
-  m_displayedControls = {};
-  m_current_bank_offset = 0;
-  m_current_channel_offset = 0;
+  m_offset = 0;
 
-  // Disconnect connections
-  for(auto& [p, v] : m_currentConnections)
-  {
-    for(QMetaObject::Connection& con : v)
-    {
-      QObject::disconnect(con);
-    }
-  }
+  for(const auto& connection : m_currentConnections)
+    QObject::disconnect(connection);
   m_currentConnections.clear();
 
-  clearDisplay();
-}
-
-void DocumentPlugin::clearDisplay()
-{
-  // Clear the remote controls watching it
-  for(auto& rc : this->m_controllers)
-  {
-    for(auto& map : rc.maps)
-    {
-      rc.controller->controlNameChanged(map.handle, {});
-      rc.controller->controlValueChanged(map.handle, {});
-      map.inlet = {};
-    }
-  }
+  updateDisplay();
 }
 
 void DocumentPlugin::on_controlChanged(
-    Process::ProcessModel& p, Process::ControlInlet& inl, int idx, const ossia::value& v)
+    Process::ControlInlet* inl, int idx, const ossia::value& v)
 {
-  idx -= (8 * m_current_bank_offset + m_current_channel_offset);
+  idx -= m_offset;
+  if(idx < 0)
+    return;
   for(auto& ctl : this->m_controllers)
   {
     int n = ctl.maps.size();
@@ -88,19 +71,20 @@ void DocumentPlugin::on_controlChanged(
       idx -= n;
       continue;
     }
-    auto handle = ctl.maps[idx].handle;
-    ctl.controller->controlValueChanged(handle, v);
+    // A queued update may arrive after the slot has been remapped.
+    const auto& map = ctl.maps[idx];
+    if(map.inlet == inl)
+      ctl.controller->controlValueChanged(map.handle, v);
+    return;
   }
 }
 
 void DocumentPlugin::selectProcess(Process::ProcessModel& p)
 {
   m_currentControls.clear();
-  m_displayedControls = {};
   m_currentProcess = &p;
-  m_current_bank_offset = 0;
-  m_current_channel_offset = 0;
-  auto& vec = m_currentConnections[&p];
+  m_offset = 0;
+  auto& vec = m_currentConnections;
 
   // 1. Connect the controls of the process
   for(auto& inl : p.inlets())
@@ -109,21 +93,22 @@ void DocumentPlugin::selectProcess(Process::ProcessModel& p)
     {
       auto t = ctl->value().get_type();
       if(t != ossia::val_type::BOOL && t != ossia::val_type::INT
-         && t != ossia::val_type::FLOAT)
+         && t != ossia::val_type::FLOAT && t != ossia::val_type::IMPULSE
+         && !qobject_cast<Process::Enum*>(ctl) && !qobject_cast<Process::ComboBox*>(ctl))
         continue;
       int idx = m_currentControls.size();
       m_currentControls.push_back(ctl);
       // Setup the link
       auto con = connect(
           ctl, &Process::ControlInlet::valueChanged, this,
-          [this, &p, ctl, idx](const ossia::value& v) {
-        on_controlChanged(p, *ctl, idx, v);
-      }, Qt::QueuedConnection);
+          [this, inlet = QPointer{ctl}, idx](const ossia::value& v) {
+        if(inlet)
+          on_controlChanged(inlet, idx, v);
+      },
+          Qt::QueuedConnection);
       vec.push_back(con);
     }
   }
-
-  m_displayedControls = m_currentControls;
 
   // 2. Update whenever the process changes
   {
@@ -155,15 +140,20 @@ void DocumentPlugin::reloadProcess()
     this->selectProcess(*proc);
 }
 
-void DocumentPlugin::updateDisplayedControls()
+int DocumentPlugin::bankSize() const noexcept
 {
-  m_displayedControls = m_currentControls;
-  const int N = std::ssize(m_displayedControls);
-  const int offset = 8 * m_current_bank_offset + m_current_channel_offset;
+  int count = 0;
+  for(const auto& controller : m_controllers)
+    count += int(controller.maps.size());
+  return std::max(1, count);
+}
 
-  if(offset >= 0 && N < offset)
+void DocumentPlugin::setOffset(int offset)
+{
+  if(offset == m_offset || offset < 0 || offset >= std::ssize(m_currentControls))
     return;
-  m_displayedControls = m_displayedControls.subspan(offset);
+  m_offset = offset;
+  updateDisplay();
 }
 
 void DocumentPlugin::connectToEngine()
@@ -196,132 +186,47 @@ void DocumentPlugin::disconnectFromEngine()
 
 void DocumentPlugin::updateDisplay()
 {
-  clearDisplay();
-  updateDisplayedControls();
-  int controller_idx = 0;
-  int controller_control_idx = 0;
-  for(auto ctl : m_displayedControls)
+  int idx = m_offset;
+  for(auto& rc : m_controllers)
   {
-    if(controller_idx < m_controllers.size())
+    for(auto& map : rc.maps)
     {
-      auto& rc = m_controllers[controller_idx];
-      if(controller_control_idx < rc.maps.size())
-      {
-        auto& maps = rc.maps[controller_control_idx];
-        auto handle = maps.handle;
-        maps.inlet = ctl;
-        rc.controller->controlNameChanged(handle, ctl->name());
-        rc.controller->controlValueChanged(handle, ctl->value());
-        controller_control_idx++;
-      }
-      else
-      {
-        do
-        {
-          controller_idx++;
-          controller_control_idx = 0;
-        } while(controller_idx < m_controllers.size()
-                && m_controllers[controller_idx].maps.empty());
-      }
-    }
-    else
-    {
-      break;
+      auto* ctl = idx < std::ssize(m_currentControls) ? m_currentControls[idx].data() : nullptr;
+      ++idx;
+      map.inlet = ctl;
+      rc.controller->controlNameChanged(map.handle, ctl ? ctl->name() : QString{});
+      rc.controller->controlValueChanged(map.handle, ctl ? ctl->value() : ossia::value{});
     }
   }
 }
 
-void DocumentPlugin::prevBank(RemoteControlImpl& b)
+void DocumentPlugin::prevBank(RemoteControlImpl&)
 {
-  if(m_currentProcess)
-  {
-    if(m_current_bank_offset == 0)
-      return;
-
-    if(m_current_channel_offset > 0)
-      m_current_channel_offset = 0;
-    else
-      m_current_bank_offset--;
-  }
-  else
-  {
-    m_current_bank_offset = 0;
-    m_current_channel_offset = 0;
-  }
-  updateDisplay();
+  const int size = bankSize();
+  if(m_offset > 0)
+    setOffset((m_offset - 1) / size * size);
 }
 
-void DocumentPlugin::nextBank(RemoteControlImpl& b)
+void DocumentPlugin::nextBank(RemoteControlImpl&)
 {
-  if(m_currentProcess)
-  {
-    // if we don't have at least one thing to show, do nothing
-    if((m_current_bank_offset + 1) * 8 >= std::ssize(m_currentControls))
-      return;
-
-    m_current_bank_offset++;
-  }
-  else
-  {
-    m_current_bank_offset = 0;
-  }
-  m_current_channel_offset = 0;
-  updateDisplay();
+  const int size = bankSize();
+  setOffset((m_offset / size + 1) * size);
 }
 
-void DocumentPlugin::prevChannel(RemoteControlImpl& b)
+void DocumentPlugin::prevChannel(RemoteControlImpl&)
 {
-  if(m_currentProcess)
-  {
-    if(m_current_channel_offset == 0)
-    {
-      if(m_current_bank_offset > 0)
-      {
-        m_current_bank_offset--;
-        m_current_channel_offset = 7;
-      }
-    }
-    else
-    {
-      m_current_channel_offset--;
-    }
-  }
-  else
-  {
-    m_current_bank_offset = 0;
-    m_current_channel_offset = 0;
-  }
-  updateDisplay();
+  setOffset(m_offset - 1);
 }
 
-void DocumentPlugin::nextChannel(RemoteControlImpl& b)
+void DocumentPlugin::nextChannel(RemoteControlImpl&)
 {
-  if(m_currentProcess)
-  {
-    // if we don't have at least one thing to show, do nothing
-    if(m_current_bank_offset * 8 + m_current_channel_offset + 1
-       >= std::ssize(m_currentControls))
-      return;
-
-    m_current_channel_offset++;
-    if(m_current_channel_offset == 8)
-    {
-      m_current_bank_offset++;
-      m_current_channel_offset = 0;
-    }
-  }
-  else
-  {
-    m_current_bank_offset = 0;
-    m_current_channel_offset = 0;
-  }
-  updateDisplay();
+  setOffset(m_offset + 1);
 }
 
 std::shared_ptr<Process::RemoteControlInterface> DocumentPlugin::acquireRemoteControlInterface()
 {
   auto impl = std::make_shared<RemoteControlImpl>(*this);
-  m_controllers.push_back({.controller = impl, .handles = {}, .maps = {}});
+  m_controllers.push_back({.controller = impl, .maps = {}});
   connectToEngine();
 
   return impl;
@@ -335,138 +240,77 @@ void DocumentPlugin::releaseRemoteControlInterface(
 
   if(m_controllers.empty())
   {
+    m_offset = 0;
     disconnectFromEngine();
   }
+  else
+    updateDisplay();
 }
 
-template <typename Vector>
-static auto getIdRange(std::size_t s, const Vector& existing)
+Process::ControlInlet*
+DocumentPlugin::control(RemoteControlImpl& c, ControllerHandle index) const
 {
-  auto existing_size = existing.size();
-  auto total_size = existing_size + s;
-  Vector vec;
-  vec.reserve(total_size);
-
-  // Copy the existing ids
-  vec.insert(vec.begin(), existing.begin(), existing.end());
-
-  // Then generate the new ones
-  for(std::size_t i = 0; i < s; i++)
-    vec.push_back(score::id_generator::getNextId(vec));
-
-  return Vector(vec.begin() + existing.size(), vec.end());
-}
-
-void DocumentPlugin::setControl(
-    RemoteControlImpl& c, ControllerHandle index, const ossia::value& val)
-{
-  for(auto& ctls : m_controllers)
+  for(const auto& ctls : m_controllers)
   {
-    if(ctls.controller.get() == &c)
-    {
-      for(auto& [h, inl] : ctls.maps)
-      {
-        if(h == index && inl)
-        {
-          inl->setValue(val);
-          break;
-        }
-      }
-      break;
-    }
+    if(ctls.controller.get() != &c)
+      continue;
+    for(const auto& [handle, inlet] : ctls.maps)
+      if(handle == index)
+        return inlet;
+    break;
   }
+  return nullptr;
 }
 
 void DocumentPlugin::offsetControl(
     RemoteControlImpl& c, ControllerHandle index, double offset)
 {
-  for(auto& ctls : m_controllers)
+  auto* inlet = control(c, index);
+  if(!inlet || !std::isfinite(offset) || offset == 0.)
+    return;
+  const auto& value = inlet->value();
+  using Type = ossia::val_type;
+  if(value.get_type() == Type::IMPULSE)
+    return;
+
+  // One detent is one entry, including for non-contiguous numeric choices.
+  const double steps = std::copysign(std::max(1., std::round(std::abs(offset))), offset);
+  auto select = [&](const auto& choices) {
+    const int count = choices.getValues().size();
+    if(!count)
+      return;
+    const int current = choices.indexOfValue(value);
+    const int next = current < 0 ? (steps > 0 ? 0 : count - 1)
+                                 : int(std::clamp(current + steps, 0., double(count - 1)));
+    inlet->setValue(choices.valueAtIndex(next));
+  };
+  if(auto* combo = qobject_cast<Process::ComboBox*>(inlet))
+    return select(*combo);
+  if(auto* enumeration = qobject_cast<Process::Enum*>(inlet))
+    return select(*enumeration);
+  if(value.get_type() == Type::BOOL)
+    return inlet->setValue(offset > 0.);
+
+  const auto& domain = inlet->domain().get();
+  const auto min = domain.get_min();
+  const auto max = domain.get_max();
+  if(auto current = value.target<int>())
   {
-    if(ctls.controller.get() == &c)
+    const double lo = min.valid() ? ossia::convert<int>(min) : std::numeric_limits<int>::lowest();
+    const double hi = max.valid() ? ossia::convert<int>(max) : std::numeric_limits<int>::max();
+    if(lo <= hi)
+      inlet->setValue(int(std::clamp(*current + steps, lo, hi)));
+  }
+  else if(auto current = value.target<float>())
+  {
+    double lo = ossia::convert<double>(min);
+    double hi = ossia::convert<double>(max);
+    if(lo >= hi)
     {
-      for(auto& [h, inl] : ctls.maps)
-      {
-        if(h == index && inl)
-        {
-          auto orig = inl->value();
-
-          auto dmin = ossia::convert<double>(ossia::get_min(inl->domain().get()));
-          auto dmax = ossia::convert<double>(ossia::get_max(inl->domain().get()));
-          if(dmin >= dmax)
-          {
-            dmin = 0.;
-            dmax = 1.;
-          }
-          auto offset_number = [&](double f) {
-            double v = (f - dmin) / (dmax - dmin);
-            v += 0.01f * offset;
-            v = std::clamp(v, 0., 1.);
-            return v * (dmax - dmin) + dmin;
-          };
-          switch(orig.get_type())
-          {
-            case ossia::val_type::INT: {
-              inl->setValue(offset_number(*orig.target<int>()));
-              break;
-            }
-            case ossia::val_type::FLOAT: {
-              inl->setValue(offset_number(*orig.target<float>()));
-              break;
-            }
-            case ossia::val_type::VEC2F: {
-              auto v = *orig.target<ossia::vec2f>();
-              v[0] = offset_number(v[0]);
-              v[1] = offset_number(v[1]);
-              inl->setValue(v);
-              break;
-            }
-            case ossia::val_type::VEC3F: {
-              auto v = *orig.target<ossia::vec3f>();
-              v[0] = offset_number(v[0]);
-              v[1] = offset_number(v[1]);
-              v[2] = offset_number(v[2]);
-              inl->setValue(v);
-              break;
-            }
-            case ossia::val_type::VEC4F: {
-              auto v = *orig.target<ossia::vec4f>();
-              v[0] = offset_number(v[0]);
-              v[1] = offset_number(v[1]);
-              v[2] = offset_number(v[2]);
-              v[3] = offset_number(v[3]);
-              inl->setValue(v);
-              break;
-            }
-            case ossia::val_type::BOOL: {
-              inl->setValue(bool(offset >= 0));
-              break;
-            }
-
-              // FIXME a bit rough but this case is pretty much inexisting anyways
-            case ossia::val_type::LIST: {
-              auto& v = *orig.target<std::vector<ossia::value>>();
-              for(ossia::value& e : v)
-                e = (float)offset_number(ossia::convert<float>(e));
-              inl->setValue(std::move(v));
-              break;
-            }
-            case ossia::val_type::MAP: {
-              auto& v = *orig.target<ossia::value_map_type>();
-              for(auto& [k, e] : v)
-                e = (float)offset_number(ossia::convert<float>(e));
-              inl->setValue(std::move(v));
-              break;
-            }
-            case ossia::val_type::STRING:
-            case ossia::val_type::IMPULSE:
-            case ossia::val_type::NONE:
-              break;
-          }
-          break;
-        }
-      }
-      break;
+      lo = 0.;
+      hi = 1.;
     }
+    inlet->setValue(float(std::clamp(*current + (hi - lo) * offset / 100., lo, hi)));
   }
 }
 
@@ -490,14 +334,20 @@ DocumentPlugin::registerControllerGroup(
   {
     if(ctls.controller.get() == &c)
     {
-      auto range = getIdRange(count, ctls.handles);
-      ctls.handles.insert(ctls.handles.end(), range.begin(), range.end());
+      if(count <= 0)
+        return {};
+      std::vector<ControllerHandle> range(count);
+      std::iota(range.begin(), range.end(), ctls.nextHandle);
+      ctls.nextHandle += count;
       if(hint & Process::RemoteControlInterface::ControllerHint::MapControls)
       {
         for(auto e : range)
         {
           ctls.maps.push_back(Controller::ControlMap{e, nullptr});
         }
+        // A layout can acquire new mappings while a process is already selected.
+        if(m_currentProcess)
+          updateDisplay();
       }
 
       return range;
