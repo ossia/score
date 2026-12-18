@@ -2504,6 +2504,21 @@ score_add_test(test_integration_view_mode_switch_zoom
   GUI
   PLUGINS score_plugin_scenario score_lib_process)
 
+# A warning does not stop a scripted run on a display: it is logged. The
+# warning is the one of an audio engine that cannot start, a JACK one. The
+# script that ends the run needs the JS plug-in.
+if(TARGET score AND TARGET score_plugin_js AND NOT EMSCRIPTEN
+   AND "jack" IN_LIST SCORE_FEATURES_LIST)
+  score_add_test(test_integration_scripted_warning
+    SOURCES ScriptedWarningTest.cpp
+    GUI)
+  target_compile_definitions(test_integration_scripted_warning PRIVATE
+    "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
+  set_tests_properties(test_integration_scripted_warning PROPERTIES
+    TIMEOUT 300 RUN_SERIAL TRUE)
+  score_test_app_libpath(test_integration_scripted_warning)
+endif()
+
 # Score.pushCommand(): script edits replayed exactly by their handler on undo
 # and redo, whatever the JSON type of their payloads.
 if(TARGET score AND NOT EMSCRIPTEN)
