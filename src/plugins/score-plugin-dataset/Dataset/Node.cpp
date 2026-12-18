@@ -9,6 +9,7 @@
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <cmath>
+#include <cstdint>
 
 #include <algorithm>
 #include <utility>
@@ -433,6 +434,8 @@ void dataset_node::onRow(int64_t row, int64_t frame) noexcept
         pend(o, row, frame, bucket);
         break;
       case NodeOutput::Row:
+      case NodeOutput::Time:
+      case NodeOutput::RowIndex:
         pend(o, row, frame, bucket);
         break;
       case NodeOutput::Flags:
@@ -468,6 +471,12 @@ void dataset_node::flush(Out& o) noexcept
       break;
     case NodeOutput::Flags:
       (*o.port)->write_value(flagsValue(row), frame);
+      break;
+    case NodeOutput::Time:
+      (*o.port)->write_value(timeValue(row), frame);
+      break;
+    case NodeOutput::RowIndex:
+      (*o.port)->write_value(int(std::min<int64_t>(row, INT32_MAX)), frame);
       break;
   }
 }
@@ -556,10 +565,35 @@ void dataset_node::emitAt(double ns, int64_t frame, bool interpolatedOnly) noexc
         if(!interpolatedOnly && i >= m_span.first)
           (*o.port)->write_value(rowValue(i), frame);
         break;
+      case NodeOutput::Time:
+        if(!interpolatedOnly && i >= m_span.first)
+          (*o.port)->write_value(timeValue(i), frame);
+        break;
+      case NodeOutput::RowIndex:
+        if(!interpolatedOnly && i >= m_span.first)
+          (*o.port)->write_value(int(std::min<int64_t>(i, INT32_MAX)), frame);
+        break;
       case NodeOutput::Flags:
         break;
     }
   }
+}
+
+float dataset_node::timeValue(int64_t row) const noexcept
+{
+  double ns{};
+  if(!m_rows.time.empty())
+  {
+    // Dates far apart: their distance may not be an int64
+    const int64_t origin = m_params.timeFromFirstRow ? m_rows.time[0] : 0;
+    int64_t d{};
+    ns = subOverflows(m_rows.time[row], origin, d)
+             ? double(m_rows.time[row]) - double(origin)
+             : double(d);
+  }
+  else if(m_rows.rate > 0.)
+    ns = double(row) * 1e9 / m_rows.rate;
+  return float(ns * (m_params.timeOutput == TimeOutput::Seconds ? 1e-9 : 1e-6));
 }
 
 ossia::value dataset_node::rowValue(int64_t row) const

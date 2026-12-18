@@ -16,6 +16,7 @@
 
 #include <ossia-qt/invoke.hpp>
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDesktopServices>
@@ -264,6 +265,27 @@ InspectorWidget::InspectorWidget(
         m_disp.submit(new SetRowOutput{process(), RowOutput(i), m_ctx});
     });
 
+    m_timeOutput = new QComboBox{this};
+    m_timeOutput->setObjectName(QStringLiteral("timeOutput"));
+    m_timeOutput->addItems({tr("None"), tr("Milliseconds"), tr("Seconds")});
+    m_timeOutput->setToolTip(
+        tr("An outlet with the time of the row playing, in this unit: from the start "
+           "of the recording, or from the first row when the times are dates"));
+    advForm->addRow(tr("Time outlet"), m_timeOutput);
+    connect(m_timeOutput, &QComboBox::currentIndexChanged, this, [this](int i) {
+      if(TimeOutput(i) != process().timeOutput())
+        m_disp.submit(new SetTimeOutput{process(), TimeOutput(i), m_ctx});
+    });
+
+    m_rowIndexOutput = new QCheckBox{tr("Index outlet"), this};
+    m_rowIndexOutput->setObjectName(QStringLiteral("rowIndexOutput"));
+    m_rowIndexOutput->setToolTip(tr("An outlet with the index of the row playing"));
+    advForm->addRow(m_rowIndexOutput);
+    connect(m_rowIndexOutput, &QCheckBox::toggled, this, [this](bool b) {
+      if(b != process().rowIndexOutput())
+        m_disp.submit(new SetRowIndexOutput{process(), b, m_ctx});
+    });
+
     m_maxEvents = new QSpinBox{this};
     m_maxEvents->setObjectName(QStringLiteral("maxEvents"));
     m_maxEvents->setRange(0, 1 << 20);
@@ -362,6 +384,14 @@ InspectorWidget::InspectorWidget(
     const QSignalBlocker b{m_rowOutput};
     m_rowOutput->setCurrentIndex(int(process().rowOutput()));
   });
+  con(proc, &ProcessModel::timeOutputChanged, this, [this] {
+    const QSignalBlocker b{m_timeOutput};
+    m_timeOutput->setCurrentIndex(int(process().timeOutput()));
+  });
+  con(proc, &ProcessModel::rowIndexOutputChanged, this, [this] {
+    const QSignalBlocker b{m_rowIndexOutput};
+    m_rowIndexOutput->setChecked(process().rowIndexOutput());
+  });
   con(proc, &ProcessModel::maxEventsPerTickChanged, this, [this] {
     const QSignalBlocker b{m_maxEvents};
     m_maxEvents->setValue(process().maxEventsPerTick());
@@ -369,7 +399,9 @@ InspectorWidget::InspectorWidget(
 
   {
     const QSignalBlocker b2{m_interpolation}, b3{m_missing}, b4{m_rowOutput},
-        b5{m_maxEvents};
+        b5{m_maxEvents}, b6{m_timeOutput}, b7{m_rowIndexOutput};
+    m_timeOutput->setCurrentIndex(int(proc.timeOutput()));
+    m_rowIndexOutput->setChecked(proc.rowIndexOutput());
     m_timing->setCurrentIndex(int(proc.timing()));
     m_interpolation->setCurrentIndex(int(proc.interpolation()));
     m_missing->setCurrentIndex(int(proc.missing()));

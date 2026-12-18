@@ -38,13 +38,6 @@ SCORE_COMMAND_DECL_T(Dataset::SetStripDelta)
 namespace Dataset
 {
 /**
- * @brief A property that decides the outlets: columns, row output, flags.
- *
- * The cables of the outlets are saved; after the change they come back on the
- * outlets of the same name, and those of an outlet that is gone are removed.
- * Undo gives the outlets and cables as they were.
- */
-/**
  * @brief Reference or embed.
  *
  * The user only ever embeds: going back to the file is undo. Referencing is
@@ -115,6 +108,14 @@ class ChangeFile final : public score::AggregateCommand
   SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), ChangeFile, "Change data file")
 };
 
+/**
+ * @brief A property that decides the outlets: columns, row output, flags.
+ *
+ * The cables of the outlets are saved; after the change they come back on the
+ * outlets of the same name, and those of an outlet that is gone are removed.
+ * The outlets are notified once, at the end. Undo gives the outlets and
+ * cables as they were.
+ */
 template <typename Property_T>
 class SetOutletProperty : public score::Command
 {
@@ -153,10 +154,13 @@ private:
   {
     Dataflow::removeCables(m_cables, ctx);
     auto& p = m_path.find(ctx);
-    (p.*Property_T::set)(v);
-    auto cables = Dataflow::reloadPortsInNewProcess(
-        {}, m_outlets, m_cables, p, Process::PortLoadDataFlags{}, ctx, {}, {});
-    p.outletsChanged();
+    ossia::small_vector<Process::Cable*, 4> cables;
+    {
+      ProcessModel::OutletChanges once{p};
+      (p.*Property_T::set)(v);
+      cables = Dataflow::reloadPortsInNewProcess(
+          {}, m_outlets, m_cables, p, Process::PortLoadDataFlags{}, ctx, {}, {});
+    }
     Dataflow::notifyAddedCables(cables, ctx);
   }
 
@@ -194,6 +198,21 @@ public:
 class SetRowOutput final : public SetOutletProperty<ProcessModel::p_rowOutput>
 {
   SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetRowOutput, "Set row outlet")
+public:
+  using SetOutletProperty::SetOutletProperty;
+};
+
+class SetTimeOutput final : public SetOutletProperty<ProcessModel::p_timeOutput>
+{
+  SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetTimeOutput, "Set time outlet")
+public:
+  using SetOutletProperty::SetOutletProperty;
+};
+
+class SetRowIndexOutput final : public SetOutletProperty<ProcessModel::p_rowIndexOutput>
+{
+  SCORE_COMMAND_DECL(
+      Dataset::CommandFactoryName(), SetRowIndexOutput, "Set index outlet")
 public:
   using SetOutletProperty::SetOutletProperty;
 };

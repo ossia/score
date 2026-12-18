@@ -1108,3 +1108,119 @@ TEST_CASE(
     CHECK(again.row == 80);
   }
 }
+
+TEST_CASE(
+    "Dataset node: the Time and Index outlets at the sample of their row",
+    "[dataset][playback][node]")
+{
+  Fixture f;
+  // Row 1 at 488 samples of 48 kHz, to the nanosecond
+  const int64_t row488 = 10'166'667;
+  const std::vector<NodeOutput> outs{
+      {NodeOutput::Column, 0}, {NodeOutput::Time, -1}, {NodeOutput::RowIndex, -1}};
+
+  SECTION("durations, in milliseconds")
+  {
+    const int64_t times[]{0, row488, 1 * second};
+    const float values[]{1, 2, 3};
+    auto n = makeNode(scalarTable(times, values), Timing::Internal, {}, outs);
+    f.run(*n, Fixture::tick(0, 512));
+    const auto& time = Fixture::out(*n, 1);
+    const auto& index = Fixture::out(*n, 2);
+    REQUIRE(time.size() == 2);
+    REQUIRE(index.size() == 2);
+    CHECK(time[0].timestamp == 0);
+    CHECK(time[0].value == ossia::value{0.f});
+    CHECK(time[1].timestamp == 488);
+    REQUIRE(time[1].value.get_type() == ossia::val_type::FLOAT);
+    CHECK(time[1].value.get<float>() == Approx(10.166667f));
+    CHECK(index[0].timestamp == 0);
+    CHECK(index[0].value == ossia::value{0});
+    CHECK(index[1].timestamp == 488);
+    CHECK(index[1].value == ossia::value{1});
+
+    // The last row, much later; in seconds
+    n->set_params(NodeParams{.timeOutput = TimeOutput::Seconds});
+    int64_t s = 512;
+    while(s < 48000)
+    {
+      f.run(*n, Fixture::tick(s, s + 512));
+      CHECK(Fixture::out(*n, 1).empty() == (s + 512 <= 48000));
+      s += 512;
+    }
+    const auto& last = Fixture::out(*n, 1);
+    REQUIRE(last.size() == 1);
+    CHECK(last[0].timestamp == 48000 - (s - 512));
+    CHECK(last[0].value == ossia::value{1.f});
+    REQUIRE(Fixture::out(*n, 2).size() == 1);
+    CHECK(Fixture::out(*n, 2)[0].value == ossia::value{2});
+  }
+
+  SECTION("dates: from the first row")
+  {
+    const int64_t epoch = 1'700'000'000'000'000'000;
+    const int64_t times[]{epoch, epoch + row488};
+    const float values[]{1, 2};
+    auto n = makeNode(
+        scalarTable(times, values), Timing::Internal,
+        NodeParams{.timeFromFirstRow = true}, outs);
+    f.run(*n, Fixture::tick(0, 512));
+    const auto& time = Fixture::out(*n, 1);
+    REQUIRE(time.size() == 2);
+    CHECK(time[0].value == ossia::value{0.f});
+    CHECK(time[1].timestamp == 488);
+    CHECK(time[1].value.get<float>() == Approx(10.166667f));
+  }
+
+  SECTION("dates far apart: from the first row, without wrapping")
+  {
+    const int64_t times[]{-5'000'000'000'000'000'000, 5'000'000'000'000'000'000,
+                          5'000'000'000'010'166'667};
+    const float values[]{0, 1, 2};
+    auto n = std::make_shared<dataset_node>(
+        scalarTable(times, values), outs, Timing::Internal, RowRange{1, -1},
+        NodeParams{.timeFromFirstRow = true}, 1.f, false, bufferSize);
+    f.run(*n, Fixture::tick(0, 512));
+    const auto& time = Fixture::out(*n, 1);
+    REQUIRE(time.size() == 2);
+    // 1e19 ns: 1e13 ms
+    CHECK(time[0].value.get<float>() == Approx(1e13f));
+    CHECK(time[1].timestamp == 488);
+    CHECK(time[1].value.get<float>() == Approx(1e13f));
+  }
+
+  SECTION("no time column: the rows at their rate")
+  {
+    // 100 rows per second: row 1 at 480 samples
+    auto n = makeNode(rateTable(4, 100.), Timing::Internal, {}, outs);
+    f.run(*n, Fixture::tick(0, 512));
+    const auto& time = Fixture::out(*n, 1);
+    REQUIRE(time.size() == 2);
+    CHECK(time[1].timestamp == 480);
+    CHECK(time[1].value.get<float>() == Approx(10.f));
+    CHECK(Fixture::out(*n, 2)[1].value == ossia::value{1});
+  }
+
+  SECTION("a jump: the row there, at the start of the tick; skipped cells still count")
+  {
+    const int64_t times[]{0, row488, 1 * second};
+    const float values[]{1, nan_f(), 3};
+    auto n = makeNode(
+        scalarTable(times, values), Timing::Internal,
+        NodeParams{.missing = MissingPolicy::Skip}, outs);
+    f.run(*n, Fixture::tick(0, 512));
+    // Row 1 is missing: its column is skipped, not its time or index
+    CHECK(Fixture::out(*n, 0).size() == 1);
+    REQUIRE(Fixture::out(*n, 1).size() == 2);
+    REQUIRE(Fixture::out(*n, 2).size() == 2);
+    CHECK(Fixture::out(*n, 2)[1].timestamp == 488);
+
+    f.run(*n, Fixture::tick(24000, 24512));
+    const auto& time = Fixture::out(*n, 1);
+    REQUIRE(time.size() == 1);
+    CHECK(time[0].timestamp == 0);
+    CHECK(time[0].value.get<float>() == Approx(10.166667f));
+    REQUIRE(Fixture::out(*n, 2).size() == 1);
+    CHECK(Fixture::out(*n, 2)[0].value == ossia::value{1});
+  }
+}

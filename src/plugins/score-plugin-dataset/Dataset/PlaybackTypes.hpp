@@ -44,6 +44,15 @@ enum class RowOutput : int8_t
   Map
 };
 
+//! An extra outlet with the time of the row playing, in this unit: from the
+//! start of the recording, or from the first row for absolute dates.
+enum class TimeOutput : int8_t
+{
+  None,
+  Milliseconds,
+  Seconds
+};
+
 //! How the layer and the node show the data: curves along time, a strip of
 //! the values played at the timeline's grid, or the rows as a table.
 enum class ViewMode : int8_t

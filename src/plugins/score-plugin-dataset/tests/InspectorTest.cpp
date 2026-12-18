@@ -18,7 +18,10 @@
 #include <core/document/Document.hpp>
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/network/dataspace/dataspace.hpp>
+#include <ossia/network/dataspace/dataspace_visitors.hpp>
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
 #include <QDoubleSpinBox>
@@ -295,6 +298,85 @@ TEST_CASE("Dataset inspector: a cable stays on its column", "[dataset][inspector
     REQUIRE(data.table()->columns.size() == 5);
     CHECK(outletNames(data) == QStringList{"b", "c"});
     CHECK(ends(sm, cable, dc).first == outletNamed(data, "b"));
+    requireConsistentCables(sm, {&data, &other}, dc);
+  });
+}
+
+TEST_CASE(
+    "Dataset inspector: the Time and Index outlets keep their cables",
+    "[dataset][inspector][cable]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/sensors.csv";
+    write_file(file, "time,a,b\n0,1,2\n1,2,3\n2,3,4\n");
+
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+    auto& stack = doc->commandStack();
+
+    auto& data = addDataset(*doc);
+    auto& other = addDataset(*doc);
+    loadFile(*doc, data, file);
+
+    InspectorWidget inspector{data, dc, nullptr};
+    auto* timeOutput = inspector.findChild<QComboBox*>("timeOutput");
+    auto* rowIndex = inspector.findChild<QCheckBox*>("rowIndexOutput");
+    REQUIRE(timeOutput);
+    REQUIRE(rowIndex);
+    CHECK(timeOutput->currentIndex() == int(TimeOutput::None));
+
+    // One step each, after the columns; milliseconds the first unit offered
+    const int before = stack.currentIndex();
+    timeOutput->setCurrentIndex(int(TimeOutput::Milliseconds));
+    rowIndex->setChecked(true);
+    CHECK(stack.currentIndex() == before + 2);
+    REQUIRE(outletNames(data) == QStringList{"a", "b", "Time", "Index"});
+    auto* time = outletNamed(data, "Time");
+    CHECK(time->id().val() == ProcessModel::timeOutletId);
+    CHECK(outletNamed(data, "Index")->id().val() == ProcessModel::rowIndexOutletId);
+    CHECK(time->unit().get() == ossia::parse_pretty_unit("time.ms"));
+
+    const auto cable = getStrongId(sm.cables);
+    CommandDispatcher<>{dc.commandStack}.submit(new Dataflow::CreateCable{
+        sm, cable, Process::CableType::ImmediateGlutton, *time, other.position()});
+    auto onTime = [&] {
+      auto [src, snk] = ends(sm, cable, dc);
+      return src && src->name() == "Time" && src->id().val() == ProcessModel::timeOutletId
+             && snk == &other.position();
+    };
+    REQUIRE(onTime());
+
+    // Another unit: the same outlet, its cable, the new unit
+    timeOutput->setCurrentIndex(int(TimeOutput::Seconds));
+    CHECK(onTime());
+    CHECK(outletNamed(data, "Time")->unit().get() == ossia::parse_pretty_unit("time.second"));
+    stack.undo();
+    CHECK(onTime());
+    CHECK(outletNamed(data, "Time")->unit().get() == ossia::parse_pretty_unit("time.ms"));
+    CHECK(timeOutput->currentIndex() == int(TimeOutput::Milliseconds));
+    requireConsistentCables(sm, {&data, &other}, dc);
+
+    // The file read again with a new column: the outlets after it keep theirs
+    write_file(file, "time,z,a,b\n0,9,1,2\n1,9,2,3\n2,9,3,4\n");
+    data.reload();
+    waitLoaded(data);
+    CHECK(outletNames(data) == QStringList{"z", "a", "b", "Time", "Index"});
+    CHECK(onTime());
+    requireConsistentCables(sm, {&data, &other}, dc);
+
+    // Index goes, then Time and its cable
+    rowIndex->setChecked(false);
+    CHECK(outletNames(data) == QStringList{"z", "a", "b", "Time"});
+    CHECK(onTime());
+    timeOutput->setCurrentIndex(int(TimeOutput::None));
+    CHECK(outletNames(data) == QStringList{"z", "a", "b"});
+    CHECK(sm.cables.find(cable) == sm.cables.end());
+    stack.undo();
+    CHECK(onTime());
     requireConsistentCables(sm, {&data, &other}, dc);
   });
 }

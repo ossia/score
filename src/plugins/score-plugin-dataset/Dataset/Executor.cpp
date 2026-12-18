@@ -26,7 +26,10 @@ NodeParams Executor::params(const ProcessModel& proc) noexcept
       .interpolation = proc.interpolation(),
       .missing = proc.missing(),
       .rowOutput = proc.rowOutput(),
-      .maxEventsPerTick = proc.maxEventsPerTick()};
+      .maxEventsPerTick = proc.maxEventsPerTick(),
+      .timeOutput = proc.timeOutput(),
+      .timeFromFirstRow
+      = proc.recipe().timeColumn >= 0 && isAbsolute(proc.recipe().timeUnit)};
 }
 
 std::shared_ptr<dataset_node>
@@ -42,6 +45,10 @@ Executor::makeNode(const ProcessModel& proc, int bufferSize)
       outputs.push_back({NodeOutput::Row, -1});
     else if(id == ProcessModel::flagsOutletId)
       outputs.push_back({NodeOutput::Flags, -1});
+    else if(id == ProcessModel::timeOutletId)
+      outputs.push_back({NodeOutput::Time, -1});
+    else if(id == ProcessModel::rowIndexOutletId)
+      outputs.push_back({NodeOutput::RowIndex, -1});
     else
       outputs.push_back({NodeOutput::Column, id - ProcessModel::columnOutletId(0)});
   }
@@ -84,6 +91,7 @@ Executor::Executor(ProcessModel& element, const Execution::Context& ctx, QObject
   con(element, &ProcessModel::missingChanged, this, update);
   con(element, &ProcessModel::rowOutputChanged, this, update);
   con(element, &ProcessModel::maxEventsPerTickChanged, this, update);
+  con(element, &ProcessModel::timeOutputChanged, this, update);
 
   con(element.speed(), &Process::ControlInlet::valueChanged, this,
       [this](const ossia::value& v) {

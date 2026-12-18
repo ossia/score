@@ -53,6 +53,13 @@ public:
   static constexpr int positionId = 2;
   static constexpr int rowOutletId = 900;
   static constexpr int flagsOutletId = 901;
+  static constexpr int timeOutletId = 902;
+  static constexpr int rowIndexOutletId = 903;
+  //! Row, Flags, Time, Index: under the lanes, not one of them
+  static constexpr bool isExtraOutlet(int id) noexcept
+  {
+    return id >= rowOutletId && id < columnOutletId(0);
+  }
   static constexpr int columnOutletId(std::size_t column) noexcept
   {
     return 1000 + int(column);
@@ -111,6 +118,12 @@ public:
   ColumnSelection selectionOf(const std::vector<int>& c) const;
   RowOutput rowOutput() const noexcept { return m_rowOutput; }
   void setRowOutput(RowOutput r);
+  //! An outlet with the time of the row playing, in this unit
+  TimeOutput timeOutput() const noexcept { return m_timeOutput; }
+  void setTimeOutput(TimeOutput t);
+  //! An outlet with the index of the row playing
+  bool rowIndexOutput() const noexcept { return m_rowIndexOutput; }
+  void setRowIndexOutput(bool r);
   RowRange range() const noexcept { return m_range; }
   void setRange(RowRange r);
   //! 0: at most one row per sample frame and column.
@@ -153,6 +166,25 @@ public:
   //! A read started before is not installed. Without a file, no table.
   void reload();
 
+  /**
+   * @brief Changes of the outlets notified once, at its end.
+   *
+   * For a command that rebuilds the outlets and then loads their saved
+   * ports and cables: the executor and the views build again once, for
+   * all of it, and only if an outlet changed.
+   */
+  class SCORE_PLUGIN_DATASET_EXPORT OutletChanges
+  {
+  public:
+    explicit OutletChanges(ProcessModel& p) noexcept;
+    OutletChanges(const OutletChanges&) = delete;
+    OutletChanges& operator=(const OutletChanges&) = delete;
+    ~OutletChanges();
+
+  private:
+    ProcessModel& m_process;
+  };
+
   //! How the layer and the node show the data.
   ViewMode viewMode() const noexcept { return m_viewMode; }
   void setViewMode(ViewMode m);
@@ -194,6 +226,10 @@ public:
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, selectedColumnsChanged, c)
   void rowOutputChanged(Dataset::RowOutput r)
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, rowOutputChanged, r)
+  void timeOutputChanged(Dataset::TimeOutput t)
+      E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, timeOutputChanged, t)
+  void rowIndexOutputChanged(bool r)
+      E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, rowIndexOutputChanged, r)
   void rangeChanged(Dataset::RowRange r)
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, rangeChanged, r)
   void maxEventsPerTickChanged(int m)
@@ -224,6 +260,13 @@ public:
   PROPERTY(
       Dataset::RowOutput,
       rowOutput READ rowOutput WRITE setRowOutput NOTIFY rowOutputChanged)
+  PROPERTY(
+      Dataset::TimeOutput,
+      timeOutput READ timeOutput WRITE setTimeOutput NOTIFY timeOutputChanged)
+  PROPERTY(
+      bool,
+      rowIndexOutput READ rowIndexOutput WRITE setRowIndexOutput NOTIFY
+          rowIndexOutputChanged)
   PROPERTY(Dataset::RowRange, range READ range WRITE setRange NOTIFY rangeChanged)
   PROPERTY(
       int,
@@ -238,9 +281,11 @@ private:
   void installTable(TablePtr t);
   void rebuildOutlets();
   //! Each outlet declares the unit of what it emits: not saved with the
-  //! ports, declared again once the table is there.
-  void applyUnits();
+  //! ports, declared again once the table is there. True when one changed.
+  bool applyUnits();
   void setStatus(Status s, QString error = {});
+  //! outletsChanged(), now or at the end of the OutletChanges in progress
+  void notifyOutlets();
   void removeCablesOfPorts(const std::vector<Process::Outlet*>& ports);
   //! The indices of `s` in the table; updates those of its columns found.
   std::vector<int> resolve(ColumnSelection& s) const;
@@ -254,6 +299,8 @@ private:
   ColumnSelection m_selection;
   std::vector<int> m_selectedColumns;
   RowOutput m_rowOutput{RowOutput::None};
+  TimeOutput m_timeOutput{TimeOutput::None};
+  bool m_rowIndexOutput{};
   RowRange m_range;
   int m_maxEventsPerTick{0};
   ViewMode m_viewMode{ViewMode::Curves};
@@ -276,6 +323,11 @@ private:
   //! The read in flight; a newer one makes its result stale.
   uint64_t m_loadToken{};
   std::shared_ptr<Progress> m_progress;
+
+  int m_outletChanges{};
+  bool m_outletsChanged{};
+  //! Outlets removed within OutletChanges, deleted after it notified them
+  std::vector<Process::Outlet*> m_retiredOutlets;
 };
 }
 
@@ -291,6 +343,8 @@ Q_DECLARE_METATYPE(Dataset::MissingPolicy)
 W_REGISTER_ARGTYPE(Dataset::MissingPolicy)
 Q_DECLARE_METATYPE(Dataset::RowOutput)
 W_REGISTER_ARGTYPE(Dataset::RowOutput)
+Q_DECLARE_METATYPE(Dataset::TimeOutput)
+W_REGISTER_ARGTYPE(Dataset::TimeOutput)
 Q_DECLARE_METATYPE(Dataset::ViewMode)
 W_REGISTER_ARGTYPE(Dataset::ViewMode)
 Q_DECLARE_METATYPE(Dataset::RowRange)

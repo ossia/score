@@ -16,12 +16,15 @@
 
 #include <ossia-qt/invoke.hpp>
 #include <ossia/detail/hash_map.hpp>
+#include <ossia/network/dataspace/dataspace_visitors.hpp>
 
 #include <QCoreApplication>
 #include <limits>
 #include <QFileInfo>
 #include <QLocale>
 #include <QPointer>
+
+#include <utility>
 
 #include <Dataset/Serialization.hpp>
 #include <Dataset/Readers/MappedFile.hpp>
@@ -305,6 +308,24 @@ void ProcessModel::setRowOutput(RowOutput r)
   rebuildOutlets();
 }
 
+void ProcessModel::setTimeOutput(TimeOutput t)
+{
+  if(m_timeOutput == t)
+    return;
+  m_timeOutput = t;
+  timeOutputChanged(t);
+  rebuildOutlets();
+}
+
+void ProcessModel::setRowIndexOutput(bool r)
+{
+  if(m_rowIndexOutput == r)
+    return;
+  m_rowIndexOutput = r;
+  rowIndexOutputChanged(r);
+  rebuildOutlets();
+}
+
 void ProcessModel::setRange(RowRange r)
 {
   if(m_range == r)
@@ -424,6 +445,35 @@ void ProcessModel::installTable(TablePtr t)
     setStatus(Status::Ready);
 }
 
+void ProcessModel::notifyOutlets()
+{
+  if(m_outletChanges > 0)
+    m_outletsChanged = true;
+  else
+    outletsChanged();
+}
+
+ProcessModel::OutletChanges::OutletChanges(ProcessModel& p) noexcept
+    : m_process{p}
+{
+  if(m_process.m_outletChanges++ == 0)
+    m_process.m_outletsChanged = false;
+}
+
+ProcessModel::OutletChanges::~OutletChanges()
+{
+  auto& p = m_process;
+  if(--p.m_outletChanges > 0)
+    return;
+  if(p.m_outletsChanged)
+  {
+    p.m_outletsChanged = false;
+    p.outletsChanged();
+  }
+  for(auto* o : std::exchange(p.m_retiredOutlets, {}))
+    delete o;
+}
+
 void ProcessModel::setViewMode(ViewMode m)
 {
   if(m_viewMode == m)
@@ -506,6 +556,10 @@ void ProcessModel::rebuildOutlets()
     used.insert("Row");
   if(m_missing == MissingPolicy::Flag)
     used.insert("Flags");
+  if(m_timeOutput != TimeOutput::None)
+    used.insert("Time");
+  if(m_rowIndexOutput)
+    used.insert("Index");
 
   for(int c : cols)
   {
@@ -527,6 +581,16 @@ void ProcessModel::rebuildOutlets()
     wanted.push_back(
         {flagsOutletId, QStringLiteral("Flags"),
          tr("The columns whose cell is missing in the row")});
+  if(m_timeOutput != TimeOutput::None)
+    wanted.push_back(
+        {timeOutletId, QStringLiteral("Time"),
+         tr("Row time in %1, from the first row")
+             .arg(m_timeOutput == TimeOutput::Seconds ? tr("seconds")
+                                                      : tr("milliseconds"))});
+  if(m_rowIndexOutput)
+    wanted.push_back(
+        {rowIndexOutletId, QStringLiteral("Index"),
+         tr("The index of the row playing in the table, from 0")});
 
   // A wanted outlet takes the outlet of its name, so that the cables of a
   // column stay with it when it moves in a file read again; else the outlet
@@ -567,7 +631,9 @@ void ProcessModel::rebuildOutlets()
       m_outlets[i]->setName(wanted[i].name);
       m_outlets[i]->setDescription(wanted[i].description);
     }
-    applyUnits();
+    // The node's ports declare them too: it is built again
+    if(applyUnits())
+      notifyOutlets();
     return;
   }
 
@@ -620,27 +686,45 @@ void ProcessModel::rebuildOutlets()
     for(auto& [id, data] : m.cables)
       data.source = path;
   }
-  outletsChanged();
+  // Within OutletChanges, the command took the cables off before: none moved
+  notifyOutlets();
 
   // After the executor has its new outlets, as a script edit does
   if(doc)
     for(auto& m : moved)
       (void)Dataflow::restoreCables(m.cables, doc->context());
 
-  for(auto* p : removed)
-    delete p;
+  // The views of an outlet go when they are told: not before
+  if(m_outletChanges > 0)
+    m_retiredOutlets.insert(m_retiredOutlets.end(), removed.begin(), removed.end());
+  else
+    for(auto* p : removed)
+      delete p;
 }
 
-void ProcessModel::applyUnits()
+bool ProcessModel::applyUnits()
 {
   if(!m_table)
-    return;
+    return false;
   const auto& cols = m_table->columns;
+  bool changed = false;
   for(auto* o : m_outlets)
   {
-    const int c = o->id().val() - columnOutletId(0);
-    o->setUnit(c >= 0 && c < std::ssize(cols) ? columnUnit(cols[c]) : ossia::unit_t{});
+    const int id = o->id().val();
+    const int c = id - columnOutletId(0);
+    ossia::unit_t u;
+    if(c >= 0 && c < std::ssize(cols))
+      u = columnUnit(cols[c]);
+    else if(id == timeOutletId)
+      u = ossia::parse_pretty_unit(
+          m_timeOutput == TimeOutput::Seconds ? "time.second" : "time.ms");
+    if(o->unit().get() != u)
+    {
+      o->setUnit(std::move(u));
+      changed = true;
+    }
   }
+  return changed;
 }
 
 void ProcessModel::removeCablesOfPorts(const std::vector<Process::Outlet*>& ports)
@@ -803,6 +887,7 @@ void DataStreamReader::read(const Dataset::ProcessModel& p)
                   << int8_t(p.m_rowOutput);
   m_stream << p.m_selection << p.m_range << int32_t(p.m_maxEventsPerTick);
   m_stream.stream << int8_t(p.m_viewMode) << p.m_stripDelta;
+  m_stream.stream << int8_t(p.m_timeOutput) << p.m_rowIndexOutput;
 
   // A streamed table is not embedded: it is read from its file again
   const bool embedded
@@ -831,6 +916,8 @@ void DataStreamWriter::write(Dataset::ProcessModel& p)
   p.m_maxEventsPerTick = std::max(0, max_events);
   readEnum(*this, p.m_viewMode, ViewMode::Rows);
   m_stream.stream >> p.m_stripDelta;
+  readEnum(*this, p.m_timeOutput, TimeOutput::Seconds);
+  m_stream.stream >> p.m_rowIndexOutput;
 
   bool embedded{};
   m_stream >> embedded;
@@ -872,6 +959,8 @@ void JSONReader::read(const Dataset::ProcessModel& p)
   obj["MaxEventsPerTick"] = p.m_maxEventsPerTick;
   obj["ViewMode"] = int(p.m_viewMode);
   obj["StripDelta"] = p.m_stripDelta;
+  obj["TimeOutput"] = int(p.m_timeOutput);
+  obj["RowIndexOutput"] = p.m_rowIndexOutput;
   if(p.m_storage == Dataset::StorageMode::Embedded && p.m_table && !p.m_stream)
   {
     stream.Key("Table");
@@ -929,6 +1018,8 @@ void JSONWriter::write(Dataset::ProcessModel& p)
   p.m_maxEventsPerTick = std::max(0, max_events);
   readEnum(*this, "ViewMode", p.m_viewMode, ViewMode::Rows);
   score::parseJsonField(obj, "StripDelta", p.m_stripDelta);
+  readEnum(*this, "TimeOutput", p.m_timeOutput, TimeOutput::Seconds);
+  score::parseJsonField(obj, "RowIndexOutput", p.m_rowIndexOutput);
 
   if(p.m_storage == StorageMode::Embedded)
     if(auto t = obj.tryGet("Table"); t && t->obj.IsObject())

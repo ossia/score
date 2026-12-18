@@ -14,6 +14,7 @@
 #include <vector>
 
 class QAction;
+class QCheckBox;
 class QComboBox;
 class QLabel;
 class QDoubleSpinBox;
@@ -36,13 +37,15 @@ class Segmented;
  * - Time: the time column, its unit, and the rate only where it applies
  *   (sample indices, no time column).
  * - Playback: following the box or its own clock, interpolation, missing
- *   values; the row outlet and the events per tick under Advanced.
+ *   values; the row, time and index outlets and the events per tick under
+ *   Advanced.
  * - Columns: the columns with an outlet, with a search when they are many.
  * - The editor and the conversion to automations.
  *
  * The widgets have object names ("source", "fileMenu", "browse", "reload",
  * "reveal", "storage", "timing", "timeColumn", "timeUnit", "rate",
- * "interpolation", "missing", "advanced", "rowOutput", "maxEvents",
+ * "interpolation", "missing", "advanced", "rowOutput", "timeOutput",
+ * "rowIndexOutput", "maxEvents",
  * "columnSearch", "columns", "editor", "convert") for the tests that drive
  * them.
  */
@@ -110,6 +113,8 @@ private:
   QComboBox* m_interpolation{};
   QComboBox* m_missing{};
   QComboBox* m_rowOutput{};
+  QComboBox* m_timeOutput{};
+  QCheckBox* m_rowIndexOutput{};
   QSpinBox* m_maxEvents{};
   QLineEdit* m_columnSearch{};
   QListWidget* m_columns{};
