@@ -72,7 +72,9 @@ intptr_t vst_host_callback(
     case audioMasterIdle:
       break;
     case audioMasterCurrentId:
-      result = effect->uniqueID;
+      // A shell (lsp-plugins) asks it from VSTPluginMain, before there is an
+      // effect, to know which of its plug-ins to create: 0 is the shell itself
+      result = effect ? effect->uniqueID : 0;
       break;
     case audioMasterUpdateDisplay:
       break;
@@ -170,6 +172,15 @@ std::string load_vst(const std::string& path, int id, const std::string& token)
     {
       if(auto p = (AEffect*)m(vst_host_callback))
       {
+        // Its plug-ins are only reachable through effShellGetNextPlugin, which
+        // score does not support: the shell itself processes nothing
+        if(p->dispatcher(p, effGetPlugCategory, 0, 0, nullptr, 0.f) == kPlugCategShell)
+        {
+          p->dispatcher(p, AEffectOpcodes::effClose, 0, 0, nullptr, 0.f);
+          return error_json(
+              "VST 2 shells, several plug-ins in one file, are not supported");
+        }
+
         auto str = fmt::format(
             R"_({{
 "UniqueID":{},
