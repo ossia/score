@@ -423,7 +423,6 @@ set(HDRS
     Gfx/AssetTable.hpp
     Gfx/FormatRegistry.hpp
     Gfx/Window/BackgroundDevice.hpp
-    Gfx/Window/CollapsibleSection.hpp
     Gfx/Window/DesktopLayout.hpp
     Gfx/Window/MultiWindowDevice.hpp
     Gfx/Window/OffscreenDevice.hpp
