@@ -7,6 +7,7 @@
 
 #include <score_lib_process_export.h>
 
+#include <functional>
 #include <verdigris>
 
 class QPainter;
@@ -46,6 +47,11 @@ public:
   void dragLeaveEvent(QGraphicsSceneDragDropEvent* event) override;
   void dropEvent(QGraphicsSceneDragDropEvent* event) override;
 
+  //! Whether a drag goes in the process this view shows, as a file dropped on
+  //! its node does (Process::FileDropOnProcess). Set by its presenter; unset
+  //! in a node, which takes such drags itself.
+  std::function<bool(const QMimeData&)> takesFileDrop;
+
   //! The width or the height changed
   void sizeChanged() E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, sizeChanged)
 
@@ -66,6 +72,8 @@ public:
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, dropReceived, pos, arg_2)
   void presetDropReceived(const QPointF& pos, const QMimeData& arg_2)
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, presetDropReceived, pos, arg_2)
+  void fileDropReceived(const QMimeData& arg_1)
+      E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, fileDropReceived, arg_1)
 
   void keyPressed(int arg_1) E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, keyPressed, arg_1)
   void keyReleased(int arg_1) E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, keyReleased, arg_1)

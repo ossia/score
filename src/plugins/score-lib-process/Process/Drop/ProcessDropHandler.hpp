@@ -121,6 +121,9 @@ class SCORE_LIB_PROCESS_EXPORT ProcessDropHandlerList final
 public:
   ~ProcessDropHandlerList() override;
 
+  //! Whether a handler takes files with this extension, without reading one
+  bool supportsFileExtension(const QString& suffix) const;
+
   /**
    * @brief The processes a drop makes.
    *

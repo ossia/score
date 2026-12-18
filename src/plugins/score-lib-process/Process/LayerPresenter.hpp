@@ -75,6 +75,7 @@ protected:
   //! through the event loop: contextMenuRequested is sent after that.
   void requestContextMenu(const QPoint& pos, const QPointF& scenePos);
   void handlePresetDrop(const QPointF& pt, const QMimeData& mime);
+  void handleFileDrop(const QMimeData& mime);
   void requestFocus();
 
   Process::LayerContext m_context;

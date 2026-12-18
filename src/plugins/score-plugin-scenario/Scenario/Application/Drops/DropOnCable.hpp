@@ -5,6 +5,8 @@
 #include <Process/Commands/Properties.hpp>
 #include <Process/Dataflow/CableItem.hpp>
 #include <Process/Dataflow/NodeItem.hpp>
+#include <Process/Dataflow/WidgetInlets.hpp>
+#include <Process/Drop/FileDrop.hpp>
 #include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessContext.hpp>
@@ -494,6 +496,9 @@ public:
         createPreset(presetData);
       }, Qt::QueuedConnection);
     }
+    else if(dropFileInProcess(mime))
+    {
+    }
     else if(auto res = handlers.getDrop(mime, m_context, Process::dropChooserMenu(m_context)); !res.empty())
     {
       if(res.size() >= 1)
@@ -503,10 +508,20 @@ public:
         }, Qt::QueuedConnection);
       }
     }
-    else if(mime.hasUrls())
-    {
-      // TODO
-    }
+  }
+
+  //! A file the process of the node takes: in it, in one undo step. Several
+  //! file controls taking it: nothing, the user drops on the one they mean.
+  //! Else the node is replaced by what the drop handlers make of the file.
+  bool dropFileInProcess(const QMimeData& mime)
+  {
+    const QString file = Process::singleDroppedFile(mime);
+    if(file.isEmpty())
+      return false;
+    const auto res
+        = Process::FileDropOnProcess::resolve(item->model(), file, m_context.app);
+    return res.action == Process::FileDropOnProcess::Ambiguous
+           || res.applyLater(item->model(), file, m_context, this);
   }
 };
 }
