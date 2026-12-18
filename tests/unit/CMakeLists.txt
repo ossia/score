@@ -33,7 +33,7 @@ if(SCORE_ALLOCATOR STREQUAL "snmalloc")
   add_dependencies(test_unit_exe_local_allocator test_unit_exe_local_allocator_fixture)
   target_compile_definitions(test_unit_exe_local_allocator PRIVATE
     "SCORE_ALLOC_TEST_FIXTURE=\"$<TARGET_FILE:test_unit_exe_local_allocator_fixture>\"")
-  target_link_libraries(test_unit_exe_local_allocator PRIVATE ${CMAKE_DL_LIBS})
+  target_link_libraries(test_unit_exe_local_allocator PRIVATE ${CMAKE_DL_LIBS} ossia)
   if(WIN32)
     target_include_directories(test_unit_exe_local_allocator PRIVATE
       "${SCORE_ROOT_SOURCE_DIR}/src/lib")
