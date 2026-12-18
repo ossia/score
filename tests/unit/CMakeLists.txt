@@ -2896,7 +2896,7 @@ if(TARGET score_plugin_avnd)
   score_add_test(test_unit_csv_player
     SOURCES CsvPlayerTest.cpp CsvReaderTest.cpp
     APP
-    PLUGINS score_plugin_avnd score_lib_process)
+    PLUGINS score_plugin_avnd score_plugin_scenario score_lib_process)
   target_include_directories(test_unit_csv_player PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd")
