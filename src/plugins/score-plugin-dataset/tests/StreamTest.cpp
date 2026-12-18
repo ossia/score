@@ -26,7 +26,7 @@
 #include <Dataset/Editor.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Node.hpp>
-#include <Dataset/Plot.hpp>
+#include <Dataset/DataView.hpp>
 #include <Dataset/Readers/CSVReader.hpp>
 #include <Dataset/Readers/MappedFile.hpp>
 #include <Dataset/Readers/NPYReader.hpp>
@@ -1070,8 +1070,14 @@ TEST_CASE(
     CHECK(proc->outlets().size() == 2);
 
     // The layer draws the overview of every row
-    LanePlot plot;
-    plot.build(proc->stream(), proc->range(), proc->outputColumns());
+    DataView plot;
+    {
+      DataView::Source src;
+      src.stream = proc->stream();
+      src.range = proc->range();
+      src.columns = proc->outputColumns();
+      plot.build(src);
+    }
     CHECK(plot.laneCount() == 2);
     CHECK(plot.dataNs() == (rows - 1) * 1'000'000);
 

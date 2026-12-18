@@ -16,11 +16,14 @@
 #include <memory>
 #include <vector>
 
+class QBoxLayout;
+class QComboBox;
 class QLabel;
 class QLineEdit;
+class QListWidget;
+class QSplitter;
 class QTableView;
 class QToolButton;
-class QTreeWidget;
 namespace score
 {
 struct DocumentContext;
@@ -28,7 +31,6 @@ struct DocumentContext;
 namespace Dataset
 {
 class ProcessModel;
-class PlotWidget;
 
 //! The time of a row as the file wrote it: a date for absolute units, else a
 //! number in the unit. Without a time column, seconds at the rate.
@@ -118,23 +120,38 @@ private:
       std::make_shared<std::atomic<uint64_t>>(0)};
 };
 
+class DataViewWidget;
+class ColumnChart;
+
 /**
- * @brief The editor of a Dataset: its columns with their statistics, its
- * rows in a grid that can be filtered, a plot where dragging chooses the rows
- * played. Opens as the process's UI, in a window or docked.
+ * @brief The editor of a Dataset: a toolbar, the data in a DataView above
+ * its rows in a grid, and a card with the statistics of one column.
+ * Opens as the process's UI, in a window or docked; narrow, it stacks
+ * everything vertically.
+ *
+ * - Toolbar: the filter, the range of rows played as a chip that clears it,
+ *   the reading of the view (Curves, Strip, Rows, the layer's own), the
+ *   columns with an outlet in a menu with a search.
+ * - A drag on the view chooses the rows played; a click picks the column of
+ *   the card.
  *
  * Cells of an embedded table can be edited, one command per edit. A
  * referenced table is embedded first, as a command of its own, once the user
  * agrees.
  *
- * Children have object names for the tests: "columns", "filter", "status",
- * "plot", "clearRange", "table".
+ * Children have object names for the tests: "filter", "status", "rangeChip",
+ * "modeCurves", "modeStrip", "modeRows", "delta", "columnsButton", "columns",
+ * "columnSearch", "allColumns", "noColumns", "split", "plot", "table",
+ * "cardToggle", "card", "cardColumn", "cardUnit", "cardType", "cardMin",
+ * "cardMax", "cardMean", "cardMissing", "cardChart".
  */
 class SCORE_PLUGIN_DATASET_EXPORT Editor final : public QWidget
 {
 public:
   //! Above this many rows a filter runs on a worker thread.
   static constexpr int64_t asyncFilterRows = 100'000;
+  //! Narrower than this, the editor stacks its parts vertically.
+  static constexpr int narrowWidth = 720;
 
   Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* parent);
   ~Editor() override;
@@ -152,12 +169,23 @@ public:
   //! A filter is running on a worker thread.
   bool filtering() const noexcept { return m_filtering; }
 
+  //! The column of the table the card describes; -1: none.
+  int cardColumn() const noexcept { return m_cardColumn; }
+  void setCardColumn(int column);
+
   TableModel& tableModel() const noexcept { return *m_tableModel; }
 
 private:
+  bool event(QEvent* e) override;
+  void resizeEvent(QResizeEvent* e) override;
+  void updateOrientation();
+
   void updateTable();
   void updateColumns();
   void updatePlot();
+  void updateCard();
+  void updateRangeChip();
+  void updateMode();
   void submitColumns();
   void applyFilter();
   void showRows(TableModel::RowList rows);
@@ -167,13 +195,30 @@ private:
   CommandDispatcher<> m_disp;
   std::function<bool()> m_confirmEmbed;
 
-  QTreeWidget* m_columns{};
+  QBoxLayout* m_bar{};
   QLineEdit* m_filter{};
   QLabel* m_status{};
-  PlotWidget* m_plot{};
-  QToolButton* m_clearRange{};
+  QToolButton* m_rangeChip{};
+  QToolButton* m_modes[3]{};
+  QToolButton* m_delta{};
+  QListWidget* m_columns{};
+  QLineEdit* m_columnSearch{};
+  QSplitter* m_split{};
+  DataViewWidget* m_plot{};
   QTableView* m_view{};
   TableModel* m_tableModel{};
+
+  QToolButton* m_cardToggle{};
+  QWidget* m_card{};
+  QComboBox* m_cardColumnBox{};
+  QLabel* m_cardUnit{};
+  QLabel* m_cardType{};
+  QLabel* m_cardMin{};
+  QLabel* m_cardMax{};
+  QLabel* m_cardMean{};
+  QLabel* m_cardMissing{};
+  ColumnChart* m_cardChart{};
+  int m_cardColumn{-1};
 
   uint64_t m_filterToken{};
   std::shared_ptr<std::atomic_bool> m_filterCancel;
