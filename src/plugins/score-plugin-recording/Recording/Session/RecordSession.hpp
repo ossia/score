@@ -10,6 +10,9 @@
 
 #include <Scenario/Palette/ScenarioPoint.hpp>
 
+#include <ossia/detail/hash_map.hpp>
+#include <ossia/detail/small_vector.hpp>
+
 #include <nano_signal_slot.hpp>
 
 #include <QElapsedTimer>
@@ -117,7 +120,9 @@ public:
   //! The box the takes of addresses were placed in
   Scenario::IntervalModel* placedBox() const noexcept;
 
-  //! Starts the recording, or waits for playback (RecordOptions::Start)
+  //! Starts the recording, or waits for playback (RecordOptions::Start).
+  //! Returns at once: the recorders are linked on the audio engine's next
+  //! tick, what the addresses get until then is kept (see checkLinks).
   bool start();
   //! Why start() refused, for the user
   const QString& error() const noexcept { return m_error; }
@@ -164,6 +169,13 @@ private:
   struct Source;
   //! `atStart`: playback is being set up, its clock not running yet
   void createRecorders(bool atStart = false);
+  //! The start fence, seen from poll(), never waited for: once the audio
+  //! thread has run the command createRecorders queued after those that link
+  //! the recorders, every value an address gets reaches its recorder, and the
+  //! device listeners are removed. Until then they keep what comes. An engine
+  //! that runs without linking them in time ends the session: said, nothing
+  //! placed.
+  void checkLinks();
   void writerLoop();
   void drain();
   void poll();
@@ -220,8 +232,14 @@ private:
   bool hasStreamAddresses() const noexcept;
   void listenToDevices();
   void stopListening();
+  //! From a device's thread: the value is kept as the latest of its address,
+  //! and one call of takeLatest is queued for all those kept until it runs
   void deviceValue(const State::Address& addr, const ossia::value& v);
-  void firstValue(const State::Address& addr, const ossia::value& v);
+  //! The latest value of each address kept since the last call, to firstValue
+  void takeLatest();
+  //! `beforeLinks`: the device had it before the recorders were linked, which
+  //! will not get it
+  void firstValue(const State::Address& addr, const ossia::value& v, bool beforeLinks);
 
   const score::DocumentContext& m_ctx;
   RecordOptions m_options;
@@ -236,6 +254,19 @@ private:
   //! Where the writer thread puts its files
   QString m_folder;
   QMetaObject::Connection m_started, m_finished;
+  //! Set by the audio thread, in the command queued after those that link the
+  //! recorders: from then on an address's values reach them. Read by the
+  //! devices' threads (deviceValue) and this one. Never replaced.
+  const std::shared_ptr<std::atomic_bool> m_linked{std::make_shared<std::atomic_bool>(false)};
+  //! The recorders are queued for linking and checkLinks has not seen them
+  //! linked yet
+  bool m_awaitingLinks{};
+  //! How long the audio engine has been running since then
+  //! Since the last check, and what the checks add up to, in ms
+  QElapsedTimer m_linkCheck;
+  qint64 m_linkWaited{};
+  //! It did not link them in time: nothing is placed
+  bool m_gaveUp{};
   bool m_undoLocked{};
   bool m_running{false};
   bool m_recordersCreated{false};
@@ -257,7 +288,24 @@ private:
   std::optional<Id<Scenario::IntervalModel>> m_placedBox;
   // Waiting for the first value, while stopped
   std::vector<QPointer<Device::DeviceInterface>> m_listened;
+  // Stopped listening to: their threads may still be in deviceValue until
+  // the device says its listeners are idle
+  std::vector<QPointer<Device::DeviceInterface>> m_stoppedListening;
   std::vector<State::Address> m_listeningAdded;
+  //! An address listened to: its sources, and the latest value its device
+  //! sent that takeLatest has not taken yet, owned by whoever exchanges it out
+  struct Listened
+  {
+    ossia::small_vector<Source*, 1> sources;
+    std::atomic<ossia::value*> latest{};
+    ~Listened() { delete latest.load(std::memory_order_acquire); }
+  };
+  //! A first value finds its sources at once. Filled before any device
+  //! callback is connected and not changed until the session ends: the
+  //! devices' threads look their address up in it.
+  ossia::hash_map<State::Address, std::unique_ptr<Listened>> m_sourcesOfAddress;
+  //! A call of takeLatest is queued and has not started yet
+  std::atomic_bool m_takeQueued{false};
   bool m_firstReceived{false};
 
   // Recording into an automation: it is silent meanwhile

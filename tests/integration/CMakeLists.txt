@@ -2753,7 +2753,7 @@ if(TARGET score_plugin_recording AND TARGET score_plugin_automation)
   set_tests_properties(test_integration_record_many_addresses PROPERTIES TIMEOUT 600)
 
   # The values a session records from addresses: the memory their queues
-  # share
+  # share, and what reaches them as recording starts
   score_add_test(test_integration_record_session_values
     SOURCES RecordSessionValuesTest.cpp
     APP
