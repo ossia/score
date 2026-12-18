@@ -9,13 +9,13 @@
 //     Score.createIntervalAfter(state, dur_flicks, y)
 //     Score.createProcess(box, UUID_ISF, shader)
 //
-// A FLOATING BOX NEVER EXECUTES -- the reason this test does NOT use
+// A BOX IN THE VOID WAITS FOR ITS TRIGGER -- the reason this test does NOT use
 // Score.createBox. `Macro::createBox` mints a brand new start TimeSync at the
-// requested date via CreateTimeSync_Event_State. Only the scenario's own
-// initial sync is ever marked a start point (ScenarioModel's
-// setStartPoint(true); nothing else in src/ calls it), and
-// `ossia::scenario::get_roots()` collects ONLY syncs with `is_start()`. A box
-// whose start sync is not a start point is unreachable and never executes.
+// requested date via CreateTimeSync_Event_State, and
+// `ossia::scenario::get_roots()` collects ONLY syncs with `is_start()`.
+// Score.createBox makes that sync a start point with a trigger, as a
+// double-click does: the box plays only once triggered. Without the start
+// point (Macro::createBox alone) the box is unreachable and never executes.
 // Editing only `StartState` in the saved document so the box hangs off the
 // scenario's start state (id 0) is what makes it publish "GFX-EDGES publish 1"
 // and render. Corpus documents that hold a gfx process inside a sub-interval

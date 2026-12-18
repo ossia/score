@@ -146,10 +146,9 @@
 //
 //   * device addresses must be "Name:/" -- a bare "Name:" fails to parse with
 //     no error and no log;
-//   * everything goes on Score.rootInterval(). Score.createBox makes a
-//     FLOATING box that never executes: ossia::scenario::get_roots() collects
-//     only syncs with is_start() and only the scenario's own initial sync is
-//     ever marked one -- see GfxNestedIntervalTest.cpp;
+//   * everything goes on Score.rootInterval(). Score.createBox makes a box
+//     that waits for its trigger, as a double-clicked one -- see
+//     GfxNestedIntervalTest.cpp;
 //   * `var` only in the injected script: the console engine scopes const/let
 //     inside eval, so a `let` defined in the setup script is invisible to the
 //     phase functions the parent injects over OSC;
