@@ -3,6 +3,7 @@
 #include <ossia/dataflow/token_request.hpp>
 #include <ossia/dataflow/value_port.hpp>
 #include <ossia/math/safe_math.hpp>
+#include <ossia/network/value/value_conversion.hpp>
 
 #include <Dataset/Node.hpp>
 #include <Dataset/Playback.hpp>
@@ -542,7 +543,14 @@ TEST_CASE("Dataset node: a jump finds its rows again", "[dataset][playback][node
     CHECK(d[i].value == ossia::value{float(500 + i)});
     CHECK(d[i].timestamp == i * 48);
   }
-  CHECK(n->shown_row.load() == 510);
+  {
+    dataset_node::Shown shown;
+    REQUIRE(n->shown.consume(shown));
+    CHECK(shown.row == 510);
+    // The rows of the tick, as one group
+    CHECK(shown.groupFirst == 500);
+    CHECK(shown.groupLast == 510);
+  }
 
   // And on from there without searching
   f.run(*n, Fixture::tick(24512, 25024));
@@ -600,7 +608,11 @@ TEST_CASE("Dataset node: loop and position", "[dataset][playback][node]")
   n->set_speed(1.f);
   f.run(*n, Fixture::tick(5 * 1920 + 720, 5 * 1920 + 721));
   CHECK(n->repetition() == 5);
-  CHECK(n->shown_row == 1);
+  {
+    dataset_node::Shown shown;
+    REQUIRE(n->shown.consume(shown));
+    CHECK(shown.row == 1);
+  }
   // A tick across 3 loops of 40 ms
   f.run(*n, Fixture::tick(5 * 1920 + 721, 8 * 1920 + 721));
   CHECK(n->repetition() == 8);
@@ -1002,4 +1014,97 @@ TEST_CASE(
       {0, 0.f},      {4800, 1.f},   {9600, 2.f},   {14400, 3.f},  {62400, 13.f},
       {67200, 14.f}, {86400, 18.f}, {91200, 19.f}, {96000, 20.f}, {105600, 22.f}};
   CHECK(played == expected);
+}
+
+TEST_CASE("Dataset node: the rows of a tick are reported as one group", "[dataset][playback][node]")
+{
+  // 1 ms apart: about 10.7 rows per tick of 512 samples at 48 kHz
+  Fixture f;
+  std::vector<int64_t> times;
+  std::vector<float> values;
+  for(int i = 0; i < 1000; i++)
+  {
+    times.push_back(i * 1'000'000);
+    values.push_back(i);
+  }
+  auto n = makeNode(scalarTable(times, values), Timing::Internal);
+  f.run(*n, Fixture::tick(0, 512));
+  f.run(*n, Fixture::tick(512, 1024));
+  const auto& d = Fixture::out(*n, 0);
+  REQUIRE(d.size() >= 10);
+  dataset_node::Shown s;
+  REQUIRE(n->shown.consume(s));
+  CHECK(s.groupFirst == ossia::convert<int>(d.front().value));
+  CHECK(s.groupLast == ossia::convert<int>(d.back().value));
+  CHECK(s.row == s.groupLast);
+  // Nothing new before the next tick
+  CHECK(!n->shown.consume(s));
+
+  // A tick shorter than a row interval plays none: the group stays
+  f.run(*n, Fixture::tick(1024, 1030));
+  if(Fixture::out(*n, 0).empty())
+  {
+    dataset_node::Shown t;
+    REQUIRE(n->shown.consume(t));
+    CHECK(t.groupFirst == s.groupFirst);
+    CHECK(t.groupLast == s.groupLast);
+  }
+
+  // A jump forgets it
+  f.run(*n, Fixture::tick(24000, 24000));
+  REQUIRE(n->shown.consume(s));
+  CHECK(s.groupFirst == -1);
+  CHECK(s.row == 500);
+}
+
+TEST_CASE(
+    "Dataset node: played backwards, no rows are shown as played",
+    "[dataset][playback][node]")
+{
+  // 1 ms apart over 1 s: both timings play a row per millisecond
+  Fixture f;
+  std::vector<int64_t> times;
+  std::vector<float> values;
+  for(int i = 0; i <= 1000; i++)
+  {
+    times.push_back(i * 1'000'000);
+    values.push_back(i);
+  }
+  for(auto timing : {Timing::Internal, Timing::FollowsParent})
+  {
+    INFO("timing " << int(timing));
+    auto n = makeNode(scalarTable(times, values), timing);
+    const int64_t parent = flicksPerSecond;
+    for(int64_t s = 0; s < 4800; s += 480)
+      f.run(*n, Fixture::tick(s, s + 480, parent));
+    dataset_node::Shown fwd;
+    REQUIRE(n->shown.consume(fwd));
+    REQUIRE(fwd.groupFirst >= 0);
+    REQUIRE(fwd.row >= 99);
+    REQUIRE(fwd.row <= 100);
+
+    // The box going backwards: each tick ends earlier than it started
+    int64_t prev = 4800;
+    for(int64_t date : {4320, 3840, 3360})
+    {
+      f.run(*n, Fixture::tick(prev, date, parent));
+      prev = date;
+      dataset_node::Shown bwd;
+      REQUIRE(n->shown.consume(bwd));
+      CHECK(bwd.row == date / 48);
+      // The rows of the last forward tick are behind the playhead now
+      CHECK(bwd.groupFirst == -1);
+      CHECK(bwd.groupLast == -1);
+    }
+
+    // Forwards again: the rows of each tick
+    f.run(*n, Fixture::tick(3360, 3840, parent));
+    dataset_node::Shown again;
+    REQUIRE(n->shown.consume(again));
+    CHECK(again.groupFirst >= 70);
+    CHECK(again.groupFirst <= 71);
+    CHECK(again.groupLast >= 79);
+    CHECK(again.groupLast <= again.row);
+    CHECK(again.row == 80);
+  }
 }

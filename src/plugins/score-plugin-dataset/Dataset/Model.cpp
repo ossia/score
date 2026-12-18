@@ -422,12 +422,18 @@ void ProcessModel::installTable(TablePtr t)
     setStatus(Status::Ready);
 }
 
-void ProcessModel::setPlayhead(int64_t row, double time)
+void ProcessModel::setPlayhead(
+    int64_t row, double time, int64_t playedFirst, int64_t playedLast)
 {
-  if(m_playheadRow == row && m_playheadTime == time)
+  if(m_playheadRow == row && m_playheadTime == time && m_playedFirst == playedFirst
+     && m_playedLast == playedLast)
     return;
   m_playheadRow = row;
   m_playheadTime = time;
+  m_playedFirst = playedFirst;
+  m_playedLast = playedLast;
+  if(row >= 0)
+    m_lastPlayedRow = row;
   playheadChanged();
 }
 
