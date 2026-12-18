@@ -1224,3 +1224,94 @@ TEST_CASE(
     CHECK(Fixture::out(*n, 2)[0].value == ossia::value{1});
   }
 }
+
+TEST_CASE(
+    "Dataset node: grouped columns play one vector at the sample of their row",
+    "[dataset][playback][node][groups]")
+{
+  Fixture f;
+  // y is missing at row 1; label is text
+  const int64_t row488 = 10'166'667;
+  TableBuilder b{4};
+  b.setName(0, "x");
+  b.setName(1, "label");
+  b.setName(2, "y");
+  b.setName(3, "z");
+  const int64_t times[]{0, row488, 20'000'000};
+  for(int r = 0; r < 3; r++)
+  {
+    b.time(times[r]);
+    b.number(0, 1. + r, false);
+    b.text(1, "row");
+    if(r == 1)
+      b.missing(2);
+    else
+      b.number(2, 10. + r, false);
+    b.number(3, 100 + r, true);
+    b.endRow();
+  }
+  auto t = b.finalize();
+  REQUIRE(t->columns[3].type == ossia::val_type::INT);
+
+  NodeOutput group{NodeOutput::Group, -1};
+  group.members = {0, 2, 3, -1};
+  group.count = 3;
+  const std::vector<NodeOutput> outs{group, {NodeOutput::Column, 1}, {NodeOutput::Flags, -1}};
+
+  SECTION("hold: the vector is whole at each row")
+  {
+    auto n = makeNode(t, Timing::Internal, {}, outs);
+    f.run(*n, Fixture::tick(0, 512));
+    const auto& d = Fixture::out(*n, 0);
+    REQUIRE(d.size() == 2);
+    REQUIRE(d[0].value.get_type() == ossia::val_type::VEC3F);
+    CHECK(d[0].timestamp == 0);
+    CHECK(d[0].value == ossia::value{ossia::vec3f{1.f, 10.f, 100.f}});
+    // y holds its last value
+    CHECK(d[1].timestamp == 488);
+    CHECK(d[1].value == ossia::value{ossia::vec3f{2.f, 10.f, 101.f}});
+  }
+
+  SECTION("skip and flag: the row with a part missing is not played, but flagged")
+  {
+    auto n = makeNode(t, Timing::Internal, NodeParams{.missing = MissingPolicy::Flag}, outs);
+    f.run(*n, Fixture::tick(0, 512));
+    REQUIRE(Fixture::out(*n, 0).size() == 1);
+    const auto& flags = Fixture::out(*n, 2);
+    REQUIRE(flags.size() == 1);
+    CHECK(flags[0].timestamp == 488);
+    CHECK(flags[0].value == ossia::value{std::vector<ossia::value>{std::string("y")}});
+  }
+
+  SECTION("linear, between rows: each part interpolated")
+  {
+    auto n = makeNode(
+        t, Timing::Internal, NodeParams{.interpolation = Interpolation::Linear}, outs);
+    f.run(*n, Fixture::tick(0, 512));
+    // At 15 ms, between rows 1 and 2
+    f.run(*n, Fixture::tick(720, 721));
+    const auto& d = Fixture::out(*n, 0);
+    REQUIRE(d.size() == 1);
+    const auto v = d[0].value.get<ossia::vec3f>();
+    const float u = float((15'000'000. - row488) / (20'000'000. - row488));
+    CHECK(v[0] == Approx(2.f + u));
+    CHECK(v[2] == Approx(101.f + u));
+  }
+
+  SECTION("a list of the row has the parts by name")
+  {
+    auto n = makeNode(
+        t, Timing::Internal, NodeParams{.rowOutput = RowOutput::Map},
+        {group, {NodeOutput::Row, -1}});
+    f.run(*n, Fixture::tick(0, 1));
+    const auto& row = Fixture::out(*n, 1);
+    REQUIRE(row.size() == 1);
+    const auto* m = row[0].value.target<ossia::value_map_type>();
+    REQUIRE(m);
+    REQUIRE(m->size() == 3);
+    CHECK(m->at(0).first == "x");
+    CHECK(m->at(1).first == "y");
+    CHECK(m->at(2).first == "z");
+    CHECK(m->at(2).second == ossia::value{100});
+  }
+}

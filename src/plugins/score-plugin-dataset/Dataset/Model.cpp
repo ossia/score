@@ -19,6 +19,7 @@
 #include <ossia/network/dataspace/dataspace_visitors.hpp>
 
 #include <QCoreApplication>
+#include <QStringList>
 #include <limits>
 #include <QFileInfo>
 #include <QLocale>
@@ -343,6 +344,56 @@ void ProcessModel::setMaxEventsPerTick(int m)
   maxEventsPerTickChanged(m);
 }
 
+void ProcessModel::setGroups(const ColumnGroups& g)
+{
+  auto groups = g;
+  if(std::ssize(groups) > maxColumnGroups)
+    groups.resize(maxColumnGroups);
+  if(m_groups == groups)
+    return;
+  m_groups = std::move(groups);
+  groupsChanged(m_groups);
+  rebuildOutlets();
+}
+
+std::vector<ProcessModel::ColumnOutput> ProcessModel::columnOutputs() const
+{
+  std::vector<ColumnOutput> out;
+  if(!m_table)
+    return out;
+  const auto cols = outputColumns();
+  const auto& tc = m_table->columns;
+  std::vector<int> groupOf(tc.size(), -1);
+  std::vector<std::vector<int>> members(m_groups.size());
+  for(std::size_t g = 0; g < m_groups.size(); g++)
+  {
+    auto m = groupColumns(m_groups[g], tc);
+    const bool ok = !m.empty() && std::ranges::all_of(m, [&](int c) {
+      return groupOf[c] < 0 && std::find(cols.begin(), cols.end(), c) != cols.end();
+    });
+    if(!ok)
+      continue;
+    for(int c : m)
+      groupOf[c] = int(g);
+    members[g] = std::move(m);
+  }
+
+  std::vector<bool> placed(m_groups.size());
+  out.reserve(cols.size());
+  for(int c : cols)
+  {
+    const int g = groupOf[c];
+    if(g < 0)
+      out.push_back({columnOutletId(c), -1, {c}});
+    else if(!placed[g])
+    {
+      placed[g] = true;
+      out.push_back({groupOutletId(g), g, members[g]});
+    }
+  }
+  return out;
+}
+
 std::vector<int> ProcessModel::outputColumns() const
 {
   std::vector<int> cols;
@@ -529,12 +580,12 @@ void ProcessModel::rebuildOutlets()
     QString name;
     QString description;
   };
-  const auto cols = outputColumns();
+  const auto outs = columnOutputs();
   std::vector<Wanted> wanted;
-  wanted.reserve(cols.size() + 2);
+  wanted.reserve(outs.size() + 4);
 
   ossia::hash_set<std::string> used;
-  used.reserve(cols.size() + 2);
+  used.reserve(outs.size() + 4);
   auto unique = [&](std::string name) {
     if(used.contains(name))
     {
@@ -561,8 +612,23 @@ void ProcessModel::rebuildOutlets()
   if(m_rowIndexOutput)
     used.insert("Index");
 
-  for(int c : cols)
+  for(const auto& o : outs)
   {
+    if(o.group >= 0)
+    {
+      const auto& g = m_groups[o.group];
+      QStringList names;
+      for(int c : o.columns)
+        names.push_back(QString::fromStdString(m_table->columns[c].name));
+      wanted.push_back(
+          {o.id, unique(sanitizeColumnName(g.name, o.group)),
+           tr("%1: %2")
+               .arg(
+                   groupUnitName(groupUnit(g) ? g.unit : std::string{}, int(o.columns.size())),
+                   names.join(QStringLiteral(", ")))});
+      continue;
+    }
+    const int c = o.columns.front();
     const auto& info = m_table->columns[c];
     QString desc;
     if(!info.unit.empty())
@@ -715,6 +781,8 @@ bool ProcessModel::applyUnits()
     ossia::unit_t u;
     if(c >= 0 && c < std::ssize(cols))
       u = columnUnit(cols[c]);
+    else if(isGroupOutlet(id) && id - groupOutletId(0) < std::ssize(m_groups))
+      u = groupUnit(m_groups[id - groupOutletId(0)]);
     else if(id == timeOutletId)
       u = ossia::parse_pretty_unit(
           m_timeOutput == TimeOutput::Seconds ? "time.second" : "time.ms");
@@ -888,6 +956,7 @@ void DataStreamReader::read(const Dataset::ProcessModel& p)
   m_stream << p.m_selection << p.m_range << int32_t(p.m_maxEventsPerTick);
   m_stream.stream << int8_t(p.m_viewMode) << p.m_stripDelta;
   m_stream.stream << int8_t(p.m_timeOutput) << p.m_rowIndexOutput;
+  m_stream << p.m_groups;
 
   // A streamed table is not embedded: it is read from its file again
   const bool embedded
@@ -918,6 +987,9 @@ void DataStreamWriter::write(Dataset::ProcessModel& p)
   m_stream.stream >> p.m_stripDelta;
   readEnum(*this, p.m_timeOutput, TimeOutput::Seconds);
   m_stream.stream >> p.m_rowIndexOutput;
+  m_stream >> p.m_groups;
+  if(std::ssize(p.m_groups) > maxColumnGroups)
+    p.m_groups.resize(maxColumnGroups);
 
   bool embedded{};
   m_stream >> embedded;
@@ -961,6 +1033,29 @@ void JSONReader::read(const Dataset::ProcessModel& p)
   obj["StripDelta"] = p.m_stripDelta;
   obj["TimeOutput"] = int(p.m_timeOutput);
   obj["RowIndexOutput"] = p.m_rowIndexOutput;
+  if(!p.m_groups.empty())
+  {
+    const auto str = [&](const std::string& v) {
+      stream.String(v.data(), rapidjson::SizeType(v.size()));
+    };
+    stream.Key("Groups");
+    stream.StartArray();
+    for(const auto& g : p.m_groups)
+    {
+      stream.StartObject();
+      stream.Key("Name");
+      str(g.name);
+      stream.Key("Members");
+      stream.StartArray();
+      for(const auto& m : g.members)
+        str(m);
+      stream.EndArray();
+      stream.Key("Unit");
+      str(g.unit);
+      stream.EndObject();
+    }
+    stream.EndArray();
+  }
   if(p.m_storage == Dataset::StorageMode::Embedded && p.m_table && !p.m_stream)
   {
     stream.Key("Table");
@@ -1020,6 +1115,35 @@ void JSONWriter::write(Dataset::ProcessModel& p)
   score::parseJsonField(obj, "StripDelta", p.m_stripDelta);
   readEnum(*this, "TimeOutput", p.m_timeOutput, TimeOutput::Seconds);
   score::parseJsonField(obj, "RowIndexOutput", p.m_rowIndexOutput);
+  p.m_groups.clear();
+  if(auto gs = obj.tryGet("Groups"); gs && gs->obj.IsArray())
+  {
+    const auto text = [](const rapidjson::Value& v, std::string& out) {
+      if(!v.IsString())
+        return false;
+      out.assign(v.GetString(), v.GetStringLength());
+      return true;
+    };
+    for(const auto& v : gs->obj.GetArray())
+    {
+      if(!v.IsObject() || std::ssize(p.m_groups) >= maxColumnGroups)
+        continue;
+      ColumnGroup g;
+      auto name = v.FindMember("Name");
+      auto members = v.FindMember("Members");
+      auto unit = v.FindMember("Unit");
+      if(name == v.MemberEnd() || !text(name->value, g.name) || members == v.MemberEnd()
+         || !members->value.IsArray())
+        continue;
+      if(unit != v.MemberEnd())
+        text(unit->value, g.unit);
+      bool ok = members->value.Size() >= 2 && members->value.Size() <= 4;
+      for(const auto& m : members->value.GetArray())
+        ok = ok && text(m, g.members.emplace_back());
+      if(ok)
+        p.m_groups.push_back(std::move(g));
+    }
+  }
 
   if(p.m_storage == StorageMode::Embedded)
     if(auto t = obj.tryGet("Table"); t && t->obj.IsObject())

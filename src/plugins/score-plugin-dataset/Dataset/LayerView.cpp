@@ -92,14 +92,7 @@ LayerView::~LayerView() = default;
 
 void LayerView::rebuild()
 {
-  DataView::Source src;
-  src.columns = m_model.outputColumns();
-  src.range = m_model.range();
-  if(const auto& s = m_model.stream())
-    src.stream = s;
-  else
-    src.table = m_model.table();
-  m_data.build(src);
+  m_data.build(viewSource(m_model));
   rebuildPorts();
   updateSwitches();
   update();

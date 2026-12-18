@@ -20,6 +20,7 @@
 #include <core/document/Document.hpp>
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QFile>
 #include <QGraphicsScene>
 #include <QPointer>
@@ -299,6 +300,67 @@ TEST_CASE("A data file dropped on a Dataset node is its source", "[dataset][drop
       CHECK(t.undoSteps() == before);
     }
 
+    SECTION("the groups taken in the dialog: in the same step; not taken, those of the process stay")
+    {
+      const QString motion
+          = t.file("motion.csv", "time,pos_x,pos_y,pos_z\n0,1,2,3\n0.5,2,3,4\n1,3,4,5\n");
+      app.settings<Settings::Model>().setShowImportDialog(true);
+      const ColumnGroups before = t.proc->groups();
+      for(const bool take : {false, true})
+      {
+        INFO("taken: " << take);
+        const int steps = t.undoSteps();
+        bool offered = false;
+        QTimer timer;
+        timer.setInterval(10);
+        QObject::connect(&timer, &QTimer::timeout, [&] {
+          auto* d = qobject_cast<ImportDialog*>(QApplication::activeModalWidget());
+          if(!d || !d->ready())
+            return;
+          timer.stop();
+          auto* groups = d->findChild<QCheckBox*>("groups");
+          offered = groups && groups->isVisibleTo(d);
+          if(groups)
+            groups->setChecked(take);
+          d->accept();
+        });
+        timer.start();
+        CHECK(score::test::dragFiles(t.view(), t.nodeBody(), {motion}).accepted);
+        REQUIRE(score::test::wait_until([&] {
+          return t.proc->source() == score::relativizeFilePath(motion, t.doc->context())
+                 && ready(*t.proc) && columnNames(*t.proc).size() == 3;
+        }));
+        CHECK(offered);
+        CHECK(t.undoSteps() == steps + 1);
+        QStringList outlets;
+        for(auto* o : t.proc->outlets())
+          outlets.push_back(o->name());
+        if(take)
+        {
+          REQUIRE(t.proc->groups().size() == 1);
+          CHECK(t.proc->groups()[0].members == std::vector<std::string>{"pos_x", "pos_y", "pos_z"});
+          CHECK(outlets == QStringList{"pos"});
+          // Undone: the old file, without the groups
+          t.doc->commandStack().undo();
+          REQUIRE(score::test::wait_until([&] {
+            return t.proc->source() == oldSource && ready(*t.proc)
+                   && columnNames(*t.proc) == QStringList{"x", "y"};
+          }));
+          CHECK(t.proc->groups() == before);
+        }
+        else
+        {
+          CHECK(t.proc->groups() == before);
+          CHECK(outlets == QStringList{"pos_x", "pos_y", "pos_z"});
+          t.doc->commandStack().undo();
+          REQUIRE(score::test::wait_until([&] {
+            return t.proc->source() == oldSource && ready(*t.proc);
+          }));
+        }
+      }
+      app.settings<Settings::Model>().setShowImportDialog(false);
+    }
+
     SECTION("a file the probe cannot decide asks; cancelling changes nothing")
     {
       // Whole-number times: seconds or milliseconds is the user's to say
@@ -310,6 +372,8 @@ TEST_CASE("A data file dropped on a Dataset node is its source", "[dataset][drop
       QObject::connect(&timer, &QTimer::timeout, [&] {
         if(auto* w = QApplication::activeModalWidget())
         {
+          if(auto* d = qobject_cast<ImportDialog*>(w); d && !d->ready())
+            return;
           asked = qobject_cast<ImportDialog*>(w) != nullptr;
           // The file is referenced, as in the inspector: not asked
           if(auto* storage = w->findChild<QWidget*>("storage"))

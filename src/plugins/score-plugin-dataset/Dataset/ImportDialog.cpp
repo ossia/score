@@ -20,6 +20,7 @@
 #include <QLabel>
 #include <QPointer>
 #include <QListWidget>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -29,6 +30,7 @@
 #include <Dataset/Segmented.hpp>
 
 #include <cmath>
+#include <limits>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Dataset::ImportDialog)
@@ -124,11 +126,83 @@ ImportDialog::ImportDialog(
     : QDialog{parent}
     , m_reader{reader}
     , m_path{path}
-    , m_probe{std::move(probe)}
 {
   setWindowTitle(tr("Import %1").arg(QFileInfo{path}.fileName()));
+  m_top = new QVBoxLayout{this};
+  build(std::move(probe), embed);
+}
 
-  auto* lay = new QVBoxLayout{this};
+ImportDialog::ImportDialog(
+    const Reader& reader, const QString& path, bool embed, QWidget* parent)
+    : QDialog{parent}
+    , m_reader{reader}
+    , m_path{path}
+{
+  setWindowTitle(tr("Import %1").arg(QFileInfo{path}.fileName()));
+  m_top = new QVBoxLayout{this};
+
+  // Open at once, the file read on a worker: a slow disk or a large file
+  // does not freeze the window
+  m_reading = new QWidget{this};
+  m_reading->setObjectName(QStringLiteral("reading"));
+  auto* rl = new QVBoxLayout{m_reading};
+  m_readingText = new QLabel{tr("Reading %1...").arg(QFileInfo{path}.fileName()), m_reading};
+  m_readingText->setObjectName(QStringLiteral("readingText"));
+  m_readingText->setWordWrap(true);
+  rl->addWidget(m_readingText);
+  auto* bar = new QProgressBar{m_reading};
+  bar->setRange(0, 0);
+  rl->addWidget(bar);
+  rl->addStretch(1);
+  auto* buttons = new QDialogButtonBox{QDialogButtonBox::Cancel, m_reading};
+  connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+  rl->addWidget(buttons);
+  m_top->addWidget(m_reading);
+  resize(900, 640);
+
+  struct Job
+  {
+    QPointer<ImportDialog> self;
+    const Reader* reader{};
+    QString path;
+    bool embed{};
+  };
+  auto job = std::make_shared<Job>(Job{this, &reader, path, embed});
+  m_probing = true;
+  score::TaskPool::instance().post([job] {
+    QString error;
+    auto probe = job->reader->probe(job->path, error);
+    ossia::qt::run_async(qApp, [job, probe = std::move(probe), error]() mutable {
+      auto* self = job->self.data();
+      if(!self)
+        return;
+      self->m_probing = false;
+      if(!probe)
+      {
+        self->m_readingText->setText(
+            tr("Could not import %1.\n\n%2").arg(QFileInfo{job->path}.fileName(), error));
+        self->m_readError = error;
+        self->m_reading->findChild<QProgressBar*>()->hide();
+        return;
+      }
+      // Not from one of its own signals: it goes now
+      delete std::exchange(self->m_reading, nullptr);
+      self->build(std::move(*probe), job->embed);
+    });
+  });
+}
+
+void ImportDialog::build(Probe probe, bool embed)
+{
+  m_probe = std::move(probe);
+  const Reader& reader = m_reader;
+  const QString& path = m_path;
+  (void)path;
+  auto* content = new QWidget{this};
+  content->setObjectName(QStringLiteral("content"));
+  auto* lay = new QVBoxLayout{content};
+  lay->setContentsMargins(0, 0, 0, 0);
+  m_top->addWidget(content);
 
   m_preview = new QTableWidget{this};
   m_preview->setObjectName(QStringLiteral("preview"));
@@ -254,6 +328,11 @@ ImportDialog::ImportDialog(
   m_columns = new QListWidget{this};
   m_columns->setObjectName(QStringLiteral("columns"));
   cols->addWidget(m_columns);
+  m_groups = new QCheckBox{this};
+  m_groups->setObjectName(QStringLiteral("groups"));
+  m_groups->setChecked(false);
+  m_groups->setToolTip(tr("Combine x y z, r g b... into one outlet"));
+  cols->addWidget(m_groups);
 
   m_buttons = new QDialogButtonBox{QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this};
   lay->addWidget(m_buttons);
@@ -294,7 +373,12 @@ ImportDialog::ImportDialog(
     updateSummary();
   });
   updateAccept();
+  if(m_hideStorage)
+    hideStorage();
+  // Built while the dialog shows: shown now, not at the next turn of the loop
+  content->show();
   resize(900, 640);
+  m_ready = true;
 }
 
 ImportDialog::~ImportDialog() = default;
@@ -499,6 +583,9 @@ bool ImportDialog::rememberStorage() const
 
 void ImportDialog::hideStorage()
 {
+  m_hideStorage = true;
+  if(!m_storage)
+    return;
   m_storage->setCurrentIndex(0);
   m_remember->setChecked(false);
   m_form->setRowVisible(m_storage, false);
@@ -732,8 +819,78 @@ void ImportDialog::updateRate()
   updateSummary();
 }
 
+ColumnGroups suggestGroups(const Probe& p, const Recipe& r)
+{
+  // The columns as the table will have them: name and unit apart, numbers
+  // with the range of the preview
+  const int n = int(p.names.size());
+  std::vector<ColumnInfo> cols(n);
+  const auto read = detail::selectedColumns(r, n);
+  for(int c = 0; c < n; c++)
+  {
+    auto& info = cols[c];
+    splitNameAndUnit(p.names[c], info.name, info.unit);
+    if(info.name.empty())
+      info.name = p.names[c];
+    if(c < std::ssize(p.units) && !p.units[c].empty())
+      info.unit = p.units[c];
+    const auto type = c < std::ssize(p.types) ? p.types[c] : ossia::val_type::STRING;
+    const bool number = type == ossia::val_type::FLOAT || type == ossia::val_type::INT;
+    if(!number || std::find(read.begin(), read.end(), c) == read.end())
+    {
+      info.storage = Storage::Generic;
+      info.type = ossia::val_type::STRING;
+      continue;
+    }
+    info.type = type;
+    info.min = std::numeric_limits<float>::max();
+    info.max = std::numeric_limits<float>::lowest();
+    for(const auto& row : p.preview)
+    {
+      double v{};
+      bool integral{};
+      if(c < std::ssize(row) && parseNumber(row[c], v, integral))
+      {
+        info.min = std::min(info.min, float(v));
+        info.max = std::max(info.max, float(v));
+      }
+    }
+    if(info.min > info.max)
+      info.min = info.max = 0.f;
+  }
+  return suggestGroups(cols);
+}
+
+ColumnGroups ImportDialog::groups() const
+{
+  return m_groups->isChecked() ? m_suggestedGroups : ColumnGroups{};
+}
+
+void ImportDialog::updateGroups()
+{
+  m_suggestedGroups = suggestGroups(m_probe, recipe());
+  QStringList text;
+  for(const auto& g : m_suggestedGroups)
+  {
+    QStringList members;
+    for(const auto& m : g.members)
+      members.push_back(QString::fromStdString(m));
+    text.push_back(QStringLiteral("%1 (%2)").arg(
+        QString::fromStdString(g.name), members.join(QStringLiteral(", "))));
+  }
+  // A long offer is elided, whole in the tooltip: the dialog stays as wide
+  const QString offer = tr("Group %1").arg(text.join(QStringLiteral(", ")));
+  const QFontMetrics fm = m_groups->fontMetrics();
+  const QString shown = fm.elidedText(offer, Qt::ElideRight, 40 * fm.averageCharWidth());
+  m_groups->setText(shown);
+  m_groups->setToolTip(
+      shown == offer ? tr("Combine x y z, r g b... into one outlet") : offer);
+  m_groups->setVisible(!m_suggestedGroups.empty());
+}
+
 void ImportDialog::updateAccept()
 {
+  updateGroups();
   bool any = false;
   for(int i = 0; i < m_columns->count() && !any; i++)
   {

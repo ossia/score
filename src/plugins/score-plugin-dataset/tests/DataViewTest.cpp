@@ -758,3 +758,72 @@ TEST_CASE("Dataset view: a million rows paint within a frame", "[dataset][view][
     }
   });
 }
+
+TEST_CASE("Dataset view: a group of columns is one lane, a sub-lane each", "[dataset][view][groups]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    TableBuilder b{4};
+    b.setName(0, "pos_x");
+    b.setName(1, "label");
+    b.setName(2, "pos_y");
+    b.setName(3, "pos_z");
+    b.setUnit(3, "m");
+    for(int r = 0; r < 10; r++)
+    {
+      b.time(r * 100'000'000);
+      b.number(0, r, false);
+      b.text(1, r % 2 ? "odd" : "even");
+      if(r == 4)
+        b.missing(2);
+      else
+        b.number(2, 10 + r, false);
+      b.number(3, 100 + r, false);
+      b.endRow();
+    }
+    DataView v;
+    DataView::Source src;
+    src.table = b.finalize();
+    src.columns = {0, 1, 2, 3};
+    src.groups.push_back({{0, 2, 3}, QStringLiteral("pos"), QStringLiteral("Position (x y z)")});
+    v.build(src);
+
+    // At its first column; the others are not lanes
+    REQUIRE(v.laneCount() == 2);
+    CHECK(v.column(0) == 0);
+    CHECK(v.components(0) == 3);
+    CHECK(v.column(1) == 1);
+    // The row missing a part is missing for the vector
+    CHECK(v.missingCount(0) == 1);
+
+    // Each sub-lane plays its column, as Strip shows it
+    Render rd{v, {1000, 300}, ViewMode::Strip, 100.};
+    std::vector<DataView::Cell> cells;
+    v.stripCells(0, 2, 0., rd.grid, rd.map, rd.em, false, cells);
+    const auto at = [&](int64_t row) {
+      for(const auto& c : cells)
+        if(c.valid && c.row == row)
+          return std::optional<float>{c.value};
+      return std::optional<float>{};
+    };
+    REQUIRE(at(3));
+    CHECK(*at(3) == 103.f);
+    v.stripCells(0, 1, 0., rd.grid, rd.map, rd.em, false, cells);
+    REQUIRE(at(3));
+    CHECK(*at(3) == 13.f);
+
+    // The tooltip names the part by the column, less the group's name
+    Render rows{v, {1000, 300}, ViewMode::Rows};
+    const auto l = rows.layout(v);
+    REQUIRE(l.shown == ViewMode::Rows);
+    const auto col = std::find_if(l.columns.begin(), l.columns.end(), [](const auto& c) {
+      return c.lane == 0 && c.component == 2;
+    });
+    REQUIRE(col != l.columns.end());
+    const QString tip = v.describe(
+        QPointF{col->rect.center().x(), l.body.top() + DataView::rowHeight * 1.5},
+        rows.bounds(), rows.options, rows.map, rows.em, rows.grid, rows.playhead);
+    INFO(tip.toStdString());
+    CHECK(tip.startsWith(QStringLiteral("pos, row 0: 100")));
+    rows(v);
+  });
+}

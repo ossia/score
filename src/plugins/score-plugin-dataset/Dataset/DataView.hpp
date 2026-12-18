@@ -14,6 +14,7 @@
 
 #include <score_plugin_dataset_export.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <span>
 #include <utility>
@@ -62,6 +63,17 @@ public:
     RowRange range;
     //! Index in the table of each lane's column
     std::vector<int> columns;
+
+    //! Columns shown as one lane, a sub-lane each, where the first of them
+    //! is in `columns`; the others are not lanes of their own.
+    struct Group
+    {
+      std::vector<int> columns;
+      QString name;
+      //! As shown: "Position (x y z)", "vec3"
+      QString unit;
+    };
+    std::vector<Group> groups;
   };
 
   //! What the outlets emit between and over the rows
@@ -262,6 +274,9 @@ private:
   struct Lane
   {
     int column{};
+    //! A group: its columns, one per sub-lane, and their names there
+    std::vector<int> members;
+    std::vector<QString> parts;
     Storage storage{};
     int width{1};
     QString name;
@@ -280,6 +295,19 @@ private:
 
   void buildTableLane(Lane& lane, int column);
   void buildOverviewLane(Lane& lane, int column, int64_t b0, int64_t b1);
+  void buildLanes(const Source& src, int64_t b0, int64_t b1);
+  void buildGroupLane(Lane& lane, const Source::Group& g, int64_t b0, int64_t b1);
+  //! The column and the float in it of sub-lane k
+  static int sourceColumn(const Lane& l, int k) noexcept
+  {
+    return l.members.empty() ? l.column : l.members[std::min<std::size_t>(k, l.members.size() - 1)];
+  }
+  static int sourceComponent(const Lane& l, int k) noexcept
+  {
+    return l.members.empty() ? k : 0;
+  }
+  //! The name of sub-lane k: x y z w, or the column's in a group
+  static QString partName(const Lane& l, int k);
 
   //! x of the data time ns, in copy k of the loop
   double xOf(double ns, double left, const TimeMap& map, int k) const noexcept
@@ -336,4 +364,9 @@ private:
 //! The text of a value of a cell, shorter than ~32 characters
 SCORE_PLUGIN_DATASET_EXPORT
 QString shortText(const ossia::value& v);
+
+class ProcessModel;
+//! The lanes of the outlets of a process: its columns played, its groups.
+SCORE_PLUGIN_DATASET_EXPORT
+DataView::Source viewSource(const ProcessModel& p);
 }

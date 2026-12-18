@@ -313,7 +313,90 @@ InspectorWidget::InspectorWidget(
     m_columns->setToolTip(tr("Checked: the column has an outlet"));
     m_columns->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     form->addRow(m_columns);
+    m_columns->setSelectionMode(QAbstractItemView::ExtendedSelection);
     connect(m_columns, &QListWidget::itemChanged, this, [this] { submitColumns(); });
+    connect(m_columns, &QListWidget::itemSelectionChanged, this, [this] {
+      updateGroupButtons();
+    });
+
+    // Columns of one number each, as one vector outlet
+    auto* groupRow = new QHBoxLayout;
+    groupRow->setSpacing(2);
+    m_group = new QToolButton{this};
+    m_group->setObjectName(QStringLiteral("group"));
+    m_group->setText(tr("Group as…"));
+    m_group->setToolTip(
+        tr("The columns selected (2 to 4 numbers) as one vector outlet, with a unit"));
+    m_group->setPopupMode(QToolButton::InstantPopup);
+    m_group->setMenu(new QMenu{m_group});
+    connect(m_group->menu(), &QMenu::aboutToShow, this, [this] {
+      auto* menu = m_group->menu();
+      menu->clear();
+      const auto rows = selectedRows();
+      const auto& t = process().table();
+      if(!t)
+        return;
+      std::vector<std::string> names;
+      names.reserve(rows.size());
+      for(int c : rows)
+        names.push_back(t->columns[c].name);
+      for(const auto& unit : groupUnits(int(rows.size())))
+      {
+        auto* act = menu->addAction(groupUnitName(unit, int(rows.size())));
+        act->setObjectName(QString::fromStdString(unit.empty() ? "vec" : unit));
+        connect(act, &QAction::triggered, this, [this, names, unit] {
+          auto groups = process().groups();
+          groups.push_back({groupName(names, unit), names, unit});
+          m_disp.submit(new SetGroups{process(), std::move(groups), m_ctx});
+        });
+      }
+    });
+    groupRow->addWidget(m_group);
+
+    m_ungroup = new QPushButton{tr("Ungroup"), this};
+    m_ungroup->setObjectName(QStringLiteral("ungroup"));
+    m_ungroup->setToolTip(tr("The groups of the columns selected: an outlet per column again"));
+    connect(m_ungroup, &QPushButton::clicked, this, [this] {
+      const auto& t = process().table();
+      if(!t)
+        return;
+      auto groups = process().groups();
+      for(int c : selectedRows())
+        std::erase_if(groups, [&](const ColumnGroup& g) {
+          return std::ranges::find(g.members, t->columns[c].name) != g.members.end();
+        });
+      if(groups != process().groups())
+        m_disp.submit(new SetGroups{process(), std::move(groups), m_ctx});
+    });
+    groupRow->addWidget(m_ungroup);
+
+    m_suggestGroups = new QPushButton{tr("Suggest"), this};
+    m_suggestGroups->setObjectName(QStringLiteral("suggestGroups"));
+    m_suggestGroups->setToolTip(
+        tr("Groups the columns that the names suggest: x y z, r g b, yaw pitch roll, "
+           "lat lon…"));
+    connect(m_suggestGroups, &QPushButton::clicked, this, [this] {
+      const auto& t = process().table();
+      if(!t)
+        return;
+      // Added to the groups there, for the columns in none
+      auto groups = process().groups();
+      for(auto& g : suggestGroups(t->columns))
+      {
+        const bool free = std::ranges::none_of(g.members, [&](const std::string& m) {
+          return std::ranges::any_of(groups, [&](const ColumnGroup& h) {
+            return std::ranges::find(h.members, m) != h.members.end();
+          });
+        });
+        if(free)
+          groups.push_back(std::move(g));
+      }
+      if(groups != process().groups())
+        m_disp.submit(new SetGroups{process(), std::move(groups), m_ctx});
+    });
+    groupRow->addWidget(m_suggestGroups);
+    groupRow->addStretch(1);
+    form->addRow(groupRow);
     connect(m_columnSearch, &QLineEdit::textChanged, this, [this](const QString& text) {
       for(int i = 0; i < m_columns->count(); i++)
         m_columns->item(i)->setHidden(
@@ -369,6 +452,7 @@ InspectorWidget::InspectorWidget(
     updateColumns();
   });
   con(proc, &ProcessModel::selectedColumnsChanged, this, [this] { updateColumns(); });
+  con(proc, &ProcessModel::groupsChanged, this, [this] { updateColumns(); });
   con(proc, &ProcessModel::timingChanged, this, [this] {
     m_timing->setCurrentIndex(int(process().timing()));
   });
@@ -629,14 +713,23 @@ void InspectorWidget::updateColumns()
     return;
   }
   const auto out = process().outputColumns();
+  // The group each column is played in
+  std::vector<int> groupOf(t->columns.size(), -1);
+  for(const auto& o : process().columnOutputs())
+    if(o.group >= 0)
+      for(int c : o.columns)
+        groupOf[c] = o.group;
   for(std::size_t i = 0; i < t->columns.size(); i++)
   {
     const auto& c = t->columns[i];
     QString label = QString::fromStdString(c.name);
     if(!c.unit.empty())
       label += QStringLiteral(" (%1)").arg(QString::fromStdString(c.unit));
+    if(groupOf[i] >= 0)
+      label += QStringLiteral("  → %1").arg(
+          QString::fromStdString(process().groups()[groupOf[i]].name));
     auto* item = new QListWidgetItem{label, m_columns};
-    item->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled);
+    item->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled | Qt::ItemIsSelectable);
     item->setCheckState(
         std::find(out.begin(), out.end(), int(i)) != out.end() ? Qt::Checked
                                                                : Qt::Unchecked);
@@ -646,6 +739,37 @@ void InspectorWidget::updateColumns()
   fitColumns();
 }
 
+std::vector<int> InspectorWidget::selectedRows() const
+{
+  std::vector<int> rows;
+  for(int i = 0; i < m_columns->count(); i++)
+    if(m_columns->item(i)->isSelected())
+      rows.push_back(i);
+  return rows;
+}
+
+void InspectorWidget::updateGroupButtons()
+{
+  const auto& t = process().table();
+  const auto rows = selectedRows();
+  bool groupable = t && rows.size() >= 2 && rows.size() <= 4;
+  bool grouped = false;
+  for(int c : rows)
+  {
+    if(!t || c >= std::ssize(t->columns))
+      continue;
+    const auto& name = t->columns[c].name;
+    const bool inGroup = std::ranges::any_of(process().groups(), [&](const ColumnGroup& g) {
+      return std::ranges::find(g.members, name) != g.members.end();
+    });
+    grouped = grouped || inGroup;
+    groupable = groupable && !inGroup && Dataset::groupable(t->columns[c]);
+  }
+  m_group->setEnabled(groupable);
+  m_ungroup->setEnabled(grouped);
+  m_suggestGroups->setEnabled(bool(t));
+}
+
 void InspectorWidget::fitColumns()
 {
   // As tall as its rows up to ten, then scrolled: a list is not one row tall
@@ -653,6 +777,7 @@ void InspectorWidget::fitColumns()
   const int row = n > 0 ? m_columns->sizeHintForRow(0) : m_columns->fontMetrics().height() + 4;
   m_columns->setFixedHeight(std::clamp(n, 1, maxColumnRows) * row + 2 * m_columns->frameWidth());
   m_columnSearch->setVisible(n > searchColumns);
+  updateGroupButtons();
 }
 
 void InspectorWidget::submitRecipe(Recipe r)
