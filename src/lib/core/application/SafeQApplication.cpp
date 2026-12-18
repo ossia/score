@@ -55,8 +55,15 @@ void SafeQApplication::DebugOutput(
   auto basename = basename_arr.constData();
   FILE* out_file = stderr;
 #if defined(_MSC_VER)
-  static LogFile logger;
-  out_file = logger.desc();
+  // Qt's own handler writes to stderr with this variable set, rather than to
+  // the system's log: so does this one rather than to score.log, e.g. for a
+  // process that reads the output of the score it starts.
+  static const bool force_stderr = qEnvironmentVariableIsSet("QT_FORCE_STDERR_LOGGING");
+  if(!force_stderr)
+  {
+    static LogFile logger;
+    out_file = logger.desc();
+  }
 #endif
 
   QByteArray localMsg = msg.toLocal8Bit();

@@ -84,7 +84,9 @@ int information(QWidget* parent, const QString& title, const QString& text)
   return notify(
       parent, title, text, QStringLiteral(":/icons/message_information.png"));
 #else
-  if(score::AppContext().applicationSettings.gui)
+  // Nobody to close it (a script drives the session, tests, offscreen): exec()
+  // would never return
+  if(interactiveSession())
   {
     auto msg = new QMessageBox{{}, title, text, QMessageBox::Ok, parent};
     msg->setIconPixmap(
@@ -96,7 +98,7 @@ int information(QWidget* parent, const QString& title, const QString& text)
   }
   else
   {
-    qDebug() << title << "\n" << text;
+    qInfo().noquote() << title + QStringLiteral(": ") + text;
     return 0;
   }
 #endif
@@ -107,7 +109,7 @@ int warning(QWidget* parent, const QString& title, const QString& text)
 #if defined(__EMSCRIPTEN__)
   return notify(parent, title, text, QStringLiteral(":/icons/message_warning.png"));
 #else
-  if(score::AppContext().applicationSettings.gui)
+  if(interactiveSession())
   {
     auto msg = new QMessageBox{{}, title, text, QMessageBox::Ok, parent};
     msg->setIconPixmap(score::get_pixmap(QStringLiteral(":/icons/message_warning.png")));
@@ -118,7 +120,7 @@ int warning(QWidget* parent, const QString& title, const QString& text)
   }
   else
   {
-    qDebug() << title << "\n" << text;
+    qWarning().noquote() << title + QStringLiteral(": ") + text;
     return 0;
   }
 #endif
