@@ -2504,6 +2504,13 @@ score_add_test(test_integration_view_mode_switch_zoom
   GUI
   PLUGINS score_plugin_scenario score_lib_process)
 
+# The scenario check around every command: linear in the size of the
+# scenario, and still reaching the scenarios nested in any process.
+score_add_test(test_integration_scenario_validity
+  SOURCES ScenarioValidityTest.cpp
+  APP
+  PLUGINS score_plugin_scenario score_plugin_nodal score_lib_process)
+
 # Score.pushCommand(): script edits replayed exactly by their handler on undo
 # and redo, whatever the JSON type of their payloads.
 if(TARGET score AND NOT EMSCRIPTEN)
