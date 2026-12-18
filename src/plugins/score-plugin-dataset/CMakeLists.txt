@@ -8,6 +8,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Table.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Units.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Groups.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/GpuOutputs.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Rows.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Stream.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/StreamWindow.hpp"
@@ -51,6 +52,7 @@ set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ApplicationPlugin.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Units.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Groups.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/GpuOutputs.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Stream.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/StreamWindow.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Reader.cpp"
@@ -167,6 +169,14 @@ if(SCORE_TESTING AND COMMAND score_add_test)
   # columns whose names go together grouped as one vector.
   score_add_test(score_plugin_dataset_units_test
     SOURCES tests/UnitsTest.cpp tests/GroupsTest.cpp
+    PLUGINS score_plugin_dataset)
+
+  # The columns as GPU data: fields of columns in any order, laid out as
+  # std430, std140, tight or a stride of one's own, a binding per field, in
+  # floats, halves, bytes or integers; vertices, missing values, and what a
+  # trail or a window draws as it plays.
+  score_add_test(score_plugin_dataset_gpu_pack_test
+    SOURCES tests/GpuPackTest.cpp
     PLUGINS score_plugin_dataset)
 
   # The Feather and Parquet readers on files of every codec written by pyarrow
