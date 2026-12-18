@@ -21,6 +21,10 @@ namespace score
 struct DocumentContext;
 class Command;
 }
+namespace Scenario
+{
+class ProcessModel;
+}
 namespace Scenario::Command
 {
 class Macro;
@@ -44,6 +48,9 @@ class SCORE_PLUGIN_JS_EXPORT EditJsContext : public QObject
   };
 
   MacroClear macro(const score::DocumentContext& doc);
+  QObject* createBoxAt(
+      const score::DocumentContext& doc, const Scenario::ProcessModel& scenar,
+      TimeVal start, TimeVal duration, double y);
 
 public:
   EditJsContext();
@@ -190,6 +197,8 @@ public:
   void setComment(QObject* sel, QString comment);
   W_SLOT(setComment)
 
+  //! A box whose time sync is a start point with a trigger, as one made from a
+  //! double-click in the scenario: it starts when triggered.
   QObject* createBox(QObject* obj, QString startTime, QString duration, double y);
   W_SLOT(createBox, (QObject*, QString, QString, double))
 

@@ -27,12 +27,11 @@
 // all on `Score.rootInterval()`, which always executes.
 //
 // It is NOT in a `Score.createBox` box, deliberately. `Macro::createBox`
-// (Scenario/Commands/CommandAPI.cpp:53) mints a brand-new start TimeSync; only
-// the scenario's own initial sync is ever marked a start point
-// (Scenario/Process/ScenarioModel.cpp:64 `start_tn.setStartPoint(true)`), and
+// (Scenario/Commands/CommandAPI.cpp:53) mints a brand-new start TimeSync, which
+// Score.createBox makes a start point with a trigger, as a double-click does;
 // `ossia::scenario::get_roots()`
 // (3rdparty/libossia/src/ossia/editor/scenario/detail/scenario_execution.cpp:25-39)
-// roots ONLY syncs with `is_start()`. A floating box never executes at all --
+// roots ONLY syncs with `is_start()`, and such a box waits for its trigger --
 // see tests/integration/GfxNestedIntervalTest.cpp:12-34.
 // The document's own `Scenario.1` is removed the way
 // tests/integration/live-edit/common.js:30-35 (`initBase`) and

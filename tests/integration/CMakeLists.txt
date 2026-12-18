@@ -2464,6 +2464,18 @@ if(TARGET score_plugin_lv2 OR TARGET score_test_vst3_edited_gain)
   endif()
 endif()
 
+# A box made by Score.createBox gets the trigger of a double-clicked one: it
+# waits for it when played, and plays once triggered.
+if(TARGET score AND TARGET score_plugin_js AND NOT EMSCRIPTEN)
+  score_add_test(test_integration_scripted_box_trigger
+    SOURCES ScriptedBoxTriggerTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process score_plugin_js
+    LIBS ${QT_PREFIX}::Network)
+  target_compile_definitions(test_integration_scripted_box_trigger PRIVATE
+    "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
+endif()
+
 # Triggers and conditions on an absent or disconnected device do not hold.
 if(TARGET score AND NOT EMSCRIPTEN)
   score_add_test(test_integration_missing_device_trigger
