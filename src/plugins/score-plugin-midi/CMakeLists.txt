@@ -57,7 +57,6 @@ set(SOURCE_FILES
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/Commands/CommandFactory.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/Inspector/MidiProcessInspector.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiProcess.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiBarGrid.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiPresenter.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiView.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Midi/MidiDrop.cpp"

@@ -1,4 +1,4 @@
-#include "MidiBarGrid.hpp"
+#include "BarGrid.hpp"
 
 #include <Process/Process.hpp>
 
@@ -11,9 +11,9 @@
 #include <QRectF>
 
 #include <wobjectimpl.h>
-W_OBJECT_IMPL(Midi::BarGrid)
+W_OBJECT_IMPL(Scenario::BarGrid)
 
-namespace Midi
+namespace Scenario
 {
 BarGrid::BarGrid(
     const Process::ProcessModel& proc, const Scenario::Settings::Model& settings,
