@@ -391,7 +391,7 @@ void DataView::buildTableLane(Lane& lane, int column)
   lane.column = column;
   lane.storage = info.storage;
   lane.name = QString::fromStdString(info.name);
-  lane.unit = QString::fromStdString(info.unit);
+  lane.unit = unitLabel(info.unit);
 
   // The runs of missing cells, as playback sees them
   {
@@ -511,7 +511,7 @@ void DataView::buildOverviewLane(Lane& lane, int column, int64_t b0, int64_t b1)
   lane.column = column;
   lane.storage = info.storage;
   lane.name = QString::fromStdString(info.name);
-  lane.unit = QString::fromStdString(info.unit);
+  lane.unit = unitLabel(info.unit);
   lane.missingCount = info.nonFinite;
 
   const int32_t s0 = column < std::ssize(ov.firstSeries) ? ov.firstSeries[column] : -1;

@@ -1254,6 +1254,18 @@ TEST_CASE("Dataset import dialog: the preview's headers and the summary line", "
       CHECK(preview->item(0, 0)->background().style() == Qt::NoBrush);
     }
 
+    SECTION("a unit ossia has: its name there")
+    {
+      auto d = open("wind.csv", "time,wind (m s-1),gust [km/h],temp (degC)\n0,1,2,3\n1,2,3,4\n");
+      auto* preview = d->findChild<QTableWidget*>("preview");
+      REQUIRE(preview);
+      REQUIRE(preview->columnCount() == 4);
+      CHECK(preview->horizontalHeaderItem(1)->text() == QStringLiteral("wind (m/s)"));
+      CHECK(preview->horizontalHeaderItem(2)->text() == QStringLiteral("gust (km/h)"));
+      CHECK(preview->horizontalHeaderItem(3)->text() == QStringLiteral("temp (degC)"));
+      CHECK(preview->horizontalHeaderItem(3)->toolTip() == QStringLiteral("int"));
+    }
+
     SECTION("rows, columns, times and duration")
     {
       auto d = open("sensors.csv", "time,x,y\n0.01,1,10\n20,2,20\n45,3,30\n");

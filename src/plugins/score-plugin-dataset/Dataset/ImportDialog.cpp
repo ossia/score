@@ -28,6 +28,7 @@
 #include <QVBoxLayout>
 
 #include <Dataset/Segmented.hpp>
+#include <Dataset/Units.hpp>
 
 #include <cmath>
 #include <limits>
@@ -714,7 +715,7 @@ void ImportDialog::fillPreview()
       unit = m_probe.units[c];
     QString h = QString::fromStdString(name.empty() ? m_probe.names[c] : name);
     if(!unit.empty())
-      h += QStringLiteral(" (%1)").arg(QString::fromStdString(unit));
+      h += QStringLiteral(" (%1)").arg(unitLabel(unit));
     auto* item = new QTableWidgetItem{h};
     if(c < std::ssize(m_probe.types))
       item->setToolTip(typeName(m_probe.types[c]));

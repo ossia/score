@@ -38,6 +38,7 @@
 #include <QUrl>
 
 #include <Dataset/Commands/Commands.hpp>
+#include <Dataset/Units.hpp>
 #include <Dataset/ConvertToAutomations.hpp>
 #include <Dataset/ImportDialog.hpp>
 #include <Dataset/Segmented.hpp>
@@ -724,7 +725,7 @@ void InspectorWidget::updateColumns()
     const auto& c = t->columns[i];
     QString label = QString::fromStdString(c.name);
     if(!c.unit.empty())
-      label += QStringLiteral(" (%1)").arg(QString::fromStdString(c.unit));
+      label += QStringLiteral(" (%1)").arg(unitLabel(c.unit));
     if(groupOf[i] >= 0)
       label += QStringLiteral("  → %1").arg(
           QString::fromStdString(process().groups()[groupOf[i]].name));
