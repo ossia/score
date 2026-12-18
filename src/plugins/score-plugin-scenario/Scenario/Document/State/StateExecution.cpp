@@ -24,6 +24,7 @@ StateComponentBase::StateComponentBase(
     : Execution::Component{ctx, "Executor::State", nullptr}
     , m_model{&element}
     , m_ev{std::move(ev)}
+    , m_execState{ctx.execState}
     , m_node{ossia::make_node<ossia::nodes::state_writer>(
           *ctx.execState,
           Engine::score_to_ossia::state(
@@ -34,20 +35,23 @@ StateComponentBase::StateComponentBase(
 
   system().setup.register_node({}, {}, m_node);
 
-  auto rebuild = [this, st = std::weak_ptr{ctx.execState}] {
+  auto rebuild = [this] {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
-    if(!m_model)
-      return;
-    if(auto dl = st.lock())
+    // The first change of a pass of the event loop is sent at once; the next
+    // ones, e.g. thousands of processes added to the interval this state
+    // starts, once at the next pass: each conversion is of the whole state.
+    if(m_rebuildsThisPass++ == 0)
     {
-      in_exec(
-          [n = m_node,
-           x = Engine::score_to_ossia::state(
-               *m_model, *dl, Engine::score_to_ossia::StatePlay::Execution),
-           dl]() mutable {
-        OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-        n->data = std::move(x);
-      });
+      QMetaObject::invokeMethod(this, [this] {
+        m_rebuildsThisPass = 0;
+        if(std::exchange(m_rebuildPending, false))
+          rebuildNow();
+      }, Qt::QueuedConnection);
+      rebuildNow();
+    }
+    else
+    {
+      m_rebuildPending = true;
     }
   };
   connect(&element, &Scenario::StateModel::sig_statesUpdated, this, rebuild);
@@ -59,6 +63,24 @@ StateComponentBase::StateComponentBase(
       if(!referrer || referrer == m_model.data())
         rebuild();
     });
+}
+
+void StateComponentBase::rebuildNow()
+{
+  OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  if(!m_model || !m_node)
+    return;
+  if(auto dl = m_execState.lock())
+  {
+    in_exec(
+        [n = m_node,
+         x = Engine::score_to_ossia::state(
+             *m_model, *dl, Engine::score_to_ossia::StatePlay::Execution),
+         dl]() mutable {
+      OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+      n->data = std::move(x);
+    });
+  }
 }
 
 void StateComponentBase::onDelete() const

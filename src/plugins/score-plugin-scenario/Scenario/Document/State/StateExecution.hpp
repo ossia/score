@@ -73,11 +73,17 @@ public:
   const std::shared_ptr<ossia::nodes::state_writer>& node() const { return m_node; }
 
 protected:
+  //! What the state sends, converted again for its node
+  void rebuildNow();
+
   QPointer<const Scenario::StateModel> m_model;
   std::shared_ptr<ossia::time_event> m_ev;
+  std::weak_ptr<ossia::execution_state> m_execState;
   std::shared_ptr<ossia::nodes::state_writer> m_node;
   score::hash_map<Id<Process::ProcessModel>, std::shared_ptr<ProcessComponent>>
       m_processes;
+  int m_rebuildsThisPass{};
+  bool m_rebuildPending{};
 };
 
 class SCORE_PLUGIN_SCENARIO_EXPORT StateComponent final

@@ -15,6 +15,7 @@
 #include <score/tools/std/Optional.hpp>
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/small_vector.hpp>
 #include <ossia/detail/ssize.hpp>
 
 #include <QString>
@@ -22,17 +23,6 @@
 
 #include <set>
 #include <vector>
-namespace Process
-{
-static QStringList toStringList(const State::AddressAccessor& addr)
-{
-  QStringList l;
-  l += addr.address.device;
-  l += addr.address.path;
-  return l;
-}
-}
-
 namespace Scenario
 {
 static Process::MessageNode* try_getNodeFromString_impl(
@@ -155,20 +145,32 @@ static void cleanupNode(Process::MessageNode& rootNode)
   }
 }
 
-static bool match(Process::MessageNode& node, const State::Message& mess)
+//! The names of a message's address from its last one to its device. A
+//! message is matched against every node of the state: they are listed once.
+using ReversedNames = ossia::small_vector<QString, 8>;
+static ReversedNames reversedNames(const State::AddressAccessor& addr)
 {
-  Process::MessageNode* n = &node;
+  ReversedNames r;
+  r.reserve(addr.address.path.size() + 1);
+  for(auto it = addr.address.path.crbegin(); it != addr.address.path.crend(); ++it)
+    r.push_back(*it);
+  r.push_back(addr.address.device);
+  return r;
+}
 
-  QStringList path = Process::toStringList(mess.address);
-  std::reverse(path.begin(), path.end());
+static bool match(
+    const Process::MessageNode& node, const ReversedNames& path,
+    const State::DestinationQualifiers& qualifiers)
+{
+  const Process::MessageNode* n = &node;
+
   int i = 0;
-  int imax = std::ssize(path);
+  const int imax = std::ssize(path);
   while(n->parent() && i < imax)
   {
-    if(n->name.name == path.at(i))
+    if(n->name.name == path[i])
     {
-      if(i == imax - 1 && !n->parent()->parent()
-         && mess.address.qualifiers == n->name.qualifiers)
+      if(i == imax - 1 && !n->parent()->parent() && qualifiers == n->name.qualifiers)
       {
         return true;
       }
@@ -286,13 +288,15 @@ static void nodePruneAction(
 
 static void nodeInsertAction(
     Process::MessageNode& node, State::MessageList& msg,
-    const Id<Process::ProcessModel>& proc, ProcessPosition pos)
+    std::vector<ReversedNames>& names, const Id<Process::ProcessModel>& proc,
+    ProcessPosition pos)
 {
   auto it = msg.begin();
+  auto names_it = names.begin();
   while(it != msg.end())
   {
     const auto& mess = *it;
-    if(match(node, mess))
+    if(match(node, *names_it, mess.address.qualifiers))
     {
       switch(pos)
       {
@@ -310,21 +314,24 @@ static void nodeInsertAction(
       }
 
       it = msg.erase(it);
+      names_it = names.erase(names_it);
     }
     else
     {
       ++it;
+      ++names_it;
     }
   }
 }
 
 static void rec_updateTree(
     Process::MessageNode& node, State::MessageList& lst,
-    const Id<Process::ProcessModel>& proc, ProcessPosition pos)
+    std::vector<ReversedNames>& names, const Id<Process::ProcessModel>& proc,
+    ProcessPosition pos)
 {
   // If the message is in the tree, we add the process value.
   auto n = lst.size();
-  nodeInsertAction(node, lst, proc, pos);
+  nodeInsertAction(node, lst, names, proc, pos);
   if(lst.size() == n) // No nodes were added / updated
   {
     nodePruneAction(node, proc, pos);
@@ -332,7 +339,7 @@ static void rec_updateTree(
 
   for(auto& child : node)
   {
-    rec_updateTree(child, lst, proc, pos);
+    rec_updateTree(child, lst, names, proc, pos);
   }
 
   cleanupNode(node);
@@ -555,10 +562,15 @@ void updateTreeWithMessageList(
   // When the tree has been visited, if there are remaining addresses in lst,
   // we insert them in the tree.
 
+  std::vector<ReversedNames> names;
+  names.reserve(lst.size());
+  for(const auto& mess : lst)
+    names.push_back(reversedNames(mess.address));
+
   // We don't perform anything on the root node
   for(auto& child : rootNode)
   {
-    rec_updateTree(child, lst, proc, pos);
+    rec_updateTree(child, lst, names, proc, pos);
   }
 
   // Handle the remaining messages
