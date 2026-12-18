@@ -16,12 +16,15 @@
 #include <QFile>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QScrollBar>
+#include <QSplitter>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QToolButton>
-#include <QTreeWidget>
 
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/Editor.hpp>
@@ -192,31 +195,22 @@ TEST_CASE("Dataset editor: the grid reads the table", "[dataset][editor]")
     CHECK_FALSE(m.flags(m.index(1, 0)) & Qt::ItemIsEditable);
     CHECK(m.flags(m.index(1, 1)) & Qt::ItemIsEditable);
 
-    // The column list and its statistics
-    auto* cols = editor.findChild<QTreeWidget*>("columns");
+    // The columns of the toolbar's menu
+    auto* cols = editor.findChild<QListWidget*>("columns");
     REQUIRE(cols);
-    REQUIRE(cols->topLevelItemCount() == 4);
-    auto* speed = cols->topLevelItem(0);
-    CHECK(speed->text(0) == "speed");
-    CHECK(speed->text(1) == "m/s");
-    CHECK(speed->text(2) == "float (numeric)");
-    CHECK(speed->text(3) == "0");
-    CHECK(speed->text(4) == "15");
-    CHECK(speed->text(6) == "2");
-    CHECK(cols->topLevelItem(1)->text(2) == "vec2 (numeric)");
-    CHECK(cols->topLevelItem(2)->text(2) == "lists (ragged)");
-    CHECK(cols->topLevelItem(3)->text(2) == "text (generic)");
-    CHECK(cols->topLevelItem(3)->text(6) == "1");
+    REQUIRE(cols->count() == 4);
+    CHECK(cols->item(0)->text() == "speed (m/s)");
+    CHECK(cols->item(3)->text() == "label");
 
     // The checkboxes are the outlets: one undo step
     auto& stack = doc->commandStack();
     const int before = stack.currentIndex();
-    cols->topLevelItem(2)->setCheckState(0, Qt::Unchecked);
+    cols->item(2)->setCheckState(Qt::Unchecked);
     CHECK(stack.currentIndex() == before + 1);
     CHECK(data.selectedColumns() == std::vector<int>{0, 1, 3});
     stack.undo();
     CHECK(data.selectedColumns().empty());
-    CHECK(cols->topLevelItem(2)->checkState(0) == Qt::Checked);
+    CHECK(cols->item(2)->checkState() == Qt::Checked);
 
     // Other time units, and no time column
     CHECK(timeText(*table, 3, TimeUnit::Seconds) == "3");
@@ -362,11 +356,12 @@ TEST_CASE("Dataset editor: a drag on the plot sets the rows played", "[dataset][
     editor.resize(1000, 700);
     editor.show();
     auto* plot = editor.findChild<QWidget*>("plot");
-    auto* clear = editor.findChild<QToolButton*>("clearRange");
+    auto* clear = editor.findChild<QToolButton*>("rangeChip");
     REQUIRE(plot);
     REQUIRE(clear);
     REQUIRE(waitFor([&] { return plot->width() > 100; }));
-    CHECK_FALSE(clear->isEnabled());
+    // The chip is there when a range is
+    CHECK(clear->isHidden());
 
     // 2.5 s to 7.5 s of the 10 s of the rows
     const double w = plot->width();
@@ -374,7 +369,10 @@ TEST_CASE("Dataset editor: a drag on the plot sets the rows played", "[dataset][
     drag(*plot, 0.25 * w, 0.75 * w);
     CHECK(stack.currentIndex() == before + 1);
     CHECK(data.range() == RowRange{3, 7});
-    CHECK(clear->isEnabled());
+    CHECK(!clear->isHidden());
+    CHECK(clear->text() == QStringLiteral("3-7 s"));
+    // The close mark is the style's icon, not a glyph of the text
+    CHECK_FALSE(clear->icon().isNull());
 
     // Right to left is the same
     stack.undo();
@@ -386,10 +384,14 @@ TEST_CASE("Dataset editor: a drag on the plot sets the rows played", "[dataset][
     stack.redo();
     CHECK(data.range() == RowRange{3, 7});
 
-    // A click is not a selection
+    // A click is not a selection: it picks the column of the card
     const int clicked = stack.currentIndex();
+    // The last lane is "label": the middle of the view is another
+    editor.setCardColumn(3);
     drag(*plot, 0.5 * w, 0.5 * w);
     CHECK(stack.currentIndex() == clicked);
+    CHECK(editor.cardColumn() >= 0);
+    CHECK(editor.cardColumn() != 3);
 
     // Clear: every row, one step
     clear->click();
@@ -778,5 +780,189 @@ TEST_CASE("Dataset editor: millions of rows", "[dataset][editor][large]")
     CHECK(editor.tableModel().rowCount() == n);
     CHECK(cell(editor.tableModel(), int(n - 1), 1) == QString::number(n - 1));
     CHECK(scroll < 1000);
+  });
+}
+
+TEST_CASE("Dataset editor: the card of a column", "[dataset][editor][card]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = embedded(*doc, makeTable());
+    Editor editor{data, doc->context(), nullptr};
+    const auto text = [&](const char* name) {
+      auto* l = editor.findChild<QLabel*>(name);
+      REQUIRE(l);
+      return l->text();
+    };
+    auto* box = editor.findChild<QComboBox*>("cardColumn");
+    REQUIRE(box);
+    REQUIRE(box->count() == 4);
+
+    // The first column with an outlet
+    CHECK(editor.cardColumn() == 0);
+    CHECK(box->currentText() == "speed");
+    CHECK(text("cardUnit") == "m/s");
+    CHECK(text("cardType") == "float (numeric)");
+    CHECK(text("cardMin") == "0");
+    CHECK(text("cardMax") == "15");
+    // 0, 1.5, 4.5, ... 15 without rows 2 and 9
+    CHECK(text("cardMean") == QString::number((0 + 1 + 3 + 4 + 5 + 6 + 7 + 8 + 10) * 1.5 / 9., 'g', 6));
+    CHECK(text("cardMissing") == "2");
+
+    // Its histogram counts the values that are there
+    auto* chart = editor.findChild<QWidget*>("cardChart");
+    REQUIRE(chart);
+
+    // Chosen in its box, or from the grid
+    box->setCurrentIndex(1);
+    CHECK(editor.cardColumn() == 1);
+    CHECK(text("cardType") == "vec2");
+    CHECK(text("cardUnit") == QStringLiteral("—"));
+    auto* view = editor.findChild<QTableView*>("table");
+    REQUIRE(view);
+    view->setCurrentIndex(editor.tableModel().index(2, 3));
+    CHECK(editor.cardColumn() == 2);
+    CHECK(box->currentIndex() == 2);
+    CHECK(text("cardType") == "lists");
+    view->setCurrentIndex(editor.tableModel().index(2, 4));
+    CHECK(text("cardType") == "string");
+    CHECK(text("cardMissing") == "1");
+    CHECK(text("cardMin").isEmpty());
+
+    // Follows the table: an edited cell changes the statistics
+    editor.setCardColumn(0);
+    REQUIRE(editor.tableModel().setData(editor.tableModel().index(3, 1), "100", Qt::EditRole));
+    CHECK(text("cardMax") == "100");
+    doc->commandStack().undo();
+    CHECK(text("cardMax") == "15");
+
+    // The card can be put away
+    auto* toggle = editor.findChild<QToolButton*>("cardToggle");
+    auto* card = editor.findChild<QWidget*>("card");
+    REQUIRE(toggle);
+    REQUIRE(card);
+    editor.show();
+    CHECK(card->isVisible());
+    toggle->click();
+    CHECK_FALSE(card->isVisible());
+    toggle->click();
+    CHECK(card->isVisible());
+  });
+}
+
+TEST_CASE("Dataset editor: the toolbar's reading and columns", "[dataset][editor]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = embedded(*doc, makeTable());
+    auto& stack = doc->commandStack();
+    Editor editor{data, doc->context(), nullptr};
+    editor.resize(1000, 640);
+    editor.show();
+    waitFor([] { return false; }, 100);
+    auto* curves = editor.findChild<QToolButton*>("modeCurves");
+    auto* strip = editor.findChild<QToolButton*>("modeStrip");
+    auto* rows = editor.findChild<QToolButton*>("modeRows");
+    auto* delta = editor.findChild<QToolButton*>("delta");
+    REQUIRE(curves);
+    REQUIRE(strip);
+    REQUIRE(rows);
+    REQUIRE(delta);
+    CHECK(curves->isChecked());
+    CHECK_FALSE(delta->isVisible());
+
+    // The layer's reading: one undo step, and the layer's change shows here
+    int before = stack.currentIndex();
+    strip->click();
+    CHECK(stack.currentIndex() == before + 1);
+    CHECK(data.viewMode() == ViewMode::Strip);
+    CHECK(strip->isChecked());
+    CHECK(delta->isVisible());
+    delta->click();
+    CHECK(data.stripDelta());
+    CHECK(stack.currentIndex() == before + 2);
+    stack.undo();
+    stack.undo();
+    CHECK(data.viewMode() == ViewMode::Curves);
+    CHECK(curves->isChecked());
+    CHECK_FALSE(delta->isChecked());
+    data.setViewMode(ViewMode::Rows);
+    CHECK(rows->isChecked());
+    CHECK_FALSE(delta->isVisible());
+
+    // The columns: searched, all, none then one
+    auto* list = editor.findChild<QListWidget*>("columns");
+    auto* search = editor.findChild<QLineEdit*>("columnSearch");
+    auto* all = editor.findChild<QToolButton*>("allColumns");
+    auto* none = editor.findChild<QToolButton*>("noColumns");
+    REQUIRE(list);
+    REQUIRE(search);
+    REQUIRE(all);
+    REQUIRE(none);
+    search->setText("p");
+    CHECK_FALSE(list->item(0)->isHidden()); // speed
+    CHECK_FALSE(list->item(1)->isHidden()); // pos
+    CHECK_FALSE(list->item(2)->isHidden()); // spec
+    CHECK(list->item(3)->isHidden());       // label
+    search->setText("pos");
+    // None of the ones shown: the others stay, one step
+    before = stack.currentIndex();
+    none->click();
+    CHECK(stack.currentIndex() == before + 1);
+    CHECK(data.selectedColumns() == std::vector<int>{0, 2, 3});
+    CHECK(list->item(1)->checkState() == Qt::Unchecked);
+    // None of all of them: nothing to play, nothing done until one is
+    // checked again
+    search->clear();
+    none->click();
+    CHECK(stack.currentIndex() == before + 1);
+    list->item(3)->setCheckState(Qt::Checked);
+    CHECK(stack.currentIndex() == before + 2);
+    CHECK(data.selectedColumns() == std::vector<int>{3});
+    all->click();
+    CHECK(stack.currentIndex() == before + 3);
+    CHECK(data.selectedColumns().empty());
+  });
+}
+
+TEST_CASE("Dataset editor: narrow, its parts are stacked", "[dataset][editor]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = embedded(*doc, makeTable());
+    Editor editor{data, doc->context(), nullptr};
+    // A window, whatever it was docked in
+    CHECK(editor.size() == QSize(1000, 640));
+    editor.show();
+    auto* split = editor.findChild<QSplitter*>("split");
+    REQUIRE(split);
+    REQUIRE(waitFor([&] { return editor.width() >= 1000; }));
+    CHECK(split->orientation() == Qt::Horizontal);
+
+    // A side panel's width
+    editor.resize(360, 900);
+    REQUIRE(waitFor([&] { return editor.width() == 360; }));
+    CHECK(split->orientation() == Qt::Vertical);
+    auto* card = editor.findChild<QWidget*>("card");
+    auto* plot = editor.findChild<QWidget*>("plot");
+    REQUIRE(card);
+    REQUIRE(plot);
+    CHECK(card->geometry().top() > plot->geometry().bottom());
+
+    editor.resize(Editor::narrowWidth + 10, 640);
+    REQUIRE(waitFor([&] { return editor.width() == Editor::narrowWidth + 10; }));
+    CHECK(split->orientation() == Qt::Horizontal);
+
+    // Docked, then out of the dock: the size of a window again
+    QWidget dock;
+    dock.resize(300, 1200);
+    editor.setParent(&dock);
+    editor.resize(300, 1200);
+    editor.setParent(nullptr);
+    CHECK(editor.size() == QSize(1000, 640));
+    editor.close();
   });
 }

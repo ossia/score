@@ -25,7 +25,6 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Executor.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ImportDialog.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DropHandler.hpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Plot.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DataView.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerView.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerFactory.hpp"
@@ -62,7 +61,6 @@ set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Executor.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ImportDialog.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DropHandler.cpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Plot.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DataView.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerView.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/LayerFactory.cpp"
@@ -324,7 +322,9 @@ if(SCORE_TESTING AND COMMAND score_add_test)
   endif()
 
   # The editor offscreen: the grid read from the table, the filter, the
-  # range chosen on the plot and cells edited, each one undo step.
+  # range chosen on the view, the column card, the reading and the columns
+  # chosen in the toolbar, cells edited, each one undo step; its parts
+  # stacked when it is narrow.
   score_add_test(score_plugin_dataset_editor_test
     APP
     SOURCES tests/EditorTest.cpp
