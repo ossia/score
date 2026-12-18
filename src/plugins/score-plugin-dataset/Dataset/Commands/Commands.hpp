@@ -47,6 +47,9 @@ namespace Dataset
 /**
  * @brief Reference or embed.
  *
+ * The user only ever embeds: going back to the file is undo. Referencing is
+ * part of choosing another file (ChangeFile).
+ *
  * Keeps the table embedded: undone or redone, that table is embedded again,
  * whatever was read meanwhile. Referencing an embedded table keeps it here:
  * the file read in its place may differ, and undo gives the embedded table
@@ -54,7 +57,7 @@ namespace Dataset
  */
 class SCORE_PLUGIN_DATASET_EXPORT SetStorage final : public score::Command
 {
-  SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetStorage, "Set data storage")
+  SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetStorage, "Embed data")
 public:
   SetStorage(const ProcessModel& p, StorageMode s);
   ~SetStorage() override;

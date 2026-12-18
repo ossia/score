@@ -29,6 +29,8 @@
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/Editor.hpp>
 #include <Dataset/Model.hpp>
+#include <Dataset/Segmented.hpp>
+#include <score/model/Skin.hpp>
 #include <Dataset/TableEdit.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -371,8 +373,11 @@ TEST_CASE("Dataset editor: a drag on the plot sets the rows played", "[dataset][
     CHECK(data.range() == RowRange{3, 7});
     CHECK(!clear->isHidden());
     CHECK(clear->text() == QStringLiteral("3-7 s"));
-    // The close mark is the style's icon, not a glyph of the text
-    CHECK_FALSE(clear->icon().isNull());
+    // The close mark is drawn by the chip, not a glyph of the text
+    auto* chip = dynamic_cast<ChipButton*>(clear);
+    REQUIRE(chip);
+    CHECK(chip->closeMark());
+    CHECK(!chip->text().contains(QChar(0x2715)));
 
     // Right to left is the same
     stack.undo();
@@ -964,5 +969,69 @@ TEST_CASE("Dataset editor: narrow, its parts are stacked", "[dataset][editor]")
     editor.setParent(nullptr);
     CHECK(editor.size() == QSize(1000, 640));
     editor.close();
+  });
+}
+
+// The time-range chip's close mark: a cross of the stroke of score's other
+// close marks, light on the chip at rest, the skin's accent under the mouse,
+// and away from the text (it was the style's dialog close icon: dark on the
+// dark chip).
+TEST_CASE("Dataset editor: the time-range chip's close mark reads on the chip", "[dataset][editor][range]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    const auto& skin = score::Skin::instance();
+    ChipButton chip{QStringLiteral("3-7 s"), nullptr};
+    chip.setCloseMark(true);
+    chip.resize(chip.sizeHint());
+    // Room for the text and the mark
+    ChipButton plain{QStringLiteral("3-7 s"), nullptr};
+    CHECK(chip.sizeHint().width() == plain.sizeHint().width() + ChipButton::closeMarkRoom);
+    const QRectF mark = chip.closeMarkRect();
+    CHECK(mark.width() == ChipButton::closeMarkSide);
+    CHECK(mark.right() <= chip.width() - 6.);
+    CHECK(std::abs(mark.center().y() - chip.height() / 2.) <= 0.5);
+
+    // The brightest pixel of the mark against the chip's fill
+    const auto strongest = [&](const QImage& img) {
+      const QColor fill = img.pixelColor(int(mark.left()) - 3, chip.height() / 2);
+      int best = 0;
+      QColor at;
+      for(int y = int(mark.top()); y <= int(mark.bottom()); y++)
+        for(int x = int(mark.left()); x <= int(mark.right()); x++)
+        {
+          const QColor c = img.pixelColor(x, y);
+          const int d = std::abs(c.red() - fill.red()) + std::abs(c.green() - fill.green())
+                        + std::abs(c.blue() - fill.blue());
+          if(d > best)
+          {
+            best = d;
+            at = c;
+          }
+        }
+      return std::pair{best, at};
+    };
+    const auto [rest, restColor] = strongest(chip.grab().toImage());
+    INFO("rest " << restColor.name().toStdString());
+    // As light as score's close_off icon on the chip: far from its fill
+    CHECK(rest > 300);
+    CHECK(restColor.red() == restColor.green());
+
+    // Under the mouse: the accent
+    chip.setAttribute(Qt::WA_UnderMouse, true);
+    const auto [hover, hoverColor] = strongest(chip.grab().toImage());
+    INFO("hover " << hoverColor.name().toStdString());
+    CHECK(hover > 200);
+    const QColor accent = skin.Emphasis1.main.brush.color();
+    CHECK(std::abs(hoverColor.green() - accent.green()) < 40);
+    CHECK(std::abs(hoverColor.blue() - accent.blue()) < 40);
+    CHECK(hoverColor.red() < 100);
+
+    // No mark: nothing drawn there
+    plain.setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    plain.resize(chip.size());
+    const QImage none = plain.grab().toImage();
+    const QColor fill = none.pixelColor(int(mark.left()) - 3, chip.height() / 2);
+    for(int x = int(mark.left()); x <= int(mark.right()); x++)
+      CHECK(none.pixelColor(x, int(mark.center().y())) == fill);
   });
 }

@@ -23,18 +23,28 @@
 #include <QCoreApplication>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QFile>
+#include <QLineEdit>
+#include <QLabel>
 #include <QListWidget>
+#include <QPushButton>
 #include <QStandardItemModel>
+#include <QToolButton>
 #include <QTemporaryDir>
 #include <QThread>
 
 #include <Dataset/Commands/Commands.hpp>
+#include <Dataset/ImportDialog.hpp>
 #include <Dataset/Inspector.hpp>
 #include <Dataset/Model.hpp>
+#include <Dataset/Segmented.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
+#include <score_test/Events.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Project.hpp>
+
+#include <atomic>
 
 using namespace score::test;
 using namespace Dataset;
@@ -156,11 +166,6 @@ void uncheck(QListWidget& list, const QString& prefix, bool checked = false)
   FAIL("no column " << prefix.toStdString());
 }
 
-bool itemEnabled(QComboBox& c, int i)
-{
-  auto* m = qobject_cast<QStandardItemModel*>(c.model());
-  return m && m->item(i) && m->item(i)->isEnabled();
-}
 }
 
 TEST_CASE("Dataset inspector: a cable stays on its column", "[dataset][inspector][cable]")
@@ -456,9 +461,21 @@ TEST_CASE("Dataset inspector: one undo step per edit", "[dataset][inspector]")
       CHECK(check());
     };
 
+    auto segmented = [&](const char* name) {
+      auto* c = inspector.findChild<Segmented*>(name);
+      REQUIRE(c);
+      return c;
+    };
     oneStep(
-        [&] { combo("timing")->setCurrentIndex(int(Timing::Internal)); },
+        [&] { segmented("timing")->button(int(Timing::Internal))->click(); },
         [&] { return data.timing() == Timing::Internal; });
+    CHECK(segmented("timing")->currentIndex() == int(Timing::Internal));
+    // The same option again: nothing
+    {
+      const int before = stack.currentIndex();
+      segmented("timing")->button(int(Timing::Internal))->click();
+      CHECK(stack.currentIndex() == before);
+    }
     oneStep(
         [&] { combo("interpolation")->setCurrentIndex(int(Interpolation::Cubic)); },
         [&] { return data.interpolation() == Interpolation::Cubic; });
@@ -477,13 +494,15 @@ TEST_CASE("Dataset inspector: one undo step per edit", "[dataset][inspector]")
     {
       auto* rate = inspector.findChild<QDoubleSpinBox*>("rate");
       REQUIRE(rate);
-      CHECK_FALSE(rate->isEnabled());
+      // Times in a unit: no rate to ask, not even greyed
+      CHECK(rate->isHidden());
       oneStep(
           [&] {
         auto* unit = combo("timeUnit");
         unit->setCurrentIndex(unit->findData(int(TimeUnit::SampleIndex)));
       },
           [&] { return data.recipe().timeUnit == TimeUnit::SampleIndex; });
+      CHECK_FALSE(rate->isHidden());
       CHECK(rate->isEnabled());
       CHECK(rate->suffix().contains("samples"));
       waitLoaded(data);
@@ -498,36 +517,51 @@ TEST_CASE("Dataset inspector: one undo step per edit", "[dataset][inspector]")
       stack.undo();
       stack.undo();
       CHECK(data.recipe().timeUnit == TimeUnit::Milliseconds);
-      CHECK_FALSE(rate->isEnabled());
+      CHECK(rate->isHidden());
       waitLoaded(data);
     }
 
-    // Storage: a referenced file can be embedded and referenced again
-    auto* storage = combo("storage");
-    CHECK(itemEnabled(*storage, 0));
-    CHECK(itemEnabled(*storage, 1));
-    oneStep(
-        [&] { storage->setCurrentIndex(1); },
-        [&] { return data.storage() == StorageMode::Embedded; });
+    // Storage: a referenced file is embedded by one action, one step, and
+    // nothing offers to go back to the file but undo
+    auto* embed = inspector.findChild<QPushButton*>("embed");
+    auto* storageState = inspector.findChild<QLabel*>("storageState");
+    REQUIRE(embed);
+    REQUIRE(storageState);
+    CHECK(inspector.findChildren<Segmented*>("storage").isEmpty());
+    CHECK(embed->isVisibleTo(&inspector));
+    CHECK(embed->isEnabled());
+    CHECK(storageState->text() == "Linked to the file");
+    oneStep([&] { embed->click(); }, [&] { return data.storage() == StorageMode::Embedded; });
+    CHECK(stack.undoable().top()->description() == "Embed data");
+    CHECK_FALSE(embed->isVisibleTo(&inspector));
+    CHECK(storageState->text() == "Embedded in the document");
+    for(auto* w : inspector.findChildren<QAbstractButton*>())
+      if(w->isVisibleTo(&inspector))
+        CHECK_FALSE(w->text().contains("Link", Qt::CaseInsensitive));
     // Embedded: the recipe reads nothing
     CHECK_FALSE(combo("timeUnit")->isEnabled());
+    // Undo links it again
+    stack.undo();
+    CHECK(data.storage() == StorageMode::Reference);
+    CHECK(embed->isVisibleTo(&inspector));
+    stack.redo();
+    CHECK(data.storage() == StorageMode::Embedded);
 
-    // Without a file there is nothing to reference
+    // Embedded without a file: nothing to do
     auto& lone = addDataset(*doc);
     lone.setStorage(StorageMode::Embedded);
     lone.setTable(data.table());
     InspectorWidget loneInspector{lone, dc, nullptr};
-    auto* loneStorage = loneInspector.findChild<QComboBox*>("storage");
-    REQUIRE(loneStorage);
-    CHECK(loneStorage->currentIndex() == 1);
-    CHECK_FALSE(itemEnabled(*loneStorage, 0));
+    auto* loneEmbed = loneInspector.findChild<QPushButton*>("embed");
+    REQUIRE(loneEmbed);
+    CHECK_FALSE(loneEmbed->isVisibleTo(&loneInspector));
 
     // A new process, nothing read yet: nothing to embed
     auto& empty = addDataset(*doc);
     InspectorWidget emptyInspector{empty, dc, nullptr};
-    auto* emptyStorage = emptyInspector.findChild<QComboBox*>("storage");
-    REQUIRE(emptyStorage);
-    CHECK_FALSE(itemEnabled(*emptyStorage, 1));
+    auto* emptyEmbed = emptyInspector.findChild<QPushButton*>("embed");
+    REQUIRE(emptyEmbed);
+    CHECK_FALSE(emptyEmbed->isEnabled());
 
     // Another file: its recipe and source as one step
     const QString json = canonical(dir.path()) + "/other.json";
@@ -550,5 +584,316 @@ TEST_CASE("Dataset inspector: one undo step per edit", "[dataset][inspector]")
     REQUIRE(data.table());
     CHECK(data.table()->rows == 3);
     CHECK(data.table()->columns[0].name == "x");
+  });
+}
+
+TEST_CASE("Dataset inspector: sections, the rate where it applies, a real column list", "[dataset][inspector]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+
+    SECTION("the rate: without a time column and for sample indices only")
+    {
+      const QString file = canonical(dir.path()) + "/t.csv";
+      write_file(file, "t,x\n0,1\n1,2\n2,3\n");
+      auto& data = addDataset(*doc);
+      loadFile(*doc, data, file);
+      InspectorWidget inspector{data, dc, nullptr};
+      auto* rate = inspector.findChild<QDoubleSpinBox*>("rate");
+      auto* unit = inspector.findChild<QComboBox*>("timeUnit");
+      auto* column = inspector.findChild<QComboBox*>("timeColumn");
+      REQUIRE(rate);
+      REQUIRE(unit);
+      REQUIRE(column);
+      const auto shown = [](QWidget* w) { return !w->isHidden(); };
+      // Seconds
+      CHECK(shown(unit));
+      CHECK_FALSE(shown(rate));
+      for(int u = 0; u <= int(lastTimeUnit); u++)
+      {
+        INFO(timeUnitName(TimeUnit(u)).toStdString());
+        unit->setCurrentIndex(unit->findData(u));
+        // Some units cannot read "0": the file is in error, the row stays
+        REQUIRE(waitFor([&] { return data.status() != ProcessModel::Status::Loading; }));
+        CHECK(shown(rate) == (TimeUnit(u) == TimeUnit::SampleIndex));
+      }
+      // No time column: the rows at a rate, and no unit
+      column->setCurrentIndex(column->findData(-1));
+      waitLoaded(data);
+      CHECK(shown(rate));
+      CHECK(rate->suffix().contains("rows"));
+      CHECK_FALSE(shown(unit));
+      doc->commandStack().undo();
+      waitLoaded(data);
+      CHECK(shown(unit));
+    }
+
+    SECTION("the columns: as tall as their rows, scrolled past ten, searched past twelve")
+    {
+      for(int n : {3, 20})
+      {
+        INFO(n << " columns");
+        QString csv = "t";
+        for(int c = 0; c < n; c++)
+          csv += QStringLiteral(",col%1").arg(c);
+        csv += "\n0";
+        for(int c = 0; c < n; c++)
+          csv += ",1";
+        csv += "\n";
+        const QString file = canonical(dir.path()) + QStringLiteral("/c%1.csv").arg(n);
+        write_file(file, csv.toUtf8());
+        auto& data = addDataset(*doc);
+        loadFile(*doc, data, file);
+        InspectorWidget inspector{data, dc, nullptr};
+        inspector.resize(310, 1200);
+        inspector.show();
+        auto* columns = inspector.findChild<QListWidget*>("columns");
+        auto* search = inspector.findChild<QLineEdit*>("columnSearch");
+        REQUIRE(columns);
+        REQUIRE(search);
+        REQUIRE(columns->count() == n);
+        const int row = columns->sizeHintForRow(0);
+        REQUIRE(row > 0);
+        // Not one row tall: every row up to ten
+        CHECK(columns->height() >= std::min(n, InspectorWidget::maxColumnRows) * row);
+        CHECK(columns->height() <= InspectorWidget::maxColumnRows * row + 10);
+        CHECK(search->isVisible() == (n > InspectorWidget::searchColumns));
+        if(n > InspectorWidget::searchColumns)
+        {
+          search->setText("col1");
+          int visible = 0;
+          for(int i = 0; i < n; i++)
+            visible += !columns->item(i)->isHidden();
+          // col1, col10 ... col19
+          CHECK(visible == 11);
+        }
+        inspector.close();
+      }
+    }
+
+    SECTION("the file chip, the actions and Advanced")
+    {
+      const QString file = canonical(dir.path()) + "/sensors.csv";
+      write_file(file, "t,x\n0,1\n1,2\n");
+      auto& data = addDataset(*doc);
+      loadFile(*doc, data, file);
+      InspectorWidget inspector{data, dc, nullptr};
+      auto* chip = inspector.findChild<QToolButton*>("source");
+      REQUIRE(chip);
+      CHECK(chip->text() == "sensors.csv");
+      CHECK(chip->toolTip() == file);
+      auto* reload = inspector.findChild<QAction*>("reload");
+      auto* reveal = inspector.findChild<QAction*>("reveal");
+      auto* browse = inspector.findChild<QAction*>("browse");
+      REQUIRE(reload);
+      REQUIRE(reveal);
+      REQUIRE(browse);
+      CHECK(reload->isEnabled());
+      CHECK(reveal->isEnabled());
+      // Reload reads the file again
+      write_file(file, "t,x\n0,1\n1,2\n2,3\n");
+      reload->trigger();
+      waitLoaded(data);
+      CHECK(data.table()->rows == 3);
+
+      auto* editor = inspector.findChild<QPushButton*>("editor");
+      auto* convert = inspector.findChild<QPushButton*>("convert");
+      REQUIRE(editor);
+      REQUIRE(convert);
+      CHECK(editor->text() == QStringLiteral("Edit…"));
+      CHECK(convert->text() == QStringLiteral("To automations…"));
+      inspector.resize(310, 1000);
+      inspector.show();
+      // Side by side
+      CHECK(editor->geometry().top() == convert->geometry().top());
+
+      // Row outlet and events per tick are folded away
+      auto* rowOutput = inspector.findChild<QComboBox*>("rowOutput");
+      REQUIRE(rowOutput);
+      CHECK_FALSE(rowOutput->isVisible());
+      inspector.close();
+    }
+  });
+}
+
+namespace
+{
+//! Probes that wait until released, counted: a sheet read whole, a file
+//! another read holds.
+struct StalledReader final : Reader
+{
+  SCORE_CONCRETE("5b1e3f9a-7c2d-4e8b-9a61-0d4c7e2f8b13")
+public:
+  static inline std::atomic_int reprobes{};
+  static inline std::atomic_bool released{};
+
+  QString format() const noexcept override { return QStringLiteral("stalled"); }
+  QSet<QString> extensions() const noexcept override
+  {
+    return {QStringLiteral("stalled")};
+  }
+  std::optional<Probe> probe(const QString& path, QString& error) const override
+  {
+    return reprobe(path, {}, error);
+  }
+  std::optional<Probe> reprobe(const QString&, const Recipe&, QString&) const override
+  {
+    reprobes++;
+    while(!released)
+      QThread::msleep(1);
+    Probe p;
+    p.names = {"t", "x", "y"};
+    p.preview = {{"0", "1", "2"}};
+    return p;
+  }
+  TablePtr read(const QString&, const Recipe&, Progress&, QString& error) const override
+  {
+    error = QStringLiteral("not read in this test");
+    return {};
+  }
+};
+}
+
+TEST_CASE(
+    "Dataset inspector: a file slow to probe does not hold the inspector",
+    "[dataset][inspector]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& readers = const_cast<ReaderList&>(ctx.interfaces<ReaderList>());
+    if(!readers.forFormat(QStringLiteral("stalled")))
+      readers.insert(std::make_unique<StalledReader>());
+    StalledReader::released = false;
+    StalledReader::reprobes = 0;
+
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = dir.path() + "/data.stalled";
+    {
+      QFile f{file};
+      REQUIRE(f.open(QIODevice::WriteOnly));
+      f.write("x");
+    }
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = addDataset(*doc);
+    {
+      Recipe r;
+      r.format = "stalled";
+      r.timeColumn = 0;
+      CommandDispatcher<> disp{doc->context().commandStack};
+      disp.submit(new SetRecipe{data, r});
+      disp.submit(new SetSource{data, file});
+    }
+    REQUIRE(data.storage() == StorageMode::Reference);
+
+    // Selected again and again while its probe does not come back: each
+    // inspector is shown at once, then closed with the probe in flight
+    for(int i = 0; i < 2; i++)
+    {
+      QElapsedTimer t;
+      t.start();
+      auto inspector = std::make_unique<InspectorWidget>(data, doc->context(), nullptr);
+      CHECK(t.elapsed() < 500);
+      CHECK(inspector->busy());
+    }
+
+    // An inspector kept: the changes of the process that do not change how
+    // the file is read do not probe it again
+    auto inspector = std::make_unique<InspectorWidget>(data, doc->context(), nullptr);
+    CHECK(inspector->busy());
+    {
+      Recipe r = data.recipe();
+      r.timeColumn = 1;
+      CommandDispatcher<>{doc->context().commandStack}.submit(new SetRecipe{data, r});
+    }
+    score::test::run_events_for(100);
+
+    // Released: the columns of the file listed
+    StalledReader::released = true;
+    REQUIRE(waitFor([&] { return !inspector->busy(); }));
+    auto* timeColumn = inspector->findChild<QComboBox*>("timeColumn");
+    REQUIRE(timeColumn);
+    QStringList names;
+    for(int i = 0; i < timeColumn->count(); i++)
+      names << timeColumn->itemText(i);
+    CHECK(names == QStringList{"None", "t", "x", "y"});
+    CHECK(timeColumn->currentData().toInt() == 1);
+    // The probes of the inspectors closed ended without them; one per
+    // inspector
+    score::test::run_events_for(200);
+    CHECK(StalledReader::reprobes == 3);
+  });
+}
+
+// Only b of a, b, c, d is read: b cannot become the time, which would leave no
+// column and read all the others instead. Two columns read: the other stays.
+TEST_CASE("Dataset inspector: the only column read cannot become the time", "[dataset][inspector]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& stack = doc->commandStack();
+    const QString file = canonical(dir.path()) + "/abcd.csv";
+    write_file(file, "time,a,b,c,d\n0,1,2,3,4\n1,2,3,4,5\n2,3,4,5,6\n");
+    auto& data = addDataset(*doc);
+    const auto columnNames = [&] {
+      QStringList n;
+      for(const auto& c : data.table()->columns)
+        n.push_back(QString::fromStdString(c.name));
+      return n;
+    };
+    for(const std::vector<int> read : {std::vector<int>{2}, std::vector<int>{2, 3}})
+    {
+      INFO("columns read: " << read.size());
+      Recipe r;
+      r.format = "csv";
+      r.timeColumn = 0;
+      r.columns = read;
+      CommandDispatcher<> disp{doc->context().commandStack};
+      disp.submit(new SetRecipe{data, r});
+      disp.submit(new SetSource{data, file});
+      waitLoaded(data);
+      REQUIRE(columnNames() == (read.size() == 1 ? QStringList{"b"} : QStringList{"b", "c"}));
+
+      InspectorWidget inspector{data, doc->context(), nullptr};
+      REQUIRE(waitFor([&] { return !inspector.busy(); }));
+      auto* timeColumn = inspector.findChild<QComboBox*>("timeColumn");
+      REQUIRE(timeColumn);
+      const int b = timeColumn->findData(2);
+      REQUIRE(b >= 0);
+      auto* items = qobject_cast<QStandardItemModel*>(timeColumn->model());
+      REQUIRE(items);
+      const int before = stack.currentIndex();
+      timeColumn->setCurrentIndex(b);
+      if(read.size() == 1)
+      {
+        // Not offered, and refused if chosen anyway
+        CHECK_FALSE(items->item(b)->isEnabled());
+        CHECK(stack.currentIndex() == before);
+        CHECK(data.recipe() == r);
+        CHECK(timeColumn->currentData().toInt() == 0);
+        waitLoaded(data);
+        CHECK(columnNames() == QStringList{"b"});
+      }
+      else
+      {
+        CHECK(items->item(b)->isEnabled());
+        CHECK(stack.currentIndex() == before + 1);
+        CHECK(data.recipe().timeColumn == 2);
+        CHECK(data.recipe().columns == std::vector<int>{3});
+        waitLoaded(data);
+        CHECK(columnNames() == QStringList{"c"});
+        stack.undo();
+        CHECK(data.recipe() == r);
+        waitLoaded(data);
+        CHECK(columnNames() == QStringList{"b", "c"});
+      }
+    }
   });
 }
