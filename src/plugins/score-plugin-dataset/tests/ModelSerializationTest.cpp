@@ -31,6 +31,8 @@
 #include <Dataset/Readers/CSVReader.hpp>
 #include <Dataset/Serialization.hpp>
 #include <Dataset/Settings/Model.hpp>
+#include <Dataset/Units.hpp>
+#include <ossia/network/dataspace/dataspace_visitors.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -130,6 +132,19 @@ std::vector<OutletInfo> outlets(const Process::ProcessModel& p)
   return o;
 }
 
+//! The unit each outlet declares, as ossia writes it
+std::vector<QString> outletUnits(const Process::ProcessModel& p)
+{
+  std::vector<QString> u;
+  for(auto* out : p.outlets())
+  {
+    const auto& unit = out->unit().get();
+    const auto t = unit ? ossia::get_pretty_unit_text(unit) : std::string_view{};
+    u.push_back(QString::fromUtf8(t.data(), qsizetype(t.size())));
+  }
+  return u;
+}
+
 void checkProperties(const ProcessModel& a, const ProcessModel& b)
 {
   CHECK(a.source() == b.source());
@@ -145,6 +160,8 @@ void checkProperties(const ProcessModel& a, const ProcessModel& b)
   CHECK(a.viewMode() == b.viewMode());
   CHECK(a.stripDelta() == b.stripDelta());
   CHECK(outlets(a) == outlets(b));
+  // Not saved with the ports: declared again on load
+  CHECK(outletUnits(a) == outletUnits(b));
   CHECK(a.speed().id().val() == ProcessModel::speedId);
   CHECK(b.speed().id().val() == ProcessModel::speedId);
   CHECK(b.loop().id().val() == ProcessModel::loopId);
@@ -581,6 +598,10 @@ TEST_CASE("Dataset process: embedded table round trip", "[dataset][serialization
               {1000, "speed"}, {1001, "pos"}, {1002, "spectrum"}, {1003, "meta"},
               {1004, "label"}});
       CHECK(proc.outlets()[0]->description().contains("m/s"));
+      // The speed in m/s converts to the unit of what it is sent to
+      CHECK(
+          outletUnits(proc)
+          == std::vector<QString>{"speed.m/s", {}, {}, {}, {}});
 
       setNonDefaults(proc);
       CHECK(
