@@ -8,6 +8,8 @@
 #include <cmath>
 
 #include <algorithm>
+#include <cstdint>
+#include <vector>
 
 namespace avnd_tools
 {
@@ -25,7 +27,7 @@ struct Interpolator
   struct
   {
     halp::val_port<"Weights", std::vector<float>> weights;
-    
+
     struct : halp::spinbox_i32<"Input count", halp::range{0, 1024, 2}>
     {
       static std::function<void(Interpolator&, int)> on_controller_interaction()
@@ -44,196 +46,234 @@ struct Interpolator
     halp::val_port<"Output", ossia::value> output;
   } outputs;
 
-  template<typename T>
-  T interpolate_scalar(const std::vector<T>& values, const std::vector<float>& weights) const
-  {
-    if (values.empty() || weights.empty())
-      return T{};
-    
-    T result{};
-    float total_weight = 0.0f;
-    
-    const int min_size = std::min(values.size(), weights.size());
-    for (int i = 0; i < min_size; ++i)
-    {
-      result += values[i] * weights[i];
-      total_weight += weights[i];
-    }
-    
-    if (total_weight != 0.0f)
-      result /= total_weight;
-    
-    return result;
-  }
+  Interpolator() { m_contributing.reserve(1024); }
 
-  template<typename VecType>
-  VecType interpolate_vector(const std::vector<VecType>& values, const std::vector<float>& weights) const
-  {
-    if (values.empty() || weights.empty())
-      return VecType{};
-    
-    VecType result{};
-    float total_weight = 0.0f;
-    
-    const int min_size = std::min(values.size(), weights.size());
-    for (int i = 0; i < min_size; ++i)
-    {
-      for (int j = 0; j < result.size(); ++j)
-      {
-        result[j] += values[i][j] * weights[i];
-      }
-      total_weight += weights[i];
-    }
-    
-    if (total_weight != 0.0f)
-    {
-      for (auto& component : result)
-        component /= total_weight;
-    }
-    
-    return result;
-  }
+  // Runs every tick: reads the values where they are, and computes scalars and
+  // vectors without allocating. Only a list output, the elements of which are
+  // themselves lists, allocates.
 
-  std::vector<ossia::value> interpolate_value_vector(
-    const std::vector<std::vector<ossia::value>>& value_vectors, 
-    const std::vector<float>& weights) const
+  //! The weighted mean of value_at(0..n), all of the same type, weighted by
+  //! weight_at(0..n). Values of different types: the first.
+  template <typename ValueAt, typename WeightAt>
+  ossia::value
+  interpolate(std::size_t n, const ValueAt& value_at, const WeightAt& weight_at) const
   {
-    if (value_vectors.empty() || weights.empty())
-      return {};
-    
-    const int min_inputs = std::min(value_vectors.size(), weights.size());
-    if (min_inputs == 0)
-      return {};
-    
-    const int max_size = std::max_element(
-      value_vectors.begin(), value_vectors.begin() + min_inputs,
-      [](const auto& a, const auto& b) { return a.size() < b.size(); }
-    )->size();
-    
-    std::vector<ossia::value> result;
-    result.reserve(max_size);
-    
-    for (int elem_idx = 0; elem_idx < max_size; ++elem_idx)
-    {
-      std::vector<ossia::value> element_values;
-      std::vector<float> element_weights;
-      
-      for (int input_idx = 0; input_idx < min_inputs; ++input_idx)
-      {
-        if (elem_idx < value_vectors[input_idx].size())
-        {
-          element_values.push_back(value_vectors[input_idx][elem_idx]);
-          element_weights.push_back(weights[input_idx]);
-        }
-      }
-      
-      if (!element_values.empty())
-      {
-        result.push_back(interpolate_values(element_values, element_weights));
-      }
-    }
-    
-    return result;
-  }
-
-  ossia::value interpolate_values(const std::vector<ossia::value>& values, const std::vector<float>& weights) const
-  {
-    if (values.empty() || weights.empty())
+    if(n == 0)
       return ossia::value{};
 
-    const int min_size = std::min(values.size(), weights.size());
-    if (min_size == 0)
-      return ossia::value{};
+    const ossia::value& first = value_at(0);
+    if(n == 1)
+      return first;
 
-    if (min_size == 1)
-      return values[0];
+    const auto type = first.get_type();
+    for(std::size_t i = 1; i < n; ++i)
+      if(value_at(i).get_type() != type)
+        return first;
 
-    auto first_type = values[0].get_type();
-    bool all_same_type = std::all_of(values.begin(), values.begin() + min_size,
-      [first_type](const ossia::value& v) { return v.get_type() == first_type; });
-
-    if (!all_same_type)
-    {
-      return values[0];
-    }
-
-    switch (first_type)
+    switch(type)
     {
       case ossia::val_type::FLOAT:
-      {
-        std::vector<float> float_values;
-        for (int i = 0; i < min_size; ++i)
-          float_values.push_back(*values[i].target<float>());
-        return interpolate_scalar(float_values, weights);
-      }
+        return mean(n, [&](std::size_t i) { return *value_at(i).template target<float>(); },
+                    weight_at);
       case ossia::val_type::INT:
-      {
-        std::vector<int> int_values;
-        for (int i = 0; i < min_size; ++i)
-          int_values.push_back(*values[i].target<int>());
-        float result = interpolate_scalar(
-          std::vector<float>(int_values.begin(), int_values.end()), weights);
-        return static_cast<int>(std::round(result));
-      }
-      case ossia::val_type::VEC2F:
-      {
-        std::vector<ossia::vec2f> vec_values;
-        for (int i = 0; i < min_size; ++i)
-          vec_values.push_back(*values[i].target<ossia::vec2f>());
-        return interpolate_vector(vec_values, weights);
-      }
-      case ossia::val_type::VEC3F:
-      {
-        std::vector<ossia::vec3f> vec_values;
-        for (int i = 0; i < min_size; ++i)
-          vec_values.push_back(*values[i].target<ossia::vec3f>());
-        return interpolate_vector(vec_values, weights);
-      }
-      case ossia::val_type::VEC4F:
-      {
-        std::vector<ossia::vec4f> vec_values;
-        for (int i = 0; i < min_size; ++i)
-          vec_values.push_back(*values[i].target<ossia::vec4f>());
-        return interpolate_vector(vec_values, weights);
-      }
-      case ossia::val_type::LIST:
-      {
-        std::vector<std::vector<ossia::value>> value_vectors;
-        for (int i = 0; i < min_size; ++i)
-          value_vectors.push_back(*values[i].target<std::vector<ossia::value>>());
-        return interpolate_value_vector(value_vectors, weights);
-      }
+        return static_cast<int>(std::round(mean(
+            n,
+            [&](std::size_t i) { return float(*value_at(i).template target<int>()); },
+            weight_at)));
       case ossia::val_type::BOOL:
-      {
-        std::vector<float> bool_values;
-        for (int i = 0; i < min_size; ++i)
-          bool_values.push_back(*values[i].target<bool>() ? 1.0f : 0.0f);
-        float result = interpolate_scalar(bool_values, weights);
-        return result >= 0.5f;
-      }
+        return mean(
+                   n,
+                   [&](std::size_t i) {
+          return *value_at(i).template target<bool>() ? 1.f : 0.f;
+                   },
+                   weight_at)
+               >= 0.5f;
+      case ossia::val_type::VEC2F:
+        return mean_vec<ossia::vec2f>(n, value_at, weight_at);
+      case ossia::val_type::VEC3F:
+        return mean_vec<ossia::vec3f>(n, value_at, weight_at);
+      case ossia::val_type::VEC4F:
+        return mean_vec<ossia::vec4f>(n, value_at, weight_at);
+      case ossia::val_type::LIST:
+        return interpolate_lists(n, value_at, weight_at);
       default:
-        return values[0];
+        return first;
     }
   }
 
   void operator()()
   {
     const auto& weights = inputs.weights.value;
-    
-    if (weights.empty() || inputs.values.ports.empty())
+    const auto& ports = inputs.values.ports;
+
+    if(weights.empty() || ports.empty())
     {
       outputs.output.value = ossia::value{};
       return;
     }
 
-    std::vector<ossia::value> values;
-    for (const auto& port : inputs.values.ports)
+    const std::size_t n = std::min(ports.size(), weights.size());
+    const auto value_at = [&](std::size_t i) -> const ossia::value& {
+      return ports[i].value;
+    };
+    const auto weight_at = [&](std::size_t i) { return weights[i]; };
+
+    // A list of scalars goes in the list of the previous tick
+    if(ports[0].value.get_type() == ossia::val_type::LIST)
+      if(auto out = outputs.output.value.target<std::vector<ossia::value>>())
+        if(interpolate_lists_into(*out, n, value_at, weight_at))
+          return;
+
+    outputs.output.value = interpolate(n, value_at, weight_at);
+  }
+
+private:
+  template <typename Get, typename WeightAt>
+  static float mean(std::size_t n, const Get& get, const WeightAt& weight_at)
+  {
+    float result{};
+    float total_weight{};
+    for(std::size_t i = 0; i < n; ++i)
     {
-      values.push_back(port.value);
+      const float w = weight_at(i);
+      result += get(i) * w;
+      total_weight += w;
     }
 
-    outputs.output.value = interpolate_values(values, weights);
+    if(total_weight != 0.0f)
+      result /= total_weight;
+    return result;
   }
+
+  template <typename Vec, typename ValueAt, typename WeightAt>
+  static Vec mean_vec(std::size_t n, const ValueAt& value_at, const WeightAt& weight_at)
+  {
+    Vec result{};
+    float total_weight{};
+    for(std::size_t i = 0; i < n; ++i)
+    {
+      const auto& v = *value_at(i).template target<Vec>();
+      const float w = weight_at(i);
+      for(std::size_t j = 0; j < result.size(); ++j)
+        result[j] += v[j] * w;
+      total_weight += w;
+    }
+
+    if(total_weight != 0.0f)
+      for(auto& component : result)
+        component /= total_weight;
+    return result;
+  }
+
+  template <typename ValueAt>
+  static std::size_t longest_list(std::size_t n, const ValueAt& value_at)
+  {
+    std::size_t res = 0;
+    for(std::size_t i = 0; i < n; ++i)
+      res = std::max(res, value_at(i).template target<std::vector<ossia::value>>()->size());
+    return res;
+  }
+
+  //! Accessors to plain vectors: the nested lists recurse through these, so
+  //! that the instantiation of interpolate stops there.
+  struct values_of
+  {
+    const std::vector<ossia::value>& v;
+    const ossia::value& operator()(std::size_t i) const noexcept { return v[i]; }
+  };
+  struct weights_of
+  {
+    const std::vector<float>& w;
+    float operator()(std::size_t i) const noexcept { return w[i]; }
+  };
+
+  //! Element by element: the weighted mean of the elements at this index, of
+  //! the lists long enough to have one. Allocates.
+  template <typename ValueAt, typename WeightAt>
+  ossia::value interpolate_lists(
+      std::size_t n, const ValueAt& value_at, const WeightAt& weight_at) const
+  {
+    const std::size_t N = longest_list(n, value_at);
+    std::vector<ossia::value> result;
+    result.reserve(N);
+    std::vector<ossia::value> elements;
+    std::vector<float> weights;
+    for(std::size_t e = 0; e < N; ++e)
+    {
+      elements.clear();
+      weights.clear();
+      for(std::size_t i = 0; i < n; ++i)
+        if(auto& list = *value_at(i).template target<std::vector<ossia::value>>();
+           e < list.size())
+        {
+          elements.push_back(list[e]);
+          weights.push_back(weight_at(i));
+        }
+      if(!elements.empty())
+        result.push_back(
+            interpolate(elements.size(), values_of{elements}, weights_of{weights}));
+    }
+    return result;
+  }
+
+  static bool is_flat(const std::vector<ossia::value>& list) noexcept
+  {
+    return std::none_of(list.begin(), list.end(), [](const ossia::value& v) {
+      return v.get_type() == ossia::val_type::LIST;
+    });
+  }
+
+  //! interpolate, for a first input that is a list, in place, reusing the
+  //! storage of out, when no element is itself a list. False: out is left for
+  //! interpolate to replace.
+  template <typename ValueAt, typename WeightAt>
+  bool interpolate_lists_into(
+      std::vector<ossia::value>& out, std::size_t n, const ValueAt& value_at,
+      const WeightAt& weight_at)
+  {
+    // As interpolate: a single input, or inputs of different types, give the
+    // first one, copied in the list of the previous tick
+    const auto& first = *value_at(0).template target<std::vector<ossia::value>>();
+    bool all_lists = true;
+    for(std::size_t i = 1; i < n && all_lists; ++i)
+      all_lists = value_at(i).get_type() == ossia::val_type::LIST;
+    if(n == 1 || !all_lists)
+    {
+      if(first.size() > out.capacity() || !is_flat(first))
+        return false;
+      out.assign(first.begin(), first.end());
+      return true;
+    }
+
+    for(std::size_t i = 0; i < n; ++i)
+      if(!is_flat(*value_at(i).template target<std::vector<ossia::value>>()))
+        return false;
+
+    const std::size_t N = longest_list(n, value_at);
+    if(N > out.capacity())
+      return false;
+
+    out.clear();
+    for(std::size_t e = 0; e < N; ++e)
+    {
+      m_contributing.clear();
+      for(std::size_t i = 0; i < n; ++i)
+        if(e < value_at(i).template target<std::vector<ossia::value>>()->size())
+          m_contributing.push_back(static_cast<uint32_t>(i));
+      if(m_contributing.empty())
+        continue;
+      out.push_back(interpolate(
+          m_contributing.size(),
+          [&](std::size_t k) -> const ossia::value& {
+        return (*value_at(m_contributing[k]).template target<std::vector<ossia::value>>())[e];
+          },
+          [&](std::size_t k) { return weight_at(m_contributing[k]); }));
+    }
+    return true;
+  }
+
+  //! The inputs that have an element at the index being computed.
+  std::vector<uint32_t> m_contributing;
 };
 
 }
