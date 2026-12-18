@@ -766,6 +766,11 @@ score_add_test(test_unit_json_double_roundtrip
   APP
   PLUGINS score_plugin_automation score_plugin_curve score_plugin_scenario score_lib_process)
 
+score_add_test(test_unit_point_array_serialization
+  SOURCES PointArraySerializationTest.cpp
+  APP
+  PLUGINS score_plugin_automation score_plugin_curve score_plugin_scenario score_lib_process)
+
 if(TARGET score_plugin_mapping)
   score_add_test(test_unit_mapping_values
     SOURCES MappingTest.cpp
