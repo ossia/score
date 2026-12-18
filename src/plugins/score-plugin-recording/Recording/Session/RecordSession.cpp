@@ -38,6 +38,7 @@
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 
+#include <Audio/AudioApplicationPlugin.hpp>
 #include <Engine/ApplicationPlugin.hpp>
 #include <Execution/BaseScenarioComponent.hpp>
 #include <Execution/DocumentPlugin.hpp>
@@ -53,6 +54,7 @@
 #include <Recording/Video/TextureRecorder.hpp>
 #endif
 
+#include <ossia/audio/audio_engine.hpp>
 #include <ossia/audio/audio_parameter.hpp>
 #include <ossia/protocols/midi/midi_device.hpp>
 #include <Recording/Record/RecordTools.hpp>
@@ -300,6 +302,11 @@ RecordSession::~RecordSession()
     for(auto& itv : m_observed)
       exec->context().executionQueue.enqueue([itv] { itv->remove_observer(); });
   stopListening();
+  // Usually long over: the session stopped listening when its recorders
+  // were linked or when it finished
+  for(auto& dev : m_stoppedListening)
+    if(dev)
+      dev->waitValueListenersIdle();
   if(m_running)
   {
     // What it changed in the engine is put back, as stop() does
@@ -695,6 +702,18 @@ bool RecordSession::start()
       exec, &Execution::DocumentPlugin::finished, this, [this] { finish(); },
       Qt::QueuedConnection);
 
+  // While stopped, the takes of addresses into a new box wait for the first
+  // value any of them gets, which starts playback
+  const bool firstStarts = !exec->isPlaying()
+                           && m_options.start == RecordOptions::Start::FirstEvent
+                           && hasAddresses() && !m_intoBox && !m_options.countIn
+                           && !hasStreamAddresses();
+  // What the addresses get from now until their recorders are linked: the
+  // latest value is the one each take starts with (firstValue)
+  m_firstReceived = !firstStarts;
+  if(hasAddresses())
+    listenToDevices();
+
   if(exec->isPlaying())
   {
     createRecorders();
@@ -709,15 +728,8 @@ bool RecordSession::start()
     {
       // A sound or a camera sends no first message: they start from the point
       if(hasStreamAddresses())
-      {
-        m_firstReceived = true;
         if(auto* engine = m_ctx.app.findGuiApplicationPlugin<Engine::ApplicationPlugin>())
           engine->execution().on_record(playDate());
-      }
-      else
-      {
-        listenToDevices();
-      }
     }
     else if(m_options.start != RecordOptions::Start::OnPlay)
     {
@@ -1066,9 +1078,6 @@ void RecordSession::createRecorders(bool atStart)
     m_warnings.push_back(
         tr("Nothing could be recorded: what was asked does not run (a plug-in that did "
            "not load, a process that is not executed)"));
-  // The engine records them from now on
-  stopListening();
-
   if(m_options.countIn)
   {
     std::shared_ptr<ossia::graph_node> clock;
@@ -1146,6 +1155,70 @@ void RecordSession::createRecorders(bool atStart)
            m_options.into->components()))
       if((m_latched = comp->OSSIAProcessPtr()) && !m_options.touch)
         ectx.executionQueue.enqueue([p = m_latched] { p->mute(true); });
+
+  // The start fence: the queue is run in order, so once this has run the
+  // recorders are in the graph, their addresses registered with the
+  // execution state. A command that threw before it is caught by the tick,
+  // and this one still runs. The audio thread does nothing else for it.
+  ectx.executionQueue.enqueue(
+      [linked = m_linked] { linked->store(true, std::memory_order_release); });
+  m_awaitingLinks = true;
+  m_linkWaited = 0;
+  m_linkCheck.start();
+}
+
+void RecordSession::checkLinks()
+{
+  if(!m_awaitingLinks)
+    return;
+  if(m_linked->load(std::memory_order_acquire))
+  {
+    // The values the devices sent before are kept, the latest as the one each
+    // address starts with (firstValue); the recorders got those after
+    m_awaitingLinks = false;
+    stopListening();
+    return;
+  }
+  // A capture keeps nothing of the devices meanwhile: it waits as long as
+  // playback lasts. On WASM, a page in the background may get no audio for
+  // a while.
+#if !defined(__EMSCRIPTEN__)
+  if(m_options.capture)
+    return;
+  // Counted only while an audio thread runs ticks, which run the queue every
+  // buffer, the pause tick included: not while stepped, where this thread
+  // drives the ticks, nor without an engine running, or stopped
+  auto* exec = executionOf(m_ctx);
+  auto* clock = Execution::Clock::running(m_ctx.document);
+  const auto& engine = m_ctx.app.guiApplicationPlugin<Audio::ApplicationPlugin>().audio;
+  const bool runs = exec && exec->isPlaying() && !(clock && clock->stepping()) && engine
+                    && engine->running() && !engine->failed()
+                    && !engine->stop_processing.load(std::memory_order_relaxed);
+  // A gap between two checks is this thread being held (a large document set up
+  // as playback starts), not the audio thread: it counts for little
+  const qint64 since = std::min<qint64>(m_linkCheck.restart(), 100);
+  if(!runs)
+  {
+    m_linkWaited = 0;
+    return;
+  }
+  m_linkWaited += since;
+  // As long as teardown waits for a tick
+  const double rate = engine->effective_sample_rate;
+  const double buffer_ms = rate > 0 ? 1000. * engine->effective_buffer_size / rate : 0.;
+  const qint64 timeout = 1000 + qint64(8. * buffer_ms);
+  if(m_linkWaited <= timeout)
+    return;
+  m_awaitingLinks = false;
+  m_gaveUp = true;
+  m_warnings.push_back(
+      tr("The audio engine did not answer within %1 ms when the recording started: "
+         "nothing was recorded")
+          .arg(timeout));
+  // The recorders it links later are unlinked after, by the commands finish
+  // queues behind them
+  finish();
+#endif
 }
 
 int RecordSession::countInBeats() const noexcept
@@ -1197,10 +1270,30 @@ void RecordSession::listenToDevices()
     ossia::hash_set<State::Address> addresses;
   };
   ossia::small_vector<Requested, 2> requested;
+  // All the addresses first: the devices' threads read the map once their
+  // callbacks are connected
+  m_sourcesOfAddress.clear();
+  m_sourcesOfAddress.reserve(m_sources.size());
+  std::vector<Source*> listened;
+  listened.reserve(m_sources.size());
   for(auto& s : m_sources)
   {
-    if(s->port)
+    // Values only: a sound, a camera or a MIDI device is not listened to.
+    // Not waiting for the first value: only takes that start on their first
+    // tick, which a value received before is the one to start with.
+    if(s->port || s->type != Process::PortType::Message || !s->values)
       continue;
+    if(m_firstReceived
+       && (s->values->startOnFirstEvent || s->values->startRate.load() > 0.))
+      continue;
+    auto& l = m_sourcesOfAddress[s->address];
+    if(!l)
+      l = std::make_unique<Listened>();
+    l->sources.push_back(s.get());
+    listened.push_back(s.get());
+  }
+  for(auto* s : listened)
+  {
     auto* dev = devices->list().findDevice(s->address.device);
     if(!dev || !dev->connected())
       continue;
@@ -1213,17 +1306,25 @@ void RecordSession::listenToDevices()
       req->addresses.reserve(before.size() + m_sources.size());
       req->addresses.insert(before.begin(), before.end());
     }
+    // Connected before its callback is added, and the value it holds read
+    // after: what the device's thread sends meanwhile is seen, at worst also
+    // as that value
+    if(!ossia::contains(m_listened, dev))
+    {
+      m_listened.push_back(dev);
+      dev->connectValueUpdated<&RecordSession::deviceValue>(*this);
+    }
     if(req->addresses.insert(s->address).second)
     {
       // Only what comes from now on: the value it holds does not start a take
       dev->setListening(s->address, true, false);
       m_listeningAdded.push_back(s->address);
     }
-    if(!ossia::contains(m_listened, dev))
-    {
-      m_listened.push_back(dev);
-      dev->connectValueUpdated<&RecordSession::deviceValue>(*this);
-    }
+    // The one read when the source was added may have changed since, unseen
+    if(auto* odev = dev->getDevice())
+      if(auto* node = Device::findNodeFromPath(s->address.path, *odev))
+        if(auto* param = node->get_parameter())
+          s->initial = param->value();
   }
 }
 
@@ -1233,34 +1334,79 @@ void RecordSession::stopListening()
   {
     if(!dev)
       continue;
-    dev->disconnectValueUpdated<&RecordSession::deviceValue>(*this);
+    // Without waiting for the calls in flight: the session lives on, and
+    // nothing they read (m_sourcesOfAddress, m_linked) goes before it does
+    dev->detachValueUpdated<&RecordSession::deviceValue>(*this);
+    if(!ossia::contains(m_stoppedListening, dev))
+      m_stoppedListening.push_back(dev);
     for(const auto& addr : m_listeningAdded)
       if(addr.device == dev->name())
         dev->setListening(addr, false);
   }
   m_listened.clear();
   m_listeningAdded.clear();
+  // Kept: the values the devices sent before wait in their address for the
+  // call of takeLatest queued
 }
 
 void RecordSession::deviceValue(const State::Address& addr, const ossia::value& v)
 {
-  // From the device's thread
-  QMetaObject::invokeMethod(
-      this, [this, addr, v] { firstValue(addr, v); }, Qt::QueuedConnection);
+  // From the device's thread, in the parameter's callbacks: those run under
+  // the parameter's lock, which the audio thread takes to register the
+  // recorder's callback before it sets m_linked. Seen set here, the recorder
+  // got this value; not set, it did not (or, in the instant between the two,
+  // it got it too: the same value, on the take's first tick).
+  const bool before = !m_linked->load(std::memory_order_acquire);
+  // Its recorder got it: firstValue would drop it. Nothing is kept once
+  // linked, however late this thread sees it (checkLinks).
+  if(!before)
+    return;
+  // Another address of the device, listened to by something else
+  const auto it = m_sourcesOfAddress.find(addr);
+  if(it == m_sourcesOfAddress.end())
+    return;
+  // Only the latest is used: however fast the device sends, one value per
+  // address waits, and one call for all of them. Another thread sending to
+  // the same address meanwhile frees the one this replaces, or this one.
+  delete it->second->latest.exchange(new ossia::value{v}, std::memory_order_seq_cst);
+  if(!m_takeQueued.exchange(true, std::memory_order_seq_cst))
+    QMetaObject::invokeMethod(this, &RecordSession::takeLatest, Qt::QueuedConnection);
 }
 
-void RecordSession::firstValue(const State::Address& addr, const ossia::value& v)
+void RecordSession::takeLatest()
 {
-  if(!m_running || m_recordersCreated)
+  // Cleared before the values are taken: a value kept after its address was
+  // looked at queues another call
+  m_takeQueued.store(false, std::memory_order_seq_cst);
+  QPointer<RecordSession> self = this;
+  for(auto& [addr, l] : m_sourcesOfAddress)
+  {
+    std::unique_ptr<ossia::value> v{l->latest.exchange(nullptr, std::memory_order_seq_cst)};
+    if(!v)
+      continue;
+    // Playback started from here may end the session
+    firstValue(addr, *v, true);
+    if(!self)
+      return;
+  }
+}
+
+void RecordSession::firstValue(
+    const State::Address& addr, const ossia::value& v, bool beforeLinks)
+{
+  if(!m_running)
     return;
-  bool ours = false;
-  for(auto& s : m_sources)
-    if(!s->port && s->address == addr)
-    {
-      s->pending = v;
-      ours = true;
-    }
-  if(!ours || m_firstReceived)
+  // Once the recorders are linked, they get it. Before, the latest value is
+  // the one the take starts with, as the first one was: the take starts on
+  // the first tick, after all of them.
+  if(m_recordersCreated && !beforeLinks)
+    return;
+  auto it = m_sourcesOfAddress.find(addr);
+  if(it == m_sourcesOfAddress.end())
+    return;
+  for(auto* s : it->second->sources)
+    s->pending = v;
+  if(m_firstReceived)
     return;
   m_firstReceived = true;
   if(m_playOnFirst)
@@ -1353,8 +1499,9 @@ void RecordSession::stopNow()
   for(auto& s : m_sources)
     s->requestStop();
   // The recorders end on the audio engine's next tick: waited for, briefly,
-  // without running the event loop
-  if(auto* exec = executionOf(m_ctx); m_recordersCreated && exec && exec->isPlaying())
+  // without running the event loop. Not linked yet, they recorded nothing.
+  if(auto* exec = executionOf(m_ctx); m_recordersCreated && exec && exec->isPlaying()
+                                      && m_linked->load(std::memory_order_acquire))
   {
     const auto over = [&] {
       return ossia::all_of(m_sources, [](const auto& s) {
@@ -1380,6 +1527,9 @@ void RecordSession::poll()
     createRecorders();
     return;
   }
+  checkLinks();
+  if(!m_running)
+    return;
   if(++m_liveTick % 4 == 0)
     updateLiveTakes();
   if(m_options.touch && m_latched)
@@ -1443,10 +1593,18 @@ void RecordSession::finish()
     return;
 
   m_running = false;
+  m_awaitingLinks = false;
   m_poll.stop();
   QObject::disconnect(m_started);
   QObject::disconnect(m_finished);
   stopListening();
+  // Sent before the recorders were linked, and still waiting for a turn of the
+  // event loop: takeLatest comes too late once the session is over
+  for(auto& [addr, l] : m_sourcesOfAddress)
+    if(std::unique_ptr<ossia::value> v{
+           l->latest.exchange(nullptr, std::memory_order_seq_cst)})
+      for(auto* source : l->sources)
+        source->pending = *v;
 
   removeCountIn();
   auto* exec = executionOf(m_ctx);
@@ -1467,7 +1625,7 @@ void RecordSession::finish()
     // The block being filled: stopped first, the node gives it up, also when
     // playback goes on or its end was not waited for
     if(s->audio && s->node
-       && !static_cast<audio_record_node&>(*s->node).flushStopped())
+       && !static_cast<audio_record_node&>(*s->node).flushStopped() && !m_gaveUp)
       m_warnings.push_back(
           tr("%1: the audio engine did not answer; the end of the take is missing")
               .arg(s->prefix));
@@ -1497,7 +1655,7 @@ void RecordSession::finish()
   warnAboutTiming();
 
   hideLiveTakes();
-  if(m_options.capture && m_discard)
+  if((m_options.capture && m_discard) || m_gaveUp)
   {
     removeFiles();
   }
@@ -1609,8 +1767,10 @@ void RecordSession::warnAboutTiming()
 std::vector<ValueTake::Event> RecordSession::addressValues(const Source& s)
 {
   std::vector<ValueTake::Event> r;
-  // An address that got nothing is not placed
+  // An address that got nothing is not placed, nor one whose take never ran
   if(!s.values || (!s.pending && s.valueEvents.empty()))
+    return r;
+  if(s.valueEvents.empty() && s.values->endDate.load() <= s.values->startDate.load())
     return r;
   // What it got while playback started, else what it held: from the start
   r.reserve(s.valueEvents.size() + 1);
