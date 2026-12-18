@@ -30,9 +30,19 @@ public:
   DeviceInterface& device(const Device::Node& name) const;
 
   DeviceInterface* findDevice(const QString& name) const;
+  //! The interface of the device of a node of the explorer. Null for a device
+  //! that could not be created (its protocol is missing, its settings were
+  //! refused): it stays in the tree without one, and its name may be the one
+  //! of another device, e.g. the audio device a document gets when it has
+  //! none.
+  DeviceInterface* findDevice(const Device::DeviceSettings& node) const;
+  //! The interface of the device that a node of the explorer, a device or an
+  //! address, belongs to. Null as above.
+  DeviceInterface* findDeviceOf(const Device::Node& node) const;
 
   void addDevice(DeviceInterface* dev);
   void removeDevice(const QString& name);
+  void removeDevice(DeviceInterface& dev);
 
   void apply(std::function<void(Device::DeviceInterface&)>);
   void setLogging(bool);

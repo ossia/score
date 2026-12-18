@@ -253,6 +253,8 @@ Device::Node DeviceDocumentPlugin::createDeviceFromNode(const Device::Node& node
 
     // Instantiate a real device.
     auto proto = fact.get(node.get<Device::DeviceSettings>().protocol);
+    if(!proto)
+      throw std::runtime_error("Null protocol");
     auto newdev
         = proto->makeDevice(node.get<Device::DeviceSettings>(), *this, context());
 
@@ -478,8 +480,11 @@ void DeviceDocumentPlugin::setConnection(bool b)
       if(dev.capabilities().canSerialize)
       {
         auto it = ossia::find_if(m_rootNode, [&](const Device::Node& dev_node) {
-          return dev_node.template get<Device::DeviceSettings>().name
-                 == dev.settings().name;
+          // Not the nodes of a device that could not be created, for the
+          // audio device of its name
+          const auto& set = dev_node.template get<Device::DeviceSettings>();
+          return set.name == dev.settings().name
+                 && set.protocol == dev.settings().protocol;
         });
 
         if(it != m_rootNode.cend())

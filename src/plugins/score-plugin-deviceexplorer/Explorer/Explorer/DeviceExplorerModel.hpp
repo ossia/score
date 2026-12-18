@@ -104,8 +104,9 @@ public:
   const score::CommandStackFacade& commandStack() const { return m_cmdQ; }
 
   // Returns the row (useful for undo)
-  int addDevice(Device::Node&& deviceNode);
-  int addDevice(const Device::Node& deviceNode);
+  // At the end, or at `row` if it is not negative
+  int addDevice(Device::Node&& deviceNode, int row = -1);
+  int addDevice(const Device::Node& deviceNode, int row = -1);
   void updateDevice(const QString& name, const Device::DeviceSettings& dev);
 
   /**

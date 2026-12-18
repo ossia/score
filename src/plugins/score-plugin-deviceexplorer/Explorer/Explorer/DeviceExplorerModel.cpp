@@ -143,27 +143,20 @@ QStringList DeviceExplorerModel::getColumns() const
   return HEADERS.values();
 }
 
-int DeviceExplorerModel::addDevice(const Device::Node& deviceNode)
+int DeviceExplorerModel::addDevice(const Device::Node& deviceNode, int row)
 {
-  int row = m_rootNode.childCount();
-  QModelIndex parent; // invalid
-
-  beginInsertRows(parent, row, row);
-  rootNode().push_back(deviceNode);
-  endInsertRows();
-
-  return row;
+  return addDevice(Device::Node{deviceNode}, row);
 }
 
-int DeviceExplorerModel::addDevice(Device::Node&& deviceNode)
+int DeviceExplorerModel::addDevice(Device::Node&& deviceNode, int row)
 {
-  deviceNode.setParent(&rootNode());
-
-  int row = m_rootNode.childCount();
+  const int count = m_rootNode.childCount();
+  if(row < 0 || row > count)
+    row = count;
   QModelIndex parent; // invalid
 
   beginInsertRows(parent, row, row);
-  rootNode().push_back(std::move(deviceNode));
+  rootNode().insert(std::next(rootNode().begin(), row), std::move(deviceNode));
   endInsertRows();
 
   return row;
@@ -393,16 +386,9 @@ bool DeviceExplorerModel::canRenameNode(const Device::Node& n) const
   if(!n.is<Device::AddressSettings>())
     return false;
 
-  // Called for every visible cell: walk up to the device rather than building
-  // the whole address just to read its first component.
-  const Device::Node* root = &n;
-  while(root->parent() && !root->is<Device::DeviceSettings>())
-    root = root->parent();
-
-  if(!root->is<Device::DeviceSettings>())
-    return false;
-
-  auto* dev = m_devicePlugin.list().findDevice(root->get<Device::DeviceSettings>().name);
+  // Called for every visible cell: this walks up to the device rather than
+  // building the whole address just to read its first component.
+  auto* dev = m_devicePlugin.list().findDeviceOf(n);
   return dev && dev->capabilities().canRenameNode;
 }
 
@@ -436,9 +422,12 @@ QVariant DeviceExplorerModel::data(const QModelIndex& index, int role) const
           return Device::nameColumnData(n, role);
         else if(n.is<Device::DeviceSettings>())
         {
+          // A device that could not be created (its protocol is missing, its
+          // settings are refused) stays in the tree, with what the document
+          // saved of it, but has no interface
           auto& dev_set = n.get<Device::DeviceSettings>();
-          return Device::deviceNameColumnData(
-              n, deviceModel().list().device(dev_set.name).connected(), role);
+          auto dev = deviceModel().list().findDevice(dev_set);
+          return Device::deviceNameColumnData(n, dev && dev->connected(), role);
         }
         return {};
       }
@@ -775,9 +764,9 @@ QMimeData* DeviceExplorerModel::mimeData(const QModelIndexList& indexes) const
     auto node = uniqueNodes.parents[0];
     if(node->is<Device::DeviceSettings>())
     {
-      auto& dev = deviceModel().list().device(node->get<Device::DeviceSettings>().name);
-      if(auto d = dev.mimeData())
-        return d;
+      if(auto dev = deviceModel().list().findDevice(node->get<Device::DeviceSettings>()))
+        if(auto d = dev->mimeData())
+          return d;
     }
   }
 

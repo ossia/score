@@ -19,7 +19,8 @@ class SCORE_PLUGIN_DEVICEEXPLORER_EXPORT LoadDevice final : public score::Comman
   SCORE_COMMAND_DECL(DeviceExplorerCommandFactoryName(), LoadDevice, "Load a device")
 public:
   LoadDevice(const DeviceDocumentPlugin& devplug, const Device::DeviceSettings& set);
-  LoadDevice(const DeviceDocumentPlugin& devplug, Device::Node&& node);
+  //! `row`: where the device goes in the explorer, at the end if negative.
+  LoadDevice(const DeviceDocumentPlugin& devplug, Device::Node&& node, int row = -1);
 
   void undo(const score::DocumentContext& ctx) const override;
   void redo(const score::DocumentContext& ctx) const override;
@@ -30,6 +31,7 @@ protected:
 
 private:
   Device::Node m_deviceNode;
+  int m_row{-1};
 };
 
 class ReloadWholeDevice final : public score::Command

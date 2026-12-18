@@ -12,6 +12,11 @@
 
 #include <verdigris>
 
+namespace Device
+{
+class DeviceInterface;
+}
+
 namespace Explorer
 {
 class DeviceExplorerModel;
@@ -81,7 +86,9 @@ private:
   std::optional<ossia::value>
   pastableValue(int row, const ossia::value& current, const QMimeData* mime) const;
   void pushedValue(const State::Address& addr, const ossia::value& v);
-  bool editableProperties() const;
+  //! The interface of the device of this address: null if it could not be
+  //! created.
+  Device::DeviceInterface* device() const;
   bool editableName() const;
   int extendedCount() const noexcept;
   QPointer<DeviceExplorerModel> m_model;
