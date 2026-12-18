@@ -18,6 +18,11 @@ if(TARGET score_plugin_engine)
     PLUGINS score_plugin_engine)
 endif()
 
+# A blacklisted add-on, listed without a plug-in, is left out of the order in
+# which the plug-ins are loaded.
+score_add_test(test_unit_plugin_dependency_graph
+  SOURCES PluginDependencyGraphTest.cpp)
+
 # --- project archives (zip) -------------------------------------------------
 score_add_test(test_unit_zip_tools
   SOURCES ZipToolsTest.cpp
