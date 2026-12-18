@@ -48,15 +48,10 @@ std::string native(std::string path, BundlePlatform platform)
   return path;
 }
 
-// The file of a GLib that something else already loaded into the process,
-// or an empty string. The bundle's libraries look for GLib by its name,
-// which resolves to the one already loaded: GObject from the bundle over
-// another GLib breaks on the first type it registers. A Qt built with GLib
-// support, as Linux distributions build it, is one such thing. macOS binds
-// each library to the file its install name points at, so it is spared.
-QString loadedGLib(const std::string& bundleFile)
-{
 #if defined(_WIN32)
+// The file of a GLib DLL something else already loaded, or an empty string
+QString loadedWindowsGLib(const std::string& bundleFile)
+{
   const auto name = QString::fromStdString(bundleFile).toStdWString();
   if(HMODULE h = GetModuleHandleW(name.c_str()))
   {
@@ -64,21 +59,9 @@ QString loadedGLib(const std::string& bundleFile)
     GetModuleFileNameW(h, path, MAX_PATH);
     return QString::fromWCharArray(path);
   }
-#elif !defined(__APPLE__)
-  if(void* h = dlopen(bundleFile.c_str(), RTLD_LAZY | RTLD_NOLOAD))
-  {
-    QString path;
-    Dl_info info{};
-    if(void* sym = dlsym(h, "g_free"); sym && dladdr(sym, &info) && info.dli_fname)
-      path = QString::fromLocal8Bit(info.dli_fname);
-    dlclose(h);
-    return path;
-  }
-#else
-  (void)bundleFile;
-#endif
   return {};
 }
+#endif
 
 void setEnvironment(const EnvironmentChange& change)
 {
@@ -171,10 +154,14 @@ std::vector<EnvironmentChange> bundleEnvironment(
       // The default registry is shared with the system's GStreamer, which
       // would describe its own plug-ins in it
       {"GST_REGISTRY_1_0", native(std::string{registryFile}, platform)},
-      // GLib would otherwise load the system's GIO modules into the bundle's
-      {"GIO_MODULE_DIR", at("lib/gio/modules")},
-      {"GIO_EXTRA_MODULES", std::nullopt},
   };
+  // GLib would otherwise load the system's GIO modules into the bundle's.
+  // The system's GLib keeps its own.
+  if(!bundle.systemGLib)
+  {
+    env.push_back({"GIO_MODULE_DIR", at("lib/gio/modules")});
+    env.push_back({"GIO_EXTRA_MODULES", std::nullopt});
+  }
 
   // Windows finds a DLL's dependencies on the PATH; elsewhere the bundle's
   // libraries find each other through their rpath.
@@ -188,19 +175,89 @@ std::vector<EnvironmentChange> bundleEnvironment(
   return env;
 }
 
+int glibMinorVersion(std::string_view fileName)
+{
+  constexpr std::string_view prefix = "libglib-2.0.so.0.";
+  const auto at = fileName.find(prefix);
+  if(at == std::string_view::npos)
+    return -1;
+  int current = 0;
+  bool digits = false;
+  for(char c : fileName.substr(at + prefix.size()))
+  {
+    if(c < '0' || c > '9')
+      break;
+    current = current * 10 + (c - '0');
+    digits = true;
+  }
+  return digits ? current / 100 : -1;
+}
+
+bool useSystemGLib(int bundleMinor, int systemMinor)
+{
+  return systemMinor > bundleMinor;
+}
+
 #if !defined(_WIN32) && !defined(__APPLE__)
 namespace
 {
+constexpr const char* glibFamily[]{
+    "libglib-2.0.so.0", "libgobject-2.0.so.0", "libgmodule-2.0.so.0", "libgio-2.0.so.0"};
+
+int fileGLibMinor(const std::filesystem::path& p)
+{
+  std::error_code ec;
+  const auto real = std::filesystem::canonical(p, ec);
+  return ec ? -1 : glibMinorVersion(real.filename().string());
+}
+
+// The minor version of the GLib the system would give, without loading it
+int systemGLibMinor()
+{
+  std::vector<std::string> dirs;
+  if(const char* ld = std::getenv("LD_LIBRARY_PATH"))
+  {
+    std::string_view rest{ld};
+    while(!rest.empty())
+    {
+      const auto colon = rest.find(':');
+      if(colon != 0)
+        dirs.emplace_back(rest.substr(0, colon));
+      if(colon == std::string_view::npos)
+        break;
+      rest.remove_prefix(colon + 1);
+    }
+  }
+#if defined(__aarch64__)
+  constexpr const char* triplet = "aarch64-linux-gnu";
+#else
+  constexpr const char* triplet = "x86_64-linux-gnu";
+#endif
+  for(const char* d : {"/usr/lib/", "/lib/"})
+    dirs.push_back(std::string{d} + triplet);
+  for(const char* d : {"/usr/lib64", "/lib64", "/usr/lib", "/lib"})
+    dirs.emplace_back(d);
+
+  for(const auto& d : dirs)
+  {
+    std::error_code ec;
+    const auto p = std::filesystem::path{d} / "libglib-2.0.so.0";
+    if(std::filesystem::exists(p, ec))
+      return fileGLibMinor(p);
+  }
+  return -1;
+}
+
 // A process has one GLib that works: the libraries that use GLib find it by
 // its name, which resolves to the first one loaded. Other libraries than
 // GStreamer's load the system's sooner or later: FreeType through HarfBuzz,
-// for one. So the bundle's GLib is loaded first, as the plug-in loads, which
-// in score's packages, whose plug-ins are static, is before main(): what
-// asks for GLib afterwards gets the bundle's, whose GObject and GIO match it.
-// A newer GLib keeps the older ones' interface, and the bundle's is recent.
-struct PreloadBundledGLib
+// for one, or GTK in a plug-in's editor. So the newer of the bundle's and the
+// system's GLib is loaded first, as the plug-in loads, which in score's
+// packages, whose plug-ins are static, is before main(): whatever asks for
+// GLib afterwards gets that one, with the GObject and GIO that match it.
+struct PreloadGLib
 {
-  PreloadBundledGLib()
+  PreloadGLib()
   {
     if(const char* s = std::getenv("SCORE_SYSTEM_GSTREAMER"); s && std::atoi(s) != 0)
       return;
@@ -213,19 +270,42 @@ struct PreloadBundledGLib
         = join(b.libraryDir, bundleLibraryFile("glib", BundlePlatform::Linux));
     if(!std::filesystem::exists(glib, ec))
       return;
-    // Too late: another GLib is in already, applicationBundle() will say so
+    // Already in: applicationBundle() decides with it
     if(void* h = dlopen("libglib-2.0.so.0", RTLD_LAZY | RTLD_NOLOAD))
     {
       dlclose(h);
       return;
     }
-    for(const char* name : {"glib", "gobject", "gmodule", "gio"})
-      if(!dlopen(
-             join(b.libraryDir, bundleLibraryFile(name, BundlePlatform::Linux)).c_str(),
-             RTLD_NOW | RTLD_GLOBAL))
+    const bool system = useSystemGLib(fileGLibMinor(glib), systemGLibMinor());
+    for(const char* soname : glibFamily)
+    {
+      const auto file = system ? std::string{soname} : join(b.libraryDir, soname);
+      if(!dlopen(file.c_str(), RTLD_NOW | RTLD_GLOBAL))
         return;
+    }
   }
-} preloadBundledGLib;
+} preloadGLib;
+
+// The GLib in the process, if any: its file and minor version
+struct LoadedGLib
+{
+  QString file;
+  int minor{-1};
+};
+std::optional<LoadedGLib> loadedGLib()
+{
+  void* h = dlopen("libglib-2.0.so.0", RTLD_LAZY | RTLD_NOLOAD);
+  if(!h)
+    return std::nullopt;
+  LoadedGLib res;
+  Dl_info info{};
+  if(void* sym = dlsym(h, "g_free"); sym && dladdr(sym, &info) && info.dli_fname)
+    res.file = QString::fromLocal8Bit(info.dli_fname);
+  if(auto* minor = static_cast<const unsigned*>(dlsym(h, "glib_minor_version")))
+    res.minor = int(*minor);
+  dlclose(h);
+  return res;
+}
 }
 #endif
 
@@ -244,19 +324,42 @@ const std::optional<Bundle>& applicationBundle()
     if(!QFileInfo::exists(core))
       return std::nullopt;
 
-    if(const auto glib = loadedGLib(bundleLibraryFile("glib", thisPlatform));
-       !glib.isEmpty())
+#if defined(_WIN32)
+    // A GLib DLL something else loaded would be the one the bundle's
+    // libraries get, by its name
+    if(const auto glib = loadedWindowsGLib(bundleLibraryFile("glib", thisPlatform));
+       !glib.isEmpty()
+       && QFileInfo{glib}.canonicalPath()
+              != QFileInfo{QString::fromStdString(b.libraryDir)}.canonicalFilePath())
+    {
+      qWarning() << "GStreamer: not using the one bundled with the application,"
+                    " as another GLib is already loaded:"
+                 << glib;
+      return std::nullopt;
+    }
+#elif !defined(__APPLE__)
+    // The preload made the newer GLib the process's, unless something loaded
+    // one before it: then that one has to be at least as new as the bundle's.
+    if(const auto glib = loadedGLib())
     {
       const auto bundled
           = QFileInfo{QString::fromStdString(b.libraryDir)}.canonicalFilePath();
-      if(QFileInfo{glib}.canonicalPath() != bundled)
+      if(QFileInfo{glib->file}.canonicalPath() != bundled)
       {
-        qWarning() << "GStreamer: not using the one bundled with the application,"
-                      " as another GLib is already loaded:"
-                   << glib;
-        return std::nullopt;
+        const int bundleMinor = fileGLibMinor(join(b.libraryDir, "libglib-2.0.so.0"));
+        if(glib->minor < bundleMinor)
+        {
+          qWarning() << "GStreamer: not using the one bundled with the application,"
+                        " as an older GLib is already loaded:"
+                     << glib->file;
+          return std::nullopt;
+        }
+        b.systemGLib = true;
+        for(const char* soname : glibFamily)
+          dlopen(soname, RTLD_NOW | RTLD_GLOBAL);
       }
     }
+#endif
 
     QString cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
     if(cache.isEmpty())
@@ -270,7 +373,8 @@ const std::optional<Bundle>& applicationBundle()
       setEnvironment(change);
 
     qDebug() << "GStreamer: using the one bundled in"
-             << QDir::cleanPath(QString::fromStdString(b.prefix));
+             << QDir::cleanPath(QString::fromStdString(b.prefix))
+             << (b.systemGLib ? "with the system's GLib" : "");
     return b;
   }();
   return bundle;
@@ -281,6 +385,8 @@ std::optional<ossia::dylib_loader> loadBundledLibrary(std::string_view name)
   const auto& b = applicationBundle();
   if(!b)
     return std::nullopt;
+  if(b->systemGLib && (name == "glib" || name == "gobject"))
+    return score::try_load_library(bundleLibraryFile(name, thisPlatform).c_str());
   const auto path = QString::fromStdString(
       join(b->libraryDir, bundleLibraryFile(name, thisPlatform)));
 #if defined(_WIN32)

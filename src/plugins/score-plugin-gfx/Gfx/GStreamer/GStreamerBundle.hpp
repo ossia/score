@@ -38,6 +38,8 @@ struct Bundle
   std::string prefix;
   //! The directory of libgstreamer: bin on Windows, lib elsewhere
   std::string libraryDir;
+  //! Linux: GStreamer runs on the system's GLib, newer than the bundle's
+  bool systemGLib{};
 };
 
 struct EnvironmentChange
@@ -62,10 +64,22 @@ std::string bundleLibraryFile(std::string_view name, BundlePlatform platform);
 //! What the environment needs so that GStreamer only loads the bundle's
 //! plug-ins and keeps their registry in @p registryFile. @p currentPath is
 //! the PATH, which Windows searches for the libraries' own dependencies.
+//! GIO's modules are the bundle's, unless bundle.systemGLib.
 SCORE_PLUGIN_GFX_EXPORT
 std::vector<EnvironmentChange> bundleEnvironment(
     const Bundle& bundle, std::string_view registryFile, BundlePlatform platform,
     std::string_view currentPath);
+
+//! The minor version of the GLib in a file named like libglib-2.0.so.0.8200.4
+//! (2.82.4: libtool's current is minor * 100 + micro - interface age), or -1.
+SCORE_PLUGIN_GFX_EXPORT
+int glibMinorVersion(std::string_view fileName);
+
+//! Linux: which GLib GStreamer runs on. A process can have one only, and the
+//! system's libraries (HarfBuzz, GTK...) load it too: the newer one serves
+//! everybody, since GLib keeps its older interface. -1: the system has none.
+SCORE_PLUGIN_GFX_EXPORT
+bool useSystemGLib(int bundleMinor, int systemMinor);
 
 //! The GStreamer bundled with this application, its environment already set:
 //! nullopt when there is none, or when SCORE_SYSTEM_GSTREAMER is set.
