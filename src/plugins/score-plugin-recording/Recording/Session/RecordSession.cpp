@@ -82,6 +82,8 @@
 
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/hash_map.hpp>
+#include <ossia/detail/small_vector.hpp>
 #include <ossia/editor/scenario/time_interval.hpp>
 #include <ossia/editor/scenario/time_process.hpp>
 #include <ossia/network/common/destination_qualifiers.hpp>
@@ -1188,6 +1190,13 @@ void RecordSession::listenToDevices()
   auto* devices = m_ctx.findPlugin<Explorer::DeviceDocumentPlugin>();
   if(!devices)
     return;
+  // What each device was asked to listen to, copied once per device
+  struct Requested
+  {
+    Device::DeviceInterface* device{};
+    ossia::hash_set<State::Address> addresses;
+  };
+  ossia::small_vector<Requested, 2> requested;
   for(auto& s : m_sources)
   {
     if(s->port)
@@ -1195,8 +1204,16 @@ void RecordSession::listenToDevices()
     auto* dev = devices->list().findDevice(s->address.device);
     if(!dev || !dev->connected())
       continue;
-    const auto requested = dev->listeningRequests();
-    if(!ossia::contains(requested, s->address))
+    auto* req = ossia::ptr_find_if(requested, [dev](const auto& r) { return r.device == dev; });
+    if(!req)
+    {
+      req = &requested.emplace_back();
+      req->device = dev;
+      const auto before = dev->listeningRequests();
+      req->addresses.reserve(before.size() + m_sources.size());
+      req->addresses.insert(before.begin(), before.end());
+    }
+    if(req->addresses.insert(s->address).second)
     {
       // Only what comes from now on: the value it holds does not start a take
       dev->setListening(s->address, true, false);
