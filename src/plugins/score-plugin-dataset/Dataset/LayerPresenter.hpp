@@ -8,7 +8,7 @@ namespace Dataset
 class ProcessModel;
 class LayerView;
 
-//! Keeps the view's scale, message and playhead in step with the process.
+//! Keeps the view's scale and message in step with the process.
 class SCORE_PLUGIN_DATASET_EXPORT LayerPresenter final : public Process::LayerPresenter
 {
 public:
@@ -29,7 +29,6 @@ public:
 private:
   void updateScale();
   void updateMessage();
-  void updatePlayhead();
 
   const ProcessModel& m_model;
   LayerView* m_view{};

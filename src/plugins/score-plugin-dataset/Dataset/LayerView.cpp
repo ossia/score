@@ -41,15 +41,6 @@ void LayerView::setScale(double pxPerNs, double periodPx)
   update();
 }
 
-void LayerView::setPlayhead(double ns, int64_t repetition)
-{
-  if(ns == m_playheadNs && repetition == m_playheadRepetition)
-    return;
-  m_playheadNs = ns;
-  m_playheadRepetition = repetition;
-  update();
-}
-
 void LayerView::setMessage(const QString& msg)
 {
   if(msg == m_message)
@@ -67,8 +58,8 @@ void LayerView::paint_impl(QPainter* painter) const
   if(exposed.isEmpty())
     return;
 
-  m_plot.paint(
-      p, bounds, exposed, m_pxPerNs, m_periodPx, m_playheadNs, m_playheadRepetition);
+  // No playhead: the timeline draws its own over the layer
+  m_plot.paint(p, bounds, exposed, m_pxPerNs, m_periodPx, -1.);
 
   if(m_model.stream() && m_message.isEmpty())
   {

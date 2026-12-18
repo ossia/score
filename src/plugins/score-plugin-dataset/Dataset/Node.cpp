@@ -287,7 +287,7 @@ void dataset_node::run(
   const int64_t row = rowAt(m_rows, m_span, end);
   shown_row.store(row >= m_span.first ? row : -1, std::memory_order_relaxed);
   shown_time.store(std::llround(end), std::memory_order_relaxed);
-  shown_loop.store(looping ? m_loops : 0, std::memory_order_relaxed);
+  m_repetition = looping ? m_loops : 0;
 }
 
 bool dataset_node::wrapLoops(int64_t date) noexcept

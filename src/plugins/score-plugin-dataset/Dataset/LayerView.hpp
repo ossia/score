@@ -36,9 +36,6 @@ public:
   //! Pixels per nanosecond of data time; periodPx > 0: the data repeats
   //! every periodPx pixels (Internal timing, looping).
   void setScale(double pxPerNs, double periodPx);
-  //! Data time of the row playing; < 0: none. When the data repeats, drawn
-  //! in `repetition` only.
-  void setPlayhead(double ns, int64_t repetition = 0);
   //! Shown instead of the lanes: loading, missing file, error. Empty: none.
   void setMessage(const QString& msg);
 
@@ -58,8 +55,6 @@ private:
 
   double m_pxPerNs{};
   double m_periodPx{};
-  double m_playheadNs{-1.};
-  int64_t m_playheadRepetition{};
   QString m_message;
 };
 }
