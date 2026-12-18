@@ -53,6 +53,8 @@ QString unitSuffix(TimeUnit u, bool hasTime)
       return QStringLiteral("µs");
     case TimeUnit::Nanoseconds:
       return QStringLiteral("ns");
+    case TimeUnit::SampleIndex:
+      return QObject::tr("sample");
     default:
       return QStringLiteral("UTC");
   }
@@ -137,6 +139,11 @@ QString timeText(const Table& t, int64_t row, TimeUnit unit)
       return QString::number(double(ns) * 1e-3, 'g', 15);
     case TimeUnit::Nanoseconds:
       return QString::number(ns);
+    case TimeUnit::SampleIndex: {
+      // The index the file wrote, as read at the table's rate
+      const double rate = (t.rate > 0. && ossia::safe_isfinite(t.rate)) ? t.rate : 1.;
+      return QString::number(std::llround(double(ns) * rate * 1e-9));
+    }
     default:
       break;
   }

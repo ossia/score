@@ -457,7 +457,7 @@ CSVReader::timeRange(
   {
     if(tc >= std::ssize(fields))
       continue;
-    if(auto t = parseTime(fields[tc], recipe.timeUnit))
+    if(auto t = parseTime(fields[tc], TimeFormat::of(recipe)))
     {
       found++;
       if(range)
@@ -687,7 +687,7 @@ TablePtr CSVReader::readData(
 
     if(tc >= 0)
     {
-      auto t = tc < std::ssize(fields) ? parseTime(fields[tc], recipe.timeUnit)
+      auto t = tc < std::ssize(fields) ? parseTime(fields[tc], TimeFormat::of(recipe))
                                         : std::nullopt;
       if(!t)
       {
@@ -747,7 +747,7 @@ public:
   char delimiter{','};
   std::vector<int> cols;
   int timeColumn{-1};
-  TimeUnit timeUnit{};
+  TimeFormat timeFormat{};
   //! Offset after `base` of rows 0, stride, 2 × stride...
   std::vector<uint64_t> index;
   Table layout;
@@ -784,7 +784,7 @@ public:
         continue;
       if(timeColumn >= 0
          && !(timeColumn < std::ssize(fields)
-              && parseTime(fields[timeColumn], timeUnit)))
+              && parseTime(fields[timeColumn], timeFormat)))
         continue;
       if(row++ < first)
         continue;
@@ -880,7 +880,7 @@ StreamPtr CSVReader::openStream(
     src->delimiter = l.delimiter;
     src->cols = detail::selectedColumns(recipe, l.columns);
     src->timeColumn = recipe.timeColumn;
-    src->timeUnit = recipe.timeUnit;
+    src->timeFormat = TimeFormat::of(recipe);
     const auto& cols = src->cols;
     const int tc = recipe.timeColumn;
 
@@ -942,7 +942,7 @@ StreamPtr CSVReader::openStream(
 
       if(tc >= 0)
       {
-        auto t = tc < std::ssize(fields) ? parseTime(fields[tc], recipe.timeUnit)
+        auto t = tc < std::ssize(fields) ? parseTime(fields[tc], TimeFormat::of(recipe))
                                           : std::nullopt;
         if(!t)
         {

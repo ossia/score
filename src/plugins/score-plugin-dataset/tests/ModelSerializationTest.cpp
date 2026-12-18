@@ -621,6 +621,36 @@ TEST_CASE("Dataset process: embedded table round trip", "[dataset][serialization
   });
 }
 
+TEST_CASE("Dataset process: a recipe of sample indices is kept", "[dataset][serialization]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    QObject* owner = new QObject{&doc->model()};
+    ProcessModel proc{TimeVal::fromMsecs(1000.), Id<Process::ProcessModel>{1}, owner};
+    proc.setStorage(StorageMode::Embedded);
+    proc.setTable(makeTable(9));
+    Recipe r = proc.recipe();
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::SampleIndex;
+    r.rate = 44100.;
+    proc.setRecipe(r);
+
+    const Process::ProcessModel& base = proc;
+    const QByteArray json = processJson(base);
+    auto a = fromJson(json, doc->context(), owner);
+    REQUIRE(a);
+    CHECK(a->recipe().timeUnit == TimeUnit::SampleIndex);
+    CHECK(a->recipe().rate == 44100.);
+    delete a;
+
+    auto b = fromBytes(score::marshall<DataStream>(base), doc->context(), owner);
+    REQUIRE(b);
+    CHECK(b->recipe() == r);
+    delete b;
+  });
+}
+
 TEST_CASE("Dataset process: referenced file reloads", "[dataset][serialization]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {

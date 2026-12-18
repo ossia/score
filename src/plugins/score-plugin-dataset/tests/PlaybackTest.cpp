@@ -6,6 +6,7 @@
 
 #include <Dataset/Node.hpp>
 #include <Dataset/Playback.hpp>
+#include <Dataset/Readers/CSVReader.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -968,4 +969,37 @@ TEST_CASE("Dataset Internal clock: exact at speed 1, bounded far away", "[datase
   c.reset(0, 0, 0.);
   CHECK(c.dueFlick(1) > int64_t(1) << 50);
   CHECK(c.dataAt(1'000'000) == 0.);
+}
+
+TEST_CASE(
+    "Dataset node: sample indices play at index / rate, on their sample",
+    "[dataset][playback][node]")
+{
+  // Indices at 10 Hz with holes: index 13 is at 1.3 s, sample 62400 at 48 kHz
+  Recipe r;
+  r.timeColumn = 0;
+  r.timeUnit = TimeUnit::SampleIndex;
+  r.rate = 10.;
+  Progress progress;
+  QString err;
+  auto t = CSVReader::readData(
+      "idx,x\n0,0\n1,1\n2,2\n3,3\n13,13\n14,14\n18,18\n19,19\n20,20\n22,22\n", r,
+      progress, err);
+  INFO(err.toStdString());
+  REQUIRE(t);
+
+  Fixture f;
+  auto n = makeNode(t, Timing::Internal);
+  std::vector<std::pair<int64_t, float>> played;
+  for(int64_t s = 0; s < 48000 * 3; s += bufferSize)
+  {
+    f.run(*n, Fixture::tick(s, s + bufferSize));
+    for(auto& v : Fixture::out(*n, 0))
+      played.emplace_back(s + v.timestamp, ossia::convert<float>(v.value));
+  }
+
+  const std::vector<std::pair<int64_t, float>> expected{
+      {0, 0.f},      {4800, 1.f},   {9600, 2.f},   {14400, 3.f},  {62400, 13.f},
+      {67200, 14.f}, {86400, 18.f}, {91200, 19.f}, {96000, 20.f}, {105600, 22.f}};
+  CHECK(played == expected);
 }

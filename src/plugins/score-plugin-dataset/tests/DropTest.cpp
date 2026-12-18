@@ -22,6 +22,7 @@
 #include <QComboBox>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QLabel>
 #include <QListWidget>
 #include <QLoggingCategory>
 #include <QMimeData>
@@ -399,6 +400,95 @@ TEST_CASE("Dataset drop: whole-number times ask for their unit", "[dataset][drop
     CHECK(unit == timeUnitName(TimeUnit::Seconds));
     REQUIRE(res.datasets == 1);
     CHECK(res.dataset->recipe().timeColumn == 0);
+  });
+}
+
+TEST_CASE("Dataset drop: sample indices, at the rate the dialog asks", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    setDropSettings(ctx, false, false);
+
+    SECTION("whole numbers with gaps: sample indices are offered")
+    {
+      const QString file = canonical(dir.path()) + "/indices.csv";
+      write_file(file, "t,x\n1,1\n2,2\n3,3\n13,13\n14,14\n18,18\n19,19\n20,20\n22,22\n");
+      QString hint;
+      bool hintShown{}, rateBefore{true}, rateAfter{}, offered{};
+      DialogAnswer answer{[&](QWidget& w) {
+        auto* d = expectDialog<ImportDialog>(w);
+        if(!d)
+          return;
+        auto* unit = d->findChild<QComboBox*>("timeUnit");
+        auto* rate = d->findChild<QDoubleSpinBox*>("rate");
+        auto* label = d->findChild<QLabel*>("timeUnitHint");
+        if(!unit || !rate || !label)
+        {
+          d->reject();
+          return;
+        }
+        hint = label->text();
+        hintShown = !label->isHidden();
+        offered = unit->findData(int(TimeUnit::SampleIndex)) >= 0;
+        rateBefore = rate->isEnabled();
+        unit->setCurrentIndex(unit->findData(int(TimeUnit::SampleIndex)));
+        rateAfter = rate->isEnabled();
+        rate->setValue(10.);
+        d->accept();
+      }};
+      const auto res = drop(*doc, file);
+      CHECK(answer.asked);
+      CHECK(offered);
+      CHECK(hintShown);
+      CHECK(hint.contains("sample indices"));
+      // Seconds need no rate; sample indices do
+      CHECK_FALSE(rateBefore);
+      CHECK(rateAfter);
+      REQUIRE(res.datasets == 1);
+      auto& proc = *res.dataset;
+      CHECK(proc.recipe().timeUnit == TimeUnit::SampleIndex);
+      CHECK(proc.recipe().rate == 10.);
+      // From index 1 to 22 at 10 Hz
+      REQUIRE(res.duration);
+      CHECK(*res.duration == TimeVal::fromMsecs(2100));
+      REQUIRE(waitFor([&] { return ready(proc); }));
+      REQUIRE(proc.table()->rows == 9);
+      CHECK(proc.table()->time[3] == 1'300'000'000);
+    }
+
+    SECTION("a column named so: the unit is known, the rate is asked")
+    {
+      const QString file = canonical(dir.path()) + "/named.csv";
+      write_file(file, "sample,x\n0,1\n480,2\n");
+      int unitShown{-1};
+      bool rateEnabled{};
+      DialogAnswer answer{[&](QWidget& w) {
+        auto* d = expectDialog<ImportDialog>(w);
+        if(!d)
+          return;
+        auto* unit = d->findChild<QComboBox*>("timeUnit");
+        auto* rate = d->findChild<QDoubleSpinBox*>("rate");
+        if(!unit || !rate)
+        {
+          d->reject();
+          return;
+        }
+        unitShown = unit->currentData().toInt();
+        rateEnabled = rate->isEnabled();
+        rate->setValue(48000.);
+        d->accept();
+      }};
+      const auto res = drop(*doc, file);
+      CHECK(answer.asked);
+      CHECK(unitShown == int(TimeUnit::SampleIndex));
+      CHECK(rateEnabled);
+      REQUIRE(res.datasets == 1);
+      REQUIRE(res.duration);
+      CHECK(*res.duration == TimeVal::fromMsecs(10));
+    }
   });
 }
 

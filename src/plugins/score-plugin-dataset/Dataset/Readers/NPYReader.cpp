@@ -387,8 +387,8 @@ TablePtr NPYReader::readData(
       if(tc >= 0)
       {
         const auto e = element(h, row + tc * h.size);
-        auto t = e.integral ? toNanoseconds(e.i, recipe.timeUnit)
-                            : toNanoseconds(e.d, recipe.timeUnit);
+        auto t = e.integral ? toNanoseconds(e.i, TimeFormat::of(recipe))
+                            : toNanoseconds(e.d, TimeFormat::of(recipe));
         if(!t)
           continue;
         b.time(*t);
@@ -532,8 +532,8 @@ StreamPtr NPYReader::openStream(
       if(tc >= 0)
       {
         const auto e = element(h, row + tc * h.size);
-        auto t = e.integral ? toNanoseconds(e.i, recipe.timeUnit)
-                            : toNanoseconds(e.d, recipe.timeUnit);
+        auto t = e.integral ? toNanoseconds(e.i, TimeFormat::of(recipe))
+                            : toNanoseconds(e.d, TimeFormat::of(recipe));
         if(!t || (!times.empty() && *t < times.back()))
         {
           error = rowsNotInTimeOrder();

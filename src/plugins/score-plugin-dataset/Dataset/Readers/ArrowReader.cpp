@@ -487,7 +487,7 @@ bool appendColumn(
 //! The time of each row of the time column, in the unit of its type or of
 //! the recipe.
 void appendTimes(
-    const ArrowArrayView* v, const ColumnPlan& p, TimeUnit unit, int64_t n,
+    const ArrowArrayView* v, const ColumnPlan& p, TimeFormat unit, int64_t n,
     std::vector<int64_t>& time, std::vector<uint8_t>& missing)
 {
   for(int64_t i = 0; i < n; i++)
@@ -581,7 +581,7 @@ thread_local std::vector<ArrowArrayView> t_sliced;
 //! each column, its offset moved, reads them
 bool appendBatch(
     detail::ArrowIpcSource& src, std::span<const ColumnPlan> plans,
-    std::span<const int> cols, int tc, TimeUnit unit, int64_t n, ColumnarTable& table,
+    std::span<const int> cols, int tc, TimeFormat unit, int64_t n, ColumnarTable& table,
     QString& error, int64_t first = 0)
 {
   const auto& schema = src.schema();
@@ -649,7 +649,7 @@ TablePtr readArrow(
       break;
     }
     const int64_t n = std::min(src.batchRows(), limit - table.rows());
-    if(!appendBatch(src, plans, cols, tc, recipe.timeUnit, n, table, error))
+    if(!appendBatch(src, plans, cols, tc, TimeFormat::of(recipe), n, table, error))
       return {};
     if(table.overBudget())
       break;
@@ -724,8 +724,8 @@ protected:
     const int64_t n = std::min(part.count, std::max<int64_t>(src.batchRows() - part.first, 0));
     const int tc = recipe.timeColumn;
     ColumnarTable t = emptyTable(plans, cols, tc);
-    t.reserve(src.batchRows());
-    if(!appendBatch(src, plans, cols, tc, recipe.timeUnit, src.batchRows(), t, error))
+    t.reserve(n);
+    if(!appendBatch(src, plans, cols, tc, TimeFormat::of(recipe), n, t, error, part.first))
       return {};
     return t.finish(recipe.rate, error);
   }
@@ -842,7 +842,7 @@ ArrowReader::timeSpan(const QString& path, const Recipe& recipe) const
         return false;
       time.clear();
       missing.clear();
-      appendTimes(v, plan, recipe.timeUnit, src.batchRows(), time, missing);
+      appendTimes(v, plan, TimeFormat::of(recipe), src.batchRows(), time, missing);
       for(std::size_t i = 0; i < time.size(); i++)
       {
         if(missing[i])

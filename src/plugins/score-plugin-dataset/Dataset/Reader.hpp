@@ -30,6 +30,9 @@ QString budgetError(const detail::DecodeBudget& b);
 
 //! How the cells of the time column are read. The Epoch units and Iso8601 are
 //! absolute dates; the others are durations from the start of the recording.
+//! SampleIndex: whole numbers counting samples at Recipe::rate per second,
+//! with gaps where samples are not in the file. Saved as its number: new
+//! units go at the end.
 enum class TimeUnit : uint8_t
 {
   Seconds,
@@ -40,11 +43,13 @@ enum class TimeUnit : uint8_t
   EpochMilliseconds,
   EpochMicroseconds,
   EpochNanoseconds,
-  Iso8601
+  Iso8601,
+  SampleIndex
 };
+inline constexpr TimeUnit lastTimeUnit = TimeUnit::SampleIndex;
 constexpr bool isAbsolute(TimeUnit u) noexcept
 {
-  return u >= TimeUnit::EpochSeconds;
+  return u >= TimeUnit::EpochSeconds && u <= TimeUnit::Iso8601;
 }
 
 //! Saved with the file reference: reading the file again with it gives the
@@ -58,7 +63,9 @@ struct Recipe
   QString sheetOrDataset; //!< xlsx sheet, hdf5 dataset path
   int timeColumn{-1};     //!< in the file's columns; -1: no time column
   TimeUnit timeUnit{TimeUnit::Seconds};
-  double rate{1.};          //!< rows per second when there is no time column
+  //! Rows per second when there is no time column; samples per second of a
+  //! SampleIndex time column.
+  double rate{1.};
   std::vector<int> columns; //!< the file's columns to read; empty: all
   int64_t maxRows{-1};
 
@@ -102,12 +109,33 @@ struct Progress
 
 /// Time parsing ///
 
-//! A duration or date in @p unit, as nanoseconds. nullopt if out of range.
+//! What a number of the time column is: its unit, and for SampleIndex the
+//! samples per second. A unit alone has no rate: sample indices then read as
+//! nothing.
+struct TimeFormat
+{
+  TimeUnit unit{TimeUnit::Seconds};
+  double rate{0.};
+
+  constexpr TimeFormat() noexcept = default;
+  constexpr TimeFormat(TimeUnit u, double r = 0.) noexcept
+      : unit{u}
+      , rate{r}
+  {
+  }
+  static constexpr TimeFormat of(const Recipe& r) noexcept
+  {
+    return {r.timeUnit, r.rate};
+  }
+};
+
+//! A duration or date in @p f, as nanoseconds. nullopt if out of range, or
+//! a sample index without a positive finite rate.
 SCORE_PLUGIN_DATASET_EXPORT
-std::optional<int64_t> toNanoseconds(double v, TimeUnit unit) noexcept;
-//! Exact for integers.
+std::optional<int64_t> toNanoseconds(double v, TimeFormat f) noexcept;
+//! Exact for integers; for sample indices, at a whole-number rate.
 SCORE_PLUGIN_DATASET_EXPORT
-std::optional<int64_t> toNanoseconds(int64_t v, TimeUnit unit) noexcept;
+std::optional<int64_t> toNanoseconds(int64_t v, TimeFormat f) noexcept;
 
 //! ISO-8601 date as nanoseconds since the Unix epoch: "2024-03-01",
 //! "2024-03-01T12:30:00", "2024-03-01 12:30:00.125", with "Z" or "+02:00".
@@ -120,9 +148,9 @@ std::optional<int64_t> parseIso8601(std::string_view s) noexcept;
 SCORE_PLUGIN_DATASET_EXPORT
 QString rowsNotInTimeOrder();
 
-//! A cell of the time column: a number in @p unit, or an ISO date.
+//! A cell of the time column: a number in @p f, or an ISO date.
 SCORE_PLUGIN_DATASET_EXPORT
-std::optional<int64_t> parseTime(std::string_view s, TimeUnit unit) noexcept;
+std::optional<int64_t> parseTime(std::string_view s, TimeFormat f) noexcept;
 
 //! A number spelled the whole of @p s (spaces around it allowed).
 //! @p integral: no fraction, exponent, nan or inf.
@@ -137,12 +165,18 @@ bool isMissingMarker(std::string_view s) noexcept;
 SCORE_PLUGIN_DATASET_EXPORT
 bool looksLikeTimeColumn(std::string_view name) noexcept;
 
+//! Whole numbers from 0, increasing, below the range of the Unix times: the
+//! cells could count samples (1 2 3 13 14 18) rather than seconds.
+SCORE_PLUGIN_DATASET_EXPORT
+bool looksLikeSampleIndex(std::span<const std::string> cells) noexcept;
+
 /**
  * @brief The unit of a time column, from its name and first cells.
  *
  * ISO dates give Iso8601. Increasing numbers around 1e9 suggest epoch
  * seconds, 1e12 epoch milliseconds, 1e15 epoch microseconds and 1e18 epoch
- * nanoseconds. Otherwise a unit in the name ("t_ms", "time (us)") or seconds.
+ * nanoseconds. Otherwise a unit in the name ("t_ms", "time (us)",
+ * "sample_index") or seconds.
  * @p ambiguous is set when nothing but the default decided.
  */
 SCORE_PLUGIN_DATASET_EXPORT

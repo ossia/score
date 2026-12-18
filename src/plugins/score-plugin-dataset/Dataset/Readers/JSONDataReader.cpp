@@ -116,7 +116,7 @@ void setCell(TableBuilder& b, std::size_t k, const rapidjson::Value& v, std::vec
   }
 }
 
-std::optional<int64_t> timeOf(const rapidjson::Value& v, TimeUnit unit) noexcept
+std::optional<int64_t> timeOf(const rapidjson::Value& v, TimeFormat unit) noexcept
 {
   if(v.IsInt64())
     return toNanoseconds(v.GetInt64(), unit);
@@ -203,7 +203,7 @@ struct Reading
       if(tc >= 0)
       {
         const rapidjson::Value* v = cell_of(r, tc);
-        auto t = v ? timeOf(*v, recipe.timeUnit) : std::nullopt;
+        auto t = v ? timeOf(*v, TimeFormat::of(recipe)) : std::nullopt;
         if(!t)
         {
           without_time++;
