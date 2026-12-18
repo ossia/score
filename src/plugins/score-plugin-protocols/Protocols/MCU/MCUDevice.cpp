@@ -16,7 +16,6 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/serialization/MimeVisitor.hpp>
 
-#include <ossia/detail/fmt.hpp>
 #include <ossia/network/base/device.hpp>
 #include <ossia/network/context.hpp>
 #include <ossia/network/generic/generic_device.hpp>
@@ -62,9 +61,6 @@ public:
   {
     using hint = Process::RemoteControlInterface::ControllerHint;
     // Init the handles
-    m_knob_handles
-        = m_rc->registerControllerGroup((hint)(hint::Knob | hint::MapControls), 8);
-    m_knob_button_handles = m_rc->registerControllerGroup(hint::Button_Knob, 8);
     m_fader_handles = m_rc->registerControllerGroup((hint)(hint::Fader), 8);
     m_f_handles = m_rc->registerControllerGroup(hint::Button_Function, 8);
     m_rec_handles = m_rc->registerControllerGroup(hint::Button_Rec, 8);
@@ -72,7 +68,8 @@ public:
     m_solo_handles = m_rc->registerControllerGroup(hint::Button_Solo, 8);
     m_select_handles = m_rc->registerControllerGroup(hint::Button_Select, 8);
     const bool is_behringer
-        = ip.device_name.find("BCF2000") || ip.device_name.find("BCR2000");
+        = ip.device_name.find("BCF2000") != std::string::npos
+          || ip.device_name.find("BCR2000") != std::string::npos;
 
     libremidi::output_configuration out_conf{};
 
@@ -90,15 +87,17 @@ public:
       });
     },
         .on_connected =
-            [this, is_behringer](libremidi::remote_control_protocol::device_type type) {
+            [this, is_behringer](libremidi::remote_control_protocol::device_type) {
       if(!is_behringer)
-      {
-        blank();
-
-        QObject::connect(
-            m_rc.get(), &Process::RemoteControlInterface::transportChanged, this,
-            &mcu_protocol::on_transport_changed);
-      }
+        QMetaObject::invokeMethod(this, [this] {
+          if(m_lcd.find_first_not_of(' ') == std::string::npos)
+            blank();
+          else
+            m_rcp->update_lcd(m_lcd);
+          QObject::connect(
+              m_rc.get(), &Process::RemoteControlInterface::transportChanged, this,
+              &mcu_protocol::on_transport_changed, Qt::UniqueConnection);
+        }, Qt::QueuedConnection);
     },
         .on_command =
             [self = QPointer{this}](
@@ -134,12 +133,16 @@ public:
     m_output->open_port(op);
     m_input->open_port(ip);
 
+    // Registration can publish a selection immediately. Deliver it once the
+    // returned handles are installed, even if the handshake is still pending.
     QObject::connect(
         m_rc.get(), &Process::RemoteControlInterface::controlNameChanged, this,
-        &mcu_protocol::on_control_name_changed);
+        &mcu_protocol::on_control_name_changed, Qt::QueuedConnection);
     QObject::connect(
         m_rc.get(), &Process::RemoteControlInterface::controlValueChanged, this,
-        &mcu_protocol::on_control_value_changed);
+        &mcu_protocol::on_control_value_changed, Qt::QueuedConnection);
+    m_knob_handles
+        = m_rc->registerControllerGroup((hint)(hint::Knob | hint::MapControls), 8);
 
     start();
   }
@@ -190,13 +193,15 @@ public:
   static constexpr const char blank_lcd_0[] = {" .*^ welcome to ossia score ^*. "};
   void blank()
   {
-    QTimer::singleShot(1, this, [this] { m_rcp->update_lcd(std::string(112, ' ')); });
+    m_rcp->update_lcd(m_lcd);
 
     QTimer::singleShot(
         40, this, [this, i = -int64_t(strlen(blank_lcd_0))] { blank(i); });
   }
   void blank(int i)
   {
+    if(m_lcd.find_first_not_of(' ') != std::string::npos)
+      return;
     std::string_view txt = blank_lcd_0;
     if(i < 0)
       txt = txt.substr(-i);
@@ -207,103 +212,35 @@ public:
       QTimer::singleShot(40, this, [this, i] { blank(i); });
   }
 
-  std::string nameToLed(QString n)
+  void display(int pos, std::string text)
   {
-    if(n.size() > 7)
-      n.resize(7);
-    return n.toStdString();
-  }
-
-  std::string valueToLed(const ossia::value& v)
-  {
-    auto vv = ossia::convert<std::string>(v);
-    if(vv.size() > 7)
-      vv.resize(7);
-    return vv;
-  }
-
-  void centerText(std::string& txt)
-  {
-    static const thread_local auto loc = std::locale("C");
-    boost::algorithm::trim(txt);
-    switch(txt.size())
-    {
-      case 0:
-        break;
-      case 1:
-        txt = fmt::format("   {}   ", txt);
-        break;
-      case 2:
-        txt = fmt::format("   {}  ", txt);
-        break;
-      case 3:
-        txt = fmt::format("  {}  ", txt);
-        break;
-      case 4:
-        txt = fmt::format("  {} ", txt);
-        break;
-      case 5:
-        txt = fmt::format(" {} ", txt);
-        break;
-      case 6:
-        txt = fmt::format("{}", txt);
-      case 7:
-        txt = fmt::format("{}", txt);
-        break;
-    }
+    boost::algorithm::trim(text);
+    if(text.size() > 7)
+      text.resize(7);
+    text.insert(0, (7 - text.size()) / 2, ' ');
+    text.resize(7, ' ');
+    m_lcd.replace(pos, 7, text);
+    m_rcp->update_lcd(text, pos);
   }
 
   void on_control_name_changed(
       Process::RemoteControlInterface::ControllerHandle index, QString name)
   {
-    if(int idx = ossia::index_in_container(this->m_knob_handles, index); idx != -1)
-    {
-      int pos = idx * 7;
-      if(name.isEmpty())
-      {
-        boost::asio::post(
-            m_context->context, [this, pos] { m_rcp->update_lcd("       ", pos); });
-      }
-      else
-      {
-        auto str = nameToLed(name);
-        centerText(str);
-        boost::asio::post(
-            m_context->context, [this, str, pos] { m_rcp->update_lcd(str, pos); });
-      }
-    }
+    const int idx = ossia::index_in_container(m_knob_handles, index);
+    if(idx != -1)
+      display(idx * 7, name.toStdString());
   }
 
   void on_control_value_changed(
       Process::RemoteControlInterface::ControllerHandle index, const ossia::value& v)
   {
-    if(int idx = ossia::index_in_container(this->m_knob_handles, index); idx != -1)
-    {
-      int pos = idx * 7 + 56;
-      if(!v.valid())
-      {
-        boost::asio::post(
-            m_context->context, [this, pos] { m_rcp->update_lcd("       ", pos); });
-      }
-      else
-      {
-        auto str = valueToLed(v);
-        centerText(str);
-        boost::asio::post(
-            m_context->context, [this, str, pos] { m_rcp->update_lcd(str, pos); });
-      }
-    }
-    else if(int idx = ossia::index_in_container(this->m_fader_handles, index); idx != -1)
-    {
-      if(idx >= 0 && idx < 9)
-      {
-        if(!m_fader_grab.test(idx))
-        {
-          // TODO
-          // boost::asio::post(m_context->context, [] { });
-        }
-      }
-    }
+    const int idx = ossia::index_in_container(m_knob_handles, index);
+    if(idx == -1)
+      return;
+    if(v.get_type() == ossia::val_type::IMPULSE)
+      display(idx * 7 + 56, "Bang");
+    else
+      display(idx * 7 + 56, v.valid() ? ossia::convert<std::string>(v) : std::string{});
   }
 
   void on_transport_changed(ossia::time_value t, double b, double q, double s, double ss)
@@ -330,28 +267,15 @@ public:
     switch(cmd)
     {
       case rcp::vpot_click_0:
-        m_rc->setControl(m_knob_button_handles[0], pressed);
-        break;
       case rcp::vpot_click_1:
-        m_rc->setControl(m_knob_button_handles[1], pressed);
-        break;
       case rcp::vpot_click_2:
-        m_rc->setControl(m_knob_button_handles[2], pressed);
-        break;
       case rcp::vpot_click_3:
-        m_rc->setControl(m_knob_button_handles[3], pressed);
-        break;
       case rcp::vpot_click_4:
-        m_rc->setControl(m_knob_button_handles[4], pressed);
-        break;
       case rcp::vpot_click_5:
-        m_rc->setControl(m_knob_button_handles[5], pressed);
-        break;
       case rcp::vpot_click_6:
-        m_rc->setControl(m_knob_button_handles[6], pressed);
-        break;
       case rcp::vpot_click_7:
-        m_rc->setControl(m_knob_button_handles[7], pressed);
+        if(pressed)
+          m_rc->setControl(m_knob_handles[int(cmd) - int(rcp::vpot_click_0)], ossia::impulse{});
         break;
 
       case rcp::rec_0:
@@ -766,7 +690,7 @@ public:
   std::bitset<9> m_fader_grab{};
 
   std::vector<Process::RemoteControlInterface::ControllerHandle> m_knob_handles;
-  std::vector<Process::RemoteControlInterface::ControllerHandle> m_knob_button_handles;
+  std::string m_lcd = std::string(112, ' ');
   std::vector<Process::RemoteControlInterface::ControllerHandle> m_fader_handles;
   std::vector<Process::RemoteControlInterface::ControllerHandle> m_f_handles;
   std::vector<Process::RemoteControlInterface::ControllerHandle> m_rec_handles;

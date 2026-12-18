@@ -9,11 +9,7 @@
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
 
-#include <ossia/detail/flat_map.hpp>
-
 #include <RemoteControl/RemoteControlProvider.hpp>
-
-#include <span>
 
 namespace Engine
 {
@@ -48,7 +44,7 @@ public:
   void nextBank(RemoteControlImpl&);
   void prevChannel(RemoteControlImpl&);
   void nextChannel(RemoteControlImpl&);
-  void setControl(RemoteControlImpl&, ControllerHandle index, const ossia::value& val);
+  Process::ControlInlet* control(RemoteControlImpl&, ControllerHandle index) const;
   void offsetControl(RemoteControlImpl&, ControllerHandle index, double val);
 
   JS::EditJsContext editContext;
@@ -64,25 +60,20 @@ private:
   void deselectProcess();
   void selectProcess(Process::ProcessModel& cur);
 
-  void on_controlChanged(
-      Process::ProcessModel& p, Process::ControlInlet& inl, int idx,
-      const ossia::value& v);
+  void on_controlChanged(Process::ControlInlet* inl, int idx, const ossia::value& v);
 
-  void clearDisplay();
-  void updateDisplayedControls();
+  int bankSize() const noexcept;
+  void setOffset(int offset);
   void updateDisplay();
 
   Engine::ApplicationPlugin* m_engine{};
   Process::ProcessModel* m_currentProcess{};
-  std::vector<Process::ControlInlet*> m_currentControls{};
-  std::span<Process::ControlInlet*> m_displayedControls{};
-
-  int m_current_bank_offset{};
-  int m_current_channel_offset{};
+  std::vector<QPointer<Process::ControlInlet>> m_currentControls;
+  int m_offset{};
   struct Controller
   {
     std::shared_ptr<Process::RemoteControlInterface> controller;
-    std::vector<ControllerHandle> handles;
+    ControllerHandle nextHandle{1};
     struct ControlMap
     {
       ControllerHandle handle;
@@ -94,8 +85,7 @@ private:
 
   std::vector<Controller> m_controllers;
 
-  ossia::flat_map<Process::ProcessModel*, std::vector<QMetaObject::Connection>>
-      m_currentConnections;
+  std::vector<QMetaObject::Connection> m_currentConnections;
 };
 
 }

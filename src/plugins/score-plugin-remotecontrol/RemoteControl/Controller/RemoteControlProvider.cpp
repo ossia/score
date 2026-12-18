@@ -1,3 +1,4 @@
+#include <Process/Dataflow/Port.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
@@ -157,7 +158,20 @@ void RemoteControlImpl::nextChannel(ControllerAction act)
 
 void RemoteControlImpl::setControl(ControllerHandle index, const ossia::value& val)
 {
-  doc.setControl(*this, index, val);
+  auto* inlet = doc.control(*this, index);
+  if(!inlet)
+    return;
+
+  // An encoder push shares the rotation's handle. Never change a numeric
+  // inlet's type on a push, or replace a bang with a button's release value.
+  if(inlet->value().get_type() == ossia::val_type::IMPULSE)
+  {
+    const auto* pressed = val.target<bool>();
+    if(val.get_type() == ossia::val_type::IMPULSE || (pressed && *pressed))
+      inlet->setValue(ossia::impulse{});
+  }
+  else if(val.get_type() != ossia::val_type::IMPULSE)
+    inlet->setValue(val);
 }
 
 void RemoteControlImpl::offsetControl(ControllerHandle index, double val)
