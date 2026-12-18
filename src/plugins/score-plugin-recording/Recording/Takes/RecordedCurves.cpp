@@ -13,6 +13,7 @@
 #include <Recording/Takes/RecordedValues.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -39,15 +40,35 @@ std::optional<RecordedCurve> curveOfNumbers(
   constexpr double flicks_per_msec = ossia::flicks_per_millisecond<double>;
   const double length = double(end - start) / flicks_per_msec;
 
+  // In the order of their dates: values of one tick may come in another.
+  // Most takes are in order already, and are read as they are.
+  std::vector<const ValueTake::Event*> sorted;
+  if(!std::ranges::is_sorted(events, {}, &ValueTake::Event::date))
+  {
+    sorted.reserve(events.size());
+    for(const auto& e : events)
+      sorted.push_back(&e);
+    std::ranges::stable_sort(sorted, {}, [](const ValueTake::Event* e) { return e->date; });
+  }
+  const auto for_each_event = [&](auto&& f) {
+    if(sorted.empty())
+      for(const auto& e : events)
+        f(e);
+    else
+      for(const auto* e : sorted)
+        f(*e);
+  };
+
   // The points in milliseconds from the start, read from the values as they
   // go into the segment: they are not copied before
   std::size_t count = 0;
   std::optional<double> first;
-  for(const auto& e : events)
+  for_each_event([&](const ValueTake::Event& e) {
     // Not a number, or not a finite one: no point there
     if(const auto v = number(e))
       if(count++ == 0)
         first = *v;
+  });
   if(!first)
     return std::nullopt;
 
@@ -63,19 +84,19 @@ std::optional<RecordedCurve> curveOfNumbers(
   // The first value from the start
   seg.addPoint(0., *first);
   double prev_x = 0., prev_y = *first;
-  for(const auto& e : events)
-  {
+  for_each_event([&](const ValueTake::Event& e) {
     const auto v = number(e);
     if(!v)
-      continue;
+      return;
     const double x = std::clamp(double(e.date - start) / flicks_per_msec, 0., length);
-    // A value holds until just before the next one
+    // A value holds until just before the next one, which plays from its date
     if(options.stepped && x > prev_x)
-      seg.addPoint(x - std::min(1., (x - prev_x) / 2.), prev_y);
+      if(const double before = std::nextafter(x, prev_x); before > prev_x)
+        seg.addPoint(before, prev_y);
     seg.addPoint(x, *v);
     prev_x = x;
     prev_y = *v;
-  }
+  });
   // The last one up to the end
   if(length > prev_x)
     seg.addPoint(length, prev_y);
@@ -94,7 +115,29 @@ std::optional<RecordedCurve> curveOfNumbers(
     c.segments.push_back(seg.sharedSegmentData());
     return c;
   }
-  const auto pts = seg.mappedPoints();
+  auto pts = seg.mappedPoints();
+  // Points apart in milliseconds can be at the same place of [0, 1]: a jump
+  // there, made as a sampled curve makes it, so that the value after plays
+  // from that place on and not one step later.
+  {
+    std::size_t out = 0;
+    for(std::size_t i = 0; i < pts.size(); i++)
+    {
+      if(out > 0 && pts[out - 1].x() >= pts[i].x())
+      {
+        const double before
+            = std::nextafter(pts[i].x(), -std::numeric_limits<double>::infinity());
+        if(out == 1 || pts[out - 2].x() >= before)
+        {
+          pts[out - 1].setY(pts[i].y());
+          continue;
+        }
+        pts[out - 1].setX(before);
+      }
+      pts[out++] = pts[i];
+    }
+    pts.resize(out);
+  }
   c.segments = Curve::curveFromPoints(
       pts, options.editableMax, Curve::EditableSegments::Power);
   if(c.segments.empty())
