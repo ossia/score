@@ -35,6 +35,11 @@ public:
         set.getRate(), set.getBufferSize(), set.getDefaultIn());
   }
 
+  std::pair<int, int> engineChannels(const Audio::Settings::Model& set) override
+  {
+    return {set.getDefaultIn(), 0};
+  }
+
   static void updateLabel(QLabel& l, int bs, int rate)
   {
     l.setText(QString{"%1 ms (%2 hz)"}

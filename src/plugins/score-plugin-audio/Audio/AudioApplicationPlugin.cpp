@@ -428,6 +428,18 @@ catch(...)
          "Check the audio settings."));
 }
 
+std::pair<int, int> ApplicationPlugin::channels() const
+{
+  if(audio)
+    return {audio->effective_inputs, audio->effective_outputs};
+
+  auto& set = this->context.settings<Audio::Settings::Model>();
+  auto& engines = this->context.interfaces<Audio::AudioFactoryList>();
+  if(auto dev = engines.get(set.getDriver()))
+    return dev->engineChannels(set);
+  return {set.getDefaultIn(), set.getDefaultOut()};
+}
+
 void ApplicationPlugin::with_engine_stopped(std::function<void()> f)
 {
   const bool was_running = bool(audio);

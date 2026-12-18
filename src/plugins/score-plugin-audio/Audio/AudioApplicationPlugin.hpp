@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <memory>
+#include <utility>
 
 class QLabel;
 namespace ossia
@@ -35,6 +36,12 @@ public:
   score::GUIElements makeGUIElements() override;
 
   std::shared_ptr<ossia::audio_engine> audio;
+
+  //! The inputs and outputs of the sound card, as the audio device of a
+  //! document has them: those of the running engine, else those the engine of
+  //! the current settings opens when it starts. Not the counts saved in the
+  //! settings: a "Default device" has the channels of the system's default one.
+  std::pair<int, int> channels() const;
 
   //! The document whose execution runs in the engine, null when none plays:
   //! set by the execution.

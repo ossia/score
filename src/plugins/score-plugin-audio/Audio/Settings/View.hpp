@@ -15,7 +15,8 @@ class FormWidget;
 
 namespace Audio::Settings
 {
-class View : public score::GlobalSettingsView
+//! Exported for the tests that build a driver's settings panel
+class SCORE_PLUGIN_AUDIO_TEST_EXPORT View : public score::GlobalSettingsView
 {
   W_OBJECT(View)
 public:

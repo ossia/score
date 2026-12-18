@@ -37,15 +37,16 @@ public:
     // inputs it would be playback-only and capture would never be requested.
     // The browser prompts for mic permission on the first duplex device; the
     // first buffers are silent until the user grants it.
-    int inputs = set.getDefaultIn();
-    if(inputs <= 0)
-      inputs = 2;
-    int outputs = set.getDefaultOut();
-    if(outputs <= 0)
-      outputs = 2;
-
+    const auto [inputs, outputs] = engineChannels(set);
     return std::make_shared<ossia::miniaudio_engine>(
         std::move(context), "ossia score", in_id, out_id, inputs, outputs, 48000, 1024);
+  }
+
+  std::pair<int, int> engineChannels(const Audio::Settings::Model& set) override
+  {
+    const int inputs = set.getDefaultIn();
+    const int outputs = set.getDefaultOut();
+    return {inputs > 0 ? inputs : 2, outputs > 0 ? outputs : 2};
   }
 
   QWidget* make_settings(

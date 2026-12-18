@@ -14,6 +14,8 @@
 #include <QLabel>
 #include <QSpinBox>
 
+#include <algorithm>
+
 #if defined(OSSIA_AUDIO_PIPEWIRE)
 #include <libremidi/backends/linux/pipewire/context.hpp>
 #include <libremidi/backends/linux/pipewire/loader.hpp>
@@ -51,6 +53,14 @@ void PipeWireAudioFactory::initialize(
 {
 }
 
+// A port per name saved, and at least as many as the counts saved
+std::pair<int, int> PipeWireAudioFactory::engineChannels(const Audio::Settings::Model& set)
+{
+  return {
+      std::max(int(set.getInputNames().size()), set.getDefaultIn()),
+      std::max(int(set.getOutputNames().size()), set.getDefaultOut())};
+}
+
 std::shared_ptr<ossia::audio_engine> PipeWireAudioFactory::make_engine(
     const Audio::Settings::Model& set, const score::ApplicationContext& ctx)
 {
@@ -81,11 +91,12 @@ std::shared_ptr<ossia::audio_engine> PipeWireAudioFactory::make_engine(
   for(auto& name : set.getOutputNames())
     settings.outputs.push_back(name.toStdString());
 
-  while(int64_t(settings.inputs.size()) < set.getDefaultIn())
+  const auto [inputs, outputs] = engineChannels(set);
+  while(int64_t(settings.inputs.size()) < inputs)
   {
     settings.inputs.push_back("in_" + std::to_string(settings.inputs.size()));
   }
-  while(int64_t(settings.outputs.size()) < set.getDefaultOut())
+  while(int64_t(settings.outputs.size()) < outputs)
   {
     settings.outputs.push_back("out_" + std::to_string(settings.outputs.size()));
   }
