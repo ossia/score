@@ -1828,6 +1828,14 @@ if(TARGET score_plugin_gfx AND UNIX AND NOT APPLE)
     PLUGINS score_plugin_gfx)
 endif()
 
+# Where a package keeps the GStreamer it ships, and the environment that keeps
+# a GStreamer installed on the computer out of it.
+if(TARGET score_plugin_gfx AND NOT EMSCRIPTEN)
+  score_add_test(test_unit_gstreamer_bundle
+    SOURCES GStreamerBundleTest.cpp
+    PLUGINS score_plugin_gfx)
+endif()
+
 # What the X11 capture backend hands out when a capture fails after a resize.
 # The backend is built into the test: the plug-in does not export it.
 if(TARGET score_plugin_gfx AND "window_capture_x11" IN_LIST SCORE_FEATURES_LIST)
