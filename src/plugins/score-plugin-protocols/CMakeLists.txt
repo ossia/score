@@ -408,11 +408,6 @@ if(OSSIA_PROTOCOL_HID)
     score_declare_feature(protocol_hid)
 endif()
 
-if(OSSIA_PROTOCOL_LEAPMOTION)
-  target_sources(${PROJECT_NAME} PRIVATE ${LEAPMOTION_HDRS} ${LEAPMOTION_SRCS})
-  score_declare_feature(protocol_leapmotion)
-endif()
-
 if(OSSIA_PROTOCOL_WIIMOTE)
     target_sources(${PROJECT_NAME} PRIVATE ${WIIMOTE_HDRS} ${WIIMOTE_SRCS})
     score_declare_feature(protocol_wiimote)
