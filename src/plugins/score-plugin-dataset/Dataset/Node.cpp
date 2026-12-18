@@ -143,7 +143,7 @@ void dataset_node::run(
   const bool looping = !follows && m_loop;
 
   // Data time at the start of the tick. FollowsParent is a function of the
-  // date; Internal accumulates, so that a speed change does not jump.
+  // date; Internal maps the date from an anchor that a speed change moves.
   double from{};
   if(follows)
   {
@@ -155,18 +155,28 @@ void dataset_node::run(
   }
   else
   {
+    // Each date maps to the data from the clock's anchor: a row due on a
+    // tick boundary is in the tick that starts there, however long it plays.
+    const int64_t prev = t.prev_date.impl;
     if(scrubbed)
     {
-      m_pos = m_scrubTarget;
+      m_clock.reset(prev, std::llround(m_scrubTarget), m_speed);
+      m_cursorValid = false;
     }
     else if(transport_jump)
     {
-      m_pos = toData(t.prev_date.impl, flicks_per_ns);
+      // As if it had played from date 0 at this speed
+      m_clock.reset(0, 0, m_speed);
       m_loops = 0;
+      m_cursorValid = false;
     }
-    if(looping)
-      wrapLoops();
-    from = m_pos;
+    else if(m_clock.speed != double(m_speed))
+    {
+      m_clock.reanchorAtDate(prev, m_speed);
+    }
+    if(looping && !wrapLoops(prev))
+      m_cursorValid = false;
+    from = m_clock.dataAt(prev);
   }
   const bool jump = transport_jump || scrubbed;
 
@@ -219,49 +229,29 @@ void dataset_node::run(
     }
     else
     {
-      double to = from + double((t.date - t.prev_date).impl) / flicks_per_ns;
-      if(!looping || to <= double(loop_ns))
+      const int64_t prev = t.prev_date.impl;
+      const int64_t date = t.date.impl;
+      bool search = jump;
+      for(int pieces = 0;; pieces++)
       {
-        rows += playSegment(
-            t, ratio, from, to, false, double(t.prev_date.impl), flicks_per_ns, jump);
-        end = to;
-      }
-      else
-      {
-        double seg_from = from;
-        double flicks_at = double(t.prev_date.impl);
-        bool search = jump;
-        for(int pieces = 0;; pieces++)
+        // The loop ends within the tick: its rows, then the next repetition's
+        const bool wraps = looping && loop_ns > 0 && m_clock.dueFlick(loop_ns) < date;
+        rows += playDue(t, ratio, prev, date, search);
+        search = false;
+        if(!wraps)
+          break;
+        if(pieces == 16)
         {
-          if(pieces == 16)
-          {
-            // A loop much shorter than a tick: the rest is not played
-            if(loop_ns > 0)
-              m_loops += int64_t(std::floor(to / double(loop_ns)));
-            end = wrap(to, loop_ns);
-            m_lastTo = -1.;
-            break;
-          }
-          if(to <= double(loop_ns))
-          {
-            rows += playSegment(
-                t, ratio, seg_from, to, false, flicks_at, flicks_per_ns, search);
-            end = to;
-            break;
-          }
-          rows += playSegment(
-              t, ratio, seg_from, double(loop_ns), false, flicks_at, flicks_per_ns,
-              search);
-          flicks_at += (double(loop_ns) - seg_from) * flicks_per_ns;
-          to -= double(loop_ns);
-          m_loops++;
-          seg_from = 0.;
-          m_cursor = m_span.first;
-          m_lastTo = 0.;
-          search = false;
+          // A loop much shorter than a tick: the rest is not played
+          wrapLoops(date);
+          m_cursorValid = false;
+          break;
         }
+        m_clock.shiftLoops(1, loop_ns);
+        m_loops++;
+        m_cursor = m_span.first;
       }
-      m_pos = end;
+      end = m_clock.dataAt(date);
     }
   }
   else if(t.backward())
@@ -271,14 +261,15 @@ void dataset_node::run(
       from = toData(t.date.impl, flicks_per_ns) + m_offset;
     else
     {
-      m_pos = toData(t.date.impl, flicks_per_ns);
+      m_clock.reset(0, 0, m_speed);
       m_loops = 0;
       if(looping)
-        wrapLoops();
-      from = m_pos;
+        wrapLoops(t.date.impl);
+      from = m_clock.dataAt(t.date.impl);
     }
     end = from;
     m_lastTo = -1.;
+    m_cursorValid = false;
   }
   flushAll();
 
@@ -299,13 +290,73 @@ void dataset_node::run(
   shown_loop.store(looping ? m_loops : 0, std::memory_order_relaxed);
 }
 
-void dataset_node::wrapLoops() noexcept
+bool dataset_node::wrapLoops(int64_t date) noexcept
 {
   const int64_t loop_ns = m_span.loopNs;
   if(loop_ns <= 0)
-    return;
-  m_loops += int64_t(std::floor(m_pos / double(loop_ns)));
-  m_pos = wrap(m_pos, loop_ns);
+    return true;
+  int64_t n = 0;
+  // Far away (a jump): estimated, then settled exactly below
+  const double d = m_clock.dataAt(date) / double(loop_ns);
+  if(d >= 2. || d < -1.)
+  {
+    const auto k = int64_t(std::floor(d));
+    m_clock.shiftLoops(k, loop_ns);
+    n += k;
+  }
+  for(int i = 0; i < 4 && m_clock.reached(date, loop_ns); i++)
+  {
+    m_clock.shiftLoops(1, loop_ns);
+    n++;
+  }
+  for(int i = 0; i < 4 && !m_clock.reached(date, 0); i++)
+  {
+    m_clock.shiftLoops(-1, loop_ns);
+    n--;
+  }
+  if(n == 0)
+    return true;
+  m_loops += n;
+  // Into the next repetition: its first row comes next
+  m_cursor = m_span.first;
+  return n == 1;
+}
+
+int64_t dataset_node::playDue(
+    const ossia::token_request& t, double ratio, int64_t from, int64_t to,
+    bool search) noexcept
+{
+  const Rows& table = m_rows;
+  const auto due = [&](int64_t row) {
+    return m_clock.dueFlick(rowTime(table, m_span, row));
+  };
+  int64_t r = m_cursor;
+  if(search || !m_cursorValid)
+  {
+    // Found in double, settled on the exact due dates
+    r = lowerBound(table, m_span, m_clock.dataAt(from));
+    while(r > m_span.first && due(r - 1) >= from)
+      r--;
+    while(r <= m_span.last && due(r) < from)
+      r++;
+    m_searches++;
+  }
+
+  const int64_t last_frame = m_tickStart + std::max<int64_t>(m_tickLength, 1) - 1;
+  int64_t n = 0;
+  for(; r <= m_span.last; ++r)
+  {
+    const int64_t flicks = due(r);
+    if(flicks >= to)
+      break;
+    const int64_t frame = std::clamp<int64_t>(
+        t.to_physical_time_in_tick(flicks, ratio), m_tickStart, last_frame);
+    onRow(r, frame);
+    n++;
+  }
+  m_cursor = r;
+  m_cursorValid = true;
+  return n;
 }
 
 int64_t dataset_node::playSegment(

@@ -133,6 +133,175 @@ inline double toData(int64_t flicks, double flicksPerNs) noexcept
   return flicksPerNs > 0. ? double(flicks) / flicksPerNs : 0.;
 }
 
+/**
+ * Internal timing: the data time at a date of the node, and the date a row is
+ * due, both mapped from one anchor so that no error builds up tick after tick.
+ *
+ * The unit is 1/625 flick = 1/441 ns: at speed 1 a date and a data time are
+ * both whole numbers of it, and the mapping is exact. At another speed it is
+ * computed in double from the anchor and rounded to the nearest unit
+ * (1.4 ps): deterministic, and exact for speeds such as 2 or 0.5.
+ *
+ * A row is due at the flick nearest to its exact date (half a flick, 0.7 ns,
+ * absorbs the rounding of row times to the nanosecond, e.g. 1 / 96 kHz). It
+ * plays in the tick whose [prev_date, date) holds that flick, at the frame
+ * whose span holds it: with 1 ms rows, row k at floor(k · rate / 1000 / speed).
+ *
+ * The anchor moves only on a jump, a scrub, a speed change (rounded there to
+ * the nearest unit) and when the data is shifted by whole loops.
+ */
+struct InternalClock
+{
+  static constexpr int64_t unitsPerFlick = 625;
+  static constexpr int64_t unitsPerNs = 441;
+
+  //! Anchor date: flicks + flicksFrac / 625
+  int64_t flicks{};
+  int64_t flicksFrac{};
+  //! Data time at the anchor: ns + nsFrac / 441
+  int64_t ns{};
+  int64_t nsFrac{};
+  double speed{1.};
+
+  static constexpr int64_t floorDiv(int64_t a, int64_t b) noexcept
+  {
+    const int64_t q = a / b;
+    return (a % b != 0 && (a < 0) != (b < 0)) ? q - 1 : q;
+  }
+  static constexpr int64_t floorMod(int64_t a, int64_t b) noexcept
+  {
+    return a - floorDiv(a, b) * b;
+  }
+
+  //! Distances past this (in flicks or ns, 85 days) are mapped in double.
+  static constexpr int64_t exactLimit = (int64_t(1) << 62) / unitsPerFlick;
+  static constexpr bool exact(double s, int64_t a) noexcept
+  {
+    return s == 1. && a < exactLimit && a > -exactLimit;
+  }
+  //! A count in double, clamped where int64 arithmetic stays safe.
+  static int64_t toInt(double v) noexcept
+  {
+    constexpr double lim = double(int64_t(1) << 61);
+    return std::llround(v < -lim ? -lim : v > lim ? lim : v);
+  }
+  //! `whole` + `frac` / `per` += u / `per`, u in double.
+  static void
+  add(int64_t& whole, int64_t& frac, double u, int64_t per) noexcept
+  {
+    const double q = std::floor(u / double(per));
+    int64_t r = std::llround(u - q * double(per));
+    int64_t w = toInt(q);
+    if(r >= per)
+    {
+      r -= per;
+      w++;
+    }
+    else if(r < 0)
+    {
+      r += per;
+      w--;
+    }
+    whole += w;
+    frac = r;
+  }
+
+  void reset(int64_t date, int64_t dataNs, double s) noexcept
+  {
+    flicks = date;
+    flicksFrac = 0;
+    ns = dataNs;
+    nsFrac = 0;
+    speed = s;
+  }
+
+  //! Data time at `date`, for searches, interpolation and display.
+  double dataAt(int64_t date) const noexcept
+  {
+    const double rel
+        = double(date - flicks) * double(unitsPerFlick) - double(flicksFrac);
+    return double(ns) + (double(nsFrac) + rel * speed) / double(unitsPerNs);
+  }
+
+  //! The date at which the data reaches `dataNs`, to the nearest flick.
+  int64_t dueFlick(int64_t dataNs) const noexcept
+  {
+    const int64_t d = dataNs - ns;
+    if(exact(speed, d))
+    {
+      const int64_t u = flicksFrac + d * unitsPerNs - nsFrac;
+      return flicks + floorDiv(u + unitsPerFlick / 2, unitsPerFlick);
+    }
+    if(speed <= 0.)
+      return flicks + toInt(1e300);
+    return flicks
+           + toInt(
+               (double(flicksFrac)
+                + (double(d) * double(unitsPerNs) - double(nsFrac)) / speed)
+               / double(unitsPerFlick));
+  }
+
+  //! Whether `dataNs` is due at or before `date`.
+  bool reached(int64_t date, int64_t dataNs) const noexcept
+  {
+    return dueFlick(dataNs) <= date;
+  }
+
+  //! The anchor moved to `date`, from where the data goes on at `s`.
+  void reanchorAtDate(int64_t date, double s) noexcept
+  {
+    const int64_t d = date - flicks;
+    if(exact(speed, d))
+    {
+      const int64_t u = nsFrac + d * unitsPerFlick - flicksFrac;
+      ns += floorDiv(u, unitsPerNs);
+      nsFrac = floorMod(u, unitsPerNs);
+    }
+    else
+    {
+      add(ns, nsFrac,
+          double(nsFrac)
+              + (double(d) * double(unitsPerFlick) - double(flicksFrac)) * speed,
+          unitsPerNs);
+    }
+    flicks = date;
+    flicksFrac = 0;
+    speed = s;
+  }
+
+  //! The anchor moved to when the data reaches `dataNs`.
+  void reanchorAtData(int64_t dataNs) noexcept
+  {
+    const int64_t d = dataNs - ns;
+    if(exact(speed, d))
+    {
+      const int64_t u = flicksFrac + d * unitsPerNs - nsFrac;
+      flicks += floorDiv(u, unitsPerFlick);
+      flicksFrac = floorMod(u, unitsPerFlick);
+    }
+    else if(speed > 0.)
+    {
+      add(flicks, flicksFrac,
+          double(flicksFrac)
+              + (double(d) * double(unitsPerNs) - double(nsFrac)) / speed,
+          unitsPerFlick);
+    }
+    ns = dataNs;
+    nsFrac = 0;
+  }
+
+  //! The data shifted back by `count` loops. The anchor moves to the start
+  //! of the loop only once it is far from it (2^40 ns, 18 min), to keep its
+  //! products within the exact range without rounding it at every loop.
+  void shiftLoops(int64_t count, int64_t loopNs) noexcept
+  {
+    ns -= count * loopNs;
+    constexpr int64_t far = int64_t(1) << 40;
+    if(ns > far || ns < -far)
+      reanchorAtData(0);
+  }
+};
+
 //! Into [0, loopNs).
 inline double wrap(double ns, int64_t loopNs) noexcept
 {
