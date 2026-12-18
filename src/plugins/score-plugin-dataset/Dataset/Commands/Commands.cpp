@@ -104,6 +104,38 @@ void SetReading::deserializeImpl(DataStreamOutput& s)
   m_new.mode = ViewMode(std::clamp<int8_t>(n, 0, 2));
 }
 
+SetEditorReading::SetEditorReading(const ProcessModel& p, Reading r)
+    : m_path{p}
+    , m_old{p.editorReading()}
+    , m_new{r}
+{
+}
+
+SetEditorReading::~SetEditorReading() = default;
+
+void SetEditorReading::undo(const score::DocumentContext& ctx) const
+{
+  m_path.find(ctx).setEditorReading(m_old);
+}
+
+void SetEditorReading::redo(const score::DocumentContext& ctx) const
+{
+  m_path.find(ctx).setEditorReading(m_new);
+}
+
+void SetEditorReading::serializeImpl(DataStreamInput& s) const
+{
+  s << m_path << int8_t(m_old.mode) << m_old.delta << int8_t(m_new.mode) << m_new.delta;
+}
+
+void SetEditorReading::deserializeImpl(DataStreamOutput& s)
+{
+  int8_t o{}, n{};
+  s >> m_path >> o >> m_old.delta >> n >> m_new.delta;
+  m_old.mode = ViewMode(std::clamp<int8_t>(o, 0, 2));
+  m_new.mode = ViewMode(std::clamp<int8_t>(n, 0, 2));
+}
+
 EditCell::EditCell(const ProcessModel& p, int64_t row, int column, Cell value)
     : m_path{p}
 {

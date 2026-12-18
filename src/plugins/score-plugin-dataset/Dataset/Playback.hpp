@@ -351,11 +351,25 @@ hermite(double v1, double v2, double m1, double m2, double h, double u) noexcept
 SCORE_PLUGIN_DATASET_EXPORT
 bool missing(const Rows& t, std::size_t col, int64_t row) noexcept;
 
+//! The last row a look back for a valid cell started from, and what it
+//! found: a look back from a later row of the same column and span scans the
+//! rows after it only. For lookups in the order of the rows, as the cells of a
+//! strip from left to right: without it each missing cell looks back
+//! maxMissingScan rows again.
+struct Lookback
+{
+  std::size_t col{std::size_t(-1)};
+  int64_t from{-1};
+  int64_t found{-1};
+};
+
 //! The nearest row from `row` on, in direction `dir` (+1 / -1), whose cell is
-//! not missing, within the span and maxMissingScan rows; -1 when none.
+//! not missing, within the span and `limit` rows (at most maxMissingScan);
+//! -1 when none. Backwards, @p lb saves the rows already looked at.
 SCORE_PLUGIN_DATASET_EXPORT
-int64_t
-findValid(const Rows& t, const Span& s, std::size_t col, int64_t row, int dir) noexcept;
+int64_t findValid(
+    const Rows& t, const Span& s, std::size_t col, int64_t row, int dir,
+    int64_t limit = maxMissingScan, Lookback* lb = nullptr) noexcept;
 
 //! The row whose cell a non-numeric column (or a step) emits for `row` under
 //! the policy: the row itself, the last valid one before (Hold, Interpolate),
@@ -367,19 +381,23 @@ int64_t heldRow(
 
 //! The floats a numeric column emits for `row` under the policy, in `out`
 //! (the column's width). False: nothing to emit.
-//! Interpolate is linear in time between the valid neighbours.
+//! Interpolate is linear in time between the valid neighbours, when at most
+//! `maxGap` missing rows are between them; across a longer gap it holds.
 SCORE_PLUGIN_DATASET_EXPORT
 bool cell(
     const Rows& t, const Span& s, std::size_t col, int64_t row, MissingPolicy policy,
-    std::span<float> out) noexcept;
+    std::span<float> out, int64_t maxGap = maxMissingScan,
+    Lookback* lb = nullptr) noexcept;
 
 //! The floats of a numeric column at data time `ns`, between the rows around
 //! it. Cubic is a monotone cubic Hermite over the rows' own times: no
 //! overshoot between rows of sensor data, however unevenly spaced. Bool
 //! columns are always step. Past the last row: the last row.
-//! Before the first one: false.
+//! Before the first one: false. Under Interpolate, missing rows are crossed
+//! when there are at most `maxGap` of them, as by cell().
 SCORE_PLUGIN_DATASET_EXPORT
 bool sample(
     const Rows& t, const Span& s, std::size_t col, double ns, Interpolation interp,
-    MissingPolicy policy, std::span<float> out) noexcept;
+    MissingPolicy policy, std::span<float> out, int64_t maxGap = maxMissingScan,
+    Lookback* lb = nullptr) noexcept;
 }

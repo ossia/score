@@ -740,6 +740,71 @@ TEST_CASE("Dataset view: Rows follows the rows played", "[dataset][view]")
   });
 }
 
+// NASA's table of exoplanets: 704 columns, most cells missing. In Strip a
+// column has less than a pixel: what is painted is bounded by the pixels,
+// not by the columns, each of whose missing cells looks back for a value.
+TEST_CASE("Dataset view: Strip of hundreds of columns costs its pixels", "[dataset][view][perf]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    const auto wide = [](int columns) {
+      TableBuilder b{std::size_t(columns)};
+      for(int c = 0; c < columns; c++)
+        b.setName(c, "c" + std::to_string(c));
+      constexpr int rows = 6000;
+      for(int r = 0; r < rows; r++)
+      {
+        b.time(int64_t(r) * 1'000'000);
+        for(int c = 0; c < columns; c++)
+        {
+          // A value at the start, then nothing: held, looked back for
+          if(r == 0)
+            b.number(c, c, false);
+          else
+            b.missing(c);
+        }
+        b.endRow();
+      }
+      DataView v;
+      DataView::Source src;
+      src.table = b.finalize();
+      for(int c = 0; c < columns; c++)
+        src.columns.push_back(c);
+      v.build(src);
+      return v;
+    };
+    const auto paintMs = [](const DataView& v, QImage& img) {
+      Render r{v, QSize{1200, 220}, ViewMode::Strip, 12.};
+      std::vector<double> ms;
+      for(int k = 0; k < 3; k++)
+      {
+        QElapsedTimer t;
+        t.start();
+        img = r(v);
+        ms.push_back(t.nsecsElapsed() / 1e6);
+      }
+      std::sort(ms.begin(), ms.end());
+      return ms[1];
+    };
+    // Both more columns than the 200 lines of pixels of the body
+    QImage few, many;
+    const double a = paintMs(wide(200), few);
+    const double b = paintMs(wide(800), many);
+    std::printf("dataset view strip, 200 columns: %.2f ms, 800 columns: %.2f ms\n", a, b);
+    std::fflush(stdout);
+    // Four times the columns in the same pixels: not four times the work
+    CHECK(b < 2. * a);
+    // Each missing cell does not look back thousands of rows again
+    CHECK(a < 1500.);
+
+    // Every line of pixels of the body still has its colours
+    const auto l = Render{wide(2), QSize{1200, 220}, ViewMode::Strip}.layout(wide(2));
+    int empty = 0;
+    for(int y = int(l.body.top()) + 1; y < int(l.body.bottom()) - 1; y++)
+      empty += qAlpha(many.pixel(1000, y)) == 0;
+    CHECK(empty == 0);
+  });
+}
+
 // A change of outlets rebuilds the view of the same cells: with the yellow
 // taxis of June 2025 (4.3 million rows), a GPU outlet added held the GUI for
 // 18 s while all of it was prepared again.

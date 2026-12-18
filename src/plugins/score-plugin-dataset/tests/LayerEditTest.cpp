@@ -345,6 +345,63 @@ TEST_CASE("Dataset layer edit: in the node too", "[dataset][layer][edit][node]")
 }
 
 TEST_CASE(
+    "Dataset layer edit: a drag never chooses the rows played",
+    "[dataset][layer][edit][range]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto* doc = score::test::new_document(app);
+    REQUIRE(doc);
+    Timeline tl{app, *doc};
+    tl.setTable(sensors(200));
+
+    // The timeline's own drag: in the layer, then in the node
+    for(const bool node : {false, true})
+    {
+      if(node)
+      {
+        tl.proc->setSize(QSizeF{700., 330.});
+        tl.pr->setNodalMode(true);
+        tl.inNode = true;
+        score::test::run_events_for(200);
+      }
+      const auto nodePos = [&] {
+        return static_cast<const Process::ProcessModel&>(*tl.proc).position();
+      };
+      for(const ViewMode mode : {ViewMode::Curves, ViewMode::Strip, ViewMode::Rows})
+      {
+        INFO("node " << node << ", mode " << int(mode));
+        tl.proc->setViewMode(mode);
+        score::test::run_events_for(50);
+        auto& layer = tl.layer();
+        const QRectF body = layer.currentLayout().body;
+        const QPointF a{body.left() + 0.3 * body.width(), body.top() + 0.3 * body.height()};
+        const QPointF b{body.left() + 0.7 * body.width(), body.top() + 0.6 * body.height()};
+        const QPointF before = nodePos();
+        const int steps = tl.steps();
+        tl.mouse(a, QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton);
+        tl.mouse((a + b) / 2., QEvent::MouseMove, Qt::LeftButton, Qt::NoButton);
+        tl.mouse(b, QEvent::MouseMove, Qt::LeftButton, Qt::NoButton);
+        tl.mouse(b, QEvent::MouseButtonRelease, Qt::NoButton, Qt::LeftButton);
+        score::test::settle(2);
+        CHECK(tl.proc->range() == RowRange{});
+        CHECK(tl.steps() == steps);
+        CHECK(nodePos() == before);
+        // Rows: the drag selected cells
+        if(mode == ViewMode::Rows)
+        {
+          REQUIRE(layer.hasCellSelection());
+          const auto& sel = layer.cellSelection();
+          CHECK(sel.row1 > sel.row0);
+          CHECK(sel.col1 > sel.col0);
+        }
+        else
+          CHECK(!layer.hasCellSelection());
+      }
+    }
+  });
+}
+
+TEST_CASE(
     "Dataset layer edit: text that does not fit is refused", "[dataset][layer][edit]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {

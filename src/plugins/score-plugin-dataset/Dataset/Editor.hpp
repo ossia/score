@@ -2,9 +2,12 @@
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 
 #include <QAbstractTableModel>
+#include <QCompleter>
 #include <QPointer>
+#include <QRectF>
 #include <QWidget>
 
+#include <Dataset/Playback.hpp>
 #include <Dataset/Reader.hpp>
 #include <Dataset/Stream.hpp>
 #include <Dataset/Table.hpp>
@@ -14,6 +17,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 class QBoxLayout;
@@ -21,7 +25,9 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QScrollBar;
 class QSplitter;
+class QStringListModel;
 class QTableView;
 class QToolButton;
 namespace score
@@ -76,6 +82,9 @@ public:
   const RowList& rows() const noexcept { return m_rows; }
   //! The row of the table shown at `row`.
   int64_t tableRow(int row) const noexcept;
+  //! The rows shown of the rows [first, last] of the table, as [begin, end)
+  //! of the model's rows; empty when the filter keeps none of them.
+  std::pair<int, int> shownRows(int64_t first, int64_t last) const noexcept;
 
   //! Called with the row and column of the table for a cell edited in a
   //! view; true when the edit is made. Unset: nothing can be edited.
@@ -121,6 +130,28 @@ private:
 };
 
 class DataViewWidget;
+
+/**
+ * @brief Completes the word being typed in a filter: the columns that hold
+ * numbers, the floats of the vector ones (name.0, name.1…), "time" and
+ * "and". The text before the word stays.
+ */
+class SCORE_PLUGIN_DATASET_EXPORT FilterCompleter final : public QCompleter
+{
+public:
+  explicit FilterCompleter(QObject* parent);
+  ~FilterCompleter() override;
+
+  //! The words of the columns of `t`
+  void setTable(const Table* t);
+  QStringList words() const;
+
+  QStringList splitPath(const QString& path) const override;
+  QString pathFromIndex(const QModelIndex& index) const override;
+
+private:
+  QStringListModel* m_words{};
+};
 class ColumnChart;
 
 /**
@@ -129,19 +160,24 @@ class ColumnChart;
  * Opens as the process's UI, in a window or docked; narrow, it stacks
  * everything vertically.
  *
- * - Toolbar: the filter, the range of rows played as a chip that clears it,
- *   the reading of the view (Curves, Strip, Rows, the layer's own), the
- *   columns with an outlet in a menu with a search.
- * - A drag on the view chooses the rows played; a click picks the column of
- *   the card.
+ * - Toolbar: the filter (its result or what is wrong with it next to it,
+ *   column names completed, its syntax in the help panel), the range of rows
+ *   played as a chip that clears it, the reading of the view (Curves, Strip,
+ *   Changes: the layer's own; its rows are the grid), the columns with an
+ *   outlet in a menu with a search.
+ * - A click on the view picks the column of the card. A drag, in Curves as
+ *   in Strip, chooses the rows played, which the grid selects too.
+ *   Ctrl+wheel zooms the view along time, the wheel or its scroll bar then
+ *   scrolls it.
  *
  * Cells of an embedded table can be edited, one command per edit. A
  * referenced table is embedded first, as a command of its own, once the user
  * agrees.
  *
- * Children have object names for the tests: "filter", "status", "rangeChip",
- * "modeCurves", "modeStrip", "modeRows", "delta", "columnsButton", "columns",
- * "columnSearch", "allColumns", "noColumns", "split", "plot", "table",
+ * Children have object names for the tests: "filter", "filterStatus",
+ * "rangeChip", "modeCurves", "modeStrip", "modeStripDelta", "columnsButton",
+ * "columns", "columnSearch", "allColumns", "noColumns", "split", "plot",
+ * "plotScroll", "table",
  * "cardToggle", "card", "cardColumn", "cardUnit", "cardType", "cardMin",
  * "cardMax", "cardMean", "cardMissing", "cardChart".
  */
@@ -160,9 +196,14 @@ public:
   //! question to the user.
   void setEmbedConfirmation(std::function<bool()> f);
 
-  //! Text typed in a cell: false, with the reason in the status, when it
-  //! does not fit the column or the table is not embedded.
+  //! Text typed in a cell: false, with the reason in a tooltip at the cell,
+  //! when it does not fit the column or the table is not embedded.
   bool editCell(int64_t row, int column, const QString& text);
+  //! Why the last edit of a cell was refused; empty after one is made.
+  const QString& cellError() const noexcept { return m_cellError; }
+  //! The filter has an error, shown next to it
+  bool filterError() const noexcept { return m_filterError; }
+  FilterCompleter* filterCompleter() const noexcept { return m_filterCompleter; }
 
   //! Shows the rows the filter keeps; empty text: all of them.
   void setFilter(const QString& text);
@@ -189,22 +230,43 @@ private:
   void submitColumns();
   void applyFilter();
   void showRows(TableModel::RowList rows);
+  //! Selects in the grid the rows played
+  void showRange();
+  void updatePlotScroll();
+  //! Parses the filter as it is typed, to say what is wrong
+  void checkFilter();
+  void showFilterStatus(const QString& text, bool error);
+  void showCellError(int64_t row, int column, const QString& why);
 
   QPointer<ProcessModel> m_model;
   const score::DocumentContext& m_ctx;
   CommandDispatcher<> m_disp;
   std::function<bool()> m_confirmEmbed;
+  //! The spans of the rows and of those played, for the playhead: computed
+  //! once per table and range, not at each tick
+  struct Spans
+  {
+    std::shared_ptr<const void> of;
+    RowRange range;
+    Playback::Span all, played;
+  } m_spans;
 
   QBoxLayout* m_bar{};
   QLineEdit* m_filter{};
-  QLabel* m_status{};
+  QLabel* m_filterStatus{};
+  //! Keeps Return, Enter and Escape in the fields: not the score's shortcuts
+  QObject* m_fieldKeys{};
+  FilterCompleter* m_filterCompleter{};
+  QString m_filterHelp;
+  bool m_filterError{};
+  QString m_cellError;
   QToolButton* m_rangeChip{};
   QToolButton* m_modes[3]{};
-  QToolButton* m_delta{};
   QListWidget* m_columns{};
   QLineEdit* m_columnSearch{};
   QSplitter* m_split{};
   DataViewWidget* m_plot{};
+  QScrollBar* m_plotScroll{};
   QTableView* m_view{};
   TableModel* m_tableModel{};
 

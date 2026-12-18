@@ -45,6 +45,7 @@ dataset_node::dataset_node(
   m_inlets.push_back(&speed_in);
   m_inlets.push_back(&loop_in);
   m_inlets.push_back(&position_in);
+  m_inlets.push_back(&max_gap_in);
 
   if(m_window)
     m_rows = m_window->rows();
@@ -185,6 +186,14 @@ void dataset_node::applyControls(int64_t from, int64_t to) noexcept
        return true;
      }) != none)
     m_loop = loop;
+  int gap{};
+  if(latest(max_gap_in, [&](const ossia::value& v) {
+       if(!v.valid())
+         return false;
+       gap = ossia::convert<int>(v);
+       return true;
+     }) != none)
+    set_max_gap(gap);
   float p{};
   float accepted{};
   if(latest(position_in, [&](const ossia::value& v) {
@@ -210,6 +219,7 @@ int64_t dataset_node::nextControl(int64_t after) const noexcept
   };
   earliest(speed_in, false);
   earliest(loop_in, false);
+  earliest(max_gap_in, false);
   earliest(position_in, true);
   return next;
 }
@@ -775,7 +785,9 @@ void dataset_node::writeGroup(Out& o, int64_t row, int64_t frame) noexcept
     const auto v = m_rows.numeric(o.members[k], row);
     if(!v.empty() && !ossia::safe_isnan(v[0]))
       m_scratch[k] = v[0];
-    else if(!cell(m_rows, m_span, o.members[k], row, m_params.missing, {&m_scratch[k], 1}))
+    else if(!cell(
+                 m_rows, m_span, o.members[k], row, m_params.missing, {&m_scratch[k], 1},
+                 m_params.maxGap))
       return;
   }
   writeVector(o, frame);
@@ -835,7 +847,7 @@ void dataset_node::writeColumn(Out& o, int64_t row, int64_t frame) noexcept
     }
     // Missing: the policy decides
     const std::span<float> out{m_scratch.data(), o.width};
-    if(cell(table, m_span, o.column, row, m_params.missing, out))
+    if(cell(table, m_span, o.column, row, m_params.missing, out, m_params.maxGap))
       writeNumeric(o, out, frame);
   }
   else if(
@@ -869,7 +881,7 @@ void dataset_node::emitAt(double ns, int64_t frame, bool interpolatedOnly) noexc
           const std::span<float> out{m_scratch.data(), c.width};
           if(sample(
                  table, m_span, o.column, ns, m_params.interpolation, m_params.missing,
-                 out))
+                 out, m_params.maxGap))
             writeNumeric(o, out, frame);
         }
         else if(!interpolatedOnly)
@@ -891,7 +903,7 @@ void dataset_node::emitAt(double ns, int64_t frame, bool interpolatedOnly) noexc
         for(int k = 0; ok && k < o.count; k++)
           ok = sample(
               table, m_span, o.members[k], ns, m_params.interpolation, m_params.missing,
-              {&m_scratch[k], 1});
+              {&m_scratch[k], 1}, m_params.maxGap);
         if(ok)
           writeVector(o, frame);
         break;

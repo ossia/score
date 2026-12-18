@@ -6,8 +6,10 @@
 #include <score/model/Skin.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/tools/ThreadPool.hpp>
+#include <score/widgets/HelpInteraction.hpp>
 
 #include <ossia-qt/invoke.hpp>
+#include <ossia/detail/small_vector.hpp>
 #include <ossia/math/safe_math.hpp>
 
 #include <Process/Monitoring/Paint.hpp>
@@ -20,6 +22,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QHelpEvent>
+#include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -28,13 +31,22 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QSignalBlocker>
+#include <QScrollBar>
 #include <QSplitter>
+#include <QStyle>
+#include <QStyledItemDelegate>
+#include <QStringListModel>
 #include <QTableView>
 #include <QTimeZone>
 #include <QToolButton>
+#include <QKeyEvent>
+#include <QTimer>
 #include <QToolTip>
+#include <QWheelEvent>
 #include <QVBoxLayout>
 #include <QWidgetAction>
+
+#include <Process/Dataflow/WidgetInlets.hpp>
 
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/Units.hpp>
@@ -45,6 +57,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace Dataset
 {
@@ -69,44 +82,6 @@ QString unitSuffix(TimeUnit u, bool hasTime)
     default:
       return QStringLiteral("UTC");
   }
-}
-
-QString typeText(const ColumnInfo& c)
-{
-  switch(c.storage)
-  {
-    case Storage::Numeric:
-      switch(c.type)
-      {
-        case ossia::val_type::INT:
-          return QObject::tr("int");
-        case ossia::val_type::BOOL:
-          return QObject::tr("bool");
-        case ossia::val_type::VEC2F:
-          return QObject::tr("vec2");
-        case ossia::val_type::VEC3F:
-          return QObject::tr("vec3");
-        case ossia::val_type::VEC4F:
-          return QObject::tr("vec4");
-        case ossia::val_type::LIST:
-          return QObject::tr("list of %1").arg(c.width);
-        default:
-          return QObject::tr("float");
-      }
-    case Storage::Ragged:
-      return QObject::tr("lists");
-    case Storage::Generic:
-      switch(c.type)
-      {
-        case ossia::val_type::STRING:
-          return QObject::tr("text");
-        case ossia::val_type::MAP:
-          return QObject::tr("maps");
-        default:
-          return QObject::tr("values");
-      }
-  }
-  return {};
 }
 
 QString tierText(Storage s)
@@ -174,6 +149,78 @@ QString timeText(const Table& t, int64_t row, TimeUnit unit)
   else if(unit == TimeUnit::EpochNanoseconds || (unit == TimeUnit::Iso8601 && sub != 0))
     s += QStringLiteral("%1").arg(sub, 6, 10, QLatin1Char('0'));
   return s + QLatin1Char('Z');
+}
+
+FilterCompleter::FilterCompleter(QObject* parent)
+    : QCompleter{parent}
+    , m_words{new QStringListModel{this}}
+{
+  setModel(m_words);
+  setCaseSensitivity(Qt::CaseInsensitive);
+  setModelSorting(QCompleter::CaseInsensitivelySortedModel);
+  setCompletionMode(QCompleter::PopupCompletion);
+}
+
+FilterCompleter::~FilterCompleter() = default;
+
+void FilterCompleter::setTable(const Table* t)
+{
+  QStringList w{QStringLiteral("and"), QStringLiteral("time")};
+  if(t)
+  {
+    w.reserve(w.size() + qsizetype(t->columns.size()));
+    for(const auto& c : t->columns)
+    {
+      // The filter compares numbers: the columns of numbers only
+      if(c.storage != Storage::Numeric)
+        continue;
+      const QString name = QString::fromStdString(c.name);
+      if(c.width == 1)
+        w.push_back(name);
+      else
+        for(uint32_t k = 0; k < c.width && k < 64; k++)
+          w.push_back(QStringLiteral("%1.%2").arg(name).arg(k));
+    }
+  }
+  w.removeDuplicates();
+  w.sort(Qt::CaseInsensitive);
+  m_words->setStringList(w);
+}
+
+QStringList FilterCompleter::words() const
+{
+  return m_words->stringList();
+}
+
+namespace
+{
+//! The word being typed at the end of `text`: a name, maybe with its ".k"
+qsizetype wordStart(const QString& text)
+{
+  qsizetype i = text.size();
+  while(i > 0)
+  {
+    const QChar c = text[i - 1];
+    if(!(c.isLetterOrNumber() || c == QLatin1Char('_') || c == QLatin1Char('.')))
+      break;
+    i--;
+  }
+  return i;
+}
+}
+
+QStringList FilterCompleter::splitPath(const QString& path) const
+{
+  // Between words, after an operator: nothing to complete, not every word
+  const QString word = path.mid(wordStart(path));
+  return {word.isEmpty() ? QStringLiteral("\x1f") : word};
+}
+
+QString FilterCompleter::pathFromIndex(const QModelIndex& index) const
+{
+  const auto* edit = qobject_cast<const QLineEdit*>(widget());
+  const QString text = edit ? edit->text() : QString{};
+  return text.left(wordStart(text)) + QCompleter::pathFromIndex(index);
 }
 
 TableModel::TableModel(QObject* parent)
@@ -352,6 +399,22 @@ int64_t TableModel::tableRow(int row) const noexcept
   return row;
 }
 
+std::pair<int, int> TableModel::shownRows(int64_t first, int64_t last) const noexcept
+{
+  const int n = rowCount();
+  if(last < first)
+    return {0, 0};
+  if(!m_rows)
+    return {
+        int(std::clamp<int64_t>(first, 0, n)), int(std::clamp<int64_t>(last + 1, 0, n))};
+  // The filter keeps the rows in order
+  const auto& r = *m_rows;
+  const auto b = std::lower_bound(r.begin(), r.end(), first);
+  const auto e = std::upper_bound(b, r.end(), last);
+  return {
+      int(std::min<int64_t>(b - r.begin(), n)), int(std::min<int64_t>(e - r.begin(), n))};
+}
+
 int TableModel::rowCount(const QModelIndex& parent) const
 {
   const Table* t = shown();
@@ -464,12 +527,17 @@ bool TableModel::setData(const QModelIndex& index, const QVariant& value, int ro
 }
 
 /**
- * @brief The DataView over the whole table, as the layer draws it; a drag
- * chooses the rows played, the others are dimmed, a click picks a column.
+ * @brief The DataView over the whole table, as the layer draws it, the rows
+ * not played dimmed. Ctrl+wheel zooms along time around the mouse, the wheel
+ * then scrolls it. A click picks a column; a drag, in Curves as in Strip,
+ * chooses the rows played.
  */
 class DataViewWidget final : public QWidget
 {
 public:
+  //! At most this many times the width of the view
+  static constexpr double maxZoom = 1000.;
+
   explicit DataViewWidget(QWidget* parent)
       : QWidget{parent}
   {
@@ -480,17 +548,20 @@ public:
   void rebuild(const DataView::Source& src)
   {
     m_view.build(src);
+    m_rangeSpan = Playback::computeSpan(m_view.rows(), m_range);
     update();
   }
   void setRange(RowRange r)
   {
     m_range = r;
+    m_rangeSpan = Playback::computeSpan(m_view.rows(), m_range);
     update();
   }
+  //! Rows is the grid below: the view shows Curves then
   void setReading(ViewMode mode, bool delta, DataView::Emit em)
   {
-    m_options.mode = mode;
-    m_options.delta = delta;
+    m_options.mode = mode == ViewMode::Rows ? ViewMode::Curves : mode;
+    m_options.delta = delta && m_options.mode == ViewMode::Strip;
     m_emit = em;
     update();
   }
@@ -505,11 +576,53 @@ public:
   }
 
   const DataView& view() const noexcept { return m_view; }
-  DataView::Layout currentLayout() const { return m_view.layout(rect(), m_options); }
+  const DataView::Playhead& playhead() const noexcept { return m_playhead; }
+  DataView::Options options() const
+  {
+    DataView::Options o = m_options;
+    // The labels and ticks stay on screen as it scrolls
+    o.visible = QRectF{rect()};
+    return o;
+  }
+  //! The whole data: wider than the view when zoomed, scrolled to the left
+  QRectF bounds() const
+  {
+    return QRectF{-m_scroll, 0., contentWidth(), double(height())};
+  }
+  DataView::Layout currentLayout() const { return m_view.layout(bounds(), options()); }
   DataView::TimeMap timeMap() const noexcept
   {
     const int64_t data = m_view.dataNs();
-    return {data > 0 ? double(width()) / double(data) : 0., 0.};
+    return {data > 0 ? contentWidth() / double(data) : 0., 0.};
+  }
+
+  double zoom() const noexcept { return m_zoom; }
+  double scroll() const noexcept { return m_scroll; }
+  double contentWidth() const noexcept { return double(width()) * m_zoom; }
+  double maxScroll() const noexcept { return std::max(0., contentWidth() - width()); }
+  //! Pixels scrolled from the data start
+  void setScroll(double s)
+  {
+    s = std::clamp(s, 0., maxScroll());
+    if(s == m_scroll)
+      return;
+    m_scroll = s;
+    update();
+    if(onScroll)
+      onScroll();
+  }
+  //! Times the width of the view; `around`: the x that stays at its time
+  void setZoom(double z, double around)
+  {
+    z = std::clamp(z, 1., maxZoom);
+    if(z == m_zoom)
+      return;
+    const double at = (around + m_scroll) / contentWidth();
+    m_zoom = z;
+    m_scroll = std::clamp(at * contentWidth() - around, 0., maxScroll());
+    update();
+    if(onScroll)
+      onScroll();
   }
 
   //! The rows between two points of the view; none when no row is there.
@@ -520,7 +633,8 @@ public:
       return std::nullopt;
     const Rows rows = m_view.rows();
     const auto& span = m_view.span();
-    const double ns0 = std::min(x0, x1) / a, ns1 = std::max(x0, x1) / a;
+    const double ns0 = (std::min(x0, x1) + m_scroll) / a;
+    const double ns1 = (std::max(x0, x1) + m_scroll) / a;
     const int64_t first = Playback::lowerBound(rows, span, ns0);
     const int64_t last = Playback::upperBound(rows, span, ns1) - 1;
     if(last < first)
@@ -532,13 +646,6 @@ public:
   int columnAt(QPointF pos) const
   {
     const auto l = currentLayout();
-    if(l.shown == ViewMode::Rows)
-    {
-      for(const auto& c : l.columns)
-        if(pos.x() >= c.rect.left() && pos.x() < c.rect.right())
-          return m_view.column(c.lane);
-      return -1;
-    }
     for(std::size_t i = 0; i < l.lanes.size(); i++)
       if(l.lanes[i].rect.contains(pos))
         return m_view.column(i);
@@ -549,13 +656,39 @@ public:
   std::function<void(int)> onPick;
   //! Its size changed: Curves may have become Strip
   std::function<void()> onResize;
+  //! The zoom or the scrolling changed
+  std::function<void()> onScroll;
 
 private:
   void resizeEvent(QResizeEvent* e) override
   {
     QWidget::resizeEvent(e);
+    m_scroll = std::clamp(m_scroll, 0., maxScroll());
     if(onResize)
       onResize();
+    if(onScroll)
+      onScroll();
+  }
+
+  void wheelEvent(QWheelEvent* e) override
+  {
+    const QPoint d = e->angleDelta();
+    if(e->modifiers() & Qt::ControlModifier)
+    {
+      if(d.y() != 0)
+        setZoom(m_zoom * std::pow(1.0015, double(d.y())), e->position().x());
+      e->accept();
+      return;
+    }
+    // Along time when zoomed; else the editor's own scrolling
+    const int along = d.x() != 0 ? d.x() : d.y();
+    if(m_zoom > 1. && along != 0)
+    {
+      setScroll(m_scroll - along);
+      e->accept();
+      return;
+    }
+    QWidget::wheelEvent(e);
   }
 
   //! A cell of Strip every round number of seconds, at least 56 px wide
@@ -572,14 +705,17 @@ private:
       if((step = m * mag) >= raw)
         break;
     const double px = step * 1e9 * a;
-    out.reserve(std::size_t(width() / px) + 3);
-    for(double x = -px; x <= width() + px; x += px)
-      out.push_back(x);
+    // On the data's times: from its start, wherever it is scrolled
+    const double k0 = std::floor(m_scroll / px) - 1.;
+    out.reserve(std::size_t(width() / px) + 4);
+    for(double k = k0; k * px - m_scroll <= width() + px; k += 1.)
+      out.push_back(k * px - m_scroll);
   }
 
   double xOfRow(int64_t row) const noexcept
   {
-    return double(Playback::rowTime(m_view.rows(), m_view.span(), row)) * timeMap().pxPerNs;
+    return double(Playback::rowTime(m_view.rows(), m_view.span(), row)) * timeMap().pxPerNs
+           - m_scroll;
   }
 
   bool event(QEvent* e) override
@@ -590,7 +726,7 @@ private:
       std::vector<double> g;
       grid(g);
       const QString s = m_view.describe(
-          he->pos(), rect(), m_options, timeMap(), m_emit, g, m_playhead);
+          he->pos(), bounds(), options(), timeMap(), m_emit, g, m_playhead);
       if(s.isEmpty())
         QToolTip::hideText();
       else
@@ -607,33 +743,33 @@ private:
     const QRectF r = rect();
     p.fillRect(r, Process::Monitoring::background());
     grid(m_grid);
-    m_view.paint(p, r, e->rect(), m_options, timeMap(), m_emit, m_grid, m_playhead);
+    m_view.paint(p, bounds(), e->rect(), options(), timeMap(), m_emit, m_grid, m_playhead);
 
     const Rows rows = m_view.rows();
     if(!m_view.hasRows() || rows.rows <= 0 || !(timeMap().pxPerNs > 0.))
       return;
     const auto l = currentLayout();
-    const QRectF body = l.body;
+    const QRectF body = l.body.intersected(r);
 
-    // Dim what is not played; along time, so not over the rows of Rows
-    const auto span = Playback::computeSpan(rows, m_range);
-    if(l.shown != ViewMode::Rows && !span.empty()
-       && (span.first > 0 || span.last < rows.rows - 1))
+    // Veil what is not played, lightly: the data stays readable under it
+    const auto& span = m_rangeSpan;
+    const bool partial = !span.empty() && (span.first > 0 || span.last < rows.rows - 1);
+    if(partial)
     {
       const double x0 = xOfRow(span.first), x1 = xOfRow(span.last);
       QColor dim = skin.Dark.color();
-      dim.setAlpha(150);
-      p.fillRect(QRectF{body.left(), body.top(), x0 - body.left(), body.height()}, dim);
-      p.fillRect(QRectF{x1, body.top(), body.right() - x1, body.height()}, dim);
+      dim.setAlpha(90);
+      p.fillRect(QRectF{body.left(), body.top(), x0 - body.left(), body.height()}.intersected(body), dim);
+      p.fillRect(QRectF{x1, body.top(), body.right() - x1, body.height()}.intersected(body), dim);
       p.setPen(skin.Emphasis2.main.pen_cosmetic);
       p.drawLine(QPointF{x0, body.top()}, QPointF{x0, body.bottom()});
       p.drawLine(QPointF{x1, body.top()}, QPointF{x1, body.bottom()});
     }
 
     // Not under the timeline: its own playhead
-    if(l.shown != ViewMode::Rows && m_playheadNs >= 0.)
+    if(m_playheadNs >= 0.)
     {
-      const double x = m_playheadNs * timeMap().pxPerNs;
+      const double x = m_playheadNs * timeMap().pxPerNs - m_scroll;
       p.setPen(QPen{skin.Light.main.brush.color(), 1.});
       p.drawLine(QPointF{x, body.top()}, QPointF{x, body.bottom()});
     }
@@ -654,6 +790,7 @@ private:
     if(e->button() != Qt::LeftButton)
       return QWidget::mousePressEvent(e);
     m_pressed = e->position();
+    // Curves and Strip alike: a span of time is the rows played
     m_dragFrom = m_dragTo = std::clamp(e->position().x(), 0., double(width()));
     update();
   }
@@ -668,20 +805,21 @@ private:
 
   void mouseReleaseEvent(QMouseEvent* e) override
   {
-    if(m_dragFrom < 0. || e->button() != Qt::LeftButton)
+    if(e->button() != Qt::LeftButton)
       return QWidget::mouseReleaseEvent(e);
-    m_dragTo = std::clamp(e->position().x(), 0., double(width()));
-    const double from = m_dragFrom, to = m_dragTo;
+    const double to = std::clamp(e->position().x(), 0., double(width()));
+    const bool selecting = m_dragFrom >= 0.;
+    const double from = selecting ? m_dragFrom : m_pressed.x();
     m_dragFrom = m_dragTo = -1.;
     update();
     // A click is not a selection: it picks the column under it
-    if(std::abs(to - from) < 3.)
+    if(std::abs(to - from) < 3. && std::abs(e->position().y() - m_pressed.y()) < 3.)
     {
       if(const int c = columnAt(m_pressed); c >= 0 && onPick)
         onPick(c);
       return;
     }
-    if(currentLayout().shown == ViewMode::Rows)
+    if(!selecting)
       return;
     if(auto rows = rowsBetween(from, to); rows && onSelect)
       onSelect(*rows);
@@ -693,9 +831,13 @@ private:
   DataView::Playhead m_playhead;
   mutable std::vector<double> m_grid;
   RowRange m_range;
+  //! The rows of m_range in those shown
+  Playback::Span m_rangeSpan;
   double m_playheadNs{-1.};
   QPointF m_pressed;
   double m_dragFrom{-1.}, m_dragTo{-1.};
+  double m_zoom{1.};
+  double m_scroll{};
 };
 
 /**
@@ -814,6 +956,56 @@ private:
 
 namespace
 {
+//! Return (the transport's Stop), Enter and Escape typed in a field of the
+//! editor are the field's: they apply a filter, commit or cancel a cell
+class FieldKeys final : public QObject
+{
+public:
+  using QObject::QObject;
+
+private:
+  bool eventFilter(QObject* o, QEvent* e) override
+  {
+    if(e->type() == QEvent::ShortcutOverride)
+    {
+      auto* k = static_cast<QKeyEvent*>(e);
+      const auto mods = k->modifiers() & ~(Qt::KeypadModifier | Qt::ShiftModifier);
+      if(mods == Qt::NoModifier
+         && (k->key() == Qt::Key_Return || k->key() == Qt::Key_Enter
+             || k->key() == Qt::Key_Escape))
+      {
+        k->accept();
+        return true;
+      }
+    }
+    return QObject::eventFilter(o, e);
+  }
+};
+
+//! The cells of the grid edited in a field that keeps its keys
+class CellDelegate final : public QStyledItemDelegate
+{
+public:
+  CellDelegate(QObject* keys, QObject* parent)
+      : QStyledItemDelegate{parent}
+      , m_keys{keys}
+  {
+  }
+
+  QWidget* createEditor(
+      QWidget* parent, const QStyleOptionViewItem& option,
+      const QModelIndex& index) const override
+  {
+    auto* w = QStyledItemDelegate::createEditor(parent, option, index);
+    if(w)
+      w->installEventFilter(m_keys);
+    return w;
+  }
+
+private:
+  QObject* m_keys{};
+};
+
 QLabel* cardValue(QWidget* parent, const char* name)
 {
   auto* l = new QLabel{parent};
@@ -876,18 +1068,29 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
     m_filter->setObjectName(QStringLiteral("filter"));
     m_filter->setPlaceholderText(tr("Filter (speed > 0.5 and time < 10)"));
     m_filter->setClearButtonEnabled(true);
-    m_filter->setToolTip(
-        tr("<column> <op> <number>, joined by \"and\". Ops: < <= > >= == !=. "
-           "A float of a vector: name.0, name.1... time: the row's time in seconds. "
-           "A missing cell matches nothing."));
+    // In the help panel when hovered, in short as a tooltip
+    m_filterHelp
+        = tr("<column> <op> <number>, joined by \"and\"");
+    score::setHelp(
+        m_filter, m_filterHelp,
+        tr("<b>Filter</b> rows by <i>column op number</i> conditions joined by "
+           "<i>and</i>, as in <tt>speed &gt; 0.5 and time &lt; 10</tt> (ops &lt; &lt;= "
+           "&gt; &gt;= == !=).<br><tt>name.0</tt>, <tt>name.1</tt>... pick the floats "
+           "of a vector, <tt>time</tt> is in seconds."));
     filterRow->addWidget(m_filter, 2);
+    m_fieldKeys = new FieldKeys{this};
+    m_filter->installEventFilter(m_fieldKeys);
     connect(m_filter, &QLineEdit::editingFinished, this, [this] { applyFilter(); });
+    // Checked as it is typed: what is wrong shows next to it at once
+    connect(m_filter, &QLineEdit::textEdited, this, [this] { checkFilter(); });
+    m_filterCompleter = new FilterCompleter{this};
+    m_filter->setCompleter(m_filterCompleter);
 
-    m_status = new QLabel{this};
-    m_status->setObjectName(QStringLiteral("status"));
+    m_filterStatus = new QLabel{this};
+    m_filterStatus->setObjectName(QStringLiteral("filterStatus"));
     // A long message does not make the editor wider: it is in its tooltip
-    m_status->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    filterRow->addWidget(m_status, 1);
+    m_filterStatus->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    filterRow->addWidget(m_filterStatus, 1);
 
     auto* rangeChip = new ChipButton{QString{}, this};
     rangeChip->setCloseMark(true);
@@ -900,10 +1103,13 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
         m_disp.submit(new SetRange{*m_model, RowRange{}});
     });
 
-    // The reading of the view: the layer's own, switched by the same command
+    // The reading of the view: the editor's own, saved with the process,
+    // apart from the layer's. Its rows are the grid below.
     auto* modes = new QButtonGroup{this};
     const std::pair<const char*, QString> names[3]{
-        {"modeCurves", tr("Curves")}, {"modeStrip", tr("Strip")}, {"modeRows", tr("Rows")}};
+        {"modeCurves", tr("Curves")},
+        {"modeStrip", tr("Strip")},
+        {"modeStripDelta", tr("Changes")}};
     for(int i = 0; i < 3; i++)
     {
       auto* b = new ChipButton{names[i].second, this};
@@ -913,23 +1119,16 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
       bar->addWidget(b);
       m_modes[i] = b;
       connect(b, &QToolButton::clicked, this, [this, i] {
-        if(m_model && ViewMode(i) != m_model->viewMode())
-          m_disp.submit(new SetViewMode{*m_model, ViewMode(i)});
+        const auto r = Reading::at(i);
+        if(m_model && r != m_model->editorReading())
+          m_disp.submit(new SetEditorReading{*m_model, r});
         updateMode();
       });
     }
+    modes->setExclusive(false);
     m_modes[0]->setToolTip(tr("A lane per column along time"));
-    m_modes[1]->setToolTip(tr("The values played at regular times, as cells"));
-    m_modes[2]->setToolTip(tr("The rows as a table"));
-    m_delta = new ChipButton{QStringLiteral("Δ"), this};
-    m_delta->setObjectName(QStringLiteral("delta"));
-    m_delta->setCheckable(true);
-    m_delta->setToolTip(tr("Show in each cell how it changed since the cell before"));
-    bar->addWidget(m_delta);
-    connect(m_delta, &QToolButton::clicked, this, [this](bool on) {
-      if(m_model && on != m_model->stripDelta())
-        m_disp.submit(new SetStripDelta{*m_model, on});
-    });
+    m_modes[1]->setToolTip(tr("Values at regular times"));
+    m_modes[2]->setToolTip(tr("Change since the previous cell"));
 
     bar->addSpacing(8);
     auto* columnsButton = new ChipButton{tr("Columns"), this};
@@ -945,6 +1144,7 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
       m_columnSearch->setObjectName(QStringLiteral("columnSearch"));
       m_columnSearch->setPlaceholderText(tr("Search"));
       m_columnSearch->setClearButtonEnabled(true);
+      m_columnSearch->installEventFilter(m_fieldKeys);
       cl->addWidget(m_columnSearch);
       auto* allNone = new QHBoxLayout;
       auto* all = new ChipButton{tr("All"), chooser};
@@ -1010,15 +1210,32 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
   center->setChildrenCollapsible(false);
   m_split->addWidget(center);
 
-  m_plot = new DataViewWidget{center};
-  m_plot->setObjectName(QStringLiteral("plot"));
-  center->addWidget(m_plot);
+  {
+    // The view and its scroll bar along time, shown when zoomed
+    auto* box = new QWidget{center};
+    auto* bl = new QVBoxLayout{box};
+    bl->setContentsMargins(0, 0, 0, 0);
+    bl->setSpacing(0);
+    m_plot = new DataViewWidget{box};
+    m_plot->setObjectName(QStringLiteral("plot"));
+    // In the help panel: a tooltip over the whole plot gets in the way
+    score::setHelp(m_plot, QString{}, tr("Ctrl+wheel to zoom, drag to select the rows to play"));
+    bl->addWidget(m_plot, 1);
+    m_plotScroll = new QScrollBar{Qt::Horizontal, box};
+    m_plotScroll->setObjectName(QStringLiteral("plotScroll"));
+    bl->addWidget(m_plotScroll);
+    center->addWidget(box);
+    connect(m_plotScroll, &QScrollBar::valueChanged, this, [this](int v) {
+      m_plot->setScroll(double(v));
+    });
+  }
   m_plot->onSelect = [this](RowRange r) {
     if(m_model && r != m_model->range())
       m_disp.submit(new SetRange{*m_model, r});
   };
   m_plot->onPick = [this](int c) { setCardColumn(c); };
   m_plot->onResize = [this] { updateMode(); };
+  m_plot->onScroll = [this] { updatePlotScroll(); };
 
   m_tableModel = new TableModel{this};
   m_tableModel->onEdit = [this](int64_t row, int column, const QString& text) {
@@ -1026,6 +1243,7 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
   };
   m_view = new QTableView{center};
   m_view->setObjectName(QStringLiteral("table"));
+  m_view->setItemDelegate(new CellDelegate{m_fieldKeys, m_view});
   m_view->setModel(m_tableModel);
   m_view->setWordWrap(false);
   // Fixed heights: millions of rows without measuring any of them
@@ -1102,11 +1320,12 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
   con(model, &ProcessModel::rangeChanged, this, [this](RowRange r) {
     m_plot->setRange(r);
     updateRangeChip();
+    showRange();
   });
-  con(model, &ProcessModel::viewModeChanged, this, [this] { updateMode(); });
-  con(model, &ProcessModel::stripDeltaChanged, this, [this] { updateMode(); });
+  con(model, &ProcessModel::editorReadingChanged, this, [this] { updateMode(); });
   con(model, &ProcessModel::interpolationChanged, this, [this] { updateMode(); });
   con(model, &ProcessModel::missingChanged, this, [this] { updateMode(); });
+  con(model.maxGap(), &Process::ControlInlet::valueChanged, this, [this] { updateMode(); });
   con(model, &ProcessModel::playheadChanged, this, [this] {
     if(!m_model || !m_model->table())
       return;
@@ -1123,8 +1342,14 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
     // From the first row played to the first row of the table
     const Rows t = m_model->stream() ? m_model->stream()->rows(nullptr, 0)
                                      : Rows{*m_model->table()};
-    const auto all = Playback::computeSpan(t, {});
-    const auto played = Playback::computeSpan(t, m_model->range());
+    const std::shared_ptr<const void> of
+        = m_model->stream() ? std::shared_ptr<const void>{m_model->stream()}
+                            : std::shared_ptr<const void>{m_model->table()};
+    if(of != m_spans.of || m_model->range() != m_spans.range)
+      m_spans = {of, m_model->range(), Playback::computeSpan(t, {}),
+                 Playback::computeSpan(t, m_model->range())};
+    const auto& all = m_spans.all;
+    const auto& played = m_spans.played;
     if(all.empty() || played.empty())
       return;
     m_plot->setPlayhead(
@@ -1216,14 +1441,56 @@ void Editor::updateMode()
 {
   if(!m_model)
     return;
-  const auto mode = m_model->viewMode();
+  const Reading r = m_model->editorReading();
   for(int i = 0; i < 3; i++)
-    m_modes[i]->setChecked(int(mode) == i);
-  m_delta->setChecked(m_model->stripDelta());
-  m_plot->setReading(mode, m_model->stripDelta(), {m_model->interpolation(), m_model->missing()});
-  m_status->setToolTip(m_status->text());
-  // The changes are a reading of Strip
-  m_delta->setVisible(m_plot->currentLayout().shown == ViewMode::Strip);
+    m_modes[i]->setChecked(r.index() == i);
+  m_plot->setReading(
+      r.mode, r.delta,
+      {m_model->interpolation(), m_model->missing(),
+       ossia::convert<int>(m_model->maxGap().value())});
+}
+
+void Editor::updatePlotScroll()
+{
+  const QSignalBlocker b{m_plotScroll};
+  const int page = std::max(1, m_plot->width());
+  m_plotScroll->setRange(0, int(std::ceil(m_plot->maxScroll())));
+  m_plotScroll->setPageStep(page);
+  m_plotScroll->setSingleStep(std::max(1, page / 20));
+  m_plotScroll->setValue(int(std::lround(m_plot->scroll())));
+  m_plotScroll->setVisible(m_plot->zoom() > 1.);
+}
+
+void Editor::showRange()
+{
+  // The rows played, selected in the grid: one selection for the view and
+  // the rows
+  auto* sm = m_view->selectionModel();
+  if(!m_model)
+    return;
+  const RowRange r = m_model->range();
+  const int64_t rows = m_tableModel->stream() ? m_tableModel->stream()->schema.rows
+                       : m_tableModel->table() ? m_tableModel->table()->rows
+                                               : 0;
+  if(r == RowRange{} || rows <= 0)
+  {
+    sm->clearSelection();
+    return;
+  }
+  const int64_t last = r.last < 0 ? rows - 1 : std::min(r.last, rows - 1);
+  const auto [b, e] = m_tableModel->shownRows(r.first, last);
+  if(e <= b || m_tableModel->columnCount() == 0)
+  {
+    sm->clearSelection();
+    return;
+  }
+  const QItemSelection sel{
+      m_tableModel->index(b, 0),
+      m_tableModel->index(e - 1, m_tableModel->columnCount() - 1)};
+  sm->select(sel, QItemSelectionModel::ClearAndSelect);
+  const auto cur = m_tableModel->index(b, 0);
+  sm->setCurrentIndex(cur, QItemSelectionModel::NoUpdate);
+  m_view->scrollTo(cur, QAbstractItemView::PositionAtTop);
 }
 
 void Editor::updateRangeChip()
@@ -1282,6 +1549,7 @@ void Editor::updateColumns()
                                                                : Qt::Unchecked);
     item->setHidden(!search.isEmpty() && !label.contains(search, Qt::CaseInsensitive));
   }
+  m_filterCompleter->setTable(&t);
   const QSignalBlocker cb{m_cardColumnBox};
   for(const auto& c : t.columns)
     m_cardColumnBox->addItem(QString::fromStdString(c.name));
@@ -1331,7 +1599,7 @@ void Editor::updateCard()
           ? tr("In the file: %1. The outlet converts to the unit of what it is sent to.")
                 .arg(QString::fromStdString(c.unit))
           : QString{});
-  m_cardType->setText(QStringLiteral("%1 (%2)").arg(typeText(c), tierText(c.storage)));
+  m_cardType->setText(QStringLiteral("%1 (%2)").arg(columnTypeText(c), tierText(c.storage)));
   const bool numbers = c.storage != Storage::Generic;
   m_cardMin->setText(numbers ? number(c.min) : dash);
   m_cardMax->setText(numbers ? number(c.max) : dash);
@@ -1411,7 +1679,7 @@ bool Editor::editCell(int64_t row, int column, const QString& text)
     return false;
   if(m_model->stream())
   {
-    m_status->setText(streamedReadOnlyText());
+    showCellError(row, column, streamedReadOnlyText());
     return false;
   }
   const auto& t = *m_model->table();
@@ -1419,7 +1687,7 @@ bool Editor::editCell(int64_t row, int column, const QString& text)
   auto cell = parseCell(t, column, text, error);
   if(!cell || !cellFits(t, row, column, *cell))
   {
-    m_status->setText(error);
+    showCellError(row, column, error);
     return false;
   }
 
@@ -1431,17 +1699,71 @@ bool Editor::editCell(int64_t row, int column, const QString& text)
      = submitCells(*m_model, m_ctx.commandStack, std::move(range), m_confirmEmbed);
      !why.isEmpty())
   {
-    m_status->setText(why);
+    showCellError(row, column, why);
     return false;
   }
-  m_status->clear();
+  m_cellError.clear();
   return true;
+}
+
+void Editor::showCellError(int64_t row, int column, const QString& why)
+{
+  // At the cell, not in a line of its own: the edit is refused there
+  m_cellError = why;
+  if(why.isEmpty())
+    return;
+  // Once the cell's field is closed: the focus coming back to the grid would
+  // hide it at once
+  QTimer::singleShot(0, this, [this, row, column, why] {
+    if(m_cellError != why)
+      return;
+    const auto [b, e] = m_tableModel->shownRows(row, row);
+    if(e <= b)
+      return;
+    const QRect cell = m_view->visualRect(m_tableModel->index(b, column + 1));
+    if(cell.isEmpty())
+      return;
+    QToolTip::showText(
+        m_view->viewport()->mapToGlobal(cell.bottomLeft()), why, m_view->viewport(), cell,
+        6000);
+  });
 }
 
 void Editor::setFilter(const QString& text)
 {
   m_filter->setText(text);
   applyFilter();
+}
+
+void Editor::showFilterStatus(const QString& text, bool error)
+{
+  m_filterError = error;
+  m_filterStatus->setText(text);
+  m_filterStatus->setToolTip(text);
+  // The warning colour of the skin, as the layer's notices
+  QPalette pal = m_filterStatus->palette();
+  pal.setColor(
+      QPalette::WindowText,
+      error ? Process::Monitoring::warnColor() : palette().color(QPalette::WindowText));
+  m_filterStatus->setPalette(pal);
+  m_filter->setToolTip(error ? text : m_filterHelp);
+}
+
+void Editor::checkFilter()
+{
+  const QString text = m_filter->text().trimmed();
+  const auto& t = m_tableModel->table();
+  if(text.isEmpty() || !t || m_tableModel->stream())
+  {
+    if(m_filterError)
+      showFilterStatus({}, false);
+    return;
+  }
+  QString error;
+  if(!parseFilter(*t, text, error))
+    showFilterStatus(error, true);
+  else if(m_filterError)
+    showFilterStatus(tr("Press Enter to filter"), false);
 }
 
 void Editor::applyFilter()
@@ -1456,16 +1778,22 @@ void Editor::applyFilter()
   const auto& t = m_tableModel->table();
   if(m_tableModel->stream() && !text.isEmpty())
   {
-    m_status->setText(tr("The rows of streamed data cannot be filtered"));
+    showFilterStatus(tr("Streamed data cannot be filtered"), true);
     if(m_tableModel->rows())
+    {
       m_tableModel->setRows(nullptr);
+      showRange();
+    }
     return;
   }
   if(text.isEmpty() || !t)
   {
-    m_status->clear();
+    showFilterStatus({}, false);
     if(m_tableModel->rows())
+    {
       m_tableModel->setRows(nullptr);
+      showRange();
+    }
     return;
   }
 
@@ -1473,9 +1801,12 @@ void Editor::applyFilter()
   auto f = parseFilter(*t, text, error);
   if(!f)
   {
-    m_status->setText(error);
+    showFilterStatus(error, true);
     if(m_tableModel->rows())
+    {
       m_tableModel->setRows(nullptr);
+      showRange();
+    }
     return;
   }
 
@@ -1497,7 +1828,7 @@ void Editor::applyFilter()
       Job{this, t, std::move(*f), token, std::make_shared<std::atomic_bool>(false)});
   m_filterCancel = job->cancel;
   m_filtering = true;
-  m_status->setText(tr("Filtering…"));
+  showFilterStatus(tr("Filtering..."), false);
 
   score::TaskPool::instance().post([job] {
     auto rows = std::make_shared<const std::vector<int64_t>>(
@@ -1518,6 +1849,7 @@ void Editor::showRows(TableModel::RowList rows)
   const auto n = rows->size();
   m_tableModel->setRows(std::move(rows));
   if(const auto& t = m_tableModel->table())
-    m_status->setText(tr("%1 of %2 rows").arg(n).arg(t->rows));
+    showFilterStatus(tr("%1 of %2 rows").arg(n).arg(t->rows), false);
+  showRange();
 }
 }

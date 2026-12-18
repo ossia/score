@@ -25,6 +25,8 @@
 #include <ossia/network/local/local.hpp>
 
 #include <QCoreApplication>
+
+#include <limits>
 #include <QElapsedTimer>
 #include <QThread>
 #include <QTimer>
@@ -304,6 +306,87 @@ TEST_CASE("Dataset executor: controls and feedback", "[dataset][execution]")
 
     p.component()->stop();
     CHECK(p.proc->playheadRow() == -1);
+  });
+}
+
+TEST_CASE("Dataset executor: the Max gap control", "[dataset][execution]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    // a: 0 at 0 ms, three missing rows, 40 at 20 ms
+    TableBuilder b{1};
+    b.setName(0, "a");
+    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+    const float values[]{0, nan, nan, nan, 40, 50, 60, 70};
+    for(int r = 0; r < 8; r++)
+    {
+      b.time(r * 5'000'000);
+      b.number(0, values[r], false);
+      b.endRow();
+    }
+    Played p{ctx, b.finalize()};
+    p.proc->setMissing(MissingPolicy::Interpolate);
+    score::test::run_exec(*p.plug);
+
+    QStringList inlets;
+    for(auto* i : p.proc->inlets())
+      inlets.push_back(i->name());
+    CHECK(inlets == QStringList{"Speed", "Loop", "Position", "Max gap"});
+    auto n = p.node();
+    p.checkRegistration(*n);
+
+    // Row 2, at 480 samples
+    const auto row2 = [&] {
+      static_cast<ossia::graph_node&>(*n).begin_execution();
+      p.tick(*n, 0, 512);
+      const auto& a = Played::out(*n, 0);
+      REQUIRE(a.size() == 3);
+      REQUIRE(a[2].timestamp == 480);
+      return ossia::convert<float>(a[2].value);
+    };
+    CHECK(row2() == 20.f);
+
+    // From the control: three missing rows are more than 2, the value holds
+    p.proc->maxGap().setValue(2);
+    score::test::run_exec(*p.plug);
+    CHECK(row2() == 0.f);
+
+    // From a cable or an address: 3 crosses them again
+    n->max_gap_in->write_value(3, 0);
+    CHECK(row2() == 20.f);
+    n->max_gap_in->clear();
+
+    // Mid-buffer, from its sample on: row 1 (240) still crosses the three
+    // missing rows, row 2 (480) holds
+    n->max_gap_in->write_value(2, 300);
+    static_cast<ossia::graph_node&>(*n).begin_execution();
+    p.tick(*n, 0, 512);
+    n->max_gap_in->clear();
+    const auto& a = Played::out(*n, 0);
+    REQUIRE(a.size() == 3);
+    CHECK(a[1].timestamp == 240);
+    CHECK(ossia::convert<float>(a[1].value) == 10.f);
+    CHECK(a[2].timestamp == 480);
+    CHECK(ossia::convert<float>(a[2].value) == 0.f);
+
+    // Linear, between rows: a buffer of no row in the last missing one
+    // (15 to 20 ms) sends the value there, held across more than Max gap
+    p.proc->setInterpolation(Interpolation::Linear);
+    score::test::run_exec(*p.plug);
+    const auto between = [&](int gap) {
+      n->max_gap_in->write_value(gap, 0);
+      static_cast<ossia::graph_node&>(*n).begin_execution();
+      p.tick(*n, 0, 768);
+      n->max_gap_in->clear();
+      static_cast<ossia::graph_node&>(*n).begin_execution();
+      p.tick(*n, 768, 896);
+      const auto& b = Played::out(*n, 0);
+      REQUIRE(b.size() == 1);
+      CHECK(b[0].timestamp == 0);
+      return ossia::convert<float>(b[0].value);
+    };
+    // 16 ms
+    CHECK(between(3) == Catch::Approx(32.f));
+    CHECK(between(2) == 0.f);
   });
 }
 

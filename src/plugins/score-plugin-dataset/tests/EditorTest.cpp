@@ -15,8 +15,13 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QMimeData>
+#include <QImage>
+#include <QPixmap>
 #include <QLabel>
 #include <QMouseEvent>
+#include <QKeyEvent>
+#include <QWheelEvent>
+#include <QAbstractItemModel>
 #include <QComboBox>
 #include <QLineEdit>
 #include <QListWidget>
@@ -157,6 +162,57 @@ void drag(QWidget& w, double x0, double x1)
   send(QEvent::MouseMove, (x0 + x1) / 2., Qt::LeftButton);
   send(QEvent::MouseMove, x1, Qt::LeftButton);
   send(QEvent::MouseButtonRelease, x1, Qt::NoButton);
+}
+
+void drag(QWidget& w, QPointF a, QPointF b, bool twice = false)
+{
+  auto send = [&](QEvent::Type type, QPointF p, Qt::MouseButtons buttons) {
+    QMouseEvent e{type, p, w.mapToGlobal(p), Qt::LeftButton, buttons, Qt::NoModifier};
+    QApplication::sendEvent(&w, &e);
+  };
+  send(QEvent::MouseButtonPress, a, Qt::LeftButton);
+  if(twice)
+  {
+    send(QEvent::MouseButtonRelease, a, Qt::NoButton);
+    send(QEvent::MouseButtonDblClick, a, Qt::LeftButton);
+  }
+  send(QEvent::MouseMove, (a + b) / 2., Qt::LeftButton);
+  send(QEvent::MouseMove, b, Qt::LeftButton);
+  send(QEvent::MouseButtonRelease, b, Qt::NoButton);
+}
+
+//! Keys typed into a widget, as a user types them
+void typeInto(QWidget& w, const QString& text)
+{
+  for(const QChar c : text)
+  {
+    QKeyEvent press{QEvent::KeyPress, 0, Qt::NoModifier, QString{c}};
+    QApplication::sendEvent(&w, &press);
+    QKeyEvent release{QEvent::KeyRelease, 0, Qt::NoModifier, QString{c}};
+    QApplication::sendEvent(&w, &release);
+  }
+}
+void pressKey(QWidget& w, Qt::Key key)
+{
+  QKeyEvent press{QEvent::KeyPress, key, Qt::NoModifier};
+  QApplication::sendEvent(&w, &press);
+}
+void wheel(QWidget& w, QPointF at, int dy, Qt::KeyboardModifiers mods)
+{
+  QWheelEvent e{at,     w.mapToGlobal(at), QPoint{}, QPoint{0, dy}, Qt::NoButton,
+                mods,   Qt::NoScrollPhase, false};
+  QApplication::sendEvent(&w, &e);
+}
+
+//! Sum of the grey levels of a part of an image
+int64_t luminance(const QImage& img, QRectF r)
+{
+  int64_t sum = 0;
+  const QRect px = r.toAlignedRect().intersected(img.rect());
+  for(int y = px.top(); y <= px.bottom(); y++)
+    for(int x = px.left(); x <= px.right(); x++)
+      sum += qGray(img.pixel(x, y));
+  return sum;
 }
 }
 
@@ -301,7 +357,7 @@ TEST_CASE("Dataset editor: the filter", "[dataset][editor][filter]")
     auto& data = embedded(*doc, table);
     Editor editor{data, doc->context(), nullptr};
     auto& m = editor.tableModel();
-    auto* status = editor.findChild<QLabel*>("status");
+    auto* status = editor.findChild<QLabel*>("filterStatus");
     REQUIRE(status);
 
     editor.setFilter("speed > 9");
@@ -311,12 +367,71 @@ TEST_CASE("Dataset editor: the filter", "[dataset][editor][filter]")
     CHECK(cell(m, 1, 1) == "12");
     CHECK(status->text() == "3 of 11 rows");
 
-    // An error shows every row and says why
+    // An error shows every row and says why, next to the filter
     editor.setFilter("label > 1");
     CHECK(m.rowCount() == 11);
     CHECK_FALSE(status->text().isEmpty());
+    CHECK(editor.filterError());
     editor.setFilter("");
     CHECK(m.rowCount() == 11);
+    CHECK_FALSE(editor.filterError());
+    CHECK(status->text().isEmpty());
+
+    // As it is typed: what is wrong shows at once, the rows stay until Enter
+    {
+      auto* filter = editor.findChild<QLineEdit*>("filter");
+      REQUIRE(filter);
+      typeInto(*filter, "spede > 1");
+      CHECK(editor.filterError());
+      CHECK(status->text() == "No column spede");
+      CHECK(filter->toolTip() == "No column spede");
+      CHECK(m.rowCount() == 11);
+      filter->clear();
+      typeInto(*filter, "speed > 9");
+      CHECK_FALSE(editor.filterError());
+      CHECK(m.rowCount() == 11);
+      pressKey(*filter, Qt::Key_Return);
+      CHECK(shownRows(m) == V{7, 8, 10});
+      CHECK(status->text() == "3 of 11 rows");
+      CHECK_FALSE(filter->toolTip().contains("spede"));
+
+      // Return applies it: the field's, not the transport's Stop
+      {
+        QKeyEvent override{QEvent::ShortcutOverride, Qt::Key_Return, Qt::NoModifier};
+        QApplication::sendEvent(filter, &override);
+        CHECK(override.isAccepted());
+      }
+
+      // The syntax: in the help panel when hovered
+      CHECK(filter->statusTip().contains("name.0"));
+      CHECK(filter->statusTip().contains("time"));
+      CHECK_FALSE(filter->whatsThis().isEmpty());
+
+      // The names it compares complete: numbers only, a vector's floats
+      auto* completer = editor.filterCompleter();
+      REQUIRE(completer);
+      REQUIRE(filter->completer() == completer);
+      const auto words = completer->words();
+      for(const char* w : {"speed", "pos.0", "pos.1", "time", "and"})
+      {
+        INFO(w);
+        CHECK(words.contains(QString::fromLatin1(w)));
+      }
+      CHECK_FALSE(words.contains("label"));
+      CHECK_FALSE(words.contains("spec"));
+      CHECK_FALSE(words.contains("pos"));
+      // The word being typed, after what is there
+      CHECK(completer->splitPath("speed > 1 and ti") == QStringList{"ti"});
+      CHECK(completer->splitPath("pos.") == QStringList{"pos."});
+      // Between words: nothing proposed, not every word
+      CHECK(completer->splitPath("speed > ") != QStringList{QString{}});
+      filter->setText("speed > 1 and ti");
+      const auto* model = completer->model();
+      const int time = int(words.indexOf("time"));
+      REQUIRE(time >= 0);
+      CHECK(completer->pathFromIndex(model->index(time, 0)) == "speed > 1 and time");
+      editor.setFilter("");
+    }
 
     // A large table is filtered on a worker; a newer filter wins
     TableBuilder b{1};
@@ -408,6 +523,158 @@ TEST_CASE("Dataset editor: a drag on the plot sets the rows played", "[dataset][
   });
 }
 
+TEST_CASE(
+    "Dataset editor: a drag in Curves or Strip chooses the rows played, the grid selects them",
+    "[dataset][editor][range]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = embedded(*doc, makeTable());
+    auto& stack = doc->commandStack();
+
+    Editor editor{data, doc->context(), nullptr};
+    editor.resize(1000, 700);
+    editor.show();
+    auto* plot = editor.findChild<QWidget*>("plot");
+    auto* strip = editor.findChild<QToolButton*>("modeStrip");
+    auto* curves = editor.findChild<QToolButton*>("modeCurves");
+    auto* table = editor.findChild<QTableView*>("table");
+    REQUIRE(plot);
+    REQUIRE(strip);
+    REQUIRE(curves);
+    REQUIRE(table);
+    // The rows are the grid: no Rows reading above it
+    CHECK_FALSE(editor.findChild<QToolButton*>("modeRows"));
+    REQUIRE(waitFor([&] { return plot->width() > 100; }));
+    const double w = plot->width();
+
+    const auto selectedRows = [&] {
+      std::vector<int64_t> rows;
+      for(const auto& r : table->selectionModel()->selectedRows())
+        rows.push_back(editor.tableModel().tableRow(r.row()));
+      std::sort(rows.begin(), rows.end());
+      return rows;
+    };
+    using V = std::vector<int64_t>;
+
+    // Strip: a drag is the rows played too, one step, and the grid selects them
+    strip->click();
+    REQUIRE(data.editorReading().mode == ViewMode::Strip);
+    int before = stack.currentIndex();
+    drag(*plot, 0.25 * w, 0.75 * w);
+    CHECK(data.range() == RowRange{3, 7});
+    CHECK(stack.currentIndex() == before + 1);
+    CHECK(selectedRows() == V{3, 4, 5, 6, 7});
+    // Chosen in Curves, changed in Strip: one selection
+    curves->click();
+    drag(*plot, 0.15 * w, 0.45 * w);
+    CHECK(data.range() == RowRange{2, 4});
+    strip->click();
+    drag(*plot, 0.55 * w, 0.95 * w);
+    CHECK(data.range() == RowRange{6, 9});
+    CHECK(selectedRows() == V{6, 7, 8, 9});
+    // Undone: the selection with it
+    stack.undo();
+    stack.undo();
+    CHECK(data.range() == RowRange{2, 4});
+    CHECK(selectedRows() == V{2, 3, 4});
+    // Filtered, the grid selects the rows it shows
+    editor.setFilter(QStringLiteral("speed > 0"));
+    REQUIRE(waitFor([&] { return !editor.filtering(); }));
+    CHECK(selectedRows() == V{3, 4});
+    editor.setFilter({});
+    CHECK(selectedRows() == V{2, 3, 4});
+
+    // The rows not played are veiled lightly: still readable
+    {
+      data.setRange(RowRange{});
+      const QImage all = plot->grab().toImage();
+      data.setRange(RowRange{5, 9});
+      const QImage played = plot->grab().toImage();
+      const double dpr = all.devicePixelRatio();
+      const double h = plot->height() - 40.;
+      const QRectF out{QPointF{0.1 * w * dpr, 30. * dpr}, QSizeF{0.2 * w * dpr, h * dpr}};
+      const QRectF in{QPointF{0.6 * w * dpr, 30. * dpr}, QSizeF{0.2 * w * dpr, h * dpr}};
+      CHECK(luminance(played, out) < luminance(all, out));
+      CHECK(luminance(played, out) > luminance(all, out) * 6 / 10);
+      CHECK(luminance(played, in) == luminance(all, in));
+      data.setRange(RowRange{});
+    }
+
+    // Rows in the layer: the editor keeps its own reading, a drag chooses
+    // the rows
+    const Reading editorReading = data.editorReading();
+    const bool curvesChecked = curves->isChecked();
+    data.setViewMode(ViewMode::Rows);
+    CHECK(data.editorReading() == editorReading);
+    CHECK(curves->isChecked() == curvesChecked);
+    before = stack.currentIndex();
+    drag(*plot, 0.25 * w, 0.75 * w);
+    CHECK(data.range() == RowRange{3, 7});
+    CHECK(stack.currentIndex() == before + 1);
+    stack.undo();
+    CHECK(data.range() == RowRange{});
+    CHECK(table->selectionModel()->selectedIndexes().isEmpty());
+  });
+}
+
+// Ctrl+wheel zooms the view along time around the mouse; the wheel and the
+// scroll bar then scroll it, and a drag still chooses the rows under it.
+TEST_CASE("Dataset editor: the view zooms and scrolls along time", "[dataset][editor][range]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = embedded(*doc, makeTable());
+    Editor editor{data, doc->context(), nullptr};
+    editor.resize(1000, 700);
+    editor.show();
+    auto* plot = editor.findChild<QWidget*>("plot");
+    auto* bar = editor.findChild<QScrollBar*>("plotScroll");
+    REQUIRE(plot);
+    REQUIRE(bar);
+    REQUIRE(waitFor([&] { return plot->width() > 100; }));
+    const double w = plot->width();
+    // Everything in view: nothing to scroll
+    CHECK(bar->isHidden());
+
+    // Four times wider around the middle
+    wheel(*plot, QPointF{w / 2., 60.}, 924, Qt::ControlModifier);
+    REQUIRE(!bar->isHidden());
+    const double content = bar->maximum() + w;
+    const double zoom = content / w;
+    CHECK(zoom > 3.9);
+    CHECK(zoom < 4.1);
+    // The middle stayed: 5 s under it
+    CHECK(std::abs((bar->value() + w / 2.) / content - 0.5) < 0.01);
+
+    // The rows under a drag are those of the times shown there
+    const auto timeAt = [&](double x) {
+      return (x + bar->value()) / (bar->maximum() + w) * 10.;
+    };
+    // 4.25 s to 5.75 s: row 5
+    drag(*plot, 0.2 * w, 0.8 * w);
+    CHECK(data.range().first == int64_t(std::ceil(timeAt(0.2 * w))));
+    CHECK(data.range().last == int64_t(std::floor(timeAt(0.8 * w))));
+    CHECK(data.range() == RowRange{5, 5});
+
+    // The wheel scrolls, the bar follows; the bar scrolls the view
+    const int at = bar->value();
+    wheel(*plot, QPointF{w / 2., 60.}, -120, Qt::NoModifier);
+    CHECK(bar->value() == at + 120);
+    bar->setValue(0);
+    drag(*plot, 0.05 * w, 0.95 * w);
+    CHECK(data.range().first == 1);
+    CHECK(data.range().last == 2);
+
+    // Back out: all of it, no bar
+    wheel(*plot, QPointF{w / 2., 60.}, -3000, Qt::ControlModifier);
+    CHECK(bar->isHidden());
+    CHECK(bar->maximum() == 0);
+  });
+}
+
 TEST_CASE("Dataset editor: editing an embedded table", "[dataset][editor][edit]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -419,8 +686,27 @@ TEST_CASE("Dataset editor: editing an embedded table", "[dataset][editor][edit]"
 
     Editor editor{data, doc->context(), nullptr};
     auto& m = editor.tableModel();
-    auto* status = editor.findChild<QLabel*>("status");
-    REQUIRE(status);
+    // No line of messages above the grid: a refusal is said at its cell
+    CHECK_FALSE(editor.findChild<QLabel*>("status"));
+    // A cell is typed in a field that keeps Return and Escape: not the
+    // transport's Stop
+    {
+      editor.show();
+      auto* view = editor.findChild<QTableView*>("table");
+      REQUIRE(view);
+      view->edit(m.index(3, 1));
+      auto* field = view->viewport()->findChild<QLineEdit*>();
+      REQUIRE(field);
+      for(auto key : {Qt::Key_Return, Qt::Key_Enter, Qt::Key_Escape})
+      {
+        QKeyEvent override{QEvent::ShortcutOverride, key, Qt::NoModifier};
+        QApplication::sendEvent(field, &override);
+        CHECK(override.isAccepted());
+      }
+      QKeyEvent esc{QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier};
+      QApplication::sendEvent(field, &esc);
+      editor.hide();
+    }
 
     int changes = 0;
     QObject::connect(&data, &ProcessModel::tableChanged, [&] { changes++; });
@@ -448,7 +734,7 @@ TEST_CASE("Dataset editor: editing an embedded table", "[dataset][editor][edit]"
     before = stack.currentIndex();
     CHECK_FALSE(m.setData(m.index(3, 1), "fast", Qt::EditRole));
     CHECK(stack.currentIndex() == before);
-    CHECK_FALSE(status->text().isEmpty());
+    CHECK(editor.cellError() == "speed expects a number");
     CHECK(sameBits(*data.table(), *original));
 
     // Empty: a missing cell; a missing cell given a value, then undone
@@ -870,33 +1156,52 @@ TEST_CASE("Dataset editor: the toolbar's reading and columns", "[dataset][editor
     waitFor([] { return false; }, 100);
     auto* curves = editor.findChild<QToolButton*>("modeCurves");
     auto* strip = editor.findChild<QToolButton*>("modeStrip");
-    auto* rows = editor.findChild<QToolButton*>("modeRows");
-    auto* delta = editor.findChild<QToolButton*>("delta");
+    auto* delta = editor.findChild<QToolButton*>("modeStripDelta");
     REQUIRE(curves);
     REQUIRE(strip);
-    REQUIRE(rows);
     REQUIRE(delta);
+    // The changes are a reading of their own, not a toggle shown with Strip
+    CHECK_FALSE(editor.findChild<QToolButton*>("delta"));
     CHECK(curves->isChecked());
-    CHECK_FALSE(delta->isVisible());
+    CHECK(delta->isVisible());
 
-    // The layer's reading: one undo step, and the layer's change shows here
+    // The editor's own reading: one undo step, the layer's left as it is
     int before = stack.currentIndex();
     strip->click();
     CHECK(stack.currentIndex() == before + 1);
-    CHECK(data.viewMode() == ViewMode::Strip);
-    CHECK(strip->isChecked());
-    CHECK(delta->isVisible());
-    delta->click();
-    CHECK(data.stripDelta());
-    CHECK(stack.currentIndex() == before + 2);
-    stack.undo();
-    stack.undo();
+    CHECK(data.editorReading() == Reading{ViewMode::Strip, false});
     CHECK(data.viewMode() == ViewMode::Curves);
+    CHECK(strip->isChecked());
+    delta->click();
+    CHECK(data.editorReading() == Reading{ViewMode::Strip, true});
+    CHECK_FALSE(data.stripDelta());
+    CHECK(delta->isChecked());
+    CHECK_FALSE(strip->isChecked());
+    CHECK(stack.currentIndex() == before + 2);
+    // Curves from Changes: one step, the changes off
+    curves->click();
+    CHECK(data.editorReading() == Reading{});
+    CHECK(stack.currentIndex() == before + 3);
+    stack.undo();
+    CHECK(delta->isChecked());
+    stack.undo();
+    stack.undo();
+    CHECK(data.editorReading() == Reading{});
     CHECK(curves->isChecked());
     CHECK_FALSE(delta->isChecked());
-    data.setViewMode(ViewMode::Rows);
-    CHECK(rows->isChecked());
-    CHECK_FALSE(delta->isVisible());
+    // The layer's reading changes nothing here, Rows included
+    for(auto r : {Reading{ViewMode::Strip, true}, Reading{ViewMode::Rows, false}})
+    {
+      data.setViewMode(r.mode);
+      data.setStripDelta(r.delta);
+      CHECK(curves->isChecked());
+      CHECK_FALSE(strip->isChecked());
+      CHECK_FALSE(delta->isChecked());
+    }
+    // And the editor's changes nothing in the layer
+    strip->click();
+    CHECK(data.viewMode() == ViewMode::Rows);
+    stack.undo();
 
     // The columns: searched, all, none then one
     auto* list = editor.findChild<QListWidget*>("columns");
@@ -956,7 +1261,7 @@ TEST_CASE("Dataset editor: narrow, its parts are stacked", "[dataset][editor]")
     auto* plot = editor.findChild<QWidget*>("plot");
     REQUIRE(card);
     REQUIRE(plot);
-    CHECK(card->geometry().top() > plot->geometry().bottom());
+    CHECK(card->mapTo(&editor, QPoint{}).y() > plot->mapTo(&editor, QPoint{0, plot->height()}).y());
 
     editor.resize(Editor::narrowWidth + 10, 640);
     REQUIRE(waitFor([&] { return editor.width() == Editor::narrowWidth + 10; }));
