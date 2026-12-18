@@ -155,3 +155,6 @@
 [submodule "3rdparty/nanoarrow"]
 	path = 3rdparty/nanoarrow
 	url = https://github.com/apache/arrow-nanoarrow
+[submodule "3rdparty/carquet"]
+	path = 3rdparty/carquet
+	url = https://github.com/Vitruves/carquet

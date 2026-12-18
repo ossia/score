@@ -229,6 +229,24 @@ inline constexpr bool add_overflow(int64_t a, int64_t b, int64_t* out) noexcept
 #endif
 }
 
+//! @p last - @p first, or nothing when it does not fit in int64 nanoseconds:
+//! two dates that each fit can be more than 292 years apart.
+inline constexpr std::optional<int64_t> spanBetween(int64_t first, int64_t last) noexcept
+{
+  int64_t out{};
+#if defined(__GNUC__) || defined(__clang__)
+  if(__builtin_sub_overflow(last, first, &out))
+    return std::nullopt;
+#else
+  constexpr int64_t hi = std::numeric_limits<int64_t>::max();
+  constexpr int64_t lo = std::numeric_limits<int64_t>::min();
+  if((first < 0 && last > hi + first) || (first > 0 && last < lo + first))
+    return std::nullopt;
+  out = last - first;
+#endif
+  return out;
+}
+
 //! How much of a text file a probe reads.
 inline constexpr std::size_t probe_bytes = 64 * 1024;
 

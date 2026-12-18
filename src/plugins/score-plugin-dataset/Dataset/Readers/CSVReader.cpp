@@ -351,7 +351,7 @@ std::optional<int64_t> CSVReader::timeSpan(const QString& path, const Recipe& re
       // The first rows only: known when they are all in the window
       if(!range || (!whole && rows < recipe.maxRows))
         return std::nullopt;
-      return range->second - range->first;
+      return detail::spanBetween(range->first, range->second);
     }
     if(!whole && f.seek(size - qint64(probe_bytes)))
     {
@@ -366,7 +366,7 @@ std::optional<int64_t> CSVReader::timeSpan(const QString& path, const Recipe& re
     }
     if(!range)
       return std::nullopt;
-    return range->second - range->first;
+    return detail::spanBetween(range->first, range->second);
   }
   catch(...)
   {

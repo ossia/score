@@ -684,7 +684,7 @@ ArrowReader::timeSpan(const QString& path, const Recipe& recipe) const
         return std::nullopt;
     if(!lo)
       return std::nullopt;
-    return *hi - *lo;
+    return detail::spanBetween(*lo, *hi);
   }
   catch(...)
   {

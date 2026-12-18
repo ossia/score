@@ -93,11 +93,39 @@ if(SCORE_DATASET_ARROW)
     "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/ArrowReader.cpp")
 endif()
 
+# Parquet: carquet. Not built for WebAssembly yet: its build there is not
+# verified (threads, SIMD detection).
+set(_dataset_parquet_default OFF)
+if(EXISTS "${SCORE_ROOT_SOURCE_DIR}/3rdparty/carquet/include/carquet/carquet.h" AND NOT EMSCRIPTEN)
+  set(_dataset_parquet_default ON)
+endif()
+option(SCORE_DATASET_PARQUET "Read Parquet files in the Dataset process" ${_dataset_parquet_default})
+if(SCORE_DATASET_PARQUET)
+  include("${SCORE_ROOT_SOURCE_DIR}/3rdparty/carquet.cmake")
+  if(NOT TARGET carquet)
+    message(WARNING "SCORE_DATASET_PARQUET: carquet cannot be built, Parquet files will not be read")
+    set(SCORE_DATASET_PARQUET OFF)
+  endif()
+endif()
+if(SCORE_DATASET_PARQUET)
+  list(APPEND HDRS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/ParquetReader.hpp")
+  list(APPEND SRCS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/ParquetReader.cpp")
+endif()
+
 add_library(${PROJECT_NAME} ${SRCS} ${HDRS})
 
 if(SCORE_DATASET_ARROW)
   target_link_libraries(${PROJECT_NAME} PRIVATE score_nanoarrow)
   target_compile_definitions(${PROJECT_NAME} PUBLIC SCORE_DATASET_ARROW=1)
+endif()
+if(SCORE_DATASET_PARQUET)
+  target_link_libraries(${PROJECT_NAME} PRIVATE carquet)
+  target_compile_definitions(${PROJECT_NAME}
+    PUBLIC SCORE_DATASET_PARQUET=1
+    PRIVATE SCORE_CARQUET_HAS_ZLIB=${SCORE_CARQUET_HAS_ZLIB}
+            SCORE_CARQUET_HAS_LZ4=${SCORE_CARQUET_HAS_LZ4})
 endif()
 
 score_generate_command_list_file(${PROJECT_NAME} "${HDRS}")
@@ -107,6 +135,13 @@ target_link_libraries(${PROJECT_NAME}
          score_lib_base score_lib_state score_lib_process score_plugin_curve
          score_plugin_automation score_plugin_scenario
 )
+
+# nanoarrow and carquet link score's static zstd: its symbols stay in the
+# plug-in. Exported, they would be one of two copies in the process, with
+# threedim's libspz (an ODR violation that ASan reports).
+if(NOT APPLE AND NOT WIN32 AND NOT EMSCRIPTEN)
+  target_link_options(${PROJECT_NAME} PRIVATE "LINKER:--exclude-libs,libzstd.a")
+endif()
 
 setup_score_plugin(${PROJECT_NAME})
 

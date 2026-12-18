@@ -488,6 +488,33 @@ TEST_CASE("CSV time span of the rows read", "[dataset][csv]")
   CHECK_FALSE(reader.timeSpan(path, rb));
 }
 
+// Two times that each fit in int64 nanoseconds can be more than 2^63 apart:
+// the span is not known rather than wrapped around.
+TEST_CASE("Time spans that int64 nanoseconds cannot hold", "[dataset][time]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  Recipe r;
+  r.timeColumn = 0;
+  r.timeUnit = TimeUnit::Nanoseconds;
+  r.header = true;
+  r.delimiter = ',';
+  const auto path = writeFile(
+      dir, "far.csv", "t,v\n-5000000000000000000,1\n5000000000000000000,2\n");
+  CHECK_FALSE(CSVReader{}.timeSpan(path, r));
+  CHECK(detail::spanBetween(-5'000'000'000'000'000'000, 5'000'000'000'000'000'000)
+        == std::nullopt);
+  CHECK(detail::spanBetween(-5, 5) == 10);
+  CHECK(
+      detail::spanBetween(0, std::numeric_limits<int64_t>::max())
+      == std::numeric_limits<int64_t>::max());
+
+  // A small file read whole by the default of a reader
+  const auto json = writeFile(
+      dir, "far.json", R"([{"t":-5000000000000000000,"v":1},{"t":5000000000000000000,"v":2}])");
+  CHECK_FALSE(JSONDataReader{}.timeSpan(json, r));
+}
+
 TEST_CASE("CSV malformed and truncated input", "[dataset][csv]")
 {
   Progress p;

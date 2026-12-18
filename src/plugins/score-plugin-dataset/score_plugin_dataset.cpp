@@ -24,6 +24,9 @@
 #if defined(SCORE_DATASET_ARROW)
 #include <Dataset/Readers/ArrowReader.hpp>
 #endif
+#if defined(SCORE_DATASET_PARQUET)
+#include <Dataset/Readers/ParquetReader.hpp>
+#endif
 #include <Dataset/Settings/Factory.hpp>
 
 #include <score_lib_process.hpp>
@@ -55,6 +58,10 @@ std::vector<score::InterfaceBase*> score_plugin_dataset::factories(
 #if defined(SCORE_DATASET_ARROW)
          ,
          Dataset::ArrowReader
+#endif
+#if defined(SCORE_DATASET_PARQUET)
+         ,
+         Dataset::ParquetReader
 #endif
          >,
       FW<Process::ProcessModelFactory, Dataset::ProcessFactory>,
