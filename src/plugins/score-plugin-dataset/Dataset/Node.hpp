@@ -105,8 +105,13 @@ private:
   };
 
   void readControls() noexcept;
-  //! m_pos into the loop, counting the repetitions it skips.
-  void wrapLoops() noexcept;
+  //! Internal: the data at `date` shifted into the loop, counting the
+  //! repetitions it skips. False when the cursor no longer follows.
+  bool wrapLoops(int64_t date) noexcept;
+  //! Internal: the rows due in [from, to) of the timeline.
+  int64_t playDue(
+      const ossia::token_request& t, double ratio, int64_t from, int64_t to,
+      bool search) noexcept;
   int64_t playSegment(
       const ossia::token_request& t, double ratio, double from, double to,
       bool inclusive, double flicksAtFrom, double flicksPerNs, bool search) noexcept;
@@ -139,8 +144,8 @@ private:
 
   // Playback state
   ossia::time_value m_lastDate{};
-  double m_pos{};    // Internal: data time at the end of the last tick
-  int64_t m_loops{}; // Internal, looping: repetitions before m_pos
+  Playback::InternalClock m_clock; // Internal: data time of a date
+  int64_t m_loops{};               // Internal, looping: repetitions before
   double m_offset{}; // FollowsParent: scrubbed away from the timeline
   double m_lastTo{-1.};
   int64_t m_cursor{};
@@ -150,6 +155,7 @@ private:
   int64_t m_tickStart{};
   int64_t m_tickLength{};
   bool m_started{};
+  bool m_cursorValid{};
   bool m_scrubPending{};
 };
 }

@@ -610,6 +610,221 @@ TEST_CASE("Dataset node: loop and position", "[dataset][playback][node]")
   CHECK(n->shown_loop == 0);
 }
 
+namespace
+{
+//! Ticks as the audio engine makes them: `buffer` frames at `rate`, dated in
+//! the flicks of those frames, the span of the buffer given.
+struct Engine
+{
+  ossia::execution_state st;
+  int64_t flicksPerFrame{};
+  int buffer{};
+
+  Engine(int rate, int buffer)
+      : flicksPerFrame{flicksPerSecond / rate}
+      , buffer{buffer}
+  {
+    st.sampleRate = rate;
+    st.bufferSize = buffer;
+    st.modelToSamplesRatio = double(rate) / flicksPerSecond;
+    st.samplesToModelRatio = double(flicksPerSecond) / rate;
+  }
+
+  //! Runs the ticks of [from, from + count * buffer) and appends each value
+  //! written on outlet 0 as (value, absolute frame).
+  void play(
+      dataset_node& n, int64_t from, int64_t count,
+      std::vector<std::pair<float, int64_t>>& out, bool engineSpan = true)
+  {
+    for(int64_t i = 0; i < count; i++)
+    {
+      const int64_t a = from + i * buffer;
+      ossia::token_request t{
+          ossia::time_value{a * flicksPerFrame},
+          ossia::time_value{(a + buffer) * flicksPerFrame},
+          ossia::time_value{0},
+          ossia::time_value{0},
+          1.,
+          ossia::time_signature{4, 4},
+          120.};
+      if(engineSpan)
+      {
+        t.start_sample = 0;
+        t.length_sample = buffer;
+      }
+      for(auto* o : n.root_outputs())
+        o->target<ossia::value_port>()->clear();
+      static_cast<ossia::graph_node&>(n).run(t, ossia::exec_state_facade{&st});
+      for(auto& v : Fixture::out(n, 0))
+        out.emplace_back(ossia::convert<float>(v.value), a + v.timestamp);
+    }
+  }
+};
+
+//! Rows 1 ms apart, value = row.
+TablePtr millisecondRows(int rows)
+{
+  std::vector<int64_t> times(rows);
+  std::vector<float> values(rows);
+  for(int i = 0; i < rows; i++)
+  {
+    times[i] = int64_t(i) * 1'000'000;
+    values[i] = float(i);
+  }
+  return scalarTable(times, values);
+}
+
+//! Every row of `played` at `frame(k)`, k from its first row on, none missing.
+void checkFrames(
+    const std::vector<std::pair<float, int64_t>>& played, int64_t firstRow,
+    int64_t rows, auto frame)
+{
+  REQUIRE(std::ssize(played) == rows);
+  int64_t wrong = 0;
+  for(int64_t k = 0; k < rows; k++)
+  {
+    const auto [v, f] = played[k];
+    if(int64_t(v) != firstRow + k || f != frame(firstRow + k))
+    {
+      if(wrong++ < 5)
+        UNSCOPED_INFO(
+            "row " << (firstRow + k) << ": got row " << v << " at " << f
+                   << ", expected at " << frame(firstRow + k));
+    }
+  }
+  CHECK(wrong == 0);
+}
+}
+
+TEST_CASE(
+    "Dataset node: Internal timing puts every row at its sample, without drift",
+    "[dataset][playback][node]")
+{
+  // 1 ms rows: row k is due at k ms. The frame is the one whose span holds
+  // that instant: floor(k ms · rate · speed⁻¹).
+  constexpr int rows = 30000;
+  auto t = millisecondRows(rows);
+  std::vector<std::pair<float, int64_t>> played;
+  played.reserve(rows);
+
+  SECTION("48 kHz, 512 frames: row k at k · 48, row 128 on the tick at 6144")
+  {
+    for(bool engineSpan : {true, false})
+    {
+      Engine e{48000, 512};
+      auto n = makeNode(t, Timing::Internal);
+      played.clear();
+      // 2800 ticks: 29.87 s
+      e.play(*n, 0, 2800, played, engineSpan);
+      checkFrames(played, 0, 29867, [](int64_t k) { return k * 48; });
+      REQUIRE(played.size() > 128);
+      CHECK(played[128].second == 6144);
+    }
+  }
+
+  SECTION("44.1 kHz: 1 ms is 44.1 frames, row k at floor(k · 44.1)")
+  {
+    Engine e{44100, 512};
+    auto n = makeNode(t, Timing::Internal);
+    e.play(*n, 0, 2500, played);
+    // 2500 · 512 frames = 29.025 s
+    checkFrames(played, 0, 29025, [](int64_t k) { return k * 441 / 10; });
+  }
+
+  SECTION("Speed 2: row k at k · 24")
+  {
+    Engine e{48000, 512};
+    auto n = makeNode(t, Timing::Internal, {}, {}, 2.f);
+    e.play(*n, 0, 1400, played);
+    checkFrames(played, 0, 29867, [](int64_t k) { return k * 24; });
+  }
+
+  SECTION("Speed 0.5: row k at k · 96")
+  {
+    Engine e{48000, 512};
+    auto n = makeNode(t, Timing::Internal, {}, {}, 0.5f);
+    e.play(*n, 0, 5600, played);
+    checkFrames(played, 0, 29867, [](int64_t k) { return k * 96; });
+  }
+
+  SECTION("A jump of the transport: from there on, each row at its sample")
+  {
+    Engine e{48000, 512};
+    auto n = makeNode(t, Timing::Internal);
+    e.play(*n, 0, 10, played);
+    // To 3.1 s and 123 frames, between two rows
+    played.clear();
+    const int64_t at = 148923;
+    e.play(*n, at, 2000, played);
+    // 3102.56 ms: row 3103 is the first one in the tick
+    const int64_t firstRow = 3103;
+    checkFrames(
+        played, firstRow, (at + 2000 * 512 - 1) / 48 - firstRow + 1,
+        [](int64_t k) { return k * 48; });
+  }
+}
+
+TEST_CASE(
+    "Dataset node: an Internal loop starts again on its sample, loop after loop",
+    "[dataset][playback][node]")
+{
+  // 1000 rows 1 ms apart: a loop of 1 s
+  auto t = millisecondRows(1000);
+  std::vector<std::pair<float, int64_t>> played;
+  played.reserve(40000);
+
+  SECTION("48 kHz: 48000 frames, 93.75 ticks per loop")
+  {
+    Engine e{48000, 512};
+    auto n = makeNode(t, Timing::Internal, {}, {}, 1.f, true);
+    e.play(*n, 0, 3000, played);
+    // 3000 · 512 = 32 loops
+    const int64_t count = 32000;
+    REQUIRE(std::ssize(played) == count);
+    int64_t wrong = 0;
+    for(int64_t k = 0; k < count; k++)
+      if(played[k] != std::pair<float, int64_t>{float(k % 1000), k * 48})
+        wrong++;
+    CHECK(wrong == 0);
+    CHECK(n->shown_loop == 31);
+  }
+
+  SECTION("44.1 kHz at speed 2: a loop is 22050 frames")
+  {
+    Engine e{44100, 512};
+    auto n = makeNode(t, Timing::Internal, {}, {}, 2.f, true);
+    e.play(*n, 0, 3000, played);
+    // 1 536 000 frames: 69.66 loops
+    const int64_t count = (int64_t{3000} * 512 - 1) * 2000 / 44100 + 1;
+    REQUIRE(std::ssize(played) == count);
+    int64_t wrong = 0;
+    for(int64_t k = 0; k < count; k++)
+      if(played[k] != std::pair<float, int64_t>{float(k % 1000), k * 441 / 20})
+        wrong++;
+    CHECK(wrong == 0);
+  }
+
+  SECTION("A jump into the 7th loop: on the loop's grid from there on")
+  {
+    Engine e{48000, 512};
+    auto n = makeNode(t, Timing::Internal, {}, {}, 1.f, true);
+    e.play(*n, 0, 4, played);
+    played.clear();
+    const int64_t at = 6 * 48000 + 4321;
+    e.play(*n, at, 500, played);
+    // 90.02 ms into the loop: row 91 is the first one in the tick
+    int64_t wrong = 0;
+    for(std::size_t i = 0; i < played.size(); i++)
+    {
+      const int64_t k = 6 * 1000 + 91 + int64_t(i);
+      if(played[i] != std::pair<float, int64_t>{float(k % 1000), k * 48})
+        wrong++;
+    }
+    CHECK(wrong == 0);
+    CHECK(std::ssize(played) == (at + 500 * 512 - 1) / 48 - (6 * 1000 + 91) + 1);
+  }
+}
+
 TEST_CASE("Dataset node: values keep their type", "[dataset][playback][node]")
 {
   Fixture f;
@@ -718,4 +933,39 @@ TEST_CASE("Dataset node: a range of one row at a rate loops at its row's interva
   REQUIRE(frames.size() >= 3);
   for(std::size_t k = 1; k < frames.size(); k++)
     CHECK(frames[k] - frames[k - 1] == sampleRate / 10);
+}
+
+TEST_CASE("Dataset Internal clock: exact at speed 1, bounded far away", "[dataset][playback]")
+{
+  CHECK(InternalClock::floorDiv(-1, 625) == -1);
+  CHECK(InternalClock::floorDiv(-625, 625) == -1);
+  CHECK(InternalClock::floorMod(-1, 441) == 440);
+
+  InternalClock c;
+  c.reset(0, 0, 1.);
+  // 1 ns = 0.7056 flick: 625 ns is 441 flicks exactly
+  CHECK(c.dueFlick(625) == 441);
+  CHECK(c.dueFlick(1) == 1);
+  CHECK(c.dataAt(441) == 625.);
+
+  // A speed change on a date between two nanoseconds: kept to 1/441 ns, so
+  // that the next rows are still due on their flick
+  c.reanchorAtDate(1, 2.);
+  CHECK(c.ns == 1);
+  CHECK(c.nsFrac == 184); // 625 / 441 ns = 1 + 184 / 441
+  // 1000 ns at speed 1 then 2: (1000 - 625 / 441) · 0.7056 / 2 flicks after 1
+  CHECK(c.dueFlick(1000) == 1 + 352);
+
+  // 100 years of data: past the exact range, in double, within a frame
+  c.reset(0, 0, 1.);
+  const int64_t century = int64_t(100) * 365 * 86400 * 1'000'000'000;
+  const int64_t a = c.dueFlick(century);
+  CHECK(a == Approx(double(century) * 0.7056).epsilon(1e-12));
+  CHECK(c.dueFlick(century + 1'000'000) > a);
+  CHECK(c.dueFlick(century + 1'000'000) - a == Approx(705600).margin(flicksPerSample / 2));
+
+  // Stopped: nothing is ever due
+  c.reset(0, 0, 0.);
+  CHECK(c.dueFlick(1) > int64_t(1) << 50);
+  CHECK(c.dataAt(1'000'000) == 0.);
 }
