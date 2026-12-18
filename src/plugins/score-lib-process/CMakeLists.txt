@@ -14,6 +14,7 @@ set(PROCESS_HDRS
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Monitoring/Monitor.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Monitoring/MonitorLink.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Monitoring/ModeSwitch.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Process/Monitoring/Paint.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Monitoring/SampleRing.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Commands/EditPort.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Process/Commands/SetControlValue.hpp"
