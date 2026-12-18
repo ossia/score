@@ -146,6 +146,13 @@ if [[ -n "$APP_QRC" ]]; then
     rcc "$APP_QRC" -o "resources.rcc"
 fi
 
+# score looks for it in gstreamer\ next to its executable (GStreamerBundle.hpp)
+if [[ -n "$APP_GSTREAMER" ]]; then
+    echo "Adding GStreamer..."
+    mkdir -p gstreamer
+    cp -a "$APP_GSTREAMER"/. gstreamer/
+fi
+
 # Rename original executable
 echo "Creating custom launcher..."
 mv score.exe app-bin.exe

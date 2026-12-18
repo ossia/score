@@ -20,6 +20,7 @@ APP_COPYRIGHT=""
 APP_DESCRIPTION=""
 APP_ENVIRONMENT=""
 APP_INFO_PLIST=""
+APP_GSTREAMER=""
 APP_ORGANIZATION=""
 APP_DOMAIN=""
 APP_IDENTIFIER=""
@@ -74,6 +75,9 @@ Optional:
                         building for Windows, unless SCORE_ALLOW_DEFAULT_ICON=1.
     --app-info-plist    Info.plist entries for the app, merged over score's
                         (macOS): e.g. NSCameraUsageDescription worded for the app
+    --gstreamer         A GStreamer runtime to ship in the package, made for its
+                        platform by tools/fetch-gstreamer.sh. score then uses it
+                        instead of a GStreamer installed on the computer.
     --app-identifier    Set the app identifier (e.g. io.ossia.score); also the Windows AppUserModelID
     --app-organization  Set the app organization (e.g. ossia)
     --app-png           Set the app icon (png format, Linux). Required when
@@ -155,6 +159,14 @@ while [[ $# -gt 0 ]]; do
             APP_INFO_PLIST="$(abs_path "$2")"
             if [[ ! -f "$APP_INFO_PLIST" ]]; then
                 echo "Error: Info.plist file does not exist: $2"
+                exit 1
+            fi
+            shift 2
+            ;;
+        --gstreamer)
+            APP_GSTREAMER="$(abs_path "$2")"
+            if [[ ! -d "$APP_GSTREAMER/lib/gstreamer-1.0" ]]; then
+                echo "Error: not a GStreamer runtime (no lib/gstreamer-1.0): $2"
                 exit 1
             fi
             shift 2
@@ -396,6 +408,7 @@ APP_ENVIRONMENT_BASE="$APP_ENVIRONMENT"
 export APP_ENVIRONMENT
 export APP_IDENTIFIER
 export APP_INFO_PLIST
+export APP_GSTREAMER
 export APP_ICON_ICO
 export APP_ICON_ICNS
 export APP_ICON_PNG
