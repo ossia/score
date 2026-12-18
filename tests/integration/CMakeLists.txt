@@ -2236,6 +2236,21 @@ if(TARGET score AND TARGET score_plugin_gfx AND NOT EMSCRIPTEN)
     TIMEOUT 300 RUN_SERIAL TRUE LABELS "gui")
 endif()
 
+# A Spout output whose graphics API falls back to the Null QRhi (offscreen
+# platform: no OpenGL on Windows) stays silent instead of crashing, and sends
+# once the graphics API is changed to one that works.
+if(TARGET score AND TARGET score_plugin_gfx AND WIN32
+   AND "${CMAKE_SYSTEM_PROCESSOR}" MATCHES "(x86_64|AMD64)")
+  score_add_test(test_integration_spout_output_no_gpu
+    SOURCES SpoutOutputNoGpuTest.cpp)
+  target_compile_definitions(test_integration_spout_output_no_gpu PRIVATE
+    "SCORE_APP_BINARY=\"$<TARGET_FILE:score>\"")
+  # Reads the shared texture as a Spout receiver does
+  target_link_libraries(test_integration_spout_output_no_gpu PRIVATE d3d11)
+  set_tests_properties(test_integration_spout_output_no_gpu PROPERTIES
+    TIMEOUT 300 RUN_SERIAL TRUE LABELS "gui")
+endif()
+
 # From a script: the scene nodes' list inputs are controls (and load
 # as controls from older documents), Score.pushExecutionValue feeds an
 # executing inlet for one tick, Score.setCurvePoints edits 2D / 3D automations.

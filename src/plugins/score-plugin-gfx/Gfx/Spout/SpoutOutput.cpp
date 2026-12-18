@@ -560,9 +560,18 @@ struct SpoutNode final : score::gfx::OutputNode
 
   score::gfx::RenderList* renderer() const override { return m_renderer.lock().get(); }
 
+  void updateGraphicsAPI(score::gfx::GraphicsApi api) override
+  {
+    // Created again on the new API, also when the previous one could not be
+    // created at all and the output was left without a sender.
+    if(m_renderState && m_requestedApi != api)
+      destroyOutput();
+  }
+
   void createOutput(score::gfx::OutputConfiguration conf) override
   {
     resetDeviceLost();
+    m_requestedApi = conf.graphicsApi;
     // Choose backend based on requested API
     switch(conf.graphicsApi)
     {
@@ -590,6 +599,20 @@ struct SpoutNode final : score::gfx::OutputNode
       return;
     }
     auto rhi = m_renderState->rhi;
+    if(rhi->backend() != m_backend)
+    {
+      // createRenderState falls back to the Null QRhi when the requested API
+      // cannot be created, e.g. no OpenGL under QT_QPA_PLATFORM=offscreen on
+      // Windows. There is no texture to share then, and Spout's OpenGL sender
+      // would call GL entry points that were never resolved.
+      qWarning().noquote() << "SpoutOutput: no" << backendName(m_backend)
+                           << "device, nothing is sent to" << m_settings.path;
+      m_spout.reset();
+      m_backend = rhi->backend();
+      // Nothing to render into: the render state alone keeps the output from
+      // being created again until the graphics API changes.
+      return;
+    }
 
     // Use BGRA for D3D/Vulkan backends, RGBA for OpenGL
     auto format = (m_backend == QRhi::D3D11 || m_backend == QRhi::D3D12 || m_backend == QRhi::Vulkan)
@@ -609,6 +632,30 @@ struct SpoutNode final : score::gfx::OutputNode
 
     if(conf.onReady)
       conf.onReady();
+  }
+
+  static const char* backendName(QRhi::Implementation b) noexcept
+  {
+    switch(b)
+    {
+      case QRhi::OpenGLES2:
+        return "OpenGL";
+      case QRhi::D3D11:
+        return "D3D11";
+      case QRhi::D3D12:
+        return "D3D12";
+      case QRhi::Vulkan:
+        return "Vulkan";
+      default:
+        return "GPU";
+    }
+  }
+
+  //! The QRhi is the one asked for, not the Null fallback of createRenderState.
+  bool hasRequestedBackend() const noexcept
+  {
+    return m_renderState && m_renderState->rhi
+           && m_renderState->rhi->backend() == m_backend;
   }
 
   void createOutputOpenGL()
@@ -645,7 +692,7 @@ struct SpoutNode final : score::gfx::OutputNode
       m_renderState->outputSize = m_renderState->renderSize;
 
     // Get D3D12 device and command queue from QRhi
-    if(m_renderState && m_renderState->rhi)
+    if(hasRequestedBackend())
     {
       auto nativeHandles = static_cast<const QRhiD3D12NativeHandles*>(
           m_renderState->rhi->nativeHandles());
@@ -685,7 +732,7 @@ struct SpoutNode final : score::gfx::OutputNode
       m_renderState->outputSize = m_renderState->renderSize;
 
     // Create a D3D11 device for creating the shared texture
-    if(m_renderState && m_renderState->rhi)
+    if(hasRequestedBackend())
     {
       D3D_FEATURE_LEVEL featureLevels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0};
       UINT createDeviceFlags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
@@ -1087,6 +1134,8 @@ private:
   VkDeviceMemory m_vkLinkedMemory{};
 #endif
 
+  //! The API of the last createOutput, which m_backend may not be.
+  score::gfx::GraphicsApi m_requestedApi{};
   QRhi::Implementation m_backend{QRhi::OpenGLES2};
   bool m_created{};
 };
