@@ -3088,6 +3088,16 @@ if(TARGET score_plugin_avnd)
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/include")
 endif()
 
+# Interpolator: weighted means of every value type, without allocating.
+if(TARGET score_plugin_avnd)
+  score_add_test(test_unit_avnd_interpolator
+    SOURCES AvndInterpolatorTest.cpp
+    PLUGINS score_plugin_avnd)
+  target_include_directories(test_unit_avnd_interpolator PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd"
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish/include")
+endif()
+
 # Pattern combiner in a document: 3.9.0 documents and presets, the controls
 # greyed out while the mode does not read them, and its outlet in its node.
 if(TARGET score_plugin_avnd)
