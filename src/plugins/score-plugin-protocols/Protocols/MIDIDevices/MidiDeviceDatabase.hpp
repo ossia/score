@@ -26,6 +26,7 @@
 #include <score_plugin_protocols_export.h>
 
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace Protocols::MIDIDevices
@@ -103,6 +104,9 @@ std::vector<QString> libraryPaths();
 /**
  * Process-wide and read-only: one scan, wanted by every settings widget.
  * Exported so the tests can reach it.
+ *
+ * The package manager installs into the very folder this scans, from inside a
+ * running score, so the scan cannot be a one-off: @see refreshIfStale.
  */
 class SCORE_PLUGIN_PROTOCOLS_TEST_EXPORT Database
 {
@@ -115,6 +119,16 @@ public:
   //! Already done by the constructor; call it to pick up a later install.
   void rescan();
 
+  /**
+   * Rescan only if the packages folder has changed since the last scan.
+   *
+   * Cheap enough to call before every read: it stats the roots and their
+   * source directories rather than opening any description. Installing the
+   * package creates directories under the packages folder, which moves the
+   * mtime of what contains them.
+   */
+  void refreshIfStale();
+
   //! nullptr when the library has no such map. @see DeviceEntry::identity
   const DeviceEntry* find(const QString& identity) const noexcept;
 
@@ -123,6 +137,13 @@ public:
 
 private:
   Database();
+
+  //! What @ref rescan last saw: each root and source directory, and its mtime.
+  //! Compared by value, so a directory appearing or vanishing counts too.
+  using Stamp = std::vector<std::pair<QString, qint64>>;
+  static Stamp stampOf(const std::vector<QString>& roots);
+
+  Stamp m_stamp;
 
   std::vector<DeviceEntry> m_devices;
 };
