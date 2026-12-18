@@ -12,6 +12,13 @@
 #include <Dataset/Serialization.hpp>
 #include <Dataset/TableEdit.hpp>
 
+#include <functional>
+
+namespace score
+{
+class CommandStackFacade;
+}
+
 PROPERTY_COMMAND_T(Dataset, SetSource, ProcessModel::p_source, "Set data file")
 PROPERTY_COMMAND_T(Dataset, SetRecipe, ProcessModel::p_recipe, "Set import settings")
 PROPERTY_COMMAND_T(Dataset, SetTiming, ProcessModel::p_timing, "Set data timing")
@@ -68,32 +75,55 @@ private:
 };
 
 /**
- * @brief One cell of an embedded table changed.
+ * @brief Cells of an embedded table changed: one, or a range of them (a
+ * paste, a fill, a delete).
  *
- * Keeps the cell before and after, not the tables: each way makes a new
- * table from the one there, with that cell, so undo gives the cell back bit
- * for bit.
+ * Keeps the cells of the columns touched before and after, not the tables:
+ * each way makes a new table from the one there, with those cells, so undo
+ * gives them back bit for bit. Only the blocks of those columns are copied.
  */
 class SCORE_PLUGIN_DATASET_EXPORT EditCell final : public score::Command
 {
-  SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), EditCell, "Edit a cell")
+  SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), EditCell, "Edit cells")
 public:
   EditCell(const ProcessModel& p, int64_t row, int column, Cell value);
+  //! The cells of `cells` become those of the table.
+  EditCell(const ProcessModel& p, CellRange cells);
   ~EditCell() override;
 
   void undo(const score::DocumentContext& ctx) const override;
   void redo(const score::DocumentContext& ctx) const override;
 
 private:
-  void apply(const Cell& c, const score::DocumentContext& ctx) const;
+  void apply(const CellRange& c, const score::DocumentContext& ctx) const;
   void serializeImpl(DataStreamInput& s) const override;
   void deserializeImpl(DataStreamOutput& s) override;
 
   Path<ProcessModel> m_path;
-  int64_t m_row{};
-  int32_t m_column{};
-  Cell m_old, m_new;
+  CellRange m_old, m_new;
 };
+
+//! A referenced table embedded, then its cells edited: one step.
+class EmbedAndEditCells final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), EmbedAndEditCells, "Edit cells")
+};
+
+/**
+ * @brief Submits the edit of `cells` as one step.
+ *
+ * A streamed table is not edited. A referenced one is embedded first, in the
+ * same step, when `confirmEmbed` agrees and the table is still the one the
+ * cells were taken from. Empty when done, else why it was not.
+ */
+SCORE_PLUGIN_DATASET_EXPORT
+QString submitCells(
+    const ProcessModel& p, const score::CommandStackFacade& stack, CellRange cells,
+    const std::function<bool()>& confirmEmbed);
+
+//! Why the cells of a streamed table cannot be edited.
+SCORE_PLUGIN_DATASET_EXPORT
+QString streamedReadOnlyText();
 
 //! The automations made from the columns, in their slots, as one step.
 class ConvertToAutomationsMacro final : public score::AggregateCommand
