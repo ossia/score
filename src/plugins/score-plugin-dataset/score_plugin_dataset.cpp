@@ -21,6 +21,9 @@
 #include <Dataset/Readers/CSVReader.hpp>
 #include <Dataset/Readers/JSONDataReader.hpp>
 #include <Dataset/Readers/NPYReader.hpp>
+#if defined(SCORE_DATASET_ARROW)
+#include <Dataset/Readers/ArrowReader.hpp>
+#endif
 #include <Dataset/Settings/Factory.hpp>
 
 #include <score_lib_process.hpp>
@@ -48,7 +51,12 @@ std::vector<score::InterfaceBase*> score_plugin_dataset::factories(
   return instantiate_factories<
       score::ApplicationContext,
       FW<Dataset::Reader, Dataset::CSVReader, Dataset::JSONDataReader,
-         Dataset::NPYReader>,
+         Dataset::NPYReader
+#if defined(SCORE_DATASET_ARROW)
+         ,
+         Dataset::ArrowReader
+#endif
+         >,
       FW<Process::ProcessModelFactory, Dataset::ProcessFactory>,
       FW<Process::LayerFactory, Dataset::LayerFactory>,
       FW<Inspector::InspectorWidgetFactory, Dataset::InspectorFactory>,

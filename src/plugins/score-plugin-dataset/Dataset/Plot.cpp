@@ -116,13 +116,11 @@ void LanePlot::buildLane(Lane& lane, int column)
             sum += v;
             count++;
           }
-        const float mean = count > 0 ? float(sum / count)
-                                     : std::numeric_limits<float>::quiet_NaN();
-        if(count > 0)
-        {
-          lo = std::min(lo, mean);
-          hi = std::max(hi, mean);
-        }
+        if(count == 0)
+          return missingNumber<float>();
+        const float mean = float(sum / count);
+        lo = std::min(lo, mean);
+        hi = std::max(hi, mean);
         return mean;
       });
       chainsOf(s);

@@ -13,13 +13,6 @@ namespace Dataset
 {
 namespace
 {
-float nan_f() noexcept
-{
-  float f;
-  ossia::safe_set_nan(f);
-  return f;
-}
-
 bool all_nan(std::span<const float> v) noexcept
 {
   for(float f : v)
@@ -300,6 +293,66 @@ void computeStatistics(Table& t) noexcept
     computeStatistics(t, c);
 }
 
+void sortRowsByTime(Table& t)
+{
+  const int64_t rows = t.rows;
+  if(std::ssize(t.time) != rows || std::is_sorted(t.time.begin(), t.time.end()))
+    return;
+
+  // Rows in time order; rows at the same time keep their file order
+  std::vector<int64_t> perm(rows);
+  std::iota(perm.begin(), perm.end(), 0);
+  std::stable_sort(perm.begin(), perm.end(), [&](int64_t a, int64_t b) {
+    return t.time[a] < t.time[b];
+  });
+
+  std::vector<int64_t> time(rows);
+  for(int64_t r = 0; r < rows; r++)
+    time[r] = t.time[perm[r]];
+  t.time = std::move(time);
+
+  for(std::size_t i = 0; i < t.columns.size(); i++)
+  {
+    const auto& info = t.columns[i];
+    if(info.storage != Storage::Numeric)
+      continue;
+    const std::vector<float>& src = t.numericBlocks[info.offset];
+    std::vector<float> sorted(src.size());
+    for(int64_t r = 0; r < rows; r++)
+      std::copy_n(
+          src.data() + perm[r] * info.width, info.width, sorted.data() + r * info.width);
+    t.numericBlocks[info.offset] = std::move(sorted);
+  }
+
+  for(auto& rc : t.ragged)
+  {
+    std::vector<float> values;
+    std::vector<uint64_t> offsets;
+    values.reserve(rc.values.size());
+    offsets.reserve(rc.offsets.size());
+    offsets.push_back(0);
+    for(int64_t r = 0; r < rows; r++)
+    {
+      auto b = rc.values.begin() + rc.offsets[perm[r]];
+      auto e = rc.values.begin() + rc.offsets[perm[r] + 1];
+      values.insert(values.end(), b, e);
+      offsets.push_back(values.size());
+    }
+    rc.values = std::move(values);
+    rc.offsets = std::move(offsets);
+  }
+
+  for(auto& g : t.generic)
+  {
+    auto& src = g.mut();
+    std::vector<ossia::value> sorted;
+    sorted.reserve(src.size());
+    for(int64_t r = 0; r < rows; r++)
+      sorted.push_back(std::move(src[perm[r]]));
+    g = std::move(sorted);
+  }
+}
+
 /// Builder ///
 struct TableBuilder::Column
 {
@@ -375,7 +428,7 @@ void TableBuilder::fill(Column& c)
   {
     case Column::Numeric:
       c.flat.reserve(std::max(c.reserved, c.filled + 1) * c.width);
-      c.flat.resize(c.filled * c.width, nan_f());
+      resizeMissing(c.flat, c.filled * c.width);
       break;
     case Column::Ragged:
       c.offsets.reserve(std::max(c.reserved, c.filled + 1) + 1);
@@ -628,7 +681,7 @@ void TableBuilder::missing(std::size_t col)
   switch(c.kind)
   {
     case Column::Numeric:
-      c.flat.resize(c.flat.size() + c.width, nan_f());
+      resizeMissing(c.flat, c.flat.size() + c.width);
       break;
     case Column::Ragged:
       c.offsets.push_back(c.values.size());
@@ -698,7 +751,7 @@ std::shared_ptr<Table> TableBuilder::finalize()
         info.width = c.width;
         info.offset = t->numericBlocks.size();
         // Missing cells at the end of a column that was given none
-        c.flat.resize(std::size_t(m_rows) * c.width, nan_f());
+        resizeMissing(c.flat, std::size_t(m_rows) * c.width);
         t->numericBlocks.push_back(std::move(c.flat));
         if(c.width == 1)
         {
@@ -756,62 +809,7 @@ std::shared_ptr<Table> TableBuilder::finalize()
   if(m_hasTime)
   {
     t->time = std::move(m_time);
-    if(!std::is_sorted(t->time.begin(), t->time.end()))
-    {
-      // Rows in time order; rows at the same time keep their file order
-      std::vector<int64_t> perm(m_rows);
-      std::iota(perm.begin(), perm.end(), 0);
-      std::stable_sort(perm.begin(), perm.end(), [&](int64_t a, int64_t b) {
-        return t->time[a] < t->time[b];
-      });
-
-      std::vector<int64_t> time(m_rows);
-      for(int64_t r = 0; r < m_rows; r++)
-        time[r] = t->time[perm[r]];
-      t->time = std::move(time);
-
-      for(std::size_t i = 0; i < t->columns.size(); i++)
-      {
-        const auto& info = t->columns[i];
-        if(info.storage != Storage::Numeric)
-          continue;
-        const std::vector<float>& src = t->numericBlocks[info.offset];
-        std::vector<float> sorted(src.size());
-        for(int64_t r = 0; r < m_rows; r++)
-          std::copy_n(
-              src.data() + perm[r] * info.width, info.width,
-              sorted.data() + r * info.width);
-        t->numericBlocks[info.offset] = std::move(sorted);
-      }
-
-      for(auto& rc : t->ragged)
-      {
-        std::vector<float> values;
-        std::vector<uint64_t> offsets;
-        values.reserve(rc.values.size());
-        offsets.reserve(rc.offsets.size());
-        offsets.push_back(0);
-        for(int64_t r = 0; r < m_rows; r++)
-        {
-          auto b = rc.values.begin() + rc.offsets[perm[r]];
-          auto e = rc.values.begin() + rc.offsets[perm[r] + 1];
-          values.insert(values.end(), b, e);
-          offsets.push_back(values.size());
-        }
-        rc.values = std::move(values);
-        rc.offsets = std::move(offsets);
-      }
-
-      for(auto& g : t->generic)
-      {
-        auto& src = g.mut();
-        std::vector<ossia::value> sorted;
-        sorted.reserve(src.size());
-        for(int64_t r = 0; r < m_rows; r++)
-          sorted.push_back(std::move(src[perm[r]]));
-        g = std::move(sorted);
-      }
-    }
+    sortRowsByTime(*t);
   }
 
   computeStatistics(*t);
