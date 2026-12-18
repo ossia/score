@@ -822,6 +822,15 @@ if(TARGET score_plugin_ui)
     PLUGINS score_plugin_ui score_plugin_scenario score_lib_process)
 endif()
 
+# The GPU buffer of a Dataset read back by a Buffer view while playing.
+if(TARGET score_plugin_dataset AND TARGET score_plugin_ui AND TARGET score_plugin_gfx)
+  score_add_test(test_integration_dataset_gpu_buffer_view
+    SOURCES DatasetGpuBufferViewTest.cpp
+    GUI
+    PLUGINS score_plugin_dataset score_plugin_ui score_plugin_gfx score_plugin_engine
+            score_plugin_scenario score_lib_process)
+endif()
+
 # The orbit handle of the Geometry viewer: a drag sends only where it is, and
 # is one undo step.
 if(TARGET score_plugin_threedim)
