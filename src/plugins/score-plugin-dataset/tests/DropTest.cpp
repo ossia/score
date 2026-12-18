@@ -20,13 +20,19 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QPushButton>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QGroupBox>
 #include <QLabel>
 #include <QListWidget>
 #include <QLoggingCategory>
 #include <QMimeData>
 #include <QSpinBox>
+#include <QTableWidget>
+#include <QToolButton>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
@@ -35,15 +41,22 @@
 #include <Dataset/ImportDialog.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Readers/CSVReader.hpp>
+#include <Dataset/Readers/JSONDataReader.hpp>
+#include <Dataset/Readers/NPYReader.hpp>
 #if defined(SCORE_DATASET_ARROW)
 #include <Dataset/Readers/ArrowIpc.hpp>
 #endif
+#include <Dataset/Segmented.hpp>
 #include <Dataset/Settings/Model.hpp>
 #include <catch2/catch_test_macros.hpp>
+
+#include <atomic>
 #include <score_test/App.hpp>
+#include <score_test/Events.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Project.hpp>
 
+#include <cmath>
 #include <functional>
 #include <utility>
 #include <vector>
@@ -433,9 +446,9 @@ TEST_CASE("Dataset drop: sample indices, at the rate the dialog asks", "[dataset
         hint = label->text();
         hintShown = !label->isHidden();
         offered = unit->findData(int(TimeUnit::SampleIndex)) >= 0;
-        rateBefore = rate->isEnabled();
+        rateBefore = !rate->isHidden();
         unit->setCurrentIndex(unit->findData(int(TimeUnit::SampleIndex)));
-        rateAfter = rate->isEnabled();
+        rateAfter = !rate->isHidden();
         rate->setValue(10.);
         d->accept();
       }};
@@ -444,7 +457,7 @@ TEST_CASE("Dataset drop: sample indices, at the rate the dialog asks", "[dataset
       CHECK(offered);
       CHECK(hintShown);
       CHECK(hint.contains("sample indices"));
-      // Seconds need no rate; sample indices do
+      // Seconds need no rate, it is not shown; sample indices do
       CHECK_FALSE(rateBefore);
       CHECK(rateAfter);
       REQUIRE(res.datasets == 1);
@@ -477,7 +490,7 @@ TEST_CASE("Dataset drop: sample indices, at the rate the dialog asks", "[dataset
           return;
         }
         unitShown = unit->currentData().toInt();
-        rateEnabled = rate->isEnabled();
+        rateEnabled = !rate->isHidden() && rate->isEnabled();
         rate->setValue(48000.);
         d->accept();
       }};
@@ -513,7 +526,7 @@ TEST_CASE("Dataset drop: the import dialog decides", "[dataset][drop]")
           return;
         auto* time = d->findChild<QComboBox*>("timeColumn");
         auto* unit = d->findChild<QComboBox*>("timeUnit");
-        auto* storage = d->findChild<QComboBox*>("storage");
+        auto* storage = d->findChild<Segmented*>("storage");
         auto* remember = d->findChild<QCheckBox*>("remember");
         auto* columns = d->findChild<QListWidget*>("columns");
         if(!time || !unit || !storage || !remember || !columns)
@@ -527,7 +540,7 @@ TEST_CASE("Dataset drop: the import dialog decides", "[dataset][drop]")
         CHECK(storage->currentIndex() == 0);
         CHECK(unit->currentData().toInt() == int(TimeUnit::Seconds));
         unit->setCurrentIndex(unit->findData(int(TimeUnit::Milliseconds)));
-        storage->setCurrentIndex(1);
+        storage->button(1)->click();
         remember->setChecked(true);
         // Without the text column
         columns->item(3)->setCheckState(Qt::Unchecked);
@@ -613,6 +626,8 @@ TEST_CASE("Dataset drop: the dialog probes again with the header changed", "[dat
       for(int i = 0; i < time->count(); i++)
         before.push_back(time->itemText(i));
       skip->setValue(1);
+      // Probed again on a worker
+      waitFor([&] { return !d->busy(); });
       for(int i = 0; i < time->count(); i++)
         after.push_back(time->itemText(i));
       time->setCurrentIndex(1);
@@ -644,6 +659,7 @@ public:
   QString format() const noexcept override { return QStringLiteral("two"); }
   QSet<QString> extensions() const noexcept override { return {QStringLiteral("two")}; }
 
+  ParseSettings parseSettings() const noexcept override { return {.header = true}; }
   std::optional<Probe> probe(const QString&, QString&) const override { return of("a"); }
   std::optional<Probe>
   reprobe(const QString&, const Recipe& hint, QString& error) const override
@@ -709,7 +725,9 @@ TEST_CASE("Dataset import dialog: a file of several tables reads the one chosen"
     CHECK(d.recipe().sheetOrDataset == "a");
 
     // Another table: its own columns and the time column its probe suggests
+    const auto probed = [&] { return waitFor([&] { return !d.busy(); }); };
     part->setCurrentIndex(1);
+    REQUIRE(probed());
     CHECK(reader.reprobes == 1);
     CHECK(items(*time) == QStringList{"None", "time", "y", "z"});
     CHECK(time->currentData().toInt() == 0);
@@ -721,6 +739,7 @@ TEST_CASE("Dataset import dialog: a file of several tables reads the one chosen"
 
     // Probed again for another setting, it stays on the table chosen
     d.findChild<QCheckBox*>("header")->setChecked(false);
+    REQUIRE(probed());
     CHECK(reader.reprobes == 2);
     CHECK(part->currentText() == "b");
     CHECK(d.recipe().sheetOrDataset == "b");
@@ -728,10 +747,290 @@ TEST_CASE("Dataset import dialog: a file of several tables reads the one chosen"
 
     // A table that cannot be read: the dialog stays on the one it shows
     part->setCurrentIndex(2);
+    REQUIRE(probed());
     CHECK(reader.reprobes == 3);
     CHECK(part->currentText() == "b");
     CHECK(d.recipe().sheetOrDataset == "b");
     CHECK(items(*time) == QStringList{"None", "time", "y", "z"});
+  });
+}
+
+namespace
+{
+//! Probes and time spans that wait until released: a sheet read whole, a
+//! file another read holds.
+struct SlowReader final : Reader
+{
+  SCORE_CONCRETE("2a7d0c55-9e1b-4d7f-8f3a-6c2b9d4e1f07")
+public:
+  mutable std::atomic_int reprobes{}, spans{};
+  mutable std::atomic_bool released{};
+
+  QString format() const noexcept override { return QStringLiteral("slow"); }
+  QSet<QString> extensions() const noexcept override { return {QStringLiteral("slow")}; }
+  void stall() const
+  {
+    while(!released)
+      QThread::msleep(1);
+  }
+
+  ParseSettings parseSettings() const noexcept override { return {.skipRows = true}; }
+  std::optional<Probe> probe(const QString&, QString&) const override { return of(0); }
+  std::optional<Probe>
+  reprobe(const QString&, const Recipe& hint, QString&) const override
+  {
+    reprobes++;
+    stall();
+    return of(hint.skipRows);
+  }
+  std::optional<int64_t> timeSpan(const QString&, const Recipe&) const override
+  {
+    spans++;
+    stall();
+    return 7'000'000'000;
+  }
+  TablePtr read(const QString&, const Recipe&, Progress&, QString&) const override
+  {
+    return {};
+  }
+
+  static Probe of(int skip)
+  {
+    Probe p;
+    p.suggested.format = QStringLiteral("slow");
+    p.suggested.skipRows = skip;
+    p.suggested.timeColumn = 0;
+    p.names = {"t", "x"};
+    p.preview = {{"1", "2"}, {"2", "4"}};
+    return p;
+  }
+};
+}
+
+TEST_CASE(
+    "Dataset import dialog: a slow file does not hold the dialog", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    SlowReader reader;
+    const QString path = QStringLiteral("/nowhere/file.slow");
+    {
+      auto d = std::make_unique<ImportDialog>(reader, path, SlowReader::of(0), false);
+      // The time span is read on a worker
+      REQUIRE(waitFor([&] { return reader.spans == 1; }));
+      CHECK(d->busy());
+      auto* skip = d->findChild<QSpinBox*>("skipRows");
+      auto* buttons = d->findChild<QDialogButtonBox*>();
+      REQUIRE(skip);
+      REQUIRE(buttons);
+      auto* ok = buttons->button(QDialogButtonBox::Ok);
+
+      // Spun while the file is not read: not waited for, read once at a time
+      QElapsedTimer t;
+      t.start();
+      for(int i = 1; i <= 5; i++)
+        skip->setValue(i);
+      CHECK(t.elapsed() < 500);
+      REQUIRE(waitFor([&] { return reader.reprobes == 1; }));
+      CHECK(!ok->isEnabled());
+      // Its summary meanwhile: the times of the preview
+      CHECK(d->summary().last == 2.);
+
+      reader.released = true;
+      REQUIRE(waitFor([&] { return !d->busy(); }));
+      // The first settings, then the last ones only
+      CHECK(reader.reprobes == 2);
+      CHECK(d->recipe().skipRows == 5);
+      CHECK(ok->isEnabled());
+      // The span read for the settings shown
+      CHECK(d->summary().last == 8.);
+      CHECK(reader.spans == 2);
+      // A column unchecked: the span is not read again
+      d->findChild<QListWidget*>("columns")->item(1)->setCheckState(Qt::Unchecked);
+      d->findChild<QListWidget*>("columns")->item(1)->setCheckState(Qt::Checked);
+      score::test::run_events_for(50);
+      CHECK(reader.spans == 2);
+    }
+
+    // Closed while its file is read: the results are dropped
+    reader.released = false;
+    reader.reprobes = 0;
+    {
+      auto d = std::make_unique<ImportDialog>(reader, path, SlowReader::of(0), false);
+      d->findChild<QSpinBox*>("skipRows")->setValue(3);
+      REQUIRE(waitFor([&] { return reader.reprobes == 1; }));
+    }
+    reader.released = true;
+    score::test::run_events_for(200);
+  });
+}
+
+namespace
+{
+//! Two rows after its header: skipping more cannot be read, as a sheet
+//! whose rows are all skipped.
+struct ShortReader final : Reader
+{
+  SCORE_CONCRETE("b6c1f1f0-58a2-4d8e-9c55-0e7a4a3d2c19")
+public:
+  QString format() const noexcept override { return QStringLiteral("short"); }
+  QSet<QString> extensions() const noexcept override { return {QStringLiteral("short")}; }
+  ParseSettings parseSettings() const noexcept override { return {.skipRows = true}; }
+
+  std::optional<Probe> probe(const QString&, QString&) const override { return of(0); }
+  std::optional<Probe>
+  reprobe(const QString&, const Recipe& hint, QString& error) const override
+  {
+    if(hint.skipRows >= 2)
+    {
+      error = QStringLiteral("Sheet 1 has no cells.");
+      return std::nullopt;
+    }
+    return of(hint.skipRows);
+  }
+  TablePtr read(const QString&, const Recipe&, Progress&, QString&) const override
+  {
+    return {};
+  }
+
+  static Probe of(int skip)
+  {
+    Probe p;
+    p.suggested.format = QStringLiteral("short");
+    p.suggested.skipRows = skip;
+    p.suggested.timeColumn = 0;
+    p.names = {"t", "x"};
+    for(int r = skip; r < 2; r++)
+      p.preview.push_back({std::to_string(r), std::to_string(10 * r)});
+    return p;
+  }
+};
+}
+
+TEST_CASE("Dataset import dialog: settings that cannot be read are not imported", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    ShortReader reader;
+    ImportDialog d{reader, QStringLiteral("/nowhere/file.short"), ShortReader::of(0), false};
+    auto* skip = d.findChild<QSpinBox*>("skipRows");
+    auto* label = d.findChild<QLabel*>("summaryWarning");
+    auto* buttons = d.findChild<QDialogButtonBox*>();
+    auto* preview = d.findChild<QTableWidget*>("preview");
+    REQUIRE(skip);
+    REQUIRE(label);
+    REQUIRE(buttons);
+    REQUIRE(preview);
+    auto* ok = buttons->button(QDialogButtonBox::Ok);
+    const auto probed = [&] { return waitFor([&] { return !d.busy(); }); };
+    REQUIRE(probed());
+    CHECK(ok->isEnabled());
+
+    // One row skipped: read, shown, can be imported
+    skip->setValue(1);
+    REQUIRE(probed());
+    CHECK(preview->rowCount() == 1);
+    CHECK(ok->isEnabled());
+
+    // Past the last row: the preview is still that of one row skipped, which
+    // is not what OK would import; the reason is said
+    skip->setValue(5);
+    REQUIRE(probed());
+    CHECK(preview->rowCount() == 1);
+    CHECK(d.recipe().skipRows == 5);
+    CHECK_FALSE(ok->isEnabled());
+    INFO(label->text().toStdString());
+    CHECK(label->text().contains(QStringLiteral("Sheet 1 has no cells.")));
+
+    // Back to settings that read
+    skip->setValue(0);
+    REQUIRE(probed());
+    CHECK(preview->rowCount() == 2);
+    CHECK(ok->isEnabled());
+    CHECK_FALSE(label->text().contains(QStringLiteral("no cells")));
+  });
+}
+
+// The dialog offers the settings the reader reads files with, and only
+// those: what it previews with them is what is read.
+TEST_CASE("Dataset import dialog: only the settings the reader reads", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const auto dialog = [&](const Reader& reader, const QString& name, const QByteArray& bytes) {
+      const QString file = canonical(dir.path()) + "/" + name;
+      write_file(file, bytes);
+      QString error;
+      auto probe = reader.probe(file, error);
+      INFO(error.toStdString());
+      REQUIRE(probe);
+      auto d = std::make_unique<ImportDialog>(reader, file, std::move(*probe), false);
+      REQUIRE(waitFor([&] { return !d->busy(); }));
+      return std::make_pair(std::move(d), file);
+    };
+    const auto offered = [](ImportDialog& d, const char* name) {
+      auto* w = d.findChild<QWidget*>(name);
+      return w && w->isVisibleTo(&d);
+    };
+
+    SECTION("CSV: delimiter, header, skipped rows")
+    {
+      CSVReader reader;
+      auto [d, file] = dialog(reader, "t.csv", "t,x\n0,1\n1,2\n");
+      CHECK(offered(*d, "delimiter"));
+      CHECK(offered(*d, "header"));
+      CHECK(offered(*d, "skipRows"));
+    }
+
+    SECTION("JSON: the header of an array of arrays, previewed as read")
+    {
+      JSONDataReader reader;
+      auto [d, file] = dialog(reader, "rows.json", R"([["t", "x"], [0, 2], [1, 3]])");
+      CHECK_FALSE(offered(*d, "delimiter"));
+      CHECK(offered(*d, "header"));
+      CHECK_FALSE(offered(*d, "skipRows"));
+
+      auto* preview = d->findChild<QTableWidget*>("preview");
+      REQUIRE(preview);
+      d->findChild<QCheckBox*>("header")->setChecked(false);
+      REQUIRE(waitFor([&] { return !d->busy(); }));
+      REQUIRE(preview->columnCount() == 2);
+      REQUIRE(preview->rowCount() == 3);
+      CHECK(preview->horizontalHeaderItem(0)->text().startsWith("col0"));
+      CHECK(preview->item(0, 0)->text() == "t");
+      // What OK imports, every row a row: "t" is not a time
+      auto* time = d->findChild<QComboBox*>("timeColumn");
+      time->setCurrentIndex(time->findData(-1));
+      const Recipe r = d->recipe();
+      CHECK_FALSE(r.header);
+      Progress progress;
+      QString error;
+      auto t = reader.read(file, r, progress, error);
+      REQUIRE(t);
+      CHECK(t->rows == 3);
+      REQUIRE(!t->columns.empty());
+      CHECK(t->columns.back().name == "col1");
+      // The dialog reads its new time column with the reader of this section
+      REQUIRE(waitFor([&] { return !d->busy(); }));
+    }
+
+    SECTION("NPY: nothing to parse")
+    {
+      NPYReader reader;
+      QByteArray npy{"\x93NUMPY\x01\x00", 8};
+      QByteArray header = "{'descr': '<f4', 'fortran_order': False, 'shape': (3, 2), }";
+      while((10 + header.size() + 1) % 64 != 0)
+        header += ' ';
+      header += '\n';
+      npy += char(header.size() & 0xff);
+      npy += char(header.size() >> 8);
+      npy += header;
+      for(float v : {0.f, 1.f, 1.f, 2.f, 2.f, 3.f})
+        npy.append(reinterpret_cast<const char*>(&v), sizeof(v));
+      auto [d, file] = dialog(reader, "m.npy", npy);
+      CHECK_FALSE(offered(*d, "delimiter"));
+      CHECK_FALSE(offered(*d, "header"));
+      CHECK_FALSE(offered(*d, "skipRows"));
+    }
   });
 }
 
@@ -800,6 +1099,232 @@ TEST_CASE("Dataset drop: Feather and Parquet files read with their own types", "
       CHECK(t.columns[6].storage == Storage::Ragged);
       CHECK(t.time.size() == 300);
       CHECK(proc.outlets().size() == t.columns.size());
+    }
+  });
+}
+
+TEST_CASE("Dataset import dialog: the preview's headers and the summary line", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    CSVReader reader;
+    const auto open = [&](const QString& name, const QByteArray& contents) {
+      const QString file = canonical(dir.path()) + "/" + name;
+      write_file(file, contents);
+      QString error;
+      auto probe = reader.probe(file, error);
+      REQUIRE(probe);
+      auto d = std::make_unique<ImportDialog>(reader, file, std::move(*probe), false);
+      // The time span is read on a worker
+      REQUIRE(waitFor([&] { return !d->busy(); }));
+      return d;
+    };
+
+    SECTION("name, unit and type in the headers; the time column marked")
+    {
+      auto d = open("units.csv", "time,temperature (°C),state\n0,21.5,idle\n0.5,22,walking\n1,22.5,idle\n");
+      auto* preview = d->findChild<QTableWidget*>("preview");
+      REQUIRE(preview);
+      REQUIRE(preview->columnCount() == 3);
+      INFO(preview->horizontalHeaderItem(1)->text().toStdString());
+      CHECK(preview->horizontalHeaderItem(1)->text() == QStringLiteral("temperature (°C)"));
+      CHECK(preview->horizontalHeaderItem(1)->toolTip() == QStringLiteral("float"));
+      CHECK(preview->horizontalHeaderItem(2)->text() == QStringLiteral("state"));
+      CHECK(preview->horizontalHeaderItem(2)->toolTip() == QStringLiteral("string"));
+      CHECK(preview->horizontalHeaderItem(0)->font().bold());
+      CHECK_FALSE(preview->horizontalHeaderItem(1)->font().bold());
+      CHECK(preview->item(0, 0)->background().style() != Qt::NoBrush);
+      CHECK(preview->item(0, 1)->background().style() == Qt::NoBrush);
+      // Another time column: the mark moves
+      auto* time = d->findChild<QComboBox*>("timeColumn");
+      time->setCurrentIndex(time->findData(-1));
+      CHECK_FALSE(preview->horizontalHeaderItem(0)->font().bold());
+      CHECK(preview->item(0, 0)->background().style() == Qt::NoBrush);
+    }
+
+    SECTION("rows, columns, times and duration")
+    {
+      auto d = open("sensors.csv", "time,x,y\n0.01,1,10\n20,2,20\n45,3,30\n");
+      const auto s = d->summary();
+      CHECK(s.rows == 3);
+      CHECK_FALSE(s.estimated);
+      CHECK(s.columns == 2);
+      REQUIRE(s.first);
+      REQUIRE(s.last);
+      CHECK(*s.first == 0.01);
+      CHECK(std::abs(*s.last - 45.) < 1e-9);
+      CHECK_FALSE(s.warning);
+      INFO(s.text.toStdString());
+      CHECK(s.text == QStringLiteral("3 rows, 2 columns, 0.01 to 45 s"));
+      auto* label = d->findChild<QLabel*>("summary");
+      REQUIRE(label);
+      CHECK(label->text() == s.text);
+
+      // A column fewer
+      d->findChild<QListWidget*>("columns")->item(2)->setCheckState(Qt::Unchecked);
+      CHECK(d->summary().columns == 1);
+      INFO(label->text().toStdString());
+      CHECK(label->text().contains("1 column,"));
+
+      // Milliseconds: 45 ms, too short to be right
+      auto* unit = d->findChild<QComboBox*>("timeUnit");
+      unit->setCurrentIndex(unit->findData(int(TimeUnit::Milliseconds)));
+      REQUIRE(waitFor([&] { return !d->busy(); }));
+      CHECK(d->summary().warning);
+      // The warning apart from the summary, said in words
+      auto* warning = d->findChild<QLabel*>("summaryWarning");
+      REQUIRE(warning);
+      CHECK(warning->isVisibleTo(d.get()));
+      CHECK(warning->text() == QStringLiteral("Lasts 0.04499 s, check the time unit"));
+      CHECK(label->text() == d->summary().text);
+    }
+
+    SECTION("dates, then no time column: times from 0 at the rate, not dates")
+    {
+      auto d = open(
+          "dates.csv",
+          "time,x\n2024-03-01T12:00:00Z,1\n2024-03-01T12:00:01Z,2\n2024-03-01T12:00:02Z,3\n");
+      auto* time = d->findChild<QComboBox*>("timeColumn");
+      auto* unit = d->findChild<QComboBox*>("timeUnit");
+      auto* rate = d->findChild<QDoubleSpinBox*>("rate");
+      auto* label = d->findChild<QLabel*>("summary");
+      REQUIRE(time);
+      REQUIRE(unit);
+      REQUIRE(rate);
+      REQUIRE(label);
+      REQUIRE(unit->currentData().toInt() == int(TimeUnit::Iso8601));
+      INFO(label->text().toStdString());
+      CHECK(label->text().contains(QStringLiteral("2 s from 2024-03-01T12:00:00")));
+
+      time->setCurrentIndex(time->findData(-1));
+      rate->setValue(2.);
+      REQUIRE(waitFor([&] { return !d->busy(); }));
+      // The unit, hidden, is still the one of the dates
+      CHECK(unit->currentData().toInt() == int(TimeUnit::Iso8601));
+      const auto s = d->summary();
+      INFO(s.text.toStdString());
+      REQUIRE(s.first);
+      REQUIRE(s.last);
+      CHECK(*s.first == 0.);
+      CHECK(*s.last == 1.);
+      CHECK_FALSE(s.text.contains(QStringLiteral("1970")));
+      CHECK(s.text == QStringLiteral("3 rows, 2 columns, 1 s at 2 rows/s"));
+      CHECK(label->text() == s.text);
+    }
+
+    SECTION("sample indices at 48 kHz: a sliver, said as a warning")
+    {
+      auto d = open("indices.csv", "t,x\n1,1\n2,2\n3,3\n13,13\n14,14\n18,18\n19,19\n20,20\n22,22\n");
+      auto* unit = d->findChild<QComboBox*>("timeUnit");
+      auto* rate = d->findChild<QDoubleSpinBox*>("rate");
+      auto* label = d->findChild<QLabel*>("summary");
+      REQUIRE(unit);
+      REQUIRE(rate);
+      REQUIRE(label);
+      unit->setCurrentIndex(unit->findData(int(TimeUnit::SampleIndex)));
+      rate->setValue(48000.);
+      REQUIRE(waitFor([&] { return !d->busy(); }));
+      auto s = d->summary();
+      REQUIRE(s.first);
+      REQUIRE(s.last);
+      CHECK(std::abs(*s.last - *s.first - 21. / 48000.) < 1e-9);
+      CHECK(s.warning);
+      CHECK(s.text.contains("at 48000 samples/s"));
+      auto* warning = d->findChild<QLabel*>("summaryWarning");
+      REQUIRE(warning);
+      CHECK(warning->isVisibleTo(d.get()));
+      CHECK(warning->text().endsWith(QStringLiteral("check the rate")));
+      // At 10 per second: 2.1 s, fine
+      rate->setValue(10.);
+      REQUIRE(waitFor([&] { return !d->busy(); }));
+      s = d->summary();
+      CHECK_FALSE(s.warning);
+      CHECK(std::abs(*s.last - *s.first - 2.1) < 1e-9);
+      CHECK_FALSE(warning->isVisibleTo(d.get()));
+
+      // Over an hour: also unlikely
+      unit->setCurrentIndex(unit->findData(int(TimeUnit::Seconds)));
+      rate->setValue(1.);
+      auto* time = d->findChild<QComboBox*>("timeColumn");
+      time->setCurrentIndex(time->findData(-1));
+      rate->setValue(0.001);
+      REQUIRE(waitFor([&] { return !d->busy(); }));
+      s = d->summary();
+      // 9 rows at a row per 1000 s
+      CHECK(*s.last == 8000.);
+      CHECK(s.warning);
+    }
+
+    SECTION("a file longer than the preview: rows and times estimated")
+    {
+      QByteArray csv = "time,x\n";
+      for(int i = 0; i < 20000; i++)
+        csv += QByteArray::number(i * 0.01, 'f', 2) + "," + QByteArray::number(i % 7) + "\n";
+      auto d = open("long.csv", csv);
+      const auto s = d->summary();
+      CHECK(s.estimated);
+      CHECK(s.rows > 15000);
+      CHECK(s.rows < 25000);
+      REQUIRE(s.last);
+      // The end read from the end of the file
+      CHECK(std::abs(*s.last - 199.99) < 1e-6);
+      CHECK(s.text.startsWith(QStringLiteral("about ")));
+      // The rows are estimated, the times read from the end of the file
+      CHECK_FALSE(s.text.contains(QStringLiteral(", about")));
+    }
+
+    if(const auto dir = qEnvironmentVariable("DATASET_DIALOG_SHOTS"); !dir.isEmpty())
+    {
+      // The dialog as a sensor log and as sample indices at 48 kHz show it
+      for(bool samples : {false, true})
+      {
+        QByteArray csv = samples ? "sample" : "time";
+        csv += ",temperature (°C),humidity (%),pressure (hPa),light (lux),battery (V),state\n";
+        for(int i = 0; i < 5000; i++)
+        {
+          const double x = i;
+          csv += (samples ? QByteArray::number(i * 3) : QByteArray::number(0.0118 + i * 0.016, 'g', 6))
+                 + "," + QByteArray::number(21. + 2.5 * std::sin(x / 800.), 'f', 3) + ","
+                 + QByteArray::number(45. + 8. * std::sin(x / 1300.), 'f', 2) + ","
+                 + QByteArray::number(1013. + 1.5 * std::sin(x / 2000.), 'f', 2) + ","
+                 + QByteArray::number(300. + 280. * std::sin(x / 700.), 'f', 1) + ","
+                 + QByteArray::number(4.15 - 0.5 * x / 5000., 'f', 4) + ","
+                 + (i / 400 % 3 == 0 ? "idle" : i / 400 % 3 == 1 ? "walking" : "running") + "\n";
+        }
+        auto d = open(samples ? "sample_log.csv" : "sensor_log.csv", csv);
+        if(samples)
+          d->findChild<QDoubleSpinBox*>("rate")->setValue(48000.);
+        d->resize(900, 640);
+        d->show();
+        QCoreApplication::processEvents();
+        d->grab().save(dir + (samples ? "/import_samples.png" : "/import.png"));
+        d->close();
+      }
+    }
+
+    SECTION("one form, its fields in one column; the rate only where it applies")
+    {
+      auto d = open("g.csv", "time,x\n0,1\n1,2\n");
+      auto* rate = d->findChild<QDoubleSpinBox*>("rate");
+      auto* header = d->findChild<QCheckBox*>("header");
+      auto* skip = d->findChild<QSpinBox*>("skipRows");
+      auto* delimiter = d->findChild<QComboBox*>("delimiter");
+      REQUIRE(rate);
+      REQUIRE(header);
+      REQUIRE(skip);
+      REQUIRE(delimiter);
+      d->show();
+      CHECK(rate->isHidden());
+      // The parse settings no longer in a box of their own
+      CHECK(d->findChildren<QGroupBox*>().isEmpty());
+      auto* timeColumn = d->findChild<QComboBox*>("timeColumn");
+      auto* storage = d->findChild<QWidget*>("storage");
+      for(QWidget* w : {(QWidget*)header, (QWidget*)skip, (QWidget*)timeColumn, storage})
+        CHECK(w->mapTo(d.get(), QPoint{}).x() == delimiter->mapTo(d.get(), QPoint{}).x());
+      d->hideStorage();
+      CHECK_FALSE(storage->isVisible());
+      d->close();
     }
   });
 }

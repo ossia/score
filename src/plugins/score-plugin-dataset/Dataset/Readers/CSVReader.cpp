@@ -483,8 +483,7 @@ CSVReader::probeData(std::string_view data, QString& error, const Recipe* hint)
 
   const Layout l = analyze(data, hint);
   Probe p;
-  std::vector<std::string> units;
-  headerNames(l, p.names, units);
+  headerNames(l, p.names, p.units);
   p.suggested.format = QStringLiteral("csv");
   p.suggested.delimiter = l.delimiter;
   p.suggested.header = l.header;

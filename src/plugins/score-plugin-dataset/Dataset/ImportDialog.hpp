@@ -7,10 +7,13 @@
 
 #include <verdigris>
 
+#include <optional>
+
 class QCheckBox;
 class QComboBox;
 class QDialogButtonBox;
 class QDoubleSpinBox;
+class QFormLayout;
 class QLabel;
 class QListWidget;
 class QSpinBox;
@@ -18,14 +21,23 @@ class QTableWidget;
 
 namespace Dataset
 {
+class Segmented;
+
 /**
  * @brief How a dropped data file is read, asked before the drop.
  *
  * Starts from the reader's probe; a change of part, delimiter, header or
- * skipped rows probes the file again with them. The widgets have object names
- * ("part", "delimiter", "header", "skipRows", "timeColumn", "timeUnit",
- * "timeUnitHint", "rate", "columns", "storage", "remember") for the tests
- * that answer it.
+ * skipped rows probes the file again with them. The preview's headers give
+ * each column's name, unit and type, the time column marked; a line sums up
+ * the rows, columns and times that will be read; a second line warns when the
+ * duration is unlikely (under a second, over an hour) or rows are malformed.
+ * The settings are one form: the table, how the file is parsed, the time
+ * (the rate only where it applies) and the storage.
+ *
+ * The widgets have object names ("part", "preview", "summary", "delimiter",
+ * "header", "skipRows", "timeColumn", "timeUnit", "timeUnitHint", "rate",
+ * "columns", "storageGroup", "storage", "remember") for the tests that
+ * answer it.
  */
 class SCORE_PLUGIN_DATASET_EXPORT ImportDialog final : public QDialog
 {
@@ -46,9 +58,34 @@ public:
   //! so the storage is not asked.
   void hideStorage();
 
+  //! What the recipe reads, as far as the file tells without reading it all
+  struct Summary
+  {
+    //! -1: not known; estimated: from the size of the file
+    int64_t rows{-1};
+    bool estimated{};
+    int columns{};
+    //! Seconds; nullopt: not known
+    std::optional<double> first, last;
+    //! The duration is unlikely: under a second or over an hour
+    bool warning{};
+    QString text;
+    //! What to check, when warning
+    QString warningText;
+  };
+  Summary summary() const;
+
+  //! A probe or the time span of the file is being read, on a worker.
+  bool busy() const noexcept { return m_probing || m_spanning; }
+
 private:
-  //! @p partChanged: another table, whose columns and time column are its own
+  //! @p partChanged: another table, whose columns and time column are its own.
+  //! On a worker; one at a time, the last settings read when it returns.
   void reprobe(bool partChanged = false);
+  void applyProbe(
+      std::optional<Probe> p, const Recipe& hint, bool partChanged, const QString& error);
+  //! The time span of the recipe, read once per file settings, on a worker.
+  void requestSpan(const Recipe& r);
   void fillPreview();
   void fillTimeColumns(int current);
   void fillColumns(const std::vector<int>& checked);
@@ -56,12 +93,30 @@ private:
   //! The rate is asked without a time column, or for sample indices.
   void updateRate();
   void updateAccept();
+  void updateSummary();
+  void markTimeColumn();
 
   const Reader& m_reader;
   QString m_path;
   Probe m_probe;
 
+  bool m_probing{};
+  bool m_probeAgain{};
+  bool m_probeAgainPart{};
+  //! The part, delimiter, header and skipped rows of the preview shown: the
+  //! file is imported only with those
+  Recipe m_shown;
+  //! Why the last settings asked could not be read; empty once read
+  QString m_probeError;
+  //! What the span was read for (its columns cleared) and what it is
+  std::optional<Recipe> m_spanFor;
+  std::optional<int64_t> m_span;
+  bool m_spanning{};
+
   QTableWidget* m_preview{};
+  QLabel* m_summary{};
+  QLabel* m_warning{};
+  QFormLayout* m_form{};
   QComboBox* m_part{};
   QComboBox* m_delimiter{};
   QCheckBox* m_header{};
@@ -71,7 +126,7 @@ private:
   QLabel* m_timeUnitHint{};
   QDoubleSpinBox* m_rate{};
   QListWidget* m_columns{};
-  QComboBox* m_storage{};
+  Segmented* m_storage{};
   QCheckBox* m_remember{};
   QDialogButtonBox* m_buttons{};
 };

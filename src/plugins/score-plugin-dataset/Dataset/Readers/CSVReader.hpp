@@ -53,6 +53,10 @@ public:
   std::optional<Probe> probe(const QString& path, QString& error) const override;
   std::optional<Probe>
   reprobe(const QString& path, const Recipe& hint, QString& error) const override;
+  ParseSettings parseSettings() const noexcept override
+  {
+    return {.delimiter = true, .header = true, .skipRows = true};
+  }
   //! From the first and the last 64 KiB of the file; with a row limit, from
   //! the first 64 KiB only, unknown when they hold fewer rows than the limit.
   std::optional<int64_t> timeSpan(const QString& path, const Recipe& recipe) const override;

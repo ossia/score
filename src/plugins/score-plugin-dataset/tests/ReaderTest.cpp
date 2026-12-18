@@ -393,6 +393,13 @@ TEST_CASE("CSV probe", "[dataset][csv]")
     REQUIRE(pb);
     CHECK(pb->preview.size() == 64);
   }
+  SECTION("the units of the header, for the import dialog")
+  {
+    auto pu = CSVReader::probeData("t (ms),speed [m/s],label\n0,1,a\n", err);
+    REQUIRE(pu);
+    CHECK(pu->names == std::vector<std::string>{"t", "speed", "label"});
+    CHECK(pu->units == std::vector<std::string>{"ms", "m/s", ""});
+  }
   SECTION("first column of dates")
   {
     auto pd = CSVReader::probeData("when,v\n2024-01-01T00:00:00Z,1\n", err);
