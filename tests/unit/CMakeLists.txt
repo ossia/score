@@ -1843,6 +1843,11 @@ score_add_test(test_unit_add_remove_list
   SOURCES AddRemoveListTest.cpp
   GUI)
 
+# The foldable section of the Multi-Window settings and the process inspectors.
+score_add_test(test_unit_collapsible_section
+  SOURCES CollapsibleSectionTest.cpp
+  GUI)
+
 # The explorer listens to exactly what it shows, across device tree swaps and
 # settings edits. GUI: needs the device explorer panel and its view.
 score_add_test(test_unit_device_listening
