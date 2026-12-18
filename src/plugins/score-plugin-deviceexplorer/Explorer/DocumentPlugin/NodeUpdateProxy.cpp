@@ -287,7 +287,9 @@ void NodeUpdateProxy::addLocalAddresses(
 void NodeUpdateProxy::updateLocalValue(
     const State::AddressAccessor& addr, const ossia::value& v)
 {
-  auto n = Device::try_getNodeFromAddress(devModel.rootNode(), addr.address);
+  // Each value of a device listened to: a search of its parents' children
+  // would cost as many comparisons as the device has siblings at each level
+  auto n = devModel.explorer().findNode(addr.address);
   if(!n)
     return;
 
