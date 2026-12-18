@@ -53,6 +53,7 @@ loadAddonsInAllFolders(std::vector<score::Addon>& availablePlugins);
 std::pair<score::Plugin_QtInterface*, PluginLoadingError>
 loadPlugin(const QString& fileName, const std::vector<score::Addon>& availablePlugins);
 
+SCORE_LIB_BASE_TEST_EXPORT
 std::optional<score::Addon> makeAddon(
     const QString& addon_path, const QJsonObject& json_addon,
     const std::vector<score::Addon>& availablePlugins);
