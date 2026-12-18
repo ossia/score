@@ -46,13 +46,17 @@ IntervalPresenter::IntervalPresenter(
     auto& live = Process::LiveTakes::instance();
     const auto add = [this](Process::LiveTake* t) {
       if(t->interval != &m_model)
-        return;
+        return false;
       m_liveTakes.push_back(new Process::LiveTakeSpan{*t, m_view});
-      layoutLiveTakes();
+      return true;
     };
     for(auto* t : live.takes())
       add(t);
-    connect(&live, &Process::LiveTakes::added, this, add);
+    layoutLiveTakes();
+    connect(&live, &Process::LiveTakes::added, this, [this, add](Process::LiveTake* t) {
+      if(add(t))
+        layoutLiveTakesLater();
+    });
     connect(&live, &Process::LiveTakes::removed, this, [this](Process::LiveTake* t) {
       for(auto it = m_liveTakes.begin(); it != m_liveTakes.end();)
       {
@@ -64,7 +68,7 @@ IntervalPresenter::IntervalPresenter(
         else
           ++it;
       }
-      layoutLiveTakes();
+      layoutLiveTakesLater();
     });
     connect(this, &IntervalPresenter::heightChanged, this, [this] { layoutLiveTakes(); });
   }
@@ -164,6 +168,16 @@ void IntervalPresenter::layoutLiveTakes()
       k++;
     }
   }
+}
+
+void IntervalPresenter::layoutLiveTakesLater()
+{
+  if(std::exchange(m_liveTakesLayoutPending, true))
+    return;
+  QMetaObject::invokeMethod(this, [this] {
+    m_liveTakesLayoutPending = false;
+    layoutLiveTakes();
+  }, Qt::QueuedConnection);
 }
 
 const Id<IntervalModel>& IntervalPresenter::id() const
