@@ -223,6 +223,7 @@ set(HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/score/serialization/JSONValueVisitor.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/serialization/JSONParse.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/serialization/JSONVisitor.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/score/serialization/JSONParseFlags.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/serialization/MapSerialization.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/serialization/MimeVisitor.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/serialization/StdVariantSerialization.hpp"

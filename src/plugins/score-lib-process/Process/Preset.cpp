@@ -2,6 +2,7 @@
 
 #include <Process/ProcessList.hpp>
 
+#include <score/serialization/JSONParseFlags.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 #include <score/tools/File.hpp>
 #include <score/tools/ProjectFiles.hpp>
@@ -16,7 +17,7 @@ Preset::fromJson(const ProcessFactoryList& procs, const QByteArray& obj) noexcep
 {
   rapidjson::Document doc;
   Process::Preset p;
-  doc.Parse(obj.data(), obj.size());
+  doc.Parse<score::jsonParseFlags>(obj.data(), obj.size());
   if(doc.HasParseError())
     return {};
 
@@ -117,7 +118,7 @@ SCORE_LIB_PROCESS_EXPORT void JSONReader::read(const Process::Preset& p)
   {
     // TODO not very optimal...
     rapidjson::Document doc;
-    doc.Parse(p.data.data(), p.data.size());
+    doc.Parse<score::jsonParseFlags>(p.data.data(), p.data.size());
 
     if(!doc.HasParseError())
     {
