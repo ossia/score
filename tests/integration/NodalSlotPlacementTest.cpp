@@ -20,6 +20,7 @@
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/SlotHeader.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
@@ -737,5 +738,85 @@ TEST_CASE(
     auto node = nodeOf(*nodal, *second);
     REQUIRE(node);
     CHECK(visibleSlot(*doc, *nodal).adjusted(-1, -1, 1, 1).contains(node->sceneBoundingRect()));
+  });
+}
+// A box of a reloaded document builds its nodal slot while it lays out all of
+// its layers; with enough layers that lay-out is deferred to the next pass of
+// the event loop. The slot must show its node either way.
+TEST_CASE(
+    "A reloaded box shows the node of its nodal slot, next to many layers",
+    "[integration][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    const auto automation_key
+        = UuidKey<Process::ProcessModel>{"d2a67bd8-5d3f-404e-b6e9-e350cf2a833f"};
+    for(int layers : {0, 40})
+    {
+      INFO("temporal layers: " << layers);
+      auto doc = score::test::new_document(app);
+      REQUIRE(doc);
+      auto& itv = newInterval(*doc);
+      if(layers > 0)
+      {
+        Scenario::Command::Macro m{
+            new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+        for(int i = 0; i < layers; i++)
+          if(!m.createProcessInNewSlot(itv, automation_key, {}, QPointF{}))
+            SKIP("Automation not built");
+        m.commit();
+      }
+      // Below the slots of the layers: placed by the last lay-out of the box
+      auto proc = dropEffect(*doc, itv, effect_key);
+      if(!proc)
+        SKIP("avnd Counter not built");
+      REQUIRE(itv.processes.size() == std::size_t(1 + layers));
+
+      const auto itvId = itv.id();
+      const auto procId = proc->id();
+      for(bool json : {true, false})
+      {
+        INFO((json ? ".score reload" : "binary reload"));
+        auto reloaded = json ? score::test::reload_via_json(app, *doc)
+                             : score::test::reload_via_bytes(app, *doc);
+        REQUIRE(reloaded);
+        run_events_for(300);
+
+        auto& itv2 = score::test::base_scenario(*reloaded).interval(itvId);
+        auto& proc2 = itv2.processes.at(procId);
+        auto& sv = itv2.smallView();
+        auto slot = std::find_if(sv.begin(), sv.end(), [](auto& s) { return s.nodal; });
+        REQUIRE(slot != sv.end());
+
+        auto nodal = nodalViewOf(*reloaded, proc2);
+        REQUIRE(nodal);
+        // Under the header of its slot, after the slots above it
+        double y = 1.;
+        for(auto it = sv.begin(); it != slot; ++it)
+          y += Scenario::SlotHeader::headerHeight() + it->height
+               + Scenario::SlotFooter::footerHeight();
+        y += Scenario::SlotHeader::headerHeight();
+        CHECK(nodal->pos().y() == Approx(y));
+        CHECK(nodal->isVisible());
+        CHECK(nodal->boundingRect().height() == Approx(slot->height));
+        CHECK(nodal->boundingRect().width() > 100.);
+        auto node = nodeOf(*nodal, proc2);
+        REQUIRE(node);
+        CHECK(node->isVisible());
+
+        const QRectF nodeRect = node->sceneBoundingRect();
+        const QRectF slotRect = nodal->sceneBoundingRect();
+        INFO("node " << nodeRect.x() << "," << nodeRect.y() << " " << nodeRect.width()
+                     << "x" << nodeRect.height());
+        INFO("slot " << slotRect.x() << "," << slotRect.y() << " " << slotRect.width()
+                     << "x" << slotRect.height());
+        CHECK(nodeRect.height() > 20.);
+        CHECK(slotRect.contains(nodeRect));
+        // Centered in the slot. Under many layers the slot is below the
+        // bottom of the view: only check that it is shown otherwise.
+        CHECK(nodeRect.center().y() == Approx(slotRect.center().y()).margin(2.));
+        if(layers == 0)
+          CHECK(visibleSlot(*reloaded, *nodal).contains(nodeRect));
+      }
+    }
   });
 }
