@@ -11,7 +11,10 @@
 //    more as the takes get longer.
 //
 // The same at 1002 addresses: arming them, waiting for their first value and
-// placing their messages do not cost more for each address than for 114.
+// placing their messages or automations do not cost more for each address
+// than for 114; the automations are those of the addresses, with what they
+// sent, the box shows them as a full layout does and its states play what
+// they hold.
 //
 // SCORE_REC_BENCH_SECONDS (default 3) and SCORE_REC_BENCH_RATE (default 60)
 // change the load; the measures are printed, and appended to the file named
@@ -34,6 +37,7 @@
 
 #include <Protocols/OSC/OSCSpecificSettings.hpp>
 
+#include <Process/LayerView.hpp>
 #include <Process/LiveTake.hpp>
 #include <Process/State/MessageNode.hpp>
 
@@ -42,7 +46,15 @@
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/State/ItemModel/MessageItemModel.hpp>
+#include <Scenario/Document/Interval/LayerData.hpp>
+#include <Scenario/Document/Interval/SlotHeader.hpp>
+#include <Scenario/Document/Interval/SlotPresenter.hpp>
+#include <Scenario/Document/Interval/Temporal/TemporalIntervalPresenter.hpp>
+#include <Scenario/Document/Interval/Temporal/TemporalIntervalView.hpp>
+#include <Scenario/Document/State/StateExecution.hpp>
 #include <Scenario/Document/State/StateModel.hpp>
+#include <Scenario/Execution/score2OSSIA.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <Automation/AutomationModel.hpp>
@@ -57,12 +69,14 @@
 #include <Recording/Takes/PlaceAddressTakes.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/model/ComponentUtils.hpp>
 
 #include <core/document/Document.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 
+#include <ossia/editor/state/state.hpp>
 #include <ossia/network/common/destination_qualifiers.hpp>
 
 #include <QApplication>
@@ -984,6 +998,66 @@ TEST_CASE(
   });
 }
 
+namespace
+{
+//! What the node of a state plays, read on the thread that plays it
+std::shared_ptr<const ossia::state>
+playedState(Execution::DocumentPlugin& exec, const Scenario::StateModel& st)
+{
+  auto* comp = score::findComponent<Execution::StateComponent>(st.components());
+  if(!comp || !comp->node())
+    return {};
+  // The conversions made for the last changes are sent first
+  spin(100);
+  auto copy = std::make_shared<ossia::state>();
+  auto copied = std::make_shared<std::atomic_bool>(false);
+  exec.context().executionQueue.enqueue([node = comp->node(), copy, copied] {
+    *copy = node->data;
+    copied->store(true, std::memory_order_release);
+  });
+  if(!spin_until([&] { return copied->load(std::memory_order_acquire); }, 10000))
+    return {};
+  return copy;
+}
+
+const Scenario::TemporalIntervalPresenter*
+presenterOf(score::Document& doc, const Scenario::IntervalModel& box)
+{
+  auto* p = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(doc);
+  if(!p)
+    return nullptr;
+  for(auto* item : p->view().scene().items())
+    if(auto* v = dynamic_cast<Scenario::TemporalIntervalView*>(item);
+       v && &v->presenter().model() == &box)
+      return &v->presenter();
+  return nullptr;
+}
+
+//! Where the slots and layers of a box are, in the box
+struct Layout
+{
+  double height{};
+  std::vector<QPointF> headers, footers;
+  std::vector<QRectF> layers;
+  bool operator==(const Layout&) const = default;
+};
+Layout layoutOf(const Scenario::TemporalIntervalPresenter& p)
+{
+  Layout l;
+  l.height = p.view()->height();
+  for(const auto& slot : p.getSlots())
+    if(auto* s = ossia::get_if<Scenario::LayerSlotPresenter>(&slot))
+    {
+      l.headers.push_back(s->header->pos());
+      l.footers.push_back(s->footer->pos());
+      for(const auto& ld : s->layers)
+        if(auto* v = ld.mainView())
+          l.layers.push_back(v->mapRectToItem(p.view(), v->boundingRect()));
+    }
+  return l;
+}
+}
+
 TEST_CASE(
     "Recording many addresses from their first value arms and places quickly",
     "[recording][addresses][bench][scale]")
@@ -1000,19 +1074,30 @@ TEST_CASE(
       return v;
     };
 
-    // Placed as messages: as automations, the scenario's views and the
-    // execution of the box's states cost more than the recording at this size
-    // (minutes for 1002 addresses); SCORE_REC_SCALE_AUTOMATIONS=1 measures it
-    const bool asAutomations = envInt("SCORE_REC_SCALE_AUTOMATIONS", 0) > 0;
-    const auto placement = asAutomations ? Recording::AddressPlacement::Automations
-                                         : Recording::AddressPlacement::Messages;
+    // Placed as automations, then as messages;
+    // SCORE_REC_SCALE_PLACEMENT=automations or messages measures one
+    std::vector<bool> placements{true, false};
+    if(const char* env = std::getenv("SCORE_REC_SCALE_PLACEMENT"))
+      placements = {QByteArray{env} == "automations"};
 
-    // The tracker's 114 addresses, then 1002
-    for(const int blobs : {int(std::size(blob_ids)), 167})
+    // The tracker's 114 addresses, then 1002; SCORE_REC_SCALE_BLOBS=a,b,...
+    // measures other sizes, in blobs of 6 addresses
+    std::vector<int> sizes{int(std::size(blob_ids)), 167};
+    if(const char* env = std::getenv("SCORE_REC_SCALE_BLOBS"))
     {
+      sizes.clear();
+      for(const auto& n : QByteArray{env}.split(','))
+        if(const int b = n.toInt(); b > 0)
+          sizes.push_back(b);
+    }
+    for(const bool asAutomations : placements)
+    for(const int blobs : sizes)
+    {
+      const auto placement = asAutomations ? Recording::AddressPlacement::Automations
+                                           : Recording::AddressPlacement::Messages;
       const auto ids = blobIds(blobs);
       const std::size_t count = ids.size() * 6;
-      INFO(count << " addresses");
+      INFO(count << " addresses as " << (asAutomations ? "automations" : "messages"));
       auto* doc = score::test::new_document(ctx);
       REQUIRE(doc);
       const quint16 port = freeUdpPort();
@@ -1089,6 +1174,21 @@ TEST_CASE(
       REQUIRE(done);
       INFO(warnings.join(" | ").toStdString());
       CHECK(warnings.filter("missing").isEmpty());
+      REQUIRE(placedBox);
+      // What the box's states play: what they hold, converted afresh
+      if(asAutomations)
+      {
+        for(auto* st : {&Scenario::startState(*placedBox, scenar),
+                        &Scenario::endState(*placedBox, scenar)})
+        {
+          const auto fresh = Engine::score_to_ossia::state(
+              *st, *exec.context().execState, Engine::score_to_ossia::StatePlay::Execution);
+          CHECK(fresh.size() == ids.size() * (4 * 3 + 2));
+          const auto played = playedState(exec, *st);
+          REQUIRE(played);
+          CHECK(*played == fresh);
+        }
+      }
       engine.execution().request_stop();
       spin(300);
 
@@ -1097,13 +1197,67 @@ TEST_CASE(
 
       // In the box placed: an automation for each number of each address, or
       // a scenario whose states send every address
-      REQUIRE(placedBox);
       std::size_t placed = 0;
       if(asAutomations)
       {
+        std::vector<QString> got, expected;
         for(auto& p : placedBox->processes)
-          placed += qobject_cast<const Automation::ProcessModel*>(&p) != nullptr;
-        CHECK(placed == ids.size() * (4 * 3 + 2));
+        {
+          auto* a = qobject_cast<const Automation::ProcessModel*>(&p);
+          if(!a)
+            continue;
+          placed++;
+          const auto& addr = a->address().address;
+          const auto& acc = a->address().qualifiers.get().accessors;
+          got.push_back(
+              addr.toString()
+              + (acc.empty() ? QString{} : QStringLiteral("[%1]").arg(acc.front())));
+          INFO(got.back().toStdString());
+          CHECK(!a->curve().segments().empty());
+          CHECK(a->min() <= a->max());
+          REQUIRE(addr.path.size() == 3);
+          // What the tracker sent: its id, 1 for active, the centroid around
+          // (3, 2.5, 5) +- 1; from what the address held when it was armed, 0
+          const auto holds = [&](double v) {
+            return a->min() - 1e-6 <= v && v <= a->max() + 1e-6;
+          };
+          if(addr.path[2] == "id")
+            CHECK(holds(addr.path[1].toInt()));
+          else if(addr.path[2] == "active")
+            CHECK(holds(1.));
+          else if(addr.path[2] == "centroid")
+          {
+            REQUIRE(acc.size() == 1);
+            const double mid = acc[0] == 0 ? 3. : acc[0] == 1 ? 2.5 : 5.;
+            CHECK((a->min() == 0. || a->min() >= mid - 1.2));
+            CHECK(a->max() >= mid - 1.2);
+            CHECK(a->max() <= mid + 1.2);
+          }
+        }
+        for(int id : ids)
+        {
+          const QString base = QStringLiteral("OSC:/blob/%1/").arg(id);
+          for(auto* name : vec_names)
+            for(int c = 0; c < 3; c++)
+              expected.push_back(base + name + QStringLiteral("[%1]").arg(c));
+          for(auto* name : int_names)
+            expected.push_back(base + name);
+        }
+        std::sort(got.begin(), got.end());
+        std::sort(expected.begin(), expected.end());
+        CHECK(got == expected);
+
+        // Where the box shows them: as a full layout puts them
+        auto* shown = presenterOf(*doc, *placedBox);
+        REQUIRE(shown);
+        const auto before = layoutOf(*shown);
+        CHECK(!before.headers.empty());
+        auto& box = const_cast<Scenario::IntervalModel&>(*placedBox);
+        const Scenario::SlotId first{0, Scenario::Slot::SmallView};
+        const double h = box.smallView().at(0).height;
+        box.setSlotHeight(first, h + 1.);
+        box.setSlotHeight(first, h);
+        CHECK(layoutOf(*shown) == before);
       }
       else
       {
@@ -1136,7 +1290,12 @@ TEST_CASE(
         // 546 ms, when each address searched the device's requests and each
         // take shown laid out all those before it
         CHECK(armMs < 200);
-        if(!asAutomations)
+        // As automations, measured in a debug build: 4.4 s for 114 addresses
+        // and 403 s for 1002 when the box laid out all its layers again and
+        // its states were converted again for each automation added
+        if(asAutomations)
+          CHECK(stopMs < (count > 200 ? 60000 : 5000));
+        else
           CHECK(stopMs < 20000);
       }
       explorer.setView(nullptr);
