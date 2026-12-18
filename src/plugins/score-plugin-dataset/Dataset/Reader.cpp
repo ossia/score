@@ -220,21 +220,60 @@ struct cursor
 };
 }
 
-std::optional<int64_t> toNanoseconds(double v, TimeUnit unit) noexcept
+namespace
 {
-  if(!ossia::safe_isfinite(v))
-    return std::nullopt;
-  const double ns = v * double(scale(unit));
+bool validRate(double rate) noexcept
+{
+  return rate > 0. && ossia::safe_isfinite(rate);
+}
+
+std::optional<int64_t> roundedNanoseconds(double ns) noexcept
+{
   // 2^63 is exactly representable; anything at or past it does not fit
-  if(ns >= 9223372036854775808. || ns < -9223372036854775808.)
+  if(!ossia::safe_isfinite(ns) || ns >= 9223372036854775808.
+     || ns < -9223372036854775808.)
     return std::nullopt;
   return int64_t(std::llround(ns));
 }
+}
 
-std::optional<int64_t> toNanoseconds(int64_t v, TimeUnit unit) noexcept
+std::optional<int64_t> toNanoseconds(double v, TimeFormat f) noexcept
 {
+  if(!ossia::safe_isfinite(v))
+    return std::nullopt;
+  if(f.unit == TimeUnit::SampleIndex)
+  {
+    if(!validRate(f.rate))
+      return std::nullopt;
+    return roundedNanoseconds(v * 1e9 / f.rate);
+  }
+  return roundedNanoseconds(v * double(scale(f.unit)));
+}
+
+std::optional<int64_t> toNanoseconds(int64_t v, TimeFormat f) noexcept
+{
+  if(f.unit == TimeUnit::SampleIndex)
+  {
+    if(!validRate(f.rate))
+      return std::nullopt;
+#if defined(__SIZEOF_INT128__)
+    // Index 13 at 10 Hz is 1.3 s to the nanosecond, however far in the file
+    if(f.rate == std::floor(f.rate) && f.rate <= 9.2e18)
+    {
+      const __int128 r = int64_t(f.rate);
+      const __int128 n = __int128(v) * 1'000'000'000;
+      const __int128 q = (n >= 0 ? n + r / 2 : n - r / 2) / r;
+      if(q > std::numeric_limits<int64_t>::max()
+         || q < std::numeric_limits<int64_t>::min())
+        return std::nullopt;
+      return int64_t(q);
+    }
+#endif
+    return roundedNanoseconds(double(v) * 1e9 / f.rate);
+  }
+
   int64_t out{};
-  if(detail::mul_overflow(v, scale(unit), &out))
+  if(detail::mul_overflow(v, scale(f.unit), &out))
     return std::nullopt;
   return out;
 }
@@ -354,25 +393,25 @@ bool parseNumber(std::string_view s, double& out, bool& integral) noexcept
   return true;
 }
 
-std::optional<int64_t> parseTime(std::string_view s, TimeUnit unit) noexcept
+std::optional<int64_t> parseTime(std::string_view s, TimeFormat f) noexcept
 {
   s = trim(s);
   if(s.empty())
     return std::nullopt;
 
-  if(unit != TimeUnit::Iso8601)
+  if(f.unit != TimeUnit::Iso8601)
   {
     if(s.front() == '+')
       s.remove_prefix(1);
     int64_t i{};
     if(auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), i);
        ec == std::errc{} && p == s.data() + s.size())
-      return toNanoseconds(i, unit);
+      return toNanoseconds(i, f);
 
     double d{};
     bool integral{};
     if(parseNumber(s, d, integral))
-      return toNanoseconds(d, unit);
+      return toNanoseconds(d, f);
   }
   return parseIso8601(s);
 }
@@ -389,7 +428,7 @@ bool looksLikeTimeColumn(std::string_view name) noexcept
   name = trim(name);
   for(std::string_view n :
       {"time", "t", "timestamp", "date", "datetime", "time_ns", "time_ms", "time_s",
-       "time_us", "seconds", "elapsed", "ts"})
+       "time_us", "seconds", "elapsed", "ts", "sample", "sample_index", "sample_idx"})
     if(iequals(name, n))
       return true;
 
@@ -402,8 +441,17 @@ bool looksLikeTimeColumn(std::string_view name) noexcept
 
 namespace
 {
+bool isSampleWord(std::string_view tok) noexcept
+{
+  return iequals(tok, "sample") || iequals(tok, "samples") || iequals(tok, "index")
+         || iequals(tok, "idx");
+}
+
 std::optional<TimeUnit> unitFromName(std::string_view name) noexcept
 {
+  if(isSampleWord(trim(name)))
+    return TimeUnit::SampleIndex;
+
   // The last token of the name: "t_ms", "time (us)", "Time[ns]", "time.s"
   std::string_view tok = trim(name);
   while(!tok.empty() && (tok.back() == ')' || tok.back() == ']'))
@@ -422,8 +470,29 @@ std::optional<TimeUnit> unitFromName(std::string_view name) noexcept
     return TimeUnit::Microseconds;
   if(iequals(tok, "ns") || iequals(tok, "nsec") || iequals(tok, "nanos"))
     return TimeUnit::Nanoseconds;
+  if(isSampleWord(tok))
+    return TimeUnit::SampleIndex;
   return std::nullopt;
 }
+}
+
+bool looksLikeSampleIndex(std::span<const std::string> cells) noexcept
+{
+  int64_t prev = -1;
+  std::size_t n = 0;
+  for(const auto& cell : cells)
+  {
+    if(isMissingMarker(cell))
+      continue;
+    double d{};
+    bool integral{};
+    if(!parseNumber(cell, d, integral) || !integral || d < 0. || d >= 1e8
+       || int64_t(d) <= prev)
+      return false;
+    prev = int64_t(d);
+    n++;
+  }
+  return n >= 2;
 }
 
 TimeUnit suggestTimeUnit(
@@ -459,6 +528,30 @@ TimeUnit suggestTimeUnit(
   if(dates > 0 && dates >= numbers)
     return TimeUnit::Iso8601;
 
+  // A unit in the name is the unit: the magnitude only tells a date since
+  // the epoch (from about 1973 on) from a time since the start
+  if(const auto named = unitFromName(name))
+  {
+    if(*named != TimeUnit::SampleIndex && numbers > 0 && increasing
+       && std::abs(first) * double(scale(*named)) >= 1e17)
+    {
+      switch(*named)
+      {
+        case TimeUnit::Seconds:
+          return TimeUnit::EpochSeconds;
+        case TimeUnit::Milliseconds:
+          return TimeUnit::EpochMilliseconds;
+        case TimeUnit::Microseconds:
+          return TimeUnit::EpochMicroseconds;
+        case TimeUnit::Nanoseconds:
+          return TimeUnit::EpochNanoseconds;
+        default:
+          break;
+      }
+    }
+    return *named;
+  }
+
   if(numbers > 0 && increasing)
   {
     const double m = std::abs(first);
@@ -471,9 +564,6 @@ TimeUnit suggestTimeUnit(
     if(m >= 1e8)
       return TimeUnit::EpochSeconds;
   }
-
-  if(auto u = unitFromName(name))
-    return *u;
 
   if(ambiguous)
     *ambiguous = true;

@@ -140,7 +140,7 @@ InspectorWidget::InspectorWidget(
 
   m_timeUnit = new QComboBox{this};
   m_timeUnit->setObjectName(QStringLiteral("timeUnit"));
-  for(int u = 0; u <= int(TimeUnit::Iso8601); u++)
+  for(int u = 0; u <= int(lastTimeUnit); u++)
     m_timeUnit->addItem(timeUnitName(TimeUnit(u)), u);
   lay->addRow(tr("Time unit"), m_timeUnit);
   connect(m_timeUnit, &QComboBox::currentIndexChanged, this, [this] {
@@ -425,8 +425,11 @@ void InspectorWidget::updateRecipe()
   }
   {
     const QSignalBlocker b{m_rate};
+    // Without a time column, the rows; with sample indices, the samples
+    const bool samples = r.timeColumn >= 0 && r.timeUnit == TimeUnit::SampleIndex;
     m_rate->setValue(r.rate);
-    m_rate->setEnabled(editable && r.timeColumn < 0);
+    m_rate->setSuffix(samples ? tr(" samples/s") : tr(" rows/s"));
+    m_rate->setEnabled(editable && (r.timeColumn < 0 || samples));
   }
 }
 

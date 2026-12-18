@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <string>
 
 using namespace Dataset;
@@ -716,6 +717,121 @@ TEST_CASE("Time units and parsing", "[dataset][time]")
   CHECK(sanitizeColumnName("speed (m/s)", 0) == "speed_m_s");
   CHECK(sanitizeColumnName("  ", 3) == "col3");
   CHECK(sanitizeColumnName("a/b#c", 0) == "a_b_c");
+}
+
+TEST_CASE("Sample indices: a time column counting samples at a rate", "[dataset][time]")
+{
+  // Index / rate, exact to the nanosecond for whole-number rates
+  const TimeFormat at10{TimeUnit::SampleIndex, 10.};
+  CHECK(toNanoseconds(int64_t(13), at10) == 1'300'000'000);
+  CHECK(toNanoseconds(int64_t(1), TimeFormat{TimeUnit::SampleIndex, 48000.}) == 20'833);
+  CHECK(toNanoseconds(int64_t(2), TimeFormat{TimeUnit::SampleIndex, 48000.}) == 41'667);
+  // A year of samples at 48 kHz: past what a double holds exactly
+  const int64_t year = int64_t(48000) * 86400 * 365;
+  CHECK(
+      toNanoseconds(year + 1, TimeFormat{TimeUnit::SampleIndex, 48000.})
+      == int64_t(86400) * 365 * 1'000'000'000 + 20'833);
+  CHECK(toNanoseconds(2.5, TimeFormat{TimeUnit::SampleIndex, 4.}) == 625'000'000);
+  CHECK(toNanoseconds(int64_t(3), TimeFormat{TimeUnit::SampleIndex, 0.5}) == 6'000'000'000);
+  CHECK(parseTime(" 13 ", at10) == 1'300'000'000);
+  // No rate: no time, rather than a wrong one
+  CHECK(!toNanoseconds(int64_t(13), TimeUnit::SampleIndex));
+  CHECK(!toNanoseconds(int64_t(13), TimeFormat{TimeUnit::SampleIndex, 0.}));
+  CHECK(!toNanoseconds(int64_t(13), TimeFormat{TimeUnit::SampleIndex, -10.}));
+  CHECK(!parseTime("13", TimeFormat{
+                             TimeUnit::SampleIndex,
+                             std::numeric_limits<double>::infinity()}));
+  CHECK(!toNanoseconds(std::numeric_limits<int64_t>::max(), at10));
+  CHECK(!isAbsolute(TimeUnit::SampleIndex));
+
+  // Irregular indices: the holes are time where nothing was recorded, not
+  // missing rows
+  const std::string_view text = "t,x\n0,0\n1,1\n2,2\n3,3\n13,13\n14,14\n18,18\n22,22\n";
+  Recipe r;
+  r.timeColumn = 0;
+  r.timeUnit = TimeUnit::SampleIndex;
+  r.rate = 10.;
+  auto t = csv(text, r);
+  REQUIRE(t->rows == 8);
+  REQUIRE(
+      t->time
+      == std::vector<int64_t>{
+          0, 100'000'000, 200'000'000, 300'000'000, 1'300'000'000, 1'400'000'000,
+          1'800'000'000, 2'200'000'000});
+  CHECK(num(*t, 0, 4) == 13.f);
+  // The same file at another rate
+  r.rate = 1000.;
+  CHECK(csv(text, r)->time[4] == 13'000'000);
+  // Through the other readers of numbers
+  CHECK(
+      json(R"([{"t":0,"x":1},{"t":13,"x":2}])", r)->time
+      == std::vector<int64_t>{0, 13'000'000});
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  CHECK(CSVReader{}.timeSpan(writeFile(dir, "idx.csv", text), r) == 22'000'000);
+
+  // What the import dialog offers
+  std::vector<std::string> cells{"1", "2", "3", "13", "14", "18", "19", "20", "22"};
+  CHECK(looksLikeSampleIndex(cells));
+  bool ambiguous{};
+  CHECK(suggestTimeUnit("t", cells, &ambiguous) == TimeUnit::Seconds);
+  CHECK(ambiguous);
+  CHECK(detail::timeUnitAmbiguous("t", cells));
+  for(auto bad : std::vector<std::vector<std::string>>{
+          {"0", "0.5", "1"}, {"-1", "0", "1"}, {"3", "2"}, {"1", "1"}, {"5"},
+          {"1700000000", "1700000001"}, {"a", "b"}})
+  {
+    INFO(bad.front());
+    CHECK_FALSE(looksLikeSampleIndex(bad));
+  }
+  CHECK(looksLikeSampleIndex(std::vector<std::string>{"0", "NA", "4"}));
+
+  // Named so
+  CHECK(suggestTimeUnit("sample", cells, &ambiguous) == TimeUnit::SampleIndex);
+  CHECK(!ambiguous);
+  CHECK(suggestTimeUnit("sample_index", cells) == TimeUnit::SampleIndex);
+  CHECK(suggestTimeUnit("frame idx", cells) == TimeUnit::SampleIndex);
+  CHECK(looksLikeTimeColumn("sample_index"));
+  CHECK(looksLikeTimeColumn("Sample"));
+  QString err;
+  auto named = CSVReader::probeData("sample,v\n1,1\n13,2\n", err);
+  REQUIRE(named);
+  CHECK(named->suggested.timeColumn == 0);
+  CHECK(named->suggested.timeUnit == TimeUnit::SampleIndex);
+  CHECK_FALSE(named->timeUnitAmbiguous);
+}
+
+// A unit in the column's name is the unit of its numbers: their size only
+// tells a date since the epoch from a time since the start.
+TEST_CASE("Time unit named in the column", "[dataset][time]")
+{
+  bool ambiguous{};
+  std::vector<std::string> cells{"500000000", "600000000"};
+  CHECK(suggestTimeUnit("time_ns", cells, &ambiguous) == TimeUnit::Nanoseconds);
+  CHECK_FALSE(ambiguous);
+  CHECK(suggestTimeUnit("time (us)", cells) == TimeUnit::Microseconds);
+  CHECK(suggestTimeUnit("t_ms", cells) == TimeUnit::Milliseconds);
+  CHECK(suggestTimeUnit("sample", cells) == TimeUnit::SampleIndex);
+  // Without a unit in the name, the size decides as before
+  CHECK(suggestTimeUnit("t", cells) == TimeUnit::EpochSeconds);
+
+  cells = {"1700000000000", "1700000000100"};
+  CHECK(suggestTimeUnit("t_ms", cells) == TimeUnit::EpochMilliseconds);
+  CHECK(suggestTimeUnit("time_ns", cells) == TimeUnit::Nanoseconds);
+  cells = {"1700000000", "1700000001"};
+  CHECK(suggestTimeUnit("time_s", cells) == TimeUnit::EpochSeconds);
+  CHECK(suggestTimeUnit("time_ms", cells) == TimeUnit::Milliseconds);
+  cells = {"1700000000000000000", "1700000000000000100"};
+  CHECK(suggestTimeUnit("Time[ns]", cells) == TimeUnit::EpochNanoseconds);
+
+  // What a CSV file's probe suggests, and the time read with it
+  QString err;
+  auto p = CSVReader::probeData("time_ns,v\n500000000,1\n600000000,2\n", err);
+  REQUIRE(p);
+  CHECK(p->suggested.timeColumn == 0);
+  CHECK(p->suggested.timeUnit == TimeUnit::Nanoseconds);
+  CHECK(csv("time_ns,v\n500000000,1\n600000000,2\n", p->suggested)->time
+        == std::vector<int64_t>{500'000'000, 600'000'000});
 }
 
 TEST_CASE("JSON: array of objects", "[dataset][json]")

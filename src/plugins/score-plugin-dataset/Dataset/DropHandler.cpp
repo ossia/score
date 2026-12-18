@@ -57,9 +57,12 @@ std::optional<Import> chooseImport(
   auto& settings = ctx.app.settings<Settings::Model>();
   Import res{probe->suggested, askStorage && settings.embedOnDrop()};
 
-  // Which sheet or dataset of the file is a choice only the user can make
+  // Which sheet or dataset of the file is a choice only the user can make,
+  // and so is the rate of sample indices: no file says it.
+  const bool timed = res.recipe.timeColumn >= 0;
   const bool ask = settings.getShowImportDialog()
-                   || (res.recipe.timeColumn >= 0 && probe->timeUnitAmbiguous)
+                   || (timed && probe->timeUnitAmbiguous)
+                   || (timed && res.recipe.timeUnit == TimeUnit::SampleIndex)
                    || probe->headerAmbiguous || probe->parts.size() > 1;
   if(ask && hasGui())
   {

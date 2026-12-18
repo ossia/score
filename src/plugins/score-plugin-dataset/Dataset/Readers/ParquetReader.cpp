@@ -864,7 +864,7 @@ int64_t appendLists(
 }
 
 void appendTimes(
-    const ParquetLeaf& l, const ColumnChunk& c, int64_t take, TimeUnit unit,
+    const ParquetLeaf& l, const ColumnChunk& c, int64_t take, TimeFormat unit,
     std::vector<int64_t>& time, std::vector<uint8_t>& missing)
 {
   const uint8_t* vals = c.vals.data();
@@ -927,7 +927,7 @@ ColumnarTable emptyTable(const ParquetFile& f, std::span<const int> cols, int tc
 //! of @p table.
 bool appendRowGroup(
     ParquetFile& f, int32_t rg, int64_t rows, int64_t take, std::span<const int> cols,
-    int tc, TimeUnit unit, ColumnarTable& table, ColumnChunk& chunk, QString& error)
+    int tc, TimeFormat unit, ColumnarTable& table, ColumnChunk& chunk, QString& error)
 {
   if(tc >= 0)
   {
@@ -1059,7 +1059,7 @@ TablePtr readParquet(
       return {};
     }
     if(!appendRowGroup(
-           f, rg, md.num_rows, take, cols, tc, recipe.timeUnit, table, chunk, error))
+           f, rg, md.num_rows, take, cols, tc, TimeFormat::of(recipe), table, chunk, error))
       return {};
     if(table.overBudget())
       break;
@@ -1101,8 +1101,8 @@ protected:
     ColumnarTable t = emptyTable(m_file, cols, timeColumn);
     t.reserve(md.num_rows);
     if(!appendRowGroup(
-           m_file, int32_t(rg), md.num_rows, md.num_rows, cols, timeColumn, recipe.timeUnit,
-           t, m_chunk, error))
+           m_file, int32_t(rg), md.num_rows, md.num_rows, cols, timeColumn,
+           TimeFormat::of(recipe), t, m_chunk, error))
       return {};
     return t.finish(recipe.rate, error);
   }
@@ -1139,7 +1139,7 @@ QString cannotReadParquet(const QString& path)
 
 //! The time of a statistics bound of the time column.
 std::optional<int64_t>
-statisticTime(const ParquetLeaf& l, const void* v, int32_t size, TimeUnit unit) noexcept
+statisticTime(const ParquetLeaf& l, const void* v, int32_t size, TimeFormat unit) noexcept
 {
   if(!v || size != elementSize(l))
     return std::nullopt;
@@ -1241,8 +1241,8 @@ ParquetReader::timeSpan(const QString& path, const Recipe& recipe) const
         complete = false;
         break;
       }
-      auto a = statisticTime(leaf, st.min_value, st.min_value_size, recipe.timeUnit);
-      auto b = statisticTime(leaf, st.max_value, st.max_value_size, recipe.timeUnit);
+      auto a = statisticTime(leaf, st.min_value, st.min_value_size, TimeFormat::of(recipe));
+      auto b = statisticTime(leaf, st.max_value, st.max_value_size, TimeFormat::of(recipe));
       if(!a || !b)
       {
         complete = false;
@@ -1270,7 +1270,7 @@ ParquetReader::timeSpan(const QString& path, const Recipe& recipe) const
           return std::nullopt;
         time.clear();
         missing.clear();
-        appendTimes(leaf, chunk, md.num_rows, recipe.timeUnit, time, missing);
+        appendTimes(leaf, chunk, md.num_rows, TimeFormat::of(recipe), time, missing);
         for(std::size_t i = 0; i < time.size(); i++)
           if(!missing[i])
             add(time[i]);

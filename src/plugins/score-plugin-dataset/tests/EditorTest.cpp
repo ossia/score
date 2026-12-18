@@ -241,6 +241,22 @@ TEST_CASE("Dataset editor: the grid reads the table", "[dataset][editor]")
       auto t = b.finalize();
       CHECK(timeText(*t, 3, TimeUnit::Seconds) == "0.3");
     }
+    {
+      // Sample indices at 48 kHz: the index the file wrote, not its time
+      TableBuilder b{1};
+      b.setRate(48000.);
+      for(int64_t idx : {0, 1, 13, 4'800'001})
+      {
+        b.time(*toNanoseconds(idx, TimeFormat{TimeUnit::SampleIndex, 48000.}));
+        b.number(0, 1., false);
+        b.endRow();
+      }
+      auto t = b.finalize();
+      CHECK(timeText(*t, 1, TimeUnit::SampleIndex) == "1");
+      CHECK(timeText(*t, 2, TimeUnit::SampleIndex) == "13");
+      CHECK(timeText(*t, 3, TimeUnit::SampleIndex) == "4800001");
+      CHECK(timeText(*t, 2, TimeUnit::Seconds) == "0.000270833");
+    }
   });
 }
 

@@ -11,6 +11,7 @@ class QCheckBox;
 class QComboBox;
 class QDialogButtonBox;
 class QDoubleSpinBox;
+class QLabel;
 class QListWidget;
 class QSpinBox;
 class QTableWidget;
@@ -23,7 +24,8 @@ namespace Dataset
  * Starts from the reader's probe; a change of part, delimiter, header or
  * skipped rows probes the file again with them. The widgets have object names
  * ("part", "delimiter", "header", "skipRows", "timeColumn", "timeUnit",
- * "rate", "columns", "storage", "remember") for the tests that answer it.
+ * "timeUnitHint", "rate", "columns", "storage", "remember") for the tests
+ * that answer it.
  */
 class SCORE_PLUGIN_DATASET_EXPORT ImportDialog final : public QDialog
 {
@@ -51,6 +53,8 @@ private:
   void fillTimeColumns(int current);
   void fillColumns(const std::vector<int>& checked);
   void onTimeColumnChanged();
+  //! The rate is asked without a time column, or for sample indices.
+  void updateRate();
   void updateAccept();
 
   const Reader& m_reader;
@@ -64,6 +68,7 @@ private:
   QSpinBox* m_skip{};
   QComboBox* m_timeColumn{};
   QComboBox* m_timeUnit{};
+  QLabel* m_timeUnitHint{};
   QDoubleSpinBox* m_rate{};
   QListWidget* m_columns{};
   QComboBox* m_storage{};

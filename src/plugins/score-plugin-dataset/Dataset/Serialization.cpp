@@ -507,7 +507,7 @@ void DataStreamWriter::write(Dataset::Recipe& r)
   r.delimiter = char(delim);
   r.skipRows = std::max(0, int(skip));
   r.timeColumn = std::max(-1, int(tc));
-  r.timeUnit = (unit >= 0 && unit <= qint8(Dataset::TimeUnit::Iso8601))
+  r.timeUnit = (unit >= 0 && unit <= qint8(Dataset::lastTimeUnit))
                    ? Dataset::TimeUnit(unit)
                    : Dataset::TimeUnit::Seconds;
   r.maxRows = max_rows;
@@ -549,7 +549,7 @@ void JSONWriter::write(Dataset::Recipe& r)
   r.timeColumn = std::max(-1, r.timeColumn);
   int unit{};
   if(score::parseJsonField(obj, "TimeUnit", unit) && unit >= 0
-     && unit <= int(Dataset::TimeUnit::Iso8601))
+     && unit <= int(Dataset::lastTimeUnit))
     r.timeUnit = Dataset::TimeUnit(unit);
   score::parseJsonField(obj, "Rate", r.rate);
   if(auto c = obj.tryGet("Columns"); c && c->obj.IsArray())

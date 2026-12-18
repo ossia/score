@@ -21,6 +21,7 @@
 
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QListWidget>
 #include <QStandardItemModel>
@@ -471,6 +472,35 @@ TEST_CASE("Dataset inspector: one undo step per edit", "[dataset][inspector]")
         [&] { return data.recipe().timeUnit == TimeUnit::Milliseconds; });
     waitLoaded(data);
     CHECK(data.table()->time.back() == 2'000'000'000);
+
+    // Sample indices: the rate is asked for them, and reads the file again
+    {
+      auto* rate = inspector.findChild<QDoubleSpinBox*>("rate");
+      REQUIRE(rate);
+      CHECK_FALSE(rate->isEnabled());
+      oneStep(
+          [&] {
+        auto* unit = combo("timeUnit");
+        unit->setCurrentIndex(unit->findData(int(TimeUnit::SampleIndex)));
+      },
+          [&] { return data.recipe().timeUnit == TimeUnit::SampleIndex; });
+      CHECK(rate->isEnabled());
+      CHECK(rate->suffix().contains("samples"));
+      waitLoaded(data);
+      rate->setValue(500.);
+      const int before = stack.currentIndex();
+      rate->editingFinished();
+      CHECK(stack.currentIndex() == before + 1);
+      CHECK(data.recipe().rate == 500.);
+      waitLoaded(data);
+      // Index 2000 at 500 per second
+      CHECK(data.table()->time.back() == 4'000'000'000);
+      stack.undo();
+      stack.undo();
+      CHECK(data.recipe().timeUnit == TimeUnit::Milliseconds);
+      CHECK_FALSE(rate->isEnabled());
+      waitLoaded(data);
+    }
 
     // Storage: a referenced file can be embedded and referenced again
     auto* storage = combo("storage");

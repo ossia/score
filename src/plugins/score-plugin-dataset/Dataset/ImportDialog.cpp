@@ -43,6 +43,8 @@ QString timeUnitName(TimeUnit u)
       return QObject::tr("Unix time, nanoseconds");
     case TimeUnit::Iso8601:
       return QObject::tr("ISO 8601 date");
+    case TimeUnit::SampleIndex:
+      return QObject::tr("Sample index");
   }
   return {};
 }
@@ -127,20 +129,22 @@ ImportDialog::ImportDialog(
 
   m_timeUnit = new QComboBox{this};
   m_timeUnit->setObjectName(QStringLiteral("timeUnit"));
-  for(int u = 0; u <= int(TimeUnit::Iso8601); u++)
+  for(int u = 0; u <= int(lastTimeUnit); u++)
     m_timeUnit->addItem(timeUnitName(TimeUnit(u)), u);
   m_timeUnit->setCurrentIndex(m_timeUnit->findData(int(m_probe.suggested.timeUnit)));
-  if(m_probe.timeUnitAmbiguous)
-    m_timeUnit->setToolTip(
-        tr("The values do not say which unit they are in: check that this one is right."));
   form->addRow(tr("Time unit"), m_timeUnit);
+
+  // What else ambiguous whole numbers may be
+  m_timeUnitHint = new QLabel{this};
+  m_timeUnitHint->setObjectName(QStringLiteral("timeUnitHint"));
+  m_timeUnitHint->setWordWrap(true);
+  form->addRow(QString{}, m_timeUnitHint);
 
   m_rate = new QDoubleSpinBox{this};
   m_rate->setObjectName(QStringLiteral("rate"));
   m_rate->setDecimals(3);
   m_rate->setRange(0.001, 1e9);
   m_rate->setValue(m_probe.suggested.rate > 0. ? m_probe.suggested.rate : 1.);
-  m_rate->setToolTip(tr("Rows per second, when no column gives the time"));
   form->addRow(tr("Rate"), m_rate);
 
   m_storage = new QComboBox{this};
@@ -177,6 +181,12 @@ ImportDialog::ImportDialog(
     const QSignalBlocker b{m_timeUnit};
     onTimeColumnChanged();
     m_timeUnit->setCurrentIndex(m_timeUnit->findData(int(m_probe.suggested.timeUnit)));
+    // A column typed as time by the file is not in doubt
+    if(!m_probe.timeUnitAmbiguous)
+    {
+      m_timeUnitHint->clear();
+      m_timeUnitHint->hide();
+    }
   }
 
   if(m_part)
@@ -188,6 +198,8 @@ ImportDialog::ImportDialog(
   connect(m_timeColumn, &QComboBox::currentIndexChanged, this, [this] {
     onTimeColumnChanged();
   });
+  connect(m_timeUnit, &QComboBox::currentIndexChanged, this, [this] { updateRate(); });
+  updateRate();
   connect(m_columns, &QListWidget::itemChanged, this, [this] { updateAccept(); });
   updateAccept();
   resize(900, 600);
@@ -284,6 +296,7 @@ void ImportDialog::reprobe(bool partChanged)
     onTimeColumnChanged();
     m_timeUnit->setCurrentIndex(m_timeUnit->findData(int(unit)));
   }
+  updateRate();
   updateAccept();
 }
 
@@ -335,7 +348,6 @@ void ImportDialog::onTimeColumnChanged()
 {
   const int tc = m_timeColumn->currentData().toInt();
   m_timeUnit->setEnabled(tc >= 0);
-  m_rate->setEnabled(tc < 0);
 
   {
     // The time column is not a column of the table
@@ -366,8 +378,30 @@ void ImportDialog::onTimeColumnChanged()
         cells.push_back(row[tc]);
     const auto unit = suggestTimeUnit(m_probe.names[tc], cells);
     m_timeUnit->setCurrentIndex(m_timeUnit->findData(int(unit)));
+    const bool ambiguous = detail::timeUnitAmbiguous(m_probe.names[tc], cells);
+    if(ambiguous && looksLikeSampleIndex(cells))
+      m_timeUnitHint->setText(tr("Whole numbers: seconds, milliseconds or sample indices?"));
+    else if(ambiguous)
+      m_timeUnitHint->setText(tr("Unit not detected, check it"));
+    else
+      m_timeUnitHint->clear();
   }
+  else
+  {
+    m_timeUnitHint->clear();
+  }
+  m_timeUnitHint->setVisible(!m_timeUnitHint->text().isEmpty());
+  updateRate();
   updateAccept();
+}
+
+void ImportDialog::updateRate()
+{
+  const int tc = m_timeColumn->currentData().toInt();
+  const bool samples
+      = tc >= 0 && TimeUnit(m_timeUnit->currentData().toInt()) == TimeUnit::SampleIndex;
+  m_rate->setEnabled(tc < 0 || samples);
+  m_rate->setSuffix(samples ? tr(" samples/s") : tr(" rows/s"));
 }
 
 void ImportDialog::updateAccept()
