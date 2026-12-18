@@ -8,5 +8,5 @@ set_cache(SCORE_DYNAMIC_PLUGINS True)
 set_cache(CMAKE_SKIP_RPATH False)
 set_cache(SCORE_PCH False)
 
-string(APPEND CMAKE_C_FLAGS_INIT " -g3 -fno-stack-protector -Ofast -fno-finite-math-only  -fnew-infallible  -fno-semantic-interposition  -fno-plt -Bsymbolic-functions  ")
-string(APPEND CMAKE_CXX_FLAGS_INIT " -g3 -fno-stack-protector -Ofast -fno-finite-math-only  -fnew-infallible  -fno-semantic-interposition   -fno-plt -Bsymbolic-functions  ")
+string(APPEND CMAKE_C_FLAGS_INIT " -g3 -fno-stack-protector -Ofast -fno-finite-math-only  -fnew-infallible  -fno-semantic-interposition  -fno-plt  ")
+string(APPEND CMAKE_CXX_FLAGS_INIT " -g3 -fno-stack-protector -Ofast -fno-finite-math-only  -fnew-infallible  -fno-semantic-interposition   -fno-plt  ")

@@ -12,5 +12,5 @@ if(NOT APPLE)
   string(APPEND CMAKE_CXX_FLAGS_INIT " -fnew-infallible  -fno-semantic-interposition  ")
 endif()
 
-string(APPEND CMAKE_C_FLAGS_INIT " -fno-stack-protector -Ofast -fno-finite-math-only -fno-plt -Bsymbolic-functions ")
-string(APPEND CMAKE_CXX_FLAGS_INIT " -fno-stack-protector -Ofast -fno-finite-math-only -fno-plt -Bsymbolic-functions ")
+string(APPEND CMAKE_C_FLAGS_INIT " -fno-stack-protector -Ofast -fno-finite-math-only -fno-plt ")
+string(APPEND CMAKE_CXX_FLAGS_INIT " -fno-stack-protector -Ofast -fno-finite-math-only -fno-plt ")
