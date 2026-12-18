@@ -3,6 +3,8 @@
 
 #include <QString>
 
+class QMimeData;
+
 #include <Dataset/Table.hpp>
 
 #include <score_plugin_dataset_export.h>
@@ -10,6 +12,8 @@
 #include <atomic>
 #include <cstdint>
 #include <optional>
+#include <span>
+#include <utility>
 #include <vector>
 
 namespace Dataset
@@ -37,6 +41,144 @@ bool cellFits(const Table& t, int64_t row, int column, const Cell& c) noexcept;
  */
 SCORE_PLUGIN_DATASET_EXPORT
 TablePtr withCell(const Table& t, int64_t row, int column, const Cell& c);
+
+/**
+ * @brief The cells of some columns over consecutive rows, as their columns
+ * store them: what an edit of a range of cells changes, and what it undoes.
+ */
+struct CellRange
+{
+  struct Block
+  {
+    int32_t column{-1};
+    //! Numeric: rows × width floats, a row after the other. Ragged: the lists
+    //! one after the other.
+    std::vector<float> floats;
+    //! Ragged: rows + 1 entries, row r is floats[offsets[r], offsets[r + 1]).
+    std::vector<uint64_t> offsets;
+    //! Generic: one value per row.
+    std::vector<ossia::value> values;
+  };
+  int64_t firstRow{};
+  int64_t rows{};
+  //! Each column once
+  std::vector<Block> columns;
+};
+
+//! The cells of `columns` in rows [firstRow, firstRow + rows), bit for bit;
+//! empty when a column or a row is not in the table.
+SCORE_PLUGIN_DATASET_EXPORT
+CellRange
+cellsOf(const Table& t, int64_t firstRow, int64_t rows, std::span<const int> columns);
+
+//! Whether `r` fits the table: its rows and columns are there, each column
+//! once, its blocks sized as their columns store them.
+SCORE_PLUGIN_DATASET_EXPORT
+bool cellsFit(const Table& t, const CellRange& r) noexcept;
+
+//! The cell `row` (from the range's first) of block `b`.
+SCORE_PLUGIN_DATASET_EXPORT
+Cell cellOf(const CellRange::Block& b, const ColumnInfo& info, int64_t row);
+
+//! Replaces cell `row` (from the range's first) of block `b`; false when `c`
+//! does not fit the column (a numeric cell of another width).
+SCORE_PLUGIN_DATASET_EXPORT
+bool setCell(CellRange::Block& b, const ColumnInfo& info, int64_t row, const Cell& c);
+
+/**
+ * @brief A copy of `t` with the cells of `r`, the statistics of their columns
+ * updated; nothing when `r` does not fit.
+ *
+ * As withCell: the blocks of the columns of `r` are copied once each, the
+ * new table shares the others with `t`.
+ */
+SCORE_PLUGIN_DATASET_EXPORT
+TablePtr withCells(const Table& t, const CellRange& r);
+
+/**
+ * @brief The text of a cell to edit or to copy, read back by parseCell (or
+ * parseComponent for `component` >= 0, a float of a vecN cell) as the
+ * same cell.
+ */
+SCORE_PLUGIN_DATASET_EXPORT
+QString cellEditText(const Table& t, int column, int component, int64_t row);
+
+//! What `text` typed for one float of a vecN column stores: a number, or a
+//! missing float (NaN) for empty text.
+SCORE_PLUGIN_DATASET_EXPORT
+std::optional<float>
+parseComponent(const Table& t, int column, const QString& text, QString& error);
+
+/**
+ * @brief Cells copied as text: tab-separated when there is a tab, else
+ * comma-separated, one row per line; double quotes around a cell keep its
+ * separators and line breaks. A single line without a tab is one cell: the
+ * whole text, so a list "[1, 2]" stays one cell, or what is in its quotes.
+ */
+SCORE_PLUGIN_DATASET_EXPORT
+std::vector<std::vector<QString>> parseDelimited(const QString& text);
+
+/**
+ * @brief Cells as text for other applications: tab-separated, one row per
+ * line, read back by parseDelimited in the same shape.
+ *
+ * A cell is put in double quotes (doubled inside) when it holds a tab, a line
+ * break or a double quote, or a comma when there is one column.
+ */
+SCORE_PLUGIN_DATASET_EXPORT
+QString delimitedText(const std::vector<std::vector<QString>>& cells);
+
+/**
+ * @brief Cells on the clipboard.
+ *
+ * Copied from a Dataset (`exact`): their values, an invalid one for a missing
+ * cell, so that they paste as they were. Else the text of other applications.
+ */
+struct ClipboardCells
+{
+  bool exact{};
+  std::vector<std::vector<ossia::value>> values;
+  std::vector<std::vector<QString>> text;
+
+  std::size_t rows() const noexcept { return exact ? values.size() : text.size(); }
+  std::size_t columns(std::size_t row) const noexcept
+  {
+    return exact ? values[row].size() : text[row].size();
+  }
+};
+
+//! The format of the values of cells copied from a Dataset.
+inline constexpr const char* cellsMimeType() noexcept
+{
+  return "application/x-score-dataset-cells";
+}
+
+/**
+ * @brief Cells of `t` copied: rows [firstRow, lastRow], one column for each
+ * (column, component) of `sources` (component -1: the whole cell).
+ *
+ * Their values exactly, and as delimitedText for other applications; a single
+ * cell as a score value too.
+ */
+SCORE_PLUGIN_DATASET_EXPORT
+QMimeData* cellsMimeData(
+    const Table& t, std::span<const std::pair<int, int>> sources, int64_t firstRow,
+    int64_t lastRow);
+
+//! The cells `mime` holds: exact ones first, else its text. Nothing when empty.
+SCORE_PLUGIN_DATASET_EXPORT
+std::optional<ClipboardCells> clipboardCells(const QMimeData* mime);
+
+//! A value copied, made a cell of `column` (an invalid value: a missing cell);
+//! nothing, with `error` set, when it does not fit.
+SCORE_PLUGIN_DATASET_EXPORT
+std::optional<Cell>
+cellFromValue(const Table& t, int column, const ossia::value& v, QString& error);
+
+//! A value copied, made a float of a vecN `column`.
+SCORE_PLUGIN_DATASET_EXPORT
+std::optional<float>
+componentFromValue(const Table& t, int column, const ossia::value& v, QString& error);
 
 /**
  * @brief What `text` typed in a cell of `column` stores.

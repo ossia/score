@@ -2,15 +2,20 @@
 
 #include <State/Value.hpp>
 #include <State/ValueClipboard.hpp>
+#include <State/ValueSerialization.hpp>
 
 #include <ossia/math/safe_math.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <QCoreApplication>
+#include <QMimeData>
+
+#include <Dataset/Reader.hpp>
 
 #include <ctre.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -42,6 +47,37 @@ bool numberOf(const ossia::value& v, double& out) noexcept
   }
 }
 
+//! The numbers of a value: one, or those of a vector or a list of numbers.
+std::optional<std::vector<float>> numbersOfValue(const ossia::value& v)
+{
+  std::vector<float> res;
+  double d{};
+  if(numberOf(v, d))
+  {
+    res.push_back(float(d));
+    return res;
+  }
+  switch(v.get_type())
+  {
+    case ossia::val_type::VEC2F:
+    case ossia::val_type::VEC3F:
+    case ossia::val_type::VEC4F:
+    case ossia::val_type::LIST: {
+      const auto l = ossia::convert<std::vector<ossia::value>>(v);
+      res.reserve(l.size());
+      for(const auto& e : l)
+      {
+        if(!numberOf(e, d))
+          return std::nullopt;
+        res.push_back(float(d));
+      }
+      return res;
+    }
+    default:
+      return std::nullopt;
+  }
+}
+
 //! The numbers of `text`: one, or a list, with or without brackets.
 std::optional<std::vector<float>> numbersOf(const QString& text)
 {
@@ -49,32 +85,7 @@ std::optional<std::vector<float>> numbersOf(const QString& text)
     auto v = State::parseValue(s.toStdString());
     if(!v || !v->valid())
       return std::nullopt;
-    std::vector<float> res;
-    double d{};
-    if(numberOf(*v, d))
-    {
-      res.push_back(float(d));
-      return res;
-    }
-    switch(v->get_type())
-    {
-      case ossia::val_type::VEC2F:
-      case ossia::val_type::VEC3F:
-      case ossia::val_type::VEC4F:
-      case ossia::val_type::LIST: {
-        const auto l = ossia::convert<std::vector<ossia::value>>(*v);
-        res.reserve(l.size());
-        for(const auto& e : l)
-        {
-          if(!numberOf(e, d))
-            return std::nullopt;
-          res.push_back(float(d));
-        }
-        return res;
-      }
-      default:
-        return std::nullopt;
-    }
+    return numbersOfValue(*v);
   };
   const QString s = text.trimmed();
   if(auto r = parse(s))
@@ -192,6 +203,291 @@ TablePtr withCell(const Table& t, int64_t row, int column, const Cell& c)
   return copy;
 }
 
+CellRange
+cellsOf(const Table& t, int64_t firstRow, int64_t rows, std::span<const int> columns)
+{
+  CellRange r;
+  if(firstRow < 0 || rows <= 0 || firstRow + rows > t.rows)
+    return r;
+  r.firstRow = firstRow;
+  r.rows = rows;
+  r.columns.reserve(columns.size());
+  for(int c : columns)
+  {
+    if(c < 0 || c >= std::ssize(t.columns))
+      return CellRange{};
+    auto& b = r.columns.emplace_back();
+    b.column = c;
+    const auto& info = t.columns[c];
+    switch(info.storage)
+    {
+      case Storage::Numeric: {
+        const float* p = t.numericBlocks[info.offset].data() + firstRow * info.width;
+        b.floats.assign(p, p + rows * info.width);
+        break;
+      }
+      case Storage::Ragged: {
+        const auto& rc = t.ragged[info.offset];
+        const uint64_t begin = rc.offsets[firstRow], end = rc.offsets[firstRow + rows];
+        b.floats.assign(rc.values.data() + begin, rc.values.data() + end);
+        b.offsets.resize(rows + 1);
+        for(int64_t k = 0; k <= rows; k++)
+          b.offsets[k] = rc.offsets[firstRow + k] - begin;
+        break;
+      }
+      case Storage::Generic: {
+        const auto& g = t.generic[info.offset];
+        b.values.assign(g.begin() + firstRow, g.begin() + firstRow + rows);
+        break;
+      }
+    }
+  }
+  return r;
+}
+
+bool cellsFit(const Table& t, const CellRange& r) noexcept
+{
+  if(r.firstRow < 0 || r.rows <= 0 || r.firstRow + r.rows > t.rows || r.columns.empty())
+    return false;
+  for(std::size_t i = 0; i < r.columns.size(); i++)
+  {
+    const auto& b = r.columns[i];
+    if(b.column < 0 || b.column >= std::ssize(t.columns))
+      return false;
+    for(std::size_t j = 0; j < i; j++)
+      if(r.columns[j].column == b.column)
+        return false;
+    const auto& info = t.columns[b.column];
+    switch(info.storage)
+    {
+      case Storage::Numeric:
+        if(b.floats.size() != std::size_t(r.rows) * info.width)
+          return false;
+        break;
+      case Storage::Ragged:
+        if(b.offsets.size() != std::size_t(r.rows) + 1 || b.offsets.front() != 0
+           || b.offsets.back() != b.floats.size()
+           || !std::is_sorted(b.offsets.begin(), b.offsets.end()))
+          return false;
+        break;
+      case Storage::Generic:
+        if(b.values.size() != std::size_t(r.rows))
+          return false;
+        break;
+    }
+  }
+  return true;
+}
+
+Cell cellOf(const CellRange::Block& b, const ColumnInfo& info, int64_t row)
+{
+  Cell c;
+  switch(info.storage)
+  {
+    case Storage::Numeric:
+      c.floats.assign(
+          b.floats.begin() + row * info.width,
+          b.floats.begin() + (row + 1) * info.width);
+      break;
+    case Storage::Ragged:
+      c.floats.assign(
+          b.floats.begin() + b.offsets[row], b.floats.begin() + b.offsets[row + 1]);
+      break;
+    case Storage::Generic:
+      c.value = b.values[row];
+      break;
+  }
+  return c;
+}
+
+bool setCell(CellRange::Block& b, const ColumnInfo& info, int64_t row, const Cell& c)
+{
+  switch(info.storage)
+  {
+    case Storage::Numeric:
+      if(c.floats.size() != info.width)
+        return false;
+      std::copy(c.floats.begin(), c.floats.end(), b.floats.begin() + row * info.width);
+      return true;
+    case Storage::Ragged: {
+      const auto begin = b.offsets[row], end = b.offsets[row + 1];
+      const auto old = end - begin;
+      const auto size = c.floats.size();
+      if(size > old)
+        b.floats.insert(b.floats.begin() + end, size - old, 0.f);
+      else if(size < old)
+        b.floats.erase(b.floats.begin() + begin + size, b.floats.begin() + end);
+      std::copy(c.floats.begin(), c.floats.end(), b.floats.begin() + begin);
+      if(size != old)
+        for(std::size_t k = row + 1; k < b.offsets.size(); k++)
+          b.offsets[k] = b.offsets[k] - old + size;
+      return true;
+    }
+    case Storage::Generic:
+      b.values[row] = c.value;
+      return true;
+  }
+  return false;
+}
+
+TablePtr withCells(const Table& t, const CellRange& r)
+{
+  if(!cellsFit(t, r))
+    return {};
+
+  // Copies the pointers to the blocks; mut() copies each block changed once
+  auto copy = std::make_shared<Table>(t);
+  const int64_t first = r.firstRow, rows = r.rows;
+  for(const auto& b : r.columns)
+  {
+    const auto& info = copy->columns[b.column];
+    switch(info.storage)
+    {
+      case Storage::Numeric:
+        std::memcpy(
+            copy->numericBlocks[info.offset].mut().data() + first * info.width,
+            b.floats.data(), b.floats.size() * sizeof(float));
+        break;
+      case Storage::Ragged: {
+        auto& rc = copy->ragged[info.offset];
+        const uint64_t begin = rc.offsets[first], end = rc.offsets[first + rows];
+        const auto& old = rc.values.get();
+        std::vector<float> values;
+        values.reserve(old.size() - (end - begin) + b.floats.size());
+        values.insert(values.end(), old.begin(), old.begin() + begin);
+        values.insert(values.end(), b.floats.begin(), b.floats.end());
+        values.insert(values.end(), old.begin() + end, old.end());
+        rc.values = std::move(values);
+
+        auto& offsets = rc.offsets.mut();
+        for(int64_t k = 1; k <= rows; k++)
+          offsets[first + k] = begin + b.offsets[k];
+        const int64_t delta = int64_t(b.floats.size()) - int64_t(end - begin);
+        if(delta != 0)
+          for(std::size_t k = first + rows + 1; k < offsets.size(); k++)
+            offsets[k] = uint64_t(int64_t(offsets[k]) + delta);
+        break;
+      }
+      case Storage::Generic:
+        std::copy(
+            b.values.begin(), b.values.end(),
+            copy->generic[info.offset].mut().begin() + first);
+        break;
+    }
+    computeStatistics(*copy, b.column);
+  }
+  return copy;
+}
+
+QString cellEditText(const Table& t, int column, int component, int64_t row)
+{
+  if(column < 0 || column >= std::ssize(t.columns) || row < 0 || row >= t.rows)
+    return {};
+  const auto& info = t.columns[column];
+  switch(info.storage)
+  {
+    case Storage::Numeric:
+      if(info.width > 1 && component >= 0 && component < int(info.width))
+      {
+        const float f = t.numeric(column, row)[component];
+        if(!ossia::safe_isfinite(f))
+          return ossia::safe_isinf(f) ? QString(f > 0.f ? "inf" : "-inf") : QString{};
+        char buf[32];
+        const auto res = std::to_chars(buf, buf + sizeof(buf), f);
+        return QString::fromLatin1(buf, res.ptr - buf);
+      }
+      return QString::fromStdString(detail::cellText(t, column, row));
+    case Storage::Ragged:
+      return QString::fromStdString(detail::cellText(t, column, row));
+    case Storage::Generic: {
+      const auto& v = t.any(column, row);
+      return v.valid() ? State::valueClipboardText(v) : QString{};
+    }
+  }
+  return {};
+}
+
+std::optional<float>
+parseComponent(const Table& t, int column, const QString& text, QString& error)
+{
+  if(column < 0 || column >= std::ssize(t.columns)
+     || t.columns[column].storage != Storage::Numeric)
+  {
+    error = tr("This column cannot be edited");
+    return std::nullopt;
+  }
+  if(text.trimmed().isEmpty())
+  {
+    float f{};
+    ossia::safe_set_nan(f);
+    return f;
+  }
+  auto n = numbersOf(text);
+  if(!n || n->size() != 1)
+  {
+    error = tr("%1 expects a number").arg(QString::fromStdString(t.columns[column].name));
+    return std::nullopt;
+  }
+  return n->front();
+}
+
+std::vector<std::vector<QString>> parseDelimited(const QString& text)
+{
+  std::vector<std::vector<QString>> rows;
+  QString s = text;
+  s.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+  s.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+  // The line break after the last line is not another row
+  if(s.endsWith(QLatin1Char('\n')))
+    s.chop(1);
+  const bool tabs = s.contains(QLatin1Char('\t'));
+  const bool lines = s.contains(QLatin1Char('\n'));
+  if(!tabs && !lines && !s.startsWith(QLatin1Char('"')))
+  {
+    rows.push_back({s});
+    return rows;
+  }
+
+  // One line without a tab: one cell, in quotes
+  const QChar sep = tabs ? QLatin1Char('\t') : lines ? QLatin1Char(',') : QChar{};
+  std::vector<QString> row;
+  QString cell;
+  bool quoted = false;
+  for(qsizetype i = 0; i < s.size(); i++)
+  {
+    const QChar c = s[i];
+    if(quoted)
+    {
+      if(c == QLatin1Char('"'))
+      {
+        if(i + 1 < s.size() && s[i + 1] == QLatin1Char('"'))
+        {
+          cell += c;
+          i++;
+        }
+        else
+          quoted = false;
+      }
+      else
+        cell += c;
+    }
+    else if(c == QLatin1Char('"') && cell.isEmpty())
+      quoted = true;
+    else if(c == sep)
+      row.push_back(std::exchange(cell, QString{}));
+    else if(c == QLatin1Char('\n'))
+    {
+      row.push_back(std::exchange(cell, QString{}));
+      rows.push_back(std::exchange(row, {}));
+    }
+    else
+      cell += c;
+  }
+  row.push_back(std::move(cell));
+  rows.push_back(std::move(row));
+  return rows;
+}
+
 std::optional<Cell>
 parseCell(const Table& t, int column, const QString& text, QString& error)
 {
@@ -247,6 +543,218 @@ parseCell(const Table& t, int column, const QString& text, QString& error)
       return c;
   }
   return std::nullopt;
+}
+
+QString delimitedText(const std::vector<std::vector<QString>>& cells)
+{
+  bool oneColumn = true;
+  qsizetype size = 0;
+  for(const auto& row : cells)
+  {
+    oneColumn = oneColumn && row.size() <= 1;
+    for(const auto& c : row)
+      size += c.size() + 3;
+  }
+  QString text;
+  text.reserve(size);
+  for(const auto& row : cells)
+  {
+    for(std::size_t i = 0; i < row.size(); i++)
+    {
+      if(i > 0)
+        text += QLatin1Char('\t');
+      const QString& c = row[i];
+      const bool quote = c.contains(QLatin1Char('\t')) || c.contains(QLatin1Char('\n'))
+                         || c.contains(QLatin1Char('\r')) || c.contains(QLatin1Char('"'))
+                         || (oneColumn && c.contains(QLatin1Char(',')));
+      if(quote)
+      {
+        text += QLatin1Char('"');
+        for(QChar ch : c)
+        {
+          if(ch == QLatin1Char('"'))
+            text += QLatin1Char('"');
+          text += ch;
+        }
+        text += QLatin1Char('"');
+      }
+      else
+        text += c;
+    }
+    text += QLatin1Char('\n');
+  }
+  return text;
+}
+
+namespace
+{
+constexpr quint32 cellsMagic = 0x44534331; // DSC1
+
+ossia::value copiedValue(const Table& t, int column, int component, int64_t row)
+{
+  const auto& info = t.columns[column];
+  if(component >= 0 && info.storage == Storage::Numeric)
+  {
+    const float f = t.numeric(column, row)[component];
+    return ossia::safe_isnan(f) ? ossia::value{} : ossia::value{f};
+  }
+  if(info.storage == Storage::Generic)
+    return t.any(column, row);
+  return t.value(column, row);
+}
+
+//! What a score value read as JSON keeps exactly: no NaN or infinity
+bool finiteValue(const ossia::value& v) noexcept
+{
+  switch(v.get_type())
+  {
+    case ossia::val_type::FLOAT:
+      return ossia::safe_isfinite(*v.target<float>());
+    case ossia::val_type::VEC2F:
+    case ossia::val_type::VEC3F:
+    case ossia::val_type::VEC4F:
+    case ossia::val_type::LIST: {
+      const auto l = ossia::convert<std::vector<ossia::value>>(v);
+      return std::all_of(l.begin(), l.end(), [](const auto& e) { return finiteValue(e); });
+    }
+    default:
+      return true;
+  }
+}
+}
+
+QMimeData* cellsMimeData(
+    const Table& t, std::span<const std::pair<int, int>> sources, int64_t firstRow,
+    int64_t lastRow)
+{
+  auto* mime = new QMimeData;
+  if(sources.empty() || firstRow < 0 || lastRow < firstRow || lastRow >= t.rows)
+    return mime;
+  for(const auto& [column, k] : sources)
+    if(column < 0 || column >= std::ssize(t.columns))
+      return mime;
+
+  const int64_t rows = lastRow - firstRow + 1;
+  std::vector<std::vector<QString>> text(rows);
+  QByteArray bytes;
+  {
+    DataStreamReader r{&bytes};
+    r.stream().stream << cellsMagic << qint64(rows) << qint32(sources.size());
+    for(int64_t i = 0; i < rows; i++)
+    {
+      text[i].reserve(sources.size());
+      for(const auto& [column, k] : sources)
+      {
+        r.stream() << copiedValue(t, column, k, firstRow + i);
+        text[i].push_back(cellEditText(t, column, k, firstRow + i));
+      }
+    }
+  }
+  mime->setData(cellsMimeType(), bytes);
+  if(rows == 1 && sources.size() == 1)
+  {
+    // Also a value for the other editors of score
+    const auto v = copiedValue(t, sources[0].first, sources[0].second, firstRow);
+    if(v.valid() && finiteValue(v))
+      State::setValueMimeData(*mime, v);
+  }
+  mime->setText(delimitedText(text));
+  return mime;
+}
+
+std::optional<ClipboardCells> clipboardCells(const QMimeData* mime)
+{
+  if(!mime)
+    return std::nullopt;
+  ClipboardCells res;
+  if(mime->hasFormat(cellsMimeType()))
+  {
+    const QByteArray bytes = mime->data(cellsMimeType());
+    DataStreamWriter w{bytes};
+    auto& s = w.stream().stream;
+    quint32 magic{};
+    qint64 rows{};
+    qint32 columns{};
+    s >> magic >> rows >> columns;
+    // Each value takes some bytes: a count past them is not of this format
+    if(s.status() == QDataStream::Ok && magic == cellsMagic && rows > 0 && columns > 0
+       && rows <= bytes.size() && columns <= bytes.size()
+       && rows * columns <= bytes.size())
+    {
+      res.exact = true;
+      res.values.resize(rows);
+      for(auto& row : res.values)
+      {
+        row.resize(columns);
+        for(auto& v : row)
+          w.stream() >> v;
+      }
+      if(s.status() == QDataStream::Ok)
+        return res;
+    }
+    res = {};
+  }
+  const QString text = mime->text();
+  if(text.isEmpty())
+    return std::nullopt;
+  res.text = parseDelimited(text);
+  return res;
+}
+
+std::optional<Cell>
+cellFromValue(const Table& t, int column, const ossia::value& v, QString& error)
+{
+  if(column < 0 || column >= std::ssize(t.columns))
+  {
+    error = tr("This column cannot be edited");
+    return std::nullopt;
+  }
+  const auto& info = t.columns[column];
+  if(!v.valid())
+  {
+    Cell c;
+    if(info.storage == Storage::Numeric)
+      resizeMissing(c.floats, info.width);
+    return c;
+  }
+  switch(info.storage)
+  {
+    case Storage::Numeric:
+    case Storage::Ragged: {
+      // Text copied into a column of numbers: read as typed
+      if(v.get_type() == ossia::val_type::STRING)
+        return parseCell(t, column, QString::fromStdString(*v.target<std::string>()), error);
+      auto n = numbersOfValue(v);
+      if(!n || (info.storage == Storage::Numeric && n->size() != info.width))
+        return parseCell(t, column, State::valueClipboardText(v), error);
+      if(info.storage == Storage::Numeric && !keepsType(info, *n))
+      {
+        error = typeError(info);
+        return std::nullopt;
+      }
+      Cell c;
+      c.floats = std::move(*n);
+      return c;
+    }
+    case Storage::Generic: {
+      Cell c;
+      c.value = v;
+      return c;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<float>
+componentFromValue(const Table& t, int column, const ossia::value& v, QString& error)
+{
+  if(!v.valid())
+    return parseComponent(t, column, QString{}, error);
+  double d{};
+  if(numberOf(v, d) && column >= 0 && column < std::ssize(t.columns)
+     && t.columns[column].storage == Storage::Numeric)
+    return float(d);
+  return parseComponent(t, column, State::valueClipboardText(v), error);
 }
 
 std::optional<RowFilter>

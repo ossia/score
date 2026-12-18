@@ -14,6 +14,7 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QMimeData>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QComboBox>
@@ -620,14 +621,14 @@ TEST_CASE("Dataset editor: a referenced table is embedded to be edited", "[datas
     CHECK_FALSE(m.setData(m.index(1, 1), "twenty", Qt::EditRole));
     CHECK(asked == 1);
 
-    // Embedded: then edited, a step each
+    // Embedded, then edited, in one step
     editor.setEmbedConfirmation([&] {
       asked++;
       return true;
     });
     REQUIRE(m.setData(m.index(1, 1), "20", Qt::EditRole));
     CHECK(asked == 2);
-    CHECK(stack.currentIndex() == before + 2);
+    CHECK(stack.currentIndex() == before + 1);
     CHECK(data.storage() == StorageMode::Embedded);
     CHECK(data.table()->numeric(0, 1)[0] == 20.f);
     // The file is not written
@@ -636,9 +637,7 @@ TEST_CASE("Dataset editor: a referenced table is embedded to be edited", "[datas
     CHECK(f.readAll() == "time,x\n0,1\n1,2\n2,3\n");
 
     stack.undo();
-    CHECK(data.storage() == StorageMode::Embedded);
-    CHECK(sameBits(*data.table(), *read));
-    stack.undo();
+    CHECK(stack.currentIndex() == before);
     CHECK(data.storage() == StorageMode::Reference);
     CHECK(sameBits(*data.table(), *read));
 
@@ -971,6 +970,218 @@ TEST_CASE("Dataset editor: narrow, its parts are stacked", "[dataset][editor]")
     editor.setParent(nullptr);
     CHECK(editor.size() == QSize(1000, 640));
     editor.close();
+  });
+}
+
+TEST_CASE(
+    "Dataset cells: a range over every tier is one command", "[dataset][editor][edit]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = embedded(*doc, makeTable());
+    const TablePtr original = data.table();
+    const auto& t = *original;
+    const auto list = [](const Table& t, int c, int64_t r) {
+      const auto l = t.list(c, r);
+      return std::vector<float>(l.begin(), l.end());
+    };
+
+    // Rows 3–6 of speed, pos, spec, label
+    const int columns[]{0, 1, 2, 3};
+    CellRange r = cellsOf(t, 3, 4, columns);
+    REQUIRE(r.columns.size() == 4);
+    REQUIRE(cellsFit(t, r));
+    // As they are: the same table
+    CHECK(sameBits(*withCells(t, r), t));
+
+    ossia::safe_set_nan(r.columns[0].floats[1]); // speed, row 4
+    r.columns[1].floats[2 * 2 + 1] = 99.f;       // pos[1], row 5
+    REQUIRE(setCell(r.columns[2], t.columns[2], 0, Cell{{1.f, 2.f, 3.f, 4.f}, {}}));
+    REQUIRE(setCell(r.columns[2], t.columns[2], 2, Cell{})); // row 5, was 3 floats
+    REQUIRE(setCell(r.columns[3], t.columns[3], 3, Cell{{}, std::string{"x"}}));
+    // A numeric cell of another width does not fit
+    CHECK(!setCell(r.columns[1], t.columns[1], 0, Cell{{1.f}, {}}));
+
+    auto& stack = doc->commandStack();
+    const int before = stack.currentIndex();
+    CommandDispatcher<>{doc->context().commandStack}.submit(new EditCell{data, r});
+    CHECK(stack.currentIndex() == before + 1);
+    {
+      const auto& e = *data.table();
+      CHECK(e.valid());
+      CHECK(ossia::safe_isnan(e.numeric(0, 4)[0]));
+      CHECK(e.columns[0].nonFinite == t.columns[0].nonFinite + 1);
+      CHECK(e.numeric(1, 5)[1] == 99.f);
+      CHECK(e.numeric(1, 5)[0] == 5.f);
+      CHECK(list(e, 2, 3) == std::vector<float>{1.f, 2.f, 3.f, 4.f});
+      CHECK(list(e, 2, 5).empty());
+      // The lists around it moved, unchanged
+      for(int64_t row : {0, 1, 2, 4, 6, 7, 8, 9, 10})
+        CHECK(list(e, 2, row) == list(t, 2, row));
+      CHECK(e.any(3, 6) == ossia::value{std::string{"x"}});
+      CHECK(e.any(3, 7) == t.any(3, 7));
+    }
+
+    stack.undo();
+    CHECK(sameBits(*data.table(), t));
+    stack.redo();
+    const TablePtr edited = data.table();
+
+    // The command as the history saves it, then redone and undone
+    {
+      stack.undo();
+      EditCell saved{data, r};
+      EditCell loaded;
+      loaded.deserialize(saved.serialize());
+      loaded.redo(doc->context());
+      CHECK(sameContents(*data.table(), *edited));
+      loaded.undo(doc->context());
+      CHECK(sameBits(*data.table(), t));
+    }
+
+    // What does not fit
+    {
+      CHECK(cellsOf(t, 9, 3, columns).columns.empty());
+      CHECK(cellsOf(t, -1, 1, columns).columns.empty());
+      const int twice[]{0, 0};
+      CHECK(!cellsFit(t, cellsOf(t, 0, 1, twice)));
+      CellRange bad = cellsOf(t, 0, 2, columns);
+      bad.columns[1].floats.pop_back();
+      CHECK(!cellsFit(t, bad));
+      CHECK(!withCells(t, bad));
+    }
+  });
+}
+
+TEST_CASE("Dataset cells: text copied and pasted", "[dataset][editor][edit]")
+{
+  // The values of cells copied are read through score's serialization
+  run_in_app([](const score::GUIApplicationContext&) {
+    using Grid = std::vector<std::vector<QString>>;
+    CHECK(parseDelimited("1\t2\n3\t4\n") == Grid{{"1", "2"}, {"3", "4"}});
+    CHECK(parseDelimited("1\t2\r\n3\t\r\n") == Grid{{"1", "2"}, {"3", ""}});
+    // One cell: the whole text, commas and all
+    CHECK(parseDelimited("[1, 2]") == Grid{{"[1, 2]"}});
+    // Lines without tabs: comma-separated, quotes keep a comma in a cell
+    CHECK(
+        parseDelimited("1,2\n\"[3, 4]\",\"a \"\"b\"\"\"\n")
+        == Grid{{"1", "2"}, {"[3, 4]", "a \"b\""}});
+
+    // Text written for other applications reads back in the same shape
+    for(const Grid& g :
+        {Grid{{"a,b"}, {"c,d"}}, Grid{{"x\ty", "say \"hi\""}, {"line\nbreak", ""}},
+         Grid{{"[1, 2]"}}, Grid{{"\"quoted\""}}, Grid{{"a\nb"}}, Grid{{""}, {"z"}}})
+    {
+      const QString text = delimitedText(g);
+      INFO(text.toStdString());
+      CHECK(parseDelimited(text) == g);
+    }
+    // A payload that is not of this format: its text is used
+    {
+      QMimeData m;
+      m.setData(cellsMimeType(), QByteArray("\x44\x53\x43\x31\x7f\xff\xff\xff", 8));
+      m.setText("1\t2\n");
+      const auto c = clipboardCells(&m);
+      REQUIRE(c);
+      CHECK(!c->exact);
+      CHECK(c->text == Grid{{"1", "2"}});
+      QMimeData empty;
+      CHECK(!clipboardCells(&empty));
+    }
+
+    // What a cell copies reads back as the same cell
+    const auto t = makeTable();
+    QString error;
+    for(int64_t row = 0; row < t->rows; row++)
+    {
+      INFO("row " << row);
+      for(int c : {0, 2, 3})
+      {
+        const auto cell = parseCell(*t, c, cellEditText(*t, c, -1, row), error);
+        REQUIRE(cell);
+        const auto old = cellOf(*t, row, c);
+        CHECK(cell->value == old.value);
+        REQUIRE(cell->floats.size() == old.floats.size());
+        // memcmp takes no null pointer, even for 0 bytes
+        CHECK((
+            old.floats.empty()
+            || std::memcmp(cell->floats.data(), old.floats.data(), old.floats.size() * 4)
+                   == 0));
+      }
+      for(int k : {0, 1})
+      {
+        const auto f = parseComponent(*t, 1, cellEditText(*t, 1, k, row), error);
+        REQUIRE(f);
+        CHECK(*f == t->numeric(1, row)[k]);
+      }
+    }
+    CHECK(!parseComponent(*t, 1, "a", error));
+    CHECK(ossia::safe_isnan(*parseComponent(*t, 1, "", error)));
+    CHECK(!parseComponent(*t, 3, "1", error));
+
+    // Copied from the table: the same cells, missing ones too
+    {
+      const std::pair<int, int> sources[]{{0, -1}, {1, 1}, {2, -1}, {3, -1}};
+      std::unique_ptr<QMimeData> m{cellsMimeData(*t, sources, 0, t->rows - 1)};
+      const auto c = clipboardCells(m.get());
+      REQUIRE(c);
+      REQUIRE(c->exact);
+      REQUIRE(c->rows() == std::size_t(t->rows));
+      for(int64_t row = 0; row < t->rows; row++)
+      {
+        INFO("row " << row);
+        REQUIRE(c->columns(row) == 4);
+        for(int i : {0, 2, 3})
+        {
+          const auto cell = cellFromValue(*t, sources[i].first, c->values[row][i], error);
+          REQUIRE(cell);
+          const auto old = cellOf(*t, row, sources[i].first);
+          CHECK(cell->value == old.value);
+          REQUIRE(cell->floats.size() == old.floats.size());
+          CHECK((
+              old.floats.empty()
+              || std::memcmp(cell->floats.data(), old.floats.data(), old.floats.size() * 4)
+                     == 0));
+        }
+        const auto f = componentFromValue(*t, 1, c->values[row][1], error);
+        REQUIRE(f);
+        CHECK(*f == t->numeric(1, row)[1]);
+      }
+      // And as text, in the same shape
+      CHECK(parseDelimited(m->text()).size() == std::size_t(t->rows));
+    }
+
+    // An int column takes whole numbers, a bool one 0, 1, true or false
+    TableBuilder b{2};
+    b.setName(0, "count");
+    b.setName(1, "on");
+    b.time(0);
+    b.number(0, 2, true);
+    b.boolean(1, true);
+    b.endRow();
+    const auto typed = b.finalize();
+    REQUIRE(typed->columns[0].type == ossia::val_type::INT);
+    REQUIRE(typed->columns[1].type == ossia::val_type::BOOL);
+    CHECK(!parseCell(*typed, 0, "inf", error));
+    for(const char* bad : {"1.75", "3e10", "[1.5]"})
+    {
+      INFO(bad);
+      CHECK(!parseCell(*typed, 0, bad, error));
+      CHECK(error.contains("whole number"));
+    }
+    CHECK(parseCell(*typed, 0, "-7", error)->floats == std::vector<float>{-7.f});
+    CHECK(ossia::safe_isnan(parseCell(*typed, 0, "", error)->floats[0]));
+    for(const char* bad : {"5", "0.5", "-1"})
+    {
+      INFO(bad);
+      CHECK(!parseCell(*typed, 1, bad, error));
+      CHECK(error.contains("true or false"));
+    }
+    CHECK(parseCell(*typed, 1, "false", error)->floats == std::vector<float>{0.f});
+    CHECK(parseCell(*typed, 1, "1", error)->floats == std::vector<float>{1.f});
+    CHECK(parseCell(*typed, 1, cellEditText(*typed, 1, -1, 0), error)->floats
+          == std::vector<float>{1.f});
   });
 }
 

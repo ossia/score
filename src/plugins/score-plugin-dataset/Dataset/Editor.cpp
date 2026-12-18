@@ -1411,9 +1411,7 @@ bool Editor::editCell(int64_t row, int column, const QString& text)
     return false;
   if(m_model->stream())
   {
-    m_status->setText(
-        tr("The data is streamed from its file, being larger than the memory budget "
-           "(Settings > Data): it cannot be edited"));
+    m_status->setText(streamedReadOnlyText());
     return false;
   }
   const auto& t = *m_model->table();
@@ -1425,16 +1423,17 @@ bool Editor::editCell(int64_t row, int column, const QString& text)
     return false;
   }
 
-  if(m_model->storage() != StorageMode::Embedded)
+  const int columns[]{column};
+  auto range = cellsOf(t, row, 1, columns);
+  if(range.columns.empty() || !setCell(range.columns[0], t.columns[column], 0, *cell))
+    return false;
+  if(auto why
+     = submitCells(*m_model, m_ctx.commandStack, std::move(range), m_confirmEmbed);
+     !why.isEmpty())
   {
-    if(!m_confirmEmbed || !m_confirmEmbed())
-    {
-      m_status->setText(tr("Embed the table in the document to edit it"));
-      return false;
-    }
-    m_disp.submit(new SetStorage{*m_model, StorageMode::Embedded});
+    m_status->setText(why);
+    return false;
   }
-  m_disp.submit(new EditCell{*m_model, row, column, std::move(*cell)});
   m_status->clear();
   return true;
 }

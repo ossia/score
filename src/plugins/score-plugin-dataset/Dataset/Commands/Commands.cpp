@@ -3,6 +3,11 @@
 #include <score/document/DocumentContext.hpp>
 #include <State/ValueSerialization.hpp>
 
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
+
+#include <QPointer>
+
 #include <cstring>
 
 namespace Dataset
@@ -64,12 +69,33 @@ void SetStorage::deserializeImpl(DataStreamOutput& s)
 
 EditCell::EditCell(const ProcessModel& p, int64_t row, int column, Cell value)
     : m_path{p}
-    , m_row{row}
-    , m_column{column}
-    , m_new{std::move(value)}
 {
   if(const auto& t = p.table())
-    m_old = cellOf(*t, row, column);
+  {
+    const int columns[]{column};
+    m_old = cellsOf(*t, row, 1, columns);
+    m_new = m_old;
+    if(m_new.columns.empty() || !setCell(m_new.columns[0], t->columns[column], 0, value))
+      m_old = m_new = {};
+  }
+}
+
+EditCell::EditCell(const ProcessModel& p, CellRange cells)
+    : m_path{p}
+    , m_new{std::move(cells)}
+{
+  if(const auto& t = p.table(); t && cellsFit(*t, m_new))
+  {
+    std::vector<int> columns;
+    columns.reserve(m_new.columns.size());
+    for(const auto& b : m_new.columns)
+      columns.push_back(b.column);
+    m_old = cellsOf(*t, m_new.firstRow, m_new.rows, columns);
+  }
+  else
+  {
+    m_new = {};
+  }
 }
 
 EditCell::~EditCell() = default;
@@ -84,45 +110,120 @@ void EditCell::redo(const score::DocumentContext& ctx) const
   apply(m_new, ctx);
 }
 
-void EditCell::apply(const Cell& c, const score::DocumentContext& ctx) const
+void EditCell::apply(const CellRange& c, const score::DocumentContext& ctx) const
 {
   auto& p = m_path.find(ctx);
   if(const auto& t = p.table())
-    if(auto next = withCell(*t, m_row, m_column, c))
+    if(auto next = withCells(*t, c))
       p.setTable(std::move(next));
 }
 
 namespace
 {
-void writeCell(DataStreamInput& s, const Cell& c)
+template <typename T>
+void writeVector(DataStreamInput& s, const std::vector<T>& v)
 {
   s << QByteArray(
-      reinterpret_cast<const char*>(c.floats.data()), qsizetype(c.floats.size() * sizeof(float)));
-  s << c.value;
+      reinterpret_cast<const char*>(v.data()), qsizetype(v.size() * sizeof(T)));
 }
 
-void readCell(DataStreamOutput& s, Cell& c)
+template <typename T>
+void readVector(DataStreamOutput& s, std::vector<T>& v)
 {
-  QByteArray floats;
-  s >> floats;
-  c.floats.resize(floats.size() / sizeof(float));
-  if(!c.floats.empty())
-    std::memcpy(c.floats.data(), floats.constData(), c.floats.size() * sizeof(float));
-  s >> c.value;
+  QByteArray bytes;
+  s >> bytes;
+  v.resize(bytes.size() / sizeof(T));
+  if(!v.empty())
+    std::memcpy(v.data(), bytes.constData(), v.size() * sizeof(T));
+}
+
+void writeRange(DataStreamInput& s, const CellRange& r)
+{
+  s << r.firstRow << r.rows << int32_t(r.columns.size());
+  for(const auto& b : r.columns)
+  {
+    s << b.column;
+    writeVector(s, b.floats);
+    writeVector(s, b.offsets);
+    s << int64_t(b.values.size());
+    for(const auto& v : b.values)
+      s << v;
+  }
+}
+
+void readRange(DataStreamOutput& s, CellRange& r)
+{
+  int32_t n{};
+  s >> r.firstRow >> r.rows >> n;
+  r.columns.clear();
+  r.columns.resize(std::max(0, n));
+  for(auto& b : r.columns)
+  {
+    s >> b.column;
+    readVector(s, b.floats);
+    readVector(s, b.offsets);
+    int64_t values{};
+    s >> values;
+    b.values.resize(std::max<int64_t>(0, values));
+    for(auto& v : b.values)
+      s >> v;
+  }
 }
 }
 
 void EditCell::serializeImpl(DataStreamInput& s) const
 {
-  s << m_path << m_row << m_column;
-  writeCell(s, m_old);
-  writeCell(s, m_new);
+  s << m_path;
+  writeRange(s, m_old);
+  writeRange(s, m_new);
 }
 
 void EditCell::deserializeImpl(DataStreamOutput& s)
 {
-  s >> m_path >> m_row >> m_column;
-  readCell(s, m_old);
-  readCell(s, m_new);
+  s >> m_path;
+  readRange(s, m_old);
+  readRange(s, m_new);
+}
+
+QString streamedReadOnlyText()
+{
+  return QObject::tr("Streamed data cannot be edited");
+}
+
+QString submitCells(
+    const ProcessModel& p, const score::CommandStackFacade& stack, CellRange cells,
+    const std::function<bool()>& confirmEmbed)
+{
+  if(p.stream())
+    return streamedReadOnlyText();
+  const auto& t = p.table();
+  if(!t || !cellsFit(*t, cells))
+    return QObject::tr("These cells are not in the table");
+
+  if(p.storage() == StorageMode::Embedded)
+  {
+    CommandDispatcher<>{stack}.submit(new EditCell{p, std::move(cells)});
+    return {};
+  }
+
+  // The question runs an event loop: a read finishing, a command or the
+  // process removed meanwhile, and the cells are of another table
+  const QPointer<const ProcessModel> process{&p};
+  const TablePtr asked = t;
+  if(!confirmEmbed || !confirmEmbed())
+    return QObject::tr("Embed the table in the document to edit it");
+  if(!process || process->stream() || process->table() != asked)
+    return QObject::tr("The table changed, try again");
+  if(p.storage() == StorageMode::Embedded)
+  {
+    CommandDispatcher<>{stack}.submit(new EditCell{p, std::move(cells)});
+    return {};
+  }
+
+  MacroCommandDispatcher<EmbedAndEditCells> disp{stack};
+  disp.submit(new SetStorage{p, StorageMode::Embedded});
+  disp.submit(new EditCell{p, std::move(cells)});
+  disp.commit();
+  return {};
 }
 }
