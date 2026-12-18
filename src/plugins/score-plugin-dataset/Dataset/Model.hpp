@@ -237,6 +237,9 @@ private:
   void init();
   void installTable(TablePtr t);
   void rebuildOutlets();
+  //! Each outlet declares the unit of what it emits: not saved with the
+  //! ports, declared again once the table is there.
+  void applyUnits();
   void setStatus(Status s, QString error = {});
   void removeCablesOfPorts(const std::vector<Process::Outlet*>& ports);
   //! The indices of `s` in the table; updates those of its columns found.

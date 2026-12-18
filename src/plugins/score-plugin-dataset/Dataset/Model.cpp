@@ -26,6 +26,7 @@
 #include <Dataset/Serialization.hpp>
 #include <Dataset/Readers/MappedFile.hpp>
 #include <Dataset/Settings/Model.hpp>
+#include <Dataset/Units.hpp>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Dataset::ProcessModel)
@@ -93,6 +94,7 @@ void ProcessModel::init()
   else if(m_table)
   {
     m_status = Status::Ready;
+    applyUnits();
   }
 }
 
@@ -565,6 +567,7 @@ void ProcessModel::rebuildOutlets()
       m_outlets[i]->setName(wanted[i].name);
       m_outlets[i]->setDescription(wanted[i].description);
     }
+    applyUnits();
     return;
   }
 
@@ -609,6 +612,7 @@ void ProcessModel::rebuildOutlets()
     next.push_back(port);
   }
   m_outlets = std::move(next);
+  applyUnits();
 
   for(auto& m : moved)
   {
@@ -625,6 +629,18 @@ void ProcessModel::rebuildOutlets()
 
   for(auto* p : removed)
     delete p;
+}
+
+void ProcessModel::applyUnits()
+{
+  if(!m_table)
+    return;
+  const auto& cols = m_table->columns;
+  for(auto* o : m_outlets)
+  {
+    const int c = o->id().val() - columnOutletId(0);
+    o->setUnit(c >= 0 && c < std::ssize(cols) ? columnUnit(cols[c]) : ossia::unit_t{});
+  }
 }
 
 void ProcessModel::removeCablesOfPorts(const std::vector<Process::Outlet*>& ports)

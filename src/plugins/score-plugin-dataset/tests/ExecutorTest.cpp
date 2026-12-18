@@ -11,10 +11,16 @@
 
 #include <core/document/Document.hpp>
 
+#include <ossia/dataflow/connection.hpp>
 #include <ossia/dataflow/exec_state_facade.hpp>
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/token_request.hpp>
 #include <ossia/dataflow/value_port.hpp>
+#include <ossia/network/base/parameter.hpp>
+#include <ossia/network/dataspace/dataspace_visitors.hpp>
+#include <ossia/network/generic/generic_device.hpp>
+#include <ossia/detail/thread.hpp>
+#include <ossia/network/local/local.hpp>
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -74,7 +80,7 @@ struct Played
   ProcessModel* proc{};
   Execution::DocumentPlugin* plug{};
 
-  explicit Played(const score::GUIApplicationContext& ctx)
+  explicit Played(const score::GUIApplicationContext& ctx, TablePtr table = makeTable(0.f))
   {
     doc = score::test::new_document(ctx);
     REQUIRE(doc);
@@ -83,7 +89,7 @@ struct Played
     REQUIRE(proc);
     proc->setStorage(StorageMode::Embedded);
     proc->setTiming(Timing::Internal);
-    proc->setTable(makeTable(0.f));
+    proc->setTable(std::move(table));
 
     plug = &doc->context().plugin<Execution::DocumentPlugin>();
     plug->reload(true, score::test::base_interval(*doc));
@@ -259,5 +265,131 @@ TEST_CASE("Dataset executor: controls and feedback", "[dataset][execution]")
 
     p.component()->stop();
     CHECK(p.proc->playheadRow() == -1);
+  });
+}
+
+namespace
+{
+//! Keeps what its inlet received, in the unit it declares.
+struct Sink final : ossia::nonowning_graph_node
+{
+  ossia::value_inlet in;
+  std::vector<ossia::timed_value> received;
+
+  explicit Sink(const ossia::unit_t& u)
+  {
+    in->type = u;
+    m_inlets.push_back(&in);
+  }
+  std::string label() const noexcept override { return "sink"; }
+  void run(const ossia::token_request&, ossia::exec_state_facade) noexcept override
+  {
+    for(const auto& v : in->get_data())
+      received.push_back(v);
+  }
+};
+}
+
+TEST_CASE(
+    "Dataset executor: a column's unit converts to the unit it is sent to",
+    "[dataset][execution][units]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    const auto ms = ossia::parse_pretty_unit("time.ms");
+    const auto seconds = ossia::parse_pretty_unit("time.second");
+    REQUIRE(ms);
+    REQUIRE(seconds);
+
+    // "delay" in milliseconds, 250 ms more every row; "count" without unit
+    TableBuilder b{2};
+    b.setName(0, "delay");
+    b.setUnit(0, "ms");
+    b.setName(1, "count");
+    for(int r = 0; r < 8; r++)
+    {
+      b.time(r * 5'000'000);
+      b.number(0, 250. * (r + 1), false);
+      b.number(1, r, true);
+      b.endRow();
+    }
+    Played p{ctx, b.finalize()};
+    REQUIRE(p.proc->outlets().size() == 2);
+    CHECK(p.proc->outlets()[0]->unit().get() == ms);
+    CHECK(!p.proc->outlets()[1]->unit().get());
+
+    // A parameter in seconds, the outlet sent to it
+    ossia::net::generic_device dev{
+        std::make_unique<ossia::net::multiplex_protocol>(), "q1"};
+    auto* param
+        = ossia::net::create_node(dev, "seconds").create_parameter(ossia::val_type::FLOAT);
+    param->set_unit(seconds);
+    auto& state = *p.plug->contextData()->execState;
+    state.register_device(&dev);
+    p.proc->outlets()[0]->setAddress(
+        State::AddressAccessor{State::Address{"q1", {"seconds"}}});
+    // As the audio thread does at each tick
+    const auto onAudio = [](auto&& f) {
+      ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+      f();
+      ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+    };
+    onAudio([&] { state.apply_device_changes(); });
+    score::test::run_exec(*p.plug);
+
+    auto n = p.node();
+    auto* out = n->root_outputs()[0]->target<ossia::value_port>();
+    REQUIRE(out);
+    // What the execution setup declared on the node's port
+    REQUIRE(out->type.target<ossia::unit_t>());
+    CHECK(*out->type.target<ossia::unit_t>() == ms);
+    CHECK(!n->root_outputs()[1]->target<ossia::value_port>()->type.target<ossia::unit_t>());
+
+    auto& graph = *p.plug->contextData()->execGraph;
+    const auto tick = [&](int64_t from, int64_t to, auto&&... others) {
+      ossia::token_request t{
+          ossia::time_value{from * flicksPerSample},
+          ossia::time_value{to * flicksPerSample},
+          ossia::time_value{100 * 705'600'000LL},
+          ossia::time_value{0},
+          1.,
+          ossia::time_signature{4, 4},
+          120.};
+      onAudio([&] {
+        n->request(t);
+        (others->request(t), ...);
+        state.begin_tick();
+        graph.state(state);
+        state.commit();
+      });
+    };
+
+    // Rows 0, 1, 2 at 0, 240 and 480: the parameter has the last of them,
+    // in seconds
+    tick(0, 512);
+    CHECK(ossia::convert<float>(param->value()) == Catch::Approx(0.75f));
+
+    // A cable to an inlet in seconds: rows 3 and 4 at 720 and 960
+    auto sink = std::make_shared<Sink>(seconds);
+    graph.add_node(sink);
+    auto edge = graph.allocate_edge(
+        ossia::immediate_glutton_connection{}, n->root_outputs()[0], sink->root_inputs()[0],
+        n, sink);
+    onAudio([&] { graph.connect(edge); });
+    tick(512, 1024, sink);
+
+    REQUIRE(sink->received.size() == 2);
+    CHECK(sink->received[0].timestamp == 720 - 512);
+    CHECK(ossia::convert<float>(sink->received[0].value) == Catch::Approx(1.f));
+    CHECK(sink->received[1].timestamp == 960 - 512);
+    CHECK(ossia::convert<float>(sink->received[1].value) == Catch::Approx(1.25f));
+
+    onAudio([&] {
+      graph.disconnect(edge);
+      graph.remove_node(sink);
+    });
+    p.proc->outlets()[0]->setAddress({});
+    score::test::run_exec(*p.plug);
+    state.unregister_device(&dev);
+    onAudio([&] { state.apply_device_changes(); });
   });
 }
