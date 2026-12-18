@@ -29,6 +29,10 @@ struct Cell
 SCORE_PLUGIN_DATASET_EXPORT
 Cell cellOf(const Table& t, int64_t row, int column);
 
+//! What a column holds, in a word or two: "float", "int", "vec3", "text"...
+SCORE_PLUGIN_DATASET_EXPORT
+QString columnTypeText(const ColumnInfo& c);
+
 //! Whether `c` fits the cell: as many floats as a numeric column's width.
 SCORE_PLUGIN_DATASET_EXPORT
 bool cellFits(const Table& t, int64_t row, int column, const Cell& c) noexcept;

@@ -6,6 +6,7 @@
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <QFileInfo>
+#include <QObject>
 
 #include <algorithm>
 #include <charconv>
@@ -25,6 +26,31 @@ Reader::reprobe(const QString& path, const Recipe&, QString& error) const
 ParseSettings Reader::parseSettings() const noexcept
 {
   return {};
+}
+
+QString malformedText(const MalformedRecords& m)
+{
+  QStringList lines;
+  lines.reserve(qsizetype(m.notes.size()) + 1);
+  for(const auto& n : m.notes)
+    lines.push_back(QString::fromStdString(n));
+  if(m.count > 0)
+  {
+    const QString quote = QObject::tr("unclosed quote");
+    if(m.unterminatedQuote && m.count == 1)
+      lines.push_back(QObject::tr("Row %1: %2").arg(m.first).arg(quote));
+    else
+    {
+      QString t = QObject::tr(
+                      "%n row(s) with extra fields, first at row %1 (ignored)", nullptr,
+                      int(std::min<int64_t>(m.count, INT32_MAX)))
+                      .arg(m.first);
+      if(m.unterminatedQuote)
+        t += QStringLiteral(", ") + quote;
+      lines.push_back(std::move(t));
+    }
+  }
+  return lines.join(QChar('\n'));
 }
 
 std::optional<int64_t> Reader::timeSpan(const QString& path, const Recipe& recipe) const

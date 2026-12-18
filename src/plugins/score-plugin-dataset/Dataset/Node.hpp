@@ -12,6 +12,7 @@
 
 #include <array>
 #include <atomic>
+#include <limits>
 #include <memory>
 #include <span>
 #include <vector>
@@ -19,6 +20,7 @@
 namespace Dataset
 {
 class StreamWindow;
+struct GpuFeed;
 //! What the node can change without being rebuilt.
 struct NodeParams
 {
@@ -58,8 +60,12 @@ struct NodeOutput
  * @brief Plays the rows of a table, each at its sample in the tick.
  *
  * Built on the UI thread with everything it needs: running it allocates only
- * for list and generic values, and when more values are written in one tick
- * than the outlets were reserved for.
+ * for list and generic values (the Row and Flags outlets included). The
+ * outlets hold a value per frame of the largest buffer: the values written in
+ * a buffer are on distinct frames.
+ *
+ * Rows due in one frame, or in one bucket of maxEventsPerTick, play as the
+ * last of them: the work of a tick depends on its frames, not on its rows.
  *
  * A streamed table plays from the chunks of its window: a row that is not
  * loaded when it plays is skipped (the outlets keep their last value),
@@ -75,6 +81,8 @@ public:
   ~dataset_node() override;
 
   std::string label() const noexcept override;
+  //! A new buffer: its controls are not applied yet.
+  void begin_execution() noexcept override;
   void run(const ossia::token_request&, ossia::exec_state_facade) noexcept override;
 
   void set_params(const NodeParams& p) noexcept { m_params = p; }
@@ -82,6 +90,8 @@ public:
   void set_loop(bool l) noexcept { m_loop = l; }
   //! Jumps to a point in [0, 1] of the data on the next tick.
   void scrub(double position) noexcept;
+  //! The GPU outlets follow the row playing: given before the node runs.
+  void set_gpu_feed(std::shared_ptr<GpuFeed> f) noexcept { m_gpu = std::move(f); }
 
   const Playback::Span& span() const noexcept { return m_span; }
   const TablePtr& table() const noexcept { return m_table; }
@@ -132,18 +142,43 @@ private:
     Pending pending;
   };
 
-  void readControls() noexcept;
+  //! The controls received for the samples [from, to] of the request; those
+  //! received before its first sample count as on it.
+  void applyControls(int64_t from, int64_t to) noexcept;
+  //! The first sample after `after` a control is received for; the end of
+  //! the request if none.
+  int64_t nextControl(int64_t after) const noexcept;
+  //! The part [prev, date) of the request, on the frames [frameLo, frameHi].
+  void runSegment(
+      const ossia::token_request& t, double ratio, int64_t prev, int64_t date,
+      int64_t frameLo, int64_t frameHi, bool transportJump, bool last) noexcept;
   //! Internal: the data at `date` shifted into the loop, counting the
   //! repetitions it skips. False when the cursor no longer follows.
   bool wrapLoops(int64_t date) noexcept;
+  //! Internal, looping, the cursor on the first row: the repetitions that
+  //! start and end in the bucket where this one starts are skipped.
+  void skipLoops(const ossia::token_request& t, double ratio, int64_t date) noexcept;
   //! Internal: the rows due in [from, to) of the timeline.
   int64_t playDue(
       const ossia::token_request& t, double ratio, int64_t from, int64_t to,
       bool search) noexcept;
+  //! FollowsParent: the rows due in [prev, date), and on `date` if inclusive.
   int64_t playSegment(
-      const ossia::token_request& t, double ratio, double from, double to,
-      bool inclusive, double flicksAtFrom, double flicksPerNs, bool search) noexcept;
-  void onRow(int64_t row, int64_t frame) noexcept;
+      const ossia::token_request& t, double ratio, double from, int64_t prev,
+      int64_t date, bool inclusive, double flicksPerNs, bool search) noexcept;
+  //! From row `r`, the rows `due` before `to` (or on it, inclusive), a
+  //! bucket at a time.
+  template <typename Due>
+  int64_t playRows(
+      const ossia::token_request& t, double ratio, int64_t r, int64_t to,
+      bool inclusive, Due due) noexcept;
+  //! The rows [first, last], all in `bucket`: the last one of each outlet.
+  template <typename FrameOf>
+  void playBucket(int64_t first, int64_t last, int64_t bucket, FrameOf frameOf) noexcept;
+  int64_t frameAt(const ossia::token_request& t, double ratio, int64_t flicks)
+      const noexcept;
+  int64_t bucketOf(int64_t frame) const noexcept;
+  bool anyMissing(int64_t row) const noexcept;
   void pend(Out& o, int64_t row, int64_t frame, int64_t bucket) noexcept;
   void flush(Out& o) noexcept;
   void flushAll() noexcept;
@@ -163,6 +198,7 @@ private:
 
   TablePtr m_table;
   std::shared_ptr<StreamWindow> m_window;
+  std::shared_ptr<GpuFeed> m_gpu;
   Rows m_rows;
   Playback::Span m_span;
   std::vector<Out> m_outs;
@@ -191,6 +227,15 @@ private:
   int64_t m_tickLast{-1};
   int64_t m_tickStart{};
   int64_t m_tickLength{};
+  //! Frames of the part of the request being played
+  int64_t m_frameLo{};
+  int64_t m_frameHi{};
+  //! Data time where the request ends
+  double m_end{};
+  //! The controls not applied yet: received for [m_controlsFrom,
+  //! m_controlsTo) of the buffer
+  int64_t m_controlsFrom{std::numeric_limits<int64_t>::min()};
+  int64_t m_controlsTo{};
   bool m_started{};
   bool m_cursorValid{};
   bool m_scrubPending{};

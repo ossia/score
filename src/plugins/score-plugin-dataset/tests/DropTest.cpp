@@ -1232,6 +1232,13 @@ TEST_CASE("Dataset import dialog: the preview's headers and the summary line", "
       return d;
     };
 
+    SECTION("malformed rows: a warning under the summary")
+    {
+      auto d = open("bad.csv", "time,x\n0,1\n0.5,\"2\n1,3\n");
+      auto* summary = d->findChild<QLabel*>("summaryWarning");
+      REQUIRE(summary);
+      CHECK(summary->text().contains("Row 3: unclosed quote"));
+    }
     SECTION("name, unit and type in the headers; the time column marked")
     {
       auto d = open("units.csv", "time,temperature (°C),state\n0,21.5,idle\n0.5,22,walking\n1,22.5,idle\n");

@@ -92,6 +92,8 @@ struct Probe
   std::vector<QString> parts;
   //! The unit of each column, when the file gives one; empty: none known
   std::vector<std::string> units;
+  //! In the rows probed
+  MalformedRecords malformed;
 };
 
 //! The settings of a Recipe a reader reads files with, besides the part and
@@ -139,6 +141,12 @@ struct TimeFormat
     return {r.timeUnit, r.rate};
   }
 };
+
+//! What the records that could not be read as they are became, and the parts
+//! of the file that could not be read, a line each, for the import summary
+//! and the inspector; empty when there are none.
+SCORE_PLUGIN_DATASET_EXPORT
+QString malformedText(const MalformedRecords& m);
 
 //! A duration or date in @p f, as nanoseconds. nullopt if out of range, or
 //! a sample index without a positive finite rate.

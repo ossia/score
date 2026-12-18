@@ -21,8 +21,6 @@ namespace score
 class CommandStackFacade;
 }
 
-PROPERTY_COMMAND_T(Dataset, SetSource, ProcessModel::p_source, "Set data file")
-PROPERTY_COMMAND_T(Dataset, SetRecipe, ProcessModel::p_recipe, "Set import settings")
 PROPERTY_COMMAND_T(Dataset, SetTiming, ProcessModel::p_timing, "Set data timing")
 PROPERTY_COMMAND_T(
     Dataset, SetInterpolation, ProcessModel::p_interpolation, "Set interpolation")
@@ -35,8 +33,6 @@ PROPERTY_COMMAND_T(Dataset, SetViewMode, ProcessModel::p_viewMode, "Show data as
 PROPERTY_COMMAND_T(
     Dataset, SetStripDelta, ProcessModel::p_stripDelta, "Show changes in the strip")
 
-SCORE_COMMAND_DECL_T(Dataset::SetSource)
-SCORE_COMMAND_DECL_T(Dataset::SetRecipe)
 SCORE_COMMAND_DECL_T(Dataset::SetTiming)
 SCORE_COMMAND_DECL_T(Dataset::SetInterpolation)
 SCORE_COMMAND_DECL_T(Dataset::SetRange)
@@ -46,6 +42,85 @@ SCORE_COMMAND_DECL_T(Dataset::SetStripDelta)
 
 namespace Dataset
 {
+/**
+ * @brief A property that makes the file be read again: the file, how it is
+ * read.
+ *
+ * The outlets come with the table read, after the command. Undone, the
+ * cables of the outlets as they were come back once the table is read again
+ * (ProcessModel::restoreCablesOnRead): those of a column the other file did
+ * not have were removed with its outlet.
+ */
+template <typename Property_T>
+class SetReadProperty : public score::Command
+{
+public:
+  using param_type = typename Property_T::param_type;
+
+  SetReadProperty() = default;
+  SetReadProperty(const ProcessModel& p, param_type v)
+      : m_path{p}
+      , m_old{(p.*Property_T::get)()}
+      , m_new{std::move(v)}
+      , m_cables{p.outletCables()}
+  {
+  }
+
+  void undo(const score::DocumentContext& ctx) const final override
+  {
+    auto& p = m_path.find(ctx);
+    (p.*Property_T::set)(m_old);
+    p.restoreCablesOnRead(m_cables);
+  }
+  void redo(const score::DocumentContext& ctx) const final override
+  {
+    auto& p = m_path.find(ctx);
+    p.forgetCablesToRestore();
+    (p.*Property_T::set)(m_new);
+  }
+
+private:
+  void serializeImpl(DataStreamInput& s) const final override
+  {
+    s << m_path << m_old << m_new << int32_t(m_cables.size());
+    for(const auto& o : m_cables)
+      s << o.name << int32_t(o.kind) << o.cables;
+  }
+  void deserializeImpl(DataStreamOutput& s) final override
+  {
+    int32_t n{};
+    s >> m_path >> m_old >> m_new >> n;
+    m_cables.clear();
+    m_cables.resize(std::max(0, n));
+    for(auto& o : m_cables)
+    {
+      int32_t kind{};
+      s >> o.name >> kind >> o.cables;
+      o.kind = kind;
+    }
+  }
+
+  Path<ProcessModel> m_path;
+  param_type m_old, m_new;
+  std::vector<OutletCables> m_cables;
+};
+
+class SCORE_PLUGIN_DATASET_EXPORT SetSource final
+    : public SetReadProperty<ProcessModel::p_source>
+{
+  SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetSource, "Set data file")
+public:
+  using SetReadProperty::SetReadProperty;
+};
+
+class SCORE_PLUGIN_DATASET_EXPORT SetRecipe final
+    : public SetReadProperty<ProcessModel::p_recipe>
+{
+  SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetRecipe, "Set import settings")
+public:
+  using SetReadProperty::SetReadProperty;
+};
+
 /**
  * @brief Reference or embed.
  *
@@ -166,9 +241,9 @@ class ChangeFile final : public score::AggregateCommand
  * @brief A property that decides the outlets: columns, row output, flags.
  *
  * The cables of the outlets are saved; after the change they come back on the
- * outlets of the same name, and those of an outlet that is gone are removed.
- * The outlets are notified once, at the end. Undo gives the outlets and
- * cables as they were.
+ * outlets of the same name and kind (else of the same id: a column renamed),
+ * and those of an outlet that is gone are removed. The outlets are notified
+ * once, at the end. Undo gives the outlets and cables as they were.
  */
 template <typename Property_T>
 class SetOutletProperty : public score::Command
@@ -186,10 +261,12 @@ public:
     QObjectList objs;
     objs.reserve(p.outlets().size());
     m_outlets.reserve(p.outlets().size());
+    m_ids.reserve(p.outlets().size());
     for(auto* port : p.outlets())
     {
       objs.push_back(port);
       m_outlets.push_back({port->name(), port->type(), port->saveData()});
+      m_ids.push_back(port->id().val());
     }
     m_cables = Dataflow::saveCables(objs, ctx);
   }
@@ -212,24 +289,60 @@ private:
     {
       ProcessModel::OutletChanges once{p};
       (p.*Property_T::set)(v);
-      cables = Dataflow::reloadPortsInNewProcess(
-          {}, m_outlets, m_cables, p, Process::PortLoadDataFlags{}, ctx, {}, {});
+      loadOutlets(p);
+      cables = Dataflow::restoreCablesWithoutTouchingPorts(
+          Dataflow::retargetCablesToPorts(m_cables, p, ctx), ctx);
+      Dataflow::reattachCablesToPorts(cables, ctx);
     }
     Dataflow::notifyAddedCables(cables, ctx);
   }
 
+  //! Each outlet gets the saved port of its name and kind, else of its id,
+  //! as ProcessModel matches them.
+  void loadOutlets(ProcessModel& p) const
+  {
+    const auto& outs = p.outlets();
+    std::vector<int> from(outs.size(), -1);
+    std::vector<bool> taken(m_outlets.size());
+    const auto match = [&](auto&& same) {
+      for(std::size_t i = 0; i < outs.size(); i++)
+        for(std::size_t j = 0; j < m_outlets.size() && from[i] < 0; j++)
+          if(!taken[j] && m_outlets[j].type == outs[i]->type() && same(i, j))
+          {
+            from[i] = int(j);
+            taken[j] = true;
+          }
+    };
+    // GPU outlets by id only: their names are the user's, and two of them
+    // can swap names
+    match([&](std::size_t i, std::size_t j) {
+      const int id = outs[i]->id().val();
+      return !ProcessModel::isGpuOutlet(id) && m_outlets[j].name == outs[i]->name()
+             && j < m_ids.size()
+             && ProcessModel::outletKind(m_ids[j]) == ProcessModel::outletKind(id);
+    });
+    match([&](std::size_t i, std::size_t j) {
+      return j < m_ids.size() && m_ids[j] == outs[i]->id().val();
+    });
+    for(std::size_t i = 0; i < outs.size(); i++)
+      if(from[i] >= 0)
+        outs[i]->loadData(m_outlets[from[i]].data, Process::PortLoadDataFlags{});
+  }
+
   void serializeImpl(DataStreamInput& s) const final override
   {
-    s << m_path << m_old << m_new << m_outlets << m_cables;
+    s << m_path << m_old << m_new << m_outlets << m_ids << m_cables;
   }
   void deserializeImpl(DataStreamOutput& s) final override
   {
-    s >> m_path >> m_old >> m_new >> m_outlets >> m_cables;
+    s >> m_path >> m_old >> m_new >> m_outlets >> m_ids >> m_cables;
   }
 
   Path<ProcessModel> m_path;
   param_type m_old, m_new;
   std::vector<Dataflow::SavedPort> m_outlets;
+  //! The id of each saved outlet
+  std::vector<int> m_ids;
   Dataflow::SerializedCables m_cables;
 };
 
@@ -282,6 +395,15 @@ public:
 class SetMissing final : public SetOutletProperty<ProcessModel::p_missing>
 {
   SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetMissing, "Set missing values")
+public:
+  using SetOutletProperty::SetOutletProperty;
+};
+
+//! The GPU outputs: their outlets, fields, packing and extent. The whole
+//! list, one gesture at a time.
+class SetGpuOutputs final : public SetOutletProperty<ProcessModel::p_gpuOutputs>
+{
+  SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetGpuOutputs, "Set GPU outputs")
 public:
   using SetOutletProperty::SetOutletProperty;
 };

@@ -9,6 +9,8 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Units.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Groups.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/GpuOutputs.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/GpuFeeder.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/GpuOutputsEditor.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Rows.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Stream.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/StreamWindow.hpp"
@@ -53,6 +55,8 @@ set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Units.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Groups.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/GpuOutputs.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/GpuFeeder.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/GpuOutputsEditor.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Stream.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/StreamWindow.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Reader.cpp"
@@ -129,7 +133,23 @@ if(SCORE_DATASET_PARQUET)
     "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/ParquetReader.cpp")
 endif()
 
+# The GPU outlets (a buffer, a geometry): with the gfx plug-in only. Without
+# it the options are kept in the document, and there are no such outlets.
+set(SCORE_DATASET_GPU OFF)
+if(TARGET score_plugin_gfx)
+  set(SCORE_DATASET_GPU ON)
+  list(APPEND HDRS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/GpuNode.hpp")
+  list(APPEND SRCS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/GpuNode.cpp")
+endif()
+
 add_library(${PROJECT_NAME} ${SRCS} ${HDRS})
+
+if(SCORE_DATASET_GPU)
+  target_link_libraries(${PROJECT_NAME} PUBLIC score_plugin_gfx)
+  target_compile_definitions(${PROJECT_NAME} PUBLIC SCORE_DATASET_GPU=1)
+endif()
 
 if(SCORE_DATASET_ARROW)
   target_link_libraries(${PROJECT_NAME} PRIVATE score_nanoarrow)
@@ -179,6 +199,39 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     SOURCES tests/GpuPackTest.cpp
     PLUGINS score_plugin_dataset)
 
+  if(SCORE_DATASET_GPU)
+    # The GPU outlets: their commands and cables, saved and loaded; their
+    # editor; the payloads packed on a worker and packed again only for
+    # what changed, a streamed table around the playhead; the GPU node
+    # registered with the outlets while playing.
+    score_add_test(score_plugin_dataset_gpu_outlets_test
+      APP
+      SOURCES tests/GpuOutputsTest.cpp
+      PLUGINS score_plugin_dataset score_plugin_gfx score_plugin_engine
+              score_plugin_scenario score_lib_process)
+    target_include_directories(score_plugin_dataset_gpu_outlets_test PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
+    # The GPU node in a render graph on each RHI backend: the bytes a
+    # consumer reads back, one upload per payload, the range drawn moving
+    # with the playhead; a point cloud drawn by a raster pipeline, checked
+    # pixel by pixel.
+    score_add_test(score_plugin_dataset_gpu_render_test
+      GUI
+      SOURCES tests/GpuRenderTest.cpp
+      PLUGINS score_plugin_dataset score_plugin_gfx score_plugin_scenario
+              score_lib_process)
+    target_link_libraries(score_plugin_dataset_gpu_render_test PRIVATE
+      ${QT_PREFIX}::Gui)
+    target_include_directories(score_plugin_dataset_gpu_render_test PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+    target_compile_definitions(score_plugin_dataset_gpu_render_test PRIVATE
+      DATASET_GPU_SHADERS="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/gpu")
+    if(TEST score_plugin_dataset_gpu_render_test)
+      set_property(TEST score_plugin_dataset_gpu_render_test APPEND PROPERTY LABELS gpu)
+    endif()
+  endif()
+
   # The Feather and Parquet readers on files of every codec written by pyarrow
   # and polars, and on damaged copies of them.
   # The table code built again with -ffast-math into the test, which calls it
@@ -218,6 +271,8 @@ if(SCORE_TESTING AND COMMAND score_add_test)
   score_add_test(score_plugin_dataset_playback_test
     SOURCES tests/PlaybackTest.cpp
     PLUGINS score_plugin_dataset)
+  target_include_directories(score_plugin_dataset_playback_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/unit")
 
   # The executor in a playing document: its node is rebuilt with the
   # outlets and the table, registered port for port, and reports the row.

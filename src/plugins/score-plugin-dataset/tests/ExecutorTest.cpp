@@ -1,3 +1,5 @@
+// Failed comparisons of the (value, frame) lists show them
+#define CATCH_CONFIG_ENABLE_PAIR_STRINGMAKER
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/ExecutionSetup.hpp>
@@ -538,5 +540,135 @@ TEST_CASE("Dataset executor: grouped columns, one vector outlet", "[dataset][exe
     CHECK(names == QStringList{"pos_x", "label", "pos_y"});
     CHECK(p.proc->outlets()[0]->unit().get() == ossia::parse_pretty_unit("distance.m"));
     p.checkRegistration(*p.node());
+  });
+}
+
+namespace
+{
+//! Writes the values it is given, at their sample, once.
+struct Source final : ossia::nonowning_graph_node
+{
+  ossia::value_outlet out;
+  std::vector<ossia::timed_value> values;
+
+  Source() { m_outlets.push_back(&out); }
+  std::string label() const noexcept override { return "source"; }
+  void run(const ossia::token_request&, ossia::exec_state_facade) noexcept override
+  {
+    for(const auto& v : values)
+      out->write_value(v.value, v.timestamp);
+    values.clear();
+  }
+};
+
+//! What it received in each buffer, as (value, frame).
+struct Collect final : ossia::nonowning_graph_node
+{
+  ossia::value_inlet in;
+  std::vector<std::pair<float, int64_t>> received;
+  bool fresh{};
+
+  Collect() { m_inlets.push_back(&in); }
+  std::string label() const noexcept override { return "collect"; }
+  void begin_execution() noexcept override { fresh = true; }
+  void run(const ossia::token_request&, ossia::exec_state_facade) noexcept override
+  {
+    // The inlet holds the buffer's values for each of its requests
+    if(!std::exchange(fresh, false))
+      return;
+    for(const auto& v : in->get_data())
+      received.emplace_back(ossia::convert<float>(v.value), v.timestamp);
+  }
+};
+}
+
+TEST_CASE(
+    "Dataset executor: a position sent by a cable jumps on its sample",
+    "[dataset][execution]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    // Rows 5 ms apart, 35 ms of data: a = row
+    Played p{ctx};
+    auto n = p.node();
+    auto& state = *p.plug->contextData()->execState;
+    auto& graph = *p.plug->contextData()->execGraph;
+    const auto onAudio = [](auto&& f) {
+      ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+      f();
+      ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+    };
+
+    // source -> Position; a -> collect
+    auto source = std::make_shared<Source>();
+    auto collect = std::make_shared<Collect>();
+    graph.add_node(source);
+    graph.add_node(collect);
+    auto toPosition = graph.allocate_edge(
+        ossia::immediate_glutton_connection{}, source->root_outputs()[0],
+        n->root_inputs()[2], source, n);
+    auto fromA = graph.allocate_edge(
+        ossia::immediate_glutton_connection{}, n->root_outputs()[0],
+        collect->root_inputs()[0], n, collect);
+    onAudio([&] {
+      graph.connect(toPosition);
+      graph.connect(fromA);
+    });
+    REQUIRE(p.proc->inlets()[2]->name() == QStringLiteral("Position"));
+
+    //! One buffer: each node gets the requests [from, to) of `cuts` (frames
+    //! of the buffer starting at `start`).
+    const auto tick = [&](int64_t start, std::vector<std::pair<int64_t, int64_t>> cuts) {
+      onAudio([&] {
+        for(auto [a, b] : cuts)
+        {
+          ossia::token_request t{
+              ossia::time_value{(start + a) * flicksPerSample},
+              ossia::time_value{(start + b) * flicksPerSample},
+              ossia::time_value{100 * 705'600'000LL},
+              ossia::time_value{0},
+              1.,
+              ossia::time_signature{4, 4},
+              120.};
+          t.start_sample = int32_t(a);
+          t.length_sample = int32_t(b - a);
+          n->request(t);
+          source->request(t);
+          collect->request(t);
+        }
+        state.begin_tick();
+        graph.state(state);
+        state.commit();
+      });
+    };
+    using Got = std::vector<std::pair<float, int64_t>>;
+
+    // 17.5 ms at 488: rows 0, 1, 2 at 0, 240, 480, then row 3 at once
+    source->values.emplace_back(0.5f, 488);
+    tick(0, {{0, 512}});
+    CHECK(collect->received == Got{{0.f, 0}, {1.f, 240}, {2.f, 480}, {3.f, 488}});
+    // Row 4, 2.5 ms after the jump
+    collect->received.clear();
+    tick(512, {{0, 512}});
+    REQUIRE(!collect->received.empty());
+    CHECK(collect->received.front() == std::pair{4.f, int64_t(608 - 512)});
+
+    // A buffer the scenario cuts in two: the jump at 300 in the second part,
+    // once. Row 6 at 64 (12.5 ms after the first jump), then back to 0 ms:
+    // row 0 at 300, row 1 5 ms later
+    collect->received.clear();
+    source->values.emplace_back(0.f, 300);
+    tick(1024, {{0, 200}, {200, 512}});
+    CHECK(collect->received == Got{{6.f, 1088 - 1024}, {0.f, 300}});
+    collect->received.clear();
+    tick(1536, {{0, 512}});
+    REQUIRE(!collect->received.empty());
+    CHECK(collect->received.front() == std::pair{1.f, int64_t(300 + 240 - 512)});
+
+    onAudio([&] {
+      graph.disconnect(toPosition);
+      graph.disconnect(fromA);
+      graph.remove_node(source);
+      graph.remove_node(collect);
+    });
   });
 }

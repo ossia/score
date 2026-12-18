@@ -571,6 +571,9 @@ void ImportDialog::updateSummary()
     warnings << m_probeError;
   else if(s.warning)
     warnings << s.warningText;
+  // Read anyway, and said: in the rows of the preview
+  if(const QString bad = malformedText(m_probe.malformed); !bad.isEmpty())
+    warnings << bad;
   m_warning->setText(warnings.join(QChar('\n')));
   m_warning->setToolTip(
       m_probeError.isEmpty() ? QString{} : tr("Preview shows the previous settings"));

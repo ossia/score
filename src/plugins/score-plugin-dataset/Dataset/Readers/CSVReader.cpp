@@ -179,6 +179,8 @@ bool CsvTokenizer::next(std::vector<std::string_view>& fields)
 
   m_scratch.clear();
   m_fields.clear();
+  m_records++;
+  m_unterminated = false;
   const char* d = m_data.data();
   const char delim = m_delim;
 
@@ -197,6 +199,7 @@ bool CsvTokenizer::next(std::vector<std::string_view>& fields)
           // Unterminated quote: the rest of the data
           end = n;
           m_pos = n;
+          m_unterminated = true;
           break;
         }
         const std::size_t qi = static_cast<const char*>(q) - d;
@@ -474,7 +477,10 @@ CSVReader::timeRange(
 std::optional<Probe>
 CSVReader::probeData(std::string_view data, QString& error, const Recipe* hint)
 {
-  data = probeWindow(skipBom(data));
+  data = skipBom(data);
+  const std::size_t full = data.size();
+  data = probeWindow(data);
+  const bool whole = data.size() == full;
   if(data.find_first_not_of(" \t\r\n") == std::string_view::npos)
   {
     error = QObject::tr("The file is empty");
@@ -500,6 +506,10 @@ CSVReader::probeData(std::string_view data, QString& error, const Recipe* hint)
   {
     if(isBlank(fields))
       continue;
+    // A quote open at the end of the window may close after it
+    const bool unterminated = tok.unterminated() && whole;
+    if(std::ssize(fields) > l.columns || unterminated)
+      p.malformed.add(tok.records(), unterminated);
     auto& row = p.preview.emplace_back();
     row.reserve(l.columns);
     for(int i = 0; i < l.columns; i++)
@@ -663,6 +673,7 @@ TablePtr CSVReader::readData(
 
   std::string tmp;
   int64_t records = 0, without_time = 0;
+  MalformedRecords malformed;
   progress.set(0, int64_t(total));
   while(tok.next(fields))
   {
@@ -683,6 +694,9 @@ TablePtr CSVReader::readData(
         return {};
       }
     }
+
+    if(std::ssize(fields) > l.columns || tok.unterminated())
+      malformed.add(tok.records(), tok.unterminated());
 
     if(tc >= 0)
     {
@@ -722,7 +736,14 @@ TablePtr CSVReader::readData(
   }
 
   progress.set(int64_t(total), int64_t(total));
-  return b.finalize();
+  auto t = b.finalize();
+  if(!t)
+  {
+    error = budgetError(b.budget());
+    return {};
+  }
+  t->malformed = malformed;
+  return t;
 }
 }
 

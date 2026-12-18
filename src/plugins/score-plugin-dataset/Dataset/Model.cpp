@@ -14,6 +14,10 @@
 
 #include <core/document/Document.hpp>
 
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+
+#include <score/document/DocumentInterface.hpp>
+
 #include <ossia-qt/invoke.hpp>
 #include <ossia/detail/hash_map.hpp>
 #include <ossia/network/dataspace/dataspace_visitors.hpp>
@@ -31,6 +35,10 @@
 #include <Dataset/Readers/MappedFile.hpp>
 #include <Dataset/Settings/Model.hpp>
 #include <Dataset/Units.hpp>
+
+#if defined(SCORE_DATASET_GPU)
+#include <Gfx/TexturePort.hpp>
+#endif
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Dataset::ProcessModel)
@@ -356,6 +364,40 @@ void ProcessModel::setGroups(const ColumnGroups& g)
   rebuildOutlets();
 }
 
+void ProcessModel::setGpuOutputs(const GpuOutputs& o)
+{
+  auto outs = o;
+  normalizeGpuOutputs(outs);
+  if(m_gpuOutputs == outs)
+    return;
+  // The outlets change with the outputs' keys, kinds and names only
+  const bool outlets = !std::ranges::equal(
+      m_gpuOutputs, outs, [](const GpuOutput& a, const GpuOutput& b) {
+    return a.key == b.key && a.kind == b.kind && a.name == b.name;
+  });
+  m_gpuOutputs = std::move(outs);
+  gpuOutputsChanged();
+  if(outlets)
+  {
+    rebuildOutlets();
+    return;
+  }
+  // The same outlets: their layout, said in their description, may change
+  for(const auto& g : m_gpuOutputs)
+    if(auto* port = portWithId<Process::Outlet>(m_outlets, gpuOutletId(g.key)))
+      port->setDescription(gpuOutletDescription(g));
+}
+
+QString ProcessModel::gpuOutletDescription(const GpuOutput& g) const
+{
+  const bool buffer = g.kind == GpuOutputKind::Buffer;
+  QString text = buffer ? tr("A GPU buffer of columns.") : tr("Vertices made of columns.");
+  // The layout as the table is now: what a shader reads
+  if(m_table)
+    text += QStringLiteral("\n") + layoutText(resolveOutput(g, PackRows::of(*m_table)));
+  return text;
+}
+
 std::vector<ProcessModel::ColumnOutput> ProcessModel::columnOutputs() const
 {
   std::vector<ColumnOutput> out;
@@ -491,6 +533,8 @@ void ProcessModel::installTable(TablePtr t)
     selectedColumnsChanged(m_selectedColumns);
   }
   rebuildOutlets();
+  if(m_table)
+    restorePendingCables();
   tableChanged();
   if(m_table)
     setStatus(Status::Ready);
@@ -523,6 +567,87 @@ ProcessModel::OutletChanges::~OutletChanges()
   }
   for(auto* o : std::exchange(p.m_retiredOutlets, {}))
     delete o;
+}
+
+std::vector<OutletCables> ProcessModel::outletCables() const
+{
+  std::vector<OutletCables> res;
+  auto* doc = documentOf(this);
+  if(!doc)
+    return res;
+  for(auto* o : m_outlets)
+  {
+    if(o->cables().empty())
+      continue;
+    auto cables = Dataflow::saveCables({o}, doc->context());
+    if(!cables.empty())
+      res.push_back({o->name(), outletKind(o->id().val()), std::move(cables)});
+  }
+  return res;
+}
+
+void ProcessModel::restoreCablesOnRead(std::vector<OutletCables> c)
+{
+  // No read started (embedded): the outlets do not change
+  if(!m_progress)
+    return;
+  // Several commands of one step can give the same cables
+  const auto pending = [&](const Id<Process::Cable>& id) {
+    for(const auto& o : m_cablesToRestore)
+      for(const auto& [other, data] : o.cables)
+        if(other == id)
+          return true;
+    return false;
+  };
+  for(auto& o : c)
+  {
+    std::erase_if(o.cables, [&](const auto& cable) { return pending(cable.first); });
+    if(!o.cables.empty())
+      m_cablesToRestore.push_back(std::move(o));
+  }
+}
+
+void ProcessModel::forgetCablesToRestore() noexcept
+{
+  m_cablesToRestore.clear();
+}
+
+void ProcessModel::restorePendingCables()
+{
+  if(m_cablesToRestore.empty())
+    return;
+  auto pending = std::move(m_cablesToRestore);
+  m_cablesToRestore.clear();
+  auto* doc = documentOf(this);
+  if(!doc)
+    return;
+  const auto& ctx = doc->context();
+  const auto& cables
+      = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc).cables;
+
+  Dataflow::SerializedCables restore;
+  for(auto& o : pending)
+  {
+    Process::Outlet* port{};
+    for(auto* p : m_outlets)
+      if(p->name() == o.name && outletKind(p->id().val()) == o.kind)
+      {
+        port = p;
+        break;
+      }
+    if(!port)
+      continue;
+    for(auto& [id, data] : o.cables)
+    {
+      if(cables.find(id) != cables.end())
+        continue;
+      data.source = Path<Process::Port>{*port};
+      if(Dataflow::isValidCable(data, ctx))
+        restore.emplace_back(id, std::move(data));
+    }
+  }
+  // After the executor has the new outlets, as a script edit does
+  (void)Dataflow::restoreCables(restore, ctx);
 }
 
 void ProcessModel::setViewMode(ViewMode m)
@@ -579,6 +704,7 @@ void ProcessModel::rebuildOutlets()
     int id;
     QString name;
     QString description;
+    Process::PortType type{Process::PortType::Message};
   };
   const auto outs = columnOutputs();
   std::vector<Wanted> wanted;
@@ -611,6 +737,9 @@ void ProcessModel::rebuildOutlets()
     used.insert("Time");
   if(m_rowIndexOutput)
     used.insert("Index");
+  if(gpuAvailable())
+    for(const auto& g : m_gpuOutputs)
+      used.insert(g.name);
 
   for(const auto& o : outs)
   {
@@ -657,16 +786,26 @@ void ProcessModel::rebuildOutlets()
     wanted.push_back(
         {rowIndexOutletId, QStringLiteral("Index"),
          tr("The index of the row playing in the table, from 0")});
+  if constexpr(gpuAvailable())
+  {
+    for(const auto& g : m_gpuOutputs)
+      wanted.push_back(
+          {gpuOutletId(g.key), QString::fromStdString(g.name), gpuOutletDescription(g),
+           g.kind == GpuOutputKind::Buffer ? Process::PortType::Texture
+                                           : Process::PortType::Geometry});
+  }
 
-  // A wanted outlet takes the outlet of its name, so that the cables of a
-  // column stay with it when it moves in a file read again; else the outlet
-  // of its id, as when a column is renamed in place.
+  // A wanted outlet takes the outlet of its name and kind, so that the
+  // cables of a column stay with it when it moves in a file read again; else
+  // the outlet of its id, as when a column is renamed in place.
   const std::size_t count = m_outlets.size();
   std::vector<bool> taken(count);
   std::vector<Process::Outlet*> chosen(wanted.size());
   for(std::size_t i = 0; i < wanted.size(); i++)
-    for(std::size_t j = 0; j < count; j++)
-      if(!taken[j] && m_outlets[j]->name() == wanted[i].name)
+    for(std::size_t j = 0; j < count && !isGpuOutlet(wanted[i].id); j++)
+      if(!taken[j] && m_outlets[j]->name() == wanted[i].name
+         && m_outlets[j]->type() == wanted[i].type
+         && outletKind(m_outlets[j]->id().val()) == outletKind(wanted[i].id))
       {
         chosen[i] = m_outlets[j];
         taken[j] = true;
@@ -675,7 +814,8 @@ void ProcessModel::rebuildOutlets()
   for(std::size_t i = 0; i < wanted.size(); i++)
     if(!chosen[i])
       for(std::size_t j = 0; j < count; j++)
-        if(!taken[j] && m_outlets[j]->id().val() == wanted[i].id)
+        if(!taken[j] && m_outlets[j]->id().val() == wanted[i].id
+           && m_outlets[j]->type() == wanted[i].type)
         {
           chosen[i] = m_outlets[j];
           taken[j] = true;
@@ -733,7 +873,16 @@ void ProcessModel::rebuildOutlets()
     const auto& w = wanted[i];
     auto* port = chosen[i];
     if(!port)
-      port = new Process::ValueOutlet{w.name, Id<Process::Port>(w.id), this};
+    {
+#if defined(SCORE_DATASET_GPU)
+      if(w.type == Process::PortType::Texture)
+        port = new Gfx::TextureOutlet{w.name, Id<Process::Port>(w.id), this};
+      else if(w.type == Process::PortType::Geometry)
+        port = new Gfx::GeometryOutlet{w.name, Id<Process::Port>(w.id), this};
+      else
+#endif
+        port = new Process::ValueOutlet{w.name, Id<Process::Port>(w.id), this};
+    }
     else
     {
       if(port->id().val() != w.id)
@@ -829,6 +978,7 @@ void ProcessModel::reload()
   if(m_source.isEmpty())
   {
     // As the document saved now: no file, no table
+    m_cablesToRestore.clear();
     if(m_table)
       setTable({});
     setStatus(Status::Empty);
@@ -848,6 +998,7 @@ void ProcessModel::reload()
     reader = readers.forPath(path);
   if(!reader)
   {
+    m_cablesToRestore.clear();
     setStatus(Status::Error, tr("Unsupported file: %1").arg(path));
     return;
   }
@@ -916,6 +1067,7 @@ void ProcessModel::reload()
         self->setTable(std::move(table));
       else
       {
+        self->m_cablesToRestore.clear();
         self->setStatus(Status::Error, error);
       }
     });
@@ -957,6 +1109,7 @@ void DataStreamReader::read(const Dataset::ProcessModel& p)
   m_stream.stream << int8_t(p.m_viewMode) << p.m_stripDelta;
   m_stream.stream << int8_t(p.m_timeOutput) << p.m_rowIndexOutput;
   m_stream << p.m_groups;
+  m_stream << p.m_gpuOutputs;
 
   // A streamed table is not embedded: it is read from its file again
   const bool embedded
@@ -990,6 +1143,8 @@ void DataStreamWriter::write(Dataset::ProcessModel& p)
   m_stream >> p.m_groups;
   if(std::ssize(p.m_groups) > maxColumnGroups)
     p.m_groups.resize(maxColumnGroups);
+  m_stream >> p.m_gpuOutputs;
+  normalizeGpuOutputs(p.m_gpuOutputs);
 
   bool embedded{};
   m_stream >> embedded;
@@ -1055,6 +1210,11 @@ void JSONReader::read(const Dataset::ProcessModel& p)
       stream.EndObject();
     }
     stream.EndArray();
+  }
+  if(!p.m_gpuOutputs.empty())
+  {
+    stream.Key("GpuOutputs");
+    Dataset::writeGpuOutputs(*this, p.m_gpuOutputs);
   }
   if(p.m_storage == Dataset::StorageMode::Embedded && p.m_table && !p.m_stream)
   {
@@ -1145,6 +1305,9 @@ void JSONWriter::write(Dataset::ProcessModel& p)
     }
   }
 
+  p.m_gpuOutputs.clear();
+  if(auto g = obj.tryGet("GpuOutputs"))
+    p.m_gpuOutputs = readGpuOutputs(g->obj);
   if(p.m_storage == StorageMode::Embedded)
     if(auto t = obj.tryGet("Table"); t && t->obj.IsObject())
       p.m_table = deserializeTable(t->obj);

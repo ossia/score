@@ -1,3 +1,5 @@
+// Failed comparisons of the (value, frame) lists show them
+#define CATCH_CONFIG_ENABLE_PAIR_STRINGMAKER
 #include <ossia/dataflow/exec_state_facade.hpp>
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/token_request.hpp>
@@ -11,7 +13,11 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <limits>
+
+// Replaces operator new / delete in this test executable
+#include "AllocCounter.hpp"
 
 using namespace Dataset;
 using namespace Dataset::Playback;
@@ -87,10 +93,12 @@ struct Fixture
         120.};
   }
 
+  //! One buffer, as the graph runs it: begin_execution, then the request.
   void run(dataset_node& n, const ossia::token_request& t)
   {
     for(auto* o : n.root_outputs())
       o->target<ossia::value_port>()->clear();
+    static_cast<ossia::graph_node&>(n).begin_execution();
     static_cast<ossia::graph_node&>(n).run(t, ossia::exec_state_facade{&st});
   }
 
@@ -667,6 +675,7 @@ struct Engine
       }
       for(auto* o : n.root_outputs())
         o->target<ossia::value_port>()->clear();
+      static_cast<ossia::graph_node&>(n).begin_execution();
       static_cast<ossia::graph_node&>(n).run(t, ossia::exec_state_facade{&st});
       for(auto& v : Fixture::out(n, 0))
         out.emplace_back(ossia::convert<float>(v.value), a + v.timestamp);
@@ -1313,5 +1322,405 @@ TEST_CASE(
     CHECK(m->at(1).first == "y");
     CHECK(m->at(2).first == "z");
     CHECK(m->at(2).second == ossia::value{100});
+  }
+}
+
+namespace
+{
+//! (value, frame) of what outlet 0 got in the last run.
+std::vector<std::pair<float, int64_t>> played(dataset_node& n)
+{
+  std::vector<std::pair<float, int64_t>> r;
+  for(auto& v : Fixture::out(n, 0))
+    r.emplace_back(ossia::convert<float>(v.value), v.timestamp);
+  return r;
+}
+
+//! A request for the frames [start, start + length) of a buffer, as the
+//! scenario cuts one when the node plays from date `fromSample`.
+ossia::token_request span(int64_t fromSample, int64_t start, int64_t length)
+{
+  auto t = Fixture::tick(fromSample, fromSample + length);
+  t.start_sample = int32_t(start);
+  t.length_sample = int32_t(length);
+  return t;
+}
+}
+
+TEST_CASE(
+    "Dataset node: a loop stopped at speed 0 stays where it stopped",
+    "[dataset][playback][node]")
+{
+  Fixture f;
+  // 4 rows, 10 ms apart: one loop is 40 ms = 1920 samples
+  const int64_t times[]{0, 10'000'000, 20'000'000, 30'000'000};
+  const float values[]{0, 1, 2, 3};
+  auto n = makeNode(scalarTable(times, values), Timing::Internal, {}, {}, 1.f, true);
+
+  // Into the second repetition, 15 ms in: row 1
+  for(int64_t s = 0; s < 1920 + 720; s += 240)
+    f.run(*n, Fixture::tick(s, s + 240));
+  REQUIRE(n->repetition() == 1);
+  dataset_node::Shown shown;
+  REQUIRE(n->shown.consume(shown));
+  REQUIRE(shown.row == 1);
+
+  // Stopped: the same row, the same repetition, nothing played, tick after tick
+  n->set_speed(0.f);
+  int64_t s = 1920 + 720;
+  for(int k = 0; k < 5; k++, s += 512)
+  {
+    INFO("paused tick " << k);
+    f.run(*n, Fixture::tick(s, s + 512));
+    CHECK(Fixture::out(*n, 0).empty());
+    CHECK(n->repetition() == 1);
+    REQUIRE(n->shown.consume(shown));
+    CHECK(shown.row == 1);
+    CHECK(shown.time == 15'000'000);
+  }
+
+  // Moved while stopped, to 22.5 ms: the row there, at once, in the same
+  // repetition
+  auto& pos = *n->position_in;
+  pos.write_value(0.75f, 0);
+  f.run(*n, Fixture::tick(s, s + 512));
+  pos.clear();
+  s += 512;
+  CHECK(played(*n) == std::vector<std::pair<float, int64_t>>{{2.f, 0}});
+  CHECK(n->repetition() == 1);
+  f.run(*n, Fixture::tick(s, s + 512));
+  s += 512;
+  CHECK(Fixture::out(*n, 0).empty());
+  REQUIRE(n->shown.consume(shown));
+  CHECK(shown.row == 2);
+
+  // Going again: row 3 7.5 ms after, then the next repetition 17.5 ms after
+  n->set_speed(1.f);
+  f.run(*n, Fixture::tick(s, s + 512));
+  CHECK(played(*n) == std::vector<std::pair<float, int64_t>>{{3.f, 360}});
+  CHECK(n->repetition() == 1);
+  f.run(*n, Fixture::tick(s + 512, s + 1024));
+  CHECK(played(*n) == std::vector<std::pair<float, int64_t>>{{0.f, 840 - 512}});
+  CHECK(n->repetition() == 2);
+}
+
+TEST_CASE(
+    "Dataset node: FollowsParent plays each row once, in the tick of its date",
+    "[dataset][playback][node]")
+{
+  Fixture f;
+  SECTION("the last row on the end of a parent of 1 s, over 1.006 s of data")
+  {
+    const int64_t times[]{0, 500'000'000, 1'006'000'000};
+    const float values[]{0, 1, 2};
+    auto n = makeNode(scalarTable(times, values), Timing::FollowsParent);
+    std::vector<std::pair<float, int64_t>> all;
+    for(int64_t s = 0; s < 48000; s += 512)
+    {
+      const int64_t e = std::min<int64_t>(s + 512, 48000);
+      f.run(*n, Fixture::tick(s, e, flicksPerSecond));
+      for(auto [v, fr] : played(*n))
+        all.emplace_back(v, s + fr);
+    }
+    // Row 1 at 500 / 1006 of the parent; row 2 on its end, the last frame
+    const int64_t row1 = std::llround(500'000'000. * (705'600'000. / 1'006'000'000.));
+    CHECK(
+        all
+        == std::vector<std::pair<float, int64_t>>{
+            {0.f, 0}, {1.f, row1 / flicksPerSample}, {2.f, 47999}});
+  }
+
+  SECTION("uneven rows over a parent that no row interval divides")
+  {
+    // 997 rows at uneven times over 3.3 s of data, stretched over 2.77 s;
+    // ticks of 300, 211 and 512 frames, and some cut in two
+    std::vector<int64_t> times;
+    std::vector<float> values;
+    int64_t t = 0;
+    for(int i = 0; i < 997; i++)
+    {
+      times.push_back(t);
+      values.push_back(float(i));
+      t += 1'000'000 + (i * 7919) % 5'000'000;
+    }
+    auto table = scalarTable(times, values);
+    const int64_t parent = 2'770'000'000LL * 705'600'000 / 1'000'000'000;
+    const double k = double(parent) / double(times.back());
+    auto n = makeNode(table, Timing::FollowsParent);
+
+    std::vector<std::pair<float, int64_t>> all;
+    const int lengths[]{300, 211, 512, 77, 435};
+    int64_t s = 0;
+    const int64_t end = parent / flicksPerSample;
+    REQUIRE(end * flicksPerSample == parent);
+    for(int i = 0; s < end; i++)
+    {
+      const int64_t e = std::min<int64_t>(s + lengths[i % 5], end);
+      f.run(*n, Fixture::tick(s, e, parent));
+      for(auto [v, fr] : played(*n))
+        all.emplace_back(v, s + fr);
+      s = e;
+    }
+    // Each row once, on the frame of its date: the date rounded to a flick
+    REQUIRE(all.size() == times.size());
+    int64_t wrong = 0;
+    for(std::size_t i = 0; i < times.size(); i++)
+    {
+      const int64_t due = std::llround(double(times[i]) * k);
+      const int64_t frame = std::min<int64_t>(due / flicksPerSample, end - 1);
+      if(all[i] != std::pair<float, int64_t>{float(i), frame} && wrong++ < 5)
+        UNSCOPED_INFO(
+            "row " << i << ": got " << all[i].first << " at " << all[i].second
+                   << ", expected at " << frame);
+    }
+    CHECK(wrong == 0);
+  }
+}
+
+TEST_CASE(
+    "Dataset node: a loop shorter than a tick plays each of its rows",
+    "[dataset][playback][node]")
+{
+  // Two rows at 4.8 kHz: about 10 frames apart at 48 kHz, a loop of about 20
+  auto t = rateTable(2, 4800.);
+  REQUIRE(computeSpan(*t, {}).loopNs == 416'666);
+  std::vector<std::pair<float, int64_t>> all;
+  Engine e{48000, 512};
+  auto n = makeNode(t, Timing::Internal, {}, {}, 1.f, true);
+  e.play(*n, 0, 4, all);
+
+  // Row 0 then row 1 of each repetition, each on the frame of the flick
+  // nearest to its time (as InternalClock rounds it)
+  std::vector<std::pair<float, int64_t>> expected;
+  for(int64_t k = 0;; k++)
+  {
+    const int64_t ns = (k / 2) * 416'666 + (k % 2 ? 208'333 : 0);
+    const int64_t frame = (ns * 441 + 312) / 625 / flicksPerSample;
+    if(frame >= 4 * 512)
+      break;
+    expected.emplace_back(float(k % 2) + 0.5f, frame);
+  }
+  REQUIRE(expected.size() == 205);
+  CHECK(all.size() == expected.size());
+  int64_t wrong = 0;
+  for(std::size_t k = 0; k < std::min(all.size(), expected.size()); k++)
+    if(all[k] != expected[k] && wrong++ < 5)
+      UNSCOPED_INFO(
+          "event " << k << ": got " << all[k].first << " at " << all[k].second
+                   << ", expected " << expected[k].first << " at " << expected[k].second);
+  CHECK(wrong == 0);
+  CHECK(n->repetition() == 102);
+}
+
+TEST_CASE(
+    "Dataset node: rows much denser than the frames cost the frames, not the rows",
+    "[dataset][playback][node]")
+{
+  Fixture f;
+  SECTION("two million rows at one time: the last one, at once")
+  {
+    constexpr int rows = 2'000'000;
+    TableBuilder b{2};
+    b.setName(0, "x");
+    b.setName(1, "y");
+    for(int i = 0; i < rows; i++)
+    {
+      b.time(0);
+      b.number(0, i, false);
+      b.number(1, -i, false);
+      b.endRow();
+    }
+    auto t = b.finalize();
+    auto n = makeNode(t, Timing::Internal, NodeParams{.maxEventsPerTick = 1});
+
+    const auto t0 = std::chrono::steady_clock::now();
+    f.run(*n, Fixture::tick(0, 512));
+    const auto ms
+        = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
+              .count();
+    CHECK(played(*n) == std::vector<std::pair<float, int64_t>>{{float(rows - 1), 0}});
+    REQUIRE(Fixture::out(*n, 1).size() == 1);
+    CHECK(Fixture::out(*n, 1)[0].value == ossia::value{float(1 - rows)});
+    // A row at a time over 2 M rows takes tens of milliseconds even
+    // optimized; the frames, microseconds
+    INFO(ms << " ms");
+    CHECK(ms < 5.);
+    dataset_node::Shown shown;
+    REQUIRE(n->shown.consume(shown));
+    CHECK(shown.groupFirst == 0);
+    CHECK(shown.groupLast == rows - 1);
+  }
+
+  SECTION("in one frame, skipped cells: the last valid one of each column")
+  {
+    // 8 rows at one time; x is missing in the last 3, y only in the last
+    const int64_t times[]{0, 0, 0, 0, 0, 0, 0, 0};
+    TableBuilder b{2};
+    b.setName(0, "x");
+    b.setName(1, "y");
+    for(int i = 0; i < 8; i++)
+    {
+      b.time(times[i]);
+      if(i >= 5)
+        b.missing(0);
+      else
+        b.number(0, i, false);
+      if(i == 7)
+        b.missing(1);
+      else
+        b.number(1, 10 + i, false);
+      b.endRow();
+    }
+    const std::vector<NodeOutput> outs{
+        {NodeOutput::Column, 0}, {NodeOutput::Column, 1}, {NodeOutput::Flags, -1},
+        {NodeOutput::RowIndex, -1}};
+    auto n = makeNode(
+        b.finalize(), Timing::Internal, NodeParams{.missing = MissingPolicy::Flag}, outs);
+    f.run(*n, Fixture::tick(0, 512));
+    CHECK(played(*n) == std::vector<std::pair<float, int64_t>>{{4.f, 0}});
+    REQUIRE(Fixture::out(*n, 1).size() == 1);
+    CHECK(Fixture::out(*n, 1)[0].value == ossia::value{16.f});
+    REQUIRE(Fixture::out(*n, 2).size() == 1);
+    CHECK(
+        Fixture::out(*n, 2)[0].value
+        == ossia::value{std::vector<ossia::value>{std::string("x"), std::string("y")}});
+    REQUIRE(Fixture::out(*n, 3).size() == 1);
+    CHECK(Fixture::out(*n, 3)[0].value == ossia::value{7});
+  }
+}
+
+TEST_CASE(
+    "Dataset node: the controls take effect on the sample they come on",
+    "[dataset][playback][node]")
+{
+  Fixture f;
+  // 1000 rows 1 ms apart: row k due at k · 48 frames; 999 ms of data
+  auto n = makeNode(millisecondRows(1000), Timing::Internal);
+  auto& pos = *n->position_in;
+  using Played = std::vector<std::pair<float, int64_t>>;
+
+  // As for a jump of the transport, the row there is played at once when no
+  // row comes before the next control or the end of the tick.
+  SECTION("a jump at 488 of 512: the rows before it, then the row there, at 488")
+  {
+    pos.write_value(0.5f, 488);
+    f.run(*n, Fixture::tick(0, 512));
+    pos.clear();
+    Played expected;
+    for(int k = 0; k <= 10; k++)
+      expected.emplace_back(float(k), k * 48);
+    // 499.5 ms: row 499 now; row 500 0.5 ms later, on the next tick's first frame
+    expected.emplace_back(499.f, 488);
+    CHECK(played(*n) == expected);
+    f.run(*n, Fixture::tick(512, 1024));
+    REQUIRE(!played(*n).empty());
+    CHECK(played(*n).front() == std::pair{500.f, int64_t(0)});
+  }
+
+  SECTION("two jumps in a tick, in the order of their samples")
+  {
+    pos.write_value(0.75f, 300);
+    pos.write_value(0.25f, 100);
+    f.run(*n, Fixture::tick(0, 512));
+    pos.clear();
+    // 249.75 ms at 100, 749.25 ms at 300
+    const Played expected{{0.f, 0},     {1.f, 48},    {2.f, 96},    {250.f, 112},
+                          {251.f, 160}, {252.f, 208}, {253.f, 256}, {750.f, 336},
+                          {751.f, 384}, {752.f, 432}, {753.f, 480}};
+    CHECK(played(*n) == expected);
+  }
+
+  SECTION("the speed doubled at 256")
+  {
+    n->speed_in->write_value(2.f, 256);
+    f.run(*n, Fixture::tick(0, 512));
+    n->speed_in->clear();
+    Played expected;
+    for(int k = 0; k <= 5; k++)
+      expected.emplace_back(float(k), k * 48);
+    for(int k = 6; k <= 15; k++)
+      expected.emplace_back(float(k), k * 24 + 128);
+    CHECK(played(*n) == expected);
+  }
+
+  SECTION("a buffer in two requests: the jump in the one that holds its sample, once")
+  {
+    pos.write_value(0.5f, 300);
+    for(auto* o : n->root_outputs())
+      o->target<ossia::value_port>()->clear();
+    static_cast<ossia::graph_node&>(*n).begin_execution();
+    static_cast<ossia::graph_node&>(*n).run(span(0, 0, 256), ossia::exec_state_facade{&f.st});
+    static_cast<ossia::graph_node&>(*n).run(
+        span(256, 256, 256), ossia::exec_state_facade{&f.st});
+    pos.clear();
+    const Played expected{{0.f, 0},     {1.f, 48},    {2.f, 96},    {3.f, 144},
+                          {4.f, 192},   {5.f, 240},   {6.f, 288},   {500.f, 324},
+                          {501.f, 372}, {502.f, 420}, {503.f, 468}};
+    CHECK(played(*n) == expected);
+  }
+
+  SECTION("a jump before the node's request: at its first sample")
+  {
+    pos.write_value(0.5f, 100);
+    for(auto* o : n->root_outputs())
+      o->target<ossia::value_port>()->clear();
+    static_cast<ossia::graph_node&>(*n).begin_execution();
+    static_cast<ossia::graph_node&>(*n).run(
+        span(0, 256, 256), ossia::exec_state_facade{&f.st});
+    pos.clear();
+    const Played expected{
+        {500.f, 280}, {501.f, 328}, {502.f, 376}, {503.f, 424}, {504.f, 472}};
+    CHECK(played(*n) == expected);
+  }
+}
+
+TEST_CASE(
+    "Dataset node: a tick of scalars does not allocate", "[dataset][playback][node]")
+{
+  //! Allocations of the node's run over `ticks` ticks of `frames`.
+  const auto allocations = [](dataset_node& n, Fixture& f, int ticks, int frames) {
+    int count = 0;
+    for(int k = 0; k < ticks; k++)
+    {
+      for(auto* o : n.root_outputs())
+        o->target<ossia::value_port>()->clear();
+      static_cast<ossia::graph_node&>(n).begin_execution();
+      alloc_counter::scope scope;
+      static_cast<ossia::graph_node&>(n).run(
+          Fixture::tick(int64_t(k) * frames, int64_t(k + 1) * frames),
+          ossia::exec_state_facade{&f.st});
+      count += scope.allocations();
+    }
+    return count;
+  };
+
+  SECTION("a row per frame in buffers of 2048")
+  {
+    Fixture f;
+    f.st.bufferSize = 2048;
+    auto n = std::make_shared<dataset_node>(
+        rateTable(48000, 48000.), std::vector<NodeOutput>{{NodeOutput::Column, 0}},
+        Timing::Internal, RowRange{}, NodeParams{}, 1.f, false, 2048);
+    CHECK(allocations(*n, f, 4, 2048) == 0);
+    CHECK(Fixture::out(*n, 0).size() == 2048);
+  }
+
+  SECTION("a loop of two rows, repeated through the tick")
+  {
+    Fixture f;
+    auto n = makeNode(rateTable(2, 4800.), Timing::Internal, {}, {}, 1.f, true);
+    CHECK(allocations(*n, f, 4, 512) == 0);
+    CHECK(Fixture::out(*n, 0).size() >= 50);
+  }
+
+  SECTION("more events per tick asked for while playing")
+  {
+    Fixture f;
+    auto n = makeNode(
+        rateTable(48000, 48000.), Timing::Internal, NodeParams{.maxEventsPerTick = 4});
+    CHECK(allocations(*n, f, 2, 512) == 0);
+    n->set_params(NodeParams{});
+    CHECK(allocations(*n, f, 2, 512) == 0);
+    CHECK(Fixture::out(*n, 0).size() == 512);
   }
 }

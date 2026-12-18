@@ -572,3 +572,224 @@ void DataStreamWriter::write(Dataset::RowRange& r)
   m_stream.stream >> first >> last;
   r = {first, last};
 }
+
+namespace
+{
+template <typename E>
+E boundedEnum(int v, E last, E fallback) noexcept
+{
+  return v >= 0 && v <= int(last) ? E(v) : fallback;
+}
+
+constexpr int32_t maxWindowRows = 1 << 30;
+}
+
+void TSerializer<DataStream, Dataset::GpuOutput>::readFrom(
+    DataStream::Serializer& s, const Dataset::GpuOutput& o)
+{
+  auto& st = s.stream();
+  st.stream << qint32(o.key) << qint8(o.kind);
+  st << QString::fromStdString(o.name);
+  st.stream << qint8(o.packing) << qint32(o.stride) << qint8(o.primitive)
+            << qint8(o.extent) << qint32(o.windowRows) << qint32(o.fields.size());
+  for(const auto& f : o.fields)
+  {
+    st << QString::fromStdString(f.name);
+    st.stream << qint8(f.semantic) << qint8(f.type) << qint32(f.binding)
+              << qint32(f.sources.size());
+    for(const auto& src : f.sources)
+    {
+      st.stream << qint8(src.kind);
+      st << QString::fromStdString(src.column);
+      st.stream << qint32(src.index) << qint32(src.component) << src.constant;
+    }
+  }
+}
+
+void TSerializer<DataStream, Dataset::GpuOutput>::writeTo(
+    DataStream::Deserializer& s, Dataset::GpuOutput& o)
+{
+  using namespace Dataset;
+  auto& st = s.stream();
+  o = {};
+  qint32 key{}, stride{}, window{}, fields{};
+  qint8 kind{}, packing{}, primitive{}, extent{};
+  QString name;
+  st.stream >> key >> kind;
+  st >> name;
+  st.stream >> packing >> stride >> primitive >> extent >> window >> fields;
+  o.key = key;
+  o.kind = boundedEnum(kind, GpuOutputKind::Geometry, GpuOutputKind::Buffer);
+  o.name = name.toStdString();
+  o.packing = boundedEnum(packing, GpuPacking::Custom, GpuPacking::Std430);
+  o.stride = stride;
+  o.primitive = boundedEnum(primitive, GpuPrimitive::Triangles, GpuPrimitive::Points);
+  o.extent = boundedEnum(extent, GpuExtent::Window, GpuExtent::All);
+  o.windowRows = std::clamp<int32_t>(window, 0, maxWindowRows);
+  for(qint32 i = 0; i < fields && st.stream.status() == QDataStream::Ok; i++)
+  {
+    GpuField f;
+    QString fname;
+    qint8 semantic{}, type{};
+    qint32 binding{}, sources{};
+    st >> fname;
+    st.stream >> semantic >> type >> binding >> sources;
+    f.name = fname.toStdString();
+    f.semantic = boundedEnum(semantic, GpuSemantic::Custom, GpuSemantic::Custom);
+    f.type = boundedEnum(type, GpuScalar::I32, GpuScalar::F32);
+    f.binding = binding;
+    for(qint32 k = 0; k < sources && st.stream.status() == QDataStream::Ok; k++)
+    {
+      GpuSource src;
+      qint8 skind{};
+      QString column;
+      qint32 index{}, component{};
+      st.stream >> skind;
+      st >> column;
+      st.stream >> index >> component >> src.constant;
+      src.kind = boundedEnum(skind, GpuSource::Constant, GpuSource::Constant);
+      src.column = column.toStdString();
+      src.index = index;
+      src.component = component;
+      if(std::ssize(f.sources) < maxFieldSources)
+        f.sources.push_back(std::move(src));
+    }
+    if(std::ssize(o.fields) < maxGpuFields)
+      o.fields.push_back(std::move(f));
+  }
+}
+
+namespace Dataset
+{
+void writeGpuOutputs(JSONReader& r, const GpuOutputs& outs)
+{
+  auto& stream = r.stream;
+  const auto str = [&](const std::string& v) {
+    stream.String(v.data(), rapidjson::SizeType(v.size()));
+  };
+  stream.StartArray();
+  for(const auto& o : outs)
+  {
+    stream.StartObject();
+    stream.Key("Key");
+    stream.Int(o.key);
+    stream.Key("Kind");
+    stream.Int(int(o.kind));
+    stream.Key("Name");
+    str(o.name);
+    stream.Key("Packing");
+    stream.Int(int(o.packing));
+    stream.Key("Stride");
+    stream.Int(o.stride);
+    stream.Key("Primitive");
+    stream.Int(int(o.primitive));
+    stream.Key("Extent");
+    stream.Int(int(o.extent));
+    stream.Key("Window");
+    stream.Int(o.windowRows);
+    stream.Key("Fields");
+    stream.StartArray();
+    for(const auto& f : o.fields)
+    {
+      stream.StartObject();
+      stream.Key("Name");
+      str(f.name);
+      stream.Key("Semantic");
+      stream.Int(int(f.semantic));
+      stream.Key("Type");
+      stream.Int(int(f.type));
+      stream.Key("Binding");
+      stream.Int(f.binding);
+      stream.Key("Sources");
+      stream.StartArray();
+      for(const auto& src : f.sources)
+      {
+        stream.StartObject();
+        stream.Key("Kind");
+        stream.Int(int(src.kind));
+        stream.Key("Column");
+        str(src.column);
+        stream.Key("Index");
+        stream.Int(src.index);
+        stream.Key("Component");
+        stream.Int(src.component);
+        stream.Key("Constant");
+        stream.Double(src.constant);
+        stream.EndObject();
+      }
+      stream.EndArray();
+      stream.EndObject();
+    }
+    stream.EndArray();
+    stream.EndObject();
+  }
+  stream.EndArray();
+}
+
+GpuOutputs readGpuOutputs(const rapidjson::Value& v)
+{
+  GpuOutputs outs;
+  if(!v.IsArray())
+    return outs;
+  const auto integer = [](const rapidjson::Value& o, const char* key, int fallback) {
+    auto it = o.FindMember(key);
+    return it != o.MemberEnd() && it->value.IsInt() ? it->value.GetInt() : fallback;
+  };
+  const auto text = [](const rapidjson::Value& o, const char* key) {
+    auto it = o.FindMember(key);
+    return it != o.MemberEnd() && it->value.IsString()
+               ? std::string(it->value.GetString(), it->value.GetStringLength())
+               : std::string{};
+  };
+  for(const auto& ov : v.GetArray())
+  {
+    if(!ov.IsObject())
+      continue;
+    GpuOutput o;
+    o.key = integer(ov, "Key", -1);
+    o.kind = boundedEnum(integer(ov, "Kind", 0), GpuOutputKind::Geometry, GpuOutputKind::Buffer);
+    o.name = text(ov, "Name");
+    o.packing = boundedEnum(integer(ov, "Packing", 0), GpuPacking::Custom, GpuPacking::Std430);
+    o.stride = integer(ov, "Stride", 0);
+    o.primitive
+        = boundedEnum(integer(ov, "Primitive", 0), GpuPrimitive::Triangles, GpuPrimitive::Points);
+    o.extent = boundedEnum(integer(ov, "Extent", 0), GpuExtent::Window, GpuExtent::All);
+    o.windowRows = std::clamp<int32_t>(integer(ov, "Window", 1024), 0, maxWindowRows);
+    if(auto fs = ov.FindMember("Fields"); fs != ov.MemberEnd() && fs->value.IsArray())
+    {
+      for(const auto& fv : fs->value.GetArray())
+      {
+        if(!fv.IsObject() || std::ssize(o.fields) >= maxGpuFields)
+          continue;
+        GpuField f;
+        f.name = text(fv, "Name");
+        f.semantic
+            = boundedEnum(integer(fv, "Semantic", 0), GpuSemantic::Custom, GpuSemantic::Custom);
+        f.type = boundedEnum(integer(fv, "Type", 0), GpuScalar::I32, GpuScalar::F32);
+        f.binding = integer(fv, "Binding", 0);
+        if(auto ss = fv.FindMember("Sources"); ss != fv.MemberEnd() && ss->value.IsArray())
+        {
+          for(const auto& sv : ss->value.GetArray())
+          {
+            if(!sv.IsObject() || std::ssize(f.sources) >= maxFieldSources)
+              continue;
+            GpuSource src;
+            src.kind = boundedEnum(
+                integer(sv, "Kind", 0), GpuSource::Constant, GpuSource::Constant);
+            src.column = text(sv, "Column");
+            src.index = integer(sv, "Index", -1);
+            src.component = integer(sv, "Component", 0);
+            if(auto c = sv.FindMember("Constant"); c != sv.MemberEnd() && c->value.IsNumber())
+              src.constant = float(c->value.GetDouble());
+            f.sources.push_back(std::move(src));
+          }
+        }
+        o.fields.push_back(std::move(f));
+      }
+    }
+    outs.push_back(std::move(o));
+  }
+  normalizeGpuOutputs(outs);
+  return outs;
+}
+}

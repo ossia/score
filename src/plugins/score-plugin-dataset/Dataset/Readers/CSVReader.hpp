@@ -22,6 +22,10 @@ public:
   //! False at the end of the data.
   bool next(std::vector<std::string_view>& fields);
   std::size_t position() const noexcept { return m_pos; }
+  //! Records read so far: the one next() just gave, from 1.
+  int64_t records() const noexcept { return m_records; }
+  //! The record next() just gave has a quote that is never closed.
+  bool unterminated() const noexcept { return m_unterminated; }
 
 private:
   struct Field
@@ -34,7 +38,9 @@ private:
 
   std::string_view m_data;
   std::size_t m_pos{};
+  int64_t m_records{};
   char m_delim{};
+  bool m_unterminated{};
   std::string m_scratch;
   std::vector<Field> m_fields;
 };

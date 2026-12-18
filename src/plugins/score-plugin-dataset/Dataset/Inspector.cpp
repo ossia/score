@@ -28,18 +28,22 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QLocale>
 #include <QMenu>
 #include <QPointer>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStandardItemModel>
+#include <Dataset/TableEdit.hpp>
 #include <QToolButton>
 #include <QUrl>
+#include <QVBoxLayout>
 
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/Units.hpp>
 #include <Dataset/ConvertToAutomations.hpp>
+#include <Dataset/GpuOutputsEditor.hpp>
 #include <Dataset/ImportDialog.hpp>
 #include <Dataset/Segmented.hpp>
 
@@ -80,6 +84,8 @@ InspectorWidget::InspectorWidget(
     row->setSpacing(2);
     m_source = new ChipButton{QString{}, this};
     m_source->setObjectName(QStringLiteral("source"));
+    // A name read from its start, its middle elided when long
+    static_cast<ChipButton*>(m_source)->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     m_source->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     row->addWidget(m_source, 1);
     auto* more = new ChipButton{QStringLiteral("⋯"), this};
@@ -150,6 +156,33 @@ InspectorWidget::InspectorWidget(
            "part at a time. Rows that were not read in time when they played are "
            "missed: their outlets keep their last value."));
     form->addRow(m_streamInfo);
+
+    m_malformed = new QLabel{this};
+    m_malformed->setObjectName(QStringLiteral("malformed"));
+    m_malformed->setWordWrap(true);
+    m_malformed->setToolTip(tr("Records of the file that were not as they should be, read anyway"));
+    form->addRow(m_malformed);
+
+    // Too large to be played from the file: the user decides, knowing the size
+    m_tooLarge = new QWidget{this};
+    m_tooLarge->setObjectName(QStringLiteral("tooLarge"));
+    auto* tooLarge = new QVBoxLayout{m_tooLarge};
+    tooLarge->setContentsMargins(0, 0, 0, 0);
+    m_tooLargeText = new QLabel{m_tooLarge};
+    m_tooLargeText->setObjectName(QStringLiteral("tooLargeText"));
+    m_tooLargeText->setWordWrap(true);
+    tooLarge->addWidget(m_tooLargeText);
+    m_loadWhole = new QPushButton{m_tooLarge};
+    m_loadWhole->setObjectName(QStringLiteral("loadWhole"));
+    m_loadWhole->setToolTip(
+        tr("Read the whole file into memory, over the memory budget. It stays read "
+           "whole until another file is chosen."));
+    tooLarge->addWidget(m_loadWhole);
+    form->addRow(m_tooLarge);
+    connect(m_loadWhole, &QPushButton::clicked, this, [this] {
+      const_cast<ProcessModel&>(process()).loadWholeFile();
+    });
+    m_sourceForm = form;
     con(proc, &ProcessModel::streamMissesChanged, this, [this] { updateStorage(); });
     (void)sec;
   }
@@ -244,7 +277,7 @@ InspectorWidget::InspectorWidget(
     m_missing->addItems(
         {tr("Hold the last value"), tr("Interpolate"), tr("Skip"), tr("Skip and flag")});
     m_missing->setToolTip(tr("What a missing cell plays. Flag adds a Flags outlet."));
-    form->addRow(tr("Missing"), m_missing);
+    form->addRow(tr("Missing values"), m_missing);
     connect(m_missing, &QComboBox::currentIndexChanged, this, [this](int i) {
       if(MissingPolicy(i) != process().missing())
         m_disp.submit(new SetMissing{process(), MissingPolicy(i), m_ctx});
@@ -252,6 +285,8 @@ InspectorWidget::InspectorWidget(
 
     auto* advanced = new score::CollapsibleSection{tr("Advanced"), this};
     advanced->setObjectName(QStringLiteral("advanced"));
+    // As far from the row above as a section is from the one before it
+    advanced->setContentsMargins(0, 6, 0, 0);
     auto* advForm = new Inspector::Layout;
     advanced->setContentLayout(advForm, score::CollapsibleSection::Margins::Column);
     form->addRow(advanced);
@@ -304,15 +339,53 @@ InspectorWidget::InspectorWidget(
   // Columns
   {
     auto [sec, form] = section(tr("Columns"));
-    m_columnSearch = new QLineEdit{this};
-    m_columnSearch->setObjectName(QStringLiteral("columnSearch"));
-    m_columnSearch->setPlaceholderText(tr("Search"));
-    m_columnSearch->setClearButtonEnabled(true);
-    form->addRow(m_columnSearch);
+    {
+      auto* row = new QHBoxLayout;
+      row->setSpacing(2);
+      m_columnSearch = new QLineEdit{this};
+      m_columnSearch->setObjectName(QStringLiteral("columnSearch"));
+      m_columnSearch->setPlaceholderText(tr("Search"));
+      m_columnSearch->setClearButtonEnabled(true);
+      row->addWidget(m_columnSearch, 1);
+      row->addStretch(0);
+      // Of the columns shown: all of them, or none until one is checked
+      m_allColumns = new QPushButton{tr("All"), this};
+      m_allColumns->setObjectName(QStringLiteral("allColumns"));
+      m_allColumns->setToolTip(tr("An outlet for each column shown"));
+      m_noColumns = new QPushButton{tr("None"), this};
+      m_noColumns->setObjectName(QStringLiteral("noColumns"));
+      m_noColumns->setToolTip(tr("Uncheck the columns shown, then check the ones to keep"));
+      row->addWidget(m_allColumns);
+      row->addWidget(m_noColumns);
+      form->addRow(row);
+      const auto checkShown = [this](Qt::CheckState state) {
+        {
+          const QSignalBlocker b{m_columns};
+          for(int i = 0; i < m_columns->count(); i++)
+            if(!m_columns->item(i)->isHidden())
+              m_columns->item(i)->setCheckState(state);
+        }
+        // None leaves nothing to submit until a column is checked again
+        bool any = false;
+        for(int i = 0; i < m_columns->count() && !any; i++)
+          any = m_columns->item(i)->checkState() == Qt::Checked;
+        if(any)
+          submitColumns();
+      };
+      connect(m_allColumns, &QPushButton::clicked, this, [checkShown] {
+        checkShown(Qt::Checked);
+      });
+      connect(m_noColumns, &QPushButton::clicked, this, [checkShown] {
+        checkShown(Qt::Unchecked);
+      });
+    }
     m_columns = new QListWidget{this};
     m_columns->setObjectName(QStringLiteral("columns"));
     m_columns->setToolTip(tr("Checked: the column has an outlet"));
     m_columns->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    // Elided in their middle rather than scrolled sideways
+    m_columns->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_columns->setTextElideMode(Qt::ElideMiddle);
     form->addRow(m_columns);
     m_columns->setSelectionMode(QAbstractItemView::ExtendedSelection);
     connect(m_columns, &QListWidget::itemChanged, this, [this] { submitColumns(); });
@@ -323,12 +396,10 @@ InspectorWidget::InspectorWidget(
     // Columns of one number each, as one vector outlet
     auto* groupRow = new QHBoxLayout;
     groupRow->setSpacing(2);
-    m_group = new QToolButton{this};
+    m_group = new QPushButton{tr("Group as"), this};
     m_group->setObjectName(QStringLiteral("group"));
-    m_group->setText(tr("Group as…"));
     m_group->setToolTip(
         tr("The columns selected (2 to 4 numbers) as one vector outlet, with a unit"));
-    m_group->setPopupMode(QToolButton::InstantPopup);
     m_group->setMenu(new QMenu{m_group});
     connect(m_group->menu(), &QMenu::aboutToShow, this, [this] {
       auto* menu = m_group->menu();
@@ -407,28 +478,27 @@ InspectorWidget::InspectorWidget(
     (void)sec;
   }
 
-  // Actions
+  // Conversion: an action of its own, not a setting of a section
   {
-    auto* row = new QHBoxLayout;
-    row->setContentsMargins(0, 4, 0, 0);
-    m_editor = new QPushButton{tr("Edit…"), this};
-    m_editor->setObjectName(QStringLiteral("editor"));
-    m_editor->setToolTip(tr("The rows and their statistics, a filter, the rows played"));
-    row->addWidget(m_editor);
-    connect(m_editor, &QPushButton::clicked, this, [this] {
-      Process::setupExternalUI(const_cast<ProcessModel&>(process()), m_ctx, true);
-    });
-
+    auto [sec, form] = section(tr("Convert"));
+    sec->setObjectName(QStringLiteral("convertSection"));
     m_convert = new QPushButton{tr("To automations…"), this};
     m_convert->setObjectName(QStringLiteral("convert"));
-    row->addWidget(m_convert);
+    form->addRow(m_convert);
     connect(m_convert, &QPushButton::clicked, this, [this] {
       // The action of the process's menu, as the plug-ins registered it
       auto& actions = m_ctx.app.interfaces<Process::OfflineActionList>();
       if(auto* act = actions.get(ConvertToAutomations::static_concreteKey()))
         act->apply(const_cast<ProcessModel&>(process()), m_ctx);
     });
-    lay->addLayout(row);
+  }
+
+  // GPU: with the gfx plug-in
+  if constexpr(ProcessModel::gpuAvailable())
+  {
+    auto [sec, form] = section(tr("GPU"));
+    sec->setObjectName(QStringLiteral("gpu"));
+    form->addRow(new GpuOutputsEditor{proc, ctx, this});
   }
 
   con(proc, &ProcessModel::sourceChanged, this, [this] {
@@ -498,6 +568,39 @@ InspectorWidget::InspectorWidget(
   updateStorage();
   updateRecipe();
   updateColumns();
+  alignLabels();
+}
+
+void InspectorWidget::alignLabels()
+{
+  // One column of labels for every section: the fields start at one x. A
+  // section in a section is indented by the triangle of its header.
+  struct Label
+  {
+    QWidget* label;
+    int indent;
+  };
+  std::vector<Label> labels;
+  int widest = 0;
+  for(auto* form : findChildren<QFormLayout*>())
+  {
+    int depth = 0;
+    for(auto* w = form->parentWidget(); w && w != this; w = w->parentWidget())
+      depth += qobject_cast<score::CollapsibleSection*>(w) != nullptr;
+    const int indent = std::max(0, depth - 1) * score::FlatHeaderButton::arrowX;
+    for(int r = 0; r < form->rowCount(); r++)
+    {
+      auto* item = form->itemAt(r, QFormLayout::LabelRole);
+      auto* label = item ? item->widget() : nullptr;
+      if(!label)
+        continue;
+      label->setMinimumWidth(0);
+      widest = std::max(widest, label->sizeHint().width() + indent);
+      labels.push_back({label, indent});
+    }
+  }
+  for(const auto& l : labels)
+    l.label->setMinimumWidth(widest - l.indent);
 }
 
 InspectorWidget::~InspectorWidget() = default;
@@ -573,12 +676,32 @@ void InspectorWidget::updateStorage()
     if(p.streamMisses() > 0)
       text += tr(", %1 missed").arg(p.streamMisses());
     m_streamInfo->setText(text);
-    m_streamInfo->setVisible(true);
+    m_sourceForm->setRowVisible(m_streamInfo, true);
   }
   else
   {
     m_streamInfo->clear();
-    m_streamInfo->setVisible(false);
+    // The row, not only its label: no gap where it is not
+    m_sourceForm->setRowVisible(m_streamInfo, false);
+  }
+
+  {
+    const QString bad
+        = p.table() ? malformedText(p.table()->malformed) : QString{};
+    m_malformed->setText(bad.isEmpty() ? bad : QStringLiteral("⚠ ") + bad);
+    m_sourceForm->setRowVisible(m_malformed, !bad.isEmpty());
+  }
+
+  if(const int64_t whole = p.wholeFileSize(); whole > 0 && p.status() == ProcessModel::Status::Error)
+  {
+    m_tooLargeText->setText(p.loadError());
+    m_loadWhole->setText(
+        tr("Load the whole file anyway (%1)").arg(QLocale{}.formattedDataSize(whole)));
+    m_sourceForm->setRowVisible(m_tooLarge, true);
+  }
+  else
+  {
+    m_sourceForm->setRowVisible(m_tooLarge, false);
   }
 }
 
@@ -724,8 +847,10 @@ void InspectorWidget::updateColumns()
   {
     const auto& c = t->columns[i];
     QString label = QString::fromStdString(c.name);
-    if(!c.unit.empty())
-      label += QStringLiteral(" (%1)").arg(unitLabel(c.unit));
+    // Its unit and type, as the editor's card says them
+    QString detail = c.unit.empty() ? QString{} : unitLabel(c.unit) + QStringLiteral(", ");
+    detail += columnTypeText(c);
+    label += QStringLiteral(" (%1)").arg(detail);
     if(groupOf[i] >= 0)
       label += QStringLiteral("  → %1").arg(
           QString::fromStdString(process().groups()[groupOf[i]].name));
@@ -773,10 +898,16 @@ void InspectorWidget::updateGroupButtons()
 
 void InspectorWidget::fitColumns()
 {
-  // As tall as its rows up to ten, then scrolled: a list is not one row tall
+  // As tall as its rows up to maxColumnRows, then scrolled: a list is not one
+  // row tall
   const int n = m_columns->count();
-  const int row = n > 0 ? m_columns->sizeHintForRow(0) : m_columns->fontMetrics().height() + 4;
-  m_columns->setFixedHeight(std::clamp(n, 1, maxColumnRows) * row + 2 * m_columns->frameWidth());
+  const int shown = std::clamp(n, 1, maxColumnRows);
+  int height = 0;
+  for(int i = 0; i < shown; i++)
+    height += i < n ? m_columns->sizeHintForRow(i) : m_columns->fontMetrics().height() + 4;
+  const QMargins m = m_columns->contentsMargins();
+  m_columns->setFixedHeight(
+      height + 2 * m_columns->frameWidth() + m.top() + m.bottom() + 2 * m_columns->spacing());
   m_columnSearch->setVisible(n > searchColumns);
   updateGroupButtons();
 }
