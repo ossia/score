@@ -154,6 +154,43 @@ Database::Database()
   rescan();
 }
 
+/**
+ * The packages folder as the scan found it.
+ *
+ * Both the roots and their source directories, because a package install moves
+ * the mtime of the folder that gains a directory, and a source directory
+ * gaining a description moves its own. Paths are part of the stamp, so one
+ * appearing or disappearing is a change even when no mtime moved.
+ */
+Database::Stamp Database::stampOf(const std::vector<QString>& roots)
+{
+  Stamp stamp;
+  const auto note = [&stamp](const QString& dir) {
+    stamp.emplace_back(dir, QFileInfo{dir}.lastModified().toMSecsSinceEpoch());
+  };
+
+  // The folder the package is installed into: it is what gains a directory.
+  note(score::AppContext().settings<Library::Settings::Model>().getPackagesPath());
+
+  for(const auto& root : roots)
+  {
+    note(root);
+    QDirIterator sources{
+        root, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::FollowSymlinks};
+    while(sources.hasNext())
+      note(sources.next());
+  }
+
+  std::sort(stamp.begin(), stamp.end());
+  return stamp;
+}
+
+void Database::refreshIfStale()
+{
+  if(stampOf(libraryPaths()) != m_stamp)
+    rescan();
+}
+
 void Database::rescan()
 {
   m_devices.clear();
@@ -179,7 +216,8 @@ void Database::rescan()
         path, source, source + "/" + QFileInfo{path}.fileName(), std::move(*parsed)});
   };
 
-  for(const auto& root : libraryPaths())
+  const auto roots = libraryPaths();
+  for(const auto& root : roots)
   {
     QDirIterator sources{
         root, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::FollowSymlinks};
@@ -193,6 +231,10 @@ void Database::rescan()
   }
 
   std::sort(m_devices.begin(), m_devices.end(), lessThan);
+
+  // Taken after the scan, so a write that lands during it is seen as a change
+  // next time rather than being missed.
+  m_stamp = stampOf(roots);
 }
 
 const DeviceEntry* Database::find(const QString& identity) const noexcept

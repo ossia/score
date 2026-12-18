@@ -844,6 +844,10 @@ MCUDevice::makeMidiDeviceMapProtocol(const MCUSpecificSettings& set)
     return {};
   }
 
+  // Likewise on connection: a score naming a description can be opened before
+  // the package that carries it is installed, and reconnecting must find it.
+  MIDIDevices::Database::instance().refreshIfStale();
+
   MIDIDevices::ProtocolSettings conf;
   conf.api = set.api;
   if(!set.input_handle.empty())

@@ -337,3 +337,56 @@ TEST_CASE("taking the last device off the port leaves it empty", "[mididevice][g
     CHECK(midi.maps.empty());
   });
 }
+
+TEST_CASE("a package installed after the first scan is found", "[mididevice][gui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    // An empty packages folder, scanned: this is score started before the
+    // MIDI device maps package exists, which is every first run.
+    const QString root = QDir::tempPath() + "/score-tests/midi-device-late-install";
+    QDir{root}.removeRecursively();
+    REQUIRE(QDir{}.mkpath(root + "/packages"));
+
+    ctx.settings<Library::Settings::Model>().setRootPath(root);
+
+    auto& db = Protocols::MIDIDevices::Database::instance();
+    db.rescan();
+    REQUIRE(db.devices().empty());
+
+    // The package manager unpacks into that folder, from inside this very
+    // process: nothing restarts, and nothing tells the database.
+    const QString dir = root + "/packages/midi-device-maps/maps/test";
+    REQUIRE(QDir{}.mkpath(dir));
+    QFile f{dir + "/m1.midimap.json"};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(map("Korg", "M1"));
+    f.close();
+
+    // Reading the database again must not keep answering from the old scan.
+    db.refreshIfStale();
+    REQUIRE(db.devices().size() == 1);
+    CHECK(db.devices()[0].name() == "M1");
+
+    // And the dialog that lists them shows it without a restart.
+    auto* factory = ctx.interfaces<Device::ProtocolFactoryList>().get(
+        Protocols::MCUProtocolFactory::static_concreteKey());
+    REQUIRE(factory);
+    std::unique_ptr<Device::ProtocolSettingsWidget> widget{
+        factory->makeSettingsWidget()};
+    REQUIRE(widget);
+
+    auto* picker = widget->findChild<QTreeView*>("picker");
+    REQUIRE(picker);
+    QModelIndex korg;
+    for(int r = 0; r < picker->model()->rowCount(); r++)
+      if(picker->model()->index(r, 0).data().toString() == "Korg")
+        korg = picker->model()->index(r, 0);
+    REQUIRE(korg.isValid());
+    CHECK(childNames(*picker, korg) == QStringList{"M1"});
+
+    // A second read with nothing changed must not pay for another scan.
+    const auto* before = db.devices().data();
+    db.refreshIfStale();
+    CHECK(db.devices().data() == before);
+  });
+}

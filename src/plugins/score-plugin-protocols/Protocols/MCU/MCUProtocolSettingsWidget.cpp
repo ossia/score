@@ -584,6 +584,11 @@ void MCUSettingsWidget::applyAutoName(const QString& name)
  */
 void MCUSettingsWidget::populateDeviceMaps()
 {
+  // The package holding the descriptions is installed from inside a running
+  // score, into the folder the scan reads, so the list this fills has to be
+  // built from what is on disk now rather than from the first scan of the run.
+  MIDIDevices::Database::instance().refreshIfStale();
+
   m_instrumentModel->clear();
   m_instrumentModel->setHorizontalHeaderLabels({tr("Device"), tr("Configuration")});
 
