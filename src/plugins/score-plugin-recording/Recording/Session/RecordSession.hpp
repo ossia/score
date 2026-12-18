@@ -10,6 +10,9 @@
 
 #include <Scenario/Palette/ScenarioPoint.hpp>
 
+#include <ossia/detail/hash_map.hpp>
+#include <ossia/detail/small_vector.hpp>
+
 #include <nano_signal_slot.hpp>
 
 #include <QElapsedTimer>
@@ -254,6 +257,8 @@ private:
   // Waiting for the first value, while stopped
   std::vector<QPointer<Device::DeviceInterface>> m_listened;
   std::vector<State::Address> m_listeningAdded;
+  //! The sources of each address listened to: a first value finds them at once
+  ossia::hash_map<State::Address, ossia::small_vector<Source*, 1>> m_sourcesOfAddress;
   bool m_firstReceived{false};
 
   // Recording into an automation: it is silent meanwhile

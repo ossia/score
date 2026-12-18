@@ -1189,10 +1189,13 @@ void RecordSession::listenToDevices()
     ossia::hash_set<State::Address> addresses;
   };
   ossia::small_vector<Requested, 2> requested;
+  m_sourcesOfAddress.clear();
+  m_sourcesOfAddress.reserve(m_sources.size());
   for(auto& s : m_sources)
   {
     if(s->port)
       continue;
+    m_sourcesOfAddress[s->address].push_back(s.get());
     auto* dev = devices->list().findDevice(s->address.device);
     if(!dev || !dev->connected())
       continue;
@@ -1232,6 +1235,7 @@ void RecordSession::stopListening()
   }
   m_listened.clear();
   m_listeningAdded.clear();
+  m_sourcesOfAddress.clear();
 }
 
 void RecordSession::deviceValue(const State::Address& addr, const ossia::value& v)
@@ -1245,14 +1249,12 @@ void RecordSession::firstValue(const State::Address& addr, const ossia::value& v
 {
   if(!m_running || m_recordersCreated)
     return;
-  bool ours = false;
-  for(auto& s : m_sources)
-    if(!s->port && s->address == addr)
-    {
-      s->pending = v;
-      ours = true;
-    }
-  if(!ours || m_firstReceived)
+  auto it = m_sourcesOfAddress.find(addr);
+  if(it == m_sourcesOfAddress.end())
+    return;
+  for(auto* s : it->second)
+    s->pending = v;
+  if(m_firstReceived)
     return;
   m_firstReceived = true;
   if(m_playOnFirst)
