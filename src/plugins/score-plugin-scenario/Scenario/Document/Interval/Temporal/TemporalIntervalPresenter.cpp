@@ -486,7 +486,7 @@ void TemporalIntervalPresenter::createSlot(int pos, const Slot& aSlt)
 
       m_slots.emplace(m_slots.begin() + pos, std::move(p));
     }
-    updatePositions();
+    updatePositionsSoon();
   }
 }
 
@@ -572,7 +572,7 @@ void TemporalIntervalPresenter::createCollapsedSlot(int pos, const Slot& slt)
   }
   m_slots.emplace(m_slots.begin() + pos, std::move(p));
 
-  updatePositions();
+  updatePositionsSoon();
 }
 
 void TemporalIntervalPresenter::createLayer(
@@ -723,7 +723,7 @@ void TemporalIntervalPresenter::createLayer(
       on_layerModelPutToBack(slot_i, proc);
     }
 
-    updatePositions();
+    updatePositionsSoon();
   }
 }
 
@@ -800,7 +800,7 @@ void TemporalIntervalPresenter::on_slotRemoved(int pos)
     slot.cleanup(this->view()->scene());
     m_slots.erase(m_slots.begin() + pos);
 
-    updatePositions();
+    updatePositionsSoon();
   }
 }
 
@@ -822,9 +822,30 @@ void TemporalIntervalPresenter::updateProcessesShape()
   updateScaling();
 }
 
+void TemporalIntervalPresenter::updatePositionsSoon()
+{
+  // A command adding a process lays out a few times: that stays immediate.
+  // A macro adding thousands would lay out all of them again for each.
+  static constexpr int immediate_layouts_per_pass = 16;
+  if(m_layoutsThisPass++ == 0)
+  {
+    QMetaObject::invokeMethod(this, [this] {
+      m_layoutsThisPass = 0;
+      if(m_layoutPending)
+        updatePositions();
+    }, Qt::QueuedConnection);
+  }
+
+  if(m_layoutsThisPass <= immediate_layouts_per_pass)
+    updatePositions();
+  else
+    m_layoutPending = true;
+}
+
 void TemporalIntervalPresenter::updatePositions()
 {
   using namespace std;
+  m_layoutPending = false;
   // Vertical shape
   m_view->setHeight(rackHeight() + IntervalHeader::headerHeight());
 
