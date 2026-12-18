@@ -1,6 +1,7 @@
 #pragma once
 #include <ossia/dataflow/graph_node.hpp>
 #include <ossia/dataflow/port.hpp>
+#include <ossia/detail/triple_buffer.hpp>
 
 #include <Dataset/Playback.hpp>
 #include <Dataset/PlaybackTypes.hpp>
@@ -84,9 +85,19 @@ public:
   ossia::value_inlet loop_in;
   ossia::value_inlet position_in;
 
-  //! Read by the UI: the row playing and its data time, -1 when none.
-  std::atomic<int64_t> shown_row{-1};
-  std::atomic<int64_t> shown_time{-1};
+  //! What the UI shows of the playback, published once per tick.
+  struct Shown
+  {
+    //! The row playing and its data time; -1 when none.
+    int64_t row{-1};
+    int64_t time{-1};
+    //! The rows of the last tick that played some, [first, last]; -1: none
+    //! yet. Kept over the ticks without a row: sparse rows stay visible.
+    int64_t groupFirst{-1};
+    int64_t groupLast{-1};
+  };
+  //! Produced by the thread that runs the node, consumed by the UI.
+  ossia::triple_buffer<Shown> shown{Shown{}};
 
 private:
   struct Pending
@@ -154,6 +165,11 @@ private:
   int64_t m_searches{};
   int64_t m_misses{};
   double m_scrubTarget{};
+  int64_t m_groupFirst{-1};
+  int64_t m_groupLast{-1};
+  //! Rows played in the tick being run
+  int64_t m_tickFirst{-1};
+  int64_t m_tickLast{-1};
   int64_t m_tickStart{};
   int64_t m_tickLength{};
   bool m_started{};

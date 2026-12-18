@@ -157,8 +157,13 @@ public:
   //! its time in seconds from the first row played; -1 when stopped.
   int64_t playheadRow() const noexcept { return m_playheadRow; }
   double playheadTime() const noexcept { return m_playheadTime; }
-  //! Internal timing, looping: the repetition playing, from 0.
-  void setPlayhead(int64_t row, double time);
+  //! The rows of the last tick that played some, [first, last]; -1: none.
+  int64_t playedFirst() const noexcept { return m_playedFirst; }
+  int64_t playedLast() const noexcept { return m_playedLast; }
+  //! The last row that played, kept once stopped; -1 before any.
+  int64_t lastPlayedRow() const noexcept { return m_lastPlayedRow; }
+  void setPlayhead(
+      int64_t row, double time, int64_t playedFirst = -1, int64_t playedLast = -1);
 
   Process::FloatSlider& speed() const noexcept;
   Process::Toggle& loop() const noexcept;
@@ -245,6 +250,9 @@ private:
 
   int64_t m_playheadRow{-1};
   double m_playheadTime{-1.};
+  int64_t m_playedFirst{-1};
+  int64_t m_playedLast{-1};
+  int64_t m_lastPlayedRow{-1};
 
   //! The read in flight; a newer one makes its result stale.
   uint64_t m_loadToken{};

@@ -102,9 +102,10 @@ Executor::Executor(ProcessModel& element, const Execution::Context& ctx, QObject
       return;
     if(auto n = currentNode())
     {
-      const int64_t row = n->shown_row.load(std::memory_order_relaxed);
-      const int64_t ns = n->shown_time.load(std::memory_order_relaxed);
-      element->setPlayhead(row, row >= 0 ? double(ns) * 1e-9 : -1.);
+      dataset_node::Shown s;
+      if(n->shown.consume(s))
+        element->setPlayhead(
+            s.row, s.row >= 0 ? double(s.time) * 1e-9 : -1., s.groupFirst, s.groupLast);
       if(const auto& w = n->window())
         element->setStreamMisses(w->misses());
     }

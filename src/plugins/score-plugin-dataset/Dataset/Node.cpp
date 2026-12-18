@@ -179,6 +179,8 @@ void dataset_node::run(
     from = m_clock.dataAt(prev);
   }
   const bool jump = transport_jump || scrubbed;
+  if(jump)
+    m_groupFirst = m_groupLast = -1;
 
   if(m_window)
   {
@@ -209,6 +211,7 @@ void dataset_node::run(
     m_rows = m_window->rows();
   }
   const int64_t missesBefore = m_misses;
+  m_tickFirst = m_tickLast = -1;
 
   int64_t rows = 0;
   double end = from;
@@ -270,6 +273,8 @@ void dataset_node::run(
     end = from;
     m_lastTo = -1.;
     m_cursorValid = false;
+    // The rows of the last forward tick are now ahead of the playhead
+    m_groupFirst = m_groupLast = -1;
   }
   flushAll();
 
@@ -284,9 +289,17 @@ void dataset_node::run(
   if(m_window && m_misses != missesBefore)
     m_window->miss(m_misses - missesBefore);
 
+  if(m_tickFirst >= 0)
+  {
+    m_groupFirst = m_tickFirst;
+    m_groupLast = m_tickLast;
+  }
   const int64_t row = rowAt(m_rows, m_span, end);
-  shown_row.store(row >= m_span.first ? row : -1, std::memory_order_relaxed);
-  shown_time.store(std::llround(end), std::memory_order_relaxed);
+  shown.produce(Shown{
+      .row = row >= m_span.first ? row : -1,
+      .time = std::llround(end),
+      .groupFirst = m_groupFirst,
+      .groupLast = m_groupLast});
   m_repetition = looping ? m_loops : 0;
 }
 
@@ -399,6 +412,9 @@ void dataset_node::onRow(int64_t row, int64_t frame) noexcept
                     || m_params.missing == MissingPolicy::Flag;
   if(m_window && unavailable(row))
     return;
+  if(m_tickFirst < 0)
+    m_tickFirst = row;
+  m_tickLast = row;
 
   bool any_missing = false;
   for(auto& o : m_outs)
