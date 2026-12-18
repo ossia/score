@@ -13,6 +13,8 @@
 #include <Dataset/TableEdit.hpp>
 
 #include <functional>
+#include <optional>
+#include <string>
 
 namespace score
 {
@@ -72,6 +74,28 @@ private:
   Path<ProcessModel> m_path;
   StorageMode m_old{}, m_new{};
   TablePtr m_embedded;
+};
+
+/**
+ * @brief How the data is shown, as one step: the mode, and for Strip its
+ * values or their changes.
+ */
+class SCORE_PLUGIN_DATASET_EXPORT SetReading final : public score::Command
+{
+  SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetReading, "Show data as")
+public:
+  SetReading(const ProcessModel& p, Reading r);
+  ~SetReading() override;
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+private:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+  Path<ProcessModel> m_path;
+  Reading m_old, m_new;
 };
 
 /**

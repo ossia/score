@@ -103,6 +103,8 @@ public:
 
   //! What the storage is: equal for two tables that share it.
   const void* identity() const noexcept { return m_p.get(); }
+  //! The storage, to keep it while something made from it is used.
+  std::shared_ptr<const void> owner() const noexcept { return m_p; }
 
   friend bool operator==(const SharedVector& a, const SharedVector& b) noexcept
   {

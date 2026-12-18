@@ -8,6 +8,7 @@
 
 #include <score/model/Skin.hpp>
 
+#include <ossia/detail/hash_map.hpp>
 #include <ossia/math/safe_math.hpp>
 #include <ossia/network/value/value.hpp>
 
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace Dataset
@@ -24,6 +26,87 @@ namespace Dataset
 namespace M = Process::Monitoring;
 namespace
 {
+/**
+ * @brief What the views made of cells, by the storage of those cells.
+ *
+ * The layer, the node and the editor of a process show the same table: they
+ * share one prepared series per column instead of one each. A table edited
+ * shares its other blocks with the one before: only the series of the
+ * columns changed are made again. GUI thread only.
+ */
+struct PreparedKey
+{
+  const void* storage{};
+  const void* other{};
+  int64_t first{};
+  int64_t count{};
+  int64_t extra{};
+  int32_t component{};
+  int32_t kind{};
+  bool operator==(const PreparedKey&) const noexcept = default;
+};
+struct PreparedKeyHash
+{
+  std::size_t operator()(const PreparedKey& k) const noexcept
+  {
+    std::size_t h = std::hash<const void*>{}(k.storage);
+    for(std::size_t v :
+        {std::hash<const void*>{}(k.other), std::size_t(k.first), std::size_t(k.count),
+         std::size_t(k.extra), std::size_t(k.component), std::size_t(k.kind)})
+      h ^= v + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+    return h;
+  }
+};
+
+template <typename T>
+class PreparedCache
+{
+public:
+  //! The prepared data of `key`, made by `make` when no view holds it.
+  template <typename F>
+  std::shared_ptr<const T> get(const PreparedKey& key, F&& make)
+  {
+    if(auto it = m_map.find(key); it != m_map.end())
+      if(auto p = it->second.lock())
+        return p;
+    std::shared_ptr<const T> p = make();
+    // What no view holds any more goes, now and then
+    if(++m_inserts % 64 == 0)
+    {
+      m_expired.clear();
+      for(const auto& [k, v] : m_map)
+        if(v.expired())
+          m_expired.push_back(k);
+      for(const auto& k : m_expired)
+        m_map.erase(k);
+    }
+    m_map.insert_or_assign(key, p);
+    return p;
+  }
+
+private:
+  ossia::hash_map<PreparedKey, std::weak_ptr<const T>, PreparedKeyHash> m_map;
+  std::vector<PreparedKey> m_expired;
+  uint64_t m_inserts{};
+};
+
+struct PreparedTimes
+{
+  std::vector<double> ns;
+  std::shared_ptr<const void> source;
+};
+
+PreparedCache<DataViewSeries>& seriesCache()
+{
+  static PreparedCache<DataViewSeries> c;
+  return c;
+}
+PreparedCache<PreparedTimes>& timesCache()
+{
+  static PreparedCache<PreparedTimes> c;
+  return c;
+}
+
 constexpr double lanePad = 2.;
 constexpr double pillHeight = 12.;
 
@@ -49,6 +132,32 @@ QString fitted(
     QString s = prefix + QString::number(v, 'g', digits);
     if(digits < most && s.contains(QLatin1Char('e')))
       break;
+    if(fm.horizontalAdvance(s) <= width)
+      return s;
+  }
+  return {};
+}
+
+//! fitted(), else in the shortest scientific form, "5e-4", that fits: a
+//! cell of Strip as narrow as its widest text always shows one
+QString compact(double v, const QFontMetricsF& fm, double width)
+{
+  if(auto s = fitted(v, {}, fm, width); !s.isEmpty())
+    return s;
+  for(int digits = 2; digits >= 1; digits--)
+  {
+    QString s = QString::number(v, 'e', digits - 1);
+    // 1.2e-05 -> 1.2e-5, 3e+07 -> 3e7
+    const auto e = s.indexOf(QLatin1Char('e'));
+    if(e >= 0)
+    {
+      QString exp = s.mid(e + 1);
+      const bool negative = exp.startsWith(QLatin1Char('-'));
+      exp.remove(0, (negative || exp.startsWith(QLatin1Char('+'))) ? 1 : 0);
+      while(exp.size() > 1 && exp.startsWith(QLatin1Char('0')))
+        exp.remove(0, 1);
+      s = s.left(e + 1) + (negative ? QStringLiteral("-") : QString{}) + exp;
+    }
     if(fm.horizontalAdvance(s) <= width)
       return s;
   }
@@ -160,7 +269,7 @@ void DataView::clear()
   m_table.reset();
   m_stream.reset();
   m_span = {};
-  m_ns.clear();
+  m_ns.reset();
   m_lanes.clear();
   m_bucketRows = 0;
   m_firstBucket = 0;
@@ -224,6 +333,11 @@ double DataView::rowNs(int64_t r) const noexcept
 
 void DataView::build(const Source& src)
 {
+  // What the build before prepared is held until this one is made: the
+  // caches give it back for cells that did not change, rather than preparing
+  // all of it again (seconds for millions of rows) when only the outlets did
+  const auto previousLanes = std::move(m_lanes);
+  const auto previousTimes = m_ns;
   clear();
   m_table = src.table;
   m_stream = src.stream;
@@ -244,25 +358,45 @@ void DataView::build(const Source& src)
     const int64_t b0 = m_span.first / m_bucketRows;
     const int64_t b1 = std::min(m_span.last / m_bucketRows, ov.buckets() - 1);
     m_firstBucket = b0;
+    // Two points per bucket: small, not shared
+    auto ns = std::make_shared<std::vector<double>>();
     if(b1 >= b0)
     {
-      m_ns.reserve(2 * (b1 - b0 + 1));
+      ns->reserve(2 * (b1 - b0 + 1));
       for(int64_t k = b0; k <= b1; k++)
       {
-        const double ns = double(
+        const double t = double(
             Playback::rowTime(r, m_span, std::max(k * m_bucketRows, m_span.first)));
-        m_ns.push_back(ns);
-        m_ns.push_back(ns);
+        ns->push_back(t);
+        ns->push_back(t);
       }
     }
+    m_ns = std::move(ns);
     buildLanes(src, b0, b1);
     return;
   }
 
+  // The times of the rows, shared by the views of the same rows
   const int64_t n = m_span.last - m_span.first + 1;
-  m_ns.resize(n);
-  for(int64_t i = 0; i < n; i++)
-    m_ns[i] = double(Playback::rowTime(r, m_span, m_span.first + i));
+  const auto& time = m_table->time;
+  const double rate = m_table->rate;
+  int64_t rateBits{};
+  std::memcpy(&rateBits, &rate, sizeof(rate));
+  const PreparedKey key{
+      .storage = time.identity(),
+      .first = m_span.first,
+      .count = n,
+      .extra = time.empty() ? rateBits : 0,
+      .kind = 1};
+  auto times = timesCache().get(key, [&] {
+    auto t = std::make_shared<PreparedTimes>();
+    t->ns.resize(n);
+    for(int64_t i = 0; i < n; i++)
+      t->ns[i] = double(Playback::rowTime(r, m_span, m_span.first + i));
+    t->source = time.owner();
+    return t;
+  });
+  m_ns = std::shared_ptr<const std::vector<double>>{times, &times->ns};
   buildLanes(src, 0, -1);
 }
 
@@ -349,7 +483,7 @@ void DataView::buildGroupLane(Lane& lane, const Source::Group& g, int64_t b0, in
   if(!m_stream)
   {
     const Rows rows{*m_table};
-    const std::size_t count = m_ns.size();
+    const std::size_t count = ns().size();
     const auto absent = [&](std::size_t i) {
       for(int c : g.columns)
         if(Playback::missing(rows, c, m_span.first + int64_t(i)))
@@ -387,29 +521,72 @@ void DataView::buildTableLane(Lane& lane, int column)
   const Table& t = *m_table;
   const auto& info = t.columns[column];
   const int64_t first = m_span.first;
-  const std::size_t n = m_ns.size();
+  const std::size_t n = ns().size();
   lane.column = column;
   lane.storage = info.storage;
   lane.name = QString::fromStdString(info.name);
   lane.unit = unitLabel(info.unit);
 
-  // The runs of missing cells, as playback sees them
+  // The runs of missing cells as playback sees them, and those of equal
+  // values of a column of values: once for the views of the same cells
   {
-    const Rows rows{t};
-    uint32_t i = 0;
-    while(i < n)
+    static PreparedCache<LaneCells> cache;
+    const void* storage{};
+    const void* other{};
+    std::shared_ptr<const void> source;
+    switch(info.storage)
     {
-      while(i < n && !Playback::missing(rows, column, first + i))
-        i++;
-      const uint32_t begin = i;
-      while(i < n && Playback::missing(rows, column, first + i))
-        i++;
-      if(i > begin)
-      {
-        lane.missing.push_back({begin, i});
-        lane.missingCount += i - begin;
+      case Storage::Numeric:
+        storage = t.numericBlocks[info.offset].identity();
+        source = t.numericBlocks[info.offset].owner();
+        break;
+      case Storage::Ragged: {
+        const auto& rc = t.ragged[info.offset];
+        storage = rc.values.identity();
+        other = rc.offsets.identity();
+        using Owners = std::pair<std::shared_ptr<const void>, std::shared_ptr<const void>>;
+        source = std::make_shared<Owners>(rc.values.owner(), rc.offsets.owner());
+        break;
       }
+      case Storage::Generic:
+        storage = t.generic[info.offset].identity();
+        source = t.generic[info.offset].owner();
+        break;
     }
+    const PreparedKey key{
+        .storage = storage,
+        .other = other,
+        .first = first,
+        .count = int64_t(n),
+        .extra = info.width,
+        .kind = 4 + int(info.storage)};
+    const auto cells = cache.get(key, [&] {
+      auto c = std::make_shared<LaneCells>();
+      const Rows rows{t};
+      uint32_t i = 0;
+      while(i < n)
+      {
+        while(i < n && !Playback::missing(rows, column, first + i))
+          i++;
+        const uint32_t begin = i;
+        while(i < n && Playback::missing(rows, column, first + i))
+          i++;
+        if(i > begin)
+        {
+          c->missing.push_back({begin, i});
+          c->missingCount += i - begin;
+        }
+      }
+      if(info.storage == Storage::Generic)
+        textRuns(t.generic[info.offset], first, n, c->runs, c->categories);
+      c->source = std::move(source);
+      return c;
+    });
+    lane.missing = cells->missing;
+    lane.missingCount = cells->missingCount;
+    lane.runs = cells->runs;
+    lane.categories = cells->categories;
+    lane.cells = cells;
   }
 
   switch(info.storage)
@@ -417,89 +594,119 @@ void DataView::buildTableLane(Lane& lane, int column)
     case Storage::Numeric: {
       lane.width = int(info.width);
       lane.series.resize(info.width);
+      const auto& block = t.numericBlocks[info.offset];
       for(uint32_t k = 0; k < info.width; k++)
       {
-        auto& s = lane.series[k];
-        const float* base = t.numericBlocks[info.offset].data() + first * info.width + k;
-        float lo = std::numeric_limits<float>::max();
-        float hi = std::numeric_limits<float>::lowest();
-        s.pyramid.build(n, [&](std::size_t i) {
-          const float v = base[i * info.width];
-          if(ossia::safe_isfinite(v))
-          {
-            lo = std::min(lo, v);
-            hi = std::max(hi, v);
-          }
-          return v;
+        const PreparedKey key{
+            .storage = block.identity(),
+            .first = first,
+            .count = int64_t(n),
+            .extra = info.width,
+            .component = int32_t(k),
+            .kind = 2};
+        lane.series[k].d = seriesCache().get(key, [&] {
+          auto s = std::make_shared<SeriesData>();
+          const float* base = block.data() + first * info.width + k;
+          float lo = std::numeric_limits<float>::max();
+          float hi = std::numeric_limits<float>::lowest();
+          s->pyramid.build(n, [&](std::size_t i) {
+            const float v = base[i * info.width];
+            if(ossia::safe_isfinite(v))
+            {
+              lo = std::min(lo, v);
+              hi = std::max(hi, v);
+            }
+            return v;
+          });
+          appendRun(s->chains, n, [&](std::size_t i) {
+            return ossia::safe_isfinite(s->pyramid.value(i));
+          });
+          s->lo = lo <= hi ? lo : 0.f;
+          s->hi = lo <= hi ? hi : 0.f;
+          s->source = block.owner();
+          return s;
         });
-        appendRun(s.chains, n, [&](std::size_t i) {
-          return ossia::safe_isfinite(s.pyramid.value(i));
-        });
-        s.lo = lo <= hi ? lo : 0.f;
-        s.hi = lo <= hi ? hi : 0.f;
       }
       break;
     }
     case Storage::Ragged: {
       // The mean of each row's list
-      auto& s = lane.series.emplace_back();
-      float lo = std::numeric_limits<float>::max();
-      float hi = std::numeric_limits<float>::lowest();
-      s.pyramid.build(n, [&](std::size_t i) {
-        const auto l = t.list(column, first + int64_t(i));
-        double sum = 0.;
-        int count = 0;
-        for(float v : l)
-          if(ossia::safe_isfinite(v))
-          {
-            sum += v;
-            count++;
-          }
-        if(count == 0)
-          return missingNumber<float>();
-        const float mean = float(sum / count);
-        lo = std::min(lo, mean);
-        hi = std::max(hi, mean);
-        return mean;
-      });
-      appendRun(s.chains, n, [&](std::size_t i) {
-        return ossia::safe_isfinite(s.pyramid.value(i));
-      });
-      s.lo = lo <= hi ? lo : 0.f;
-      s.hi = lo <= hi ? hi : 0.f;
+      const auto& rc = t.ragged[info.offset];
+      const PreparedKey key{
+          .storage = rc.values.identity(),
+          .other = rc.offsets.identity(),
+          .first = first,
+          .count = int64_t(n),
+          .kind = 3};
+      lane.series.push_back({seriesCache().get(key, [&] {
+        auto s = std::make_shared<SeriesData>();
+        float lo = std::numeric_limits<float>::max();
+        float hi = std::numeric_limits<float>::lowest();
+        s->pyramid.build(n, [&](std::size_t i) {
+          const auto l = t.list(column, first + int64_t(i));
+          double sum = 0.;
+          int count = 0;
+          for(float v : l)
+            if(ossia::safe_isfinite(v))
+            {
+              sum += v;
+              count++;
+            }
+          if(count == 0)
+            return missingNumber<float>();
+          const float mean = float(sum / count);
+          lo = std::min(lo, mean);
+          hi = std::max(hi, mean);
+          return mean;
+        });
+        appendRun(s->chains, n, [&](std::size_t i) {
+          return ossia::safe_isfinite(s->pyramid.value(i));
+        });
+        s->lo = lo <= hi ? lo : 0.f;
+        s->hi = lo <= hi ? hi : 0.f;
+        // Both blocks: the values and their offsets
+        using Owners = std::pair<std::shared_ptr<const void>, std::shared_ptr<const void>>;
+        s->source = std::make_shared<Owners>(rc.values.owner(), rc.offsets.owner());
+        return s;
+      })});
       break;
     }
-    case Storage::Generic: {
-      // Runs of equal values; a missing cell ends one
-      const auto& values = t.generic[info.offset];
-      uint32_t i = 0;
-      while(i < n)
+    case Storage::Generic:
+      // Its runs: above
+      break;
+  }
+}
+
+void DataView::textRuns(
+    std::span<const ossia::value> values, int64_t first, std::size_t n,
+    std::vector<Run>& runs, std::vector<ossia::value>& categories)
+{
+  // Runs of equal values; a missing cell ends one
+  uint32_t i = 0;
+  while(i < n)
+  {
+    const ossia::value& v = values[first + i];
+    if(!v.valid())
+    {
+      i++;
+      continue;
+    }
+    const uint32_t begin = i++;
+    while(i < n && values[first + i] == v)
+      i++;
+    int cat = -1;
+    for(std::size_t k = 0; k < categories.size(); k++)
+      if(categories[k] == v)
       {
-        const ossia::value& v = values[first + i];
-        if(!v.valid())
-        {
-          i++;
-          continue;
-        }
-        const uint32_t begin = i++;
-        while(i < n && values[first + i] == v)
-          i++;
-        int cat = -1;
-        for(std::size_t k = 0; k < lane.categories.size(); k++)
-          if(lane.categories[k] == v)
-          {
-            cat = int(k);
-            break;
-          }
-        if(cat < 0 && std::ssize(lane.categories) < maxCategories)
-        {
-          cat = int(lane.categories.size());
-          lane.categories.push_back(v);
-        }
-        lane.runs.push_back({begin, i, cat});
+        cat = int(k);
+        break;
       }
-      break;
+    if(cat < 0 && std::ssize(categories) < maxCategories)
+    {
+      cat = int(categories.size());
+      categories.push_back(v);
     }
+    runs.push_back({begin, i, cat});
   }
 }
 
@@ -507,7 +714,7 @@ void DataView::buildOverviewLane(Lane& lane, int column, int64_t b0, int64_t b1)
 {
   const auto& info = m_stream->schema.columns[column];
   const auto& ov = m_stream->overview;
-  const std::size_t n = m_ns.size();
+  const std::size_t n = ns().size();
   lane.column = column;
   lane.storage = info.storage;
   lane.name = QString::fromStdString(info.name);
@@ -527,8 +734,9 @@ void DataView::buildOverviewLane(Lane& lane, int column, int64_t b0, int64_t b1)
   for(int k = 0; k < count; k++)
   {
     const auto& src = ov.series[s0 + k];
-    auto& s = lane.series[k];
-    s.pyramid.build(n, [&](std::size_t i) {
+    // Two points per bucket: small, not shared
+    auto s = std::make_shared<SeriesData>();
+    s->pyramid.build(n, [&](std::size_t i) {
       const auto bucket = std::size_t(b0) + i / 2;
       return (i % 2 == 0) ? src.min[bucket] : src.max[bucket];
     });
@@ -541,11 +749,12 @@ void DataView::buildOverviewLane(Lane& lane, int column, int64_t b0, int64_t b1)
       if(ossia::safe_isfinite(src.max[q]))
         hi = std::max(hi, src.max[q]);
     }
-    s.lo = lo <= hi ? lo : 0.f;
-    s.hi = lo <= hi ? hi : 0.f;
-    appendRun(s.chains, n, [&](std::size_t i) {
-      return ossia::safe_isfinite(s.pyramid.value(i));
+    s->lo = lo <= hi ? lo : 0.f;
+    s->hi = lo <= hi ? hi : 0.f;
+    appendRun(s->chains, n, [&](std::size_t i) {
+      return ossia::safe_isfinite(s->pyramid.value(i));
     });
+    lane.series[k].d = std::move(s);
   }
 
   // Buckets without a finite value: missing, as far as the overview tells
@@ -650,6 +859,8 @@ DataView::Layout DataView::layout(QRectF b, const Options& o) const
         x += colW;
       }
     l.nowY = l.body.top() + rowHeight + (l.body.height() - rowHeight) / 3.;
+    l.rowsTop = o.rowsTop;
+    l.selection = o.selection;
   }
   return l;
 }
@@ -665,37 +876,12 @@ double DataView::dataTimeAt(double x, const TimeMap& map) const noexcept
 
 QString DataView::status(const Options& o, bool collapsed) const
 {
-  QStringList parts;
-  if(!o.name.isEmpty())
-    parts << o.name;
-  const Rows r = rows();
-  if(hasRows())
-  {
-    const int64_t n = m_span.last - m_span.first + 1;
-    parts << viewTr("%1 rows").arg(n);
-    double t0{}, t1{};
-    if(!r.time.empty())
-    {
-      t0 = double(r.time[m_span.first]) * 1e-9;
-      t1 = double(r.time[m_span.last]) * 1e-9;
-    }
-    else
-    {
-      t0 = double(m_span.first) * m_span.nsPerRow * 1e-9;
-      t1 = t0 + double(m_span.dataNs) * 1e-9;
-    }
-    parts << QStringLiteral("%1–%2 s").arg(seconds(t0), seconds(t1));
-  }
-  if(m_stream)
-  {
-    QString s = viewTr("streaming");
-    if(o.misses > 0)
-      s += QStringLiteral(" · ") + viewTr("%1 missed").arg(o.misses);
-    parts << s;
-  }
-  if(collapsed)
-    parts << viewTr("%1 columns, showing as strips").arg(m_lanes.size());
-  return parts.join(QStringLiteral(" · "));
+  // The mode switch, the box and the inspector say what is shown: the
+  // header only warns
+  (void)collapsed;
+  if(m_stream && o.misses > 0)
+    return viewTr("%1 rows missed while streaming").arg(o.misses);
+  return {};
 }
 
 double DataView::paintPill(
@@ -726,11 +912,15 @@ void DataView::paintHeader(QPainter& p, const Layout& l, const Options& o) const
   const QRectF text{x0, l.header.top(), l.visible.right() - 4. - x0, l.header.height()};
   if(text.width() < 8.)
     return;
+  const QString what = o.notice.isEmpty() ? status(o, l.collapsed) : o.notice;
+  if(what.isEmpty())
+    return;
+  // Only warnings: a refused edit, rows missed
   p.setFont(M::smallFont());
-  p.setPen(M::textColor());
+  p.setPen(M::warnColor());
   const QFontMetricsF fm{M::smallFont()};
-  const QString s = fm.elidedText(status(o, l.collapsed), Qt::ElideRight, text.width());
-  p.drawText(text, Qt::AlignLeft | Qt::AlignVCenter, s);
+  p.drawText(
+      text, Qt::AlignLeft | Qt::AlignVCenter, fm.elidedText(what, Qt::ElideRight, text.width()));
 }
 
 void DataView::paint(
@@ -738,7 +928,7 @@ void DataView::paint(
     const Emit& em, std::span<const double> grid, const Playhead& ph) const
 {
   exposed = exposed.intersected(bounds);
-  if(exposed.isEmpty())
+  if(exposed.isEmpty() || !p.isActive())
     return;
   const Layout l = layout(bounds, o);
   p.save();
@@ -784,7 +974,7 @@ void DataView::paintCurves(
   // Decided for the whole data and not for what is exposed, so that a
   // partial repaint draws as the full one does
   const double dataPx = std::max(1., double(m_span.dataNs) * map.pxPerNs * device);
-  const bool columns = double(m_ns.size()) > 2. * dataPx;
+  const bool columns = double(ns().size()) > 2. * dataPx;
 
   // The copies of the data in the exposed part: one, or one per loop
   int firstCopy = 0, lastCopy = 0;
@@ -879,7 +1069,7 @@ void DataView::paintSeries(
   // Under the name: the max is drawn below the label's middle
   const double top = rect.top() + lanePad + pillHeight * 0.5;
   const double h = std::max(1., rect.bottom() - lanePad - top);
-  double lo = s.lo, range = double(s.hi) - double(s.lo);
+  double lo = s.d->lo, range = double(s.d->hi) - double(s.d->lo);
   if(!(range > 0.))
   {
     // A constant: a line across the middle
@@ -890,29 +1080,29 @@ void DataView::paintSeries(
   const auto Y = [&](double v) { return top + (1. - (v - lo) / range) * h; };
 
   // The first run that ends in the exposed part
-  auto it = std::partition_point(s.chains.begin(), s.chains.end(), [&](const auto& c) {
-    return X(m_ns[c.second - 1]) < left - 1.;
+  auto it = std::partition_point(s.d->chains.begin(), s.d->chains.end(), [&](const auto& c) {
+    return X(ns()[c.second - 1]) < left - 1.;
   });
 
   p.setRenderHint(QPainter::Antialiasing, !columns);
-  for(; it != s.chains.end(); ++it)
+  for(; it != s.d->chains.end(); ++it)
   {
     const auto [c0, c1] = *it;
-    const double start = X(m_ns[c0]);
+    const double start = X(ns()[c0]);
     if(start > right + 1.)
       break;
     const std::size_t n = c1 - c0;
-    const auto cx = [&](std::size_t i) { return m_ns[c0 + i]; };
-    const auto cy = [&](std::size_t i) { return double(s.pyramid.value(c0 + i)); };
+    const auto cx = [&](std::size_t i) { return ns()[c0 + i]; };
+    const auto cy = [&](std::size_t i) { return double(s.d->pyramid.value(c0 + i)); };
 
     if(columns)
     {
       const auto cols = score::pixelColumns(
-          std::max(left, start), std::min(right, X(m_ns[c1 - 1]) + 1.), device);
+          std::max(left, start), std::min(right, X(ns()[c1 - 1]) + 1.), device);
       if(cols.count <= 0)
         continue;
       score::envelopeColumns(
-          n, cx, cy, s.pyramid, c0, (cols.first - offset) / a, cols.width / a, cols.count,
+          n, cx, cy, s.d->pyramid, c0, (cols.first - offset) / a, cols.width / a, cols.count,
           m_lines);
       for(auto& line : m_lines)
         line = {X(line.x1()), Y(line.y1()), X(line.x2()), Y(line.y2())};
@@ -924,7 +1114,7 @@ void DataView::paintSeries(
       if(cols.count <= 0)
         continue;
       score::envelope(
-          n, cx, cy, s.pyramid, c0, (left - offset) / a, (right - offset) / a, cols.count,
+          n, cx, cy, s.d->pyramid, c0, (left - offset) / a, (right - offset) / a, cols.count,
           m_points);
       for(auto& pt : m_points)
         pt = {X(pt.x()), Y(pt.y())};
@@ -1001,13 +1191,14 @@ void DataView::paintRuns(
     if(x0 > right + 1.)
       break;
     // At the end of the data, a run as wide as one row interval
-    double x1 = it->end >= m_ns.size()
+    double x1 = it->end >= ns().size()
                     ? X(double(m_span.loopNs))
                     : X(rowNs(it->end));
-    x1 = std::max(x1, x0 + 1.);
-    // Many runs in one pixel: one block
+    // Many runs in one pixel: one block. Before the run is widened to a
+    // pixel, or each of a hundred thousand runs is one, drawn and labelled
     if(x1 <= drawnTo)
       continue;
+    x1 = std::max(x1, x0 + 1.);
     x0 = std::max(x0, drawnTo);
     const QString key
         = it->category < 0 ? shortText(values[m_span.first + it->first]) : QString{};
@@ -1038,6 +1229,19 @@ void DataView::paintRuns(
       }
     }
   }
+}
+
+QString DataView::detailText(const Lane& lane)
+{
+  // Lists: their mean is drawn
+  if(lane.storage == Storage::Ragged)
+    return lane.unit.isEmpty() ? viewTr("mean") : viewTr("%1, mean").arg(lane.unit);
+  return lane.unit;
+}
+
+QString DataView::laneDetail(std::size_t lane) const
+{
+  return lane < m_lanes.size() ? detailText(m_lanes[lane]) : QString{};
 }
 
 QRectF DataView::nameRect(const Layout& l, std::size_t lane, QRectF bounds) const
@@ -1092,27 +1296,11 @@ void DataView::paintLaneLabels(
     }
   }
 
-  // The unit and the range, under the name, when there is room
+  // The unit under the name, when there is room: the range is in the ticks
   if(box.rect.height() >= detailHeight && lane.storage != Storage::Generic
-     && !lane.series.empty() && (lane.width == 1 || !lane.unit.isEmpty()))
+     && !lane.series.empty())
   {
-    float lo = lane.series[0].lo, hi = lane.series[0].hi;
-    for(const auto& s : lane.series)
-    {
-      lo = std::min(lo, s.lo);
-      hi = std::max(hi, s.hi);
-    }
-    // A vecN column: each float has its own scale, with its ticks
-    QString s = lane.unit;
-    if(lane.width == 1)
-    {
-      if(!s.isEmpty())
-        s += QStringLiteral(" · ");
-      if(lane.storage == Storage::Ragged)
-        s += viewTr("mean") + QChar(' ');
-      s += QStringLiteral("%1 … %2").arg(viewNumber(lo), viewNumber(hi));
-    }
-    s = fm.elidedText(s, Qt::ElideRight, std::max(0., xr - x0 - 4.));
+    const QString s = fm.elidedText(detailText(lane), Qt::ElideRight, std::max(0., xr - x0 - 4.));
     if(!s.isEmpty())
     {
       const QRectF r{
@@ -1172,7 +1360,7 @@ void DataView::paintLaneLabels(
   const double lh = fm.height() - 2.;
   for(std::size_t k = 0; k < lane.series.size() && k < box.sub.size(); k++)
   {
-    const auto& s = lane.series[k];
+    const auto& s = *lane.series[k].d;
     const auto& sub = box.sub[k];
     const double top = sub.top() + lanePad + pillHeight * 0.5;
     const double bottom = sub.bottom() - lanePad;
@@ -1301,6 +1489,76 @@ void DataView::stripCells(
   }
 }
 
+double DataView::stripCellWidth()
+{
+  // A number of 4 digits, its sign and point: what a cell shows at most
+  const QFontMetricsF fm{M::smallFont()};
+  return std::ceil(fm.horizontalAdvance(QStringLiteral("-0.0000"))) + 6.;
+}
+
+bool DataView::stripShowsText(const TimeMap& map) const noexcept
+{
+  const int64_t rows = m_span.last - m_span.first + 1;
+  if(rows <= 1 || m_span.dataNs <= 0 || !(map.pxPerNs > 0.))
+    return true;
+  const double rowPx = map.pxPerNs * double(m_span.dataNs) / double(rows - 1);
+  return rowPx * double(maxRowsPerTextCell) >= stripCellWidth();
+}
+
+void DataView::stripEdges(
+    double left, std::span<const double> grid, std::vector<double>& out, bool text) const
+{
+  out.clear();
+  if(grid.size() < 2 || !text)
+  {
+    // Colour only: every tick, the data start among them
+    out.assign(grid.begin(), grid.end());
+    if(!text && out.size() >= 2 && left > out.front() && left < out.back())
+      out.insert(std::upper_bound(out.begin(), out.end(), left), left);
+    return;
+  }
+  // The step of the grid
+  double s = std::numeric_limits<double>::infinity();
+  for(std::size_t i = 0; i + 1 < grid.size(); i++)
+    if(const double d = grid[i + 1] - grid[i]; d > 0.25)
+      s = std::min(s, d);
+  if(!ossia::safe_isfinite(s))
+  {
+    out.assign(grid.begin(), grid.end());
+    return;
+  }
+  // Every n-th tick, counted from the one at the data start, so that no cell
+  // is narrower than the text it shows: zooming in then never hides a text
+  // that was shown. n is the same for every part painted at this scale.
+  const double minimum = stripCellWidth();
+  int64_t n = 1;
+  while(double(n) * s < minimum - 0.5 && n < (int64_t(1) << 40))
+    n *= 2;
+  const double step = double(n) * s;
+  const double ref = grid.front() + s * std::round((left - grid.front()) / s);
+  out.reserve(grid.size() / std::size_t(n) + 4);
+  for(double x : grid)
+  {
+    const auto k = std::llround((x - ref) / s);
+    if(k % n == 0)
+      out.push_back(x);
+  }
+  // A tick before and after the grid: the cells over its ends
+  const double first = ref + std::floor((grid.front() - ref) / step + 1e-9) * step;
+  const double last = ref + std::ceil((grid.back() - ref) / step - 1e-9) * step;
+  if(out.empty() || out.front() > first + 0.5)
+    out.insert(out.begin(), first);
+  if(out.back() < last - 0.5)
+    out.push_back(last);
+
+  // The first cell starts with the data, as wide as the others at least
+  if(left > out.front() && left < out.back())
+  {
+    std::erase_if(out, [&](double x) { return x > left - 0.5 && x < left + minimum; });
+    out.insert(std::upper_bound(out.begin(), out.end(), left), left);
+  }
+}
+
 double DataView::labelGutter(const Layout& l) const
 {
   // Narrow: the names go over the first cells
@@ -1337,7 +1595,21 @@ void DataView::paintStrip(
   // The names in a column of their own at the left of what is on screen: the
   // cells under it show their value right of it, where they still fit
   const double gutter = labelGutter(l);
-  const double textLeft = l.visible.left() + gutter;
+  const double minimum = stripCellWidth();
+  // Below the zoom threshold, thin cells of colour only: no text appears and
+  // goes as the grid subdivides; above it, text in every cell
+  const bool showText = stripShowsText(map);
+  stripEdges(bounds.left(), grid, m_edges, showText);
+  // A cell whose part right of the names is narrower than a cell: under them
+  double textLeft = l.visible.left() + gutter;
+  if(gutter > 0.)
+    for(std::size_t i = 0; i + 1 < m_edges.size(); i++)
+      if(m_edges[i] < textLeft && m_edges[i + 1] > textLeft
+         && m_edges[i + 1] - textLeft < minimum)
+        textLeft = m_edges[i + 1];
+  const double covered = textLeft - l.visible.left();
+  // The same text at every scale: what fits in the narrowest cell
+  const double budget = minimum - 4.;
 
   for(std::size_t li = 0; li < m_lanes.size(); li++)
   {
@@ -1350,13 +1622,13 @@ void DataView::paintStrip(
       const QRectF row = box.sub[k];
       if(!row.intersects(exposed))
         continue;
-      stripCells(li, k, bounds.left(), grid, map, em, o.delta, m_cells);
+      stripCells(li, k, bounds.left(), m_edges, map, em, o.delta, m_cells);
       const bool numeric = lane.storage != Storage::Generic;
       float lo = 0.f, hi = 0.f;
       if(numeric && k < int(lane.series.size()))
       {
-        lo = lane.series[k].lo;
-        hi = lane.series[k].hi;
+        lo = lane.series[k].d->lo;
+        hi = lane.series[k].d->hi;
       }
       const float range = hi > lo ? hi - lo : 1.f;
       const bool textFits = row.height() >= fm.height() - 1.;
@@ -1370,7 +1642,6 @@ void DataView::paintStrip(
         const QRectF tbox{
             std::max(r.left(), textLeft) + 2., r.top(),
             r.right() - 2. - (std::max(r.left(), textLeft) + 2.), r.height()};
-        const double textW = tbox.width();
         constexpr double arrowW = 8.;
         QColor bg;
         QString text;
@@ -1392,20 +1663,20 @@ void DataView::paintStrip(
                   bg.blueF() + (tint.blueF() - bg.blueF()) * (0.25 + 0.75 * mag));
               // A triangle drawn before the number: up or down
               arrow = c.delta > 0.f ? 1 : c.delta < 0.f ? -1 : 0;
-              text = arrow != 0 ? fitted(std::abs(c.delta), {}, fm, textW - arrowW)
+              text = arrow != 0 ? compact(std::abs(c.delta), fm, budget - arrowW)
                                 : QStringLiteral("=");
             }
             else
             {
               bg = QColor(40, 40, 44);
-              text = fitted(c.value, {}, fm, textW);
+              text = compact(c.value, fm, budget);
             }
           }
           else
           {
             const int idx = std::clamp(int((c.value - lo) / range * 255.f), 0, 255);
             bg = QColor::fromRgb(lut[idx]);
-            text = fitted(c.value, {}, fm, textW);
+            text = compact(c.value, fm, budget);
           }
         }
         else if(!c.text.isEmpty())
@@ -1414,7 +1685,8 @@ void DataView::paintStrip(
           const bool same = c.text == lastText;
           if(o.delta && same)
             bg = over(bg, 0.3);
-          text = (o.delta && same) ? QString{} : c.text;
+          text = (o.delta && same) ? QString{}
+                                   : fm.elidedText(c.text, Qt::ElideRight, budget);
           lastText = c.text;
         }
         else
@@ -1429,7 +1701,7 @@ void DataView::paintStrip(
           continue;
         }
         p.fillRect(r.adjusted(0., 0.5, 0., -0.5), bg);
-        if(textFits && !text.isEmpty() && tbox.width() > 0.)
+        if(showText && textFits && !text.isEmpty() && tbox.width() > 0.)
         {
           const double tw = fm.horizontalAdvance(text) + (arrow != 0 ? arrowW : 0.);
           if(tw <= tbox.width())
@@ -1466,7 +1738,7 @@ void DataView::paintStrip(
       if(lane.width > 1)
         name += (k == 0 ? QStringLiteral(" ") : QString{}) + partName(lane, k);
       if(gutter > 0.)
-        p.fillRect(QRectF{l.visible.left(), row.top(), gutter, row.height()}, sep);
+        p.fillRect(QRectF{l.visible.left(), row.top(), covered, row.height()}, sep);
       if(row.height() >= pillHeight - 1.)
         paintPill(
             p, QPointF{l.visible.left() + 3., row.top() + (row.height() - pillHeight) / 2.},
@@ -1482,7 +1754,7 @@ void DataView::paintStrip(
   if(gutter > 0.)
   {
     p.setPen(M::majorGridColor());
-    const double gx = l.visible.left() + gutter - 0.5;
+    const double gx = l.visible.left() + covered - 0.5;
     p.drawLine(QPointF{gx, l.body.top()}, QPointF{gx, l.body.bottom()});
   }
   (void)bounds;
@@ -1493,6 +1765,8 @@ std::pair<int64_t, int> DataView::rowsShown(const Layout& l, const Playhead& ph)
   if(!hasRows())
     return {0, 0};
   const int count = int(std::ceil((l.body.bottom() - (l.body.top() + rowHeight)) / rowHeight)) + 1;
+  if(l.rowsTop >= 0)
+    return {l.rowsTop, std::max(0, count)};
   // Nothing played yet: from the first row, at the top
   if(ph.row < 0 && ph.lastRow < 0)
     return {m_span.first, std::max(0, count)};
@@ -1500,6 +1774,58 @@ std::pair<int64_t, int> DataView::rowsShown(const Layout& l, const Playhead& ph)
   const double above = l.nowY - (l.body.top() + rowHeight);
   const int64_t top = anchor - int64_t(std::floor(above / rowHeight));
   return {top, std::max(0, count)};
+}
+
+int DataView::rowsFullyShown(const Layout& l) const noexcept
+{
+  return std::max(0, int(std::floor((l.body.height() - rowHeight) / rowHeight + 1e-9)));
+}
+
+bool DataView::rowsCellAt(
+    const Layout& l, const Playhead& ph, QPointF pos, int64_t& row, int& column) const
+{
+  if(l.shown != ViewMode::Rows || !hasRows() || !l.body.contains(pos))
+    return false;
+  const double y0 = l.body.top() + rowHeight;
+  if(pos.y() < y0)
+    return false;
+  const int64_t r = rowsShown(l, ph).first + int64_t((pos.y() - y0) / rowHeight);
+  if(r < m_span.first || r > m_span.last)
+    return false;
+  for(std::size_t i = 0; i < l.columns.size(); i++)
+  {
+    const auto& c = l.columns[i].rect;
+    if(pos.x() >= c.left() && pos.x() < c.right())
+    {
+      row = r;
+      column = int(i);
+      return true;
+    }
+  }
+  return false;
+}
+
+QRectF DataView::rowsCellRect(
+    const Layout& l, const Playhead& ph, int64_t row, int column) const
+{
+  if(l.shown != ViewMode::Rows || column < 0 || column >= std::ssize(l.columns))
+    return {};
+  const double y0 = l.body.top() + rowHeight;
+  const double y = y0 + double(row - rowsShown(l, ph).first) * rowHeight;
+  if(y < y0 - 0.5 || y + rowHeight > l.body.bottom() + 0.5)
+    return {};
+  const auto& c = l.columns[column].rect;
+  return QRectF{c.left(), y, c.width(), rowHeight};
+}
+
+std::pair<int, int> DataView::cellSource(std::size_t lane, int component) const noexcept
+{
+  if(lane >= m_lanes.size())
+    return {-1, -1};
+  const auto& l = m_lanes[lane];
+  if(!l.members.empty())
+    return {sourceColumn(l, component), -1};
+  return {l.column, l.width > 1 ? component : -1};
 }
 
 void DataView::paintRows(QPainter& p, const Layout& l, const Playhead& ph) const
@@ -1585,7 +1911,7 @@ void DataView::paintRows(QPainter& p, const Layout& l, const Playhead& ph) const
         const float v = r.numeric(column, row)[sourceComponent(lane, col.component)];
         if(ossia::safe_isfinite(v))
         {
-          const auto& s = lane.series[col.component];
+          const auto& s = *lane.series[col.component].d;
           const double u
               = s.hi > s.lo ? std::clamp((double(v) - s.lo) / (double(s.hi) - s.lo), 0., 1.) : 1.;
           QColor bar = color(col.lane, col.component);
@@ -1617,6 +1943,43 @@ void DataView::paintRows(QPainter& p, const Layout& l, const Playhead& ph) const
       }
       p.setPen(M::textColor());
       p.drawText(t, align, fm.elidedText(text, Qt::ElideRight, t.width()));
+    }
+  }
+
+  // The cells selected, the current one framed
+  if(const auto& sel = l.selection; sel.col0 >= 0 && !l.columns.empty())
+  {
+    const auto& skin = score::Skin::instance();
+    const int c0
+        = std::clamp(std::min(sel.col0, sel.col1), 0, int(l.columns.size()) - 1);
+    const int c1
+        = std::clamp(std::max(sel.col0, sel.col1), 0, int(l.columns.size()) - 1);
+    const int64_t r0 = std::min(sel.row0, sel.row1), r1 = std::max(sel.row0, sel.row1);
+    const double sy0 = y0 + double(r0 - top) * rowHeight;
+    const double sy1 = y0 + double(r1 - top + 1) * rowHeight;
+    const QRectF area{
+        l.columns[c0].rect.left() + 1., sy0,
+        l.columns[c1].rect.right() - l.columns[c0].rect.left() - 1., sy1 - sy0};
+    // The colour of what is selected in the score
+    QColor fill = skin.Base2.color();
+    fill.setAlpha(60);
+    p.fillRect(area, fill);
+    if(r1 > r0 || c1 > c0)
+    {
+      QColor edge = skin.Base2.color();
+      edge.setAlpha(200);
+      p.setPen(QPen{edge, 1.});
+      p.setBrush(Qt::NoBrush);
+      p.drawRect(area.adjusted(0.5, 0.5, -0.5, -0.5));
+    }
+    if(sel.col >= 0 && sel.col < std::ssize(l.columns))
+    {
+      const QRectF cur{
+          l.columns[sel.col].rect.left() + 1., y0 + double(sel.row - top) * rowHeight,
+          l.columns[sel.col].rect.width() - 1., rowHeight};
+      p.setPen(QPen{skin.Light.main.brush.color(), 1.});
+      p.setBrush(Qt::NoBrush);
+      p.drawRect(cur.adjusted(0.5, 0.5, -0.5, -0.5));
     }
   }
 
@@ -1712,6 +2075,11 @@ QString DataView::describe(
     if(l.shown != ViewMode::Strip || grid.size() < 2)
     {
       local = {pos.x(), pos.x() + 1.};
+      g = local;
+    }
+    else
+    {
+      stripEdges(bounds.left(), grid, local, stripShowsText(map));
       g = local;
     }
     std::vector<Cell> cells;

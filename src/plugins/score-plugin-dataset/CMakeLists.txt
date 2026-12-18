@@ -279,6 +279,18 @@ if(SCORE_TESTING AND COMMAND score_add_test)
   target_include_directories(score_plugin_dataset_layer_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 
+  # The cells of Rows edited in the timeline through the main window: in
+  # place, Tab and Enter, a block pasted, filled down, deleted, one undo step
+  # each copying only the columns touched; a referenced table embedded
+  # first, a streamed one refused; Delete on a cell does not remove the
+  # process; the table stays put while cells are selected.
+  score_add_test(score_plugin_dataset_layer_edit_test
+    GUI
+    SOURCES tests/LayerEditTest.cpp
+    PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
+  target_include_directories(score_plugin_dataset_layer_edit_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
   # The inspector's edits as commands: one undo step each, and the outlets
   # rebuilt by a change of columns keep the cables of the columns that stay,
   # also when the file read again moves them.

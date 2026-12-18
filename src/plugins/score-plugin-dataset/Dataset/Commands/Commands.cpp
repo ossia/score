@@ -8,6 +8,7 @@
 
 #include <QPointer>
 
+#include <algorithm>
 #include <cstring>
 
 namespace Dataset
@@ -65,6 +66,42 @@ void SetStorage::deserializeImpl(DataStreamOutput& s)
     DataStreamWriter w{table};
     m_embedded = deserializeTable(w);
   }
+}
+
+SetReading::SetReading(const ProcessModel& p, Reading r)
+    : m_path{p}
+    , m_old{p.viewMode(), p.stripDelta()}
+    , m_new{r}
+{
+}
+
+SetReading::~SetReading() = default;
+
+void SetReading::undo(const score::DocumentContext& ctx) const
+{
+  auto& p = m_path.find(ctx);
+  p.setViewMode(m_old.mode);
+  p.setStripDelta(m_old.delta);
+}
+
+void SetReading::redo(const score::DocumentContext& ctx) const
+{
+  auto& p = m_path.find(ctx);
+  p.setViewMode(m_new.mode);
+  p.setStripDelta(m_new.delta);
+}
+
+void SetReading::serializeImpl(DataStreamInput& s) const
+{
+  s << m_path << int8_t(m_old.mode) << m_old.delta << int8_t(m_new.mode) << m_new.delta;
+}
+
+void SetReading::deserializeImpl(DataStreamOutput& s)
+{
+  int8_t o{}, n{};
+  s >> m_path >> o >> m_old.delta >> n >> m_new.delta;
+  m_old.mode = ViewMode(std::clamp<int8_t>(o, 0, 2));
+  m_new.mode = ViewMode(std::clamp<int8_t>(n, 0, 2));
 }
 
 EditCell::EditCell(const ProcessModel& p, int64_t row, int column, Cell value)

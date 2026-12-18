@@ -2,6 +2,7 @@
 // column, the data where its timing puts it, a million rows within a frame.
 
 #include <Process/DocumentPlugin.hpp>
+#include <Process/Monitoring/Paint.hpp>
 #include <Process/Focus/FocusDispatcher.hpp>
 #include <Process/LayerPresenter.hpp>
 #include <Process/LayerView.hpp>
@@ -13,18 +14,22 @@
 #include <Scenario/Document/Interval/IntervalExecution.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/graphics/widgets/QGraphicsCombo.hpp>
 #include <score/document/DocumentContext.hpp>
 
 #include <core/document/Document.hpp>
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QFontMetricsF>
 #include <QThread>
 #include <QTimer>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
+#include <QGraphicsView>
 #include <QImage>
 #include <QPainter>
+#include <QStyleOptionGraphicsItem>
 #include <QTemporaryDir>
 
 #include <ossia/dataflow/exec_state_facade.hpp>
@@ -46,6 +51,7 @@
 #include <score_test/Project.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -253,6 +259,48 @@ TEST_CASE("Dataset layer: a million rows paint within a frame", "[dataset][layer
   });
 }
 
+TEST_CASE(
+    "Dataset layer: zoomed in far, only what the view shows is drawn", "[dataset][layer]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& proc = addDataset(*doc);
+    proc.setStorage(StorageMode::Embedded);
+    proc.setTable(bigTable(1'000'000));
+
+    // A box of a month at the timeline's closest zoom is about a billion
+    // pixels wide; a view shows 1600 of them, in the middle
+    constexpr double W = 1e8;
+    constexpr int VW = 1600, H = 600;
+    for(auto mode : {ViewMode::Curves, ViewMode::Strip, ViewMode::Rows})
+    {
+      INFO("view mode " << int(mode));
+      proc.setViewMode(mode);
+      Layer layer{*doc, proc, QSizeF(W, H), 1000.};
+      QGraphicsView view{&layer.scene};
+      view.setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+      view.setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+      view.setFrameShape(QFrame::NoFrame);
+      view.resize(VW, H);
+      layer.scene.setSceneRect(layer.view->sceneBoundingRect());
+      view.centerOn(layer.view->mapToScene(QPointF{W / 2., H / 2.}));
+
+      QImage img{VW, H, QImage::Format_ARGB32_Premultiplied};
+      img.fill(Qt::transparent);
+      QElapsedTimer t;
+      t.start();
+      view.viewport()->render(&img);
+      const double ms = t.nsecsElapsed() / 1e6;
+      std::printf("dataset layer paint, %g px wide, mode %d: %.2f ms\n", W, int(mode), ms);
+      std::fflush(stdout);
+      // Painting all of it takes minutes, and holds the GUI meanwhile
+      CHECK(ms < 250.);
+      CHECK(painted(img, img.rect()) > 1000);
+    }
+  });
+}
+
 TEST_CASE("Dataset layer: Internal timing draws the rows at their times", "[dataset][layer]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -444,6 +492,399 @@ TEST_CASE("Dataset layer: vectors, lists and states", "[dataset][layer]")
       CHECK(layer.view->message().isEmpty());
       // No time column in the recipe: "time" is a column too
       CHECK(layer.view->laneCount() == 2);
+    }
+  });
+}
+
+namespace
+{
+//! A cell of Strip as painted: from one separator to the next, and whether
+//! it shows a text
+struct PaintedCell
+{
+  int x0{}, x1{};
+  bool text{};
+};
+
+//! The cells of a row of Strip in an image: runs of a fill between the
+//! separators, in the background colour, at the row's top
+std::vector<PaintedCell> paintedCells(const QImage& img, const QRectF& row, int from, int to)
+{
+  std::vector<PaintedCell> cells;
+  const QColor bg = Process::Monitoring::background();
+  // The line right of the names: a translucent white over the background
+  const QColor line = Process::Monitoring::majorGridColor();
+  const double a = line.alphaF();
+  const QColor lineOver = QColor::fromRgbF(
+      float(bg.redF() + (line.redF() - bg.redF()) * a),
+      float(bg.greenF() + (line.greenF() - bg.greenF()) * a),
+      float(bg.blueF() + (line.blueF() - bg.blueF()) * a));
+  const int y = int(row.top()) + 2;
+  int start = -1;
+  QRgb fill{};
+  for(int x = from; x <= to; x++)
+  {
+    const QRgb px = img.pixel(x, y);
+    // The background between cells, the line right of the names
+    const bool sep = qAlpha(px) == 0 || near(px, bg, 6) || near(px, lineOver, 6);
+    if(!sep && start < 0)
+    {
+      start = x;
+      fill = px;
+    }
+    if((sep || x == to) && start >= 0)
+    {
+      PaintedCell c{start, sep ? x - 1 : x, false};
+      // Its text: pixels far from its fill, in the middle of the row
+      int ink = 0;
+      for(int ty = int(row.center().y()) - 3; ty <= int(row.center().y()) + 3; ty++)
+        for(int tx = c.x0 + 1; tx < c.x1; tx++)
+        {
+          const QRgb t = img.pixel(tx, ty);
+          ink += std::abs(qRed(t) - qRed(fill)) + std::abs(qGreen(t) - qGreen(fill))
+                     + std::abs(qBlue(t) - qBlue(fill))
+                 > 150;
+        }
+      c.text = ink >= 3;
+      cells.push_back(c);
+      start = -1;
+    }
+  }
+  return cells;
+}
+}
+
+TEST_CASE(
+    "Dataset layer: Strip cells hold their text whole above the zoom threshold, and zooming in never hides one",
+    "[dataset][layer][strip]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& proc = addDataset(*doc);
+    proc.setStorage(StorageMode::Embedded);
+    // 10 s, a row per ms: a sine, a ramp of integers up to 4 digits, a text
+    // held between changes that are not on the grid's ticks
+    {
+      TableBuilder b{3};
+      b.setName(0, "sine");
+      b.setName(1, "ramp");
+      b.setName(2, "label");
+      b.reserve(10'000);
+      for(int64_t i = 0; i < 10'000; i++)
+      {
+        b.time(i * 1'000'000);
+        b.number(0, std::sin(double(i) * 0.001), false);
+        b.number(1, double(i), true);
+        if(i % 1370 == 0)
+          b.text(2, "mark " + std::to_string(i / 1370));
+        else
+          b.missing(2);
+        b.endRow();
+      }
+      proc.setTable(b.finalize());
+    }
+    proc.setSelectedColumns({0, 1, 2});
+    proc.setTiming(Timing::Internal);
+    proc.setViewMode(ViewMode::Strip);
+
+    constexpr int W = 1200, H = 160;
+    // The data at its own times, the timeline's graduations as the grid
+    std::vector<double> pxPerSecond;
+    for(double p = 15.; p < 6000.; p *= 1.19)
+      pxPerSecond.push_back(p);
+    for(bool delta : {false, true})
+    {
+      proc.setStripDelta(delta);
+      INFO("delta " << delta);
+      std::vector<std::vector<std::vector<PaintedCell>>> seen;
+      std::vector<double> textLeft;
+      for(double p : pxPerSecond)
+      {
+        Layer layer{*doc, proc, QSizeF(W, H), 705'600'000. / p};
+        const auto l = layer.view->currentLayout();
+        REQUIRE(l.shown == ViewMode::Strip);
+        const QImage img = layer.render();
+        const int dataEnd = std::min(W - 1, int(10. * p) - 1);
+        std::vector<std::vector<PaintedCell>> lanes;
+        for(std::size_t lane = 0; lane < l.lanes.size(); lane++)
+          lanes.push_back(paintedCells(img, l.lanes[lane].sub.front(), 0, dataEnd));
+        seen.push_back(std::move(lanes));
+      }
+
+      // The narrowest cell a text needs, a number of 4 digits, its sign and
+      // point: each cell at least that wide, the first one too, and each
+      // shows its text
+      const double minimum
+          = std::ceil(QFontMetricsF{Process::Monitoring::smallFont()}.horizontalAdvance(
+                QStringLiteral("-0.0000")))
+            + 6.;
+      // A row per ms: text once a text-wide cell holds at most
+      // maxRowsPerTextCell rows, thin cells of colour only below
+      const auto showsText = [&](double p) {
+        return p / 1000. * double(DataView::maxRowsPerTextCell) >= minimum;
+      };
+      REQUIRE(!showsText(pxPerSecond.front()));
+      REQUIRE(showsText(pxPerSecond.back()));
+      for(std::size_t z = 0; z < pxPerSecond.size(); z++)
+      {
+        INFO(pxPerSecond[z] << " px/s");
+        if(!showsText(pxPerSecond[z]))
+        {
+          for(std::size_t lane = 0; lane < seen[z].size(); lane++)
+          {
+            INFO("lane " << lane);
+            const auto& cells = seen[z][lane];
+            REQUIRE(cells.size() >= 2);
+            // No text; zoomed out, a cell per tick, narrower than a text
+            CHECK(std::ranges::none_of(cells, [](const auto& c) { return c.text; }));
+            if(z == 0)
+              CHECK(std::ranges::any_of(cells, [&](const auto& c) {
+                return c.x1 - c.x0 + 2 < minimum - 1.;
+              }));
+          }
+          continue;
+        }
+        for(std::size_t lane = 0; lane < seen[z].size(); lane++)
+        {
+          INFO("lane " << lane);
+          const auto& cells = seen[z][lane];
+          REQUIRE(cells.size() >= 2);
+          // Whole cells: not cut by the end of the image or of the data
+          for(std::size_t i = 0; i + 1 < cells.size(); i++)
+          {
+            const auto& c = cells[i];
+            INFO("cell " << c.x0 << "-" << c.x1);
+            CHECK(c.x1 - c.x0 + 2 >= minimum - 1.);
+            // Changes: the first cell has none to show
+            if(!(delta && i == 0) && !(delta && lane == 2))
+              CHECK(c.text);
+          }
+        }
+      }
+
+      // Zooming in: where a text was, a text is. The changes of a text
+      // column are said once, in the cell where they happen: as many of
+      // them, nearer to where they happen.
+      for(std::size_t z = 0; z + 1 < pxPerSecond.size(); z++)
+      {
+        const double a = pxPerSecond[z], b = pxPerSecond[z + 1];
+        for(std::size_t lane = 0; lane < seen[z].size(); lane++)
+        {
+          const auto& before = seen[z][lane];
+          const auto& after = seen[z + 1][lane];
+          INFO(a << " -> " << b << " px/s, lane " << lane);
+          if(delta && lane == 2)
+          {
+            // The times both show
+            const double t0 = std::max(before.front().x0 / a, after.front().x0 / b);
+            const double t1 = std::min(before.back().x0 / a, after.back().x0 / b);
+            const auto said = [&](const std::vector<PaintedCell>& cells, double px) {
+              int n = 0;
+              for(std::size_t i = 0; i + 1 < cells.size(); i++)
+              {
+                const double t = (cells[i].x0 + cells[i].x1) / 2. / px;
+                n += cells[i].text && t > t0 && t < t1;
+              }
+              return n;
+            };
+            CHECK(said(after, b) + 1 >= said(before, a));
+            continue;
+          }
+          for(std::size_t i = 0; i + 1 < before.size(); i++)
+          {
+            const auto& c = before[i];
+            if(!c.text)
+              continue;
+            const double t = (c.x0 + c.x1) / 2. / a;
+            const int x = int(t * b);
+            for(std::size_t j = 0; j + 1 < after.size(); j++)
+              if(after[j].x0 <= x && x <= after[j].x1)
+              {
+                INFO("t = " << t);
+                CHECK(after[j].text);
+              }
+          }
+        }
+      }
+    }
+  });
+}
+
+TEST_CASE(
+    "Dataset layer: one switch of the reading, Changes among its entries, no header line",
+    "[dataset][layer]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& proc = addDataset(*doc);
+    proc.setStorage(StorageMode::Embedded);
+    proc.setTable(bigTable(1'000));
+    Layer layer{*doc, proc, QSizeF(800, 300), 705'600'000. / 100.};
+    auto* mode = layer.view->modeSwitch();
+    REQUIRE(mode);
+    // Nothing else in the corner: the changes are an entry of the switch
+    int combos = 0;
+    for(auto* child : layer.view->childItems())
+      combos += dynamic_cast<score::QGraphicsCombo*>(child) != nullptr;
+    CHECK(combos == 1);
+
+    auto& stack = doc->commandStack();
+    const int before = stack.currentIndex();
+    // Changes: the strip and its changes, one step
+    mode->setValue(Reading{ViewMode::Strip, true}.index());
+    mode->sliderReleased();
+    CHECK(proc.viewMode() == ViewMode::Strip);
+    CHECK(proc.stripDelta());
+    CHECK(stack.currentIndex() == before + 1);
+    // Rows from there: the changes go with Strip
+    mode->setValue(Reading{ViewMode::Rows, false}.index());
+    mode->sliderReleased();
+    CHECK(proc.viewMode() == ViewMode::Rows);
+    CHECK_FALSE(proc.stripDelta());
+    CHECK(stack.currentIndex() == before + 2);
+    stack.undo();
+    CHECK(proc.viewMode() == ViewMode::Strip);
+    CHECK(proc.stripDelta());
+    CHECK(mode->value() == 2);
+    stack.undo();
+    CHECK(proc.viewMode() == ViewMode::Curves);
+    CHECK_FALSE(proc.stripDelta());
+    CHECK(mode->value() == 0);
+
+    // The header: no file, rows nor times right of the switch
+    const auto o = layer.view->options();
+    CHECK(layer.view->dataView().status(o, false).isEmpty());
+    const auto l = layer.view->currentLayout();
+    const QImage img = layer.render();
+    const QRectF right{
+        mode->pos().x() + mode->boundingRect().width() + 4., l.header.top(), 500.,
+        l.header.height()};
+    CHECK(painted(img, right.toAlignedRect()) == 0);
+  });
+}
+
+// What the layer says when there are no rows to draw: nothing yet, a file
+// too large to play from the file (the editor's Source tab loads it whole),
+// a missing file. With DATASET_SCREEN_DIR set, each saved there.
+TEST_CASE("Dataset layer: its messages point at what the user can do", "[dataset][layer]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& proc = addDataset(*doc);
+    Layer layer{*doc, proc, QSizeF(800, 160), 1.};
+    const auto shot = [&](const char* name) {
+      const QByteArray env = qgetenv("DATASET_SCREEN_DIR");
+      if(env.isEmpty())
+        return;
+      layer.render().save(QString::fromUtf8(env) + "/" + name + ".png");
+    };
+    const auto settle = [&](ProcessModel::Status s) {
+      QElapsedTimer t;
+      t.start();
+      while(proc.status() != s && t.elapsed() < 10000)
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+      return proc.status() == s;
+    };
+
+    CHECK(layer.view->message() == "Drop a data file here");
+    shot("layer-empty");
+
+    // About 1.6 MB of JSON, which cannot be played from the file
+    const QString big = canonical(dir.path()) + "/big.json";
+    {
+      QByteArray json = "[";
+      for(int i = 0; i < 40'000; i++)
+        json += (i ? "," : "") + QByteArray{"{\"time\":"} + QByteArray::number(i)
+                + ".5,\"value\":" + QByteArray::number(i % 97) + ",\"pad\":\"xxxx\"}";
+      json += "]";
+      write_file(big, json);
+    }
+    auto& settings = ctx.settings<Settings::Model>();
+    const int budget = settings.getMemoryBudget();
+    settings.setMemoryBudget(1);
+    Recipe r;
+    r.format = "json";
+    r.timeColumn = 0;
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new SetRecipe{proc, r});
+    disp.submit(new SetSource{proc, big});
+    REQUIRE(settle(ProcessModel::Status::Error));
+    REQUIRE(proc.wholeFileSize() > 0);
+    INFO(layer.view->message().toStdString());
+    CHECK(layer.view->message().startsWith(proc.loadError()));
+    CHECK(layer.view->message().endsWith("\nOpen the editor to load it anyway"));
+    CHECK_FALSE(layer.view->message().contains("inspector"));
+    shot("layer-too-large");
+    settings.setMemoryBudget(budget);
+
+    const QString missing = canonical(dir.path()) + "/gone.csv";
+    disp.submit(new SetSource{proc, missing});
+    REQUIRE(settle(ProcessModel::Status::Error));
+    CHECK(layer.view->message() == "Missing file: " + missing);
+    shot("layer-missing");
+  });
+}
+
+namespace
+{
+std::atomic_int g_inactivePainterWarnings{};
+QtMessageHandler g_previousHandler{};
+void countInactivePainter(QtMsgType t, const QMessageLogContext& c, const QString& m)
+{
+  if(m.contains(QLatin1String("Painter not active"))
+     || m.contains(QLatin1String("Painter must be active")))
+    g_inactivePainterWarnings++;
+  else if(g_previousHandler)
+    g_previousHandler(t, c, m);
+}
+}
+
+// A device that cannot be painted on (a QOpenGLWidget viewport where GL is not
+// supported, as under Xvfb) gives a painter that is not active: the layer of
+// a table of hundreds of columns drew through it thousands of times a frame,
+// each a warning (the samples test's slow close of a 704-column table).
+TEST_CASE("Dataset layer: a wide table draws nothing through a painter that is not active", "[dataset][layer]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& proc = addDataset(*doc);
+    proc.setStorage(StorageMode::Embedded);
+    constexpr int columns = 700;
+    {
+      TableBuilder b{columns};
+      for(int c = 0; c < columns; c++)
+        b.setName(c, "c" + std::to_string(c));
+      for(int64_t i = 0; i < 200; i++)
+      {
+        b.time(i * 50'000'000);
+        for(int c = 0; c < columns; c++)
+          b.number(c, double((i * 7 + c) % 13), true);
+        b.endRow();
+      }
+      proc.setTable(b.finalize());
+    }
+    for(ViewMode mode : {ViewMode::Curves, ViewMode::Strip, ViewMode::Rows})
+    {
+      INFO("mode " << int(mode));
+      proc.setViewMode(mode);
+      Layer layer{*doc, proc, QSizeF(1200, 300), 705'600'000. / 100.};
+      // Drawn on an image: something is painted
+      CHECK(painted(layer.render(), QRect{0, 0, 1200, 300}) > 0);
+
+      g_inactivePainterWarnings = 0;
+      g_previousHandler = qInstallMessageHandler(countInactivePainter);
+      QPainter inactive;
+      QStyleOptionGraphicsItem opt;
+      opt.exposedRect = layer.view->boundingRect();
+      layer.view->paint(&inactive, &opt, nullptr);
+      qInstallMessageHandler(g_previousHandler);
+      CHECK(g_inactivePainterWarnings == 0);
     }
   });
 }

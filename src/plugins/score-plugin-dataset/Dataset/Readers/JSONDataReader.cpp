@@ -135,7 +135,7 @@ enum class Shape
   ArrayOfValues
 };
 
-struct Reading
+struct JsonReading
 {
   const Recipe& recipe;
   Progress& progress;
@@ -245,7 +245,7 @@ TablePtr readDocument(
     const rapidjson::Value& root, const Recipe& recipe, Progress& progress,
     QString& error)
 {
-  Reading rd{recipe, progress, error, {}, {}};
+  JsonReading rd{recipe, progress, error, {}, {}};
 
   if(root.IsObject())
   {

@@ -38,6 +38,7 @@ LayerPresenter::LayerPresenter(
   con(model, &Process::ProcessModel::outletsChanged, this, rebuild);
 
   con(model, &ProcessModel::timingChanged, this, [this] { updateScale(); });
+  con(model, &Process::ProcessModel::startOffsetChanged, this, [this] { updateWidth(); });
   con(model.speed(), &Process::ControlInlet::valueChanged, this, [this] { updateScale(); });
   con(model.loop(), &Process::ControlInlet::valueChanged, this, [this] { updateScale(); });
 
@@ -63,7 +64,17 @@ LayerPresenter::~LayerPresenter() = default;
 
 void LayerPresenter::setWidth(qreal width, qreal defaultWidth)
 {
-  m_view->setWidth(width);
+  m_width = width;
+  updateWidth();
+}
+
+void LayerPresenter::updateWidth()
+{
+  // Moved left by the start offset in the timeline, not in a node
+  double offset = 0.;
+  if(!m_view->inNode() && m_zoom > 0.)
+    offset = std::max(0., m_model.startOffset().toPixels(m_zoom));
+  m_view->setWidth(m_width + offset);
   updateScale();
 }
 
@@ -86,7 +97,7 @@ void LayerPresenter::on_zoomRatioChanged(ZoomRatio r)
 {
   m_zoom = r;
   m_bars->setZoom(r);
-  updateScale();
+  updateWidth();
 }
 
 void LayerPresenter::grid(double left, double right, std::vector<double>& out)
@@ -152,8 +163,9 @@ void LayerPresenter::updateScale()
   const int64_t data = m_view->dataNs();
   if(m_model.timing() == Timing::FollowsParent)
   {
-    // The span over the whole layer. All the rows at one time: at its start.
-    m_view->setScale(data > 0 ? m_view->width() / double(data) : 1., 0.);
+    // The span over the parent's duration, as it plays. All the rows at one
+    // time: at its start.
+    m_view->setScale(data > 0 ? m_width / double(data) : 1., 0.);
     return;
   }
 
