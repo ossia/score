@@ -16,6 +16,8 @@
 #include <QPointer>
 #include <QTimer>
 
+#include <Dataset/StreamWindow.hpp>
+
 namespace Dataset
 {
 NodeParams Executor::params(const ProcessModel& proc) noexcept
@@ -44,10 +46,15 @@ Executor::makeNode(const ProcessModel& proc, int bufferSize)
       outputs.push_back({NodeOutput::Column, id - ProcessModel::columnOutletId(0)});
   }
 
+  // A streamed table: its window starts filling around its first row now
+  std::shared_ptr<StreamWindow> window;
+  if(const auto& s = proc.stream())
+    window = StreamWindow::create(s);
+
   return std::make_shared<dataset_node>(
       proc.table(), outputs, proc.timing(), proc.range(), params(proc),
       ossia::convert<float>(proc.speed().value()),
-      ossia::convert<bool>(proc.loop().value()), bufferSize);
+      ossia::convert<bool>(proc.loop().value()), bufferSize, std::move(window));
 }
 
 Executor::Executor(ProcessModel& element, const Execution::Context& ctx, QObject* parent)
@@ -99,6 +106,8 @@ Executor::Executor(ProcessModel& element, const Execution::Context& ctx, QObject
       const int64_t ns = n->shown_time.load(std::memory_order_relaxed);
       const int64_t loop = n->shown_loop.load(std::memory_order_relaxed);
       element->setPlayhead(row, row >= 0 ? double(ns) * 1e-9 : -1., loop);
+      if(const auto& w = n->window())
+        element->setStreamMisses(w->misses());
     }
   });
 }

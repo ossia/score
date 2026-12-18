@@ -12,6 +12,7 @@
 #include <vector>
 
 class QComboBox;
+class QLabel;
 class QDoubleSpinBox;
 class QLineEdit;
 class QListWidget;
@@ -70,6 +71,7 @@ private:
   QListWidget* m_columns{};
   QPushButton* m_editor{};
   QPushButton* m_convert{};
+  QLabel* m_streamInfo{};
 };
 
 class InspectorFactory final

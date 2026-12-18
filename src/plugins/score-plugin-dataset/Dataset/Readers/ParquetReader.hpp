@@ -29,6 +29,13 @@ public:
   TablePtr read(
       const QString& path, const Recipe& recipe, Progress& progress,
       QString& error) const override;
+  //! rows × columns × 4 bytes, from the footer.
+  int64_t memoryEstimate(const QString& path, const Recipe& recipe) const override;
+  //! Row groups in time order: a range of rows is read from the row groups
+  //! that hold it.
+  StreamPtr openStream(
+      const QString& path, const Recipe& recipe, Progress& progress,
+      QString& error) const override;
 
   //! The same, of a file in memory.
   static TablePtr readData(

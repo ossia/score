@@ -18,6 +18,12 @@ public:
   TablePtr read(
       const QString& path, const Recipe& recipe, Progress& progress,
       QString& error) const override;
+  //! rows × columns × 4 bytes, from the header.
+  int64_t memoryEstimate(const QString& path, const Recipe& recipe) const override;
+  //! Rows are at fixed offsets: read where they are.
+  StreamPtr openStream(
+      const QString& path, const Recipe& recipe, Progress& progress,
+      QString& error) const override;
 
   static TablePtr readData(
       std::string_view data, const Recipe& recipe, Progress& progress,

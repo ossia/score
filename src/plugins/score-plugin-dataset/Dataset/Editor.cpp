@@ -163,10 +163,141 @@ TableModel::TableModel(QObject* parent)
 {
 }
 
-TableModel::~TableModel() = default;
+TableModel::~TableModel()
+{
+  retire();
+}
+
+void TableModel::retire()
+{
+  m_pending.clear();
+  m_wanted.clear();
+  m_current->store(++m_generation, std::memory_order_relaxed);
+}
+
+const Table* TableModel::shown() const noexcept
+{
+  if(m_stream)
+    return &m_stream->schema;
+  return m_table.get();
+}
+
+void TableModel::setStream(StreamPtr s, TimeUnit unit)
+{
+  beginResetModel();
+  m_table.reset();
+  m_stream = std::move(s);
+  m_unit = unit;
+  m_rows.reset();
+  m_pages.clear();
+  retire();
+  endResetModel();
+}
+
+const TableModel::Page* TableModel::page(int64_t row) const
+{
+  const int64_t index = row / pageRows;
+  for(std::size_t i = 0; i < m_pages.size(); i++)
+  {
+    if(m_pages[i].index == index)
+    {
+      // The most recent last
+      if(i + 1 != m_pages.size())
+        std::rotate(m_pages.begin() + i, m_pages.begin() + i + 1, m_pages.end());
+      return &m_pages.back();
+    }
+  }
+  if(std::find(m_pending.begin(), m_pending.end(), index) != m_pending.end())
+    return nullptr;
+  // The last asked is read first: what is shown now
+  std::erase(m_wanted, index);
+  m_wanted.push_back(index);
+  if(m_wanted.size() > maxPages)
+    m_wanted.erase(m_wanted.begin());
+  readPages();
+  return nullptr;
+}
+
+void TableModel::readPages() const
+{
+  struct Job
+  {
+    QPointer<TableModel> self;
+    StreamPtr stream;
+    std::shared_ptr<const std::atomic<uint64_t>> current;
+    uint64_t generation{};
+    int64_t index{};
+  };
+  while(m_pending.size() < maxReads && !m_wanted.empty())
+  {
+    const int64_t index = m_wanted.back();
+    m_wanted.pop_back();
+    m_pending.push_back(index);
+    auto job = std::make_shared<Job>(
+        Job{const_cast<TableModel*>(this), m_stream, m_current, m_generation, index});
+    score::TaskPool::instance().post([job] {
+      std::shared_ptr<Table> rows;
+      // Not read for a stream that is no longer shown
+      if(job->current->load(std::memory_order_relaxed) == job->generation)
+      {
+        const int64_t first = job->index * pageRows;
+        const int64_t count = std::min(pageRows, job->stream->schema.rows - first);
+        rows = std::make_shared<Table>();
+        QString error;
+        try
+        {
+          if(count <= 0 || !job->stream->source->read(first, count, *rows, error))
+            rows.reset();
+        }
+        catch(...)
+        {
+          rows.reset();
+        }
+      }
+      // Always answered: the page is no longer being read
+      ossia::qt::run_async(qApp, [job, rows = std::move(rows)]() mutable {
+        if(auto* self = job->self.data())
+          self->received(job->generation, job->index, std::move(rows));
+      });
+    });
+  }
+}
+
+void TableModel::received(
+    uint64_t generation, int64_t index, std::shared_ptr<const Table> rows)
+{
+  if(generation != m_generation)
+    return;
+  std::erase(m_pending, index);
+  readPages();
+  if(!rows)
+    return;
+  if(m_pages.size() >= maxPages)
+    m_pages.erase(m_pages.begin());
+  m_pages.push_back({index, std::move(rows)});
+
+  const int64_t first = index * pageRows;
+  const int64_t last = std::min(first + pageRows, m_stream->schema.rows) - 1;
+  if(!m_rows && last >= first)
+    dataChanged(this->index(int(first), 1), this->index(int(last), columnCount() - 1));
+  else if(m_rows)
+    dataChanged(this->index(0, 1), this->index(rowCount() - 1, columnCount() - 1));
+}
 
 void TableModel::setTable(TablePtr t, TimeUnit unit)
 {
+  if(m_stream)
+  {
+    beginResetModel();
+    m_stream.reset();
+    m_pages.clear();
+    retire();
+    m_table = std::move(t);
+    m_unit = unit;
+    m_rows.reset();
+    endResetModel();
+    return;
+  }
   const bool sameShape = m_table && t && m_table->rows == t->rows
                          && m_table->columns.size() == t->columns.size()
                          && m_table->time.empty() == t->time.empty();
@@ -205,27 +336,53 @@ int64_t TableModel::tableRow(int row) const noexcept
 
 int TableModel::rowCount(const QModelIndex& parent) const
 {
-  if(parent.isValid() || !m_table)
+  const Table* t = shown();
+  if(parent.isValid() || !t)
     return 0;
-  const int64_t n = m_rows ? std::ssize(*m_rows) : m_table->rows;
+  const int64_t n = m_rows ? std::ssize(*m_rows) : t->rows;
   return int(std::min<int64_t>(n, std::numeric_limits<int>::max()));
 }
 
 int TableModel::columnCount(const QModelIndex& parent) const
 {
-  if(parent.isValid() || !m_table)
+  const Table* t = shown();
+  if(parent.isValid() || !t)
     return 0;
-  return 1 + int(m_table->columns.size());
+  return 1 + int(t->columns.size());
 }
 
 QVariant TableModel::data(const QModelIndex& index, int role) const
 {
-  if(!m_table || !index.isValid())
+  const Table* t = shown();
+  if(!t || !index.isValid())
     return {};
   const int64_t row = tableRow(index.row());
-  if(row < 0 || row >= m_table->rows)
+  if(row < 0 || row >= t->rows)
     return {};
   const int col = index.column() - 1;
+
+  if(m_stream)
+  {
+    switch(role)
+    {
+      case Qt::DisplayRole:
+      case Qt::EditRole: {
+        if(col < 0)
+          return timeText(*t, row, m_unit);
+        const Page* p = page(row);
+        if(!p)
+          return QStringLiteral("...");
+        return QString::fromStdString(
+            detail::cellText(*p->rows, col, row - p->index * pageRows));
+      }
+      case Qt::TextAlignmentRole:
+        if(col < 0 || t->columns[col].storage != Storage::Generic)
+          return QVariant::fromValue(Qt::AlignRight | Qt::AlignVCenter);
+        return QVariant::fromValue(Qt::AlignLeft | Qt::AlignVCenter);
+      default:
+        return {};
+    }
+  }
 
   switch(role)
   {
@@ -253,16 +410,17 @@ QVariant TableModel::data(const QModelIndex& index, int role) const
 
 QVariant TableModel::headerData(int section, Qt::Orientation o, int role) const
 {
-  if(role != Qt::DisplayRole || !m_table)
+  const Table* t = shown();
+  if(role != Qt::DisplayRole || !t)
     return {};
   if(o == Qt::Vertical)
     return QString::number(tableRow(section));
   if(section == 0)
-    return QObject::tr("time (%1)").arg(unitSuffix(m_unit, !m_table->time.empty()));
+    return QObject::tr("time (%1)").arg(unitSuffix(m_unit, !t->time.empty()));
   const int col = section - 1;
-  if(col < 0 || col >= std::ssize(m_table->columns))
+  if(col < 0 || col >= std::ssize(t->columns))
     return {};
-  const auto& c = m_table->columns[col];
+  const auto& c = t->columns[col];
   QString name = QString::fromStdString(c.name);
   if(!c.unit.empty())
     name += QStringLiteral(" (%1)").arg(QString::fromStdString(c.unit));
@@ -272,7 +430,7 @@ QVariant TableModel::headerData(int section, Qt::Orientation o, int role) const
 Qt::ItemFlags TableModel::flags(const QModelIndex& index) const
 {
   auto f = QAbstractTableModel::flags(index);
-  if(index.isValid() && index.column() > 0 && onEdit)
+  if(index.isValid() && index.column() > 0 && onEdit && !m_stream)
     f |= Qt::ItemIsEditable;
   return f;
 }
@@ -306,6 +464,11 @@ public:
     m_plot.build(std::move(t), RowRange{}, columns);
     update();
   }
+  void rebuild(StreamPtr s, std::span<const int> columns)
+  {
+    m_plot.build(std::move(s), RowRange{}, columns);
+    update();
+  }
   void setRange(RowRange r)
   {
     m_range = r;
@@ -322,14 +485,14 @@ public:
   //! The rows between two points of the plot; none when no row is there.
   std::optional<RowRange> rowsBetween(double x0, double x1) const
   {
-    const auto& t = m_plot.table();
     const double a = pxPerNs();
-    if(!t || !(a > 0.))
+    if(!m_plot.hasRows() || !(a > 0.))
       return std::nullopt;
+    const Rows rows = m_plot.rows();
     const auto& span = m_plot.span();
     const double ns0 = std::min(x0, x1) / a, ns1 = std::max(x0, x1) / a;
-    const int64_t first = Playback::lowerBound(*t, span, ns0);
-    const int64_t last = Playback::upperBound(*t, span, ns1) - 1;
+    const int64_t first = Playback::lowerBound(rows, span, ns0);
+    const int64_t last = Playback::upperBound(rows, span, ns1) - 1;
     if(last < first)
       return std::nullopt;
     return RowRange{first, last};
@@ -346,8 +509,7 @@ private:
 
   double xOfRow(int64_t row) const noexcept
   {
-    const auto& t = m_plot.table();
-    return double(Playback::rowTime(*t, m_plot.span(), row)) * pxPerNs();
+    return double(Playback::rowTime(m_plot.rows(), m_plot.span(), row)) * pxPerNs();
   }
 
   void paintEvent(QPaintEvent* e) override
@@ -358,13 +520,13 @@ private:
     p.fillRect(r, skin.Background1.main.brush);
     m_plot.paint(p, r, e->rect(), pxPerNs(), 0., m_playhead);
 
-    const auto& t = m_plot.table();
-    if(!t || t->rows <= 0 || !(pxPerNs() > 0.))
+    const Rows rows = m_plot.rows();
+    if(!m_plot.hasRows() || rows.rows <= 0 || !(pxPerNs() > 0.))
       return;
 
     // Dim what is not played
-    const auto span = Playback::computeSpan(*t, m_range);
-    if(!span.empty() && (span.first > 0 || span.last < t->rows - 1))
+    const auto span = Playback::computeSpan(rows, m_range);
+    if(!span.empty() && (span.first > 0 || span.last < rows.rows - 1))
     {
       const double x0 = xOfRow(span.first), x1 = xOfRow(span.last);
       QColor dim = skin.Dark.color();
@@ -548,7 +710,8 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
       return;
     }
     // From the first row played to the first row of the table
-    const auto& t = *m_model->table();
+    const Rows t = m_model->stream() ? m_model->stream()->rows(nullptr, 0)
+                                     : Rows{*m_model->table()};
     const auto all = Playback::computeSpan(t, {});
     const auto played = Playback::computeSpan(t, m_model->range());
     if(all.empty() || played.empty())
@@ -586,7 +749,15 @@ void Editor::updateTable()
 {
   if(!m_model)
     return;
-  m_tableModel->setTable(m_model->table(), m_model->recipe().timeUnit);
+  if(const auto& s = m_model->stream())
+  {
+    if(m_tableModel->stream() != s)
+      m_tableModel->setStream(s, m_model->recipe().timeUnit);
+  }
+  else
+  {
+    m_tableModel->setTable(m_model->table(), m_model->recipe().timeUnit);
+  }
 }
 
 void Editor::updatePlot()
@@ -594,7 +765,10 @@ void Editor::updatePlot()
   if(!m_model)
     return;
   const auto cols = m_model->outputColumns();
-  m_plot->rebuild(m_model->table(), cols);
+  if(const auto& s = m_model->stream())
+    m_plot->rebuild(s, cols);
+  else
+    m_plot->rebuild(m_model->table(), cols);
 }
 
 void Editor::updateColumns()
@@ -662,6 +836,13 @@ bool Editor::editCell(int64_t row, int column, const QString& text)
 {
   if(!m_model || !m_model->table())
     return false;
+  if(m_model->stream())
+  {
+    m_status->setText(
+        tr("The data is streamed from its file, being larger than the memory budget "
+           "(Settings > Data): it cannot be edited"));
+    return false;
+  }
   const auto& t = *m_model->table();
   QString error;
   auto cell = parseCell(t, column, text, error);
@@ -701,6 +882,13 @@ void Editor::applyFilter()
 
   const QString text = m_filter->text().trimmed();
   const auto& t = m_tableModel->table();
+  if(m_tableModel->stream() && !text.isEmpty())
+  {
+    m_status->setText(tr("The rows of streamed data cannot be filtered"));
+    if(m_tableModel->rows())
+      m_tableModel->setRows(nullptr);
+    return;
+  }
   if(text.isEmpty() || !t)
   {
     m_status->clear();

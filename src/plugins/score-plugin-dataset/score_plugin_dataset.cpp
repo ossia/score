@@ -7,6 +7,7 @@
 #include <score/plugins/FactorySetup.hpp>
 #include <score/tools/std/HashMap.hpp>
 
+#include <Dataset/ApplicationPlugin.hpp>
 #include <Dataset/Commands/CommandFactory.hpp>
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/ConvertToAutomations.hpp>
@@ -41,6 +42,12 @@ using ProcessFactory = Process::ProcessFactory_T<Dataset::ProcessModel>;
 
 score_plugin_dataset::score_plugin_dataset() = default;
 score_plugin_dataset::~score_plugin_dataset() = default;
+
+score::GUIApplicationPlugin* score_plugin_dataset::make_guiApplicationPlugin(
+    const score::GUIApplicationContext& app)
+{
+  return new Dataset::ApplicationPlugin{app};
+}
 
 std::vector<std::unique_ptr<score::InterfaceListBase>>
 score_plugin_dataset::factoryFamilies()

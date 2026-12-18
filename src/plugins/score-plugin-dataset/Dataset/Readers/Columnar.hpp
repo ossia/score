@@ -67,6 +67,23 @@ struct ColumnPlan
   std::string unit;
 };
 
+/**
+ * @brief Roughly the bytes a table of @p rows rows of the columns @p cols of
+ * @p plans holds once read: what Reader::memoryEstimate compares with the
+ * memory budget.
+ *
+ * Lists, text and other values add their contents, which the plans do not
+ * tell: @p variableBytes, the bytes the file stores them in. Saturates.
+ */
+SCORE_PLUGIN_DATASET_EXPORT
+int64_t columnarEstimate(
+    std::span<const ColumnPlan> plans, std::span<const int> cols, int64_t rows,
+    bool timeColumn, int64_t variableBytes) noexcept;
+
+//! Lists, text and other values: cells whose size the plan does not tell.
+SCORE_PLUGIN_DATASET_EXPORT
+bool variableSize(const ColumnPlan& p) noexcept;
+
 //! The epoch-based unit of the dialog that a native time unit stands for.
 SCORE_PLUGIN_DATASET_EXPORT
 TimeUnit suggestedUnit(const ColumnPlan& p) noexcept;

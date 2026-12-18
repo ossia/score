@@ -19,6 +19,8 @@ Presenter::Presenter(Model& m, View& v, QObject* parent)
 {
   SETTINGS_PRESENTER(DropStorage);
   SETTINGS_PRESENTER(ShowImportDialog);
+  SETTINGS_PRESENTER(MemoryBudget);
+  SETTINGS_PRESENTER(InMemoryFiles);
 }
 
 QString Presenter::settingsName()

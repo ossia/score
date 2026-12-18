@@ -6,6 +6,9 @@ find_package(${QT_VERSION} REQUIRED COMPONENTS Core Widgets)
 
 set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Table.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Rows.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Stream.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/StreamWindow.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Reader.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/MappedFile.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/CSVReader.hpp"
@@ -35,12 +38,16 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/View.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/Presenter.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Settings/Factory.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ApplicationPlugin.hpp"
 
   "${CMAKE_CURRENT_SOURCE_DIR}/score_plugin_dataset.hpp"
 )
 
 set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Table.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ApplicationPlugin.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Stream.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/StreamWindow.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Reader.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/CSVReader.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Readers/JSONDataReader.cpp"
@@ -260,6 +267,26 @@ if(SCORE_TESTING AND COMMAND score_add_test)
             score_plugin_scenario score_lib_process)
   target_include_directories(score_plugin_dataset_automation_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
+  # Files larger than the memory budget: indexed, then played from the file
+  # by chunks, through the node, at the pace of an audio buffer. Large CSV
+  # and Parquet files are written in the build tree and removed after.
+  score_add_test(score_plugin_dataset_stream_test
+    APP
+    SOURCES tests/StreamTest.cpp
+    PLUGINS score_plugin_dataset score_plugin_engine score_plugin_scenario
+            score_lib_process)
+  target_include_directories(score_plugin_dataset_stream_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures"
+    "${SCORE_ROOT_SOURCE_DIR}/tests/unit")
+  target_compile_definitions(score_plugin_dataset_stream_test PRIVATE
+    DATASET_STREAM_SCRATCH="${CMAKE_CURRENT_BINARY_DIR}")
+  if(SCORE_DATASET_PARQUET)
+    target_link_libraries(score_plugin_dataset_stream_test PRIVATE carquet)
+  endif()
+  if(TEST score_plugin_dataset_stream_test)
+    set_tests_properties(score_plugin_dataset_stream_test PROPERTIES TIMEOUT 600)
+  endif()
 
   # The editor offscreen: the grid read from the table, the filter, the
   # range chosen on the plot and cells edited, each one undo step.

@@ -84,8 +84,8 @@ public:
   //! relocated through its `source`: the table is read again from where the
   //! file went.
   void mapExternalFiles(Process::ExternalFileMap& map) override;
-  //! Whether the document holds the table: embedded and read. Otherwise the
-  //! document needs the file.
+  //! Whether the document holds the table: embedded, read, not streamed.
+  //! Otherwise the document needs the file.
   bool embedsTable() const noexcept;
 
   const QString& source() const noexcept { return m_source; }
@@ -120,16 +120,37 @@ public:
   //! The columns that have an outlet, in outlet order.
   std::vector<int> outputColumns() const;
 
+  //! The table; for a streamed file, its columns only, without rows.
   const TablePtr& table() const noexcept { return m_table; }
   //! GUI thread: installs a new table and rebuilds the column outlets.
   //! Outlets of columns still there keep their cables.
   void setTable(TablePtr t);
 
+  //! A file larger than the memory budget, played from the file: its rows
+  //! are read when they play. nullptr when the table is in memory.
+  const StreamPtr& stream() const noexcept { return m_stream; }
+  //! GUI thread: plays @p s, whose columns become the table's.
+  void setStream(StreamPtr s);
+  //! Execution feedback: rows of the stream not loaded when they played.
+  int64_t streamMisses() const noexcept { return m_streamMisses; }
+  void setStreamMisses(int64_t m);
+
   Status status() const noexcept { return m_status; }
+  //! How much of the read in flight is done, in [0, 1]; -1 when unknown or
+  //! none.
+  double readProgress() const noexcept;
   const QString& loadError() const noexcept { return m_loadError; }
+  //! The read failed because the file is larger than the memory budget and
+  //! cannot be played from the file: how much reading it whole would take,
+  //! in bytes; 0 otherwise.
+  int64_t wholeFileSize() const noexcept { return m_wholeFileSize; }
+  //! Reads the file whole, over the memory budget: the user's answer to
+  //! wholeFileSize(). Holds for this file until another one is chosen.
+  void loadWholeFile();
 
   //! Reference mode, or embedded without a table yet: reads the file again on
   //! a worker thread. The table is installed with setTable() when it arrives.
+  //! A read started before is not installed. Without a file, no table.
   void reload();
 
   //! Execution feedback, neither saved nor undoable: the row playing and
@@ -169,6 +190,8 @@ public:
   void tableChanged() E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, tableChanged)
   void statusChanged() E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, statusChanged)
   void playheadChanged() E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, playheadChanged)
+  void streamMissesChanged()
+      E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, streamMissesChanged)
 
   PROPERTY(QString, source READ source WRITE setSource NOTIFY sourceChanged)
   PROPERTY(Dataset::Recipe, recipe READ recipe WRITE setRecipe NOTIFY recipeChanged)
@@ -194,6 +217,7 @@ public:
 
 private:
   void init();
+  void installTable(TablePtr t);
   void rebuildOutlets();
   void setStatus(Status s, QString error = {});
   void removeCablesOfPorts(const std::vector<Process::Outlet*>& ports);
@@ -213,8 +237,12 @@ private:
   int m_maxEventsPerTick{0};
 
   TablePtr m_table;
+  StreamPtr m_stream;
+  int64_t m_streamMisses{};
   Status m_status{Status::Empty};
   QString m_loadError;
+  int64_t m_wholeFileSize{};
+  bool m_loadWhole{};
 
   int64_t m_playheadRow{-1};
   double m_playheadTime{-1.};

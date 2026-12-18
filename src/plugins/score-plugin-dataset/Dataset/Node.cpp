@@ -1,5 +1,7 @@
 #include "Node.hpp"
 
+#include <Dataset/StreamWindow.hpp>
+
 #include <ossia/dataflow/exec_state_facade.hpp>
 #include <ossia/dataflow/token_request.hpp>
 #include <ossia/dataflow/value_port.hpp>
@@ -27,8 +29,10 @@ bool allNaN(std::span<const float> v) noexcept
 
 dataset_node::dataset_node(
     TablePtr table, std::span<const NodeOutput> outputs, Timing timing, RowRange range,
-    NodeParams params, float speed, bool loop, int bufferSize)
+    NodeParams params, float speed, bool loop, int bufferSize,
+    std::shared_ptr<StreamWindow> window)
     : m_table{std::move(table)}
+    , m_window{std::move(window)}
     , m_timing{timing}
     , m_params{params}
     , m_loop{loop}
@@ -38,8 +42,12 @@ dataset_node::dataset_node(
   m_inlets.push_back(&loop_in);
   m_inlets.push_back(&position_in);
 
-  if(m_table)
-    m_span = computeSpan(*m_table, range);
+  if(m_window)
+    m_rows = m_window->rows();
+  else if(m_table)
+    m_rows = Rows{*m_table};
+  if(m_rows.columns)
+    m_span = computeSpan(m_rows, range);
 
   // One value per frame at most: enough room for a tick of dense data, so
   // that writing a tick of scalars does not allocate.
@@ -59,16 +67,13 @@ dataset_node::dataset_node(
     out.kind = o.kind;
     if(o.kind == NodeOutput::Column)
     {
-      if(m_table && o.column >= 0 && o.column < std::ssize(m_table->columns))
+      if(m_rows.columns && o.column >= 0 && o.column < std::ssize(*m_rows.columns))
       {
-        const auto& c = m_table->columns[o.column];
+        const auto& c = m_rows.column(o.column);
         out.column = o.column;
         width = std::max(width, c.width);
         if(c.storage == Storage::Numeric)
-        {
-          out.numeric = m_table->numericBlocks[c.offset].data();
           out.width = c.width;
-        }
       }
     }
     (*out.port)->get_data().reserve(reserved);
@@ -123,7 +128,7 @@ void dataset_node::run(
   m_lastDate = t.date;
   m_started = true;
 
-  if(!m_table || m_span.empty())
+  if(!m_rows.columns || m_span.empty())
     return;
 
   const auto [tick_start, len] = e.timings(t);
@@ -164,6 +169,36 @@ void dataset_node::run(
     from = m_pos;
   }
   const bool jump = transport_jump || scrubbed;
+
+  if(m_window)
+  {
+    double at = from;
+    if(t.backward())
+      at = toData(t.date.impl, flicks_per_ns) + (follows ? m_offset : 0.);
+    const int dir = t.forward() ? 1 : t.backward() ? -1 : 0;
+    // Rows per second of the timeline, for how far ahead to read
+    const double rowsPerNs = m_span.dataNs > 0 ? double(m_span.last - m_span.first)
+                                                     / double(m_span.dataNs)
+                                               : 0.;
+    const double rowsPerSecond
+        = flicks_per_ns > 0. ? rowsPerNs * 705'600'000. / flicks_per_ns : 0.;
+    StreamWindow::Request r;
+    r.row = std::max(rowAt(m_rows, m_span, at), m_span.first);
+    r.dir = dir;
+    r.rowsPerSecond = rowsPerSecond;
+    if(looping)
+    {
+      r.loopFirst = m_span.first;
+      r.loopLast = m_span.last;
+    }
+    else
+    {
+      r.loopFirst = r.loopLast = -1;
+    }
+    m_window->update(r);
+    m_rows = m_window->rows();
+  }
+  const int64_t missesBefore = m_misses;
 
   int64_t rows = 0;
   double end = from;
@@ -255,7 +290,10 @@ void dataset_node::run(
       emitAt(from, tick_start, true);
   }
 
-  const int64_t row = rowAt(*m_table, m_span, end);
+  if(m_window && m_misses != missesBefore)
+    m_window->miss(m_misses - missesBefore);
+
+  const int64_t row = rowAt(m_rows, m_span, end);
   shown_row.store(row >= m_span.first ? row : -1, std::memory_order_relaxed);
   shown_time.store(std::llround(end), std::memory_order_relaxed);
   shown_loop.store(looping ? m_loops : 0, std::memory_order_relaxed);
@@ -274,7 +312,7 @@ int64_t dataset_node::playSegment(
     const ossia::token_request& t, double ratio, double from, double to, bool inclusive,
     double flicksAtFrom, double flicksPerNs, bool search) noexcept
 {
-  const Table& table = *m_table;
+  const Rows& table = m_rows;
   int64_t r = m_cursor;
   if(search || from != m_lastTo)
   {
@@ -308,6 +346,8 @@ void dataset_node::onRow(int64_t row, int64_t frame) noexcept
                              : frame;
   const bool skip = m_params.missing == MissingPolicy::Skip
                     || m_params.missing == MissingPolicy::Flag;
+  if(m_window && unavailable(row))
+    return;
 
   bool any_missing = false;
   for(auto& o : m_outs)
@@ -317,8 +357,7 @@ void dataset_node::onRow(int64_t row, int64_t frame) noexcept
       case NodeOutput::Column:
         if(o.column < 0)
           break;
-        if(o.numeric ? allNaN({o.numeric + row * o.width, o.width})
-                     : missing(*m_table, o.column, row))
+        if(missing(m_rows, o.column, row))
         {
           any_missing = true;
           if(skip)
@@ -374,7 +413,7 @@ void dataset_node::flushAll() noexcept
 
 void dataset_node::writeNumeric(Out& o, std::span<const float> v, int64_t frame) noexcept
 {
-  const auto type = m_table->columns[o.column].type;
+  const auto type = m_rows.column(o.column).type;
   ossia::value val;
   if(type == ossia::val_type::INT)
   {
@@ -391,10 +430,10 @@ void dataset_node::writeNumeric(Out& o, std::span<const float> v, int64_t frame)
 
 void dataset_node::writeColumn(Out& o, int64_t row, int64_t frame) noexcept
 {
-  const Table& table = *m_table;
-  if(o.numeric)
+  const Rows& table = m_rows;
+  if(o.width > 0)
   {
-    if(const std::span<const float> v{o.numeric + row * o.width, o.width}; !allNaN(v))
+    if(const auto v = table.numeric(o.column, row); !allNaN(v))
     {
       writeNumeric(o, v, frame);
       return;
@@ -413,9 +452,11 @@ void dataset_node::writeColumn(Out& o, int64_t row, int64_t frame) noexcept
 
 void dataset_node::emitAt(double ns, int64_t frame, bool interpolatedOnly) noexcept
 {
-  const Table& table = *m_table;
+  const Rows& table = m_rows;
   const int64_t i = rowAt(table, m_span, ns);
   if(interpolatedOnly && (i < m_span.first || i >= m_span.last))
+    return;
+  if(m_window && i >= m_span.first && unavailable(i))
     return;
 
   for(auto& o : m_outs)
@@ -425,7 +466,7 @@ void dataset_node::emitAt(double ns, int64_t frame, bool interpolatedOnly) noexc
       case NodeOutput::Column: {
         if(o.column < 0)
           break;
-        const auto& c = table.columns[o.column];
+        const auto& c = table.column(o.column);
         if(c.storage == Storage::Numeric)
         {
           if(interpolatedOnly && c.type == ossia::val_type::BOOL)
@@ -456,14 +497,14 @@ void dataset_node::emitAt(double ns, int64_t frame, bool interpolatedOnly) noexc
 
 ossia::value dataset_node::rowValue(int64_t row) const
 {
-  const Table& table = *m_table;
+  const Rows& table = m_rows;
   if(m_params.rowOutput == RowOutput::Map)
   {
     ossia::value_map_type m;
     m.reserve(m_outs.size());
     for(const auto& o : m_outs)
       if(o.kind == NodeOutput::Column && o.column >= 0)
-        m.emplace_back(table.columns[o.column].name, table.value(o.column, row));
+        m.emplace_back(table.column(o.column).name, table.value(o.column, row));
     return m;
   }
 
@@ -479,8 +520,16 @@ ossia::value dataset_node::flagsValue(int64_t row) const
 {
   std::vector<ossia::value> l;
   for(const auto& o : m_outs)
-    if(o.kind == NodeOutput::Column && o.column >= 0 && missing(*m_table, o.column, row))
-      l.emplace_back(m_table->columns[o.column].name);
+    if(o.kind == NodeOutput::Column && o.column >= 0 && missing(m_rows, o.column, row))
+      l.emplace_back(m_rows.column(o.column).name);
   return l;
+}
+
+bool dataset_node::unavailable(int64_t row) noexcept
+{
+  if(m_rows.available(row))
+    return false;
+  m_misses++;
+  return true;
 }
 }

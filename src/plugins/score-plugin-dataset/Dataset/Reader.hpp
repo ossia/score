@@ -7,6 +7,7 @@
 #include <QSet>
 #include <QString>
 
+#include <Dataset/Stream.hpp>
 #include <Dataset/Table.hpp>
 
 #include <score_plugin_dataset_export.h>
@@ -109,6 +110,11 @@ std::optional<int64_t> toNanoseconds(int64_t v, TimeUnit unit) noexcept;
 SCORE_PLUGIN_DATASET_EXPORT
 std::optional<int64_t> parseIso8601(std::string_view s) noexcept;
 
+//! The error of a stream whose rows go back in time while its recipe sorts
+//! them: what the process looks for to offer the file order instead.
+SCORE_PLUGIN_DATASET_EXPORT
+QString rowsNotInTimeOrder();
+
 //! A cell of the time column: a number in @p unit, or an ISO date.
 SCORE_PLUGIN_DATASET_EXPORT
 std::optional<int64_t> parseTime(std::string_view s, TimeUnit unit) noexcept;
@@ -185,6 +191,23 @@ public:
   virtual TablePtr
   read(const QString& path, const Recipe& recipe, Progress& progress, QString& error)
       const = 0;
+
+  //! Roughly the bytes read() would hold in memory: above the memory budget
+  //! a file is streamed. Bounded, any thread. By default the file's size.
+  virtual int64_t memoryEstimate(const QString& path, const Recipe& recipe) const;
+
+  /**
+   * @brief The file indexed in one pass, to be played without holding its
+   * cells: times, statistics and an overview are kept, the rows are read
+   * again by ranges.
+   *
+   * On a worker thread; checks @p progress for cancellation. nullptr, with
+   * @p error, when the reader cannot stream (the default), or this file
+   * cannot be streamed: its rows are not in time order.
+   */
+  virtual StreamPtr openStream(
+      const QString& path, const Recipe& recipe, Progress& progress,
+      QString& error) const;
 };
 
 class SCORE_PLUGIN_DATASET_EXPORT ReaderList final

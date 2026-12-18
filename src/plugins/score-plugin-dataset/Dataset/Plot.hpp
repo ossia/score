@@ -7,6 +7,7 @@
 #include <QString>
 
 #include <Dataset/Playback.hpp>
+#include <Dataset/Stream.hpp>
 #include <Dataset/Table.hpp>
 
 #include <score_plugin_dataset_export.h>
@@ -29,6 +30,10 @@ namespace Dataset
  *
  * Everything a paint needs is built in build(): a paint costs
  * O(pixels log rows) per lane. Used by the layer and the editor.
+ *
+ * A streamed table is drawn from its overview: each bucket of rows is its
+ * lowest and highest value at the time of its first row. Generic columns of
+ * a streamed table have no ticks.
  */
 class SCORE_PLUGIN_DATASET_EXPORT LanePlot
 {
@@ -38,6 +43,8 @@ public:
 
   //! The rows of `range` of these columns.
   void build(TablePtr table, RowRange range, std::span<const int> columns);
+  //! The overview of a streamed table.
+  void build(StreamPtr stream, RowRange range, std::span<const int> columns);
   void clear();
 
   //! Lanes in `bounds`, painted where they meet `exposed`. pxPerNs: pixels
@@ -50,6 +57,11 @@ public:
 
   std::size_t laneCount() const noexcept { return m_lanes.size(); }
   const TablePtr& table() const noexcept { return m_table; }
+  const StreamPtr& stream() const noexcept { return m_stream; }
+  //! What is drawn has rows.
+  bool hasRows() const noexcept { return m_table || m_stream; }
+  //! The rows drawn, for their times; no cells for a stream.
+  Rows rows() const noexcept;
   const Playback::Span& span() const noexcept { return m_span; }
   int64_t dataNs() const noexcept { return m_span.dataNs; }
   int64_t loopNs() const noexcept { return m_span.loopNs; }
@@ -75,6 +87,8 @@ private:
   };
 
   void buildLane(Lane& lane, int column);
+  void buildOverviewLane(Lane& lane, int column, int64_t b0, int64_t b1);
+  void describe(Lane& lane, const ColumnInfo& info) const;
   void drawSeries(
       QPainter& p, const Series& s, const Lane& lane, QRectF rect, double pxPerNs,
       double offsetPx, double left, double right, double device, bool columns) const;
@@ -84,6 +98,7 @@ private:
   void drawLabel(QPainter& p, const Lane& lane, QRectF rect) const;
 
   TablePtr m_table;
+  StreamPtr m_stream;
   Playback::Span m_span;
   //! Data time of each row of the span, from its first row.
   std::vector<double> m_ns;

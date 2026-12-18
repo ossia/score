@@ -1,5 +1,6 @@
 #pragma once
 #include <Dataset/PlaybackTypes.hpp>
+#include <Dataset/Rows.hpp>
 #include <Dataset/Table.hpp>
 
 #include <cmath>
@@ -14,6 +15,8 @@
  * node runs them on the audio thread, the tests call them directly.
  *
  * Times are in nanoseconds of data time, relative to the first row played.
+ * The rows are those of a table, or those of a streamed table loaded now:
+ * a row that is not loaded reads as missing.
  */
 namespace Dataset::Playback
 {
@@ -72,14 +75,14 @@ struct Span
 
 //! The range clamped to the table: last = -1 or past the end is the last row.
 SCORE_PLUGIN_DATASET_EXPORT
-Span computeSpan(const Table& t, RowRange range);
+Span computeSpan(const Rows& t, RowRange range);
 
 //! The median of the intervals between consecutive rows of [first, last];
 //! 0 when there is none. Samples at most 65536 intervals.
 SCORE_PLUGIN_DATASET_EXPORT
-int64_t medianInterval(const Table& t, int64_t first, int64_t last);
+int64_t medianInterval(const Rows& t, int64_t first, int64_t last);
 
-inline int64_t rowTime(const Table& t, const Span& s, int64_t row) noexcept
+inline int64_t rowTime(const Rows& t, const Span& s, int64_t row) noexcept
 {
   if(!t.time.empty())
     return t.time[row] - s.t0;
@@ -88,14 +91,14 @@ inline int64_t rowTime(const Table& t, const Span& s, int64_t row) noexcept
 
 //! The first row of the span at or after `ns`; last + 1 when there is none.
 SCORE_PLUGIN_DATASET_EXPORT
-int64_t lowerBound(const Table& t, const Span& s, double ns) noexcept;
+int64_t lowerBound(const Rows& t, const Span& s, double ns) noexcept;
 
 //! The first row of the span after `ns`; last + 1 when there is none.
 SCORE_PLUGIN_DATASET_EXPORT
-int64_t upperBound(const Table& t, const Span& s, double ns) noexcept;
+int64_t upperBound(const Rows& t, const Span& s, double ns) noexcept;
 
 //! The row playing at `ns`: the last one at or before it; first - 1 if none.
-inline int64_t rowAt(const Table& t, const Span& s, double ns) noexcept
+inline int64_t rowAt(const Rows& t, const Span& s, double ns) noexcept
 {
   return upperBound(t, s, ns) - 1;
 }
@@ -172,20 +175,20 @@ hermite(double v1, double v2, double m1, double m2, double h, double u) noexcept
 
 //! A numeric cell whose floats are all NaN, an empty ragged list, a none value.
 SCORE_PLUGIN_DATASET_EXPORT
-bool missing(const Table& t, std::size_t col, int64_t row) noexcept;
+bool missing(const Rows& t, std::size_t col, int64_t row) noexcept;
 
 //! The nearest row from `row` on, in direction `dir` (+1 / -1), whose cell is
 //! not missing, within the span and maxMissingScan rows; -1 when none.
 SCORE_PLUGIN_DATASET_EXPORT
 int64_t
-findValid(const Table& t, const Span& s, std::size_t col, int64_t row, int dir) noexcept;
+findValid(const Rows& t, const Span& s, std::size_t col, int64_t row, int dir) noexcept;
 
 //! The row whose cell a non-numeric column (or a step) emits for `row` under
 //! the policy: the row itself, the last valid one before (Hold, Interpolate),
 //! or -1 (Skip, Flag, nothing valid).
 SCORE_PLUGIN_DATASET_EXPORT
 int64_t heldRow(
-    const Table& t, const Span& s, std::size_t col, int64_t row,
+    const Rows& t, const Span& s, std::size_t col, int64_t row,
     MissingPolicy policy) noexcept;
 
 //! The floats a numeric column emits for `row` under the policy, in `out`
@@ -193,7 +196,7 @@ int64_t heldRow(
 //! Interpolate is linear in time between the valid neighbours.
 SCORE_PLUGIN_DATASET_EXPORT
 bool cell(
-    const Table& t, const Span& s, std::size_t col, int64_t row, MissingPolicy policy,
+    const Rows& t, const Span& s, std::size_t col, int64_t row, MissingPolicy policy,
     std::span<float> out) noexcept;
 
 //! The floats of a numeric column at data time `ns`, between the rows around
@@ -203,6 +206,6 @@ bool cell(
 //! Before the first one: false.
 SCORE_PLUGIN_DATASET_EXPORT
 bool sample(
-    const Table& t, const Span& s, std::size_t col, double ns, Interpolation interp,
+    const Rows& t, const Span& s, std::size_t col, double ns, Interpolation interp,
     MissingPolicy policy, std::span<float> out) noexcept;
 }

@@ -15,6 +15,7 @@
 
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
+#include <core/presenter/DocumentManager.hpp>
 
 #include <QApplication>
 #include <QCheckBox>
@@ -22,6 +23,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QListWidget>
+#include <QLoggingCategory>
 #include <QMimeData>
 #include <QSpinBox>
 #include <QTemporaryDir>
@@ -216,6 +218,114 @@ TEST_CASE("Dataset drop: without the dialog, the file is referenced", "[dataset]
     for(auto& itv : mainScenario(*doc)->intervals)
       for(auto& p : itv.processes)
         CHECK(p.id() != id);
+  });
+}
+
+namespace
+{
+//! The warnings logged while it lives, whatever the logging rules of the
+//! environment say (they may silence everything).
+struct Warnings
+{
+  static inline QStringList* current{};
+  static inline QLoggingCategory::CategoryFilter previousFilter{};
+  QStringList list;
+  QtMessageHandler previous{};
+  Warnings()
+  {
+    current = &list;
+    previousFilter = QLoggingCategory::installFilter([](QLoggingCategory* c) {
+      if(previousFilter)
+        previousFilter(c);
+      if(qstrcmp(c->categoryName(), "default") == 0)
+        c->setEnabled(QtWarningMsg, true);
+    });
+    previous = qInstallMessageHandler([](QtMsgType t, const QMessageLogContext&, const QString& m) {
+      if(t == QtWarningMsg && current)
+        current->push_back(m);
+    });
+  }
+  ~Warnings()
+  {
+    qInstallMessageHandler(previous);
+    QLoggingCategory::installFilter(previousFilter);
+    current = nullptr;
+  }
+};
+
+//! About 2 MB of CSV, times in seconds
+void writeBigCsv(const QString& file)
+{
+  QByteArray csv = "time,x\n";
+  for(int i = 0; i < 160'000; i++)
+    csv += QByteArray::number(i) + ".5," + QByteArray::number(i % 97) + "\n";
+  write_file(file, csv);
+}
+}
+
+TEST_CASE("Dataset drop: a file too large to embed is linked, and says so", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString project = canonical(dir.path());
+    auto* doc = project_document(ctx, project);
+    const QString file = project + "/big.csv";
+    writeBigCsv(file);
+
+    auto& settings = ctx.settings<Settings::Model>();
+    const int budget = settings.getMemoryBudget();
+    settings.setMemoryBudget(1);
+    setDropSettings(ctx, false, true);
+    Dropped res;
+    QStringList warned;
+    {
+      Warnings w;
+      res = drop(*doc, file);
+      warned = w.list;
+    }
+    REQUIRE(res.dataset);
+    auto& proc = *res.dataset;
+    CHECK(proc.storage() == StorageMode::Reference);
+    REQUIRE(warned.size() == 1);
+    CHECK(warned[0].contains("big.csv"));
+    CHECK(warned[0].contains("linked"));
+    REQUIRE(waitFor([&] { return ready(proc); }));
+    settings.setMemoryBudget(budget);
+    setDropSettings(ctx, false, false);
+    // Played from the file, which the document names
+    CHECK(proc.stream());
+  });
+}
+
+TEST_CASE("Dataset drop: saving while the table to embed is read waits for it", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString project = canonical(dir.path());
+    auto* doc = project_document(ctx, project);
+    const QString file = project + "/sensors.csv";
+    write_file(file, "time,x\n0,1\n0.5,2\n1.5,3\n");
+
+    setDropSettings(ctx, false, true);
+    const auto res = drop(*doc, file);
+    setDropSettings(ctx, false, false);
+    REQUIRE(res.dataset);
+    auto& proc = *res.dataset;
+    CHECK(proc.storage() == StorageMode::Embedded);
+    // The read ends through the event loop, which has not turned yet
+    REQUIRE(proc.status() == ProcessModel::Status::Loading);
+
+    const QString saved = project + "/saved.score";
+    REQUIRE(ctx.docManager.saveDocumentAs(*doc, saved));
+    CHECK(ready(proc));
+    QFile f{saved};
+    REQUIRE(f.open(QIODevice::ReadOnly));
+    const QByteArray json = f.readAll();
+    // The table is in the file: it no longer needs the CSV
+    CHECK(json.contains("\"Table\""));
+    CHECK(json.contains("\"Storage\":1"));
   });
 }
 

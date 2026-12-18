@@ -65,7 +65,13 @@ struct ConvertedAutomations
   std::vector<Process::ProcessModel*> created;
   QStringList skipped;
   QStringList empty;
+  //! Why nothing was made, when it is not for lack of numeric columns.
+  QString refused;
 };
+
+//! Why a process cannot be converted; empty when it can.
+SCORE_PLUGIN_DATASET_EXPORT
+QString cannotConvert(const ProcessModel& proc);
 
 //! Makes the automations in the interval of the process, as one undo step.
 SCORE_PLUGIN_DATASET_EXPORT

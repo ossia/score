@@ -1,8 +1,10 @@
 #include <Dataset/Reader.hpp>
 #include <Dataset/Readers/CSVReader.hpp>
 #include <Dataset/Readers/JSONDataReader.hpp>
+#include <Dataset/Readers/MappedFile.hpp>
 #include <Dataset/Readers/NPYReader.hpp>
 #include <Dataset/Table.hpp>
+#include <Dataset/Stream.hpp>
 
 #include <ossia/math/safe_math.hpp>
 
@@ -118,6 +120,58 @@ TEST_CASE("CSV with a header: names, types and values", "[dataset][csv]")
   CHECK(t->any(2, 1) == ossia::value{std::string("y")});
   CHECK(t->time.empty());
   CHECK(t->numericBlocks.size() == 2);
+}
+
+TEST_CASE("A data file up to the limit is read into memory: shortened meanwhile, it is still read", "[dataset][file]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath("data.csv");
+  std::string contents;
+  for(int i = 0; i < 100'000; i++)
+    contents += std::to_string(i) + "," + std::to_string(i % 7) + "\n";
+  {
+    QFile f{path};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(contents.data(), qint64(contents.size()));
+  }
+  CHECK(detail::defaultInMemoryFileLimit == int64_t(64) << 20);
+  REQUIRE(detail::inMemoryFileLimit() == detail::defaultInMemoryFileLimit);
+
+  {
+    detail::MappedFile f{path};
+    REQUIRE(f.ok);
+    CHECK_FALSE(f.mapped());
+    // Another program shortens it: a mapped page past the new end would fault
+    QFile{path}.resize(0);
+    CHECK(f.data == contents);
+    f.release(0, f.data.size());
+    CHECK(f.data == contents);
+  }
+
+  // Above the limit: mapped, as before
+  {
+    QFile f{path};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(contents.data(), qint64(contents.size()));
+  }
+  detail::setInMemoryFileLimit(1024);
+  {
+    detail::MappedFile f{path};
+    REQUIRE(f.ok);
+    CHECK(f.mapped());
+    CHECK(f.data == contents);
+  }
+  detail::setInMemoryFileLimit(detail::defaultInMemoryFileLimit);
+
+  // Read whole, the readers give the same table
+  Progress p;
+  QString err;
+  Recipe r;
+  r.header = false;
+  auto t = CSVReader{}.read(path, r, p, err);
+  REQUIRE(t);
+  CHECK(t->rows == 100'000);
 }
 
 TEST_CASE("CSV delimiters are detected", "[dataset][csv]")
@@ -1157,4 +1211,39 @@ TEST_CASE("TableBuilder demotes a column by itself", "[dataset][table]")
   copy->numericBlocks[0].mut()[0] = 1.f;
   copy->ragged[0].offsets.mut()[1] = 5;
   CHECK(!copy->valid());
+}
+
+// A float column of NaN and infinities only: a float column, read whole and
+// streamed, the infinities kept.
+TEST_CASE("NPY: a float column without a finite value stays a float column", "[dataset][npy]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const float inf = std::numeric_limits<float>::infinity();
+  for(const auto& [name, file] :
+      {std::pair{"f4.npy", npy("<f4", "(3,)", bytes<float>({std::nanf(""), inf, -inf}))},
+       std::pair{"f8.npy", npy("<f8", "(3,)", bytes<double>({std::nan(""), double(inf), -double(inf)}))}})
+  {
+    INFO(name);
+    const QString path = writeFile(dir, name, file);
+    NPYReader reader;
+    Recipe r;
+    r.format = "npy";
+    r.timeColumn = -1;
+    Progress p;
+    QString err;
+    auto t = reader.read(path, r, p, err);
+    INFO(err.toStdString());
+    REQUIRE(t);
+    CHECK(t->columns[0].type == ossia::val_type::FLOAT);
+    auto s = reader.openStream(path, r, p, err);
+    REQUIRE(s);
+    CHECK(s->schema.columns[0].type == ossia::val_type::FLOAT);
+    Table chunk;
+    REQUIRE(s->source->read(0, 3, chunk, err));
+    CHECK(isMissing(chunk.numeric(0, 0)[0]));
+    CHECK(chunk.numeric(0, 1)[0] == inf);
+    CHECK(chunk.numeric(0, 2)[0] == -inf);
+    CHECK(chunk.value(0, 1) == ossia::value{inf});
+  }
 }

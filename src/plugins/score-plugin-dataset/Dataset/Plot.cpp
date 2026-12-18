@@ -35,6 +35,127 @@ void LanePlot::clear()
   m_ns.clear();
   m_span = {};
   m_table.reset();
+  m_stream.reset();
+}
+
+Rows LanePlot::rows() const noexcept
+{
+  if(m_stream)
+    return m_stream->rows(nullptr, 0);
+  if(m_table)
+    return Rows{*m_table};
+  return {};
+}
+
+void LanePlot::build(StreamPtr stream, RowRange range, std::span<const int> columns)
+{
+  clear();
+  m_stream = std::move(stream);
+  if(!m_stream || m_stream->schema.rows <= 0)
+    return;
+  const Rows rows = m_stream->rows(nullptr, 0);
+  m_span = Playback::computeSpan(rows, range);
+  if(m_span.empty())
+    return;
+
+  // Two points per bucket, its lowest and highest values, at its first row
+  const auto& ov = m_stream->overview;
+  const int64_t b = std::max<int64_t>(1, ov.bucketRows);
+  const int64_t b0 = m_span.first / b;
+  const int64_t b1 = std::min(m_span.last / b, ov.buckets() - 1);
+  if(b1 < b0)
+    return;
+  m_ns.reserve(2 * (b1 - b0 + 1));
+  for(int64_t k = b0; k <= b1; k++)
+  {
+    const double ns
+        = double(Playback::rowTime(rows, m_span, std::max(k * b, m_span.first)));
+    m_ns.push_back(ns);
+    m_ns.push_back(ns);
+  }
+
+  m_lanes.resize(columns.size());
+  for(std::size_t i = 0; i < columns.size(); i++)
+    buildOverviewLane(m_lanes[i], columns[i], b0, b1);
+}
+
+void LanePlot::buildOverviewLane(Lane& lane, int column, int64_t b0, int64_t b1)
+{
+  const auto& info = m_stream->schema.columns[column];
+  const auto& ov = m_stream->overview;
+  const std::size_t n = m_ns.size();
+  lane.column = column;
+  lane.storage = info.storage;
+  lane.name = QString::fromStdString(info.name);
+  if(!info.unit.empty())
+    lane.detail = QStringLiteral("(%1) ").arg(QString::fromStdString(info.unit));
+
+  const int32_t s0 = column < std::ssize(ov.firstSeries) ? ov.firstSeries[column] : -1;
+  if(info.storage == Storage::Generic || s0 < 0)
+  {
+    lane.storage = Storage::Generic;
+    lane.present.assign(n + 1, 0);
+    return;
+  }
+
+  const int count = info.storage == Storage::Numeric ? int(info.width) : 1;
+  lane.series.resize(count);
+  float lo = std::numeric_limits<float>::max();
+  float hi = std::numeric_limits<float>::lowest();
+  for(int k = 0; k < count; k++)
+  {
+    const auto& src = ov.series[s0 + k];
+    auto& s = lane.series[k];
+    s.pyramid.build(n, [&](std::size_t i) {
+      const auto bucket = std::size_t(b0) + i / 2;
+      return (i % 2 == 0) ? src.min[bucket] : src.max[bucket];
+    });
+    for(int64_t q = b0; q <= b1; q++)
+    {
+      if(ossia::safe_isfinite(src.min[q]))
+        lo = std::min(lo, src.min[q]);
+      if(ossia::safe_isfinite(src.max[q]))
+        hi = std::max(hi, src.max[q]);
+    }
+    s.chains.clear();
+    std::size_t i = 0;
+    while(i < n)
+    {
+      while(i < n && !ossia::safe_isfinite(s.pyramid.value(i)))
+        i++;
+      const std::size_t begin = i;
+      while(i < n && ossia::safe_isfinite(s.pyramid.value(i)))
+        i++;
+      if(i > begin)
+        s.chains.emplace_back(uint32_t(begin), uint32_t(i));
+    }
+  }
+  if(info.storage == Storage::Numeric)
+  {
+    lane.lo = info.min;
+    lane.hi = info.max;
+  }
+  else
+  {
+    lane.lo = lo <= hi ? lo : 0.f;
+    lane.hi = lo <= hi ? hi : 0.f;
+    lane.detail += QCoreApplication::translate("Dataset::LayerView", "mean ");
+  }
+  describe(lane, info);
+}
+
+void LanePlot::describe(Lane& lane, const ColumnInfo& info) const
+{
+  if(info.storage != Storage::Generic)
+  {
+    lane.detail += QStringLiteral("%1 … %2").arg(number(lane.lo), number(lane.hi));
+    if(!(lane.hi > lane.lo))
+    {
+      // A constant: a line across the middle
+      lane.lo -= 1.f;
+      lane.hi += 1.f;
+    }
+  }
 }
 
 void LanePlot::build(TablePtr table, RowRange range, std::span<const int> columns)
@@ -140,16 +261,7 @@ void LanePlot::buildLane(Lane& lane, int column)
     }
   }
 
-  if(info.storage != Storage::Generic)
-  {
-    lane.detail += QStringLiteral("%1 … %2").arg(number(lane.lo), number(lane.hi));
-    if(!(lane.hi > lane.lo))
-    {
-      // A constant: a line across the middle
-      lane.lo -= 1.f;
-      lane.hi += 1.f;
-    }
-  }
+  describe(lane, info);
 }
 
 void LanePlot::paint(

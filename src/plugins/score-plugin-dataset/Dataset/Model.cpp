@@ -18,10 +18,13 @@
 #include <ossia/detail/hash_map.hpp>
 
 #include <QCoreApplication>
+#include <limits>
 #include <QFileInfo>
+#include <QLocale>
 #include <QPointer>
 
 #include <Dataset/Serialization.hpp>
+#include <Dataset/Settings/Model.hpp>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Dataset::ProcessModel)
@@ -95,15 +98,15 @@ QString ProcessModel::prettyName() const noexcept
 void ProcessModel::mapExternalFiles(Process::ExternalFileMap& map)
 {
   Process::ProcessModel::mapExternalFiles(map);
-  // Embedded without the table in the document (still being read): the file
-  // is what the document reads it from
+  // Embedded without the table in the document (still being read, or
+  // streamed): the file is what the document reads it from
   if(!embedsTable() && !m_source.isEmpty())
     map.property(*this, "source", score::FileKind::Data);
 }
 
 bool ProcessModel::embedsTable() const noexcept
 {
-  return m_storage == StorageMode::Embedded && m_table;
+  return m_storage == StorageMode::Embedded && m_table && !m_stream;
 }
 
 Process::FloatSlider& ProcessModel::speed() const noexcept
@@ -126,10 +129,17 @@ void ProcessModel::setSource(const QString& s)
   if(m_source == s)
     return;
   m_source = s;
+  m_loadWhole = false;
   sourceChanged(s);
   prettyNameChanged();
   if(m_storage == StorageMode::Reference)
     reload();
+}
+
+void ProcessModel::loadWholeFile()
+{
+  m_loadWhole = true;
+  reload();
 }
 
 void ProcessModel::setRecipe(const Recipe& r)
@@ -140,6 +150,15 @@ void ProcessModel::setRecipe(const Recipe& r)
   recipeChanged(r);
   if(m_storage == StorageMode::Reference)
     reload();
+}
+
+double ProcessModel::readProgress() const noexcept
+{
+  if(!m_progress)
+    return -1.;
+  const int64_t total = m_progress->total.load(std::memory_order_relaxed);
+  const int64_t done = m_progress->done.load(std::memory_order_relaxed);
+  return total > 0 ? std::clamp(double(done) / double(total), 0., 1.) : -1.;
 }
 
 void ProcessModel::setStorage(StorageMode s)
@@ -319,6 +338,61 @@ std::vector<int> ProcessModel::outputColumns() const
 
 void ProcessModel::setTable(TablePtr t)
 {
+  // Embedded: the table given is the one kept, not that of a read in flight
+  if(m_storage == StorageMode::Embedded && m_progress)
+  {
+    m_progress->cancel = true;
+    m_progress.reset();
+    ++m_loadToken;
+  }
+  m_stream.reset();
+  installTable(std::move(t));
+}
+
+void ProcessModel::setStream(StreamPtr s)
+{
+  if(!s)
+  {
+    setTable({});
+    return;
+  }
+  // The columns of the stream, without rows: what the outlets, the inspector
+  // and the editor's column list read.
+  auto t = std::make_shared<Table>();
+  t->rate = s->schema.rate;
+  t->columns = s->schema.columns;
+  for(const auto& c : t->columns)
+  {
+    switch(c.storage)
+    {
+      case Storage::Numeric:
+        t->numericBlocks.resize(std::max<std::size_t>(t->numericBlocks.size(), c.offset + 1));
+        break;
+      case Storage::Ragged:
+        t->ragged.resize(std::max<std::size_t>(t->ragged.size(), c.offset + 1));
+        break;
+      case Storage::Generic:
+        t->generic.resize(std::max<std::size_t>(t->generic.size(), c.offset + 1));
+        break;
+    }
+  }
+  for(auto& r : t->ragged)
+    r.offsets = std::vector<uint64_t>{0};
+  m_stream = std::move(s);
+  m_streamMisses = 0;
+  installTable(std::move(t));
+}
+
+void ProcessModel::setStreamMisses(int64_t m)
+{
+  if(m == m_streamMisses)
+    return;
+  m_streamMisses = m;
+  streamMissesChanged();
+}
+
+void ProcessModel::installTable(TablePtr t)
+{
   // The columns chosen are those of the same name in the new table: a file
   // read again can have gained, lost or reordered columns.
   m_table = std::move(t);
@@ -353,6 +427,8 @@ void ProcessModel::setPlayhead(int64_t row, double time, int64_t repetition)
 
 void ProcessModel::setStatus(Status s, QString error)
 {
+  if(s != Status::Error)
+    m_wholeFileSize = 0;
   if(m_status == s && m_loadError == error)
     return;
   m_status = s;
@@ -543,14 +619,25 @@ void ProcessModel::removeCablesOfPorts(const std::vector<Process::Outlet*>& port
 
 void ProcessModel::reload()
 {
+  // Whatever happens below, a read started before is not installed: its
+  // completion may be queued already.
   if(m_progress)
     m_progress->cancel = true;
   m_progress.reset();
+  ++m_loadToken;
 
   // Embedded: the file is read only for the first table, as when the drop of
   // a file to embed made this process.
-  if(m_source.isEmpty() || (m_storage == StorageMode::Embedded && m_table))
+  if(m_storage == StorageMode::Embedded && m_table)
     return;
+  if(m_source.isEmpty())
+  {
+    // As the document saved now: no file, no table
+    if(m_table)
+      setTable({});
+    setStatus(Status::Empty);
+    return;
+  }
 
   QString path;
   if(auto doc = documentOf(this))
@@ -577,24 +664,57 @@ void ProcessModel::reload()
     Recipe recipe;
     uint64_t token{};
     std::shared_ptr<Progress> progress;
+    int64_t budget{};
   };
-  auto job = std::make_shared<Job>(
-      Job{this, reader, path, m_recipe, ++m_loadToken, std::make_shared<Progress>()});
+  int64_t budget = std::numeric_limits<int64_t>::max();
+  if(auto set = score::AppContext().findSettings<Settings::Model>(); set && !m_loadWhole)
+    budget = set->memoryBudgetBytes();
+  auto job = std::make_shared<Job>(Job{
+      this, reader, path, m_recipe, m_loadToken, std::make_shared<Progress>(),
+      budget});
   m_progress = job->progress;
   setStatus(Status::Loading);
 
   score::TaskPool::instance().post([job] {
     QString error;
-    TablePtr table = job->reader->read(job->path, job->recipe, *job->progress, error);
+    TablePtr table;
+    StreamPtr stream;
+    // Larger than the budget: indexed and played from the file, when the
+    // reader can; else the user decides whether to read it whole
+    int64_t tooLarge = 0;
+    if(const int64_t size = job->reader->memoryEstimate(job->path, job->recipe);
+       size > job->budget)
+    {
+      stream = job->reader->openStream(job->path, job->recipe, *job->progress, error);
+      if(!stream)
+        tooLarge = size;
+    }
+    if(tooLarge > 0)
+    {
+      const QLocale loc;
+      error = tr("%1 exceeds the memory budget (%2) and cannot be streamed: %3")
+                  .arg(
+                      QFileInfo{job->path}.fileName(), loc.formattedDataSize(job->budget),
+                      error);
+    }
+    else if(!stream && !job->progress->cancelled())
+    {
+      error.clear();
+      table = job->reader->read(job->path, job->recipe, *job->progress, error);
+    }
     ossia::qt::run_async(
-        qApp, [job, table = std::move(table), error = std::move(error)]() mutable {
+        qApp, [job, table = std::move(table), stream = std::move(stream),
+               error = std::move(error), tooLarge]() mutable {
       auto self = job->self.data();
-      if(!self || self->m_loadToken != job->token)
+      if(!self || self->m_loadToken != job->token || job->progress->cancelled())
         return;
       self->m_progress.reset();
-      if(table)
+      self->m_wholeFileSize = tooLarge;
+      if(stream)
+        self->setStream(std::move(stream));
+      else if(table)
         self->setTable(std::move(table));
-      else if(!job->progress->cancelled())
+      else
       {
         self->setStatus(Status::Error, error);
       }
@@ -635,7 +755,9 @@ void DataStreamReader::read(const Dataset::ProcessModel& p)
                   << int8_t(p.m_rowOutput);
   m_stream << p.m_selection << p.m_range << int32_t(p.m_maxEventsPerTick);
 
-  const bool embedded = p.m_storage == Dataset::StorageMode::Embedded && p.m_table;
+  // A streamed table is not embedded: it is read from its file again
+  const bool embedded
+      = p.m_storage == Dataset::StorageMode::Embedded && p.m_table && !p.m_stream;
   m_stream << embedded;
   if(embedded)
     Dataset::serializeTable(*this, *p.m_table);
@@ -697,7 +819,7 @@ void JSONReader::read(const Dataset::ProcessModel& p)
   stream.Int64(p.m_range.last);
   stream.EndArray();
   obj["MaxEventsPerTick"] = p.m_maxEventsPerTick;
-  if(p.m_storage == Dataset::StorageMode::Embedded && p.m_table)
+  if(p.m_storage == Dataset::StorageMode::Embedded && p.m_table && !p.m_stream)
   {
     stream.Key("Table");
     Dataset::serializeTable(*this, *p.m_table);

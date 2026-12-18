@@ -1,4 +1,5 @@
 #include "Reader.hpp"
+#include <Dataset/Readers/MappedFile.hpp>
 
 #include <ossia/detail/from_chars.hpp>
 #include <ossia/math/safe_math.hpp>
@@ -33,6 +34,41 @@ std::optional<int64_t> Reader::timeSpan(const QString& path, const Recipe& recip
     return std::nullopt;
   return detail::spanBetween(t->time.front(), t->time.back());
 }
+int64_t Reader::memoryEstimate(const QString& path, const Recipe&) const
+{
+  return QFileInfo{path}.size();
+}
+
+namespace detail
+{
+namespace
+{
+std::atomic<int64_t> g_inMemoryFileLimit{defaultInMemoryFileLimit};
+}
+
+int64_t inMemoryFileLimit() noexcept
+{
+  return g_inMemoryFileLimit.load(std::memory_order_relaxed);
+}
+
+void setInMemoryFileLimit(int64_t bytes) noexcept
+{
+  g_inMemoryFileLimit.store(std::max<int64_t>(bytes, 0), std::memory_order_relaxed);
+}
+}
+
+StreamPtr
+Reader::openStream(const QString&, const Recipe&, Progress&, QString& error) const
+{
+  error = QObject::tr("This format cannot be streamed");
+  return {};
+}
+
+QString rowsNotInTimeOrder()
+{
+  return QObject::tr("Rows not in time order");
+}
+
 ReaderList::~ReaderList() = default;
 
 const Reader* ReaderList::forFormat(const QString& format) const noexcept

@@ -2,9 +2,14 @@
 
 #include <Dataset/Readers/MappedFile.hpp>
 
+#include <ossia/math/safe_math.hpp>
+
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
+#include <limits>
+#include <mutex>
 
 namespace Dataset
 {
@@ -670,5 +675,314 @@ TablePtr CSVReader::readData(
 
   progress.set(int64_t(total), int64_t(total));
   return b.finalize();
+}
+}
+
+namespace Dataset
+{
+namespace
+{
+//! Rows between two positions kept by the index of a streamed CSV file.
+constexpr int64_t csvIndexStride = 1024;
+
+//! A streamed CSV file: its rows are found again from the positions the
+//! index pass kept, read from the file and parsed as that pass did.
+class CsvRowSource final : public RowSource
+{
+public:
+  //! Not mapped once indexed: read by ranges
+  std::unique_ptr<detail::MappedFile> file;
+  //! Where the rows start in the file: after a byte order mark
+  int64_t base{};
+  int64_t size{};
+  char delimiter{','};
+  std::vector<int> cols;
+  int timeColumn{-1};
+  TimeUnit timeUnit{};
+  //! Offset after `base` of rows 0, stride, 2 × stride...
+  std::vector<uint64_t> index;
+  Table layout;
+  int64_t rows{};
+
+  bool read(int64_t first, int64_t count, Table& out, QString& error) const override
+  {
+    if(first < 0 || count < 0 || first + count > rows)
+    {
+      error = QObject::tr("Rows out of the file");
+      return false;
+    }
+    prepareChunk(layout, count, out);
+    if(count == 0)
+      return true;
+
+    // The bytes from the indexed row before `first` to the one after the
+    // last row asked for, or to the end
+    const int64_t e = first / csvIndexStride;
+    const auto next = std::size_t((first + count - 1) / csvIndexStride + 1);
+    const int64_t from = base + int64_t(index[e]);
+    const int64_t to = next < index.size() ? base + int64_t(index[next]) : size;
+    std::lock_guard lock{m_mutex};
+    if(!file->readAt(from, to - from, m_bytes, error))
+      return false;
+    CsvTokenizer tok{m_bytes, delimiter};
+    std::vector<std::string_view> fields;
+    fields.reserve(cols.size() + 8);
+    std::string tmp;
+    int64_t row = e * csvIndexStride;
+    while(row < first + count && tok.next(fields))
+    {
+      if(isBlank(fields))
+        continue;
+      if(timeColumn >= 0
+         && !(timeColumn < std::ssize(fields)
+              && parseTime(fields[timeColumn], timeUnit)))
+        continue;
+      if(row++ < first)
+        continue;
+
+      const int64_t r = row - 1 - first;
+      for(std::size_t k = 0; k < cols.size(); k++)
+      {
+        const int c = cols[k];
+        const auto& info = layout.columns[k];
+        if(c >= std::ssize(fields) || isMissingMarker(fields[c]))
+          continue;
+        double v{};
+        bool integral{};
+        const bool num = parseCellNumber(fields[c], delimiter, v, integral, tmp);
+        if(info.storage == Storage::Numeric)
+        {
+          if(num)
+            out.numericBlocks[info.offset].mut()[r] = float(v);
+        }
+        else
+        {
+          auto& g = out.generic[info.offset].mut()[r];
+          if(!num)
+            g = std::string(fields[c]);
+          else if(integral && std::abs(v) <= double(std::numeric_limits<int32_t>::max()))
+            g = int32_t(v);
+          else
+            g = float(v);
+        }
+      }
+    }
+    if(row != first + count)
+    {
+      error = QObject::tr("The file changed since it was indexed");
+      return false;
+    }
+    return true;
+  }
+
+private:
+  mutable std::mutex m_mutex;
+  mutable std::string m_bytes;
+};
+}
+
+StreamPtr CSVReader::openStream(
+    const QString& path, const Recipe& recipe, Progress& progress, QString& error) const
+{
+  try
+  {
+    auto src = std::make_shared<CsvRowSource>();
+    src->file = std::make_unique<detail::MappedFile>(path);
+    if(!src->file->ok)
+    {
+      error = src->file->error;
+      return {};
+    }
+    const std::size_t total = src->file->data.size();
+    std::string_view data = skipBom(src->file->data);
+    if(data.find_first_not_of(" \t\r\n") == std::string_view::npos)
+    {
+      error = QObject::tr("The file is empty");
+      return {};
+    }
+
+    const Layout l = analyze(data, &recipe);
+    std::vector<std::string> names, units;
+    headerNames(l, names, units);
+    if(recipe.timeColumn >= l.columns)
+    {
+      error = QObject::tr("No time column %1").arg(recipe.timeColumn);
+      return {};
+    }
+    src->delimiter = l.delimiter;
+    src->cols = detail::selectedColumns(recipe, l.columns);
+    src->timeColumn = recipe.timeColumn;
+    src->timeUnit = recipe.timeUnit;
+    const auto& cols = src->cols;
+    const int tc = recipe.timeColumn;
+
+    // What the cells of each column were, as TableBuilder decides its tier
+    struct Kind
+    {
+      bool text{}, number{}, integral{true};
+      double maxAbs{};
+    };
+    std::vector<Kind> kinds(cols.size());
+    std::vector<ColumnInfo> provisional(cols.size());
+    StreamStats stats{provisional};
+
+    const int64_t estimate
+        = l.bytesPerRecord > 0. ? int64_t(double(data.size()) / l.bytesPerRecord) + 1 : 0;
+    std::vector<int64_t> times;
+    if(tc >= 0)
+      times.reserve(recipe.maxRows >= 0 ? std::min(estimate, recipe.maxRows) : estimate);
+    src->index.reserve(estimate / csvIndexStride + 2);
+
+    CsvTokenizer tok{data, l.delimiter};
+    std::vector<std::string_view> fields;
+    fields.reserve(l.columns + 4);
+    for(int skip = std::max(0, recipe.skipRows); skip > 0 && tok.next(fields); skip--)
+      ;
+    if(l.header)
+      while(tok.next(fields) && isBlank(fields))
+        ;
+
+    std::string tmp;
+    int64_t rows = 0, records = 0, without_time = 0;
+    const std::size_t bomOffset = data.data() - src->file->data.data();
+    std::size_t released = 0;
+    progress.set(0, int64_t(total));
+    for(;;)
+    {
+      const std::size_t start = tok.position();
+      if(!tok.next(fields))
+        break;
+      if(isBlank(fields))
+        continue;
+      if(recipe.maxRows >= 0 && rows >= recipe.maxRows)
+        break;
+      if((++records & 4095) == 0)
+      {
+        progress.set(int64_t(tok.position()), int64_t(total));
+        if(progress.cancelled())
+        {
+          error = QObject::tr("Cancelled");
+          return {};
+        }
+        // The file passed through is not kept in memory
+        if(tok.position() - released > (std::size_t(64) << 20))
+        {
+          src->file->release(bomOffset + released, start - released);
+          released = start;
+        }
+      }
+
+      if(tc >= 0)
+      {
+        auto t = tc < std::ssize(fields) ? parseTime(fields[tc], recipe.timeUnit)
+                                          : std::nullopt;
+        if(!t)
+        {
+          without_time++;
+          continue;
+        }
+        if(!times.empty() && *t < times.back())
+        {
+          error = QStringLiteral("The rows are not in time order");
+          return {};
+        }
+        times.push_back(*t);
+      }
+      if(rows % csvIndexStride == 0)
+        src->index.push_back(start);
+
+      for(std::size_t k = 0; k < cols.size(); k++)
+      {
+        const int c = cols[k];
+        if(c >= std::ssize(fields) || isMissingMarker(fields[c]))
+        {
+          stats.missing(k);
+          continue;
+        }
+        double v{};
+        bool integral{};
+        auto& kd = kinds[k];
+        if(parseCellNumber(fields[c], l.delimiter, v, integral, tmp))
+        {
+          kd.number = true;
+          if(ossia::safe_isfinite(v))
+          {
+            kd.integral = kd.integral && integral;
+            kd.maxAbs = std::max(kd.maxAbs, std::abs(v));
+          }
+          else if(!ossia::safe_isnan(v))
+          {
+            // As TableBuilder: no int holds an infinity
+            kd.integral = false;
+          }
+          stats.number(k, 0, float(v));
+        }
+        else
+        {
+          kd.text = true;
+        }
+      }
+      stats.endRow();
+      rows++;
+    }
+
+    if(tc >= 0 && rows == 0 && without_time > 0)
+    {
+      error = QObject::tr("No cell of column %1 is a time in the chosen unit")
+                  .arg(QString::fromStdString(names[tc]));
+      return {};
+    }
+
+    auto s = std::make_shared<Stream>();
+    auto& schema = s->schema;
+    schema.rows = rows;
+    schema.rate = recipe.rate > 0. ? recipe.rate : 1.;
+    schema.columns.resize(cols.size());
+    for(std::size_t k = 0; k < cols.size(); k++)
+    {
+      auto& info = schema.columns[k];
+      const auto& kd = kinds[k];
+      info.name = names[cols[k]];
+      info.unit = units[cols[k]];
+      if(kd.text)
+      {
+        info.storage = Storage::Generic;
+        // Text and numbers mixed: no single type
+        info.type = kd.number ? ossia::val_type::NONE : ossia::val_type::STRING;
+      }
+      else
+      {
+        constexpr double int_max = std::numeric_limits<int32_t>::max();
+        info.storage = Storage::Numeric;
+        info.width = 1;
+        info.type = (kd.number && kd.integral && kd.maxAbs <= int_max)
+                        ? ossia::val_type::INT
+                        : ossia::val_type::FLOAT;
+      }
+    }
+    assignOffsets(schema.columns);
+    stats.finish(schema.columns, s->overview);
+    if(tc >= 0)
+      schema.time = std::move(times);
+
+    src->base = int64_t(bomOffset);
+    src->size = int64_t(total);
+    src->file->unmap();
+    src->layout.columns = schema.columns;
+    src->layout.rate = schema.rate;
+    src->rows = rows;
+    s->source = std::move(src);
+    progress.set(int64_t(total), int64_t(total));
+    return s;
+  }
+  catch(const std::bad_alloc&)
+  {
+    error = QObject::tr("Not enough memory to index %1").arg(path);
+  }
+  catch(...)
+  {
+    error = QObject::tr("Cannot read %1").arg(path);
+  }
+  return {};
 }
 }
