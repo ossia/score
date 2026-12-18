@@ -31,7 +31,7 @@ std::optional<int64_t> Reader::timeSpan(const QString& path, const Recipe& recip
   auto t = read(path, recipe, progress, error);
   if(!t || t->time.empty())
     return std::nullopt;
-  return t->time.back() - t->time.front();
+  return detail::spanBetween(t->time.front(), t->time.back());
 }
 ReaderList::~ReaderList() = default;
 

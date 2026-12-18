@@ -19,8 +19,15 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#if defined(__linux__)
+#include <dlfcn.h>
+#endif
+
 #include <cstring>
+#include <functional>
+#include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace Dataset;
@@ -351,5 +358,171 @@ TEST_CASE("Feather: damaged and foreign files", "[dataset][arrow]")
   error.clear();
   CHECK_FALSE(reader.probe(fixture("does-not-exist.feather"), error));
   CHECK_FALSE(error.isEmpty());
+}
+#endif
+
+#if defined(SCORE_DATASET_PARQUET)
+TEST_CASE("Parquet files of every codec, from pyarrow and polars", "[dataset][parquet]")
+{
+  ParquetReader reader;
+  CHECK(reader.extensions().contains("parquet"));
+  CHECK(reader.extensions().contains("pq"));
+  for(const char* f :
+      {"pyarrow_none.parquet", "pyarrow_snappy.parquet", "pyarrow_zstd.parquet",
+       "pyarrow_gzip.parquet", "pyarrow_lz4.parquet", "polars_uncompressed.parquet",
+       "polars_snappy.parquet", "polars_zstd.parquet", "polars_gzip.parquet",
+       "polars_lz4.parquet"})
+  {
+    DYNAMIC_SECTION(f)
+    {
+      checkProbe(reader, fixture(f), false);
+    }
+  }
+}
+
+TEST_CASE("Parquet recipe: columns, maximum rows, numbers as the time", "[dataset][parquet]")
+{
+  ParquetReader reader;
+  const auto path = fixture("pyarrow_zstd.parquet");
+
+  // Past the first row group of 128 rows
+  Recipe r;
+  r.format = "parquet";
+  r.columns = {1, 7};
+  r.maxRows = 150;
+  auto t = readWith(reader, path, r);
+  CHECK(t->rows == 150);
+  CHECK(t->time.empty());
+  REQUIRE(t->columns.size() == 2);
+  CHECK(t->columns[0].name == "x");
+  CHECK(t->columns[1].name == "samples");
+  CHECK(t->list(1, 143).size() == 3);
+  CHECK(t->list(1, 143)[1] == 143.f);
+
+  // "n" as the time, in milliseconds
+  r = {};
+  r.timeColumn = 2;
+  r.timeUnit = TimeUnit::Milliseconds;
+  t = readWith(reader, path, r);
+  REQUIRE(t->time.size() == rows);
+  CHECK(t->time[0] == -100'000'000);
+  CHECK(reader.timeSpan(path, r) == 299'000'000);
+
+  // A list cannot be the time
+  r.timeColumn = 7;
+  Progress p;
+  QString error;
+  CHECK_FALSE(reader.read(path, r, p, error));
+  CHECK_FALSE(error.isEmpty());
+}
+
+TEST_CASE("Parquet: reading stops when cancelled", "[dataset][parquet]")
+{
+  ParquetReader reader;
+  Progress p;
+  p.cancel = true;
+  QString error;
+  CHECK_FALSE(reader.read(fixture("pyarrow_snappy.parquet"), {}, p, error));
+  CHECK(error == "Cancelled");
+}
+
+TEST_CASE("Parquet: damaged and foreign files", "[dataset][parquet]")
+{
+  auto read = [](std::string_view data, QString& error) {
+    Progress p;
+    Recipe r;
+    r.timeColumn = 0;
+    return ParquetReader::readData(data, r, p, error);
+  };
+  for(const char* f : {"pyarrow_none.parquet", "pyarrow_snappy.parquet",
+                       "polars_zstd.parquet", "pyarrow_gzip.parquet", "pyarrow_lz4.parquet"})
+  {
+    DYNAMIC_SECTION(f)
+    {
+      damage(bytesOf(fixture(f)), read);
+    }
+  }
+
+  QString error;
+  CHECK_FALSE(read("PAR1 not really PAR1", error));
+  CHECK_FALSE(error.isEmpty());
+  error.clear();
+  CHECK_FALSE(read(bytesOf(fixture("table_lz4.feather")), error));
+  CHECK(error == "Not a Parquet file");
+}
+
+// Every byte of the footer, where the schema is, damaged in turn: the
+// repetition, physical and logical types and time units carquet copies from it
+// can then be any number, which the reader checks before using them as enums
+// (UBSan: "load of value 2438, which is not a valid value for type
+// carquet_field_repetition_t").
+TEST_CASE("Parquet: a damaged schema is read as numbers, not as enums", "[dataset][parquet]")
+{
+  auto read = [](std::string_view data, QString& error) {
+    Progress p;
+    Recipe r;
+    r.timeColumn = 0;
+    return ParquetReader::readData(data, r, p, error);
+  };
+  const std::string good = bytesOf(fixture("pyarrow_none.parquet"));
+  int32_t footerLen{};
+  std::memcpy(&footerLen, good.data() + good.size() - 8, 4);
+  REQUIRE(footerLen > 0);
+  REQUIRE(std::size_t(footerLen) + 12 <= good.size());
+
+  std::string bad = good;
+  int tables = 0;
+  for(std::size_t i = good.size() - 8 - footerLen; i < good.size() - 8; i++)
+  {
+    for(char x : {char(0x5a), char(0xff)})
+    {
+      bad[i] = char(good[i] ^ x);
+      QString error;
+      auto t = read(bad, error);
+      CHECK((t || !error.isEmpty()));
+      if(t)
+      {
+        CHECK(t->valid());
+        tables++;
+      }
+    }
+    bad[i] = good[i];
+  }
+  // Most damage in names and statistics still reads
+  CHECK(tables > 0);
+}
+#endif
+
+#if defined(__linux__) && (defined(SCORE_DATASET_ARROW) || defined(SCORE_DATASET_PARQUET))
+// zstd, linked statically for the Arrow and Parquet codecs, stays inside the
+// plug-in: threedim's libspz exports its own copy, and two exported copies in
+// one process are an ODR violation (ASan: odr-violation on
+// g_ZSTD_threading_useless_symbol).
+TEST_CASE("Columnar files: the plug-in does not export its zstd", "[dataset]")
+{
+#if defined(SCORE_DATASET_ARROW)
+  const void* inPlugin = reinterpret_cast<const void*>(&detail::arrowHasZstd);
+#else
+  const void* inPlugin = reinterpret_cast<const void*>(&ParquetReader::readData);
+#endif
+  Dl_info info{};
+  REQUIRE(dladdr(inPlugin, &info) != 0);
+  REQUIRE(info.dli_fname);
+  const std::string_view file{info.dli_fname};
+  if(!file.ends_with(".so"))
+    SKIP("The plug-in is linked in the executable: " << file);
+  void* lib = dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD);
+  REQUIRE(lib);
+  for(const char* sym : {"ZSTD_compress", "ZSTD_compressBound", "ZSTD_createCCtx",
+                         "g_ZSTD_threading_useless_symbol"})
+  {
+    // Found, it can only be another library's: Qt may link the system's zstd
+    INFO(sym);
+    Dl_info where{};
+    void* p = dlsym(lib, sym);
+    CHECK((!p || (dladdr(p, &where) != 0 && where.dli_fname
+                  && std::string_view{where.dli_fname} != file)));
+  }
+  dlclose(lib);
 }
 #endif
