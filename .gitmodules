@@ -158,3 +158,9 @@
 [submodule "3rdparty/carquet"]
 	path = 3rdparty/carquet
 	url = https://github.com/Vitruves/carquet
+[submodule "3rdparty/lz4"]
+	path = 3rdparty/lz4
+	url = https://github.com/lz4/lz4
+[submodule "3rdparty/zlib-ng"]
+	path = 3rdparty/zlib-ng
+	url = https://github.com/zlib-ng/zlib-ng

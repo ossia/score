@@ -122,10 +122,7 @@ if(SCORE_DATASET_ARROW)
 endif()
 if(SCORE_DATASET_PARQUET)
   target_link_libraries(${PROJECT_NAME} PRIVATE carquet)
-  target_compile_definitions(${PROJECT_NAME}
-    PUBLIC SCORE_DATASET_PARQUET=1
-    PRIVATE SCORE_CARQUET_HAS_ZLIB=${SCORE_CARQUET_HAS_ZLIB}
-            SCORE_CARQUET_HAS_LZ4=${SCORE_CARQUET_HAS_LZ4})
+  target_compile_definitions(${PROJECT_NAME} PUBLIC SCORE_DATASET_PARQUET=1)
 endif()
 
 score_generate_command_list_file(${PROJECT_NAME} "${HDRS}")

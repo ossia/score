@@ -1,57 +1,66 @@
-# lz4 is not vendored: the system's (or the SDK's, when it ships one). The
-# Dataset readers decompress LZ4 Feather and Parquet files with it, and say so
-# when it is not there. Defines the score_lz4 interface target when found.
+# lz4, for the Dataset readers' LZ4 Feather and Parquet files. score's
+# submodule, built into a small static library whose symbols stay inside the
+# plug-in that links it; the system's lz4 with OSSIA_USE_SYSTEM_LIBRARIES or
+# OSSIA_USE_SYSTEM_lz4. Defines score_lz4.
 if(TARGET score_lz4)
   return()
 endif()
 
-option(SCORE_USE_LZ4 "Decompress LZ4 data files (needs lz4)" ON)
+option(SCORE_USE_LZ4 "Decompress LZ4 data files" ON)
 if(NOT SCORE_USE_LZ4)
   return()
 endif()
 
-# On macOS and Windows a system copy would be Homebrew's or vcpkg's: not one
-# the release can ship. Only the SDK's or an explicit system build.
-set(_score_lz4_hints)
-if(OSSIA_SDK)
-  list(APPEND _score_lz4_hints "${OSSIA_SDK}/lz4" "${OSSIA_SDK}/sysroot")
-endif()
-set(_score_lz4_system ON)
-if((APPLE OR WIN32) AND NOT SCORE_USE_SYSTEM_LIBRARIES AND NOT OSSIA_USE_SYSTEM_LIBRARIES)
-  set(_score_lz4_system OFF)
+if(COMMAND score_use_system)
+  score_use_system(_score_lz4_system lz4)
+else()
+  set(_score_lz4_system "${OSSIA_USE_SYSTEM_LIBRARIES}")
 endif()
 
-set(_score_lz4_target)
 if(_score_lz4_system)
   find_package(lz4 CONFIG QUIET NAMES lz4 LZ4)
-  foreach(_t LZ4::lz4_static LZ4::lz4_shared lz4::lz4 LZ4::lz4)
+  foreach(_t LZ4::lz4_shared LZ4::lz4_static lz4::lz4 LZ4::lz4)
     if(TARGET ${_t})
-      set(_score_lz4_target ${_t})
+      add_library(score_lz4 INTERFACE)
+      target_link_libraries(score_lz4 INTERFACE ${_t})
       break()
     endif()
   endforeach()
-endif()
-
-if(NOT _score_lz4_target)
-  if(_score_lz4_system)
-    find_path(SCORE_LZ4_INCLUDE_DIR lz4frame.h HINTS ${_score_lz4_hints} PATH_SUFFIXES include)
-    find_library(SCORE_LZ4_LIBRARY NAMES lz4 liblz4 HINTS ${_score_lz4_hints} PATH_SUFFIXES lib lib64)
-  elseif(_score_lz4_hints)
-    find_path(SCORE_LZ4_INCLUDE_DIR lz4frame.h
-      PATHS ${_score_lz4_hints} PATH_SUFFIXES include NO_DEFAULT_PATH)
-    find_library(SCORE_LZ4_LIBRARY NAMES lz4 liblz4
-      PATHS ${_score_lz4_hints} PATH_SUFFIXES lib lib64 NO_DEFAULT_PATH)
+  if(NOT TARGET score_lz4)
+    find_path(SCORE_LZ4_INCLUDE_DIR lz4frame.h)
+    find_library(SCORE_LZ4_LIBRARY NAMES lz4 liblz4)
+    mark_as_advanced(SCORE_LZ4_INCLUDE_DIR SCORE_LZ4_LIBRARY)
+    if(SCORE_LZ4_INCLUDE_DIR AND SCORE_LZ4_LIBRARY)
+      add_library(score_lz4 INTERFACE)
+      target_include_directories(score_lz4 SYSTEM INTERFACE "${SCORE_LZ4_INCLUDE_DIR}")
+      target_link_libraries(score_lz4 INTERFACE "${SCORE_LZ4_LIBRARY}")
+    endif()
   endif()
-  mark_as_advanced(SCORE_LZ4_INCLUDE_DIR SCORE_LZ4_LIBRARY)
 endif()
 
-if(_score_lz4_target)
-  add_library(score_lz4 INTERFACE)
-  target_link_libraries(score_lz4 INTERFACE ${_score_lz4_target})
-elseif(SCORE_LZ4_INCLUDE_DIR AND SCORE_LZ4_LIBRARY)
-  add_library(score_lz4 INTERFACE)
-  target_include_directories(score_lz4 SYSTEM INTERFACE "${SCORE_LZ4_INCLUDE_DIR}")
-  target_link_libraries(score_lz4 INTERFACE "${SCORE_LZ4_LIBRARY}")
+set(_lz4 "${CMAKE_CURRENT_LIST_DIR}/lz4/lib")
+if(NOT TARGET score_lz4 AND EXISTS "${_lz4}/lz4frame.c")
+  add_library(score_lz4 STATIC
+    "${_lz4}/lz4.c"
+    "${_lz4}/lz4hc.c"
+    "${_lz4}/lz4frame.c"
+    "${_lz4}/xxhash.c")
+  target_include_directories(score_lz4 SYSTEM PUBLIC "${_lz4}")
+  # lz4 marks its API visibility("default"): hidden here, so that the plug-in
+  # does not export it. Its xxhash is namespaced: zstd and others ship one too.
+  target_compile_definitions(score_lz4
+    PUBLIC LZ4LIB_VISIBILITY= LZ4FLIB_VISIBILITY=
+    PRIVATE XXH_NAMESPACE=score_lz4_)
+  set_target_properties(score_lz4 PROPERTIES
+    C_VISIBILITY_PRESET hidden
+    POSITION_INDEPENDENT_CODE ON
+    UNITY_BUILD OFF)
+  if(NOT MSVC)
+    target_compile_options(score_lz4 PRIVATE -w)
+  endif()
+  if(COMMAND score_register_license)
+    score_register_license(lz4 URL "https://github.com/lz4/lz4" FILES "${_lz4}/LICENSE")
+  endif()
 endif()
 
 if(TARGET score_lz4)
