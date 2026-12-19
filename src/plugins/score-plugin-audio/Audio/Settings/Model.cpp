@@ -113,6 +113,12 @@ Model::Model(
   if(auto k = driverFromEnv())
     m_Driver = *k;
 
+  // SCORE_AUDIO_LOCK_MEMORY=0 or 1 overrides the stored setting for this run,
+  // without storing it. The tests set 0: a test whose memory runs away must
+  // not lock the whole of it in RAM, which can stall the machine.
+  if(qEnvironmentVariableIsSet("SCORE_AUDIO_LOCK_MEMORY"))
+    m_LockMemory = qEnvironmentVariableIntValue("SCORE_AUDIO_LOCK_MEMORY") != 0;
+
   // SCORE_AUDIO_NO_INPUT=1: default to no capture device (unset card), keeping output.
   if(qEnvironmentVariableIntValue("SCORE_AUDIO_NO_INPUT") != 0 && m_CardIn.isEmpty())
   {
