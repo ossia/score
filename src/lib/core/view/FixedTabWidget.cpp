@@ -57,6 +57,13 @@ QSize FixedTabWidget::sizeHint() const
   return {200, 1000};
 }
 
+void FixedTabWidget::setFoldable(bool foldable)
+{
+  m_actGrp->setExclusionPolicy(
+      foldable ? QActionGroup::ExclusionPolicy::ExclusiveOptional
+               : QActionGroup::ExclusionPolicy::Exclusive);
+}
+
 void FixedTabWidget::setTab(int index)
 {
   if(m_actGrp->actions()[index]->isChecked())
@@ -194,7 +201,7 @@ void FixedTabWidget::showTab(QWidget* widg)
 
   if(act->isChecked())
   {
-    // QAction::trigger() would uncheck it (the group is ExclusiveOptional)
+    // QAction::trigger() would uncheck it in a foldable pane
     m_stack.setCurrentWidget(widg);
     actionTriggered(act, true);
   }

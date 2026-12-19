@@ -29,6 +29,9 @@ public:
   QToolBar* toolbar() const noexcept;
 
   QSize sizeHint() const override;
+  //! Whether clicking the shown tab's button unchecks it, for a pane that
+  //! folds away when no tab is shown. Otherwise a tab always stays checked.
+  void setFoldable(bool foldable);
   void setTab(int index);
   std::pair<int, QAction*>
   addTab(QWidget* widg, const score::PanelStatus& v, int index = -1);

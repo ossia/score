@@ -299,6 +299,11 @@ if(TARGET score_plugin_packagemanager)
     PLUGINS score_plugin_packagemanager)
 endif()
 
+# The side panes' tab buttons: which ones fold their pane, which keep a tab checked.
+score_add_test(test_unit_fixed_tab_widget
+  SOURCES FixedTabWidgetTest.cpp
+  LIBS ${QT_PREFIX}::Widgets)
+
 # The online examples' manifest, downloads and replaced copies, through file:// URLs.
 score_add_test(test_unit_online_examples
   SOURCES OnlineExamplesTest.cpp
