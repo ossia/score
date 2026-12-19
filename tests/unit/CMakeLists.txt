@@ -1714,6 +1714,12 @@ if(TARGET score_plugin_audio)
     APP
     PLUGINS score_plugin_audio score_plugin_deviceexplorer score_lib_device)
 
+  # The tests do not lock the memory of their process, whatever the settings.
+  score_add_test(test_unit_tests_memory_not_locked
+    SOURCES TestsMemoryNotLockedTest.cpp
+    APP
+    PLUGINS score_plugin_audio)
+
   # SCORE_AUDIO_NO_INPUT defaults the input card to none unless one is stored.
   score_add_test(test_unit_audio_settings_no_input
     SOURCES AudioSettingsNoInputTest.cpp

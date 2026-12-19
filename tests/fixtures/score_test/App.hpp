@@ -108,6 +108,12 @@ inline void prepare_test_environment(bool headless)
   if(!qEnvironmentVariableIsSet("SCORE_AUDIO_BACKEND"))
     qputenv("SCORE_AUDIO_BACKEND", "dummy");
 
+  // The audio plug-in locks the memory of the process by default
+  // (Audio/LockMemory): with an unlimited memlock limit, a test whose memory
+  // runs away would lock all of it and stall the machine.
+  if(!qEnvironmentVariableIsSet("SCORE_AUDIO_LOCK_MEMORY"))
+    qputenv("SCORE_AUDIO_LOCK_MEMORY", "0");
+
   // Every document opens the local OSC / WebSocket device, on 6666 / 9999 by
   // default: the ports of the developer's own session. Port 0 has the system
   // pick free ones, also for the score processes a test spawns.

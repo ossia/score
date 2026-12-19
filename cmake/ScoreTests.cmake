@@ -105,6 +105,7 @@ set(SCORE_TEST_ENVIRONMENT
   "XDG_DATA_HOME=set:${SCORE_ROOT_BINARY_DIR}/test-home/data"
   "TMPDIR=set:${SCORE_ROOT_BINARY_DIR}/test-home/tmp"
   "SCORE_NO_IDLE_INHIBIT=set:1"
+  "SCORE_AUDIO_LOCK_MEMORY=set:0"
   ${SCORE_TEST_LOCAL_PORTS_ENVIRONMENT}
   ${_score_test_dxc_environment}
   CACHE INTERNAL "hermetic identity for test processes")
@@ -121,6 +122,7 @@ file(MAKE_DIRECTORY "${SCORE_ROOT_BINARY_DIR}/test-home/data")
 set(SCORE_TEST_HARNESS_ENVIRONMENT
   "TMPDIR=set:${SCORE_ROOT_BINARY_DIR}/test-home/tmp"
   "SCORE_NO_IDLE_INHIBIT=set:1"
+  "SCORE_AUDIO_LOCK_MEMORY=set:0"
   ${SCORE_TEST_LOCAL_PORTS_ENVIRONMENT}
   CACHE INTERNAL "temp isolation for harnesses that spawn score")
 file(MAKE_DIRECTORY "${SCORE_ROOT_BINARY_DIR}/test-home/tmp")
