@@ -221,6 +221,8 @@ Device::Node DeviceDocumentPlugin::createDeviceFromNode(const Device::Node& node
 
     // Instantiate a real device.
     auto proto = fact.get(node.get<Device::DeviceSettings>().protocol);
+    if(!proto)
+      throw std::runtime_error("Null protocol");
     auto newdev
         = proto->makeDevice(node.get<Device::DeviceSettings>(), *this, context());
 

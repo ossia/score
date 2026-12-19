@@ -7,6 +7,7 @@
 #include <ossia/detail/small_vector.hpp>
 #include <ossia/detail/variant.hpp>
 
+#include <QByteArray>
 #include <QString>
 #include <QVariant>
 
@@ -21,6 +22,18 @@ struct DeviceSettings
   UuidKey<Device::ProtocolFactory> protocol;
   QString name;
   QVariant deviceSpecificSettings;
+};
+
+//! The settings of a device whose protocol is not in this build (an add-on
+//! that is not installed), as the document had them: they are saved again as
+//! they were. `json` is the device's object of a .score file, `binary` the
+//! protocol's own part of the binary format.
+struct UnknownProtocolSettings
+{
+  QByteArray json;
+  QByteArray binary;
+
+  bool operator==(const UnknownProtocolSettings&) const noexcept = default;
 };
 
 inline bool operator==(const DeviceSettings& lhs, const DeviceSettings& rhs) noexcept
@@ -53,4 +66,5 @@ JSON_METADATA(Device::DeviceSettings, "Device")
 SCORE_SERIALIZE_DATASTREAM_DECLARE(SCORE_LIB_DEVICE_EXPORT, Device::DeviceSettings);
 
 Q_DECLARE_METATYPE(Device::DeviceSettings)
+Q_DECLARE_METATYPE(Device::UnknownProtocolSettings)
 W_REGISTER_ARGTYPE(Device::DeviceSettings)

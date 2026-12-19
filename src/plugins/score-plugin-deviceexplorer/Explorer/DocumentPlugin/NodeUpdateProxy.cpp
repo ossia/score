@@ -72,13 +72,16 @@ void NodeUpdateProxy::removeDevice(const Device::DeviceSettings& dev)
            && val.get<Device::DeviceSettings>().name == dev.name;
   });
   SCORE_ASSERT(it != rootNode.end());
-  auto dev_i = devModel.list().findDevice(dev.name);
-  SCORE_ASSERT(dev_i);
-  devModel.setupConnections(*dev_i, false);
+
+  // A device that could not be created is only a node of the tree
+  auto dev_i = devModel.list().findDevice(it->get<Device::DeviceSettings>());
+  if(dev_i)
+    devModel.setupConnections(*dev_i, false);
 
   devModel.explorer().removeNode(it);
 
-  devModel.list().removeDevice(dev.name);
+  if(dev_i)
+    devModel.list().removeDevice(dev.name);
 }
 
 void NodeUpdateProxy::addAddress(
@@ -417,24 +420,28 @@ void NodeUpdateProxy::refreshRemoteValues(const Device::NodeList& nodes)
   {
     if(n->template is<Device::DeviceSettings>())
     {
-      auto dev_name = n->template get<Device::DeviceSettings>().name;
-      auto& dev = devModel.list().device(dev_name);
-      if(!dev.capabilities().canRefreshValue)
+      // A device that could not be created has the values it was saved with
+      auto dev = devModel.list().findDevice(n->template get<Device::DeviceSettings>());
+      if(!dev || !dev->capabilities().canRefreshValue)
         continue;
 
       for(auto& child : *n)
       {
-        rec_refreshRemoteValues(child, dev);
+        rec_refreshRemoteValues(child, *dev);
       }
     }
     else
     {
-      auto addr = Device::address(*n);
-      auto& dev = devModel.list().device(addr.address.device);
-      if(!dev.capabilities().canRefreshValue)
+      const Device::Node* root = n;
+      while(root && !root->template is<Device::DeviceSettings>())
+        root = root->parent();
+      auto dev = root ? devModel.list().findDevice(
+                            root->template get<Device::DeviceSettings>())
+                      : nullptr;
+      if(!dev || !dev->capabilities().canRefreshValue)
         continue;
 
-      rec_refreshRemoteValues(*n, dev);
+      rec_refreshRemoteValues(*n, *dev);
     }
   }
 }
