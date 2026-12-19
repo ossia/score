@@ -6269,35 +6269,48 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // and re-issued every frame, so an upstream buffer rebuild behind an
       // unchanged mesh_primitive address must force a full rebuild rather than
       // let the queue copy from a freed buffer.
+      //
+      // The counts and the source layout of those copies are mixed in as
+      // well: the draw's indirect command and its slab are sized from the
+      // vertex and index counts, and each queued copy reads at the offset
+      // and stride it was given. A producer resizing its buffer in place, or
+      // keeping its stable_id across a new vertex count, changes them alone.
       std::vector<uint64_t> freshMeshFingerprint;
-      freshMeshFingerprint.reserve(fs.draws.size() * 8);
+      freshMeshFingerprint.reserve(fs.draws.size() * 10);
       for(const auto& dc : fs.draws)
       {
         if(dc.mesh && dc.mesh->vertices > 0 && dc.stable_id)
         {
+          const auto& mesh = *dc.mesh;
           freshMeshFingerprint.push_back(dc.stable_id);
-          // Mix one entry per attribute: upstream QRhiBuffer* identity (or
-          // 0 when the attribute is CPU-sourced / missing). A swap from
-          // CPU→GPU sourcing or a buffer pointer change → fingerprint
-          // mismatch → rebuildMDI repopulates m_pendingGpuCopies.
-          auto bufId = [&](ossia::attribute_semantic sem) -> uint64_t {
-            const auto v = extractGpuAttribute(*dc.mesh, sem);
-            return reinterpret_cast<uintptr_t>(v.buf);
+          freshMeshFingerprint.push_back(
+              (uint64_t(uint32_t(mesh.vertices)) << 32)
+              | uint64_t(uint32_t(mesh.indices)));
+          // One entry per GPU source: its QRhiBuffer*, 0 when the
+          // attribute is CPU-sourced or missing, then for a buffer its
+          // offset, stride and format. A swap from CPU to GPU sourcing or
+          // any change of the copy's source mismatches, and rebuildMDI
+          // repopulates m_pendingGpuCopies.
+          const auto pushSource = [&](const GpuAttrView& v, uint32_t format) {
+            freshMeshFingerprint.push_back(reinterpret_cast<uintptr_t>(v.buf));
+            if(v.buf)
+              freshMeshFingerprint.push_back(
+                  (uint64_t(uint32_t(v.src_offset)) << 32)
+                  | (uint64_t(uint16_t(v.byte_stride)) << 16)
+                  | uint64_t(uint16_t(format)));
           };
-          freshMeshFingerprint.push_back(
-              bufId(ossia::attribute_semantic::position));
-          freshMeshFingerprint.push_back(
-              bufId(ossia::attribute_semantic::normal));
-          freshMeshFingerprint.push_back(
-              bufId(ossia::attribute_semantic::texcoord0));
-          freshMeshFingerprint.push_back(
-              bufId(ossia::attribute_semantic::tangent));
-          freshMeshFingerprint.push_back(
-              bufId(ossia::attribute_semantic::color0));
-          freshMeshFingerprint.push_back(
-              bufId(ossia::attribute_semantic::texcoord1));
-          freshMeshFingerprint.push_back(reinterpret_cast<uintptr_t>(
-              extractGpuIndices(*dc.mesh, {}).buf));
+          const auto pushAttribute = [&](ossia::attribute_semantic sem) {
+            const auto v = extractGpuAttribute(mesh, sem);
+            const auto* a = v.buf ? mesh.find(sem) : nullptr;
+            pushSource(v, a ? uint32_t(a->format) : 0u);
+          };
+          pushAttribute(ossia::attribute_semantic::position);
+          pushAttribute(ossia::attribute_semantic::normal);
+          pushAttribute(ossia::attribute_semantic::texcoord0);
+          pushAttribute(ossia::attribute_semantic::tangent);
+          pushAttribute(ossia::attribute_semantic::color0);
+          pushAttribute(ossia::attribute_semantic::texcoord1);
+          pushSource(extractGpuIndices(mesh, {}), uint32_t(mesh.index.format));
         }
       }
 
