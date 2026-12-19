@@ -88,6 +88,10 @@ struct SCORE_LIB_DEVICE_EXPORT DeviceCapas
   bool asyncConnect{false};
   bool canListen{true};
   bool canSerialize{true};
+  //! It builds its whole tree itself, at once and without asking anything
+  //! remote (a window, a camera...): a document saved before it had some of
+  //! its nodes shows them too once loaded, next to the saved ones.
+  bool buildsOwnTree{false};
   bool canLearn{false};
   bool hasCallbacks{true};
   //! Plain values unless the device says otherwise (see NodeKind).
