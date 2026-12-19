@@ -150,7 +150,7 @@ function(setup_score_common_exe_features TheTarget)
   setup_score_common_features(${TheTarget})
 
   # Every program of ours gets UTF-8 as its ANSI code page, not only the app:
-  # the plugin puppets load plugins through narrow paths (LoadLibraryA,
+  # the plugin puppets still reach some plugin files through narrow paths (lilv,
   # std::filesystem), and the tests have to see strings the way the app does.
   if(WIN32)
     target_enable_utf8(${TheTarget})

@@ -5,10 +5,27 @@
 #include <cstdlib>
 #include <cstring>
 #include <windows.h>
+#include <shellapi.h>
 #include <string>
 #include <string_view>
 #include <iostream>
 #include <cctype>
+
+// Everything that reaches Windows goes through the wide-character APIs: the
+// ANSI ones would read the launcher's own path, and pass app-bin.exe's, in the
+// ANSI code page, which cannot spell most non-ASCII folder names. The defines
+// and the environment file are UTF-8.
+static std::wstring widen(std::string_view s)
+{
+  std::wstring w;
+  if(!s.empty())
+  {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
+    w.resize(n);
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
+  }
+  return w;
+}
 
 static std::string_view trim_sv(std::string_view s) 
 {
@@ -67,11 +84,10 @@ static void parse_and_set_env(std::string_view env_text) {
         }
 
         if (!name_sv.empty()) {
-            // Convert to std::string for SetEnvironmentVariableA
             std::string name{name_sv};
             std::string value{value_sv}; // empty string is allowed
 
-            if (!SetEnvironmentVariableA(name.c_str(), value.c_str())) {
+            if (!SetEnvironmentVariableW(widen(name).c_str(), widen(value).c_str())) {
                 DWORD err = GetLastError();
                 std::cerr << "Failed to set env '" << name << "' -> '" << value
                           << "' (GetLastError=" << err << ")\n";
@@ -82,103 +98,91 @@ static void parse_and_set_env(std::string_view env_text) {
     }
 }
 
-int main(int argc, char* argv[])
+static int launch()
 {
-  char exe_path[MAX_PATH];
-  char exe_dir[MAX_PATH];
-  char qml_path[MAX_PATH];
-  char qml_import_path[MAX_PATH];
-  char score_path[MAX_PATH];
-  char command_line[32768]; // Windows max command line length
-
   // Get the directory where this executable is located
-  GetModuleFileNameA(NULL, exe_path, MAX_PATH);
+  std::wstring exe_path(32768, L'\0');
+  exe_path.resize(GetModuleFileNameW(NULL, &exe_path[0], (DWORD)exe_path.size()));
 
   // Extract directory path
-  char* last_slash = strrchr(exe_path, '\\');
-  if(last_slash)
-  {
-    size_t dir_len = last_slash - exe_path;
-    strncpy(exe_dir, exe_path, dir_len);
-    exe_dir[dir_len] = '\0';
-  }
-  else
-  {
-    strcpy(exe_dir, ".");
-  }
+  std::wstring exe_dir = L".";
+  if(const auto last_slash = exe_path.find_last_of(L'\\'); last_slash != std::wstring::npos)
+    exe_dir = exe_path.substr(0, last_slash);
 
   // Build paths
-  snprintf(qml_path, MAX_PATH, "%s\\qml\\%s", exe_dir, MAIN_QML);
-  snprintf(qml_import_path, MAX_PATH, "%s\\qml", exe_dir);
+  const std::wstring qml_import_path = exe_dir + L"\\qml";
+  const std::wstring qml_path = qml_import_path + L"\\" + widen(MAIN_QML);
+
+  int argc = 0;
+  wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  if(!argv)
+    argc = 0;
 
   // --debug opens the score editor window alongside the custom UI
-  const char* ui_flag = "--ui";
+  const wchar_t* ui_flag = L"--ui";
   for(int i = 1; i < argc; i++)
   {
-    if(strcmp(argv[i], "--debug") == 0)
-      ui_flag = "--ui-debug";
+    if(wcscmp(argv[i], L"--debug") == 0)
+      ui_flag = L"--ui-debug";
   }
 
   // Build command line
-  snprintf(
-      command_line, sizeof(command_line), "\"%s\\app-bin.exe\" %s \"%s\"", exe_dir,
-      ui_flag, qml_path);
+  std::wstring command_line
+      = L"\"" + exe_dir + L"\\app-bin.exe\" " + ui_flag + L" \"" + qml_path + L"\"";
 
   if(HAS_AUTOPLAY)
   {
-    strncat(
-        command_line, " --autoplay ", sizeof(command_line) - strlen(command_line) - 1);
+    command_line += L" --autoplay ";
   }
   // Add score file if present
   if(HAS_SCORE)
   {
-    snprintf(score_path, MAX_PATH, "%s\\%s", exe_dir, SCORE_FILE);
-    strncat(command_line, " \"", sizeof(command_line) - strlen(command_line) - 1);
-    strncat(command_line, score_path, sizeof(command_line) - strlen(command_line) - 1);
-    strncat(command_line, "\"", sizeof(command_line) - strlen(command_line) - 1);
+    command_line += L" \"" + exe_dir + L"\\" + widen(SCORE_FILE) + L"\"";
   }
 
   // Add any additional command line arguments
   for(int i = 1; i < argc; i++)
   {
-    if(strcmp(argv[i], "--debug") == 0)
+    if(wcscmp(argv[i], L"--debug") == 0)
       continue;
-    strncat(command_line, " \"", sizeof(command_line) - strlen(command_line) - 1);
-    strncat(command_line, argv[i], sizeof(command_line) - strlen(command_line) - 1);
-    strncat(command_line, "\"", sizeof(command_line) - strlen(command_line) - 1);
+    command_line += L" \"";
+    command_line += argv[i];
+    command_line += L"\"";
   }
+  if(argv)
+    LocalFree(argv);
 
   // Setup environment for new process
 
-  SetEnvironmentVariableA("QML2_IMPORT_PATH", qml_import_path);
-  SetEnvironmentVariableA(
-      "SCORE_CUSTOM_APP_ORGANIZATION_NAME", SCORE_CUSTOM_APP_ORGANIZATION_NAME);
-  SetEnvironmentVariableA(
-      "SCORE_CUSTOM_APP_ORGANIZATION_DOMAIN", SCORE_CUSTOM_APP_ORGANIZATION_DOMAIN);
-  SetEnvironmentVariableA(
-      "SCORE_CUSTOM_APP_APPLICATION_NAME", SCORE_CUSTOM_APP_APPLICATION_NAME);
-  SetEnvironmentVariableA(
-      "SCORE_CUSTOM_APP_APPLICATION_VERSION", SCORE_CUSTOM_APP_APPLICATION_VERSION);
+  SetEnvironmentVariableW(L"QML2_IMPORT_PATH", qml_import_path.c_str());
+  SetEnvironmentVariableW(
+      L"SCORE_CUSTOM_APP_ORGANIZATION_NAME",
+      widen(SCORE_CUSTOM_APP_ORGANIZATION_NAME).c_str());
+  SetEnvironmentVariableW(
+      L"SCORE_CUSTOM_APP_ORGANIZATION_DOMAIN",
+      widen(SCORE_CUSTOM_APP_ORGANIZATION_DOMAIN).c_str());
+  SetEnvironmentVariableW(
+      L"SCORE_CUSTOM_APP_APPLICATION_NAME",
+      widen(SCORE_CUSTOM_APP_APPLICATION_NAME).c_str());
+  SetEnvironmentVariableW(
+      L"SCORE_CUSTOM_APP_APPLICATION_VERSION",
+      widen(SCORE_CUSTOM_APP_APPLICATION_VERSION).c_str());
 
   // app-bin.exe owns the windows: it takes this AppUserModelID so the taskbar and Start
   // menu see one app, and points the taskbar's relaunch command back at this launcher
-  if(strlen(SCORE_CUSTOM_APP_USER_MODEL_ID) > 0)
+  if(strlen(SCORE_CUSTOM_APP_USER_MODEL_ID) > 0 && !exe_path.empty()
+     && exe_path.size() < 32768)
   {
-    wchar_t launcher_path[32768];
-    const DWORD len = GetModuleFileNameW(NULL, launcher_path, 32768);
-    if(len > 0 && len < 32768)
-    {
-      SetEnvironmentVariableA(
-          "SCORE_CUSTOM_APP_USER_MODEL_ID", SCORE_CUSTOM_APP_USER_MODEL_ID);
-      SetEnvironmentVariableW(L"SCORE_CUSTOM_APP_LAUNCHER", launcher_path);
-    }
+    SetEnvironmentVariableW(
+        L"SCORE_CUSTOM_APP_USER_MODEL_ID", widen(SCORE_CUSTOM_APP_USER_MODEL_ID).c_str());
+    SetEnvironmentVariableW(L"SCORE_CUSTOM_APP_LAUNCHER", exe_path.c_str());
   }
  
   if(strlen(SCORE_ENVIRONMENT) > 0)
     parse_and_set_env(SCORE_ENVIRONMENT);
 
   // Create process
-  STARTUPINFOA si;
+  STARTUPINFOW si;
   PROCESS_INFORMATION pi;
 
   ZeroMemory(&si, sizeof(si));
@@ -186,22 +190,22 @@ int main(int argc, char* argv[])
   ZeroMemory(&pi, sizeof(pi));
 
   // Launch the process
-  if(!CreateProcessA(
-         NULL,         // Application name (NULL = use command line)
-         command_line, // Command line
-         NULL,         // Process security attributes
-         NULL,         // Thread security attributes
-         TRUE,         // Inherit handles
-         0,            // Creation flags
-         NULL,         // Environment
-         exe_dir,      // Current directory
-         &si,          // Startup info
-         &pi           // Process info
+  if(!CreateProcessW(
+         NULL,             // Application name (NULL = use command line)
+         &command_line[0], // Command line, which CreateProcessW may modify
+         NULL,             // Process security attributes
+         NULL,             // Thread security attributes
+         TRUE,             // Inherit handles
+         0,                // Creation flags
+         NULL,             // Environment
+         exe_dir.c_str(),  // Current directory
+         &si,              // Startup info
+         &pi               // Process info
          ))
   {
-    MessageBoxA(
-        NULL, "Failed to launch " SCORE_CUSTOM_APP_APPLICATION_NAME, "Error",
-        MB_OK | MB_ICONERROR);
+    MessageBoxW(
+        NULL, widen("Failed to launch " SCORE_CUSTOM_APP_APPLICATION_NAME).c_str(),
+        L"Error", MB_OK | MB_ICONERROR);
     return 1;
   }
 
@@ -219,33 +223,14 @@ int main(int argc, char* argv[])
   return (int)exit_code;
 }
 
-#include <ShlObj.h>
-#include <shellapi.h>
-#include <stdio.h>
-#include <windows.h>
-static inline char* wideToMulti(int codePage, const wchar_t* aw)
+// The arguments are read from the UTF-16 command line in launch()
+int main()
 {
-  const int required = WideCharToMultiByte(codePage, 0, aw, -1, NULL, 0, NULL, NULL);
-  char* result = new char[required];
-  WideCharToMultiByte(codePage, 0, aw, -1, result, required, NULL, NULL);
-  return result;
+  return launch();
 }
 
 extern "C" int APIENTRY
 WinMain(HINSTANCE, HINSTANCE, LPSTR /*cmdParamarg*/, int /* cmdShow */)
 {
-  int argc;
-  wchar_t** argvW = CommandLineToArgvW(GetCommandLineW(), &argc);
-  if(!argvW)
-    return -1;
-  char** argv = new char*[argc + 1];
-  for(int i = 0; i < argc; ++i)
-    argv[i] = wideToMulti(CP_ACP, argvW[i]);
-  argv[argc] = nullptr;
-  LocalFree(argvW);
-  const int exitCode = main(argc, argv);
-  for(int i = 0; i < argc && argv[i]; ++i)
-    delete[] argv[i];
-  delete[] argv;
-  return exitCode;
+  return launch();
 }

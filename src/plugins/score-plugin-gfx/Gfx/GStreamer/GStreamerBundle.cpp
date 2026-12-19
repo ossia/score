@@ -389,19 +389,7 @@ std::optional<ossia::dylib_loader> loadBundledLibrary(std::string_view name)
     return score::try_load_library(bundleLibraryFile(name, thisPlatform).c_str());
   const auto path = QString::fromStdString(
       join(b->libraryDir, bundleLibraryFile(name, thisPlatform)));
-#if defined(_WIN32)
-  // dylib_loader calls LoadLibraryA, which takes the ANSI code page. A path
-  // it cannot spell is loaded by name instead: the bundle's bin directory is
-  // first on the PATH by now.
-  const QByteArray local = path.toLocal8Bit();
-  if(QString::fromLocal8Bit(local) == path)
-    return score::try_load_library(local.constData());
-  return score::try_load_library(
-      QString::fromStdString(bundleLibraryFile(name, thisPlatform))
-          .toLocal8Bit()
-          .constData());
-#else
+  // UTF-8 on Windows too: dylib_loader converts it for LoadLibraryW
   return score::try_load_library(path.toUtf8().constData());
-#endif
 }
 }

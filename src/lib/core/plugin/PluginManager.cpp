@@ -4,6 +4,7 @@
 #include <score/plugins/StringFactoryKey.hpp>
 #include <score/plugins/qt_interfaces/PluginRequirements_QtInterface.hpp>
 #include <score/tools/File.hpp>
+#include <score/tools/Utf8Path.hpp>
 #include <score/tools/std/StringHash.hpp>
 
 #include <core/application/ApplicationRegistrar.hpp>
@@ -32,10 +33,11 @@ extern "C" score::Plugin_QtInterface* plugin_instance();
 class DLL
 {
 public:
+  //! @param so UTF-8
   explicit DLL(const char* const so) noexcept
   {
 #ifdef _WIN32
-    impl = (void*)LoadLibraryA(so);
+    impl = (void*)LoadLibraryW(score::utf8_to_wide(so).c_str());
 #else
     impl = dlopen(so, RTLD_GLOBAL | RTLD_NOW | RTLD_NODELETE);
 #endif

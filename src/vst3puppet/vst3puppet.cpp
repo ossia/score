@@ -58,7 +58,11 @@ std::string load_vst(const std::string& path, int id, const std::string& token)
 {
   try
   {
+#if defined(_WIN32)
+    const bool isFile = std::filesystem::exists(score::utf8_to_path(path));
+#else
     const bool isFile = std::filesystem::exists(path);
+#endif
     if(!isFile)
     {
       std::cerr << "Invalid path: " << path << std::endl;
@@ -143,7 +147,7 @@ int main(int argc, char** argv)
   init_invisible_window();
 
   return score::puppet::puppet_main(
-      argc, argv, 37588, "vst3puppet", true, 30,
+      argc, argv, 37588, "vst3puppet", true, 30, true,
       [](const std::string& path, int id, const std::string& token) {
     return load_vst(path, id, token);
       });

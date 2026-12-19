@@ -18,14 +18,38 @@
 #include <ossia/detail/fmt.hpp>
 #include <ossia/network/sockets/websocket.hpp>
 
+// After asio, which wants <winsock2.h> before <windows.h>
+#include <score/tools/Utf8Path.hpp>
+
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <string>
 
+#if defined(_WIN32)
+#include <shellapi.h>
+#endif
+
 namespace score::puppet
 {
+#if defined(_WIN32)
+//! argv is in the ANSI code page, which cannot spell most non-ASCII characters:
+//! re-reads argument @p index from the UTF-16 command line, as UTF-8
+inline std::string utf8_argument(int index)
+{
+  std::string res;
+  int argc{};
+  if(wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc))
+  {
+    if(index < argc)
+      res = score::wide_to_utf8(argv[index]);
+    LocalFree(argv);
+  }
+  return res;
+}
+#endif
+
 struct client
 {
   boost::asio::io_context ctx;
@@ -105,6 +129,10 @@ struct client
 //! (lsp-plugins.clap: ~100KB for ~200 plug-ins) overflows the 64KB pipe
 //! buffer and can stall the scan.
 //!
+//! utf8_path: on Windows, pass the path to scan_fn as UTF-8 rather than in the
+//! ANSI code page, for scanners that hand it to UTF-8 APIs (LoadLibraryW
+//! through score::utf8_to_wide, the VST3 SDK).
+//!
 //! watchdog_seconds guards against a host that never becomes reachable; it
 //! should match the host-side scan timeout. It must never abort a scan that
 //! already produced a payload: the scan itself runs synchronously in a
@@ -113,11 +141,17 @@ struct client
 template <typename ScanFn>
 int puppet_main(
     int argc, char** argv, int default_port, const char* name, bool echo_stdout,
-    int watchdog_seconds, ScanFn&& scan_fn)
+    int watchdog_seconds, bool utf8_path, ScanFn&& scan_fn)
 {
-  const auto args = parse_arguments(argc, argv, default_port);
+  auto args = parse_arguments(argc, argv, default_port);
   if(!args.valid)
     return 1;
+#if defined(_WIN32)
+  if(utf8_path)
+    args.path = utf8_argument(1);
+#else
+  (void)utf8_path;
+#endif
 
   client c{args.port};
   c.log_name = name;

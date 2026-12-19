@@ -3,6 +3,8 @@
 #include <stdexcept>
 
 #if defined(_WIN32)
+#include <score/tools/Utf8Path.hpp>
+
 #include <windows.h>
 #elif defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
@@ -16,7 +18,11 @@ namespace vst
 #if defined(_WIN32)
 struct WinLoader
 {
-  static void* load(const char* name) { return LoadLibraryA(name); }
+  //! @param name UTF-8
+  static void* load(const char* name)
+  {
+    return LoadLibraryW(score::utf8_to_wide(name).c_str());
+  }
   static void* load(const wchar_t* name) { return LoadLibraryW(name); }
 
   static void unload(void* module) { FreeLibrary((HMODULE)module); }
