@@ -6,102 +6,73 @@
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
 
+#include <Scenario/DialogWidget/PickProcess.hpp>
+
+#include <Automation/AutomationModel.hpp>
 #include <Dataflow/PortItem.hpp>
+
+#include <score/command/Dispatchers/RuntimeDispatcher.hpp>
 namespace Dataflow
 {
 DropPortInScenario::DropPortInScenario() { }
 
+namespace
+{
+//! An automation made for a control draws its values; one that cannot, for a
+//! control without a finite range, is not made.
+bool setupForPort(
+    Process::ProcessModel& proc, const Process::Port& from, score::Dispatcher& disp)
+{
+  auto ctrl = qobject_cast<const Process::ControlInlet*>(&from);
+  auto autom = qobject_cast<Automation::ProcessModel*>(&proc);
+  if(ctrl && autom)
+    return setupAutomationOf(
+        *ctrl, *autom, [&](score::Command* cmd) { disp.submit(cmd); });
+  return true;
+}
+}
+
 bool DropPortInScenario::canDrop(const QMimeData& mime) const noexcept
 {
-  if(mime.hasFormat(score::mime::port()))
-  {
-    auto base_port = Dataflow::PortItem::clickedPort;
-    if(!base_port || base_port->port().type() != Process::PortType::Message
-       || qobject_cast<const Process::Outlet*>(&base_port->port()))
-      return false;
-
-    return bool(dynamic_cast<Dataflow::AutomatablePortItem*>(base_port));
-  }
-  return false;
+  return mime.hasFormat(score::mime::port()) && Dataflow::PortItem::clickedPort;
 }
 
 bool DropPortInScenario::drop(
     const Scenario::ScenarioPresenter& pres, QPointF pos, const QMimeData& mime)
 {
-  if(mime.hasFormat(score::mime::port()))
-  {
-    auto base_port = Dataflow::PortItem::clickedPort;
-    if(!base_port || base_port->port().type() != Process::PortType::Message
-       || qobject_cast<const Process::Outlet*>(&base_port->port()))
-      return false;
+  if(!canDrop(mime))
+    return false;
 
-    auto port = dynamic_cast<Dataflow::AutomatablePortItem*>(base_port);
-    if(!port)
-      return false;
-
-    Scenario::Command::Macro m{
-        new Scenario::Command::AddProcessInNewBoxMacro, pres.context().context};
-
-    // Create a box.
-    const Scenario::ProcessModel& scenar = pres.model();
-    Scenario::Point pt = pres.toScenarioPoint(pos);
-
-    // 5 seconds.
-    // TODO instead use a percentage of the currently displayed view
-    TimeVal t = TimeVal::fromMsecs(5000);
-
-    auto& interval = m.createBox(scenar, pt.date, pt.date + t, pt.y);
-
-    // The box is always in the void, not after anything that would start it:
-    // it starts on play, as a double-click's does, Alt or not.
-    Scenario::addStartOnPlayTrigger(m, Scenario::startTimeSync(interval, scenar));
-
-    // Create process
-    auto ok = port->on_createAutomation(
-        interval, [&](score::Command* cmd) { m.submit(cmd); }, pres.context().context);
-    if(!ok)
-    {
-      return false;
-    }
-
-    m.showRack(interval);
-
-    m.commit();
-    return true;
-  }
-
-  return false;
+  // A cable let go of in the emptiness of a scenario: what can be cabled to
+  // the port, as Tab on it offers, in a new box there.
+  Scenario::pickProcessForPortInNewBox(
+      pres.context().context, pres.model(), pres.toScenarioPoint(pos),
+      Dataflow::PortItem::clickedPort->port(), setupForPort);
+  return true;
 }
 
 bool DropPortInInterval::drop(
     const score::DocumentContext& ctx, const Scenario::IntervalModel& interval,
     QPointF p, const QMimeData& mime)
 {
-  if(mime.hasFormat(score::mime::port()))
-  {
-    auto base_port = Dataflow::PortItem::clickedPort;
-    if(!base_port || base_port->port().type() != Process::PortType::Message
-       || qobject_cast<const Process::Outlet*>(&base_port->port()))
-      return false;
+  if(!mime.hasFormat(score::mime::port()))
+    return false;
 
-    auto port = dynamic_cast<Dataflow::AutomatablePortItem*>(base_port);
-    if(!port)
-      return false;
+  const auto base_port = Dataflow::PortItem::clickedPort;
+  if(!base_port)
+    return false;
 
-    Scenario::Command::Macro m{new Scenario::Command::DropProcessInIntervalMacro, ctx};
-    auto ok = port->on_createAutomation(
-        interval, [&](score::Command* cmd) { m.submit(cmd); }, ctx);
-    if(!ok)
-    {
-      return false;
-    }
+  // A cable let go of in the interval, away from any port: what can be cabled
+  // to it, as Tab on the port offers, goes where it was dropped. The drop
+  // position is the one of the node view; elsewhere (a box in the timeline)
+  // there is none.
+  std::optional<QPointF> nodePos;
+  if(!p.isNull())
+    nodePos = p;
 
-    m.showRack(interval);
-    m.commit();
-    return true;
-  }
-
-  return false;
+  Scenario::pickProcessForPort(
+      ctx, interval, base_port->port(), nodePos, setupForPort);
+  return true;
 }
 
 }

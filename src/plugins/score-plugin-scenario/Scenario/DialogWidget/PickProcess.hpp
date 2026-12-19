@@ -13,6 +13,7 @@ namespace score
 {
 struct GUIApplicationContext;
 struct DocumentContext;
+struct Dispatcher;
 class AggregateCommand;
 }
 namespace Process
@@ -61,6 +62,32 @@ SCORE_PLUGIN_SCENARIO_EXPORT
 Process::ProcessModel* addPickedProcessInNewBox(
     const score::DocumentContext& ctx, const Scenario::ProcessModel& scenario,
     const Scenario::Point& pt, const Library::PickedProcess& p);
+
+//! A cable from `from` let go of over `interval`, away from any port: opens
+//! the picker with what can be cabled to it, as Tab on the port does, and
+//! adds the choice to `interval`, cabled to the port (addProcessCabledToPort).
+//! `setup` gets the new process before it is cabled; when it returns false,
+//! nothing is made.
+SCORE_PLUGIN_SCENARIO_EXPORT
+void pickProcessForPort(
+    const score::DocumentContext& ctx, const IntervalModel& interval,
+    const Process::Port& from, std::optional<QPointF> nodePos,
+    std::function<bool(
+        Process::ProcessModel&, const Process::Port&, score::Dispatcher&)>
+        setup
+    = {});
+
+//! A cable from `from` let go of over the emptiness of `scenario`: opens the
+//! picker with what can be cabled to it, and puts the choice in a new box at
+//! `pt`, cabled to the port, started on play as a double-click's box.
+SCORE_PLUGIN_SCENARIO_EXPORT
+void pickProcessForPortInNewBox(
+    const score::DocumentContext& ctx, const Scenario::ProcessModel& scenario,
+    const Scenario::Point& pt, const Process::Port& from,
+    std::function<bool(
+        Process::ProcessModel&, const Process::Port&, score::Dispatcher&)>
+        setup
+    = {});
 
 //! What a cable from `port` can go to in the picker: a port of its type, of
 //! the other direction.

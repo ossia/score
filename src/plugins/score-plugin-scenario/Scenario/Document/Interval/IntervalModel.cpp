@@ -31,11 +31,14 @@
 #include <core/document/Document.hpp>
 #include <core/document/DocumentPresenter.hpp>
 
+#include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/ssize.hpp>
 
 #include <wobjectimpl.h>
 
+#include <algorithm>
 #include <utility>
+#include <vector>
 W_OBJECT_IMPL(Scenario::IntervalModel)
 
 namespace Scenario
@@ -1175,6 +1178,59 @@ QPointF freeProcessPositionBelow(
   return rect.topLeft();
 }
 
+QPointF freeProcessPositionNear(
+    const IntervalModel& model, QPointF desired, QSizeF size,
+    const Process::ProcessModel* ignore) noexcept
+{
+  if(!firstOverlappingProcess(model, QRectF{desired, size}, ignore))
+    return desired;
+
+  // The closest free position has each coordinate either the desired one or
+  // one that puts the node against a side of a process, margin included: it
+  // is on the edge of the free area, and on one of its corners when the
+  // projection of `desired` on that edge is itself covered.
+  std::vector<QRectF> nodes;
+  nodes.reserve(model.processes.size());
+  std::vector<double> xs{desired.x()}, ys{desired.y()};
+  xs.reserve(1 + 2 * model.processes.size());
+  ys.reserve(1 + 2 * model.processes.size());
+  for(const Process::ProcessModel& proc : model.processes)
+  {
+    if(&proc == ignore)
+      continue;
+    const QRectF r{proc.position(), nodeFootprint(proc)};
+    nodes.push_back(r);
+    // Right and below first: at equal distance, where nodes went so far
+    xs.push_back(r.right() + nodeHorizontalMargin);
+    xs.push_back(r.left() - nodeHorizontalMargin - size.width());
+    ys.push_back(r.bottom() + nodeVerticalMargin);
+    ys.push_back(r.top() - nodeVerticalMargin - size.height());
+  }
+
+  struct Candidate
+  {
+    double distance;
+    QPointF pos;
+  };
+  std::vector<Candidate> candidates;
+  candidates.reserve(xs.size() * ys.size());
+  for(const double x : xs)
+    for(const double y : ys)
+      candidates.push_back(
+          {(x - desired.x()) * (x - desired.x()) + (y - desired.y()) * (y - desired.y()),
+           QPointF{x, y}});
+  std::ranges::stable_sort(candidates, {}, &Candidate::distance);
+
+  for(const auto& [distance, pos] : candidates)
+  {
+    const QRectF rect{pos, size};
+    if(ossia::none_of(nodes, [&](const QRectF& r) { return rect.intersects(r); }))
+      return pos;
+  }
+  // Right of every node is always free: not reached
+  return freeProcessPosition(model, desired, size, true, ignore);
+}
+
 QPointF newProcessPosition(const IntervalModel& cst) noexcept
 {
   // Cascade new nodes along the diagonal, jumping past the ones already there.
@@ -1207,7 +1263,8 @@ QPointF newProcessPositionAround(const IntervalModel& model, QPointF center) noe
 }
 
 QPointF newProcessPositionAfter(
-    const IntervalModel& model, const Process::ProcessModel& previous) noexcept
+    const IntervalModel& model, const Process::ProcessModel& previous,
+    const Process::ProcessModel* created) noexcept
 {
   // Anchored to the node it is chained after, and never pushed further right
   // by what is drawn beyond it: sliding horizontally past every process in the
@@ -1216,7 +1273,8 @@ QPointF newProcessPositionAfter(
   const QPointF desired{
       previous.position().x() + prevSize.width() + nodeHorizontalMargin,
       previous.position().y()};
-  return freeProcessPositionBelow(model, desired, minimumNodeFootprint, nullptr);
+  const auto size = created ? nodeFootprint(*created) : minimumNodeFootprint;
+  return freeProcessPositionBelow(model, desired, size, created);
 }
 
 QPointF newProcessPositionBefore(

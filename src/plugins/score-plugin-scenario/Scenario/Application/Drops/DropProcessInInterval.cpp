@@ -1,3 +1,4 @@
+#include <Process/Commands/Properties.hpp>
 #include <Process/ProcessMimeSerialization.hpp>
 #include <Scenario/Application/Drops/DropProcessInInterval.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
@@ -89,13 +90,17 @@ bool DropProcessInInterval::drop(
       auto p = dropper.addProcess(
           [&](Scenario::Command::Macro& m,
               const IntervalModel& itv) -> Process::ProcessModel* {
-            return m.createProcessInNewSlot(itv, proc.creation, pos);
+        auto* const created = m.createProcessInNewSlot(itv, proc.creation, pos);
+        // At the drop, or as close to it as the nodes already there allow
+        if(created)
+          m.setProperty<Process::ProcessModel::p_position>(
+              *created, freeProcessPositionNear(itv, pos, nodeFootprint(*created), created));
+        return created;
           });
       if(p && proc.setup)
       {
         proc.setup(*p, disp);
       }
-      pos += QPointF{10, 10};
     }
 
     dropper.commit();

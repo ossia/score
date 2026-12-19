@@ -13,6 +13,14 @@ namespace Scenario
 {
 class IntervalModel;
 }
+namespace Automation
+{
+class ProcessModel;
+}
+namespace Process
+{
+class ControlInlet;
+}
 namespace Dataflow
 {
 class CableItem;
@@ -67,6 +75,13 @@ private:
     });
   }
 };
+
+//! Makes an automation draw the values of a control: its range, unit, and a
+//! flat curve at its current value. False when the control has no finite range.
+SCORE_PLUGIN_DATAFLOW_EXPORT
+bool setupAutomationOf(
+    const Process::ControlInlet& ctrl, const Automation::ProcessModel& autom,
+    const std::function<void(score::Command*)>& submit);
 
 SCORE_PLUGIN_DATAFLOW_EXPORT
 void replaceCable(
