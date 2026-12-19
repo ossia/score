@@ -49,6 +49,7 @@
 #include <Process/Dataflow/WidgetInlets.hpp>
 
 #include <Dataset/Commands/Commands.hpp>
+#include <Dataset/SettingsTabs.hpp>
 #include <Dataset/Units.hpp>
 #include <Dataset/DataView.hpp>
 #include <Dataset/Model.hpp>
@@ -1035,9 +1036,18 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
            == QMessageBox::Yes;
   };
 
-  auto* lay = new QVBoxLayout{this};
-  lay->setContentsMargins(4, 4, 4, 4);
+  // Tabs: the data, then the settings of the process
+  auto* outer = new QVBoxLayout{this};
+  outer->setContentsMargins(4, 4, 4, 4);
+  m_tabs = new SettingsTabs{model, ctx, this};
+  outer->addWidget(m_tabs);
+  auto* dataPage = new QWidget{m_tabs};
+  dataPage->setObjectName(QStringLiteral("dataPage"));
+  auto* lay = new QVBoxLayout{dataPage};
+  lay->setContentsMargins(0, 4, 0, 0);
   lay->setSpacing(4);
+  m_tabs->insertTab(0, dataPage, tr("Data"));
+  m_tabs->setCurrentIndex(0);
 
   // Toolbar: the filter, then the controls; on two lines when narrow
   {

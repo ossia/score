@@ -130,6 +130,7 @@ private:
 };
 
 class DataViewWidget;
+class SettingsTabs;
 
 /**
  * @brief Completes the word being typed in a filter: the columns that hold
@@ -155,10 +156,12 @@ private:
 class ColumnChart;
 
 /**
- * @brief The editor of a Dataset: a toolbar, the data in a DataView above
- * its rows in a grid, and a card with the statistics of one column.
- * Opens as the process's UI, in a window or docked; narrow, it stacks
- * everything vertically.
+ * @brief The editor of a Dataset, in tabs: Data (a toolbar, the data in a
+ * DataView above its rows in a grid, and a card with the statistics of one
+ * column), then the settings of the process (SettingsTabs: Source,
+ * Playback, Columns, GPU outputs), which its inspector does not show.
+ * Opens as the process's UI, in a window or docked; narrow, the Data tab
+ * stacks everything vertically.
  *
  * - Toolbar: the filter (its result or what is wrong with it next to it,
  *   column names completed, its syntax in the help panel), the range of rows
@@ -176,7 +179,8 @@ class ColumnChart;
  * referenced table is embedded first, as a command of its own, once the user
  * agrees.
  *
- * Children have object names for the tests: "filter", "filterStatus",
+ * Children have object names for the tests: "tabs" (the SettingsTabs),
+ * "dataPage", "filter", "filterStatus",
  * "rangeChip", "modeCurves", "modeStrip", "modeStripDelta", "columnsButton",
  * "columns", "columnSearch", "allColumns", "noColumns", "split", "plot",
  * "plotScroll", "table",
@@ -217,6 +221,8 @@ public:
   void setCardColumn(int column);
 
   TableModel& tableModel() const noexcept { return *m_tableModel; }
+  //! The tabs: Data first, then the settings
+  SettingsTabs& tabs() const noexcept { return *m_tabs; }
 
 private:
   bool event(QEvent* e) override;
@@ -255,6 +261,7 @@ private:
     Playback::Span all, played;
   } m_spans;
 
+  SettingsTabs* m_tabs{};
   QBoxLayout* m_bar{};
   QLineEdit* m_filter{};
   QLabel* m_filterStatus{};

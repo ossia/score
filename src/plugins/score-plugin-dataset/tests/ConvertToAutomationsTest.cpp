@@ -26,7 +26,7 @@
 
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/ConvertToAutomations.hpp>
-#include <Dataset/Inspector.hpp>
+#include <Dataset/SettingsTabs.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Playback.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -276,7 +276,7 @@ TEST_CASE("Dataset: convert a referenced file to automations", "[dataset][automa
     REQUIRE(proc);
     auto& data = *proc;
 
-    InspectorWidget inspector{data, doc->context(), nullptr};
+    SettingsTabs inspector{data, doc->context(), nullptr};
     auto* convert = inspector.findChild<QPushButton*>("convert");
     REQUIRE(convert);
     CHECK_FALSE(convert->isEnabled());

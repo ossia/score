@@ -1,4 +1,5 @@
-// The Dataset inspector driven as a user does: each edit is one undo step,
+// The settings of a Dataset, tabs of its editor, driven as a user does: each
+// edit is one undo step,
 // and a cable from a column's outlet stays on that column whatever the
 // columns around it do, through undo and redo and through a file that is
 // read again with another column in it.
@@ -43,7 +44,13 @@
 
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/ImportDialog.hpp>
-#include <Dataset/Inspector.hpp>
+#include <Dataset/SettingsTabs.hpp>
+#include <Dataset/Editor.hpp>
+#include <Dataset/GpuOutputsEditor.hpp>
+#include <Inspector/InspectorWidgetList.hpp>
+#include <QDir>
+#include <QScrollArea>
+#include <QTableWidget>
 #include <Dataset/Model.hpp>
 #include <Dataset/Segmented.hpp>
 #include <Dataset/Settings/Model.hpp>
@@ -177,7 +184,7 @@ void uncheck(QListWidget& list, const QString& prefix, bool checked = false)
 
 }
 
-TEST_CASE("Dataset inspector: a cable stays on its column", "[dataset][inspector][cable]")
+TEST_CASE("Dataset settings: a cable stays on its column", "[dataset][settings][cable]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
@@ -210,8 +217,8 @@ TEST_CASE("Dataset inspector: a cable stays on its column", "[dataset][inspector
              && snk == &other.position();
     };
 
-    InspectorWidget inspector{data, dc, nullptr};
-    auto* columns = inspector.findChild<QListWidget*>("columns");
+    SettingsTabs inspector{data, dc, nullptr};
+    auto* columns = inspector.findChild<QListWidget*>("columnList");
     REQUIRE(columns);
     REQUIRE(columns->count() == 3);
 
@@ -312,8 +319,8 @@ TEST_CASE("Dataset inspector: a cable stays on its column", "[dataset][inspector
 // Undone, the first file is read again and its cables come back, on the
 // outlets they left; redone and undone again, the same.
 TEST_CASE(
-    "Dataset inspector: a file changed then undone gives its cables back",
-    "[dataset][inspector][cable]")
+    "Dataset settings: a file changed then undone gives its cables back",
+    "[dataset][settings][cable]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
@@ -366,7 +373,7 @@ TEST_CASE(
     };
     firstRead();
 
-    InspectorWidget inspector{data, dc, nullptr};
+    SettingsTabs inspector{data, dc, nullptr};
     const int before = stack.currentIndex();
     inspector.setFile(second);
     CHECK(stack.currentIndex() == before + 1);
@@ -405,8 +412,8 @@ TEST_CASE(
 // A column of the same name as an outlet the process adds: when that outlet
 // comes, the column's outlet is renamed, and its cable stays with it.
 TEST_CASE(
-    "Dataset inspector: a column named Row keeps its cable when the Row outlet comes",
-    "[dataset][inspector][cable]")
+    "Dataset settings: a column named Row keeps its cable when the Row outlet comes",
+    "[dataset][settings][cable]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
@@ -437,7 +444,7 @@ TEST_CASE(
     };
     onColumn();
 
-    InspectorWidget inspector{data, dc, nullptr};
+    SettingsTabs inspector{data, dc, nullptr};
     auto* rowOutput = inspector.findChild<QComboBox*>("rowOutput");
     REQUIRE(rowOutput);
     rowOutput->setCurrentIndex(int(RowOutput::Map));
@@ -453,8 +460,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "Dataset inspector: the Time and Index outlets keep their cables",
-    "[dataset][inspector][cable]")
+    "Dataset settings: the Time and Index outlets keep their cables",
+    "[dataset][settings][cable]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
@@ -472,7 +479,7 @@ TEST_CASE(
     auto& other = addDataset(*doc);
     loadFile(*doc, data, file);
 
-    InspectorWidget inspector{data, dc, nullptr};
+    SettingsTabs inspector{data, dc, nullptr};
     auto* timeOutput = inspector.findChild<QComboBox*>("timeOutput");
     auto* rowIndex = inspector.findChild<QCheckBox*>("rowIndexOutput");
     REQUIRE(timeOutput);
@@ -532,7 +539,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "Dataset inspector: columns grouped as one vector outlet", "[dataset][inspector][groups]")
+    "Dataset settings: columns grouped as one vector outlet", "[dataset][settings][groups]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
@@ -553,8 +560,8 @@ TEST_CASE(
     loadFile(*doc, data, file);
     REQUIRE(outletNames(data) == QStringList{"x", "y", "z", "yaw", "pitch", "roll", "label"});
 
-    InspectorWidget inspector{data, dc, nullptr};
-    auto* columns = inspector.findChild<QListWidget*>("columns");
+    SettingsTabs inspector{data, dc, nullptr};
+    auto* columns = inspector.findChild<QListWidget*>("columnList");
     auto* group = inspector.findChild<QPushButton*>("group");
     auto* ungroup = inspector.findChild<QPushButton*>("ungroup");
     auto* suggest = inspector.findChild<QPushButton*>("suggestGroups");
@@ -591,7 +598,7 @@ TEST_CASE(
     auto* pos = outletNamed(data, "position");
     CHECK(pos->unit().get() == ossia::unit_t{ossia::cartesian_3d_u{}});
     // The list says where each column is played
-    CHECK(columns->item(0)->text().contains(QStringLiteral("→ position")));
+    CHECK(columns->item(0)->text() == QStringLiteral("x (m) in position"));
 
     // A cable on the group
     const auto cable = getStrongId(sm.cables);
@@ -638,8 +645,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "Dataset inspector: a column selection is by name, through undo and reloads",
-    "[dataset][inspector][columns]")
+    "Dataset settings: a column selection is by name, through undo and reloads",
+    "[dataset][settings][columns]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
@@ -708,8 +715,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "Dataset inspector: another file keeps the settings only when its columns are the same",
-    "[dataset][inspector]")
+    "Dataset settings: another file keeps the settings only when its columns are the same",
+    "[dataset][settings]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
@@ -740,7 +747,7 @@ TEST_CASE(
     }
     waitLoaded(data);
 
-    InspectorWidget inspector{data, dc, nullptr};
+    SettingsTabs inspector{data, dc, nullptr};
     auto* time = inspector.findChild<QComboBox*>("timeColumn");
     REQUIRE(time);
     // The columns of the file are known once its probe is back
@@ -767,8 +774,8 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "Dataset inspector: a file too large to play from the file is loaded whole only when asked",
-    "[dataset][inspector]")
+    "Dataset settings: a file too large to play from the file is loaded whole only when asked",
+    "[dataset][settings]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
@@ -790,7 +797,7 @@ TEST_CASE(
     auto* doc = new_document(ctx);
     REQUIRE(doc);
     auto& data = addDataset(*doc);
-    InspectorWidget inspector{data, doc->context(), nullptr};
+    SettingsTabs inspector{data, doc->context(), nullptr};
     auto* tooLarge = inspector.findChild<QWidget*>("tooLarge");
     auto* loadWhole = inspector.findChild<QPushButton*>("loadWhole");
     REQUIRE(tooLarge);
@@ -821,7 +828,7 @@ TEST_CASE(
   });
 }
 
-TEST_CASE("Dataset inspector: the records of the file not read as they are", "[dataset][inspector]")
+TEST_CASE("Dataset settings: the records of the file not read as they are", "[dataset][settings]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
@@ -839,13 +846,13 @@ TEST_CASE("Dataset inspector: the records of the file not read as they are", "[d
     auto* doc = new_document(ctx);
     REQUIRE(doc);
     auto& data = addDataset(*doc);
-    InspectorWidget inspector{data, doc->context(), nullptr};
+    SettingsTabs inspector{data, doc->context(), nullptr};
     auto* label = inspector.findChild<QLabel*>("malformed");
     REQUIRE(label);
     CHECK_FALSE(label->isVisibleTo(&inspector));
     loadFile(*doc, data, bad);
     CHECK(label->isVisibleTo(&inspector));
-    CHECK(label->text().contains("2 record(s) with more fields than the columns, the first at record 70"));
+    CHECK(label->text().contains("2 row(s) with extra fields, first at row 70 (ignored)"));
     // Read: the rows are there
     CHECK(data.table()->rows == 70);
     loadFile(*doc, data, good);
@@ -853,7 +860,7 @@ TEST_CASE("Dataset inspector: the records of the file not read as they are", "[d
   });
 }
 
-TEST_CASE("Dataset inspector: one undo step per edit", "[dataset][inspector]")
+TEST_CASE("Dataset settings: one undo step per edit", "[dataset][settings]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
@@ -868,7 +875,7 @@ TEST_CASE("Dataset inspector: one undo step per edit", "[dataset][inspector]")
     auto& data = addDataset(*doc);
     loadFile(*doc, data, file);
 
-    InspectorWidget inspector{data, dc, nullptr};
+    SettingsTabs inspector{data, dc, nullptr};
     auto combo = [&](const char* name) {
       auto* c = inspector.findChild<QComboBox*>(name);
       REQUIRE(c);
@@ -955,11 +962,11 @@ TEST_CASE("Dataset inspector: one undo step per edit", "[dataset][inspector]")
     CHECK(inspector.findChildren<Segmented*>("storage").isEmpty());
     CHECK(embed->isVisibleTo(&inspector));
     CHECK(embed->isEnabled());
-    CHECK(storageState->text() == "Linked to the file");
+    CHECK(storageState->text() == "Linked");
     oneStep([&] { embed->click(); }, [&] { return data.storage() == StorageMode::Embedded; });
     CHECK(stack.undoable().top()->description() == "Embed data");
     CHECK_FALSE(embed->isVisibleTo(&inspector));
-    CHECK(storageState->text() == "Embedded in the document");
+    CHECK(storageState->text() == "Embedded");
     for(auto* w : inspector.findChildren<QAbstractButton*>())
       if(w->isVisibleTo(&inspector))
         CHECK_FALSE(w->text().contains("Link", Qt::CaseInsensitive));
@@ -976,14 +983,14 @@ TEST_CASE("Dataset inspector: one undo step per edit", "[dataset][inspector]")
     auto& lone = addDataset(*doc);
     lone.setStorage(StorageMode::Embedded);
     lone.setTable(data.table());
-    InspectorWidget loneInspector{lone, dc, nullptr};
+    SettingsTabs loneInspector{lone, dc, nullptr};
     auto* loneEmbed = loneInspector.findChild<QPushButton*>("embed");
     REQUIRE(loneEmbed);
     CHECK_FALSE(loneEmbed->isVisibleTo(&loneInspector));
 
     // A new process, nothing read yet: nothing to embed
     auto& empty = addDataset(*doc);
-    InspectorWidget emptyInspector{empty, dc, nullptr};
+    SettingsTabs emptyInspector{empty, dc, nullptr};
     auto* emptyEmbed = emptyInspector.findChild<QPushButton*>("embed");
     REQUIRE(emptyEmbed);
     CHECK_FALSE(emptyEmbed->isEnabled());
@@ -1012,7 +1019,7 @@ TEST_CASE("Dataset inspector: one undo step per edit", "[dataset][inspector]")
   });
 }
 
-TEST_CASE("Dataset inspector: sections, the rate where it applies, a real column list", "[dataset][inspector]")
+TEST_CASE("Dataset settings: sections, the rate where it applies, a real column list", "[dataset][settings]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
@@ -1027,7 +1034,7 @@ TEST_CASE("Dataset inspector: sections, the rate where it applies, a real column
       write_file(file, "t,x\n0,1\n1,2\n2,3\n");
       auto& data = addDataset(*doc);
       loadFile(*doc, data, file);
-      InspectorWidget inspector{data, dc, nullptr};
+      SettingsTabs inspector{data, dc, nullptr};
       auto* rate = inspector.findChild<QDoubleSpinBox*>("rate");
       auto* unit = inspector.findChild<QComboBox*>("timeUnit");
       auto* column = inspector.findChild<QComboBox*>("timeColumn");
@@ -1073,21 +1080,22 @@ TEST_CASE("Dataset inspector: sections, the rate where it applies, a real column
         write_file(file, csv.toUtf8());
         auto& data = addDataset(*doc);
         loadFile(*doc, data, file);
-        InspectorWidget inspector{data, dc, nullptr};
-        inspector.resize(310, 1200);
+        SettingsTabs inspector{data, dc, nullptr};
+        inspector.resize(640, 1200);
+        inspector.setCurrentWidget(inspector.findChild<QWidget*>("columnsPage"));
         inspector.show();
-        auto* columns = inspector.findChild<QListWidget*>("columns");
-        auto* search = inspector.findChild<QLineEdit*>("columnSearch");
+        auto* columns = inspector.findChild<QListWidget*>("columnList");
+        auto* search = inspector.findChild<QLineEdit*>("columnListSearch");
         REQUIRE(columns);
         REQUIRE(search);
         REQUIRE(columns->count() == n);
         const int row = columns->sizeHintForRow(0);
         REQUIRE(row > 0);
-        // Not one row tall: every row up to twelve
-        CHECK(columns->height() >= std::min(n, InspectorWidget::maxColumnRows) * row);
-        CHECK(columns->height() <= InspectorWidget::maxColumnRows * row + 10);
-        CHECK(search->isVisible() == (n > InspectorWidget::searchColumns));
-        if(n > InspectorWidget::searchColumns)
+        // Not one row tall: every row up to maxColumnRows
+        CHECK(columns->height() >= std::min(n, SettingsTabs::maxColumnRows) * row);
+        CHECK(columns->height() <= SettingsTabs::maxColumnRows * row + 10);
+        CHECK(search->isVisible() == (n > SettingsTabs::searchColumns));
+        if(n > SettingsTabs::searchColumns)
         {
           search->setText("col1");
           int visible = 0;
@@ -1100,87 +1108,68 @@ TEST_CASE("Dataset inspector: sections, the rate where it applies, a real column
       }
     }
 
-    SECTION("the sections: flat headers that fold their content")
+    SECTION("the tabs, and the parts of a tab that fold")
     {
       const QString file = canonical(dir.path()) + "/s.csv";
       write_file(file, "t,x,y\n0,1,2\n1,2,3\n");
       auto& data = addDataset(*doc);
       loadFile(*doc, data, file);
-      InspectorWidget inspector{data, dc, nullptr};
-      inspector.resize(310, 1400);
+      SettingsTabs inspector{data, dc, nullptr};
+      inspector.resize(640, 900);
       inspector.show();
       QCoreApplication::processEvents();
 
-      const auto section = [&](const QString& title) -> score::CollapsibleSection* {
-        for(auto* s : inspector.findChildren<score::CollapsibleSection*>())
-          if(s->header()->text() == title)
-            return s;
-        return nullptr;
-      };
-      QStringList titles{"Source", "Time", "Playback", "Advanced", "Columns", "Convert"};
+      QStringList tabs{"Source", "Playback", "Columns"};
       if constexpr(ProcessModel::gpuAvailable())
-        titles << "GPU";
-      for(const auto& t : titles)
-      {
-        INFO(t.toStdString());
-        auto* s = section(t);
-        REQUIRE(s);
-        CHECK(s->header()->isVisible());
-        // As the other sections of score: a flat header of the palette
-        CHECK(s->header()->height() == 24);
-        CHECK(s->header()->width() == s->width());
-      }
-      CHECK(inspector.findChildren<score::CollapsibleSection*>().size() == titles.size());
+        tabs << "GPU outputs";
+      QStringList shown;
+      for(int i = 0; i < inspector.count(); i++)
+        shown << inspector.tabText(i);
+      CHECK(shown == tabs);
 
-      // Advanced is in Playback, folded at first; the GPU outputs in GPU
-      auto* advanced = section("Advanced");
-      CHECK(section("Playback")->content()->isAncestorOf(advanced));
-      CHECK_FALSE(advanced->isExpanded());
-      auto* rowOutput = inspector.findChild<QComboBox*>("rowOutput");
-      REQUIRE(rowOutput);
-      CHECK(advanced->content()->isAncestorOf(rowOutput));
-      CHECK_FALSE(rowOutput->isVisible());
-      advanced->header()->click();
-      CHECK(advanced->isExpanded());
-      CHECK(rowOutput->isVisible());
-      advanced->header()->click();
-      CHECK_FALSE(rowOutput->isVisible());
+      // A few rows per tab: nothing folds, no tab tooltip restates its name
+      CHECK(inspector.findChildren<score::CollapsibleSection*>().isEmpty());
+      for(int i = 0; i < inspector.count(); i++)
+        CHECK(inspector.tabToolTip(i).isEmpty());
+      // Each row in its tab, shown with it: the time in Source, the outlets in
+      // Playback, the conversion in Columns
+      const std::pair<const char*, const char*> parts[]{
+          {"timeColumn", "sourcePage"}, {"rowOrder", "sourcePage"},
+          {"rowOutput", "playbackPage"}, {"rowIndexOutput", "playbackPage"},
+          {"maxEvents", "playbackPage"}, {"convert", "columnsPage"}};
+      for(auto [name, page] : parts)
+      {
+        INFO(name);
+        auto* w = inspector.findChild<QWidget*>(name);
+        REQUIRE(w);
+        auto* p = inspector.findChild<QWidget*>(page);
+        REQUIRE(p);
+        CHECK(p->isAncestorOf(w));
+        inspector.setCurrentWidget(p);
+        QCoreApplication::processEvents();
+        CHECK(w->isVisible());
+      }
+
+      // The GPU outputs: their editor, a tab of its own
       if constexpr(ProcessModel::gpuAvailable())
       {
         auto* add = inspector.findChild<QPushButton*>("gpuAddBuffer");
         REQUIRE(add);
-        CHECK(section("GPU")->content()->isAncestorOf(add));
+        CHECK(inspector.findChild<QWidget*>("gpuPage")->isAncestorOf(add));
+        CHECK_FALSE(add->isVisible());
+        inspector.setCurrentWidget(inspector.findChild<QWidget*>("gpuPage"));
         CHECK(add->isVisible());
       }
-
-      // Folding a section hides its rows, not its header nor the next section
-      auto* columnsSection = section("Columns");
-      auto* columns = inspector.findChild<QListWidget*>("columns");
-      auto* group = inspector.findChild<QPushButton*>("group");
-      REQUIRE(columns);
-      REQUIRE(group);
-      CHECK(columns->isVisible());
-      const int before = inspector.sizeHint().height();
-      columnsSection->header()->click();
-      QCoreApplication::processEvents();
-      CHECK_FALSE(columnsSection->isExpanded());
-      CHECK_FALSE(columns->isVisible());
-      CHECK_FALSE(group->isVisible());
-      CHECK(columnsSection->header()->isVisible());
-      CHECK(section("Source")->content()->isVisible());
-      CHECK(inspector.sizeHint().height() < before);
-      columnsSection->setExpanded(true);
-      CHECK(columns->isVisible());
       inspector.close();
     }
 
-    SECTION("the file chip, the actions and Advanced")
+    SECTION("the file chip and the actions")
     {
       const QString file = canonical(dir.path()) + "/sensors.csv";
       write_file(file, "t,x\n0,1\n1,2\n");
       auto& data = addDataset(*doc);
       loadFile(*doc, data, file);
-      InspectorWidget inspector{data, dc, nullptr};
+      SettingsTabs inspector{data, dc, nullptr};
       auto* chip = inspector.findChild<QToolButton*>("source");
       REQUIRE(chip);
       CHECK(chip->text() == "sensors.csv");
@@ -1199,22 +1188,21 @@ TEST_CASE("Dataset inspector: sections, the rate where it applies, a real column
       waitLoaded(data);
       CHECK(data.table()->rows == 3);
 
-      // The editor opens from the process's own button above the sections;
-      // the conversion is in a section of its own
+      // The settings are tabs of the editor; the conversion is a button of
+      // the Columns tab, on the row under the list
       CHECK_FALSE(inspector.findChild<QPushButton*>("editor"));
       auto* convert = inspector.findChild<QPushButton*>("convert");
       REQUIRE(convert);
-      CHECK(convert->text() == QStringLiteral("To automations…"));
-      auto* convertSection = inspector.findChild<score::CollapsibleSection*>("convertSection");
-      REQUIRE(convertSection);
-      CHECK(convertSection->content()->isAncestorOf(convert));
-      inspector.resize(310, 1000);
+      CHECK(convert->text() == QStringLiteral("Convert to automations..."));
+      CHECK(inspector.findChild<QWidget*>("columnsPage")->isAncestorOf(convert));
+      inspector.resize(640, 1000);
+      inspector.setCurrentWidget(inspector.findChild<QWidget*>("playbackPage"));
       inspector.show();
 
-      // Row outlet and events per tick are folded away
+      // Row outlet and events per tick: rows of the tab, nothing folds them
       auto* rowOutput = inspector.findChild<QComboBox*>("rowOutput");
       REQUIRE(rowOutput);
-      CHECK_FALSE(rowOutput->isVisible());
+      CHECK(rowOutput->isVisible());
       inspector.close();
     }
   });
@@ -1259,8 +1247,8 @@ public:
 }
 
 TEST_CASE(
-    "Dataset inspector: a file slow to probe does not hold the inspector",
-    "[dataset][inspector]")
+    "Dataset settings: a file slow to probe does not hold the inspector",
+    "[dataset][settings]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
     auto& readers = const_cast<ReaderList&>(ctx.interfaces<ReaderList>());
@@ -1296,14 +1284,14 @@ TEST_CASE(
     {
       QElapsedTimer t;
       t.start();
-      auto inspector = std::make_unique<InspectorWidget>(data, doc->context(), nullptr);
+      auto inspector = std::make_unique<SettingsTabs>(data, doc->context(), nullptr);
       CHECK(t.elapsed() < 500);
       CHECK(inspector->busy());
     }
 
     // An inspector kept: the changes of the process that do not change how
     // the file is read do not probe it again
-    auto inspector = std::make_unique<InspectorWidget>(data, doc->context(), nullptr);
+    auto inspector = std::make_unique<SettingsTabs>(data, doc->context(), nullptr);
     CHECK(inspector->busy());
     {
       Recipe r = data.recipe();
@@ -1331,7 +1319,7 @@ TEST_CASE(
 
 // Only b of a, b, c, d is read: b cannot become the time, which would leave no
 // column and read all the others instead. Two columns read: the other stays.
-TEST_CASE("Dataset inspector: the only column read cannot become the time", "[dataset][inspector]")
+TEST_CASE("Dataset settings: the only column read cannot become the time", "[dataset][settings]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
@@ -1361,7 +1349,7 @@ TEST_CASE("Dataset inspector: the only column read cannot become the time", "[da
       waitLoaded(data);
       REQUIRE(columnNames() == (read.size() == 1 ? QStringList{"b"} : QStringList{"b", "c"}));
 
-      InspectorWidget inspector{data, doc->context(), nullptr};
+      SettingsTabs inspector{data, doc->context(), nullptr};
       REQUIRE(waitFor([&] { return !inspector.busy(); }));
       auto* timeColumn = inspector.findChild<QComboBox*>("timeColumn");
       REQUIRE(timeColumn);
@@ -1402,8 +1390,8 @@ TEST_CASE("Dataset inspector: the only column read cannot become the time", "[da
 // not chosen and "Group as" read as buttons, the file's name reads from its
 // start, the columns say their unit and type and can be checked all at once.
 TEST_CASE(
-    "Dataset inspector: one column of labels, buttons that look like buttons",
-    "[dataset][inspector]")
+    "Dataset settings: one column of labels, buttons that look like buttons",
+    "[dataset][settings]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
     QTemporaryDir dir;
@@ -1418,29 +1406,35 @@ TEST_CASE(
     loadFile(*doc, data, file);
     auto& stack = doc->commandStack();
 
-    InspectorWidget inspector{data, dc, nullptr};
-    inspector.resize(310, 1400);
+    SettingsTabs inspector{data, dc, nullptr};
+    inspector.resize(640, 1000);
     inspector.show();
-    auto* advanced = inspector.findChild<score::CollapsibleSection*>("advanced");
-    REQUIRE(advanced);
-    advanced->setExpanded(true);
-    REQUIRE(waitFor([&] { return advanced->content()->isVisible(); }));
-    QCoreApplication::processEvents();
+    const auto showPage = [&](const char* page) {
+      inspector.setCurrentWidget(inspector.findChild<QWidget*>(page));
+      for(int i = 0; i < 5; i++)
+        QCoreApplication::processEvents();
+    };
 
-    // Every field shown starts at one x, in a section or in Advanced
+    // Every field shown starts at one x, in every tab, in a part that folds
+    // or not
     std::vector<std::pair<QString, int>> fields;
-    for(auto* form : inspector.findChildren<QFormLayout*>())
+    for(const char* page : {"sourcePage", "playbackPage", "columnsPage"})
     {
-      if(!form->parentWidget() || !form->parentWidget()->isVisible())
-        continue;
-      for(int r = 0; r < form->rowCount(); r++)
+      showPage(page);
+      for(auto* form : inspector.findChildren<QFormLayout*>())
       {
-        auto* label = form->itemAt(r, QFormLayout::LabelRole);
-        auto* field = form->itemAt(r, QFormLayout::FieldRole);
-        if(!label || !label->widget() || !label->widget()->isVisible() || !field)
+        if(!form->parentWidget() || !form->parentWidget()->isVisible())
           continue;
-        const QPoint at = form->parentWidget()->mapTo(&inspector, field->geometry().topLeft());
-        fields.emplace_back(static_cast<QLabel*>(label->widget())->text(), at.x());
+        for(int r = 0; r < form->rowCount(); r++)
+        {
+          auto* label = form->itemAt(r, QFormLayout::LabelRole);
+          auto* field = form->itemAt(r, QFormLayout::FieldRole);
+          if(!label || !label->widget() || !label->widget()->isVisible() || !field)
+            continue;
+          const QPoint at
+              = form->parentWidget()->mapTo(&inspector, field->geometry().topLeft());
+          fields.emplace_back(static_cast<QLabel*>(label->widget())->text(), at.x());
+        }
       }
     }
     REQUIRE(fields.size() >= 8);
@@ -1450,23 +1444,16 @@ TEST_CASE(
       CHECK(std::abs(x - fields.front().second) <= 1);
     }
 
-    // Even gaps: Advanced is as far from the row above it as a section is
-    // from the one before
+    // The Index outlet is a row of the form, labelled as its siblings
     {
-      auto* storage = inspector.findChild<QWidget*>("storage");
-      auto* missingBox = inspector.findChild<QComboBox*>("missing");
-      score::CollapsibleSection* time{};
-      for(auto* sec : inspector.findChildren<score::CollapsibleSection*>())
-        if(sec->header()->text() == "Time")
-          time = sec;
-      REQUIRE(storage);
-      REQUIRE(missingBox);
-      REQUIRE(time);
-      const auto bottom = [&](QWidget* w) { return w->mapTo(&inspector, QPoint{0, w->height()}).y(); };
-      const auto top = [&](QWidget* w) { return w->mapTo(&inspector, QPoint{}).y(); };
-      const int sectionGap = top(time->header()) - bottom(storage);
-      const int advancedGap = top(advanced->header()) - bottom(missingBox);
-      CHECK(std::abs(sectionGap - advancedGap) <= 2);
+      auto* index = inspector.findChild<QCheckBox*>("rowIndexOutput");
+      REQUIRE(index);
+      CHECK(index->text().isEmpty());
+      bool labelled = false;
+      for(auto* f : inspector.findChildren<QFormLayout*>())
+        if(auto* l = qobject_cast<QLabel*>(f->labelForField(index)))
+          labelled = l->text() == "Index outlet";
+      CHECK(labelled);
     }
 
     // Wording
@@ -1489,6 +1476,7 @@ TEST_CASE(
 
     // The unchosen option is framed: it reads as a button to click
     {
+      showPage("playbackPage");
       auto* storage = inspector.findChild<QWidget*>("timing");
       REQUIRE(storage);
       const QImage img = inspector.grab().toImage();
@@ -1505,6 +1493,7 @@ TEST_CASE(
 
     // The file's name from its start, elided in its middle, whole in the tooltip
     {
+      showPage("sourcePage");
       auto* chip = inspector.findChild<QToolButton*>("source");
       REQUIRE(chip);
       CHECK(chip->toolTip() == file);
@@ -1532,15 +1521,16 @@ TEST_CASE(
 
     // The columns: their unit and type; all of them, none until one is
     // checked
-    auto* columns = inspector.findChild<QListWidget*>("columns");
-    auto* all = inspector.findChild<QPushButton*>("allColumns");
-    auto* none = inspector.findChild<QPushButton*>("noColumns");
+    auto* columns = inspector.findChild<QListWidget*>("columnList");
+    auto* all = inspector.findChild<QPushButton*>("columnListAll");
+    auto* none = inspector.findChild<QPushButton*>("columnListNone");
     REQUIRE(columns);
     REQUIRE(all);
     REQUIRE(none);
     REQUIRE(columns->count() == 3);
-    CHECK(columns->item(0)->text() == "x (distance.m, int)");
-    CHECK(columns->item(2)->text() == "state (text)");
+    // A number's type goes without saying
+    CHECK(columns->item(0)->text() == "x (m)");
+    CHECK(columns->item(2)->text() == "state (string)");
     CHECK(columns->horizontalScrollBarPolicy() == Qt::ScrollBarAlwaysOff);
     // Every row shown, no scroll bar for three
     CHECK(columns->verticalScrollBar()->maximum() == 0);
@@ -1554,5 +1544,185 @@ TEST_CASE(
     CHECK(stack.currentIndex() == before + 2);
     CHECK(data.selectedColumns().empty());
     inspector.close();
+  });
+}
+
+TEST_CASE(
+    "Dataset settings: the inspector shows the ports only, the editor the settings",
+    "[dataset][settings][inspector]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/points.csv";
+    QString csv = "t,x,y,z,r,g,b\n";
+    for(int i = 0; i < 50; i++)
+      csv += QStringLiteral("%1,%2,%3,%4,%5,%6,%7\n")
+                 .arg(i * 0.1)
+                 .arg(std::cos(i * 0.3))
+                 .arg(std::sin(i * 0.3))
+                 .arg(i * 0.02)
+                 .arg(i / 50.)
+                 .arg(1 - i / 50.)
+                 .arg(0.5);
+    write_file(file, csv.toUtf8());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& data = addDataset(*doc);
+    loadFile(*doc, data, file);
+    const auto col = [](const char* c) {
+      return GpuSource{GpuSource::Column, c, -1, 0, 0.f};
+    };
+    if constexpr(ProcessModel::gpuAvailable())
+    {
+      // A buffer of x y z, and coloured points, their colour a plane of its own
+      GpuOutputs outs;
+      outs.push_back(newGpuOutput(GpuOutputKind::Buffer, outs));
+      outs[0].fields[0] = {"pos", GpuSemantic::Custom, {col("x"), col("y"), col("z")}, GpuScalar::F32, 0};
+      outs[0].fields.push_back({"t", GpuSemantic::Custom, {{GpuSource::Time, {}, -1, 0, 0.f}}, GpuScalar::F32, 0});
+      outs.push_back(newGpuOutput(GpuOutputKind::Geometry, outs));
+      outs[1].fields[0].sources = {col("x"), col("y"), col("z")};
+      outs[1].fields.push_back({"", GpuSemantic::Color, {col("r"), col("g"), col("b")}, GpuScalar::UNorm8, 1});
+      CommandDispatcher<>{dc.commandStack}.submit(new SetGpuOutputs{data, outs, dc});
+    }
+
+    // The inspector as score makes it for the process
+    auto widgets = ctx.interfaces<Inspector::InspectorWidgetList>().make(dc, {&data}, nullptr);
+    REQUIRE(widgets.size() == 1);
+    std::unique_ptr<QWidget> inspector{widgets.front()};
+    CHECK(!inspector->findChild<QWidget*>("tabs"));
+    CHECK(!inspector->findChild<QWidget*>("gpuOutputsEditor"));
+    for(const char* name :
+        {"source", "storage", "timing", "interpolation", "missing", "timeColumn", "columnList",
+         "group", "convert", "gpuAddBuffer", "rowIndexOutput"})
+    {
+      INFO(name);
+      CHECK(!inspector->findChild<QObject*>(QString::fromLatin1(name)));
+    }
+    // Its parts are those of the ports
+    QStringList parts;
+    for(auto* s : inspector->findChildren<score::CollapsibleSection*>())
+      parts << s->objectName();
+    parts.sort();
+    CHECK(parts == QStringList{"PortListInputs", "PortListOutputs"});
+    auto* outputs = inspector->findChild<QWidget*>("PortListOutputsRows");
+    REQUIRE(outputs);
+    // Every outlet there, the GPU ones included
+    for(auto* o : data.outlets())
+    {
+      INFO(o->name().toStdString());
+      bool found = false;
+      for(auto* l : outputs->findChildren<QLabel*>())
+        found = found || l->text() == o->name() || l->toolTip().contains(o->name());
+      for(auto* l : outputs->findChildren<QWidget*>())
+        found = found || l->toolTip() == o->name();
+      CHECK(found);
+    }
+
+    // The editor: the data, then the settings
+    Editor editor{data, dc, nullptr};
+    auto& tabs = editor.tabs();
+    QStringList names;
+    for(int i = 0; i < tabs.count(); i++)
+      names << tabs.tabText(i);
+    QStringList want{"Data", "Source", "Playback", "Columns"};
+    if constexpr(ProcessModel::gpuAvailable())
+      want << "GPU outputs";
+    CHECK(names == want);
+    CHECK(tabs.currentIndex() == 0);
+    CHECK(editor.findChild<QToolButton*>("source"));
+    CHECK(editor.findChild<QListWidget*>("columnList"));
+    // The editor's own column chooser and the tab's are distinct
+    CHECK(editor.findChildren<QListWidget*>("columns").size() == 1);
+
+    // With DATASET_SCREEN_DIR set: the inspector and each tab
+    if(const QByteArray env = qgetenv("DATASET_SCREEN_DIR"); !env.isEmpty())
+    {
+      const QString out = QString::fromUtf8(env);
+      QDir{}.mkpath(out);
+      inspector->resize(340, 1000);
+      inspector->show();
+      QCoreApplication::processEvents();
+      inspector->grab().save(out + "/inspector-default.png");
+      for(auto* s : inspector->findChildren<score::CollapsibleSection*>())
+        s->setExpanded(true);
+      QCoreApplication::processEvents();
+      if(auto* column = inspector->findChild<QScrollArea*>("ProcessInspectorColumn"))
+      {
+        auto* content = column->widget();
+        content->resize(column->viewport()->width(), content->sizeHint().height());
+        QCoreApplication::processEvents();
+        content->grab().save(out + "/inspector-expanded.png");
+      }
+      inspector->hide();
+
+      editor.resize(1000, 640);
+      editor.show();
+      const char* files[]{"editor-data", "editor-source", "editor-playback", "editor-columns",
+                          "editor-gpu-buffer"};
+      for(int i = 0; i < tabs.count(); i++)
+      {
+        tabs.setCurrentIndex(i);
+        for(int k = 0; k < 5; k++)
+          QCoreApplication::processEvents();
+        editor.grab().save(out + "/" + files[i] + ".png");
+      }
+      if constexpr(ProcessModel::gpuAvailable())
+      {
+        auto* gpu = static_cast<GpuOutputsEditor*>(editor.findChild<QWidget*>("gpuOutputsEditor"));
+        REQUIRE(gpu);
+        gpu->setCurrentKey(data.gpuOutputs()[1].key);
+        for(int k = 0; k < 5; k++)
+          QCoreApplication::processEvents();
+        editor.grab().save(out + "/editor-gpu-geometry.png");
+      }
+      editor.hide();
+    }
+  });
+}
+
+// A CSV file of 3000 columns over 400 short rows, 4.8 MB once read, its
+// times going back: it cannot be played from the file. Past a budget of
+// 1 MiB, "Load the whole file anyway" reads it, the checks of the reader
+// included.
+TEST_CASE("Dataset settings: a CSV file too large to stream loads whole when asked", "[dataset][settings][csv]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/wide.csv";
+    {
+      QByteArray csv = "time";
+      for(int c = 1; c < 3000; c++)
+        csv += ",c" + QByteArray::number(c);
+      csv += "\n";
+      for(int r = 0; r < 400; r++)
+        csv += QByteArray::number(r % 2 ? 399 - r : r) + ",1\n";
+      write_file(file, csv);
+    }
+    auto& settings = ctx.settings<Settings::Model>();
+    const int budget = settings.getMemoryBudget();
+    settings.setMemoryBudget(1);
+
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = addDataset(*doc);
+    SettingsTabs inspector{data, doc->context(), nullptr};
+    auto* loadWhole = inspector.findChild<QPushButton*>("loadWhole");
+    REQUIRE(loadWhole);
+    inspector.setFile(file);
+    REQUIRE(waitFor([&] { return data.status() != ProcessModel::Status::Loading; }));
+    CHECK(data.status() == ProcessModel::Status::Error);
+    CHECK(data.wholeFileSize() > 1'000'000);
+
+    loadWhole->click();
+    REQUIRE(waitFor([&] { return data.status() != ProcessModel::Status::Loading; }));
+    INFO(data.loadError().toStdString());
+    REQUIRE(data.status() == ProcessModel::Status::Ready);
+    REQUIRE(data.table());
+    CHECK(data.table()->rows == 400);
+    CHECK(data.table()->columns.size() == 2999u);
+    settings.setMemoryBudget(budget);
   });
 }
