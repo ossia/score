@@ -305,6 +305,14 @@ std::vector<const ossia::geometry*> drawWrappers(const FlatScene& fs)
   return out;
 }
 
+const DrawCall* drawOf(const FlatScene& fs, uint64_t stable_id)
+{
+  for(const auto& dc : fs.draws)
+    if(dc.stable_id == stable_id)
+      return &dc;
+  return nullptr;
+}
+
 // An imported asset: meshes with materials under nested transforms, a mesh
 // under a hidden node, a skinned mesh, a light of the file, an instance
 // group, a scene_data payload and a primitive cloud.
@@ -320,10 +328,13 @@ struct Asset
   std::shared_ptr<ossia::scene_data> data = std::make_shared<ossia::scene_data>();
   std::shared_ptr<ossia::primitive_cloud_component> cloud
       = std::make_shared<ossia::primitive_cloud_component>();
+  // The red mesh at the root, stable_id ids + 1.
+  std::shared_ptr<ossia::mesh_component> plain;
   std::shared_ptr<ossia::scene_state> st;
 
   explicit Asset(uint64_t ids)
   {
+    plain = mesh(ids + 1, red);
     skeleton->joints.resize(2);
     skeleton->joints[1].parent_index = 0;
     skeleton->joints[1].translation[1] = 1.f;
@@ -349,7 +360,8 @@ struct Asset
     auto root = makeNode(
         ids + 101,
         {ossia::scene_payload{slotted(1.f, 0.f, 0.f, uint32_t(ids / 1000))},
-         ossia::scene_payload{mesh(ids + 1, red)}, ossia::scene_payload{child},
+         ossia::scene_payload{ossia::mesh_component_ptr{plain}},
+         ossia::scene_payload{child},
          ossia::scene_payload{hidden},
          ossia::scene_payload{ossia::instance_component_ptr{group}},
          ossia::scene_payload{ossia::scene_data_ptr{data}},
@@ -425,6 +437,12 @@ TEST_CASE(
   const auto nodes = flattenedSceneNodeCount();
   const auto draws = drawWrappers(inc.flat());
   REQUIRE(!draws.empty());
+  // A mark on the draws flat() holds, in a field nothing here compares (the
+  // asset's draws are opaque: no blended sort reads their bounds). Composing
+  // the draws again copies them from the fragments and drops it.
+  ossia::aabb mark;
+  mark.min[0] = mark.max[0] = 1234.5f;
+  inc.flat().draws[0].local_bounds = mark;
 
   SECTION("a producer that changes its state in place and bumps the version")
   {
@@ -439,7 +457,11 @@ TEST_CASE(
   CHECK(inc.walkCount() == walks + 1);
   // The camera's scene is one node.
   CHECK(flattenedSceneNodeCount() == nodes + 1);
+  // The assets were not walked again: their fragments still hold the wrappers
+  // they built. This says nothing of whether the draws were composed again,
+  // which copies the same wrappers from the same fragments; the mark does.
   CHECK(drawWrappers(inc.flat()) == draws);
+  CHECK(inc.flat().draws[0].local_bounds == mark);
 
   // Each asset holds a camera of its own; the producer's is the active one.
   REQUIRE(inc.flat().cameras.size() == 3);
@@ -451,8 +473,7 @@ TEST_CASE(
       published = wt.world.column(3).toVector3D() == QVector3D(3.f, 2.f, 1.f);
   CHECK(published);
 
-  // Had the draws been composed again, their wrappers would be new ones:
-  // compare everything else against a fresh flatten of the merge.
+  // What was composed again is what a fresh flatten of the merge makes.
   requireSame(inc.flat(), in.reference());
 }
 
@@ -503,6 +524,8 @@ TEST_CASE(
     "[scene][flatten][incremental]")
 {
   Asset a{1000}, b{2000};
+  // The red mesh has a green variant: it draws red until a variant is active.
+  a.plain->primitives[0].material_variants.push_back(a.green);
   auto camera = cameraState(0.f, 1.f, 5.f);
   Inputs in{{a.st, camera, b.st}};
 
@@ -510,6 +533,8 @@ TEST_CASE(
   REQUIRE(in.update(inc) == Change::Full);
   const auto walks = inc.walkCount();
   const auto drawCount = inc.flat().draws.size();
+  REQUIRE(drawOf(inc.flat(), 1001));
+  CHECK(drawOf(inc.flat(), 1001)->material == a.red);
 
   SECTION("replaced by another state")
   {
@@ -563,6 +588,16 @@ TEST_CASE(
     CHECK(in.update(inc) == Change::Full);
     CHECK(inc.walkCount() == walks + 3);
     requireSame(inc.flat(), in.reference());
+    REQUIRE(drawOf(inc.flat(), 1001));
+    CHECK(drawOf(inc.flat(), 1001)->material == a.green);
+
+    camera->active_variant_index = -1;
+    camera->version++;
+    CHECK(in.update(inc) == Change::Full);
+    CHECK(inc.walkCount() == walks + 6);
+    requireSame(inc.flat(), in.reference());
+    REQUIRE(drawOf(inc.flat(), 1001));
+    CHECK(drawOf(inc.flat(), 1001)->material == a.red);
   }
 }
 
@@ -943,8 +978,19 @@ TEST_CASE(
     CHECK(in.update(inc) == Change::Full);
     CHECK(inc.transformWalkCount() == 0);
     requireSame(inc.flat(), in.reference());
-    // The draws name the buffer the mesh has now.
+    // The draws name the buffer the mesh has now. requireSame compares the
+    // wrappers' vertex counts only, which the new data keeps.
     CHECK(drawWrappers(inc.flat()) != draws);
+    const auto* dc = drawOf(inc.flat(), 1001);
+    REQUIRE(dc);
+    REQUIRE(dc->mesh);
+    REQUIRE(!dc->mesh->buffers.empty());
+    const auto* cpu
+        = ossia::get_if<ossia::geometry::cpu_buffer>(&dc->mesh->buffers[0].data);
+    REQUIRE(cpu);
+    CHECK(cpu->raw_data.get() == static_cast<const void*>(verts->data()));
+    CHECK(cpu->byte_size == bd.byte_size);
+    CHECK(static_cast<const float*>(cpu->raw_data.get())[0] == 2.f);
   }
 
   SECTION("the other asset is not walked")
