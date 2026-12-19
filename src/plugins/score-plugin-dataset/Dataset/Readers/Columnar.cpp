@@ -369,7 +369,7 @@ TablePtr ColumnarTable::finish(double rate, QString& error)
       return {};
     }
     const auto dropped = std::count(m_timeMissing.begin(), m_timeMissing.end(), 1);
-    if(dropped == rows && rows > 0)
+    if(dropped == rows && rows > 0 && !m_part)
     {
       error = QObject::tr("No cell of the time column is a time");
       return {};
@@ -511,7 +511,7 @@ TablePtr ColumnarTable::finish(double rate, QString& error)
   if(m_hasTime)
   {
     t->time = std::move(m_time);
-    sortRowsByTime(*t);
+    applyRowOrder(*t, m_order);
   }
   computeStatistics(*t);
   if(!t->valid())

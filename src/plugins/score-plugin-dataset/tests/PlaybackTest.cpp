@@ -13,7 +13,10 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <QTemporaryDir>
+
 #include <chrono>
+#include <fstream>
 #include <limits>
 
 // Replaces operator new / delete in this test executable
@@ -1849,5 +1852,153 @@ TEST_CASE(
     n->set_params(NodeParams{});
     CHECK(allocations(*n, f, 2, 512) == 0);
     CHECK(Fixture::out(*n, 0).size() == 512);
+  }
+}
+
+namespace
+{
+using Played = std::vector<std::pair<float, int64_t>>;
+
+//! The values of each outlet over [from, to), as (value, absolute sample),
+//! the ticks a buffer long.
+std::vector<Played> playRange(Fixture& f, dataset_node& n, int64_t from, int64_t to)
+{
+  std::vector<Played> res(n.root_outputs().size());
+  for(int64_t s = from; s < to; s += bufferSize)
+  {
+    const int64_t e = std::min(to, s + int64_t(bufferSize));
+    f.run(n, Fixture::tick(s, e));
+    for(std::size_t i = 0; i < res.size(); i++)
+      for(const auto& v : Fixture::out(n, int(i)))
+        res[i].push_back({ossia::convert<float>(v.value), s + v.timestamp});
+  }
+  return res;
+}
+
+//! The values written by one tick [from, to), at their sample in the tick.
+std::vector<Played> playTick(Fixture& f, dataset_node& n, int64_t from, int64_t to)
+{
+  f.run(n, Fixture::tick(from, to));
+  std::vector<Played> res(n.root_outputs().size());
+  for(std::size_t i = 0; i < res.size(); i++)
+    for(const auto& v : Fixture::out(n, int(i)))
+      res[i].push_back({ossia::convert<float>(v.value), v.timestamp});
+  return res;
+}
+}
+
+// A file whose third row goes back in time: 0 s, 1 s, 0.5 s, 2 s; x = 10, 20,
+// 30, 40. Read with each order and played through the node.
+// - Sorted: 10 at 0, 30 at 0.5 s, 20 at 1 s, 40 at 2 s.
+// - As stored: in the order of the file; 30 plays at 1 s, with 20, whose
+//   frame it shares: an outlet plays the last row of a frame, as for rows at
+//   one time. A time only delays a row: 40 at 2 s.
+// - By row number (2 rows/s): 10, 20, 30, 40 every 0.5 s; the time column a
+//   plain outlet with the times of the file, 0, 1, 0.5, 2.
+// Backward and seek give the row playing at the time reached; a loop repeats
+// the rows in the same order, its length the span and a median interval.
+TEST_CASE("Dataset row order: sorted, as stored, by row number", "[dataset][playback][order]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath("back.csv");
+  {
+    std::ofstream f{path.toStdString(), std::ios::binary};
+    f << "time,x\n0,10\n1,20\n0.5,30\n2,40\n";
+  }
+  const auto read = [&](RowOrder o) {
+    Recipe r;
+    r.format = QStringLiteral("csv");
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::Seconds;
+    r.rate = 2.;
+    r.order = o;
+    CSVReader reader;
+    Progress p;
+    QString error;
+    auto t = reader.read(path, readRecipe(r), p, error);
+    INFO(error.toStdString());
+    REQUIRE(t);
+    return t;
+  };
+  constexpr int64_t s = sampleRate;
+  Fixture f;
+
+  SECTION("sorted")
+  {
+    auto t = read(RowOrder::Sorted);
+    REQUIRE(t->columns.size() == 1);
+    auto n = makeNode(t, Timing::Internal);
+    CHECK(playRange(f, *n, 0, 3 * s)[0] == Played{{10, 0}, {30, s / 2}, {20, s}, {40, 2 * s}});
+    // Backward from 1.75 s to 1.5 s: the row at 1 s
+    CHECK(playTick(f, *n, 7 * s / 4, 3 * s / 2)[0] == Played{{20, 0}});
+    // Seek to 0.6 of the 2 s: 1.2 s, the row at 1 s
+    n->scrub(0.6);
+    CHECK(playTick(f, *n, 3 * s, 3 * s + 1)[0] == Played{{20, 0}});
+    // Looping: 2.5 s a loop (median interval 0.5 s)
+    auto l = makeNode(t, Timing::Internal, {}, {}, 1.f, true);
+    CHECK(l->span().loopNs == 2'500'000'000);
+    CHECK(
+        playRange(f, *l, 0, 5 * s)[0]
+        == Played{
+            {10, 0}, {30, s / 2}, {20, s}, {40, 2 * s}, {10, 5 * s / 2}, {30, 3 * s},
+            {20, 7 * s / 2}, {40, 9 * s / 2}});
+  }
+
+  SECTION("as stored")
+  {
+    auto t = read(RowOrder::AsStored);
+    REQUIRE(t->columns.size() == 1);
+    // The play times
+    CHECK(t->time == std::vector<int64_t>{0, 1'000'000'000, 1'000'000'000, 2'000'000'000});
+    auto n = makeNode(
+        t, Timing::Internal, {}, {{NodeOutput::Column, 0}, {NodeOutput::Time, -1}});
+    const auto played = playRange(f, *n, 0, 3 * s);
+    CHECK(played[0] == Played{{10, 0}, {30, s}, {40, 2 * s}});
+    // Its time is the time it plays at
+    CHECK(played[1] == Played{{0, 0}, {1000, s}, {2000, 2 * s}});
+    // Backward to 1.5 s: the last row in the file at or before it, 30
+    CHECK(playTick(f, *n, 7 * s / 4, 3 * s / 2)[0] == Played{{30, 0}});
+    // Before 1 s: 10, the rows after it in the file are later
+    CHECK(playTick(f, *n, s, 3 * s / 4)[0] == Played{{10, 0}});
+    // Seek to 0.6 of 2 s: 1.2 s, 30
+    n->scrub(0.6);
+    CHECK(playTick(f, *n, 3 * s, 3 * s + 1)[0] == Played{{30, 0}});
+    // Looping: 3 s a loop (intervals 1, 0, 1 s: median 1 s)
+    auto l = makeNode(t, Timing::Internal, {}, {}, 1.f, true);
+    CHECK(l->span().loopNs == 3'000'000'000);
+    CHECK(
+        playRange(f, *l, 0, 11 * s / 2)[0]
+        == Played{{10, 0}, {30, s}, {40, 2 * s}, {10, 3 * s}, {30, 4 * s}, {40, 5 * s}});
+  }
+
+  SECTION("by row number")
+  {
+    auto t = read(RowOrder::RowNumber);
+    // No time: the time column is a column, first
+    CHECK(t->time.empty());
+    CHECK(t->rate == 2.);
+    REQUIRE(t->columns.size() == 2);
+    CHECK(t->columns[0].name == "time");
+    CHECK(t->columns[1].name == "x");
+    auto n = makeNode(t, Timing::Internal);
+    const auto played = playRange(f, *n, 0, 2 * s);
+    CHECK(played[1] == Played{{10, 0}, {20, s / 2}, {30, s}, {40, 3 * s / 2}});
+    CHECK(played[0] == Played{{0, 0}, {1, s / 2}, {0.5f, s}, {2, 3 * s / 2}});
+    // Backward to 1.25 s: row 2 (30), its time 0.5
+    const auto back = playTick(f, *n, 3 * s / 2, 5 * s / 4);
+    CHECK(back[1] == Played{{30, 0}});
+    CHECK(back[0] == Played{{0.5f, 0}});
+    // Seek to 0.6 of 1.5 s: 0.9 s, row 1 (20)
+    n->scrub(0.6);
+    CHECK(playTick(f, *n, 3 * s, 3 * s + 1)[1] == Played{{20, 0}});
+    // Looping: 2 s a loop
+    auto l = makeNode(t, Timing::Internal, {}, {}, 1.f, true);
+    CHECK(l->span().loopNs == 2'000'000'000);
+    CHECK(
+        playRange(f, *l, 0, 4 * s)[1]
+        == Played{
+            {10, 0}, {20, s / 2}, {30, s}, {40, 3 * s / 2}, {10, 2 * s}, {20, 5 * s / 2},
+            {30, 3 * s}, {40, 7 * s / 2}});
   }
 }

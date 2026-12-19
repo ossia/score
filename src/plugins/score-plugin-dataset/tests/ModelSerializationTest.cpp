@@ -778,6 +778,75 @@ TEST_CASE("Dataset process: a recipe of sample indices is kept", "[dataset][seri
   });
 }
 
+// The order of the rows is saved with the recipe; a document saved before it
+// was a choice has no "Order": sorted, as its table was read.
+TEST_CASE("Dataset process: the order of the rows is saved; older documents sorted", "[dataset][serialization]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    QObject* owner = new QObject{&doc->model()};
+    for(const auto order : {RowOrder::Sorted, RowOrder::AsStored, RowOrder::RowNumber})
+    {
+      INFO("order " << int(order));
+      ProcessModel proc{TimeVal::fromMsecs(1000.), Id<Process::ProcessModel>{1}, owner};
+      proc.setStorage(StorageMode::Embedded);
+      proc.setTable(makeTable(9));
+      Recipe r = proc.recipe();
+      r.timeColumn = 0;
+      r.order = order;
+      proc.setRecipe(r);
+
+      const Process::ProcessModel& base = proc;
+      const QByteArray json = processJson(base);
+      const QByteArray key = QByteArray{"\"Order\":"} + QByteArray::number(int(order));
+      CHECK(json.contains(key));
+      auto a = fromJson(json, doc->context(), owner);
+      REQUIRE(a);
+      CHECK(a->recipe() == r);
+      delete a;
+      auto b = fromBytes(score::marshall<DataStream>(base), doc->context(), owner);
+      REQUIRE(b);
+      CHECK(b->recipe() == r);
+      delete b;
+
+      // Saved before: no order, sorted
+      QByteArray older = json;
+      older.replace(key, "\"Older\":0");
+      REQUIRE(!older.contains("\"Order\""));
+      auto c = fromJson(older, doc->context(), owner);
+      REQUIRE(c);
+      CHECK(c->recipe().order == RowOrder::Sorted);
+      CHECK(c->recipe().timeColumn == 0);
+      delete c;
+    }
+  });
+}
+
+// Under RowNumber the reader reads the time column as a column, first when
+// the columns are listed, and no time.
+TEST_CASE("Dataset recipe: read by row number", "[dataset][serialization]")
+{
+  Recipe r;
+  r.timeColumn = 2;
+  CHECK(readRecipe(r) == r);
+  CHECK(timeColumnInTable(r) == -1);
+  r.order = RowOrder::AsStored;
+  CHECK(readRecipe(r) == r);
+  r.order = RowOrder::RowNumber;
+  Recipe read = readRecipe(r);
+  CHECK(read.timeColumn == -1);
+  CHECK(read.columns.empty());
+  CHECK(timeColumnInTable(r) == 2);
+  r.columns = {4, 0};
+  read = readRecipe(r);
+  CHECK(read.columns == std::vector<int>{2, 4, 0});
+  CHECK(timeColumnInTable(r) == 0);
+  r.timeColumn = -1;
+  CHECK(readRecipe(r) == r);
+  CHECK(timeColumnInTable(r) == -1);
+}
+
 TEST_CASE("Dataset process: referenced file reloads", "[dataset][serialization]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -1219,6 +1288,9 @@ TEST_CASE("Dataset settings defaults", "[dataset][settings]")
     s.setDropStorage("Embedded");
     CHECK(s.embedOnDrop());
     s.setDropStorage("Linked");
+    // Files with a time column over 256 MiB are sorted only if asked
+    CHECK(s.getSortQuestion() == 256);
+    CHECK(s.sortQuestionBytes() == int64_t(256) << 20);
   });
 }
 

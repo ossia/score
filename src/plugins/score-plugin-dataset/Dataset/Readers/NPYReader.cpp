@@ -367,6 +367,7 @@ TablePtr NPYReader::readData(
     for(std::size_t k = 0; k < cols.size(); k++)
       b.setName(k, h.two_d ? "col" + std::to_string(cols[k]) : std::string("value"));
     b.setRate(recipe.rate > 0. ? recipe.rate : 1.);
+    b.setOrder(recipe.order);
     b.reserve(rows);
 
     const char* base = data.data() + h.data_offset;
@@ -534,10 +535,21 @@ StreamPtr NPYReader::openStream(
         const auto e = element(h, row + tc * h.size);
         auto t = e.integral ? toNanoseconds(e.i, TimeFormat::of(recipe))
                             : toNanoseconds(e.d, TimeFormat::of(recipe));
-        if(!t || (!times.empty() && *t < times.back()))
+        if(!t)
         {
           error = rowsNotInTimeOrder();
           return {};
+        }
+        if(!times.empty() && *t < times.back())
+        {
+          // As stored, a time earlier than one before plays at that one;
+          // sorted, the file would have to be read whole
+          if(recipe.order == RowOrder::Sorted)
+          {
+            error = rowsNotInTimeOrder();
+            return {};
+          }
+          *t = times.back();
         }
         times.push_back(*t);
       }

@@ -436,6 +436,11 @@ TablePtr BlockRowSource::cached(std::size_t block, QString& error) const
   return t;
 }
 
+TablePtr BlockRowSource::decodeRange(int64_t, int64_t, int64_t, QString&) const
+{
+  return {};
+}
+
 bool BlockRowSource::read(int64_t first, int64_t count, Table& out, QString& error) const
 {
   if(m_starts.empty() || first < 0 || count < 0 || first + count > m_starts.back())
@@ -451,14 +456,31 @@ bool BlockRowSource::read(int64_t first, int64_t count, Table& out, QString& err
   {
     const auto b = std::size_t(
         std::upper_bound(m_starts.begin(), m_starts.end(), row) - m_starts.begin() - 1);
-    const TablePtr t = cached(b, error);
+    const int64_t blockRows = m_starts[b + 1] - m_starts[b];
+    const int64_t at0 = row - m_starts[b];
+    const int64_t n = std::min(first + count - row, blockRows - at0);
+
+    // A part of a block not decoded whole: alone, if the format can
+    TablePtr t;
+    bool ranged = false;
+    if(n < blockRows
+       && std::ranges::none_of(m_cache, [b](const Cached& c) { return c.table && c.block == b; }))
+    {
+      t = decodeRange(m_blocks[b], at0, n, error);
+      ranged = bool(t);
+      if(!t && !error.isEmpty())
+        return false;
+    }
     if(!t)
-      return false;
+    {
+      t = cached(b, error);
+      if(!t)
+        return false;
+    }
     // A block decoded again is laid out as when the file was indexed, or the
     // file changed: its cells are not copied by the indexed layout
-    const int64_t from = row - m_starts[b];
-    const int64_t n = std::min(first + count - row, t->rows - from);
-    if(n <= 0 || t->rows != m_starts[b + 1] - m_starts[b] || !sameLayout(m_layout, *t))
+    const int64_t from = ranged ? 0 : at0;
+    if(n <= 0 || t->rows != (ranged ? n : blockRows) || !sameLayout(m_layout, *t))
     {
       error = QObject::tr("The file changed since it was indexed");
       return false;
@@ -504,7 +526,7 @@ bool BlockRowSource::read(int64_t first, int64_t count, Table& out, QString& err
 
 StreamPtr BlockRowSource::index(
     std::shared_ptr<BlockRowSource> src, int64_t blocks, int64_t maxRows,
-    int64_t totalRows, Progress& progress, QString& error)
+    int64_t totalRows, RowOrder order, Progress& progress, QString& error)
 {
   const int64_t limit = maxRows >= 0 ? maxRows : std::numeric_limits<int64_t>::max();
   auto s = std::make_shared<Stream>();
@@ -581,12 +603,27 @@ StreamPtr BlockRowSource::index(
     }
     if(hasTime)
     {
-      if(!times.empty() && t->time.front() < times.back())
+      if(order == RowOrder::Sorted && !times.empty() && t->time.front() < times.back())
       {
         error = rowsNotInTimeOrder();
         return {};
       }
+      // The times of every row: what a table may hold at most
+      if(t->time.size() > std::size_t(detail::maxDecodedBatch / int64_t(sizeof(int64_t)))
+                              - times.size())
+      {
+        error = QObject::tr(
+                    "The times of the rows of the file take more than %1 bytes: they "
+                    "cannot be indexed")
+                    .arg(detail::maxDecodedBatch);
+        return {};
+      }
+      const auto from = times.size();
       times.insert(times.end(), t->time.begin(), t->time.end());
+      // As stored, the times of a block play from where the blocks before
+      // it end
+      if(from > 0)
+        playTimesInOrder(std::span{times}.subspan(from - 1));
     }
     stats->add(*t);
     src->m_blocks.push_back(b);
@@ -595,6 +632,12 @@ StreamPtr BlockRowSource::index(
     report(b + 1);
   }
   src->m_starts.push_back(rows);
+  if(rows == 0 && totalRows > 0 && limit > 0)
+  {
+    // Rows are only left out for want of a time
+    error = QObject::tr("No cell of the time column is a time");
+    return {};
+  }
 
   schema.rows = rows;
   if(stats)

@@ -124,6 +124,28 @@ private:
   std::shared_ptr<const vector_type> m_p;
 };
 
+/**
+ * @brief The order the rows of a file with a time column play in.
+ *
+ * - Sorted: by time, rows at one time in their order in the file. The whole
+ *   file is read to sort it; a file played from its file is not sorted.
+ * - AsStored: in their order in the file. A row's time only ever delays it:
+ *   a time earlier than one before it plays at that time, at once after the
+ *   row before. Table::time holds these play times (the running maximum of
+ *   the file's times), so that they never go back.
+ * - RowNumber: in their order in the file, one after the other at the rate
+ *   of the recipe; the time column is read as a column like the others.
+ *
+ * Saved as its number: new orders go at the end.
+ */
+enum class RowOrder : uint8_t
+{
+  Sorted,
+  AsStored,
+  RowNumber
+};
+inline constexpr RowOrder lastRowOrder = RowOrder::RowNumber;
+
 //! Records of a file that were not as they should be, read anyway (CSV: more
 //! fields than the columns, a quote never closed), and parts of it that could
 //! not be read. Reported, not saved.
@@ -155,7 +177,8 @@ struct MalformedRecords
 struct SCORE_PLUGIN_DATASET_EXPORT Table
 {
   int64_t rows{};
-  //! Nanoseconds, sorted. Empty: the rows are spaced by 1 / rate.
+  //! Nanoseconds, never decreasing: the times the rows play at (RowOrder).
+  //! Empty: the rows are spaced by 1 / rate.
   SharedVector<int64_t> time;
   //! Rows per second when there is no time column.
   double rate{1.};
@@ -342,6 +365,16 @@ void computeStatistics(Table& t, std::size_t column) noexcept;
 SCORE_PLUGIN_DATASET_EXPORT
 void sortRowsByTime(Table& t);
 
+//! The times of @p v as rows in their order play them: each one at least the
+//! one before it. True when one was earlier than one before it.
+SCORE_PLUGIN_DATASET_EXPORT
+bool playTimesInOrder(std::span<int64_t> v) noexcept;
+
+//! The rows of @p t, whose times are those of the file in its order, in
+//! @p order: sorted by time, or kept in their order with the play times.
+SCORE_PLUGIN_DATASET_EXPORT
+void applyRowOrder(Table& t, RowOrder order);
+
 /**
  * @brief Builds a Table row by row; used by the readers.
  *
@@ -362,6 +395,8 @@ public:
   void setUnit(std::size_t col, std::string unit);
   void reserve(int64_t rows);
   void setRate(double rate) noexcept { m_rate = rate; }
+  //! The order of the rows of the table finalized; Sorted by default.
+  void setOrder(RowOrder o) noexcept { m_order = o; }
 
   void number(std::size_t col, double v, bool integral);
   void boolean(std::size_t col, bool v);
@@ -391,8 +426,8 @@ public:
     return false;
   }
 
-  //! Sorts the rows by time when needed and computes the statistics. None
-  //! past the memory budget (overBudget()).
+  //! Puts the rows in the order set (applyRowOrder) and computes the
+  //! statistics. None past the memory budget (overBudget()).
   std::shared_ptr<Table> finalize();
 
 private:
@@ -409,6 +444,7 @@ private:
   detail::DecodeBudget m_budget;
   int64_t m_rows{};
   double m_rate{1.};
+  RowOrder m_order{RowOrder::Sorted};
   bool m_hasTime{};
 };
 }

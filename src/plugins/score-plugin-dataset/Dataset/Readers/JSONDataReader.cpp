@@ -174,6 +174,7 @@ struct JsonReading
       b.setUnit(k, std::move(u));
     }
     b.setRate(recipe.rate > 0. ? recipe.rate : 1.);
+    b.setOrder(recipe.order);
     b.reserve(rows);
 
     static const rapidjson::Value null_value;

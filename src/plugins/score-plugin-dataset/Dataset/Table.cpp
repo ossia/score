@@ -355,6 +355,33 @@ void sortRowsByTime(Table& t)
   }
 }
 
+bool playTimesInOrder(std::span<int64_t> v) noexcept
+{
+  bool back = false;
+  for(std::size_t i = 1; i < v.size(); i++)
+  {
+    if(v[i] < v[i - 1])
+    {
+      v[i] = v[i - 1];
+      back = true;
+    }
+  }
+  return back;
+}
+
+void applyRowOrder(Table& t, RowOrder order)
+{
+  if(order == RowOrder::Sorted)
+  {
+    sortRowsByTime(t);
+    return;
+  }
+  if(std::is_sorted(t.time.begin(), t.time.end()))
+    return;
+  auto& v = t.time.mut();
+  playTimesInOrder(v);
+}
+
 /// Builder ///
 struct TableBuilder::Column
 {
@@ -914,7 +941,7 @@ std::shared_ptr<Table> TableBuilder::finalize()
   if(m_hasTime)
   {
     t->time = std::move(m_time);
-    sortRowsByTime(*t);
+    applyRowOrder(*t, m_order);
   }
 
   computeStatistics(*t);

@@ -125,8 +125,9 @@ public:
  * Arrow record batches, HDF5 hyperslabs.
  *
  * A range of rows is copied from the blocks it spans; the last two decoded
- * stay, for the consecutive ranges of a block. Blocks are decoded one at a
- * time, under the source's lock.
+ * stay, for the consecutive ranges of a block. A part of a block is decoded
+ * alone where the format can (decodeRange). Blocks are decoded one at a time,
+ * under the source's lock.
  */
 class SCORE_PLUGIN_DATASET_EXPORT BlockRowSource : public RowSource
 {
@@ -139,19 +140,27 @@ public:
    * for the times, the statistics and the overview.
    *
    * Every block must hold its columns as the first one with rows does
-   * (integers that turn to floats in a block are floats), and its times must
-   * not go back before those of the blocks before it. @p maxRows: the first
-   * rows of the file, at a block boundary; -1: all. @p totalRows: for the
-   * progress, -1 if unknown.
+   * (integers that turn to floats in a block are floats). @p order: that of
+   * the blocks' rows. Sorted: the times of a block must not go back before
+   * those of the blocks before it, the rows are not sorted across blocks.
+   * AsStored: a time earlier than one before plays at that one (RowOrder).
+   * @p maxRows: the first rows of the file, at a block boundary; -1: all.
+   * @p totalRows: for the progress, -1 if unknown.
    */
   static StreamPtr index(
       std::shared_ptr<BlockRowSource> source, int64_t blocks, int64_t maxRows,
-      int64_t totalRows, Progress& progress, QString& error);
+      int64_t totalRows, RowOrder order, Progress& progress, QString& error);
 
 protected:
-  //! Block @p b as read() would read it: its rows, in time order when there
-  //! is a time column. An empty table for a block without rows.
+  //! Block @p b as read() would read it: its rows in the order of the
+  //! recipe (RowOrder). An empty table for a block without rows.
   virtual TablePtr decodeBlock(int64_t b, QString& error) const = 0;
+  //! Rows [from, from + count) of block @p b as decodeBlock() would give
+  //! them, decoded alone, for a format that can: read() takes them for a part
+  //! of a block that is not decoded whole already. Null with no error: the
+  //! format or this block cannot, and the block is decoded whole.
+  virtual TablePtr
+  decodeRange(int64_t b, int64_t from, int64_t count, QString& error) const;
 
 private:
   TablePtr cached(std::size_t block, QString& error) const;

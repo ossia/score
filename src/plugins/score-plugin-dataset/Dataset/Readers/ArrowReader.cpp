@@ -658,6 +658,7 @@ TablePtr readArrow(
 
   if(plansOut)
     *plansOut = std::move(plans);
+  table.setOrder(recipe.order);
   return table.finish(recipe.rate, error);
 }
 
@@ -727,6 +728,8 @@ protected:
     t.reserve(n);
     if(!appendBatch(src, plans, cols, tc, TimeFormat::of(recipe), n, t, error, part.first))
       return {};
+    t.setOrder(recipe.order);
+    t.setPart(true);
     return t.finish(recipe.rate, error);
   }
 
@@ -767,7 +770,8 @@ StreamPtr openArrowStream(
   s->split();
   const int64_t blocks = std::ssize(s->parts);
   const int64_t rows = s->src.rowCount();
-  return BlockRowSource::index(std::move(s), blocks, recipe.maxRows, rows, progress, error);
+  return BlockRowSource::index(
+      std::move(s), blocks, recipe.maxRows, rows, recipe.order, progress, error);
 }
 }
 

@@ -327,6 +327,29 @@ void EditCell::deserializeImpl(DataStreamOutput& s)
   readRange(s, m_new);
 }
 
+void changeRowOrder(
+    const ProcessModel& p, const score::DocumentContext& ctx, RowOrder order,
+    const std::string& timeColumnName)
+{
+  Recipe r = p.recipe();
+  if(r.order == order)
+    return;
+  r.order = order;
+  MacroCommandDispatcher<ChangeRowOrder> disp{ctx.commandStack};
+  // Read as a column, the time column has an outlet: also when the columns
+  // are chosen one by one. Found by its name once the file is read.
+  auto sel = p.selection();
+  if(order == RowOrder::RowNumber && r.timeColumn >= 0 && !sel.empty()
+     && !timeColumnName.empty()
+     && std::ranges::none_of(sel, [&](const ColumnRef& c) { return c.name == timeColumnName; }))
+  {
+    sel.push_back({timeColumnName, -1});
+    disp.submit(new SetSelectedColumns{p, std::move(sel), ctx});
+  }
+  disp.submit(new SetRecipe{p, r});
+  disp.commit();
+}
+
 void changeFile(
     const ProcessModel& p, const score::DocumentContext& ctx, const QString& source,
     const Recipe& r, bool embed, const ColumnGroups* groups)

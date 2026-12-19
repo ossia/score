@@ -637,6 +637,7 @@ TablePtr CSVReader::readData(
     b.setUnit(k, units[cols[k]]);
   }
   b.setRate(recipe.rate > 0. ? recipe.rate : 1.);
+  b.setOrder(recipe.order);
   // Every row as wide as the header: a short row takes all its cells too.
   // Past the budget, nothing is read: the file plays from itself.
   const int64_t limit = detail::tableLimit();
@@ -971,8 +972,14 @@ StreamPtr CSVReader::openStream(
         }
         if(!times.empty() && *t < times.back())
         {
-          error = QStringLiteral("The rows are not in time order");
-          return {};
+          // As stored, a time earlier than one before plays at that one;
+          // sorted, the file would have to be read whole
+          if(recipe.order == RowOrder::Sorted)
+          {
+            error = rowsNotInTimeOrder();
+            return {};
+          }
+          *t = times.back();
         }
         times.push_back(*t);
       }

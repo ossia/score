@@ -1,5 +1,6 @@
 #include "ImportDialog.hpp"
 
+#include <score/application/ApplicationContext.hpp>
 #include <score/model/Skin.hpp>
 #include <score/tools/ThreadPool.hpp>
 
@@ -32,6 +33,7 @@
 #include <QVBoxLayout>
 
 #include <Dataset/Segmented.hpp>
+#include <Dataset/Settings/Model.hpp>
 #include <Dataset/Units.hpp>
 
 #include <cmath>
@@ -66,6 +68,40 @@ std::optional<bool> askEmbedNewFile(const QString& file, QWidget* parent)
   if(box.clickedButton() == link)
     return false;
   return std::nullopt;
+}
+
+void askSortLargeFile(Recipe& r, const QString& path, QWidget* parent)
+{
+  if(r.timeColumn < 0 || r.order != RowOrder::Sorted)
+    return;
+  const int64_t size = QFileInfo{path}.size();
+  auto* settings = score::AppContext().findSettings<Settings::Model>();
+  const int64_t above
+      = settings ? settings->sortQuestionBytes()
+                 : int64_t(Settings::defaultSortQuestionMiB) << 20;
+  if(size <= above)
+    return;
+  r.order = RowOrder::AsStored;
+  if(!qobject_cast<QApplication*>(qApp))
+    return;
+
+  const QLocale loc;
+  QMessageBox box{parent};
+  box.setIcon(QMessageBox::Question);
+  box.setWindowTitle(QObject::tr("Sort rows"));
+  box.setText(QObject::tr("Sort %1 (%2) by time?")
+                  .arg(QFileInfo{path}.fileName(), loc.formattedDataSize(size)));
+  box.setInformativeText(
+      QObject::tr("Sorting reads the whole file first. Can be changed later in the editor."));
+  auto* sort = box.addButton(QObject::tr("Sort by time"), QMessageBox::AcceptRole);
+  sort->setObjectName(QStringLiteral("sortRows"));
+  auto* keep = box.addButton(QObject::tr("Keep file order"), QMessageBox::RejectRole);
+  keep->setObjectName(QStringLiteral("keepRowsAsStored"));
+  box.setDefaultButton(keep);
+  box.setEscapeButton(keep);
+  box.exec();
+  if(box.clickedButton() == sort)
+    r.order = RowOrder::Sorted;
 }
 
 void warnLinkedNotEmbedded(const QString& file, int64_t size, int64_t budget)

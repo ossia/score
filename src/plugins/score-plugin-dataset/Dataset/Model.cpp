@@ -1137,7 +1137,7 @@ void ProcessModel::reload()
   if(auto set = score::AppContext().findSettings<Settings::Model>(); set && !m_loadWhole)
     budget = set->memoryBudgetBytes();
   auto job = std::make_shared<Job>(Job{
-      this, reader, path, m_recipe, m_loadToken, std::make_shared<Progress>(),
+      this, reader, path, readRecipe(m_recipe), m_loadToken, std::make_shared<Progress>(),
       budget});
   m_progress = job->progress;
   setStatus(Status::Loading);
@@ -1163,6 +1163,10 @@ void ProcessModel::reload()
                   .arg(
                       QFileInfo{job->path}.fileName(), loc.formattedDataSize(job->budget),
                       error);
+      // A file played from its file is not sorted: it can be played as stored
+      if(job->recipe.order == RowOrder::Sorted && job->recipe.timeColumn >= 0
+         && error.contains(rowsNotInTimeOrder()))
+        error += QChar('\n') + tr("Set Order to \"File order\" to stream it.");
     }
     else if(!stream && !job->progress->cancelled())
     {

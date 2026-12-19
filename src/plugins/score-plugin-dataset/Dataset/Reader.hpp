@@ -68,9 +68,23 @@ struct Recipe
   double rate{1.};
   std::vector<int> columns; //!< the file's columns to read; empty: all
   int64_t maxRows{-1};
+  //! The order the rows play in, when there is a time column
+  RowOrder order{RowOrder::Sorted};
 
   bool operator==(const Recipe&) const noexcept = default;
 };
+
+//! The recipe a reader is given for @p r: under RowOrder::RowNumber the time
+//! column is read as a column like the others, first when the columns are
+//! listed, and the rows are at the rate; otherwise @p r.
+SCORE_PLUGIN_DATASET_EXPORT
+Recipe readRecipe(const Recipe& r);
+
+//! Under RowOrder::RowNumber with a time column, the index of the time
+//! column among the columns of the table readRecipe(@p r) reads; -1
+//! otherwise.
+SCORE_PLUGIN_DATASET_EXPORT
+int timeColumnInTable(const Recipe& r) noexcept;
 
 //! The beginning of a file: enough for an import dialog.
 struct Probe
@@ -249,7 +263,9 @@ public:
   //! of all of them, not the first and the last.
   virtual std::optional<int64_t> timeSpan(const QString& path, const Recipe& recipe) const;
 
-  //! Called on a worker thread; checks @p progress for cancellation.
+  //! Called on a worker thread; checks @p progress for cancellation. The
+  //! rows are in the order of @p recipe (RowOrder): a reader gives it to its
+  //! TableBuilder or ColumnarTable.
   virtual TablePtr
   read(const QString& path, const Recipe& recipe, Progress& progress, QString& error)
       const = 0;
@@ -265,7 +281,8 @@ public:
    *
    * On a worker thread; checks @p progress for cancellation. nullptr, with
    * @p error, when the reader cannot stream (the default), or this file
-   * cannot be streamed: its rows are not in time order.
+   * cannot be streamed: its rows are not in time order and @p recipe sorts
+   * them (a streamed file is never sorted; as stored, it plays as it is).
    */
   virtual StreamPtr openStream(
       const QString& path, const Recipe& recipe, Progress& progress,

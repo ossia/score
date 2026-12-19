@@ -664,6 +664,37 @@ std::string sanitizeColumnName(std::string_view name, std::size_t index)
   return out;
 }
 
+Recipe readRecipe(const Recipe& r)
+{
+  if(r.order != RowOrder::RowNumber || r.timeColumn < 0)
+    return r;
+  Recipe out = r;
+  out.timeColumn = -1;
+  if(!out.columns.empty() && std::ranges::find(out.columns, r.timeColumn) == out.columns.end())
+    out.columns.insert(out.columns.begin(), r.timeColumn);
+  return out;
+}
+
+int timeColumnInTable(const Recipe& r) noexcept
+{
+  if(r.order != RowOrder::RowNumber || r.timeColumn < 0)
+    return -1;
+  if(r.columns.empty())
+    return r.timeColumn;
+  // As selectedColumns() keeps them: the first of each, in order
+  int k = 0;
+  for(std::size_t i = 0; i < r.columns.size(); i++)
+  {
+    const int c = r.columns[i];
+    if(c < 0 || std::find(r.columns.begin(), r.columns.begin() + i, c) != r.columns.begin() + i)
+      continue;
+    if(c == r.timeColumn)
+      return k;
+    k++;
+  }
+  return 0;
+}
+
 namespace detail
 {
 namespace

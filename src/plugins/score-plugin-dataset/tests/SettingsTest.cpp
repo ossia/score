@@ -32,6 +32,7 @@
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPushButton>
@@ -55,6 +56,10 @@
 #include <Dataset/GpuOutputsEditor.hpp>
 #include <Inspector/InspectorWidgetList.hpp>
 #include <QDir>
+#include <QAbstractItemView>
+#include <score/plugins/settingsdelegate/SettingsDelegateFactory.hpp>
+#include <score/plugins/settingsdelegate/SettingsDelegatePresenter.hpp>
+#include <score/plugins/settingsdelegate/SettingsDelegateView.hpp>
 #include <QScrollArea>
 #include <QTableWidget>
 #include <Dataset/Model.hpp>
@@ -114,24 +119,44 @@ void chooseFile(SettingsTabs& tabs, const QString& path)
   REQUIRE(waitFor([&] { return !tabs.choosingFile(); }));
 }
 
+//! With DATASET_SCREEN_DIR set, @p w saved there as @p name.png.
+void screenshot(QWidget& w, const QString& name)
+{
+  const QByteArray env = qgetenv("DATASET_SCREEN_DIR");
+  if(env.isEmpty())
+    return;
+  const QString out = QString::fromUtf8(env);
+  QDir{}.mkpath(out);
+  // Laid out as shown
+  const bool hidden = !w.isVisible();
+  if(hidden)
+    w.show();
+  QCoreApplication::processEvents();
+  w.grab().save(out + "/" + name + ".png");
+  if(hidden)
+    w.hide();
+}
+
 //! Clicks the button named @p button in the next message box, once it is
-//! open, noting its text; "" closes it.
+//! open, noting its text; "" closes it. @p shot: its screenshot's name.
 struct AnswerBox
 {
   QTimer timer;
   bool asked{};
   QString text;
 
-  explicit AnswerBox(QString button)
+  explicit AnswerBox(QString button, QString shot = {})
   {
     timer.setInterval(10);
-    QObject::connect(&timer, &QTimer::timeout, [this, button] {
+    QObject::connect(&timer, &QTimer::timeout, [this, button, shot] {
       auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
       if(!box)
         return;
       timer.stop();
       asked = true;
       text = box->text();
+      if(!shot.isEmpty())
+        screenshot(*box, shot);
       if(auto* b = button.isEmpty() ? nullptr : box->findChild<QAbstractButton*>(button))
         b->click();
       else
@@ -1832,6 +1857,8 @@ TEST_CASE(
     auto* reading = tabs.findChild<QWidget*>("reading");
     REQUIRE(reading);
     CHECK(reading->isVisibleTo(&tabs));
+    tabs.resize(640, 420);
+    screenshot(tabs, "source-reading");
     score::test::run_events_for(150);
     CHECK(tabs.choosingFile());
     CHECK(data.source() == csv);
@@ -1931,7 +1958,7 @@ TEST_CASE(
     SECTION("embedded too")
     {
       const int before = stack.currentIndex();
-      AnswerBox answer{"embedNewFile"};
+      AnswerBox answer{"embedNewFile", "question-embed-new-file"};
       chooseFile(tabs, second);
       CHECK(answer.asked);
       CHECK(answer.text == "Embed second.csv or link it?");
@@ -1981,6 +2008,208 @@ TEST_CASE(
       score::test::run_events_for(100);
       CHECK(stack.currentIndex() == before);
       firstState();
+    }
+  });
+}
+
+// Source > Time > Rows: the order of the rows, one step each. As stored, the
+// rows of the file in its order; by row number, the time column an outlet,
+// also with columns chosen one by one, the rate shown and the unit not.
+TEST_CASE("Dataset settings: the order of the rows", "[dataset][settings][order]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/back.csv";
+    write_file(file, "time,a,b\n0,1,2\n2,2,3\n1,3,4\n");
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& stack = doc->commandStack();
+    auto& data = addDataset(*doc);
+    loadFile(*doc, data, file);
+    SettingsTabs tabs{data, dc, nullptr};
+    REQUIRE(waitFor([&] { return !tabs.busy(); }));
+    auto* rows = tabs.findChild<QComboBox*>("rowOrder");
+    auto* rate = tabs.findChild<QDoubleSpinBox*>("rate");
+    auto* unit = tabs.findChild<QComboBox*>("timeUnit");
+    REQUIRE(rows);
+    REQUIRE(rate);
+    REQUIRE(unit);
+    const auto shown = [&](QWidget* w) { return w->isVisibleTo(&tabs); };
+    CHECK(shown(rows));
+    CHECK(rows->isEnabled());
+    CHECK(rows->currentData().toInt() == int(RowOrder::Sorted));
+    CHECK(rows->itemText(0) == "By time");
+    CHECK(rows->itemText(1) == "File order");
+    CHECK(rows->itemText(2) == "File order, at the rate");
+    {
+      QLabel* label{};
+      for(auto* f : tabs.findChildren<QFormLayout*>())
+        if(auto* l = qobject_cast<QLabel*>(f->labelForField(rows)))
+          label = l;
+      REQUIRE(label);
+      CHECK(label->text() == "Order");
+    }
+    CHECK_FALSE(shown(rate));
+    const auto column = [&](int c) {
+      std::vector<float> v;
+      for(int64_t r = 0; r < data.table()->rows; r++)
+        v.push_back(data.table()->numeric(c, r)[0]);
+      return v;
+    };
+    CHECK(column(0) == std::vector<float>{1, 3, 2});
+
+    const auto choose = [&](RowOrder o) {
+      const int before = stack.currentIndex();
+      rows->setCurrentIndex(rows->findData(int(o)));
+      CHECK(stack.currentIndex() == before + 1);
+      CHECK(stack.undoable().top()->description() == "Set row order");
+      CHECK(data.recipe().order == o);
+      waitLoaded(data);
+    };
+
+    tabs.resize(640, 420);
+    choose(RowOrder::AsStored);
+    screenshot(tabs, "source-rows-as-stored");
+    if(!qgetenv("DATASET_SCREEN_DIR").isEmpty())
+    {
+      tabs.show();
+      rows->showPopup();
+      screenshot(*rows->view()->window(), "source-rows-choices");
+      rows->hidePopup();
+      tabs.hide();
+    }
+    CHECK(column(0) == std::vector<float>{1, 2, 3});
+    CHECK(data.table()->time == std::vector<int64_t>{0, 2'000'000'000, 2'000'000'000});
+    CHECK(outletNames(data) == QStringList{"a", "b"});
+
+    choose(RowOrder::RowNumber);
+    CHECK(data.table()->time.empty());
+    CHECK(outletNames(data) == QStringList{"time", "a", "b"});
+    CHECK(shown(rate));
+    CHECK_FALSE(shown(unit));
+    CHECK(rate->suffix() == " rows/s");
+    screenshot(tabs, "source-rows-by-row-number");
+
+    stack.undo();
+    waitLoaded(data);
+    CHECK(rows->currentData().toInt() == int(RowOrder::AsStored));
+    CHECK(outletNames(data) == QStringList{"a", "b"});
+    CHECK_FALSE(shown(rate));
+    CHECK(shown(unit));
+
+    // Only b chosen: by row number, b and the time column
+    CommandDispatcher<>{dc.commandStack}.submit(new SetSelectedColumns{data, {1}, dc});
+    CHECK(outletNames(data) == QStringList{"b"});
+    choose(RowOrder::RowNumber);
+    CHECK(outletNames(data) == QStringList{"b", "time"});
+    stack.undo();
+    waitLoaded(data);
+    CHECK(outletNames(data) == QStringList{"b"});
+    CHECK(data.recipe().order == RowOrder::AsStored);
+
+    // Embedded: the table stays as it was read
+    CommandDispatcher<>{dc.commandStack}.submit(new SetStorage{data, StorageMode::Embedded});
+    CHECK_FALSE(rows->isEnabled());
+
+    // No time column: no order
+    auto& plain = addDataset(*doc);
+    const QString values = canonical(dir.path()) + "/values.csv";
+    write_file(values, "a,b\n1,2\n");
+    {
+      Recipe r;
+      r.format = "csv";
+      CommandDispatcher<> disp{dc.commandStack};
+      disp.submit(new SetRecipe{plain, r});
+      disp.submit(new SetSource{plain, values});
+    }
+    waitLoaded(plain);
+    SettingsTabs plainTabs{plain, dc, nullptr};
+    auto* plainRows = plainTabs.findChild<QComboBox*>("rowOrder");
+    REQUIRE(plainRows);
+    CHECK_FALSE(plainRows->isVisibleTo(&plainTabs));
+  });
+}
+
+// A file with a time column over Settings > Data > "Ask before sorting files
+// over", chosen with Browse…: asked; sorted, or as stored. Under it: sorted,
+// not asked.
+TEST_CASE("Dataset settings: a large file is sorted only if asked", "[dataset][settings][order]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& settings = ctx.settings<Settings::Model>();
+    const int above = settings.getSortQuestion();
+    settings.setSortQuestion(1);
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const auto big = [&](const char* name) {
+      // 1.2 MB, its times going back now and then
+      QByteArray text = "time,x\n";
+      for(int i = 0; i < 100'000; i++)
+        text += QByteArray::number(i % 1000 == 999 ? i - 500 : i) + ",1234567\n";
+      const QString f = canonical(dir.path()) + "/" + name;
+      write_file(f, text);
+      REQUIRE(QFileInfo{f}.size() > (int64_t(1) << 20));
+      return f;
+    };
+    // Other columns: read as its probe suggests, sorted
+    const QString small = canonical(dir.path()) + "/small.csv";
+    write_file(small, "time,y\n0,1\n2,2\n1,3\n");
+    const QString first = big("first.csv"), second = big("second.csv");
+
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = addDataset(*doc);
+    SettingsTabs tabs{data, doc->context(), nullptr};
+
+    {
+      AnswerBox answer{"sortRows", "question-sort-large-file"};
+      chooseFile(tabs, first);
+      CHECK(answer.asked);
+      CHECK(answer.text.startsWith("Sort first.csv (1"));
+      CHECK(answer.text.endsWith(") by time?"));
+    }
+    CHECK(data.recipe().order == RowOrder::Sorted);
+    waitLoaded(data);
+    CHECK(std::is_sorted(data.table()->time.begin(), data.table()->time.end()));
+    CHECK(data.table()->time[999] > data.table()->time[998]);
+    {
+      AnswerBox answer{"keepRowsAsStored"};
+      chooseFile(tabs, second);
+      CHECK(answer.asked);
+    }
+    CHECK(data.recipe().order == RowOrder::AsStored);
+    waitLoaded(data);
+    REQUIRE(data.table()->rows == 100'000);
+    // As stored: row 999 plays at the time of row 998
+    CHECK(data.table()->time[999] == data.table()->time[998]);
+    {
+      AnswerBox answer{"sortRows"};
+      chooseFile(tabs, small);
+      score::test::run_events_for(100);
+      CHECK_FALSE(answer.asked);
+    }
+    CHECK(data.recipe().order == RowOrder::Sorted);
+    settings.setSortQuestion(above);
+    // Settings > Data, with the size above which it asks
+    if(!qgetenv("DATASET_SCREEN_DIR").isEmpty())
+    {
+      // Not interfaces<>(): its dynamic_cast fails in a test of a plug-in,
+      // the list's type not being exported from score's base library
+      auto* factories
+          = ctx.components.findInterfaces<score::SettingsDelegateFactoryList>();
+      REQUIRE(factories);
+      auto* factory = factories->get(
+          UuidKey<score::SettingsDelegateFactory>::fromString(
+              QStringLiteral("19b5604d-e68f-4b5a-82c3-1345e6119c69")));
+      REQUIRE(factory);
+      std::unique_ptr<score::GlobalSettingsView> view{factory->makeView()};
+      std::unique_ptr<score::GlobalSettingsPresenter> presenter{
+          factory->makePresenter(settings, *view, nullptr)};
+      QWidget* page = view->getWidget();
+      page->resize(560, 240);
+      screenshot(*page, "settings-data");
     }
   });
 }

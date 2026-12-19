@@ -33,8 +33,9 @@ class Segmented;
  * step. The process's inspector shows its ports only.
  *
  * - Source: the file as a chip with a menu (browse, reload, reveal), linked
- *   or embedded (Embed, one way); under Time, the time column, its unit, and
- *   the rate only where it applies (sample indices, no time column).
+ *   or embedded (Embed, one way); the time column, its unit, the order of
+ *   the rows (RowOrder) and the rate only where it applies (sample indices,
+ *   no time column, rows by row number).
  * - Playback: following the box or its own clock, interpolation, missing
  *   values, the row, time and index outlets and the events per tick.
  * - Columns: the columns with an outlet, with a search when they are many;
@@ -46,8 +47,8 @@ class Segmented;
  * The labels of every page are as wide, so that the fields start at one x.
  *
  * The widgets have object names ("source", "fileMenu", "browse", "reload",
- * "reveal", "storage", "embed", "timing", "timeColumn", "timeUnit", "rate",
- * "interpolation", "missing", "advanced", "rowOutput", "timeOutput",
+ * "reveal", "reading", "storage", "embed", "timing", "timeColumn", "timeUnit",
+ * "rowOrder", "rate", "interpolation", "missing", "rowOutput", "timeOutput",
  * "rowIndexOutput", "maxEvents", "columnList", "columnListSearch",
  * "columnListAll", "columnListNone", "group", "ungroup", "suggestGroups",
  * "convert"; the pages "sourcePage", "playbackPage",
@@ -136,6 +137,7 @@ private:
   QFormLayout* m_timeForm{};
   QComboBox* m_timeColumn{};
   QComboBox* m_timeUnit{};
+  QComboBox* m_rowOrder{};
   QDoubleSpinBox* m_rate{};
   QComboBox* m_interpolation{};
   QComboBox* m_missing{};
