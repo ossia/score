@@ -78,6 +78,12 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT MultiWindowNode : OutputNode
   void setEdgeBlend(int windowIndex, int side, float width, float gamma);
   void setCornerWarp(int windowIndex, const Gfx::CornerWarp& warp);
   void setTransform(int windowIndex, int rotation, bool mirrorX, bool mirrorY);
+  void setWindowPosition(int windowIndex, QPoint pos);
+  void setWindowSize(int windowIndex, QSize size);
+  //! An index in QGuiApplication::screens()
+  void setWindowScreen(int windowIndex, int screenIndex);
+  //! What the output windows are made from, with what the setters changed
+  const std::vector<Gfx::OutputMapping>& mappings() const noexcept { return m_mappings; }
   void setSwapchainFlag(Gfx::SwapchainFlag flag);
   void setSwapchainFormat(Gfx::SwapchainFormat format);
   //! Shows or hides an output window. Kept for the windows created afterwards:

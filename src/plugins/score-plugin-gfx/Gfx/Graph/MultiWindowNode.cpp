@@ -589,17 +589,37 @@ void MultiWindowNode::setRenderSize(QSize sz)
     m_onResize();
 }
 
+// Each setter changes the mapping too: the windows of a rebuilt output (a
+// swapchain or graphics API change) are made from it.
 void MultiWindowNode::setSourceRect(int windowIndex, QRectF rect)
 {
-  if(windowIndex >= 0 && windowIndex < (int)m_windowOutputs.size())
+  if(windowIndex < 0 || windowIndex >= (int)m_mappings.size())
+    return;
+  m_mappings[windowIndex].sourceRect = rect;
+  if(windowIndex < (int)m_windowOutputs.size())
     m_windowOutputs[windowIndex].sourceRect = rect;
 }
 
 void MultiWindowNode::setEdgeBlend(int windowIndex, int side, float width, float gamma)
 {
-  if(windowIndex < 0 || windowIndex >= (int)m_windowOutputs.size())
+  if(windowIndex < 0 || windowIndex >= (int)m_mappings.size())
     return;
 
+  auto& mapping = m_mappings[windowIndex];
+  Gfx::EdgeBlend* saved{};
+  switch(side)
+  {
+    case 0: saved = &mapping.blendLeft; break;
+    case 1: saved = &mapping.blendRight; break;
+    case 2: saved = &mapping.blendTop; break;
+    case 3: saved = &mapping.blendBottom; break;
+    default: return;
+  }
+  saved->width = width;
+  saved->gamma = gamma;
+
+  if(windowIndex >= (int)m_windowOutputs.size())
+    return;
   auto& wo = m_windowOutputs[windowIndex];
   EdgeBlendData* target{};
   switch(side)
@@ -608,7 +628,6 @@ void MultiWindowNode::setEdgeBlend(int windowIndex, int side, float width, float
     case 1: target = &wo.blendRight; break;
     case 2: target = &wo.blendTop; break;
     case 3: target = &wo.blendBottom; break;
-    default: return;
   }
   target->width = width;
   target->gamma = gamma;
@@ -616,19 +635,61 @@ void MultiWindowNode::setEdgeBlend(int windowIndex, int side, float width, float
 
 void MultiWindowNode::setCornerWarp(int windowIndex, const Gfx::CornerWarp& warp)
 {
-  if(windowIndex >= 0 && windowIndex < (int)m_windowOutputs.size())
+  if(windowIndex < 0 || windowIndex >= (int)m_mappings.size())
+    return;
+  m_mappings[windowIndex].cornerWarp = warp;
+  if(windowIndex < (int)m_windowOutputs.size())
     m_windowOutputs[windowIndex].cornerWarp = warp;
 }
 
 void MultiWindowNode::setTransform(int windowIndex, int rotation, bool mirrorX, bool mirrorY)
 {
-  if(windowIndex >= 0 && windowIndex < (int)m_windowOutputs.size())
+  if(windowIndex < 0 || windowIndex >= (int)m_mappings.size())
+    return;
+  auto& mapping = m_mappings[windowIndex];
+  mapping.rotation = rotation;
+  mapping.mirrorX = mirrorX;
+  mapping.mirrorY = mirrorY;
+  if(windowIndex < (int)m_windowOutputs.size())
   {
     auto& wo = m_windowOutputs[windowIndex];
     wo.rotation = rotation;
     wo.mirrorX = mirrorX;
     wo.mirrorY = mirrorY;
   }
+}
+
+void MultiWindowNode::setWindowPosition(int windowIndex, QPoint pos)
+{
+  if(windowIndex < 0 || windowIndex >= (int)m_mappings.size())
+    return;
+  m_mappings[windowIndex].windowPosition = pos;
+  if(windowIndex < (int)m_windowOutputs.size())
+    if(auto& w = m_windowOutputs[windowIndex].window)
+      w->setPosition(pos);
+}
+
+void MultiWindowNode::setWindowSize(int windowIndex, QSize size)
+{
+  if(windowIndex < 0 || windowIndex >= (int)m_mappings.size())
+    return;
+  m_mappings[windowIndex].windowSize = size;
+  if(windowIndex < (int)m_windowOutputs.size())
+    if(auto& w = m_windowOutputs[windowIndex].window)
+      w->resize(size);
+}
+
+void MultiWindowNode::setWindowScreen(int windowIndex, int screenIndex)
+{
+  if(windowIndex < 0 || windowIndex >= (int)m_mappings.size())
+    return;
+  const auto& screens = qApp->screens();
+  if(screenIndex < 0 || screenIndex >= screens.size())
+    return;
+  m_mappings[windowIndex].screenIndex = screenIndex;
+  if(windowIndex < (int)m_windowOutputs.size())
+    if(auto& w = m_windowOutputs[windowIndex].window)
+      w->setScreen(screens[screenIndex]);
 }
 
 void MultiWindowNode::setSwapchainFlag(Gfx::SwapchainFlag flag)
