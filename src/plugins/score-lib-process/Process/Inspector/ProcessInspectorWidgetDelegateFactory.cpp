@@ -89,20 +89,26 @@ public:
     setObjectName("Process::InspectorWidget");
     auto lay = new Inspector::VBoxLayout{this};
 
-    const auto& process_factories = doc.app.interfaces<Process::ProcessFactoryList>();
-    const auto fact = process_factories.get(process.concreteKey());
-
     const auto proc_name = process.prettyName();
-    const auto type_name = fact->prettyName();
-    const auto label_text
-        = proc_name.contains(type_name)
-              ? QStringLiteral("Process (%1)").arg(proc_name)
-              : QStringLiteral("Process (%1: %2)").arg(type_name, proc_name);
-    auto label = new TextLabel{label_text, this};
-    score::onSkinChange(label, [label] {
-      label->setFont(score::Skin::instance().SectionTitleFont);
+    auto typeLabel = new TextLabel{QStringLiteral("Process"), this};
+    score::onSkinChange(typeLabel, [typeLabel] {
+      auto f = score::Skin::instance().SectionTitleFont;
+      f.setPixelSize(14);
+      typeLabel->setFont(f);
     });
-    lay->addWidget(label);
+    lay->addWidget(typeLabel);
+
+    auto nameLabel = new TextLabel{proc_name, this};
+    score::onSkinChange(nameLabel, [nameLabel] {
+      auto f = score::Skin::instance().SectionTitleFont;
+      f.setPixelSize(16);
+      nameLabel->setFont(f);
+    });
+    auto namePal = nameLabel->palette();
+    namePal.setColor(QPalette::WindowText, Qt::white);
+    nameLabel->setPalette(namePal);
+    lay->addWidget(nameLabel);
+    lay->addSpacing(8);
 
     QWidget* loop_w{};
     QFormLayout* loop_lay{};
