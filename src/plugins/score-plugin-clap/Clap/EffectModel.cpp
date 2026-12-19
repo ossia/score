@@ -12,6 +12,7 @@
 #include <score/serialization/DataStreamVisitor.hpp>
 #include <score/serialization/JSONVisitor.hpp>
 #include <score/tools/IdentifierGeneration.hpp>
+#include <score/tools/Utf8Path.hpp>
 
 #include <ossia/dataflow/exec_pool.hpp>
 #include <ossia/detail/json.hpp>
@@ -1232,7 +1233,9 @@ void PluginHandle::load(Model& context, QByteArray path, QByteArray id)
 
   // Load the library
 #if defined(_WIN32)
-  library = LoadLibraryA(path.data());
+  // path is UTF-8 (m_pluginPath.toUtf8())
+  library = LoadLibraryW(
+      score::utf8_to_wide({path.constData(), (std::size_t)path.size()}).c_str());
   if(!library)
     return;
   entry = (const clap_plugin_entry_t*)GetProcAddress((HMODULE)library, "clap_entry");
