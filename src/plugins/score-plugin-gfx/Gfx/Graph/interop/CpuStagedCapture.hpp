@@ -168,8 +168,12 @@ struct CpuStagedCapture final : VideoCaptureStrategy
     const bool requireImport = wantRung == "hostimport";
     const std::size_t vkAlign
         = forceUpload ? 0u : VkHostImportUpload::requiredAlignment(*cfg.rhi);
-    const std::size_t d3dAlign
+    std::size_t d3dAlign
         = forceUpload ? 0u : D3D12HostImportUpload::requiredAlignment(*cfg.rhi);
+    // Test seam: lets a test on a backend without host import reach the
+    // import failure after the slots have been allocated and pinned.
+    if constexpr(requires { Policy::test_d3d12_import_alignment; })
+      d3dAlign = Policy::test_d3d12_import_alignment;
     const std::size_t importAlign = vkAlign ? vkAlign : d3dAlign;
     const std::size_t rowPitch
         = cfg.height > 0 ? cfg.frameByteSize / std::size_t(cfg.height) : 0;
@@ -227,16 +231,19 @@ struct CpuStagedCapture final : VideoCaptureStrategy
         qDebug() << "DMA capture:" << (vkAlign ? "Vulkan" : "D3D12")
                  << "host-import upload engaged (zero-copy)";
       }
+      else if(requireImport)
+      {
+        qWarning() << "CpuStagedCapture: host-import rung was pinned but the "
+                      "import failed";
+        // The slots are allocated and pinned: unpin and free them here, the
+        // caller drops a strategy whose init() failed without release().
+        release();
+        return false;
+      }
       else
       {
         m_hostImport.release();
         m_d3dImport.release();
-        if(requireImport)
-        {
-          qWarning() << "CpuStagedCapture: host-import rung was pinned but the "
-                        "import failed";
-          return false;
-        }
       }
     }
     return true;

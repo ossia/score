@@ -96,6 +96,13 @@ struct RecordingLockPolicy
 
 using Capture = CpuStagedCapture<RecordingLockPolicy>;
 
+// Reports a D3D12 host-import alignment on any backend, so that the import
+// is attempted after the slots are allocated and pinned, and fails on Null.
+struct RefusedImportPolicy : RecordingLockPolicy
+{
+  static constexpr std::size_t test_d3d12_import_alignment = 65536;
+};
+
 constexpr int kW = 16;
 constexpr int kH = 8;
 constexpr std::uint32_t kBytes = kW * kH * 4;
@@ -174,4 +181,34 @@ TEST_CASE("a re-init after release pins afresh and unpins again")
 
   REQUIRE(pins.locked.size() == 2 * Capture::kSlotCount);
   CHECK(pins.unlocked == pins.locked);
+}
+
+TEST_CASE("a required host import that fails unpins and frees the slots")
+{
+  // SCORE_GFX_CAPTURE_STRATEGY=hostimport: init() fails once the import is
+  // refused, and the renderer drops the strategy without calling release().
+  auto rhi = makeNullRhi();
+  REQUIRE(rhi);
+  std::unique_ptr<QRhiTexture> tex{
+      rhi->newTexture(QRhiTexture::RGBA8, QSize(kW, kH))};
+  REQUIRE(tex->create());
+
+  const QByteArray previous = qgetenv("SCORE_GFX_CAPTURE_STRATEGY");
+  const bool hadPrevious = qEnvironmentVariableIsSet("SCORE_GFX_CAPTURE_STRATEGY");
+  qputenv("SCORE_GFX_CAPTURE_STRATEGY", "hostimport");
+
+  Pins pins;
+  CpuStagedCapture<RefusedImportPolicy> c{&pins};
+  const bool ok = c.init(config(*rhi, *tex));
+
+  if(hadPrevious)
+    qputenv("SCORE_GFX_CAPTURE_STRATEGY", previous);
+  else
+    qunsetenv("SCORE_GFX_CAPTURE_STRATEGY");
+
+  CHECK_FALSE(ok);
+  REQUIRE(pins.locked.size() == Capture::kSlotCount);
+  CHECK(pins.unlocked == pins.locked);
+  for(std::size_t i = 0; i < Capture::kSlotCount; ++i)
+    CHECK(c.slotBuffer(i) == nullptr);
 }
