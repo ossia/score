@@ -1780,6 +1780,7 @@ TEST_CASE(
   auto st = stateWith({nodeWith(ossia::instance_component_ptr{inst}, 0xC1)});
 
   Result r;
+  uint64_t copiesAfterFirst{}, copiesAfterMore{};
   score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
     GfxPipeline p;
     const int raster = sceneChain(p, st, vs, fs);
@@ -1798,6 +1799,11 @@ TEST_CASE(
     }
     p.render(5);
     r.img = p.readback(sink);
+    // The streams do not change: their copies were issued by the rebuild's
+    // frame, and are not issued again.
+    copiesAfterFirst = score::gfx::scenePreprocessorStats().onceCopies;
+    p.render(3);
+    copiesAfterMore = score::gfx::scenePreprocessorStats().onceCopies;
   });
   if(r.skipped)
     SKIP("backend unavailable");
@@ -1805,6 +1811,8 @@ TEST_CASE(
     SKIP(why);
   REQUIRE(r.err.empty());
   REQUIRE(r.img.valid());
+  CHECK(copiesAfterFirst > 0);
+  CHECK(copiesAfterMore == copiesAfterFirst);
   const auto left = r.img.at(kSize / 4, kSize / 2);
   const auto right = r.img.at(3 * kSize / 4, kSize / 2);
   const auto centre = r.img.center();
