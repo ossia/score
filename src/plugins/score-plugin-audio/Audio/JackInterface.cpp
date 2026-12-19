@@ -1,6 +1,7 @@
 #include <Audio/AudioTick.hpp>
 #include <Audio/JackInterface.hpp>
 #include <Audio/Settings/Model.hpp>
+#include <Audio/Settings/PortNames.hpp>
 #include <Audio/Settings/View.hpp>
 
 #include <score/tools/Bind.hpp>
@@ -69,11 +70,13 @@ std::shared_ptr<ossia::audio_engine> JackFactory::make_engine(
 
   while(int64_t(settings.inputs.size()) < set.getDefaultIn())
   {
-    settings.inputs.push_back("in_" + std::to_string(settings.inputs.size()));
+    settings.inputs.push_back(
+        Settings::inputPortName(settings.inputs.size()).toStdString());
   }
   while(int64_t(settings.outputs.size()) < set.getDefaultOut())
   {
-    settings.outputs.push_back("out_" + std::to_string(settings.outputs.size()));
+    settings.outputs.push_back(
+        Settings::outputPortName(settings.outputs.size()).toStdString());
   }
 
   // ! Warning ! these functions are executed in the audio thread
@@ -232,8 +235,8 @@ void JackFactory::setupSettingsWidget(
         });
   }
 
-  auto in_ports = new score::AddRemoveList{"in_", m.getInputNames(), w};
-  auto out_ports = new score::AddRemoveList{"out_", m.getOutputNames(), w};
+  auto in_ports = new score::AddRemoveList{"in ", m.getInputNames(), w};
+  auto out_ports = new score::AddRemoveList{"out ", m.getOutputNames(), w};
   {
     QObject::connect(in_ports, &score::AddRemoveList::changed, w, [=, &m, &m_disp]() {
       score::AddRemoveList::sanitize(in_ports, out_ports);
