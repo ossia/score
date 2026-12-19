@@ -30,6 +30,7 @@ GfxInputDevice::GfxInputDevice(
   m_capas.hasCallbacks = false;
   m_capas.canListen = false;
   m_capas.canSerialize = true;
+  m_capas.buildsOwnTree = true;
   m_capas.nodeKinds = Device::NodeKind::TextureIn;
 }
 
@@ -137,6 +138,7 @@ GfxOutputDevice::GfxOutputDevice(
   m_capas.hasCallbacks = false;
   m_capas.canListen = false;
   m_capas.canSerialize = true;
+  m_capas.buildsOwnTree = true;
   m_capas.nodeKinds = Device::NodeKind::TextureOut;
 }
 
