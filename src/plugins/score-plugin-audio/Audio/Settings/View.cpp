@@ -20,6 +20,17 @@ View::View()
 
   // General settings
   SETTINGS_UI_TOGGLE_SETUP("Auto-Stereo", AutoStereo);
+  m_AutoStereo->setToolTip(
+      tr("When a Sound process loads a mono file, it plays it on two channels\n"
+         "(its Upmix channels is set to 2). Sound processes already in a\n"
+         "document keep their channels."));
+  SETTINGS_UI_TOGGLE_SETUP("Propagate new processes", PropagateNewProcesses);
+  m_PropagateNewProcesses->setToolTip(
+      tr("Turns Propagate on for the audio outlets of the processes you create:\n"
+         "their sound goes to their parent interval, and from there to the main\n"
+         "output. Turn it off to route each new process yourself, with an\n"
+         "address or a cable on its outlet. Processes already in a document,\n"
+         "pasted or duplicated keep their own Propagate state."));
   SETTINGS_UI_TOGGLE_SETUP("Lock memory", LockMemory);
   m_LockMemory->setToolTip(
       tr("Keeps score's memory resident so that audio never waits for swapped "
@@ -118,5 +129,6 @@ void View::setBufferSize(int val)
   }
 }
 SETTINGS_UI_TOGGLE_IMPL(AutoStereo)
+SETTINGS_UI_TOGGLE_IMPL(PropagateNewProcesses)
 SETTINGS_UI_TOGGLE_IMPL(LockMemory)
 }

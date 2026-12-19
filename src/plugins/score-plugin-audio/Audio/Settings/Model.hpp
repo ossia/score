@@ -43,6 +43,9 @@ class SCORE_PLUGIN_AUDIO_EXPORT Model : public score::SettingsDelegateModel
   // When playing mono audio files, put them as stereo automatically
   bool m_AutoStereo{true};
 
+  // The audio outlets of new processes propagate to their parent
+  bool m_PropagateNewProcesses{true};
+
   // Auto connect ports to system i/o (mostly relevant for jack)
   bool m_AutoConnect{true};
 
@@ -76,6 +79,7 @@ public:
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_AUDIO_EXPORT, int, DefaultIn)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_AUDIO_EXPORT, int, DefaultOut)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_AUDIO_EXPORT, bool, AutoStereo)
+  SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_AUDIO_EXPORT, bool, PropagateNewProcesses)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_AUDIO_EXPORT, bool, AutoConnect)
   SCORE_SETTINGS_PARAMETER_HPP(SCORE_PLUGIN_AUDIO_EXPORT, bool, LockMemory)
   SCORE_SETTINGS_PARAMETER_HPP(
@@ -92,6 +96,7 @@ SCORE_SETTINGS_DEFERRED_PARAMETER(Model, Rate)
 SCORE_SETTINGS_DEFERRED_PARAMETER(Model, DefaultIn)
 SCORE_SETTINGS_DEFERRED_PARAMETER(Model, DefaultOut)
 SCORE_SETTINGS_DEFERRED_PARAMETER(Model, AutoStereo)
+SCORE_SETTINGS_DEFERRED_PARAMETER(Model, PropagateNewProcesses)
 SCORE_SETTINGS_DEFERRED_PARAMETER(Model, AutoConnect)
 SCORE_SETTINGS_DEFERRED_PARAMETER(Model, LockMemory)
 SCORE_SETTINGS_DEFERRED_PARAMETER(Model, JackTransport)
