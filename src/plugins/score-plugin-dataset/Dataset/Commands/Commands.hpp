@@ -196,6 +196,30 @@ private:
 };
 
 /**
+ * @brief The unit of a column, given here over the one it was read with:
+ * its outlet declares it and converts to the unit of what it is sent to.
+ */
+class SCORE_PLUGIN_DATASET_EXPORT SetColumnUnit final : public score::Command
+{
+  SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetColumnUnit, "Set column unit")
+public:
+  //! `unit` empty: the column has no unit; nullopt: the one it was read with
+  SetColumnUnit(
+      const ProcessModel& p, const std::string& column, std::optional<std::string> unit);
+  ~SetColumnUnit() override;
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+private:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+  Path<ProcessModel> m_path;
+  ProcessModel::ColumnUnits m_old, m_new;
+};
+
+/**
  * @brief Cells of an embedded table changed: one, or a range of them (a
  * paste, a fill, a delete).
  *

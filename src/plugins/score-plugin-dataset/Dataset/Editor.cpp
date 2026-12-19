@@ -84,19 +84,6 @@ QString unitSuffix(TimeUnit u, bool hasTime)
   }
 }
 
-QString tierText(Storage s)
-{
-  switch(s)
-  {
-    case Storage::Numeric:
-      return QObject::tr("numeric");
-    case Storage::Ragged:
-      return QObject::tr("ragged");
-    case Storage::Generic:
-      return QObject::tr("generic");
-  }
-  return {};
-}
 
 QString number(double v)
 {
@@ -1273,14 +1260,53 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
     auto* form = new QFormLayout;
     form->setContentsMargins(0, 0, 0, 0);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    m_cardUnit = cardValue(m_card, "cardUnit");
+    {
+      // A field, as it is one: a unit typed or chosen is the column's
+      m_cardUnit = new QComboBox{m_card};
+      m_cardUnit->setObjectName(QStringLiteral("cardUnit"));
+      m_cardUnit->setEditable(true);
+      m_cardUnit->setInsertPolicy(QComboBox::NoInsert);
+      m_cardUnit->addItems(unitChoices());
+      m_cardUnit->lineEdit()->setPlaceholderText(tr("No unit"));
+      // The box has the focus and gives its keys to its field
+      m_cardUnit->installEventFilter(m_fieldKeys);
+      m_cardUnit->lineEdit()->installEventFilter(m_fieldKeys);
+      // Typed as it is: "km/h" stays "km/h", the list offers the others
+      m_cardUnit->setCompleter(nullptr);
+      score::setHelp(
+          m_cardUnit, tr("Unit of the outlet, converted to the receiver's unit"),
+          tr("<b>Unit</b> of the column, typed (m/s, km/h, deg...) or chosen. Its outlet "
+             "declares it and converts to the unit of what it is sent to."));
+      connect(m_cardUnit->lineEdit(), &QLineEdit::editingFinished, this, [this] {
+        submitUnit(m_cardUnit->currentText());
+      });
+      connect(m_cardUnit, &QComboBox::activated, this, [this](int i) {
+        submitUnit(m_cardUnit->itemText(i));
+      });
+      m_cardUnitReset = new ChipButton{tr("Reset"), m_card};
+      m_cardUnitReset->setObjectName(QStringLiteral("cardUnitReset"));
+      connect(m_cardUnitReset, &QToolButton::clicked, this, [this] {
+        if(!m_model || !m_model->table() || m_cardColumn < 0
+           || m_cardColumn >= std::ssize(m_model->table()->columns))
+          return;
+        const auto& name = m_model->table()->columns[m_cardColumn].name;
+        if(m_model->columnUnits().contains(name))
+          m_disp.submit(new SetColumnUnit{*m_model, name, std::nullopt});
+      });
+    }
     m_cardType = cardValue(m_card, "cardType");
     m_cardMin = cardValue(m_card, "cardMin");
     m_cardMax = cardValue(m_card, "cardMax");
     m_cardMean = cardValue(m_card, "cardMean");
     m_cardMissing = cardValue(m_card, "cardMissing");
     m_cardMissing->setToolTip(tr("Empty or non-finite cells"));
-    form->addRow(tr("Unit"), m_cardUnit);
+    {
+      auto* unitRow = new QHBoxLayout;
+      unitRow->setSpacing(2);
+      unitRow->addWidget(m_cardUnit, 1);
+      unitRow->addWidget(m_cardUnitReset);
+      form->addRow(tr("Unit"), unitRow);
+    }
     form->addRow(tr("Type"), m_cardType);
     form->addRow(tr("Min"), m_cardMin);
     form->addRow(tr("Max"), m_cardMax);
@@ -1317,6 +1343,7 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
     updateCard();
   });
   con(model, &ProcessModel::groupsChanged, this, [this] { updatePlot(); });
+  con(model, &ProcessModel::columnUnitsChanged, this, [this] { updateCard(); });
   con(model, &ProcessModel::rangeChanged, this, [this](RowRange r) {
     m_plot->setRange(r);
     updateRangeChip();
@@ -1581,8 +1608,14 @@ void Editor::updateCard()
 {
   const QString dash;
   const auto clear = [&] {
-    for(auto* l : {m_cardUnit, m_cardType, m_cardMin, m_cardMax, m_cardMean, m_cardMissing})
+    for(auto* l : {m_cardType, m_cardMin, m_cardMax, m_cardMean, m_cardMissing})
       l->setText(dash);
+    {
+      const QSignalBlocker b{m_cardUnit};
+      m_cardUnit->setEditText({});
+    }
+    m_cardUnit->setEnabled(false);
+    m_cardUnitReset->setEnabled(false);
     m_cardChart->clear();
   };
   if(!m_model || !m_model->table())
@@ -1592,14 +1625,22 @@ void Editor::updateCard()
     return clear();
   const int column = m_cardColumn;
   const auto& c = t.columns[column];
-  m_cardUnit->setText(c.unit.empty() ? dash : unitLabel(c.unit));
-  // Mapped to an ossia unit: what the file says too
+  {
+    const QSignalBlocker b{m_cardUnit};
+    m_cardUnit->setEditText(c.unit.empty() ? QString{} : unitLabel(c.unit));
+  }
+  m_cardUnit->setEnabled(true);
+  // Given here: the one of the file stays one click away
+  const bool given = m_model->columnUnits().contains(c.name);
+  const QString read = QString::fromStdString(m_model->readUnit(column));
+  m_cardUnitReset->setEnabled(given);
+  m_cardUnitReset->setToolTip(
+      given ? tr("Reset to %1").arg(read.isEmpty() ? tr("no unit") : read) : tr("Reset"));
   m_cardUnit->setToolTip(
-      unitFromText(c.unit)
-          ? tr("In the file: %1. The outlet converts to the unit of what it is sent to.")
-                .arg(QString::fromStdString(c.unit))
-          : QString{});
-  m_cardType->setText(QStringLiteral("%1 (%2)").arg(columnTypeText(c), tierText(c.storage)));
+      given ? (read.isEmpty() ? tr("No file unit") : tr("File unit: %1").arg(read))
+      : unitFromText(c.unit) ? tr("File unit: %1").arg(QString::fromStdString(c.unit))
+                             : QString{});
+  m_cardType->setText(columnTypeText(c));
   const bool numbers = c.storage != Storage::Generic;
   m_cardMin->setText(numbers ? number(c.min) : dash);
   m_cardMax->setText(numbers ? number(c.max) : dash);
@@ -1647,6 +1688,19 @@ void Editor::updateCard()
     },
         colour);
   }
+}
+
+void Editor::submitUnit(const QString& text)
+{
+  if(!m_model || !m_model->table() || m_cardColumn < 0
+     || m_cardColumn >= std::ssize(m_model->table()->columns))
+    return;
+  const auto& c = m_model->table()->columns[m_cardColumn];
+  const QString shown = c.unit.empty() ? QString{} : unitLabel(c.unit);
+  const QString typed = text.trimmed();
+  if(typed == shown || typed == QString::fromStdString(c.unit))
+    return;
+  m_disp.submit(new SetColumnUnit{*m_model, c.name, typed.toStdString()});
 }
 
 void Editor::submitColumns()

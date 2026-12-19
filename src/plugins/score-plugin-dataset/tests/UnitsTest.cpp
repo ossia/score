@@ -120,7 +120,25 @@ TEST_CASE("Dataset units: the unit texts of files as ossia units", "[dataset][un
 
 TEST_CASE("Dataset units: what a column shows and declares", "[dataset][units]")
 {
-  CHECK(unitLabel("m s-1") == QStringLiteral("speed.m/s"));
+  // The mapped unit as the user writes it, not the ossia identifier
+  CHECK(unitLabel("m s-1") == QStringLiteral("m/s"));
+  CHECK(unitLabel("degrees") == QStringLiteral("deg"));
+  CHECK(unitLabel("meters") == QStringLiteral("m"));
+  CHECK(unitLabel("speed.km/h") == QStringLiteral("km/h"));
+  CHECK(prettyUnit(ossia::parse_pretty_unit("position.cart3D")) == QStringLiteral("cart3D"));
+  // What a unit field offers: each once, each mapping back to its unit
+  const QStringList choices = unitChoices();
+  CHECK(choices.contains("m/s"));
+  CHECK(choices.contains("deg"));
+  CHECK(QStringList{choices}.removeDuplicates() == 0);
+  for(const auto& c : choices)
+  {
+    INFO(c.toStdString());
+    const auto u = unitFromText(c.toStdString());
+    CHECK(u);
+    CHECK(prettyUnit(u) == c);
+    CHECK_FALSE(c.contains('.'));
+  }
   CHECK(unitLabel("hPa") == QStringLiteral("hPa"));
   CHECK(unitLabel("\xC2\xB0" "C") == QString::fromUtf8("\xC2\xB0" "C"));
   CHECK(unitLabel("").isEmpty());

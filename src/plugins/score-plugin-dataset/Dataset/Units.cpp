@@ -242,6 +242,10 @@ ossia::unit_t unitFromText(std::string_view text)
   const auto n = normalize(text);
   if(n.empty())
     return {};
+  // As score writes them: "speed.km/h"
+  if(const auto trimmed = trimSpaces(text); trimmed.find('.') != std::string_view::npos)
+    if(auto u = ossia::parse_pretty_unit(trimmed))
+      return u;
   const auto& t = Tables::instance();
   if(auto it = t.symbols.find(n); it != t.symbols.end())
     return it->second;
@@ -272,6 +276,16 @@ QString prettyUnit(const ossia::unit_t& u)
   // Not one a file writes: the unit without its dataspace ("cart3D")
   const auto s = ossia::get_unit_text(u);
   return QString::fromUtf8(s.data(), qsizetype(s.size()));
+}
+
+QStringList unitChoices()
+{
+  const auto& shown = Tables::instance().shown;
+  QStringList out;
+  out.reserve(qsizetype(shown.size()));
+  for(const auto& s : shown)
+    out.push_back(QString::fromUtf8(s.second.data(), qsizetype(s.second.size())));
+  return out;
 }
 
 QString unitLabel(std::string_view text)
