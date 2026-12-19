@@ -17,6 +17,7 @@
 #include <QDate>
 #include <QDesktopServices>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QFontMetrics>
 #include <QLayout>
@@ -43,13 +44,18 @@
 #include <QScrollArea>
 #include <QSettings>
 #include <QStackedWidget>
+#include <QTimer>
+#include <QToolTip>
 #include <QTextLayout>
 #include <QVBoxLayout>
 #include <QVersionNumber>
 
 #include <score_git_info.hpp>
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <map>
 #include <set>
@@ -612,6 +618,7 @@ public:
 
   QVBoxLayout* body() const noexcept { return m_bodyLayout; }
   QWidget* header() const noexcept { return m_header; }
+  const QString& title() const noexcept { return m_title; }
 
   bool expanded() const noexcept { return m_expanded; }
   void setExpanded(bool e)
@@ -749,9 +756,40 @@ public:
     setFixedSize(Width, Height);
     setCursor(score::Skin::instance().CursorPointingHand);
     setToolTip(QDir::toNativeSeparators(path));
+    // For the hover of the web page button
+    setMouseTracking(true);
   }
 
   const QString& path() const noexcept { return m_path; }
+
+  //! Its documentation page: a button on the card opens it
+  void setPageUrl(const QString& url)
+  {
+    const QUrl u{url};
+    m_pageUrl = u.isValid() && !u.scheme().isEmpty() ? url : QString{};
+    update();
+  }
+  const QString& pageUrl() const noexcept { return m_pageUrl; }
+
+  //! The id of the online example it shows, if it is one
+  void setOnlineId(const QString& id) { m_onlineId = id; }
+  const QString& onlineId() const noexcept { return m_onlineId; }
+
+  //! While it downloads, from 0 to 1, a line along its bottom edge; -1 when
+  //! the size is unknown. std::nullopt: not downloading.
+  void setProgress(std::optional<double> p)
+  {
+    m_progress = p;
+    if(p && *p < 0. && !m_indeterminate.isValid())
+      m_indeterminate.start();
+    update();
+  }
+
+  //! Where the web page button is drawn, right of the title
+  static QRect pageButtonRect() noexcept
+  {
+    return {Width - PageButton - 4, ThumbHeight + 4, PageButton, PageButton};
+  }
 
   void setDownloadSize(qint64 bytes)
   {
@@ -783,6 +821,7 @@ public:
       m_subtitle = info.author;
     m_description = info.description.simplified();
     m_thumbnail = coverPixmap(info.thumbnail, {Width, ThumbHeight});
+    setPageUrl(info.url);
     QString tip = m_title;
     if(!info.author.isEmpty())
       tip += "\n" + info.author;
@@ -811,7 +850,7 @@ public:
     return true;
   }
 
-  //! Ctrl (Cmd on macOS): the file is opened itself; Alt: no web page.
+  //! Ctrl (Cmd on macOS): the file is opened itself.
   std::function<void(const QString& path, Qt::KeyboardModifiers mods)> onActivated;
   //! Right click; the card has no menu without it.
   std::function<void(const QPoint& globalPos)> onContextMenu;
@@ -872,12 +911,34 @@ protected:
 
     const int textX = 8;
     const int textW = Width - 16;
-    p.setPen(m_hovered ? StartScreenColors::Hover : StartScreenColors::Text);
+    // The title leaves room for the web page button
+    const int titleW = m_pageUrl.isEmpty() ? textW : textW - PageButton - 2;
+    p.setPen(m_hovered && !m_pageHovered ? StartScreenColors::Hover : StartScreenColors::Text);
     p.setFont(m_titleFont);
     const QFontMetrics tm{m_titleFont};
     p.drawText(
-        QRect{textX, ThumbHeight + 6, textW, tm.height()},
-        Qt::AlignLeft | Qt::AlignVCenter, tm.elidedText(m_title, Qt::ElideRight, textW));
+        QRect{textX, ThumbHeight + 6, titleW, tm.height()},
+        Qt::AlignLeft | Qt::AlignVCenter, tm.elidedText(m_title, Qt::ElideRight, titleW));
+
+    if(!m_pageUrl.isEmpty())
+    {
+      static const QPixmap icon = score::get_pixmap(":/icons/learn_off.png");
+      const QRect r = pageButtonRect();
+      if(m_pageHovered)
+      {
+        p.setPen(Qt::NoPen);
+        p.setBrush(StartScreenColors::Outline);
+        p.drawRoundedRect(QRectF{r}, 3, 3);
+      }
+      const QPixmap pm = tintedPixmap(
+          icon, m_pageHovered ? StartScreenColors::Hover : StartScreenColors::Muted);
+      const QSizeF sz = pm.deviceIndependentSize();
+      const qreal scale = std::min(1., (PageButton - 4) / std::max(sz.width(), sz.height()));
+      const QSizeF drawn = sz * scale;
+      p.drawPixmap(
+          QRectF{QPointF{r.center().x() + 1 - drawn.width() / 2., r.center().y() + 1 - drawn.height() / 2.}, drawn},
+          pm, QRectF{pm.rect()});
+    }
 
     p.setPen(StartScreenColors::Muted);
     p.setFont(m_subFont);
@@ -894,6 +955,57 @@ protected:
         Qt::AlignLeft | Qt::AlignVCenter,
         sm.elidedText(QDir::toNativeSeparators(m_path), Qt::ElideMiddle, textW));
     p.setOpacity(1.);
+
+    // Download under way: an accent line along the bottom edge
+    if(m_progress)
+    {
+      p.save();
+      p.setClipPath(path);
+      const QRectF track{0, Height - 4., qreal(Width), 4.};
+      p.fillRect(track, StartScreenColors::CardDark);
+      if(*m_progress >= 0.)
+      {
+        p.fillRect(
+            QRectF{track.topLeft(), QSizeF{Width * std::clamp(*m_progress, 0., 1.), 4.}},
+            StartScreenColors::Accent);
+      }
+      else
+      {
+        // Unknown size: a segment that runs along the track
+        const qreal w = Width / 4.;
+        const qreal x = std::fmod(m_indeterminate.elapsed() / 4., Width + w) - w;
+        p.fillRect(QRectF{x, track.top(), w, 4.}, StartScreenColors::Accent);
+        QTimer::singleShot(16, this, qOverload<>(&QWidget::update));
+      }
+      p.restore();
+    }
+  }
+
+  bool event(QEvent* e) override
+  {
+    if(e->type() == QEvent::ToolTip)
+    {
+      auto he = static_cast<QHelpEvent*>(e);
+      if(!m_pageUrl.isEmpty() && pageButtonRect().contains(he->pos()))
+      {
+        QToolTip::showText(
+            he->globalPos(), tr("Open the documentation page in the browser"), this,
+            pageButtonRect());
+        return true;
+      }
+    }
+    return QWidget::event(e);
+  }
+
+  void mouseMoveEvent(QMouseEvent* e) override
+  {
+    const bool over = !m_pageUrl.isEmpty() && pageButtonRect().contains(e->pos());
+    if(over != m_pageHovered)
+    {
+      m_pageHovered = over;
+      update();
+    }
+    QWidget::mouseMoveEvent(e);
   }
 
   void enterEvent(QEnterEvent*) override
@@ -904,6 +1016,7 @@ protected:
   void leaveEvent(QEvent*) override
   {
     m_hovered = false;
+    m_pageHovered = false;
     m_pressed = false;
     update();
   }
@@ -912,15 +1025,26 @@ protected:
     if(e->button() == Qt::LeftButton)
     {
       m_pressed = true;
+      m_pressedOnPage = !m_pageUrl.isEmpty() && pageButtonRect().contains(e->pos());
       e->accept();
     }
   }
   void mouseReleaseEvent(QMouseEvent* e) override
   {
-    const bool activate
+    const bool released
         = m_pressed && e->button() == Qt::LeftButton && rect().contains(e->pos());
     m_pressed = false;
-    if(activate && onActivated)
+    if(!released)
+      return;
+
+    // The page button opens the page, and only that
+    if(std::exchange(m_pressedOnPage, false))
+    {
+      if(pageButtonRect().contains(e->pos()))
+        QDesktopServices::openUrl(QUrl{m_pageUrl});
+      return;
+    }
+    if(onActivated)
       onActivated(m_path, e->modifiers());
   }
   void contextMenuEvent(QContextMenuEvent* e) override
@@ -941,9 +1065,17 @@ private:
   QString m_badge;
   QColor m_badgeColor{StartScreenColors::Muted};
   QString m_path;
+  QString m_pageUrl;
+  QString m_onlineId;
   QPixmap m_thumbnail;
+  std::optional<double> m_progress;
+  QElapsedTimer m_indeterminate;
   bool m_hovered{};
+  bool m_pageHovered{};
   bool m_pressed{};
+  bool m_pressedOnPage{};
+
+  static constexpr int PageButton = 22;
 };
 
 //! Escape clears the text first, rather than leaving the start screen; the
@@ -981,8 +1113,7 @@ protected:
  *   +-----------+---------------------------------------------------+
  *   | Home      |                                                   |
  *   | Templates |   page (home / examples / learn / community)      |
- *   | Local ex  |                                                   |
- *   | Online ex |                                                   |
+ *   | Examples  |                                                   |
  *   | Learn     |                                                   |
  *   | Community |                                                   |
  *   | Exit      |                                                   |
@@ -995,6 +1126,9 @@ protected:
  * Templates, examples and recent files are plain .score files; their project
  * information (name, author, thumbnail) is read in the background with
  * ProjectInfo::peek() and shown on hover or on the example cards.
+ *
+ * The templates and examples of the documentation site (OnlineExamples) are
+ * listed with the installed ones, and downloaded the first time they are opened.
  */
 //! Lays out fixed-size cards left to right, wrapping to as many columns as the
 //! width allows.
@@ -1149,13 +1283,9 @@ private:
   void refreshRecentFiles();
   QWidget* createTemplatesPage();
   QWidget* createAboutPage();
-  //! The examples installed locally, or those of the documentation site.
-  QWidget* createExamplesPage(bool online);
-  //! A scrollable grid of thumbnail cards, one per document
-  QWidget* createCardsPage(
-      const QString& title, const QString& hint, const QString& emptyHint,
-      const std::vector<DocumentTemplate>& docs,
-      std::function<void(const QString&)> onActivated, const Link& more);
+  //! The examples of the documentation site, and under "Local" those
+  //! installed in the library that are not one of them.
+  QWidget* createExamplesPage();
   QWidget* createLinksPage(const QString& title, const std::vector<Link>& links);
   struct ExampleEntry
   {
@@ -1163,24 +1293,30 @@ private:
     QString category;    //!< Path of the drawers it goes under, "a / b"
     QString path;        //!< Local file; for an online one, its downloaded copy if any
     const OnlineExample* online{};
+    QString subtitle{};  //!< Under the name, until the file says who wrote it
   };
 
+  //! One card; templates open as such, whatever the modifiers.
+  ExampleCard* makeCard(const ExampleEntry& doc, bool asTemplate, QWidget* parent);
   //! Also appends the cards it creates to `cards`.
   QWidget* makeCardGrid(
       const std::vector<ExampleEntry>& docs, std::vector<ExampleCard*>& cards,
       QWidget* parent);
+  //! The online examples, then the local ones that none of them was downloaded as
   std::vector<ExampleEntry> gatherExamples() const;
-  //! `direct` opens the file itself rather than an untitled copy of it;
-  //! `openPage` also opens the web page of the example.
-  void openOnlineExample(const OnlineExample& ex, bool direct, bool openPage);
+  //! The local templates, then the online ones not installed under the same name
+  std::vector<ExampleEntry> gatherTemplates() const;
+  //! `direct` opens the file itself rather than an untitled copy of it.
+  void openOnlineExample(const OnlineExample& ex, bool direct);
   void showOnlineExampleMenu(const OnlineExample& ex, const QPoint& globalPos);
   //! Downloads the example again over the local copy, once the user agreed.
   void replaceLocalCopy(const OnlineExample& ex);
   //! Examples whose replacement is being confirmed.
   std::set<QString> m_replaceAsked;
+  //! The manifest or the library changed: the pages built show it.
   void refreshExamplesPage();
-  void refreshExamplesPage(int index, bool online);
   void requestThumbnail(const OnlineExample& ex, ExampleCard* card);
+  void onDownloadProgress(const QString& id, qint64 received, qint64 total);
 
   int addPage(const QString& name, const QString& icon, QWidget* page);
   void setCurrentPage(int index);
@@ -1211,8 +1347,8 @@ private:
     emitSignal();
   }
 
-  //! Opens an example as a new document, and its web page if it has one and `openPage`.
-  void openExample(const QString& path, bool direct, bool openPage);
+  //! Opens an example as a new document, or the file itself if `direct`.
+  void openExample(const QString& path, bool direct);
   void requestInfo(const QString& path);
   //! Same, for a card: what is already known about the file goes on it now.
   void requestInfo(const QString& path, ExampleCard& card);
@@ -1267,7 +1403,6 @@ private:
   QVBoxLayout* m_recentList{};
   int m_templatesPage{};
   int m_examplesPage{};
-  int m_onlineExamplesPage{};
   OnlineExamples m_online;
   ThumbnailPopup* m_preview{};
 
@@ -1348,16 +1483,16 @@ StartScreen::StartScreen(const QPointer<QRecentFilesMenu>& recentFiles, QWidget*
   m_templatesPage
       = addPage(tr("Templates"), "new_file", [this] { return createTemplatesPage(); });
   m_examplesPage = addPage(
-      tr("Local examples"), "load_examples",
-      [this] { return createExamplesPage(false); });
-  m_onlineExamplesPage = addPage(
-      tr("Online examples"), "net_session",
-      [this] { return createExamplesPage(true); });
+      tr("Examples"), "load_examples", [this] { return createExamplesPage(); });
 
   m_online.loadCache();
   connect(&m_online, &OnlineExamples::updated, this, [this] {
+    rebuildTemplatesPage();
     refreshExamplesPage();
   });
+  connect(
+      &m_online, &OnlineExamples::downloadProgress, this,
+      &StartScreen::onDownloadProgress);
   m_online.refresh();
   addPage(
       tr("Learn"), "learn",
@@ -1786,19 +1921,78 @@ QWidget* StartScreen::createTemplatesPage()
   // Same side margins as the page below it.
   lay->addWidget(makeLibraryNotice(page, {28, 20, 28, 0}, false));
 
-  lay->addWidget(createCardsPage(
-      tr("Templates"),
+  auto body = new QWidget{page};
+  auto bl = new QVBoxLayout{body};
+  bl->setContentsMargins(28, 24, 28, 16);
+  bl->setSpacing(8);
+  lay->addWidget(body, 1);
+
+  const auto docs = gatherTemplates();
+  const Link more{
+      tr("Learn how to write your own templates"), "https://ossia.io/score-docs/", "learn",
+      {}};
+  if(docs.empty())
+  {
+    bl->addWidget(makeSectionTitle(tr("Templates"), body));
+    bl->addWidget(makeHint(
+        tr("No templates are installed yet. Templates are .score files in the "
+           "Templates folder of your user library (%1) or of an installed package. "
+           "Those of the documentation site show here once their list has been "
+           "downloaded.")
+            .arg(QDir::toNativeSeparators(libraryRootPath())),
+        body));
+    bl->addWidget(makeExternalLink(more, body));
+    bl->addStretch();
+    updateLibraryNotices();
+    return page;
+  }
+
+  const auto filter = makeTitleWithFilter(tr("Templates"), bl, body);
+  bl->addWidget(makeHint(
       tr("A template opens as a new untitled score with devices, processes and a "
-         "structure already in place."),
-      tr("No templates are installed yet. Templates are .score files in the "
-         "Templates folder of your user library (%1) or of an installed package.")
-          .arg(QDir::toNativeSeparators(libraryRootPath())),
-      availableDocumentTemplates(),
-      [this](const QString& path) { choose([&] { openTemplate(path); }); },
-      {tr("Learn how to write your own templates"),
-       "https://ossia.io/score-docs/",
-       "learn",
-       {}}), 1);
+         "structure already in place. Those of the documentation site are "
+         "downloaded the first time they are opened."),
+      body));
+  const auto noMatch = makeHint(tr("Nothing matches this filter."), body);
+  noMatch->hide();
+  bl->addWidget(noMatch);
+
+  auto scroll = new QScrollArea{body};
+  scroll->setFrameShape(QFrame::NoFrame);
+  scroll->setWidgetResizable(true);
+  scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  scroll->viewport()->setAutoFillBackground(false);
+
+  auto container = new QWidget;
+  container->setAutoFillBackground(false);
+  auto grid = new CardFlowLayout{container, 14};
+  grid->setContentsMargins(0, 4, 8, 4);
+  std::vector<ExampleCard*> cards;
+  cards.reserve(docs.size());
+  for(const auto& doc : docs)
+  {
+    const auto card = makeCard(doc, true, container);
+    grid->addWidget(card);
+    cards.push_back(card);
+  }
+
+  connect(
+      filter, &QLineEdit::textChanged, container,
+      [filter, noMatch, cards = std::move(cards)] {
+    const auto words = filter->words();
+    bool any = false;
+    for(auto card : cards)
+    {
+      const bool m = card->matches(words);
+      card->setVisible(m);
+      any |= m;
+    }
+    noMatch->setVisible(!any);
+  });
+
+  scroll->setWidget(container);
+  bl->addWidget(scroll, 1);
+  bl->addWidget(makeExternalLink(more, body));
 
   updateLibraryNotices();
   return page;
@@ -1824,43 +2018,37 @@ QWidget* StartScreen::createAboutPage()
   return page;
 }
 
-QWidget* StartScreen::createExamplesPage(bool online)
+QWidget* StartScreen::createExamplesPage()
 {
-  std::vector<ExampleEntry> docs;
-  for(auto& doc : gatherExamples())
-    if((doc.online != nullptr) == online)
-      docs.push_back(std::move(doc));
-
-  const QString title = online ? tr("Online examples") : tr("Local examples");
-  if(docs.empty())
-  {
-    return createCardsPage(
-        title, {},
-        online
-            ? tr("The examples of the documentation site show here once their list "
-                 "has been downloaded. Check your internet connection.")
-            : tr("No example scores are installed yet. Examples are .score files in "
-                 "the Examples folder of your user library (%1) or of an installed "
-                 "package.")
-                  .arg(QDir::toNativeSeparators(libraryRootPath())),
-        {}, {},
-        {tr("More examples online"),
-         "https://ossia.io/score-docs/examples",
-         "load_examples",
-         {}});
-  }
+  const auto docs = gatherExamples();
+  const Link more{
+      tr("More examples online"), "https://ossia.io/score-docs/examples", "load_examples",
+      {}};
 
   auto page = new QWidget;
   auto lay = new QVBoxLayout{page};
   lay->setContentsMargins(28, 24, 28, 16);
   lay->setSpacing(8);
-  auto filter = makeTitleWithFilter(title, lay, page);
+
+  if(docs.empty())
+  {
+    lay->addWidget(makeSectionTitle(tr("Examples"), page));
+    lay->addWidget(makeHint(
+        tr("The examples of the documentation site show here once their list has "
+           "been downloaded. Check your internet connection. Examples installed in "
+           "the Examples folder of your user library (%1) or of a package show "
+           "too, under Local.")
+            .arg(QDir::toNativeSeparators(libraryRootPath())),
+        page));
+    lay->addWidget(makeExternalLink(more, page));
+    lay->addStretch();
+    return page;
+  }
+
+  const auto filter = makeTitleWithFilter(tr("Examples"), lay, page);
   lay->addWidget(makeHint(
-      online ? tr("Each example is downloaded into your library the first time it "
-                  "is opened, then opens as a new, untitled score. Ctrl-click opens "
-                  "the example file itself, Alt-click does not open its web page.")
-             : tr("Each example opens as a new, untitled score. Ctrl-click opens the "
-                  "example file itself, Alt-click does not open its web page."),
+      tr("Each example opens as a new, untitled score, downloaded into your library "
+         "the first time. Ctrl-click opens the example file itself."),
       page));
   auto noMatch = makeHint(tr("Nothing matches this filter."), page);
   noMatch->hide();
@@ -1880,16 +2068,26 @@ QWidget* StartScreen::createExamplesPage(bool online)
       0, CategoryDrawer::Gap, 0, CategoryDrawer::Gap);
   containerLay->setSpacing(CategoryDrawer::Gap);
 
-  // Two levels at most; anything deeper folds into its parent.
-  std::map<QString, std::map<QString, std::vector<ExampleEntry>>> tree;
+  // Two levels at most; anything deeper folds into its parent. The local
+  // examples are all in one section, their folders below it.
+  using Groups = ossia::flat_map<QString, std::vector<ExampleEntry>>;
+  ossia::flat_map<QString, Groups> online;
+  Groups local;
   for(const auto& doc : docs)
   {
     auto parts = doc.category.split('/', Qt::SkipEmptyParts);
     for(auto& p : parts)
       p = p.trimmed();
-    const QString top = parts.empty() ? tr("Uncategorized") : parts.front();
-    const QString sub = parts.size() > 1 ? parts[1] : QString{};
-    tree[top][sub].push_back(doc);
+    if(doc.online)
+    {
+      const QString top = parts.empty() ? tr("Uncategorized") : parts.front();
+      const QString sub = parts.size() > 1 ? parts[1] : QString{};
+      online[top][sub].push_back(doc);
+    }
+    else
+    {
+      local[parts.join(QStringLiteral(" / "))].push_back(doc);
+    }
   }
 
   struct Drawer
@@ -1901,9 +2099,7 @@ QWidget* StartScreen::createExamplesPage(bool online)
   auto drawers = std::make_shared<std::vector<Drawer>>();
   auto cards = std::make_shared<std::vector<ExampleCard*>>();
 
-  // Every drawer starts open.
-  for(const auto& [top, subs] : tree)
-  {
+  const auto addSection = [&](const QString& top, const Groups& subs) {
     int total = 0;
     for(const auto& [sub, list] : subs)
       total += list.size();
@@ -1929,7 +2125,15 @@ QWidget* StartScreen::createExamplesPage(bool online)
       }
     }
     drawers->push_back({drawer, {cards->begin() + topCards, cards->end()}});
-  }
+    return drawer;
+  };
+
+  // The local ones come first, folded: the online ones are what most people
+  // look for, unless there are none.
+  if(!local.empty())
+    addSection(tr("Local"), local)->setExpanded(online.empty());
+  for(const auto& [top, subs] : online)
+    addSection(top, subs);
 
   // While filtering, every drawer with a match is open; clearing the filter
   // puts back the drawers the user had opened.
@@ -1966,43 +2170,75 @@ QWidget* StartScreen::createExamplesPage(bool online)
   scroll->setWidget(container);
   lay->addWidget(scroll, 1);
 
-  lay->addWidget(makeExternalLink(
-      {tr("More examples online"), "https://ossia.io/score-docs/examples",
-       "load_examples", {}},
-      page));
+  lay->addWidget(makeExternalLink(more, page));
   return page;
 }
 
 std::vector<StartScreen::ExampleEntry> StartScreen::gatherExamples() const
 {
   std::vector<ExampleEntry> out;
+  const auto& examples = m_online.examples();
+  out.reserve(examples.size());
 
-  for(const auto& doc : availableExampleDocuments())
-    out.push_back({doc.name, doc.category, doc.path, nullptr});
-
-  // A downloaded example is listed on both pages: online, its entry tells that
-  // there is a copy, and whether the online version changed since.
-  for(const auto& ex : m_online.examples())
+  // Their copies, once downloaded, are in the library's examples too: they
+  // only show as the online example, which tells that there is a copy.
+  std::vector<QString> downloaded;
+  downloaded.reserve(examples.size());
+  for(const auto& ex : examples)
   {
+    if(ex.isTemplate())
+      continue;
     QString category = ex.section;
     if(!ex.group.isEmpty())
       category += " / " + ex.group;
-    out.push_back({ex.name, category, OnlineExamples::localPath(ex), &ex});
+    auto path = OnlineExamples::localPath(ex);
+    if(!path.isEmpty())
+      downloaded.push_back(QFileInfo{path}.absoluteFilePath());
+    out.push_back({ex.name, category, std::move(path), &ex});
   }
+
+  for(const auto& doc : availableExampleDocuments())
+    if(std::find(downloaded.begin(), downloaded.end(), QFileInfo{doc.path}.absoluteFilePath())
+       == downloaded.end())
+      out.push_back({doc.name, doc.category, doc.path, nullptr});
 
   return out;
 }
 
-void StartScreen::openOnlineExample(const OnlineExample& ex, bool direct, bool openPage)
+std::vector<StartScreen::ExampleEntry> StartScreen::gatherTemplates() const
+{
+  std::vector<ExampleEntry> out;
+  const auto local = availableDocumentTemplates();
+  std::vector<QString> names;
+  names.reserve(local.size());
+  for(const auto& doc : local)
+  {
+    names.push_back(doc.name.toLower());
+    const QString subtitle = !doc.category.isEmpty()   ? doc.category
+                             : doc.source == "library" ? tr("User library")
+                                                       : doc.source;
+    out.push_back({doc.name, doc.source, doc.path, nullptr, subtitle});
+  }
+
+  // The default library has most of them: those show once, as installed.
+  for(const auto& ex : m_online.examples())
+  {
+    if(!ex.isTemplate())
+      continue;
+    const QString base = ex.id.section('/', -1);
+    if(base.compare(QStringLiteral("first-run"), Qt::CaseInsensitive) == 0
+       || std::find(names.begin(), names.end(), base.toLower()) != names.end())
+      continue;
+    out.push_back(
+        {ex.name, ex.category, OnlineExamples::localPath(ex), &ex, tr("Online")});
+  }
+  return out;
+}
+
+void StartScreen::openOnlineExample(const OnlineExample& ex, bool direct)
 {
   if(m_actionTaken)
     return;
-
-  if(openPage && !ex.page.isEmpty())
-  {
-    if(const QUrl url{ex.page}; url.isValid() && !url.scheme().isEmpty())
-      QDesktopServices::openUrl(url);
-  }
 
   m_online.install(ex, [this, direct](QString path) {
     if(path.isEmpty())
@@ -2040,9 +2276,9 @@ void StartScreen::showOnlineExampleMenu(const OnlineExample& ex, const QPoint& g
   };
 
   add(local ? tr("Open your copy as a new score") : tr("Download and open as a new score"),
-      [this, ex] { openOnlineExample(ex, false, false); });
+      [this, ex] { openOnlineExample(ex, false); });
   add(local ? tr("Open the example file") : tr("Download and open the example file"),
-      [this, ex] { openOnlineExample(ex, true, false); });
+      [this, ex] { openOnlineExample(ex, true); });
   if(!ex.page.isEmpty())
   {
     add(tr("Open the web page"), [ex] {
@@ -2103,6 +2339,7 @@ void StartScreen::replaceLocalCopy(const OnlineExample& ex)
       return;
     }
     self->m_infos.erase(path);
+    self->rebuildTemplatesPage();
     self->refreshExamplesPage();
   }, true);
 }
@@ -2122,14 +2359,8 @@ void StartScreen::requestThumbnail(const OnlineExample& ex, ExampleCard* card)
 
 void StartScreen::refreshExamplesPage()
 {
-  // An online example that got installed shows on the local page too.
-  refreshExamplesPage(m_examplesPage, false);
-  refreshExamplesPage(m_onlineExamplesPage, true);
-}
-
-void StartScreen::refreshExamplesPage(int index, bool online)
-{
   // Not yet built: it will use the new list when it first opens.
+  const int index = m_examplesPage;
   if(index <= 0 || m_pageFactories[index])
     return;
 
@@ -2144,7 +2375,7 @@ void StartScreen::refreshExamplesPage(int index, bool online)
 
   std::erase_if(m_cards, [host](auto* card) { return host->isAncestorOf(card); });
   qDeleteAll(host->findChildren<QWidget*>(Qt::FindDirectChildrenOnly));
-  host->layout()->addWidget(createExamplesPage(online));
+  host->layout()->addWidget(createExamplesPage());
 
   if(auto edit = host->findChild<QLineEdit*>())
   {
@@ -2152,6 +2383,86 @@ void StartScreen::refreshExamplesPage(int index, bool online)
     if(focused)
       edit->setFocus();
   }
+}
+
+void StartScreen::onDownloadProgress(const QString& id, qint64 received, qint64 total)
+{
+  std::optional<double> progress;
+  if(received >= 0)
+    progress = total > 0 ? double(received) / double(total) : -1.;
+  for(auto card : m_cards)
+    if(card->onlineId() == id)
+      card->setProgress(progress);
+}
+
+ExampleCard*
+StartScreen::makeCard(const ExampleEntry& doc, bool asTemplate, QWidget* parent)
+{
+  auto card
+      = new ExampleCard{m_itemFont, m_smallFont, doc.name, doc.subtitle, doc.path, parent};
+
+  if(const auto* online = doc.online)
+  {
+    ProjectInfo::Info info;
+    info.name = online->name;
+    info.author = doc.subtitle;
+    info.description = online->description;
+    info.url = online->page;
+    card->setInfo(info);
+    card->setOnlineId(online->id);
+
+    QString tip = online->name;
+    if(!online->description.isEmpty())
+      tip += "\n\n" + online->description;
+    if(doc.path.isEmpty())
+    {
+      card->setDownloadSize(online->size);
+    }
+    else
+    {
+      const bool changed = OnlineExamples::changedOnline(*online);
+      card->setBadge(
+          changed ? tr("Updated online") : tr("In your library"),
+          changed ? StartScreenColors::Accent : StartScreenColors::Muted);
+      tip += "\n\n";
+      if(changed)
+        tip += tr("Changed online. Right-click to download it again.") + "\n";
+      tip += QDir::toNativeSeparators(doc.path);
+    }
+    card->setToolTip(tip);
+    if(!online->image.isEmpty())
+      requestThumbnail(*online, card);
+    if(m_online.isDownloading(*online))
+      card->setProgress(-1.);
+
+    card->onContextMenu = [this, ex = *online](const QPoint& pos) {
+      showOnlineExampleMenu(ex, pos);
+    };
+    card->onActivated
+        = [this, ex = *online, asTemplate](const QString&, Qt::KeyboardModifiers mods) {
+      openOnlineExample(ex, !asTemplate && (mods & Qt::ControlModifier));
+    };
+  }
+  else
+  {
+    if(asTemplate)
+    {
+      card->onActivated = [this](const QString& path, Qt::KeyboardModifiers) {
+        choose([&] { openTemplate(path); });
+      };
+    }
+    else
+    {
+      card->onActivated = [this](const QString& path, Qt::KeyboardModifiers mods) {
+        openExample(path, mods & Qt::ControlModifier);
+      };
+    }
+    requestInfo(doc.path, *card);
+  }
+
+  card->setKeywords(doc.category);
+  m_cards.push_back(card);
+  return card;
 }
 
 QWidget* StartScreen::makeCardGrid(
@@ -2164,141 +2475,11 @@ QWidget* StartScreen::makeCardGrid(
 
   for(const auto& doc : docs)
   {
-    auto card = new ExampleCard{m_itemFont, m_smallFont, doc.name, {},
-                                doc.path,   holder};
-
-    if(const auto* online = doc.online)
-    {
-      ProjectInfo::Info info;
-      info.name = online->name;
-      info.description = online->description;
-      info.url = online->page;
-      card->setInfo(info);
-
-      QString tip = online->name;
-      if(!online->description.isEmpty())
-        tip += "\n\n" + online->description;
-      if(doc.path.isEmpty())
-      {
-        card->setDownloadSize(online->size);
-      }
-      else
-      {
-        const bool changed = OnlineExamples::changedOnline(*online);
-        card->setBadge(
-            changed ? tr("Updated online") : tr("In your library"),
-            changed ? StartScreenColors::Accent : StartScreenColors::Muted);
-        tip += "\n\n";
-        if(changed)
-          tip += tr("Changed online. Right-click to download it again.") + "\n";
-        tip += QDir::toNativeSeparators(doc.path);
-      }
-      card->setToolTip(tip);
-      if(!online->image.isEmpty())
-        requestThumbnail(*online, card);
-
-      card->onContextMenu = [this, ex = *online](const QPoint& pos) {
-        showOnlineExampleMenu(ex, pos);
-      };
-
-      card->onActivated
-          = [this, ex = *online](const QString&, Qt::KeyboardModifiers mods) {
-        openOnlineExample(
-            ex, mods & Qt::ControlModifier, !(mods & Qt::AltModifier));
-      };
-    }
-    else
-    {
-      card->onActivated = [this](const QString& path, Qt::KeyboardModifiers mods) {
-        openExample(path, mods & Qt::ControlModifier, !(mods & Qt::AltModifier));
-      };
-      requestInfo(doc.path, *card);
-    }
-
-    card->setKeywords(doc.category);
+    const auto card = makeCard(doc, false, holder);
     grid->addWidget(card);
-    m_cards.push_back(card);
     cards.push_back(card);
   }
   return holder;
-}
-
-QWidget* StartScreen::createCardsPage(
-    const QString& title, const QString& hint, const QString& emptyHint,
-    const std::vector<DocumentTemplate>& docs,
-    std::function<void(const QString&)> onActivated, const Link& more)
-{
-  auto page = new QWidget;
-  auto lay = new QVBoxLayout{page};
-  lay->setContentsMargins(28, 24, 28, 16);
-  lay->setSpacing(8);
-
-  if(docs.empty())
-  {
-    lay->addWidget(makeSectionTitle(title, page));
-    lay->addWidget(makeHint(emptyHint, page));
-  }
-  else
-  {
-    auto filter = makeTitleWithFilter(title, lay, page);
-    lay->addWidget(makeHint(hint, page));
-    auto noMatch = makeHint(tr("Nothing matches this filter."), page);
-    noMatch->hide();
-    lay->addWidget(noMatch);
-
-    auto scroll = new QScrollArea{page};
-    scroll->setFrameShape(QFrame::NoFrame);
-    scroll->setWidgetResizable(true);
-    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    scroll->viewport()->setAutoFillBackground(false);
-
-    auto container = new QWidget;
-    container->setAutoFillBackground(false);
-    auto grid = new CardFlowLayout{container, 14};
-    grid->setContentsMargins(0, 4, 8, 4);
-    std::vector<ExampleCard*> cards;
-
-    for(const auto& doc : docs)
-    {
-      const QString subtitle = !doc.category.isEmpty()   ? doc.category
-                               : doc.source == "library" ? tr("User library")
-                                                         : doc.source;
-      auto card = new ExampleCard{m_itemFont, m_smallFont, doc.name,
-                                  subtitle,   doc.path,    container};
-      card->onActivated = [onActivated](const QString& path, Qt::KeyboardModifiers) {
-        onActivated(path);
-      };
-      card->setKeywords(doc.source);
-      grid->addWidget(card);
-      m_cards.push_back(card);
-      cards.push_back(card);
-      requestInfo(doc.path, *card);
-    }
-
-    connect(
-        filter, &QLineEdit::textChanged, container,
-        [filter, noMatch, cards = std::move(cards)] {
-      const auto words = filter->words();
-      bool any = false;
-      for(auto card : cards)
-      {
-        const bool m = card->matches(words);
-        card->setVisible(m);
-        any |= m;
-      }
-      noMatch->setVisible(!any);
-    });
-
-    scroll->setWidget(container);
-    lay->addWidget(scroll, 1);
-  }
-
-  lay->addWidget(makeExternalLink(more, page));
-
-  if(docs.empty())
-    lay->addStretch();
-
-  return page;
 }
 
 QWidget*
@@ -2317,28 +2498,10 @@ StartScreen::createLinksPage(const QString& title, const std::vector<Link>& link
   return page;
 }
 
-void StartScreen::openExample(const QString& path, bool direct, bool openPage)
+void StartScreen::openExample(const QString& path, bool direct)
 {
   if(m_actionTaken)
     return;
-
-  if(openPage)
-  {
-    // The information is normally already loaded in the background; if the
-    // user was faster than the parser, read it now.
-    std::optional<ProjectInfo::Info> info;
-    if(auto it = m_infos.find(path); it != m_infos.end() && it->second)
-      info = it->second;
-    else
-      info = ProjectInfo::peek(path);
-
-    if(info && !info->url.isEmpty())
-    {
-      if(const QUrl url{info->url}; url.isValid() && !url.scheme().isEmpty())
-        QDesktopServices::openUrl(url);
-    }
-  }
-
   choose([&] { direct ? openFile(path) : openTemplate(path); });
 }
 
@@ -2418,6 +2581,9 @@ void StartScreen::reopen()
 {
   m_actionTaken = false;
   refreshRecentFiles();
+  // What was downloaded since shows as in the library
+  rebuildTemplatesPage();
+  refreshExamplesPage();
   show();
   raise();
   setFocus();
@@ -2562,13 +2728,31 @@ void StartScreen::rebuildTemplatesPage()
     return;
 
   auto host = m_pages->widget(m_templatesPage);
+  // What is typed in the search stays, as in the examples
+  QString filter;
+  bool focused{};
+  if(auto edit = host->findChild<QLineEdit*>())
+  {
+    filter = edit->text();
+    focused = edit->hasFocus();
+  }
+
   std::erase_if(m_cards, [host](auto* card) { return host->isAncestorOf(card); });
   for(auto* w : host->findChildren<QWidget*>(Qt::FindDirectChildrenOnly))
   {
     w->hide();
     w->deleteLater();
   }
-  host->layout()->addWidget(createTemplatesPage());
+  const auto page = createTemplatesPage();
+  host->layout()->addWidget(page);
+
+  // The old page is still a child of host until it is deleted
+  if(auto edit = page->findChild<QLineEdit*>())
+  {
+    edit->setText(filter);
+    if(focused)
+      edit->setFocus();
+  }
 }
 
 void StartScreen::paintEvent(QPaintEvent* event)

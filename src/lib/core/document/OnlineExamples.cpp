@@ -148,6 +148,14 @@ QString OnlineExamples::installRoot()
   return root + QStringLiteral("/Examples/score-docs");
 }
 
+QString OnlineExamples::templatesInstallRoot()
+{
+  const auto root = libraryRootPath();
+  if(root.isEmpty())
+    return {};
+  return root + QStringLiteral("/Templates/score-docs");
+}
+
 QString OnlineExamples::cacheFolder()
 {
   const auto base = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
@@ -156,12 +164,19 @@ QString OnlineExamples::cacheFolder()
 
 QString OnlineExamples::installFolder(const OnlineExample& ex)
 {
-  const auto root = installRoot();
+  // A template, "templates/vj", is Templates/score-docs/vj: not under the
+  // examples, where it would also be listed as a local example.
+  constexpr QLatin1String templatesPrefix{"templates/"};
+  const bool tpl = ex.isTemplate();
+  const auto root = tpl ? templatesInstallRoot() : installRoot();
   if(root.isEmpty() || !isSafeId(ex.id))
     return {};
 
+  const auto rel = tpl && ex.id.startsWith(templatesPrefix)
+                       ? ex.id.mid(templatesPrefix.size())
+                       : ex.id;
   const auto cleanRoot = QDir::cleanPath(root);
-  auto folder = QDir::cleanPath(cleanRoot + "/" + ex.id);
+  const auto folder = QDir::cleanPath(cleanRoot + "/" + rel);
   if(!folder.startsWith(cleanRoot + "/"))
     return {};
   return folder;
@@ -478,6 +493,12 @@ void OnlineExamples::install(
   m_downloads[ex.id].push_back(std::move(done));
 
   auto reply = network().get(makeRequest(QUrl{ex.file}));
+  connect(
+      reply, &QNetworkReply::downloadProgress, this,
+      [this, id = ex.id](qint64 received, qint64 total) {
+    downloadProgress(id, received, total > 0 ? total : -1);
+  });
+  downloadProgress(ex.id, 0, ex.size > 0 ? ex.size : -1);
   connect(reply, &QNetworkReply::finished, this, [this, reply, ex] {
     reply->deleteLater();
     QByteArray data;
@@ -495,6 +516,7 @@ void OnlineExamples::install(
       auto node = m_downloads.extract(ex.id);
       if(node.empty())
         return;
+      downloadProgress(ex.id, -1, -1);
       for(auto& done : node.mapped())
         done(path);
     });
