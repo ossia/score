@@ -22,6 +22,7 @@
 #include <score/selection/SelectionStack.hpp>
 
 #include <ossia/network/common/destination_qualifiers.hpp>
+#include <ossia/math/safe_math.hpp>
 #include <ossia/network/domain/domain.hpp>
 
 #include <QApplication>
@@ -31,6 +32,9 @@
 
 #include <QMenu>
 #include <QMimeData>
+
+#include <algorithm>
+#include <cmath>
 
 namespace Dataflow
 {
@@ -105,6 +109,44 @@ void AutomatablePortItem::setupMenu(QMenu& menu, const score::DocumentContext& c
   }
 }
 
+bool setupAutomationOf(
+    const Process::ControlInlet& ctrl, const Automation::ProcessModel& autom,
+    const std::function<void(score::Command*)>& submit)
+{
+  auto dom = ctrl.domain();
+  auto min = dom.get().convert_min<float>();
+  auto max = dom.get().convert_max<float>();
+  auto val = ossia::convert<float>(ctrl.value());
+  if(!ossia::safe_isfinite(min) || !ossia::safe_isfinite(max)
+     || !ossia::safe_isfinite(val))
+    return false;
+
+  // An empty or reversed range is given a width, relative to its magnitude:
+  // min + 1 is min for large floats. Up, or down where up overflows.
+  if(!(max > min))
+  {
+    const float step = std::max(1.f, std::abs(min) * 0x1p-10f);
+    max = min + step;
+    if(!ossia::safe_isfinite(max))
+    {
+      max = min;
+      min = min - step;
+    }
+  }
+  // The curve divides by its width
+  if(!(max > min))
+    return false;
+
+  auto segt = Curve::flatCurveSegment(val, min, max);
+
+  State::Unit unit = ctrl.address().qualifiers.get().unit;
+  submit(new Automation::SetUnit{autom, unit});
+  submit(new Automation::SetMin{autom, min});
+  submit(new Automation::SetMax{autom, max});
+  submit(new Curve::UpdateCurve{autom.curve(), {std::move(segt)}});
+  return true;
+}
+
 void AutomatablePortItem::on_createAutomation(const score::DocumentContext& ctx)
 {
   const QObject* obj = &m_port;
@@ -148,29 +190,10 @@ bool AutomatablePortItem::on_createAutomation(
   auto lay_cmd = new Scenario::Command::AddLayerInNewSlot{cst, make_cmd->processId()};
   macro(lay_cmd);
 
-  auto dom = ctrl->domain();
-  auto min = dom.get().convert_min<float>();
-  auto max = dom.get().convert_max<float>();
-  auto val = ossia::convert<float>(ctrl->value());
-  if(ossia::safe_isnan(min) || ossia::safe_isinf(min))
-    return false;
-  if(ossia::safe_isnan(max) || ossia::safe_isinf(max))
-    return false;
-  if(ossia::safe_isnan(val) || ossia::safe_isinf(val))
-    return false;
-
-  if(min >= max)
-    max = min + 1;
-
-  auto segt = Curve::flatCurveSegment(val, min, max);
-
-  State::Unit unit = ctrl->address().qualifiers.get().unit;
   auto& autom
       = safe_cast<Automation::ProcessModel&>(cst.processes.at(make_cmd->processId()));
-  macro(new Automation::SetUnit{autom, unit});
-  macro(new Automation::SetMin{autom, min});
-  macro(new Automation::SetMax{autom, max});
-  macro(new Curve::UpdateCurve{autom.curve(), {std::move(segt)}});
+  if(!setupAutomationOf(*ctrl, autom, macro))
+    return false;
 
   auto& plug = ctx.model<Scenario::ScenarioDocumentModel>();
 

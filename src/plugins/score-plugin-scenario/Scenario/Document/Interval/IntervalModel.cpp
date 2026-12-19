@@ -1207,7 +1207,8 @@ QPointF newProcessPositionAround(const IntervalModel& model, QPointF center) noe
 }
 
 QPointF newProcessPositionAfter(
-    const IntervalModel& model, const Process::ProcessModel& previous) noexcept
+    const IntervalModel& model, const Process::ProcessModel& previous,
+    const Process::ProcessModel* created) noexcept
 {
   // Anchored to the node it is chained after, and never pushed further right
   // by what is drawn beyond it: sliding horizontally past every process in the
@@ -1216,7 +1217,8 @@ QPointF newProcessPositionAfter(
   const QPointF desired{
       previous.position().x() + prevSize.width() + nodeHorizontalMargin,
       previous.position().y()};
-  return freeProcessPositionBelow(model, desired, minimumNodeFootprint, nullptr);
+  const auto size = created ? nodeFootprint(*created) : minimumNodeFootprint;
+  return freeProcessPositionBelow(model, desired, size, created);
 }
 
 QPointF newProcessPositionBefore(
