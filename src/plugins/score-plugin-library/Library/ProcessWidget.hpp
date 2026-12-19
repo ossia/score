@@ -114,6 +114,11 @@ private:
   void editDescription(const QString& text, std::function<void(const QString&)> save);
   void commitDescription();
   QLineEdit* m_presetSearch{};
+  //! The selected entry is a process, which has presets or could have some
+  bool m_presetsApply{};
+  //! The list takes one line when the process has no presets, with no search
+  //! above it; else its share of the panel.
+  void updatePresetsSize();
   //! Rebuilds the preset preview for the row that is current, when one is.
   std::function<void()> m_refreshPresetPreview;
 };
