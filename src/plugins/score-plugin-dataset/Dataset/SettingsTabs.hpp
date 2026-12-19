@@ -92,8 +92,10 @@ private:
   void alignLabels();
   void probeFileColumns();
   void submitRecipe(Recipe r);
-  //! The process reads @p source with @p r, as one step.
-  void applyFile(const QString& source, Recipe r);
+  //! The process reads @p path (@p source in the document) with @p r, as
+  //! one step. Embedded, it asks whether to embed the new file too; @p size:
+  //! its memory estimate, over the budget it is linked.
+  void applyFile(const QString& path, const QString& source, Recipe r, int64_t size);
   void submitColumns();
   void updateGroupButtons();
   //! The columns selected in the list, by index in the table

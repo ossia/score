@@ -49,6 +49,7 @@
 #include <Dataset/GpuOutputsEditor.hpp>
 #include <Dataset/ImportDialog.hpp>
 #include <Dataset/Segmented.hpp>
+#include <Dataset/Settings/Model.hpp>
 
 #include <algorithm>
 
@@ -632,7 +633,7 @@ void SettingsTabs::setFile(const QString& path)
     m_choosing.clear();
     ++m_chooseToken;
     updateSource();
-    applyFile(source, {});
+    applyFile(path, source, {}, 0);
     return;
   }
 
@@ -669,7 +670,9 @@ void SettingsTabs::setFile(const QString& path)
       r = p->suggested;
     else
       r.format = job->reader->format();
-    ossia::qt::run_async(qApp, [job, r = std::move(r)]() mutable {
+    // Over the memory budget, a file is not embedded
+    const int64_t size = job->reader->memoryEstimate(job->path, r);
+    ossia::qt::run_async(qApp, [job, r = std::move(r), size]() mutable {
       auto* self = job->self.data();
       if(!self || self->m_chooseToken != job->token)
         return;
@@ -677,22 +680,33 @@ void SettingsTabs::setFile(const QString& path)
       self->updateSource();
       if(self->process().source() != job->current)
         return;
-      self->applyFile(job->source, std::move(r));
+      self->applyFile(job->path, job->source, std::move(r), size);
     });
   });
 }
 
-void SettingsTabs::applyFile(const QString& source, Recipe r)
+void SettingsTabs::applyFile(
+    const QString& path, const QString& source, Recipe r, int64_t size)
 {
   if(source == process().source())
     return;
-  MacroCommandDispatcher<ChangeFile> disp{m_ctx.commandStack};
-  disp.submit(new SetRecipe{process(), r});
-  // Already embedded: the file is the one to reference
+  // Embedded: the new file embedded too, or linked, as asked each time
+  bool embed = false;
   if(process().storage() == StorageMode::Embedded)
-    disp.submit(new SetStorage{process(), StorageMode::Reference});
-  disp.submit(new SetSource{process(), source});
-  disp.commit();
+  {
+    const QPointer<SettingsTabs> self{this};
+    const auto answer = askEmbedNewFile(path, this);
+    if(!self || !answer || source == process().source())
+      return;
+    embed = *answer;
+    const int64_t budget = m_ctx.app.settings<Settings::Model>().memoryBudgetBytes();
+    if(embed && size > budget)
+    {
+      embed = false;
+      warnLinkedNotEmbedded(path, size, budget);
+    }
+  }
+  changeFile(process(), m_ctx, source, r, embed);
 }
 
 void SettingsTabs::updateSource()

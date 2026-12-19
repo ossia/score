@@ -18,6 +18,10 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QApplication>
+#include <QDebug>
+#include <QLocale>
+#include <QMessageBox>
 #include <QPointer>
 #include <QListWidget>
 #include <QProgressBar>
@@ -38,6 +42,43 @@ W_OBJECT_IMPL(Dataset::ImportDialog)
 
 namespace Dataset
 {
+std::optional<bool> askEmbedNewFile(const QString& file, QWidget* parent)
+{
+  if(!qobject_cast<QApplication*>(qApp))
+    return false;
+  QMessageBox box{parent};
+  box.setIcon(QMessageBox::Question);
+  box.setWindowTitle(QObject::tr("Embed file"));
+  box.setText(QObject::tr("Embed %1 or link it?").arg(QFileInfo{file}.fileName()));
+  box.setInformativeText(QObject::tr(
+      "Embedded: copied into the document. Linked: read from its path when the "
+      "document opens."));
+  auto* embed = box.addButton(QObject::tr("Embed"), QMessageBox::AcceptRole);
+  embed->setObjectName(QStringLiteral("embedNewFile"));
+  auto* link = box.addButton(QObject::tr("Link"), QMessageBox::AcceptRole);
+  link->setObjectName(QStringLiteral("linkNewFile"));
+  auto* cancel = box.addButton(QMessageBox::Cancel);
+  box.setDefaultButton(embed);
+  box.setEscapeButton(cancel);
+  box.exec();
+  if(box.clickedButton() == embed)
+    return true;
+  if(box.clickedButton() == link)
+    return false;
+  return std::nullopt;
+}
+
+void warnLinkedNotEmbedded(const QString& file, int64_t size, int64_t budget)
+{
+  const QLocale loc;
+  qWarning().noquote() << QObject::tr(
+                              "Dataset: %1 (%2) exceeds the memory budget (%3), linked "
+                              "instead of embedded")
+                              .arg(
+                                  QFileInfo{file}.fileName(), loc.formattedDataSize(size),
+                                  loc.formattedDataSize(budget));
+}
+
 QString timeUnitName(TimeUnit u)
 {
   switch(u)

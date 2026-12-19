@@ -225,6 +225,17 @@ void ProcessModel::setStorage(StorageMode s)
   }
 }
 
+void ProcessModel::embedTableBeingRead()
+{
+  if(m_storage == StorageMode::Embedded)
+    return;
+  m_storage = StorageMode::Embedded;
+  storageChanged(m_storage);
+  // Nothing in flight: the table there is the one kept
+  if(!m_progress && m_table)
+    setStatus(Status::Ready);
+}
+
 void ProcessModel::setTiming(Timing t)
 {
   if(m_timing == t)

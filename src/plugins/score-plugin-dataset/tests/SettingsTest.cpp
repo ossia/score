@@ -44,6 +44,9 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QPointer>
+#include <QApplication>
+#include <QMessageBox>
+#include <QTimer>
 
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/ImportDialog.hpp>
@@ -110,6 +113,33 @@ void chooseFile(SettingsTabs& tabs, const QString& path)
   tabs.setFile(path);
   REQUIRE(waitFor([&] { return !tabs.choosingFile(); }));
 }
+
+//! Clicks the button named @p button in the next message box, once it is
+//! open, noting its text; "" closes it.
+struct AnswerBox
+{
+  QTimer timer;
+  bool asked{};
+  QString text;
+
+  explicit AnswerBox(QString button)
+  {
+    timer.setInterval(10);
+    QObject::connect(&timer, &QTimer::timeout, [this, button] {
+      auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+      if(!box)
+        return;
+      timer.stop();
+      asked = true;
+      text = box->text();
+      if(auto* b = button.isEmpty() ? nullptr : box->findChild<QAbstractButton*>(button))
+        b->click();
+      else
+        box->reject();
+    });
+    timer.start();
+  }
+};
 
 void waitLoaded(ProcessModel& proc)
 {
@@ -407,7 +437,11 @@ TEST_CASE(
     waitLoaded(data);
     firstRead();
     CommandDispatcher<>{dc.commandStack}.submit(new SetStorage{data, StorageMode::Embedded});
-    chooseFile(inspector, second);
+    {
+      AnswerBox link{"linkNewFile"};
+      chooseFile(inspector, second);
+      CHECK(link.asked);
+    }
     waitLoaded(data);
     CHECK(data.storage() == StorageMode::Reference);
     secondRead();
@@ -1010,7 +1044,11 @@ TEST_CASE("Dataset settings: one undo step per edit", "[dataset][settings]")
     const QString json = canonical(dir.path()) + "/other.json";
     write_file(json, R"([{"time":0,"v":1},{"time":0.5,"v":2}])");
     const int before = stack.currentIndex();
-    chooseFile(inspector, json);
+    {
+      AnswerBox link{"linkNewFile"};
+      chooseFile(inspector, json);
+      CHECK(link.asked);
+    }
     CHECK(stack.currentIndex() == before + 1);
     CHECK(data.source() == json);
     CHECK(data.recipe().format == "json");
@@ -1849,6 +1887,101 @@ TEST_CASE(
     REQUIRE(back);
     CHECK(back->source().isEmpty());
     CHECK_FALSE(GateReader::timedOut);
+  });
+}
+
+// Another file for a process that embeds its table: asked each time whether
+// to embed the new file too or to link it, one step either way; undone, the
+// table embedded before is back, whatever became of its file.
+TEST_CASE(
+    "Dataset settings: another file for an embedded process, embedded or linked as asked",
+    "[dataset][settings]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString first = canonical(dir.path()) + "/first.csv";
+    const QString second = canonical(dir.path()) + "/second.csv";
+    write_file(first, "time,a,b\n0,1,2\n1,2,3\n");
+    write_file(second, "time,c\n0,7\n1,8\n2,9\n");
+
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& stack = doc->commandStack();
+    auto& data = addDataset(*doc);
+    loadFile(*doc, data, first);
+    CommandDispatcher<>{dc.commandStack}.submit(new SetStorage{data, StorageMode::Embedded});
+    // The embedded table, edited: no file holds it
+    CommandDispatcher<>{dc.commandStack}.submit(new EditCell{data, 0, 0, Cell{{42.f}, {}}});
+    const TablePtr embedded = data.table();
+    REQUIRE(embedded->numeric(0, 0)[0] == 42.f);
+    QFile::remove(first);
+    SettingsTabs tabs{data, dc, nullptr};
+    REQUIRE(waitFor([&] { return !tabs.busy(); }));
+
+    const auto firstState = [&] {
+      CHECK(data.source() == first);
+      CHECK(data.storage() == StorageMode::Embedded);
+      CHECK(data.status() == ProcessModel::Status::Ready);
+      CHECK(data.table() == embedded);
+      CHECK(outletNames(data) == QStringList{"a", "b"});
+    };
+
+    SECTION("embedded too")
+    {
+      const int before = stack.currentIndex();
+      AnswerBox answer{"embedNewFile"};
+      chooseFile(tabs, second);
+      CHECK(answer.asked);
+      CHECK(answer.text == "Embed second.csv or link it?");
+      waitLoaded(data);
+      CHECK(stack.currentIndex() == before + 1);
+      CHECK(data.source() == second);
+      CHECK(data.storage() == StorageMode::Embedded);
+      CHECK(data.embedsTable());
+      CHECK(data.table()->rows == 3);
+      CHECK(outletNames(data) == QStringList{"c"});
+      // Saved: the new table in the document
+      CHECK(score::test::save_as_json(*doc).contains("\"Storage\":1"));
+
+      stack.undo();
+      score::test::run_events_for(100);
+      firstState();
+      stack.redo();
+      waitLoaded(data);
+      CHECK(data.storage() == StorageMode::Embedded);
+      CHECK(data.table()->rows == 3);
+      CHECK(outletNames(data) == QStringList{"c"});
+      stack.undo();
+      score::test::run_events_for(100);
+      firstState();
+    }
+    SECTION("linked")
+    {
+      const int before = stack.currentIndex();
+      AnswerBox answer{"linkNewFile"};
+      chooseFile(tabs, second);
+      CHECK(answer.asked);
+      waitLoaded(data);
+      CHECK(stack.currentIndex() == before + 1);
+      CHECK(data.source() == second);
+      CHECK(data.storage() == StorageMode::Reference);
+      CHECK(data.table()->rows == 3);
+      stack.undo();
+      score::test::run_events_for(100);
+      firstState();
+    }
+    SECTION("cancelled: nothing")
+    {
+      const int before = stack.currentIndex();
+      AnswerBox answer{""};
+      chooseFile(tabs, second);
+      CHECK(answer.asked);
+      score::test::run_events_for(100);
+      CHECK(stack.currentIndex() == before);
+      firstState();
+    }
   });
 }
 

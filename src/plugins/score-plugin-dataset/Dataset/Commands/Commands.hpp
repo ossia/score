@@ -137,6 +137,12 @@ class SCORE_PLUGIN_DATASET_EXPORT SetStorage final : public score::Command
   SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetStorage, "Embed data")
 public:
   SetStorage(const ProcessModel& p, StorageMode s);
+  //! Embeds the table of the read in flight, once read: another file chosen
+  //! for an embedded process, embedded too. Redone, the file is read again.
+  struct TableBeingRead
+  {
+  };
+  SetStorage(const ProcessModel& p, TableBeingRead);
   ~SetStorage() override;
 
   void undo(const score::DocumentContext& ctx) const override;
@@ -149,6 +155,7 @@ private:
   Path<ProcessModel> m_path;
   StorageMode m_old{}, m_new{};
   TablePtr m_embedded;
+  bool m_beingRead{};
 };
 
 /**
@@ -282,6 +289,15 @@ class ChangeFile final : public score::AggregateCommand
 {
   SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), ChangeFile, "Change data file")
 };
+
+//! Another file for @p p, read with @p r, as one ChangeFile step: with
+//! @p groups in place of the process's when given. An embedded process
+//! embeds the new file too when @p embed, else it is linked; a linked one
+//! stays linked.
+SCORE_PLUGIN_DATASET_EXPORT
+void changeFile(
+    const ProcessModel& p, const score::DocumentContext& ctx, const QString& source,
+    const Recipe& r, bool embed, const ColumnGroups* groups = nullptr);
 
 /**
  * @brief A property that decides the outlets: columns, row output, flags.
