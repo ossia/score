@@ -82,6 +82,8 @@
 
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/hash_map.hpp>
+#include <ossia/detail/small_vector.hpp>
 #include <ossia/editor/scenario/time_interval.hpp>
 #include <ossia/editor/scenario/time_process.hpp>
 #include <ossia/network/common/destination_qualifiers.hpp>
@@ -352,7 +354,7 @@ bool RecordSession::addSource(const Process::Port& port)
   else if(texture)
     s->values = std::make_shared<ValueTake>(16);
   else
-    s->values = std::make_shared<ValueTake>(65536);
+    s->values = std::make_shared<ValueTake>(valueTakeCapacity);
   m_sources.push_back(std::move(s));
   return true;
 }
@@ -380,22 +382,21 @@ bool RecordSession::addAddress(const State::Address& address)
 
   auto* node = Device::try_getNodeFromAddress(devices->rootNode(), address);
   auto* param = parameterOf(m_ctx, address);
-  if(!(node && node->is<Device::AddressSettings>()) && !param)
+  // A node that only groups others holds no value: nothing comes to it
+  const bool explorerAddress = node && node->is<Device::AddressSettings>()
+                               && node->get<Device::AddressSettings>().ioType.has_value();
+  if(!param && !explorerAddress)
     return false;
 
   auto s = std::make_unique<Source>();
   s->address = address;
-  if(node && node->is<Device::AddressSettings>())
-  {
-    const auto& settings = node->get<Device::AddressSettings>();
-    s->unit = settings.unit;
-    s->initial = settings.value;
-  }
+  const Device::AddressSettings* settings
+      = node && node->is<Device::AddressSettings>() ? &node->get<Device::AddressSettings>()
+                                                     : nullptr;
+  if(settings)
+    s->unit = settings->unit;
   else
-  {
     s->unit = param->get_unit();
-    s->initial = param->value();
-  }
   s->prefix = prefixFor(address);
   // An audio input is recorded as sound, a camera as video, anything else as
   // its values
@@ -416,7 +417,12 @@ bool RecordSession::addAddress(const State::Address& address)
   else
   {
     s->type = Process::PortType::Message;
-    s->values = std::make_shared<ValueTake>(65536);
+    s->values = std::make_shared<ValueTake>(valueTakeCapacity);
+    // What it holds now, which its take starts with: the device's value, as
+    // the explorer only knows those of the addresses it shows, or of when the
+    // document was saved. Only for values: an audio or texture parameter is
+    // not read from here.
+    s->initial = param ? param->value() : settings ? settings->value : ossia::value{};
   }
   m_sources.push_back(std::move(s));
   return true;
@@ -802,6 +808,10 @@ void RecordSession::updateLiveTakes()
 {
   // What the writer thread collected; it is not waited for
   std::unique_lock lock{m_drainLock, std::try_to_lock};
+  // Told once the writer can drain again: the views draw them meanwhile
+  auto& changed = m_changedTakes;
+  changed.clear();
+  changed.reserve(m_sources.size());
   for(auto& s : m_sources)
   {
     auto* live = s->live.get();
@@ -823,7 +833,7 @@ void RecordSession::updateLiveTakes()
             s->box->duration.playPercentage()
             * double(s->box->duration.defaultDuration().impl));
       live->start = live->end = at + s->liveShift;
-      live->changed();
+      changed.push_back(live);
       continue;
     }
     live->start = s->startDate() + s->liveShift;
@@ -864,12 +874,14 @@ void RecordSession::updateLiveTakes()
       }
       if(s->values && s->type != Process::PortType::Texture)
       {
+        live->changedFrom = std::numeric_limits<int64_t>::max();
         for(; s->valuesShown < s->valueEvents.size(); s->valuesShown++)
         {
           const auto& ev = s->valueEvents[s->valuesShown];
-          if(auto n = numbersOf(ev.value))
-            for(std::size_t c = 0; c < n->size(); c++)
-              live->values.push_back({ev.date + s->liveShift, (*n)[c], int(c)});
+          if(const auto n = numberCount(ev.value))
+            for(std::size_t c = 0; c < *n; c++)
+              if(const auto v = numberOf(ev.value, int(c)))
+                live->addValue(ev.date + s->liveShift, *v, int(c));
         }
       }
     }
@@ -877,8 +889,12 @@ void RecordSession::updateLiveTakes()
     if(s->video)
       live->frames = s->video->frames();
 #endif
-    live->changed();
+    changed.push_back(live);
   }
+  if(lock.owns_lock())
+    lock.unlock();
+  for(auto* live : changed)
+    live->changed();
 }
 
 void RecordSession::touch()
@@ -1166,15 +1182,33 @@ void RecordSession::listenToDevices()
   auto* devices = m_ctx.findPlugin<Explorer::DeviceDocumentPlugin>();
   if(!devices)
     return;
+  // What each device was asked to listen to, copied once per device
+  struct Requested
+  {
+    Device::DeviceInterface* device{};
+    ossia::hash_set<State::Address> addresses;
+  };
+  ossia::small_vector<Requested, 2> requested;
+  m_sourcesOfAddress.clear();
+  m_sourcesOfAddress.reserve(m_sources.size());
   for(auto& s : m_sources)
   {
     if(s->port)
       continue;
+    m_sourcesOfAddress[s->address].push_back(s.get());
     auto* dev = devices->list().findDevice(s->address.device);
     if(!dev || !dev->connected())
       continue;
-    const auto requested = dev->listeningRequests();
-    if(!ossia::contains(requested, s->address))
+    auto* req = ossia::ptr_find_if(requested, [dev](const auto& r) { return r.device == dev; });
+    if(!req)
+    {
+      req = &requested.emplace_back();
+      req->device = dev;
+      const auto before = dev->listeningRequests();
+      req->addresses.reserve(before.size() + m_sources.size());
+      req->addresses.insert(before.begin(), before.end());
+    }
+    if(req->addresses.insert(s->address).second)
     {
       // Only what comes from now on: the value it holds does not start a take
       dev->setListening(s->address, true, false);
@@ -1201,6 +1235,7 @@ void RecordSession::stopListening()
   }
   m_listened.clear();
   m_listeningAdded.clear();
+  m_sourcesOfAddress.clear();
 }
 
 void RecordSession::deviceValue(const State::Address& addr, const ossia::value& v)
@@ -1214,14 +1249,12 @@ void RecordSession::firstValue(const State::Address& addr, const ossia::value& v
 {
   if(!m_running || m_recordersCreated)
     return;
-  bool ours = false;
-  for(auto& s : m_sources)
-    if(!s->port && s->address == addr)
-    {
-      s->pending = v;
-      ours = true;
-    }
-  if(!ours || m_firstReceived)
+  auto it = m_sourcesOfAddress.find(addr);
+  if(it == m_sourcesOfAddress.end())
+    return;
+  for(auto* s : it->second)
+    s->pending = v;
+  if(m_firstReceived)
     return;
   m_firstReceived = true;
   if(m_playOnFirst)

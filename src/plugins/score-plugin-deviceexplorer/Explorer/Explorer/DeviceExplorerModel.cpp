@@ -73,8 +73,38 @@ DeviceExplorerModel::DeviceExplorerModel(DeviceDocumentPlugin& plug, QObject* pa
 {
   this->setObjectName("DeviceExplorerModel");
 
+  // The nodes found for addresses: any structural change may delete them or
+  // move them in the tree, a rename change their address. Values (the other
+  // columns) do not.
+  auto forget = [this] { m_nodeOfAddress.clear(); };
+  connect(this, &QAbstractItemModel::rowsAboutToBeRemoved, this, forget);
+  connect(this, &QAbstractItemModel::rowsRemoved, this, forget);
+  connect(this, &QAbstractItemModel::rowsInserted, this, forget);
+  connect(this, &QAbstractItemModel::rowsAboutToBeMoved, this, forget);
+  connect(this, &QAbstractItemModel::rowsMoved, this, forget);
+  connect(this, &QAbstractItemModel::modelAboutToBeReset, this, forget);
+  connect(this, &QAbstractItemModel::modelReset, this, forget);
+  connect(this, &QAbstractItemModel::layoutAboutToBeChanged, this, forget);
+  connect(this, &QAbstractItemModel::layoutChanged, this, forget);
+  connect(
+      this, &QAbstractItemModel::dataChanged, this,
+      [this](const QModelIndex& topLeft, const QModelIndex&) {
+    if(topLeft.column() <= int(Column::Name))
+      m_nodeOfAddress.clear();
+  });
+
   beginResetModel();
   endResetModel();
+}
+
+Device::Node* DeviceExplorerModel::findNode(const State::Address& addr) const
+{
+  if(auto it = m_nodeOfAddress.find(addr); it != m_nodeOfAddress.end())
+    return it->second;
+  auto n = Device::try_getNodeFromAddress(m_rootNode, addr);
+  if(n)
+    m_nodeOfAddress.emplace(addr, n);
+  return n;
 }
 
 DeviceExplorerModel::~DeviceExplorerModel() { }

@@ -1,6 +1,8 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "CurveView.hpp"
+#include <Curve/Segment/CurveSegmentModel.hpp>
+#include <Curve/Segment/PointArray/PointArraySegment.hpp>
 
 #include <Process/Style/ScenarioStyle.hpp>
 
@@ -81,7 +83,7 @@ void View::paint(
     painter->setPen(
         m_presenter->m_enabled ? style.PenDataset : style.PenDatasetDisabled);
 
-    if(m_model->points().size() < 2)
+    if(m_model->segments().empty())
       return;
 
     drawEnvelope(*painter, option ? option->exposedRect : boundingRect());
@@ -166,47 +168,106 @@ void View::drawEnvelope(QPainter& painter, QRectF exposed)
 
   if(m_pyramidDirty)
   {
-    m_pyramid.build(pts.size(), [&](std::size_t i) { return pts[i]->pos().y(); });
-    m_xs.resize(pts.size());
-    for(std::size_t i = 0; i < pts.size(); i++)
-      m_xs[i] = pts[i]->pos().x();
+    // Through the segments, not only their ends: a curved segment is sampled,
+    // a sampled one gives its samples, so that the curve drawn without views
+    // has the shape it has with them
+    auto& shape = m_shape;
+    shape.clear();
+    shape.reserve(pts.size() + 16);
+    m_chains.clear();
+    for(const SegmentModel* seg : m_model->sortedSegments())
+    {
+      const QPointF a = seg->start(), b = seg->end();
+      // Not from where the one before ends: another chain, after a hole
+      if(shape.empty() || shape.back() != a)
+      {
+        if(!m_chains.empty())
+          m_chains.back().second = shape.size();
+        m_chains.emplace_back(shape.size(), shape.size());
+        shape.push_back(a);
+      }
+      if(auto* sampled = qobject_cast<const PointArraySegment*>(seg))
+      {
+        for(const auto& p : sampled->mappedPoints())
+          if(p.x() > a.x() && p.x() < b.x())
+            shape.push_back(p);
+      }
+      else if(b.x() > a.x())
+      {
+        const auto lerp = [&](double x) {
+          return a.y() + (x - a.x()) / (b.x() - a.x()) * (b.y() - a.y());
+        };
+        const auto curved = [&] {
+          for(double t : {0.25, 0.5, 0.75})
+          {
+            const double x = a.x() + t * (b.x() - a.x());
+            if(std::abs(seg->valueAt(x) - lerp(x)) > 1e-6)
+              return true;
+          }
+          return false;
+        }();
+        if(curved)
+        {
+          constexpr int steps = 32;
+          for(int k = 1; k < steps; k++)
+          {
+            const double x = a.x() + (b.x() - a.x()) * k / steps;
+            shape.emplace_back(x, seg->valueAt(x));
+          }
+        }
+      }
+      shape.push_back(b);
+    }
+    if(!m_chains.empty())
+      m_chains.back().second = shape.size();
+    m_pyramid.build(shape.size(), [&](std::size_t i) { return shape[i].y(); });
+    m_xs.resize(shape.size());
+    for(std::size_t i = 0; i < shape.size(); i++)
+      m_xs[i] = shape[i].x();
     m_pyramidDirty = false;
   }
 
   const double device = std::abs(painter.deviceTransform().m11());
-  const auto cols = pixelColumns(exposed.left(), exposed.right(), device);
+  const auto cols = score::pixelColumns(exposed.left(), exposed.right(), device);
   if(cols.count <= 0)
     return;
   const double x0 = cols.first / sz.width();
   const double x1 = (cols.first + cols.count * cols.width) / sz.width();
-  auto x = [this](std::size_t i) { return m_xs[i]; };
-  auto y = [this](std::size_t i) { return double(m_pyramid.value(i)); };
 
   // More points than pixels: a waveform, one line per pixel column. Decided
   // for the whole curve, so that a partial repaint draws as the full one.
   if(double(m_xs.size()) > 2. * sz.width() * device)
   {
     static std::vector<QLineF> lines;
-    envelopeColumns(
-        m_xs.size(), x, y, m_pyramid, 0, x0, cols.width / sz.width(), cols.count,
-        lines);
-    for(auto& l : lines)
-      l = {l.x1() * sz.width(), (1. - l.y1()) * sz.height(), l.x2() * sz.width(),
-           (1. - l.y2()) * sz.height()};
-
     QPen pen{painter.pen().color(), 0.};
     pen.setCosmetic(true);
     painter.setRenderHint(QPainter::Antialiasing, false);
     painter.setPen(pen);
-    painter.drawLines(lines.data(), int(lines.size()));
+    for(const auto& [first, last] : m_chains)
+    {
+      const auto cx = [&](std::size_t i) { return m_xs[first + i]; };
+      const auto cy = [&](std::size_t i) { return double(m_pyramid.value(first + i)); };
+      score::envelopeColumns(
+          last - first, cx, cy, m_pyramid, first, x0, cols.width / sz.width(), cols.count,
+          lines);
+      for(auto& l : lines)
+        l = {l.x1() * sz.width(), (1. - l.y1()) * sz.height(), l.x2() * sz.width(),
+             (1. - l.y2()) * sz.height()};
+      painter.drawLines(lines.data(), int(lines.size()));
+    }
     return;
   }
 
   static std::vector<QPointF> line;
-  envelope(m_xs.size(), x, y, m_pyramid, 0, x0, x1, cols.count, line);
-  for(auto& p : line)
-    p = {p.x() * sz.width(), (1. - p.y()) * sz.height()};
-  painter.drawPolyline(line.data(), int(line.size()));
+  for(const auto& [first, last] : m_chains)
+  {
+    const auto cx = [&](std::size_t i) { return m_xs[first + i]; };
+    const auto cy = [&](std::size_t i) { return double(m_pyramid.value(first + i)); };
+    score::envelope(last - first, cx, cy, m_pyramid, first, x0, x1, cols.count, line);
+    for(auto& p : line)
+      p = {p.x() * sz.width(), (1. - p.y()) * sz.height()};
+    painter.drawPolyline(line.data(), int(line.size()));
+  }
 }
 
 void View::setDefaultWidth(double w) noexcept

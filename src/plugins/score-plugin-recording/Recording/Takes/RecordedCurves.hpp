@@ -1,4 +1,5 @@
 #pragma once
+#include <Curve/Segment/PointArray/PointArraySegment.hpp>
 #include <Curve/Segment/CurveSegmentData.hpp>
 
 #include <Recording/Engine/ValueRecorder.hpp>
@@ -35,6 +36,9 @@ struct CurveOptions
   //! Fewer points, as the Pen tool does, with the Recording settings' ratio
   bool simplify{true};
   double simplificationRatio{10.};
+  //! Above this many points, a curve is one sampled segment, as an imported
+  //! file's is
+  std::size_t editableMax{Curve::editableSegmentsMax};
 
   //! As the settings say curves are recorded
   SCORE_PLUGIN_RECORDING_EXPORT

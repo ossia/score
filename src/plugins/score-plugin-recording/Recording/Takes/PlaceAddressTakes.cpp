@@ -24,16 +24,15 @@
 #include <Automation/Commands/InitAutomation.hpp>
 #include <Recording/Takes/RecordedValues.hpp>
 
+#include <ossia/detail/hash_map.hpp>
 #include <ossia/network/dataspace/dataspace.hpp>
 
 #include <algorithm>
 #include <limits>
-#include <map>
 
 namespace Recording
 {
-std::map<int64_t, State::MessageList>
-mergeMessages(std::map<int64_t, State::MessageList> by_date, CurveOptions curves)
+MessagesByDate mergeMessages(MessagesByDate by_date, CurveOptions curves)
 {
   // As exact as can be, or not simplified: every message where it came
   if(!curves.simplify || curves.simplificationRatio >= maxSimplificationRatio)
@@ -43,25 +42,73 @@ mergeMessages(std::map<int64_t, State::MessageList> by_date, CurveOptions curves
   const int64_t window = std::max<int64_t>(
       1, int64_t(double(ossia::flicks_per_second<int64_t>)
                  / std::max(1., curves.simplificationRatio)));
-  std::map<int64_t, State::MessageList> merged;
-  auto current = merged.end();
-  for(auto& [date, messages] : by_date)
+  auto dates = std::move(by_date).extract_sequence();
+  MessagesByDate::sequence_type merged;
+  merged.reserve(dates.size());
+  //! Where each address is in the list of the current window
+  ossia::hash_map<State::AddressAccessor, std::size_t> index;
+  for(auto& [date, messages] : dates)
   {
-    if(current == merged.end() || date - current->first >= window)
-      current = merged.emplace(date, State::MessageList{}).first;
-    auto& list = current->second;
+    if(merged.empty() || date - merged.back().first >= window)
+    {
+      merged.emplace_back(date, State::MessageList{});
+      index.clear();
+    }
+    auto& list = merged.back().second;
     for(auto& m : messages)
     {
-      auto it = std::find_if(list.begin(), list.end(), [&](const State::Message& o) {
-        return o.address == m.address;
-      });
-      if(it != list.end())
-        it->value = std::move(m.value);
-      else
+      if(auto [it, added] = index.try_emplace(m.address, list.size()); added)
         list.push_back(std::move(m));
+      else
+        list[it->second].value = std::move(m.value);
     }
   }
-  return merged;
+  MessagesByDate r;
+  r.adopt_sequence(boost::container::ordered_unique_range, std::move(merged));
+  return r;
+}
+
+MessagesByDate messagesByDate(std::span<const AddressTake* const> takes, int64_t start)
+{
+  // Each value with its date, in the order of the takes and their values,
+  // which the stable sort keeps at a date
+  struct Value
+  {
+    int64_t date;
+    const AddressTake* take;
+    const ossia::value* value;
+  };
+  std::size_t count = 0;
+  for(const auto* t : takes)
+    count += t->events.size();
+  std::vector<Value> values;
+  values.reserve(count);
+  for(const auto* t : takes)
+    for(const auto& e : t->events)
+      values.push_back({std::max<int64_t>(0, e.date - start), t, &e.value});
+  std::stable_sort(values.begin(), values.end(), [](const Value& a, const Value& b) {
+    return a.date < b.date;
+  });
+
+  std::size_t dates = 0;
+  for(std::size_t i = 0; i < values.size(); i++)
+    dates += i == 0 || values[i].date != values[i - 1].date;
+  MessagesByDate::sequence_type seq;
+  seq.reserve(dates);
+  for(std::size_t i = 0; i < values.size();)
+  {
+    std::size_t end = i + 1;
+    while(end < values.size() && values[end].date == values[i].date)
+      end++;
+    auto& list = seq.emplace_back(values[i].date, State::MessageList{}).second;
+    list.reserve(end - i);
+    for(; i < end; i++)
+      list.push_back(
+          State::Message{State::AddressAccessor{values[i].take->address}, *values[i].value});
+  }
+  MessagesByDate r;
+  r.adopt_sequence(boost::container::ordered_unique_range, std::move(seq));
+  return r;
 }
 
 QPointF takeNodePosition(const Scenario::IntervalModel& box, std::optional<QPointF> asked)
@@ -91,11 +138,18 @@ namespace
 struct Placer
 {
   std::optional<QPointF> pos;
+  //! Where the last one went: the next goes under it. Searching from the top
+  //! of the box again for each would go past all the takes placed so far.
+  std::optional<QPointF> last;
   Process::ProcessModel* operator()(
       Scenario::Command::Macro& macro, const Scenario::IntervalModel& box,
       const Process::ProcessData& data)
   {
-    return macro.createProcessInNewSlot(box, data, takeNodePosition(box, pos));
+    const QPointF at = last ? freeNodePosition(box, *last) : takeNodePosition(box, pos);
+    auto* p = macro.createProcessInNewSlot(box, data, at);
+    if(p)
+      last = p->position();
+    return p;
   }
 };
 
@@ -132,12 +186,7 @@ void placeMessages(
     const std::vector<const AddressTake*>& takes, int64_t start, int64_t offset,
     CurveOptions curves, Placer& place)
 {
-  // The values by date, in the order they came
-  std::map<int64_t, State::MessageList> by_date;
-  for(const auto* t : takes)
-    for(const auto& e : t->events)
-      by_date[std::max<int64_t>(0, e.date - start)].push_back(
-          State::Message{State::AddressAccessor{t->address}, e.value});
+  auto by_date = messagesByDate(takes, start);
   if(by_date.empty())
     return;
   by_date = mergeMessages(std::move(by_date), curves);

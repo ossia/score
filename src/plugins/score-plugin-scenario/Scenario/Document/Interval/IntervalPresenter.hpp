@@ -93,6 +93,9 @@ protected:
   //! Where a process shows in this box, if it does
   std::optional<QRectF> layerRect(const QObject& process) const;
   void layoutLiveTakes();
+  //! Once for all the takes added or removed in one pass of the event loop:
+  //! a session adds all of its takes at once
+  void layoutLiveTakesLater();
 
   void updateChildren();
   void updateBraces();
@@ -107,6 +110,7 @@ protected:
 
   std::vector<SlotPresenter> m_slots;
   std::vector<QPointer<Process::LiveTakeSpan>> m_liveTakes;
+  bool m_liveTakesLayoutPending{};
 };
 
 template <typename T>

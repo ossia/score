@@ -68,7 +68,7 @@ public:
   LayerData& operator=(LayerData&&) noexcept = default;
   LayerData(const Process::ProcessModel* m);
 
-  Process::LayerPresenter* mainPresenter() const noexcept;
+  SCORE_PLUGIN_SCENARIO_TEST_EXPORT Process::LayerPresenter* mainPresenter() const noexcept;
   SCORE_PLUGIN_SCENARIO_EXPORT Process::LayerView* mainView() const noexcept;
 
   void cleanup();

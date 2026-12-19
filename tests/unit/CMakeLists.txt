@@ -1618,6 +1618,12 @@ score_add_test(test_unit_device_tree_reload
   APP
   PLUGINS score_plugin_deviceexplorer score_lib_device score_lib_state)
 
+# A value reported for an address reaches the node it names, and only it
+score_add_test(test_unit_explorer_value_lookup
+  SOURCES ExplorerValueLookupTest.cpp
+  APP
+  PLUGINS score_plugin_deviceexplorer score_lib_device score_lib_state)
+
 # Cancelling a Learn takes back what it added without taking the device down.
 score_add_test(test_unit_learn_rollback
   SOURCES LearnRollbackTest.cpp
@@ -3659,6 +3665,13 @@ if(TARGET score_plugin_recording)
   score_add_test(test_unit_recorded_curves
     SOURCES RecordedCurvesTest.cpp
     PLUGINS score_plugin_recording score_plugin_curve)
+
+  # Values recorded into an automation: a long run is one sampled segment.
+  score_add_test(test_unit_recorded_splice
+    SOURCES RecordedSpliceTest.cpp
+    APP
+    PLUGINS score_plugin_recording score_plugin_curve score_plugin_automation
+      score_plugin_scenario score_plugin_engine score_lib_process)
 
   # The count-in of a recording: the metronome while the takes wait.
   score_add_test(test_unit_record_count_in

@@ -296,7 +296,7 @@ TEST_CASE("Values recorded into a looping automation across its loop end", "[rec
 TEST_CASE("Messages recorded densely are merged as curves are simplified", "[recording][messages][merge]")
 {
   // A second of two addresses at 1 kHz
-  std::map<int64_t, State::MessageList> by_date;
+  MessagesByDate by_date;
   const State::Address a{"dev", {"a"}}, b{"dev", {"b"}};
   for(int i = 0; i < 1000; i++)
   {

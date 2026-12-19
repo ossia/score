@@ -10,6 +10,9 @@
 
 #include <Scenario/Palette/ScenarioPoint.hpp>
 
+#include <ossia/detail/hash_map.hpp>
+#include <ossia/detail/small_vector.hpp>
+
 #include <nano_signal_slot.hpp>
 
 #include <QElapsedTimer>
@@ -41,6 +44,7 @@ namespace Process
 struct ProcessData;
 class Port;
 class ProcessModel;
+class LiveTake;
 }
 namespace Scenario
 {
@@ -221,6 +225,8 @@ private:
   const score::DocumentContext& m_ctx;
   RecordOptions m_options;
   std::vector<std::unique_ptr<Source>> m_sources;
+  //! The live takes updateLiveTakes changed, kept from one tick to the next
+  std::vector<Process::LiveTake*> m_changedTakes;
   std::vector<Take> m_takes;
   QTimer m_poll;
   std::thread m_writer;
@@ -251,6 +257,8 @@ private:
   // Waiting for the first value, while stopped
   std::vector<QPointer<Device::DeviceInterface>> m_listened;
   std::vector<State::Address> m_listeningAdded;
+  //! The sources of each address listened to: a first value finds them at once
+  ossia::hash_map<State::Address, ossia::small_vector<Source*, 1>> m_sourcesOfAddress;
   bool m_firstReceived{false};
 
   // Recording into an automation: it is silent meanwhile

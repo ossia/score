@@ -1,5 +1,5 @@
 #pragma once
-#include <Curve/Envelope.hpp>
+#include <score/graphics/Envelope.hpp>
 #include <Curve/Segment/CurveSegmentModel.hpp>
 
 #include <score/serialization/VisitorCommon.hpp>
@@ -104,6 +104,11 @@ public:
   void setMaxY(double y) { max_y = y; }
 
   const PointArraySamples& points() const noexcept { return *m_points; }
+  //! Every sample within the segment, in curve coordinates.
+  std::vector<QPointF> mappedPoints() const;
+  //! This segment as data, alone in a curve, its ends at its first and last
+  //! samples: its samples are shared, not copied.
+  SegmentData sharedSegmentData() const;
   void setData(const PointArraySegmentData& dat);
   void setSpecificData(const QVariant& data) override;
   bool specificDataEquals(const QVariant& data) const noexcept override;
@@ -128,8 +133,6 @@ public:
 
 private:
   PointArraySamples& editPoints();
-  //! Every sample within the segment, in curve coordinates.
-  std::vector<QPointF> mappedPoints() const;
 
   // Coordinates in {x, y}.
   double min_x{}, max_x{};
@@ -140,8 +143,8 @@ private:
   std::shared_ptr<const PointArraySamples> m_points;
   mutable int m_dataResolution{-1};
   //! The pyramid of the current samples, built on first use.
-  const MinMaxPyramid& pyramid() const;
-  mutable MinMaxPyramid m_pyramid;
+  const score::MinMaxPyramid& pyramid() const;
+  mutable score::MinMaxPyramid m_pyramid;
   // The samples it was built from: a weak_ptr is never equal to a later
   // buffer, even one allocated at the same address. Reset on in-place edits.
   mutable std::weak_ptr<const PointArraySamples> m_pyramidOf;
@@ -152,12 +155,63 @@ private:
 SCORE_PLUGIN_CURVE_EXPORT
 void setSegmentExtent(SegmentData& seg, QPointF start, QPointF end);
 
-//! A curve through `values`, each in [0, 1], evenly spaced over [0, 1]: linear
-//! segments that can be edited one by one, or above `editable_max` values a
-//! single sampled segment. Non-finite values are skipped.
+//! Above this many points, a curve made from data (an imported file, a
+//! recording) is one sampled segment rather than segments edited one by one.
+//! It is also the most points a curve has views of to be edited with
+//! (Curve::Presenter): every curve that is points can be edited by them.
+inline constexpr std::size_t editableSegmentsMax = 3000;
+
+//! The kind of the segments of a curve that can be edited one by one
+enum class EditableSegments
+{
+  Linear,
+  Power
+};
+
+//! Points read where they are, `points(i)` for i in [0, size): a sequence of
+//! the caller's, of any layout, for as long as the call it is given to.
+struct PointsRef
+{
+  std::size_t size{};
+  const void* object{};
+  QPointF (*read)(const void*, std::size_t){};
+  QPointF operator()(std::size_t i) const { return read(object, i); }
+
+  template <typename F>
+  static PointsRef of(std::size_t n, const F& at) noexcept
+  {
+    return {n, &at, [](const void* o, std::size_t i) {
+              return QPointF((*static_cast<const F*>(o))(i));
+            }};
+  }
+};
+
+//! A curve through `points`, in curve coordinates (x and y in [0, 1]) and in
+//! increasing x: segments that can be edited one by one, or above
+//! `editable_max` points a single sampled segment over the same span. The
+//! points need not be evenly spaced. Non-finite points are skipped; two points
+//! at the same x are a vertical jump, which the sampled segment keeps (at its
+//! first x: the later value, the segment starting there). The points are read
+//! where they are: the samples are the only copy made of them.
 SCORE_PLUGIN_CURVE_EXPORT
-std::vector<SegmentData>
-curveFromSamples(std::span<const float> values, std::size_t editable_max = 10000);
+std::vector<SegmentData> curveFromPoints(
+    PointsRef points, std::size_t editable_max = editableSegmentsMax,
+    EditableSegments kind = EditableSegments::Linear);
+
+inline std::vector<SegmentData> curveFromPoints(
+    std::span<const QPointF> points, std::size_t editable_max = editableSegmentsMax,
+    EditableSegments kind = EditableSegments::Linear)
+{
+  return curveFromPoints(
+      PointsRef::of(points.size(), [points](std::size_t i) { return points[i]; }),
+      editable_max, kind);
+}
+
+//! A curve through `values`, each in [0, 1], evenly spaced over [0, 1]: see
+//! curveFromPoints.
+SCORE_PLUGIN_CURVE_EXPORT
+std::vector<SegmentData> curveFromSamples(
+    std::span<const float> values, std::size_t editable_max = editableSegmentsMax);
 
 //! Linear segments that follow a point array within `tolerance` in y, as a
 //! chain with fresh ids from `ids`, in place of `pointArray`.

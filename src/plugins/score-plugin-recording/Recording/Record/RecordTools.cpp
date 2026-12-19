@@ -39,6 +39,22 @@ bool rootHasParameter(const Device::Node& node, Explorer::DeviceDocumentPlugin& 
   auto* ossia_dev = dev ? dev->getDevice() : nullptr;
   return ossia_dev && ossia_dev->get_root_node().get_parameter();
 }
+//! An address that holds a value: the device's node has a parameter. A node
+//! that only groups others (/blob of /blob/1/x) receives nothing to record.
+bool holdsValue(const Device::Node& node, Explorer::DeviceDocumentPlugin& devices)
+{
+  if(!node.is<Device::AddressSettings>())
+    return false;
+  const auto addr = Device::address(node).address;
+  auto* dev = devices.list().findDevice(addr.device);
+  if(auto* odev = dev ? dev->getDevice() : nullptr)
+  {
+    auto* n = Device::findNodeFromPath(addr.path, *odev);
+    return n && n->get_parameter();
+  }
+  // Not connected: what the explorer knows of it
+  return node.get<Device::AddressSettings>().ioType.has_value();
+}
 }
 
 bool isMidiStream(Explorer::DeviceDocumentPlugin& devices, const State::Address& address)
@@ -64,7 +80,7 @@ std::vector<State::Address> addressesToRecord(Explorer::DeviceExplorerModel& exp
   auto nodes = explorer.uniqueSelectedNodes(explorer.selectedIndexes());
   const auto recordable = [&](const Device::Node& node) {
     // Audio and texture inputs hold no value, and are recorded too
-    return node.is<Device::AddressSettings>() || rootHasParameter(node, devices)
+    return holdsValue(node, devices) || rootHasParameter(node, devices)
            || isMidiStream(devices, Device::address(node).address);
   };
   std::vector<Device::Node*> all;

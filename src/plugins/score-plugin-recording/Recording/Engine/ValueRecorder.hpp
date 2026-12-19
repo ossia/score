@@ -15,6 +15,14 @@
 
 namespace Recording
 {
+//! The values a value take holds between two drains of the session's writer
+//! (every 5 ms): an address updated at 1 kHz fills it in 8 s of a stalled
+//! writer. Allocated up front for every source; past it, values are counted as
+//! dropped and the user is told. A number or a vector is copied into it as
+//! is; a string or a list is copied with an allocation of its own, on the
+//! execution thread.
+inline constexpr std::size_t valueTakeCapacity = 8192;
+
 /**
  * What a value recorder and its session share, as MidiTake: the values are
  * pushed with their date in the box into a queue the session drains.
