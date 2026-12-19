@@ -275,6 +275,97 @@ TEST_CASE("From a port, only the processes that can be cabled to it", "[library]
   });
 }
 
+TEST_CASE("a replacement offers the processes with every port it keeps", "[library][picker]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Library::ProcessesItemModel lib{ctx, nullptr};
+    // Which inlets and outlets kinds say they have, among those that say so
+    const auto has = [](const auto& l, Process::PortType t) {
+      return l && std::find(l->begin(), l->end(), t) != l->end();
+    };
+    const Process::ProcessModelFactory* both{};    // audio in and out
+    const Process::ProcessModelFactory* inOnly{};  // audio in, no audio out
+    for(auto& f : ctx.interfaces<Process::ProcessFactoryList>())
+    {
+      const auto fl = f.flags();
+      if(!(fl & Process::ProcessFlags::SupportsTemporal)
+         || (fl & Process::ProcessFlags::Deprecated))
+        continue;
+      const auto d = f.descriptor({});
+      if(!d.inlets || !d.outlets)
+        continue;
+      const bool in = has(d.inlets, Process::PortType::Audio);
+      const bool out = has(d.outlets, Process::PortType::Audio);
+      if(in && out && !both)
+        both = &f;
+      if(in && !out && !inOnly)
+        inOnly = &f;
+    }
+    REQUIRE(both);
+    REQUIRE(inOnly);
+
+    Library::PickerOptions options;
+    options.requiredPorts = {
+        {Process::PortType::Audio, true}, {Process::PortType::Audio, false}};
+    Library::ProcessPicker picker{
+        ctx, lib, Process::ProcessFlags::SupportsTemporal, {}, nullptr, options};
+    picker.setSearch(both->prettyName());
+    CHECK(picker.processes().contains(both->prettyName()));
+    // An inlet of the kind is not enough: the outlet is required too
+    picker.setSearch(inOnly->prettyName());
+    CHECK_FALSE(picker.processes().contains(inOnly->prettyName()));
+
+    // Its tag takes the requirement away
+    auto clear = picker.findChild<QToolButton*>("ProcessPickerChipClear");
+    REQUIRE(clear);
+    clear->click();
+    CHECK(clear->parentWidget()->isHidden());
+    picker.setSearch(inOnly->prettyName());
+    CHECK(picker.processes().contains(inOnly->prettyName()));
+  });
+}
+
+TEST_CASE("a replacement keeps the cables of the first ports only if they are of the kind", "[library][picker]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Library::ProcessesItemModel lib{ctx, nullptr};
+    // Audio in first, and audio in after something else
+    const Process::ProcessModelFactory* first{};
+    const Process::ProcessModelFactory* later{};
+    for(auto& f : ctx.interfaces<Process::ProcessFactoryList>())
+    {
+      const auto fl = f.flags();
+      if(!(fl & Process::ProcessFlags::SupportsTemporal)
+         || (fl & Process::ProcessFlags::Deprecated))
+        continue;
+      const auto d = f.descriptor({});
+      if(!d.inlets || d.inlets->empty())
+        continue;
+      const auto& in = *d.inlets;
+      if(in.front() == Process::PortType::Audio && !first)
+        first = &f;
+      if(in.front() != Process::PortType::Audio
+         && std::find(in.begin(), in.end(), Process::PortType::Audio) != in.end()
+         && !later)
+        later = &f;
+    }
+    REQUIRE(first);
+
+    Library::PickerOptions options;
+    options.requiredPorts = {{Process::PortType::Audio, true, true}};
+    Library::ProcessPicker picker{
+        ctx, lib, Process::ProcessFlags::SupportsTemporal, {}, nullptr, options};
+    picker.setSearch(first->prettyName());
+    CHECK(picker.processes().contains(first->prettyName()));
+    if(later)
+    {
+      INFO(later->prettyName().toStdString());
+      picker.setSearch(later->prettyName());
+      CHECK_FALSE(picker.processes().contains(later->prettyName()));
+    }
+  });
+}
+
 namespace
 {
 //! A preset of the automation, as the library has them
