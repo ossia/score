@@ -5359,6 +5359,26 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
        || computeDynamicSlotFingerprint() != m_cachedDynamicSlotFingerprint)
       return false;
 
+    // A producer material whose slot was freed since the last rebuild is
+    // given a loader slot by the full path: the draws still name the freed
+    // slot, which another producer may now hold. The walk does not record
+    // material slots among its live ones, so this is checked here.
+    if(m_registry)
+    {
+      const auto lostItsSlot = [&](const ossia::material_component* mat) {
+        return mat && mat->raw_slot.size != 0 && !m_registry->isLive(mat->raw_slot)
+               && !m_loaderMaterialSlots.contains(mat);
+      };
+      for(const auto& dc : fs.draws)
+        if(lostItsSlot(dc.material.get()))
+          return false;
+      for(const auto& inst : fs.instances)
+        if(inst.instance && inst.instance->prototype)
+          for(const auto& prim : inst.instance->prototype->primitives)
+            if(lostItsSlot(prim.material.get()))
+              return false;
+    }
+
     // Loader lights keep the slots the last rebuild gave them; their position
     // among the lights follows the other inputs.
     for(const auto& ll : fs.loaderLights)
@@ -5468,7 +5488,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     }
 
     bool needsRebuild = !m_outputSpec.meshes || !m_meshSideValid;
-    if(m_registry && m_registry->texturePool().generation != m_seenPoolGeneration)
+    const bool poolGenerationChanged
+        = m_registry && m_registry->texturePool().generation != m_seenPoolGeneration;
+    if(poolGenerationChanged)
       needsRebuild = true;
     if(this->scene.state != m_cachedSceneState)
       needsRebuild = true;
@@ -5476,11 +5498,13 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       needsRebuild = true;
 
     // Bring the flattened scene up to date when the merged scene changed:
-    // the inputs that changed are walked again, the others kept.
+    // the inputs that changed are walked again, the others kept. A pool
+    // rebuild may have freed slots an unchanged scene still names: update()
+    // checks each input's live slots then, as the full walk did.
     {
       const auto& state = this->scene.state;
       if(state != m_flatSceneState
-         || (state && state->version != m_flatSceneVersion))
+         || (state && state->version != m_flatSceneVersion) || poolGenerationChanged)
       {
         const auto inputs = this->mergedSceneInputs();
         m_flatSceneChange = std::max(
