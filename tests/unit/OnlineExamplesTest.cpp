@@ -493,3 +493,77 @@ TEST_CASE("asking again for an example being downloaded waits for that download"
   CHECK(results[1] == results[0]);
   CHECK(results[2] == results[0]);
 }
+
+TEST_CASE("a template of the site installs with the templates", "[online-examples]")
+{
+  Sandbox sb;
+  writeFile(sb.source, "a template");
+  auto entry = looperEntry(sb.source);
+  entry["id"] = "templates/vj";
+  entry["section"] = "templates";
+  entry.remove("group");
+  writeManifest(sb.manifest, std::vector<QJsonObject>{entry, looperEntry(sb.source)});
+
+  score::OnlineExamples online;
+  refresh(online);
+  REQUIRE(online.examples().size() == 2);
+  const auto& tpl = online.examples()[0].isTemplate() ? online.examples()[0]
+                                                      : online.examples()[1];
+  const auto& ex = online.examples()[0].isTemplate() ? online.examples()[1]
+                                                     : online.examples()[0];
+  REQUIRE(tpl.isTemplate());
+  CHECK_FALSE(ex.isTemplate());
+
+  // In a folder of the templates that is not scanned for them: it is listed
+  // once, as the online template. Not with the examples either.
+  CHECK(score::OnlineExamples::installFolder(tpl) == sb.library + "/Templates/score-docs/vj");
+  CHECK(score::OnlineExamples::installFolder(ex)
+        == sb.library + "/Examples/score-docs/examples/audio/looper");
+
+  const auto path = install(online, tpl, false);
+  CHECK(path == sb.library + "/Templates/score-docs/vj.score");
+  CHECK(readFile(path) == "a template");
+  CHECK(score::OnlineExamples::localPath(tpl) == path);
+  CHECK(filesIn(sb.library + "/Examples").isEmpty());
+}
+
+TEST_CASE("a download tells its progress, then that it is over", "[online-examples]")
+{
+  Sandbox sb;
+  writeFile(sb.source, QByteArray(64 * 1024, 'x'));
+  writeManifest(sb.manifest, sb.source);
+
+  score::OnlineExamples online;
+  refresh(online);
+  REQUIRE(online.examples().size() == 1);
+  const auto ex = online.examples().front();
+
+  std::vector<std::pair<qint64, qint64>> steps;
+  QObject::connect(
+      &online, &score::OnlineExamples::downloadProgress,
+      [&](const QString& id, qint64 received, qint64 total) {
+    CHECK(id == ex.id);
+    steps.emplace_back(received, total);
+  });
+
+  REQUIRE_FALSE(install(online, ex, false).isEmpty());
+  REQUIRE(steps.size() >= 2);
+  // From the start, with the size the manifest gives
+  CHECK(steps.front() == std::pair<qint64, qint64>{0, 64 * 1024});
+  for(std::size_t i = 1; i + 1 < steps.size(); i++)
+    CHECK(steps[i].first >= steps[i - 1].first);
+  // Over: the card stops showing it
+  CHECK(steps.back() == std::pair<qint64, qint64>{-1, -1});
+
+  // Installed: no download, no progress
+  steps.clear();
+  REQUIRE_FALSE(install(online, ex, false).isEmpty());
+  CHECK(steps.empty());
+
+  // A failed one is over too
+  steps.clear();
+  QFile::remove(sb.source);
+  CHECK(install(online, ex, true).isEmpty());
+  REQUIRE_FALSE(steps.empty());
+  CHECK(steps.back() == std::pair<qint64, qint64>{-1, -1});
+}
