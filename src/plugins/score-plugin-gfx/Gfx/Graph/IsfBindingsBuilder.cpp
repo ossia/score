@@ -1066,7 +1066,9 @@ void bindUpstreamBuffers(
     {
       if(buf == e.buffer && (int64_t)view.byte_offset == e.offset)
       {
-        if(!e.owned && e.from_port && view.byte_size > 0)
+        // A size of 0 is taken too: it means to the end of the buffer, so a
+        // producer that goes from a range to the whole buffer is followed.
+        if(!e.owned && e.from_port)
           e.size = view.byte_size;
         syncBorrowedBinding(srb, e, false);
         continue;
@@ -1148,7 +1150,8 @@ void bindUpstreamBuffers(
 
     if(found == e.buffer && (int64_t)view.byte_offset == e.offset)
     {
-      if(found && !e.owned && e.from_port && view.byte_size > 0)
+      // As for the storage blocks: 0, to the end of the buffer, is taken too.
+      if(found && !e.owned && e.from_port)
         e.size = view.byte_size;
       if(found && syncBorrowedBinding(srb, e, true))
         ubo_srb_changed = true;
