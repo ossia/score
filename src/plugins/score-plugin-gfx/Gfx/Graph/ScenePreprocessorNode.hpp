@@ -39,6 +39,10 @@ struct ScenePreprocessorStats
   uint64_t transformUpdates{};
   /// Bytes of vertex attributes and indices read from CPU-resident meshes.
   uint64_t vertexBytesRead{};
+  /// GPU copies issued of the ones a rebuild queues to run once (the
+  /// CPU-resident instance streams it uploaded): each is issued in one frame,
+  /// not in every frame after.
+  uint64_t onceCopies{};
 };
 SCORE_PLUGIN_GFX_TEST_EXPORT ScenePreprocessorStats scenePreprocessorStats() noexcept;
 

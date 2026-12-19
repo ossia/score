@@ -44,6 +44,7 @@ namespace
 std::atomic<uint64_t> g_mdiRebuilds{0};
 std::atomic<uint64_t> g_transformUpdates{0};
 std::atomic<uint64_t> g_vertexBytesRead{0};
+std::atomic<uint64_t> g_onceCopies{0};
 
 // std430 layout matching the `per_draws` AUXILIARY block in the preset
 // rasterizer shaders. tag_hash is rapidhash(material.tag) truncated to 32 bits.
@@ -6728,6 +6729,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         break;
       gathers.push_back(g);
       op.on_compute = true;
+      if(op.once)
+        g_onceCopies.fetch_add(1, std::memory_order_relaxed);
     }
 
     if(!params.empty())
@@ -6808,6 +6811,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       const auto [dst, src_stride, dst_stride, tight] = layoutOf(op);
       if(!op.src || !dst || op.widen)
         continue;
+      if(op.once)
+        g_onceCopies.fetch_add(1, std::memory_order_relaxed);
       if(tight)
       {
         // Tight on both ends — one copy, no per-call barrier (batched).
@@ -6940,7 +6945,8 @@ ScenePreprocessorStats scenePreprocessorStats() noexcept
   return {
       g_mdiRebuilds.load(std::memory_order_relaxed),
       g_transformUpdates.load(std::memory_order_relaxed),
-      g_vertexBytesRead.load(std::memory_order_relaxed)};
+      g_vertexBytesRead.load(std::memory_order_relaxed),
+      g_onceCopies.load(std::memory_order_relaxed)};
 }
 
 bool widensGpuIndices(QRhi::Implementation backend, ossia::index_format format) noexcept
