@@ -160,6 +160,7 @@ set(HDRS
     Gfx/Filter/Process.hpp
     Gfx/Filter/Layer.hpp
     Gfx/Filter/Library.hpp
+    Gfx/Filter/ShadertoyImport.hpp
     Gfx/Filter/PreviewWidget.hpp
 
     Gfx/Widgets/CameraPreviewWidget.hpp
@@ -476,6 +477,7 @@ set(SRCS
 
     Gfx/Filter/Executor.cpp
     Gfx/Filter/Library.cpp
+    Gfx/Filter/ShadertoyImport.cpp
     Gfx/Filter/Process.cpp
     Gfx/Filter/PreviewWidget.cpp
 
