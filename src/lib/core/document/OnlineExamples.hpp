@@ -72,6 +72,8 @@ public:
   //! the one that was downloaded. Unknown, hence false, for copies downloaded
   //! without the record this compares to.
   static bool changedOnline(const OnlineExample& ex);
+  //! Same, for the copy at @p localPath, as localPath() gave it
+  static bool changedOnline(const OnlineExample& ex, const QString& localPath);
 
   //! Calls @p done with the local path, or an empty string on failure.
   //! An installed example is downloaded again only when @p replace is set; the

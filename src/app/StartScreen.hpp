@@ -755,7 +755,8 @@ public:
   {
     setFixedSize(Width, Height);
     setCursor(score::Skin::instance().CursorPointingHand);
-    setToolTip(QDir::toNativeSeparators(path));
+    // As setInfo makes it: the file may have no information to add
+    setToolTip(m_title + "\n\n" + QDir::toNativeSeparators(path));
     // For the hover of the web page button
     setMouseTracking(true);
   }
@@ -1294,7 +1295,39 @@ private:
     QString path;        //!< Local file; for an online one, its downloaded copy if any
     const OnlineExample* online{};
     QString subtitle{};  //!< Under the name, until the file says who wrote it
+    bool changedOnline{}; //!< Its copy is not what the site has now
   };
+
+  //! What the pages list from the disk: the library's templates and examples,
+  //! and which online ones have a copy there. Read on the task pool, since the
+  //! library may be on a slow disk and the start screen must answer meanwhile.
+  struct LocalDocuments
+  {
+    struct Copy
+    {
+      QString path;
+      bool changedOnline{};
+    };
+    std::vector<DocumentTemplate> templates;
+    std::vector<DocumentTemplate> examples;
+    //! By online example id; absent when not downloaded
+    ossia::flat_map<QString, Copy> copies;
+  };
+  //! Reads the disk on the calling thread: `all`, or only the online copies.
+  static LocalDocuments
+  readLocalDocuments(const std::vector<OnlineExample>& online, bool all);
+  //! Reads again what is on disk, then rebuilds the pages built. `all` for the
+  //! library, else only the copies of the online examples, for a new manifest.
+  //! One read at a time: a request meanwhile runs once it is done.
+  void scanLocalDocuments(bool all);
+  void onLocalDocumentsScanned(LocalDocuments docs, bool all);
+  //! Until the first reads are done, the pages only say that they are looking.
+  std::optional<LocalDocuments> m_local;
+  //! m_local is what the disk had for the current manifest: no page shows a
+  //! read that a manifest arriving meanwhile made incomplete
+  bool m_localRead{};
+  bool m_scanning{};
+  std::optional<bool> m_scanQueued; //!< Whether it reads all
 
   //! One card; templates open as such, whatever the modifiers.
   ExampleCard* makeCard(const ExampleEntry& doc, bool asTemplate, QWidget* parent);
@@ -1304,6 +1337,8 @@ private:
       QWidget* parent);
   //! The online examples, then the local ones that none of them was downloaded as
   std::vector<ExampleEntry> gatherExamples() const;
+  //! The copy of an online example the last read of the disk found
+  const LocalDocuments::Copy* localCopy(const OnlineExample& ex) const;
   //! The local templates, then the online ones not installed under the same name
   std::vector<ExampleEntry> gatherTemplates() const;
   //! `direct` opens the file itself rather than an untitled copy of it.
@@ -1486,9 +1521,13 @@ StartScreen::StartScreen(const QPointer<QRecentFilesMenu>& recentFiles, QWidget*
       tr("Examples"), "load_examples", [this] { return createExamplesPage(); });
 
   m_online.loadCache();
+  // What the library has is listed from the start: the pages are built the
+  // first time they are shown, by then it is usually read.
+  scanLocalDocuments(true);
+  // A new manifest leaves the library as it was, but not which of its
+  // examples were downloaded
   connect(&m_online, &OnlineExamples::updated, this, [this] {
-    rebuildTemplatesPage();
-    refreshExamplesPage();
+    scanLocalDocuments(false);
   });
   connect(
       &m_online, &OnlineExamples::downloadProgress, this,
@@ -1927,6 +1966,15 @@ QWidget* StartScreen::createTemplatesPage()
   bl->setSpacing(8);
   lay->addWidget(body, 1);
 
+  if(!m_localRead)
+  {
+    bl->addWidget(makeSectionTitle(tr("Templates"), body));
+    bl->addWidget(makeHint(tr("Looking for the templates of your library…"), body));
+    bl->addStretch();
+    updateLibraryNotices();
+    return page;
+  }
+
   const auto docs = gatherTemplates();
   const Link more{
       tr("Learn how to write your own templates"), "https://ossia.io/score-docs/", "learn",
@@ -2020,15 +2068,23 @@ QWidget* StartScreen::createAboutPage()
 
 QWidget* StartScreen::createExamplesPage()
 {
-  const auto docs = gatherExamples();
-  const Link more{
-      tr("More examples online"), "https://ossia.io/score-docs/examples", "load_examples",
-      {}};
-
   auto page = new QWidget;
   auto lay = new QVBoxLayout{page};
   lay->setContentsMargins(28, 24, 28, 16);
   lay->setSpacing(8);
+
+  if(!m_localRead)
+  {
+    lay->addWidget(makeSectionTitle(tr("Examples"), page));
+    lay->addWidget(makeHint(tr("Looking for the examples of your library…"), page));
+    lay->addStretch();
+    return page;
+  }
+
+  const auto docs = gatherExamples();
+  const Link more{
+      tr("More examples online"), "https://ossia.io/score-docs/examples", "load_examples",
+      {}};
 
   if(docs.empty())
   {
@@ -2191,13 +2247,15 @@ std::vector<StartScreen::ExampleEntry> StartScreen::gatherExamples() const
     QString category = ex.section;
     if(!ex.group.isEmpty())
       category += " / " + ex.group;
-    auto path = OnlineExamples::localPath(ex);
-    if(!path.isEmpty())
-      downloaded.push_back(QFileInfo{path}.absoluteFilePath());
-    out.push_back({ex.name, category, std::move(path), &ex});
+    const auto copy = localCopy(ex);
+    if(copy)
+      downloaded.push_back(QFileInfo{copy->path}.absoluteFilePath());
+    out.push_back(
+        {ex.name, category, copy ? copy->path : QString{}, &ex, {},
+         copy && copy->changedOnline});
   }
 
-  for(const auto& doc : availableExampleDocuments())
+  for(const auto& doc : m_local->examples)
     if(std::find(downloaded.begin(), downloaded.end(), QFileInfo{doc.path}.absoluteFilePath())
        == downloaded.end())
       out.push_back({doc.name, doc.category, doc.path, nullptr});
@@ -2208,7 +2266,7 @@ std::vector<StartScreen::ExampleEntry> StartScreen::gatherExamples() const
 std::vector<StartScreen::ExampleEntry> StartScreen::gatherTemplates() const
 {
   std::vector<ExampleEntry> out;
-  const auto local = availableDocumentTemplates();
+  const auto& local = m_local->templates;
   std::vector<QString> names;
   names.reserve(local.size());
   for(const auto& doc : local)
@@ -2229,8 +2287,10 @@ std::vector<StartScreen::ExampleEntry> StartScreen::gatherTemplates() const
     if(base.compare(QStringLiteral("first-run"), Qt::CaseInsensitive) == 0
        || std::find(names.begin(), names.end(), base.toLower()) != names.end())
       continue;
+    const auto copy = localCopy(ex);
     out.push_back(
-        {ex.name, ex.category, OnlineExamples::localPath(ex), &ex, tr("Online")});
+        {ex.name, ex.category, copy ? copy->path : QString{}, &ex, tr("Online"),
+         copy && copy->changedOnline});
   }
   return out;
 }
@@ -2259,7 +2319,9 @@ void StartScreen::showOnlineExampleMenu(const OnlineExample& ex, const QPoint& g
     return;
   m_preview->hide();
 
-  const bool local = !OnlineExamples::localPath(ex).isEmpty();
+  // As its card shows it
+  const auto* copy = localCopy(ex);
+  const bool local = copy != nullptr;
 
   // Not exec(): its event loop would keep the card's contextMenuEvent on the
   // stack, while a new manifest or an installed library rebuilds the cards.
@@ -2295,8 +2357,8 @@ void StartScreen::showOnlineExampleMenu(const OnlineExample& ex, const QPoint& g
     }
     else
     {
-      add(OnlineExamples::changedOnline(ex) ? tr("Download the new online version")
-                                            : tr("Download the online version again"),
+      add(copy->changedOnline ? tr("Download the new online version")
+                              : tr("Download the online version again"),
           [this, ex] { replaceLocalCopy(ex); });
     }
   }
@@ -2339,9 +2401,87 @@ void StartScreen::replaceLocalCopy(const OnlineExample& ex)
       return;
     }
     self->m_infos.erase(path);
-    self->rebuildTemplatesPage();
-    self->refreshExamplesPage();
+    self->scanLocalDocuments(false);
   }, true);
+}
+
+StartScreen::LocalDocuments StartScreen::readLocalDocuments(
+    const std::vector<OnlineExample>& online, bool all)
+{
+  LocalDocuments docs;
+  if(all)
+  {
+    docs.templates = availableDocumentTemplates();
+    docs.examples = availableExampleDocuments();
+  }
+  docs.copies.reserve(online.size());
+  for(const auto& ex : online)
+  {
+    if(auto path = OnlineExamples::localPath(ex); !path.isEmpty())
+    {
+      const bool changed = OnlineExamples::changedOnline(ex, path);
+      docs.copies.emplace(ex.id, LocalDocuments::Copy{std::move(path), changed});
+    }
+  }
+  return docs;
+}
+
+void StartScreen::scanLocalDocuments(bool all)
+{
+  if(m_scanning)
+  {
+    m_scanQueued = all || m_scanQueued.value_or(false);
+    return;
+  }
+  // A read of the copies alone has nothing to add them to
+  all = all || !m_local;
+
+  m_scanning = true;
+  score::TaskPool::instance().post(
+      [self = QPointer{this}, online = m_online.examples(), all] {
+    auto docs = readLocalDocuments(online, all);
+    QMetaObject::invokeMethod(
+        QCoreApplication::instance(), [self, docs = std::move(docs), all]() mutable {
+      if(self)
+        self->onLocalDocumentsScanned(std::move(docs), all);
+    }, Qt::QueuedConnection);
+  });
+}
+
+void StartScreen::onLocalDocumentsScanned(LocalDocuments docs, bool all)
+{
+  m_scanning = false;
+  if(all)
+  {
+    // Read while listing them: the cards need not read the files again
+    for(auto* list : {&docs.templates, &docs.examples})
+      for(auto& doc : *list)
+        m_infos[doc.path] = std::move(doc.info);
+    m_local = std::move(docs);
+  }
+  else
+  {
+    m_local->copies = std::move(docs.copies);
+  }
+
+  // Another read was asked for meanwhile: the pages are rebuilt once, after it
+  if(const auto next = std::exchange(m_scanQueued, std::nullopt))
+  {
+    scanLocalDocuments(*next);
+    return;
+  }
+  m_localRead = true;
+  rebuildTemplatesPage();
+  refreshExamplesPage();
+}
+
+const StartScreen::LocalDocuments::Copy*
+StartScreen::localCopy(const OnlineExample& ex) const
+{
+  if(!m_local)
+    return nullptr;
+  auto it = m_local->copies.find(ex.id);
+  return it != m_local->copies.end() ? &it->second : nullptr;
 }
 
 void StartScreen::requestThumbnail(const OnlineExample& ex, ExampleCard* card)
@@ -2420,7 +2560,7 @@ StartScreen::makeCard(const ExampleEntry& doc, bool asTemplate, QWidget* parent)
     }
     else
     {
-      const bool changed = OnlineExamples::changedOnline(*online);
+      const bool changed = doc.changedOnline;
       card->setBadge(
           changed ? tr("Updated online") : tr("In your library"),
           changed ? StartScreenColors::Accent : StartScreenColors::Muted);
@@ -2581,9 +2721,8 @@ void StartScreen::reopen()
 {
   m_actionTaken = false;
   refreshRecentFiles();
-  // What was downloaded since shows as in the library
-  rebuildTemplatesPage();
-  refreshExamplesPage();
+  // What was downloaded or added to the library since shows
+  scanLocalDocuments(true);
   show();
   raise();
   setFocus();
@@ -2645,8 +2784,7 @@ void StartScreen::onLibraryChanged()
   {
     m_libraryInstalled = true;
     // The templates and examples it brings are on disk now.
-    rebuildTemplatesPage();
-    refreshExamplesPage();
+    scanLocalDocuments(true);
   }
   else if(m_libraryState != DefaultLibrary::State::Current)
   {

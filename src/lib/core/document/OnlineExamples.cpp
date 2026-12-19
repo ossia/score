@@ -225,8 +225,15 @@ QString downloadRecordKey(const OnlineExample& ex)
 
 bool OnlineExamples::changedOnline(const OnlineExample& ex)
 {
+  return changedOnline(ex, localPath(ex));
+}
+
+bool OnlineExamples::changedOnline(const OnlineExample& ex, const QString& localPath)
+{
+  if(localPath.isEmpty())
+    return false;
   const auto recorded = QSettings{}.value(downloadRecordKey(ex)).toString();
-  if(recorded.isEmpty() || localPath(ex).isEmpty())
+  if(recorded.isEmpty())
     return false;
 
   if(recorded.startsWith(QLatin1String{"sha256:"}))
