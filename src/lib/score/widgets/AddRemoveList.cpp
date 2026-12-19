@@ -106,7 +106,7 @@ void AddRemoveList::setCount(int i)
 {
   while(count() < i)
   {
-    on_add(m_root + QString::number(count()));
+    on_add(m_root + QString::number(count() + 1));
   }
   if(count() > i)
   {
