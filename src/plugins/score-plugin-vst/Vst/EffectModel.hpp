@@ -106,6 +106,8 @@ struct SCORE_PLUGIN_VST_EXPORT HostState : std::enable_shared_from_this<HostStat
 struct SCORE_PLUGIN_VST_EXPORT AEffectWrapper
 {
   AEffect* fx{};
+  //! The scan entry it was created from, which keeps the module of its file
+  int32_t moduleId{};
   std::shared_ptr<HostState> host;
   VstTimeInfo& info;
   bool ui_opened{};

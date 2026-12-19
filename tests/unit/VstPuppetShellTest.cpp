@@ -1,9 +1,12 @@
 // The VST 2 scan puppet on a shell, several plug-ins in one file as
 // lsp-plugins.so: the shell asks the host which plug-in to create before there
 // is an effect. The puppet dereferenced that null effect and crashed (SIGSEGV)
-// at every scan; it now says it cannot scan a shell.
+// at every scan. It now lists the plug-ins of the shell, each one created by
+// asking for its ID, as the host does when a process uses one.
 
 #include <Media/PluginScanner.hpp>
+#include <Vst/ApplicationPlugin.hpp>
+#include <Vst/vst-compat.hpp>
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -64,13 +67,32 @@ struct Scan
 };
 }
 
-TEST_CASE("The VST 2 puppet says it cannot scan a shell", "[pluginscan][vst]")
+TEST_CASE("The VST 2 puppet lists the plug-ins of a shell", "[pluginscan][vst]")
 {
   Scan scan{QStringLiteral(SCORE_VST_SHELL)};
-  CHECK(scan.replies.empty());
-  REQUIRE(scan.reasons.size() == 1);
-  // Its own reason: a crash or a timeout would give the scanner's
-  CHECK(scan.reasons[0].contains("shell"));
+  CHECK(scan.reasons.empty());
+  REQUIRE(scan.replies.size() == 1);
+
+  const auto infos
+      = vst::parseVstReplies(QStringLiteral(SCORE_VST_SHELL), scan.replies[0]);
+  REQUIRE(infos.size() == 2);
+  // Each one as it is once created: a host creating the shell, or the other
+  // one, would not see these
+  CHECK(infos[0].uniqueID == "sSh1"_4c);
+  CHECK(infos[0].prettyName == "Shell One");
+  CHECK(infos[0].displayName == "Shell One");
+  CHECK(infos[0].controls == 1);
+  CHECK(!infos[0].isSynth);
+  CHECK(infos[1].uniqueID == "sSh2"_4c);
+  CHECK(infos[1].prettyName == "Shell Two");
+  CHECK(infos[1].displayName == "Shell Two");
+  CHECK(infos[1].controls == 3);
+  CHECK(infos[1].isSynth);
+  for(const auto& i : infos)
+  {
+    CHECK(i.inShell);
+    CHECK(i.author == "score tests");
+  }
 }
 
 // It asks for its ID before there is an effect too: the puppet crashed on it.
@@ -79,5 +101,9 @@ TEST_CASE("The VST 2 puppet still scans a plain plug-in", "[pluginscan][vst]")
   Scan scan{QStringLiteral(SCORE_VST_PLAIN)};
   CHECK(scan.reasons.empty());
   REQUIRE(scan.replies.size() == 1);
-  CHECK(scan.replies[0]["UniqueID"].toInt() != 0);
+  CHECK(scan.replies[0]["UniqueID"].toInt() == "sSh1"_4c);
+  const auto infos
+      = vst::parseVstReplies(QStringLiteral(SCORE_VST_PLAIN), scan.replies[0]);
+  REQUIRE(infos.size() == 1);
+  CHECK(!infos[0].inShell);
 }

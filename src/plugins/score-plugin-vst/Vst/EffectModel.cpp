@@ -25,6 +25,7 @@
 #include <ossia-qt/invoke.hpp>
 
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QInputDialog>
 #include <QTimer>
@@ -53,6 +54,9 @@ QString EffectProcessFactory_T<vst::Model>::customConstructionData() const noexc
     if(i.isValid)
     {
       auto name = i.prettyName;
+      // A plug-in of a shell: the file it is in, which holds several
+      if(i.inShell)
+        name = QFileInfo(i.path).completeBaseName() + " / " + name;
       if(i.isSynth)
         name = "♪ " + name;
       vsts.push_back(name);
@@ -575,6 +579,12 @@ intptr_t vst_host_callback(
 
       break;
     }
+    case audioMasterCurrentId:
+      // A shell asks, before there is any effect, which of its plug-ins to
+      // create
+      if(auto id = requestedShellPlugin())
+        result = id;
+      break;
     case audioMasterGetAutomationState:
       result = kVstAutomationUnsupported;
       break;
@@ -635,94 +645,69 @@ void Model::closePlugin()
   metadata().setLabel("Dead VST");
 }
 
-AEffect* getPluginInstance(const QString& name)
+//! Creates the plug-in of a scan entry. The module of its file is kept for the
+//! next ones; a plug-in of a shell is asked for by its ID.
+static AEffect* instantiate(vst::ApplicationPlugin& app, const vst::VSTInfo& info)
 {
-  auto& app = score::GUIAppContext().applicationPlugin<vst::ApplicationPlugin>();
-
-  auto info_it = ossia::find_if(
-      app.vst_infos, [&](const vst::VSTInfo& i) { return i.prettyName == name; });
-  if(info_it != app.vst_infos.end())
+  auto& module = app.vst_modules[info.uniqueID];
+  try
   {
-    auto it = app.vst_modules.find(info_it->uniqueID);
-    if(it != app.vst_modules.end())
-    {
-      if(!it->second)
-        it->second = new vst::Module{info_it->path.toStdString()};
-
-      if(auto m = it->second->getMain())
-      {
-        return m(vst_host_callback);
-      }
-    }
-    else
-    {
-      auto plugin = new vst::Module{info_it->path.toStdString()};
-
-      if(auto m = plugin->getMain())
-      {
-        if(auto p = (AEffect*)m(vst::vst_host_callback))
-        {
-          app.vst_modules.insert({p->uniqueID, plugin});
-          return p;
-        }
-      }
-
-      delete plugin;
-    }
+    if(!module)
+      module = new vst::Module{info.path.toStdString()};
+  }
+  catch(const std::exception& e)
+  {
+    qDebug() << "VST: cannot load" << info.path << e.what();
+    return nullptr;
   }
 
+  if(auto p = vst::instantiate(
+         module->getMain(), vst_host_callback, info.inShell ? info.uniqueID : 0))
+  {
+    module->use_count++;
+    return p;
+  }
+
+  if(module->use_count == 0)
+  {
+    delete module;
+    module = nullptr;
+  }
   return nullptr;
 }
+
+//! The scan entry of a process: by the ID it was saved with, else by the name
+//! of its plug-in
+static const vst::VSTInfo*
+findInfo(const vst::ApplicationPlugin& app, int32_t id, const QString& name)
+{
+  auto it = ossia::find_if(app.vst_infos, [&](const vst::VSTInfo& i) {
+    return i.isValid && i.uniqueID == id;
+  });
+  if(it == app.vst_infos.end())
+    it = ossia::find_if(app.vst_infos, [&](const vst::VSTInfo& i) {
+      return i.isValid && i.prettyName == name;
+    });
+  return it != app.vst_infos.end() ? &*it : nullptr;
+}
+
 AEffect* getPluginInstance(int32_t id)
 {
   auto& app = score::GUIAppContext().applicationPlugin<vst::ApplicationPlugin>();
-
-  auto info_it = ossia::find_if(
-      app.vst_infos, [&](const vst::VSTInfo& i) { return i.uniqueID == id; });
-  if(info_it != app.vst_infos.end())
-  {
-    auto it = app.vst_modules.find(info_it->uniqueID);
-    if(it != app.vst_modules.end())
-    {
-      if(!it->second)
-        it->second = new vst::Module{info_it->path.toStdString()};
-      if(auto m = it->second->getMain())
-      {
-        if(auto plug = m(vst_host_callback))
-        {
-          it->second->use_count++;
-          return plug;
-        }
-      }
-      if(it->second && it->second->use_count == 0)
-      {
-        delete it->second;
-        it->second = nullptr;
-      }
-    }
-    else
-    {
-      auto plugin = new vst::Module{info_it->path.toStdString()};
-
-      if(auto m = plugin->getMain())
-      {
-        if(auto p = (AEffect*)m(vst::vst_host_callback))
-        {
-          app.vst_modules.insert({p->uniqueID, plugin});
-          return p;
-        }
-      }
-
-      delete plugin;
-    }
-  }
-
+  if(auto info = findInfo(app, id, {}))
+    return instantiate(app, *info);
   return nullptr;
 }
 
 void releasePluginInstance(int uid)
 {
-  auto& app = score::GUIAppContext().applicationPlugin<vst::ApplicationPlugin>();
+  // Closed from the event loop: when the application quits with a process
+  // still open, after the plug-in that keeps the modules is gone
+  auto* plug
+      = score::GUIAppContext().findApplicationPlugin<vst::ApplicationPlugin>();
+  if(!plug)
+    return;
+  auto& app = *plug;
 
   auto it = app.vst_modules.find(uid);
   if(it != app.vst_modules.end())
@@ -741,23 +726,28 @@ void releasePluginInstance(int uid)
 
 void Model::initFx()
 {
-  fx = std::make_shared<AEffectWrapper>(getPluginInstance(m_effectId));
+  auto& ctx = score::GUIAppContext();
+  auto& app = ctx.applicationPlugin<vst::ApplicationPlugin>();
+  const auto* info = findInfo(app, m_effectId, metadata().getLabel());
+  if(!info)
+  {
+    qDebug() << "plugin was not created";
+    return;
+  }
+
+  fx = std::make_shared<AEffectWrapper>(instantiate(app, *info));
   if(!fx->fx)
   {
-    fx = std::make_shared<AEffectWrapper>(getPluginInstance(metadata().getLabel()));
-    if(!fx->fx)
-    {
-      qDebug() << "plugin was not created";
-      fx.reset();
-      return;
-    }
+    qDebug() << "plugin was not created";
+    fx.reset();
+    return;
   }
+  fx->moduleId = info->uniqueID;
 
   // Before the plug-in can call the host with this process
   fx->host->trackParameters(fx->fx->numParams);
   fx->host->model = this;
 
-  auto& ctx = score::GUIAppContext();
   auto& media = ctx.settings<Audio::Settings::Model>();
   const int blockSize = media.getBufferSize();
   fx->info.sampleRate = media.getRate();
@@ -772,21 +762,9 @@ void Model::initFx()
   dispatch(effSetSampleRate, 0, media.getRate(), nullptr, media.getRate());
   dispatch(effSetBlockSize, 0, blockSize, nullptr, blockSize);
 
-  auto& app = ctx.applicationPlugin<vst::ApplicationPlugin>();
-  auto it = ossia::find_if(
-      app.vst_infos, [this](auto& i) { return i.uniqueID == fx->fx->uniqueID; });
-
-  if(it != app.vst_infos.end())
-  {
-    metadata().setName(it->prettyName);
-    if(!it->displayName.isEmpty())
-      metadata().setLabel(it->displayName);
-  }
-  else
-  {
-    qDebug() << "warning! " << fx->fx->uniqueID
-             << "not found but plug-in found by name.";
-  }
+  metadata().setName(info->prettyName);
+  if(!info->displayName.isEmpty())
+    metadata().setLabel(info->displayName);
 
   reloadPrograms();
 
@@ -1098,8 +1076,8 @@ AEffectWrapper::~AEffectWrapper()
   if(fx)
   {
     // What the plug-in calls the host with lives until it is closed
-    ossia::qt::run_async(QCoreApplication::instance(), [fx = fx, host = host] {
-      int uid = fx->uniqueID;
+    ossia::qt::run_async(
+        QCoreApplication::instance(), [fx = fx, host = host, uid = moduleId] {
       fx->dispatcher(fx, effClose, 0, 0, nullptr, 0.f);
 
       releasePluginInstance(uid);

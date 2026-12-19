@@ -8,6 +8,8 @@
 
 #include <ossia/detail/algorithms.hpp>
 
+#include <QFileInfo>
+
 #include <algorithm>
 namespace vst
 {
@@ -28,6 +30,16 @@ class LibraryHandler final
     auto make_plugs = [&plug] {
       Library::StagedNode fx{{{{}, "Effects", {}}, {}}, {}};
       Library::StagedNode inst{{{{}, "Instruments", {}}, {}}, {}};
+      // The plug-ins of a shell go in a folder named after its file
+      auto folder = [](Library::StagedNode& parent, const QString& name)
+          -> Library::StagedNode& {
+        for(auto& c : parent.children)
+          if(c.data.key == decltype(c.data.key){}
+             && c.data.prettyName == name)
+            return c;
+        return parent.children.emplace_back(
+            Library::StagedNode{{{{}, name, {}}, {}}, {}});
+      };
       for(const auto& vst : plug.vst_infos)
       {
         if(vst.isValid)
@@ -35,7 +47,12 @@ class LibraryHandler final
           const auto& name
               = vst.displayName.isEmpty() ? vst.prettyName : vst.displayName;
           Library::StagedNode p{{{key, name, QString::number(vst.uniqueID)}, {}}, {}};
-          (vst.isSynth ? inst : fx).children.push_back(std::move(p));
+          auto& parent = vst.isSynth ? inst : fx;
+          if(vst.inShell)
+            folder(parent, QFileInfo(vst.path).completeBaseName())
+                .children.push_back(std::move(p));
+          else
+            parent.children.push_back(std::move(p));
         }
       }
       std::vector<Library::StagedNode> v;

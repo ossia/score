@@ -15,6 +15,8 @@
 #include <QApplication>
 #include <QDirIterator>
 #include <QFileInfo>
+#include <QSettings>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTimer>
@@ -28,11 +30,35 @@ template <>
 void DataStreamReader::read(const vst::VSTInfo& p)
 {
   m_stream << p.path << p.prettyName << p.displayName << p.author << p.uniqueID
-           << p.controls << p.isSynth << p.isValid;
+           << p.controls << p.isSynth << p.isValid << p.inShell;
 }
 template <>
 void DataStreamWriter::write(vst::VSTInfo& p)
 {
+  m_stream >> p.path >> p.prettyName >> p.displayName >> p.author >> p.uniqueID
+      >> p.controls >> p.isSynth >> p.isValid >> p.inShell;
+}
+
+namespace vst
+{
+//! A cache entry as score saved it up to cache format 1, without shells
+struct VSTInfoV1
+{
+  VSTInfo info;
+};
+}
+SCORE_SERALIZE_DATASTREAM_DEFINE(vst::VSTInfoV1)
+template <>
+void DataStreamReader::read(const vst::VSTInfoV1& v)
+{
+  const auto& p = v.info;
+  m_stream << p.path << p.prettyName << p.displayName << p.author << p.uniqueID
+           << p.controls << p.isSynth << p.isValid;
+}
+template <>
+void DataStreamWriter::write(vst::VSTInfoV1& v)
+{
+  auto& p = v.info;
   m_stream >> p.path >> p.prettyName >> p.displayName >> p.author >> p.uniqueID
       >> p.controls >> p.isSynth >> p.isValid;
 }
@@ -46,7 +72,8 @@ namespace vst
 {
 namespace
 {
-constexpr quint32 cache_format_version = 1;
+// 2: VSTInfo::inShell
+constexpr quint32 cache_format_version = 2;
 const QString cache_key = QStringLiteral("Effect/KnownVST2Cache");
 const QString legacy_cache_key = QStringLiteral("Effect/KnownVST2");
 }
@@ -66,6 +93,61 @@ VSTInfo parseVstReply(const QString& path, const QJsonObject& obj)
   // out) / Kontakt 5 (16 out),  etc...
   i.prettyName = QFileInfo(path).completeBaseName();
   return i;
+}
+
+std::vector<VSTInfo> parseVstReplies(const QString& path, const QJsonObject& obj)
+{
+  std::vector<VSTInfo> res;
+  if(!obj.contains("Shell"))
+  {
+    res.push_back(parseVstReply(path, obj));
+    return res;
+  }
+
+  const auto plugins = obj["Shell"].toArray();
+  res.reserve(plugins.size());
+  for(const auto& elt : plugins)
+  {
+    const auto o = elt.toObject();
+    const auto id = o["UniqueID"].toInt();
+    if(id == 0)
+      continue;
+    VSTInfo i = parseVstReply(path, o);
+    i.inShell = true;
+    // The shell's own name for it: the file is the same for all of them
+    i.prettyName = o["ShellName"].toString();
+    if(i.prettyName.isEmpty())
+      i.prettyName = i.displayName;
+    if(i.prettyName.isEmpty())
+      i.prettyName = QString::number(id);
+    res.push_back(std::move(i));
+  }
+  return res;
+}
+
+std::vector<VSTInfo> loadVstCache()
+{
+  QSettings set;
+  set.remove(legacy_cache_key);
+
+  const auto data = set.value(cache_key).toByteArray();
+  if(auto cur = Media::deserializePluginCache<VSTInfo>(cache_format_version, data))
+    return *std::move(cur);
+
+  std::vector<VSTInfo> res;
+  if(auto v1 = Media::deserializePluginCache<VSTInfoV1>(1, data))
+  {
+    res.reserve(v1->size());
+    for(auto& e : *v1)
+      if(e.info.isValid)
+        res.push_back(std::move(e.info));
+  }
+  return res;
+}
+
+void saveVstCache(const std::vector<VSTInfo>& infos)
+{
+  Media::savePluginCache(cache_format_version, cache_key, infos);
 }
 
 ApplicationPlugin::ApplicationPlugin(const score::ApplicationContext& app)
@@ -105,11 +187,13 @@ void ApplicationPlugin::initialize()
 {
   // Load, and heal caches damaged by the pre-token protocol (duplicated
   // entries, valid/invalid pairs for the same path)
-  vst_infos = Media::loadPluginCache<VSTInfo>(
-      cache_format_version, cache_key, legacy_cache_key);
+  vst_infos = loadVstCache();
   Media::sanitizePluginCache(
-      vst_infos, [](const VSTInfo& i) { return i.path; },
-      [](const VSTInfo& i) { return i.path; },
+      vst_infos,
+      // A shell lists several plug-ins for one file
+      [](const VSTInfo& i) -> QString {
+    return i.path + "|" + QString::number(i.uniqueID);
+  }, [](const VSTInfo& i) { return i.path; },
       [](const VSTInfo& i) { return i.isValid; });
   // Make the migration/healing durable even if no scan runs this session
   persistCache();
@@ -234,20 +318,14 @@ void ApplicationPlugin::rescanVSTs(QStringList paths)
 #endif
   }
 
-  // 2. Remove plug-ins not in these paths, keep the known ones
-  for(auto it = vst_infos.begin(); it != vst_infos.end();)
+  // 2. Remove plug-ins not in these paths, keep the known ones. A shell has
+  // several entries for its one file.
+  ossia::remove_erase_if(
+      vst_infos, [&](const VSTInfo& i) { return !newPlugins.contains(i.path); });
+  for(const auto& i : vst_infos)
   {
-    auto new_it = newPlugins.find(it->path);
-    if(new_it != newPlugins.end())
-    {
-      // plug-in is in both sets, no need to rescan it
-      newPlugins.erase(new_it);
-      ++it;
-    }
-    else
-    {
-      it = vst_infos.erase(it);
-    }
+    // plug-in is in both sets, no need to rescan it
+    newPlugins.remove(i.path);
   }
 
   vstChanged();
@@ -275,11 +353,19 @@ void ApplicationPlugin::removeEntriesForPath(const QString& path)
 
 void ApplicationPlugin::onScanned(const QString& path, const QJsonObject& obj)
 {
-  VSTInfo i = parseVstReply(path, obj);
+  auto infos = parseVstReplies(path, obj);
+  if(infos.empty())
+  {
+    onScanFailed(path, QStringLiteral("no plug-ins in this VST 2 shell"));
+    return;
+  }
 
   removeEntriesForPath(path);
-  vst_modules.insert({i.uniqueID, nullptr});
-  vst_infos.push_back(std::move(i));
+  for(auto& i : infos)
+  {
+    vst_modules.insert({i.uniqueID, nullptr});
+    vst_infos.push_back(std::move(i));
+  }
 
   qDebug() << "Loaded VST " << path << "successfully";
   schedulePersist();
@@ -304,7 +390,7 @@ void ApplicationPlugin::onScanFailed(const QString& path, const QString& reason)
 
 void ApplicationPlugin::persistCache()
 {
-  Media::savePluginCache(cache_format_version, cache_key, vst_infos);
+  saveVstCache(vst_infos);
 }
 
 void ApplicationPlugin::schedulePersist()

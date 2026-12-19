@@ -172,6 +172,47 @@ Module::~Module()
     PluginLoader::unload(module);
 }
 
+namespace
+{
+thread_local int32_t current_shell_plugin = 0;
+}
+
+AEffect* instantiate(PluginEntryProc main, audioMasterCallback callback, int32_t shellPlugin)
+{
+  if(!main)
+    return nullptr;
+  struct restore
+  {
+    int32_t previous = current_shell_plugin;
+    ~restore() { current_shell_plugin = previous; }
+  } r;
+  current_shell_plugin = shellPlugin;
+  return main(callback);
+}
+
+int32_t requestedShellPlugin() noexcept
+{
+  return current_shell_plugin;
+}
+
+std::vector<ShellPlugin> listShellPlugins(AEffect& shell)
+{
+  std::vector<ShellPlugin> res;
+  // A shell has a few hundred plug-ins at most: past that, it does not stop
+  for(int i = 0; i < 65536; i++)
+  {
+    // kVstMaxShellNameLen is 64; some shells write more
+    char name[256]{};
+    const auto id = static_cast<int32_t>(
+        shell.dispatcher(&shell, effShellGetNextPlugin, 0, 0, name, 0.f));
+    if(id == 0)
+      break;
+    name[255] = 0;
+    res.push_back({id, name});
+  }
+  return res;
+}
+
 PluginEntryProc Module::getMain()
 {
   if(module)
