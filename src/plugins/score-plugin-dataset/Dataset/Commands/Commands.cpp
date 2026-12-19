@@ -24,6 +24,14 @@ SetStorage::SetStorage(const ProcessModel& p, StorageMode s)
     m_embedded = p.table();
 }
 
+SetStorage::SetStorage(const ProcessModel& p, TableBeingRead)
+    : m_path{p}
+    , m_old{p.storage()}
+    , m_new{StorageMode::Embedded}
+    , m_beingRead{true}
+{
+}
+
 SetStorage::~SetStorage() = default;
 
 void SetStorage::undo(const score::DocumentContext& ctx) const
@@ -37,6 +45,11 @@ void SetStorage::undo(const score::DocumentContext& ctx) const
 void SetStorage::redo(const score::DocumentContext& ctx) const
 {
   auto& p = m_path.find(ctx);
+  if(m_beingRead)
+  {
+    p.embedTableBeingRead();
+    return;
+  }
   p.setStorage(m_new);
   if(m_new == StorageMode::Embedded && m_embedded && p.table() != m_embedded)
     p.setTable(m_embedded);
@@ -50,14 +63,14 @@ void SetStorage::serializeImpl(DataStreamInput& s) const
     DataStreamReader r{&table};
     serializeTable(r, *m_embedded);
   }
-  s << m_path << int8_t(m_old) << int8_t(m_new) << table;
+  s << m_path << int8_t(m_old) << int8_t(m_new) << table << m_beingRead;
 }
 
 void SetStorage::deserializeImpl(DataStreamOutput& s)
 {
   int8_t o{}, n{};
   QByteArray table;
-  s >> m_path >> o >> n >> table;
+  s >> m_path >> o >> n >> table >> m_beingRead;
   m_old = o == 1 ? StorageMode::Embedded : StorageMode::Reference;
   m_new = n == 1 ? StorageMode::Embedded : StorageMode::Reference;
   m_embedded.reset();
@@ -312,6 +325,24 @@ void EditCell::deserializeImpl(DataStreamOutput& s)
   s >> m_path;
   readRange(s, m_old);
   readRange(s, m_new);
+}
+
+void changeFile(
+    const ProcessModel& p, const score::DocumentContext& ctx, const QString& source,
+    const Recipe& r, bool embed, const ColumnGroups* groups)
+{
+  const bool embedded = p.storage() == StorageMode::Embedded;
+  MacroCommandDispatcher<ChangeFile> disp{ctx.commandStack};
+  // While embedded the recipe reads nothing: the source starts the read
+  disp.submit(new SetRecipe{p, r});
+  if(embedded)
+    disp.submit(new SetStorage{p, StorageMode::Reference});
+  disp.submit(new SetSource{p, source});
+  if(groups && *groups != p.groups())
+    disp.submit(new SetGroups{p, *groups, ctx});
+  if(embedded && embed)
+    disp.submit(new SetStorage{p, SetStorage::TableBeingRead{}});
+  disp.commit();
 }
 
 QString streamedReadOnlyText()

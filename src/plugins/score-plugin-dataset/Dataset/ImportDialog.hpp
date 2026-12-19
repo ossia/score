@@ -165,4 +165,16 @@ ColumnGroups suggestGroups(const Probe& p, const Recipe& r);
 //! The names of the time units, in TimeUnit order.
 SCORE_PLUGIN_DATASET_EXPORT
 QString timeUnitName(TimeUnit u);
+
+//! Another file chosen for a process that embeds its table: embed the new
+//! file too, or link it. Asked each time. True: embed; false: link; nullopt:
+//! cancelled. Without a window to ask in: linked.
+//! The buttons are named "embedNewFile" and "linkNewFile".
+SCORE_PLUGIN_DATASET_EXPORT
+std::optional<bool> askEmbedNewFile(const QString& file, QWidget* parent = nullptr);
+
+//! A file to embed is larger than the memory budget: it is linked, and the
+//! message log says so.
+SCORE_PLUGIN_DATASET_EXPORT
+void warnLinkedNotEmbedded(const QString& file, int64_t size, int64_t budget);
 }

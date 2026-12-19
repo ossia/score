@@ -168,6 +168,10 @@ public:
   void setRecipe(const Recipe& r);
   StorageMode storage() const noexcept { return m_storage; }
   void setStorage(StorageMode s);
+  //! Embedded, the table being read becoming the one kept when it arrives:
+  //! another file embedded as it is read. A plain setStorage() would keep
+  //! the table there and drop the read.
+  void embedTableBeingRead();
   Timing timing() const noexcept { return m_timing; }
   void setTiming(Timing t);
   Interpolation interpolation() const noexcept { return m_interpolation; }

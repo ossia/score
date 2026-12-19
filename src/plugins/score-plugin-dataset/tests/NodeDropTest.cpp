@@ -26,6 +26,8 @@
 #include <QPointer>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QMessageBox>
+#include <QAbstractButton>
 
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/ImportDialog.hpp>
@@ -262,20 +264,37 @@ TEST_CASE("A data file dropped on a Dataset node is its source", "[dataset][drop
       CHECK(t.undoSteps() == before);
     }
 
-    SECTION("an embedded table: the new file referenced, the table back on undo")
+    SECTION("an embedded table: asked, the new file linked or embedded, the table back on undo")
     {
       CommandDispatcher<>{t.doc->context().commandStack}.submit(
           new SetStorage{*t.proc, StorageMode::Embedded});
-      // For new Datasets only: this one's file changes, as in the inspector
+      // For new Datasets only: this one asks
       app.settings<Settings::Model>().setDropStorage(Settings::DropStorages{}.embed);
       const int embedded = t.undoSteps();
+      const bool embedToo = GENERATE(false, true);
+      INFO("embedded too: " << embedToo);
+      bool asked = false;
+      QTimer answer;
+      answer.setInterval(10);
+      QObject::connect(&answer, &QTimer::timeout, [&] {
+        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if(!box)
+          return;
+        answer.stop();
+        asked = true;
+        if(auto* b = box->findChild<QAbstractButton*>(embedToo ? "embedNewFile" : "linkNewFile"))
+          b->click();
+      });
+      answer.start();
       const QString second = t.file("second.csv", "a;b;c\n1;2;3\n4;5;6\n7;8;9\n");
       CHECK(score::test::dragFiles(t.view(), t.nodeBody(), {second}).accepted);
       REQUIRE(score::test::wait_until([&] {
         return t.proc->source() == score::relativizeFilePath(second, t.doc->context())
                && ready(*t.proc) && columnNames(*t.proc).size() == 3;
       }));
-      CHECK(t.proc->storage() == StorageMode::Reference);
+      CHECK(asked);
+      CHECK(t.proc->storage() == (embedToo ? StorageMode::Embedded : StorageMode::Reference));
+      CHECK(t.proc->embedsTable() == embedToo);
       CHECK(t.undoSteps() == embedded + 1);
 
       // The table embedded before comes back, not a read of the old file

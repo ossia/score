@@ -210,18 +210,10 @@ void DropHandler::dropPath(
   if(embed)
   {
     const int64_t budget = ctx.app.settings<Settings::Model>().memoryBudgetBytes();
-    if(const int64_t size = m.size; size > budget)
+    if(m.size > budget)
     {
       embed = false;
-      const QLocale loc;
-      qWarning().noquote() << QObject::tr(
-                                  "Data import: %1 (%2) is larger than the memory "
-                                  "budget (%3, Settings > Data). It is linked, not "
-                                  "embedded: the document needs the file.")
-                                  .arg(
-                                      QFileInfo{file}.fileName(),
-                                      loc.formattedDataSize(size),
-                                      loc.formattedDataSize(budget));
+      warnLinkedNotEmbedded(file, m.size, budget);
     }
   }
 
@@ -275,18 +267,36 @@ void NodeDropHandler::drop(
   if(!import || !proc)
     return;
 
-  // As the inspector changes the file: referenced. Embedding it would take
-  // the table being read, which is not there until the read ends.
-  MacroCommandDispatcher<ChangeFile> disp{ctx.commandStack};
-  disp.submit(new SetRecipe{*proc, import->recipe});
+  // An embedded process: the new file embedded too, or linked, as asked.
+  // Too large for the document, linked.
+  bool embed = false;
   if(proc->storage() == StorageMode::Embedded)
-    disp.submit(new SetStorage{*proc, StorageMode::Reference});
-  disp.submit(new SetSource{*proc, path.relative});
+  {
+    auto answer = askEmbedNewFile(path.absolute);
+    if(!answer || !proc)
+      return;
+    embed = *answer;
+    if(embed)
+    {
+      const int64_t size
+          = onWorker(path.absolute, [reader, file = path.absolute, r = import->recipe] {
+        return reader->memoryEstimate(file, r);
+      });
+      const int64_t budget = ctx.app.settings<Settings::Model>().memoryBudgetBytes();
+      if(!proc)
+        return;
+      if(size > budget)
+      {
+        embed = false;
+        warnLinkedNotEmbedded(path.absolute, size, budget);
+      }
+    }
+  }
   // The groups taken in the dialog, in the same step, in place of the
   // process's; otherwise those stay, as when the file is chosen in the
-  // inspector
-  if(!import->groups.empty() && import->groups != proc->groups())
-    disp.submit(new SetGroups{*proc, import->groups, ctx});
-  disp.commit();
+  // editor
+  changeFile(
+      *proc, ctx, path.relative, import->recipe, embed,
+      import->groups.empty() ? nullptr : &import->groups);
 }
 }
