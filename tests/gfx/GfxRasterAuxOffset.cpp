@@ -18,6 +18,14 @@
 
 #include "GfxAuxRangeProducer.hpp"
 
+#include <Gfx/Graph/ISFNode.hpp>
+#include <Gfx/Graph/IndirectCountClamp.hpp>
+#include <Gfx/Graph/IsfBindingsBuilder.hpp>
+#include <Gfx/Graph/NodeRenderer.hpp>
+#include <Gfx/Graph/RenderedISFUtils.hpp>
+#include <Gfx/Graph/VertexFallbackPlan.hpp>
+#include <ossia/detail/small_flat_map.hpp>
+
 #include <QFile>
 #include <QTemporaryDir>
 #include <catch2/catch_test_macros.hpp>
@@ -25,8 +33,15 @@
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <array>
+#include <atomic>
+#include <span>
 #include <string>
 #include <vector>
+
+// The raster's passes and storage, to read the range `items` is bound at.
+#define private public
+#include <Gfx/Graph/RenderedRawRasterPipelineNode.hpp>
+#undef private
 
 using namespace score::test::gfx;
 using score::test::gfx::isf::corpus;
@@ -519,6 +534,53 @@ void main()
 }
 )_";
 }
+
+// The range the raster's `items` uniform binding holds in the resource
+// bindings of each pass that draws the shader; {-1, -1} when one does not bind
+// the buffer the block borrowed.
+struct BoundRange
+{
+  int offset = -1;
+  int size = -1;
+  bool operator==(const BoundRange&) const = default;
+};
+
+std::vector<BoundRange> itemsBindings(score::gfx::ISFNode& raster)
+{
+  std::vector<BoundRange> out;
+  for(auto& [rl, renderer] : raster.renderedNodes)
+  {
+    auto* rrp = dynamic_cast<score::gfx::RenderedRawRasterPipelineNode*>(renderer);
+    if(!rrp)
+      continue;
+    for(const auto& u : rrp->m_storage.ubos)
+    {
+      if(u.name != "items" || u.binding < 0)
+        continue;
+      for(auto& [edge, pass] : rrp->m_passes)
+      {
+        // The passes that copy the targets into each output edge (MRT blit
+        // passes, without a process block) bind no block of the shader.
+        if(!pass.processUBO)
+          continue;
+        BoundRange r;
+        if(pass.p.srb)
+          for(auto it = pass.p.srb->cbeginBindings(); it != pass.p.srb->cendBindings();
+              ++it)
+          {
+            const auto* d
+                = reinterpret_cast<const QRhiShaderResourceBinding::Data*>(&*it);
+            if(d->binding == u.binding
+               && d->type == QRhiShaderResourceBinding::UniformBuffer
+               && d->u.ubuf.buf == u.buffer)
+              r = {int(d->u.ubuf.offset), int(d->u.ubuf.maybeSize)};
+          }
+        out.push_back(r);
+      }
+    }
+  }
+  return out;
+}
 }
 
 TEST_CASE(
@@ -541,9 +603,15 @@ TEST_CASE(
   }
 
   Extent x;
+  // Then with 24 items moved to kMoved: item 32.
+  constexpr int kMoved = 512;
+  std::array<uint8_t, 4> moved{};
+  // The range `items` is bound at in each pass, after each of the four shots.
+  std::array<std::vector<BoundRange>, 4> bound;
   score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
     GfxPipeline p;
     int* count{};
+    int* offset{};
     int raster = -1;
     if(port)
     {
@@ -552,6 +620,7 @@ TEST_CASE(
       n->offset = kOffset;
       n->count = 24;
       count = &n->count;
+      offset = &n->offset;
       const int producer = p.addNode(std::move(n));
       raster = p.addRaster(corpus("rr-input-buffer-count.vs"), fs);
       if(producer < 0 || raster < 0 || !p.bufferIn(raster, 0))
@@ -568,6 +637,7 @@ TEST_CASE(
       n->offset = kOffset;
       n->count = 24;
       count = &n->count;
+      offset = &n->offset;
       const int producer = p.addNode(std::move(n));
       raster = p.addRaster(corpus("rr-aux-count.vs"), fs);
       if(producer < 0 || raster < 0)
@@ -585,18 +655,22 @@ TEST_CASE(
       x.err = x.skipped ? std::string{} : p.error();
       return;
     }
-    const auto shot = [&](int items, std::array<uint8_t, 4>& into) {
+    const auto shot = [&](int items, int at, std::array<uint8_t, 4>& into,
+                          std::vector<BoundRange>& ranges) {
       *count = items;
+      *offset = at;
       p.render(3);
       const auto img = p.readback(sink);
       if(!img.valid())
         x.err = "readback failed";
       else
         into = img.center();
+      ranges = itemsBindings(*p.isf(raster));
     };
-    shot(24, x.few);
-    shot(40, x.many);
-    shot(24, x.fewAgain);
+    shot(24, kOffset, x.few, bound[0]);
+    shot(40, kOffset, x.many, bound[1]);
+    shot(24, kOffset, x.fewAgain, bound[2]);
+    shot(24, kMoved, moved, bound[3]);
   });
   if(x.skipped)
     SKIP("backend unavailable");
@@ -608,4 +682,23 @@ TEST_CASE(
   CHECK(int(x.few[0]) == kOffset / 16 + 1);
   CHECK(int(x.many[0]) == kOffset / 16 + 1);
   CHECK(int(x.fewAgain[0]) == kOffset / 16 + 1);
+  // Moved, it is read from where it went: a binding that kept the range it
+  // was first given reads item 16 still.
+  CHECK(int(moved[0]) == kMoved / 16 + 1);
+
+  // The extent is not seen by the shader: every pass binds the published
+  // range, offset and size, after each change.
+  const std::array<BoundRange, 4> want{
+      BoundRange{kOffset, 24 * 16}, BoundRange{kOffset, 40 * 16},
+      BoundRange{kOffset, 24 * 16}, BoundRange{kMoved, 24 * 16}};
+  for(int k = 0; k < 4; k++)
+  {
+    CAPTURE(k);
+    REQUIRE(!bound[k].empty());
+    for(const auto& r : bound[k])
+    {
+      CHECK(r.offset == want[k].offset);
+      CHECK(r.size == want[k].size);
+    }
+  }
 }

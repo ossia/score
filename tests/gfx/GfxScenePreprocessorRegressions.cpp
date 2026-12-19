@@ -1809,6 +1809,35 @@ TEST_CASE(
   CHECK(right[0] < 50);
   CHECK(centre[0] < 50);
   CHECK(centre[1] < 50);
+
+  // The second quad's extent tells its matrix: x 0.4..0.6 unscaled, 0.3..0.7
+  // scaled 2x. Columns 43 and 52 (clip x 0.36 and 0.64) lie between the two
+  // spans, columns 38 and 57 (0.20 and 0.80) outside both. The first quad,
+  // unscaled at -0.5, leaves column 11 (-0.64) clear.
+  const auto clipX = [](int col) { return (float(col) + 0.5f) * 2.f / kSize - 1.f; };
+  const auto inner = r.img.at(43, kSize / 2);
+  const auto outer = r.img.at(52, kSize / 2);
+  const auto pastInner = r.img.at(38, kSize / 2);
+  const auto pastOuter = r.img.at(57, kSize / 2);
+  const auto pastLeft = r.img.at(11, kSize / 2);
+  INFO("x " << clipX(43) << ' ' << scene::rgba_string(inner) << ", x " << clipX(52)
+            << ' ' << scene::rgba_string(outer) << ", x " << clipX(38) << ' '
+            << scene::rgba_string(pastInner) << ", x " << clipX(57) << ' '
+            << scene::rgba_string(pastOuter) << ", x " << clipX(11) << ' '
+            << scene::rgba_string(pastLeft));
+  if(matrices)
+  {
+    CHECK(inner[1] > 200);
+    CHECK(outer[1] > 200);
+  }
+  else
+  {
+    CHECK(inner[1] < 50);
+    CHECK(outer[1] < 50);
+  }
+  CHECK(pastInner[1] < 50);
+  CHECK(pastOuter[1] < 50);
+  CHECK(pastLeft[0] < 50);
 }
 
 // One CPU buffer read with two packings: group A takes it as tight vec3
