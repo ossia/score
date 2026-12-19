@@ -1353,8 +1353,10 @@ void bindUpstreamBuffersFromGeometry(
     {
       // The same buffer, published with another extent: the Scene
       // Preprocessor's per_draws when a draw comes or goes within its
-      // capacity. The block's range is that extent.
-      if(!e.owned)
+      // capacity. The block's range is that extent, unless the Buffer port
+      // feeds the block: the port's extent wins, else each frame would
+      // switch the range between the two and patch every SRB twice.
+      if(!e.owned && !e.from_port)
         e.size = resolved.byte_size;
       syncBorrowedBinding(srb, e, false);
       continue;
@@ -1388,7 +1390,8 @@ void bindUpstreamBuffersFromGeometry(
       continue;
     if(resolved.handle == e.buffer && resolved.byte_offset == e.offset)
     {
-      if(!e.owned)
+      // As for the storage blocks: the Buffer port's extent wins.
+      if(!e.owned && !e.from_port)
         e.size = resolved.byte_size;
       syncBorrowedBinding(srb, e, true);
       continue;
