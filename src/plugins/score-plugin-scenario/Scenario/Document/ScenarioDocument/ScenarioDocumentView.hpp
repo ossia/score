@@ -198,6 +198,9 @@ public:
 
   void elementsScaleChanged(double arg_1) W_SIGNAL(elementsScaleChanged, arg_1);
   void setLargeView() W_SIGNAL(setLargeView);
+  //! Zoom in (> 0) or out (< 0) from the keyboard: the minimap of the
+  //! timeline, or the node view when it is shown.
+  void keyboardZoom(int direction) W_SIGNAL(keyboardZoom, direction);
   void timeRulerChanged() W_SIGNAL(timeRulerChanged);
   void requestTransport(QPointF pt) W_SIGNAL(requestTransport, pt);
 

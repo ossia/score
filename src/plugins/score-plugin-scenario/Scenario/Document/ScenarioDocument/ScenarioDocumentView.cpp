@@ -646,12 +646,12 @@ ScenarioDocumentView::ScenarioDocumentView(
   m_widget->addAction(zoomIn);
   zoomIn->setShortcutContext(Qt::WidgetWithChildrenShortcut);
   zoomIn->setShortcuts({QKeySequence::ZoomIn, tr("Ctrl+=")});
-  connect(zoomIn, &QAction::triggered, this, [&] { m_minimap->zoomIn(); });
+  connect(zoomIn, &QAction::triggered, this, [this] { keyboardZoom(1); });
   QAction* zoomOut = new QAction(tr("Zoom out"), m_widget);
   m_widget->addAction(zoomOut);
   zoomOut->setShortcutContext(Qt::WidgetWithChildrenShortcut);
   zoomOut->setShortcut(QKeySequence::ZoomOut);
-  connect(zoomOut, &QAction::triggered, this, [&] { m_minimap->zoomOut(); });
+  connect(zoomOut, &QAction::triggered, this, [this] { keyboardZoom(-1); });
   QAction* largeView = new QAction{tr("Large view"), m_widget};
   m_widget->addAction(largeView);
   largeView->setShortcutContext(Qt::WidgetWithChildrenShortcut);
