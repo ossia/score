@@ -30,6 +30,8 @@ public:
   void setSelected(bool b) noexcept;
   void onWaitStart();
   void onWaitEnd();
+  //! A trigger was asked and is kept until the sync is reached.
+  void setPending(bool b);
   void nextFrame();
 
 public:
@@ -63,5 +65,6 @@ private:
   bool m_selected : 1;
   bool m_hovered : 1;
   bool m_waiting : 1;
+  bool m_pending : 1;
 };
 }

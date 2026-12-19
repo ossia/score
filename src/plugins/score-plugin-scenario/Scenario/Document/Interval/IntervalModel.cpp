@@ -961,7 +961,9 @@ bool isInFullView(const IntervalModel& cstr) noexcept
 
 bool isInFullView(const Process::ProcessModel& cstr) noexcept
 {
-  return isInFullView(*static_cast<IntervalModel*>(cstr.parent()));
+  if(auto itv = qobject_cast<IntervalModel*>(cstr.parent()))
+    return isInFullView(*itv);
+  return false;
 }
 
 const Scenario::Slot& SlotPath::find(const score::DocumentContext& ctx) const
@@ -984,123 +986,46 @@ bool isBus(const IntervalModel& model, const score::DocumentContext& ctx) noexce
   return ossia::contains(buses, &model);
 }
 
-ParentTimeInfo closestParentWithMusicalMetrics(const IntervalModel* self)
+// The intervals above an interval are not every other QObject: a process can
+// hold a scenario (Nodal, a script), so walk one level at a time.
+template <typename Pred>
+static ParentTimeInfo closestParentWhere(const IntervalModel* self, Pred pred)
 {
   TimeVal delta = TimeVal::zero();
-  if(self->hasTimeSignature())
+  if(pred(*self))
     return {self, self, delta};
 
   delta += self->date();
-  auto p = self->parent();
-  if(p)
-  {
-    p = p->parent();
-  }
-
   const IntervalModel* lastFound = self;
-  while(p)
+  for(auto p = self->parent(); p; p = p->parent())
   {
     if(auto pi = qobject_cast<const IntervalModel*>(p))
     {
       lastFound = pi;
-      if(pi->hasTimeSignature())
-      {
+      if(pred(*pi))
         return {pi, pi, delta};
-      }
-      else
-      {
-        delta += pi->date();
-        if((p = p->parent()))
-          p = p->parent();
-      }
-    }
-    else
-    {
-      if((p = p->parent()))
-        p = p->parent();
+      delta += pi->date();
     }
   }
   return {nullptr, lastFound, {}};
+}
+
+ParentTimeInfo closestParentWithMusicalMetrics(const IntervalModel* self)
+{
+  return closestParentWhere(
+      self, [](const IntervalModel& itv) { return itv.hasTimeSignature(); });
 }
 
 ParentTimeInfo closestParentWithQuantification(const IntervalModel* self)
 {
-  TimeVal delta = TimeVal::zero();
-  if(self->quantizationRate() >= 0.)
-    return {self, self, delta};
-
-  delta += self->date();
-  auto p = self->parent();
-  if(p)
-  {
-    p = p->parent();
-  }
-
-  const IntervalModel* lastFound = self;
-  while(p)
-  {
-    if(auto pi = qobject_cast<const IntervalModel*>(p))
-    {
-      lastFound = pi;
-      if(pi->quantizationRate() >= 0.)
-      {
-        return {pi, pi, delta};
-      }
-      else
-      {
-        delta += pi->date();
-        if((p = p->parent()))
-          p = p->parent();
-      }
-    }
-    else
-    {
-      if((p = p->parent()))
-        p = p->parent();
-    }
-  }
-  return {nullptr, lastFound, {}};
+  return closestParentWhere(
+      self, [](const IntervalModel& itv) { return itv.quantizationRate() >= 0.; });
 }
 
 ParentTimeInfo closestParentWithTempo(const IntervalModel* self)
 {
-  TimeVal delta = TimeVal::zero();
-  if(self->tempoCurve())
-    return {self, self, delta};
-
-  delta += self->date();
-  auto p = self->parent();
-  if(p)
-  {
-    p = p->parent();
-  }
-
-  const IntervalModel* lastFound = self;
-  ;
-  while(p)
-  {
-    if(auto pi = qobject_cast<const IntervalModel*>(p))
-    {
-      lastFound = pi;
-      if(pi->tempoCurve())
-      {
-        return {pi, pi, delta};
-      }
-      else
-      {
-        delta += pi->date();
-        if((p = p->parent()))
-          p = p->parent();
-      }
-    }
-    else
-    {
-      if((p = p->parent()))
-        p = p->parent();
-    }
-  }
-
-  return {nullptr, lastFound, {}};
+  return closestParentWhere(
+      self, [](const IntervalModel& itv) { return itv.tempoCurve() != nullptr; });
 }
 
 // A node that has never been laid out has a null size in the model: fall back
@@ -1242,40 +1167,12 @@ IntervalModel* closestParentInterval(const QObject* parentObj) noexcept
 
 TimeVal timeDelta(const IntervalModel* self, const IntervalModel* parent)
 {
-  TimeVal delta = TimeVal::zero();
   if(self == parent)
-    return delta;
+    return TimeVal::zero();
 
-  delta += self->date();
-  auto p = self->parent();
-  if(p)
-  {
-    p = p->parent();
-  }
-
-  while(p)
-  {
-    if(auto pi = qobject_cast<const IntervalModel*>(p))
-    {
-      if(pi == parent)
-      {
-        return delta;
-      }
-      else
-      {
-        delta += pi->date();
-        if((p = p->parent()))
-          p = p->parent();
-      }
-    }
-    else
-    {
-      if((p = p->parent()))
-        p = p->parent();
-    }
-  }
-
-  return TimeVal{};
+  auto info = closestParentWhere(
+      self, [parent](const IntervalModel& itv) { return &itv == parent; });
+  return info.parent ? info.delta : TimeVal{};
 }
 
 }

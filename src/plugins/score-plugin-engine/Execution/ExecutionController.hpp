@@ -10,6 +10,7 @@
 
 #include <functional>
 #include <memory>
+#include <vector>
 namespace Scenario
 {
 class IntervalModel;
@@ -137,7 +138,7 @@ private:
 
   struct IntervalToPlay
   {
-    Scenario::IntervalModel& interval;
+    QPointer<Scenario::IntervalModel> interval;
     exec_setup_fun setup;
     ::TimeVal t;
   };
@@ -149,5 +150,18 @@ private:
   //! stops (stopping because the documents are being switched).
   QPointer<score::Document> m_playingDocument;
   bool m_requestLocalPlay{};
+  int m_transition{};
+
+  //! Counts the transport transitions in progress.
+  struct TransitionScope;
+  friend struct TransitionScope;
+  //! Keeps `fun` when called from inside a transport transition: it runs
+  //! once, after the transition is over.
+  bool deferIfInTransition(std::function<void()> fun);
+  void runDeferred();
+  //! Stops at once, even from inside a transition.
+  void stop_now();
+  std::vector<std::function<void()>> m_deferred;
+  bool m_deferredPosted{};
 };
 }

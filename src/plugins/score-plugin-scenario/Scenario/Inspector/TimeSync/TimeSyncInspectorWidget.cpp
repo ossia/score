@@ -83,6 +83,37 @@ to the root of a score.)_"));
   }
 
   {
+    m_latch = new QToolButton{};
+    m_latch->setIcon(makeIcons(
+        QStringLiteral(":/icons/latch_trigger_on.png"),
+        QStringLiteral(":/icons/latch_trigger_hover.png"),
+        QStringLiteral(":/icons/latch_trigger_off.png"),
+        QStringLiteral(":/icons/latch_trigger_off.png")));
+    score::setHelp(
+        m_latch, tr("Latch trigger"),
+        tr(R"_(A latched trigger remembers a trigger received before the
+timesync is reached, and fires it as soon as the timesync waits.
+Otherwise a trigger is only taken while the timesync waits.
+Pending triggers are dropped when the scenario stops.)_"));
+
+    m_latch->setAutoRaise(true);
+    score::setSkinIconSize(m_latch, 28);
+    m_latch->setCheckable(true);
+    m_latch->setChecked(object.latchTrigger());
+
+    m_btnLayout.addWidget(m_latch);
+    connect(m_latch, &QAbstractButton::toggled, this, [&](bool t) {
+      if(t != object.latchTrigger())
+        CommandDispatcher<>{ctx.commandStack}
+            .submit<Scenario::Command::SetTimeSyncLatchTrigger>(object, t);
+    });
+    connect(&object, &TimeSyncModel::latchTriggerChanged, this, [&](bool t) {
+      if(t != m_latch->isChecked())
+        m_latch->setChecked(t);
+    });
+  }
+
+  {
     m_isStart = new QToolButton{};
     m_isStart->setIcon(makeIcons(
         QStringLiteral(":/icons/start_on_play_on.png"),

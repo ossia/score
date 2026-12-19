@@ -40,6 +40,12 @@ TimeSyncComponent::TimeSyncComponent(
       &TimeSyncComponent::updateTrigger);
   con(element, &Scenario::TimeSyncModel::autotriggerChanged, this,
       [this](bool b) { in_exec([ts = m_ossia_node, b] { ts->set_autotrigger(b); }); });
+  con(element, &Scenario::TimeSyncModel::latchTriggerChanged, this, [this](bool b) {
+    // A request kept by the latch goes with it.
+    if(!b && m_score_node)
+      m_score_node->setPendingTrigger(false);
+    in_exec([ts = m_ossia_node, b] { ts->set_trigger_latched(b); });
+  });
   con(element, &Scenario::TimeSyncModel::triggerChanged, this,
       &TimeSyncComponent::updateTrigger);
 
@@ -55,7 +61,11 @@ void TimeSyncComponent::cleanup(const std::shared_ptr<TimeSyncComponent>& self)
   // may stay alive and editable: sever the model connections so no edit can
   // reach this component once m_ossia_node is reset.
   if(m_score_node)
+  {
     QObject::disconnect(m_score_node, nullptr, this, nullptr);
+    // A latched request does not outlive the execution.
+    m_score_node->setPendingTrigger(false);
+  }
   // Detach from triggers fired through the namespace
   if(auto published = std::static_pointer_cast<LocalTree::ScriptableTimeSync::Execution>(
          m_published.lock()))
@@ -120,6 +130,17 @@ struct TimeSyncExecutionCallbacks : public ossia::time_sync_callback
 
   void trigger_date_fixed(ossia::time_value) override { entered_triggering(); }
 
+  void triggered() override
+  {
+    OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
+    if(auto qed = edit.lock())
+      qed->enqueue([score_node = this->score_node] {
+        OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+        if(score_node)
+          score_node->setPendingTrigger(false);
+      });
+  }
+
   void left_evaluation() override
   {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
@@ -154,6 +175,7 @@ void TimeSyncComponent::onSetup(
   if(m_score_node)
   {
     updateTriggerTime();
+    m_ossia_node->set_trigger_latched(m_score_node->latchTrigger());
     if(m_score_node->active())
     {
       m_ossia_node->set_autotrigger(m_score_node->autotrigger());
@@ -245,6 +267,10 @@ void TimeSyncComponent::updateTriggerTime()
 void TimeSyncComponent::on_GUITrigger()
 {
   OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Ui);
+  // Not waiting yet: a latched sync keeps the request until it is reached.
+  // Every trigger asked on this thread comes through here.
+  if(m_score_node && m_score_node->latchTrigger() && !m_score_node->waiting())
+    m_score_node->setPendingTrigger(true);
   in_exec([e = m_ossia_node] {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
     e->start_trigger_request();

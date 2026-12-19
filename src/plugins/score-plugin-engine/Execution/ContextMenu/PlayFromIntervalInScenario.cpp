@@ -11,6 +11,8 @@
 #include <Execution/BaseScenarioComponent.hpp>
 #include <Execution/ContextMenu/PlayFromIntervalInScenario.hpp>
 
+#include <score/model/ComponentUtils.hpp>
+
 #include <ossia/editor/scenario/scenario.hpp>
 #include <ossia/editor/scenario/time_event.hpp>
 #include <ossia/editor/scenario/time_interval.hpp>
@@ -93,13 +95,12 @@ void PlayFromIntervalScenarioPruner::operator()(
   // First build a vector with all the intervals that we want to keep.
   auto toKeep = intervalsToKeep();
 
-  // Get the intervals in the scenario execution
-  auto& source_procs = bs.baseInterval().processes();
-  auto scenar_proc_it = source_procs.find(process_ptr->id());
+  // Get the intervals in the scenario execution. The scenario is not always a
+  // process of the interval being played: a Nodal or a script can hold it.
+  auto scenar_comp = score::findComponent<ScenarioComponent>(process_ptr->components());
+  if(!scenar_comp)
+    return;
 
-  SCORE_ASSERT(scenar_proc_it != source_procs.end());
-
-  auto scenar_comp = dynamic_cast<ScenarioComponent*>((*scenar_proc_it).second.get());
   const auto scenar_intervals = scenar_comp->intervals();
   IntervalComponent* other_cst{};
   for(const auto& elt : scenar_intervals)

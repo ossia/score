@@ -25,6 +25,9 @@
 #include <Scenario/Commands/State/AddMessagesToState.hpp>
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Commands/TimeSync/SetAutoTrigger.hpp>
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Process/Algorithms/Accessors.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <LocalTree/ScriptableScenarioComponent.hpp>
@@ -689,6 +692,50 @@ TEST_CASE(
     process_events();
     REQUIRE(viaInterface == 1);
     QObject::disconnect(counting);
+  });
+}
+
+TEST_CASE(
+    "a trigger asked of a latched sync that is not reached is shown pending until it goes",
+    "[integration][scriptable][playback]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    const auto& dctx = doc->context();
+    auto& scenario = score::test::base_scenario(*doc);
+    Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, dctx};
+    auto& itv = m.createBox(scenario, TimeVal::fromMsecs(3000), TimeVal::fromMsecs(4000), 0.2);
+    m.commit();
+    auto& sync = Scenario::startTimeSync(itv, scenario);
+    CommandDispatcher<> disp{dctx.commandStack};
+    disp.submit<Scenario::Command::SetTimeSyncIsActive>(sync, true);
+    disp.submit<Scenario::Command::SetTimeSyncLatchTrigger>(sync, true);
+    process_events();
+
+    // Stopped, there is nothing to keep it for.
+    sync.triggeredByGui();
+    REQUIRE(!sync.pendingTrigger());
+
+    Playback play{*doc};
+    process_events();
+    REQUIRE(!sync.pendingTrigger());
+
+    // As a click on its trigger in the timeline.
+    sync.triggeredByGui();
+    REQUIRE(sync.pendingTrigger());
+
+    // Without its latch nothing keeps the request.
+    disp.submit<Scenario::Command::SetTimeSyncLatchTrigger>(sync, false);
+    REQUIRE(!sync.pendingTrigger());
+    sync.triggeredByGui();
+    REQUIRE(!sync.pendingTrigger());
+
+    doc->commandStack().undo();
+    sync.triggeredByGui();
+    REQUIRE(sync.pendingTrigger());
+
+    play.stop();
+    REQUIRE(!sync.pendingTrigger());
   });
 }
 
