@@ -3,6 +3,8 @@
 #include <Gfx/Graph/OutputNode.hpp>
 #include <Gfx/Window/WindowSettings.hpp>
 
+#include <QMetaObject>
+
 class QScreen;
 class QTabletEvent;
 namespace score::gfx
@@ -29,6 +31,8 @@ struct SCORE_PLUGIN_GFX_EXPORT ScreenNode : OutputNode
   void setSize(QSize sz);
   void setRenderSize(QSize sz);
   void setFullScreen(bool);
+  //! Shows or hides the window; a window not yet created opens hidden.
+  void setVisible(bool);
   void setCursor(bool);
   void setTitle(QString);
   void setConfiguration(Configuration);
@@ -69,6 +73,8 @@ struct SCORE_PLUGIN_GFX_EXPORT ScreenNode : OutputNode
   std::function<void(int, const QString&)> onKey;
   std::function<void(int, const QString&)> onKeyRelease;
   std::function<void(float)> onFps;
+  //! The window was shown or hidden, whatever did it: closing it, setVisible...
+  std::function<void(bool)> onVisibilityChanged;
 
 private:
   // Frees this output's QRhi device and everything built on it (swap chain,
@@ -89,11 +95,13 @@ private:
   std::optional<QSize> m_renderSz{};
   std::optional<QRect> m_normalGeometry{};
   std::function<void()> m_vsyncCallback;
+  QMetaObject::Connection m_visibleConnection;
 
   Gfx::SwapchainFlag m_swapchainFlag{};
   Gfx::SwapchainFormat m_swapchainFormat{};
   bool m_embedded{};
   bool m_fullScreen{};
+  bool m_visible{true};
   bool m_ownsWindow{};
 };
 }
