@@ -200,6 +200,8 @@ View::View(QObject* parent)
   {
     auto leftLabel = new TitleBar;
     leftTabs = new FixedTabWidget;
+    // It does not fold away: a tab is always shown, and its button checked
+    leftTabs->setFoldable(false);
     connect(leftTabs, &FixedTabWidget::actionTriggered, this, [=](QAction* act, bool b) {
       leftLabel->setText(act->iconText());
     });
