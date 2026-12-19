@@ -41,7 +41,7 @@ WHEELS_MACOS_UNIVERSAL=(
     "https://files.pythonhosted.org/packages/59/4f/fba6a86730eff326e8f5c84d99a56b2b5640632069898840dc3064697ba7/gstreamer_ext_runtime-1.28.9-cp39-abi3-macosx_10_13_universal2.whl 9729715c7295434f01d47da9af423b2177957767e34275ef3b41f81666bd24c3"
 )
 
-LINUX_X86_64_TARBALL="https://github.com/ossia/sdk/releases/download/gstreamer-1.28.9/gstreamer-1.0-linux-x86_64-1.28.9.tar.xz 20aa3af8d61bb5a762a41b21be6ab7709048cac74a1ef32654336c4e83ee0c8f"
+LINUX_X86_64_TARBALL="https://github.com/ossia/sdk/releases/download/sdk46/gstreamer-1.0-linux-x86_64-1.28.9.tar.xz 20aa3af8d61bb5a762a41b21be6ab7709048cac74a1ef32654336c4e83ee0c8f"
 
 usage() {
     sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'
