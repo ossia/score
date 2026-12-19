@@ -1,0 +1,45 @@
+; score_alloc.dll (SCORE_ALLOCATOR=snmalloc, Windows): operator new/delete, which
+; the SDK's libc++.dll forwards here, and the C API of
+; score/tools/AllocatorABIWindows.hpp.
+LIBRARY score_alloc.dll
+EXPORTS
+  ; [new.delete.single] / [new.delete.array], x86_64 Itanium names (size_t = y)
+  _Znwy
+  _Znay
+  _ZnwyRKSt9nothrow_t
+  _ZnayRKSt9nothrow_t
+  _ZnwySt11align_val_t
+  _ZnaySt11align_val_t
+  _ZnwySt11align_val_tRKSt9nothrow_t
+  _ZnaySt11align_val_tRKSt9nothrow_t
+  _ZdlPv
+  _ZdaPv
+  _ZdlPvy
+  _ZdaPvy
+  _ZdlPvRKSt9nothrow_t
+  _ZdaPvRKSt9nothrow_t
+  _ZdlPvSt11align_val_t
+  _ZdaPvSt11align_val_t
+  _ZdlPvySt11align_val_t
+  _ZdaPvySt11align_val_t
+  _ZdlPvSt11align_val_tRKSt9nothrow_t
+  _ZdaPvSt11align_val_tRKSt9nothrow_t
+  ; C API (score_alloc.h)
+  score_alloc_malloc
+  score_alloc_calloc
+  score_alloc_realloc
+  score_alloc_free
+  score_alloc_msize
+  score_alloc_recalloc
+  score_alloc_expand
+  score_alloc_aligned_malloc
+  score_alloc_aligned_realloc
+  score_alloc_aligned_recalloc
+  score_alloc_aligned_free
+  score_alloc_aligned_msize
+  score_alloc_aligned_offset_malloc
+  score_alloc_aligned_offset_realloc
+  score_alloc_aligned_offset_recalloc
+  score_alloc_owns
+  score_alloc_statistics
+  score_alloc_get_table

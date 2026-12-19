@@ -17,6 +17,11 @@ if(MINGW)
         "${cxx_path}/libwinpthread-1.dll"
 #        ${MINGW64_LIB}/../bin/zlib1.dll
   )
+  # The SDK's libc++.dll imports score_alloc.dll (ossia/sdk): score's own with
+  # SCORE_ALLOCATOR=snmalloc (installed below), else the SDK's.
+  if(NOT TARGET score_alloc AND EXISTS "${cxx_path}/score_alloc.dll")
+    list(APPEND CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS "${cxx_path}/score_alloc.dll")
+  endif()
 
   # DirectX shader compiler runtime, shipped exactly like libc++ / libunwind
   # above: appended to CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS so it flows through the
@@ -55,6 +60,14 @@ if(MINGW)
 endif()
 
 include(InstallRequiredSystemLibraries)
+# SCORE_ALLOCATOR=snmalloc: score's own score_alloc.dll, next to libc++.dll,
+# whose operator new/delete forward to it.
+if(TARGET score_alloc)
+  install(TARGETS score_alloc
+          RUNTIME DESTINATION ${SCORE_BIN_INSTALL_DIR}
+          COMPONENT OssiaScore)
+endif()
+
 install(FILES ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
         DESTINATION ${SCORE_BIN_INSTALL_DIR}
         COMPONENT OssiaScore)

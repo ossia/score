@@ -324,6 +324,11 @@ else
     
     cp -f /c/ossia-sdk-x86_64/llvm/bin/libunwind.dll .
     cp -f /c/ossia-sdk-x86_64/llvm/bin/libc++.dll .
+    # The SDK's libc++.dll imports it; a SCORE_ALLOCATOR=snmalloc build
+    # replaces it with score's own when it builds.
+    if [[ -f /c/ossia-sdk-x86_64/llvm/bin/score_alloc.dll && ! -f ./score_alloc.dll ]]; then
+      cp -f /c/ossia-sdk-x86_64/llvm/bin/score_alloc.dll .
+    fi
     cp -f /c/ossia-sdk-x86_64/llvm/x86_64-w64-mingw32/bin/libwinpthread-1.dll .
     if [[ ! -f ./ossia-score ]]; then
       echo "[developer.sh] Configuring in $PWD"

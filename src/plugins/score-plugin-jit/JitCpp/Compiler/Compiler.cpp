@@ -17,6 +17,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <malloc.h>
+#include <new>
+
+// Declared by <new> only with -fsized-deallocation; pinned for JIT'd code.
+void operator delete(void*, std::size_t) noexcept;
+void operator delete[](void*, std::size_t) noexcept;
+void operator delete(void*, std::size_t, std::align_val_t) noexcept;
+void operator delete[](void*, std::size_t, std::align_val_t) noexcept;
 #endif
 
 #if ((defined(_WIN32) && !defined(_MSC_VER)) || defined(__APPLE__)) \
@@ -29,8 +36,66 @@
 #include <llvm/ExecutionEngine/Orc/ExecutorProcessControl.h>
 #endif
 
+#if defined(__linux__) && defined(__GLIBC__)
+#include <score/tools/AllocatorABI.hpp>
+#endif
+
 namespace Jit
 {
+#if defined(__linux__) && defined(__GLIBC__)
+// JIT'd add-ons exchange heap objects with score, so they must allocate with
+// score's allocator. Looked up by name in the process, malloc and
+// operator new would resolve to glibc / whichever libstdc++ happens to be
+// loaded: with SCORE_ALLOCATOR=snmalloc the executable's own are hidden.
+// orc_rt allocates too, so the native platform needs these before it is set
+// up.
+static llvm::Error
+pinAllocator(llvm::orc::JITDylib& jd, llvm::orc::ExecutionSession& es)
+{
+  const score_alloc_table_v1& t = score_alloc_v1;
+  llvm::orc::SymbolMap m;
+  auto pin = [&](const char* name, auto* fun) {
+    m[es.intern(name)]
+        = {llvm::orc::ExecutorAddr::fromPtr(reinterpret_cast<void*>(fun)),
+           llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable};
+  };
+  pin("malloc", t.malloc);
+  pin("free", t.free);
+  pin("calloc", t.calloc);
+  pin("realloc", t.realloc);
+  pin("reallocarray", t.reallocarray);
+  pin("aligned_alloc", t.aligned_alloc);
+  pin("posix_memalign", t.posix_memalign);
+  pin("memalign", t.memalign);
+  pin("valloc", t.valloc);
+  pin("pvalloc", t.pvalloc);
+  pin("malloc_usable_size", t.malloc_usable_size);
+  pin("free_sized", t.free_sized);
+  pin("free_aligned_sized", t.free_aligned_sized);
+  pin("_Znwm", t.op_new);
+  pin("_Znam", t.op_new_array);
+  pin("_ZnwmRKSt9nothrow_t", t.op_new_nothrow);
+  pin("_ZnamRKSt9nothrow_t", t.op_new_array_nothrow);
+  pin("_ZnwmSt11align_val_t", t.op_new_aligned);
+  pin("_ZnamSt11align_val_t", t.op_new_array_aligned);
+  pin("_ZnwmSt11align_val_tRKSt9nothrow_t", t.op_new_aligned_nothrow);
+  pin("_ZnamSt11align_val_tRKSt9nothrow_t", t.op_new_array_aligned_nothrow);
+  pin("_ZdlPv", t.op_delete);
+  pin("_ZdaPv", t.op_delete_array);
+  pin("_ZdlPvm", t.op_delete_sized);
+  pin("_ZdaPvm", t.op_delete_array_sized);
+  pin("_ZdlPvRKSt9nothrow_t", t.op_delete_nothrow);
+  pin("_ZdaPvRKSt9nothrow_t", t.op_delete_array_nothrow);
+  pin("_ZdlPvSt11align_val_t", t.op_delete_aligned);
+  pin("_ZdaPvSt11align_val_t", t.op_delete_array_aligned);
+  pin("_ZdlPvmSt11align_val_t", t.op_delete_sized_aligned);
+  pin("_ZdaPvmSt11align_val_t", t.op_delete_array_sized_aligned);
+  pin("_ZdlPvSt11align_val_tRKSt9nothrow_t", t.op_delete_aligned_nothrow);
+  pin("_ZdaPvSt11align_val_tRKSt9nothrow_t", t.op_delete_array_aligned_nothrow);
+  return jd.define(llvm::orc::absoluteSymbols(std::move(m)));
+}
+#endif
+
 // TODO investigate https://stackoverflow.com/questions/1839965/dynamically-creating-functions-in-c
 struct GlobalAtExit
 {
@@ -343,16 +408,55 @@ static std::unique_ptr<llvm::orc::LLJIT> jitBuilder(JitCompiler& self)
               = {llvm::orc::ExecutorAddr::fromPtr(reinterpret_cast<void*>(f)),
                  llvm::JITSymbolFlags::Exported | llvm::JITSymbolFlags::Callable};
         };
+        // The whole compatible family: with SCORE_ALLOCATOR=snmalloc these
+        // are score_alloc_shim.cpp's, and a CRT _recalloc, _aligned_msize,
+        // ... would read UCRT metadata from a score_alloc.dll block.
         pin("malloc", &std::malloc);
         pin("free", &std::free);
         pin("calloc", &std::calloc);
         pin("realloc", &std::realloc);
         pin("_msize", &_msize);
+        pin("_recalloc", &_recalloc);
+        pin("_expand", &_expand);
         pin("_strdup", &_strdup);
         pin("_wcsdup", &_wcsdup);
+        pin("strdup", &_strdup);
+        pin("wcsdup", &_wcsdup);
         pin("_aligned_malloc", &_aligned_malloc);
         pin("_aligned_realloc", &_aligned_realloc);
+        pin("_aligned_recalloc", &_aligned_recalloc);
         pin("_aligned_free", &_aligned_free);
+        pin("_aligned_msize", &_aligned_msize);
+        pin("_aligned_offset_malloc", &_aligned_offset_malloc);
+        pin("_aligned_offset_realloc", &_aligned_offset_realloc);
+        pin("_aligned_offset_recalloc", &_aligned_offset_recalloc);
+
+        // operator new/delete: score's own, i.e. libc++.dll's (forwarded to
+        // score_alloc.dll with SCORE_ALLOCATOR=snmalloc). A process-wide
+        // lookup could bind them to another runtime that exports the same
+        // names, such as a plug-in's libstdc++-6.dll on UCRT.
+        using al = std::align_val_t;
+        using nt = const std::nothrow_t&;
+        pin("_Znwy", static_cast<void* (*)(std::size_t)>(&::operator new));
+        pin("_Znay", static_cast<void* (*)(std::size_t)>(&::operator new[]));
+        pin("_ZnwyRKSt9nothrow_t", static_cast<void* (*)(std::size_t, nt) noexcept>(&::operator new));
+        pin("_ZnayRKSt9nothrow_t", static_cast<void* (*)(std::size_t, nt) noexcept>(&::operator new[]));
+        pin("_ZnwySt11align_val_t", static_cast<void* (*)(std::size_t, al)>(&::operator new));
+        pin("_ZnaySt11align_val_t", static_cast<void* (*)(std::size_t, al)>(&::operator new[]));
+        pin("_ZnwySt11align_val_tRKSt9nothrow_t", static_cast<void* (*)(std::size_t, al, nt) noexcept>(&::operator new));
+        pin("_ZnaySt11align_val_tRKSt9nothrow_t", static_cast<void* (*)(std::size_t, al, nt) noexcept>(&::operator new[]));
+        pin("_ZdlPv", static_cast<void (*)(void*) noexcept>(&::operator delete));
+        pin("_ZdaPv", static_cast<void (*)(void*) noexcept>(&::operator delete[]));
+        pin("_ZdlPvy", static_cast<void (*)(void*, std::size_t) noexcept>(&::operator delete));
+        pin("_ZdaPvy", static_cast<void (*)(void*, std::size_t) noexcept>(&::operator delete[]));
+        pin("_ZdlPvRKSt9nothrow_t", static_cast<void (*)(void*, nt) noexcept>(&::operator delete));
+        pin("_ZdaPvRKSt9nothrow_t", static_cast<void (*)(void*, nt) noexcept>(&::operator delete[]));
+        pin("_ZdlPvSt11align_val_t", static_cast<void (*)(void*, al) noexcept>(&::operator delete));
+        pin("_ZdaPvSt11align_val_t", static_cast<void (*)(void*, al) noexcept>(&::operator delete[]));
+        pin("_ZdlPvySt11align_val_t", static_cast<void (*)(void*, std::size_t, al) noexcept>(&::operator delete));
+        pin("_ZdaPvySt11align_val_t", static_cast<void (*)(void*, std::size_t, al) noexcept>(&::operator delete[]));
+        pin("_ZdlPvSt11align_val_tRKSt9nothrow_t", static_cast<void (*)(void*, al, nt) noexcept>(&::operator delete));
+        pin("_ZdaPvSt11align_val_tRKSt9nothrow_t", static_cast<void (*)(void*, al, nt) noexcept>(&::operator delete[]));
         if(auto Err
            = ProcessSymbolsJD->define(llvm::orc::absoluteSymbols(std::move(m))))
           llvm::consumeError(std::move(Err));
@@ -453,6 +557,14 @@ static std::unique_ptr<llvm::orc::LLJIT> jitBuilder(JitCompiler& self)
       J.setPlatformSupport(
           std::make_unique<Jit::MinGWCOFFPlatformSupport>(*PPtr));
       return &PlatformJD;
+    });
+#elif defined(__linux__) && defined(__GLIBC__)
+    builder.setPlatformSetUp(
+        [orcRuntime](llvm::orc::LLJIT& J) -> llvm::Expected<llvm::orc::JITDylibSP> {
+      if(auto ProcessSymbolsJD = J.getProcessSymbolsJITDylib())
+        if(auto Err = pinAllocator(*ProcessSymbolsJD, J.getExecutionSession()))
+          return std::move(Err);
+      return llvm::orc::ExecutorNativePlatform(orcRuntime)(J);
     });
 #else
     builder.setPlatformSetUp(llvm::orc::ExecutorNativePlatform(orcRuntime));
@@ -567,6 +679,14 @@ JitCompiler::JitCompiler()
   // a <Process Symbols> JITDylib that is in the default link order, so adding a
   // second DynamicLibrarySearchGenerator here would be redundant and would reorder
   // symbol resolution. Only install it on the legacy (non-platform) path.
+#if defined(__linux__) && defined(__GLIBC__)
+  if(!m_useNativePlatform)
+  {
+    if(auto Err = pinAllocator(JD, JIT.getExecutionSession()))
+      m_errors += toString(std::move(Err)).c_str();
+  }
+#endif
+
   if(!m_useNativePlatform)
   {
     auto gen = DynamicLibrarySearchGenerator::GetForCurrentProcess(

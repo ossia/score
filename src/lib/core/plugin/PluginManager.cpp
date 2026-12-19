@@ -21,7 +21,13 @@
 #include <QSettings>
 #include <QStandardPaths>
 
+#include <functional>
 #include <utility>
+
+#if defined(SCORE_ALLOCATOR_SNMALLOC)
+#include <score/tools/AllocatorABI.hpp>
+#include <score/tools/AllocatorABIMarker.hpp>
+#endif
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -273,6 +279,26 @@ void loadPluginsInAllFolders(
 #endif
 }
 
+
+std::pair<score::Plugin_QtInterface*, PluginLoadingError> loadAddonLibrary(
+    const QString& fileName, const std::vector<score::Addon>& availablePlugins)
+{
+#if defined(SCORE_ALLOCATOR_SNMALLOC)
+  // An add-on shares heap objects with score, so it must allocate through
+  // score's allocator (score/tools/AllocatorABI.hpp). Checked in the file,
+  // before loading it: an add-on built without the SDK's allocator shim
+  // loads successfully and corrupts the heap later.
+  if(!score::hasAllocatorABIMarker(fileName))
+  {
+    qWarning() << "Add-on" << fileName
+               << "was not loaded: it was not built with this version of the score "
+                  "SDK (no " SCORE_ALLOC_ABI_MARKER " allocator marker).";
+    return {nullptr, PluginLoadingError::AllocatorMismatch};
+  }
+#endif
+  return loadPlugin(fileName, availablePlugins);
+}
+
 std::optional<score::Addon> makeAddon(
     const QString& addon_path, const QJsonObject& json_addon,
     const std::vector<score::Addon>& availablePlugins)
@@ -281,12 +307,13 @@ std::optional<score::Addon> makeAddon(
   using Funmap = ossia::hash_map<QString, std::function<void(QJsonValue)>>;
 
   score::Addon add;
+  bool allocatorMismatch = false;
 
   const Funmap funmap{
       {addonArchitecture(),
        [&](QJsonValue v) {
     QString path = addon_path + "/" + v.toString();
-    auto plug = loadPlugin(path, availablePlugins);
+    auto plug = loadAddonLibrary(path, availablePlugins);
 
     switch(plug.second)
     {
@@ -298,6 +325,10 @@ std::optional<score::Addon> makeAddon(
       case PluginLoadingError::Blacklisted: {
         add.path = path;
         add.enabled = false;
+        break;
+      }
+      case PluginLoadingError::AllocatorMismatch: {
+        allocatorMismatch = true;
         break;
       }
       default:
@@ -331,6 +362,9 @@ std::optional<score::Addon> makeAddon(
       fun->second(json_addon[k]);
     }
   }
+
+  if(allocatorMismatch)
+    return std::nullopt;
 
   if(add.name.isEmpty() || add.path.isEmpty() || add.key.impl().is_nil())
   {
