@@ -86,8 +86,8 @@ void collect(const SearchDir& dir, bool recursive, std::vector<DocumentTemplate>
        && !summarizeZipArchive(fi.absoluteFilePath()))
       continue;
 
-    if(const auto info = ProjectInfo::peek(fi.absoluteFilePath());
-       info && !runsOnThisPlatform(info->platforms))
+    const auto info = ProjectInfo::peek(fi.absoluteFilePath());
+    if(info && !runsOnThisPlatform(info->platforms))
       continue;
 
     QString category = root.relativeFilePath(fi.absolutePath());
@@ -95,7 +95,7 @@ void collect(const SearchDir& dir, bool recursive, std::vector<DocumentTemplate>
       category.clear();
     category.replace('/', " / ");
     out.push_back(
-        {fi.completeBaseName(), fi.absoluteFilePath(), dir.source, std::move(category)});
+        {fi.completeBaseName(), fi.absoluteFilePath(), dir.source, std::move(category), info});
   }
 }
 
