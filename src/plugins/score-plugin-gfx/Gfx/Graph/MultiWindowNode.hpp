@@ -3,6 +3,8 @@
 #include <Gfx/Graph/Utils.hpp>
 #include <Gfx/WindowDevice.hpp>
 
+#include <QMetaObject>
+
 namespace score::gfx
 {
 class Window;
@@ -53,6 +55,8 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT MultiWindowNode : OutputNode
     int rotation{0};
     bool mirrorX{false};
     bool mirrorY{false};
+
+    QMetaObject::Connection visibleConnection;
   };
 
   const std::vector<WindowOutput>& windowOutputs() const noexcept
@@ -74,14 +78,28 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT MultiWindowNode : OutputNode
   void setEdgeBlend(int windowIndex, int side, float width, float gamma);
   void setCornerWarp(int windowIndex, const Gfx::CornerWarp& warp);
   void setTransform(int windowIndex, int rotation, bool mirrorX, bool mirrorY);
+  void setWindowPosition(int windowIndex, QPoint pos);
+  void setWindowSize(int windowIndex, QSize size);
+  //! An index in QGuiApplication::screens()
+  void setWindowScreen(int windowIndex, int screenIndex);
+  //! What the output windows are made from, with what the setters changed
+  const std::vector<Gfx::OutputMapping>& mappings() const noexcept { return m_mappings; }
   void setSwapchainFlag(Gfx::SwapchainFlag flag);
   void setSwapchainFormat(Gfx::SwapchainFormat format);
+  //! Shows or hides an output window. Kept for the windows created afterwards:
+  //! a hidden output stays hidden when the outputs are rebuilt.
+  void setWindowVisible(int windowIndex, bool visible);
+  //! Same, for whether the output window is full screen
+  void setWindowFullScreen(int windowIndex, bool fullScreen);
 
   std::function<void(float)> onFps;
   // Called once all windows have been constructed in createOutput(),
   // before any of them has a swap chain. Used by multiwindow_device to
   // connect Qt signals.
   std::function<void()> onWindowsCreated;
+  //! An output window was shown or hidden, whatever did it: closing it,
+  //! setWindowVisible... Not called when the outputs are destroyed.
+  std::function<void(int, bool)> onWindowVisibilityChanged;
 
 private:
   void renderBlack();
@@ -97,6 +115,8 @@ private:
   Configuration m_conf;
   std::vector<Gfx::OutputMapping> m_mappings;
   std::vector<WindowOutput> m_windowOutputs;
+  // Per mapping, outlives the windows; char as std::vector<bool> has no references
+  std::vector<char> m_windowVisible;
 
   std::shared_ptr<RenderState> m_renderState;
   std::weak_ptr<RenderList> m_renderer;

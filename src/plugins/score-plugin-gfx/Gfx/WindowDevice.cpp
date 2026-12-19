@@ -120,21 +120,23 @@ void WindowDevice::addAddress(const Device::FullAddressSettings& settings)
 
 void WindowDevice::setupContextMenu(QMenu& menu) const
 {
-  if(auto w = this->window())
-  {
-    auto showhide = new QAction;
-    if(!w->isVisible())
-    {
-      showhide->setText(tr("Show"));
-      connect(showhide, &QAction::triggered, w, &score::gfx::Window::show);
-    }
-    else
-    {
-      showhide->setText(tr("Hide"));
-      connect(showhide, &QAction::triggered, w, &score::gfx::Window::hide);
-    }
-    menu.addAction(showhide);
-  }
+  auto w = this->window();
+  if(!w || !m_dev)
+    return;
+
+  // Through the device's /show, so that its value follows. Looked for when
+  // chosen: the device may have been rebuilt while the menu was open.
+  const bool visible = w->isVisible();
+  auto showhide = menu.addAction(visible ? tr("Hide") : tr("Show"));
+  connect(showhide, &QAction::triggered, this, [this] {
+    if(!m_dev)
+      return;
+    auto node = ossia::net::find_node(m_dev->get_root_node(), "/show");
+    auto param = node ? node->get_parameter() : nullptr;
+    auto w = this->window();
+    if(param && w)
+      param->push_value(!w->isVisible());
+  });
 }
 
 void WindowDevice::disconnect()

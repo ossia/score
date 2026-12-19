@@ -50,6 +50,7 @@
 #include <QPainter>
 
 #include <cmath>
+#include <limits>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Dataflow::PortItem)
@@ -785,7 +786,102 @@ void PortItem::mousePressEvent(QGraphicsSceneMouseEvent* event)
   event->accept();
 }
 
-static void updateDragLineCoords(QGraphicsScene& scene, QPointF pt)
+// 'PORT': the key of the data marking a port's row
+static constexpr int portRowDataKey = 0x504f5254;
+
+void setPortRow(QGraphicsItem& row) noexcept
+{
+  row.setData(portRowDataKey, true);
+}
+
+PortItem* portOfRow(const QGraphicsItem& item) noexcept
+{
+  // The row is the parent of its port, label and control; a control can be
+  // made of a few levels of items.
+  int depth = 0;
+  for(auto* it = &item; it && depth < 8; it = it->parentItem(), ++depth)
+  {
+    if(!it->data(portRowDataKey).toBool())
+      continue;
+    for(auto* child : it->childItems())
+      if(child->type() == PortItem::Type)
+        return static_cast<PortItem*>(child);
+    return nullptr;
+  }
+  return nullptr;
+}
+
+//! The last dragAttractionRadius, for the moves that come without an event
+//! (scrolling)
+static double portDragRadius = 8.;
+//! Half the side of the square around the cursor where a port attracts a
+//! cable, in scene units: a fixed distance on screen, whatever the view's zoom.
+static double dragAttractionRadius(const QGraphicsSceneEvent& event)
+{
+  constexpr double screenRadius = 8.;
+  portDragRadius = screenRadius;
+  if(auto w = event.widget())
+    if(auto view = qobject_cast<QGraphicsView*>(w->parentWidget()))
+      if(const double scale = view->transform().m11(); scale > 0.)
+        portDragRadius = screenRadius / scale;
+  return portDragRadius;
+}
+
+PortItem* portDragTarget(
+    QGraphicsScene& scene, QPointF pt, double radius, Process::PortType type,
+    bool toInlet, const PortItem* source)
+{
+  const auto accepts = [&](const PortItem& port) {
+    return &port != source && port.m_inlet == toInlet && port.port().type() == type;
+  };
+
+  // What the cursor is over wins over what is only near it: a port's circle,
+  // even under the control of another row, then the row of a port's label and
+  // control, the topmost one.
+  const auto under = scene.items(pt);
+  for(auto* item : under)
+    if(item->type() == PortItem::Type)
+      if(auto port = safe_cast<PortItem*>(item); accepts(*port))
+        return port;
+  for(auto* item : under)
+  {
+    if(auto port = portOfRow(*item))
+    {
+      if(accepts(*port))
+        return port;
+      break;
+    }
+  }
+
+  // Else the compatible port closest to the cursor, if close enough
+  PortItem* closest{};
+  double closestLength = std::numeric_limits<double>::max();
+  for(auto item : scene.items(
+          QRectF{pt.x() - radius, pt.y() - radius, 2. * radius, 2. * radius}))
+  {
+    if(item->type() != PortItem::Type)
+      continue;
+    auto port = safe_cast<PortItem*>(item);
+    if(!accepts(*port))
+      continue;
+    if(double length = QLineF{port->sceneCenter(), pt}.length(); length < closestLength)
+    {
+      closestLength = length;
+      closest = port;
+    }
+  }
+  return closest;
+}
+
+static void setMagneticDropPort(PortItem& port)
+{
+  portDragLineCoords.setP2(port.sceneCenter());
+  magneticDropPort = &port;
+  magneticDropPort->m_diam = 12;
+  magneticDropPort->update();
+}
+
+static void updateDragLineCoords(QGraphicsScene& scene, QPointF pt, double radius)
 {
   // The source port may have moved in the scene since the drag started (the
   // nodal canvas pans its items when auto-scrolling): follow it.
@@ -800,49 +896,11 @@ static void updateDragLineCoords(QGraphicsScene& scene, QPointF pt)
 
   if(portDragType)
   {
-    auto items = scene.items({pt.x() - 8, pt.y() - 8, 16, 16});
-    PortItem** closePorts = (PortItem**)alloca(items.size() * sizeof(PortItem*));
-    int count = 0;
-    for(auto item : items)
+    if(auto port = portDragTarget(
+           scene, pt, radius, *portDragType, portDragDirection == DragSourceIsOutlet,
+           PortItem::clickedPort))
     {
-      if(item->type() == QGraphicsItem::UserType + 700)
-      {
-        auto port = safe_cast<PortItem*>(item);
-        if((portDragDirection == DragSourceIsInlet && !port->m_inlet)
-           || (portDragDirection == DragSourceIsOutlet && port->m_inlet))
-        {
-          if(portDragType == port->port().type())
-          {
-            closePorts[count++] = port;
-          }
-        }
-      }
-    }
-
-    if(count > 0)
-    {
-      QPointF cur_center{};
-      double cur_length = 1000.;
-      PortItem* cur_port{};
-      for(int i = 0; i < count; i++)
-      {
-        auto port = closePorts[i];
-        auto port_center = port->sceneCenter();
-        if(double length = QLineF{port_center, pt}.length(); length < cur_length)
-        {
-          cur_length = length;
-          cur_port = port;
-          cur_center = port_center;
-        }
-      }
-
-      portDragLineCoords.setP2(cur_center);
-      magneticDropPort = cur_port;
-      if(magneticDropPort)
-      {
-        magneticDropPort->m_diam = 12;
-        magneticDropPort->update();
-      }
+      setMagneticDropPort(*port);
       return;
     }
   }
@@ -863,17 +921,17 @@ public:
   }
   void hoverEnterEvent(QGraphicsSceneHoverEvent* event) override
   {
-    updateDragLineCoords(*scene(), event->scenePos());
+    updateDragLineCoords(*scene(), event->scenePos(), dragAttractionRadius(*event));
     setLine(portDragLineCoords);
   }
   void hoverMoveEvent(QGraphicsSceneHoverEvent* event) override
   {
-    updateDragLineCoords(*scene(), event->scenePos());
+    updateDragLineCoords(*scene(), event->scenePos(), dragAttractionRadius(*event));
     setLine(portDragLineCoords);
   }
   void hoverLeaveEvent(QGraphicsSceneHoverEvent* event) override
   {
-    updateDragLineCoords(*scene(), event->scenePos());
+    updateDragLineCoords(*scene(), event->scenePos(), dragAttractionRadius(*event));
     setLine(portDragLineCoords);
   }
 
@@ -925,7 +983,7 @@ public:
   CableDragAutoScroller autoScroller{[](QPointF scenePos) {
     if(portDragLine)
     {
-      updateDragLineCoords(*portDragLine->scene(), scenePos);
+      updateDragLineCoords(*portDragLine->scene(), scenePos, portDragRadius);
       portDragLine->setLine(portDragLineCoords);
     }
   }};
@@ -935,7 +993,7 @@ public:
     if(event->type() == QEvent::GraphicsSceneDragMove)
     {
       auto ev = static_cast<QGraphicsSceneDragDropEvent*>(event);
-      updateDragLineCoords(*portDragLine->scene(), ev->scenePos());
+      updateDragLineCoords(*portDragLine->scene(), ev->scenePos(), dragAttractionRadius(*ev));
       portDragLine->setLine(portDragLineCoords);
       autoScroller.track(ev->widget(), ev->scenePos());
       return false;
@@ -951,7 +1009,7 @@ public:
     {
       autoScroller.stop();
       auto ev = static_cast<QGraphicsSceneDragDropEvent*>(event);
-      updateDragLineCoords(*portDragLine->scene(), ev->scenePos());
+      updateDragLineCoords(*portDragLine->scene(), ev->scenePos(), dragAttractionRadius(*ev));
 
       if(magneticDropPort)
       {

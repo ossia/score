@@ -1,4 +1,6 @@
 #pragma once
+#include <core/document/ProjectInfo.hpp>
+
 #include <QString>
 
 #include <score_lib_base_export.h>
@@ -33,6 +35,9 @@ struct SCORE_LIB_BASE_EXPORT DocumentTemplate
   QString source; //!< "bundled", "library" or the package name
   QString
       category; //!< Folder path relative to the search root, e.g. "reference / processes"
+  //! What ProjectInfo::peek found in the file while it was listed: none in an
+  //! archive or a file that has not any
+  std::optional<ProjectInfo::Info> info;
 };
 
 //! Root of the user library, from the settings.
@@ -47,6 +52,8 @@ QString defaultDocumentTemplate();
 SCORE_LIB_BASE_EXPORT
 QString firstRunDocumentTemplate();
 
+//! These read the library's folders and every file listed: call them off the
+//! GUI thread, the library can be on a slow disk.
 SCORE_LIB_BASE_EXPORT
 std::vector<DocumentTemplate> availableDocumentTemplates();
 

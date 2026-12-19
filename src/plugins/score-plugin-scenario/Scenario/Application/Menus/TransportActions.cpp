@@ -23,6 +23,7 @@
 #include <QLabel>
 #include <QMainWindow>
 #include <QMenu>
+#include <QSignalBlocker>
 #include <QString>
 #include <QToolBar>
 #include <qnamespace.h>
@@ -54,7 +55,8 @@ TransportActions::TransportActions(const score::GUIApplicationContext& context)
   m_playGlobal->setObjectName("Play Root");
   m_playGlobal->setShortcut(QKeySequence("Shift+Space"));
   m_playGlobal->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-  score::setHelp(m_playGlobal, "Play the top-level score from the beginning");
+  score::setHelp(
+      m_playGlobal, "Play the top-level score from its start marker, or the beginning");
   m_playGlobal->setData(false);
   setIcons(
       m_playGlobal, QStringLiteral(":/icons/play_glob_on.png"),
@@ -147,7 +149,7 @@ void TransportActions::makeGUIElements(score::GUIElements& ref)
   // Put m_play m_stop and m_stopAndInit only for now in their own toolbar,
   // plus everything in the play menu
   {
-    auto bar = new QToolBar{tr("Transport")};
+    auto bar = m_bar = new QToolBar{tr("Transport")};
     bar->addWidget(new TransportDisplay{bar});
 
     bar->addAction(m_play);
@@ -163,6 +165,7 @@ void TransportActions::makeGUIElements(score::GUIElements& ref)
 
   {
     auto& play = m_context.menus.get().at(score::Menus::Play());
+    m_menu = play.menu();
     play.menu()->addAction(m_play);
     play.menu()->addAction(m_playGlobal);
     play.menu()->addAction(m_stop);
@@ -192,9 +195,11 @@ void TransportActions::onPlayLocal()
   if(!m_play)
     return;
 
+  // Resumed with either button, the playback is still the one that was started
+  if(m_scope == Scope::Stopped)
+    m_scope = Scope::Local;
   onPlay(true);
-  if(m_playGlobal)
-    m_playGlobal->setEnabled(false);
+  updateEnabled();
 }
 
 void TransportActions::onPlayGlobal()
@@ -202,9 +207,61 @@ void TransportActions::onPlayGlobal()
   if(!m_play)
     return;
 
+  if(m_scope == Scope::Stopped)
+    m_scope = Scope::Global;
   onPlay(true);
-  if(m_play)
-    m_play->setEnabled(false);
+  updateEnabled();
+}
+
+void TransportActions::updateEnabled()
+{
+  if(!m_play || !m_playGlobal)
+    return;
+
+  // The button that started the playback pauses and resumes it, wherever the
+  // user navigates. The other is disabled, unless the one that started it is
+  // not shown: at the root, the root's button stands for the local one, and the
+  // local one, hidden, still has Space.
+  switch(m_scope)
+  {
+    case Scope::Stopped:
+      m_play->setEnabled(true);
+      m_playGlobal->setEnabled(true);
+      break;
+    case Scope::Local:
+      m_play->setEnabled(true);
+      m_playGlobal->setEnabled(!m_localPlayShown);
+      break;
+    case Scope::Global:
+      m_play->setEnabled(!m_localPlayShown);
+      m_playGlobal->setEnabled(true);
+      break;
+  }
+}
+
+void TransportActions::setLocalPlayShown(bool shown)
+{
+  if(!m_play || !m_playGlobal || shown == m_localPlayShown)
+    return;
+  m_localPlayShown = shown;
+
+  // Taken out of the toolbar and the menu rather than hidden: an invisible
+  // action has no shortcut, and Space is this one's.
+  if(shown)
+  {
+    if(m_bar)
+      m_bar->insertAction(m_playGlobal, m_play);
+    if(m_menu)
+      m_menu->insertAction(m_playGlobal, m_play);
+  }
+  else
+  {
+    if(m_bar)
+      m_bar->removeAction(m_play);
+    if(m_menu)
+      m_menu->removeAction(m_play);
+  }
+  updateEnabled();
 }
 
 void TransportActions::onPause()
@@ -216,6 +273,13 @@ void TransportActions::onPlay(bool b)
 {
   if(!m_play || !m_playGlobal)
     return;
+  // Both play or both pause, whichever was clicked: the next click on either
+  // has to do the opposite.
+  {
+    QSignalBlocker b1{m_play}, b2{m_playGlobal};
+    m_play->setChecked(b);
+    m_playGlobal->setChecked(b);
+  }
   m_play->setText(b ? tr("Pause") : tr("Play"));
   m_play->setData(b); // True for "pause" state (i.e. currently playing),
   // false for "play" state (i.e. currently paused)
@@ -251,6 +315,7 @@ void TransportActions::onStop()
   if(!m_play || !m_playGlobal)
     return;
 
+  m_scope = Scope::Stopped;
   m_play->blockSignals(true);
   m_playGlobal->blockSignals(true);
   //        m_record->blockSignals(true);

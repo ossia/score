@@ -1912,13 +1912,23 @@ if(TARGET score_plugin_ui)
     PLUGINS score_plugin_scenario score_lib_process score_plugin_ui)
 endif()
 
+# A cable let go of over an interval: the process picked for it, cabled to the
+# port and placed at the drop without covering other nodes.
+if(TARGET score_plugin_fx)
+  score_add_test(test_integration_port_drop_in_interval
+    SOURCES PortDropInIntervalTest.cpp
+    APP
+    PLUGINS score_plugin_scenario score_lib_process score_plugin_dataflow score_plugin_fx)
+endif()
+
 # Alt while dropping into a scenario gives the created interval a start-on-play
 # trigger, like a double-click, and a single undo removes the whole drop; ports
 # and presets, always dropped in the void, get it without Alt.
 score_add_test(test_integration_drop_start_on_play
   SOURCES DropStartOnPlayTest.cpp
   GUI
-  PLUGINS score_plugin_scenario score_lib_process score_plugin_dataflow)
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_dataflow
+          score_plugin_automation score_plugin_library)
 
 # A .scp file dropped in the scenario or on a box: its <PRESET>: paths name
 # the files next to it, as when the library reads it.
@@ -2679,3 +2689,11 @@ foreach(_t
     set_property(TEST ${_t} APPEND PROPERTY RESOURCE_LOCK recording_timing)
   endif()
 endforeach()
+
+# Where the start marker is, playback starts there, whatever started it; and
+# navigating while it plays keeps it the playback of what was started.
+score_add_test(test_integration_start_marker_play
+  SOURCES StartMarkerPlayTest.cpp
+  GUI
+  PLUGINS score_plugin_engine score_plugin_scenario score_lib_process
+          score_plugin_audio score_plugin_deviceexplorer score_plugin_dataflow)

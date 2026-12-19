@@ -540,6 +540,7 @@ MultiWindowNode::MultiWindowNode(
     : OutputNode{}
     , m_conf{conf}
     , m_mappings{mappings}
+    , m_windowVisible(mappings.size(), 1)
 {
   input.push_back(new Port{this, {}, Types::Image, {}});
 }
@@ -588,17 +589,37 @@ void MultiWindowNode::setRenderSize(QSize sz)
     m_onResize();
 }
 
+// Each setter changes the mapping too: the windows of a rebuilt output (a
+// swapchain or graphics API change) are made from it.
 void MultiWindowNode::setSourceRect(int windowIndex, QRectF rect)
 {
-  if(windowIndex >= 0 && windowIndex < (int)m_windowOutputs.size())
+  if(windowIndex < 0 || windowIndex >= (int)m_mappings.size())
+    return;
+  m_mappings[windowIndex].sourceRect = rect;
+  if(windowIndex < (int)m_windowOutputs.size())
     m_windowOutputs[windowIndex].sourceRect = rect;
 }
 
 void MultiWindowNode::setEdgeBlend(int windowIndex, int side, float width, float gamma)
 {
-  if(windowIndex < 0 || windowIndex >= (int)m_windowOutputs.size())
+  if(windowIndex < 0 || windowIndex >= (int)m_mappings.size())
     return;
 
+  auto& mapping = m_mappings[windowIndex];
+  Gfx::EdgeBlend* saved{};
+  switch(side)
+  {
+    case 0: saved = &mapping.blendLeft; break;
+    case 1: saved = &mapping.blendRight; break;
+    case 2: saved = &mapping.blendTop; break;
+    case 3: saved = &mapping.blendBottom; break;
+    default: return;
+  }
+  saved->width = width;
+  saved->gamma = gamma;
+
+  if(windowIndex >= (int)m_windowOutputs.size())
+    return;
   auto& wo = m_windowOutputs[windowIndex];
   EdgeBlendData* target{};
   switch(side)
@@ -607,7 +628,6 @@ void MultiWindowNode::setEdgeBlend(int windowIndex, int side, float width, float
     case 1: target = &wo.blendRight; break;
     case 2: target = &wo.blendTop; break;
     case 3: target = &wo.blendBottom; break;
-    default: return;
   }
   target->width = width;
   target->gamma = gamma;
@@ -615,19 +635,61 @@ void MultiWindowNode::setEdgeBlend(int windowIndex, int side, float width, float
 
 void MultiWindowNode::setCornerWarp(int windowIndex, const Gfx::CornerWarp& warp)
 {
-  if(windowIndex >= 0 && windowIndex < (int)m_windowOutputs.size())
+  if(windowIndex < 0 || windowIndex >= (int)m_mappings.size())
+    return;
+  m_mappings[windowIndex].cornerWarp = warp;
+  if(windowIndex < (int)m_windowOutputs.size())
     m_windowOutputs[windowIndex].cornerWarp = warp;
 }
 
 void MultiWindowNode::setTransform(int windowIndex, int rotation, bool mirrorX, bool mirrorY)
 {
-  if(windowIndex >= 0 && windowIndex < (int)m_windowOutputs.size())
+  if(windowIndex < 0 || windowIndex >= (int)m_mappings.size())
+    return;
+  auto& mapping = m_mappings[windowIndex];
+  mapping.rotation = rotation;
+  mapping.mirrorX = mirrorX;
+  mapping.mirrorY = mirrorY;
+  if(windowIndex < (int)m_windowOutputs.size())
   {
     auto& wo = m_windowOutputs[windowIndex];
     wo.rotation = rotation;
     wo.mirrorX = mirrorX;
     wo.mirrorY = mirrorY;
   }
+}
+
+void MultiWindowNode::setWindowPosition(int windowIndex, QPoint pos)
+{
+  if(windowIndex < 0 || windowIndex >= (int)m_mappings.size())
+    return;
+  m_mappings[windowIndex].windowPosition = pos;
+  if(windowIndex < (int)m_windowOutputs.size())
+    if(auto& w = m_windowOutputs[windowIndex].window)
+      w->setPosition(pos);
+}
+
+void MultiWindowNode::setWindowSize(int windowIndex, QSize size)
+{
+  if(windowIndex < 0 || windowIndex >= (int)m_mappings.size())
+    return;
+  m_mappings[windowIndex].windowSize = size;
+  if(windowIndex < (int)m_windowOutputs.size())
+    if(auto& w = m_windowOutputs[windowIndex].window)
+      w->resize(size);
+}
+
+void MultiWindowNode::setWindowScreen(int windowIndex, int screenIndex)
+{
+  if(windowIndex < 0 || windowIndex >= (int)m_mappings.size())
+    return;
+  const auto& screens = qApp->screens();
+  if(screenIndex < 0 || screenIndex >= screens.size())
+    return;
+  m_mappings[windowIndex].screenIndex = screenIndex;
+  if(windowIndex < (int)m_windowOutputs.size())
+    if(auto& w = m_windowOutputs[windowIndex].window)
+      w->setScreen(screens[screenIndex]);
 }
 
 void MultiWindowNode::setSwapchainFlag(Gfx::SwapchainFlag flag)
@@ -655,6 +717,47 @@ void MultiWindowNode::setSwapchainFormat(Gfx::SwapchainFormat format)
   // swapchains keep their prior format.
   releaseOwnedRenderList();
   destroyOutput();
+}
+
+void MultiWindowNode::setWindowVisible(int windowIndex, bool visible)
+{
+  if(windowIndex < 0 || windowIndex >= (int)m_windowVisible.size())
+    return;
+  m_windowVisible[windowIndex] = visible;
+
+  if(windowIndex >= (int)m_windowOutputs.size())
+    return;
+  auto& w = m_windowOutputs[windowIndex].window;
+  if(!w || w->isVisible() == visible)
+    return;
+
+  if(!visible)
+    w->hide();
+  else if(m_mappings[windowIndex].fullscreen)
+    w->showFullScreen();
+  else
+    w->show();
+}
+
+void MultiWindowNode::setWindowFullScreen(int windowIndex, bool fullScreen)
+{
+  if(windowIndex < 0 || windowIndex >= (int)m_mappings.size())
+    return;
+  m_mappings[windowIndex].fullscreen = fullScreen;
+
+  if(windowIndex >= (int)m_windowOutputs.size())
+    return;
+  auto& w = m_windowOutputs[windowIndex].window;
+  if(!w)
+    return;
+
+  // A hidden window keeps the state for when it is shown
+  if(!m_windowVisible[windowIndex])
+    w->setWindowStates(fullScreen ? Qt::WindowFullScreen : Qt::WindowNoState);
+  else if(fullScreen)
+    w->showFullScreen();
+  else
+    w->showNormal();
 }
 
 void MultiWindowNode::startRendering()
@@ -1091,6 +1194,13 @@ void MultiWindowNode::createOutput(score::gfx::OutputConfiguration conf)
         targetScreen = screens[mapping.screenIndex];
     }
 
+    wo.visibleConnection = QObject::connect(
+        wo.window.get(), &QWindow::visibleChanged, [this, i](bool v) {
+      if(onWindowVisibilityChanged)
+        onWindowVisibilityChanged(i, v);
+    });
+
+    const bool visible = m_windowVisible[i];
     if(mapping.fullscreen)
     {
       if(targetScreen)
@@ -1098,7 +1208,10 @@ void MultiWindowNode::createOutput(score::gfx::OutputConfiguration conf)
         wo.window->setScreen(targetScreen);
         wo.window->setGeometry(targetScreen->geometry());
       }
-      wo.window->showFullScreen();
+      if(visible)
+        wo.window->showFullScreen();
+      else
+        wo.window->setWindowStates(Qt::WindowFullScreen);
     }
     else
     {
@@ -1106,13 +1219,16 @@ void MultiWindowNode::createOutput(score::gfx::OutputConfiguration conf)
         wo.window->setScreen(targetScreen);
       const QRect geom(mapping.windowPosition, mapping.windowSize);
       wo.window->setGeometry(geom);
-      wo.window->show();
-      // Ask again now that the platform window exists. A tiling window
-      // manager is free to ignore a geometry set before the window is mapped,
-      // and on i3 the first output window stayed invisible until it was moved
-      // by one pixel; asking after show() is what makes it configure it.
-      if(wo.window->geometry() != geom)
-        wo.window->setGeometry(geom);
+      if(visible)
+      {
+        wo.window->show();
+        // Ask again now that the platform window exists. A tiling window
+        // manager is free to ignore a geometry set before the window is mapped,
+        // and on i3 the first output window stayed invisible until it was moved
+        // by one pixel; asking after show() is what makes it configure it.
+        if(wo.window->geometry() != geom)
+          wo.window->setGeometry(geom);
+      }
     }
   }
 
@@ -1131,6 +1247,11 @@ void MultiWindowNode::createOutput(score::gfx::OutputConfiguration conf)
 
 void MultiWindowNode::destroyOutput()
 {
+  // Destroying a window hides it (QWindowPrivate::destroy): that is not the
+  // user hiding it, and the outputs rebuilt next must open as they were.
+  for(auto& wo : m_windowOutputs)
+    QObject::disconnect(wo.visibleConnection);
+
   // Nothing to clean up if the rhi was never successfully created.
   if(!m_renderState || !m_renderState->rhi)
   {

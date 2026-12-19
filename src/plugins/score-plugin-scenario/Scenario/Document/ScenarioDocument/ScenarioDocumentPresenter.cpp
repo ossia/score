@@ -185,8 +185,32 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
   con(view().view(), &ProcessGraphicsView::scrolled, this,
       &ScenarioDocumentPresenter::on_horizontalPositionChanged);
 
-  con(view(), &ScenarioDocumentView::setLargeView, this,
-      &ScenarioDocumentPresenter::setLargeView);
+  // In the node view, the keyboard zooms and fits the nodes: the timeline's
+  // minimap is not shown.
+  con(view(), &ScenarioDocumentView::setLargeView, this, [this] {
+    if(auto nodal = ossia::get_if<CentralNodalDisplay>(&m_centralDisplay);
+       nodal && nodal->presenter)
+      nodal->presenter->rescale();
+    else
+      setLargeView();
+  });
+  con(view(), &ScenarioDocumentView::keyboardZoom, this, [this](int direction) {
+    if(auto nodal = ossia::get_if<CentralNodalDisplay>(&m_centralDisplay);
+       nodal && nodal->presenter)
+    {
+      if(direction > 0)
+        nodal->presenter->zoomPlus();
+      else
+        nodal->presenter->zoomMinus();
+    }
+    else
+    {
+      if(direction > 0)
+        view().minimap().zoomIn();
+      else
+        view().minimap().zoomOut();
+    }
+  });
 
   con(view().timeRuler(), &TimeRuler::drag, this,
       &ScenarioDocumentPresenter::on_timeRulerDragEvent);
@@ -1396,6 +1420,12 @@ void ScenarioDocumentPresenter::setDisplayedInterval(IntervalModel* itv)
   displayedElements.setDisplayedElements(std::move(elements));
 
   view().addressBar().setTargetObject(score::IDocument::unsafe_path(interval));
+
+  if(auto cur = ctx.app.currentDocument();
+     ctx.app.mainWindow && cur && &cur->document == &ctx.document)
+    ctx.app.guiApplicationPlugin<ScenarioApplicationPlugin>()
+        .transportActions()
+        .setLocalPlayShown(&interval != &model().baseInterval());
 
   m_focusManager.focusNothing();
 

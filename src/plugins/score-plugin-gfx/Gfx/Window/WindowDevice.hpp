@@ -17,6 +17,8 @@
 
 #include <QGuiApplication>
 
+#include <atomic>
+
 namespace Gfx
 {
 
@@ -60,6 +62,7 @@ class window_device : public ossia::net::device_base
   ossia::net::parameter_base* abs_tablet_win{};
   ossia::net::parameter_base* size_param{};
   ossia::net::parameter_base* rendersize_param{};
+  std::atomic_bool m_showPending{false};
   pointer_addresses m_pointers;
 
   void update_viewport()
@@ -120,6 +123,7 @@ public:
     m_screen->onKey = [](int, const QString&) { };
     m_screen->onKeyRelease = [](int, const QString&) { };
     m_screen->onFps = [](float) { };
+    m_screen->onVisibilityChanged = [](bool) { };
 
     if(auto w = m_screen->window())
       w->close();
@@ -503,6 +507,34 @@ public:
         }
       });
       m_root.add_child(std::move(fs_node));
+    }
+
+    {
+      // Whether the window is shown. Follows the window too: closing it, or
+      // Show / Hide in the device's menu, sets it.
+      auto show_node = std::make_unique<ossia::net::generic_node>("show", *this, m_root);
+      auto show_param = show_node->create_parameter(ossia::val_type::BOOL);
+      show_param->set_value(true);
+      // Written from anywhere, as often as the score likes: the window takes
+      // the latest value once the GUI thread gets to it, through at most one
+      // pending call. Applying an older value there would show the window
+      // the parameter says is hidden, which it would then report back.
+      show_param->add_callback([this, show_param](const ossia::value& v) {
+        if(!v.target<bool>() || m_showPending.exchange(true))
+          return;
+        ossia::qt::run_async(&m_qtContext, [this, show_param] {
+          m_showPending = false;
+          const auto latest = show_param->value();
+          if(auto b = latest.target<bool>())
+            m_screen->setVisible(*b);
+        });
+      });
+      m_screen->onVisibilityChanged = [show_param](bool v) {
+        const auto shown = show_param->value();
+        if(auto cur = shown.target<bool>(); !cur || *cur != v)
+          show_param->push_value(v);
+      };
+      m_root.add_child(std::move(show_node));
     }
 
     {

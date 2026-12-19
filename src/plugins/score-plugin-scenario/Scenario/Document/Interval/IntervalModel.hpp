@@ -392,10 +392,12 @@ QPointF newProcessPositionAround(
     const Scenario::IntervalModel& model, QPointF center) noexcept;
 
 //! Position for a node created right after `previous` in the signal chain.
+//! `created`, when it already lives in the interval, gives its size and is
+//! excluded from the overlap test.
 SCORE_PLUGIN_SCENARIO_EXPORT
 QPointF newProcessPositionAfter(
-    const Scenario::IntervalModel& model,
-    const Process::ProcessModel& previous) noexcept;
+    const Scenario::IntervalModel& model, const Process::ProcessModel& previous,
+    const Process::ProcessModel* created = nullptr) noexcept;
 
 //! Position for a node created right before `next` in the signal chain.
 //! `created` is excluded from the overlap test as it already lives in the

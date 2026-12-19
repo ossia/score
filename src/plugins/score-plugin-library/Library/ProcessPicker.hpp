@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace score
 {
@@ -37,6 +38,9 @@ struct PortFilter
 {
   Process::PortType type{};
   bool inlet{};
+  //! The first inlet or outlet has to be of the type, not any of them: what
+  //! replaces a node takes over the cables of its first ones.
+  bool first{};
 };
 
 //! What the picker offers, besides the processes with the acceptable flags
@@ -49,6 +53,9 @@ struct PickerOptions
   //! What the choice will do, shown beside the search when it is not adding
   //! a process: "Replace Gain"
   QString action{};
+  //! Only those with every one of these ports, e.g. to replace a node without
+  //! losing its cables
+  std::vector<PortFilter> requiredPorts{};
 };
 
 /**

@@ -753,6 +753,23 @@ void NodalIntervalView::openReplacePicker(const Process::NodeItem& node)
   QPointer<const Process::NodeItem> target = &node;
   Library::PickerOptions options;
   options.action = tr("Replace %1").arg(node.model().metadata().getName());
+  // What takes its place gets the cables and address of its main input and
+  // output (DropOnNode::linkNewProcess): it needs ports of their kinds, as Tab
+  // on one of them would offer.
+  {
+    const auto& proc = node.model();
+    const auto require = [&](const Process::Port* p, bool inlet) {
+      if(!p || qobject_cast<const Process::ControlInlet*>(p))
+        return;
+      if(p->cables().empty() && p->address() == State::AddressAccessor{})
+        return;
+      options.requiredPorts.push_back({p->type(), inlet, true});
+    };
+    if(!proc.inlets().empty())
+      require(proc.inlets().front(), true);
+    if(!proc.outlets().empty())
+      require(proc.outlets().front(), false);
+  }
   pickProcess(
       m_context.app, Process::ProcessFlags::SupportsTemporal,
       [self, target](const Library::PickedProcess& p) {

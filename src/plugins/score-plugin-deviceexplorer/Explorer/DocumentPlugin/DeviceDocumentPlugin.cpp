@@ -354,6 +354,30 @@ void DeviceDocumentPlugin::refreshDeviceTreeOnReconnect(Device::DeviceInterface&
   m_connections[&dev].push_back(*con_handle);
 }
 
+//! Adds to `saved` what `built` has and it lacks, at any depth. What the saved
+//! tree says of a node it has, its value or its settings, is kept.
+//! Returns whether it added any.
+static bool addMissingNodes(Device::Node& saved, const Device::Node& built)
+{
+  bool added = false;
+  for(const auto& child : built)
+  {
+    auto it = ossia::find_if(saved, [&](const Device::Node& n) {
+      return n.displayName() == child.displayName();
+    });
+    if(it == saved.end())
+    {
+      saved.push_back(child);
+      added = true;
+    }
+    else
+    {
+      added |= addMissingNodes(*it, child);
+    }
+  }
+  return added;
+}
+
 std::optional<Device::Node>
 DeviceDocumentPlugin::loadDeviceFromNode(const Device::Node& node)
 {
@@ -378,6 +402,18 @@ DeviceDocumentPlugin::loadDeviceFromNode(const Device::Node& node)
       for(auto& child : node)
       {
         newdev->addNode(child);
+      }
+
+      // The nodes a newer version of the device has, that the document was
+      // saved without.
+      if(newdev->capabilities().buildsOwnTree && newdev->connected())
+      {
+        if(auto built = newdev->refresh(); built.hasChildren())
+        {
+          Device::Node merged = node;
+          addMissingNodes(merged, built);
+          return merged;
+        }
       }
 
       return {};
@@ -453,8 +489,39 @@ ListeningHandler& DeviceDocumentPlugin::listening() const
   return *m_listening;
 }
 
+void DeviceDocumentPlugin::addBuiltNodes(Device::DeviceInterface& dev)
+{
+  if(!dev.capabilities().buildsOwnTree || !dev.connected())
+    return;
+
+  // Not shown yet: loadDeviceFromNode and createDeviceFromNode take care of it
+  const auto& name = dev.settings().name;
+  auto it = ossia::find_if(m_rootNode, [&](const Device::Node& n) {
+    return n.is<Device::DeviceSettings>() && n.get<Device::DeviceSettings>().name == name;
+  });
+  if(it == m_rootNode.end())
+    return;
+
+  Device::Node merged = *it;
+  if(addMissingNodes(merged, dev.refresh()))
+    explorer().replaceDevice(std::move(merged));
+}
+
 void DeviceDocumentPlugin::initDevice(Device::DeviceInterface& newdev)
 {
+  // A device of a document being loaded may only be created later, once the
+  // plug-ins it needs are there: what it has that the document lacks shows
+  // then. Queued: the nodes of the document are put back in it first.
+  if(newdev.capabilities().buildsOwnTree)
+  {
+    connect(
+        &newdev, &Device::DeviceInterface::deviceChanged, this,
+        [this, ptr = QPointer{&newdev}](auto*, ossia::net::device_base* created) {
+      if(ptr && created)
+        addBuiltNodes(*ptr);
+    }, Qt::QueuedConnection);
+  }
+
   asyncConnect(newdev);
   newdev.valueUpdated.connect<&DeviceDocumentPlugin::on_valueUpdated>(*this);
 

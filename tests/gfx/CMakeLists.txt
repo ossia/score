@@ -1185,6 +1185,13 @@ target_link_libraries(test_gfx_window_device_tree PRIVATE score_plugin_deviceexp
 
 # A document whose graph-update timer stalls must still create its windows.
 score_add_gfx_test(window_device_graph_stall WindowDeviceGraphStall.cpp)
+# A window device saved before some of its nodes existed shows them once loaded.
+score_add_gfx_test(window_device_old_tree WindowDeviceOldTree.cpp)
+
+# Whether an output window is shown survives rebuilding it, per output, and
+# tearing it down does not count as hiding it.
+score_add_gfx_test(output_window_visibility OutputWindowVisibility.cpp)
+target_link_libraries(test_gfx_output_window_visibility PRIVATE score_plugin_deviceexplorer)
 target_link_libraries(test_gfx_window_device_graph_stall PRIVATE score_plugin_deviceexplorer)
 
 # A window device whose saved position is on no screen still opens on one.

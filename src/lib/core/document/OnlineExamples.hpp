@@ -28,6 +28,10 @@ struct SCORE_LIB_BASE_EXPORT OnlineExample
   //! Hash of what the manifest says about the file to download, so that a new
   //! version is noticed whatever describes it (size, checksum, date...).
   QString fingerprint;
+
+  //! The site's "templates" section: shown with the templates, and installed
+  //! with them rather than with the examples.
+  bool isTemplate() const noexcept { return section == QLatin1String{"templates"}; }
 };
 
 //! Reads, caches and refreshes the documentation site's manifest.
@@ -40,7 +44,11 @@ public:
   ~OnlineExamples() override;
 
   static QString manifestUrl();
+  //! Where the examples are installed
   static QString installRoot();
+  //! Where the templates are: a folder of the library's templates, which is
+  //! not scanned for them, so that each shows once, as the online one.
+  static QString templatesInstallRoot();
 
   const std::vector<OnlineExample>& examples() const noexcept { return m_examples; }
 
@@ -64,6 +72,8 @@ public:
   //! the one that was downloaded. Unknown, hence false, for copies downloaded
   //! without the record this compares to.
   static bool changedOnline(const OnlineExample& ex);
+  //! Same, for the copy at @p localPath, as localPath() gave it
+  static bool changedOnline(const OnlineExample& ex, const QString& localPath);
 
   //! Calls @p done with the local path, or an empty string on failure.
   //! An installed example is downloaded again only when @p replace is set; the
@@ -77,6 +87,11 @@ public:
   bool isDownloading(const OnlineExample& ex) const;
 
   void updated() E_SIGNAL(SCORE_LIB_BASE_EXPORT, updated)
+
+  //! While an example downloads: `total` is -1 when the server does not say
+  //! the size. Once it is over, written or not: both are -1.
+  void downloadProgress(const QString& id, qint64 received, qint64 total)
+      E_SIGNAL(SCORE_LIB_BASE_EXPORT, downloadProgress, id, received, total)
 
 private:
   void refresh(bool conditional);

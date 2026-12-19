@@ -390,4 +390,93 @@ void loadPresetAfterPort(
     m.commit();
   }
 }
+
+bool cableNewProcessToPort(
+    Command::Macro& m, const score::DocumentContext& ctx,
+    const Scenario::IntervalModel& interval, Process::ProcessModel& proc,
+    const Process::Port& from, std::optional<QPointF> nodePos,
+    const std::function<bool(Process::ProcessModel&, score::Dispatcher&)>& setup)
+{
+  // The port may be in a process, or in a port of one (an audio outlet's gain)
+  auto* fromProc = Process::parentProcess(&from);
+  auto* outlet = qobject_cast<const Process::Outlet*>(&from);
+  auto* inlet = qobject_cast<const Process::Inlet*>(&from);
+
+  // Its size is known once it exists
+  const bool sameInterval = fromProc && fromProc->parent() == &interval;
+  QPointF pos;
+  if(nodePos)
+  {
+    // The port that gets the cable on the cursor's side: an inlet on its
+    // left edge, an outlet on its right one
+    const auto size = nodeFootprint(proc);
+    QPointF desired{nodePos->x(), nodePos->y() - 10.};
+    if(inlet)
+      desired.rx() -= size.width();
+    pos = freeProcessPositionBelow(interval, desired, size, &proc);
+  }
+  else if(sameInterval)
+  {
+    pos = outlet ? newProcessPositionAfter(interval, *fromProc, &proc)
+                 : newProcessPositionBefore(interval, *fromProc, &proc);
+  }
+  else
+  {
+    pos = newProcessPosition(interval);
+  }
+  m.setProperty<Process::ProcessModel::p_position>(proc, pos);
+
+  if(setup)
+  {
+    score::Dispatcher_T<Scenario::Command::Macro> disp{m};
+    if(!setup(proc, disp))
+      return false;
+  }
+
+  // In another interval, which lives for another time: a plain cable. The
+  // routing of the port (its address, an audio outlet's propagation) is only
+  // handed over along a chain that lives as long.
+  auto& sm = ctx.model<Scenario::ScenarioDocumentModel>();
+  if(outlet)
+  {
+    auto new_inlet = firstInletOfType(proc, outlet->type());
+    if(!new_inlet)
+      return false;
+    if(sameInterval)
+      chainAfterOutlet(m, sm, *outlet, *new_inlet, proc);
+    else
+      m.createCable(sm, *outlet, *new_inlet, Process::CableType::ImmediateGlutton);
+    return true;
+  }
+  if(inlet)
+  {
+    auto new_outlet = firstOutletOfType(proc, inlet->type());
+    if(!new_outlet)
+      return false;
+    if(sameInterval)
+      chainBeforeInlet(m, sm, *new_outlet, *inlet, proc);
+    else
+      m.createCable(sm, *new_outlet, *inlet, Process::CableType::ImmediateGlutton);
+    return true;
+  }
+  return false;
+}
+
+Process::ProcessModel* addProcessCabledToPort(
+    const score::DocumentContext& ctx, const Scenario::IntervalModel& interval,
+    const Process::Port& from, std::optional<QPointF> nodePos,
+    const std::function<Process::ProcessModel*(Command::Macro&)>& create,
+    const std::function<bool(Process::ProcessModel&, score::Dispatcher&)>& setup)
+{
+  Command::Macro m{new Command::DropProcessInIntervalMacro, ctx};
+  auto proc = create(m);
+  // Nothing made if it cannot be cabled: the macro rolls back
+  if(!proc || !cableNewProcessToPort(m, ctx, interval, *proc, from, nodePos, setup))
+    return nullptr;
+  // A rack folded away would hide it
+  m.showRack(interval);
+  m.commit();
+  ctx.selectionStack.pushNewSelection({proc});
+  return proc;
+}
 }

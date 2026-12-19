@@ -21,6 +21,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QContextMenuEvent>
+#include <QDesktopServices>
+#include <QMouseEvent>
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
@@ -33,11 +35,27 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
+#include <future>
 #include <set>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(score::StartScreen)
 W_OBJECT_IMPL(score::InteractiveLabel)
+
+namespace
+{
+//! What QDesktopServices::openUrl was asked to open, instead of a browser
+class UrlRecorder final : public QObject
+{
+  W_OBJECT(UrlRecorder)
+public:
+  QList<QUrl> urls;
+  void open(const QUrl& url) { urls.push_back(url); }
+  W_SLOT(open)
+};
+}
+W_OBJECT_IMPL(UrlRecorder)
 
 namespace
 {
@@ -140,6 +158,50 @@ std::vector<score::ExampleCard*> visibleCards(QWidget& screen)
   return out;
 }
 
+//! A manifest at `site`/index.json listing `entries`, each a JSON object
+//! without its file, which is `file` for all; the start screen reads it.
+void writeSite(QTemporaryDir& site, const QString& file, const QStringList& entries)
+{
+  QString list;
+  for(const auto& e : entries)
+  {
+    if(!list.isEmpty())
+      list += ",";
+    list += QStringLiteral(R"({%1,"file":"%2","format":"score","size":2,"platforms":[]})")
+                .arg(e, QUrl::fromLocalFile(file).toString());
+  }
+  writeFile(
+      site.filePath("index.json"),
+      QStringLiteral(R"({"version":1,"examples":[%1]})").arg(list).toUtf8());
+  qputenv(
+      "SCORE_EXAMPLES_MANIFEST",
+      QUrl::fromLocalFile(site.filePath("index.json")).toString().toUtf8());
+  qputenv("XDG_CACHE_HOME", site.filePath("cache").toUtf8());
+}
+
+//! A left click at `pos` in `w`
+void click(QWidget* w, QPoint pos)
+{
+  const QPointF local{pos};
+  const QPointF global{w->mapToGlobal(pos)};
+  QMouseEvent press{
+      QEvent::MouseButtonPress, local, global, Qt::LeftButton, Qt::LeftButton,
+      Qt::NoModifier};
+  QApplication::sendEvent(w, &press);
+  QMouseEvent release{
+      QEvent::MouseButtonRelease, local, global, Qt::LeftButton, Qt::NoButton,
+      Qt::NoModifier};
+  QApplication::sendEvent(w, &release);
+}
+
+score::ExampleCard* cardNamed(QWidget& screen, const QString& name)
+{
+  for(auto* c : visibleCards(screen))
+    if(c->toolTip().section(QLatin1Char('\n'), 0, 0) == name)
+      return c;
+  return nullptr;
+}
+
 //! An empty user library, in the settings the start screen reads.
 struct UserLibrary
 {
@@ -181,6 +243,15 @@ QAction* menuAction(QMenu& menu, const QString& text)
   for(auto* a : menu.actions())
     if(a->text() == text)
       return a;
+  return nullptr;
+}
+
+//! The section or subsection of the example list with this title, if any.
+score::CategoryDrawer* drawerTitled(QWidget& screen, const QString& title)
+{
+  for(auto* w : screen.findChildren<QWidget*>())
+    if(auto d = dynamic_cast<score::CategoryDrawer*>(w); d && d->title() == title)
+      return d;
   return nullptr;
 }
 
@@ -306,7 +377,7 @@ TEST_CASE("the package list's default library becomes the start screen's install
   });
 }
 
-TEST_CASE("a downloaded online example stays on the online page", "[startscreen]")
+TEST_CASE("a downloaded online example shows once, as the online one", "[startscreen]")
 {
   QTemporaryDir site;
   REQUIRE(site.isValid());
@@ -333,8 +404,10 @@ TEST_CASE("a downloaded online example stays on the online page", "[startscreen]
     QSettings{}.setValue("score-docs/downloaded/examples/audio/looper", 1);
 
     Screen s;
-    showPage(*s.screen, "Online examples");
+    showPage(*s.screen, "Examples");
     REQUIRE(waitFor([&] { return visibleCards(*s.screen).size() == 2; }));
+    // Its copy is the only local example: there is no Local section
+    CHECK(drawerTitled(*s.screen, "Local") == nullptr);
 
     int copies = 0;
     for(auto* card : visibleCards(*s.screen))
@@ -351,9 +424,6 @@ TEST_CASE("a downloaded online example stays on the online page", "[startscreen]
       CHECK(card->toolTip().contains("Right-click to download it again"));
     }
     CHECK(copies == 1);
-
-    showPage(*s.screen, "Local examples");
-    REQUIRE(waitFor([&] { return visibleCards(*s.screen).size() == 1; }));
   });
 
   qunsetenv("SCORE_EXAMPLES_MANIFEST");
@@ -395,7 +465,7 @@ TEST_CASE("every section of the online examples is open at first", "[startscreen
   score::test::run_in_app([&](const score::GUIApplicationContext&) {
     UserLibrary lib;
     Screen s;
-    showPage(*s.screen, "Online examples");
+    showPage(*s.screen, "Examples");
     REQUIRE(waitFor([&] { return !visibleCards(*s.screen).empty(); }));
     QApplication::processEvents();
 
@@ -526,7 +596,7 @@ TEST_CASE("an online example's menu outlives its card", "[startscreen]")
     auto& defaultLibrary = score::DefaultLibrary::instance();
 
     Screen s;
-    showPage(*s.screen, "Online examples");
+    showPage(*s.screen, "Examples");
     REQUIRE(waitFor([&] { return visibleCards(*s.screen).size() == 1; }));
     REQUIRE(visibleCards(*s.screen).front()->badge() == "Updated online");
 
@@ -642,7 +712,7 @@ TEST_CASE("the example list's rows are evenly spaced bands and cards", "[startsc
   score::test::run_in_app([&](const score::GUIApplicationContext&) {
     UserLibrary lib;
     Screen s;
-    showPage(*s.screen, "Online examples");
+    showPage(*s.screen, "Examples");
     REQUIRE(waitFor([&] { return visibleCards(*s.screen).size() == std::size_t(ids.size()); }));
     QApplication::processEvents();
 
@@ -711,4 +781,236 @@ TEST_CASE("the example list's rows are evenly spaced bands and cards", "[startsc
   });
 
   qunsetenv("SCORE_EXAMPLES_MANIFEST");
+}
+
+TEST_CASE("the local examples are in a Local section, folded", "[startscreen]")
+{
+  QTemporaryDir site;
+  REQUIRE(site.isValid());
+  const auto file = site.filePath("example.score");
+  writeFile(file, "{}");
+
+  SECTION("under the online ones")
+  {
+    writeSite(site, file, {R"("id":"examples/audio/looper","name":"Looper","section":"examples","group":"audio")"});
+    score::test::run_in_app([&](const score::GUIApplicationContext&) {
+      UserLibrary lib;
+      writeFile(lib.root + "/Examples/mine.score", "{}");
+      writeFile(lib.root + "/Examples/stuff/other.score", "{}");
+
+      Screen s;
+      showPage(*s.screen, "Examples");
+      // Only the online one shows: the local section is folded
+      REQUIRE(waitFor([&] { return visibleCards(*s.screen).size() == 1; }));
+      auto local = drawerTitled(*s.screen, "Local");
+      REQUIRE(local);
+      CHECK_FALSE(local->expanded());
+      CHECK(local->isVisibleTo(s.screen));
+
+      local->setExpanded(true);
+      QApplication::processEvents();
+      CHECK(visibleCards(*s.screen).size() == 3);
+      // Its folders are below it
+      auto stuff = drawerTitled(*s.screen, "stuff");
+      REQUIRE(stuff);
+      CHECK(local->isAncestorOf(stuff));
+    });
+  }
+
+  SECTION("open when there are only local ones")
+  {
+    writeSite(site, file, {});
+    score::test::run_in_app([&](const score::GUIApplicationContext&) {
+      UserLibrary lib;
+      writeFile(lib.root + "/Examples/mine.score", "{}");
+
+      Screen s;
+      showPage(*s.screen, "Examples");
+      REQUIRE(waitFor([&] { return visibleCards(*s.screen).size() == 1; }));
+      auto local = drawerTitled(*s.screen, "Local");
+      REQUIRE(local);
+      CHECK(local->expanded());
+    });
+  }
+
+  qunsetenv("SCORE_EXAMPLES_MANIFEST");
+}
+
+TEST_CASE("a card opens its web page from its button only", "[startscreen]")
+{
+  QTemporaryDir site;
+  REQUIRE(site.isValid());
+  const auto file = site.filePath("looper.score");
+  writeFile(file, "{}");
+  writeSite(
+      site, file,
+      {R"("id":"examples/audio/looper","name":"Looper","section":"examples","group":"audio","page":"https://example.com/looper.html")",
+       R"("id":"examples/audio/granular","name":"Granular","section":"examples","group":"audio")"});
+
+  score::test::run_in_app([&](const score::GUIApplicationContext&) {
+    UserLibrary lib;
+    UrlRecorder browser;
+    QDesktopServices::setUrlHandler("https", &browser, "open");
+
+    Screen s;
+    QStringList opened;
+    QObject::connect(
+        s.screen, &score::StartScreen::openTemplate, s.screen,
+        [&](const QString& path) { opened.push_back(path); });
+    showPage(*s.screen, "Examples");
+    REQUIRE(waitFor([&] { return visibleCards(*s.screen).size() == 2; }));
+
+    // Only the one with a page has the button
+    auto looper = cardNamed(*s.screen, "Looper");
+    auto granular = cardNamed(*s.screen, "Granular");
+    REQUIRE(looper);
+    REQUIRE(granular);
+    CHECK(looper->pageUrl() == "https://example.com/looper.html");
+    CHECK(granular->pageUrl().isEmpty());
+
+    // The button opens the page, and not the example
+    click(looper, score::ExampleCard::pageButtonRect().center());
+    CHECK(browser.urls == QList<QUrl>{QUrl{"https://example.com/looper.html"}});
+    QApplication::processEvents();
+    CHECK(opened.isEmpty());
+
+    // The card opens the example, and not the page
+    click(looper, {score::ExampleCard::Width / 2, score::ExampleCard::ThumbHeight / 2});
+    REQUIRE(waitFor([&] { return opened.size() == 1; }));
+    CHECK(opened.front().endsWith("Examples/score-docs/examples/audio/looper.score"));
+    CHECK(browser.urls.size() == 1);
+
+    QDesktopServices::unsetUrlHandler("https");
+  });
+
+  qunsetenv("SCORE_EXAMPLES_MANIFEST");
+}
+
+TEST_CASE("the templates of the site show with the installed ones, once", "[startscreen]")
+{
+  QTemporaryDir site;
+  REQUIRE(site.isValid());
+  const auto file = site.filePath("template.score");
+  writeFile(file, "{}");
+  writeSite(
+      site, file,
+      {R"("id":"templates/vj","name":"vj","section":"templates")",
+       R"("id":"templates/fresh","name":"Fresh","section":"templates")",
+       R"("id":"templates/first-run","name":"First run","section":"templates")",
+       R"("id":"examples/audio/looper","name":"Looper","section":"examples","group":"audio")"});
+
+  score::test::run_in_app([&](const score::GUIApplicationContext&) {
+    UserLibrary lib;
+    // Installed with the default library, under the same name
+    writeFile(lib.root + "/Templates/vj.score", "{}");
+
+    Screen s;
+    QStringList opened;
+    QObject::connect(
+        s.screen, &score::StartScreen::openTemplate, s.screen,
+        [&](const QString& path) { opened.push_back(path); });
+
+    showPage(*s.screen, "Templates");
+    // The installed vj, and the online template that is not installed. The
+    // guided score is not a template to start from.
+    REQUIRE(waitFor([&] { return visibleCards(*s.screen).size() == 2; }));
+    const auto cards = visibleCards(*s.screen);
+    CHECK(std::any_of(cards.begin(), cards.end(), [&](auto* c) {
+      return c->path() == lib.root + "/Templates/vj.score";
+    }));
+    auto fresh = cardNamed(*s.screen, "Fresh");
+    REQUIRE(fresh);
+    CHECK(fresh->path().isEmpty());
+
+    // Not an example
+    showPage(*s.screen, "Examples");
+    REQUIRE(waitFor([&] { return visibleCards(*s.screen).size() == 1; }));
+    CHECK(cardNamed(*s.screen, "Looper"));
+
+    // Downloaded with the templates, then opened as one
+    showPage(*s.screen, "Templates");
+    fresh = cardNamed(*s.screen, "Fresh");
+    REQUIRE(fresh);
+    click(fresh, {score::ExampleCard::Width / 2, score::ExampleCard::ThumbHeight / 2});
+    REQUIRE(waitFor([&] { return opened.size() == 1; }));
+    CHECK(opened.front() == lib.root + "/Templates/score-docs/fresh.score");
+  });
+
+  qunsetenv("SCORE_EXAMPLES_MANIFEST");
+}
+
+namespace
+{
+//! The card of a local file, which may have no project information to name it
+score::ExampleCard* cardAt(QWidget& screen, const QString& path)
+{
+  for(auto* c : visibleCards(screen))
+    if(c->path() == path)
+      return c;
+  return nullptr;
+}
+
+//! Keeps every thread of the task pool busy until released, as a slow disk
+//! would keep the start screen's read of the library.
+struct BusyTaskPool
+{
+  static constexpr int threads = 4; // score::TaskPool's
+  std::promise<void> release;
+  std::shared_future<void> released{release.get_future().share()};
+  std::atomic_int busy{0};
+  bool done{};
+
+  BusyTaskPool()
+  {
+    for(int i = 0; i < threads; i++)
+      score::TaskPool::instance().post([this, f = released] {
+        busy++;
+        f.wait();
+      });
+    REQUIRE(waitFor([this] { return busy == threads; }));
+  }
+  void unblock()
+  {
+    if(!std::exchange(done, true))
+      release.set_value();
+  }
+  ~BusyTaskPool() { unblock(); }
+};
+}
+
+TEST_CASE("the start screen reads the library off the GUI thread", "[startscreen]")
+{
+  score::test::run_in_app([&](const score::GUIApplicationContext&) {
+    UserLibrary lib;
+    writeFile(lib.root + "/Templates/First.score", "{}");
+    writeFile(lib.root + "/Examples/Mine.score", "{}");
+
+    BusyTaskPool pool;
+    Screen s;
+
+    // Shown and answering while the disk is being read: no card yet, and no
+    // claim that there are none.
+    showPage(*s.screen, "Templates");
+    waitFor([] { return false; }, 200);
+    CHECK(hintShown(*s.screen, "Looking for the templates of your library"));
+    CHECK(visibleCards(*s.screen).empty());
+    showPage(*s.screen, "Examples");
+    QApplication::processEvents();
+    CHECK(hintShown(*s.screen, "Looking for the examples of your library"));
+    CHECK(visibleCards(*s.screen).empty());
+
+    pool.unblock();
+    REQUIRE(waitFor([&] { return cardAt(*s.screen, lib.root + "/Examples/Mine.score") != nullptr; }));
+    // A file without project information: its card still says what it is
+    CHECK(cardNamed(*s.screen, "Mine") == cardAt(*s.screen, lib.root + "/Examples/Mine.score"));
+    showPage(*s.screen, "Templates");
+    REQUIRE(waitFor([&] { return cardAt(*s.screen, lib.root + "/Templates/First.score") != nullptr; }));
+    CHECK(!hintShown(*s.screen, "Looking for the templates"));
+
+    // Opened again, it reads the library again
+    writeFile(lib.root + "/Templates/Second.score", "{}");
+    s.screen->reopen();
+    REQUIRE(waitFor([&] { return cardAt(*s.screen, lib.root + "/Templates/Second.score") != nullptr; }));
+    CHECK(cardAt(*s.screen, lib.root + "/Templates/First.score"));
+  });
 }
