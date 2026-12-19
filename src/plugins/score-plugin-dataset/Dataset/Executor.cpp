@@ -84,11 +84,8 @@ Executor::makeNode(const ProcessModel& proc, int bufferSize)
       auto it = std::find_if(columns.begin(), columns.end(), [&](const auto& c) {
         return c.id == id;
       });
-      if(it != columns.end() && it->columns.size() <= o.members.size())
-      {
-        o.count = int(it->columns.size());
-        std::copy(it->columns.begin(), it->columns.end(), o.members.begin());
-      }
+      if(it != columns.end())
+        o.members.assign(it->columns.begin(), it->columns.end());
       outputs.push_back(o);
       continue;
     }

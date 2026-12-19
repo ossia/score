@@ -155,6 +155,17 @@ TEST_CASE("Dataset groups: members and units", "[dataset][groups]")
   }
   CHECK(groupUnitName("", 3) == QStringLiteral("vec3"));
 
+  // More than four: a list, without unit
+  {
+    const auto six = columns({{"a"}, {"b"}, {"c"}, {"d"}, {"e"}, {"f"}});
+    CHECK(groupColumns({"g", {"f", "a", "c", "e", "b", "d"}, ""}, six)
+          == std::vector<int>{5, 0, 2, 4, 1, 3});
+    CHECK(groupUnits(6) == std::vector<std::string>{std::string{}});
+    CHECK(groupUnitName("", 6) == QStringLiteral("List of 6"));
+    CHECK(!groupUnit({"g", Members(6, "c"), "position.cart3D"}));
+    CHECK(groupUnits(maxGroupMembers + 1).empty());
+  }
+
   // Names of groups made by hand
   CHECK(groupName(Members{"pos_x", "pos_y"}, "") == "pos");
   CHECK(groupName(Members{"accelX", "accelY", "accelZ"}, "") == "accel");

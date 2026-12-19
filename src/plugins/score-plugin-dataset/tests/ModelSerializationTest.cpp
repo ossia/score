@@ -1293,6 +1293,34 @@ TEST_CASE("Dataset process: column groups are saved", "[dataset][serialization][
       delete clone;
     }
 
+    // A group of more than four columns: one outlet, saved and read back
+    {
+      ProcessModel wide{TimeVal::fromMsecs(1000.), Id<Process::ProcessModel>{2}, owner};
+      wide.setStorage(StorageMode::Embedded);
+      TableBuilder w{6};
+      for(int c = 0; c < 6; c++)
+        w.setName(c, std::string(1, char('a' + c)));
+      for(int r = 0; r < 2; r++)
+      {
+        for(int c = 0; c < 6; c++)
+          w.number(c, r + c, false);
+        w.endRow();
+      }
+      wide.setTable(w.finalize());
+      const ColumnGroups six{{"all", {"f", "e", "d", "c", "b", "a"}, ""}};
+      wide.setGroups(six);
+      CHECK(outlets(wide) == std::vector<OutletInfo>{{ProcessModel::groupOutletId(0), "all"}});
+      const Process::ProcessModel& wbase = wide;
+      auto j = fromJson(processJson(wbase), doc->context(), owner);
+      REQUIRE(j);
+      CHECK(j->groups() == six);
+      delete j;
+      auto d = fromBytes(score::marshall<DataStream>(wbase), doc->context(), owner);
+      REQUIRE(d);
+      CHECK(d->groups() == six);
+      delete d;
+    }
+
     // Malformed groups in a document are left out, not half read
     {
       QByteArray json = processJson(base);

@@ -1,6 +1,7 @@
 #include "Node.hpp"
 
 #include <Dataset/GpuOutputs.hpp>
+#include <Dataset/Groups.hpp>
 
 #include <Dataset/StreamWindow.hpp>
 
@@ -81,15 +82,14 @@ dataset_node::dataset_node(
     else if(o.kind == NodeOutput::Group && m_rows.columns)
     {
       const int n = std::ssize(*m_rows.columns);
-      bool ok = o.count >= 2 && o.count <= 4;
-      for(int k = 0; ok && k < o.count; k++)
-        ok = o.members[k] >= 0 && o.members[k] < n
-             && m_rows.column(o.members[k]).storage == Storage::Numeric
-             && m_rows.column(o.members[k]).width == 1;
+      bool ok = o.members.size() >= 2 && std::ssize(o.members) <= maxGroupMembers;
+      for(int c : o.members)
+        ok = ok && c >= 0 && c < n && m_rows.column(c).storage == Storage::Numeric
+             && m_rows.column(c).width == 1;
       if(ok)
       {
         out.members = o.members;
-        out.count = o.count;
+        width = std::max(width, uint32_t(o.members.size()));
       }
     }
     (*out.port)->get_data().reserve(reserved);
@@ -97,6 +97,22 @@ dataset_node::dataset_node(
     m_outs.push_back(std::move(out));
   }
   m_scratch.resize(std::max<uint32_t>(width, 4));
+
+  // The cells of a row or flags value
+  for(const auto& o : m_outs)
+  {
+    if(o.kind == NodeOutput::Column && o.column >= 0)
+      m_cellColumns.push_back(o.column);
+    else if(o.kind == NodeOutput::Group)
+      m_cellColumns.insert(m_cellColumns.end(), o.members.begin(), o.members.end());
+  }
+  m_cellNames.reserve(m_cellColumns.size());
+  m_flagNames.reserve(m_cellColumns.size());
+  for(int c : m_cellColumns)
+  {
+    m_cellNames.push_back(m_rows.column(c).name);
+    m_flagNames.emplace_back(m_cellNames.back());
+  }
 }
 
 dataset_node::~dataset_node() = default;
@@ -659,7 +675,7 @@ bool dataset_node::anyMissing(int64_t row) const noexcept
     if(o.kind == NodeOutput::Column && o.column >= 0 && missing(m_rows, o.column, row))
       return true;
     if(o.kind == NodeOutput::Group)
-      for(int k = 0; k < o.count; k++)
+      for(int k = 0; k < std::ssize(o.members); k++)
         if(missing(m_rows, o.members[k], row))
           return true;
   }
@@ -710,13 +726,13 @@ void dataset_node::playBucket(
           pendAt(o, lastWhere([&](int64_t row) { return !missing(m_rows, o.column, row); }));
         break;
       case NodeOutput::Group:
-        if(o.count == 0)
+        if(o.members.empty())
           break;
         if(!skip)
           pendAt(o, last);
         else
           pendAt(o, lastWhere([&](int64_t row) {
-            for(int k = 0; k < o.count; k++)
+            for(int k = 0; k < std::ssize(o.members); k++)
               if(missing(m_rows, o.members[k], row))
                 return false;
             return true;
@@ -780,7 +796,7 @@ void dataset_node::flush(Out& o) noexcept
 
 void dataset_node::writeGroup(Out& o, int64_t row, int64_t frame) noexcept
 {
-  for(int k = 0; k < o.count; k++)
+  for(int k = 0; k < std::ssize(o.members); k++)
   {
     const auto v = m_rows.numeric(o.members[k], row);
     if(!v.empty() && !ossia::safe_isnan(v[0]))
@@ -796,7 +812,7 @@ void dataset_node::writeGroup(Out& o, int64_t row, int64_t frame) noexcept
 void dataset_node::writeVector(Out& o, int64_t frame) noexcept
 {
   const float* v = m_scratch.data();
-  switch(o.count)
+  switch(o.members.size())
   {
     case 2:
       (*o.port)->write_value(ossia::vec2f{v[0], v[1]}, frame);
@@ -807,8 +823,17 @@ void dataset_node::writeVector(Out& o, int64_t frame) noexcept
     case 4:
       (*o.port)->write_value(ossia::vec4f{v[0], v[1], v[2], v[3]}, frame);
       break;
-    default:
+    default: {
+      // More than 4: a list, which allocates as the Row outlet's does
+      if(o.members.size() <= std::size_t(maxVectorMembers))
+        break;
+      std::vector<ossia::value> l;
+      l.reserve(o.members.size());
+      for(std::size_t k = 0; k < o.members.size(); k++)
+        l.emplace_back(v[k]);
+      (*o.port)->write_value(std::move(l), frame);
       break;
+    }
   }
 }
 
@@ -897,10 +922,10 @@ void dataset_node::emitAt(double ns, int64_t frame, bool interpolatedOnly) noexc
           (*o.port)->write_value(rowValue(i), frame);
         break;
       case NodeOutput::Group: {
-        if(o.count == 0)
+        if(o.members.empty())
           break;
         bool ok = true;
-        for(int k = 0; ok && k < o.count; k++)
+        for(int k = 0; ok && k < std::ssize(o.members); k++)
           ok = sample(
               table, m_span, o.members[k], ns, m_params.interpolation, m_params.missing,
               {&m_scratch[k], 1}, m_params.maxGap);
@@ -942,47 +967,30 @@ float dataset_node::timeValue(int64_t row) const noexcept
 ossia::value dataset_node::rowValue(int64_t row) const
 {
   const Rows& table = m_rows;
+  const std::size_t n = m_cellColumns.size();
   if(m_params.rowOutput == RowOutput::Map)
   {
     ossia::value_map_type m;
-    m.reserve(m_outs.size() + 3);
-    for(const auto& o : m_outs)
-    {
-      if(o.kind == NodeOutput::Column && o.column >= 0)
-        m.emplace_back(table.column(o.column).name, table.value(o.column, row));
-      else if(o.kind == NodeOutput::Group)
-        for(int k = 0; k < o.count; k++)
-          m.emplace_back(
-              table.column(o.members[k]).name, table.value(o.members[k], row));
-    }
+    m.reserve(n);
+    for(std::size_t i = 0; i < n; i++)
+      m.emplace_back(m_cellNames[i], table.value(m_cellColumns[i], row));
     return m;
   }
 
   std::vector<ossia::value> l;
-  l.reserve(m_outs.size() + 3);
-  for(const auto& o : m_outs)
-  {
-    if(o.kind == NodeOutput::Column && o.column >= 0)
-      l.push_back(table.value(o.column, row));
-    else if(o.kind == NodeOutput::Group)
-      for(int k = 0; k < o.count; k++)
-        l.push_back(table.value(o.members[k], row));
-  }
+  l.reserve(n);
+  for(int c : m_cellColumns)
+    l.push_back(table.value(c, row));
   return l;
 }
 
 ossia::value dataset_node::flagsValue(int64_t row) const
 {
   std::vector<ossia::value> l;
-  for(const auto& o : m_outs)
-  {
-    if(o.kind == NodeOutput::Column && o.column >= 0 && missing(m_rows, o.column, row))
-      l.emplace_back(m_rows.column(o.column).name);
-    else if(o.kind == NodeOutput::Group)
-      for(int k = 0; k < o.count; k++)
-        if(missing(m_rows, o.members[k], row))
-          l.emplace_back(m_rows.column(o.members[k]).name);
-  }
+  l.reserve(m_cellColumns.size());
+  for(std::size_t i = 0; i < m_cellColumns.size(); i++)
+    if(missing(m_rows, m_cellColumns[i], row))
+      l.push_back(m_flagNames[i]);
   return l;
 }
 

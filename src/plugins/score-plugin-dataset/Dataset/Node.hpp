@@ -1,4 +1,5 @@
 #pragma once
+#include <ossia/detail/small_vector.hpp>
 #include <ossia/dataflow/graph_node.hpp>
 #include <ossia/dataflow/port.hpp>
 #include <ossia/detail/triple_buffer.hpp>
@@ -49,14 +50,13 @@ struct NodeOutput
     Time,
     //! The index of the row in the table
     RowIndex,
-    //! Columns of one number each, as one vecN
+    //! Columns of one number each, as one vecN; more than 4 as a list
     Group
   } kind{Column};
   //! Column: index in the table.
   int column{-1};
   //! Group: the columns, in the order of the vector
-  std::array<int, 4> members{-1, -1, -1, -1};
-  int count{};
+  ossia::small_vector<int, 4> members;
 };
 
 /**
@@ -150,9 +150,8 @@ private:
     int column{-1};
     //! Numeric columns: floats per row; 0 for the others
     uint32_t width{};
-    //! Group: its columns
-    std::array<int, 4> members{};
-    int count{};
+    //! Group: its columns; empty when they are not all there
+    ossia::small_vector<int, 4> members;
     Pending pending;
   };
 
@@ -217,6 +216,11 @@ private:
   Playback::Span m_span;
   std::vector<Out> m_outs;
   std::vector<float> m_scratch;
+  //! The columns of the cells of a row or flags value, in their order, and
+  //! their names: made with the node, copied on the audio thread
+  std::vector<int> m_cellColumns;
+  std::vector<std::string> m_cellNames;
+  std::vector<ossia::value> m_flagNames;
 
   Timing m_timing{};
   NodeParams m_params;

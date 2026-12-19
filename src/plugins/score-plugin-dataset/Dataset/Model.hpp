@@ -540,7 +540,7 @@ struct TSerializer<DataStream, Dataset::ColumnGroup>
     s.stream() >> name;
     s.stream().stream >> count;
     g.members.clear();
-    if(count > 0 && count <= 4)
+    if(count > 0 && count <= Dataset::maxGroupMembers)
     {
       g.members.reserve(count);
       for(qint32 i = 0; i < count; i++)

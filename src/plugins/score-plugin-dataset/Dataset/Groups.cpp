@@ -147,7 +147,7 @@ bool groupable(const ColumnInfo& c) noexcept
 std::vector<int> groupColumns(const ColumnGroup& g, std::span<const ColumnInfo> columns)
 {
   std::vector<int> out;
-  if(g.members.size() < 2 || g.members.size() > 4)
+  if(g.members.size() < 2 || std::ssize(g.members) > maxGroupMembers)
     return out;
   out.reserve(g.members.size());
   for(const auto& name : g.members)
@@ -195,7 +195,10 @@ std::vector<std::string> groupUnits(int size)
           {}, pretty(ossia::rgba_u{}), pretty(ossia::rgba8_u{}),
           pretty(ossia::quaternion_u{})};
     default:
-      return {};
+      // A list: no dataspace fits
+      return size > maxVectorMembers && size <= maxGroupMembers
+                 ? std::vector<std::string>{{}}
+                 : std::vector<std::string>{};
   }
 }
 
@@ -203,7 +206,8 @@ QString groupUnitName(std::string_view unit, int size)
 {
   const auto tr = [](const char* s) { return QCoreApplication::translate("Dataset", s); };
   if(unit.empty())
-    return QStringLiteral("vec%1").arg(size);
+    return size > maxVectorMembers ? tr("List of %1").arg(size)
+                                   : QStringLiteral("vec%1").arg(size);
   const auto u = ossia::parse_pretty_unit(unit);
   if(u == ossia::unit_t{ossia::cartesian_3d_u{}})
     return tr("Position (x y z)");

@@ -1458,7 +1458,8 @@ void JSONWriter::write(Dataset::ProcessModel& p)
         continue;
       if(unit != v.MemberEnd())
         text(unit->value, g.unit);
-      bool ok = members->value.Size() >= 2 && members->value.Size() <= 4;
+      bool ok = members->value.Size() >= 2
+                && members->value.Size() <= rapidjson::SizeType(maxGroupMembers);
       for(const auto& m : members->value.GetArray())
         ok = ok && text(m, g.members.emplace_back());
       if(ok)
