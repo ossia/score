@@ -1181,6 +1181,7 @@ Process::ControlLayout PortFactory::makeFullItem(
   auto item = new score::EmptyRectItem{parent};
 #endif
   ret.container = item;
+  Dataflow::setPortRow(*item);
 
   auto layout = defaultLayout();
   ret.port_item = makePortItem(portModel, ctx, ret.container, context);
@@ -1222,6 +1223,7 @@ Process::ControlLayout PortFactory::makeFullItem(
   auto item = new score::EmptyRectItem{parent};
 #endif
   ret.container = item;
+  Dataflow::setPortRow(*item);
 
   auto layout = defaultLayout();
   ret.port_item = makePortItem(portModel, ctx, item, context);
@@ -1295,6 +1297,7 @@ Process::ControlLayout PortFactory::makeLabelItem(
   auto item = new score::EmptyRectItem{parent};
 #endif
   ret.container = item;
+  Dataflow::setPortRow(*item);
 
   ret.port_item = makePortItem(portModel, ctx, ret.container, context);
   SCORE_SOFT_ASSERT(ret.port_item);
@@ -1322,6 +1325,7 @@ Process::ControlLayout PortFactory::makeLabelItem(
   auto item = new score::EmptyRectItem{parent};
 #endif
   ret.container = item;
+  Dataflow::setPortRow(*item);
 
   ret.port_item = makePortItem(portModel, ctx, item, context);
   SCORE_SOFT_ASSERT(ret.port_item);

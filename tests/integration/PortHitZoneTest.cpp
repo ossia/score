@@ -257,3 +257,43 @@ TEST_CASE("Cables anchor on the center of the port circle", "[integration][dataf
     top->setScale(1.);
   });
 }
+
+TEST_CASE(
+    "A cable let go over a control goes to its port, before a port that is only near",
+    "[integration][dataflow][gui]")
+{
+  withProcess([](SliderAndKnob& proc, QGraphicsScene& scene, QGraphicsItem& item) {
+    auto freq = portFor(item, *proc.m_inlets[0]);
+    auto gain = portFor(item, *proc.m_inlets[1]);
+    REQUIRE(freq);
+    REQUIRE(gain);
+    std::vector<score::QGraphicsKnob*> knobs;
+    collect(&item, knobs);
+    REQUIRE(knobs.size() == 1);
+    const QPointF onKnob = knobs.front()->mapToScene(knobs.front()->boundingRect().center());
+
+    constexpr auto value = Process::PortType::Message;
+    CHECK(Dataflow::portDragTarget(scene, onKnob, 8., value, true, nullptr) == gain);
+
+    // Another inlet's circle right next to the cursor, not under it: still the
+    // control the cursor is over
+    freq->setPos(freq->pos() + (onKnob + QPointF{7., 0.} - freq->sceneCenter()));
+    REQUIRE(QLineF{freq->sceneCenter(), onKnob}.length() < 8.);
+    CHECK(Dataflow::portDragTarget(scene, onKnob, 8., value, true, nullptr) == gain);
+
+    // Over the circle itself, that port
+    CHECK(
+        Dataflow::portDragTarget(scene, freq->sceneCenter(), 8., value, true, nullptr)
+        == freq);
+
+    // Over nothing, near it: the closest one
+    const QPointF beside = freq->sceneCenter() + QPointF{0., -7.};
+    if(hit(scene, beside) == nullptr || hit(scene, beside) == item.topLevelItem())
+      CHECK(Dataflow::portDragTarget(scene, beside, 8., value, true, nullptr) == freq);
+
+    // An outlet's drag ignores the inlet it is over and finds no outlet there
+    CHECK(Dataflow::portDragTarget(scene, onKnob, 8., value, false, nullptr) == nullptr);
+    // The dragged port itself is not a target
+    CHECK(Dataflow::portDragTarget(scene, onKnob, 8., value, true, gain) != gain);
+  });
+}
