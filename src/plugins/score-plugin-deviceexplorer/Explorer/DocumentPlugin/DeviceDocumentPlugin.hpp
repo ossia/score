@@ -107,6 +107,9 @@ public:
 
 private:
   void initDevice(Device::DeviceInterface&);
+  //! Shows the nodes a device that builds its own tree has, and the explorer
+  //! does not, e.g. those of a newer version than the document's
+  void addBuiltNodes(Device::DeviceInterface&);
   void on_valueUpdated(const State::Address& addr, const ossia::value& v);
 
   Device::Node m_rootNode;
