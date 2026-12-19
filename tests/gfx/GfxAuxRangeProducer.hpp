@@ -7,6 +7,10 @@
 // With `meshes` = 2 the geometry is two meshes instead, one triangle around
 // clip-space (-0.5, 0) and one around (0.5, 0), each publishing `items`.
 // With `uniform` the buffer is a uniform buffer.
+// Without `publishItems` the geometry carries no `items` auxiliary at all.
+// With `inPlace` a change is written into the geometry already published
+// (the same mesh list, no buffer flagged dirty), as the CSF fast path does,
+// instead of publishing a new one: consumers see no geometry change.
 #include <Gfx/Graph/Node.hpp>
 #include <Gfx/Graph/NodeRenderer.hpp>
 #include <Gfx/Graph/RenderList.hpp>
@@ -25,6 +29,8 @@ struct AuxProducerNode final : score::gfx::ProcessNode
   int offset{0};
   int meshes{1};
   bool uniform{false};
+  bool publishItems{true};
+  bool inPlace{false};
 
   AuxProducerNode()
   {
@@ -44,6 +50,7 @@ struct AuxProducerRenderer final : score::gfx::NodeRenderer
   ossia::geometry_spec m_spec;
   int m_count{-1};
   int m_offset{-1};
+  bool m_publishItems{true};
 
   explicit AuxProducerRenderer(const AuxProducerNode& n)
       : NodeRenderer{n}
@@ -59,8 +66,47 @@ struct AuxProducerRenderer final : score::gfx::NodeRenderer
         m_spec.meshes->meshes.push_back(mesh(half));
     else
       m_spec.meshes->meshes.push_back(mesh(pos));
+    published();
+  }
+
+  void published()
+  {
     m_count = node.count;
     m_offset = node.offset;
+    m_publishItems = node.publishItems;
+  }
+
+  ossia::geometry::auxiliary_buffer itemsAuxiliary() const
+  {
+    return {
+        .name = "items",
+        .buffer = 1,
+        .byte_offset = node.offset,
+        .byte_size = node.count * 16};
+  }
+
+  // The change written into the published meshes themselves.
+  void updateInPlace()
+  {
+    for(auto& g : m_spec.meshes->meshes)
+    {
+      auto it = std::find_if(g.auxiliary.begin(), g.auxiliary.end(), [](const auto& a) {
+        return a.name == "items";
+      });
+      if(!node.publishItems)
+      {
+        if(it != g.auxiliary.end())
+          g.auxiliary.erase(it);
+      }
+      else if(it == g.auxiliary.end())
+        g.auxiliary.push_back(itemsAuxiliary());
+      else
+      {
+        it->byte_offset = node.offset;
+        it->byte_size = node.count * 16;
+      }
+    }
+    published();
   }
 
   ossia::geometry mesh(QRhiBuffer* pos) const
@@ -81,11 +127,8 @@ struct AuxProducerRenderer final : score::gfx::NodeRenderer
     a_pos.semantic = ossia::attribute_semantic::position;
     g.attributes.push_back(a_pos);
     g.input.push_back({.buffer = 0, .byte_offset = 0});
-    g.auxiliary.push_back(
-        {.name = "items",
-         .buffer = 1,
-         .byte_offset = node.offset,
-         .byte_size = node.count * 16});
+    if(node.publishItems)
+      g.auxiliary.push_back(itemsAuxiliary());
     return g;
   }
 
@@ -135,7 +178,12 @@ struct AuxProducerRenderer final : score::gfx::NodeRenderer
   void update(score::gfx::RenderList&, QRhiResourceUpdateBatch&, score::gfx::Edge*)
       override
   {
-    if(node.count != m_count || node.offset != m_offset)
+    if(node.count == m_count && node.offset == m_offset
+       && node.publishItems == m_publishItems)
+      return;
+    if(node.inPlace && m_spec.meshes)
+      updateInPlace();
+    else
       publish();
   }
 

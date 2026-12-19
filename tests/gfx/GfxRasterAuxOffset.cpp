@@ -267,7 +267,8 @@ void main()
 }
 
 // `count` vec4 at `offset` of one fixed 4096-byte storage or uniform buffer,
-// published on a Buffer port; item i holds (i + 1, 0, 0, 0).
+// published on a Buffer port; item i holds (i + 1, 0, 0, 0). A `count` of 0
+// publishes a byte_size of 0: the rest of the buffer from `offset`.
 struct ItemsBufferNode final : score::gfx::ProcessNode
 {
   static constexpr int kCapacity = 4096;
@@ -504,6 +505,516 @@ TEST_CASE(
     CHECK(int(many[mesh][0]) == kProbed + 1);
     CHECK(int(many[mesh][1]) == 24);
     CHECK(int(fewAgain[mesh][1]) == 8);
+  }
+}
+
+namespace
+{
+// How `items` reaches the raster: a nested AUXILIARY block or a storage /
+// uniform INPUT name-matched from the upstream geometry's auxiliary
+// (aux_range::AuxProducerNode), or an INPUT fed through its Buffer port
+// (ItemsBufferNode, drawn procedurally).
+enum class Feed
+{
+  Nested,
+  Matched,
+  Port
+};
+
+std::string itemsBlock(Feed feed, bool uniform)
+{
+  if(uniform)
+    return std::string(R"({ "NAME": "items", "TYPE": "uniform", )")
+           + (feed == Feed::Nested ? "" : R"("VISIBILITY": "fragment", )")
+           + R"("LAYOUT": [ { "NAME": "tint", "TYPE": "vec4" } ] })";
+  return std::string(R"({ "NAME": "items", )")
+         + (feed == Feed::Nested ? "" : R"("TYPE": "storage", )")
+         + R"("ACCESS": "read_only", "LAYOUT": [ { "NAME": "data", "TYPE": "vec4[]" } ] })";
+}
+
+// A raw raster declaring `items` as `feed` has it. `header` ends the JSON
+// header (an EXECUTION_MODEL), `body` is main()'s.
+std::string itemsRaster(
+    Feed feed, bool uniform, const std::string& outputs, const std::string& header,
+    const std::string& body)
+{
+  const bool procedural = feed == Feed::Port;
+  return R"_(/*{
+  "ISFVSN": "2.0",
+  "MODE": "RAW_RASTER_PIPELINE",
+  "VERTEX_INPUTS": [ )_"
+         + std::string(procedural ? "" : R"({ "TYPE": "vec4", "NAME": "position" })")
+         + R"_( ],
+  "FRAGMENT_OUTPUTS": [ )_" + outputs + R"_( ],
+  )_"
+         + (feed == Feed::Nested
+                ? R"("AUXILIARY": [ )" + itemsBlock(feed, uniform) + " ],\n  \"INPUTS\": []"
+                : R"("INPUTS": [ )" + itemsBlock(feed, uniform) + " ]")
+         + header + R"_(,
+  "PIPELINE_STATE": { "DEPTH_TEST": false, "DEPTH_WRITE": false, "CULL_MODE": "none")_"
+         + std::string(procedural ? R"(, "VERTEX_COUNT": 3, "TOPOLOGY": "triangles")" : "")
+         + R"_( }
+}*/
+void main()
+{
+)_" + body
+         + "\n}\n";
+}
+
+// MANUAL with COUNT "$BYTESIZE_items / 16", the red left on screen is that
+// count: every invocation redraws the target with red = (PASSINDEX + 1) / 255.
+// Two outputs, as the single-target path never runs the MANUAL loop.
+std::string byteSizeRaster(Feed feed, bool uniform)
+{
+  return itemsRaster(
+      feed, uniform,
+      R"({ "TYPE": "vec4", "NAME": "counted" }, { "TYPE": "vec4", "NAME": "spare" })",
+      R"(,
+  "EXECUTION_MODEL": { "TYPE": "MANUAL", "COUNT": "$BYTESIZE_items / 16" })",
+      "  counted = vec4(float(PASSINDEX + 1) / 255.0, 0.0, 0.0, 1.0);\n"
+      "  spare = vec4(0.0);");
+}
+
+// Red: the first item. Green: how many items the storage block holds.
+std::string firstAndLengthRaster(Feed feed)
+{
+  return itemsRaster(
+      feed, false, R"({ "TYPE": "vec4", "NAME": "first" })", "",
+      "  first = vec4(items.data[0].x / 255.0, float(items.data.length()) / 255.0, "
+      "0.0, 1.0);");
+}
+
+QString writeTo(const QTemporaryDir& dir, const char* name, const std::string& text)
+{
+  const QString path = dir.filePath(name);
+  QFile f{path};
+  if(!f.open(QIODevice::WriteOnly))
+    return {};
+  f.write(QByteArray::fromStdString(text));
+  return path;
+}
+
+// Whichever producer `feed` uses.
+struct Producer
+{
+  aux_range::AuxProducerNode* aux{};
+  ItemsBufferNode* port{};
+  void set(int count, int offset) const
+  {
+    if(aux)
+    {
+      aux->count = count;
+      aux->offset = offset;
+    }
+    if(port)
+    {
+      port->count = count;
+      port->offset = offset;
+    }
+  }
+};
+
+struct Steps
+{
+  bool skipped = false;
+  std::string err;
+  std::vector<std::array<uint8_t, 4>> shots;
+};
+
+// The raster `fs` fed with `items` by `feed`, rendered into a 16x16 sink. The
+// producer gets `setup` before the pipeline is created, then `step(k)` before
+// shot k, for each of `steps` shots.
+template <typename Setup, typename Step>
+Steps renderSteps(
+    score::gfx::GraphicsApi api, Feed feed, const QString& fs, int steps, Setup setup,
+    Step step)
+{
+  Steps r;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    Producer prod;
+    int raster = -1;
+    if(feed == Feed::Port)
+    {
+      auto n = std::make_unique<ItemsBufferNode>();
+      prod.port = n.get();
+      setup(prod);
+      const int producer = p.addNode(std::move(n));
+      raster = p.addRaster(corpus("rr-input-buffer-count.vs"), fs);
+      if(producer < 0 || raster < 0 || !p.bufferIn(raster, 0))
+      {
+        r.err = "build failed: " + p.error();
+        return;
+      }
+      p.wire(p.nodeBufferOut(producer, 0), p.bufferIn(raster, 0));
+    }
+    else
+    {
+      auto n = std::make_unique<aux_range::AuxProducerNode>();
+      prod.aux = n.get();
+      setup(prod);
+      const int producer = p.addNode(std::move(n));
+      raster = p.addRaster(corpus("rr-aux-count.vs"), fs);
+      if(producer < 0 || raster < 0)
+      {
+        r.err = "build failed: " + p.error();
+        return;
+      }
+      p.wire(p.nodeGeometryOut(producer, 0), p.geometryIn(raster, 0));
+    }
+    const int sink = p.addSink({16, 16});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.err = r.skipped ? std::string{} : p.error();
+      return;
+    }
+    for(int k = 0; k < steps; k++)
+    {
+      step(k, prod);
+      p.render(3);
+      const auto img = p.readback(sink);
+      if(!img.valid())
+      {
+        r.err = "readback failed";
+        return;
+      }
+      r.shots.push_back(img.center());
+    }
+  });
+  return r;
+}
+}
+
+TEST_CASE(
+    "a raw raster's $BYTESIZE_ is the extent its producer publishes",
+    "[gfx][auxiliary][extent][bytesize]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const auto feed = GENERATE(Feed::Nested, Feed::Matched, Feed::Port);
+  const bool uniform = GENERATE(false, true);
+  CAPTURE(backend_name(api), int(feed), uniform);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString fs = writeTo(dir, "bytesize.fs", byteSizeRaster(feed, uniform));
+
+  // 8, 24 then 8 items at byte 256 of the 4096-byte buffer, then the rest of
+  // the buffer (a published size of 0): 240 items.
+  constexpr int kOffset = 256;
+  constexpr int counts[] = {8, 24, 8, 0};
+  const auto r = renderSteps(
+      api, feed, fs, 4,
+      [&](const Producer& p) {
+    if(p.aux)
+      p.aux->uniform = uniform;
+    if(p.port)
+      p.port->uniform = uniform;
+    p.set(counts[0], kOffset);
+  }, [&](int k, const Producer& p) { p.set(counts[k], kOffset); });
+  if(r.skipped)
+    SKIP("backend unavailable");
+  if(const char* why = uniform ? nullptr : storage_buffer_skip_reason(api))
+    SKIP(why);
+  INFO("error=" << r.err);
+  REQUIRE(r.err.empty());
+  REQUIRE(r.shots.size() == 4);
+
+  CHECK(int(r.shots[0][0]) == 8);
+  CHECK(int(r.shots[1][0]) == 24);
+  CHECK(int(r.shots[2][0]) == 8);
+  CHECK(int(r.shots[3][0]) == (4096 - kOffset) / 16);
+}
+
+TEST_CASE(
+    "a CSF's $BYTESIZE_ of a port-fed block is the extent its producer publishes",
+    "[gfx][csf][extent][bytesize]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const bool uniform = GENERATE(false, true);
+  CAPTURE(backend_name(api), uniform);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  // One workgroup per vec4 the block holds; the first invocation writes the
+  // workgroup count into every texel.
+  const std::string block
+      = uniform
+            ? R"({ "NAME": "items", "TYPE": "uniform", "LAYOUT": [ { "NAME": "tint", "TYPE": "vec4" } ] })"
+            : R"({ "NAME": "items", "TYPE": "storage", "ACCESS": "read_only", "LAYOUT": [ { "NAME": "data", "TYPE": "vec4[]" } ] })";
+  const QString cs = writeTo(dir, "bytesize.cs", R"_(/*{
+  "ISFVSN": "2.0",
+  "MODE": "COMPUTE_SHADER",
+  "RESOURCES": [
+    )_" + block + R"_(,
+    { "NAME": "outputImage", "TYPE": "image", "ACCESS": "write_only", "FORMAT": "rgba8", "WIDTH": "4", "HEIGHT": "4" }
+  ],
+  "PASSES": [ { "LOCAL_SIZE": [1, 1, 1], "EXECUTION_MODEL": { "TYPE": "1D_BUFFER", "TARGET": "$BYTESIZE_items / 16" } } ]
+}*/
+void main()
+{
+  if(gl_GlobalInvocationID != uvec3(0u))
+    return;
+  const float n = float(gl_NumWorkGroups.x * gl_NumWorkGroups.y * gl_NumWorkGroups.z);
+  for(int y = 0; y < 4; y++)
+    for(int x = 0; x < 4; x++)
+      imageStore(outputImage, ivec2(x, y), vec4(n / 255.0, 0.0, 0.0, 1.0));
+}
+)_");
+
+  constexpr int kOffset = 256;
+  constexpr int counts[] = {8, 24, 8, 0};
+  Steps r;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    auto n = std::make_unique<ItemsBufferNode>();
+    auto* items = n.get();
+    items->uniform = uniform;
+    items->offset = kOffset;
+    items->count = counts[0];
+    const int producer = p.addNode(std::move(n));
+    const int csf = p.addCsf(cs);
+    if(producer < 0 || csf < 0 || !p.bufferIn(csf, 0))
+    {
+      r.err = "build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeBufferOut(producer, 0), p.bufferIn(csf, 0));
+    const int sink = p.addSink({16, 16});
+    p.wire(p.imageOut(csf, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.err = r.skipped ? std::string{} : p.error();
+      return;
+    }
+    for(int count : counts)
+    {
+      items->count = count;
+      p.render(3);
+      const auto img = p.readback(sink);
+      if(!img.valid())
+      {
+        r.err = "readback failed";
+        return;
+      }
+      r.shots.push_back(img.center());
+    }
+  });
+  if(r.skipped)
+    SKIP("backend unavailable");
+  if(const char* why = compute_shader_skip_reason(api))
+    SKIP(std::string{backend_name(api)} + ": " + why);
+  INFO("error=" << r.err);
+  REQUIRE(r.err.empty());
+  REQUIRE(r.shots.size() == 4);
+
+  CHECK(int(r.shots[0][0]) == 8);
+  CHECK(int(r.shots[1][0]) == 24);
+  CHECK(int(r.shots[2][0]) == 8);
+  CHECK(int(r.shots[3][0]) == (4096 - kOffset) / 16);
+}
+
+TEST_CASE(
+    "a raw raster follows an auxiliary range changed in place, without a new "
+    "geometry",
+    "[gfx][auxiliary][extent][inplace]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const auto feed = GENERATE(Feed::Nested, Feed::Matched);
+  CAPTURE(backend_name(api), int(feed));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString fs = writeTo(dir, "inplace.fs", firstAndLengthRaster(feed));
+
+  // The producer writes each range into the geometry it already published:
+  // the consumer gets no geometry change.
+  struct Range
+  {
+    int count, offset;
+  };
+  constexpr Range ranges[] = {{8, 0}, {24, 0}, {24, 256}, {8, 256}};
+  const auto r = renderSteps(
+      api, feed, fs, 4,
+      [&](const Producer& p) {
+    p.aux->inPlace = true;
+    p.set(ranges[0].count, ranges[0].offset);
+  }, [&](int k, const Producer& p) { p.set(ranges[k].count, ranges[k].offset); });
+  if(r.skipped)
+    SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
+  INFO("error=" << r.err);
+  REQUIRE(r.err.empty());
+  REQUIRE(r.shots.size() == 4);
+
+  for(std::size_t k = 0; k < 4; k++)
+  {
+    CAPTURE(k);
+    CHECK(int(r.shots[k][0]) == ranges[k].offset / 16 + 1);
+    CHECK(int(r.shots[k][1]) == ranges[k].count);
+  }
+}
+
+TEST_CASE(
+    "a block fed through its port follows a range that goes to the end of the "
+    "buffer",
+    "[gfx][auxiliary][extent][toend]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const auto feed = GENERATE(Feed::Nested, Feed::Matched, Feed::Port);
+  CAPTURE(backend_name(api), int(feed));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString fs = writeTo(dir, "toend.fs", firstAndLengthRaster(feed));
+
+  // 2 items at byte 256, then a published size of 0: the rest of the buffer,
+  // 240 items. Nested and Matched are the geometry's counterparts.
+  constexpr int kOffset = 256;
+  constexpr int counts[] = {2, 0, 2};
+  const auto r = renderSteps(
+      api, feed, fs, 3, [&](const Producer& p) { p.set(counts[0], kOffset); },
+      [&](int k, const Producer& p) { p.set(counts[k], kOffset); });
+  if(r.skipped)
+    SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
+  INFO("error=" << r.err);
+  REQUIRE(r.err.empty());
+  REQUIRE(r.shots.size() == 3);
+
+  CHECK(int(r.shots[0][1]) == 2);
+  CHECK(int(r.shots[1][0]) == kOffset / 16 + 1);
+  CHECK(int(r.shots[1][1]) == (4096 - kOffset) / 16);
+  CHECK(int(r.shots[2][1]) == 2);
+}
+
+TEST_CASE(
+    "a raw raster block whose geometry auxiliary goes away reads zeros",
+    "[gfx][auxiliary][removed]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const auto feed = GENERATE(Feed::Nested, Feed::Matched);
+  // A new geometry without `items`, or `items` erased from the geometry
+  // already published.
+  const bool inPlace = GENERATE(false, true);
+  CAPTURE(backend_name(api), int(feed), inPlace);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString fs = writeTo(dir, "removed.fs", firstAndLengthRaster(feed));
+
+  constexpr bool published[] = {true, false, false, true};
+  const auto r = renderSteps(
+      api, feed, fs, 4,
+      [&](const Producer& p) {
+    p.aux->inPlace = inPlace;
+    p.set(8, 0);
+  }, [&](int k, const Producer& p) { p.aux->publishItems = published[k]; });
+  if(r.skipped)
+    SKIP("backend unavailable");
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
+  INFO("error=" << r.err);
+  REQUIRE(r.err.empty());
+  REQUIRE(r.shots.size() == 4);
+
+  CHECK(int(r.shots[0][3]) == 255);
+  CHECK(int(r.shots[0][0]) == 1);
+  // The zero-filled placeholder, not the producer's buffer, and still so on
+  // the frames after.
+  CHECK(int(r.shots[1][3]) == 255);
+  CHECK(int(r.shots[1][0]) == 0);
+  CHECK(int(r.shots[2][0]) == 0);
+  // Published again. A nested AUXILIARY block adopts a buffer it does not
+  // hold on a geometry change only, which an in-place producer never makes.
+  if(!(feed == Feed::Nested && inPlace))
+    CHECK(int(r.shots[3][0]) == 1);
+}
+
+TEST_CASE(
+    "a CSF republishes a storage block adopted from an auxiliary at its range",
+    "[gfx][csf][auxiliary][extent]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const auto feed = GENERATE(Feed::Nested, Feed::Matched);
+  const bool inPlace = GENERATE(false, true);
+  CAPTURE(backend_name(api), int(feed), inPlace);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  // `items` name-matches the producer's auxiliary, which the CSF republishes
+  // under the same name on its output geometry.
+  const QString cs = writeTo(dir, "adopt.cs", R"_(/*{
+  "ISFVSN": "2.0",
+  "MODE": "COMPUTE_SHADER",
+  "RESOURCES": [
+    { "NAME": "geo", "TYPE": "geometry", "ATTRIBUTES": [] },
+    { "NAME": "items", "TYPE": "storage", "ACCESS": "read_only", "LAYOUT": [ { "NAME": "data", "TYPE": "vec4[]" } ] }
+  ],
+  "PASSES": [ { "LOCAL_SIZE": [1, 1, 1], "EXECUTION_MODEL": { "TYPE": "PER_VERTEX" } } ]
+}*/
+void main()
+{
+}
+)_");
+  const QString fs = writeTo(dir, "adopted.fs", firstAndLengthRaster(feed));
+
+  constexpr int kOffset = 256;
+  constexpr int counts[] = {8, 24, 8};
+  Steps r;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    auto n = std::make_unique<aux_range::AuxProducerNode>();
+    auto* items = n.get();
+    items->inPlace = inPlace;
+    items->offset = kOffset;
+    items->count = counts[0];
+    const int producer = p.addNode(std::move(n));
+    const int csf = p.addCsf(cs);
+    const int raster = p.addRaster(corpus("rr-aux-count.vs"), fs);
+    if(producer < 0 || csf < 0 || raster < 0)
+    {
+      r.err = "build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeGeometryOut(producer, 0), p.geometryIn(csf, 0));
+    p.wire(p.geometryOut(csf, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({16, 16});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.err = r.skipped ? std::string{} : p.error();
+      return;
+    }
+    for(int count : counts)
+    {
+      items->count = count;
+      p.render(3);
+      const auto img = p.readback(sink);
+      if(!img.valid())
+      {
+        r.err = "readback failed";
+        return;
+      }
+      r.shots.push_back(img.center());
+    }
+  });
+  if(r.skipped)
+    SKIP("backend unavailable");
+  if(const char* why = compute_shader_skip_reason(api))
+    SKIP(std::string{backend_name(api)} + ": " + why);
+  if(const char* why = storage_buffer_skip_reason(api))
+    SKIP(why);
+  INFO("error=" << r.err);
+  REQUIRE(r.err.empty());
+  REQUIRE(r.shots.size() == 3);
+
+  for(std::size_t k = 0; k < 3; k++)
+  {
+    CAPTURE(k);
+    // Drawn, from the producer's offset, with the extent it publishes now.
+    CHECK(int(r.shots[k][3]) == 255);
+    CHECK(int(r.shots[k][0]) == kOffset / 16 + 1);
+    CHECK(int(r.shots[k][1]) == counts[k]);
   }
 }
 
