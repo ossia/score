@@ -1,5 +1,6 @@
 #include <Audio/PipeWireInterface.hpp>
 #include <Audio/Settings/Model.hpp>
+#include <Audio/Settings/PortNames.hpp>
 #include <Audio/Settings/View.hpp>
 
 #include <score/tools/Bind.hpp>
@@ -94,11 +95,13 @@ std::shared_ptr<ossia::audio_engine> PipeWireAudioFactory::make_engine(
   const auto [inputs, outputs] = engineChannels(set);
   while(int64_t(settings.inputs.size()) < inputs)
   {
-    settings.inputs.push_back("in_" + std::to_string(settings.inputs.size()));
+    settings.inputs.push_back(
+        Settings::inputPortName(settings.inputs.size()).toStdString());
   }
   while(int64_t(settings.outputs.size()) < outputs)
   {
-    settings.outputs.push_back("out_" + std::to_string(settings.outputs.size()));
+    settings.outputs.push_back(
+        Settings::outputPortName(settings.outputs.size()).toStdString());
   }
 
   auto eng = std::make_shared<ossia::pipewire_audio_protocol>(this->m_client, settings);
@@ -180,8 +183,8 @@ void PipeWireAudioFactory::setupSettingsWidget(
     autoconnect->setChecked(m.getAutoConnect());
   }
 
-  auto in_ports = new score::AddRemoveList{"in_", m.getInputNames(), w};
-  auto out_ports = new score::AddRemoveList{"out_", m.getOutputNames(), w};
+  auto in_ports = new score::AddRemoveList{"in ", m.getInputNames(), w};
+  auto out_ports = new score::AddRemoveList{"out ", m.getOutputNames(), w};
   {
     QObject::connect(in_ports, &score::AddRemoveList::changed, w, [=, &m, &m_disp]() {
       score::AddRemoveList::sanitize(in_ports, out_ports);
