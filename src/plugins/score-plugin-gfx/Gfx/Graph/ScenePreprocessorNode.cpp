@@ -926,6 +926,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // borrowed) only by rebuildMDI, so a new payload behind the same mesh tree
   // has to leave the fast path (review F-08).
   uint64_t m_cachedSceneDataFingerprint{};
+  // Fingerprint of the InjectBuffer / InjectTexture entries rebuildMDI
+  // published: their name, handle and size. The published geometry names the
+  // handles, which their producer replaces when it reallocates.
+  uint64_t m_cachedInjectFingerprint{};
   // The camera count the published `camera` / `camera_prev` extents were
   // computed for: consumers bind that range (U42), so a count change must
   // republish them, which only rebuildMDI does.
@@ -1214,6 +1218,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     m_cachedCloudFingerprint = 0;
     m_cachedCloudTransformFingerprint = 0;
     m_cachedSceneDataFingerprint = 0;
+    m_cachedInjectFingerprint = 0;
     m_cachedMaterialExt.clear();
     m_cachedPerDraws.clear();
     m_cachedPerDrawBounds.clear();
@@ -5040,6 +5045,33 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     return fp;
   }
 
+  // What rebuildMDI publishes from the InjectBuffer / InjectTexture entries
+  // of the scene: each one's name, handle and byte size. Entries it skips
+  // are mixed in too, so one becoming publishable is seen. The handles are
+  // not dereferenced: the published geometry holds them as pointers, so a
+  // new resource at a freed one's address is published correctly as it is.
+  uint64_t computeInjectFingerprint() const noexcept
+  {
+    uint64_t fp = 0;
+    if(!this->scene.state)
+      return fp;
+    const auto& st = *this->scene.state;
+    ossia::hash_combine(fp, (uint64_t)st.inject_buffers.size());
+    for(const auto& ib : st.inject_buffers)
+    {
+      ossia::hash_combine(fp, (uint64_t)ossia::hash_string(ib.name));
+      ossia::hash_combine(fp, (uint64_t)(uintptr_t)ib.native_handle);
+      ossia::hash_combine(fp, (uint64_t)ib.byte_size);
+    }
+    ossia::hash_combine(fp, (uint64_t)st.inject_textures.size());
+    for(const auto& it : st.inject_textures)
+    {
+      ossia::hash_combine(fp, (uint64_t)ossia::hash_string(it.name));
+      ossia::hash_combine(fp, (uint64_t)(uintptr_t)it.native_handle);
+    }
+    return fp;
+  }
+
   // Material-texture arrays and the skybox ride on the Geometry output as
   // auxiliary_texture entries, so this override exists only to satisfy the
   // interface: the single output port (Geometry) never takes this path.
@@ -6401,6 +6433,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
 
       const uint64_t freshSceneTextureFingerprint
           = computeSceneTextureFingerprint();
+      const uint64_t freshInjectFingerprint = computeInjectFingerprint();
       const bool meshesUnchanged
           = (freshMeshFingerprint == m_cachedMeshFingerprint)
             && m_outputSpec.meshes
@@ -6431,6 +6464,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
             && (freshCloudFingerprint == m_cachedCloudFingerprint)
             // scene_data payloads are published by rebuildMDI only.
             && freshSceneDataFingerprint == m_cachedSceneDataFingerprint
+            // InjectBuffer / InjectTexture entries are published by
+            // rebuildMDI only: a producer that reallocated one would leave
+            // the published geometry naming the old, released handle.
+            && freshInjectFingerprint == m_cachedInjectFingerprint
             // freshPerDraws / freshMeshFingerprint cover fs.draws only;
             // fs.instances cmds are processed exclusively inside rebuildMDI(),
             // so any instance group, present now or in the cmds the last
@@ -6525,6 +6562,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         m_cachedCloudFingerprint = freshCloudFingerprint;
         m_cachedCloudTransformFingerprint = freshCloudTransformFingerprint;
         m_cachedSceneDataFingerprint = freshSceneDataFingerprint;
+        m_cachedInjectFingerprint = freshInjectFingerprint;
         m_cachedLightIndices = std::move(freshLightIndices);
         m_cachedMaterialExt = std::move(freshMaterialExtensions);
         m_cachedMaterialUVTransforms = std::move(freshMaterialUVTransforms);
