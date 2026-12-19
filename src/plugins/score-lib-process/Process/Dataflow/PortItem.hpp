@@ -18,6 +18,7 @@
 
 #include <vector>
 class QDrag;
+class QGraphicsScene;
 namespace Process
 {
 class Cable;
@@ -182,6 +183,23 @@ void setPortDragLoop(PortDragLoop) noexcept;
 //! cable's source end. Only meaningful while portDragMovedCables() is non-empty.
 SCORE_LIB_PROCESS_EXPORT
 bool portDragWantsOutlet() noexcept;
+
+//! Marks the item that holds a port item with its label and control: a cable
+//! dragged anywhere over it goes to that port.
+SCORE_LIB_PROCESS_EXPORT
+void setPortRow(QGraphicsItem& row) noexcept;
+
+//! The port of the row the item is in, if it is in one.
+SCORE_LIB_PROCESS_EXPORT
+PortItem* portOfRow(const QGraphicsItem& item) noexcept;
+
+//! Where a cable of `type` dragged from `source` would be plugged if let go at
+//! `pt`: the port, or the row of the port, under the cursor; else the closest
+//! port within `radius`, in scene units. An inlet if `toInlet`, else an outlet.
+SCORE_LIB_PROCESS_TEST_EXPORT
+PortItem* portDragTarget(
+    QGraphicsScene& scene, QPointF pt, double radius, Process::PortType type,
+    bool toInlet, const PortItem* source);
 
 SCORE_LIB_PROCESS_EXPORT
 score::SimpleTextItem* makePortLabel(const Process::Port& port, QGraphicsItem* parent);
