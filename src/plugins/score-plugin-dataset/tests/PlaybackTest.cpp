@@ -1347,8 +1347,7 @@ TEST_CASE(
   REQUIRE(t->columns[3].type == ossia::val_type::INT);
 
   NodeOutput group{NodeOutput::Group, -1};
-  group.members = {0, 2, 3, -1};
-  group.count = 3;
+  group.members = {0, 2, 3};
   const std::vector<NodeOutput> outs{group, {NodeOutput::Column, 1}, {NodeOutput::Flags, -1}};
 
   SECTION("hold: the vector is whole at each row")
@@ -1429,6 +1428,50 @@ ossia::token_request span(int64_t fromSample, int64_t start, int64_t length)
   t.length_sample = int32_t(length);
   return t;
 }
+}
+
+TEST_CASE(
+    "Dataset node: a group of more than four columns plays a list",
+    "[dataset][playback][node][groups]")
+{
+  Fixture f;
+  // Six columns, a b c d e f; c is missing at row 1
+  const int64_t row488 = 10'166'667;
+  TableBuilder b{6};
+  for(int c = 0; c < 6; c++)
+    b.setName(c, std::string(1, char('a' + c)));
+  const int64_t times[]{0, row488, 20'000'000};
+  for(int r = 0; r < 3; r++)
+  {
+    b.time(times[r]);
+    for(int c = 0; c < 6; c++)
+      if(r == 1 && c == 2)
+        b.missing(c);
+      else
+        b.number(c, 10. * c + r, false);
+    b.endRow();
+  }
+  auto t = b.finalize();
+
+  // f, a, c, e, b in that order: five floats
+  NodeOutput group{NodeOutput::Group, -1};
+  group.members = {5, 0, 2, 4, 1};
+  auto n = makeNode(t, Timing::Internal, {}, {group});
+  f.run(*n, Fixture::tick(0, 512));
+  const auto& d = Fixture::out(*n, 0);
+  REQUIRE(d.size() == 2);
+  REQUIRE(d[0].value.get_type() == ossia::val_type::LIST);
+  const auto list = [](std::initializer_list<float> v) {
+    std::vector<ossia::value> l;
+    for(float x : v)
+      l.emplace_back(x);
+    return ossia::value{std::move(l)};
+  };
+  CHECK(d[0].timestamp == 0);
+  CHECK(d[0].value == list({50.f, 0.f, 20.f, 40.f, 10.f}));
+  // c holds its last value
+  CHECK(d[1].timestamp == 488);
+  CHECK(d[1].value == list({51.f, 1.f, 20.f, 41.f, 11.f}));
 }
 
 TEST_CASE(

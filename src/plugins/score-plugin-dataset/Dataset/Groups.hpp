@@ -26,7 +26,8 @@ namespace Dataset
 struct ColumnGroup
 {
   std::string name;
-  //! 2 to 4 column names, in the order of the vector
+  //! At least 2 column names, in the order of the vector; more than 4 are
+  //! played as a list
   std::vector<std::string> members;
   std::string unit;
 
@@ -36,6 +37,10 @@ using ColumnGroups = std::vector<ColumnGroup>;
 
 //! At most this many groups: their outlets have ids of their own.
 inline constexpr int maxColumnGroups = 256;
+//! At most this many columns in a group. Up to 4 a vecN, more a list.
+inline constexpr int maxGroupMembers = 256;
+//! The most a group can have and still be one vector
+inline constexpr int maxVectorMembers = 4;
 
 //! A column a group can take: one number, float or integer.
 SCORE_PLUGIN_DATASET_EXPORT
@@ -51,10 +56,11 @@ SCORE_PLUGIN_DATASET_EXPORT
 ossia::unit_t groupUnit(const ColumnGroup& g);
 
 //! The units a vector of @p size floats can have, a plain vector first ("").
+//! More than 4: a list, without unit.
 SCORE_PLUGIN_DATASET_EXPORT
 std::vector<std::string> groupUnits(int size);
 
-//! "Position (x y z)", "Colour (r g b)", "vec3": for the menus.
+//! "Position (x y z)", "Color (r g b)", "vec3", "List of 6": for the menus.
 SCORE_PLUGIN_DATASET_EXPORT
 QString groupUnitName(std::string_view unit, int size);
 

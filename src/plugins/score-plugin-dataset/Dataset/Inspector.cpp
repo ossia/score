@@ -399,7 +399,8 @@ InspectorWidget::InspectorWidget(
     m_group = new QPushButton{tr("Group as"), this};
     m_group->setObjectName(QStringLiteral("group"));
     m_group->setToolTip(
-        tr("The columns selected (2 to 4 numbers) as one vector outlet, with a unit"));
+        tr("The columns selected (2 numbers or more) as one outlet: a vector with a "
+           "unit up to 4, a list beyond"));
     m_group->setMenu(new QMenu{m_group});
     connect(m_group->menu(), &QMenu::aboutToShow, this, [this] {
       auto* menu = m_group->menu();
@@ -878,7 +879,7 @@ void InspectorWidget::updateGroupButtons()
 {
   const auto& t = process().table();
   const auto rows = selectedRows();
-  bool groupable = t && rows.size() >= 2 && rows.size() <= 4;
+  bool groupable = t && rows.size() >= 2 && std::ssize(rows) <= maxGroupMembers;
   bool grouped = false;
   for(int c : rows)
   {
