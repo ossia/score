@@ -364,6 +364,13 @@ ProcessWidget::ProcessWidget(const score::GUIApplicationContext& ctx, QWidget* p
     slay->addWidget(search);
     m_presets.setPresetModel(m_presetModel);
     slay->addWidget(&m_presets, 2);
+
+    connect(search, &QLineEdit::textChanged, this, [this] { updatePresetsSize(); });
+    const auto resize = [this] { updatePresetsSize(); };
+    connect(m_presetModel, &QAbstractItemModel::modelReset, this, resize);
+    connect(m_presetModel, &QAbstractItemModel::layoutChanged, this, resize);
+    connect(m_presetModel, &QAbstractItemModel::rowsInserted, this, resize);
+    connect(m_presetModel, &QAbstractItemModel::rowsRemoved, this, resize);
   }
 
   slay->addWidget(&m_preview);
@@ -416,8 +423,9 @@ ProcessWidget::ProcessWidget(const score::GUIApplicationContext& ctx, QWidget* p
     // A folder or a snippet has no presets: no list nor search for them.
     const bool snippet = pdata && pdata->key == snippetKey();
     const bool hasPresets = pdata && !snippet;
+    m_presetsApply = hasPresets;
     m_presets.setVisible(hasPresets);
-    m_presetSearch->setVisible(hasPresets);
+    updatePresetsSize();
 
     // What a snippet says of itself, read once for all that shows it
     std::optional<SnippetInfo> snippetInfo;
@@ -550,7 +558,7 @@ ProcessWidget::ProcessWidget(const score::GUIApplicationContext& ctx, QWidget* p
     }
 #endif
   });
-  m_presets.setMinimumHeight(100);
+  updatePresetsSize();
 
   auto& presetLib = ctx.applicationPlugin<Process::ApplicationPlugin>();
   con(presetLib, &Process::ApplicationPlugin::savePreset, this,
@@ -782,5 +790,29 @@ void ProcessWidget::commitDescription()
   // it runs: what runs is a copy
   const auto save = m_saveDescription;
   save(text);
+}
+
+void ProcessWidget::updatePresetsSize()
+{
+  // A search that hides every preset keeps the list as it was: what is typed
+  // is still to be seen and changed.
+  const bool none = m_presetModel->rowCount({}) == 0 && m_presetSearch->text().isEmpty();
+  m_presetSearch->setVisible(m_presetsApply && !none);
+
+  auto lay = static_cast<QBoxLayout*>(layout());
+  if(none)
+  {
+    // Room for its "No presets" line, and no more
+    const int h = m_presets.fontMetrics().height() + 2 * m_presets.frameWidth() + 6;
+    m_presets.setMinimumHeight(h);
+    m_presets.setMaximumHeight(h);
+    lay->setStretchFactor(&m_presets, 0);
+  }
+  else
+  {
+    m_presets.setMinimumHeight(100);
+    m_presets.setMaximumHeight(QWIDGETSIZE_MAX);
+    lay->setStretchFactor(&m_presets, 2);
+  }
 }
 }
