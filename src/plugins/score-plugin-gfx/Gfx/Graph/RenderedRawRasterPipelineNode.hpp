@@ -111,10 +111,17 @@ private:
   // Returns `fallback` when the expression is empty, >=1 otherwise.
   int resolveIntExpression(const std::string& expr, int fallback) const;
 
+  //! Runs `refresh`, then rebinds in every SRB the storage and uniform blocks
+  //! whose buffer or range it changed. Returns whether the extent a borrowed
+  //! block reports to $BYTESIZE_ / $COUNT_ changed.
   template <typename F>
-  void refreshStorageBuffers(F&& refresh);
-  void bindGeometryBuffersToAllSrbs(
+  bool refreshStorageBuffers(F&& refresh);
+  bool bindGeometryBuffersToAllSrbs(
       RenderList& renderer, QRhiResourceUpdateBatch& res);
+  //! Follows the geometry's auxiliaries in the top-level AUXILIARY blocks;
+  //! returns whether the passes must be rebuilt.
+  bool refreshAuxiliaryBuffers(
+      RenderList& renderer, QRhiResourceUpdateBatch& res, bool geometryChanged);
 
   // Issue the draw for the currently bound pipeline and SRB. When the input
   // geometry carries several sub-meshes with per-mesh aux buffers, this iterates
