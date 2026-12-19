@@ -71,10 +71,15 @@ public:
 
   const ProcessModel& process() const noexcept { return m_process; }
 
-  //! The referenced file is being probed, on a worker, for its columns.
-  bool busy() const noexcept { return m_probing; }
+  //! The referenced file is being probed, on a worker, for its columns, or
+  //! a file chosen is.
+  bool busy() const noexcept { return m_probing || !m_choosing.isEmpty(); }
+  //! A file chosen is being probed, on a worker: a busy bar under the chip.
+  bool choosingFile() const noexcept { return !m_choosing.isEmpty(); }
 
   //! Points the process at another file, read with what its probe suggests.
+  //! The file is probed on a worker; the change is one undo step once the
+  //! probe is back, and none when the process got another file meanwhile.
   void setFile(const QString& path);
 
 private:
@@ -87,6 +92,8 @@ private:
   void alignLabels();
   void probeFileColumns();
   void submitRecipe(Recipe r);
+  //! The process reads @p source with @p r, as one step.
+  void applyFile(const QString& source, Recipe r);
   void submitColumns();
   void updateGroupButtons();
   //! The columns selected in the list, by index in the table
@@ -112,6 +119,9 @@ private:
   ProbeKey m_probeKey;
   uint64_t m_probeToken{};
   bool m_probing{};
+  //! The file chosen whose probe is in flight; empty: none
+  QString m_choosing;
+  uint64_t m_chooseToken{};
 
   QToolButton* m_source{};
   QAction* m_browse{};

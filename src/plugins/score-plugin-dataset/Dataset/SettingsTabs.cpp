@@ -626,24 +626,66 @@ void SettingsTabs::setFile(const QString& path)
     return;
 
   const auto& readers = m_ctx.app.interfaces<ReaderList>();
-  Recipe r;
-  if(auto* reader = readers.forPath(path))
+  const Reader* reader = readers.forPath(path);
+  if(!reader)
   {
-    QString error;
-    // The settings in place still hold for a file of the same columns, read
-    // the same way; for any other, those its probe suggests
-    const Recipe& old = process().recipe();
-    std::optional<Probe> same;
-    if(old.format == reader->format() && !m_fileColumns.empty())
-      same = reader->reprobe(path, old, error);
-    if(same && same->names == m_fileColumns)
-      r = old;
-    else if(auto p = reader->probe(path, error))
-      r = p->suggested;
-    else
-      r.format = reader->format();
+    m_choosing.clear();
+    ++m_chooseToken;
+    updateSource();
+    applyFile(source, {});
+    return;
   }
 
+  // Off the GUI: a probe reads the file. Meanwhile the chip says so; a newer
+  // choice, or another file given to the process, makes this one stale.
+  struct Job
+  {
+    QPointer<SettingsTabs> self;
+    const Reader* reader{};
+    QString path;
+    QString source;
+    //! The process's file when asked: if it changed, the answer is stale
+    QString current;
+    Recipe old;
+    std::vector<std::string> columns;
+    uint64_t token{};
+  };
+  m_choosing = path;
+  auto job = std::make_shared<Job>(Job{
+      this, reader, path, source, process().source(), process().recipe(), m_fileColumns,
+      ++m_chooseToken});
+  updateSource();
+  score::TaskPool::instance().post([job] {
+    QString error;
+    Recipe r;
+    // The settings in place still hold for a file of the same columns, read
+    // the same way; for any other, those its probe suggests
+    std::optional<Probe> same;
+    if(job->old.format == job->reader->format() && !job->columns.empty())
+      same = job->reader->reprobe(job->path, job->old, error);
+    if(same && same->names == job->columns)
+      r = job->old;
+    else if(auto p = job->reader->probe(job->path, error))
+      r = p->suggested;
+    else
+      r.format = job->reader->format();
+    ossia::qt::run_async(qApp, [job, r = std::move(r)]() mutable {
+      auto* self = job->self.data();
+      if(!self || self->m_chooseToken != job->token)
+        return;
+      self->m_choosing.clear();
+      self->updateSource();
+      if(self->process().source() != job->current)
+        return;
+      self->applyFile(job->source, std::move(r));
+    });
+  });
+}
+
+void SettingsTabs::applyFile(const QString& source, Recipe r)
+{
+  if(source == process().source())
+    return;
   MacroCommandDispatcher<ChangeFile> disp{m_ctx.commandStack};
   disp.submit(new SetRecipe{process(), r});
   // Already embedded: the file is the one to reference
@@ -655,6 +697,13 @@ void SettingsTabs::setFile(const QString& path)
 
 void SettingsTabs::updateSource()
 {
+  m_sourceForm->setRowVisible(m_reading, !m_choosing.isEmpty());
+  if(!m_choosing.isEmpty())
+  {
+    m_source->setText(QFileInfo{m_choosing}.fileName());
+    m_source->setToolTip(m_choosing);
+    return;
+  }
   const QString& src = process().source();
   const QString name = src.isEmpty() ? tr("No file") : QFileInfo{src}.fileName();
   m_source->setText(name);
