@@ -27,6 +27,9 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGroupBox>
+#include <QFileInfo>
+#include <QMessageBox>
+#include <QAbstractButton>
 #include <QLabel>
 #include <QListWidget>
 #include <QLoggingCategory>
@@ -1703,5 +1706,83 @@ TEST_CASE("Dataset drop on a node: the process gone during the probe, nothing do
     CHECK_FALSE(HeldProbeReader::timedOut);
     // The removal only
     CHECK(stack.currentIndex() == before + 1);
+  });
+}
+
+// A dropped file with a time column over Settings > Data > "Ask before
+// sorting files over": asked whether to sort its rows; declined (or closed),
+// as stored. Under it: sorted, not asked.
+TEST_CASE("Dataset drop: a large file is sorted only if asked", "[dataset][drop][order]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& settings = ctx.settings<Settings::Model>();
+    const int above = settings.getSortQuestion();
+    settings.setSortQuestion(1);
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    setDropSettings(ctx, false, false);
+    QByteArray text = "time,x\n";
+    // Fractional seconds: the unit is not asked
+    for(int i = 0; i < 100'000; i++)
+      text += QByteArray::number(i % 1000 == 999 ? i - 500 : i) + ".5,1234567\n";
+    const QString big = canonical(dir.path()) + "/big.csv";
+    write_file(big, text);
+    REQUIRE(QFileInfo{big}.size() > (int64_t(1) << 20));
+
+    for(const auto& [button, order] :
+        {std::pair{QString{"sortRows"}, RowOrder::Sorted},
+         std::pair{QString{"keepRowsAsStored"}, RowOrder::AsStored},
+         std::pair{QString{}, RowOrder::AsStored}})
+    {
+      INFO("answer: " << button.toStdString());
+      // The question, not the progress of the reads around it
+      QString asked;
+      QTimer answer;
+      answer.setInterval(10);
+      QObject::connect(&answer, &QTimer::timeout, [&] {
+        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if(!box)
+          return;
+        answer.stop();
+        asked = box->text();
+        if(auto* b = button.isEmpty() ? nullptr : box->findChild<QAbstractButton*>(button))
+          b->click();
+        else
+          box->close();
+      });
+      answer.start();
+      const auto res = drop(*doc, big);
+      CHECK(asked.startsWith("Sort big.csv (1"));
+      REQUIRE(res.datasets == 1);
+      CHECK(res.dataset->recipe().order == order);
+      REQUIRE(waitFor([&] { return ready(*res.dataset); }));
+      CHECK(res.dataset->table()->rows == 100'000);
+      if(order == RowOrder::Sorted)
+        CHECK(res.dataset->table()->time[999] > res.dataset->table()->time[998]);
+      else
+        CHECK(res.dataset->table()->time[999] == res.dataset->table()->time[998]);
+    }
+
+    const QString small = canonical(dir.path()) + "/small.csv";
+    write_file(small, "time,x\n0.5,1\n2.5,2\n1.5,3\n");
+    bool asked = false;
+    QTimer none;
+    none.setInterval(5);
+    QObject::connect(&none, &QTimer::timeout, [&] {
+      if(auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+      {
+        asked = true;
+        box->close();
+      }
+    });
+    none.start();
+    const auto res = drop(*doc, small);
+    score::test::run_events_for(50);
+    CHECK_FALSE(asked);
+    REQUIRE(res.datasets == 1);
+    CHECK(res.dataset->recipe().order == RowOrder::Sorted);
+    settings.setSortQuestion(above);
   });
 }

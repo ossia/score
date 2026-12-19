@@ -723,6 +723,32 @@ TEST_CASE("Dataset stream: a CSV file streamed reads as it loads", "[dataset][st
     CHECK(e.contains(QStringLiteral("time order")));
   }
 
+  SECTION("Rows out of time order, as stored: streamed without a sort")
+  {
+    const QString unsorted = dir.filePath(QStringLiteral("unsorted.csv"));
+    std::ofstream f{unsorted.toStdString(), std::ios::binary};
+    f << "time,x\n0,1\n2,2\n1,3\n3,4\n0.5,5\n";
+    f.close();
+    Recipe stored = r;
+    stored.order = RowOrder::AsStored;
+    QString e;
+    auto s = reader.openStream(unsorted, stored, p, e);
+    INFO(e.toStdString());
+    REQUIRE(s);
+    // The play times: a time earlier than one before plays at that one
+    constexpr int64_t sec = 1'000'000'000;
+    CHECK(s->schema.time == std::vector<int64_t>{0, 2 * sec, 2 * sec, 3 * sec, 3 * sec});
+    auto whole = reader.read(unsorted, stored, p, e);
+    REQUIRE(whole);
+    CHECK(whole->time == s->schema.time);
+    requireSameRows(*s, *whole);
+    // In the order of the file
+    Table rows;
+    REQUIRE(s->source->read(0, 5, rows, e));
+    for(int i = 0; i < 5; i++)
+      CHECK(rows.numeric(0, i)[0] == float(i + 1));
+  }
+
   SECTION("An infinity among whole numbers: floats, as when read whole")
   {
     const QString inf = dir.filePath(QStringLiteral("inf.csv"));
@@ -782,6 +808,36 @@ TEST_CASE("Dataset stream: a NPY file streamed reads as it loads", "[dataset][st
   requireOverview(*s, *full);
 }
 
+namespace
+{
+//! Blocks of seconds [0, 1], [20, 21], [2, 3], the second column the seconds:
+//! sorted, not streamed; as stored, streamed in the order of the file, the
+//! last block at 21 s, and read whole the same.
+void requireStreamedAsStored(const Reader& reader, const QString& path, Recipe r)
+{
+  Progress p;
+  QString e;
+  r.order = RowOrder::Sorted;
+  CHECK(!reader.openStream(path, r, p, e));
+  CHECK(e.contains(QStringLiteral("time order")));
+  r.order = RowOrder::AsStored;
+  e.clear();
+  auto s = reader.openStream(path, r, p, e);
+  INFO(e.toStdString());
+  REQUIRE(s);
+  constexpr int64_t sec = 1'000'000'000;
+  CHECK(s->schema.time
+        == std::vector<int64_t>{0, sec, 20 * sec, 21 * sec, 21 * sec, 21 * sec});
+  auto whole = reader.read(path, r, p, e);
+  REQUIRE(whole);
+  CHECK(whole->time == s->schema.time);
+  requireSameRows(*s, *whole);
+  const float values[]{0, 1, 20, 21, 2, 3};
+  for(int i = 0; i < 6; i++)
+    CHECK(whole->numeric(0, i)[0] == values[i]);
+}
+}
+
 #if defined(SCORE_DATASET_PARQUET)
 // Row groups of seconds [0, 1], [20, 21], [2, 3]: valid data, its rows not in
 // time order. The span is that of the table read, 21 s, with or without the
@@ -839,6 +895,16 @@ TEST_CASE("Dataset stream: the time span of a Parquet file not in time order", "
     REQUIRE(t->rows == 6);
     CHECK(t->time.back() - t->time.front() == 21'000'000'000);
     CHECK(reader.timeSpan(path, parquetRecipe()) == std::optional<int64_t>{21'000'000'000});
+    requireStreamedAsStored(reader, path, parquetRecipe());
+
+    // By time it cannot be streamed: with statistics, said before any row
+    // group is decoded, as a file of hundreds of MB would take minutes to
+    Progress q;
+    error.clear();
+    CHECK(!reader.openStream(path, parquetRecipe(), q, error));
+    CHECK(error == rowsNotInTimeOrder());
+    if(statistics)
+      CHECK(q.done.load() == 0);
   }
 }
 
@@ -922,6 +988,7 @@ TEST_CASE("Dataset stream: the time span of an Arrow IPC file not in time order"
   REQUIRE(t->rows == 6);
   CHECK(t->time.back() - t->time.front() == 21'000'000'000);
   CHECK(reader.timeSpan(path, arrowRecipe()) == std::optional<int64_t>{21'000'000'000});
+  requireStreamedAsStored(reader, path, arrowRecipe());
 }
 
 TEST_CASE(
@@ -1244,6 +1311,52 @@ TEST_CASE(
     settings.setMemoryBudget(budget);
   });
 }
+
+#if defined(SCORE_DATASET_PARQUET)
+TEST_CASE("Dataset stream: a part of a Parquet row group is decoded alone", "[dataset][stream]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-stream-XXXXXX")};
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("one-group.parquet"));
+  // One row group of a million rows: 16 MB decoded
+  constexpr int64_t rows = 1'000'000;
+  writeParquet(path, rows, rows);
+  ParquetReader reader;
+  Progress p;
+  QString error;
+  auto s = reader.openStream(path, parquetRecipe(), p, error);
+  INFO(error.toStdString());
+  REQUIRE(s);
+  REQUIRE(s->schema.rows == rows);
+
+  Table chunk;
+  const auto check = [&](int64_t first, int64_t count) {
+    INFO("rows " << first << " + " << count);
+    QString err;
+    REQUIRE(s->source->read(first, count, chunk, err));
+    REQUIRE(chunk.rows == count);
+    for(int64_t r = 0; r < count; r++)
+    {
+      REQUIRE(chunk.numeric(0, r)[0] == aOf(first + r));
+      REQUIRE(chunk.numeric(1, r)[0] == float(bOf(first + r)));
+    }
+  };
+  // A chunk in the middle costs its own rows, not the row group's
+  {
+    alloc_counter::scope count;
+    QString err;
+    REQUIRE(s->source->read(500'000, 4096, chunk, err));
+    CHECK(count.allocatedBytes() < (std::size_t(2) << 20));
+  }
+  check(500'000, 4096);
+  // On from where the last one ended, then before it, then elsewhere
+  check(504'096, 4096);
+  check(508'192, 10'000);
+  check(17, 4096);
+  check(rows - 3000, 3000);
+  check(0, 1);
+}
+#endif
 
 TEST_CASE(
     "Dataset stream: a file over the budget that cannot be streamed is read whole only when asked",
@@ -1831,7 +1944,7 @@ TEST_CASE("Dataset stream: a block decoded with another layout", "[dataset][stre
     src->storageAfter = storage;
     Progress p;
     QString error;
-    auto s = BlockRowSource::index(src, 4, -1, 400, p, error);
+    auto s = BlockRowSource::index(src, 4, -1, 400, RowOrder::Sorted, p, error);
     REQUIRE(s);
     Table out;
     REQUIRE(s->source->read(250, 20, out, error));
@@ -2167,5 +2280,162 @@ TEST_CASE("Dataset stream: Arrow texts count all their batches and their diction
     CHECK(t->rows == rows);
     CHECK(t->value(0, rows - 1).get_type() == ossia::val_type::STRING);
   }
+}
+#endif
+
+#if defined(SCORE_DATASET_PARQUET)
+// A row group of 2^20 rows of a time and two numbers: 17 MiB once read.
+// Past a budget of 8 MiB its whole read is refused before any row is
+// decoded, its columns read a window of rows at a time; under the default
+// budget it is read.
+TEST_CASE("Dataset stream: a Parquet row group past the budget is refused before it is decoded", "[dataset][stream][parquet][limits]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-limits-XXXXXX")};
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("one-group.parquet"));
+  constexpr int64_t n = int64_t(1) << 20;
+  writeParquet(path, n, n);
+  ParquetReader reader;
+  Progress progress;
+  QString error;
+  {
+    struct Budget
+    {
+      Budget() { detail::setMemoryBudget(int64_t(8) << 20); }
+      ~Budget() { detail::setMemoryBudget(detail::defaultMemoryBudget); }
+    } budget;
+    CHECK(!reader.read(path, parquetRecipe(), progress, error));
+    INFO(error.toStdString());
+    CHECK(error.contains("row group 0"));
+    CHECK(error.contains(QString::number(n)));
+    CHECK(error.contains("memory budget"));
+  }
+  error.clear();
+  auto t = reader.read(path, parquetRecipe(), progress, error);
+  INFO(error.toStdString());
+  REQUIRE(t);
+  CHECK(t->rows == n);
+  CHECK(t->numeric(0, n - 1)[0] == aOf(n - 1));
+}
+#endif
+
+#if defined(SCORE_DATASET_PARQUET) && defined(__linux__)
+namespace
+{
+//! The peak resident memory of the process from now on: false when it
+//! cannot be measured
+bool resetPeakResident()
+{
+  QFile f{QStringLiteral("/proc/self/clear_refs")};
+  return f.open(QIODevice::WriteOnly) && f.write("5") == 1;
+}
+int64_t peakResident()
+{
+  QFile f{QStringLiteral("/proc/self/status")};
+  if(!f.open(QIODevice::ReadOnly))
+    return -1;
+  for(const auto& line : f.readAll().split('\n'))
+    if(line.startsWith("VmHWM:"))
+      return line.mid(6).trimmed().split(' ').front().toLongLong() * 1024;
+  return -1;
+}
+struct StreamBudget
+{
+  explicit StreamBudget(int64_t bytes) { detail::setMemoryBudget(bytes); }
+  ~StreamBudget() { detail::setMemoryBudget(detail::defaultMemoryBudget); }
+};
+}
+
+// One row group of 4 Mi rows of a time and two numbers, 68 MB once read:
+// streamed under a budget of 4 MiB it is decoded in ranges of rows that the
+// budget holds, its times indexed; the memory of the process grows by the
+// index, not by the row group. Its rows are those of the file read whole.
+TEST_CASE("Dataset stream: a Parquet row group larger than the budget streams in ranges", "[dataset][stream][parquet][limits]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-limits-XXXXXX")};
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("one-group.parquet"));
+  constexpr int64_t n = int64_t(4) << 20;
+  writeParquet(path, n, n);
+  ParquetReader reader;
+  Progress progress;
+  QString error;
+  const auto full = reader.read(path, parquetRecipe(), progress, error);
+  REQUIRE(full);
+
+  constexpr int64_t budget = int64_t(4) << 20;
+  StreamBudget small{budget};
+  const bool measured = resetPeakResident();
+  const int64_t before = peakResident();
+  auto s = reader.openStream(path, parquetRecipe(), progress, error);
+  INFO(error.toStdString());
+  REQUIRE(s);
+  Table chunk;
+  REQUIRE(s->source->read(n / 2, 10, chunk, error));
+  const int64_t grown = peakResident() - before;
+  if(measured && before > 0)
+  {
+    INFO("peak resident memory grew by " << grown);
+    // The times and their marks, the budget, and room for the allocator
+    CHECK(grown < n * 9 + budget + (int64_t(24) << 20));
+  }
+  requireSameRows(*s, *full);
+}
+
+// A row group of 400 Ki empty lists and their times: 3.2 MB of entries,
+// under a budget of 4 MiB, 6.8 MB of rows. Its lists cannot be read by
+// ranges of rows: streamed, it is refused with what to do; under the
+// default budget it streams.
+TEST_CASE("Dataset stream: a Parquet row group of lists larger than the budget is refused when streamed", "[dataset][stream][parquet][limits]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-limits-XXXXXX")};
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("lists.parquet"));
+  constexpr int32_t n = 400 << 10;
+  {
+    carquet_error_t err = CARQUET_ERROR_INIT;
+    carquet_schema_t* schema = carquet_schema_create(&err);
+    REQUIRE(schema);
+    REQUIRE(
+        carquet_schema_add_column(
+            schema, "t_ns", CARQUET_PHYSICAL_INT64, nullptr, CARQUET_REPETITION_REQUIRED, 0, 0)
+        == CARQUET_OK);
+    REQUIRE(
+        carquet_schema_add_list(
+            schema, "samples", CARQUET_PHYSICAL_FLOAT, nullptr, CARQUET_REPETITION_OPTIONAL,
+            0, 0)
+        >= 0);
+    carquet_writer_options_t opts;
+    carquet_writer_options_init(&opts);
+    carquet_writer_t* w = carquet_writer_create(path.toStdString().c_str(), schema, &opts, &err);
+    REQUIRE(w);
+    std::vector<int64_t> t(static_cast<std::size_t>(n));
+    for(int32_t i = 0; i < n; i++)
+      t[std::size_t(i)] = int64_t(i) * 1'000'000;
+    const std::vector<int32_t> offsets(std::size_t(n) + 1, 0);
+    const float none{};
+    REQUIRE(carquet_writer_write_batch(w, 0, t.data(), n, nullptr, nullptr) == CARQUET_OK);
+    REQUIRE(
+        carquet_writer_write_list_column(w, 1, n, offsets.data(), nullptr, &none, nullptr, &err)
+        == CARQUET_OK);
+    REQUIRE(carquet_writer_close(w) == CARQUET_OK);
+    carquet_schema_free(schema);
+  }
+  ParquetReader reader;
+  Progress progress;
+  QString error;
+  {
+    StreamBudget small{int64_t(4) << 20};
+    CHECK(!reader.openStream(path, parquetRecipe(), progress, error));
+    INFO(error.toStdString());
+    CHECK(error.contains("memory budget"));
+    CHECK(error.contains("Settings > Data"));
+    CHECK(error.contains("Load the whole file anyway"));
+  }
+  error.clear();
+  auto s = reader.openStream(path, parquetRecipe(), progress, error);
+  INFO(error.toStdString());
+  REQUIRE(s);
+  CHECK(s->schema.rows == n);
 }
 #endif

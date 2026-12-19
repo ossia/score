@@ -128,6 +128,10 @@ public:
   //! The column that a cell of @p plan goes to.
   std::size_t addColumn(const ColumnPlan& plan, std::string name, std::string unit);
   void setTimeColumn(bool t) noexcept { m_hasTime = t; }
+  //! The order of the rows of the table finished; Sorted by default.
+  void setOrder(RowOrder o) noexcept { m_order = o; }
+  //! The rows are a part of the file: none of them having a time is no error.
+  void setPart(bool p) noexcept { m_part = p; }
   bool hasTime() const noexcept { return m_hasTime; }
   void reserve(int64_t rows);
 
@@ -154,8 +158,8 @@ public:
   detail::DecodeBudget& budget() noexcept { return *m_budget; }
   bool overBudget() const noexcept { return m_budget->exceeded(); }
 
-  //! Drops the rows without time, sorts by time, chooses the emitted types
-  //! and computes the statistics.
+  //! Drops the rows without time, puts the rows in the order set
+  //! (applyRowOrder), chooses the emitted types and computes the statistics.
   TablePtr finish(double rate, QString& error);
 
 private:
@@ -167,7 +171,9 @@ private:
   int64_t m_rows{};
   //! The bytes of the columns counted by endBatch()
   int64_t m_counted{};
+  RowOrder m_order{RowOrder::Sorted};
   bool m_hasTime{};
+  bool m_part{};
 };
 
 /**

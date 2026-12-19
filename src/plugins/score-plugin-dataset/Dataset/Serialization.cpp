@@ -489,13 +489,13 @@ void DataStreamReader::read(const Dataset::Recipe& r)
   m_stream << r.sheetOrDataset;
   m_stream.stream << qint32(r.timeColumn) << qint8(r.timeUnit) << r.rate;
   m_stream << r.columns;
-  m_stream.stream << qint64(r.maxRows);
+  m_stream.stream << qint64(r.maxRows) << qint8(r.order);
 }
 
 template <>
 void DataStreamWriter::write(Dataset::Recipe& r)
 {
-  qint8 delim{}, unit{};
+  qint8 delim{}, unit{}, order{};
   qint32 skip{}, tc{};
   qint64 max_rows{};
   m_stream >> r.format;
@@ -503,8 +503,10 @@ void DataStreamWriter::write(Dataset::Recipe& r)
   m_stream >> r.sheetOrDataset;
   m_stream.stream >> tc >> unit >> r.rate;
   m_stream >> r.columns;
-  m_stream.stream >> max_rows;
+  m_stream.stream >> max_rows >> order;
   r.delimiter = char(delim);
+  r.order = (order >= 0 && order <= qint8(Dataset::lastRowOrder)) ? Dataset::RowOrder(order)
+                                                                    : Dataset::RowOrder::Sorted;
   r.skipRows = std::max(0, int(skip));
   r.timeColumn = std::max(-1, int(tc));
   r.timeUnit = (unit >= 0 && unit <= qint8(Dataset::lastTimeUnit))
@@ -527,6 +529,7 @@ void JSONReader::read(const Dataset::Recipe& r)
   obj["Rate"] = r.rate;
   obj["Columns"] = r.columns;
   obj["MaxRows"] = r.maxRows;
+  obj["Order"] = int(r.order);
   stream.EndObject();
 }
 
@@ -557,6 +560,11 @@ void JSONWriter::write(Dataset::Recipe& r)
       if(v.IsInt() && v.GetInt() >= 0)
         r.columns.push_back(v.GetInt());
   score::parseJsonField(obj, "MaxRows", r.maxRows);
+  // Saved before the order was a choice: sorted
+  int order{};
+  if(score::parseJsonField(obj, "Order", order) && order >= 0
+     && order <= int(Dataset::lastRowOrder))
+    r.order = Dataset::RowOrder(order);
 }
 
 template <>

@@ -173,6 +173,14 @@ QString timeUnitName(TimeUnit u);
 SCORE_PLUGIN_DATASET_EXPORT
 std::optional<bool> askEmbedNewFile(const QString& file, QWidget* parent = nullptr);
 
+//! A file with a time column, over the size of Settings > Data > "Ask before
+//! sorting files over", whose recipe sorts its rows: asks whether to sort
+//! them, which reads it whole; declined, or without a window to ask in, the
+//! rows are as stored (RowOrder). The buttons are named "sortRows" and
+//! "keepRowsAsStored".
+SCORE_PLUGIN_DATASET_EXPORT
+void askSortLargeFile(Recipe& r, const QString& path, QWidget* parent = nullptr);
+
 //! A file to embed is larger than the memory budget: it is linked, and the
 //! message log says so.
 SCORE_PLUGIN_DATASET_EXPORT

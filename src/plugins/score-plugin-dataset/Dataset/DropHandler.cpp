@@ -127,13 +127,20 @@ std::optional<Import> chooseImport(
     return res;
   };
 
+  // A large file is sorted only if the user says so
+  const auto sorted = [&](std::optional<Import> res) {
+    if(res)
+      askSortLargeFile(res->recipe, file);
+    return res;
+  };
+
   if(settings.getShowImportDialog() && hasGui())
   {
     ImportDialog dialog{reader, file, embedDefault};
     auto res = fromDialog(dialog);
     if(!res && !dialog.readError().isEmpty())
       qWarning() << "Dataset:" << dialog.readError();
-    return res;
+    return sorted(std::move(res));
   }
 
   QString error;
@@ -162,9 +169,9 @@ std::optional<Import> chooseImport(
   if(ask && hasGui())
   {
     ImportDialog dialog{reader, file, std::move(*probe), res.embed};
-    return fromDialog(dialog);
+    return sorted(fromDialog(dialog));
   }
-  return res;
+  return sorted(std::move(res));
 }
 }
 
@@ -200,9 +207,10 @@ void DropHandler::dropPath(
   };
   const auto m = onWorker(file, [reader, file, recipe = recipe, sized = embed] {
     Measures m;
+    const Recipe read = readRecipe(recipe);
     if(sized)
-      m.size = reader->memoryEstimate(file, recipe);
-    m.span = reader->timeSpan(file, recipe);
+      m.size = reader->memoryEstimate(file, read);
+    m.span = reader->timeSpan(file, read);
     return m;
   });
 

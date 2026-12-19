@@ -1535,3 +1535,67 @@ TEST_CASE("JSON: lists of keys of their own count all the columns against the bu
     CHECK(ossia::safe_isnan(t->numeric(7, 8)[0]));
   }
 }
+
+// A file whose third row goes back in time, read by each reader in memory
+// with each order: sorted (rows moved), as stored (rows in their order, the
+// play times never going back), by row number (no time; the time column a
+// column, first).
+TEST_CASE("The order of the rows: sorted, as stored, by row number", "[dataset][order]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const std::vector<std::pair<const char*, std::function<TablePtr(const Recipe&)>>> readers{
+      {"csv",
+       [](const Recipe& r) { return csv("t,x\n0,10\n2,20\n1,30\n3,40\n", r); }},
+      {"json",
+       [](const Recipe& r) {
+         return json(R"([{"t":0,"x":10},{"t":2,"x":20},{"t":1,"x":30},{"t":3,"x":40}])", r);
+       }},
+      {"npy", [&](const Recipe& r) {
+         const QString path = writeFile(
+             dir, "order.npy",
+             npy("<f8", "(4, 2)", bytes<double>({0, 10, 2, 20, 1, 30, 3, 40})));
+         NPYReader reader;
+         Progress p;
+         QString err;
+         auto t = reader.read(path, r, p, err);
+         INFO(err.toStdString());
+         REQUIRE(t);
+         return t;
+       }}};
+  constexpr int64_t s = 1'000'000'000;
+  for(const auto& [name, read] : readers)
+  {
+    INFO(name);
+    Recipe r;
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::Seconds;
+    r.rate = 4.;
+
+    auto sorted = read(r);
+    CHECK(sorted->time == std::vector<int64_t>{0, s, 2 * s, 3 * s});
+    CHECK(num(*sorted, 0, 1) == 30.f);
+    CHECK(num(*sorted, 0, 2) == 20.f);
+
+    r.order = RowOrder::AsStored;
+    auto stored = read(r);
+    REQUIRE(stored->valid());
+    CHECK(stored->time == std::vector<int64_t>{0, 2 * s, 2 * s, 3 * s});
+    for(int i = 0; i < 4; i++)
+      CHECK(num(*stored, 0, i) == float(10 * (i + 1)));
+
+    r.order = RowOrder::RowNumber;
+    auto byRow = read(readRecipe(r));
+    REQUIRE(byRow->valid());
+    CHECK(byRow->time.empty());
+    CHECK(byRow->rate == 4.);
+    REQUIRE(byRow->columns.size() == 2);
+    CHECK(byRow->columns[timeColumnInTable(r)].name == (name == std::string_view{"npy"} ? "col0" : "t"));
+    const float times[]{0, 2, 1, 3};
+    for(int i = 0; i < 4; i++)
+    {
+      CHECK(num(*byRow, 0, i) == times[i]);
+      CHECK(num(*byRow, 1, i) == float(10 * (i + 1)));
+    }
+  }
+}

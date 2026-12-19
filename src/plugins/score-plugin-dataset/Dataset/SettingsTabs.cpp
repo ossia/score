@@ -262,6 +262,28 @@ SettingsTabs::SettingsTabs(
       submitRecipe(std::move(r));
     });
 
+    m_rowOrder = new QComboBox{this};
+    m_rowOrder->setObjectName(QStringLiteral("rowOrder"));
+    m_rowOrder->addItem(tr("By time"), int(RowOrder::Sorted));
+    m_rowOrder->setItemData(0, tr("Reads the whole file to sort it"), Qt::ToolTipRole);
+    m_rowOrder->addItem(tr("File order"), int(RowOrder::AsStored));
+    m_rowOrder->setItemData(
+        1, tr("Earlier times than the previous row play at once"), Qt::ToolTipRole);
+    m_rowOrder->addItem(tr("File order, at the rate"), int(RowOrder::RowNumber));
+    m_rowOrder->setItemData(
+        2, tr("Ignores times. The time column becomes an outlet."), Qt::ToolTipRole);
+    form->addRow(tr("Order"), m_rowOrder);
+    connect(m_rowOrder, &QComboBox::currentIndexChanged, this, [this] {
+      const auto o = RowOrder(m_rowOrder->currentData().toInt());
+      const Recipe& r = process().recipe();
+      if(o == r.order)
+        return;
+      const std::string name = r.timeColumn >= 0 && r.timeColumn < std::ssize(m_fileColumns)
+                                   ? m_fileColumns[r.timeColumn]
+                                   : std::string{};
+      changeRowOrder(process(), m_ctx, o, name);
+    });
+
     m_rate = new QDoubleSpinBox{this};
     m_rate->setObjectName(QStringLiteral("rate"));
     m_rate->setDecimals(3);
@@ -690,6 +712,13 @@ void SettingsTabs::applyFile(
 {
   if(source == process().source())
     return;
+  // A large file is sorted only if the user says so
+  {
+    const QPointer<SettingsTabs> self{this};
+    askSortLargeFile(r, path, this);
+    if(!self || source == process().source())
+      return;
+  }
   // Embedded: the new file embedded too, or linked, as asked each time
   bool embed = false;
   if(process().storage() == StorageMode::Embedded)
@@ -877,22 +906,31 @@ void SettingsTabs::updateRecipe()
                  : QString{});
       }
   }
+  const bool byRow = r.timeColumn >= 0 && r.order == RowOrder::RowNumber;
   {
     const QSignalBlocker b{m_timeUnit};
     m_timeUnit->setCurrentIndex(m_timeUnit->findData(int(r.timeUnit)));
     m_timeUnit->setEnabled(editable);
-    // Without a time column there is no unit
-    m_timeForm->setRowVisible(m_timeUnit, r.timeColumn >= 0);
+    // Without a time column there is no unit, nor by row number
+    m_timeForm->setRowVisible(m_timeUnit, r.timeColumn >= 0 && !byRow);
+  }
+  {
+    const QSignalBlocker b{m_rowOrder};
+    m_rowOrder->setCurrentIndex(m_rowOrder->findData(int(r.order)));
+    // How the file is read: an embedded table stays as it was read
+    m_rowOrder->setEnabled(editable);
+    m_timeForm->setRowVisible(m_rowOrder, r.timeColumn >= 0);
   }
   {
     const QSignalBlocker b{m_rate};
-    // Without a time column, the rows; with sample indices, the samples.
-    // Otherwise the times say it all: no rate.
-    const bool samples = r.timeColumn >= 0 && r.timeUnit == TimeUnit::SampleIndex;
+    // Without a time column or by row number, the rows; with sample indices,
+    // the samples. Otherwise the times say it all: no rate.
+    const bool samples
+        = r.timeColumn >= 0 && !byRow && r.timeUnit == TimeUnit::SampleIndex;
     m_rate->setValue(r.rate);
     m_rate->setSuffix(samples ? tr(" samples/s") : tr(" rows/s"));
     m_rate->setEnabled(editable);
-    m_timeForm->setRowVisible(m_rate, r.timeColumn < 0 || samples);
+    m_timeForm->setRowVisible(m_rate, r.timeColumn < 0 || samples || byRow);
   }
 }
 

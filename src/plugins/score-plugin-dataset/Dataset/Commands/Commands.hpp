@@ -290,6 +290,22 @@ class ChangeFile final : public score::AggregateCommand
   SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), ChangeFile, "Change data file")
 };
 
+//! The order of the rows (RowOrder) as one step: the recipe, and under
+//! RowNumber the time column among the columns chosen when they are chosen
+//! one by one.
+class ChangeRowOrder final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), ChangeRowOrder, "Set row order")
+};
+
+//! Submits ChangeRowOrder for @p order. @p timeColumnName: the name of the
+//! time column of the file, which a selection of columns gets under RowNumber;
+//! empty when not known.
+SCORE_PLUGIN_DATASET_EXPORT
+void changeRowOrder(
+    const ProcessModel& p, const score::DocumentContext& ctx, RowOrder order,
+    const std::string& timeColumnName);
+
 //! Another file for @p p, read with @p r, as one ChangeFile step: with
 //! @p groups in place of the process's when given. An embedded process
 //! embeds the new file too when @p embed, else it is linked; a linked one
