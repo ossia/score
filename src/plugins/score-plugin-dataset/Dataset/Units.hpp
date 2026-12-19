@@ -2,6 +2,7 @@
 #include <ossia/network/dataspace/dataspace.hpp>
 
 #include <QString>
+#include <QStringList>
 
 #include <Dataset/Table.hpp>
 
@@ -20,6 +21,8 @@ namespace Dataset
  * "degrees_north", "degrees_east" (an angle in degrees: latitudes and
  * longitudes convert to radians like any angle).
  *
+ * The units as score writes them are read too: "speed.km/h".
+ *
  * Only units ossia has a dataspace for are mapped: distance, speed, angle,
  * time (s, ms, Hz, bpm) and gain (dB). Temperatures, percentages, pressures,
  * minutes, hours or microseconds have none: their text stays as it is.
@@ -36,6 +39,11 @@ ossia::unit_t columnUnit(const ColumnInfo& c);
 //! ("m/s" for "m s-1"), else the text of the file.
 SCORE_PLUGIN_DATASET_EXPORT
 QString unitLabel(std::string_view text);
+
+//! The units a column's unit can map to, as they are shown ("km/h"), each
+//! once: what a unit field offers. Each maps back to its unit.
+SCORE_PLUGIN_DATASET_EXPORT
+QStringList unitChoices();
 
 //! "m/s", "deg": the unit without its dataspace, as the user writes it;
 //! empty for no unit.

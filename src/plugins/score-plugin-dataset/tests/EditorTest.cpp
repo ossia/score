@@ -9,6 +9,7 @@
 #include <core/document/Document.hpp>
 
 #include <ossia/math/safe_math.hpp>
+#include <ossia/network/dataspace/dataspace_visitors.hpp>
 
 #include <QApplication>
 #include <QCoreApplication>
@@ -1092,10 +1093,14 @@ TEST_CASE("Dataset editor: the card of a column", "[dataset][editor][card]")
     // The first column with an outlet
     CHECK(editor.cardColumn() == 0);
     CHECK(box->currentText() == "speed");
-    // The ossia unit the outlet declares; the file's text in the tooltip
-    CHECK(text("cardUnit") == "speed.m/s");
-    CHECK(editor.findChild<QLabel*>("cardUnit")->toolTip().contains("In the file: m/s."));
-    CHECK(text("cardType") == "float (numeric)");
+    // The unit the outlet declares, as the user writes it, in a field; the
+    // file's text in the tooltip
+    auto* unit = editor.findChild<QComboBox*>("cardUnit");
+    REQUIRE(unit);
+    CHECK(unit->isEditable());
+    CHECK(unit->currentText() == "m/s");
+    CHECK(unit->toolTip() == "File unit: m/s");
+    CHECK(text("cardType") == "float");
     CHECK(text("cardMin") == "0");
     CHECK(text("cardMax") == "15");
     // 0, 1.5, 4.5, ... 15 without rows 2 and 9
@@ -1110,7 +1115,8 @@ TEST_CASE("Dataset editor: the card of a column", "[dataset][editor][card]")
     box->setCurrentIndex(1);
     CHECK(editor.cardColumn() == 1);
     CHECK(text("cardType") == "vec2");
-    CHECK(text("cardUnit") == QStringLiteral("—"));
+    CHECK(unit->currentText().isEmpty());
+    CHECK(unit->lineEdit()->placeholderText() == "No unit");
     auto* view = editor.findChild<QTableView*>("table");
     REQUIRE(view);
     view->setCurrentIndex(editor.tableModel().index(2, 3));
@@ -1487,6 +1493,156 @@ TEST_CASE("Dataset cells: text copied and pasted", "[dataset][editor][edit]")
     CHECK(parseCell(*typed, 1, "1", error)->floats == std::vector<float>{1.f});
     CHECK(parseCell(*typed, 1, cellEditText(*typed, 1, -1, 0), error)->floats
           == std::vector<float>{1.f});
+  });
+}
+
+// The card's unit is a field: a unit typed there is the column's, one undo
+// step; its outlet declares it; a referenced file read again keeps it, the
+// document saves it, and the unit read comes back from its button.
+TEST_CASE(
+    "Dataset editor: a column's unit edited in the card, one step, kept",
+    "[dataset][editor][card][units]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = dir.filePath("units.csv");
+    {
+      QFile f{file};
+      REQUIRE(f.open(QIODevice::WriteOnly));
+      f.write("t,speed (m/s),level\n0,1,2\n1,2,3\n2,3,4\n");
+    }
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = addDataset(*doc);
+    {
+      Recipe r;
+      r.format = "csv";
+      r.timeColumn = 0;
+      CommandDispatcher<> disp{doc->context().commandStack};
+      disp.submit(new SetRecipe{data, r});
+      disp.submit(new SetSource{data, file});
+      REQUIRE(waitFor([&] { return data.status() == ProcessModel::Status::Ready; }));
+    }
+    auto& stack = doc->commandStack();
+    Editor editor{data, doc->context(), nullptr};
+    editor.setCardColumn(0);
+    auto* unit = editor.findChild<QComboBox*>("cardUnit");
+    auto* reset = editor.findChild<QToolButton*>("cardUnitReset");
+    REQUIRE(unit);
+    REQUIRE(reset);
+    REQUIRE(unit->isEditable());
+    CHECK(unit->currentText() == "m/s");
+    CHECK_FALSE(reset->isEnabled());
+    // What it offers: the units a column maps to, as the user writes them
+    CHECK(unit->findText("km/h") >= 0);
+    CHECK(unit->findText("m") >= 0);
+    CHECK(unit->findText("speed.km/h") < 0);
+
+    const auto outletUnit = [&](const char* name) {
+      for(auto* o : data.outlets())
+        if(o->name() == QString::fromLatin1(name))
+          {
+          const auto t = ossia::get_pretty_unit_text(o->unit().get());
+          return QString::fromUtf8(t.data(), qsizetype(t.size()));
+        }
+      return QStringLiteral("no outlet");
+    };
+    REQUIRE(outletUnit("speed") == "speed.m/s");
+
+    // Typed, as a user types it, then Return: the column's, one step, its
+    // outlet's
+    const int before = stack.currentIndex();
+    // The box has the focus: its keys go to its field
+    editor.show();
+    unit->setFocus();
+    unit->lineEdit()->selectAll();
+    typeInto(*unit, "km/h");
+    CHECK(unit->currentText() == "km/h");
+    CHECK(stack.currentIndex() == before);
+    {
+      // Return is the field's, not the transport's Stop
+      QKeyEvent override{QEvent::ShortcutOverride, Qt::Key_Return, Qt::NoModifier};
+      QApplication::sendEvent(unit, &override);
+      CHECK(override.isAccepted());
+    }
+    pressKey(*unit, Qt::Key_Return);
+    CHECK(stack.currentIndex() == before + 1);
+    CHECK(data.table()->columns[0].unit == "km/h");
+    CHECK(outletUnit("speed") == "speed.km/h");
+    CHECK(unit->currentText() == "km/h");
+    CHECK(reset->isEnabled());
+    CHECK(data.readUnit(0) == "m/s");
+    // The same again: nothing
+    unit->lineEdit()->editingFinished();
+    CHECK(stack.currentIndex() == before + 1);
+    // A column without a unit is given one, as score writes them
+    editor.setCardColumn(1);
+    CHECK(unit->currentText().isEmpty());
+    unit->lineEdit()->setText("gain.db");
+    unit->lineEdit()->editingFinished();
+    CHECK(stack.currentIndex() == before + 2);
+    CHECK(outletUnit("level") == "gain.db");
+
+    stack.undo();
+    CHECK(outletUnit("level") != "gain.db");
+    stack.undo();
+    CHECK(data.table()->columns[0].unit == "m/s");
+    CHECK(outletUnit("speed") == "speed.m/s");
+    editor.setCardColumn(0);
+    CHECK(unit->currentText() == "m/s");
+    stack.redo();
+    CHECK(outletUnit("speed") == "speed.km/h");
+
+    // The file read again: still the unit given here
+    data.reload();
+    REQUIRE(waitFor([&] { return data.status() == ProcessModel::Status::Ready; }));
+    CHECK(data.table()->columns[0].unit == "km/h");
+    CHECK(outletUnit("speed") == "speed.km/h");
+
+    // Saved with the document
+    for(auto* reloaded : {reload_via_json(ctx, *doc), reload_via_bytes(ctx, *doc)})
+    {
+      REQUIRE(reloaded);
+      ProcessModel* back{};
+      for(auto& p : base_interval(*reloaded).processes)
+        if(auto* dp = dynamic_cast<ProcessModel*>(&p))
+          back = dp;
+      REQUIRE(back);
+      REQUIRE(waitFor([&] { return back->status() == ProcessModel::Status::Ready; }));
+      CHECK(back->columnUnits() == data.columnUnits());
+      CHECK(back->table()->columns[0].unit == "km/h");
+    }
+
+    // Embedded, saved and opened again: the unit read is kept, to go back to
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new SetStorage{data, StorageMode::Embedded});
+    for(auto* reloaded : {reload_via_json(ctx, *doc), reload_via_bytes(ctx, *doc)})
+    {
+      REQUIRE(reloaded);
+      ProcessModel* back{};
+      for(auto& p : base_interval(*reloaded).processes)
+        if(auto* dp = dynamic_cast<ProcessModel*>(&p))
+          back = dp;
+      REQUIRE(back);
+      REQUIRE(back->storage() == StorageMode::Embedded);
+      CHECK(back->table()->columns[0].unit == "km/h");
+      CHECK(back->readUnit(0) == "m/s");
+      CommandDispatcher<>{reloaded->context().commandStack}.submit(
+          new SetColumnUnit{*back, back->table()->columns[0].name, std::nullopt});
+      CHECK(back->table()->columns[0].unit == "m/s");
+      CHECK(back->columnUnits().empty());
+    }
+    stack.undo();
+
+    // Back to the unit read: one step
+    editor.setCardColumn(0);
+    reset->click();
+    CHECK(data.table()->columns[0].unit == "m/s");
+    CHECK(outletUnit("speed") == "speed.m/s");
+    CHECK(data.columnUnits().empty());
+    stack.undo();
+    CHECK(outletUnit("speed") == "speed.km/h");
   });
 }
 

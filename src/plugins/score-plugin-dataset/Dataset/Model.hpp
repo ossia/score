@@ -13,9 +13,12 @@
 
 #include <score_plugin_dataset_export.h>
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <verdigris>
 
 #include <memory>
+#include <string>
 
 namespace Process
 {
@@ -206,6 +209,19 @@ public:
   const ColumnGroups& groups() const noexcept { return m_groups; }
   void setGroups(const ColumnGroups& g);
 
+  //! The units given to columns here, by column name, over those the table
+  //! was read with (an empty one: no unit). Kept with the document, also for
+  //! a referenced file read again.
+  using ColumnUnits = ossia::flat_map<std::string, std::string>;
+  const ColumnUnits& columnUnits() const noexcept { return m_columnUnits; }
+  void setColumnUnits(const ColumnUnits& u);
+  //! The unit of a column as the table was read, before columnUnits()
+  std::string readUnit(int column) const;
+  //! The table with the units its columns were read with: what an embedded
+  //! table is saved as, the units given here being saved apart and applied
+  //! again on load, so that a column can still go back to its own.
+  TablePtr tableAsRead() const;
+
   //! Buffers and geometries made of columns, an outlet each. Normalised as
   //! normalizeGpuOutputs() says; the outlets are rebuilt only when the
   //! outputs' keys, kinds or names change.
@@ -323,6 +339,7 @@ public:
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, rowOutputChanged, r)
   void groupsChanged(const Dataset::ColumnGroups& g)
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, groupsChanged, g)
+  void columnUnitsChanged() E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, columnUnitsChanged)
   void timeOutputChanged(Dataset::TimeOutput t)
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, timeOutputChanged, t)
   void rowIndexOutputChanged(bool r)
@@ -385,6 +402,9 @@ private:
   //! The Max gap control, also in a document saved before it existed
   void addMaxGap();
   void installTable(TablePtr t);
+  //! The table with the units of columnUnits(): a copy of its columns'
+  //! descriptions when one differs, its cells shared.
+  TablePtr withColumnUnits(TablePtr t);
   void rebuildOutlets();
   //! What the outlet of @p g says: its kind and layout
   QString gpuOutletDescription(const GpuOutput& g) const;
@@ -409,6 +429,9 @@ private:
   std::vector<int> m_selectedColumns;
   RowOutput m_rowOutput{RowOutput::None};
   ColumnGroups m_groups;
+  ColumnUnits m_columnUnits;
+  //! The units of the columns as read, by name, for those given another
+  ossia::flat_map<std::string, std::string> m_readUnits;
   TimeOutput m_timeOutput{TimeOutput::None};
   bool m_rowIndexOutput{};
   RowRange m_range;

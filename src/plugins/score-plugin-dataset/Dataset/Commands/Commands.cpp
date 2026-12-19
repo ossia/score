@@ -136,6 +136,66 @@ void SetEditorReading::deserializeImpl(DataStreamOutput& s)
   m_new.mode = ViewMode(std::clamp<int8_t>(n, 0, 2));
 }
 
+SetColumnUnit::SetColumnUnit(
+    const ProcessModel& p, const std::string& column, std::optional<std::string> unit)
+    : m_path{p}
+    , m_old{p.columnUnits()}
+    , m_new{p.columnUnits()}
+{
+  if(unit)
+    m_new.insert_or_assign(column, std::move(*unit));
+  else
+    m_new.erase(column);
+}
+
+SetColumnUnit::~SetColumnUnit() = default;
+
+void SetColumnUnit::undo(const score::DocumentContext& ctx) const
+{
+  m_path.find(ctx).setColumnUnits(m_old);
+}
+
+void SetColumnUnit::redo(const score::DocumentContext& ctx) const
+{
+  m_path.find(ctx).setColumnUnits(m_new);
+}
+
+namespace
+{
+void writeUnits(DataStreamInput& s, const ProcessModel::ColumnUnits& u)
+{
+  s << qint32(u.size());
+  for(const auto& [name, unit] : u)
+    s << QString::fromStdString(name) << QString::fromStdString(unit);
+}
+void readUnits(DataStreamOutput& s, ProcessModel::ColumnUnits& u)
+{
+  qint32 n{};
+  s >> n;
+  u.clear();
+  for(qint32 i = 0; i < n && s.stream.status() == QDataStream::Ok; i++)
+  {
+    QString name, unit;
+    s >> name >> unit;
+    u.insert_or_assign(name.toStdString(), unit.toStdString());
+  }
+}
+}
+
+void SetColumnUnit::serializeImpl(DataStreamInput& s) const
+{
+  s << m_path;
+  writeUnits(s, m_old);
+  writeUnits(s, m_new);
+}
+
+void SetColumnUnit::deserializeImpl(DataStreamOutput& s)
+{
+  s >> m_path;
+  readUnits(s, m_old);
+  readUnits(s, m_new);
+}
+
 EditCell::EditCell(const ProcessModel& p, int64_t row, int column, Cell value)
     : m_path{p}
 {

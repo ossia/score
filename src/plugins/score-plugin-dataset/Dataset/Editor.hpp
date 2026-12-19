@@ -169,6 +169,8 @@ class ColumnChart;
  *   in Strip, chooses the rows played, which the grid selects too.
  *   Ctrl+wheel zooms the view along time, the wheel or its scroll bar then
  *   scrolls it.
+ * - The card's unit is a field: a unit typed or chosen there is the
+ *   column's, one undo step, kept with the document over the file's.
  *
  * Cells of an embedded table can be edited, one command per edit. A
  * referenced table is embedded first, as a command of its own, once the user
@@ -178,7 +180,7 @@ class ColumnChart;
  * "rangeChip", "modeCurves", "modeStrip", "modeStripDelta", "columnsButton",
  * "columns", "columnSearch", "allColumns", "noColumns", "split", "plot",
  * "plotScroll", "table",
- * "cardToggle", "card", "cardColumn", "cardUnit", "cardType", "cardMin",
+ * "cardToggle", "card", "cardColumn", "cardUnit", "cardUnitReset", "cardType", "cardMin",
  * "cardMax", "cardMean", "cardMissing", "cardChart".
  */
 class SCORE_PLUGIN_DATASET_EXPORT Editor final : public QWidget
@@ -228,6 +230,8 @@ private:
   void updateRangeChip();
   void updateMode();
   void submitColumns();
+  //! The unit typed or chosen in the card, for its column
+  void submitUnit(const QString& text);
   void applyFilter();
   void showRows(TableModel::RowList rows);
   //! Selects in the grid the rows played
@@ -273,7 +277,8 @@ private:
   QToolButton* m_cardToggle{};
   QWidget* m_card{};
   QComboBox* m_cardColumnBox{};
-  QLabel* m_cardUnit{};
+  QComboBox* m_cardUnit{};
+  QToolButton* m_cardUnitReset{};
   QLabel* m_cardType{};
   QLabel* m_cardMin{};
   QLabel* m_cardMax{};

@@ -108,6 +108,7 @@ void ProcessModel::init()
   else if(m_table)
   {
     m_status = Status::Ready;
+    m_table = withColumnUnits(std::move(m_table));
     applyUnits();
   }
 }
@@ -535,11 +536,87 @@ void ProcessModel::setStreamMisses(int64_t m)
   streamMissesChanged();
 }
 
+TablePtr ProcessModel::withColumnUnits(TablePtr t)
+{
+  if(!t)
+    return t;
+  bool differs = false;
+  for(const auto& c : t->columns)
+  {
+    auto it = m_columnUnits.find(c.name);
+    if(it == m_columnUnits.end())
+    {
+      // Read as it is: what it goes back to
+      m_readUnits.erase(c.name);
+      continue;
+    }
+    if(!m_readUnits.contains(c.name))
+      m_readUnits.emplace(c.name, c.unit);
+    differs = differs || c.unit != it->second;
+  }
+  if(!differs)
+    return t;
+  auto copy = std::make_shared<Table>(*t);
+  for(auto& c : copy->columns)
+    if(auto it = m_columnUnits.find(c.name); it != m_columnUnits.end())
+      c.unit = it->second;
+  return copy;
+}
+
+std::string ProcessModel::readUnit(int column) const
+{
+  if(!m_table || column < 0 || column >= std::ssize(m_table->columns))
+    return {};
+  const auto& c = m_table->columns[column];
+  if(auto it = m_readUnits.find(c.name); it != m_readUnits.end())
+    return it->second;
+  return c.unit;
+}
+
+TablePtr ProcessModel::tableAsRead() const
+{
+  if(!m_table)
+    return m_table;
+  const auto read = [&](const ColumnInfo& c) -> const std::string* {
+    auto it = m_readUnits.find(c.name);
+    return it != m_readUnits.end() && it->second != c.unit ? &it->second : nullptr;
+  };
+  if(std::ranges::none_of(m_table->columns, read))
+    return m_table;
+  // The blocks are shared: only the columns' descriptions are copied
+  auto copy = std::make_shared<Table>(*m_table);
+  for(auto& c : copy->columns)
+    if(const auto* u = read(c))
+      c.unit = *u;
+  return copy;
+}
+
+void ProcessModel::setColumnUnits(const ColumnUnits& u)
+{
+  if(u == m_columnUnits)
+    return;
+  m_columnUnits = u;
+  if(m_table)
+  {
+    // The units read back for the columns no longer given one
+    auto t = std::make_shared<Table>(*m_table);
+    for(auto& c : t->columns)
+      if(auto it = m_readUnits.find(c.name);
+         it != m_readUnits.end() && !m_columnUnits.contains(c.name))
+        c.unit = it->second;
+    m_table = withColumnUnits(std::move(t));
+    if(applyUnits())
+      notifyOutlets();
+    tableChanged();
+  }
+  columnUnitsChanged();
+}
+
 void ProcessModel::installTable(TablePtr t)
 {
   // The columns chosen are those of the same name in the new table: a file
   // read again can have gained, lost or reordered columns.
-  m_table = std::move(t);
+  m_table = withColumnUnits(std::move(t));
   auto sel = m_selection;
   auto cols = resolve(sel);
   if(sel != m_selection)
@@ -1142,6 +1219,9 @@ void DataStreamReader::read(const Dataset::ProcessModel& p)
   m_stream.stream << int8_t(p.m_editorReading.mode) << p.m_editorReading.delta;
   m_stream.stream << int8_t(p.m_timeOutput) << p.m_rowIndexOutput;
   m_stream << p.m_groups;
+  m_stream.stream << qint32(p.m_columnUnits.size());
+  for(const auto& [name, unit] : p.m_columnUnits)
+    m_stream << QString::fromStdString(name) << QString::fromStdString(unit);
   m_stream << p.m_gpuOutputs;
 
   // A streamed table is not embedded: it is read from its file again
@@ -1149,7 +1229,7 @@ void DataStreamReader::read(const Dataset::ProcessModel& p)
       = p.m_storage == Dataset::StorageMode::Embedded && p.m_table && !p.m_stream;
   m_stream << embedded;
   if(embedded)
-    Dataset::serializeTable(*this, *p.m_table);
+    Dataset::serializeTable(*this, *p.tableAsRead());
   insertDelimiter();
 }
 
@@ -1184,6 +1264,17 @@ void DataStreamWriter::write(Dataset::ProcessModel& p)
   m_stream >> p.m_groups;
   if(std::ssize(p.m_groups) > maxColumnGroups)
     p.m_groups.resize(maxColumnGroups);
+  {
+    qint32 units{};
+    m_stream.stream >> units;
+    p.m_columnUnits.clear();
+    for(qint32 i = 0; i < units && m_stream.stream.status() == QDataStream::Ok; i++)
+    {
+      QString name, unit;
+      m_stream >> name >> unit;
+      p.m_columnUnits.insert_or_assign(name.toStdString(), unit.toStdString());
+    }
+  }
   m_stream >> p.m_gpuOutputs;
   normalizeGpuOutputs(p.m_gpuOutputs);
 
@@ -1254,6 +1345,21 @@ void JSONReader::read(const Dataset::ProcessModel& p)
     }
     stream.EndArray();
   }
+  if(!p.m_columnUnits.empty())
+  {
+    stream.Key("ColumnUnits");
+    stream.StartArray();
+    for(const auto& [name, unit] : p.m_columnUnits)
+    {
+      stream.StartObject();
+      stream.Key("Column");
+      stream.String(name.data(), rapidjson::SizeType(name.size()));
+      stream.Key("Unit");
+      stream.String(unit.data(), rapidjson::SizeType(unit.size()));
+      stream.EndObject();
+    }
+    stream.EndArray();
+  }
   if(!p.m_gpuOutputs.empty())
   {
     stream.Key("GpuOutputs");
@@ -1262,7 +1368,7 @@ void JSONReader::read(const Dataset::ProcessModel& p)
   if(p.m_storage == Dataset::StorageMode::Embedded && p.m_table && !p.m_stream)
   {
     stream.Key("Table");
-    Dataset::serializeTable(*this, *p.m_table);
+    Dataset::serializeTable(*this, *p.tableAsRead());
   }
 }
 
@@ -1360,6 +1466,23 @@ void JSONWriter::write(Dataset::ProcessModel& p)
     }
   }
 
+  p.m_columnUnits.clear();
+  if(auto us = obj.tryGet("ColumnUnits"); us && us->obj.IsArray())
+  {
+    for(const auto& v : us->obj.GetArray())
+    {
+      if(!v.IsObject())
+        continue;
+      auto name = v.FindMember("Column");
+      auto unit = v.FindMember("Unit");
+      if(name == v.MemberEnd() || !name->value.IsString() || unit == v.MemberEnd()
+         || !unit->value.IsString())
+        continue;
+      p.m_columnUnits.insert_or_assign(
+          std::string{name->value.GetString(), name->value.GetStringLength()},
+          std::string{unit->value.GetString(), unit->value.GetStringLength()});
+    }
+  }
   p.m_gpuOutputs.clear();
   if(auto g = obj.tryGet("GpuOutputs"))
     p.m_gpuOutputs = readGpuOutputs(g->obj);
