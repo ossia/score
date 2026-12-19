@@ -427,3 +427,76 @@ TEST_CASE("MultiWindowNode with no mappings does nothing", "[gfx][window][multiw
   CHECK_FALSE(hasState);
   CHECK(windows == 0);
 }
+
+// What the parameters changed in an output (/i/source, /i/blend, size...)
+// stays when the outputs are rebuilt, as a swapchain format change does.
+TEST_CASE("MultiWindowNode keeps each output's settings across a rebuild",
+          "[gfx][window][multiwindow]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+
+  Outcome o;
+  QRectF rect;
+  float blendWidth{}, blendGamma{};
+  int rotation{};
+  bool mirrorY{};
+  QPointF warpTL;
+  QSize size;
+
+  run_in_gui_app([&](const score::GUIApplicationContext&) {
+    if(!can_present())
+    {
+      o = {true, "no windowing system able to expose a native window", {},
+           backend_name(api)};
+      return;
+    }
+    std::string probed;
+    if(!probe_api(api, probed))
+    {
+      o = {true, "backend unavailable", {}, backend_name(api)};
+      return;
+    }
+
+    score::gfx::MultiWindowNode node{
+        score::gfx::OutputNode::Configuration{
+            .manualRenderingRate = 1000. / 60., .supportsVSync = false},
+        two_up()};
+    node.createOutput({.graphicsApi = api, .onReady = [] {}, .onResize = [] {}});
+
+    node.setSourceRect(1, {0.6, 0.1, 0.3, 0.7});
+    node.setEdgeBlend(1, 0, 0.2f, 1.4f);
+    node.setTransform(1, 90, false, true);
+    Gfx::CornerWarp warp;
+    warp.topLeft = {0.05, 0.07};
+    node.setCornerWarp(1, warp);
+    node.setWindowSize(1, {222, 155});
+    pump_for(50);
+
+    node.setSwapchainFormat(Gfx::SwapchainFormat::HDR10);
+    node.createOutput({.graphicsApi = api, .onReady = [] {}, .onResize = [] {}});
+    pump_for(100);
+
+    const auto& outs = node.windowOutputs();
+    REQUIRE(outs.size() == 2);
+    rect = outs[1].sourceRect;
+    blendWidth = outs[1].blendLeft.width;
+    blendGamma = outs[1].blendLeft.gamma;
+    rotation = outs[1].rotation;
+    mirrorY = outs[1].mirrorY;
+    warpTL = outs[1].cornerWarp.topLeft;
+    size = outs[1].window ? outs[1].window->size() : QSize{};
+    node.destroyOutput();
+  });
+
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+
+  CHECK(rect == QRectF{0.6, 0.1, 0.3, 0.7});
+  CHECK(blendWidth == Approx(0.2f));
+  CHECK(blendGamma == Approx(1.4f));
+  CHECK(rotation == 90);
+  CHECK(mirrorY);
+  CHECK(warpTL == QPointF{0.05, 0.07});
+  CHECK(size == QSize{222, 155});
+}

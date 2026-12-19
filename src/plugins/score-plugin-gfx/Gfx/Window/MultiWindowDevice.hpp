@@ -68,6 +68,19 @@ class multiwindow_device : public ossia::net::device_base
   std::vector<ossia::net::parameter_base*> m_showParams;
   std::unique_ptr<std::atomic_bool[]> m_showPending;
 
+  //! What a side of an output blends, as last set
+  Gfx::EdgeBlend blendOf(int i, int side) const
+  {
+    const auto& m = m_node->mappings()[i];
+    switch(side)
+    {
+      case 0: return m.blendLeft;
+      case 1: return m.blendRight;
+      case 2: return m.blendTop;
+      default: return m.blendBottom;
+    }
+  }
+
   void update_viewport(PerWindowParams& pw)
   {
     if(!rendersize_param || !pw.abs_cursor)
@@ -221,12 +234,7 @@ public:
           if(auto val = v.target<ossia::vec2f>())
           {
             ossia::qt::run_async(&m_qtContext, [this, i, v = *val] {
-              const auto& outputs = m_node->windowOutputs();
-              if(i < (int)outputs.size())
-              {
-                if(auto& w = outputs[i].window)
-                  w->resize(QSize{(int)v[0], (int)v[1]});
-              }
+              m_node->setWindowSize(i, QSize{(int)v[0], (int)v[1]});
             });
             if(i < (int)m_perWindow.size())
               update_viewport(m_perWindow[i]);
@@ -247,12 +255,7 @@ public:
           if(auto val = v.target<ossia::vec2f>())
           {
             ossia::qt::run_async(&m_qtContext, [this, i, v = *val] {
-              const auto& outputs = m_node->windowOutputs();
-              if(i < (int)outputs.size())
-              {
-                if(auto& w = outputs[i].window)
-                  w->setPosition(QPoint{(int)v[0], (int)v[1]});
-              }
+              m_node->setWindowPosition(i, QPoint{(int)v[0], (int)v[1]});
             });
           }
         });
@@ -308,13 +311,6 @@ public:
                                      : std::string{});
         screen_param->add_callback([this, i](const ossia::value& v) {
           auto apply = [this, i](const std::string& scr) {
-            const auto& outputs = m_node->windowOutputs();
-            if(i >= (int)outputs.size())
-              return;
-            auto& w = outputs[i].window;
-            if(!w)
-              return;
-
             const auto& cur_screens = qGuiApp->screens();
 
             // Try parsing as integer index first
@@ -322,17 +318,16 @@ public:
             int idx = QString::fromStdString(scr).toInt(&ok);
             if(ok)
             {
-              if(ossia::valid_index(idx, cur_screens))
-                w->setScreen(cur_screens[idx]);
+              m_node->setWindowScreen(i, idx);
               return;
             }
 
             // Otherwise match by screen name
-            for(auto s : cur_screens)
+            for(int s = 0; s < cur_screens.size(); ++s)
             {
-              if(s->name().toStdString() == scr)
+              if(cur_screens[s]->name().toStdString() == scr)
               {
-                w->setScreen(s);
+                m_node->setWindowScreen(i, s);
                 return;
               }
             }
@@ -368,13 +363,11 @@ public:
           pw.source_pos->add_callback([this, i](const ossia::value& v) {
             if(auto val = v.target<ossia::vec2f>())
             {
-              const auto& outputs = m_node->windowOutputs();
-              if(i < (int)outputs.size())
-              {
-                auto r = outputs[i].sourceRect;
-                r.moveTopLeft(QPointF{(*val)[0], (*val)[1]});
+              ossia::qt::run_async(&m_qtContext, [this, i, v = *val] {
+                auto r = m_node->mappings()[i].sourceRect;
+                r.moveTopLeft(QPointF{v[0], v[1]});
                 m_node->setSourceRect(i, r);
-              }
+              });
             }
           });
           source_node->add_child(std::move(pos_node));
@@ -392,13 +385,11 @@ public:
           pw.source_size->add_callback([this, i](const ossia::value& v) {
             if(auto val = v.target<ossia::vec2f>())
             {
-              const auto& outputs = m_node->windowOutputs();
-              if(i < (int)outputs.size())
-              {
-                auto r = outputs[i].sourceRect;
-                r.setSize(QSizeF{(*val)[0], (*val)[1]});
+              ossia::qt::run_async(&m_qtContext, [this, i, v = *val] {
+                auto r = m_node->mappings()[i].sourceRect;
+                r.setSize(QSizeF{v[0], v[1]});
                 m_node->setSourceRect(i, r);
-              }
+              });
             }
           });
           source_node->add_child(std::move(sz_node));
@@ -438,27 +429,9 @@ public:
             w_param->add_callback([this, i, side](const ossia::value& v) {
               if(auto val = v.target<float>())
               {
-                const auto& outputs = m_node->windowOutputs();
-                if(i < (int)outputs.size())
-                {
-                  float gamma = 2.2f;
-                  switch(side)
-                  {
-                    case 0:
-                      gamma = outputs[i].blendLeft.gamma;
-                      break;
-                    case 1:
-                      gamma = outputs[i].blendRight.gamma;
-                      break;
-                    case 2:
-                      gamma = outputs[i].blendTop.gamma;
-                      break;
-                    case 3:
-                      gamma = outputs[i].blendBottom.gamma;
-                      break;
-                  }
-                  m_node->setEdgeBlend(i, side, *val, gamma);
-                }
+                ossia::qt::run_async(&m_qtContext, [this, i, side, w = *val] {
+                  m_node->setEdgeBlend(i, side, w, blendOf(i, side).gamma);
+                });
               }
             });
             side_node->add_child(std::move(w_node));
@@ -473,27 +446,9 @@ public:
             g_param->add_callback([this, i, side](const ossia::value& v) {
               if(auto val = v.target<float>())
               {
-                const auto& outputs = m_node->windowOutputs();
-                if(i < (int)outputs.size())
-                {
-                  float width = 0.f;
-                  switch(side)
-                  {
-                    case 0:
-                      width = outputs[i].blendLeft.width;
-                      break;
-                    case 1:
-                      width = outputs[i].blendRight.width;
-                      break;
-                    case 2:
-                      width = outputs[i].blendTop.width;
-                      break;
-                    case 3:
-                      width = outputs[i].blendBottom.width;
-                      break;
-                  }
-                  m_node->setEdgeBlend(i, side, width, *val);
-                }
+                ossia::qt::run_async(&m_qtContext, [this, i, side, g = *val] {
+                  m_node->setEdgeBlend(i, side, blendOf(i, side).width, g);
+                });
               }
             });
             side_node->add_child(std::move(g_node));
