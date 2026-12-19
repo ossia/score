@@ -1421,6 +1421,12 @@ void ScenarioDocumentPresenter::setDisplayedInterval(IntervalModel* itv)
 
   view().addressBar().setTargetObject(score::IDocument::unsafe_path(interval));
 
+  if(auto cur = ctx.app.currentDocument();
+     ctx.app.mainWindow && cur && &cur->document == &ctx.document)
+    ctx.app.guiApplicationPlugin<ScenarioApplicationPlugin>()
+        .transportActions()
+        .setLocalPlayShown(&interval != &model().baseInterval());
+
   m_focusManager.focusNothing();
 
   disconnect(m_intervalConnection);

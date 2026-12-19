@@ -277,7 +277,7 @@ void ExecutionController::on_play_global(bool b)
   {
     if(b)
     {
-      play_interval(scenar->baseInterval(), {}, TimeVal::zero());
+      play_from_marker(scenar->baseInterval(), TimeVal::zero());
     }
     else
     {
@@ -293,24 +293,7 @@ void ExecutionController::on_play_local(bool b, ::TimeVal t)
   {
     if(b)
     {
-      std::optional<TimeVal> startTime;
-      auto& itv = scenar->displayedInterval();
-      {
-        if(itv.startMarker() != TimeVal::zero())
-          startTime = itv.startMarker();
-      }
-      if(!startTime)
-        if(t != TimeVal::zero())
-          startTime = t;
-
-      if(startTime && m_playing && m_clock)
-      {
-        if(m_clock->paused())
-        {
-          on_transport(*startTime);
-        }
-      }
-      play_interval(scenar->displayedInterval(), {}, startTime ? *startTime : t);
+      play_from_marker(scenar->displayedInterval(), t);
     }
     else
     {
@@ -319,12 +302,34 @@ void ExecutionController::on_play_local(bool b, ::TimeVal t)
   }
   else if(auto scenar = currentScenarioModel(); scenar && b)
   {
-    play_interval(scenar->baseInterval(), {}, t);
+    play_from_marker(scenar->baseInterval(), t);
   }
   else
   {
     on_play_global(b);
   }
+}
+
+void ExecutionController::play_from_marker(Scenario::IntervalModel& requested, TimeVal t)
+{
+  // A paused execution resumes what it played, whichever interval is displayed
+  // now: the clock is that interval's, the requested one would only move it
+  // to a date of another interval.
+  const bool resuming = m_playing && m_clock && m_clock->paused() && m_playedInterval;
+  auto& itv = resuming ? *m_playedInterval : requested;
+
+  // The interval's start marker wins over the requested date, so that every way of
+  // starting it (its button, Space, the global transport, OSC) starts at the same place
+  std::optional<TimeVal> startTime;
+  if(itv.startMarker() != TimeVal::zero())
+    startTime = itv.startMarker();
+  else if(t != TimeVal::zero())
+    startTime = t;
+
+  if(startTime && m_playing && m_clock && m_clock->paused())
+    on_transport(*startTime);
+
+  play_interval(itv, {}, startTime.value_or(t));
 }
 
 void ExecutionController::on_play_local(bool b)
@@ -654,6 +659,7 @@ void ExecutionController::play_interval(
       exec_plug->runAllCommands();
     }
 
+    m_playedInterval = &cst;
     aboutToPlay(cst, t);
     m_clock->play(t);
     m_paused = false;
@@ -744,6 +750,7 @@ void ExecutionController::on_record(::TimeVal t)
       // Listening isn't stopped here.
       exec_plug->reload(false, scenar->baseInterval());
       m_clock = makeClock(exec_plug->context());
+      m_playedInterval = &scenar->baseInterval();
       aboutToPlay(scenar->baseInterval(), t);
       m_clock->play(t);
 
@@ -772,6 +779,7 @@ void ExecutionController::on_stop()
   bool wasplaying = m_playing;
   m_playing = false;
   m_paused = false;
+  m_playedInterval = nullptr;
 
   stop_clock();
 

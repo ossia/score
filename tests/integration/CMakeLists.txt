@@ -2679,3 +2679,11 @@ foreach(_t
     set_property(TEST ${_t} APPEND PROPERTY RESOURCE_LOCK recording_timing)
   endif()
 endforeach()
+
+# Where the start marker is, playback starts there, whatever started it; and
+# navigating while it plays keeps it the playback of what was started.
+score_add_test(test_integration_start_marker_play
+  SOURCES StartMarkerPlayTest.cpp
+  GUI
+  PLUGINS score_plugin_engine score_plugin_scenario score_lib_process
+          score_plugin_audio score_plugin_deviceexplorer score_plugin_dataflow)
