@@ -1320,8 +1320,11 @@ void bindUpstreamBuffersFromGeometry(
       auto* handle = static_cast<QRhiBuffer*>(gpu->handle);
       if(refuse(handle, geo_aux->byte_offset, geo_aux->byte_size))
         return {};
+      // A size of 0 is the rest of the buffer from the published offset.
       return {handle,
-              geo_aux->byte_size > 0 ? geo_aux->byte_size : gpu->byte_size,
+              geo_aux->byte_size > 0
+                  ? geo_aux->byte_size
+                  : std::max<int64_t>(0, gpu->byte_size - geo_aux->byte_offset),
               false, geo_aux->byte_offset};
     }
     else if(auto* cpu = ossia::get_if<ossia::geometry::cpu_buffer>(&geo_buf.data))
