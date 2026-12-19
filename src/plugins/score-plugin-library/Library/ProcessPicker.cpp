@@ -779,11 +779,20 @@ struct ProcessPicker::Impl
       return false;
     if((int64_t(flags) & int64_t(acceptable)) == 0)
       return false;
-    if(!options.ports)
+    if(!options.ports && options.requiredPorts.empty())
       return true;
     const auto d = f.descriptor(QString{});
-    const auto& list = options.ports->inlet ? d.inlets : d.outlets;
-    return !list || ossia::contains(*list, options.ports->type);
+    const auto has = [&d](const PortFilter& p) {
+      const auto& list = p.inlet ? d.inlets : d.outlets;
+      if(!list)
+        return true;
+      if(p.first)
+        return !list->empty() && list->front() == p.type;
+      return ossia::contains(*list, p.type);
+    };
+    if(options.ports && !has(*options.ports))
+      return false;
+    return ossia::all_of(options.requiredPorts, has);
   }
 
   void addFolders(const std::vector<int>& folders, QTreeWidgetItem* parent)
@@ -832,9 +841,10 @@ struct ProcessPicker::Impl
   //! Offers everything, not only what can be cabled to the port
   void clearPortFilter()
   {
-    if(!options.ports)
+    if(!options.ports && options.requiredPorts.empty())
       return;
     options.ports.reset();
+    options.requiredPorts.clear();
     portChip->hide();
     computeAccepted();
     auto first = fillCategories();
@@ -1294,6 +1304,35 @@ ProcessPicker::ProcessPicker(
     connect(clear, &QToolButton::clicked, this, [this] { m->clearPortFilter(); });
     chipLay->addWidget(clear);
     chip->setToolTip(tr("Only the processes that can be cabled to the port"));
+    m->portChip = chip;
+    top->addWidget(chip);
+  }
+  else if(const auto& required = m->options.requiredPorts; !required.empty())
+  {
+    // The colours of the ports it keeps, inputs then outputs
+    QStringList ins, outs;
+    for(const auto& p : required)
+      (p.inlet ? ins : outs).push_back(portTypeName(p.type).toLower());
+    QStringList text;
+    if(!ins.isEmpty())
+      text.push_back(tr("In: %1").arg(ins.join(QStringLiteral(", "))));
+    if(!outs.isEmpty())
+      text.push_back(tr("Out: %1").arg(outs.join(QStringLiteral(", "))));
+
+    auto chip = new PortChip{pal.color(QPalette::Mid), this};
+    auto chipLay = new QHBoxLayout{chip};
+    chipLay->setContentsMargins(8, 0, 2, 0);
+    chipLay->setSpacing(2);
+    chipLay->addWidget(new QLabel{text.join(QStringLiteral(" · ")), chip});
+    auto clear = new QToolButton{chip};
+    clear->setObjectName(QStringLiteral("ProcessPickerChipClear"));
+    clear->setAutoRaise(true);
+    clear->setFocusPolicy(Qt::NoFocus);
+    clear->setIcon(style()->standardIcon(QStyle::SP_LineEditClearButton));
+    clear->setToolTip(tr("Show the processes that cannot keep these connections too"));
+    connect(clear, &QToolButton::clicked, this, [this] { m->clearPortFilter(); });
+    chipLay->addWidget(clear);
+    chip->setToolTip(tr("Only the processes with the ports that are connected"));
     m->portChip = chip;
     top->addWidget(chip);
   }
