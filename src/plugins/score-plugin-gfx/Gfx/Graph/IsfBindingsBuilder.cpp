@@ -902,6 +902,22 @@ BufferRange rangeOf(const Entry& e, bool uniform)
                  : bindableRange(e.buffer, e.offset, e.size, e.name.c_str(), uniform);
 }
 
+// A block borrowed from the geometry's auxiliaries whose name the geometry no
+// longer publishes (an InjectBuffer unwired, a producer gone): it reads the
+// zero-filled sentinel, as a block whose Buffer port is disconnected does,
+// instead of the last buffer it was given. Once only: the sentinel stays bound
+// until the name is published again. Blocks the port feeds are the port's.
+template <typename Entry>
+bool stopsBorrowingFromGeometry(QRhi& rhi, Entry& e, QRhiBuffer* sentinel)
+{
+  if(e.owned || e.from_port || !e.adopted || !sentinel || e.buffer == sentinel)
+    return false;
+  bindSentinel(rhi, e, sentinel);
+  e.offset = 0;
+  e.size = 0;
+  return true;
+}
+
 // As syncBinding, for an entry borrowed from a producer: also when the buffer
 // is the one bound and its published range is another.
 template <typename Entry>
@@ -1351,7 +1367,18 @@ void bindUpstreamBuffersFromGeometry(
       return refuses(e, b, false, off, sz, 0);
     });
     if(!resolved.handle)
+    {
+      // Read-only blocks only: the sentinel is shared, a block that writes
+      // into it would hand its data to every other disconnected block.
+      if(e.access == "read_only" && stopsBorrowingFromGeometry(rhi, e, store.sentinelBuffer))
+      {
+        if(srb && e.binding >= 0)
+          replaceBuffer(*srb, e.binding, e.buffer, BufferRange{});
+      }
+      else if(!e.owned && !e.from_port && e.buffer == store.sentinelBuffer)
+        syncBinding(srb, e.binding, e.buffer);
       continue;
+    }
     if(resolved.handle == e.buffer && resolved.byte_offset == e.offset)
     {
       // The same buffer, published with another extent: the Scene
@@ -1390,7 +1417,16 @@ void bindUpstreamBuffersFromGeometry(
       return refuses(e, b, true, off, sz, e.min_size);
     });
     if(!resolved.handle)
+    {
+      if(stopsBorrowingFromGeometry(rhi, e, store.sentinelUniformBuffer))
+      {
+        if(srb && e.binding >= 0)
+          replaceBuffer(*srb, e.binding, e.buffer, BufferRange{});
+      }
+      else if(!e.owned && !e.from_port && e.buffer == store.sentinelUniformBuffer)
+        syncBinding(srb, e.binding, e.buffer);
       continue;
+    }
     if(resolved.handle == e.buffer && resolved.byte_offset == e.offset)
     {
       // As for the storage blocks: the Buffer port's extent wins.
