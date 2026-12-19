@@ -6275,17 +6275,36 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       // vertex and index counts, and each queued copy reads at the offset
       // and stride it was given. A producer resizing its buffer in place, or
       // keeping its stable_id across a new vertex count, changes them alone.
+      //
+      // So is what rebuildMDI derives from each draw's material besides
+      // per_draws, which the fast path diff-uploads: the blend bit, which
+      // places the _blend_draw_cmds range, and the (tag_hash,
+      // material_index) pair of draw_filter_keys. A material that keeps its
+      // slot, its tag and its alpha mode, as one changing its colour does,
+      // stays on the fast path.
       std::vector<uint64_t> freshMeshFingerprint;
-      freshMeshFingerprint.reserve(fs.draws.size() * 10);
-      for(const auto& dc : fs.draws)
+      freshMeshFingerprint.reserve(fs.draws.size() * 11);
+      for(std::size_t di = 0; di < fs.draws.size(); ++di)
       {
+        const auto& dc = fs.draws[di];
         if(dc.mesh && dc.mesh->vertices > 0 && dc.stable_id)
         {
           const auto& mesh = *dc.mesh;
+          const bool blend
+              = dc.material && dc.material->alpha == ossia::alpha_mode::blend;
           freshMeshFingerprint.push_back(dc.stable_id);
+          // The vertex count is a positive int: bit 63 is free for the
+          // blend bit.
           freshMeshFingerprint.push_back(
-              (uint64_t(uint32_t(mesh.vertices)) << 32)
+              (uint64_t(blend) << 63)
+              | (uint64_t(uint32_t(mesh.vertices)) << 32)
               | uint64_t(uint32_t(mesh.indices)));
+          const uint32_t cmd = freshDrawCmds[di];
+          freshMeshFingerprint.push_back(
+              cmd != kCmdSkipped
+                  ? (uint64_t(freshPerDraws[cmd].tag_hash) << 32)
+                        | uint64_t(freshPerDraws[cmd].material_index)
+                  : 0u);
           // One entry per GPU source: its QRhiBuffer*, 0 when the
           // attribute is CPU-sourced or missing, then for a buffer its
           // offset, stride and format. A swap from CPU to GPU sourcing or
