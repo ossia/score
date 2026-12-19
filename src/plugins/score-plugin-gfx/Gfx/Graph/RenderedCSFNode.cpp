@@ -3700,20 +3700,24 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
         }
       }
 
-      // Attach standalone storage buffers as auxiliary
+      // Attach standalone storage buffers as auxiliary. One adopted from an
+      // upstream auxiliary is that auxiliary's range of the producer's buffer,
+      // and is published at it: it takes the name, so the upstream entry is
+      // not forwarded below.
       for(const auto& sb : m_storageBuffers)
       {
         slots.storage.push_back(sb.buffer ? (int)out_geo.buffers.size() : -1);
         if(sb.buffer)
         {
           const int aux_buf_idx = (int)out_geo.buffers.size();
+          const int64_t sb_offset = sb.owned ? 0 : sb.offset;
           out_geo.buffers.push_back({
-              .data = ossia::geometry::gpu_buffer{sb.buffer, sb.size},
+              .data = ossia::geometry::gpu_buffer{sb.buffer, sb_offset + sb.size},
               .dirty = false});
 
           out_geo.auxiliary.push_back({
               .name = sb.name.toStdString(), .buffer = aux_buf_idx,
-              .byte_offset = 0, .byte_size = sb.size});
+              .byte_offset = sb_offset, .byte_size = sb.size});
         }
       }
 
@@ -4239,8 +4243,22 @@ void RenderedCSFNode::pushOutputGeometry(RenderList& renderer, QRhiResourceUpdat
 
       for(std::size_t i = 0; i < slots.storage.size() && i < m_storageBuffers.size(); i++)
       {
+        // As the auxiliaries above: the published range follows the buffer's.
         const auto& sb = m_storageBuffers[i];
-        refreshGpuSlot(slots.storage[i], sb.buffer, sb.size);
+        const int64_t sb_offset = sb.owned ? 0 : sb.offset;
+        refreshGpuSlot(slots.storage[i], sb.buffer, sb_offset + sb.size);
+        for(auto& oa : out_geo.auxiliary)
+        {
+          if(oa.buffer != slots.storage[i])
+            continue;
+          if(oa.byte_offset != sb_offset || oa.byte_size != sb.size)
+          {
+            oa.byte_offset = sb_offset;
+            oa.byte_size = sb.size;
+            any_handle_changed = true;
+          }
+          break;
+        }
       }
 
       // Forwarded upstream auxiliaries. The structural rebuild appended them
