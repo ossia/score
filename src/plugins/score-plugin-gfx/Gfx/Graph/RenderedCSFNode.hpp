@@ -248,6 +248,24 @@ private:
   //! Why each uniform or storage input's last upstream was refused (U42), and
   //! each geometry attribute's ("input.attribute", C42): warned once per change.
   ossia::hash_map<std::string, QString> m_uniformRefusals;
+  //! The extent the Buffer port of a read-only storage input or a uniform input
+  //! publishes, by input name, which $BYTESIZE_ / $COUNT_ report: set as the
+  //! bindings are built and again by refreshPortBlockExtents before the frame's
+  //! expressions, -1 while the port feeds no buffer.
+  ossia::hash_map<std::string, int64_t> m_portBlockExtents;
+  //! Where each of those inputs reads its block: its port, and what a buffer
+  //! must hold to back it (the same test the bindings apply).
+  struct PortBlockSource
+  {
+    int port_index{};
+    bool uniform{};
+    int64_t min_size{};
+  };
+  ossia::hash_map<std::string, PortBlockSource> m_portBlockSources;
+  //! The extents the producers publish this frame, before updateGeometryBindings
+  //! and buildSchedule evaluate $BYTESIZE_ / $COUNT_: the bindings, which
+  //! recorded them last frame, are only rebuilt after.
+  void refreshPortBlockExtents(RenderList& renderer);
   bool m_warnedIndirectArgs{false};
   bool m_warnedIndirectNumWorkGroups{false};
   // Whether this node's compute shaders were built reading gl_NumWorkGroups

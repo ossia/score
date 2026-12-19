@@ -1272,7 +1272,8 @@ void RenderedCSFNode::registerCommonExpressionVariables(
   // calculateStorageBufferSize(layout, 0); for a fixed one the product of its
   // extents. A layout that ends in no array is one element. UBOs and SSBOs
   // alike (shader board C25). It is a capacity: the CPU does not know how many
-  // elements a shader has written. $BYTESIZE is the allocation's byte size.
+  // elements a shader has written. $BYTESIZE is the allocation's byte size,
+  // or for a block borrowed from a producer the extent it published.
   {
     ossia::hash_set<std::string> registered;
     const auto& eff_desc = n.descriptor();
@@ -1333,15 +1334,30 @@ void RenderedCSFNode::registerCommonExpressionVariables(
           break;
         }
       }
-      register_buffer(sb.name.toStdString(), sb.size, is_uniform, sb.layout);
+      // A read-only input fed by its Buffer port reads the port's extent, not
+      // the placeholder's.
+      const auto name = sb.name.toStdString();
+      int64_t size = sb.size;
+      if(auto ext = m_portBlockExtents.find(name);
+         ext != m_portBlockExtents.end() && ext->second >= 0)
+        size = ext->second;
+      register_buffer(name, size, is_uniform, sb.layout);
     }
 
-    // Top-level uniform blocks (TYPE "uniform"): not storage buffers.
+    // Top-level uniform blocks (TYPE "uniform"): not storage buffers. The
+    // extent their producer published, or with nothing cabled the block the
+    // LAYOUT declares.
     for(const auto& inp : eff_desc.inputs)
       if(auto* ub = ossia::get_if<isf::uniform_input>(&inp.data))
+      {
+        const auto ext = m_portBlockExtents.find(inp.name);
         register_buffer(
-            inp.name, score::gfx::calculateUniformBlockSize(ub->layout, 0, eff_desc),
+            inp.name,
+            ext != m_portBlockExtents.end() && ext->second >= 0
+                ? ext->second
+                : score::gfx::calculateUniformBlockSize(ub->layout, 0, eff_desc),
             true, ub->layout);
+      }
 
     // Then nested auxiliaries on every geometry input (the "upstream side"
     // of filters), for the names no top-level resource took. The COLUMNS
@@ -5274,6 +5290,35 @@ void RenderedCSFNode::adoptForSrb(QRhiBuffer* buf)
   m_srbAdoptedBuffers.push_back(buf);
 }
 
+namespace
+{
+// The bytes a producer published at `offset` in `buf`: `size`, or with 0 the
+// rest of the buffer.
+int64_t publishedExtent(const QRhiBuffer* buf, int64_t offset, int64_t size) noexcept
+{
+  if(size > 0)
+    return size;
+  return buf ? std::max<int64_t>(0, (int64_t)buf->size() - offset) : 0;
+}
+}
+
+void RenderedCSFNode::refreshPortBlockExtents(RenderList& renderer)
+{
+  for(const auto& [name, src] : m_portBlockSources)
+  {
+    int64_t extent = -1;
+    if(src.port_index < (int)this->node.input.size())
+      if(auto* port = this->node.input[src.port_index]; !port->edges.empty())
+        if(auto in = renderer.bufferForInput(*port->edges.front());
+           in.handle
+           && score::gfx::blockRefusal(
+                  in.handle, src.uniform, in.byte_offset, in.byte_size, src.min_size)
+                  .isEmpty())
+          extent = publishedExtent(in.handle, in.byte_offset, in.byte_size);
+    m_portBlockExtents[name] = extent;
+  }
+}
+
 void RenderedCSFNode::buildComputeSrbBindings(
     RenderList& renderer, QRhiResourceUpdateBatch& res,
     QList<QRhiShaderResourceBinding>& bindings)
@@ -5383,6 +5428,7 @@ void RenderedCSFNode::buildComputeSrbBindings(
           QRhiBuffer* buf = it->buffer; // Default dummy buffer
           int64_t buf_offset = it->owned ? 0 : it->offset;
           int64_t buf_size = it->owned ? 0 : it->size;
+          int64_t port_extent = -1;
           auto port = this->node.input[input_port_index];
           if(!port->edges.empty())
           {
@@ -5411,11 +5457,14 @@ void RenderedCSFNode::buildComputeSrbBindings(
               buf = input_buf.handle;
               buf_offset = input_buf.byte_offset;
               buf_size = input_buf.byte_size;
+              port_extent = publishedExtent(buf, buf_offset, buf_size);
               // owned=false with no slot to hold it: without an adoption the
               // producer's release frees a buffer this SRB still binds.
               adoptForSrb(buf);
             }
           }
+          m_portBlockExtents[input.name] = port_extent;
+          m_portBlockSources[input.name] = {input_port_index, false, 0};
           bindings.append(storageBufferBinding(
               QRhiShaderResourceBinding::BufferLoad, bindingIndex++, buf, buf_offset,
               buf_size, m_srbRangeHash));
@@ -6111,13 +6160,16 @@ void RenderedCSFNode::buildComputeSrbBindings(
       // byte 0, an undersized one too.
       QRhiBuffer* buf{};
       score::gfx::BufferRange range{};
+      int64_t port_extent = -1;
+      const int64_t min_size
+          = score::gfx::minimumUniformBlockSize(uni->layout, n.m_descriptor);
+      m_portBlockSources[input.name] = {input_port_index, true, min_size};
       if(input_port_index < (int)this->node.input.size())
         if(auto* port = this->node.input[input_port_index]; !port->edges.empty())
           if(auto in = renderer.bufferForInput(*port->edges.front()); in.handle)
           {
             const QString why = score::gfx::blockRefusal(
-                in.handle, true, in.byte_offset, in.byte_size,
-                score::gfx::minimumUniformBlockSize(uni->layout, n.m_descriptor));
+                in.handle, true, in.byte_offset, in.byte_size, min_size);
             auto& said = m_uniformRefusals[input.name];
             if(why.isEmpty())
             {
@@ -6125,6 +6177,7 @@ void RenderedCSFNode::buildComputeSrbBindings(
               buf = in.handle;
               range = score::gfx::bindableRange(
                   buf, in.byte_offset, in.byte_size, input.name.c_str(), true);
+              port_extent = publishedExtent(buf, in.byte_offset, in.byte_size);
               adoptForSrb(buf);
             }
             else if(why != said)
@@ -6134,6 +6187,7 @@ void RenderedCSFNode::buildComputeSrbBindings(
               said = why;
             }
           }
+      m_portBlockExtents[input.name] = port_extent;
       if(!buf)
       {
         auto& ph = m_uniformPlaceholders[input.name];
@@ -6945,6 +6999,8 @@ void RenderedCSFNode::releaseState(RenderList& r)
   for(auto& [name, buf] : m_uniformPlaceholders)
     delete buf;
   m_uniformPlaceholders.clear();
+  m_portBlockExtents.clear();
+  m_portBlockSources.clear();
 
   for(auto sampler : m_inputSamplers)
   {
@@ -7084,6 +7140,8 @@ void RenderedCSFNode::update(
     }
   }
   
+  // $BYTESIZE_ / $COUNT_ of a port-fed block read this frame's extent.
+  refreshPortBlockExtents(renderer);
   updateStorageBuffers(renderer, res);
 
   // Unowned buffer pointers reference external GPU buffers whose lifetime

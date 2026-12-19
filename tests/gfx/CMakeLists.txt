@@ -1735,6 +1735,8 @@ score_add_gfx_test(raw_raster_cull_distances GfxRawRasterCullDistances.cpp)
 score_add_gfx_test(raster_aux_offset GfxRasterAuxOffset.cpp)
 score_add_gfx_test(raster_ubo_extent GfxRasterUboExtent.cpp)
 score_add_gfx_test(csf_uniform_input_range GfxCsfUniformInputRange.cpp)
+# $COUNT_ of a port-fed block follows the producer on the frame it resizes.
+score_add_gfx_test(csf_port_extent_resize GfxCsfPortExtentResize.cpp)
 score_add_gfx_test(isf_output_size_expression GfxIsfOutputSizeExpression.cpp)
 score_add_gfx_test(isf_last_pass_settings GfxIsfLastPassSettings.cpp)
 score_add_gfx_test(isf_depth_travel GfxIsfDepthTravel.cpp)
