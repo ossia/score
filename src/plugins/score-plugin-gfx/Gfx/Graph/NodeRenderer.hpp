@@ -191,6 +191,12 @@ public:
         fn(kv->second);
   }
 
+  /// The scenes `scene` is the merge of, in merge order. Empty when `scene`
+  /// is not that merge any more: an input was removed, or changed in place,
+  /// since the last scene was published to this renderer, or `scene` was
+  /// replaced (a transform3d input).
+  ossia::small_vector<const ossia::scene_spec*, 4> mergedSceneInputs() const;
+
 private:
   /// Recompute `this->scene` from the current per-port inputs, reusing the
   /// memoized merge when the set of input scene_state pointers is unchanged.
@@ -239,6 +245,15 @@ public:
 
   /// Per-(port, source) scene storage. See m_portGeometries comment.
   ossia::small_flat_map<PortSourceKey, ossia::scene_spec, 4> m_portScenes;
+
+  /// The scene state and version each (port, source) last extracted its
+  /// legacy geometry from, so an unchanged scene is not walked again.
+  struct ExtractedFrom
+  {
+    std::shared_ptr<const ossia::scene_state> state;
+    int64_t version{};
+  };
+  ossia::small_flat_map<PortSourceKey, ExtractedFrom, 4> m_portExtracted;
 
   /// Merge cache: the set of (scene_state pointer, version) pairs we
   /// last merged, and the resulting merged scene_spec. Keyed on BOTH

@@ -1613,6 +1613,13 @@ score_add_test(test_gfx_merge_geometries_transform
   LIBS test_gfx_engine_glue)
 score_link_plugins_for_static(test_gfx_merge_geometries_transform)
 
+# A node walks a published scene for its first mesh only when it changed.
+score_add_test(test_gfx_node_renderer_legacy_geometry
+  SOURCES NodeRendererLegacyGeometry.cpp
+  PLUGINS score_plugin_gfx score_lib_process
+  LIBS test_gfx_engine_glue)
+score_link_plugins_for_static(test_gfx_node_renderer_legacy_geometry)
+
 # Academy Texture Loader cubemaps (equirect faces + orientation, cross/strip
 # slicing and the over-read guard), driven directly on a QRhi.
 if(TARGET score_addon_academy AND TARGET score_plugin_avnd)
@@ -1703,6 +1710,10 @@ score_add_gfx_test(scene_preprocessor_regressions GfxScenePreprocessorRegression
 score_add_gfx_test(scene_library_shaders GfxSceneLibraryShaders.cpp)
 score_gfx_test_offset_allocator(test_gfx_scene_library_shaders)
 score_gfx_test_offset_allocator(test_gfx_scene_preprocessor_regressions)
+
+# A Scene Preprocessor with several inputs walks the one that changed, and a
+# camera move leaves its published geometry alone.
+score_add_gfx_test(scene_preprocessor_inputs GfxScenePreprocessorInputs.cpp)
 
 # A raw raster OUTPUTS.WIDTH / HEIGHT expression reading an input sizes the
 # target and follows the input, in 2D and cube outputs.
@@ -2317,6 +2328,9 @@ score_add_gfx_test(csf_empty_target_count GfxCsfEmptyTargetCount.cpp)
 
 # A feedback receiver's geometry auxiliary keeps its contents (C45).
 score_add_gfx_test(csf_aux_feedback_counter GfxCsfAuxFeedbackCounter.cpp)
+
+# A 3D_IMAGE pass targeting a geometry auxiliary is sized from it.
+score_add_gfx_test(csf_aux_image_dispatch GfxCsfAuxImageDispatch.cpp)
 
 # An image input samples with the sampler its JSON declares (U34).
 score_add_gfx_test(isf_sampler_json GfxIsfSamplerJson.cpp)

@@ -7785,6 +7785,13 @@ void RenderedCSFNode::runGeometryPasses(
           if(si.name == qtarget && si.texture)
             return si.texture;
 
+        // A storage image declared as an AUXILIARY of a geometry input
+        // (e.g. a voxel grid carried on the scene cable).
+        for(const auto& gb : m_geometryBindings)
+          for(const auto& at : gb.auxiliary_textures)
+            if(at.is_storage && at.name == target && at.texture)
+              return at.texture;
+
         // INPUTS entry: walk descriptor.inputs looking for a named image/texture
         // input and map it to the corresponding sampled texture.
         const auto& desc = n.descriptor();

@@ -11,7 +11,15 @@
 // data: with TRS input scaling instance i by (i + 1) on x, the strips are
 // 4, 8, 12 and 16 px wide, and each strip takes its instance's custom colour.
 // Translation only keeps the compact layout: every strip is 4 px and white.
+//
+// A mesh cabled into the same preprocessor while it runs adds a draw ahead of
+// the instance group's: the group stays drawn, as when the mesh was there
+// from the start, through the corpus rasterizer and through the library's
+// classic_pbr (with SCORE_TEST_LIBRARY_ROOT).
 #include "IsfTestCommon.hpp"
+
+#include "GfxSceneSource.hpp"
+#include "GfxUserLibrary.hpp"
 
 #include <Threedim/Instancer.hpp>
 
@@ -28,7 +36,9 @@
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace score::test::gfx;
@@ -52,7 +62,8 @@ struct Params
   bool custom{};
 };
 
-std::shared_ptr<ossia::scene_state> makePrototypeScene()
+std::shared_ptr<ossia::scene_state>
+makePrototypeScene(ossia::material_component_ptr material = {})
 {
   auto positions = std::make_shared<std::vector<float>>(std::vector<float>{
       0.f,    -1.f, 0.f, //
@@ -103,6 +114,7 @@ std::shared_ptr<ossia::scene_state> makePrototypeScene()
   prim.index_count = 6;
   prim.bounds = ossia::compute_aabb_from_positions(positions->data(), 6);
   prim.stable_id = 0x1A12'0001u;
+  prim.material = material;
 
   auto mesh = std::make_shared<ossia::mesh_component>();
   mesh->primitives.push_back(std::move(prim));
@@ -123,6 +135,9 @@ std::shared_ptr<ossia::scene_state> makePrototypeScene()
 
   auto st = std::make_shared<ossia::scene_state>();
   st->roots = std::move(roots);
+  if(material)
+    st->materials = std::make_shared<std::vector<ossia::material_component_ptr>>(
+        std::vector<ossia::material_component_ptr>{material});
   st->version = 1;
   st->dirty_index = 1;
   return st;
@@ -419,4 +434,196 @@ TEST_CASE(
       CHECK(std::abs(int(r.px[i].color[c]) - want) <= 2);
     }
   }
+}
+
+namespace
+{
+// What a lit rasterizer shows without a light.
+ossia::material_component_ptr unlitWhite(uint64_t id)
+{
+  auto m = std::make_shared<ossia::material_component>();
+  m->stable_id = id;
+  m->unlit = true;
+  return m;
+}
+
+// A full-height quad over clip-space x0 .. x1, as a producer of its own.
+std::shared_ptr<ossia::scene_state> quadScene(float x0, float x1, uint64_t id)
+{
+  const auto material = unlitWhite(id + 0x100);
+  auto positions = std::make_shared<std::vector<float>>(std::vector<float>{
+      x0, -1.f, 0.f, x1, -1.f, 0.f, x1, 1.f, 0.f, x0, -1.f, 0.f, x1, 1.f, 0.f, x0, 1.f, 0.f});
+  auto posRes = std::make_shared<ossia::buffer_resource>();
+  ossia::buffer_data bd;
+  bd.data = std::shared_ptr<const void>(positions, positions->data());
+  bd.byte_size = int64_t(positions->size() * sizeof(float));
+  bd.usage_hint = ossia::buffer_data::usage::vertex_buffer;
+  posRes->resource = bd;
+  posRes->dirty_index = 1;
+
+  ossia::mesh_primitive prim;
+  prim.vertex_buffers.push_back(posRes);
+  ossia::vertex_attribute a;
+  a.semantic = ossia::attribute_semantic::position;
+  a.format = ossia::vertex_format::float3;
+  a.byte_stride = 12;
+  prim.attributes.push_back(a);
+  prim.topology = ossia::primitive_topology::triangles;
+  prim.vertex_count = 6;
+  prim.bounds = ossia::compute_aabb_from_positions(positions->data(), 6);
+  prim.stable_id = id;
+  prim.material = material;
+
+  auto mesh = std::make_shared<ossia::mesh_component>();
+  mesh->primitives.push_back(std::move(prim));
+  mesh->bounds = mesh->primitives[0].bounds;
+  mesh->dirty_index = 1;
+  auto children = std::make_shared<std::vector<ossia::scene_payload>>();
+  children->push_back(ossia::mesh_component_ptr(std::move(mesh)));
+  auto root = std::make_shared<ossia::scene_node>();
+  root->children = std::move(children);
+  auto roots = std::make_shared<std::vector<ossia::scene_node_ptr>>();
+  roots->push_back(std::move(root));
+  auto st = std::make_shared<ossia::scene_state>();
+  st->roots = std::move(roots);
+  st->materials = std::make_shared<std::vector<ossia::material_component_ptr>>(
+      std::vector<ossia::material_component_ptr>{material});
+  st->version = 1;
+  st->dirty_index = 1;
+  return st;
+}
+
+// The columns of the middle row something was drawn on, whatever its colour:
+// the target is cleared to black.
+std::vector<std::pair<int, int>> drawnStrips(const ReadbackImage& img)
+{
+  std::vector<std::pair<int, int>> out;
+  const int y = img.height / 2;
+  bool prev = false;
+  for(int x = 0; x < img.width; ++x)
+  {
+    const auto px = img.at(x, y);
+    const bool drawn = px[0] > 8 || px[1] > 8 || px[2] > 8;
+    if(drawn && !prev)
+      out.push_back({x, 0});
+    if(drawn)
+      out.back().second++;
+    prev = drawn;
+  }
+  return out;
+}
+
+struct LiveOutcome
+{
+  bool skipped{};
+  std::string skip_reason;
+  std::string error;
+  std::vector<std::pair<int, int>> strips;
+};
+
+// The Instancer and a first quad, then a second quad: there when the graph
+// is created, or cabled in after a few frames.
+LiveOutcome
+runWithSecondMesh(score::gfx::GraphicsApi api, bool live, const QString& vs, const QString& fs)
+{
+  LiveOutcome out;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    std::optional<library::RootGuard> root;
+    if(!library::root().isEmpty())
+      root.emplace(ctx);
+
+    GfxPipeline p;
+    auto instancer = std::make_unique<InstancerPlacementNode>(
+        Params{Threedim::Instancer::FullMatrix, false, false});
+    instancer->protoScene = makePrototypeScene(unlitWhite(0x1A12'0100u));
+    const int hn = p.addNode(std::move(instancer));
+    const int first = p.addNode(
+        std::make_unique<scene::StaticSceneNode>(quadScene(-0.97f, -0.91f, 0x1A12'0101u)));
+    const int second = p.addNode(
+        std::make_unique<scene::StaticSceneNode>(quadScene(0.91f, 0.97f, 0x1A12'0102u)));
+    const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int raster = p.addRaster(vs, fs);
+    if(hn < 0 || first < 0 || second < 0 || flat < 0 || raster < 0)
+    {
+      out.error = "chain build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeSceneOut(hn, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeSceneOut(first, 0), p.nodeSceneIn(flat, 0));
+    if(!live)
+      p.wire(p.nodeSceneOut(second, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+
+    if(!p.create(api))
+    {
+      out.skipped = p.skipped();
+      out.skip_reason = p.skipReason();
+      out.error = p.error();
+      return;
+    }
+    p.render(4);
+    if(live)
+    {
+      p.addEdgeIncremental(p.nodeSceneOut(second, 0), p.nodeSceneIn(flat, 0));
+      p.render(4);
+    }
+    const auto img = p.readback(sink);
+    if(img.width != kSize || img.height != kSize || img.bytes.isEmpty())
+    {
+      out.error = "empty readback";
+      return;
+    }
+    out.strips = drawnStrips(img);
+  });
+  return out;
+}
+
+std::string describe(const std::vector<std::pair<int, int>>& strips)
+{
+  std::string d;
+  for(const auto& [start, width] : strips)
+    d += std::to_string(start) + "+" + std::to_string(width) + " ";
+  return d;
+}
+}
+
+TEST_CASE(
+    "a mesh cabled in next to an Instancer while it runs leaves the instances "
+    "drawn",
+    "[gfx][threedim][instancer][scene][live]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const bool preset = GENERATE(false, true);
+  CAPTURE(backend_name(api), preset);
+
+  const QString presetFrag = QStringLiteral("presets/rasterizers/classic_pbr.frag");
+  if(preset && library::root().isEmpty())
+    SKIP(library::skip_reason(presetFrag));
+  const QString fs
+      = preset ? library::find(presetFrag) : corpus("instancer-placement-model.fs");
+  REQUIRE(!fs.isEmpty());
+  const QString vs = preset ? fs.chopped(4) + QStringLiteral("vert")
+                            : corpus("instancer-placement-model.vs");
+
+  const auto start = runWithSecondMesh(api, false, vs, fs);
+  if(start.skipped)
+    SKIP(start.skip_reason);
+  const auto live = runWithSecondMesh(api, true, vs, fs);
+  INFO("error=" << start.error << " / " << live.error);
+  REQUIRE(start.error.empty());
+  REQUIRE(live.error.empty());
+  INFO("from the start: " << describe(start.strips));
+  INFO("cabled in live: " << describe(live.strips));
+
+  // The two quads and the instances between them.
+  CHECK(start.strips.size() > 2);
+  if(!preset)
+  {
+    REQUIRE(start.strips.size() == std::size_t(kCount + 2));
+    for(int i = 0; i < kCount; ++i)
+      CHECK(std::abs(start.strips[std::size_t(i + 1)].first - expectedStart(i)) <= 1);
+  }
+  CHECK(live.strips == start.strips);
 }

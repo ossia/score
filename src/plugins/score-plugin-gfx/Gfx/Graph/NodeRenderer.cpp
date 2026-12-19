@@ -91,6 +91,7 @@ void NodeRenderer::removeInputEdge(RenderList&, Edge& edge)
 
   m_portGeometries.erase(key);
   m_portScenes.erase(key);
+  m_portExtracted.erase(key);
   m_wrapCache.erase(key);
 
   // Also drop the legacy nullptr-keyed slot in case this edge was the sole
@@ -98,6 +99,7 @@ void NodeRenderer::removeInputEdge(RenderList&, Edge& edge)
   const PortSourceKey legacyKey{port, nullptr};
   m_portGeometries.erase(legacyKey);
   m_portScenes.erase(legacyKey);
+  m_portExtracted.erase(legacyKey);
   m_wrapCache.erase(legacyKey);
 
   // Force rebuildMergedScene to recompute from scratch next time.
@@ -677,6 +679,29 @@ void NodeRenderer::rebuildMergedScene()
   m_mergeCacheOutput = this->scene;
 }
 
+auto NodeRenderer::mergedSceneInputs() const
+    -> ossia::small_vector<const ossia::scene_spec*, 4>
+{
+  ossia::small_vector<const ossia::scene_spec*, 4> inputs;
+  if(!this->scene.state || this->scene.state != m_mergeCacheOutput.state)
+    return inputs;
+
+  for(const auto* kv : portScenesInEdgeOrder())
+  {
+    const auto& s = kv->second;
+    if(!s.state)
+      continue;
+    const std::size_t i = inputs.size();
+    if(i >= m_mergeCacheInputs.size()
+       || m_mergeCacheInputs[i] != MergeCacheKey{s.state.get(), s.state->version})
+      return {};
+    inputs.push_back(&s);
+  }
+  if(inputs.size() != m_mergeCacheInputs.size())
+    inputs.clear();
+  return inputs;
+}
+
 void NodeRenderer::process(int32_t port, const ossia::geometry_spec& v)
 {
   process(port, v, nullptr);
@@ -693,26 +718,34 @@ void NodeRenderer::process(
 
   // Backward compat: keep the single geometry field updated
   // (used by GenericNodeRenderer, RenderedRawRasterPipelineNode, etc.)
-  if(this->geometry != v)
+  // A producer may keep its mesh_list and swap buffer handles in place,
+  // flagging them dirty (the CSF fast path does).
+  bool buffersDirty = false;
+  if(v.meshes)
   {
-    this->geometry = v;
-    geometryChanged = true;
-  }
-  else if(this->geometry.meshes)
-  {
-    for(auto& mesh : this->geometry.meshes->meshes)
+    for(auto& mesh : v.meshes->meshes)
     {
       for(auto& buf : mesh.buffers)
       {
         if(buf.dirty)
         {
-          geometryChanged = true;
+          buffersDirty = true;
           break;
         }
       }
-      if(geometryChanged)
+      if(buffersDirty)
         break;
     }
+  }
+
+  if(this->geometry != v)
+  {
+    this->geometry = v;
+    geometryChanged = true;
+  }
+  else if(buffersDirty)
+  {
+    geometryChanged = true;
   }
 
   // Auto-wrap into scene for scene-aware renderers. The wrap is cached
@@ -721,8 +754,11 @@ void NodeRenderer::process(
   // frame even when nothing changed) the wrapper's scene_state shared_ptr
   // stays stable across frames, which is what the merge memoization
   // relies on.
+  // Dirty buffers mean the handles under the same spec changed: scene
+  // consumers cache their inputs by state and version, so they must get a
+  // new state, or they would keep reading the released buffers.
   auto& cache_entry = m_wrapCache[key];
-  if(cache_entry.first != v || !cache_entry.second.state)
+  if(cache_entry.first != v || !cache_entry.second.state || buffersDirty)
   {
     cache_entry.first = v;
     cache_entry.second = ossia::wrap_geometry_as_scene(v);
@@ -747,7 +783,23 @@ void NodeRenderer::process(
 
   // For backward compatibility: extract the first geometry from the scene
   // so that renderers that only understand geometry_spec still work.
-  auto geom = ossia::extract_first_geometry(v);
+  // Producers publish every frame; the walk is O(nodes), and finds nothing
+  // in a scene whose meshes are all instanced, so only redo it when the
+  // state or its version changed. Holding the state keeps its address from
+  // being reused by a different scene.
+  ossia::geometry_spec geom;
+  auto& seen = m_portExtracted[key];
+  if(v.state && seen.state == v.state && seen.version == v.state->version)
+  {
+    if(auto it = m_portGeometries.find(key); it != m_portGeometries.end())
+      geom = it->second;
+  }
+  else
+  {
+    geom = ossia::extract_first_geometry(v);
+    seen.state = v.state;
+    seen.version = v.state ? v.state->version : 0;
+  }
   if(geom)
   {
     m_portGeometries[key] = geom;
