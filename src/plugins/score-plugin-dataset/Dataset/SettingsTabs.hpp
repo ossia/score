@@ -1,12 +1,10 @@
 #pragma once
-#include <Process/Inspector/ProcessInspectorWidgetDelegate.hpp>
-#include <Process/Inspector/ProcessInspectorWidgetDelegateFactory.hpp>
-
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 
 #include <Dataset/Model.hpp>
 
 #include <QDateTime>
+#include <QTabWidget>
 
 #include <score_plugin_dataset_export.h>
 
@@ -21,6 +19,7 @@ class QDoubleSpinBox;
 class QFormLayout;
 class QLineEdit;
 class QListWidget;
+class QProgressBar;
 class QPushButton;
 class QSpinBox;
 class QToolButton;
@@ -30,47 +29,47 @@ namespace Dataset
 class Segmented;
 
 /**
- * @brief The settings of a Dataset in sections, each edit one undo step.
+ * @brief The settings of a Dataset as tabs of its editor, each edit one undo
+ * step. The process's inspector shows its ports only.
  *
  * - Source: the file as a chip with a menu (browse, reload, reveal), linked
- *   or embedded.
- * - Time: the time column, its unit, and the rate only where it applies
- *   (sample indices, no time column).
+ *   or embedded (Embed, one way); under Time, the time column, its unit, and
+ *   the rate only where it applies (sample indices, no time column).
  * - Playback: following the box or its own clock, interpolation, missing
- *   values; the row, time and index outlets and the events per tick under
- *   Advanced.
+ *   values, the row, time and index outlets and the events per tick.
  * - Columns: the columns with an outlet, with a search when they are many;
- *   columns selected there grouped as one vector outlet (with a unit:
- *   position, colour, orientation), ungrouped, or grouped as their names
- *   suggest.
- * - GPU (with the gfx plug-in): the GPU outputs, buffers and geometries
- *   made of columns (GpuOutputsEditor).
- * - Convert: the conversion to automations. The editor opens from the
- *   process's own button above the sections.
+ *   under the list, columns selected there grouped as one outlet (a vector
+ *   with a unit: position, color, orientation; a list beyond four),
+ *   ungrouped, or grouped by name, and the conversion to automations.
+ * - GPU outputs (with the gfx plug-in): GpuOutputsEditor.
  *
- * Every section's labels are as wide, so that the fields start at one x.
+ * The labels of every page are as wide, so that the fields start at one x.
  *
  * The widgets have object names ("source", "fileMenu", "browse", "reload",
- * "reveal", "storage", "timing", "timeColumn", "timeUnit", "rate",
+ * "reveal", "storage", "embed", "timing", "timeColumn", "timeUnit", "rate",
  * "interpolation", "missing", "advanced", "rowOutput", "timeOutput",
- * "rowIndexOutput", "maxEvents",
- * "columnSearch", "allColumns", "noColumns", "columns", "group", "ungroup",
- * "suggestGroups", "convertSection", "convert", "gpu") for the tests that
- * drive them.
+ * "rowIndexOutput", "maxEvents", "columnList", "columnListSearch",
+ * "columnListAll", "columnListNone", "group", "ungroup", "suggestGroups",
+ * "convert"; the pages "sourcePage", "playbackPage",
+ * "columnsPage", "gpuPage") for the tests that drive them.
  */
-class SCORE_PLUGIN_DATASET_EXPORT InspectorWidget final
-    : public Process::InspectorWidgetDelegate_T<ProcessModel>
+class SCORE_PLUGIN_DATASET_EXPORT SettingsTabs final : public QTabWidget
 {
 public:
   //! The list of columns is as tall as this many rows, then scrolls; past
   //! searchColumns a search shows: as many as it holds without one
-  static constexpr int maxColumnRows = 12;
+  static constexpr int maxColumnRows = 20;
   //! More columns than this: a search above them
   static constexpr int searchColumns = 12;
 
-  InspectorWidget(
+  //! The widest a page's column of rows gets
+  static constexpr int pageWidth = 640;
+
+  SettingsTabs(
       const ProcessModel& proc, const score::DocumentContext& ctx, QWidget* parent);
-  ~InspectorWidget() override;
+  ~SettingsTabs() override;
+
+  const ProcessModel& process() const noexcept { return m_process; }
 
   //! The referenced file is being probed, on a worker, for its columns.
   bool busy() const noexcept { return m_probing; }
@@ -93,6 +92,7 @@ private:
   //! The columns selected in the list, by index in the table
   std::vector<int> selectedRows() const;
 
+  const ProcessModel& m_process;
   const score::DocumentContext& m_ctx;
   CommandDispatcher<> m_disp;
 
@@ -141,15 +141,11 @@ private:
   QPushButton* m_convert{};
   QFormLayout* m_sourceForm{};
   QLabel* m_streamInfo{};
+  QProgressBar* m_reading{};
   QLabel* m_malformed{};
   QWidget* m_tooLarge{};
   QLabel* m_tooLargeText{};
   QPushButton* m_loadWhole{};
 };
 
-class InspectorFactory final
-    : public Process::InspectorWidgetDelegateFactory_T<ProcessModel, InspectorWidget>
-{
-  SCORE_CONCRETE("4c2a7d1e-93b5-4e8f-a6d0-2f5b8c71e9a4")
-};
 }

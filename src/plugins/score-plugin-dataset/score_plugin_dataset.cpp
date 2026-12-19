@@ -13,7 +13,6 @@
 #include <Dataset/ConvertToAutomations.hpp>
 #include <Dataset/DropHandler.hpp>
 #include <Dataset/Executor.hpp>
-#include <Dataset/Inspector.hpp>
 #include <Dataset/LayerFactory.hpp>
 #include <Dataset/LayerPresenter.hpp>
 #include <Dataset/LayerView.hpp>
@@ -76,7 +75,6 @@ std::vector<score::InterfaceBase*> score_plugin_dataset::factories(
          >,
       FW<Process::ProcessModelFactory, Dataset::ProcessFactory>,
       FW<Process::LayerFactory, Dataset::LayerFactory>,
-      FW<Inspector::InspectorWidgetFactory, Dataset::InspectorFactory>,
       FW<Execution::ProcessComponentFactory, Dataset::ExecutorFactory>,
       FW<score::SettingsDelegateFactory, Dataset::Settings::Factory>,
       FW<Process::ProcessDropHandler, Dataset::DropHandler>,
