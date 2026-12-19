@@ -32,8 +32,11 @@
 #include <core/document/DocumentModel.hpp>
 #include <core/presenter/DocumentManager.hpp>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QMimeData>
 #include <QRegularExpression>
 
 #include <catch2/catch_approx.hpp>
@@ -41,6 +44,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 using Catch::Approx;
 
@@ -335,5 +339,55 @@ TEST_CASE(
     const QRectF onScreen = gv.mapToScene(gv.viewport()->rect()).boundingRect();
     const QRectF shownNodes = nodal->nodeContainer().mapRectToScene(nodes);
     CHECK(onScreen.adjusted(-4., -4., 4., 4.).contains(shownNodes));
+  });
+}
+
+TEST_CASE(
+    "A process dropped on the zoomed and panned canvas lands under the cursor",
+    "[integration][nodal][gui][drop]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto d = makeZoomedOutDocument(ctx);
+    auto& itv = baseInterval(*d.doc);
+    std::vector<const Process::ProcessModel*> before;
+    for(const Process::ProcessModel& p : itv.processes)
+      before.push_back(&p);
+
+    // A free place among the nodes, where the cursor is in the view
+    const QPointF onCanvas{800., 600.};
+    const QPointF inView = d.nodal->nodeContainer().mapToParent(onCanvas);
+    REQUIRE(inView != onCanvas);
+
+    QMimeData mime;
+    MimeReader<Process::ProcessData>{mime}.serialize(automationData());
+    d.nodal->on_drop(inView, &mime);
+
+    const auto added = [&]() -> const Process::ProcessModel* {
+      for(const Process::ProcessModel& p : itv.processes)
+        if(!ossia::contains(before, &p))
+          return &p;
+      return nullptr;
+    };
+    REQUIRE(itv.processes.size() == before.size() + 1);
+    const auto free = added();
+    REQUIRE(free);
+    CHECK(free->position().x() == Approx(onCanvas.x()));
+    CHECK(free->position().y() == Approx(onCanvas.y()));
+
+    // Over a node: beside it, without covering it nor any other
+    before.push_back(free);
+    const QRectF hit{d.first->position(), Scenario::nodeFootprint(*d.first)};
+    d.nodal->on_drop(d.nodal->nodeContainer().mapToParent(hit.center()), &mime);
+    REQUIRE(itv.processes.size() == before.size() + 1);
+    const auto beside = added();
+    REQUIRE(beside);
+    const QRectF placed{beside->position(), Scenario::nodeFootprint(*beside)};
+    for(const Process::ProcessModel& p : itv.processes)
+      if(&p != beside)
+        CHECK_FALSE(placed.intersects({p.position(), Scenario::nodeFootprint(p)}));
+    // Next to it: no further than its size and the gap between nodes
+    const QPointF moved = beside->position() - hit.center();
+    CHECK(std::abs(moved.x()) <= hit.width() + placed.width() + Scenario::nodeHorizontalMargin);
+    CHECK(std::abs(moved.y()) <= hit.height() + placed.height() + Scenario::nodeVerticalMargin);
   });
 }

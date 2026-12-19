@@ -10,15 +10,18 @@
 #include <functional>
 #include <optional>
 
+class QPointF;
 namespace score
 {
 struct Dispatcher;
+struct DocumentContext;
 }
 namespace Process
 {
 class Cable;
 class Inlet;
 class Outlet;
+class Port;
 class ProcessModel;
 struct Preset;
 struct Context;
@@ -27,6 +30,7 @@ struct ProcessData;
 
 namespace Scenario
 {
+class IntervalModel;
 class ScenarioDocumentModel;
 class ScenarioDocumentPresenter;
 namespace Command
@@ -107,6 +111,31 @@ void createProcessAfterPort(
     std::function<void(Process::ProcessModel&, score::Dispatcher&)>,
     const Process::ProcessModel& parentProcess, const Process::Outlet& p,
     bool tryOtherOutlets = false);
+//! Places `proc`, just made in `interval` by `m`, and cables it to `from` as
+//! addProcessCabledToPort does, in the same macro. False when `proc` has no
+//! port to cable to `from`, or `setup` failed: nothing of the macro is to be
+//! kept then.
+SCORE_PLUGIN_SCENARIO_EXPORT
+bool cableNewProcessToPort(
+    Command::Macro& m, const score::DocumentContext& ctx,
+    const Scenario::IntervalModel& interval, Process::ProcessModel& proc,
+    const Process::Port& from, std::optional<QPointF> nodePos,
+    const std::function<bool(Process::ProcessModel&, score::Dispatcher&)>& setup = {});
+
+//! Adds the process that `create` makes to `interval`, cabled to `from` as Tab
+//! on the port chains it: after an outlet, before an inlet.
+//! Its node goes at `nodePos`, beside the cursor on the port's side, or below
+//! the nodes there; without one, beside the port's node.
+//! `setup` runs once it exists, before the cable is made. Nothing is made, and
+//! null returned, when the process has no port to cable to `from` or `setup`
+//! returns false.
+SCORE_PLUGIN_SCENARIO_EXPORT
+Process::ProcessModel* addProcessCabledToPort(
+    const score::DocumentContext& ctx, const Scenario::IntervalModel& interval,
+    const Process::Port& from, std::optional<QPointF> nodePos,
+    const std::function<Process::ProcessModel*(Command::Macro&)>& create,
+    const std::function<bool(Process::ProcessModel&, score::Dispatcher&)>& setup = {});
+
 SCORE_PLUGIN_SCENARIO_EXPORT
 void loadPresetAfterPort(
     Scenario::ScenarioDocumentPresenter& parent, const Process::Preset& dat,

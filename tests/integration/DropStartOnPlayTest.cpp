@@ -14,6 +14,10 @@
 #include <Process/ProcessMimeSerialization.hpp>
 
 #include <Dataflow/PortItem.hpp>
+#include <Automation/AutomationModel.hpp>
+#include <ossia/math/safe_math.hpp>
+#include <ossia/network/domain/domain.hpp>
+#include <Library/ProcessPicker.hpp>
 #include <Process/Dataflow/Port.hpp>
 
 #include <Scenario/Application/Drops/PresetDrop.hpp>
@@ -58,6 +62,7 @@
 
 #include <ossia/detail/algorithms.hpp>
 
+#include <limits>
 #include <vector>
 
 namespace
@@ -320,11 +325,12 @@ TEST_CASE(
   });
 }
 
-// A port dropped in the scenario makes an automation with the start-on-play
-// trigger a double-click gives, not a "flying" one after nothing that would
-// start it.
+// A port dropped in the scenario offers what can be cabled to it, as Tab does,
+// and the choice goes in a box with the start-on-play trigger a double-click
+// gives, not a "flying" one after nothing that would start it. An automation
+// picked for a control draws its values.
 TEST_CASE(
-    "A port dropped in the scenario makes an automation that starts on play",
+    "A port dropped in the scenario makes a box for the process picked, started on play",
     "[integration][scenario][drop][gui]")
 {
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
@@ -371,6 +377,24 @@ TEST_CASE(
     mime.setData(score::mime::port(), {});
     sendDrop(*pres, {300., 60.}, mime);
     Dataflow::PortItem::clickedPort = nullptr;
+    // Nothing yet: the picker opens once the drop is over
+    CHECK(scenario.intervals.size() == before.size());
+
+    Library::ProcessPicker* picker{};
+    for(int i = 0; i < 100 && !picker; i++)
+    {
+      QApplication::processEvents();
+      for(auto* w : QApplication::topLevelWidgets())
+        if(auto p = dynamic_cast<Library::ProcessPicker*>(w); p && p->isVisible())
+          picker = p;
+    }
+    REQUIRE(picker);
+    picker->setSearch(QStringLiteral("Automation"));
+    INFO(picker->processes().join(", ").toStdString());
+    // The best match first: the automation of a value
+    REQUIRE(picker->processes().value(0) == QStringLiteral("Automation (float)"));
+    REQUIRE(picker->accept());
+    QApplication::processEvents();
 
     REQUIRE(scenario.intervals.size() == before.size() + 1);
     const Scenario::IntervalModel* itv{};
@@ -378,7 +402,14 @@ TEST_CASE(
       if(!ossia::contains(before, i.id()))
         itv = &i;
     REQUIRE(itv);
-    CHECK(!itv->processes.empty());
+    REQUIRE(itv->processes.size() == 1);
+    auto* autom = qobject_cast<Automation::ProcessModel*>(&*itv->processes.begin());
+    REQUIRE(autom);
+    // In the control's range, and cabled to it
+    const auto dom = ctl->domain().get();
+    CHECK(autom->min() == dom.convert_min<float>());
+    CHECK(autom->max() == dom.convert_max<float>());
+    CHECK(ctl->cables().size() == 1);
     auto& sync = Scenario::startTimeSync(*itv, scenario);
     CHECK(sync.active());
     CHECK(sync.isStartPoint());
@@ -387,6 +418,110 @@ TEST_CASE(
     QApplication::processEvents();
     CHECK(scenario.intervals.size() == before.size());
     CHECK(triggers(scenario).empty());
+  });
+}
+
+// Picking Automation for a control whose range it cannot draw: none is made,
+// nor its box; a range of no width is widened so the curve can be drawn, even
+// where adding 1 to it changes nothing.
+TEST_CASE(
+    "An automation picked for a control is made only with a range it can draw",
+    "[integration][scenario][drop][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& root
+        = static_cast<Scenario::ScenarioDocumentModel&>(doc->model().modelDelegate())
+              .baseInterval();
+    auto& scenario = static_cast<Scenario::ProcessModel&>(*root.processes.begin());
+
+    Process::ProcessModel* lfo{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+      lfo = m.createProcessInNewSlot(
+          root, UuidKey<Process::ProcessModel>{"0b1b1816-c33e-4796-a16d-5aab27fe600f"},
+          {}, QPointF{});
+      m.commit();
+    }
+    if(!lfo)
+      SKIP("LFO not built");
+    auto* pres = &rootScenarioPresenter(ctx, *doc, scenario);
+    Process::ControlInlet* ctl{};
+    for(auto* in : lfo->inlets())
+      if(auto c = qobject_cast<Process::ControlInlet*>(in);
+         c && c->type() == Process::PortType::Message)
+      {
+        ctl = c;
+        break;
+      }
+    REQUIRE(ctl);
+
+    // Drops the control in the scenario and picks Automation: what was made
+    const auto pickAutomation = [&]() -> Automation::ProcessModel* {
+      const auto before = intervalIds(scenario);
+      Dataflow::AutomatablePortItem item{*ctl, pres->context().context, nullptr};
+      Dataflow::PortItem::clickedPort = &item;
+      holdAlt(false);
+      QMimeData mime;
+      mime.setData(score::mime::port(), {});
+      sendDrop(*pres, {300., 60.}, mime);
+      Dataflow::PortItem::clickedPort = nullptr;
+
+      Library::ProcessPicker* picker{};
+      for(int i = 0; i < 100 && !picker; i++)
+      {
+        QApplication::processEvents();
+        for(auto* w : QApplication::topLevelWidgets())
+          if(auto p = dynamic_cast<Library::ProcessPicker*>(w); p && p->isVisible())
+            picker = p;
+      }
+      REQUIRE(picker);
+      picker->setSearch(QStringLiteral("Automation"));
+      REQUIRE(picker->processes().value(0) == QStringLiteral("Automation (float)"));
+      REQUIRE(picker->accept());
+      QApplication::processEvents();
+
+      for(auto& i : scenario.intervals)
+        if(!ossia::contains(before, i.id()))
+          return qobject_cast<Automation::ProcessModel*>(&*i.processes.begin());
+      return nullptr;
+    };
+
+    auto& stack = doc->commandStack();
+    const auto intervals = scenario.intervals.size();
+    const auto commands = stack.size();
+
+    // No finite range
+    ctl->setDomain(State::Domain{ossia::make_domain(
+        0.f, std::numeric_limits<float>::infinity())});
+    CHECK(pickAutomation() == nullptr);
+    CHECK(scenario.intervals.size() == intervals);
+    CHECK(stack.size() == commands);
+    CHECK(ctl->cables().empty());
+
+    // No width, where min + 1 == min
+    ctl->setDomain(State::Domain{ossia::make_domain(1e30f, 1e30f)});
+    ctl->setValue(1e30f);
+    auto autom = pickAutomation();
+    REQUIRE(autom);
+    CHECK(autom->min() == 1e30f);
+    CHECK(autom->max() > autom->min());
+    for(auto& seg : autom->curve().segments())
+    {
+      CHECK(ossia::safe_isfinite(seg.start().y()));
+      CHECK(ossia::safe_isfinite(seg.end().y()));
+    }
+
+    // At the top of the floats, widened downwards
+    constexpr float top = std::numeric_limits<float>::max();
+    ctl->setDomain(State::Domain{ossia::make_domain(top, top)});
+    ctl->setValue(top);
+    autom = pickAutomation();
+    REQUIRE(autom);
+    CHECK(autom->max() == top);
+    CHECK(autom->min() < autom->max());
   });
 }
 
