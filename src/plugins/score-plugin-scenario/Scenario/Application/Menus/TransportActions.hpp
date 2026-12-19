@@ -27,8 +27,14 @@ public:
   void onPause();
   void onStop();
 
+  //! The play button of the displayed interval, not shown when that interval
+  //! is the root one: both buttons would then play it. Its shortcut still
+  //! plays and pauses, and the root's button shows that it does.
+  void setLocalPlayShown(bool shown);
+
 private:
   void onPlay(bool b);
+  void updateEnabled();
   const score::GUIApplicationContext& m_context;
 
   QAction* m_play{};
@@ -38,5 +44,15 @@ private:
   // QAction* m_goToEnd{};
   QAction* m_stopAndInit{};
   // QAction* m_record{};
+  QToolBar* m_bar{};
+  QMenu* m_menu{};
+  bool m_localPlayShown{true};
+  //! Which button started the playback: kept while paused, until it stops
+  enum class Scope : uint8_t
+  {
+    Stopped,
+    Local,
+    Global
+  } m_scope{Scope::Stopped};
 };
 }

@@ -100,6 +100,9 @@ private:
   void on_play_global(bool b);
   void on_play_local(bool b);
 
+  //! Plays the interval from its start marker, else `t`; resumes the paused
+  //! interval instead, if any
+  void play_from_marker(Scenario::IntervalModel& itv, TimeVal t);
   void play_interval(
       Scenario::IntervalModel&, exec_setup_fun setup = {},
       ::TimeVal t = ::TimeVal::zero());
@@ -148,6 +151,8 @@ private:
   //! What plays: the current document may be another one by the time it
   //! stops (stopping because the documents are being switched).
   QPointer<score::Document> m_playingDocument;
+  //! The interval the clock plays, from its start until it is stopped
+  QPointer<Scenario::IntervalModel> m_playedInterval;
   bool m_requestLocalPlay{};
 };
 }
