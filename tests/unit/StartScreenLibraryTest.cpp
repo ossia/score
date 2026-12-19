@@ -20,11 +20,13 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QLineEdit>
 #include <QContextMenuEvent>
 #include <QDesktopServices>
 #include <QMouseEvent>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -35,6 +37,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
+#include <future>
 #include <set>
 
 #include <wobjectimpl.h>
@@ -935,4 +939,116 @@ TEST_CASE("the templates of the site show with the installed ones, once", "[star
   });
 
   qunsetenv("SCORE_EXAMPLES_MANIFEST");
+}
+
+namespace
+{
+//! The card of a local file, which may have no project information to name it
+score::ExampleCard* cardAt(QWidget& screen, const QString& path)
+{
+  for(auto* c : visibleCards(screen))
+    if(c->path() == path)
+      return c;
+  return nullptr;
+}
+
+//! Keeps every thread of the task pool busy until released, as a slow disk
+//! would keep the start screen's read of the library.
+//! Keeps score::TaskPool from running what the GUI thread posts next.
+//! The pool has 1 to 4 workers. One blocking task is queued for each of the 4
+//! it may have: tasks from one thread are dequeued in the order they were
+//! posted, so a later task can only start once one of them is released.
+struct BusyTaskPool
+{
+  static constexpr int threads = 4; // the most score::TaskPool starts
+  std::promise<void> release;
+  std::shared_future<void> released{release.get_future().share()};
+  std::atomic_int busy{0};
+  bool done{};
+
+  BusyTaskPool()
+  {
+    for(int i = 0; i < threads; i++)
+      score::TaskPool::instance().post([this, f = released] {
+        busy++;
+        f.wait();
+      });
+    REQUIRE(waitFor([this] { return busy > 0; }));
+  }
+  void unblock()
+  {
+    if(!std::exchange(done, true))
+      release.set_value();
+  }
+  ~BusyTaskPool() { unblock(); }
+};
+}
+
+TEST_CASE("the start screen reads the library off the GUI thread", "[startscreen]")
+{
+  score::test::run_in_app([&](const score::GUIApplicationContext&) {
+    UserLibrary lib;
+    writeFile(lib.root + "/Templates/First.score", "{}");
+    writeFile(lib.root + "/Examples/Mine.score", "{}");
+
+    BusyTaskPool pool;
+    Screen s;
+
+    // Shown and answering while the disk is being read: no card yet, and no
+    // claim that there are none.
+    showPage(*s.screen, "Templates");
+    waitFor([] { return false; }, 200);
+    CHECK(hintShown(*s.screen, "Looking for the templates of your library"));
+    CHECK(visibleCards(*s.screen).empty());
+    showPage(*s.screen, "Examples");
+    QApplication::processEvents();
+    CHECK(hintShown(*s.screen, "Looking for the examples of your library"));
+    CHECK(visibleCards(*s.screen).empty());
+
+    pool.unblock();
+    REQUIRE(waitFor([&] { return cardAt(*s.screen, lib.root + "/Examples/Mine.score") != nullptr; }));
+    // A file without project information: its card still says what it is
+    CHECK(cardNamed(*s.screen, "Mine") == cardAt(*s.screen, lib.root + "/Examples/Mine.score"));
+    showPage(*s.screen, "Templates");
+    REQUIRE(waitFor([&] { return cardAt(*s.screen, lib.root + "/Templates/First.score") != nullptr; }));
+    CHECK(!hintShown(*s.screen, "Looking for the templates"));
+
+    // Opened again, it reads the library again
+    writeFile(lib.root + "/Templates/Second.score", "{}");
+    s.screen->reopen();
+    REQUIRE(waitFor([&] { return cardAt(*s.screen, lib.root + "/Templates/Second.score") != nullptr; }));
+    CHECK(cardAt(*s.screen, lib.root + "/Templates/First.score"));
+  });
+}
+
+TEST_CASE("the templates keep their search when the library is read again", "[startscreen]")
+{
+  score::test::run_in_app([&](const score::GUIApplicationContext&) {
+    UserLibrary lib;
+    writeFile(lib.root + "/Templates/First.score", "{}");
+    writeFile(lib.root + "/Templates/Second.score", "{}");
+
+    Screen s;
+    showPage(*s.screen, "Templates");
+    REQUIRE(waitFor([&] { return visibleCards(*s.screen).size() == 2; }));
+    QPointer<score::ExampleCard> before = cardAt(*s.screen, lib.root + "/Templates/First.score");
+
+    const auto search = [&]() -> QLineEdit* {
+      for(auto* edit : s.screen->findChildren<QLineEdit*>())
+        if(edit->isVisibleTo(s.screen))
+          return edit;
+      return nullptr;
+    };
+    REQUIRE(search());
+    search()->setText("Second");
+    REQUIRE(visibleCards(*s.screen).size() == 1);
+
+    s.screen->reopen();
+    REQUIRE(waitFor([&] { return !before; }));
+    REQUIRE(search());
+    CHECK(search()->text() == "Second");
+    const auto cards = visibleCards(*s.screen);
+    REQUIRE(cards.size() == 1);
+    CHECK(cards.front() == cardAt(*s.screen, lib.root + "/Templates/Second.score"));
+  });
 }
