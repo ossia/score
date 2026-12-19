@@ -1461,13 +1461,26 @@ if(TARGET score_plugin_vst)
     score_add_test(test_unit_vst_puppet_shell
       SOURCES VstPuppetShellTest.cpp
       GUI
-      PLUGINS score_plugin_media)
+      PLUGINS score_plugin_media score_plugin_vst)
+    target_include_directories(test_unit_vst_puppet_shell PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-vst")
     add_dependencies(test_unit_vst_puppet_shell
       ossia-score-vstpuppet score_test_vst_shell score_test_vst_plain)
     target_compile_definitions(test_unit_vst_puppet_shell PRIVATE
       SCORE_VST_PUPPET="$<TARGET_FILE:ossia-score-vstpuppet>"
       SCORE_VST_SHELL="${score_test_vst_shell_path}"
       SCORE_VST_PLAIN="${score_test_vst_plain_path}")
+
+    # The plug-ins of a shell are created, saved and opened again on their own
+    score_add_test(test_unit_vst_shell_plugins
+      SOURCES VstShellPluginTest.cpp
+      APP
+      PLUGINS score_lib_process score_plugin_vst)
+    target_include_directories(test_unit_vst_shell_plugins PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-vst")
+    add_dependencies(test_unit_vst_shell_plugins score_test_vst_shell)
+    target_compile_definitions(test_unit_vst_shell_plugins PRIVATE
+      SCORE_VST_SHELL="${score_test_vst_shell_path}")
   endif()
 
   # A VST 2 plug-in that receives MIDI events gets a MIDI input, synth or not.

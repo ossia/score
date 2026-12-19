@@ -31,12 +31,28 @@ struct VSTInfo
   int32_t controls{};
   bool isSynth{};
   bool isValid{};
+  //! One of the plug-ins of a VST 2 shell, several in one file: created by
+  //! asking the file for uniqueID (audioMasterCurrentId)
+  bool inShell{};
 };
 
 //! Build a VSTInfo from a vstpuppet scan reply. The path is the scanned
 //! file, not whatever the reply claims.
 SCORE_PLUGIN_VST_TEST_EXPORT
 VSTInfo parseVstReply(const QString& path, const QJsonObject& obj);
+
+//! The plug-ins of a vstpuppet scan reply: the one of the file, or each one
+//! of a shell. Empty when there is none.
+SCORE_PLUGIN_VST_TEST_EXPORT
+std::vector<VSTInfo> parseVstReplies(const QString& path, const QJsonObject& obj);
+
+//! The scan cache as saved, migrated from older formats. Entries that could
+//! not be scanned by an older score are left out, to be scanned again: VST 2
+//! shells were among them.
+SCORE_PLUGIN_VST_TEST_EXPORT
+std::vector<VSTInfo> loadVstCache();
+SCORE_PLUGIN_VST_TEST_EXPORT
+void saveVstCache(const std::vector<VSTInfo>&);
 
 class Model;
 class SCORE_PLUGIN_VST_TEST_EXPORT ApplicationPlugin
