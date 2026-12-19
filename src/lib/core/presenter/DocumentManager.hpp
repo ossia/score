@@ -143,6 +143,12 @@ public:
   void documentChanged(score::Document* arg_1)
       E_SIGNAL(SCORE_LIB_BASE_EXPORT, documentChanged, arg_1)
 
+  //! Just before the document is written to a file (Save, Save as): what is
+  //! still to come into it (a read in flight) is finished by the slots, which
+  //! run on the GUI thread and may wait for it.
+  void documentAboutToBeSaved(score::Document* doc)
+      E_SIGNAL(SCORE_LIB_BASE_EXPORT, documentAboutToBeSaved, doc)
+
 private:
   void closeVirginDocument(const score::GUIApplicationContext& ctx);
   void prepareNewDocument(const score::GUIApplicationContext& ctx);
