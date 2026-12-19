@@ -11,6 +11,10 @@
 #include <ossia-qt/invoke.hpp>
 
 #include <QGuiApplication>
+
+#include <atomic>
+#include <memory>
+
 namespace Gfx
 {
 static score::gfx::MultiWindowNode* createMultiWindowNode(
@@ -60,6 +64,8 @@ class multiwindow_device : public ossia::net::device_base
     std::vector<QMetaObject::Connection> connections;
   };
   std::vector<PerWindowParams> m_perWindow;
+  std::vector<ossia::net::parameter_base*> m_showParams;
+  std::unique_ptr<std::atomic_bool[]> m_showPending;
 
   void update_viewport(PerWindowParams& pw)
   {
@@ -105,6 +111,17 @@ public:
 
     // Connect window signals once windows are created by createOutput()
     m_node->onWindowsCreated = [this] { connectWindowSignals(); };
+
+    m_showPending = std::make_unique<std::atomic_bool[]>(mappings.size());
+    m_showParams.resize(mappings.size());
+    m_node->onWindowVisibilityChanged = [this](int i, bool v) {
+      if(i < 0 || i >= (int)m_showParams.size() || !m_showParams[i])
+        return;
+      auto p = m_showParams[i];
+      const auto shown = p->value();
+      if(auto cur = shown.target<bool>(); !cur || *cur != v)
+        p->push_value(v);
+    };
 
     // Global FPS output parameter
     {
@@ -251,21 +268,33 @@ public:
           if(auto val = v.target<bool>())
           {
             ossia::qt::run_async(&m_qtContext, [this, i, v = *val] {
-              const auto& outputs = m_node->windowOutputs();
-              if(i < (int)outputs.size())
-              {
-                if(auto& w = outputs[i].window)
-                {
-                  if(v)
-                    w->showFullScreen();
-                  else
-                    w->showNormal();
-                }
-              }
+              m_node->setWindowFullScreen(i, v);
             });
           }
         });
         win_node->add_child(std::move(fs_node));
+      }
+
+      // /i/show: whether this output's window is shown. Follows the window
+      // too: closing it sets it. As the Window device's /show, the window takes
+      // the latest value written, through at most one pending call.
+      {
+        auto show_node
+            = std::make_unique<ossia::net::generic_node>("show", *this, *win_node);
+        auto show_param = show_node->create_parameter(ossia::val_type::BOOL);
+        show_param->set_value(true);
+        show_param->add_callback([this, i, show_param](const ossia::value& v) {
+          if(!v.target<bool>() || m_showPending[i].exchange(true))
+            return;
+          ossia::qt::run_async(&m_qtContext, [this, i, show_param] {
+            m_showPending[i] = false;
+            const auto latest = show_param->value();
+            if(auto b = latest.target<bool>())
+              m_node->setWindowVisible(i, *b);
+          });
+        });
+        m_showParams[i] = show_param;
+        win_node->add_child(std::move(show_node));
       }
 
       // /i/screen (accepts an integer index or a screen name string)
@@ -591,6 +620,7 @@ public:
     m_perWindow.clear();
 
     m_node->onWindowsCreated = [] { };
+    m_node->onWindowVisibilityChanged = [](int, bool) { };
     m_node->onFps = [](float) { };
     m_protocol->stop();
     m_root.clear_children();

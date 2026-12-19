@@ -1014,12 +1014,44 @@ void ScreenNode::setFullScreen(bool b)
       // size first, or the platform may keep the offset the window had.
       if(auto* scr = m_screen ? m_screen : m_window->screen())
         m_window->setGeometry(scr->geometry());
-      m_window->showFullScreen();
+      // A hidden window keeps the state for when it is shown
+      if(m_visible)
+        m_window->showFullScreen();
+      else
+        m_window->setWindowStates(Qt::WindowFullScreen);
     }
     else
     {
-      m_window->showNormal();
+      if(m_visible)
+        m_window->showNormal();
+      else
+        m_window->setWindowStates(Qt::WindowNoState);
     }
+  }
+}
+
+void ScreenNode::setVisible(bool b)
+{
+  m_visible = b;
+  if(!m_window || m_embedded || b == m_window->isVisible())
+    return;
+
+  if(!b)
+  {
+    m_window->hide();
+  }
+  else if(m_fullScreen)
+  {
+    setFullScreen(true);
+  }
+  else
+  {
+#if defined(__EMSCRIPTEN__)
+    // See createOutput
+    m_window->showNormal();
+#else
+    m_window->show();
+#endif
   }
 }
 
@@ -1095,6 +1127,11 @@ void ScreenNode::createOutput(score::gfx::OutputConfiguration conf)
     const QRect g = *m_normalGeometry;
     m_normalGeometry.reset();
     m_window->setGeometry(g);
+  });
+  m_visibleConnection = QObject::connect(
+      m_window.get(), &QWindow::visibleChanged, [this](bool v) {
+    if(onVisibilityChanged)
+      onVisibilityChanged(v);
   });
   QObject::connect(m_window.get(), &Window::xChanged, [this](int x) {
     if(onWindowMove)
@@ -1270,7 +1307,10 @@ void ScreenNode::createOutput(score::gfx::OutputConfiguration conf)
             size};
       if(auto* scr = m_screen ? m_screen : m_window->screen())
         m_window->setGeometry(scr->geometry());
-      m_window->showFullScreen();
+      if(m_visible)
+        m_window->showFullScreen();
+      else
+        m_window->setWindowStates(Qt::WindowFullScreen);
     }
     else
     {
@@ -1299,6 +1339,8 @@ void ScreenNode::createOutput(score::gfx::OutputConfiguration conf)
       {
         m_window->setGeometry({m_window->position(), *m_sz});
       }
+      if(m_visible)
+      {
 #if defined(__EMSCRIPTEN__)
   // Qt for wasm reports ShowIsFullScreen unconditionally, so QWindow::show()
   // resolves to showFullScreen(): the requested size is dropped and the
@@ -1307,6 +1349,7 @@ void ScreenNode::createOutput(score::gfx::OutputConfiguration conf)
 #else
       m_window->show();
 #endif
+      }
     }
   }
 }
@@ -1315,6 +1358,10 @@ void ScreenNode::destroyOutput()
 {
   if(!m_window)
     return;
+
+  // Destroying the window hides it (QWindowPrivate::destroy): that is not the
+  // user hiding it, and the output rebuilt next must open as shown as it was.
+  QObject::disconnect(m_visibleConnection);
 
   releaseDevice();
 

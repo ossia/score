@@ -540,6 +540,7 @@ MultiWindowNode::MultiWindowNode(
     : OutputNode{}
     , m_conf{conf}
     , m_mappings{mappings}
+    , m_windowVisible(mappings.size(), 1)
 {
   input.push_back(new Port{this, {}, Types::Image, {}});
 }
@@ -655,6 +656,47 @@ void MultiWindowNode::setSwapchainFormat(Gfx::SwapchainFormat format)
   // swapchains keep their prior format.
   releaseOwnedRenderList();
   destroyOutput();
+}
+
+void MultiWindowNode::setWindowVisible(int windowIndex, bool visible)
+{
+  if(windowIndex < 0 || windowIndex >= (int)m_windowVisible.size())
+    return;
+  m_windowVisible[windowIndex] = visible;
+
+  if(windowIndex >= (int)m_windowOutputs.size())
+    return;
+  auto& w = m_windowOutputs[windowIndex].window;
+  if(!w || w->isVisible() == visible)
+    return;
+
+  if(!visible)
+    w->hide();
+  else if(m_mappings[windowIndex].fullscreen)
+    w->showFullScreen();
+  else
+    w->show();
+}
+
+void MultiWindowNode::setWindowFullScreen(int windowIndex, bool fullScreen)
+{
+  if(windowIndex < 0 || windowIndex >= (int)m_mappings.size())
+    return;
+  m_mappings[windowIndex].fullscreen = fullScreen;
+
+  if(windowIndex >= (int)m_windowOutputs.size())
+    return;
+  auto& w = m_windowOutputs[windowIndex].window;
+  if(!w)
+    return;
+
+  // A hidden window keeps the state for when it is shown
+  if(!m_windowVisible[windowIndex])
+    w->setWindowStates(fullScreen ? Qt::WindowFullScreen : Qt::WindowNoState);
+  else if(fullScreen)
+    w->showFullScreen();
+  else
+    w->showNormal();
 }
 
 void MultiWindowNode::startRendering()
@@ -1091,6 +1133,13 @@ void MultiWindowNode::createOutput(score::gfx::OutputConfiguration conf)
         targetScreen = screens[mapping.screenIndex];
     }
 
+    wo.visibleConnection = QObject::connect(
+        wo.window.get(), &QWindow::visibleChanged, [this, i](bool v) {
+      if(onWindowVisibilityChanged)
+        onWindowVisibilityChanged(i, v);
+    });
+
+    const bool visible = m_windowVisible[i];
     if(mapping.fullscreen)
     {
       if(targetScreen)
@@ -1098,7 +1147,10 @@ void MultiWindowNode::createOutput(score::gfx::OutputConfiguration conf)
         wo.window->setScreen(targetScreen);
         wo.window->setGeometry(targetScreen->geometry());
       }
-      wo.window->showFullScreen();
+      if(visible)
+        wo.window->showFullScreen();
+      else
+        wo.window->setWindowStates(Qt::WindowFullScreen);
     }
     else
     {
@@ -1106,13 +1158,16 @@ void MultiWindowNode::createOutput(score::gfx::OutputConfiguration conf)
         wo.window->setScreen(targetScreen);
       const QRect geom(mapping.windowPosition, mapping.windowSize);
       wo.window->setGeometry(geom);
-      wo.window->show();
-      // Ask again now that the platform window exists. A tiling window
-      // manager is free to ignore a geometry set before the window is mapped,
-      // and on i3 the first output window stayed invisible until it was moved
-      // by one pixel; asking after show() is what makes it configure it.
-      if(wo.window->geometry() != geom)
-        wo.window->setGeometry(geom);
+      if(visible)
+      {
+        wo.window->show();
+        // Ask again now that the platform window exists. A tiling window
+        // manager is free to ignore a geometry set before the window is mapped,
+        // and on i3 the first output window stayed invisible until it was moved
+        // by one pixel; asking after show() is what makes it configure it.
+        if(wo.window->geometry() != geom)
+          wo.window->setGeometry(geom);
+      }
     }
   }
 
@@ -1131,6 +1186,11 @@ void MultiWindowNode::createOutput(score::gfx::OutputConfiguration conf)
 
 void MultiWindowNode::destroyOutput()
 {
+  // Destroying a window hides it (QWindowPrivate::destroy): that is not the
+  // user hiding it, and the outputs rebuilt next must open as they were.
+  for(auto& wo : m_windowOutputs)
+    QObject::disconnect(wo.visibleConnection);
+
   // Nothing to clean up if the rhi was never successfully created.
   if(!m_renderState || !m_renderState->rhi)
   {
