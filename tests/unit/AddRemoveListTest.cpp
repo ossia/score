@@ -6,7 +6,7 @@
 TEST_CASE("A channel list reports a change of its count both ways", "[widgets][audio]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext&) {
-    score::AddRemoveList list{"out_", {"left", "right", "sub", "rear"}, nullptr};
+    score::AddRemoveList list{"out ", {"left", "right", "sub", "rear"}, nullptr};
     std::vector<QStringList> reported;
     QObject::connect(&list, &score::AddRemoveList::changed, &list, [&] {
       reported.push_back(list.content());
@@ -19,7 +19,7 @@ TEST_CASE("A channel list reports a change of its count both ways", "[widgets][a
     reported.clear();
     list.setCount(3);
     REQUIRE(!reported.empty());
-    CHECK(reported.back() == QStringList{"left", "right", "out_2"});
+    CHECK(reported.back() == QStringList{"left", "right", "out 3"});
 
     reported.clear();
     list.setCount(3);

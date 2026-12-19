@@ -1,5 +1,6 @@
 #include <Audio/DummyInterface.hpp>
 #include <Audio/Settings/Model.hpp>
+#include <Audio/Settings/PortNames.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
 
@@ -100,6 +101,8 @@ Model::Model(
     : score::SettingsDelegateModel{k, nullptr}
 {
   score::setupDefaultSettings(set, Parameters::list(), *this);
+  m_InputNames = upgradePortNames(m_InputNames, QStringLiteral("in"));
+  m_OutputNames = upgradePortNames(m_OutputNames, QStringLiteral("out"));
   using namespace std::literals;
   if(m_Driver
      == Audio::AudioFactory::ConcreteKey::fromString(
