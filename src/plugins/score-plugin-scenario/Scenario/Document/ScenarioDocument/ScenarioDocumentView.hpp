@@ -24,6 +24,7 @@
 #include <verdigris>
 
 #include <functional>
+#include <optional>
 
 class QGraphicsView;
 class QObject;
@@ -86,6 +87,8 @@ public:
   score::BackgroundRenderer* currentBackground{};
   bool timebarPlaying{};
   bool timebarVisible{};
+  //! Where the play line is in the scene, when there is one.
+  std::optional<double> timebarX() const noexcept;
 
 public:
   void drawForeground(QPainter* painter, const QRectF& rect) override;

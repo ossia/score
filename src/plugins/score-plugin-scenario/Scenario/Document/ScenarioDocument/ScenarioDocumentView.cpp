@@ -136,16 +136,26 @@ QRectF ProcessGraphicsView::visibleRect() const noexcept
   return QRectF{this->mapToScene(vp.topLeft()), this->mapToScene(vp.bottomRight())};
 }
 
+std::optional<double> ProcessGraphicsView::timebarX() const noexcept
+{
+  if(!(timebarVisible && currentView && currentTimebar))
+    return std::nullopt;
+  const double pctg = currentTimebar->playPercentage();
+
+  // A fraction of the longest the interval can last when that is known,
+  // else of its nominal duration: IntervalPresenter::on_playPercentageChanged
+  // fills the same width.
+  const double whole
+      = currentView->infinite() ? currentView->defaultWidth() : currentView->maxWidth();
+  return currentView->mapToScene(pctg * whole, 0.).x();
+}
+
 void ProcessGraphicsView::drawForeground(QPainter* painter, const QRectF& rect)
 {
-  if(timebarVisible && currentView && currentTimebar)
+  if(const auto line = timebarX())
   {
-    auto pctg = currentTimebar->playPercentage();
-
-    auto x = pctg * currentView->defaultWidth();
-    double view_x = currentView->mapToScene(x, 0.).x();
-
-    if(x < rect.x() || x > rect.x() + rect.width())
+    const double view_x = *line;
+    if(view_x < rect.x() || view_x > rect.x() + rect.width())
       return;
 
     auto top = mapToScene(QPoint{0, 0}).y();

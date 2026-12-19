@@ -30,8 +30,12 @@ MoveProcess::MoveProcess(
     , m_oldId{processId}
     , m_newId{getStrongId(tgt.processes)}
     , m_oldSmall{src.smallView()}
+    , m_tgtSmall{tgt.smallView()}
     , m_oldFull{src.fullView()}
+    , m_tgtFull{tgt.fullView()}
     , m_addedSlot{addSlot}
+    , m_oldVisible{src.smallViewVisible()}
+    , m_tgtVisible{tgt.smallViewVisible()}
 {
   int i = 0;
   for(auto& e : src.fullView())
@@ -103,15 +107,14 @@ void MoveProcess::undo(const score::DocumentContext& ctx) const
   Process::ProcessModel& proc = tgt.processes.at(m_newId);
   moveProcess(tgt, src, proc, m_newId, m_oldId, ctx);
 
-  const bool nodal = proc.flags() & Process::ProcessFlags::TimeIndependent;
-  if(!nodal)
-  {
-    src.replaceSmallView(m_oldSmall);
-    src.replaceFullView(m_oldFull);
-    src.setSmallViewVisible(true);
-  }
-
-  // slot will be removed if it is empty
+  // Both intervals as they were: their slots, the nodal one included, its
+  // place and height, and whether they showed them.
+  src.replaceSmallView(m_oldSmall);
+  src.replaceFullView(m_oldFull);
+  src.setSmallViewVisible(m_oldVisible);
+  tgt.replaceSmallView(m_tgtSmall);
+  tgt.replaceFullView(m_tgtFull);
+  tgt.setSmallViewVisible(m_tgtVisible);
 }
 
 void MoveProcess::redo(const score::DocumentContext& ctx) const
@@ -137,12 +140,12 @@ void MoveProcess::redo(const score::DocumentContext& ctx) const
 void MoveProcess::serializeImpl(DataStreamInput& s) const
 {
   s << m_src << m_tgt << m_oldId << m_newId << m_oldSmall << m_oldFull << m_oldPos
-    << m_addedSlot;
+    << m_addedSlot << m_tgtSmall << m_tgtFull << m_oldVisible << m_tgtVisible;
 }
 
 void MoveProcess::deserializeImpl(DataStreamOutput& s)
 {
   s >> m_src >> m_tgt >> m_oldId >> m_newId >> m_oldSmall >> m_oldFull >> m_oldPos
-      >> m_addedSlot;
+      >> m_addedSlot >> m_tgtSmall >> m_tgtFull >> m_oldVisible >> m_tgtVisible;
 }
 }

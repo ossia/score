@@ -1,12 +1,17 @@
 // An interval's nodal slot goes with its last node, and only then, whatever
-// the slot's own list of processes says.
+// the slot's own list of processes says; undoing a move of a node gives both
+// intervals their slots back.
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Project.hpp>
 
+#include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddOnlyProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 
@@ -18,6 +23,7 @@
 namespace
 {
 const QString lfo_uuid = QStringLiteral("0b1b1816-c33e-4796-a16d-5aab27fe600f");
+const QString scenario_uuid = QStringLiteral("de035912-5b03-49a8-bc4d-b2cba68e21d9");
 
 int nodalSlot(const Scenario::IntervalModel& itv)
 {
@@ -100,5 +106,61 @@ TEST_CASE(
     remove(*doc, itv, *a);
     CHECK(nodalSlot(itv) == -1);
     CHECK_FALSE(hasFullNodalSlot(itv));
+  });
+}
+
+TEST_CASE(
+    "undoing a move between intervals gives both their slots back",
+    "[integration][scenario][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dctx = doc->context();
+    auto& itv = score::test::base_interval(*doc);
+    if(!dctx.app.interfaces<Process::ProcessFactoryList>().get(
+           UuidKey<Process::ProcessModel>::fromString(lfo_uuid)))
+      SKIP("LFO not built");
+    Scenario::ProcessModel* top{};
+    for(auto& p : itv.processes)
+      if(auto s = qobject_cast<Scenario::ProcessModel*>(&p))
+        top = s;
+    REQUIRE(top);
+    Scenario::IntervalModel* box{};
+    {
+      Scenario::Command::Macro m{new Scenario::Command::AddProcessInNewBoxMacro, dctx};
+      box = &m.createBox(*top, TimeVal::fromMsecs(500), TimeVal::fromMsecs(4500), 0.2);
+      m.commit();
+    }
+    CommandDispatcher<> disp{dctx.commandStack};
+
+    // In the box: the LFO, alone in its nodal slot, then a slot with a scenario.
+    auto addLfo = new Scenario::Command::AddOnlyProcessToInterval{
+        *box, UuidKey<Process::ProcessModel>::fromString(lfo_uuid), {}, QPointF{}};
+    disp.submit(addLfo);
+    const auto lfoId = addLfo->processId();
+    auto addS = new Scenario::Command::AddOnlyProcessToInterval{
+        *box, UuidKey<Process::ProcessModel>::fromString(scenario_uuid), {}, QPointF{}};
+    disp.submit(addS);
+    box->addSlot(Scenario::Slot{{addS->processId()}, addS->processId(), 50});
+    const auto srcSmall = box->smallView();
+    REQUIRE(srcSmall.size() == 2);
+    REQUIRE(srcSmall.front().nodal);
+    const auto tgtSmall = itv.smallView();
+    const bool tgtVisible = itv.smallViewVisible();
+
+    {
+      // As a drop moves it.
+      Scenario::Command::Macro m{new Scenario::Command::DropProcessInIntervalMacro, dctx};
+      m.moveProcess(*box, itv, lfoId);
+      m.commit();
+    }
+    // It was the box's only process without a time axis: its slot went.
+    CHECK(box->smallView().size() == 1);
+    doc->commandStack().undo();
+
+    CHECK(box->smallView() == srcSmall);
+    CHECK(itv.smallView() == tgtSmall);
+    CHECK(itv.smallViewVisible() == tgtVisible);
   });
 }

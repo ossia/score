@@ -193,6 +193,15 @@ void ProcessModel::setDurationAndShrink(const TimeVal& newDuration) noexcept
   return; // Disabled by Asana
 }
 
+void ProcessModel::setExclusive(bool b)
+{
+  if(b != m_exclusive)
+  {
+    m_exclusive = b;
+    exclusiveChanged(b);
+  }
+}
+
 Selection ProcessModel::selectableChildren() const noexcept
 {
   Selection objects;
