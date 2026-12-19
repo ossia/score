@@ -10,6 +10,7 @@
 
 #include <QApplication>
 
+#include <algorithm>
 #include <atomic>
 #include <memory>
 #include <QDebug>
@@ -17,6 +18,7 @@
 #include <QLocale>
 #include <QEventLoop>
 #include <QMessageBox>
+#include <QPointer>
 #include <QProgressDialog>
 #include <QTimer>
 
@@ -42,23 +44,25 @@ struct Import
   ColumnGroups groups;
 };
 
-//! The probe of @p file, read on a worker: the window goes on being drawn
-//! meanwhile, and says so when it lasts.
-std::optional<Probe> probeOnWorker(const Reader& reader, const QString& file, QString& error)
+//! What @p f returns, run on a worker: @p file is read meanwhile. The window
+//! goes on being drawn, without user input, and says so when it lasts.
+template <typename F>
+auto onWorker(const QString& file, F f) -> decltype(f())
 {
+  using R = decltype(f());
   struct Job
   {
-    const Reader* reader{};
-    QString path;
-    std::optional<Probe> probe;
-    QString error;
+    explicit Job(F f)
+        : f{std::move(f)}
+    {
+    }
+    F f;
+    std::optional<R> result;
     std::atomic_bool done{};
   };
-  auto job = std::make_shared<Job>();
-  job->reader = &reader;
-  job->path = file;
+  auto job = std::make_shared<Job>(std::move(f));
   score::TaskPool::instance().post([job] {
-    job->probe = job->reader->probe(job->path, job->error);
+    job->result.emplace(job->f());
     job->done.store(true, std::memory_order_release);
   });
 
@@ -83,8 +87,19 @@ std::optional<Probe> probeOnWorker(const Reader& reader, const QString& file, QS
   poll.start();
   if(!job->done.load(std::memory_order_acquire))
     loop.exec(QEventLoop::ExcludeUserInputEvents);
-  error = job->error;
-  return std::move(job->probe);
+  return std::move(*job->result);
+}
+
+//! The probe of @p file, read on a worker.
+std::optional<Probe> probeOnWorker(const Reader& reader, const QString& file, QString& error)
+{
+  auto [probe, err] = onWorker(file, [r = &reader, file] {
+    QString e;
+    auto p = r->probe(file, e);
+    return std::pair{std::move(p), std::move(e)};
+  });
+  error = std::move(err);
+  return std::move(probe);
 }
 
 //! How a dropped file is read: as its probe suggests, or as the user says in
@@ -176,11 +191,26 @@ void DropHandler::dropPath(
     return;
   auto& [recipe, embed, groups] = *import;
 
+  // What the file holds, read on a worker: whether it is too large to
+  // embed, and how long the box lasts
+  struct Measures
+  {
+    int64_t size{};
+    std::optional<int64_t> span;
+  };
+  const auto m = onWorker(file, [reader, file, recipe = recipe, sized = embed] {
+    Measures m;
+    if(sized)
+      m.size = reader->memoryEstimate(file, recipe);
+    m.span = reader->timeSpan(file, recipe);
+    return m;
+  });
+
   // Too large for the document: linked, and played from the file
   if(embed)
   {
     const int64_t budget = ctx.app.settings<Settings::Model>().memoryBudgetBytes();
-    if(const int64_t size = reader->memoryEstimate(file, recipe); size > budget)
+    if(const int64_t size = m.size; size > budget)
     {
       embed = false;
       const QLocale loc;
@@ -199,9 +229,16 @@ void DropHandler::dropPath(
   drop.creation.key = Metadata<ConcreteKey_k, ProcessModel>::get();
   drop.creation.prettyName = filename.basename;
   // Real times: the box lasts as long as the data. Rows at a rate have no
-  // duration of their own.
-  if(auto span = reader->timeSpan(file, recipe); span && *span > 0)
-    drop.duration = TimeVal::fromMsecs(double(*span) / 1e6);
+  // duration of their own. A time is infinite from
+  // ossia::time_value::infinite_min, about 52 years: a longer box does not
+  // exist, and its end is further than where it is dropped. Past about 13
+  // years the data is stretched over the box, as it follows the box.
+  if(m.span && *m.span > 0)
+  {
+    constexpr double longest = double(ossia::time_value::infinite_min / 4);
+    drop.duration = TimeVal{
+        int64_t(std::min(double(*m.span) * ossia::flicks_per_millisecond<double> / 1e6, longest))};
+  }
 
   drop.setup = [source = score::relativizeFilePath(file, ctx), recipe, embed,
                 groups](Process::ProcessModel& p, score::Dispatcher& disp) {
@@ -229,12 +266,13 @@ void NodeDropHandler::drop(
     const Process::ProcessModel& p, const score::FilePath& path,
     const score::DocumentContext& ctx) const
 {
-  auto* proc = qobject_cast<const ProcessModel*>(&p);
+  QPointer<const ProcessModel> proc = qobject_cast<const ProcessModel*>(&p);
   const Reader* reader = ctx.app.interfaces<ReaderList>().forPath(path.absolute);
   if(!proc || !reader)
     return;
   auto import = chooseImport(*reader, path.absolute, ctx, false);
-  if(!import)
+  // The probe and the dialog turn the event loop: the process may be gone
+  if(!import || !proc)
     return;
 
   // As the inspector changes the file: referenced. Embedding it would take

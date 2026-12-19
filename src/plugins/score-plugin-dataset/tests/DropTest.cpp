@@ -7,6 +7,7 @@
 
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
@@ -36,10 +37,13 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
+#include <QPointer>
+#include <QProgressDialog>
 #include <QUrl>
 
 #include <ossia/network/dataspace/dataspace.hpp>
 
+#include <Dataset/DropHandler.hpp>
 #include <Dataset/ImportDialog.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Readers/CSVReader.hpp>
@@ -280,6 +284,55 @@ void writeBigCsv(const QString& file)
     csv += QByteArray::number(i) + ".5," + QByteArray::number(i % 97) + "\n";
   write_file(file, csv);
 }
+}
+
+// 157 years of daily rows, as NOAA's Central Park temperatures: past about
+// 52 years a time is infinite, and a box that long broke the scenario's
+// invariants as it was created.
+TEST_CASE("Dataset drop: data of a century and more makes a finite box", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString project = canonical(dir.path());
+    auto* doc = project_document(ctx, project);
+    setDropSettings(ctx, false, false);
+    DialogAnswer none{[](QWidget& w) { w.close(); }};
+
+    // 31, 91 and 157 years. Over 292 years the span is not known in
+    // nanoseconds: the box has the default length then
+    for(const char* last : {"1900-01-01", "1960-01-01", "2026-12-11"})
+    {
+      INFO(last);
+      const QString file = project + "/" + QString::fromLatin1(last) + ".csv";
+      write_file(file, QByteArray("time,x\n1869-01-01,1\n") + last + ",2\n");
+
+      QMimeData mime;
+      mime.setUrls({QUrl::fromLocalFile(file)});
+      const auto drops = ctx.interfaces<Process::ProcessDropHandlerList>().getDrop(
+          mime, doc->context());
+      REQUIRE(drops.size() == 1);
+      REQUIRE(drops.front().duration);
+      const TimeVal d = *drops.front().duration;
+      CHECK(d > TimeVal::zero());
+      // Finite where it ends, dropped decades into the timeline
+      CHECK_FALSE((d + TimeVal::fromMsecs(30. * 365 * 86'400'000)).infinite());
+    }
+    // Shorter spans are as long as the data
+    {
+      const QString file = project + "/short.csv";
+      write_file(file, "time,x\n2000-01-01,1\n2010-01-01,2\n");
+      QMimeData mime;
+      mime.setUrls({QUrl::fromLocalFile(file)});
+      const auto drops = ctx.interfaces<Process::ProcessDropHandlerList>().getDrop(
+          mime, doc->context());
+      REQUIRE(drops.size() == 1);
+      REQUIRE(drops.front().duration);
+      CHECK(
+          std::abs(drops.front().duration->msec() - 3653. * 86'400'000.) < 1.);
+    }
+    CHECK_FALSE(none.asked);
+  });
 }
 
 TEST_CASE("Dataset drop: a file too large to embed is linked, and says so", "[dataset][drop]")
@@ -1456,5 +1509,199 @@ TEST_CASE("Dataset import dialog: the preview's headers and the summary line", "
       CHECK_FALSE(storage->isVisible());
       d->close();
     }
+  });
+}
+
+namespace
+{
+//! A file whose probe is quick and whose size and time span take long:
+//! they wait until released (or 5 s), noting the thread they run on.
+struct SlowSpanReader final : Reader
+{
+  SCORE_CONCRETE("4d9b6a20-8f1e-4c37-a5d2-1b7e9f3c6a85")
+public:
+  static inline std::atomic_bool released{};
+  static inline std::atomic_bool timedOut{};
+  static inline std::atomic<QThread*> spanThread{};
+  static inline std::atomic<QThread*> sizeThread{};
+
+  QString format() const noexcept override { return QStringLiteral("slowspan"); }
+  QSet<QString> extensions() const noexcept override
+  {
+    return {QStringLiteral("slowspan")};
+  }
+  std::optional<Probe> probe(const QString&, QString&) const override
+  {
+    Probe p;
+    p.names = {"t", "x"};
+    p.types = {ossia::val_type::FLOAT, ossia::val_type::FLOAT};
+    p.preview = {{"0", "1"}, {"2.5", "2"}};
+    p.suggested.format = format();
+    p.suggested.timeColumn = 0;
+    return p;
+  }
+  static void hold()
+  {
+    QElapsedTimer t;
+    t.start();
+    while(!released && t.elapsed() < 5000)
+      QThread::msleep(1);
+    timedOut = timedOut || !released;
+  }
+  std::optional<int64_t> timeSpan(const QString&, const Recipe&) const override
+  {
+    spanThread = QThread::currentThread();
+    hold();
+    return 2'500'000'000LL;
+  }
+  int64_t memoryEstimate(const QString&, const Recipe&) const override
+  {
+    sizeThread = QThread::currentThread();
+    hold();
+    return 64;
+  }
+  TablePtr read(const QString&, const Recipe&, Progress&, QString&) const override
+  {
+    TableBuilder b{1};
+    b.setName(0, "x");
+    b.time(0);
+    b.number(0, 1, false);
+    b.endRow();
+    b.time(2'500'000'000LL);
+    b.number(0, 2, false);
+    b.endRow();
+    return b.finalize();
+  }
+};
+}
+
+// The size of a file to embed and its time span (the box's length) are read
+// on a worker: the window goes on, says "Reading…" when it lasts, and the box
+// gets the span.
+TEST_CASE("Dataset drop: the size and time span of the file are read on a worker", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& readers = const_cast<ReaderList&>(ctx.interfaces<ReaderList>());
+    if(!readers.forFormat(QStringLiteral("slowspan")))
+      readers.insert(std::make_unique<SlowSpanReader>());
+    SlowSpanReader::released = false;
+    SlowSpanReader::timedOut = false;
+
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    const QString file = canonical(dir.path()) + "/long.slowspan";
+    write_file(file, "x");
+    setDropSettings(ctx, false, true);
+
+    // Runs on the GUI while the worker holds the span: the GUI turns
+    QString shown;
+    bool turned = false;
+    // The progress shows after a delay, longer on a loaded machine
+    QElapsedTimer since;
+    since.start();
+    QTimer poll;
+    poll.setInterval(20);
+    QObject::connect(&poll, &QTimer::timeout, [&] {
+      turned = true;
+      for(auto* w : QApplication::topLevelWidgets())
+        if(auto* p = qobject_cast<QProgressDialog*>(w); p && p->isVisible())
+          shown = p->labelText();
+      if(shown.isEmpty() && since.elapsed() < 4000)
+        return;
+      poll.stop();
+      SlowSpanReader::released = true;
+    });
+    poll.start();
+    const auto res = drop(*doc, file);
+    CHECK(turned);
+    CHECK_FALSE(SlowSpanReader::timedOut);
+    CHECK(shown == "Reading long.slowspan...");
+    CHECK(SlowSpanReader::spanThread.load() != QThread::currentThread());
+    CHECK(SlowSpanReader::sizeThread.load() != QThread::currentThread());
+    REQUIRE(res.datasets == 1);
+    REQUIRE(res.duration);
+    CHECK(*res.duration == TimeVal::fromMsecs(2500));
+    CHECK(res.dataset->storage() == StorageMode::Embedded);
+    REQUIRE(waitFor([&] { return ready(*res.dataset); }));
+    CHECK(res.dataset->table()->rows == 2);
+  });
+}
+
+namespace
+{
+//! Probes that wait until released (or 5 s).
+struct HeldProbeReader final : Reader
+{
+  SCORE_CONCRETE("9a3e5c71-2b8d-4f60-a1c4-7d0e6b9f2a38")
+public:
+  static inline std::atomic_bool released{};
+  static inline std::atomic_bool timedOut{};
+
+  QString format() const noexcept override { return QStringLiteral("heldprobe"); }
+  QSet<QString> extensions() const noexcept override
+  {
+    return {QStringLiteral("heldprobe")};
+  }
+  std::optional<Probe> probe(const QString&, QString&) const override
+  {
+    QElapsedTimer t;
+    t.start();
+    while(!released && t.elapsed() < 5000)
+      QThread::msleep(1);
+    timedOut = timedOut || !released;
+    Probe p;
+    p.names = {"x"};
+    p.preview = {{"1"}};
+    p.suggested.format = format();
+    return p;
+  }
+  TablePtr read(const QString&, const Recipe&, Progress&, QString& e) const override
+  {
+    e = QStringLiteral("not read in this test");
+    return {};
+  }
+};
+}
+
+// A file dropped on a Dataset's node is probed on a worker; the process
+// removed meanwhile, the drop does nothing.
+TEST_CASE("Dataset drop on a node: the process gone during the probe, nothing done", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& readers = const_cast<ReaderList&>(ctx.interfaces<ReaderList>());
+    if(!readers.forFormat(QStringLiteral("heldprobe")))
+      readers.insert(std::make_unique<HeldProbeReader>());
+    HeldProbeReader::released = false;
+    HeldProbeReader::timedOut = false;
+
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    setDropSettings(ctx, false, false);
+    const QString file = canonical(dir.path()) + "/late.heldprobe";
+    write_file(file, "x");
+    auto* proc = dynamic_cast<ProcessModel*>(
+        add_process(*doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+    REQUIRE(proc);
+    QPointer<ProcessModel> alive = proc;
+    auto& stack = doc->commandStack();
+    const auto id = proc->id();
+
+    // While the probe is out, the process is removed: then the probe ends
+    QTimer::singleShot(100, [&] {
+      CommandDispatcher<>{doc->context().commandStack}.submit(
+          new Scenario::Command::RemoveProcessFromInterval{base_interval(*doc), id});
+      HeldProbeReader::released = true;
+    });
+    const int before = stack.currentIndex();
+    NodeDropHandler{}.drop(
+        *proc, score::FilePath{file, file, "late.heldprobe", "late"}, doc->context());
+    CHECK_FALSE(alive);
+    CHECK_FALSE(HeldProbeReader::timedOut);
+    // The removal only
+    CHECK(stack.currentIndex() == before + 1);
   });
 }

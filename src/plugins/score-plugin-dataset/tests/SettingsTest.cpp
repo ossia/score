@@ -8,6 +8,8 @@
 #include <Process/Dataflow/Port.hpp>
 
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
 
 #include <Dataflow/Commands/EditConnection.hpp>
 
@@ -41,6 +43,7 @@
 #include <QToolButton>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QPointer>
 
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/ImportDialog.hpp>
@@ -98,6 +101,14 @@ void loadFile(score::Document& doc, ProcessModel& proc, const QString& path)
   disp.submit(new SetRecipe{proc, r});
   disp.submit(new SetSource{proc, path});
   REQUIRE(waitFor([&] { return proc.status() == ProcessModel::Status::Ready; }));
+}
+
+//! Browse… as the user does: the file is probed on a worker, and the change
+//! made once the probe is back.
+void chooseFile(SettingsTabs& tabs, const QString& path)
+{
+  tabs.setFile(path);
+  REQUIRE(waitFor([&] { return !tabs.choosingFile(); }));
 }
 
 void waitLoaded(ProcessModel& proc)
@@ -375,7 +386,7 @@ TEST_CASE(
 
     SettingsTabs inspector{data, dc, nullptr};
     const int before = stack.currentIndex();
-    inspector.setFile(second);
+    chooseFile(inspector, second);
     CHECK(stack.currentIndex() == before + 1);
     waitLoaded(data);
     secondRead();
@@ -396,7 +407,7 @@ TEST_CASE(
     waitLoaded(data);
     firstRead();
     CommandDispatcher<>{dc.commandStack}.submit(new SetStorage{data, StorageMode::Embedded});
-    inspector.setFile(second);
+    chooseFile(inspector, second);
     waitLoaded(data);
     CHECK(data.storage() == StorageMode::Reference);
     secondRead();
@@ -754,7 +765,7 @@ TEST_CASE(
     REQUIRE(waitFor([&] { return time->findText("y") >= 0; }));
 
     // The same columns: the settings stay
-    inspector.setFile(same);
+    chooseFile(inspector, same);
     CHECK(data.source() == same);
     CHECK(data.recipe() == r);
     waitLoaded(data);
@@ -763,7 +774,7 @@ TEST_CASE(
 
     // Other columns: as Browse… suggests for that file
     REQUIRE(waitFor([&] { return time->findText("y") >= 0; }));
-    inspector.setFile(other);
+    chooseFile(inspector, other);
     QString error;
     const auto probe = ctx.interfaces<ReaderList>().forPath(other)->probe(other, error);
     REQUIRE(probe);
@@ -804,7 +815,7 @@ TEST_CASE(
     REQUIRE(loadWhole);
     CHECK_FALSE(tooLarge->isVisibleTo(&inspector));
 
-    inspector.setFile(file);
+    chooseFile(inspector, file);
     REQUIRE(waitFor([&] { return data.status() != ProcessModel::Status::Loading; }));
     // Not read silently: an error, the size, and the choice
     CHECK(data.status() == ProcessModel::Status::Error);
@@ -999,7 +1010,7 @@ TEST_CASE("Dataset settings: one undo step per edit", "[dataset][settings]")
     const QString json = canonical(dir.path()) + "/other.json";
     write_file(json, R"([{"time":0,"v":1},{"time":0.5,"v":2}])");
     const int before = stack.currentIndex();
-    inspector.setFile(json);
+    chooseFile(inspector, json);
     CHECK(stack.currentIndex() == before + 1);
     CHECK(data.source() == json);
     CHECK(data.recipe().format == "json");
@@ -1682,6 +1693,165 @@ TEST_CASE(
   });
 }
 
+namespace
+{
+//! Probes that wait until released (or 5 s), noting the thread they run on.
+struct GateReader final : Reader
+{
+  SCORE_CONCRETE("0c7d2f61-4a8e-4f0b-b3d5-6e1a9c2b7f40")
+public:
+  static inline std::atomic_bool released{};
+  static inline std::atomic_bool timedOut{};
+  static inline std::atomic_int probes{};
+  static inline std::atomic<QThread*> thread{};
+
+  QString format() const noexcept override { return QStringLiteral("gate"); }
+  QSet<QString> extensions() const noexcept override { return {QStringLiteral("gate")}; }
+  std::optional<Probe> probe(const QString&, QString&) const override
+  {
+    probes++;
+    thread = QThread::currentThread();
+    QElapsedTimer t;
+    t.start();
+    while(!released && t.elapsed() < 5000)
+      QThread::msleep(1);
+    timedOut = timedOut || !released;
+    Probe p;
+    p.names = {"t", "x"};
+    p.preview = {{"0", "1"}};
+    p.suggested.format = format();
+    p.suggested.timeColumn = 0;
+    return p;
+  }
+  TablePtr read(const QString&, const Recipe&, Progress&, QString&) const override
+  {
+    TableBuilder b{1};
+    b.setName(0, "x");
+    for(int i = 0; i < 2; i++)
+    {
+      b.time(i * 1'000'000'000LL);
+      b.number(0, i + 1, true);
+      b.endRow();
+    }
+    return b.finalize();
+  }
+};
+
+void installGate(const score::GUIApplicationContext& ctx)
+{
+  auto& readers = const_cast<ReaderList&>(ctx.interfaces<ReaderList>());
+  if(!readers.forFormat(QStringLiteral("gate")))
+    readers.insert(std::make_unique<GateReader>());
+  GateReader::released = false;
+  GateReader::timedOut = false;
+  GateReader::probes = 0;
+  GateReader::thread = nullptr;
+}
+}
+
+// Browse…: the file chosen is probed on a worker. The chip says "Reading…"
+// meanwhile and nothing changes; then one step. An answer is dropped when a
+// newer file was chosen, when the process got another file meanwhile, and
+// when the process is gone.
+TEST_CASE(
+    "Dataset settings: a file chosen is probed on a worker, a stale answer dropped",
+    "[dataset][settings]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    installGate(ctx);
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString csv = canonical(dir.path()) + "/first.csv";
+    write_file(csv, "time,a\n0,1\n1,2\n");
+    const auto gate = [&](const char* name) {
+      const QString f = canonical(dir.path()) + "/" + name + ".gate";
+      write_file(f, "x");
+      return f;
+    };
+    const QString a = gate("a"), b = gate("b"), c = gate("c"), d = gate("d");
+
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& stack = doc->commandStack();
+    auto& data = addDataset(*doc);
+    loadFile(*doc, data, csv);
+    SettingsTabs tabs{data, dc, nullptr};
+    REQUIRE(waitFor([&] { return !tabs.busy(); }));
+    auto* chip = tabs.findChild<QToolButton*>("source");
+    REQUIRE(chip);
+
+    // Asked: back at once, the chip reading, nothing changed while the
+    // worker holds the probe and the GUI goes on
+    int before = stack.currentIndex();
+    QElapsedTimer t;
+    t.start();
+    tabs.setFile(a);
+    CHECK(t.elapsed() < 1000);
+    CHECK(tabs.choosingFile());
+    // The name of the file chosen, a busy bar under it
+    CHECK(chip->text() == "a.gate");
+    auto* reading = tabs.findChild<QWidget*>("reading");
+    REQUIRE(reading);
+    CHECK(reading->isVisibleTo(&tabs));
+    score::test::run_events_for(150);
+    CHECK(tabs.choosingFile());
+    CHECK(data.source() == csv);
+    CHECK(stack.currentIndex() == before);
+
+    // A newer choice: the first answer is dropped, the second is one step
+    tabs.setFile(b);
+    CHECK(chip->text() == "b.gate");
+    CHECK(reading->isVisibleTo(&tabs));
+    GateReader::released = true;
+    REQUIRE(waitFor([&] { return !tabs.choosingFile(); }));
+    score::test::run_events_for(100);
+    CHECK(data.source() == b);
+    CHECK(stack.currentIndex() == before + 1);
+    CHECK(chip->text() == "b.gate");
+    CHECK_FALSE(reading->isVisibleTo(&tabs));
+    CHECK(GateReader::thread.load() != QThread::currentThread());
+    CHECK_FALSE(GateReader::timedOut);
+    waitLoaded(data);
+
+    // The process gets another file while the probe is out: dropped
+    GateReader::released = false;
+    before = stack.currentIndex();
+    tabs.setFile(c);
+    CommandDispatcher<>{dc.commandStack}.submit(new SetSource{data, csv});
+    GateReader::released = true;
+    REQUIRE(waitFor([&] { return !tabs.choosingFile(); }));
+    score::test::run_events_for(100);
+    CHECK(data.source() == csv);
+    CHECK(stack.currentIndex() == before + 1);
+    waitLoaded(data);
+
+    // The process removed, its editor with it, while the probe is out
+    GateReader::released = false;
+    auto& other = addDataset(*doc);
+    auto* editor = new Editor{other, dc, nullptr};
+    QPointer<SettingsTabs> otherTabs = &editor->tabs();
+    otherTabs->setFile(d);
+    REQUIRE(otherTabs->choosingFile());
+    before = stack.currentIndex();
+    CommandDispatcher<>{dc.commandStack}.submit(new Scenario::Command::RemoveProcessFromInterval{
+        base_interval(*doc), other.id()});
+    CHECK(!otherTabs);
+    GateReader::released = true;
+    score::test::run_events_for(300);
+    CHECK(stack.currentIndex() == before + 1);
+    stack.undo();
+    auto& interval = base_interval(*doc);
+    ProcessModel* back{};
+    for(auto& p : interval.processes)
+      if(auto* ds = qobject_cast<ProcessModel*>(&p); ds && ds != &data)
+        back = ds;
+    REQUIRE(back);
+    CHECK(back->source().isEmpty());
+    CHECK_FALSE(GateReader::timedOut);
+  });
+}
+
 // A CSV file of 3000 columns over 400 short rows, 4.8 MB once read, its
 // times going back: it cannot be played from the file. Past a budget of
 // 1 MiB, "Load the whole file anyway" reads it, the checks of the reader
@@ -1711,7 +1881,7 @@ TEST_CASE("Dataset settings: a CSV file too large to stream loads whole when ask
     SettingsTabs inspector{data, doc->context(), nullptr};
     auto* loadWhole = inspector.findChild<QPushButton*>("loadWhole");
     REQUIRE(loadWhole);
-    inspector.setFile(file);
+    chooseFile(inspector, file);
     REQUIRE(waitFor([&] { return data.status() != ProcessModel::Status::Loading; }));
     CHECK(data.status() == ProcessModel::Status::Error);
     CHECK(data.wholeFileSize() > 1'000'000);
