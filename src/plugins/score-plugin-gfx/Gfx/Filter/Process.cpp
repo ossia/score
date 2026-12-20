@@ -236,14 +236,15 @@ Process::Descriptor ProcessFactory::descriptor(QString path) const noexcept
 }
 }
 
+// Exported: Threedim::RenderPipeline saves a ShaderSource too
 template <>
-void DataStreamReader::read(const Gfx::ShaderSource& p)
+SCORE_PLUGIN_GFX_EXPORT void DataStreamReader::read(const Gfx::ShaderSource& p)
 {
   m_stream << p.vertex << p.fragment;
 }
 
 template <>
-void DataStreamWriter::write(Gfx::ShaderSource& p)
+SCORE_PLUGIN_GFX_EXPORT void DataStreamWriter::write(Gfx::ShaderSource& p)
 {
   m_stream >> p.vertex >> p.fragment;
 }

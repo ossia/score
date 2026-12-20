@@ -473,8 +473,10 @@ struct GpuControlOuts
   }
 };
 
+// Not exported: instantiated by the plug-ins that define the nodes, and an
+// exported class template would have them import it from this one.
 template <typename T>
-struct SCORE_PLUGIN_AVND_EXPORT GpuNodeElements
+struct GpuNodeElements
 {
   [[no_unique_address]] oscr::soundfile_storage<T> soundfiles;
 

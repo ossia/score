@@ -63,7 +63,9 @@ public:
   // under -fvisibility-inlines-hidden; see the note on CSF::Model's
   // errorMessage — a cross-DSO PMF connect() otherwise fails with
   // 'signal not found'.
+#if !defined(_MSC_VER)
   SCORE_PLUGIN_GFX_EXPORT
+#endif
   void errorMessage(int arg_1, const QString& arg_2) const
       W_SIGNAL(errorMessage, arg_1, arg_2);
 
