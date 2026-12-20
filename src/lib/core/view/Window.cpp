@@ -2,6 +2,7 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "HelperPanelDelegate.hpp"
 
+#include <score/widgets/HelpInteraction.hpp>
 #include <score/actions/Menu.hpp>
 #include <score/application/ApplicationContext.hpp>
 #include <score/model/Skin.hpp>
@@ -23,12 +24,16 @@
 
 #include <QApplication>
 #include <QCloseEvent>
+#include <QContextMenuEvent>
 #include <QCursor>
 #include <QFontMetrics>
 #include <QGuiApplication>
+#include <QMenu>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
 #include <QScreen>
+#include <QSettings>
 #include <QSplitter>
 #include <QStyleOptionTitleBar>
 #include <QTabBar>
@@ -38,13 +43,13 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
-
-#include <algorithm>
 #include <qcoreevent.h>
 #include <qnamespace.h>
 
 #include <wobjectimpl.h>
 
+#include <algorithm>
+#include <memory>
 #include <set>
 W_OBJECT_IMPL(score::View)
 namespace score
@@ -127,6 +132,125 @@ public:
   }
 };
 
+//! Qt's overflow menu of a tool bar skips the actions given as widgets, and
+//! disables its button when those are all that overflow: the strip's panel
+//! buttons are widgets. A press on that button lists them instead.
+class OverflowMenu final : public QObject
+{
+public:
+  OverflowMenu(QToolBar* tb, QToolButton* button)
+      : QObject{button}
+      , m_toolbar{tb}
+  {
+    button->setEnabled(true);
+  }
+
+  bool eventFilter(QObject* obj, QEvent* e) override
+  {
+    auto button = static_cast<QToolButton*>(obj);
+    switch(e->type())
+    {
+      case QEvent::EnabledChange:
+        // Not shown as unavailable: something is behind it
+        if(!button->isEnabled())
+          QTimer::singleShot(0, button, [button] { button->setEnabled(true); });
+        break;
+      case QEvent::MouseButtonPress:
+        if(static_cast<QMouseEvent*>(e)->button() == Qt::LeftButton)
+        {
+          popup(*button);
+          return true;
+        }
+        break;
+      case QEvent::MouseButtonRelease:
+      case QEvent::MouseButtonDblClick:
+        return true;
+      default:
+        break;
+    }
+    return false;
+  }
+
+private:
+  void popup(QToolButton& button)
+  {
+    QMenu menu;
+    const QRect strip = m_toolbar->rect();
+    for(QAction* act : m_toolbar->actions())
+      if(auto btn = qobject_cast<QToolButton*>(m_toolbar->widgetForAction(act));
+         btn && btn != &button
+         && (btn->isHidden() || !strip.contains(btn->geometry())))
+      {
+        auto entry = menu.addAction(btn->icon(), btn->toolTip());
+        entry->setCheckable(btn->isCheckable());
+        entry->setChecked(btn->isChecked());
+        QObject::connect(entry, &QAction::triggered, btn, [btn] { btn->click(); });
+      }
+    if(!menu.isEmpty())
+      menu.exec(button.mapToGlobal(QPoint{button.width(), 0}));
+  }
+
+  QToolBar* m_toolbar{};
+};
+
+//! A column of panel buttons along a window edge
+class EdgeStrip : public QWidget
+{
+public:
+  explicit EdgeStrip(Qt::Edge edge)
+      : m_edge{edge}
+  {
+    setObjectName(edge == Qt::LeftEdge ? "LeftPanelStrip" : "RightPanelStrip");
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+    auto lay = new score::MarginLess<QVBoxLayout>{this};
+    lay->setContentsMargins(2, 6, 2, 6);
+    lay->setSpacing(2);
+  }
+
+  void addButtons(QToolBar* tb)
+  {
+    tb->setFloatable(false);
+    tb->setMovable(false);
+    tb->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+    QPalette pal = tb->palette();
+    pal.setColor(QPalette::Window, Qt::transparent);
+    tb->setPalette(pal);
+    // The panels that do not fit, behind a button that says so
+    if(auto more = tb->findChild<QToolButton*>(QStringLiteral("qt_toolbar_ext_button")))
+    {
+      score::setHelp(
+          more, tr("More panels"),
+          tr("More panels\nThe panels that do not fit on this edge of the window."));
+      // Qt's own overflow skips the buttons given as widgets, as these are: a
+      // menu of the ones the strip has no room for, that opens their panel
+      more->installEventFilter(new OverflowMenu{tb, more});
+    }
+    // The strip's menu on its buttons too, not only between them
+    tb->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(tb, &QWidget::customContextMenuRequested, this, [this, tb](QPoint pos) {
+      if(m_menu)
+        m_menu->popup(tb->mapToGlobal(pos));
+    });
+    layout()->addWidget(tb);
+    layout()->setAlignment(tb, Qt::AlignHCenter);
+  }
+
+  void paintEvent(QPaintEvent*) override
+  {
+    QPainter p{this};
+    p.fillRect(rect(), score::Skin::instance().Background2.main.brush);
+  }
+
+  void contextMenuEvent(QContextMenuEvent* ev) override
+  {
+    if(m_menu)
+      m_menu->popup(ev->globalPos());
+  }
+
+  QMenu* m_menu{};
+  Qt::Edge m_edge{};
+};
+
 class TitleBar : public QWidget
 {
 public:
@@ -204,15 +328,14 @@ View::View(QObject* parent)
   {
     auto leftLabel = new TitleBar;
     leftTabs = new FixedTabWidget;
-    // It does not fold away: a tab is always shown, and its button checked
-    leftTabs->setFoldable(false);
     connect(leftTabs, &FixedTabWidget::actionTriggered, this, [=](QAction* act, bool b) {
       leftLabel->setText(act->iconText());
     });
     ((QVBoxLayout*)leftTabs->layout())->insertWidget(0, topleftToolbar);
     ((QVBoxLayout*)leftTabs->layout())->insertWidget(1, leftLabel);
     // Breathing room on the window's edge, like the right pane's panels have
-    leftTabs->layout()->setContentsMargins(10, 10, 10, 10);
+    // On the line of the document's header and of the right pane's title
+    leftTabs->layout()->setContentsMargins(10, 0, 10, 10);
     leftTabs->layout()->setSpacing(6);
   }
 
@@ -331,28 +454,97 @@ View::View(QObject* parent)
     ((QVBoxLayout*)rightTabs->layout())->insertWidget(0, rightLabel);
   }
   totalWidg->addWidget(rightTabs);
-  // Unchecking the shown tab folds the pane away, like the bottom one
-  connect(
-      rightTabs, &FixedTabWidget::actionTriggered, this, [totalWidg](QAction*, bool ok) {
-    QList<int> sz = totalWidg->sizes();
-    if(sz.size() < 3)
-      return;
-    if(ok)
-    {
-      if(sz[2] <= 1)
+  // Unchecking the shown tab folds its pane away; checking one unfolds it
+  // to the width it had
+  const auto foldWith = [this](FixedTabWidget* tabs, QSplitter* sp, int index) {
+    auto width = std::make_shared<int>(score::scaledPixels(280));
+    connect(
+        tabs, &FixedTabWidget::actionTriggered, this,
+        [sp, index, width](QAction*, bool ok) {
+      QList<int> sz = sp->sizes();
+      if(sz.size() <= index)
+        return;
+      if(ok && sz[index] <= 1)
       {
-        sz[2] = 200;
-        totalWidg->setSizes(sz);
+        sz[index] = *width;
+        sp->setSizes(sz);
       }
-    }
-    else
-    {
-      sz[2] = 0;
-      totalWidg->setSizes(sz);
-    }
-  });
+      else if(!ok && sz[index] > 1)
+      {
+        *width = sz[index];
+        sz[index] = 0;
+        sp->setSizes(sz);
+      }
+    });
+  };
+  foldWith(leftTabs, totalWidg, 0);
+  foldWith(rightTabs, totalWidg, 2);
 
-  setCentralWidget(totalWidg);
+  // A pane folded or unfolded with the splitter handle: its button follows,
+  // so that it always says whether the pane is visible
+  const auto followSplitter = [](QSplitter* sp, int index, FixedTabWidget* tabs) {
+    connect(sp, &QSplitter::splitterMoved, tabs, [sp, index, tabs] {
+      const auto sz = sp->sizes();
+      if(sz.size() <= index)
+        return;
+      if(sz[index] <= 1)
+      {
+        if(auto act = tabs->actionGroup()->checkedAction())
+          act->setChecked(false);
+      }
+      else if(!tabs->actionGroup()->checkedAction())
+      {
+        if(auto act = tabs->actionFor(tabs->currentWidget()))
+          act->setChecked(true);
+      }
+    });
+  };
+  followSplitter(totalWidg, 0, leftTabs);
+  followSplitter(totalWidg, 2, rightTabs);
+  followSplitter(static_cast<QSplitter*>(centralDocumentWidget), 2, bottomTabs);
+
+  // The panel buttons run along the window's edges, outside the splitter:
+  // they stay where they are when a pane is folded away.
+  {
+    leftTabs->setSecondaryPriority(25);
+    auto left = new EdgeStrip{Qt::LeftEdge};
+    left->addButtons(leftTabs->detachButtons(Qt::LeftEdge));
+    auto right = new EdgeStrip{Qt::RightEdge};
+    right->addButtons(rightTabs->detachButtons(Qt::RightEdge));
+
+    showPanelNames = new QAction{tr("Show panel names"), this};
+    showPanelNames->setCheckable(true);
+    score::setHelp(
+        showPanelNames, tr("Show panel names"),
+        tr("Show panel names\nWrite the name of each panel beside its icon on the "
+           "window edges."));
+    connect(showPanelNames, &QAction::toggled, this, [this](bool show) {
+      for(auto tabs : {leftTabs, rightTabs})
+        tabs->setShowNames(show);
+      QSettings{}.setValue(QStringLiteral("Skin/PanelNames"), show);
+    });
+    for(auto strip : {left, right})
+    {
+      strip->m_menu = new QMenu{strip};
+      strip->m_menu->addAction(showPanelNames);
+    }
+    // Also on the left panels' buttons; the right pane's have menus of their
+    // own (where a process's editor goes)
+    connect(
+        leftTabs, &FixedTabWidget::tabContextMenuRequested, left,
+        [left](QWidget*, QPoint pos) { left->m_menu->popup(pos); });
+    showPanelNames->setChecked(
+        QSettings{}.value(QStringLiteral("Skin/PanelNames")).toBool());
+
+    auto window = new QWidget;
+    window->setObjectName("MainWindowContent");
+    auto lay = new score::MarginLess<QHBoxLayout>{window};
+    lay->addWidget(left);
+    lay->addWidget(totalWidg, 1);
+    lay->addWidget(right);
+    m_splitter = totalWidg;
+    setCentralWidget(window);
+  }
   connect(centralTabs, &QTabWidget::currentChanged, this, [&](int index) {
     static QMetaObject::Connection saved_connection;
     QObject::disconnect(saved_connection);
@@ -405,6 +597,9 @@ void View::setupPanel(PanelDelegate* v)
       ok = true;
       static HelperPanelDelegate hd(v->context());
       m_status = hd.status;
+      auto& windows = v->context().menus.get().at(score::Menus::Windows());
+      windows.menu()->addAction(showPanelNames);
+      windows.menu()->addSeparator();
       setupPanel(&hd);
     }
   }
@@ -470,7 +665,7 @@ void View::setupPanel(PanelDelegate* v)
 
 void View::allPanelsAdded()
 {
-  auto splitter = (RectSplitter*)centralWidget();
+  auto splitter = m_splitter;
 
   // Inspector tab: objects / inspector / help stacked vertically
   {

@@ -9,6 +9,7 @@
 #include <QVBoxLayout>
 #include <QWidget>
 
+#include <limits>
 #include <utility>
 #include <vector>
 #include <verdigris>
@@ -32,6 +33,17 @@ public:
   //! Whether clicking the shown tab's button unchecks it, for a pane that
   //! folds away when no tab is shown. Otherwise a tab always stays checked.
   void setFoldable(bool foldable);
+  //! The buttons in a column on a window edge, rather than in a row under
+  //! the tabs. The toolbar is taken out of the widget: the caller lays it out.
+  //! Names, when shown, read towards the content: bottom to top on the
+  //! left edge, top to bottom on the right one.
+  QToolBar* detachButtons(Qt::Edge edge);
+  //! Tabs whose priority is below this go to the far end of the buttons,
+  //! after a gap: the panels that are opened less often.
+  void setSecondaryPriority(int priority);
+  //! Draw each panel's name beside its icon on the buttons.
+  void setShowNames(bool show);
+  bool showNames() const noexcept;
   void setTab(int index);
   std::pair<int, QAction*>
   addTab(QWidget* widg, const score::PanelStatus& v, int index = -1);
@@ -62,6 +74,10 @@ private:
   QToolBar* m_buttons{};
   QStackedWidget m_stack;
   QActionGroup* m_actGrp{};
+  QAction* m_gap{};
   std::vector<std::pair<QWidget*, QAction*>> m_widgetActions;
+  int m_secondaryPriority{std::numeric_limits<int>::min()};
+  Qt::Edge m_edge{Qt::BottomEdge};
+  bool m_showNames{};
 };
 }

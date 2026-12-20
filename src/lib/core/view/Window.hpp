@@ -83,6 +83,8 @@ public:
   FixedTabWidget* bottomTabs{};
   QTabWidget* centralTabs{};
   QWidget* transportBar{};
+  //! Writes the panels' names on the buttons along the window edges
+  QAction* showPanelNames{};
 
   PanelDelegate* objectPanel{};
   PanelDelegate* inspectorPanel{};
@@ -97,6 +99,7 @@ private:
   std::vector<QPair<PanelDelegate*, QWidget*>> m_leftPanels;
   std::vector<QPair<PanelDelegate*, QWidget*>> m_rightPanels;
 
+  QSplitter* m_splitter{};
   Presenter* m_presenter{};
   QLabel* m_status{};
 };
