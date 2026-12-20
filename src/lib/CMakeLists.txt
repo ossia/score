@@ -381,6 +381,7 @@ set(HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/TimeMode.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/TimeSpinBox.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/TextLabel.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/WheelNeedsFocus.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/WidgetWrapper.hpp"
 
      "${3RDPARTY_FOLDER}/QProgressIndicator/QProgressIndicator.h"
@@ -580,6 +581,7 @@ set(SRCS
 "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/SelectionButton.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/Separator.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/SpinBoxes.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/WheelNeedsFocus.cpp"
 
 "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/ListNetworkAddresses.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/Platforms.cpp"

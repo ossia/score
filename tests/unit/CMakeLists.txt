@@ -2033,6 +2033,13 @@ if(TARGET score_plugin_avnd)
   target_link_libraries(test_unit_avnd_ui_edits PRIVATE ${QT_PREFIX}::GuiPrivate)
 endif()
 
+# The wheel over the inspector's fields scrolls it: they take the wheel only
+# once they have the focus. Real wheel events, through the platform.
+score_add_test(test_unit_wheel_needs_focus
+  SOURCES WheelNeedsFocusTest.cpp
+  GUI)
+target_link_libraries(test_unit_wheel_needs_focus PRIVATE ${QT_PREFIX}::GuiPrivate)
+
 # Execution side: the exec node is rebuilt in place, the setup context maps
 # every model port to its exec port, cables are re-made, and values set on
 # ports that appeared reach the object. Pulls in the avendish binding headers
