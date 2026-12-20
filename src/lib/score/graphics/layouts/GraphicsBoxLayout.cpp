@@ -155,6 +155,22 @@ static void shrinkFillingItems(const QList<QGraphicsItem*>& items)
       fill->fillWidth(0.);
 }
 
+//! The width of the column: that of its widest item, the ones that fill it
+//! measured at their smallest, and at least `minWidth`, e.g. the width a
+//! node's title gives it. Its filling items are given it before being stacked,
+//! as a wider item can be shorter, e.g. text that wraps on fewer lines.
+static double fillColumn(const QList<QGraphicsItem*>& items, double minWidth)
+{
+  shrinkFillingItems(items);
+  double max_w = 0.;
+  for(auto item : items)
+    max_w = std::max(max_w, item->boundingRect().width());
+  for(auto item : items)
+    if(auto fill = dynamic_cast<FillsWidth*>(item))
+      fill->fillWidth(std::max(max_w, minWidth));
+  return max_w;
+}
+
 void GraphicsVBoxLayout::layout()
 {
   const double x = 0 + m_padding;
@@ -162,15 +178,12 @@ void GraphicsVBoxLayout::layout()
 
   auto items = layoutItems(*this);
   updateChildrenRects(items);
-  shrinkFillingItems(items);
+  const double max_w = fillColumn(items, minimumWidth() - 2. * m_padding);
 
-  double max_w = 0.;
   bool first = true;
   for(auto item : std::as_const(items))
   {
     const auto r = item->boundingRect();
-    max_w = std::max(max_w, r.width());
-
     const auto item_y = y + (first ? m_padding : spacing());
     item->setPos(x, item_y);
     y = item_y + r.height();
@@ -248,16 +261,14 @@ void GraphicsSectionLayout::layout()
   updateTitleFont();
   auto items = layoutItems(*this);
   updateChildrenRects(items);
-  shrinkFillingItems(items);
+  const double max_w = fillColumn(items, minimumWidth() - 2. * m_padding);
 
   const double x = m_padding;
   double y = m_padding + titleHeight();
-  double max_w = 0.;
   bool first = true;
   for(auto item : std::as_const(items))
   {
     const auto r = item->boundingRect();
-    max_w = std::max(max_w, r.width());
     if(!first)
       y += spacing();
     item->setPos(x, y);
