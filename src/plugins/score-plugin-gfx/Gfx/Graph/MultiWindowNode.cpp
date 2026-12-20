@@ -295,12 +295,12 @@ public:
   void buildWindowPipeline(
       int index, score::gfx::RenderList& renderer, QRhiResourceUpdateBatch* res)
   {
-    if(index < 0 || index >= (int)m_perWindow.size())
+    if(!ossia::valid_index(index, m_perWindow))
       return;
 
     auto& rhi = *renderer.state.rhi;
     const auto& outputs = m_multiNode.windowOutputs();
-    if(index >= (int)outputs.size())
+    if(!ossia::valid_index(index, outputs))
       return;
 
     const auto& wo = outputs[index];
@@ -398,7 +398,7 @@ public:
 
   void releaseWindowPipeline(int index)
   {
-    if(index < 0 || index >= (int)m_perWindow.size())
+    if(!ossia::valid_index(index, m_perWindow))
       return;
 
     auto& pw = m_perWindow[index];
@@ -443,7 +443,7 @@ public:
   void renderToWindow(
       int windowIndex, score::gfx::RenderList& renderer, QRhiCommandBuffer& cb)
   {
-    if(windowIndex < 0 || windowIndex >= (int)m_perWindow.size())
+    if(!ossia::valid_index(windowIndex, m_perWindow))
       return;
 
     // Don't pre-allocate a batch here: renderSubRegion has early-return
@@ -462,7 +462,7 @@ private:
       QRhiResourceUpdateBatch*& res)
   {
     const auto& outputs = m_multiNode.windowOutputs();
-    if(index >= (int)outputs.size())
+    if(!ossia::valid_index(index, outputs))
       return;
 
     const auto& wo = outputs[index];
@@ -968,7 +968,7 @@ void MultiWindowNode::recreateOffscreenTarget()
 
 void MultiWindowNode::initWindowSwapChain(int index)
 {
-  if(index < 0 || index >= (int)m_windowOutputs.size())
+  if(!ossia::valid_index(index, m_windowOutputs))
     return;
   if(!m_renderState || !m_renderState->rhi)
     return;
@@ -1051,7 +1051,7 @@ void MultiWindowNode::initWindowSwapChain(int index)
 
 void MultiWindowNode::releaseWindowSwapChain(int index)
 {
-  if(index < 0 || index >= (int)m_windowOutputs.size())
+  if(!ossia::valid_index(index, m_windowOutputs))
     return;
   if(!m_renderState || !m_renderState->rhi)
     return;
@@ -1179,7 +1179,7 @@ void MultiWindowNode::createOutput(score::gfx::OutputConfiguration conf)
     // The upstream graph's size is governed by the offscreen target and
     // by setRenderSize(), independently of any window.
     wo.window->onResize = [this, i] {
-      if(i >= (int)m_windowOutputs.size())
+      if(!ossia::valid_index(i, m_windowOutputs))
         return;
       auto& w = m_windowOutputs[i];
       // No render pass descriptor: see initWindowSwapChain.

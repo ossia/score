@@ -32,6 +32,7 @@
 #include <core/document/DocumentPresenter.hpp>
 
 #include <ossia/detail/algorithms.hpp>
+#include <ossia/detail/math.hpp>
 #include <ossia/detail/ssize.hpp>
 
 #include <wobjectimpl.h>
@@ -600,7 +601,7 @@ void IntervalModel::removeSlot(int pos)
 
 const Slot* IntervalModel::findSmallViewSlot(int slot) const
 {
-  if(slot < std::ssize(m_smallView))
+  if(ossia::valid_index(slot, m_smallView))
     return &m_smallView[slot];
 
   return nullptr;
@@ -618,7 +619,7 @@ Slot& IntervalModel::getSmallViewSlot(int slot)
 
 const FullSlot* IntervalModel::findFullViewSlot(int slot) const
 {
-  if(slot < std::ssize(m_fullView))
+  if(ossia::valid_index(slot, m_fullView))
     return &m_fullView[slot];
 
   return nullptr;

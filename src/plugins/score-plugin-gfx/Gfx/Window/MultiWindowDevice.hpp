@@ -236,7 +236,7 @@ public:
             ossia::qt::run_async(&m_qtContext, [this, i, v = *val] {
               m_node->setWindowSize(i, QSize{(int)v[0], (int)v[1]});
             });
-            if(i < (int)m_perWindow.size())
+            if(ossia::valid_index(i, m_perWindow))
               update_viewport(m_perWindow[i]);
           }
         });

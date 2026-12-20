@@ -53,6 +53,7 @@
 #include <score_git_info.hpp>
 
 #include <ossia/detail/flat_map.hpp>
+#include <ossia/detail/math.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -1152,11 +1153,11 @@ public:
   int count() const override { return int(m_items.size()); }
   QLayoutItem* itemAt(int i) const override
   {
-    return i >= 0 && i < count() ? m_items[i] : nullptr;
+    return ossia::valid_index(i, m_items) ? m_items[i] : nullptr;
   }
   QLayoutItem* takeAt(int i) override
   {
-    if(i < 0 || i >= count())
+    if(!ossia::valid_index(i, m_items))
       return nullptr;
     auto item = m_items[i];
     m_items.erase(m_items.begin() + i);
@@ -1680,7 +1681,7 @@ int StartScreen::addPage(
 
 void StartScreen::setCurrentPage(int index)
 {
-  if(index >= 0 && index < int(m_pageFactories.size()))
+  if(ossia::valid_index(index, m_pageFactories))
   {
     if(auto make = std::exchange(m_pageFactories[index], {}))
       m_pages->widget(index)->layout()->addWidget(make());
