@@ -11,6 +11,7 @@
 #include <score/plugins/application/GUIApplicationPlugin.hpp>
 #include <score/plugins/documentdelegate/DocumentDelegateView.hpp>
 #include <score/plugins/panel/PanelDelegate.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/CursorTheme.hpp>
 #include <score/widgets/MarginLess.hpp>
 #include <score/widgets/SetIcons.hpp>
@@ -35,6 +36,7 @@
 #include <QFontMetrics>
 #include <QGuiApplication>
 #include <QMenu>
+#include <QMenuBar>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPushButton>
@@ -131,10 +133,13 @@ class BottomToolbarWidget : public QWidget
 public:
   void paintEvent(QPaintEvent* ev) override
   {
-    // The transport strip. Painted rather than left transparent, so that it
-    // follows the skin instead of showing whatever is behind the splitter.
+    // The transport strip, of the chrome around the documents, with a line
+    // above it. Painted rather than left transparent, so that it follows the
+    // skin instead of showing whatever is behind the splitter.
     QPainter p{this};
-    p.fillRect(rect(), score::Skin::instance().Background2.main.brush);
+    const auto s = score::surfaces(QApplication::palette());
+    p.fillRect(rect(), s.chrome);
+    p.fillRect(QRect{0, 0, width(), 1}, s.divider);
   }
 };
 
@@ -243,8 +248,12 @@ public:
 
   void paintEvent(QPaintEvent*) override
   {
+    // Of the chrome around the documents, a line on the side of the panes
     QPainter p{this};
-    p.fillRect(rect(), score::Skin::instance().Background2.main.brush);
+    const auto s = score::surfaces(QApplication::palette());
+    p.fillRect(rect(), s.chrome);
+    const int x = m_edge == Qt::LeftEdge ? width() - 1 : 0;
+    p.fillRect(QRect{x, 0, 1, height()}, s.divider);
   }
 
   void contextMenuEvent(QContextMenuEvent* ev) override
@@ -329,16 +338,39 @@ public:
       plus->hide();
   }
 
-  void paintEvent(QPaintEvent* e) override
+  void paintEvent(QPaintEvent*) override
   {
-    QTabBar::paintEvent(e);
-    const int cur = currentIndex();
-    if(cur < 0)
-      return;
+    // On the chrome; the current document's tab of the colour of its header
+    // below, as if continuing it, with an orange edge on top
     QPainter p{this};
-    // Light is the palette's orange
-    const QRect r = tabRect(cur);
-    p.fillRect(QRect{r.left(), r.top(), r.width(), 2}, palette().color(QPalette::Light));
+    const auto s = score::surfaces(QApplication::palette());
+    p.fillRect(rect(), s.chrome);
+    p.fillRect(QRect{0, height() - 1, width(), 1}, s.divider);
+    const int cur = currentIndex();
+    for(int i = 0; i < count(); i++)
+    {
+      QRect r = tabRect(i);
+      if(!r.intersects(rect()))
+        continue;
+      if(i == cur)
+      {
+        p.fillRect(r, s.header);
+        // Light is the palette's orange
+        p.fillRect(
+            QRect{r.left(), r.top(), r.width(), 2}, palette().color(QPalette::Light));
+      }
+      else
+      {
+        p.fillRect(QRect{r.right(), r.top() + 6, 1, r.height() - 12}, s.divider);
+      }
+      QRect text = r.adjusted(10, 0, -6, 0);
+      if(auto close = tabButton(i, QTabBar::RightSide))
+        text.setRight(close->geometry().left() - 4);
+      p.setPen(tabTextColor(i));
+      p.drawText(
+          text, Qt::AlignVCenter | Qt::AlignLeft,
+          fontMetrics().elidedText(tabText(i), Qt::ElideMiddle, text.width()));
+    }
   }
 };
 
@@ -391,6 +423,10 @@ public:
     }
 
     QPainter painter{this};
+    // A header band, as those of the documents
+    const auto s = score::surfaces(QApplication::palette());
+    painter.fillRect(rect(), s.header);
+    painter.fillRect(QRect{0, height() - 1, width(), 1}, s.divider);
     painter.setFont(m_font);
     painter.drawText(rect(), Qt::AlignCenter, m_text);
   }
@@ -426,6 +462,15 @@ View::View(QObject* parent)
   setTitle(*this, nullptr, false);
 
   score::setSkinIconSize(this, 24);
+
+  // The menu bar is of the chrome around the documents
+  score::onSkinChange(this, [this] {
+    auto bar = menuBar();
+    QPalette pal = bar->palette();
+    pal.setColor(QPalette::Window, score::surfaces(QApplication::palette()).chrome);
+    bar->setPalette(pal);
+    bar->setAutoFillBackground(true);
+  });
 
   // Only for the toolbars of add-ons: score's own tools are in the documents
   topleftToolbar = new QWidget;
@@ -578,9 +623,6 @@ View::View(QObject* parent)
 
     transportBar = new BottomToolbarWidget;
     new score::MarginLess<QGridLayout>{transportBar};
-    QPalette pal;
-    pal.setColor(QPalette::Window, Qt::blue);
-    transportBar->setPalette(pal);
     score::onSkinChange(transportBar, [tb = transportBar] {
       tb->setFixedHeight(score::scaledPixels(35));
     });

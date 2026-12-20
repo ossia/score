@@ -1,10 +1,12 @@
 #include "CentralViewStack.hpp"
 
 #include <score/model/Skin.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/MarginLess.hpp>
 
 #include <ossia/detail/math.hpp>
 
+#include <QApplication>
 #include <QContextMenuEvent>
 #include <QHBoxLayout>
 #include <QPainter>
@@ -256,6 +258,15 @@ public:
   }
 
   void resizeEvent(QResizeEvent*) override { relayout(); }
+
+  //! A header band, as the panes' titles, with a line below
+  void paintEvent(QPaintEvent*) override
+  {
+    QPainter p{this};
+    const auto s = score::surfaces(QApplication::palette());
+    p.fillRect(rect(), s.header);
+    p.fillRect(QRect{0, height() - 1, width(), 1}, s.divider);
+  }
 
   void relayout()
   {

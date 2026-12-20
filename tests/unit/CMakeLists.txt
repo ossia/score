@@ -111,6 +111,12 @@ score_add_test(test_unit_knob_geometry
   APP)
 
 # Graphics-view combo box: drop-down editor and free-value entry.
+# The window's surface levels and the checked tool buttons' tile
+score_add_test(test_unit_application_style_surfaces
+  SOURCES ApplicationStyleSurfacesTest.cpp
+  LIBS phantomstyle
+  GUI)
+
 score_add_test(test_unit_graphics_combo
   SOURCES GraphicsComboTest.cpp
   LIBS phantomstyle

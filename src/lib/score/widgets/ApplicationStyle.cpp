@@ -1,8 +1,14 @@
 #include "ApplicationStyle.hpp"
 
+#include <QAction>
+#include <QActionGroup>
+#include <QApplication>
 #include <QComboBox>
 #include <QFontMetrics>
+#include <QPainter>
+#include <QPalette>
 #include <QStyleOption>
+#include <QToolButton>
 #include <QWidget>
 #include <QtMath>
 
@@ -72,4 +78,91 @@ QSize ApplicationStyle::sizeFromContents(
   return sz;
 }
 
+namespace
+{
+//! A button that picks one of several (the current tool, the panel shown),
+//! rather than one that toggles a setting: only those sit on a tile, a
+//! toggle says it is on with its own icon.
+bool isChoice(const QWidget* widget) noexcept
+{
+  auto btn = qobject_cast<const QToolButton*>(widget);
+  if(!btn || !btn->defaultAction())
+    return false;
+  auto group = btn->defaultAction()->actionGroup();
+  return group && group->isExclusive();
+}
+}
+
+Surfaces surfaces(const QPalette& palette) noexcept
+{
+  const QColor w = palette.color(QPalette::Window);
+  const bool dark = w.lightnessF() < 0.5;
+  Surfaces s;
+  s.panel = w;
+  // The chrome stands apart from the panes by itself, without lines
+  s.chrome = dark ? w.darker(200) : w.darker(112);
+  s.header = dark ? w.darker(140) : w.darker(105);
+  s.divider = dark ? w.lighter(150) : w.darker(125);
+  return s;
+}
+
+void ApplicationStyle::drawPrimitive(
+    PrimitiveElement element, const QStyleOption* option, QPainter* painter,
+    const QWidget* widget) const
+{
+  if(element == PE_PanelMenuBar && option)
+  {
+    // The menu bar is of the chrome around the documents, to its end
+    painter->fillRect(option->rect, surfaces(QApplication::palette()).chrome);
+    return;
+  }
+  if(element == PE_PanelButtonTool && option && (option->state & State_On)
+     && (option->state & State_AutoRaise) && isChoice(widget))
+  {
+    // Light is the palette's orange
+    QColor tile = option->palette.color(QPalette::Light);
+    tile.setAlphaF(0.24);
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing);
+    painter->setPen(Qt::NoPen);
+    painter->setBrush(tile);
+    painter->drawRoundedRect(QRectF(option->rect).adjusted(1, 1, -1, -1), 4, 4);
+    painter->restore();
+    return;
+  }
+  QProxyStyle::drawPrimitive(element, option, painter, widget);
+}
+
+void ApplicationStyle::drawControl(
+    ControlElement element, const QStyleOption* option, QPainter* painter,
+    const QWidget* widget) const
+{
+  if(element == CE_MenuBarEmptyArea && option)
+  {
+    painter->fillRect(option->rect, surfaces(QApplication::palette()).chrome);
+    return;
+  }
+  if(element == CE_Splitter && option)
+  {
+    // A line between the panes, in the panes' colour around it: the handle
+    // is wider than the line only to be grabbed
+    const auto s = surfaces(QApplication::palette());
+    const QRect r = option->rect;
+    painter->fillRect(r, s.panel);
+    if(option->state & State_Horizontal)
+      painter->fillRect(QRect{r.center().x(), r.top(), 1, r.height()}, s.divider);
+    else
+      painter->fillRect(QRect{r.left(), r.center().y(), r.width(), 1}, s.divider);
+    return;
+  }
+  QProxyStyle::drawControl(element, option, painter, widget);
+}
+
+int ApplicationStyle::pixelMetric(
+    PixelMetric metric, const QStyleOption* option, const QWidget* widget) const
+{
+  if(metric == PM_SplitterWidth)
+    return 3;
+  return QProxyStyle::pixelMetric(metric, option, widget);
+}
 }
