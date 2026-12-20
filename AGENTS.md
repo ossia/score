@@ -28,6 +28,9 @@ Fix the layer that owns the behavior. Prove the result through the path the musi
 - Consider that tests will be ran under ASAN, UBSAN, TSAN.
 - Always validate assumptions against actual library source code (FFMPEG, Qt, libc++, etc.), never against memory. For performance, always benchmark and validate.
 - Avoid spurious allocations. Instead of allocating a temporary data structure that may grow large, for instance a vector as part of an algorithm, store the container and make sure its allocated memory gets reused as much as possible.
+- Order data members so that they pack: group them by alignment, largest first, and keep `bool`s, small enums and `std::optional` of small types together rather than between pointers or Qt handles. When adding members to a class, check its layout (`pahole -C Class lib.so` on a debug build) and do not open new padding holes.
+- Be const-correct and use `const` as much as possible: locals that are not modified, reference parameters, member functions, captured values. Do not drop a `const` only to `std::move` out of a local without measuring that it matters. Qt containers and value types (`QString`, `QByteArray`, `QList`, `QVariant`...) are implicitly shared: a non-const access to a shared instance detaches it with a deep copy, so read them through const references, `std::as_const` or `cbegin`/`constData`.
+- Before writing a small utility by hand, look for it in `ossia/detail/` (`math.hpp`, `algorithms.hpp`...) and `score/tools/`, and use it. For instance, bounds-check an index with `ossia::valid_index(i, container)` rather than `i >= 0 && i < (int)c.size()`; search with `ossia::find`, `ossia::contains`, `ossia::find_if`.
 
 ## From a bug report to a verified fix
 
