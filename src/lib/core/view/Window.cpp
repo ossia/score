@@ -3,19 +3,23 @@
 #include "HelperPanelDelegate.hpp"
 
 #include <score/widgets/HelpInteraction.hpp>
+#include <score/actions/ActionManager.hpp>
 #include <score/actions/Menu.hpp>
 #include <score/application/ApplicationContext.hpp>
+#include <score/application/GUIApplicationContext.hpp>
 #include <score/model/Skin.hpp>
 #include <score/plugins/application/GUIApplicationPlugin.hpp>
 #include <score/plugins/documentdelegate/DocumentDelegateView.hpp>
 #include <score/plugins/panel/PanelDelegate.hpp>
 #include <score/widgets/CursorTheme.hpp>
 #include <score/widgets/MarginLess.hpp>
+#include <score/widgets/SetIcons.hpp>
 #include <score/widgets/SingleLineEditorKeys.hpp>
 
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
 #include <core/document/DocumentView.hpp>
+#include <core/presenter/CoreActions.hpp>
 #include <core/presenter/Presenter.hpp>
 #include <core/view/FixedTabWidget.hpp>
 #include <core/view/Window.hpp>
@@ -26,6 +30,8 @@
 #include <QCloseEvent>
 #include <QContextMenuEvent>
 #include <QCursor>
+#include <QDir>
+#include <QFileInfo>
 #include <QFontMetrics>
 #include <QGuiApplication>
 #include <QMenu>
@@ -251,6 +257,105 @@ public:
   Qt::Edge m_edge{};
 };
 
+//! The open documents' tabs: the one being edited stands out, with an
+//! orange edge on top; the button for a new document follows the last tab.
+class DocumentTabBar final : public QTabBar
+{
+public:
+  DocumentTabBar()
+  {
+    connect(this, &QTabBar::currentChanged, this, [this] { recolor(); });
+  }
+
+  QToolButton* plus{};
+
+  void recolor()
+  {
+    const auto& pal = palette();
+    for(int i = 0; i < count(); i++)
+      setTabTextColor(
+          i, i == currentIndex() ? pal.color(QPalette::HighlightedText)
+                                 : pal.color(QPalette::WindowText).darker(130));
+  }
+
+  void placePlus()
+  {
+    if(!plus)
+      return;
+    auto host = plus->parentWidget();
+    if(!isVisible() || count() == 0 || !host)
+    {
+      plus->hide();
+      return;
+    }
+    // After the last tab, or at the end of the row, in the room kept for it,
+    // when the tabs scroll: never out of sight
+    const QRect last = tabRect(count() - 1);
+    const int x = std::min(
+        mapTo(host, QPoint{last.right(), 0}).x() + 4, host->width() - plus->width() - 2);
+    plus->move(x, mapTo(host, QPoint{}).y() + (height() - plus->height()) / 2);
+    plus->show();
+    plus->raise();
+  }
+
+  void tabInserted(int) override { recolor(); }
+  void tabRemoved(int) override { recolor(); }
+  void changeEvent(QEvent* e) override
+  {
+    if(e->type() == QEvent::PaletteChange)
+      recolor();
+    QTabBar::changeEvent(e);
+  }
+  void tabLayoutChange() override { placePlus(); }
+  void resizeEvent(QResizeEvent* e) override
+  {
+    QTabBar::resizeEvent(e);
+    placePlus();
+  }
+  void moveEvent(QMoveEvent* e) override
+  {
+    QTabBar::moveEvent(e);
+    placePlus();
+  }
+  void showEvent(QShowEvent* e) override
+  {
+    QTabBar::showEvent(e);
+    placePlus();
+  }
+  void hideEvent(QHideEvent* e) override
+  {
+    QTabBar::hideEvent(e);
+    if(plus)
+      plus->hide();
+  }
+
+  void paintEvent(QPaintEvent* e) override
+  {
+    QTabBar::paintEvent(e);
+    const int cur = currentIndex();
+    if(cur < 0)
+      return;
+    QPainter p{this};
+    // Light is the palette's orange
+    const QRect r = tabRect(cur);
+    p.fillRect(QRect{r.left(), r.top(), r.width(), 2}, palette().color(QPalette::Light));
+  }
+};
+
+class DocumentTabWidget final : public QTabWidget
+{
+public:
+  DocumentTabWidget()
+      : m_bar{new DocumentTabBar}
+  {
+    setTabBar(m_bar);
+  }
+  DocumentTabBar* bar() const noexcept { return m_bar; }
+
+private:
+  DocumentTabBar* m_bar{};
+};
+
 class TitleBar : public QWidget
 {
 public:
@@ -389,7 +494,8 @@ View::View(QObject* parent)
     centralDocumentWidget->setContentsMargins(0, 0, 0, 0);
 
     // auto lay = new score::MarginLess<QVBoxLayout>(centralDocumentWidget);
-    centralTabs = new QTabWidget;
+    auto docTabs = new DocumentTabWidget;
+    centralTabs = docTabs;
     centralTabs->setContentsMargins(0, 0, 0, 0);
     centralTabs->setMovable(false);
 
@@ -397,7 +503,76 @@ View::View(QObject* parent)
     centralTabs->setContentsMargins(0, 0, 0, 0);
     centralTabs->tabBar()->setDocumentMode(true);
     centralTabs->tabBar()->setDrawBase(false);
-    centralTabs->tabBar()->setAutoHide(true);
+    // Shown with a single document too: its name, the + and the close button
+    // stay where they are when a second one opens
+    centralTabs->tabBar()->setAutoHide(false);
+    centralTabs->tabBar()->setElideMode(Qt::ElideMiddle);
+    centralTabs->tabBar()->setExpanding(false);
+    {
+      // A new document, beside the open ones
+      auto newDoc = new QAction{tr("New document"), this};
+      score::setHelp(
+          newDoc, score::withShortcut(tr("New document"), QKeySequence::New),
+          score::withShortcut(tr("New document"), QKeySequence::New)
+              + tr("\nAn empty score, beside the open ones."));
+      connect(newDoc, &QAction::triggered, this, [] {
+        score::GUIAppContext().actions.action<Actions::New>().action()->trigger();
+      });
+      auto plus = new QToolButton;
+      plus->setObjectName("NewDocumentButton");
+      plus->setAutoRaise(true);
+      plus->setDefaultAction(newDoc);
+      score::setSkinIconSize(plus, 20);
+      // Deferred, as the icons need the application context
+      score::onSkinChange(plus, [newDoc] {
+        setIcons(
+            newDoc, QStringLiteral(":/icons/add_on.png"),
+            QStringLiteral(":/icons/add_on.png"), QStringLiteral(":/icons/add_off.png"),
+            QStringLiteral(":/icons/add_disabled.png"));
+      });
+      plus->setParent(centralTabs);
+      docTabs->bar()->plus = plus;
+      // The + keeps its room after the last tab: the tabs are elided first
+      auto room = new QWidget;
+      docTabs->setCornerWidget(room, Qt::TopRightCorner);
+      score::onSkinChange(room, [room, plus] {
+        room->setFixedSize(plus->sizeHint().width() + 8, 1);
+      });
+    }
+
+    // Ctrl+Tab and Ctrl+Shift+Tab go through the open documents
+    const auto cycle = [this](int dir) {
+      const int n = centralTabs->count();
+      if(n > 1)
+        centralTabs->setCurrentIndex((centralTabs->currentIndex() + dir + n) % n);
+    };
+    nextDocument = new QAction{tr("Next document"), this};
+    nextDocument->setShortcut(QKeySequence::NextChild);
+    score::setHelp(
+        nextDocument, score::withShortcut(tr("Next document"), QKeySequence::NextChild),
+        score::withShortcut(tr("Next document"), QKeySequence::NextChild)
+            + tr("\nShow the open document after this one."));
+    nextDocument->setShortcutContext(Qt::ApplicationShortcut);
+    connect(nextDocument, &QAction::triggered, this, [cycle] { cycle(1); });
+    previousDocument = new QAction{tr("Previous document"), this};
+    previousDocument->setShortcut(QKeySequence::PreviousChild);
+    score::setHelp(
+        previousDocument,
+        score::withShortcut(tr("Previous document"), QKeySequence::PreviousChild),
+        score::withShortcut(tr("Previous document"), QKeySequence::PreviousChild)
+            + tr("\nShow the open document before this one."));
+    previousDocument->setShortcutContext(Qt::ApplicationShortcut);
+    connect(previousDocument, &QAction::triggered, this, [cycle] { cycle(-1); });
+    addAction(nextDocument);
+    addAction(previousDocument);
+    // Each tab's tooltip is its file: the help is the bar's
+    centralTabs->tabBar()->setStatusTip(
+        tr("Open documents\nThe shown one is underlined. %1 and %2 go through them.")
+            .arg(
+                QKeySequence{QKeySequence::NextChild}.toString(QKeySequence::NativeText),
+                QKeySequence{QKeySequence::PreviousChild}.toString(
+                    QKeySequence::NativeText)));
+    centralTabs->tabBar()->setWhatsThis(centralTabs->tabBar()->statusTip());
     // centralTabs->setSizePolicy(QSizePolicy::Minimum,QSizePolicy::Minimum);
     rs->addWidget(centralTabs);
 
@@ -583,10 +758,80 @@ void View::addDocumentView(DocumentView* doc)
   doc->setParent(this);
   auto widg = doc->widget();
   m_documents.insert(std::make_pair(widg, doc));
-  centralTabs->addTab(widg, doc->document().metadata().fileName());
+  centralTabs->addTab(widg, {});
+  // Another document may now share its name
+  updateDocumentTabs();
+  // A dot on the tab of a document with changes to save
+  connect(
+      &doc->document().commandStack(), &score::CommandStack::saveIndexChanged, doc,
+      [this, doc] { updateDocumentTab(*doc); });
   centralTabs->setCurrentIndex(centralTabs->count() - 1);
   centralTabs->setTabsClosable(true);
   sizeChanged(size());
+}
+
+void View::updateDocumentTab(DocumentView& doc)
+{
+  const int index = centralTabs->indexOf(doc.widget());
+  if(index == -1)
+    return;
+
+  // The file's name without score's extension, and its folder when another
+  // open file has the same name; the whole path in the tooltip. A document
+  // never saved has no folder: "Untitled", numbered in the order of the tabs.
+  const auto fileOf = [](const DocumentView& d) {
+    return d.document().metadata().fileName();
+  };
+  const auto untitled = [](const QString& path) {
+    return !path.contains(QLatin1Char('/')) && !path.contains(QLatin1Char('\\'));
+  };
+  const auto nameOf = [](const QString& path) {
+    QString name = QFileInfo{path}.fileName();
+    for(const auto ext : {QLatin1String(".scorebin"), QLatin1String(".scorejson"),
+                          QLatin1String(".score")})
+      if(name.endsWith(ext, Qt::CaseInsensitive))
+      {
+        name.chop(ext.size());
+        break;
+      }
+    return name.isEmpty() ? path : name;
+  };
+  const QString path = fileOf(doc);
+  QString name;
+  if(untitled(path))
+  {
+    int rank = 0;
+    for(int i = 0; i <= index; i++)
+      if(auto it = m_documents.find(centralTabs->widget(i));
+         it != m_documents.end() && untitled(fileOf(*it->second)))
+        rank++;
+    name = rank > 1 ? tr("Untitled %1").arg(rank) : tr("Untitled");
+  }
+  else
+  {
+    name = nameOf(path);
+    for(const auto& [w, other] : m_documents)
+    {
+      const QString otherPath = fileOf(*other);
+      if(other != &doc && !untitled(otherPath) && nameOf(otherPath) == name)
+      {
+        const QString folder = QFileInfo{path}.dir().dirName();
+        if(!folder.isEmpty())
+          name += QStringLiteral(" \u2014 ") + folder;
+        break;
+      }
+    }
+  }
+  if(!doc.document().commandStack().isAtSavedIndex())
+    name += QStringLiteral(" \u25CF");
+  centralTabs->setTabText(index, name);
+  centralTabs->setTabToolTip(index, QDir::toNativeSeparators(path));
+}
+
+void View::updateDocumentTabs()
+{
+  for(const auto& [w, doc] : m_documents)
+    updateDocumentTab(*doc);
 }
 
 void View::setupPanel(PanelDelegate* v)
@@ -600,6 +845,9 @@ void View::setupPanel(PanelDelegate* v)
       static HelperPanelDelegate hd(v->context());
       m_status = hd.status;
       auto& windows = v->context().menus.get().at(score::Menus::Windows());
+      windows.menu()->addAction(nextDocument);
+      windows.menu()->addAction(previousDocument);
+      windows.menu()->addSeparator();
       windows.menu()->addAction(showPanelNames);
       windows.menu()->addSeparator();
       setupPanel(&hd);
@@ -746,6 +994,7 @@ void View::closeDocument(DocumentView* doc)
       m_documents.erase(widg);
 
       centralTabs->removeTab(i);
+      updateDocumentTabs();
       return;
     }
   }
@@ -771,21 +1020,10 @@ void View::closeEvent(QCloseEvent* ev)
 
 void View::on_fileNameChanged(DocumentView* d, const QString& newName)
 {
-  for(int i = 0; i < centralTabs->count(); i++)
-  {
-    if(d->widget() == centralTabs->widget(i))
-    {
-      QString n = newName;
-      while(n.contains("/"))
-      {
-        n.remove(0, n.indexOf("/") + 1);
-      }
-      n.truncate(n.lastIndexOf("."));
-      centralTabs->setTabText(i, n);
-      setTitle(*this, &d->document(), false);
-      return;
-    }
-  }
+  if(centralTabs->indexOf(d->widget()) == -1)
+    return;
+  updateDocumentTabs();
+  setTitle(*this, &d->document(), !d->document().commandStack().isAtSavedIndex());
 }
 
 void View::changeEvent(QEvent* ev)

@@ -64,6 +64,7 @@ public:
   const Id<DocumentModel>& id() const noexcept;
 
   CommandStack& commandStack() noexcept { return m_commandStack; }
+  const CommandStack& commandStack() const noexcept { return m_commandStack; }
 
   SelectionStack& selectionStack() noexcept { return m_selectionStack; }
 
