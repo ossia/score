@@ -11,6 +11,7 @@
 #include <score/widgets/ClearLayout.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/MarginLess.hpp>
+#include <score/widgets/WheelNeedsFocus.hpp>
 
 #include <QVBoxLayout>
 
@@ -31,6 +32,8 @@ PanelDelegate::PanelDelegate(const score::GUIApplicationContext& ctx)
   m_widget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
   m_widget->setMinimumHeight(200);
   m_widget->setMinimumWidth(200);
+  // Scrolling the inspector over its fields edits none of them
+  score::setWheelNeedsFocus(*m_widget);
 
   score::setHelp(
       m_widget,
