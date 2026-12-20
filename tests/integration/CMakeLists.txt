@@ -2588,6 +2588,12 @@ if(TARGET score_plugin_engine AND TARGET score_plugin_gfx AND TARGET score_plugi
             score_plugin_recording score_plugin_audio)
 endif()
 
+# The tabs of the open documents
+score_add_test(test_integration_document_tabs
+  SOURCES DocumentTabsTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process)
+
 score_add_test(test_integration_view_mode_switch_zoom
   SOURCES ViewModeSwitchZoomTest.cpp
   GUI

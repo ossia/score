@@ -48,6 +48,9 @@ public:
 
   void addDocumentView(score::DocumentView*);
   void setupPanel(PanelDelegate* v);
+  //! The document's tab: its file name, and a dot when it has changes to save
+  void updateDocumentTab(score::DocumentView& doc);
+  void updateDocumentTabs();
 
   void closeDocument(score::DocumentView* doc);
   void restoreLayout();
@@ -85,6 +88,9 @@ public:
   QWidget* transportBar{};
   //! Writes the panels' names on the buttons along the window edges
   QAction* showPanelNames{};
+  //! Ctrl+Tab, Ctrl+Shift+Tab: through the open documents
+  QAction* nextDocument{};
+  QAction* previousDocument{};
 
   PanelDelegate* objectPanel{};
   PanelDelegate* inspectorPanel{};
