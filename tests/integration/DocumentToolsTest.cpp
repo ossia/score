@@ -21,6 +21,7 @@
 #include <QAction>
 #include <QFontMetrics>
 #include <QApplication>
+#include <QLabel>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPointer>
@@ -291,6 +292,74 @@ TEST_CASE(
       CHECK(picked->isChecked());
 
       window->showPanelNames->setChecked(false);
+    }
+
+    SECTION("The engine button opens a menu with the engine's state and the restart")
+    {
+      QAction* engine{};
+      QToolButton* button{};
+      for(auto bar : window->transportBar->findChildren<QToolBar*>())
+        for(auto act : bar->actions())
+          if(act->objectName() == "AudioEngine")
+          {
+            engine = act;
+            button = qobject_cast<QToolButton*>(bar->widgetForAction(act));
+          }
+      REQUIRE(engine);
+      REQUIRE(button);
+      REQUIRE(engine->menu());
+      CHECK(button->popupMode() == QToolButton::InstantPopup);
+
+      // Opened as a click does; what it lists, taken while it is shown
+      const auto open = [&](const QString& pick = {}) {
+        QStringList shown;
+        bool status = false;
+        QTimer poll;
+        poll.setInterval(20);
+        QObject::connect(&poll, &QTimer::timeout, [&] {
+          auto menu = engine->menu();
+          if(!menu->isVisible())
+            return;
+          poll.stop();
+          const auto acts = menu->actions();
+          // The engine's state first, to read, not to click
+          status = !acts.isEmpty() && !acts.front()->isEnabled();
+          for(auto act : acts)
+          {
+            shown.push_back(act->text());
+            if(!pick.isEmpty() && act->text() == pick)
+            {
+              menu->close();
+              act->trigger();
+              return;
+            }
+          }
+          menu->close();
+        });
+        poll.start();
+        // What a click on it does; returns when the menu closes
+        button->showMenu();
+        score::test::settle();
+        CHECK(status);
+        return shown;
+      };
+      static const QRegularExpression running{QStringLiteral(R"(^\d+ Hz, \d+ frames$)")};
+      const auto runs = [](const QStringList& shown) {
+        return !shown.isEmpty() && running.match(shown.front()).hasMatch();
+      };
+
+      const auto first = open();
+      INFO(first.join(" | ").toStdString());
+      REQUIRE(!first.isEmpty());
+      CHECK((runs(first) || first.front() == "Stopped"));
+      CHECK(first.contains("Restart Audio"));
+
+      // The restart from there: the engine runs after it
+      open("Restart Audio");
+      CHECK(score::test::wait_until([&] { return runs(open()); }, 10000));
+      // Nothing written beside the volume any more: it is in the menu
+      for(auto label : window->transportBar->findChildren<QLabel*>())
+        CHECK(!label->isVisible());
     }
 
     SECTION("Musical mode is also in the time display's menu")

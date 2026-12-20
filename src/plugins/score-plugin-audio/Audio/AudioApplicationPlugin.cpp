@@ -1,7 +1,5 @@
 #include "AudioApplicationPlugin.hpp"
 
-#include <QSignalBlocker>
-
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
 #include <Scenario/Application/ScenarioActions.hpp>
@@ -11,8 +9,8 @@
 #include <Audio/AudioTick.hpp>
 #include <Audio/Settings/Model.hpp>
 
-#include <score/model/Skin.hpp>
 #include <score/actions/ActionManager.hpp>
+#include <score/model/Skin.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/ControlWidgets.hpp>
 #include <score/widgets/HelpInteraction.hpp>
@@ -23,16 +21,17 @@
 #include <core/document/Document.hpp>
 #include <core/presenter/DocumentManager.hpp>
 
-#include <ossia/detail/thread.hpp>
 #include <ossia/audio/audio_engine.hpp>
 #include <ossia/audio/audio_protocol.hpp>
+#include <ossia/detail/thread.hpp>
 
 #include <QDebug>
 #include <QLibraryInfo>
+#include <QMenu>
+#include <QSignalBlocker>
 #include <QTimer>
-#include <QVersionNumber>
-#include <QLabel>
 #include <QToolBar>
+#include <QVersionNumber>
 
 #include <wobjectimpl.h>
 
@@ -234,43 +233,96 @@ void ApplicationPlugin::followDeviceRate()
 
 void ApplicationPlugin::updateDeviceRate()
 {
-  if(!m_deviceRate)
-    return;
   const auto& set = context.settings<Audio::Settings::Model>();
   const int rate = set.getRate(), saved = set.savedRate();
-  const bool shown = audio && saved > 0 && rate != saved;
-  if(shown == m_deviceRateAction->isVisible() && (!shown || m_deviceRate->property("rate").toInt() == rate))
+  // The device runs at a rate another program set: the engine follows it
+  const int shown = audio && saved > 0 && rate != saved ? rate : 0;
+  if(shown == m_shownRate)
     return;
-  m_deviceRateAction->setVisible(shown);
-  m_deviceRate->setProperty("rate", rate);
-  m_deviceRate->setText(tr("%1 Hz").arg(rate));
-  m_deviceRate->setToolTip(
-      tr("The audio device runs at %1 Hz, set by another program using it: "
-         "the engine follows it. Your setting, %2 Hz, is asked for again at the "
-         "next start.")
-          .arg(rate)
-          .arg(saved));
+  m_shownRate = shown;
+  updateEngineStatus();
 }
 
 void ApplicationPlugin::updateXruns()
 {
-  if(!m_xruns)
-    return;
   const int64_t n = audio ? audio->xruns.load(std::memory_order_relaxed) : 0;
   if(n == m_shownXruns)
     return;
   m_shownXruns = n;
-  m_xrunsAction->setVisible(n > 0);
-  m_xruns->setText(n == 1 ? tr("1 dropout") : tr("%1 dropouts").arg(n));
+  updateEngineStatus();
+}
+
+std::pair<int, int> ApplicationPlugin::engineFormat() const noexcept
+{
+  // What the driver gave, or what was asked for when it does not say. Not
+  // before an engine runs: the settings are not there yet when the toolbar
+  // is made.
+  if(!audio)
+    return {};
+  const auto& set = context.settings<Audio::Settings::Model>();
+  const int rate
+      = audio->effective_sample_rate > 0 ? audio->effective_sample_rate : set.getRate();
+  const int frames = audio->effective_buffer_size > 0 ? audio->effective_buffer_size
+                                                      : set.getBufferSize();
+  return {rate, frames};
+}
+
+void ApplicationPlugin::updateEngineStatus()
+{
+  if(!m_engineAct)
+    return;
+  QStringList status;
+  const auto [rate, frames] = engineFormat();
+  status.push_back(
+      audio ? tr("Audio engine: %1 Hz, %2 frames").arg(rate).arg(frames)
+            : tr("Audio engine: stopped"));
+  if(m_shownRate > 0)
+    status.push_back(
+        tr("The device runs at %1 Hz, set by another program").arg(m_shownRate));
+  if(m_shownXruns > 0)
+    status.push_back(
+        m_shownXruns == 1 ? tr("1 dropout") : tr("%1 dropouts").arg(m_shownXruns));
+  score::setHelp(
+      m_engineAct, status.join(QChar('\n')),
+      tr("Audio engine\n%1\nIts menu restarts it.").arg(status.join(QChar('\n'))));
+}
+
+void ApplicationPlugin::fillEngineMenu(QMenu& menu)
+{
+  menu.clear();
+  const auto info = [&menu](const QString& text, const QString& tip) {
+    auto act = menu.addAction(text);
+    act->setEnabled(false);
+    act->setToolTip(tip);
+    act->setStatusTip(tip);
+  };
+
   if(audio)
-    m_xruns->setToolTip(
-        tr("Buffer under- or overruns reported by the audio driver since the engine "
-           "started.\nPeriod: %1 frames at %2 Hz.\nLatency: %3 frames in, %4 frames "
-           "out.\nA larger buffer size makes them less likely.")
-            .arg(audio->effective_buffer_size)
-            .arg(audio->effective_sample_rate)
+    info(
+        tr("%1 Hz, %2 frames").arg(engineFormat().first).arg(engineFormat().second),
+        tr("Latency: %1 frames in, %2 frames out.")
             .arg(audio->effective_input_latency.load())
             .arg(audio->effective_output_latency.load()));
+  else
+    info(tr("Stopped"), {});
+
+  if(m_shownRate > 0)
+  {
+    const auto& set = context.settings<Audio::Settings::Model>();
+    info(
+        tr("The device runs at %1 Hz, set by another program").arg(m_shownRate),
+        tr("The engine follows it. Your setting, %1 Hz, is asked for again at the "
+           "next start.")
+            .arg(set.savedRate()));
+  }
+  if(m_shownXruns > 0)
+    info(
+        m_shownXruns == 1 ? tr("1 dropout") : tr("%1 dropouts").arg(m_shownXruns),
+        tr("Buffer under- or overruns reported by the audio driver since the engine "
+           "started. A larger buffer size makes them less likely."));
+
+  menu.addSeparator();
+  menu.addAction(m_audioEngineAct);
 }
 
 void ApplicationPlugin::reap_previous_engines()
@@ -299,17 +351,29 @@ score::GUIElements ApplicationPlugin::makeGUIElements()
   auto& toolbars = e.toolbars;
 
   // The toolbar with the volume control
+  // Restarting, from the engine button's menu
   m_audioEngineAct = new QAction{tr("Restart Audio"), this};
-  // The main window looks it up by this name to show it with the panel tabs
-  m_audioEngineAct->setObjectName(QStringLiteral("AudioEngine"));
-  m_audioEngineAct->setCheckable(true);
-  m_audioEngineAct->setChecked(bool(audio));
   score::setHelp(m_audioEngineAct, "Restart the audio engine");
 
+  // The engine button: whether the engine runs, and a menu with its rate,
+  // its dropouts and the restart. The main window looks it up by this name
+  // to put it at the right end of the transport.
+  m_engineAct = new QAction{tr("Audio engine"), this};
+  m_engineAct->setObjectName(QStringLiteral("AudioEngine"));
+  m_engineAct->setCheckable(true);
+  m_engineAct->setChecked(bool(audio));
   setIcons(
-      m_audioEngineAct, QStringLiteral(":/icons/engine_on.png"),
+      m_engineAct, QStringLiteral(":/icons/engine_on.png"),
       QStringLiteral(":/icons/engine_off.png"),
       QStringLiteral(":/icons/engine_disabled.png"), false);
+  {
+    auto menu = new QMenu;
+    menu->setToolTipsVisible(true);
+    connect(m_engineAct, &QObject::destroyed, menu, &QObject::deleteLater);
+    connect(menu, &QMenu::aboutToShow, this, [this, menu] { fillEngineMenu(*menu); });
+    m_engineAct->setMenu(menu);
+  }
+  updateEngineStatus();
   {
     auto bar = new QToolBar(tr("Volume"));
     auto sl = new score::VolumeSlider{bar};
@@ -321,14 +385,7 @@ score::GUIElements ApplicationPlugin::makeGUIElements()
     sl->setValue(0.5);
     score::setHelp(sl, "Change the master volume");
     bar->addWidget(sl);
-    bar->addAction(m_audioEngineAct);
-    m_xruns = new QLabel{bar};
-    // A toolbar shows and hides its widgets through their actions.
-    m_xrunsAction = bar->addWidget(m_xruns);
-    m_xrunsAction->setVisible(false);
-    m_deviceRate = new QLabel{bar};
-    m_deviceRateAction = bar->addWidget(m_deviceRate);
-    m_deviceRateAction->setVisible(false);
+    bar->addAction(m_engineAct);
     connect(sl, &score::VolumeSlider::valueChanged, this, [this](double v) {
       if(!this->audio)
         return;
@@ -490,8 +547,9 @@ void ApplicationPlugin::stop_engine()
 
     previous_audio.push_back(std::move(audio));
     audio.reset();
-    if(m_audioEngineAct)
-      m_audioEngineAct->setChecked(false);
+    if(m_engineAct)
+      m_engineAct->setChecked(false);
+    updateEngineStatus();
   }
 }
 
@@ -562,8 +620,9 @@ void ApplicationPlugin::start_engine()
       }
     }
 
-    if(m_audioEngineAct)
-      m_audioEngineAct->setChecked(bool(audio));
+    if(m_engineAct)
+      m_engineAct->setChecked(bool(audio));
+    updateEngineStatus();
 
     dev->reconnect();
     if(audio)
