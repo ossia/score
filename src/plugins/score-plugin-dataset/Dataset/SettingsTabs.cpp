@@ -264,14 +264,7 @@ SettingsTabs::SettingsTabs(
 
     m_rowOrder = new QComboBox{this};
     m_rowOrder->setObjectName(QStringLiteral("rowOrder"));
-    m_rowOrder->addItem(tr("By time"), int(RowOrder::Sorted));
-    m_rowOrder->setItemData(0, tr("Reads the whole file to sort it"), Qt::ToolTipRole);
-    m_rowOrder->addItem(tr("File order"), int(RowOrder::AsStored));
-    m_rowOrder->setItemData(
-        1, tr("Earlier times than the previous row play at once"), Qt::ToolTipRole);
-    m_rowOrder->addItem(tr("File order, at the rate"), int(RowOrder::RowNumber));
-    m_rowOrder->setItemData(
-        2, tr("Ignores times. The time column becomes an outlet."), Qt::ToolTipRole);
+    addRowOrders(*m_rowOrder);
     form->addRow(tr("Order"), m_rowOrder);
     connect(m_rowOrder, &QComboBox::currentIndexChanged, this, [this] {
       const auto o = RowOrder(m_rowOrder->currentData().toInt());

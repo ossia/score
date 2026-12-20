@@ -42,6 +42,19 @@ struct Import
   Recipe recipe;
   bool embed{};
   ColumnGroups groups;
+  //! The import dialog asked the order and the storage
+  bool dialog{};
+};
+
+//! Who chooses the storage of a dropped file
+enum class StorageChoice
+{
+  //! A new Dataset: the dialog's choice, which may become the default
+  Drop,
+  //! A Dataset that embeds its table: embedded too or linked, for this file
+  EmbeddedProcess,
+  //! A linked Dataset: linked
+  Linked
 };
 
 //! What @p f returns, run on a worker: @p file is read meanwhile. The window
@@ -105,32 +118,33 @@ std::optional<Probe> probeOnWorker(const Reader& reader, const QString& file, QS
 //! How a dropped file is read: as its probe suggests, or as the user says in
 //! the import dialog when the settings ask for it or the probe could not
 //! decide. Nothing when it cannot be read or the user cancels.
-//! @p askStorage: whether the storage is the drop's to choose.
 //! The probe runs on a worker: when the dialog is always shown it opens at
 //! once, "Reading...", and shows the file once read.
+//! The dialog asks the order of the rows of a large file and, for a new
+//! Dataset or one that embeds its table, the storage. Without it, a large
+//! file is asked about in a question of its own (askSortLargeFile), and the
+//! storage for an embedded Dataset is left to the caller (askEmbedNewFile).
 std::optional<Import> chooseImport(
     const Reader& reader, const QString& file, const score::DocumentContext& ctx,
-    bool askStorage)
+    StorageChoice storage)
 {
   auto& settings = ctx.app.settings<Settings::Model>();
-  const bool embedDefault = askStorage && settings.embedOnDrop();
+  const bool embedDefault = storage == StorageChoice::EmbeddedProcess
+                            || (storage == StorageChoice::Drop && settings.embedOnDrop());
 
   const auto fromDialog = [&](ImportDialog& dialog) -> std::optional<Import> {
-    if(!askStorage)
+    if(storage == StorageChoice::Linked)
       dialog.hideStorage();
+    else if(storage == StorageChoice::EmbeddedProcess)
+      dialog.hideRemember();
     if(dialog.exec() != QDialog::Accepted || !dialog.ready())
       return std::nullopt;
-    Import res{dialog.recipe(), askStorage && dialog.embed(), dialog.groups()};
-    if(askStorage && dialog.rememberStorage())
+    Import res{
+        dialog.recipe(), storage != StorageChoice::Linked && dialog.embed(), dialog.groups(),
+        true};
+    if(storage == StorageChoice::Drop && dialog.rememberStorage())
       settings.setDropStorage(
           res.embed ? Settings::DropStorages{}.embed : Settings::DropStorages{}.reference);
-    return res;
-  };
-
-  // A large file is sorted only if the user says so
-  const auto sorted = [&](std::optional<Import> res) {
-    if(res)
-      askSortLargeFile(res->recipe, file);
     return res;
   };
 
@@ -140,7 +154,7 @@ std::optional<Import> chooseImport(
     auto res = fromDialog(dialog);
     if(!res && !dialog.readError().isEmpty())
       qWarning() << "Dataset:" << dialog.readError();
-    return sorted(std::move(res));
+    return res;
   }
 
   QString error;
@@ -169,9 +183,11 @@ std::optional<Import> chooseImport(
   if(ask && hasGui())
   {
     ImportDialog dialog{reader, file, std::move(*probe), res.embed};
-    return sorted(fromDialog(dialog));
+    return fromDialog(dialog);
   }
-  return sorted(std::move(res));
+  // A large file is sorted only if the user says so
+  askSortLargeFile(res.recipe, file);
+  return res;
 }
 }
 
@@ -193,10 +209,10 @@ void DropHandler::dropPath(
   if(!reader)
     return;
 
-  auto import = chooseImport(*reader, file, ctx, true);
+  auto import = chooseImport(*reader, file, ctx, StorageChoice::Drop);
   if(!import)
     return;
-  auto& [recipe, embed, groups] = *import;
+  [[maybe_unused]] auto& [recipe, embed, groups, dialog] = *import;
 
   // What the file holds, read on a worker: whether it is too large to
   // embed, and how long the box lasts
@@ -270,20 +286,30 @@ void NodeDropHandler::drop(
   const Reader* reader = ctx.app.interfaces<ReaderList>().forPath(path.absolute);
   if(!proc || !reader)
     return;
-  auto import = chooseImport(*reader, path.absolute, ctx, false);
+  const bool embedded = proc->storage() == StorageMode::Embedded;
+  auto import = chooseImport(
+      *reader, path.absolute, ctx,
+      embedded ? StorageChoice::EmbeddedProcess : StorageChoice::Linked);
   // The probe and the dialog turn the event loop: the process may be gone
   if(!import || !proc)
     return;
 
-  // An embedded process: the new file embedded too, or linked, as asked.
-  // Too large for the document, linked.
+  // An embedded process: the new file embedded too, or linked, as asked in
+  // the dialog or, without it, here. Too large for the document, linked.
   bool embed = false;
-  if(proc->storage() == StorageMode::Embedded)
+  if(embedded)
   {
-    auto answer = askEmbedNewFile(path.absolute);
-    if(!answer || !proc)
-      return;
-    embed = *answer;
+    if(import->dialog)
+    {
+      embed = import->embed;
+    }
+    else
+    {
+      auto answer = askEmbedNewFile(path.absolute);
+      if(!answer || !proc)
+        return;
+      embed = *answer;
+    }
     if(embed)
     {
       const int64_t size

@@ -70,17 +70,20 @@ std::optional<bool> askEmbedNewFile(const QString& file, QWidget* parent)
   return std::nullopt;
 }
 
-void askSortLargeFile(Recipe& r, const QString& path, QWidget* parent)
+bool sortIsAsked(const QString& path)
 {
-  if(r.timeColumn < 0 || r.order != RowOrder::Sorted)
-    return;
-  const int64_t size = QFileInfo{path}.size();
   auto* settings = score::AppContext().findSettings<Settings::Model>();
   const int64_t above
       = settings ? settings->sortQuestionBytes()
                  : int64_t(Settings::defaultSortQuestionMiB) << 20;
-  if(size <= above)
+  return QFileInfo{path}.size() > above;
+}
+
+void askSortLargeFile(Recipe& r, const QString& path, QWidget* parent)
+{
+  if(r.timeColumn < 0 || r.order != RowOrder::Sorted || !sortIsAsked(path))
     return;
+  const int64_t size = QFileInfo{path}.size();
   r.order = RowOrder::AsStored;
   if(!qobject_cast<QApplication*>(qApp))
     return;
@@ -141,6 +144,21 @@ QString timeUnitName(TimeUnit u)
       return QObject::tr("Sample index");
   }
   return {};
+}
+
+void addRowOrders(QComboBox& c)
+{
+  c.addItem(QObject::tr("By time"), int(RowOrder::Sorted));
+  c.setItemData(
+      c.count() - 1, QObject::tr("Reads the whole file to sort it"), Qt::ToolTipRole);
+  c.addItem(QObject::tr("File order"), int(RowOrder::AsStored));
+  c.setItemData(
+      c.count() - 1, QObject::tr("Earlier times than the previous row play at once"),
+      Qt::ToolTipRole);
+  c.addItem(QObject::tr("File order, at the rate"), int(RowOrder::RowNumber));
+  c.setItemData(
+      c.count() - 1, QObject::tr("Ignores times. The time column becomes an outlet."),
+      Qt::ToolTipRole);
 }
 
 namespace
@@ -392,6 +410,18 @@ void ImportDialog::build(Probe probe, bool embed)
   m_rate->setValue(m_probe.suggested.rate > 0. ? m_probe.suggested.rate : 1.);
   m_form->addRow(tr("Rate"), m_rate);
 
+  // A large file is sorted only if asked here: sorting reads it whole
+  m_order = new QComboBox{this};
+  m_order->setObjectName(QStringLiteral("order"));
+  addRowOrders(*m_order);
+  {
+    RowOrder order = m_probe.suggested.order;
+    if(order == RowOrder::Sorted && sortIsAsked(m_path))
+      order = RowOrder::AsStored;
+    m_order->setCurrentIndex(m_order->findData(int(order)));
+  }
+  m_form->addRow(tr("Order"), m_order);
+
   m_storage = new Segmented{{tr("Linked"), tr("Embedded")}, this};
   m_storage->setObjectName(QStringLiteral("storage"));
   m_storage->setCurrentIndex(embed ? 1 : 0);
@@ -445,6 +475,7 @@ void ImportDialog::build(Probe probe, bool embed)
   });
   connect(m_timeUnit, &QComboBox::currentIndexChanged, this, [this] { updateRate(); });
   connect(m_rate, &QDoubleSpinBox::valueChanged, this, [this] { updateSummary(); });
+  connect(m_order, &QComboBox::currentIndexChanged, this, [this] { updateRate(); });
   updateRate();
   connect(m_columns, &QListWidget::itemChanged, this, [this] {
     updateAccept();
@@ -453,6 +484,8 @@ void ImportDialog::build(Probe probe, bool embed)
   updateAccept();
   if(m_hideStorage)
     hideStorage();
+  if(m_hideRemember)
+    hideRemember();
   // Built while the dialog shows: shown now, not at the next turn of the loop
   content->show();
   resize(900, 640);
@@ -473,6 +506,7 @@ Recipe ImportDialog::recipe() const
   r.timeColumn = m_timeColumn->currentData().toInt();
   r.timeUnit = TimeUnit(m_timeUnit->currentData().toInt());
   r.rate = m_rate->value();
+  r.order = RowOrder(m_order->currentData().toInt());
 
   r.columns.clear();
   int available = 0;
@@ -529,7 +563,8 @@ ImportDialog::Summary ImportDialog::summary() const
 
   // The times
   const TimeFormat fmt = TimeFormat::of(r);
-  const bool timed = r.timeColumn >= 0;
+  // By row number, the time column is a column: the rows play at the rate
+  const bool timed = r.timeColumn >= 0 && r.order != RowOrder::RowNumber;
   // Times extrapolated from the preview rather than read from the file
   bool timesEstimated = false;
   if(timed)
@@ -565,6 +600,9 @@ ImportDialog::Summary ImportDialog::summary() const
   }
 
   QStringList parts;
+  // Large enough to be sorted only if asked: the size says why
+  if(sortIsAsked(m_path))
+    parts << QLocale{}.formattedDataSize(bytes);
   if(s.rows >= 0)
     parts << (s.estimated ? tr("about %1 rows") : tr("%1 rows")).arg(s.rows);
   parts << (s.columns == 1 ? tr("1 column") : tr("%1 columns").arg(s.columns));
@@ -603,7 +641,7 @@ void ImportDialog::requestSpan(const Recipe& r)
 {
   Recipe key = r;
   key.columns.clear();
-  if(key.timeColumn < 0 || m_spanFor == key)
+  if(key.timeColumn < 0 || key.order == RowOrder::RowNumber || m_spanFor == key)
     return;
   m_spanFor = key;
   m_span.reset();
@@ -670,6 +708,15 @@ void ImportDialog::hideStorage()
   m_storage->setCurrentIndex(0);
   m_remember->setChecked(false);
   m_form->setRowVisible(m_storage, false);
+  m_form->setRowVisible(m_remember, false);
+}
+
+void ImportDialog::hideRemember()
+{
+  m_hideRemember = true;
+  if(!m_remember)
+    return;
+  m_remember->setChecked(false);
   m_form->setRowVisible(m_remember, false);
 }
 
@@ -890,12 +937,15 @@ void ImportDialog::onTimeColumnChanged()
 void ImportDialog::updateRate()
 {
   const int tc = m_timeColumn->currentData().toInt();
-  const bool samples
-      = tc >= 0 && TimeUnit(m_timeUnit->currentData().toInt()) == TimeUnit::SampleIndex;
-  m_form->setRowVisible(m_timeUnit, tc >= 0);
-  m_form->setRowVisible(m_timeUnitHint, tc >= 0 && !m_timeUnitHint->text().isEmpty());
+  // By row number the time column is a column: no unit, the rows at the rate
+  const bool byRow = tc >= 0 && RowOrder(m_order->currentData().toInt()) == RowOrder::RowNumber;
+  const bool samples = tc >= 0 && !byRow
+                       && TimeUnit(m_timeUnit->currentData().toInt()) == TimeUnit::SampleIndex;
+  m_form->setRowVisible(m_timeUnit, tc >= 0 && !byRow);
+  m_form->setRowVisible(m_timeUnitHint, tc >= 0 && !byRow && !m_timeUnitHint->text().isEmpty());
+  m_form->setRowVisible(m_order, tc >= 0);
   // Times in a unit need no rate: not even shown
-  m_form->setRowVisible(m_rate, tc < 0 || samples);
+  m_form->setRowVisible(m_rate, tc < 0 || samples || byRow);
   m_rate->setSuffix(samples ? tr(" samples/s") : tr(" rows/s"));
   updateSummary();
 }
