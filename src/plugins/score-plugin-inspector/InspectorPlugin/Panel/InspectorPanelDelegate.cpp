@@ -37,7 +37,7 @@ PanelDelegate::PanelDelegate(const score::GUIApplicationContext& ctx)
 
   score::setHelp(
       m_widget,
-      QObject::tr("The inspector show information on the currently selected items."));
+      QObject::tr("The inspector shows information on the currently selected items."));
 }
 
 QWidget* PanelDelegate::widget()
