@@ -91,7 +91,7 @@ FileKind guessFileKind(const QString& path) noexcept
   static const QSet<QString> script{
       "js", "mjs", "qml", "pd", "py", "lua", "dsp", "jsfx", "sh", "cpp", "hpp", "c", "h"};
   static const QSet<QString> data{
-      "json", "xml", "csv", "tsv", "txt", "yaml", "yml", "h5",  "hdf5",
+      "json", "jsonl", "ndjson", "xml", "csv", "tsv", "txt", "yaml", "yml", "h5", "hdf5",
       "npy",  "sofa", "ttf", "otf", "srt", "gdtf", "ies", "mtl"};
 
   if(audio.contains(ext))

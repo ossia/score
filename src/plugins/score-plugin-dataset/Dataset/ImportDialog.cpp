@@ -547,6 +547,11 @@ ImportDialog::Summary ImportDialog::summary() const
   {
     s.rows = n;
   }
+  else if(n > 0 && m_probe.bytesPerRow > 0.)
+  {
+    s.rows = std::max<int64_t>(n, int64_t(double(bytes) / m_probe.bytesPerRow));
+    s.estimated = true;
+  }
   else if(n > 0 && (m_reader.format() == QLatin1String("csv")))
   {
     double perRow = 0.;

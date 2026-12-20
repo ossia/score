@@ -11,6 +11,11 @@ namespace Dataset
  * Numbers and booleans go to the numeric tier, arrays of numbers to the
  * numeric tier when they all have the same length and to the ragged tier
  * otherwise; strings, objects and mixed arrays become generic values.
+ *
+ * JSON Lines (.jsonl, .ndjson): one such value per line, each line a row:
+ * objects give a column per key, in the order the keys first appear, arrays
+ * a column per position (the first line may be the names), other values one
+ * column. Read line by line; blank lines are skipped.
  */
 class SCORE_PLUGIN_DATASET_EXPORT JSONDataReader final : public Reader
 {
@@ -25,6 +30,9 @@ public:
   reprobe(const QString& path, const Recipe& hint, QString& error) const override;
   //! The header, for arrays of arrays
   ParseSettings parseSettings() const noexcept override { return {.header = true}; }
+  //! JSON Lines: from the lines at the start and at the end of the file
+  std::optional<int64_t>
+  timeSpan(const QString& path, const Recipe& recipe) const override;
   TablePtr read(
       const QString& path, const Recipe& recipe, Progress& progress,
       QString& error) const override;
@@ -32,6 +40,14 @@ public:
   static std::optional<Probe>
   probeData(std::string_view data, QString& error, const Recipe* hint = nullptr);
   static TablePtr readData(
+      std::string_view data, const Recipe& recipe, Progress& progress,
+      QString& error);
+
+  //! A file of JSON Lines, by its extension
+  static bool isLines(const QString& path) noexcept;
+  static std::optional<Probe>
+  probeLines(std::string_view data, QString& error, const Recipe* hint = nullptr);
+  static TablePtr readLines(
       std::string_view data, const Recipe& recipe, Progress& progress,
       QString& error);
 };

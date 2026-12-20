@@ -14,6 +14,14 @@
 
 namespace Dataset::detail
 {
+//! A text without its UTF-8 byte order mark
+inline std::string_view skipBom(std::string_view data) noexcept
+{
+  if(data.starts_with("\xEF\xBB\xBF"))
+    data.remove_prefix(3);
+  return data;
+}
+
 //! The whole pages of a mapped range leave the memory of the process.
 SCORE_PLUGIN_DATASET_EXPORT
 void releasePages(const void* ptr, std::size_t size) noexcept;
