@@ -123,6 +123,10 @@ public:
   };
   ViewMode viewMode() const noexcept;
   void setViewMode(ViewMode v);
+  //! Whether the mode was decided: by the user, or when the interval was
+  //! first shown. Until then it may still be chosen from what it holds.
+  bool viewModeSettled() const noexcept { return m_viewModeSettled; }
+  void setViewModeSettled() noexcept { m_viewModeSettled = true; }
   void viewModeChanged(ViewMode v)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, viewModeChanged, v)
 
@@ -347,6 +351,7 @@ private:
 
 SCORE_PLUGIN_SCENARIO_EXPORT
 bool isInFullView(const Scenario::IntervalModel& cstr) noexcept;
+  bool m_viewModeSettled : 1;
 SCORE_PLUGIN_SCENARIO_EXPORT
 bool isInFullView(const Process::ProcessModel& cstr) noexcept;
 

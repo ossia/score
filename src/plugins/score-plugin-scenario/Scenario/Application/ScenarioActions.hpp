@@ -170,6 +170,17 @@ SCORE_DECLARE_ACTION(
 SCORE_DECLARE_ACTION(
     ShowCables, "&Show cables", Dataflow, QKeySequence(QObject::tr("Alt+Shift+G")))
 
+// The views of the displayed interval. The keyboards that type digits with
+// Shift (AZERTY) send Ctrl+Shift+1 for the same keys.
+SCORE_DECLARE_ACTION_2S(
+    TimelineView, "&Timeline", Scenario, QKeySequence(QObject::tr("Ctrl+1")),
+    QKeySequence(QObject::tr("Ctrl+Shift+1")))
+SCORE_DECLARE_ACTION_2S(
+    NodesView, "&Nodes", Scenario, QKeySequence(QObject::tr("Ctrl+2")),
+    QKeySequence(QObject::tr("Ctrl+Shift+2")))
+SCORE_DECLARE_ACTION(
+    SwitchView, "Switch between timeline and nodes", Scenario, QKeySequence{})
+
 SCORE_DECLARE_ACTION(
     AutoScroll, "&Auto-scroll", Dataflow, QKeySequence(QObject::tr("Alt+Shift+A")))
 

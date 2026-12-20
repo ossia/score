@@ -159,7 +159,8 @@ DataStreamReader::read(const Scenario::IntervalModel& interval)
            << interval.m_nodalFullViewSlotHeight << interval.m_quantRate
            << interval.m_zoom << interval.m_center << interval.m_nodalOffset
            << interval.m_nodalScale << interval.m_nodalCenter << interval.m_viewMode
-           << interval.m_smallViewShown << interval.m_hasSignature;
+           << interval.m_smallViewShown << interval.m_hasSignature
+           << bool(interval.m_viewModeSettled);
 
   insertDelimiter();
 }
@@ -207,16 +208,18 @@ DataStreamWriter::write(Scenario::IntervalModel& interval)
   Scenario::IntervalModel::ViewMode vm{Scenario::IntervalModel::ViewMode::Temporal};
   bool sv{};
   bool hs{};
+  bool settled{};
   m_stream >> interval.m_signatures >> interval.duration >> interval.m_startState
       >> interval.m_endState
 
       >> interval.m_date >> interval.m_heightPercentage
       >> interval.m_nodalFullViewSlotHeight >> interval.m_quantRate >> interval.m_zoom
       >> interval.m_center >> interval.m_nodalOffset >> interval.m_nodalScale
-      >> interval.m_nodalCenter >> vm >> sv >> hs;
+      >> interval.m_nodalCenter >> vm >> sv >> hs >> settled;
   interval.m_viewMode = vm;
   interval.m_smallViewShown = sv;
   interval.m_hasSignature = hs;
+  interval.m_viewModeSettled = settled;
 
   checkDelimiter();
 }
@@ -276,6 +279,8 @@ JSONReader::read(const Scenario::IntervalModel& interval)
   obj["ViewMode"] = (int)interval.m_viewMode;
   obj[strings.SmallViewShown] = interval.m_smallViewShown;
 
+  if(interval.m_viewModeSettled)
+    obj["ViewModeSettled"] = true;
   obj["HasSignature"] = interval.m_hasSignature;
 }
 
@@ -389,6 +394,10 @@ SCORE_PLUGIN_SCENARIO_EXPORT void JSONWriter::write(Scenario::IntervalModel& int
   }
   auto zit = obj.constFind(strings.Zoom);
   if(zit != obj.constEnd())
+    // Before it was saved: decided if it was the nodes, the default otherwise
+    bool settled = interval.m_viewMode == Scenario::IntervalModel::ViewMode::Nodal;
+    assign_with_default(settled, obj.tryGet("ViewModeSettled"), settled);
+    interval.m_viewModeSettled = settled;
     interval.m_zoom = zit->toDouble();
   auto cit = obj.constFind(strings.Center);
   if(cit != obj.constEnd() && cit->obj.IsNumber())

@@ -13,6 +13,8 @@ class QTabBar;
 
 namespace score
 {
+class ViewTabBar;
+class NavigationBar;
 /**
  * @brief The central area of a document.
  *
@@ -23,7 +25,14 @@ namespace score
  *
  * The navigation bar is shared by every view: on the left it hosts a widget
  * provided by the document delegate (the interval address bar for scenarios),
- * on the right a tab bar to switch between the views.
+ * in the middle a selector of the views, and on the right the tools that
+ * apply to the view shown.
+ *
+ * The document's own view can be shown in several modes, each with its own
+ * entry in the selector, before the other views (Timeline and Nodes for a
+ * scenario). The delegate sets the modes and is asked to change mode when one
+ * is picked; while another view is shown, the selector still marks the mode
+ * the document's view would come back in.
  *
  * Views are not owned by the stack in the C++ sense: closing a tab calls
  * QWidget::close() on the view; a view that wants to go away for good sets
@@ -43,6 +52,18 @@ public:
   //! Widget shown on the left of the navigation bar. Owned by the stack.
   void setNavigationWidget(QWidget* w);
   QWidget* navigationWidget() const noexcept;
+  //! Widget shown on the right of the navigation bar. Owned by the stack.
+  void setToolsWidget(QWidget* w);
+  QWidget* toolsWidget() const noexcept;
+
+  //! Entries of the document's own view in the selector, one per mode, in
+  //! place of its title. Not closable. Each one's help: its first line as
+  //! the tooltip, all of it in the help panel while the mouse is over it.
+  void setMainViewModes(const QStringList& names, const QStringList& help = {});
+  //! The mode the document's view is shown in, as the delegate switched it:
+  //! the selector follows without asking again.
+  void setMainViewMode(int mode);
+  int mainViewMode() const noexcept;
 
   void addView(QWidget* w, const QString& title, const QIcon& icon = {});
   void removeView(QWidget* w);
@@ -62,6 +83,10 @@ public:
 public:
   void currentViewChanged(QWidget* view)
       E_SIGNAL(SCORE_LIB_BASE_EXPORT, currentViewChanged, view)
+  //! A mode of the document's view was picked in the selector. The view is
+  //! already shown; the delegate switches it to that mode.
+  void mainViewModeRequested(int mode)
+      E_SIGNAL(SCORE_LIB_BASE_EXPORT, mainViewModeRequested, mode)
   //! Right-click on a view's tab. Not sent for the document's own view.
   void viewContextMenuRequested(QWidget* view, QPoint globalPos)
       E_SIGNAL(SCORE_LIB_BASE_EXPORT, viewContextMenuRequested, view, globalPos)
@@ -76,13 +101,19 @@ private:
   //! Shows the view of the current tab
   void syncWithTabs();
   int indexOf(QWidget* w) const noexcept;
+  //! The entries of the selector: a mode of the main view, then the others
+  int tabOf(int view) const noexcept;
+  int viewOf(int tab) const noexcept;
   void on_tabCloseRequested(int index);
 
-  QHBoxLayout* m_navLayout{};
+  NavigationBar* m_navBar{};
   QWidget* m_navigationWidget{};
-  QTabBar* m_tabs{};
+  QWidget* m_toolsWidget{};
+  ViewTabBar* m_tabs{};
   QStackedWidget* m_stack{};
   QWidget* m_mainView{};
   std::vector<QWidget*> m_views;
+  int m_modeCount{1};
+  int m_mode{};
 };
 }

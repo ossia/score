@@ -1,11 +1,19 @@
 #include "CentralViewStack.hpp"
 
+#include <score/model/Skin.hpp>
 #include <score/widgets/MarginLess.hpp>
+
+#include <ossia/detail/math.hpp>
 
 #include <QContextMenuEvent>
 #include <QHBoxLayout>
+#include <QPainter>
 #include <QPointer>
+#include <QSignalBlocker>
 #include <QStackedWidget>
+#include <QStatusTipEvent>
+#include <QMouseEvent>
+#include <QStyle>
 #include <QTabBar>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -18,6 +26,281 @@ W_OBJECT_IMPL(score::CentralViewStack)
 
 namespace score
 {
+/**
+ * The selector of the central views: one segmented control, the document's
+ * modes first, then the other views. A tab bar underneath, for the close
+ * buttons, the eliding and the scroll buttons.
+ */
+class ViewTabBar final : public QTabBar
+{
+public:
+  //! The first entries are the modes of the document's view
+  int modeCount{1};
+  //! The mode the document's view is in, marked while another view is shown
+  int mode{};
+
+  ViewTabBar(QWidget* parent = nullptr)
+      : QTabBar{parent}
+  {
+    setMouseTracking(true);
+  }
+
+  //! The help of the entry under the mouse, in the window's help panel, as
+  //! a widget's status tip goes there
+  bool event(QEvent* e) override
+  {
+    switch(e->type())
+    {
+      case QEvent::MouseMove:
+        showHelp(tabAt(static_cast<QMouseEvent*>(e)->position().toPoint()));
+        break;
+      case QEvent::Leave:
+        showHelp(-1);
+        break;
+      default:
+        break;
+    }
+    return QTabBar::event(e);
+  }
+
+  QSize tabSizeHint(int index) const override
+  {
+    QFont f = font();
+    f.setBold(true);
+    const QFontMetrics fm{f};
+    int w = fm.horizontalAdvance(tabText(index)) + 2 * hpad;
+    if(!tabIcon(index).isNull())
+      w += iconSize().width() + 4;
+    if(auto close = tabButton(index, QTabBar::RightSide))
+      w += close->sizeHint().width() + 2;
+    // The first view after the modes is set apart from them
+    if(index == modeCount && index > 0)
+      w += apart;
+    // A mode is never shrunk: it is the one control always shown. A few
+    // pixels over the text, which the advance rounds down.
+    const int h = std::max(fm.height() + 10, score::scaledPixels(26));
+    return {std::min(w + 4, index < modeCount ? w + 4 : 260), h};
+  }
+
+  void showHelp(int idx)
+  {
+    if(idx == m_helpShown)
+      return;
+    m_helpShown = idx;
+    QStatusTipEvent tip{idx >= 0 ? tabWhatsThis(idx) : QString{}};
+    QCoreApplication::sendEvent(this, &tip);
+  }
+  int m_helpShown{-1};
+
+  //! Room for every mode, whatever the address and the tools beside it take
+  QSize minimumSizeHint() const override
+  {
+    QSize sz = QTabBar::minimumSizeHint();
+    int w = 0;
+    for(int i = 0; i < std::min(modeCount, count()); i++)
+      w += tabSizeHint(i).width();
+    if(count() > modeCount)
+      w += minimumTabSizeHint(modeCount).width();
+    sz.setWidth(std::max(sz.width(), w));
+    return sz;
+  }
+  QSize minimumTabSizeHint(int index) const override
+  {
+    if(index < modeCount)
+      return tabSizeHint(index);
+    return QTabBar::minimumTabSizeHint(index);
+  }
+
+  void paintEvent(QPaintEvent*) override
+  {
+    QPainter p{this};
+    p.setRenderHint(QPainter::Antialiasing);
+    const auto& pal = palette();
+    // Raised parts are lighter on dark skins, and white on light ones, which
+    // sink the groove instead
+    const QColor window = pal.window().color();
+    const bool dark = window.lightnessF() < 0.5;
+    const auto raised = [&](int amount) {
+      return dark ? window.lighter(100 + amount) : pal.base().color();
+    };
+
+    // The groove the modes sit in; the other views are tabs of their own
+    QRect modes;
+    for(int i = 0; i < std::min(modeCount, count()); i++)
+      if(isTabVisible(i))
+        modes = modes.united(tabRect(i));
+    p.setPen(Qt::NoPen);
+    p.setBrush(dark ? pal.base().color() : window.darker(110));
+    if(!modes.isNull())
+      p.drawRoundedRect(QRectF(modes).adjusted(0.5, 2.5, -0.5, -2.5), 5, 5);
+
+    QFont bold = font();
+    bold.setBold(true);
+    const int cur = currentIndex();
+    const bool modeShown = cur >= 0 && cur < modeCount;
+    for(int i = 0; i < count(); i++)
+    {
+      if(!isTabVisible(i))
+        continue;
+      QRect r = tabRect(i);
+      if(i == modeCount && i > 0)
+        r.setLeft(r.left() + apart);
+      const bool isMode = i < modeCount;
+      QRect content = r.adjusted(hpad, 0, -hpad, 0);
+      if(auto close = tabButton(i, QTabBar::RightSide))
+        content.setRight(close->geometry().left() - 2);
+
+      const bool selected = i == cur;
+      // The mode the document's view comes back in, while another view is
+      // shown: in bold, the accent stays on what is shown
+      const bool remembered = !modeShown && i == mode && isMode;
+      if(!isMode)
+      {
+        p.setBrush(selected || dark ? raised(selected ? 60 : 25) : window.darker(106));
+        p.drawRoundedRect(QRectF(r).adjusted(1.5, 3.5, -1.5, -3.5), 4, 4);
+      }
+      else if(selected)
+      {
+        p.setBrush(raised(60));
+        p.drawRoundedRect(QRectF(r).adjusted(2.5, 4.5, -2.5, -4.5), 4, 4);
+      }
+      if(selected)
+      {
+        // Light is the palette's orange
+        p.setBrush(pal.color(QPalette::Light));
+        const int w = std::max(12, content.width() - 8);
+        p.drawRoundedRect(
+            QRectF(r.center().x() - w / 2., r.bottom() - 6.5, w, 2.), 1, 1);
+      }
+
+      if(const QIcon icon = tabIcon(i); !icon.isNull())
+      {
+        const QRect ir = QStyle::alignedRect(
+            layoutDirection(), Qt::AlignLeft | Qt::AlignVCenter, iconSize(), content);
+        icon.paint(&p, ir);
+        content.setLeft(ir.right() + 5);
+      }
+
+      p.setFont(selected || remembered ? bold : font());
+      p.setPen(pal.color(
+          selected     ? (dark ? QPalette::HighlightedText : QPalette::WindowText)
+          : remembered ? QPalette::ButtonText
+                       : QPalette::WindowText));
+      const QString text
+          = isMode ? tabText(i)
+                   : p.fontMetrics().elidedText(
+                         tabText(i), Qt::ElideRight, std::max(0, content.width()));
+      p.drawText(content, Qt::AlignCenter, text);
+      p.setPen(Qt::NoPen);
+    }
+  }
+
+  //! Between the modes and the views after them
+  static constexpr int apart = 10;
+  static constexpr int hpad = 12;
+};
+
+/**
+ * The row above the views: the address on the left, the tools on the right,
+ * and the selector with the modes of the document's view centred whatever
+ * is beside them and however many other views are open; those follow the
+ * modes on their right.
+ */
+class NavigationBar final : public QWidget
+{
+public:
+  NavigationBar()
+  {
+    setObjectName("NavigationBar");
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  }
+
+  QPointer<QWidget> left;
+  ViewTabBar* tabs{};
+  QPointer<QWidget> right;
+
+  void track(QWidget* w)
+  {
+    if(!w)
+      return;
+    w->setParent(this);
+    w->installEventFilter(this);
+    w->show();
+    relayout();
+  }
+
+  QSize sizeHint() const override
+  {
+    int h = 0;
+    for(QWidget* w : {left.data(), (QWidget*)tabs, right.data()})
+      if(w && !w->isHidden())
+        h = std::max(h, w->sizeHint().height());
+    return {200, h + 2};
+  }
+  QSize minimumSizeHint() const override { return {0, sizeHint().height()}; }
+
+  bool eventFilter(QObject* obj, QEvent* ev) override
+  {
+    switch(ev->type())
+    {
+      case QEvent::LayoutRequest:
+      case QEvent::Show:
+      case QEvent::Hide:
+        updateGeometry();
+        relayout();
+        break;
+      default:
+        break;
+    }
+    return QWidget::eventFilter(obj, ev);
+  }
+
+  void resizeEvent(QResizeEvent*) override { relayout(); }
+
+  void relayout()
+  {
+    const int w = width(), h = height(), m = 4, gap = 8;
+    const auto place = [h](QWidget* c, int x, int cw) {
+      const int ch = std::min(h, c->sizeHint().height());
+      c->setGeometry(x, (h - ch) / 2, std::max(0, cw), ch);
+    };
+
+    int toolsLeft = w - m;
+    if(right && !right->isHidden())
+    {
+      const int rw = right->sizeHint().width();
+      toolsLeft = w - m - rw;
+      place(right, toolsLeft, rw);
+    }
+
+    int leftEnd = m;
+    const int leftHint = left && !left->isHidden() ? left->sizeHint().width() : 0;
+
+    if(tabs && !tabs->isHidden())
+    {
+      // The modes centred in the row, unless what is on either side needs
+      // the room
+      int modes = 0;
+      for(int i = 0; i < std::min(tabs->modeCount, tabs->count()); i++)
+        modes += tabs->tabSizeHint(i).width();
+      const int hint = tabs->sizeHint().width();
+      int x = w / 2 - modes / 2;
+      x = std::min(x, toolsLeft - gap - modes);
+      x = std::max(x, std::min(m + leftHint + gap, w / 2 - modes / 2));
+      x = std::max(x, m);
+      place(tabs, x, std::min(hint, toolsLeft - gap - x));
+      leftEnd = x - gap;
+    }
+    else
+    {
+      leftEnd = toolsLeft - gap;
+    }
+
+    if(left && !left->isHidden())
+      place(left, m, std::min(leftHint, leftEnd - m));
+  }
+};
+
 CentralViewStack::CentralViewStack(
     QWidget* mainView, const QString& title, QWidget* parent)
     : QWidget{parent}
@@ -28,14 +311,9 @@ CentralViewStack::CentralViewStack(
 
   auto lay = new score::MarginLess<QVBoxLayout>{this};
 
-  auto navBar = new QWidget;
-  navBar->setObjectName("NavigationBar");
-  navBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-  m_navLayout = new QHBoxLayout{navBar};
-  m_navLayout->setContentsMargins(4, 0, 0, 0);
-  m_navLayout->setSpacing(4);
+  m_navBar = new NavigationBar;
 
-  m_tabs = new QTabBar;
+  m_tabs = new ViewTabBar;
   m_tabs->setObjectName("CentralViewTabs");
   m_tabs->setDocumentMode(true);
   m_tabs->setDrawBase(false);
@@ -46,14 +324,16 @@ CentralViewStack::CentralViewStack(
   m_tabs->setTabsClosable(true);
   m_tabs->setAutoHide(true);
   m_tabs->setFocusPolicy(Qt::NoFocus);
+  m_tabs->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
+  score::setSkinIconSize(m_tabs, 16);
 
-  m_navLayout->addStretch(1);
-  m_navLayout->addWidget(m_tabs, 0, Qt::AlignRight | Qt::AlignVCenter);
+  m_navBar->tabs = m_tabs;
+  m_navBar->track(m_tabs);
 
   m_stack = new QStackedWidget;
   m_stack->setContentsMargins(0, 0, 0, 0);
 
-  lay->addWidget(navBar);
+  lay->addWidget(m_navBar);
   lay->addWidget(m_stack, 1);
 
   addView(mainView, title);
@@ -61,12 +341,19 @@ CentralViewStack::CentralViewStack(
   m_tabs->setTabButton(0, QTabBar::RightSide, nullptr);
   m_tabs->setTabButton(0, QTabBar::LeftSide, nullptr);
 
-  connect(m_tabs, &QTabBar::currentChanged, this, [this](int index) {
-    if(index < 0 || index >= std::ssize(m_views))
+  connect(m_tabs, &QTabBar::currentChanged, this, [this](int tab) {
+    const int index = viewOf(tab);
+    if(!ossia::valid_index(index, m_views))
       return;
     auto w = m_views[index];
     if(m_stack->currentWidget() != w)
       m_stack->setCurrentWidget(w);
+    if(index == 0 && tab != m_mode)
+    {
+      m_mode = tab;
+      m_tabs->mode = tab;
+      mainViewModeRequested(tab);
+    }
     currentViewChanged(w);
   });
   connect(
@@ -101,8 +388,8 @@ bool CentralViewStack::eventFilter(QObject* obj, QEvent* ev)
   if(obj == m_tabs && ev->type() == QEvent::ContextMenu)
   {
     auto e = static_cast<QContextMenuEvent*>(ev);
-    const int index = m_tabs->tabAt(e->pos());
-    if(index > 0 && index < std::ssize(m_views))
+    const int index = viewOf(m_tabs->tabAt(e->pos()));
+    if(index > 0 && ossia::valid_index(index, m_views))
     {
       viewContextMenuRequested(m_views[index], e->globalPos());
       e->accept();
@@ -121,16 +408,10 @@ void CentralViewStack::setNavigationWidget(QWidget* w)
 {
   if(m_navigationWidget == w)
     return;
-
-  if(m_navigationWidget)
-  {
-    m_navLayout->removeWidget(m_navigationWidget);
-    delete m_navigationWidget;
-  }
-
+  delete m_navigationWidget;
   m_navigationWidget = w;
-  if(w)
-    m_navLayout->insertWidget(0, w, 0, Qt::AlignLeft | Qt::AlignVCenter);
+  m_navBar->left = w;
+  m_navBar->track(w);
 }
 
 QWidget* CentralViewStack::navigationWidget() const noexcept
@@ -138,10 +419,88 @@ QWidget* CentralViewStack::navigationWidget() const noexcept
   return m_navigationWidget;
 }
 
+void CentralViewStack::setToolsWidget(QWidget* w)
+{
+  if(m_toolsWidget == w)
+    return;
+  delete m_toolsWidget;
+  m_toolsWidget = w;
+  m_navBar->right = w;
+  m_navBar->track(w);
+}
+
+QWidget* CentralViewStack::toolsWidget() const noexcept
+{
+  return m_toolsWidget;
+}
+
+void CentralViewStack::setMainViewModes(const QStringList& names, const QStringList& help)
+{
+  if(names.isEmpty() || !m_mainView || indexOf(m_mainView) != 0)
+    return;
+
+  const bool mainShown = m_stack->currentWidget() == m_mainView;
+  QSignalBlocker block{m_tabs};
+  for(int i = 0; i < m_modeCount; i++)
+    m_tabs->removeTab(0);
+
+  m_modeCount = names.size();
+  m_mode = std::clamp(m_mode, 0, m_modeCount - 1);
+  m_tabs->modeCount = m_modeCount;
+  m_tabs->mode = m_mode;
+  for(int i = 0; i < m_modeCount; i++)
+  {
+    m_tabs->insertTab(i, names[i]);
+    const QString& h = i < help.size() ? help[i] : names[i];
+    m_tabs->setTabToolTip(i, h.section(QChar('\n'), 0, 0));
+    m_tabs->setTabWhatsThis(i, h);
+    m_tabs->setTabButton(i, QTabBar::RightSide, nullptr);
+    m_tabs->setTabButton(i, QTabBar::LeftSide, nullptr);
+  }
+  m_tabs->setCurrentIndex(mainShown ? m_mode : tabOf(indexOf(m_stack->currentWidget())));
+  m_tabs->update();
+}
+
+void CentralViewStack::setMainViewMode(int mode)
+{
+  if(mode < 0 || mode >= m_modeCount)
+    return;
+
+  m_mode = mode;
+  m_tabs->mode = mode;
+  if(m_stack->currentWidget() == m_mainView && m_tabs->currentIndex() != mode)
+  {
+    QSignalBlocker block{m_tabs};
+    m_tabs->setCurrentIndex(mode);
+  }
+  m_tabs->update();
+}
+
+int CentralViewStack::mainViewMode() const noexcept
+{
+  return m_mode;
+}
+
 int CentralViewStack::indexOf(QWidget* w) const noexcept
 {
   auto it = std::find(m_views.begin(), m_views.end(), w);
   return it == m_views.end() ? -1 : int(std::distance(m_views.begin(), it));
+}
+
+// Once the document's view is released (no modes left), the entries and the
+// views are the same list.
+int CentralViewStack::tabOf(int view) const noexcept
+{
+  if(view < 0 || m_modeCount == 0)
+    return view;
+  return view == 0 ? m_mode : view + m_modeCount - 1;
+}
+
+int CentralViewStack::viewOf(int tab) const noexcept
+{
+  if(tab < 0 || m_modeCount == 0)
+    return tab;
+  return tab < m_modeCount ? 0 : tab - m_modeCount + 1;
 }
 
 bool CentralViewStack::hasView(QWidget* w) const noexcept
@@ -190,6 +549,7 @@ void CentralViewStack::forgetView(QWidget* w)
   if(w == m_mainView)
     return;
 
+  const int tab = tabOf(index);
   m_views.erase(m_views.begin() + index);
 
   // Not a word to the stack now: w may be a widget in the middle of its
@@ -199,19 +559,23 @@ void CentralViewStack::forgetView(QWidget* w)
   // loop has let the widget go.
   {
     QSignalBlocker block{m_tabs};
-    m_tabs->removeTab(index);
+    m_tabs->removeTab(tab);
+    // Back to the document's view: in the mode it was left in
+    if(viewOf(m_tabs->currentIndex()) == 0)
+      m_tabs->setCurrentIndex(m_mode);
   }
   QTimer::singleShot(0, this, [this] { syncWithTabs(); });
 }
 
 void CentralViewStack::syncWithTabs()
 {
-  const int index = m_tabs->currentIndex();
-  if(index < 0 || index >= std::ssize(m_views))
+  const int index = viewOf(m_tabs->currentIndex());
+  if(!ossia::valid_index(index, m_views))
     return;
   auto w = m_views[index];
   if(m_stack->currentWidget() != w)
     m_stack->setCurrentWidget(w);
+  m_tabs->update();
   currentViewChanged(w);
 }
 
@@ -236,8 +600,9 @@ void CentralViewStack::showView(QWidget* w)
     return;
 
   m_stack->setCurrentWidget(w);
-  if(m_tabs->currentIndex() != index)
-    m_tabs->setCurrentIndex(index);
+  const int tab = tabOf(index);
+  if(m_tabs->currentIndex() != tab)
+    m_tabs->setCurrentIndex(tab);
   else
     currentViewChanged(w);
 }
@@ -245,15 +610,17 @@ void CentralViewStack::showView(QWidget* w)
 void CentralViewStack::setViewTitle(QWidget* w, const QString& title)
 {
   const int index = indexOf(w);
-  if(index == -1)
+  // The document's view is named by its modes once it has some
+  if(index == -1 || (index == 0 && m_modeCount > 1))
     return;
-  m_tabs->setTabText(index, title);
-  m_tabs->setTabToolTip(index, title);
+  m_tabs->setTabText(tabOf(index), title);
+  m_tabs->setTabToolTip(tabOf(index), title);
 }
 
-void CentralViewStack::on_tabCloseRequested(int index)
+void CentralViewStack::on_tabCloseRequested(int tab)
 {
-  if(index <= 0 || index >= std::ssize(m_views))
+  const int index = viewOf(tab);
+  if(index <= 0 || !ossia::valid_index(index, m_views))
     return;
 
   QPointer<QWidget> w = m_views[index];
@@ -277,7 +644,11 @@ void CentralViewStack::releaseMainView()
   if(index != -1)
   {
     m_views.erase(m_views.begin() + index);
-    m_tabs->removeTab(index);
+    QSignalBlocker block{m_tabs};
+    for(int i = 0; i < m_modeCount; i++)
+      m_tabs->removeTab(0);
+    m_modeCount = 0;
+    m_tabs->modeCount = 0;
   }
   if(m_stack->indexOf(w) != -1)
     m_stack->removeWidget(w);

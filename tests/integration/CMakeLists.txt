@@ -2572,6 +2572,12 @@ score_add_test(test_integration_panel_strips
   GUI
   PLUGINS score_plugin_deviceexplorer score_lib_device)
 
+# Timeline | Nodes in each document's header
+score_add_test(test_integration_document_view_selector
+  SOURCES DocumentViewSelectorTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process)
+
 score_add_test(test_integration_view_mode_switch_zoom
   SOURCES ViewModeSwitchZoomTest.cpp
   GUI

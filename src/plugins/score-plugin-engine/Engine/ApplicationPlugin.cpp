@@ -196,39 +196,6 @@ score::GUIElements ApplicationPlugin::makeGUIElements()
         ui_toolbar, StringKey<score::Toolbar>("UISetup"), Qt::BottomToolBarArea, 10);
 
     {
-      auto timeline_act = new QAction{tr("Timeline interval"), ui_toolbar};
-      timeline_act->setCheckable(true);
-      timeline_act->setChecked(false);
-      timeline_act->setShortcut(QKeySequence("Ctrl+Alt+N"));
-      score::setHelp(timeline_act, tr("Change between nodal and timeline mode"));
-      setIcons(
-          timeline_act, QStringLiteral(":/icons/nodal_on.png"),
-          QStringLiteral(":/icons/nodal_hover.png"),
-          QStringLiteral(":/icons/nodal_on.png"),
-          QStringLiteral(":/icons/nodal_disabled.png"));
-
-      connect(timeline_act, &QAction::toggled, this, [timeline_act](bool checked) {
-        if(!checked)
-        {
-          setIcons(
-              timeline_act, QStringLiteral(":/icons/timeline_on.png"),
-              QStringLiteral(":/icons/timeline_hover.png"),
-              QStringLiteral(":/icons/timeline_on.png"),
-              QStringLiteral(":/icons/timeline_disabled.png"));
-        }
-        else
-        {
-          setIcons(
-              timeline_act, QStringLiteral(":/icons/nodal_on.png"),
-              QStringLiteral(":/icons/nodal_hover.png"),
-              QStringLiteral(":/icons/nodal_on.png"),
-              QStringLiteral(":/icons/nodal_disabled.png"));
-        }
-      });
-      ui_toolbar->addAction(timeline_act);
-    }
-
-    {
       m_musicalAct = new QAction{tr("Enable musical mode"), this};
       m_musicalAct->setCheckable(true);
       score::setHelp(m_musicalAct, tr("Enable musical mode"));

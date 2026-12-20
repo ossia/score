@@ -1,0 +1,251 @@
+// Each document's header has a Timeline | Nodes selector, before the views
+// its processes open (code editors, custom UIs). It shows the mode of that
+// document's displayed interval, also when another document or another view
+// is shown, and the View menu's Timeline / Nodes act on the current document.
+
+#include <Scenario/Application/ScenarioActions.hpp>
+#include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
+
+#include <score/actions/ActionManager.hpp>
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+#include <score/document/DocumentInterface.hpp>
+
+#include <core/document/Document.hpp>
+#include <core/document/DocumentView.hpp>
+#include <core/presenter/DocumentManager.hpp>
+#include <core/view/CentralViewStack.hpp>
+
+#include <QAction>
+#include <QFontMetrics>
+#include <QPointer>
+#include <QTabBar>
+
+#include <catch2/catch_test_macros.hpp>
+#include <score_test/App.hpp>
+#include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
+#include <score_test/Mouse.hpp>
+#include <score_test/Process.hpp>
+
+namespace
+{
+Scenario::ScenarioDocumentPresenter& presenter(score::Document& doc)
+{
+  auto p = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+      doc);
+  REQUIRE(p);
+  return *p;
+}
+
+score::CentralViewStack& views(score::Document& doc)
+{
+  REQUIRE(doc.view());
+  return doc.view()->centralViews();
+}
+
+QTabBar& selector(score::Document& doc)
+{
+  auto bar = views(doc).findChild<QTabBar*>("CentralViewTabs");
+  REQUIRE(bar);
+  return *bar;
+}
+
+//! A click on an entry, as the mouse does it
+void click(QTabBar& bar, int index)
+{
+  score::test::mouseClick(bar, bar.tabRect(index).center());
+  score::test::settle();
+}
+
+template <typename Tag>
+QAction& action(const score::GUIApplicationContext& ctx)
+{
+  auto act = ctx.actions.action<Tag>().action();
+  REQUIRE(act);
+  return *act;
+}
+
+void show(score::Document& doc)
+{
+  QWidget* w = doc.view()->widget();
+  w->window()->resize(1400, 900);
+  w->window()->show();
+  score::test::settle();
+}
+}
+
+TEST_CASE("Timeline | Nodes in the document's header", "[integration][gui][views]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    show(*doc);
+    auto& p = presenter(*doc);
+    auto& bar = selector(*doc);
+
+    // Always shown, even with no other view: it is the only way to switch
+    REQUIRE(bar.count() == 2);
+    CHECK(bar.isVisible());
+    CHECK(bar.tabText(0) == "Timeline");
+    CHECK(bar.tabText(1) == "Nodes");
+    CHECK(bar.currentIndex() == 0);
+    CHECK(!p.isNodal());
+
+    SECTION("The modes are never elided, even in a narrow window")
+    {
+      doc->view()->widget()->window()->resize(700, 600);
+      score::test::settle();
+      QFont bold = bar.font();
+      bold.setBold(true);
+      for(int i = 0; i < 2; i++)
+        CHECK(
+            bar.tabRect(i).width()
+            >= QFontMetrics{bold}.horizontalAdvance(bar.tabText(i)));
+    }
+
+    SECTION("Clicking an entry switches the view")
+    {
+      click(bar, 1);
+      CHECK(p.isNodal());
+      CHECK(bar.currentIndex() == 1);
+      CHECK(
+          p.displayedInterval().viewMode() == Scenario::IntervalModel::ViewMode::Nodal);
+      CHECK(action<Actions::NodesView>(ctx).isChecked());
+
+      click(bar, 0);
+      CHECK(!p.isNodal());
+      CHECK(bar.currentIndex() == 0);
+      CHECK(action<Actions::TimelineView>(ctx).isChecked());
+    }
+
+    SECTION("The View menu and the scripts switch it, and the selector follows")
+    {
+      // Ctrl+1 and Ctrl+2, and as AZERTY keyboards type them, with Shift; the
+      // one the keyboard types first
+      const auto timeline = action<Actions::TimelineView>(ctx).shortcuts();
+      const auto nodes = action<Actions::NodesView>(ctx).shortcuts();
+      CHECK(timeline.contains(QKeySequence("Ctrl+1")));
+      CHECK(timeline.contains(QKeySequence("Ctrl+Shift+1")));
+      CHECK(nodes.contains(QKeySequence("Ctrl+2")));
+      CHECK(nodes.contains(QKeySequence("Ctrl+Shift+2")));
+      // Switching has none of its own
+      CHECK(action<Actions::SwitchView>(ctx).shortcut().isEmpty());
+
+      action<Actions::NodesView>(ctx).trigger();
+      score::test::settle();
+      CHECK(p.isNodal());
+      CHECK(bar.currentIndex() == 1);
+
+      action<Actions::SwitchView>(ctx).trigger();
+      score::test::settle();
+      CHECK(!p.isNodal());
+      CHECK(bar.currentIndex() == 0);
+
+      // What the JS view context calls
+      p.setNodalMode(true);
+      score::test::settle();
+      CHECK(bar.currentIndex() == 1);
+      CHECK(action<Actions::NodesView>(ctx).isChecked());
+    }
+
+    SECTION("Opening a box shows it in the mode it was left in")
+    {
+      auto& scenar = score::test::base_scenario(*doc);
+      auto create = new Scenario::Command::CreateInterval_State_Event_TimeSync{
+          scenar, scenar.states.begin()->id(), TimeVal::fromMsecs(2000), 0.3, false};
+      const auto id = create->createdInterval();
+      CommandDispatcher<>{doc->context().commandStack}.submit(create);
+      auto& box = scenar.interval(id);
+      box.setViewMode(Scenario::IntervalModel::ViewMode::Nodal);
+      auto& root = p.displayedInterval();
+
+      p.setDisplayedInterval(&box);
+      score::test::settle();
+      CHECK(p.isNodal());
+      CHECK(bar.currentIndex() == 1);
+
+      p.setDisplayedInterval(&root);
+      score::test::settle();
+      CHECK(!p.isNodal());
+      CHECK(bar.currentIndex() == 0);
+    }
+
+    SECTION("Another view keeps the mode the score comes back in")
+    {
+      click(bar, 1);
+      REQUIRE(p.isNodal());
+
+      QPointer<QWidget> code = new QWidget;
+      code->setAttribute(Qt::WA_DeleteOnClose);
+      views(*doc).addView(code, "Code");
+      views(*doc).showView(code);
+      score::test::settle();
+      REQUIRE(bar.count() == 3);
+      CHECK(bar.currentIndex() == 2);
+      CHECK(views(*doc).currentView() == code);
+      CHECK(views(*doc).mainViewMode() == 1);
+
+      // The View menu brings the score back too, as a click does
+      action<Actions::NodesView>(ctx).trigger();
+      score::test::settle();
+      CHECK(views(*doc).currentView() == views(*doc).mainView());
+      CHECK(p.isNodal());
+      views(*doc).showView(code);
+      score::test::settle();
+      REQUIRE(views(*doc).currentView() == code);
+
+      // Back to the score in the mode picked, not the one it was in
+      click(bar, 0);
+      CHECK(views(*doc).currentView() == views(*doc).mainView());
+      CHECK(!p.isNodal());
+      CHECK(bar.currentIndex() == 0);
+
+      // Closing the view shown brings the score back as it was
+      views(*doc).showView(code);
+      score::test::settle();
+      bar.tabCloseRequested(2);
+      score::test::settle();
+      CHECK(!code);
+      CHECK(bar.count() == 2);
+      CHECK(views(*doc).currentView() == views(*doc).mainView());
+      CHECK(bar.currentIndex() == 0);
+      CHECK(!p.isNodal());
+    }
+  });
+}
+
+TEST_CASE("Each document keeps its own view", "[integration][gui][views]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto a = score::test::new_document(ctx);
+    auto b = score::test::new_document(ctx);
+    REQUIRE(a);
+    REQUIRE(b);
+    show(*b);
+
+    ctx.docManager.setCurrentDocument(ctx, a);
+    score::test::settle();
+    action<Actions::NodesView>(ctx).trigger();
+    score::test::settle();
+    CHECK(presenter(*a).isNodal());
+    CHECK(!presenter(*b).isNodal());
+    CHECK(selector(*a).currentIndex() == 1);
+    CHECK(selector(*b).currentIndex() == 0);
+
+    // The View menu follows the current document
+    ctx.docManager.setCurrentDocument(ctx, b);
+    score::test::settle();
+    CHECK(action<Actions::TimelineView>(ctx).isChecked());
+    click(selector(*b), 1);
+    click(selector(*b), 0);
+    CHECK(presenter(*a).isNodal());
+    CHECK(!presenter(*b).isNodal());
+
+    ctx.docManager.setCurrentDocument(ctx, a);
+    score::test::settle();
+    CHECK(action<Actions::NodesView>(ctx).isChecked());
+  });
+}
