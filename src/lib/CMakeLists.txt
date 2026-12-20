@@ -375,6 +375,7 @@ set(HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/SelectionButton.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/SetIcons.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/SignalUtils.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/SingleLineEditorKeys.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/StyleSheets.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/SpinBoxes.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/SearchLineEdit.hpp"
@@ -580,6 +581,7 @@ set(SRCS
 "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/X11CursorScale.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/SelectionButton.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/Separator.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/SingleLineEditorKeys.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/SpinBoxes.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/WheelNeedsFocus.cpp"
 

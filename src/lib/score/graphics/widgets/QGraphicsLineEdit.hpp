@@ -23,6 +23,7 @@ public:
   void dropEvent(QGraphicsSceneDragDropEvent* drop) override;
   void focusInEvent(QFocusEvent* e) override;
   void focusOutEvent(QFocusEvent* e) override;
+  bool sceneEvent(QEvent* e) override;
   QVariant itemChange(GraphicsItemChange change, const QVariant& value) override;
   void paint(
       QPainter* painter, const QStyleOptionGraphicsItem* option,

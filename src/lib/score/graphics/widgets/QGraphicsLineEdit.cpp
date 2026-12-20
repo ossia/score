@@ -1,7 +1,9 @@
 #include "QGraphicsLineEdit.hpp"
 
 #include <score/model/Skin.hpp>
+#include <score/widgets/SingleLineEditorKeys.hpp>
 
+#include <QKeyEvent>
 #include <QPainter>
 
 #include <QTextDocument>
@@ -58,6 +60,28 @@ void QGraphicsLineEdit::focusOutEvent(QFocusEvent* e)
 {
   QGraphicsTextItem::focusOutEvent(e);
   editingFinished();
+}
+
+//! A single line: Return, Enter and Escape end the edit, as in a QLineEdit,
+//! rather than putting a line break in the value or reaching a shortcut
+bool QGraphicsLineEdit::sceneEvent(QEvent* e)
+{
+  switch(e->type())
+  {
+    case QEvent::ShortcutOverride:
+    case QEvent::KeyPress: {
+      auto& ke = *static_cast<QKeyEvent*>(e);
+      if(!score::isSingleLineEditorKey(ke))
+        break;
+      ke.accept();
+      if(e->type() == QEvent::KeyPress)
+        clearFocus();
+      return true;
+    }
+    default:
+      break;
+  }
+  return QGraphicsTextItem::sceneEvent(e);
 }
 
 QVariant QGraphicsLineEdit::itemChange(GraphicsItemChange change, const QVariant& value)

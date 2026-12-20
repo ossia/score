@@ -10,6 +10,7 @@
 #include <score/plugins/panel/PanelDelegate.hpp>
 #include <score/widgets/CursorTheme.hpp>
 #include <score/widgets/MarginLess.hpp>
+#include <score/widgets/SingleLineEditorKeys.hpp>
 
 #include <core/document/Document.hpp>
 #include <core/document/DocumentModel.hpp>
@@ -186,6 +187,9 @@ View::View(QObject* parent)
 {
   // Every widget and window created from here on shows score's cursors.
   score::CursorTheme::instance().install();
+  // Return in a field ends the edit, in every window, rather than stopping the
+  // transport
+  score::claimSingleLineEditorKeys(*this);
 
   setAutoFillBackground(false);
   setObjectName("View");
