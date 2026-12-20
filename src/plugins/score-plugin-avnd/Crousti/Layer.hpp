@@ -5,6 +5,7 @@
 #include <Process/LayerView.hpp>
 
 #include <Control/Layout.hpp>
+#include <Crousti/LineEditRow.hpp>
 #include <Crousti/MessageBus.hpp>
 #include <Crousti/ControlViews.hpp>
 #include <Crousti/Painter.hpp>
@@ -748,6 +749,17 @@ struct LayoutBuilder final : Process::LayoutBuilderBase
     refresh();
   }
 
+  //! What goes in the layout for a control: its row, or for a line edit that
+  //! wraps its text, a row that gives it the width of its column.
+  template <typename Item>
+  static QGraphicsItem& rowOf(const Process::ControlLayout& lay)
+  {
+    if constexpr(requires { Item::dynamic_size; })
+      if(auto edit = qgraphicsitem_cast<score::QGraphicsLineEdit*>(lay.control))
+        return *new LineEditRow{*lay.container, *edit};
+    return *lay.container;
+  }
+
   template <typename Item>
   void createControl(Item& item, auto... member)
   {
@@ -763,7 +775,7 @@ struct LayoutBuilder final : Process::LayoutBuilderBase
           SCORE_ASSERT(port);
           SCORE_ASSERT(qitem.container);
           setupControl(this->layout, port, qitem, item);
-          setupItem(item, *qitem.container);
+          setupItem(item, rowOf<Item>(qitem));
           if constexpr(requires { Item::dependent_models(); })
             setupDependentControl<
                 std::remove_cvref_t<decltype(((inputs_type{}).*....*member))>>(

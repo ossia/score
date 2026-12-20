@@ -201,6 +201,7 @@ add_library(
   Crousti/HostServices.cpp
   Crousti/HostServices.hpp
   Crousti/Layer.hpp
+  Crousti/LineEditRow.hpp
   Crousti/MessageBus.hpp
   Crousti/Metadata.hpp
   Crousti/Metadatas.hpp

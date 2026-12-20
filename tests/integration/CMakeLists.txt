@@ -483,6 +483,12 @@ if(TARGET score_plugin_fx)
     SOURCES InspectorDocumentCloseTest.cpp
     GUI
     PLUGINS score_plugin_fx score_plugin_avnd score_plugin_scenario score_lib_process)
+
+  # The expression of the Expression processes takes the width of its node.
+  score_add_test(test_integration_expression_editor_width
+    SOURCES ExpressionEditorWidthTest.cpp
+    APP
+    PLUGINS score_plugin_fx score_plugin_avnd score_plugin_dataflow score_plugin_scenario score_lib_process)
 endif()
 
 if(TARGET score_plugin_audio)

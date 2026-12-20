@@ -745,13 +745,11 @@ void NodeItem::setupItem(score::ResizeableItem* resizeable)
   double h = std::max(minimalContentHeight(), m_contentSize.height());
   m_contentSize = QSizeF{w, h};
 
-  resizeAsync();
-  publishSize();
-
   if(resizeable)
   {
     if(auto lay = dynamic_cast<score::GraphicsLayout*>(resizeable))
-      connect(lay, &score::ResizeableItem::childrenSizeChanged, this, [this, lay] {
+    {
+      const auto relayout = [this, lay] {
         // As GraphicsLayout::relayoutAround does: the items are placed in
         // the width they make, then aligned and stretched to it
         lay->layout();
@@ -760,7 +758,11 @@ void NodeItem::setupItem(score::ResizeableItem* resizeable)
         m_contentSize = lay->rect().size();
 
         resizeAsync();
-      });
+      };
+      connect(lay, &score::ResizeableItem::childrenSizeChanged, this, relayout);
+      // The width of the title: what fills the layout's width fills it too
+      connect(lay, &score::ResizeableItem::minimumWidthChanged, this, relayout);
+    }
     connect(resizeable, &score::ResizeableItem::sizeChanged, this, [this](QSizeF sz) {
       double w = std::max(minimalContentWidth(), sz.width());
       double h = std::max(minimalContentHeight(), sz.height());
@@ -769,6 +771,10 @@ void NodeItem::setupItem(score::ResizeableItem* resizeable)
       resizeAsync();
     });
   }
+
+  // After the connections: the first minimum width is laid out too
+  resizeAsync();
+  publishSize();
 }
 
 double NodeItem::minimalContentWidth() const noexcept
