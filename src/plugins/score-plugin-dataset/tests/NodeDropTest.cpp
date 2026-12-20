@@ -33,6 +33,7 @@
 #include <Dataset/ImportDialog.hpp>
 #include <Dataset/LayerView.hpp>
 #include <Dataset/Model.hpp>
+#include <Dataset/Segmented.hpp>
 #include <Dataset/Settings/Model.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -306,6 +307,83 @@ TEST_CASE("A data file dropped on a Dataset node is its source", "[dataset][drop
       }));
       CHECK(t.proc->storage() == StorageMode::Embedded);
       CHECK(t.proc->table()->rows == 2);
+    }
+
+    SECTION("an embedded table, with the import dialog: its Storage asks, no other window")
+    {
+      CommandDispatcher<>{t.doc->context().commandStack}.submit(
+          new SetStorage{*t.proc, StorageMode::Embedded});
+      app.settings<Settings::Model>().setShowImportDialog(true);
+      // The default of new Datasets, not of this one
+      app.settings<Settings::Model>().setDropStorage(Settings::DropStorages{}.reference);
+      const int embedded = t.undoSteps();
+      const bool embedToo = GENERATE(false, true);
+      INFO("embedded too: " << embedToo);
+      // Every window the drop opens, and what the dialog showed
+      QList<QPointer<QWidget>> windows;
+      int questions = 0;
+      bool storageShown = false, rememberShown = true;
+      int storageAtOpen = -1;
+      QTimer timer;
+      timer.setInterval(10);
+      QObject::connect(&timer, &QTimer::timeout, [&] {
+        auto* w = QApplication::activeModalWidget();
+        if(!w || windows.contains(w))
+          return;
+        windows.push_back(w);
+        if(auto* box = qobject_cast<QMessageBox*>(w))
+        {
+          questions++;
+          box->close();
+          return;
+        }
+        auto* d = qobject_cast<ImportDialog*>(w);
+        if(!d)
+          return;
+        // Answered once it shows the file
+        if(!score::test::wait_until([&] { return d->ready() && !d->busy(); }, 5000))
+          return;
+        auto* storage = d->findChild<Segmented*>("storage");
+        auto* remember = d->findChild<QWidget*>("remember");
+        storageShown = storage && storage->isVisibleTo(d);
+        rememberShown = remember && remember->isVisibleTo(d);
+        if(storage)
+        {
+          storageAtOpen = storage->currentIndex();
+          storage->button(embedToo ? 1 : 0)->click();
+        }
+        d->accept();
+      });
+      timer.start();
+      const QString second = t.file("second.csv", "a;b;c\n1;2;3\n4;5;6\n7;8;9\n");
+      CHECK(score::test::dragFiles(t.view(), t.nodeBody(), {second}).accepted);
+      REQUIRE(score::test::wait_until([&] {
+        return t.proc->source() == score::relativizeFilePath(second, t.doc->context())
+               && ready(*t.proc) && columnNames(*t.proc).size() == 3;
+      }));
+      settle();
+      // One window, the dialog; the storage in it, as the process's now
+      CHECK(windows.size() == 1);
+      CHECK(questions == 0);
+      CHECK(storageShown);
+      CHECK_FALSE(rememberShown);
+      CHECK(storageAtOpen == 1);
+      CHECK(t.proc->storage() == (embedToo ? StorageMode::Embedded : StorageMode::Reference));
+      CHECK(t.proc->embedsTable() == embedToo);
+      CHECK(t.undoSteps() == embedded + 1);
+      // The setting of new Datasets is untouched
+      CHECK(app.settings<Settings::Model>().getDropStorage() == Settings::DropStorages{}.reference);
+
+      // The table embedded before comes back
+      QFile::remove(t.first);
+      t.doc->commandStack().undo();
+      REQUIRE(score::test::wait_until([&] {
+        return t.proc->source() == oldSource && ready(*t.proc)
+               && columnNames(*t.proc) == QStringList{"x", "y"};
+      }));
+      CHECK(t.proc->storage() == StorageMode::Embedded);
+      CHECK(t.proc->table()->rows == 2);
+      app.settings<Settings::Model>().setShowImportDialog(false);
     }
 
     SECTION("a file no reader takes: refused, nothing changes")

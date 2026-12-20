@@ -25,6 +25,7 @@
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QDir>
 #include <QFile>
 #include <QGroupBox>
 #include <QFileInfo>
@@ -32,6 +33,7 @@
 #include <QAbstractButton>
 #include <QLabel>
 #include <QListWidget>
+#include <QLocale>
 #include <QLoggingCategory>
 #include <QMimeData>
 #include <QSpinBox>
@@ -46,6 +48,7 @@
 
 #include <ossia/network/dataspace/dataspace.hpp>
 
+#include <Dataset/Commands/Commands.hpp>
 #include <Dataset/DropHandler.hpp>
 #include <Dataset/ImportDialog.hpp>
 #include <Dataset/Model.hpp>
@@ -1783,6 +1786,273 @@ TEST_CASE("Dataset drop: a large file is sorted only if asked", "[dataset][drop]
     CHECK_FALSE(asked);
     REQUIRE(res.datasets == 1);
     CHECK(res.dataset->recipe().order == RowOrder::Sorted);
+    settings.setSortQuestion(above);
+  });
+}
+
+// With the import dialog, the order of a large file's rows is its Order
+// combo: the same outcomes as the question asked without it (above), in one
+// window. Under the size, By time.
+TEST_CASE("Dataset drop: the import dialog asks the order, in the only window", "[dataset][drop][order]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& settings = ctx.settings<Settings::Model>();
+    const int above = settings.getSortQuestion();
+    settings.setSortQuestion(1);
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    setDropSettings(ctx, true, false);
+    QByteArray text = "time,x\n";
+    for(int i = 0; i < 100'000; i++)
+      text += QByteArray::number(i % 1000 == 999 ? i - 500 : i) + ".5,1234567\n";
+    const QString big = canonical(dir.path()) + "/big.csv";
+    write_file(big, text);
+    REQUIRE(QFileInfo{big}.size() > (int64_t(1) << 20));
+    const QString small = canonical(dir.path()) + "/small.csv";
+    write_file(small, "time,x\n0.5,1\n2.5,2\n1.5,3\n");
+
+    // Every window a drop opens; the dialog answered with @p order, or left
+    // as it opens when nullopt
+    struct Windows
+    {
+      QTimer timer;
+      QList<QPointer<QWidget>> seen;
+      int questions{};
+      std::optional<RowOrder> shown;
+      bool orderVisible{}, unitVisible{}, rateVisible{};
+      QString summary;
+      explicit Windows(std::optional<RowOrder> order)
+      {
+        timer.setInterval(5);
+        QObject::connect(&timer, &QTimer::timeout, [this, order] {
+          auto* w = QApplication::activeModalWidget();
+          if(!w || seen.contains(w))
+            return;
+          if(auto* d = qobject_cast<ImportDialog*>(w); d && (!d->ready() || d->busy()))
+            return;
+          seen.push_back(w);
+          if(auto* box = qobject_cast<QMessageBox*>(w))
+          {
+            questions++;
+            box->close();
+            return;
+          }
+          auto* d = qobject_cast<ImportDialog*>(w);
+          if(!d)
+            return;
+          auto* combo = d->findChild<QComboBox*>("order");
+          if(!combo)
+          {
+            d->reject();
+            return;
+          }
+          shown = RowOrder(combo->currentData().toInt());
+          orderVisible = combo->isVisibleTo(d);
+          summary = d->findChild<QLabel*>("summary")->text();
+          if(order)
+            combo->setCurrentIndex(combo->findData(int(*order)));
+          unitVisible = d->findChild<QWidget*>("timeUnit")->isVisibleTo(d);
+          rateVisible = d->findChild<QWidget*>("rate")->isVisibleTo(d);
+          d->accept();
+        });
+        timer.start();
+      }
+    };
+
+    for(const auto order :
+        {std::optional<RowOrder>{}, std::optional{RowOrder::Sorted},
+         std::optional{RowOrder::AsStored}, std::optional{RowOrder::RowNumber}})
+    {
+      INFO("chosen: " << (order ? int(*order) : -1));
+      auto& stack = doc->commandStack();
+      const int before = stack.currentIndex();
+      const auto boxes = mainScenario(*doc)->intervals.size();
+      Windows windows{order};
+      const auto res = drop(*doc, big);
+      score::test::run_events_for(50);
+      // The dialog only: no question after it, no progress for this size
+      CHECK(windows.seen.size() == 1);
+      CHECK(windows.questions == 0);
+      CHECK(windows.orderVisible);
+      // Over the size: in file order unless asked, the size said
+      CHECK(windows.shown == RowOrder::AsStored);
+      INFO(windows.summary.toStdString());
+      CHECK(windows.summary.startsWith(QLocale{}.formattedDataSize(QFileInfo{big}.size()) + ", "));
+      // By row number the time is a column: no unit, a rate
+      CHECK(windows.unitVisible == (order != RowOrder::RowNumber));
+      CHECK(windows.rateVisible == (order == RowOrder::RowNumber));
+      REQUIRE(res.datasets == 1);
+      const RowOrder expected = order.value_or(RowOrder::AsStored);
+      CHECK(res.dataset->recipe().order == expected);
+      REQUIRE(waitFor([&] { return ready(*res.dataset); }));
+      CHECK(res.dataset->table()->rows == 100'000);
+      if(expected == RowOrder::Sorted)
+        CHECK(res.dataset->table()->time[999] > res.dataset->table()->time[998]);
+      else if(expected == RowOrder::AsStored)
+        CHECK(res.dataset->table()->time[999] == res.dataset->table()->time[998]);
+      else
+        CHECK(res.dataset->table()->time.empty());
+
+      // One step: undone, no box
+      CHECK(stack.currentIndex() == before + 1);
+      stack.undo();
+      CHECK(mainScenario(*doc)->intervals.size() == boxes);
+    }
+
+    // Under the size: by time, without the size
+    Windows windows{std::nullopt};
+    const auto res = drop(*doc, small);
+    score::test::run_events_for(50);
+    CHECK(windows.seen.size() == 1);
+    CHECK(windows.questions == 0);
+    CHECK(windows.shown == RowOrder::Sorted);
+    CHECK(windows.summary.startsWith("3 rows, "));
+    REQUIRE(res.datasets == 1);
+    CHECK(res.dataset->recipe().order == RowOrder::Sorted);
+    settings.setSortQuestion(above);
+  });
+}
+
+// A drop with the dialog, a linked default, a small file: exactly one window.
+TEST_CASE("Dataset drop: a drop opens one window at most", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    const QString file = canonical(dir.path()) + "/sensors.csv";
+    write_file(file, "time,x,y\n0,1,10\n0.5,2,20\n1.5,3,30\n");
+    for(const bool dialog : {true, false})
+      for(const bool embed : {false, true})
+      {
+        INFO("dialog " << dialog << ", embedded " << embed);
+        setDropSettings(ctx, dialog, embed);
+        QList<QPointer<QWidget>> seen;
+        int dialogs = 0;
+        QTimer timer;
+        timer.setInterval(5);
+        QObject::connect(&timer, &QTimer::timeout, [&] {
+          auto* w = QApplication::activeModalWidget();
+          if(!w || seen.contains(w))
+            return;
+          if(auto* d = qobject_cast<ImportDialog*>(w); d && (!d->ready() || d->busy()))
+            return;
+          seen.push_back(w);
+          dialogs += qobject_cast<ImportDialog*>(w) != nullptr;
+          if(auto* d = qobject_cast<QDialog*>(w))
+            d->accept();
+        });
+        timer.start();
+        const auto res = drop(*doc, file);
+        score::test::run_events_for(50);
+        CHECK(seen.size() == (dialog ? 1 : 0));
+        CHECK(dialogs == (dialog ? 1 : 0));
+        REQUIRE(res.datasets == 1);
+        CHECK(res.dataset->storage() == (embed ? StorageMode::Embedded : StorageMode::Reference));
+      }
+  });
+}
+
+// With DATASET_SCREEN_DIR set: every window a drop opens, in turn, saved
+// there; each answered with its default (OK, or the default button).
+TEST_CASE("Dataset drop: the windows of a drop, as screenshots", "[dataset][drop][screens]")
+{
+  const QByteArray env = qgetenv("DATASET_SCREEN_DIR");
+  if(env.isEmpty())
+    return;
+  run_in_app([&](const score::GUIApplicationContext& ctx) {
+    const QString out = QString::fromUtf8(env);
+    QDir{}.mkpath(out);
+    auto& settings = ctx.settings<Settings::Model>();
+    const int above = settings.getSortQuestion();
+    settings.setSortQuestion(1);
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    setDropSettings(ctx, true, false);
+
+    // Each window once, as shown, then its default answer
+    struct Shots
+    {
+      QTimer timer;
+      QPointer<QWidget> last;
+      QStringList names;
+      Shots(const QString& out, const QString& prefix)
+      {
+        timer.setInterval(20);
+        QObject::connect(&timer, &QTimer::timeout, [this, out, prefix] {
+          auto* w = QApplication::activeModalWidget();
+          if(!w || w == last || qobject_cast<QProgressDialog*>(w))
+            return;
+          if(auto* d = qobject_cast<ImportDialog*>(w); d && (!d->ready() || d->busy()))
+            return;
+          last = w;
+          QCoreApplication::processEvents();
+          const QString name = prefix + "-" + QString::number(names.size() + 1);
+          names.push_back(name);
+          w->grab().save(out + "/" + name + ".png");
+          if(auto* box = qobject_cast<QMessageBox*>(w))
+          {
+            if(auto* b = box->defaultButton())
+              b->click();
+            else
+              box->close();
+          }
+          else if(auto* d = qobject_cast<QDialog*>(w))
+            d->accept();
+        });
+        timer.start();
+      }
+    };
+
+    const QString csv = canonical(dir.path()) + "/sensors.csv";
+    {
+      QByteArray text = "time,speed (m/s),angle (deg),x,y,z\n";
+      for(int i = 0; i < 200; i++)
+        text += QByteArray::number(i * 0.05) + "," + QByteArray::number(i % 7) + ","
+                + QByteArray::number(i % 90) + ",1,2,3\n";
+      write_file(csv, text);
+    }
+    {
+      Shots s{out, "import-csv"};
+      drop(*doc, csv);
+    }
+
+    const QString big = canonical(dir.path()) + "/large.csv";
+    {
+      QByteArray text = "time,x\n";
+      for(int i = 0; i < 100'000; i++)
+        text += QByteArray::number(i) + ".5,1234567\n";
+      write_file(big, text);
+    }
+    {
+      Shots s{out, "import-large"};
+      drop(*doc, big);
+    }
+
+    // A Dataset whose table is embedded gets another file
+    {
+      auto* proc = dynamic_cast<ProcessModel*>(
+          add_process(*doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+      REQUIRE(proc);
+      Recipe r;
+      r.format = "csv";
+      r.timeColumn = 0;
+      CommandDispatcher<> disp{doc->context().commandStack};
+      disp.submit(new SetRecipe{*proc, r});
+      disp.submit(new SetSource{*proc, csv});
+      REQUIRE(waitFor([&] { return ready(*proc); }));
+      disp.submit(new SetStorage{*proc, StorageMode::Embedded});
+      const QString other = canonical(dir.path()) + "/other.csv";
+      write_file(other, "time,a,b\n0,1,2\n0.5,3,4\n1,5,6\n");
+      Shots s{out, "import-embedded"};
+      NodeDropHandler{}.drop(
+          *proc, score::FilePath{other, other, "other.csv", "other"}, doc->context());
+    }
     settings.setSortQuestion(above);
   });
 }

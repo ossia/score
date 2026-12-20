@@ -34,11 +34,13 @@ class Segmented;
  * the rows, columns and times that will be read; a second line warns when the
  * duration is unlikely (under a second, over an hour) or rows are malformed.
  * The settings are one form: the table, how the file is parsed, the time
- * (the rate only where it applies) and the storage.
+ * (the rate only where it applies), the order of the rows (a file over
+ * Settings > Data > "Ask to sort files over" starts in file order) and the
+ * storage.
  *
  * The widgets have object names ("part", "preview", "summary",
  * "summaryWarning", "delimiter", "header", "skipRows", "timeColumn", "timeUnit",
- * "timeUnitHint", "rate", "columns", "groups", "storage", "remember")
+ * "timeUnitHint", "rate", "order", "columns", "groups", "storage", "remember")
  * for the tests that answer it.
  */
 class SCORE_PLUGIN_DATASET_EXPORT ImportDialog final : public QDialog
@@ -73,6 +75,9 @@ public:
   //! For a file that replaces the one of a linked Dataset: it is linked too,
   //! so the storage is not asked.
   void hideStorage();
+  //! For a file that replaces the one of an embedded Dataset: the storage is
+  //! asked for this file only, not as the default of the next drops.
+  void hideRemember();
 
   //! What the recipe reads, as far as the file tells without reading it all
   struct Summary
@@ -123,6 +128,7 @@ private:
   QString m_readError;
   bool m_ready{};
   bool m_hideStorage{};
+  bool m_hideRemember{};
 
   bool m_probing{};
   bool m_probeAgain{};
@@ -149,6 +155,7 @@ private:
   QComboBox* m_timeUnit{};
   QLabel* m_timeUnitHint{};
   QDoubleSpinBox* m_rate{};
+  QComboBox* m_order{};
   QListWidget* m_columns{};
   QCheckBox* m_groups{};
   ColumnGroups m_suggestedGroups;
@@ -161,6 +168,16 @@ private:
 //! columns @p r reads: what the import dialog offers.
 SCORE_PLUGIN_DATASET_EXPORT
 ColumnGroups suggestGroups(const Probe& p, const Recipe& r);
+
+//! The orders of the rows (RowOrder) as items of @p c, its data the order:
+//! the import dialog's and the editor's.
+SCORE_PLUGIN_DATASET_EXPORT
+void addRowOrders(QComboBox& c);
+
+//! The file is over Settings > Data > "Ask to sort files over": its rows are
+//! sorted by time only if the user says so.
+SCORE_PLUGIN_DATASET_EXPORT
+bool sortIsAsked(const QString& path);
 
 //! The names of the time units, in TimeUnit order.
 SCORE_PLUGIN_DATASET_EXPORT
