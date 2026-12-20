@@ -2,10 +2,9 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "ScenarioDocumentPresenter.hpp"
 
-#include <LocalTree/ScriptableReference.hpp>
-
 #include "ZoomPolicy.hpp"
 
+#include <Process/Dataflow/Port.hpp>
 #include <Process/DocumentPlugin.hpp>
 #include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/LayerPresenter.hpp>
@@ -19,14 +18,10 @@
 #include <Scenario/Application/Drops/ScenarioDropHandler.hpp>
 #include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
-#include <Process/Dataflow/Port.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/CreateProcessInNewSlot.hpp>
 #include <Scenario/DialogWidget/PickProcess.hpp>
-#include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
-#include <QCursor>
-#include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
-#include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/DisplayedElements/DisplayedElementsModel.hpp>
 #include <Scenario/Document/DisplayedElements/DisplayedElementsPresenter.hpp>
 #include <Scenario/Document/DisplayedElements/DisplayedElementsProviderList.hpp>
@@ -39,19 +34,21 @@
 #include <Scenario/Document/Interval/Temporal/TemporalIntervalPresenter.hpp>
 #include <Scenario/Document/Minimap/Minimap.hpp>
 #include <Scenario/Document/ScenarioDocument/AddressBarWidget.hpp>
+#include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessFocusManager.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioScene.hpp>
 #include <Scenario/Document/TimeRuler/TimeRuler.hpp>
-#include <Scenario/Settings/ScenarioSettingsModel.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
 #include <Scenario/Process/ScenarioView.hpp>
+#include <Scenario/Settings/ScenarioSettingsModel.hpp>
 
 #include <Dataflow/Commands/EditConnection.hpp>
 #include <Library/Panel/LibraryPanelDelegate.hpp>
 #include <Library/ProcessWidget.hpp>
+#include <LocalTree/ScriptableReference.hpp>
 
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/actions/ActionManager.hpp>
@@ -70,6 +67,8 @@
 #include <score/tools/Bind.hpp>
 #include <score/tools/Clamp.hpp>
 #include <score/widgets/DoubleSlider.hpp>
+#include <score/widgets/MarginLess.hpp>
+#include <score/widgets/SetIcons.hpp>
 
 #include <core/application/ApplicationSettings.hpp>
 #include <core/document/DocumentView.hpp>
@@ -82,11 +81,15 @@
 #include <ossia-qt/invoke.hpp>
 
 #include <QApplication>
+#include <QCursor>
 #include <QDebug>
+#include <QHBoxLayout>
 #include <QMenu>
 #include <QScrollBar>
 #include <QSize>
 #include <QToolBar>
+#include <QToolButton>
+#include <QWidgetAction>
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Scenario::ScenarioDocumentPresenter)
@@ -334,6 +337,10 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
     connect(
         &views, &score::CentralViewStack::mainViewModeRequested, this,
         [this](int mode) { setNodalMode(mode == 1); });
+    connect(
+        &views, &score::CentralViewStack::currentViewChanged, this,
+        &ScenarioDocumentPresenter::updateDocumentTools);
+    setupDocumentTools();
   }
 
   setDisplayedInterval(&model().baseInterval());
@@ -470,7 +477,132 @@ void ScenarioDocumentPresenter::switchMode(bool nodal)
 
   if(auto docView = m_context.document.view())
     docView->centralViews().setMainViewMode(nodal ? 1 : 0);
+  updateDocumentTools();
   viewModeChanged(nodal);
+}
+
+void ScenarioDocumentPresenter::setupDocumentTools()
+{
+  auto docView = m_context.document.view();
+  if(!docView)
+    return;
+
+  std::vector<const score::Toolbar*> bars;
+  for(const auto& [key, tb] : m_context.app.toolbars.get())
+    if(tb.row() == Qt::NoToolBarArea && tb.toolbar())
+      bars.push_back(&tb);
+  ossia::sort(bars, [](auto lhs, auto rhs) { return lhs->column() < rhs->column(); });
+
+  auto header = new QWidget;
+  header->setObjectName("DocumentTools");
+  auto lay = new score::MarginLess<QHBoxLayout>{header};
+  lay->setSpacing(2);
+  auto& column = view().timelineTools();
+  for(auto tb : bars)
+  {
+    // The edition tools of the timeline go beside it
+    const bool timelineTools = tb->key() == StringKey<score::Toolbar>("Tools");
+    for(QAction* act : tb->toolbar()->actions())
+    {
+      if(timelineTools)
+      {
+        if(act->isSeparator())
+          column.addSeparator();
+        else
+          column.addAction(act);
+        continue;
+      }
+      if(act->isSeparator() || qobject_cast<QWidgetAction*>(act))
+        continue;
+      auto btn = new QToolButton;
+      btn->setDefaultAction(act);
+      // Its own action on a click, the menu of its options on the arrow
+      if(act->menu())
+        btn->setPopupMode(QToolButton::MenuButtonPopup);
+      btn->setAutoRaise(true);
+      btn->setFocusPolicy(Qt::NoFocus);
+      score::setSkinIconSize(btn, 20);
+      // A button hidden in a view keeps its room: the others, and the view
+      // selector centred beside them, stay where they are when switching
+      auto policy = btn->sizePolicy();
+      policy.setRetainSizeWhenHidden(true);
+      btn->setSizePolicy(policy);
+      lay->addWidget(btn);
+      m_headerTools.emplace_back(btn, score::shownInViews(act));
+    }
+  }
+  docView->centralViews().setToolsWidget(header);
+
+  // Zoom, for whichever of the timeline or the nodes is shown
+  {
+    auto& zoom = view().zoomTools();
+    const auto add
+        = [&zoom, this](const QString& text, const QString& icon, auto f) -> QAction* {
+      auto act = new QAction{text, &zoom};
+      setIcons(
+          act, QStringLiteral(":/icons/zoom_%1_on.png").arg(icon),
+          QStringLiteral(":/icons/zoom_%1_hover.png").arg(icon),
+          QStringLiteral(":/icons/zoom_%1_off.png").arg(icon),
+          QStringLiteral(":/icons/zoom_%1_disabled.png").arg(icon));
+      connect(act, &QAction::triggered, this, f);
+      zoom.addAction(act);
+      return act;
+    };
+    auto in = add(tr("Zoom in"), QStringLiteral("in"), [this] { view().keyboardZoom(1); });
+    score::setHelp(
+        in, score::withShortcut(tr("Zoom in"), QKeySequence::ZoomIn),
+        score::withShortcut(tr("Zoom in"), QKeySequence::ZoomIn)
+            + tr("\nZoom in on the timeline or on the nodes, whichever is shown."));
+    auto out
+        = add(tr("Zoom out"), QStringLiteral("out"), [this] { view().keyboardZoom(-1); });
+    score::setHelp(
+        out, score::withShortcut(tr("Zoom out"), QKeySequence::ZoomOut),
+        score::withShortcut(tr("Zoom out"), QKeySequence::ZoomOut)
+            + tr("\nZoom out of the timeline or of the nodes, whichever is shown."));
+    const QKeySequence large{tr("Ctrl+0")};
+    m_centerNodes = add(tr("Actual size"), QStringLiteral("actual"), [this] {
+      if(auto nodal = ossia::get_if<CentralNodalDisplay>(&m_centralDisplay);
+         nodal && nodal->presenter)
+        nodal->presenter->rescale();
+    });
+    score::setHelp(
+        m_centerNodes, score::withShortcut(tr("Actual size"), large),
+        score::withShortcut(tr("Actual size"), large)
+            + tr("\nShow the nodes at their own size."));
+    // The timeline's whole duration, or all the nodes
+    auto fit = add(tr("Fit everything in view"), QStringLiteral("fit"), [this] {
+      if(auto nodal = ossia::get_if<CentralNodalDisplay>(&m_centralDisplay);
+         nodal && nodal->presenter)
+        nodal->presenter->recenter();
+      else
+        view().setLargeView();
+    });
+    score::setHelp(
+        fit, tr("Fit everything in view"),
+        tr("Fit everything in view\nThe whole duration of the timeline, or all the "
+           "nodes. In the timeline, %1 does the same.")
+            .arg(large.toString(QKeySequence::NativeText)));
+  }
+  updateDocumentTools();
+}
+
+void ScenarioDocumentPresenter::updateDocumentTools()
+{
+  auto docView = m_context.document.view();
+  if(!docView)
+    return;
+
+  // The bit of the view shown, as score::setShownInViews numbers them
+  const auto& views = docView->centralViews();
+  const bool score = views.currentView() == views.mainView();
+  const bool nodal = isNodal();
+  const unsigned shown = score ? (nodal ? 1u << 1 : 1u << 0) : score::otherViews;
+  for(auto& [btn, where] : m_headerTools)
+    if(btn)
+      btn->setVisible(where & shown);
+  view().timelineTools().setVisible(!nodal);
+  if(m_centerNodes)
+    m_centerNodes->setVisible(nodal);
 }
 
 ScenarioDocumentPresenter::~ScenarioDocumentPresenter()

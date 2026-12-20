@@ -11,10 +11,11 @@
 
 #include <LocalTree/ScriptableReference.hpp>
 
-#include <score/model/Skin.hpp>
 #include <score/actions/ActionManager.hpp>
 #include <score/actions/Menu.hpp>
 #include <score/actions/MenuManager.hpp>
+#include <score/actions/Toolbar.hpp>
+#include <score/model/Skin.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/SetIcons.hpp>
@@ -31,8 +32,8 @@
 #include <QMenu>
 #include <QString>
 #include <QToolBar>
-#include <QWindow>
 #include <QVariant>
+#include <QWindow>
 #include <qnamespace.h>
 
 class QObject;
@@ -277,11 +278,20 @@ void ToolMenuActions::makeGUIElements(score::GUIElements& ref)
     bar->addSeparator();
     bar->addAction(m_lockAction);
     bar->addAction(m_scaleAction);
-    bar->addAction(m_recordAction);
     score::setSkinIconSize(bar, 24);
 
+    // A document toolbar: beside the timeline, which these tools edit
+    for(auto act : bar->actions())
+      score::setShownInViews(act, 1u << 0);
     ref.toolbars.emplace_back(
-        bar, StringKey<score::Toolbar>("Tools"), Qt::TopToolBarArea, 800);
+        bar, StringKey<score::Toolbar>("Tools"), Qt::NoToolBarArea, 800);
+
+    // What playback writes: with the transport
+    auto rec = new QToolBar{tr("Record playback")};
+    rec->addAction(m_recordAction);
+    score::setSkinIconSize(rec, 24);
+    ref.toolbars.emplace_back(
+        rec, StringKey<score::Toolbar>("RecordPlayback"), Qt::BottomToolBarArea, 215);
 
     menu.menu()->addSeparator();
     menu.menu()->addAction(m_selecttool);

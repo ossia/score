@@ -45,6 +45,7 @@ struct GUIApplicationContext;
 class BackgroundRenderer;
 }
 
+class QToolBar;
 namespace Scenario
 {
 class AddressBarWidget;
@@ -186,6 +187,10 @@ public:
   QRectF visibleSceneRect() const;
 
   void showRulers(bool);
+  //! The column of the timeline's tools, on the left of the score
+  QToolBar& timelineTools() { return *m_tools; }
+  //! Below them, in the timeline and the nodes
+  QToolBar& zoomTools() { return *m_zoom; }
   void ready() override;
 
   void zoom(double zx, double zy);
@@ -243,6 +248,9 @@ private:
   Minimap* m_minimap{};
 
   AddressBarWidget* m_addressBar{};
+  //! A child of m_widget, deleted with it
+  QToolBar* m_tools{};
+  QToolBar* m_zoom{};
 
   int m_timer{-1};
   bool m_transport{};

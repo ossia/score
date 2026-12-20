@@ -146,6 +146,10 @@ private:
   void updateMinimap();
   double computeReverseZoom(ZoomRatio r);
   void switchMode(bool nodal);
+  //! The document toolbars' actions: the timeline's tools beside it, the
+  //! others in the header, each shown with the views it applies to
+  void setupDocumentTools();
+  void updateDocumentTools();
   void recenterNodal();
   void restoreZoom();
   void autoScroll();
@@ -197,10 +201,12 @@ private:
   QMetaObject::Connection m_intervalConnection, m_durationConnection;
   Process::MiniLayer* m_miniLayer{};
 
-  // Children of the UISetup toolbar, which the ToolbarManager owns and may
-  // delete before this presenter.
-
   std::vector<QMetaObject::Connection> m_processSelectionConnections;
+  //! The buttons of the document toolbars in the header, with the views
+  //! (score::shownInViews) each one applies to
+  std::vector<std::pair<QPointer<QWidget>, unsigned>> m_headerTools;
+  //! Only in the nodes. A child of the document view's zoom column.
+  QPointer<QAction> m_centerNodes;
 
   ScrubHandler m_scrubHandler;
 
