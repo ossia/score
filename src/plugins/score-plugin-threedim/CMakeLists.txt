@@ -71,9 +71,14 @@ if(NOT TARGET spz)
   # gates enable_testing()/add_test() on BUILD_TESTING for projects that use it.
   set(old_BUILD_TESTING ${BUILD_TESTING})
   set(BUILD_TESTING OFF)
+  # spz has no export macros: in a dynamic-plugin build (BUILD_SHARED_LIBS) its
+  # DLL would export nothing on Windows. It is only used by this plug-in.
+  set(old_BUILD_SHARED_LIBS ${BUILD_SHARED_LIBS})
+  set(BUILD_SHARED_LIBS OFF)
 
   add_subdirectory("${3RDPARTY_FOLDER}/spz" "${CMAKE_CURRENT_BINARY_DIR}/spz" EXCLUDE_FROM_ALL)
 
+  set(BUILD_SHARED_LIBS ${old_BUILD_SHARED_LIBS})
   set(BUILD_TESTING ${old_BUILD_TESTING})
 
   if(MSVC)
@@ -82,6 +87,14 @@ if(NOT TARGET spz)
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/spz-msvc-compat/unistd.h"
          "#include <io.h>\n#include <process.h>\n")
     target_include_directories(spz PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/spz-msvc-compat")
+
+    # The same sysroot's libz was compiled with MinGW stack probes: its crc32
+    # calls ___chkstk_ms, which the MSVC runtime names __chkstk (on x86_64 both
+    # probe the pages below rsp - rax and leave rsp alone). Nothing defines it
+    # when this plug-in is a DLL of its own.
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
+      target_link_options(spz INTERFACE "LINKER:/alternatename:___chkstk_ms=__chkstk")
+    endif()
   endif()
 endif()
 

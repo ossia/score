@@ -816,7 +816,8 @@ if(WIN32)
       PROPERTIES
         SKIP_UNITY_BUILD_INCLUSION ON
   )
-  target_link_libraries(${PROJECT_NAME} PRIVATE dxguid winmm d3d12 d3d11 dxgi dwmapi)
+  # strmiids: the DirectShow camera enumeration (IID_IBaseFilter...).
+  target_link_libraries(${PROJECT_NAME} PRIVATE dxguid winmm d3d12 d3d11 dxgi dwmapi strmiids)
   if(SCORE_GFX_HAS_WINRT_CAPTURE)
     target_link_libraries(${PROJECT_NAME} PRIVATE windowsapp)
   endif()
