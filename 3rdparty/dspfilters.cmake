@@ -13,7 +13,9 @@ if(use_sys)
 endif()
 
 if(NOT TARGET dspfilters)
-add_library(dspfilters
+# Static like the other vendored libraries: DSPFilters has no export macros, so
+# a shared build of it would export nothing on Windows.
+add_library(dspfilters STATIC
     "${CMAKE_CURRENT_LIST_DIR}/DSPFilters/DSPFilters/source/Bessel.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/DSPFilters/DSPFilters/source/Biquad.cpp"
     "${CMAKE_CURRENT_LIST_DIR}/DSPFilters/DSPFilters/source/Butterworth.cpp"

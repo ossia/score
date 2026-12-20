@@ -290,9 +290,9 @@ if(OSSIA_SDK AND TARGET avutil)
   if(WIN32)
     # System import libraries named by the Libs: lines of the SDK's ffmpeg .pc
     # files (mediafoundation, schannel, srt, avdevice), plus shlwapi for
-    # libplacebo.
+    # libplacebo. strmiids: IID_ICodecAPI, for the Media Foundation encoders.
     imported_link_libraries(avutil
-      mfuuid ole32 oleaut32 uuid shlwapi psapi gdi32 advapi32 shell32
+      mfuuid strmiids ole32 oleaut32 uuid shlwapi psapi gdi32 advapi32 shell32
       secur32 ncrypt crypt32 ws2_32 wsock32
     )
   endif()
