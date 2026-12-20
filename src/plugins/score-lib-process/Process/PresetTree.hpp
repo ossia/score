@@ -56,6 +56,14 @@ struct SCORE_LIB_PROCESS_EXPORT PresetTree
       const Process::ProcessIdentifier& id, const std::vector<Process::Preset>& library,
       const std::vector<Process::Preset>& builtins = {});
 
+  // Node owns its children: an exported class would otherwise get an
+  // implicit copy that cannot be instantiated.
+  PresetTree(const PresetTree&) = delete;
+  PresetTree& operator=(const PresetTree&) = delete;
+  PresetTree(PresetTree&&) = default;
+  PresetTree& operator=(PresetTree&&) = default;
+  ~PresetTree() = default;
+
   //! Depth first: the order of the library's tree
   std::vector<const Process::Preset*> ordered() const;
 

@@ -62,7 +62,7 @@ class SCORE_LIB_PROCESS_EXPORT PortWidgetSetup final
 {
 public:
   //! A collapsible group of rows shown under a port
-  struct Drawer
+  struct SCORE_LIB_PROCESS_EXPORT Drawer
   {
     QWidget* widget{};
     Inspector::Layout* layout{};

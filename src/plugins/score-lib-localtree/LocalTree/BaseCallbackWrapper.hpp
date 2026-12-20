@@ -11,7 +11,7 @@ class SCORE_LIB_LOCALTREE_EXPORT BaseCallbackWrapper : public BaseProperty
 {
 public:
   using BaseProperty::BaseProperty;
-  ~BaseCallbackWrapper() override = default;
+  ~BaseCallbackWrapper() override;
 
   ossia::net::parameter_base::callback_index callbackIt{};
 };
