@@ -4,9 +4,15 @@
 // column; a pane folded with the splitter handle unchecks its button, and the
 // panels' names can be written along the columns.
 
+#include <score/widgets/ApplicationStyle.hpp>
+
+#include <core/document/Document.hpp>
+#include <core/document/DocumentView.hpp>
+#include <core/view/CentralViewStack.hpp>
 #include <core/view/FixedTabWidget.hpp>
 #include <core/view/Window.hpp>
 
+#include <QAbstractItemView>
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
@@ -14,9 +20,11 @@
 #include <QSettings>
 #include <QSplitter>
 #include <QToolBar>
+#include <QVBoxLayout>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
+#include <score_test/Document.hpp>
 #include <score_test/Events.hpp>
 #include <score_test/Mouse.hpp>
 
@@ -110,12 +118,17 @@ TEST_CASE("The panel buttons run along the window edges", "[integration][gui][pa
       CHECK(right->isVisible());
       CHECK(right->width() > 0);
 
-      dragHandle(splitter->handle(2), -250);
+      // Folded, the pane is hidden with its handle: no second line beside the
+      // panel column. Its button brings it back.
+      CHECK(view->rightTabs->isHidden());
+      CHECK(splitter->handle(2)->isHidden());
+      auto act = view->rightTabs->actionFor(view->rightTabs->currentWidget());
+      REQUIRE(act);
+      act->trigger();
+      score::test::settle();
       CHECK(splitter->sizes()[2] > 0);
-      REQUIRE(group->checkedAction());
-      CHECK(
-          group->checkedAction()
-          == view->rightTabs->actionFor(view->rightTabs->currentWidget()));
+      CHECK(!view->rightTabs->isHidden());
+      CHECK(group->checkedAction() == act);
     }
 
     SECTION("The left pane folds with its shown panel's button, and comes back as wide")
@@ -136,11 +149,53 @@ TEST_CASE("The panel buttons run along the window edges", "[integration][gui][pa
       score::test::settle();
       CHECK(splitter->sizes()[0] == 0);
       CHECK(!group->checkedAction());
+      CHECK(view->leftTabs->isHidden());
+      CHECK(splitter->handle(1)->isHidden());
 
       score::test::mouseClick(*button, button->rect().center());
       score::test::settle();
       CHECK(splitter->sizes()[0] == width);
       CHECK(group->checkedAction() == shown);
+    }
+
+    SECTION("Header bands of one height, the transport across the window, flat lists")
+    {
+      auto doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      score::test::settle();
+      // The document's header and the panes' titles line up
+      auto header = doc->view()->centralViews().findChild<QWidget*>("NavigationBar");
+      REQUIRE(header);
+      CHECK(header->height() == score::headerHeight());
+      // The panes' titles: the first child above each pane's panels
+      for(auto tabs : {view->leftTabs, view->rightTabs})
+      {
+        auto title = static_cast<QVBoxLayout*>(tabs->layout())->itemAt(1)->widget();
+        if(tabs == view->rightTabs)
+          title = static_cast<QVBoxLayout*>(tabs->layout())->itemAt(0)->widget();
+        REQUIRE(title);
+        CHECK(title->height() == score::headerHeight());
+        // Across the whole pane
+        CHECK(title->width() == tabs->width());
+      }
+
+      // Under the panel columns too
+      auto content = view->centralWidget();
+      CHECK(view->transportBar->width() == content->width());
+      CHECK(view->transportBar->mapTo(content, QPoint{}).x() == 0);
+
+      // The device explorer's list is drawn on the pane
+      const auto panel = score::surfaces(QApplication::palette()).panel;
+      bool flat = false;
+      for(auto list : view->leftTabs->findChildren<QAbstractItemView*>())
+        if(list->isVisible())
+        {
+          flat = true;
+          CHECK(list->frameShape() == QFrame::NoFrame);
+          CHECK(list->palette().color(QPalette::Base) == panel);
+        }
+      CHECK(flat);
+      score::test::close_all_documents(ctx);
     }
 
     SECTION("The panels' names can be written along the columns")

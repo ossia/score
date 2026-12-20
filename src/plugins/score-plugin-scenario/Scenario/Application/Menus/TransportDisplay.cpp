@@ -106,7 +106,8 @@ void TransportDisplay::setMusical(bool b)
   if(m_musical == b)
     return;
   m_musical = b;
-  update();
+  // The two modes do not take the same room
+  applySkin();
 }
 
 void TransportDisplay::applySkin()
@@ -123,9 +124,20 @@ void TransportDisplay::applySkin()
   m_smallFont.setPixelSize(std::max(9, px / 2));
   m_smallFont.setWeight(QFont::Medium);
 
-  // Room for the two lines of the musical mode in both modes.
-  m_size = QFontMetrics{m_timeFont}.boundingRect("0000:00:00.000").size();
-  m_size.setHeight(std::max(m_size.height(), contentHeight() + 2));
+  // As wide as the longest value of either mode: the strip starts with it,
+  // and switching the clock's mode does not move the buttons after it. Bars
+  // and beats are a short line over the time, in small, left of the beat
+  // grid.
+  const QFontMetrics timeFm{m_timeFont};
+  const int height = std::max(timeFm.height(), contentHeight() + 2);
+  const int elapsed = timeFm.horizontalAdvance(QStringLiteral("00:00:00.000"));
+  // Room for a usual position; a longer one widens it (see setPosition)
+  const int bars = QFontMetrics{m_barsFont}.horizontalAdvance(
+      m_barsText.size() > 6 ? m_barsText : QStringLiteral("99.9.9"));
+  const int text = std::max(
+      bars, QFontMetrics{m_smallFont}.horizontalAdvance(QStringLiteral("00:00:00.000")));
+  const int musical = text + grid_spacing + std::min(height, contentHeight());
+  m_size = QSize{std::max(elapsed, musical), height};
 
   // see QWidgetPrivate::updateGeometry_helper
   setMinimumSize(m_size);
@@ -191,6 +203,10 @@ void TransportDisplay::setPosition(
     m_hasPosition = true;
     m_barsText = formatBars(pos);
     text_changed |= m_musical;
+    // Wider than the room kept for it: the display grows, never cuts it
+    if(m_musical
+       && QFontMetrics{m_barsFont}.horizontalAdvance(m_barsText) > m_textRect.width())
+      applySkin();
   }
   m_running = running;
 

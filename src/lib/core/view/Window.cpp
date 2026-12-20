@@ -27,6 +27,7 @@
 
 #include <ossia/detail/algorithms.hpp>
 
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QContextMenuEvent>
@@ -34,6 +35,8 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFontMetrics>
+#include <QHelpEvent>
+#include <QToolTip>
 #include <QGuiApplication>
 #include <QMenu>
 #include <QMenuBar>
@@ -133,14 +136,49 @@ class BottomToolbarWidget : public QWidget
 public:
   void paintEvent(QPaintEvent* ev) override
   {
-    // The transport strip, of the chrome around the documents, with a line
-    // above it. Painted rather than left transparent, so that it follows the
-    // skin instead of showing whatever is behind the splitter.
+    // The transport strip, a band as the headers, with a line above it.
+    // Painted rather than left transparent, so that it follows the skin
+    // instead of showing whatever is behind the splitter.
     QPainter p{this};
     const auto s = score::surfaces(QApplication::palette());
-    p.fillRect(rect(), s.chrome);
-    p.fillRect(QRect{0, 0, width(), 1}, s.divider);
+    p.fillRect(rect(), s.header);
+    score::drawHairline(p, QPointF(0, 0), QPointF(width(), 0), s.divider);
   }
+};
+
+/**
+ * The tips of the transport's controls open above it: at the bottom of the
+ * screen Qt flips them up by a fixed amount, which leaves them across the
+ * buttons beside the one pointed at.
+ */
+class TipsAbove final : public QObject
+{
+public:
+  explicit TipsAbove(QWidget& strip)
+      : QObject{&strip}
+      , m_strip{strip}
+  {
+    qApp->installEventFilter(this);
+  }
+
+  bool eventFilter(QObject* obj, QEvent* ev) override
+  {
+    if(ev->type() != QEvent::ToolTip)
+      return false;
+    auto w = qobject_cast<QWidget*>(obj);
+    if(!w || !m_strip.isAncestorOf(w) || w->toolTip().isEmpty())
+      return false;
+    const auto he = static_cast<QHelpEvent*>(ev);
+    QToolTip::showText(he->globalPos(), w->toolTip(), w);
+    const int top = m_strip.mapToGlobal(QPoint{0, 0}).y();
+    for(QWidget* tip : QApplication::topLevelWidgets())
+      if(tip->inherits("QTipLabel") && tip->isVisible())
+        tip->move(tip->x(), top - tip->height() - score::scaledPixels(4));
+    return true;
+  }
+
+private:
+  QWidget& m_strip;
 };
 
 //! Qt's overflow menu of a tool bar skips the actions given as widgets, and
@@ -248,12 +286,9 @@ public:
 
   void paintEvent(QPaintEvent*) override
   {
-    // Of the chrome around the documents, a line on the side of the panes
+    // Of the chrome around the documents, which sets it apart from the panes
     QPainter p{this};
-    const auto s = score::surfaces(QApplication::palette());
-    p.fillRect(rect(), s.chrome);
-    const int x = m_edge == Qt::LeftEdge ? width() - 1 : 0;
-    p.fillRect(QRect{x, 0, 1, height()}, s.divider);
+    p.fillRect(rect(), score::surfaces(QApplication::palette()).chrome);
   }
 
   void contextMenuEvent(QContextMenuEvent* ev) override
@@ -273,6 +308,8 @@ class DocumentTabBar final : public QTabBar
 public:
   DocumentTabBar()
   {
+    // As tall as the header bands, which follow the skin's fonts
+    score::onSkinChange(this, [this] { updateGeometry(); });
     connect(this, &QTabBar::currentChanged, this, [this] { recolor(); });
   }
 
@@ -305,6 +342,14 @@ public:
     plus->move(x, mapTo(host, QPoint{}).y() + (height() - plus->height()) / 2);
     plus->show();
     plus->raise();
+  }
+
+  //! As tall as the header bands
+  QSize tabSizeHint(int index) const override
+  {
+    QSize sz = QTabBar::tabSizeHint(index);
+    sz.setHeight(score::headerHeight());
+    return sz;
   }
 
   void tabInserted(int) override { recolor(); }
@@ -345,7 +390,8 @@ public:
     QPainter p{this};
     const auto s = score::surfaces(QApplication::palette());
     p.fillRect(rect(), s.chrome);
-    p.fillRect(QRect{0, height() - 1, width(), 1}, s.divider);
+    score::drawHairline(
+        p, QPointF(0, height() - 1), QPointF(width(), height() - 1), s.divider);
     const int cur = currentIndex();
     for(int i = 0; i < count(); i++)
     {
@@ -361,7 +407,9 @@ public:
       }
       else
       {
-        p.fillRect(QRect{r.right(), r.top() + 6, 1, r.height() - 12}, s.divider);
+        score::drawHairline(
+            p, QPointF(r.right(), r.top() + 6), QPointF(r.right(), r.bottom() - 6),
+            s.divider);
       }
       QRect text = r.adjusted(10, 0, -6, 0);
       if(auto close = tabButton(i, QTabBar::RightSide))
@@ -388,6 +436,50 @@ private:
   DocumentTabBar* m_bar{};
 };
 
+//! The lists of a side panel (devices, objects, history...) are drawn on the
+//! pane itself, without a frame or a box of their own: done whenever the
+//! panel is shown or laid out again, for the lists it made since.
+struct FlatPanelLists final : QObject
+{
+  using QObject::QObject;
+  static void flatten(QWidget& panel)
+  {
+    const auto s = score::surfaces(QApplication::palette());
+    const QColor alternate = s.panel.lighter(108);
+    for(auto view : panel.findChildren<QAbstractItemView*>())
+    {
+      if(!view->property("score_flat").toBool())
+      {
+        view->setProperty("score_flat", true);
+        view->setFrameShape(QFrame::NoFrame);
+      }
+      // Again with each skin: the colours set here are not the skin's any more
+      if(view->palette().color(QPalette::Base) == s.panel
+         && view->palette().color(QPalette::AlternateBase) == alternate)
+        continue;
+      QPalette pal = view->palette();
+      pal.setColor(QPalette::Base, s.panel);
+      pal.setColor(QPalette::AlternateBase, alternate);
+      view->setPalette(pal);
+    }
+  }
+  bool eventFilter(QObject* obj, QEvent* ev) override
+  {
+    // Shown, given new widgets (a document opened), or in another skin
+    switch(ev->type())
+    {
+      case QEvent::Show:
+      case QEvent::LayoutRequest:
+      case QEvent::PaletteChange:
+        flatten(*static_cast<QWidget*>(obj));
+        break;
+      default:
+        break;
+    }
+    return false;
+  }
+};
+
 class TitleBar : public QWidget
 {
 public:
@@ -396,6 +488,8 @@ public:
   {
     setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Fixed);
     m_font.setBold(true);
+    // The header height follows the skin's fonts
+    score::onSkinChange(this, [this] { updateGeometry(); });
   }
 
   void setText(const QString& txt)
@@ -406,7 +500,7 @@ public:
 
   QSize sizeHint() const override
   {
-    return {100, QFontMetrics{m_font}.height() + 4};
+    return {100, std::max(QFontMetrics{m_font}.height() + 4, score::headerHeight())};
   }
 
   void paintEvent(QPaintEvent* ev) override
@@ -423,10 +517,8 @@ public:
     }
 
     QPainter painter{this};
-    // A header band, as those of the documents
-    const auto s = score::surfaces(QApplication::palette());
-    painter.fillRect(rect(), s.header);
-    painter.fillRect(QRect{0, height() - 1, width(), 1}, s.divider);
+    // On the pane itself, as the start of its content: one height with the
+    // documents' header bands, so that the names line up
     painter.setFont(m_font);
     painter.drawText(rect(), Qt::AlignCenter, m_text);
   }
@@ -485,10 +577,14 @@ View::View(QObject* parent)
     });
     ((QVBoxLayout*)leftTabs->layout())->insertWidget(0, topleftToolbar);
     ((QVBoxLayout*)leftTabs->layout())->insertWidget(1, leftLabel);
-    // Breathing room on the window's edge, like the right pane's panels have
-    // On the line of the document's header and of the right pane's title
-    leftTabs->layout()->setContentsMargins(10, 0, 10, 10);
-    leftTabs->layout()->setSpacing(6);
+    // The title band across the pane, on the line of the document's header
+    // and of the right pane's title; the panels below it with some room
+    leftTabs->layout()->setContentsMargins(0, 0, 0, 0);
+    leftTabs->layout()->setSpacing(0);
+    score::onSkinChange(leftTabs, [tabs = leftTabs] {
+      const int m = score::scaledPixels(8);
+      tabs->setContentMargins({m, m, m, m});
+    });
   }
 
   // Qt opens a new window on the screen under the mouse and only centres it
@@ -546,6 +642,8 @@ View::View(QObject* parent)
 
     centralTabs->setObjectName("Documents");
     centralTabs->setContentsMargins(0, 0, 0, 0);
+    // No frame around the documents: they meet the transport and the panes
+    centralTabs->setDocumentMode(true);
     centralTabs->tabBar()->setDocumentMode(true);
     centralTabs->tabBar()->setDrawBase(false);
     // Shown with a single document too: its name, the + and the close button
@@ -623,10 +721,18 @@ View::View(QObject* parent)
 
     transportBar = new BottomToolbarWidget;
     new score::MarginLess<QGridLayout>{transportBar};
+    new TipsAbove{*transportBar};
     score::onSkinChange(transportBar, [tb = transportBar] {
-      tb->setFixedHeight(score::scaledPixels(35));
+      // A band of the headers' height, unless the skin's clock needs more;
+      // its content centred under the line on top
+      const int clock = QFontMetrics{score::Skin::instance().TimecodeFont}.height() + 6;
+      tb->setFixedHeight(std::max(score::headerHeight(), clock));
+      // Room from the window's edges
+      const int m = score::scaledPixels(8);
+      tb->layout()->setContentsMargins(m, 1, m, 0);
     });
-    rs->addWidget(transportBar);
+    // The transport runs under the whole window, as the chrome around the
+    // documents; the bottom panel (the mixer) opens above it, under them
 
     bottomTabs = new FixedTabWidget;
     bottomTabs->brush = qApp->palette().brush(QPalette::Window);
@@ -635,28 +741,32 @@ View::View(QObject* parent)
 
     rs->addWidget(bottomTabs);
     rs->setCollapsible(0, false);
-    rs->setCollapsible(1, false);
-    rs->setCollapsible(2, true);
-    QList<int> sz = rs->sizes();
-    sz[2] = 0;
-    rs->setSizes(sz);
+    rs->setCollapsible(1, true);
+    // Folded, the bottom panel is hidden, and its splitter handle with it:
+    // the handle of a pane of no height was a band above the transport
+    bottomTabs->hide();
     connect(
-        bottomTabs, &FixedTabWidget::actionTriggered, this, [rs](QAction* act, bool ok) {
+        bottomTabs, &FixedTabWidget::actionTriggered, this,
+        [rs, tabs = bottomTabs](QAction*, bool ok) {
       if(ok)
       {
+        tabs->show();
         QList<int> sz = rs->sizes();
-        if(sz[2] <= 1)
+        if(sz[1] <= 1)
         {
-          sz[2] = 200;
+          sz[1] = 200;
           rs->setSizes(sz);
         }
       }
       else
       {
-        QList<int> sz = rs->sizes();
-        sz[2] = 0;
-        rs->setSizes(sz);
+        tabs->hide();
       }
+    });
+    // Also when folded by dragging its handle down
+    connect(rs, &QSplitter::splitterMoved, bottomTabs, [rs, tabs = bottomTabs] {
+      if(rs->sizes().value(1) <= 1)
+        tabs->hide();
     });
   }
 
@@ -671,29 +781,42 @@ View::View(QObject* parent)
         rightTabs, &FixedTabWidget::actionTriggered, this,
         [=](QAction* act, bool b) { rightLabel->setText(act->iconText()); });
     ((QVBoxLayout*)rightTabs->layout())->insertWidget(0, rightLabel);
+    score::onSkinChange(rightTabs, [tabs = rightTabs] {
+      const int m = score::scaledPixels(8);
+      tabs->setContentMargins({m, m, m, m});
+    });
   }
   totalWidg->addWidget(rightTabs);
   // Unchecking the shown tab folds its pane away; checking one unfolds it
   // to the width it had
+  // Folded, a pane is hidden, and its splitter handle with it: the handle of
+  // a pane of no width made a second line beside the panel column
   const auto foldWith = [this](FixedTabWidget* tabs, QSplitter* sp, int index) {
     auto width = std::make_shared<int>(score::scaledPixels(280));
     connect(
         tabs, &FixedTabWidget::actionTriggered, this,
-        [sp, index, width](QAction*, bool ok) {
-      QList<int> sz = sp->sizes();
-      if(sz.size() <= index)
-        return;
-      if(ok && sz[index] <= 1)
+        [tabs, sp, index, width](QAction*, bool ok) {
+      if(ok && tabs->isHidden())
       {
-        sz[index] = *width;
-        sp->setSizes(sz);
+        tabs->show();
+        QList<int> sz = sp->sizes();
+        if(sz.size() > index)
+        {
+          sz[index] = *width;
+          sp->setSizes(sz);
+        }
       }
-      else if(!ok && sz[index] > 1)
+      else if(!ok && !tabs->isHidden())
       {
-        *width = sz[index];
-        sz[index] = 0;
-        sp->setSizes(sz);
+        if(const auto sz = sp->sizes(); sz.size() > index && sz[index] > 1)
+          *width = sz[index];
+        tabs->hide();
       }
+    });
+    // Folded by dragging its handle: hidden as well
+    connect(sp, &QSplitter::splitterMoved, tabs, [tabs, sp, index] {
+      if(sp->sizes().value(index) <= 1)
+        tabs->hide();
     });
   };
   foldWith(leftTabs, totalWidg, 0);
@@ -720,7 +843,7 @@ View::View(QObject* parent)
   };
   followSplitter(totalWidg, 0, leftTabs);
   followSplitter(totalWidg, 2, rightTabs);
-  followSplitter(static_cast<QSplitter*>(centralDocumentWidget), 2, bottomTabs);
+  followSplitter(static_cast<QSplitter*>(centralDocumentWidget), 1, bottomTabs);
 
   // The panel buttons run along the window's edges, outside the splitter:
   // they stay where they are when a pane is folded away.
@@ -757,10 +880,16 @@ View::View(QObject* parent)
 
     auto window = new QWidget;
     window->setObjectName("MainWindowContent");
-    auto lay = new score::MarginLess<QHBoxLayout>{window};
+    // The parts touch, with their own lines between them: no spacing
+    auto column = new score::MarginLess<QVBoxLayout>{window};
+    column->setSpacing(0);
+    auto lay = new score::MarginLess<QHBoxLayout>;
+    lay->setSpacing(0);
     lay->addWidget(left);
     lay->addWidget(totalWidg, 1);
     lay->addWidget(right);
+    column->addLayout(lay, 1);
+    column->addWidget(transportBar);
     m_splitter = totalWidg;
     setCentralWidget(window);
   }
@@ -897,6 +1026,8 @@ void View::setupPanel(PanelDelegate* v)
   }
   using namespace std;
   auto w = v->widget();
+  if(v->defaultPanelStatus().dock != Qt::BottomDockWidgetArea)
+    w->installEventFilter(new FlatPanelLists{w});
 
   QAction* toggle{};
   // Add the panel

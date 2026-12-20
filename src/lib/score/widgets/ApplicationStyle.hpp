@@ -4,7 +4,9 @@
 
 #include <score_lib_base_export.h>
 
+class QPainter;
 class QPalette;
+class QPointF;
 namespace score
 {
 /**
@@ -23,6 +25,15 @@ struct Surfaces
   QColor divider;
 };
 SCORE_LIB_BASE_EXPORT Surfaces surfaces(const QPalette& palette) noexcept;
+
+//! A separator: one device pixel wide whatever the display's scale, so that
+//! it stays sharp where a 1 px fill would be smeared over two pixels
+SCORE_LIB_BASE_EXPORT void
+drawHairline(QPainter& p, QPointF from, QPointF to, const QColor& color);
+
+//! The height of the header bands (pane titles, document tabs and headers),
+//! so that they line up across the window
+SCORE_LIB_BASE_EXPORT int headerHeight() noexcept;
 
 /**
  * @brief Corrections over the base style for skins that ask for small text,

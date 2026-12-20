@@ -23,6 +23,7 @@
 #include <score/model/Skin.hpp>
 #include <score/plugins/documentdelegate/DocumentDelegateView.hpp>
 #include <score/tools/Bind.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/DoubleSlider.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/MarginLess.hpp>
@@ -600,6 +601,23 @@ void ProcessGraphicsView::hoverLeaveEvent(QHoverEvent* event)
   hoverLeave(event);
 }
 
+namespace
+{
+//! A band of the header's colour, which it continues down the canvas's left
+//! side, with a line on the canvas's side
+struct ToolColumn final : QWidget
+{
+  void paintEvent(QPaintEvent*) override
+  {
+    QPainter p{this};
+    const auto s = score::surfaces(QApplication::palette());
+    p.fillRect(rect(), s.header);
+    score::drawHairline(
+        p, QPointF(width() - 1, 0), QPointF(width() - 1, height()), s.divider);
+  }
+};
+}
+
 ScenarioDocumentView::ScenarioDocumentView(
     const score::DocumentContext& ctx, QObject* parent)
     : score::DocumentDelegateView{parent}
@@ -693,14 +711,19 @@ ScenarioDocumentView::ScenarioDocumentView(
   // The timeline's tools in a column on its left, beside the rulers and the
   // score rather than over them; the score's start stays visible
   auto row = new score::MarginLess<QHBoxLayout>;
+  row->setSpacing(0);
   m_widget->setLayout(row);
   m_widget->setContentsMargins(0, 0, 0, 0);
   // The same column in the timeline and the nodes, so that the canvas does
   // not move when switching: the timeline's tools, then the zoom
-  auto column = new QWidget;
+  auto column = new ToolColumn;
   column->setObjectName("DocumentToolColumn");
   column->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
   auto columnLayout = new score::MarginLess<QVBoxLayout>{column};
+  score::onSkinChange(column, [columnLayout] {
+    const int m = score::scaledPixels(4);
+    columnLayout->setContentsMargins(m, m + 2, m + 1, m);
+  });
   const auto makeBar = [columnLayout](const QString& name, const char* objectName) {
     auto bar = new QToolBar{name};
     bar->setObjectName(objectName);
@@ -708,6 +731,12 @@ ScenarioDocumentView::ScenarioDocumentView(
     bar->setFloatable(false);
     bar->setMovable(false);
     score::setSkinIconSize(bar, 24);
+    // On the column's band, without a panel of its own
+    QPalette pal = bar->palette();
+    pal.setColor(QPalette::Window, Qt::transparent);
+    pal.setColor(QPalette::Button, Qt::transparent);
+    bar->setPalette(pal);
+    bar->setAutoFillBackground(false);
     columnLayout->addWidget(bar, 0, Qt::AlignHCenter);
     return bar;
   };

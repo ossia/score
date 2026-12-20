@@ -44,6 +44,8 @@ public:
   //! Draw each panel's name beside its icon on the buttons.
   void setShowNames(bool show);
   bool showNames() const noexcept;
+  //! Around the panels, inside whatever is put above them (a title...)
+  void setContentMargins(QMargins m);
   void setTab(int index);
   std::pair<int, QAction*>
   addTab(QWidget* widg, const score::PanelStatus& v, int index = -1);
@@ -75,6 +77,7 @@ private:
   QStackedWidget m_stack;
   QActionGroup* m_actGrp{};
   QAction* m_gap{};
+  QLayout* m_content{};
   std::vector<std::pair<QWidget*, QAction*>> m_widgetActions;
   int m_secondaryPriority{std::numeric_limits<int>::min()};
   Qt::Edge m_edge{Qt::BottomEdge};

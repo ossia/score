@@ -2570,7 +2570,7 @@ endif()
 score_add_test(test_integration_panel_strips
   SOURCES PanelStripsTest.cpp
   GUI
-  PLUGINS score_plugin_deviceexplorer score_lib_device)
+  PLUGINS score_plugin_deviceexplorer score_lib_device score_plugin_scenario score_lib_process)
 
 # Timeline | Nodes in each document's header
 score_add_test(test_integration_document_view_selector
@@ -2579,6 +2579,12 @@ score_add_test(test_integration_document_view_selector
   PLUGINS score_plugin_scenario score_lib_process)
 
 # The document toolbars, with the views they apply to
+
+# The side panels' lists in the skin chosen while score runs
+score_add_test(test_integration_panel_lists_skin
+  SOURCES PanelListsSkinTest.cpp
+  GUI)
+
 if(TARGET score_plugin_engine AND TARGET score_plugin_gfx AND TARGET score_plugin_recording
    AND TARGET score_plugin_audio)
   score_add_test(test_integration_document_tools
