@@ -24,7 +24,14 @@ public:
     return *m_interval;
   }
 
-  auto& context() const { return this->system().context(); }
+  // A template, so that it is only instantiated where it is used: not every
+  // system has a context(), and exporting a class derived from this one
+  // instantiates all its non-template members.
+  template <typename Self = IntervalComponent>
+  auto& context() const
+  {
+    return static_cast<const Self*>(this)->system().context();
+  }
 
   template <typename Models>
   auto& models() const
