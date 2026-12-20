@@ -33,7 +33,10 @@ public:
   };
 
   //! The default constructor will also initialize the children
+  //! Constrained so that it does not take over the implicit move constructor
+  //! of a derived class, which an exported derived class instantiates
   template <typename... Args>
+    requires requires { Component_T{std::declval<Args>()...}; }
   SimpleHierarchicalScenarioComponent(Args&&... args)
       : Component_T{std::forward<Args>(args)...}
   {
@@ -223,7 +226,10 @@ public:
   };
 
   //! The default constructor will also initialize the children
+  //! Constrained so that it does not take over the implicit move constructor
+  //! of a derived class, which an exported derived class instantiates
   template <typename... Args>
+    requires requires { Component_T{std::declval<Args>()...}; }
   HierarchicalScenarioComponent(Args&&... args)
       : Component_T{std::forward<Args>(args)...}
   {
@@ -452,7 +458,10 @@ public:
     StateComponent_T& component;
   };
 
+  //! Constrained so that it does not take over the implicit move constructor
+  //! of a derived class, which an exported derived class instantiates
   template <typename... Args>
+    requires requires { Component_T{std::declval<Args>()...}; }
   HierarchicalBaseScenario(Args&&... args)
       : Component_T{std::forward<Args>(args)...}
       , m_timeSyncs{setup<Scenario::TimeSyncModel>(0), setup<Scenario::TimeSyncModel>(1)}
