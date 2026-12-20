@@ -422,6 +422,21 @@ if(SCORE_TESTING AND COMMAND score_add_test)
   target_include_directories(score_plugin_dataset_editor_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 
+  # Every file of a folder of real data files, SCORE_DATASET_SAMPLES, through
+  # the readers and the application's real paths: skipped when it is unset.
+  # A folder of 41 files (700 MB) takes about three hours in a debug
+  # build, most of it for the NYC taxi files.
+  score_add_test(score_plugin_dataset_samples_test
+    GUI
+    SOURCES tests/SamplesTest.cpp
+    PLUGINS score_plugin_dataset score_plugin_engine score_plugin_scenario
+            score_lib_process)
+  target_include_directories(score_plugin_dataset_samples_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+  if(TEST score_plugin_dataset_samples_test)
+    set_tests_properties(score_plugin_dataset_samples_test PROPERTIES TIMEOUT 14400)
+  endif()
+
   # The editor as the process's UI, in every placement, goes with its
   # process: removed, undone, or with the document. The Pattern sequencer's
   # editor, placed the same way, too.
