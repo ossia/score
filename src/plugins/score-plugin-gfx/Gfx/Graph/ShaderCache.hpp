@@ -53,6 +53,9 @@ QByteArray renameGlslReservedIdentifiers(const QByteArray& src);
 struct SCORE_PLUGIN_GFX_EXPORT ShaderCache
 {
 public:
+  ShaderCache(const ShaderCache&) = delete;
+  ShaderCache& operator=(const ShaderCache&) = delete;
+
   /**
    * @brief Get a QShader from a source string.
    *

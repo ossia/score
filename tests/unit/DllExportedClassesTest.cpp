@@ -8,6 +8,8 @@
 #include <Scenario/Document/Components/IntervalComponent.hpp>
 #include <Scenario/Process/ScenarioExecution.hpp>
 
+#include <Gfx/Graph/ShaderCache.hpp>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <type_traits>
@@ -23,6 +25,10 @@ TEST_CASE("Exported classes that own move-only state cannot be copied", "[dll]")
   CHECK_FALSE(std::is_copy_constructible_v<Process::PresetTree>);
   CHECK_FALSE(std::is_copy_assignable_v<Process::PresetTree>);
   CHECK(std::is_move_constructible_v<Process::PresetTree>);
+
+  // One Baker per backend, held by unique_ptr
+  CHECK_FALSE(std::is_copy_constructible_v<score::gfx::ShaderCache>);
+  CHECK_FALSE(std::is_copy_assignable_v<score::gfx::ShaderCache>);
 }
 
 TEST_CASE(

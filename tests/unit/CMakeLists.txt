@@ -274,7 +274,7 @@ score_add_test(test_unit_preset_tree
 # they cannot define.
 score_add_test(test_unit_dll_exported_classes
   SOURCES DllExportedClassesTest.cpp
-  PLUGINS score_plugin_scenario score_lib_process)
+  PLUGINS score_plugin_scenario score_plugin_gfx score_lib_process)
 
 # The preset button's Forward / Back buttons: the menu's order, from the
 # preset loaded last.

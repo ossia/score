@@ -87,8 +87,11 @@ public:
   // qt_static_metacall is the plugin's local copy. Default visibility
   // makes the dynamic linker unify the copies so the signal is connectable
   // across shared-library boundaries, which is what exporting the class
-  // promises.
+  // promises. With the MSVC ABI, the exported class already exports it, and
+  // repeating the attribute on a member is an error.
+#if !defined(_MSC_VER)
   SCORE_PLUGIN_GFX_EXPORT
+#endif
   void errorMessage(int line, const QString& err) const
       W_SIGNAL(errorMessage, line, err);
 
