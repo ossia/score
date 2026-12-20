@@ -26,6 +26,7 @@
 #include <QPainter>
 #include <QStyle>
 #include <QToolBar>
+#include <QToolButton>
 #include <qnamespace.h>
 
 #include <wobjectimpl.h>
@@ -270,6 +271,17 @@ void Presenter::setupGUI()
             {
               tb.toolbar()->removeAction(act);
               engine->addAction(act);
+              // Its menu opens on a click: the button has nothing else to do
+              // (and on a right-click, as the other buttons' menus)
+              if(act->menu())
+                if(auto btn = qobject_cast<QToolButton*>(engine->widgetForAction(act)))
+                {
+                  btn->setPopupMode(QToolButton::InstantPopup);
+                  btn->setContextMenuPolicy(Qt::CustomContextMenu);
+                  QObject::connect(
+                      btn, &QWidget::customContextMenuRequested, btn,
+                      &QToolButton::showMenu);
+                }
               break;
             }
           }

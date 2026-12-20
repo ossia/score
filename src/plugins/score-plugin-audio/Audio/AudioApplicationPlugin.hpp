@@ -12,6 +12,7 @@
 #include <utility>
 
 class QLabel;
+class QMenu;
 namespace ossia
 {
 class audio_engine;
@@ -73,13 +74,18 @@ private:
   //! Shows the master volume of the document's audio device (/out/main).
   void showVolume(score::Document& doc);
 
+  //! Its rate, its dropouts and the restart, in the engine button's menu
+  void updateEngineStatus();
+  //! The engine's rate and period
+  std::pair<int, int> engineFormat() const noexcept;
+  void fillEngineMenu(QMenu& menu);
+
   QAction* m_audioEngineAct{};
-  QLabel* m_xruns{};
-  QAction* m_xrunsAction{};
-  QLabel* m_deviceRate{};
-  QAction* m_deviceRateAction{};
+  QAction* m_engineAct{};
   int64_t m_shownXruns{-1};
   score::VolumeSlider* m_volume{};
+  //! The rate the device runs at when another program set it, else 0
+  int m_shownRate{};
 
   bool m_updating_audio = false;
   void initialize() override;
