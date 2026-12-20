@@ -270,6 +270,12 @@ score_add_test(test_unit_preset_tree
   SOURCES PresetTreeTest.cpp
   PLUGINS score_lib_process)
 
+# Exported classes that the MSVC ABI defines in full in their DLL: no member
+# they cannot define.
+score_add_test(test_unit_dll_exported_classes
+  SOURCES DllExportedClassesTest.cpp
+  PLUGINS score_lib_process)
+
 # The preset button's Forward / Back buttons: the menu's order, from the
 # preset loaded last.
 score_add_test(test_unit_preset_step
