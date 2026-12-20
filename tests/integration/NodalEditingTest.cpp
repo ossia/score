@@ -33,6 +33,7 @@
 
 #include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/Rack/Slot/ResizeSlotVertically.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Library/ProcessPicker.hpp>
@@ -1704,5 +1705,73 @@ TEST_CASE(
     CHECK(cableBetween(*doc, *from, *middle));
     CHECK(cableBetween(*doc, *middle, *to));
     CHECK_FALSE(cableBetween(*doc, *from, *to));
+  });
+}
+
+TEST_CASE(
+    "A box holding only nodes opens as nodes the first time, then as it was left",
+    "[integration][nodal][gui][views]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    run_events_for(200);
+    auto& itv = newInterval(*doc);
+    REQUIRE(addFloat(*doc, itv, QPointF{}));
+    REQUIRE(ossia::all_of(itv.smallView(), [](const auto& s) { return s.nodal; }));
+
+    auto pr = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc);
+    REQUIRE(pr);
+    auto& root = docModel(*doc).baseInterval();
+    pr->setDisplayedInterval(&itv);
+    run_events_for(100);
+    CHECK(pr->isNodal());
+
+    // Put back in time: it opens so from then on
+    pr->setNodalMode(false);
+    score::test::settle();
+    pr->setDisplayedInterval(&root);
+    score::test::settle();
+    pr->setDisplayedInterval(&itv);
+    score::test::settle();
+    CHECK(!pr->isNodal());
+
+    // Also in the document saved and opened again, in either format
+    const auto id = itv.id();
+    for(auto reload : {&score::test::reload_via_json, &score::test::reload_via_bytes})
+    {
+      auto again = reload(app, *doc, QStringLiteral("left-in-time"));
+      REQUIRE(again);
+      auto p2 = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+          *again);
+      REQUIRE(p2);
+      auto& box = score::test::base_scenario(*again).interval(id);
+      p2->setDisplayedInterval(&box);
+      score::test::settle();
+      CHECK(box.viewMode() == Scenario::IntervalModel::ViewMode::Temporal);
+      CHECK(!p2->isNodal());
+    }
+  });
+}
+
+TEST_CASE(
+    "A box of nodes saved before it was ever opened opens as nodes",
+    "[integration][nodal][gui][views]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    score::test::settle();
+    auto& itv = newInterval(*doc);
+    REQUIRE(addFloat(*doc, itv, QPointF{}));
+    const auto id = itv.id();
+    auto again = score::test::reload_via_json(app, *doc, QStringLiteral("never-opened"));
+    REQUIRE(again);
+    auto pr = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+        *again);
+    REQUIRE(pr);
+    pr->setDisplayedInterval(&score::test::base_scenario(*again).interval(id));
+    score::test::settle();
+    CHECK(pr->isNodal());
   });
 }

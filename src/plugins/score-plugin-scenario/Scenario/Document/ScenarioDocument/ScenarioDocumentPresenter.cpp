@@ -53,6 +53,7 @@
 #include <Library/Panel/LibraryPanelDelegate.hpp>
 #include <Library/ProcessWidget.hpp>
 
+#include <score/widgets/HelpInteraction.hpp>
 #include <score/actions/ActionManager.hpp>
 #include <score/actions/Toolbar.hpp>
 #include <score/actions/ToolbarManager.hpp>
@@ -284,24 +285,6 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
     });
   }
 
-  // Nodal mode control
-  if(auto tb = ctx.app.toolbars.get().find(StringKey<score::Toolbar>("UISetup"));
-     tb != ctx.app.toolbars.get().end())
-  {
-    // Nodal stuff
-    auto actions = tb->second.toolbar()->actions();
-    SCORE_ASSERT(!actions.empty());
-
-    m_timelineAction = actions[0];
-    SCORE_ASSERT(m_timelineAction);
-
-    connect(
-        m_timelineAction.get(), &QAction::toggled, this,
-        &ScenarioDocumentPresenter::on_timelineModeSwitch);
-
-    m_musicalAction = actions[1];
-  }
-
   // Library double-click
   if(auto processLib = ctx.app.findPanel<Library::ProcessPanel>())
   {
@@ -330,6 +313,27 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
       }
       setDisplayedInterval(itv);
     });
+  }
+
+  // Timeline | Nodes, before the views the document's processes open
+  if(auto docView = ctx.document.view())
+  {
+    auto& views = docView->centralViews();
+    auto& actions = ctx.app.actions;
+    const auto keys = [&](QAction* act) { return act->shortcut(); };
+    views.setMainViewModes(
+        {tr("Timeline"), tr("Nodes")},
+        {score::withShortcut(
+             tr("Timeline"), keys(actions.action<Actions::TimelineView>().action()))
+             + tr("\nThe shown interval in time: its processes as layers, one above "
+                  "the other."),
+         score::withShortcut(
+             tr("Nodes"), keys(actions.action<Actions::NodesView>().action()))
+             + tr("\nThe shown interval's processes as nodes, joined by their "
+                  "cables.")});
+    connect(
+        &views, &score::CentralViewStack::mainViewModeRequested, this,
+        [this](int mode) { setNodalMode(mode == 1); });
   }
 
   setDisplayedInterval(&model().baseInterval());
@@ -396,12 +400,11 @@ void ScenarioDocumentPresenter::recenter()
 }
 
 void ScenarioDocumentPresenter::setNodalMode(bool nodal)
+  // Chosen: kept as it is from now on
+  if(displayedElements.hasInterval())
+    displayedInterval().setViewModeSettled();
 {
-  // Route through the toolbar action so its checked state stays in sync:
-  // toggling it triggers on_timelineModeSwitch() -> switchMode().
-  if(m_timelineAction)
-    m_timelineAction->setChecked(!nodal);
-  else
+  if(nodal != isNodal())
     switchMode(nodal);
 }
 
@@ -464,6 +467,10 @@ void ScenarioDocumentPresenter::switchMode(bool nodal)
   }
   */
   view().showRulers(!nodal);
+
+  if(auto docView = m_context.document.view())
+    docView->centralViews().setMainViewMode(nodal ? 1 : 0);
+  viewModeChanged(nodal);
 }
 
 ScenarioDocumentPresenter::~ScenarioDocumentPresenter()
@@ -654,7 +661,7 @@ void ScenarioDocumentPresenter::stopTimeBar()
 
 bool ScenarioDocumentPresenter::isNodal() const noexcept
 {
-  return m_timelineAction && !m_timelineAction->isChecked();
+  return ossia::get_if<CentralNodalDisplay>(&m_centralDisplay) != nullptr;
 }
 
 void ScenarioDocumentPresenter::setAutoScroll(bool c)
@@ -1280,16 +1287,6 @@ void ScenarioDocumentPresenter::autoScroll()
       {exec_d - 100, center.y() - 10, view().viewWidth() / 2., 20});
 }
 
-void ScenarioDocumentPresenter::on_timelineModeSwitch(bool b)
-{
-  const bool nodal = !b;
-  const bool m_nodal = ossia::get_if<CentralNodalDisplay>(&this->m_centralDisplay);
-  if(nodal && !m_nodal)
-    switchMode(true);
-  else if(!nodal && m_nodal)
-    switchMode(false);
-}
-
 TimeVal ScenarioDocumentPresenter::timeRulerClickTime(QPointF pt) const noexcept
 {
   // Signal comes from double click on TimeRuler
@@ -1465,22 +1462,20 @@ void ScenarioDocumentPresenter::setDisplayedInterval(IntervalModel* itv)
     }
   }
 
-  // Setup of the nodal stuff
+  // The first time a box holding only nodes is opened: as nodes, where they
+  // are all shown. After that, each interval is shown in the mode it was
+  // left in.
+  // The interval keeps, in the document, whether that was decided.
+  if(!interval.viewModeSettled() && !interval.processes.empty())
   {
-    if(m_timelineAction)
-    {
-      switch(interval.viewMode())
-      {
-        case Scenario::IntervalModel::Temporal:
-          m_timelineAction->setChecked(true);
-          break;
-        case Scenario::IntervalModel::Nodal:
-          m_timelineAction->setChecked(false);
-          break;
-      }
-    }
-    switchMode(interval.viewMode() == IntervalModel::ViewMode::Nodal);
+    if(&interval != &model().baseInterval()
+       && interval.viewMode() == IntervalModel::ViewMode::Temporal
+       && !interval.smallView().empty()
+       && ossia::all_of(interval.smallView(), [](const Slot& s) { return s.nodal; }))
+      interval.setViewMode(IntervalModel::ViewMode::Nodal);
+    interval.setViewModeSettled();
   }
+  switchMode(interval.viewMode() == IntervalModel::ViewMode::Nodal);
 
   // Timebar
   updateTimeBar();

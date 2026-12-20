@@ -36,6 +36,7 @@
 
 #include <Inspector/InspectorWidgetList.hpp>
 
+#include <score/widgets/HelpInteraction.hpp>
 #include <score/actions/Menu.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <score/model/EntityMap.hpp>
@@ -53,9 +54,11 @@
 #include <core/document/DocumentPresenter.hpp>
 #include <core/document/DocumentView.hpp>
 #include <core/presenter/Presenter.hpp>
+#include <core/view/CentralViewStack.hpp>
 #include <core/view/Window.hpp>
 
 #include <QAction>
+#include <QActionGroup>
 #include <QMenu>
 #include <qnamespace.h>
 
@@ -227,6 +230,40 @@ ScenarioApplicationPlugin::ScenarioApplicationPlugin(
       pres->goUpALevel();
     });
   }
+
+  {
+    // Timeline | Nodes for the current document, as its header's selector
+    // As a click on the selector: the score comes back if another view
+    // (a code editor...) is shown
+    const auto setNodal = [this](bool nodal) {
+      auto doc = this->currentDocument();
+      if(!doc)
+        return;
+      auto pres = IDocument::try_presenterDelegate<ScenarioDocumentPresenter>(*doc);
+      if(!pres)
+        return;
+      if(auto view = doc->view())
+        view->centralViews().showView(view->centralViews().mainView());
+      pres->setNodalMode(nodal);
+    };
+    auto group = new QActionGroup{this};
+    m_timelineView = new QAction{this};
+    m_timelineView->setCheckable(true);
+    m_timelineView->setChecked(true);
+    m_nodesView = new QAction{this};
+    m_nodesView->setCheckable(true);
+    group->addAction(m_timelineView);
+    group->addAction(m_nodesView);
+    connect(m_timelineView, &QAction::triggered, this, [setNodal] { setNodal(false); });
+    connect(m_nodesView, &QAction::triggered, this, [setNodal] { setNodal(true); });
+
+    m_switchView = new QAction{this};
+    connect(m_switchView, &QAction::triggered, this, [this, setNodal] {
+      if(auto doc = this->currentDocument())
+        if(auto pres = IDocument::try_presenterDelegate<ScenarioDocumentPresenter>(*doc))
+          setNodal(!pres->isNodal());
+    });
+  }
   }
 }
 
@@ -285,8 +322,29 @@ auto ScenarioApplicationPlugin::makeGUIElements() -> GUIElements
   actions.add<Actions::FoldIntervals>(m_foldIntervals);
   actions.add<Actions::UnfoldIntervals>(m_unfoldIntervals);
   actions.add<Actions::LevelUp>(m_levelUp);
+  actions.add<Actions::TimelineView>(m_timelineView);
+  actions.add<Actions::NodesView>(m_nodesView);
+  actions.add<Actions::SwitchView>(m_switchView);
+  score::setHelp(
+      m_timelineView, score::withShortcut(tr("Timeline"), m_timelineView->shortcut()),
+      score::withShortcut(tr("Timeline"), m_timelineView->shortcut())
+          + tr("\nThe shown interval in time: its processes as layers, one above the "
+               "other."));
+  score::setHelp(
+      m_nodesView, score::withShortcut(tr("Nodes"), m_nodesView->shortcut()),
+      score::withShortcut(tr("Nodes"), m_nodesView->shortcut())
+          + tr("\nThe shown interval's processes as nodes, joined by their cables."));
+  score::setHelp(
+      m_switchView,
+      score::withShortcut(tr("Switch between timeline and nodes"), m_switchView->shortcut()),
+      score::withShortcut(tr("Switch between timeline and nodes"), m_switchView->shortcut())
+          + tr("\nFrom the timeline to the nodes, or back."));
 
   score::Menu& menu = context.menus.get().at(score::Menus::View());
+  menu.menu()->addAction(m_timelineView);
+  menu.menu()->addAction(m_nodesView);
+  menu.menu()->addAction(m_switchView);
+  menu.menu()->addSeparator();
   menu.menu()->addAction(m_showCables);
   menu.menu()->addAction(m_autoScroll);
   menu.menu()->addAction(m_foldIntervals);
@@ -360,6 +418,21 @@ void ScenarioApplicationPlugin::on_documentChanged(
   m_editionSettings.setDefault();
   m_editionSettings.setExecution(false);
   m_toolActions.setDocument(newdoc);
+
+  // The View menu's Timeline | Nodes follow the current document
+  QObject::disconnect(m_viewModeConnection);
+  if(newdoc && m_timelineView)
+  {
+    if(auto pres = IDocument::try_presenterDelegate<ScenarioDocumentPresenter>(*newdoc))
+    {
+      const auto follow = [this](bool nodal) {
+        (nodal ? m_nodesView : m_timelineView)->setChecked(true);
+      };
+      follow(pres->isNodal());
+      m_viewModeConnection
+          = connect(pres, &ScenarioDocumentPresenter::viewModeChanged, this, follow);
+    }
+  }
 
   if(!newdoc)
     return;

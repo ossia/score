@@ -91,5 +91,9 @@ private:
   QAction* m_foldIntervals{};
   QAction* m_unfoldIntervals{};
   QAction* m_levelUp{};
+  QAction* m_timelineView{};
+  QAction* m_nodesView{};
+  QAction* m_switchView{};
+  QMetaObject::Connection m_viewModeConnection;
 };
 }

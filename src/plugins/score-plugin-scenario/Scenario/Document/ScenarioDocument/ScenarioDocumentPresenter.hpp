@@ -109,8 +109,9 @@ public:
   void stopTimeBar();
 
   bool isNodal() const noexcept;
-  // Switch between temporal and dataflow (nodal) mode, keeping the toolbar
-  // action in sync. Exposed for JS view automation.
+  // Show the displayed interval in the timeline or as nodes: what the
+  // Timeline | Nodes selector and the View menu do. Exposed for JS view
+  // automation.
   void setNodalMode(bool nodal);
   // Recenter the view (nodal mode). Exposed for JS view automation.
   void recenter();
@@ -130,6 +131,9 @@ public:
   //! layout did in answer has run: what moves the view from here is not the
   //! display being set up.
   void viewSettled() E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, viewSettled)
+  //! The displayed interval is now shown in the timeline or as nodes
+  void viewModeChanged(bool nodal)
+      E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, viewModeChanged, nodal)
 
 private:
   void on_windowSizeChanged(QSize);
@@ -161,7 +165,6 @@ private:
   void on_horizontalPositionChanged(int dx);
   void on_minimapChanged(double l, double r);
   void on_executionTimer();
-  void on_timelineModeSwitch(bool b);
   void on_requestTransport(QPointF pt);
   ZoomRatio computeZoom(double l, double r);
 
@@ -182,6 +185,7 @@ private:
 
   Process::DataflowManager m_dataflow;
   CentralDisplay m_centralDisplay;
+  QTimer m_skinRelayout;
   score::SelectionDispatcher m_selectionDispatcher;
   FocusDispatcher m_focusDispatcher;
   mutable Process::ProcessFocusManager m_focusManager;
@@ -195,8 +199,6 @@ private:
 
   // Children of the UISetup toolbar, which the ToolbarManager owns and may
   // delete before this presenter.
-  QPointer<QAction> m_timelineAction{};
-  QPointer<QAction> m_musicalAction{};
 
   std::vector<QMetaObject::Connection> m_processSelectionConnections;
 

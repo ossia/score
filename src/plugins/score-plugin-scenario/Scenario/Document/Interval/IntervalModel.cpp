@@ -62,6 +62,7 @@ IntervalModel::IntervalModel(
     , m_executing{}
     , m_hasSignature{}
     , m_graphal{}
+    , m_viewModeSettled{}
 {
   initConnections();
   metadata().setInstanceName(*this);
@@ -101,6 +102,7 @@ IntervalModel::IntervalModel(
     , m_executing{}
     , m_hasSignature{}
     , m_graphal{}
+    , m_viewModeSettled{}
 {
   initConnections();
   vis.writeTo(*this);
@@ -117,6 +119,7 @@ IntervalModel::IntervalModel(
     , m_executing{}
     , m_hasSignature{}
     , m_graphal{}
+    , m_viewModeSettled{}
 {
   initConnections();
   vis.writeTo(*this);
@@ -133,6 +136,7 @@ IntervalModel::IntervalModel(
     , m_executing{}
     , m_hasSignature{}
     , m_graphal{}
+    , m_viewModeSettled{}
 {
   initConnections();
   vis.writeTo(*this);
@@ -149,6 +153,7 @@ IntervalModel::IntervalModel(
     , m_executing{}
     , m_hasSignature{}
     , m_graphal{}
+    , m_viewModeSettled{}
 {
   initConnections();
   vis.writeTo(*this);

@@ -192,6 +192,9 @@ Scenario::ScenarioDocumentPresenter& scenarioPresenter(score::Document& doc)
       *doc.presenter()->presenterDelegate());
 }
 
+//! The selector's entries for the document's own view: Timeline and Nodes
+constexpr int docTabs = 2;
+
 QTabBar& centralTabs(score::Document& doc)
 {
   auto bar = centralViews(doc).findChild<QTabBar*>("CentralViewTabs");
@@ -910,10 +913,10 @@ TEST_CASE(
     setDefault(UIPlacementSettings::scriptEditorKey, "Central");
     Process::setupScriptUI(proc, doc->context(), true);
     spin();
-    REQUIRE(centralTabs(*doc).count() == 2);
+    REQUIRE(centralTabs(*doc).count() == docTabs + 1);
     proc.metadata().setName("Renamed again");
     spin();
-    CHECK(centralTabs(*doc).tabText(1).startsWith("Renamed again"));
+    CHECK(centralTabs(*doc).tabText(docTabs).startsWith("Renamed again"));
     Process::setupScriptUI(proc, doc->context(), false);
     spin();
   });
@@ -1009,7 +1012,9 @@ TEST_CASE(
       CHECK(current);
       CHECK(whereIs(ctx, *doc, proc.externalUI) == where);
       CHECK(rightTabCount(ctx) == tabsBefore + (where == Where::SidePanel ? 1 : 0));
-      CHECK(centralTabs(*doc).count() == (where == Where::Central ? 2 : 1));
+      CHECK(
+          centralTabs(*doc).count()
+          == (where == Where::Central ? docTabs + 1 : docTabs));
       CHECK(hidden == 4);
 
       // A new compile goes to the UI that is shown
@@ -1025,7 +1030,7 @@ TEST_CASE(
       CHECK(proc.externalUI == nullptr);
       CHECK(!current);
       CHECK(rightTabCount(ctx) == tabsBefore);
-      CHECK(centralTabs(*doc).count() == 1);
+      CHECK(centralTabs(*doc).count() == docTabs);
       CHECK(hidden == 5);
       QObject::disconnect(c);
     }
@@ -1096,14 +1101,14 @@ TEST_CASE(
       QPointer<QWidget> editor = proc.scriptUI;
       QPointer<QWidget> view = views.viewContaining(editor);
       REQUIRE(view);
-      REQUIRE(centralTabs(*doc).count() == 2);
+      REQUIRE(centralTabs(*doc).count() == docTabs + 1);
 
-      centralTabs(*doc).tabCloseRequested(1);
+      centralTabs(*doc).tabCloseRequested(docTabs);
       spin(100);
       CHECK(proc.scriptUI == nullptr);
       CHECK(!editor);
       CHECK(!view);
-      CHECK(centralTabs(*doc).count() == 1);
+      CHECK(centralTabs(*doc).count() == docTabs);
       CHECK(views.currentView() == views.mainView());
     }
     scenarioView(*doc).removeBackgroundRenderer(&background);
@@ -1134,7 +1139,7 @@ TEST_CASE(
     CHECK(whereIs(ctx, *doc, proc.externalUI) == Where::Central);
     QPointer<QWidget> host = views.viewContaining(proc.scriptUI);
     REQUIRE(host);
-    CHECK(centralTabs(*doc).count() == 3);
+    CHECK(centralTabs(*doc).count() == docTabs + 2);
 
     Process::moveProcessUI(
         proc, doc->context(), Process::ProcessUIKind::ExternalUI, "Side panel");
@@ -1143,7 +1148,7 @@ TEST_CASE(
     CHECK(whereIs(ctx, *doc, proc.scriptUI) == Where::CentralOverlay);
     CHECK(host);
     CHECK(views.viewContaining(proc.scriptUI) == host);
-    CHECK(centralTabs(*doc).count() == 2);
+    CHECK(centralTabs(*doc).count() == docTabs + 1);
 
     Process::setupExternalUI(proc, doc->context(), false);
     Process::setupScriptUI(proc, doc->context(), false);
@@ -1214,7 +1219,7 @@ TEST_CASE(
           &views, &score::CentralViewStack::viewContextMenuRequested, &views,
           [&](QWidget* v, QPoint) { asked = v; });
       auto& bar = centralTabs(*doc);
-      const QPoint pos = bar.tabRect(1).center();
+      const QPoint pos = bar.tabRect(docTabs).center();
       closeNextPopup();
       QContextMenuEvent ev{QContextMenuEvent::Mouse, pos, bar.mapToGlobal(pos)};
       QCoreApplication::sendEvent(&bar, &ev);
