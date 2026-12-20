@@ -1,5 +1,7 @@
 #include "ApplicationStyle.hpp"
 
+#include <score/model/Skin.hpp>
+
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
@@ -7,10 +9,13 @@
 #include <QFontMetrics>
 #include <QPainter>
 #include <QPalette>
+#include <QPen>
 #include <QStyleOption>
 #include <QToolButton>
 #include <QWidget>
 #include <QtMath>
+
+#include <algorithm>
 
 namespace score
 {
@@ -106,6 +111,31 @@ Surfaces surfaces(const QPalette& palette) noexcept
   return s;
 }
 
+void drawHairline(QPainter& p, QPointF from, QPointF to, const QColor& color)
+{
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing, false);
+  // Width 0: a cosmetic pen, one device pixel
+  p.setPen(QPen{color, 0});
+  p.drawLine(from, to);
+  p.restore();
+}
+
+int headerHeight() noexcept
+{
+  // Room for the panes' titles, in the skin's title font, and for the
+  // document headers' controls
+  // (before the skin exists, as the main window is built first, the titles
+  // are in the application's font, in bold)
+  QFont titleFont = defaultApplicationFont();
+  titleFont.setBold(true);
+  if(Skin::exists())
+    titleFont = Skin::instance().TitleFont;
+  const int title = QFontMetrics{titleFont}.height() + 4;
+  const int text = QFontMetrics{QApplication::font()}.height() + 14;
+  return std::max({title, text, score::scaledPixels(32)});
+}
+
 void ApplicationStyle::drawPrimitive(
     PrimitiveElement element, const QStyleOption* option, QPainter* painter,
     const QWidget* widget) const
@@ -150,9 +180,13 @@ void ApplicationStyle::drawControl(
     const QRect r = option->rect;
     painter->fillRect(r, s.panel);
     if(option->state & State_Horizontal)
-      painter->fillRect(QRect{r.center().x(), r.top(), 1, r.height()}, s.divider);
+      drawHairline(
+          *painter, QPointF(r.center().x(), r.top()),
+          QPointF(r.center().x(), r.bottom()), s.divider);
     else
-      painter->fillRect(QRect{r.left(), r.center().y(), r.width(), 1}, s.divider);
+      drawHairline(
+          *painter, QPointF(r.left(), r.center().y()),
+          QPointF(r.right(), r.center().y()), s.divider);
     return;
   }
   QProxyStyle::drawControl(element, option, painter, widget);
@@ -163,6 +197,11 @@ int ApplicationStyle::pixelMetric(
 {
   if(metric == PM_SplitterWidth)
     return 3;
+  // Room above and below the menus' names
+  if(metric == PM_MenuBarVMargin)
+    return score::scaledPixels(3);
+  if(metric == PM_MenuBarItemSpacing)
+    return score::scaledPixels(2);
   return QProxyStyle::pixelMetric(metric, option, widget);
 }
 }

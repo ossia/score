@@ -215,6 +215,8 @@ public:
   {
     setObjectName("NavigationBar");
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    // As tall as the header bands, which follow the skin's fonts
+    score::onSkinChange(this, [this] { updateGeometry(); });
   }
 
   QPointer<QWidget> left;
@@ -237,7 +239,7 @@ public:
     for(QWidget* w : {left.data(), (QWidget*)tabs, right.data()})
       if(w && !w->isHidden())
         h = std::max(h, w->sizeHint().height());
-    return {200, h + 2};
+    return {200, std::max(h + 2, score::headerHeight())};
   }
   QSize minimumSizeHint() const override { return {0, sizeHint().height()}; }
 
@@ -265,7 +267,8 @@ public:
     QPainter p{this};
     const auto s = score::surfaces(QApplication::palette());
     p.fillRect(rect(), s.header);
-    p.fillRect(QRect{0, height() - 1, width(), 1}, s.divider);
+    score::drawHairline(
+        p, QPointF(0, height() - 1), QPointF(width(), height() - 1), s.divider);
   }
 
   void relayout()
@@ -321,6 +324,8 @@ CentralViewStack::CentralViewStack(
   setContentsMargins(0, 0, 0, 0);
 
   auto lay = new score::MarginLess<QVBoxLayout>{this};
+  // The header right on the views, with its line between them
+  lay->setSpacing(0);
 
   m_navBar = new NavigationBar;
 

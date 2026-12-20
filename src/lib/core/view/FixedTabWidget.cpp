@@ -29,6 +29,7 @@ FixedTabWidget::FixedTabWidget() noexcept
   m_layout.setSpacing(1);
   this->setLayout(&m_layout);
   auto layout = new score::MarginLess<QVBoxLayout>;
+  m_content = layout;
 
   layout->addWidget(&m_stack);
   m_layout.addLayout(layout);
@@ -42,6 +43,11 @@ FixedTabWidget::FixedTabWidget() noexcept
   m_actGrp = new QActionGroup{m_buttons};
   m_actGrp->setExclusive(true);
   m_actGrp->setExclusionPolicy(QActionGroup::ExclusionPolicy::ExclusiveOptional);
+}
+
+void FixedTabWidget::setContentMargins(QMargins m)
+{
+  m_content->setContentsMargins(m);
 }
 
 QActionGroup* FixedTabWidget::actionGroup() const noexcept

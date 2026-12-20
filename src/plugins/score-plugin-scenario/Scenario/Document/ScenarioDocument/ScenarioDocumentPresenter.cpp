@@ -421,8 +421,11 @@ void ScenarioDocumentPresenter::switchMode(bool nodal)
       = nodal ? IntervalModel::ViewMode::Nodal : IntervalModel::ViewMode::Temporal;
   displayedInterval().setViewMode(mode);
 
-  view().view().setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
-  view().view().setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+  // The node canvas pans by itself, past any edge: its scroll bars would have
+  // nothing to scroll
+  const auto bars = nodal ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAlwaysOn;
+  view().view().setHorizontalScrollBarPolicy(bars);
+  view().view().setVerticalScrollBarPolicy(bars);
   view().view().setDragMode(QGraphicsView::NoDrag);
   view().view().setContextMenuPolicy(Qt::DefaultContextMenu);
 
