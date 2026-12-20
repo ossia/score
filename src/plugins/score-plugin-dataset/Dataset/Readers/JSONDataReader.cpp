@@ -11,13 +11,20 @@
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
+#include <QFileInfo>
+#include <QLocale>
+
 #include <algorithm>
+#include <limits>
+#include <memory>
+#include <utility>
 
 namespace Dataset
 {
 namespace
 {
 using detail::probe_bytes;
+using detail::skipBom;
 // Iterative: the depth of a document is the file's to choose, and a
 // recursive parse of deep arrays exhausts the stack. Numbers in full
 // precision, as score reads its documents: times with a fraction are exact.
@@ -26,6 +33,9 @@ constexpr unsigned parse_flags = rapidjson::kParseNanAndInfFlag
                                  | rapidjson::kParseTrailingCommasFlag
                                  | rapidjson::kParseIterativeFlag
                                  | rapidjson::kParseFullPrecisionFlag;
+
+//! A probe reads the first line of JSON Lines whole up to this size
+constexpr qsizetype longestProbedLine = 16 << 20;
 
 //! Arrays and objects nested deeper in a cell are a missing value.
 constexpr int maxCellDepth = 64;
@@ -137,6 +147,66 @@ enum class Shape
   ObjectOfArrays,
   ArrayOfArrays,
   ArrayOfValues
+};
+
+//! The columns of objects that are rows: every key, in the order they first
+//! appear. Objects usually list their keys in the same order: a key is
+//! looked up only when it is not the one at its position.
+struct ObjectColumns
+{
+  std::vector<std::string>& names;
+  ossia::hash_map<std::string, int> index{};
+  //! The cells of the last row, by column
+  std::vector<const rapidjson::Value*> cells{};
+  std::string key{};
+
+  //! The keys of @p e not seen yet, if it is an object
+  void add(const rapidjson::Value& e)
+  {
+    if(!e.IsObject())
+      return;
+    int j = 0;
+    for(const auto& m : e.GetObject())
+    {
+      const auto name = str(m.name);
+      if(j < std::ssize(names) && names[j] == name)
+      {
+        j++;
+        continue;
+      }
+      key.assign(name);
+      if(!index.contains(key))
+      {
+        index.emplace(key, int(names.size()));
+        names.push_back(key);
+      }
+      j++;
+    }
+  }
+
+  //! @p e, a row, into cells; no cell when it is not an object
+  void cellsOf(const rapidjson::Value& e)
+  {
+    cells.assign(names.size(), nullptr);
+    if(!e.IsObject())
+      return;
+    int j = 0;
+    for(const auto& m : e.GetObject())
+    {
+      const auto name = str(m.name);
+      if(j < std::ssize(names) && names[j] == name)
+      {
+        cells[j] = &m.value;
+      }
+      else
+      {
+        key.assign(name);
+        if(auto it = index.find(key); it != index.end())
+          cells[it->second] = &m.value;
+      }
+      j++;
+    }
+  }
 };
 
 struct JsonReading
@@ -298,60 +368,18 @@ TablePtr readDocument(
   {
     case Shape::ArrayOfObjects: {
       // Columns: every key, in the order they first appear
-      ossia::hash_map<std::string, int> index;
+      ObjectColumns oc{rd.names};
       for(const auto& e : arr)
-      {
-        if(!e.IsObject())
-          continue;
-        int j = 0;
-        for(const auto& m : e.GetObject())
-        {
-          const auto key = str(m.name);
-          if(j < std::ssize(rd.names) && rd.names[j] == key)
-          {
-            j++;
-            continue;
-          }
-          std::string k{key};
-          if(!index.contains(k))
-          {
-            index.emplace(k, int(rd.names.size()));
-            rd.names.push_back(std::move(k));
-          }
-          j++;
-        }
-      }
+        oc.add(e);
       // The cells of the current row, by column
-      std::vector<const rapidjson::Value*> cells(rd.names.size());
       int64_t current = -1;
-      std::string key;
       return rd.build(arr.Size(), [&](int64_t r, int c) -> const rapidjson::Value* {
         if(r != current)
         {
           current = r;
-          std::fill(cells.begin(), cells.end(), nullptr);
-          const auto& e = arr[rapidjson::SizeType(r)];
-          if(e.IsObject())
-          {
-            int j = 0;
-            for(const auto& m : e.GetObject())
-            {
-              const auto name = str(m.name);
-              if(j < std::ssize(rd.names) && rd.names[j] == name)
-              {
-                cells[j] = &m.value;
-              }
-              else
-              {
-                key.assign(name);
-                if(auto it = index.find(key); it != index.end())
-                  cells[it->second] = &m.value;
-              }
-              j++;
-            }
-          }
+          oc.cellsOf(arr[rapidjson::SizeType(r)]);
         }
-        return cells[c];
+        return oc.cells[c];
       });
     }
 
@@ -621,6 +649,380 @@ bool parse(rapidjson::Document& doc, std::string_view data, QString& error)
   }
   return true;
 }
+
+/// JSON Lines ///
+
+//! The lines of a text that are not blank, numbered from 1. A line ends at
+//! LF; the CR of a CRLF is blank to the parser.
+struct Lines
+{
+  std::string_view data;
+  std::size_t pos{};
+  //! Of the last line given
+  int64_t number{};
+
+  bool next(std::string_view& line) noexcept
+  {
+    while(pos < data.size())
+    {
+      const auto nl = data.find('\n', pos);
+      const auto end = nl == std::string_view::npos ? data.size() : nl;
+      line = data.substr(pos, end - pos);
+      pos = end == data.size() ? end : end + 1;
+      number++;
+      if(line.find_first_not_of(" \t\r") != std::string_view::npos)
+        return true;
+    }
+    return false;
+  }
+};
+
+//! The value of one line at a time, in memory reused from line to line:
+//! the file is never held as one document.
+struct LineParser
+{
+  static constexpr std::size_t poolBytes = 64 * 1024;
+  std::unique_ptr<char[]> pool{std::make_unique_for_overwrite<char[]>(poolBytes)};
+  rapidjson::MemoryPoolAllocator<> allocator{pool.get(), poolBytes};
+  rapidjson::Document doc{&allocator};
+
+  bool parse(std::string_view line, int64_t number, QString& error)
+  {
+    // A line longer than the pool: counted before it is parsed
+    if(line.size() > poolBytes
+       && !fitsParsed(line, QObject::tr("line %1").arg(number), error))
+      return false;
+    doc.SetNull();
+    // Frees what a line longer than the pool took; keeps the pool
+    allocator.Clear();
+    doc.Parse<parse_flags>(line.data(), line.size());
+    if(!doc.HasParseError())
+      return true;
+    error = QObject::tr("Invalid JSON on line %1, column %2: %3")
+                .arg(number)
+                .arg(doc.GetErrorOffset() + 1)
+                .arg(QString::fromUtf8(rapidjson::GetParseError_En(doc.GetParseError())));
+    return false;
+  }
+};
+
+//! How the lines of a file are read as rows: what the first line that is not
+//! null holds decides, as the first element of an array does.
+struct LineLayout
+{
+  Shape shape{Shape::ArrayOfValues};
+  //! The first line is the names
+  bool header{};
+  std::vector<std::string> names;
+  ossia::hash_map<std::string, int> index;
+  int64_t rows{};
+  //! The bytes of the lines read, the header's included
+  std::size_t bytes{};
+};
+
+/**
+ * @brief The columns of the lines of @p data, at most @p maxRows rows of
+ * them, every line parsed.
+ *
+ * False at the first line that is not JSON, with its number in @p error.
+ */
+bool scanLines(
+    std::string_view data, bool header, int64_t maxRows, LineLayout& l, LineParser& p,
+    Progress* progress, QString& error)
+{
+  ObjectColumns oc{l.names};
+  std::size_t width = 0;
+  bool shaped = false, first = true;
+  Lines lines{data};
+  std::string_view line;
+  while((maxRows < 0 || l.rows < maxRows) && lines.next(line))
+  {
+    if(!p.parse(line, lines.number, error))
+      return false;
+    const auto& v = p.doc;
+    if(std::exchange(first, false) && header && v.IsArray() && v.Size() > 0
+       && std::ranges::all_of(v.GetArray(), [](const auto& e) { return e.IsString(); }))
+    {
+      for(const auto& e : v.GetArray())
+        l.names.emplace_back(str(e));
+      l.header = true;
+      l.shape = Shape::ArrayOfArrays;
+      shaped = true;
+      l.bytes = lines.pos;
+      continue;
+    }
+    if(!shaped && !v.IsNull())
+    {
+      shaped = true;
+      l.shape = v.IsObject()  ? Shape::ArrayOfObjects
+                : v.IsArray() ? Shape::ArrayOfArrays
+                              : Shape::ArrayOfValues;
+    }
+    if(l.shape == Shape::ArrayOfObjects)
+      oc.add(v);
+    else if(l.shape == Shape::ArrayOfArrays && v.IsArray())
+      width = std::max<std::size_t>(width, v.Size());
+    l.rows++;
+    l.bytes = lines.pos;
+
+    if(progress && (l.rows & 4095) == 0)
+    {
+      progress->set(int64_t(lines.pos), int64_t(data.size()));
+      if(progress->cancelled())
+      {
+        error = QObject::tr("Cancelled");
+        return false;
+      }
+    }
+  }
+  l.index = std::move(oc.index);
+  if(l.shape == Shape::ArrayOfArrays)
+    for(std::size_t i = l.names.size(); i < width; i++)
+      l.names.push_back("col" + std::to_string(i));
+  else if(l.shape == Shape::ArrayOfValues)
+    l.names.assign(1, "value");
+  return true;
+}
+
+//! The cell of column @p c in the line @p v, as the layout reads it
+const rapidjson::Value* lineCell(const rapidjson::Value& v, const LineLayout& l, int c)
+{
+  switch(l.shape)
+  {
+    case Shape::ArrayOfObjects: {
+      if(!v.IsObject() || c >= std::ssize(l.names))
+        return nullptr;
+      const auto& key = l.names[c];
+      const rapidjson::Value name{
+          rapidjson::StringRef(key.data(), rapidjson::SizeType(key.size()))};
+      auto it = v.FindMember(name);
+      return it != v.MemberEnd() ? &it->value : nullptr;
+    }
+    case Shape::ArrayOfArrays:
+      if(v.IsArray())
+        return rapidjson::SizeType(c) < v.Size() ? &v[rapidjson::SizeType(c)] : nullptr;
+      return c == 0 ? &v : nullptr;
+    default:
+      return c == 0 ? &v : nullptr;
+  }
+}
+
+TablePtr readLineData(
+    std::string_view data, const Recipe& recipe, Progress& progress, QString& error,
+    double* bytesPerRow = nullptr)
+{
+  data = skipBom(data);
+  if(data.find_first_not_of(" \t\r\n") == std::string_view::npos)
+  {
+    error = QObject::tr("The file is empty");
+    return {};
+  }
+
+  // First pass: the columns, from every line read
+  LineParser p;
+  LineLayout l;
+  if(!scanLines(data, recipe.header, recipe.maxRows, l, p, &progress, error))
+    return {};
+  if(bytesPerRow && l.rows + l.header > 0)
+    *bytesPerRow = double(l.bytes) / double(l.rows + l.header);
+
+  // Second pass: the rows, a line at a time
+  JsonReading rd{recipe, progress, error, std::move(l.names), {}};
+  ObjectColumns oc{rd.names, std::move(l.index)};
+  Lines lines{data};
+  std::string_view line;
+  if(l.header)
+    lines.next(line);
+  int64_t current = -1;
+  QString unexpected;
+  const auto row = [&](int64_t r) {
+    if(r == current)
+      return false;
+    current = r;
+    // The lines parsed in the first pass: they parse again
+    if(!lines.next(line) || !p.parse(line, lines.number, unexpected))
+      p.doc.SetNull();
+    return true;
+  };
+  switch(l.shape)
+  {
+    case Shape::ArrayOfObjects:
+      return rd.build(l.rows, [&](int64_t r, int c) -> const rapidjson::Value* {
+        if(row(r))
+          oc.cellsOf(p.doc);
+        return oc.cells[c];
+      });
+    default:
+      return rd.build(l.rows, [&](int64_t r, int c) -> const rapidjson::Value* {
+        row(r);
+        return lineCell(p.doc, l, c);
+      });
+  }
+}
+
+//! The extremes of the times of the lines of @p data, as read with @p l.
+//! @p fromStart: the lines of the start of the file, else those after the
+//! first line break, which may be cut.
+std::optional<std::pair<int64_t, int64_t>> lineTimes(
+    std::string_view data, const LineLayout& l, const Recipe& recipe, bool fromStart,
+    LineParser& p, int64_t* rows = nullptr)
+{
+  const int tc = recipe.timeColumn;
+  if(tc < 0 || tc >= std::ssize(l.names))
+    return std::nullopt;
+  if(fromStart)
+  {
+    data = skipBom(data);
+  }
+  else
+  {
+    const auto nl = data.find('\n');
+    if(nl == std::string_view::npos)
+      return std::nullopt;
+    data.remove_prefix(nl + 1);
+  }
+
+  Lines lines{data};
+  std::string_view line;
+  if(fromStart && l.header)
+    lines.next(line);
+  const int64_t limit = fromStart && recipe.maxRows >= 0
+                            ? recipe.maxRows
+                            : std::numeric_limits<int64_t>::max();
+  std::optional<std::pair<int64_t, int64_t>> range;
+  int64_t found = 0;
+  QString error;
+  while(found < limit && lines.next(line))
+  {
+    if(!p.parse(line, lines.number, error))
+      continue;
+    const auto* v = lineCell(p.doc, l, tc);
+    if(!v)
+      continue;
+    if(auto t = timeOf(*v, TimeFormat::of(recipe)))
+    {
+      found++;
+      if(range)
+        range = std::pair{std::min(range->first, *t), std::max(range->second, *t)};
+      else
+        range = std::pair{*t, *t};
+    }
+  }
+  if(rows)
+    *rows = found;
+  return range;
+}
+}
+
+bool JSONDataReader::isLines(const QString& path) noexcept
+{
+  const auto ext = QFileInfo{path}.suffix();
+  return ext.compare(QLatin1String("jsonl"), Qt::CaseInsensitive) == 0
+         || ext.compare(QLatin1String("ndjson"), Qt::CaseInsensitive) == 0;
+}
+
+std::optional<Probe>
+JSONDataReader::probeLines(std::string_view data, QString& error, const Recipe* hint)
+{
+  try
+  {
+    Recipe r;
+    r.maxRows = 64;
+    r.header = hint ? hint->header : true;
+    Progress progress;
+    double bytesPerRow{};
+    auto t = readLineData(data, r, progress, error, &bytesPerRow);
+    if(!t)
+      return std::nullopt;
+    auto p = detail::probeFromTable(*t, QStringLiteral("json"));
+    p.suggested.header = r.header;
+    p.bytesPerRow = bytesPerRow;
+    return p;
+  }
+  catch(...)
+  {
+    error = QObject::tr("Cannot read the JSON lines");
+    return std::nullopt;
+  }
+}
+
+TablePtr JSONDataReader::readLines(
+    std::string_view data, const Recipe& recipe, Progress& progress, QString& error)
+{
+  try
+  {
+    return readLineData(data, recipe, progress, error);
+  }
+  catch(const std::bad_alloc&)
+  {
+    error = QObject::tr("Not enough memory to read the JSON lines");
+  }
+  catch(...)
+  {
+    error = QObject::tr("Cannot read the JSON lines");
+  }
+  return {};
+}
+
+std::optional<int64_t>
+JSONDataReader::timeSpan(const QString& path, const Recipe& recipe) const
+{
+  if(!isLines(path))
+    return Reader::timeSpan(path, recipe);
+  if(recipe.timeColumn < 0)
+    return std::nullopt;
+  try
+  {
+    QFile f{path};
+    if(!f.open(QIODevice::ReadOnly))
+      return std::nullopt;
+    const qint64 size = f.size();
+    const QByteArray head = f.read(probe_bytes);
+    const bool whole = size <= qint64(probe_bytes);
+    std::string_view first = skipBom({head.constData(), std::size_t(head.size())});
+    if(!whole)
+    {
+      // Not the beginning of a line cut by the window
+      const auto nl = first.find_last_of('\n');
+      if(nl == std::string_view::npos)
+        return std::nullopt;
+      first = first.substr(0, nl + 1);
+    }
+    // The columns of these lines: the first ones of the file's
+    LineParser p;
+    LineLayout l;
+    QString error;
+    if(!scanLines(first, recipe.header, -1, l, p, nullptr, error))
+      return std::nullopt;
+
+    int64_t rows = 0;
+    auto range = lineTimes(first, l, recipe, true, p, &rows);
+    if(recipe.maxRows >= 0)
+    {
+      // The first rows only: known when they are all in the window
+      if(!range || (!whole && rows < recipe.maxRows))
+        return std::nullopt;
+      return detail::spanBetween(range->first, range->second);
+    }
+    if(!whole && f.seek(size - qint64(probe_bytes)))
+    {
+      const QByteArray tail = f.read(probe_bytes);
+      if(auto r = lineTimes({tail.constData(), std::size_t(tail.size())}, l, recipe, false, p))
+      {
+        if(range)
+          range = std::pair{std::min(range->first, r->first), std::max(range->second, r->second)};
+        else
+          range = r;
+      }
+    }
+    if(!range)
+      return std::nullopt;
+    return detail::spanBetween(range->first, range->second);
+  }
+  catch(...)
+  {
+    return std::nullopt;
+  }
 }
 
 QString JSONDataReader::format() const noexcept
@@ -630,7 +1032,7 @@ QString JSONDataReader::format() const noexcept
 
 QSet<QString> JSONDataReader::extensions() const noexcept
 {
-  return {QStringLiteral("json")};
+  return {QStringLiteral("json"), QStringLiteral("jsonl"), QStringLiteral("ndjson")};
 }
 
 std::optional<Probe> JSONDataReader::probe(const QString& path, QString& error) const
@@ -650,7 +1052,30 @@ JSONDataReader::reprobe(const QString& path, const Recipe& hint, QString& error)
       return std::nullopt;
     }
     const bool truncated = f.size() > qint64(probe_bytes);
-    const QByteArray head = f.read(probe_bytes);
+    QByteArray head = f.read(probe_bytes);
+    if(isLines(path))
+    {
+      if(truncated)
+      {
+        // The complete lines of the window; at least the first one
+        qsizetype nl = head.lastIndexOf('\n');
+        while(nl < 0 && !f.atEnd() && head.size() < longestProbedLine)
+        {
+          const auto from = head.size();
+          head += f.read(probe_bytes);
+          nl = head.indexOf('\n', from);
+        }
+        if(nl < 0 && !f.atEnd())
+        {
+          error = QObject::tr("The first line of %1 is longer than %2")
+                      .arg(path, QLocale{}.formattedDataSize(longestProbedLine));
+          return std::nullopt;
+        }
+        if(nl >= 0)
+          head.truncate(nl + 1);
+      }
+      return probeLines(std::string_view(head.constData(), head.size()), error, &hint);
+    }
     if(!truncated)
       return probeData(std::string_view(head.constData(), head.size()), error, &hint);
 
@@ -724,6 +1149,8 @@ TablePtr JSONDataReader::read(
       error = f.error;
       return {};
     }
+    if(isLines(path))
+      return readLines(f.data, recipe, progress, error);
     return readData(f.data, recipe, progress, error);
   }
   catch(...)

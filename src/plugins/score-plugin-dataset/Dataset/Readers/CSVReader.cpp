@@ -16,14 +16,8 @@ namespace Dataset
 namespace
 {
 using detail::probe_bytes;
+using detail::skipBom;
 constexpr int probe_rows = 64;
-
-std::string_view skipBom(std::string_view data) noexcept
-{
-  if(data.starts_with("\xEF\xBB\xBF"))
-    data.remove_prefix(3);
-  return data;
-}
 
 //! At most 64 KiB, cut after the last complete line when the file is longer.
 std::string_view probeWindow(std::string_view data) noexcept

@@ -1297,6 +1297,238 @@ TEST_CASE("JSON probe with the dialog's header", "[dataset][json]")
   }
 }
 
+TablePtr jsonl(std::string_view text, const Recipe& r = {})
+{
+  Progress p;
+  QString err;
+  auto t = JSONDataReader::readLines(text, r, p, err);
+  INFO(err.toStdString());
+  REQUIRE(t);
+  REQUIRE(t->valid());
+  return t;
+}
+
+TEST_CASE("JSON Lines: the extensions, one row per line", "[dataset][json][jsonl]")
+{
+  JSONDataReader reader;
+  CHECK(reader.extensions().contains("jsonl"));
+  CHECK(reader.extensions().contains("ndjson"));
+  CHECK(JSONDataReader::isLines("/a/b.JSONL"));
+  CHECK(JSONDataReader::isLines("b.ndjson"));
+  CHECK_FALSE(JSONDataReader::isLines("b.json"));
+
+  SECTION("objects: a column per key, in the order they first appear")
+  {
+    auto t = jsonl("{\"t\": 0, \"x\": 1, \"name\": \"a\"}\n"
+                   "{\"t\": 1, \"name\": \"b\", \"pos\": [1, 2]}\n"
+                   "{\"x\": 3, \"t\": 2, \"pos\": [3, 4]}\n");
+    REQUIRE(t->rows == 3);
+    REQUIRE(t->columns.size() == 4);
+    CHECK(t->columns[0].name == "t");
+    CHECK(t->columns[1].name == "x");
+    CHECK(t->columns[2].name == "name");
+    CHECK(t->columns[3].name == "pos");
+    CHECK(num(*t, 1, 0) == 1.f);
+    // A missing key is a missing cell
+    CHECK(isMissing(num(*t, 1, 1)));
+    CHECK(num(*t, 1, 2) == 3.f);
+    CHECK(t->any(2, 1) == ossia::value{std::string("b")});
+    CHECK(!t->any(2, 2).valid());
+    CHECK(t->columns[3].width == 2);
+    CHECK(isMissing(num(*t, 3, 0)));
+    CHECK(num(*t, 3, 2, 1) == 4.f);
+  }
+  SECTION("arrays: a column per position, the first line the names")
+  {
+    auto t = jsonl("[\"t\", \"x\"]\n[0, 2]\n[1, 3, 9]\n");
+    REQUIRE(t->rows == 2);
+    REQUIRE(t->columns.size() == 3);
+    CHECK(t->columns[0].name == "t");
+    CHECK(t->columns[1].name == "x");
+    CHECK(t->columns[2].name == "col2");
+    CHECK(isMissing(num(*t, 2, 0)));
+    CHECK(num(*t, 2, 1) == 9.f);
+
+    Recipe r;
+    r.header = false;
+    auto n = jsonl("[\"t\", \"x\"]\n[0, 2]\n", r);
+    REQUIRE(n->rows == 2);
+    CHECK(n->columns[0].name == "col0");
+    CHECK(n->any(0, 0) == ossia::value{std::string("t")});
+  }
+  SECTION("values: one column")
+  {
+    auto t = jsonl("1\n2.5\n\"three\"\nnull\n");
+    REQUIRE(t->rows == 4);
+    REQUIRE(t->columns.size() == 1);
+    CHECK(t->columns[0].name == "value");
+    CHECK(t->any(0, 2) == ossia::value{std::string("three")});
+    CHECK(!t->any(0, 3).valid());
+  }
+  SECTION("blank lines skipped, CRLF, a byte order mark, no final line break")
+  {
+    auto t = jsonl("\xEF\xBB\xBF{\"t\": 0, \"x\": 1}\r\n\r\n   \n"
+                   "{\"t\": 0.5, \"x\": 2}\r\n\t\r\n{\"t\": 1, \"x\": 3}");
+    REQUIRE(t->rows == 3);
+    REQUIRE(t->columns.size() == 2);
+    CHECK(t->columns[0].name == "t");
+    CHECK(num(*t, 1, 2) == 3.f);
+  }
+  SECTION("a time column")
+  {
+    Recipe r;
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::Milliseconds;
+    auto t = jsonl("{\"t\": 10, \"x\": 1}\n{\"x\": 7}\n{\"t\": 5, \"x\": 2}\n", r);
+    // The row without a time is not played
+    REQUIRE(t->rows == 2);
+    CHECK(t->time == std::vector<int64_t>{5'000'000, 10'000'000});
+    CHECK(num(*t, 0, 0) == 2.f);
+  }
+  SECTION("the columns chosen, and the first rows")
+  {
+    Recipe r;
+    r.columns = {2};
+    r.maxRows = 2;
+    auto t = jsonl("{\"a\": 1, \"b\": 2, \"c\": 3}\n{\"a\": 4, \"b\": 5, \"c\": 6}\n"
+                   "{\"a\": 7, \"b\": 8, \"c\": 9}\n", r);
+    REQUIRE(t->rows == 2);
+    REQUIRE(t->columns.size() == 1);
+    CHECK(t->columns[0].name == "c");
+    CHECK(num(*t, 0, 1) == 6.f);
+  }
+}
+
+TEST_CASE("JSON Lines: a line that is not JSON is named", "[dataset][json][jsonl]")
+{
+  Progress p;
+  QString err;
+  CHECK_FALSE(JSONDataReader::readLines("{\"a\": 1}\n\n{\"a\": 2,\n{\"a\": 3}\n", {}, p, err));
+  INFO(err.toStdString());
+  CHECK(err.startsWith("Invalid JSON on line 3"));
+
+  // Two values on one line are not one line of JSON
+  err.clear();
+  CHECK_FALSE(JSONDataReader::readLines("{\"a\": 1} {\"a\": 2}\n", {}, p, err));
+  CHECK(err.startsWith("Invalid JSON on line 1"));
+
+  err.clear();
+  CHECK_FALSE(JSONDataReader::readLines(" \r\n\n", {}, p, err));
+  CHECK(!err.isEmpty());
+
+  // The probe says it as well
+  err.clear();
+  CHECK_FALSE(JSONDataReader::probeLines("[1, 2]\n[3, \n", err));
+  CHECK(err.startsWith("Invalid JSON on line 2"));
+}
+
+TEST_CASE("JSON Lines: a probe, a file read line by line and its span", "[dataset][json][jsonl]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  JSONDataReader reader;
+  QString err;
+
+  SECTION("a small file: the time column suggested, every row probed")
+  {
+    const auto path = writeFile(
+        dir, "small.ndjson",
+        "{\"value\": 3, \"time\": \"2024-01-01T00:00:00Z\"}\n"
+        "{\"value\": 4, \"time\": \"2024-01-01T00:00:02Z\"}\n");
+    auto probe = reader.probe(path, err);
+    INFO(err.toStdString());
+    REQUIRE(probe);
+    CHECK(probe->suggested.format == "json");
+    CHECK(probe->names == std::vector<std::string>{"value", "time"});
+    CHECK(probe->suggested.timeColumn == 1);
+    CHECK(probe->suggested.timeUnit == TimeUnit::Iso8601);
+    CHECK(probe->preview.size() == 2);
+    CHECK(probe->bytesPerRow > 40.);
+    CHECK(reader.timeSpan(path, probe->suggested) == int64_t(2'000'000'000));
+  }
+
+  SECTION("a large file")
+  {
+    // Columns that appear after the probed lines are read too
+    std::string big;
+    constexpr int rows = 300'000;
+    big.reserve(rows * 48);
+    for(int i = 0; i < rows; i++)
+    {
+      big += "{\"time\": " + std::to_string(i) + ", \"v\": [1, " + std::to_string(i % 7)
+             + "]";
+      if(i == rows / 2)
+        big += ", \"late\": \"x\"";
+      big += "}\r\n";
+    }
+    REQUIRE(big.size() > 64 * 1024);
+    const auto path = writeFile(dir, "big.jsonl", big);
+
+    auto probe = reader.probe(path, err);
+    INFO(err.toStdString());
+    REQUIRE(probe);
+    CHECK(probe->names == std::vector<std::string>{"time", "v"});
+    CHECK(probe->preview.size() == 64);
+    CHECK(probe->suggested.timeColumn == 0);
+    // About the size of a line: the rows of the file estimated from it
+    const double estimate = double(big.size()) / probe->bytesPerRow;
+    CHECK(estimate > rows * 0.75);
+    CHECK(estimate < rows * 1.25);
+
+    // From the first and the last lines
+    CHECK(reader.timeSpan(path, probe->suggested) == int64_t(rows - 1) * 1'000'000'000);
+
+    Progress progress;
+    auto t = reader.read(path, probe->suggested, progress, err);
+    REQUIRE(t);
+    CHECK(t->rows == rows);
+    REQUIRE(t->columns.size() == 2);
+    CHECK(t->columns[0].name == "v");
+    CHECK(t->columns[1].name == "late");
+    CHECK(t->any(1, rows / 2) == ossia::value{std::string("x")});
+    CHECK(num(*t, 0, 12, 1) == 5.f);
+    CHECK(t->time.back() == int64_t(rows - 1) * 1'000'000'000);
+    CHECK(progress.done == progress.total);
+
+    progress.cancel = true;
+    CHECK_FALSE(reader.read(path, probe->suggested, progress, err));
+    CHECK(err == "Cancelled");
+  }
+
+  SECTION("a first line longer than the probe's window is read whole")
+  {
+    std::string first = "{\"t\": 0, \"s\": \"" + std::string(100'000, 'a') + "\"}\n";
+    const auto path = writeFile(dir, "long.jsonl", first + "{\"t\": 1, \"s\": \"b\"}\n");
+    auto probe = reader.probe(path, err);
+    INFO(err.toStdString());
+    REQUIRE(probe);
+    CHECK(probe->names == std::vector<std::string>{"t", "s"});
+    CHECK(probe->preview.size() == 1);
+  }
+
+  SECTION("arrays with the dialog's header")
+  {
+    const auto path = writeFile(dir, "rows.jsonl", "[\"t\", \"x\"]\n[0, 2]\n[1, 3]\n");
+    Recipe hint;
+    hint.format = "json";
+    for(const bool header : {true, false})
+    {
+      INFO("header: " << header);
+      hint.header = header;
+      auto p = reader.reprobe(path, hint, err);
+      REQUIRE(p);
+      CHECK(p->suggested.header == header);
+      REQUIRE(p->preview.size() == (header ? 2u : 3u));
+      Recipe r = p->suggested;
+      r.timeColumn = -1;
+      Progress progress;
+      auto t = reader.read(path, r, progress, err);
+      REQUIRE(t);
+      CHECK(t->rows == std::ssize(p->preview));
+    }
+  }
+}
+
 TEST_CASE("NPY arrays", "[dataset][npy]")
 {
   QTemporaryDir dir;

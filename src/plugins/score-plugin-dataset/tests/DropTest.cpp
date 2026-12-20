@@ -1584,6 +1584,63 @@ public:
 // The size of a file to embed and its time span (the box's length) are read
 // on a worker: the window goes on, says "Reading…" when it lasts, and the box
 // gets the span.
+TEST_CASE("Dataset drop: JSON Lines, their rows estimated from their lines", "[dataset][drop][jsonl]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString project = canonical(dir.path());
+
+    SECTION("dropped: a Dataset of its lines, as long as they are")
+    {
+      auto* doc = project_document(ctx, project);
+      const QString file = project + "/data/sensors.jsonl";
+      write_file(
+          file, "{\"time\": 0.25, \"x\": 1}\n\n{\"time\": 0.75, \"x\": 2, \"y\": 5}\r\n"
+                "{\"time\": 1.75, \"x\": 3}\n");
+      setDropSettings(ctx, false, false);
+      DialogAnswer none{[](QWidget& w) { w.close(); }};
+      const auto res = drop(*doc, file);
+      CHECK_FALSE(none.asked);
+      REQUIRE(res.datasets == 1);
+      auto& proc = *res.dataset;
+      CHECK(proc.recipe().format == "json");
+      CHECK(proc.recipe().timeColumn == 0);
+      REQUIRE(res.duration);
+      CHECK(*res.duration == TimeVal::fromMsecs(1500));
+      REQUIRE(waitFor([&] { return ready(proc); }));
+      CHECK(proc.table()->rows == 3);
+      REQUIRE(proc.table()->columns.size() == 2);
+      CHECK(proc.table()->columns[1].name == "y");
+    }
+
+    SECTION("in the import dialog: about as many rows as lines")
+    {
+      QByteArray lines;
+      for(int i = 0; i < 20000; i++)
+        lines += "{\"time\": " + QByteArray::number(i * 0.01, 'f', 2) + ", \"x\": "
+                 + QByteArray::number(i % 7) + ", \"label\": \"sensor\"}\n";
+      const QString file = project + "/long.ndjson";
+      write_file(file, lines);
+      JSONDataReader reader;
+      QString error;
+      auto probe = reader.probe(file, error);
+      INFO(error.toStdString());
+      REQUIRE(probe);
+      ImportDialog d{reader, file, std::move(*probe), false};
+      REQUIRE(waitFor([&] { return !d.busy(); }));
+      const auto s = d.summary();
+      CHECK(s.estimated);
+      CHECK(s.rows > 19000);
+      CHECK(s.rows < 21000);
+      REQUIRE(s.last);
+      // The end read from the end of the file
+      CHECK(std::abs(*s.last - 199.99) < 1e-6);
+      CHECK(s.text.startsWith(QStringLiteral("about ")));
+    }
+  });
+}
+
 TEST_CASE("Dataset drop: the size and time span of the file are read on a worker", "[dataset][drop]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {

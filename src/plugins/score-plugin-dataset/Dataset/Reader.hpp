@@ -109,6 +109,9 @@ struct Probe
   std::vector<std::string> units;
   //! In the rows probed
   MalformedRecords malformed;
+  //! The bytes of a probed row on average, for files of a row per line: the
+  //! rows of a longer file are estimated from it. 0: not known.
+  double bytesPerRow{};
 };
 
 //! The settings of a Recipe a reader reads files with, besides the part and
