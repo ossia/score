@@ -934,6 +934,51 @@ TEST_CASE("Time unit named in the column", "[dataset][time]")
         == std::vector<int64_t>{500'000'000, 600'000'000});
 }
 
+// NOAA's tides as an object of arrays: the first 64 KiB of the file hold only
+// the beginning of its first column. The probe, which the import dialog lists
+// the columns from, has them all.
+TEST_CASE("JSON: an object of arrays larger than a probe has all its columns", "[dataset][json]")
+{
+  std::string text = "{\"meta\": {";
+  for(int i = 0; i < 100; i++)
+    text += (i ? ",\"k" : "\"k") + std::to_string(i) + "\": " + std::to_string(i);
+  text += "}, \"time\": [";
+  constexpr int rows = 20000;
+  for(int i = 0; i < rows; i++)
+    text += (i ? ",\"2024-01-01T00:00:" : "\"2024-01-01T00:00:") + std::string(i % 60 < 10 ? "0" : "")
+            + std::to_string(i % 60) + "Z\"";
+  text += "], \"level\": [";
+  for(int i = 0; i < rows; i++)
+    text += (i ? "," : "") + (i % 3 == 0 ? std::string("null") : std::to_string(i));
+  text += "], \"sigma\": [";
+  for(int i = 0; i < rows; i++)
+    text += i ? ",null" : "null";
+  text += "]}";
+  REQUIRE(text.size() > detail::probe_bytes * 2);
+
+  QTemporaryDir dir;
+  const QString path = writeFile(dir, "columns.json", text);
+  JSONDataReader reader;
+  QString err;
+  auto p = reader.probe(path, err);
+  INFO(err.toStdString());
+  REQUIRE(p);
+  CHECK(p->names == std::vector<std::string>{"time", "level", "sigma"});
+  CHECK(p->preview.size() == 64);
+  CHECK(p->suggested.timeColumn == 0);
+  CHECK(p->suggested.timeUnit == TimeUnit::Iso8601);
+  CHECK(p->preview[1][1] == "1");
+
+  // As the import dialog reads it: its columns, all the rows
+  Recipe r = p->suggested;
+  r.columns = {1, 2};
+  Progress progress;
+  auto t = reader.read(path, r, progress, err);
+  REQUIRE(t);
+  CHECK(t->rows == rows);
+  CHECK(t->columns.size() == 2);
+}
+
 TEST_CASE("JSON: array of objects", "[dataset][json]")
 {
   auto t = json(R"([

@@ -6,6 +6,10 @@
 
 #include <rapidjson/document.h>
 #include <rapidjson/error/en.h>
+#include <rapidjson/memorystream.h>
+#include <rapidjson/reader.h>
+#include <rapidjson/stringbuffer.h>
+#include <rapidjson/writer.h>
 
 #include <algorithm>
 
@@ -449,8 +453,164 @@ std::string closeTruncated(std::string_view text)
   return out;
 }
 
+/**
+ * @brief An object of arrays with the first @p rows elements of each array:
+ * the beginning of such a file holds only the beginning of its first
+ * column. The whole file is scanned, little of it is kept.
+ *
+ * Forwards the events of a SAX parse to a writer, but the elements of a
+ * member of the root object after the first rows, and what they hold.
+ */
+struct FirstRowsOfColumns
+{
+  using Writer = rapidjson::Writer<
+      rapidjson::StringBuffer, rapidjson::UTF8<>, rapidjson::UTF8<>,
+      rapidjson::CrtAllocator, rapidjson::kWriteNanAndInfFlag>;
+  rapidjson::StringBuffer buffer;
+  Writer writer{buffer};
+  int rows{};
+  int depth{};
+  //! Elements seen in the current array member of the root
+  int elements{};
+  //! The member of the root being written is an array: its elements counted
+  bool inArray{};
+  //! Nesting of the element being skipped; 0: none
+  int skipping{};
+
+  //! A value starts: kept or not
+  bool keep()
+  {
+    if(skipping > 0)
+      return false;
+    if(depth == 2 && inArray && elements++ >= rows)
+      return false;
+    return true;
+  }
+  bool scalar(auto&& f)
+  {
+    if(keep())
+      return f();
+    return true;
+  }
+  bool Null() { return scalar([&] { return writer.Null(); }); }
+  bool Bool(bool b) { return scalar([&] { return writer.Bool(b); }); }
+  bool Int(int i) { return scalar([&] { return writer.Int(i); }); }
+  bool Uint(unsigned i) { return scalar([&] { return writer.Uint(i); }); }
+  bool Int64(int64_t i) { return scalar([&] { return writer.Int64(i); }); }
+  bool Uint64(uint64_t i) { return scalar([&] { return writer.Uint64(i); }); }
+  bool Double(double d) { return scalar([&] { return writer.Double(d); }); }
+  bool RawNumber(const char* str, rapidjson::SizeType len, bool copy)
+  {
+    return scalar([&] { return writer.RawNumber(str, len, copy); });
+  }
+  bool String(const char* str, rapidjson::SizeType len, bool copy)
+  {
+    return scalar([&] { return writer.String(str, len, copy); });
+  }
+  bool Key(const char* str, rapidjson::SizeType len, bool copy)
+  {
+    return skipping > 0 ? true : writer.Key(str, len, copy);
+  }
+  bool start(bool array)
+  {
+    if(skipping > 0 || !keep())
+    {
+      skipping++;
+      return true;
+    }
+    depth++;
+    if(depth == 2)
+    {
+      elements = 0;
+      inArray = array;
+    }
+    return array ? writer.StartArray() : writer.StartObject();
+  }
+  bool end(bool array, rapidjson::SizeType)
+  {
+    if(skipping > 0)
+    {
+      skipping--;
+      return true;
+    }
+    depth--;
+    // The count of the members or elements written, not of the file's
+    return array ? writer.EndArray() : writer.EndObject();
+  }
+  bool StartObject() { return start(false); }
+  bool EndObject(rapidjson::SizeType n) { return end(false, n); }
+  bool StartArray() { return start(true); }
+  bool EndArray(rapidjson::SizeType n) { return end(true, n); }
+};
+
+//! The JSON text of @p data, an object of arrays, with the first @p rows of
+//! each array; empty when it cannot be read.
+std::string firstRowsOfColumns(std::string_view data, int rows)
+{
+  FirstRowsOfColumns h;
+  h.rows = rows;
+  rapidjson::MemoryStream ms{data.data(), data.size()};
+  rapidjson::Reader reader;
+  if(reader.Parse<parse_flags>(ms, h).IsError())
+    return {};
+  return std::string{h.buffer.GetString(), h.buffer.GetSize()};
+}
+
+//! What a document of @p data takes parsed: its values twice, as the stack
+//! of rapidjson holds those of an array before the array does, and its
+//! texts. Once past @p stop, more than it.
+struct DocumentBytes : rapidjson::BaseReaderHandler<rapidjson::UTF8<>, DocumentBytes>
+{
+  int64_t bytes{};
+  int64_t stop{};
+  bool add(int64_t n) noexcept
+  {
+    bytes += n;
+    return bytes <= stop;
+  }
+  bool value() noexcept { return add(2 * int64_t(sizeof(rapidjson::Value))); }
+  bool Default() noexcept { return value(); }
+  bool String(const char*, rapidjson::SizeType n, bool) noexcept
+  {
+    return value() && add(int64_t(n) + 1);
+  }
+  bool Key(const char* s, rapidjson::SizeType n, bool c) noexcept { return String(s, n, c); }
+  bool StartObject() noexcept { return value(); }
+  bool EndObject(rapidjson::SizeType) noexcept { return true; }
+  bool StartArray() noexcept { return value(); }
+  bool EndArray(rapidjson::SizeType) noexcept { return true; }
+};
+int64_t documentBytes(std::string_view data, int64_t stop) noexcept
+{
+  DocumentBytes h;
+  h.stop = stop;
+  rapidjson::MemoryStream ms{data.data(), data.size()};
+  rapidjson::Reader reader;
+  reader.Parse<rapidjson::kParseStopWhenDoneFlag | parse_flags>(ms, h);
+  return h.bytes;
+}
+
+//! Past the memory budget once parsed: refused before
+bool fitsParsed(std::string_view data, const QString& what, QString& error)
+{
+  const int64_t limit = detail::tableLimit();
+  if(const int64_t bytes = documentBytes(data, limit); bytes > limit)
+  {
+    error = QObject::tr(
+                "JSON: %1 takes more than %2 bytes once parsed, past the memory budget of "
+                "%3 bytes (Settings > Data)")
+                .arg(what)
+                .arg(bytes)
+                .arg(limit);
+    return false;
+  }
+  return true;
+}
+
 bool parse(rapidjson::Document& doc, std::string_view data, QString& error)
 {
+  if(!fitsParsed(data, QObject::tr("the document"), error))
+    return false;
   doc.Parse<parse_flags>(data.data(), data.size());
   if(doc.HasParseError())
   {
@@ -493,6 +653,23 @@ JSONDataReader::reprobe(const QString& path, const Recipe& hint, QString& error)
     const QByteArray head = f.read(probe_bytes);
     if(!truncated)
       return probeData(std::string_view(head.constData(), head.size()), error, &hint);
+
+    // An object of arrays: its other columns are after its first one, all of
+    // it, whatever the size of the file
+    const auto first = head.toStdString().find_first_not_of(" \t\r\n\xEF\xBB\xBF");
+    if(first != std::string::npos && head[qsizetype(first)] == '{')
+    {
+      f.close();
+      detail::MappedFile m{path};
+      if(!m.ok)
+      {
+        error = m.error;
+        return std::nullopt;
+      }
+      const auto columns = firstRowsOfColumns(m.data, 64);
+      if(!columns.empty())
+        return probeData(columns, error, &hint);
+    }
 
     const auto closed = closeTruncated(std::string_view(head.constData(), head.size()));
     if(closed.empty())
