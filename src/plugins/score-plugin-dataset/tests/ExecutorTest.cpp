@@ -15,6 +15,7 @@
 
 #include <ossia/dataflow/connection.hpp>
 #include <ossia/dataflow/exec_state_facade.hpp>
+#include <ossia/dataflow/graph/tick_methods.hpp>
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/token_request.hpp>
 #include <ossia/dataflow/value_port.hpp>
@@ -23,6 +24,11 @@
 #include <ossia/network/generic/generic_device.hpp>
 #include <ossia/detail/thread.hpp>
 #include <ossia/network/local/local.hpp>
+
+#include <Engine/ApplicationPlugin.hpp>
+#include <Execution/ExecutionController.hpp>
+
+#include <core/presenter/DocumentManager.hpp>
 
 #include <QCoreApplication>
 
@@ -34,6 +40,8 @@
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 
 #include <core/command/CommandStack.hpp>
+
+#include <Process/Commands/Properties.hpp>
 
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/Executor.hpp>
@@ -753,5 +761,126 @@ TEST_CASE(
       graph.remove_node(source);
       graph.remove_node(collect);
     });
+  });
+}
+
+// The start offset of the process, from its inspector: the process reads its
+// content from there when the interval plays it, as the layer draws it.
+TEST_CASE(
+    "Dataset executor: the process plays from its start offset", "[dataset][execution]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    for(const auto timing : {Timing::Internal, Timing::FollowsParent})
+    for(const int offsetMs : {0, 10})
+    {
+      CAPTURE(int(timing), offsetMs);
+      // Rows 5 ms apart, 35 ms of data: a = row
+      Played p{ctx};
+      p.proc->setTiming(timing);
+      auto& dc = p.doc->context();
+      if(offsetMs != 0)
+        CommandDispatcher<>{dc.commandStack}.submit<Process::SetStartOffset>(
+            *p.proc, TimeVal::fromMsecs(offsetMs));
+      score::test::run_exec(*p.plug);
+      auto n = p.node();
+
+      auto& state = *p.plug->contextData()->execState;
+      state.samplesToModelRatio = 705'600'000. / 48000.;
+      auto& graph = *p.plug->contextData()->execGraph;
+      auto collect = std::make_shared<Collect>();
+      auto edge = graph.allocate_edge(
+          ossia::immediate_glutton_connection{}, n->root_outputs()[0],
+          collect->root_inputs()[0], n, collect);
+
+      ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+      graph.add_node(collect);
+      graph.connect(edge);
+      // The data over the whole interval for FollowsParent: 35 ms, the rows at
+      // their own times either way
+      auto& base = *p.plug->baseScenario();
+      auto& itv = *base.baseInterval().OSSIAInterval();
+      const ossia::time_value end{35 * 705'600};
+      itv.set_min_duration(end);
+      itv.set_nominal_duration(end);
+      itv.set_max_duration(end);
+      itv.start_and_tick();
+      ossia::buffer_tick tick{state, graph, base.baseScenario(), {}};
+      // Not in the interval: run by hand, after the node
+      collect->request(ossia::token_request{
+          ossia::time_value{0}, ossia::time_value{512 * flicksPerSample},
+          ossia::time_value{0}, ossia::time_value{0}, 1., ossia::time_signature{4, 4},
+          120.});
+      tick(512, 0.);
+
+      // From the offset on the first sample: rows 5 ms (240 samples) apart
+      using Got = std::vector<std::pair<float, int64_t>>;
+      const float first = offsetMs / 5.f;
+      CHECK(
+          collect->received == Got{{first, 0}, {first + 1.f, 240}, {first + 2.f, 480}});
+
+      // Changed while it plays: from the next buffer, 10 ms further. [512,
+      // 1024) reads [20.67, 31.33) ms: rows 5 and 6 at 208 and 448
+      if(offsetMs == 0)
+      {
+        ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+        CommandDispatcher<>{dc.commandStack}.submit<Process::SetStartOffset>(
+            *p.proc, TimeVal::fromMsecs(10.));
+        score::test::run_exec(*p.plug);
+        ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+        collect->received.clear();
+        collect->request(ossia::token_request{
+            ossia::time_value{512 * flicksPerSample},
+            ossia::time_value{1024 * flicksPerSample}, ossia::time_value{0},
+            ossia::time_value{0}, 1., ossia::time_signature{4, 4}, 120.});
+        tick(512, 512. / 48000.);
+        CHECK(collect->received == Got{{5.f, 208}, {6.f, 448}});
+      }
+
+      graph.disconnect(edge);
+      graph.remove_node(collect);
+      itv.stop();
+      ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+    }
+  });
+}
+
+// The same, played by the audio engine as the transport plays a document
+TEST_CASE(
+    "Dataset executor: the engine plays the process from its start offset",
+    "[dataset][execution]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    // a = row, rows 100 ms apart, 10 s of data
+    TableBuilder b{1};
+    b.setName(0, "a");
+    for(int r = 0; r < 101; r++)
+    {
+      b.time(int64_t(r) * 100'000'000);
+      b.number(0, r, false);
+      b.endRow();
+    }
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = dynamic_cast<ProcessModel*>(score::test::add_process(
+        *doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+    REQUIRE(proc);
+    proc->setStorage(StorageMode::Embedded);
+    proc->setTiming(Timing::Internal);
+    proc->setTable(b.finalize());
+    CommandDispatcher<>{doc->context().commandStack}.submit<Process::SetStartOffset>(
+        *proc, TimeVal::fromMsecs(5000.));
+
+    ctx.docManager.setCurrentDocument(ctx, doc);
+    auto& exec = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>().execution();
+    exec.request_play_global(true);
+    REQUIRE(waitFor([&] { return proc->playheadRow() >= 0; }));
+    const auto row = proc->playheadRow();
+    const auto time = proc->playheadTime();
+    exec.request_stop();
+    waitFor([] { return false; }, 200);
+    CAPTURE(row, time);
+    CHECK(row >= 50);
+    CHECK(row < 70);
+    CHECK(time >= 5.);
   });
 }
