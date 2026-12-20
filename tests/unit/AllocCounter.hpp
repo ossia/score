@@ -10,6 +10,7 @@
 // inline replacements): include this header in exactly one translation unit of
 // a test executable.
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdlib>
@@ -22,6 +23,12 @@ inline std::atomic<int> count{0};
 inline std::atomic<int> free_count{0};
 inline std::atomic<std::size_t> bytes{0};
 inline std::atomic<std::size_t> largest{0};
+
+//! The frees of the pointers in `watched`, by the threads where `watching`
+//! is set: which thread frees an object
+inline constinit thread_local bool watching = false;
+inline std::array<std::atomic<const void*>, 32> watched{};
+inline std::atomic<int> watched_frees{0};
 
 //! Counts the allocations of the current thread from construction to
 //! destruction. Starts from zero; scopes do not nest.
@@ -93,6 +100,10 @@ inline void note_free(void* p) noexcept
 {
   if(counting && p)
     free_count.fetch_add(1, std::memory_order_relaxed);
+  if(watching && p)
+    for(auto& w : watched)
+      if(w.load(std::memory_order_relaxed) == p)
+        watched_frees.fetch_add(1, std::memory_order_relaxed);
 }
 
 inline void release(void* p) noexcept

@@ -2,6 +2,7 @@
 
 #include <Process/Dataflow/Cable.hpp>
 #include <Process/Dataflow/Port.hpp>
+#include <Process/Execution/FreedOffAudioNode.hpp>
 #include <Process/ExecutionContext.hpp>
 #include <Process/ExecutionFunctions.hpp>
 #include <Process/ExecutionSetup.hpp>
@@ -842,7 +843,8 @@ void SetupContext::unregister_node(
     context.portsPending = true;
     std::weak_ptr<ossia::graph_interface> wg = context.execGraph;
     std::weak_ptr<ossia::execution_state> ws = context.execState;
-    context.executionQueue.enqueue([wg, ws, node = node] mutable {
+    const bool clear = clearedOnAudio(*node);
+    context.executionQueue.enqueue([wg, ws, node = node, clear] mutable {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
       if(auto s = ws.lock())
       {
@@ -853,7 +855,8 @@ void SetupContext::unregister_node(
       if(auto g = wg.lock())
         g->remove_node(node);
 
-      node->clear();
+      if(clear)
+        node->clear();
     });
 
     runtime_connections[node].clear();
@@ -875,7 +878,8 @@ void SetupContext::unregister_node(
     context.portsPending = true;
     std::weak_ptr<ossia::graph_interface> wg = context.execGraph;
     std::weak_ptr<ossia::execution_state> ws = context.execState;
-    vec.push_back([wg, ws, node] {
+    const bool clear = clearedOnAudio(*node);
+    vec.push_back([wg, ws, node, clear] {
       OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
       if(auto s = ws.lock())
       {
@@ -885,7 +889,8 @@ void SetupContext::unregister_node(
 
       if(auto g = wg.lock())
         g->remove_node(node);
-      node->clear();
+      if(clear)
+        node->clear();
     });
 
     runtime_connections[node].clear();
