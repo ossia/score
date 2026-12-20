@@ -108,6 +108,14 @@ score_add_test(test_unit_graphics_combo
   LIBS phantomstyle
   APP)
 
+# Return in a focused field ends the edit and does not reach the transport's
+# shortcut. Real key events, through the platform and the shortcut map.
+score_add_test(test_unit_single_line_editor_keys
+  SOURCES SingleLineEditorKeysTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario)
+target_link_libraries(test_unit_single_line_editor_keys PRIVATE ${QT_PREFIX}::GuiPrivate)
+
 score_add_test(test_unit_graphics_int_spinbox_stepper
   SOURCES GraphicsIntSpinboxStepperTest.cpp
   APP)
