@@ -228,6 +228,29 @@ struct Engine
         spans_octaves = true;
         break;
       }
+      case 13: // Up/Down by octave: the held chord in each octave in turn
+      case 14: // Down/Up by octave
+      {
+        // Not sorted across the octaves: a chord spread over more than one
+        // plays whole, from its lowest note, before its copy an octave above.
+        arpeggio.clear();
+        const int lo_oct = previous_octave_mode != 1 ? -(previous_octave - 1) : 0;
+        const int hi_oct = previous_octave_mode != 2 ? (previous_octave - 1) : 0;
+        for(int o = lo_oct; o <= hi_oct; o++)
+          for(const std::pair note : notes)
+            if(const int p = note.first + 12 * o; p >= 0 && p <= 127)
+              arpeggio.push_back(chord{{byte(p), note.second}});
+        const int n = arpeggio.size();
+        for(int i = n - 2; i > 0; i--)
+        {
+          const chord back = arpeggio[i];
+          arpeggio.push_back(back);
+        }
+        if(previous_arpeggio == 14 && n > 1)
+          std::rotate(arpeggio.begin(), arpeggio.begin() + (n - 1), arpeggio.end());
+        spans_octaves = true;
+        break;
+      }
       case 12: // As played
       {
         arpeggio.clear();

@@ -270,6 +270,97 @@ TEST_CASE("Arpeggiator v2: new patterns", "[fx][arpeggiator]")
   CHECK(pattern(7, {60, 64}) == std::vector<int>{64, 60});
 }
 
+TEST_CASE("Arpeggiator v2: by octave, the held chord plays whole in each octave", "[fx][arpeggiator]")
+{
+  // D#1 A#1 C#3 G#3, spread over more than an octave, one octave above
+  const auto build = [](int mode, int octave, int octave_mode) {
+    Nodes::Arpeggiator::Engine e;
+    e.notes.insert({27, 96});
+    e.notes.insert({34, 103});
+    e.notes.insert({49, 99});
+    e.notes.insert({56, 92});
+    e.previous_arpeggio = mode;
+    e.previous_repeat = 1;
+    e.previous_octave = octave;
+    e.previous_octave_mode = octave_mode;
+    e.update();
+    std::vector<std::pair<int, int>> r;
+    for(auto& c : e.arpeggio)
+    {
+      REQUIRE(c.size() == 1);
+      r.emplace_back(c[0].first, c[0].second);
+    }
+    return r;
+  };
+  const auto pitches = [](const std::vector<std::pair<int, int>>& steps) {
+    std::vector<int> r;
+    for(auto [p, v] : steps)
+      r.push_back(p);
+    return r;
+  };
+  constexpr int above = 1, below = 2, both = 0;
+
+  // The chord, then its copy an octave above, then back without the ends
+  const auto up = build(13, 2, above);
+  CHECK(pitches(up) == std::vector<int>{27, 34, 49, 56, 39, 46, 61, 68, 61, 46, 39, 56, 49, 34});
+  // Each copy keeps the velocity of its key
+  for(auto [p, v] : up)
+    CHECK(v == (p % 12 == 3 ? 96 : p % 12 == 10 ? 103 : p % 12 == 1 ? 99 : 92));
+  CHECK(
+      pitches(build(14, 2, above))
+      == std::vector<int>{68, 61, 46, 39, 56, 49, 34, 27, 34, 49, 56, 39, 46, 61});
+  // Up/Down sorts them by pitch instead
+  CHECK(
+      pitches(build(6, 2, above))
+      == std::vector<int>{27, 34, 39, 46, 49, 56, 61, 68, 61, 56, 49, 46, 39, 34});
+
+  // From the lowest octave up, whatever the octave mode
+  CHECK(
+      pitches(build(13, 2, below))
+      == std::vector<int>{15, 22, 37, 44, 27, 34, 49, 56, 49, 34, 27, 44, 37, 22});
+  CHECK(pitches(build(13, 2, both)).size() == 3 * 4 * 2 - 2);
+  CHECK(pitches(build(13, 2, both)).front() == 15);
+
+  // In one octave, they play what Up/Down and Down/Up play
+  CHECK(build(13, 1, above) == build(6, 1, above));
+  CHECK(build(14, 1, above) == build(7, 1, above));
+  for(int mode : {13, 14})
+  {
+    CHECK(pattern(mode, {60}) == std::vector<int>{60});
+    CHECK(pattern(mode, {}).empty());
+  }
+}
+
+TEST_CASE("Arpeggiator v2: the by-octave patterns are offered and played", "[fx][arpeggiator]")
+{
+  Nodes::Arpeggiator::v2::Arpeggios::range r;
+  CHECK(std::string_view{r.values[13].first} == "Up/Down by octave");
+  CHECK(r.values[13].second == 13);
+  CHECK(std::string_view{r.values[14].first} == "Down/Up by octave");
+  CHECK(r.values[14].second == 14);
+
+  for(int buffer : {1, 64, 333})
+  {
+    INFO("buffer " << buffer);
+    Rig<Arp> n{buffer};
+    n.node.inputs.arpeggios.value = 13;
+    n.node.inputs.octave.value = 2;
+    n.node.inputs.octave_mode.value = 1;
+    const std::vector<std::pair<int64_t, libremidi::message>> in{
+        {0, note_on(27, 96)}, {0, note_on(34, 103)}, {0, note_on(49, 99)},
+        {0, note_on(56, 92)}, {3600, note_off(27)},   {3600, note_off(34)},
+        {3600, note_off(49)}, {3600, note_off(56)}};
+    n.run(4000, in);
+    const auto played = n.on_pitches();
+    REQUIRE(played.size() >= 28);
+    const std::vector<int> cycle{27, 34, 49, 56, 39, 46, 61, 68, 61, 46, 39, 56, 49, 34};
+    for(std::size_t i = 0; i < 28; i++)
+      CHECK(played[i] == cycle[i % cycle.size()]);
+    n.check_clean();
+    CHECK(n.out.still_sounding() == 0);
+  }
+}
+
 TEST_CASE("Arpeggiator v2: As played follows the order of the keys", "[fx][arpeggiator]")
 {
   Rig<Arp> r;
@@ -739,8 +830,8 @@ TEST_CASE(
   for(int p = 0; p < 128; p++)
     e.notes.insert({(unsigned char)p, 100});
   // Forward, Backward, F->B, B->F, Random, Up/Down, Down/Up, Converge,
-  // Diverge, Low Up, High Up
-  for(int mode : {0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11})
+  // Diverge, Low Up, High Up, Up/Down and Down/Up by octave
+  for(int mode : {0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 13, 14})
     for(int octave_mode : {0, 1, 2})
     {
       INFO("mode " << mode << " octave mode " << octave_mode);
