@@ -2566,6 +2566,12 @@ if(TARGET score AND TARGET score_addon_lsl AND UNIX AND NOT APPLE AND NOT EMSCRI
 endif()
 
 # Temporal -> nodal -> temporal: the interval keeps the zoom the view uses.
+# The panel buttons along the window edges
+score_add_test(test_integration_panel_strips
+  SOURCES PanelStripsTest.cpp
+  GUI
+  PLUGINS score_plugin_deviceexplorer score_lib_device)
+
 score_add_test(test_integration_view_mode_switch_zoom
   SOURCES ViewModeSwitchZoomTest.cpp
   GUI

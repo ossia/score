@@ -7,6 +7,8 @@
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
 #include <QPainter>
+#include <QStyleOptionToolButton>
+#include <QStylePainter>
 #include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
@@ -106,8 +108,120 @@ struct DragOverToolButton final : public QToolButton
     click();
   }
 
+  //! On a window edge, with the panel's name: the name runs along the edge
+  bool vertical() const noexcept
+  {
+    return m_showName && (m_edge == Qt::LeftEdge || m_edge == Qt::RightEdge);
+  }
+
+  void setLabel(Qt::Edge edge, bool showName)
+  {
+    m_edge = edge;
+    m_showName = showName;
+    updateGeometry();
+    update();
+  }
+
+  QSize sizeHint() const override
+  {
+    if(!vertical())
+      return QToolButton::sizeHint();
+    // The plain button, and the name below it
+    const QSize plain = QToolButton::sizeHint();
+    return {
+        plain.width(),
+        plain.height() + fontMetrics().horizontalAdvance(text_()) + 2 * pad};
+  }
+  QSize minimumSizeHint() const override { return sizeHint(); }
+
+  void paintEvent(QPaintEvent* ev) override
+  {
+    if(!vertical())
+    {
+      QToolButton::paintEvent(ev);
+      return;
+    }
+
+    QStylePainter p{this};
+    QStyleOptionToolButton opt;
+    initStyleOption(&opt);
+    // The frame and the icon as the style draws them, in the icon's square
+    const QRect square{0, 0, width(), QToolButton::sizeHint().height()};
+    QStyleOptionToolButton frame = opt;
+    frame.rect = rect();
+    frame.text.clear();
+    frame.icon = {};
+    p.drawPrimitive(QStyle::PE_PanelButtonTool, frame);
+    const auto mode = !isEnabled()   ? QIcon::Disabled
+                      : isChecked()  ? QIcon::Selected
+                      : underMouse() ? QIcon::Active
+                                     : QIcon::Normal;
+    const auto state = isChecked() ? QIcon::On : QIcon::Off;
+    icon().paint(
+        &p, QStyle::alignedRect(layoutDirection(), Qt::AlignCenter, iconSize(), square),
+        Qt::AlignCenter, mode, state);
+
+    // The name, read towards the pane: bottom to top on the left edge
+    p.save();
+    // Light is the palette's orange, that of the checked icons
+    p.setPen(palette().color(isChecked() ? QPalette::Light : QPalette::WindowText));
+    const QRect text{0, 0, height() - square.height(), width()};
+    if(m_edge == Qt::LeftEdge)
+    {
+      p.translate(0, height());
+      p.rotate(-90);
+      p.drawText(text, Qt::AlignCenter, text_());
+    }
+    else
+    {
+      p.translate(width(), square.height());
+      p.rotate(90);
+      p.drawText(text, Qt::AlignCenter, text_());
+    }
+    p.restore();
+  }
+
+  QString text_() const
+  {
+    return defaultAction() ? defaultAction()->iconText() : text();
+  }
+
+  //! Around the name
+  static constexpr int pad = 3;
   int m_tm = 0;
+  Qt::Edge m_edge{Qt::BottomEdge};
+  bool m_showName{};
 };
+
+QToolBar* FixedTabWidget::detachButtons(Qt::Edge edge)
+{
+  m_edge = edge;
+  m_layout.removeWidget(m_buttons);
+  m_buttons->setParent(nullptr);
+  m_buttons->setOrientation(
+      edge == Qt::LeftEdge || edge == Qt::RightEdge ? Qt::Vertical : Qt::Horizontal);
+  setShowNames(m_showNames);
+  return m_buttons;
+}
+
+void FixedTabWidget::setSecondaryPriority(int priority)
+{
+  m_secondaryPriority = priority;
+}
+
+void FixedTabWidget::setShowNames(bool show)
+{
+  m_showNames = show;
+  // Every tab's button is one of ours
+  for(const auto& [widg, act] : m_widgetActions)
+    if(auto btn = m_buttons->widgetForAction(act))
+      static_cast<DragOverToolButton*>(btn)->setLabel(m_edge, show);
+}
+
+bool FixedTabWidget::showNames() const noexcept
+{
+  return m_showNames;
+}
 
 std::pair<int, QAction*>
 FixedTabWidget::addTab(QWidget* widg, const PanelStatus& v, int index)
@@ -125,9 +239,22 @@ FixedTabWidget::addTab(QWidget* widg, const PanelStatus& v, int index)
   });
 
   QAction* btn{};
+  const bool secondary = v.priority < m_secondaryPriority;
+  if(secondary && !m_gap)
+  {
+    // Pushes the panels opened less often to the far end of the buttons
+    auto gap = new QWidget;
+    gap->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    m_gap = m_buttons->addWidget(gap);
+  }
+
   if(index < 0)
   {
-    btn = m_buttons->addWidget(bbtn);
+    // Before the gap, unless the panel belongs after it
+    if(m_gap && !secondary)
+      btn = m_buttons->insertWidget(m_gap, bbtn);
+    else
+      btn = m_buttons->addWidget(bbtn);
   }
   else
   {
@@ -161,7 +288,12 @@ FixedTabWidget::addTab(QWidget* widg, const PanelStatus& v, int index)
   btn->setShortcut(v.shortcut);
   btn->setIcon(v.icon);
 
-  btn->setToolTip(v.prettyName);
+  btn->setToolTip(
+      v.shortcut.isEmpty()
+          ? v.prettyName
+          : QStringLiteral("%1 (%2)").arg(
+                v.prettyName, v.shortcut.toString(QKeySequence::NativeText)));
+  bbtn->setLabel(m_edge, m_showNames);
   btn->setWhatsThis(widg->whatsThis());
   btn->setStatusTip(widg->statusTip());
 

@@ -10,6 +10,7 @@
 #include <score/widgets/TextLabel.hpp>
 
 #include <QApplication>
+#include <QFontMetrics>
 #include <QGridLayout>
 #include <QPushButton>
 #include <QSlider>
@@ -82,6 +83,18 @@ SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
     lay->addWidget(m_slider, 0, 0, 1, 1);
   }
   connect(m_slider, &score::SpeedSlider::valueChanged, this, setSpeedFun);
+
+  // Never narrower than its longest value: the slider's painter elides what
+  // does not fit within its width less a padding on each side, and this
+  // leaves room for more than those two.
+  score::onSkinChange(m_slider, [sl = m_slider, showText] {
+    const QFontMetrics fm{score::Skin::instance().SliderFont};
+    const int text = std::max(
+        fm.horizontalAdvance(
+            showText ? QStringLiteral("speed: × 99.99") : QStringLiteral("× 99.99")),
+        fm.horizontalAdvance(QStringLiteral("999.9")));
+    sl->setMinimumWidth(text + 5 * score::scaledPixels(4));
+  });
 }
 
 SpeedWidget::~SpeedWidget() { }

@@ -24,6 +24,7 @@
 #include <QMenuBar>
 #include <QObject>
 #include <QPainter>
+#include <QStyle>
 #include <QToolBar>
 #include <qnamespace.h>
 
@@ -34,6 +35,52 @@
 W_OBJECT_IMPL(score::Presenter)
 namespace score
 {
+namespace
+{
+//! Keeps a toolbar wide enough for all of its buttons, whatever it holds:
+//! QToolBarLayout sends to its >> menu what does not fit at the items'
+//! minimum widths, and shares the rest between their minimum and preferred
+//! widths. So the sum of the minimum widths: the tempo slider can still give.
+struct KeepWholeToolbar final : QObject
+{
+  explicit KeepWholeToolbar(QToolBar* tb)
+      : QObject{tb}
+  {
+  }
+
+  static int minimumWidth(const QToolBar& tb) noexcept
+  {
+    const auto* lay = tb.layout();
+    const auto m = lay->contentsMargins();
+    int w = m.left() + m.right();
+    int n = 0;
+    for(QAction* act : tb.actions())
+    {
+      if(!act->isVisible())
+        continue;
+      if(auto widget = tb.widgetForAction(act))
+      {
+        const int min = widget->minimumWidth() > 0 ? widget->minimumWidth()
+                                                   : widget->minimumSizeHint().width();
+        w += std::max(min, 0);
+        n++;
+      }
+    }
+    return w + std::max(0, n - 1) * lay->spacing();
+  }
+
+  bool eventFilter(QObject* obj, QEvent* ev) override
+  {
+    if(ev->type() == QEvent::LayoutRequest || ev->type() == QEvent::Show)
+    {
+      auto tb = static_cast<QToolBar*>(obj);
+      if(const int w = minimumWidth(*tb); w != tb->minimumWidth())
+        tb->setMinimumWidth(w);
+    }
+    return false;
+  }
+};
+}
 
 static auto get_menubar(View* view)
 {
@@ -157,52 +204,85 @@ void Presenter::setupGUI()
     {
       auto bw = view()->transportBar;
       auto bl = (QGridLayout*)bw->layout();
+      // The gaps are those put below, not the grid's
+      bl->setHorizontalSpacing(0);
+      auto engine = new QToolBar{tr("Engine")};
+      engine->setObjectName("EngineToolbar");
+      engine->setFloatable(false);
+      engine->setMovable(false);
+      score::setSkinIconSize(engine, 24);
+      {
+        QPalette pal;
+        pal.setColor(QPalette::Window, Qt::transparent);
+        engine->setPalette(pal);
+      }
+
+      // Playing and recording flush left, the volume, the engine and the
+      // bottom panel's buttons at the right end. Each toolbar keeps the width
+      // of all its buttons: a squeezed QToolBar hides the last ones behind a
+      // >> button.
+      const auto& bars = toolbars[Qt::BottomToolBarArea];
+      const auto setup = [](QToolBar* tb) {
+        score::setSkinIconSize(tb, 24);
+        tb->setFloatable(false);
+        tb->setMovable(false);
+        QPalette pal;
+        pal.setColor(QPalette::Window, Qt::transparent);
+        tb->setPalette(pal);
+        tb->installEventFilter(new KeepWholeToolbar{tb});
+        // No margins of its own: next to each other, toolbars read as one, with
+        // the gaps below between them
+        score::onSkinChange(tb, [tb] { tb->layout()->setContentsMargins(0, 0, 0, 0); });
+      };
+      const auto stretch = [bl](int col) {
+        auto dummy = new QWidget;
+        dummy->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+        bl->addWidget(dummy, 0, col, 1, 1);
+        bl->setColumnStretch(col, 1);
+      };
+      // As wide as the space between two buttons of a toolbar
+      const auto gap = [bl](int col) {
+        auto sp = new QWidget;
+        score::onSkinChange(sp, [sp] {
+          const int w = sp->style()->pixelMetric(QStyle::PM_ToolBarItemSpacing);
+          sp->setFixedSize(std::max(w, 1), 1);
+        });
+        bl->addWidget(sp, 0, col, Qt::AlignCenter);
+      };
 
       int i = 0;
-      for(const Toolbar& tb : toolbars[Qt::BottomToolBarArea])
+      for(std::size_t k = 0; k < bars.size(); k++)
       {
-        if(i == 2 || i == ((int)toolbars[Qt::BottomToolBarArea].size()) * 2)
-        { // for 3rd and penultimate
-          auto dummy = new QWidget;
-          dummy->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
-          bl->addWidget(dummy, 0, i, 1, 1);
-          i++;
-          i++;
-        }
-
-        // TODO find a better design for that !
+        const Toolbar& tb = bars[k];
+        // The engine button goes at the far right of the transport strip;
+        // the toolbar keeps its other actions
         if(tb.key() == StringKey<score::Toolbar>("Audio"))
         {
-          // The engine button goes with the panel tabs, at the right; the
-          // toolbar keeps its other actions, whatever comes after the button
           for(QAction* act : tb.toolbar()->actions())
           {
             if(act->objectName() == QStringLiteral("AudioEngine"))
             {
               tb.toolbar()->removeAction(act);
-              view()->bottomTabs->addAction(act);
+              engine->addAction(act);
               break;
             }
           }
         }
-        bl->addWidget(tb.toolbar(), 0, i, Qt::AlignCenter);
-        score::setSkinIconSize(tb.toolbar(), 24);
-        tb.toolbar()->setFloatable(false);
-        tb.toolbar()->setMovable(false);
-
-        QPalette pal;
-        pal.setColor(QPalette::Window, Qt::transparent);
-        tb.toolbar()->setPalette(pal);
-
-        i++;
-
-        auto sp = new QWidget;
-        score::onSkinChange(sp, [sp] { sp->setFixedSize(score::scaledIcon(10)); });
-        bl->addWidget(sp, 0, i, Qt::AlignCenter);
-        i++;
+        // The last one (the volume) goes to the right end
+        if(k + 1 == bars.size() && k > 0)
+          stretch(i++);
+        else if(k > 0)
+          gap(i++);
+        setup(tb.toolbar());
+        bl->addWidget(tb.toolbar(), 0, i++, Qt::AlignCenter);
       }
-
-      bl->addWidget(view()->bottomTabs->toolbar(), 0, i, Qt::AlignRight);
+      gap(i++);
+      setup(engine);
+      bl->addWidget(engine, 0, i++, Qt::AlignRight);
+      // The bottom panel's buttons (the audio mixer), above which it opens
+      auto bottom = view()->bottomTabs->detachButtons(Qt::BottomEdge);
+      setup(bottom);
+      bl->addWidget(bottom, 0, i, Qt::AlignRight);
     }
   }
 }

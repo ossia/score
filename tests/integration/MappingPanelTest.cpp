@@ -1469,11 +1469,14 @@ TEST_CASE(
       INFO("visible " << visible.x() << "," << visible.y() << " " << visible.width()
                       << "x" << visible.height() << ", port " << pos.x() << "," << pos.y());
       CHECK(visible.contains(pos));
-      // Centered, as far as the scroll bars go at the edges of the scene
+      // Centered, as far as the scroll bars go at the edges of the scene. A
+      // timeline scrolled to its end grows past it by a few pixels
+      // (ScenarioDocumentPresenter::on_horizontalPositionChanged), which moves
+      // the end of its scroll bar along.
       const QPointF d = pos - visible.center();
       auto centered = [](double delta, double extent, const QScrollBar& bar) {
         return std::abs(delta) <= extent / 4 || (delta < 0 && bar.value() == bar.minimum())
-               || (delta > 0 && bar.value() == bar.maximum());
+               || (delta > 0 && bar.maximum() - bar.value() <= 5);
       };
       CHECK(centered(d.x(), visible.width(), *gv.horizontalScrollBar()));
       CHECK(centered(d.y(), visible.height(), *gv.verticalScrollBar()));
