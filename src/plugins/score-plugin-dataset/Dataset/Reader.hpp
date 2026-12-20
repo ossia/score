@@ -13,6 +13,7 @@
 #include <score_plugin_dataset_export.h>
 
 #include <atomic>
+#include <functional>
 #include <limits>
 #include <cstdint>
 #include <optional>
@@ -366,6 +367,17 @@ std::string cellText(const Table& t, std::size_t col, int64_t row);
 //! column: the suggested time column comes from the names and the cells.
 SCORE_PLUGIN_DATASET_EXPORT
 Probe probeFromTable(const Table& t, const QString& format);
+
+//! The time column a probe suggests, among @p columns columns: the first
+//! named like one (looksLikeTimeColumn) of which a probed cell is a time in
+//! the unit suggestTimeUnit gives, else the first of ISO dates. @p name and
+//! @p cells give a column's name, with its unit, and its probed cells. -1:
+//! none.
+SCORE_PLUGIN_DATASET_EXPORT
+int suggestTimeColumn(
+    int columns, const std::function<std::string_view(int)>& name,
+    const std::function<void(int, std::vector<std::string>&)>& cells,
+    bool byName = true);
 
 //! The unit suggestTimeUnit gives these cells is a guess, and the cells are
 //! whole numbers: seconds, milliseconds and frame counts all look alike.

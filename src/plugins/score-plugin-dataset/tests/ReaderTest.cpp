@@ -462,6 +462,46 @@ TEST_CASE("CSV probe", "[dataset][csv]")
   }
 }
 
+// Environment Canada's hourly weather: "Time (LST)" holds times of day, the
+// dates are in "Date/Time (LST)". A column named like a time whose cells are
+// none is not suggested: the file could not be read with it.
+TEST_CASE("The time column suggested holds times", "[dataset][csv][json]")
+{
+  QString err;
+  const std::string_view csv = "\"Station\",\"Date/Time (LST)\",\"Time (LST)\",\"Temp\"\n"
+                               "\"YUL\",\"2024-01-01 00:00\",\"00:00\",\"-3.1\"\n"
+                               "\"YUL\",\"2024-01-01 01:00\",\"01:00\",\"-3.4\"\n";
+  auto p = CSVReader::probeData(csv, err);
+  REQUIRE(p);
+  CHECK(p->suggested.timeColumn == 1);
+  CHECK(p->suggested.timeUnit == TimeUnit::Iso8601);
+  Progress progress;
+  auto t = CSVReader::readData(csv, p->suggested, progress, err);
+  INFO(err.toStdString());
+  REQUIRE(t);
+  CHECK(t->rows == 2);
+  CHECK(t->time[1] - t->time[0] == 3'600'000'000'000);
+
+  // Nothing else: no time column rather than one that is not read
+  auto none = CSVReader::probeData("time,v\n00:00,1\n01:00,2\n", err);
+  REQUIRE(none);
+  CHECK(none->suggested.timeColumn == -1);
+  REQUIRE(CSVReader::readData("time,v\n00:00,1\n01:00,2\n", none->suggested, progress, err));
+
+  // The same in the probe of the other readers
+  const std::string_view json
+      = R"([{"time":"00:00","when":"2024-01-01T00:00:00Z","v":1},)"
+        R"({"time":"01:00","when":"2024-01-01T01:00:00Z","v":2}])";
+  Recipe all;
+  all.format = "json";
+  all.timeColumn = -1;
+  auto jt = JSONDataReader::readData(json, all, progress, err);
+  REQUIRE(jt);
+  const auto jp = detail::probeFromTable(*jt, "json");
+  CHECK(jp.suggested.timeColumn == 1);
+  CHECK(jp.suggested.timeUnit == TimeUnit::Iso8601);
+}
+
 TEST_CASE("CSV probe: what the import dialog has to ask", "[dataset][csv]")
 {
   QString err;

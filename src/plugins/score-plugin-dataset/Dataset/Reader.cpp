@@ -815,21 +815,12 @@ Probe probeFromTable(const Table& t, const QString& format)
     for(int64_t r = 0; r < rows; r++)
       cells.push_back(p.preview[r][c]);
   };
-  int tc = -1;
-  for(std::size_t c = 0; c < n; c++)
-  {
-    if(looksLikeTimeColumn(t.columns[c].name))
-    {
-      tc = int(c);
-      break;
-    }
-  }
-  if(tc == -1 && n > 0 && t.columns[0].type == ossia::val_type::STRING)
-  {
-    column_cells(0);
-    if(suggestTimeUnit({}, cells) == TimeUnit::Iso8601)
-      tc = 0;
-  }
+  const int tc = suggestTimeColumn(
+      int(n), [&](int c) -> std::string_view { return t.columns[c].name; },
+      [&](int c, std::vector<std::string>& out) {
+    column_cells(c);
+    out = cells;
+  });
   if(tc >= 0)
   {
     column_cells(tc);
@@ -838,6 +829,37 @@ Probe probeFromTable(const Table& t, const QString& format)
     p.timeUnitAmbiguous = timeUnitAmbiguous(p.names[tc], cells);
   }
   return p;
+}
+
+int suggestTimeColumn(
+    int columns, const std::function<std::string_view(int)>& name,
+    const std::function<void(int, std::vector<std::string>&)>& cells, bool byName)
+{
+  std::vector<std::string> c;
+  // A column named "Time" may hold times of day, "00:00", that are no time
+  // the rows can be read with: the file would not be read at all
+  const auto someTime = [&](std::string_view n) {
+    const TimeFormat f{suggestTimeUnit(n, c), 1.};
+    for(const auto& cell : c)
+      if(!isMissingMarker(cell) && parseTime(cell, f))
+        return true;
+    return false;
+  };
+  if(byName)
+    for(int i = 0; i < columns; i++)
+      if(looksLikeTimeColumn(name(i)))
+      {
+        cells(i, c);
+        if(someTime(name(i)))
+          return i;
+      }
+  for(int i = 0; i < columns; i++)
+  {
+    cells(i, c);
+    if(!c.empty() && suggestTimeUnit({}, c) == TimeUnit::Iso8601 && someTime({}))
+      return i;
+  }
+  return -1;
 }
 
 bool timeUnitAmbiguous(std::string_view name, std::span<const std::string> cells) noexcept

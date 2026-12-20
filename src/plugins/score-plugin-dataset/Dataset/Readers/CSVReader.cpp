@@ -543,29 +543,23 @@ CSVReader::probeData(std::string_view data, QString& error, const Recipe* hint)
                                      : ossia::val_type::FLOAT;
   }
 
-  // The time column: named like one, or a first column of dates
-  int tc = -1;
-  for(int i = 0; i < l.columns && l.header; i++)
-  {
-    if(looksLikeTimeColumn(p.names[i]))
-    {
-      tc = i;
-      break;
-    }
-  }
+  // The time column: named like one, or a column of dates
   std::vector<std::string> cells;
   auto column_cells = [&](int c) {
     cells.clear();
     cells.reserve(p.preview.size());
     for(const auto& row : p.preview)
-      cells.push_back(row[c]);
+      cells.push_back(c < std::ssize(row) ? row[c] : std::string{});
   };
-  if(tc == -1 && l.columns > 0 && p.types[0] == ossia::val_type::STRING)
-  {
-    column_cells(0);
-    if(suggestTimeUnit({}, cells) == TimeUnit::Iso8601)
-      tc = 0;
-  }
+  const auto header_of = [&](int c) -> std::string_view {
+    return c < std::ssize(l.headerCells) ? l.headerCells[c] : p.names[c];
+  };
+  const int tc = detail::suggestTimeColumn(
+      l.columns, header_of,
+      [&](int c, std::vector<std::string>& out) {
+    column_cells(c);
+    out = cells;
+  }, l.header);
   if(tc >= 0)
   {
     column_cells(tc);
