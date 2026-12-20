@@ -201,6 +201,12 @@ void Presenter::setupGUI()
       }
     }
 
+    // The documents show the actions of the document toolbars; their
+    // shortcuts work in the whole window, whichever view is shown
+    for(const Toolbar& tb : toolbars[Qt::NoToolBarArea])
+      if(auto bar = tb.toolbar())
+        view()->addActions(bar->actions());
+
     {
       auto bw = view()->transportBar;
       auto bl = (QGridLayout*)bw->layout();

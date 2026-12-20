@@ -37,6 +37,7 @@
 #include <QDebug>
 #include <QGraphicsScene>
 #include <QGraphicsView>
+#include <QHBoxLayout>
 #include <QOpenGLFunctions>
 #include <QOpenGLWidget>
 #include <QOpenGLWindow>
@@ -44,6 +45,7 @@
 #include <QRect>
 #include <QScrollBar>
 #include <QThread>
+#include <QToolBar>
 #include <QVBoxLayout>
 #include <QWidget>
 
@@ -688,9 +690,33 @@ ScenarioDocumentView::ScenarioDocumentView(
   m_baseObject = new BaseGraphicsObject{};
   m_scene.addItem(m_baseObject);
 
-  auto lay = new score::MarginLess<QVBoxLayout>;
-  m_widget->setLayout(lay);
+  // The timeline's tools in a column on its left, beside the rulers and the
+  // score rather than over them; the score's start stays visible
+  auto row = new score::MarginLess<QHBoxLayout>;
+  m_widget->setLayout(row);
   m_widget->setContentsMargins(0, 0, 0, 0);
+  // The same column in the timeline and the nodes, so that the canvas does
+  // not move when switching: the timeline's tools, then the zoom
+  auto column = new QWidget;
+  column->setObjectName("DocumentToolColumn");
+  column->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+  auto columnLayout = new score::MarginLess<QVBoxLayout>{column};
+  const auto makeBar = [columnLayout](const QString& name, const char* objectName) {
+    auto bar = new QToolBar{name};
+    bar->setObjectName(objectName);
+    bar->setOrientation(Qt::Vertical);
+    bar->setFloatable(false);
+    bar->setMovable(false);
+    score::setSkinIconSize(bar, 24);
+    columnLayout->addWidget(bar, 0, Qt::AlignHCenter);
+    return bar;
+  };
+  m_tools = makeBar(tr("Timeline tools"), "TimelineTools");
+  m_zoom = makeBar(tr("Zoom"), "ZoomTools");
+  columnLayout->addStretch(1);
+  row->addWidget(column);
+  auto lay = new score::MarginLess<QVBoxLayout>;
+  row->addLayout(lay, 1);
 
   m_minimapScene.addItem(m_minimap);
   m_minimapScene.setItemIndexMethod(QGraphicsScene::NoIndex);

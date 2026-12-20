@@ -855,6 +855,46 @@
         <file>icons/settings_sync_on.png</file>
         <file>icons/settings_sync_off@2x.png</file>
         <file>icons/settings_sync_off.png</file>
+        <file>icons/zoom_actual_disabled.png</file>
+        <file>icons/zoom_actual_disabled@2x.png</file>
+        <file>icons/zoom_actual_hover.png</file>
+        <file>icons/zoom_actual_hover@2x.png</file>
+        <file>icons/zoom_actual_off.png</file>
+        <file>icons/zoom_actual_off@2x.png</file>
+        <file>icons/zoom_actual_on.png</file>
+        <file>icons/zoom_actual_on@2x.png</file>
+        <file>icons/zoom_center_disabled.png</file>
+        <file>icons/zoom_center_disabled@2x.png</file>
+        <file>icons/zoom_center_hover.png</file>
+        <file>icons/zoom_center_hover@2x.png</file>
+        <file>icons/zoom_center_off.png</file>
+        <file>icons/zoom_center_off@2x.png</file>
+        <file>icons/zoom_center_on.png</file>
+        <file>icons/zoom_center_on@2x.png</file>
+        <file>icons/zoom_fit_disabled.png</file>
+        <file>icons/zoom_fit_disabled@2x.png</file>
+        <file>icons/zoom_fit_hover.png</file>
+        <file>icons/zoom_fit_hover@2x.png</file>
+        <file>icons/zoom_fit_off.png</file>
+        <file>icons/zoom_fit_off@2x.png</file>
+        <file>icons/zoom_fit_on.png</file>
+        <file>icons/zoom_fit_on@2x.png</file>
+        <file>icons/zoom_in_disabled.png</file>
+        <file>icons/zoom_in_disabled@2x.png</file>
+        <file>icons/zoom_in_hover.png</file>
+        <file>icons/zoom_in_hover@2x.png</file>
+        <file>icons/zoom_in_off.png</file>
+        <file>icons/zoom_in_off@2x.png</file>
+        <file>icons/zoom_in_on.png</file>
+        <file>icons/zoom_in_on@2x.png</file>
+        <file>icons/zoom_out_disabled.png</file>
+        <file>icons/zoom_out_disabled@2x.png</file>
+        <file>icons/zoom_out_hover.png</file>
+        <file>icons/zoom_out_hover@2x.png</file>
+        <file>icons/zoom_out_off.png</file>
+        <file>icons/zoom_out_off@2x.png</file>
+        <file>icons/zoom_out_on.png</file>
+        <file>icons/zoom_out_on@2x.png</file>
         <file>icons/recording_off.png</file>
         <file>icons/recording_off@2x.png</file>
         <file>icons/recording_on.png</file>

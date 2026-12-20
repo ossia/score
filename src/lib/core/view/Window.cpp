@@ -322,8 +322,10 @@ View::View(QObject* parent)
 
   score::setSkinIconSize(this, 24);
 
+  // Only for the toolbars of add-ons: score's own tools are in the documents
   topleftToolbar = new QWidget;
   topleftToolbar->setLayout(new score::MarginLess<QHBoxLayout>);
+  topleftToolbar->hide();
 
   {
     auto leftLabel = new TitleBar;
@@ -731,6 +733,7 @@ void View::addTopToolbar(QToolBar* b)
   b->setFloatable(false);
   b->setMovable(false);
   topleftToolbar->layout()->addWidget(b);
+  topleftToolbar->show();
 }
 
 void View::closeDocument(DocumentView* doc)

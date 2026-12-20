@@ -4,6 +4,9 @@
 
 #include <Execution/DocumentPlugin.hpp>
 
+#include <score/actions/Menu.hpp>
+#include <score/actions/MenuManager.hpp>
+#include <score/actions/Toolbar.hpp>
 #include <score/model/Skin.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/widgets/SetIcons.hpp>
@@ -12,6 +15,7 @@
 #include <core/document/DocumentModel.hpp>
 
 #include <QAction>
+#include <QMenu>
 #include <QToolBar>
 
 namespace Gfx
@@ -60,7 +64,9 @@ score::GUIElements ApplicationPlugin::makeGUIElements()
   probe_act->setCheckable(true);
   probe_act->setChecked(Process::PreviewSettings::instance().hoverProbes());
   score::setHelp(
-      probe_act, QObject::tr("Preview what goes through a port or a cable on hover"));
+      probe_act, QObject::tr(
+                     "Preview what goes through a port or a cable on hover, "
+                     "in every document"));
   setIcons(
       probe_act, QStringLiteral(":/icons/hover_probe_on.png"),
       QStringLiteral(":/icons/hover_probe_hover.png"),
@@ -74,18 +80,25 @@ score::GUIElements ApplicationPlugin::makeGUIElements()
       &Process::PreviewSettings::instance(), &Process::PreviewSettings::hoverProbesChanged,
       probe_act, &QAction::setChecked);
 
-  // The toggles are view switches, not edition tools: they take the far end
-  // of the row instead of sitting in the tools' run.
-  auto spacer = new QWidget{bar};
-  spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-  bar->addWidget(spacer);
+  // The shader previews, of the library and the inspector, in the menu of
+  // the port previews' button
+  {
+    auto menu = new QMenu;
+    menu->setToolTipsVisible(true);
+    menu->addAction(preview_act);
+    QObject::connect(probe_act, &QObject::destroyed, menu, &QObject::deleteLater);
+    probe_act->setMenu(menu);
+  }
   bar->addAction(probe_act);
-  bar->addAction(preview_act);
-  bar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
   score::setSkinIconSize(bar, 24);
 
+  // Document toolbar: the ports hovered are in the timeline and the nodes
+  score::setShownInViews(probe_act, (1u << 0) | (1u << 1));
+
+  // And in the View menu
+  context.menus.get().at(score::Menus::View()).menu()->addAction(preview_act);
   e.toolbars.emplace_back(
-      bar, StringKey<score::Toolbar>("Graphics"), Qt::TopToolBarArea, 900);
+      bar, StringKey<score::Toolbar>("Graphics"), Qt::NoToolBarArea, 900);
 
   return e;
 }

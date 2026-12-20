@@ -33,6 +33,8 @@ void CentralNodalDisplay::init()
   ProcessGraphicsView& gv = view.view();
   presenter = new NodalIntervalView{
       NodalIntervalView::AllItems, itv, parent.context(), &view.baseItem()};
+  // Its zoom buttons are in the document's tool column
+  presenter->setZoomControlsVisible(false);
 
   view.view().setSceneRect(QRectF{0, 0, 10, 10});
 

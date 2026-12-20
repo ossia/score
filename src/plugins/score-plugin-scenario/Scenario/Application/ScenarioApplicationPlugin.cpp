@@ -318,6 +318,11 @@ auto ScenarioApplicationPlugin::makeGUIElements() -> GUIElements
   // Dataflow
   auto& actions = e.actions;
   actions.add<Actions::ShowCables>(m_showCables);
+  // With its keys, which adding it sets
+  score::setHelp(
+      m_showCables, score::withShortcut(tr("Show cables"), m_showCables->shortcut()),
+      score::withShortcut(tr("Show cables"), m_showCables->shortcut())
+          + tr("\nShow the cables and the ports, in every document."));
   actions.add<Actions::AutoScroll>(m_autoScroll);
   actions.add<Actions::FoldIntervals>(m_foldIntervals);
   actions.add<Actions::UnfoldIntervals>(m_unfoldIntervals);

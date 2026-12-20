@@ -2,6 +2,7 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "ToolbarManager.hpp"
 
+#include <QAction>
 #include <QToolBar>
 namespace score
 {
@@ -61,5 +62,21 @@ void ToolbarManager::insert(std::vector<Toolbar> vals)
   {
     insert(std::move(val));
   }
+}
+}
+
+namespace score
+{
+static constexpr const char* shownInViewsProperty = "score_shownInViews";
+
+void setShownInViews(QAction* act, unsigned views)
+{
+  act->setProperty(shownInViewsProperty, views);
+}
+
+unsigned shownInViews(const QAction* act) noexcept
+{
+  const auto v = act->property(shownInViewsProperty);
+  return v.isValid() ? v.toUInt() : allViews;
 }
 }

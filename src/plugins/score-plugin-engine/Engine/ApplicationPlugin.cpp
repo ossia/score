@@ -128,7 +128,9 @@ void ApplicationPlugin::initialize()
                tb->findChild<QWidget*>("TimeLabel")))
           setupTimingWidget(display);
 
-        m_speedSlider = dynamic_cast<Scenario::SpeedWidget*>(cld.back());
+        // By its name: other plug-ins add their buttons after it
+        m_speedSlider
+            = dynamic_cast<Scenario::SpeedWidget*>(tb->findChild<QWidget*>("SpeedSlider"));
       }
     }
   }
@@ -165,7 +167,9 @@ void ApplicationPlugin::initialize()
 
 QWidget* ApplicationPlugin::setupTimingWidget(Scenario::TransportDisplay* display)
 {
-  score::setHelp(display, tr("Elapsed time since the beginning of playback"));
+  score::setHelp(
+      display, tr("Elapsed time since the beginning of playback.\nClick for the "
+                  "musical mode, the metronome and the count-in."));
 
   auto& settings = this->context.settings<Scenario::Settings::Model>();
   display->setMusical(settings.getMeasureBars());
@@ -193,12 +197,14 @@ score::GUIElements ApplicationPlugin::makeGUIElements()
   {
     auto ui_toolbar = new QToolBar(tr("Interval"));
     toolbars.emplace_back(
-        ui_toolbar, StringKey<score::Toolbar>("UISetup"), Qt::BottomToolBarArea, 10);
+        ui_toolbar, StringKey<score::Toolbar>("UISetup"), Qt::NoToolBarArea, 10);
 
     {
       m_musicalAct = new QAction{tr("Enable musical mode"), this};
       m_musicalAct->setCheckable(true);
-      score::setHelp(m_musicalAct, tr("Enable musical mode"));
+      score::setHelp(
+          m_musicalAct, tr("Bars and beats rather than seconds, in every document: the "
+                           "time display, the rulers and the snapping"));
       setIcons(
           m_musicalAct, QStringLiteral(":/icons/music_on.png"),
           QStringLiteral(":/icons/music_hover.png"),
@@ -206,11 +212,22 @@ score::GUIElements ApplicationPlugin::makeGUIElements()
           QStringLiteral(":/icons/music_disabled.png"));
 
       ui_toolbar->addAction(m_musicalAct);
+      // Also with the bars and beats it switches, in the menu of the
+      // transport's time display, first
+      auto& entries = Scenario::TransportDisplay::menuEntries();
+      entries.insert(entries.begin(), [act = m_musicalAct](QMenu& menu) {
+        menu.addAction(act);
+        menu.addSeparator();
+      });
+      // Bars and beats: the timeline's, and the nodes' that follow the tempo
+      score::setShownInViews(m_musicalAct, (1u << 0) | (1u << 1));
     }
 
     {
       auto show_cables_act = context.actions.action<Actions::ShowCables>();
       ui_toolbar->addAction(show_cables_act.action());
+      // Cables and ports, in the timeline and the nodes
+      score::setShownInViews(show_cables_act.action(), (1u << 0) | (1u << 1));
     }
   }
 

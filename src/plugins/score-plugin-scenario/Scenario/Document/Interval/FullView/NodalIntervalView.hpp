@@ -56,6 +56,8 @@ public:
   void rescale();
   void zoomPlus();
   void zoomMinus();
+  //! The document's main node view has them beside it, in the tool column
+  void setZoomControlsVisible(bool visible);
   void zoomTo(double newZoomLevel);
   //! Pans, and zooms out if needed, so that the node is in the visible part,
   //! and keeps it there while it is laid out; the canvas stops following all
@@ -138,6 +140,8 @@ private:
   std::vector<QPointer<Process::LiveTakeNode>> m_liveTakes;
   void addLiveTake(Process::LiveTake* t);
   QGraphicsRectItem* m_selectionRect{};
+  //! The + - center / fit buttons in the view's corner
+  QGraphicsItem* m_zoomItem{};
   QPointF m_pressedPos{};
   double m_zoomLevel = 0;
 
