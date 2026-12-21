@@ -1,4 +1,6 @@
 #pragma once
+#include <Dataset/Calendar.hpp>
+
 #include <cstdint>
 
 namespace Dataset
@@ -118,7 +120,8 @@ struct Reading
 };
 
 //! The units of a TimeScale. Month and Year are those of std::chrono: a
-//! twelfth of 365.2425 days, and 365.2425 days. Saved as their number.
+//! twelfth of 365.2425 days, and 365.2425 days; or, for the data's dates
+//! with TimeScale::calendar, those of the calendar. Saved as their number.
 enum class ScaleUnit : int8_t
 {
   Millisecond,
@@ -165,6 +168,11 @@ constexpr int64_t scaleUnitNs(ScaleUnit u) noexcept
  * the drop and with "Resize the box", and, under Timing::Internal, when each
  * row plays. The Speed control multiplies it live: at speed 1 the rows play
  * at this scale. The units are kept as chosen, to be shown again.
+ *
+ * Months and years of data are the average ones by default: one ratio. With
+ * `calendar`, and dates as the times, each month (year) of the calendar is
+ * one: a 28-day February lasts in score as long as a 31-day January
+ * (calendarOf(), Calendar).
  */
 struct TimeScale
 {
@@ -173,6 +181,8 @@ struct TimeScale
   ScaleUnit dataUnit{ScaleUnit::Second};
   int32_t score{1};
   ScaleUnit scoreUnit{ScaleUnit::Second};
+  //! Months or years of data counted on the calendar
+  bool calendar{};
 
   //! Score time per data time
   constexpr double ratio() const noexcept
@@ -181,8 +191,24 @@ struct TimeScale
            / (double(data) * double(scaleUnitNs(dataUnit)));
   }
   constexpr bool identity() const noexcept { return ratio() == 1.; }
+  //! The unit of data can be counted on the calendar
+  constexpr bool calendarUnit() const noexcept
+  {
+    return dataUnit == ScaleUnit::Month || dataUnit == ScaleUnit::Year;
+  }
   constexpr bool operator==(const TimeScale&) const noexcept = default;
 };
+
+//! How the times of a table play under @p s: on the calendar when it asks
+//! for it, counts months or years, and the times are dates (@p dates).
+constexpr Calendar calendarOf(const TimeScale& s, bool dates) noexcept
+{
+  if(!s.calendar || !dates)
+    return Calendar::None;
+  return s.dataUnit == ScaleUnit::Month  ? Calendar::Months
+         : s.dataUnit == ScaleUnit::Year ? Calendar::Years
+                                         : Calendar::None;
+}
 
 //! The rows played; last = -1: up to the end.
 struct RowRange

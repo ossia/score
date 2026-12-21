@@ -2494,6 +2494,82 @@ TEST_CASE("Dataset settings: the time scale and Resize the box", "[dataset][sett
   });
 }
 
+// Months of data counted on the calendar: offered for months and years of
+// dates, one undo step, and what the rows last says it.
+TEST_CASE("Dataset settings: months on the calendar", "[dataset][settings][scale]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/monthly.csv";
+    QString csv = "time,x\n";
+    for(int k = 0; k < 13; k++)
+      csv += QStringLiteral("%1-%2-01,%3\n")
+                 .arg(2024 + k / 12)
+                 .arg(k % 12 + 1, 2, 10, QChar('0'))
+                 .arg(k);
+    write_file(file, csv.toUtf8());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = addDataset(*doc);
+    loadFile(*doc, data, file);
+    {
+      Recipe iso = data.recipe();
+      iso.timeUnit = TimeUnit::Iso8601;
+      CommandDispatcher<>{doc->context().commandStack}.submit(new SetRecipe{data, iso});
+      REQUIRE(waitFor([&] { return data.status() == ProcessModel::Status::Ready; }));
+    }
+    REQUIRE(isAbsolute(data.recipe().timeUnit));
+    auto& stack = doc->commandStack();
+    SettingsTabs tabs{data, doc->context(), nullptr};
+    auto* calendar = tabs.findChild<QCheckBox*>("scaleCalendar");
+    auto* dataUnit = tabs.findChild<QComboBox*>("scaleDataUnit");
+    auto* result = tabs.findChild<QLabel*>("scaleResult");
+    REQUIRE(calendar);
+    REQUIRE(dataUnit);
+    REQUIRE(result);
+    // Seconds of data: nothing to count on the calendar
+    CHECK(calendar->isHidden());
+
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new SetTimeScale{data, TimeScale{1, ScaleUnit::Month, 1, ScaleUnit::Second}});
+    CHECK(!calendar->isHidden());
+    CHECK(calendar->isEnabled());
+    CHECK(!calendar->isChecked());
+    // 366 days of 2024, 30.44 days a month
+    CHECK(result->text().startsWith("Lasts 12.02 s at this scale"));
+
+    const int before = stack.currentIndex();
+    calendar->click();
+    CHECK(stack.currentIndex() == before + 1);
+    CHECK(data.timeScale().calendar);
+    CHECK(data.calendar() == Calendar::Months);
+    CHECK(result->text().startsWith("Lasts 12 s at this scale"));
+    stack.undo();
+    CHECK(!data.timeScale().calendar);
+    CHECK(!calendar->isChecked());
+    stack.redo();
+    CHECK(calendar->isChecked());
+
+    // Years too; not days
+    dataUnit->setCurrentIndex(dataUnit->findData(int(ScaleUnit::Year)));
+    CHECK(!calendar->isHidden());
+    CHECK(data.timeScale().dataUnit == ScaleUnit::Year);
+    CHECK(data.calendar() == Calendar::Years);
+    dataUnit->setCurrentIndex(dataUnit->findData(int(ScaleUnit::Day)));
+    CHECK(calendar->isHidden());
+    CHECK(data.calendar() == Calendar::None);
+
+    // Times that are not dates: offered, not available
+    dataUnit->setCurrentIndex(dataUnit->findData(int(ScaleUnit::Month)));
+    Recipe seconds = data.recipe();
+    seconds.timeUnit = TimeUnit::Seconds;
+    CommandDispatcher<>{doc->context().commandStack}.submit(new SetRecipe{data, seconds});
+    CHECK(!calendar->isEnabled());
+    CHECK(data.calendar() == Calendar::None);
+  });
+}
+
 // A CSV file of 3000 columns over 400 short rows, 4.8 MB once read, its
 // times going back: it cannot be played from the file. Past a budget of
 // 1 MiB, "Load the whole file anyway" reads it, the checks of the reader

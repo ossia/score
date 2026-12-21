@@ -645,7 +645,7 @@ template <>
 void DataStreamReader::read(const Dataset::TimeScale& s)
 {
   m_stream.stream << qint32(s.data) << qint8(s.dataUnit) << qint32(s.score)
-                  << qint8(s.scoreUnit);
+                  << qint8(s.scoreUnit) << s.calendar;
 }
 
 template <>
@@ -653,8 +653,10 @@ void DataStreamWriter::write(Dataset::TimeScale& s)
 {
   qint32 data{}, score{};
   qint8 dataUnit{}, scoreUnit{};
-  m_stream.stream >> data >> dataUnit >> score >> scoreUnit;
-  s = {scaleCount(data), scaleUnit(dataUnit), scaleCount(score), scaleUnit(scoreUnit)};
+  bool calendar{};
+  m_stream.stream >> data >> dataUnit >> score >> scoreUnit >> calendar;
+  s = {scaleCount(data), scaleUnit(dataUnit), scaleCount(score), scaleUnit(scoreUnit),
+       calendar};
 }
 
 template <>
@@ -665,6 +667,7 @@ void JSONReader::read(const Dataset::TimeScale& s)
   obj["DataUnit"] = int(s.dataUnit);
   obj["Score"] = s.score;
   obj["ScoreUnit"] = int(s.scoreUnit);
+  obj["Calendar"] = s.calendar;
   stream.EndObject();
 }
 
@@ -677,7 +680,11 @@ void JSONWriter::write(Dataset::TimeScale& s)
   score::parseJsonField(obj, "DataUnit", dataUnit);
   score::parseJsonField(obj, "Score", score);
   score::parseJsonField(obj, "ScoreUnit", scoreUnit);
-  s = {scaleCount(data), scaleUnit(dataUnit), scaleCount(score), scaleUnit(scoreUnit)};
+  // Saved before it existed: the average months and years
+  bool calendar{};
+  score::parseJsonField(obj, "Calendar", calendar);
+  s = {scaleCount(data), scaleUnit(dataUnit), scaleCount(score), scaleUnit(scoreUnit),
+       calendar};
 }
 
 namespace

@@ -85,11 +85,12 @@ bool allNaN(std::span<const float> v) noexcept
 dataset_node::dataset_node(
     TablePtr table, std::span<const NodeOutput> outputs, Timing timing, RowRange range,
     NodeParams params, float speed, bool loop, int bufferSize,
-    std::shared_ptr<StreamWindow> window)
+    std::shared_ptr<StreamWindow> window, Calendar calendar)
     : m_table{std::move(table)}
     , m_window{std::move(window)}
     , m_timing{timing}
     , m_params{params}
+    , m_calendar{calendar}
     , m_loop{loop}
 {
   set_speed(speed);
@@ -102,6 +103,7 @@ dataset_node::dataset_node(
     m_rows = m_window->rows();
   else if(m_table)
     m_rows = Rows{*m_table};
+  m_rows.calendar = m_calendar;
   if(m_rows.columns)
     m_span = computeSpan(m_rows, range);
 
@@ -451,6 +453,7 @@ void dataset_node::runSegment(
     }
     m_window->update(r);
     m_rows = m_window->rows();
+    m_rows.calendar = m_calendar;
   }
 
   int64_t rows = 0;

@@ -65,6 +65,14 @@ struct OutletCables
 //! longest box (a quarter of ossia::time_value::infinite_min).
 SCORE_PLUGIN_DATASET_EXPORT
 TimeVal scoreDuration(int64_t dataNs, const TimeScale& s) noexcept;
+//! Whether the times @p r reads are dates: they can play on the calendar
+SCORE_PLUGIN_DATASET_EXPORT
+bool timesAreDates(const Recipe& r) noexcept;
+
+//! The same for the data from the date @p firstNs, @p dataNs long, played on
+//! @p c (calendarOf()).
+SCORE_PLUGIN_DATASET_EXPORT
+TimeVal scoreDuration(int64_t firstNs, int64_t dataNs, Calendar c, const TimeScale& s) noexcept;
 
 class SCORE_PLUGIN_DATASET_EXPORT ProcessModel final : public Process::ProcessModel
 {
@@ -190,6 +198,9 @@ public:
   //! again.
   const TimeScale& timeScale() const noexcept { return m_timeScale; }
   void setTimeScale(const TimeScale& s);
+  //! How the times play: on the calendar when the scale asks for it and the
+  //! recipe reads dates (calendarOf())
+  Calendar calendar() const noexcept;
   //! What the rows played last in score at timeScale(), from the first to
   //! the last; nullopt without rows.
   std::optional<TimeVal> scaledDuration() const;

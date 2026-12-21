@@ -260,6 +260,24 @@ TimeVal scoreDuration(int64_t dataNs, const TimeScale& s) noexcept
   return TimeVal{int64_t(std::llround(std::min(flicks, longest)))};
 }
 
+TimeVal scoreDuration(int64_t firstNs, int64_t dataNs, Calendar c, const TimeScale& s) noexcept
+{
+  if(c == Calendar::None || dataNs < 0
+     || firstNs > std::numeric_limits<int64_t>::max() - dataNs)
+    return scoreDuration(dataNs, s);
+  return scoreDuration(calendar::span(firstNs, firstNs + dataNs, c), s);
+}
+
+bool timesAreDates(const Recipe& r) noexcept
+{
+  return r.timeColumn >= 0 && !atRate(r.order) && isAbsolute(r.timeUnit);
+}
+
+Calendar ProcessModel::calendar() const noexcept
+{
+  return calendarOf(m_timeScale, timesAreDates(m_recipe));
+}
+
 void ProcessModel::setTimeScale(const TimeScale& s)
 {
   if(m_timeScale == s)
@@ -274,7 +292,9 @@ std::optional<TimeVal> ProcessModel::scaledDuration() const
   const Table* t = m_stream ? &m_stream->schema : m_table.get();
   if(!t || t->rows <= 0)
     return std::nullopt;
-  const auto span = Playback::computeSpan(Rows{*t}, m_range);
+  Rows rows{*t};
+  rows.calendar = calendar();
+  const auto span = Playback::computeSpan(rows, m_range);
   if(span.empty())
     return std::nullopt;
   return scoreDuration(span.dataNs, m_timeScale);

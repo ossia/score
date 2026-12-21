@@ -87,6 +87,8 @@ public:
   const QString& message() const noexcept { return m_message; }
 
   const DataView& dataView() const noexcept { return m_data; }
+  //! The calendar its rows were drawn on
+  Calendar calendar() const noexcept { return m_data.calendar(); }
   DataView::Options options() const;
   DataView::Emit playback() const noexcept;
   DataView::Playhead playhead() const noexcept;

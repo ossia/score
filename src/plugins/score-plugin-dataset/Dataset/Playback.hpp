@@ -74,6 +74,8 @@ struct Span
   int64_t dataNs{};
   //! What one loop lasts: the last row is held for one median row interval.
   int64_t loopNs{};
+  //! Rows::calendar: calendar::shift() of t0
+  double shift0{};
 
   bool empty() const noexcept { return last < first; }
 };
@@ -82,15 +84,22 @@ struct Span
 SCORE_PLUGIN_DATASET_EXPORT
 Span computeSpan(const Rows& t, RowRange range);
 
-//! The median of the intervals between consecutive rows of [first, last];
-//! 0 when there is none. Samples at most 65536 intervals.
+//! The median of the intervals between consecutive rows of [first, last], as
+//! they play (Rows::calendar); 0 when there is none. Samples at most 65536
+//! intervals.
 SCORE_PLUGIN_DATASET_EXPORT
 int64_t medianInterval(const Rows& t, int64_t first, int64_t last);
 
 inline int64_t rowTime(const Rows& t, const Span& s, int64_t row) noexcept
 {
   if(!t.time.empty())
-    return t.time[row] - s.t0;
+  {
+    if(t.calendar == Calendar::None)
+      return t.time[row] - s.t0;
+    // A few days at most: added to the exact difference
+    return t.time[row] - s.t0
+           + std::llround(calendar::shift(t.time[row], t.calendar) - s.shift0);
+  }
   return std::llround(double(row - s.first) * s.nsPerRow);
 }
 
