@@ -27,6 +27,7 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -409,6 +410,18 @@ public:
     scroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     scroll->setWidgetResizable(true);
     scroll->setWidget(new PortListWidget{process, doc, this});
+    // While the list scrolls, its bar keeps apart from the fields
+    connect(
+        scroll->verticalScrollBar(), &QScrollBar::rangeChanged, scroll,
+        [scroll](int min, int max) {
+      if(auto l = scroll->widget() ? scroll->widget()->layout() : nullptr)
+      {
+        QMargins m = l->contentsMargins();
+        m.setRight(max > min ? score::scaledPixels(4) : 0);
+        if(m != l->contentsMargins())
+          l->setContentsMargins(m);
+      }
+    });
     lay->addWidget(scroll);
   }
 
