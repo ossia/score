@@ -355,8 +355,13 @@ void placeProcessUI(
       }
       state->host = host;
 
+      // In the accent only while it is the view shown
       views->addView(
-          host, title(), QIcon{QStringLiteral(":/icons/%1_on.png").arg(icon)});
+          host, title(),
+          makeIcons(
+              QStringLiteral(":/icons/%1_on.png").arg(icon),
+              QStringLiteral(":/icons/%1_off.png").arg(icon),
+              QStringLiteral(":/icons/%1_off.png").arg(icon)));
       views->showView(host);
 
       state->connections.push_back(
