@@ -7,6 +7,11 @@ score_add_test(test_unit_timeval_stream
   SOURCES TimeValStreamTest.cpp
   PLUGINS score_lib_process)
 
+# A TimeVal as text counts hours past a day.
+score_add_test(test_unit_timeval_text
+  SOURCES TimeValTextTest.cpp
+  PLUGINS score_lib_process)
+
 score_add_test(test_unit_address
   SOURCES AddressParseTest.cpp
   PLUGINS score_lib_state)
