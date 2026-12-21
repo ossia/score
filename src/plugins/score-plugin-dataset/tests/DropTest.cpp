@@ -2132,6 +2132,90 @@ void dialogShot(QWidget& w, const QString& name)
 }
 }
 
+// Ok is enabled only when the settings shown can be imported; otherwise the
+// line under the preview says why.
+TEST_CASE("Dataset import dialog: why Ok is disabled is said under the preview", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const auto open = [&](const char* name, const char* text) {
+      const QString file = canonical(dir.path()) + "/" + name;
+      write_file(file, text);
+      CSVReader reader;
+      QString error;
+      auto probe = reader.probe(file, error);
+      REQUIRE(probe);
+      return std::make_pair(file, std::move(*probe));
+    };
+    const auto check = [](ImportDialog& d, const QString& expected) {
+      REQUIRE(waitFor([&] { return !d.busy(); }));
+      auto* ok = d.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+      auto* label = d.findChild<QLabel*>("summaryWarning");
+      REQUIRE(ok);
+      REQUIRE(label);
+      INFO(label->text().toStdString());
+      // Disabled exactly when there is a reason, and the reason is shown
+      CHECK(ok->isEnabled() == d.whyNotAccepted().isEmpty());
+      if(expected.isEmpty())
+      {
+        CHECK(ok->isEnabled());
+        return;
+      }
+      CHECK_FALSE(ok->isEnabled());
+      CHECK(label->isVisibleTo(&d));
+      CHECK(label->text().contains(expected));
+    };
+
+    CSVReader reader;
+    SECTION("no column")
+    {
+      auto [file, probe] = open("two.csv", "time,x,y\n0,1,2\n1,2,3\n");
+      ImportDialog d{reader, file, probe, false};
+      check(d, {});
+      auto* columns = d.findChild<QListWidget*>("columns");
+      columns->item(1)->setCheckState(Qt::Unchecked);
+      columns->item(2)->setCheckState(Qt::Unchecked);
+      check(d, "No column checked besides the time column");
+      dialogShot(d, "import-ok-disabled-no-column");
+      auto* time = d.findChild<QComboBox*>("timeColumn");
+      time->setCurrentIndex(time->findData(-1));
+      for(int i = 0; i < columns->count(); i++)
+        columns->item(i)->setCheckState(Qt::Unchecked);
+      check(d, "No column checked");
+      columns->item(1)->setCheckState(Qt::Checked);
+      check(d, {});
+    }
+    SECTION("the only column, as the time")
+    {
+      // Never suggested: it would leave nothing to play
+      auto [file, probe] = open("one.csv", "time\n0\n1\n2\n");
+      CHECK(probe.suggested.timeColumn == -1);
+      ImportDialog d{reader, file, probe, false};
+      check(d, {});
+      auto* time = d.findChild<QComboBox*>("timeColumn");
+      time->setCurrentIndex(time->findData(0));
+      check(d, "The time column is the only column");
+      dialogShot(d, "import-ok-disabled-only-column");
+      time->setCurrentIndex(time->findData(-1));
+      check(d, {});
+    }
+    SECTION("more rows skipped than the file has")
+    {
+      auto [file, probe] = open("short.csv", "time,x\n0,1\n1,2\n");
+      ImportDialog d{reader, file, probe, false};
+      check(d, {});
+      d.findChild<QSpinBox*>("skipRows")->setValue(10);
+      REQUIRE(waitFor([&] { return !d.busy(); }));
+      CHECK_FALSE(d.whyNotAccepted().isEmpty());
+      check(d, d.whyNotAccepted());
+      dialogShot(d, "import-ok-disabled-skip-rows");
+      d.findChild<QSpinBox*>("skipRows")->setValue(0);
+      check(d, {});
+    }
+  });
+}
+
 // The order in the import dialog: the four orders and "Last row first",
 // which By time does not take; a file written newest first, its times from
 // the earliest.

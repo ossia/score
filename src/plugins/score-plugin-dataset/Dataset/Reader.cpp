@@ -954,6 +954,9 @@ int suggestTimeColumn(
     const std::function<void(int, std::vector<std::string>&)>& cells, bool byName,
     const std::function<bool(int)>& text)
 {
+  // The only column as the time would leave no column to play
+  if(columns < 2)
+    return -1;
   std::vector<std::string> c;
   // A column named "Time" may hold times of day, "00:00", that are no time
   // the rows can be read with: the file would not be read at all

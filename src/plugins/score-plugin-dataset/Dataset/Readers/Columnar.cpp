@@ -530,7 +530,8 @@ Probe probeColumnar(const Table& t, std::span<const ColumnPlan> plans, const QSt
   const int tc = p.suggested.timeColumn;
   if(tc >= 0 && tc < std::ssize(plans) && plans[tc].kind == ColumnPlan::Time)
     native = tc;
-  for(std::size_t i = 0; native < 0 && i < plans.size(); i++)
+  // Never the only column: none would be left to play
+  for(std::size_t i = 0; native < 0 && plans.size() > 1 && i < plans.size(); i++)
     if(plans[i].kind == ColumnPlan::Time && plans[i].time == NativeTime::Date)
       native = int(i);
   if(native >= 0)

@@ -2159,6 +2159,29 @@ TEST_CASE("Newest first: a time column decreasing is one", "[dataset][time][orde
   CHECK(stored->time == std::vector<int64_t>(3, 1700000100 * s));
 }
 
+TEST_CASE("The only column is never suggested as the time column", "[dataset][time]")
+{
+  QString err;
+  auto p = CSVReader::probeData("time\n0\n1\n2\n", err);
+  REQUIRE(p);
+  CHECK(p->suggested.timeColumn == -1);
+  p = CSVReader::probeData("date\n2024-01-01\n2024-01-02\n", err);
+  REQUIRE(p);
+  CHECK(p->suggested.timeColumn == -1);
+
+  Progress progress;
+  Recipe all;
+  all.timeColumn = -1;
+  auto t = JSONDataReader::readData(R"([{"time":"2024-01-01"},{"time":"2024-01-02"}])", all, progress, err);
+  REQUIRE(t);
+  CHECK(detail::probeFromTable(*t, "json").suggested.timeColumn == -1);
+  // With another column, it is
+  t = JSONDataReader::readData(
+      R"([{"time":"2024-01-01","x":1},{"time":"2024-01-02","x":2}])", all, progress, err);
+  REQUIRE(t);
+  CHECK(detail::probeFromTable(*t, "json").suggested.timeColumn == 0);
+}
+
 // The file of the test above, and one written newest first, in the orders
 // that leave late rows out or play the last row first.
 TEST_CASE("The order of the rows: late rows skipped, last row first", "[dataset][order]")
