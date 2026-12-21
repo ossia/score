@@ -10,6 +10,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QImage>
 #include <QLineEdit>
 #include <QMouseEvent>
 
@@ -301,5 +302,88 @@ TEST_CASE("In seconds, a time past a day is copied and pasted", "[widgets][time]
     }
     CHECK(to.time().impl == offset);
     CHECK(from.time().impl == offset);
+  });
+}
+
+TEST_CASE("The time spin box's digits are in the middle of its field", "[widgets]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    for(int px : {11, 13, 16})
+    {
+      INFO(px << " px");
+      score::TimeSpinBox box;
+      QFont f = box.font();
+      f.setPixelSize(px);
+      box.setFont(f);
+      box.resize(150, std::max(20, px + 9));
+      box.setTime(ossia::time_value{8 * bar});
+      const QImage img = box.grab().toImage();
+      // The rows the digits cover, in the right half where they are
+      const QRgb bg = img.pixel(4, img.height() / 2);
+      int top = -1, bottom = -1;
+      for(int y = 3; y < img.height() - 3; y++)
+        for(int x = img.width() / 2; x < img.width() - 6; x++)
+          if(qGray(img.pixel(x, y)) > qGray(bg) + 60)
+          {
+            if(top < 0)
+              top = y;
+            bottom = y;
+            break;
+          }
+      REQUIRE(top >= 0);
+      // As much room above them as below, to a pixel
+      const int above = top, below = img.height() - 1 - bottom;
+      CHECK(std::abs(above - below) <= 1);
+    }
+  });
+}
+
+TEST_CASE("The time spin box's fields are evenly spaced in any font", "[widgets]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    for(int px : {11, 13})
+    {
+      INFO(px << " px");
+      score::TimeSpinBox box;
+      QFont f = box.font();
+      f.setPixelSize(px);
+      box.setFont(f);
+      box.resize(150, 22);
+      box.setTime(ossia::time_value{8 * bar});
+      const QImage img = box.grab().toImage();
+      const QRgb bg = img.pixel(4, img.height() / 2);
+      // Columns with ink, right of the middle where the time is
+      std::vector<bool> ink(img.width());
+      for(int x = img.width() / 3; x < img.width() - 3; x++)
+        for(int y = 3; y < img.height() - 3; y++)
+          if(qGray(img.pixel(x, y)) > qGray(bg) + 60)
+            ink[x] = true;
+      // Runs of ink apart by at least three columns: fields and dots, not
+      // the digits of one field
+      std::vector<int> gaps;
+      int runs = 0, last = -1;
+      for(int x = 0; x < int(ink.size()); x++)
+        if(ink[x])
+        {
+          if(last < 0 || x - last > 3)
+          {
+            if(last >= 0)
+              gaps.push_back(x - last - 1);
+            runs++;
+          }
+          last = x;
+        }
+      {
+        std::string g;
+        for(int v : gaps)
+          g += std::to_string(v) + " ";
+        INFO("gaps " << g);
+        // 8 . 0 . 0 . 00: each dot apart from the fields on both sides
+        CHECK(runs == 7);
+      }
+      REQUIRE(!gaps.empty());
+      const auto [lo, hi] = std::minmax_element(gaps.begin(), gaps.end());
+      CHECK(*hi - *lo <= 2);
+    }
   });
 }
