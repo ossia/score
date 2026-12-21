@@ -5,6 +5,7 @@
 #include <Library/LibrarySettings.hpp>
 #include <Library/ProcessesItemModel.hpp>
 
+#include <QFile>
 #include <QFileInfo>
 #include <QTimer>
 
@@ -50,7 +51,24 @@ class DropHandler final : public Process::ProcessDropHandler
 {
   SCORE_CONCRETE("6ba4246f-45cd-49f5-a103-8718ec52576b")
 
-  QSet<QString> fileExtensions() const noexcept override { return {"pat"}; }
+  // Pattern files are plain text: as when dropped on a pattern, a .txt that
+  // reads as patterns is one.
+  QSet<QString> fileExtensions() const noexcept override { return {"pat", "txt"}; }
+
+  //! Whether the head of the file reads as patterns: a pattern file is a few
+  //! lines; a text file that is something else is left to other handlers.
+  bool accepts(const score::FilePath& path) const noexcept override
+  {
+    QFile f{path.absolute};
+    if(!f.open(QIODevice::ReadOnly))
+      return false;
+    return !parsePatterns(f.read(64 * 1024)).empty();
+  }
+
+  UuidKey<Process::ProcessModel> processKey() const noexcept override
+  {
+    return Metadata<ConcreteKey_k, Patternist::ProcessModel>::get();
+  }
 
   void dropData(
       std::vector<ProcessDrop>& vec, const DroppedFile& data,
