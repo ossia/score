@@ -1,6 +1,7 @@
 #pragma once
 #include <QDialog>
 
+#include <Dataset/WorkerReplies.hpp>
 #include <Dataset/Groups.hpp>
 #include <Dataset/PlaybackTypes.hpp>
 #include <Dataset/Reader.hpp>
@@ -206,6 +207,7 @@ private:
   Segmented* m_storage{};
   QCheckBox* m_remember{};
   QDialogButtonBox* m_buttons{};
+  WorkerReplies m_replies{this};
 };
 
 //! The groups the names of the columns of a probe suggest, among the

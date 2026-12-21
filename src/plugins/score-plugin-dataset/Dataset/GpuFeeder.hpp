@@ -1,4 +1,5 @@
 #pragma once
+#include <Dataset/WorkerReplies.hpp>
 #include <Dataset/GpuOutputs.hpp>
 #include <Dataset/Stream.hpp>
 #include <Dataset/Table.hpp>
@@ -106,5 +107,7 @@ private:
   bool m_pending{};
   //! set() was called
   bool m_asked{};
+  //! Results go to qApp, until the feeder is gone
+  WorkerReplies m_replies;
 };
 }

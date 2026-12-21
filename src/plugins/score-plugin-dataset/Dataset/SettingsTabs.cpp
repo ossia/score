@@ -747,7 +747,7 @@ void SettingsTabs::setFile(const QString& path)
       this, reader, path, source, process().source(), process().recipe(), m_fileColumns,
       ++m_chooseToken});
   updateSource();
-  score::TaskPool::instance().post([job] {
+  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
     QString error;
     Recipe r;
     // The settings in place still hold for a file of the same columns, read
@@ -763,7 +763,7 @@ void SettingsTabs::setFile(const QString& path)
       r.format = job->reader->format();
     // Over the memory budget, a file is not embedded
     const int64_t size = job->reader->memoryEstimate(job->path, r);
-    ossia::qt::run_async(qApp, [job, r = std::move(r), size]() mutable {
+    reply.post([job, r = std::move(r), size]() mutable {
       auto* self = job->self.data();
       if(!self || self->m_chooseToken != job->token)
         return;
@@ -928,10 +928,10 @@ void SettingsTabs::probeFileColumns()
     uint64_t token{};
   };
   auto job = std::make_shared<Job>(Job{this, reader, path, p.recipe(), ++m_probeToken});
-  score::TaskPool::instance().post([job] {
+  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
     QString error;
     auto probe = job->reader->reprobe(job->path, job->recipe, error);
-    ossia::qt::run_async(qApp, [job, probe = std::move(probe)]() mutable {
+    reply.post([job, probe = std::move(probe)]() mutable {
       auto* self = job->self.data();
       if(!self || self->m_probeToken != job->token)
         return;
@@ -1190,10 +1190,10 @@ void SettingsTabs::choosePart(const QString& part)
       Job{this, reader, path, p.source(), std::move(hint), ++m_partToken});
   m_choosingPart = true;
   m_part->setEnabled(false);
-  score::TaskPool::instance().post([job] {
+  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
     QString error;
     auto probe = job->reader->reprobe(job->path, job->hint, error);
-    ossia::qt::run_async(qApp, [job, probe = std::move(probe), error]() mutable {
+    reply.post([job, probe = std::move(probe), error]() mutable {
       auto* self = job->self.data();
       if(!self || self->m_partToken != job->token)
         return;

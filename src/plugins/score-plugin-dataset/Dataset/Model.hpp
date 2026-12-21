@@ -2,8 +2,11 @@
 #include <Process/Dataflow/CableData.hpp>
 #include <Process/Process.hpp>
 
+#include <State/Address.hpp>
+
 #include <score/serialization/VisitorCommon.hpp>
 
+#include <Dataset/WorkerReplies.hpp>
 #include <Dataset/GpuOutputs.hpp>
 #include <Dataset/Groups.hpp>
 #include <Dataset/Metadata.hpp>
@@ -48,12 +51,13 @@ struct ColumnRef
 //! Empty: all the columns.
 using ColumnSelection = std::vector<ColumnRef>;
 
-//! The cables of an outlet, with what finds the outlet again in other ports:
-//! its name and its kind (ProcessModel::outletKind).
+//! The cables and the address of an outlet, with what finds the outlet again
+//! in other ports: its name and its kind (ProcessModel::outletKind).
 struct OutletCables
 {
   QString name;
   int kind{};
+  State::AddressAccessor address;
   std::vector<std::pair<Id<Process::Cable>, Process::CableData>> cables;
 };
 
@@ -489,6 +493,7 @@ private:
   bool m_outletsChanged{};
   //! Outlets removed within OutletChanges, deleted after it notified them
   std::vector<Process::Outlet*> m_retiredOutlets;
+  WorkerReplies m_replies{this};
 };
 }
 
