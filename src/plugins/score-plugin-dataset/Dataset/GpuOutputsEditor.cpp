@@ -240,6 +240,13 @@ GpuOutputsEditor::GpuOutputsEditor(
     m_extent->addItem(tr("All"), int(GpuExtent::All));
     m_extent->addItem(tr("Up to current row"), int(GpuExtent::Trail));
     m_extent->addItem(tr("Around current row"), int(GpuExtent::Window));
+    m_extent->addItem(tr("Starting from current row"), int(GpuExtent::From));
+    m_extent->setItemData(
+        3,
+        tr("The rows from the one playing on: the first element is the row "
+           "playing. Past the last row of the table, a buffer's elements are "
+           "missing (NaN as a float, 0 otherwise)."),
+        Qt::ToolTipRole);
     rowsRow->addWidget(m_extent, 1);
     m_window = new QSpinBox{m_details};
     m_window->setObjectName(QStringLiteral("gpuWindow"));
@@ -497,7 +504,10 @@ void GpuOutputsEditor::updateOutput()
     m_extent->setCurrentIndex(m_extent->findData(int(extent)));
     m_window->setValue(o ? o->windowRows : 1024);
     m_window->setVisible(extent != GpuExtent::All);
-    m_window->setMinimum(geometry && extent == GpuExtent::Trail && !streamed ? 0 : 1);
+    m_window->setMinimum(
+        geometry && (extent == GpuExtent::Trail || extent == GpuExtent::From) && !streamed
+            ? 0
+            : 1);
     m_window->setSpecialValueText(m_window->minimum() == 0 ? tr("All") : QString{});
     m_stride->setVisible(o && o->packing == GpuPacking::Custom);
   }

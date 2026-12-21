@@ -182,7 +182,7 @@ bool normalizeGpuOutputs(GpuOutputs& outs)
     o.kind = bounded(o.kind, GpuOutputKind::Geometry, GpuOutputKind::Buffer);
     o.packing = bounded(o.packing, GpuPacking::Custom, GpuPacking::Std430);
     o.primitive = bounded(o.primitive, GpuPrimitive::Triangles, GpuPrimitive::Points);
-    o.extent = bounded(o.extent, GpuExtent::Window, GpuExtent::All);
+    o.extent = bounded(o.extent, GpuExtent::From, GpuExtent::All);
     o.windowRows = std::clamp<int32_t>(o.windowRows, 0, 1 << 30);
     o.stride = std::clamp<int32_t>(o.stride, 0, 1 << 16);
     std::string name
@@ -804,6 +804,28 @@ void writeField(const PackRows& t, const FieldPlan& p, int64_t row, char* elt) n
   }
 }
 
+//! A field of no row: NaN as a float or half, 0 otherwise (the element is
+//! zeroed already). Written as bits, so that -ffast-math cannot fold it.
+void writeMissing(const FieldPlan& p, char* elt) noexcept
+{
+  const auto t = p.field->type;
+  if(t != GpuScalar::F32 && t != GpuScalar::F16)
+    return;
+  for(uint32_t at : p.offsets)
+  {
+    if(t == GpuScalar::F32)
+    {
+      const uint32_t nan = 0x7fc00000u;
+      std::memcpy(elt + at, &nan, 4);
+    }
+    else
+    {
+      const uint16_t nan = 0x7e00u;
+      std::memcpy(elt + at, &nan, 2);
+    }
+  }
+}
+
 //! Throws when @p elements of @p o take more than maxGpuPackBytes: nothing
 //! is allocated, the feeder reports the message.
 int64_t checkedBytes(const ResolvedOutput& o, int64_t elements, std::span<int64_t> offsets)
@@ -851,7 +873,12 @@ packOutput(const PackRows& t, int64_t first, int64_t count, const ResolvedOutput
     count = std::clamp<int64_t>(count, 0, t.totalRows - first);
     out.firstRow = first;
     out.rows = count;
-    allocate(out, o, count);
+    // From the row playing to past the last one: a window of missing rows
+    // after it, uploaded as the rows are
+    const int64_t past = o.extent == GpuExtent::From && first + count == t.totalRows
+                             ? std::min(o.windowRows, count)
+                             : 0;
+    allocate(out, o, count + past);
     if(out.bytes.isEmpty())
       return out;
     char* data = out.bytes.data();
@@ -861,6 +888,8 @@ packOutput(const PackRows& t, int64_t first, int64_t count, const ResolvedOutput
       char* base = data + plane.offset;
       for(int64_t r = 0; r < count; r++)
         writeField(t, p, first + r, base + r * plane.stride);
+      for(int64_t r = count; r < count + past; r++)
+        writeMissing(p, base + r * plane.stride);
     }
     return out;
   }
@@ -998,6 +1027,11 @@ extentRows(GpuExtent e, int64_t playhead, int64_t windowRows, int64_t totalRows)
           = std::clamp<int64_t>(centre - windowRows / 2, 0, totalRows - windowRows);
       return {first, first + windowRows};
     }
+    case GpuExtent::From: {
+      const int64_t first = std::clamp<int64_t>(playhead, 0, totalRows);
+      const int64_t left = totalRows - first;
+      return {first, first + (windowRows > 0 ? std::min(windowRows, left) : left)};
+    }
   }
   return {0, totalRows};
 }
@@ -1085,6 +1119,6 @@ packPayload(const PackRows& rows, RowSpan cells, std::span<const ResolvedOutput>
 QString streamedExtentText()
 {
   return QObject::tr(
-      "Streamed: only \"Up to current row\" or \"Around current row\" are possible");
+      "Streamed: only the rows up to, around or from the current one, not all of them");
 }
 }
