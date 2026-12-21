@@ -347,9 +347,9 @@
   "Accent": [197,128,20],
   "_comment": "The Qt widget palette. Only the roles named here are set; the rest keep what the style computed, which is how Qt derives the disabled group. Qt's own role names.",
   "Window": [
-   34,
-   34,
-   34
+   30,
+   30,
+   30
   ],
   "WindowText": [
    192,
