@@ -812,3 +812,45 @@ TEST_CASE(
     }
   });
 }
+
+TEST_CASE(
+    "Drop handlers: a text file is offered as a pattern only when it reads as one",
+    "[drop][choice][pattern]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString groove = write_file(
+        dir.filePath("groove.txt"),
+        "BD x---x---x---x---\nSD ----x-------x---\nCH x-x-x-x-x-x-x-x-\n");
+    const QString data
+        = write_file(dir.filePath("gait.txt"), "0\t1.5\t2\n0.01\t1.6\t2.1\n0.02\t1.7\t2.2\n");
+
+    const auto& handlers = ctx.interfaces<Process::ProcessDropHandlerList>();
+    const auto patternKey = Metadata<ConcreteKey_k, Patternist::ProcessModel>::get();
+    auto offersPattern = [&](const QString& f) {
+      return std::ranges::any_of(handlers.candidates(file_path(f)), [&](const Handler* h) {
+        return h->processKey() == patternKey;
+      });
+    };
+    CHECK(offersPattern(groove));
+    CHECK_FALSE(offersPattern(data));
+
+    // Other handlers of text files may be asked about too: the pattern is chosen
+    QMimeData mime;
+    const auto drops = handlers.getDrop(
+        with_files(mime, {groove}), doc->context(),
+        [&](const Process::DropQuestion& q) -> const Handler* {
+          for(auto* h : q.candidates)
+            if(h->processKey() == patternKey)
+              return h;
+          return nullptr;
+        });
+    CHECK(drops.size() == 1);
+    CHECK(std::ranges::count_if(drops, [&](auto& d) {
+      return d.creation.key == patternKey;
+    }) == 1);
+  });
+}
