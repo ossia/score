@@ -15,6 +15,7 @@
 
 #include <core/document/Document.hpp>
 #include <core/command/CommandStack.hpp>
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <core/document/DocumentModel.hpp>
 
 #include <ossia/math/safe_math.hpp>
@@ -38,6 +39,7 @@
 #include <tuple>
 #include <rapidjson/writer.h>
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
@@ -1519,5 +1521,79 @@ TEST_CASE("Dataset process: the Time outlet as in the file is saved", "[dataset]
     REQUIRE(b);
     CHECK(b->timeOutput() == TimeOutput::Raw);
     delete b;
+  });
+}
+
+TEST_CASE("Dataset process: the time scale is saved, one undo step; older documents 1:1", "[dataset][serialization][scale]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    QObject* owner = new QObject{&doc->model()};
+    ProcessModel proc{TimeVal::fromMsecs(1000.), Id<Process::ProcessModel>{1}, owner};
+    CHECK(proc.timeScale() == TimeScale{});
+    CHECK(proc.timeScale().identity());
+
+    const TimeScale dayInMinute{1, ScaleUnit::Day, 1, ScaleUnit::Minute};
+    CHECK(dayInMinute.ratio() == Catch::Approx(1. / 1440.));
+    // std::chrono's year and month
+    CHECK(TimeScale{1, ScaleUnit::Year, 1, ScaleUnit::Second}.ratio()
+          == Catch::Approx(1. / 31'556'952.));
+    CHECK(TimeScale{12, ScaleUnit::Month, 1, ScaleUnit::Year}.identity());
+    CHECK(TimeScale{7, ScaleUnit::Day, 1, ScaleUnit::Week}.identity());
+
+    // One step, undone: a process of the document
+    {
+      auto* inDoc = dynamic_cast<ProcessModel*>(score::test::add_process(
+          *doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+      REQUIRE(inDoc);
+      auto& stack = doc->commandStack();
+      const int before = stack.currentIndex();
+      CommandDispatcher<>{dc.commandStack}.submit(new SetTimeScale{*inDoc, dayInMinute});
+      CHECK(inDoc->timeScale() == dayInMinute);
+      CHECK(stack.currentIndex() == before + 1);
+      stack.undo();
+      CHECK(inDoc->timeScale() == TimeScale{});
+      stack.redo();
+      CHECK(inDoc->timeScale() == dayInMinute);
+    }
+
+    const TimeScale scale{3, ScaleUnit::Week, 250, ScaleUnit::Millisecond};
+    proc.setTimeScale(scale);
+    const QByteArray json = processJson(proc);
+    CHECK(json.contains(
+        R"("TimeScale":{"Data":3,"DataUnit":5,"Score":250,"ScoreUnit":0})"));
+    std::unique_ptr<ProcessModel> a{fromJson(json, dc, owner)};
+    REQUIRE(a);
+    CHECK(a->timeScale() == scale);
+    std::unique_ptr<ProcessModel> b{fromBytes(
+        score::marshall<DataStream>(static_cast<Process::ProcessModel&>(proc)), dc, owner)};
+    REQUIRE(b);
+    CHECK(b->timeScale() == scale);
+
+    // Saved by an earlier build: no scale, 1:1. Out of range: 1 of seconds.
+    rapidjson::Document old = readJson(json);
+    old.RemoveMember("TimeScale");
+    const auto write = [](const rapidjson::Document& d) {
+      rapidjson::StringBuffer buf;
+      rapidjson::Writer<rapidjson::StringBuffer> wr{buf};
+      d.Accept(wr);
+      return QByteArray{buf.GetString(), qsizetype(buf.GetSize())};
+    };
+    std::unique_ptr<ProcessModel> older{fromJson(write(old), dc, owner)};
+    REQUIRE(older);
+    CHECK(older->timeScale() == TimeScale{});
+
+    rapidjson::Document bad = readJson(json);
+    bad["TimeScale"]["Data"].SetInt(0);
+    bad["TimeScale"]["DataUnit"].SetInt(42);
+    bad["TimeScale"]["Score"].SetInt64(2'000'000'000);
+    std::unique_ptr<ProcessModel> wrong{fromJson(write(bad), dc, owner)};
+    REQUIRE(wrong);
+    CHECK(wrong->timeScale().data == 1);
+    CHECK(wrong->timeScale().dataUnit == ScaleUnit::Second);
+    CHECK(wrong->timeScale().score == 1);
+    CHECK(wrong->timeScale().scoreUnit == ScaleUnit::Millisecond);
   });
 }

@@ -1,7 +1,9 @@
 // A .txt dropped in the scenario: text exports of measurements are Datasets,
 // their delimiter detected (tabs or runs of spaces); a .txt that reads as
 // drum patterns is a Pattern or a Dataset, as the user chooses in the menu the
-// drop opens. Through the scenario view, with real drop, mouse and key events.
+// drop opens; a data file dropped with a time scale makes a box as long as its
+// span at that scale. Through the scenario view, with real drop, mouse and key
+// events.
 //
 // DATASET_SCREEN_DIR: where the menu and the import dialog are saved, with
 // the main window shown.
@@ -29,6 +31,9 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QCursor>
+#include <QDateTime>
+#include <QLabel>
+#include <QTimeZone>
 #include <QDir>
 #include <QFile>
 #include <QGraphicsScene>
@@ -334,6 +339,126 @@ TEST_CASE(
         CHECK(ds->recipe().timeColumn == c.timeColumn);
         CHECK(int(ds->table()->columns.size()) == c.columns - (c.timeColumn >= 0 ? 1 : 0));
         CHECK(ds->table()->rows == c.rows);
+      }
+    }
+  });
+}
+
+// The time scale chosen in the import dialog makes the box of the drop: the
+// box lasts the span of the file at that scale, the process keeps the scale,
+// one undo step for all of it. Through the scenario view.
+TEST_CASE(
+    "A data file dropped with a time scale makes a box as long as its span at the scale",
+    "[dataset][drop][scale][gui]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Rig rig{ctx};
+    setImportDialog(ctx, true);
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+
+    struct Case
+    {
+      QString file;
+      QString screen;
+    };
+    std::vector<Case> cases;
+    {
+      // A month of hourly rows, as weather stations publish them: 743 h
+      QByteArray text = "time,temperature\n";
+      const QDateTime start{QDate{2024, 1, 1}, QTime{0, 0}, QTimeZone::utc()};
+      for(int h = 0; h < 744; h++)
+        text += start.addSecs(h * 3600).toString(Qt::ISODate).toUtf8() + ","
+                + QByteArray::number(-5. + (h % 24) * 0.5) + "\n";
+      cases.push_back({write_file(dir.filePath("hourly.csv"), text), {}});
+    }
+    if(const QString samples = qEnvironmentVariable("SCORE_DATASET_SAMPLES");
+       !samples.isEmpty())
+    {
+      // Environment Canada, Montréal-Trudeau, January 2024, hourly
+      const QString eccc = samples + "/csv/eccc_montreal_yul_hourly_2024-01.csv";
+      if(QFileInfo::exists(eccc))
+        cases.push_back({eccc, "drop-scale-eccc"});
+    }
+    else
+    {
+      WARN("SCORE_DATASET_SAMPLES unset: the ECCC sample is not dropped");
+    }
+
+    const Dataset::TimeScale dayInMinute{
+        1, Dataset::ScaleUnit::Day, 1, Dataset::ScaleUnit::Minute};
+    for(const auto& c : cases)
+    {
+      DYNAMIC_SECTION(QFileInfo{c.file}.fileName().toStdString())
+      {
+        const auto& screens = rig.screens;
+        Dataset::TimeScale preset;
+        QString before, after;
+        DialogAnswer answer{[&](QWidget& w) {
+          auto* d = qobject_cast<Dataset::ImportDialog*>(&w);
+          if(!d)
+          {
+            w.close();
+            return;
+          }
+          preset = d->timeScale();
+          before = d->findChild<QLabel*>("scaleResult")->text();
+          if(!screens.isEmpty() && !c.screen.isEmpty())
+            d->grab().save(screens + "/" + c.screen + "-1to1.png");
+          // The minute, in score
+          auto* unit = d->findChild<QComboBox*>("scaleScoreUnit");
+          unit->setCurrentIndex(unit->findData(int(Dataset::ScaleUnit::Minute)));
+          after = d->findChild<QLabel*>("scaleResult")->text();
+          if(!screens.isEmpty() && !c.screen.isEmpty())
+            d->grab().save(screens + "/" + c.screen + "-day-in-minute.png");
+          d->accept();
+        }};
+        rig.drop({c.file});
+        REQUIRE(answer.asked);
+        // A month counted in days, 1:1 to start with
+        CHECK(preset == Dataset::TimeScale{1, Dataset::ScaleUnit::Day, 1, Dataset::ScaleUnit::Day});
+        INFO(before.toStdString() << " / " << after.toStdString());
+        // 743 h: 30 d 23 h, then 743 / 24 min
+        CHECK(before == "The box will last 30 d 23 h");
+        CHECK(after == "The box will last 30 min 57 s");
+
+        const auto made = rig.made();
+        REQUIRE(made.size() == 1);
+        auto* ds = qobject_cast<Dataset::ProcessModel*>(made.front());
+        REQUIRE(ds);
+        CHECK(ds->timeScale() == dayInMinute);
+        auto* itv = qobject_cast<Scenario::IntervalModel*>(ds->parent());
+        REQUIRE(itv);
+        // The span of the file at the scale: 743 h in 743 / 1440 days
+        const TimeVal expected = Dataset::scoreDuration(int64_t(743) * 3600'000'000'000, dayInMinute);
+        CHECK(itv->duration.defaultDuration() == expected);
+        CHECK(std::abs(itv->duration.defaultDuration().msec() - 743. / 24. * 60'000.) < 1.);
+        // The same as the rows read
+        REQUIRE(wait_until(
+            [&] { return ds->status() == Dataset::ProcessModel::Status::Ready && ds->table(); },
+            60000));
+        const auto& t = ds->table()->time;
+        REQUIRE(t.size() == 744);
+        CHECK(Dataset::scoreDuration(t.back() - t.front(), dayInMinute) == expected);
+        CHECK(ds->scaledDuration() == expected);
+
+        // One step: undone, no box and no Dataset
+        CHECK(rig.doc->commandStack().currentIndex() == rig.index + 1);
+        rig.doc->commandStack().undo();
+        settle();
+        CHECK(int(rig.scenario->intervals.size()) == rig.intervals);
+        CHECK(rig.made().empty());
+        rig.doc->commandStack().redo();
+        settle();
+        const auto redone = rig.made();
+        REQUIRE(redone.size() == 1);
+        auto* again = qobject_cast<Dataset::ProcessModel*>(redone.front());
+        REQUIRE(again);
+        CHECK(again->timeScale() == dayInMinute);
+        CHECK(qobject_cast<Scenario::IntervalModel*>(again->parent())->duration.defaultDuration()
+              == expected);
+        rig.doc->commandStack().undo();
+        settle();
       }
     }
   });

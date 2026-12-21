@@ -44,6 +44,8 @@ struct Import
   ColumnGroups groups;
   //! The import dialog asked the order and the storage
   bool dialog{};
+  //! How long the data lasts in score: the box's length
+  TimeScale scale{};
 };
 
 //! Who chooses the storage of a dropped file
@@ -120,9 +122,10 @@ std::optional<Probe> probeOnWorker(const Reader& reader, const QString& file, QS
 //! decide. Nothing when it cannot be read or the user cancels.
 //! The probe runs on a worker: when the dialog is always shown it opens at
 //! once, "Reading...", and shows the file once read.
-//! The dialog asks the order of the rows and, for a new Dataset or one that
-//! embeds its table, the storage. Without it, the rows are by time, and the
-//! storage for an embedded Dataset is left to the caller (askEmbedNewFile).
+//! The dialog asks the order of the rows, the time scale and, for a new
+//! Dataset or one that embeds its table, the storage. Without it, the rows
+//! are by time at 1:1, and the storage for an embedded Dataset is left to
+//! the caller (askEmbedNewFile).
 std::optional<Import> chooseImport(
     const Reader& reader, const QString& file, const score::DocumentContext& ctx,
     StorageChoice storage)
@@ -140,7 +143,7 @@ std::optional<Import> chooseImport(
       return std::nullopt;
     Import res{
         dialog.recipe(), storage != StorageChoice::Linked && dialog.embed(), dialog.groups(),
-        true};
+        true, dialog.timeScale()};
     if(storage == StorageChoice::Drop && dialog.rememberStorage())
       settings.setDropStorage(
           res.embed ? Settings::DropStorages{}.embed : Settings::DropStorages{}.reference);
@@ -214,7 +217,7 @@ void DropHandler::dropPath(
   auto import = chooseImport(*reader, file, ctx, StorageChoice::Drop);
   if(!import)
     return;
-  [[maybe_unused]] auto& [recipe, embed, groups, dialog] = *import;
+  [[maybe_unused]] auto& [recipe, embed, groups, dialog, scale] = *import;
 
   // What the file holds, read on a worker: whether it is too large to
   // embed, and how long the box lasts
@@ -246,21 +249,18 @@ void DropHandler::dropPath(
   ProcessDrop drop;
   drop.creation.key = Metadata<ConcreteKey_k, ProcessModel>::get();
   drop.creation.prettyName = filename.basename;
-  // Real times: the box lasts as long as the data. Rows at a rate have no
-  // duration of their own. A time is infinite from
-  // ossia::time_value::infinite_min, about 52 years: a longer box does not
-  // exist, and its end is further than where it is dropped. Past about 13
-  // years the data is stretched over the box, as it follows the box.
+  // Real times: the box lasts as long as the data at the scale chosen. Rows
+  // at a rate have no duration of their own. Past about 13 years the box
+  // stops there (scoreDuration) and the data is stretched over it, as it
+  // follows the box.
   if(m.span && *m.span > 0)
-  {
-    constexpr double longest = double(ossia::time_value::infinite_min / 4);
-    drop.duration = TimeVal{
-        int64_t(std::min(double(*m.span) * ossia::flicks_per_millisecond<double> / 1e6, longest))};
-  }
+    drop.duration = scoreDuration(*m.span, scale);
 
-  drop.setup = [source = score::relativizeFilePath(file, ctx), recipe, embed,
-                groups](Process::ProcessModel& p, score::Dispatcher& disp) {
+  drop.setup = [source = score::relativizeFilePath(file, ctx), recipe, embed, groups,
+                scale](Process::ProcessModel& p, score::Dispatcher& disp) {
     auto& proc = static_cast<ProcessModel&>(p);
+    if(scale != proc.timeScale())
+      disp.submit(new SetTimeScale{proc, scale});
     // The recipe first: the source starts the read, with it
     disp.submit(new SetRecipe{proc, recipe});
     disp.submit(new SetSource{proc, source});

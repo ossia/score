@@ -174,7 +174,14 @@ std::string dataset_node::label() const noexcept
 
 void dataset_node::set_speed(float s) noexcept
 {
-  m_speed = (ossia::safe_isfinite(s) && s > 0.f) ? s : 0.f;
+  m_speedControl = (ossia::safe_isfinite(s) && s > 0.f) ? s : 0.f;
+  m_speed = dataPerScore(m_speedControl, m_timeScale);
+}
+
+void dataset_node::set_time_scale(double ratio) noexcept
+{
+  m_timeScale = (ossia::safe_isfinite(ratio) && ratio > 0.) ? ratio : 1.;
+  m_speed = dataPerScore(m_speedControl, m_timeScale);
 }
 
 void dataset_node::scrub(double position) noexcept
@@ -374,7 +381,7 @@ void dataset_node::runSegment(
   const bool follows = m_timing == Timing::FollowsParent;
   const double flicks_per_ns
       = follows ? followsParentFlicksPerNs(m_span, t.parent_duration.impl)
-                : internalFlicksPerNs(m_speed);
+                : internalFlicksPerNs(m_speedControl, m_timeScale);
   const int64_t loop_ns = m_span.loopNs;
   const bool looping = !follows && m_loop;
 
@@ -405,7 +412,7 @@ void dataset_node::runSegment(
       m_loops = 0;
       m_cursorValid = false;
     }
-    else if(m_clock.speed != double(m_speed))
+    else if(m_clock.speed != m_speed)
     {
       m_clock.reanchorAtDate(prev, m_speed);
     }

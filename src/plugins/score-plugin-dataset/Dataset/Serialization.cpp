@@ -629,6 +629,59 @@ void DataStreamWriter::write(Dataset::RowRange& r)
 
 namespace
 {
+//! A count of a TimeScale as saved: out of range, 1
+int32_t scaleCount(int64_t v) noexcept
+{
+  return v >= 1 && v <= Dataset::TimeScale::maxCount ? int32_t(v) : 1;
+}
+Dataset::ScaleUnit scaleUnit(int v) noexcept
+{
+  return v >= 0 && v <= int(Dataset::lastScaleUnit) ? Dataset::ScaleUnit(v)
+                                                    : Dataset::ScaleUnit::Second;
+}
+}
+
+template <>
+void DataStreamReader::read(const Dataset::TimeScale& s)
+{
+  m_stream.stream << qint32(s.data) << qint8(s.dataUnit) << qint32(s.score)
+                  << qint8(s.scoreUnit);
+}
+
+template <>
+void DataStreamWriter::write(Dataset::TimeScale& s)
+{
+  qint32 data{}, score{};
+  qint8 dataUnit{}, scoreUnit{};
+  m_stream.stream >> data >> dataUnit >> score >> scoreUnit;
+  s = {scaleCount(data), scaleUnit(dataUnit), scaleCount(score), scaleUnit(scoreUnit)};
+}
+
+template <>
+void JSONReader::read(const Dataset::TimeScale& s)
+{
+  stream.StartObject();
+  obj["Data"] = s.data;
+  obj["DataUnit"] = int(s.dataUnit);
+  obj["Score"] = s.score;
+  obj["ScoreUnit"] = int(s.scoreUnit);
+  stream.EndObject();
+}
+
+template <>
+void JSONWriter::write(Dataset::TimeScale& s)
+{
+  int64_t data{1}, score{1};
+  int dataUnit{int(Dataset::ScaleUnit::Second)}, scoreUnit{dataUnit};
+  score::parseJsonField(obj, "Data", data);
+  score::parseJsonField(obj, "DataUnit", dataUnit);
+  score::parseJsonField(obj, "Score", score);
+  score::parseJsonField(obj, "ScoreUnit", scoreUnit);
+  s = {scaleCount(data), scaleUnit(dataUnit), scaleCount(score), scaleUnit(scoreUnit)};
+}
+
+namespace
+{
 template <typename E>
 E boundedEnum(int v, E last, E fallback) noexcept
 {

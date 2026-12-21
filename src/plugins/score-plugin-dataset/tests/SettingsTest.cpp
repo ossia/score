@@ -38,6 +38,7 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSettings>
+#include <QSpinBox>
 #include <QLabel>
 #include <QFormLayout>
 #include <QMenu>
@@ -2403,6 +2404,93 @@ TEST_CASE("Dataset settings: the table of a file of several", "[dataset][setting
     }
     REQUIRE(waitFor([&] { return !tabs.busy() && data.status() == ProcessModel::Status::Ready; }));
     CHECK_FALSE(part->isVisibleTo(&tabs));
+  });
+}
+
+// The time scale in the Source tab: one undo step per change, what the rows
+// last at it; the box is resized only when asked, in one step.
+TEST_CASE("Dataset settings: the time scale and Resize the box", "[dataset][settings][scale]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/ten.csv";
+    write_file(file, "time,x\n0,1\n4,2\n10,3\n");
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = addDataset(*doc);
+    loadFile(*doc, data, file);
+    auto* itv = qobject_cast<Scenario::IntervalModel*>(data.parent());
+    REQUIRE(itv);
+    auto& stack = doc->commandStack();
+    SettingsTabs tabs{data, doc->context(), nullptr};
+    auto* data_ = tabs.findChild<QSpinBox*>("scaleData");
+    auto* score = tabs.findChild<QSpinBox*>("scaleScore");
+    auto* scoreUnit = tabs.findChild<QComboBox*>("scaleScoreUnit");
+    auto* result = tabs.findChild<QLabel*>("scaleResult");
+    auto* resize = tabs.findChild<QPushButton*>("resizeBox");
+    REQUIRE(data_);
+    REQUIRE(score);
+    REQUIRE(scoreUnit);
+    REQUIRE(result);
+    REQUIRE(resize);
+    // The row says "Time unit" as the import dialog does, and "Scale" under it
+    {
+      const auto label = [&](QWidget* w) {
+        for(auto* form : tabs.findChildren<QFormLayout*>())
+          if(auto* l = qobject_cast<QLabel*>(form->labelForField(w)))
+            return l->text();
+        return QString{};
+      };
+      CHECK(label(tabs.findChild<QWidget*>("timeUnit")) == "Time unit");
+      CHECK(label(tabs.findChild<QWidget*>("scale")) == "Scale");
+    }
+
+    // 1:1: the 10 s of the rows
+    CHECK(result->text().startsWith("Lasts 10 s at this scale"));
+
+    // A number: one step when entered, however many steps the arrows took
+    const int before = stack.currentIndex();
+    score->setValue(2);
+    score->setValue(3);
+    CHECK(stack.currentIndex() == before);
+    Q_EMIT score->editingFinished();
+    CHECK(stack.currentIndex() == before + 1);
+    CHECK(data.timeScale() == TimeScale{1, ScaleUnit::Second, 3, ScaleUnit::Second});
+    CHECK(result->text().startsWith("Lasts 30 s at this scale"));
+    // Left again unchanged: no step
+    Q_EMIT score->editingFinished();
+    CHECK(stack.currentIndex() == before + 1);
+    // A unit: one step
+    scoreUnit->setCurrentIndex(scoreUnit->findData(int(ScaleUnit::Minute)));
+    CHECK(stack.currentIndex() == before + 2);
+    CHECK(data.timeScale() == TimeScale{1, ScaleUnit::Second, 3, ScaleUnit::Minute});
+    CHECK(result->text().startsWith("Lasts 30 min 0 s at this scale"));
+    // The box did not follow
+    const TimeVal box = itv->duration.defaultDuration();
+    CHECK(box != TimeVal::fromMsecs(1'800'000.));
+    CHECK(resize->isVisibleTo(&tabs));
+    CHECK(result->text().contains(", the box "));
+    tabs.resize(760, 360);
+    screenshot(tabs, "source-scale");
+
+    // Undone: the scale and the widgets back
+    stack.undo();
+    CHECK(data.timeScale() == TimeScale{1, ScaleUnit::Second, 3, ScaleUnit::Second});
+    CHECK(scoreUnit->currentData().toInt() == int(ScaleUnit::Second));
+    stack.redo();
+    CHECK(data_->value() == 1);
+
+    // Resize the box: one step, as long as the rows at the scale
+    const int beforeResize = stack.currentIndex();
+    resize->click();
+    CHECK(stack.currentIndex() == beforeResize + 1);
+    CHECK(itv->duration.defaultDuration() == TimeVal::fromMsecs(1'800'000.));
+    CHECK(itv->duration.defaultDuration() == *data.scaledDuration());
+    CHECK_FALSE(resize->isVisibleTo(&tabs));
+    stack.undo();
+    CHECK(itv->duration.defaultDuration() == box);
+    CHECK(resize->isVisibleTo(&tabs));
   });
 }
 

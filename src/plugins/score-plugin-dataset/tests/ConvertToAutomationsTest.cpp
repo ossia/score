@@ -515,6 +515,46 @@ TEST_CASE("Dataset: stepped rows play each value from its row", "[dataset][autom
   });
 }
 
+// Under its own clock the automations last what the rows last in score: at
+// the time scale, over the speed. Following the box, the box's length.
+TEST_CASE("Dataset: converted automations last the rows at the time scale", "[dataset][automation][scale]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = dynamic_cast<ProcessModel*>(add_process(*doc, datasetUuid, {}));
+    REQUIRE(proc);
+    auto& data = *proc;
+    data.setStorage(StorageMode::Embedded);
+    data.setTable(makeTable());
+    data.setInterpolation(Interpolation::Linear);
+    data.setTiming(Timing::Internal);
+    // 2 s of rows; 1 s of data in 1 min: 2 min
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new SetTimeScale{data, TimeScale{1, ScaleUnit::Second, 1, ScaleUnit::Minute}});
+    const auto twoMinutes = TimeVal{ossia::time_value{int64_t(120) * 705'600'000}};
+    CHECK(automationCurves(data).duration == twoMinutes);
+    CHECK(data.scaledDuration() == twoMinutes);
+    // Speed multiplies the scale
+    data.speed().setValue(2.f);
+    CHECK(automationCurves(data).duration == TimeVal{ossia::time_value{int64_t(60) * 705'600'000}});
+    data.speed().setValue(1.f);
+    // The curves are the same, stretched: x from 0 to 1 either way
+    const auto c = automationCurves(data);
+    REQUIRE(!c.curves.empty());
+    REQUIRE(!c.curves[0].segments.empty());
+    CHECK_THAT(c.curves[0].segments.back().end.x(), WithinAbs(1., 1e-9));
+    convertOneStep(*doc, data, twoMinutes, [&] {
+      const auto res = convertToAutomations(data, doc->context());
+      CHECK(res.created.size() == 3);
+    });
+
+    // Following the box: the box decides
+    data.setTiming(Timing::FollowsParent);
+    CHECK(automationCurves(data).duration == data.duration());
+  });
+}
+
 // A column of booleans at 0, 1, 2, 3 s, played linearly: it plays as steps,
 // and converts to them, not to ramps between false and true.
 TEST_CASE("Dataset: booleans convert to steps whatever the interpolation", "[dataset][automation]")

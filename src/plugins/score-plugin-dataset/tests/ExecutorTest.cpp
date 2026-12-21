@@ -1017,6 +1017,99 @@ TEST_CASE(
   });
 }
 
+// A start offset months into the data, as for an hourly table of a year
+// whose first months have no value: the dates past 85 days go through the
+// clock's double path. The row there plays on the first sample, or the row
+// due within the first buffer on its own sample, then the next hour's row.
+TEST_CASE(
+    "Dataset executor: a start offset months into an hourly table",
+    "[dataset][execution]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    // a = row, one row per hour over 366 days (8783 rows, as the NOAA tides)
+    constexpr int64_t hourNs = 3'600'000'000'000;
+    constexpr int rows = 8783;
+    const auto table = [] {
+      TableBuilder b{1};
+      b.setName(0, "a");
+      for(int r = 0; r < rows; r++)
+      {
+        b.time(r * hourNs);
+        b.number(0, r, false);
+        b.endRow();
+      }
+      return b.finalize();
+    };
+    constexpr int64_t hourFlicks = 3600 * int64_t(705'600'000);
+    // The box lasts as long as the data, as after a drop
+    const ossia::time_value span{(rows - 1) * hourFlicks};
+    using Got = std::vector<std::pair<float, int64_t>>;
+    struct Case
+    {
+      //! About 208.5 days in
+      ossia::time_value offset;
+      Got first;
+    };
+    const Case cases[]{
+        // Between two rows: the row there, on the first sample
+        {ossia::time_value{5004 * hourFlicks + hourFlicks / 2}, Got{{5004.f, 0}}},
+        // 10 ms before a row: that row, 480 samples in
+        {ossia::time_value{5005 * hourFlicks - 7'056'000}, Got{{5005.f, 480}}}};
+
+    for(const auto& c : cases)
+    for(const auto timing : {Timing::Internal, Timing::FollowsParent})
+    {
+      CAPTURE(c.offset.impl, int(timing));
+      Played p{ctx, table()};
+      p.proc->setTiming(timing);
+      auto& dc = p.doc->context();
+      CommandDispatcher<>{dc.commandStack}.submit<Process::SetStartOffset>(
+          *p.proc, TimeVal{c.offset});
+      score::test::run_exec(*p.plug);
+      auto n = p.node();
+
+      auto& state = *p.plug->contextData()->execState;
+      state.samplesToModelRatio = 705'600'000. / 48000.;
+      auto& graph = *p.plug->contextData()->execGraph;
+      auto collect = std::make_shared<Collect>();
+      auto edge = graph.allocate_edge(
+          ossia::immediate_glutton_connection{}, n->root_outputs()[0],
+          collect->root_inputs()[0], n, collect);
+
+      ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+      graph.add_node(collect);
+      graph.connect(edge);
+      auto& base = *p.plug->baseScenario();
+      auto& itv = *base.baseInterval().OSSIAInterval();
+      itv.set_min_duration(span);
+      itv.set_nominal_duration(span);
+      itv.set_max_duration(span);
+      itv.start_and_tick();
+      ossia::buffer_tick tick{state, graph, base.baseScenario(), {}};
+
+      const auto play = [&](int64_t buffer) {
+        collect->received.clear();
+        collect->request(ossia::token_request{
+            ossia::time_value{buffer * 512 * flicksPerSample},
+            ossia::time_value{(buffer + 1) * 512 * flicksPerSample},
+            ossia::time_value{0}, ossia::time_value{0}, 1.,
+            ossia::time_signature{4, 4}, 120.});
+        tick(512, buffer * 512. / 48000.);
+      };
+      play(0);
+      CHECK(collect->received == c.first);
+      // Then nothing until the next hour
+      play(1);
+      CHECK(collect->received.empty());
+
+      graph.disconnect(edge);
+      graph.remove_node(collect);
+      itv.stop();
+      ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+    }
+  });
+}
+
 // The same, played by the audio engine as the transport plays a document
 TEST_CASE(
     "Dataset executor: the engine plays the process from its start offset",
@@ -1055,5 +1148,101 @@ TEST_CASE(
     CHECK(row >= 50);
     CHECK(row < 70);
     CHECK(time >= 5.);
+  });
+}
+
+// The time scale of the process, under its own clock: a row plays at its time
+// times the scale, over the speed; a start offset, in score time, skips what
+// it lasts in data time.
+TEST_CASE(
+    "Dataset executor: rows play at the time scale, from a start offset",
+    "[dataset][execution][scale]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    struct Case
+    {
+      TimeScale scale;
+      float speed;
+      int offsetMs;
+      std::vector<std::pair<float, int64_t>> expected;
+    };
+    // Rows 5 ms apart (a = row). 1 ms of data in 2 ms: 10 ms (480 samples)
+    // apart; at speed 2, 5 ms again. 1 s of data in 500 ms: 2.5 ms (120
+    // samples) apart: 5 ms of score from the start are 10 ms of data, row 2.
+    const Case cases[]{
+        {{1, ScaleUnit::Millisecond, 2, ScaleUnit::Millisecond}, 1.f, 0,
+         {{0.f, 0}, {1.f, 480}}},
+        // 10 ms of score: 5 ms of data, row 1
+        {{1, ScaleUnit::Millisecond, 2, ScaleUnit::Millisecond}, 1.f, 10,
+         {{1.f, 0}, {2.f, 480}}},
+        // At speed 2, 10 ms of score: 10 ms of data, row 2
+        {{1, ScaleUnit::Millisecond, 2, ScaleUnit::Millisecond}, 2.f, 10,
+         {{2.f, 0}, {3.f, 240}, {4.f, 480}}},
+        {{1, ScaleUnit::Second, 500, ScaleUnit::Millisecond}, 1.f, 5,
+         {{2.f, 0}, {3.f, 120}, {4.f, 240}, {5.f, 360}, {6.f, 480}}},
+    };
+    for(const auto& c : cases)
+    {
+      CAPTURE(c.scale.ratio(), c.speed, c.offsetMs);
+      Played p{ctx};
+      auto& dc = p.doc->context();
+      CommandDispatcher<> disp{dc.commandStack};
+      disp.submit(new SetTimeScale{*p.proc, c.scale});
+      if(c.offsetMs != 0)
+        disp.submit<Process::SetStartOffset>(*p.proc, TimeVal::fromMsecs(c.offsetMs));
+      p.proc->speed().setValue(c.speed);
+      score::test::run_exec(*p.plug);
+      auto n = p.node();
+
+      auto& state = *p.plug->contextData()->execState;
+      state.samplesToModelRatio = 705'600'000. / 48000.;
+      auto& graph = *p.plug->contextData()->execGraph;
+      auto collect = std::make_shared<Collect>();
+      auto edge = graph.allocate_edge(
+          ossia::immediate_glutton_connection{}, n->root_outputs()[0],
+          collect->root_inputs()[0], n, collect);
+
+      ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+      graph.add_node(collect);
+      graph.connect(edge);
+      auto& base = *p.plug->baseScenario();
+      auto& itv = *base.baseInterval().OSSIAInterval();
+      const ossia::time_value end{100 * 705'600};
+      itv.set_min_duration(end);
+      itv.set_nominal_duration(end);
+      itv.set_max_duration(end);
+      itv.start_and_tick();
+      ossia::buffer_tick tick{state, graph, base.baseScenario(), {}};
+      collect->request(ossia::token_request{
+          ossia::time_value{0}, ossia::time_value{512 * flicksPerSample},
+          ossia::time_value{0}, ossia::time_value{0}, 1., ossia::time_signature{4, 4},
+          120.});
+      tick(512, 0.);
+      CHECK(collect->received == c.expected);
+
+      graph.disconnect(edge);
+      graph.remove_node(collect);
+      itv.stop();
+      ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+    }
+  });
+}
+
+// A scale changed while playing applies from the next buffer, without a new
+// node; the scale of an undo too.
+TEST_CASE("Dataset executor: the time scale changes the node it has", "[dataset][execution][scale]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    Played p{ctx};
+    auto before = p.node();
+    CommandDispatcher<>{p.doc->context().commandStack}.submit(
+        new SetTimeScale{*p.proc, TimeScale{1, ScaleUnit::Millisecond, 2, ScaleUnit::Millisecond}});
+    score::test::run_exec(*p.plug);
+    auto n = p.node();
+    CHECK(n == before);
+    CHECK(n->timeScale() == 2.);
+    p.doc->commandStack().undo();
+    score::test::run_exec(*p.plug);
+    CHECK(n->timeScale() == 1.);
   });
 }

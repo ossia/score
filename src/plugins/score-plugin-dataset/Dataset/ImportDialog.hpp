@@ -2,6 +2,7 @@
 #include <QDialog>
 
 #include <Dataset/Groups.hpp>
+#include <Dataset/PlaybackTypes.hpp>
 #include <Dataset/Reader.hpp>
 
 #include <score_plugin_dataset_export.h>
@@ -24,6 +25,7 @@ class QVBoxLayout;
 namespace Dataset
 {
 class Segmented;
+class TimeScaleEdit;
 
 /**
  * @brief How a dropped data file is read, asked before the drop.
@@ -32,14 +34,17 @@ class Segmented;
  * skipped rows probes the file again with them. The preview's headers give
  * each column's name, unit and type, the time column marked; a line sums up
  * the rows, columns and times that will be read; a second line warns when the
- * duration is unlikely (under a second, over an hour) or rows are malformed.
+ * duration in score is unlikely (under a second, over an hour) or rows are
+ * malformed.
  * The settings are one form: the table, how the file is parsed, the time
- * (the rate only where it applies), the order of the rows (By time to start
- * with, whatever the size of the file) and the storage.
+ * (the rate only where it applies), the time scale and what the box will
+ * last with it, the order of the rows (By time to start with, whatever the
+ * size of the file) and the storage.
  *
  * The widgets have object names ("part", "preview", "summary",
  * "summaryWarning", "delimiter", "header", "skipRows", "timeColumn", "timeUnit",
- * "timeUnitHint", "rate", "order", "reverseRows", "columns", "groups",
+ * "timeUnitHint", "scale" (a TimeScaleEdit), "scaleResult", "rate", "order",
+ * "reverseRows", "columns", "groups",
  * "storage", "remember") for the tests that answer it.
  *
  * Ok is enabled only when the settings shown can be imported; otherwise the
@@ -67,6 +72,9 @@ public:
 
   //! The recipe the widgets describe.
   Recipe recipe() const;
+  //! How long the data lasts in score: the box's length, and the process's
+  //! time scale.
+  TimeScale timeScale() const;
   //! Embed the table in the document rather than reference the file.
   bool embed() const;
   //! The columns to play as one vector: those the names suggest, among the
@@ -95,6 +103,16 @@ public:
     QString text;
     //! What to check, when warning
     QString warningText;
+    //! What the box created lasts, at timeScale(); nullopt: the default
+    //! length, the drop not knowing the span (no time column, rows at the
+    //! rate, a file read whole to know it)
+    std::optional<double> boxSeconds;
+    //! boxSeconds comes from the preview, the span not read yet
+    bool boxEstimated{};
+    //! What the data lasts at timeScale(), when the box does not say it
+    std::optional<double> scaledSeconds;
+    //! "The box will last 31 d 0 h", under the scale
+    QString scaleText;
   };
   Summary summary() const;
 
@@ -126,6 +144,8 @@ private:
   void showSummary();
   void markTimeColumn();
   void updateGroups();
+  //! The units of the scale follow the span of the file, until chosen
+  void presetScaleUnits(const Summary& s);
 
   const Reader& m_reader;
   QString m_path;
@@ -163,6 +183,10 @@ private:
   QComboBox* m_timeUnit{};
   QLabel* m_timeUnitHint{};
   QDoubleSpinBox* m_rate{};
+  TimeScaleEdit* m_scale{};
+  QLabel* m_scaleResult{};
+  //! The user chose the scale: the span no longer presets its units
+  bool m_scaleChosen{};
   QComboBox* m_order{};
   QCheckBox* m_reverse{};
   QListWidget* m_columns{};

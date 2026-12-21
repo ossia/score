@@ -18,6 +18,7 @@
 #include <verdigris>
 
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace Process
@@ -55,6 +56,11 @@ struct OutletCables
   int kind{};
   std::vector<std::pair<Id<Process::Cable>, Process::CableData>> cables;
 };
+
+//! What @p dataNs of data last in score at @p s; at most about 13 years, the
+//! longest box (a quarter of ossia::time_value::infinite_min).
+SCORE_PLUGIN_DATASET_EXPORT
+TimeVal scoreDuration(int64_t dataNs, const TimeScale& s) noexcept;
 
 class SCORE_PLUGIN_DATASET_EXPORT ProcessModel final : public Process::ProcessModel
 {
@@ -174,6 +180,15 @@ public:
   void embedTableBeingRead();
   Timing timing() const noexcept { return m_timing; }
   void setTiming(Timing t);
+  //! How long the data lasts in score: the box's length at the drop and
+  //! with "Resize the box", and when the rows play under Timing::Internal,
+  //! where Speed multiplies it. Not part of the recipe: the file is not read
+  //! again.
+  const TimeScale& timeScale() const noexcept { return m_timeScale; }
+  void setTimeScale(const TimeScale& s);
+  //! What the rows played last in score at timeScale(), from the first to
+  //! the last; nullopt without rows.
+  std::optional<TimeVal> scaledDuration() const;
   Interpolation interpolation() const noexcept { return m_interpolation; }
   void setInterpolation(Interpolation i);
   MissingPolicy missing() const noexcept { return m_missing; }
@@ -331,6 +346,8 @@ public:
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, storageChanged, s)
   void timingChanged(Dataset::Timing t)
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, timingChanged, t)
+  void timeScaleChanged(const Dataset::TimeScale& s)
+      E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, timeScaleChanged, s)
   void interpolationChanged(Dataset::Interpolation i)
       E_SIGNAL(SCORE_PLUGIN_DATASET_EXPORT, interpolationChanged, i)
   void missingChanged(Dataset::MissingPolicy m)
@@ -369,6 +386,9 @@ public:
   PROPERTY(
       Dataset::StorageMode, storage READ storage WRITE setStorage NOTIFY storageChanged)
   PROPERTY(Dataset::Timing, timing READ timing WRITE setTiming NOTIFY timingChanged)
+  PROPERTY(
+      Dataset::TimeScale,
+      timeScale READ timeScale WRITE setTimeScale NOTIFY timeScaleChanged)
   PROPERTY(
       Dataset::Interpolation,
       interpolation READ interpolation WRITE setInterpolation NOTIFY interpolationChanged)
@@ -427,6 +447,7 @@ private:
   Recipe m_recipe;
   StorageMode m_storage{StorageMode::Reference};
   Timing m_timing{Timing::FollowsParent};
+  TimeScale m_timeScale;
   Interpolation m_interpolation{Interpolation::Step};
   MissingPolicy m_missing{MissingPolicy::Hold};
   ColumnSelection m_selection;
@@ -477,6 +498,8 @@ Q_DECLARE_METATYPE(Dataset::StorageMode)
 W_REGISTER_ARGTYPE(Dataset::StorageMode)
 Q_DECLARE_METATYPE(Dataset::Timing)
 W_REGISTER_ARGTYPE(Dataset::Timing)
+Q_DECLARE_METATYPE(Dataset::TimeScale)
+W_REGISTER_ARGTYPE(Dataset::TimeScale)
 Q_DECLARE_METATYPE(Dataset::Interpolation)
 W_REGISTER_ARGTYPE(Dataset::Interpolation)
 Q_DECLARE_METATYPE(Dataset::MissingPolicy)

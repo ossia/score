@@ -38,6 +38,7 @@ LayerPresenter::LayerPresenter(
   con(model, &Process::ProcessModel::outletsChanged, this, rebuild);
 
   con(model, &ProcessModel::timingChanged, this, [this] { updateScale(); });
+  con(model, &ProcessModel::timeScaleChanged, this, [this] { updateScale(); });
   con(model, &Process::ProcessModel::startOffsetChanged, this, [this] { updateWidth(); });
   con(model.speed(), &Process::ControlInlet::valueChanged, this, [this] { updateScale(); });
   con(model.loop(), &Process::ControlInlet::valueChanged, this, [this] { updateScale(); });
@@ -169,11 +170,14 @@ void LayerPresenter::updateScale()
     return;
   }
 
-  // Internal: the rows at their own times, as fast as the speed says
+  // Internal: the rows at their own times in score, as fast as the speed says
   float speed = ossia::convert<float>(m_model.speed().value());
   if(!(speed > 0.f))
     speed = 1.f;
-  const double px = m_zoom > 0. ? Playback::flicksPerNs / speed / m_zoom : 0.;
+  const double px = m_zoom > 0. ? Playback::internalFlicksPerNs(
+                                      speed, m_model.timeScale().ratio())
+                                      / m_zoom
+                                : 0.;
   const bool loop = ossia::convert<bool>(m_model.loop().value());
   const int64_t period = m_view->loopNs();
   m_view->setScale(px, loop && period > 0 ? double(period) * px : 0.);
