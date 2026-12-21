@@ -180,6 +180,10 @@ public:
   void swapSlots(int pos1, int pos2, Slot::RackView fullview);
 
   double getSlotHeight(const SlotId& slot) const;
+  //! What setSlotHeight takes back: 0 for the full view's nodal slot while
+  //! it follows the small view's, else the height
+  double storedSlotHeight(const SlotId& slot) const;
+  //! 0 sets the full view's nodal slot back to following the small view's
   void setSlotHeight(const SlotId& slot, double height);
   double getHeight() const noexcept;
 
@@ -331,7 +335,9 @@ private:
   TimeVal m_date;
   double m_heightPercentage{0.5};
 
-  double m_nodalFullViewSlotHeight{100};
+  //! Set once the full view's nodal slot is resized: until then it is as
+  //! tall as the small view's, where the nodes were fitted
+  double m_nodalFullViewSlotHeight{0};
   double m_quantRate{-1.0};
 
   ::ZoomRatio m_zoom{-1};
@@ -347,11 +353,11 @@ private:
 
   bool m_hasSignature : 1;
   bool m_graphal : 1;
+  bool m_viewModeSettled : 1;
 };
 
 SCORE_PLUGIN_SCENARIO_EXPORT
 bool isInFullView(const Scenario::IntervalModel& cstr) noexcept;
-  bool m_viewModeSettled : 1;
 SCORE_PLUGIN_SCENARIO_EXPORT
 bool isInFullView(const Process::ProcessModel& cstr) noexcept;
 

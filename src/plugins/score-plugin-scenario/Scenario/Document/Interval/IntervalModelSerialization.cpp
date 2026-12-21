@@ -264,7 +264,9 @@ JSONReader::read(const Scenario::IntervalModel& interval)
 
   obj[strings.StartDate] = interval.m_date;
   obj[strings.HeightPercentage] = interval.m_heightPercentage;
-  obj["NodalSlotHeight"] = interval.m_nodalFullViewSlotHeight;
+  // 0: as tall as the small view's nodal slot. NodalSlotHeight is what
+  // documents stored before: it is only read.
+  obj["NodalFullViewHeight"] = interval.m_nodalFullViewSlotHeight;
   obj["QuantizationRate"] = interval.m_quantRate;
 
   obj[strings.Zoom] = interval.m_zoom;
@@ -277,10 +279,10 @@ JSONReader::read(const Scenario::IntervalModel& interval)
   if(interval.m_nodalScale != 1.0)
     obj["NodalScale"] = interval.m_nodalScale;
   obj["ViewMode"] = (int)interval.m_viewMode;
-  obj[strings.SmallViewShown] = interval.m_smallViewShown;
-
   if(interval.m_viewModeSettled)
     obj["ViewModeSettled"] = true;
+  obj[strings.SmallViewShown] = interval.m_smallViewShown;
+
   obj["HasSignature"] = interval.m_hasSignature;
 }
 
@@ -376,8 +378,19 @@ SCORE_PLUGIN_SCENARIO_EXPORT void JSONWriter::write(Scenario::IntervalModel& int
   interval.m_date <<= obj[strings.StartDate];
   interval.m_heightPercentage = obj[strings.HeightPercentage].toDouble();
 
-  assign_with_default(
-      interval.m_nodalFullViewSlotHeight, obj.tryGet("NodalSlotHeight"), 100.);
+  if(auto h = obj.tryGet("NodalFullViewHeight"))
+  {
+    interval.m_nodalFullViewSlotHeight = h->toDouble();
+  }
+  else
+  {
+    // Before: NodalSlotHeight, saved with its default of 100 whether it was
+    // resized or not. That value is taken as never resized.
+    assign_with_default(
+        interval.m_nodalFullViewSlotHeight, obj.tryGet("NodalSlotHeight"), 0.);
+    if(interval.m_nodalFullViewSlotHeight == 100.)
+      interval.m_nodalFullViewSlotHeight = 0.;
+  }
   assign_with_default(interval.m_quantRate, obj.tryGet("QuantizationRate"), 0.);
 
   {
@@ -385,6 +398,10 @@ SCORE_PLUGIN_SCENARIO_EXPORT void JSONWriter::write(Scenario::IntervalModel& int
     assign_with_default(
         viewMode, obj.tryGet("ViewMode"), Scenario::IntervalModel::ViewMode::Temporal);
     interval.m_viewMode = (Scenario::IntervalModel::ViewMode)viewMode;
+    // Before it was saved: decided if it was the nodes, the default otherwise
+    bool settled = interval.m_viewMode == Scenario::IntervalModel::ViewMode::Nodal;
+    assign_with_default(settled, obj.tryGet("ViewModeSettled"), settled);
+    interval.m_viewModeSettled = settled;
   }
 
   {
@@ -394,10 +411,6 @@ SCORE_PLUGIN_SCENARIO_EXPORT void JSONWriter::write(Scenario::IntervalModel& int
   }
   auto zit = obj.constFind(strings.Zoom);
   if(zit != obj.constEnd())
-    // Before it was saved: decided if it was the nodes, the default otherwise
-    bool settled = interval.m_viewMode == Scenario::IntervalModel::ViewMode::Nodal;
-    assign_with_default(settled, obj.tryGet("ViewModeSettled"), settled);
-    interval.m_viewModeSettled = settled;
     interval.m_zoom = zit->toDouble();
   auto cit = obj.constFind(strings.Center);
   if(cit != obj.constEnd() && cit->obj.IsNumber())

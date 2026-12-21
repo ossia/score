@@ -20,7 +20,9 @@ ResizeSlotVertically::ResizeSlotVertically(
     : m_path{slotPath}
     , m_newSize{newSize}
 {
-  m_originalSize = cst.getSlotHeight(m_path);
+  // As stored: a full view nodal slot that follows the small view does so
+  // again when undone
+  m_originalSize = cst.storedSlotHeight(m_path);
 }
 
 ResizeSlotVertically::ResizeSlotVertically(
@@ -28,7 +30,9 @@ ResizeSlotVertically::ResizeSlotVertically(
     : m_path{slotPath}
     , m_newSize{newSize}
 {
-  m_originalSize = cst.getSlotHeight(m_path);
+  // As stored: a full view nodal slot that follows the small view does so
+  // again when undone
+  m_originalSize = cst.storedSlotHeight(m_path);
 }
 
 void ResizeSlotVertically::undo(const score::DocumentContext& ctx) const
