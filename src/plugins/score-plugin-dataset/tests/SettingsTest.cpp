@@ -587,6 +587,17 @@ TEST_CASE(
     CHECK(timeOutput->currentIndex() == int(TimeOutput::Milliseconds));
     requireConsistentCables(sm, {&data, &other}, dc);
 
+    // As in the file: no unit, the same outlet and its cable
+    REQUIRE(timeOutput->count() == 4);
+    CHECK(timeOutput->itemText(int(TimeOutput::Raw)) == "As in the file");
+    CHECK(!timeOutput->itemData(int(TimeOutput::Raw), Qt::ToolTipRole).toString().isEmpty());
+    timeOutput->setCurrentIndex(int(TimeOutput::Raw));
+    CHECK(data.timeOutput() == TimeOutput::Raw);
+    CHECK(onTime());
+    CHECK(outletNamed(data, "Time")->unit().get() == ossia::unit_t{});
+    stack.undo();
+    CHECK(outletNamed(data, "Time")->unit().get() == ossia::parse_pretty_unit("time.ms"));
+
     // The file read again with a new column: the outlets after it keep theirs
     write_file(file, "time,z,a,b\n0,9,1,2\n1,9,2,3\n2,9,3,4\n");
     data.reload();

@@ -53,6 +53,16 @@ void dataset_process::stop()
 
 NodeParams Executor::params(const ProcessModel& proc) noexcept
 {
+  RawTime raw;
+  if(proc.timeOutput() == TimeOutput::Raw)
+  {
+    std::span<const int64_t> times;
+    if(const auto& s = proc.stream())
+      times = s->schema.time.get();
+    else if(const auto& t = proc.table())
+      times = t->time.get();
+    raw = rawTimeFormat(proc.recipe(), times);
+  }
   return NodeParams{
       .interpolation = proc.interpolation(),
       .missing = proc.missing(),
@@ -61,6 +71,8 @@ NodeParams Executor::params(const ProcessModel& proc) noexcept
       .timeOutput = proc.timeOutput(),
       .timeFromFirstRow
       = proc.recipe().timeColumn >= 0 && isAbsolute(proc.recipe().timeUnit),
+      .rawNsPerUnit = raw.nsPerUnit,
+      .rawInt = raw.isInt,
       .maxGap = std::clamp<int64_t>(
           ossia::convert<int>(proc.maxGap().value()), 0, Playback::maxMissingScan)};
 }
@@ -157,6 +169,8 @@ Executor::Executor(ProcessModel& element, const Execution::Context& ctx, QObject
   con(element, &ProcessModel::rowOutputChanged, this, update);
   con(element, &ProcessModel::maxEventsPerTickChanged, this, update);
   con(element, &ProcessModel::timeOutputChanged, this, update);
+  // The unit of the times: what the Time outlet sends as in the file
+  con(element, &ProcessModel::recipeChanged, this, update);
 
   con(element.speed(), &Process::ControlInlet::valueChanged, this,
       [this](const ossia::value& v) {

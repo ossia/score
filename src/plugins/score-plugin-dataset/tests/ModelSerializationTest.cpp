@@ -1444,3 +1444,25 @@ TEST_CASE("Dataset process: grouping is one undo step", "[dataset][serialization
     CHECK(proc->groups() == suggested);
   });
 }
+
+TEST_CASE("Dataset process: the Time outlet as in the file is saved", "[dataset][serialization]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    QObject* owner = new QObject{&doc->model()};
+    ProcessModel proc{TimeVal::fromMsecs(1000.), Id<Process::ProcessModel>{1}, owner};
+    proc.setTimeOutput(TimeOutput::Raw);
+    const Process::ProcessModel& base = proc;
+    const QByteArray json = processJson(base);
+    CHECK(json.contains("\"TimeOutput\":3"));
+    auto a = fromJson(json, doc->context(), owner);
+    REQUIRE(a);
+    CHECK(a->timeOutput() == TimeOutput::Raw);
+    delete a;
+    auto b = fromBytes(score::marshall<DataStream>(base), doc->context(), owner);
+    REQUIRE(b);
+    CHECK(b->timeOutput() == TimeOutput::Raw);
+    delete b;
+  });
+}

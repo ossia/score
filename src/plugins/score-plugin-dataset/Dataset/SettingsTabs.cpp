@@ -350,8 +350,20 @@ SettingsTabs::SettingsTabs(
 
     m_timeOutput = new QComboBox{this};
     m_timeOutput->setObjectName(QStringLiteral("timeOutput"));
-    m_timeOutput->addItems({tr("None"), tr("Milliseconds"), tr("Seconds")});
-    m_timeOutput->setToolTip(tr("Relative to the first row"));
+    // In TimeOutput order
+    m_timeOutput->addItems(
+        {tr("None"), tr("Milliseconds"), tr("Seconds"), tr("As in the file")});
+    m_timeOutput->setItemData(
+        1, tr("Converted to milliseconds, from the first row; the outlet declares ms"),
+        Qt::ToolTipRole);
+    m_timeOutput->setItemData(
+        2, tr("Converted to seconds, from the first row; the outlet declares s"),
+        Qt::ToolTipRole);
+    m_timeOutput->setItemData(
+        3,
+        tr("The file's number in its time unit, as written, no unit declared. Dates "
+           "written as text: seconds since 1970. Rows at the rate: seconds."),
+        Qt::ToolTipRole);
     advForm->addRow(tr("Time outlet"), m_timeOutput);
     connect(m_timeOutput, &QComboBox::currentIndexChanged, this, [this](int i) {
       if(TimeOutput(i) != process().timeOutput())
