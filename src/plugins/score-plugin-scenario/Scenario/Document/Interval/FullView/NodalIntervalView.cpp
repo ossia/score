@@ -49,6 +49,8 @@
 #include <QScopedValueRollback>
 #include <QTimer>
 
+#include <ossia/detail/algorithms.hpp>
+
 #include <wobjectimpl.h>
 
 namespace Scenario
@@ -263,6 +265,18 @@ QRectF NodalIntervalView::visibleRect() const
   const auto viewTopLeft = mapFromScene(v->mapToScene(0, 0));
   const auto viewBottomRight = mapFromScene(v->mapToScene(v->width(), v->height()));
   return QRectF{viewTopLeft, viewBottomRight}.intersected(parentRect);
+}
+
+QRectF NodalIntervalView::shownRect() const
+{
+  const auto parentRect = boundingRect();
+  auto v = getView(*this);
+  if(!v)
+    return parentRect;
+  // Without the view's scroll bars, which visibleRect() counts in: the stored
+  // nodal centers are relative to that
+  const QRect vp = v->viewport()->rect();
+  return mapRectFromScene(v->mapToScene(vp).boundingRect()).intersected(parentRect);
 }
 
 QPointF NodalIntervalView::viewportCenter() const
@@ -480,12 +494,62 @@ bool revealInNodalView(const QGraphicsItem& item)
 
 void NodalIntervalView::showNode(const Process::NodeItem& item)
 {
-  const QRectF visible = visibleRect();
+  showRect([&item] { return item.sceneBoundingRect(); }, false);
+}
+
+void NodalIntervalView::showProcesses(const std::vector<Id<Process::ProcessModel>>& procs)
+{
+  // Instead of the last node added, which would pan the others away
+  m_nodeToShow = nullptr;
+  // Looked up for each node: sorted, for a snippet of many
+  std::vector<int> ids;
+  ids.reserve(procs.size());
+  for(const auto& id : procs)
+    ids.push_back(id.val());
+  std::sort(ids.begin(), ids.end());
+  const auto theirRect = [this, &ids] {
+    QRectF r;
+    for(const Process::NodeItem* node : m_nodeItems)
+      if(std::binary_search(ids.begin(), ids.end(), node->model().id().val()))
+        r = r.isNull() ? node->sceneBoundingRect() : r.united(node->sceneBoundingRect());
+    return r;
+  };
+  if(m_autoCenter)
+  {
+    // Still centered on all of its nodes: zoomed out only if they do not fit
+    const QRectF all = enclosingRect();
+    const QRectF slot = boundingRect();
+    if(all.width() * zoom() > slot.width() || all.height() * zoom() > slot.height())
+      recenter();
+    // Centered in the whole slot, of which the timeline may show only a part
+    // across: done if they are in that part. Up and down, it follows the
+    // slot's height, which may not be laid out yet.
+    const QRectF visible = shownRect();
+    if(const QRectF r = mapRectFromScene(theirRect());
+       r.isEmpty() || (r.left() >= visible.left() && r.right() <= visible.right()))
+      return;
+  }
+  showRect(theirRect, true);
+}
+
+void NodalIntervalView::showRect(const std::function<QRectF()>& sceneRect, bool wholeHeight)
+{
+  QRectF visible = shownRect();
+  if(wholeHeight)
+  {
+    // The timeline may still scroll to what was added: the slot's whole
+    // height, not the part of it the view shows now
+    const QRectF r = boundingRect();
+    visible.setTop(r.top());
+    visible.setBottom(r.bottom());
+  }
   if(visible.isEmpty())
     return;
-  QRectF r = mapRectFromScene(item.sceneBoundingRect());
+  QRectF r = mapRectFromScene(sceneRect());
   if(r.isEmpty() || visible.contains(r))
     return;
+  // Moved to show it: no longer following all the nodes, as after a pan
+  m_autoCenter = false;
 
   if(r.width() > visible.width() || r.height() > visible.height())
   {
@@ -501,7 +565,7 @@ void NodalIntervalView::showNode(const Process::NodeItem& item)
         m_container->pos() + (anchor - m_container->mapToParent(localAnchor)));
     m_zoomLevel = std::log(z) / std::log(g_zoom_base);
     const_cast<IntervalModel&>(m_model).setNodalScale(z);
-    r = mapRectFromScene(item.sceneBoundingRect());
+    r = mapRectFromScene(sceneRect());
   }
 
   // On each axis, pan by the least that brings the node in, leaving a small
@@ -955,7 +1019,9 @@ void NodalIntervalView::zoomTo(double newZoomLevel)
   if(auto v = getView(*this))
   {
     const auto viewTopLeft = mapFromScene(v->mapToScene(0, 0));
-    const auto viewBottomRight = mapFromScene(v->mapToScene(v->width(), v->height()));
+    // The viewport's corner: the view's own includes its scroll bars
+  const QWidget* vp = v->viewport();
+  const auto viewBottomRight = mapFromScene(v->mapToScene(vp->width(), vp->height()));
     const auto visibleRect
         = QRectF{viewTopLeft, viewBottomRight}.intersected(boundingRect());
     anchor = visibleRect.center();

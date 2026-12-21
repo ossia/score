@@ -25,6 +25,7 @@
 #include <Scenario/Document/Event/EventModel.hpp>
 #include <Scenario/Document/Interval/DefaultHeaderDelegate.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
+#include <Scenario/Settings/ScenarioSettingsModel.hpp>
 #include <Scenario/Document/Interval/IntervalHeader.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/Interval/IntervalPresenter.hpp>
@@ -185,7 +186,14 @@ TemporalIntervalPresenter::TemporalIntervalPresenter(
     if(s.smallView())
     {
       createSlot(s.index, m_model.smallView()[s.index]);
-      fitNewNodalSlot(m_model.smallView()[s.index]);
+      if(const auto& slt = m_model.smallView()[s.index]; slt.nodal)
+      {
+        // Slots of a loaded document keep their height: only those added
+        // while the interval is shown are fitted
+        m_fitNewSlot = true;
+        m_toFit.insert(m_toFit.end(), slt.processes.begin(), slt.processes.end());
+        scheduleNodalFit();
+      }
     }
   });
 
@@ -490,47 +498,116 @@ void TemporalIntervalPresenter::createSlot(int pos, const Slot& aSlt)
   }
 }
 
-void TemporalIntervalPresenter::fitNewNodalSlot(const Slot& slt)
+void TemporalIntervalPresenter::scheduleNodalFit()
 {
-  // A nodal slot created for a new effect: as tall as the effect's node, once
-  // the node has computed its size (a moment after it is created), instead of
-  // the default slot height. Slots of a loaded document keep their height:
-  // this is only called for slots added while the interval is shown.
-  if(!slt.nodal || slt.processes.size() != 1)
+  if(std::exchange(m_fitScheduled, true))
     return;
-  auto proc = m_model.processes.find(slt.processes.front());
-  if(proc == m_model.processes.end())
-    return;
+  // After the command: a drop adds its processes one by one, a snippet many
+  QTimer::singleShot(0, this, [this] {
+    m_fitScheduled = false;
+    auto procs = std::exchange(m_toFit, {});
+    const bool newSlot = std::exchange(m_fitNewSlot, false);
+    if(!procs.empty())
+      fitNodalSlot(procs, newSlot);
+  });
+}
 
-  // The size the process has now (right for a pasted one), then each size its
-  // node computes (a new process only has a placeholder size, and the node
-  // goes through a few). It stops following once the slot is resized by
+void TemporalIntervalPresenter::fitNodalSlot(
+    const std::vector<Id<Process::ProcessModel>>& ids, bool newSlot)
+{
+  // By their ids, looked up on each pass: one of them may be removed while
+  // the others are still being laid out.
+  struct Fit
+  {
+    std::vector<Id<Process::ProcessModel>> ids;
+    std::vector<QMetaObject::Connection> conns;
+    std::optional<double> fitted;
+    bool revealPending{};
+    bool stopped{};
+  };
+  auto state = std::make_shared<Fit>();
+  state->ids = ids;
+  const auto stop = [state] {
+    state->stopped = true;
+    for(auto& c : state->conns)
+      QObject::disconnect(c);
+    state->conns.clear();
+  };
+
+  // The size the processes have now (right for pasted ones), then each size
+  // their nodes compute (a new process only has a placeholder size, and the
+  // node goes through a few). It stops following once the slot is resized by
   // something else, or at the user's first press in the view: a node the user
   // resizes must not drag the slot, and the canvas in it, under the cursor.
-  auto fitted = std::make_shared<std::optional<double>>();
-  auto conn = std::make_shared<QMetaObject::Connection>();
-  auto fit = [this, fitted, conn](QSizeF sz) {
+  // Only a slot the drop made is resized, which undoing the drop removes; in
+  // an existing slot the canvas zooms out to show the nodes instead.
+  const auto fit = [this, state, stop, newSlot] {
+    if(state->stopped)
+      return;
     const auto& sv = m_model.smallView();
     const auto it = ossia::find_if(sv, [](const Slot& s) { return s.nodal; });
-    if(it == sv.end() || (*fitted && it->height != **fitted))
+    // Not laid out yet: the next pass. Gone, or resized since: done.
+    if(it == sv.end() ? state->fitted.has_value()
+                      : state->fitted && it->height != *state->fitted)
     {
-      QObject::disconnect(*conn);
+      stop();
       return;
     }
-    if(sz.isEmpty())
+    if(it == sv.end())
       return;
-    constexpr double titleHeight = Process::NodeItemGeometry::TitleHeight;
-    static constexpr double margin = 12.;
-    const double h = sz.height() + titleHeight + 2. * margin;
-    const_cast<IntervalModel&>(m_model).setSlotHeight(
-        SlotId{std::size_t(it - sv.begin()), Slot::SmallView}, h);
-    *fitted = it->height;
+    QRectF nodes;
+    for(const auto& id : state->ids)
+      if(auto p = m_model.processes.find(id);
+         p != m_model.processes.end() && !p->size().isEmpty())
+        nodes = nodes.isNull() ? QRectF{p->position(), p->size()}
+                               : nodes.united(QRectF{p->position(), p->size()});
+    if(nodes.isEmpty())
+      return;
+
+    // At once, before the canvas is laid out for the node's new size
+    if(newSlot)
+    {
+      constexpr double titleHeight = Process::NodeItemGeometry::TitleHeight;
+      static constexpr double margin = 12.;
+      const double wanted = nodes.height() + titleHeight + 2. * margin;
+      // Not taller than most of the view: past that, the canvas zooms out
+      double tallest
+          = context().app.settings<Scenario::Settings::Model>().getSlotHeight();
+      if(auto v = getView(*m_view))
+        tallest = std::max(tallest, 0.6 * v->viewport()->height());
+      const double h = std::min(wanted, tallest);
+      if(h != it->height)
+        const_cast<IntervalModel&>(m_model).setSlotHeight(
+            SlotId{std::size_t(it - sv.begin()), Slot::SmallView}, h);
+    }
+    state->fitted = it->height;
+
+    // The nodes in view, the canvas zoomed out if they do not fit. After the
+    // slot is laid out at its new height, and after each node asked to be
+    // shown on its own; once for the changes that come together, as a node
+    // signals its size and position several times as it is laid out.
+    if(std::exchange(state->revealPending, true))
+      return;
+    QTimer::singleShot(0, this, [this, state] {
+      state->revealPending = false;
+      if(state->stopped)
+        return;
+      for(const SlotPresenter& slot : m_slots)
+        if(auto nodal = slot.getNodalSlot(); nodal && nodal->view)
+          nodal->view->showProcesses(state->ids);
+    });
   };
-  fit(proc->size());
-  *conn = connect(&*proc, &Process::ProcessModel::sizeChanged, this, fit);
+  fit();
+  state->conns.reserve(2 * ids.size());
+  for(const auto& id : ids)
+    if(auto p = m_model.processes.find(id); p != m_model.processes.end())
+    {
+      state->conns.push_back(connect(&*p, &Process::ProcessModel::sizeChanged, this, fit));
+      state->conns.push_back(
+          connect(&*p, &Process::ProcessModel::positionChanged, this, fit));
+    }
   if(auto v = getView(*m_view))
-    new score::FirstUserInput{
-        v->viewport(), this, [conn] { QObject::disconnect(*conn); }};
+    new score::FirstUserInput{v->viewport(), this, stop};
 }
 
 void TemporalIntervalPresenter::createCollapsedSlot(int pos, const Slot& slt)
@@ -1237,8 +1314,21 @@ void TemporalIntervalPresenter::on_defaultDurationChanged(const TimeVal& val)
   }
 }
 
-void TemporalIntervalPresenter::on_processesChanged(const Process::ProcessModel&)
+void TemporalIntervalPresenter::on_processesChanged(const Process::ProcessModel& proc)
 {
+  // An effect added to the nodal slot: shown with the others added with it
+  const bool droppedInCanvas = ossia::any_of(m_slots, [](const SlotPresenter& slot) {
+    auto nodal = slot.getNodalSlot();
+    return nodal && nodal->view && nodal->view->dropping();
+  });
+  if(!droppedInCanvas && (proc.flags() & Process::ProcessFlags::TimeIndependent)
+     && m_model.processes.find(proc.id()) != m_model.processes.end()
+     && !ossia::contains(m_toFit, proc.id()))
+  {
+    m_toFit.push_back(proc.id());
+    scheduleNodalFit();
+  }
+
   if(m_model.smallViewVisible())
   {
     m_header->setState(IntervalHeader::State::RackShown);

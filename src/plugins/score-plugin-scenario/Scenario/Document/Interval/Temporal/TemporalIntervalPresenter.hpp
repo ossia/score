@@ -89,10 +89,18 @@ private:
   void setHeaderWidth(const LayerSlotPresenter& slot, double w);
   void setHeaderWidth(const NodalSlotPresenter& slot, double w);
   void createNodalSlot();
-  void fitNewNodalSlot(const Slot& slt);
+  //! The nodal slot fitted to the nodes of `procs` a moment from now, once
+  //! the command adding them is done: a new slot as tall as they need, one
+  //! that held nodes already at least as tall.
+  void fitNodalSlot(const std::vector<Id<Process::ProcessModel>>& procs, bool newSlot);
+  void scheduleNodalFit();
 
-  bool m_handles{true};
+  //! The processes added since the last fit, for the next one
+  std::vector<Id<Process::ProcessModel>> m_toFit;
   int m_layoutsThisPass{};
   bool m_layoutPending{};
+  bool m_handles{true};
+  bool m_fitScheduled{false};
+  bool m_fitNewSlot{false};
 };
 }

@@ -1,6 +1,8 @@
 // Integration test: dropping an effect (a time-independent process) on an
 // interval of a scenario creates a nodal slot for it. The node shows up
-// centered in that slot, and the slot is as tall as the node.
+// centered in that slot, and the slot is as tall as the node. The nodes of a
+// snippet dropped on an interval all show in its nodal slot, whether it is
+// new or held nodes already.
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -21,6 +23,9 @@
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
+#include <Scenario/Library/Snippets.hpp>
+
+#include <Effect/EffectLayer.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
@@ -29,6 +34,7 @@
 #include <core/document/Document.hpp>
 
 #include <QApplication>
+#include <QTemporaryDir>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -77,11 +83,11 @@ const auto effect_key
 const auto float_key
     = UuidKey<Process::ProcessModel>{"ee3a50c0-a202-4f51-a26d-be57a939997d"};
 
-Scenario::IntervalModel& newInterval(score::Document& doc)
+Scenario::IntervalModel& newInterval(score::Document& doc, double msecs = 10000.)
 {
   auto& scenar = score::test::base_scenario(doc);
   auto create = new Scenario::Command::CreateInterval_State_Event_TimeSync{
-      scenar, scenar.states.begin()->id(), TimeVal::fromMsecs(10000), 0.1, false};
+      scenar, scenar.states.begin()->id(), TimeVal::fromMsecs(msecs), 0.1, false};
   const auto id = create->createdInterval();
   CommandDispatcher<>{doc.context().commandStack}.submit(create);
   score::test::settle();
@@ -172,6 +178,99 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "A snippet dropped on an interval shows all its nodes in the nodal slot",
+    "[integration][nodal][gui][snippets]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    // Two effects, one under the other, saved as a snippet
+    auto& source = newInterval(*doc);
+    auto first = dropEffect(*doc, source, effect_key);
+    if(!first)
+      SKIP("avnd Counter not built");
+    Scenario::Command::Macro m{
+        new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+    auto second = m.createProcessInNewSlot(source, effect_key, {}, QPointF{});
+    REQUIRE(second);
+    m.commit();
+    run_events_for(300);
+    first->setPosition({0., 0.});
+    second->setPosition({0., first->size().height() + 300.});
+    JSONReader r;
+    r.stream.StartObject();
+    Process::copyProcesses(r, {first, second}, doc->context());
+    r.stream.EndObject();
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const auto file = Scenario::writeSnippet(r.toByteArray(), dir.path(), "Pair", nullptr);
+    REQUIRE(file);
+
+    // Every node of the interval within the part of its slot the view shows
+    // The nodes of the interval's processes but `before`
+    const auto allShown = [&](score::Document& target, Scenario::IntervalModel& itv,
+                              const Process::ProcessModel* before = nullptr) {
+      bool ok = !itv.processes.empty();
+      for(auto& proc : itv.processes)
+      {
+        if(&proc == before)
+          continue;
+        auto nodal = nodalViewOf(target, proc);
+        REQUIRE(nodal);
+        auto node = nodeOf(*nodal, proc);
+        REQUIRE(node);
+        // In the slot, and across in the part of it the view shows (the
+        // timeline scrolls to what was added)
+        const QRectF nodeRect = node->sceneBoundingRect();
+        const QRectF slot = nodal->sceneBoundingRect();
+        const QRectF visible = visibleSlot(target, *nodal);
+        const QRectF area{visible.left(), slot.top(), visible.width(), slot.height()};
+        INFO("node " << nodeRect.x() << "," << nodeRect.y() << " " << nodeRect.width() << "x"
+                     << nodeRect.height() << " in " << area.x() << "," << area.y() << " "
+                     << area.width() << "x" << area.height());
+        const bool in = area.adjusted(-1, -1, 1, 1).contains(nodeRect);
+        CHECK(in);
+        ok = ok && in;
+      }
+      return ok;
+    };
+
+    // In another document: a scenario's start state begins one interval only
+    auto target = score::test::new_document(app);
+    REQUIRE(target);
+    auto& itv = newInterval(*target);
+
+    SECTION("in a new slot")
+    {
+      REQUIRE(Scenario::insertSnippetInInterval(target->context(), itv, QPointF{}, *file));
+      run_events_for(300);
+      REQUIRE(itv.processes.size() == 2);
+      CHECK(allShown(*target, itv));
+    }
+
+    SECTION("in a slot with a node already")
+    {
+      // The view brings in what was dropped, as for a single node
+      auto already = dropEffect(*target, itv, effect_key);
+      REQUIRE(already);
+      const auto nodalSlot = [&]() -> const Scenario::Slot& {
+        auto& sv = itv.smallView();
+        return *std::find_if(sv.begin(), sv.end(), [](auto& s) { return s.nodal; });
+      };
+      const double height = nodalSlot().height;
+      REQUIRE(Scenario::insertSnippetInInterval(
+          target->context(), itv, QPointF{0., 200.}, *file));
+      run_events_for(300);
+      REQUIRE(itv.processes.size() == 3);
+      CHECK(allShown(*target, itv, already));
+      // The slot is the user's: the canvas zooms out instead, the drop's
+      // undo has no height to give back
+      CHECK(nodalSlot().height == height);
+    }
+  });
+}
+
+TEST_CASE(
     "Once the user acts in the view, a node changing size leaves the canvas where it is",
     "[integration][nodal][gui]")
 {
@@ -189,8 +288,16 @@ TEST_CASE(
 
     // A new node settling on its size: the canvas follows it.
     const QSizeF sz = proc->size();
-    proc->setSize(QSizeF{sz.width() + 100., sz.height() + 60.});
-    run_events_for(50);
+    // Followed: the slot grows to it, or the canvas zooms out
+    const auto followed = [&] {
+      auto& sv = itv.smallView();
+      return std::pair{
+          std::find_if(sv.begin(), sv.end(), [](auto& s) { return s.nodal; })->height,
+          nodal->zoom()};
+    };
+    const auto fitted = followed();
+    proc->setSize(QSizeF{sz.width() + 600., sz.height() + 400.});
+    REQUIRE(score::test::wait_until([&] { return followed() != fitted; }, 3000));
     const double followedScale = nodal->zoom();
 
     // The user presses in the view (to resize the node, say): from then on the
@@ -555,5 +662,80 @@ TEST_CASE(
     REQUIRE(itv.processes.size() == 2);
     CHECK(nodal->zoom() == Approx(scaleBefore));
     CHECK(nodal->nodeContainer().pos() == posBefore);
+  });
+}
+
+TEST_CASE(
+    "Nodes dropped together on a box wider than the view are shown in the part the view shows",
+    "[integration][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    // Far longer than the view. Two in one drop, as a snippet's: shown
+    // together, not each on its own.
+    // Side by side, wider apart than the view shows of the box but not than
+    // the box: zoomed out for the part shown, not for the whole box.
+    auto& itv = newInterval(*doc, 1000. * 1000.);
+    auto already = dropEffect(*doc, itv, effect_key);
+    if(!already)
+      SKIP("avnd Counter not built");
+    Scenario::Command::Macro m{new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+    auto first = m.createProcess(itv, effect_key, {}, QPointF{0., 0.});
+    REQUIRE(first);
+    auto second = m.createProcess(itv, effect_key, {}, QPointF{3000., 0.});
+    REQUIRE(second);
+    m.commit();
+    run_events_for(300);
+    auto nodal = nodalViewOf(*doc, *first);
+    REQUIRE(nodal);
+    const QRectF visible = visibleSlot(*doc, *nodal);
+    REQUIRE(visible.width() < nodal->sceneBoundingRect().width() / 2.);
+    REQUIRE(nodal->sceneBoundingRect().width() > 3500.);
+    INFO("visible " << visible.x() << "," << visible.y() << " " << visible.width() << "x"
+                    << visible.height());
+    for(auto proc : {first, second})
+    {
+      auto node = nodeOf(*nodal, *proc);
+      REQUIRE(node);
+      INFO("node " << node->sceneBoundingRect().x() << "," << node->sceneBoundingRect().y());
+      CHECK(visible.left() - 1 <= node->sceneBoundingRect().left());
+      CHECK(node->sceneBoundingRect().right() <= visible.right() + 1);
+    }
+  });
+}
+
+#include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
+
+TEST_CASE(
+    "A process removed while the nodes of its drop are being fitted is left out",
+    "[integration][nodal][gui][snippets]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    auto& itv = newInterval(*doc);
+    // Two in one drop, the fit of which follows them as they are laid out
+    Scenario::Command::Macro m{new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+    auto first = m.createProcessInNewSlot(itv, effect_key, {}, QPointF{});
+    if(!first)
+      SKIP("avnd Counter not built");
+    auto second = m.createProcess(itv, effect_key, {}, QPointF{0., 300.});
+    REQUIRE(second);
+    m.commit();
+    // Removed before the fit has run, then the other one moves: the fit must
+    // not reach the one removed (run under ASAN to see it)
+    CommandDispatcher<>{doc->context().commandStack}
+        .submit<Scenario::Command::RemoveProcessFromInterval>(itv, first->id());
+    score::test::settle();
+    second->setPosition({50., 400.});
+    second->setSize(second->size() + QSizeF{40., 40.});
+    run_events_for(300);
+    REQUIRE(itv.processes.size() == 1);
+    auto nodal = nodalViewOf(*doc, *second);
+    REQUIRE(nodal);
+    auto node = nodeOf(*nodal, *second);
+    REQUIRE(node);
+    CHECK(visibleSlot(*doc, *nodal).adjusted(-1, -1, 1, 1).contains(node->sceneBoundingRect()));
   });
 }
