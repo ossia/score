@@ -278,6 +278,13 @@ std::optional<int64_t> toNanoseconds(double v, TimeFormat f) noexcept
 {
   if(!ossia::safe_isfinite(v))
     return std::nullopt;
+  if(f.unit == TimeUnit::CompactDate)
+  {
+    // The digits of a whole number
+    if(v != std::floor(v) || v < 0. || v >= 1e15)
+      return std::nullopt;
+    return toNanoseconds(int64_t(v), f);
+  }
   if(f.unit == TimeUnit::SampleIndex)
   {
     if(!validRate(f.rate))
@@ -289,6 +296,16 @@ std::optional<int64_t> toNanoseconds(double v, TimeFormat f) noexcept
 
 std::optional<int64_t> toNanoseconds(int64_t v, TimeFormat f) noexcept
 {
+  if(f.unit == TimeUnit::CompactDate)
+  {
+    if(v < 0)
+      return std::nullopt;
+    char buf[24];
+    auto [p, ec] = std::to_chars(buf, buf + sizeof(buf), v);
+    if(ec != std::errc{})
+      return std::nullopt;
+    return parseCompactDate({buf, std::size_t(p - buf)});
+  }
   if(f.unit == TimeUnit::SampleIndex)
   {
     if(!validRate(f.rate))
@@ -318,9 +335,24 @@ std::optional<int64_t> toNanoseconds(int64_t v, TimeFormat f) noexcept
 std::optional<int64_t> parseIso8601(std::string_view str) noexcept
 {
   cursor c{trim(str)};
-  int y{}, mo{}, d{};
-  if(!c.digits(4, y) || !c.eat('-') || !c.digits(2, mo) || !c.eat('-')
-     || !c.digits(2, d))
+  int y{}, mo{1}, d{1};
+  if(!c.digits(4, y))
+    return std::nullopt;
+  // Reduced forms: "2024" and "2024-03", from their first day
+  const bool year = c.done();
+  if(!year && (!c.eat('-') || !c.digits(2, mo)))
+    return std::nullopt;
+  if(c.done())
+  {
+    if(mo < 1 || mo > 12)
+      return std::nullopt;
+    int64_t ns{};
+    if(detail::mul_overflow(
+           days_from_civil(y, mo, 1) * 86400, int64_t(1'000'000'000), &ns))
+      return std::nullopt;
+    return ns;
+  }
+  if(!c.eat('-') || !c.digits(2, d))
     return std::nullopt;
   if(mo < 1 || mo > 12 || d < 1 || unsigned(d) > days_in_month(y, mo))
     return std::nullopt;
@@ -396,6 +428,32 @@ std::optional<int64_t> parseIso8601(std::string_view str) noexcept
   return ns;
 }
 
+std::optional<int64_t> parseCompactDate(std::string_view str) noexcept
+{
+  cursor c{trim(str)};
+  const auto n = c.s.size();
+  if(n != 8 && n != 10 && n != 12 && n != 14)
+    return std::nullopt;
+  int y{}, mo{}, d{}, h{}, mi{}, sec{};
+  if(!c.digits(4, y) || !c.digits(2, mo) || !c.digits(2, d))
+    return std::nullopt;
+  if(n >= 10 && !c.digits(2, h))
+    return std::nullopt;
+  if(n >= 12 && !c.digits(2, mi))
+    return std::nullopt;
+  if(n >= 14 && !c.digits(2, sec))
+    return std::nullopt;
+  if(y < 1000 || mo < 1 || mo > 12 || d < 1 || unsigned(d) > days_in_month(y, mo)
+     || h > 23 || mi > 59 || sec > 60)
+    return std::nullopt;
+  const int64_t secs = days_from_civil(y, mo, d) * 86400 + int64_t(h) * 3600
+                       + int64_t(mi) * 60 + sec;
+  int64_t ns{};
+  if(detail::mul_overflow(secs, int64_t(1'000'000'000), &ns))
+    return std::nullopt;
+  return ns;
+}
+
 bool parseNumber(std::string_view s, double& out, bool& integral) noexcept
 {
   s = trim(s);
@@ -435,6 +493,8 @@ std::optional<int64_t> parseTime(std::string_view s, TimeFormat f) noexcept
   s = trim(s);
   if(s.empty())
     return std::nullopt;
+  if(f.unit == TimeUnit::CompactDate)
+    return parseCompactDate(s);
 
   if(f.unit != TimeUnit::Iso8601)
   {
@@ -532,15 +592,53 @@ bool looksLikeSampleIndex(std::span<const std::string> cells) noexcept
   return n >= 2;
 }
 
+namespace
+{
+//! Every cell a compact date of one length
+bool compactDates(std::span<const std::string> cells) noexcept
+{
+  std::size_t length = 0, n = 0;
+  for(const auto& cell : cells)
+  {
+    if(isMissingMarker(cell))
+      continue;
+    const auto s = trim(cell);
+    if((length != 0 && s.size() != length) || !parseCompactDate(s))
+      return false;
+    length = s.size();
+    n++;
+  }
+  return n > 0;
+}
+
+//! Every cell four digits: years, when the file wrote them as text
+bool yearsAsText(std::span<const std::string> cells) noexcept
+{
+  std::size_t n = 0;
+  for(const auto& cell : cells)
+  {
+    if(isMissingMarker(cell))
+      continue;
+    const auto s = trim(cell);
+    if(s.size() != 4 || !std::ranges::all_of(s, [](char c) { return c >= '0' && c <= '9'; }))
+      return false;
+    n++;
+  }
+  return n > 0;
+}
+}
+
 TimeUnit suggestTimeUnit(
-    std::string_view name, std::span<const std::string> cells, bool* ambiguous) noexcept
+    std::string_view name, std::span<const std::string> cells, bool* ambiguous,
+    bool text) noexcept
 {
   if(ambiguous)
     *ambiguous = false;
 
   std::size_t numbers = 0, dates = 0;
   double first{}, prev{};
-  bool increasing = true;
+  // In order, either way: files are also written newest first
+  bool increasing = true, decreasing = true;
   for(const auto& cell : cells)
   {
     if(isMissingMarker(cell))
@@ -553,6 +651,8 @@ TimeUnit suggestTimeUnit(
         first = d;
       else if(d < prev)
         increasing = false;
+      else if(d > prev)
+        decreasing = false;
       prev = d;
       numbers++;
     }
@@ -561,15 +661,18 @@ TimeUnit suggestTimeUnit(
       dates++;
     }
   }
+  const bool ordered = increasing || decreasing;
 
   if(dates > 0 && dates >= numbers)
+    return TimeUnit::Iso8601;
+  if(text && yearsAsText(cells))
     return TimeUnit::Iso8601;
 
   // A unit in the name is the unit: the magnitude only tells a date since
   // the epoch (from about 1973 on) from a time since the start
   if(const auto named = unitFromName(name))
   {
-    if(*named != TimeUnit::SampleIndex && numbers > 0 && increasing
+    if(*named != TimeUnit::SampleIndex && numbers > 0 && ordered
        && std::abs(first) * double(scale(*named)) >= 1e17)
     {
       switch(*named)
@@ -589,7 +692,10 @@ TimeUnit suggestTimeUnit(
     return *named;
   }
 
-  if(numbers > 0 && increasing)
+  if(numbers > 0 && compactDates(cells))
+    return TimeUnit::CompactDate;
+
+  if(numbers > 0 && ordered)
   {
     const double m = std::abs(first);
     if(m >= 1e17)
@@ -821,51 +927,80 @@ Probe probeFromTable(const Table& t, const QString& format)
     for(int64_t r = 0; r < rows; r++)
       cells.push_back(p.preview[r][c]);
   };
+  // Cells the file wrote as text: "1749" there is a year, not a number
+  const auto text = [&](int c) {
+    return t.columns[c].storage == Storage::Generic
+           && t.columns[c].type == ossia::val_type::STRING;
+  };
   const int tc = suggestTimeColumn(
       int(n), [&](int c) -> std::string_view { return t.columns[c].name; },
       [&](int c, std::vector<std::string>& out) {
     column_cells(c);
     out = cells;
-  });
+  }, true, text);
   if(tc >= 0)
   {
     column_cells(tc);
     p.suggested.timeColumn = tc;
-    p.suggested.timeUnit = suggestTimeUnit(p.names[tc], cells);
-    p.timeUnitAmbiguous = timeUnitAmbiguous(p.names[tc], cells);
+    p.suggested.timeUnit = suggestTimeUnit(p.names[tc], cells, nullptr, text(tc));
+    p.timeUnitAmbiguous = p.suggested.timeUnit != TimeUnit::Iso8601
+                          && timeUnitAmbiguous(p.names[tc], cells);
   }
   return p;
 }
 
 int suggestTimeColumn(
     int columns, const std::function<std::string_view(int)>& name,
-    const std::function<void(int, std::vector<std::string>&)>& cells, bool byName)
+    const std::function<void(int, std::vector<std::string>&)>& cells, bool byName,
+    const std::function<bool(int)>& text)
 {
   std::vector<std::string> c;
   // A column named "Time" may hold times of day, "00:00", that are no time
   // the rows can be read with: the file would not be read at all
-  const auto someTime = [&](std::string_view n) {
-    const TimeFormat f{suggestTimeUnit(n, c), 1.};
+  const auto isText = [&](int i) { return text && text(i); };
+  // How many distinct times the probed cells hold: none, not a time column.
+  // Of several, the finest wins: "Date" of days is no time for rows a
+  // quarter of an hour apart next to "Date - Heure".
+  std::vector<int64_t> seen;
+  const auto distinctTimes = [&](std::string_view n, int i) {
+    const TimeFormat f{suggestTimeUnit(n, c, nullptr, isText(i)), 1.};
+    seen.clear();
     for(const auto& cell : c)
-      if(!isMissingMarker(cell) && parseTime(cell, f))
-        return true;
-    return false;
+      if(!isMissingMarker(cell))
+        if(auto t = parseTime(cell, f))
+          seen.push_back(*t);
+    std::sort(seen.begin(), seen.end());
+    return int(std::unique(seen.begin(), seen.end()) - seen.begin());
   };
+  int best = -1, bestCount = 0;
   if(byName)
     for(int i = 0; i < columns; i++)
       if(looksLikeTimeColumn(name(i)))
       {
         cells(i, c);
-        if(someTime(name(i)))
-          return i;
+        if(const int k = distinctTimes(name(i), i); k > bestCount)
+        {
+          best = i;
+          bestCount = k;
+        }
       }
+  if(best >= 0)
+    return best;
   for(int i = 0; i < columns; i++)
   {
     cells(i, c);
-    if(!c.empty() && suggestTimeUnit({}, c) == TimeUnit::Iso8601 && someTime({}))
-      return i;
+    if(c.empty())
+      continue;
+    const auto u = suggestTimeUnit({}, c, nullptr, isText(i));
+    if(u != TimeUnit::Iso8601 && u != TimeUnit::CompactDate)
+      continue;
+    if(const int k = distinctTimes({}, i); k > bestCount)
+    {
+      best = i;
+      bestCount = k;
+    }
   }
-  return -1;
+  return best;
 }
 
 bool timeUnitAmbiguous(std::string_view name, std::span<const std::string> cells) noexcept

@@ -110,6 +110,8 @@ private:
   //! choice: from a probe of the referenced file.
   std::vector<std::string> m_fileColumns;
   std::vector<std::vector<std::string>> m_preview;
+  //! The types of the columns of the file, as probed
+  std::vector<ossia::val_type> m_fileTypes;
   //! What the probe was asked of: a file, as it was, read with these settings
   struct ProbeKey
   {

@@ -1127,6 +1127,9 @@ TEST_CASE("Dataset settings: sections, the rate where it applies, a real column 
         REQUIRE(waitFor([&] { return data.status() != ProcessModel::Status::Loading; }));
         CHECK(shown(rate) == (TimeUnit(u) == TimeUnit::SampleIndex));
       }
+      // Seconds again: the last unit, compact dates, does not read "0"
+      unit->setCurrentIndex(unit->findData(int(TimeUnit::Seconds)));
+      waitLoaded(data);
       // No time column: the rows at a rate, and no unit
       column->setCurrentIndex(column->findData(-1));
       waitLoaded(data);

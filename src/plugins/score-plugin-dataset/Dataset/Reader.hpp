@@ -29,11 +29,16 @@ namespace Dataset
 SCORE_PLUGIN_DATASET_EXPORT
 QString budgetError(const detail::DecodeBudget& b);
 
-//! How the cells of the time column are read. The Epoch units and Iso8601 are
-//! absolute dates; the others are durations from the start of the recording.
+//! How the cells of the time column are read. The Epoch units, Iso8601 and
+//! CompactDate are absolute dates; the others are durations from the start
+//! of the recording.
 //! SampleIndex: whole numbers counting samples at Recipe::rate per second,
-//! with gaps where samples are not in the file. Saved as its number: new
-//! units go at the end.
+//! with gaps where samples are not in the file.
+//! Iso8601: "2024-03-01T12:30:00Z" and its shorter forms, down to "2024-03"
+//! and "2024" (parseIso8601).
+//! CompactDate: dates as digits without separators, numbers or text, UTC:
+//! YYYYMMDD, YYYYMMDDHH, YYYYMMDDHHMM, YYYYMMDDHHMMSS (parseCompactDate).
+//! Saved as its number: new units go at the end.
 enum class TimeUnit : uint8_t
 {
   Seconds,
@@ -45,12 +50,14 @@ enum class TimeUnit : uint8_t
   EpochMicroseconds,
   EpochNanoseconds,
   Iso8601,
-  SampleIndex
+  SampleIndex,
+  CompactDate
 };
-inline constexpr TimeUnit lastTimeUnit = TimeUnit::SampleIndex;
+inline constexpr TimeUnit lastTimeUnit = TimeUnit::CompactDate;
 constexpr bool isAbsolute(TimeUnit u) noexcept
 {
-  return u >= TimeUnit::EpochSeconds && u <= TimeUnit::Iso8601;
+  return (u >= TimeUnit::EpochSeconds && u <= TimeUnit::Iso8601)
+         || u == TimeUnit::CompactDate;
 }
 
 //! Saved with the file reference: reading the file again with it gives the
@@ -176,10 +183,18 @@ SCORE_PLUGIN_DATASET_EXPORT
 std::optional<int64_t> toNanoseconds(int64_t v, TimeFormat f) noexcept;
 
 //! ISO-8601 date as nanoseconds since the Unix epoch: "2024-03-01",
-//! "2024-03-01T12:30:00", "2024-03-01 12:30:00.125", with "Z" or "+02:00".
+//! "2024-03-01T12:30:00", "2024-03-01 12:30:00.125", with "Z" or "+02:00";
+//! the reduced forms "2024-03" (its first day) and "2024" (its first day).
 //! A date without offset is taken as UTC.
 SCORE_PLUGIN_DATASET_EXPORT
 std::optional<int64_t> parseIso8601(std::string_view s) noexcept;
+
+//! A date written as digits only, UTC, as nanoseconds since the Unix epoch:
+//! YYYYMMDD (8 digits), YYYYMMDDHH (10), YYYYMMDDHHMM (12) or YYYYMMDDHHMMSS
+//! (14), years 1000 to 9999. Each field must be valid: month 1-12, a day of
+//! that month, hour 0-23, minute 0-59, second 0-60.
+SCORE_PLUGIN_DATASET_EXPORT
+std::optional<int64_t> parseCompactDate(std::string_view s) noexcept;
 
 //! The error of a stream whose rows go back in time while its recipe sorts
 //! them: what the process looks for to offer the file order instead.
@@ -215,16 +230,23 @@ bool looksLikeSampleIndex(std::span<const std::string> cells) noexcept;
 /**
  * @brief The unit of a time column, from its name and first cells.
  *
- * ISO dates give Iso8601. Increasing numbers around 1e9 suggest epoch
- * seconds, 1e12 epoch milliseconds, 1e15 epoch microseconds and 1e18 epoch
- * nanoseconds. Otherwise a unit in the name ("t_ms", "time (us)",
- * "sample_index") or seconds.
- * @p ambiguous is set when nothing but the default decided.
+ * In this order:
+ * - ISO dates give Iso8601 ("2024-03-01", "1749-01"); with @p text, cells
+ *   that are the file's text, also years alone ("1749").
+ * - A unit in the name ("t_ms", "time (us)", "sample_index"): that unit, an
+ *   epoch one when the numbers are dates (from about 1973 on).
+ * - Every cell a compact date of the same length (parseCompactDate):
+ *   CompactDate ("18690101", "2016010100").
+ * - Numbers in order, increasing or decreasing: around 1e9 epoch seconds,
+ *   1e12 epoch milliseconds, 1e15 epoch microseconds, 1e18 epoch
+ *   nanoseconds.
+ * - Seconds, and @p ambiguous is set: nothing but the default decided.
+ * Missing cells are passed over.
  */
 SCORE_PLUGIN_DATASET_EXPORT
 TimeUnit suggestTimeUnit(
     std::string_view name, std::span<const std::string> cells,
-    bool* ambiguous = nullptr) noexcept;
+    bool* ambiguous = nullptr, bool text = false) noexcept;
 
 //! "speed (m/s)" or "speed [m/s]" -> "speed" and "m/s".
 SCORE_PLUGIN_DATASET_EXPORT
@@ -378,14 +400,15 @@ Probe probeFromTable(const Table& t, const QString& format);
 
 //! The time column a probe suggests, among @p columns columns: the first
 //! named like one (looksLikeTimeColumn) of which a probed cell is a time in
-//! the unit suggestTimeUnit gives, else the first of ISO dates. @p name and
-//! @p cells give a column's name, with its unit, and its probed cells. -1:
-//! none.
+//! the unit suggestTimeUnit gives, else the first of dates (ISO or compact,
+//! every probed cell one). @p name and @p cells give a column's name, with
+//! its unit, and its probed cells; @p text, whether its cells are text in
+//! the file (suggestTimeUnit). -1: none.
 SCORE_PLUGIN_DATASET_EXPORT
 int suggestTimeColumn(
     int columns, const std::function<std::string_view(int)>& name,
     const std::function<void(int, std::vector<std::string>&)>& cells,
-    bool byName = true);
+    bool byName = true, const std::function<bool(int)>& text = {});
 
 //! The unit suggestTimeUnit gives these cells is a guess, and the cells are
 //! whole numbers: seconds, milliseconds and frame counts all look alike.

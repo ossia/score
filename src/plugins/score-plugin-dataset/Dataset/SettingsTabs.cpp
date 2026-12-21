@@ -243,7 +243,9 @@ SettingsTabs::SettingsTabs(
         for(const auto& row : m_preview)
           if(tc < std::ssize(row))
             cells.push_back(row[tc]);
-        r.timeUnit = suggestTimeUnit(m_fileColumns[tc], cells);
+        const bool text = tc < std::ssize(m_fileTypes)
+                          && m_fileTypes[tc] == ossia::val_type::STRING;
+        r.timeUnit = suggestTimeUnit(m_fileColumns[tc], cells, nullptr, text);
       }
       submitRecipe(std::move(r));
     });
@@ -822,6 +824,7 @@ void SettingsTabs::probeFileColumns()
     ++m_probeToken;
     m_probing = false;
     m_fileColumns.clear();
+    m_fileTypes.clear();
     m_preview.clear();
   };
   if(p.storage() != StorageMode::Reference || p.source().isEmpty())
@@ -847,6 +850,7 @@ void SettingsTabs::probeFileColumns()
   if(key.path != m_probeKey.path)
   {
     m_fileColumns.clear();
+    m_fileTypes.clear();
     m_preview.clear();
   }
   m_probeKey = key;
@@ -871,10 +875,12 @@ void SettingsTabs::probeFileColumns()
         return;
       self->m_probing = false;
       self->m_fileColumns.clear();
+      self->m_fileTypes.clear();
       self->m_preview.clear();
       if(probe)
       {
         self->m_fileColumns = std::move(probe->names);
+        self->m_fileTypes = std::move(probe->types);
         self->m_preview = std::move(probe->preview);
       }
       self->updateRecipe();
