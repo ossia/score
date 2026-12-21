@@ -50,6 +50,8 @@
 #include <Library/ProcessWidget.hpp>
 #include <LocalTree/ScriptableReference.hpp>
 
+#include <score/model/Skin.hpp>
+#include <QTimer>
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/actions/ActionManager.hpp>
 #include <score/actions/Toolbar.hpp>
@@ -343,6 +345,20 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
     setupDocumentTools();
   }
 
+  // The canvas' items are laid out for the skin's fonts, and keep copies of
+  // its pixmaps, when they are made: with another skin, they are made again.
+  // Once the changes settle: a colour dragged in the skin editor changes the
+  // skin at every step.
+  m_skinRelayout.setSingleShot(true);
+  m_skinRelayout.setInterval(250);
+  connect(&m_skinRelayout, &QTimer::timeout, this, [this] {
+    // Not while the document closes: its interval may be gone already
+    if(displayedElements.hasInterval())
+      switchMode(isNodal());
+  });
+  con(score::Skin::instance(), &score::Skin::changed, this,
+      [this] { m_skinRelayout.start(); });
+
   setDisplayedInterval(&model().baseInterval());
   QTimer::singleShot(0, this, [this] {
     // Only re-applies the handles to the laid-out view: nothing the user did,
@@ -407,10 +423,10 @@ void ScenarioDocumentPresenter::recenter()
 }
 
 void ScenarioDocumentPresenter::setNodalMode(bool nodal)
+{
   // Chosen: kept as it is from now on
   if(displayedElements.hasInterval())
     displayedInterval().setViewModeSettled();
-{
   if(nodal != isNodal())
     switchMode(nodal);
 }

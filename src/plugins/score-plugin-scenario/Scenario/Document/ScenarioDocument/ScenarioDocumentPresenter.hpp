@@ -18,6 +18,7 @@
 #include <ossia/detail/variant.hpp>
 
 #include <QPointer>
+#include <QTimer>
 #include <QPoint>
 #include <QRect>
 
