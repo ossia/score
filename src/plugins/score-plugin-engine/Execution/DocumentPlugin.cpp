@@ -6,6 +6,8 @@
 
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
+#include <Process/ExecutionTransaction.hpp>
+
 #include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Document/BaseScenario/BaseScenario.hpp>
 #include <Scenario/Document/Event/EventExecution.hpp>
@@ -565,12 +567,33 @@ std::shared_ptr<ossia::audio_protocol> DocumentPlugin::audioProto()
   return std::shared_ptr<ossia::audio_protocol>(dev, proto);
 }
 
+void DocumentPlugin::ContextData::runAudioCommands()
+{
+  ExecutionCommand command;
+  while(m_execQueue.try_dequeue(command))
+  {
+    try
+    {
+      command();
+    }
+    catch(...)
+    {
+      // A failed command must still release its captures on the UI thread.
+    }
+    m_gcQueue.enqueue(gc(std::move(command)));
+  }
+}
+
 void DocumentPlugin::runAllCommands() const
 {
   std::atomic_thread_fence(std::memory_order_seq_cst);
-  ExecutionCommand com;
-  while(m_ctxData->m_execQueue.try_dequeue(com))
-    com();
+  const auto role = ossia::get_current_thread_type();
+  if(role == ossia::thread_type::Audio || role == ossia::thread_type::AudioTask)
+    return m_ctxData->runAudioCommands();
+
+  ExecutionCommand command;
+  while(m_ctxData->m_execQueue.try_dequeue(command))
+    command();
 }
 
 void DocumentPlugin::registerAction(ExecutionAction& act)

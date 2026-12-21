@@ -149,19 +149,7 @@ struct AudioTickHelper
   void dequeueCommands() const
   {
     OSSIA_ENSURE_CURRENT_THREAD_KIND(ossia::thread_type::Audio);
-    // Run some commands if they have been submitted.
-    Execution::ExecutionCommand c;
-    while(m_context->m_execQueue.try_dequeue(c))
-    {
-      try
-      {
-        c();
-        m_context->m_gcQueue.enqueue(gc(std::move(c)));
-      }
-      catch(...)
-      {
-      }
-    }
+    m_context->runAudioCommands();
   }
 
   void main_tick(const ossia::audio_tick_state& t) const

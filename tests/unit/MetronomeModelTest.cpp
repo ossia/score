@@ -13,6 +13,7 @@
 #include <Process/Dataflow/WidgetInlets.hpp>
 #include <Process/DocumentPlugin.hpp>
 #include <Process/ExecutionContext.hpp>
+#include <Process/ExecutionTransaction.hpp>
 #include <Process/Focus/FocusDispatcher.hpp>
 #include <Process/ProcessContext.hpp>
 #include <Process/ProcessFactory.hpp>
@@ -611,6 +612,38 @@ TEST_CASE("metronome: the classic ticks are those of the library", "[metronome]"
     QFile::remove(util + "metro_tick.wav");
     QFile::remove(util + "metro_tock.wav");
     CHECK(!m.sounds(Classic, rate));
+  });
+}
+
+TEST_CASE(
+    "Execution transactions release their captures on the UI drain", "[execution][gc]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+    int order = 0;
+    std::weak_ptr<int> first, last;
+    for(auto* capture : {&first, &last})
+    {
+      auto owner = std::make_shared<int>(capture == &first ? 1 : 3);
+      *capture = owner;
+      Execution::Transaction transaction{plug.context()};
+      transaction.push_back(
+          [&order, owner = std::move(owner)] { order = 10 * order + *owner; });
+      transaction.push_back([&order] { order = 10 * order + 2; });
+      transaction.run_all();
+    }
+
+    score::test::run_exec(plug);
+    CHECK(order == 1232);
+    // Neither overwriting the dequeue slot nor leaving the drain may free it.
+    CHECK_FALSE(first.expired());
+    CHECK_FALSE(last.expired());
+    plug.contextData()->processEditCommands();
+    CHECK(first.expired());
+    CHECK(last.expired());
+    CHECK(order == 1232);
   });
 }
 
