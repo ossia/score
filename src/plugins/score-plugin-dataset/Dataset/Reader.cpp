@@ -125,6 +125,11 @@ void setInMemoryFileLimit(int64_t bytes) noexcept
 }
 }
 
+bool Reader::canStream() const noexcept
+{
+  return false;
+}
+
 StreamPtr
 Reader::openStream(const QString&, const Recipe&, Progress&, QString& error) const
 {

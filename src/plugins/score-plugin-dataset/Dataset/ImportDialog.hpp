@@ -149,6 +149,7 @@ private:
   //! The time span asked for the settings, then showSummary()
   void updateSummary();
   //! The summary line and the warning line, Ok's reason first
+  void updateOrderNote();
   void showSummary();
   void markTimeColumn();
   void updateGroups();
@@ -177,6 +178,8 @@ private:
   //! What the span was read for (its columns cleared) and what it is
   std::optional<Recipe> m_spanFor;
   std::optional<int64_t> m_span;
+  //! The bytes the file would hold in memory, read with the span
+  std::optional<int64_t> m_estimate;
   bool m_spanning{};
 
   QTableWidget* m_preview{};
@@ -190,6 +193,8 @@ private:
   QComboBox* m_timeColumn{};
   QComboBox* m_timeUnit{};
   QLabel* m_timeUnitHint{};
+  //! By time, a file over the memory budget: what it means for playing it
+  QLabel* m_orderNote{};
   QDoubleSpinBox* m_rate{};
   TimeScaleEdit* m_scale{};
   QLabel* m_scaleResult{};

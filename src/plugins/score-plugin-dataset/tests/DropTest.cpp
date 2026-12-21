@@ -2506,3 +2506,94 @@ TEST_CASE("Dataset import dialog: the order and the last row first", "[dataset][
     CHECK_FALSE(reverse->isEnabled());
   });
 }
+
+namespace
+{
+//! A file of times larger than any memory budget, of a format that streams
+//! or not.
+struct LargeReader final : Reader
+{
+  SCORE_CONCRETE("5e2c9a17-6d3b-4f81-b0e4-8a1f7c2d9b63")
+public:
+  bool streams{true};
+  int64_t estimate{int64_t(1) << 40};
+
+  QString format() const noexcept override { return QStringLiteral("large"); }
+  QSet<QString> extensions() const noexcept override { return {QStringLiteral("large")}; }
+  std::optional<Probe> probe(const QString&, QString&) const override { return of(); }
+  std::optional<int64_t> timeSpan(const QString&, const Recipe&) const override
+  {
+    return 2'000'000'000;
+  }
+  int64_t memoryEstimate(const QString&, const Recipe&) const override { return estimate; }
+  bool canStream() const noexcept override { return streams; }
+  TablePtr read(const QString&, const Recipe&, Progress&, QString&) const override
+  {
+    return {};
+  }
+
+  static Probe of()
+  {
+    Probe p;
+    p.suggested.format = QStringLiteral("large");
+    p.suggested.timeColumn = 0;
+    p.suggested.timeUnit = TimeUnit::Seconds;
+    p.names = {"t", "x"};
+    p.preview = {{"0", "1"}, {"1", "2"}, {"2", "3"}};
+    return p;
+  }
+};
+}
+
+// By time sorts the rows; a file over the memory budget is played from disk
+// only if they are in time order already, which is not known before it is
+// indexed. The dialog says so next to Order, and changes nothing.
+TEST_CASE(
+    "Dataset import dialog: By time on a file over the memory budget says what it means",
+    "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    LargeReader reader;
+    const QString path = QStringLiteral("/nowhere/file.large");
+    {
+      ImportDialog d{reader, path, LargeReader::of(), false};
+      REQUIRE(waitFor([&] { return !d.busy(); }));
+      auto* note = d.findChild<QLabel*>("orderNote");
+      auto* order = d.findChild<QComboBox*>("order");
+      REQUIRE(note);
+      REQUIRE(order);
+      CHECK(order->currentData().toInt() == int(RowOrder::Sorted));
+      CHECK(note->isVisibleTo(&d));
+      CHECK(note->text().contains("By time plays it from disk only if its rows are already "
+                                  "in time order"));
+      CHECK(note->text().contains("File order plays it from disk"));
+      // Nothing is loaded whole unasked: refused, File order or the editor
+      CHECK(note->text().contains("refused"));
+      CHECK(!note->text().contains("has to be loaded"));
+      dialogShot(d, "import-order-over-budget");
+      // Said, not done: By time is still what is imported
+      CHECK(d.recipe().order == RowOrder::Sorted);
+
+      // File order: nothing to say; back to By time, said again
+      order->setCurrentIndex(order->findData(int(RowOrder::AsStored)));
+      REQUIRE(waitFor([&] { return !d.busy(); }));
+      CHECK(!note->isVisibleTo(&d));
+      CHECK(d.recipe().order == RowOrder::AsStored);
+      order->setCurrentIndex(order->findData(int(RowOrder::Sorted)));
+      REQUIRE(waitFor([&] { return !d.busy(); }));
+      CHECK(note->isVisibleTo(&d));
+    }
+
+    // Within the budget, or a format that is never played from disk: no note
+    for(const auto& [streams, estimate] :
+        {std::pair{true, int64_t(1024)}, std::pair{false, int64_t(1) << 40}})
+    {
+      INFO("streams " << streams << ", " << estimate << " bytes");
+      reader.streams = streams;
+      reader.estimate = estimate;
+      ImportDialog d{reader, path, LargeReader::of(), false};
+      REQUIRE(waitFor([&] { return !d.busy(); }));
+      CHECK(!d.findChild<QLabel*>("orderNote")->isVisibleTo(&d));
+    }
+  });
+}
