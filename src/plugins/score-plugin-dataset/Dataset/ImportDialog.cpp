@@ -118,6 +118,15 @@ void warnLinkedNotEmbedded(const QString& file, int64_t size, int64_t budget)
                                   loc.formattedDataSize(budget));
 }
 
+QString partLabel(const Probe& p, std::size_t i)
+{
+  if(i >= p.parts.size())
+    return {};
+  if(i >= p.partDetails.size() || p.partDetails[i].isEmpty())
+    return p.parts[i];
+  return QObject::tr("%1 (%2)").arg(p.parts[i], p.partDetails[i]);
+}
+
 QString timeUnitName(TimeUnit u)
 {
   switch(u)
@@ -366,9 +375,11 @@ void ImportDialog::build(Probe probe, bool embed)
     // As wide as the dialog lets it, whatever the names of the tables
     m_part->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_part->setMinimumContentsLength(12);
-    for(const auto& part : m_probe.parts)
-      m_part->addItem(part);
-    const int idx = m_part->findText(m_probe.suggested.sheetOrDataset);
+    // What each holds: which of many datasets is the data is seldom in its
+    // name alone
+    for(std::size_t i = 0; i < m_probe.parts.size(); i++)
+      m_part->addItem(partLabel(m_probe, i), m_probe.parts[i]);
+    const int idx = m_part->findData(m_probe.suggested.sheetOrDataset);
     m_part->setCurrentIndex(idx < 0 ? 0 : idx);
     m_form->addRow(tr("Table"), m_part);
   }
@@ -536,7 +547,7 @@ Recipe ImportDialog::recipe() const
 {
   Recipe r = m_probe.suggested;
   if(m_part)
-    r.sheetOrDataset = m_part->currentText();
+    r.sheetOrDataset = m_part->currentData().toString();
   if(m_delimiter)
     r.delimiter = char(m_delimiter->currentData().toInt());
   r.header = m_header->isChecked();
@@ -822,7 +833,7 @@ void ImportDialog::applyProbe(
     if(partChanged && m_part)
     {
       const QSignalBlocker b{m_part};
-      m_part->setCurrentIndex(m_part->findText(m_probe.suggested.sheetOrDataset));
+      m_part->setCurrentIndex(m_part->findData(m_probe.suggested.sheetOrDataset));
     }
     // The preview is still that of the settings before: not imported with
     // these ones

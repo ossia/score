@@ -887,6 +887,40 @@ TEST_CASE("Dataset import dialog: a file of several tables reads the one chosen"
   });
 }
 
+// Which of many datasets is the data is seldom in its name alone: each says
+// what it holds, and the recipe still names it by its path.
+TEST_CASE("Dataset import dialog: each table says what it holds", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    TablesReader reader;
+    Probe p = TablesReader::of("b");
+    p.partDetails = {
+        QStringLiteral("32 rows, uint32"), QStringLiteral("131,072 rows × 2 columns, float64"),
+        QString{}};
+    CHECK(partLabel(p, 0) == "a (32 rows, uint32)");
+    CHECK(partLabel(p, 2) == "broken");
+    CHECK(partLabel(p, 3).isEmpty());
+
+    ImportDialog d{reader, QStringLiteral("/nowhere/file.two"), p, false};
+    auto* part = d.findChild<QComboBox*>("part");
+    REQUIRE(part);
+    CHECK(
+        items(*part)
+        == QStringList{"a (32 rows, uint32)", "b (131,072 rows × 2 columns, float64)", "broken"});
+    CHECK(part->currentIndex() == 1);
+    CHECK(d.recipe().sheetOrDataset == "b");
+
+    part->setCurrentIndex(0);
+    REQUIRE(waitFor([&] { return !d.busy(); }));
+    CHECK(d.recipe().sheetOrDataset == "a");
+    // A table that cannot be read: back to the one shown, by its path
+    part->setCurrentIndex(2);
+    REQUIRE(waitFor([&] { return !d.busy(); }));
+    CHECK(part->currentIndex() == 0);
+    CHECK(d.recipe().sheetOrDataset == "a");
+  });
+}
+
 namespace
 {
 //! Probes and time spans that wait until released: a sheet read whole, a
