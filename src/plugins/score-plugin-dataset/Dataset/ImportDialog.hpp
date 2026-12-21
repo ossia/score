@@ -42,6 +42,9 @@ class Segmented;
  * "summaryWarning", "delimiter", "header", "skipRows", "timeColumn", "timeUnit",
  * "timeUnitHint", "rate", "order", "reverseRows", "columns", "groups",
  * "storage", "remember") for the tests that answer it.
+ *
+ * Ok is enabled only when the settings shown can be imported; otherwise the
+ * warning line says why (whyNotAccepted()).
  */
 class SCORE_PLUGIN_DATASET_EXPORT ImportDialog final : public QDialog
 {
@@ -99,6 +102,9 @@ public:
   //! A probe or the time span of the file is being read, on a worker.
   bool busy() const noexcept { return m_probing || m_spanning; }
 
+  //! Why Ok is disabled, shown under the preview; empty when it is enabled.
+  QString whyNotAccepted() const;
+
 private:
   void build(Probe probe, bool embed);
   //! @p partChanged: another table, whose columns and time column are its own.
@@ -115,7 +121,10 @@ private:
   //! The rate is asked without a time column, or for sample indices.
   void updateRate();
   void updateAccept();
+  //! The time span asked for the settings, then showSummary()
   void updateSummary();
+  //! The summary line and the warning line, Ok's reason first
+  void showSummary();
   void markTimeColumn();
   void updateGroups();
 

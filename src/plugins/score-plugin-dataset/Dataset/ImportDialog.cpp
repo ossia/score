@@ -728,11 +728,17 @@ void ImportDialog::requestSpan(const Recipe& r)
 void ImportDialog::updateSummary()
 {
   requestSpan(recipe());
+  showSummary();
+}
+
+void ImportDialog::showSummary()
+{
   const auto s = summary();
   m_summary->setText(s.text);
   QStringList warnings;
-  if(!m_probeError.isEmpty())
-    warnings << m_probeError;
+  // Ok disabled: always said
+  if(const QString why = whyNotAccepted(); !why.isEmpty())
+    warnings << why;
   else if(s.warning)
     warnings << s.warningText;
   // Read anyway, and said: in the rows of the preview
@@ -1073,18 +1079,41 @@ void ImportDialog::updateGroups()
   m_groups->setVisible(!m_suggestedGroups.empty());
 }
 
+QString ImportDialog::whyNotAccepted() const
+{
+  if(!m_columns)
+    return {};
+  // The columns shown are those of the settings once probed, and only
+  // those settings are imported
+  if(m_probing)
+    return tr("Reading the file with these settings...");
+  const Recipe r = recipe();
+  if(!sameParse(r, m_shown))
+    return m_probeError.isEmpty() ? tr("The file cannot be read with these settings")
+                                  : m_probeError;
+  if(m_probe.preview.empty())
+    return r.skipRows > 0 ? tr("No rows left after skipping %n row(s)", nullptr, r.skipRows)
+                          : tr("The file has no rows to import");
+  for(int i = 0; i < m_columns->count(); i++)
+  {
+    auto* item = m_columns->item(i);
+    if(item->flags().testFlag(Qt::ItemIsEnabled) && item->checkState() == Qt::Checked)
+      return {};
+  }
+  if(r.timeColumn >= 0 && m_columns->count() == 1)
+    return tr("The time column is the only column: set Time column to None to play "
+              "its values");
+  if(r.timeColumn >= 0)
+    return tr("No column checked besides the time column");
+  return tr("No column checked");
+}
+
 void ImportDialog::updateAccept()
 {
   updateGroups();
-  bool any = false;
-  for(int i = 0; i < m_columns->count() && !any; i++)
-  {
-    auto* item = m_columns->item(i);
-    any = item->flags().testFlag(Qt::ItemIsEnabled) && item->checkState() == Qt::Checked;
-  }
-  // The columns shown are those of the settings once probed, and only
-  // those settings are imported
   if(auto* ok = m_buttons->button(QDialogButtonBox::Ok))
-    ok->setEnabled(any && !m_probing && sameParse(recipe(), m_shown));
+    ok->setEnabled(whyNotAccepted().isEmpty());
+  // The reason shown at once; the span is read for the settings once shown
+  showSummary();
 }
 }

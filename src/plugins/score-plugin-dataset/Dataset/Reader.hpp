@@ -403,7 +403,8 @@ Probe probeFromTable(const Table& t, const QString& format);
 //! the unit suggestTimeUnit gives, else the first of dates (ISO or compact,
 //! every probed cell one). @p name and @p cells give a column's name, with
 //! its unit, and its probed cells; @p text, whether its cells are text in
-//! the file (suggestTimeUnit). -1: none.
+//! the file (suggestTimeUnit). -1: none, and always for a single column:
+//! none would be left to play.
 SCORE_PLUGIN_DATASET_EXPORT
 int suggestTimeColumn(
     int columns, const std::function<std::string_view(int)>& name,
