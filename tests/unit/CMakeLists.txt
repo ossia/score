@@ -2794,7 +2794,8 @@ if(TARGET score_plugin_avnd)
     PLUGINS score_plugin_avnd score_lib_process)
   target_include_directories(test_unit_csv_player PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
-    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd"
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-avnd")
+  target_include_directories(test_unit_csv_player SYSTEM PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/csv2/include")
 endif()
 
