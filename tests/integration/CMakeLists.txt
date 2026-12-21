@@ -2586,6 +2586,12 @@ score_add_test(test_integration_transport_clock
   GUI
   PLUGINS score_plugin_scenario score_lib_process)
 
+# The canvas' text keeps its spacing when it zooms
+score_add_test(test_integration_canvas_fonts_zoom
+  SOURCES CanvasFontsZoomTest.cpp
+  GUI)
+
+
 # The help panel shows a strategy when nothing has help to give. Its own
 # program: the panel is made once per process.
 score_add_test(test_integration_help_panel
