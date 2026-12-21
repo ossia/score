@@ -31,6 +31,7 @@ public:
       QString& error) const override;
   //! rows × columns × 4 bytes, from the footer.
   int64_t memoryEstimate(const QString& path, const Recipe& recipe) const override;
+  bool canStream() const noexcept override { return true; }
   //! Row groups in time order: a range of rows is read from the row groups
   //! that hold it.
   StreamPtr openStream(

@@ -309,6 +309,9 @@ public:
   //! a file is streamed. Bounded, any thread. By default the file's size.
   virtual int64_t memoryEstimate(const QString& path, const Recipe& recipe) const;
 
+  //! openStream() can play a file of this format from disk; false by default
+  virtual bool canStream() const noexcept;
+
   /**
    * @brief The file indexed in one pass, to be played without holding its
    * cells: times, statistics and an overview are kept, the rows are read

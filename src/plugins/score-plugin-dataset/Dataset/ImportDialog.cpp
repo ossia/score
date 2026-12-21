@@ -1,5 +1,6 @@
 #include "ImportDialog.hpp"
 
+#include <score/application/ApplicationContext.hpp>
 #include <score/model/Skin.hpp>
 #include <score/tools/ThreadPool.hpp>
 
@@ -33,6 +34,7 @@
 
 #include <Dataset/Model.hpp>
 #include <Dataset/Segmented.hpp>
+#include <Dataset/Settings/Model.hpp>
 #include <Dataset/TimeScaleEdit.hpp>
 #include <Dataset/Units.hpp>
 
@@ -456,6 +458,16 @@ void ImportDialog::build(Probe probe, bool embed)
   showRowOrder(m_probe.suggested.order, *m_order, *m_reverse);
   m_form->addRow(tr("Order"), m_order);
   m_form->addRow(QString{}, m_reverse);
+  m_orderNote = new QLabel{this};
+  m_orderNote->setObjectName(QStringLiteral("orderNote"));
+  m_orderNote->setWordWrap(true);
+  {
+    QPalette pal = m_orderNote->palette();
+    pal.setColor(QPalette::WindowText, score::Skin::instance().Warn1.color());
+    m_orderNote->setPalette(pal);
+  }
+  m_form->addRow(QString{}, m_orderNote);
+  m_form->setRowVisible(m_orderNote, false);
 
   m_storage = new Segmented{{tr("Linked"), tr("Embedded")}, this};
   m_storage->setObjectName(QStringLiteral("storage"));
@@ -755,6 +767,7 @@ void ImportDialog::requestSpan(const Recipe& r)
     return;
   m_spanFor = key;
   m_span.reset();
+  m_estimate.reset();
   // One read at a time: the settings asked meanwhile are read when it returns
   if(m_spanning)
     return;
@@ -769,7 +782,8 @@ void ImportDialog::requestSpan(const Recipe& r)
   auto job = std::make_shared<Job>(Job{this, &m_reader, m_path, std::move(key)});
   score::TaskPool::instance().post([job, reply = m_replies.handle()] {
     auto span = job->reader->timeSpan(job->path, job->recipe);
-    reply.post([job, span] {
+    const int64_t estimate = job->reader->memoryEstimate(job->path, job->recipe);
+    reply.post([job, span, estimate] {
       auto* self = job->self.data();
       if(!self)
         return;
@@ -781,6 +795,7 @@ void ImportDialog::requestSpan(const Recipe& r)
         return;
       }
       self->m_span = span;
+      self->m_estimate = estimate;
       self->updateSummary();
     });
   });
@@ -811,6 +826,30 @@ void ImportDialog::showSummary()
   m_warning->setToolTip(
       m_probeError.isEmpty() ? QString{} : tr("Preview shows the previous settings"));
   m_warning->setVisible(!warnings.isEmpty());
+  updateOrderNote();
+}
+
+void ImportDialog::updateOrderNote()
+{
+  // Only a file played from disk when over the budget; By time streams it
+  // only if its rows are already in time order, which is not known before
+  // it is indexed. Nothing is changed for the user: said, next to Order.
+  if(!m_orderNote)
+    return;
+  const int tc = m_timeColumn->currentData().toInt();
+  int64_t budget = std::numeric_limits<int64_t>::max();
+  if(auto set = score::AppContext().findSettings<Settings::Model>())
+    budget = set->memoryBudgetBytes();
+  const bool show = tc >= 0 && m_reader.canStream()
+                    && chosenRowOrder(*m_order, *m_reverse) == RowOrder::Sorted
+                    && m_estimate && *m_estimate > budget;
+  if(show)
+    m_orderNote->setText(
+        tr("Larger than the memory budget (%1): By time plays it from disk only if its "
+           "rows are already in time order; else it is refused, to be played in File order "
+           "or loaded whole from the editor. File order plays it from disk.")
+            .arg(QLocale{}.formattedDataSize(budget)));
+  m_form->setRowVisible(m_orderNote, show);
 }
 
 void ImportDialog::presetScaleUnits(const Summary& s)

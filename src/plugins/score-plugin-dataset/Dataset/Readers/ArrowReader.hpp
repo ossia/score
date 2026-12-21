@@ -31,6 +31,7 @@ public:
       QString& error) const override;
   //! rows × columns × 4 bytes, from the footer; a stream: its size.
   int64_t memoryEstimate(const QString& path, const Recipe& recipe) const override;
+  bool canStream() const noexcept override { return true; }
   //! A file read through its footer: a range of rows is read from the
   //! record batches that hold it, only the columns asked for decoded. Streams
   //! and dictionary-encoded files cannot be streamed.
