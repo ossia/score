@@ -54,6 +54,9 @@ public:
     it->setSizeHint(QSize{0, 30});
     m_settingsList->addItem(it);
     m_stackedWidget->addWidget(view->getWidget());
+    // The page shown first is the one selected in the list
+    if(m_settingsList->count() == 1)
+      m_settingsList->setCurrentRow(0);
 
     m_pluginViews.insert(view);
   }
