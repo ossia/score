@@ -3,6 +3,7 @@
 #include <Dataset/GpuOutputs.hpp>
 #include <Dataset/Groups.hpp>
 
+#include <Dataset/Reader.hpp>
 #include <Dataset/StreamWindow.hpp>
 
 #include <ossia/dataflow/exec_state_facade.hpp>
@@ -20,6 +21,55 @@
 
 namespace Dataset
 {
+RawTime rawTimeFormat(const Recipe& r, std::span<const int64_t> times) noexcept
+{
+  RawTime f;
+  // Rows at the rate: seconds, as floats
+  if(r.timeColumn < 0 || atRate(r.order) || times.empty())
+    return f;
+  switch(r.timeUnit)
+  {
+    case TimeUnit::Milliseconds:
+    case TimeUnit::EpochMilliseconds:
+      f.nsPerUnit = 1e6;
+      break;
+    case TimeUnit::Microseconds:
+    case TimeUnit::EpochMicroseconds:
+      f.nsPerUnit = 1e3;
+      break;
+    case TimeUnit::Nanoseconds:
+    case TimeUnit::EpochNanoseconds:
+      f.nsPerUnit = 1.;
+      break;
+    case TimeUnit::SampleIndex:
+      f.nsPerUnit = r.rate > 0. && ossia::safe_isfinite(r.rate) ? 1e9 / r.rate : 1e9;
+      break;
+    default:
+      // Seconds; dates written as text: seconds since 1970
+      f.nsPerUnit = 1e9;
+      break;
+  }
+  constexpr double lo = std::numeric_limits<int32_t>::min();
+  constexpr double hi = std::numeric_limits<int32_t>::max();
+  if(f.nsPerUnit == std::floor(f.nsPerUnit))
+  {
+    // Exact: a whole number of nanoseconds per unit
+    const auto u = int64_t(f.nsPerUnit);
+    f.isInt = std::ranges::all_of(times, [u, lo, hi](int64_t t) {
+      return t % u == 0 && double(t / u) >= lo && double(t / u) <= hi;
+    });
+  }
+  else
+  {
+    // Sample indices: their times were rounded to the nanosecond
+    f.isInt = std::ranges::all_of(times, [&](int64_t t) {
+      const double q = double(t) / f.nsPerUnit;
+      return std::abs(q - std::round(q)) < 1e-3 && q >= lo && q <= hi;
+    });
+  }
+  return f;
+}
+
 using namespace Playback;
 namespace
 {
@@ -947,8 +997,17 @@ void dataset_node::emitAt(double ns, int64_t frame, bool interpolatedOnly) noexc
   }
 }
 
-float dataset_node::timeValue(int64_t row) const noexcept
+ossia::value dataset_node::timeValue(int64_t row) const noexcept
 {
+  if(m_params.timeOutput == TimeOutput::Raw)
+  {
+    if(m_rows.time.empty())
+      return float(m_rows.rate > 0. ? double(row) / m_rows.rate : 0.);
+    const double v = double(m_rows.time[row]) / m_params.rawNsPerUnit;
+    if(m_params.rawInt)
+      return int(std::llround(v));
+    return float(v);
+  }
   double ns{};
   if(!m_rows.time.empty())
   {

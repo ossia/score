@@ -568,7 +568,81 @@ TEST_CASE("Dataset executor: the Time and Index outlets", "[dataset][execution]"
     REQUIRE(Played::out(*n2, 3).size() == 3);
     CHECK(ossia::convert<float>(Played::out(*n2, 3)[2].value) == Catch::Approx(0.01f));
 
+    // As in the file: the numbers of its unit, no unit declared
+    Recipe r = p.proc->recipe();
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::Milliseconds;
+    p.proc->setRecipe(r);
+    p.proc->setTimeOutput(TimeOutput::Raw);
+    score::test::run_exec(*p.plug);
+    auto n3 = p.node();
+    REQUIRE(p.proc->outlets()[3]->id().val() == ProcessModel::timeOutletId);
+    CHECK(p.proc->outlets()[3]->unit().get() == ossia::unit_t{});
+    CHECK(!n3->root_outputs()[3]->target<ossia::value_port>()->type.target<ossia::unit_t>());
+    p.tick(*n3, 0, 512);
+    {
+      const auto& raw = Played::out(*n3, 3);
+      REQUIRE(raw.size() == 3);
+      // Whole milliseconds that fit an int: ints
+      for(int k = 0; k < 3; k++)
+        CHECK(raw[k].value == ossia::value{5 * k});
+    }
+    // Another unit: what it says of the same times, now in microseconds
+    r.timeUnit = TimeUnit::Microseconds;
+    p.proc->setRecipe(r);
+    score::test::run_exec(*p.plug);
+    p.tick(*n3, 512, 1024);
+    {
+      const auto& raw = Played::out(*n3, 3);
+      REQUIRE(raw.size() == 2);
+      CHECK(raw[0].value == ossia::value{15000});
+    }
   });
+}
+
+// What the Time outlet sends as in the file, unit by unit: the number of the
+// file's unit, an int when every time is a whole one that fits.
+TEST_CASE("Dataset Time outlet as in the file: the numbers of the time unit", "[dataset][execution]")
+{
+  constexpr int64_t s = 1'000'000'000;
+  const auto fmt = [](TimeUnit u, std::vector<int64_t> times, double rate = 1.) {
+    Recipe r;
+    r.timeColumn = 0;
+    r.timeUnit = u;
+    r.rate = rate;
+    return rawTimeFormat(r, times);
+  };
+  auto f = fmt(TimeUnit::Milliseconds, {0, 250'000'000, 1'000'000'000});
+  CHECK(f.nsPerUnit == 1e6);
+  CHECK(f.isInt);
+  f = fmt(TimeUnit::Seconds, {0, s / 2});
+  CHECK(f.nsPerUnit == 1e9);
+  CHECK(!f.isInt);
+  // Unix seconds fit an int until 2038
+  f = fmt(TimeUnit::EpochSeconds, {1'700'000'000 * s, 1'700'000'001 * s});
+  CHECK(f.isInt);
+  // Unix milliseconds do not
+  f = fmt(TimeUnit::EpochMilliseconds, {1'700'000'000'000 * 1'000'000});
+  CHECK(f.nsPerUnit == 1e6);
+  CHECK(!f.isInt);
+  // Sample indices at their rate
+  f = fmt(TimeUnit::SampleIndex, {0, s, 2 * s}, 48000.);
+  CHECK(f.nsPerUnit == Catch::Approx(1e9 / 48000.));
+  CHECK(f.isInt);
+  // Dates written as text or digits: seconds since 1970
+  f = fmt(TimeUnit::Iso8601, {86400 * s});
+  CHECK(f.nsPerUnit == 1e9);
+  CHECK(f.isInt);
+  f = fmt(TimeUnit::CompactDate, {86400 * s + 1});
+  CHECK(!f.isInt);
+  // At the rate: seconds, floats
+  Recipe rated;
+  rated.timeColumn = 0;
+  rated.order = RowOrder::RowNumber;
+  const int64_t t0[]{0};
+  f = rawTimeFormat(rated, t0);
+  CHECK(f.nsPerUnit == 1e9);
+  CHECK(!f.isInt);
 }
 
 TEST_CASE("Dataset executor: grouped columns, one vector outlet", "[dataset][execution][groups]")

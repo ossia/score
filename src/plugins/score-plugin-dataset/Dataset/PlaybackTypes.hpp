@@ -44,13 +44,31 @@ enum class RowOutput : int8_t
   Map
 };
 
-//! An extra outlet with the time of the row playing, in this unit: from the
-//! start of the recording, or from the first row for absolute dates.
+/**
+ * @brief An extra outlet with the time of the row playing.
+ *
+ * As score does for units: with a unit (Milliseconds, Seconds) the time is
+ * converted to it, and the outlet declares it; Raw has no unit and sends the
+ * number of the file as it is.
+ *
+ * - Milliseconds, Seconds: from the start of the recording, or from the
+ *   first row for absolute dates; a float.
+ * - Raw: the row's time as a number of the file's time unit, not shifted:
+ *   seconds, milliseconds... as written, Unix times as written, sample
+ *   indices as written; seconds since 1970 for dates written as text. The
+ *   time the row plays at: a late row played at once (RowOrder::AsStored)
+ *   sends the time it plays at. An int when every time of the table is a
+ *   whole number of the unit that fits an int (32 bits), else a float.
+ *   Rows at the rate have no time in the file: their time in seconds.
+ *
+ * Saved as its number: new ones go at the end.
+ */
 enum class TimeOutput : int8_t
 {
   None,
   Milliseconds,
-  Seconds
+  Seconds,
+  Raw
 };
 
 //! How the layer and the node show the data: curves along time, a strip of

@@ -22,6 +22,18 @@
 namespace Dataset
 {
 class StreamWindow;
+struct Recipe;
+
+//! How TimeOutput::Raw sends the times @p times of a table read with @p r:
+//! the nanoseconds of a unit of the file, and whether every time is a whole
+//! number of them that fits an int.
+struct RawTime
+{
+  double nsPerUnit{1e9};
+  bool isInt{};
+};
+SCORE_PLUGIN_DATASET_EXPORT
+RawTime rawTimeFormat(const Recipe& r, std::span<const int64_t> times) noexcept;
 struct GpuFeed;
 //! What the node can change without being rebuilt.
 struct NodeParams
@@ -33,6 +45,10 @@ struct NodeParams
   TimeOutput timeOutput{TimeOutput::Milliseconds};
   //! The Time outlet counts from the first row: the times are dates
   bool timeFromFirstRow{};
+  //! TimeOutput::Raw: nanoseconds per unit of the file's times, and whether
+  //! they are sent as ints (rawTimeFormat)
+  double rawNsPerUnit{1e9};
+  bool rawInt{};
   //! Interpolate crosses at most this many missing rows in a row
   int64_t maxGap{Playback::maxMissingScan};
   bool operator==(const NodeParams&) const noexcept = default;
@@ -204,7 +220,8 @@ private:
   void writeVector(Out& o, int64_t frame) noexcept;
   ossia::value rowValue(int64_t row) const;
   ossia::value flagsValue(int64_t row) const;
-  float timeValue(int64_t row) const noexcept;
+  //! A float or an int: no allocation
+  ossia::value timeValue(int64_t row) const noexcept;
 
   //! Streamed and not loaded: counted, and asked for.
   bool unavailable(int64_t row) noexcept;

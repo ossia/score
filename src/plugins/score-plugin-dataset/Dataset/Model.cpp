@@ -896,7 +896,11 @@ void ProcessModel::rebuildOutlets()
     wanted.push_back(
         {flagsOutletId, QStringLiteral("Flags"),
          tr("The columns whose cell is missing in the row")});
-  if(m_timeOutput != TimeOutput::None)
+  if(m_timeOutput == TimeOutput::Raw)
+    wanted.push_back(
+        {timeOutletId, QStringLiteral("Time"),
+         tr("Row time as in the file, in its unit, no unit declared")});
+  else if(m_timeOutput != TimeOutput::None)
     wanted.push_back(
         {timeOutletId, QStringLiteral("Time"),
          tr("Row time in %1, from the first row")
@@ -1052,9 +1056,10 @@ bool ProcessModel::applyUnits()
       u = columnUnit(cols[c]);
     else if(isGroupOutlet(id) && id - groupOutletId(0) < std::ssize(m_groups))
       u = groupUnit(m_groups[id - groupOutletId(0)]);
-    else if(id == timeOutletId)
-      u = ossia::parse_pretty_unit(
-          m_timeOutput == TimeOutput::Seconds ? "time.second" : "time.ms");
+    else if(id == timeOutletId && m_timeOutput == TimeOutput::Seconds)
+      u = ossia::parse_pretty_unit("time.second");
+    else if(id == timeOutletId && m_timeOutput == TimeOutput::Milliseconds)
+      u = ossia::parse_pretty_unit("time.ms");
     if(o->unit().get() != u)
     {
       o->setUnit(std::move(u));
@@ -1277,7 +1282,7 @@ void DataStreamWriter::write(Dataset::ProcessModel& p)
     p.m_editorReading = {};
     p.setEditorReading({m, d});
   }
-  readEnum(*this, p.m_timeOutput, TimeOutput::Seconds);
+  readEnum(*this, p.m_timeOutput, TimeOutput::Raw);
   m_stream.stream >> p.m_rowIndexOutput;
   m_stream >> p.m_groups;
   if(std::ssize(p.m_groups) > maxColumnGroups)
@@ -1452,7 +1457,7 @@ void JSONWriter::write(Dataset::ProcessModel& p)
     p.m_editorReading = {};
     p.setEditorReading(r);
   }
-  readEnum(*this, "TimeOutput", p.m_timeOutput, TimeOutput::Seconds);
+  readEnum(*this, "TimeOutput", p.m_timeOutput, TimeOutput::Raw);
   score::parseJsonField(obj, "RowIndexOutput", p.m_rowIndexOutput);
   p.m_groups.clear();
   if(auto gs = obj.tryGet("Groups"); gs && gs->obj.IsArray())
