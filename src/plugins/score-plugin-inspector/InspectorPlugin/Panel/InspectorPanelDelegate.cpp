@@ -28,7 +28,8 @@ PanelDelegate::PanelDelegate(const score::GUIApplicationContext& ctx)
     : score::PanelDelegate{ctx}
     , m_widget{new SizedWidget<200, 600>}
 {
-  new QVBoxLayout{m_widget};
+  // Inset by the pane, as the panels on the left: no margin of its own
+  (new QVBoxLayout{m_widget})->setContentsMargins(0, 0, 0, 0);
   m_widget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
   m_widget->setMinimumHeight(200);
   m_widget->setMinimumWidth(200);
@@ -67,6 +68,7 @@ void PanelDelegate::on_modelChanged(score::MaybeDocument oldm, score::MaybeDocum
 
   auto old_lay = static_cast<QVBoxLayout*>(m_widget->layout());
   auto lay = new QVBoxLayout;
+  lay->setContentsMargins(0, 0, 0, 0);
   QWidget{}.setLayout(old_lay);
   m_widget->setLayout(lay);
 
