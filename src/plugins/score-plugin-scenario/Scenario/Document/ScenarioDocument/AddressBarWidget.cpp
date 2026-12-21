@@ -2,9 +2,13 @@
 
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
+#include <score/widgets/HelpInteraction.hpp>
+#include <score/actions/ActionManager.hpp>
+#include <Scenario/Application/ScenarioActions.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/model/ModelMetadata.hpp>
 #include <score/model/Skin.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/model/path/ObjectIdentifier.hpp>
 
 #include <QEnterEvent>
@@ -15,6 +19,7 @@
 
 #include <wobjectimpl.h>
 
+#include <cmath>
 #include <functional>
 
 W_OBJECT_IMPL(Scenario::AddressBarWidget)
@@ -64,18 +69,29 @@ public:
 
   QSize sizeHint() const override
   {
+    // Rounded up: a fraction of a pixel short, the text would be elided
+    const QFontMetricsF fm{font()};
+    return {
+        int(std::ceil(fm.horizontalAdvance(m_text))) + 8,
+        QFontMetrics{font()}.height() + 4};
+  }
+  QSize minimumSizeHint() const override
+  {
     const QFontMetrics fm{font()};
-    return {fm.horizontalAdvance(m_text) + 8, fm.height() + 4};
+    return {fm.horizontalAdvance(QStringLiteral("…")) + 8, fm.height() + 4};
   }
 
 protected:
   void paintEvent(QPaintEvent*) override
   {
-    auto& skin = score::Skin::instance();
     QPainter p{this};
     p.setFont(font());
-    p.setPen(m_hover ? skin.Base4.color() : skin.Light.color());
-    p.drawText(rect(), Qt::AlignCenter, m_text);
+    // Of the header it sits in; under the mouse, the skin's accent
+    const auto& pal = palette();
+    p.setPen(m_hover ? score::accentInk(pal) : pal.color(QPalette::WindowText));
+    p.drawText(
+        rect(), Qt::AlignCenter,
+        p.fontMetrics().elidedText(m_text, Qt::ElideRight, std::max(0, width() - 8)));
   }
 
   void enterEvent(QEnterEvent*) override
@@ -103,8 +119,9 @@ private:
 class AddressBarSeparator final : public QWidget
 {
 public:
-  explicit AddressBarSeparator(QWidget* parent)
+  explicit AddressBarSeparator(QWidget* parent, QString text = QStringLiteral("/"))
       : QWidget{parent}
+      , m_text{std::move(text)}
   {
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     applySkinFont();
@@ -123,7 +140,7 @@ public:
   QSize sizeHint() const override
   {
     const QFontMetrics fm{font()};
-    return {fm.horizontalAdvance(QStringLiteral("/")) + 2, fm.height() + 4};
+    return {fm.horizontalAdvance(m_text) + 4, fm.height() + 4};
   }
 
 protected:
@@ -131,9 +148,13 @@ protected:
   {
     QPainter p{this};
     p.setFont(font());
-    p.setPen(score::Skin::instance().HalfLight.color());
-    p.drawText(rect(), Qt::AlignCenter, QStringLiteral("/"));
+    const auto& pal = palette();
+    p.setPen(score::mix(pal.color(QPalette::Window), pal.color(QPalette::WindowText), 0.6));
+    p.drawText(rect(), Qt::AlignCenter, m_text);
   }
+
+private:
+  QString m_text;
 };
 }
 
@@ -148,6 +169,76 @@ AddressBarWidget::AddressBarWidget(const score::DocumentContext& ctx, QWidget* p
   m_layout = new QHBoxLayout{this};
   m_layout->setContentsMargins(0, 0, 0, 0);
   m_layout->setSpacing(0);
+
+  m_ellipsis = new AddressBarSeparator{this, QStringLiteral("… /")};
+  score::setHelp(
+      m_ellipsis, tr("Parents of the interval shown: widen the row to see them"));
+  m_ellipsis->hide();
+  m_layout->addWidget(m_ellipsis);
+}
+
+QSize AddressBarWidget::sizeHint() const
+{
+  // The whole path, whatever is hidden of it now
+  QSize sz{0, 0};
+  for(auto w : m_items)
+  {
+    const QSize h = w->sizeHint();
+    sz.rwidth() += h.width();
+    sz.rheight() = std::max(sz.height(), h.height());
+  }
+  return sz;
+}
+
+QSize AddressBarWidget::minimumSizeHint() const
+{
+  if(m_items.empty())
+    return {0, 0};
+  return {
+      m_ellipsis->sizeHint().width() + m_items.back()->minimumSizeHint().width(),
+      m_items.back()->sizeHint().height()};
+}
+
+void AddressBarWidget::resizeEvent(QResizeEvent* ev)
+{
+  QWidget::resizeEvent(ev);
+  elide();
+}
+
+void AddressBarWidget::showEvent(QShowEvent* ev)
+{
+  QWidget::showEvent(ev);
+  elide();
+}
+
+void AddressBarWidget::elide()
+{
+  // Not laid out yet: the whole path, until the row gives it a width
+  if(!isVisible())
+  {
+    for(auto w : m_items)
+      w->setVisible(true);
+    m_ellipsis->setVisible(false);
+    return;
+  }
+  // From the interval shown back to the root, as many whole entries as fit
+  int room = width();
+  int first = int(m_items.size());
+  for(int i = int(m_items.size()) - 1; i >= 0; i--)
+  {
+    const int w = m_items[i]->sizeHint().width();
+    const bool reserve = i > 0;
+    if(w + (reserve ? m_ellipsis->sizeHint().width() : 0) > room && first < int(m_items.size()))
+      break;
+    room -= w;
+    first = i;
+  }
+  // A separator does not start the row
+  if(first > 0 && first < int(m_items.size()) && dynamic_cast<AddressBarSeparator*>(m_items[first]))
+    first++;
+  for(int i = 0; i < int(m_items.size()); i++)
+    m_items[i]->setVisible(i >= first);
+  m_ellipsis->setVisible(first > 0);
 }
 
 AddressBarWidget::~AddressBarWidget() { }
@@ -197,5 +288,7 @@ void AddressBarWidget::setTargetObject(ObjectPath&& path)
     m_layout->addWidget(btn);
     m_items.push_back(btn);
   }
+  updateGeometry();
+  elide();
 }
 }

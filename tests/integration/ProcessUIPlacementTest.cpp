@@ -57,6 +57,8 @@
 #include <QToolBar>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Keyboard.hpp>
@@ -870,8 +872,12 @@ TEST_CASE("The navigation bar carries the interval's path", "[integration][ui][g
 
     auto bar = qobject_cast<Scenario::AddressBarWidget*>(views.navigationWidget());
     REQUIRE(bar != nullptr);
-    // One entry: the root interval, named after the document
-    CHECK(bar->findChildren<QWidget*>().size() == 1);
+    // One entry: the root interval, named after the document (and the
+    // ellipsis for a long path, hidden)
+    const auto children = bar->findChildren<QWidget*>();
+    CHECK(std::count_if(children.begin(), children.end(), [bar](QWidget* w) {
+      return w->isVisibleTo(bar);
+    }) == 1);
     CHECK(views.currentView() == views.mainView());
     CHECK(views.mainView() == doc->view()->viewDelegate().getWidget());
 
@@ -1349,8 +1355,63 @@ TEST_CASE("The address bar brings the score back", "[integration][ui][gui]")
     presenter.setDisplayedInterval(&child);
     spin();
     CHECK(&presenter.displayedInterval() == &child);
+    // The entries shown, without the ellipsis that stands for the hidden
+    // parents of a long path
+    const auto shown = [bar] {
+      QList<QWidget*> res;
+      for(auto w : bar->findChildren<QWidget*>())
+        if(w->isVisibleTo(bar))
+          res.push_back(w);
+      return res;
+    };
     // Root, separator, child
-    REQUIRE(bar->findChildren<QWidget*>().size() == 3);
+    REQUIRE(shown().size() == 3);
+
+    // In a row too short for the whole path, the root end gives way to an
+    // ellipsis: the interval shown stays, whole
+    {
+      // In a row, as in the navigation bar: a window would keep it as wide
+      // as its layout's minimum
+      QWidget row;
+      Scenario::AddressBarWidget narrow{doc->context(), &row};
+      narrow.setTargetObject(score::IDocument::unsafe_path(child));
+      row.resize(800, 40);
+      row.show();
+      narrow.setGeometry(0, 0, narrow.sizeHint().width(), narrow.sizeHint().height());
+      spin();
+      const auto entries = narrow.findChildren<QWidget*>();
+      const auto visible = std::count_if(entries.begin(), entries.end(), [&](QWidget* w) {
+        return w->isVisibleTo(&narrow);
+      });
+      CHECK(visible == 3);
+      narrow.setGeometry(0, 0, narrow.minimumSizeHint().width() + 4, narrow.height());
+      spin();
+      int last = -1;
+      for(auto w : entries)
+        if(w->isVisibleTo(&narrow))
+          last = std::max(last, w->geometry().right());
+      CHECK(last <= narrow.width());
+      CHECK(std::count_if(entries.begin(), entries.end(), [&](QWidget* w) {
+        return w->isVisibleTo(&narrow);
+      }) == 2);
+    }
+
+    // At the width it asks for, a name is shown whole
+    for(const auto& name :
+        {QStringLiteral("timeflo2"), QStringLiteral("timeflow"), QStringLiteral("all-media"),
+         QStringLiteral("Untitled.wasp28"), QStringLiteral("Untitled.hews16"),
+         QStringLiteral("Untitled.sept16"), QStringLiteral("Untitled.yawl31")})
+    {
+      Scenario::AddressBarWidget one{doc->context()};
+      child.metadata().setName(name);
+      one.setTargetObject(score::IDocument::unsafe_path(child));
+      const auto entry = one.findChildren<QWidget*>().back();
+      const QFontMetrics fm{entry->font()};
+      INFO(name.toStdString());
+      CHECK(
+          fm.elidedText(name, Qt::ElideRight, entry->sizeHint().width() - 8).toStdString()
+          == name.toStdString());
+    }
 
     // An editor in front, then a trip up the path: the score comes back
     auto& proc = addJs(*doc);
@@ -1359,12 +1420,12 @@ TEST_CASE("The address bar brings the score back", "[integration][ui][gui]")
     REQUIRE(proc.scriptUI != nullptr);
     CHECK(views.currentView() != views.mainView());
 
-    auto root = bar->findChildren<QWidget*>().front();
+    auto root = shown().front();
     score::test::mouseClick(*root, root->rect().center());
     spin();
     CHECK(views.currentView() == views.mainView());
     CHECK(&presenter.displayedInterval() == &base);
-    CHECK(bar->findChildren<QWidget*>().size() == 1);
+    CHECK(shown().size() == 1);
     // The editor is still open behind
     CHECK(proc.scriptUI != nullptr);
     CHECK(views.hasView(proc.scriptUI));
