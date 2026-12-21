@@ -1,6 +1,7 @@
 #include <Process/Style/Pixmaps.hpp>
 
 #include <score/model/Skin.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/Pixmap.hpp>
 
 #include <QApplication>
@@ -27,6 +28,56 @@ static QPixmap drawPath(Fun fun)
 
   img.setDevicePixelRatio(dpr);
   return QPixmap::fromImage(img);
+}
+
+namespace
+{
+/**
+ * The buttons of the processes' headers are drawn in a cyan of the default
+ * skin. Another skin gets that cyan made readable on its nodes, or, if its
+ * emphasis has no colour (a grey skin), that emphasis instead.
+ */
+struct CyanTint
+{
+  QColor background;
+  QColor emphasis;
+  bool keepHue{};
+
+  CyanTint()
+  {
+    const auto& skin = score::Skin::instance();
+    background = skin.Emphasis5.color();
+    emphasis = skin.Emphasis1.color();
+    keepHue = emphasis.hslSaturationF() > 0.3;
+  }
+
+  QPixmap operator()(const QPixmap& src) const
+  {
+    if(src.isNull())
+      return src;
+    QImage img = src.toImage().convertToFormat(QImage::Format_ARGB32);
+    const QColor grey = score::readable(emphasis, background, 3.);
+    for(int y = 0; y < img.height(); y++)
+    {
+      auto line = reinterpret_cast<QRgb*>(img.scanLine(y));
+      for(int x = 0; x < img.width(); x++)
+      {
+        const QRgb px = line[x];
+        if(qAlpha(px) == 0)
+          continue;
+        const QColor c = QColor::fromRgb(px);
+        const double hue = c.hslHueF() * 360.;
+        if(c.hslSaturationF() < 0.45 || hue < 170. || hue > 205.)
+          continue;
+        const QColor out = keepHue ? score::readable(c, background, 3.) : grey;
+        line[x] = qRgba(out.red(), out.green(), out.blue(), qAlpha(px));
+      }
+    }
+    QPixmap res = QPixmap::fromImage(img);
+    res.setDevicePixelRatio(src.devicePixelRatio());
+    return res;
+  }
+};
 }
 
 Pixmaps::Pixmaps() noexcept { }
@@ -74,6 +125,12 @@ void Pixmaps::reloadIcons()
   add = score::get_pixmap(":/icons/process_add_off.png");
   interval_play = score::get_pixmap(":/icons/process_interval_play.png");
   interval_stop = score::get_pixmap(":/icons/process_interval_stop.png");
+
+  const CyanTint tint;
+  for(QPixmap* pix :
+      {&show_ui_off, &show_ui_on, &show_script_off, &show_script_on, &preset_off,
+       &preset_on, &close_off, &close_on, &unroll_small, &roll_small})
+    *pix = tint(*pix);
 }
 
 void Pixmaps::reloadSkin()
@@ -99,16 +156,19 @@ const Pixmaps& Pixmaps::instance() noexcept
 {
   static Pixmaps p;
 
-  // Skin::load() and setGlobalScaleFactor() both bump LoadIndex, which are
-  // the only two things that invalidate any of this.
-  if(const int idx = score::Skin::instance().LoadIndex; p.m_loadIndex != idx)
+  // Skin::load() and setGlobalScaleFactor() both bump LoadIndex; the skin
+  // editor changes the tint's colours without it.
+  const auto& skin = score::Skin::instance();
+  const QRgb background = skin.Emphasis5.color().rgba();
+  const QRgb emphasis = skin.Emphasis1.color().rgba();
+  if(const int idx = skin.LoadIndex; p.m_loadIndex != idx
+                                     || p.m_tintBackground != background
+                                     || p.m_tintEmphasis != emphasis)
   {
     p.m_loadIndex = idx;
-    if(const double dpr = qApp->devicePixelRatio(); p.m_dpr != dpr)
-    {
-      p.m_dpr = dpr;
-      p.reloadIcons();
-    }
+    p.m_tintBackground = background;
+    p.m_tintEmphasis = emphasis;
+    p.reloadIcons();
     p.reloadSkin();
   }
   return p;
