@@ -104,8 +104,17 @@ QSet<QString> DropHandler::mimeTypes() const noexcept
 
 QSet<QString> DropHandler::fileExtensions() const noexcept
 {
+  // The sound of video files too, as AudioFile::isSupportedVideo: where a
+  // video handler takes them, it supersedes this one.
   return {"wav", "mp3", "m4a", "ogg", "flac", "aif",  "aiff", "aifc", "caf",
-          "w64", "ape", "wv",  "wma", "aac",  "opus", "ac3",  "dts",  "dtshd"};
+          "w64", "ape", "wv",  "wma", "aac",  "opus", "ac3",  "dts",  "dtshd",
+          "mkv", "mov", "mp4", "h264", "avi", "hap", "mpg", "mpeg", "imf",
+          "mxf", "mts", "m2ts", "mj2", "webm", "y4m", "nut", "ts"};
+}
+
+UuidKey<Process::ProcessModel> DropHandler::processKey() const noexcept
+{
+  return Metadata<ConcreteKey_k, Sound::ProcessModel>::get();
 }
 
 void DropHandler::dropCustom(

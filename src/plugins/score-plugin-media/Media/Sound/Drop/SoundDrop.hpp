@@ -28,6 +28,7 @@ class SCORE_PLUGIN_MEDIA_EXPORT DropHandler final : public Process::ProcessDropH
   public:
   QSet<QString> mimeTypes() const noexcept override;
   QSet<QString> fileExtensions() const noexcept override;
+  UuidKey<Process::ProcessModel> processKey() const noexcept override;
 private:
   void dropCustom(
       std::vector<ProcessDrop>& drops, const QMimeData& data,
