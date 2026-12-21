@@ -85,6 +85,10 @@ deps:
     upstream: Dougal-s/Aether
     upstream_version: "v1.2.1"
 
+  - name: csv2
+    upstream: p-ranav/csv2
+    upstream_sha: "771ffdf28871"
+
 
 # --- direct-upstream submodules (no fork) -----------------------------
 
@@ -208,9 +212,6 @@ deps:
   - name: Spout
     upstream: leadedge/Spout2
     upstream_version: "2.007.017"
-
-  - name: csv2
-    upstream: p-ranav/csv2
 
   - name: dxv
     upstream: "(ffmpeg dxv decoder, hand-ported)"

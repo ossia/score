@@ -342,8 +342,11 @@ target_include_directories(score_plugin_avnd
   PUBLIC
     "${AVND_FOLDER}/include"
   PRIVATE
-    "$<BUILD_INTERFACE:${3RDPARTY_FOLDER}/csv2/include>"
     "$<BUILD_INTERFACE:${AVND_FOLDER}/examples>"
+)
+target_include_directories(score_plugin_avnd SYSTEM
+  PRIVATE
+    "$<BUILD_INTERFACE:${3RDPARTY_FOLDER}/csv2/include>"
 )
 target_link_libraries(score_plugin_avnd
   PUBLIC
@@ -398,7 +401,8 @@ setup_score_plugin(score_plugin_avnd)
 set_target_properties(score_plugin_avnd PROPERTIES UNITY_BUILD_BATCH_SIZE 24)
 
 score_register_license(Avendish URL "https://github.com/celtera/avendish" FILES "${AVND_FOLDER}/LICENSE")
-score_register_license(csv2 URL "https://github.com/p-ranav/csv2" NOTICES "${3RDPARTY_FOLDER}/csv2/include/csv2/csv2.hpp")
+score_register_license(csv2 URL "https://github.com/p-ranav/csv2" FILES "${3RDPARTY_FOLDER}/csv2/LICENSE")
+score_register_license(mio URL "https://github.com/mandreyel/mio" FILES "${3RDPARTY_FOLDER}/csv2/LICENSE.mio")
 score_register_license(Alphanum NOTICES "${CMAKE_CURRENT_SOURCE_DIR}/AvndProcesses/Alphanum.hpp")
 
 if((SCORE_PCH OR SCORE_AVND_PCH) AND NOT TARGET avnd_source_parser)

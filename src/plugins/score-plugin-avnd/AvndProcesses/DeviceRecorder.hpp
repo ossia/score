@@ -12,7 +12,7 @@
 
 #include <AvndProcesses/AddressTools.hpp>
 #include <AvndProcesses/Utils.hpp>
-#include <csv2/csv2.hpp>
+#include <csv2/reader.hpp>
 #include <halp/audio.hpp>
 
 namespace avnd_tools

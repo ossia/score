@@ -148,3 +148,7 @@
 [submodule "3rdparty/simde"]
 	path = 3rdparty/simde
 	url = https://github.com/simd-everywhere/simde
+[submodule "3rdparty/csv2"]
+	path = 3rdparty/csv2
+	url = https://github.com/jcelerier/csv2
+	branch = fix/field-start-quotes
