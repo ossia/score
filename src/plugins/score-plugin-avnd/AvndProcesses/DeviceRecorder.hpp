@@ -8,6 +8,7 @@
 #include <QFile>
 
 #include <mutex>
+#include <utility>
 
 #include <AvndProcesses/AddressTools.hpp>
 #include <AvndProcesses/Utils.hpp>
@@ -304,9 +305,8 @@ struct DeviceRecorder : PatternObject
     {
       CsvReader r;
       r.parse_view(data);
-      int columns = r.cols();
 
-      auto header = r.header();
+      const auto header = r.header();
 
       boost::container::flat_map<std::string, ossia::net::parameter_base*> params;
 
@@ -317,20 +317,15 @@ struct DeviceRecorder : PatternObject
       std::string v;
       v.reserve(128);
       int i = 0;
-      auto header_it = header.begin();
-      if(first_is_timestamp)
-      {
-        // this library increments upon dereference...
-        // just doing ++header_it does not go to the next cell, but
-        // to the next character so we have to do it just when skipping the ,
-
-        *header_it;
-        ++header_it;
-      }
-
-      for(; header_it != header.end(); ++header_it)
+      // The header is empty when the first line is, or when the file has no
+      // newline: every step is checked against its end. The iterator moves
+      // to the next cell only once the current one is dereferenced.
+      bool skip_timestamp = first_is_timestamp;
+      for(auto header_it = header.begin(); header_it != header.end(); ++header_it)
       {
         auto addr = *header_it;
+        if(std::exchange(skip_timestamp, false))
+          continue;
         v.clear();
         addr.read_raw_value(v);
         if(auto it = params.find(v); it != params.end())
@@ -339,6 +334,8 @@ struct DeviceRecorder : PatternObject
         }
         i++;
       }
+      // The value columns, the time excluded
+      const int columns = i;
 
       v.clear();
       m_vec_ts.clear();
@@ -487,7 +484,7 @@ struct DeviceRecorder : PatternObject
         return;
       v.clear();
       auto& vec = this->m_vec_ts[*tstamp];
-      vec.resize(columns - 1);
+      vec.resize(columns);
       int i = 0;
 
       for(++it; it != row.end(); ++it)
