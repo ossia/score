@@ -219,12 +219,12 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     # The GPU node in a render graph on each RHI backend: the bytes a
     # consumer reads back, one upload per payload, the range drawn moving
     # with the playhead; a point cloud drawn by a raster pipeline, checked
-    # pixel by pixel.
+    # pixel by pixel; a buffer from the row playing as a document plays.
     score_add_test(score_plugin_dataset_gpu_render_test
       GUI
       SOURCES tests/GpuRenderTest.cpp
-      PLUGINS score_plugin_dataset score_plugin_gfx score_plugin_scenario
-              score_lib_process)
+      PLUGINS score_plugin_dataset score_plugin_gfx score_plugin_engine
+              score_plugin_scenario score_lib_process)
     target_link_libraries(score_plugin_dataset_gpu_render_test PRIVATE
       ${QT_PREFIX}::Gui)
     target_include_directories(score_plugin_dataset_gpu_render_test PRIVATE

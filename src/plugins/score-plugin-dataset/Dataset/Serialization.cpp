@@ -738,7 +738,7 @@ void TSerializer<DataStream, Dataset::GpuOutput>::writeTo(
   o.packing = boundedEnum(packing, GpuPacking::Custom, GpuPacking::Std430);
   o.stride = stride;
   o.primitive = boundedEnum(primitive, GpuPrimitive::Triangles, GpuPrimitive::Points);
-  o.extent = boundedEnum(extent, GpuExtent::Window, GpuExtent::All);
+  o.extent = boundedEnum(extent, GpuExtent::From, GpuExtent::All);
   o.windowRows = std::clamp<int32_t>(window, 0, maxWindowRows);
   for(qint32 i = 0; i < fields && st.stream.status() == QDataStream::Ok; i++)
   {
@@ -867,7 +867,7 @@ GpuOutputs readGpuOutputs(const rapidjson::Value& v)
     o.stride = integer(ov, "Stride", 0);
     o.primitive
         = boundedEnum(integer(ov, "Primitive", 0), GpuPrimitive::Triangles, GpuPrimitive::Points);
-    o.extent = boundedEnum(integer(ov, "Extent", 0), GpuExtent::Window, GpuExtent::All);
+    o.extent = boundedEnum(integer(ov, "Extent", 0), GpuExtent::From, GpuExtent::All);
     o.windowRows = std::clamp<int32_t>(integer(ov, "Window", 1024), 0, maxWindowRows);
     if(auto fs = ov.FindMember("Fields"); fs != ov.MemberEnd() && fs->value.IsArray())
     {

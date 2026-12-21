@@ -926,3 +926,107 @@ TEST_CASE("Dataset GPU: integers float32 does not hold are packed exactly", "[da
   REQUIRE(u32.bytes.size() == 16);
   CHECK(at<uint32_t>(u32.bytes, 0, 4) == std::vector<uint32_t>{1539435366u, 1539435367u, 4000000000u, 0u});
 }
+
+TEST_CASE("Dataset GPU: rows starting from the row playing", "[dataset][gpu]")
+{
+  SECTION("extents: the row playing first, fewer rows at the end")
+  {
+    // Nothing played yet: from the first row
+    CHECK(extentRows(GpuExtent::From, -1, 4, 10) == RowSpan{0, 4});
+    CHECK(extentRows(GpuExtent::From, 0, 4, 10) == RowSpan{0, 4});
+    CHECK(extentRows(GpuExtent::From, 5, 4, 10) == RowSpan{5, 9});
+    CHECK(extentRows(GpuExtent::From, 7, 4, 10) == RowSpan{7, 10});
+    CHECK(extentRows(GpuExtent::From, 9, 4, 10) == RowSpan{9, 10});
+    CHECK(extentRows(GpuExtent::From, 20, 4, 10) == RowSpan{10, 10});
+    // 0 rows: up to the end
+    CHECK(extentRows(GpuExtent::From, 3, 0, 10) == RowSpan{3, 10});
+    CHECK(extentRows(GpuExtent::From, 5, 40, 10) == RowSpan{5, 10});
+    CHECK(extentRows(GpuExtent::From, 0, 4, 0) == RowSpan{0, 0});
+  }
+  SECTION("a buffer holds a window of missing rows after the last one")
+  {
+    // a: 1, missing, 3: tight floats and halves, then u32 and unorm8
+    const auto t = bufferTable();
+    auto o = bufferOf(
+        {field("a", {col("a")}), field("h", {col("a")}, GpuScalar::F16),
+         field("u", {col("a")}, GpuScalar::U32), field("b", {col("a")}, GpuScalar::UNorm8)},
+        GpuPacking::Tight);
+    o.extent = GpuExtent::From;
+    o.windowRows = 2;
+    const auto b = pack(*t, o);
+    CHECK(b.extent == GpuExtent::From);
+    CHECK(b.firstRow == 0);
+    CHECK(b.rows == 3);
+    // 3 rows, then 2 missing: what an upload of 2 elements from row 2 reads
+    REQUIRE(b.elements == 5);
+    const uint32_t stride = b.planes[0].stride;
+    REQUIRE(stride == 4 + 2 + 2 + 4 + 1 + 3);
+    REQUIRE(b.bytes.size() == 5 * stride);
+    CHECK(at<float>(b.bytes, 2 * stride, 1)[0] == 3.f);
+    CHECK(at<uint32_t>(b.bytes, 2 * stride + 8, 1)[0] == 3u);
+    for(int r = 3; r < 5; r++)
+    {
+      INFO("element " << r);
+      const int64_t e = r * stride;
+      CHECK(bits(at<float>(b.bytes, e, 1)[0]) == 0x7fc00000u);
+      CHECK(at<uint16_t>(b.bytes, e + 4, 1)[0] == 0x7e00);
+      CHECK(at<uint32_t>(b.bytes, e + 8, 1)[0] == 0u);
+      CHECK(at<uint8_t>(b.bytes, e + 12, 1)[0] == 0);
+    }
+
+    // The window is never more than the rows
+    o.windowRows = 40;
+    CHECK(pack(*t, o).elements == 6);
+    // Other extents hold the rows only
+    o.extent = GpuExtent::Window;
+    CHECK(pack(*t, o).elements == 3);
+    o.extent = GpuExtent::All;
+    CHECK(pack(*t, o).elements == 3);
+  }
+  SECTION("rows of a streamed chunk: the missing rows only when it ends the table")
+  {
+    const auto t = namedTable({"x"}, 30);
+    const auto rowsOf = [&](int64_t first, int64_t count, Table& cells) {
+      cells.rows = count;
+      cells.columns = t->columns;
+      for(const auto& block : t->numericBlocks)
+        cells.numericBlocks.push_back(
+            std::vector<float>(block.begin() + first, block.begin() + first + count));
+      return PackRows{&t->columns, &cells, first, t->time.get(), t->rate, t->rows};
+    };
+    auto o = bufferOf({field("x", {col("x")})}, GpuPacking::Tight);
+    o.extent = GpuExtent::From;
+    o.windowRows = 4;
+    Table middle, last;
+    const auto rows = rowsOf(12, 10, middle);
+    const auto r = resolveOutput(o, rows);
+    CHECK(packOutput(rows, 12, 10, r).elements == 10);
+    const auto end = packOutput(rowsOf(20, 10, last), 20, 10, r);
+    CHECK(end.elements == 14);
+    CHECK(at<float>(end.bytes, 9 * 4, 1)[0] == float(2.9));
+    CHECK(bits(at<float>(end.bytes, 10 * 4, 1)[0]) == 0x7fc00000u);
+    // Around the playhead, the window and as many rows again each side
+    CHECK(streamCoverage(GpuExtent::From, 5000, 1000, 100000) == RowSpan{3996, 7002});
+    CHECK(streamCoverage(GpuExtent::From, 99990, 1000, 100000) == RowSpan{98988, 100000});
+  }
+  SECTION("points from the row playing")
+  {
+    const auto t = namedTable({"x", "y"}, 8, {{5, 1}});
+    auto o = pointsOf({"x", "y"});
+    o.extent = GpuExtent::From;
+    const auto g = pack(*t, o);
+    // A geometry holds its vertices only
+    CHECK(g.vertexCount() == 7);
+    const auto from = [&](int64_t p, int64_t n) {
+      return drawRange(g, extentRows(GpuExtent::From, p, n, t->rows));
+    };
+    CHECK(from(-1, 3) == DrawRange{0, 3, {}});
+    CHECK(from(2, 3) == DrawRange{2, 3, {}});
+    // Rows 4 to 6, row 5 missing: vertices 4 and 5
+    CHECK(from(4, 3) == DrawRange{4, 2, {}});
+    // Up to the end
+    CHECK(from(6, 0) == DrawRange{5, 2, {}});
+    CHECK(from(7, 3) == DrawRange{6, 1, {}});
+    CHECK(from(8, 3).count == 0);
+  }
+}

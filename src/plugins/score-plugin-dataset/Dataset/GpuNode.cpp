@@ -56,10 +56,17 @@ int strides(const PackedOutput& o, uint32_t (&out)[maxGpuBindings]) noexcept
   return n;
 }
 
+//! A buffer that holds a window of the rows of its payload, moved with the
+//! playhead
+bool windowed(const PackedOutput& o) noexcept
+{
+  return o.extent == GpuExtent::Window || o.extent == GpuExtent::From;
+}
+
 //! Bytes of the buffer an output holds: all its rows, or a window of them
 int64_t heldBytes(const PackedOutput& o) noexcept
 {
-  if(o.extent != GpuExtent::Window)
+  if(!windowed(o))
     return o.bytes.size();
   uint32_t s[maxGpuBindings]{};
   const int n = strides(o, s);
@@ -265,7 +272,7 @@ private:
       score::gfx::RenderList& r, QRhiResourceUpdateBatch& res, Slot& slot,
       const PackedOutput* o, const GpuPayload& p, int64_t playhead)
   {
-    const bool window = o && o->extent == GpuExtent::Window;
+    const bool window = o && windowed(*o);
     const uint64_t serial = o ? o->serial : 0;
     if(serial != slot.serial || !slot.buffer)
     {
@@ -282,11 +289,12 @@ private:
     if(!o || !slot.buffer || !window || o->rows <= 0)
       return;
 
-    // The rows of the window that the payload holds
-    const auto span = extentRows(GpuExtent::Window, playhead, o->windowRows, p.tableRows);
+    // The elements of the window that the payload holds: its rows, and for
+    // From, the missing ones after the last row of the table
+    const auto span = extentRows(o->extent, playhead, o->windowRows, p.tableRows);
     const int64_t n = std::min<int64_t>(o->windowRows, o->rows);
     const int64_t first
-        = std::clamp<int64_t>(span.first, o->firstRow, o->firstRow + o->rows - n);
+        = std::clamp<int64_t>(span.first, o->firstRow, o->firstRow + o->elements - n);
     if(first == slot.windowFirst)
       return;
     slot.windowFirst = first;

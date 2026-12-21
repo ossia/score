@@ -67,12 +67,17 @@ enum class GpuPacking : int8_t
 };
 
 //! The rows drawn or held: all of them, those up to the row playing (a trail
-//! that grows), or a window of rows centred on it.
+//! that grows), a window of rows centred on it, or the rows from the one
+//! playing on. Saved as its number: new ones go at the end.
 enum class GpuExtent : int8_t
 {
   All,
   Trail,
-  Window
+  Window,
+  //! Element 0 is the row playing. A buffer keeps its count of elements:
+  //! past the last row of the table, they are missing (NaN as a float or
+  //! half, 0 otherwise).
+  From
 };
 
 enum class GpuPrimitive : int8_t
@@ -151,7 +156,7 @@ struct GpuOutput
   int32_t stride{};
   //! Geometry
   GpuPrimitive primitive{GpuPrimitive::Points};
-  //! Buffer: All or Window
+  //! Buffer: All, Window or From
   GpuExtent extent{GpuExtent::All};
   int32_t windowRows{1024};
 
@@ -359,7 +364,9 @@ struct PackedOutput
   //! The rows held: [firstRow, firstRow + rows)
   int64_t firstRow{};
   int64_t rows{};
-  //! Elements of each plane: the rows of a buffer, the vertices of a geometry
+  //! Elements of each plane: the rows of a buffer, the vertices of a geometry.
+  //! A From buffer that holds the last row of the table has min(windowRows,
+  //! rows) missing elements after its rows: what it holds past the end.
   int64_t elements{};
   GpuExtent extent{};
   int64_t windowRows{};
@@ -413,7 +420,9 @@ PackedOutput
 packOutput(const PackRows& rows, int64_t first, int64_t count, const ResolvedOutput& o);
 
 //! The rows of the table an extent holds at @p playhead: [first, end).
-//! Before any row has played (-1): All, the window at the start, no trail.
+//! Before any row has played (-1): All, the window at the start, no trail,
+//! From the first row. From: windowRows rows from the playhead, fewer at the
+//! end of the table; 0 rows: up to the end.
 struct RowSpan
 {
   int64_t first{};

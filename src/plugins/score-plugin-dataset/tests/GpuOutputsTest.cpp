@@ -54,6 +54,7 @@
 #include <Dataset/GpuFeeder.hpp>
 #include <Dataset/GpuOutputsEditor.hpp>
 #include <Dataset/Model.hpp>
+#include <Dataset/Serialization.hpp>
 #include <Dataset/Stream.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -791,6 +792,121 @@ TEST_CASE("Dataset GPU outlets: the editor", "[dataset][gpu][editor]")
     CHECK(!model->item(0)->isEnabled());
     CHECK(model->item(0)->toolTip() == streamedExtentText());
   });
+}
+
+TEST_CASE(
+    "Dataset GPU outlets: rows starting from the row playing, chosen, saved and loaded",
+    "[dataset][gpu][editor]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& stack = doc->commandStack();
+    auto* proc = dynamic_cast<ProcessModel*>(score::test::add_process(*doc, datasetUuid, {}));
+    REQUIRE(proc);
+    CommandDispatcher<>{dc.commandStack}.submit(new SetStorage{*proc, StorageMode::Embedded});
+    proc->setTable(pointsTable());
+
+    GpuOutputsEditor editor{*proc, dc, nullptr};
+    auto* addBuffer = editor.findChild<QPushButton*>("gpuAddBuffer");
+    auto* addGeometry = editor.findChild<QPushButton*>("gpuAddGeometry");
+    auto* list = editor.findChild<QListWidget*>("gpuOutputList");
+    auto* extent = editor.findChild<QComboBox*>("gpuExtent");
+    auto* window = editor.findChild<QSpinBox*>("gpuWindow");
+    REQUIRE(addBuffer);
+    REQUIRE(addGeometry);
+    REQUIRE(list);
+    REQUIRE(extent);
+    REQUIRE(window);
+
+    // Last of the Rows choices, for a buffer as for a geometry
+    const int from = extent->findData(int(GpuExtent::From));
+    REQUIRE(from == 3);
+    CHECK(extent->itemText(from) == "Starting from current row");
+    CHECK(extent->itemData(from, Qt::ToolTipRole).toString().contains("missing"));
+    auto* items = qobject_cast<QStandardItemModel*>(extent->model());
+    REQUIRE(items);
+
+    addBuffer->click();
+    CHECK(items->item(from)->isEnabled());
+    int index = stack.currentIndex();
+    extent->setCurrentIndex(from);
+    CHECK(stack.currentIndex() == ++index);
+    CHECK(proc->gpuOutputs()[0].extent == GpuExtent::From);
+    CHECK(proc->gpuOutputs()[0].windowRows == 1024);
+    // How many: the count of rows, at least one for a buffer
+    CHECK(!window->isHidden());
+    CHECK(window->minimum() == 1);
+    window->setValue(3);
+    Q_EMIT window->editingFinished();
+    CHECK(stack.currentIndex() == ++index);
+    CHECK(proc->gpuOutputs()[0].windowRows == 3);
+    // Undone and redone, the editor with it
+    stack.undo();
+    stack.undo();
+    CHECK(proc->gpuOutputs()[0].extent == GpuExtent::All);
+    CHECK(extent->currentIndex() == 0);
+    CHECK(window->isHidden());
+    stack.redo();
+    stack.redo();
+    CHECK(extent->currentIndex() == from);
+    CHECK(window->value() == 3);
+
+    // A geometry: 0 rows is up to the end
+    addGeometry->click();
+    REQUIRE(list->currentRow() == 1);
+    CHECK(items->item(from)->isEnabled());
+    extent->setCurrentIndex(from);
+    CHECK(proc->gpuOutputs()[1].extent == GpuExtent::From);
+    CHECK(window->minimum() == 0);
+    CHECK(window->specialValueText() == "All");
+
+    // Saved and loaded
+    const auto saved = proc->gpuOutputs();
+    for(auto* reloaded :
+        {score::test::reload_via_json(ctx, *doc), score::test::reload_via_bytes(ctx, *doc)})
+    {
+      REQUIRE(reloaded);
+      auto* back = findDataset(*reloaded);
+      REQUIRE(back);
+      CHECK(back->gpuOutputs() == saved);
+      CHECK(back->gpuOutputs()[0].extent == GpuExtent::From);
+      CHECK(back->gpuOutputs()[0].windowRows == 3);
+    }
+
+    // Streamed: chosen too, at least a row
+    auto [stream, src] = streamOf(pointsTable(100));
+    proc->setStream(stream);
+    CHECK(items->item(from)->isEnabled());
+    CHECK(window->minimum() == 1);
+  });
+
+  // Documents saved before: their extents as they were, an unknown one All
+  const auto readExtents = [](const char* json) {
+    rapidjson::Document d;
+    d.Parse(json);
+    std::vector<std::pair<GpuExtent, int>> out;
+    for(const auto& o : readGpuOutputs(d))
+      out.push_back({o.extent, o.windowRows});
+    return out;
+  };
+  CHECK(
+      readExtents(R"([{"Key":0,"Kind":0,"Name":"a","Extent":0,"Window":5},
+                      {"Key":1,"Kind":1,"Name":"b","Extent":1,"Window":0},
+                      {"Key":2,"Kind":0,"Name":"c","Extent":2,"Window":7},
+                      {"Key":3,"Kind":0,"Name":"d"}])")
+      == std::vector<std::pair<GpuExtent, int>>{
+          {GpuExtent::All, 5},
+          {GpuExtent::Trail, 0},
+          {GpuExtent::Window, 7},
+          {GpuExtent::All, 1024}});
+  CHECK(
+      readExtents(R"([{"Key":0,"Kind":0,"Name":"a","Extent":3,"Window":5},
+                      {"Key":1,"Kind":0,"Name":"b","Extent":4,"Window":5},
+                      {"Key":2,"Kind":0,"Name":"c","Extent":-1,"Window":5}])")
+      == std::vector<std::pair<GpuExtent, int>>{
+          {GpuExtent::From, 5}, {GpuExtent::All, 5}, {GpuExtent::All, 5}});
 }
 
 TEST_CASE("Dataset GPU outlets: payloads packed off the GUI thread", "[dataset][gpu]")

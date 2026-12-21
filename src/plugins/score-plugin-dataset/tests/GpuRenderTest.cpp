@@ -4,22 +4,57 @@
 //   the range drawn or, for a buffer window, uploading the rows of the window;
 // - a cloud of coloured points drawn by a raster pipeline: the pixels at the
 //   projected positions have the colours of the rows, and a trail draws the
-//   rows played only.
+//   rows played only;
+// - a buffer of the rows starting from the one playing, as a document plays
+//   the process forward, to the end of its rows, around its loop and after a
+//   jump of the transport: the payload its executor packed, at the row its
+//   node gives, read back.
+// - the same rows of a file played from disk, drawn: the points of the row
+//   playing and of the next ones, no other, as far as the file goes and after
+//   a jump.
 //
 // With DATASET_SCREEN_DIR set, the drawn images are saved there as PNG.
 
+#include <score_test/App.hpp>
+#include <score_test/Document.hpp>
+#include <score_test/Execution.hpp>
 #include <score_test/Gfx.hpp>
 #include <score_test/GfxBufferSink.hpp>
+#include <score_test/Project.hpp>
+
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
+
+#include <core/document/Document.hpp>
+
+#include <ossia/dataflow/exec_state_facade.hpp>
+#include <ossia/dataflow/execution_state.hpp>
+#include <ossia/dataflow/token_request.hpp>
+
+#include <Execution/BaseScenarioComponent.hpp>
+#include <Execution/DocumentPlugin.hpp>
+#include <Scenario/Document/Interval/IntervalExecution.hpp>
+
+#include <QApplication>
+#include <QElapsedTimer>
+#include <QThread>
 
 #include <QDir>
 #include <QImage>
+#include <QTemporaryDir>
 
+#include <Dataset/Commands/Commands.hpp>
+#include <Dataset/Executor.hpp>
+#include <Dataset/GpuFeeder.hpp>
 #include <Dataset/GpuNode.hpp>
 #include <Dataset/GpuOutputs.hpp>
+#include <Dataset/Model.hpp>
+#include <Dataset/Settings/Model.hpp>
+#include <Dataset/Stream.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
+#include <bit>
 #include <climits>
 #include <cmath>
 #include <cstring>
@@ -423,4 +458,467 @@ TEST_CASE("Dataset GPU node: a cloud of coloured points drawn", "[dataset][gpu][
 
   // The spiral: many points lit, its centre green-ish
   CHECK(lit(spiral) > 1000);
+}
+
+TEST_CASE(
+    "Dataset GPU node: a buffer starting from the row playing, as the document plays",
+    "[dataset][gpu][gfx][execution]")
+{
+  const auto backend = GENERATE(from_range(platform_backends()));
+  std::string skip, error, backendName;
+  struct Step
+  {
+    int64_t playhead{};
+    QByteArray storage;
+    int64_t windowUploads{};
+  };
+  std::vector<Step> steps;
+
+  // x = 1..8, 10 ms apart: a loop of 80 ms
+  std::vector<std::array<float, 6>> rows;
+  for(int r = 0; r < 8; r++)
+    rows.push_back({float(r + 1), float(11 + r), float(21 + r), 0.f, 0.f, 0.f});
+
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto* proc = dynamic_cast<ProcessModel*>(score::test::add_process(
+        *doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+    REQUIRE(proc);
+    proc->setStorage(StorageMode::Embedded);
+    proc->setTiming(Timing::Internal);
+    proc->setTable(cloud(rows));
+    proc->loop().setValue(true);
+    // As the inspector sets it: one command
+    auto b = xyzBuffer();
+    b.extent = GpuExtent::From;
+    b.windowRows = 3;
+    CommandDispatcher<>{dc.commandStack}.submit(new SetGpuOutputs{*proc, {b}, dc});
+
+    auto& plug = dc.plugin<Execution::DocumentPlugin>();
+    plug.reload(true, score::test::base_interval(*doc));
+    score::test::run_exec(plug);
+    REQUIRE(plug.baseScenario());
+    auto& es = *plug.contextData()->execState;
+    es.bufferSize = 512;
+    es.sampleRate = 48000;
+    es.modelToSamplesRatio = 48000. / 705'600'000.;
+    auto& procs = plug.baseScenario()->baseInterval().processes();
+    auto it = procs.find(proc->id());
+    REQUIRE(it != procs.end());
+    auto e = std::dynamic_pointer_cast<Executor>(it->second);
+    REQUIRE(e);
+    REQUIRE(e->gpuFeeder());
+    QElapsedTimer timer;
+    timer.start();
+    while(e->gpuFeeder()->published() < 1 && timer.elapsed() < 10000)
+    {
+      QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+      QThread::msleep(1);
+    }
+    const GpuPayloadPtr payload = e->gpuFeeder()->last();
+    REQUIRE(payload);
+    auto main = std::dynamic_pointer_cast<dataset_node>(e->node);
+    REQUIRE(main);
+    const auto& played = e->gpuFeeder()->feed();
+
+    // The executor's payload and row playing, given to a GPU node rendered
+    // here
+    GfxPipeline p;
+    auto feed = std::make_shared<GpuFeed>();
+    const int gi
+        = p.addNode(std::make_unique<GpuNode>(feed, std::vector{GpuOutputKind::Buffer}));
+    auto* node = static_cast<GpuNode*>(p.node(gi));
+    auto sink = attach_buffer_sink(p);
+    if(!sink.node)
+    {
+      error = "no sink";
+      return;
+    }
+    p.wire(node->output[0], sink.node->input[0]);
+    sink.node->setSize({16, 16});
+    if(!p.create(backend))
+    {
+      skip = p.skipReason();
+      error = p.error();
+      plug.clear();
+      return;
+    }
+    auto state = sink.node->renderState();
+    if(!state || !state->rhi)
+    {
+      skip = "no render state";
+      plug.clear();
+      return;
+    }
+    backendName = state->rhi->backendName();
+    if(!state->rhi->isFeatureSupported(QRhi::ReadBackNonUniformBuffer))
+    {
+      skip = "no readback of static buffers";
+      plug.clear();
+      return;
+    }
+    feed->publish(payload);
+
+    // From sample `from` to sample `to` of the document
+    constexpr int64_t flicksPerSample = 705'600'000 / 48000;
+    const auto play = [&](int64_t from, int64_t to) {
+      static_cast<ossia::graph_node&>(*main).run(
+          ossia::token_request{
+              ossia::time_value{from * flicksPerSample},
+              ossia::time_value{to * flicksPerSample},
+              ossia::time_value{100 * 705'600'000LL}, ossia::time_value{0}, 1.,
+              ossia::time_signature{4, 4}, 120.},
+          ossia::exec_state_facade{&es});
+      feed->playhead = played->playhead.load();
+      node->update();
+      render_with_buffer_sink(p, *sink.node, 1);
+      Step s;
+      s.playhead = feed->playhead;
+      for(const auto& st : sink.node->harvest->storage)
+        s.storage = st.rb.data;
+      s.windowUploads = feed->bufferWindowUploads;
+      steps.push_back(std::move(s));
+    };
+    // 0: 31.25 ms, row 3
+    play(0, 1500);
+    // 1: 54.2 ms, row 5
+    play(1500, 2600);
+    // 2: 70.8 ms, row 7, the last
+    play(2600, 3400);
+    // 3: 85.4 ms, 5.4 ms into the second time around the loop: row 0
+    play(3400, 4100);
+    // 4: the transport jumps to 20.8 ms; at 22.9 ms, row 2
+    play(1000, 1100);
+    // 5: the same row again: nothing uploaded
+    play(1100, 1150);
+
+    plug.clear();
+  });
+
+  if(!skip.empty())
+    SKIP(backendName << ": " << skip);
+  REQUIRE(error.empty());
+  REQUIRE(steps.size() == 6);
+  INFO(backendName);
+
+  // Three elements of x y z: the first is the row playing
+  const auto xs = [](const Step& s) {
+    std::vector<float> x;
+    const auto f = floats(s.storage);
+    for(std::size_t i = 0; i + 2 < f.size(); i += 3)
+      x.push_back(f[i]);
+    return x;
+  };
+  for(const auto& s : steps)
+    REQUIRE(s.storage.size() == 3 * 3 * 4);
+  CHECK(steps[0].playhead == 3);
+  CHECK(xs(steps[0]) == std::vector<float>{4.f, 5.f, 6.f});
+  CHECK(floats(steps[0].storage)[1] == 14.f);
+  CHECK(steps[1].playhead == 5);
+  CHECK(xs(steps[1]) == std::vector<float>{6.f, 7.f, 8.f});
+
+  // The last row first, then two that are not there: NaN in every field
+  CHECK(steps[2].playhead == 7);
+  {
+    const auto f = floats(steps[2].storage);
+    CHECK(f[0] == 8.f);
+    CHECK(f[2] == 28.f);
+    for(int i = 3; i < 9; i++)
+      CHECK(std::bit_cast<uint32_t>(f[i]) == 0x7fc00000u);
+  }
+
+  // Around the loop: from the first row again
+  CHECK(steps[3].playhead == 0);
+  CHECK(xs(steps[3]) == std::vector<float>{1.f, 2.f, 3.f});
+  // After the jump
+  CHECK(steps[4].playhead == 2);
+  CHECK(xs(steps[4]) == std::vector<float>{3.f, 4.f, 5.f});
+  // One upload per row the window moved to, none when it stays
+  CHECK(steps[4].windowUploads == 5);
+  CHECK(steps[5].playhead == 2);
+  CHECK(steps[5].windowUploads == 5);
+}
+
+// A file over the memory budget: the payload is the rows around the playhead,
+// read from the file, and what is drawn starts from the row playing.
+TEST_CASE(
+    "Dataset GPU node: points starting from the row playing, of a file played from disk",
+    "[dataset][gpu][gfx][stream][execution]")
+{
+  const auto backend = GENERATE(from_range(platform_backends()));
+  std::string skip, error, backendName;
+  // A row a millisecond. Each on a cell of 8 x 8, of a colour of its own
+  constexpr int count = 60000, window = 5;
+  const auto cell = [](int64_t r) { return std::pair{int(r % 8), int(r / 8 % 8)}; };
+  const auto colour = [](int64_t r) {
+    return std::array<uint8_t, 4>{
+        uint8_t(r * 37 % 200 + 55), uint8_t(r / 7 * 101 % 256), uint8_t(r / 256 % 256), 255};
+  };
+  struct Step
+  {
+    int64_t want{}, playhead{};
+    ReadbackImage img;
+  };
+  std::vector<Step> steps;
+
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    std::string csv = "time,x,y,z,r,g,b\n";
+    for(int r = 0; r < count; r++)
+    {
+      const auto [cx, cy] = cell(r);
+      const auto c = colour(r);
+      char line[160];
+      std::snprintf(
+          line, sizeof(line), "%d.%03d,%.4f,%.4f,0.5,%.5f,%.5f,%.5f\n", r / 1000, r % 1000,
+          -0.875 + 0.25 * cx, 0.875 - 0.25 * cy, c[0] / 255., c[1] / 255., c[2] / 255.);
+      csv += line;
+    }
+    const QString file = QFileInfo{dir.path()}.canonicalFilePath() + "/points.csv";
+    score::test::write_file(file, QByteArray::fromStdString(csv));
+
+    auto& settings = ctx.settings<Settings::Model>();
+    const int budget = settings.getMemoryBudget();
+    settings.setMemoryBudget(1);
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto* proc = dynamic_cast<ProcessModel*>(score::test::add_process(
+        *doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+    REQUIRE(proc);
+    Recipe recipe;
+    recipe.format = QStringLiteral("csv");
+    recipe.timeColumn = 0;
+    recipe.timeUnit = TimeUnit::Seconds;
+    proc->setTiming(Timing::Internal);
+    proc->setRecipe(recipe);
+    proc->setSource(file);
+    QElapsedTimer timer;
+    timer.start();
+    const auto wait = [&](auto f) {
+      timer.restart();
+      while(!f() && timer.elapsed() < 20000)
+      {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(1);
+      }
+      return f();
+    };
+    REQUIRE(wait([&] { return proc->status() == ProcessModel::Status::Ready; }));
+    settings.setMemoryBudget(budget);
+    REQUIRE(proc->stream());
+
+    auto g = points(true);
+    g.extent = GpuExtent::From;
+    g.windowRows = window;
+    CommandDispatcher<>{dc.commandStack}.submit(new SetGpuOutputs{*proc, {g}, dc});
+
+    auto& plug = dc.plugin<Execution::DocumentPlugin>();
+    plug.reload(true, score::test::base_interval(*doc));
+    score::test::run_exec(plug);
+    REQUIRE(plug.baseScenario());
+    auto& es = *plug.contextData()->execState;
+    es.bufferSize = 512;
+    es.sampleRate = 48000;
+    es.modelToSamplesRatio = 48000. / 705'600'000.;
+    auto& procs = plug.baseScenario()->baseInterval().processes();
+    auto it = procs.find(proc->id());
+    REQUIRE(it != procs.end());
+    auto e = std::dynamic_pointer_cast<Executor>(it->second);
+    REQUIRE(e);
+    REQUIRE(e->gpuFeeder());
+    REQUIRE(wait([&] { return e->gpuFeeder()->published() >= 1; }));
+    auto main = std::dynamic_pointer_cast<dataset_node>(e->node);
+    REQUIRE(main);
+
+    GfxPipeline p;
+    auto feed = std::make_shared<GpuFeed>();
+    const int gi = p.addNode(
+        std::make_unique<GpuNode>(feed, std::vector{GpuOutputKind::Geometry}));
+    auto* node = static_cast<GpuNode*>(p.node(gi));
+    const QString corpus = QStringLiteral(DATASET_GPU_SHADERS);
+    const int raster = p.addRaster(corpus + "/points.vs", corpus + "/points.fs");
+    if(raster < 0)
+    {
+      error = p.error();
+      plug.clear();
+      return;
+    }
+    p.wire(node->output[0], p.geometryIn(raster, 0));
+    const int sink = p.addSink(QSize{64, 64});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(backend))
+    {
+      skip = p.skipReason();
+      error = p.error();
+      plug.clear();
+      return;
+    }
+    backendName = p.backend();
+
+    constexpr int64_t flicksPerSample = 705'600'000 / 48000;
+    GpuPayloadPtr given;
+    // The document at row `row`, half a millisecond into it
+    for(const int64_t row : {0, 3, 1000, 30000, 59998, 200})
+    {
+      const int64_t to = row * 48 + 24;
+      static_cast<ossia::graph_node&>(*main).run(
+          ossia::token_request{
+              ossia::time_value{std::max<int64_t>(0, to - 24) * flicksPerSample},
+              ossia::time_value{to * flicksPerSample},
+              ossia::time_value{100 * 705'600'000LL}, ossia::time_value{0}, 1.,
+              ossia::time_signature{4, 4}, 120.},
+          ossia::exec_state_facade{&es});
+      Step s;
+      s.want = row;
+      s.playhead = e->gpuFeeder()->feed()->playhead.load();
+      // Its rows, read from the file on a worker, as asked by the document's
+      // timer, which does not run here
+      const auto covers = [&] {
+        e->gpuFeeder()->poll();
+        const auto last = e->gpuFeeder()->last();
+        if(!last || last->outputs.empty() || !last->outputs[0])
+          return false;
+        const auto& o = *last->outputs[0];
+        return o.firstRow <= row
+               && o.firstRow + o.vertexCount() >= std::min<int64_t>(count, row + window);
+      };
+      CHECK(wait(covers));
+      if(auto last = e->gpuFeeder()->last(); last != given)
+        feed->publish(given = last);
+      feed->playhead = s.playhead;
+      for(int f = 0; f < 3; f++)
+      {
+        node->update();
+        p.render(1);
+      }
+      s.img = p.readback(sink);
+      steps.push_back(std::move(s));
+    }
+    plug.clear();
+  });
+
+  if(!skip.empty())
+    SKIP(backendName << ": " << skip);
+  REQUIRE(error.empty());
+  REQUIRE(steps.size() == 6);
+  INFO(backendName);
+  constexpr std::array<uint8_t, 4> black{0, 0, 0, 255};
+  for(const auto& s : steps)
+  {
+    INFO("row " << s.want);
+    CHECK(s.playhead == s.want);
+    REQUIRE(s.img.valid());
+    save(s.img, QStringLiteral("from-row-%1-%2")
+                    .arg(s.want)
+                    .arg(QString::fromStdString(backendName)));
+    int drawn = 0;
+    for(int64_t r = s.want; r < s.want + window && r < count; r++, drawn++)
+    {
+      const auto [cx, cy] = cell(r);
+      INFO("its row " << r);
+      CHECK(near(near(s.img, cx * 8 + 4, cy * 8 + 4, colour(r)), colour(r), 3));
+    }
+    // And no other cell
+    int litCells = 0;
+    for(int cy = 0; cy < 8; cy++)
+      for(int cx = 0; cx < 8; cx++)
+      {
+        bool any = false;
+        for(int y = 0; y < 8; y++)
+          for(int x = 0; x < 8; x++)
+            any |= !near(s.img.at(cx * 8 + x, cy * 8 + y), black, 3);
+        litCells += any;
+      }
+    CHECK(litCells == drawn);
+  }
+}
+
+// A geometry of 4 points read back by its consumer, then without output:
+// its only field removed, or its position on a column the table does not
+// have. Its consumer is given no geometry, not left with the last points.
+TEST_CASE("Dataset GPU node: a geometry that goes away leaves its consumers", "[dataset][gpu][gfx]")
+{
+  const auto backend = GENERATE(from_range(platform_backends()));
+  const bool removeField = GENERATE(true, false);
+  std::string skip, error, backendName;
+  int before = -1, after = -1;
+  std::size_t meshesAfter = 1;
+  const auto t = cloud({
+      {-0.5f, 0.5f, 0.5f, 1.f, 0.f, 0.f},
+      {0.5f, 0.5f, 0.5f, 0.f, 1.f, 0.f},
+      {-0.5f, -0.5f, 0.5f, 0.f, 0.f, 1.f},
+      {0.5f, -0.5f, 0.5f, 1.f, 1.f, 1.f},
+  });
+
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    auto feed = std::make_shared<GpuFeed>();
+    const int gi
+        = p.addNode(std::make_unique<GpuNode>(feed, std::vector{GpuOutputKind::Geometry}));
+    auto* node = static_cast<GpuNode*>(p.node(gi));
+    auto sink = attach_buffer_sink(p);
+    if(!sink.node)
+    {
+      error = "no sink";
+      return;
+    }
+    p.wire(node->output[0], sink.node->input[0]);
+    sink.node->setSize({16, 16});
+    if(!p.create(backend))
+    {
+      skip = p.skipReason();
+      error = p.error();
+      return;
+    }
+    auto state = sink.node->renderState();
+    if(!state || !state->rhi)
+    {
+      skip = "no render state";
+      return;
+    }
+    backendName = state->rhi->backendName();
+    if(!state->rhi->isFeatureSupported(QRhi::ReadBackNonUniformBuffer))
+    {
+      skip = "no readback of static buffers";
+      return;
+    }
+    const auto frames = [&](int& vertices, std::size_t& meshes) {
+      for(int f = 0; f < 3; f++)
+      {
+        node->update();
+        render_with_buffer_sink(p, *sink.node, 1);
+      }
+      const auto& h = *sink.node->harvest;
+      meshes = h.meshes.size();
+      vertices = h.meshes.empty() ? -1 : h.meshes[0].vertices;
+    };
+
+    auto g = points(false);
+    g.extent = GpuExtent::All;
+    g.windowRows = 0;
+    feed->publish(payloadOf(*t, {g}, 1));
+    feed->playhead = -1;
+    std::size_t meshesBefore{};
+    frames(before, meshesBefore);
+
+    auto gone = g;
+    if(removeField)
+      gone.fields.clear();
+    else
+      gone.fields[0].sources = {column("nope"), column("y"), column("z")};
+    feed->publish(payloadOf(*t, {gone}, 2));
+    frames(after, meshesAfter);
+  });
+
+  if(!skip.empty())
+    SKIP(backendName << ": " << skip);
+  REQUIRE(error.empty());
+  INFO(backendName << (removeField ? ", no field" : ", a missing column"));
+  CHECK(before == 4);
+  CHECK(meshesAfter == 0);
+  CHECK(after == -1);
 }
