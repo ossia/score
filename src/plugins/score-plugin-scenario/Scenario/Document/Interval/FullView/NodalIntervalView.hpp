@@ -1,4 +1,6 @@
 #pragma once
+#include <functional>
+#include <vector>
 #include <Process/Dataflow/NodeItem.hpp>
 
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentViewConstants.hpp>
@@ -63,6 +65,10 @@ public:
   //! and keeps it there while it is laid out; the canvas stops following all
   //! of its nodes, as after a pan by the user.
   void reveal(const Process::NodeItem& item);
+  //! As reveal, for the nodes of these processes together: what a drop added
+  void showProcesses(const std::vector<Id<Process::ProcessModel>>& procs);
+  //! While a drop on the canvas itself is handled: it leaves the view alone
+  bool dropping() const noexcept { return m_dropping; }
   QRectF enclosingRect() const noexcept;
 
   QGraphicsItem& nodeContainer() const noexcept { return *m_container; }
@@ -90,6 +96,9 @@ private:
   //! Brings `item` into the visible part by panning as little as possible,
   //! zooming out only when it is larger than that part.
   void showNode(const Process::NodeItem& item);
+  //! The same for a rectangle of the scene, read again after zooming; in the
+  //! slot's whole height or only in the part of it the view shows
+  void showRect(const std::function<QRectF()>& sceneRect, bool wholeHeight);
   //! Rebuilds the rubber band's pen and brush from the current skin.
   void updateSelectionRectStyle();
   void on_processAdded(const Process::ProcessModel& proc);
@@ -107,6 +116,8 @@ private:
 
   //! Part of this item shown in its view, in its coordinates; empty if none.
   QRectF visibleRect() const;
+  //! What the view shows of the slot, in its coordinates
+  QRectF shownRect() const;
   //! Where the canvas is anchored, in this item's coordinates: the middle of
   //! what is shown for the nodal display; for a slot, the middle of the part
   //! of its width that the view spans, at half its height.
