@@ -474,15 +474,22 @@ struct ValueSpy : Nano::Observer
 {
   std::vector<ossia::value> values;
   explicit ValueSpy(Device::DeviceInterface& dev, const QString& name)
+      : m_dev{&dev}
   {
-    dev.valueUpdated.connect<&ValueSpy::on_value>(*this);
+    dev.connectValueUpdated<&ValueSpy::on_value>(*this);
     m_name = name;
+  }
+  ~ValueSpy()
+  {
+    if(m_dev)
+      m_dev->disconnectValueUpdated<&ValueSpy::on_value>(*this);
   }
   void on_value(const State::Address& a, const ossia::value& v)
   {
     if(a.path.size() == 1 && a.path[0] == m_name)
       values.push_back(v);
   }
+  QPointer<Device::DeviceInterface> m_dev;
   QString m_name;
 };
 

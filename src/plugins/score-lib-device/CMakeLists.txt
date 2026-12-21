@@ -19,6 +19,7 @@ set(HEADERS
 "${CMAKE_CURRENT_SOURCE_DIR}/Device/Node/DeviceNode.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Device/Node/NodeListMimeSerialization.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Device/Protocol/DeviceInterface.hpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/Device/Protocol/ListenerList.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Device/Protocol/DeviceSettings.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Device/Protocol/ProtocolFactoryInterface.hpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/Device/Protocol/ProtocolList.hpp"

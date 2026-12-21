@@ -1,6 +1,7 @@
 #pragma once
 #include <Device/Node/DeviceNode.hpp>
 #include <Device/Protocol/DeviceSettings.hpp>
+#include <Device/Protocol/ListenerList.hpp>
 
 #include <score/tools/std/HashMap.hpp>
 
@@ -147,9 +148,9 @@ public:
    * rebuilt (reconnect, recreate, refresh...), so that an address the explorer
    * shows keeps being listened to across those.
    *
-   * Starting to listen reports the value the address holds through
-   * valueUpdated, unless reportCurrentValue is false: then only the values
-   * that arrive afterwards are.
+   * Starting to listen reports the value the address holds to the value
+   * listeners, unless reportCurrentValue is false: then only the values that
+   * arrive afterwards are.
    */
   void setListening(const State::Address&, bool, bool reportCurrentValue = true);
   void addToListening(const std::vector<State::Address>&);
@@ -189,7 +190,48 @@ public:
   void addressUpdated(const ossia::net::node_base&, ossia::string_view key);
   void addressRemoved(const ossia::net::parameter_base& addr);
 
-  Nano::Signal<void(const State::Address&, const ossia::value&)> valueUpdated;
+  /**
+   * @name Value listeners
+   *
+   * Called with the values of the addresses listened to (setListening), from
+   * the thread that sets them: a device's thread, the audio thread for a value
+   * the engine sends, or the GUI thread when listening starts. They must not
+   * block or call back into the device. Calling them never waits for the GUI:
+   * see Device::ListenerList.
+   *
+   * Connect and disconnect from the GUI thread. A listener is connected once,
+   * however many times connectValueUpdated is called; it is not disconnected
+   * when it is destroyed: disconnect it before.
+   */
+  ///@{
+  template <auto mem_fn, typename T>
+  void connectValueUpdated(T& listener)
+  {
+    m_valueListeners.connect(ValueListeners::make<mem_fn>(listener));
+  }
+
+  //! Returns once the listener is not running and will not be: it may be
+  //! destroyed then. Waits for the calls in flight, not from a listener.
+  template <auto mem_fn, typename T>
+  void disconnectValueUpdated(T& listener)
+  {
+    m_valueListeners.disconnect(ValueListeners::make<mem_fn>(listener));
+    m_valueListeners.synchronize();
+  }
+
+  //! Calls from now on do not reach the listener; those in flight may still
+  //! run it until valueListenersIdle() or waitValueListenersIdle().
+  template <auto mem_fn, typename T>
+  void detachValueUpdated(T& listener)
+  {
+    m_valueListeners.disconnect(ValueListeners::make<mem_fn>(listener));
+  }
+
+  //! Whether no listener detached so far can still be running. Never blocks.
+  bool valueListenersIdle() { return m_valueListeners.quiescent(); }
+  //! Waits until valueListenersIdle(), as long as the calls in flight take.
+  void waitValueListenersIdle() { m_valueListeners.synchronize(); }
+  ///@}
 
 public:
   // These signals are emitted if a device changes from the inside
@@ -247,6 +289,13 @@ protected:
 
 private:
   bool listen_impl(const State::Address& addr, bool b, bool report = true);
+  void valueUpdated(const State::Address& addr, const ossia::value& v)
+  {
+    m_valueListeners(addr, v);
+  }
+
+  using ValueListeners = ListenerList<const State::Address&, const ossia::value&>;
+  ValueListeners m_valueListeners;
 
   // What the explorer asked to listen to; outlives the callbacks, which die
   // with the ossia nodes on reconnect / refresh.

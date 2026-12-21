@@ -240,7 +240,7 @@ TEST_CASE("Listening to the audio device survives an audio restart", "[audio][do
 
     const State::Address master{dev->settings().name, {"out", "main"}};
     MasterSpy spy;
-    dev->valueUpdated.connect<&MasterSpy::on_value>(spy);
+    dev->connectValueUpdated<&MasterSpy::on_value>(spy);
     dev->setListening(master, true);
 
     // Everything that holds onto the device's tree learns about the new one
@@ -280,6 +280,6 @@ TEST_CASE("Listening to the audio device survives an audio restart", "[audio][do
     CHECK(dev->listening().empty());
 
     QObject::disconnect(con);
-    dev->valueUpdated.disconnect<&MasterSpy::on_value>(spy);
+    dev->disconnectValueUpdated<&MasterSpy::on_value>(spy);
   });
 }
