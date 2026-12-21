@@ -37,6 +37,7 @@
 #include <QApplication>
 #include <QLabel>
 #include <QFile>
+#include <QKeyEvent>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QMainWindow>
@@ -359,6 +360,35 @@ ProcessWidget::ProcessWidget(const score::GUIApplicationContext& ctx, QWidget* p
     auto search = new QLineEdit{this};
     m_presetSearch = search;
     search->setPlaceholderText(tr("Search presets"));
+    // Typed in, the list is still browsed with the arrows, Return loads the
+    // preset and Escape cancels what is being auditioned, as from the list
+    struct ToList final : QObject
+    {
+      QWidget* list{};
+      using QObject::QObject;
+      bool eventFilter(QObject*, QEvent* ev) override
+      {
+        if(ev->type() != QEvent::KeyPress)
+          return false;
+        switch(static_cast<QKeyEvent*>(ev)->key())
+        {
+          case Qt::Key_Up:
+          case Qt::Key_Down:
+          case Qt::Key_PageUp:
+          case Qt::Key_PageDown:
+          case Qt::Key_Return:
+          case Qt::Key_Enter:
+          case Qt::Key_Escape:
+            QCoreApplication::sendEvent(list, ev);
+            return true;
+          default:
+            return false;
+        }
+      }
+    };
+    auto forward = new ToList{search};
+    forward->list = &m_presets;
+    search->installEventFilter(forward);
     search->setClearButtonEnabled(true);
     connect(search, &QLineEdit::textChanged, m_presetModel, &PresetItemModel::setFilterText);
     slay->addWidget(search);
@@ -677,7 +707,17 @@ void ProcessWidget::showPresets(const Process::ProcessModel& proc)
   m_targetLabel.setText(tr("Presets: %1").arg(name));
   m_targetBar.show();
   m_presets.showCurrentPreset();
-  m_presets.setFocus();
+  // Typing looks for a preset at once; with none to search, the list
+  updatePresetsSize();
+  if(m_presetSearch && m_presetSearch->isVisibleTo(this))
+  {
+    m_presetSearch->setFocus(Qt::OtherFocusReason);
+    m_presetSearch->selectAll();
+  }
+  else
+  {
+    m_presets.setFocus();
+  }
 }
 
 void ProcessWidget::clearTarget()

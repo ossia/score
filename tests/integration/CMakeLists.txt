@@ -2592,12 +2592,10 @@ score_add_test(test_integration_skin_switch_canvas
   GUI
   PLUGINS score_plugin_scenario score_lib_process score_plugin_avnd)
 
-
 # The canvas' text keeps its spacing when it zooms
 score_add_test(test_integration_canvas_fonts_zoom
   SOURCES CanvasFontsZoomTest.cpp
   GUI)
-
 
 # The help panel shows a strategy when nothing has help to give. Its own
 # program: the panel is made once per process.
@@ -2605,6 +2603,13 @@ score_add_test(test_integration_help_panel
   SOURCES HelpPanelTest.cpp
   GUI)
 
+# A process's preset button: its presets in the library, ready to search
+if(TARGET score_plugin_library AND TARGET score_plugin_avnd)
+  score_add_test(test_integration_preset_search_focus
+    SOURCES PresetSearchFocusTest.cpp
+    GUI
+    PLUGINS score_plugin_scenario score_lib_process score_plugin_avnd score_plugin_library)
+endif()
 
 # The side panels' lists in the skin chosen while score runs
 score_add_test(test_integration_panel_lists_skin
