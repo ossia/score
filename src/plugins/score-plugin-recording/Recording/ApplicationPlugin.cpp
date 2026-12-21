@@ -524,8 +524,9 @@ score::GUIElements ApplicationPlugin::makeGUIElements()
   m_recordAct = new QAction{tr("Record"), bar};
   m_recordAct->setCheckable(true);
   m_recordAct->setObjectName("RecordSelection");
+  // A short tip that names the button; the whole of it in the help panel
   score::setHelp(
-      m_recordAct,
+      m_recordAct, tr("Record the selection"),
       tr("Record the ports selected, or the audio and MIDI outputs of the processes "
          "selected, as the Recording settings say; again to stop."));
   setIcons(
@@ -537,7 +538,7 @@ score::GUIElements ApplicationPlugin::makeGUIElements()
   m_captureAct = new QAction{tr("Capture"), bar};
   m_captureAct->setObjectName("Capture");
   score::setHelp(
-      m_captureAct,
+      m_captureAct, tr("Capture the last bars played"),
       tr("Capture: the last whole bars the armed processes played become loops in their "
          "boxes, as many as the Recording settings say."));
   setIcons(
