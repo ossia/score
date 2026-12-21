@@ -266,16 +266,25 @@ SettingsTabs::SettingsTabs(
     m_rowOrder->setObjectName(QStringLiteral("rowOrder"));
     addRowOrders(*m_rowOrder);
     form->addRow(tr("Order"), m_rowOrder);
-    connect(m_rowOrder, &QComboBox::currentIndexChanged, this, [this] {
-      const auto o = RowOrder(m_rowOrder->currentData().toInt());
+    m_reverseRows = new QCheckBox{this};
+    setupReverseRows(*m_reverseRows);
+    form->addRow(QString{}, m_reverseRows);
+    const auto orderChosen = [this] {
+      const auto o = chosenRowOrder(*m_rowOrder, *m_reverseRows);
       const Recipe& r = process().recipe();
       if(o == r.order)
+      {
+        // By time chosen with the box checked: the box goes back
+        showRowOrder(o, *m_rowOrder, *m_reverseRows);
         return;
+      }
       const std::string name = r.timeColumn >= 0 && r.timeColumn < std::ssize(m_fileColumns)
                                    ? m_fileColumns[r.timeColumn]
                                    : std::string{};
       changeRowOrder(process(), m_ctx, o, name);
-    });
+    };
+    connect(m_rowOrder, &QComboBox::currentIndexChanged, this, orderChosen);
+    connect(m_reverseRows, &QCheckBox::toggled, this, orderChosen);
 
     m_rate = new QDoubleSpinBox{this};
     m_rate->setObjectName(QStringLiteral("rate"));
@@ -778,9 +787,17 @@ void SettingsTabs::updateStorage()
   }
 
   {
-    const QString bad
-        = p.table() ? malformedText(p.table()->malformed) : QString{};
-    m_malformed->setText(bad);
+    QStringList bad;
+    if(const auto& t = p.table())
+    {
+      if(QString m = malformedText(t->malformed); !m.isEmpty())
+        bad << m;
+      // Said where the order is chosen
+      if(t->lateRows > 0)
+        bad << tr("%n late row(s) left out: earlier than a row before", nullptr,
+                  int(std::min<int64_t>(t->lateRows, INT32_MAX)));
+    }
+    m_malformed->setText(bad.join(QChar('\n')));
     m_sourceForm->setRowVisible(m_malformed, !bad.isEmpty());
   }
 
@@ -899,7 +916,7 @@ void SettingsTabs::updateRecipe()
                  : QString{});
       }
   }
-  const bool byRow = r.timeColumn >= 0 && r.order == RowOrder::RowNumber;
+  const bool byRow = r.timeColumn >= 0 && atRate(r.order);
   {
     const QSignalBlocker b{m_timeUnit};
     m_timeUnit->setCurrentIndex(m_timeUnit->findData(int(r.timeUnit)));
@@ -908,11 +925,12 @@ void SettingsTabs::updateRecipe()
     m_timeForm->setRowVisible(m_timeUnit, r.timeColumn >= 0 && !byRow);
   }
   {
-    const QSignalBlocker b{m_rowOrder};
-    m_rowOrder->setCurrentIndex(m_rowOrder->findData(int(r.order)));
+    showRowOrder(r.order, *m_rowOrder, *m_reverseRows);
     // How the file is read: an embedded table stays as it was read
     m_rowOrder->setEnabled(editable);
+    m_reverseRows->setEnabled(editable && r.order != RowOrder::Sorted);
     m_timeForm->setRowVisible(m_rowOrder, r.timeColumn >= 0);
+    m_timeForm->setRowVisible(m_reverseRows, r.timeColumn >= 0);
   }
   {
     const QSignalBlocker b{m_rate};

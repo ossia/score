@@ -509,10 +509,9 @@ TablePtr ColumnarTable::finish(double rate, QString& error)
   m_cols.clear();
 
   if(m_hasTime)
-  {
     t->time = std::move(m_time);
-    applyRowOrder(*t, m_order);
-  }
+  // Reversed also without times: rows at the rate
+  applyRowOrder(*t, m_order);
   computeStatistics(*t);
   if(!t->valid())
   {

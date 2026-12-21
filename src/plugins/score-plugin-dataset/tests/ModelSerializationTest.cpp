@@ -786,8 +786,9 @@ TEST_CASE("Dataset process: the order of the rows is saved; older documents sort
     auto doc = score::test::new_document(ctx);
     REQUIRE(doc);
     QObject* owner = new QObject{&doc->model()};
-    for(const auto order : {RowOrder::Sorted, RowOrder::AsStored, RowOrder::RowNumber})
+    for(int o = 0; o <= int(lastRowOrder); o++)
     {
+      const auto order = RowOrder(o);
       INFO("order " << int(order));
       ProcessModel proc{TimeVal::fromMsecs(1000.), Id<Process::ProcessModel>{1}, owner};
       proc.setStorage(StorageMode::Embedded);

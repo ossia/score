@@ -339,7 +339,7 @@ void changeRowOrder(
   // Read as a column, the time column has an outlet: also when the columns
   // are chosen one by one. Found by its name once the file is read.
   auto sel = p.selection();
-  if(order == RowOrder::RowNumber && r.timeColumn >= 0 && !sel.empty()
+  if(atRate(order) && r.timeColumn >= 0 && !sel.empty()
      && !timeColumnName.empty()
      && std::ranges::none_of(sel, [&](const ColumnRef& c) { return c.name == timeColumnName; }))
   {

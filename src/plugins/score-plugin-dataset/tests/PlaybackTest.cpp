@@ -2002,3 +2002,73 @@ TEST_CASE("Dataset row order: sorted, as stored, by row number", "[dataset][play
             {30, 3 * s}, {40, 7 * s / 2}});
   }
 }
+
+// The orders that leave late rows out or play the last row first, played
+// through the node.
+// - Newest first, one row out of place: 2 s, 1 s, 1.5 s, 0 s; x = 40, 20, 30,
+//   10. Last row first: 10 at 0, 30 at 1.5 s; 20 is late (1 s after 1.5 s):
+//   at once, it shares the frame of 30 and an outlet plays the last row of a
+//   frame; 40 at 2 s. Late rows skipped: 10, 30, 40.
+// - At the rate, last row first (2 rows/s): 10, 30, 20, 40 every 0.5 s; the
+//   time column a plain outlet with the times of the file.
+TEST_CASE("Dataset row order: late rows skipped, last row first", "[dataset][playback][order]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath("newest.csv");
+  {
+    std::ofstream f{path.toStdString(), std::ios::binary};
+    f << "time,x\n2,40\n1,20\n1.5,30\n0,10\n";
+  }
+  const auto read = [&](RowOrder o) {
+    Recipe r;
+    r.format = QStringLiteral("csv");
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::Seconds;
+    r.rate = 2.;
+    r.order = o;
+    CSVReader reader;
+    Progress p;
+    QString error;
+    auto t = reader.read(path, readRecipe(r), p, error);
+    INFO(error.toStdString());
+    REQUIRE(t);
+    return t;
+  };
+  constexpr int64_t s = sampleRate;
+  Fixture f;
+
+  SECTION("last row first, late rows at once")
+  {
+    auto t = read(RowOrder::AsStoredReversed);
+    auto n = makeNode(t, Timing::Internal);
+    CHECK(
+        playRange(f, *n, 0, 3 * s)[0] == Played{{10, 0}, {20, 3 * s / 2}, {40, 2 * s}});
+  }
+  SECTION("last row first, late rows skipped")
+  {
+    auto t = read(RowOrder::SkipLateReversed);
+    CHECK(t->lateRows == 1);
+    auto n = makeNode(t, Timing::Internal);
+    CHECK(
+        playRange(f, *n, 0, 3 * s)[0] == Played{{10, 0}, {30, 3 * s / 2}, {40, 2 * s}});
+  }
+  SECTION("first row first, late rows skipped")
+  {
+    // 40 at 2 s, then each other row earlier: left out
+    auto t = read(RowOrder::SkipLate);
+    CHECK(t->lateRows == 3);
+    auto n = makeNode(t, Timing::Internal);
+    CHECK(playRange(f, *n, 0, 3 * s)[0] == Played{{40, 0}});
+  }
+  SECTION("at the rate, last row first")
+  {
+    auto t = read(RowOrder::RowNumberReversed);
+    CHECK(t->time.empty());
+    REQUIRE(t->columns.size() == 2);
+    auto n = makeNode(t, Timing::Internal);
+    const auto played = playRange(f, *n, 0, 2 * s);
+    CHECK(played[1] == Played{{10, 0}, {30, s / 2}, {20, s}, {40, 3 * s / 2}});
+    CHECK(played[0] == Played{{0, 0}, {1.5f, s / 2}, {1, s}, {2, 3 * s / 2}});
+  }
+}

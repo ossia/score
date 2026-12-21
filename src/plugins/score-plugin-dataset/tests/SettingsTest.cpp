@@ -2040,9 +2040,20 @@ TEST_CASE("Dataset settings: the order of the rows", "[dataset][settings][order]
     CHECK(shown(rows));
     CHECK(rows->isEnabled());
     CHECK(rows->currentData().toInt() == int(RowOrder::Sorted));
+    REQUIRE(rows->count() == 4);
     CHECK(rows->itemText(0) == "By time");
-    CHECK(rows->itemText(1) == "File order");
-    CHECK(rows->itemText(2) == "File order, at the rate");
+    CHECK(rows->itemText(1) == "File order, late rows at once");
+    CHECK(rows->itemText(2) == "File order, late rows skipped");
+    CHECK(rows->itemText(3) == "File order, at the rate");
+    // Each says what it does
+    for(int i = 0; i < rows->count(); i++)
+      CHECK(!rows->itemData(i, Qt::ToolTipRole).toString().isEmpty());
+    auto* reverse = tabs.findChild<QCheckBox*>("reverseRows");
+    REQUIRE(reverse);
+    CHECK(reverse->text() == "Last row first");
+    CHECK(shown(reverse));
+    // By time is never reversed
+    CHECK_FALSE(reverse->isEnabled());
     {
       QLabel* label{};
       for(auto* f : tabs.findChildren<QFormLayout*>())
@@ -2083,6 +2094,55 @@ TEST_CASE("Dataset settings: the order of the rows", "[dataset][settings][order]
     CHECK(column(0) == std::vector<float>{1, 2, 3});
     CHECK(data.table()->time == std::vector<int64_t>{0, 2'000'000'000, 2'000'000'000});
     CHECK(outletNames(data) == QStringList{"a", "b"});
+    CHECK(reverse->isEnabled());
+
+    // Late rows left out, and said under the file
+    choose(RowOrder::SkipLate);
+    CHECK(column(0) == std::vector<float>{1, 2});
+    CHECK(data.table()->lateRows == 1);
+    auto* note = tabs.findChild<QLabel*>("malformed");
+    REQUIRE(note);
+    CHECK(note->text() == "1 late row(s) left out: earlier than a row before");
+    CHECK(shown(note));
+    screenshot(tabs, "source-rows-late-skipped");
+
+    // Last row first: one step; rows at 1 s, 2 s, and 0 s left out
+    {
+      const int before = stack.currentIndex();
+      reverse->setChecked(true);
+      CHECK(stack.currentIndex() == before + 1);
+      CHECK(stack.undoable().top()->description() == "Set row order");
+      CHECK(data.recipe().order == RowOrder::SkipLateReversed);
+      waitLoaded(data);
+    }
+    CHECK(column(0) == std::vector<float>{3, 2});
+    // Another order keeps the box
+    {
+      const int before = stack.currentIndex();
+      rows->setCurrentIndex(rows->findData(int(RowOrder::AsStored)));
+      CHECK(stack.currentIndex() == before + 1);
+      CHECK(data.recipe().order == RowOrder::AsStoredReversed);
+      waitLoaded(data);
+    }
+    CHECK(column(0) == std::vector<float>{3, 2, 1});
+    CHECK_FALSE(shown(note));
+    screenshot(tabs, "source-rows-last-first");
+    // By time: the box unchecked and disabled
+    choose(RowOrder::Sorted);
+    CHECK_FALSE(reverse->isChecked());
+    CHECK_FALSE(reverse->isEnabled());
+    CHECK(column(0) == std::vector<float>{1, 3, 2});
+    stack.undo();
+    waitLoaded(data);
+    CHECK(data.recipe().order == RowOrder::AsStoredReversed);
+    CHECK(reverse->isChecked());
+    {
+      const int before = stack.currentIndex();
+      reverse->setChecked(false);
+      CHECK(stack.currentIndex() == before + 1);
+      CHECK(data.recipe().order == RowOrder::AsStored);
+      waitLoaded(data);
+    }
 
     choose(RowOrder::RowNumber);
     CHECK(data.table()->time.empty());

@@ -69,19 +69,20 @@ struct Recipe
   double rate{1.};
   std::vector<int> columns; //!< the file's columns to read; empty: all
   int64_t maxRows{-1};
-  //! The order the rows play in, when there is a time column
+  //! The order the rows play in, and when (RowOrder), when there is a time
+  //! column
   RowOrder order{RowOrder::Sorted};
 
   bool operator==(const Recipe&) const noexcept = default;
 };
 
-//! The recipe a reader is given for @p r: under RowOrder::RowNumber the time
+//! The recipe a reader is given for @p r: at the rate (atRate()) the time
 //! column is read as a column like the others, first when the columns are
 //! listed, and the rows are at the rate; otherwise @p r.
 SCORE_PLUGIN_DATASET_EXPORT
 Recipe readRecipe(const Recipe& r);
 
-//! Under RowOrder::RowNumber with a time column, the index of the time
+//! At the rate (atRate()) with a time column, the index of the time
 //! column among the columns of the table readRecipe(@p r) reads; -1
 //! otherwise.
 SCORE_PLUGIN_DATASET_EXPORT
@@ -184,6 +185,10 @@ std::optional<int64_t> parseIso8601(std::string_view s) noexcept;
 //! them: what the process looks for to offer the file order instead.
 SCORE_PLUGIN_DATASET_EXPORT
 QString rowsNotInTimeOrder();
+
+//! The error of a stream asked for in an order it cannot play (streamable()).
+SCORE_PLUGIN_DATASET_EXPORT
+QString orderNotStreamable();
 
 //! A cell of the time column: a number in @p f, or an ISO date.
 SCORE_PLUGIN_DATASET_EXPORT

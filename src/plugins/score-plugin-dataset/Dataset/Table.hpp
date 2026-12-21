@@ -125,16 +125,24 @@ private:
 };
 
 /**
- * @brief The order the rows of a file with a time column play in.
+ * @brief The order the rows of a file with a time column play in, and when.
  *
- * - Sorted: by time, rows at one time in their order in the file. The whole
- *   file is read to sort it; a file played from its file is not sorted.
- * - AsStored: in their order in the file. A row's time only ever delays it:
- *   a time earlier than one before it plays at that time, at once after the
- *   row before. Table::time holds these play times (the running maximum of
- *   the file's times), so that they never go back.
+ * A row is "late" when its time is earlier than the time of a row played
+ * before it.
+ *
+ * - Sorted: by time, earliest first; rows at one time in their order in the
+ *   file. Each plays at its time. The whole file is read to sort it; a file
+ *   played from its file is not sorted.
+ * - AsStored: in their order in the file, each at its time; a late row plays
+ *   at once, at the time of the latest row before it. Table::time holds these
+ *   play times (the running maximum of the file's times).
+ * - SkipLate: in their order in the file, each at its time; a late row is
+ *   left out of the table (Table::lateRows counts them).
  * - RowNumber: in their order in the file, one after the other at the rate
- *   of the recipe; the time column is read as a column like the others.
+ *   of the recipe. The time column is not read as times: it is a column like
+ *   the others, with its outlet.
+ * - The Reversed ones: the same, the last row of the file first. For files
+ *   written newest first.
  *
  * Saved as its number: new orders go at the end.
  */
@@ -142,9 +150,61 @@ enum class RowOrder : uint8_t
 {
   Sorted,
   AsStored,
-  RowNumber
+  RowNumber,
+  SkipLate,
+  AsStoredReversed,
+  RowNumberReversed,
+  SkipLateReversed
 };
-inline constexpr RowOrder lastRowOrder = RowOrder::RowNumber;
+inline constexpr RowOrder lastRowOrder = RowOrder::SkipLateReversed;
+
+//! The last row of the file plays first
+constexpr bool isReversed(RowOrder o) noexcept
+{
+  return o == RowOrder::AsStoredReversed || o == RowOrder::RowNumberReversed
+         || o == RowOrder::SkipLateReversed;
+}
+//! @p o with the first row of the file first
+constexpr RowOrder forwardOrder(RowOrder o) noexcept
+{
+  switch(o)
+  {
+    case RowOrder::AsStoredReversed:
+      return RowOrder::AsStored;
+    case RowOrder::RowNumberReversed:
+      return RowOrder::RowNumber;
+    case RowOrder::SkipLateReversed:
+      return RowOrder::SkipLate;
+    default:
+      return o;
+  }
+}
+//! @p o, reversed or not; Sorted is never reversed (the earliest time first)
+constexpr RowOrder withReversed(RowOrder o, bool reversed) noexcept
+{
+  switch(forwardOrder(o))
+  {
+    case RowOrder::AsStored:
+      return reversed ? RowOrder::AsStoredReversed : RowOrder::AsStored;
+    case RowOrder::RowNumber:
+      return reversed ? RowOrder::RowNumberReversed : RowOrder::RowNumber;
+    case RowOrder::SkipLate:
+      return reversed ? RowOrder::SkipLateReversed : RowOrder::SkipLate;
+    default:
+      return RowOrder::Sorted;
+  }
+}
+//! The rows play at the rate; the time column is read as a column
+constexpr bool atRate(RowOrder o) noexcept
+{
+  return forwardOrder(o) == RowOrder::RowNumber;
+}
+//! A file can be played from its file in this order: its rows are those of
+//! the file, in the file's order (none reversed, none left out)
+constexpr bool streamable(RowOrder o) noexcept
+{
+  return o == RowOrder::Sorted || o == RowOrder::AsStored || o == RowOrder::RowNumber;
+}
 
 //! Records of a file that were not as they should be, read anyway (CSV: more
 //! fields than the columns, a quote never closed), and parts of it that could
@@ -202,6 +262,9 @@ struct SCORE_PLUGIN_DATASET_EXPORT Table
 
   //! What the reader could not read as it was, if anything
   MalformedRecords malformed;
+  //! Rows left out by RowOrder::SkipLate: their time was earlier than that of
+  //! a row before them. Reported, not saved.
+  int64_t lateRows{};
 
   std::span<const float> numeric(std::size_t col, int64_t row) const noexcept
   {
@@ -370,8 +433,14 @@ void sortRowsByTime(Table& t);
 SCORE_PLUGIN_DATASET_EXPORT
 bool playTimesInOrder(std::span<int64_t> v) noexcept;
 
-//! The rows of @p t, whose times are those of the file in its order, in
-//! @p order: sorted by time, or kept in their order with the play times.
+//! Keeps the rows @p rows of @p t, in this order: indices of rows of @p t,
+//! each at most once. The time column and every block follow.
+SCORE_PLUGIN_DATASET_EXPORT
+void gatherRows(Table& t, std::span<const int64_t> rows);
+
+//! The rows of @p t, in their file order with the times of the file (if
+//! any), put in @p order (RowOrder): reversed, sorted, late rows left out,
+//! or kept with the play times.
 SCORE_PLUGIN_DATASET_EXPORT
 void applyRowOrder(Table& t, RowOrder order);
 

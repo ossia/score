@@ -40,8 +40,8 @@ class Segmented;
  *
  * The widgets have object names ("part", "preview", "summary",
  * "summaryWarning", "delimiter", "header", "skipRows", "timeColumn", "timeUnit",
- * "timeUnitHint", "rate", "order", "columns", "groups", "storage", "remember")
- * for the tests that answer it.
+ * "timeUnitHint", "rate", "order", "reverseRows", "columns", "groups",
+ * "storage", "remember") for the tests that answer it.
  */
 class SCORE_PLUGIN_DATASET_EXPORT ImportDialog final : public QDialog
 {
@@ -156,6 +156,7 @@ private:
   QLabel* m_timeUnitHint{};
   QDoubleSpinBox* m_rate{};
   QComboBox* m_order{};
+  QCheckBox* m_reverse{};
   QListWidget* m_columns{};
   QCheckBox* m_groups{};
   ColumnGroups m_suggestedGroups;
@@ -169,10 +170,24 @@ private:
 SCORE_PLUGIN_DATASET_EXPORT
 ColumnGroups suggestGroups(const Probe& p, const Recipe& r);
 
-//! The orders of the rows (RowOrder) as items of @p c, its data the order:
-//! the import dialog's and the editor's.
+//! The orders of the rows (RowOrder), first row first, as items of @p c, its
+//! data the order, its tooltip what it does: the import dialog's and the
+//! editor's. Reversed with a "Last row first" box (setupReverseRows).
 SCORE_PLUGIN_DATASET_EXPORT
 void addRowOrders(QComboBox& c);
+
+//! The "Last row first" box beside the orders: named "reverseRows".
+SCORE_PLUGIN_DATASET_EXPORT
+void setupReverseRows(QCheckBox& c);
+
+//! The order of the combo box of addRowOrders() and the box of
+//! setupReverseRows().
+SCORE_PLUGIN_DATASET_EXPORT
+RowOrder chosenRowOrder(const QComboBox& order, const QCheckBox& reverse);
+//! Shows @p o in them; the box is disabled for By time, which is never
+//! reversed.
+SCORE_PLUGIN_DATASET_EXPORT
+void showRowOrder(RowOrder o, QComboBox& order, QCheckBox& reverse);
 
 //! The file is over Settings > Data > "Ask to sort files over": its rows are
 //! sorted by time only if the user says so.
