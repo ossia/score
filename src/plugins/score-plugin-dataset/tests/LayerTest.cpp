@@ -888,3 +888,57 @@ TEST_CASE("Dataset layer: a wide table draws nothing through a painter that is n
     }
   });
 }
+
+// The layer draws the rows where they play: on the calendar, the first of
+// each month a month apart, as the node plays them; the time scale changed by
+// a command draws them again.
+TEST_CASE("Dataset layer: months on the calendar draw where they play", "[dataset][layer][scale]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    using namespace Dataset::calendar;
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& proc = addDataset(*doc);
+    proc.setStorage(StorageMode::Embedded);
+    TableBuilder b{1};
+    b.setName(0, "a");
+    for(int k = 0; k < 13; k++)
+    {
+      b.time(daysFromCivil(2024 + k / 12, unsigned(k % 12 + 1), 1) * 86'400 * int64_t(1'000'000'000));
+      b.number(0, k, false);
+      b.endRow();
+    }
+    proc.setTable(b.finalize());
+    Recipe r;
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::EpochNanoseconds;
+    proc.setRecipe(r);
+    proc.setTiming(Timing::Internal);
+    Layer layer{*doc, proc, QSizeF(1200, 200), 705'600'000. / 100.};
+    constexpr double month = double(monthSeconds) * 1e9;
+    // Where the layer draws row k: its time as the view's rows map it
+    struct Drawn
+    {
+      const DataView& view;
+      double rowNs(int64_t k) const
+      {
+        const Rows r = view.rows();
+        return double(Playback::rowTime(r, Playback::computeSpan(r, {}), k));
+      }
+    };
+    const auto drawn = [&] { return Drawn{layer.view->dataView()}; };
+    // Average months: February is 31 days in
+    CHECK(drawn().rowNs(1) == 31. * 86'400e9);
+    CHECK(layer.view->calendar() == Calendar::None);
+
+    auto& stack = doc->commandStack();
+    CommandDispatcher<>{doc->context().commandStack}.submit(new SetTimeScale{
+        proc, TimeScale{1, ScaleUnit::Month, 1, ScaleUnit::Second, true}});
+    CHECK(layer.view->calendar() == Calendar::Months);
+    for(int k = 0; k < 13; k++)
+      CHECK(drawn().rowNs(k) == double(k) * month);
+    stack.undo();
+    CHECK(layer.view->calendar() == Calendar::None);
+    CHECK(drawn().rowNs(1) == 31. * 86'400e9);
+  });
+}

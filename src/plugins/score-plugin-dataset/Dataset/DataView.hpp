@@ -81,6 +81,9 @@ public:
     //! A table played from its file: drawn from its overview
     StreamPtr stream;
     RowRange range;
+    //! The times as they play on the calendar (the layer); the editor's
+    //! plot draws the data's own times
+    Calendar calendar{Calendar::None};
     //! Index in the table of each lane's column
     std::vector<int> columns;
 
@@ -260,6 +263,7 @@ public:
   const StreamPtr& stream() const noexcept { return m_stream; }
   //! The rows of the table, or the times of the stream (no cells)
   Rows rows() const noexcept;
+  Calendar calendar() const noexcept { return m_calendar; }
 
   //! How the lanes go in `bounds`.
   Layout layout(QRectF bounds, const Options& o) const;
@@ -464,6 +468,7 @@ private:
 
   TablePtr m_table;
   StreamPtr m_stream;
+  Calendar m_calendar{Calendar::None};
   Playback::Span m_span;
   //! Data time of each point of the series: a row, or the edges of the
   //! buckets of an overview. Shared as the series are.

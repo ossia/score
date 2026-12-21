@@ -2072,3 +2072,83 @@ TEST_CASE("Dataset row order: late rows skipped, last row first", "[dataset][pla
     CHECK(played[0] == Played{{0, 0}, {1.5f, s / 2}, {1, s}, {2, 3 * s / 2}});
   }
 }
+
+// Months and years of a time scale counted on the calendar: each lasts the
+// average one, so the first of each month is a whole number of them from the
+// first of another, whatever their days; within a month time runs at its pace.
+TEST_CASE("Dataset: months and years on the calendar", "[dataset][playback][scale]")
+{
+  using namespace Dataset::calendar;
+  constexpr int64_t ns = 1'000'000'000, day = 86'400 * ns;
+  const auto date = [](int64_t y, unsigned m, unsigned d) {
+    return daysFromCivil(y, m, d) * 86'400 * int64_t(1'000'000'000);
+  };
+  const int64_t jan = date(2024, 1, 1);
+  for(int k = 0; k <= 36; k++)
+  {
+    INFO("month " << k);
+    const int64_t first = date(2024 + k / 12, unsigned(k % 12 + 1), 1);
+    CHECK(span(jan, first, Calendar::Months) == k * monthSeconds * ns);
+    // On the average months: each its days
+    CHECK(span(jan, first, Calendar::None) == first - jan);
+  }
+  for(int k = 0; k <= 8; k++)
+    CHECK(span(date(2020, 1, 1), date(2020 + k, 1, 1), Calendar::Years)
+          == k * yearSeconds * ns);
+  // Half of a leap February is half a month; a day of it more than one of March
+  const int64_t feb = date(2024, 2, 1);
+  CHECK(span(feb, feb + 29 * day / 2, Calendar::Months) == monthSeconds * ns / 2);
+  CHECK(span(feb, feb + day, Calendar::Months) > span(date(2024, 3, 1), date(2024, 3, 2), Calendar::Months));
+  // Before 1970 and across the ends of what int64 nanoseconds hold
+  CHECK(span(date(1960, 3, 1), date(1961, 3, 1), Calendar::Months) == 12 * monthSeconds * ns);
+  CHECK(std::abs(shift(std::numeric_limits<int64_t>::min() + 1, Calendar::Months)) < 3. * day);
+  CHECK(std::abs(shift(std::numeric_limits<int64_t>::max(), Calendar::Years)) < 3. * day);
+
+  // The rows of a table played on the calendar: the scale decides it, for dates
+  TableBuilder b{1};
+  for(int k = 0; k < 13; k++)
+  {
+    b.time(date(2024 + k / 12, unsigned(k % 12 + 1), 1));
+    b.number(0, k, true);
+    b.endRow();
+  }
+  const auto t = b.finalize();
+  Rows rows{*t};
+  CHECK(Playback::computeSpan(rows, {}).dataNs == date(2025, 1, 1) - jan);
+  rows.calendar = Calendar::Months;
+  const auto s = Playback::computeSpan(rows, {});
+  CHECK(s.dataNs == 12 * monthSeconds * ns);
+  for(int k = 0; k < 13; k++)
+    CHECK(Playback::rowTime(rows, s, k) == k * monthSeconds * ns);
+  CHECK(Playback::rowAt(rows, s, double(5 * monthSeconds * ns) + 1.) == 5);
+  // The last row held for a month of the calendar too: 13 of them a loop
+  CHECK(Playback::medianInterval(rows, 0, 12) == monthSeconds * ns);
+  CHECK(s.loopNs == 13 * monthSeconds * ns);
+  {
+    // January, February and March 2024 at a month per second: 3 s a loop
+    TableBuilder q{1};
+    for(unsigned m = 1; m <= 3; m++)
+    {
+      q.time(date(2024, m, 1));
+      q.number(0, m, true);
+      q.endRow();
+    }
+    const auto qt = q.finalize();
+    Rows qr{*qt};
+    qr.calendar = Calendar::Months;
+    const auto qs = Playback::computeSpan(qr, {});
+    CHECK(qs.dataNs == 2 * monthSeconds * ns);
+    CHECK(qs.loopNs == 3 * monthSeconds * ns);
+    const TimeScale perSecond{1, ScaleUnit::Month, 1, ScaleUnit::Second, true};
+    CHECK(double(qs.loopNs) * perSecond.ratio() == Catch::Approx(3e9));
+  }
+
+  const TimeScale month{1, ScaleUnit::Month, 1, ScaleUnit::Second, true};
+  CHECK(calendarOf(month, true) == Calendar::Months);
+  CHECK(calendarOf(month, false) == Calendar::None);
+  CHECK(calendarOf({1, ScaleUnit::Year, 1, ScaleUnit::Second, true}, true) == Calendar::Years);
+  CHECK(calendarOf({1, ScaleUnit::Day, 1, ScaleUnit::Second, true}, true) == Calendar::None);
+  CHECK(calendarOf({1, ScaleUnit::Month, 1, ScaleUnit::Second, false}, true) == Calendar::None);
+  // One ratio either way: the average month's
+  CHECK(month.ratio() == TimeScale{1, ScaleUnit::Month, 1, ScaleUnit::Second}.ratio());
+}

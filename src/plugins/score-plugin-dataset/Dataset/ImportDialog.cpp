@@ -716,7 +716,14 @@ ImportDialog::Summary ImportDialog::summary() const
     parts << t;
     // In score: a year of data may well last a minute there
     const TimeScale scale = timeScale();
-    const double inScore = d * scale.ratio();
+    // On the calendar: from the first date, each month or year of it
+    const Calendar cal = calendarOf(scale, timed && isAbsolute(r.timeUnit));
+    const int64_t firstNs = std::llround(*s.first * 1e9);
+    const double inScore
+        = cal == Calendar::None
+              ? d * scale.ratio()
+              : scoreDuration(firstNs, int64_t(d * 1e9), cal, scale).impl
+                    / ossia::flicks_per_second<double>;
     s.warning = (s.rows > 1 || n > 1) && (inScore < 1. || inScore > 3600.);
     if(s.warning)
     {
@@ -736,10 +743,11 @@ ImportDialog::Summary ImportDialog::summary() const
     key.columns.clear();
     const bool spanRead = timed && m_spanFor == key && !m_spanning;
     if(spanRead && m_span && *m_span > 0)
-      s.boxSeconds = scoreDuration(*m_span, scale).impl / ossia::flicks_per_second<double>;
+      s.boxSeconds = scoreDuration(firstNs, *m_span, cal, scale).impl
+                     / ossia::flicks_per_second<double>;
     else if(timed && !spanRead && d > 0.)
     {
-      s.boxSeconds = scoreDuration(int64_t(d * 1e9), scale).impl
+      s.boxSeconds = scoreDuration(firstNs, int64_t(d * 1e9), cal, scale).impl
                      / ossia::flicks_per_second<double>;
       s.boxEstimated = true;
     }
@@ -757,6 +765,14 @@ ImportDialog::Summary ImportDialog::summary() const
     s.scaleText = tr("The box gets the default length");
   s.text = parts.join(QStringLiteral(", "));
   return s;
+}
+
+std::optional<int64_t> ImportDialog::firstTime() const
+{
+  const auto s = summary();
+  if(!s.first)
+    return std::nullopt;
+  return std::llround(*s.first * 1e9);
 }
 
 void ImportDialog::requestSpan(const Recipe& r)
@@ -1118,6 +1134,7 @@ void ImportDialog::updateRate()
   m_form->setRowVisible(m_reverse, tc >= 0);
   // Times in a unit need no rate: not even shown
   m_form->setRowVisible(m_rate, tc < 0 || samples || byRow);
+  m_scale->setCalendarAvailable(timesAreDates(recipe()));
   m_rate->setSuffix(samples ? tr(" samples/s") : tr(" rows/s"));
   updateSummary();
 }

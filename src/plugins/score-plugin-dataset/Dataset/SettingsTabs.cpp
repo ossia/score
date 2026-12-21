@@ -1040,6 +1040,7 @@ void SettingsTabs::updateScale()
 {
   const auto& p = process();
   m_scale->setValue(p.timeScale());
+  m_scale->setCalendarAvailable(timesAreDates(p.recipe()));
   const auto d = p.scaledDuration();
   auto* itv = qobject_cast<Scenario::IntervalModel*>(p.parent());
   if(!d)

@@ -123,6 +123,9 @@ public:
     QString scaleText;
   };
   Summary summary() const;
+  //! The earliest time of the preview, in nanoseconds: where the data starts,
+  //! for a scale on the calendar; nullopt without times
+  std::optional<int64_t> firstTime() const;
 
   //! A probe or the time span of the file is being read, on a worker.
   bool busy() const noexcept { return m_probing || m_spanning; }

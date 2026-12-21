@@ -2597,3 +2597,57 @@ TEST_CASE(
     }
   });
 }
+
+// The import dialog of monthly rows: "1 month of data in 1 second" on the
+// calendar is 12 s for the 12 months of 2024, from the first date the
+// preview shows; on the average months, a little more.
+TEST_CASE("Dataset import dialog: months on the calendar", "[dataset][drop][scale]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString path = dir.filePath("monthly.csv");
+    {
+      QFile f{path};
+      REQUIRE(f.open(QIODevice::WriteOnly));
+      f.write("time,x\n");
+      for(int k = 0; k < 13; k++)
+        f.write(QStringLiteral("%1-%2-01,%3\n")
+                    .arg(2024 + k / 12)
+                    .arg(k % 12 + 1, 2, 10, QChar('0'))
+                    .arg(k)
+                    .toUtf8());
+    }
+    CSVReader reader;
+    QString error;
+    auto probe = reader.probe(path, error);
+    REQUIRE(probe);
+    ImportDialog d{reader, path, *probe, false};
+    REQUIRE(waitFor([&] { return !d.busy(); }));
+    auto* calendar = d.findChild<QCheckBox*>("scaleCalendar");
+    auto* dataUnit = d.findChild<QComboBox*>("scaleDataUnit");
+    auto* scoreUnit = d.findChild<QComboBox*>("scaleScoreUnit");
+    auto* result = d.findChild<QLabel*>("scaleResult");
+    REQUIRE(calendar);
+    REQUIRE(dataUnit);
+    REQUIRE(scoreUnit);
+    REQUIRE(result);
+    dataUnit->setCurrentIndex(dataUnit->findData(int(ScaleUnit::Month)));
+    scoreUnit->setCurrentIndex(scoreUnit->findData(int(ScaleUnit::Second)));
+    REQUIRE(waitFor([&] { return !d.busy(); }));
+    CHECK(!calendar->isHidden());
+    CHECK(calendar->isEnabled());
+    CHECK(result->text() == "The box will last 12.02 s");
+    calendar->click();
+    CHECK(d.timeScale().calendar);
+    CHECK(result->text() == "The box will last 12 s");
+    using namespace Dataset::calendar;
+    CHECK(d.firstTime() == daysFromCivil(2024, 1, 1) * 86'400 * int64_t(1'000'000'000));
+    // The box the drop makes: the same
+    const int64_t last = std::llround(*d.summary().last * 1e9);
+    CHECK(scoreDuration(*d.firstTime(), last - *d.firstTime(),
+                        Calendar::Months, d.timeScale())
+          == TimeVal{ossia::time_value{12 * int64_t(705'600'000)}});
+    dialogShot(d, "import-scale-calendar");
+  });
+}

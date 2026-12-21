@@ -8,6 +8,7 @@
 #include <functional>
 #include <optional>
 
+class QCheckBox;
 class QComboBox;
 class QSpinBox;
 
@@ -17,7 +18,9 @@ namespace Dataset
  * @brief "[N] [unit] of data → [M] [unit] in score": a TimeScale.
  *
  * The import dialog's and the Source tab's. The children are named
- * "scaleData", "scaleDataUnit", "scaleScore" and "scaleScoreUnit".
+ * "scaleData", "scaleDataUnit", "scaleScore", "scaleScoreUnit", and
+ * "scaleCalendar": shown for months and years of data, to count them on the
+ * calendar (TimeScale::calendar).
  */
 class SCORE_PLUGIN_DATASET_EXPORT TimeScaleEdit final : public QWidget
 {
@@ -27,6 +30,8 @@ public:
   TimeScale value() const noexcept;
   //! Shows @p s; neither callback is called.
   void setValue(const TimeScale& s);
+  //! Whether the times are dates: only those can be counted on the calendar
+  void setCalendarAvailable(bool dates);
 
   //! Each change shown, as the user makes it: for what depends on it
   std::function<void(const TimeScale&)> onEdited;
@@ -43,6 +48,7 @@ private:
   QComboBox* m_dataUnit{};
   QSpinBox* m_score{};
   QComboBox* m_scoreUnit{};
+  QCheckBox* m_calendar{};
   TimeScale m_committed;
 };
 

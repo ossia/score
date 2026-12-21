@@ -96,7 +96,7 @@ public:
   dataset_node(
       TablePtr table, std::span<const NodeOutput> outputs, Timing timing, RowRange range,
       NodeParams params, float speed, bool loop, int bufferSize,
-      std::shared_ptr<StreamWindow> window = {});
+      std::shared_ptr<StreamWindow> window = {}, Calendar calendar = Calendar::None);
   ~dataset_node() override;
 
   std::string label() const noexcept override;
@@ -128,6 +128,8 @@ public:
   const Playback::Span& span() const noexcept { return m_span; }
   //! The time scale set; on the thread that runs the node
   double timeScale() const noexcept { return m_timeScale; }
+  //! Set at construction: read from any thread
+  Calendar calendar() const noexcept { return m_calendar; }
   const TablePtr& table() const noexcept { return m_table; }
   const std::shared_ptr<StreamWindow>& window() const noexcept { return m_window; }
   //! Rows a streamed table did not have loaded when they played.
@@ -251,6 +253,8 @@ private:
   //! The Speed control
   float m_speedControl{1.f};
   double m_timeScale{1.};
+  //! The rows' dates played on the calendar (TimeScale::calendar)
+  Calendar m_calendar{Calendar::None};
   //! Data time per score time: the speed over the time scale
   double m_speed{1.};
   bool m_loop{};

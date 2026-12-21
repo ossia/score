@@ -36,7 +36,10 @@ AutomationCurves automationCurves(const ProcessModel& proc)
   if(!tp || tp->rows <= 0)
     return res;
   const Table& t = *tp;
-  const auto span = Playback::computeSpan(t, proc.range());
+  // The rows where they play: on the calendar when the time scale is
+  Rows played{t};
+  played.calendar = proc.calendar();
+  const auto span = Playback::computeSpan(played, proc.range());
   if(span.empty())
     return res;
 
@@ -106,7 +109,7 @@ AutomationCurves automationCurves(const ProcessModel& proc)
         const double dataNs = double(span.dataNs);
         const auto at = [&](std::size_t i) {
           const int64_t row = span.first + int64_t(i);
-          return QPointF{double(Playback::rowTime(t, span, row)) / dataNs, y(row)};
+          return QPointF{double(Playback::rowTime(played, span, row)) / dataNs, y(row)};
         };
         const std::size_t n = std::size_t(span.last - span.first + 1);
         // A boolean plays as steps whatever the interpolation

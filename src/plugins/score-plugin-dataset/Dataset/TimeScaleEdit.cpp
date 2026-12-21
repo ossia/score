@@ -1,5 +1,6 @@
 #include "TimeScaleEdit.hpp"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -105,8 +106,11 @@ TimeScaleEdit::TimeScaleEdit(QWidget* parent)
   m_dataUnit = unit(QStringLiteral("scaleDataUnit"));
   m_score = count(QStringLiteral("scaleScore"));
   m_scoreUnit = unit(QStringLiteral("scaleScoreUnit"));
+  m_calendar = new QCheckBox{this};
+  m_calendar->setObjectName(QStringLiteral("scaleCalendar"));
   lay->addWidget(m_data);
   lay->addWidget(m_dataUnit);
+  lay->addWidget(m_calendar);
   lay->addWidget(new QLabel{tr("of data in"), this});
   lay->addWidget(m_score);
   lay->addWidget(m_scoreUnit);
@@ -125,21 +129,36 @@ TimeScaleEdit::TimeScaleEdit(QWidget* parent)
   }
   for(auto* c : {m_dataUnit, m_scoreUnit})
     connect(c, &QComboBox::currentIndexChanged, this, [this] {
+      updateUnitNames();
       edited();
       committed();
     });
+  connect(m_calendar, &QCheckBox::toggled, this, [this] {
+    edited();
+    committed();
+  });
+}
+
+void TimeScaleEdit::setCalendarAvailable(bool dates)
+{
+  m_calendar->setEnabled(dates);
+  updateUnitNames();
 }
 
 TimeScale TimeScaleEdit::value() const noexcept
 {
-  return TimeScale{
+  TimeScale s{
       int32_t(m_data->value()), ScaleUnit(m_dataUnit->currentData().toInt()),
       int32_t(m_score->value()), ScaleUnit(m_scoreUnit->currentData().toInt())};
+  s.calendar = s.calendarUnit() && m_calendar->isChecked();
+  return s;
 }
 
 void TimeScaleEdit::setValue(const TimeScale& s)
 {
-  const QSignalBlocker b1{m_data}, b2{m_dataUnit}, b3{m_score}, b4{m_scoreUnit};
+  const QSignalBlocker b1{m_data}, b2{m_dataUnit}, b3{m_score}, b4{m_scoreUnit},
+      b5{m_calendar};
+  m_calendar->setChecked(s.calendar);
   m_data->setValue(s.data);
   m_dataUnit->setCurrentIndex(m_dataUnit->findData(int(s.dataUnit)));
   m_score->setValue(s.score);
@@ -153,6 +172,21 @@ void TimeScaleEdit::updateUnitNames()
   for(auto [count, unit] : {std::pair{m_data, m_dataUnit}, std::pair{m_score, m_scoreUnit}})
     for(int i = 0; i < unit->count(); i++)
       unit->setItemText(i, scaleUnitName(ScaleUnit(i), count->value() != 1));
+
+  // Months and years of data: the average ones, or each of the calendar
+  const auto u = ScaleUnit(m_dataUnit->currentData().toInt());
+  const bool years = u == ScaleUnit::Year;
+  m_calendar->setVisible(u == ScaleUnit::Month || years);
+  m_calendar->setText(tr("on the calendar"));
+  m_calendar->setToolTip(
+      !m_calendar->isEnabled()
+          ? tr("Only for times that are dates")
+      : years
+          ? tr("Each year of the data lasts the same in score, 365 or 366 days. "
+               "Unchecked: every year is 365.2425 days")
+          : tr("Each month of the data lasts the same in score, 28 or 31 days: "
+               "monthly rows fall on the beats. Unchecked: every month is 30.44 days, "
+               "every day of the data lasts the same"));
 }
 
 void TimeScaleEdit::edited()

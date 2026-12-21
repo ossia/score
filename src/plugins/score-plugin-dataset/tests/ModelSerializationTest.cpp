@@ -1563,7 +1563,7 @@ TEST_CASE("Dataset process: the time scale is saved, one undo step; older docume
     proc.setTimeScale(scale);
     const QByteArray json = processJson(proc);
     CHECK(json.contains(
-        R"("TimeScale":{"Data":3,"DataUnit":5,"Score":250,"ScoreUnit":0})"));
+        R"("TimeScale":{"Data":3,"DataUnit":5,"Score":250,"ScoreUnit":0,"Calendar":false})"));
     std::unique_ptr<ProcessModel> a{fromJson(json, dc, owner)};
     REQUIRE(a);
     CHECK(a->timeScale() == scale);
@@ -1595,5 +1595,41 @@ TEST_CASE("Dataset process: the time scale is saved, one undo step; older docume
     CHECK(wrong->timeScale().dataUnit == ScaleUnit::Second);
     CHECK(wrong->timeScale().score == 1);
     CHECK(wrong->timeScale().scoreUnit == ScaleUnit::Millisecond);
+  });
+}
+
+// Months on the calendar: saved and loaded, JSON and binary; documents saved
+// before the option play the average months.
+TEST_CASE("Dataset process: months on the calendar are saved", "[dataset][serialization][scale]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    QObject* owner = new QObject{&doc->model()};
+    ProcessModel proc{TimeVal::fromMsecs(1000.), Id<Process::ProcessModel>{1}, owner};
+    const TimeScale scale{1, ScaleUnit::Month, 2, ScaleUnit::Second, true};
+    proc.setTimeScale(scale);
+    const QByteArray json = processJson(proc);
+    CHECK(json.contains(
+        R"("TimeScale":{"Data":1,"DataUnit":6,"Score":2,"ScoreUnit":1,"Calendar":true})"));
+    std::unique_ptr<ProcessModel> a{fromJson(json, dc, owner)};
+    REQUIRE(a);
+    CHECK(a->timeScale() == scale);
+    std::unique_ptr<ProcessModel> b{fromBytes(
+        score::marshall<DataStream>(static_cast<Process::ProcessModel&>(proc)), dc, owner)};
+    REQUIRE(b);
+    CHECK(b->timeScale() == scale);
+
+    rapidjson::Document old = readJson(json);
+    old["TimeScale"].RemoveMember("Calendar");
+    rapidjson::StringBuffer buf;
+    rapidjson::Writer<rapidjson::StringBuffer> wr{buf};
+    old.Accept(wr);
+    std::unique_ptr<ProcessModel> older{
+        fromJson(QByteArray{buf.GetString(), qsizetype(buf.GetSize())}, dc, owner)};
+    REQUIRE(older);
+    CHECK(!older->timeScale().calendar);
+    CHECK(older->timeScale().dataUnit == ScaleUnit::Month);
   });
 }

@@ -48,6 +48,8 @@ struct Import
   //! rows play between them: what the dialog said; without it, as they are
   std::optional<TimeScale> scale;
   std::optional<Interpolation> interpolation;
+  //! Where the data starts, for a scale on the calendar: from the dialog
+  std::optional<int64_t> first;
 };
 
 //! Who chooses the storage of a dropped file
@@ -149,7 +151,7 @@ std::optional<Import> chooseImport(
       return std::nullopt;
     Import res{
         dialog.recipe(), storage != StorageChoice::Linked && dialog.embed(), dialog.groups(),
-        true, dialog.timeScale(), dialog.interpolation()};
+        true, dialog.timeScale(), dialog.interpolation(), dialog.firstTime()};
     if(storage == StorageChoice::Drop && dialog.rememberStorage())
       settings.setDropStorage(
           res.embed ? Settings::DropStorages{}.embed : Settings::DropStorages{}.reference);
@@ -223,7 +225,7 @@ void DropHandler::dropPath(
   auto import = chooseImport(*reader, file, ctx, StorageChoice::Drop);
   if(!import)
     return;
-  [[maybe_unused]] auto& [recipe, embed, groups, dialog, chosenScale, interpolation]
+  [[maybe_unused]] auto& [recipe, embed, groups, dialog, chosenScale, interpolation, first]
       = *import;
   const TimeScale scale = chosenScale.value_or(TimeScale{});
 
@@ -262,7 +264,11 @@ void DropHandler::dropPath(
   // stops there (scoreDuration) and the data is stretched over it, as it
   // follows the box.
   if(m.span && *m.span > 0)
-    drop.duration = scoreDuration(*m.span, scale);
+  {
+    // Months or years on the calendar: as long as those from its first date
+    const Calendar cal = first ? calendarOf(scale, timesAreDates(recipe)) : Calendar::None;
+    drop.duration = scoreDuration(first.value_or(0), *m.span, cal, scale);
+  }
 
   drop.setup = [source = score::relativizeFilePath(file, ctx), recipe, embed, groups,
                 scale, interpolation](Process::ProcessModel& p, score::Dispatcher& disp) {

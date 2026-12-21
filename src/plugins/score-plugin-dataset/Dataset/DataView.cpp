@@ -270,6 +270,7 @@ void DataView::clear()
 {
   m_table.reset();
   m_stream.reset();
+  m_calendar = Calendar::None;
   m_span = {};
   m_ns.reset();
   m_lanes.clear();
@@ -279,11 +280,13 @@ void DataView::clear()
 
 Rows DataView::rows() const noexcept
 {
+  Rows r;
   if(m_stream)
-    return m_stream->rows(nullptr, 0);
-  if(m_table)
-    return Rows{*m_table};
-  return {};
+    r = m_stream->rows(nullptr, 0);
+  else if(m_table)
+    r = Rows{*m_table};
+  r.calendar = m_calendar;
+  return r;
 }
 
 int DataView::components(std::size_t lane) const noexcept
@@ -343,6 +346,7 @@ void DataView::build(const Source& src)
   clear();
   m_table = src.table;
   m_stream = src.stream;
+  m_calendar = src.calendar;
   if(m_stream)
     m_table.reset();
   const Rows r = rows();
@@ -388,7 +392,7 @@ void DataView::build(const Source& src)
       .storage = time.identity(),
       .first = m_span.first,
       .count = n,
-      .extra = time.empty() ? rateBits : 0,
+      .extra = time.empty() ? rateBits : int64_t(m_calendar),
       .kind = 1};
   auto times = timesCache().get(key, [&] {
     auto t = std::make_shared<PreparedTimes>();

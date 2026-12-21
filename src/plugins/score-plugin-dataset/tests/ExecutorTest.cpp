@@ -1246,3 +1246,116 @@ TEST_CASE("Dataset executor: the time scale changes the node it has", "[dataset]
     CHECK(n->timeScale() == 1.);
   });
 }
+
+namespace
+{
+//! The first of each month of 2024, and of January 2025: a = the month
+TablePtr monthlyTable()
+{
+  using namespace Dataset::calendar;
+  TableBuilder b{1};
+  b.setName(0, "a");
+  for(int k = 0; k < 13; k++)
+  {
+    b.time(daysFromCivil(2024 + k / 12, unsigned(k % 12 + 1), 1) * 86'400 * int64_t(1'000'000'000));
+    b.number(0, k, false);
+    b.endRow();
+  }
+  return b.finalize();
+}
+
+Recipe datesRecipe()
+{
+  Recipe r;
+  r.timeColumn = 0;
+  r.timeUnit = TimeUnit::EpochNanoseconds;
+  return r;
+}
+}
+
+// Monthly rows, a month of data in 10 ms of score, under the process's own
+// clock: on the calendar each month is 480 samples, so the rows fall on their
+// beats; on the average months February comes 31 days / 30.44 days later.
+TEST_CASE("Dataset executor: months on the calendar play one per beat", "[dataset][execution][scale]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    for(bool onCalendar : {true, false})
+    {
+      INFO("calendar " << onCalendar);
+      Played p{ctx, monthlyTable()};
+      auto& dc = p.doc->context();
+      p.proc->setRecipe(datesRecipe());
+      CommandDispatcher<> disp{dc.commandStack};
+      disp.submit(new SetTimeScale{
+          *p.proc, TimeScale{1, ScaleUnit::Month, 10, ScaleUnit::Millisecond, onCalendar}});
+      score::test::run_exec(*p.plug);
+      auto n = p.node();
+      CHECK(n->calendar() == (onCalendar ? Calendar::Months : Calendar::None));
+
+      auto& state = *p.plug->contextData()->execState;
+      state.samplesToModelRatio = 705'600'000. / 48000.;
+      auto& graph = *p.plug->contextData()->execGraph;
+      auto collect = std::make_shared<Collect>();
+      auto edge = graph.allocate_edge(
+          ossia::immediate_glutton_connection{}, n->root_outputs()[0],
+          collect->root_inputs()[0], n, collect);
+      ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+      graph.add_node(collect);
+      graph.connect(edge);
+      auto& base = *p.plug->baseScenario();
+      auto& itv = *base.baseInterval().OSSIAInterval();
+      const ossia::time_value end{100 * 705'600};
+      itv.set_min_duration(end);
+      itv.set_nominal_duration(end);
+      itv.set_max_duration(end);
+      itv.start_and_tick();
+      ossia::buffer_tick tick{state, graph, base.baseScenario(), {}};
+      std::vector<std::pair<float, int64_t>> all;
+      for(int b = 0; b < 3; b++)
+      {
+        collect->received.clear();
+        collect->request(ossia::token_request{
+            ossia::time_value{b * 512 * flicksPerSample},
+            ossia::time_value{(b + 1) * 512 * flicksPerSample}, ossia::time_value{0},
+            ossia::time_value{0}, 1., ossia::time_signature{4, 4}, 120.});
+        tick(512, 0.);
+        for(auto [v, f] : collect->received)
+          all.emplace_back(v, b * 512 + f);
+      }
+      if(onCalendar)
+        CHECK(all == std::vector<std::pair<float, int64_t>>{{0.f, 0}, {1.f, 480}, {2.f, 960}, {3.f, 1440}});
+      else
+        // 31, 60 and 91 days in, over 30.436875 days a month: in the frames
+        // of 488.9, 946.2 and 1435.1 samples
+        CHECK(all == std::vector<std::pair<float, int64_t>>{{0.f, 0}, {1.f, 488}, {2.f, 946}, {3.f, 1435}});
+
+      graph.disconnect(edge);
+      graph.remove_node(collect);
+      itv.stop();
+      ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+    }
+
+    // On the calendar or not: a new node, its rows where they now play; undone too
+    Played p{ctx, monthlyTable()};
+    p.proc->setRecipe(datesRecipe());
+    auto& stack = p.doc->commandStack();
+    CommandDispatcher<>{p.doc->context().commandStack}.submit(new SetTimeScale{
+        *p.proc, TimeScale{1, ScaleUnit::Month, 10, ScaleUnit::Millisecond, true}});
+    score::test::run_exec(*p.plug);
+    CHECK(p.node()->calendar() == Calendar::Months);
+    CHECK(p.node()->span().dataNs == 12 * Dataset::calendar::monthSeconds * 1'000'000'000);
+    // The last row held for a month of the calendar: a year and a month a loop
+    CHECK(p.node()->span().loopNs == 13 * Dataset::calendar::monthSeconds * 1'000'000'000);
+    stack.undo();
+    score::test::run_exec(*p.plug);
+    CHECK(p.node()->calendar() == Calendar::None);
+    // Times that are not dates are never on the calendar
+    stack.redo();
+    Recipe seconds = datesRecipe();
+    seconds.timeUnit = TimeUnit::Nanoseconds;
+    p.proc->setRecipe(seconds);
+    score::test::run_exec(*p.plug);
+    CHECK(p.proc->calendar() == Calendar::None);
+    CHECK(p.node()->calendar() == Calendar::None);
+  });
+}

@@ -555,6 +555,53 @@ TEST_CASE("Dataset: converted automations last the rows at the time scale", "[da
   });
 }
 
+// Months on the calendar: twelve months of data in twelve seconds exactly,
+// the automation's points a twelfth apart, as the node plays them.
+TEST_CASE("Dataset: converted automations of months on the calendar", "[dataset][automation][scale]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    using namespace Dataset::calendar;
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = dynamic_cast<ProcessModel*>(add_process(*doc, datasetUuid, {}));
+    REQUIRE(proc);
+    auto& data = *proc;
+    data.setStorage(StorageMode::Embedded);
+    TableBuilder b{1};
+    b.setName(0, "a");
+    for(int k = 0; k < 13; k++)
+    {
+      b.time(daysFromCivil(2024 + k / 12, unsigned(k % 12 + 1), 1) * 86'400 * int64_t(1'000'000'000));
+      b.number(0, k % 2, false);
+      b.endRow();
+    }
+    data.setTable(b.finalize());
+    Recipe r;
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::EpochNanoseconds;
+    data.setRecipe(r);
+    data.setInterpolation(Interpolation::Linear);
+    data.setTiming(Timing::Internal);
+    const auto seconds = [](int64_t s) { return TimeVal{ossia::time_value{s * 705'600'000}}; };
+
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new SetTimeScale{data, TimeScale{1, ScaleUnit::Month, 1, ScaleUnit::Second, true}});
+    CHECK(automationCurves(data).duration == seconds(12));
+    CHECK(data.scaledDuration() == seconds(12));
+    const auto c = automationCurves(data);
+    REQUIRE(!c.curves.empty());
+    const auto& segs = c.curves[0].segments;
+    REQUIRE(segs.size() == 12);
+    for(std::size_t k = 0; k < segs.size(); k++)
+      CHECK_THAT(segs[k].start.x(), WithinAbs(double(k) / 12., 1e-9));
+
+    // On the average months: 366 days of 2024 are a little more
+    data.setTimeScale(TimeScale{1, ScaleUnit::Month, 1, ScaleUnit::Second, false});
+    const auto avg = automationCurves(data).duration;
+    CHECK(std::abs(avg.impl - std::llround(366. * 86'400. / double(monthSeconds) * 705'600'000.)) <= 2);
+  });
+}
+
 // A column of booleans at 0, 1, 2, 3 s, played linearly: it plays as steps,
 // and converts to them, not to ramps between false and true.
 TEST_CASE("Dataset: booleans convert to steps whatever the interpolation", "[dataset][automation]")

@@ -121,7 +121,8 @@ Executor::makeNode(const ProcessModel& proc, int bufferSize)
   auto node = std::make_shared<dataset_node>(
       proc.table(), outputs, proc.timing(), proc.range(), params(proc),
       ossia::convert<float>(proc.speed().value()),
-      ossia::convert<bool>(proc.loop().value()), bufferSize, std::move(window));
+      ossia::convert<bool>(proc.loop().value()), bufferSize, std::move(window),
+      proc.calendar());
   node->set_time_scale(proc.timeScale().ratio());
   return node;
 }
@@ -173,9 +174,17 @@ Executor::Executor(ProcessModel& element, const Execution::Context& ctx, QObject
   con(element, &ProcessModel::timeOutputChanged, this, update);
   // The unit of the times: what the Time outlet sends as in the file
   con(element, &ProcessModel::recipeChanged, this, update);
+  // Times that become dates, or no longer are, of a table not read again
+  con(element, &ProcessModel::recipeChanged, this, [this] {
+    if(auto n = currentNode(); n && n->calendar() != process().calendar())
+      recreate(false);
+  });
 
   con(element, &ProcessModel::timeScaleChanged, this, [this](const TimeScale& s) {
-    if(auto n = currentNode())
+    // On the calendar or not: the times of the rows change, as with a range
+    if(auto n = currentNode(); n && n->calendar() != process().calendar())
+      recreate(false);
+    else if(n)
       in_exec([n, r = s.ratio()] { n->set_time_scale(r); });
   });
   con(element.speed(), &Process::ControlInlet::valueChanged, this,

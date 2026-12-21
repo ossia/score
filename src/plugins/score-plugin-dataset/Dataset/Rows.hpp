@@ -1,4 +1,5 @@
 #pragma once
+#include <Dataset/Calendar.hpp>
 #include <Dataset/Table.hpp>
 
 #include <cstdint>
@@ -36,6 +37,9 @@ struct Rows
   double rate{1.};
   //! Empty: the rows are spaced by 1 / rate.
   std::span<const int64_t> time;
+  //! The times are dates played on the calendar: Playback::rowTime() maps
+  //! them (TimeScale::calendar)
+  Calendar calendar{Calendar::None};
 
   //! Every row, when not streamed.
   const Table* full{};

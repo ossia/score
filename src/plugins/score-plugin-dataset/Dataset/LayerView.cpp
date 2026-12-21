@@ -230,7 +230,10 @@ LayerView::~LayerView() = default;
 
 void LayerView::rebuild()
 {
-  m_data.build(viewSource(m_model));
+  // The rows where they play: on the calendar when the time scale is
+  auto src = viewSource(m_model);
+  src.calendar = m_model.calendar();
+  m_data.build(src);
   rebuildPorts();
   updateSwitches();
   clampSelection();

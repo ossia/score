@@ -38,7 +38,14 @@ LayerPresenter::LayerPresenter(
   con(model, &Process::ProcessModel::outletsChanged, this, rebuild);
 
   con(model, &ProcessModel::timingChanged, this, [this] { updateScale(); });
-  con(model, &ProcessModel::timeScaleChanged, this, [this] { updateScale(); });
+  // On the calendar or not, the rows move: drawn again
+  const auto calendarChanged = [this] {
+    if(m_view->calendar() != m_model.calendar())
+      m_view->rebuild();
+    updateScale();
+  };
+  con(model, &ProcessModel::timeScaleChanged, this, calendarChanged);
+  con(model, &ProcessModel::recipeChanged, this, calendarChanged);
   con(model, &Process::ProcessModel::startOffsetChanged, this, [this] { updateWidth(); });
   con(model.speed(), &Process::ControlInlet::valueChanged, this, [this] { updateScale(); });
   con(model.loop(), &Process::ControlInlet::valueChanged, this, [this] { updateScale(); });

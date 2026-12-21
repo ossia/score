@@ -26,7 +26,7 @@ int64_t medianInterval(const Rows& t, int64_t first, int64_t last)
   std::vector<int64_t> d;
   d.reserve(n / step + 1);
   for(int64_t r = first; r < last; r += step)
-    d.push_back(t.time[r + 1] - t.time[r]);
+    d.push_back(calendar::span(t.time[r], t.time[r + 1], t.calendar));
   auto mid = d.begin() + d.size() / 2;
   std::nth_element(d.begin(), mid, d.end());
   return *mid;
@@ -55,6 +55,7 @@ Span computeSpan(const Rows& t, RowRange range)
   else
   {
     s.t0 = t.time[s.first];
+    s.shift0 = calendar::shift(s.t0, t.calendar);
     int64_t d{};
     if(subOverflows(t.time[s.last], s.t0, d))
       return Span{};
