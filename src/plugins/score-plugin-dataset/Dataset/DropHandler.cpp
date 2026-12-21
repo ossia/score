@@ -50,6 +50,12 @@ struct Import
   std::optional<Interpolation> interpolation;
   //! Where the data starts, for a scale on the calendar: from the dialog
   std::optional<int64_t> first;
+  //! What the rows imported last in the data's time, as the dialog showed
+  //! it: the box's length when the file does not say its span (rows at a
+  //! rate, formats read whole to know it)
+  std::optional<int64_t> span;
+  //! The dialog read the rows for it, rather than estimating it
+  bool spanRead{};
 };
 
 //! Who chooses the storage of a dropped file
@@ -151,7 +157,8 @@ std::optional<Import> chooseImport(
       return std::nullopt;
     Import res{
         dialog.recipe(), storage != StorageChoice::Linked && dialog.embed(), dialog.groups(),
-        true, dialog.timeScale(), dialog.interpolation(), dialog.firstTime()};
+        true, dialog.timeScale(), dialog.interpolation(), dialog.firstTime(),
+        dialog.importedSpan(), !dialog.summary().secondsEstimated};
     if(storage == StorageChoice::Drop && dialog.rememberStorage())
       settings.setDropStorage(
           res.embed ? Settings::DropStorages{}.embed : Settings::DropStorages{}.reference);
@@ -225,7 +232,8 @@ void DropHandler::dropPath(
   auto import = chooseImport(*reader, file, ctx, StorageChoice::Drop);
   if(!import)
     return;
-  [[maybe_unused]] auto& [recipe, embed, groups, dialog, chosenScale, interpolation, first]
+  [[maybe_unused]] auto& [recipe, embed, groups, dialog, chosenScale, interpolation, first,
+                          shownSpan, spanRead]
       = *import;
   const TimeScale scale = chosenScale.value_or(TimeScale{});
 
@@ -259,15 +267,21 @@ void DropHandler::dropPath(
   ProcessDrop drop;
   drop.creation.key = Metadata<ConcreteKey_k, ProcessModel>::get();
   drop.creation.prettyName = filename.basename;
-  // Real times: the box lasts as long as the data at the scale chosen. Rows
-  // at a rate have no duration of their own. Past about 13 years the box
-  // stops there (scoreDuration) and the data is stretched over it, as it
-  // follows the box.
-  if(m.span && *m.span > 0)
+  // The box lasts as long as the data at the scale chosen: the span of its
+  // times, or of its rows at the rate, as the dialog showed it when the file
+  // does not say it. Without either, the default length. Past about 13
+  // years the box stops there (scoreDuration) and the data is stretched over
+  // it, as it follows the box.
+  // The span the dialog read from the rows is the one it showed, and exact:
+  // the file's own can be its first and last rows only, as for a CSV file
+  // not in time order.
+  const auto span
+      = (shownSpan && spanRead) || !(m.span && *m.span > 0) ? shownSpan : m.span;
+  if(span && *span > 0)
   {
     // Months or years on the calendar: as long as those from its first date
     const Calendar cal = first ? calendarOf(scale, timesAreDates(recipe)) : Calendar::None;
-    drop.duration = scoreDuration(first.value_or(0), *m.span, cal, scale);
+    drop.duration = scoreDuration(first.value_or(0), *span, cal, scale);
   }
 
   drop.setup = [source = score::relativizeFilePath(file, ctx), recipe, embed, groups,

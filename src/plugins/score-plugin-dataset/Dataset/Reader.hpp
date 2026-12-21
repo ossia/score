@@ -126,6 +126,11 @@ struct Probe
   double bytesPerRow{};
 };
 
+//! A cell of Probe::preview as the times and numbers of a column of @p type
+//! are parsed: a number the file writes with a decimal comma has a point.
+SCORE_PLUGIN_DATASET_EXPORT
+std::string previewCell(const std::string& cell, ossia::val_type type);
+
 //! The settings of a Recipe a reader reads files with, besides the part and
 //! the columns: what an import dialog offers.
 struct ParseSettings

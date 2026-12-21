@@ -260,13 +260,14 @@ SettingsTabs::SettingsTabs(
       r.timeColumn = tc;
       if(tc >= 0 && tc < std::ssize(m_fileColumns))
       {
+        const auto type
+            = tc < std::ssize(m_fileTypes) ? m_fileTypes[tc] : ossia::val_type::NONE;
         std::vector<std::string> cells;
         cells.reserve(m_preview.size());
         for(const auto& row : m_preview)
           if(tc < std::ssize(row))
-            cells.push_back(row[tc]);
-        const bool text = tc < std::ssize(m_fileTypes)
-                          && m_fileTypes[tc] == ossia::val_type::STRING;
+            cells.push_back(previewCell(row[tc], type));
+        const bool text = type == ossia::val_type::STRING;
         r.timeUnit = suggestTimeUnit(m_fileColumns[tc], cells, nullptr, text);
       }
       submitRecipe(std::move(r));
@@ -286,13 +287,20 @@ SettingsTabs::SettingsTabs(
       submitRecipe(std::move(r));
     });
 
+    // As in the import dialog: the order and the last row first in a row
+    auto* orderRow = new QWidget{this};
+    auto* orderLay = new QHBoxLayout{orderRow};
+    orderLay->setContentsMargins(0, 0, 0, 0);
     m_rowOrder = new QComboBox{this};
     m_rowOrder->setObjectName(QStringLiteral("rowOrder"));
+    m_rowOrder->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_rowOrder->setMinimumContentsLength(12);
     addRowOrders(*m_rowOrder);
-    form->addRow(tr("Order"), m_rowOrder);
+    orderLay->addWidget(m_rowOrder, 1);
     m_reverseRows = new QCheckBox{this};
     setupReverseRows(*m_reverseRows);
-    form->addRow(QString{}, m_reverseRows);
+    orderLay->addWidget(m_reverseRows);
+    form->addRow(tr("Order"), orderRow);
     const auto orderChosen = [this] {
       const auto o = chosenRowOrder(*m_rowOrder, *m_reverseRows);
       const Recipe& r = process().recipe();
@@ -315,10 +323,26 @@ SettingsTabs::SettingsTabs(
     m_rate->setDecimals(3);
     m_rate->setRange(0.001, 1e9);
     m_rate->setSuffix(tr(" rows/s"));
-    form->addRow(tr("Rate"), m_rate);
+    // How long the rows last, next to the control that says it: the rate at
+    // a rate, the scale otherwise, as in the import dialog
+    const auto withResult = [this](QWidget* field, QLabel*& result, const QString& name) {
+      auto* row = new QWidget{this};
+      auto* rowLay = new QHBoxLayout{row};
+      rowLay->setContentsMargins(0, 0, 0, 0);
+      rowLay->addWidget(field);
+      result = new QLabel{this};
+      result->setObjectName(name);
+      result->setToolTip(tr("Duration in score"));
+      rowLay->addWidget(result);
+      rowLay->addStretch(1);
+      return row;
+    };
+    m_rateRow = withResult(m_rate, m_rateResult, QStringLiteral("rateResult"));
+    form->addRow(tr("Rate"), m_rateRow);
     connect(m_rate, &QDoubleSpinBox::editingFinished, this, [this] {
       Recipe r = process().recipe();
-      if(m_rate->value() == r.rate)
+      // Left as it was: the rate can have more digits than it shows
+      if(m_rate->value() == QLocale::c().toString(r.rate, 'f', m_rate->decimals()).toDouble())
         return;
       r.rate = m_rate->value();
       submitRecipe(std::move(r));
@@ -328,22 +352,27 @@ SettingsTabs::SettingsTabs(
     // as it is until asked
     m_scale = new TimeScaleEdit{this};
     m_scale->setObjectName(QStringLiteral("scale"));
-    form->addRow(tr("Scale"), m_scale);
+    m_scaleRow = withResult(m_scale, m_scaleResult, QStringLiteral("scaleResult"));
+    form->addRow(tr("Scale"), m_scaleRow);
     m_scale->onCommitted = [this](const TimeScale& s) {
       if(s != process().timeScale())
         m_disp.submit(new SetTimeScale{process(), s});
     };
     auto* result = new QHBoxLayout;
     result->setSpacing(4);
-    m_scaleResult = new QLabel{this};
-    m_scaleResult->setObjectName(QStringLiteral("scaleResult"));
-    m_scaleResult->setWordWrap(true);
-    result->addWidget(m_scaleResult, 1);
+    // The box, when it lasts otherwise
+    m_boxResult = new QLabel{this};
+    m_boxResult->setObjectName(QStringLiteral("boxResult"));
+    m_boxResult->setWordWrap(true);
+    result->addWidget(m_boxResult, 1);
     m_resizeBox = new QPushButton{tr("Resize the box"), this};
     m_resizeBox->setObjectName(QStringLiteral("resizeBox"));
     m_resizeBox->setToolTip(tr("The box lasts what the rows last at this scale"));
     result->addWidget(m_resizeBox);
-    form->addRow(QString{}, result);
+    m_boxRow = new QWidget{this};
+    m_boxRow->setLayout(result);
+    result->setContentsMargins(0, 0, 0, 0);
+    form->addRow(QString{}, m_boxRow);
     connect(m_resizeBox, &QPushButton::clicked, this, [this] {
       auto* itv = qobject_cast<Scenario::IntervalModel*>(process().parent());
       const auto d = process().scaledDuration();
@@ -1024,8 +1053,7 @@ void SettingsTabs::updateRecipe()
     // How the file is read: an embedded table stays as it was read
     m_rowOrder->setEnabled(editable);
     m_reverseRows->setEnabled(editable && r.order != RowOrder::Sorted);
-    m_timeForm->setRowVisible(m_rowOrder, r.timeColumn >= 0);
-    m_timeForm->setRowVisible(m_reverseRows, r.timeColumn >= 0);
+    m_timeForm->setRowVisible(m_rowOrder->parentWidget(), r.timeColumn >= 0);
   }
   {
     const QSignalBlocker b{m_rate};
@@ -1036,7 +1064,10 @@ void SettingsTabs::updateRecipe()
     m_rate->setValue(r.rate);
     m_rate->setSuffix(samples ? tr(" samples/s") : tr(" rows/s"));
     m_rate->setEnabled(editable);
-    m_timeForm->setRowVisible(m_rate, r.timeColumn < 0 || samples || byRow);
+    m_rate->setToolTip(
+        samples ? tr("Samples per second of the time column")
+                : tr("Rows per second in score: how long the rows last"));
+    m_timeForm->setRowVisible(m_rateRow, r.timeColumn < 0 || samples || byRow);
   }
   updateScale();
 }
@@ -1044,30 +1075,39 @@ void SettingsTabs::updateRecipe()
 void SettingsTabs::updateScale()
 {
   const auto& p = process();
+  const auto& r = p.recipe();
   m_scale->setValue(p.timeScale());
-  m_scale->setCalendarAvailable(timesAreDates(p.recipe()));
+  m_scale->setCalendarAvailable(timesAreDates(r));
+  // At a rate the rate says how long the rows last: the scale only when it
+  // is not 1:1, from a document made otherwise
+  const bool rated = r.timeColumn < 0 || atRate(r.order);
+  m_timeForm->setRowVisible(m_scaleRow, !rated || !p.timeScale().identity());
+  m_rateResult->setVisible(rated);
   const auto d = p.scaledDuration();
   auto* itv = qobject_cast<Scenario::IntervalModel*>(p.parent());
   if(!d)
   {
     m_scaleResult->clear();
-    m_resizeBox->setVisible(false);
+    m_rateResult->clear();
+    m_timeForm->setRowVisible(m_boxRow, false);
     return;
   }
   const double seconds = d->impl / ossia::flicks_per_second<double>;
-  QString text = tr("Lasts %1 at this scale").arg(durationText(seconds));
+  m_scaleResult->setText(durationText(seconds));
+  m_rateResult->setText(durationText(seconds));
   const bool other = itv && itv->duration.defaultDuration() != *d;
   if(other)
-    text += QStringLiteral(", ")
-            + tr("the box %1")
-                  .arg(durationText(
-                      itv->duration.defaultDuration().impl
-                      / ossia::flicks_per_second<double>));
-  // Following the box, the box decides how fast the rows play
-  if(other && p.timing() == Timing::FollowsParent)
-    text += QStringLiteral(" ") + tr("(the rows follow the box)");
-  m_scaleResult->setText(text);
-  m_resizeBox->setVisible(other);
+  {
+    QString text = tr("Box %1").arg(durationText(
+        itv->duration.defaultDuration().impl / ossia::flicks_per_second<double>));
+    m_boxResult->setText(text);
+    // Following the box, the box decides how fast the rows play
+    m_boxResult->setToolTip(
+        p.timing() == Timing::FollowsParent
+            ? tr("The rows follow the box: they last what the box lasts")
+            : tr("The rows play at their own clock, past the box or short of it"));
+  }
+  m_timeForm->setRowVisible(m_boxRow, other);
 }
 
 void SettingsTabs::updateColumns()

@@ -427,8 +427,8 @@ TEST_CASE(
         CHECK(presetInterpolation == Dataset::Interpolation::Step);
         INFO(before.toStdString() << " / " << after.toStdString());
         // 743 h: 30 d 23 h, then 743 / 24 min
-        CHECK(before == "The box will last 30 d 23 h");
-        CHECK(after == "The box will last 30 min 57 s");
+        CHECK(before == "30 d 23 h");
+        CHECK(after == "30 min 57 s");
 
         const auto made = rig.made();
         REQUIRE(made.size() == 1);

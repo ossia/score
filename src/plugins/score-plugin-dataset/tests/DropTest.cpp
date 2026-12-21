@@ -12,6 +12,7 @@
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
+#include <score/model/Skin.hpp>
 #include <score/tools/FilePath.hpp>
 
 #include <core/command/CommandStack.hpp>
@@ -197,6 +198,42 @@ bool ready(const ProcessModel& p)
 {
   return p.status() == ProcessModel::Status::Ready && p.table();
 }
+
+//! A file as @p r reads it, but over the memory budget: the dialog does not
+//! read its rows, and estimates them
+struct OverBudget final : Reader
+{
+  SCORE_CONCRETE("0a6f1d63-2b8e-4c55-9e1a-7f3b2d48c901")
+public:
+  explicit OverBudget(const Reader& r)
+      : r{r}
+  {
+  }
+  const Reader& r;
+  QString format() const noexcept override { return r.format(); }
+  QSet<QString> extensions() const noexcept override { return r.extensions(); }
+  std::optional<Probe> probe(const QString& p, QString& e) const override
+  {
+    return r.probe(p, e);
+  }
+  std::optional<Probe> reprobe(const QString& p, const Recipe& h, QString& e) const override
+  {
+    return r.reprobe(p, h, e);
+  }
+  ParseSettings parseSettings() const noexcept override { return r.parseSettings(); }
+  std::optional<int64_t> timeSpan(const QString& p, const Recipe& rec) const override
+  {
+    return r.timeSpan(p, rec);
+  }
+  int64_t memoryEstimate(const QString&, const Recipe&) const override
+  {
+    return int64_t(1) << 40;
+  }
+  TablePtr read(const QString& p, const Recipe& rec, Progress& pr, QString& e) const override
+  {
+    return r.read(p, rec, pr, e);
+  }
+};
 }
 
 TEST_CASE("Dataset drop: without the dialog, the file is referenced", "[dataset][drop]")
@@ -452,6 +489,53 @@ TEST_CASE("Dataset drop: the box lasts as long as the rows of a large CSV file",
   });
 }
 
+// A CSV file larger than the windows its reader reads the span from, at its
+// ends, and not in time order: the box lasts what the dialog read and showed
+TEST_CASE("Dataset drop: the box lasts the span the dialog read from the rows", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    // Its earliest time in the middle, where the reader does not look
+    const QString file = canonical(dir.path()) + "/middle.csv";
+    std::string text = "time,x\n";
+    for(int i = 0; i < 30000; i++)
+      text += std::to_string(i == 15000 ? 0 : 1000 + i) + ",5\n";
+    REQUIRE(text.size() > 3 * 65536);
+    write_file(file, QByteArray::fromStdString(text));
+    CSVReader reader;
+    Recipe r;
+    r.format = "csv";
+    r.timeColumn = 0;
+    // What the file's ends say: from 1000 s, not 0
+    CHECK(reader.timeSpan(file, r) == int64_t(29'999) * 1'000'000'000);
+
+    setDropSettings(ctx, true, false);
+    std::optional<double> shown;
+    bool estimated = true;
+    DialogAnswer answer{[&](QWidget& w) {
+      auto* d = expectDialog<ImportDialog>(w);
+      if(!d)
+        return;
+      waitFor([&] { return !d->busy(); });
+      const auto s = d->summary();
+      shown = s.seconds;
+      estimated = s.secondsEstimated;
+      d->accept();
+    }};
+    const auto res = drop(*doc, file);
+    CHECK(answer.asked);
+    CHECK_FALSE(estimated);
+    REQUIRE(shown);
+    CHECK(std::abs(*shown - 30'999.) < 1e-3);
+    REQUIRE(res.datasets == 1);
+    REQUIRE(res.duration);
+    CHECK(std::abs(res.duration->sec() - *shown) < 1e-3);
+  });
+}
+
 TEST_CASE("Dataset drop: whole-number times ask for their unit", "[dataset][drop]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -509,11 +593,11 @@ TEST_CASE("Dataset drop: sample indices, at the rate the dialog asks", "[dataset
           return;
         }
         hint = label->text();
-        hintShown = !label->isHidden();
+        hintShown = label->isVisibleTo(d);
         offered = unit->findData(int(TimeUnit::SampleIndex)) >= 0;
-        rateBefore = !rate->isHidden();
+        rateBefore = rate->isVisibleTo(d);
         unit->setCurrentIndex(unit->findData(int(TimeUnit::SampleIndex)));
-        rateAfter = !rate->isHidden();
+        rateAfter = rate->isVisibleTo(d);
         rate->setValue(10.);
         d->accept();
       }};
@@ -555,7 +639,7 @@ TEST_CASE("Dataset drop: sample indices, at the rate the dialog asks", "[dataset
           return;
         }
         unitShown = unit->currentData().toInt();
-        rateEnabled = !rate->isHidden() && rate->isEnabled();
+        rateEnabled = rate->isVisibleTo(d) && rate->isEnabled();
         rate->setValue(48000.);
         d->accept();
       }};
@@ -1400,7 +1484,7 @@ TEST_CASE("Dataset import dialog: the preview's headers and the summary line", "
       CHECK(preview->horizontalHeaderItem(3)->toolTip() == QStringLiteral("int"));
     }
 
-    SECTION("the time scale: what the box lasts, live; by row number, the default length")
+    SECTION("the time scale: what the box lasts, live, next to it; at a rate, the rate")
     {
       // 2 days of data, every 6 hours
       QByteArray text = "time,x\n";
@@ -1408,34 +1492,52 @@ TEST_CASE("Dataset import dialog: the preview's headers and the summary line", "
         text += QByteArray::number(i * 21600) + ",1\n";
       auto d = open("days.csv", text);
       auto* result = d->findChild<QLabel*>("scaleResult");
+      auto* duration = d->findChild<QLabel*>("resultDuration");
       auto* order = d->findChild<QComboBox*>("order");
       auto* data = d->findChild<QSpinBox*>("scaleData");
       auto* score = d->findChild<QSpinBox*>("scaleScore");
       auto* scoreUnit = d->findChild<QComboBox*>("scaleScoreUnit");
       auto* warning = d->findChild<QLabel*>("summaryWarning");
+      auto* rate = d->findChild<QDoubleSpinBox*>("rate");
+      auto* rateResult = d->findChild<QLabel*>("rateResult");
+      auto* scale = d->findChild<QWidget*>("scale");
       REQUIRE(result);
+      REQUIRE(duration);
       REQUIRE(order);
       REQUIRE(data);
       REQUIRE(score);
       REQUIRE(scoreUnit);
       REQUIRE(warning);
-      // Days, 1:1: 48 h is unlikely in score
+      REQUIRE(rate);
+      REQUIRE(rateResult);
+      REQUIRE(scale);
+      const QColor warn = score::Skin::instance().Warn1.color();
+      const auto warned
+          = [&](QLabel* l) { return l->palette().color(QPalette::WindowText) == warn; };
+      // Days, 1:1: 48 h is unlikely in score, said in the warning colour and
+      // in the tooltip; no line of its own
       CHECK(d->timeScale() == TimeScale{1, ScaleUnit::Day, 1, ScaleUnit::Day});
-      CHECK(result->text() == "The box will last 2 d 0 h");
-      CHECK(warning->text() == "Lasts 2 d 0 h, check the time unit");
+      CHECK(result->text() == "2 d 0 h");
+      CHECK(duration->text() == "2 d 0 h");
+      CHECK(warned(result));
+      CHECK(warned(duration));
+      CHECK(result->toolTip().endsWith("check the time unit and the scale"));
+      CHECK_FALSE(warning->isVisibleTo(d.get()));
       // A day in 30 s: a minute
       scoreUnit->setCurrentIndex(scoreUnit->findData(int(ScaleUnit::Second)));
       score->setValue(30);
       CHECK(d->timeScale() == TimeScale{1, ScaleUnit::Day, 30, ScaleUnit::Second});
-      CHECK(result->text() == "The box will last 60 s");
-      CHECK_FALSE(warning->isVisibleTo(d.get()));
-      // Over an hour in score: the warning says what to check
+      CHECK(result->text() == "60 s");
+      CHECK(duration->text() == "60 s");
+      CHECK_FALSE(warned(result));
+      CHECK(result->toolTip() == "Duration in score");
+      // Over an hour in score
       scoreUnit->setCurrentIndex(scoreUnit->findData(int(ScaleUnit::Hour)));
-      CHECK(result->text() == "The box will last 2 d 12 h");
-      CHECK(warning->text() == "Lasts 2 d 12 h in score, check the time unit or the scale");
+      CHECK(result->text() == "2 d 12 h");
+      CHECK(warned(result));
       // Two days in 30 hours
       data->setValue(2);
-      CHECK(result->text() == "The box will last 30 h 0 min");
+      CHECK(result->text() == "30 h 0 min");
       // The units, once chosen, stay as the settings change
       auto* unit = d->findChild<QComboBox*>("timeUnit");
       unit->setCurrentIndex(unit->findData(int(TimeUnit::Milliseconds)));
@@ -1444,13 +1546,26 @@ TEST_CASE("Dataset import dialog: the preview's headers and the summary line", "
       unit->setCurrentIndex(unit->findData(int(TimeUnit::Seconds)));
       REQUIRE(waitFor([&] { return !d->busy(); }));
 
-      // By row number, at 1 row/s: 8 s of data, about; the drop does not know
-      // the rows: the default length
+      // By row number, at 1 row/s: the rate says how long the 9 rows last,
+      // 8 s, next to it; no scale, which is 1:1
       order->setCurrentIndex(order->findData(int(RowOrder::RowNumber)));
       REQUIRE(waitFor([&] { return !d->busy(); }));
-      INFO(result->text().toStdString());
-      CHECK(result->text().endsWith("the box gets the default length"));
-      CHECK(result->text().startsWith("Plays about "));
+      CHECK_FALSE(scale->isVisibleTo(d.get()));
+      CHECK(rate->isVisibleTo(d.get()));
+      CHECK(rateResult->isVisibleTo(d.get()));
+      CHECK(d->timeScale() == TimeScale{});
+      CHECK(rateResult->text() == "8 s");
+      CHECK(duration->text() == "8 s");
+      rate->setValue(4.);
+      CHECK(rateResult->text() == "2 s");
+      CHECK(duration->text() == "2 s");
+      CHECK(d->importedSpan() == 2'000'000'000);
+      // Back to By time: the scale as it was
+      order->setCurrentIndex(order->findData(int(RowOrder::Sorted)));
+      REQUIRE(waitFor([&] { return !d->busy(); }));
+      CHECK(scale->isVisibleTo(d.get()));
+      CHECK_FALSE(rate->isVisibleTo(d.get()));
+      CHECK(d->timeScale() == TimeScale{2, ScaleUnit::Day, 30, ScaleUnit::Hour});
     }
 
     SECTION("rows, columns, times and duration")
@@ -1466,27 +1581,33 @@ TEST_CASE("Dataset import dialog: the preview's headers and the summary line", "
       CHECK(std::abs(*s.last - 45.) < 1e-9);
       CHECK_FALSE(s.warning);
       INFO(s.text.toStdString());
-      CHECK(s.text == QStringLiteral("3 rows, 2 columns, 0.01 to 45 s"));
+      // The data: its format, columns, rows, times and how often they come
+      CHECK(s.text
+            == QStringLiteral("CSV · 3 columns · 3 rows · 0.01 to 45 s (44.99 s) · 1 row every 25 s"));
       auto* label = d->findChild<QLabel*>("summary");
       REQUIRE(label);
       CHECK(label->text() == s.text);
+      // The import: what the box lasts, the columns and rows
+      CHECK(d->findChild<QLabel*>("resultDuration")->text() == "44.99 s");
+      CHECK(d->findChild<QLabel*>("resultColumns")->text() == "2");
+      CHECK(d->findChild<QLabel*>("resultRows")->text() == "3");
 
-      // A column fewer
+      // A column fewer: imported, not in the file
       d->findChild<QListWidget*>("columns")->item(2)->setCheckState(Qt::Unchecked);
       CHECK(d->summary().columns == 1);
-      INFO(label->text().toStdString());
-      CHECK(label->text().contains("1 column,"));
+      CHECK(d->findChild<QLabel*>("resultColumns")->text() == "1");
+      CHECK(label->text().contains("3 columns"));
 
       // Milliseconds: 45 ms, too short to be right
       auto* unit = d->findChild<QComboBox*>("timeUnit");
       unit->setCurrentIndex(unit->findData(int(TimeUnit::Milliseconds)));
       REQUIRE(waitFor([&] { return !d->busy(); }));
       CHECK(d->summary().warning);
-      // The warning apart from the summary, said in words
-      auto* warning = d->findChild<QLabel*>("summaryWarning");
-      REQUIRE(warning);
-      CHECK(warning->isVisibleTo(d.get()));
-      CHECK(warning->text() == QStringLiteral("Lasts 0.04499 s, check the time unit"));
+      auto* result = d->findChild<QLabel*>("scaleResult");
+      CHECK(result->text() == QStringLiteral("0.04499 s"));
+      CHECK(result->toolTip().contains("check the time unit"));
+      // Not a line of its own: that line is for what prevents Ok
+      CHECK_FALSE(d->findChild<QLabel*>("summaryWarning")->isVisibleTo(d.get()));
       CHECK(label->text() == d->summary().text);
     }
 
@@ -1505,7 +1626,8 @@ TEST_CASE("Dataset import dialog: the preview's headers and the summary line", "
       REQUIRE(label);
       REQUIRE(unit->currentData().toInt() == int(TimeUnit::Iso8601));
       INFO(label->text().toStdString());
-      CHECK(label->text().contains(QStringLiteral("2 s from 2024-03-01T12:00:00")));
+      CHECK(label->text().contains(
+          QStringLiteral("2024-03-01 12:00:00 to 2024-03-01 12:00:02 (2 s) · 1 row every 1 s")));
 
       time->setCurrentIndex(time->findData(-1));
       rate->setValue(2.);
@@ -1518,9 +1640,10 @@ TEST_CASE("Dataset import dialog: the preview's headers and the summary line", "
       REQUIRE(s.last);
       CHECK(*s.first == 0.);
       CHECK(*s.last == 1.);
-      CHECK_FALSE(s.text.contains(QStringLiteral("1970")));
-      CHECK(s.text == QStringLiteral("3 rows, 2 columns, 1 s at 2 rows/s"));
+      // Rows at a rate have no times of their own
+      CHECK(s.text == QStringLiteral("CSV · 2 columns · 3 rows"));
       CHECK(label->text() == s.text);
+      CHECK(d->findChild<QLabel*>("rateResult")->text() == "1 s");
     }
 
     SECTION("sample indices at 48 kHz: a sliver, said as a warning")
@@ -1540,18 +1663,17 @@ TEST_CASE("Dataset import dialog: the preview's headers and the summary line", "
       REQUIRE(s.last);
       CHECK(std::abs(*s.last - *s.first - 21. / 48000.) < 1e-9);
       CHECK(s.warning);
-      CHECK(s.text.contains("at 48000 samples/s"));
-      auto* warning = d->findChild<QLabel*>("summaryWarning");
+      CHECK(s.text.contains("48000 samples/s"));
+      auto* warning = d->findChild<QLabel*>("scaleResult");
       REQUIRE(warning);
-      CHECK(warning->isVisibleTo(d.get()));
-      CHECK(warning->text().endsWith(QStringLiteral("check the rate")));
+      CHECK(warning->toolTip().endsWith(QStringLiteral("check the rate")));
       // At 10 per second: 2.1 s, fine
       rate->setValue(10.);
       REQUIRE(waitFor([&] { return !d->busy(); }));
       s = d->summary();
       CHECK_FALSE(s.warning);
       CHECK(std::abs(*s.last - *s.first - 2.1) < 1e-9);
-      CHECK_FALSE(warning->isVisibleTo(d.get()));
+      CHECK(warning->toolTip() == "Duration in score");
 
       // Over an hour: also unlikely
       unit->setCurrentIndex(unit->findData(int(TimeUnit::Seconds)));
@@ -1566,22 +1688,40 @@ TEST_CASE("Dataset import dialog: the preview's headers and the summary line", "
       CHECK(s.warning);
     }
 
-    SECTION("a file longer than the preview: rows and times estimated")
+    SECTION("a file longer than the preview: rows read, or estimated over the budget")
     {
       QByteArray csv = "time,x\n";
       for(int i = 0; i < 20000; i++)
         csv += QByteArray::number(i * 0.01, 'f', 2) + "," + QByteArray::number(i % 7) + "\n";
-      auto d = open("long.csv", csv);
-      const auto s = d->summary();
+      {
+        // The memory budget holds it: its rows and times are read
+        auto d = open("long.csv", csv);
+        const auto s = d->summary();
+        CHECK_FALSE(s.estimated);
+        CHECK(s.rows == 20000);
+        REQUIRE(s.last);
+        CHECK(std::abs(*s.last - 199.99) < 1e-6);
+        CHECK(s.text.contains(QStringLiteral(" · 20000 rows · ")));
+        CHECK(d->findChild<QLabel*>("resultRows")->text() == "20000");
+        CHECK(d->findChild<QLabel*>("resultDuration")->text() == "3 min 19 s");
+      }
+      // Over it: estimated from the preview
+      OverBudget big{reader};
+      const QString file = canonical(dir.path()) + "/long.csv";
+      QString error;
+      auto probe = big.probe(file, error);
+      REQUIRE(probe);
+      ImportDialog d{big, file, std::move(*probe), false};
+      REQUIRE(waitFor([&] { return !d.busy(); }));
+      const auto s = d.summary();
       CHECK(s.estimated);
       CHECK(s.rows > 15000);
       CHECK(s.rows < 25000);
       REQUIRE(s.last);
       // The end read from the end of the file
       CHECK(std::abs(*s.last - 199.99) < 1e-6);
-      CHECK(s.text.startsWith(QStringLiteral("about ")));
-      // The rows are estimated, the times read from the end of the file
-      CHECK_FALSE(s.text.contains(QStringLiteral(", about")));
+      CHECK(s.text.contains(QStringLiteral(" · about ")));
+      CHECK(d.findChild<QLabel*>("resultRows")->text().startsWith("about "));
     }
 
     if(const auto dir = qEnvironmentVariable("DATASET_DIALOG_SHOTS"); !dir.isEmpty())
@@ -1613,25 +1753,41 @@ TEST_CASE("Dataset import dialog: the preview's headers and the summary line", "
       }
     }
 
-    SECTION("one form, its fields in one column; the rate only where it applies")
+    SECTION("two parts, the data and the import; the rate only where it applies")
     {
       auto d = open("g.csv", "time,x\n0,1\n1,2\n");
       auto* rate = d->findChild<QDoubleSpinBox*>("rate");
       auto* header = d->findChild<QCheckBox*>("header");
       auto* skip = d->findChild<QSpinBox*>("skipRows");
       auto* delimiter = d->findChild<QComboBox*>("delimiter");
+      auto* data = d->findChild<QGroupBox*>("data");
+      auto* import = d->findChild<QGroupBox*>("import");
       REQUIRE(rate);
       REQUIRE(header);
       REQUIRE(skip);
       REQUIRE(delimiter);
+      REQUIRE(data);
+      REQUIRE(import);
       d->show();
-      CHECK(rate->isHidden());
-      // The parse settings no longer in a box of their own
-      CHECK(d->findChildren<QGroupBox*>().isEmpty());
-      auto* timeColumn = d->findChild<QComboBox*>("timeColumn");
+      CHECK_FALSE(rate->isVisibleTo(d.get()));
+      // How the file reads with the data, above; what is made of it below
+      for(QWidget* w :
+          {(QWidget*)header, (QWidget*)skip, (QWidget*)delimiter,
+           d->findChild<QWidget*>("timeColumn"), d->findChild<QWidget*>("preview"),
+           d->findChild<QWidget*>("summary")})
+        CHECK(data->isAncestorOf(w));
+      auto* order = d->findChild<QComboBox*>("order");
       auto* storage = d->findChild<QWidget*>("storage");
-      for(QWidget* w : {(QWidget*)header, (QWidget*)skip, (QWidget*)timeColumn, storage})
-        CHECK(w->mapTo(d.get(), QPoint{}).x() == delimiter->mapTo(d.get(), QPoint{}).x());
+      for(QWidget* w :
+          {(QWidget*)order, storage, d->findChild<QWidget*>("scale"),
+           d->findChild<QWidget*>("columns"), d->findChild<QWidget*>("result")})
+        CHECK(import->isAncestorOf(w));
+      CHECK(data->mapTo(d.get(), QPoint{}).y() < import->mapTo(d.get(), QPoint{}).y());
+      // The settings in one column
+      CHECK(storage->mapTo(d.get(), QPoint{}).x() == order->mapTo(d.get(), QPoint{}).x());
+      // The result next to them
+      CHECK(d->findChild<QWidget*>("result")->mapTo(d.get(), QPoint{}).x()
+            > order->mapTo(d.get(), QPoint{}).x() + order->width());
       d->hideStorage();
       CHECK_FALSE(storage->isVisible());
       d->close();
@@ -1748,7 +1904,16 @@ TEST_CASE("Dataset drop: JSON Lines, their rows estimated from their lines", "[d
       auto probe = reader.probe(file, error);
       INFO(error.toStdString());
       REQUIRE(probe);
-      ImportDialog d{reader, file, std::move(*probe), false};
+      {
+        // Within the memory budget: read, counted
+        ImportDialog d{reader, file, *probe, false};
+        REQUIRE(waitFor([&] { return !d.busy(); }));
+        const auto s = d.summary();
+        CHECK_FALSE(s.estimated);
+        CHECK(s.rows == 20000);
+      }
+      OverBudget big{reader};
+      ImportDialog d{big, file, std::move(*probe), false};
       REQUIRE(waitFor([&] { return !d.busy(); }));
       const auto s = d.summary();
       CHECK(s.estimated);
@@ -1757,7 +1922,7 @@ TEST_CASE("Dataset drop: JSON Lines, their rows estimated from their lines", "[d
       REQUIRE(s.last);
       // The end read from the end of the file
       CHECK(std::abs(*s.last - 199.99) < 1e-6);
-      CHECK(s.text.startsWith(QStringLiteral("about ")));
+      CHECK(s.text.contains(QStringLiteral(" · about ")));
     }
   });
 }
@@ -2021,7 +2186,7 @@ TEST_CASE("Dataset drop: the import dialog asks the order, in the only window", 
       // By time, as for any file; the size is not said
       CHECK(windows.shown == RowOrder::Sorted);
       INFO(windows.summary.toStdString());
-      CHECK(windows.summary.startsWith("about "));
+      CHECK(windows.summary.contains(" · 100000 rows"));
       // By row number the time is a column: no unit, a rate
       CHECK(windows.unitVisible == (order != RowOrder::RowNumber));
       CHECK(windows.rateVisible == (order == RowOrder::RowNumber));
@@ -2050,7 +2215,7 @@ TEST_CASE("Dataset drop: the import dialog asks the order, in the only window", 
     CHECK(windows.seen.size() == 1);
     CHECK(windows.questions == 0);
     CHECK(windows.shown == RowOrder::Sorted);
-    CHECK(windows.summary.startsWith("3 rows, "));
+    CHECK(windows.summary.contains(" · 3 rows"));
     REQUIRE(res.datasets == 1);
     CHECK(res.dataset->recipe().order == RowOrder::Sorted);
   });
@@ -2564,12 +2729,14 @@ TEST_CASE(
       REQUIRE(order);
       CHECK(order->currentData().toInt() == int(RowOrder::Sorted));
       CHECK(note->isVisibleTo(&d));
-      CHECK(note->text().contains("By time plays it from disk only if its rows are already "
-                                  "in time order"));
-      CHECK(note->text().contains("File order plays it from disk"));
+      CHECK(note->text().contains("played from disk if already in time order"));
+      CHECK(note->toolTip().contains("File order always plays from disk"));
       // Nothing is loaded whole unasked: refused, File order or the editor
-      CHECK(note->text().contains("refused"));
-      CHECK(!note->text().contains("has to be loaded"));
+      CHECK(note->toolTip().contains("By time refuses a file whose rows are not in time order"));
+      CHECK(!note->toolTip().contains("load the whole file. "));
+      // A fact, in the text's colour: not a warning
+      CHECK(note->palette().color(QPalette::WindowText)
+            != score::Skin::instance().Warn1.color());
       dialogShot(d, "import-order-over-budget");
       // Said, not done: By time is still what is imported
       CHECK(d.recipe().order == RowOrder::Sorted);
@@ -2637,10 +2804,10 @@ TEST_CASE("Dataset import dialog: months on the calendar", "[dataset][drop][scal
     REQUIRE(waitFor([&] { return !d.busy(); }));
     CHECK(!calendar->isHidden());
     CHECK(calendar->isEnabled());
-    CHECK(result->text() == "The box will last 12.02 s");
+    CHECK(result->text() == "12.02 s");
     calendar->click();
     CHECK(d.timeScale().calendar);
-    CHECK(result->text() == "The box will last 12 s");
+    CHECK(result->text() == "12 s");
     using namespace Dataset::calendar;
     CHECK(d.firstTime() == daysFromCivil(2024, 1, 1) * 86'400 * int64_t(1'000'000'000));
     // The box the drop makes: the same

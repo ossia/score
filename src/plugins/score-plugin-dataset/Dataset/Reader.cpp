@@ -137,6 +137,16 @@ Reader::openStream(const QString&, const Recipe&, Progress&, QString& error) con
   return {};
 }
 
+std::string previewCell(const std::string& cell, ossia::val_type type)
+{
+  std::string out = cell;
+  // Of a column of numbers: the reader found them so with its delimiter
+  if(type != ossia::val_type::STRING)
+    if(const auto comma = out.find(','); comma != std::string::npos)
+      out[comma] = '.';
+  return out;
+}
+
 QString rowsNotInTimeOrder()
 {
   return QObject::tr("Rows not in time order");

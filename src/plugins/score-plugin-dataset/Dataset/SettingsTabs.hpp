@@ -37,9 +37,10 @@ class TimeScaleEdit;
  * - Source: the file as a chip with a menu (browse, reload, reveal), linked
  *   or embedded (Embed, one way); the table of a file of several (sheets,
  *   datasets, variables), each with what it holds; the time column, its
- *   unit, the order of the rows (RowOrder), the rate only where it
- *   applies (sample indices, no time column, rows by row number), the time
- *   scale with what the rows last at it and "Resize the box" to that.
+ *   unit, the order of the rows (RowOrder), and how long the rows last as
+ *   the import dialog asks it: the rate for rows at a rate, the time scale
+ *   otherwise (the rate too for sample indices), what they last written
+ *   next to it, and the box when it lasts otherwise, with "Resize the box".
  * - Playback: following the box or its own clock, interpolation, missing
  *   values, the row, time and index outlets and the events per tick.
  * - Columns: the columns with an outlet, with a search when they are many;
@@ -52,8 +53,8 @@ class TimeScaleEdit;
  *
  * The widgets have object names ("source", "fileMenu", "browse", "reload",
  * "reveal", "reading", "storage", "embed", "part", "timing", "timeColumn",
- * "timeUnit", "rowOrder", "reverseRows", "rate", "scale" (a TimeScaleEdit),
- * "scaleResult", "resizeBox", "interpolation", "missing",
+ * "timeUnit", "rowOrder", "reverseRows", "rate", "rateResult", "scale" (a
+ * TimeScaleEdit), "scaleResult", "boxResult", "resizeBox", "interpolation", "missing",
  * "rowOutput", "timeOutput",
  * "rowIndexOutput", "maxEvents", "columnList", "columnListSearch",
  * "columnListAll", "columnListNone", "group", "ungroup", "suggestGroups",
@@ -163,8 +164,13 @@ private:
   QComboBox* m_rowOrder{};
   QCheckBox* m_reverseRows{};
   QDoubleSpinBox* m_rate{};
+  QWidget* m_rateRow{};
+  QLabel* m_rateResult{};
   TimeScaleEdit* m_scale{};
+  QWidget* m_scaleRow{};
   QLabel* m_scaleResult{};
+  QWidget* m_boxRow{};
+  QLabel* m_boxResult{};
   QPushButton* m_resizeBox{};
   QComboBox* m_interpolation{};
   QComboBox* m_missing{};
