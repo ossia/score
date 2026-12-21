@@ -33,7 +33,6 @@
 
 #include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
-#include <Scenario/Commands/Interval/Rack/Slot/ResizeSlotVertically.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Library/ProcessPicker.hpp>
@@ -1705,6 +1704,110 @@ TEST_CASE(
     CHECK(cableBetween(*doc, *from, *middle));
     CHECK(cableBetween(*doc, *middle, *to));
     CHECK_FALSE(cableBetween(*doc, *from, *to));
+  });
+}
+
+TEST_CASE(
+    "A cable into a node from another slot reaches its lower inlet in every view",
+    "[integration][nodal][gui][cable]")
+{
+  // A node is laid out after its ports: its outline only grows to hold them
+  // afterwards, and the ports do not move then. A cable decides there whether
+  // its end is in sight, and must decide again once the node holds it.
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    run_events_for(200);
+    auto& scenario = score::test::base_scenario(*doc);
+
+    // A box with an automation driving the last inlet of an effect
+    auto& itv = newInterval(*doc);
+    const auto counter
+        = UuidKey<Process::ProcessModel>{"acdc0a7e-676f-462c-b46d-c6cd99fa74a2"};
+    const auto automation
+        = UuidKey<Process::ProcessModel>{"d2a67bd8-5d3f-404e-b6e9-e350cf2a833f"};
+    Process::ProcessModel *fx{}, *autom{};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+      fx = m.createProcessInNewSlot(itv, counter, {}, QPointF{});
+      autom = m.createProcessInNewSlot(itv, automation, {}, QPointF{});
+      if(!fx || !autom)
+        SKIP("Counter or Automation not built");
+      m.commit();
+    }
+    run_events_for(200);
+    REQUIRE(fx->inlets().size() >= 3);
+    REQUIRE(!autom->outlets().empty());
+    {
+      auto& dm = docModel(*doc);
+      CommandDispatcher<>{doc->context().commandStack}.submit<Dataflow::CreateCable>(
+          dm, getStrongId(dm.cables), Process::CableType::ImmediateGlutton,
+          *autom->outlets()[0], *fx->inlets().back());
+      run_events_for(50);
+    }
+    itv.selection.set(true);
+    JSONReader r;
+    Scenario::copySelectedScenarioElements(r, scenario);
+    itv.selection.set(false);
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const auto file = Scenario::writeSnippet(r.toByteArray(), dir.path(), "Driven", nullptr);
+    REQUIRE(file);
+
+    // Dropped in a box, where the effect is a node and the automation a layer
+    auto target = score::test::new_document(app);
+    REQUIRE(target);
+    run_events_for(200);
+    auto& box = newInterval(*target);
+    REQUIRE(Scenario::insertSnippetInInterval(target->context(), box, QPointF{}, *file));
+    run_events_for(400);
+    auto& cables = docModel(*target).cables;
+    REQUIRE(cables.size() == 1);
+    const Process::Cable& cable = *cables.begin();
+
+    const auto reachesBothEnds = [&] {
+      Dataflow::CableItem* item{};
+      for(auto* it : documentScene(*target).items())
+        if(it->type() == Dataflow::CableItem::Type)
+          if(auto c = static_cast<Dataflow::CableItem*>(it); &c->model() == &cable)
+            item = c;
+      REQUIRE(item);
+      REQUIRE(item->source());
+      REQUIRE(item->target());
+      REQUIRE(item->target()->isVisible());
+      // In a node, where the outline it is checked against is the node's
+      const QGraphicsItem* node = item->target();
+      while(node && node->type() != Process::NodeItem::Type)
+        node = node->parentItem();
+      REQUIRE(node);
+      // Drawn from one port to the other, not a stub off one of them
+      const QRectF drawn = item->sceneBoundingRect().adjusted(-4, -4, 4, 4);
+      CHECK(drawn.contains(item->source()->sceneBoundingRect().center()));
+      CHECK(drawn.contains(item->target()->sceneBoundingRect().center()));
+    };
+    reachesBothEnds();
+
+    // The views are made anew: the scene's queued work, which shows the new
+    // ports, comes before the node is laid out, as when the window is drawn
+    auto pr = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(*target);
+    REQUIRE(pr);
+    SECTION("In the box's full view")
+    {
+      pr->setDisplayedInterval(&box);
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+      run_events_for(400);
+      reachesBothEnds();
+    }
+    SECTION("Back in the score, from the box's full view")
+    {
+      pr->setDisplayedInterval(&box);
+      run_events_for(400);
+      pr->setDisplayedInterval(&docModel(*target).baseInterval());
+      QCoreApplication::sendPostedEvents(nullptr, QEvent::MetaCall);
+      run_events_for(400);
+      reachesBothEnds();
+    }
   });
 }
 
