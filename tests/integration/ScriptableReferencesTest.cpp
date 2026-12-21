@@ -131,7 +131,7 @@ TEST_CASE(
     REQUIRE(!widgets.empty());
     QLineEdit* procName{};
     for(auto w : widgets)
-      if(auto e = scriptingNameEdit(*w, proc->metadata().getName()))
+      if(auto e = w->findChild<QLineEdit*>(QStringLiteral("ProcessName")))
         procName = e;
     REQUIRE(procName);
     procName->setText(QStringLiteral("reverb"));
