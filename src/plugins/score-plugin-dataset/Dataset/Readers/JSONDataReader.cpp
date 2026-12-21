@@ -97,7 +97,7 @@ void setCell(TableBuilder& b, std::size_t k, const rapidjson::Value& v, std::vec
       break;
     case rapidjson::kNumberType:
       if(v.IsInt64())
-        b.number(k, double(v.GetInt64()), true);
+        b.integer(k, v.GetInt64());
       else if(v.IsUint64())
         b.number(k, double(v.GetUint64()), true);
       else

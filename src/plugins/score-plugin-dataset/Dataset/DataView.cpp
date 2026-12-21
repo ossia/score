@@ -109,6 +109,8 @@ PreparedCache<PreparedTimes>& timesCache()
 
 constexpr double lanePad = 2.;
 constexpr double pillHeight = 12.;
+//! Loops shorter than this, in device pixels, are a band
+constexpr double minLoopPixels = 4.;
 
 QString viewTr(const char* s)
 {
@@ -719,7 +721,9 @@ void DataView::buildOverviewLane(Lane& lane, int column, int64_t b0, int64_t b1)
   lane.storage = info.storage;
   lane.name = QString::fromStdString(info.name);
   lane.unit = unitLabel(info.unit);
-  lane.missingCount = info.nonFinite;
+  // Counted over the whole file: of some of its rows, it is not known
+  if(m_span.first == 0 && m_span.last + 1 >= ov.rows)
+    lane.missingCount = info.nonFinite;
 
   const int32_t s0 = column < std::ssize(ov.firstSeries) ? ov.firstSeries[column] : -1;
   if(info.storage == Storage::Generic || s0 < 0 || n == 0)
@@ -976,13 +980,16 @@ void DataView::paintCurves(
   const double dataPx = std::max(1., double(m_span.dataNs) * map.pxPerNs * device);
   const bool columns = double(ns().size()) > 2. * dataPx;
 
+  // Repetitions of a few pixels: each lane is the band they fill, drawn once
+  const bool band = map.periodPx > 0. && map.periodPx * device < minLoopPixels;
   // The copies of the data in the exposed part: one, or one per loop
   int firstCopy = 0, lastCopy = 0;
-  if(map.periodPx > 0.)
+  if(band)
+    lastCopy = -1;
+  else if(map.periodPx > 0.)
   {
     firstCopy = int(std::max(0., std::floor((exposed.left() - bounds.left()) / map.periodPx)));
     lastCopy = int(std::max(0., std::floor((exposed.right() - bounds.left()) / map.periodPx)));
-    lastCopy = std::min(lastCopy, firstCopy + 100000);
   }
 
   // Where the data is drawn: from its start to its last row's end, or
@@ -1015,6 +1022,8 @@ void DataView::paintCurves(
       }
     }
 
+    if(band && dataRight > dataLeft)
+      paintBand(p, lane, li, box, dataLeft, dataRight, device);
     for(int k = firstCopy; k <= lastCopy; k++)
     {
       const double offset = bounds.left() + k * map.periodPx;
@@ -1059,6 +1068,60 @@ void DataView::paintCurves(
                                : bounds.left() + double(m_span.loopNs) * map.pxPerNs;
     paintLaneLabels(p, lane, li, box, l.visible, std::min(l.visible.right(), dataEnd));
   }
+}
+
+void DataView::paintBand(
+    QPainter& p, const Lane& lane, std::size_t li, const LaneBox& box, double left,
+    double right, double device) const
+{
+  p.setRenderHint(QPainter::Antialiasing, false);
+  bool any = false;
+  if(lane.storage == Storage::Generic)
+  {
+    if(m_table && !lane.runs.empty())
+    {
+      // As the runs in one pixel: one block, of the first
+      const auto& run = lane.runs.front();
+      const auto& values = m_table->generic[m_table->columns[lane.column].offset];
+      const QRectF r = box.rect.adjusted(0., pillHeight + lanePad + 1., 0., -lanePad);
+      p.fillRect(
+          QRectF{left, r.top(), right - left, r.height()},
+          run.category >= 0 ? categoryColor(run.category)
+                            : hashedCategoryColor(shortText(values[m_span.first + run.first])));
+      any = true;
+    }
+  }
+  else
+  {
+    // From the min to the max, where paintSeries draws them
+    for(std::size_t s = 0; s < lane.series.size(); s++)
+    {
+      const auto& d = *lane.series[s].d;
+      if(d.chains.empty())
+        continue;
+      const QRectF rect = box.sub[std::min(s, box.sub.size() - 1)];
+      const double top = rect.top() + lanePad + pillHeight * 0.5;
+      const double h = std::max(1., rect.bottom() - lanePad - top);
+      const bool constant = !(d.hi > d.lo);
+      p.fillRect(
+          constant ? QRectF{left, top + h / 2., right - left, 1. / device}
+                   : QRectF{left, top, right - left, h},
+          color(li, int(s)));
+      any = true;
+    }
+  }
+  if(!any && !lane.missing.empty())
+    hatchMissing(p, {left, box.rect.top() + 1., right - left, box.rect.height() - 2.});
+}
+
+void DataView::hatchMissing(QPainter& p, QRectF r)
+{
+  QColor hatch = M::textColor();
+  hatch.setAlpha(70);
+  QColor fill = M::background();
+  fill.setAlpha(160);
+  p.fillRect(r, fill);
+  p.fillRect(r, QBrush{hatch, Qt::BDiagPattern});
 }
 
 void DataView::paintSeries(
@@ -1153,16 +1216,9 @@ void DataView::paintMissing(
   }
   if(m_rects.empty())
     return;
-  QColor hatch = M::textColor();
-  hatch.setAlpha(70);
   p.setRenderHint(QPainter::Antialiasing, false);
-  QColor fill = M::background();
-  fill.setAlpha(160);
   for(const auto& r : m_rects)
-  {
-    p.fillRect(r, fill);
-    p.fillRect(r, QBrush{hatch, Qt::BDiagPattern});
-  }
+    hatchMissing(p, r);
 }
 
 void DataView::paintRuns(
@@ -1413,7 +1469,10 @@ void DataView::stripCells(
     c.ns = dataTimeAt(c.x0 - left, map);
     // Past the last row's interval nothing more is emitted
     if(c.ns > double(m_span.loopNs))
+    {
       c.ns = -1.;
+      c.after = true;
+    }
     if(c.ns >= 0.)
     {
       const int64_t row = Playback::rowAt(r, m_span, c.ns);
@@ -1702,8 +1761,9 @@ void DataView::paintStrip(
         }
         else
         {
-          // Nothing emitted there: missing, or before the data
-          if(c.ns >= 0.)
+          // Nothing emitted there: missing, or before the data. A text column
+          // of a streamed file is not known before it plays.
+          if(c.ns >= 0. && !lane.unknown)
           {
             QColor hatch = M::textColor();
             hatch.setAlpha(60);
@@ -1928,9 +1988,13 @@ void DataView::paintRows(QPainter& p, const Layout& l, const Playhead& ph) const
           QColor bar = color(col.lane, col.component);
           bar.setAlpha(48);
           p.fillRect(QRectF{cell.left(), cell.top(), std::max(1., cell.width() * u), cell.height()}, bar);
-          text = info.type == ossia::val_type::INT
-                     ? QString::number(qint64(v))
-                     : fitted(v, {}, fm, t.width(), 6);
+          // Integers float32 does not hold: as stored, exactly
+          if(const int64_t* e = r.exact(column, row); e && *e != missingInteger)
+            text = QString::number(qint64(*e));
+          else
+            text = info.type == ossia::val_type::INT
+                       ? QString::number(qint64(v))
+                       : fitted(v, {}, fm, t.width(), 6);
           if(text.isEmpty())
             text = QStringLiteral("…");
         }
@@ -2055,7 +2119,12 @@ QString DataView::describe(
         const int column = sourceColumn(lane, col.component);
         const auto& info = r.column(column);
         if(info.storage == Storage::Numeric)
-          v = viewNumber(r.numeric(column, row)[sourceComponent(lane, col.component)]);
+        {
+          const int64_t* e = r.exact(column, row);
+          v = e && *e != missingInteger
+                  ? QString::number(qint64(*e))
+                  : viewNumber(r.numeric(column, row)[sourceComponent(lane, col.component)]);
+        }
         else
           v = shortText(r.value(lane.column, row));
         return viewTr("%1, row %2: %3 at %4 s")
@@ -2100,7 +2169,10 @@ QString DataView::describe(
       if(pos.x() < c.x0 || pos.x() >= c.x1)
         continue;
       if(c.ns < 0.)
-        return viewTr("%1: before the data").arg(name);
+        return (c.after ? viewTr("%1: after the data") : viewTr("%1: before the data"))
+            .arg(name);
+      if(lane.unknown)
+        return viewTr("%1: loaded on playback").arg(name);
       QString value = !c.text.isEmpty() ? c.text
                       : c.valid         ? viewNumber(c.value)
                                         : viewTr("missing");

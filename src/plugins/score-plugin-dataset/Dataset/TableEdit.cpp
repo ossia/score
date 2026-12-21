@@ -120,6 +120,64 @@ bool keepsType(const ColumnInfo& info, std::span<const float> v) noexcept
   }
 }
 
+//! An exact cell as the float says it
+int64_t integerOf(float f) noexcept
+{
+  return ossia::safe_isfinite(f) ? int64_t(std::llround(f)) : missingInteger;
+}
+
+//! A whole number spelled the whole of @p text, exactly
+std::optional<int64_t> wholeNumber(const QString& text) noexcept
+{
+  const QByteArray s = text.trimmed().toLatin1();
+  int64_t v{};
+  const char* b = s.constData();
+  if(!s.isEmpty() && *b == '+')
+    b++;
+  auto [p, ec] = std::from_chars(b, s.constData() + s.size(), v);
+  if(ec != std::errc{} || p != s.constData() + s.size())
+    return std::nullopt;
+  return v;
+}
+
+//! Exact integers for a column of whole numbers that takes one float32 does
+//! not hold: its block is made from its floats, its cells kept from then on.
+void writeExact(
+    Table& t, ColumnInfo& info, int64_t first, std::span<const int64_t> v,
+    std::span<const float> floats)
+{
+  if(info.storage != Storage::Numeric || info.width != 1)
+    return;
+  if(info.exact < 0)
+  {
+    if(info.type != ossia::val_type::INT
+       || !std::ranges::any_of(v, [](int64_t x) { return x != missingInteger && beyondFloat(x); }))
+      return;
+    const auto& f = t.numericBlocks[info.offset].get();
+    std::vector<int64_t> block(f.size());
+    for(std::size_t r = 0; r < f.size(); r++)
+      block[r] = integerOf(f[r]);
+    info.exact = int32_t(t.exactBlocks.size());
+    t.exactBlocks.emplace_back(std::move(block));
+  }
+  auto& e = t.exactBlocks[info.exact].mut();
+  for(std::size_t i = 0; i < floats.size(); i++)
+    e[first + i] = i < v.size() ? v[i] : integerOf(floats[i]);
+
+  // The last integer float32 does not hold is gone, an edit undone: the column
+  // is one of floats again, as it is read
+  if(info.type != ossia::val_type::INT || std::ranges::any_of(e, [](int64_t x) {
+       return x != missingInteger && beyondFloat(x);
+     }))
+    return;
+  const auto dropped = info.exact;
+  t.exactBlocks.erase(t.exactBlocks.begin() + dropped);
+  info.exact = -1;
+  for(auto& c : t.columns)
+    if(c.exact > dropped)
+      c.exact--;
+}
+
 QString typeError(const ColumnInfo& info)
 {
   return info.type == ossia::val_type::BOOL
@@ -138,6 +196,8 @@ Cell cellOf(const Table& t, int64_t row, int column)
     case Storage::Numeric: {
       const auto f = t.numeric(column, row);
       c.floats.assign(f.begin(), f.end());
+      if(const int64_t* e = t.exact(column, row))
+        c.integers = {*e};
       break;
     }
     case Storage::Ragged: {
@@ -167,13 +227,14 @@ TablePtr withCell(const Table& t, int64_t row, int column, const Cell& c)
 
   // Copies the pointers to the blocks; mut() copies the one changed
   auto copy = std::make_shared<Table>(t);
-  const auto& info = copy->columns[column];
+  auto& info = copy->columns[column];
   switch(info.storage)
   {
     case Storage::Numeric:
       std::memcpy(
           copy->numericBlocks[info.offset].mut().data() + row * info.width,
           c.floats.data(), c.floats.size() * sizeof(float));
+      writeExact(*copy, info, row, c.integers, c.floats);
       break;
     case Storage::Ragged: {
       auto& r = copy->ragged[info.offset];
@@ -224,6 +285,11 @@ cellsOf(const Table& t, int64_t firstRow, int64_t rows, std::span<const int> col
       case Storage::Numeric: {
         const float* p = t.numericBlocks[info.offset].data() + firstRow * info.width;
         b.floats.assign(p, p + rows * info.width);
+        if(info.exact >= 0)
+        {
+          const int64_t* e = t.exactBlocks[info.exact].data() + firstRow;
+          b.integers.assign(e, e + rows);
+        }
         break;
       }
       case Storage::Ragged: {
@@ -261,7 +327,9 @@ bool cellsFit(const Table& t, const CellRange& r) noexcept
     switch(info.storage)
     {
       case Storage::Numeric:
-        if(b.floats.size() != std::size_t(r.rows) * info.width)
+        if(b.floats.size() != std::size_t(r.rows) * info.width
+           || (!b.integers.empty()
+               && (info.width != 1 || b.integers.size() != std::size_t(r.rows))))
           return false;
         break;
       case Storage::Ragged:
@@ -288,6 +356,8 @@ Cell cellOf(const CellRange::Block& b, const ColumnInfo& info, int64_t row)
       c.floats.assign(
           b.floats.begin() + row * info.width,
           b.floats.begin() + (row + 1) * info.width);
+      if(!b.integers.empty())
+        c.integers = {b.integers[row]};
       break;
     case Storage::Ragged:
       c.floats.assign(
@@ -308,6 +378,17 @@ bool setCell(CellRange::Block& b, const ColumnInfo& info, int64_t row, const Cel
       if(c.floats.size() != info.width)
         return false;
       std::copy(c.floats.begin(), c.floats.end(), b.floats.begin() + row * info.width);
+      if(info.width == 1 && (!c.integers.empty() || !b.integers.empty()))
+      {
+        // Exact from now on in this block: the others as their floats say
+        if(b.integers.empty())
+        {
+          b.integers.resize(b.floats.size());
+          for(std::size_t k = 0; k < b.floats.size(); k++)
+            b.integers[k] = integerOf(b.floats[k]);
+        }
+        b.integers[row] = c.integers.empty() ? integerOf(c.floats[0]) : c.integers[0];
+      }
       return true;
     case Storage::Ragged: {
       const auto begin = b.offsets[row], end = b.offsets[row + 1];
@@ -340,13 +421,14 @@ TablePtr withCells(const Table& t, const CellRange& r)
   const int64_t first = r.firstRow, rows = r.rows;
   for(const auto& b : r.columns)
   {
-    const auto& info = copy->columns[b.column];
+    auto& info = copy->columns[b.column];
     switch(info.storage)
     {
       case Storage::Numeric:
         std::memcpy(
             copy->numericBlocks[info.offset].mut().data() + first * info.width,
             b.floats.data(), b.floats.size() * sizeof(float));
+        writeExact(*copy, info, first, b.integers, b.floats);
         break;
       case Storage::Ragged: {
         auto& rc = copy->ragged[info.offset];
@@ -508,7 +590,12 @@ parseCell(const Table& t, int column, const QString& text, QString& error)
         resizeMissing(c.floats, info.width);
         return c;
       }
-      auto n = numbersOf(text);
+      // A whole number, exactly, for a column of them
+      const bool integers = info.width == 1
+                            && (info.exact >= 0 || info.type == ossia::val_type::INT);
+      std::optional<int64_t> whole = integers ? wholeNumber(text) : std::nullopt;
+      // Not every int64 is a value of score
+      auto n = whole ? std::vector<float>{float(*whole)} : numbersOf(text);
       if(!n || n->size() != info.width)
       {
         error = info.width == 1
@@ -517,12 +604,29 @@ parseCell(const Table& t, int column, const QString& text, QString& error)
                           .arg(info.width);
         return std::nullopt;
       }
-      if(!keepsType(info, *n))
+      if(info.exact >= 0 && !whole)
+      {
+        error = typeError(info);
+        return std::nullopt;
+      }
+      if(whole && info.type == ossia::val_type::INT
+         && (*whole > std::numeric_limits<int32_t>::max()
+             || *whole < std::numeric_limits<int32_t>::min()))
+      {
+        error = typeError(info);
+        return std::nullopt;
+      }
+      if(!whole && !keepsType(info, *n))
       {
         error = typeError(info);
         return std::nullopt;
       }
       c.floats = std::move(*n);
+      if(whole)
+      {
+        c.floats[0] = float(*whole);
+        c.integers = {*whole};
+      }
       return c;
     }
     case Storage::Ragged: {
@@ -589,6 +693,7 @@ QString delimitedText(const std::vector<std::vector<QString>>& cells)
 namespace
 {
 constexpr quint32 cellsMagic = 0x44534331; // DSC1
+constexpr quint32 exactMagic = 0x44534531; // DSE1
 
 ossia::value copiedValue(const Table& t, int column, int component, int64_t row)
 {
@@ -649,6 +754,14 @@ QMimeData* cellsMimeData(
         text[i].push_back(cellEditText(t, column, k, firstRow + i));
       }
     }
+    // Then what no value holds: the integers beyond float32 and int32
+    r.stream().stream << exactMagic;
+    for(int64_t i = 0; i < rows; i++)
+      for(const auto& [column, k] : sources)
+      {
+        const int64_t* e = t.exact(column, firstRow + i);
+        r.stream().stream << qint64(e ? *e : missingInteger);
+      }
   }
   mime->setData(cellsMimeType(), bytes);
   if(rows == 1 && sources.size() == 1)
@@ -690,7 +803,24 @@ std::optional<ClipboardCells> clipboardCells(const QMimeData* mime)
           w.stream() >> v;
       }
       if(s.status() == QDataStream::Ok)
+      {
+        quint32 exact{};
+        s >> exact;
+        if(exact == exactMagic)
+        {
+          res.integers.assign(rows, std::vector<int64_t>(columns, missingInteger));
+          for(auto& row : res.integers)
+            for(auto& i : row)
+            {
+              qint64 v{};
+              s >> v;
+              i = v;
+            }
+          if(s.status() != QDataStream::Ok)
+            res.integers.clear();
+        }
         return res;
+      }
     }
     res = {};
   }
@@ -702,7 +832,8 @@ std::optional<ClipboardCells> clipboardCells(const QMimeData* mime)
 }
 
 std::optional<Cell>
-cellFromValue(const Table& t, int column, const ossia::value& v, QString& error)
+cellFromValue(
+    const Table& t, int column, const ossia::value& v, QString& error, int64_t integer)
 {
   if(column < 0 || column >= std::ssize(t.columns))
   {
@@ -721,6 +852,10 @@ cellFromValue(const Table& t, int column, const ossia::value& v, QString& error)
   {
     case Storage::Numeric:
     case Storage::Ragged: {
+      // As typed, for a column that keeps it
+      if(integer != missingInteger && info.storage == Storage::Numeric && info.width == 1
+         && (info.exact >= 0 || info.type == ossia::val_type::INT))
+        return parseCell(t, column, QString::number(integer), error);
       // Text copied into a column of numbers: read as typed
       if(v.get_type() == ossia::val_type::STRING)
         return parseCell(t, column, QString::fromStdString(*v.target<std::string>()), error);
@@ -732,8 +867,17 @@ cellFromValue(const Table& t, int column, const ossia::value& v, QString& error)
         error = typeError(info);
         return std::nullopt;
       }
+      // Whole numbers only, there as when typed
+      if(info.storage == Storage::Numeric && info.exact >= 0
+         && !ossia::safe_isnan((*n)[0]) && std::trunc((*n)[0]) != (*n)[0])
+      {
+        error = typeError(info);
+        return std::nullopt;
+      }
       Cell c;
       c.floats = std::move(*n);
+      if(info.storage == Storage::Numeric && v.get_type() == ossia::val_type::INT)
+        c.integers = {int64_t(*v.target<int>())};
       return c;
     }
     case Storage::Generic: {
@@ -794,6 +938,11 @@ parseFilter(const Table& t, const QString& text, QString& error)
            : op == "==" ? FilterClause::Equal
                         : FilterClause::NotEqual;
     bool ok{};
+    {
+      bool isInteger{};
+      c.integer = captured(m.get<3>()).toLongLong(&isInteger);
+      c.whole = isInteger;
+    }
     c.value = captured(m.get<3>()).toDouble(&ok);
     if(!ok || !ossia::safe_isfinite(c.value))
     {
@@ -863,6 +1012,30 @@ parseFilter(const Table& t, const QString& text, QString& error)
   return f;
 }
 
+namespace
+{
+template <typename T>
+bool compare(FilterClause::Op op, T v, T value) noexcept
+{
+  switch(op)
+  {
+    case FilterClause::Less:
+      return v < value;
+    case FilterClause::LessEqual:
+      return v <= value;
+    case FilterClause::Greater:
+      return v > value;
+    case FilterClause::GreaterEqual:
+      return v >= value;
+    case FilterClause::Equal:
+      return v == value;
+    case FilterClause::NotEqual:
+      return v != value;
+  }
+  return false;
+}
+}
+
 std::vector<int64_t>
 filterRows(const Table& t, const RowFilter& f, const std::atomic_bool* cancel)
 {
@@ -870,7 +1043,7 @@ filterRows(const Table& t, const RowFilter& f, const std::atomic_bool* cancel)
   const double rate = (t.rate > 0. && ossia::safe_isfinite(t.rate)) ? t.rate : 1.;
 
   const auto holds = [&](const FilterClause& c, int64_t r) noexcept {
-    double v{};
+    double v{}, value = c.value;
     if(c.column < 0)
     {
       v = t.time.empty() ? double(r) / rate : double(t.time[r]) * 1e-9;
@@ -882,21 +1055,31 @@ filterRows(const Table& t, const RowFilter& f, const std::atomic_bool* cancel)
       if(!ossia::safe_isfinite(x))
         return false;
       v = x;
+      if(const int64_t* e = t.exact(c.column, r); e && *e != missingInteger)
+      {
+        // Both exact: past 2^53 a double would make them one
+        if(c.whole)
+          return compare(c.op, *e, c.integer);
+        v = double(*e);
+      }
+      else if(info.type != ossia::val_type::INT && info.type != ossia::val_type::BOOL)
+        // The number typed is one shown: "0.1" is the float shown so
+        value = double(float(c.value));
     }
     switch(c.op)
     {
       case FilterClause::Less:
-        return v < c.value;
+        return v < value;
       case FilterClause::LessEqual:
-        return v <= c.value;
+        return v <= value;
       case FilterClause::Greater:
-        return v > c.value;
+        return v > value;
       case FilterClause::GreaterEqual:
-        return v >= c.value;
+        return v >= value;
       case FilterClause::Equal:
-        return v == c.value;
+        return v == value;
       case FilterClause::NotEqual:
-        return v != c.value;
+        return v != value;
     }
     return false;
   };

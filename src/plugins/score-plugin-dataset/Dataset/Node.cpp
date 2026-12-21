@@ -893,9 +893,17 @@ void dataset_node::flushAll() noexcept
     flush(o);
 }
 
-void dataset_node::writeNumeric(Out& o, std::span<const float> v, int64_t frame) noexcept
+void dataset_node::writeNumeric(
+    Out& o, std::span<const float> v, int64_t frame, int64_t row) noexcept
 {
   const auto type = m_rows.column(o.column).type;
+  // Integers float32 does not hold: as exact as a value can be
+  if(row >= 0)
+    if(const int64_t* e = m_rows.exact(o.column, row); e && *e != missingInteger)
+    {
+      (*o.port)->write_value(exactValue(*e, type), frame);
+      return;
+    }
   ossia::value val;
   if(type == ossia::val_type::INT)
   {
@@ -917,13 +925,16 @@ void dataset_node::writeColumn(Out& o, int64_t row, int64_t frame) noexcept
   {
     if(const auto v = table.numeric(o.column, row); !allNaN(v))
     {
-      writeNumeric(o, v, frame);
+      writeNumeric(o, v, frame, row);
       return;
     }
-    // Missing: the policy decides
+    // Missing: the policy decides, the row it holds exactly
     const std::span<float> out{m_scratch.data(), o.width};
-    if(cell(table, m_span, o.column, row, m_params.missing, out, m_params.maxGap))
-      writeNumeric(o, out, frame);
+    int64_t held{-1};
+    if(cell(
+           table, m_span, o.column, row, m_params.missing, out, m_params.maxGap,
+           nullptr, &held))
+      writeNumeric(o, out, frame, held);
   }
   else if(
       const int64_t r = heldRow(table, m_span, o.column, row, m_params.missing); r >= 0)
@@ -953,11 +964,13 @@ void dataset_node::emitAt(double ns, int64_t frame, bool interpolatedOnly) noexc
         {
           if(interpolatedOnly && c.type == ossia::val_type::BOOL)
             break;
+          // A row's cell, as a step or held: exact when the column has them
           const std::span<float> out{m_scratch.data(), c.width};
+          int64_t copied{-1};
           if(sample(
                  table, m_span, o.column, ns, m_params.interpolation, m_params.missing,
-                 out, m_params.maxGap))
-            writeNumeric(o, out, frame);
+                 out, m_params.maxGap, nullptr, &copied))
+            writeNumeric(o, out, frame, copied);
         }
         else if(!interpolatedOnly)
         {

@@ -905,3 +905,24 @@ TEST_CASE("Dataset GPU: the bounds are those of the vertices", "[dataset][gpu]")
     CHECK(g.boundsMax[2] == 1e6f);
   }
 }
+
+// An integer column float32 does not hold, packed as I32 or U32: its exact
+// values, saturated, not their floats.
+TEST_CASE("Dataset GPU: integers float32 does not hold are packed exactly", "[dataset][gpu][exact]")
+{
+  TableBuilder b{1};
+  b.setName(0, "id");
+  for(double v : {1539435366., 1539435367., 4000000000., -5.})
+  {
+    b.number(0, v, true);
+    b.endRow();
+  }
+  const auto t = b.finalize();
+  REQUIRE(t->columns[0].exact >= 0);
+  const auto i32 = pack(*t, bufferOf({field("id", {col("id")}, GpuScalar::I32)}, GpuPacking::Tight));
+  REQUIRE(i32.bytes.size() == 16);
+  CHECK(at<int32_t>(i32.bytes, 0, 4) == std::vector<int32_t>{1539435366, 1539435367, 2147483647, -5});
+  const auto u32 = pack(*t, bufferOf({field("id", {col("id")}, GpuScalar::U32)}, GpuPacking::Tight));
+  REQUIRE(u32.bytes.size() == 16);
+  CHECK(at<uint32_t>(u32.bytes, 0, 4) == std::vector<uint32_t>{1539435366u, 1539435367u, 4000000000u, 0u});
+}

@@ -616,8 +616,8 @@ void ProcessModel::setColumnUnits(const ColumnUnits& u)
          it != m_readUnits.end() && !m_columnUnits.contains(c.name))
         c.unit = it->second;
     m_table = withColumnUnits(std::move(t));
-    if(applyUnits())
-      notifyOutlets();
+    // The same outlets: their units, and their description that says them
+    rebuildOutlets();
     tableChanged();
   }
   columnUnitsChanged();

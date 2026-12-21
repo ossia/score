@@ -43,6 +43,10 @@ struct ColumnInfo
   uint32_t width{1};
   //! Index in Table::numericBlocks, Table::ragged or Table::generic.
   uint32_t offset{};
+  //! Numeric columns of one whole number per row whose values float32 does
+  //! not all hold (beyond 2^24): index of their exact values in
+  //! Table::exactBlocks; -1 for every other column.
+  int32_t exact{-1};
 
   // Computed once when the table is built, over the finite values.
   float min{}, max{};
@@ -260,6 +264,21 @@ struct SCORE_PLUGIN_DATASET_EXPORT Table
   //! Generic columns: one value per row. A none value is missing.
   std::vector<SharedVector<ossia::value>> generic;
 
+  /**
+   * @brief The exact values of the integer columns float32 does not hold
+   * (ColumnInfo::exact), one per row; missingInteger: missing.
+   *
+   * Exact up to 2^53, as the numbers the readers parse are doubles; a 64-bit
+   * integer type of a columnar file, exact over its range. The column's
+   * numeric block still holds the values as floats: drawing, interpolation
+   * and GPU outputs read those. Cells, edits, saving and the values sent use
+   * these: a column of type INT (every value fits an int, 32 bits) sends them
+   * exactly, a column of type FLOAT (one does not) sends the nearest float,
+   * the closest an ossia value holds to them. Not kept for a table played
+   * from its file.
+   */
+  std::vector<SharedVector<int64_t>> exactBlocks;
+
   //! What the reader could not read as it was, if anything
   MalformedRecords malformed;
   //! Rows left out by RowOrder::SkipLate: their time was earlier than that of
@@ -283,6 +302,14 @@ struct SCORE_PLUGIN_DATASET_EXPORT Table
     return generic[columns[col].offset][row];
   }
 
+  //! The exact value of a cell of a column that has them (ColumnInfo::exact),
+  //! missingInteger when missing; nullptr for the other columns.
+  const int64_t* exact(std::size_t col, int64_t row) const noexcept
+  {
+    const int32_t e = columns[col].exact;
+    return e < 0 ? nullptr : exactBlocks[e].data() + row;
+  }
+
   //! The cell as the value the column emits. Allocates for lists:
   //! for the GUI and the tests, not for the audio thread.
   ossia::value value(std::size_t col, int64_t row) const;
@@ -293,6 +320,20 @@ struct SCORE_PLUGIN_DATASET_EXPORT Table
 };
 
 using TablePtr = std::shared_ptr<const Table>;
+
+//! A missing cell of Table::exactBlocks
+inline constexpr int64_t missingInteger = INT64_MIN;
+
+//! An integer float32 does not hold exactly
+constexpr bool beyondFloat(int64_t v) noexcept
+{
+  return v > (int64_t(1) << 24) || v < -(int64_t(1) << 24);
+}
+
+//! An exact cell (Table::exactBlocks) as a column of @p type emits it: an int
+//! for INT, its nearest float otherwise; none when missing.
+SCORE_PLUGIN_DATASET_EXPORT
+ossia::value exactValue(int64_t v, ossia::val_type type) noexcept;
 
 //! A missing number (NaN) to return by value. Its bits are hidden from the
 //! optimizer: under -ffast-math a NaN constant can be folded into another
@@ -468,6 +509,8 @@ public:
   void setOrder(RowOrder o) noexcept { m_order = o; }
 
   void number(std::size_t col, double v, bool integral);
+  //! An integer of the file, kept exactly beyond 2^53 too
+  void integer(std::size_t col, int64_t v);
   void boolean(std::size_t col, bool v);
   void list(std::size_t col, std::span<const float> v);
   void text(std::size_t col, std::string_view v);
@@ -507,6 +550,10 @@ private:
   bool toGeneric(Column& c);
   //! Room for @p n more elements of @p elem bytes after @p used ones
   int64_t capacityFor(int64_t used, int64_t n, int64_t elem) const noexcept;
+  void append(std::size_t col, double v, bool integral, const int64_t* exact);
+  //! The exact value of the number @p v just appended to a numeric column:
+  //! @p exact when the file gives it
+  void noteExact(Column& c, double v, const int64_t* exact);
 
   std::vector<Column> m_cols;
   std::vector<int64_t> m_time;

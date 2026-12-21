@@ -24,6 +24,9 @@ struct Cell
 {
   std::vector<float> floats;
   ossia::value value;
+  //! A whole number for a column of one number per row, exactly as typed or
+  //! stored (Table::exactBlocks); empty: the float says it.
+  std::vector<int64_t> integers;
 };
 
 SCORE_PLUGIN_DATASET_EXPORT
@@ -62,6 +65,9 @@ struct CellRange
     std::vector<uint64_t> offsets;
     //! Generic: one value per row.
     std::vector<ossia::value> values;
+    //! Numeric columns that keep exact integers (ColumnInfo::exact): one per
+    //! row, missingInteger when missing. Empty: those of the floats.
+    std::vector<int64_t> integers;
   };
   int64_t firstRow{};
   int64_t rows{};
@@ -143,7 +149,15 @@ struct ClipboardCells
   bool exact{};
   std::vector<std::vector<ossia::value>> values;
   std::vector<std::vector<QString>> text;
+  //! With `values`: the cells kept exactly (Table::exactBlocks), which their
+  //! value may not hold; missingInteger for the others
+  std::vector<std::vector<int64_t>> integers;
 
+  int64_t integer(std::size_t row, std::size_t column) const noexcept
+  {
+    return row < integers.size() && column < integers[row].size() ? integers[row][column]
+                                                                  : missingInteger;
+  }
   std::size_t rows() const noexcept { return exact ? values.size() : text.size(); }
   std::size_t columns(std::size_t row) const noexcept
   {
@@ -177,7 +191,9 @@ std::optional<ClipboardCells> clipboardCells(const QMimeData* mime);
 //! nothing, with `error` set, when it does not fit.
 SCORE_PLUGIN_DATASET_EXPORT
 std::optional<Cell>
-cellFromValue(const Table& t, int column, const ossia::value& v, QString& error);
+cellFromValue(
+    const Table& t, int column, const ossia::value& v, QString& error,
+    int64_t integer = missingInteger);
 
 //! A value copied, made a float of a vecN `column`.
 SCORE_PLUGIN_DATASET_EXPORT
@@ -215,7 +231,11 @@ struct FilterClause
   //! The float of a vecN column compared.
   int component{};
   Op op{Less};
+  //! The number typed is a whole number: compared exactly to the exact
+  //! integers of a column (Table::exactBlocks)
+  bool whole{};
   double value{};
+  int64_t integer{};
 };
 
 //! Rows for which every clause holds.

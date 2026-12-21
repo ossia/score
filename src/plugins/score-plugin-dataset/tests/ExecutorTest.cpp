@@ -46,6 +46,7 @@
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/Executor.hpp>
 #include <Dataset/Model.hpp>
+#include <Dataset/Readers/CSVReader.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -643,6 +644,103 @@ TEST_CASE("Dataset Time outlet as in the file: the numbers of the time unit", "[
   f = rawTimeFormat(rated, t0);
   CHECK(f.nsPerUnit == 1e9);
   CHECK(!f.isInt);
+}
+
+// Integers float32 does not hold play exactly: an int column as ints, one
+// past what an int holds as the nearest float.
+TEST_CASE("Dataset executor: integers float32 does not hold play exactly", "[dataset][execution][exact]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    TableBuilder b{2};
+    b.setName(0, "id");
+    b.setName(1, "big");
+    const int64_t ids[]{1539435366, 1539435367, 1539435368};
+    for(int r = 0; r < 3; r++)
+    {
+      b.time(r * 5'000'000);
+      b.number(0, double(ids[r]), true);
+      b.number(1, 4e9 + r, true);
+      b.endRow();
+    }
+    Played p{ctx, b.finalize()};
+    auto n = p.node();
+    p.tick(*n, 0, 512);
+    const auto& id = Played::out(*n, 0);
+    const auto& big = Played::out(*n, 1);
+    REQUIRE(id.size() == 3);
+    REQUIRE(big.size() == 3);
+    for(int r = 0; r < 3; r++)
+    {
+      // float32 would make all three 1539435392
+      CHECK(id[r].value == ossia::value{int(ids[r])});
+      CHECK(big[r].value == ossia::value{float(4e9 + r)});
+    }
+  });
+}
+
+// A missing cell of such a column, held: the integer before it, exactly, from
+// the rows played and from where a jump lands.
+TEST_CASE("Dataset executor: an exact integer held over a missing cell", "[dataset][execution][exact]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    const auto read = [](std::string_view text) {
+      Recipe r;
+      r.format = QStringLiteral("csv");
+      r.timeColumn = 0;
+      r.timeUnit = TimeUnit::Milliseconds;
+      Progress pr;
+      QString err;
+      auto t = CSVReader::readData(text, r, pr, err);
+      INFO(err.toStdString());
+      REQUIRE(t);
+      REQUIRE(t->columns[0].exact >= 0);
+      return t;
+    };
+    // float32 makes all three 1539435392
+    const ossia::value id0{1539435366}, id2{1539435367};
+
+    SECTION("rows played: Hold, and Interpolate across a gap longer than Max gap")
+    {
+      for(auto policy : {MissingPolicy::Hold, MissingPolicy::Interpolate})
+      {
+        INFO("policy " << int(policy));
+        Played p{ctx, read("t,id\n0,1539435366\n5,\n10,1539435367\n15,1539435368\n")};
+        p.proc->setMissing(policy);
+        p.proc->maxGap().setValue(0);
+        score::test::run_exec(*p.plug);
+        auto n = p.node();
+        static_cast<ossia::graph_node&>(*n).begin_execution();
+        p.tick(*n, 0, 512);
+        const auto& a = Played::out(*n, 0);
+        REQUIRE(a.size() == 3);
+        CHECK(a[0].value == id0);
+        CHECK(a[1].timestamp == 240);
+        CHECK(a[1].value == id0);
+        CHECK(a[2].value == id2);
+      }
+    }
+
+    SECTION("Step, a jump into the missing row: the row held")
+    {
+      Played p{ctx, read("t,id\n0,1539435366\n1000,\n2000,1539435367\n")};
+      p.proc->setMissing(MissingPolicy::Hold);
+      p.proc->setInterpolation(Interpolation::Step);
+      score::test::run_exec(*p.plug);
+      auto n = p.node();
+      auto& node = static_cast<ossia::graph_node&>(*n);
+      node.begin_execution();
+      p.tick(*n, 0, 512);
+      REQUIRE(Played::out(*n, 0).size() == 1);
+      // 1.2 s: in the missing row, no row due before the next tick
+      n->position_in->write_value(0.6f, 0);
+      node.begin_execution();
+      p.tick(*n, 512, 1024);
+      n->position_in->clear();
+      const auto& a = Played::out(*n, 0);
+      REQUIRE(a.size() == 1);
+      CHECK(a[0].value == id0);
+    }
+  });
 }
 
 TEST_CASE("Dataset executor: grouped columns, one vector outlet", "[dataset][execution][groups]")

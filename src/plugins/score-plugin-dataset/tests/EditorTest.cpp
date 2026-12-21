@@ -1709,3 +1709,36 @@ TEST_CASE("Dataset editor: the time-range chip's close mark reads on the chip", 
       CHECK(none.pixelColor(x, int(mark.center().y())) == fill);
   });
 }
+
+// Ids of 2^53 and 2^53 + 1, which a double does not tell apart, and 5: the
+// filter compares a whole number to each exactly.
+TEST_CASE("Dataset editor: the filter compares whole numbers to exact integers exactly", "[dataset][editor][filter]")
+{
+  TableBuilder b{1};
+  b.setName(0, "id");
+  int64_t t = 0;
+  for(int64_t id : {int64_t(9007199254740992), int64_t(9007199254740993), int64_t(5)})
+  {
+    b.time(t += 1'000'000'000);
+    b.integer(0, id);
+    b.endRow();
+  }
+  const auto table = b.finalize();
+  REQUIRE(table->columns[0].exact >= 0);
+  const auto rows = [&](const char* text) {
+    QString error;
+    auto f = parseFilter(*table, text, error);
+    INFO(text << ": " << error.toStdString());
+    REQUIRE(f);
+    return filterRows(*table, *f);
+  };
+  using V = std::vector<int64_t>;
+  CHECK(rows("id == 9007199254740993") == V{1});
+  CHECK(rows("id != 9007199254740993") == V{0, 2});
+  CHECK(rows("id > 9007199254740992") == V{1});
+  CHECK(rows("id >= 9007199254740993") == V{1});
+  CHECK(rows("id < 9007199254740993") == V{0, 2});
+  CHECK(rows("id <= 9007199254740992") == V{0, 2});
+  // Not a whole number: as a double
+  CHECK(rows("id > 4.5") == V{0, 1, 2});
+}

@@ -287,6 +287,7 @@ void writeRange(DataStreamInput& s, const CellRange& r)
     s << b.column;
     writeVector(s, b.floats);
     writeVector(s, b.offsets);
+    writeVector(s, b.integers);
     s << int64_t(b.values.size());
     for(const auto& v : b.values)
       s << v;
@@ -304,6 +305,7 @@ void readRange(DataStreamOutput& s, CellRange& r)
     s >> b.column;
     readVector(s, b.floats);
     readVector(s, b.offsets);
+    readVector(s, b.integers);
     int64_t values{};
     s >> values;
     b.values.resize(std::max<int64_t>(0, values));

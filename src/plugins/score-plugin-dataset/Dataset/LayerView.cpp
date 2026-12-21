@@ -1056,7 +1056,9 @@ bool setFromClipboard(
     b.floats[row * info.width + k] = *f;
     return true;
   }
-  const auto cell = from.exact ? cellFromValue(t, b.column, from.values[r][i], error)
+  const auto cell = from.exact ? cellFromValue(
+                                     t, b.column, from.values[r][i], error,
+                                     from.integer(r, i))
                                : parseCell(t, b.column, from.text[r][i], error);
   if(!cell)
     return false;
@@ -1218,6 +1220,8 @@ void LayerView::clearCells()
           for(uint32_t j = 0; j < info.width; j++)
             if(k < 0 || int(j) == k)
               ossia::safe_set_nan(block.floats[r * info.width + j]);
+        // Kept exactly as well, of a width of 1: cleared as the floats
+        std::fill(block.integers.begin(), block.integers.end(), missingInteger);
         break;
       case Storage::Ragged:
         for(int64_t r = 0; r < range.rows; r++)

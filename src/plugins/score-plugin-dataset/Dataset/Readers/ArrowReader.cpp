@@ -391,6 +391,27 @@ bool appendColumn(
       const auto base = c.flat.size();
       c.flat.resize(base + std::size_t(n));
       appendNumbers(v, n, c.flat.data() + base, c.wide);
+      // Integers float32 does not hold: exactly too
+      switch(v->storage_type)
+      {
+        case NANOARROW_TYPE_INT32:
+        case NANOARROW_TYPE_UINT32:
+        case NANOARROW_TYPE_INT64:
+          ColumnarTable::keepExact(c, base, n, [v](int64_t i) {
+            return ArrowArrayViewGetIntUnsafe(v, i);
+          });
+          break;
+        case NANOARROW_TYPE_UINT64:
+          // Past int64: none kept
+          ColumnarTable::keepExact(c, base, n, [v](int64_t i) -> int64_t {
+            const uint64_t u = ArrowArrayViewGetUIntUnsafe(v, i);
+            return u > uint64_t(std::numeric_limits<int64_t>::max()) ? missingInteger
+                                                                     : int64_t(u);
+          });
+          break;
+        default:
+          break;
+      }
       return true;
     }
     case ColumnPlan::Fixed: {

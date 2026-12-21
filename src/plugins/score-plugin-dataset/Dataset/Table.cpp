@@ -99,6 +99,16 @@ ossia::value numericValue(std::span<const float> v, ossia::val_type type)
   return v[0];
 }
 
+ossia::value exactValue(int64_t v, ossia::val_type type) noexcept
+{
+  if(v == missingInteger)
+    return {};
+  if(type == ossia::val_type::INT && v >= std::numeric_limits<int32_t>::min()
+     && v <= std::numeric_limits<int32_t>::max())
+    return int(v);
+  return float(v);
+}
+
 ossia::value Table::value(std::size_t col, int64_t row) const
 {
   if(col >= columns.size() || row < 0 || row >= rows)
@@ -107,6 +117,8 @@ ossia::value Table::value(std::size_t col, int64_t row) const
   switch(c.storage)
   {
     case Storage::Numeric:
+      if(const int64_t* e = exact(col, row))
+        return exactValue(*e, c.type);
       return numericValue(numeric(col, row), c.type);
     case Storage::Ragged: {
       auto l = list(col, row);
@@ -143,7 +155,23 @@ bool Table::valid() const noexcept
     if(std::ssize(g) != rows)
       return false;
 
+  for(const auto& e : exactBlocks)
+    if(std::ssize(e) != rows)
+      return false;
+
   // Each block belongs to exactly one column of its kind
+  std::vector<uint8_t> used_exact(exactBlocks.size());
+  for(const auto& c : columns)
+  {
+    if(c.exact < 0)
+      continue;
+    if(c.storage != Storage::Numeric || c.width != 1 || std::size_t(c.exact) >= exactBlocks.size()
+       || used_exact[c.exact]++
+       || (c.type != ossia::val_type::INT && c.type != ossia::val_type::FLOAT))
+      return false;
+  }
+  if(!std::ranges::all_of(used_exact, [](uint8_t u) { return u == 1; }))
+    return false;
   std::vector<uint8_t> used_numeric(numericBlocks.size());
   std::vector<uint8_t> used_ragged(ragged.size()), used_generic(generic.size());
   for(const auto& c : columns)
@@ -182,7 +210,8 @@ bool sameContents(const Table& lhs, const Table& rhs) noexcept
   if(lhs.rows != rhs.rows || lhs.time != rhs.time
      || lhs.columns.size() != rhs.columns.size()
      || lhs.numericBlocks.size() != rhs.numericBlocks.size()
-     || lhs.ragged.size() != rhs.ragged.size() || lhs.generic != rhs.generic)
+     || lhs.ragged.size() != rhs.ragged.size() || lhs.generic != rhs.generic
+     || lhs.exactBlocks != rhs.exactBlocks)
     return false;
   if(std::memcmp(&lhs.rate, &rhs.rate, sizeof(double)) != 0)
     return false;
@@ -192,6 +221,7 @@ bool sameContents(const Table& lhs, const Table& rhs) noexcept
     const auto& b = rhs.columns[i];
     if(a.name != b.name || a.unit != b.unit || a.storage != b.storage
        || a.type != b.type || a.width != b.width || a.offset != b.offset
+       || a.exact != b.exact
        || a.nonFinite != b.nonFinite
        || std::memcmp(&a.min, &b.min, sizeof(float)) != 0
        || std::memcmp(&a.max, &b.max, sizeof(float)) != 0
@@ -337,6 +367,15 @@ void gatherRows(Table& t, std::span<const int64_t> perm)
     rc.offsets = std::move(offsets);
   }
 
+  for(auto& e : t.exactBlocks)
+  {
+    const std::vector<int64_t>& src = e;
+    std::vector<int64_t> out(rows);
+    for(int64_t r = 0; r < rows; r++)
+      out[r] = src[perm[r]];
+    e = std::move(out);
+  }
+
   for(auto& g : t.generic)
   {
     auto& src = g.mut();
@@ -442,6 +481,10 @@ struct TableBuilder::Column
   std::vector<uint64_t> offsets;
 
   std::vector<ossia::value> gen;
+  //! Numeric of width 1, integers, one beyond float32 seen: the exact values
+  //! of every row (Table::exactBlocks)
+  std::vector<int64_t> exact;
+  bool exactOn{};
 
   // What the numbers seen so far were.
   bool integral{true};
@@ -548,8 +591,48 @@ bool TableBuilder::fill(Column& c)
   return true;
 }
 
+void TableBuilder::noteExact(Column& c, double v, const int64_t* exact)
+{
+  // After the row's float is in c.flat
+  if(c.width != 1 || !c.integral)
+  {
+    c.exact = {};
+    c.exactOn = false;
+    return;
+  }
+  const bool finite = exact || ossia::safe_isfinite(v);
+  // Past int64: no exact value either
+  if(!exact && finite && std::abs(v) >= 9.2e18)
+  {
+    c.integral = false;
+    c.exact = {};
+    c.exactOn = false;
+    return;
+  }
+  const int64_t i = exact ? *exact : finite ? int64_t(v) : missingInteger;
+  if(c.exactOn)
+  {
+    if(m_budget.charge(exactBytes))
+      c.exact.push_back(i);
+    return;
+  }
+  if(!finite || !beyondFloat(i))
+    return;
+  if(!m_budget.charge(int64_t(c.flat.size()) * exactBytes))
+    return;
+  // The rows before: whole numbers float32 holds, or missing
+  c.exact.reserve(capacityFor(int64_t(c.flat.size()), std::max(c.reserved, c.filled + 1), exactBytes));
+  for(std::size_t i = 0; i + 1 < c.flat.size(); i++)
+    c.exact.push_back(ossia::safe_isnan(c.flat[i]) ? missingInteger : int64_t(c.flat[i]));
+  c.exact.push_back(i);
+  c.exactOn = true;
+}
+
 bool TableBuilder::toRagged(Column& c)
 {
+  m_budget.release(int64_t(c.exact.size()) * exactBytes);
+  c.exact = {};
+  c.exactOn = false;
   if(c.kind == Column::Empty)
   {
     c.kind = Column::Ragged;
@@ -613,9 +696,13 @@ bool TableBuilder::toGeneric(Column& c)
       c.gen.reserve(capacityFor(c.filled, std::max(c.reserved, c.filled + 1), valueSlot));
       for(int64_t r = 0; r < c.filled; r++)
         c.gen.push_back(
-            numericValue({c.flat.data() + r * c.width, c.width}, t));
-      m_budget.release(int64_t(c.flat.size()) * floatBytes);
+            c.exactOn ? exactValue(c.exact[r], t)
+                      : numericValue({c.flat.data() + r * c.width, c.width}, t));
+      m_budget.release(
+          int64_t(c.flat.size()) * floatBytes + int64_t(c.exact.size()) * exactBytes);
       c.flat = {};
+      c.exact = {};
+      c.exactOn = false;
       break;
     }
     case Column::Ragged: {
@@ -651,6 +738,16 @@ bool TableBuilder::toGeneric(Column& c)
 }
 
 void TableBuilder::number(std::size_t col, double v, bool integral)
+{
+  append(col, v, integral, nullptr);
+}
+
+void TableBuilder::integer(std::size_t col, int64_t v)
+{
+  append(col, double(v), true, &v);
+}
+
+void TableBuilder::append(std::size_t col, double v, bool integral, const int64_t* exact)
 {
   if(col >= m_cols.size() || m_cols[col].set || m_budget.exceeded())
     return;
@@ -690,6 +787,7 @@ void TableBuilder::number(std::size_t col, double v, bool integral)
       if(!m_budget.charge(floatBytes))
         return;
       c.flat.push_back(f);
+      noteExact(c, v, exact);
       break;
     case Column::Ragged:
       if(!m_budget.charge(floatBytes + offsetBytes))
@@ -773,6 +871,10 @@ void TableBuilder::list(std::size_t col, std::span<const float> v)
       if(!m_budget.charge(n * floatBytes))
         return;
       c.flat.insert(c.flat.end(), v.begin(), v.end());
+      // Lists are floats
+      m_budget.release(int64_t(c.exact.size()) * exactBytes);
+      c.exact = {};
+      c.exactOn = false;
       break;
     case Column::Ragged:
       if(!m_budget.charge(n * floatBytes + offsetBytes))
@@ -834,9 +936,11 @@ void TableBuilder::missing(std::size_t col)
   {
     case Column::Numeric:
       // A row without the list takes as much as one
-      if(!m_budget.charge(c.width * floatBytes))
+      if(!m_budget.charge(c.width * floatBytes + (c.exactOn ? exactBytes : 0)))
         return;
       resizeMissing(c.flat, c.flat.size() + c.width);
+      if(c.exactOn)
+        c.exact.push_back(missingInteger);
       break;
     case Column::Ragged:
       if(!m_budget.charge(offsetBytes))
@@ -919,6 +1023,12 @@ std::shared_ptr<Table> TableBuilder::finalize()
         // Missing cells at the end of a column that was given none
         resizeMissing(c.flat, std::size_t(m_rows) * c.width);
         t->numericBlocks.push_back(std::move(c.flat));
+        if(c.exactOn && c.integral && c.width == 1)
+        {
+          c.exact.resize(m_rows, missingInteger);
+          info.exact = int32_t(t->exactBlocks.size());
+          t->exactBlocks.push_back(std::move(c.exact));
+        }
         if(c.width == 1)
         {
           constexpr double int_max = std::numeric_limits<int32_t>::max();

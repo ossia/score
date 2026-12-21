@@ -203,6 +203,8 @@ public:
     double x0{}, x1{};
     //! Data time of the cell: its left edge
     double ns{};
+    //! Without a time (ns < 0): past the end of the data, not before it
+    bool after{};
     bool valid{};
     float value{};
     bool hasDelta{};
@@ -231,6 +233,16 @@ public:
   //! Missing cells of a lane in the rows shown
   int64_t missingCount(std::size_t lane) const noexcept;
   int column(std::size_t lane) const noexcept { return m_lanes[lane].column; }
+  //! The sub-lane of @p lane that shows @p column (0 for a lane of its own),
+  //! -1 when it does not
+  int partOf(std::size_t lane, int column) const noexcept
+  {
+    const auto& l = m_lanes[lane];
+    if(l.members.empty())
+      return l.column == column ? 0 : -1;
+    const auto it = std::ranges::find(l.members, column);
+    return it != l.members.end() ? int(it - l.members.begin()) : -1;
+  }
   QColor color(std::size_t lane, int component = 0) const noexcept;
   const Playback::Span& span() const noexcept { return m_span; }
   //! What sub-lane k of a lane draws: shared by the views of the same cells
@@ -430,6 +442,11 @@ private:
   void paintRuns(
       QPainter& p, const Lane& lane, QRectF rect, QRectF vis, double left, double right,
       double offset, const TimeMap& map) const;
+  //! The lane of data repeated within a few pixels
+  void paintBand(
+      QPainter& p, const Lane& lane, std::size_t li, const LaneBox& box, double left,
+      double right, double device) const;
+  static void hatchMissing(QPainter& p, QRectF r);
   void paintMissing(
       QPainter& p, const Lane& lane, QRectF rect, double left, double right, double offset,
       const TimeMap& map) const;
