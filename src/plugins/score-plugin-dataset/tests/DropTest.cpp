@@ -25,6 +25,7 @@
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QAbstractItemView>
 #include <QDir>
 #include <QFile>
 #include <QGroupBox>
@@ -2111,5 +2112,83 @@ TEST_CASE("Dataset drop: the windows of a drop, as screenshots", "[dataset][drop
           *proc, score::FilePath{other, other, "other.csv", "other"}, doc->context());
     }
     settings.setSortQuestion(above);
+  });
+}
+
+namespace
+{
+//! With DATASET_SCREEN_DIR set, @p w saved there as @p name.png, as shown.
+void dialogShot(QWidget& w, const QString& name)
+{
+  const QByteArray env = qgetenv("DATASET_SCREEN_DIR");
+  if(env.isEmpty())
+    return;
+  QDir{}.mkpath(QString::fromUtf8(env));
+  w.resize(900, 640);
+  w.show();
+  QCoreApplication::processEvents();
+  w.grab().save(QString::fromUtf8(env) + "/" + name + ".png");
+  w.hide();
+}
+}
+
+// The order in the import dialog: the four orders and "Last row first",
+// which By time does not take; a file written newest first, its times from
+// the earliest.
+TEST_CASE("Dataset import dialog: the order and the last row first", "[dataset][drop][order]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/newest.csv";
+    write_file(file, "time,x\n1700000100,3\n1700000050,2\n1700000000,1\n");
+    CSVReader reader;
+    QString error;
+    auto probe = reader.probe(file, error);
+    REQUIRE(probe);
+    CHECK(probe->suggested.timeUnit == TimeUnit::EpochSeconds);
+    ImportDialog d{reader, file, *probe, false};
+    REQUIRE(waitFor([&] { return !d.busy(); }));
+    auto* order = d.findChild<QComboBox*>("order");
+    auto* reverse = d.findChild<QCheckBox*>("reverseRows");
+    REQUIRE(order);
+    REQUIRE(reverse);
+    CHECK(items(*order)
+          == QStringList{
+              "By time", "File order, late rows at once", "File order, late rows skipped",
+              "File order, at the rate"});
+    CHECK(d.recipe().order == RowOrder::Sorted);
+    CHECK_FALSE(reverse->isEnabled());
+    // Newest first: from the earliest time, as long as the span
+    {
+      const auto s = d.summary();
+      REQUIRE(s.first);
+      REQUIRE(s.last);
+      CHECK(*s.first == 1700000000.);
+      CHECK(*s.last == 1700000100.);
+      CHECK_FALSE(s.warning);
+    }
+    order->setCurrentIndex(order->findData(int(RowOrder::SkipLate)));
+    CHECK(reverse->isEnabled());
+    reverse->setChecked(true);
+    CHECK(d.recipe().order == RowOrder::SkipLateReversed);
+    dialogShot(d, "import-order-last-row-first");
+    if(!qgetenv("DATASET_SCREEN_DIR").isEmpty())
+    {
+      d.resize(900, 640);
+      d.show();
+      order->showPopup();
+      QCoreApplication::processEvents();
+      order->view()->window()->grab().save(
+          QString::fromUtf8(qgetenv("DATASET_SCREEN_DIR")) + "/import-order-choices.png");
+      order->hidePopup();
+      d.hide();
+    }
+    order->setCurrentIndex(order->findData(int(RowOrder::RowNumber)));
+    CHECK(d.recipe().order == RowOrder::RowNumberReversed);
+    order->setCurrentIndex(order->findData(int(RowOrder::Sorted)));
+    CHECK(d.recipe().order == RowOrder::Sorted);
+    CHECK_FALSE(reverse->isChecked());
+    CHECK_FALSE(reverse->isEnabled());
   });
 }

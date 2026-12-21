@@ -142,6 +142,8 @@ QString timeUnitName(TimeUnit u)
       return QObject::tr("ISO 8601 date");
     case TimeUnit::SampleIndex:
       return QObject::tr("Sample index");
+    case TimeUnit::CompactDate:
+      return QObject::tr("Date as digits, YYYYMMDD[HH[MM[SS]]]");
   }
   return {};
 }
@@ -610,27 +612,33 @@ ImportDialog::Summary ImportDialog::summary() const
   bool timesEstimated = false;
   if(timed)
   {
-    std::optional<double> p0, p1;
+    std::optional<double> p0, p1, lo, hi;
     for(const auto& row : m_probe.preview)
       if(r.timeColumn < std::ssize(row))
         if(auto t = parseTime(row[r.timeColumn], fmt))
         {
+          const double v = double(*t) * 1e-9;
           if(!p0)
-            p0 = double(*t) * 1e-9;
-          p1 = double(*t) * 1e-9;
+            p0 = v;
+          p1 = v;
+          lo = lo ? std::min(*lo, v) : v;
+          hi = hi ? std::max(*hi, v) : v;
         }
-    if(p0)
+    if(lo)
     {
-      s.first = *p0;
+      // From the earliest time: the rows may be written newest first
+      s.first = *lo;
       Recipe key = r;
       key.columns.clear();
       if(m_spanFor == key && m_span && *m_span >= 0)
-        s.last = *p0 + double(*m_span) * 1e-9;
-      else if(s.rows > 1 && n > 1 && p1)
+        s.last = *lo + double(*m_span) * 1e-9;
+      else if(s.rows > n && n > 1)
       {
-        s.last = *p0 + (*p1 - *p0) / double(n - 1) * double(s.rows - 1);
+        s.last = *lo + std::abs(*p1 - *p0) / double(n - 1) * double(s.rows - 1);
         timesEstimated = s.estimated;
       }
+      else
+        s.last = *hi;
     }
   }
   else if(s.rows > 0 && r.rate > 0.)
@@ -956,9 +964,13 @@ void ImportDialog::onTimeColumnChanged()
     for(const auto& row : m_probe.preview)
       if(tc < std::ssize(row))
         cells.push_back(row[tc]);
-    const auto unit = suggestTimeUnit(m_probe.names[tc], cells);
+    // Cells the file wrote as text: "1749" there is a year
+    const bool text
+        = tc < std::ssize(m_probe.types) && m_probe.types[tc] == ossia::val_type::STRING;
+    const auto unit = suggestTimeUnit(m_probe.names[tc], cells, nullptr, text);
     m_timeUnit->setCurrentIndex(m_timeUnit->findData(int(unit)));
-    const bool ambiguous = detail::timeUnitAmbiguous(m_probe.names[tc], cells);
+    const bool ambiguous
+        = unit != TimeUnit::Iso8601 && detail::timeUnitAmbiguous(m_probe.names[tc], cells);
     if(ambiguous && looksLikeSampleIndex(cells))
       m_timeUnitHint->setText(tr("Whole numbers: seconds, milliseconds or sample indices?"));
     else if(ambiguous)

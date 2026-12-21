@@ -508,6 +508,27 @@ TEST_CASE("CSV probe", "[dataset][csv]")
   }
 }
 
+// RTE's eco2mix: "Date" holds the day of rows a quarter of an hour apart,
+// "Date - Heure" their times; both named like a time column. The finest is
+// suggested: by "Date" 96 rows would share each time.
+TEST_CASE("The time column suggested is the finest of those named so", "[dataset][csv]")
+{
+  QString err;
+  const std::string_view csv
+      = "Nature;Date;Heure;Date - Heure;Consommation (MW)\n"
+        "temps reel;2026-11-01;00:15;2026-11-01T00:15:00+01:00;48907\n"
+        "temps reel;2026-11-01;00:30;2026-11-01T00:30:00+01:00;47887\n"
+        "temps reel;2026-11-01;00:45;2026-11-01T00:45:00+01:00;47100\n";
+  auto p = CSVReader::probeData(csv, err);
+  REQUIRE(p);
+  CHECK(p->suggested.timeColumn == 3);
+  CHECK(p->suggested.timeUnit == TimeUnit::Iso8601);
+  // As fine: the first
+  auto same = CSVReader::probeData("time,t,x\n0,0,1\n1,1,2\n", err);
+  REQUIRE(same);
+  CHECK(same->suggested.timeColumn == 0);
+}
+
 // Environment Canada's hourly weather: "Time (LST)" holds times of day, the
 // dates are in "Date/Time (LST)". A column named like a time whose cells are
 // none is not suggested: the file could not be read with it.
@@ -809,8 +830,12 @@ TEST_CASE("Time units and parsing", "[dataset][time]")
   CHECK(suggestTimeUnit("t", cells) == TimeUnit::EpochNanoseconds);
   cells = {"2024-01-01", "2024-01-02T10:00:00Z"};
   CHECK(suggestTimeUnit("date", cells) == TimeUnit::Iso8601);
-  // Not increasing: not a clock
+  // Newest first: a clock too
   cells = {"1700000001", "1700000000"};
+  CHECK(suggestTimeUnit("t", cells, &ambiguous) == TimeUnit::EpochSeconds);
+  CHECK(!ambiguous);
+  // Neither increasing nor decreasing: not a clock
+  cells = {"1700000001", "1700000000", "1700000002"};
   CHECK(suggestTimeUnit("t", cells, &ambiguous) == TimeUnit::Seconds);
   CHECK(ambiguous);
   cells = {"0", "10", "20"};
@@ -1961,6 +1986,177 @@ TEST_CASE("The order of the rows: sorted, as stored, by row number", "[dataset][
       CHECK(num(*byRow, 1, i) == float(10 * (i + 1)));
     }
   }
+}
+
+TEST_CASE("Compact and partial dates", "[dataset][time]")
+{
+  const auto iso = [](const char* s) {
+    auto v = parseIso8601(s);
+    REQUIRE(v);
+    return *v;
+  };
+  // Digits only: YYYYMMDD, YYYYMMDDHH, YYYYMMDDHHMM, YYYYMMDDHHMMSS
+  CHECK(parseCompactDate("18690101") == iso("1869-01-01"));
+  CHECK(parseCompactDate(" 20240229 ") == iso("2024-02-29"));
+  CHECK(parseCompactDate("2016010100") == iso("2016-01-01T00:00:00Z"));
+  CHECK(parseCompactDate("2016010113") == iso("2016-01-01T13:00:00Z"));
+  CHECK(parseCompactDate("201601011230") == iso("2016-01-01T12:30:00Z"));
+  CHECK(parseCompactDate("20160101123045") == iso("2016-01-01T12:30:45Z"));
+  for(const char* bad :
+      {"20161301", "20160230", "20230229", "20160100", "2016010124", "201601011260",
+       "20160101123061", "201601", "2016011", "123", "09990101", "2016-01-01",
+       "2016010a", "", "201601010"})
+  {
+    INFO(bad);
+    CHECK(!parseCompactDate(bad));
+  }
+
+  // Shorter ISO dates: from their first day
+  CHECK(parseIso8601("1749-01") == iso("1749-01-01"));
+  CHECK(parseIso8601("1749-12") == iso("1749-12-01"));
+  CHECK(parseIso8601("1749") == iso("1749-01-01"));
+  CHECK(!parseIso8601("1749-13"));
+  CHECK(!parseIso8601("1749-1"));
+  CHECK(!parseIso8601("174"));
+  CHECK(!parseIso8601("17490"));
+
+  // As numbers and as text, in the time unit of compact dates
+  const TimeFormat compact{TimeUnit::CompactDate};
+  CHECK(parseTime("18690101", compact) == iso("1869-01-01"));
+  CHECK(toNanoseconds(int64_t(18690101), compact) == iso("1869-01-01"));
+  CHECK(toNanoseconds(2016010100., compact) == iso("2016-01-01T00:00:00Z"));
+  CHECK(!toNanoseconds(18690101.5, compact));
+  CHECK(!toNanoseconds(int64_t(-18690101), compact));
+  CHECK(!parseTime("1.5", compact));
+  CHECK(isAbsolute(TimeUnit::CompactDate));
+  // As text, "1749" read as an ISO date
+  CHECK(parseTime("1749", TimeUnit::Iso8601) == iso("1749-01-01"));
+
+  bool ambiguous{};
+  std::vector<std::string> cells{"18690101", "18690102", "NA", "18690104"};
+  CHECK(suggestTimeUnit("DATE", cells, &ambiguous) == TimeUnit::CompactDate);
+  CHECK(!ambiguous);
+  // Over 1e8 too, where Unix seconds would be suggested
+  cells = {"2016010100", "2016010200", "2016010300"};
+  CHECK(suggestTimeUnit("timestamp", cells, &ambiguous) == TimeUnit::CompactDate);
+  CHECK(!ambiguous);
+  // Every cell, of one length
+  cells = {"20160101", "20161301"};
+  CHECK(suggestTimeUnit("date", cells) != TimeUnit::CompactDate);
+  cells = {"20160101", "2016010200"};
+  CHECK(suggestTimeUnit("date", cells) != TimeUnit::CompactDate);
+  // Unix seconds that look like a date by chance in one cell, not in all
+  cells = {"1712010100", "1712013700", "1712017300"};
+  CHECK(suggestTimeUnit("t", cells) == TimeUnit::EpochSeconds);
+  // A unit in the name says it
+  cells = {"20160101", "20160102"};
+  CHECK(suggestTimeUnit("t_s", cells) == TimeUnit::Seconds);
+  // Year-month
+  cells = {"1749-01", "1749-02"};
+  CHECK(suggestTimeUnit("time-tag", cells) == TimeUnit::Iso8601);
+  // Years: dates as text in the file, numbers otherwise
+  cells = {"1749", "1750"};
+  CHECK(suggestTimeUnit("year", cells, &ambiguous, true) == TimeUnit::Iso8601);
+  CHECK(suggestTimeUnit("year", cells, &ambiguous) == TimeUnit::Seconds);
+  CHECK(ambiguous);
+
+  Progress progress;
+  QString err;
+  SECTION("CSV: YYYYMMDD numbers, NOAA GHCN")
+  {
+    const std::string_view text = "STATION,DATE,TMAX\nUSW1,18690101,2.8\nUSW1,18690102,3.1\n";
+    auto p = CSVReader::probeData(text, err);
+    REQUIRE(p);
+    CHECK(p->suggested.timeColumn == 1);
+    CHECK(p->suggested.timeUnit == TimeUnit::CompactDate);
+    CHECK(!p->timeUnitAmbiguous);
+    auto t = CSVReader::readData(text, p->suggested, progress, err);
+    REQUIRE(t);
+    REQUIRE(t->time.size() == 2);
+    CHECK(t->time[0] == iso("1869-01-01"));
+    CHECK(t->time[1] - t->time[0] == int64_t(86400) * 1'000'000'000);
+  }
+  SECTION("JSON: YYYYMMDDHH text, Wikipedia page views")
+  {
+    const std::string_view text
+        = R"([{"timestamp":"2016010100","views":5},{"timestamp":"2016010200","views":7}])";
+    Recipe all;
+    all.timeColumn = -1;
+    auto whole = JSONDataReader::readData(text, all, progress, err);
+    REQUIRE(whole);
+    const auto p = detail::probeFromTable(*whole, "json");
+    CHECK(p.suggested.timeColumn == 0);
+    CHECK(p.suggested.timeUnit == TimeUnit::CompactDate);
+    auto t = json(text, p.suggested);
+    REQUIRE(t->time.size() == 2);
+    CHECK(t->time[0] == iso("2016-01-01T00:00:00Z"));
+    CHECK(t->time[1] - t->time[0] == int64_t(86400) * 1'000'000'000);
+  }
+  SECTION("JSON: YYYY-MM text, solar cycle")
+  {
+    const std::string_view text
+        = R"([{"time-tag":"1749-01","ssn":96.7},{"time-tag":"1749-02","ssn":104.3}])";
+    Recipe all;
+    all.timeColumn = -1;
+    auto whole = JSONDataReader::readData(text, all, progress, err);
+    REQUIRE(whole);
+    const auto p = detail::probeFromTable(*whole, "json");
+    CHECK(p.suggested.timeColumn == 0);
+    CHECK(p.suggested.timeUnit == TimeUnit::Iso8601);
+    auto t = json(text, p.suggested);
+    REQUIRE(t->time.size() == 2);
+    CHECK(t->time[0] == iso("1749-01-01"));
+    CHECK(t->time[1] == iso("1749-02-01"));
+  }
+  SECTION("JSON: years as text are dates, years as numbers are not")
+  {
+    Recipe all;
+    all.timeColumn = -1;
+    auto text = JSONDataReader::readData(
+        R"([{"v":1,"year":"1749"},{"v":2,"year":"1750"}])", all, progress, err);
+    REQUIRE(text);
+    auto p = detail::probeFromTable(*text, "json");
+    CHECK(p.suggested.timeColumn == 1);
+    CHECK(p.suggested.timeUnit == TimeUnit::Iso8601);
+    CHECK(!p.timeUnitAmbiguous);
+    auto t = json(R"([{"v":1,"year":"1749"},{"v":2,"year":"1750"}])", p.suggested);
+    REQUIRE(t->time.size() == 2);
+    CHECK(t->time[1] == iso("1750-01-01"));
+
+    auto numbers = JSONDataReader::readData(
+        R"([{"v":1,"year":1749},{"v":2,"year":1750}])", all, progress, err);
+    REQUIRE(numbers);
+    CHECK(detail::probeFromTable(*numbers, "json").suggested.timeColumn == -1);
+  }
+}
+
+TEST_CASE("Newest first: a time column decreasing is one", "[dataset][time][order]")
+{
+  const std::string_view text
+      = "time,x\n1700000100,3\n1700000050,2\n1700000000,1\n";
+  QString err;
+  auto p = CSVReader::probeData(text, err);
+  REQUIRE(p);
+  CHECK(p->suggested.timeColumn == 0);
+  CHECK(p->suggested.timeUnit == TimeUnit::EpochSeconds);
+  CHECK(!p->timeUnitAmbiguous);
+  constexpr int64_t s = 1'000'000'000;
+
+  // By time: earliest first
+  auto sorted = csv(text, p->suggested);
+  CHECK(sorted->time == std::vector<int64_t>{1700000000 * s, 1700000050 * s, 1700000100 * s});
+  CHECK(num(*sorted, 0, 0) == 1.f);
+  // Last row first, at the file's times: the same, read in the file's order
+  Recipe r = p->suggested;
+  r.order = RowOrder::AsStoredReversed;
+  auto reversed = csv(text, r);
+  CHECK(reversed->time == sorted->time);
+  for(int i = 0; i < 3; i++)
+    CHECK(num(*reversed, 0, i) == float(i + 1));
+  // First row first: every row late but the first, played at once
+  r.order = RowOrder::AsStored;
+  auto stored = csv(text, r);
+  CHECK(stored->time == std::vector<int64_t>(3, 1700000100 * s));
 }
 
 // The file of the test above, and one written newest first, in the orders
