@@ -3,6 +3,9 @@
 score_add_test(test_unit_uuid_key_stream
   SOURCES UuidKeyStreamTest.cpp)
 
+score_add_test(test_unit_uuid_key_hash
+  SOURCES UuidKeyHashTest.cpp)
+
 score_add_test(test_unit_timeval_stream
   SOURCES TimeValStreamTest.cpp
   PLUGINS score_lib_process)
