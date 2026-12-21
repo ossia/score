@@ -15,9 +15,9 @@ class DropProcessInScenarioHelper
 public:
   DropProcessInScenarioHelper(
       MagneticStates m_magnetic, const Scenario::ScenarioPresenter& pres, QPointF pos,
-      TimeVal maxdur)
-      : m_sequence{bool(qApp->keyboardModifiers() & Qt::ShiftModifier)}
-      , m_magnetism{!bool(qApp->keyboardModifiers() & Qt::AltModifier)}
+      TimeVal maxdur, Qt::KeyboardModifiers mods)
+      : m_sequence{bool(mods & Qt::ShiftModifier)}
+      , m_magnetism{!bool(mods & Qt::AltModifier)}
       , m_pres{pres}
       , m_pos{pos}
       , m_macro{new Command::AddProcessInNewBoxMacro, pres.context().context}
@@ -66,7 +66,7 @@ public:
       const auto& [t, e, s] = m.createDot(scenar, pt);
       m_intervalY = pt.y;
       m_createdState = s.id();
-      if(dropStartsOnPlay())
+      if(dropStartsOnPlay(mods))
         addStartOnPlayTrigger(m, t);
     }
 
@@ -155,10 +155,14 @@ bool DropProcessInScenario::drop(
   const auto& ctx = pres.context().context;
   const auto& handlers = ctx.app.interfaces<Process::ProcessDropHandlerList>();
 
-  if(auto res = handlers.getDrop(mime, ctx); !res.empty())
+  // Those of the drop: the chooser's menu sees keys released before a click
+  const auto mods = qApp->keyboardModifiers();
+  bool cancelled{};
+  if(auto res = handlers.getDrop(mime, ctx, Process::dropChooserMenu(ctx), &cancelled);
+     !res.empty())
   {
     auto t = handlers.getMaxDuration(res).value_or(TimeVal::fromMsecs(10000.));
-    DropProcessInScenarioHelper dropper(m_magnetic, pres, pos, t);
+    DropProcessInScenarioHelper dropper(m_magnetic, pres, pos, t, mods);
 
     score::Dispatcher_T disp{dropper.macro()};
     for(const auto& proc : res)
@@ -188,6 +192,6 @@ bool DropProcessInScenario::drop(
     dropper.commit();
     return true;
   }
-  return false;
+  return cancelled;
 }
 }

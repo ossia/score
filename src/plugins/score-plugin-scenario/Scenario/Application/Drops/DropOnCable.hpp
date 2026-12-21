@@ -154,7 +154,7 @@ public:
         createPreset(pos, presetData);
       }, Qt::QueuedConnection);
     }
-    else if(auto res = handlers.getDrop(mime, m_context); !res.empty())
+    else if(auto res = handlers.getDrop(mime, m_context, Process::dropChooserMenu(m_context)); !res.empty())
     {
       if(res.size() >= 1)
       {
@@ -494,7 +494,7 @@ public:
         createPreset(presetData);
       }, Qt::QueuedConnection);
     }
-    else if(auto res = handlers.getDrop(mime, m_context); !res.empty())
+    else if(auto res = handlers.getDrop(mime, m_context, Process::dropChooserMenu(m_context)); !res.empty())
     {
       if(res.size() >= 1)
       {

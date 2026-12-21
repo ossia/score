@@ -39,6 +39,8 @@ class SCORE_PLUGIN_GFX_EXPORT DropHandler final : public Process::ProcessDropHan
 
   QSet<QString> mimeTypes() const noexcept override;
   QSet<QString> fileExtensions() const noexcept override;
+  bool accepts(const score::FilePath& path) const noexcept override;
+  UuidKey<Process::ProcessModel> processKey() const noexcept override;
   void dropPath(
       std::vector<ProcessDrop>&, const score::FilePath& data,
       const score::DocumentContext& ctx) const noexcept override;

@@ -127,7 +127,7 @@ void Presenter::on_drop(const QPointF& pos, const QMimeData& mime)
     // TODO refactor with EffectProcessLayer
     const auto& handlers = ctx.app.interfaces<Process::ProcessDropHandlerList>();
 
-    if(auto res = handlers.getDrop(mime, ctx); !res.empty())
+    if(auto res = handlers.getDrop(mime, ctx, Process::dropChooserMenu(ctx)); !res.empty())
     {
       RedoMacroCommandDispatcher<DropNodesMacro> cmd{ctx.commandStack};
       score::Dispatcher_T disp{cmd};

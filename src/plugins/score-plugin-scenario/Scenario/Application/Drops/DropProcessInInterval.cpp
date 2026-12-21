@@ -79,7 +79,9 @@ bool DropProcessInInterval::drop(
 
   const auto& handlers = ctx.app.interfaces<Process::ProcessDropHandlerList>();
 
-  if(auto res = handlers.getDrop(mime, ctx); !res.empty())
+  bool cancelled{};
+  if(auto res = handlers.getDrop(mime, ctx, Process::dropChooserMenu(ctx), &cancelled);
+     !res.empty())
   {
     auto t = handlers.getMaxDuration(res);
     DropProcessInIntervalHelper dropper(cst, t);
@@ -106,6 +108,7 @@ bool DropProcessInInterval::drop(
     dropper.commit();
     return true;
   }
-  return false;
+  // Cancelled in the chooser: the drop is over, no other handler asks again
+  return cancelled;
 }
 }
