@@ -36,6 +36,8 @@ private:
   void onPlay(bool b);
   //! Pause on the buttons that pause the playback, play on the others
   void updateIcons(bool localPauses, bool globalPauses);
+  //! The help of both buttons: what a click does now, with its keys
+  void updateHelp(bool localPauses, bool globalPauses);
   void updateEnabled();
   const score::GUIApplicationContext& m_context;
 

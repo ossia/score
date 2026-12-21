@@ -692,14 +692,19 @@ void addCountInEntries(QMenu& menu, const score::ApplicationContext& ctx)
     auto act = menu.addAction(QObject::tr("Metronome"));
     act->setCheckable(true);
     act->setChecked(set->getMetronome());
-    act->setToolTip(QObject::tr("Click the beats on the cue output while playing"));
+    score::setHelp(
+        act, QObject::tr("Metronome"),
+        QObject::tr("Metronome\nClick the beats on the cue output while playing."));
     QObject::connect(act, &QAction::toggled, set, [set](bool b) { set->setMetronome(b); });
   }
   {
     auto act = menu.addAction(QObject::tr("Count in before playback"));
     act->setCheckable(true);
     act->setChecked(set->getCountInOnPlay());
-    act->setToolTip(QObject::tr("Play waits for the count-in's bars of clicks"));
+    score::setHelp(
+        act, QObject::tr("Count in before playback"),
+        QObject::tr("Count in before playback\nPlay waits for the count-in's bars of "
+                    "clicks."));
     QObject::connect(
         act, &QAction::toggled, set, [set](bool b) { set->setCountInOnPlay(b); });
   }
@@ -725,6 +730,9 @@ void addCountInEntries(QMenu& menu, const score::ApplicationContext& ctx)
   // How both click, on the cue output: their sound, volume and accent
   {
     auto sounds = menu.addMenu(QObject::tr("Sound"));
+    score::setHelp(
+        sounds->menuAction(), QObject::tr("Sound"),
+        QObject::tr("Sound\nWhat the metronome and the count-in click with."));
     auto group = new QActionGroup{sounds};
     const QStringList names = Settings::ClickSounds{};
     for(const QString& name : names)
@@ -767,6 +775,9 @@ void addCountInEntries(QMenu& menu, const score::ApplicationContext& ctx)
   }
   {
     auto act = menu.addAction(QObject::tr("Accent the first beat"));
+    score::setHelp(
+        act, QObject::tr("Accent the first beat"),
+        QObject::tr("Accent the first beat\nThe first beat of each bar clicks with the accent sound."));
     act->setCheckable(true);
     act->setChecked(set->getClickAccent());
     QObject::connect(act, &QAction::toggled, set, [set](bool b) { set->setClickAccent(b); });
