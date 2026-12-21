@@ -127,6 +127,15 @@ QFont::HintingPreference uiFontHinting() noexcept
   return QFont::PreferFullHinting;
 }
 
+//! The fonts of the canvas, which zooms: horizontal hinting rounds each
+//! advance at the font's size, and a zoomed layout scales those rounded
+//! advances while the glyphs are hinted at the zoomed size, which opens gaps
+//! inside words. Vertical hinting keeps the font's own advances.
+static QFont::HintingPreference canvasFontHinting() noexcept
+{
+  return QFont::PreferVerticalHinting;
+}
+
 QFont::StyleStrategy uiFontStyleStrategy() noexcept
 {
   if(qEnvironmentVariableIsSet("SCORE_SMOL_FONT"))
@@ -769,7 +778,7 @@ void Skin::setupFonts()
   {
     font->setStyleStrategy(
         QFont::StyleStrategy(QFont::ForceOutline | uiFontStyleStrategy()));
-    font->setHintingPreference(uiFontHinting());
+    font->setHintingPreference(canvasFontHinting());
   }
 
   Bold10Pt = SansFont;
@@ -829,7 +838,7 @@ void Skin::setupFonts()
       &SectionTitleFont, &RulerFont};
   for(QFont* font : fonts)
   {
-    font->setHintingPreference(uiFontHinting());
+    font->setHintingPreference(canvasFontHinting());
     font->setStyleHint(QFont::StyleHint::SansSerif);
     font->setStyleStrategy(QFont::StyleStrategy(
         QFont::StyleStrategy::PreferQuality | QFont::StyleStrategy::PreferMatch
