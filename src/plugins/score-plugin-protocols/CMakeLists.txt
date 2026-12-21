@@ -114,6 +114,7 @@ set(MIDI_HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/MIDIDevices/MidiDeviceMap.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/MIDIDevices/MidiDeviceDatabase.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/MIDIDevices/MidiDeviceProtocol.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/MIDIDevices/MidiMessageIndex.hpp"
 )
 set(MIDI_SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Protocols/MIDI/MIDIProtocolSettingsWidget.cpp"
