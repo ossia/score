@@ -320,6 +320,16 @@ if(SCORE_TESTING AND COMMAND score_add_test)
       "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
   endif()
 
+  # The outlets of a dropped Dataset, and one added from its editor, each
+  # taking the mouse in the timeline and in a node, clear of the node's
+  # resize corner.
+  score_add_test(score_plugin_dataset_port_layout_test
+    GUI
+    SOURCES tests/PortLayoutTest.cpp
+    PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
+  target_include_directories(score_plugin_dataset_port_layout_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
   # A data file dragged onto the node of a Dataset: its new source in one
   # undo step, a file no reader takes refused, the dialog when the probe
   # cannot decide.
