@@ -383,21 +383,23 @@ int64_t heldRow(
 //! (the column's width). False: nothing to emit.
 //! Interpolate is linear in time between the valid neighbours, when at most
 //! `maxGap` missing rows are between them; across a longer gap it holds.
+//! @p copied: the row whose cell `out` is, -1 when it is between two rows.
 SCORE_PLUGIN_DATASET_EXPORT
 bool cell(
     const Rows& t, const Span& s, std::size_t col, int64_t row, MissingPolicy policy,
-    std::span<float> out, int64_t maxGap = maxMissingScan,
-    Lookback* lb = nullptr) noexcept;
+    std::span<float> out, int64_t maxGap = maxMissingScan, Lookback* lb = nullptr,
+    int64_t* copied = nullptr) noexcept;
 
 //! The floats of a numeric column at data time `ns`, between the rows around
 //! it. Cubic is a monotone cubic Hermite over the rows' own times: no
 //! overshoot between rows of sensor data, however unevenly spaced. Bool
 //! columns are always step. Past the last row: the last row.
 //! Before the first one: false. Under Interpolate, missing rows are crossed
-//! when there are at most `maxGap` of them, as by cell().
+//! when there are at most `maxGap` of them, as by cell(). @p copied: as by
+//! cell().
 SCORE_PLUGIN_DATASET_EXPORT
 bool sample(
     const Rows& t, const Span& s, std::size_t col, double ns, Interpolation interp,
     MissingPolicy policy, std::span<float> out, int64_t maxGap = maxMissingScan,
-    Lookback* lb = nullptr) noexcept;
+    Lookback* lb = nullptr, int64_t* copied = nullptr) noexcept;
 }

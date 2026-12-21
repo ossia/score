@@ -399,8 +399,10 @@ TablePtr NPYReader::readData(
         const auto e = element(h, row + cols[k] * h.size);
         if(h.kind == Kind::Bool)
           b.boolean(k, e.i != 0);
+        else if(e.integral)
+          b.integer(k, e.i);
         else
-          b.number(k, e.d, e.integral);
+          b.number(k, e.d, false);
       }
       b.endRow();
     }

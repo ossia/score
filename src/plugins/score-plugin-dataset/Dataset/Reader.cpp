@@ -884,6 +884,12 @@ std::string cellText(const Table& t, std::size_t col, int64_t row)
   if(col >= t.columns.size() || row < 0 || row >= t.rows)
     return out;
   const auto& c = t.columns[col];
+  if(const int64_t* e = t.exact(col, row))
+  {
+    if(*e != missingInteger)
+      out = std::to_string(*e);
+    return out;
+  }
   if(c.storage == Storage::Numeric && c.width == 1)
   {
     const float f = t.numeric(col, row)[0];

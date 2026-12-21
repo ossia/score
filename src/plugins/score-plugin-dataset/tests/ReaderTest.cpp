@@ -1716,8 +1716,9 @@ TEST_CASE("Integer columns: numbers past what an int holds", "[dataset][table]")
 
   auto t = csv("x\n1\n2147483647\n-2147483647\n");
   REQUIRE(t->columns[0].type == ossia::val_type::INT);
+  // Exact: float32 does not hold them, the column keeps them as they are
   CHECK(t->value(0, 1) == ossia::value{imax});
-  CHECK(t->value(0, 2) == ossia::value{imin});
+  CHECK(t->value(0, 2) == ossia::value{imin + 1});
 
   t = json(R"([{"x":1},{"x":2147483647}])");
   REQUIRE(t->columns[0].type == ossia::val_type::INT);
@@ -2312,6 +2313,122 @@ TEST_CASE("The order of the rows: late rows skipped, last row first", "[dataset]
     QString err;
     CHECK(reader.openStream(path, sr, p, err));
   }
+}
+
+TEST_CASE("Integers float32 does not hold are kept exactly", "[dataset][table][exact]")
+{
+  constexpr int imax = std::numeric_limits<int32_t>::max();
+  SECTION("Built: an exact block only for such columns")
+  {
+    TableBuilder b{4};
+    const double big[]{1., 1539435366., std::nan(""), 1539435367.};
+    for(double v : big)
+    {
+      if(ossia::safe_isnan(v))
+        b.missing(0);
+      else
+        b.number(0, v, true);
+      b.number(1, 7., true);
+      b.number(2, v == 1. ? 4000000000. : 3., true);
+      b.number(3, v == 1. ? 1.5 : 1539435366., v != 1.);
+      b.endRow();
+    }
+    auto t = b.finalize();
+    REQUIRE(t->valid());
+    REQUIRE(t->columns[0].exact >= 0);
+    CHECK(t->columns[0].type == ossia::val_type::INT);
+    CHECK(t->value(0, 1) == ossia::value{1539435366});
+    CHECK(t->value(0, 3) == ossia::value{1539435367});
+    CHECK(!t->value(0, 2).valid());
+    CHECK(*t->exact(0, 2) == missingInteger);
+    // The floats are still there, rounded
+    CHECK(num(*t, 0, 1) == float(1539435366.));
+    CHECK(detail::cellText(*t, 0, 1) == "1539435366");
+    CHECK(detail::cellText(*t, 0, 2).empty());
+    // Small integers: floats only
+    CHECK(t->columns[1].exact == -1);
+    // Past an int: exact, sent as the nearest float
+    REQUIRE(t->columns[2].exact >= 0);
+    CHECK(t->columns[2].type == ossia::val_type::FLOAT);
+    CHECK(t->value(2, 0) == ossia::value{4000000000.f});
+    CHECK(detail::cellText(*t, 2, 0) == "4000000000");
+    // A fraction: floats
+    CHECK(t->columns[3].exact == -1);
+    CHECK(t->exactBlocks.size() == 2);
+  }
+  SECTION("Read: the PhysioNet timestamps of the samples")
+  {
+    for(auto t : {csv("ts,x\n1539435366,1\n1539435367,2\n"),
+                  json(R"([{"ts":1539435366,"x":1},{"ts":1539435367,"x":2}])")})
+    {
+      REQUIRE(t->columns[0].exact >= 0);
+      // float32 makes both 1539435392
+      CHECK(t->value(0, 0) == ossia::value{1539435366});
+      CHECK(t->value(0, 1) == ossia::value{1539435367});
+    }
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString path = writeFile(
+        dir, "ids.npy", npy("<i8", "(2,)", bytes<int64_t>({1539435366, 9007199254740993})));
+    NPYReader reader;
+    Progress p;
+    QString err;
+    auto t = reader.read(path, {}, p, err);
+    INFO(err.toStdString());
+    REQUIRE(t);
+    REQUIRE(t->columns[0].exact >= 0);
+    CHECK(detail::cellText(*t, 0, 0) == "1539435366");
+    // Past 2^53, where a double holds every other integer only: as written
+    CHECK(*t->exact(0, 1) == 9007199254740993);
+    CHECK(detail::cellText(*t, 0, 1) == "9007199254740993");
+    for(auto j : {json(R"([{"id":9007199254740993},{"id":-9007199254740993}])"),
+                  jsonl("{\"id\":9007199254740993}\n{\"id\":-9007199254740993}\n")})
+    {
+      REQUIRE(j->columns[0].exact >= 0);
+      CHECK(*j->exact(0, 0) == 9007199254740993);
+      CHECK(*j->exact(0, 1) == -9007199254740993);
+    }
+  }
+  SECTION("Rows reordered, kept with their exact values")
+  {
+    Recipe r;
+    r.timeColumn = 0;
+    r.order = RowOrder::Sorted;
+    auto t = csv("t,id\n2,1539435367\n1,1539435366\n3,7\n", r);
+    REQUIRE(t->columns[0].exact >= 0);
+    CHECK(t->value(0, 0) == ossia::value{1539435366});
+    CHECK(t->value(0, 1) == ossia::value{1539435367});
+    CHECK(t->value(0, 2) == ossia::value{7});
+    r.order = RowOrder::SkipLateReversed;
+    t = csv("t,id\n2,1539435367\n1,1539435366\n3,7\n", r);
+    REQUIRE(t->rows == 1);
+    CHECK(t->value(0, 0) == ossia::value{7});
+  }
+  SECTION("Demoted to text: the values as exact as an int holds")
+  {
+    auto t = csv("id\n1539435366\nabc\n");
+    REQUIRE(t->columns[0].storage == Storage::Generic);
+    CHECK(t->any(0, 0) == ossia::value{1539435366});
+  }
+  SECTION("Validity and comparison")
+  {
+    auto t = csv("id\n1539435366\n2\n");
+    REQUIRE(t->valid());
+    auto copy = std::make_shared<Table>(*t);
+    CHECK(sameContents(*t, *copy));
+    copy->exactBlocks[0].mut()[1] = 3;
+    CHECK(!sameContents(*t, *copy));
+    copy->exactBlocks[0].mut().push_back(4);
+    CHECK(!copy->valid());
+    copy = std::make_shared<Table>(*t);
+    copy->columns[0].exact = 1;
+    CHECK(!copy->valid());
+    copy = std::make_shared<Table>(*t);
+    copy->exactBlocks.push_back(std::vector<int64_t>{1, 2});
+    CHECK(!copy->valid());
+  }
+  CHECK(exactValue(int64_t(imax) + 1, ossia::val_type::INT) == ossia::value{2147483648.f});
+  CHECK(exactValue(missingInteger, ossia::val_type::INT) == ossia::value{});
 }
 
 // A quoted field of 24 MB, its quotes doubled, in a file of two rows: past a

@@ -401,6 +401,10 @@ void GpuOutputsEditor::edit(F&& f)
 
 void GpuOutputsEditor::updateSources()
 {
+  // A grid column each: a table of thousands of numbers a row shows the first
+  // ones, and those its outputs use
+  static constexpr std::size_t maxGridSources = 256;
+  static constexpr uint32_t maxGridComponents = 64;
   m_sources.clear();
   if(const auto& t = m_process.table())
   {
@@ -409,9 +413,18 @@ void GpuOutputsEditor::updateSources()
       const auto& info = t->columns[c];
       if(info.storage != Storage::Numeric)
         continue;
-      for(uint32_t k = 0; k < info.width; k++)
-        m_sources.push_back({GpuSource::Column, info.name, c, int32_t(k), 0.f});
+      for(uint32_t k = 0; k < std::min(info.width, maxGridComponents); k++)
+        if(m_sources.size() < maxGridSources)
+          m_sources.push_back({GpuSource::Column, info.name, c, int32_t(k), 0.f});
     }
+    for(const auto& o : m_process.gpuOutputs())
+      for(const auto& f : o.fields)
+        for(const auto& s : f.sources)
+          if(const int c = s.kind == GpuSource::Column ? columnOf(s, t->columns) : -1;
+             c >= 0 && std::ranges::none_of(m_sources, [&](const GpuSource& x) {
+               return x.index == c && x.component == s.component;
+             }))
+            m_sources.push_back({GpuSource::Column, t->columns[c].name, c, s.component, 0.f});
   }
   m_sources.push_back({GpuSource::Time, {}, -1, 0, 0.f});
   m_sources.push_back({GpuSource::Index, {}, -1, 0, 0.f});

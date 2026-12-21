@@ -1352,7 +1352,10 @@ Editor::Editor(ProcessModel& model, const score::DocumentContext& ctx, QWidget* 
     updatePlot();
     updateCard();
   });
-  con(model, &ProcessModel::groupsChanged, this, [this] { updatePlot(); });
+  con(model, &ProcessModel::groupsChanged, this, [this] {
+    updatePlot();
+    updateCard();
+  });
   con(model, &ProcessModel::columnUnitsChanged, this, [this] { updateCard(); });
   con(model, &ProcessModel::rangeChanged, this, [this](RowRange r) {
     m_plot->setRange(r);
@@ -1660,11 +1663,11 @@ void Editor::updateCard()
   // Its lane's colour when it has one
   QColor colour = Process::Monitoring::textColor();
   {
-    const auto out = m_model->outputColumns();
-    if(auto it = std::find(out.begin(), out.end(), column); it != out.end())
-      colour = m_plot->view().laneCount() > std::size_t(it - out.begin())
-                   ? m_plot->view().color(std::size_t(it - out.begin()))
-                   : colour;
+    // A group is one lane, a colour for each of its columns
+    const auto& view = m_plot->view();
+    for(std::size_t l = 0; l < view.laneCount(); l++)
+      if(const int part = view.partOf(l, column); part >= 0)
+        colour = view.color(l, part);
   }
 
   // A sample of at most 100000 rows: the card stays immediate

@@ -181,6 +181,17 @@ void copyCell(
   std::copy_n(v.begin(), std::min(v.size(), out.size()), out.begin());
 }
 
+//! The cell of @p row as it is, @p row in @p copied
+bool copyRow(
+    const Rows& t, std::size_t col, int64_t row, std::span<float> out,
+    int64_t* copied) noexcept
+{
+  copyCell(t, col, row, out);
+  if(copied)
+    *copied = row;
+  return true;
+}
+
 //! Linear in time between rows a and b, at time ns.
 void between(
     const Rows& t, const Span& s, std::size_t col, int64_t a, int64_t b, double ns,
@@ -209,15 +220,14 @@ int64_t gapEnd(
 
 bool cell(
     const Rows& t, const Span& s, std::size_t col, int64_t row, MissingPolicy policy,
-    std::span<float> out, int64_t maxGap, Lookback* lb) noexcept
+    std::span<float> out, int64_t maxGap, Lookback* lb, int64_t* copied) noexcept
 {
+  if(copied)
+    *copied = -1;
   if(row < s.first || row > s.last || t.column(col).storage != Storage::Numeric)
     return false;
   if(!missing(t, col, row))
-  {
-    copyCell(t, col, row, out);
-    return true;
-  }
+    return copyRow(t, col, row, out, copied);
 
   switch(policy)
   {
@@ -225,8 +235,7 @@ bool cell(
       const int64_t a = findValid(t, s, col, row - 1, -1, maxMissingScan, lb);
       if(a < 0)
         return false;
-      copyCell(t, col, a, out);
-      return true;
+      return copyRow(t, col, a, out, copied);
     }
     case MissingPolicy::Interpolate: {
       const int64_t a = findValid(t, s, col, row - 1, -1, maxMissingScan, lb);
@@ -234,9 +243,8 @@ bool cell(
         return false;
       const int64_t b = gapEnd(t, s, col, a, row + 1, maxGap);
       if(b < 0)
-        copyCell(t, col, a, out);
-      else
-        between(t, s, col, a, b, double(rowTime(t, s, row)), out);
+        return copyRow(t, col, a, out, copied);
+      between(t, s, col, a, b, double(rowTime(t, s, row)), out);
       return true;
     }
     default:
@@ -246,8 +254,11 @@ bool cell(
 
 bool sample(
     const Rows& t, const Span& s, std::size_t col, double ns, Interpolation interp,
-    MissingPolicy policy, std::span<float> out, int64_t maxGap, Lookback* lb) noexcept
+    MissingPolicy policy, std::span<float> out, int64_t maxGap, Lookback* lb,
+    int64_t* copied) noexcept
 {
+  if(copied)
+    *copied = -1;
   const auto& c = t.column(col);
   if(c.storage != Storage::Numeric || s.empty())
     return false;
@@ -267,8 +278,7 @@ bool sample(
     const int64_t a = findValid(t, s, col, i - 1, -1, maxMissingScan, lb);
     if(a < 0)
       return false;
-    copyCell(t, col, a, out);
-    return true;
+    return copyRow(t, col, a, out, copied);
   }
 
   const int64_t a = i_missing ? findValid(t, s, col, i - 1, -1, maxMissingScan, lb) : i;
@@ -280,9 +290,8 @@ bool sample(
   if(step)
   {
     if(i_missing)
-      return cell(t, s, col, i, policy, out, maxGap, lb);
-    copyCell(t, col, a, out);
-    return true;
+      return cell(t, s, col, i, policy, out, maxGap, lb, copied);
+    return copyRow(t, col, a, out, copied);
   }
 
   // Across missing rows, as cell(): at most maxGap of them
@@ -290,10 +299,7 @@ bool sample(
   if(i_missing || b > s.last || missing(t, col, b))
     b = policy == MissingPolicy::Interpolate ? gapEnd(t, s, col, a, i + 1, maxGap) : -1;
   if(b < 0)
-  {
-    copyCell(t, col, a, out);
-    return true;
-  }
+    return copyRow(t, col, a, out, copied);
 
   if(interp != Interpolation::Cubic)
   {
@@ -312,10 +318,7 @@ bool sample(
   const double t3 = double(rowTime(t, s, p3));
   const auto va = t.numeric(col, a), vb = t.numeric(col, b);
   if(tb <= ta)
-  {
-    copyCell(t, col, a, out);
-    return true;
-  }
+    return copyRow(t, col, a, out, copied);
   const double h = tb - ta;
   const double u = std::clamp((ns - ta) / h, 0., 1.);
   const bool before = ta > t0;

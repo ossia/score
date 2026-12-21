@@ -795,9 +795,30 @@ void appendFlat(const ParquetLeaf& l, const ColumnChunk& c, int64_t take, Column
       switch(l.phys)
       {
         case CARQUET_PHYSICAL_INT32:
-          return appendDense<int32_t>(l, c, take, col.flat, col.wide);
-        case CARQUET_PHYSICAL_INT64:
-          return appendDense<int64_t>(l, c, take, col.flat, col.wide);
+        case CARQUET_PHYSICAL_INT64: {
+          const auto base = col.flat.size();
+          if(l.phys == CARQUET_PHYSICAL_INT32)
+            appendDense<int32_t>(l, c, take, col.flat, col.wide);
+          else
+            appendDense<int64_t>(l, c, take, col.flat, col.wide);
+          // Integers float32 does not hold, not scaled: exactly too. The
+          // values of the present rows, in order.
+          if(l.scale == 1. && l.plan.integral)
+          {
+            std::vector<int64_t> ints(std::size_t(std::max<int64_t>(take, 0)));
+            int64_t k = 0;
+            for(int64_t i = 0; i < take; i++)
+            {
+              std::optional<int64_t> v;
+              if(c.defs[i] == l.maxDef)
+                v = integerAt(l, vals, k++);
+              ints[i] = v ? *v : missingInteger;
+            }
+            ColumnarTable::keepExact(
+                col, base, take, [&ints](int64_t i) { return ints[i]; });
+          }
+          return;
+        }
         case CARQUET_PHYSICAL_FLOAT:
           return appendDense<float>(l, c, take, col.flat, col.wide);
         case CARQUET_PHYSICAL_DOUBLE:

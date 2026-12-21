@@ -1445,6 +1445,64 @@ TEST_CASE("Dataset process: grouping is one undo step", "[dataset][serialization
   });
 }
 
+// Integers float32 does not hold, embedded: saved exactly in both encodings,
+// as JSON arrays and as base64.
+TEST_CASE("Dataset table: exact integers round trip", "[dataset][serialization][exact]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    for(int rows : {3, 5000})
+    {
+      INFO("rows: " << rows);
+      TableBuilder b{2};
+      b.setName(0, "id");
+      b.setName(1, "x");
+      for(int r = 0; r < rows; r++)
+      {
+        b.time(int64_t(r) * 1'000'000);
+        if(r == 1)
+          b.missing(0);
+        else
+          b.number(0, 1539435366. + r, true);
+        b.number(1, r * 0.5, false);
+        b.endRow();
+      }
+      auto t = b.finalize();
+      REQUIRE(t->columns[0].exact == 0);
+
+      JSONReader r;
+      serializeTable(r, *t);
+      const QByteArray json = r.toByteArray();
+      CHECK(json.contains("\"Exact\":0"));
+      auto back = deserializeTable(readJson(json));
+      REQUIRE(back);
+      CHECK(sameContents(*t, *back));
+      CHECK(back->value(0, 2) == ossia::value{1539435368});
+      CHECK(!back->value(0, 1).valid());
+
+      QByteArray bytes;
+      {
+        DataStreamReader w{&bytes};
+        serializeTable(w, *t);
+      }
+      DataStreamWriter rd{bytes};
+      auto back2 = deserializeTable(rd);
+      REQUIRE(back2);
+      CHECK(sameContents(*t, *back2));
+      CHECK(back2->value(0, rows - 1) == ossia::value{int(1539435366 + rows - 1)});
+    }
+    // An exact column whose block is missing: no table
+    TableBuilder b{1};
+    b.number(0, 1539435366., true);
+    b.endRow();
+    auto t = b.finalize();
+    JSONReader r;
+    serializeTable(r, *t);
+    QByteArray json = r.toByteArray();
+    json.replace("\"Exact\":[", "\"Other\":[");
+    CHECK(!deserializeTable(readJson(json)));
+  });
+}
+
 TEST_CASE("Dataset process: the Time outlet as in the file is saved", "[dataset][serialization]")
 {
   score::test::run_in_app([](const score::GUIApplicationContext& ctx) {

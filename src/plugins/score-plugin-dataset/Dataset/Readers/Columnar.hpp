@@ -117,6 +117,12 @@ public:
     std::vector<ossia::value> gen;
     //! Integers beyond int32 seen: the column is emitted as float
     bool wide{};
+    //! Integers beyond float32 seen: their exact values, one per row
+    //! (keepExact, Table::exactBlocks)
+    std::vector<int64_t> exact;
+    bool exactOn{};
+    //! A value that has no exact integer: none kept
+    bool exactLost{};
     //! The table's: what texts, lists and other values hold, charged by
     //! the reader before they are made (ColumnarTable::budget())
     detail::DecodeBudget* budget{};
@@ -124,6 +130,52 @@ public:
     //! Room for @p bytes more; false past the memory budget
     bool charge(int64_t bytes) noexcept { return !budget || budget->charge(bytes); }
   };
+
+  /**
+   * @brief After the floats of the rows [base, base + n) of a Number column
+   * were appended from integers, `get(i)` the integer of the row base + i
+   * (missing rows NaN in the floats): keeps them exactly once one does not
+   * survive float32. A column that gets rows another way loses them at
+   * finish().
+   */
+  template <typename Get>
+  static void keepExact(Column& c, std::size_t base, int64_t n, Get get)
+  {
+    // Not on yet: the rows before are its floats, taken when it turns on
+    if(c.info.width != 1 || !c.plan.integral || c.exactLost
+       || (c.exactOn && c.exact.size() != base))
+      return;
+    if(!c.exactOn)
+    {
+      bool beyond = false;
+      for(int64_t i = 0; i < n && !beyond; i++)
+        beyond = !ossia::safe_isnan(c.flat[base + i]) && beyondFloat(int64_t(get(i)));
+      if(!beyond)
+        return;
+      // The rows before: whole numbers float32 holds, or missing
+      c.exact.reserve(c.flat.capacity());
+      for(std::size_t r = 0; r < base; r++)
+        c.exact.push_back(ossia::safe_isnan(c.flat[r]) ? missingInteger : int64_t(c.flat[r]));
+      c.exactOn = true;
+    }
+    for(int64_t i = 0; i < n; i++)
+    {
+      if(ossia::safe_isnan(c.flat[base + i]))
+      {
+        c.exact.push_back(missingInteger);
+        continue;
+      }
+      const int64_t v = get(i);
+      if(v == missingInteger)
+      {
+        c.exact = {};
+        c.exactOn = false;
+        c.exactLost = true;
+        return;
+      }
+      c.exact.push_back(v);
+    }
+  }
 
   //! The column that a cell of @p plan goes to.
   std::size_t addColumn(const ColumnPlan& plan, std::string name, std::string unit);

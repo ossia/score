@@ -215,7 +215,9 @@ private:
   //! only the numeric columns between two rows, for a tick without a row.
   void emitAt(double ns, int64_t frame, bool interpolatedOnly) noexcept;
   void writeColumn(Out& o, int64_t row, int64_t frame) noexcept;
-  void writeNumeric(Out& o, std::span<const float> v, int64_t frame) noexcept;
+  //! The floats @p v of a cell; @p row: the row they are the cell of, sent
+  //! exactly when the column has exact values; -1: between rows
+  void writeNumeric(Out& o, std::span<const float> v, int64_t frame, int64_t row) noexcept;
   void writeGroup(Out& o, int64_t row, int64_t frame) noexcept;
   void writeVector(Out& o, int64_t frame) noexcept;
   ossia::value rowValue(int64_t row) const;

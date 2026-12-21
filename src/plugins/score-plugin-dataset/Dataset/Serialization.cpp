@@ -186,6 +186,8 @@ void serializeTable(JSONReader& r, const Table& t)
     r.obj["Type"] = int(c.type);
     r.obj["Width"] = c.width;
     r.obj["Offset"] = c.offset;
+    if(c.exact >= 0)
+      r.obj["Exact"] = c.exact;
     r.stream.EndObject();
   }
   r.stream.EndArray();
@@ -219,6 +221,15 @@ void serializeTable(JSONReader& r, const Table& t)
     r.stream.EndArray();
   }
   r.stream.EndArray();
+
+  if(!t.exactBlocks.empty())
+  {
+    r.stream.Key("Exact");
+    r.stream.StartArray();
+    for(const auto& e : t.exactBlocks)
+      writeBlock(r, e.get(), small);
+    r.stream.EndArray();
+  }
   r.stream.EndObject();
 }
 
@@ -260,6 +271,7 @@ std::shared_ptr<Table> deserializeTable(const rapidjson::Value& v)
       return {};
     score::parseJsonField(cw.obj, "Name", name);
     score::parseJsonField(cw.obj, "Unit", unit);
+    score::parseJsonField(cw.obj, "Exact", c.exact);
     c.name = name.toStdString();
     c.unit = unit.toStdString();
     c.storage = Storage(storage);
@@ -322,6 +334,20 @@ std::shared_ptr<Table> deserializeTable(const rapidjson::Value& v)
     }
   }
 
+  if(auto exact = obj.tryGet("Exact"))
+  {
+    if(!exact->obj.IsArray())
+      return {};
+    t->exactBlocks.reserve(exact->obj.Size());
+    for(const auto& ev : exact->obj.GetArray())
+    {
+      std::vector<int64_t> v;
+      if(!readBlock(ev, v))
+        return {};
+      t->exactBlocks.emplace_back(std::move(v));
+    }
+  }
+
   if(!t->valid())
     return {};
   // Not saved: the document parser does not read doubles back exactly
@@ -343,7 +369,7 @@ void serializeTable(DataStreamReader& r, const Table& t)
     s.writeRawData(reinterpret_cast<const char*>(&c.min), sizeof(float));
     s.writeRawData(reinterpret_cast<const char*>(&c.max), sizeof(float));
     s.writeRawData(reinterpret_cast<const char*>(&c.mean), sizeof(double));
-    s << qint64(c.nonFinite);
+    s << qint64(c.nonFinite) << qint32(c.exact);
   }
 
   s << quint32(t.numericBlocks.size());
@@ -364,6 +390,10 @@ void serializeTable(DataStreamReader& r, const Table& t)
     for(const auto& v : g)
       r.stream() << v;
   }
+
+  s << quint32(t.exactBlocks.size());
+  for(const auto& e : t.exactBlocks)
+    writeRaw(s, e.get());
   r.insertDelimiter();
 }
 
@@ -395,11 +425,13 @@ std::shared_ptr<Table> deserializeTable(DataStreamWriter& w)
       qint8 storage{}, type{};
       quint32 width{}, offset{};
       qint64 non_finite{};
+      qint32 exact{-1};
       s >> c.name >> c.unit >> storage >> type >> width >> offset;
       s.readRawData(reinterpret_cast<char*>(&c.min), sizeof(float));
       s.readRawData(reinterpret_cast<char*>(&c.max), sizeof(float));
       s.readRawData(reinterpret_cast<char*>(&c.mean), sizeof(double));
-      s >> non_finite;
+      s >> non_finite >> exact;
+      c.exact = exact;
       if(storage < 0 || storage > 2 || !validType(type))
       {
         ok = false;
@@ -468,6 +500,20 @@ std::shared_ptr<Table> deserializeTable(DataStreamWriter& w)
       if(!ok)
         break;
     }
+  }
+
+  quint32 nexact{};
+  if(ok)
+  {
+    s >> nexact;
+    ok = bounded(nexact, 8);
+  }
+  if(ok)
+  {
+    t->exactBlocks.resize(nexact);
+    for(auto& e : t->exactBlocks)
+      if(!(ok = readRaw(s, e)))
+        break;
   }
 
   // checkDelimiter() breaks into the debugger on a mismatch: only check it

@@ -356,7 +356,12 @@ void assignOffsets(std::vector<ColumnInfo>& columns) noexcept
 void prepareChunk(const Table& schema, int64_t count, Table& out)
 {
   if(out.columns.size() != schema.columns.size())
+  {
     out.columns = schema.columns;
+    // A chunk holds floats only: a streamed table keeps no exact integers
+    for(auto& c : out.columns)
+      c.exact = -1;
+  }
   out.rows = count;
   out.rate = schema.rate;
 
@@ -587,6 +592,9 @@ StreamPtr BlockRowSource::index(
     if(!stats)
     {
       schema.columns = t->columns;
+      // Not kept for a streamed table (Table::exactBlocks)
+      for(auto& c : schema.columns)
+        c.exact = -1;
       schema.rate = t->rate;
       floats.assign(t->columns.size(), 0);
       stats.emplace(schema.columns);

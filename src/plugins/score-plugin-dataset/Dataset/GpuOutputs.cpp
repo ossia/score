@@ -623,6 +623,8 @@ struct ComponentReader
 {
   GpuSource::Kind kind{};
   const float* base{};
+  //! A column of exact integers (Table::exactBlocks): read by integer fields
+  const int64_t* exact{};
   int64_t width{};
   float constant{};
 
@@ -645,12 +647,14 @@ struct ComponentReader
 
 ComponentReader readerOf(const PackRows& t, const GpuComponent& c) noexcept
 {
-  ComponentReader r{c.kind, nullptr, 0, c.constant};
+  ComponentReader r{c.kind, nullptr, nullptr, 0, c.constant};
   if(c.kind == GpuSource::Column)
   {
     const auto& col = (*t.columns)[c.column];
     r.base = t.cells->numericBlocks[col.offset].data() + c.component;
     r.width = col.width;
+    if(col.exact >= 0 && std::size_t(col.exact) < t.cells->exactBlocks.size())
+      r.exact = t.cells->exactBlocks[col.exact].data();
   }
   return r;
 }
@@ -687,6 +691,22 @@ void writeScalar(char* dst, float v, GpuScalar t, float min, float max) noexcept
       std::memcpy(dst, &i, 4);
       break;
     }
+  }
+}
+
+//! An exact integer as an I32 or U32 field holds it: saturated
+void writeInteger(char* dst, int64_t v, GpuScalar t) noexcept
+{
+  if(t == GpuScalar::U32)
+  {
+    const auto u = uint32_t(std::clamp<int64_t>(v, 0, std::numeric_limits<uint32_t>::max()));
+    std::memcpy(dst, &u, 4);
+  }
+  else
+  {
+    const auto i = int32_t(std::clamp<int64_t>(
+        v, std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max()));
+    std::memcpy(dst, &i, 4);
   }
 }
 
@@ -768,10 +788,19 @@ void writeField(const PackRows& t, const FieldPlan& p, int64_t row, char* elt) n
     std::memcpy(elt + f.offset, src, p.readers.size() * 4);
     return;
   }
+  const bool integer = f.type == GpuScalar::I32 || f.type == GpuScalar::U32;
   for(std::size_t k = 0; k < p.readers.size(); k++)
   {
     const auto& c = f.components[k];
-    writeScalar(elt + p.offsets[k], p.readers[k](t, row), f.type, c.min, c.max);
+    const auto& r = p.readers[k];
+    // Integers float32 does not hold: their exact value, not its float
+    if(integer && r.exact)
+      if(const int64_t e = r.exact[row - t.cellsFirst]; e != missingInteger)
+      {
+        writeInteger(elt + p.offsets[k], e, f.type);
+        continue;
+      }
+    writeScalar(elt + p.offsets[k], r(t, row), f.type, c.min, c.max);
   }
 }
 

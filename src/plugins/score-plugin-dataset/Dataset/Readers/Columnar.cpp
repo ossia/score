@@ -256,7 +256,7 @@ int64_t heldBytes(
   for(const auto& c : cols)
     n += int64_t(
         (c.flat.size() + c.values.size()) * sizeof(float)
-        + c.offsets.size() * sizeof(uint64_t)
+        + c.offsets.size() * sizeof(uint64_t) + c.exact.size() * sizeof(int64_t)
         + c.gen.size() * sizeof(ossia::value));
   return n;
 }
@@ -384,6 +384,10 @@ TablePtr ColumnarTable::finish(double rate, QString& error)
         {
           case Storage::Numeric:
             keepRows(c.flat, m_timeMissing, c.info.width);
+            if(c.exactOn && c.exact.size() == std::size_t(rows))
+              keepRows(c.exact, m_timeMissing, 1);
+            else
+              c.exact.clear();
             break;
           case Storage::Generic:
             keepRows(c.gen, m_timeMissing, 1);
@@ -472,6 +476,13 @@ TablePtr ColumnarTable::finish(double rate, QString& error)
         if(info.type == ossia::val_type::INT && c.wide)
           info.type = ossia::val_type::FLOAT;
         info.offset = t->numericBlocks.size();
+        // Only when every row went through keepExact
+        if(c.exactOn && info.width == 1 && c.exact.size() == c.flat.size()
+           && (info.type == ossia::val_type::INT || info.type == ossia::val_type::FLOAT))
+        {
+          info.exact = int32_t(t->exactBlocks.size());
+          t->exactBlocks.push_back(std::move(c.exact));
+        }
         t->numericBlocks.push_back(std::move(c.flat));
         break;
       case Storage::Ragged:
