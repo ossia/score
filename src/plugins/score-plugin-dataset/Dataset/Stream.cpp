@@ -307,6 +307,8 @@ int64_t Stream::rowBytes() const noexcept
     {
       case Storage::Numeric:
         b += int64_t(c.width) * int64_t(sizeof(float));
+        if(c.exact >= 0)
+          b += int64_t(sizeof(int64_t));
         break;
       case Storage::Ragged:
         b += int64_t(sizeof(uint64_t)) + 16 * int64_t(sizeof(float));
@@ -356,22 +358,19 @@ void assignOffsets(std::vector<ColumnInfo>& columns) noexcept
 void prepareChunk(const Table& schema, int64_t count, Table& out)
 {
   if(out.columns.size() != schema.columns.size())
-  {
     out.columns = schema.columns;
-    // A chunk holds floats only: a streamed table keeps no exact integers
-    for(auto& c : out.columns)
-      c.exact = -1;
-  }
   out.rows = count;
   out.rate = schema.rate;
 
-  std::size_t numeric = 0, ragged = 0, generic = 0;
+  std::size_t numeric = 0, ragged = 0, generic = 0, exact = 0;
   for(const auto& c : schema.columns)
   {
     switch(c.storage)
     {
       case Storage::Numeric:
         numeric = std::max<std::size_t>(numeric, c.offset + 1);
+        if(c.exact >= 0)
+          exact = std::max<std::size_t>(exact, std::size_t(c.exact) + 1);
         break;
       case Storage::Ragged:
         ragged = std::max<std::size_t>(ragged, c.offset + 1);
@@ -382,6 +381,7 @@ void prepareChunk(const Table& schema, int64_t count, Table& out)
     }
   }
   out.numericBlocks.resize(numeric);
+  out.exactBlocks.resize(exact);
   out.ragged.resize(ragged);
   out.generic.resize(generic);
 
@@ -393,6 +393,8 @@ void prepareChunk(const Table& schema, int64_t count, Table& out)
         auto& v = out.numericBlocks[c.offset].mut();
         v.clear();
         resizeMissing(v, std::size_t(count) * c.width);
+        if(c.exact >= 0)
+          out.exactBlocks[c.exact].mut().assign(std::size_t(count), missingInteger);
         break;
       }
       case Storage::Ragged: {
@@ -501,6 +503,16 @@ bool BlockRowSource::read(int64_t first, int64_t count, Table& out, QString& err
           const float* p = t->numericBlocks[s.offset].data() + from * s.width;
           std::copy_n(
               p, n * d.width, out.numericBlocks[d.offset].mut().data() + at * d.width);
+          if(d.exact >= 0)
+          {
+            // A block of whole numbers float32 holds has none: they are its floats
+            int64_t* e = out.exactBlocks[d.exact].mut().data() + at;
+            if(s.exact >= 0)
+              std::copy_n(t->exactBlocks[s.exact].data() + from, n, e);
+            else
+              for(int64_t r = 0; r < n; r++)
+                e[r] = ossia::safe_isfinite(p[r]) ? int64_t(p[r]) : missingInteger;
+          }
           break;
         }
         case Storage::Ragged: {
@@ -548,6 +560,11 @@ StreamPtr BlockRowSource::index(
     times.reserve(std::min(
         {totalRows, limit, detail::decodeLimit() / int64_t(sizeof(int64_t))}));
   std::vector<uint8_t> floats;
+  //! Columns with exact integers in a block (Table::exactBlocks)
+  std::vector<uint8_t> exact;
+  //! Columns with, in a block without exact integers, a number past those
+  //! that float32 holds
+  std::vector<uint8_t> rounded;
   bool hasTime = false;
 
   int64_t rows = 0;
@@ -592,11 +609,10 @@ StreamPtr BlockRowSource::index(
     if(!stats)
     {
       schema.columns = t->columns;
-      // Not kept for a streamed table (Table::exactBlocks)
-      for(auto& c : schema.columns)
-        c.exact = -1;
       schema.rate = t->rate;
       floats.assign(t->columns.size(), 0);
+      exact.assign(t->columns.size(), 0);
+      rounded.assign(t->columns.size(), 0);
       stats.emplace(schema.columns);
       hasTime = !t->time.empty();
     }
@@ -611,7 +627,15 @@ StreamPtr BlockRowSource::index(
       auto& sc = schema.columns[c];
       if(ty == ossia::val_type::FLOAT && sc.storage == Storage::Numeric)
         floats[c] = 1;
-      else if(sc.storage == Storage::Generic && ty != sc.type)
+      if(t->columns[c].exact >= 0)
+        exact[c] = 1;
+      else if(
+          sc.storage == Storage::Numeric && ossia::safe_isfinite(t->columns[c].min)
+          && ossia::safe_isfinite(t->columns[c].max)
+          && std::max(std::abs(t->columns[c].min), std::abs(t->columns[c].max))
+                 > float(int64_t(1) << 24))
+        rounded[c] = 1;
+      if(sc.storage == Storage::Generic && ty != sc.type)
         sc.type = ossia::val_type::NONE;
     }
     if(hasTime)
@@ -655,9 +679,17 @@ StreamPtr BlockRowSource::index(
   schema.rows = rows;
   if(stats)
   {
+    int32_t exactBlocks = 0;
     for(std::size_t c = 0; c < schema.columns.size(); c++)
-      if(floats[c] && schema.columns[c].type == ossia::val_type::INT)
-        schema.columns[c].type = ossia::val_type::FLOAT;
+    {
+      auto& sc = schema.columns[c];
+      if(floats[c] && sc.type == ossia::val_type::INT)
+        sc.type = ossia::val_type::FLOAT;
+      // Exact in every block that has them: read() takes the others' floats.
+      // Not when those are not exact either (a value past int64 among them),
+      // as when the file is read whole.
+      sc.exact = exact[c] && !rounded[c] && sc.storage == Storage::Numeric && sc.width == 1 ? exactBlocks++ : -1;
+    }
     stats->finish(schema.columns, s->overview);
   }
   if(hasTime)

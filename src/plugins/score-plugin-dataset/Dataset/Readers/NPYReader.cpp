@@ -450,10 +450,23 @@ public:
       return false;
     for(std::size_t k = 0; k < cols.size(); k++)
     {
-      auto& dst = out.numericBlocks[layout.columns[k].offset].mut();
+      const auto& info = layout.columns[k];
+      auto& dst = out.numericBlocks[info.offset].mut();
       const char* p = m_bytes.data() + cols[k] * header.size;
-      for(int64_t r = 0; r < count; r++, p += row_bytes)
-        dst[r] = float(element(header, p).d);
+      if(info.exact >= 0)
+      {
+        // Integers float32 does not hold: exactly too
+        auto& ex = out.exactBlocks[info.exact].mut();
+        for(int64_t r = 0; r < count; r++, p += row_bytes)
+        {
+          const auto e = element(header, p);
+          dst[r] = float(e.d);
+          ex[r] = e.integral ? e.i : missingInteger;
+        }
+      }
+      else
+        for(int64_t r = 0; r < count; r++, p += row_bytes)
+          dst[r] = float(element(header, p).d);
     }
     return true;
   }
@@ -578,6 +591,7 @@ StreamPtr NPYReader::openStream(
     schema.rows = rows;
     schema.rate = recipe.rate > 0. ? recipe.rate : 1.;
     schema.columns = std::move(columns);
+    int32_t exactBlocks = 0;
     for(std::size_t k = 0; k < cols.size(); k++)
     {
       auto& info = schema.columns[k];
@@ -587,6 +601,11 @@ StreamPtr NPYReader::openStream(
                   : (rows > 0 && integral[k] && maxAbs[k] <= int_max)
                       ? ossia::val_type::INT
                       : ossia::val_type::FLOAT;
+      // Integers float32 does not all hold: kept exactly as well, as a table
+      // read whole keeps them (Table::exactBlocks)
+      if(rows > 0 && h.kind != Kind::Bool && h.kind != Kind::Float && integral[k]
+         && maxAbs[k] > double(int64_t(1) << 24))
+        info.exact = exactBlocks++;
     }
     assignOffsets(schema.columns);
     stats.finish(schema.columns, s->overview);

@@ -83,10 +83,14 @@ struct Rows
   }
 
   //! The exact value of a cell of an integer column that has them
-  //! (Table::exactBlocks); nullptr otherwise, and for a streamed table.
+  //! (Table::exactBlocks); nullptr otherwise, and when the row is not loaded.
   const int64_t* exact(std::size_t col, int64_t row) const noexcept
   {
-    return full ? full->exact(col, row) : nullptr;
+    if(full)
+      return full->exact(col, row);
+    if(auto c = chunkOf(row))
+      return c->data.exact(col, row - c->first);
+    return nullptr;
   }
 
   //! A ragged cell; empty when the row is not loaded.

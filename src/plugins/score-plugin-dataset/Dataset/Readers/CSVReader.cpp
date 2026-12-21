@@ -892,7 +892,11 @@ public:
         if(info.storage == Storage::Numeric)
         {
           if(num)
+          {
             out.numericBlocks[info.offset].mut()[r] = float(v);
+            if(info.exact >= 0 && ossia::safe_isfinite(v))
+              out.exactBlocks[info.exact].mut()[r] = int64_t(v);
+          }
         }
         else
         {
@@ -1118,6 +1122,7 @@ StreamPtr CSVReader::openStream(
     schema.rows = rows;
     schema.rate = recipe.rate > 0. ? recipe.rate : 1.;
     schema.columns.resize(cols.size());
+    int32_t exactBlocks = 0;
     for(std::size_t k = 0; k < cols.size(); k++)
     {
       auto& info = schema.columns[k];
@@ -1135,9 +1140,14 @@ StreamPtr CSVReader::openStream(
         constexpr double int_max = std::numeric_limits<int32_t>::max();
         info.storage = Storage::Numeric;
         info.width = 1;
-        info.type = (kd.number && kd.integral && kd.maxAbs <= int_max)
-                        ? ossia::val_type::INT
-                        : ossia::val_type::FLOAT;
+        // Past int64 they are not whole numbers to TableBuilder either
+        const bool whole = kd.number && kd.integral && kd.maxAbs < 9.2e18;
+        info.type = (whole && kd.maxAbs <= int_max) ? ossia::val_type::INT
+                                                    : ossia::val_type::FLOAT;
+        // Whole numbers float32 does not all hold: kept exactly as well, as
+        // a table read whole keeps them (Table::exactBlocks)
+        if(whole && kd.maxAbs > double(int64_t(1) << 24))
+          info.exact = exactBlocks++;
       }
     }
     assignOffsets(schema.columns);
