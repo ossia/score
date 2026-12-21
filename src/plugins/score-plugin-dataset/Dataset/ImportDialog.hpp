@@ -34,9 +34,8 @@ class Segmented;
  * the rows, columns and times that will be read; a second line warns when the
  * duration is unlikely (under a second, over an hour) or rows are malformed.
  * The settings are one form: the table, how the file is parsed, the time
- * (the rate only where it applies), the order of the rows (a file over
- * Settings > Data > "Ask to sort files over" starts in file order) and the
- * storage.
+ * (the rate only where it applies), the order of the rows (By time to start
+ * with, whatever the size of the file) and the storage.
  *
  * The widgets have object names ("part", "preview", "summary",
  * "summaryWarning", "delimiter", "header", "skipRows", "timeColumn", "timeUnit",
@@ -198,11 +197,6 @@ RowOrder chosenRowOrder(const QComboBox& order, const QCheckBox& reverse);
 SCORE_PLUGIN_DATASET_EXPORT
 void showRowOrder(RowOrder o, QComboBox& order, QCheckBox& reverse);
 
-//! The file is over Settings > Data > "Ask to sort files over": its rows are
-//! sorted by time only if the user says so.
-SCORE_PLUGIN_DATASET_EXPORT
-bool sortIsAsked(const QString& path);
-
 //! Part @p i of @p p as a user chooses it: its name, then what it holds when
 //! the reader says ("/strain/Strain (131,072 rows, float64)").
 SCORE_PLUGIN_DATASET_EXPORT
@@ -218,14 +212,6 @@ QString timeUnitName(TimeUnit u);
 //! The buttons are named "embedNewFile" and "linkNewFile".
 SCORE_PLUGIN_DATASET_EXPORT
 std::optional<bool> askEmbedNewFile(const QString& file, QWidget* parent = nullptr);
-
-//! A file with a time column, over the size of Settings > Data > "Ask before
-//! sorting files over", whose recipe sorts its rows: asks whether to sort
-//! them, which reads it whole; declined, or without a window to ask in, the
-//! rows are as stored (RowOrder). The buttons are named "sortRows" and
-//! "keepRowsAsStored".
-SCORE_PLUGIN_DATASET_EXPORT
-void askSortLargeFile(Recipe& r, const QString& path, QWidget* parent = nullptr);
 
 //! A file to embed is larger than the memory budget: it is linked, and the
 //! message log says so.

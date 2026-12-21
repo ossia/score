@@ -21,7 +21,6 @@ Presenter::Presenter(Model& m, View& v, QObject* parent)
   SETTINGS_PRESENTER(ShowImportDialog);
   SETTINGS_PRESENTER(MemoryBudget);
   SETTINGS_PRESENTER(InMemoryFiles);
-  SETTINGS_PRESENTER(SortQuestion);
 }
 
 QString Presenter::settingsName()

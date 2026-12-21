@@ -120,9 +120,8 @@ std::optional<Probe> probeOnWorker(const Reader& reader, const QString& file, QS
 //! decide. Nothing when it cannot be read or the user cancels.
 //! The probe runs on a worker: when the dialog is always shown it opens at
 //! once, "Reading...", and shows the file once read.
-//! The dialog asks the order of the rows of a large file and, for a new
-//! Dataset or one that embeds its table, the storage. Without it, a large
-//! file is asked about in a question of its own (askSortLargeFile), and the
+//! The dialog asks the order of the rows and, for a new Dataset or one that
+//! embeds its table, the storage. Without it, the rows are by time, and the
 //! storage for an embedded Dataset is left to the caller (askEmbedNewFile).
 std::optional<Import> chooseImport(
     const Reader& reader, const QString& file, const score::DocumentContext& ctx,
@@ -185,8 +184,6 @@ std::optional<Import> chooseImport(
     ImportDialog dialog{reader, file, std::move(*probe), res.embed};
     return fromDialog(dialog);
   }
-  // A large file is sorted only if the user says so
-  askSortLargeFile(res.recipe, file);
   return res;
 }
 }

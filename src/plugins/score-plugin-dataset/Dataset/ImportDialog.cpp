@@ -1,6 +1,5 @@
 #include "ImportDialog.hpp"
 
-#include <score/application/ApplicationContext.hpp>
 #include <score/model/Skin.hpp>
 #include <score/tools/ThreadPool.hpp>
 
@@ -33,7 +32,6 @@
 #include <QVBoxLayout>
 
 #include <Dataset/Segmented.hpp>
-#include <Dataset/Settings/Model.hpp>
 #include <Dataset/Units.hpp>
 
 #include <cmath>
@@ -68,43 +66,6 @@ std::optional<bool> askEmbedNewFile(const QString& file, QWidget* parent)
   if(box.clickedButton() == link)
     return false;
   return std::nullopt;
-}
-
-bool sortIsAsked(const QString& path)
-{
-  auto* settings = score::AppContext().findSettings<Settings::Model>();
-  const int64_t above
-      = settings ? settings->sortQuestionBytes()
-                 : int64_t(Settings::defaultSortQuestionMiB) << 20;
-  return QFileInfo{path}.size() > above;
-}
-
-void askSortLargeFile(Recipe& r, const QString& path, QWidget* parent)
-{
-  if(r.timeColumn < 0 || r.order != RowOrder::Sorted || !sortIsAsked(path))
-    return;
-  const int64_t size = QFileInfo{path}.size();
-  r.order = RowOrder::AsStored;
-  if(!qobject_cast<QApplication*>(qApp))
-    return;
-
-  const QLocale loc;
-  QMessageBox box{parent};
-  box.setIcon(QMessageBox::Question);
-  box.setWindowTitle(QObject::tr("Sort rows"));
-  box.setText(QObject::tr("Sort %1 (%2) by time?")
-                  .arg(QFileInfo{path}.fileName(), loc.formattedDataSize(size)));
-  box.setInformativeText(
-      QObject::tr("Sorting reads the whole file first. Can be changed later in the editor."));
-  auto* sort = box.addButton(QObject::tr("Sort by time"), QMessageBox::AcceptRole);
-  sort->setObjectName(QStringLiteral("sortRows"));
-  auto* keep = box.addButton(QObject::tr("Keep file order"), QMessageBox::RejectRole);
-  keep->setObjectName(QStringLiteral("keepRowsAsStored"));
-  box.setDefaultButton(keep);
-  box.setEscapeButton(keep);
-  box.exec();
-  if(box.clickedButton() == sort)
-    r.order = RowOrder::Sorted;
 }
 
 void warnLinkedNotEmbedded(const QString& file, int64_t size, int64_t budget)
@@ -451,18 +412,14 @@ void ImportDialog::build(Probe probe, bool embed)
   m_rate->setValue(m_probe.suggested.rate > 0. ? m_probe.suggested.rate : 1.);
   m_form->addRow(tr("Rate"), m_rate);
 
-  // A large file is sorted only if asked here: sorting reads it whole
+  // Always asked here, By time to start with: sorting reads the whole file,
+  // File order is one choice away
   m_order = new QComboBox{this};
   m_order->setObjectName(QStringLiteral("order"));
   addRowOrders(*m_order);
   m_reverse = new QCheckBox{this};
   setupReverseRows(*m_reverse);
-  {
-    RowOrder order = m_probe.suggested.order;
-    if(order == RowOrder::Sorted && sortIsAsked(m_path))
-      order = RowOrder::AsStored;
-    showRowOrder(order, *m_order, *m_reverse);
-  }
+  showRowOrder(m_probe.suggested.order, *m_order, *m_reverse);
   m_form->addRow(tr("Order"), m_order);
   m_form->addRow(QString{}, m_reverse);
 
@@ -660,9 +617,6 @@ ImportDialog::Summary ImportDialog::summary() const
   }
 
   QStringList parts;
-  // Large enough to be sorted only if asked: the size says why
-  if(sortIsAsked(m_path))
-    parts << QLocale{}.formattedDataSize(bytes);
   if(s.rows >= 0)
     parts << (s.estimated ? tr("about %1 rows") : tr("%1 rows")).arg(s.rows);
   parts << (s.columns == 1 ? tr("1 column") : tr("%1 columns").arg(s.columns));

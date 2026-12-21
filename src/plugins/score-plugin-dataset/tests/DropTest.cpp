@@ -1804,15 +1804,11 @@ TEST_CASE("Dataset drop on a node: the process gone during the probe, nothing do
   });
 }
 
-// A dropped file with a time column over Settings > Data > "Ask before
-// sorting files over": asked whether to sort its rows; declined (or closed),
-// as stored. Under it: sorted, not asked.
-TEST_CASE("Dataset drop: a large file is sorted only if asked", "[dataset][drop][order]")
+// Without the import dialog, a file with a time column plays by time,
+// whatever its size: no question is asked, no size decides.
+TEST_CASE("Dataset drop: a file plays by time whatever its size, unasked", "[dataset][drop][order]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
-    auto& settings = ctx.settings<Settings::Model>();
-    const int above = settings.getSortQuestion();
-    settings.setSortQuestion(1);
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     auto* doc = new_document(ctx);
@@ -1825,72 +1821,40 @@ TEST_CASE("Dataset drop: a large file is sorted only if asked", "[dataset][drop]
     const QString big = canonical(dir.path()) + "/big.csv";
     write_file(big, text);
     REQUIRE(QFileInfo{big}.size() > (int64_t(1) << 20));
-
-    for(const auto& [button, order] :
-        {std::pair{QString{"sortRows"}, RowOrder::Sorted},
-         std::pair{QString{"keepRowsAsStored"}, RowOrder::AsStored},
-         std::pair{QString{}, RowOrder::AsStored}})
-    {
-      INFO("answer: " << button.toStdString());
-      // The question, not the progress of the reads around it
-      QString asked;
-      QTimer answer;
-      answer.setInterval(10);
-      QObject::connect(&answer, &QTimer::timeout, [&] {
-        auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-        if(!box)
-          return;
-        answer.stop();
-        asked = box->text();
-        if(auto* b = button.isEmpty() ? nullptr : box->findChild<QAbstractButton*>(button))
-          b->click();
-        else
-          box->close();
-      });
-      answer.start();
-      const auto res = drop(*doc, big);
-      CHECK(asked.startsWith("Sort big.csv (1"));
-      REQUIRE(res.datasets == 1);
-      CHECK(res.dataset->recipe().order == order);
-      REQUIRE(waitFor([&] { return ready(*res.dataset); }));
-      CHECK(res.dataset->table()->rows == 100'000);
-      if(order == RowOrder::Sorted)
-        CHECK(res.dataset->table()->time[999] > res.dataset->table()->time[998]);
-      else
-        CHECK(res.dataset->table()->time[999] == res.dataset->table()->time[998]);
-    }
-
     const QString small = canonical(dir.path()) + "/small.csv";
     write_file(small, "time,x\n0.5,1\n2.5,2\n1.5,3\n");
-    bool asked = false;
-    QTimer none;
-    none.setInterval(5);
-    QObject::connect(&none, &QTimer::timeout, [&] {
-      if(auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
-      {
-        asked = true;
-        box->close();
-      }
-    });
-    none.start();
-    const auto res = drop(*doc, small);
-    score::test::run_events_for(50);
-    CHECK_FALSE(asked);
-    REQUIRE(res.datasets == 1);
-    CHECK(res.dataset->recipe().order == RowOrder::Sorted);
-    settings.setSortQuestion(above);
+
+    for(const auto& file : {big, small})
+    {
+      INFO(file.toStdString());
+      bool asked = false;
+      QTimer none;
+      none.setInterval(5);
+      QObject::connect(&none, &QTimer::timeout, [&] {
+        if(auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+        {
+          asked = true;
+          box->close();
+        }
+      });
+      none.start();
+      const auto res = drop(*doc, file);
+      score::test::run_events_for(50);
+      CHECK_FALSE(asked);
+      REQUIRE(res.datasets == 1);
+      CHECK(res.dataset->recipe().order == RowOrder::Sorted);
+      REQUIRE(waitFor([&] { return ready(*res.dataset); }));
+      const auto& time = res.dataset->table()->time;
+      CHECK(std::is_sorted(time.begin(), time.end()));
+    }
   });
 }
 
-// With the import dialog, the order of a large file's rows is its Order
-// combo: the same outcomes as the question asked without it (above), in one
-// window. Under the size, By time.
+// With the import dialog, the order of the rows is its Order combo, By time
+// to start with whatever the size of the file, in the only window.
 TEST_CASE("Dataset drop: the import dialog asks the order, in the only window", "[dataset][drop][order]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
-    auto& settings = ctx.settings<Settings::Model>();
-    const int above = settings.getSortQuestion();
-    settings.setSortQuestion(1);
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     auto* doc = new_document(ctx);
@@ -1968,15 +1932,15 @@ TEST_CASE("Dataset drop: the import dialog asks the order, in the only window", 
       CHECK(windows.seen.size() == 1);
       CHECK(windows.questions == 0);
       CHECK(windows.orderVisible);
-      // Over the size: in file order unless asked, the size said
-      CHECK(windows.shown == RowOrder::AsStored);
+      // By time, as for any file; the size is not said
+      CHECK(windows.shown == RowOrder::Sorted);
       INFO(windows.summary.toStdString());
-      CHECK(windows.summary.startsWith(QLocale{}.formattedDataSize(QFileInfo{big}.size()) + ", "));
+      CHECK(windows.summary.startsWith("about "));
       // By row number the time is a column: no unit, a rate
       CHECK(windows.unitVisible == (order != RowOrder::RowNumber));
       CHECK(windows.rateVisible == (order == RowOrder::RowNumber));
       REQUIRE(res.datasets == 1);
-      const RowOrder expected = order.value_or(RowOrder::AsStored);
+      const RowOrder expected = order.value_or(RowOrder::Sorted);
       CHECK(res.dataset->recipe().order == expected);
       REQUIRE(waitFor([&] { return ready(*res.dataset); }));
       CHECK(res.dataset->table()->rows == 100'000);
@@ -1993,7 +1957,7 @@ TEST_CASE("Dataset drop: the import dialog asks the order, in the only window", 
       CHECK(mainScenario(*doc)->intervals.size() == boxes);
     }
 
-    // Under the size: by time, without the size
+    // A small file: by time too
     Windows windows{std::nullopt};
     const auto res = drop(*doc, small);
     score::test::run_events_for(50);
@@ -2003,7 +1967,6 @@ TEST_CASE("Dataset drop: the import dialog asks the order, in the only window", 
     CHECK(windows.summary.startsWith("3 rows, "));
     REQUIRE(res.datasets == 1);
     CHECK(res.dataset->recipe().order == RowOrder::Sorted);
-    settings.setSortQuestion(above);
   });
 }
 
@@ -2058,9 +2021,6 @@ TEST_CASE("Dataset drop: the windows of a drop, as screenshots", "[dataset][drop
   run_in_app([&](const score::GUIApplicationContext& ctx) {
     const QString out = QString::fromUtf8(env);
     QDir{}.mkpath(out);
-    auto& settings = ctx.settings<Settings::Model>();
-    const int above = settings.getSortQuestion();
-    settings.setSortQuestion(1);
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
     auto* doc = new_document(ctx);
@@ -2145,7 +2105,6 @@ TEST_CASE("Dataset drop: the windows of a drop, as screenshots", "[dataset][drop
       NodeDropHandler{}.drop(
           *proc, score::FilePath{other, other, "other.csv", "other"}, doc->context());
     }
-    settings.setSortQuestion(above);
   });
 }
 

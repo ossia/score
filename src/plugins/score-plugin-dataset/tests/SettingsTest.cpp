@@ -37,6 +37,7 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QScrollBar>
+#include <QSettings>
 #include <QLabel>
 #include <QFormLayout>
 #include <QMenu>
@@ -2206,69 +2207,42 @@ TEST_CASE("Dataset settings: the order of the rows", "[dataset][settings][order]
   });
 }
 
-// A file with a time column over Settings > Data > "Ask before sorting files
-// over", chosen with Browse…: asked; sorted, or as stored. Under it: sorted,
-// not asked.
-TEST_CASE("Dataset settings: a large file is sorted only if asked", "[dataset][settings][order]")
+// A file with a time column chosen with Browse…: by time, whatever its
+// size, without a question. Settings > Data has no size that decides it.
+TEST_CASE("Dataset settings: a file chosen plays by time whatever its size", "[dataset][settings][order]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
-    auto& settings = ctx.settings<Settings::Model>();
-    const int above = settings.getSortQuestion();
-    settings.setSortQuestion(1);
     QTemporaryDir dir;
     REQUIRE(dir.isValid());
-    const auto big = [&](const char* name) {
-      // 1.2 MB, its times going back now and then
-      QByteArray text = "time,x\n";
-      for(int i = 0; i < 100'000; i++)
-        text += QByteArray::number(i % 1000 == 999 ? i - 500 : i) + ",1234567\n";
-      const QString f = canonical(dir.path()) + "/" + name;
-      write_file(f, text);
-      REQUIRE(QFileInfo{f}.size() > (int64_t(1) << 20));
-      return f;
-    };
-    // Other columns: read as its probe suggests, sorted
-    const QString small = canonical(dir.path()) + "/small.csv";
-    write_file(small, "time,y\n0,1\n2,2\n1,3\n");
-    const QString first = big("first.csv"), second = big("second.csv");
+    // 1.2 MB, its times going back now and then
+    QByteArray text = "time,x\n";
+    for(int i = 0; i < 100'000; i++)
+      text += QByteArray::number(i % 1000 == 999 ? i - 500 : i) + ",1234567\n";
+    const QString big = canonical(dir.path()) + "/big.csv";
+    write_file(big, text);
+    REQUIRE(QFileInfo{big}.size() > (int64_t(1) << 20));
 
     auto* doc = new_document(ctx);
     REQUIRE(doc);
     auto& data = addDataset(*doc);
     SettingsTabs tabs{data, doc->context(), nullptr};
-
     {
-      AnswerBox answer{"sortRows", "question-sort-large-file"};
-      chooseFile(tabs, first);
-      CHECK(answer.asked);
-      CHECK(answer.text.startsWith("Sort first.csv (1"));
-      CHECK(answer.text.endsWith(") by time?"));
-    }
-    CHECK(data.recipe().order == RowOrder::Sorted);
-    waitLoaded(data);
-    CHECK(std::is_sorted(data.table()->time.begin(), data.table()->time.end()));
-    CHECK(data.table()->time[999] > data.table()->time[998]);
-    {
-      AnswerBox answer{"keepRowsAsStored"};
-      chooseFile(tabs, second);
-      CHECK(answer.asked);
-    }
-    CHECK(data.recipe().order == RowOrder::AsStored);
-    waitLoaded(data);
-    REQUIRE(data.table()->rows == 100'000);
-    // As stored: row 999 plays at the time of row 998
-    CHECK(data.table()->time[999] == data.table()->time[998]);
-    {
-      AnswerBox answer{"sortRows"};
-      chooseFile(tabs, small);
+      AnswerBox answer{QString{}};
+      chooseFile(tabs, big);
       score::test::run_events_for(100);
       CHECK_FALSE(answer.asked);
     }
     CHECK(data.recipe().order == RowOrder::Sorted);
-    settings.setSortQuestion(above);
-    // Settings > Data, with the size above which it asks
+    waitLoaded(data);
+    REQUIRE(data.table()->rows == 100'000);
+    CHECK(std::is_sorted(data.table()->time.begin(), data.table()->time.end()));
+
+    // The size above which earlier builds asked is gone from the settings
+    CHECK_FALSE(QSettings{}.contains(QStringLiteral("Dataset/SortQuestion")));
+    // Settings > Data, without it
     if(!qgetenv("DATASET_SCREEN_DIR").isEmpty())
     {
+      auto& settings = ctx.settings<Settings::Model>();
       // Not interfaces<>(): its dynamic_cast fails in a test of a plug-in,
       // the list's type not being exported from score's base library
       auto* factories

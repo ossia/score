@@ -16,12 +16,10 @@ SETTINGS_PARAMETER_IMPL(MemoryBudget){
     QStringLiteral("Dataset/MemoryBudget"), int(detail::defaultMemoryBudget >> 20)};
 SETTINGS_PARAMETER_IMPL(InMemoryFiles){
     QStringLiteral("Dataset/InMemoryFiles"), int(detail::defaultInMemoryFileLimit >> 20)};
-SETTINGS_PARAMETER_IMPL(SortQuestion){
-    QStringLiteral("Dataset/SortQuestion"), defaultSortQuestionMiB};
 
 static auto list()
 {
-  return std::tie(DropStorage, ShowImportDialog, MemoryBudget, InMemoryFiles, SortQuestion);
+  return std::tie(DropStorage, ShowImportDialog, MemoryBudget, InMemoryFiles);
 }
 }
 
@@ -31,6 +29,9 @@ Model::Model(
     : score::SettingsDelegateModel{k, nullptr}
 {
   score::setupDefaultSettings(set, Parameters::list(), *this);
+  // A size over which earlier builds asked before sorting: the import dialog
+  // always offers the order now
+  set.remove(QStringLiteral("Dataset/SortQuestion"));
   // The values of earlier builds
   if(m_DropStorage == QLatin1String("Reference") || m_DropStorage == QLatin1String("Embed"))
   {
@@ -59,15 +60,9 @@ SCORE_SETTINGS_PARAMETER_CPP(QString, Model, DropStorage)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, ShowImportDialog)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, MemoryBudget)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, InMemoryFiles)
-SCORE_SETTINGS_PARAMETER_CPP(int, Model, SortQuestion)
 
 int64_t Model::memoryBudgetBytes() const noexcept
 {
   return int64_t(std::max(1, m_MemoryBudget)) << 20;
-}
-
-int64_t Model::sortQuestionBytes() const noexcept
-{
-  return int64_t(std::max(1, m_SortQuestion)) << 20;
 }
 }

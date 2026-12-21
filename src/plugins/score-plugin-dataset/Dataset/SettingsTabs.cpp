@@ -739,13 +739,6 @@ void SettingsTabs::applyFile(
 {
   if(source == process().source())
     return;
-  // A large file is sorted only if the user says so
-  {
-    const QPointer<SettingsTabs> self{this};
-    askSortLargeFile(r, path, this);
-    if(!self || source == process().source())
-      return;
-  }
   // Embedded: the new file embedded too, or linked, as asked each time
   bool embed = false;
   if(process().storage() == StorageMode::Embedded)
@@ -1148,17 +1141,8 @@ void SettingsTabs::choosePart(const QString& part)
       r.header = job->hint.header;
       r.skipRows = job->hint.skipRows;
       r.delimiter = job->hint.delimiter;
-      {
-        const QPointer<SettingsTabs> guard{self};
-        askSortLargeFile(r, job->path, self);
-        if(!guard)
-          return;
-        if(guard->process().source() != job->source)
-        {
-          guard->updateRecipe();
-          return;
-        }
-      }
+      // Another table of the same file: in the order chosen for it
+      r.order = job->hint.order;
       changeTable(self->process(), self->m_ctx, r);
       self->updateRecipe();
     });
