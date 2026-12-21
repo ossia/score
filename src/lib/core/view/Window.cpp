@@ -1367,6 +1367,12 @@ bool score::View::event(QEvent* event)
   auto display = [this](QString tip) {
     if(!m_status)
       return;
+    // Qt sends an empty tip when the mouse leaves what had one
+    if(tip.trimmed().isEmpty())
+    {
+      m_status->setText(HelperPanelDelegate::defaultText());
+      return;
+    }
 
     auto idx = tip.indexOf(QChar('\n'));
     if(idx != -1)
