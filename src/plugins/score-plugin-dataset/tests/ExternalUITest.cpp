@@ -21,11 +21,17 @@
 #include <core/view/Window.hpp>
 
 #include <QApplication>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QMouseEvent>
+#include <QPixmap>
 #include <QPointer>
 #include <QSettings>
+#include <QToolButton>
 
 #include <Dataset/Editor.hpp>
+#include <Dataset/Segmented.hpp>
+#include <Dataset/Model.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -176,5 +182,105 @@ TEST_CASE("Closing a document closes the Dataset editors", "[dataset][editor][ui
     for(auto& ui : uis)
       CHECK(!ui);
     CHECK(rightTabCount(ctx) == tabsBefore);
+  });
+}
+
+namespace
+{
+//! A press, moves and a release from x0 to x1 across the middle of @p w
+void dragAcross(QWidget& w, double x0, double x1)
+{
+  const double y = w.height() / 2.;
+  auto send = [&](QEvent::Type type, double x, Qt::MouseButtons buttons) {
+    const QPointF local{x, y};
+    QMouseEvent e{type, local, w.mapToGlobal(local), Qt::LeftButton, buttons, Qt::NoModifier};
+    QApplication::sendEvent(&w, &e);
+  };
+  send(QEvent::MouseButtonPress, x0, Qt::LeftButton);
+  send(QEvent::MouseMove, (x0 + x1) / 2., Qt::LeftButton);
+  send(QEvent::MouseMove, x1, Qt::LeftButton);
+  send(QEvent::MouseButtonRelease, x1, Qt::NoButton);
+}
+
+//! 11 rows, one per second: x, y and a label
+Dataset::TablePtr secondsTable()
+{
+  Dataset::TableBuilder b{3};
+  b.setName(0, "speed");
+  b.setUnit(0, "m/s");
+  b.setName(1, "angle");
+  b.setName(2, "label");
+  for(int r = 0; r <= 10; r++)
+  {
+    b.time(int64_t(r) * 1'000'000'000);
+    b.number(0, r * 1.5, false);
+    b.number(1, (r * 37) % 90, false);
+    b.text(2, "row " + std::to_string(r));
+    b.endRow();
+  }
+  return b.finalize();
+}
+}
+
+// With DATASET_SCREEN_DIR set: the Data tab of the editor, opened by score as
+// the process's window in the real main window, rows chosen on the plot; its
+// time-range chip with its close mark, at rest and under the mouse.
+TEST_CASE("Dataset editor: the time-range chip and its close mark", "[dataset][editor][screens]")
+{
+  const QByteArray dir = qgetenv("DATASET_SCREEN_DIR");
+  if(dir.isEmpty())
+    return;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    DefaultsGuard guard;
+    QSettings{}.setValue(UIPlacementSettings::processUIKey, QStringLiteral("Window"));
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* data = dynamic_cast<Dataset::ProcessModel*>(
+        score::test::add_process(*doc, datasetUuid, {}));
+    REQUIRE(data);
+    data->setStorage(Dataset::StorageMode::Embedded);
+    data->setTable(secondsTable());
+    Process::setupExternalUI(*data, doc->context(), true);
+    spin(200);
+    QPointer<QWidget> window = data->externalUI;
+    REQUIRE(window);
+    window->resize(1000, 640);
+    spin(200);
+    // Editor has no Q_OBJECT: found by its type
+    auto* editor = dynamic_cast<Dataset::Editor*>(window.data());
+    for(auto* w : window->findChildren<QWidget*>())
+      if(!editor)
+        editor = dynamic_cast<Dataset::Editor*>(w);
+    REQUIRE(editor);
+    auto* plot = editor->findChild<QWidget*>("plot");
+    auto* chip = editor->findChild<QToolButton*>("rangeChip");
+    REQUIRE(plot);
+    REQUIRE(chip);
+    REQUIRE(plot->isVisible());
+    dragAcross(*plot, 0.25 * plot->width(), 0.75 * plot->width());
+    spin(200);
+    REQUIRE(data->range() == Dataset::RowRange{3, 7});
+    REQUIRE(chip->isVisible());
+
+    const QString out = QString::fromUtf8(dir);
+    QDir{}.mkpath(out);
+    const auto shoot = [&](const QString& name) {
+      spin(150);
+      window->window()->grab().save(out + "/" + name + ".png");
+      // The chip and what is beside it, twice as large
+      QWidget* bar = chip->parentWidget();
+      const QRect around = chip->geometry().adjusted(-240, -6, 80, 6) & bar->rect();
+      const QPixmap p = bar->grab(around);
+      p.scaled(p.size() * 2, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+          .save(out + "/" + name + "-zoom.png");
+    };
+    auto* chipButton = dynamic_cast<Dataset::ChipButton*>(chip);
+    REQUIRE(chipButton);
+    CHECK(chipButton->closeMark());
+    shoot("chip-close-mark");
+    chip->setAttribute(Qt::WA_UnderMouse, true);
+    chip->update();
+    shoot("chip-close-mark-hover");
+    chip->setAttribute(Qt::WA_UnderMouse, false);
   });
 }
