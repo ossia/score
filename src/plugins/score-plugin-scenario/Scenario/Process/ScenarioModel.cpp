@@ -113,6 +113,35 @@ void ProcessModel::init()
 
   connect(this, &ProcessModel::stopExecution, this, stopExec);
   connect(this, &ProcessModel::resetExecution, this, reset);
+
+  for(auto& ts : timeSyncs)
+    watchTimeSync(ts);
+  timeSyncs.mutable_added.connect<&ProcessModel::on_timeSyncAdded>(this);
+  timeSyncs.removed.connect<&ProcessModel::on_timeSyncRemoved>(this);
+  timeSyncs.replaced.connect<&ProcessModel::on_timeSyncsReplaced>(this);
+}
+
+void ProcessModel::watchTimeSync(TimeSyncModel& ts)
+{
+  connect(&ts, &TimeSyncModel::dateChanged, this, [this] { contentDurationChanged(); });
+}
+
+void ProcessModel::on_timeSyncAdded(TimeSyncModel& ts)
+{
+  watchTimeSync(ts);
+  contentDurationChanged();
+}
+
+void ProcessModel::on_timeSyncRemoved(const TimeSyncModel&)
+{
+  contentDurationChanged();
+}
+
+void ProcessModel::on_timeSyncsReplaced()
+{
+  for(auto& ts : timeSyncs)
+    watchTimeSync(ts);
+  contentDurationChanged();
 }
 
 bool ProcessModel::hasCycles() const noexcept
@@ -131,6 +160,8 @@ ProcessModel::~ProcessModel()
     // Sometimes the scenario isn't in the hierarchy, e.G. in
     // ScenarioPasteElements
   }
+  // Nothing to tell about a scenario going away
+  timeSyncs.removed.disconnect<&ProcessModel::on_timeSyncRemoved>(this);
   comments.clear();
   intervals.clear();
   states.clear();

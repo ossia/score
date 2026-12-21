@@ -16,6 +16,7 @@
 #include <Process/LayerView.hpp>
 #include <Scenario/Document/Interval/Temporal/Braces/LeftBrace.hpp>
 #include <Scenario/Document/ModelConsistency.hpp>
+#include <Scenario/Document/ScenarioDocument/ZoomPolicy.hpp>
 
 #include <score/model/EntityMap.hpp>
 #include <score/model/Identifier.hpp>
@@ -181,7 +182,9 @@ void IntervalPresenter::on_minDurationChanged(const TimeVal& min)
 
 void IntervalPresenter::on_maxDurationChanged(const TimeVal& max)
 {
-  auto x = max.toPixelsRaw(m_zoomRatio);
+  // The view keeps the dates of a scenario within ZoomPolicy::maxSceneWidth,
+  // not what a box may stretch to after its end.
+  auto x = std::min(max.toPixelsRaw(m_zoomRatio), ZoomPolicy::maxSceneWidth);
   m_view->setMaxWidth(
       m_model.duration.isMaxInfinite(), m_model.duration.isMaxInfinite() ? -1 : x);
   m_view->rightBrace().setX(x + 2);
@@ -190,10 +193,12 @@ void IntervalPresenter::on_maxDurationChanged(const TimeVal& max)
 
 double IntervalPresenter::on_playPercentageChanged(double t)
 {
-  if(!m_view->infinite())
-    return m_view->setPlayWidth(m_view->maxWidth() * t);
-  else
-    return m_view->setPlayWidth(m_view->defaultWidth() * t);
+  // t is of the max duration, whose width may be past the max brace drawn
+  // at the scene's width; an infinite box keeps playing past its end
+  const double width = m_view->infinite()
+                           ? m_view->defaultWidth()
+                           : m_model.duration.maxDuration().toPixelsRaw(m_zoomRatio);
+  return m_view->setPlayWidth(std::min(width * t, ZoomPolicy::maxSceneWidth));
 }
 
 void IntervalPresenter::updateAllSlots() const

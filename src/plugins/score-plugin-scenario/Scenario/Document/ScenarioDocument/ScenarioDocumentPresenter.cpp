@@ -550,7 +550,10 @@ void ScenarioDocumentPresenter::on_horizontalZoom(QPointF zoom, QPointF scenePoi
     double ratio = 1. + lh / rh;
     auto& c = displayedInterval();
 
-    c.duration.setGuiDuration(c.duration.guiDuration() * ratio);
+    const TimeVal cur = c.duration.guiDuration();
+    const TimeVal grown = cur * ratio;
+    const TimeVal limit = std::max(cur, ZoomPolicy::maxGuiDuration);
+    c.duration.setGuiDuration(std::min(grown, limit));
     lh = 0;
     rh += lh;
   }
@@ -765,6 +768,66 @@ ZoomRatio ScenarioDocumentPresenter::computeZoom(double l, double r)
   // Compute new zoom level
   const auto disptime = dur.impl * ((r - l) / map_w);
   return disptime / view_width;
+}
+
+ZoomRatio ScenarioDocumentPresenter::minZoomRatio() const noexcept
+{
+  // Not only the interval's own span: the boxes of its scenario may go past it
+  const auto& c = displayedInterval();
+  const auto extent = std::max(c.duration.guiDuration(), c.contentDuration());
+  return ZoomPolicy::minZoomRatio(double(extent.impl));
+}
+
+double ScenarioDocumentPresenter::minHandleDistance(ZoomRatio minZoom) const noexcept
+{
+  // Inverse of computeZoom()
+  const auto dur = displayedInterval().duration.guiDuration();
+  if(dur.impl <= 0)
+    return 0.;
+  return minZoom * view().minimap().width() * view().viewportRect().width() / dur.impl;
+}
+
+void ScenarioDocumentPresenter::ensureZoomInRange()
+{
+  // In the middle of a zoom, which applies the limit itself
+  if(m_zoomRatio <= 0 || m_updatingMinimap)
+    return;
+  if(!ossia::get_if<CentralIntervalDisplay>(&m_centralDisplay))
+    return;
+  const auto viewWidth = view().viewportRect().width();
+  if(viewWidth <= 0 || view().minimap().width() <= 0)
+    return;
+
+  const auto minZoom = minZoomRatio();
+  if(m_zoomRatio >= minZoom)
+    return;
+
+  // The time at the center of the view stays there
+  const auto dur = displayedInterval().duration.guiDuration();
+  const double center = view().visibleSceneRect().center().x() * m_zoomRatio;
+  auto& map = view().minimap();
+  const double handleWidth = computeReverseZoom(minZoom);
+  const double l = ossia::clamp(
+      (center / minZoom - viewWidth / 2.) * viewWidth * minZoom / dur.impl, 0.,
+      std::max(0., map.width() - handleWidth));
+  map.setMinDistance(minHandleDistance(minZoom));
+  // Not modifyHandles(), which clamps each handle against the other's old place
+  map.restoreHandles(l, l + handleWidth);
+}
+
+void ScenarioDocumentPresenter::on_displayedProcessAdded(const Process::ProcessModel& proc)
+{
+  m_contentConnections.push_back(
+      con(proc, &Process::ProcessModel::contentDurationChanged, this,
+          &ScenarioDocumentPresenter::ensureZoomInRange));
+  ensureZoomInRange();
+}
+
+void ScenarioDocumentPresenter::on_displayedProcessRemoving(
+    const Process::ProcessModel& proc)
+{
+  // It may still say so while it is destroyed, with the interval half gone
+  disconnect(&proc, &Process::ProcessModel::contentDurationChanged, this, nullptr);
 }
 
 //! The one process selected, if that is what is
@@ -1040,7 +1103,7 @@ void ScenarioDocumentPresenter::restoreZoom()
     const double lx = ossia::clamp(
         handle_center - handle_width / 2., 0., std::max(0., viewWidth - handle_width));
 
-    minimap.setMinDistance(2. * viewWidth / cstDur.impl);
+    minimap.setMinDistance(minHandleDistance(minZoomRatio()));
     m_reloadingMinimap = true;
     minimap.restoreHandles(lx, lx + handle_width);
     m_reloadingMinimap = false;
@@ -1161,9 +1224,11 @@ void ScenarioDocumentPresenter::on_minimapChanged(double l, double r)
   auto& c = displayedInterval();
   const auto dur = c.duration.guiDuration();
 
-  // Compute new zoom level
-  // 1000 flicks per pixels -> roughly 800 pixels for one millisecond
-  const auto newZoom = std::max(computeZoom(l, r), 1000.);
+  // Compute new zoom level, no finer than what keeps the whole interval
+  // within the coordinates QGraphicsView can paint.
+  const auto asked = computeZoom(l, r);
+  const auto newZoom = std::max(asked, minZoomRatio());
+  const bool clamped = newZoom > asked;
 
   // Compute new x position
   const auto newCstWidth = dur.toPixels(newZoom);
@@ -1178,6 +1243,13 @@ void ScenarioDocumentPresenter::on_minimapChanged(double l, double r)
 
   const QRectF visible_scene_rect = view().visibleSceneRect();
   const double y = visible_scene_rect.top();
+
+  // At a zoom forced coarser than the handles asked for, the interval may be
+  // narrower than the view: it is extended to fill it and to reach the end of
+  // what it contains, before the scene is laid out at the new zoom.
+  if(clamped && newCstWidth < view_width)
+    c.duration.setGuiDuration(
+        std::max(TimeVal::fromPixels(view_width, newZoom), c.contentDuration()));
 
   // Set zoom. Even when it is the one already set: a display built since
   // (the temporal view coming back from the nodal one) starts at the
@@ -1195,14 +1267,20 @@ void ScenarioDocumentPresenter::on_minimapChanged(double l, double r)
   // Save state in interval
   if(!m_reloadingMinimap)
   {
+    const auto newDur = c.duration.guiDuration();
     c.setZoom(newZoom);
     c.setMidTime(TimeVal(
-        dur.impl * (view().visibleSceneRect().center().x() / dur.toPixels(newZoom))));
+        newDur.impl
+        * (view().visibleSceneRect().center().x() / newDur.toPixels(newZoom))));
   }
 
   m_zooming = false;
 
   m_updatingMinimap = false;
+
+  // The handles show the zoom the view took, not the one they asked for
+  if(clamped)
+    updateMinimap();
 }
 
 void ScenarioDocumentPresenter::on_executionTimer()
@@ -1354,10 +1432,8 @@ void ScenarioDocumentPresenter::updateMinimap()
     m_miniLayer->setZoomRatio(zoomRatio);
   }
 
-  // Compute min handle spacing.
-  // The maximum zoom in the main view should be 10 pixels for one millisecond.
-  // Given the viewWidth and the guiDuration, compute the distance required.
-  minimap.setMinDistance(2. * viewWidth / cstDur.impl);
+  // Handles no closer than the finest zoom on_minimapChanged() allows
+  minimap.setMinDistance(minHandleDistance(minZoomRatio()));
 
   // Compute handle positions.
   const auto vp_x1 = visibleSceneRect.left();
@@ -1393,6 +1469,14 @@ void ScenarioDocumentPresenter::setDisplayedInterval(IntervalModel* itv)
     return;
   }
 
+  // Null when it is being destroyed: its processes map then disconnects itself
+  if(m_contentInterval)
+  {
+    auto& procs = m_contentInterval->processes;
+    procs.added.disconnect<&ScenarioDocumentPresenter::on_displayedProcessAdded>(*this);
+    procs.removing.disconnect<&ScenarioDocumentPresenter::on_displayedProcessRemoving>(
+        *this);
+  }
   displayedElements.setDisplayedElements(std::move(elements));
 
   view().addressBar().setTargetObject(score::IDocument::unsafe_path(interval));
@@ -1409,8 +1493,24 @@ void ScenarioDocumentPresenter::setDisplayedInterval(IntervalModel* itv)
   }
   m_durationConnection
       = con(interval.duration, &IntervalDurations::guiDurationChanged, this, [this] {
+          ensureZoomInRange();
           updateMinimap();
         });
+
+  // A box, a paste, a load or a longer process in the interval: the zoom
+  // must still fit what it spans
+  for(auto& c : m_contentConnections)
+    disconnect(c);
+  m_contentConnections.clear();
+  for(auto& proc : interval.processes)
+    m_contentConnections.push_back(
+        con(proc, &Process::ProcessModel::contentDurationChanged, this,
+            &ScenarioDocumentPresenter::ensureZoomInRange));
+  interval.processes.added.connect<&ScenarioDocumentPresenter::on_displayedProcessAdded>(
+      *this);
+  interval.processes.removing
+      .connect<&ScenarioDocumentPresenter::on_displayedProcessRemoving>(*this);
+  m_contentInterval = &interval;
 
   // Setup of the layer in the minimap
   delete m_miniLayer;
