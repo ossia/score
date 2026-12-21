@@ -1,6 +1,7 @@
 #pragma once
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 
+#include <Dataset/WorkerReplies.hpp>
 #include <Dataset/Model.hpp>
 
 #include <QDateTime>
@@ -186,6 +187,7 @@ private:
   QWidget* m_tooLarge{};
   QLabel* m_tooLargeText{};
   QPushButton* m_loadWhole{};
+  WorkerReplies m_replies{this};
 };
 
 }

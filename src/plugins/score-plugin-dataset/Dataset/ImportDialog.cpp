@@ -273,10 +273,10 @@ ImportDialog::ImportDialog(
   };
   auto job = std::make_shared<Job>(Job{this, &reader, path, embed});
   m_probing = true;
-  score::TaskPool::instance().post([job] {
+  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
     QString error;
     auto probe = job->reader->probe(job->path, error);
-    ossia::qt::run_async(qApp, [job, probe = std::move(probe), error]() mutable {
+    reply.post([job, probe = std::move(probe), error]() mutable {
       auto* self = job->self.data();
       if(!self)
         return;
@@ -767,9 +767,9 @@ void ImportDialog::requestSpan(const Recipe& r)
     Recipe recipe;
   };
   auto job = std::make_shared<Job>(Job{this, &m_reader, m_path, std::move(key)});
-  score::TaskPool::instance().post([job] {
+  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
     auto span = job->reader->timeSpan(job->path, job->recipe);
-    ossia::qt::run_async(qApp, [job, span] {
+    reply.post([job, span] {
       auto* self = job->self.data();
       if(!self)
         return;
@@ -867,10 +867,10 @@ void ImportDialog::reprobe(bool partChanged)
     bool partChanged{};
   };
   auto job = std::make_shared<Job>(Job{this, &m_reader, m_path, recipe(), partChanged});
-  score::TaskPool::instance().post([job] {
+  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
     QString error;
     auto p = job->reader->reprobe(job->path, job->hint, error);
-    ossia::qt::run_async(qApp, [job, p = std::move(p), error]() mutable {
+    reply.post([job, p = std::move(p), error]() mutable {
       auto* self = job->self.data();
       if(!self)
         return;

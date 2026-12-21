@@ -7,6 +7,7 @@
 #include <QRectF>
 #include <QWidget>
 
+#include <Dataset/WorkerReplies.hpp>
 #include <Dataset/Playback.hpp>
 #include <Dataset/Reader.hpp>
 #include <Dataset/Stream.hpp>
@@ -127,6 +128,7 @@ private:
   //! The generation of the current stream, for the reads not started yet
   std::shared_ptr<std::atomic<uint64_t>> m_current{
       std::make_shared<std::atomic<uint64_t>>(0)};
+  WorkerReplies m_replies{this};
 };
 
 class DataViewWidget;
@@ -297,5 +299,6 @@ private:
   uint64_t m_filterToken{};
   std::shared_ptr<std::atomic_bool> m_filterCancel;
   bool m_filtering{};
+  WorkerReplies m_replies{this};
 };
 }

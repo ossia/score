@@ -934,10 +934,13 @@ public:
 
   QString format() const noexcept override { return QStringLiteral("slow"); }
   QSet<QString> extensions() const noexcept override { return {QStringLiteral("slow")}; }
+  //! Reads that ended
+  mutable std::atomic_int returned{};
   void stall() const
   {
     while(!released)
       QThread::msleep(1);
+    returned++;
   }
 
   ParseSettings parseSettings() const noexcept override { return {.skipRows = true}; }
@@ -970,6 +973,28 @@ public:
     p.preview = {{"1", "2"}, {"2", "4"}};
     return p;
   }
+};
+}
+
+namespace
+{
+//! The queued calls delivered to an object
+struct MetaCallCounter final : QObject
+{
+  explicit MetaCallCounter(QObject* target)
+      : target{target}
+  {
+    target->installEventFilter(this);
+  }
+  ~MetaCallCounter() { target->removeEventFilter(this); }
+  bool eventFilter(QObject* o, QEvent* e) override
+  {
+    if(o == target && e->type() == QEvent::MetaCall)
+      count++;
+    return false;
+  }
+  QObject* target{};
+  int count{};
 };
 }
 
@@ -1017,16 +1042,24 @@ TEST_CASE(
       CHECK(reader.spans == 2);
     }
 
-    // Closed while its file is read: the results are dropped
+    // Closed while its file is read: the results are dropped, and not even
+    // posted. Posted to the application, a job ending as it is destroyed
+    // races with ~QCoreApplication (TSan: postEvent against
+    // ~QAbstractEventDispatcher).
     reader.released = false;
     reader.reprobes = 0;
+    reader.spans = 0;
+    const int returned = reader.returned;
     {
       auto d = std::make_unique<ImportDialog>(reader, path, SlowReader::of(0), false);
       d->findChild<QSpinBox*>("skipRows")->setValue(3);
-      REQUIRE(waitFor([&] { return reader.reprobes == 1; }));
+      REQUIRE(waitFor([&] { return reader.reprobes == 1 && reader.spans == 1; }));
     }
+    MetaCallCounter toApp{qApp};
     reader.released = true;
+    REQUIRE(waitFor([&] { return reader.returned == returned + 2; }));
     score::test::run_events_for(200);
+    CHECK(toApp.count == 0);
   });
 }
 

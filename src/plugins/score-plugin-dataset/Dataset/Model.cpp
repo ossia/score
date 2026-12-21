@@ -721,11 +721,13 @@ std::vector<OutletCables> ProcessModel::outletCables() const
     return res;
   for(auto* o : m_outlets)
   {
-    if(o->cables().empty())
+    const bool addressed = !o->address().address.device.isEmpty();
+    if(o->cables().empty() && !addressed)
       continue;
     auto cables = Dataflow::saveCables({o}, doc->context());
-    if(!cables.empty())
-      res.push_back({o->name(), outletKind(o->id().val()), std::move(cables)});
+    if(!cables.empty() || addressed)
+      res.push_back(
+          {o->name(), outletKind(o->id().val()), o->address(), std::move(cables)});
   }
   return res;
 }
@@ -746,7 +748,12 @@ void ProcessModel::restoreCablesOnRead(std::vector<OutletCables> c)
   for(auto& o : c)
   {
     std::erase_if(o.cables, [&](const auto& cable) { return pending(cable.first); });
-    if(!o.cables.empty())
+    const bool addressed
+        = !o.address.address.device.isEmpty()
+          && std::ranges::none_of(m_cablesToRestore, [&](const OutletCables& other) {
+              return other.name == o.name && other.kind == o.kind;
+            });
+    if(!o.cables.empty() || addressed)
       m_cablesToRestore.push_back(std::move(o));
   }
 }
@@ -781,6 +788,9 @@ void ProcessModel::restorePendingCables()
       }
     if(!port)
       continue;
+    // An outlet made again has none
+    if(!o.address.address.device.isEmpty() && port->address().address.device.isEmpty())
+      port->setAddress(o.address);
     for(auto& [id, data] : o.cables)
     {
       if(cables.find(id) != cables.end())
@@ -1183,7 +1193,7 @@ void ProcessModel::reload()
   m_progress = job->progress;
   setStatus(Status::Loading);
 
-  score::TaskPool::instance().post([job] {
+  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
     QString error;
     TablePtr table;
     StreamPtr stream;
@@ -1221,8 +1231,8 @@ void ProcessModel::reload()
         whole.emplace(detail::maxDecodedBatch);
       table = job->reader->read(job->path, job->recipe, *job->progress, error);
     }
-    ossia::qt::run_async(
-        qApp, [job, table = std::move(table), stream = std::move(stream),
+    reply.post(
+        [job, table = std::move(table), stream = std::move(stream),
                error = std::move(error), tooLarge]() mutable {
       auto self = job->self.data();
       if(!self || self->m_loadToken != job->token || job->progress->cancelled())

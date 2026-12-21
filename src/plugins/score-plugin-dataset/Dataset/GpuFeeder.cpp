@@ -2,8 +2,6 @@
 
 #include <score/tools/ThreadPool.hpp>
 
-#include <ossia-qt/invoke.hpp>
-
 #include <QCoreApplication>
 
 namespace Dataset
@@ -35,6 +33,7 @@ std::chrono::milliseconds retryDelay(int failures) noexcept
 GpuFeeder::GpuFeeder(std::shared_ptr<GpuFeed> feed)
     : m_feed{std::move(feed)}
     , m_shared{std::make_shared<Shared>()}
+    , m_replies{QCoreApplication::instance()}
 {
   m_shared->self = this;
 }
@@ -198,7 +197,7 @@ void GpuFeeder::post(RowSpan cells, std::vector<PackedOutputPtr> kept)
   m_requested = cells;
   m_jobs++;
 
-  score::TaskPool::instance().post([job] {
+  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
     GpuPayload payload;
     Result result = Result::Packed;
     QString error;
@@ -246,8 +245,8 @@ void GpuFeeder::post(RowSpan cells, std::vector<PackedOutputPtr> kept)
     if(result == Result::Failed && error.isEmpty())
       error = QObject::tr("The rows could not be read");
     // Every job comes back, so that the next one can start
-    ossia::qt::run_async(
-        qApp, [job, result, payload = std::move(payload), error = std::move(error)]() mutable {
+    reply.post(
+        [job, result, payload = std::move(payload), error = std::move(error)]() mutable {
       if(auto s = job->shared.lock(); s && s->self)
         s->self->done(job->generation, job->cells, result, std::move(payload), error);
     });

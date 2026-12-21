@@ -24,6 +24,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Commands/Commands.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Metadata.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Model.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/WorkerReplies.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/PlaybackTypes.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Playback.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Node.hpp"

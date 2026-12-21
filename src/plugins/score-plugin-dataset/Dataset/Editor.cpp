@@ -288,7 +288,7 @@ void TableModel::readPages() const
     m_pending.push_back(index);
     auto job = std::make_shared<Job>(
         Job{const_cast<TableModel*>(this), m_stream, m_current, m_generation, index});
-    score::TaskPool::instance().post([job] {
+    score::TaskPool::instance().post([job, reply = m_replies.handle()] {
       std::shared_ptr<Table> rows;
       // Not read for a stream that is no longer shown
       if(job->current->load(std::memory_order_relaxed) == job->generation)
@@ -308,7 +308,7 @@ void TableModel::readPages() const
         }
       }
       // Always answered: the page is no longer being read
-      ossia::qt::run_async(qApp, [job, rows = std::move(rows)]() mutable {
+      reply.post([job, rows = std::move(rows)]() mutable {
         if(auto* self = job->self.data())
           self->received(job->generation, job->index, std::move(rows));
       });
@@ -1897,10 +1897,10 @@ void Editor::applyFilter()
   m_filtering = true;
   showFilterStatus(tr("Filtering..."), false);
 
-  score::TaskPool::instance().post([job] {
+  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
     auto rows = std::make_shared<const std::vector<int64_t>>(
         filterRows(*job->table, job->filter, job->cancel.get()));
-    ossia::qt::run_async(qApp, [job, rows = std::move(rows)]() mutable {
+    reply.post([job, rows = std::move(rows)]() mutable {
       auto* self = job->self.data();
       if(!self || self->m_filterToken != job->token || job->cancel->load())
         return;

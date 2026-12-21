@@ -49,7 +49,7 @@ namespace Dataset
  * read.
  *
  * The outlets come with the table read, after the command. Undone, the
- * cables of the outlets as they were come back once the table is read again
+ * cables and addresses of the outlets as they were come back once the table is read again
  * (ProcessModel::restoreCablesOnRead): those of a column the other file did
  * not have were removed with its outlet.
  */
@@ -86,7 +86,7 @@ private:
   {
     s << m_path << m_old << m_new << int32_t(m_cables.size());
     for(const auto& o : m_cables)
-      s << o.name << int32_t(o.kind) << o.cables;
+      s << o.name << int32_t(o.kind) << o.address << o.cables;
   }
   void deserializeImpl(DataStreamOutput& s) final override
   {
@@ -97,7 +97,7 @@ private:
     for(auto& o : m_cables)
     {
       int32_t kind{};
-      s >> o.name >> kind >> o.cables;
+      s >> o.name >> kind >> o.address >> o.cables;
       o.kind = kind;
     }
   }
