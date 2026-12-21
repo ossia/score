@@ -33,6 +33,7 @@
 
 #include <Scenario/Application/ScenarioActions.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/Rack/Slot/ResizeSlotVertically.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Library/ProcessPicker.hpp>
@@ -1876,5 +1877,100 @@ TEST_CASE(
     pr->setDisplayedInterval(&score::test::base_scenario(*again).interval(id));
     score::test::settle();
     CHECK(pr->isNodal());
+  });
+}
+
+TEST_CASE(
+    "A box's full view shows its nodes as tall as the box does, until resized there",
+    "[integration][nodal][gui][views]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    run_events_for(200);
+    auto& itv = newInterval(*doc);
+    REQUIRE(addFloat(*doc, itv, QPointF{}));
+    // And a layer: the box does not hold only nodes, its full view is in time
+    const auto automation
+        = UuidKey<Process::ProcessModel>{"d2a67bd8-5d3f-404e-b6e9-e350cf2a833f"};
+    {
+      Scenario::Command::Macro m{
+          new Scenario::Command::DropProcessInIntervalMacro, doc->context()};
+      if(!m.createProcessInNewSlot(itv, automation, {}, QPointF{}))
+        SKIP("Automation not built");
+      m.commit();
+    }
+    run_events_for(100);
+
+    std::size_t small = 0, full = 0;
+    for(; small < itv.smallView().size(); small++)
+      if(itv.smallView()[small].nodal)
+        break;
+    for(; full < itv.fullView().size(); full++)
+      if(itv.fullView()[full].nodal)
+        break;
+    REQUIRE(small < itv.smallView().size());
+    REQUIRE(full < itv.fullView().size());
+    const Scenario::SlotId fullSlot{full, Scenario::Slot::FullView};
+
+    CommandDispatcher<>{doc->context().commandStack}
+        .submit<Scenario::Command::ResizeSlotVertically>(
+            itv, Scenario::SlotPath{itv, int(small), Scenario::Slot::SmallView}, 320.);
+    CHECK(itv.getSlotHeight(fullSlot) == 320.);
+
+    auto pr = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc);
+    REQUIRE(pr);
+    pr->setDisplayedInterval(&itv);
+    run_events_for(100);
+    CHECK(!pr->isNodal());
+
+    // Resized in the full view: its own height from then on
+    CommandDispatcher<>{doc->context().commandStack}
+        .submit<Scenario::Command::ResizeSlotVertically>(
+            itv, Scenario::SlotPath{itv, int(full), Scenario::Slot::FullView}, 180.);
+    CHECK(itv.getSlotHeight(fullSlot) == 180.);
+    CHECK(itv.getSlotHeight({small, Scenario::Slot::SmallView}) == 320.);
+
+    auto& stack = doc->commandStack();
+    const auto resizeSmall = [&](double h) {
+      CommandDispatcher<>{doc->context().commandStack}
+          .submit<Scenario::Command::ResizeSlotVertically>(
+              itv, Scenario::SlotPath{itv, int(small), Scenario::Slot::SmallView}, h);
+    };
+    SECTION("Undone, it follows the box's again")
+    {
+      stack.undo();
+      CHECK(itv.getSlotHeight(fullSlot) == 320.);
+      // Redone, its own again
+      stack.redo();
+      CHECK(itv.getSlotHeight(fullSlot) == 180.);
+      stack.undo();
+      resizeSmall(250.);
+      CHECK(itv.getSlotHeight(fullSlot) == 250.);
+    }
+
+    SECTION("Resized to 100, the old default, it stays so once saved")
+    {
+      CommandDispatcher<>{doc->context().commandStack}
+          .submit<Scenario::Command::ResizeSlotVertically>(
+              itv, Scenario::SlotPath{itv, int(full), Scenario::Slot::FullView}, 100.);
+      REQUIRE(itv.getSlotHeight(fullSlot) == 100.);
+      const auto id = itv.id();
+      auto again = score::test::reload_via_json(app, *doc, QStringLiteral("resized-to-100"));
+      REQUIRE(again);
+      auto& box = score::test::base_scenario(*again).interval(id);
+      CHECK(box.getSlotHeight(fullSlot) == 100.);
+      CHECK(box.getSlotHeight({small, Scenario::Slot::SmallView}) == 320.);
+
+      // A file from before, which saved 100 whether resized or not: as the box
+      QByteArray old = score::test::save_as_json(*doc);
+      REQUIRE(old.contains("\"NodalFullViewHeight\""));
+      old.replace("\"NodalFullViewHeight\"", "\"NodalSlotHeight\"");
+      auto& delegates = app.interfaces<score::DocumentDelegateList>();
+      auto older = app.docManager.loadDocument(
+          app, QStringLiteral("older"), old, JSONObject::type(), *delegates.begin());
+      REQUIRE(older);
+      CHECK(score::test::base_scenario(*older).interval(id).getSlotHeight(fullSlot) == 320.);
+    }
   });
 }

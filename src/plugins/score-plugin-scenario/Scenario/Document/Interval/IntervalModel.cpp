@@ -697,7 +697,13 @@ double IntervalModel::getSlotHeight(const SlotId& slot) const
     auto& slt = m_fullView.at(slot.index);
     if(slt.nodal)
     {
-      return m_nodalFullViewSlotHeight;
+      if(m_nodalFullViewSlotHeight > 0.)
+        return m_nodalFullViewSlotHeight;
+      constexpr double least = 100.;
+      for(const auto& small : m_smallView)
+        if(small.nodal)
+          return std::max(small.height, least);
+      return least;
     }
     else
     {
@@ -728,8 +734,21 @@ double IntervalModel::getSlotHeightForProcess(const Id<Process::ProcessModel>& p
   return 0.;
 }
 
+double IntervalModel::storedSlotHeight(const SlotId& slot) const
+{
+  if(slot.fullView() && m_fullView.at(slot.index).nodal)
+    return m_nodalFullViewSlotHeight;
+  return getSlotHeight(slot);
+}
+
 void IntervalModel::setSlotHeight(const SlotId& slot, double height)
 {
+  if(slot.fullView() && m_fullView.at(slot.index).nodal && height <= 0.)
+  {
+    m_nodalFullViewSlotHeight = 0.;
+    slotResized(slot);
+    return;
+  }
   height = std::max(height, 20.);
   if(slot.fullView())
   {
