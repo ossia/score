@@ -1,5 +1,6 @@
 #include "MidiDeviceProtocol.hpp"
 
+#include <Protocols/MIDIDevices/MidiMessageIndex.hpp>
 #include <Protocols/MIDIDevices/MidiPortResolve.hpp>
 
 #include <ossia/detail/hash_map.hpp>
@@ -941,11 +942,11 @@ struct midi_device_protocol final
 
     // An instrument's description runs to thousands of controls, and one of
     // its messages addresses at most a handful of them.
-    const auto addressed = m_byMessage.find(keyOf(status, channel, addressByte(status, d1)));
-    if(addressed == m_byMessage.end())
+    const auto* addressed = m_byMessage.find(status, channel, addressByte(status, d1));
+    if(!addressed)
       return;
 
-    for(auto* held : addressed->second)
+    for(auto* held : *addressed)
     {
       auto& b = *held;
       const auto& msg = b.control->message;
@@ -1136,20 +1137,6 @@ struct midi_device_protocol final
     }
   }
 
-  /**
-   * What a message addresses, as one number: its kind, its channel, and the
-   * data byte that is an address rather than a value.
-   *
-   * The dispatch is a lookup on this rather than a walk, because a MIDNAM
-   * instrument states thousands of parameters and a controller can stream a
-   * thousand messages a second into the callback thread the audio graph reads.
-   */
-  static constexpr uint32_t keyOf(int status, int channel, int number) noexcept
-  {
-    return (uint32_t(status & 0xF0) << 16) | (uint32_t(channel & 0x1F) << 8)
-           | uint32_t(number & 0xFF);
-  }
-
   //! Program change, pitch bend and channel aftertouch carry a value where the
   //! others carry an address, so every one of them reaches the same bucket.
   static constexpr int addressByte(int status, int d1) noexcept
@@ -1166,7 +1153,7 @@ struct midi_device_protocol final
     }
   }
 
-  //! @see keyOf, for the parameter numbers, which no status byte names.
+  //! The key of an NRPN or RPN number, which no status byte names.
   static constexpr uint32_t parameterKey(bool registered, int number) noexcept
   {
     return (uint32_t(registered) << 8) | uint32_t(number & 0xFF);
@@ -1180,7 +1167,7 @@ struct midi_device_protocol final
 
     const auto add = [&](int status, int number) {
       for(const int ch : channels)
-        m_byMessage[keyOf(status, ch, number)].push_back(&b);
+        m_byMessage.add(status, ch, number, &b);
     };
 
     switch(m.type)
@@ -1317,8 +1304,10 @@ struct midi_device_protocol final
   std::vector<std::unique_ptr<binding>> m_bindings;
 
   //! What each message addresses, so that dispatching one is a lookup rather
-  //! than a walk. @see keyOf, parameterKey
-  ossia::hash_map<uint32_t, std::vector<binding*>> m_byMessage;
+  //! than a walk: a MIDNAM instrument states thousands of parameters and a
+  //! controller can stream a thousand messages a second into the callback
+  //! thread the audio graph reads. @see parameterKey
+  midi_message_index<binding> m_byMessage;
   ossia::hash_map<uint32_t, std::vector<binding*>> m_byNumber;
 
   //! A control's numeric node and its choice both resolve to the one binding;
