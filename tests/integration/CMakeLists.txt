@@ -1311,7 +1311,8 @@ if(TARGET score_plugin_gfx AND TARGET score_plugin_media AND TARGET score_plugin
     SOURCES DropHandlerChoiceTest.cpp
     GUI
     PLUGINS score_lib_process score_plugin_scenario score_plugin_media score_plugin_gfx
-            score_plugin_midi)
+            score_plugin_midi
+    LIBS avformat avcodec avutil)
 endif()
 
 # One harness per shader kind in the library: they are authored differently,

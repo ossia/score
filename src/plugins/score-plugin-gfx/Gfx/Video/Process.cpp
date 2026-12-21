@@ -11,6 +11,7 @@
 #include <Gfx/TexturePort.hpp>
 #include <Media/Commands/ChangeAudioFile.hpp>
 #include <Media/LibavMediaInfo.hpp>
+#include <Media/Sound/Drop/SoundDrop.hpp>
 #include <Media/Sound/SoundModel.hpp>
 #include <Media/Tempo.hpp>
 #include <Video/GpuFormats.hpp>
@@ -292,6 +293,18 @@ bool acceptsDrop(const QMimeData& mime) noexcept
     return false;
   const QFileInfo file{urls.front().toLocalFile()};
   return DropHandler{}.fileExtensions().contains(file.suffix().toLower());
+}
+
+// The sound of a video file comes with the video, in its own processes, in
+// sync with it: a sound file process of it alone is not what is asked for.
+std::vector<DropHandler::ConcreteKey> DropHandler::supersedes() const noexcept
+{
+  return {Media::Sound::DropHandler::static_concreteKey()};
+}
+
+UuidKey<Process::ProcessModel> DropHandler::processKey() const noexcept
+{
+  return Metadata<ConcreteKey_k, Gfx::Video::Model>::get();
 }
 
 void DropHandler::dropPath(

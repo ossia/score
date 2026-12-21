@@ -117,6 +117,8 @@ class DropHandler final : public Process::ProcessDropHandler
 public:
   QSet<QString> mimeTypes() const noexcept override;
   QSet<QString> fileExtensions() const noexcept override;
+  std::vector<ConcreteKey> supersedes() const noexcept override;
+  UuidKey<Process::ProcessModel> processKey() const noexcept override;
   void dropPath(
       std::vector<ProcessDrop>& vec, const score::FilePath& filename,
       const score::DocumentContext& ctx) const noexcept override;

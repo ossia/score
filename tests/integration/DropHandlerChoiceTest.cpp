@@ -12,6 +12,9 @@
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
 
+#include <Gfx/Video/Process.hpp>
+#include <Media/Sound/Drop/SoundDrop.hpp>
+#include <Media/Sound/SoundModel.hpp>
 #include <Patternist/PatternModel.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
@@ -55,6 +58,11 @@
 
 #include <cstdio>
 #include <typeinfo>
+
+extern "C" {
+#include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
+}
 
 using namespace score::test;
 namespace
@@ -185,6 +193,89 @@ score::FilePath file_path(const QString& f)
 {
   const QFileInfo i{f};
   return {.absolute = f, .relative = f, .filename = i.fileName(), .basename = i.baseName()};
+}
+
+//! A short AVI: a 16x16 raw video stream, 10 frames at 10 fps, and a mono
+//! 8 kHz PCM sound stream of the same second. Raw codecs: no encoder needed.
+void write_avi(const QString& path)
+{
+  const QByteArray p = path.toUtf8();
+  AVFormatContext* oc{};
+  REQUIRE(avformat_alloc_output_context2(&oc, nullptr, "avi", p.constData()) >= 0);
+  REQUIRE(oc);
+
+  AVStream* vs = avformat_new_stream(oc, nullptr);
+  vs->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
+  vs->codecpar->codec_id = AV_CODEC_ID_RAWVIDEO;
+  vs->codecpar->format = AV_PIX_FMT_BGR24;
+  vs->codecpar->width = 16;
+  vs->codecpar->height = 16;
+  vs->time_base = AVRational{1, 10};
+  vs->avg_frame_rate = AVRational{10, 1};
+
+  AVStream* as = avformat_new_stream(oc, nullptr);
+  as->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
+  as->codecpar->codec_id = AV_CODEC_ID_PCM_S16LE;
+  as->codecpar->format = AV_SAMPLE_FMT_S16;
+  as->codecpar->sample_rate = 8000;
+  av_channel_layout_default(&as->codecpar->ch_layout, 1);
+  as->codecpar->bits_per_coded_sample = 16;
+  as->codecpar->block_align = 2;
+  as->codecpar->bit_rate = 8000 * 16;
+  as->time_base = AVRational{1, 8000};
+
+  REQUIRE(avio_open(&oc->pb, p.constData(), AVIO_FLAG_WRITE) >= 0);
+  REQUIRE(avformat_write_header(oc, nullptr) >= 0);
+
+  AVPacket* pkt = av_packet_alloc();
+  for(int f = 0; f < 10; f++)
+  {
+    REQUIRE(av_new_packet(pkt, 16 * 16 * 3) == 0);
+    std::fill_n(pkt->data, pkt->size, uint8_t(f * 20));
+    pkt->stream_index = vs->index;
+    pkt->pts = pkt->dts = av_rescale_q(f, AVRational{1, 10}, vs->time_base);
+    pkt->duration = av_rescale_q(1, AVRational{1, 10}, vs->time_base);
+    pkt->flags |= AV_PKT_FLAG_KEY;
+    REQUIRE(av_interleaved_write_frame(oc, pkt) == 0);
+
+    REQUIRE(av_new_packet(pkt, 800 * 2) == 0);
+    auto* s = reinterpret_cast<int16_t*>(pkt->data);
+    for(int i = 0; i < 800; i++)
+      s[i] = int16_t((i % 40) * 500 - 10000);
+    pkt->stream_index = as->index;
+    pkt->pts = pkt->dts = av_rescale_q(f * 800, AVRational{1, 8000}, as->time_base);
+    pkt->duration = av_rescale_q(800, AVRational{1, 8000}, as->time_base);
+    pkt->flags |= AV_PKT_FLAG_KEY;
+    REQUIRE(av_interleaved_write_frame(oc, pkt) == 0);
+  }
+  av_packet_free(&pkt);
+  REQUIRE(av_write_trailer(oc) == 0);
+  avio_closep(&oc->pb);
+  avformat_free_context(oc);
+}
+
+//! A second of mono 16-bit PCM at 8 kHz
+void write_wav(const QString& path)
+{
+  QByteArray d;
+  auto u32 = [&](uint32_t v) { d.append(reinterpret_cast<const char*>(&v), 4); };
+  auto u16 = [&](uint16_t v) { d.append(reinterpret_cast<const char*>(&v), 2); };
+  const uint32_t n = 8000;
+  d += "RIFF";
+  u32(36 + n * 2);
+  d += "WAVEfmt ";
+  u32(16);
+  u16(1);
+  u16(1);
+  u32(8000);
+  u32(16000);
+  u16(2);
+  u16(16);
+  d += "data";
+  u32(n * 2);
+  for(uint32_t i = 0; i < n; i++)
+    u16(uint16_t(int16_t((i % 40) * 500 - 10000)));
+  write_file(path, d);
 }
 
 Scenario::ScenarioPresenter& rootScenarioPresenter(
@@ -476,6 +567,72 @@ TEST_CASE(
   });
 }
 
+#if __has_include(<Gfx/Video/Process.hpp>)
+TEST_CASE(
+    "Drop handlers: a video file is its video and the sound it brings, never a sound file "
+    "process too",
+    "[drop][choice][video]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString avi = dir.filePath("clip.avi");
+    write_avi(avi);
+    const QString wav = dir.filePath("tone.wav");
+    write_wav(wav);
+
+    const auto& handlers = ctx.interfaces<Process::ProcessDropHandlerList>();
+    REQUIRE(handlers.get(Media::Sound::DropHandler::static_concreteKey()));
+    REQUIRE(handlers.get(Gfx::Video::DropHandler::static_concreteKey()));
+
+    // The sound handler takes the extension, the video handler supersedes it
+    REQUIRE(Media::Sound::DropHandler{}.fileExtensions().contains("avi"));
+    const auto cands = handlers.candidates(file_path(avi));
+    REQUIRE(cands.size() == 1);
+    CHECK(cands.front()->concreteKey() == Gfx::Video::DropHandler::static_concreteKey());
+
+    const auto videoKey = Metadata<ConcreteKey_k, Gfx::Video::Model>::get();
+    const auto soundKey = Metadata<ConcreteKey_k, Media::Sound::ProcessModel>::get();
+    auto count = [](const std::vector<Handler::ProcessDrop>& drops, auto key) {
+      return std::ranges::count_if(drops, [&](auto& d) { return d.creation.key == key; });
+    };
+
+    int asked = 0;
+    const Process::DropChooser chooser = [&](const Process::DropQuestion&) -> const Handler* {
+      asked++;
+      return nullptr;
+    };
+
+    SECTION("alone")
+    {
+      QMimeData mime;
+      const auto drops = handlers.getDrop(with_files(mime, {avi}), doc->context(), chooser);
+      CHECK(asked == 0);
+      CHECK(count(drops, videoKey) == 1);
+      // The video handler's own sound, synchronized with it
+      CHECK(count(drops, soundKey) == 1);
+      CHECK(drops.size() == 2);
+    }
+
+    // The sound handler reads the drop as a whole: it made a sound file
+    // process of the video file too.
+    SECTION("with a sound file, either order")
+    {
+      for(const auto& files : {QStringList{wav, avi}, QStringList{avi, wav}})
+      {
+        QMimeData mime;
+        const auto drops = handlers.getDrop(with_files(mime, files), doc->context(), chooser);
+        CHECK(asked == 0);
+        CHECK(count(drops, videoKey) == 1);
+        CHECK(count(drops, soundKey) == 2);
+        CHECK(drops.size() == 3);
+      }
+    }
+  });
+}
+#endif
 
 TEST_CASE(
     "Drop handlers: dropping a file several processes take asks which, in a menu",
