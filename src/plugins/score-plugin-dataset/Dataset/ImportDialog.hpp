@@ -203,6 +203,11 @@ void showRowOrder(RowOrder o, QComboBox& order, QCheckBox& reverse);
 SCORE_PLUGIN_DATASET_EXPORT
 bool sortIsAsked(const QString& path);
 
+//! Part @p i of @p p as a user chooses it: its name, then what it holds when
+//! the reader says ("/strain/Strain (131,072 rows, float64)").
+SCORE_PLUGIN_DATASET_EXPORT
+QString partLabel(const Probe& p, std::size_t i);
+
 //! The names of the time units, in TimeUnit order.
 SCORE_PLUGIN_DATASET_EXPORT
 QString timeUnitName(TimeUnit u);

@@ -113,6 +113,10 @@ struct Probe
   //! datasets): the names Recipe::sheetOrDataset takes. The rest of the probe
   //! is of suggested.sheetOrDataset. Empty for formats of one table.
   std::vector<QString> parts;
+  //! What each of the parts holds, for the user choosing one: its rows,
+  //! columns and type ("131,072 rows, float64"). As many as parts, or
+  //! empty; an empty one: nothing more than the name to show.
+  std::vector<QString> partDetails;
   //! The unit of each column, when the file gives one; empty: none known
   std::vector<std::string> units;
   //! In the rows probed
