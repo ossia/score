@@ -100,3 +100,66 @@ TEST_CASE(
     CHECK(score::test::wait_until([&] { return remade(shown); }, 5000));
   });
 }
+
+#include <score/graphics/TextItem.hpp>
+
+#include <Process/Dataflow/PortItem.hpp>
+
+TEST_CASE(
+    "A control's label is level with its port, or with the button it names",
+    "[integration][gui][skin]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    score::registerApplicationFonts();
+    auto& skin = score::Skin::instance();
+    // The 11 px skin: its labels are shorter than the ports and buttons
+    {
+      QFile f{QStringLiteral(":/skin/Default11pxSkin.json")};
+      REQUIRE(f.open(QIODevice::ReadOnly));
+      skin.load(QJsonDocument::fromJson(f.readAll()).object(), score::Skin::Fonts);
+    }
+    auto doc = score::test::new_document(app);
+    REQUIRE(doc);
+    score::test::run_events_for(200);
+    if(!score::test::add_process(
+           *doc, QStringLiteral("aa7c1ae5-495e-436e-a079-e3f1a19861bb"), {}))
+      SKIP("MIDI Sync Out not built");
+    auto pr = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(*doc);
+    REQUIRE(pr);
+    pr->setNodalMode(true);
+    score::test::run_events_for(300);
+
+    const auto labelNamed = [&](const QString& name) -> score::SimpleTextItem* {
+      for(auto* item : pr->view().scene().items())
+        if(auto t = dynamic_cast<score::SimpleTextItem*>(item); t && t->text() == name)
+          return t;
+      return nullptr;
+    };
+    const auto middle = [](const QGraphicsItem& i) {
+      return i.mapToScene(i.boundingRect().center()).y();
+    };
+
+    // A port and its label on one line
+    auto clock = labelNamed(QStringLiteral("MIDI Clock"));
+    REQUIRE(clock);
+    Dataflow::PortItem* port{};
+    for(auto* sibling : clock->parentItem()->childItems())
+      if(auto p = dynamic_cast<Dataflow::PortItem*>(sibling))
+        port = p;
+    REQUIRE(port);
+    CHECK(std::abs(middle(*clock) - middle(*port)) <= 1.);
+
+    // A button and its label beside it
+    auto start = labelNamed(QStringLiteral("Start"));
+    REQUIRE(start);
+    const QGraphicsItem* button{};
+    for(auto* sibling : start->parentItem()->childItems())
+      if(sibling != start && !dynamic_cast<Dataflow::PortItem*>(sibling)
+         && sibling->x() < start->x())
+        button = sibling;
+    REQUIRE(button);
+    CHECK(std::abs(middle(*start) - middle(*button)) <= 1.);
+
+    skin.load(QJsonObject{}, score::Skin::Fonts);
+  });
+}
