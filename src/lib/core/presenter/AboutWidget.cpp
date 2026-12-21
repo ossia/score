@@ -26,6 +26,7 @@
 #include <score_git_info.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <vector>
 
@@ -132,9 +133,15 @@ public:
       , m_font{font}
       , m_text{text}
   {
+    setObjectName(QStringLiteral("AboutTab"));
     setCursor(score::Skin::instance().cursor(Qt::PointingHandCursor));
-    const QFontMetrics fm{m_font};
-    setFixedSize(fm.horizontalAdvance(m_text), std::max(30, fm.height() + 6));
+    setFont(m_font);
+    // The last letter's ink can go past the advance, the more with the
+    // spacing of the section font, and the advance is rounded down
+    const QFontMetricsF fm{this->font()};
+    const qreal w = std::max(fm.horizontalAdvance(m_text), fm.boundingRect(m_text).right());
+    setFixedSize(int(std::ceil(w)) + 1, std::max(30, int(std::ceil(fm.height())) + 6));
+    setAccessibleName(m_text);
   }
   void setSelected(bool b)
   {

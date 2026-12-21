@@ -2607,6 +2607,11 @@ if(TARGET score_plugin_engine AND TARGET score_plugin_gfx AND TARGET score_plugi
             score_plugin_recording score_plugin_audio)
 endif()
 
+# The About window's tabs show their whole text
+score_add_test(test_integration_about_tabs
+  SOURCES AboutTabsTest.cpp
+  GUI)
+
 # The tabs of the open documents
 score_add_test(test_integration_document_tabs
   SOURCES DocumentTabsTest.cpp
