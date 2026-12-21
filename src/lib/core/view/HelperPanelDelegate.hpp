@@ -28,9 +28,12 @@ public:
 
     status->setAlignment(Qt::AlignTop);
     status->setTextFormat(Qt::RichText);
-    status->setText("<i>Do the words need changing?</i>");
+    status->setText(defaultText());
     status->setWordWrap(true);
   }
+
+  //! What the panel shows when nothing under the mouse has help to give
+  static QString defaultText() { return QStringLiteral("<i>Do the words need changing?</i>"); }
 
   QWidget* widget() override { return widg; }
 
