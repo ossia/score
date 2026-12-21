@@ -63,12 +63,16 @@ private:
   Pixmaps() noexcept;
   ~Pixmaps();
 
-  //! The resource icons pick their @2x variant from the device pixel ratio.
+  //! The resource icons pick their @2x variant from the device pixel ratio,
+  //! and their cyan the skin's.
   void reloadIcons();
   //! metricHandle and the port handles are drawn with the skin, at that ratio.
   void reloadSkin();
 
   int m_loadIndex{-1};
-  double m_dpr{};
+  //! The skin colours the header buttons' tint is made of: the skin editor
+  //! changes them without loading a skin
+  QRgb m_tintBackground{};
+  QRgb m_tintEmphasis{};
 };
 }
