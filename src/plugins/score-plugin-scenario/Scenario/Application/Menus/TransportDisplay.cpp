@@ -1,5 +1,7 @@
 #include "TransportDisplay.hpp"
 
+#include <cmath>
+
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
 #include <score/model/Skin.hpp>
@@ -115,16 +117,26 @@ void TransportDisplay::setMusical(bool b)
 void TransportDisplay::applySkin()
 {
   auto& skin = score::Skin::instance();
-  m_timeFont = skin.TimecodeFont;
-  m_barsFont = skin.TimecodeFont;
+  // As the painter will draw them: what the skin's fonts leave unset comes
+  // from the widget's, and changes their width
+  m_timeFont = skin.TimecodeFont.resolve(font());
+  m_barsFont = m_timeFont;
 
   // Half the size, in the regular weight: the demi-bold of the main digits
   // clogs at this size.
-  m_smallFont = skin.TimecodeFont;
-  const int px = m_timeFont.pixelSize() > 0 ? m_timeFont.pixelSize()
-                                            : QFontMetrics{m_timeFont}.height();
-  m_smallFont.setPixelSize(std::max(9, px / 2));
-  m_smallFont.setWeight(QFont::Medium);
+  // A pixel font only draws at its own sizes: the skin's small one instead.
+  if(m_timeFont.styleStrategy() & QFont::NoAntialias)
+  {
+    m_smallFont = skin.MonoFontSmall.resolve(font());
+  }
+  else
+  {
+    m_smallFont = m_timeFont;
+    const int px = m_timeFont.pixelSize() > 0 ? m_timeFont.pixelSize()
+                                              : QFontMetrics{m_timeFont}.height();
+    m_smallFont.setPixelSize(std::max(9, px / 2));
+    m_smallFont.setWeight(QFont::Medium);
+  }
 
   // As wide as the longest value of either mode: the strip starts with it,
   // and switching the clock's mode does not move the buttons after it. Bars
@@ -132,7 +144,14 @@ void TransportDisplay::applySkin()
   // grid.
   const QFontMetrics timeFm{m_timeFont};
   const int height = std::max(timeFm.height(), contentHeight() + 2);
-  const int elapsed = timeFm.horizontalAdvance(QStringLiteral("00:00:00.000"));
+  // Where the digits' ink reaches, not their rounded advance: drawn right
+  // aligned, the first one would lose its edge
+  const QFontMetricsF timeFmF{m_timeFont};
+  const QString longest = QStringLiteral("00:00:00.000");
+  const int elapsed = int(std::ceil(std::max(
+                          timeFmF.horizontalAdvance(longest),
+                          timeFmF.boundingRect(longest).width())))
+                      + 1;
   // Room for a usual position; a longer one widens it (see setPosition)
   const int bars = QFontMetrics{m_barsFont}.horizontalAdvance(
       m_barsText.size() > 6 ? m_barsText : QStringLiteral("99.9.9"));
@@ -223,6 +242,14 @@ void TransportDisplay::setPosition(
     update(m_textRect);
   if(grid_changed)
     update(m_gridRect);
+}
+
+void TransportDisplay::changeEvent(QEvent* event)
+{
+  // The fonts are resolved against the widget's: again when it changes
+  if(event->type() == QEvent::FontChange)
+    applySkin();
+  QWidget::changeEvent(event);
 }
 
 void TransportDisplay::paintEvent(QPaintEvent* event)

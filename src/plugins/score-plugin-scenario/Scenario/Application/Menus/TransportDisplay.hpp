@@ -54,11 +54,15 @@ public:
   //! each is called with the menu when it opens
   static std::vector<std::function<void(QMenu&)>>& menuEntries();
 
+  //! The second line's: half the clock's, or a pixel skin's own small font
+  const QFont& smallFont() const noexcept { return m_smallFont; }
+
   QSize sizeHint() const override { return m_size; }
   QSize minimumSizeHint() const override { return m_size; }
 
 protected:
   void paintEvent(QPaintEvent* event) override;
+  void changeEvent(QEvent* event) override;
   void contextMenuEvent(QContextMenuEvent* event) override;
   void mousePressEvent(QMouseEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;

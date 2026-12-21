@@ -4,12 +4,20 @@
 // playback goes with the transport.
 
 #include <Scenario/Application/Menus/TransportDisplay.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
+#include <Scenario/Inspector/Interval/SpeedSlider.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 
 #include <score/actions/Toolbar.hpp>
 #include <score/document/DocumentInterface.hpp>
 #include <score/model/Skin.hpp>
+#include <score/widgets/ControlWidgets.hpp>
+
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 #include <core/document/Document.hpp>
 #include <core/document/DocumentView.hpp>
@@ -362,6 +370,30 @@ TEST_CASE(
         CHECK(!label->isVisible());
     }
 
+    SECTION("A pixel skin's clock has its second line in its own small font")
+    {
+      Scenario::TransportDisplay* display{};
+      for(auto w : window->findChildren<QWidget*>())
+        if((display = dynamic_cast<Scenario::TransportDisplay*>(w)))
+          break;
+      REQUIRE(display);
+      auto& skin = score::Skin::instance();
+      const auto load = [&](const char* path) {
+        QFile f{QString::fromUtf8(path)};
+        REQUIRE(f.open(QFile::ReadOnly));
+        skin.load(QJsonDocument::fromJson(f.readAll()).object());
+        score::test::settle();
+      };
+      // Not the clock's font at half its size, which a pixel font draws
+      // as a blur of its own pixels
+      load(":/skin/GalmuriMonoSkin.json");
+      REQUIRE(skin.TimecodeFont.styleStrategy() & QFont::NoAntialias);
+      CHECK(display->smallFont().family() == skin.MonoFontSmall.family());
+      CHECK(display->smallFont().pixelSize() == skin.MonoFontSmall.pixelSize());
+      load(":/skin/DefaultSkin.json");
+      CHECK(display->smallFont().family() == skin.TimecodeFont.family());
+    }
+
     SECTION("Musical mode is also in the time display's menu")
     {
       // The first entry; the others (the metronome's) need the display
@@ -372,6 +404,28 @@ TEST_CASE(
       REQUIRE(!menu.actions().empty());
       CHECK(menu.actions().front()->text() == musical);
       CHECK(menu.actions().front()->isCheckable());
+    }
+
+    SECTION("The transport's tempo sets the score's speed")
+    {
+      // Found by its name: the recording buttons come after it in the strip
+      Scenario::SpeedWidget* tempo{};
+      for(auto w : window->transportBar->findChildren<QWidget*>("SpeedSlider"))
+        if((tempo = dynamic_cast<Scenario::SpeedWidget*>(w)))
+          break;
+      REQUIRE(tempo);
+      score::SpeedSlider* slider{};
+      for(auto w : tempo->findChildren<QWidget*>())
+        if((slider = dynamic_cast<score::SpeedSlider*>(w)))
+          break;
+      REQUIRE(slider);
+      auto& root = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc).baseInterval();
+      slider->setSpeed(2.);
+      score::test::settle();
+      CHECK(root.duration.speed() == 2.);
+      slider->setSpeed(1.);
+      score::test::settle();
+      CHECK(root.duration.speed() == 1.);
     }
   });
 }
