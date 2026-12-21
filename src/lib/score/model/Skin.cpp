@@ -4,6 +4,7 @@
 
 
 #include <score/application/ApplicationContext.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/CursorTheme.hpp>
 #include <score/widgets/Pixmap.hpp>
 
@@ -377,11 +378,7 @@ Skin::Skin() noexcept
 
   this->startTimer(32, Qt::CoarseTimer);
 
-  SliderBrush = QColor{"#161514"};
-  SliderPen = QPen{QColor{"#62400a"}, 1};
-  SliderInteriorBrush = QColor{"#62400a"};
-  SliderLine = QPen{QColor{"#c58014"}, 1, Qt::SolidLine, Qt::FlatCap};
-  SliderTextPen = QColor{"#d0d0d0"};
+  setupWidgetColours();
 
   loadCursors();
 }
@@ -464,6 +461,9 @@ void applyDefaultPalette(QPalette& p)
   p.setBrush(QPalette::ToolTipText, QColor("silver"));
   p.setBrush(QPalette::Midlight, QColor("#62400a"));
   p.setBrush(QPalette::Light, QColor("#c58014"));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+  p.setBrush(QPalette::Accent, QColor("#c58014"));
+#endif
   p.setBrush(QPalette::Mid, QColor("#252930"));
   // Links in labels ("Explore the documentation", "Update"...): Qt's own
   // dark blue is unreadable on the dark grounds. The palette's orange instead;
@@ -472,10 +472,81 @@ void applyDefaultPalette(QPalette& p)
   p.setBrush(QPalette::LinkVisited, p.color(QPalette::Light));
 }
 
+namespace
+{
+QColor blend(const QColor& a, const QColor& b, double t)
+{
+  // In 8-bit RGB, as the colours a skin names
+  return QColor::fromRgba(
+      QColor::fromRgbF(
+          a.redF() + (b.redF() - a.redF()) * t, a.greenF() + (b.greenF() - a.greenF()) * t,
+          a.blueF() + (b.blueF() - a.blueF()) * t)
+          .rgba());
+}
+
+//! The disabled group from the skin's own colours: its text faded halfway
+//! into what it is drawn on, its fields into the window. Setting a role sets
+//! every group, so without this a disabled control looks enabled.
+void deriveDisabled(QPalette& p)
+{
+  const QColor window = p.color(QPalette::Active, QPalette::Window);
+  const QColor base = p.color(QPalette::Active, QPalette::Base);
+  const QColor button = p.color(QPalette::Active, QPalette::Button);
+  p.setColor(
+      QPalette::Disabled, QPalette::WindowText,
+      blend(window, p.color(QPalette::Active, QPalette::WindowText), 0.45));
+  p.setColor(
+      QPalette::Disabled, QPalette::Text,
+      blend(blend(base, window, 0.5), p.color(QPalette::Active, QPalette::Text), 0.45));
+  p.setColor(
+      QPalette::Disabled, QPalette::ButtonText,
+      blend(button, p.color(QPalette::Active, QPalette::ButtonText), 0.45));
+  p.setColor(QPalette::Disabled, QPalette::Base, blend(base, window, 0.5));
+  p.setColor(QPalette::Disabled, QPalette::Button, blend(button, window, 0.5));
+}
+
+//! A placeholder that still reads as text, if a faint one
+void floorPlaceholder(QPalette& p)
+{
+  const QColor base = p.color(QPalette::Active, QPalette::Base);
+  const QColor ph = p.color(QPalette::Active, QPalette::PlaceholderText);
+  const QColor flat = blend(base, ph, ph.alphaF());
+  if(score::contrast(flat, base) < 3.0)
+    p.setBrush(QPalette::All, QPalette::PlaceholderText, score::readable(flat, base, 3.0));
+}
+}
+
 void Skin::setupPalette()
 {
   WidgetPalette = m_basePalette;
   score::applyDefaultPalette(WidgetPalette);
+  deriveDisabled(WidgetPalette);
+  floorPlaceholder(WidgetPalette);
+}
+
+void Skin::setupWidgetColours()
+{
+  // From the widget palette, so that every skin gets sliders of its own:
+  // the groove of its fields, filled with its accent faded into it.
+  const QColor base = WidgetPalette.color(QPalette::Base);
+  const QColor acc = score::accent(WidgetPalette);
+  const auto fade = [](const QColor& a, const QColor& b, double t) {
+    return QColor::fromRgbF(
+        a.redF() + (b.redF() - a.redF()) * t, a.greenF() + (b.greenF() - a.greenF()) * t,
+        a.blueF() + (b.blueF() - a.blueF()) * t);
+  };
+  SliderBrush = base;
+  // The edge of the fields
+  SliderPen = QPen{score::quietEdge(WidgetPalette), 1};
+  // A fill that shows against the field, and a mark that shows against both
+  QColor fill = fade(base, acc, 0.35);
+  for(double t = 0.35; t < 0.7 && score::contrast(fill, base) < 1.35; t += 0.05)
+    fill = fade(base, acc, t);
+  SliderInteriorBrush = fill;
+  SliderLine = QPen{
+      score::readable(score::readable(acc, fill, 2.6), base, 2.6), 1, Qt::SolidLine,
+      Qt::FlatCap};
+  SliderTextPen = score::inkOn(WidgetPalette, fill);
 }
 
 // Mirrors DefaultSkin's colour block, for skins that name only part of it and
@@ -593,9 +664,13 @@ void Skin::loadPalette(const QJsonObject& spec)
       WidgetPalette.setBrush(QPalette::All, role, *c);
     if(auto c = colour(inactive[QLatin1String(key)]))
       WidgetPalette.setBrush(QPalette::Inactive, role, *c);
+  }
+  // From this skin's colours, unless it names its own
+  deriveDisabled(WidgetPalette);
+  floorPlaceholder(WidgetPalette);
+  for(auto& [key, role] : paletteRoles())
     if(auto c = colour(disabled[QLatin1String(key)]))
       WidgetPalette.setBrush(QPalette::Disabled, role, *c);
-  }
 }
 
 QJsonObject Skin::savePalette() const
@@ -604,6 +679,13 @@ QJsonObject Skin::savePalette() const
   // and a role saved as it is today would stay when the built-in one changes.
   QPalette builtin = m_basePalette;
   score::applyDefaultPalette(builtin);
+  deriveDisabled(builtin);
+  floorPlaceholder(builtin);
+  // What loading derives needs no saving
+  QPalette derived = WidgetPalette;
+  for(auto& [key, role] : paletteRoles())
+    derived.setBrush(QPalette::Disabled, role, derived.brush(QPalette::Active, role));
+  deriveDisabled(derived);
   auto same = [&](QPalette::ColorGroup g, QPalette::ColorRole role) {
     return WidgetPalette.brush(g, role).color() == builtin.brush(g, role).color();
   };
@@ -628,7 +710,7 @@ QJsonObject Skin::savePalette() const
        != WidgetPalette.brush(QPalette::Active, role))
       write(QPalette::Inactive, inactive);
     if(WidgetPalette.brush(QPalette::Disabled, role)
-       != WidgetPalette.brush(QPalette::Active, role))
+       != derived.brush(QPalette::Disabled, role))
       write(QPalette::Disabled, disabled);
   }
   if(!inactive.isEmpty())
@@ -818,6 +900,7 @@ void Skin::load(const QJsonObject& obj, int parts)
   // colours gets the built-in ones rather than the previous skin's.
   setupPalette();
   loadPalette(obj["palette"].toObject());
+  setupWidgetColours();
 
   // Reset first, as the fonts and the palette do: a skin names only what it
   // changes, and anything it leaves out must come back to the built-in value

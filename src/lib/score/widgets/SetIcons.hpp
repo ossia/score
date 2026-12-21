@@ -17,6 +17,11 @@ void setIcons(
 SCORE_LIB_BASE_EXPORT
 QIcon makeIcon(const QString& icon);
 
+//! The icon in the skin's colours: its orange in the accent, its greys
+//! between the window colour and the text. The helpers here already do it.
+SCORE_LIB_BASE_EXPORT
+QIcon tintedIcon(QIcon icon);
+
 SCORE_LIB_BASE_EXPORT
 QIcon makeIcons(
     const QString& iconOn, const QString& iconOff, const QString& iconDisabled);

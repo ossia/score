@@ -8,8 +8,26 @@
 #include <limits>
 #include <verdigris>
 
+class QPainter;
+class QWidget;
 namespace score
 {
+//! The body of score's sliders: a field filled up to the value (0..1). The
+//! value's mark goes around text, if a rectangle for it is given.
+SCORE_LIB_BASE_EXPORT void paintSlider(
+    QPainter& p, const QRectF& r, double ratio, Qt::Orientation orientation,
+    const QRectF& text = {});
+
+//! A slider with its value written in it, on one line
+SCORE_LIB_BASE_EXPORT void paintSliderWithText(
+    QPainter& p, const QRectF& r, double ratio, Qt::Orientation orientation,
+    const QString& s);
+
+//! Where the box to type a value in opens: over the field of a horizontal
+//! slider, at pos for a vertical one
+SCORE_LIB_BASE_EXPORT void
+placeEditor(QWidget& editor, const QWidget& field, QPoint pos, Qt::Orientation orientation);
+
 /**
 - * @brief The DoubleSlider class
 - *

@@ -1,5 +1,6 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
+#include <score/widgets/SetIcons.hpp>
 #include "PanelDelegate.hpp"
 
 namespace score
@@ -18,7 +19,7 @@ PanelStatus::PanelStatus(
   ico.addFile(":/icons/" + icon + "_on.png", {}, QIcon::Mode::Normal, QIcon::State::On);
   ico.addFile(
       ":/icons/" + icon + "_off.png", {}, QIcon::Mode::Normal, QIcon::State::Off);
-  return ico;
+  return tintedIcon(std::move(ico));
 }()}
     , shortcut(sc)
 {

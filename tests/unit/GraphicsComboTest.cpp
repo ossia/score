@@ -113,11 +113,12 @@ TEST_CASE("a long drop-down fits the view and scrolls, on every platform")
     opt.initFrom(editor);
     opt.editable = false;
     CHECK(editor->style()->styleHint(QStyle::SH_ComboBox_Popup, &opt, editor) == 0);
-    // The list drop-down draws its entries as list rows, not as menu items.
+    // A list that scrolls, not a menu, which wraps into columns in a scene:
+    // the style draws the list's rows as a menu's, in a delegate of its own
     REQUIRE(editor->itemDelegate() != nullptr);
     CHECK(
         QByteArray{editor->itemDelegate()->metaObject()->className()}
-        == "QComboBoxDelegate");
+        != "QComboMenuDelegate");
     CHECK(editor->maxVisibleItems() < 30);
     REQUIRE(editor->view() != nullptr);
     CHECK(
@@ -133,7 +134,7 @@ TEST_CASE("a long drop-down fits the view and scrolls, on every platform")
   });
 }
 
-TEST_CASE("a combo box outside of a scene keeps the style's menu drop-down")
+TEST_CASE("a combo box outside of a scene drops its list below its field too")
 {
   score::test::run_in_app([](const score::GUIApplicationContext&) {
     useApplicationStyle();
@@ -142,7 +143,7 @@ TEST_CASE("a combo box outside of a scene keeps the style's menu drop-down")
     QStyleOptionComboBox opt;
     opt.initFrom(&box);
     opt.editable = false;
-    CHECK(box.style()->styleHint(QStyle::SH_ComboBox_Popup, &opt, &box) == 1);
+    CHECK(box.style()->styleHint(QStyle::SH_ComboBox_Popup, &opt, &box) == 0);
   });
 }
 

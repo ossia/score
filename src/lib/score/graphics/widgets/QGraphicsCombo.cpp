@@ -328,9 +328,13 @@ void QGraphicsCombo::openEditor(QPointF scenePos)
       const auto* view
           = (!sc || sc->views().isEmpty()) ? nullptr : sc->views().front();
       const int viewHeight = view ? view->viewport()->height() : 0;
-      const int rowHeight = std::max(1, w->fontMetrics().height() + 4);
-      const int maxVisible
-          = viewHeight > 0 ? std::clamp(viewHeight / rowHeight - 2, 4, 30) : 12;
+      // The rows as the style draws them, with the room around the list
+      w->ensurePolished();
+      const int rowHeight = std::max(
+          1, w->count() > 0 ? w->view()->sizeHintForRow(0) : w->fontMetrics().height() + 4);
+      const QMargins around = w->view()->contentsMargins();
+      const int room = viewHeight - around.top() - around.bottom();
+      const int maxVisible = viewHeight > 0 ? std::clamp(room / rowHeight - 2, 4, 30) : 12;
       w->setMaxVisibleItems(maxVisible);
       // The entries past the bound still have to be reachable, and a drop-down
       // in the scene has no window of its own to hang a bar off; ask for one,

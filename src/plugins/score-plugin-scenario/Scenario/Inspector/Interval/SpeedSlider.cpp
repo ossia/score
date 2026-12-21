@@ -66,9 +66,11 @@ SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
   // Slider
   m_slider = new score::SpeedSlider{this};
   m_slider->showText = showText;
-  score::setHelp(m_slider, 
-      QObject::tr("Change the execution speed \n"
-                  "Tempo"));
+  score::setHelp(
+      m_slider, QObject::tr("Tempo (BPM), or speed (×)"),
+      QObject::tr("The playback's tempo in beats per minute, or its speed as a "
+                  "multiple of the written one. Drag to change it, right-click to "
+                  "type it, Ctrl+right-click for the written speed."));
 
   if(withButtons)
   {
@@ -92,7 +94,7 @@ SpeedWidget::SpeedWidget(bool withButtons, bool showText, QWidget* parent)
     const int text = std::max(
         fm.horizontalAdvance(
             showText ? QStringLiteral("speed: × 99.99") : QStringLiteral("× 99.99")),
-        fm.horizontalAdvance(QStringLiteral("999.9")));
+        fm.horizontalAdvance(QStringLiteral("999.9 BPM")));
     sl->setMinimumWidth(text + 5 * score::scaledPixels(4));
   });
 }

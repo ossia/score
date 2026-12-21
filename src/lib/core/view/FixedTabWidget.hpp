@@ -35,8 +35,8 @@ public:
   void setFoldable(bool foldable);
   //! The buttons in a column on a window edge, rather than in a row under
   //! the tabs. The toolbar is taken out of the widget: the caller lays it out.
-  //! Names, when shown, read towards the content: bottom to top on the
-  //! left edge, top to bottom on the right one.
+  //! Names, when shown, go under the icons and read top to bottom on
+  //! either edge.
   QToolBar* detachButtons(Qt::Edge edge);
   //! Tabs whose priority is below this go to the far end of the buttons,
   //! after a gap: the panels that are opened less often.

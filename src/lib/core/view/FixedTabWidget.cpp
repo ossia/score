@@ -1,6 +1,7 @@
 #include "FixedTabWidget.hpp"
 
 #include <score/model/Skin.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 
 #include <QActionGroup>
@@ -158,32 +159,20 @@ struct DragOverToolButton final : public QToolButton
     frame.text.clear();
     frame.icon = {};
     p.drawPrimitive(QStyle::PE_PanelButtonTool, frame);
-    const auto mode = !isEnabled()   ? QIcon::Disabled
-                      : isChecked()  ? QIcon::Selected
-                      : underMouse() ? QIcon::Active
-                                     : QIcon::Normal;
+    const auto mode = !isEnabled() ? QIcon::Disabled : QIcon::Normal;
     const auto state = isChecked() ? QIcon::On : QIcon::Off;
     icon().paint(
         &p, QStyle::alignedRect(layoutDirection(), Qt::AlignCenter, iconSize(), square),
         Qt::AlignCenter, mode, state);
 
-    // The name, read towards the pane: bottom to top on the left edge
+    // The name below the icon, read top to bottom on both edges
     p.save();
-    // Light is the palette's orange, that of the checked icons
-    p.setPen(palette().color(isChecked() ? QPalette::Light : QPalette::WindowText));
+    // In the skin's accent when shown, as the checked icons
+    p.setPen(isChecked() ? score::accentInk(palette()) : palette().color(QPalette::WindowText));
     const QRect text{0, 0, height() - square.height(), width()};
-    if(m_edge == Qt::LeftEdge)
-    {
-      p.translate(0, height());
-      p.rotate(-90);
-      p.drawText(text, Qt::AlignCenter, text_());
-    }
-    else
-    {
-      p.translate(width(), square.height());
-      p.rotate(90);
-      p.drawText(text, Qt::AlignCenter, text_());
-    }
+    p.translate(width(), square.height());
+    p.rotate(90);
+    p.drawText(text, Qt::AlignCenter, text_());
     p.restore();
   }
 

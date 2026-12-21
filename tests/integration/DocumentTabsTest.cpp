@@ -1,7 +1,7 @@
 // The tabs of the open documents: the file's name rather than its path,
 // "Untitled" numbered for those never saved, a dot while there are changes to
-// save, a button for a new document, and Ctrl+Tab / Ctrl+Shift+Tab to go
-// through them.
+// save, the current one underlined, a button for a new document, and
+// Ctrl+Tab / Ctrl+Shift+Tab to go through them.
 
 #include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
@@ -12,11 +12,13 @@
 #include <core/document/DocumentView.hpp>
 #include <core/presenter/DocumentManager.hpp>
 #include <core/view/Window.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 
 #include <score/model/Skin.hpp>
 
 #include <QAction>
 #include <QFile>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTabBar>
@@ -120,8 +122,11 @@ TEST_CASE("The documents' tabs", "[integration][gui][documents]")
 
     SECTION("A dot while there are changes to save")
     {
+      // Drawn in a slot of its own: the name and the width do not change
+      auto bar = tabs.tabBar();
       const QString clean = tabs.tabText(ia);
-      CHECK(!clean.contains(QChar(0x25CF)));
+      const int width = bar->tabRect(ia).width();
+      CHECK(!bar->tabData(ia).toBool());
 
       auto& scenar = score::test::base_scenario(*a);
       CommandDispatcher<>{a->context().commandStack}.submit(
@@ -129,13 +134,15 @@ TEST_CASE("The documents' tabs", "[integration][gui][documents]")
               scenar, scenar.states.begin()->id(), TimeVal::fromMsecs(2000), 0.3,
               false});
       score::test::settle();
-      CHECK(tabs.tabText(ia) == clean + QStringLiteral(" ●"));
+      CHECK(bar->tabData(ia).toBool());
+      CHECK(tabs.tabText(ia) == clean);
+      CHECK(bar->tabRect(ia).width() == width);
       // The other document is untouched
-      CHECK(!tabs.tabText(ib).contains(QChar(0x25CF)));
+      CHECK(!bar->tabData(ib).toBool());
 
       a->commandStack().undo();
       score::test::settle();
-      CHECK(tabs.tabText(ia) == clean);
+      CHECK(!bar->tabData(ia).toBool());
     }
 
     SECTION("Ctrl+Tab and Ctrl+Shift+Tab go through the documents")
@@ -185,6 +192,42 @@ TEST_CASE("The documents' tabs", "[integration][gui][documents]")
       REQUIRE(plus);
       CHECK(plus->isVisible());
       CHECK(plus->mapTo(&tabs, QPoint{}).x() + plus->width() <= tabs.width());
+    }
+
+    SECTION("No row of tabs for a single document")
+    {
+      CHECK(tabs.tabBar()->isVisible());
+      score::test::close_all_documents(ctx);
+      auto only = score::test::new_document(ctx);
+      REQUIRE(only);
+      score::test::settle();
+      CHECK(tabs.count() == 1);
+      CHECK(!tabs.tabBar()->isVisible());
+    }
+
+        SECTION("The current document's name is underlined in the accent")
+    {
+      // As the shown mode: under the name, not an edge on top of the tab
+      auto bar = tabs.tabBar();
+      tabs.setCurrentIndex(ia);
+      score::test::settle();
+      const QImage img = bar->grab().toImage();
+      const qreal dpr = img.devicePixelRatio();
+      const QRect r = bar->tabRect(ia);
+      const QColor acc = score::accent(bar->palette());
+      const auto accentRows = [&](int y0, int y1) {
+        int n = 0;
+        for(int y = y0; y < y1; y++)
+          for(int x = r.left(); x < r.right(); x++)
+            if(img.pixelColor(int(x * dpr), int(y * dpr)) == acc)
+            {
+              n++;
+              break;
+            }
+        return n;
+      };
+      CHECK(accentRows(r.top(), r.top() + r.height() / 3) == 0);
+      CHECK(accentRows(r.center().y(), r.bottom()) == 2);
     }
   });
 }
