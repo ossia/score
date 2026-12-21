@@ -1103,6 +1103,23 @@ static auto makeFullItemImpl(
     lab->setVisible(false);
   }
 
+  // Level with what it names, whatever the skin's font: beside a toggle or a
+  // button, on its middle; in the port's row, on the port's
+  if(lab && lab->isVisible())
+  {
+    const auto centerOn = [lab](const QGraphicsItem& ref) {
+      const QRectF r = ref.boundingRect(), l = lab->boundingRect();
+      lab->setY(ref.y() + r.center().y() - l.center().y());
+    };
+    // As the layout places it: right of the control on its line, or on the
+    // port's line; a label above a control stays there
+    if(layout.label.x() > layout.control.x()
+       && qAbs(layout.label.y() - layout.control.y()) <= 4.)
+      centerOn(control);
+    else if(!layout.labelAlignment && qAbs(layout.label.y() - layout.port.y()) <= 2.)
+      centerOn(port);
+  }
+
   const bool moved = !presentation.labelVisible
                      || presentation.size != score::ControlSize::Normal;
   if(!presentation.labelVisible && !(layout.controlAlignment & Qt::AlignRight))
@@ -1149,6 +1166,9 @@ static auto makeLabelItemImpl(
       lab->setPos(0, 3.5);
       port.setPos(lab->boundingRect().width() + 2., port.y());
     }
+    // On the port's middle, whatever the skin's font
+    lab->setY(
+        port.y() + port.boundingRect().center().y() - lab->boundingRect().center().y());
 
     const bool right = layout.labelAlignment != Qt::AlignLeft;
     const auto relayout = [lab, &item, context, right] {
