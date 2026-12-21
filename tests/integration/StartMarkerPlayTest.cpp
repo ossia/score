@@ -111,8 +111,9 @@ TEST_CASE(
 }
 
 // Navigating while the score plays: the button that started the playback stays
-// the one that pauses and resumes it, and resuming, from wherever, resumes what
-// played rather than moving it to a date of the interval now displayed.
+// the one that pauses and resumes it, the only one showing a pause, and
+// resuming, from wherever, resumes what played rather than moving it to a date
+// of the interval now displayed.
 TEST_CASE(
     "the playback started at the root stays the root's while navigating",
     "[integration][execution][transport][gui]")
@@ -160,6 +161,9 @@ TEST_CASE(
     CHECK_FALSE(play.isEnabled());
     CHECK(playRoot.isEnabled());
     CHECK(playRoot.isChecked());
+    // Only the root's shows a pause; the box's keeps its play
+    CHECK(playRoot.text() == QObject::tr("Pause"));
+    CHECK(play.text() == QObject::tr("Play"));
 
     exec.request_play_global(false);
     spin(200);
