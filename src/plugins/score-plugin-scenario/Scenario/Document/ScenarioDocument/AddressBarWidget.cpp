@@ -5,6 +5,7 @@
 #include <score/widgets/HelpInteraction.hpp>
 #include <score/actions/ActionManager.hpp>
 #include <Scenario/Application/ScenarioActions.hpp>
+#include <score/application/GUIApplicationContext.hpp>
 #include <score/document/DocumentContext.hpp>
 #include <score/model/ModelMetadata.hpp>
 #include <score/model/Skin.hpp>
@@ -210,7 +211,14 @@ AddressBarWidget::AddressBarWidget(const score::DocumentContext& ctx, QWidget* p
 {
   setObjectName("AddressBar");
   setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-  setToolTip(tr("Address bar\nClick here to travel to the specific hierarchy level"));
+  score::setHelp(
+      this, tr("Address bar"),
+      tr("Address bar\nThe intervals that hold the one shown. Click one, or reach it with "
+         "Tab and press Space, to show it. %1 shows the parent interval.")
+          .arg(m_ctx.app.actions.action<Actions::LevelUp>()
+                   .action()
+                   ->shortcut()
+                   .toString(QKeySequence::NativeText)));
 
   m_layout = new QHBoxLayout{this};
   m_layout->setContentsMargins(0, 0, 0, 0);
@@ -327,6 +335,7 @@ void AddressBarWidget::setTargetObject(ObjectPath&& path)
     }
 
     auto btn = new AddressBarButton{itv, this};
+    score::setHelp(btn, itv.metadata().getName(), whatsThis());
     btn->onClick = [this, itv = QPointer<IntervalModel>{&itv}] {
       if(itv)
         intervalSelected(itv);

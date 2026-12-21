@@ -164,6 +164,9 @@ TEST_CASE(
     // Only the root's shows a pause; the box's keeps its play
     CHECK(playRoot.text() == QObject::tr("Pause"));
     CHECK(play.text() == QObject::tr("Play"));
+    // And their help says so
+    CHECK(playRoot.statusTip().contains(QObject::tr("Pause the execution.")));
+    CHECK(play.statusTip().contains(QObject::tr("Play the currently displayed interval.")));
 
     exec.request_play_global(false);
     spin(200);
@@ -189,5 +192,9 @@ TEST_CASE(
     CHECK(play.isEnabled());
     CHECK(playRoot.isEnabled());
     CHECK_FALSE(play.isChecked());
+    // Stopped: both say they play again
+    CHECK(play.statusTip().contains(QObject::tr("Play the currently displayed interval.")));
+    CHECK(playRoot.statusTip().contains(QObject::tr("Play the top-level score")));
+    CHECK_FALSE(playRoot.statusTip().contains(QObject::tr("Pause")));
   });
 }

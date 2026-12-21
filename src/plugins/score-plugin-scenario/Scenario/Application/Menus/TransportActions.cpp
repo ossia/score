@@ -43,7 +43,6 @@ TransportActions::TransportActions(const score::GUIApplicationContext& context)
   m_play->setObjectName("Play");
   m_play->setShortcut(Qt::Key_Space);
   m_play->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-  score::setHelp(m_play, "Play the currently displayed interval");
   m_play->setData(false);
   setIcons(
       m_play, QStringLiteral(":/icons/play_on.png"),
@@ -55,9 +54,8 @@ TransportActions::TransportActions(const score::GUIApplicationContext& context)
   m_playGlobal->setObjectName("Play Root");
   m_playGlobal->setShortcut(QKeySequence("Shift+Space"));
   m_playGlobal->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-  score::setHelp(
-      m_playGlobal, "Play the top-level score from its start marker, or the beginning");
   m_playGlobal->setData(false);
+  updateHelp(false, false);
   setIcons(
       m_playGlobal, QStringLiteral(":/icons/play_glob_on.png"),
       QStringLiteral(":/icons/play_glob_hover.png"),
@@ -289,14 +287,30 @@ void TransportActions::onPlay(bool b)
   m_play->setText(localPauses ? tr("Pause") : tr("Play"));
   m_play->setData(b); // True for "pause" state (i.e. currently playing),
   // false for "play" state (i.e. currently paused)
-  score::setHelp(
-      m_play, score::withShortcut(localPauses ? tr("Pause") : tr("Play"), m_play->shortcut()),
-      score::withShortcut(localPauses ? tr("Pause") : tr("Play"), m_play->shortcut())
-          + (localPauses ? tr("\nPause the execution.")
-                         : tr("\nPlay the currently displayed interval.")));
   m_playGlobal->setText(globalPauses ? tr("Pause") : tr("Play (global)"));
   m_playGlobal->setData(b);
   updateIcons(localPauses, globalPauses);
+  updateHelp(localPauses, globalPauses);
+}
+
+void TransportActions::updateHelp(bool localPauses, bool globalPauses)
+{
+  const QString play = score::withShortcut(
+      localPauses ? tr("Pause") : tr("Play"), m_play->shortcut());
+  score::setHelp(
+      m_play, play,
+      play
+          + (localPauses ? tr("\nPause the execution.")
+                         : tr("\nPlay the currently displayed interval.")));
+  const QString root = score::withShortcut(
+      globalPauses ? tr("Pause") : tr("Play Root"), m_playGlobal->shortcut());
+  score::setHelp(
+      m_playGlobal, root,
+      root
+          + (globalPauses
+                 ? tr("\nPause the execution.")
+                 : tr("\nPlay the top-level score from its start marker, or the "
+                      "beginning.")));
 }
 
 void TransportActions::updateIcons(bool localPauses, bool globalPauses)
@@ -353,6 +367,7 @@ void TransportActions::onStop()
       QStringLiteral(":/icons/play_glob_off.png"),
       QStringLiteral(":/icons/play_glob_disabled.png"));
   m_playGlobal->setData(false);
+  updateHelp(false, false);
   //        m_record->setChecked(false);
 
   m_play->blockSignals(false);
