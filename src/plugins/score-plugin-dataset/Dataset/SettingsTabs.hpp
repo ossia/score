@@ -33,9 +33,10 @@ class Segmented;
  * step. The process's inspector shows its ports only.
  *
  * - Source: the file as a chip with a menu (browse, reload, reveal), linked
- *   or embedded (Embed, one way); the time column, its unit, the order of
- *   the rows (RowOrder) and the rate only where it applies (sample indices,
- *   no time column, rows by row number).
+ *   or embedded (Embed, one way); the table of a file of several (sheets,
+ *   datasets, variables), each with what it holds; the time column, its
+ *   unit, the order of the rows (RowOrder) and the rate only where it
+ *   applies (sample indices, no time column, rows by row number).
  * - Playback: following the box or its own clock, interpolation, missing
  *   values, the row, time and index outlets and the events per tick.
  * - Columns: the columns with an outlet, with a search when they are many;
@@ -47,8 +48,9 @@ class Segmented;
  * The labels of every page are as wide, so that the fields start at one x.
  *
  * The widgets have object names ("source", "fileMenu", "browse", "reload",
- * "reveal", "reading", "storage", "embed", "timing", "timeColumn", "timeUnit",
- * "rowOrder", "reverseRows", "rate", "interpolation", "missing", "rowOutput", "timeOutput",
+ * "reveal", "reading", "storage", "embed", "part", "timing", "timeColumn",
+ * "timeUnit", "rowOrder", "reverseRows", "rate", "interpolation", "missing",
+ * "rowOutput", "timeOutput",
  * "rowIndexOutput", "maxEvents", "columnList", "columnListSearch",
  * "columnListAll", "columnListNone", "group", "ungroup", "suggestGroups",
  * "convert"; the pages "sourcePage", "playbackPage",
@@ -74,7 +76,10 @@ public:
 
   //! The referenced file is being probed, on a worker, for its columns, or
   //! a file chosen is.
-  bool busy() const noexcept { return m_probing || !m_choosing.isEmpty(); }
+  bool busy() const noexcept
+  {
+    return m_probing || m_choosingPart || !m_choosing.isEmpty();
+  }
   //! A file chosen is being probed, on a worker: a busy bar under the chip.
   bool choosingFile() const noexcept { return !m_choosing.isEmpty(); }
 
@@ -93,6 +98,9 @@ private:
   void alignLabels();
   void probeFileColumns();
   void submitRecipe(Recipe r);
+  //! Reads @p part of the file, with the settings its probe suggests, as
+  //! one step once the probe is back on a worker.
+  void choosePart(const QString& part);
   //! The process reads @p path (@p source in the document) with @p r, as
   //! one step. Embedded, it asks whether to embed the new file too; @p size:
   //! its memory estimate, over the budget it is linked.
@@ -112,6 +120,12 @@ private:
   std::vector<std::vector<std::string>> m_preview;
   //! The types of the columns of the file, as probed
   std::vector<ossia::val_type> m_fileTypes;
+  //! The parts of the file and their labels (partLabel), when it has several
+  std::vector<QString> m_parts;
+  std::vector<QString> m_partLabels;
+  //! The probe of a part chosen in flight: a newer choice makes it stale
+  uint64_t m_partToken{};
+  bool m_choosingPart{};
   //! What the probe was asked of: a file, as it was, read with these settings
   struct ProbeKey
   {
@@ -135,6 +149,7 @@ private:
   QWidget* m_storage{};
   QLabel* m_storageState{};
   QPushButton* m_embed{};
+  QComboBox* m_part{};
   Segmented* m_timing{};
   QFormLayout* m_timeForm{};
   QComboBox* m_timeColumn{};

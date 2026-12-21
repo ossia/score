@@ -2288,6 +2288,150 @@ TEST_CASE("Dataset settings: a large file is sorted only if asked", "[dataset][s
   });
 }
 
+namespace
+{
+//! A file of two tables, as an HDF5 file of datasets: "/small" of one
+//! column, "/data" of a time and two columns.
+struct PartsReader final : Reader
+{
+  SCORE_CONCRETE("5b2e8c14-7d3a-4f69-a0c1-3e9d6f8b2a57")
+public:
+  QString format() const noexcept override { return QStringLiteral("parts"); }
+  QSet<QString> extensions() const noexcept override { return {QStringLiteral("parts")}; }
+  std::optional<Probe> probe(const QString& path, QString& error) const override
+  {
+    return reprobe(path, Recipe{}, error);
+  }
+  std::optional<Probe>
+  reprobe(const QString&, const Recipe& hint, QString&) const override
+  {
+    Probe p;
+    p.parts = {QStringLiteral("/small"), QStringLiteral("/data")};
+    p.partDetails = {QStringLiteral("2 rows, int8"), QStringLiteral("3 rows × 3 columns, float32")};
+    p.suggested.format = format();
+    p.suggested.sheetOrDataset
+        = hint.sheetOrDataset == "/small" ? QStringLiteral("/small") : QStringLiteral("/data");
+    if(p.suggested.sheetOrDataset == "/data")
+    {
+      p.names = {"t", "a", "b"};
+      p.preview = {{"0", "1", "2"}, {"1", "3", "4"}};
+      p.suggested.timeColumn = 0;
+    }
+    else
+    {
+      p.names = {"m"};
+      p.preview = {{"5"}, {"6"}};
+    }
+    return p;
+  }
+  TablePtr read(const QString&, const Recipe& r, Progress&, QString&) const override
+  {
+    const bool data = r.sheetOrDataset == "/data";
+    const auto cols = detail::selectedColumns(r, data ? 3 : 1);
+    TableBuilder b{cols.size()};
+    for(std::size_t k = 0; k < cols.size(); k++)
+      b.setName(k, data ? std::string(1, "tab"[cols[k]]) : std::string("m"));
+    b.setRate(r.rate);
+    for(int i = 0; i < (data ? 3 : 2); i++)
+    {
+      if(r.timeColumn >= 0)
+        b.time(i * 1'000'000'000LL);
+      for(std::size_t k = 0; k < cols.size(); k++)
+        b.number(k, i + cols[k], true);
+      b.endRow();
+    }
+    return b.finalize();
+  }
+};
+}
+
+// HDF5 datasets, NetCDF variables, sheets: the table read is chosen in the
+// editor among the file's, each with what it holds; another table is one
+// undo step that also takes back the columns chosen in the first.
+TEST_CASE("Dataset settings: the table of a file of several", "[dataset][settings]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& readers = const_cast<ReaderList&>(ctx.interfaces<ReaderList>());
+    if(!readers.forFormat(QStringLiteral("parts")))
+      readers.insert(std::make_unique<PartsReader>());
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/two.parts";
+    write_file(file, "x");
+    const QString csv = canonical(dir.path()) + "/one.csv";
+    write_file(csv, "time,a\n0,1\n1,2\n");
+
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& stack = doc->commandStack();
+    auto& data = addDataset(*doc);
+    {
+      Recipe r;
+      r.format = QStringLiteral("parts");
+      r.sheetOrDataset = QStringLiteral("/small");
+      CommandDispatcher<> disp{dc.commandStack};
+      disp.submit(new SetRecipe{data, r});
+      disp.submit(new SetSource{data, file});
+      REQUIRE(waitFor([&] { return data.status() == ProcessModel::Status::Ready; }));
+      disp.submit(new SetSelectedColumns{data, std::vector<int>{0}, dc});
+    }
+    const ColumnSelection small = data.selection();
+    REQUIRE(small.size() == 1);
+
+    SettingsTabs tabs{data, dc, nullptr};
+    REQUIRE(waitFor([&] { return !tabs.busy(); }));
+    auto* part = tabs.findChild<QComboBox*>("part");
+    REQUIRE(part);
+    CHECK(part->isVisibleTo(&tabs));
+    CHECK(part->isEnabled());
+    QStringList labels;
+    for(int i = 0; i < part->count(); i++)
+      labels << part->itemText(i);
+    CHECK(labels == QStringList{"/small (2 rows, int8)", "/data (3 rows × 3 columns, float32)"});
+    CHECK(part->currentData().toString() == "/small");
+    tabs.resize(640, 420);
+    screenshot(tabs, "source-part");
+
+    // Another table: its time column and all its columns, one step
+    const int before = stack.currentIndex();
+    part->setCurrentIndex(1);
+    REQUIRE(waitFor([&] { return !tabs.busy(); }));
+    CHECK(stack.currentIndex() == before + 1);
+    CHECK(data.recipe().sheetOrDataset == "/data");
+    CHECK(data.recipe().timeColumn == 0);
+    CHECK(data.selection().empty());
+    REQUIRE(waitFor([&] {
+      return data.status() == ProcessModel::Status::Ready && data.table()
+             && data.table()->columns.size() == 2;
+    }));
+    CHECK(data.table()->columns[0].name == "a");
+    CHECK(part->currentData().toString() == "/data");
+
+    // Undone: the first table and its column
+    stack.undo();
+    CHECK(data.recipe().sheetOrDataset == "/small");
+    CHECK(data.selection() == small);
+    REQUIRE(waitFor([&] { return !tabs.busy(); }));
+    CHECK(part->currentData().toString() == "/small");
+    stack.redo();
+    CHECK(data.recipe().sheetOrDataset == "/data");
+    CHECK(data.selection().empty());
+
+    // A file of one table: nothing to choose
+    {
+      Recipe r;
+      r.format = QStringLiteral("csv");
+      r.timeColumn = 0;
+      CommandDispatcher<> disp{dc.commandStack};
+      disp.submit(new SetRecipe{data, r});
+      disp.submit(new SetSource{data, csv});
+    }
+    REQUIRE(waitFor([&] { return !tabs.busy() && data.status() == ProcessModel::Status::Ready; }));
+    CHECK_FALSE(part->isVisibleTo(&tabs));
+  });
+}
+
 // A CSV file of 3000 columns over 400 short rows, 4.8 MB once read, its
 // times going back: it cannot be played from the file. Past a budget of
 // 1 MiB, "Load the whole file anyway" reads it, the checks of the reader

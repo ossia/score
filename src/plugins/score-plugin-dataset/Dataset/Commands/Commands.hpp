@@ -290,6 +290,19 @@ class ChangeFile final : public score::AggregateCommand
   SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), ChangeFile, "Change data file")
 };
 
+//! Another table of the same file (sheet, dataset, variable) as one step:
+//! the recipe, and all its columns when some were chosen, as those were the
+//! other table's.
+class ChangeTable final : public score::AggregateCommand
+{
+  SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), ChangeTable, "Choose table")
+};
+
+//! Submits ChangeTable: @p p reads @p r, whose part differs.
+SCORE_PLUGIN_DATASET_EXPORT
+void changeTable(
+    const ProcessModel& p, const score::DocumentContext& ctx, const Recipe& r);
+
 //! The order of the rows (RowOrder) as one step: the recipe, and under
 //! RowNumber the time column among the columns chosen when they are chosen
 //! one by one.
