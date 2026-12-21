@@ -1302,6 +1302,18 @@ score_add_test(test_regression_throwing_drop_handler
   APP
   PLUGINS score_lib_process)
 
+# A file several drop handlers take: content checks, supersession (a video
+# file is never also a sound file process), one question per extension in a
+# menu at the drop, cancelling does nothing; the registry's shared extensions
+# are all named.
+if(TARGET score_plugin_gfx AND TARGET score_plugin_media AND TARGET score_plugin_midi)
+  score_add_test(test_integration_drop_handler_choice
+    SOURCES DropHandlerChoiceTest.cpp
+    GUI
+    PLUGINS score_lib_process score_plugin_scenario score_plugin_media score_plugin_gfx
+            score_plugin_midi)
+endif()
+
 # One harness per shader kind in the library: they are authored differently,
 # fail differently, and each keeps its own baseline. All need a GPU-capable
 # display, and all skip when no library is installed.

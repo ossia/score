@@ -16,7 +16,12 @@ namespace Scenario
 
 bool dropStartsOnPlay() noexcept
 {
-  return bool(qApp->keyboardModifiers() & Qt::AltModifier);
+  return dropStartsOnPlay(qApp->keyboardModifiers());
+}
+
+bool dropStartsOnPlay(Qt::KeyboardModifiers mods) noexcept
+{
+  return bool(mods & Qt::AltModifier);
 }
 
 void addStartOnPlayTrigger(Command::Macro& m, const TimeSyncModel& ts)

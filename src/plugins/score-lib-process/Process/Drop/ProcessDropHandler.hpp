@@ -15,9 +15,11 @@
 
 #include <score_lib_process_export.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
+class QMenu;
 namespace Process
 {
 class ProcessModel;
@@ -57,6 +59,23 @@ public:
   virtual QSet<QString> mimeTypes() const noexcept;
   virtual QSet<QString> fileExtensions() const noexcept;
 
+  //! Whether this handler makes something of `path`, one of its extensions.
+  //! Asked of every handler of the extension before anyone chooses between
+  //! them, so: no UI, no more I/O than the head of the file. By default, any
+  //! file of the extension. A handler that tells its files apart by their
+  //! content (shader families, pattern files) says no to the others.
+  virtual bool accepts(const score::FilePath& path) const noexcept;
+
+  //! The handlers this one takes the place of for a file that both accept: a
+  //! video handler supersedes the sound handler for a video container, which
+  //! brings its sound along. Not transitive through a handler that does not
+  //! accept the file.
+  virtual std::vector<ConcreteKey> supersedes() const noexcept;
+
+  //! The kind of process made from a file: its name and icon are what the
+  //! user chooses from when several handlers accept the file.
+  virtual UuidKey<Process::ProcessModel> processKey() const noexcept;
+
 protected:
   virtual void dropCustom(
       std::vector<ProcessDrop>& drops, const QMimeData& mime,
@@ -71,14 +90,62 @@ protected:
       const score::DocumentContext& ctx) const noexcept;
 };
 
+//! Files of one extension that several handlers accept, after supersession
+struct DropQuestion
+{
+  //! In lower case, without the dot
+  QString extension;
+  //! How many of the dropped files are of the extension
+  int files{};
+  //! Ordered by handler key; the menu orders them by name
+  std::vector<const ProcessDropHandler*> candidates;
+};
+
+//! Which candidate makes the files of the question, or nullptr: the user
+//! cancelled, and the whole drop does nothing.
+using DropChooser = std::function<const ProcessDropHandler*(const DropQuestion&)>;
+
+//! A menu at the mouse cursor listing the processes the files can become, by
+//! their name and icon. Escape or a click away cancels.
+SCORE_LIB_PROCESS_EXPORT DropChooser
+dropChooserMenu(const score::DocumentContext& ctx);
+
+//! The menu dropChooserMenu shows, not yet shown; the data of each action is
+//! the index of its candidate in the question.
+SCORE_LIB_PROCESS_EXPORT QMenu*
+makeDropChooserMenu(const DropQuestion& q, const score::DocumentContext& ctx);
+
 class SCORE_LIB_PROCESS_EXPORT ProcessDropHandlerList final
     : public score::InterfaceList<ProcessDropHandler>
 {
 public:
   ~ProcessDropHandlerList() override;
 
-  std::vector<ProcessDropHandler::ProcessDrop>
-  getDrop(const QMimeData& mime, const score::DocumentContext& ctx) const noexcept;
+  /**
+   * @brief The processes a drop makes.
+   *
+   * Drops of a MIME type go to its handler. A file goes to the handlers of its
+   * extension that accept it, less the ones another of them supersedes. When
+   * several remain for the files of an extension, `choose` is asked once for
+   * that extension, whatever the number of files; it cancelling cancels the
+   * whole drop. Without `choose` (recordings, scripts, no GUI), every one of
+   * them makes its processes, as before there was a choice.
+   *
+   * Each handler runs once, on its own files: a handler that reads the drop
+   * as a whole sees only the URLs given to it. The processes come in the
+   * order of the files.
+   *
+   * `cancelled`, when given, says whether an empty result is the user's
+   * cancellation, which ends the drop, rather than files nobody takes.
+   */
+  std::vector<ProcessDropHandler::ProcessDrop> getDrop(
+      const QMimeData& mime, const score::DocumentContext& ctx,
+      const DropChooser& choose = {}, bool* cancelled = nullptr) const noexcept;
+
+  //! The handlers that would be asked for `path`, after supersession,
+  //! ordered by handler key. No I/O beyond the handlers' accepts().
+  std::vector<const ProcessDropHandler*>
+  candidates(const score::FilePath& path) const noexcept;
 
   static std::optional<TimeVal>
   getMaxDuration(const std::vector<ProcessDropHandler::ProcessDrop>&);

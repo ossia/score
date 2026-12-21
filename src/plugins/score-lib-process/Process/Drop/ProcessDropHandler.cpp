@@ -1,14 +1,24 @@
 #include <Process/Drop/ProcessDropHandler.hpp>
+#include <Process/ProcessList.hpp>
+#include <Process/ProcessMetadata.hpp>
 
+#include <score/application/ApplicationContext.hpp>
+#include <score/application/GUIApplicationContext.hpp>
+#include <score/document/DocumentContext.hpp>
 #include <score/tools/File.hpp>
 
 #include <ossia/detail/algorithms.hpp>
 
+#include <QCursor>
 #include <QDebug>
 #include <QFile>
 #include <QFileInfo>
+#include <QMenu>
 #include <QSet>
 #include <QUrl>
+
+#include <algorithm>
+#include <memory>
 namespace Process
 {
 
@@ -74,6 +84,22 @@ QSet<QString> ProcessDropHandler::fileExtensions() const noexcept
   return {};
 }
 
+bool ProcessDropHandler::accepts(const score::FilePath&) const noexcept
+{
+  return true;
+}
+
+std::vector<ProcessDropHandler::ConcreteKey>
+ProcessDropHandler::supersedes() const noexcept
+{
+  return {};
+}
+
+UuidKey<Process::ProcessModel> ProcessDropHandler::processKey() const noexcept
+{
+  return {};
+}
+
 void ProcessDropHandler::dropCustom(
     std::vector<ProcessDropHandler::ProcessDrop>&, const QMimeData& data,
     const score::DocumentContext& ctx) const
@@ -94,10 +120,22 @@ void ProcessDropHandler::dropData(
 
 ProcessDropHandlerList::~ProcessDropHandlerList() { }
 
+namespace
+{
+bool byKey(const ProcessDropHandler* lhs, const ProcessDropHandler* rhs) noexcept
+{
+  return lhs->concreteKey().impl() < rhs->concreteKey().impl();
+}
+}
+
+
 std::vector<ProcessDropHandler::ProcessDrop> ProcessDropHandlerList::getDrop(
-    const QMimeData& originalMime, const score::DocumentContext& ctx) const noexcept
+    const QMimeData& originalMime, const score::DocumentContext& ctx,
+    const DropChooser& choose, bool* cancelled) const noexcept
 {
   std::vector<ProcessDropHandler::ProcessDrop> res;
+  if(cancelled)
+    *cancelled = false;
 
   initCaches();
 
@@ -187,58 +225,215 @@ std::vector<ProcessDropHandler::ProcessDrop> ProcessDropHandlerList::getDrop(
     return res;
   }
 
-  // Look for drop handlers with the available file extensions
-  for(const auto& url : mime.urls())
+  // The files, each with the handlers that accept it
+  struct File
   {
-    auto path = url.toLocalFile();
+    QUrl url;
+    score::FilePath path;
+    QString extension;
+    std::vector<const ProcessDropHandler*> handlers;
+  };
+  const QList<QUrl> urls = mime.urls();
+  std::vector<File> files;
+  files.reserve(urls.size());
+  for(const auto& url : urls)
+  {
+    const QString path = url.toLocalFile();
+    const QFileInfo f{path};
+    if(!f.exists())
+      continue;
+    score::FilePath p{
+        .absolute = path,
+        .relative = score::relativizeFilePath(path, ctx),
+        .filename = f.fileName(),
+        .basename = f.baseName()};
+    auto handlers = candidates(p);
+    if(handlers.empty())
+      continue;
+    files.push_back({url, std::move(p), f.suffix().toLower(), std::move(handlers)});
+  }
 
-    QFileInfo f{path};
-    if(f.exists())
+  // One question per extension that several handlers take, whatever the
+  // number of its files
+  std::vector<DropQuestion> questions;
+  for(const auto& file : files)
+  {
+    if(file.handlers.size() < 2)
+      continue;
+    auto q = ossia::find_if(
+        questions, [&](const DropQuestion& q) { return q.extension == file.extension; });
+    if(q == questions.end())
     {
-      auto ext = f.suffix().toLower();
-      if(auto it = m_perFileExtension.find(ext.toStdString());
-         it != m_perFileExtension.end())
+      questions.push_back({file.extension, 0, {}});
+      q = questions.end() - 1;
+    }
+    q->files++;
+    for(auto* h : file.handlers)
+      if(!ossia::contains(q->candidates, h))
+        q->candidates.push_back(h);
+  }
+  for(auto& q : questions)
+    std::ranges::sort(q.candidates, byKey);
+
+  if(choose)
+  {
+    for(const auto& q : questions)
+    {
+      const ProcessDropHandler* chosen = choose(q);
+      if(!chosen)
       {
-        const score::FilePath p{
-            .absolute = path,
-            .relative = score::relativizeFilePath(path, ctx),
-            .filename = f.fileName(),
-            .basename = f.baseName()};
-
-        for(auto* h : it->second)
-        {
-          auto& handler = *h;
-
-          // First check if a custom drop is in order, which handles everything.
-          if(handleCustomDrop(handler))
-          {
-            // qDebug() << "handled through getCustomDrops";
-            return res;
-          }
-
-          // Then fall back to the normal mime data drop
-          handler.getFileDrops(res, mime, p, ctx);
-        }
+        if(cancelled)
+          *cancelled = true;
+        return {};
       }
+      for(auto& file : files)
+        if(file.extension == q.extension && ossia::contains(file.handlers, chosen))
+          file.handlers = {chosen};
     }
   }
 
-  // TODO Fix Sound::DropHandler::drop so that we don't need to do that
-  // and remove the custom drop mechanism above (problem is that customData is empty)
-  /*
+  // In the order of the files. A handler that reads the drop as a whole
+  // (sound files, images) does so once, where its first file is, and sees
+  // only its own files; the others make each file where it is.
+  struct Tried
   {
-    auto comp = [](auto& lhs, auto& rhs) {
-      return lhs.creation.customData < rhs.creation.customData;
-    };
-    ossia::remove_duplicates(res, comp);
+    const ProcessDropHandler* handler{};
+    bool whole{};
+  };
+  std::vector<Tried> tried;
+  tried.reserve(files.size());
+  for(const auto& file : files)
+  {
+    for(auto* h : file.handlers)
+    {
+      auto t = ossia::find_if(tried, [h](const Tried& t) { return t.handler == h; });
+      if(t == tried.end())
+      {
+        QList<QUrl> own;
+        for(const auto& f : files)
+          if(ossia::contains(f.handlers, h))
+            own.push_back(f.url);
+
+        QMimeData subset;
+        const bool all = own.size() == urls.size();
+        if(!all)
+        {
+          for(const auto& fmt : mime.formats())
+            if(fmt != QStringLiteral("text/uri-list"))
+              subset.setData(fmt, mime.data(fmt));
+          subset.setUrls(own);
+        }
+
+        const auto before = res.size();
+        h->getCustomDrops(res, all ? mime : subset, ctx);
+        tried.push_back({h, res.size() != before});
+        t = tried.end() - 1;
+      }
+
+      if(!t->whole)
+        h->getFileDrops(res, mime, file.path, ctx);
+    }
   }
-  if(!res.empty())
+
+  return res;
+}
+
+std::vector<const ProcessDropHandler*>
+ProcessDropHandlerList::candidates(const score::FilePath& path) const noexcept
+{
+  initCaches();
+  std::vector<const ProcessDropHandler*> res;
+  const auto ext = QFileInfo{path.absolute}.suffix().toLower().toStdString();
+  const auto it = m_perFileExtension.find(ext);
+  if(it == m_perFileExtension.end())
+    return res;
+
+  for(auto* h : it->second)
+    if(h->accepts(path))
+      res.push_back(h);
+  if(res.size() < 2)
+    return res;
+
+  // The handlers are in a hash map: an order that does not depend on it
+  std::ranges::sort(res, byKey);
+
+  // A handler goes when another one that accepts the file supersedes it
+  std::vector<const ProcessDropHandler*> kept;
+  kept.reserve(res.size());
+  for(auto* h : res)
   {
-    qDebug() << "handled through getFileDrops";
+    const bool superseded = ossia::any_of(res, [h](const ProcessDropHandler* other) {
+      return other != h && ossia::contains(other->supersedes(), h->concreteKey());
+    });
+    if(!superseded)
+      kept.push_back(h);
+  }
+
+  // Handlers that supersede each other: a mistake in their declarations,
+  // left to the user rather than settled arbitrarily
+  if(kept.empty())
+  {
+    qWarning() << "Drop: the handlers of" << QString::fromStdString(ext)
+               << "supersede each other";
     return res;
   }
-  */
-  return res;
+  return kept;
+}
+
+QMenu* makeDropChooserMenu(const DropQuestion& q, const score::DocumentContext& ctx)
+{
+  auto* menu = new QMenu;
+  const auto& factories = ctx.app.interfaces<ProcessFactoryList>();
+
+  const QString what
+      = q.files > 1 ? QObject::tr("%1 .%2 files").arg(q.files).arg(q.extension)
+                    : QObject::tr("the .%1 file").arg(q.extension);
+  auto* title = menu->addAction(QObject::tr("Import %1 as").arg(what));
+  title->setEnabled(false);
+  menu->addSeparator();
+
+  struct Item
+  {
+    QString name;
+    QIcon icon;
+    int index{};
+  };
+  std::vector<Item> items;
+  items.reserve(q.candidates.size());
+  for(std::size_t i = 0; i < q.candidates.size(); i++)
+  {
+    Item item;
+    item.index = int(i);
+    if(auto* fact = factories.get(q.candidates[i]->processKey()))
+    {
+      item.name = fact->prettyName();
+      item.icon = getCategoryIcon(fact->category().section(QChar('/'), 0, 0));
+    }
+    if(item.name.isEmpty())
+      item.name = QObject::tr("Unnamed process %1").arg(i + 1);
+    items.push_back(std::move(item));
+  }
+  std::ranges::stable_sort(items, [](const Item& l, const Item& r) {
+    return QString::localeAwareCompare(l.name, r.name) < 0;
+  });
+  for(const auto& item : items)
+    menu->addAction(item.icon, item.name)->setData(item.index);
+  return menu;
+}
+
+DropChooser dropChooserMenu(const score::DocumentContext& ctx)
+{
+  return [&ctx](const DropQuestion& q) -> const ProcessDropHandler* {
+    std::unique_ptr<QMenu> menu{makeDropChooserMenu(q, ctx)};
+    const QAction* act = menu->exec(QCursor::pos());
+    if(!act)
+      return nullptr;
+    bool ok{};
+    const int i = act->data().toInt(&ok);
+    if(!ok || i < 0 || i >= int(q.candidates.size()))
+      return nullptr;
+    return q.candidates[i];
+  };
 }
 
 std::optional<TimeVal> ProcessDropHandlerList::getMaxDuration(

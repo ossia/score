@@ -150,11 +150,22 @@ class RawRasterDropHandler final : public Process::ProcessDropHandler
 
   QSet<QString> fileExtensions() const noexcept override { return {"fs", "frag"}; }
 
+  //! Shares its extensions with ISF filters: the MODE of the file says which
+  bool accepts(const score::FilePath& path) const noexcept override
+  {
+    return Gfx::shaderFileFamily(path.absolute) == Gfx::ShaderFamily::RawRaster;
+  }
+
+  UuidKey<Process::ProcessModel> processKey() const noexcept override
+  {
+    return Metadata<ConcreteKey_k, Gfx::RenderPipeline::Model>::get();
+  }
+
   void dropPath(
       std::vector<ProcessDrop>& vec, const score::FilePath& filename,
       const score::DocumentContext& ctx) const noexcept override
   {
-    if(Gfx::shaderFileFamily(filename.absolute) != Gfx::ShaderFamily::RawRaster)
+    if(!accepts(filename))
       return;
 
     Process::ProcessDropHandler::ProcessDrop p;

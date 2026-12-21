@@ -25,8 +25,8 @@ class DropProcessOnStateHelper
 public:
   DropProcessOnStateHelper(
       const StateModel& sourceState, const Scenario::ProcessModel& scenar,
-      const score::DocumentContext& ctx, TimeVal maxdur)
-      : m_sequence{bool(qApp->keyboardModifiers() & Qt::ShiftModifier)}
+      const score::DocumentContext& ctx, TimeVal maxdur, Qt::KeyboardModifiers mods)
+      : m_sequence{bool(mods & Qt::ShiftModifier)}
       , m_scenar{scenar}
       , m_macro{new Command::AddProcessInNewBoxMacro, ctx}
   {
@@ -135,11 +135,13 @@ bool DropProcessOnState::drop(
 {
   const auto& handlers = ctx.app.interfaces<Process::ProcessDropHandlerList>();
   const auto& factories = ctx.app.interfaces<Process::ProcessFactoryList>();
+  // Those of the drop: the chooser's menu sees keys released before a click
+  const auto mods = qApp->keyboardModifiers();
 
   if(auto preset = droppedPreset(mime, factories))
   {
     const auto t = TimeVal::fromMsecs(5000);
-    DropProcessOnStateHelper dropper(st, scenar, ctx, t);
+    DropProcessOnStateHelper dropper(st, scenar, ctx, t, mods);
     dropper.addProcess(
         [&](Scenario::Command::Macro& m, const IntervalModel& itv) {
       return m.loadProcessFromPreset(itv, *preset);
@@ -150,12 +152,12 @@ bool DropProcessOnState::drop(
     return true;
   }
 
-  if(auto res = handlers.getDrop(mime, ctx); !res.empty())
+  if(auto res = handlers.getDrop(mime, ctx, Process::dropChooserMenu(ctx)); !res.empty())
   {
     bool in_state = true;
     if(res.size() != 1)
       in_state = false;
-    if(!(qApp->keyboardModifiers() & Qt::ShiftModifier))
+    if(!(mods & Qt::ShiftModifier))
       in_state = false;
     auto proc_factory = factories.get(res[0].creation.key);
     if(!(proc_factory->flags() & Process::ProcessFlags::SupportsState))
@@ -178,7 +180,7 @@ bool DropProcessOnState::drop(
     {
       auto t = handlers.getMaxDuration(res).value_or(TimeVal::fromMsecs(10000.));
 
-      DropProcessOnStateHelper dropper(st, scenar, ctx, t);
+      DropProcessOnStateHelper dropper(st, scenar, ctx, t, mods);
 
       score::Dispatcher_T disp{dropper.macro()};
       for(const auto& proc : res)

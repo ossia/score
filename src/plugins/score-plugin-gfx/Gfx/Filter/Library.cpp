@@ -152,13 +152,23 @@ QSet<QString> DropHandler::fileExtensions() const noexcept
   return {"frag", "fs"};
 }
 
+// ISF is the family without a MODE of its own: anything that declares one
+// belongs to the handler of that family, which accepts it instead.
+bool DropHandler::accepts(const score::FilePath& path) const noexcept
+{
+  return Gfx::shaderFileFamily(path.absolute) == Gfx::ShaderFamily::Unknown;
+}
+
+UuidKey<Process::ProcessModel> DropHandler::processKey() const noexcept
+{
+  return Metadata<ConcreteKey_k, Gfx::Filter::Model>::get();
+}
+
 void DropHandler::dropPath(
     std::vector<ProcessDrop>& vec, const score::FilePath& filename,
     const score::DocumentContext& ctx) const noexcept
 {
-  // ISF is the family without a MODE of its own: anything that declares one
-  // belongs to the handler of that family, which gets its own turn at the file.
-  if(Gfx::shaderFileFamily(filename.absolute) != Gfx::ShaderFamily::Unknown)
+  if(!accepts(filename))
     return;
 
   Process::ProcessDropHandler::ProcessDrop p;
