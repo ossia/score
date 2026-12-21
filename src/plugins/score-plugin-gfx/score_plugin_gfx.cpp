@@ -11,6 +11,7 @@
 #include <Gfx/Filter/Layer.hpp>
 #include <Gfx/Filter/Library.hpp>
 #include <Gfx/Filter/Process.hpp>
+#include <Gfx/Filter/ShadertoySource.hpp>
 #include <Gfx/GeometryFilter/Executor.hpp>
 #include <Gfx/GeometryFilter/Layer.hpp>
 #include <Gfx/GeometryFilter/Library.hpp>
@@ -40,6 +41,7 @@
 #include <Gfx/Video/Layer.hpp>
 #include <Gfx/Video/Process.hpp>
 #include <Gfx/WindowDevice.hpp>
+#include <Library/ExternalSettings.hpp>
 
 #include <score/plugins/FactorySetup.hpp>
 
@@ -178,6 +180,10 @@ std::vector<score::InterfaceBase*> score_plugin_gfx::factories(
          Gfx::CSF::DropHandler, Gfx::GeometryFilter::DropHandler,
          Gfx::VSA::DropHandler>,
 
+      FW<Library::ContentSource, Gfx::Shadertoy::Source>,
+      FW<Library::External::TabFactory, Library::External::ShadertoyTabFactory>,
+      FW<Scenario::DropHandler, Gfx::Shadertoy::LinkDrop>,
+      FW<Scenario::IntervalDropHandler, Gfx::Shadertoy::IntervalLinkDrop>,
       FW<Library::LibraryInterface, Gfx::Filter::LibraryHandler,
          Gfx::VSA::LibraryHandler, Gfx::Video::LibraryHandler,
          Gfx::Images::LibraryHandler, Gfx::GeometryFilter::LibraryHandler,

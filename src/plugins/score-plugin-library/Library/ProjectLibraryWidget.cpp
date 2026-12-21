@@ -4,6 +4,7 @@
 #include <Library/ItemModelFilterLineEdit.hpp>
 #include <Library/LibrarySettings.hpp>
 #include <Library/LibraryWidget.hpp>
+#include <Library/Preview/LocalPreview.hpp>
 #include <Library/RecursiveFilterProxy.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
@@ -36,10 +37,24 @@ ProjectLibraryWidget::ProjectLibraryWidget(
   m_proxy->setSourceModel(m_model);
   m_proxy->setFilterKeyColumn(0);
   lay->addWidget(new ItemModelFilterLineEdit{*m_proxy, m_tv, this});
-  lay->addWidget(&m_tv);
+  lay->addWidget(&m_tv, 1);
   m_tv.setModel(m_proxy);
   m_tv.setUniformRowHeights(true);
   setup_treeview(m_tv);
+  m_tv.hide();
+  connect(m_tv.selectionModel(), &QItemSelectionModel::currentRowChanged,
+          this, [this, lay](const QModelIndex& idx) {
+    delete m_previewChild;
+    m_previewChild = nullptr;
+    if(!idx.isValid())
+      return;
+    const auto path = m_model->filePath(m_proxy->mapToSource(idx));
+    if(QFileInfo{path}.isFile())
+    {
+      m_previewChild = Preview::makeLocalPreview(path, this);
+      lay->addWidget(m_previewChild);
+    }
+  });
   connect(&m_tv, &QTreeView::doubleClicked, this, [&](const QModelIndex& idx) {
     auto doc = ctx.docManager.currentDocument();
     if(!doc)
@@ -63,24 +78,26 @@ ProjectLibraryWidget::~ProjectLibraryWidget() { }
 void ProjectLibraryWidget::unsetRoot()
 {
   QObject::disconnect(m_con);
-  m_tv.setModel(nullptr);
+  m_tv.setCurrentIndex({});
+  m_tv.hide();
 }
 
 void ProjectLibraryWidget::setRoot(score::DocumentMetadata& meta)
 {
   auto setFilename = [this](const QString& path) {
+    m_tv.setCurrentIndex({});
     if(!path.isEmpty())
     {
       auto idx = m_model->setRootPath(path);
 
-      m_tv.setModel(m_proxy);
+      m_tv.show();
       m_tv.setRootIndex(m_proxy->mapFromSource(idx));
       for(int i = 1; i < m_model->columnCount(); ++i)
         m_tv.hideColumn(i);
     }
     else
     {
-      m_tv.setModel(nullptr);
+      m_tv.hide();
     }
   };
   QObject::disconnect(m_con);
@@ -96,13 +113,6 @@ void ProjectLibraryWidget::setRoot(score::DocumentMetadata& meta)
       },
       Qt::QueuedConnection);
 
-  if(auto projectPath = meta.projectFolder(); !projectPath.isEmpty())
-  {
-    setFilename(projectPath);
-  }
-  else
-  {
-    m_tv.setModel(nullptr);
-  }
+  setFilename(meta.projectFolder());
 }
 }

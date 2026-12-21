@@ -39,7 +39,10 @@ namespace score
 {
 class FormWidget;
 }
-class QCheckBox;
+namespace Library::External
+{
+class Pages;
+}
 namespace Library::Settings
 {
 class SCORE_PLUGIN_LIBRARY_EXPORT Model final : public score::SettingsDelegateModel
@@ -75,12 +78,14 @@ class View : public score::GlobalSettingsView
   W_OBJECT(View)
 public:
   View();
+  void finishProviderEdits(bool accept);
 
   SETTINGS_UI_PATH_HPP(RootPath)
 
 private:
   QWidget* getWidget() override;
   score::FormWidget* m_widg{};
+  External::Pages* m_pages{};
 };
 
 class Presenter : public score::GlobalSettingsPresenter
@@ -93,6 +98,8 @@ public:
 private:
   QString settingsName() override;
   QIcon settingsIcon() override;
+  void on_accept() override;
+  void on_reject() override;
 };
 
 SCORE_DECLARE_SETTINGS_FACTORY(

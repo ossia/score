@@ -8,6 +8,7 @@
 // selected.
 
 #include <Library/LibraryInterface.hpp>
+#include <Library/Preview/LocalPreview.hpp>
 
 #include <Process/Preset.hpp>
 #include <Process/ProcessMetadata.hpp>
@@ -15,6 +16,15 @@
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/plugins/InterfaceList.hpp>
 
+#include <QApplication>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QImage>
+#include <QLabel>
+#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QTemporaryDir>
+#include <QThread>
 #include <QWidget>
 
 #include <catch2/catch_all.hpp>
@@ -88,5 +98,77 @@ TEST_CASE("a shader preset still gets its preview", "[library][preview]")
     INFO("an ISF preset must be answered by the shader handler");
     CHECK(w != nullptr);
     delete w;
+  });
+}
+
+TEST_CASE("Local inspection scales raster data and never instantiates a shader on selection",
+          "[library][preview][local]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    QTemporaryDir temp;
+    REQUIRE(temp.isValid());
+    auto png = temp.filePath("photo.png");
+    QImage photo{640, 240, QImage::Format_RGB32};
+    photo.fill(Qt::red);
+    REQUIRE(photo.save(png, "PNG"));
+    QFile shader{temp.filePath("script.frag")};
+    REQUIRE(shader.open(QIODevice::WriteOnly));
+    shader.write("void main(){discard;}");
+    shader.close();
+    auto show = [](const QString& path) {
+      std::unique_ptr<QWidget> w{Library::Preview::makeLocalPreview(path, nullptr)};
+      w->show();
+      return w;
+    };
+    auto expect = [](QWidget& w, const QString& text) {
+      auto* status = w.findChild<QLabel*>("localPreviewStatus");
+      REQUIRE(status);
+      QElapsedTimer t;
+      t.start();
+      while(!status->text().contains(text) && t.elapsed() < 2000)
+      {
+        QApplication::processEvents(QEventLoop::AllEvents, 5);
+        QThread::msleep(2);
+      }
+      INFO(status->text().toStdString());
+      REQUIRE(status->text().contains(text));
+    };
+    auto panel = show(png);
+    expect(*panel, "640 × 240");
+    bool scaled{};
+    for(auto* label : panel->findChildren<QLabel*>())
+    {
+      const auto pix = label->pixmap();
+      scaled |= !pix.isNull() && pix.width() <= 320 && pix.height() <= 160;
+    }
+    REQUIRE(scaled);
+    QFile mesh{temp.filePath("triangle.obj")};
+    REQUIRE(mesh.open(QIODevice::WriteOnly));
+    mesh.write("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    mesh.close();
+    panel = show(mesh.fileName());
+    expect(*panel, "faces: 1");
+    auto* details = panel->findChild<QPlainTextEdit*>();
+    auto* toggle = panel->findChild<QPushButton*>("localMeshDetails");
+    REQUIRE(details);
+    REQUIRE(toggle);
+    CHECK_FALSE(details->isVisible());
+    REQUIRE(toggle->isVisible());
+    toggle->click();
+    CHECK(details->isVisible());
+    CHECK(details->toPlainText().contains("3 vertices"));
+    // Discard selections before their results arrive, then inspect text only.
+    for(int i = 0; i < 8; i++)
+      panel = show(png);
+    panel = show(shader.fileName());
+    expect(*panel, "No code is run");
+    for(auto* label : panel->findChildren<QLabel*>())
+      CHECK(label->pixmap().isNull());
+    QFile oversized{temp.filePath("oversized.jpg")};
+    REQUIRE(oversized.open(QIODevice::WriteOnly));
+    REQUIRE(oversized.resize(16 * 1024 * 1024 + 1));
+    oversized.close();
+    panel = show(oversized.fileName());
+    expect(*panel, "16 MiB");
   });
 }

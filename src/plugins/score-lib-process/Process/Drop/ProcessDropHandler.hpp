@@ -77,6 +77,10 @@ class SCORE_LIB_PROCESS_EXPORT ProcessDropHandlerList final
 public:
   ~ProcessDropHandlerList() override;
 
+  bool supportsFileExtension(const QString& suffix) const;
+  //! Different suffixes may describe the same kind of file (e.g. jpg/png).
+  bool sameFileHandlers(const QString& offered, const QString& resolved) const;
+
   std::vector<ProcessDropHandler::ProcessDrop>
   getDrop(const QMimeData& mime, const score::DocumentContext& ctx) const noexcept;
 

@@ -46,6 +46,7 @@ public:
       override;
 
   void addPath(std::string_view path) override;
+  void removePath(std::string_view path) override;
 
   bool onDrop(const QMimeData& mime, int row, int column, const QDir& parent) override;
 

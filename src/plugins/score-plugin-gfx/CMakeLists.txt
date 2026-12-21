@@ -476,6 +476,8 @@ set(SRCS
 
     Gfx/Filter/Executor.cpp
     Gfx/Filter/Library.cpp
+    Gfx/Filter/Shadertoy.cpp
+    Gfx/Filter/ShadertoySource.cpp
     Gfx/Filter/Process.cpp
     Gfx/Filter/PreviewWidget.cpp
 

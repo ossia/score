@@ -2,6 +2,7 @@
 #include <QTreeView>
 class QFileSystemModel;
 class QSortFilterProxyModel;
+class QTabWidget;
 
 namespace score
 {
@@ -12,6 +13,7 @@ namespace Library
 {
 class FileSystemModel;
 class FileSystemRecursiveFilterProxy;
+class DiscoverWidget;
 class SystemLibraryWidget : public QWidget
 {
 public:
@@ -19,12 +21,14 @@ public:
   ~SystemLibraryWidget();
 
   void setRoot(QString path);
+  void openDiscover(const QString& factory, const QString& effect);
 
 private:
   FileSystemModel* m_model{};
+  QTabWidget* m_tabs{};
+  DiscoverWidget* m_discover{};
   FileSystemRecursiveFilterProxy* m_proxy{};
   QTreeView m_tv;
-  QWidget m_preview;
   QWidget* m_previewChild{};
 };
 

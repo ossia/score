@@ -1,5 +1,6 @@
 #include <Process/Dataflow/Port.hpp>
 #include <Process/Dataflow/PortItem.hpp>
+#include <Process/Drop/DeferredFileDrop.hpp>
 #include <Process/Style/Pixmaps.hpp>
 
 #include <Control/DefaultEffectItem.hpp>
@@ -58,6 +59,14 @@ void Presenter::parentGeometryChanged() { }
 
 void Presenter::on_drop(const QPointF& pos, const QMimeData& md)
 {
+  if(const auto suffix = Process::deferredFileDropSuffix(md); !suffix.isEmpty())
+  {
+    if(Video::DropHandler{}.fileExtensions().contains(suffix))
+      Process::commitDeferredFileDrop(
+          md, *this, m_context.context,
+          [this, pos](const QMimeData& local) { on_drop(pos, local); });
+    return;
+  }
   if(!acceptsDrop(md))
     return;
   auto file = QFileInfo{md.urls().front().toLocalFile()};

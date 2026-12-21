@@ -14,6 +14,8 @@
 #include <score/serialization/JSONVisitor.hpp>
 #include <score/tools/Debug.hpp>
 
+#include <QApplication>
+
 namespace score::test
 {
 

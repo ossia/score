@@ -1,3 +1,4 @@
+#include <Library/ExternalSettingsFactory.hpp>
 #include <Library/LibrarySettings.hpp>
 #include <Library/SupportPackages.hpp>
 
@@ -175,6 +176,18 @@ Presenter::Presenter(Model& m, View& v, QObject* parent)
   SETTINGS_PRESENTER(RootPath);
 }
 
+void Presenter::on_accept()
+{
+  score::GlobalSettingsPresenter::on_accept();
+  view(this).finishProviderEdits(true);
+}
+
+void Presenter::on_reject()
+{
+  score::GlobalSettingsPresenter::on_reject();
+  view(this).finishProviderEdits(false);
+}
+
 QString Presenter::settingsName()
 {
   return tr("Library");
@@ -195,12 +208,18 @@ View::View()
   auto lay = m_widg->layout();
 
   SETTINGS_UI_PATH_SETUP("Default Path", RootPath);
+  m_pages = new External::Pages{m_widg};
+}
+
+void View::finishProviderEdits(bool accept)
+{
+  m_pages->finish(accept);
 }
 
 SETTINGS_UI_PATH_IMPL(RootPath)
 QWidget* View::getWidget()
 {
-  return m_widg;
+  return m_pages;
 }
 }
 

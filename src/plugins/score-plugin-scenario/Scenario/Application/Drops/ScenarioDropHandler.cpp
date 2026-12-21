@@ -2,7 +2,11 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "ScenarioDropHandler.hpp"
 
+#include <Process/Drop/DeferredFileDrop.hpp>
+#include <Process/Drop/ProcessDropHandler.hpp>
+
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Commands/TimeSync/SetAutoTrigger.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
 #include <Scenario/Process/ScenarioPresenter.hpp>
@@ -149,7 +153,8 @@ bool GhostIntervalDropHandler::dragMove(
       return mime.hasFormat(mimeType);
     });
 
-    bool suffixes = false;
+    const auto deferred = Process::deferredFileDropSuffix(mime);
+    bool suffixes = !deferred.isEmpty() && ossia::contains(m_acceptableSuffixes, deferred);
     for(auto& url : mime.urls())
     {
       if(url.isLocalFile())
@@ -278,6 +283,15 @@ bool IntervalDropHandlerList::drop(
     const score::DocumentContext& ctx, const Scenario::IntervalModel& cst, QPointF pos,
     const QMimeData& mime) const
 {
+  if(const auto suffix = Process::deferredFileDropSuffix(mime); !suffix.isEmpty())
+  {
+    if(!acceptsFile(ctx, suffix))
+      return false;
+    return Process::commitDeferredFileDrop(
+        mime, cst, ctx, [this, &cst, pos](const QMimeData& local) {
+      drop(score::IDocument::documentContext(cst), cst, pos, local);
+    });
+  }
   for(auto& fact : *this)
   {
     if(fact.drop(ctx, cst, pos, mime))
@@ -285,5 +299,12 @@ bool IntervalDropHandlerList::drop(
   }
 
   return false;
+}
+
+bool IntervalDropHandlerList::acceptsFile(
+    const score::DocumentContext& ctx, const QString& suffix)
+{
+  return suffix == QStringLiteral("scp")
+         || ctx.app.interfaces<Process::ProcessDropHandlerList>().supportsFileExtension(suffix);
 }
 }

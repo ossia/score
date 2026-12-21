@@ -13,6 +13,7 @@
 #include <vector>
 
 class QObject;
+class QThread;
 
 namespace score
 {
@@ -48,6 +49,8 @@ public:
         smallfun::DefaultAlign, smallfun::Methods::Move>;
 
     Filter filter;
+    //! GUI-thread removal, for watchAsync().
+    std::function<void(std::string_view)> removed;
   };
 
   void setWatchedFolder(std::string root) { m_root = root; }
@@ -80,6 +83,9 @@ public:
   /// on the GUI thread via \a context's event loop.
   void scanAsync(QObject* context);
 
+  //! Watch the scanned tree for additions, modifications and removals after the initial scan.
+  void watchAsync(QObject* context);
+
   /// Stops the running asynchronous scan, if any: waits for a filter call in
   /// progress to return, after which no filter runs again and commit actions
   /// already queued to the GUI thread are dropped.
@@ -104,6 +110,7 @@ private:
   ossia::string_map<std::vector<Callbacks>> m_watched;
   ossia::string_map<std::vector<AsyncCallbacks>> m_asyncWatched;
   std::shared_ptr<AsyncScan> m_scan;
+  std::unique_ptr<QThread> m_liveThread;
 };
 
 SCORE_LIB_BASE_EXPORT
