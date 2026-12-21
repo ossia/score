@@ -89,6 +89,27 @@ struct TSerializer<JSONObject, std::unordered_map<T, U, H, E, A>> : MapSerialize
 };
 
 #if !defined(OSSIA_NO_FAST_CONTAINERS)
+// unordered_dense 5 removed the BucketContainer and IsSegmented parameters of
+// detail::table; score must build against the version libossia is built with.
+#if ANKERL_UNORDERED_DENSE_VERSION_MAJOR >= 5
+template <
+    class Key, class T, class Hash, class KeyEqual, class AllocatorOrContainer,
+    class Bucket>
+struct TSerializer<
+    DataStream, ankerl::unordered_dense::detail::table<
+                    Key, T, Hash, KeyEqual, AllocatorOrContainer, Bucket>> : MapSerializer
+{
+};
+
+template <
+    class Key, class T, class Hash, class KeyEqual, class AllocatorOrContainer,
+    class Bucket>
+struct TSerializer<
+    JSONObject, ankerl::unordered_dense::detail::table<
+                    Key, T, Hash, KeyEqual, AllocatorOrContainer, Bucket>> : MapSerializer
+{
+};
+#else
 template <
     class Key, class T, class Hash, class KeyEqual, class AllocatorOrContainer,
     class Bucket, class BC, bool IsSegmented>
@@ -108,6 +129,7 @@ struct TSerializer<
     : MapSerializer
 {
 };
+#endif
 #endif
 
 template <typename T, typename U>
