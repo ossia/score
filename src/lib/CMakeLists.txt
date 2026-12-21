@@ -104,6 +104,7 @@ set(HEADERS
 
     "${CMAKE_CURRENT_SOURCE_DIR}/score/actions/Action.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/actions/ActionManager.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/score/actions/KeyboardLayout.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/actions/Menu.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/actions/MenuManager.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/score/actions/Toolbar.hpp"
@@ -670,7 +671,9 @@ set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/score/tools/PointerLock
 if(APPLE)
     find_library(AppKit_FK AppKit)
     find_library(AppServices_FK ApplicationServices)
+    find_library(Carbon_FK Carbon)
     target_sources(score_lib_base PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/score/actions/KeyboardLayoutMac.mm"
         "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/Cursor.mm"
         "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/PointerLock.mm"
         "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/CursorThemeMac.mm"
@@ -678,8 +681,10 @@ if(APPLE)
     target_link_libraries(${PROJECT_NAME} PRIVATE
         ${AppKit_FK}
         ${AppServices_FK}
+        ${Carbon_FK}
     )
     set_source_files_properties(
+        "${CMAKE_CURRENT_SOURCE_DIR}/score/actions/KeyboardLayoutMac.mm"
         "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/Cursor.mm"
         "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/PointerLock.mm"
         "${CMAKE_CURRENT_SOURCE_DIR}/score/widgets/CursorThemeMac.mm"
