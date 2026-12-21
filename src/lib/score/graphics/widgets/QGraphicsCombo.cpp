@@ -9,6 +9,8 @@
 
 #include <QApplication>
 #include <QAbstractItemView>
+#include <score/widgets/ApplicationStyle.hpp>
+
 #include <QGraphicsProxyWidget>
 #include <QGraphicsScene>
 #include <QGraphicsSceneContextMenuEvent>
@@ -183,11 +185,11 @@ struct DefaultComboImpl
       // A click that did not scrub opens the drop-down, the way a combo box
       // does everywhere else. Nothing to pick from means nothing to open.
       if(!wasDrag && !self.array.isEmpty())
-        self.openEditor(event->scenePos());
+        self.openEditor();
     }
     else if(event->button() == Qt::RightButton)
     {
-      self.openEditor(event->scenePos());
+      self.openEditor();
     }
     event->accept();
   }
@@ -302,9 +304,9 @@ void QGraphicsCombo::setEditable(bool b)
   m_editable = b;
 }
 
-void QGraphicsCombo::openEditor(QPointF scenePos)
+void QGraphicsCombo::openEditor()
 {
-  auto build = [self = QPointer{this}, scenePos] {
+  auto build = [self = QPointer{this}] {
     if(!self || !self->scene())
       return;
 
@@ -323,39 +325,38 @@ void QGraphicsCombo::openEditor(QPointF scenePos)
     w->setCurrentIndex(item.m_value);
 
     {
-      // Bound the list to what the view can show.
+      // Bound the list to what the view can show: the style lays its rows
+      // out in as many columns as that takes, and scrolls sideways past it
       auto* sc = item.scene();
       const auto* view
           = (!sc || sc->views().isEmpty()) ? nullptr : sc->views().front();
-      const int viewHeight = view ? view->viewport()->height() : 0;
-      // The rows as the style draws them, with the room around the list
-      w->ensurePolished();
-      const int rowHeight = std::max(
-          1, w->count() > 0 ? w->view()->sizeHintForRow(0) : w->fontMetrics().height() + 4);
-      const QMargins around = w->view()->contentsMargins();
-      const int room = viewHeight - around.top() - around.bottom();
-      const int maxVisible = viewHeight > 0 ? std::clamp(room / rowHeight - 2, 4, 30) : 12;
-      w->setMaxVisibleItems(maxVisible);
-      // The entries past the bound still have to be reachable, and a drop-down
-      // in the scene has no window of its own to hang a bar off; ask for one,
-      // but only when there is something to scroll to.
-      if(auto* list = w->view())
+      if(view)
       {
-        const bool fits = w->count() <= maxVisible;
-        list->setVerticalScrollBarPolicy(
-            fits ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAlwaysOn);
-        list->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        list->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-        // Every entry is one line of text in one font, so spare the box from
-        // measuring a whole instrument bank to lay the list out.
-        if(auto* lv = qobject_cast<QListView*>(list))
-          lv->setUniformItemSizes(true);
+        // Below the field and right of its left edge: the list opens there,
+        // and the view does not move it back when it runs past its edge
+        const QRect field = view->mapFromScene(item.mapToScene(item.m_rect)).boundingRect();
+        const QRect vp = view->viewport()->rect();
+        w->setProperty(
+            score::comboListRoom,
+            QSize{
+                std::max(vp.right() - field.left() - 8, 80),
+                std::max(vp.bottom() - field.bottom() - 8, 60)});
       }
+      // Every entry is one line of text in one font, so spare the box from
+      // measuring a whole instrument bank to lay the list out.
+      if(auto* lv = qobject_cast<QListView*>(w->view()))
+        lv->setUniformItemSizes(true);
     }
+
+    // Over the item's field, as wide at least
+    const QRectF field = item.m_rect;
+    w->resize(
+        std::max(int(field.width()), w->minimumSizeHint().width()), w->sizeHint().height());
+    const QPointF at = item.mapToScene(field.topLeft());
 
     auto* scene = item.scene();
     auto obj = scene->addWidget(w, Qt::WindowStaysOnTopHint | Qt::FramelessWindowHint);
-    obj->setPos(scenePos);
+    obj->setPos(at.x(), at.y() + (field.height() - w->height()) / 2.);
     item.m_editor = obj;
 
     // QComboBox picks its item delegate (menu or list popup) from the style

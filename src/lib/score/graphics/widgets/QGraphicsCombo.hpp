@@ -99,8 +99,9 @@ public:
   void setEditable(bool b);
   bool editable() const noexcept { return m_editable; }
 
-  //! Show the drop-down at that position in scene coordinates.
-  void openEditor(QPointF scenePos);
+  //! Show the drop-down, its field over the item's own: the value is not
+  //! repeated beside itself.
+  void openEditor();
 
   bool moving = false;
 
