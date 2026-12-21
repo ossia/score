@@ -199,6 +199,11 @@ QSet<QString> DropHandler::fileExtensions() const noexcept
   return ext;
 }
 
+UuidKey<Process::ProcessModel> DropHandler::processKey() const noexcept
+{
+  return Metadata<ConcreteKey_k, ProcessModel>::get();
+}
+
 void DropHandler::dropPath(
     std::vector<ProcessDrop>& vec, const score::FilePath& filename,
     const score::DocumentContext& ctx) const noexcept
