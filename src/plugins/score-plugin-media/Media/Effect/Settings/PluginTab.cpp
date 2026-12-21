@@ -28,6 +28,12 @@ QTableWidget* makePluginTable()
   table->setHorizontalHeaderLabels(
       {QObject::tr("Name"), QObject::tr("Path")});
   table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  // A plug-in is its name and its path: they are selected together
+  table->setSelectionBehavior(QAbstractItemView::SelectRows);
+  // The scroll bar runs beside the rows, not beside the header
+  auto headerRoom = new QWidget;
+  headerRoom->setFixedHeight(table->horizontalHeader()->sizeHint().height());
+  table->addScrollBarWidget(headerRoom, Qt::AlignTop);
   return table;
 }
 
