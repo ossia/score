@@ -26,50 +26,96 @@
 W_OBJECT_IMPL(score::TimeSpinBox)
 namespace score
 {
-static const constexpr int centStart = 20;
-static const constexpr int semiquaverStart = 40;
-static const constexpr int quarterStart = 60;
-static const constexpr int millisecondStart = 20;
-static const constexpr int secondStart = 50;
-static const constexpr int minuteStart = 70;
 
 static constexpr const auto barDuration = 4 * ossia::quarter_duration<int64_t>;
 static constexpr const auto quarterDuration = ossia::quarter_duration<int64_t>;
 static constexpr const auto semiquaverDuration = ossia::quarter_duration<int64_t> / 4;
 static constexpr const auto centDuration = ossia::quarter_duration<int64_t> / 400;
 
+//! Digits in the middle of their field: a line's own middle is lower than
+//! theirs, since it counts the descent digits do not have
+static void drawDigits(QPainter& p, QRect r, const QString& s, Qt::Alignment h)
+{
+  const QFontMetricsF fm{p.font()};
+  const qreal baseline = r.top() + (r.height() + fm.capHeight()) / 2.;
+  const qreal x = (h & Qt::AlignRight) ? r.left() + r.width() - fm.horizontalAdvance(s)
+                                       : qreal(r.left());
+  p.drawText(QPointF{x, baseline}, s);
+}
+
+//! The four fields of a time, laid out from the right of the field in its
+//! font: each as wide as its widest value, one separator apart
+struct TimeColumns
+{
+  //! Left edges of the fields after the first
+  qreal left[3]{};
+  //! The separators' widths before them
+  qreal sep[3]{};
+
+  TimeColumns(
+      const QFont& f, QRect r, const QString (&widest)[3], const QString (&seps)[3])
+  {
+    const QFontMetricsF fm{f};
+    qreal x = r.left() + r.width();
+    for(int i = 2; i >= 0; i--)
+    {
+      x -= fm.horizontalAdvance(widest[i]);
+      left[i] = x;
+      sep[i] = fm.horizontalAdvance(seps[i]);
+      x -= sep[i];
+    }
+  }
+
+  //! Which field a click at x is on: the halves of a separator go to the
+  //! fields on each side
+  int field(qreal x) const noexcept
+  {
+    for(int i = 0; i < 3; i++)
+      if(x < left[i] - sep[i] / 2.)
+        return i;
+    return 3;
+  }
+
+  void paint(QPainter& p, QRect r, const QString (&text)[4], const QString (&seps)[3]) const
+  {
+    const auto box = [&](qreal l, qreal rgt) {
+      return QRect{int(std::floor(l)), r.y(), int(std::ceil(rgt - l)), r.height()};
+    };
+    drawDigits(p, box(r.left(), left[0] - sep[0]), text[0], Qt::AlignRight);
+    for(int i = 0; i < 3; i++)
+    {
+      const qreal end = i < 2 ? left[i + 1] - sep[i + 1] : r.left() + r.width();
+      drawDigits(p, box(left[i] - sep[i], left[i]), seps[i], Qt::AlignLeft);
+      drawDigits(p, box(left[i], end), text[i + 1], Qt::AlignRight);
+    }
+  }
+};
+
 struct BarSpinBox
 {
   TimeSpinBox& self;
+  static const QString (&seps())[3]
+  {
+    static const QString s[3]{
+        QStringLiteral(" . "), QStringLiteral(" . "), QStringLiteral(" . ")};
+    return s;
+  }
+  TimeColumns columns(QRect r) const
+  {
+    return TimeColumns{
+        self.font(), r, {QStringLiteral("0"), QStringLiteral("0"), QStringLiteral("00")},
+        seps()};
+  }
+
   void paint(QPainter& p, QRect text_rect)
   {
-    auto& m_barTime = self.m_barTime;
-    const auto w = text_rect.width();
-    const auto cent_start = 2 + w - centStart;
-    const auto sq_start = w - semiquaverStart;
-    const auto q_start = w - quarterStart;
-    const auto bar_w = q_start - text_rect.x();
-
-    /*
-    p.fillRect(QRect{text_rect.x(), text_rect.y(), bar_w, text_rect.height()}, Qt::red);
-    p.fillRect(QRect{q_start, text_rect.y(), 20, text_rect.height()}, Qt::green);
-    p.fillRect(QRect{sq_start, text_rect.y(), 20, text_rect.height()}, Qt::blue);
-    p.fillRect(QRect{cent_start, text_rect.y(), 30, text_rect.height()}, Qt::yellow);
-    */
-    p.drawText(
-        QRect{text_rect.x(), text_rect.y(), bar_w, text_rect.height()},
-        QString{"%1%2 ."}.arg(self.m_flicks < 0 ? "-" : "").arg(m_barTime.bars),
-        QTextOption(Qt::AlignRight));
-    p.drawText(
-        QRect{q_start, text_rect.y(), 20, text_rect.height()},
-        QString{"%1 ."}.arg(m_barTime.quarters), QTextOption(Qt::AlignRight));
-    p.drawText(
-        QRect{sq_start, text_rect.y(), 20, text_rect.height()},
-        QString{"%1 ."}.arg(m_barTime.semiquavers), QTextOption(Qt::AlignRight));
-    p.drawText(
-        QRect{cent_start, text_rect.y(), 30, text_rect.height()},
-        QString{"%1"}.arg(m_barTime.cents, 2, 10, QChar('0')),
-        QTextOption(Qt::AlignLeft));
+    const auto& t = self.m_barTime;
+    columns(text_rect).paint(
+        p, text_rect,
+        {QStringLiteral("%1%2").arg(self.m_flicks < 0 ? "-" : "").arg(t.bars),
+         QString::number(t.quarters), QString::number(t.semiquavers),
+         QStringLiteral("%1").arg(t.cents, 2, 10, QChar('0'))},
+        seps());
   }
 
   QString text() const noexcept
@@ -141,36 +187,14 @@ struct BarSpinBox
 
   void mousePress(QRect text_rect, QMouseEvent* event)
   {
-    const auto w = text_rect.width();
-    const auto cent_start = w - centStart;
-    const auto sq_start = w - semiquaverStart;
-    const auto q_start = w - quarterStart;
-    const auto bar_w = q_start - text_rect.x();
-
     self.m_origFlicks = self.m_flicks;
     self.m_travelledY = 0;
     self.m_prevY = event->globalPosition().y();
-    auto x = event->position().x();
-    if(x < bar_w)
-    {
-      self.m_grab = TimeSpinBox::Bar;
-      event->accept();
-    }
-    else if(x > q_start && x < sq_start)
-    {
-      self.m_grab = TimeSpinBox::Quarter;
-      event->accept();
-    }
-    else if(x > sq_start && x < cent_start)
-    {
-      self.m_grab = TimeSpinBox::Semiquaver;
-      event->accept();
-    }
-    else
-    {
-      self.m_grab = TimeSpinBox::Cent;
-      event->accept();
-    }
+    static constexpr TimeSpinBox::GrabbedHandle fields[4]{
+        TimeSpinBox::Bar, TimeSpinBox::Quarter, TimeSpinBox::Semiquaver,
+        TimeSpinBox::Cent};
+    self.m_grab = fields[columns(text_rect).field(event->position().x())];
+    event->accept();
   }
 
   void mouseMove(QMouseEvent* event)
@@ -259,31 +283,31 @@ static std::optional<int64_t> parseDigits(QStringView str) noexcept
 struct SecondSpinBox
 {
   TimeSpinBox& self;
+  static const QString (&seps())[3]
+  {
+    static const QString s[3]{
+        QStringLiteral(" : "), QStringLiteral(" : "), QStringLiteral(" . ")};
+    return s;
+  }
+  TimeColumns columns(QRect r) const
+  {
+    return TimeColumns{
+        self.font(), r,
+        {QStringLiteral("00"), QStringLiteral("00"), QStringLiteral("000")}, seps()};
+  }
+
   void paint(QPainter& p, QRect text_rect)
   {
     const auto t = HoursMinutesSeconds::fromFlicks(self.m_flicks);
-    const auto w = text_rect.width();
-    const auto cent_start = w - millisecondStart;
-    const auto sq_start = w - secondStart;
-    const auto q_start = w - minuteStart;
-    const auto bar_w = q_start - text_rect.x();
-
-    p.drawText(
-        QRect{text_rect.x(), text_rect.y(), bar_w, text_rect.height()},
-        QString{"%1%2 :"}
-            .arg(self.m_flicks < 0 ? "-" : "")
-            .arg(qlonglong(t.hours), 2, 10, QChar('0')),
-        QTextOption(Qt::AlignRight));
-    p.drawText(
-        QRect{q_start, text_rect.y(), 20, text_rect.height()},
-        QString{"%1 :"}.arg(t.minutes, 2, 10, QChar('0')), QTextOption(Qt::AlignRight));
-    p.drawText(
-        QRect{sq_start, text_rect.y(), 20, text_rect.height()},
-        QString{"%1  ."}.arg(t.seconds, 2, 10, QChar('0')), QTextOption(Qt::AlignRight));
-    p.drawText(
-        QRect{cent_start, text_rect.y(), 30, text_rect.height()},
-        QString{"%1"}.arg(t.milliseconds, 3, 10, QChar('0')),
-        QTextOption(Qt::AlignLeft));
+    columns(text_rect).paint(
+        p, text_rect,
+        {QStringLiteral("%1%2")
+             .arg(self.m_flicks < 0 ? "-" : "")
+             .arg(qlonglong(t.hours), 2, 10, QChar('0')),
+         QStringLiteral("%1").arg(t.minutes, 2, 10, QChar('0')),
+         QStringLiteral("%1").arg(t.seconds, 2, 10, QChar('0')),
+         QStringLiteral("%1").arg(t.milliseconds, 3, 10, QChar('0'))},
+        seps());
   }
 
   QString text() const noexcept
@@ -337,36 +361,15 @@ struct SecondSpinBox
 
   void mousePress(QRect text_rect, QMouseEvent* event)
   {
-    const auto w = text_rect.width();
-    const auto cent_start = w - millisecondStart;
-    const auto sq_start = w - secondStart;
-    const auto q_start = w - minuteStart;
-    const auto bar_w = q_start - text_rect.x();
-
     self.m_origFlicks = self.m_flicks;
     self.m_travelledY = 0;
     self.m_prevY = event->globalPosition().y();
-    auto x = event->position().x();
-    if(x < bar_w)
-    {
-      self.m_grab = TimeSpinBox::Bar;
-      event->accept();
-    }
-    else if(x > q_start && x < sq_start)
-    {
-      self.m_grab = TimeSpinBox::Quarter;
-      event->accept();
-    }
-    else if(x > sq_start && x < cent_start)
-    {
-      self.m_grab = TimeSpinBox::Semiquaver;
-      event->accept();
-    }
-    else
-    {
-      self.m_grab = TimeSpinBox::Cent;
-      event->accept();
-    }
+    // Hours, minutes, seconds, milliseconds: the handles the bars mode names
+    static constexpr TimeSpinBox::GrabbedHandle fields[4]{
+        TimeSpinBox::Bar, TimeSpinBox::Quarter, TimeSpinBox::Semiquaver,
+        TimeSpinBox::Cent};
+    self.m_grab = fields[columns(text_rect).field(event->position().x())];
+    event->accept();
   }
 
   void mouseMove(QMouseEvent* event)
