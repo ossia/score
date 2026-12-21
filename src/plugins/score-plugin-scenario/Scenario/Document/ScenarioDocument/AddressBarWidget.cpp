@@ -13,9 +13,12 @@
 
 #include <QEnterEvent>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPointer>
+#include <QStyle>
+#include <QStyleOptionFocusRect>
 
 #include <wobjectimpl.h>
 
@@ -39,6 +42,8 @@ public:
     setCursor(score::Skin::instance().cursor(Qt::PointingHandCursor));
     setAttribute(Qt::WA_Hover, true);
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    // Reached with Tab, followed with Space or Enter
+    setFocusPolicy(Qt::TabFocus);
     applySkinFont();
     setText(itv.metadata().getName());
     connect(
@@ -92,6 +97,47 @@ protected:
     p.drawText(
         rect(), Qt::AlignCenter,
         p.fontMetrics().elidedText(m_text, Qt::ElideRight, std::max(0, width() - 8)));
+    if(hasFocus())
+    {
+      QStyleOptionFocusRect focus;
+      focus.initFrom(this);
+      focus.rect = rect().adjusted(1, 1, -1, -1);
+      style()->drawPrimitive(QStyle::PE_FrameFocusRect, &focus, &p, this);
+    }
+  }
+
+  // Space and Return are Play and Stop's shortcuts in the document: focused,
+  // the entry takes them first
+  bool event(QEvent* e) override
+  {
+    if(e->type() == QEvent::ShortcutOverride)
+    {
+      auto k = static_cast<QKeyEvent*>(e);
+      if(k->modifiers() == Qt::NoModifier
+         && (k->key() == Qt::Key_Space || k->key() == Qt::Key_Return
+             || k->key() == Qt::Key_Enter))
+      {
+        e->accept();
+        return true;
+      }
+    }
+    return QWidget::event(e);
+  }
+
+  void keyPressEvent(QKeyEvent* e) override
+  {
+    switch(e->key())
+    {
+      case Qt::Key_Space:
+      case Qt::Key_Return:
+      case Qt::Key_Enter:
+        if(onClick)
+          onClick();
+        e->accept();
+        return;
+      default:
+        QWidget::keyPressEvent(e);
+    }
   }
 
   void enterEvent(QEnterEvent*) override
