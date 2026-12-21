@@ -186,7 +186,15 @@ private:
 
   void on_cableItemCreated(Dataflow::CableItem* item);
   void on_dropOnCable(const QPointF& pos, const QMimeData& mime);
+  void on_dropStarted();
   void on_dropFinished();
+  void on_intervalDropped(const IntervalModel& itv);
+  void stopTrackingDrop();
+  //! Zooms out so that the boxes a drop created, if wider together than the
+  //! view, are all visible. View state: no command.
+  void fitDroppedBoxes();
+  //! Shows [start, end] of the displayed interval across the view
+  void fitTimeRange(TimeVal start, TimeVal end);
 
   TimeVal timeRulerClickTime(QPointF scenePos) const noexcept;
 
@@ -212,6 +220,11 @@ private:
   QPointer<QAction> m_musicalAction{};
 
   std::vector<QMetaObject::Connection> m_processSelectionConnections;
+
+  //! While a drop is handled: the scenarios of the displayed interval, and the
+  //! boxes the drop created in them
+  std::vector<QPointer<Scenario::ProcessModel>> m_dropScenarios;
+  std::vector<QPointer<const IntervalModel>> m_droppedIntervals;
 
   ScrubHandler m_scrubHandler;
 

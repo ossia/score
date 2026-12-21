@@ -10,6 +10,8 @@
 #include <score_test/Mouse.hpp>
 #include <score_test/Process.hpp>
 
+#include <Process/Drop/ProcessDropHandler.hpp>
+
 #include <Scenario/Commands/CommandAPI.hpp>
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Commands/Interval/SetMaxDuration.hpp>
@@ -21,6 +23,7 @@
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
 #include <Scenario/Document/ScenarioDocument/ZoomPolicy.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
+#include <Scenario/Process/ScenarioProcessMetadata.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
@@ -29,7 +32,10 @@
 #include <core/document/DocumentModel.hpp>
 #include <core/command/CommandStack.hpp>
 
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QGraphicsView>
+#include <QMimeData>
 #include <QGuiApplication>
 #include <QImage>
 #include <QPixmap>
@@ -40,6 +46,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -152,6 +159,92 @@ void wheel(Presenter& p, int delta, Qt::KeyboardModifiers mods)
   QWindowSystemInterface::flushWindowSystemEvents();
   // The view takes one zoom per 16 ms
   score::test::run_events_for(20);
+}
+
+//! What a file of long recordings gives when dropped: one box per duration
+//! in milliseconds, comma-separated
+class BoxesDropHandler final : public Process::ProcessDropHandler
+{
+  SCORE_CONCRETE("5a0f4ad2-7f43-4f3c-9b0e-2b8a3c1f6d11")
+public:
+  static constexpr auto mime = "application/x-score-test-boxes";
+  QSet<QString> mimeTypes() const noexcept override { return {mime}; }
+
+  void dropCustom(
+      std::vector<ProcessDrop>& drops, const QMimeData& data,
+      const score::DocumentContext&) const override
+  {
+    for(const auto& ms : QString::fromUtf8(data.data(mime)).split(','))
+    {
+      ProcessDrop d;
+      d.creation.key = Metadata<ConcreteKey_k, Scenario::ProcessModel>::get();
+      d.creation.prettyName = QStringLiteral("Recording");
+      d.duration = TimeVal::fromMsecs(ms.toDouble());
+      drops.push_back(std::move(d));
+    }
+  }
+};
+
+void registerBoxesDrop(const score::GUIApplicationContext& ctx)
+{
+  auto& list = const_cast<Process::ProcessDropHandlerList&>(
+      ctx.interfaces<Process::ProcessDropHandlerList>());
+  if(!list.get(BoxesDropHandler::static_concreteKey()))
+    list.insert(std::make_unique<BoxesDropHandler>());
+}
+
+//! A drag of boxes of @p durationsMs entering the view, moving and dropped,
+//! at @p at in the viewport, as Qt delivers it to the widget
+void dropBoxes(Presenter& p, QPoint at, const QList<double>& durationsMs)
+{
+  QStringList ms;
+  for(double d : durationsMs)
+    ms.push_back(QString::number(d, 'f', 0));
+  QMimeData mime;
+  mime.setData(BoxesDropHandler::mime, ms.join(',').toUtf8());
+
+  auto* vp = p.view().view().viewport();
+  const auto mods = QGuiApplication::keyboardModifiers();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+  const QPointF pos{at};
+#else
+  const QPoint pos{at};
+#endif
+  QDragEnterEvent enter{pos, Qt::CopyAction, &mime, Qt::LeftButton, mods};
+  QCoreApplication::sendEvent(vp, &enter);
+  QDragMoveEvent move{pos, Qt::CopyAction, &mime, Qt::LeftButton, mods};
+  QCoreApplication::sendEvent(vp, &move);
+  QDropEvent drop{QPointF(at), Qt::CopyAction, &mime, Qt::LeftButton, mods};
+  QCoreApplication::sendEvent(vp, &drop);
+  score::test::settle();
+}
+
+//! The time range the view shows
+std::pair<double, double> visibleTimes(Presenter& p)
+{
+  const QRectF r = p.view().visibleSceneRect();
+  return {r.left() * p.zoomRatio(), r.right() * p.zoomRatio()};
+}
+
+//! The boxes of the base scenario, but the ones in @p before
+std::vector<const Scenario::IntervalModel*>
+newBoxes(score::Document& doc, const std::vector<const Scenario::IntervalModel*>& before)
+{
+  std::vector<const Scenario::IntervalModel*> res;
+  for(auto& itv : score::test::base_scenario(doc).intervals)
+    if(std::find(before.begin(), before.end(), &itv) == before.end())
+      res.push_back(&itv);
+  return res;
+}
+
+void checkVisible(Presenter& p, const Scenario::IntervalModel& box)
+{
+  const auto [l, r] = visibleTimes(p);
+  const double s = box.date().impl;
+  const double e = s + box.duration.defaultDuration().impl;
+  INFO("box " << s << " .. " << e << ", view " << l << " .. " << r);
+  CHECK(l <= s);
+  CHECK(e <= r);
 }
 
 void key(Presenter& p, int key, Qt::KeyboardModifiers mods)
@@ -328,5 +421,108 @@ TEST_CASE(
     INFO("gui duration " << gui.impl);
     CHECK(!gui.infinite());
     checkItemsInRange(p);
+  });
+}
+
+TEST_CASE(
+    "A dropped box longer than the view is shown whole, without an undo entry",
+    "[integration][gui][zoom][drop]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    registerBoxesDrop(ctx);
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& p = showDocument(*doc);
+    const auto undoBefore = doc->commandStack().size();
+    const auto before = newBoxes(*doc, {});
+
+    dropBoxes(p, {200, 200}, {13. * year_ms});
+
+    const auto boxes = newBoxes(*doc, before);
+    REQUIRE(boxes.size() == 1);
+    auto& box = *boxes.front();
+    CHECK(box.duration.defaultDuration() == TimeVal::fromMsecs(13. * year_ms));
+
+    // Only the drop is in the undo stack
+    CHECK(doc->commandStack().size() == undoBefore + 1);
+    checkVisible(p, box);
+    // Not much more than the box either
+    {
+      const auto [l, r] = visibleTimes(p);
+      CHECK(r - l < 1.2 * box.duration.defaultDuration().impl);
+    }
+    CHECK(std::abs(handlesZoom(p) - p.zoomRatio()) <= 0.01 * p.zoomRatio());
+    checkItemsInRange(p);
+    paint(p, "drop-fit-13-years");
+
+    // Undoing the drop keeps the view where it is
+    const double fitted = p.zoomRatio();
+    doc->commandStack().undo();
+    score::test::settle();
+    CHECK(newBoxes(*doc, before).empty());
+    CHECK(p.zoomRatio() == fitted);
+    CHECK(doc->commandStack().size() == undoBefore + 1);
+    CHECK(doc->commandStack().canRedo());
+    checkItemsInRange(p);
+  });
+}
+
+TEST_CASE(
+    "Boxes dropped in sequence, longer together than the view, are all shown",
+    "[integration][gui][zoom][drop]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    registerBoxesDrop(ctx);
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& p = showDocument(*doc);
+    const auto undoBefore = doc->commandStack().size();
+    const auto before = newBoxes(*doc, {});
+
+    // Each fits in the view; the three of them, one after the other, do not
+    const auto [l, r] = visibleTimes(p);
+    const double eachMs = std::round(TimeVal{int64_t((r - l) / 2.)}.msec());
+
+    // Shift held: one box per file, one after the other
+    auto* win = window(p).windowHandle();
+    QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(
+        win, QEvent::KeyPress, Qt::Key_Shift, Qt::ShiftModifier);
+    REQUIRE(QGuiApplication::keyboardModifiers() & Qt::ShiftModifier);
+    dropBoxes(p, {200, 200}, {eachMs, eachMs, eachMs});
+    QWindowSystemInterface::handleKeyEvent<QWindowSystemInterface::SynchronousDelivery>(
+        win, QEvent::KeyRelease, Qt::Key_Shift, Qt::NoModifier);
+
+    const auto boxes = newBoxes(*doc, before);
+    REQUIRE(boxes.size() == 3);
+    CHECK(doc->commandStack().size() == undoBefore + 1);
+    for(auto* box : boxes)
+      checkVisible(p, *box);
+    checkItemsInRange(p);
+    paint(p, "drop-fit-sequence");
+  });
+}
+
+TEST_CASE(
+    "A dropped box the view already shows leaves the zoom alone",
+    "[integration][gui][zoom][drop]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    registerBoxesDrop(ctx);
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& p = showDocument(*doc);
+    const auto before = newBoxes(*doc, {});
+    const double zoom = p.zoomRatio();
+    const auto [l0, r0] = visibleTimes(p);
+    REQUIRE(TimeVal::fromMsecs(2000.).impl < r0 - l0);
+
+    dropBoxes(p, {200, 200}, {2000.});
+
+    const auto boxes = newBoxes(*doc, before);
+    REQUIRE(boxes.size() == 1);
+    CHECK(p.zoomRatio() == zoom);
+    const auto [l1, r1] = visibleTimes(p);
+    CHECK(l1 == l0);
+    checkVisible(p, *boxes.front());
   });
 }
