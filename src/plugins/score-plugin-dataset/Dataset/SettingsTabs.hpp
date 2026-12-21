@@ -27,6 +27,7 @@ class QToolButton;
 namespace Dataset
 {
 class Segmented;
+class TimeScaleEdit;
 
 /**
  * @brief The settings of a Dataset as tabs of its editor, each edit one undo
@@ -35,8 +36,9 @@ class Segmented;
  * - Source: the file as a chip with a menu (browse, reload, reveal), linked
  *   or embedded (Embed, one way); the table of a file of several (sheets,
  *   datasets, variables), each with what it holds; the time column, its
- *   unit, the order of the rows (RowOrder) and the rate only where it
- *   applies (sample indices, no time column, rows by row number).
+ *   unit, the order of the rows (RowOrder), the rate only where it
+ *   applies (sample indices, no time column, rows by row number), the time
+ *   scale with what the rows last at it and "Resize the box" to that.
  * - Playback: following the box or its own clock, interpolation, missing
  *   values, the row, time and index outlets and the events per tick.
  * - Columns: the columns with an outlet, with a search when they are many;
@@ -49,7 +51,8 @@ class Segmented;
  *
  * The widgets have object names ("source", "fileMenu", "browse", "reload",
  * "reveal", "reading", "storage", "embed", "part", "timing", "timeColumn",
- * "timeUnit", "rowOrder", "reverseRows", "rate", "interpolation", "missing",
+ * "timeUnit", "rowOrder", "reverseRows", "rate", "scale" (a TimeScaleEdit),
+ * "scaleResult", "resizeBox", "interpolation", "missing",
  * "rowOutput", "timeOutput",
  * "rowIndexOutput", "maxEvents", "columnList", "columnListSearch",
  * "columnListAll", "columnListNone", "group", "ungroup", "suggestGroups",
@@ -93,6 +96,8 @@ private:
   void updateStorage();
   void updateRecipe();
   void updateColumns();
+  //! What the rows last at the time scale, against the box
+  void updateScale();
   void fitColumns();
   //! The labels of every section as wide as the widest
   void alignLabels();
@@ -157,6 +162,9 @@ private:
   QComboBox* m_rowOrder{};
   QCheckBox* m_reverseRows{};
   QDoubleSpinBox* m_rate{};
+  TimeScaleEdit* m_scale{};
+  QLabel* m_scaleResult{};
+  QPushButton* m_resizeBox{};
   QComboBox* m_interpolation{};
   QComboBox* m_missing{};
   QComboBox* m_rowOutput{};

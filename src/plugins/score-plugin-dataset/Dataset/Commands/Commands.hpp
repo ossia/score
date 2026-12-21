@@ -22,6 +22,7 @@ class CommandStackFacade;
 }
 
 PROPERTY_COMMAND_T(Dataset, SetTiming, ProcessModel::p_timing, "Set data timing")
+PROPERTY_COMMAND_T(Dataset, SetTimeScale, ProcessModel::p_timeScale, "Set time scale")
 PROPERTY_COMMAND_T(
     Dataset, SetInterpolation, ProcessModel::p_interpolation, "Set interpolation")
 PROPERTY_COMMAND_T(Dataset, SetRange, ProcessModel::p_range, "Set row range")
@@ -34,6 +35,7 @@ PROPERTY_COMMAND_T(
     Dataset, SetStripDelta, ProcessModel::p_stripDelta, "Show changes in the strip")
 
 SCORE_COMMAND_DECL_T(Dataset::SetTiming)
+SCORE_COMMAND_DECL_T(Dataset::SetTimeScale)
 SCORE_COMMAND_DECL_T(Dataset::SetInterpolation)
 SCORE_COMMAND_DECL_T(Dataset::SetRange)
 SCORE_COMMAND_DECL_T(Dataset::SetMaxEventsPerTick)

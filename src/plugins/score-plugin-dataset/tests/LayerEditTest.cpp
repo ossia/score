@@ -40,6 +40,7 @@
 #include <Dataset/LayerView.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Settings/Model.hpp>
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -1271,6 +1272,52 @@ TEST_CASE(
     CHECK(near(tl.layer().mapToScene(QPointF{}), origin));
     CHECK(near(tl.layer().modeSwitch()->scenePos(), modeSwitch));
     CHECK(tl.layer().width() == width);
+  });
+}
+
+// Under its own clock, the layer draws the rows at the time scale, and a
+// start offset (in score time) moves them by what it lasts there: as the
+// executor plays them (ExecutorTest, "rows play at the time scale").
+TEST_CASE(
+    "Dataset layer: the time scale and the start offset draw as they play",
+    "[dataset][layer][offset][scale]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto* doc = score::test::new_document(app);
+    REQUIRE(doc);
+    Timeline tl{app, *doc};
+    tl.setTable(sensors(200));
+    tl.proc->setTiming(Timing::Internal);
+    CommandDispatcher<> disp{doc->context().commandStack};
+    score::test::run_events_for(100);
+
+    const double unscaled = tl.layer().pxPerNs();
+    REQUIRE(unscaled > 0.);
+    // 1 s of data in 2 s: twice as wide
+    disp.submit(new SetTimeScale{*tl.proc, TimeScale{1, ScaleUnit::Second, 2, ScaleUnit::Second}});
+    score::test::run_events_for(100);
+    const double scaled = tl.layer().pxPerNs();
+    CHECK(scaled == Catch::Approx(2. * unscaled));
+    // Speed multiplies it
+    tl.proc->speed().setValue(4.f);
+    score::test::run_events_for(50);
+    CHECK(tl.layer().pxPerNs() == Catch::Approx(unscaled / 2.));
+    tl.proc->speed().setValue(1.f);
+    score::test::run_events_for(50);
+
+    // 2 s of score: 1 s of data, 1 s of data drawn further left
+    const double before = tl.layer().mapToScene(QPointF{}).x();
+    disp.submit<Process::SetStartOffset>(*tl.proc, TimeVal::fromMsecs(2000.));
+    score::test::run_events_for(100);
+    const double after = tl.layer().mapToScene(QPointF{}).x();
+    CHECK(tl.layer().pxPerNs() == Catch::Approx(scaled));
+    CHECK(before - after == Catch::Approx(1e9 * scaled).margin(0.5));
+
+    // Undone: as without a scale
+    doc->commandStack().undo();
+    doc->commandStack().undo();
+    score::test::run_events_for(100);
+    CHECK(tl.layer().pxPerNs() == Catch::Approx(unscaled));
   });
 }
 

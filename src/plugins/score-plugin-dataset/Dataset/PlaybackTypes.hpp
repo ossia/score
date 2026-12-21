@@ -117,6 +117,73 @@ struct Reading
   constexpr bool operator==(const Reading&) const noexcept = default;
 };
 
+//! The units of a TimeScale. Month and Year are those of std::chrono: a
+//! twelfth of 365.2425 days, and 365.2425 days. Saved as their number.
+enum class ScaleUnit : int8_t
+{
+  Millisecond,
+  Second,
+  Minute,
+  Hour,
+  Day,
+  Week,
+  Month,
+  Year
+};
+inline constexpr ScaleUnit lastScaleUnit = ScaleUnit::Year;
+
+constexpr int64_t scaleUnitNs(ScaleUnit u) noexcept
+{
+  constexpr int64_t s = 1'000'000'000;
+  switch(u)
+  {
+    case ScaleUnit::Millisecond:
+      return 1'000'000;
+    case ScaleUnit::Second:
+      return s;
+    case ScaleUnit::Minute:
+      return 60 * s;
+    case ScaleUnit::Hour:
+      return 3600 * s;
+    case ScaleUnit::Day:
+      return 86400 * s;
+    case ScaleUnit::Week:
+      return 7 * 86400 * s;
+    case ScaleUnit::Month:
+      return 2'629'746 * s;
+    case ScaleUnit::Year:
+      return 31'556'952 * s;
+  }
+  return s;
+}
+
+/**
+ * @brief How long the data lasts in score: `data` of the data's time last
+ * `score` in the score ("1 day of data in 1 minute").
+ *
+ * The static mapping of the process, chosen at import: the box's length at
+ * the drop and with "Resize the box", and, under Timing::Internal, when each
+ * row plays. The Speed control multiplies it live: at speed 1 the rows play
+ * at this scale. The units are kept as chosen, to be shown again.
+ */
+struct TimeScale
+{
+  static constexpr int32_t maxCount = 1'000'000;
+  int32_t data{1};
+  ScaleUnit dataUnit{ScaleUnit::Second};
+  int32_t score{1};
+  ScaleUnit scoreUnit{ScaleUnit::Second};
+
+  //! Score time per data time
+  constexpr double ratio() const noexcept
+  {
+    return (double(score) * double(scaleUnitNs(scoreUnit)))
+           / (double(data) * double(scaleUnitNs(dataUnit)));
+  }
+  constexpr bool identity() const noexcept { return ratio() == 1.; }
+  constexpr bool operator==(const TimeScale&) const noexcept = default;
+};
+
 //! The rows played; last = -1: up to the end.
 struct RowRange
 {

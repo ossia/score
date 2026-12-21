@@ -118,11 +118,18 @@ inline double followsParentFlicksPerNs(const Span& s, int64_t parentDuration) no
   return double(parentDuration) / double(s.dataNs);
 }
 
-//! Internal: the rows play at their own times, `speed` times faster.
+//! Internal: the rows play at their own times scaled by `scale`
+//! (TimeScale::ratio(), score time per data time), `speed` times faster.
 //! 0: stopped.
-inline double internalFlicksPerNs(double speed) noexcept
+inline double internalFlicksPerNs(double speed, double scale = 1.) noexcept
 {
-  return speed > 0. ? flicksPerNs / speed : 0.;
+  return speed > 0. && scale > 0. ? flicksPerNs * scale / speed : 0.;
+}
+
+//! What the node's clock runs at: data time per score time.
+inline double dataPerScore(double speed, double scale) noexcept
+{
+  return speed > 0. && scale > 0. ? speed / scale : 0.;
 }
 
 //! Where a data time lands on the node's timeline, rounded to a flick.

@@ -116,6 +116,9 @@ public:
     m_params.maxGap = std::clamp<int64_t>(g, 0, Playback::maxMissingScan);
   }
   void set_speed(float s) noexcept;
+  //! Score time per data time (TimeScale::ratio()): under Timing::Internal
+  //! a row plays at its time times this, divided by the speed.
+  void set_time_scale(double ratio) noexcept;
   void set_loop(bool l) noexcept { m_loop = l; }
   //! Jumps to a point in [0, 1] of the data on the next tick.
   void scrub(double position) noexcept;
@@ -123,6 +126,8 @@ public:
   void set_gpu_feed(std::shared_ptr<GpuFeed> f) noexcept { m_gpu = std::move(f); }
 
   const Playback::Span& span() const noexcept { return m_span; }
+  //! The time scale set; on the thread that runs the node
+  double timeScale() const noexcept { return m_timeScale; }
   const TablePtr& table() const noexcept { return m_table; }
   const std::shared_ptr<StreamWindow>& window() const noexcept { return m_window; }
   //! Rows a streamed table did not have loaded when they played.
@@ -243,7 +248,11 @@ private:
 
   Timing m_timing{};
   NodeParams m_params;
-  float m_speed{1.f};
+  //! The Speed control
+  float m_speedControl{1.f};
+  double m_timeScale{1.};
+  //! Data time per score time: the speed over the time scale
+  double m_speed{1.};
   bool m_loop{};
 
   // Playback state

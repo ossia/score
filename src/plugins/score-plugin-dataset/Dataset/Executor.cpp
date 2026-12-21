@@ -118,10 +118,12 @@ Executor::makeNode(const ProcessModel& proc, int bufferSize)
   if(const auto& s = proc.stream())
     window = StreamWindow::create(s);
 
-  return std::make_shared<dataset_node>(
+  auto node = std::make_shared<dataset_node>(
       proc.table(), outputs, proc.timing(), proc.range(), params(proc),
       ossia::convert<float>(proc.speed().value()),
       ossia::convert<bool>(proc.loop().value()), bufferSize, std::move(window));
+  node->set_time_scale(proc.timeScale().ratio());
+  return node;
 }
 
 Executor::Executor(ProcessModel& element, const Execution::Context& ctx, QObject* parent)
@@ -172,6 +174,10 @@ Executor::Executor(ProcessModel& element, const Execution::Context& ctx, QObject
   // The unit of the times: what the Time outlet sends as in the file
   con(element, &ProcessModel::recipeChanged, this, update);
 
+  con(element, &ProcessModel::timeScaleChanged, this, [this](const TimeScale& s) {
+    if(auto n = currentNode())
+      in_exec([n, r = s.ratio()] { n->set_time_scale(r); });
+  });
   con(element.speed(), &Process::ControlInlet::valueChanged, this,
       [this](const ossia::value& v) {
     if(auto n = currentNode())

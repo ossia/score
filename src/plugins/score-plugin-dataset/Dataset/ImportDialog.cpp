@@ -31,7 +31,9 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 
+#include <Dataset/Model.hpp>
 #include <Dataset/Segmented.hpp>
+#include <Dataset/TimeScaleEdit.hpp>
 #include <Dataset/Units.hpp>
 
 #include <cmath>
@@ -192,15 +194,6 @@ QString typeName(ossia::val_type t)
 QString summarySeconds(double s)
 {
   return QString::number(s, 'g', std::abs(s) >= 100. ? 6 : 4);
-}
-
-QString durationText(double s)
-{
-  if(s < 120.)
-    return summarySeconds(s) + QStringLiteral(" s");
-  if(s < 7200.)
-    return QObject::tr("%1 min %2 s").arg(int(s / 60.)).arg(int(std::fmod(s, 60.)));
-  return QObject::tr("%1 h %2 min").arg(int(s / 3600.)).arg(int(std::fmod(s, 3600.) / 60.));
 }
 
 //! What the probes of the readers read at most: a preview shorter than both
@@ -392,7 +385,7 @@ void ImportDialog::build(Probe probe, bool embed)
   for(int u = 0; u <= int(lastTimeUnit); u++)
     m_timeUnit->addItem(timeUnitName(TimeUnit(u)), u);
   m_timeUnit->setCurrentIndex(m_timeUnit->findData(int(m_probe.suggested.timeUnit)));
-  m_form->addRow(tr("Unit"), m_timeUnit);
+  m_form->addRow(tr("Time unit"), m_timeUnit);
 
   // What else ambiguous whole numbers may be
   m_timeUnitHint = new QLabel{this};
@@ -404,6 +397,15 @@ void ImportDialog::build(Probe probe, bool embed)
     m_timeUnitHint->setPalette(pal);
   }
   m_form->addRow(QString{}, m_timeUnitHint);
+
+  // How long the data lasts in score, and so the box
+  m_scale = new TimeScaleEdit{this};
+  m_scale->setObjectName(QStringLiteral("scale"));
+  m_form->addRow(tr("Scale"), m_scale);
+  m_scaleResult = new QLabel{this};
+  m_scaleResult->setObjectName(QStringLiteral("scaleResult"));
+  m_scaleResult->setWordWrap(true);
+  m_form->addRow(QString{}, m_scaleResult);
 
   m_rate = new QDoubleSpinBox{this};
   m_rate->setObjectName(QStringLiteral("rate"));
@@ -482,6 +484,10 @@ void ImportDialog::build(Probe probe, bool embed)
     updateRate();
   });
   connect(m_reverse, &QCheckBox::toggled, this, [this] { updateRate(); });
+  m_scale->onEdited = [this](const TimeScale&) {
+    m_scaleChosen = true;
+    showSummary();
+  };
   updateRate();
   connect(m_columns, &QListWidget::itemChanged, this, [this] {
     updateAccept();
@@ -528,6 +534,11 @@ Recipe ImportDialog::recipe() const
   if(std::ssize(r.columns) == available)
     r.columns.clear();
   return r;
+}
+
+TimeScale ImportDialog::timeScale() const
+{
+  return m_scale ? m_scale->value() : TimeScale{};
 }
 
 bool ImportDialog::embed() const
@@ -641,12 +652,47 @@ ImportDialog::Summary ImportDialog::summary() const
     if(timesEstimated)
       t = tr("about %1").arg(t);
     parts << t;
-    s.warning = (s.rows > 1 || n > 1) && (d < 1. || d > 3600.);
+    // In score: a year of data may well last a minute there
+    const TimeScale scale = timeScale();
+    const double inScore = d * scale.ratio();
+    s.warning = (s.rows > 1 || n > 1) && (inScore < 1. || inScore > 3600.);
     if(s.warning)
-      s.warningText = timed && r.timeUnit != TimeUnit::SampleIndex
-                          ? tr("Lasts %1, check the time unit").arg(durationText(d))
-                          : tr("Lasts %1, check the rate").arg(durationText(d));
+    {
+      const bool unit = timed && r.timeUnit != TimeUnit::SampleIndex;
+      if(scale.identity())
+        s.warningText = unit ? tr("Lasts %1, check the time unit").arg(durationText(d))
+                             : tr("Lasts %1, check the rate").arg(durationText(d));
+      else
+        s.warningText = unit ? tr("Lasts %1 in score, check the time unit or the scale")
+                                   .arg(durationText(inScore))
+                             : tr("Lasts %1 in score, check the rate or the scale")
+                                   .arg(durationText(inScore));
+    }
+
+    // The box: the span the drop reads (Reader::timeSpan), when it knows it
+    Recipe key = r;
+    key.columns.clear();
+    const bool spanRead = timed && m_spanFor == key && !m_spanning;
+    if(spanRead && m_span && *m_span > 0)
+      s.boxSeconds = scoreDuration(*m_span, scale).impl / ossia::flicks_per_second<double>;
+    else if(timed && !spanRead && d > 0.)
+    {
+      s.boxSeconds = scoreDuration(int64_t(d * 1e9), scale).impl
+                     / ossia::flicks_per_second<double>;
+      s.boxEstimated = true;
+    }
+    else if(d > 0.)
+      s.scaledSeconds = inScore;
   }
+  if(s.boxSeconds)
+    s.scaleText = (s.boxEstimated ? tr("The box will last about %1")
+                                  : tr("The box will last %1"))
+                      .arg(durationText(*s.boxSeconds));
+  else if(s.scaledSeconds)
+    s.scaleText = tr("Plays about %1 at this scale; the box gets the default length")
+                      .arg(durationText(*s.scaledSeconds));
+  else
+    s.scaleText = tr("The box gets the default length");
   s.text = parts.join(QStringLiteral(", "));
   return s;
 }
@@ -699,7 +745,9 @@ void ImportDialog::updateSummary()
 void ImportDialog::showSummary()
 {
   const auto s = summary();
+  presetScaleUnits(s);
   m_summary->setText(s.text);
+  m_scaleResult->setText(s.scaleText);
   QStringList warnings;
   // Ok disabled: always said
   if(const QString why = whyNotAccepted(); !why.isEmpty())
@@ -713,6 +761,16 @@ void ImportDialog::showSummary()
   m_warning->setToolTip(
       m_probeError.isEmpty() ? QString{} : tr("Preview shows the previous settings"));
   m_warning->setVisible(!warnings.isEmpty());
+}
+
+void ImportDialog::presetScaleUnits(const Summary& s)
+{
+  if(m_scaleChosen || !s.first || !s.last)
+    return;
+  // 1:1 in the unit the data is counted in: "1 day of data in 1 day", one
+  // choice away from "in 1 minute"
+  const auto u = naturalScaleUnit(int64_t((*s.last - *s.first) * 1e9));
+  m_scale->setValue({1, u, 1, u});
 }
 
 bool ImportDialog::rememberStorage() const

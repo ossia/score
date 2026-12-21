@@ -35,6 +35,7 @@
 #include <Dataset/Serialization.hpp>
 #include <Dataset/Readers/MappedFile.hpp>
 #include <Dataset/Settings/Model.hpp>
+#include <Dataset/Stream.hpp>
 #include <Dataset/Units.hpp>
 
 #if defined(SCORE_DATASET_GPU)
@@ -98,6 +99,10 @@ ProcessModel::~ProcessModel()
 
 void ProcessModel::init()
 {
+  // Also in documents saved before it said so
+  if(auto* s = portWithId<Process::FloatSlider>(m_inlets, speedId))
+    s->setDescription(
+        tr("Own clock: times the time scale (Source tab); 1 plays at that scale"));
   // An embedded table saved before its file was read is read from the file
   if(!m_source.isEmpty() && !m_table)
   {
@@ -242,6 +247,37 @@ void ProcessModel::setTiming(Timing t)
     return;
   m_timing = t;
   timingChanged(t);
+}
+
+TimeVal scoreDuration(int64_t dataNs, const TimeScale& s) noexcept
+{
+  // A time is infinite from ossia::time_value::infinite_min, about 52 years:
+  // a longer box does not exist, and its end is further than where it is
+  // dropped. Past about 13 years the box stops there.
+  constexpr double longest = double(ossia::time_value::infinite_min / 4);
+  const double flicks
+      = double(std::max<int64_t>(dataNs, 0)) * Playback::flicksPerNs * s.ratio();
+  return TimeVal{int64_t(std::llround(std::min(flicks, longest)))};
+}
+
+void ProcessModel::setTimeScale(const TimeScale& s)
+{
+  if(m_timeScale == s)
+    return;
+  m_timeScale = s;
+  timeScaleChanged(s);
+}
+
+std::optional<TimeVal> ProcessModel::scaledDuration() const
+{
+  // A streamed file's times are in its schema
+  const Table* t = m_stream ? &m_stream->schema : m_table.get();
+  if(!t || t->rows <= 0)
+    return std::nullopt;
+  const auto span = Playback::computeSpan(Rows{*t}, m_range);
+  if(span.empty())
+    return std::nullopt;
+  return scoreDuration(span.dataNs, m_timeScale);
 }
 
 void ProcessModel::setInterpolation(Interpolation i)
@@ -1241,6 +1277,7 @@ void DataStreamReader::read(const Dataset::ProcessModel& p)
   m_stream.stream << int8_t(p.m_viewMode) << p.m_stripDelta;
   m_stream.stream << int8_t(p.m_editorReading.mode) << p.m_editorReading.delta;
   m_stream.stream << int8_t(p.m_timeOutput) << p.m_rowIndexOutput;
+  m_stream << p.m_timeScale;
   m_stream << p.m_groups;
   m_stream.stream << qint32(p.m_columnUnits.size());
   for(const auto& [name, unit] : p.m_columnUnits)
@@ -1284,6 +1321,7 @@ void DataStreamWriter::write(Dataset::ProcessModel& p)
   }
   readEnum(*this, p.m_timeOutput, TimeOutput::Raw);
   m_stream.stream >> p.m_rowIndexOutput;
+  m_stream >> p.m_timeScale;
   m_stream >> p.m_groups;
   if(std::ssize(p.m_groups) > maxColumnGroups)
     p.m_groups.resize(maxColumnGroups);
@@ -1317,6 +1355,7 @@ void JSONReader::read(const Dataset::ProcessModel& p)
   obj["Recipe"] = p.m_recipe;
   obj["Storage"] = int(p.m_storage);
   obj["Timing"] = int(p.m_timing);
+  obj["TimeScale"] = p.m_timeScale;
   obj["Interpolation"] = int(p.m_interpolation);
   obj["Missing"] = int(p.m_missing);
   obj["RowOutput"] = int(p.m_rowOutput);
@@ -1410,6 +1449,13 @@ void JSONWriter::write(Dataset::ProcessModel& p)
   }
   readEnum(*this, "Storage", p.m_storage, StorageMode::Embedded);
   readEnum(*this, "Timing", p.m_timing, Timing::Internal);
+  // Documents of earlier builds: 1:1
+  p.m_timeScale = {};
+  if(auto ts = obj.tryGet("TimeScale"); ts && ts->obj.IsObject())
+  {
+    JSONWriter w{ts->obj};
+    w.write(p.m_timeScale);
+  }
   readEnum(*this, "Interpolation", p.m_interpolation, Interpolation::Cubic);
   readEnum(*this, "Missing", p.m_missing, MissingPolicy::Flag);
   readEnum(*this, "RowOutput", p.m_rowOutput, RowOutput::Map);

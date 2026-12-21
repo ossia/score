@@ -41,6 +41,15 @@ SCORE_PLUGIN_DATASET_EXPORT void DataStreamReader::read(const Dataset::RowRange&
 template <>
 SCORE_PLUGIN_DATASET_EXPORT void DataStreamWriter::write(Dataset::RowRange& r);
 
+template <>
+SCORE_PLUGIN_DATASET_EXPORT void DataStreamReader::read(const Dataset::TimeScale& s);
+template <>
+SCORE_PLUGIN_DATASET_EXPORT void DataStreamWriter::write(Dataset::TimeScale& s);
+template <>
+SCORE_PLUGIN_DATASET_EXPORT void JSONReader::read(const Dataset::TimeScale& s);
+template <>
+SCORE_PLUGIN_DATASET_EXPORT void JSONWriter::write(Dataset::TimeScale& s);
+
 namespace Dataset
 {
 //! The GPU outputs as a JSON array

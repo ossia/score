@@ -1367,6 +1367,59 @@ TEST_CASE("Dataset import dialog: the preview's headers and the summary line", "
       CHECK(preview->horizontalHeaderItem(3)->toolTip() == QStringLiteral("int"));
     }
 
+    SECTION("the time scale: what the box lasts, live; by row number, the default length")
+    {
+      // 2 days of data, every 6 hours
+      QByteArray text = "time,x\n";
+      for(int i = 0; i <= 8; i++)
+        text += QByteArray::number(i * 21600) + ",1\n";
+      auto d = open("days.csv", text);
+      auto* result = d->findChild<QLabel*>("scaleResult");
+      auto* order = d->findChild<QComboBox*>("order");
+      auto* data = d->findChild<QSpinBox*>("scaleData");
+      auto* score = d->findChild<QSpinBox*>("scaleScore");
+      auto* scoreUnit = d->findChild<QComboBox*>("scaleScoreUnit");
+      auto* warning = d->findChild<QLabel*>("summaryWarning");
+      REQUIRE(result);
+      REQUIRE(order);
+      REQUIRE(data);
+      REQUIRE(score);
+      REQUIRE(scoreUnit);
+      REQUIRE(warning);
+      // Days, 1:1: 48 h is unlikely in score
+      CHECK(d->timeScale() == TimeScale{1, ScaleUnit::Day, 1, ScaleUnit::Day});
+      CHECK(result->text() == "The box will last 2 d 0 h");
+      CHECK(warning->text() == "Lasts 2 d 0 h, check the time unit");
+      // A day in 30 s: a minute
+      scoreUnit->setCurrentIndex(scoreUnit->findData(int(ScaleUnit::Second)));
+      score->setValue(30);
+      CHECK(d->timeScale() == TimeScale{1, ScaleUnit::Day, 30, ScaleUnit::Second});
+      CHECK(result->text() == "The box will last 60 s");
+      CHECK_FALSE(warning->isVisibleTo(d.get()));
+      // Over an hour in score: the warning says what to check
+      scoreUnit->setCurrentIndex(scoreUnit->findData(int(ScaleUnit::Hour)));
+      CHECK(result->text() == "The box will last 2 d 12 h");
+      CHECK(warning->text() == "Lasts 2 d 12 h in score, check the time unit or the scale");
+      // Two days in 30 hours
+      data->setValue(2);
+      CHECK(result->text() == "The box will last 30 h 0 min");
+      // The units, once chosen, stay as the settings change
+      auto* unit = d->findChild<QComboBox*>("timeUnit");
+      unit->setCurrentIndex(unit->findData(int(TimeUnit::Milliseconds)));
+      REQUIRE(waitFor([&] { return !d->busy(); }));
+      CHECK(d->timeScale() == TimeScale{2, ScaleUnit::Day, 30, ScaleUnit::Hour});
+      unit->setCurrentIndex(unit->findData(int(TimeUnit::Seconds)));
+      REQUIRE(waitFor([&] { return !d->busy(); }));
+
+      // By row number, at 1 row/s: 8 s of data, about; the drop does not know
+      // the rows: the default length
+      order->setCurrentIndex(order->findData(int(RowOrder::RowNumber)));
+      REQUIRE(waitFor([&] { return !d->busy(); }));
+      INFO(result->text().toStdString());
+      CHECK(result->text().endsWith("the box gets the default length"));
+      CHECK(result->text().startsWith("Plays about "));
+    }
+
     SECTION("rows, columns, times and duration")
     {
       auto d = open("sensors.csv", "time,x,y\n0.01,1,10\n20,2,20\n45,3,30\n");

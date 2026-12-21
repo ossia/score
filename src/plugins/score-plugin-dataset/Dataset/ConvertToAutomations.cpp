@@ -48,7 +48,8 @@ AutomationCurves automationCurves(const ProcessModel& proc)
     // A slow speed can stretch a long span past what a duration holds, which
     // is infinite from ossia::time_value::infinite_min: the process's
     // duration is kept then
-    const double flicks = double(span.dataNs) * Playback::internalFlicksPerNs(speed);
+    const double flicks = double(span.dataNs)
+                          * Playback::internalFlicksPerNs(speed, proc.timeScale().ratio());
     if(flicks < double(ossia::time_value::infinite_min))
       res.duration = TimeVal{ossia::time_value{std::llround(flicks)}};
   }

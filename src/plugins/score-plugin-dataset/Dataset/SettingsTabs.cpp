@@ -15,6 +15,9 @@
 
 #include <Inspector/InspectorLayout.hpp>
 
+#include <Scenario/Commands/Interval/ResizeInterval.hpp>
+#include <Scenario/Document/Interval/IntervalModel.hpp>
+
 #include <ossia-qt/invoke.hpp>
 
 #include <QCheckBox>
@@ -50,6 +53,7 @@
 #include <Dataset/GpuOutputsEditor.hpp>
 #include <Dataset/ImportDialog.hpp>
 #include <Dataset/Segmented.hpp>
+#include <Dataset/TimeScaleEdit.hpp>
 #include <Dataset/Settings/Model.hpp>
 
 #include <algorithm>
@@ -312,6 +316,35 @@ SettingsTabs::SettingsTabs(
       r.rate = m_rate->value();
       submitRecipe(std::move(r));
     });
+
+    // How long the data lasts in score: one step per change, the box left
+    // as it is until asked
+    m_scale = new TimeScaleEdit{this};
+    m_scale->setObjectName(QStringLiteral("scale"));
+    form->addRow(tr("Scale"), m_scale);
+    m_scale->onCommitted = [this](const TimeScale& s) {
+      if(s != process().timeScale())
+        m_disp.submit(new SetTimeScale{process(), s});
+    };
+    auto* result = new QHBoxLayout;
+    result->setSpacing(4);
+    m_scaleResult = new QLabel{this};
+    m_scaleResult->setObjectName(QStringLiteral("scaleResult"));
+    m_scaleResult->setWordWrap(true);
+    result->addWidget(m_scaleResult, 1);
+    m_resizeBox = new QPushButton{tr("Resize the box"), this};
+    m_resizeBox->setObjectName(QStringLiteral("resizeBox"));
+    m_resizeBox->setToolTip(tr("The box lasts what the rows last at this scale"));
+    result->addWidget(m_resizeBox);
+    form->addRow(QString{}, result);
+    connect(m_resizeBox, &QPushButton::clicked, this, [this] {
+      auto* itv = qobject_cast<Scenario::IntervalModel*>(process().parent());
+      const auto d = process().scaledDuration();
+      if(!itv || !d || *d <= TimeVal::zero() || itv->duration.defaultDuration() == *d)
+        return;
+      if(auto* cmd = m_ctx.app.interfaces<Scenario::IntervalResizerList>().make(*itv, *d))
+        m_disp.submit(cmd);
+    });
   }
 
   // Playback
@@ -319,8 +352,11 @@ SettingsTabs::SettingsTabs(
     auto* form = pageForm(playbackPage);
     m_timing = new Segmented{{tr("Follow box"), tr("Own clock")}, this};
     m_timing->setObjectName(QStringLiteral("timing"));
-    m_timing->button(0)->setToolTip(tr("The rows are stretched over the box"));
-    m_timing->button(1)->setToolTip(tr("Plays at the data's times, scaled by Speed"));
+    m_timing->button(0)->setToolTip(
+        tr("The rows are stretched over the box. The time scale (Source) gives the "
+           "box its length at import and with Resize the box"));
+    m_timing->button(1)->setToolTip(
+        tr("Plays at the data's times at the time scale (Source), times Speed"));
     form->addRow(tr("Timing"), m_timing);
     m_timing->onChanged = [this](int i) {
       if(Timing(i) != process().timing())
@@ -590,7 +626,13 @@ SettingsTabs::SettingsTabs(
   con(proc, &ProcessModel::groupsChanged, this, [this] { updateColumns(); });
   con(proc, &ProcessModel::timingChanged, this, [this] {
     m_timing->setCurrentIndex(int(process().timing()));
+    updateScale();
   });
+  con(proc, &ProcessModel::timeScaleChanged, this, [this] { updateScale(); });
+  con(proc, &ProcessModel::rangeChanged, this, [this] { updateScale(); });
+  if(auto* itv = qobject_cast<Scenario::IntervalModel*>(proc.parent()))
+    con(itv->duration, &Scenario::IntervalDurations::defaultDurationChanged, this,
+        [this] { updateScale(); });
   con(proc, &ProcessModel::interpolationChanged, this, [this] {
     const QSignalBlocker b{m_interpolation};
     m_interpolation->setCurrentIndex(int(process().interpolation()));
@@ -991,6 +1033,35 @@ void SettingsTabs::updateRecipe()
     m_rate->setEnabled(editable);
     m_timeForm->setRowVisible(m_rate, r.timeColumn < 0 || samples || byRow);
   }
+  updateScale();
+}
+
+void SettingsTabs::updateScale()
+{
+  const auto& p = process();
+  m_scale->setValue(p.timeScale());
+  const auto d = p.scaledDuration();
+  auto* itv = qobject_cast<Scenario::IntervalModel*>(p.parent());
+  if(!d)
+  {
+    m_scaleResult->clear();
+    m_resizeBox->setVisible(false);
+    return;
+  }
+  const double seconds = d->impl / ossia::flicks_per_second<double>;
+  QString text = tr("Lasts %1 at this scale").arg(durationText(seconds));
+  const bool other = itv && itv->duration.defaultDuration() != *d;
+  if(other)
+    text += QStringLiteral(", ")
+            + tr("the box %1")
+                  .arg(durationText(
+                      itv->duration.defaultDuration().impl
+                      / ossia::flicks_per_second<double>));
+  // Following the box, the box decides how fast the rows play
+  if(other && p.timing() == Timing::FollowsParent)
+    text += QStringLiteral(" ") + tr("(the rows follow the box)");
+  m_scaleResult->setText(text);
+  m_resizeBox->setVisible(other);
 }
 
 void SettingsTabs::updateColumns()
