@@ -35,7 +35,10 @@
 #include <score/tools/std/Optional.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <QAction>
+#include <QActionGroup>
 #include <QMenu>
 #include <QSize>
 #include <QString>
@@ -196,7 +199,23 @@ void Presenter::fillContextMenu(QMenu& menu, const QPoint& pos, const QPointF& s
   connect(removeAct, &QAction::triggered, [&]() { removeSelection(); });
 
   auto typeMenu = menu.addMenu(tr("Type"));
-  QMap<QString, QMenu*> menus;
+  // The type of the segments the choice applies to, marked when they share it
+  std::optional<UuidKey<Curve::SegmentFactory>> current;
+  bool mixed = false;
+  for(const auto& seg : m_model.segments())
+  {
+    if(!seg.selection.get())
+      continue;
+    if(!current)
+      current = seg.concreteKey();
+    else if(*current != seg.concreteKey())
+      mixed = true;
+  }
+  if(mixed)
+    current.reset();
+  auto types = new QActionGroup{typeMenu};
+  types->setExclusive(true);
+  ossia::flat_map<QString, QMenu*> menus;
   for(const auto& seg : m_curveSegments)
   {
     auto text = seg.category();
@@ -214,16 +233,19 @@ void Presenter::fillContextMenu(QMenu& menu, const QPoint& pos, const QPointF& s
       auto it = menus.find(text);
       if(it != menus.end())
       {
-        menuToAdd = it.value();
+        menuToAdd = it->second;
       }
       else
       {
         menuToAdd = typeMenu->addMenu(text);
-        menus.insert(text, menuToAdd);
+        menus.emplace(text, menuToAdd);
       }
     }
 
     auto act = menuToAdd->addAction(seg.prettyName());
+    act->setCheckable(true);
+    act->setChecked(current && *current == seg.concreteKey());
+    types->addAction(act);
     connect(act, &QAction::triggered, this, [this, key = seg.concreteKey()]() {
       updateSegmentsType(key);
     });
