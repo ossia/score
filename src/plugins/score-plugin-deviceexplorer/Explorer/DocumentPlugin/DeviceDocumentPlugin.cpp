@@ -73,6 +73,7 @@ DeviceDocumentPlugin::~DeviceDocumentPlugin()
   for(auto dev : this->m_list.devices())
   {
     dev->disconnect();
+    dev->disconnectValueUpdated<&DeviceDocumentPlugin::on_valueUpdated>(*this);
   }
 
   m_processMessages = false;
@@ -523,7 +524,7 @@ void DeviceDocumentPlugin::initDevice(Device::DeviceInterface& newdev)
   }
 
   asyncConnect(newdev);
-  newdev.valueUpdated.connect<&DeviceDocumentPlugin::on_valueUpdated>(*this);
+  newdev.connectValueUpdated<&DeviceDocumentPlugin::on_valueUpdated>(*this);
 
   setupConnections(newdev, true);
 

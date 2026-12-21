@@ -1785,6 +1785,12 @@ score_add_test(test_unit_device_listening
   GUI
   PLUGINS score_plugin_deviceexplorer score_lib_device score_lib_state)
 
+# A device's value listeners are called from its threads and the audio thread
+# without waiting, while the GUI connects, disconnects and destroys them.
+score_add_test(test_unit_device_listener_list
+  SOURCES ListenerListTest.cpp
+  PLUGINS score_lib_device)
+
 # The audio engine across documents being opened, switched and closed: it
 # lives as long as a document does, whichever document closes.
 if(TARGET score_plugin_audio)

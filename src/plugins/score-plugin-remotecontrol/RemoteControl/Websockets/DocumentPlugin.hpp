@@ -141,6 +141,8 @@ private:
   score::hash_map<QString, std::function<void(const rapidjson::Value&, const WSClient&)>>
       m_answers;
   score::hash_map<::State::Address, WSClient> m_listenedAddresses;
+  std::vector<QPointer<Device::DeviceInterface>> m_listenedDevices;
+  std::vector<QPointer<Device::DeviceInterface>> m_detachedDevices;
 
   std::vector<std::pair<QObject*, Handler>> m_handlers;
 };

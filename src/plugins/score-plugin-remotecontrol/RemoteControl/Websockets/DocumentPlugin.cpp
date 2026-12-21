@@ -292,10 +292,11 @@ Receiver::Receiver(const score::DocumentContext& doc, quint16 port)
         auto d = m_dev.list().findDevice(addr.device);
         if(d)
         {
-          d->valueUpdated.connect<&Receiver::on_valueUpdated>(*this);
-          d->setListening(addr, true);
-
           m_listenedAddresses.insert(std::make_pair(addr, c));
+          d->connectValueUpdated<&Receiver::on_valueUpdated>(*this);
+          if(!ossia::contains(m_listenedDevices, d))
+            m_listenedDevices.push_back(d);
+          d->setListening(addr, true);
         }
       }));
 
@@ -309,9 +310,19 @@ Receiver::Receiver(const score::DocumentContext& doc, quint16 port)
         auto d = m_dev.list().findDevice(addr.device);
         if(d)
         {
-          d->valueUpdated.disconnect<&Receiver::on_valueUpdated>(*this);
           d->setListening(addr, false);
           m_listenedAddresses.erase(addr);
+          // Its other addresses still need it; ~Receiver waits for the calls
+          // in flight
+          if(!ossia::any_of(m_listenedAddresses, [&](const auto& p) {
+               return p.first.device == addr.device;
+             }))
+          {
+            d->detachValueUpdated<&Receiver::on_valueUpdated>(*this);
+            ossia::remove_erase(m_listenedDevices, d);
+            if(!ossia::contains(m_detachedDevices, d))
+              m_detachedDevices.push_back(d);
+          }
         }
       }));
 }
@@ -358,6 +369,13 @@ void Receiver::detachLocal()
 
 Receiver::~Receiver()
 {
+  // Not called any more once these return, nor running
+  for(auto& d : m_listenedDevices)
+    if(d)
+      d->disconnectValueUpdated<&Receiver::on_valueUpdated>(*this);
+  for(auto& d : m_detachedDevices)
+    if(d)
+      d->waitValueListenersIdle();
   detachLocal();
   m_server.close();
   for(auto c : m_clients)

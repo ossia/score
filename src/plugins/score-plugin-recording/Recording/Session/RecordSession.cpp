@@ -1222,7 +1222,7 @@ void RecordSession::listenToDevices()
     if(!ossia::contains(m_listened, dev))
     {
       m_listened.push_back(dev);
-      dev->valueUpdated.connect<&RecordSession::deviceValue>(*this);
+      dev->connectValueUpdated<&RecordSession::deviceValue>(*this);
     }
   }
 }
@@ -1233,7 +1233,7 @@ void RecordSession::stopListening()
   {
     if(!dev)
       continue;
-    dev->valueUpdated.disconnect<&RecordSession::deviceValue>(*this);
+    dev->disconnectValueUpdated<&RecordSession::deviceValue>(*this);
     for(const auto& addr : m_listeningAdded)
       if(addr.device == dev->name())
         dev->setListening(addr, false);
