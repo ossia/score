@@ -138,7 +138,7 @@ ToolMenuActions::ToolMenuActions(ScenarioApplicationPlugin* parent)
   m_recordAction = new QAction{tr("Record playback"), this};
   m_recordAction->setCheckable(true);
   score::setHelp(
-      m_recordAction,
+      m_recordAction, tr("Record playback"),
       tr("Keep in the document what playback writes into published controls. "
          "When off, states, automations and scripts only drive the execution "
          "and the controls return to their values at stop."));
