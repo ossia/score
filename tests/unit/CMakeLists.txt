@@ -1276,7 +1276,8 @@ score_add_test(test_unit_spinbox_drag
   SOURCES SpinboxDragTest.cpp
   APP)
 
-# The time spin box's minimum, and negative times (start offsets).
+# The time spin box's minimum, negative times (start offsets), and times of
+# a day or more in seconds.
 score_add_test(test_unit_time_spinbox
   SOURCES TimeSpinBoxTest.cpp
   APP)

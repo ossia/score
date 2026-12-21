@@ -1,26 +1,36 @@
 // The time spin box honours a minimum: 0 unless set, which is what every
 // duration wants; a negative minimum lets it show and edit times before zero,
 // e.g. a start offset delaying a process's content.
+// In seconds it counts hours past a day: a start offset months into a data set.
 
+#include <score/widgets/TimeMode.hpp>
 #include <score/widgets/TimeSpinBox.hpp>
 
 #include <ossia/detail/flicks.hpp>
 
 #include <QApplication>
+#include <QClipboard>
 #include <QLineEdit>
 #include <QMouseEvent>
 
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
+#include <score_test/Keyboard.hpp>
 
 namespace
 {
 constexpr int64_t bar = 4 * ossia::quarter_duration<int64_t>;
 
-//! Drags vertically in the bars field by `dy` pixels (down is negative).
-void drag_bars(score::TimeSpinBox& box, int dy)
+constexpr int64_t ms = ossia::flicks_per_millisecond<int64_t>;
+constexpr int64_t second = 1000 * ms;
+constexpr int64_t minute = 60 * second;
+constexpr int64_t hour = 60 * minute;
+
+//! Drags vertically by `dy` pixels (down is negative) in the field at `x`:
+//! bars or hours at 10, quarters or minutes at 80 in a 150 px box.
+void drag_at(score::TimeSpinBox& box, double x, int dy)
 {
-  const QPointF at{10., 10.};
+  const QPointF at{x, 10.};
   const QPointF global = box.mapToGlobal(at);
   QMouseEvent press{QEvent::MouseButtonPress,
                     at,
@@ -47,6 +57,11 @@ void drag_bars(score::TimeSpinBox& box, int dy)
   QApplication::sendEvent(&box, &release);
 }
 
+void drag_bars(score::TimeSpinBox& box, int dy)
+{
+  drag_at(box, 10., dy);
+}
+
 //! Types `text` as the double-click editor does, and answers what it showed.
 QString type(score::TimeSpinBox& box, const QString& text)
 {
@@ -66,6 +81,49 @@ QString type(score::TimeSpinBox& box, const QString& text)
   delete le;
   return shown;
 }
+
+//! Opens the double-click editor
+QLineEdit* open_editor(score::TimeSpinBox& box)
+{
+  QMouseEvent dbl{
+      QEvent::MouseButtonDblClick,
+      QPointF{10., 10.},
+      box.mapToGlobal(QPointF{10., 10.}),
+      Qt::LeftButton,
+      Qt::LeftButton,
+      Qt::NoModifier};
+  QApplication::sendEvent(&box, &dbl);
+  return box.findChild<QLineEdit*>();
+}
+
+//! What the double-click editor shows, left unchanged
+std::string shown(score::TimeSpinBox& box)
+{
+  auto* le = open_editor(box);
+  REQUIRE(le);
+  const QString text = le->text();
+  delete le;
+  return text.toStdString();
+}
+
+//! Types `text` key by key over the selected text of the double-click editor,
+//! then Return
+void type_keys(score::TimeSpinBox& box, const QString& text)
+{
+  auto* le = open_editor(box);
+  REQUIRE(le);
+  REQUIRE(le->hasSelectedText());
+  score::test::keyClicks(*le, text);
+  score::test::keyClick(*le, Qt::Key_Return);
+  delete le;
+}
+
+//! The application-wide time mode, put back to bars whatever happens
+struct SecondsMode
+{
+  SecondsMode() { score::setGlobalTimeMode(score::TimeMode::Seconds); }
+  ~SecondsMode() { score::setGlobalTimeMode(score::TimeMode::Bars); }
+};
 }
 
 TEST_CASE("A time spin box stays at or above its minimum", "[widgets][time]")
@@ -109,5 +167,139 @@ TEST_CASE("A negative minimum shows and edits times before zero", "[widgets][tim
     // A minimum above the time moves the time to it
     box.setMinimumTime(ossia::time_value{0});
     CHECK(box.time().impl == 0);
+  });
+}
+
+TEST_CASE("In seconds, a time of a day or more is shown and typed", "[widgets][time]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    SecondsMode seconds;
+    score::TimeSpinBox box;
+    box.resize(150, 20);
+    box.show();
+
+    // 18,015,200 s: 208 days 12 h 13 min 20 s, as hours
+    const int64_t offset = 18'015'200 * second;
+    box.setTime(ossia::time_value{offset});
+    CHECK(shown(box) == "5004:13:20.000");
+    CHECK(box.time().impl == offset);
+
+    // Typed key by key
+    box.setTime(ossia::time_value{0});
+    type_keys(box, "5004:13:20.500");
+    CHECK(box.time().impl == offset + 500 * ms);
+    CHECK(shown(box) == "5004:13:20.500");
+
+    type_keys(box, "24:00:00.000");
+    CHECK(box.time().impl == 24 * hour);
+    CHECK(shown(box) == "24:00:00.000");
+
+    type_keys(box, "100:0:1");
+    CHECK(box.time().impl == 100 * hour + second);
+
+    // Under a day: as before
+    box.setTime(ossia::time_value{hour + 2 * minute + 3 * second + 4 * ms});
+    CHECK(shown(box) == "01:02:03.004");
+    type_keys(box, "23:59:59.999");
+    CHECK(box.time().impl == 24 * hour - ms);
+    CHECK(shown(box) == "23:59:59.999");
+
+    // Not a time: unchanged
+    type_keys(box, "12:61:00.000");
+    CHECK(box.time().impl == 24 * hour - ms);
+    type_keys(box, "12:00");
+    CHECK(box.time().impl == 24 * hour - ms);
+    type_keys(box, "1x:00:00.000");
+    CHECK(box.time().impl == 24 * hour - ms);
+
+    // More hours than a time can hold: the maximum
+    box.setMaximumTime(ossia::time_value{1000 * hour});
+    type_keys(box, "999999999999999:00:00.000");
+    CHECK(box.time().impl == 1000 * hour);
+  });
+}
+
+TEST_CASE(
+    "In seconds, the displayed text reads back as the same time", "[widgets][time]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    SecondsMode seconds;
+    score::TimeSpinBox box;
+    box.resize(150, 20);
+    box.setMinimumTime(ossia::time_value{-ossia::time_value::infinite_min});
+    box.show();
+
+    for(const int64_t t :
+        {int64_t(0), 999 * ms, 59 * minute + 59 * second, 24 * hour - ms, 24 * hour,
+         25 * hour + 30 * minute + 15 * second + 250 * ms, 18'015'200 * second,
+         1000 * 24 * hour + 7 * ms, -30 * hour, -(5004 * hour + 13 * minute)})
+    {
+      box.setTime(ossia::time_value{t});
+      const std::string text = shown(box);
+      INFO(text);
+      box.setTime(ossia::time_value{t == 0 ? hour : 0});
+      type_keys(box, QString::fromStdString(text));
+      CHECK(box.time().impl == t);
+    }
+  });
+}
+
+TEST_CASE("In seconds, a drag steps past a day", "[widgets][time]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    SecondsMode seconds;
+    score::TimeSpinBox box;
+    box.resize(150, 20);
+    box.show();
+
+    // Two hours up from 23 h
+    box.setTime(ossia::time_value{23 * hour});
+    drag_at(box, 10., -12);
+    CHECK(box.time().impl == 25 * hour);
+    CHECK(shown(box) == "25:00:00.000");
+
+    // Two minutes up from 47:59
+    box.setTime(ossia::time_value{47 * hour + 59 * minute});
+    drag_at(box, 80., -12);
+    CHECK(box.time().impl == 48 * hour + minute);
+    CHECK(shown(box) == "48:01:00.000");
+
+    // And back under a day
+    box.setTime(ossia::time_value{25 * hour});
+    drag_at(box, 10., 12);
+    CHECK(box.time().impl == 23 * hour);
+    CHECK(shown(box) == "23:00:00.000");
+  });
+}
+
+TEST_CASE("In seconds, a time past a day is copied and pasted", "[widgets][time]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    SecondsMode seconds;
+    score::TimeSpinBox from, to;
+    from.resize(150, 20);
+    to.resize(150, 20);
+    from.show();
+    to.show();
+
+    const int64_t offset = 18'015'200 * second + 125 * ms;
+    from.setTime(ossia::time_value{offset});
+    {
+      auto* le = open_editor(from);
+      REQUIRE(le);
+      score::test::keyClick(*le, Qt::Key_C, Qt::ControlModifier);
+      delete le;
+    }
+    CHECK(QGuiApplication::clipboard()->text().toStdString() == "5004:13:20.125");
+
+    {
+      auto* le = open_editor(to);
+      REQUIRE(le);
+      score::test::keyClick(*le, Qt::Key_V, Qt::ControlModifier);
+      score::test::keyClick(*le, Qt::Key_Return);
+      delete le;
+    }
+    CHECK(to.time().impl == offset);
+    CHECK(from.time().impl == offset);
   });
 }
