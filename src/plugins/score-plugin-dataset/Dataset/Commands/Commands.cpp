@@ -367,7 +367,8 @@ void changeTable(
 
 void changeFile(
     const ProcessModel& p, const score::DocumentContext& ctx, const QString& source,
-    const Recipe& r, bool embed, const ColumnGroups* groups)
+    const Recipe& r, bool embed, const ColumnGroups* groups, const TimeScale* scale,
+    const Interpolation* interpolation)
 {
   const bool embedded = p.storage() == StorageMode::Embedded;
   MacroCommandDispatcher<ChangeFile> disp{ctx.commandStack};
@@ -378,6 +379,10 @@ void changeFile(
   disp.submit(new SetSource{p, source});
   if(groups && *groups != p.groups())
     disp.submit(new SetGroups{p, *groups, ctx});
+  if(scale && *scale != p.timeScale())
+    disp.submit(new SetTimeScale{p, *scale});
+  if(interpolation && *interpolation != p.interpolation())
+    disp.submit(new SetInterpolation{p, *interpolation});
   if(embedded && embed)
     disp.submit(new SetStorage{p, SetStorage::TableBeingRead{}});
   disp.commit();

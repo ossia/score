@@ -322,13 +322,15 @@ void changeRowOrder(
     const std::string& timeColumnName);
 
 //! Another file for @p p, read with @p r, as one ChangeFile step: with
-//! @p groups in place of the process's when given. An embedded process
-//! embeds the new file too when @p embed, else it is linked; a linked one
-//! stays linked.
+//! @p groups in place of the process's when given, and so @p scale and
+//! @p interpolation (those of an import dialog). An embedded process embeds
+//! the new file too when @p embed, else it is linked; a linked one stays
+//! linked.
 SCORE_PLUGIN_DATASET_EXPORT
 void changeFile(
     const ProcessModel& p, const score::DocumentContext& ctx, const QString& source,
-    const Recipe& r, bool embed, const ColumnGroups* groups = nullptr);
+    const Recipe& r, bool embed, const ColumnGroups* groups = nullptr,
+    const TimeScale* scale = nullptr, const Interpolation* interpolation = nullptr);
 
 /**
  * @brief A property that decides the outlets: columns, row output, flags.
