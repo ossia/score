@@ -310,6 +310,17 @@ public:
   read(const QString& path, const Recipe& recipe, Progress& progress, QString& error)
       const = 0;
 
+  //! The columns read() gives @p path with @p recipe, a recipe readRecipe()
+  //! made, of a few rows: what readColumns() reads. Bounded as probe() is,
+  //! any thread. By default those of read(), of no row when
+  //! columnsFromMetadata().
+  virtual std::optional<ColumnList>
+  columns(const QString& path, const Recipe& recipe, QString& error) const;
+  //! The columns of read() are those of the file's metadata (a header line,
+  //! a schema, a footer): columns() reads no row. False by default: a few
+  //! rows, as the columns of some formats come with their rows.
+  virtual bool columnsFromMetadata() const noexcept;
+
   //! Roughly the bytes read() would hold in memory: above the memory budget
   //! a file is streamed. Bounded, any thread. By default the file's size.
   virtual int64_t memoryEstimate(const QString& path, const Recipe& recipe) const;
@@ -331,6 +342,18 @@ public:
       const QString& path, const Recipe& recipe, Progress& progress,
       QString& error) const;
 };
+
+/**
+ * @brief The columns @p reader gives @p path read with @p recipe, from its
+ * first rows: what the outlets of the file are made of before it is read
+ * whole. Any thread; bounded as a probe is.
+ *
+ * nullopt when it cannot be read. Columns that only rows further on have
+ * (keys of later JSON lines) are not in it.
+ */
+SCORE_PLUGIN_DATASET_EXPORT
+std::optional<ColumnList>
+readColumns(const Reader& reader, const QString& path, const Recipe& recipe);
 
 class SCORE_PLUGIN_DATASET_EXPORT ReaderList final
     : public score::InterfaceList<Reader>

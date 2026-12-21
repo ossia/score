@@ -53,6 +53,7 @@
 #include <Dataset/GpuOutputsEditor.hpp>
 #include <Dataset/ImportDialog.hpp>
 #include <Dataset/Segmented.hpp>
+#include <Dataset/RowRangeEdit.hpp>
 #include <Dataset/TimeScaleEdit.hpp>
 #include <Dataset/Settings/Model.hpp>
 
@@ -68,6 +69,19 @@ const Reader* readerFor(const ProcessModel& p, const QString& path)
   const Reader* r
       = p.recipe().format.isEmpty() ? nullptr : readers.forFormat(p.recipe().format);
   return r ? r : readers.forPath(path);
+}
+
+//! Whether the columns read with @p a and @p b are the same: they differ
+//! only in how the times are read and the rows ordered
+bool sameColumnsRead(Recipe a, Recipe b)
+{
+  a = readRecipe(a);
+  b = readRecipe(b);
+  a.timeUnit = b.timeUnit;
+  a.rate = b.rate;
+  a.maxRows = b.maxRows;
+  a.order = b.order;
+  return a == b;
 }
 
 //! Embedding needs the table of the file named, not that of the one before;
@@ -236,6 +250,33 @@ SettingsTabs::SettingsTabs(
     connect(m_loadWhole, &QPushButton::clicked, this, [this] {
       const_cast<ProcessModel&>(process()).loadWholeFile();
     });
+
+    // Read with other columns than its outlets: the user decides whether the
+    // outlets follow, as one step
+    m_columnChange = new QWidget{this};
+    m_columnChange->setObjectName(QStringLiteral("columnChange"));
+    auto* columnChange = new QVBoxLayout{m_columnChange};
+    columnChange->setContentsMargins(0, 0, 0, 0);
+    m_columnChangeText = new QLabel{m_columnChange};
+    m_columnChangeText->setObjectName(QStringLiteral("columnChangeText"));
+    m_columnChangeText->setWordWrap(true);
+    {
+      QPalette pal = m_columnChangeText->palette();
+      pal.setColor(QPalette::WindowText, score::Skin::instance().Warn1.color());
+      m_columnChangeText->setPalette(pal);
+    }
+    columnChange->addWidget(m_columnChangeText);
+    m_updateColumns = new QPushButton{tr("Make the outlets of the file's columns"), m_columnChange};
+    m_updateColumns->setObjectName(QStringLiteral("updateColumns"));
+    m_updateColumns->setToolTip(
+        tr("The outlets of the columns the file no longer has go, with their cables"));
+    columnChange->addWidget(m_updateColumns);
+    form->addRow(m_columnChange);
+    connect(m_updateColumns, &QPushButton::clicked, this, [this] {
+      const auto& p = process();
+      if(auto cols = p.changedColumns())
+        m_disp.submit(new UpdateColumns{p, *cols});
+    });
     m_sourceForm = form;
     // The time rows are in this form too
     m_timeForm = form;
@@ -301,6 +342,16 @@ SettingsTabs::SettingsTabs(
     setupReverseRows(*m_reverseRows);
     orderLay->addWidget(m_reverseRows);
     form->addRow(tr("Order"), orderRow);
+
+    // Which rows play, as in the import dialog; the editor's time range is
+    // the same range
+    m_rowRange = new RowRangeEdit{this};
+    m_rowRange->setObjectName(QStringLiteral("rows"));
+    form->addRow(tr("Rows"), m_rowRange);
+    m_rowRange->onCommitted = [this](RowRange r) {
+      if(r != process().range())
+        m_disp.submit(new SetRange{process(), r});
+    };
     const auto orderChosen = [this] {
       const auto o = chosenRowOrder(*m_rowOrder, *m_reverseRows);
       const Recipe& r = process().recipe();
@@ -313,7 +364,17 @@ SettingsTabs::SettingsTabs(
       const std::string name = r.timeColumn >= 0 && r.timeColumn < std::ssize(m_fileColumns)
                                    ? m_fileColumns[r.timeColumn]
                                    : std::string{};
-      changeRowOrder(process(), m_ctx, o, name);
+      // The same columns: the outlets stay, without reading the file
+      const auto& p = process();
+      if(p.columnsKnown() && sameColumnsRead(withRowOrder(p, o), r))
+      {
+        changeRowOrder(p, m_ctx, o, name, columnsRead(p.expectedColumns()));
+        return;
+      }
+      withColumns(
+          withRowOrder(p, o), [this, o, name](const std::optional<ColumnList>& columns) {
+        changeRowOrder(process(), m_ctx, o, name, columnsRead(columns));
+      });
     };
     connect(m_rowOrder, &QComboBox::currentIndexChanged, this, orderChosen);
     connect(m_reverseRows, &QCheckBox::toggled, this, orderChosen);
@@ -760,7 +821,7 @@ void SettingsTabs::setFile(const QString& path)
     m_choosing.clear();
     ++m_chooseToken;
     updateSource();
-    applyFile(path, source, {}, 0);
+    applyFile(path, source, {}, 0, std::nullopt);
     return;
   }
 
@@ -799,7 +860,9 @@ void SettingsTabs::setFile(const QString& path)
       r.format = job->reader->format();
     // Over the memory budget, a file is not embedded
     const int64_t size = job->reader->memoryEstimate(job->path, r);
-    reply.post([job, r = std::move(r), size]() mutable {
+    // Its outlets, made with the command
+    auto columns = readColumns(*job->reader, job->path, r);
+    reply.post([job, r = std::move(r), size, columns = std::move(columns)]() mutable {
       auto* self = job->self.data();
       if(!self || self->m_chooseToken != job->token)
         return;
@@ -807,13 +870,14 @@ void SettingsTabs::setFile(const QString& path)
       self->updateSource();
       if(self->process().source() != job->current)
         return;
-      self->applyFile(job->path, job->source, std::move(r), size);
+      self->applyFile(job->path, job->source, std::move(r), size, columns);
     });
   });
 }
 
 void SettingsTabs::applyFile(
-    const QString& path, const QString& source, Recipe r, int64_t size)
+    const QString& path, const QString& source, Recipe r, int64_t size,
+    const std::optional<ColumnList>& columns)
 {
   if(source == process().source())
     return;
@@ -833,7 +897,9 @@ void SettingsTabs::applyFile(
       warnLinkedNotEmbedded(path, size, budget);
     }
   }
-  changeFile(process(), m_ctx, source, r, embed);
+  changeFile(
+      process(), m_ctx, source, r, embed, nullptr, nullptr, nullptr, nullptr,
+      columnsRead(columns));
 }
 
 void SettingsTabs::updateSource()
@@ -893,6 +959,17 @@ void SettingsTabs::updateStorage()
     }
     m_malformed->setText(bad.join(QChar('\n')));
     m_sourceForm->setRowVisible(m_malformed, !bad.isEmpty());
+  }
+
+  if(p.changedColumns() && !p.columnChange().empty())
+  {
+    m_columnChangeText->setText(
+        tr("The file's columns changed.") + QChar('\n') + p.columnChangeText());
+    m_sourceForm->setRowVisible(m_columnChange, true);
+  }
+  else
+  {
+    m_sourceForm->setRowVisible(m_columnChange, false);
   }
 
   if(const int64_t whole = p.wholeFileSize(); whole > 0 && p.status() == ProcessModel::Status::Error)
@@ -1076,6 +1153,13 @@ void SettingsTabs::updateScale()
 {
   const auto& p = process();
   const auto& r = p.recipe();
+  {
+    // The rows played, of those there are
+    const Table* t = p.stream() ? &p.stream()->schema : p.table().get();
+    m_rowRange->setRows(t ? t->rows : -1);
+    m_rowRange->setValue(p.range());
+    m_rowRange->setEnabled(t && t->rows > 0);
+  }
   m_scale->setValue(p.timeScale());
   m_scale->setCalendarAvailable(timesAreDates(r));
   // At a rate the rate says how long the rows last: the scale only when it
@@ -1203,9 +1287,65 @@ void SettingsTabs::fitColumns()
 
 void SettingsTabs::submitRecipe(Recipe r)
 {
-  if(r == process().recipe())
+  const auto& p = process();
+  if(r == p.recipe())
     return;
-  m_disp.submit(new SetRecipe{process(), std::move(r)});
+  // The same columns: the outlets stay, without reading the file
+  if(p.columnsKnown() && sameColumnsRead(r, p.recipe()))
+  {
+    m_disp.submit(new SetRecipe{p, std::move(r), std::optional{p.expectedColumns()}});
+    return;
+  }
+  withColumns(r, [this, r](const std::optional<ColumnList>& columns) {
+    if(r != process().recipe())
+      m_disp.submit(new SetRecipe{process(), r, columns});
+  });
+}
+
+void SettingsTabs::withColumns(
+    const Recipe& r, std::function<void(const std::optional<ColumnList>&)> then)
+{
+  const auto& p = process();
+  ++m_columnsToken;
+  const QString path = score::locateFilePath(p.source(), m_ctx);
+  const auto& readers = m_ctx.app.interfaces<ReaderList>();
+  const Reader* reader = r.format.isEmpty() ? nullptr : readers.forFormat(r.format);
+  if(!reader)
+    reader = readers.forPath(path);
+  if(p.storage() == StorageMode::Embedded || p.source().isEmpty() || !reader)
+  {
+    then(std::nullopt);
+    return;
+  }
+  struct Job
+  {
+    QPointer<SettingsTabs> self;
+    const Reader* reader{};
+    QString path;
+    QString source;
+    Recipe recipe, current;
+    uint64_t token{};
+    std::function<void(const std::optional<ColumnList>&)> then;
+  };
+  auto job = std::make_shared<Job>(
+      Job{this, reader, path, p.source(), r, p.recipe(), m_columnsToken, std::move(then)});
+  score::TaskPool::instance().post([job, reply = m_replies.handle()] {
+    auto columns = readColumns(*job->reader, job->path, job->recipe);
+    reply.post([job, columns = std::move(columns)] {
+      auto* self = job->self.data();
+      if(!self || self->m_columnsToken != job->token)
+        return;
+      const auto& p = self->process();
+      // Another file, or read otherwise, meanwhile: these columns are not its
+      if(p.source() != job->source || p.recipe() != job->current
+         || p.storage() == StorageMode::Embedded)
+      {
+        self->updateRecipe();
+        return;
+      }
+      job->then(columns);
+    });
+  });
 }
 
 void SettingsTabs::choosePart(const QString& part)
@@ -1239,7 +1379,21 @@ void SettingsTabs::choosePart(const QString& part)
   score::TaskPool::instance().post([job, reply = m_replies.handle()] {
     QString error;
     auto probe = job->reader->reprobe(job->path, job->hint, error);
-    reply.post([job, probe = std::move(probe), error]() mutable {
+    // The recipe of the part, and its columns: its outlets, with the command
+    Recipe r;
+    std::optional<ColumnList> columns;
+    if(probe)
+    {
+      r = probe->suggested;
+      r.header = job->hint.header;
+      r.skipRows = job->hint.skipRows;
+      r.delimiter = job->hint.delimiter;
+      // Another table of the same file: in the order chosen for it
+      r.order = job->hint.order;
+      columns = readColumns(*job->reader, job->path, r);
+    }
+    reply.post([job, probe = std::move(probe), error, r = std::move(r),
+                columns = std::move(columns)]() mutable {
       auto* self = job->self.data();
       if(!self || self->m_partToken != job->token)
         return;
@@ -1254,13 +1408,10 @@ void SettingsTabs::choosePart(const QString& part)
         self->updateRecipe();
         return;
       }
-      Recipe r = probe->suggested;
-      r.header = job->hint.header;
-      r.skipRows = job->hint.skipRows;
-      r.delimiter = job->hint.delimiter;
-      // Another table of the same file: in the order chosen for it
-      r.order = job->hint.order;
-      changeTable(self->process(), self->m_ctx, r);
+      // Embedded, the file is not read: the outlets stay
+      if(self->process().storage() == StorageMode::Embedded)
+        columns.reset();
+      changeTable(self->process(), self->m_ctx, r, columnsRead(columns));
       self->updateRecipe();
     });
   });

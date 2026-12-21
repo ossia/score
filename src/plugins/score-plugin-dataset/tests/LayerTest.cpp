@@ -489,6 +489,13 @@ TEST_CASE("Dataset layer: vectors, lists and states", "[dataset][layer]")
       while(proc.status() != ProcessModel::Status::Ready && t.elapsed() < 10000)
         QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
       REQUIRE(proc.status() == ProcessModel::Status::Ready);
+      // Its columns were not known when it was chosen: they have no outlet
+      // until they are taken, in a step, and the layer says so
+      CHECK(layer.view->laneCount() == 0);
+      CHECK(layer.view->message().contains("time, x"));
+      REQUIRE(proc.changedColumns());
+      CommandDispatcher<>{doc->context().commandStack}.submit(
+          new UpdateColumns{proc, *proc.changedColumns()});
       CHECK(layer.view->message().isEmpty());
       // No time column in the recipe: "time" is a column too
       CHECK(layer.view->laneCount() == 2);
@@ -940,5 +947,35 @@ TEST_CASE("Dataset layer: months on the calendar draw where they play", "[datase
     stack.undo();
     CHECK(layer.view->calendar() == Calendar::None);
     CHECK(drawn().rowNs(1) == 31. * 86'400e9);
+  });
+}
+
+// The rows chosen (the process's range), at their own times: the layer draws
+// those rows, from the first of them, as the node plays them; undone, all.
+TEST_CASE("Dataset layer: a row range draws its rows only", "[dataset][layer][range]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& proc = addDataset(*doc);
+    proc.setStorage(StorageMode::Embedded);
+    proc.setTable(bigTable(10'000));
+    proc.setSelectedColumns({1});
+    proc.setTiming(Timing::Internal);
+
+    // 10 s of data at 40 px per second: 400 px; the first half: 200 px
+    constexpr int W = 1600, H = 200;
+    const ZoomRatio zoom = 705'600'000. / 40.;
+    Layer layer{*doc, proc, QSizeF(W, H), zoom};
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new SetRange{proc, RowRange{0, 4999}});
+    auto img = layer.render();
+    CHECK(painted(img, QRect{QPoint{150, 20}, QPoint{199, H - 1}}) > 0);
+    CHECK(painted(img, QRect{QPoint{210, 0}, QPoint{W - 1, H - 1}}) == 0);
+
+    doc->commandStack().undo();
+    CHECK(proc.range() == RowRange{});
+    img = layer.render();
+    CHECK(painted(img, QRect{QPoint{300, 20}, QPoint{399, H - 1}}) > 0);
   });
 }

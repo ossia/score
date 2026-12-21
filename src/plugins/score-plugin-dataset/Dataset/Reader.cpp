@@ -158,6 +158,32 @@ QString orderNotStreamable()
                      "from the file");
 }
 
+std::optional<ColumnList>
+Reader::columns(const QString& path, const Recipe& recipe, QString& error) const
+{
+  Recipe r = recipe;
+  if(columnsFromMetadata())
+    r.maxRows = 0;
+  Progress progress;
+  if(auto t = read(path, r, progress, error))
+    return t->columns;
+  return std::nullopt;
+}
+
+bool Reader::columnsFromMetadata() const noexcept
+{
+  return false;
+}
+
+std::optional<ColumnList>
+readColumns(const Reader& reader, const QString& path, const Recipe& recipe)
+{
+  Recipe r = readRecipe(recipe);
+  r.maxRows = 64;
+  QString error;
+  return reader.columns(path, r, error);
+}
+
 ReaderList::~ReaderList() = default;
 
 const Reader* ReaderList::forFormat(const QString& format) const noexcept

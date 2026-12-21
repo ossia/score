@@ -58,7 +58,8 @@ using ColumnSelection = std::vector<ColumnRef>;
 /**
  * @brief The outlets of a process as a command saves them, to give them back
  * exactly: in order, each one's port (name, type, cables, address), id,
- * description and unit, and the cables of all of them.
+ * description and unit, the cables of all of them, and the columns they were
+ * made for. A port of no saved data is a new one.
  */
 struct SavedOutlets
 {
@@ -67,6 +68,17 @@ struct SavedOutlets
   std::vector<QString> descriptions;
   std::vector<QString> units;
   Dataflow::SerializedCables cables;
+  ColumnList columns;
+  bool columnsKnown{};
+};
+
+//! The columns of the last read that are not those the outlets were made
+//! for: those it lacks and those it has besides.
+struct ColumnChange
+{
+  std::vector<std::string> missing, added;
+  bool empty() const noexcept { return missing.empty() && added.empty(); }
+  bool operator==(const ColumnChange&) const noexcept = default;
 };
 
 //! What @p dataNs of data last in score at @p s; at most about 13 years, the
@@ -318,6 +330,39 @@ public:
   //! A read started before is not installed. Without a file, no table.
   void reload();
 
+  /**
+   * @brief The columns the outlets are made for: those of the file when a
+   * command chose it, kept with the document.
+   *
+   * A read that ends with other columns changes no outlet: the table is made
+   * of these columns, those the file lacks empty (columnChange()), until a
+   * command takes the file's (UpdateColumns).
+   */
+  const ColumnList& expectedColumns() const noexcept { return m_expected; }
+  //! False until a table, a command or the document gave them: the first
+  //! read then gives them, with its outlets.
+  bool columnsKnown() const noexcept { return m_columnsKnown; }
+  //! How the columns of the last read differ from expectedColumns()
+  const ColumnChange& columnChange() const noexcept { return m_columnChange; }
+  //! The columns of the last read that differ from expectedColumns(), as
+  //! read; nullopt when they do not differ.
+  std::optional<ColumnList> changedColumns() const;
+  //! What columnChange() says, a sentence a line; empty when nothing changed.
+  QString columnChangeText() const;
+
+  //! The outlets a command makes for @p columns, with the settings there:
+  //! the outlets of the same name and kind (else id) as one there keep its
+  //! cables and address, the others are new; the cables of outlets that go
+  //! go with them.
+  //! @p groups, @p selection: these in place of groups() and selection(),
+  //! set in the same step.
+  SavedOutlets planOutlets(
+      const ColumnList& columns, const ColumnGroups* groups = nullptr,
+      const ColumnSelection* selection = nullptr) const;
+  //! The columns @p source read with @p r has (readColumns()), read now on
+  //! this thread. nullopt when it is not read: embedded, no file, unreadable.
+  std::optional<ColumnList> columnsOf(const QString& source, const Recipe& r) const;
+
   //! The outlets and their cables as they are now. Without a document, no
   //! cables.
   SavedOutlets saveOutlets() const;
@@ -467,11 +512,51 @@ private:
   void init();
   //! The Max gap control, also in a document saved before it existed
   void addMaxGap();
-  void installTable(TablePtr t);
+  //! @p structure false: the outlets stay as they are, only their texts
+  //! and units follow the table
+  void installTable(TablePtr t, bool structure = true);
+  void installStream(StreamPtr s, std::shared_ptr<StreamWindow> window, bool structure);
+  //! setTable(), the columns expected left as they are: the same columns,
+  //! other cells
+  void replaceTable(TablePtr t);
+  //! What a read gives, at its end: installed when its columns are those
+  //! expected, else as expectedColumns() says
+  void installRead(TablePtr t, StreamPtr s, std::shared_ptr<StreamWindow> window);
+  //! The expected columns become @p c; the table there, or the last read,
+  //! made of them
+  void expectColumns(const ColumnList& c, bool known);
+  //! The table or stream of the last read made of the expected columns
+  void conformRead();
+  //! The columns the outlets are made of now: the table's, else the
+  //! expected ones; null when neither is known
+  const ColumnList* currentColumns() const noexcept;
   //! The table with the units of columnUnits(): a copy of its columns'
   //! descriptions when one differs, its cells shared.
   TablePtr withColumnUnits(TablePtr t);
-  void rebuildOutlets();
+  struct WantedOutlet
+  {
+    int id;
+    QString name;
+    QString description;
+    Process::PortType type{Process::PortType::Message};
+  };
+  //! The outlets of @p cols, @p selected of them chosen (@p all: all of
+  //! them), with @p groups and the settings there. @p ranges: their
+  //! descriptions say the range of their values.
+  std::vector<WantedOutlet> wantedOutlets(
+      const ColumnList& cols, const std::vector<int>& selected, bool all,
+      const ColumnGroups& groups, bool ranges) const;
+  std::vector<ColumnOutput> columnOutputsOf(
+      const ColumnList& cols, const std::vector<int>& selected, bool all,
+      const ColumnGroups& groups) const;
+  //! For each wanted outlet, the outlet there it takes: of its name and
+  //! kind, else of its id; null for a new one.
+  std::vector<Process::Outlet*> matchOutlets(const std::vector<WantedOutlet>& wanted) const;
+  //! The unit outlet @p id declares, of columns @p cols
+  ossia::unit_t
+  outletUnit(int id, const ColumnList& cols, const ColumnGroups& groups) const;
+  //! @p structure false: no outlet is added, removed or moved
+  void rebuildOutlets(bool structure = true);
   //! What the outlet of @p g says: its kind and layout
   QString gpuOutletDescription(const GpuOutput& g) const;
   //! Each outlet declares the unit of what it emits: not saved with the
@@ -485,6 +570,9 @@ private:
   void removeCablesOfPorts(const std::vector<Process::Outlet*>& ports);
   //! The indices of `s` in the table; updates those of its columns found.
   std::vector<int> resolve(ColumnSelection& s) const;
+  static std::vector<int> resolveIn(ColumnSelection& s, const ColumnList* cols);
+  //! The selection resolved again against the columns there
+  void resolveSelection();
 
   QString m_source;
   Recipe m_recipe;
@@ -508,6 +596,15 @@ private:
   bool m_stripDelta{};
   Reading m_editorReading{};
   GpuOutputs m_gpuOutputs;
+
+  ColumnList m_expected;
+  bool m_columnsKnown{};
+  ColumnChange m_columnChange;
+  //! The last read, as read, when its columns are not those expected: the
+  //! table installed is made of it; a stream is not played
+  TablePtr m_readTable;
+  StreamPtr m_readStream;
+  std::shared_ptr<StreamWindow> m_readWindow;
 
   TablePtr m_table;
   StreamPtr m_stream;
@@ -591,6 +688,39 @@ struct TSerializer<DataStream, Dataset::ColumnRef>
     r.index = std::max(-1, int(index));
   }
 };
+//! What the outlets are made of: the name, unit and kind of a column
+template <>
+struct is_custom_serialized<Dataset::ColumnInfo> : std::true_type
+{
+};
+
+template <>
+struct TSerializer<DataStream, Dataset::ColumnInfo>
+{
+  static void readFrom(DataStream::Serializer& s, const Dataset::ColumnInfo& c)
+  {
+    s.stream() << QString::fromStdString(c.name) << QString::fromStdString(c.unit);
+    s.stream().stream << qint8(c.storage) << qint8(c.type) << quint32(c.width);
+  }
+
+  static void writeTo(DataStream::Deserializer& s, Dataset::ColumnInfo& c)
+  {
+    QString name, unit;
+    qint8 storage{}, type{};
+    quint32 width{};
+    s.stream() >> name >> unit;
+    s.stream().stream >> storage >> type >> width;
+    c = {};
+    c.name = name.toStdString();
+    c.unit = unit.toStdString();
+    c.storage = storage >= 0 && storage <= qint8(Dataset::Storage::Generic)
+                    ? Dataset::Storage(storage)
+                    : Dataset::Storage::Numeric;
+    c.type = ossia::val_type(type);
+    c.width = width;
+  }
+};
+
 template <>
 struct is_custom_serialized<Dataset::ColumnGroup> : std::true_type
 {

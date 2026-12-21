@@ -1359,3 +1359,54 @@ TEST_CASE("Dataset executor: months on the calendar play one per beat", "[datase
     CHECK(p.node()->calendar() == Calendar::None);
   });
 }
+
+// The rows chosen at import, or in the Source tab (the process's range),
+// through the execution graph: rows 2 to 3 only, the first of them at the
+// start, row 4 not, though it is due within the buffer; undone, all rows.
+TEST_CASE("Dataset executor: a row range plays its rows only", "[dataset][execution][range]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    const auto run = [&](Played& p) {
+      score::test::run_exec(*p.plug);
+      auto n = p.node();
+      auto& state = *p.plug->contextData()->execState;
+      state.samplesToModelRatio = 705'600'000. / 48000.;
+      auto& graph = *p.plug->contextData()->execGraph;
+      auto collect = std::make_shared<Collect>();
+      auto edge = graph.allocate_edge(
+          ossia::immediate_glutton_connection{}, n->root_outputs()[0],
+          collect->root_inputs()[0], n, collect);
+      ossia::set_thread_pinned(ossia::thread_type::Audio, 0);
+      graph.add_node(collect);
+      graph.connect(edge);
+      auto& base = *p.plug->baseScenario();
+      auto& itv = *base.baseInterval().OSSIAInterval();
+      const ossia::time_value end{100 * 705'600};
+      itv.set_min_duration(end);
+      itv.set_nominal_duration(end);
+      itv.set_max_duration(end);
+      itv.start_and_tick();
+      ossia::buffer_tick tick{state, graph, base.baseScenario(), {}};
+      collect->request(ossia::token_request{
+          ossia::time_value{0}, ossia::time_value{512 * flicksPerSample},
+          ossia::time_value{0}, ossia::time_value{0}, 1., ossia::time_signature{4, 4},
+          120.});
+      tick(512, 0.);
+      auto res = collect->received;
+      graph.disconnect(edge);
+      graph.remove_node(collect);
+      itv.stop();
+      ossia::set_thread_pinned(ossia::thread_type::Ui, 0);
+      return res;
+    };
+
+    Played p{ctx};
+    CommandDispatcher<>{p.doc->context().commandStack}.submit(
+        new SetRange{*p.proc, RowRange{2, 3}});
+    // Rows 5 ms (240 samples) apart: 2 at the start, 3 after it, 4 left out
+    CHECK(run(p) == std::vector<std::pair<float, int64_t>>{{2.f, 0}, {3.f, 240}});
+    p.doc->commandStack().undo();
+    CHECK(p.proc->range() == RowRange{});
+    CHECK(run(p) == std::vector<std::pair<float, int64_t>>{{0.f, 0}, {1.f, 240}, {2.f, 480}});
+  });
+}

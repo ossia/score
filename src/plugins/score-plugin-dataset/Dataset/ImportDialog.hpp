@@ -26,6 +26,7 @@ class QVBoxLayout;
 
 namespace Dataset
 {
+class RowRangeEdit;
 class Segmented;
 class TimeScaleEdit;
 
@@ -36,7 +37,8 @@ class TimeScaleEdit;
  * delimiter, header and lines skipped of a text file, the time column and
  * its unit), the preview, and a line of facts: format, columns, rows, the
  * times it spans and how often its rows come. "Import", what the drop
- * makes of it: the order of the rows, how long they last in score, the
+ * makes of it: the order of the rows, which of them (from a row to a
+ * row), how long they last in score, the
  * interpolation, the columns, the storage; and next to them the result:
  * the duration, columns and rows imported, updated with every setting.
  *
@@ -53,7 +55,8 @@ class TimeScaleEdit;
  * The widgets have object names ("data", "import", "part", "preview",
  * "summary" (the facts), "summaryWarning" (why Ok is disabled, malformed
  * rows), "delimiter", "header", "skipRows", "timeColumn", "timeUnit",
- * "timeUnitHint", "rate", "rateResult", "scale" (a TimeScaleEdit),
+ * "timeUnitHint", "rows" (a RowRangeEdit), "rate", "rateResult", "scale" (a
+ * TimeScaleEdit),
  * "scaleResult", "interpolation", "order", "reverseRows", "orderNote",
  * "columns", "groups", "storage", "remember", "result", "resultDuration",
  * "resultColumns", "resultRows") for the tests that answer it.
@@ -89,6 +92,8 @@ public:
   //! How the rows play between them: the process's interpolation, for all
   //! its columns.
   Interpolation interpolation() const;
+  //! The rows imported, in the order they play: the process's range.
+  RowRange rowRange() const;
   //! A file for a process that has them: its scale and interpolation shown
   //! to start with, rather than those of a new process.
   void presetProcess(const TimeScale& s, Interpolation i);
@@ -125,8 +130,13 @@ public:
     /// The import
     //! Columns imported
     int columns{};
-    //! What the rows imported last in the data's time, in nanoseconds
+    //! Rows imported, of the range; -1: not known
+    int64_t importedRows{-1};
+    bool importedEstimated{};
+    //! What the rows imported last in the data's time, in nanoseconds, and
+    //! the time of the first of them
     std::optional<int64_t> spanNs;
+    std::optional<int64_t> firstNs;
     //! What the box created lasts in score, its rows at timeScale() or the
     //! rate; nullopt: not known, the box gets the default length
     std::optional<double> seconds;
@@ -140,8 +150,8 @@ public:
     QString warningText;
   };
   Summary summary() const;
-  //! The earliest time of the data, in nanoseconds: where the data starts,
-  //! for a scale on the calendar; nullopt without times
+  //! The time of the first row imported, in nanoseconds: where the data
+  //! starts, for a scale on the calendar; nullopt without times
   std::optional<int64_t> firstTime() const;
   //! What the rows imported last in the data's time, in nanoseconds, as the
   //! dialog shows it; nullopt: not known
@@ -248,6 +258,7 @@ private:
   std::optional<TimeScale> m_presetScale;
   Interpolation m_presetInterpolation{};
   QComboBox* m_order{};
+  RowRangeEdit* m_rows{};
   QCheckBox* m_reverse{};
   QListWidget* m_columns{};
   QCheckBox* m_groups{};

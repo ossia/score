@@ -116,6 +116,17 @@ void loadFile(score::Document& doc, ProcessModel& proc, const QString& path)
   REQUIRE(waitFor([&] { return proc.status() == ProcessModel::Status::Ready; }));
 }
 
+//! The file read again has other columns: they are taken, as with the
+//! settings' button, in a step. Before, the outlets are those of the steps.
+void takeFileColumns(score::Document& doc, ProcessModel& proc)
+{
+  REQUIRE(proc.changedColumns());
+  CHECK(!proc.columnChange().empty());
+  CommandDispatcher<>{doc.context().commandStack}.submit(
+      new UpdateColumns{proc, *proc.changedColumns()});
+  CHECK(proc.columnChange().empty());
+}
+
 //! Browse… as the user does: the file is probed on a worker, and the change
 //! made once the probe is back.
 void chooseFile(SettingsTabs& tabs, const QString& path)
@@ -255,6 +266,48 @@ void uncheck(QListWidget& list, const QString& prefix, bool checked = false)
 
 }
 
+// The file gains a column: the table played has the columns expected only,
+// a valid table, which embedded is read back from the document without the
+// file.
+TEST_CASE(
+    "Dataset settings: a column the file gained is left out, also once embedded",
+    "[dataset][settings][columns]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/gained.csv";
+    write_file(file, "time,a,b\n0,1,2\n1,2,3\n");
+    auto doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = addDataset(*doc);
+    loadFile(*doc, data, file);
+    write_file(file, "time,a,b,c\n0,1,2,9\n1,2,3,9\n");
+    data.reload();
+    waitLoaded(data);
+    REQUIRE(data.table());
+    CHECK(data.table()->columns.size() == 2);
+    CHECK(data.table()->valid());
+    CHECK(data.columnChange().added == std::vector<std::string>{"c"});
+
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new SetStorage{data, StorageMode::Embedded});
+    REQUIRE(QFile::remove(file));
+    for(auto* reloaded : {reload_via_json(ctx, *doc), reload_via_bytes(ctx, *doc)})
+    {
+      REQUIRE(reloaded);
+      ProcessModel* back{};
+      for(auto& p : base_interval(*reloaded).processes)
+        if(auto dp = dynamic_cast<ProcessModel*>(&p))
+          back = dp;
+      REQUIRE(back);
+      REQUIRE(back->table());
+      CHECK(back->table()->columns.size() == 2);
+      CHECK(back->table()->value(1, 1) == data.table()->value(1, 1));
+    }
+  });
+}
+
 TEST_CASE("Dataset settings: a cable stays on its column", "[dataset][settings][cable]")
 {
   run_in_app([](const score::GUIApplicationContext& ctx) {
@@ -352,10 +405,14 @@ TEST_CASE("Dataset settings: a cable stays on its column", "[dataset][settings][
     CHECK(onB());
     requireConsistentCables(sm, {&data, &other}, dc);
 
-    // The file gains a column before b: b keeps its cable, on its new outlet
+    // The file gains a column before b: the outlets stay until its columns
+    // are taken; then b keeps its cable, on its new outlet
     write_file(file, "time,z,a,b,c\n0,9,1,2,3\n1,9,2,3,4\n2,9,3,4,5\n");
     data.reload();
     waitLoaded(data);
+    CHECK(outletNames(data) == QStringList{"b", "c"});
+    CHECK(data.columnChange().added == std::vector<std::string>{"z"});
+    takeFileColumns(*doc, data);
     REQUIRE(data.table()->columns.size() == 4);
     CHECK(data.selectedColumns() == std::vector<int>{2, 3});
     CHECK(outletNames(data) == QStringList{"b", "c"});
@@ -376,7 +433,8 @@ TEST_CASE("Dataset settings: a cable stays on its column", "[dataset][settings][
     CHECK(timeColumn->currentData().toInt() == 0);
     const int beforeRecipe = stack.currentIndex();
     timeColumn->setCurrentIndex(timeColumn->findData(-1));
-    CHECK(stack.currentIndex() == beforeRecipe + 1);
+    // Once its columns are read, on a worker
+    CHECK(waitFor([&] { return stack.currentIndex() == beforeRecipe + 1; }));
     CHECK(data.recipe().timeColumn == -1);
     waitLoaded(data);
     REQUIRE(data.table()->columns.size() == 5);
@@ -680,6 +738,264 @@ TEST_CASE(
   });
 }
 
+namespace
+{
+//! A file of these columns and enough rows that reading it whole lasts:
+//! the state right after a step is checked before its read ends.
+void writeLongFile(const QString& path, const QByteArray& header)
+{
+  QByteArray csv = header + "\n";
+  const int columns = int(header.count(',')) + 1;
+  csv.reserve(64 * 300000);
+  for(int i = 0; i < 300000; i++)
+  {
+    csv += QByteArray::number(i);
+    for(int c = 1; c < columns; c++)
+      csv += ',' + QByteArray::number(i % 97 + c);
+    csv += '\n';
+  }
+  write_file(path, csv);
+}
+
+//! Two Datasets: `data` reads first.csv (a, b, c), `other` second.csv (a, c,
+//! d). Cables at both ends of `data`: other's d into its Position, its b to
+//! other's Position, its c to other's Speed.
+struct FileChangeRig
+{
+  QTemporaryDir dir;
+  QString first, second;
+  score::Document* doc{};
+  ProcessModel* data{};
+  ProcessModel* other{};
+
+  explicit FileChangeRig(const score::GUIApplicationContext& ctx)
+  {
+    REQUIRE(dir.isValid());
+    first = canonical(dir.path()) + "/first.csv";
+    second = canonical(dir.path()) + "/second.csv";
+    write_file(first, "time,a,b,c\n0,1,2,3\n1,2,3,4\n2,3,4,5\n");
+    writeLongFile(second, "time,a,c,d");
+    doc = new_document(ctx);
+    REQUIRE(doc);
+    other = &addDataset(*doc);
+    data = &addDataset(*doc);
+    loadFile(*doc, *other, second);
+    loadFile(*doc, *data, first);
+    cable(*outletNamed(*other, "d"), data->position());
+    cable(*outletNamed(*data, "b"), other->position());
+    cable(*outletNamed(*data, "c"), other->speed());
+  }
+
+  Scenario::ScenarioDocumentModel& model() const
+  {
+    return score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+  }
+  score::CommandStack& stack() const { return doc->commandStack(); }
+  void cable(Process::Port& from, Process::Port& to) const
+  {
+    auto& sm = model();
+    CommandDispatcher<>{doc->context().commandStack}.submit(new Dataflow::CreateCable{
+        sm, getStrongId(sm.cables), Process::CableType::ImmediateGlutton, from, to});
+  }
+  std::string state() const
+  {
+    requireCablesListedAtBothEnds(model(), {data, other}, doc->context());
+    return portsAndCables(model(), {data, other}, doc->context());
+  }
+  bool reading() const { return data->status() == ProcessModel::Status::Loading; }
+};
+}
+
+// Another file chosen with Browse…: its step makes the new file's outlets
+// at once, the cable of the column it lacks gone with it, and its read only
+// gives the data. Undone and redone: each side at once, the same once read.
+// The order chosen in the settings: the time column's outlet with its step.
+TEST_CASE(
+    "Dataset settings: a file chosen makes its outlets with its step",
+    "[dataset][settings][cable][undo][columns]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    FileChangeRig rig{ctx};
+    auto& data = *rig.data;
+    auto& stack = rig.stack();
+    const auto before = rig.state();
+
+    SettingsTabs tabs{data, rig.doc->context(), nullptr};
+    const int step = stack.currentIndex();
+    chooseFile(tabs, rig.second);
+    REQUIRE(stack.currentIndex() == step + 1);
+    CHECK(rig.reading());
+    const auto done = rig.state();
+    CHECK(outletNames(data) == QStringList{"a", "c", "d"});
+    CHECK(rig.other->position().cables().empty());
+    CHECK(rig.other->speed().cables().size() == 1);
+    waitLoaded(data);
+    CHECK(rig.state() == done);
+    CHECK(data.columnChange().empty());
+
+    for(int i = 0; i < 2; i++)
+    {
+      stack.undo();
+      CHECK(rig.state() == before);
+      waitLoaded(data);
+      CHECK(rig.state() == before);
+      stack.redo();
+      CHECK(rig.reading());
+      CHECK(rig.state() == done);
+      waitLoaded(data);
+      CHECK(rig.state() == done);
+    }
+
+    // At its row number, the time column is a column: its outlet comes with
+    // the step that chooses that order
+    auto* order = tabs.findChild<QComboBox*>("rowOrder");
+    REQUIRE(order);
+    order->setCurrentIndex(order->findData(int(RowOrder::RowNumber)));
+    REQUIRE(waitFor([&] { return stack.currentIndex() == step + 2; }));
+    CHECK(rig.reading());
+    CHECK(outletNames(data) == QStringList{"time", "a", "c", "d"});
+    const auto ordered = rig.state();
+    waitLoaded(data);
+    CHECK(rig.state() == ordered);
+    stack.undo();
+    CHECK(rig.state() == done);
+    waitLoaded(data);
+    CHECK(rig.state() == done);
+  });
+}
+
+// Redone before the file it chose is read: its outlets are there, so a step
+// after it on one of them (a cable from d) is redone too, as it was made.
+TEST_CASE(
+    "Dataset settings: a file change redone before its read, then a step on its outlets",
+    "[dataset][settings][cable][redo][columns]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    FileChangeRig rig{ctx};
+    auto& data = *rig.data;
+    auto& stack = rig.stack();
+    const auto before = rig.state();
+
+    changeFile(data, rig.doc->context(), rig.second, data.recipe(), false);
+    waitLoaded(data);
+    REQUIRE(outletNames(data) == QStringList{"a", "c", "d"});
+    rig.cable(*outletNamed(data, "d"), rig.other->loop());
+    const auto cabled = rig.state();
+
+    stack.undo();
+    stack.undo();
+    waitLoaded(data);
+    CHECK(rig.state() == before);
+
+    stack.redo();
+    CHECK(rig.reading());
+    stack.redo();
+    CHECK(rig.reading());
+    CHECK(rig.state() == cabled);
+    REQUIRE(outletNamed(data, "d"));
+    CHECK(outletNamed(data, "d")->cables().size() == 1);
+    waitLoaded(data);
+    CHECK(rig.state() == cabled);
+  });
+}
+
+// The file changed on disk between the step and its redo: the outlets are
+// those the step made; the read changes none. The column it lacks plays
+// nothing and the settings say so; the user takes the file's columns in a
+// step of their own.
+TEST_CASE(
+    "Dataset settings: a file whose columns changed on disk keeps the outlets of its step",
+    "[dataset][settings][cable][columns]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    FileChangeRig rig{ctx};
+    auto& data = *rig.data;
+    auto& stack = rig.stack();
+    changeFile(data, rig.doc->context(), rig.second, data.recipe(), false);
+    waitLoaded(data);
+    rig.cable(*outletNamed(data, "d"), rig.other->loop());
+    const auto cabled = rig.state();
+    stack.undo();
+    stack.undo();
+    waitLoaded(data);
+
+    // d is gone, e is new, before c
+    writeLongFile(rig.second, "time,a,e,c");
+    stack.redo();
+    stack.redo();
+    CHECK(rig.state() == cabled);
+    waitLoaded(data);
+    CHECK(rig.state() == cabled);
+    CHECK(data.columnChange().missing == std::vector<std::string>{"d"});
+    CHECK(data.columnChange().added == std::vector<std::string>{"e"});
+    // The table has the columns of the outlets: d without a value
+    REQUIRE(data.table());
+    REQUIRE(data.table()->columns.size() == 3);
+    CHECK(data.table()->columns[2].name == "d");
+    CHECK(data.table()->columns[2].nonFinite == data.table()->rows);
+
+    SettingsTabs tabs{data, rig.doc->context(), nullptr};
+    auto* row = tabs.findChild<QWidget*>("columnChange");
+    auto* update = tabs.findChild<QPushButton*>("updateColumns");
+    REQUIRE(row);
+    REQUIRE(update);
+    CHECK(row->isVisibleTo(&tabs));
+    CHECK(tabs.findChild<QLabel*>("columnChangeText")->text().contains("d"));
+
+    const int step = stack.currentIndex();
+    update->click();
+    CHECK(stack.currentIndex() == step + 1);
+    CHECK(outletNames(data) == QStringList{"a", "e", "c"});
+    CHECK(rig.other->loop().cables().empty());
+    CHECK(rig.other->speed().cables().size() == 1);
+    CHECK(data.columnChange().empty());
+    CHECK(!row->isVisibleTo(&tabs));
+    const auto updated = rig.state();
+    stack.undo();
+    CHECK(rig.state() == cabled);
+    CHECK(row->isVisibleTo(&tabs));
+    stack.redo();
+    CHECK(rig.state() == updated);
+  });
+}
+
+// A document opened after its file changed on disk: the outlets and cables
+// it was saved with stay, the column the file lacks plays nothing.
+TEST_CASE(
+    "Dataset settings: a document opened after its file changed keeps its outlets",
+    "[dataset][settings][cable][columns]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    FileChangeRig rig{ctx};
+    const QString path = rig.dir.path() + "/doc.score";
+    REQUIRE(ctx.docManager.saveDocumentAs(*rig.doc, path));
+    const auto saved = rig.state();
+    const auto dataId = rig.data->id();
+    ctx.docManager.forceCloseDocument(ctx, *rig.doc);
+    rig.doc = nullptr;
+    rig.data = rig.other = nullptr;
+
+    write_file(rig.first, "time,a,c,x\n0,1,3,4\n1,2,4,5\n");
+    auto* doc = ctx.docManager.loadFile(ctx, path);
+    REQUIRE(doc);
+    QCoreApplication::processEvents();
+    auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+    ProcessModel* data{};
+    ProcessModel* other{};
+    for(auto* p : doc->findChildren<ProcessModel*>())
+      (p->id() == dataId ? data : other) = p;
+    REQUIRE(data);
+    REQUIRE(other);
+    waitLoaded(*data);
+    waitLoaded(*other);
+    run_events_for(50);
+    requireCablesListedAtBothEnds(sm, {data, other}, doc->context());
+    CHECK(portsAndCables(sm, {data, other}, doc->context()) == saved);
+    CHECK(data->columnChange().missing == std::vector<std::string>{"b"});
+    CHECK(data->columnChange().added == std::vector<std::string>{"x"});
+  });
+}
+
 // A column of the same name as an outlet the process adds: when that outlet
 // comes, the column's outlet is renamed, and its cable stays with it.
 TEST_CASE(
@@ -799,10 +1115,13 @@ TEST_CASE(
     stack.undo();
     CHECK(outletNamed(data, "Time")->unit().get() == ossia::parse_pretty_unit("time.ms"));
 
-    // The file read again with a new column: the outlets after it keep theirs
+    // The file read again with a new column, taken: the outlets after it
+    // keep theirs
     write_file(file, "time,z,a,b\n0,9,1,2\n1,9,2,3\n2,9,3,4\n");
     data.reload();
     waitLoaded(data);
+    CHECK(outletNames(data) == QStringList{"a", "b", "Time", "Index"});
+    takeFileColumns(*doc, data);
     CHECK(outletNames(data) == QStringList{"z", "a", "b", "Time", "Index"});
     CHECK(onTime());
     requireConsistentCables(sm, {&data, &other}, dc);
@@ -907,6 +1226,8 @@ TEST_CASE(
         "0,9,1,2,3,10,20,30,a\n1,9,2,3,4,11,21,31,b\n");
     data.reload();
     waitLoaded(data);
+    CHECK(outletNames(data) == QStringList{"position", "orientation", "label"});
+    takeFileColumns(*doc, data);
     CHECK(outletNames(data) == QStringList{"n", "position", "orientation", "label"});
     CHECK(onGroup());
     requireConsistentCables(sm, {&data, &other}, dc);
@@ -956,29 +1277,42 @@ TEST_CASE(
     disp.submit(new SetSelectedColumns{data, {1, 2}, dc});
     REQUIRE(outletNames(data) == QStringList{"b", "c"});
 
-    // The file read again: b moves from 1 to 2, a new column takes 1
+    // The file read again: b moves from 1 to 2, a new column takes 1. The
+    // outlets stay those of the steps, the table is of their columns
     write_file(file, "time,c,z,b,a\n0,3,9,2,1\n1,4,9,3,2\n2,5,9,4,3\n");
     data.reload();
     waitLoaded(data);
+    CHECK(outletNames(data) == QStringList{"b", "c"});
+    CHECK(selectedNames() == QStringList{"b", "c"});
+    CHECK(data.columnChange().added == std::vector<std::string>{"z"});
+    CHECK(data.columnChange().missing.empty());
+
+    // The file's columns taken, in a step: the columns chosen are b and c,
+    // wherever they are now
+    REQUIRE(data.changedColumns());
+    disp.submit(new UpdateColumns{data, *data.changedColumns()});
     CHECK(data.selectedColumns() == std::vector<int>{2, 0});
     CHECK(outletNames(data) == QStringList{"b", "c"});
 
-    // The selections made before the reload are of b and c, not of 1 and 2
+    // The selections made before are of b and c, not of 1 and 2
+    stack.undo();
+    CHECK(selectedNames() == QStringList{"b", "c"});
     stack.undo();
     CHECK(selectedNames() == QStringList{"b"});
     CHECK(outletNames(data) == QStringList{"b"});
     stack.undo();
     CHECK(data.selectedColumns().empty());
-    CHECK(outletNames(data) == QStringList{"c", "z", "b", "a"});
+    CHECK(outletNames(data) == QStringList{"a", "b", "c"});
     stack.redo();
     CHECK(selectedNames() == QStringList{"b"});
     CHECK(outletNames(data) == QStringList{"b"});
     stack.redo();
-    CHECK(selectedNames() == QStringList{"b", "c"});
+    stack.redo();
+    CHECK(data.selectedColumns() == std::vector<int>{2, 0});
+    CHECK(outletNames(data) == QStringList{"b", "c"});
 
-    // Saved, then the file changes again before the document is opened
-    stack.undo();
-    CHECK(selectedNames() == QStringList{"b"});
+    // Saved, then the file's columns move again before the document is
+    // opened: the same columns, in another order, change nothing
     write_file(file, "time,b,a,c,z\n0,2,1,3,9\n1,3,2,4,9\n2,4,3,5,9\n");
     for(auto* loaded :
         {score::test::reload_via_json(ctx, *doc), score::test::reload_via_bytes(ctx, *doc)})
@@ -990,8 +1324,9 @@ TEST_CASE(
           copy = d;
       REQUIRE(copy);
       waitLoaded(*copy);
-      CHECK(copy->selectedColumns() == std::vector<int>{0});
-      CHECK(outletNames(*copy) == QStringList{"b"});
+      CHECK(copy->columnChange().empty());
+      CHECK(copy->selectedColumns() == std::vector<int>{2, 0});
+      CHECK(outletNames(*copy) == QStringList{"b", "c"});
     }
   });
 }
@@ -1347,6 +1682,7 @@ TEST_CASE("Dataset settings: sections, the rate where it applies, a real column 
       waitLoaded(data);
       // No time column: the rows at a rate, and no unit
       column->setCurrentIndex(column->findData(-1));
+      REQUIRE(waitFor([&] { return data.recipe().timeColumn == -1; }));
       waitLoaded(data);
       CHECK(shown(rate));
       CHECK(rate->suffix().contains("rows"));
@@ -1664,7 +2000,7 @@ TEST_CASE("Dataset settings: the only column read cannot become the time", "[dat
       else
       {
         CHECK(items->item(b)->isEnabled());
-        CHECK(stack.currentIndex() == before + 1);
+        CHECK(waitFor([&] { return stack.currentIndex() == before + 1; }));
         CHECK(data.recipe().timeColumn == 2);
         CHECK(data.recipe().columns == std::vector<int>{3});
         waitLoaded(data);
@@ -2292,7 +2628,8 @@ TEST_CASE("Dataset settings: the order of the rows", "[dataset][settings][order]
     const auto choose = [&](RowOrder o) {
       const int before = stack.currentIndex();
       rows->setCurrentIndex(rows->findData(int(o)));
-      CHECK(stack.currentIndex() == before + 1);
+      // At the rate, the time column is a column: once the columns are read
+      CHECK(waitFor([&] { return stack.currentIndex() == before + 1; }));
       CHECK(stack.undoable().top()->description() == "Set row order");
       CHECK(data.recipe().order == o);
       waitLoaded(data);
@@ -2833,6 +3170,113 @@ TEST_CASE("Dataset settings: rows at a rate last what the rate says", "[dataset]
   });
 }
 
+// The rows played in the Source tab, as in the import dialog: from 1 to the
+// count of rows, one undo step per number entered; the editor's range is the
+// same.
+TEST_CASE("Dataset settings: the rows played, from a row to a row", "[dataset][settings][range]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/ten.csv";
+    QByteArray csv = "time,x\n";
+    for(int i = 0; i < 10; i++)
+      csv += QByteArray::number(i) + "," + QByteArray::number(i) + "\n";
+    write_file(file, csv);
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& stack = doc->commandStack();
+    auto& data = addDataset(*doc);
+    loadFile(*doc, data, file);
+    SettingsTabs tabs{data, doc->context(), nullptr};
+    REQUIRE(waitFor([&] { return !tabs.busy(); }));
+    auto* from = tabs.findChild<QSpinBox*>("rowFrom");
+    auto* to = tabs.findChild<QSpinBox*>("rowTo");
+    auto* result = tabs.findChild<QLabel*>("scaleResult");
+    REQUIRE(from);
+    REQUIRE(to);
+    REQUIRE(result);
+    CHECK(from->value() == 1);
+    CHECK(to->value() == 10);
+    CHECK(to->maximum() == 10);
+    CHECK(result->text() == "9 s");
+
+    // Up to row 5: one step when entered
+    const int before = stack.currentIndex();
+    to->setValue(5);
+    CHECK(stack.currentIndex() == before);
+    Q_EMIT to->editingFinished();
+    CHECK(stack.currentIndex() == before + 1);
+    CHECK(data.range() == RowRange{0, 4});
+    CHECK(result->text() == "4 s");
+    // From row 3: another
+    from->setValue(3);
+    Q_EMIT from->editingFinished();
+    CHECK(stack.currentIndex() == before + 2);
+    CHECK(data.range() == RowRange{2, 4});
+    CHECK(result->text() == "2 s");
+
+    // Undone: the widgets follow
+    stack.undo();
+    CHECK(from->value() == 1);
+    CHECK(to->value() == 5);
+    stack.undo();
+    CHECK(data.range() == RowRange{});
+    CHECK(to->value() == 10);
+    // Set elsewhere (the editor's time range): shown
+    CommandDispatcher<>{doc->context().commandStack}.submit(new SetRange{data, RowRange{6, 8}});
+    CHECK(from->value() == 7);
+    CHECK(to->value() == 9);
+  });
+}
+
+// JSON lines whose key "b" first appears at row 100, past the rows a probe
+// reads: its outlet is there from the start, and its cells survive embedding.
+TEST_CASE("Dataset settings: a JSON lines key first seen late has its outlet", "[dataset][settings][json]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/late.jsonl";
+    std::string text;
+    for(int r = 0; r < 150; r++)
+    {
+      text += "{\"t\":" + std::to_string(r) + ",\"a\":" + std::to_string(r);
+      if(r >= 100)
+        text += ",\"b\":" + std::to_string(2 * r);
+      text += "}\n";
+    }
+    write_file(file, QByteArray::fromStdString(text));
+    auto doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = addDataset(*doc);
+    Recipe r;
+    r.format = "json";
+    r.timeColumn = 0;
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new SetRecipe{data, r});
+    disp.submit(new SetSource{data, file});
+    waitLoaded(data);
+    CHECK(outletNames(data) == QStringList{"a", "b"});
+    REQUIRE(data.table());
+    REQUIRE(data.table()->columns.size() == 2);
+    CHECK(data.table()->value(1, 120) == ossia::value{240});
+
+    disp.submit(new SetStorage{data, StorageMode::Embedded});
+    REQUIRE(QFile::remove(file));
+    auto* reloaded = reload_via_json(ctx, *doc);
+    REQUIRE(reloaded);
+    ProcessModel* back{};
+    for(auto& p : base_interval(*reloaded).processes)
+      if(auto dp = dynamic_cast<ProcessModel*>(&p))
+        back = dp;
+    REQUIRE(back);
+    REQUIRE(back->table());
+    REQUIRE(back->table()->columns.size() == 2);
+    CHECK(back->table()->value(1, 120) == ossia::value{240});
+  });
+}
+
 // A CSV file of 3000 columns over 400 short rows, 4.8 MB once read, its
 // times going back: it cannot be played from the file. Past a budget of
 // 1 MiB, "Load the whole file anyway" reads it, the checks of the reader
@@ -2875,5 +3319,156 @@ TEST_CASE("Dataset settings: a CSV file too large to stream loads whole when ask
     CHECK(data.table()->rows == 400);
     CHECK(data.table()->columns.size() == 2999u);
     settings.setMemoryBudget(budget);
+  });
+}
+
+// JSON lines whose key "pressure [Pa]" first appears at row 100: named and
+// with its unit as the keys of the rows probed are, its cells kept, also
+// once embedded and reloaded.
+TEST_CASE("Dataset settings: a JSON lines key with a unit first seen late keeps its cells", "[dataset][settings][json]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/late-unit.jsonl";
+    std::string text;
+    for(int r = 0; r < 150; r++)
+    {
+      text += "{\"t\":" + std::to_string(r) + ",\"a\":" + std::to_string(r);
+      if(r >= 100)
+        text += ",\"pressure [Pa]\":" + std::to_string(2 * r);
+      text += "}\n";
+    }
+    write_file(file, QByteArray::fromStdString(text));
+    auto doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = addDataset(*doc);
+    Recipe r;
+    r.format = "json";
+    r.timeColumn = 0;
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new SetRecipe{data, r});
+    disp.submit(new SetSource{data, file});
+    waitLoaded(data);
+    CHECK(outletNames(data) == QStringList{"a", "pressure"});
+    REQUIRE(data.table());
+    REQUIRE(data.table()->columns.size() == 2);
+    CHECK(data.table()->columns[1].unit == "Pa");
+    CHECK(data.table()->value(1, 120) == ossia::value{240});
+
+    disp.submit(new SetStorage{data, StorageMode::Embedded});
+    REQUIRE(QFile::remove(file));
+    auto* reloaded = reload_via_json(ctx, *doc);
+    REQUIRE(reloaded);
+    ProcessModel* back{};
+    for(auto& p : base_interval(*reloaded).processes)
+      if(auto dp = dynamic_cast<ProcessModel*>(&p))
+        back = dp;
+    REQUIRE(back);
+    REQUIRE(back->table());
+    REQUIRE(back->table()->columns.size() == 2);
+    CHECK(back->table()->columns[1].unit == "Pa");
+    CHECK(back->table()->value(1, 120) == ossia::value{240});
+  });
+}
+
+// A JSON array of 2000 objects, 170 KB, whose key "pressure [Pa]" first
+// appears in object 1500, past the beginning a probe reads: its column is
+// there from the start, named and with its unit, its cells kept, also once
+// embedded and reloaded.
+TEST_CASE("Dataset settings: a key of a JSON array first seen late keeps its cells", "[dataset][settings][json]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/late-array.json";
+    std::string text = "[";
+    for(int r = 0; r < 2000; r++)
+    {
+      text += (r ? ",\n" : "\n") + std::string("{\"t\":") + std::to_string(r) + ",\"a\":"
+              + std::to_string(r) + ",\"pad\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"";
+      if(r >= 1500)
+        text += ",\"pressure [Pa]\":" + std::to_string(2 * r);
+      text += "}";
+    }
+    text += "\n]\n";
+    // Past the 64 KiB a probe reads: the first 1500 objects are more
+    REQUIRE(text.find("pressure") > 64 * 1024);
+    write_file(file, QByteArray::fromStdString(text));
+    auto doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = addDataset(*doc);
+    Recipe r;
+    r.format = "json";
+    r.timeColumn = 0;
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new SetRecipe{data, r});
+    disp.submit(new SetSource{data, file});
+    waitLoaded(data);
+    CHECK(outletNames(data) == QStringList{"a", "pad", "pressure"});
+    REQUIRE(data.table());
+    REQUIRE(data.table()->columns.size() == 3);
+    CHECK(data.table()->columns[2].unit == "Pa");
+    CHECK(data.table()->value(2, 1600) == ossia::value{3200});
+
+    disp.submit(new SetStorage{data, StorageMode::Embedded});
+    REQUIRE(QFile::remove(file));
+    auto* reloaded = reload_via_json(ctx, *doc);
+    REQUIRE(reloaded);
+    ProcessModel* back{};
+    for(auto& p : base_interval(*reloaded).processes)
+      if(auto dp = dynamic_cast<ProcessModel*>(&p))
+        back = dp;
+    REQUIRE(back);
+    REQUIRE(back->table());
+    REQUIRE(back->table()->columns.size() == 3);
+    CHECK(back->table()->columns[2].unit == "Pa");
+    CHECK(back->table()->value(2, 1600) == ossia::value{3200});
+  });
+}
+
+// A JSON array of 20000 rows [t, 0], the last one [t, 0, 42]: past the 64 KiB
+// a probe reads, its third column is there from the start, its cell kept,
+// also once embedded and reloaded.
+TEST_CASE("Dataset settings: a column of a JSON array of arrays first seen late keeps its cells", "[dataset][settings][json]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/late-width.json";
+    constexpr int n = 20000;
+    std::string text = "[";
+    for(int r = 0; r < n; r++)
+      text += (r ? ",\n[" : "\n[") + std::to_string(r) + (r + 1 < n ? ",0]" : ",0,42]");
+    text += "\n]\n";
+    REQUIRE(text.size() > 64 * 1024);
+    write_file(file, QByteArray::fromStdString(text));
+    auto doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = addDataset(*doc);
+    Recipe r;
+    r.format = "json";
+    r.timeColumn = 0;
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new SetRecipe{data, r});
+    disp.submit(new SetSource{data, file});
+    waitLoaded(data);
+    CHECK(outletNames(data) == QStringList{"col1", "col2"});
+    REQUIRE(data.table());
+    REQUIRE(data.table()->columns.size() == 2);
+    CHECK(data.table()->value(1, n - 1) == ossia::value{42});
+
+    disp.submit(new SetStorage{data, StorageMode::Embedded});
+    REQUIRE(QFile::remove(file));
+    auto* reloaded = reload_via_json(ctx, *doc);
+    REQUIRE(reloaded);
+    ProcessModel* back{};
+    for(auto& p : base_interval(*reloaded).processes)
+      if(auto dp = dynamic_cast<ProcessModel*>(&p))
+        back = dp;
+    REQUIRE(back);
+    REQUIRE(back->table());
+    REQUIRE(back->table()->columns.size() == 2);
+    CHECK(back->table()->value(1, n - 1) == ossia::value{42});
   });
 }

@@ -1138,6 +1138,251 @@ JSONDataReader::probeData(std::string_view data, QString& error, const Recipe* h
   }
 }
 
+namespace
+{
+//! The keys of the objects of lines, in the order they first appear: a pass
+//! that keeps no value, as cheap as the parse of a line can be
+struct TopKeys : rapidjson::BaseReaderHandler<rapidjson::UTF8<>, TopKeys>
+{
+  std::vector<std::string>& keys;
+  ossia::hash_map<std::string, int>& seen;
+  int depth{};
+  //! Of the objects at this depth: 1 for lines, 2 for an array of objects
+  int keyDepth{1};
+  //! An array of arrays: the most values a row has, and the values of the
+  //! row being read
+  int64_t width{};
+  int64_t rowValues{};
+  bool inRow{};
+
+  //! A value in an array at keyDepth: one more of the row
+  void counted() noexcept
+  {
+    if(inRow && depth == keyDepth)
+      width = std::max(width, ++rowValues);
+  }
+
+  TopKeys(std::vector<std::string>& k, ossia::hash_map<std::string, int>& s, int d = 1)
+      : keys{k}
+      , seen{s}
+      , keyDepth{d}
+  {
+  }
+  bool StartObject() noexcept { return counted(), ++depth, true; }
+  bool EndObject(rapidjson::SizeType) noexcept { return --depth, true; }
+  bool StartArray() noexcept
+  {
+    counted();
+    if(++depth == keyDepth)
+    {
+      inRow = true;
+      rowValues = 0;
+    }
+    return true;
+  }
+  bool EndArray(rapidjson::SizeType) noexcept
+  {
+    if(depth-- == keyDepth)
+      inRow = false;
+    return true;
+  }
+  bool Key(const char* s, rapidjson::SizeType n, bool)
+  {
+    if(depth == keyDepth && std::ssize(keys) < 65536)
+    {
+      std::string k{s, n};
+      if(!seen.contains(k))
+      {
+        seen.emplace(k, int(keys.size()));
+        keys.push_back(std::move(k));
+      }
+    }
+    return true;
+  }
+  bool Default() noexcept { return counted(), true; }
+};
+
+//! The keys of the lines of @p data past the first @p maxRows rows, that
+//! those rows do not have: columns of their own
+std::vector<std::string> laterKeys(std::string_view data, const Recipe& recipe)
+{
+  data = skipBom(data);
+  LineParser p;
+  LineLayout l;
+  QString error;
+  if(!scanLines(data, recipe.header, recipe.maxRows, l, p, nullptr, error)
+     || l.shape != Shape::ArrayOfObjects)
+    return {};
+  std::vector<std::string> keys = l.names;
+  ossia::hash_map<std::string, int> seen;
+  for(int i = 0; i < std::ssize(keys); i++)
+    seen.emplace(keys[i], i);
+  const std::size_t known = keys.size();
+  TopKeys handler{keys, seen};
+  Lines lines{data};
+  std::string_view line;
+  while(lines.next(line))
+  {
+    handler.depth = 0;
+    rapidjson::MemoryStream ms{line.data(), line.size()};
+    rapidjson::Reader reader;
+    // Iterative, as the lines are parsed: values nested deeper than the
+    // stack holds are not an overflow
+    reader.Parse<rapidjson::kParseStopWhenDoneFlag | parse_flags>(ms, handler);
+  }
+  return {keys.begin() + std::ptrdiff_t(known), keys.end()};
+}
+
+//! Of the rows of the array @p data past those of @p head, the beginning of
+//! it a probe reads: the keys of its objects, and the values of its arrays
+//! past the most the head's have
+struct LaterColumns
+{
+  std::vector<std::string> keys;
+  int64_t headWidth{};
+  int64_t width{};
+};
+LaterColumns laterArrayColumns(std::string_view data, std::string_view head)
+{
+  LaterColumns res;
+  ossia::hash_map<std::string, int> seen;
+  TopKeys handler{res.keys, seen, 2};
+  const auto scan = [&](std::string_view text) {
+    handler.depth = 0;
+    handler.inRow = false;
+    rapidjson::MemoryStream ms{text.data(), text.size()};
+    rapidjson::Reader reader;
+    reader.Parse<rapidjson::kParseStopWhenDoneFlag | parse_flags>(ms, handler);
+  };
+  scan(head);
+  const std::size_t known = res.keys.size();
+  res.headWidth = handler.width;
+  scan(skipBom(data));
+  res.width = handler.width;
+  res.keys.erase(res.keys.begin(), res.keys.begin() + std::ptrdiff_t(known));
+  return res;
+}
+
+//! Columns of keys only the rows past the ones probed have, named as
+//! JsonReading::build names them: "pressure [Pa]" is pressure in Pa, an
+//! empty key the column's index
+void addLaterKeys(ColumnList& cols, const std::vector<std::string>& keys)
+{
+  for(const auto& k : keys)
+  {
+    ColumnInfo c;
+    splitNameAndUnit(k, c.name, c.unit);
+    if(c.name.empty())
+      c.name = "col" + std::to_string(cols.size());
+    cols.push_back(std::move(c));
+  }
+}
+}
+
+std::optional<ColumnList> JSONDataReader::columns(
+    const QString& path, const Recipe& recipe, QString& error) const
+{
+  if(isLines(path))
+  {
+    // The first rows, then the keys only the lines after them have: their
+    // columns are there from the start, at the end
+    auto cols = Reader::columns(path, recipe, error);
+    if(cols && recipe.maxRows >= 0 && recipe.columns.empty())
+    {
+      detail::MappedFile m{path};
+      if(m.ok)
+        addLaterKeys(*cols, laterKeys(m.data, recipe));
+    }
+    return cols;
+  }
+  try
+  {
+    QFile f{path};
+    if(!f.open(QIODevice::ReadOnly))
+    {
+      error = QObject::tr("Cannot open %1: %2").arg(path, f.errorString());
+      return std::nullopt;
+    }
+    if(f.size() <= qint64(probe_bytes))
+    {
+      f.close();
+      return Reader::columns(path, recipe, error);
+    }
+    // What reprobe() reads: the first rows of each column of an object of
+    // arrays, else the beginning of the document, closed
+    const QByteArray head = f.read(probe_bytes);
+    std::string text;
+    const auto first = head.toStdString().find_first_not_of(" \t\r\n\xEF\xBB\xBF");
+    if(first != std::string::npos && head[qsizetype(first)] == '{')
+    {
+      f.close();
+      detail::MappedFile m{path};
+      if(!m.ok)
+      {
+        error = m.error;
+        return std::nullopt;
+      }
+      text = firstRowsOfColumns(m.data, 64);
+    }
+    if(text.empty())
+      text = closeTruncated(std::string_view(head.constData(), head.size()));
+    if(text.empty())
+    {
+      error = QObject::tr("Cannot read the beginning of %1").arg(path);
+      return std::nullopt;
+    }
+    Progress progress;
+    if(auto t = readData(text, recipe, progress, error))
+    {
+      // An array of objects: the keys of the objects past the beginning
+      // too, as for JSON lines
+      auto cols = t->columns;
+      if(text.front() == '[' && recipe.maxRows >= 0 && recipe.columns.empty())
+      {
+        f.close();
+        detail::MappedFile m{path};
+        if(m.ok)
+        {
+          const auto later = laterArrayColumns(m.data, text);
+          addLaterKeys(cols, later.keys);
+          // Arrays: the positions past those of the head, named as
+          // JsonReading::build names them
+          for(int64_t i = later.headWidth; i < later.width; i++)
+          {
+            ColumnInfo c;
+            c.name = "col" + std::to_string(i);
+            cols.push_back(std::move(c));
+          }
+        }
+      }
+      return cols;
+    }
+  }
+  catch(...)
+  {
+    error = QObject::tr("Cannot read %1").arg(path);
+  }
+  return std::nullopt;
+}
+
+int64_t JSONDataReader::memoryEstimate(const QString& path, const Recipe& recipe) const
+{
+  // A document is parsed whole: what it takes so; lines one at a time
+  if(isLines(path))
+    return Reader::memoryEstimate(path, recipe);
+  try
+  {
+    detail::MappedFile f{path};
+    if(f.ok)
+      return std::max(
+          int64_t(f.data.size()), documentBytes(skipBom(f.data), detail::maxDecodedBatch));
+  }
+  catch(...)
+  {
+  }
+  return Reader::memoryEstimate(path, recipe);
+}
+
 TablePtr JSONDataReader::read(
     const QString& path, const Recipe& recipe, Progress& progress, QString& error) const
 {

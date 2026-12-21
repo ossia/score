@@ -26,6 +26,7 @@
 #include <Dataset/DataView.hpp>
 #include <Dataset/TableEdit.hpp>
 #include <Dataset/Node.hpp>
+#include <Dataset/Stream.hpp>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <score_test/App.hpp>
@@ -1183,4 +1184,156 @@ TEST_CASE("Dataset view: a cell shows its value, not its type", "[dataset][view]
       shortText(ossia::value{std::vector<ossia::value>{ossia::value{1}, ossia::value{2.5f}}})
       == QStringLiteral("[1, 2.5]"));
   CHECK(shortText(ossia::value{}) == QString{});
+}
+
+// Internal timing loops a few rows over a long box: thousands of repetitions
+// in each pixel. The lane is painted to its end, for the cost of its pixels.
+TEST_CASE("Dataset view: a loop far shorter than a pixel", "[dataset][view][loop]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    TableBuilder b{2};
+    b.setName(0, "v");
+    b.setName(1, "label");
+    for(int r = 0; r < 10; r++)
+    {
+      b.time(int64_t(r) * 2'000'000);
+      if(r == 4)
+        b.missing(0);
+      else
+        b.number(0, r, false);
+      b.text(1, r % 2 ? "odd" : "even");
+      b.endRow();
+    }
+    const DataView v = viewOf(b.finalize());
+    Render r{v, QSize{1000, 300}, ViewMode::Curves};
+    // An hour across the width
+    r.map.pxPerNs = 1000. / 3.6e12;
+    r.map.periodPx = double(v.dataNs()) * r.map.pxPerNs;
+    const auto l = r.layout(v);
+    REQUIRE(l.shown == ViewMode::Curves);
+    QElapsedTimer t;
+    t.start();
+    const QImage img = r(v);
+    const auto ms = t.elapsed();
+    INFO(ms << " ms");
+    CHECK(ms < 250);
+    for(std::size_t lane = 0; lane < 2; lane++)
+    {
+      INFO("lane " << lane);
+      const QRect box = l.lanes[lane].rect.toAlignedRect();
+      // As dense at the right as in the middle, left of the ticks
+      const auto columns = [&](int from, int to) {
+        int n = 0;
+        for(int x = from; x < to; x++)
+          for(int y = box.top() + 20; y < box.bottom() - 4; y++)
+            if(qAlpha(img.pixel(x, y)) > 128)
+            {
+              n++;
+              break;
+            }
+        return n;
+      };
+      CHECK(columns(400, 500) >= 98);
+      CHECK(columns(800, 900) >= 98);
+    }
+  });
+}
+
+TEST_CASE("Dataset view: under the mouse past the end of the data", "[dataset][view]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    const DataView v = view(sensors(60));
+    Render r{v, QSize{1200, 420}, ViewMode::Curves};
+    // The data in the left half
+    r.map.pxPerNs /= 2.;
+    const auto l = r.layout(v);
+    const double y = l.lanes[0].rect.center().y();
+    const auto at = [&](double x) {
+      return v.describe({x, y}, r.bounds(), r.options, r.map, r.em, r.grid, r.playhead);
+    };
+    CHECK(at(300.).contains(" = "));
+    CHECK(at(1000.).contains("after the data"));
+  });
+}
+
+TEST_CASE("Dataset view: a text column of a streamed file is not missing", "[dataset][view][stream]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    TableBuilder b{2};
+    b.setName(0, "v");
+    b.setName(1, "label");
+    for(int r = 0; r < 100; r++)
+    {
+      b.time(int64_t(r) * 10'000'000);
+      if(r < 10)
+        b.missing(0);
+      else
+        b.number(0, r, false);
+      b.text(1, "text");
+      b.endRow();
+    }
+    const auto table = b.finalize();
+    auto stream = std::make_shared<Stream>();
+    stream->schema = *table;
+    auto& ov = stream->overview;
+    ov.rows = 100;
+    ov.firstSeries = {0, -1};
+    ov.series.resize(1);
+    for(int r = 0; r < 100; r++)
+    {
+      ov.series[0].min.push_back(table->numeric(0, r)[0]);
+      ov.series[0].max.push_back(table->numeric(0, r)[0]);
+    }
+    DataView::Source src;
+    src.stream = stream;
+    src.columns = {0, 1};
+    DataView v;
+    v.build(src);
+    REQUIRE(v.laneCount() == 2);
+    CHECK(v.missingCount(0) == 10);
+
+    for(auto mode : {ViewMode::Curves, ViewMode::Strip})
+    {
+      INFO("mode " << int(mode));
+      Render r{v, QSize{1200, 420}, mode};
+      const auto l = r.layout(v);
+      REQUIRE(l.shown == mode);
+      const auto text = v.describe(
+          {600., l.lanes[1].rect.center().y()}, r.bounds(), r.options, r.map, r.em, r.grid, r.playhead);
+      INFO(text.toStdString());
+      CHECK(!text.isEmpty());
+      CHECK(!text.contains("missing"));
+      CHECK(text.contains("playback"));
+    }
+
+    // Of the rows played, not of the whole file
+    src.range = RowRange{50, 99};
+    v.build(src);
+    CHECK(v.missingCount(0) == 0);
+  });
+}
+
+TEST_CASE("Dataset view: Rows says an integer kept exactly as it is", "[dataset][view]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    TableBuilder b{1};
+    b.setName(0, "id");
+    for(int r = 0; r < 5; r++)
+    {
+      b.time(int64_t(r) * 100'000'000);
+      b.number(0, 1700000000123. + r, true);
+      b.endRow();
+    }
+    const DataView v = viewOf(b.finalize());
+    Render r{v, QSize{600, 300}, ViewMode::Rows};
+    r.options.rowsTop = 0;
+    const auto l = r.layout(v);
+    REQUIRE(l.shown == ViewMode::Rows);
+    REQUIRE(!l.columns.empty());
+    bool found = false;
+    for(double y = l.body.top(); y < l.body.bottom(); y += 4.)
+      found |= v.describe({l.columns[0].rect.center().x(), y}, r.bounds(), r.options, r.map, r.em, r.grid, r.playhead)
+                   .contains("1700000000125");
+    CHECK(found);
+  });
 }

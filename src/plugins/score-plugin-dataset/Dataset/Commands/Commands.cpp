@@ -13,6 +13,48 @@
 
 namespace Dataset
 {
+std::optional<ColumnList>
+columnsToRead(const ProcessModel& p, const QString& source, const Recipe& r)
+{
+  // Embedded, the file is not read: the table stays
+  if(p.storage() == StorageMode::Embedded)
+    return std::nullopt;
+  return p.columnsOf(source, r);
+}
+
+UpdateColumns::UpdateColumns(const ProcessModel& p, const ColumnList& columns)
+    : m_path{p}
+    , m_old{p.saveOutlets()}
+    , m_new{p.planOutlets(columns)}
+{
+}
+
+UpdateColumns::~UpdateColumns() = default;
+
+void UpdateColumns::undo(const score::DocumentContext& ctx) const
+{
+  restoreOutletsAndCables(m_path.find(ctx), m_old, ctx, [] { });
+}
+
+void UpdateColumns::redo(const score::DocumentContext& ctx) const
+{
+  restoreOutletsAndCables(m_path.find(ctx), m_new, ctx, [] { });
+}
+
+void UpdateColumns::serializeImpl(DataStreamInput& s) const
+{
+  s << m_path;
+  writeOutlets(s, m_old);
+  writeOutlets(s, m_new);
+}
+
+void UpdateColumns::deserializeImpl(DataStreamOutput& s)
+{
+  s >> m_path;
+  readOutlets(s, m_old);
+  readOutlets(s, m_new);
+}
+
 SetStorage::SetStorage(const ProcessModel& p, StorageMode s)
     : m_path{p}
     , m_old{p.storage()}
@@ -338,14 +380,21 @@ void EditCell::deserializeImpl(DataStreamOutput& s)
   readRange(s, m_new);
 }
 
-void changeRowOrder(
-    const ProcessModel& p, const score::DocumentContext& ctx, RowOrder order,
-    const std::string& timeColumnName)
+Recipe withRowOrder(const ProcessModel& p, RowOrder order)
 {
   Recipe r = p.recipe();
-  if(r.order == order)
-    return;
   r.order = order;
+  return r;
+}
+
+void changeRowOrder(
+    const ProcessModel& p, const score::DocumentContext& ctx, RowOrder order,
+    const std::string& timeColumnName,
+    const ColumnsRead& columns)
+{
+  if(p.recipe().order == order)
+    return;
+  const Recipe r = withRowOrder(p, order);
   MacroCommandDispatcher<ChangeRowOrder> disp{ctx.commandStack};
   // Read as a column, the time column has an outlet: also when the columns
   // are chosen one by one. Found by its name once the file is read.
@@ -355,14 +404,20 @@ void changeRowOrder(
      && std::ranges::none_of(sel, [&](const ColumnRef& c) { return c.name == timeColumnName; }))
   {
     sel.push_back({timeColumnName, -1});
-    disp.submit(new SetSelectedColumns{p, std::move(sel), ctx});
+    disp.submit(new SetSelectedColumns{p, sel, ctx});
   }
-  disp.submit(new SetRecipe{p, r});
+  // The outlets of its columns, with the selection set before it
+  const auto cols = columns ? *columns : columnsToRead(p, p.source(), r);
+  if(cols)
+    disp.submit(new SetRecipe{p, r, p.planOutlets(*cols, nullptr, &sel)});
+  else
+    disp.submit(new SetRecipe{p, r, std::nullopt});
   disp.commit();
 }
 
 void changeTable(
-    const ProcessModel& p, const score::DocumentContext& ctx, const Recipe& r)
+    const ProcessModel& p, const score::DocumentContext& ctx, const Recipe& r,
+    const ColumnsRead& columns)
 {
   if(r == p.recipe())
     return;
@@ -370,28 +425,45 @@ void changeTable(
   // The columns chosen were of the other table: its names mean nothing here
   if(!p.selection().empty())
     disp.submit(new SetSelectedColumns{p, ColumnSelection{}, ctx});
-  disp.submit(new SetRecipe{p, r});
+  const ColumnSelection all;
+  const auto cols = columns ? *columns : columnsToRead(p, p.source(), r);
+  if(cols)
+    disp.submit(new SetRecipe{p, r, p.planOutlets(*cols, nullptr, &all)});
+  else
+    disp.submit(new SetRecipe{p, r, std::nullopt});
   disp.commit();
 }
 
 void changeFile(
     const ProcessModel& p, const score::DocumentContext& ctx, const QString& source,
     const Recipe& r, bool embed, const ColumnGroups* groups, const TimeScale* scale,
-    const Interpolation* interpolation)
+    const Interpolation* interpolation, const RowRange* range,
+    const ColumnsRead& columns)
 {
   const bool embedded = p.storage() == StorageMode::Embedded;
+  // The file is read, linked first if embedded
+  const auto cols = columns ? *columns : p.columnsOf(source, r);
+  if(groups && *groups == p.groups())
+    groups = nullptr;
   MacroCommandDispatcher<ChangeFile> disp{ctx.commandStack};
-  // While embedded the recipe reads nothing: the source starts the read
-  disp.submit(new SetRecipe{p, r});
+  // The recipe and the storage first, the outlets as they are: the source
+  // starts the read, and its command makes the outlets of the new file's
+  // columns, with the groups given, set before it
+  disp.submit(new SetRecipe{p, r, std::nullopt});
   if(embedded)
     disp.submit(new SetStorage{p, StorageMode::Reference});
-  disp.submit(new SetSource{p, source});
-  if(groups && *groups != p.groups())
+  if(groups)
     disp.submit(new SetGroups{p, *groups, ctx});
+  if(cols)
+    disp.submit(new SetSource{p, source, p.planOutlets(*cols, groups)});
+  else
+    disp.submit(new SetSource{p, source, std::optional<ColumnList>{}});
   if(scale && *scale != p.timeScale())
     disp.submit(new SetTimeScale{p, *scale});
   if(interpolation && *interpolation != p.interpolation())
     disp.submit(new SetInterpolation{p, *interpolation});
+  if(range && *range != p.range())
+    disp.submit(new SetRange{p, *range});
   if(embedded && embed)
     disp.submit(new SetStorage{p, SetStorage::TableBeingRead{}});
   disp.commit();

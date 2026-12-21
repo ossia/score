@@ -2389,6 +2389,14 @@ public:
   {
     return std::nullopt;
   }
+  //! Its columns are known at once; its rows only once released
+  std::optional<ColumnList>
+  columns(const QString&, const Recipe&, QString&) const override
+  {
+    ColumnInfo x;
+    x.name = "x";
+    return ColumnList{x};
+  }
   TablePtr read(const QString&, const Recipe&, Progress&, QString&) const override
   {
     QElapsedTimer t;
@@ -2448,9 +2456,15 @@ TEST_CASE("Dataset drop: the read ending later changes neither the box nor the u
       const int steps = stack.currentIndex();
       const TimeVal length = boxOf(proc).duration.defaultDuration();
       CHECK(proc.status() == ProcessModel::Status::Loading);
+      // Its outlets come with its step, not with the read
+      REQUIRE(proc.outlets().size() == 1);
+      CHECK(proc.outlets()[0]->name() == "x");
+      auto* outlet = proc.outlets()[0];
 
       HeldReadReader::released = true;
       REQUIRE(waitFor([&] { return ready(proc); }));
+      REQUIRE(proc.outlets().size() == 1);
+      CHECK(proc.outlets()[0] == outlet);
       // Two hours of data, the box as it was
       CHECK(proc.table()->time.back() == 2 * 3600 * 1'000'000'000LL);
       CHECK(boxOf(proc).duration.defaultDuration() == length);
@@ -2710,6 +2724,40 @@ public:
 };
 }
 
+// Rows the dialog cannot count, as in a large Parquet file, whose span the
+// reader gives: the import lasts that span, as the drop's box, rather than
+// the default length
+TEST_CASE("Dataset import dialog: rows not counted, the span the reader gives", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    // Larger than what the preview holds, of a format that says no row size
+    const QString path = canonical(dir.path()) + "/file.large";
+    write_file(path, QByteArray(128 * 1024, 'x'));
+    LargeReader reader;
+    Probe p = LargeReader::of();
+    p.preview.clear();
+    for(int i = 0; i < 64; i++)
+      p.preview.push_back({std::to_string(i) + ".5", "1"});
+    ImportDialog d{reader, path, p, false};
+    d.show();
+    REQUIRE(waitFor([&] { return d.ready() && !d.busy(); }));
+    const auto s = d.summary();
+    CHECK(s.rows == -1);
+    CHECK(s.importedRows == -1);
+    // 2 s from the reader, at 1:1
+    REQUIRE(s.spanNs);
+    CHECK(*s.spanNs == 2'000'000'000);
+    REQUIRE(s.seconds);
+    CHECK(std::abs(*s.seconds - 2.) < 1e-9);
+    CHECK(s.durationText == "2 s");
+    CHECK(d.findChild<QLabel*>("resultDuration")->text() == "2 s");
+    CHECK(d.importedSpan() == int64_t(2'000'000'000));
+    d.close();
+  });
+}
+
 // By time sorts the rows; a file over the memory budget is played from disk
 // only if they are in time order already, which is not known before it is
 // indexed. The dialog says so next to Order, and changes nothing.
@@ -2816,5 +2864,67 @@ TEST_CASE("Dataset import dialog: months on the calendar", "[dataset][drop][scal
                         Calendar::Months, d.timeScale())
           == TimeVal{ossia::time_value{12 * int64_t(705'600'000)}});
     dialogShot(d, "import-scale-calendar");
+  });
+}
+
+// Rows from a row to a row, chosen in the dialog: the process plays those
+// (its range), the box lasts what they last; one undo step with the drop.
+TEST_CASE("Dataset drop: some rows only, in the process and the box, one step", "[dataset][drop][range]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    setDropSettings(ctx, true, false);
+    QByteArray csv = "time,x\n";
+    for(int i = 0; i <= 100; i++)
+      csv += QByteArray::number(i) + "," + QByteArray::number(i * 2) + "\n";
+    const QString file = canonical(dir.path()) + "/timed.csv";
+    write_file(file, csv);
+
+    DialogAnswer answer{[&](QWidget& w) {
+      auto* d = expectDialog<ImportDialog>(w);
+      if(!d)
+        return;
+      auto* from = d->findChild<QSpinBox*>("rowFrom");
+      auto* to = d->findChild<QSpinBox*>("rowTo");
+      if(!from || !to)
+      {
+        d->reject();
+        return;
+      }
+      to->setValue(51);
+      from->setValue(11);
+      d->accept();
+    }};
+    auto& stack = doc->commandStack();
+    const int before = stack.currentIndex();
+    const auto boxes = mainScenario(*doc)->intervals.size();
+    const auto res = drop(*doc, file);
+    CHECK(answer.asked);
+    REQUIRE(res.datasets == 1);
+    auto& proc = *res.dataset;
+    CHECK(proc.range() == RowRange{10, 50});
+    REQUIRE(res.duration);
+    CHECK(*res.duration == TimeVal::fromMsecs(40000.));
+    REQUIRE(waitFor([&] { return ready(proc); }));
+    // The rows play from row 11 to row 51: as long as the box
+    CHECK(proc.scaledDuration() == TimeVal::fromMsecs(40000.));
+
+    CHECK(stack.currentIndex() == before + 1);
+    stack.undo();
+    CHECK(mainScenario(*doc)->intervals.size() == boxes);
+    stack.redo();
+    REQUIRE(mainScenario(*doc)->intervals.size() == boxes + 1);
+    bool found = false;
+    for(auto& itv : mainScenario(*doc)->intervals)
+      for(auto& p : itv.processes)
+        if(auto* d = qobject_cast<ProcessModel*>(&p))
+        {
+          found = true;
+          CHECK(d->range() == RowRange{10, 50});
+        }
+    CHECK(found);
   });
 }

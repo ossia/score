@@ -717,6 +717,43 @@ TEST_CASE(
   });
 }
 
+// The rows chosen (the process's range): the curves are those rows only,
+// from the first of them at 0 to the last at 1; under the own clock they
+// last what those rows last.
+TEST_CASE("Dataset: converted automations of a row range", "[dataset][automation][range]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = dynamic_cast<ProcessModel*>(add_process(*doc, datasetUuid, {}));
+    REQUIRE(proc);
+    auto& data = *proc;
+    data.setStorage(StorageMode::Embedded);
+    data.setTable(makeTable());
+    data.setInterpolation(Interpolation::Linear);
+    data.setTiming(Timing::Internal);
+    // Rows 3 and 4: from 1 s to 2 s
+    CommandDispatcher<>{doc->context().commandStack}.submit(new SetRange{data, RowRange{3, 4}});
+    const auto c = automationCurves(data);
+    CHECK(c.duration == TimeVal::fromMsecs(1000.));
+    const AutomationCurve* pos0{};
+    for(const auto& curve : c.curves)
+      if(curve.name == "pos.0")
+        pos0 = &curve;
+    REQUIRE(pos0);
+    // One segment: row 3 at 0, row 4 at 1
+    REQUIRE(pos0->segments.size() == 1);
+    CHECK_THAT(pos0->segments.front().start.x(), WithinAbs(0., 1e-9));
+    CHECK_THAT(pos0->segments.back().end.x(), WithinAbs(1., 1e-9));
+    const auto y = [&](double v) { return (v - pos0->min) / (pos0->max - pos0->min); };
+    CHECK_THAT(pos0->segments.front().start.y(), WithinAbs(y(3.), 1e-6));
+    CHECK_THAT(pos0->segments.back().end.y(), WithinAbs(y(4.), 1e-6));
+    // Undone: every row again
+    doc->commandStack().undo();
+    CHECK(automationCurves(data).duration == TimeVal::fromMsecs(2000.));
+  });
+}
+
 // A column of booleans at 0, 1, 2, 3 s, played linearly: it plays as steps,
 // and converts to them, not to ramps between false and true.
 TEST_CASE("Dataset: booleans convert to steps whatever the interpolation", "[dataset][automation]")

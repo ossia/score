@@ -17,6 +17,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QScreen>
+#include <QSpinBox>
 #include <QThread>
 
 #include <Dataset/ImportDialog.hpp>
@@ -158,6 +159,90 @@ TEST_CASE("Dataset import dialog: the rate says how long rows without times last
     REQUIRE(drops.size() == 1);
     REQUIRE(drops[0].duration);
     CHECK(*drops[0].duration == TimeVal::fromMsecs(10000.));
+  });
+}
+
+// From a row to a row: the rows imported and what they last follow, in the
+// result and next to the scale or the rate; the drop's box is as long.
+TEST_CASE("Dataset import dialog: up to a row, the rows and the duration follow", "[dataset][import][range]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    // 101 rows a second apart
+    QByteArray csv = "time,x\n";
+    for(int i = 0; i <= 100; i++)
+      csv += QByteArray::number(i) + "," + QByteArray::number(i * 2) + "\n";
+    const QString file = dir.path() + "/timed.csv";
+    score::test::write_file(file, csv);
+    CSVReader reader;
+    {
+      ImportDialog d{reader, file, false};
+      d.show();
+      REQUIRE(waitFor([&] { return d.ready() && !d.busy(); }));
+      auto* from = d.findChild<QSpinBox*>("rowFrom");
+      auto* to = d.findChild<QSpinBox*>("rowTo");
+      auto* rows = d.findChild<QLabel*>("resultRows");
+      auto* result = d.findChild<QLabel*>("scaleResult");
+      auto* duration = d.findChild<QLabel*>("resultDuration");
+      REQUIRE(from);
+      REQUIRE(to);
+      REQUIRE(rows);
+      REQUIRE(result);
+      REQUIRE(duration);
+      // All of them to start with
+      CHECK(from->value() == 1);
+      CHECK(to->value() == 101);
+      CHECK(rows->text() == "101");
+      CHECK(result->text() == "100 s");
+      CHECK(d.rowRange() == RowRange{});
+      // Up to row 51: 51 rows, 50 s
+      to->setValue(51);
+      CHECK(rows->text() == "51");
+      CHECK(result->text() == "50 s");
+      CHECK(duration->text() == "50 s");
+      // From row 11: 41 rows, 40 s, from 10 s
+      from->setValue(11);
+      CHECK(rows->text() == "41");
+      CHECK(result->text() == "40 s");
+      CHECK(d.rowRange() == RowRange{10, 50});
+      CHECK(d.importedSpan() == 40'000'000'000);
+      CHECK(d.firstTime() == 10'000'000'000);
+      // Each bounds the other
+      CHECK(from->maximum() == 51);
+      CHECK(to->minimum() == 11);
+      // Up to the last row again: to the end
+      to->setValue(101);
+      CHECK(d.rowRange() == RowRange{10, -1});
+      CHECK(rows->text() == "91");
+      d.close();
+    }
+    {
+      // At a rate: 10 rows a second, up to row 51 of 101: 5 s
+      const QString untimedFile = untimed(dir, 101);
+      ImportDialog d{reader, untimedFile, false};
+      d.show();
+      REQUIRE(waitFor([&] { return d.ready() && !d.busy(); }));
+      d.findChild<QDoubleSpinBox*>("rate")->setValue(10.);
+      d.findChild<QSpinBox*>("rowTo")->setValue(51);
+      CHECK(d.findChild<QLabel*>("rateResult")->text() == "5 s");
+      CHECK(d.findChild<QLabel*>("resultRows")->text() == "51");
+      d.close();
+    }
+
+    // The drop: a box of the 40 s of rows 11 to 51
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    DialogAnswer answer{[](ImportDialog& d) {
+      d.findChild<QSpinBox*>("rowTo")->setValue(51);
+      d.findChild<QSpinBox*>("rowFrom")->setValue(11);
+      d.accept();
+    }};
+    const auto drops = datasetDrops(dropsOf(doc->context(), file));
+    CHECK(answer.asked);
+    REQUIRE(drops.size() == 1);
+    REQUIRE(drops[0].duration);
+    CHECK(*drops[0].duration == TimeVal::fromMsecs(40000.));
   });
 }
 

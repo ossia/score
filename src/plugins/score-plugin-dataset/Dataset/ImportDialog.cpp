@@ -35,6 +35,7 @@
 
 #include <Dataset/Model.hpp>
 #include <Dataset/Playback.hpp>
+#include <Dataset/RowRangeEdit.hpp>
 #include <Dataset/Segmented.hpp>
 #include <Dataset/Settings/Model.hpp>
 #include <Dataset/TimeScaleEdit.hpp>
@@ -467,6 +468,11 @@ void ImportDialog::build(Probe probe, bool embed)
   m_form->addRow(QString{}, m_orderNote);
   m_form->setRowVisible(m_orderNote, false);
 
+  // Which rows: from a row to a row, all of them to start with
+  m_rows = new RowRangeEdit{this};
+  m_rows->setObjectName(QStringLiteral("rows"));
+  m_form->addRow(tr("Rows"), m_rows);
+
   const auto withResult = [this](QWidget* field, QLabel*& result, const QString& name) {
     auto* row = new QWidget{this};
     auto* rowLay = new QHBoxLayout{row};
@@ -609,6 +615,7 @@ void ImportDialog::build(Probe probe, bool embed)
     m_scaleChosen = true;
     showSummary();
   };
+  m_rows->onEdited = [this](RowRange) { showSummary(); };
   updateRate();
   connect(m_columns, &QListWidget::itemChanged, this, [this] {
     updateAccept();
@@ -692,6 +699,11 @@ TimeScale ImportDialog::timeScale() const
   if(atRateMode())
     return TimeScale{};
   return m_scale->value();
+}
+
+RowRange ImportDialog::rowRange() const
+{
+  return m_rows ? m_rows->value() : RowRange{};
 }
 
 Interpolation ImportDialog::interpolation() const
@@ -919,24 +931,77 @@ ImportDialog::Summary ImportDialog::summary() const
   }
   s.text = facts.join(QStringLiteral(" · "));
 
-  // What the rows imported last in score: at the scale, or at the rate
-  if(s.first && s.last)
+  // The rows imported: those of the range
+  const RowRange range = rowRange();
+  bool spanEstimated = timesEstimated;
+  if(measured)
   {
-    const double d = *s.last - *s.first;
-    s.spanNs = std::llround(d * 1e9);
-    s.secondsEstimated = timesEstimated;
+    Rows rows{*measured};
+    rows.rate = r.rate;
+    const auto span = Playback::computeSpan(rows, range);
+    s.importedRows = span.empty() ? 0 : span.last - span.first + 1;
+    if(!span.empty() && (timed ? !rows.time.empty() : true))
+    {
+      s.spanNs = span.dataNs;
+      s.firstNs = timed ? rows.time[span.first] : 0;
+    }
+  }
+  else if(s.rows >= 0)
+  {
+    const int64_t first = std::clamp<int64_t>(range.first, 0, std::max<int64_t>(0, s.rows - 1));
+    const int64_t last = (range.last < 0 || range.last >= s.rows) ? s.rows - 1 : range.last;
+    s.importedRows = std::max<int64_t>(0, last - first + 1);
+    // Rows up to the end of an estimated count are estimated
+    s.importedEstimated = s.estimated && last >= n;
+    if(s.first && s.last)
+    {
+      const double whole = *s.last - *s.first;
+      if(range == RowRange{})
+      {
+        s.spanNs = std::llround(whole * 1e9);
+        s.firstNs = std::llround(*s.first * 1e9);
+      }
+      else if(!timed)
+      {
+        s.spanNs = std::llround(double(std::max<int64_t>(0, s.importedRows - 1)) / r.rate * 1e9);
+        s.firstNs = 0;
+        spanEstimated = s.importedEstimated;
+      }
+      else if(s.rows > 1)
+      {
+        // The times of the rows of the range are not read: in proportion
+        s.spanNs = std::llround(
+            whole * double(std::max<int64_t>(0, s.importedRows - 1)) / double(s.rows - 1)
+            * 1e9);
+        s.firstNs = std::llround(
+            (*s.first + whole * double(first) / double(s.rows - 1)) * 1e9);
+        spanEstimated = true;
+      }
+    }
+  }
+  else if(timed && range == RowRange{} && read && m_span && *m_span >= 0 && s.first)
+  {
+    // Rows not counted, as in a large Parquet file, but the times known: all
+    // the rows, over the span the reader gives, which the drop's box lasts
+    s.spanNs = *m_span;
+    s.firstNs = std::llround(*s.first * 1e9);
+  }
+
+  // What they last in score: at the scale, or at the rate
+  if(s.spanNs)
+  {
+    s.secondsEstimated = spanEstimated;
     // The span the drop reads (Reader::timeSpan), when it is not read yet
     if(timed && !read && !s.estimated)
       s.secondsEstimated = true;
     const TimeScale scale = timeScale();
     // On the calendar: from the first date, each month or year of it
     const Calendar cal = calendarOf(scale, timed && isAbsolute(r.timeUnit));
-    const int64_t firstNs = std::llround(*s.first * 1e9);
     s.seconds = (cal == Calendar::None)
-                    ? d * scale.ratio()
-                    : scoreDuration(firstNs, *s.spanNs, cal, scale).impl
+                    ? double(*s.spanNs) * 1e-9 * scale.ratio()
+                    : scoreDuration(s.firstNs.value_or(0), *s.spanNs, cal, scale).impl
                           / ossia::flicks_per_second<double>;
-    s.warning = (s.rows > 1 || n > 1) && (*s.seconds < 1. || *s.seconds > 3600.);
+    s.warning = s.importedRows > 1 && (*s.seconds < 1. || *s.seconds > 3600.);
     if(s.warning)
       s.warningText = timed && r.timeUnit != TimeUnit::SampleIndex
                           ? tr("Under a second or over an hour: check the time unit "
@@ -954,9 +1019,9 @@ ImportDialog::Summary ImportDialog::summary() const
 std::optional<int64_t> ImportDialog::firstTime() const
 {
   const auto s = summary();
-  if(!s.first)
+  if(atRateMode())
     return std::nullopt;
-  return std::llround(*s.first * 1e9);
+  return s.firstNs;
 }
 
 std::optional<int64_t> ImportDialog::importedSpan() const
@@ -1049,12 +1114,14 @@ void ImportDialog::showSummary()
 
   m_resultDuration->setText(s.durationText);
   m_resultColumns->setText(QString::number(s.columns));
-  if(s.rows < 0)
+  // The rows to choose from: those of the file
+  m_rows->setRows(s.rows, s.estimated);
+  if(s.importedRows < 0)
     m_resultRows->setText(tr("Not known"));
   else
   {
-    const QString rows = QLocale{}.toString(qint64(s.rows));
-    m_resultRows->setText(s.estimated ? tr("about %1").arg(rows) : rows);
+    const QString rows = QLocale{}.toString(qint64(s.importedRows));
+    m_resultRows->setText(s.importedEstimated ? tr("about %1").arg(rows) : rows);
   }
   // An unlikely duration in the skin's warning colour, what to check in its
   // tooltip
