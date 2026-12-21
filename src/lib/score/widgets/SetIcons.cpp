@@ -11,6 +11,10 @@
 #include <ossia/detail/hash_map.hpp>
 
 #include <QDebug>
+#include <QApplication>
+#include <QIconEngine>
+#include <QPainter>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <QDirIterator>
 #include <QFile>
 #include <QGuiApplication>
@@ -47,6 +51,137 @@ struct hash<std::tuple<QString, QString, QString, QString>>
   }
 };
 }
+namespace
+{
+/**
+ * Icons are drawn in score's default colours: an orange for on, a light grey
+ * for off, a dark glyph on an orange tile for hover, a mid grey for disabled.
+ * This puts them in the skin's own: the orange becomes its accent (darkened
+ * or lightened until it reads on the skin's window), and the greys run from
+ * black, or on a light skin its field colour, to its button text (the off
+ * grey), so that a light skin gets dark glyphs and the default skin keeps
+ * them as drawn. Other colours are kept.
+ * Under the mouse an icon is drawn as at rest: the style puts a quiet tile
+ * behind it, where the hover raster's solid tile was louder than the chosen
+ * tool's. On a selected row or menu item the accent becomes the selection's
+ * text colour, as an accent glyph on an accent-tinted row does not read.
+ * Done when drawn, from the current palette, so a new skin applies at once.
+ */
+class TintedIconEngine final : public QIconEngine
+{
+public:
+  explicit TintedIconEngine(QIcon base)
+      : m_base{std::move(base)}
+  {
+  }
+
+  QIconEngine* clone() const override { return new TintedIconEngine{m_base}; }
+
+  void paint(QPainter* p, const QRect& rect, QIcon::Mode mode, QIcon::State state) override
+  {
+    const qreal dpr = p->device() ? p->device()->devicePixelRatioF() : 1.;
+    p->drawPixmap(rect, tinted(rect.size(), mode, state, dpr));
+  }
+
+  QPixmap pixmap(const QSize& size, QIcon::Mode mode, QIcon::State state) override
+  {
+    return tinted(size, mode, state, 1.);
+  }
+
+  QPixmap
+  scaledPixmap(const QSize& size, QIcon::Mode mode, QIcon::State state, qreal scale) override
+  {
+#if QT_VERSION < QT_VERSION_CHECK(6, 8, 0)
+    // Before 6.8, QIcon passes the size in device pixels here
+    if(scale > 1.)
+      return tinted(size / scale, mode, state, scale);
+#endif
+    return tinted(size, mode, state, scale);
+  }
+
+private:
+  //! At `size` in device-independent pixels
+  QPixmap tinted(const QSize& size, QIcon::Mode mode, QIcon::State state, qreal scale)
+  {
+    const bool selected = mode == QIcon::Selected;
+    if(mode == QIcon::Active || selected)
+      mode = QIcon::Normal;
+    QPixmap src = m_base.pixmap(size, scale, mode, state);
+    if(src.isNull())
+      return src;
+    const QPalette pal = QApplication::palette();
+    const QColor acc = selected
+                           ? score::selection(pal, pal.color(QPalette::Base)).ink
+                           : score::accentInk(pal);
+    const QColor high = pal.color(QPalette::ButtonText);
+    const QColor low
+        = pal.color(QPalette::Window).lightnessF() < 0.5 ? QColor{Qt::black} : pal.color(QPalette::Base);
+    // One per palette: a skin change draws them again
+    const auto key = std::tuple{src.cacheKey(), acc.rgba(), low.rgba(), high.rgba()};
+    for(auto& [k, pix] : m_cache)
+      if(k == key)
+        return pix;
+
+    QImage img = src.toImage().convertToFormat(QImage::Format_ARGB32);
+    const auto mix = [](const QColor& a, const QColor& b, double t) {
+      return qRgb(
+          qRound(a.red() + (b.red() - a.red()) * t),
+          qRound(a.green() + (b.green() - a.green()) * t),
+          qRound(a.blue() + (b.blue() - a.blue()) * t));
+    };
+    for(int y = 0; y < img.height(); y++)
+    {
+      auto line = reinterpret_cast<QRgb*>(img.scanLine(y));
+      for(int x = 0; x < img.width(); x++)
+      {
+        const QRgb px = line[x];
+        const int a = qAlpha(px);
+        if(a == 0)
+          continue;
+        const QColor c = QColor::fromRgb(px);
+        const double sat = c.hslSaturationF();
+        const double hue = c.hslHueF() * 360.;
+        QRgb out;
+        if(sat > 0.45 && hue >= 20. && hue <= 50.)
+          out = acc.rgb();
+        else if(sat < 0.15)
+          // 0.94 is the off grey of the icons: it maps to the text exactly
+          out = mix(low, high, std::clamp(c.lightnessF() / 0.94, 0., 1.));
+        else
+          continue;
+        line[x] = qRgba(qRed(out), qGreen(out), qBlue(out), a);
+      }
+    }
+    QPixmap res = QPixmap::fromImage(std::move(img));
+    res.setDevicePixelRatio(src.devicePixelRatio());
+    if(m_cache.size() > 16)
+      m_cache.erase(m_cache.begin());
+    m_cache.emplace_back(key, res);
+    return res;
+  }
+
+public:
+  QSize actualSize(const QSize& size, QIcon::Mode mode, QIcon::State state) override
+  {
+    return m_base.actualSize(size, mode, state);
+  }
+
+private:
+  QIcon m_base;
+  std::vector<std::pair<std::tuple<qint64, QRgb, QRgb, QRgb>, QPixmap>> m_cache;
+};
+
+QIcon tinted(QIcon icon)
+{
+  return QIcon{new TintedIconEngine{std::move(icon)}};
+}
+}
+
+QIcon tintedIcon(QIcon icon)
+{
+  return tinted(std::move(icon));
+}
+
 static auto& iconMap()
 {
   static ossia::hash_map<std::tuple<QString, QString, QString, QString>, QIcon> icons;
@@ -79,6 +214,7 @@ void setIcons(
     icon.addPixmap(on, QIcon::Mode::Normal, QIcon::State::On);
     icon.addPixmap(disable, QIcon::Mode::Disabled);
     icon.addPixmap(off, QIcon::Mode::Normal);
+    icon = tinted(std::move(icon));
     action->setIcon(icon);
 
     map.insert(std::make_pair(std::move(pair), std::move(icon)));
@@ -108,6 +244,7 @@ void setIcons(
     icon.addPixmap(on, QIcon::Mode::Normal, QIcon::State::On);
     icon.addPixmap(disable, QIcon::Mode::Disabled);
     icon.addPixmap(off, QIcon::Mode::Normal);
+    icon = tinted(std::move(icon));
     action->setIcon(icon);
 
     map.insert(std::make_pair(std::move(pair), std::move(icon)));
@@ -157,6 +294,7 @@ QIcon genIconFromPixmaps(
     icon.addPixmap(off, QIcon::Mode::Normal);
     icon.addPixmap(disabled, QIcon::Mode::Disabled);
 
+    icon = tinted(std::move(icon));
     map.insert(std::make_pair(std::move(pair), icon));
     return icon;
   }
@@ -189,6 +327,7 @@ QIcon genIconFromPixmaps(
     icon.addPixmap(off, QIcon::Mode::Normal);
     icon.addPixmap(disabled, QIcon::Mode::Disabled);
 
+    icon = tinted(std::move(icon));
     map.insert(std::make_pair(std::move(pair), icon));
     return icon;
   }

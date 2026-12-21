@@ -116,6 +116,8 @@ score_add_test(test_unit_application_style_surfaces
   SOURCES ApplicationStyleSurfacesTest.cpp
   LIBS phantomstyle
   GUI)
+target_compile_definitions(test_unit_application_style_surfaces PRIVATE
+  "SCORE_TEST_SKIN_DIR=\"${SCORE_ROOT_SOURCE_DIR}/src/lib/resources/skin\"")
 
 score_add_test(test_unit_graphics_combo
   SOURCES GraphicsComboTest.cpp

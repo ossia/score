@@ -3,9 +3,11 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
 #include <score/model/Skin.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 
 #include <ossia/detail/flicks.hpp>
 
+#include <QApplication>
 #include <QContextMenuEvent>
 #include <QFontMetrics>
 #include <QMenu>
@@ -247,7 +249,10 @@ void TransportDisplay::paintEvent(QPaintEvent* event)
         m_barsText);
 
     p.setFont(m_smallFont);
-    p.setPen(score::Skin::instance().Gray.color());
+    // Secondary, and still readable at this size on the strip (painted by the
+    // window in its header colour: the tool bar's own window is transparent)
+    const QColor strip = score::surfaces(QApplication::palette()).header;
+    p.setPen(score::readable(score::mix(strip, text, 0.6), strip, 4.5));
     p.drawText(
         right - QFontMetrics{m_smallFont}.horizontalAdvance(m_timeText),
         m_smallBaseline, m_timeText);
@@ -259,7 +264,6 @@ void TransportDisplay::paintEvent(QPaintEvent* event)
 
 void TransportDisplay::paintGrid(QPainter& p) const
 {
-  auto& skin = score::Skin::instance();
   const auto grid = pulseGridLayout(m_position.signature.upper);
 
   // Square cells on whole pixels. Past the point where a gap would take as
@@ -283,26 +287,26 @@ void TransportDisplay::paintGrid(QPainter& p) const
   const int x0 = m_gridRect.x() + (side - w) / 2;
   const int y0 = m_gridRect.y() + (m_gridRect.height() - h) / 2;
 
-  // The downbeat is in the accent colour whatever its state, the other pulses
-  // in grays: lit while they sound, dimmed once played, dark before.
+  // In the strip's colours: the pulses lit while they sound, dimmed once
+  // played, quiet before; the downbeat in the skin's accent once it sounds
+  const auto& pal = palette();
+  const QColor strip = score::surfaces(QApplication::palette()).header;
+  const QColor ink = pal.color(QPalette::WindowText);
+  QColor before = score::mix(strip, ink, 0.12);
+  for(double t = 0.12; t < 0.4 && score::contrast(before, strip) < 1.3; t += 0.03)
+    before = score::mix(strip, ink, t);
+  const QColor played = score::mix(strip, ink, 0.45);
+  const QColor acc = score::accent(pal);
   const int current = m_running ? m_position.pulse : -1;
   for(int i = 0; i < grid.pulses; i++)
   {
     const QRect r{
         x0 + grid.column(i) * (cell + gap), y0 + grid.row(i) * (cell + gap), cell, cell};
+    const bool now = i == current, done = i < current;
     if(i == 0)
-    {
-      p.fillRect(r, skin.DarkGray.main.brush);
-      p.setOpacity(i == current ? 1. : current > 0 ? 0.6 : 0.3);
-      p.fillRect(r, skin.Base4.main.brush);
-      p.setOpacity(1.);
-    }
-    else if(i == current)
-      p.fillRect(r, skin.Light.main.brush);
-    else if(i < current)
-      p.fillRect(r, skin.Gray.main.brush);
+      p.fillRect(r, now ? acc : done ? score::mix(played, acc, 0.5) : before);
     else
-      p.fillRect(r, skin.DarkGray.main.brush);
+      p.fillRect(r, now ? ink : done ? played : before);
   }
 }
 }

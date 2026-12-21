@@ -18,9 +18,6 @@ FormWidget::FormWidget(const QString& title, QWidget* parent)
   const auto& skin = score::Skin::instance();
   auto label = new QLabel{title, this};
   label->setFont(skin.TitleFont);
-  auto p = label->palette();
-  p.setColor(QPalette::WindowText, QColor("#D5D5D5"));
-  label->setPalette(p);
   vlay->addWidget(label, 0, Qt::AlignHCenter);
 
   QFrame* line = new QFrame();

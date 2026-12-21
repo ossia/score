@@ -50,6 +50,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTimer>
+#include <QPointer>
 #include <QToolBar>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -282,6 +283,53 @@ public:
     });
     layout()->addWidget(tb);
     layout()->setAlignment(tb, Qt::AlignHCenter);
+    m_buttons = tb;
+    tb->installEventFilter(this);
+    score::onSkinChange(this, [this] { alignLater(); });
+  }
+
+  //! The first button's icon on the middle of the panes' title band beside
+  //! it, whatever the skin's font makes the band's height
+  void align()
+  {
+    if(!m_buttons || !isVisible())
+      return;
+    // Where the buttons are now, not where they were before the last resize
+    layout()->activate();
+    if(auto l = m_buttons->layout())
+      l->activate();
+    QWidget* first{};
+    for(QAction* act : m_buttons->actions())
+      if(auto w = m_buttons->widgetForAction(act); w && w->isVisible())
+      {
+        first = w;
+        break;
+      }
+    if(!first)
+      return;
+    QMargins mm = layout()->contentsMargins();
+    const int y = first->mapTo(this, QPoint{}).y();
+    // The icon's square, at the top of a button that also carries its name
+    const int square = std::min(first->width(), first->height());
+    const int want = std::max(0, (score::headerHeight() - square) / 2);
+    if(y != want)
+    {
+      mm.setTop(std::max(0, mm.top() + want - y));
+      layout()->setContentsMargins(mm);
+    }
+  }
+  void alignLater()
+  {
+    QMetaObject::invokeMethod(this, [this] { align(); }, Qt::QueuedConnection);
+  }
+
+  bool eventFilter(QObject* obj, QEvent* ev) override
+  {
+    if(obj == m_buttons
+       && (ev->type() == QEvent::Resize || ev->type() == QEvent::Show
+           || ev->type() == QEvent::LayoutRequest))
+      alignLater();
+    return QWidget::eventFilter(obj, ev);
   }
 
   void paintEvent(QPaintEvent*) override
@@ -298,11 +346,12 @@ public:
   }
 
   QMenu* m_menu{};
+  QPointer<QToolBar> m_buttons;
   Qt::Edge m_edge{};
 };
 
-//! The open documents' tabs: the one being edited stands out, with an
-//! orange edge on top; the button for a new document follows the last tab.
+//! The open documents' tabs: the one being edited stands out, its name
+//! underlined; the button for a new document follows the last tab.
 class DocumentTabBar final : public QTabBar
 {
 public:
@@ -344,13 +393,29 @@ public:
     plus->raise();
   }
 
-  //! As tall as the header bands
+  //! As tall as the header bands, with the room of the unsaved mark whether
+  //! it shows or not: saving does not move the tabs after it
   QSize tabSizeHint(int index) const override
   {
     QSize sz = QTabBar::tabSizeHint(index);
     sz.setHeight(score::headerHeight());
+    sz.rwidth() += dotSlot;
     return sz;
   }
+  QSize minimumTabSizeHint(int index) const override
+  {
+    QSize sz = QTabBar::minimumTabSizeHint(index);
+    sz.setHeight(score::headerHeight());
+    sz.rwidth() += dotSlot;
+    return sz;
+  }
+
+  //! A document with changes not saved
+  static bool unsaved(const QTabBar& bar, int i)
+  {
+    return bar.tabData(i).toBool();
+  }
+  static constexpr int dotSlot = 12;
 
   void tabInserted(int) override { recolor(); }
   void tabRemoved(int) override { recolor(); }
@@ -386,7 +451,7 @@ public:
   void paintEvent(QPaintEvent*) override
   {
     // On the chrome; the current document's tab of the colour of its header
-    // below, as if continuing it, with an orange edge on top
+    // below, as if continuing it, its name underlined as the shown mode's
     QPainter p{this};
     const auto s = score::surfaces(QApplication::palette());
     p.fillRect(rect(), s.chrome);
@@ -399,12 +464,7 @@ public:
       if(!r.intersects(rect()))
         continue;
       if(i == cur)
-      {
         p.fillRect(r, s.header);
-        // Light is the palette's orange
-        p.fillRect(
-            QRect{r.left(), r.top(), r.width(), 2}, palette().color(QPalette::Light));
-      }
       else
       {
         score::drawHairline(
@@ -414,10 +474,29 @@ public:
       QRect text = r.adjusted(10, 0, -6, 0);
       if(auto close = tabButton(i, QTabBar::RightSide))
         text.setRight(close->geometry().left() - 4);
+      // The unsaved mark: a dot of its own size, in a slot of its own
+      const QRect dot{text.right() - dotSlot + 3, r.center().y() - 3, 6, 6};
+      text.setRight(text.right() - dotSlot);
+      if(unsaved(*this, i))
+      {
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(tabTextColor(i));
+        p.drawEllipse(QRectF(dot));
+        p.restore();
+      }
+      const QString name = fontMetrics().elidedText(tabText(i), Qt::ElideMiddle, text.width());
       p.setPen(tabTextColor(i));
-      p.drawText(
-          text, Qt::AlignVCenter | Qt::AlignLeft,
-          fontMetrics().elidedText(tabText(i), Qt::ElideMiddle, text.width()));
+      p.drawText(text, Qt::AlignVCenter | Qt::AlignLeft, name);
+      if(i == cur)
+      {
+        // Two clear rows under the text, on whole pixels
+        const QFontMetrics& fm = fontMetrics();
+        const int y = std::min(r.center().y() + (fm.height() + 1) / 2 + 2, r.bottom() - 3);
+        const int w = std::max(12, fm.horizontalAdvance(name));
+        p.fillRect(QRect{text.left(), y, w, 2}, score::accent(palette()));
+      }
     }
   }
 };
@@ -434,6 +513,53 @@ public:
 
 private:
   DocumentTabBar* m_bar{};
+};
+
+/**
+ * A pane dragged shut by its splitter handle is hidden, with the handle, once
+ * the mouse lets go of it. Hidden during the drag, it could not be dragged
+ * open again, and the handle, gone while pressed, stayed drawn pressed.
+ */
+struct FoldOnRelease final : QObject
+{
+  FoldOnRelease(QSplitter* sp, int index, QWidget* pane)
+      : QObject{pane}
+      , m_sp{sp}
+      , m_pane{pane}
+      , m_index{index}
+  {
+    // The handle before the pane, or after it for the first one
+    if(auto handle = sp->handle(index == 0 ? 1 : index))
+      handle->installEventFilter(this);
+    connect(sp, &QSplitter::splitterMoved, this, [this] {
+      if(!m_dragging)
+        fold();
+    });
+  }
+
+  void fold()
+  {
+    if(m_sp && m_pane && m_sp->sizes().value(m_index) <= 1)
+      m_pane->hide();
+  }
+
+  bool eventFilter(QObject*, QEvent* ev) override
+  {
+    if(ev->type() == QEvent::MouseButtonPress)
+      m_dragging = true;
+    else if(ev->type() == QEvent::MouseButtonRelease)
+    {
+      m_dragging = false;
+      // After the handle has handled the release
+      QMetaObject::invokeMethod(this, [this] { fold(); }, Qt::QueuedConnection);
+    }
+    return false;
+  }
+
+  QPointer<QSplitter> m_sp;
+  QPointer<QWidget> m_pane;
+  int m_index{};
+  bool m_dragging{};
 };
 
 //! The lists of a side panel (devices, objects, history...) are drawn on the
@@ -520,6 +646,10 @@ public:
     // On the pane itself, as the start of its content: one height with the
     // documents' header bands, so that the names line up
     painter.setFont(m_font);
+    // A title: never fainter than body text on the pane
+    const auto& pal = palette();
+    painter.setPen(score::readable(
+        pal.color(QPalette::WindowText), pal.color(QPalette::Window), 4.5));
     painter.drawText(rect(), Qt::AlignCenter, m_text);
   }
 
@@ -646,9 +776,8 @@ View::View(QObject* parent)
     centralTabs->setDocumentMode(true);
     centralTabs->tabBar()->setDocumentMode(true);
     centralTabs->tabBar()->setDrawBase(false);
-    // Shown with a single document too: its name, the + and the close button
-    // stay where they are when a second one opens
-    centralTabs->tabBar()->setAutoHide(false);
+    // Only with several documents: a single one is named in its header
+    centralTabs->tabBar()->setAutoHide(true);
     centralTabs->tabBar()->setElideMode(Qt::ElideMiddle);
     centralTabs->tabBar()->setExpanding(false);
     {
@@ -666,12 +795,16 @@ View::View(QObject* parent)
       plus->setAutoRaise(true);
       plus->setDefaultAction(newDoc);
       score::setSkinIconSize(plus, 20);
-      // Deferred, as the icons need the application context
-      score::onSkinChange(plus, [newDoc] {
-        setIcons(
-            newDoc, QStringLiteral(":/icons/add_on.png"),
-            QStringLiteral(":/icons/add_on.png"), QStringLiteral(":/icons/add_off.png"),
-            QStringLiteral(":/icons/add_disabled.png"));
+      // Deferred, as the icons need the application context, which the
+      // main window is built before: onSkinChange calls at once when a skin
+      // exists
+      QTimer::singleShot(0, plus, [plus, newDoc] {
+        score::onSkinChange(plus, [newDoc] {
+          setIcons(
+              newDoc, QStringLiteral(":/icons/add_on.png"),
+              QStringLiteral(":/icons/add_on.png"), QStringLiteral(":/icons/add_off.png"),
+              QStringLiteral(":/icons/add_disabled.png"));
+        });
       });
       plus->setParent(centralTabs);
       docTabs->bar()->plus = plus;
@@ -723,13 +856,14 @@ View::View(QObject* parent)
     new score::MarginLess<QGridLayout>{transportBar};
     new TipsAbove{*transportBar};
     score::onSkinChange(transportBar, [tb = transportBar] {
-      // A band of the headers' height, unless the skin's clock needs more;
-      // its content centred under the line on top
+      // A header band's height, or the skin's clock's if it needs more,
+      // with room above and below: its content centred under the line on top
       const int clock = QFontMetrics{score::Skin::instance().TimecodeFont}.height() + 6;
-      tb->setFixedHeight(std::max(score::headerHeight(), clock));
+      const int air = score::scaledPixels(5);
+      tb->setFixedHeight(std::max(score::headerHeight(), clock) + 2 * air);
       // Room from the window's edges
       const int m = score::scaledPixels(8);
-      tb->layout()->setContentsMargins(m, 1, m, 0);
+      tb->layout()->setContentsMargins(m, air + 1, m, air);
     });
     // The transport runs under the whole window, as the chrome around the
     // documents; the bottom panel (the mixer) opens above it, under them
@@ -764,10 +898,7 @@ View::View(QObject* parent)
       }
     });
     // Also when folded by dragging its handle down
-    connect(rs, &QSplitter::splitterMoved, bottomTabs, [rs, tabs = bottomTabs] {
-      if(rs->sizes().value(1) <= 1)
-        tabs->hide();
-    });
+    new FoldOnRelease{rs, 1, bottomTabs};
   }
 
   {
@@ -791,33 +922,44 @@ View::View(QObject* parent)
   // to the width it had
   // Folded, a pane is hidden, and its splitter handle with it: the handle of
   // a pane of no width made a second line beside the panel column
+  // The documents' width alone gives or takes the pane's: the other pane
+  // keeps its own
   const auto foldWith = [this](FixedTabWidget* tabs, QSplitter* sp, int index) {
     auto width = std::make_shared<int>(score::scaledPixels(280));
+    const auto resize = [sp, index](QList<int> sz, int pane, int handle) {
+      int total = handle;
+      for(int v : std::as_const(sz))
+        total += v;
+      sz[index] = pane;
+      int sides = 0;
+      for(int i = 0; i < sz.size(); i++)
+        if(i != 1)
+          sides += sz[i];
+      sz[1] = std::max(0, total - sides);
+      sp->setSizes(sz);
+    };
     connect(
         tabs, &FixedTabWidget::actionTriggered, this,
-        [tabs, sp, index, width](QAction*, bool ok) {
+        [tabs, sp, index, width, resize](QAction*, bool ok) {
       if(ok && tabs->isHidden())
       {
+        const QList<int> sz = sp->sizes();
         tabs->show();
-        QList<int> sz = sp->sizes();
         if(sz.size() > index)
-        {
-          sz[index] = *width;
-          sp->setSizes(sz);
-        }
+          resize(sz, *width, -sp->handleWidth());
       }
       else if(!ok && !tabs->isHidden())
       {
-        if(const auto sz = sp->sizes(); sz.size() > index && sz[index] > 1)
+        const QList<int> sz = sp->sizes();
+        if(sz.size() > index && sz[index] > 1)
           *width = sz[index];
         tabs->hide();
+        if(sz.size() > index)
+          resize(sz, 0, sp->handleWidth());
       }
     });
     // Folded by dragging its handle: hidden as well
-    connect(sp, &QSplitter::splitterMoved, tabs, [tabs, sp, index] {
-      if(sp->sizes().value(index) <= 1)
-        tabs->hide();
-    });
+    new FoldOnRelease{sp, index, tabs};
   };
   foldWith(leftTabs, totalWidg, 0);
   foldWith(rightTabs, totalWidg, 2);
@@ -993,9 +1135,9 @@ void View::updateDocumentTab(DocumentView& doc)
       }
     }
   }
-  if(!doc.document().commandStack().isAtSavedIndex())
-    name += QStringLiteral(" \u25CF");
   centralTabs->setTabText(index, name);
+  centralTabs->tabBar()->setTabData(index, !doc.document().commandStack().isAtSavedIndex());
+  centralTabs->tabBar()->update();
   centralTabs->setTabToolTip(index, QDir::toNativeSeparators(path));
 }
 

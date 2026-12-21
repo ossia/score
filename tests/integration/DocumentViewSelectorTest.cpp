@@ -106,6 +106,26 @@ TEST_CASE("Timeline | Nodes in the document's header", "[integration][gui][views
             >= QFontMetrics{bold}.horizontalAdvance(bar.tabText(i)));
     }
 
+    SECTION("A view's tab is whole while the header has room left of the modes")
+    {
+      auto code = new QWidget;
+      views(*doc).addView(code, "A rather long editor's name");
+      views(*doc).showView(code);
+      score::test::settle();
+      REQUIRE(bar.count() == 3);
+      // The modes move left of the centre for it, not over the address
+      const QWidget* row = bar.parentWidget();
+      REQUIRE(row);
+      // Its whole name, in the bold of what is shown
+      QFont bold = bar.font();
+      bold.setBold(true);
+      CHECK(bar.tabRect(2).width() > QFontMetrics{bold}.horizontalAdvance(bar.tabText(2)));
+      CHECK(bar.geometry().right() <= row->width());
+      views(*doc).removeView(code);
+      delete code;
+      score::test::settle();
+    }
+
     SECTION("Clicking an entry switches the view")
     {
       click(bar, 1);

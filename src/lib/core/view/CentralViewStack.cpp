@@ -8,6 +8,7 @@
 
 #include <QApplication>
 #include <QContextMenuEvent>
+#include <QCursor>
 #include <QHBoxLayout>
 #include <QPainter>
 #include <QPointer>
@@ -16,6 +17,7 @@
 #include <QStatusTipEvent>
 #include <QMouseEvent>
 #include <QStyle>
+#include <QStyleOptionFocusRect>
 #include <QTabBar>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -131,15 +133,22 @@ public:
     for(int i = 0; i < std::min(modeCount, count()); i++)
       if(isTabVisible(i))
         modes = modes.united(tabRect(i));
+    const QColor groove = dark ? pal.base().color() : window.darker(110);
     p.setPen(Qt::NoPen);
-    p.setBrush(dark ? pal.base().color() : window.darker(110));
+    p.setBrush(groove);
     if(!modes.isNull())
       p.drawRoundedRect(QRectF(modes).adjusted(0.5, 2.5, -0.5, -2.5), 5, 5);
 
+    // Bold for what is shown, unless the font has no bold of its own: a
+    // pixel font's synthesised bold fills its letters in
     QFont bold = font();
-    bold.setBold(true);
+    if(score::hasBold(bold))
+      bold.setBold(true);
     const int cur = currentIndex();
     const bool modeShown = cur >= 0 && cur < modeCount;
+    const int hovered = underMouse() ? tabAt(mapFromGlobal(QCursor::pos())) : -1;
+    // The modes not shown, readable in the groove
+    const QColor idle = score::readable(pal.color(QPalette::WindowText), groove, 4.5);
     for(int i = 0; i < count(); i++)
     {
       if(!isTabVisible(i))
@@ -153,47 +162,66 @@ public:
         content.setRight(close->geometry().left() - 2);
 
       const bool selected = i == cur;
+      const bool hover = i == hovered && !selected;
       // The mode the document's view comes back in, while another view is
-      // shown: in bold, the accent stays on what is shown
+      // shown: marked quietly, the accent stays on what is shown
       const bool remembered = !modeShown && i == mode && isMode;
       if(!isMode)
       {
         p.setBrush(selected || dark ? raised(selected ? 60 : 25) : window.darker(106));
         p.drawRoundedRect(QRectF(r).adjusted(1.5, 3.5, -1.5, -3.5), 4, 4);
       }
-      else if(selected)
+      else if(selected || hover)
       {
-        p.setBrush(raised(60));
+        p.setBrush(selected ? raised(60) : score::mix(groove, raised(60), 0.5));
         p.drawRoundedRect(QRectF(r).adjusted(2.5, 4.5, -2.5, -4.5), 4, 4);
       }
-      if(selected)
+      // Under the text with two clear rows, on whole pixels: a line of the
+      // accent for what is shown, a hairline for the remembered mode
+      if(selected || remembered)
       {
-        // Light is the palette's orange
-        p.setBrush(pal.color(QPalette::Light));
-        const int w = std::max(12, content.width() - 8);
-        p.drawRoundedRect(
-            QRectF(r.center().x() - w / 2., r.bottom() - 6.5, w, 2.), 1, 1);
+        const QFontMetrics fm{selected ? bold : font()};
+        const int textBottom = r.center().y() + (fm.height() + 1) / 2;
+        const int y = std::min(textBottom + 2, r.bottom() - 4);
+        const int w = std::max(12, std::min(fm.horizontalAdvance(tabText(i)), content.width()));
+        const QRect line{r.center().x() - w / 2, y, w, selected ? 2 : 1};
+        p.save();
+        p.setRenderHint(QPainter::Antialiasing, false);
+        p.fillRect(line, selected ? score::accent(pal) : score::mix(groove, idle, 0.5));
+        p.restore();
       }
 
       if(const QIcon icon = tabIcon(i); !icon.isNull())
       {
         const QRect ir = QStyle::alignedRect(
             layoutDirection(), Qt::AlignLeft | Qt::AlignVCenter, iconSize(), content);
-        icon.paint(&p, ir);
+        icon.paint(&p, ir, Qt::AlignCenter, QIcon::Normal, selected ? QIcon::On : QIcon::Off);
         content.setLeft(ir.right() + 5);
       }
 
-      p.setFont(selected || remembered ? bold : font());
-      p.setPen(pal.color(
-          selected     ? (dark ? QPalette::HighlightedText : QPalette::WindowText)
-          : remembered ? QPalette::ButtonText
-                       : QPalette::WindowText));
+      p.setFont(selected ? bold : font());
+      if(selected)
+        p.setPen(pal.color(dark ? QPalette::HighlightedText : QPalette::WindowText));
+      else if(hover)
+        p.setPen(pal.color(QPalette::ButtonText));
+      else
+        p.setPen(isMode ? idle : pal.color(QPalette::WindowText));
       const QString text
           = isMode ? tabText(i)
                    : p.fontMetrics().elidedText(
                          tabText(i), Qt::ElideRight, std::max(0, content.width()));
       p.drawText(content, Qt::AlignCenter, text);
       p.setPen(Qt::NoPen);
+    }
+
+    // Reached with Tab, the arrows go through the views: the current one
+    // outlined as the other controls with the keyboard's focus
+    if(hasFocus() && cur >= 0)
+    {
+      QStyleOptionFocusRect focus;
+      focus.initFrom(this);
+      focus.rect = tabRect(cur).adjusted(3, 5, -3, -5);
+      style()->drawPrimitive(QStyle::PE_FrameFocusRect, &focus, &p, this);
     }
   }
 
@@ -279,12 +307,26 @@ public:
       c->setGeometry(x, (h - ch) / 2, std::max(0, cw), ch);
     };
 
+    int modes = 0;
+    if(tabs && !tabs->isHidden())
+      for(int i = 0; i < std::min(tabs->modeCount, tabs->count()); i++)
+        modes += tabs->tabSizeHint(i).width();
+
+    // The modes are never cut: in a row too narrow for them and the tools,
+    // the tools step aside (each is also in the menus)
     int toolsLeft = w - m;
     if(right && !right->isHidden())
     {
       const int rw = right->sizeHint().width();
-      toolsLeft = w - m - rw;
-      place(right, toolsLeft, rw);
+      if(m + modes + gap + rw + m <= w)
+      {
+        toolsLeft = w - m - rw;
+        place(right, toolsLeft, rw);
+      }
+      else
+      {
+        right->setGeometry(w, 0, 0, 0);
+      }
     }
 
     int leftEnd = m;
@@ -293,14 +335,13 @@ public:
     if(tabs && !tabs->isHidden())
     {
       // The modes centred in the row, unless what is on either side needs
-      // the room
-      int modes = 0;
-      for(int i = 0; i < std::min(tabs->modeCount, tabs->count()); i++)
-        modes += tabs->tabSizeHint(i).width();
+      // the room: the views after them move the modes left, up to the
+      // address, rather than being cut; the modes themselves are never cut
       const int hint = tabs->sizeHint().width();
-      int x = w / 2 - modes / 2;
+      const int centred = w / 2 - modes / 2;
+      int x = std::min(centred, toolsLeft - gap - hint);
+      x = std::max(x, std::min(m + leftHint + gap, centred));
       x = std::min(x, toolsLeft - gap - modes);
-      x = std::max(x, std::min(m + leftHint + gap, w / 2 - modes / 2));
       x = std::max(x, m);
       place(tabs, x, std::min(hint, toolsLeft - gap - x));
       leftEnd = x - gap;
@@ -339,7 +380,7 @@ CentralViewStack::CentralViewStack(
   m_tabs->setElideMode(Qt::ElideRight);
   m_tabs->setTabsClosable(true);
   m_tabs->setAutoHide(true);
-  m_tabs->setFocusPolicy(Qt::NoFocus);
+  m_tabs->setFocusPolicy(Qt::TabFocus);
   m_tabs->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Fixed);
   score::setSkinIconSize(m_tabs, 16);
 

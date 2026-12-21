@@ -11,6 +11,9 @@
 #include <QFontMetrics>
 #include <QMouseEvent>
 #include <QPainter>
+
+#include <array>
+#include <QPainterPath>
 #include <QStyleOptionSlider>
 #include <QTimer>
 
@@ -164,7 +167,7 @@ void DoubleSlider::createPopup(QPoint pos)
     sliderMoved(this->value());
   });
   w->show();
-  w->move(pos.x(), pos.y());
+  placeEditor(*w, *this, pos, m_orientation);
   QTimer::singleShot(5, w, [w] { w->setFocus(); });
   // Typing a value is one gesture: every value is submitted as it changes and
   // the edit is committed once, when the spin box is done (Enter, Escape or
@@ -192,69 +195,116 @@ void DoubleSlider::paintEvent(QPaintEvent* e)
   paint(p);
 }
 
-void DoubleSlider::paint(QPainter& p)
+void paintSlider(
+    QPainter& p, const QRectF& r, double ratio, Qt::Orientation orientation,
+    const QRectF& text)
 {
+  // A field with the skin's edge, filled up to the value with its accent
+  // faded in, and a mark of the accent at the value: inside the rounded ends,
+  // and around the text rather than through it
   auto& skin = score::Skin::instance();
+  constexpr qreal radius = 3.;
+  ratio = std::clamp(ratio, 0., 1.);
+  const QRectF box = r.adjusted(0.5, 0.5, -0.5, -0.5);
+  QPainterPath shape;
+  shape.addRoundedRect(box, radius, radius);
 
-  p.setPen(skin.SliderPen);
+  p.save();
+  p.setRenderHint(QPainter::Antialiasing);
+  p.setPen(Qt::NoPen);
   p.setBrush(skin.SliderBrush);
-  const double penWidth = p.pen().width();
-  p.drawRect(QRectF{
-      QPointF{
-          rect().topLeft().x() + penWidth / 2., rect().topLeft().y() + penWidth / 2.},
-      QSizeF{rect().width() - penWidth, rect().height() - penWidth}});
+  p.drawPath(shape);
 
-  p.setPen(skin.TransparentPen);
-  p.setBrush(skin.SliderInteriorBrush);
-
-  const double interiorWidth = (double)width() - 2. * penWidth;
-  const double interiorHeight = (double)height() - 2. * penWidth;
-  if(m_orientation == Qt::Horizontal)
+  p.setClipPath(shape);
+  QRectF fill;
+  // Two at most: above and below the text
+  std::array<QRectF, 2> marks;
+  int markCount = 0;
+  const auto mark = [&](const QRectF& r) { marks[markCount++] = r; };
+  if(orientation == Qt::Horizontal)
   {
-    const double current = m_value * interiorWidth;
-    p.drawRect(QRectF{QPointF{penWidth, penWidth}, QSizeF{current, interiorHeight}});
-
-    if(!qFuzzyIsNull(current))
+    const qreal x = box.left() + 2. + ratio * (box.width() - 4.);
+    fill = QRectF{box.topLeft(), QPointF{x, box.bottom()}};
+    const QRectF line{x - 1., box.top(), 2., box.height()};
+    if(text.isValid() && line.left() < text.right() + 2. && line.right() > text.left() - 2.)
     {
-      p.setPen(skin.SliderLine);
-      const double linePenWidth = p.pen().width();
-      p.drawLine(
-          QPointF{penWidth, linePenWidth / 2.},
-          QPointF{current + penWidth, linePenWidth / 2.});
+      if(text.top() - 1. > line.top())
+        mark(QRectF{QPointF{line.left(), line.top()}, QPointF{line.right(), text.top() - 1.}});
+      if(text.bottom() + 1. < line.bottom())
+        mark(QRectF{QPointF{line.left(), text.bottom() + 1.}, line.bottomRight()});
     }
+    else
+      mark(line);
   }
   else
   {
-    const double h = (1. - m_value) * interiorHeight;
-
-    p.drawRect(QRectF{
-        QPointF{penWidth, h + penWidth}, QSizeF{interiorWidth, (double)height() - h}});
-
-    if(!qFuzzyCompare(h, interiorHeight))
-    {
-      p.setPen(skin.SliderLine);
-      const double linePenWidth = p.pen().width();
-      p.drawLine(
-          QPointF{linePenWidth / 2., height() - penWidth},
-          QPointF{linePenWidth / 2., h + penWidth});
-    }
+    const qreal y = box.bottom() - 2. - ratio * (box.height() - 4.);
+    fill = QRectF{QPointF{box.left(), y}, box.bottomRight()};
+    mark(QRectF{box.left(), y - 1., box.width(), 2.});
   }
+  p.setBrush(skin.SliderInteriorBrush);
+  p.drawRect(fill);
+  if(ratio > 0.)
+  {
+    p.setBrush(skin.SliderLine.color());
+    for(int i = 0; i < markCount; i++)
+      p.drawRect(marks[i]);
+  }
+  p.setClipping(false);
+
+  p.setPen(QPen{skin.SliderPen.color(), 1.});
+  p.setBrush(Qt::NoBrush);
+  p.drawPath(shape);
+  p.restore();
+}
+
+void paintSliderWithText(
+    QPainter& p, const QRectF& r, double ratio, Qt::Orientation orientation,
+    const QString& s)
+{
+  auto& skin = score::Skin::instance();
+  // One line, never wrapped: elided if the field is too short for it
+  const QFontMetricsF fm{skin.SliderFont};
+  const qreal pad = score::scaledPixels(4);
+  const QString shown = fm.elidedText(s, Qt::ElideRight, std::max(0., r.width() - 2. * pad));
+  const qreal h = fm.ascent() + fm.descent();
+  const QRectF text{
+      r.left() + pad, r.top() + (r.height() - h) / 2., fm.horizontalAdvance(shown), h};
+  paintSlider(p, r, ratio, orientation, text.adjusted(0, 1, 0, -1));
+
+  p.save();
+  p.setPen(skin.SliderTextPen);
+  p.setFont(skin.SliderFont);
+  QTextOption opt{Qt::AlignLeft | Qt::AlignVCenter};
+  opt.setWrapMode(QTextOption::NoWrap);
+  p.drawText(QRectF{r.left() + pad, r.top(), r.width() - pad, r.height()}, shown, opt);
+  p.restore();
+}
+
+void placeEditor(QWidget& editor, const QWidget& field, QPoint pos, Qt::Orientation orientation)
+{
+  // On the field it edits, rather than next to the pointer: a second box
+  // beside the first
+  if(orientation == Qt::Horizontal)
+  {
+    editor.resize(std::max(field.width(), editor.sizeHint().width()), field.height());
+    editor.move(field.mapToGlobal(QPoint{0, 0}));
+  }
+  else
+  {
+    editor.move(pos);
+  }
+}
+
+void DoubleSlider::paint(QPainter& p)
+{
+  paintSlider(p, rect(), m_value, m_orientation);
 }
 
 void DoubleSlider::paintWithText(const QString& s)
 {
-  auto& skin = score::Skin::instance();
-
   QPainter p{this};
-  paint(p);
-  p.setPen(skin.SliderTextPen);
-  p.setFont(skin.SliderFont);
-
-  // The box is one line tall, so a top-aligned line sits on the border.
-  const double pad = score::scaledPixels(4);
-  p.drawText(
-      QRectF{pad, 0., width() - 4. * pad, (double)height()}, s,
-      QTextOption(Qt::AlignLeft | Qt::AlignVCenter));
+  paintSliderWithText(p, rect(), m_value, m_orientation, s);
 }
 
 }

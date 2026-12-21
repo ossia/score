@@ -314,6 +314,8 @@ private:
   //! The widget palette a skin starts from, mirrored in DefaultSkin's
   //! "palette" block.
   void setupPalette();
+  //! The colours of the sliders, from the widget palette
+  void setupWidgetColours();
 
   //! The colour roles a skin starts from, mirrored in DefaultSkin's colour
   //! block.

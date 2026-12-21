@@ -154,9 +154,14 @@ void ProcessGraphicsView::drawForeground(QPainter* painter, const QRectF& rect)
     auto top = mapToScene(QPoint{0, 0}).y();
     auto bottom = mapToScene(QPoint{0, height()}).y();
 
-    static const QPen pen(QBrush(Qt::gray), 1.0);
-
-    painter->setPen(pen);
+    // Halfway between the canvas and the text, for dark and light skins alike
+    const QColor bg = palette().color(QPalette::Window);
+    const QColor fg = palette().color(QPalette::WindowText);
+    painter->setPen(QPen{
+        QColor::fromRgbF(
+            (bg.redF() + fg.redF()) / 2., (bg.greenF() + fg.greenF()) / 2.,
+            (bg.blueF() + fg.blueF()) / 2.),
+        1.0});
     painter->drawLine(QPointF{view_x - 0.5, top}, QPointF{view_x - 0.5, bottom});
   }
 }

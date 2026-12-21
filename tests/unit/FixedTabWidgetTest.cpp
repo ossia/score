@@ -1,12 +1,16 @@
 // The tab buttons of the side panes: a click on the shown tab's button folds a
 // pane that can fold, and changes nothing in one that cannot, which keeps it
-// checked rather than showing a pane with no tab chosen.
+// checked rather than showing a pane with no tab chosen. Names on the buttons
+// of a column read the same way on either edge of the window.
 
 #include <core/view/FixedTabWidget.hpp>
 
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
+#include <QImage>
+#include <QToolBar>
+#include <QToolButton>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -80,4 +84,27 @@ TEST_CASE("a pane that folds unchecks the shown tab to fold", "[panels]")
   // And showTab brings it back
   t.tabs.showTab(t.first);
   CHECK(t.firstAct->isChecked());
+}
+
+TEST_CASE("panel names read the same way on both edges", "[panels]")
+{
+  Tabs left{false}, right{false};
+  auto leftBar = left.tabs.detachButtons(Qt::LeftEdge);
+  auto rightBar = right.tabs.detachButtons(Qt::RightEdge);
+  left.tabs.setShowNames(true);
+  right.tabs.setShowNames(true);
+  auto l = leftBar->widgetForAction(left.firstAct);
+  auto r = rightBar->widgetForAction(right.firstAct);
+  REQUIRE(l);
+  REQUIRE(r);
+  l->resize(l->sizeHint());
+  r->resize(r->sizeHint());
+  REQUIRE(l->size() == r->size());
+  // Taller than the icon: the name is drawn
+  CHECK(l->height() > l->width());
+  const QImage a = l->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+  const QImage b = r->grab().toImage().convertToFormat(QImage::Format_ARGB32);
+  CHECK(a == b);
+  delete leftBar;
+  delete rightBar;
 }

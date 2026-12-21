@@ -753,6 +753,7 @@ void SpeedSlider::paintEvent(QPaintEvent*)
   {
     v *= ossia::root_tempo;
     text += QString::number(v, 'f', 1);
+    text += QStringLiteral(" BPM");
   }
   else
   {
@@ -806,7 +807,7 @@ void SpeedSlider::createPopup(QPoint pos)
   }
 
   w->show();
-  w->move(pos.x(), pos.y());
+  placeEditor(*w, *this, pos, Qt::Horizontal);
   QTimer::singleShot(5, w, [w] { w->setFocus(); });
   QObject::connect(
       w, &DoubleSpinboxWithEnter::editingFinished, w, &QObject::deleteLater);

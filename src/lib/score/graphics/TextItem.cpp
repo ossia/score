@@ -26,7 +26,12 @@ TextItem::TextItem(QString text, QGraphicsItem* parent)
     : QGraphicsTextItem{std::move(text), parent}
 {
   this->setFlag(QGraphicsItem::ItemIsFocusable);
-  this->setDefaultTextColor(Qt::white);
+  // The skin's canvas text, as the other texts of the canvas
+  auto& skin = score::Skin::instance();
+  this->setDefaultTextColor(skin.Light.color());
+  QObject::connect(&skin, &score::Skin::changed, this, [this, &skin] {
+    setDefaultTextColor(skin.Light.color());
+  });
 }
 
 void TextItem::focusOutEvent(QFocusEvent* event)
