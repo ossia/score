@@ -42,6 +42,8 @@
 #include <core/view/FixedTabWidget.hpp>
 #include <core/view/Window.hpp>
 
+#include <QApplication>
+#include <QKeyEvent>
 #include <QActionGroup>
 #include <QContextMenuEvent>
 #include <QDialogButtonBox>
@@ -1432,6 +1434,62 @@ TEST_CASE("The address bar brings the score back", "[integration][ui][gui]")
 
     Process::setupScriptUI(proc, doc->context(), false);
     spin();
+  });
+}
+
+TEST_CASE(
+    "The path and the views are reached with the keyboard", "[integration][ui][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    auto& views = centralViews(*doc);
+    auto& presenter = scenarioPresenter(*doc);
+    auto& base = baseInterval(*doc);
+    auto bar = qobject_cast<Scenario::AddressBarWidget*>(views.navigationWidget());
+    REQUIRE(bar != nullptr);
+
+    auto scenario = qobject_cast<Scenario::ProcessModel*>(&*base.processes.begin());
+    REQUIRE(scenario != nullptr);
+    auto& startState = scenario->states.at(scenario->startEvent().states().front());
+    auto cmd = new Scenario::Command::CreateInterval_State_Event_TimeSync{
+        *scenario, startState.id(), TimeVal::fromMsecs(2000), 0.5, false};
+    CommandDispatcher<>{doc->context().commandStack}.submit(cmd);
+    presenter.setDisplayedInterval(&scenario->intervals.at(cmd->createdInterval()));
+    spin();
+
+    // An entry of the path: reached with Tab, followed with Enter
+    QWidget* root{};
+    for(auto w : bar->findChildren<QWidget*>())
+      if(w->isVisibleTo(bar) && w->focusPolicy() & Qt::TabFocus)
+      {
+        root = w;
+        break;
+      }
+    REQUIRE(root != nullptr);
+    // Its keys before Play's and Stop's: the shortcut map asks the focused
+    // widget first, which takes them
+    for(int key : {Qt::Key_Space, Qt::Key_Return, Qt::Key_Enter})
+    {
+      CAPTURE(key);
+      QKeyEvent over{QEvent::ShortcutOverride, key, Qt::NoModifier};
+      over.ignore();
+      QApplication::sendEvent(root, &over);
+      CHECK(over.isAccepted());
+    }
+    score::test::keyClick(*root, Qt::Key_Return);
+    spin();
+    CHECK(&presenter.displayedInterval() == &base);
+
+    // The selector: reached with Tab, the arrows go through the modes
+    auto& tabs = centralTabs(*doc);
+    CHECK(tabs.focusPolicy() & Qt::TabFocus);
+    REQUIRE(tabs.currentIndex() == 0);
+    score::test::keyClick(tabs, Qt::Key_Right);
+    spin();
+    CHECK(tabs.currentIndex() == 1);
+    score::test::keyClick(tabs, Qt::Key_Left);
+    spin();
+    CHECK(tabs.currentIndex() == 0);
   });
 }
 
