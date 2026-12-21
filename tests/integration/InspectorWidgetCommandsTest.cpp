@@ -4,6 +4,7 @@
 
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Keyboard.hpp>
 #include <score_test/Project.hpp>
 
 #include <Process/Dataflow/ControlWidgets.hpp>
@@ -14,12 +15,20 @@
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QLabel>
 #include <QLineEdit>
+#include <QMouseEvent>
 #include <QSpinBox>
 
 #include <score/widgets/ControlWidgets.hpp>
+#include <score/widgets/TimeMode.hpp>
+#include <score/widgets/TimeSpinBox.hpp>
+
+#include <ossia/detail/flicks.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -173,5 +182,82 @@ TEST_CASE("A process is muted from its inspector, one undo step", "[integration]
     doc->commandStack().undo();
     CHECK(!proc->muted());
     CHECK(!mute->isChecked());
+  });
+}
+
+TEST_CASE(
+    "A start offset of months is typed in seconds in the inspector, one undo step",
+    "[integration][inspector][time]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto* proc = score::test::add_process(
+        *doc,
+        QString::fromLatin1(score::uuids::toByteArray(
+            Metadata<ConcreteKey_k, Automation::ProcessModel>::get().impl())),
+        {});
+    REQUIRE(proc);
+    score::setGlobalTimeMode(score::TimeMode::Seconds);
+    struct Bars
+    {
+      ~Bars() { score::setGlobalTimeMode(score::TimeMode::Bars); }
+    } bars;
+
+    QWidget parent;
+    QWidget* w{};
+    const Inspector::InspectorWidgetFactory::InspectedObjects objs{proc};
+    for(auto& f : ctx.interfaces<Inspector::InspectorWidgetList>())
+      if(f.matches(objs))
+        if((w = f.make(objs, dc, &parent)))
+          break;
+    REQUIRE(w);
+    parent.resize(400, 600);
+    parent.show();
+
+    score::TimeSpinBox* offset{};
+    for(auto* box : w->findChildren<score::TimeSpinBox*>())
+      if(auto* form = qobject_cast<QFormLayout*>(box->parentWidget()->layout()))
+        if(auto* label = qobject_cast<QLabel*>(form->labelForField(box)))
+          if(label->text() == QObject::tr("Start offset"))
+            offset = box;
+    REQUIRE(offset);
+
+    // Double-click, type over the selection, Return
+    auto edit = [&](const QString& text) {
+      const QPointF at{10., 10.};
+      QMouseEvent dbl{
+          QEvent::MouseButtonDblClick,
+          at,
+          offset->mapToGlobal(at),
+          Qt::LeftButton,
+          Qt::LeftButton,
+          Qt::NoModifier};
+      QApplication::sendEvent(offset, &dbl);
+      auto* le = offset->findChild<QLineEdit*>();
+      REQUIRE(le);
+      const QString shown = le->text();
+      score::test::keyClicks(*le, text);
+      score::test::keyClick(*le, Qt::Key_Return);
+      delete le;
+      return shown.toStdString();
+    };
+
+    // 208 days 12:13:20
+    const int64_t months = 18'015'200 * ossia::flicks_per_second<int64_t>;
+    const auto steps = doc->commandStack().size();
+    CHECK(edit("5004:13:20.000") == "00:00:00.000");
+    CHECK(proc->startOffset().impl == months);
+    CHECK(doc->commandStack().size() == steps + 1);
+    CHECK(edit("5004:13:20.000") == "5004:13:20.000");
+    CHECK(doc->commandStack().size() == steps + 1);
+
+    // Undone, redone: the field follows
+    doc->commandStack().undo();
+    CHECK(proc->startOffset().impl == 0);
+    CHECK(offset->time().impl == 0);
+    doc->commandStack().redo();
+    CHECK(offset->time().impl == months);
   });
 }

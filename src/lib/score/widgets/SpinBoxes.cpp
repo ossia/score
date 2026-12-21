@@ -16,11 +16,12 @@
 #include <QLineEdit>
 #include <QPainter>
 #include <QStyleOptionComplex>
-#include <QTime>
 #include <QTimer>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <optional>
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(score::TimeSpinBox)
 namespace score
@@ -214,13 +215,53 @@ struct BarSpinBox
   }
 };
 
+//! A time in seconds mode: hours keep counting past a day, as on the
+//! transport display, so a duration of months still reads and types back.
+struct HoursMinutesSeconds
+{
+  int64_t hours{};
+  int minutes{};
+  int seconds{};
+  int milliseconds{};
+
+  static HoursMinutesSeconds fromFlicks(int64_t flicks) noexcept
+  {
+    const uint64_t magnitude = flicks < 0 ? 0 - uint64_t(flicks) : uint64_t(flicks);
+    const uint64_t ms = magnitude / ossia::flicks_per_millisecond<uint64_t>;
+    return {
+        .hours = int64_t(ms / 3'600'000),
+        .minutes = int((ms / 60'000) % 60),
+        .seconds = int((ms / 1'000) % 60),
+        .milliseconds = int(ms % 1'000)};
+  }
+};
+
+//! A non-empty run of digits; saturates instead of overflowing
+static std::optional<int64_t> parseDigits(QStringView str) noexcept
+{
+  if(str.isEmpty())
+    return {};
+  int64_t v = 0;
+  for(const QChar c : str)
+  {
+    const char16_t u = c.unicode();
+    if(u < u'0' || u > u'9')
+      return {};
+    const int d = u - u'0';
+    if(v > (std::numeric_limits<int64_t>::max() - d) / 10)
+      v = std::numeric_limits<int64_t>::max();
+    else
+      v = v * 10 + d;
+  }
+  return v;
+}
+
 struct SecondSpinBox
 {
   TimeSpinBox& self;
   void paint(QPainter& p, QRect text_rect)
   {
-    QTime t = QTime(0, 0, 0, 0)
-                  .addMSecs(std::abs(self.time().impl) / ossia::flicks_per_millisecond<double>);
+    const auto t = HoursMinutesSeconds::fromFlicks(self.m_flicks);
     const auto w = text_rect.width();
     const auto cent_start = w - millisecondStart;
     const auto sq_start = w - secondStart;
@@ -231,32 +272,33 @@ struct SecondSpinBox
         QRect{text_rect.x(), text_rect.y(), bar_w, text_rect.height()},
         QString{"%1%2 :"}
             .arg(self.m_flicks < 0 ? "-" : "")
-            .arg(t.hour(), 2, 10, QChar('0')),
+            .arg(qlonglong(t.hours), 2, 10, QChar('0')),
         QTextOption(Qt::AlignRight));
     p.drawText(
         QRect{q_start, text_rect.y(), 20, text_rect.height()},
-        QString{"%1 :"}.arg(t.minute(), 2, 10, QChar('0')), QTextOption(Qt::AlignRight));
+        QString{"%1 :"}.arg(t.minutes, 2, 10, QChar('0')), QTextOption(Qt::AlignRight));
     p.drawText(
         QRect{sq_start, text_rect.y(), 20, text_rect.height()},
-        QString{"%1  ."}.arg(t.second(), 2, 10, QChar('0')),
-        QTextOption(Qt::AlignRight));
+        QString{"%1  ."}.arg(t.seconds, 2, 10, QChar('0')), QTextOption(Qt::AlignRight));
     p.drawText(
         QRect{cent_start, text_rect.y(), 30, text_rect.height()},
-        QString{"%1"}.arg(t.msec(), 3, 10, QChar('0')), QTextOption(Qt::AlignLeft));
+        QString{"%1"}.arg(t.milliseconds, 3, 10, QChar('0')),
+        QTextOption(Qt::AlignLeft));
   }
 
   QString text() const noexcept
   {
-    QTime t = QTime(0, 0, 0, 0)
-                  .addMSecs(std::abs(self.time().impl) / ossia::flicks_per_millisecond<double>);
+    const auto t = HoursMinutesSeconds::fromFlicks(self.m_flicks);
     return QString{"%1%2:%3:%4.%5"}
         .arg(self.m_flicks < 0 ? "-" : "")
-        .arg(t.hour(), 2, 10, QChar('0'))
-        .arg(t.minute(), 2, 10, QChar('0'))
-        .arg(t.second(), 2, 10, QChar('0'))
-        .arg(t.msec(), 3, 10, QChar('0'));
+        .arg(qlonglong(t.hours), 2, 10, QChar('0'))
+        .arg(t.minutes, 2, 10, QChar('0'))
+        .arg(t.seconds, 2, 10, QChar('0'))
+        .arg(t.milliseconds, 3, 10, QChar('0'));
   }
 
+  //! h:m:s[.ms], any number of hours; minutes and seconds under 60.
+  //! Beyond what a time holds, the largest one: the caller clamps it.
   static std::optional<int64_t> parseText(QString str) noexcept
   {
     str.remove(' ');
@@ -267,17 +309,29 @@ struct SecondSpinBox
     if(splitted.size() == 0)
       return {};
 
-    auto hms = QTime::fromString(splitted[0], "H:m:s");
-    if(!hms.isValid())
+    const auto hms = QStringView{splitted[0]}.split(u':');
+    if(hms.size() != 3)
+      return {};
+    const auto hours = parseDigits(hms[0]);
+    const auto minutes = parseDigits(hms[1]);
+    const auto seconds = parseDigits(hms[2]);
+    if(!hours || !minutes || !seconds || *minutes > 59 || *seconds > 59)
       return {};
 
     int millisecs = splitted.size() > 1 ? splitted[1].toInt() : 0;
 
-    int64_t flicks{};
-    flicks += hms.hour() * 3600 * 1000 * ossia::flicks_per_millisecond<int64_t>;
-    flicks += hms.minute() * 60 * 1000 * ossia::flicks_per_millisecond<int64_t>;
-    flicks += hms.second() * 1000 * ossia::flicks_per_millisecond<int64_t>;
-    flicks += millisecs * ossia::flicks_per_millisecond<int64_t>;
+    constexpr int64_t ms = ossia::flicks_per_millisecond<int64_t>;
+    constexpr int64_t hour = 3600 * 1000 * ms;
+    constexpr int64_t max = std::numeric_limits<int64_t>::max();
+    // Room for 59:59 and any int of milliseconds (under 597 h) on top
+    constexpr int64_t rest = 1000 * hour;
+    if(*hours > (max - rest) / hour)
+      return negative ? -max : max;
+
+    int64_t flicks = *hours * hour;
+    flicks += *minutes * 60 * 1000 * ms;
+    flicks += *seconds * 1000 * ms;
+    flicks += millisecs * ms;
     return negative ? -flicks : flicks;
   }
 
