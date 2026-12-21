@@ -48,7 +48,7 @@ class Segmented;
  *
  * The widgets have object names ("source", "fileMenu", "browse", "reload",
  * "reveal", "reading", "storage", "embed", "timing", "timeColumn", "timeUnit",
- * "rowOrder", "rate", "interpolation", "missing", "rowOutput", "timeOutput",
+ * "rowOrder", "reverseRows", "rate", "interpolation", "missing", "rowOutput", "timeOutput",
  * "rowIndexOutput", "maxEvents", "columnList", "columnListSearch",
  * "columnListAll", "columnListNone", "group", "ungroup", "suggestGroups",
  * "convert"; the pages "sourcePage", "playbackPage",
@@ -138,6 +138,7 @@ private:
   QComboBox* m_timeColumn{};
   QComboBox* m_timeUnit{};
   QComboBox* m_rowOrder{};
+  QCheckBox* m_reverseRows{};
   QDoubleSpinBox* m_rate{};
   QComboBox* m_interpolation{};
   QComboBox* m_missing{};

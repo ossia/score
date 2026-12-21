@@ -295,23 +295,16 @@ void computeStatistics(Table& t) noexcept
     computeStatistics(t, c);
 }
 
-void sortRowsByTime(Table& t)
+void gatherRows(Table& t, std::span<const int64_t> perm)
 {
-  const int64_t rows = t.rows;
-  if(std::ssize(t.time) != rows || std::is_sorted(t.time.begin(), t.time.end()))
-    return;
-
-  // Rows in time order; rows at the same time keep their file order
-  std::vector<int64_t> perm(rows);
-  std::iota(perm.begin(), perm.end(), 0);
-  std::stable_sort(perm.begin(), perm.end(), [&](int64_t a, int64_t b) {
-    return t.time[a] < t.time[b];
-  });
-
-  std::vector<int64_t> time(rows);
-  for(int64_t r = 0; r < rows; r++)
-    time[r] = t.time[perm[r]];
-  t.time = std::move(time);
+  const int64_t rows = std::ssize(perm);
+  if(!t.time.empty())
+  {
+    std::vector<int64_t> time(rows);
+    for(int64_t r = 0; r < rows; r++)
+      time[r] = t.time[perm[r]];
+    t.time = std::move(time);
+  }
 
   for(std::size_t i = 0; i < t.columns.size(); i++)
   {
@@ -319,11 +312,11 @@ void sortRowsByTime(Table& t)
     if(info.storage != Storage::Numeric)
       continue;
     const std::vector<float>& src = t.numericBlocks[info.offset];
-    std::vector<float> sorted(src.size());
+    std::vector<float> out(std::size_t(rows) * info.width);
     for(int64_t r = 0; r < rows; r++)
       std::copy_n(
-          src.data() + perm[r] * info.width, info.width, sorted.data() + r * info.width);
-    t.numericBlocks[info.offset] = std::move(sorted);
+          src.data() + perm[r] * info.width, info.width, out.data() + r * info.width);
+    t.numericBlocks[info.offset] = std::move(out);
   }
 
   for(auto& rc : t.ragged)
@@ -331,7 +324,7 @@ void sortRowsByTime(Table& t)
     std::vector<float> values;
     std::vector<uint64_t> offsets;
     values.reserve(rc.values.size());
-    offsets.reserve(rc.offsets.size());
+    offsets.reserve(rows + 1);
     offsets.push_back(0);
     for(int64_t r = 0; r < rows; r++)
     {
@@ -347,12 +340,28 @@ void sortRowsByTime(Table& t)
   for(auto& g : t.generic)
   {
     auto& src = g.mut();
-    std::vector<ossia::value> sorted;
-    sorted.reserve(src.size());
+    std::vector<ossia::value> out;
+    out.reserve(rows);
     for(int64_t r = 0; r < rows; r++)
-      sorted.push_back(std::move(src[perm[r]]));
-    g = std::move(sorted);
+      out.push_back(std::move(src[perm[r]]));
+    g = std::move(out);
   }
+  t.rows = rows;
+}
+
+void sortRowsByTime(Table& t)
+{
+  const int64_t rows = t.rows;
+  if(std::ssize(t.time) != rows || std::is_sorted(t.time.begin(), t.time.end()))
+    return;
+
+  // Rows in time order; rows at the same time keep their file order
+  std::vector<int64_t> perm(rows);
+  std::iota(perm.begin(), perm.end(), 0);
+  std::stable_sort(perm.begin(), perm.end(), [&](int64_t a, int64_t b) {
+    return t.time[a] < t.time[b];
+  });
+  gatherRows(t, perm);
 }
 
 bool playTimesInOrder(std::span<int64_t> v) noexcept
@@ -371,15 +380,40 @@ bool playTimesInOrder(std::span<int64_t> v) noexcept
 
 void applyRowOrder(Table& t, RowOrder order)
 {
-  if(order == RowOrder::Sorted)
+  if(isReversed(order) && t.rows > 1)
   {
-    sortRowsByTime(t);
-    return;
+    std::vector<int64_t> perm(t.rows);
+    for(int64_t r = 0; r < t.rows; r++)
+      perm[r] = t.rows - 1 - r;
+    gatherRows(t, perm);
   }
-  if(std::is_sorted(t.time.begin(), t.time.end()))
+  if(std::ssize(t.time) != t.rows || std::is_sorted(t.time.begin(), t.time.end()))
     return;
-  auto& v = t.time.mut();
-  playTimesInOrder(v);
+  switch(forwardOrder(order))
+  {
+    case RowOrder::Sorted:
+      sortRowsByTime(t);
+      break;
+    case RowOrder::SkipLate: {
+      // Kept: the rows at or after the latest time kept before them
+      std::vector<int64_t> kept;
+      kept.reserve(t.rows);
+      int64_t latest = std::numeric_limits<int64_t>::min();
+      for(int64_t r = 0; r < t.rows; r++)
+        if(t.time[r] >= latest)
+        {
+          latest = t.time[r];
+          kept.push_back(r);
+        }
+      const int64_t late = t.rows - std::ssize(kept);
+      gatherRows(t, kept);
+      t.lateRows += late;
+      break;
+    }
+    default:
+      playTimesInOrder(t.time.mut());
+      break;
+  }
 }
 
 /// Builder ///
@@ -939,10 +973,9 @@ std::shared_ptr<Table> TableBuilder::finalize()
   }
 
   if(m_hasTime)
-  {
     t->time = std::move(m_time);
-    applyRowOrder(*t, m_order);
-  }
+  // Reversed also without times: rows at the rate
+  applyRowOrder(*t, m_order);
 
   computeStatistics(*t);
   m_cols.clear();

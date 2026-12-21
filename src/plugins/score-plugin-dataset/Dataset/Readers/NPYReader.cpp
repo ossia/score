@@ -479,6 +479,11 @@ int64_t NPYReader::memoryEstimate(const QString& path, const Recipe& recipe) con
 StreamPtr NPYReader::openStream(
     const QString& path, const Recipe& recipe, Progress& progress, QString& error) const
 {
+  if(!streamable(recipe.order))
+  {
+    error = orderNotStreamable();
+    return {};
+  }
   try
   {
     auto src = std::make_shared<NpyRowSource>();

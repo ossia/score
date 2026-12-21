@@ -567,6 +567,7 @@ TEST_CASE("Dataset executor: the Time and Index outlets", "[dataset][execution]"
     p.tick(*n2, 0, 512);
     REQUIRE(Played::out(*n2, 3).size() == 3);
     CHECK(ossia::convert<float>(Played::out(*n2, 3)[2].value) == Catch::Approx(0.01f));
+
   });
 }
 

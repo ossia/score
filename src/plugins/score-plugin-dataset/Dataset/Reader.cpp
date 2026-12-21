@@ -137,6 +137,12 @@ QString rowsNotInTimeOrder()
   return QObject::tr("Rows not in time order");
 }
 
+QString orderNotStreamable()
+{
+  return QObject::tr("Rows played last first or with late rows left out are not played "
+                     "from the file");
+}
+
 ReaderList::~ReaderList() = default;
 
 const Reader* ReaderList::forFormat(const QString& format) const noexcept
@@ -666,7 +672,7 @@ std::string sanitizeColumnName(std::string_view name, std::size_t index)
 
 Recipe readRecipe(const Recipe& r)
 {
-  if(r.order != RowOrder::RowNumber || r.timeColumn < 0)
+  if(!atRate(r.order) || r.timeColumn < 0)
     return r;
   Recipe out = r;
   out.timeColumn = -1;
@@ -677,7 +683,7 @@ Recipe readRecipe(const Recipe& r)
 
 int timeColumnInTable(const Recipe& r) noexcept
 {
-  if(r.order != RowOrder::RowNumber || r.timeColumn < 0)
+  if(!atRate(r.order) || r.timeColumn < 0)
     return -1;
   if(r.columns.empty())
     return r.timeColumn;

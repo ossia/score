@@ -1963,6 +1963,138 @@ TEST_CASE("The order of the rows: sorted, as stored, by row number", "[dataset][
   }
 }
 
+// The file of the test above, and one written newest first, in the orders
+// that leave late rows out or play the last row first.
+TEST_CASE("The order of the rows: late rows skipped, last row first", "[dataset][order]")
+{
+  static_assert(withReversed(RowOrder::Sorted, true) == RowOrder::Sorted);
+  static_assert(withReversed(RowOrder::AsStored, true) == RowOrder::AsStoredReversed);
+  static_assert(withReversed(RowOrder::SkipLateReversed, false) == RowOrder::SkipLate);
+  static_assert(forwardOrder(RowOrder::RowNumberReversed) == RowOrder::RowNumber);
+  static_assert(atRate(RowOrder::RowNumberReversed) && !atRate(RowOrder::SkipLate));
+  static_assert(streamable(RowOrder::AsStored) && !streamable(RowOrder::SkipLate)
+                && !streamable(RowOrder::AsStoredReversed));
+
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const auto npyRead = [&](const char* name, std::initializer_list<double> v, const Recipe& r) {
+    const QString path = writeFile(dir, name, npy("<f8", "(4, 2)", bytes<double>(v)));
+    NPYReader reader;
+    Progress p;
+    QString err;
+    auto t = reader.read(path, r, p, err);
+    INFO(err.toStdString());
+    REQUIRE(t);
+    REQUIRE(t->valid());
+    return t;
+  };
+  // t, x: 0 10, 2 20, 1 30, 3 40
+  const std::vector<std::pair<const char*, std::function<TablePtr(const Recipe&)>>> readers{
+      {"csv", [](const Recipe& r) { return csv("t,x\n0,10\n2,20\n1,30\n3,40\n", r); }},
+      {"json",
+       [](const Recipe& r) {
+         return json(R"([{"t":0,"x":10},{"t":2,"x":20},{"t":1,"x":30},{"t":3,"x":40}])", r);
+       }},
+      {"npy", [&](const Recipe& r) {
+         return npyRead("late.npy", {0, 10, 2, 20, 1, 30, 3, 40}, r);
+       }}};
+  constexpr int64_t s = 1'000'000'000;
+  const auto xs = [](const Table& t, std::size_t col = 0) {
+    std::vector<float> v;
+    for(int64_t i = 0; i < t.rows; i++)
+      v.push_back(num(t, col, i));
+    return v;
+  };
+  for(const auto& [name, read] : readers)
+  {
+    INFO(name);
+    Recipe r;
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::Seconds;
+    r.rate = 4.;
+
+    r.order = RowOrder::SkipLate;
+    auto skip = read(r);
+    CHECK(skip->time == std::vector<int64_t>{0, 2 * s, 3 * s});
+    CHECK(xs(*skip) == std::vector<float>{10, 20, 40});
+    CHECK(skip->lateRows == 1);
+
+    // 40 at 3 s, then 30, 20 and 10 earlier: at once
+    r.order = RowOrder::AsStoredReversed;
+    auto rev = read(r);
+    CHECK(rev->time == std::vector<int64_t>(4, 3 * s));
+    CHECK(xs(*rev) == std::vector<float>{40, 30, 20, 10});
+    CHECK(rev->lateRows == 0);
+
+    r.order = RowOrder::SkipLateReversed;
+    auto revSkip = read(r);
+    CHECK(revSkip->time == std::vector<int64_t>{3 * s});
+    CHECK(xs(*revSkip) == std::vector<float>{40});
+    CHECK(revSkip->lateRows == 3);
+
+    // At the rate, last row first; the time column a column
+    r.order = RowOrder::RowNumberReversed;
+    auto byRow = read(readRecipe(r));
+    CHECK(byRow->time.empty());
+    REQUIRE(byRow->columns.size() == 2);
+    CHECK(xs(*byRow, 0) == std::vector<float>{3, 1, 2, 0});
+    CHECK(xs(*byRow, 1) == std::vector<float>{40, 30, 20, 10});
+  }
+
+  // Newest first, one row out of place
+  const std::string_view newest = "t,x\n3,40\n2,30\n2.5,35\n0,10\n";
+  Recipe r;
+  r.timeColumn = 0;
+  r.order = RowOrder::AsStoredReversed;
+  auto rev = csv(newest, r);
+  CHECK(rev->time == std::vector<int64_t>{0, 2'500'000'000, 2'500'000'000, 3 * s});
+  CHECK(xs(*rev) == std::vector<float>{10, 35, 30, 40});
+  r.order = RowOrder::SkipLateReversed;
+  auto skip = csv(newest, r);
+  CHECK(skip->time == std::vector<int64_t>{0, 2'500'000'000, 3 * s});
+  CHECK(xs(*skip) == std::vector<float>{10, 35, 40});
+  CHECK(skip->lateRows == 1);
+  // Generic and ragged columns follow their rows
+  auto mixed = json(
+      R"([{"t":2,"s":"b","l":[1,2]},{"t":1,"s":"a","l":[3]},{"t":3,"s":"c","l":[]}])", r);
+  REQUIRE(mixed->rows == 1);
+  CHECK(mixed->value(0, 0) == ossia::value{std::string("c")});
+  CHECK(mixed->list(1, 0).empty());
+  r.order = RowOrder::AsStoredReversed;
+  mixed = json(
+      R"([{"t":2,"s":"b","l":[1,2]},{"t":1,"s":"a","l":[3]},{"t":3,"s":"c","l":[]}])", r);
+  REQUIRE(mixed->rows == 3);
+  CHECK(mixed->value(0, 0) == ossia::value{std::string("c")});
+  CHECK(mixed->value(0, 2) == ossia::value{std::string("b")});
+  CHECK(mixed->list(1, 2).size() == 2);
+  CHECK(mixed->list(1, 1).size() == 1);
+
+  // Not played from the file: refused, with a reason the process tells
+  const QString path = writeFile(dir, "late.csv", "t,x\n0,10\n2,20\n1,30\n3,40\n");
+  for(auto order : {RowOrder::SkipLate, RowOrder::AsStoredReversed, RowOrder::RowNumberReversed})
+  {
+    Recipe sr;
+    sr.format = "csv";
+    sr.timeColumn = 0;
+    sr.order = order;
+    CSVReader reader;
+    Progress p;
+    QString err;
+    CHECK(!reader.openStream(path, readRecipe(sr), p, err));
+    CHECK(err == orderNotStreamable());
+  }
+  {
+    Recipe sr;
+    sr.format = "csv";
+    sr.timeColumn = 0;
+    sr.order = RowOrder::AsStored;
+    CSVReader reader;
+    Progress p;
+    QString err;
+    CHECK(reader.openStream(path, sr, p, err));
+  }
+}
+
 // A quoted field of 24 MB, its quotes doubled, in a file of two rows: past a
 // budget of 16 MiB the record is refused before its text is copied; under
 // the default budget it is read.

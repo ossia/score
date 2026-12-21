@@ -1167,6 +1167,9 @@ void ProcessModel::reload()
       if(job->recipe.order == RowOrder::Sorted && job->recipe.timeColumn >= 0
          && error.contains(rowsNotInTimeOrder()))
         error += QChar('\n') + tr("Set Order to \"File order\" to stream it.");
+      else if(error.contains(orderNotStreamable()))
+        error += QChar('\n')
+                 + tr("Set Order to \"File order\", first row first, to stream it.");
     }
     else if(!stream && !job->progress->cancelled())
     {

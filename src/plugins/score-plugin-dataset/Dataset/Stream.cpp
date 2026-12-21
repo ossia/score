@@ -528,6 +528,11 @@ StreamPtr BlockRowSource::index(
     std::shared_ptr<BlockRowSource> src, int64_t blocks, int64_t maxRows,
     int64_t totalRows, RowOrder order, Progress& progress, QString& error)
 {
+  if(!streamable(order))
+  {
+    error = orderNotStreamable();
+    return {};
+  }
   const int64_t limit = maxRows >= 0 ? maxRows : std::numeric_limits<int64_t>::max();
   auto s = std::make_shared<Stream>();
   auto& schema = s->schema;

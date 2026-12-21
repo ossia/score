@@ -148,17 +148,44 @@ QString timeUnitName(TimeUnit u)
 
 void addRowOrders(QComboBox& c)
 {
-  c.addItem(QObject::tr("By time"), int(RowOrder::Sorted));
-  c.setItemData(
-      c.count() - 1, QObject::tr("Reads the whole file to sort it"), Qt::ToolTipRole);
-  c.addItem(QObject::tr("File order"), int(RowOrder::AsStored));
-  c.setItemData(
-      c.count() - 1, QObject::tr("Earlier times than the previous row play at once"),
-      Qt::ToolTipRole);
-  c.addItem(QObject::tr("File order, at the rate"), int(RowOrder::RowNumber));
-  c.setItemData(
-      c.count() - 1, QObject::tr("Ignores times. The time column becomes an outlet."),
-      Qt::ToolTipRole);
+  const auto add = [&](const QString& name, RowOrder o, const QString& tip) {
+    c.addItem(name, int(o));
+    c.setItemData(c.count() - 1, tip, Qt::ToolTipRole);
+  };
+  add(QObject::tr("By time"), RowOrder::Sorted,
+      QObject::tr("Earliest time first, rows at one time in file order; each row at its "
+                  "time. Reads the whole file to sort it."));
+  add(QObject::tr("File order, late rows at once"), RowOrder::AsStored,
+      QObject::tr("In file order, each row at its time. A row earlier than one before it "
+                  "plays at once, at the latest time so far."));
+  add(QObject::tr("File order, late rows skipped"), RowOrder::SkipLate,
+      QObject::tr("In file order, each row at its time. A row earlier than one before it "
+                  "is left out."));
+  add(QObject::tr("File order, at the rate"), RowOrder::RowNumber,
+      QObject::tr("In file order, one row after the other at the rate. Times are not "
+                  "read: the time column is a column like the others, with an outlet."));
+}
+
+void setupReverseRows(QCheckBox& c)
+{
+  c.setObjectName(QStringLiteral("reverseRows"));
+  c.setText(QObject::tr("Last row first"));
+  c.setToolTip(QObject::tr(
+      "The file's last row plays first, for files written newest first. Not for By "
+      "time."));
+}
+
+RowOrder chosenRowOrder(const QComboBox& order, const QCheckBox& reverse)
+{
+  return withReversed(RowOrder(order.currentData().toInt()), reverse.isChecked());
+}
+
+void showRowOrder(RowOrder o, QComboBox& order, QCheckBox& reverse)
+{
+  const QSignalBlocker b1{order}, b2{reverse};
+  order.setCurrentIndex(order.findData(int(forwardOrder(o))));
+  reverse.setChecked(isReversed(o));
+  reverse.setEnabled(o != RowOrder::Sorted);
 }
 
 namespace
@@ -415,13 +442,16 @@ void ImportDialog::build(Probe probe, bool embed)
   m_order = new QComboBox{this};
   m_order->setObjectName(QStringLiteral("order"));
   addRowOrders(*m_order);
+  m_reverse = new QCheckBox{this};
+  setupReverseRows(*m_reverse);
   {
     RowOrder order = m_probe.suggested.order;
     if(order == RowOrder::Sorted && sortIsAsked(m_path))
       order = RowOrder::AsStored;
-    m_order->setCurrentIndex(m_order->findData(int(order)));
+    showRowOrder(order, *m_order, *m_reverse);
   }
   m_form->addRow(tr("Order"), m_order);
+  m_form->addRow(QString{}, m_reverse);
 
   m_storage = new Segmented{{tr("Linked"), tr("Embedded")}, this};
   m_storage->setObjectName(QStringLiteral("storage"));
@@ -476,7 +506,12 @@ void ImportDialog::build(Probe probe, bool embed)
   });
   connect(m_timeUnit, &QComboBox::currentIndexChanged, this, [this] { updateRate(); });
   connect(m_rate, &QDoubleSpinBox::valueChanged, this, [this] { updateSummary(); });
-  connect(m_order, &QComboBox::currentIndexChanged, this, [this] { updateRate(); });
+  connect(m_order, &QComboBox::currentIndexChanged, this, [this] {
+    // By time is never reversed
+    showRowOrder(chosenRowOrder(*m_order, *m_reverse), *m_order, *m_reverse);
+    updateRate();
+  });
+  connect(m_reverse, &QCheckBox::toggled, this, [this] { updateRate(); });
   updateRate();
   connect(m_columns, &QListWidget::itemChanged, this, [this] {
     updateAccept();
@@ -507,7 +542,7 @@ Recipe ImportDialog::recipe() const
   r.timeColumn = m_timeColumn->currentData().toInt();
   r.timeUnit = TimeUnit(m_timeUnit->currentData().toInt());
   r.rate = m_rate->value();
-  r.order = RowOrder(m_order->currentData().toInt());
+  r.order = chosenRowOrder(*m_order, *m_reverse);
 
   r.columns.clear();
   int available = 0;
@@ -570,7 +605,7 @@ ImportDialog::Summary ImportDialog::summary() const
   // The times
   const TimeFormat fmt = TimeFormat::of(r);
   // By row number, the time column is a column: the rows play at the rate
-  const bool timed = r.timeColumn >= 0 && r.order != RowOrder::RowNumber;
+  const bool timed = r.timeColumn >= 0 && !atRate(r.order);
   // Times extrapolated from the preview rather than read from the file
   bool timesEstimated = false;
   if(timed)
@@ -647,7 +682,7 @@ void ImportDialog::requestSpan(const Recipe& r)
 {
   Recipe key = r;
   key.columns.clear();
-  if(key.timeColumn < 0 || key.order == RowOrder::RowNumber || m_spanFor == key)
+  if(key.timeColumn < 0 || atRate(key.order) || m_spanFor == key)
     return;
   m_spanFor = key;
   m_span.reset();
@@ -944,12 +979,13 @@ void ImportDialog::updateRate()
 {
   const int tc = m_timeColumn->currentData().toInt();
   // By row number the time column is a column: no unit, the rows at the rate
-  const bool byRow = tc >= 0 && RowOrder(m_order->currentData().toInt()) == RowOrder::RowNumber;
+  const bool byRow = tc >= 0 && atRate(RowOrder(m_order->currentData().toInt()));
   const bool samples = tc >= 0 && !byRow
                        && TimeUnit(m_timeUnit->currentData().toInt()) == TimeUnit::SampleIndex;
   m_form->setRowVisible(m_timeUnit, tc >= 0 && !byRow);
   m_form->setRowVisible(m_timeUnitHint, tc >= 0 && !byRow && !m_timeUnitHint->text().isEmpty());
   m_form->setRowVisible(m_order, tc >= 0);
+  m_form->setRowVisible(m_reverse, tc >= 0);
   // Times in a unit need no rate: not even shown
   m_form->setRowVisible(m_rate, tc < 0 || samples || byRow);
   m_rate->setSuffix(samples ? tr(" samples/s") : tr(" rows/s"));
