@@ -8,6 +8,7 @@
 
 #include <score/serialization/DataStreamVisitor.hpp>
 #include <score/serialization/JSONVisitor.hpp>
+#include <score/serialization/MapSerialization.hpp>
 #include <score/serialization/VisitorCommon.hpp>
 
 #include <core/application/MockApplication.hpp>
@@ -15,6 +16,7 @@
 #include <ossia/network/common/destination_qualifiers.hpp>
 #include <ossia/network/dataspace/dataspace_visitors.hpp>
 #include <ossia/network/domain/domain.hpp>
+#include <ossia/detail/hash_map.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -381,5 +383,48 @@ TEST_CASE("Random garbage buffers do not crash Address deserialization", "[state
       buf.append(static_cast<char>(byteDist(rng)));
 
     CHECK(gracefulUnmarshall<State::Address>(buf));
+  }
+}
+
+// The address map of a control surface process (ControlSurface/Process.hpp),
+// serialized through the MapSerializer specialization for ossia::hash_map,
+// whose template parameters depend on the unordered_dense version.
+TEST_CASE("ossia::hash_map round-trips through DataStream and JSON", "[state][serialization]")
+{
+  using address_map = ossia::hash_map<int32_t, State::AddressAccessor>;
+  address_map map;
+  for(int32_t i : {0, 3, 17, 1024})
+  {
+    auto acc = State::parseAddressAccessor(
+        QStringLiteral("dev:/ctl/%1@[1]").arg(i));
+    REQUIRE(acc.has_value());
+    map[i] = *acc;
+  }
+
+  SECTION("DataStream")
+  {
+    const auto copy = dsRoundTrip(map);
+    CHECK(copy == map);
+  }
+
+  SECTION("JSON is an array of [key, value] pairs")
+  {
+    const QByteArray bytes = toJson(map);
+    const rapidjson::Document doc = readJson(bytes);
+    REQUIRE(doc.IsArray());
+    CHECK(doc.Size() == 4);
+    for(const auto& pair : doc.GetArray())
+    {
+      REQUIRE(pair.IsArray());
+      CHECK(pair.Size() == 2);
+      CHECK(pair[0].IsInt());
+    }
+    CHECK(jsonRoundTrip(map) == map);
+  }
+
+  SECTION("an empty map")
+  {
+    CHECK(dsRoundTrip(address_map{}).empty());
+    CHECK(jsonRoundTrip(address_map{}).empty());
   }
 }
