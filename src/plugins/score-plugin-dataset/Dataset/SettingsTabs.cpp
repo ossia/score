@@ -20,6 +20,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QDebug>
 #include <QDesktopServices>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
@@ -131,6 +132,16 @@ SettingsTabs::SettingsTabs(
     more->setMenu(menu);
     row->addWidget(more);
     form->addRow(tr("File"), row);
+
+    // A file of several tables: which one is read, with what each holds
+    m_part = new QComboBox{this};
+    m_part->setObjectName(QStringLiteral("part"));
+    m_part->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_part->setMinimumContentsLength(12);
+    form->addRow(tr("Table"), m_part);
+    connect(m_part, &QComboBox::currentIndexChanged, this, [this] {
+      choosePart(m_part->currentData().toString());
+    });
     // A file chosen is read on a worker: its name in the chip, busy below
     m_reading = new QProgressBar{this};
     m_reading->setObjectName(QStringLiteral("reading"));
@@ -838,6 +849,8 @@ void SettingsTabs::probeFileColumns()
     m_fileColumns.clear();
     m_fileTypes.clear();
     m_preview.clear();
+    m_parts.clear();
+    m_partLabels.clear();
   };
   if(p.storage() != StorageMode::Reference || p.source().isEmpty())
     return clear();
@@ -864,6 +877,8 @@ void SettingsTabs::probeFileColumns()
     m_fileColumns.clear();
     m_fileTypes.clear();
     m_preview.clear();
+    m_parts.clear();
+    m_partLabels.clear();
   }
   m_probeKey = key;
   m_probing = true;
@@ -889,8 +904,14 @@ void SettingsTabs::probeFileColumns()
       self->m_fileColumns.clear();
       self->m_fileTypes.clear();
       self->m_preview.clear();
+      self->m_parts.clear();
+      self->m_partLabels.clear();
       if(probe)
       {
+        self->m_partLabels.reserve(probe->parts.size());
+        for(std::size_t i = 0; i < probe->parts.size(); i++)
+          self->m_partLabels.push_back(partLabel(*probe, i));
+        self->m_parts = std::move(probe->parts);
         self->m_fileColumns = std::move(probe->names);
         self->m_fileTypes = std::move(probe->types);
         self->m_preview = std::move(probe->preview);
@@ -907,6 +928,22 @@ void SettingsTabs::updateRecipe()
   // The recipe reads the file: an embedded table is not read again
   const bool editable = p.storage() == StorageMode::Reference && !p.source().isEmpty();
 
+  {
+    const QSignalBlocker b{m_part};
+    m_part->clear();
+    for(std::size_t i = 0; i < m_parts.size(); i++)
+      m_part->addItem(m_partLabels[i], m_parts[i]);
+    // No part in the recipe: the reader reads its first one
+    int idx = r.sheetOrDataset.isEmpty() ? 0 : m_part->findData(r.sheetOrDataset);
+    if(idx < 0 && !m_parts.empty())
+    {
+      m_part->addItem(r.sheetOrDataset, r.sheetOrDataset);
+      idx = m_part->count() - 1;
+    }
+    m_part->setCurrentIndex(idx);
+    m_part->setEnabled(editable && !m_choosingPart);
+    m_sourceForm->setRowVisible(m_part, m_parts.size() > 1);
+  }
   {
     const QSignalBlocker b{m_timeColumn};
     m_timeColumn->clear();
@@ -1059,6 +1096,73 @@ void SettingsTabs::submitRecipe(Recipe r)
   if(r == process().recipe())
     return;
   m_disp.submit(new SetRecipe{process(), std::move(r)});
+}
+
+void SettingsTabs::choosePart(const QString& part)
+{
+  const auto& p = process();
+  if(part == p.recipe().sheetOrDataset
+     || (p.recipe().sheetOrDataset.isEmpty() && !m_parts.empty() && part == m_parts.front()))
+    return;
+  const QString path = score::locateFilePath(p.source(), m_ctx);
+  const Reader* reader = readerFor(p, path);
+  if(!reader)
+    return;
+
+  // Its own columns and time column: those its probe suggests, read with the
+  // file's settings (header, skipped rows) as they are
+  struct Job
+  {
+    QPointer<SettingsTabs> self;
+    const Reader* reader{};
+    QString path;
+    QString source;
+    Recipe hint;
+    uint64_t token{};
+  };
+  Recipe hint = p.recipe();
+  hint.sheetOrDataset = part;
+  auto job = std::make_shared<Job>(
+      Job{this, reader, path, p.source(), std::move(hint), ++m_partToken});
+  m_choosingPart = true;
+  m_part->setEnabled(false);
+  score::TaskPool::instance().post([job] {
+    QString error;
+    auto probe = job->reader->reprobe(job->path, job->hint, error);
+    ossia::qt::run_async(qApp, [job, probe = std::move(probe), error]() mutable {
+      auto* self = job->self.data();
+      if(!self || self->m_partToken != job->token)
+        return;
+      self->m_choosingPart = false;
+      const auto& p = self->process();
+      if(!probe || probe->suggested.sheetOrDataset != job->hint.sheetOrDataset
+         || p.source() != job->source)
+      {
+        if(!probe)
+          qWarning() << "Dataset:" << error;
+        // Back to the part the process reads
+        self->updateRecipe();
+        return;
+      }
+      Recipe r = probe->suggested;
+      r.header = job->hint.header;
+      r.skipRows = job->hint.skipRows;
+      r.delimiter = job->hint.delimiter;
+      {
+        const QPointer<SettingsTabs> guard{self};
+        askSortLargeFile(r, job->path, self);
+        if(!guard)
+          return;
+        if(guard->process().source() != job->source)
+        {
+          guard->updateRecipe();
+          return;
+        }
+      }
+      changeTable(self->process(), self->m_ctx, r);
+      self->updateRecipe();
+    });
+  });
 }
 
 void SettingsTabs::submitColumns()

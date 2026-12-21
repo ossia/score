@@ -352,6 +352,19 @@ void changeRowOrder(
   disp.commit();
 }
 
+void changeTable(
+    const ProcessModel& p, const score::DocumentContext& ctx, const Recipe& r)
+{
+  if(r == p.recipe())
+    return;
+  MacroCommandDispatcher<ChangeTable> disp{ctx.commandStack};
+  // The columns chosen were of the other table: its names mean nothing here
+  if(!p.selection().empty())
+    disp.submit(new SetSelectedColumns{p, ColumnSelection{}, ctx});
+  disp.submit(new SetRecipe{p, r});
+  disp.commit();
+}
+
 void changeFile(
     const ProcessModel& p, const score::DocumentContext& ctx, const QString& source,
     const Recipe& r, bool embed, const ColumnGroups* groups)
