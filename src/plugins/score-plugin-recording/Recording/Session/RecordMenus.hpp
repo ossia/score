@@ -107,8 +107,9 @@ void targetOfSelection(
     Scenario::ProcessModel& scenario, const Selection& selection, RecordMenuTarget& target);
 
 /**
- * How the count-in clicks, in a "Count-in" submenu of `menu`: its length in
- * bars, its sound, its volume and the accent of the first beat. They change
+ * How the metronome and the count-in click, in `menu`: whether they play, the
+ * count-in's length in bars (a "Count-in length" submenu), the sound, the
+ * volume and the accent of the first beat. They change
  * the Recording settings, and with them every recording counted in.
  */
 SCORE_PLUGIN_RECORDING_EXPORT
