@@ -497,6 +497,23 @@ void NodeItem::updateContentRect()
     return;
   m_contentRect = r;
   geometryChanged();
+
+  // A cable decides once whether each end is visible, and checks again only
+  // when a port moves. The node is laid out in steps after its ports are
+  // placed, and its growing does not move them: whatever they were found
+  // outside of while the node was still empty has to be asked again.
+  const auto& items = m_context.dataflow.ports();
+  const auto recheck = [&](const Process::Port* port) {
+    if(auto it = items.find(port); it != items.end() && it->second
+       && isAncestorOf(it->second))
+      for(const auto& cable : it->second->connectedCables())
+        if(cable)
+          cable->check();
+  };
+  for(const Process::Inlet* port : m_model.inlets())
+    recheck(port);
+  for(const Process::Outlet* port : m_model.outlets())
+    recheck(port);
 }
 
 bool NodeItem::hasRightSide() const noexcept
