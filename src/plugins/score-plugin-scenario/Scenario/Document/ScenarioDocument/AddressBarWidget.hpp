@@ -37,11 +37,23 @@ public:
   void intervalSelected(IntervalModel* itv)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_TEST_EXPORT, intervalSelected, itv)
 
+  //! The whole path; as narrow as an ellipsis and the last interval: the
+  //! path is elided from its root end when the row is short
+  QSize sizeHint() const override;
+  QSize minimumSizeHint() const override;
+
+protected:
+  void resizeEvent(QResizeEvent* ev) override;
+  void showEvent(QShowEvent* ev) override;
+
 private:
   void clear();
+  //! Hides the entries nearest the root that do not fit, behind an ellipsis
+  void elide();
 
   const score::DocumentContext& m_ctx;
   QHBoxLayout* m_layout{};
+  QWidget* m_ellipsis{};
   std::vector<QWidget*> m_items;
   ObjectPath m_currentPath;
 };
