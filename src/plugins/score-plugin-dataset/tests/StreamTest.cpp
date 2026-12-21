@@ -1075,6 +1075,220 @@ TEST_CASE(
 }
 #endif
 
+namespace
+{
+//! Row r of the "ids" files: r ms, an id, r % 977. The first ids are small:
+//! a block of rows of those has no exact values, they are its floats.
+constexpr int64_t idRows = 3000;
+int64_t idOf(int64_t r)
+{
+  return r < 1000 ? r : 1'539'435'366 + r;
+}
+
+//! The ids played from @p s: each row at its sample, its id exactly as an int
+//! (float32 makes 1539435366 and 1539435367 one number).
+void playIds(const StreamPtr& s)
+{
+  auto w = StreamWindow::create(s, 1024);
+  auto n = streamNode(w);
+  Fixture fx;
+  REQUIRE(waitForRow(*w, 1000, 10000));
+  int64_t seen = 0;
+  // Rows 1000 to 1020, past the small ids, in the chunk of row 1000
+  for(int64_t smp = 1000 * samplesPerRow; smp < 1021 * samplesPerRow; smp += bufferSize)
+  {
+    Fixture::clear(*n);
+    fx.run(*n, Fixture::tick(smp, smp + bufferSize));
+    for(const auto& v : Fixture::out(*n, 0))
+    {
+      const int64_t r = (smp + v.timestamp) / samplesPerRow;
+      INFO("row " << r);
+      CHECK((smp + v.timestamp) % samplesPerRow == 0);
+      CHECK(v.value == ossia::value{int32_t(idOf(r))});
+      seen++;
+    }
+  }
+  CHECK(seen >= 21);
+}
+
+void checkIds(const Reader& reader, const QString& path, const Recipe& r)
+{
+  Progress p;
+  QString error;
+  auto full = reader.read(path, r, p, error);
+  INFO(error.toStdString());
+  REQUIRE(full);
+  REQUIRE(full->columns[0].exact >= 0);
+  auto s = reader.openStream(path, r, p, error);
+  REQUIRE(s);
+  REQUIRE(s->schema.columns[0].exact >= 0);
+  CHECK(s->schema.columns[0].type == ossia::val_type::INT);
+  requireSameColumns(s->schema, *full);
+  requireSameRows(*s, *full);
+  // A small id and two that float32 does not tell apart
+  Table chunk;
+  REQUIRE(s->source->read(999, 3, chunk, error));
+  CHECK(*chunk.exact(0, 0) == 999);
+  CHECK(*chunk.exact(0, 1) == 1'539'436'366);
+  CHECK(*chunk.exact(0, 2) == 1'539'436'367);
+  CHECK(chunk.numeric(0, 1)[0] == chunk.numeric(0, 2)[0]);
+  // 4 bytes of floats and 8 of exact values for the ids, 4 for the rest
+  CHECK(s->rowBytes() == 4 + 8 + 4);
+  playIds(s);
+}
+}
+
+// Integers float32 does not hold (ids, Unix times) played from their file are
+// as exact as when the file is read whole (Table::exactBlocks), from every
+// reader that streams.
+TEST_CASE(
+    "Dataset stream: integers float32 does not hold play exactly from the file",
+    "[dataset][stream][exact]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-stream-XXXXXX")};
+  REQUIRE(dir.isValid());
+  Recipe r;
+  r.timeColumn = 0;
+  r.timeUnit = TimeUnit::Milliseconds;
+
+  SECTION("CSV")
+  {
+    const QString path = dir.filePath(QStringLiteral("ids.csv"));
+    {
+      std::ofstream f{path.toStdString(), std::ios::binary};
+      f << "t_ms,id,x\n";
+      for(int64_t i = 0; i < idRows; i++)
+        f << i << ',' << idOf(i) << ',' << i % 977 << '\n';
+    }
+    r.format = QStringLiteral("csv");
+    checkIds(CSVReader{}, path, r);
+  }
+
+  SECTION("NPY of int64")
+  {
+    const QString path = dir.filePath(QStringLiteral("ids.npy"));
+    {
+      std::string header = "{'descr': '<i8', 'fortran_order': False, 'shape': (3000, 3), }";
+      while((10 + header.size() + 1) % 64 != 0)
+        header += ' ';
+      header += '\n';
+      std::string data = "\x93NUMPY";
+      data += char(1);
+      data += char(0);
+      data += char(header.size() & 0xff);
+      data += char(header.size() >> 8);
+      data += header;
+      for(int64_t i = 0; i < idRows; i++)
+        for(int64_t v : {i, idOf(i), i % 977})
+          data.append(reinterpret_cast<const char*>(&v), sizeof(v));
+      QFile f{path};
+      REQUIRE(f.open(QIODevice::WriteOnly));
+      f.write(data.data(), qint64(data.size()));
+    }
+    r.format = QStringLiteral("npy");
+    checkIds(NPYReader{}, path, r);
+  }
+
+#if defined(SCORE_DATASET_PARQUET)
+  SECTION("Parquet INT64, by row groups")
+  {
+    const QString path = dir.filePath(QStringLiteral("ids.parquet"));
+    {
+      carquet_error_t err = CARQUET_ERROR_INIT;
+      carquet_schema_t* schema = carquet_schema_create(&err);
+      REQUIRE(schema);
+      for(const char* name : {"t_ms", "id", "x"})
+        REQUIRE(
+            carquet_schema_add_column(
+                schema, name, CARQUET_PHYSICAL_INT64, nullptr, CARQUET_REPETITION_REQUIRED,
+                0, 0)
+            == CARQUET_OK);
+      carquet_writer_options_t opts;
+      carquet_writer_options_init(&opts);
+      opts.compression = CARQUET_COMPRESSION_UNCOMPRESSED;
+      opts.row_group_size = int64_t(1) << 40;
+      carquet_writer_t* w
+          = carquet_writer_create(path.toStdString().c_str(), schema, &opts, &err);
+      REQUIRE(w);
+      std::vector<int64_t> col[3];
+      for(int64_t first = 0; first < idRows; first += 500)
+      {
+        for(auto& c : col)
+          c.clear();
+        for(int64_t i = first; i < first + 500; i++)
+        {
+          col[0].push_back(i);
+          col[1].push_back(idOf(i));
+          col[2].push_back(i % 977);
+        }
+        if(first > 0)
+          REQUIRE(carquet_writer_new_row_group(w) == CARQUET_OK);
+        for(int k = 0; k < 3; k++)
+          REQUIRE(
+              carquet_writer_write_batch(w, k, col[k].data(), 500, nullptr, nullptr)
+              == CARQUET_OK);
+      }
+      REQUIRE(carquet_writer_close(w) == CARQUET_OK);
+      carquet_schema_free(schema);
+    }
+    r.format = QStringLiteral("parquet");
+    checkIds(ParquetReader{}, path, r);
+  }
+#endif
+
+#if defined(SCORE_DATASET_ARROW)
+  SECTION("Arrow INT64, by record batches")
+  {
+    const QString path = dir.filePath(QStringLiteral("ids.arrow"));
+    {
+      ArrowError err{};
+      ArrowSchema schema{};
+      ArrowSchemaInit(&schema);
+      REQUIRE(ArrowSchemaSetTypeStruct(&schema, 3) == NANOARROW_OK);
+      const char* names[]{"t_ms", "id", "x"};
+      for(int k = 0; k < 3; k++)
+      {
+        REQUIRE(ArrowSchemaSetType(schema.children[k], NANOARROW_TYPE_INT64) == NANOARROW_OK);
+        REQUIRE(ArrowSchemaSetName(schema.children[k], names[k]) == NANOARROW_OK);
+      }
+      FILE* f = std::fopen(path.toStdString().c_str(), "wb");
+      REQUIRE(f);
+      ArrowIpcOutputStream out{};
+      REQUIRE(ArrowIpcOutputStreamInitFile(&out, f, 1) == NANOARROW_OK);
+      ArrowIpcWriter w{};
+      REQUIRE(ArrowIpcWriterInit(&w, &out) == NANOARROW_OK);
+      REQUIRE(ArrowIpcWriterStartFile(&w, &err) == NANOARROW_OK);
+      REQUIRE(ArrowIpcWriterWriteSchema(&w, &schema, &err) == NANOARROW_OK);
+      ArrowArrayView view{};
+      REQUIRE(ArrowArrayViewInitFromSchema(&view, &schema, &err) == NANOARROW_OK);
+      for(int64_t first = 0; first < idRows; first += 500)
+      {
+        ArrowArray a{};
+        REQUIRE(ArrowArrayInitFromSchema(&a, &schema, &err) == NANOARROW_OK);
+        REQUIRE(ArrowArrayStartAppending(&a) == NANOARROW_OK);
+        for(int64_t i = first; i < first + 500; i++)
+        {
+          ArrowArrayAppendInt(a.children[0], i);
+          ArrowArrayAppendInt(a.children[1], idOf(i));
+          ArrowArrayAppendInt(a.children[2], i % 977);
+          ArrowArrayFinishElement(&a);
+        }
+        REQUIRE(ArrowArrayFinishBuildingDefault(&a, &err) == NANOARROW_OK);
+        REQUIRE(ArrowArrayViewSetArray(&view, &a, &err) == NANOARROW_OK);
+        REQUIRE(ArrowIpcWriterWriteArrayView(&w, &view, &err) == NANOARROW_OK);
+        a.release(&a);
+      }
+      REQUIRE(ArrowIpcWriterFinalizeFile(&w, &err) == NANOARROW_OK);
+      ArrowArrayViewReset(&view);
+      ArrowIpcWriterReset(&w);
+      schema.release(&schema);
+    }
+    r.format = QStringLiteral("arrow");
+    checkIds(ArrowReader{}, path, r);
+  }
+#endif
+}
+
 TEST_CASE("Dataset stream: the chunks wanted around the cursor", "[dataset][stream]")
 {
   using W = StreamWindow;
@@ -2052,6 +2266,81 @@ TEST_CASE("Dataset Arrow: record batches the footer puts out of the file", "[dat
   }
 }
 #endif
+
+namespace
+{
+//! Blocks of rows made by a TableBuilder, as a reader makes them
+struct BuiltBlocks final : BlockRowSource
+{
+  std::vector<std::vector<double>> blocks;
+  static void fill(TableBuilder& b, const std::vector<double>& ids, int64_t first)
+  {
+    for(std::size_t i = 0; i < ids.size(); i++)
+    {
+      b.time((first + int64_t(i)) * 1'000'000);
+      if(ids[i] < 0.)
+        b.missing(0);
+      else
+        b.number(0, ids[i], true);
+      b.endRow();
+    }
+  }
+  TablePtr decodeBlock(int64_t b, QString&) const override
+  {
+    int64_t first = 0;
+    for(int64_t i = 0; i < b; i++)
+      first += int64_t(blocks[i].size());
+    TableBuilder t{1};
+    t.setName(0, "id");
+    fill(t, blocks[b], first);
+    return t.finalize();
+  }
+  TablePtr whole() const
+  {
+    TableBuilder t{1};
+    t.setName(0, "id");
+    int64_t first = 0;
+    for(const auto& b : blocks)
+    {
+      fill(t, b, first);
+      first += int64_t(b.size());
+    }
+    return t.finalize();
+  }
+};
+}
+
+// A number past int64 among whole ones (an unsigned "no value"): the table read
+// whole keeps floats only, and so does the one streamed. Its ids are not
+// rounded numbers said to be exact.
+TEST_CASE(
+    "Dataset stream: a column is exact when every block of it is",
+    "[dataset][stream][exact]")
+{
+  const auto check = [](std::vector<std::vector<double>> blocks, bool exact) {
+    auto src = std::make_shared<BuiltBlocks>();
+    src->blocks = std::move(blocks);
+    const auto full = src->whole();
+    CHECK((full->columns[0].exact >= 0) == exact);
+    Progress p;
+    QString error;
+    const auto count = int64_t(src->blocks.size());
+    auto s = BlockRowSource::index(src, count, -1, full->rows, RowOrder::Sorted, p, error);
+    INFO(error.toStdString());
+    REQUIRE(s);
+    CHECK((s->schema.columns[0].exact >= 0) == exact);
+    Table chunk;
+    REQUIRE(s->source->read(0, full->rows, chunk, error));
+    for(int64_t r = 0; r < full->rows; r++)
+    {
+      INFO("row " << r);
+      CHECK(chunk.value(0, r) == full->value(0, r));
+    }
+  };
+  // Small numbers and missing cells are exact as floats
+  check({{16777217., 16777219.}, {1., 2.}, {-1., -1.}}, true);
+  check({{16777217., 16777219.}, {16777221., 18446744073709551615.}}, false);
+}
 
 #if defined(SCORE_DATASET_PARQUET)
 namespace

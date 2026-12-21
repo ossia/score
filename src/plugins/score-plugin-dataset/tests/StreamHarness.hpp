@@ -265,6 +265,8 @@ inline void requireSameColumns(const Table& stream, const Table& full)
     CHECK(a.max == b.max);
     CHECK(a.nonFinite == b.nonFinite);
     CHECK(std::abs(a.mean - b.mean) <= 1e-9 * std::max(1., std::abs(b.mean)));
+    // Integers float32 does not hold, kept exactly in both
+    CHECK((a.exact >= 0) == (b.exact >= 0));
   }
 }
 
@@ -294,6 +296,12 @@ inline void requireSameRows(const Stream& s, const Table& full)
             const auto x = chunk.numeric(c, r), y = full.numeric(c, first + r);
             REQUIRE(x.size() == y.size());
             REQUIRE(std::memcmp(x.data(), y.data(), x.size_bytes()) == 0);
+            if(const int64_t* e = full.exact(c, first + r))
+            {
+              const int64_t* f = chunk.exact(c, r);
+              REQUIRE(f);
+              REQUIRE(*f == *e);
+            }
             break;
           }
           case Storage::Ragged: {

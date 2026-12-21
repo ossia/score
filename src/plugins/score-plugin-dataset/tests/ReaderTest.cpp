@@ -2389,6 +2389,37 @@ TEST_CASE("Integers float32 does not hold are kept exactly", "[dataset][table][e
       CHECK(*j->exact(0, 1) == -9007199254740993);
     }
   }
+  SECTION("NPY past 2^53, read whole and streamed: the same integers")
+  {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    constexpr int64_t big = (int64_t(1) << 53) + 1;
+    const int64_t ids[]{big, big + 2, -big};
+    const QString path = writeFile(
+        dir, "big.npy", npy("<i8", "(3, 2)", bytes<int64_t>({0, ids[0], 1, ids[1], 2, ids[2]})));
+    Recipe r;
+    r.format = QStringLiteral("npy");
+    r.timeColumn = 0;
+    r.timeUnit = TimeUnit::Milliseconds;
+    NPYReader reader;
+    Progress p;
+    QString err;
+    auto full = reader.read(path, r, p, err);
+    INFO(err.toStdString());
+    REQUIRE(full);
+    REQUIRE(full->columns[0].exact >= 0);
+    auto s = reader.openStream(path, r, p, err);
+    REQUIRE(s);
+    Table chunk;
+    REQUIRE(s->source->read(0, 3, chunk, err));
+    REQUIRE(chunk.columns[0].exact >= 0);
+    for(int row = 0; row < 3; row++)
+    {
+      INFO("row " << row);
+      CHECK(*full->exact(0, row) == ids[row]);
+      CHECK(*chunk.exact(0, row) == ids[row]);
+    }
+  }
   SECTION("Rows reordered, kept with their exact values")
   {
     Recipe r;
