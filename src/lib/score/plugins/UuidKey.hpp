@@ -5,7 +5,10 @@
 
 #include <score_lib_base_export.h>
 
+#include <ossia/detail/hash.hpp>
+
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 
@@ -419,6 +422,55 @@ struct hash<UuidKey<T>>
   constexpr std::size_t operator()(const UuidKey<T>& kagi) const noexcept
   {
     return score::uuids::hash_value(kagi.impl());
+  }
+};
+}
+
+namespace score::uuids
+{
+/**
+ * The hash of a UUID in a hash table: its two halves folded together.
+ *
+ * The bytes are random already, so there is nothing for a byte loop such as
+ * hash_value to mix; that loop is what a factory lookup used to spend most of
+ * its time on. Not declared avalanching: the table mixes the fold, so UUIDs
+ * written by hand, which differ only in a few bytes, still spread.
+ */
+template <typename Size = std::size_t>
+inline Size table_hash(const uuid& u) noexcept
+{
+  static_assert(sizeof(Size) == 4 || sizeof(Size) == 8);
+  uint64_t a, b;
+  std::memcpy(&a, u.data, 8);
+  std::memcpy(&b, u.data + 8, 8);
+  const uint64_t h = a ^ b;
+  // A 32-bit size_t (wasm32) would drop bytes 4-7 and 12-15: fold them in.
+  if constexpr(sizeof(Size) < sizeof(uint64_t))
+    return static_cast<Size>(h ^ (h >> 32));
+  else
+    return static_cast<Size>(h);
+}
+}
+
+// uuid is not trivially copyable, so ossia::hash would otherwise fall back to
+// std::hash, i.e. hash_value.
+namespace ossia
+{
+template <>
+struct hash<score::uuid_t>
+{
+  std::size_t operator()(const score::uuid_t& u) const noexcept
+  {
+    return score::uuids::table_hash(u);
+  }
+};
+
+template <typename T>
+struct hash<UuidKey<T>>
+{
+  std::size_t operator()(const UuidKey<T>& k) const noexcept
+  {
+    return score::uuids::table_hash(k.impl());
   }
 };
 }
