@@ -2117,6 +2117,157 @@ TEST_CASE("Dataset drop: the windows of a drop, as screenshots", "[dataset][drop
 
 namespace
 {
+//! A file whose span is not known before it is read, as JSON over 1 MiB, and
+//! whose read waits until released (or 5 s).
+struct HeldReadReader final : Reader
+{
+  SCORE_CONCRETE("2b7e5c1a-94d3-4f08-b6a2-7c3e1d9f0a54")
+public:
+  static inline std::atomic_bool released{};
+  static inline std::atomic_int reads{};
+
+  QString format() const noexcept override { return QStringLiteral("heldread"); }
+  QSet<QString> extensions() const noexcept override
+  {
+    return {QStringLiteral("heldread")};
+  }
+  std::optional<Probe> probe(const QString&, QString&) const override
+  {
+    Probe p;
+    p.names = {"t", "x"};
+    p.types = {ossia::val_type::FLOAT, ossia::val_type::FLOAT};
+    p.preview = {{"0", "1"}, {"60", "2"}};
+    p.suggested.format = format();
+    p.suggested.timeColumn = 0;
+    return p;
+  }
+  std::optional<int64_t> timeSpan(const QString&, const Recipe&) const override
+  {
+    return std::nullopt;
+  }
+  TablePtr read(const QString&, const Recipe&, Progress&, QString&) const override
+  {
+    QElapsedTimer t;
+    t.start();
+    while(!released && t.elapsed() < 5000)
+      QThread::msleep(1);
+    reads++;
+    TableBuilder b{1};
+    b.setName(0, "x");
+    for(int i = 0; i < 3; i++)
+    {
+      b.time(int64_t(i) * 3600 * 1'000'000'000LL);
+      b.number(0, i, false);
+      b.endRow();
+    }
+    return b.finalize();
+  }
+};
+
+Scenario::IntervalModel& boxOf(const ProcessModel& p)
+{
+  auto* box = qobject_cast<Scenario::IntervalModel*>(p.parent());
+  REQUIRE(box);
+  return *box;
+}
+}
+
+// Everything undoable: a drop is one step, made once what it needs is known.
+// The read that ends after it never resizes the box nor adds a step, whatever
+// the user did meanwhile; a file whose span needs the whole file keeps the
+// default length.
+TEST_CASE("Dataset drop: the read ending later changes neither the box nor the undo steps", "[dataset][drop]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto& readers = const_cast<ReaderList&>(ctx.interfaces<ReaderList>());
+    if(!readers.forFormat(QStringLiteral("heldread")))
+      readers.insert(std::make_unique<HeldReadReader>());
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/hours.heldread";
+    write_file(file, "x");
+    setDropSettings(ctx, false, false);
+    DialogAnswer none{[](QWidget& w) { w.close(); }};
+
+    SECTION("the read ends after the drop")
+    {
+      HeldReadReader::released = false;
+      HeldReadReader::reads = 0;
+      auto* doc = new_document(ctx);
+      REQUIRE(doc);
+      auto& stack = doc->commandStack();
+      const auto res = drop(*doc, file);
+      REQUIRE(res.datasets == 1);
+      // No span before the read: the default length
+      CHECK_FALSE(res.duration);
+      auto& proc = *res.dataset;
+      const int steps = stack.currentIndex();
+      const TimeVal length = boxOf(proc).duration.defaultDuration();
+      CHECK(proc.status() == ProcessModel::Status::Loading);
+
+      HeldReadReader::released = true;
+      REQUIRE(waitFor([&] { return ready(proc); }));
+      // Two hours of data, the box as it was
+      CHECK(proc.table()->time.back() == 2 * 3600 * 1'000'000'000LL);
+      CHECK(boxOf(proc).duration.defaultDuration() == length);
+      CHECK(stack.currentIndex() == steps);
+      score::test::run_events_for(100);
+      CHECK(stack.currentIndex() == steps);
+    }
+    SECTION("the box removed while it is read")
+    {
+      HeldReadReader::released = false;
+      HeldReadReader::reads = 0;
+      auto* doc = new_document(ctx);
+      REQUIRE(doc);
+      auto& stack = doc->commandStack();
+      const int before = stack.currentIndex();
+      const auto res = drop(*doc, file);
+      REQUIRE(res.datasets == 1);
+      CHECK(stack.currentIndex() == before + 1);
+      stack.undo();
+      CHECK(stack.currentIndex() == before);
+      HeldReadReader::released = true;
+      REQUIRE(waitFor([&] { return HeldReadReader::reads >= 1; }));
+      score::test::run_events_for(200);
+      // Nothing came back, nothing was added
+      CHECK(stack.currentIndex() == before);
+      CHECK(stack.canRedo());
+      stack.redo();
+      CHECK(stack.currentIndex() == before + 1);
+    }
+    SECTION("a JSON file over 1 MiB: the default length, kept once read")
+    {
+      // Seven days of rows, every 30 s: the span needs the whole file
+      QByteArray text = "[";
+      for(int i = 0; i < 7 * 24 * 120; i++)
+        text += (i ? ",\n" : "") + QByteArray("{\"time\":")
+                + QByteArray::number(1700000000000LL + int64_t(i) * 30000)
+                + ",\"flux\":1.25e-6,\"energy\":\"0.1-0.8nm\"}";
+      text += "]";
+      const QString json = canonical(dir.path()) + "/xrays.json";
+      write_file(json, text);
+      REQUIRE(QFileInfo{json}.size() > (1 << 20));
+      auto* doc = new_document(ctx);
+      REQUIRE(doc);
+      auto& stack = doc->commandStack();
+      const auto res = drop(*doc, json);
+      REQUIRE(res.datasets == 1);
+      CHECK(res.dataset->recipe().timeColumn == 0);
+      CHECK_FALSE(res.duration);
+      const int steps = stack.currentIndex();
+      const TimeVal length = boxOf(*res.dataset).duration.defaultDuration();
+      REQUIRE(waitFor([&] { return ready(*res.dataset); }));
+      CHECK(res.dataset->table()->rows == 7 * 24 * 120);
+      CHECK(boxOf(*res.dataset).duration.defaultDuration() == length);
+      CHECK(stack.currentIndex() == steps);
+    }
+    CHECK_FALSE(none.asked);
+  });
+}
+
+namespace
+{
 //! With DATASET_SCREEN_DIR set, @p w saved there as @p name.png, as shown.
 void dialogShot(QWidget& w, const QString& name)
 {
