@@ -67,6 +67,8 @@ public:
 
     //! Runs the pending edit and GC commands, on the UI thread
     void processEditCommands();
+    //! Execute and retire command captures on the same path for all audio ticks.
+    void runAudioCommands();
 
     ExecutionCommandQueue m_execQueue{1024};
     EditionCommandQueue m_editionQueue{1024};
