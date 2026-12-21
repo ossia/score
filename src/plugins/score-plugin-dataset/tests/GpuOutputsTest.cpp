@@ -1515,3 +1515,32 @@ TEST_CASE(
     r.plug->clear();
   });
 }
+
+// A .npy of a sample per column, or a spectrum: thousands of numbers a row
+TEST_CASE("Dataset GPU outlets: the editor of a very wide table", "[dataset][gpu][editor]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = dynamic_cast<ProcessModel*>(score::test::add_process(*doc, datasetUuid, {}));
+    REQUIRE(proc);
+    auto t = std::make_shared<Table>();
+    t->rows = 2;
+    t->time = {0, 1'000'000'000};
+    ColumnInfo info;
+    info.name = "samples";
+    info.storage = Storage::Numeric;
+    info.type = ossia::val_type::LIST;
+    info.width = 65536;
+    info.offset = 0;
+    t->columns.push_back(info);
+    t->numericBlocks.emplace_back(std::vector<float>(2 * 65536, 1.f));
+    proc->setTable(t);
+    QElapsedTimer timer;
+    timer.start();
+    GpuOutputsEditor editor{*proc, doc->context(), nullptr};
+    const auto ms = timer.elapsed();
+    INFO(ms << " ms");
+    CHECK(ms < 300);
+  });
+}

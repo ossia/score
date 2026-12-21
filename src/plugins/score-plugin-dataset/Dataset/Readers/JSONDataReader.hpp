@@ -36,6 +36,13 @@ public:
   TablePtr read(
       const QString& path, const Recipe& recipe, Progress& progress,
       QString& error) const override;
+  //! A document: what it takes parsed, its values and texts; JSON lines:
+  //! the file, read one line at a time
+  int64_t memoryEstimate(const QString& path, const Recipe& recipe) const override;
+  //! A document larger than a probe: of the part of it a probe reads, not
+  //! parsed whole
+  std::optional<ColumnList>
+  columns(const QString& path, const Recipe& recipe, QString& error) const override;
 
   static std::optional<Probe>
   probeData(std::string_view data, QString& error, const Recipe* hint = nullptr);

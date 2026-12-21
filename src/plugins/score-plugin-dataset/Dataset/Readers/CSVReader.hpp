@@ -79,6 +79,7 @@ public:
       const QString& path, const Recipe& recipe, Progress& progress,
       QString& error) const override;
   bool canStream() const noexcept override { return true; }
+  bool columnsFromMetadata() const noexcept override { return true; }
   //! The rows estimated from the probe, each as wide as the header: short
   //! rows of many columns take more than their bytes
   int64_t memoryEstimate(const QString& path, const Recipe& recipe) const override;

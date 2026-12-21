@@ -1676,3 +1676,39 @@ TEST_CASE(
     CHECK(freedOn.load() != std::this_thread::get_id());
   });
 }
+
+// The rows chosen at import: saved and loaded, JSON and binary; documents
+// saved without them play every row.
+TEST_CASE("Dataset process: the row range is saved; older documents play every row", "[dataset][serialization][range]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    QObject* owner = new QObject{&doc->model()};
+    ProcessModel proc{TimeVal::fromMsecs(1000.), Id<Process::ProcessModel>{1}, owner};
+    CHECK(proc.range() == RowRange{});
+
+    proc.setRange(RowRange{10, 50});
+    const QByteArray json = processJson(proc);
+    CHECK(json.contains(R"("Range":[10,50])"));
+    std::unique_ptr<ProcessModel> a{fromJson(json, dc, owner)};
+    REQUIRE(a);
+    CHECK(a->range() == RowRange{10, 50});
+    std::unique_ptr<ProcessModel> b{fromBytes(
+        score::marshall<DataStream>(static_cast<Process::ProcessModel&>(proc)), dc, owner)};
+    REQUIRE(b);
+    CHECK(b->range() == RowRange{10, 50});
+
+    // Saved without it: every row
+    rapidjson::Document old = readJson(json);
+    old.RemoveMember("Range");
+    rapidjson::StringBuffer buf;
+    rapidjson::Writer<rapidjson::StringBuffer> wr{buf};
+    old.Accept(wr);
+    std::unique_ptr<ProcessModel> older{
+        fromJson(QByteArray{buf.GetString(), qsizetype(buf.GetSize())}, dc, owner)};
+    REQUIRE(older);
+    CHECK(older->range() == RowRange{});
+  });
+}

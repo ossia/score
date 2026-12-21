@@ -21,6 +21,7 @@ public:
   //! rows × columns × 4 bytes, from the header.
   int64_t memoryEstimate(const QString& path, const Recipe& recipe) const override;
   bool canStream() const noexcept override { return true; }
+  bool columnsFromMetadata() const noexcept override { return true; }
   //! Rows are at fixed offsets: read where they are.
   StreamPtr openStream(
       const QString& path, const Recipe& recipe, Progress& progress,

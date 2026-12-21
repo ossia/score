@@ -240,6 +240,83 @@ bool sameContents(const Table& lhs, const Table& rhs) noexcept
   return true;
 }
 
+bool sameColumnNames(const ColumnList& a, const ColumnList& b) noexcept
+{
+  return std::ranges::equal(
+      a, b, [](const ColumnInfo& x, const ColumnInfo& y) { return x.name == y.name; });
+}
+
+TablePtr conformTable(const TablePtr& t, const ColumnList& cols)
+{
+  if(!t || sameColumnNames(t->columns, cols))
+    return t;
+  // The blocks are shared: only those of the columns it lacks are made. The
+  // blocks of the columns left out go, as each block is of one column.
+  auto out = std::make_shared<Table>(*t);
+  out->columns.clear();
+  out->numericBlocks.clear();
+  out->ragged.clear();
+  out->generic.clear();
+  out->exactBlocks.clear();
+  out->columns.reserve(cols.size());
+  out->numericBlocks.reserve(cols.size());
+  const auto keep = [&](ColumnInfo c) {
+    const auto o = c.offset;
+    switch(c.storage)
+    {
+      case Storage::Numeric:
+        c.offset = uint32_t(out->numericBlocks.size());
+        out->numericBlocks.push_back(t->numericBlocks[o]);
+        break;
+      case Storage::Ragged:
+        c.offset = uint32_t(out->ragged.size());
+        out->ragged.push_back(t->ragged[o]);
+        break;
+      case Storage::Generic:
+        c.offset = uint32_t(out->generic.size());
+        out->generic.push_back(t->generic[o]);
+        break;
+    }
+    if(c.exact >= 0)
+    {
+      const auto e = std::size_t(c.exact);
+      c.exact = int32_t(out->exactBlocks.size());
+      out->exactBlocks.push_back(t->exactBlocks[e]);
+    }
+    out->columns.push_back(std::move(c));
+  };
+  std::vector<bool> taken(t->columns.size());
+  for(const auto& want : cols)
+  {
+    std::size_t found = t->columns.size();
+    for(std::size_t i = 0; i < t->columns.size(); i++)
+      if(!taken[i] && t->columns[i].name == want.name)
+      {
+        found = i;
+        break;
+      }
+    if(found < t->columns.size())
+    {
+      taken[found] = true;
+      keep(t->columns[found]);
+      continue;
+    }
+    ColumnInfo c;
+    c.name = want.name;
+    c.unit = want.unit;
+    c.type = want.type;
+    c.storage = Storage::Numeric;
+    c.width = want.storage == Storage::Numeric ? std::max<uint32_t>(want.width, 1) : 1;
+    c.offset = uint32_t(out->numericBlocks.size());
+    c.nonFinite = t->rows;
+    std::vector<float> cells;
+    resizeMissing(cells, std::size_t(t->rows) * c.width);
+    out->numericBlocks.emplace_back(std::move(cells));
+    out->columns.push_back(std::move(c));
+  }
+  return out;
+}
+
 void computeStatistics(Table& t, std::size_t column) noexcept
 {
   struct acc

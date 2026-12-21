@@ -32,6 +32,7 @@ LayerPresenter::LayerPresenter(
     updateScale();
   };
   con(model, &ProcessModel::tableChanged, this, rebuild);
+  con(model, &ProcessModel::tableChanged, this, [this] { updateMessage(); });
   con(model, &ProcessModel::selectedColumnsChanged, this, rebuild);
   con(model, &ProcessModel::rangeChanged, this, rebuild);
   // The outlets follow the columns: also those a table loaded again changes
@@ -206,6 +207,10 @@ void LayerPresenter::updateMessage()
         m_view->setMessage(
             m_model.loadError() + QStringLiteral("\n")
             + tr("Open the editor to load it anyway"));
+      else if(m_model.changedColumns())
+        m_view->setMessage(
+            m_model.loadError() + QStringLiteral("\n")
+            + tr("Open the editor to make the outlets of the file's columns"));
       else
         m_view->setMessage(m_model.loadError());
       break;
@@ -215,7 +220,13 @@ void LayerPresenter::updateMessage()
           m_model.table() ? QString{} : tr("Drop a data file here"));
       break;
     case ProcessModel::Status::Ready:
-      m_view->setMessage({});
+      // Nothing to show of the outlets there: said, rather than an empty layer
+      if(const auto& t = m_model.table(); t && t->columns.empty() && m_model.changedColumns())
+        m_view->setMessage(
+            m_model.columnChangeText() + QStringLiteral("\n")
+            + tr("Open the editor to make the outlets of the file's columns"));
+      else
+        m_view->setMessage({});
       break;
   }
 }

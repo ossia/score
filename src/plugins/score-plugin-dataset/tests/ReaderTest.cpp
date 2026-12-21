@@ -2507,3 +2507,95 @@ TEST_CASE("CSV: a record past the budget is refused before it is copied", "[data
   REQUIRE(v.target<std::string>());
   CHECK(v.target<std::string>()->size() == std::size_t(2 * n));
 }
+
+// JSON lines whose row 100 has a key of its own holding arrays nested a
+// million deep: its columns are found and the file read, the keys scanned
+// without recursion as the lines are parsed, not the stack overflowed.
+TEST_CASE("JSON lines: a late key nested a million deep is no overflow", "[dataset][json][limits]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath("deep.jsonl");
+  {
+    constexpr int depth = 1'000'000;
+    std::string text;
+    for(int r = 0; r < 150; r++)
+    {
+      text += "{\"t\":" + std::to_string(r) + ",\"a\":" + std::to_string(r);
+      if(r == 100)
+        text += ",\"deep\":" + std::string(depth, '[') + std::string(depth, ']');
+      text += "}\n";
+    }
+    QFile f{path};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(text.data(), qint64(text.size()));
+  }
+  JSONDataReader reader;
+  Recipe r;
+  r.timeColumn = 0;
+  r.maxRows = 64;
+  QString error;
+  const auto cols = reader.columns(path, r, error);
+  INFO(error.toStdString());
+  REQUIRE(cols);
+  REQUIRE(cols->size() == 2u);
+  CHECK((*cols)[1].name == "deep");
+
+  r.maxRows = -1;
+  Progress progress;
+  auto t = reader.read(path, r, progress, error);
+  INFO(error.toStdString());
+  REQUIRE(t);
+  CHECK(t->rows == 150);
+}
+
+// A document of one row, a list of 4 Mi zeros: 8 MB of text, 128 MB once
+// parsed (its values and the stack of the parser). Past a budget of 16 MiB
+// it is refused before it is parsed, its estimate saying so, as is a line
+// of JSON lines the same; under the default budget both are read.
+TEST_CASE("JSON: a document past the budget once parsed is refused before it is", "[dataset][json][limits]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  constexpr int n = 4 << 20;
+  std::string zeros;
+  zeros.reserve(2 * n);
+  for(int i = 0; i < n; i++)
+    zeros += i ? ",0" : "0";
+  const auto write = [&](const char* name, const std::string& text) {
+    const QString path = dir.filePath(QString::fromUtf8(name));
+    QFile f{path};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(text.data(), qint64(text.size()));
+    return path;
+  };
+  const QString json = write("zeros.json", "[[" + zeros + "]]");
+  const QString lines = write("zeros.jsonl", "[" + zeros + "]\n");
+  JSONDataReader reader;
+  Recipe r;
+  r.timeColumn = -1;
+  for(const QString& path : {json, lines})
+  {
+    INFO(path.toStdString());
+    Progress progress;
+    QString error;
+    {
+      struct Budget
+      {
+        Budget() { detail::setMemoryBudget(int64_t(16) << 20); }
+        ~Budget() { detail::setMemoryBudget(detail::defaultMemoryBudget); }
+      } budget;
+      if(path == json)
+        CHECK(reader.memoryEstimate(path, r) > int64_t(16) << 20);
+      CHECK(!reader.read(path, r, progress, error));
+      INFO(error.toStdString());
+      CHECK(error.contains("once parsed"));
+      CHECK(error.contains("memory budget"));
+    }
+    error.clear();
+    auto t = reader.read(path, r, progress, error);
+    INFO(error.toStdString());
+    REQUIRE(t);
+    CHECK(t->rows == 1);
+  }
+}

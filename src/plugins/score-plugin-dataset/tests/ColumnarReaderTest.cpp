@@ -493,6 +493,43 @@ TEST_CASE("Parquet files of every codec, from pyarrow and polars", "[dataset][pa
   }
 }
 
+// The columns of a step that chooses a file come from the schema or the
+// footer, no row decoded: the same as those of the read, with every column,
+// some of them, and the time column read as a column.
+TEST_CASE("Feather and Parquet: the columns of the metadata are those read", "[dataset][arrow][parquet]")
+{
+  ArrowReader arrow;
+  ParquetReader parquet;
+  CHECK(arrow.columnsFromMetadata());
+  CHECK(parquet.columnsFromMetadata());
+  for(const char* f :
+      {"table_uncompressed.feather", "table_zstd.feather", "dictionary.feather",
+       "table.arrows", "pyarrow_snappy.parquet", "polars_zstd.parquet"})
+  {
+    DYNAMIC_SECTION(f)
+    {
+      const Reader& reader = QString{f}.endsWith(".parquet") ? static_cast<const Reader&>(parquet)
+                                                            : arrow;
+      QString error;
+      const auto probe = reader.probe(fixture(f), error);
+      REQUIRE(probe);
+      Recipe some = probe->suggested;
+      some.columns = {int(probe->names.size()) - 1};
+      Recipe atRate = probe->suggested;
+      atRate.order = RowOrder::RowNumber;
+      for(const Recipe& r : {probe->suggested, some, atRate})
+      {
+        const auto cols = readColumns(reader, fixture(f), r);
+        REQUIRE(cols);
+        Progress progress;
+        const auto t = reader.read(fixture(f), readRecipe(r), progress, error);
+        REQUIRE(t);
+        CHECK(sameColumnNames(*cols, t->columns));
+      }
+    }
+  }
+}
+
 TEST_CASE("Parquet recipe: columns, maximum rows, numbers as the time", "[dataset][parquet]")
 {
   ParquetReader reader;

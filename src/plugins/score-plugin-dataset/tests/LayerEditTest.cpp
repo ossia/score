@@ -1371,3 +1371,54 @@ TEST_CASE("Dataset layer edit: screenshots", "[dataset][layer][edit][shots]")
         .save(QStringLiteral("%1/node_editing.png").arg(dir));
   });
 }
+
+TEST_CASE(
+    "Dataset layer edit: integers kept exactly are deleted, cut and filled",
+    "[dataset][layer][edit][exact]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& app) {
+    auto* doc = score::test::new_document(app);
+    REQUIRE(doc);
+    Timeline tl{app, *doc};
+    TableBuilder b{1};
+    b.setName(0, "id");
+    for(int r = 0; r < 20; r++)
+    {
+      b.time(r * 500'000'000LL);
+      b.number(0, double(16777217 + 2 * r), true);
+      b.endRow();
+    }
+    tl.setTable(b.finalize());
+    const TablePtr original = tl.proc->table();
+    REQUIRE(original->columns[0].exact >= 0);
+    const auto exact = [&](int64_t r) { return *tl.proc->table()->exact(0, r); };
+
+    // Deleted: missing everywhere, also for what plays
+    tl.clickCell(2, 0);
+    const int before = tl.steps();
+    tl.key(Qt::Key_Delete);
+    REQUIRE(tl.steps() == before + 1);
+    CHECK(ossia::safe_isnan(tl.at(0, 2)));
+    CHECK(exact(2) == missingInteger);
+    CHECK(!tl.proc->table()->value(0, 2).valid());
+    CHECK(exact(1) == 16777219);
+    tl.doc.commandStack().undo();
+    CHECK(sameTable(tl.proc->table(), original));
+    CHECK(exact(2) == 16777221);
+
+    // Copied two rows down
+    tl.clickCell(1, 0);
+    tl.key(Qt::Key_C, Qt::ControlModifier);
+    tl.clickCell(3, 0);
+    tl.key(Qt::Key_V, Qt::ControlModifier);
+    CHECK(exact(3) == 16777219);
+
+    // Filled down
+    tl.clickCell(5, 0);
+    tl.clickCell(7, 0, Qt::ShiftModifier);
+    tl.key(Qt::Key_D, Qt::ControlModifier);
+    CHECK(exact(6) == exact(5));
+    CHECK(exact(7) == exact(5));
+    CHECK(exact(8) == 16777217 + 16);
+  });
+}

@@ -27,6 +27,7 @@ class QToolButton;
 
 namespace Dataset
 {
+class RowRangeEdit;
 class Segmented;
 class TimeScaleEdit;
 
@@ -37,7 +38,8 @@ class TimeScaleEdit;
  * - Source: the file as a chip with a menu (browse, reload, reveal), linked
  *   or embedded (Embed, one way); the table of a file of several (sheets,
  *   datasets, variables), each with what it holds; the time column, its
- *   unit, the order of the rows (RowOrder), and how long the rows last as
+ *   unit, the order of the rows (RowOrder), the rows played (the range, a
+ *   RowRangeEdit, as the editor's time range sets it), and how long they last as
  *   the import dialog asks it: the rate for rows at a rate, the time scale
  *   otherwise (the rate too for sample indices), what they last written
  *   next to it, and the box when it lasts otherwise, with "Resize the box".
@@ -53,7 +55,7 @@ class TimeScaleEdit;
  *
  * The widgets have object names ("source", "fileMenu", "browse", "reload",
  * "reveal", "reading", "storage", "embed", "part", "timing", "timeColumn",
- * "timeUnit", "rowOrder", "reverseRows", "rate", "rateResult", "scale" (a
+ * "timeUnit", "rowOrder", "reverseRows", "rows", "rate", "rateResult", "scale" (a
  * TimeScaleEdit), "scaleResult", "boxResult", "resizeBox", "interpolation", "missing",
  * "rowOutput", "timeOutput",
  * "rowIndexOutput", "maxEvents", "columnList", "columnListSearch",
@@ -105,13 +107,21 @@ private:
   void alignLabels();
   void probeFileColumns();
   void submitRecipe(Recipe r);
+  //! The columns of the process's file read with @p r, read on a worker;
+  //! then @p then, if the process still reads that file as when asked and
+  //! nothing was asked since. Embedded, nothing is read: at once, nullopt.
+  void withColumns(
+      const Recipe& r, std::function<void(const std::optional<ColumnList>&)> then);
   //! Reads @p part of the file, with the settings its probe suggests, as
   //! one step once the probe is back on a worker.
   void choosePart(const QString& part);
   //! The process reads @p path (@p source in the document) with @p r, as
   //! one step. Embedded, it asks whether to embed the new file too; @p size:
   //! its memory estimate, over the budget it is linked.
-  void applyFile(const QString& path, const QString& source, Recipe r, int64_t size);
+  //! @p columns: those of the file read with @p r (readColumns()).
+  void applyFile(
+      const QString& path, const QString& source, Recipe r, int64_t size,
+      const std::optional<ColumnList>& columns);
   void submitColumns();
   void updateGroupButtons();
   //! The columns selected in the list, by index in the table
@@ -148,6 +158,9 @@ private:
   //! The file chosen whose probe is in flight; empty: none
   QString m_choosing;
   uint64_t m_chooseToken{};
+  //! The columns read for a recipe or an order chosen: a newer one makes
+  //! them stale
+  uint64_t m_columnsToken{};
 
   QToolButton* m_source{};
   QAction* m_browse{};
@@ -163,6 +176,7 @@ private:
   QComboBox* m_timeUnit{};
   QComboBox* m_rowOrder{};
   QCheckBox* m_reverseRows{};
+  RowRangeEdit* m_rowRange{};
   QDoubleSpinBox* m_rate{};
   QWidget* m_rateRow{};
   QLabel* m_rateResult{};
@@ -193,6 +207,10 @@ private:
   QWidget* m_tooLarge{};
   QLabel* m_tooLargeText{};
   QPushButton* m_loadWhole{};
+  //! The file read has other columns than the outlets are made of
+  QWidget* m_columnChange{};
+  QLabel* m_columnChangeText{};
+  QPushButton* m_updateColumns{};
   WorkerReplies m_replies{this};
 };
 

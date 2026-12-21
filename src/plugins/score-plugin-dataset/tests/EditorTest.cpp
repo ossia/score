@@ -34,6 +34,7 @@
 #include <QToolButton>
 
 #include <Dataset/Commands/Commands.hpp>
+#include <Dataset/DataView.hpp>
 #include <Dataset/Editor.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Segmented.hpp>
@@ -1707,6 +1708,246 @@ TEST_CASE("Dataset editor: the time-range chip's close mark reads on the chip", 
     const QColor fill = none.pixelColor(int(mark.left()) - 3, chip.height() / 2);
     for(int x = int(mark.left()); x <= int(mark.right()); x++)
       CHECK(none.pixelColor(x, int(mark.center().y())) == fill);
+  });
+}
+
+TEST_CASE(
+    "Dataset editor: the filter finds the numbers the grid shows",
+    "[dataset][editor][filter]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    TableBuilder b{2};
+    b.setName(0, "temp");
+    b.setName(1, "id");
+    const double temps[]{0.1, 0.2, 0.7};
+    for(int r = 0; r < 3; r++)
+    {
+      b.number(0, temps[r], false);
+      b.number(1, double(16777216 + r), true);
+      b.endRow();
+    }
+    const auto t = b.finalize();
+    REQUIRE(t->columns[1].exact >= 0);
+    const auto rows = [&](const char* text) {
+      QString error;
+      auto f = parseFilter(*t, text, error);
+      REQUIRE(f);
+      return filterRows(*t, *f);
+    };
+    using V = std::vector<int64_t>;
+    CHECK(rows("temp == 0.1") == V{0});
+    CHECK(rows("temp != 0.1") == V{1, 2});
+    CHECK(rows("temp <= 0.1") == V{0});
+    CHECK(rows("temp > 0.1") == V{1, 2});
+    CHECK(rows("temp >= 0.7") == V{2});
+    CHECK(rows("temp < 0.7") == V{0, 1});
+    // Integers float32 does not hold
+    CHECK(rows("id == 16777217") == V{1});
+    CHECK(rows("id > 16777216") == V{1, 2});
+    CHECK(rows("id != 16777217") == V{0, 2});
+  });
+}
+
+TEST_CASE(
+    "Dataset cells: integers copied and pasted stay exact", "[dataset][editor][edit]")
+{
+  run_in_app([](const score::GUIApplicationContext&) {
+    TableBuilder b{1};
+    b.setName(0, "ms");
+    const int64_t values[]{1700000000123, 5, 16777217};
+    for(int64_t v : values)
+    {
+      b.number(0, double(v), true);
+      b.endRow();
+    }
+    const auto t = b.finalize();
+    REQUIRE(t->columns[0].exact >= 0);
+    const std::pair<int, int> source[]{{0, -1}};
+    std::unique_ptr<QMimeData> mime{cellsMimeData(*t, source, 0, 2)};
+    const auto cells = clipboardCells(mime.get());
+    REQUIRE(cells);
+    REQUIRE(cells->exact);
+    REQUIRE(cells->values.size() == 3);
+    for(int r = 0; r < 3; r++)
+    {
+      QString error;
+      const auto c = cellFromValue(*t, 0, cells->values[r][0], error, cells->integer(r, 0));
+      INFO(error.toStdString());
+      REQUIRE(c);
+      CHECK(c->integers == std::vector<int64_t>{values[r]});
+      CHECK(c->floats == std::vector<float>{float(values[r])});
+    }
+  });
+}
+
+TEST_CASE("Dataset editor: opened before the file is read, its card fills", "[dataset][editor][card]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = addDataset(*doc);
+    data.setStorage(StorageMode::Embedded);
+    Editor editor{data, doc->context(), nullptr};
+    auto* type = editor.findChild<QLabel*>("cardType");
+    auto* box = editor.findChild<QComboBox*>("cardColumn");
+    REQUIRE(type);
+    REQUIRE(box);
+    CHECK(type->text().isEmpty());
+    data.setTable(makeTable());
+    CHECK(box->currentText() == "speed");
+    CHECK(editor.cardColumn() == 0);
+    CHECK(type->text() == "float");
+
+    // Fewer columns than the one shown: a column that is there
+    editor.setCardColumn(3);
+    REQUIRE(type->text() == "string");
+    TableBuilder b{1};
+    b.setName(0, "only");
+    b.number(0, 1., true);
+    b.endRow();
+    data.setTable(b.finalize());
+    CHECK(editor.cardColumn() == 0);
+    CHECK(box->currentText() == "only");
+    CHECK(type->text() == "int");
+  });
+}
+
+TEST_CASE(
+    "Dataset editor: the file's unit is that of the file there", "[dataset][editor][card][units]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString a = canonical(dir.path()) + "/a.csv", b = canonical(dir.path()) + "/b.csv";
+    write_file(a, "t,speed (m/s)\n0,1\n1,2\n");
+    write_file(b, "t,speed (mph)\n0,1\n1,2\n");
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = addDataset(*doc);
+    Recipe r;
+    r.format = "csv";
+    r.timeColumn = 0;
+    CommandDispatcher<> disp{doc->context().commandStack};
+    const auto loaded = [&] {
+      return waitFor([&] { return data.status() == ProcessModel::Status::Ready; });
+    };
+    disp.submit(new SetRecipe{data, r});
+    disp.submit(new SetSource{data, a});
+    REQUIRE(loaded());
+    disp.submit(new SetColumnUnit{data, "speed", std::string{"km/h"}});
+    REQUIRE(data.readUnit(0) == "m/s");
+    disp.submit(new SetSource{data, b});
+    REQUIRE(loaded());
+    CHECK(data.table()->columns[0].unit == "km/h");
+    CHECK(data.readUnit(0) == "mph");
+    CHECK(data.tableAsRead()->columns[0].unit == "mph");
+    doc->commandStack().undo();
+    REQUIRE(loaded());
+    CHECK(data.readUnit(0) == "m/s");
+
+    // Embedded with a unit given, another file, undone: the embedded one's
+    disp.submit(new SetStorage{data, StorageMode::Embedded});
+    CHECK(data.readUnit(0) == "m/s");
+    changeFile(data, doc->context(), b, r, true, nullptr, nullptr, nullptr, nullptr);
+    REQUIRE(loaded());
+    CHECK(data.readUnit(0) == "mph");
+    doc->commandStack().undo();
+    CHECK(data.table()->columns[0].unit == "km/h");
+    CHECK(data.readUnit(0) == "m/s");
+  });
+}
+
+TEST_CASE(
+    "Dataset editor: a first integer beyond float32 undone leaves the column as it was",
+    "[dataset][editor][edit]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    TableBuilder b{1};
+    b.setName(0, "id");
+    for(int r = 0; r < 5; r++)
+    {
+      b.time(int64_t(r) * 100'000'000);
+      b.number(0, r, true);
+      b.endRow();
+    }
+    auto& data = embedded(*doc, b.finalize());
+    const Table original = *data.table();
+    REQUIRE(original.columns[0].exact < 0);
+    Editor editor{data, doc->context(), nullptr};
+    REQUIRE(editor.tableModel().setData(
+        editor.tableModel().index(2, 1), "16777217", Qt::EditRole));
+    REQUIRE(data.table()->columns[0].exact >= 0);
+    const Table edited = *data.table();
+    doc->commandStack().undo();
+    CHECK(sameContents(original, *data.table()));
+    doc->commandStack().redo();
+    CHECK(sameContents(edited, *data.table()));
+  });
+}
+
+TEST_CASE(
+    "Dataset editor: a unit edited is the one the outlet says",
+    "[dataset][editor][card][units]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& data = embedded(*doc, makeTable());
+    REQUIRE(data.outlets().size() > 0);
+    REQUIRE(data.outlets()[0]->description().contains("m/s"));
+    CommandDispatcher<> disp{doc->context().commandStack};
+    disp.submit(new SetColumnUnit{data, "speed", std::string{"km/h"}});
+    CHECK(data.outlets()[0]->description().contains("km/h"));
+    doc->commandStack().undo();
+    CHECK(data.outlets()[0]->description().contains("m/s"));
+  });
+}
+
+TEST_CASE("Dataset editor: the card's chart has the colour of its lane", "[dataset][editor][card]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    TableBuilder b{4};
+    const char* names[]{"pos_x", "pos_y", "pos_z", "speed"};
+    for(int c = 0; c < 4; c++)
+      b.setName(c, names[c]);
+    for(int r = 0; r < 100; r++)
+    {
+      b.time(int64_t(r) * 100'000'000);
+      for(int c = 0; c < 4; c++)
+        b.number(c, (r * (c + 3)) % 17, false);
+      b.endRow();
+    }
+    auto& data = embedded(*doc, b.finalize());
+    Editor editor{data, doc->context(), nullptr};
+    editor.resize(1200, 800);
+    editor.show();
+    editor.setCardColumn(3);
+    auto* chart = editor.findChild<QWidget*>("cardChart");
+    REQUIRE(chart);
+    DataView v;
+    DataView::Source src;
+    src.table = data.table();
+    src.columns = {0, 1, 2, 3};
+    v.build(src);
+    const auto drawnIn = [&](QColor c) {
+      const QImage img = chart->grab().toImage();
+      int n = 0;
+      for(int y = 0; y < img.height(); y++)
+        for(int x = 0; x < img.width(); x++)
+        {
+          const QColor p = img.pixelColor(x, y);
+          n += std::abs(p.hslHue() - c.hslHue()) < 12 && p.hslSaturation() > 40;
+        }
+      return n;
+    };
+    CHECK(drawnIn(v.color(3)) > 20);
+    // Grouped, "speed" is the second lane
+    data.setGroups(suggestGroups(data.table()->columns));
+    CHECK(drawnIn(v.color(1)) > 20);
   });
 }
 

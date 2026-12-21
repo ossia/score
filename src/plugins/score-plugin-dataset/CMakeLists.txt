@@ -32,6 +32,7 @@ set(HDRS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Executor.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Segmented.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/TimeScaleEdit.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/RowRangeEdit.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ImportDialog.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DropHandler.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DataView.hpp"
@@ -75,6 +76,7 @@ set(SRCS
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Executor.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/Segmented.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/TimeScaleEdit.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/RowRangeEdit.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/ImportDialog.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DropHandler.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/Dataset/DataView.cpp"
@@ -402,6 +404,15 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     SOURCES tests/SettingsTest.cpp
     PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
   target_include_directories(score_plugin_dataset_settings_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
+  # A document whose Dataset changed files, restored after a crash: the steps
+  # replayed give the outlets and cables they made, before any read ends.
+  score_add_test(score_plugin_dataset_restore_test
+    APP
+    SOURCES tests/RestoreTest.cpp
+    PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
+  target_include_directories(score_plugin_dataset_restore_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 
   # The columns made automations in the interval of the process: where the

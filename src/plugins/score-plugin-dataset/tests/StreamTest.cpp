@@ -2515,6 +2515,53 @@ TEST_CASE(
   check({{16777217., 16777219.}, {16777221., 18446744073709551615.}}, false);
 }
 
+// A file played from disk with a row range (the rows chosen at import): the
+// node plays rows 1000 to 1999 only, the first of them at the start, each at
+// its time from it, as it does for a table in memory.
+TEST_CASE("Dataset stream: a row range plays its rows only", "[dataset][stream][range]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-stream-XXXXXX")};
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("range.csv"));
+  {
+    std::ofstream f{path.toStdString(), std::ios::binary};
+    f << "time,x,n\n";
+    for(int r = 0; r < 5000; r++)
+      f << r << ',' << r << ".5," << r << '\n';
+  }
+  CSVReader reader;
+  Progress p;
+  QString error;
+  auto s = reader.openStream(path, csvRecipe(), p, error);
+  INFO(error.toStdString());
+  REQUIRE(s);
+  REQUIRE(s->schema.rows == 5000);
+  auto w = StreamWindow::create(s, 256);
+  const std::vector<NodeOutput> outs{{NodeOutput::Column, 0}, {NodeOutput::Column, 1}};
+  auto n = std::make_shared<dataset_node>(
+      nullptr, outs, Timing::Internal, RowRange{1000, 1999}, NodeParams{}, 1.f, false,
+      bufferSize, w);
+  Fixture f;
+  std::vector<std::pair<int64_t, int64_t>> played; // row, sample
+  // 1000 rows 1 ms apart and a little more: 48000 samples
+  for(int64_t at = 0; at < 49'000; at += bufferSize)
+  {
+    const int64_t row = std::min<int64_t>(1999, 1000 + (at + bufferSize) / samplesPerRow + 1);
+    REQUIRE(waitForRow(*w, row, 10000));
+    Fixture::clear(*n);
+    f.run(*n, Fixture::tick(at, at + bufferSize));
+    for(const auto& v : Fixture::out(*n, 1))
+      played.emplace_back(ossia::convert<int>(v.value), at + v.timestamp);
+  }
+  REQUIRE(played.size() == 1000);
+  for(int64_t k = 0; k < 1000; k++)
+  {
+    INFO(k);
+    CHECK(played[k].first == 1000 + k);
+    CHECK(played[k].second == k * samplesPerRow);
+  }
+}
+
 #if defined(SCORE_DATASET_PARQUET)
 namespace
 {

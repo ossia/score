@@ -27,6 +27,7 @@
 #include <Dataset/Model.hpp>
 #include <Dataset/Reader.hpp>
 #include <Dataset/Settings/Model.hpp>
+#include <Dataset/Stream.hpp>
 
 namespace Dataset
 {
@@ -56,6 +57,8 @@ struct Import
   std::optional<int64_t> span;
   //! The dialog read the rows for it, rather than estimating it
   bool spanRead{};
+  //! The rows imported: the process's range
+  RowRange range;
 };
 
 //! Who chooses the storage of a dropped file
@@ -158,7 +161,7 @@ std::optional<Import> chooseImport(
     Import res{
         dialog.recipe(), storage != StorageChoice::Linked && dialog.embed(), dialog.groups(),
         true, dialog.timeScale(), dialog.interpolation(), dialog.firstTime(),
-        dialog.importedSpan(), !dialog.summary().secondsEstimated};
+        dialog.importedSpan(), !dialog.summary().secondsEstimated, dialog.rowRange()};
     if(storage == StorageChoice::Drop && dialog.rememberStorage())
       settings.setDropStorage(
           res.embed ? Settings::DropStorages{}.embed : Settings::DropStorages{}.reference);
@@ -233,7 +236,7 @@ void DropHandler::dropPath(
   if(!import)
     return;
   [[maybe_unused]] auto& [recipe, embed, groups, dialog, chosenScale, interpolation, first,
-                          shownSpan, spanRead]
+                          shownSpan, spanRead, range]
       = *import;
   const TimeScale scale = chosenScale.value_or(TimeScale{});
 
@@ -243,20 +246,53 @@ void DropHandler::dropPath(
   {
     int64_t size{};
     std::optional<int64_t> span;
+    //! Where the rows of the range start and how long they last
+    std::optional<int64_t> first, rangeSpan;
+    //! What the outlets are made of, with the command that sets the file
+    std::optional<ColumnList> columns;
   };
-  const auto m = onWorker(file, [reader, file, recipe = recipe, sized = embed] {
+  const int64_t budget = ctx.app.settings<Settings::Model>().memoryBudgetBytes();
+  // Some rows, which the dialog did not read: their times are, for the box
+  const bool measured = range != RowRange{} && !spanRead;
+  const auto m = onWorker(
+      file, [reader, file, recipe = recipe, sized = embed, measured, range = range, budget] {
     Measures m;
     const Recipe read = readRecipe(recipe);
     if(sized)
       m.size = reader->memoryEstimate(file, read);
     m.span = reader->timeSpan(file, read);
+    m.columns = readColumns(*reader, file, recipe);
+    if(measured)
+    {
+      // One column, besides the times
+      Recipe one = recipe;
+      one.columns = {one.timeColumn == 0 ? 1 : 0};
+      one = readRecipe(one);
+      Progress progress;
+      QString error;
+      TablePtr table;
+      StreamPtr stream;
+      if(reader->memoryEstimate(file, one) <= budget)
+        table = reader->read(file, one, progress, error);
+      else
+        stream = reader->openStream(file, one, progress, error);
+      if(table || stream)
+      {
+        const Rows rows = table ? Rows{*table} : stream->rows(nullptr, 0);
+        if(const auto s = Playback::computeSpan(rows, range); !s.empty())
+        {
+          m.rangeSpan = s.dataNs;
+          if(!rows.time.empty())
+            m.first = rows.time[s.first];
+        }
+      }
+    }
     return m;
   });
 
   // Too large for the document: linked, and played from the file
   if(embed)
   {
-    const int64_t budget = ctx.app.settings<Settings::Model>().memoryBudgetBytes();
     if(m.size > budget)
     {
       embed = false;
@@ -274,9 +310,13 @@ void DropHandler::dropPath(
   // it, as it follows the box.
   // The span the dialog read from the rows is the one it showed, and exact:
   // the file's own can be its first and last rows only, as for a CSV file
-  // not in time order.
-  const auto span
-      = (shownSpan && spanRead) || !(m.span && *m.span > 0) ? shownSpan : m.span;
+  // not in time order. Some rows only: those the dialog showed.
+  if(m.first)
+    first = m.first;
+  const auto span = m.rangeSpan ? m.rangeSpan
+                    : (shownSpan && spanRead) || range != RowRange{} || !(m.span && *m.span > 0)
+                        ? shownSpan
+                        : m.span;
   if(span && *span > 0)
   {
     // Months or years on the calendar: as long as those from its first date
@@ -285,15 +325,18 @@ void DropHandler::dropPath(
   }
 
   drop.setup = [source = score::relativizeFilePath(file, ctx), recipe, embed, groups,
-                scale, interpolation](Process::ProcessModel& p, score::Dispatcher& disp) {
+                scale, interpolation, range,
+                columns = m.columns](Process::ProcessModel& p, score::Dispatcher& disp) {
     auto& proc = static_cast<ProcessModel&>(p);
     if(scale != proc.timeScale())
       disp.submit(new SetTimeScale{proc, scale});
+    if(range != proc.range())
+      disp.submit(new SetRange{proc, range});
     if(interpolation && *interpolation != proc.interpolation())
       disp.submit(new SetInterpolation{proc, *interpolation});
     // The recipe first: the source starts the read, with it
     disp.submit(new SetRecipe{proc, recipe});
-    disp.submit(new SetSource{proc, source});
+    disp.submit(new SetSource{proc, source, columns});
     if(!groups.empty())
       disp.submit(new SetGroups{proc, groups, score::IDocument::documentContext(proc)});
     // Keeps the read in flight: the table it gives is the one embedded
@@ -358,13 +401,21 @@ void NodeDropHandler::drop(
       }
     }
   }
-  // The groups, scale and interpolation taken in the dialog, in the same
-  // step, in place of the process's; otherwise those stay, as when the file
-  // is chosen in the editor
+  // What the outlets are made of, with the command
+  auto columns
+      = onWorker(path.absolute, [reader, file = path.absolute, r = import->recipe] {
+    return readColumns(*reader, file, r);
+  });
+  if(!proc)
+    return;
+  // The groups, scale, interpolation and rows taken in the dialog, in the
+  // same step, in place of the process's; otherwise those stay, as when the
+  // file is chosen in the editor
   changeFile(
       *proc, ctx, path.relative, import->recipe, embed,
       import->groups.empty() ? nullptr : &import->groups,
       import->scale ? &*import->scale : nullptr,
-      import->interpolation ? &*import->interpolation : nullptr);
+      import->interpolation ? &*import->interpolation : nullptr,
+      import->dialog ? &import->range : nullptr, columnsRead(columns));
 }
 }

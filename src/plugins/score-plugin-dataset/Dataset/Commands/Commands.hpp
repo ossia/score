@@ -46,11 +46,13 @@ namespace Dataset
 {
 inline void writeOutlets(DataStreamInput& s, const SavedOutlets& o)
 {
-  s << o.ports << o.ids << o.descriptions << o.units << o.cables;
+  s << o.ports << o.ids << o.descriptions << o.units << o.cables << o.columns
+    << o.columnsKnown;
 }
 inline void readOutlets(DataStreamOutput& s, SavedOutlets& o)
 {
-  s >> o.ports >> o.ids >> o.descriptions >> o.units >> o.cables;
+  s >> o.ports >> o.ids >> o.descriptions >> o.units >> o.cables >> o.columns
+      >> o.columnsKnown;
 }
 
 /**
@@ -83,14 +85,30 @@ void restoreOutletsAndCables(
   Dataflow::notifyAddedCables(cables, ctx);
 }
 
+//! The columns of a file read in a step, when known before it (readColumns()
+//! on a worker): nullopt inside when it is not read or cannot be. The step
+//! reads them itself when not given.
+using ColumnsRead = std::optional<std::optional<ColumnList>>;
+inline ColumnsRead columnsRead(const std::optional<ColumnList>& c)
+{
+  return ColumnsRead{std::in_place, c};
+}
+
+//! The columns of the file @p p reads with @p source and @p r, when it is
+//! read (linked): from a bounded read on this thread. nullopt otherwise.
+SCORE_PLUGIN_DATASET_EXPORT
+std::optional<ColumnList>
+columnsToRead(const ProcessModel& p, const QString& source, const Recipe& r);
+
 /**
  * @brief A property that makes the file be read again: the file, how it is
  * read.
  *
- * The outlets come with the table read, after the command: an outlet of a
- * column the file no longer has goes then, with its cables. Undone, the
- * outlets and cables as they were come back at once, whatever is read
- * meanwhile (restoreOutletsAndCables).
+ * Made with the columns the file then has: the outlets of those columns are
+ * planned then, and both ways the outlets and cables of that side come back
+ * at once (restoreOutletsAndCables), whatever is read meanwhile. The read
+ * only gives the data; one of other columns changes no outlet
+ * (ProcessModel::expectedColumns()).
  */
 template <typename Property_T>
 class SetReadProperty : public score::Command
@@ -99,11 +117,24 @@ public:
   using param_type = typename Property_T::param_type;
 
   SetReadProperty() = default;
-  SetReadProperty(const ProcessModel& p, param_type v)
+  //! @p columns: those of the file read after it; nullopt: not known, the
+  //! outlets stay.
+  SetReadProperty(
+      const ProcessModel& p, param_type v, const std::optional<ColumnList>& columns)
       : m_path{p}
       , m_old{(p.*Property_T::get)()}
       , m_new{std::move(v)}
       , m_outlets{p.saveOutlets()}
+      , m_next{columns ? p.planOutlets(*columns) : keep(m_outlets)}
+  {
+  }
+  //! @p next: the outlets after it, planned (ProcessModel::planOutlets())
+  SetReadProperty(const ProcessModel& p, param_type v, SavedOutlets next)
+      : m_path{p}
+      , m_old{(p.*Property_T::get)()}
+      , m_new{std::move(v)}
+      , m_outlets{p.saveOutlets()}
+      , m_next{std::move(next)}
   {
   }
 
@@ -115,24 +146,33 @@ public:
   void redo(const score::DocumentContext& ctx) const final override
   {
     auto& p = m_path.find(ctx);
-    (p.*Property_T::set)(m_new);
+    restoreOutletsAndCables(p, m_next, ctx, [&] { (p.*Property_T::set)(m_new); });
   }
 
 private:
+  //! The outlets as they are, of the columns there, now said
+  static SavedOutlets keep(SavedOutlets o)
+  {
+    o.columnsKnown = true;
+    return o;
+  }
   void serializeImpl(DataStreamInput& s) const final override
   {
     s << m_path << m_old << m_new;
     writeOutlets(s, m_outlets);
+    writeOutlets(s, m_next);
   }
   void deserializeImpl(DataStreamOutput& s) final override
   {
     s >> m_path >> m_old >> m_new;
     readOutlets(s, m_outlets);
+    readOutlets(s, m_next);
   }
 
   Path<ProcessModel> m_path;
   param_type m_old, m_new;
-  SavedOutlets m_outlets;
+  //! Before, and after
+  SavedOutlets m_outlets, m_next;
 };
 
 class SCORE_PLUGIN_DATASET_EXPORT SetSource final
@@ -141,6 +181,11 @@ class SCORE_PLUGIN_DATASET_EXPORT SetSource final
   SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetSource, "Set data file")
 public:
   using SetReadProperty::SetReadProperty;
+  //! The columns read now, on this thread (columnsToRead())
+  SetSource(const ProcessModel& p, const QString& s)
+      : SetReadProperty{p, s, columnsToRead(p, s, p.recipe())}
+  {
+  }
 };
 
 class SCORE_PLUGIN_DATASET_EXPORT SetRecipe final
@@ -149,6 +194,35 @@ class SCORE_PLUGIN_DATASET_EXPORT SetRecipe final
   SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), SetRecipe, "Set import settings")
 public:
   using SetReadProperty::SetReadProperty;
+  //! The columns read now, on this thread (columnsToRead())
+  SetRecipe(const ProcessModel& p, const Recipe& r)
+      : SetReadProperty{p, r, columnsToRead(p, p.source(), r)}
+  {
+  }
+};
+
+/**
+ * @brief The outlets made of the columns of the file as last read
+ * (ProcessModel::changedColumns()): the outlets of columns it no longer has
+ * go, with their cables; those of its new columns come.
+ */
+class SCORE_PLUGIN_DATASET_EXPORT UpdateColumns final : public score::Command
+{
+  SCORE_COMMAND_DECL(
+      Dataset::CommandFactoryName(), UpdateColumns, "Update outlets to the file")
+public:
+  UpdateColumns(const ProcessModel& p, const ColumnList& columns);
+  ~UpdateColumns() override;
+
+  void undo(const score::DocumentContext& ctx) const override;
+  void redo(const score::DocumentContext& ctx) const override;
+
+private:
+  void serializeImpl(DataStreamInput& s) const override;
+  void deserializeImpl(DataStreamOutput& s) override;
+
+  Path<ProcessModel> m_path;
+  SavedOutlets m_old, m_new;
 };
 
 /**
@@ -330,10 +404,12 @@ class ChangeTable final : public score::AggregateCommand
   SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), ChangeTable, "Choose table")
 };
 
-//! Submits ChangeTable: @p p reads @p r, whose part differs.
+//! Submits ChangeTable: @p p reads @p r, whose part differs. @p columns:
+//! those of the file read with @p r (readColumns()); not given, read now.
 SCORE_PLUGIN_DATASET_EXPORT
 void changeTable(
-    const ProcessModel& p, const score::DocumentContext& ctx, const Recipe& r);
+    const ProcessModel& p, const score::DocumentContext& ctx, const Recipe& r,
+    const ColumnsRead& columns = std::nullopt);
 
 //! The order of the rows (RowOrder) as one step: the recipe, and under
 //! RowNumber the time column among the columns chosen when they are chosen
@@ -343,24 +419,33 @@ class ChangeRowOrder final : public score::AggregateCommand
   SCORE_COMMAND_DECL(Dataset::CommandFactoryName(), ChangeRowOrder, "Set row order")
 };
 
+//! The recipe of @p p with the rows in @p order
+SCORE_PLUGIN_DATASET_EXPORT
+Recipe withRowOrder(const ProcessModel& p, RowOrder order);
+
 //! Submits ChangeRowOrder for @p order. @p timeColumnName: the name of the
 //! time column of the file, which a selection of columns gets under RowNumber;
-//! empty when not known.
+//! empty when not known. @p columns: those of the file read in that order
+//! (withRowOrder()); not given, read now.
 SCORE_PLUGIN_DATASET_EXPORT
 void changeRowOrder(
     const ProcessModel& p, const score::DocumentContext& ctx, RowOrder order,
-    const std::string& timeColumnName);
+    const std::string& timeColumnName,
+    const ColumnsRead& columns = std::nullopt);
 
 //! Another file for @p p, read with @p r, as one ChangeFile step: with
-//! @p groups in place of the process's when given, and so @p scale and
-//! @p interpolation (those of an import dialog). An embedded process embeds
+//! @p groups in place of the process's when given, and so @p scale,
+//! @p interpolation and the rows @p range (those of an import dialog). An embedded process embeds
 //! the new file too when @p embed, else it is linked; a linked one stays
-//! linked.
+//! linked. @p columns: those of the file read with @p r (readColumns());
+//! not given, read now.
 SCORE_PLUGIN_DATASET_EXPORT
 void changeFile(
     const ProcessModel& p, const score::DocumentContext& ctx, const QString& source,
     const Recipe& r, bool embed, const ColumnGroups* groups = nullptr,
-    const TimeScale* scale = nullptr, const Interpolation* interpolation = nullptr);
+    const TimeScale* scale = nullptr, const Interpolation* interpolation = nullptr,
+    const RowRange* range = nullptr,
+    const ColumnsRead& columns = std::nullopt);
 
 /**
  * @brief A property that decides the outlets: columns, row output, flags.

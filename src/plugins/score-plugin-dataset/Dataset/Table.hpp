@@ -57,6 +57,13 @@ struct ColumnInfo
   bool operator==(const ColumnInfo&) const noexcept = default;
 };
 
+//! The columns of a table, in order
+using ColumnList = std::vector<ColumnInfo>;
+
+//! The same column names in the same order: the same outlets
+SCORE_PLUGIN_DATASET_EXPORT
+bool sameColumnNames(const ColumnList& a, const ColumnList& b) noexcept;
+
 /**
  * @brief A block of a table shared between the tables made from one another.
  *
@@ -451,6 +458,14 @@ inline void resizeMissing(std::vector<float>& v, std::size_t size)
 //! so a NaN equals the same NaN.
 SCORE_PLUGIN_DATASET_EXPORT
 bool sameContents(const Table& lhs, const Table& rhs) noexcept;
+
+/**
+ * @brief @p t made of the columns @p cols, found by name: each column of
+ * @p t keeps its cells, shared, and a column @p t lacks has no value in any
+ * row. The columns of @p t not in @p cols are left out.
+ */
+SCORE_PLUGIN_DATASET_EXPORT
+TablePtr conformTable(const TablePtr& t, const ColumnList& cols);
 
 //! The floats of a numeric cell as a value of the column's type; none when
 //! they are all NaN. Allocates only for LIST.
