@@ -2789,7 +2789,7 @@ score_add_test(test_unit_vector_domain_scalar
   SOURCES VectorDomainScalarTest.cpp)
 if(TARGET score_plugin_avnd)
   score_add_test(test_unit_csv_player
-    SOURCES CsvPlayerTest.cpp
+    SOURCES CsvPlayerTest.cpp CsvReaderTest.cpp
     APP
     PLUGINS score_plugin_avnd score_lib_process)
   target_include_directories(test_unit_csv_player PRIVATE
