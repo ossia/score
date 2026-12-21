@@ -2586,6 +2586,13 @@ score_add_test(test_integration_transport_clock
   GUI
   PLUGINS score_plugin_scenario score_lib_process)
 
+# The canvas' items laid out again for the skin chosen while score runs
+score_add_test(test_integration_skin_switch_canvas
+  SOURCES SkinSwitchCanvasTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process score_plugin_avnd)
+
+
 # The canvas' text keeps its spacing when it zooms
 score_add_test(test_integration_canvas_fonts_zoom
   SOURCES CanvasFontsZoomTest.cpp
