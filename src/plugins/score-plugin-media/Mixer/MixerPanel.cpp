@@ -14,6 +14,7 @@
 #include <score/model/Skin.hpp>
 #include <score/selection/SelectionDispatcher.hpp>
 #include <score/tools/Bind.hpp>
+#include <score/widgets/ApplicationStyle.hpp>
 #include <score/widgets/ClearLayout.hpp>
 #include <score/widgets/DoubleSlider.hpp>
 #include <score/widgets/HelpInteraction.hpp>
@@ -29,6 +30,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QToolButton>
 #include <qlabel.h>
@@ -280,6 +282,19 @@ private:
   const Scenario::IntervalModel* m_model{};
 };
 
+//! The mixer's tabs on a band as tall as the panes' titles
+class MixerTabBar final : public QTabBar
+{
+public:
+  using QTabBar::QTabBar;
+  QSize tabSizeHint(int index) const override
+  {
+    QSize sz = QTabBar::tabSizeHint(index);
+    sz.setHeight(std::max(sz.height(), score::headerHeight()));
+    return sz;
+  }
+};
+
 class MixerPanel final : public QTabWidget
 {
 public:
@@ -345,10 +360,14 @@ public:
       , m_busWidget{&m_busArea}
       , m_busLayout{&m_busWidget}
   {
+    // The tabs' band, then the strips: no frame of their own between them
+    setTabBar(new MixerTabBar{this});
+    setDocumentMode(true);
     auto setup_tab = [](auto& tab) {
       tab.setMinimumHeight(150);
       tab.setMinimumWidth(150);
       tab.setWidgetResizable(true);
+      tab.setFrameShape(QFrame::NoFrame);
     };
     this->addTab(&m_busArea, "Buses");
     m_busArea.setWidget(&m_busWidget);
@@ -526,7 +545,7 @@ const score::PanelStatus& PanelDelegate::defaultPanelStatus() const
       false,
       Qt::BottomDockWidgetArea,
       10,
-      QObject::tr("Audio"),
+      QObject::tr("Mixer"),
       "audio",
       QObject::tr("Ctrl+Shift+M")};
 
