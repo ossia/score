@@ -1208,15 +1208,16 @@ TEST_CASE("Dataset settings: one undo step per edit", "[dataset][settings]")
     {
       auto* rate = inspector.findChild<QDoubleSpinBox*>("rate");
       REQUIRE(rate);
-      // Times in a unit: no rate to ask, not even greyed
-      CHECK(rate->isHidden());
+      // Times in a unit: no rate to ask, not even greyed; it is in a row
+      // with what the rows last
+      CHECK(rate->parentWidget()->isHidden());
       oneStep(
           [&] {
         auto* unit = combo("timeUnit");
         unit->setCurrentIndex(unit->findData(int(TimeUnit::SampleIndex)));
       },
           [&] { return data.recipe().timeUnit == TimeUnit::SampleIndex; });
-      CHECK_FALSE(rate->isHidden());
+      CHECK_FALSE(rate->parentWidget()->isHidden());
       CHECK(rate->isEnabled());
       CHECK(rate->suffix().contains("samples"));
       waitLoaded(data);
@@ -1231,7 +1232,7 @@ TEST_CASE("Dataset settings: one undo step per edit", "[dataset][settings]")
       stack.undo();
       stack.undo();
       CHECK(data.recipe().timeUnit == TimeUnit::Milliseconds);
-      CHECK(rate->isHidden());
+      CHECK(rate->parentWidget()->isHidden());
       waitLoaded(data);
     }
 
@@ -1327,7 +1328,9 @@ TEST_CASE("Dataset settings: sections, the rate where it applies, a real column 
       REQUIRE(rate);
       REQUIRE(unit);
       REQUIRE(column);
-      const auto shown = [](QWidget* w) { return !w->isHidden(); };
+      // The rate is in a row with what the rows last
+      const auto shown
+          = [](QWidget* w) { return !w->isHidden() && !w->parentWidget()->isHidden(); };
       // Seconds
       CHECK(shown(unit));
       CHECK_FALSE(shown(rate));
@@ -2272,7 +2275,7 @@ TEST_CASE("Dataset settings: the order of the rows", "[dataset][settings][order]
     {
       QLabel* label{};
       for(auto* f : tabs.findChildren<QFormLayout*>())
-        if(auto* l = qobject_cast<QLabel*>(f->labelForField(rows)))
+        if(auto* l = qobject_cast<QLabel*>(f->labelForField(rows->parentWidget())))
           label = l;
       REQUIRE(label);
       CHECK(label->text() == "Order");
@@ -2642,11 +2645,11 @@ TEST_CASE("Dataset settings: the time scale and Resize the box", "[dataset][sett
         return QString{};
       };
       CHECK(label(tabs.findChild<QWidget*>("timeUnit")) == "Time unit");
-      CHECK(label(tabs.findChild<QWidget*>("scale")) == "Scale");
+      CHECK(label(tabs.findChild<QWidget*>("scale")->parentWidget()) == "Scale");
     }
 
-    // 1:1: the 10 s of the rows
-    CHECK(result->text().startsWith("Lasts 10 s at this scale"));
+    // 1:1: the 10 s of the rows, next to the scale
+    CHECK(result->text() == "10 s");
 
     // A number: one step when entered, however many steps the arrows took
     const int before = stack.currentIndex();
@@ -2656,7 +2659,7 @@ TEST_CASE("Dataset settings: the time scale and Resize the box", "[dataset][sett
     Q_EMIT score->editingFinished();
     CHECK(stack.currentIndex() == before + 1);
     CHECK(data.timeScale() == TimeScale{1, ScaleUnit::Second, 3, ScaleUnit::Second});
-    CHECK(result->text().startsWith("Lasts 30 s at this scale"));
+    CHECK(result->text() == "30 s");
     // Left again unchanged: no step
     Q_EMIT score->editingFinished();
     CHECK(stack.currentIndex() == before + 1);
@@ -2664,12 +2667,17 @@ TEST_CASE("Dataset settings: the time scale and Resize the box", "[dataset][sett
     scoreUnit->setCurrentIndex(scoreUnit->findData(int(ScaleUnit::Minute)));
     CHECK(stack.currentIndex() == before + 2);
     CHECK(data.timeScale() == TimeScale{1, ScaleUnit::Second, 3, ScaleUnit::Minute});
-    CHECK(result->text().startsWith("Lasts 30 min 0 s at this scale"));
+    CHECK(result->text() == "30 min 0 s");
     // The box did not follow
     const TimeVal box = itv->duration.defaultDuration();
     CHECK(box != TimeVal::fromMsecs(1'800'000.));
     CHECK(resize->isVisibleTo(&tabs));
-    CHECK(result->text().contains(", the box "));
+    // The box's own length, and how the rows play in it
+    auto* boxResult = tabs.findChild<QLabel*>("boxResult");
+    REQUIRE(boxResult);
+    CHECK(boxResult->isVisibleTo(&tabs));
+    CHECK(boxResult->text().startsWith("Box "));
+    CHECK(boxResult->toolTip().contains("follow the box"));
     tabs.resize(760, 360);
     screenshot(tabs, "source-scale");
 
@@ -2736,14 +2744,14 @@ TEST_CASE("Dataset settings: months on the calendar", "[dataset][settings][scale
     CHECK(calendar->isEnabled());
     CHECK(!calendar->isChecked());
     // 366 days of 2024, 30.44 days a month
-    CHECK(result->text().startsWith("Lasts 12.02 s at this scale"));
+    CHECK(result->text() == "12.02 s");
 
     const int before = stack.currentIndex();
     calendar->click();
     CHECK(stack.currentIndex() == before + 1);
     CHECK(data.timeScale().calendar);
     CHECK(data.calendar() == Calendar::Months);
-    CHECK(result->text().startsWith("Lasts 12 s at this scale"));
+    CHECK(result->text() == "12 s");
     stack.undo();
     CHECK(!data.timeScale().calendar);
     CHECK(!calendar->isChecked());
@@ -2766,6 +2774,62 @@ TEST_CASE("Dataset settings: months on the calendar", "[dataset][settings][scale
     CommandDispatcher<>{doc->context().commandStack}.submit(new SetRecipe{data, seconds});
     CHECK(!calendar->isEnabled());
     CHECK(data.calendar() == Calendar::None);
+  });
+}
+
+// Rows at a rate, as in the import dialog: the rate says how long they last,
+// written next to it; the scale is not offered, unless a document has one
+// other than 1:1, which is shown rather than hidden.
+TEST_CASE("Dataset settings: rows at a rate last what the rate says", "[dataset][settings][scale]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString file = canonical(dir.path()) + "/untimed.csv";
+    write_file(file, "x,y\n1,2\n2,3\n3,4\n4,5\n5,6\n");
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& stack = doc->commandStack();
+    auto& data = addDataset(*doc);
+    {
+      Recipe r;
+      r.format = "csv";
+      CommandDispatcher<> disp{doc->context().commandStack};
+      disp.submit(new SetRecipe{data, r});
+      disp.submit(new SetSource{data, file});
+      REQUIRE(waitFor([&] { return data.status() == ProcessModel::Status::Ready; }));
+    }
+    REQUIRE(data.recipe().timeColumn < 0);
+    SettingsTabs tabs{data, doc->context(), nullptr};
+    REQUIRE(waitFor([&] { return !tabs.busy(); }));
+    auto* rate = tabs.findChild<QDoubleSpinBox*>("rate");
+    auto* rateResult = tabs.findChild<QLabel*>("rateResult");
+    auto* scale = tabs.findChild<QWidget*>("scale");
+    REQUIRE(rate);
+    REQUIRE(rateResult);
+    REQUIRE(scale);
+    CHECK_FALSE(rate->parentWidget()->isHidden());
+    CHECK_FALSE(rateResult->isHidden());
+    CHECK(scale->parentWidget()->isHidden());
+    // 5 rows at 1 row/s: 4 s from the first to the last
+    CHECK(rateResult->text() == "4 s");
+
+    // 2 rows a second: one step, 2 s
+    const int before = stack.currentIndex();
+    rate->setValue(2.);
+    Q_EMIT rate->editingFinished();
+    CHECK(stack.currentIndex() == before + 1);
+    waitLoaded(data);
+    CHECK(rateResult->text() == "2 s");
+
+    // A scale from elsewhere: shown, as it changes what the rows last
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new SetTimeScale{data, TimeScale{1, ScaleUnit::Second, 2, ScaleUnit::Second}});
+    CHECK_FALSE(scale->parentWidget()->isHidden());
+    CHECK(rateResult->text() == "4 s");
+    stack.undo();
+    CHECK(scale->parentWidget()->isHidden());
+    CHECK(rateResult->text() == "2 s");
   });
 }
 

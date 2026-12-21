@@ -52,6 +52,24 @@ bool parseCellNumber(
   return parseNumber(tmp, v, integral);
 }
 
+//! A time, also with a decimal comma when the delimiter is not a comma, as
+//! parseCellNumber reads the other cells of such a file.
+std::optional<int64_t>
+parseCellTime(std::string_view f, char delim, TimeFormat format, std::string& tmp) noexcept
+{
+  if(auto t = parseTime(f, format))
+    return t;
+  if(delim == ',' || f.size() > 64)
+    return std::nullopt;
+  const auto comma = f.find(',');
+  if(comma == std::string_view::npos || f.find(',', comma + 1) != std::string_view::npos
+     || f.find('.') != std::string_view::npos)
+    return std::nullopt;
+  tmp.assign(f);
+  tmp[comma] = '.';
+  return parseTime(tmp, format);
+}
+
 struct Layout
 {
   char delimiter{','};
@@ -115,11 +133,13 @@ Layout analyze(std::string_view data, const Recipe* recipe)
       }
       else
       {
-        // A header has at least one cell that is not a number
+        // A header has at least one cell that is not a number nor a date
         double v{};
         bool integral{};
+        std::string tmp;
         l.header = std::any_of(fields.begin(), fields.end(), [&](std::string_view f) {
-          return !isMissingMarker(f) && !parseNumber(f, v, integral);
+          return !isMissingMarker(f) && !parseCellNumber(f, l.delimiter, v, integral, tmp)
+                 && !parseCellTime(f, l.delimiter, TimeFormat{}, tmp);
         });
       }
       if(l.header)
@@ -383,7 +403,9 @@ std::optional<Probe> CSVReader::probe(const QString& path, QString& error) const
       error = QObject::tr("Cannot open %1: %2").arg(path, f.errorString());
       return std::nullopt;
     }
-    const QByteArray head = f.read(probe_bytes);
+    // A few bytes more than the window: a longer file is then seen as one,
+    // and its last row in the window is not taken as whole
+    const QByteArray head = f.read(probe_bytes + 4);
     return probeData(std::string_view(head.constData(), head.size()), error);
   }
   catch(...)
@@ -404,7 +426,9 @@ CSVReader::reprobe(const QString& path, const Recipe& hint, QString& error) cons
       error = QObject::tr("Cannot open %1: %2").arg(path, f.errorString());
       return std::nullopt;
     }
-    const QByteArray head = f.read(probe_bytes);
+    // A few bytes more than the window: a longer file is then seen as one,
+    // and its last row in the window is not taken as whole
+    const QByteArray head = f.read(probe_bytes + 4);
     return probeData(std::string_view(head.constData(), head.size()), error, &hint);
   }
   catch(...)
@@ -509,12 +533,13 @@ CSVReader::timeRange(
   }
 
   std::optional<std::pair<int64_t, int64_t>> range;
+  std::string tmp;
   int64_t found = 0;
   while(found < limit && tok.next(fields))
   {
     if(tc >= std::ssize(fields))
       continue;
-    if(auto t = parseTime(fields[tc], TimeFormat::of(recipe)))
+    if(auto t = parseCellTime(fields[tc], delim, TimeFormat::of(recipe), tmp))
     {
       found++;
       if(range)
@@ -603,7 +628,8 @@ CSVReader::probeData(std::string_view data, QString& error, const Recipe* hint)
     cells.clear();
     cells.reserve(p.preview.size());
     for(const auto& row : p.preview)
-      cells.push_back(c < std::ssize(row) ? row[c] : std::string{});
+      cells.push_back(
+          c < std::ssize(row) ? previewCell(row[c], p.types[c]) : std::string{});
   };
   const auto header_of = [&](int c) -> std::string_view {
     return c < std::ssize(l.headerCells) ? l.headerCells[c] : p.names[c];
@@ -764,8 +790,9 @@ TablePtr CSVReader::readData(
 
     if(tc >= 0)
     {
-      auto t = tc < std::ssize(fields) ? parseTime(fields[tc], TimeFormat::of(recipe))
-                                        : std::nullopt;
+      auto t = tc < std::ssize(fields)
+                   ? parseCellTime(fields[tc], l.delimiter, TimeFormat::of(recipe), tmp)
+                   : std::nullopt;
       if(!t)
       {
         without_time++;
@@ -907,7 +934,7 @@ private:
         continue;
       if(timeColumn >= 0
          && !(timeColumn < std::ssize(fields)
-              && parseTime(fields[timeColumn], timeFormat)))
+              && parseCellTime(fields[timeColumn], delimiter, timeFormat, tmp)))
         continue;
       if(row++ < first)
         continue;
@@ -1092,8 +1119,9 @@ StreamPtr CSVReader::openStream(
 
       if(tc >= 0)
       {
-        auto t = tc < std::ssize(fields) ? parseTime(fields[tc], TimeFormat::of(recipe))
-                                          : std::nullopt;
+        auto t = tc < std::ssize(fields)
+                     ? parseCellTime(fields[tc], l.delimiter, TimeFormat::of(recipe), tmp)
+                     : std::nullopt;
         if(!t)
         {
           without_time++;

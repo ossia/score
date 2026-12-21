@@ -16,6 +16,7 @@
 #include <QDoubleSpinBox>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -33,6 +34,7 @@
 #include <QVBoxLayout>
 
 #include <Dataset/Model.hpp>
+#include <Dataset/Playback.hpp>
 #include <Dataset/Segmented.hpp>
 #include <Dataset/Settings/Model.hpp>
 #include <Dataset/TimeScaleEdit.hpp>
@@ -217,6 +219,9 @@ QString summarySeconds(double s)
 //! What the probes of the readers read at most: a preview shorter than both
 //! is the whole file
 constexpr int probeRows = 64;
+//! The most the dialog reads of a file, the time column and one other, to
+//! count its rows and know its times: at most the memory budget, too
+constexpr int64_t maxMeasuredBytes = int64_t(256) << 20;
 constexpr qint64 probeBytes = 64 * 1024;
 
 //! The settings a probe reads the file with
@@ -302,42 +307,20 @@ void ImportDialog::build(Probe probe, bool embed)
 {
   m_probe = std::move(probe);
   const Reader& reader = m_reader;
-  const QString& path = m_path;
-  (void)path;
   auto* content = new QWidget{this};
   content->setObjectName(QStringLiteral("content"));
   auto* lay = new QVBoxLayout{content};
   lay->setContentsMargins(0, 0, 0, 0);
   m_top->addWidget(content);
 
-  m_preview = new QTableWidget{this};
-  m_preview->setObjectName(QStringLiteral("preview"));
-  m_preview->setEditTriggers(QAbstractItemView::NoEditTriggers);
-  m_preview->setSelectionMode(QAbstractItemView::NoSelection);
-  m_preview->verticalHeader()->setDefaultSectionSize(
-      m_preview->fontMetrics().height() + 4);
-  lay->addWidget(m_preview, 1);
-
-  m_summary = new QLabel{this};
-  m_summary->setObjectName(QStringLiteral("summary"));
-  m_summary->setWordWrap(true);
-  lay->addWidget(m_summary);
-  // What may be wrong, apart: shown only then
-  m_warning = new QLabel{this};
-  m_warning->setObjectName(QStringLiteral("summaryWarning"));
-  m_warning->setWordWrap(true);
-  {
-    QPalette pal = m_warning->palette();
-    pal.setColor(QPalette::WindowText, score::Skin::instance().Warn1.color());
-    m_warning->setPalette(pal);
-  }
-  m_warning->hide();
-  lay->addWidget(m_warning);
-
-  auto* settings = new QHBoxLayout;
-  lay->addLayout(settings);
-  m_form = new QFormLayout;
-  settings->addLayout(m_form, 3);
+  // What the file holds: how it is read, its first rows, its facts
+  auto* data = new QGroupBox{tr("Data"), this};
+  data->setObjectName(QStringLiteral("data"));
+  auto* dataLay = new QVBoxLayout{data};
+  lay->addWidget(data, 1);
+  m_dataForm = new QFormLayout;
+  m_dataForm->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+  dataLay->addLayout(m_dataForm);
 
   // Only for files of several tables: first, as the rest is of that table
   if(m_probe.parts.size() > 1)
@@ -350,20 +333,27 @@ void ImportDialog::build(Probe probe, bool embed)
     // What each holds: which of many datasets is the data is seldom in its
     // name alone
     for(std::size_t i = 0; i < m_probe.parts.size(); i++)
+    {
       m_part->addItem(partLabel(m_probe, i), m_probe.parts[i]);
+      m_part->setItemData(i, partLabel(m_probe, i), Qt::ToolTipRole);
+    }
     const int idx = m_part->findData(m_probe.suggested.sheetOrDataset);
     m_part->setCurrentIndex(idx < 0 ? 0 : idx);
-    m_form->addRow(tr("Table"), m_part);
+    m_dataForm->addRow(tr("Table"), m_part);
   }
 
   // Only what the reader reads files with: the others are not offered, and
-  // the recipe keeps the probe's
+  // the recipe keeps the probe's. One row: they say how a text file reads.
   const ParseSettings offered = reader.parseSettings();
+  auto* parse = new QWidget{this};
+  auto* parseLay = new QHBoxLayout{parse};
+  parseLay->setContentsMargins(0, 0, 0, 0);
   // Only for formats that have one: the probe of the others leaves it at 0
   if(offered.delimiter && m_probe.suggested.delimiter != 0)
   {
     m_delimiter = new QComboBox{this};
     m_delimiter->setObjectName(QStringLiteral("delimiter"));
+    m_delimiter->setToolTip(tr("Delimiter"));
     const std::pair<QString, char> delimiters[]{
         {tr("Comma"), ','}, {tr("Semicolon"), ';'}, {tr("Tab"), '\t'}, {tr("Pipe"), '|'},
         {tr("Spaces"), ' '}};
@@ -377,35 +367,51 @@ void ImportDialog::build(Probe probe, bool embed)
       idx = m_delimiter->count() - 1;
     }
     m_delimiter->setCurrentIndex(idx);
-    m_form->addRow(tr("Delimiter"), m_delimiter);
+    parseLay->addWidget(m_delimiter);
   }
-  m_header = new QCheckBox{this};
+  m_header = new QCheckBox{tr("Header row"), this};
   m_header->setObjectName(QStringLiteral("header"));
   m_header->setChecked(m_probe.suggested.header);
-  m_form->addRow(tr("Header row"), m_header);
-  m_form->setRowVisible(m_header, offered.header);
+  m_header->setToolTip(tr("The first line names the columns"));
+  m_header->setVisible(offered.header);
+  parseLay->addWidget(m_header);
   m_skip = new QSpinBox{this};
   m_skip->setObjectName(QStringLiteral("skipRows"));
   m_skip->setRange(0, 100000);
   m_skip->setValue(m_probe.suggested.skipRows);
-  m_form->addRow(tr("Skip rows"), m_skip);
-  m_form->setRowVisible(m_skip, offered.skipRows);
+  m_skip->setPrefix(tr("Skip "));
+  m_skip->setSuffix(tr(" lines"));
+  m_skip->setToolTip(tr("Lines before the header: titles, comments"));
+  m_skip->setVisible(offered.skipRows);
+  parseLay->addWidget(m_skip);
+  parseLay->addStretch(1);
+  m_dataForm->addRow(m_delimiter ? tr("Delimiter") : QString{}, parse);
+  m_dataForm->setRowVisible(parse, m_delimiter || offered.header || offered.skipRows);
 
+  // The time: the column, its unit, and what may be wrong with the unit
+  auto* time = new QWidget{this};
+  auto* timeLay = new QHBoxLayout{time};
+  timeLay->setContentsMargins(0, 0, 0, 0);
   m_timeColumn = new QComboBox{this};
   m_timeColumn->setObjectName(QStringLiteral("timeColumn"));
   // As wide as the dialog lets it, whatever the names of the columns
   m_timeColumn->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
   m_timeColumn->setMinimumContentsLength(12);
-  m_form->addRow(tr("Time column"), m_timeColumn);
-
+  m_timeColumn->setToolTip(tr("The column of the rows' times; None: rows at a rate"));
+  timeLay->addWidget(m_timeColumn, 1);
   m_timeUnit = new QComboBox{this};
   m_timeUnit->setObjectName(QStringLiteral("timeUnit"));
+  m_timeUnit->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  m_timeUnit->setMinimumContentsLength(12);
+  m_timeUnit->setToolTip(tr("Time unit"));
   for(int u = 0; u <= int(lastTimeUnit); u++)
     m_timeUnit->addItem(timeUnitName(TimeUnit(u)), u);
   m_timeUnit->setCurrentIndex(m_timeUnit->findData(int(m_probe.suggested.timeUnit)));
-  m_form->addRow(tr("Time unit"), m_timeUnit);
+  timeLay->addWidget(m_timeUnit, 1);
+  m_dataForm->addRow(tr("Time column"), time);
 
-  // What else ambiguous whole numbers may be
+  // What else ambiguous whole numbers may be: a real doubt, in the skin's
+  // warning colour
   m_timeUnitHint = new QLabel{this};
   m_timeUnitHint->setObjectName(QStringLiteral("timeUnitHint"));
   m_timeUnitHint->setWordWrap(true);
@@ -414,24 +420,88 @@ void ImportDialog::build(Probe probe, bool embed)
     pal.setColor(QPalette::WindowText, score::Skin::instance().Warn1.color());
     m_timeUnitHint->setPalette(pal);
   }
-  m_form->addRow(QString{}, m_timeUnitHint);
+  m_dataForm->addRow(QString{}, m_timeUnitHint);
 
-  // How long the data lasts in score, and so the box
+  m_preview = new QTableWidget{this};
+  m_preview->setObjectName(QStringLiteral("preview"));
+  m_preview->setEditTriggers(QAbstractItemView::NoEditTriggers);
+  m_preview->setSelectionMode(QAbstractItemView::NoSelection);
+  m_preview->verticalHeader()->setDefaultSectionSize(
+      m_preview->fontMetrics().height() + 4);
+  dataLay->addWidget(m_preview, 1);
+
+  m_summary = new QLabel{this};
+  m_summary->setObjectName(QStringLiteral("summary"));
+  m_summary->setWordWrap(true);
+  dataLay->addWidget(m_summary);
+
+  // What the drop makes of it: the settings, the columns, the result
+  auto* import = new QGroupBox{tr("Import"), this};
+  import->setObjectName(QStringLiteral("import"));
+  auto* settings = new QHBoxLayout{import};
+  lay->addWidget(import);
+  m_form = new QFormLayout;
+  m_form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+  settings->addLayout(m_form, 3);
+
+  // Always asked here, By time to start with: sorting reads the whole file,
+  // File order is one choice away
+  auto* order = new QWidget{this};
+  auto* orderLay = new QHBoxLayout{order};
+  orderLay->setContentsMargins(0, 0, 0, 0);
+  m_order = new QComboBox{this};
+  m_order->setObjectName(QStringLiteral("order"));
+  m_order->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  m_order->setMinimumContentsLength(12);
+  addRowOrders(*m_order);
+  orderLay->addWidget(m_order, 1);
+  m_reverse = new QCheckBox{this};
+  setupReverseRows(*m_reverse);
+  orderLay->addWidget(m_reverse);
+  showRowOrder(m_probe.suggested.order, *m_order, *m_reverse);
+  m_form->addRow(tr("Order"), order);
+  // Over the memory budget: what By time means for playing it
+  m_orderNote = new QLabel{this};
+  m_orderNote->setObjectName(QStringLiteral("orderNote"));
+  m_orderNote->setWordWrap(true);
+  m_form->addRow(QString{}, m_orderNote);
+  m_form->setRowVisible(m_orderNote, false);
+
+  const auto withResult = [this](QWidget* field, QLabel*& result, const QString& name) {
+    auto* row = new QWidget{this};
+    auto* rowLay = new QHBoxLayout{row};
+    rowLay->setContentsMargins(0, 0, 0, 0);
+    rowLay->addWidget(field);
+    result = new QLabel{this};
+    result->setObjectName(name);
+    result->setToolTip(tr("Duration in score"));
+    rowLay->addWidget(result);
+    rowLay->addStretch(1);
+    return row;
+  };
+
+  // How long the rows last at a rate: rows per second of score; or, with
+  // sample indices, the samples per second of the time column
+  m_rate = new QDoubleSpinBox{this};
+  m_rate->setObjectName(QStringLiteral("rate"));
+  m_rate->setDecimals(3);
+  m_rate->setRange(0.001, 1e9);
+  m_rate->setValue(m_probe.suggested.rate > 0. ? m_probe.suggested.rate : 1.);
+  m_rateRow = withResult(m_rate, m_rateResult, QStringLiteral("rateResult"));
+  m_form->addRow(tr("Rate"), m_rateRow);
+
+  // How long times last in score
   m_scale = new TimeScaleEdit{this};
   m_scale->setObjectName(QStringLiteral("scale"));
-  m_form->addRow(tr("Scale"), m_scale);
-  m_scaleResult = new QLabel{this};
-  m_scaleResult->setObjectName(QStringLiteral("scaleResult"));
-  m_scaleResult->setWordWrap(true);
-  m_form->addRow(QString{}, m_scaleResult);
+  m_scaleRow = withResult(m_scale, m_scaleResult, QStringLiteral("scaleResult"));
+  m_form->addRow(tr("Scale"), m_scaleRow);
 
   // For every column of the process: slow data in Step sends a value only
   // when a row is due
   m_interpolation = new QComboBox{this};
   m_interpolation->setObjectName(QStringLiteral("interpolation"));
   addInterpolations(*m_interpolation);
-  m_interpolation->setToolTip(
-      tr("How every column plays between rows; changed later in the editor's Playback tab"));
+  m_interpolation->setToolTip(tr("Every column, between rows. Also in the editor's Playback tab"));
   m_form->addRow(tr("Interpolation"), m_interpolation);
   if(m_presetScale)
   {
@@ -441,45 +511,42 @@ void ImportDialog::build(Probe probe, bool embed)
   m_interpolation->setCurrentIndex(
       m_interpolation->findData(int(m_presetInterpolation)));
 
-  m_rate = new QDoubleSpinBox{this};
-  m_rate->setObjectName(QStringLiteral("rate"));
-  m_rate->setDecimals(3);
-  m_rate->setRange(0.001, 1e9);
-  m_rate->setValue(m_probe.suggested.rate > 0. ? m_probe.suggested.rate : 1.);
-  m_form->addRow(tr("Rate"), m_rate);
-
-  // Always asked here, By time to start with: sorting reads the whole file,
-  // File order is one choice away
-  m_order = new QComboBox{this};
-  m_order->setObjectName(QStringLiteral("order"));
-  addRowOrders(*m_order);
-  m_reverse = new QCheckBox{this};
-  setupReverseRows(*m_reverse);
-  showRowOrder(m_probe.suggested.order, *m_order, *m_reverse);
-  m_form->addRow(tr("Order"), m_order);
-  m_form->addRow(QString{}, m_reverse);
-  m_orderNote = new QLabel{this};
-  m_orderNote->setObjectName(QStringLiteral("orderNote"));
-  m_orderNote->setWordWrap(true);
-  {
-    QPalette pal = m_orderNote->palette();
-    pal.setColor(QPalette::WindowText, score::Skin::instance().Warn1.color());
-    m_orderNote->setPalette(pal);
-  }
-  m_form->addRow(QString{}, m_orderNote);
-  m_form->setRowVisible(m_orderNote, false);
-
+  auto* storage = new QWidget{this};
+  auto* storageLay = new QHBoxLayout{storage};
+  storageLay->setContentsMargins(0, 0, 0, 0);
   m_storage = new Segmented{{tr("Linked"), tr("Embedded")}, this};
   m_storage->setObjectName(QStringLiteral("storage"));
   m_storage->setCurrentIndex(embed ? 1 : 0);
-  m_form->addRow(tr("Storage"), m_storage);
+  m_storage->button(0)->setToolTip(tr("Read from its file when the document opens"));
+  m_storage->button(1)->setToolTip(tr("Copied into the document"));
+  storageLay->addWidget(m_storage, 1);
   m_remember = new QCheckBox{tr("Make default"), this};
   m_remember->setObjectName(QStringLiteral("remember"));
-  m_form->addRow(QString{}, m_remember);
+  storageLay->addWidget(m_remember);
+  m_form->addRow(tr("Storage"), storage);
 
+  // On the right: the result, its count of columns over the list of them
   auto* cols = new QVBoxLayout;
   settings->addLayout(cols, 2);
-  cols->addWidget(new QLabel{tr("Columns"), this});
+  {
+    // What the drop makes: as the settings say it, live
+    auto* result = new QWidget{this};
+    result->setObjectName(QStringLiteral("result"));
+    auto* resultForm = new QFormLayout{result};
+    resultForm->setContentsMargins(0, 0, 0, 0);
+    const auto value = [this](const QString& name) {
+      auto* l = new QLabel{this};
+      l->setObjectName(name);
+      return l;
+    };
+    m_resultDuration = value(QStringLiteral("resultDuration"));
+    m_resultColumns = value(QStringLiteral("resultColumns"));
+    m_resultRows = value(QStringLiteral("resultRows"));
+    resultForm->addRow(tr("Duration"), m_resultDuration);
+    resultForm->addRow(tr("Columns"), m_resultColumns);
+    resultForm->addRow(tr("Rows"), m_resultRows);
+    cols->addWidget(result);
+  }
   m_columns = new QListWidget{this};
   m_columns->setObjectName(QStringLiteral("columns"));
   cols->addWidget(m_columns);
@@ -488,6 +555,19 @@ void ImportDialog::build(Probe probe, bool embed)
   m_groups->setChecked(false);
   m_groups->setToolTip(tr("Combine x y z, r g b... into one outlet"));
   cols->addWidget(m_groups);
+
+
+  // What prevents Ok, and rows read anyway: real warnings only
+  m_warning = new QLabel{this};
+  m_warning->setObjectName(QStringLiteral("summaryWarning"));
+  m_warning->setWordWrap(true);
+  {
+    QPalette pal = m_warning->palette();
+    pal.setColor(QPalette::WindowText, score::Skin::instance().Warn1.color());
+    m_warning->setPalette(pal);
+  }
+  m_warning->hide();
+  lay->addWidget(m_warning);
 
   m_buttons = new QDialogButtonBox{QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this};
   lay->addWidget(m_buttons);
@@ -505,10 +585,7 @@ void ImportDialog::build(Probe probe, bool embed)
     m_timeUnit->setCurrentIndex(m_timeUnit->findData(int(m_probe.suggested.timeUnit)));
     // A column typed as time by the file is not in doubt
     if(!m_probe.timeUnitAmbiguous)
-    {
       m_timeUnitHint->clear();
-      m_timeUnitHint->hide();
-    }
   }
 
   if(m_part)
@@ -544,11 +621,16 @@ void ImportDialog::build(Probe probe, bool embed)
     hideRemember();
   // Built while the dialog shows: shown now, not at the next turn of the loop
   content->show();
-  resize(900, 640);
+  resize(900, 760);
   m_ready = true;
 }
 
-ImportDialog::~ImportDialog() = default;
+ImportDialog::~ImportDialog()
+{
+  // A read in flight stops: nobody wants its rows
+  if(m_measuring)
+    m_measuring->cancel.store(true, std::memory_order_relaxed);
+}
 
 Recipe ImportDialog::recipe() const
 {
@@ -580,9 +662,36 @@ Recipe ImportDialog::recipe() const
   return r;
 }
 
+bool ImportDialog::atRateMode() const
+{
+  return m_timeColumn->currentData().toInt() < 0
+         || atRate(RowOrder(m_order->currentData().toInt()));
+}
+
+Recipe ImportDialog::spanKey(const Recipe& r)
+{
+  Recipe key = r;
+  key.columns.clear();
+  // Rows at a rate are counted, whatever the rate and the unit of a time
+  // column that is not read as times
+  const bool timed = key.timeColumn >= 0 && !atRate(key.order);
+  if(!timed)
+    key.timeUnit = TimeUnit::Seconds;
+  if(key.timeColumn < 0)
+    key.order = RowOrder::Sorted;
+  if(!timed || key.timeUnit != TimeUnit::SampleIndex)
+    key.rate = 1.;
+  return key;
+}
+
 TimeScale ImportDialog::timeScale() const
 {
-  return m_scale ? m_scale->value() : m_presetScale.value_or(TimeScale{});
+  if(!m_scale)
+    return m_presetScale.value_or(TimeScale{});
+  // At a rate the rate says how long the rows last: the scale is 1:1
+  if(atRateMode())
+    return TimeScale{};
+  return m_scale->value();
 }
 
 Interpolation ImportDialog::interpolation() const
@@ -608,6 +717,73 @@ bool ImportDialog::embed() const
   return m_storage->currentIndex() == 1;
 }
 
+namespace
+{
+//! "CSV", "Parquet": the format as the user knows it
+QString formatName(const QString& format)
+{
+  if(format.size() <= 4)
+    return format.toUpper();
+  return format.left(1).toUpper() + format.mid(1);
+}
+
+//! Whether a date has seconds: then written to the second
+bool hasSeconds(double seconds)
+{
+  return qint64(std::llround(seconds * 1e3)) % 60000 != 0;
+}
+
+//! A date, to the minute or to the second
+QString dateText(double seconds, bool withSeconds)
+{
+  const auto d
+      = QDateTime::fromMSecsSinceEpoch(qint64(std::llround(seconds * 1e3)), QTimeZone::utc());
+  return d.toString(withSeconds ? QStringLiteral("yyyy-MM-dd hh:mm:ss")
+                                : QStringLiteral("yyyy-MM-dd hh:mm"));
+}
+
+//! How often rows come: "1 row every 1 h", "16384 rows/s"
+QString intervalText(double s)
+{
+  if(!(s > 0.))
+    return {};
+  if(s < 1.)
+    return QObject::tr("%1 rows/s").arg(QString::number(1. / s, 'g', 6));
+  const auto whole = [&](double unit, const QString& name) -> QString {
+    const double n = s / unit;
+    if(n >= 1. && std::abs(n - std::round(n)) < 1e-6 * n)
+      return QStringLiteral("%1 %2").arg(QString::number(std::round(n), 'g', 10), name);
+    return {};
+  };
+  QString t;
+  for(auto [unit, name] :
+      {std::pair{86400., QObject::tr("d")}, std::pair{3600., QObject::tr("h")},
+       std::pair{60., QObject::tr("min")}, std::pair{1., QObject::tr("s")}})
+    if(t = whole(unit, name); !t.isEmpty())
+      break;
+  if(t.isEmpty())
+    t = durationText(s);
+  return QObject::tr("1 row every %1").arg(t);
+}
+
+//! The median of the differences of sorted times, in seconds
+std::optional<double> medianStep(std::vector<double> t)
+{
+  if(t.size() < 2)
+    return std::nullopt;
+  std::sort(t.begin(), t.end());
+  std::vector<double> d;
+  d.reserve(t.size() - 1);
+  for(std::size_t i = 1; i < t.size(); i++)
+    d.push_back(t[i] - t[i - 1]);
+  auto mid = d.begin() + d.size() / 2;
+  std::nth_element(d.begin(), mid, d.end());
+  if(!(*mid > 0.))
+    return std::nullopt;
+  return *mid;
+}
+}
+
 ImportDialog::Summary ImportDialog::summary() const
 {
   Summary s;
@@ -617,12 +793,20 @@ ImportDialog::Summary ImportDialog::summary() const
     auto* item = m_columns->item(i);
     s.columns += item->flags().testFlag(Qt::ItemIsEnabled) && item->checkState() == Qt::Checked;
   }
+  const Recipe key = spanKey(r);
+  // Read on a worker for these settings: the rows and times are exact
+  const bool read = m_spanFor == key && !m_spanning;
+  const Table* measured = read && m_measured ? m_measured.get() : nullptr;
 
-  // The rows: all of them in the preview of a small file; else, for text,
-  // from the bytes of the rows of the preview
+  // The rows: all of them read, or in the preview of a small file; else,
+  // for text, from the bytes of the rows of the preview
   const qint64 bytes = QFileInfo{m_path}.size();
   const int64_t n = std::ssize(m_probe.preview);
-  if(n < probeRows && bytes < probeBytes)
+  if(measured)
+  {
+    s.rows = measured->rows;
+  }
+  else if(n < probeRows && bytes < probeBytes)
   {
     s.rows = n;
   }
@@ -647,39 +831,56 @@ ImportDialog::Summary ImportDialog::summary() const
 
   // The times
   const TimeFormat fmt = TimeFormat::of(r);
-  // By row number, the time column is a column: the rows play at the rate
-  const bool timed = r.timeColumn >= 0 && !atRate(r.order);
+  const bool timed = !atRateMode();
   // Times extrapolated from the preview rather than read from the file
   bool timesEstimated = false;
   if(timed)
   {
-    std::optional<double> p0, p1, lo, hi;
-    for(const auto& row : m_probe.preview)
-      if(r.timeColumn < std::ssize(row))
-        if(auto t = parseTime(row[r.timeColumn], fmt))
-        {
-          const double v = double(*t) * 1e-9;
-          if(!p0)
-            p0 = v;
-          p1 = v;
-          lo = lo ? std::min(*lo, v) : v;
-          hi = hi ? std::max(*hi, v) : v;
-        }
-    if(lo)
+    if(measured && measured->rows > 0 && measured->time.size() > 0)
     {
-      // From the earliest time: the rows may be written newest first
-      s.first = *lo;
-      Recipe key = r;
-      key.columns.clear();
-      if(m_spanFor == key && m_span && *m_span >= 0)
-        s.last = *lo + double(*m_span) * 1e-9;
-      else if(s.rows > n && n > 1)
+      const auto t = measured->time.get();
+      const auto [lo, hi] = std::minmax_element(t.begin(), t.end());
+      s.first = double(*lo) * 1e-9;
+      s.last = double(*hi) * 1e-9;
+      if(const int64_t i = Playback::medianInterval(Rows{*measured}, 0, measured->rows - 1);
+         i > 0)
+        s.interval = double(i) * 1e-9;
+    }
+    else
+    {
+      std::optional<double> p0, p1, lo, hi;
+      std::vector<double> times;
+      times.reserve(m_probe.preview.size());
+      const auto timeType = r.timeColumn >= 0 && r.timeColumn < std::ssize(m_probe.types)
+                                ? m_probe.types[r.timeColumn]
+                                : ossia::val_type::STRING;
+      for(const auto& row : m_probe.preview)
+        if(r.timeColumn < std::ssize(row))
+          if(auto t = parseTime(previewCell(row[r.timeColumn], timeType), fmt))
+          {
+            const double v = double(*t) * 1e-9;
+            times.push_back(v);
+            if(!p0)
+              p0 = v;
+            p1 = v;
+            lo = lo ? std::min(*lo, v) : v;
+            hi = hi ? std::max(*hi, v) : v;
+          }
+      s.interval = medianStep(std::move(times));
+      if(lo)
       {
-        s.last = *lo + std::abs(*p1 - *p0) / double(n - 1) * double(s.rows - 1);
-        timesEstimated = s.estimated;
+        // From the earliest time: the rows may be written newest first
+        s.first = *lo;
+        if(read && m_span && *m_span >= 0)
+          s.last = *lo + double(*m_span) * 1e-9;
+        else if(s.rows > n && n > 1)
+        {
+          s.last = *lo + std::abs(*p1 - *p0) / double(n - 1) * double(s.rows - 1);
+          timesEstimated = s.estimated;
+        }
+        else
+          s.last = *hi;
       }
-      else
-        s.last = *hi;
     }
   }
   else if(s.rows > 0 && r.rate > 0.)
@@ -689,81 +890,64 @@ ImportDialog::Summary ImportDialog::summary() const
     timesEstimated = s.estimated;
   }
 
-  QStringList parts;
+  // The facts of the data
+  QStringList facts;
+  facts << formatName(m_reader.format());
+  const int fileColumns = int(m_probe.names.size());
+  facts << (fileColumns == 1 ? tr("1 column") : tr("%1 columns").arg(fileColumns));
   if(s.rows >= 0)
-    parts << (s.estimated ? tr("about %1 rows") : tr("%1 rows")).arg(s.rows);
-  parts << (s.columns == 1 ? tr("1 column") : tr("%1 columns").arg(s.columns));
+  {
+    const QString rows = QLocale{}.toString(qint64(s.rows));
+    facts << (s.estimated ? tr("about %1 rows").arg(rows)
+                          : s.rows == 1 ? tr("1 row") : tr("%1 rows").arg(rows));
+  }
+  if(timed && s.first && s.last)
+  {
+    const double d = *s.last - *s.first;
+    const bool secs = hasSeconds(*s.first) || hasSeconds(*s.last);
+    QString t = isAbsolute(r.timeUnit)
+                    ? tr("%1 to %2").arg(dateText(*s.first, secs), dateText(*s.last, secs))
+                    : tr("%1 to %2 s").arg(summarySeconds(*s.first), summarySeconds(*s.last));
+    t += QStringLiteral(" (%1)").arg(durationText(d));
+    if(timesEstimated)
+      t = tr("about %1").arg(t);
+    facts << t;
+    if(r.timeUnit == TimeUnit::SampleIndex)
+      facts << tr("%1 samples/s").arg(r.rate);
+    else if(s.interval)
+      facts << intervalText(*s.interval);
+  }
+  s.text = facts.join(QStringLiteral(" · "));
+
+  // What the rows imported last in score: at the scale, or at the rate
   if(s.first && s.last)
   {
     const double d = *s.last - *s.first;
-    QString t;
-    // Without a time column the unit is not used: times from 0 at the rate
-    if(timed && isAbsolute(r.timeUnit))
-      t = tr("%1 from %2")
-              .arg(durationText(d))
-              .arg(QDateTime::fromMSecsSinceEpoch(qint64(*s.first * 1e3), QTimeZone::utc())
-                       .toString(Qt::ISODate));
-    else if(*s.first == 0.)
-      t = durationText(d);
-    else
-      t = tr("%1 to %2 s").arg(summarySeconds(*s.first), summarySeconds(*s.last));
-    if(timed && r.timeUnit == TimeUnit::SampleIndex)
-      t += QChar(' ') + tr("at %1 samples/s").arg(r.rate);
-    else if(!timed)
-      t += QChar(' ') + tr("at %1 rows/s").arg(r.rate);
-    if(timesEstimated)
-      t = tr("about %1").arg(t);
-    parts << t;
-    // In score: a year of data may well last a minute there
+    s.spanNs = std::llround(d * 1e9);
+    s.secondsEstimated = timesEstimated;
+    // The span the drop reads (Reader::timeSpan), when it is not read yet
+    if(timed && !read && !s.estimated)
+      s.secondsEstimated = true;
     const TimeScale scale = timeScale();
     // On the calendar: from the first date, each month or year of it
     const Calendar cal = calendarOf(scale, timed && isAbsolute(r.timeUnit));
     const int64_t firstNs = std::llround(*s.first * 1e9);
-    const double inScore
-        = cal == Calendar::None
-              ? d * scale.ratio()
-              : scoreDuration(firstNs, int64_t(d * 1e9), cal, scale).impl
-                    / ossia::flicks_per_second<double>;
-    s.warning = (s.rows > 1 || n > 1) && (inScore < 1. || inScore > 3600.);
+    s.seconds = (cal == Calendar::None)
+                    ? d * scale.ratio()
+                    : scoreDuration(firstNs, *s.spanNs, cal, scale).impl
+                          / ossia::flicks_per_second<double>;
+    s.warning = (s.rows > 1 || n > 1) && (*s.seconds < 1. || *s.seconds > 3600.);
     if(s.warning)
-    {
-      const bool unit = timed && r.timeUnit != TimeUnit::SampleIndex;
-      if(scale.identity())
-        s.warningText = unit ? tr("Lasts %1, check the time unit").arg(durationText(d))
-                             : tr("Lasts %1, check the rate").arg(durationText(d));
-      else
-        s.warningText = unit ? tr("Lasts %1 in score, check the time unit or the scale")
-                                   .arg(durationText(inScore))
-                             : tr("Lasts %1 in score, check the rate or the scale")
-                                   .arg(durationText(inScore));
-    }
-
-    // The box: the span the drop reads (Reader::timeSpan), when it knows it
-    Recipe key = r;
-    key.columns.clear();
-    const bool spanRead = timed && m_spanFor == key && !m_spanning;
-    if(spanRead && m_span && *m_span > 0)
-      s.boxSeconds = scoreDuration(firstNs, *m_span, cal, scale).impl
-                     / ossia::flicks_per_second<double>;
-    else if(timed && !spanRead && d > 0.)
-    {
-      s.boxSeconds = scoreDuration(firstNs, int64_t(d * 1e9), cal, scale).impl
-                     / ossia::flicks_per_second<double>;
-      s.boxEstimated = true;
-    }
-    else if(d > 0.)
-      s.scaledSeconds = inScore;
+      s.warningText = timed && r.timeUnit != TimeUnit::SampleIndex
+                          ? tr("Under a second or over an hour: check the time unit "
+                               "and the scale")
+                          : tr("Under a second or over an hour: check the rate");
   }
-  if(s.boxSeconds)
-    s.scaleText = (s.boxEstimated ? tr("The box will last about %1")
-                                  : tr("The box will last %1"))
-                      .arg(durationText(*s.boxSeconds));
-  else if(s.scaledSeconds)
-    s.scaleText = tr("Plays about %1 at this scale; the box gets the default length")
-                      .arg(durationText(*s.scaledSeconds));
+  if(s.seconds)
+    s.durationText = s.secondsEstimated ? tr("about %1").arg(durationText(*s.seconds))
+                                        : durationText(*s.seconds);
   else
-    s.scaleText = tr("The box gets the default length");
-  s.text = parts.join(QStringLiteral(", "));
+    s.durationText = tr("Default length");
   return s;
 }
 
@@ -775,31 +959,64 @@ std::optional<int64_t> ImportDialog::firstTime() const
   return std::llround(*s.first * 1e9);
 }
 
+std::optional<int64_t> ImportDialog::importedSpan() const
+{
+  return summary().spanNs;
+}
+
 void ImportDialog::requestSpan(const Recipe& r)
 {
-  Recipe key = r;
-  key.columns.clear();
-  if(key.timeColumn < 0 || atRate(key.order) || m_spanFor == key)
+  const Recipe key = spanKey(r);
+  if(m_spanFor == key)
     return;
   m_spanFor = key;
   m_span.reset();
   m_estimate.reset();
+  m_measured.reset();
+  // The rows of other settings are not wanted any more
+  if(m_measuring)
+    m_measuring->cancel.store(true, std::memory_order_relaxed);
   // One read at a time: the settings asked meanwhile are read when it returns
   if(m_spanning)
     return;
   m_spanning = true;
+  // The rows and times are read when the memory budget holds the file
+  int64_t limit = maxMeasuredBytes;
+  if(auto set = score::AppContext().findSettings<Settings::Model>())
+    limit = std::min(limit, set->memoryBudgetBytes());
   struct Job
   {
     QPointer<ImportDialog> self;
     const Reader* reader{};
     QString path;
     Recipe recipe;
+    int columns{};
+    int64_t limit{};
+    std::shared_ptr<Progress> progress;
   };
-  auto job = std::make_shared<Job>(Job{this, &m_reader, m_path, std::move(key)});
+  m_measuring = std::make_shared<Progress>();
+  auto job = std::make_shared<Job>(Job{
+      this, &m_reader, m_path, key, int(m_probe.names.size()), limit, m_measuring});
   score::TaskPool::instance().post([job, reply = m_replies.handle()] {
-    auto span = job->reader->timeSpan(job->path, job->recipe);
-    const int64_t estimate = job->reader->memoryEstimate(job->path, job->recipe);
-    reply.post([job, span, estimate] {
+    const Recipe& k = job->recipe;
+    const bool timed = k.timeColumn >= 0 && !atRate(k.order);
+    const auto span = timed ? job->reader->timeSpan(job->path, k) : std::nullopt;
+    const int64_t estimate = job->reader->memoryEstimate(job->path, readRecipe(k));
+    TablePtr table;
+    if(estimate <= job->limit && !job->progress->cancelled())
+    {
+      // The time column and one other: the rows and their times
+      Recipe one = k;
+      for(int c = 0; c < job->columns; c++)
+        if(c != one.timeColumn)
+        {
+          one.columns = {c};
+          break;
+        }
+      QString error;
+      table = job->reader->read(job->path, readRecipe(one), *job->progress, error);
+    }
+    reply.post([job, span, estimate, table = std::move(table)]() mutable {
       auto* self = job->self.data();
       if(!self)
         return;
@@ -812,6 +1029,7 @@ void ImportDialog::requestSpan(const Recipe& r)
       }
       self->m_span = span;
       self->m_estimate = estimate;
+      self->m_measured = std::move(table);
       self->updateSummary();
     });
   });
@@ -828,13 +1046,41 @@ void ImportDialog::showSummary()
   const auto s = summary();
   presetScaleUnits(s);
   m_summary->setText(s.text);
-  m_scaleResult->setText(s.scaleText);
+
+  m_resultDuration->setText(s.durationText);
+  m_resultColumns->setText(QString::number(s.columns));
+  if(s.rows < 0)
+    m_resultRows->setText(tr("Not known"));
+  else
+  {
+    const QString rows = QLocale{}.toString(qint64(s.rows));
+    m_resultRows->setText(s.estimated ? tr("about %1").arg(rows) : rows);
+  }
+  // An unlikely duration in the skin's warning colour, what to check in its
+  // tooltip
+  for(auto* l : {m_resultDuration, m_scaleResult, m_rateResult})
+  {
+    QPalette pal = palette();
+    if(s.warning)
+      pal.setColor(QPalette::WindowText, score::Skin::instance().Warn1.color());
+    l->setPalette(pal);
+  }
+  for(auto* l : {m_scaleResult, m_rateResult})
+  {
+    l->setText(s.durationText);
+    l->setToolTip(s.warning ? s.warningText : tr("Duration in score"));
+  }
+  m_resultDuration->setToolTip(
+      s.warning ? s.warningText
+      : s.seconds
+          ? QString{}
+          : tr("The rows are not known before the import: the box gets the default "
+               "length"));
+
   QStringList warnings;
   // Ok disabled: always said
   if(const QString why = whyNotAccepted(); !why.isEmpty())
     warnings << why;
-  else if(s.warning)
-    warnings << s.warningText;
   // Read anyway, and said: in the rows of the preview
   if(const QString bad = malformedText(m_probe.malformed); !bad.isEmpty())
     warnings << bad;
@@ -860,17 +1106,20 @@ void ImportDialog::updateOrderNote()
                     && chosenRowOrder(*m_order, *m_reverse) == RowOrder::Sorted
                     && m_estimate && *m_estimate > budget;
   if(show)
-    m_orderNote->setText(
-        tr("Larger than the memory budget (%1): By time plays it from disk only if its "
-           "rows are already in time order; else it is refused, to be played in File order "
-           "or loaded whole from the editor. File order plays it from disk.")
-            .arg(QLocale{}.formattedDataSize(budget)));
+  {
+    m_orderNote->setText(tr("Over the memory budget (%1): played from disk if already "
+                            "in time order")
+                             .arg(QLocale{}.formattedDataSize(budget)));
+    m_orderNote->setToolTip(
+        tr("By time refuses a file whose rows are not in time order: play it in File "
+           "order, or load it whole from the editor. File order always plays from disk."));
+  }
   m_form->setRowVisible(m_orderNote, show);
 }
 
 void ImportDialog::presetScaleUnits(const Summary& s)
 {
-  if(m_scaleChosen || !s.first || !s.last)
+  if(m_scaleChosen || atRateMode() || !s.first || !s.last)
     return;
   // 1:1 in the unit the data is counted in: "1 day of data in 1 day", one
   // choice away from "in 1 minute"
@@ -890,8 +1139,7 @@ void ImportDialog::hideStorage()
     return;
   m_storage->setCurrentIndex(0);
   m_remember->setChecked(false);
-  m_form->setRowVisible(m_storage, false);
-  m_form->setRowVisible(m_remember, false);
+  m_form->setRowVisible(m_storage->parentWidget(), false);
 }
 
 void ImportDialog::hideRemember()
@@ -900,7 +1148,7 @@ void ImportDialog::hideRemember()
   if(!m_remember)
     return;
   m_remember->setChecked(false);
-  m_form->setRowVisible(m_remember, false);
+  m_remember->hide();
 }
 
 void ImportDialog::reprobe(bool partChanged)
@@ -1093,14 +1341,15 @@ void ImportDialog::onTimeColumnChanged()
 
   if(tc >= 0 && tc < std::ssize(m_probe.names))
   {
+    const auto type
+        = tc < std::ssize(m_probe.types) ? m_probe.types[tc] : ossia::val_type::NONE;
     std::vector<std::string> cells;
     cells.reserve(m_probe.preview.size());
     for(const auto& row : m_probe.preview)
       if(tc < std::ssize(row))
-        cells.push_back(row[tc]);
+        cells.push_back(previewCell(row[tc], type));
     // Cells the file wrote as text: "1749" there is a year
-    const bool text
-        = tc < std::ssize(m_probe.types) && m_probe.types[tc] == ossia::val_type::STRING;
+    const bool text = type == ossia::val_type::STRING;
     const auto unit = suggestTimeUnit(m_probe.names[tc], cells, nullptr, text);
     m_timeUnit->setCurrentIndex(m_timeUnit->findData(int(unit)));
     const bool ambiguous
@@ -1128,14 +1377,21 @@ void ImportDialog::updateRate()
   const bool byRow = tc >= 0 && atRate(RowOrder(m_order->currentData().toInt()));
   const bool samples = tc >= 0 && !byRow
                        && TimeUnit(m_timeUnit->currentData().toInt()) == TimeUnit::SampleIndex;
-  m_form->setRowVisible(m_timeUnit, tc >= 0 && !byRow);
-  m_form->setRowVisible(m_timeUnitHint, tc >= 0 && !byRow && !m_timeUnitHint->text().isEmpty());
-  m_form->setRowVisible(m_order, tc >= 0);
-  m_form->setRowVisible(m_reverse, tc >= 0);
-  // Times in a unit need no rate: not even shown
-  m_form->setRowVisible(m_rate, tc < 0 || samples || byRow);
+  const bool rated = tc < 0 || byRow;
+  m_timeUnit->setVisible(tc >= 0 && !byRow);
+  m_dataForm->setRowVisible(
+      m_timeUnitHint, tc >= 0 && !byRow && !m_timeUnitHint->text().isEmpty());
+  m_form->setRowVisible(m_order->parentWidget(), tc >= 0);
+  // One control for how long the rows last: the rate at a rate, else the
+  // scale; sample indices also need their rate
+  m_form->setRowVisible(m_rateRow, rated || samples);
+  m_rateResult->setVisible(rated);
+  m_form->setRowVisible(m_scaleRow, !rated);
   m_scale->setCalendarAvailable(timesAreDates(recipe()));
   m_rate->setSuffix(samples ? tr(" samples/s") : tr(" rows/s"));
+  m_rate->setToolTip(
+      samples ? tr("Samples per second of the time column")
+              : tr("Rows per second in score: how long the rows last"));
   updateSummary();
 }
 
@@ -1169,7 +1425,7 @@ ColumnGroups suggestGroups(const Probe& p, const Recipe& r)
     {
       double v{};
       bool integral{};
-      if(c < std::ssize(row) && parseNumber(row[c], v, integral))
+      if(c < std::ssize(row) && parseNumber(previewCell(row[c], type), v, integral))
       {
         info.min = std::min(info.min, float(v));
         info.max = std::max(info.max, float(v));

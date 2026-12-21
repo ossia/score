@@ -412,7 +412,10 @@ TEST_CASE("A data file dropped on a Dataset node is its source", "[dataset][drop
         d->accept();
       });
       timer.start();
-      const QString second = t.file("second.csv", "a;b;c\n1;2;3\n4;5;6\n7;8;9\n");
+      // With times: rows at a rate would have their rate, at 1:1, rather
+      // than a scale
+      const QString second
+          = t.file("second.csv", "time;a;b;c\n0;1;2;3\n1;4;5;6\n2;7;8;9\n");
       CHECK(score::test::dragFiles(t.view(), t.nodeBody(), {second}).accepted);
       REQUIRE(score::test::wait_until([&] {
         return t.proc->source() == score::relativizeFilePath(second, t.doc->context())

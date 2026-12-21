@@ -10,6 +10,7 @@
 
 #include <verdigris>
 
+#include <memory>
 #include <optional>
 
 class QCheckBox;
@@ -31,23 +32,31 @@ class TimeScaleEdit;
 /**
  * @brief How a dropped data file is read, asked before the drop.
  *
- * Starts from the reader's probe; a change of part, delimiter, header or
- * skipped rows probes the file again with them. The preview's headers give
- * each column's name, unit and type, the time column marked; a line sums up
- * the rows, columns and times that will be read; a second line warns when the
- * duration in score is unlikely (under a second, over an hour) or rows are
- * malformed.
- * The settings are one form: the table, how the file is parsed, the time
- * (the rate only where it applies), the time scale and what the box will
- * last with it, the order of the rows (By time to start with, whatever the
- * size of the file) and the storage.
+ * Two parts. "Data", what the file holds: how it is read (its table, the
+ * delimiter, header and lines skipped of a text file, the time column and
+ * its unit), the preview, and a line of facts: format, columns, rows, the
+ * times it spans and how often its rows come. "Import", what the drop
+ * makes of it: the order of the rows, how long they last in score, the
+ * interpolation, the columns, the storage; and next to them the result:
+ * the duration, columns and rows imported, updated with every setting.
  *
- * The widgets have object names ("part", "preview", "summary",
- * "summaryWarning", "delimiter", "header", "skipRows", "timeColumn", "timeUnit",
- * "timeUnitHint", "scale" (a TimeScaleEdit), "scaleResult", "interpolation",
- * "rate", "order",
- * "reverseRows", "columns", "groups",
- * "storage", "remember") for the tests that answer it.
+ * How long the data lasts in score is one control: with times, the time
+ * scale ("1 day of data in 1 minute"); rows at a rate (no time column, or
+ * File order at the rate), the rate, in rows per second of score, the scale
+ * then being 1:1. Its result is written next to it.
+ *
+ * A change of part, delimiter, header or skipped lines probes the file
+ * again. The rows and times are read on a worker for files the memory
+ * budget holds, so that the counts are exact; for larger ones they are
+ * estimated from the preview and said "about".
+ *
+ * The widgets have object names ("data", "import", "part", "preview",
+ * "summary" (the facts), "summaryWarning" (why Ok is disabled, malformed
+ * rows), "delimiter", "header", "skipRows", "timeColumn", "timeUnit",
+ * "timeUnitHint", "rate", "rateResult", "scale" (a TimeScaleEdit),
+ * "scaleResult", "interpolation", "order", "reverseRows", "orderNote",
+ * "columns", "groups", "storage", "remember", "result", "resultDuration",
+ * "resultColumns", "resultRows") for the tests that answer it.
  *
  * Ok is enabled only when the settings shown can be imported; otherwise the
  * warning line says why (whyNotAccepted()).
@@ -97,35 +106,46 @@ public:
   //! asked for this file only, not as the default of the next drops.
   void hideRemember();
 
-  //! What the recipe reads, as far as the file tells without reading it all
+  //! What the file holds and what the drop imports of it
   struct Summary
   {
-    //! -1: not known; estimated: from the size of the file
+    /// The data
+    //! Rows of the file read with the recipe; -1: not known. estimated:
+    //! from the size of the file, it being too large to be read here.
     int64_t rows{-1};
     bool estimated{};
-    int columns{};
-    //! Seconds; nullopt: not known
+    //! Seconds: the earliest and latest times, from 0 at the rate without
+    //! times; nullopt: not known
     std::optional<double> first, last;
-    //! The duration is unlikely: under a second or over an hour
-    bool warning{};
+    //! The median time between two rows, when the rows have times
+    std::optional<double> interval;
+    //! The facts of the data: "CSV · 3 columns · 744 rows · ..."
     QString text;
-    //! What to check, when warning
+
+    /// The import
+    //! Columns imported
+    int columns{};
+    //! What the rows imported last in the data's time, in nanoseconds
+    std::optional<int64_t> spanNs;
+    //! What the box created lasts in score, its rows at timeScale() or the
+    //! rate; nullopt: not known, the box gets the default length
+    std::optional<double> seconds;
+    //! The duration is from estimated rows or times
+    bool secondsEstimated{};
+    //! "30 min 57 s", "about 1 h 2 min", "Default length"
+    QString durationText;
+    //! The duration is unlikely: under a second or over an hour; what to
+    //! check, as its tooltip
+    bool warning{};
     QString warningText;
-    //! What the box created lasts, at timeScale(); nullopt: the default
-    //! length, the drop not knowing the span (no time column, rows at the
-    //! rate, a file read whole to know it)
-    std::optional<double> boxSeconds;
-    //! boxSeconds comes from the preview, the span not read yet
-    bool boxEstimated{};
-    //! What the data lasts at timeScale(), when the box does not say it
-    std::optional<double> scaledSeconds;
-    //! "The box will last 31 d 0 h", under the scale
-    QString scaleText;
   };
   Summary summary() const;
-  //! The earliest time of the preview, in nanoseconds: where the data starts,
+  //! The earliest time of the data, in nanoseconds: where the data starts,
   //! for a scale on the calendar; nullopt without times
   std::optional<int64_t> firstTime() const;
+  //! What the rows imported last in the data's time, in nanoseconds, as the
+  //! dialog shows it; nullopt: not known
+  std::optional<int64_t> importedSpan() const;
 
   //! A probe or the time span of the file is being read, on a worker.
   bool busy() const noexcept { return m_probing || m_spanning; }
@@ -140,8 +160,15 @@ private:
   void reprobe(bool partChanged = false);
   void applyProbe(
       std::optional<Probe> p, const Recipe& hint, bool partChanged, const QString& error);
-  //! The time span of the recipe, read once per file settings, on a worker.
+  //! The time span, memory estimate and, when the budget holds it, the rows
+  //! and times of the recipe, read once per file settings on a worker.
   void requestSpan(const Recipe& r);
+  //! What requestSpan() reads for @p r: its columns cleared, the rate kept
+  //! only for sample indices
+  static Recipe spanKey(const Recipe& r);
+  //! The rows play at a rate rather than at their times: no time column, or
+  //! File order at the rate. The rate is then how long they last.
+  bool atRateMode() const;
   void fillPreview();
   void fillTimeColumns(int current);
   void fillColumns(const std::vector<int>& checked);
@@ -151,7 +178,7 @@ private:
   void updateAccept();
   //! The time span asked for the settings, then showSummary()
   void updateSummary();
-  //! The summary line and the warning line, Ok's reason first
+  //! The memory budget notice under Order
   void updateOrderNote();
   void showSummary();
   void markTimeColumn();
@@ -183,12 +210,25 @@ private:
   std::optional<int64_t> m_span;
   //! The bytes the file would hold in memory, read with the span
   std::optional<int64_t> m_estimate;
+  //! The rows and times of the recipe, read when the budget holds them:
+  //! the time column and one other column
+  TablePtr m_measured;
+  std::shared_ptr<Progress> m_measuring;
   bool m_spanning{};
 
   QTableWidget* m_preview{};
   QLabel* m_summary{};
   QLabel* m_warning{};
+  //! The settings of how the file is read, above the preview
+  QFormLayout* m_dataForm{};
+  //! The settings of the import
   QFormLayout* m_form{};
+  QLabel* m_resultDuration{};
+  QLabel* m_resultColumns{};
+  QLabel* m_resultRows{};
+  QWidget* m_rateRow{};
+  QLabel* m_rateResult{};
+  QWidget* m_scaleRow{};
   QComboBox* m_part{};
   QComboBox* m_delimiter{};
   QCheckBox* m_header{};

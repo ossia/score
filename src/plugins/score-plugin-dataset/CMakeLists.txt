@@ -340,6 +340,15 @@ if(SCORE_TESTING AND COMMAND score_add_test)
   target_include_directories(score_plugin_dataset_node_drop_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
 
+  # The import dialog on screen: its widgets driven as a user does, its
+  # width on files of long names, the drop it makes.
+  score_add_test(score_plugin_dataset_import_dialog_test
+    GUI
+    SOURCES tests/ImportDialogTest.cpp
+    PLUGINS score_plugin_dataset score_plugin_scenario score_lib_process)
+  target_include_directories(score_plugin_dataset_import_dialog_test PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+
   # The three readings of a table painted offscreen: Curves with its lanes,
   # labels, runs and gaps, Strip against the node's output, Rows following
   # the rows played; a million rows in each.
