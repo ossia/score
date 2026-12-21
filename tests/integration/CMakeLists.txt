@@ -2580,6 +2580,12 @@ score_add_test(test_integration_document_view_selector
 
 # The document toolbars, with the views they apply to
 
+# The transport's clock whole in every skin
+score_add_test(test_integration_transport_clock
+  SOURCES TransportClockTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process)
+
 # The side panels' lists in the skin chosen while score runs
 score_add_test(test_integration_panel_lists_skin
   SOURCES PanelListsSkinTest.cpp
