@@ -14,6 +14,8 @@
  * tested without an application, a MIDI port or a device tree.
  */
 
+#include <score_plugin_protocols_export.h>
+
 #include <optional>
 #include <string>
 #include <string_view>
@@ -417,6 +419,7 @@ std::optional<DeviceHeader> parseDeviceMapHeader(std::string_view text);
  * it could not use is dropped and described in DeviceMap::warnings, so a single
  * malformed entry does not cost the file.
  */
+SCORE_PLUGIN_PROTOCOLS_TEST_EXPORT
 std::optional<DeviceMap> parseDeviceMap(std::string_view text);
 
 std::string_view toString(Kind) noexcept;

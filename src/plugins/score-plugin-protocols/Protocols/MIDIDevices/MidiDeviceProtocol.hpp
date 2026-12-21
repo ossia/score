@@ -107,6 +107,7 @@ struct ProtocolSettings
 
 //! Throws std::runtime_error when the ports cannot be opened or the settings
 //! describe nothing to talk to. The tree is built in set_device().
+SCORE_PLUGIN_PROTOCOLS_TEST_EXPORT
 std::unique_ptr<ossia::net::protocol_base> makeProtocol(ProtocolSettings settings);
 
 }

@@ -501,6 +501,16 @@ if(TARGET score_plugin_protocols AND TARGET score_plugin_library)
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-protocols")
 endif()
 
+# The MIDI device protocol's dispatch: a description driven through a virtual
+# MIDI port.
+if(TARGET score_plugin_protocols AND OSSIA_PROTOCOL_MIDI)
+  score_add_test(test_unit_midi_device_dispatch
+    SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/MidiDeviceDispatchTest.cpp"
+    PLUGINS score_plugin_protocols)
+  target_include_directories(test_unit_midi_device_dispatch PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-protocols")
+endif()
+
 # The DMX device's settings: the universes each transport can output.
 if(TARGET score_plugin_protocols AND OSSIA_PROTOCOL_ARTNET)
   score_add_test(test_unit_artnet_settings_widget
