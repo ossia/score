@@ -1289,9 +1289,6 @@ TEST_CASE("Dataset settings defaults", "[dataset][settings]")
     s.setDropStorage("Embedded");
     CHECK(s.embedOnDrop());
     s.setDropStorage("Linked");
-    // Files with a time column over 256 MiB are sorted only if asked
-    CHECK(s.getSortQuestion() == 256);
-    CHECK(s.sortQuestionBytes() == int64_t(256) << 20);
   });
 }
 

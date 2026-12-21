@@ -514,7 +514,7 @@ struct Config
   //! The import dialog, or the probe's suggestion with the questions it asks
   bool dialog{true};
   std::function<void(ImportDialog&)> import;
-  QStringList buttons{QStringLiteral("keepRowsAsStored"), QStringLiteral("linkNewFile")};
+  QStringList buttons{QStringLiteral("linkNewFile")};
   //! The whole suite of actions after it, or a few
   bool full{};
 };
@@ -535,7 +535,7 @@ std::vector<Config> configsOf(const QString& file, const Reader& reader, const P
           c->setCurrentIndex(i);
     };
   };
-  const QStringList keep{QStringLiteral("keepRowsAsStored"), QStringLiteral("linkNewFile")};
+  const QStringList keep{QStringLiteral("linkNewFile")};
   if(!big)
     res.push_back({QStringLiteral("dialog, embedded"), true, [](ImportDialog& d) {
                      if(auto* s = d.findChild<Segmented*>(QStringLiteral("storage")))
@@ -551,11 +551,7 @@ std::vector<Config> configsOf(const QString& file, const Reader& reader, const P
       res.push_back(
           {QStringLiteral("dialog, sorted by time"), true, setOrder(RowOrder::Sorted), keep});
   }
-  res.push_back({QStringLiteral("no dialog, keep file order"), false, {}, keep});
-  if(timed && big)
-    res.push_back(
-        {QStringLiteral("no dialog, sort when asked"), false, {},
-         QStringList{QStringLiteral("sortRows")}});
+  res.push_back({QStringLiteral("no dialog"), false, {}, keep});
   if(big)
     return res;
 

@@ -24,7 +24,6 @@ public:
   SETTINGS_UI_TOGGLE_HPP(ShowImportDialog)
   SETTINGS_UI_SPINBOX_HPP(MemoryBudget)
   SETTINGS_UI_SPINBOX_HPP(InMemoryFiles)
-  SETTINGS_UI_SPINBOX_HPP(SortQuestion)
 
 private:
   QWidget* getWidget() override;
