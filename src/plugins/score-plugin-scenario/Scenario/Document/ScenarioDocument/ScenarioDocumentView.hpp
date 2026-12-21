@@ -107,6 +107,7 @@ public:
   void emptyContextMenuRequested(QPoint pos)
       E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, emptyContextMenuRequested, pos)
 
+  void dropStarted() W_SIGNAL(dropStarted);
   void dropFinished() W_SIGNAL(dropFinished);
 
   void mousePress(QMouseEvent* p) E_SIGNAL(SCORE_PLUGIN_SCENARIO_EXPORT, mousePress, p);

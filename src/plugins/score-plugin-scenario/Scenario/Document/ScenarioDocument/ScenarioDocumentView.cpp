@@ -479,6 +479,7 @@ void ProcessGraphicsView::dragLeaveEvent(QDragLeaveEvent* event)
 
 void ProcessGraphicsView::dropEvent(QDropEvent* event)
 {
+  dropStarted();
   auto item = itemAt(event->position().toPoint());
   if(!item)
   {

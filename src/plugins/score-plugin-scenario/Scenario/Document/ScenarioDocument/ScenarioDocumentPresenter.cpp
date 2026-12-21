@@ -397,14 +397,107 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
   model().cables.mutable_added.connect<&ScenarioDocumentPresenter::on_cableAdded>(*this);
   model().cables.removing.connect<&ScenarioDocumentPresenter::on_cableRemoving>(*this);
 
+  // What a drop creates, to show it whole
+  con(view().view(), &ProcessGraphicsView::dropStarted, this,
+      &ScenarioDocumentPresenter::on_dropStarted);
   // Need to reset cables & ports in case of drop
   // due to https://bugreports.qt.io/browse/QTBUG-140114
   con(view().view(), &ProcessGraphicsView::dropFinished, this,
       &ScenarioDocumentPresenter::on_dropFinished);
 }
 
+void ScenarioDocumentPresenter::on_dropStarted()
+{
+  // A drop whose handler threw did not finish
+  stopTrackingDrop();
+  if(!ossia::get_if<CentralIntervalDisplay>(&m_centralDisplay))
+    return;
+  for(auto& proc : displayedInterval().processes)
+  {
+    if(auto s = qobject_cast<Scenario::ProcessModel*>(&proc))
+    {
+      s->intervals.added.connect<&ScenarioDocumentPresenter::on_intervalDropped>(*this);
+      m_dropScenarios.emplace_back(s);
+    }
+  }
+}
+
+void ScenarioDocumentPresenter::on_intervalDropped(const IntervalModel& itv)
+{
+  m_droppedIntervals.emplace_back(&itv);
+}
+
+void ScenarioDocumentPresenter::stopTrackingDrop()
+{
+  for(auto& s : m_dropScenarios)
+    if(s)
+      s->intervals.added.disconnect<&ScenarioDocumentPresenter::on_intervalDropped>(
+          *this);
+  m_dropScenarios.clear();
+  m_droppedIntervals.clear();
+}
+
+void ScenarioDocumentPresenter::fitDroppedBoxes()
+{
+  if(m_zoomRatio <= 0 || !ossia::get_if<CentralIntervalDisplay>(&m_centralDisplay))
+    return;
+
+  std::optional<TimeVal> start, end;
+  for(auto& itv : m_droppedIntervals)
+  {
+    if(!itv)
+      continue;
+    const auto s = itv->date();
+    const auto e = s + itv->duration.defaultDuration();
+    start = start ? std::min(*start, s) : s;
+    end = end ? std::max(*end, e) : e;
+  }
+  if(!start)
+    return;
+
+  // Boxes the view can show at its zoom stay where they were dropped
+  const double viewWidth = view().viewportRect().width();
+  if(viewWidth <= 0. || double((*end - *start).impl) <= viewWidth * m_zoomRatio)
+    return;
+
+  fitTimeRange(*start, *end);
+}
+
+void ScenarioDocumentPresenter::fitTimeRange(TimeVal start, TimeVal end)
+{
+  const double viewWidth = view().viewportRect().width();
+  auto& map = view().minimap();
+  if(viewWidth <= 0. || map.width() <= 0. || end <= start)
+    return;
+
+  // A margin on both sides, so that the ends are not against the borders
+  const auto margin = TimeVal{(end - start).impl / 40};
+  start = std::max(TimeVal::zero(), start - margin);
+  end = end + margin;
+
+  // The interval reaches the end of what is shown: the scene and the scroll
+  // bar go that far
+  auto& c = displayedInterval();
+  if(c.duration.guiDuration() < end)
+    c.duration.setGuiDuration(end);
+
+  const auto minZoom = minZoomRatio();
+  const ZoomRatio zoom = std::max(double((end - start).impl) / viewWidth, minZoom);
+
+  // Inverse of computeZoom() and of the position on_minimapChanged() takes
+  const double dur = c.duration.guiDuration().impl;
+  const double handleWidth = computeReverseZoom(zoom);
+  const double l = ossia::clamp(
+      start.impl / dur * map.width(), 0., std::max(0., map.width() - handleWidth));
+  map.setMinDistance(minHandleDistance(minZoom));
+  map.restoreHandles(l, l + handleWidth);
+}
+
 void ScenarioDocumentPresenter::on_dropFinished()
 {
+  fitDroppedBoxes();
+  stopTrackingDrop();
+
   for(auto& [model, item] : this->m_dataflow.cables())
   {
     if(!item)
