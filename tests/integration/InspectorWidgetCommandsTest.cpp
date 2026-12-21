@@ -17,6 +17,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QToolButton>
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QLabel>
@@ -170,7 +171,7 @@ TEST_CASE("A process is muted from its inspector, one undo step", "[integration]
         if((w = f.make(objs, dc, &parent)))
           break;
     REQUIRE(w);
-    auto* mute = w->findChild<QCheckBox*>(QStringLiteral("ProcessMuted"));
+    auto* mute = w->findChild<QToolButton*>(QStringLiteral("ProcessMuted"));
     REQUIRE(mute);
     CHECK(!mute->isChecked());
 

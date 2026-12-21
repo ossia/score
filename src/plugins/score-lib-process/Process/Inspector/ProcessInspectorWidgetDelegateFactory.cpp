@@ -17,12 +17,10 @@
 #include <score/document/DocumentContext.hpp>
 #include <score/tools/Bind.hpp>
 #include <score/widgets/HelpInteraction.hpp>
-#include <score/widgets/MarginLess.hpp>
 #include <score/widgets/SetIcons.hpp>
 #include <score/widgets/TextLabel.hpp>
 #include <score/widgets/TimeSpinBox.hpp>
 
-#include <QCheckBox>
 #include <QFormLayout>
 #include <QLineEdit>
 #include <QMenu>
@@ -187,21 +185,58 @@ public:
       }
     }
 
-    // Scriptable
+    if(!loop_lay)
+      initButtonsLayout();
+
+    // Bypassed: the process does not run. Undoable, as choosing between the
+    // alternative takes of a recording is. Drawn as the interval's own mute:
+    // the power sign in the accent while it runs.
     {
-      if(!loop_lay)
-        initButtonsLayout();
-
-      auto row = new QWidget;
-      auto row_lay = new score::MarginLess<QHBoxLayout>{row};
-
-      auto check = new QCheckBox{tr("Scriptable"), row};
-      check->setChecked(process.scriptable());
+      auto mute = new QToolButton;
+      mute->setObjectName(QStringLiteral("ProcessMuted"));
+      mute->setIcon(makeIcons(
+          QStringLiteral(":/icons/process_interval_off.png"),
+          QStringLiteral(":/icons/process_interval_off.png"),
+          QStringLiteral(":/icons/process_interval_on.png"),
+          QStringLiteral(":/icons/process_interval_off.png")));
       score::setHelp(
-          check, tr("Publish this process and all its controls in the local device, "
-                    "under score:/controls, with a state parameter for what it holds "
-                    "beyond them, such as a script or a shader."));
-      connect(check, &QCheckBox::toggled, this, [&](bool b) {
+          mute, tr("Bypass"),
+          tr("Bypass\nThe process does not run at all while bypassed: it produces "
+             "nothing."));
+      mute->setAutoRaise(true);
+      score::setSkinIconSize(mute, 28);
+      mute->setCheckable(true);
+      mute->setChecked(process.muted());
+      connect(mute, &QToolButton::toggled, this, [&](bool b) {
+        if(b != process.muted())
+          CommandDispatcher<>{doc.commandStack}.submit<SetProcessMuted>(process, b);
+      });
+      con(process, &ProcessModel::mutedChanged, this, [mute](bool b) {
+        if(b != mute->isChecked())
+          mute->setChecked(b);
+      });
+      m_buttons->addWidget(mute);
+    }
+
+    // Scriptable: published in the local device under its name
+    {
+      auto check = new QToolButton;
+      check->setObjectName(QStringLiteral("ProcessScriptable"));
+      check->setIcon(makeIcons(
+          QStringLiteral(":/icons/script_on.png"), QStringLiteral(":/icons/script_on.png"),
+          QStringLiteral(":/icons/script_off.png"),
+          QStringLiteral(":/icons/script_off.png")));
+      const QString help
+          = tr("Scriptable\nPublish this process and all its controls in the local "
+               "device, under score:/controls, with a state parameter for what it "
+               "holds beyond them, such as a script or a shader. Its name is the "
+               "process's.");
+      score::setHelp(check, tr("Scriptable"), help);
+      check->setAutoRaise(true);
+      score::setSkinIconSize(check, 28);
+      check->setCheckable(true);
+      check->setChecked(process.scriptable());
+      connect(check, &QToolButton::toggled, this, [&](bool b) {
         if(b != process.scriptable())
           CommandDispatcher<>{doc.commandStack}.submit<SetProcessScriptable>(process, b);
       });
@@ -209,11 +244,18 @@ public:
         if(b != check->isChecked())
           check->setChecked(b);
       });
+      m_buttons->addWidget(check);
 
-      auto name = new QLineEdit{process.metadata().getName(), row};
-      name->setPlaceholderText(tr("Scripting name"));
+      auto name = new QLineEdit{process.metadata().getName()};
+      name->setObjectName(QStringLiteral("ProcessName"));
+      // Where it is published, while it is
       auto showAddress = [name, &process] {
-        name->setToolTip(LocalTree::scriptableAddress(process).toString());
+        const QString base = tr("Name\nThe process's name: in the score, and in the "
+                                "local device while it is scriptable.");
+        score::setHelp(
+            name, process.scriptable() ? LocalTree::scriptableAddress(process).toString()
+                                       : tr("Name"),
+            base);
       };
       showAddress();
       connect(name, &QLineEdit::editingFinished, this, [name, &process, &doc] {
@@ -229,28 +271,8 @@ public:
       });
       con(process, &ProcessModel::scriptableChanged, this,
           [showAddress](bool) { showAddress(); });
-
-      row_lay->addWidget(check);
-      row_lay->addWidget(name);
-      loop_lay->addRow(row);
-    }
-
-    // Muted: the process does not run. Undoable, as choosing between the
-    // alternative takes of a recording is.
-    {
-      auto mute = new QCheckBox{tr("Muted")};
-      mute->setObjectName(QStringLiteral("ProcessMuted"));
-      score::setHelp(mute, tr("The process does not run while muted."));
-      mute->setChecked(process.muted());
-      connect(mute, &QCheckBox::toggled, this, [&](bool b) {
-        if(b != process.muted())
-          CommandDispatcher<>{doc.commandStack}.submit<SetProcessMuted>(process, b);
-      });
-      con(process, &ProcessModel::mutedChanged, this, [mute](bool b) {
-        if(b != mute->isChecked())
-          mute->setChecked(b);
-      });
-      loop_lay->addRow(mute);
+      // First: what the process is called comes before how it loops
+      loop_lay->insertRow(0, tr("Name"), name);
     }
 
     auto& layer_factories = doc.app.interfaces<Process::LayerFactoryList>();
