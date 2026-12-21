@@ -14,6 +14,7 @@
 #include <QAbstractItemView>
 #include <QComboBox>
 #include <QGraphicsProxyWidget>
+#include <QListView>
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QScrollBar>
@@ -91,7 +92,8 @@ TEST_CASE("combo box opens a drop-down listing its entries")
 TEST_CASE("a long drop-down fits the view and scrolls, on every platform")
 {
   // The style's own menu drop-down runs past the bottom of the view, and the
-  // entries there cannot be picked.
+  // entries there cannot be picked. Ours goes in columns as wide as the view,
+  // and scrolls sideways past them.
   score::test::run_in_app([](const score::GUIApplicationContext&) {
     useApplicationStyle();
     Scene scene;
@@ -119,16 +121,60 @@ TEST_CASE("a long drop-down fits the view and scrolls, on every platform")
     CHECK(
         QByteArray{editor->itemDelegate()->metaObject()->className()}
         != "QComboMenuDelegate");
-    CHECK(editor->maxVisibleItems() < 30);
     REQUIRE(editor->view() != nullptr);
-    CHECK(
-        editor->view()->verticalScrollBarPolicy() == Qt::ScrollBarAlwaysOn);
 
     editor->showPopup();
     qApp->processEvents();
     CHECK(editor->view()->isVisible());
+    // In columns, within the view both ways; those past its width are
+    // reached by scrolling sideways
+    auto* list = qobject_cast<QListView*>(editor->view());
+    REQUIRE(list);
+    CHECK(list->isWrapping());
     CHECK(editor->view()->window()->height() <= view.viewport()->height());
-    CHECK(editor->view()->verticalScrollBar()->maximum() > 0);
+    CHECK(editor->view()->window()->width() <= view.viewport()->width());
+    CHECK(editor->view()->horizontalScrollBar()->maximum() > 0);
+    // The last entry can be scrolled to
+    list->scrollTo(list->model()->index(499, 0));
+    qApp->processEvents();
+    CHECK(list->viewport()->rect().intersects(list->visualRect(list->model()->index(499, 0))));
+    editor->hidePopup();
+    qApp->processEvents();
+  });
+}
+
+TEST_CASE("a drop-down low in the view fits in what is left below and right of its field")
+{
+  // It opens below its field and the view does not move it back
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    useApplicationStyle();
+    Scene scene;
+    scene.setSceneRect(0, 0, 400, 300);
+    QGraphicsView view{&scene};
+    view.resize(404, 304);
+    view.show();
+
+    QStringList entries;
+    for(int i = 0; i < 500; i++)
+      entries.push_back(QStringLiteral("entry %1").arg(i));
+    score::QGraphicsCombo item{entries, nullptr};
+    scene.addItem(&item);
+    item.setPos(250., 180.);
+    qApp->processEvents();
+
+    rightClick(scene, item);
+    auto* editor = editorIn(scene);
+    REQUIRE(editor != nullptr);
+    editor->showPopup();
+    qApp->processEvents();
+    const QRect field
+        = view.mapFromScene(item.mapToScene(item.boundingRect())).boundingRect();
+    const QRect vp = view.viewport()->rect();
+    INFO("field " << field.x() << "," << field.y() << " " << field.width() << "x"
+                  << field.height());
+    auto* popup = editor->view()->window();
+    CHECK(popup->height() <= vp.bottom() - field.bottom());
+    CHECK(popup->width() <= vp.right() - field.left());
     editor->hidePopup();
     qApp->processEvents();
   });
@@ -144,6 +190,31 @@ TEST_CASE("a combo box outside of a scene drops its list below its field too")
     opt.initFrom(&box);
     opt.editable = false;
     CHECK(box.style()->styleHint(QStyle::SH_ComboBox_Popup, &opt, &box) == 0);
+  });
+}
+
+TEST_CASE("the drop-down's field lies over the combo box's own")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    useApplicationStyle();
+    Scene scene;
+    score::QGraphicsCombo item{QStringList{"Forward", "Backward", "Random"}, nullptr};
+    scene.addItem(&item);
+    item.setPos(40., 30.);
+    item.setRect({0., 0., 120., 20.});
+
+    rightClick(scene, item);
+    auto* editor = editorIn(scene);
+    REQUIRE(editor != nullptr);
+    auto* proxy = editor->graphicsProxyWidget();
+    REQUIRE(proxy);
+    // Where the value already is, not where the mouse was: it is not shown
+    // a second time beside itself
+    const QRectF field = item.sceneBoundingRect();
+    const QRectF shown = proxy->sceneBoundingRect();
+    CHECK(shown.left() == Catch::Approx(field.left()));
+    CHECK(shown.center().y() == Catch::Approx(field.center().y()).margin(1.));
+    CHECK(shown.width() >= field.width());
   });
 }
 
