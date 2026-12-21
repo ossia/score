@@ -20,6 +20,7 @@ class SCORE_PLUGIN_DATASET_EXPORT DropHandler final : public Process::ProcessDro
 
 public:
   QSet<QString> fileExtensions() const noexcept override;
+  UuidKey<Process::ProcessModel> processKey() const noexcept override;
 
 private:
   void dropPath(

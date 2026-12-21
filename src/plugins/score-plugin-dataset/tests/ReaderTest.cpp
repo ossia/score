@@ -205,6 +205,52 @@ TEST_CASE("CSV delimiters are detected", "[dataset][csv]")
     REQUIRE(t->columns.size() == 2);
     CHECK(t->columns[1].name == "y,z");
   }
+  SECTION("columns aligned with spaces, as instruments export them")
+  {
+    const std::string_view text = "   time    left   right  \n"
+                                  "  0.00   12.5   -3     \n"
+                                  "  0.01    9.25   4.5\n"
+                                  "\n"
+                                  "  0.02   11 \t  5\r\n";
+    CHECK(detectDelimiter(text) == ' ');
+    auto t = csv(text);
+    REQUIRE(t->columns.size() == 3);
+    CHECK(t->columns[0].name == "time");
+    CHECK(t->columns[2].name == "right");
+    REQUIRE(t->rows == 3);
+    CHECK(num(*t, 1, 0) == 12.5f);
+    CHECK(num(*t, 2, 0) == -3.f);
+    CHECK(num(*t, 1, 1) == 9.25f);
+    CHECK(num(*t, 0, 2) == 0.02f);
+    CHECK(num(*t, 2, 2) == 5.f);
+  }
+  SECTION("tabs win over spaces when both split the rows")
+  {
+    CHECK(detectDelimiter("0\t1.5\t2\n0.01\t1.6\t2.1\n") == '\t');
+    CHECK(detectDelimiter("t\tleft foot\n0\t1\n1\t2\n") == '\t');
+    CHECK(detectDelimiter("1, 2, 3\n4, 5, 6\n") == ',');
+  }
+  SECTION("phrases are not split on their spaces")
+  {
+    CHECK(detectDelimiter("name\nJohn Smith\nAda Lovelace\n") == ',');
+  }
+  SECTION("the space tokenizer")
+  {
+    CsvTokenizer tok{"  a  \"b c\"\t d  \n\n x", ' '};
+    std::vector<std::string_view> f;
+    REQUIRE(tok.next(f));
+    REQUIRE(f.size() == 3);
+    CHECK(f[0] == "a");
+    CHECK(f[1] == "b c");
+    CHECK(f[2] == "d");
+    REQUIRE(tok.next(f));
+    CHECK(f.size() == 1);
+    CHECK(f[0].empty());
+    REQUIRE(tok.next(f));
+    REQUIRE(f.size() == 1);
+    CHECK(f[0] == "x");
+    CHECK_FALSE(tok.next(f));
+  }
 }
 
 TEST_CASE("CSV quotes, doubled quotes, CRLF and BOM", "[dataset][csv]")
@@ -1915,4 +1961,50 @@ TEST_CASE("The order of the rows: sorted, as stored, by row number", "[dataset][
       CHECK(num(*byRow, 1, i) == float(10 * (i + 1)));
     }
   }
+}
+
+// A quoted field of 24 MB, its quotes doubled, in a file of two rows: past a
+// budget of 16 MiB the record is refused before its text is copied; under
+// the default budget it is read.
+TEST_CASE("CSV: a record past the budget is refused before it is copied", "[dataset][csv][limits]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath("long-field.csv");
+  constexpr int n = 12'000'000;
+  {
+    std::string text = "time,label\n0,\"";
+    text.reserve(2 * n + 64);
+    for(int i = 0; i < n; i++)
+      text += "x\"\"";
+    text += "\"\n1,short\n";
+    QFile f{path};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(text.data(), qint64(text.size()));
+  }
+  CSVReader reader;
+  Recipe r;
+  r.timeColumn = 0;
+  r.timeUnit = TimeUnit::Seconds;
+  Progress progress;
+  QString error;
+  {
+    struct Budget
+    {
+      Budget() { detail::setMemoryBudget(int64_t(16) << 20); }
+      ~Budget() { detail::setMemoryBudget(detail::defaultMemoryBudget); }
+    } budget;
+    CHECK(!reader.read(path, r, progress, error));
+    INFO(error.toStdString());
+    CHECK(error.contains("record 2"));
+    CHECK(error.contains("memory budget"));
+  }
+  error.clear();
+  auto t = reader.read(path, r, progress, error);
+  INFO(error.toStdString());
+  REQUIRE(t);
+  REQUIRE(t->rows == 2);
+  const auto v = t->value(0, 0);
+  REQUIRE(v.target<std::string>());
+  CHECK(v.target<std::string>()->size() == std::size_t(2 * n));
 }

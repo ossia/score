@@ -304,6 +304,18 @@ if(SCORE_TESTING AND COMMAND score_add_test)
   target_compile_definitions(score_plugin_dataset_drop_test PRIVATE
     DATASET_COLUMNAR_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/columnar")
 
+  # A .txt dropped in the scenario through the view: measurements a Dataset
+  # at once, delimiter detected; drum patterns a Pattern or a Dataset, as
+  # chosen in the menu of the drop.
+  if(TARGET score_plugin_midi)
+    score_add_test(score_plugin_dataset_text_drop_test
+      GUI
+      SOURCES tests/TextDropTest.cpp
+      PLUGINS score_plugin_dataset score_plugin_scenario score_plugin_midi score_lib_process)
+    target_include_directories(score_plugin_dataset_text_drop_test PRIVATE
+      "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+  endif()
+
   # A data file dragged onto the node of a Dataset: its new source in one
   # undo step, a file no reader takes refused, the dialog when the probe
   # cannot decide.

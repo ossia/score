@@ -168,7 +168,7 @@ bool CsvTokenizer::next(std::vector<std::string_view>& fields)
 {
   fields.clear();
   const std::size_t n = m_data.size();
-  if(m_pos >= n)
+  if(m_pos >= n || m_overLimit)
     return false;
 
   m_scratch.clear();
@@ -177,6 +177,27 @@ bool CsvTokenizer::next(std::vector<std::string_view>& fields)
   m_unterminated = false;
   const char* d = m_data.data();
   const char delim = m_delim;
+  // A space delimiter: columns aligned with runs of spaces or tabs, as text
+  // exports of instruments are. Leading and trailing blanks are not fields.
+  const bool blanks = delim == ' ';
+  const auto isDelim = [delim, blanks](char c) noexcept {
+    return blanks ? (c == ' ' || c == '\t') : c == delim;
+  };
+  if(blanks)
+    while(m_pos < n && (d[m_pos] == ' ' || d[m_pos] == '\t'))
+      m_pos++;
+  // What the record holds in memory with @p text more bytes of quoted text
+  // and one more field: false past the limit
+  const auto fits = [&](std::size_t text) noexcept {
+    const auto bytes = (m_fields.size() + 1) * (sizeof(Field) + sizeof(std::string_view))
+                       + m_scratch.size() + text;
+    if(bytes <= std::size_t(std::max<int64_t>(m_limit, 0)))
+      return true;
+    m_overLimit = true;
+    m_fields.clear();
+    m_scratch.clear();
+    return false;
+  };
 
   for(;;)
   {
@@ -208,6 +229,8 @@ bool CsvTokenizer::next(std::vector<std::string_view>& fields)
         break;
       }
 
+      if(!fits(doubled ? end - start : 0))
+        return false;
       if(doubled)
       {
         const std::size_t off = m_scratch.size();
@@ -225,26 +248,52 @@ bool CsvTokenizer::next(std::vector<std::string_view>& fields)
       }
 
       // Anything between the closing quote and the delimiter is dropped
-      while(m_pos < n && d[m_pos] != delim && d[m_pos] != '\n' && d[m_pos] != '\r')
+      while(m_pos < n && !isDelim(d[m_pos]) && d[m_pos] != '\n' && d[m_pos] != '\r')
         m_pos++;
     }
     else
     {
+      if(!fits(0))
+        return false;
       const std::size_t start = m_pos;
-      while(m_pos < n)
+      if(blanks)
       {
-        const char c = d[m_pos];
-        if(c == delim || c == '\n' || c == '\r')
-          break;
-        m_pos++;
+        while(m_pos < n)
+        {
+          const char c = d[m_pos];
+          if(c == ' ' || c == '\t' || c == '\n' || c == '\r')
+            break;
+          m_pos++;
+        }
+      }
+      else
+      {
+        while(m_pos < n)
+        {
+          const char c = d[m_pos];
+          if(c == delim || c == '\n' || c == '\r')
+            break;
+          m_pos++;
+        }
       }
       m_fields.push_back({d + start, m_pos - start, 0, false});
     }
 
     if(m_pos >= n)
       break;
+    if(blanks && (d[m_pos] == ' ' || d[m_pos] == '\t'))
+    {
+      // The whole run is one delimiter; blanks before the end of the line
+      // are none
+      while(m_pos < n && (d[m_pos] == ' ' || d[m_pos] == '\t'))
+        m_pos++;
+      if(m_pos >= n)
+        break;
+      if(d[m_pos] != '\n' && d[m_pos] != '\r')
+        continue;
+    }
     const char c = d[m_pos];
-    if(c == delim)
+    if(!blanks && c == delim)
     {
       m_pos++;
       if(m_pos >= n)
@@ -270,14 +319,17 @@ bool CsvTokenizer::next(std::vector<std::string_view>& fields)
 char detectDelimiter(std::string_view data) noexcept
 {
   data = probeWindow(skipBom(data));
-  // On a tie the first wins: a semicolon file often has decimal commas
-  constexpr std::array<char, 4> candidates{'\t', ';', '|', ','};
+  // On a tie the first wins: a semicolon file often has decimal commas, and
+  // a file of any of the others splits as well on its spaces after them
+  constexpr std::array<char, 5> candidates{'\t', ';', '|', ',', ' '};
   char best = ',';
   int best_score = 0;
 
   std::vector<std::string_view> fields;
   fields.reserve(64);
   std::array<int, 65> counts{};
+  double v{};
+  bool integral{};
   for(char c : candidates)
   {
     counts.fill(0);
@@ -287,8 +339,14 @@ char detectDelimiter(std::string_view data) noexcept
     {
       if(isBlank(fields))
         continue;
-      counts[std::min<std::size_t>(fields.size(), 64)]++;
       records++;
+      // Spaces split phrases as well as columns: only rows of numbers say
+      // that they are columns
+      if(c == ' ' && !std::all_of(fields.begin(), fields.end(), [&](std::string_view f) {
+           return isMissingMarker(f) || parseNumber(f, v, integral);
+         }))
+        continue;
+      counts[std::min<std::size_t>(fields.size(), 64)]++;
     }
     // How many records have the most common field count above one
     int score = 0;
@@ -310,7 +368,9 @@ QString CSVReader::format() const noexcept
 
 QSet<QString> CSVReader::extensions() const noexcept
 {
-  return {QStringLiteral("csv"), QStringLiteral("tsv")};
+  // Text exports of instruments and data sets: columns separated by tabs or
+  // spaces, sometimes commas, under the extension of any text file
+  return {QStringLiteral("csv"), QStringLiteral("tsv"), QStringLiteral("txt")};
 }
 
 std::optional<Probe> CSVReader::probe(const QString& path, QString& error) const
@@ -595,6 +655,19 @@ TablePtr CSVReader::read(
   return {};
 }
 
+namespace
+{
+//! A record of the file past what the memory budget still holds
+QString recordPastBudget(const CsvTokenizer& tok, int64_t limit)
+{
+  return QObject::tr(
+             "CSV: record %1 holds more than the %2 bytes the memory budget (Settings > "
+             "Data) still has room for")
+      .arg(tok.records())
+      .arg(limit);
+}
+}
+
 TablePtr CSVReader::readData(
     std::string_view data, const Recipe& recipe, Progress& progress, QString& error)
 {
@@ -652,6 +725,8 @@ TablePtr CSVReader::readData(
   }
 
   CsvTokenizer tok{data, l.delimiter};
+  // A record, a quoted field of the whole file included, within the budget
+  tok.setLimit(b.budget().room());
   std::vector<std::string_view> fields;
   fields.reserve(l.columns + 4);
   for(int skip = std::max(0, recipe.skipRows); skip > 0 && tok.next(fields); skip--)
@@ -717,6 +792,11 @@ TablePtr CSVReader::readData(
     b.endRow();
   }
 
+  if(tok.overLimit())
+  {
+    error = recordPastBudget(tok, b.budget().room());
+    return {};
+  }
   if(tc >= 0 && b.rows() == 0 && without_time > 0)
   {
     error = QObject::tr("No cell of column %1 is a time in the chosen unit")
@@ -783,6 +863,7 @@ public:
     if(!file->readAt(from, to - from, m_bytes, error))
       return false;
     CsvTokenizer tok{m_bytes, delimiter};
+    tok.setLimit(detail::tableLimit());
     std::vector<std::string_view> fields;
     fields.reserve(cols.size() + 8);
     std::string tmp;
@@ -824,6 +905,11 @@ public:
             g = float(v);
         }
       }
+    }
+    if(tok.overLimit())
+    {
+      error = recordPastBudget(tok, detail::tableLimit());
+      return false;
     }
     if(row != first + count)
     {
@@ -911,6 +997,7 @@ StreamPtr CSVReader::openStream(
     src->index.reserve(estimate / csvIndexStride + 2);
 
     CsvTokenizer tok{data, l.delimiter};
+    tok.setLimit(detail::tableLimit());
     std::vector<std::string_view> fields;
     fields.reserve(l.columns + 4);
     for(int skip = std::max(0, recipe.skipRows); skip > 0 && tok.next(fields); skip--)
@@ -1007,6 +1094,11 @@ StreamPtr CSVReader::openStream(
       }
       stats.endRow();
       rows++;
+    }
+    if(tok.overLimit())
+    {
+      error = recordPastBudget(tok, detail::tableLimit());
+      return {};
     }
 
     if(tc >= 0 && rows == 0 && without_time > 0)

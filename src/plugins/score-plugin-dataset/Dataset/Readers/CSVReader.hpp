@@ -3,6 +3,7 @@
 
 #include <string>
 #include <string_view>
+#include <limits>
 #include <vector>
 
 namespace Dataset
@@ -26,6 +27,11 @@ public:
   int64_t records() const noexcept { return m_records; }
   //! The record next() just gave has a quote that is never closed.
   bool unterminated() const noexcept { return m_unterminated; }
+  //! The most the record being read may hold in memory, its fields and the
+  //! text of its quoted ones: past it, next() gives false, from then on
+  void setLimit(int64_t bytes) noexcept { m_limit = bytes; }
+  //! next() stopped at a record past the limit
+  bool overLimit() const noexcept { return m_overLimit; }
 
 private:
   struct Field
@@ -39,14 +45,17 @@ private:
   std::string_view m_data;
   std::size_t m_pos{};
   int64_t m_records{};
+  int64_t m_limit{std::numeric_limits<int64_t>::max()};
   char m_delim{};
   bool m_unterminated{};
+  bool m_overLimit{};
   std::string m_scratch;
   std::vector<Field> m_fields;
 };
 
-//! The delimiter among , ; tab and | that splits the first lines into the
-//! most consistent number of fields.
+//! The delimiter among , ; tab | and space that splits the first lines into
+//! the most consistent number of fields. A space delimiter is any run of
+//! spaces and tabs, the ones that start or end a line not counted.
 SCORE_PLUGIN_DATASET_EXPORT
 char detectDelimiter(std::string_view data) noexcept;
 

@@ -353,7 +353,8 @@ void ImportDialog::build(Probe probe, bool embed)
     m_delimiter = new QComboBox{this};
     m_delimiter->setObjectName(QStringLiteral("delimiter"));
     const std::pair<QString, char> delimiters[]{
-        {tr("Comma"), ','}, {tr("Semicolon"), ';'}, {tr("Tab"), '\t'}, {tr("Pipe"), '|'}};
+        {tr("Comma"), ','}, {tr("Semicolon"), ';'}, {tr("Tab"), '\t'}, {tr("Pipe"), '|'},
+        {tr("Spaces"), ' '}};
     for(const auto& [name, c] : delimiters)
       m_delimiter->addItem(name, int(c));
     int idx = m_delimiter->findData(int(m_probe.suggested.delimiter));
