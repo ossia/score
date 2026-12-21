@@ -44,8 +44,10 @@ struct Import
   ColumnGroups groups;
   //! The import dialog asked the order and the storage
   bool dialog{};
-  //! How long the data lasts in score: the box's length
-  TimeScale scale{};
+  //! How long the data lasts in score, and so the box's length, and how the
+  //! rows play between them: what the dialog said; without it, as they are
+  std::optional<TimeScale> scale;
+  std::optional<Interpolation> interpolation;
 };
 
 //! Who chooses the storage of a dropped file
@@ -126,9 +128,11 @@ std::optional<Probe> probeOnWorker(const Reader& reader, const QString& file, QS
 //! Dataset or one that embeds its table, the storage. Without it, the rows
 //! are by time at 1:1, and the storage for an embedded Dataset is left to
 //! the caller (askEmbedNewFile).
+//! @p current: the process that gets the file, whose scale and interpolation
+//! the dialog shows to start with.
 std::optional<Import> chooseImport(
     const Reader& reader, const QString& file, const score::DocumentContext& ctx,
-    StorageChoice storage)
+    StorageChoice storage, const ProcessModel* current = nullptr)
 {
   auto& settings = ctx.app.settings<Settings::Model>();
   const bool embedDefault = storage == StorageChoice::EmbeddedProcess
@@ -139,11 +143,13 @@ std::optional<Import> chooseImport(
       dialog.hideStorage();
     else if(storage == StorageChoice::EmbeddedProcess)
       dialog.hideRemember();
+    if(current)
+      dialog.presetProcess(current->timeScale(), current->interpolation());
     if(dialog.exec() != QDialog::Accepted || !dialog.ready())
       return std::nullopt;
     Import res{
         dialog.recipe(), storage != StorageChoice::Linked && dialog.embed(), dialog.groups(),
-        true, dialog.timeScale()};
+        true, dialog.timeScale(), dialog.interpolation()};
     if(storage == StorageChoice::Drop && dialog.rememberStorage())
       settings.setDropStorage(
           res.embed ? Settings::DropStorages{}.embed : Settings::DropStorages{}.reference);
@@ -217,7 +223,9 @@ void DropHandler::dropPath(
   auto import = chooseImport(*reader, file, ctx, StorageChoice::Drop);
   if(!import)
     return;
-  [[maybe_unused]] auto& [recipe, embed, groups, dialog, scale] = *import;
+  [[maybe_unused]] auto& [recipe, embed, groups, dialog, chosenScale, interpolation]
+      = *import;
+  const TimeScale scale = chosenScale.value_or(TimeScale{});
 
   // What the file holds, read on a worker: whether it is too large to
   // embed, and how long the box lasts
@@ -257,10 +265,12 @@ void DropHandler::dropPath(
     drop.duration = scoreDuration(*m.span, scale);
 
   drop.setup = [source = score::relativizeFilePath(file, ctx), recipe, embed, groups,
-                scale](Process::ProcessModel& p, score::Dispatcher& disp) {
+                scale, interpolation](Process::ProcessModel& p, score::Dispatcher& disp) {
     auto& proc = static_cast<ProcessModel&>(p);
     if(scale != proc.timeScale())
       disp.submit(new SetTimeScale{proc, scale});
+    if(interpolation && *interpolation != proc.interpolation())
+      disp.submit(new SetInterpolation{proc, *interpolation});
     // The recipe first: the source starts the read, with it
     disp.submit(new SetRecipe{proc, recipe});
     disp.submit(new SetSource{proc, source});
@@ -291,7 +301,7 @@ void NodeDropHandler::drop(
   const bool embedded = proc->storage() == StorageMode::Embedded;
   auto import = chooseImport(
       *reader, path.absolute, ctx,
-      embedded ? StorageChoice::EmbeddedProcess : StorageChoice::Linked);
+      embedded ? StorageChoice::EmbeddedProcess : StorageChoice::Linked, proc.data());
   // The probe and the dialog turn the event loop: the process may be gone
   if(!import || !proc)
     return;
@@ -328,11 +338,13 @@ void NodeDropHandler::drop(
       }
     }
   }
-  // The groups taken in the dialog, in the same step, in place of the
-  // process's; otherwise those stay, as when the file is chosen in the
-  // editor
+  // The groups, scale and interpolation taken in the dialog, in the same
+  // step, in place of the process's; otherwise those stay, as when the file
+  // is chosen in the editor
   changeFile(
       *proc, ctx, path.relative, import->recipe, embed,
-      import->groups.empty() ? nullptr : &import->groups);
+      import->groups.empty() ? nullptr : &import->groups,
+      import->scale ? &*import->scale : nullptr,
+      import->interpolation ? &*import->interpolation : nullptr);
 }
 }

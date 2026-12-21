@@ -140,6 +140,22 @@ void addRowOrders(QComboBox& c)
                   "read: the time column is a column like the others, with an outlet."));
 }
 
+void addInterpolations(QComboBox& c)
+{
+  const auto add = [&](const QString& name, Interpolation i, const QString& tip) {
+    c.addItem(name, int(i));
+    c.setItemData(c.count() - 1, tip, Qt::ToolTipRole);
+  };
+  add(QObject::tr("Step"), Interpolation::Step,
+      QObject::tr("Each row's values until the next row: sent when a row is due, nothing "
+                  "between rows"));
+  add(QObject::tr("Linear"), Interpolation::Linear,
+      QObject::tr("A straight line from row to row: a value in every buffer"));
+  add(QObject::tr("Cubic"), Interpolation::Cubic,
+      QObject::tr("A smooth curve through the rows, never past them: a value in every "
+                  "buffer"));
+}
+
 void setupReverseRows(QCheckBox& c)
 {
   c.setObjectName(QStringLiteral("reverseRows"));
@@ -407,6 +423,22 @@ void ImportDialog::build(Probe probe, bool embed)
   m_scaleResult->setWordWrap(true);
   m_form->addRow(QString{}, m_scaleResult);
 
+  // For every column of the process: slow data in Step sends a value only
+  // when a row is due
+  m_interpolation = new QComboBox{this};
+  m_interpolation->setObjectName(QStringLiteral("interpolation"));
+  addInterpolations(*m_interpolation);
+  m_interpolation->setToolTip(
+      tr("How every column plays between rows; changed later in the editor's Playback tab"));
+  m_form->addRow(tr("Interpolation"), m_interpolation);
+  if(m_presetScale)
+  {
+    m_scale->setValue(*m_presetScale);
+    m_scaleChosen = true;
+  }
+  m_interpolation->setCurrentIndex(
+      m_interpolation->findData(int(m_presetInterpolation)));
+
   m_rate = new QDoubleSpinBox{this};
   m_rate->setObjectName(QStringLiteral("rate"));
   m_rate->setDecimals(3);
@@ -538,7 +570,25 @@ Recipe ImportDialog::recipe() const
 
 TimeScale ImportDialog::timeScale() const
 {
-  return m_scale ? m_scale->value() : TimeScale{};
+  return m_scale ? m_scale->value() : m_presetScale.value_or(TimeScale{});
+}
+
+Interpolation ImportDialog::interpolation() const
+{
+  return m_interpolation ? Interpolation(m_interpolation->currentData().toInt())
+                         : m_presetInterpolation;
+}
+
+void ImportDialog::presetProcess(const TimeScale& s, Interpolation i)
+{
+  m_presetScale = s;
+  m_presetInterpolation = i;
+  if(!m_scale)
+    return;
+  m_scale->setValue(s);
+  m_scaleChosen = true;
+  m_interpolation->setCurrentIndex(m_interpolation->findData(int(i)));
+  showSummary();
 }
 
 bool ImportDialog::embed() const

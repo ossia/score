@@ -345,11 +345,12 @@ TEST_CASE(
 }
 
 // The time scale chosen in the import dialog makes the box of the drop: the
-// box lasts the span of the file at that scale, the process keeps the scale,
-// one undo step for all of it. Through the scenario view.
+// box lasts the span of the file at that scale, the process keeps the scale
+// and the interpolation chosen there, one undo step for all of it. Through the
+// scenario view.
 TEST_CASE(
     "A data file dropped with a time scale makes a box as long as its span at the scale",
-    "[dataset][drop][scale][gui]")
+    "[dataset][drop][scale][interpolation][gui]")
 {
   run_in_gui_app([](const score::GUIApplicationContext& ctx) {
     Rig rig{ctx};
@@ -393,6 +394,7 @@ TEST_CASE(
       {
         const auto& screens = rig.screens;
         Dataset::TimeScale preset;
+        std::optional<Dataset::Interpolation> presetInterpolation;
         QString before, after;
         DialogAnswer answer{[&](QWidget& w) {
           auto* d = qobject_cast<Dataset::ImportDialog*>(&w);
@@ -402,6 +404,10 @@ TEST_CASE(
             return;
           }
           preset = d->timeScale();
+          presetInterpolation = d->interpolation();
+          // Hourly rows: a value in every buffer rather than once an hour
+          auto* interp = d->findChild<QComboBox*>("interpolation");
+          interp->setCurrentIndex(interp->findData(int(Dataset::Interpolation::Linear)));
           before = d->findChild<QLabel*>("scaleResult")->text();
           if(!screens.isEmpty() && !c.screen.isEmpty())
             d->grab().save(screens + "/" + c.screen + "-1to1.png");
@@ -417,6 +423,8 @@ TEST_CASE(
         REQUIRE(answer.asked);
         // A month counted in days, 1:1 to start with
         CHECK(preset == Dataset::TimeScale{1, Dataset::ScaleUnit::Day, 1, Dataset::ScaleUnit::Day});
+        // A new process's
+        CHECK(presetInterpolation == Dataset::Interpolation::Step);
         INFO(before.toStdString() << " / " << after.toStdString());
         // 743 h: 30 d 23 h, then 743 / 24 min
         CHECK(before == "The box will last 30 d 23 h");
@@ -427,6 +435,7 @@ TEST_CASE(
         auto* ds = qobject_cast<Dataset::ProcessModel*>(made.front());
         REQUIRE(ds);
         CHECK(ds->timeScale() == dayInMinute);
+        CHECK(ds->interpolation() == Dataset::Interpolation::Linear);
         auto* itv = qobject_cast<Scenario::IntervalModel*>(ds->parent());
         REQUIRE(itv);
         // The span of the file at the scale: 743 h in 743 / 1440 days
@@ -455,6 +464,7 @@ TEST_CASE(
         auto* again = qobject_cast<Dataset::ProcessModel*>(redone.front());
         REQUIRE(again);
         CHECK(again->timeScale() == dayInMinute);
+        CHECK(again->interpolation() == Dataset::Interpolation::Linear);
         CHECK(qobject_cast<Scenario::IntervalModel*>(again->parent())->duration.defaultDuration()
               == expected);
         rig.doc->commandStack().undo();

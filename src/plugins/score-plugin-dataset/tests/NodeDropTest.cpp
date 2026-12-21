@@ -25,6 +25,7 @@
 #include <QGraphicsScene>
 #include <QPointer>
 #include <QTemporaryDir>
+#include <QComboBox>
 #include <QTimer>
 #include <QMessageBox>
 #include <QAbstractButton>
@@ -383,6 +384,50 @@ TEST_CASE("A data file dropped on a Dataset node is its source", "[dataset][drop
       }));
       CHECK(t.proc->storage() == StorageMode::Embedded);
       CHECK(t.proc->table()->rows == 2);
+      app.settings<Settings::Model>().setShowImportDialog(false);
+    }
+
+    SECTION("with the import dialog: the process's scale and interpolation to start with, "
+            "those chosen in the same step")
+    {
+      CommandDispatcher<> disp{t.doc->context().commandStack};
+      const TimeScale scale{1, ScaleUnit::Minute, 2, ScaleUnit::Second};
+      disp.submit(new SetTimeScale{*t.proc, scale});
+      disp.submit(new SetInterpolation{*t.proc, Interpolation::Cubic});
+      const int set = t.undoSteps();
+      app.settings<Settings::Model>().setShowImportDialog(true);
+      std::optional<TimeScale> shownScale;
+      std::optional<Interpolation> shownInterpolation;
+      QTimer timer;
+      timer.setInterval(10);
+      QObject::connect(&timer, &QTimer::timeout, [&] {
+        auto* d = qobject_cast<ImportDialog*>(QApplication::activeModalWidget());
+        if(!d || !d->ready() || d->busy())
+          return;
+        timer.stop();
+        shownScale = d->timeScale();
+        shownInterpolation = d->interpolation();
+        auto* interp = d->findChild<QComboBox*>("interpolation");
+        interp->setCurrentIndex(interp->findData(int(Interpolation::Linear)));
+        d->accept();
+      });
+      timer.start();
+      const QString second = t.file("second.csv", "a;b;c\n1;2;3\n4;5;6\n7;8;9\n");
+      CHECK(score::test::dragFiles(t.view(), t.nodeBody(), {second}).accepted);
+      REQUIRE(score::test::wait_until([&] {
+        return t.proc->source() == score::relativizeFilePath(second, t.doc->context())
+               && ready(*t.proc) && columnNames(*t.proc).size() == 3;
+      }));
+      CHECK(shownScale == scale);
+      CHECK(shownInterpolation == Interpolation::Cubic);
+      CHECK(t.proc->interpolation() == Interpolation::Linear);
+      CHECK(t.proc->timeScale() == scale);
+      CHECK(t.undoSteps() == set + 1);
+      t.doc->commandStack().undo();
+      CHECK(t.proc->interpolation() == Interpolation::Cubic);
+      REQUIRE(score::test::wait_until([&] {
+        return t.proc->source() == oldSource && ready(*t.proc);
+      }));
       app.settings<Settings::Model>().setShowImportDialog(false);
     }
 

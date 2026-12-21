@@ -365,7 +365,7 @@ SettingsTabs::SettingsTabs(
 
     m_interpolation = new QComboBox{this};
     m_interpolation->setObjectName(QStringLiteral("interpolation"));
-    m_interpolation->addItems({tr("Step"), tr("Linear"), tr("Cubic")});
+    addInterpolations(*m_interpolation);
     form->addRow(tr("Interpolation"), m_interpolation);
     connect(m_interpolation, &QComboBox::currentIndexChanged, this, [this](int i) {
       if(Interpolation(i) != process().interpolation())

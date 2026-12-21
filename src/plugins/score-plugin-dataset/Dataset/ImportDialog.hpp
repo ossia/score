@@ -43,7 +43,8 @@ class TimeScaleEdit;
  *
  * The widgets have object names ("part", "preview", "summary",
  * "summaryWarning", "delimiter", "header", "skipRows", "timeColumn", "timeUnit",
- * "timeUnitHint", "scale" (a TimeScaleEdit), "scaleResult", "rate", "order",
+ * "timeUnitHint", "scale" (a TimeScaleEdit), "scaleResult", "interpolation",
+ * "rate", "order",
  * "reverseRows", "columns", "groups",
  * "storage", "remember") for the tests that answer it.
  *
@@ -75,6 +76,12 @@ public:
   //! How long the data lasts in score: the box's length, and the process's
   //! time scale.
   TimeScale timeScale() const;
+  //! How the rows play between them: the process's interpolation, for all
+  //! its columns.
+  Interpolation interpolation() const;
+  //! A file for a process that has them: its scale and interpolation shown
+  //! to start with, rather than those of a new process.
+  void presetProcess(const TimeScale& s, Interpolation i);
   //! Embed the table in the document rather than reference the file.
   bool embed() const;
   //! The columns to play as one vector: those the names suggest, among the
@@ -187,6 +194,10 @@ private:
   QLabel* m_scaleResult{};
   //! The user chose the scale: the span no longer presets its units
   bool m_scaleChosen{};
+  QComboBox* m_interpolation{};
+  //! Shown once the widgets are there (presetProcess())
+  std::optional<TimeScale> m_presetScale;
+  Interpolation m_presetInterpolation{};
   QComboBox* m_order{};
   QCheckBox* m_reverse{};
   QListWidget* m_columns{};
@@ -207,6 +218,11 @@ ColumnGroups suggestGroups(const Probe& p, const Recipe& r);
 //! editor's. Reversed with a "Last row first" box (setupReverseRows).
 SCORE_PLUGIN_DATASET_EXPORT
 void addRowOrders(QComboBox& c);
+
+//! The interpolations (Interpolation), as items of @p c in their order, each
+//! with what it sends in its tooltip: the import dialog's and the editor's.
+SCORE_PLUGIN_DATASET_EXPORT
+void addInterpolations(QComboBox& c);
 
 //! The "Last row first" box beside the orders: named "reverseRows".
 SCORE_PLUGIN_DATASET_EXPORT
