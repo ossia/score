@@ -1,6 +1,5 @@
 #include <score/application/ApplicationContext.hpp>
-#include <QSlider>
-#include <QLabel>
+#include <score/widgets/IntSlider.hpp>
 #include <QActionGroup>
 #include <Recording/Settings/RecordingSettings.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
@@ -704,6 +703,23 @@ void addCountInEntries(QMenu& menu, const score::ApplicationContext& ctx)
     QObject::connect(
         act, &QAction::toggled, set, [set](bool b) { set->setCountInOnPlay(b); });
   }
+  // The length of the count-in
+  {
+    auto sub = menu.addMenu(QObject::tr("Count-in length"));
+    score::setHelp(
+        sub->menuAction(), QObject::tr("Count-in length"),
+        QObject::tr("Count-in length\nHow many bars of clicks the count-in lasts."));
+    auto group = new QActionGroup{sub};
+    for(int n : {1, 2, 4})
+    {
+      auto act = sub->addAction(
+          n == 1 ? QObject::tr("1 bar") : QObject::tr("%1 bars").arg(n));
+      act->setCheckable(true);
+      act->setChecked(set->getCountInBars() == n);
+      group->addAction(act);
+      QObject::connect(act, &QAction::triggered, set, [set, n] { set->setCountInBars(n); });
+    }
+  }
   menu.addSeparator();
 
   // How both click, on the cue output: their sound, volume and accent
@@ -721,16 +737,30 @@ void addCountInEntries(QMenu& menu, const score::ApplicationContext& ctx)
     }
   }
   {
+    // score's slider, its name and value written in it, as the volume of the
+    // transport
+    struct ClickVolume final : score::IntSlider
+    {
+      using IntSlider::IntSlider;
+      void paintEvent(QPaintEvent*) override
+      {
+        paintWithText(QObject::tr("Volume: %1 %").arg(value()));
+      }
+    };
     auto w = new QWidget{&menu};
     auto lay = new QHBoxLayout{w};
-    lay->setContentsMargins(6, 2, 6, 2);
-    lay->addWidget(new QLabel{QObject::tr("Volume"), w});
-    auto slider = new QSlider{Qt::Horizontal, w};
-    slider->setRange(0, 100);
+    lay->setContentsMargins(6, 3, 6, 3);
+    auto slider = new ClickVolume{Qt::Horizontal, w};
+    slider->setRange(0, 100, 100);
     slider->setValue(set->getClickVolume());
-    slider->setMinimumWidth(100);
+    slider->setMinimumWidth(140);
+    score::setHelp(
+        slider, QObject::tr("Volume"),
+        QObject::tr("Volume\nHow loud the metronome and the count-in click, on the cue "
+                    "output."));
     lay->addWidget(slider);
-    QObject::connect(slider, &QSlider::valueChanged, set, [set](int v) { set->setClickVolume(v); });
+    QObject::connect(
+        slider, &score::IntSlider::valueChanged, set, [set](int v) { set->setClickVolume(v); });
     auto wa = new QWidgetAction{&menu};
     wa->setDefaultWidget(w);
     menu.addAction(wa);
@@ -741,22 +771,7 @@ void addCountInEntries(QMenu& menu, const score::ApplicationContext& ctx)
     act->setChecked(set->getClickAccent());
     QObject::connect(act, &QAction::toggled, set, [set](bool b) { set->setClickAccent(b); });
   }
-  menu.addSeparator();
 
-  // The length of the count-in
-  {
-    auto sub = menu.addMenu(QObject::tr("Count-in"));
-    auto group = new QActionGroup{sub};
-    for(int n : {1, 2, 4})
-    {
-      auto act = sub->addAction(
-          n == 1 ? QObject::tr("1 bar") : QObject::tr("%1 bars").arg(n));
-      act->setCheckable(true);
-      act->setChecked(set->getCountInBars() == n);
-      group->addAction(act);
-      QObject::connect(act, &QAction::triggered, set, [set, n] { set->setCountInBars(n); });
-    }
-  }
 }
 
 void targetOfSelection(

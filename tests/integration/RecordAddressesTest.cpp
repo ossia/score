@@ -13,6 +13,7 @@
 //  - as messages: a scenario whose states send the values in order;
 //  - undo removes the box, redo puts it back; undo is off while recording.
 
+#include <score/widgets/IntSlider.hpp>
 #include <State/Address.hpp>
 
 #include <Device/Address/AddressSettings.hpp>
@@ -2719,19 +2720,19 @@ TEST_CASE("The count-in's menu sets how it clicks, and a recording counted in fo
       settings.setMetronome(metro);
       settings.setCountInOnPlay(on_play);
     }
-    REQUIRE(actionAt(menu, "Count-in/2 bars"));
-    actionAt(menu, "Count-in/2 bars")->trigger();
+    REQUIRE(actionAt(menu, "Count-in length/2 bars"));
+    actionAt(menu, "Count-in length/2 bars")->trigger();
     CHECK(settings.getCountInBars() == 2);
     REQUIRE(actionAt(menu, "Sound/Beep"));
     actionAt(menu, "Sound/Beep")->trigger();
     CHECK(settings.getClickSound() == Recording::Settings::ClickSounds{}.beep);
     // How the metronome and the count-in both click: not in the count-in's menu
-    CHECK(!actionAt(menu, "Count-in/Sound/Beep"));
+    CHECK(!actionAt(menu, "Count-in length/Sound/Beep"));
     CHECK(!actionAt(menu, "Sound/Cowbell"));
     auto* accent = actionAt(menu, "Accent the first beat");
     REQUIRE(accent);
     accent->setChecked(!settings.getClickAccent());
-    QSlider* slider = menu.findChild<QSlider*>();
+    auto* slider = menu.findChild<score::IntSlider*>();
     REQUIRE(slider);
     slider->setValue(40);
     CHECK(settings.getClickVolume() == 40);
