@@ -1312,6 +1312,15 @@ score_add_test(test_unit_spinbox_drag
   SOURCES SpinboxDragTest.cpp
   APP)
 
+# A digit's shortcut shown as the keyboard types it, with a French keyboard's
+# locale: digits with Shift
+score_add_test(test_unit_action_digit_shortcuts
+  SOURCES ActionDigitShortcutTest.cpp
+  APP)
+set_property(TEST test_unit_action_digit_shortcuts APPEND PROPERTY
+  ENVIRONMENT_MODIFICATION "LANG=set:fr_FR.UTF-8" "LC_ALL=set:fr_FR.UTF-8"
+  "SCORE_TEST_EXPECT_AZERTY=set:1")
+
 # The time spin box's minimum, negative times (start offsets), and times of
 # a day or more in seconds.
 score_add_test(test_unit_time_spinbox

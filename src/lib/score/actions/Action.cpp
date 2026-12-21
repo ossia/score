@@ -1,8 +1,12 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "Action.hpp"
+#include <QLocale>
+#include <QInputMethod>
+#include <QGuiApplication>
 
 #include <score/actions/ActionManager.hpp>
+#include <score/actions/KeyboardLayout.hpp>
 #include <score/selection/SelectionStack.hpp>
 #include <score/widgets/HelpInteraction.hpp>
 
@@ -74,6 +78,43 @@ Action::Action(
   m_impl->setShortcut(m_current);
   updateTexts();
 }
+namespace
+{
+//! Whether the keyboard types digits with Shift, as AZERTY does. macOS tells
+//! what each key types; on Windows Qt tells the keyboard's language; elsewhere
+//! it is the system's, which is the best guess there is.
+bool keyboardDigitsNeedShift() noexcept
+{
+  if(!qGuiApp)
+    return false;
+  if(const auto shift = layoutDigitsNeedShift())
+    return *shift;
+  // Without an input method that tells, the system's
+  QLocale kb = QGuiApplication::inputMethod()->locale();
+  if(kb.territory() == QLocale::AnyTerritory)
+    kb = QLocale::system();
+  switch(kb.territory())
+  {
+    case QLocale::France:
+    case QLocale::Belgium:
+    case QLocale::Monaco:
+      return true;
+    default:
+      return false;
+  }
+}
+
+//! b is a with Shift, on a key that types a digit
+bool shiftedDigit(const QKeySequence& a, const QKeySequence& b) noexcept
+{
+  if(a.count() != 1 || b.count() != 1)
+    return false;
+  const auto ka = a[0], kb = b[0];
+  return kb.key() == ka.key() && ka.key() >= Qt::Key_0 && ka.key() <= Qt::Key_9
+         && kb.keyboardModifiers() == (ka.keyboardModifiers() | Qt::ShiftModifier);
+}
+}
+
 Action::Action(
     QAction* act, QString text, ActionKey key, ActionGroupKey k,
     const QKeySequence& defaultShortcut, const QKeySequence& defaultShortcut2)
@@ -81,10 +122,13 @@ Action::Action(
     , m_text{std::move(text)}
     , m_key{std::move(key)}
     , m_groupKey{std::move(k)}
-    , m_default{defaultShortcut}
-    , m_current{defaultShortcut}
 {
-  m_impl->setShortcuts({m_current, defaultShortcut2});
+  // The one the keyboard types is the one shown: first
+  const bool shifted
+      = shiftedDigit(defaultShortcut, defaultShortcut2) && keyboardDigitsNeedShift();
+  m_default = shifted ? defaultShortcut2 : defaultShortcut;
+  m_current = m_default;
+  m_impl->setShortcuts({m_current, shifted ? defaultShortcut : defaultShortcut2});
   updateTexts();
 }
 
