@@ -20,6 +20,10 @@ AboutDialog::AboutDialog(QWidget* parent)
   setAutoFillBackground(true);
   QPalette pal = palette();
   pal.setColor(QPalette::Window, QColor{"#211f1f"});
+  // The scroll bars are drawn from the field colours: those of the panel too,
+  // rather than the skin's
+  pal.setColor(QPalette::Base, pal.color(QPalette::Window));
+  pal.setColor(QPalette::Text, AboutWidget::Style{}.text);
   setPalette(pal);
 
   auto lay = new QVBoxLayout{this};
