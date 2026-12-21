@@ -183,6 +183,11 @@ private:
   bool event(QEvent* e) override { return QObject::event(e); }
 
   TimeVal contentDuration() const noexcept override;
+  //! contentDuration() follows the dates of the syncs
+  void watchTimeSync(TimeSyncModel& ts);
+  void on_timeSyncAdded(TimeSyncModel& ts);
+  void on_timeSyncRemoved(const TimeSyncModel& ts);
+  void on_timeSyncsReplaced();
 
   //! Snaps what is dragged in a sibling process to the closest time sync.
   std::optional<Process::MagneticInfo>

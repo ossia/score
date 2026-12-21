@@ -2669,6 +2669,13 @@ score_add_test(test_integration_view_mode_switch_zoom
   GUI
   PLUGINS score_plugin_scenario score_lib_process)
 
+# Long boxes and deep zooms keep every item of the scenario view within the
+# int range of the coordinates Qt paints in.
+score_add_test(test_integration_scene_coordinates_range
+  SOURCES SceneCoordinatesRangeTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process)
+
 # The scenario check around every command: linear in the size of the
 # scenario, and still reaching the scenarios nested in any process.
 score_add_test(test_integration_scenario_validity

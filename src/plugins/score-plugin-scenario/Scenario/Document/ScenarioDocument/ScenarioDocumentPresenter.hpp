@@ -150,6 +150,16 @@ private:
   //! The same, drawn again even if the slots are where they were
   void refreshVerticalMinimap();
   double computeReverseZoom(ZoomRatio r);
+  //! The finest zoom at which all of the displayed interval stays within the
+  //! scene width QGraphicsView can paint
+  ZoomRatio minZoomRatio() const noexcept;
+  //! Distance of the minimap handles at minZoomRatio()
+  double minHandleDistance(ZoomRatio minZoom) const noexcept;
+  //! Zooms out, around the center of the view, if the displayed interval grew
+  //! past what the current zoom can paint. View state: no command.
+  void ensureZoomInRange();
+  void on_displayedProcessAdded(const Process::ProcessModel& proc);
+  void on_displayedProcessRemoving(const Process::ProcessModel& proc);
   void switchMode(bool nodal);
   //! The document toolbars' actions: the timeline's tools beside it, the
   //! others in the header, each shown with the views it applies to
@@ -204,6 +214,9 @@ private:
 
   ZoomRatio m_zoomRatio{-1};
   QMetaObject::Connection m_intervalConnection, m_durationConnection;
+  //! What the displayed interval's processes span: what the zoom must fit
+  std::vector<QMetaObject::Connection> m_contentConnections;
+  QPointer<IntervalModel> m_contentInterval;
   Process::MiniLayer* m_miniLayer{};
 
   std::vector<QMetaObject::Connection> m_processSelectionConnections;
