@@ -587,6 +587,24 @@ TEST_CASE("A list row's keyboard focus is drawn inside the row", "[style]")
   CHECK(inked(119, 9));
 }
 
+TEST_CASE("The default skin's surfaces are the mockup's greys", "[style]")
+{
+  const QDir dir{QStringLiteral(SCORE_TEST_SKIN_DIR)};
+  for(const QString& file :
+      {QStringLiteral("DefaultSkin.json"), QStringLiteral("Default11pxSkin.json"),
+       QStringLiteral("Default12pxSkin.json")})
+  {
+    INFO(file.toStdString());
+    const auto s = score::surfaces(skinPalette(dir.filePath(file)));
+    INFO(s.panel.name().toStdString() << " " << s.header.name().toStdString() << " "
+                                      << s.chrome.name().toStdString());
+    // The panes, the header bands, the chrome around them
+    CHECK(s.panel.rgb() == QColor{"#1e1e1e"}.rgb());
+    CHECK(s.header.rgb() == QColor{"#151515"}.rgb());
+    CHECK(s.chrome.rgb() == QColor{"#0f0f0f"}.rgb());
+  }
+}
+
 TEST_CASE("A scroll bar's slider stays on its track", "[style]")
 {
   App app;
