@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <exception>
 #include <utility>
 
 namespace Threedim
@@ -141,8 +142,8 @@ float CalibrationRun::progress() const noexcept
     case State::Capturing:
       return 0.8f * m_session.progress();
     case State::Blending:
-      return (m_saveOnly ? 0.f : 0.8f)
-             + 0.2f * (m_pending ? m_pending->progress.load() : 0.f);
+      return (m_recomputing ? 0.f : 0.8f)
+             + (m_recomputing ? 1.f : 0.2f) * (m_pending ? m_pending->progress.load() : 0.f);
     case State::Done:
       return 1.f;
     default:
@@ -236,8 +237,16 @@ bool CalibrationRun::recompute(double)
     fail(tr("Nothing to recompute: the device has no output."));
     return false;
   }
-  m_log.push_back(tr("Recomputing %1 output(s) from their measured maps").arg(m_setup.plan.names.size()));
-  launch({}, false, false);
+  int saved = 0;
+  for(const auto& n : m_setup.plan.names)
+    saved += QFileInfo::exists(n + QStringLiteral(".json"));
+  if(saved == 0)
+  {
+    fail(tr("Nothing to recompute: %1 was not calibrated.").arg(m_setup.plan.names[0]));
+    return false;
+  }
+  m_log.push_back(tr("Recomputing %1 output(s) from their measured maps").arg(saved));
+  launch({});
   return true;
 }
 
@@ -424,65 +433,49 @@ void CalibrationRun::tickCapture(double now)
   apply(ev);
   show();
 
-  if(ev.done)
-  {
-    m_log.push_back(QString::fromStdString(m_session.status()));
-    m_camera.reset();
-    m_positions.reset();
-    launch(m_session.results(), true, false);
-    return;
-  }
   if(m_session.running())
     return;
   const auto& results = m_session.results();
-  if(results.empty())
+  if(!ev.done)
   {
     fail(QString::fromStdString(m_session.status()));
     return;
   }
-  int ok = 0;
   for(std::size_t i = 0; i < results.size(); i++)
   {
     const auto& r = results[i];
-    ok += r && r->ok;
     m_log.push_back(tr("Output %1: %2")
                         .arg(CalibrationPostProcess::label(m_setup.post, int(i)))
                         .arg(r ? QString::fromStdString(r->status) : QString{}));
   }
-  m_status = tr("%1 of %2 outputs calibrated; the others failed, nothing was assigned (the "
-                "calibrated ones are saved)")
-                 .arg(ok)
-                 .arg(int(results.size()));
   m_camera.reset();
-  launch(results, true, true);
+  m_positions.reset();
+  launch(results);
 }
 
-void CalibrationRun::launch(CalibrationPostProcess::Results results, bool fresh, bool saveOnly)
+void CalibrationRun::launch(CalibrationPostProcess::Results results)
 {
-  m_saveOnly = saveOnly;
-  if(!saveOnly)
-  {
-    m_status = m_setup.post.blend ? tr("Computing the warp and blend maps")
-                                  : tr("Computing the maps");
-    m_log.push_back(m_status);
-  }
+  m_recomputing = results.empty();
+  m_status = m_setup.post.blend ? tr("Computing the warp and blend maps")
+                                : tr("Computing the maps");
+  m_log.push_back(m_status);
   m_state = State::Blending;
   m_pending = std::make_shared<Pending>();
-  m_setup.executor([pending = m_pending, results = std::move(results), o = m_setup.post,
-                    fresh, saveOnly]() mutable {
+  m_setup.executor([pending = m_pending, results = std::move(results),
+                    o = m_setup.post]() mutable {
     CalibrationPostProcess::Outcome out;
-    if(!fresh)
-      results = CalibrationPostProcess::load(o.names, out.log);
-    if(saveOnly)
+    try
     {
-      CalibrationPostProcess::saveResults(results, o, out.log);
-      pending->progress = 1.f;
+      QStringList log;
+      if(results.empty())
+        results = CalibrationPostProcess::load(o, log);
+      out = CalibrationPostProcess::run(results, o, &pending->cancel, &pending->progress);
+      out.log = log + out.log;
     }
-    else
+    catch(const std::exception& e)
     {
-      auto r = CalibrationPostProcess::run(results, o, fresh, &pending->cancel, &pending->progress);
-      r.log = out.log + r.log;
-      out = std::move(r);
+      out = {};
+      out.status = tr("Failed: %1").arg(QString::fromLocal8Bit(e.what()));
     }
     pending->outcome = std::move(out);
     pending->finished.store(true, std::memory_order_release);
@@ -524,17 +517,17 @@ void CalibrationRun::tick(double now)
         return;
       std::optional out{std::move(m_pending->outcome)};
       m_log.append(out->log);
-      if(m_saveOnly)
-      {
-        fail(m_status);
-        return;
-      }
       if(!out->ok)
       {
         fail(out->status);
         return;
       }
       m_status = out->status;
+      if(const auto all = m_setup.plan.names.size(); qsizetype(out->written.size()) < all)
+        m_status = tr("%1 of %2 outputs calibrated, the others keep their settings: %3")
+                       .arg(int(out->written.size()))
+                       .arg(int(all))
+                       .arg(m_status);
       m_outcome = std::move(out);
       m_state = State::Done;
       release();

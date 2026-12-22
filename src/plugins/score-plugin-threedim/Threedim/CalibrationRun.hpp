@@ -153,7 +153,8 @@ private:
   void startSession(double now);
   void show();
   void apply(const StructuredLightSession::Events& ev);
-  void launch(CalibrationPostProcess::Results results, bool fresh, bool saveOnly);
+  //! From these results, or from the saved ones when there are none.
+  void launch(CalibrationPostProcess::Results results);
   void release();
   void fail(const QString& why);
 
@@ -179,7 +180,7 @@ private:
   QString m_status;
   QStringList m_log;
   std::shared_ptr<Pending> m_pending;
-  bool m_saveOnly{};
+  bool m_recomputing{};
   std::optional<CalibrationPostProcess::Outcome> m_outcome;
 };
 }

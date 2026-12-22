@@ -18,11 +18,14 @@
 namespace Threedim
 {
 //! What follows the capture of several outputs by structured light, off the
-//! GUI thread: the results saved under their outputs' names, the viewer
-//! camera's lens estimated, its maps aligned to an earlier run and completed
-//! from their planes, its pose in the room refined, the room points and the
-//! equirectangular warps written, then the blend. Each step is a function of
-//! its own; run() chains them, and stops between two when cancelled.
+//! GUI thread: the viewer camera's lens estimated, its maps aligned to an
+//! earlier run and completed from their planes, the results saved under their
+//! outputs' names, the camera's pose in the room refined, the room points and
+//! the equirectangular warps written, then the blend. Each step is a function
+//! of its own; run() chains them.
+//!
+//! Everything is computed in a folder beside the calibrations and replaces
+//! them at the end: a run that is cancelled or fails leaves them as they were.
 class CalibrationPostProcess
 {
   Q_DECLARE_TR_FUNCTIONS(Threedim::CalibrationPostProcess)
@@ -72,13 +75,17 @@ public:
     std::vector<QRectF> sourceRects;
     bool blend{};
     bool blackCompensation{};
-    //! The name.json the blend runs on; empty = those of this run.
+    //! The name.json the blend runs on; empty = those of this run. The outputs
+    //! of this run that failed, and calibrations without a map, are left out.
     QStringList blendCalibrations;
   };
 
   struct Outcome
   {
+    //! At least one calibration was replaced: those of `written`.
     bool ok{};
+    //! Indices in Options::names.
+    std::vector<int> written;
     QString status;
     QStringList log;
     std::optional<CameraLens> lens;
@@ -86,31 +93,29 @@ public:
     std::optional<std::array<float, 6>> pose;
   };
 
-  //! Everything, from a fresh capture (its results are saved first) or from
-  //! the saved calibrations of `names` (load()).
-  //! `progress` goes from 0 to 1 over the steps.
+  //! Everything, from a fresh capture or from the saved calibrations of
+  //! `names` (load()). `progress` goes from 0 to 1 over the steps.
   static Outcome
-  run(const Results& results, const Options& o, bool fresh,
-      const std::atomic_bool* cancel = nullptr, std::atomic<float>* progress = nullptr);
+  run(const Results& results, const Options& o, const std::atomic_bool* cancel = nullptr,
+      std::atomic<float>* progress = nullptr);
 
-  //! The saved calibrations of `names`, from their measured maps when there
-  //! are: what a recompute starts from. Null where there is none.
-  static Results load(const QStringList& names, QStringList& log);
-
-  //! Writes each result under its name, with name.json's "display".
-  static bool saveResults(const Results& results, const Options& o, QStringList& log);
+  //! The saved calibrations of `o.names`, from their measured maps when there
+  //! are: what a recompute starts from. Null where there is none, or one
+  //! measured in the other mode.
+  static Results load(const Options& o, QStringList& log);
 
   //! The room the viewer camera's directions are cast into; empty for none.
   static RoomGeometry room(const Options& o, QStringList& log);
 
-  //! A fresh capture's measured map and camera, kept as name.measured.*; a
-  //! recompute reads them back.
+  //! The results as each step leaves them, and the camera they were measured
+  //! with. A fresh viewer capture's map and camera are kept as
+  //! name.measured.*, listed in name.json; a recompute reads them back.
   struct Measured
   {
     std::vector<StructuredLightCore::Result> results;
     std::vector<std::optional<MeasuredCamera>> cameras;
   };
-  static Measured measure(const Results& results, const Options& o, bool fresh);
+  static Measured measure(const Results& results, const Options& o);
 
   //! The radial distortion for which the walls come out flat, if asked.
   static std::optional<CameraLens>
@@ -120,19 +125,11 @@ public:
   //! Turns every map by the rotation that takes the anchors onto their
   //! earlier calibration.
   static void align(Measured& m, const Options& o, QStringList& log);
-  //! The direction maps to cast, completed from their planes when asked (and
-  //! the completed ones saved).
-  static std::vector<std::vector<float>>
-  completePlanes(const Measured& m, const Options& o, QStringList& log);
+  //! The direction maps completed from their planes, when asked.
+  static void completePlanes(
+      Measured& m, const Options& o, QStringList& log, const std::atomic_bool* cancel);
   static std::optional<std::array<float, 6>> refinePose(
-      const Measured& m, const std::vector<std::vector<float>>& directions,
-      const RoomGeometry& room, const Options& o, QStringList& log);
-  //! Points and warp maps; those no longer made are taken out of name.json.
-  static void writeMaps(
-      const Measured& m, const std::vector<std::vector<float>>& directions,
-      const RoomGeometry& room, const std::array<float, 6>& pose, const Options& o,
-      QStringList& log);
-  static void blend(const Options& o, QStringList& log);
+      const Measured& m, const RoomGeometry& room, const Options& o, QStringList& log);
 
   static QString label(const Options& o, int k);
 };
