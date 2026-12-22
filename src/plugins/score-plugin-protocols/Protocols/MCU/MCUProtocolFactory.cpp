@@ -59,7 +59,7 @@ const Device::DeviceSettings& MCUProtocolFactory::defaultSettings() const noexce
   static const Device::DeviceSettings settings = [&]() {
     Device::DeviceSettings s;
     s.protocol = concreteKey();
-    s.name = "MCU";
+    s.name = "Controller";
     MCUSpecificSettings specif;
     specif.api = getCurrentAPI();
     s.deviceSpecificSettings = QVariant::fromValue(specif);
@@ -116,7 +116,7 @@ bool MCUProtocolFactory::checkCompatibility(
     // Only a Mackie surface is a dialogue. Everything else is usable one-way:
     // send-only to drive an instrument, receive-only to follow a controller's
     // knobs.
-    if(specif.maps.empty())
+    if(specif.maps.empty() || specif.conflictingChannel())
       return false;
 
     const bool hasInput
