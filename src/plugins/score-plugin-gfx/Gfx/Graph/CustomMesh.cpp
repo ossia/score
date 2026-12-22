@@ -748,6 +748,13 @@ bool CustomMesh::drawSingleMesh(
     if(effIndirectCount == 0)
       effIndirectCount = 1;
   }
+  // Borrowed like the vertex buffers above. A draw whose arguments are in a
+  // freed buffer ends in the driver, with a crash or a lost device.
+  if(bufs.useIndirectDraw
+     && (RenderList::isRetiringBuffer(effIndirectBuf)
+         || RenderList::isRetiringBuffer(bufs.indirectCountBuffer)))
+    return false;
+
   if(!g.cpu_draw_commands.empty())
   {
     perMeshCmds.assign(g.cpu_draw_commands.begin(), g.cpu_draw_commands.end());

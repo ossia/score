@@ -812,25 +812,24 @@ void Graph::removeNodeAndEdges(Node* node)
   // 1. For each edge involving this node, notify the render lists
   //    so that upstream/downstream renderers clean up their passes.
   //    Must happen BEFORE edge deletion (onEdgeRemoved reads the edge).
+  //
+  //    Its inputs first: a renderer losing one may publish again to its
+  //    consumers (the scene preprocessor does, without the textures it
+  //    borrowed). Were they told already that it leaves, they would take back
+  //    a geometry whose buffers are freed right after.
+  const auto notify = [&](Edge& edge) {
+    Node* other
+        = (edge.source->node == node) ? edge.sink->node : edge.source->node;
+    for(auto& rl : m_renderers)
+      if(ossia::contains(rl->nodes, other) || ossia::contains(rl->nodes, node))
+        rl->onEdgeRemoved(edge);
+  };
   for(auto* edge : m_edges)
-  {
-    if(edge->source->node == node || edge->sink->node == node)
-    {
-      // Notify affected render lists
-      Node* other = (edge->source->node == node)
-                         ? edge->sink->node
-                         : edge->source->node;
-
-      for(auto& rl : m_renderers)
-      {
-        if(ossia::contains(rl->nodes, other)
-           || ossia::contains(rl->nodes, node))
-        {
-          rl->onEdgeRemoved(*edge);
-        }
-      }
-    }
-  }
+    if(edge->sink->node == node && edge->source->node != node)
+      notify(*edge);
+  for(auto* edge : m_edges)
+    if(edge->source->node == node)
+      notify(*edge);
 
   // 2. Delete all edges involving this node from m_edges.
   //    Edge destructor removes from source->edges and sink->edges.

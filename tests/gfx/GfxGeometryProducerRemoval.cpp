@@ -135,6 +135,137 @@ bool solid_clear(const ReadbackImage& img)
     }
   return true;
 }
+
+// Forwards its geometry, and publishes it again when it loses its input, as
+// the scene preprocessor does to take back the textures it had borrowed.
+struct RelayNode final : score::gfx::ProcessNode
+{
+  RelayNode()
+  {
+    input.push_back(new score::gfx::Port{this, {}, score::gfx::Types::Geometry, {}});
+    output.push_back(new score::gfx::Port{this, {}, score::gfx::Types::Geometry, {}});
+  }
+  score::gfx::NodeRenderer* createRenderer(score::gfx::RenderList&) const
+      noexcept override;
+};
+
+struct RelayRenderer final : score::gfx::NodeRenderer
+{
+  using NodeRenderer::NodeRenderer;
+  ossia::geometry_spec last;
+
+  void publish(score::gfx::RenderList& rl)
+  {
+    for(auto* e : node.output[0]->edges)
+      if(auto it = e->sink->node->renderedNodes.find(&rl);
+         it != e->sink->node->renderedNodes.end())
+        it->second->process(
+            int(ossia::index_in_container(e->sink->node->input, e->sink)), last,
+            e->source);
+  }
+  void init(score::gfx::RenderList&, QRhiResourceUpdateBatch&) override
+  {
+    m_initialized = true;
+  }
+  void update(score::gfx::RenderList&, QRhiResourceUpdateBatch&, score::gfx::Edge*)
+      override
+  {
+  }
+  void runInitialPasses(
+      score::gfx::RenderList& rl, QRhiCommandBuffer&, QRhiResourceUpdateBatch*&,
+      score::gfx::Edge&) override
+  {
+    last = this->geometry;
+    if(last.meshes)
+      publish(rl);
+  }
+  void removeInputEdge(score::gfx::RenderList& rl, score::gfx::Edge& e) override
+  {
+    NodeRenderer::removeInputEdge(rl, e);
+    publish(rl);
+  }
+  void removeOutputPass(score::gfx::RenderList&, score::gfx::Edge&) override { }
+  void runRenderPass(score::gfx::RenderList&, QRhiCommandBuffer&, score::gfx::Edge&)
+      override
+  {
+  }
+  void release(score::gfx::RenderList&) override
+  {
+    last = {};
+    m_initialized = false;
+  }
+};
+
+score::gfx::NodeRenderer* RelayNode::createRenderer(score::gfx::RenderList&) const noexcept
+{
+  return new RelayRenderer{*this};
+}
+}
+
+TEST_CASE(
+    "a node that publishes again when it loses an input leaves nothing behind",
+    "[gfx][l3][incremental][removal][raster]")
+{
+  // The shadow maps of a deleted Scene Preprocessor: the pipeline was told
+  // that the preprocessor leaves, then the preprocessor that its textures do,
+  // and published once more. The pipeline went on drawing from freed buffers
+  // (tiers/variants-shadows-alpha-mask.score, SIGSEGV in the driver).
+  const auto backend = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(backend));
+  const bool outputFirst = GENERATE(true, false);
+  CAPTURE(outputFirst);
+
+  Shot out;
+  bool ran = false, hadGeometry = false, keepsGeometry = true;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int a = p.addIsf(corpus("syn-geo-producer.cs"));
+    const int m = p.addNode(std::make_unique<RelayNode>());
+    const int r
+        = p.addRaster(corpus("syn-raster-single.vs"), corpus("syn-raster-single.fs"));
+    const int s0 = p.addSink({64, 64});
+    // Edges are visited in the order they are made
+    if(outputFirst)
+      p.wire(p.nodeGeometryOut(m), p.geometryIn(r, 0));
+    p.wire(p.geometryOut(a, 0), p.nodeGeometryIn(m));
+    if(!outputFirst)
+      p.wire(p.nodeGeometryOut(m), p.geometryIn(r, 0));
+    p.wire(p.imageOut(r, 0), p.sinkInput(s0));
+    if(!p.create(backend))
+    {
+      out.skipped = p.skipped();
+      out.skip_reason = p.skipReason();
+      out.error = p.error();
+      return;
+    }
+    p.render(4);
+    out.a = p.readback(s0);
+
+    const auto geometry = [&] {
+      const auto& rn = p.isf(r)->renderedNodes;
+      return !rn.empty() && bool(rn.begin()->second->geometry.meshes);
+    };
+    hadGeometry = geometry();
+    p.graph().removeNodeAndEdges(p.node(m));
+    p.graph().removeNode(p.node(m));
+    keepsGeometry = geometry();
+    p.render(8);
+    out.b = p.readback(s0);
+    out.error = p.error();
+    ran = true;
+  });
+
+  if(out.skipped)
+    SKIP(out.skip_reason);
+  if(const char* why = compute_shader_skip_reason(backend))
+    SKIP(why);
+  REQUIRE(out.error.empty());
+  REQUIRE(ran);
+  CHECK(solid_green(out.a));
+  CHECK(hadGeometry);
+  CHECK_FALSE(keepsGeometry);
+  REQUIRE(out.b.valid());
+  CHECK(uniform_frame(out.b));
 }
 
 TEST_CASE(
