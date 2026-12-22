@@ -85,6 +85,14 @@ public:
 
   const Device::Node& rootNode() const override { return m_rootNode; }
 
+  //! A device may reconnect before the next sibling has been instantiated.
+  //! Include the latter's saved assignments when resolving shared resources.
+  const Device::Node& devicesForConnection() const
+  {
+    return m_loadingDevices ? *m_loadingDevices : m_rootNode;
+  }
+  void loadDevices(const Device::Node& devices);
+
   void setView(DeviceExplorerView* v) { m_view = v; }
 
   // The class that does the link with the low-level implementation of the
@@ -121,6 +129,9 @@ public:
   // trigger a dialog to edit them as wanted.
   // Returns true if the device is to be added, false if
   // it should not be added.
+  QString deviceValidationError(
+      const Device::DeviceSettings& settings, const QString& originalName = {},
+      const QString& protocolError = {}) const;
   bool checkDeviceInstantiatable(const Device::DeviceSettings& n) const;
   bool checkDeviceEditable(
       const QString& originalName, const Device::DeviceSettings& n) const;
@@ -215,6 +226,7 @@ private:
   const score::CommandStackFacade& m_cmdQ;
 
   DeviceExplorerView* m_view{};
+  const Device::Node* m_loadingDevices{};
 
   mutable score::hash_map<State::Address, Device::Node*> m_nodeOfAddress;
 };

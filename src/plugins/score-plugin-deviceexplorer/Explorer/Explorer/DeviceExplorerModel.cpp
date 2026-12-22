@@ -299,79 +299,53 @@ void DeviceExplorerModel::updateValue(
   valueUpdated(n);
 }
 
+QString DeviceExplorerModel::deviceValidationError(
+    const Device::DeviceSettings& n, const QString& originalName,
+    const QString& protocolError) const
+{
+  if(n.name.isEmpty())
+    return tr("Enter a device name.");
+  if((n.name == DeviceDocumentPlugin::localName())
+     != DeviceDocumentPlugin::isLocalProtocol(n.protocol))
+    return tr("The name “%1” is reserved for the local device.")
+        .arg(DeviceDocumentPlugin::localName());
+
+  auto& context = m_devicePlugin.context().app;
+  auto* protocol = context.interfaces<Device::ProtocolFactoryList>().get(n.protocol);
+  if(!protocol)
+    return tr("This protocol is unavailable.");
+
+  for(const auto& child : rootNode())
+  {
+    const auto& other = child.get<Device::DeviceSettings>();
+    if(other.name != originalName && other.name == n.name)
+      return tr("A device named “%1” already exists.").arg(n.name);
+  }
+  if(!protocolError.isEmpty())
+    return protocolError;
+  if(!protocol->checkCompatibility(n, {}))
+    return tr("Check the settings for this device.");
+
+  for(const auto& child : rootNode())
+  {
+    const auto& other = child.get<Device::DeviceSettings>();
+    if(other.name != originalName && other.protocol == n.protocol
+       && !protocol->checkCompatibility(n, other))
+      return tr("These settings conflict with device “%1”.").arg(other.name);
+  }
+  return {};
+}
+
 bool DeviceExplorerModel::checkDeviceInstantiatable(
     const Device::DeviceSettings& n) const
 {
-  // No name -> no love
-  if(n.name.isEmpty())
-    return false;
-
-  // "score" is the document's local device, and only it
-  if((n.name == DeviceDocumentPlugin::localName())
-     != DeviceDocumentPlugin::isLocalProtocol(n.protocol))
-    return false;
-
-  // Request from the protocol factory the protocol to see
-  // if it is compatible.
-  auto& context = m_devicePlugin.context().app;
-  auto prot = context.interfaces<Device::ProtocolFactoryList>().get(n.protocol);
-  if(!prot)
-    return false;
-
-  // Look for other childs in the same protocol.
-  bool none_incompatible = std::none_of(
-      rootNode().begin(), rootNode().end(), [&](const Device::Node& child) {
-    SCORE_ASSERT(child.is<Device::DeviceSettings>());
-    const auto& set = child.get<Device::DeviceSettings>();
-    return (set.name == n.name)
-           || (set.protocol
-                   == n.protocol // FIXME distinct protocols could use the same port...
-               && !prot->checkCompatibility(n, child.get<Device::DeviceSettings>()));
-  });
-  if(!none_incompatible)
-    return false;
-
-  // Check compatibility with an empty device
-  return prot->checkCompatibility(n, Device::DeviceSettings{});
+  return deviceValidationError(n).isEmpty();
 }
 
 bool DeviceExplorerModel::checkDeviceEditable(
     const QString& originalName, const Device::DeviceSettings& n) const
 {
-  // No name -> no love
-  if(n.name.isEmpty())
-    return false;
-
-  // "score" is the document's local device, and only it
-  if((n.name == DeviceDocumentPlugin::localName())
-     != DeviceDocumentPlugin::isLocalProtocol(n.protocol))
-    return false;
-
-  // Request from the protocol factory the protocol to see
-  // if it is compatible.
-  auto& context = m_devicePlugin.context().app;
-  auto prot = context.interfaces<Device::ProtocolFactoryList>().get(n.protocol);
-  if(!prot)
-    return false;
-
-  // Look for other childs in the same protocol.
-  bool none_incompatible = std::none_of(
-      rootNode().begin(), rootNode().end(), [&](const Device::Node& child) {
-    SCORE_ASSERT(child.is<Device::DeviceSettings>());
-    const auto& set = child.get<Device::DeviceSettings>();
-    // Ignore the device that is being edited
-    if(set.name == originalName)
-      return false;
-
-    return (set.name == n.name)
-           || (set.protocol == n.protocol
-               && !prot->checkCompatibility(n, child.get<Device::DeviceSettings>()));
-  });
-  if(!none_incompatible)
-    return false;
-
-  // Check compatibility with an empty device
-  return prot->checkCompatibility(n, Device::DeviceSettings{});
+  return deviceValidationError(n, originalName).isEmpty();
 }
 
 bool DeviceExplorerModel::checkAddressInstantiatable(

@@ -465,6 +465,7 @@ void applyDefaultPalette(QPalette& p)
   p.setBrush(QPalette::Text, QColor("#d0d0d0"));
   p.setBrush(QPalette::Button, QColor("#1d1c1a"));
   p.setBrush(QPalette::ButtonText, QColor("#f0f0f0"));
+  p.setBrush(QPalette::Disabled, QPalette::ButtonText, QColor("#909090"));
   p.setBrush(QPalette::PlaceholderText, QColor("#80d0d0d0"));
   p.setBrush(QPalette::ToolTipBase, QColor("#161514"));
   p.setBrush(QPalette::ToolTipText, QColor("silver"));
