@@ -349,6 +349,8 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     PLUGINS score_plugin_dataset score_lib_process)
   target_include_directories(score_plugin_dataset_view_test PRIVATE
     "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
+  # The layer painted as the timeline's OpenGL viewport paints it
+  target_link_libraries(score_plugin_dataset_view_test PRIVATE ${QT_PREFIX}::OpenGL)
 
   # The node in the nodal view: an outlet at the middle of each lane, the Row
   # and Flags outlets under them.

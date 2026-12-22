@@ -321,6 +321,9 @@ public:
 
   //! Strip: the width of the column of names at the left of the visible part
   double labelGutter(const Layout& l) const;
+  //! Two labels' boxes, whose text is @p textHeight high, leave room between
+  //! their text: a label that would not is left out.
+  static bool labelsApart(QRectF a, QRectF b, double textHeight) noexcept;
   //! Strip: no cell is narrower, so that each shows its text whole, the same
   //! text at every scale
   static double stripCellWidth();

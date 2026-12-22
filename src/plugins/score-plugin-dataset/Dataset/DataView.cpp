@@ -217,13 +217,58 @@ void appendRun(std::vector<std::pair<uint32_t, uint32_t>>& chains, std::size_t n
 }
 }
 
+namespace
+{
+//! The value alone, without ossia's "int: " / "float: " prefix
+struct PlainText
+{
+  QString& out;
+  void number(double v) const
+  {
+    out += ossia::safe_isfinite(v) ? QString::number(v, 'g', 6) : viewTr("missing");
+  }
+  void operator()(int v) const { out += QString::number(v); }
+  void operator()(float v) const { number(v); }
+  void operator()(bool v) const
+  {
+    out += v ? QStringLiteral("true") : QStringLiteral("false");
+  }
+  void operator()(const std::string& v) const { out += QString::fromStdString(v); }
+  template <std::size_t N>
+  void operator()(const std::array<float, N>& v) const
+  {
+    for(std::size_t i = 0; i < N; i++)
+    {
+      if(i > 0)
+        out += QStringLiteral(", ");
+      number(v[i]);
+    }
+  }
+  void operator()(const std::vector<ossia::value>& v) const
+  {
+    out += QChar('[');
+    for(std::size_t i = 0; i < v.size() && out.size() <= 32; i++)
+    {
+      if(i > 0)
+        out += QStringLiteral(", ");
+      v[i].apply(*this);
+    }
+    out += QChar(']');
+  }
+  void operator()(const ossia::impulse&) const { out += QStringLiteral("impulse"); }
+  void operator()() const { }
+  template <typename T>
+  void operator()(const T& v) const
+  {
+    out += QString::fromStdString(ossia::value_to_pretty_string(ossia::value{v}));
+  }
+};
+}
+
 QString shortText(const ossia::value& v)
 {
   QString s;
-  if(auto str = v.target<std::string>())
-    s = QString::fromStdString(*str);
-  else if(v.valid())
-    s = QString::fromStdString(ossia::value_to_pretty_string(v));
+  v.apply(PlainText{s});
   if(s.size() > 32)
     s = s.left(31) + QChar(0x2026);
   return s;
@@ -1171,8 +1216,14 @@ void DataView::paintSeries(
       score::envelopeColumns(
           n, cx, cy, s.d->pyramid, c0, (cols.first - offset) / a, cols.width / a, cols.count,
           m_lines);
+      // A column of one value is a line of no length, which a paint engine
+      // may leave out (OpenGL does): a device pixel high
+      const double px = 1. / device;
       for(auto& line : m_lines)
-        line = {X(line.x1()), Y(line.y1()), X(line.x2()), Y(line.y2())};
+      {
+        const double y1 = Y(line.y1()), y2 = Y(line.y2());
+        line = {X(line.x1()), y1, X(line.x2()), std::abs(y2 - y1) < px ? y1 + px : y2};
+      }
       p.drawLines(m_lines.data(), int(m_lines.size()));
     }
     else
@@ -1327,6 +1378,14 @@ QRectF DataView::nameRect(const Layout& l, std::size_t lane, QRectF bounds) cons
       fm.horizontalAdvance(m_lanes[lane].name) + 8., pillHeight};
 }
 
+bool DataView::labelsApart(QRectF a, QRectF b, double textHeight) noexcept
+{
+  // The glyphs are a line high, past each box shorter than that by half the
+  // difference: 2 px between them, 2 px aside
+  const double over = std::max(0., textHeight - a.height()) + 2.;
+  return !a.adjusted(-2., -over, 2., over).intersects(b);
+}
+
 void DataView::paintLaneLabels(
     QPainter& p, const Lane& lane, std::size_t li, const LaneBox& box, QRectF vis,
     double tickRight) const
@@ -1407,7 +1466,7 @@ void DataView::paintLaneLabels(
     if(r.left() < x0)
       return;
     for(const auto& t : taken)
-      if(r.adjusted(-2., -1., 2., 1.).intersects(t))
+      if(!labelsApart(r, t, fm.height()))
         return;
     if(r.top() < lim.top() - 0.5 || r.bottom() > lim.bottom() + 0.5)
       return;

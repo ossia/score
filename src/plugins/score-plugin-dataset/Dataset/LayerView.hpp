@@ -176,6 +176,10 @@ private:
   void watchView() const;
   void rebuildPorts();
   void placePorts();
+  //! In a node: where each outlet goes for layout @p l, at its lane while
+  //! lanes leave score's port spacing between them, else in columns at that
+  //! spacing; the number of columns.
+  int portPositions(const DataView::Layout& l, std::vector<QPointF>& out) const;
 
   const ProcessModel& m_model;
   const Process::Context& m_context;
@@ -185,6 +189,8 @@ private:
   mutable std::vector<double> m_gridScratch;
   score::QGraphicsCombo* m_mode{};
   std::vector<Dataflow::PortItem*> m_ports;
+  //! The columns of outlets placePorts() made room for
+  int m_portColumns{1};
   bool m_inNode{};
   mutable QPointer<QGraphicsView> m_view;
 
