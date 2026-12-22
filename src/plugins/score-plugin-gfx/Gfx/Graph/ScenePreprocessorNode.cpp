@@ -480,6 +480,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // not fit is not rebuilt for ever.
   static constexpr int kMaxMeshRoomRetries = 2;
   int64_t m_meshRoomRetryFrame{-1};
+  // globalResourceId() of the index buffer the published geometry names.
+  quint64 m_publishedIndexBuffer{};
   int m_meshRoomRetries{0};
   bool m_meshRoomMissing{false};
   std::vector<uint32_t> m_freshLightIndices;
@@ -2592,10 +2594,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     //
     // Output layout is six vertex bindings (pos/nrm/uv0/tan/col/uv1), one index
     // buffer and the scene auxiliaries. Vertex/index buffers are
-    // registry-owned and pre-sized at registry init, so nothing here grows or
-    // bulk-uploads them; this function owns only the per_draws +
-    // indirect_draw_cmds upload, the per-draw metadata pack and the output
-    // geometry construction.
+    // registry-owned, so nothing here grows or bulk-uploads them (the registry
+    // replaces the index buffer when acquireMeshSlab needs a larger one); this
+    // function owns only the per_draws + indirect_draw_cmds upload, the per-draw
+    // metadata pack and the output geometry construction.
     auto& rhi = *renderer.state.rhi;
     const uint32_t current_frame = (uint32_t)renderer.frame;
     constexpr uint32_t kMeshSlabGrace = 2;
@@ -3329,8 +3331,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     const int64_t pdbBytes
         = (int64_t)acc.perDrawBounds.size() * sizeof(PerDrawBoundsGPU);
 
-    // Grow-only for the preprocessor-owned small SSBOs; arena streams are
-    // pre-sized in registry.init() and never grow. On realloc, drop the
+    // Grow-only for the preprocessor-owned small SSBOs; the arena streams are
+    // the registry's to size. On realloc, drop the
     // diff-upload mirror so the next diffUpload treats the new buffer as empty
     // -- see growBuf's prefix-staleness note.
     using UF = QRhiBuffer::UsageFlags;
@@ -3580,8 +3582,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         = (int64_t)GpuResourceRegistry::kMeshCapBytes[(int)Stream::Colors];
     const int64_t uv1CapBytes
         = (int64_t)GpuResourceRegistry::kMeshCapBytes[(int)Stream::Texcoords1];
-    const int64_t idxCapBytes
-        = (int64_t)GpuResourceRegistry::kMeshCapBytes[(int)Stream::Indices];
+    // The indices' buffer is replaced when the meshes need a larger one:
+    // update() publishes again when it is not this one any more.
+    const int64_t idxCapBytes = m_registry->meshStreamCapacityBytes(Stream::Indices);
+    m_publishedIndexBuffer = indexStreamId();
 
     // Buffer slot order is wired through to the index-buffer slot
     // below — keep buffers 0..5 as the six vertex streams, slot 6 as
@@ -5557,6 +5561,11 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       needsRebuild = true;
     if(this->scene.state && this->scene.state->version != m_cachedVersion)
       needsRebuild = true;
+    // Another preprocessor of the output needed a larger index buffer.
+    const bool indexStreamReplaced
+        = m_publishedIndexBuffer != 0 && m_publishedIndexBuffer != indexStreamId();
+    if(indexStreamReplaced)
+      needsRebuild = true;
 
     // Bring the flattened scene up to date when the merged scene changed:
     // the inputs that changed are walked again, the others kept. A pool
@@ -5605,7 +5614,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // left alone, and so are the draws but for their matrices.
     const bool lightweight
         = m_meshSideValid && m_outputSpec.meshes && !cameraCountChanged
-          && !retryMeshRoom
+          && !retryMeshRoom && !indexStreamReplaced
           && m_flatSceneChange != IncrementalFlatScene::Change::Full && m_registry
           && m_registry->texturePool().generation == m_seenPoolGeneration
           && (m_flatSceneChange == IncrementalFlatScene::Change::Transforms
@@ -6509,6 +6518,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
             && m_publishedCameraCount == m_cachedCameras.size()
             // Meshes left out for want of room may fit now.
             && !retryMeshRoom
+            // The published geometry names the buffer the indices were in.
+            && !indexStreamReplaced
             // The dynamic texture-slot table moved: the published geometry's
             // "<channel>Dyn<slot>" auxiliary_textures name the OLD
             // QRhiTexture*s, and downstream only re-resolves them on
@@ -6662,6 +6673,15 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // re-resolve pointers per frame via try_bind_texture_from_geometry.
     // This also bumps mesh identity on channel-array realloc so
     // downstream's update() reruns without missing a rebind.
+  }
+
+  quint64 indexStreamId() const noexcept
+  {
+    const auto* buffer
+        = m_registry
+              ? m_registry->meshStreamBuffer(GpuResourceRegistry::MeshStream::Indices)
+              : nullptr;
+    return buffer ? buffer->globalResourceId() : 0;
   }
 
   // Resolve an MDI attribute enum to the matching registry arena stream
@@ -6902,6 +6922,11 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       QRhiCommandBuffer* c;
       ~MarkEnd() { c->debugMarkEnd(); }
     } _me{&commands};
+
+    // The indices this frame's updates uploaded, and those of every mesh
+    // before, go to the buffer that replaced theirs before anything reads it.
+    if(m_registry)
+      m_registry->recordIndexStreamGrowth(renderer, commands);
 
     // Copies run before the geometry_spec hand-off so the destination MDI
     // buffers are populated before the downstream rasterizer reads them. Gated

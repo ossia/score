@@ -902,6 +902,9 @@ score_gfx_test_offset_allocator(test_gfx_dynamic_slot)
 # GfxDynamicSlot leaves inert (it calls sweepMeshSlabs but never
 # acquireMeshSlab). Same OffsetAllocator inclusion as above, for the same reason.
 score_add_gfx_test(mesh_slabs GfxMeshSlabs.cpp)
+# More indices than the arena starts with: the buffer that replaces it, in the
+# picture and for another preprocessor of the output.
+score_add_gfx_test(mesh_index_growth GfxMeshIndexGrowth.cpp)
 
 # A material texture swapped live changes the frame WITHOUT a graph
 # rebuild, and a layer-growth change legitimately reallocates the
@@ -921,6 +924,7 @@ score_add_gfx_test(scene_gpu_color_uv1 GfxScenePreprocessorGpuColorUv1.cpp)
 score_gfx_test_offset_allocator(test_gfx_scene_gpu_color_uv1)
 score_gfx_test_offset_allocator(test_gfx_material_texture_swap)
 score_gfx_test_offset_allocator(test_gfx_mesh_slabs)
+score_gfx_test_offset_allocator(test_gfx_mesh_index_growth)
 
 # The GfxContext incremental edge-to-not-yet-present-node case is a DOCUMENTED
 # GAP: the two-channel GfxContext baseline-diff bug is not reproducible through
