@@ -226,9 +226,9 @@ public:
   {
     std::function<void(std::weak_ptr<Shared>, uint64_t, std::shared_ptr<const Job>)> request;
     static bool must_run(
-        const std::weak_ptr<Shared>& shared, uint64_t, const std::shared_ptr<const Job>&)
+        const std::weak_ptr<Shared>& shared, uint64_t, const std::shared_ptr<const Job>& job)
     {
-      return !shared.expired();
+      return std::holds_alternative<SaveJob>(*job) || !shared.expired();
     }
     static void work(std::weak_ptr<Shared> shared, uint64_t id, std::shared_ptr<const Job> job);
   } worker;

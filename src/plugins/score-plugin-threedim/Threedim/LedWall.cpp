@@ -164,6 +164,8 @@ void LedWallMap::operator()()
         outputs.status.value = "Failed: no map to save";
       else if(inputs.save_path.value.empty())
         outputs.status.value = "Failed: no Save file";
+      else if(sh.saves.busy())
+        outputs.status.value = "Failed: the previous save is not done";
       else
         worker.request(
             node_state, sh.saves.start(),

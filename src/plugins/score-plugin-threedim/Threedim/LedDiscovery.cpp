@@ -241,6 +241,8 @@ void LedDiscovery::drive(double now)
       setStatus("Failed: no discovery to save");
     else if(inputs.csv.value.empty())
       setStatus("Failed: no CSV file");
+    else if(st.writes.busy())
+      setStatus("Failed: the previous save is not done");
     else
       worker.request(
           node_state, st.writes.start(),

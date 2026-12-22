@@ -452,3 +452,38 @@ TEST_CASE("LED discovery fails when the camera delivers no frame", "[led]")
   CHECK(d.outputs.status.value.starts_with("Failed: no camera frame"));
   CHECK_FALSE(d.inputs.camera.request_readback);
 }
+
+TEST_CASE("LED wall: one save at a time, done even when the score stops", "[led]")
+{
+  using Wall = Threedim::LedWallMap;
+  QTemporaryDir dir;
+  Wall w{};
+  std::function<void()> queued;
+  std::shared_ptr<const Wall::Job> last;
+  int requests = 0;
+  w.worker.request = [&](auto s, uint64_t id, auto job) {
+    requests++;
+    last = job;
+    queued = [s, id, job] {
+      if(Wall::worker::must_run(s, id, job))
+        Wall::worker::work(s, id, job);
+    };
+  };
+  w.inputs.size.value = {8, 4};
+  w.inputs.save_path.value = dir.filePath("wall.xyz.pfm").toStdString();
+  w();
+  queued();
+  w();
+  REQUIRE(requests == 1);
+  w.inputs.save.value = halp::impulse_type{};
+  w();
+  w();
+  CHECK(requests == 2);
+  CHECK(w.outputs.status.value == "Failed: the previous save is not done");
+
+  CHECK(Wall::worker::must_run({}, 1, last));
+  CHECK_FALSE(Wall::worker::must_run({}, 1, std::make_shared<const Wall::Job>(Wall::BuildJob{})));
+  w.node_state.reset();
+  queued();
+  CHECK(Threedim::loadCalibration(dir.filePath("wall")).ok());
+}

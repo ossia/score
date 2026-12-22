@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 
 namespace Threedim
 {
@@ -174,6 +175,9 @@ bool writeCalibration(const CalibrationWrite& w, QString* error)
     fail(error, QStringLiteral("no file name"));
     return false;
   }
+  // Saves of one calibration from two processes: each merges the whole name.json.
+  static std::mutex mutex;
+  std::lock_guard lock{mutex};
   const QString jsonPath = w.base + QStringLiteral(".json");
   const bool exists = QFileInfo{jsonPath}.isFile();
   if(exists && w.createOnly)
