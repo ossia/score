@@ -3074,11 +3074,10 @@ bool RenderedRawRasterPipelineNode::updateMaterials(
   const bool audioChanged = m_tex.updateAudioTextures(
       m_audioTex, n.m_audio_textures, renderer, n.m_material_data.get(), res,
       [&](QRhiSampler* rhiSampler, QRhiTexture* tex) {
-        for(auto& [e, pass] : m_passes)
-        {
+        forEachSrb([&](QRhiShaderResourceBindings& srb) {
           score::gfx::replaceTexture(
-              *pass.p.srb, rhiSampler, tex ? tex : &renderer.emptyTexture());
-        }
+              srb, rhiSampler, tex ? tex : &renderer.emptyTexture());
+        });
       });
 
   if(m_uniforms.hasMaterial() && (materialChanged || audioChanged))
