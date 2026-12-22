@@ -795,8 +795,9 @@ struct FbxSceneExtractor
         : ossia::camera_projection::perspective;
     cc->yfov = float(c->field_of_view_deg.y) * float(M_PI) / 180.f;
     cc->aspect_ratio = float(c->aspect_ratio > 0 ? c->aspect_ratio : 1.0);
-    cc->xmag = float(c->orthographic_size.x);
-    cc->ymag = float(c->orthographic_size.y);
+    // The size of the image plane, xmag and ymag are half of it
+    cc->xmag = float(c->orthographic_size.x) * 0.5f;
+    cc->ymag = float(c->orthographic_size.y) * 0.5f;
     cc->znear = float(c->near_plane);
     cc->zfar  = float(c->far_plane);
     cc->physical.focal_length = float(c->focal_length_mm);
