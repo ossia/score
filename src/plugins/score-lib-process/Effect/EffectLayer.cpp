@@ -14,9 +14,11 @@
 #include <Process/UIPlacement.hpp>
 
 #include <score/selection/SelectionDispatcher.hpp>
+#include <score/actions/ActionManager.hpp>
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
+#include <score/document/DocumentInterface.hpp>
 #include <score/graphics/GraphicWidgets.hpp>
 #include <score/model/EntitySerialization.hpp>
 #include <score/model/path/PathSerialization.hpp>
@@ -28,6 +30,7 @@
 
 #include <core/document/Document.hpp>
 #include <core/document/DocumentView.hpp>
+#include <core/presenter/DocumentManager.hpp>
 #include <core/view/CentralViewStack.hpp>
 #include <core/view/FixedTabWidget.hpp>
 #include <core/view/Window.hpp>
@@ -40,6 +43,7 @@
 #include <QDialogButtonBox>
 #include <QMenu>
 #include <QPointer>
+#include <QShortcut>
 #include <QToolButton>
 
 #include <wobjectimpl.h>
@@ -205,6 +209,7 @@ public:
   {
     for(auto& c : connections)
       QObject::disconnect(c);
+    delete save.data();
   }
 
   UIPlacement placement;
@@ -212,6 +217,8 @@ public:
   //! The widget put in the central stack: an overlay host, or the UI itself
   QPointer<QWidget> host;
   std::vector<QMetaObject::Connection> connections;
+  //! Saving from a separate window. Docked, the main window's applies.
+  QPointer<QShortcut> save;
 };
 
 PlacedUI* placedState(QWidget* win)
@@ -318,6 +325,43 @@ QWidget* makePreview(const score::DocumentContext& ctx)
   return nullptr;
 }
 
+QAction* applicationAction(const score::DocumentContext& ctx, const char* key)
+{
+  auto& actions = ctx.app.actions.get();
+  const auto it = actions.find(StringKey<score::Action>{key});
+  return it != actions.end() ? it->second.action() : nullptr;
+}
+
+/**
+ * The transport's Play and the File menu's Save, from the UI of a process.
+ *
+ * A key typed in a text field goes to the field: it takes it before shortcuts
+ * are looked at.
+ */
+void addApplicationShortcuts(
+    QWidget* win, PlacedUI& state, const score::DocumentContext& ctx)
+{
+  // Bound to the widgets it is added to: only the central view has it.
+  if(auto* const play = applicationAction(ctx, "Play"))
+    win->addAction(play);
+
+  // The main window's Save does not reach the other windows. Theirs saves the
+  // document the process is in, which may not be the current one.
+  if(state.placement != UIPlacement::Window)
+    return;
+  if(auto* const save = applicationAction(ctx, "Save"))
+  {
+    state.save = new QShortcut{win};
+    state.save->setKeys(save->shortcuts());
+    QObject::connect(save, &QAction::changed, state.save, [save, s = state.save.data()] {
+      s->setKeys(save->shortcuts());
+    });
+    QObject::connect(state.save, &QShortcut::activated, win, [&ctx] {
+      ctx.app.docManager.saveDocument(ctx.document);
+    });
+  }
+}
+
 /**
  * Puts a UI created for a process (script editor, custom UI) where the
  * user wants it. The widget is expected to delete itself on close
@@ -354,6 +398,7 @@ void placeProcessUI(
         }
       }
       state->host = host;
+      addApplicationShortcuts(win, *state, score::IDocument::documentContext(proc));
 
       // In the accent only while it is the view shown
       views->addView(
@@ -385,6 +430,7 @@ void placeProcessUI(
       if(!view)
         break;
 
+      addApplicationShortcuts(win, *state, score::IDocument::documentContext(proc));
       auto act = view->addRightPanel(
           win, score::PanelStatus{
                    false, true, Qt::RightDockWidgetArea, -100000, title(), icon,
@@ -419,6 +465,7 @@ void placeProcessUI(
   }
 
   state->placement = UIPlacement::Window;
+  addApplicationShortcuts(win, *state, score::IDocument::documentContext(proc));
   showAsWindow(win);
 }
 

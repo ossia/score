@@ -8,6 +8,7 @@
 #include <score/tools/FileWatch.hpp>
 #include <score/widgets/SetIcons.hpp>
 
+#include <QCodeEditor>
 #include <QCoreApplication>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -48,6 +49,15 @@ public:
     return enter && mods == Qt::ControlModifier;
   }
 
+  //! Ctrl+Space, which also plays outside of the code
+  static bool isCompletionKey(QObject* obj, QKeyEvent* ke) noexcept
+  {
+    if(ke->key() != Qt::Key_Space || ke->modifiers() != Qt::ControlModifier)
+      return false;
+    const auto* editor = qobject_cast<QCodeEditor*>(obj);
+    return editor && editor->completer();
+  }
+
   bool eventFilter(QObject* obj, QEvent* ev) override
   {
     switch(ev->type())
@@ -55,6 +65,11 @@ public:
       case QEvent::ShortcutOverride:
       case QEvent::KeyPress: {
         auto ke = static_cast<QKeyEvent*>(ev);
+        if(ev->type() == QEvent::ShortcutOverride && isCompletionKey(obj, ke))
+        {
+          ke->accept();
+          return true;
+        }
         if(!isCompileKey(ke))
           return false;
         ke->accept();
