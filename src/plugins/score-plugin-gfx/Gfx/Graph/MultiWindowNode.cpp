@@ -415,7 +415,7 @@ public:
     bool bakeFailed{};
     int bakedWarpVersion{-1};
     bool bakedBicubic{};
-    bool bakedWrap{};
+    float bakedTurn{};
 
     QRhiTexture* calTexture{};
     QRhiBuffer* calUBO{};
@@ -713,7 +713,7 @@ public:
           {
               vec3 m = quality.z > 1.5 ? texelFetch(bakedWarp, ivec2(gl_FragCoord.xy), 0).xyz
                                        : sampleWarp(screenUv);
-              tc = vec2(m.x, 1.0 - m.y);
+              tc = vec2(unwrapU(m.x, 0.5), 1.0 - m.y);
               mapValid = m.z;
               inside = place(tc) && m.z > 0.5;
           }
@@ -868,17 +868,14 @@ public:
           return vec3(m.xy, m.w > 0.5 ? 1.0 : 0.0);
       }
 
-      // On an equirectangular canvas u wraps: a tap is taken on the turn of ref.
-      vec3 unwrapTexel(vec3 s, float ref)
+      // On an equirectangular canvas u wraps, at one turn of the canvas in the
+      // units of the output: the value taken is the one nearest ref.
+      float unwrapU(float u, float ref)
       {
-          if(canvasRot0.w > 0.5)
-              s.x -= floor(s.x - ref + 0.5);
-          return s;
-      }
-
-      vec3 wrapWarp(vec2 uv)
-      {
-          return vec3(canvasRot0.w > 0.5 ? fract(uv.x) : uv.x, uv.y, 1.0);
+          if(canvasRot0.w < 0.5)
+              return u;
+          float turn = 1.0 / max(sourceRect.z, 1e-6);
+          return u - turn * floor((u - ref) / turn + 0.5);
       }
 
       // xy = source UV, z = 1 when valid.
@@ -890,6 +887,17 @@ public:
           vec2 t = f - fl;
           ivec2 b = ivec2(fl);
           vec3 s00 = warpTexel(b, size);
+          vec3 s10 = warpTexel(b + ivec2(1, 0), size);
+          vec3 s01 = warpTexel(b + ivec2(0, 1), size);
+          vec3 s11 = warpTexel(b + ivec2(1, 1), size);
+          float w00 = (1.0 - t.x) * (1.0 - t.y) * s00.z;
+          float w10 = t.x * (1.0 - t.y) * s10.z;
+          float w01 = (1.0 - t.x) * t.y * s01.z;
+          float w11 = t.x * t.y * s11.z;
+          vec2 ref = vec2(s00.x, w00);
+          if(w10 > ref.y) ref = vec2(s10.x, w10);
+          if(w01 > ref.y) ref = vec2(s01.x, w01);
+          if(w11 > ref.y) ref = vec2(s11.x, w11);
           if(mod(quality.z, 2.0) > 0.5)
           {
               vec2 w0 = t * (-0.5 + t * (1.0 - 0.5 * t));
@@ -903,24 +911,22 @@ public:
               for(int j = 0; j < 4; j++)
                   for(int i = 0; i < 4; i++)
                   {
-                      vec3 s = unwrapTexel(warpTexel(b + ivec2(i - 1, j - 1), size), s00.x);
+                      vec3 s = warpTexel(b + ivec2(i - 1, j - 1), size);
+                      s.x = unwrapU(s.x, ref.x);
                       acc += wx[i] * wy[j] * s.xy;
                       valid += s.z;
                   }
               if(valid > 15.5)
-                  return wrapWarp(acc);
+                  return vec3(acc, 1.0);
           }
-          vec3 s10 = unwrapTexel(warpTexel(b + ivec2(1, 0), size), s00.x);
-          vec3 s01 = unwrapTexel(warpTexel(b + ivec2(0, 1), size), s00.x);
-          vec3 s11 = unwrapTexel(warpTexel(b + ivec2(1, 1), size), s00.x);
-          float w00 = (1.0 - t.x) * (1.0 - t.y) * s00.z;
-          float w10 = t.x * (1.0 - t.y) * s10.z;
-          float w01 = (1.0 - t.x) * t.y * s01.z;
-          float w11 = t.x * t.y * s11.z;
+          s00.x = unwrapU(s00.x, ref.x);
+          s10.x = unwrapU(s10.x, ref.x);
+          s01.x = unwrapU(s01.x, ref.x);
+          s11.x = unwrapU(s11.x, ref.x);
           float w = w00 + w10 + w01 + w11;
           if(w < 0.5)
               return vec3(0.0);
-          return wrapWarp((w00 * s00.xy + w10 * s10.xy + w01 * s01.xy + w11 * s11.xy) / w);
+          return vec3((w00 * s00.xy + w10 * s10.xy + w01 * s01.xy + w11 * s11.xy) / w, 1.0);
       }
       )_";
 
@@ -1602,9 +1608,10 @@ private:
     const bool useBaked = warpLookup && !noBake && ensureBakeTarget(pw, renderer, pixelSize);
     if(!warpLookup && pw.bakeRT)
       releaseBakeTarget(pw);
+    const float turn = equirect ? float(wo.sourceRect.width()) : 0.f;
     const bool needBake = useBaked
                           && (pw.bakedWarpVersion != wo.mapVersions[MultiWindowNode::WarpSlot]
-                              || pw.bakedBicubic != bicubic || pw.bakedWrap != equirect);
+                              || pw.bakedBicubic != bicubic || pw.bakedTurn != turn);
     if(auto* canvasSampler = pw.samplers[0].sampler)
     {
       const auto u = equirect ? QRhiSampler::Repeat : QRhiSampler::ClampToEdge;
@@ -1709,7 +1716,7 @@ private:
       cb.endPass();
       pw.bakedWarpVersion = wo.mapVersions[MultiWindowNode::WarpSlot];
       pw.bakedBicubic = bicubic;
-      pw.bakedWrap = equirect;
+      pw.bakedTurn = turn;
     }
 
     cb.beginPass(rt, Qt::black, {0.0f, 0}, res);

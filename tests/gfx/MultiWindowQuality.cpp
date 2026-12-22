@@ -787,6 +787,114 @@ TEST_CASE("multi-window warp map across the equirectangular seam", "[gfx][window
   CHECK(darkest > 230);
 }
 
+TEST_CASE("multi-window warp map past the source rectangle of an equirectangular canvas", "[gfx][window][multiwindow][canvas][warp]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  // In the units of the right half of the canvas: from u = 0.35 to 0.65 of it,
+  // and across its seam from 0.9 to 1.1. The second as angles come, on one turn.
+  constexpr int W = 32, H = 16;
+  auto write = [&](const QString& base, float u0, float u1) {
+    score::gfx::FloatImage uv;
+    uv.width = W;
+    uv.height = H;
+    uv.channels = 3;
+    for(int y = 0; y < H; y++)
+      for(int x = 0; x < W; x++)
+      {
+        const float u = u0 + (u1 - u0) * (x + 0.5f) / W;
+        uv.data.insert(
+            uv.data.end(), {((u > 1.f ? u - 1.f : u) - 0.5f) / 0.5f, (y + 0.5f) / H, 0.f});
+      }
+    REQUIRE(score::gfx::writePFM(base + ".xyz.pfm", uv));
+  };
+  write(dir.filePath("left"), 0.35f, 0.65f);
+  write(dir.filePath("seam"), 0.9f, 1.1f);
+  const auto interp = GENERATE(Gfx::WarpInterpolation::Bilinear, Gfx::WarpInterpolation::Bicubic);
+  auto m = single();
+  m.sourceRect = {0.5, 0., 0.5, 1.};
+  m.maps.warp = dir.filePath("left.xyz.pfm");
+  m.quality.warpInterpolation = interp;
+  m.quality.dither = Gfx::OutputDither::Off;
+  Frame left, seam;
+  bool ok1{}, ok2{};
+  auto o = runRig(api, m, [&](MultiWindowRig& rig, Outcome&) {
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular});
+    ok1 = grab(rig, left);
+    auto maps = m.maps;
+    maps.warp = dir.filePath("seam.xyz.pfm");
+    setMaps(rig, 0, maps);
+    ok2 = grab(rig, seam);
+  });
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend);
+  REQUIRE(ok1);
+  REQUIRE(ok2);
+  for(int x : {10, 40, 60, 68, 90, 118})
+  {
+    const double f = (x + 0.5) / 128.;
+    INFO("x " << x);
+    CHECK(std::abs(left.px(x, 32)[0] - u8(0.35 + 0.3 * f)) <= 3);
+    const double u = 0.9 + 0.2 * f;
+    CHECK(std::abs(seam.px(x, 32)[0] - u8(u - std::floor(u))) <= 3);
+  }
+}
+
+TEST_CASE("multi-window warp map with a mask over the middle of an equirectangular canvas", "[gfx][window][multiwindow][canvas][warp]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  // Either side of straight ahead, with invalid texels written as u = 0.
+  constexpr int W = 16, H = 8;
+  score::gfx::FloatImage uv, valid;
+  uv.width = valid.width = W;
+  uv.height = valid.height = H;
+  uv.channels = 3;
+  valid.channels = 1;
+  for(int y = 0; y < H; y++)
+    for(int x = 0; x < W; x++)
+    {
+      const bool ok = x >= 6 && y >= 3;
+      uv.data.insert(
+          uv.data.end(),
+          {ok ? ((x + y) % 2 ? 0.499f : 0.501f) : 0.f, ok ? 0.5f : 0.f, 0.f});
+      valid.data.push_back(ok ? 1.f : 0.f);
+    }
+  REQUIRE(score::gfx::writePFM(dir.filePath("mask.xyz.pfm"), uv));
+  REQUIRE(score::gfx::writePFM(dir.filePath("mask.valid.pfm"), valid));
+  auto m = single();
+  m.maps.warp = dir.filePath("mask.xyz.pfm");
+  m.quality.dither = Gfx::OutputDither::Off;
+  m.quality.sampling = Gfx::OutputSampling::Linear;
+  Frame f;
+  bool ok{};
+  auto o = runRig(
+      api, m,
+      [&](MultiWindowRig& rig, Outcome&) {
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular});
+    ok = grab(rig, f);
+      });
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend);
+  REQUIRE(ok);
+  int lit = 0, wrong = 0;
+  for(int y = 0; y < f.height; y++)
+    for(int x = 0; x < f.width; x++)
+      if(const auto p = f.px(x, y); p[0] + p[1] + p[2] > 0)
+      {
+        lit++;
+        wrong += std::abs(p[0] - 128) > 3;
+      }
+  CHECK(lit > 1000);
+  CHECK(wrong == 0);
+}
+
 TEST_CASE("multi-window equirectangular canvas wraps across its seam", "[gfx][window][multiwindow][canvas]")
 {
   const auto api = GENERATE(from_range(platform_backends()));
