@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <numeric>
 #include <optional>
 #include <variant>
 
@@ -833,6 +834,121 @@ static std::shared_ptr<std::vector<uint32_t>> triangle_list(
   return out;
 }
 
+// glTF: triangles without NORMAL are shaded flat, and a TANGENT they carry is
+// ignored. The vertices are written out per corner, so that every triangle has
+// its own normal; a corner reaching past the vertices drops its triangle.
+static void make_flat_normals(GltfParser::ScenePart& sp)
+{
+  const auto n = sp.indices ? uint32_t(sp.indices->size()) : sp.vertex_count;
+  std::vector<uint32_t> corners;
+  corners.reserve(n);
+  for(uint32_t t = 0; t + 2 < n; t += 3)
+  {
+    const auto at = [&](uint32_t i) { return sp.indices ? (*sp.indices)[i] : i; };
+    const uint32_t a = at(t), b = at(t + 1), c = at(t + 2);
+    if(a < sp.vertex_count && b < sp.vertex_count && c < sp.vertex_count)
+      corners.insert(corners.end(), {a, b, c});
+  }
+
+  const auto spread = [&]<typename T>(std::shared_ptr<std::vector<T>>& stream, int width) {
+    if(!stream)
+      return;
+    auto out = std::make_shared<std::vector<T>>();
+    out->reserve(corners.size() * width);
+    for(const uint32_t v : corners)
+      out->insert(
+          out->end(), stream->begin() + std::size_t(v) * width,
+          stream->begin() + (std::size_t(v) + 1) * width);
+    stream = std::move(out);
+  };
+  spread(sp.positions, 3);
+  spread(sp.texcoords, 2);
+  spread(sp.texcoords1, 2);
+  spread(sp.colors, 4);
+  spread(sp.joints0, 4);
+  spread(sp.weights0, 4);
+  for(auto& deltas : sp.morph_positions)
+    spread(deltas, 3);
+  for(auto& deltas : sp.morph_normals)
+    spread(deltas, 3);
+  sp.tangents.reset();
+
+  sp.normals = std::make_shared<std::vector<float>>();
+  sp.normals->reserve(corners.size() * 3);
+  const auto& pos = *sp.positions;
+  for(std::size_t t = 0; t < corners.size(); t += 3)
+  {
+    const auto at = [&](std::size_t v) {
+      return QVector3D(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]);
+    };
+    const QVector3D a = at(t);
+    QVector3D normal = QVector3D::normal(at(t + 1) - a, at(t + 2) - a);
+    if(normal.isNull())
+      normal = {0.f, 0.f, 1.f};
+    for(int k = 0; k < 3; ++k)
+      sp.normals->insert(sp.normals->end(), {normal.x(), normal.y(), normal.z()});
+  }
+
+  sp.vertex_count = uint32_t(corners.size());
+  sp.index_count = sp.vertex_count;
+  sp.indices = std::make_shared<std::vector<uint32_t>>(corners.size());
+  std::iota(sp.indices->begin(), sp.indices->end(), 0u);
+}
+
+// EXT_mesh_gpu_instancing: a column-major matrix per instance, relative to the
+// node, or null when the node has none the extension allows (every attribute a
+// readable one of the same count).
+static std::shared_ptr<std::vector<float>>
+read_instances(const fastgltf::Asset& asset, const fastgltf::Node& node)
+{
+  std::shared_ptr<std::vector<float>> translation, rotation, scale;
+  std::optional<std::size_t> count;
+  for(const auto& a : node.instancingAttributes)
+  {
+    const std::string_view name{a.name};
+    const bool rot = name == "ROTATION";
+    if(!rot && name != "TRANSLATION" && name != "SCALE")
+      continue;
+    if(a.accessorIndex >= asset.accessors.size())
+      return {};
+    const auto& acc = asset.accessors[a.accessorIndex];
+    if(acc.type != (rot ? fastgltf::AccessorType::Vec4 : fastgltf::AccessorType::Vec3)
+       || (count && *count != acc.count))
+      return {};
+    count = acc.count;
+    auto& dst = rot ? rotation : name == "SCALE" ? scale : translation;
+    dst = rot ? read_float_accessor<4>(asset, acc) : read_float_accessor<3>(asset, acc);
+    if(!dst)
+      return {};
+  }
+  if(!count || *count == 0)
+    return {};
+
+  auto out = std::make_shared<std::vector<float>>();
+  out->reserve(*count * 16);
+  for(std::size_t i = 0; i < *count; ++i)
+  {
+    QMatrix4x4 m;
+    if(translation)
+    {
+      const float* t = translation->data() + i * 3;
+      m.translate(t[0], t[1], t[2]);
+    }
+    if(rotation)
+    {
+      const float* q = rotation->data() + i * 4;
+      m.rotate(QQuaternion(q[3], q[0], q[1], q[2]).normalized());
+    }
+    if(scale)
+    {
+      const float* s = scale->data() + i * 3;
+      m.scale(s[0], s[1], s[2]);
+    }
+    out->insert(out->end(), m.constData(), m.constData() + 16);
+  }
+  return out;
+}
+
 // Pull POSITION, NORMAL, TEXCOORD_0, COLOR_0, TANGENT for a primitive into a
 // ScenePart. Missing attributes leave the matching shared_ptr empty.
 static GltfParser::ScenePart extract_primitive(
@@ -917,6 +1033,26 @@ static GltfParser::ScenePart extract_primitive(
   }
   if(auto* a = get_accessor("WEIGHTS_0"))
     sp.weights0 = read_float_accessor<4>(asset, *a);
+
+  // Every attribute of a primitive has the count of POSITION, and what reads
+  // these streams indexes them by vertex (make_flat_normals, the tangents, the
+  // vertex shader). A shorter one is ignored rather than trusted, the excess
+  // of a longer one is dropped.
+  const auto fit = [n = std::size_t(sp.vertex_count)](auto& stream, std::size_t width) {
+    if(!stream)
+      return;
+    if(stream->size() < n * width)
+      stream.reset();
+    else
+      stream->resize(n * width);
+  };
+  fit(sp.normals, 3);
+  fit(sp.texcoords, 2);
+  fit(sp.texcoords1, 2);
+  fit(sp.colors, 4);
+  fit(sp.tangents, 4);
+  fit(sp.joints0, 4);
+  fit(sp.weights0, 4);
 
   // Morph targets, read as the base attributes are. A target whose delta
   // count does not match the primitive's vertex count is ignored for that
@@ -1023,6 +1159,10 @@ static GltfParser::ScenePart extract_primitive(
       }
     }
   }
+
+  if(!sp.normals && sp.positions
+     && sp.topology == ossia::primitive_topology::triangles)
+    make_flat_normals(sp);
 
   // Generate tangents via mikktspace when the glTF mesh didn't ship
   // them. Required for normal-mapped PBR: the fragment shader rebuilds
@@ -1216,6 +1356,15 @@ static int emit_node(
       sn.morph_weights.assign(n.weights.begin(), n.weights.end());
     else
       sn.morph_weights.assign(mesh.weights.begin(), mesh.weights.end());
+
+    if(!n.instancingAttributes.empty())
+    {
+      sn.instances = read_instances(asset, n);
+      if(!sn.instances)
+        qWarning() << "GltfParser: node" << sn.name.c_str()
+                   << ": EXT_mesh_gpu_instancing attributes ignored (unreadable, "
+                      "empty or of different counts)";
+    }
   }
   if(n.lightIndex.has_value() && *n.lightIndex < asset.lights.size())
     sn.light = to_light(asset.lights[*n.lightIndex]);
@@ -1276,6 +1425,35 @@ static void attach_morph_targets(
   mc.morph_weights.assign(targets, 0.f);
 }
 
+// One instance group per primitive: a group draws a single one.
+static void push_instances(
+    std::vector<ossia::scene_payload>& out, const ossia::mesh_component& mesh,
+    const std::shared_ptr<std::vector<float>>& matrices)
+{
+  const auto transforms = make_buffer_resource_f(matrices);
+  const std::size_t count = matrices->size() / 16;
+  double area = 0.;
+  for(std::size_t i = 0; i < count; ++i)
+    area += std::pow(
+        std::abs(QMatrix4x4(matrices->data() + i * 16, 4, 4).determinant()), 2. / 3.);
+
+  for(const auto& prim : mesh.primitives)
+  {
+    auto proto = std::make_shared<ossia::mesh_component>();
+    proto->primitives.push_back(prim);
+    proto->dirty_index = 1;
+
+    auto inst = std::make_shared<ossia::instance_component>();
+    inst->prototype = std::move(proto);
+    inst->instance_transforms = transforms;
+    inst->instance_count = uint32_t(count);
+    inst->transform_type = ossia::instance_component::transform_format::mat4;
+    inst->area_scale = float(area / double(count));
+    inst->dirty_index = 1;
+    out.push_back(ossia::instance_component_ptr(std::move(inst)));
+  }
+}
+
 }  // namespace
 
 // =============================================================================
@@ -1314,10 +1492,15 @@ void GltfParser::rebuild_scene()
         mc->skin = ossia::skeleton_component_ptr(m_skeletons[src.skin_index]);
       mc->dirty_index = 1;
       attach_morph_targets(*mc, src.parts);
+      ossia::mesh_component_ptr mesh;
       if(std::ranges::any_of(src.morph_weights, [](float w) { return w != 0.f; }))
-        lst.push_back(Threedim::blendMorphTargets(*mc, src.morph_weights));
+        mesh = Threedim::blendMorphTargets(*mc, src.morph_weights);
       else
-        lst.push_back(ossia::mesh_component_ptr(std::move(mc)));
+        mesh = std::move(mc);
+      if(src.instances && !mesh->skin)
+        push_instances(lst, *mesh, src.instances);
+      else
+        lst.push_back(std::move(mesh));
     }
     if(src.light)
       lst.push_back(ossia::light_component_ptr(src.light));
@@ -1404,7 +1587,8 @@ std::function<void(GltfParser&)> GltfParser::ins::gltf_t::process(file_type tv)
       | fastgltf::Extensions::KHR_materials_anisotropy
       | fastgltf::Extensions::KHR_materials_diffuse_transmission
       | fastgltf::Extensions::KHR_materials_variants
-      | fastgltf::Extensions::KHR_node_visibility;
+      | fastgltf::Extensions::KHR_node_visibility
+      | fastgltf::Extensions::EXT_mesh_gpu_instancing;
 
   fastgltf::Parser parser(extensions);
 

@@ -90,6 +90,9 @@ public:
     std::uint64_t stable_id{0};
     // Morph target weights: the node's own, else its mesh's defaults.
     std::vector<float> morph_weights;
+    // EXT_mesh_gpu_instancing: a column-major matrix per instance of the
+    // parts, relative to the node. Null: drawn once.
+    std::shared_ptr<std::vector<float>> instances;
   };
 
   std::vector<SceneNode> m_scene_nodes;
