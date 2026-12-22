@@ -116,7 +116,7 @@ PatternCapture::State PatternCapture::feed(double now, const CameraFrame& f)
     if(now - m_shownAt < m_opt.settleMs)
       return m_state;
     m_state = State::Capturing;
-    m_waitFrom = m_shownAt + m_opt.settleMs;
+    m_waitFrom = now;
     m_sawFrame = false;
   }
   if(m_state != State::Capturing)

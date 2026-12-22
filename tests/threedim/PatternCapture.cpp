@@ -75,8 +75,22 @@ TEST_CASE("A pattern capture fails when no frame comes", "[threedim][capture]")
   c.begin(0., o);
   CHECK(c.feed(20., {}) == State::Capturing);
   CHECK(c.feed(200., {}) == State::Capturing);
-  CHECK(c.feed(211., {}) == State::NoFrame);
+  CHECK(c.feed(221., {}) == State::NoFrame);
   CHECK(c.failed());
+}
+
+TEST_CASE("A pattern capture waits for a frame from when it first asks for one", "[threedim][capture]")
+{
+  PatternCapture c;
+  c.reset();
+  PatternCapture::Options o;
+  o.settleMs = 400.;
+  o.timeoutMs = 5000.;
+  auto a = uniform(2, 2, 0.5f);
+  c.begin(0., o);
+  CHECK(c.feed(100., {}) == State::Settling);
+  CHECK(c.feed(5500., {}) == State::Capturing);
+  CHECK(c.feed(5520., {a.data(), 2, 2}) == State::Done);
 }
 
 TEST_CASE("A frozen camera does not pass for a new pattern", "[threedim][capture]")
