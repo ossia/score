@@ -13,6 +13,7 @@
 #include <libremidi/libremidi.hpp>
 
 #include <chrono>
+#include <filesystem>
 #include <optional>
 #include <ostream>
 #include <random>
@@ -63,6 +64,10 @@ struct virtual_source
     const auto err = out->open_virtual_port(name);
     if(err == std::errc::function_not_supported)
       unavailable = "the backend has no virtual ports";
+#if defined(__linux__)
+    else if(err != stdx::error{} && !std::filesystem::exists("/dev/snd/seq"))
+      unavailable = "this machine has no ALSA sequencer";
+#endif
     else if(err != stdx::error{})
       FAIL("could not open a virtual MIDI port");
   }
