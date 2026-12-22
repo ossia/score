@@ -48,6 +48,32 @@ parseEntries(std::string_view text, const char* what, std::string* error)
     *error = bad.empty() ? std::string{} : std::string(what) + ": entry " + bad + " ignored";
   return out;
 }
+
+//! The reprojection of each pair by `m`, and its error; returns the worst one.
+float reproject(
+    const procam::Model& m, const std::vector<ManualProjectorCalibration::Pair>& pairs,
+    ManualProjectorCalibration::Solution& sol)
+{
+  sol.reprojected.clear();
+  sol.errors.clear();
+  float worst = 0.f;
+  for(const auto& p : pairs)
+  {
+    procam::Vec2 px;
+    if(m.project(procam::Vec3(p.world[0], p.world[1], p.world[2]), px))
+    {
+      sol.reprojected.push_back({float(px.x()), float(px.y())});
+      sol.errors.push_back(float((px - procam::Vec2(p.u, p.v)).norm()));
+    }
+    else
+    {
+      sol.reprojected.push_back({-1.f, -1.f});
+      sol.errors.push_back(-1.f);
+    }
+    worst = std::max(worst, sol.errors.back());
+  }
+  return worst;
+}
 }
 
 std::vector<ManualProjectorCalibration::Pair>
@@ -136,22 +162,7 @@ ManualProjectorCalibration::solve(const std::vector<Pair>& pairs, const Settings
   sol.intrinsics = {float(m.fx), float(m.fy), float(m.cx), float(m.cy)};
   sol.pose = procam::toColumnMajor(m.worldFromLocal());
   sol.rms = float(r.rms);
-  float worst = 0.f;
-  for(std::size_t i = 0; i < X.size(); i++)
-  {
-    procam::Vec2 px;
-    if(m.project(X[i], px))
-    {
-      sol.reprojected.push_back({float(px.x()), float(px.y())});
-      sol.errors.push_back(float((px - x[i]).norm()));
-    }
-    else
-    {
-      sol.reprojected.push_back({-1.f, -1.f});
-      sol.errors.push_back(-1.f);
-    }
-    worst = std::max(worst, sol.errors.back());
-  }
+  const float worst = reproject(m, pairs, sol);
   char buf[256];
   std::snprintf(
       buf, sizeof(buf), "Solved from %d points%s: RMS %.2f px, worst %.2f px, fx %.1f fy %.1f "
@@ -206,6 +217,14 @@ ManualProjectorCalibration::Saved ManualProjectorCalibration::saveFile(
   Saved r;
   CalibrationWrite w;
   w.base = Gfx::calibrationBase(QString::fromStdString(path));
+  const auto existing = readJsonFile(w.base + ".json");
+  if(!sol.ok && existing["worldFromProjector"].toArray().size() == 16)
+  {
+    r.status = "Failed: " + w.base.toStdString()
+               + ".json has a pose, and there is no solution to replace it"
+               + (sol.status.empty() ? "" : " (" + sol.status + ")");
+    return r;
+  }
   if(sol.ok && !planes.empty())
   {
     score::gfx::FloatImage img;
@@ -226,7 +245,12 @@ ManualProjectorCalibration::Saved ManualProjectorCalibration::saveFile(
     errs.append(e);
   for(const auto& p : planes)
     pl.append(QJsonArray{p[0], p[1], p[2], p[3]});
-  w.fields["mode"] = "manual";
+  const bool sameModel = sol.ok && planes.empty() && existing["width"].toInt() == s.width
+                         && existing["height"].toInt() == s.height
+                         && existing["intrinsics"].toArray() == k
+                         && existing["worldFromProjector"].toArray() == pose;
+  if(!sameModel)
+    w.fields["mode"] = "manual";
   w.fields["width"] = s.width;
   w.fields["height"] = s.height;
   if(sol.ok)
@@ -241,12 +265,17 @@ ManualProjectorCalibration::Saved ManualProjectorCalibration::saveFile(
   w.fields["intrinsicsMode"] = sol.intrinsicsLocked ? "lock" : "solve";
   w.fields["intrinsicsLocked"] = sol.intrinsicsLocked;
   w.fields["points"] = pts;
-  w.fields["planes"] = pl;
   w.keepListed = photometricSuffixes();
+  if(sameModel)
+    w.keepListed += {".xyz.pfm", ".valid.pfm"};
+  else
+    w.fields["planes"] = pl;
   QString err;
   r.ok = writeCalibration(w, &err);
   r.status = r.ok ? "Saved " + QString(w.base + ".json").toStdString()
                   : "Failed: " + err.toStdString();
+  if(r.ok && !sol.ok)
+    r.status += " without a pose: " + sol.status;
   return r;
 }
 
@@ -286,7 +315,39 @@ ManualProjectorCalibration::loadFile(const QString& path)
   l.ok = true;
   l.status = "Loaded " + path.toStdString() + ": " + std::to_string(l.pairs.size())
              + " points";
+  resize(l, {.width = l.width, .height = l.height});
   return l;
+}
+
+void ManualProjectorCalibration::resize(Loaded& l, const Settings& s)
+{
+  auto& sol = l.solution;
+  if(l.width > 0 && l.height > 0 && (l.width != s.width || l.height != s.height))
+  {
+    const float sx = float(s.width) / l.width, sy = float(s.height) / l.height;
+    for(auto& p : l.pairs)
+    {
+      p.u = (p.u + 0.5f) * sx - 0.5f;
+      p.v = (p.v + 0.5f) * sy - 0.5f;
+    }
+    auto& k = sol.intrinsics;
+    k = {k[0] * sx, k[1] * sy, (k[2] + 0.5f) * sx - 0.5f, (k[3] + 0.5f) * sy - 0.5f};
+    sol.rms *= std::sqrt(sx * sy);
+    l.width = s.width;
+    l.height = s.height;
+  }
+  if(!sol.ok)
+    return;
+  procam::Model m;
+  m.fx = sol.intrinsics[0];
+  m.fy = sol.intrinsics[1];
+  m.cx = sol.intrinsics[2];
+  m.cy = sol.intrinsics[3];
+  const Eigen::Matrix4d W = procam::fromColumnMajor(sol.pose);
+  m.R = W.topLeftCorner<3, 3>().transpose();
+  m.t = -m.R * W.topRightCorner<3, 1>();
+  reproject(m, l.pairs, sol);
+  sol.status = l.status;
 }
 
 void ManualProjectorCalibration::worker::work(
@@ -297,7 +358,9 @@ void ManualProjectorCalibration::worker::work(
     if constexpr(std::is_same_v<J, SolveJob>)
     {
       Solved r;
-      r.solution = calibrationJobResult([&] { return solve(j.pairs, j.settings); });
+      r.solution = j.known ? *j.known : calibrationJobResult([&] {
+        return solve(j.pairs, j.settings);
+      });
       r.width = j.settings.width;
       r.height = j.settings.height;
       if(r.solution.ok && !j.planes.empty())
@@ -308,14 +371,21 @@ void ManualProjectorCalibration::worker::work(
     }
     else if constexpr(std::is_same_v<J, SaveJob>)
     {
-      auto r = calibrationJobResult(
-          [&] { return saveFile(j.path, j.pairs, j.solution, j.settings, j.planes); });
+      auto r = calibrationJobResult([&] {
+        return saveFile(
+            j.path, j.pairs, j.solution ? *j.solution : solve(j.pairs, j.settings),
+            j.settings, j.planes);
+      });
       if(auto s = shared.lock())
         s->saves.finish(id, std::move(r));
     }
     else if constexpr(std::is_same_v<J, LoadJob>)
     {
-      auto r = calibrationJobResult([&] { return loadFile(QString::fromStdString(j.path)); });
+      auto r = calibrationJobResult([&] {
+        auto l = loadFile(QString::fromStdString(j.path));
+        resize(l, j.settings);
+        return l;
+      });
       if(auto s = shared.lock())
         s->loads.finish(id, std::move(r));
     }
@@ -413,15 +483,20 @@ void ManualProjectorCalibration::request(Job job, uint64_t id)
   worker.request(node_state, id, std::make_shared<const Job>(std::move(job)));
 }
 
-void ManualProjectorCalibration::publish(const Solved& r)
+void ManualProjectorCalibration::showStatus()
 {
-  m_solution = r.solution;
-  m_patternWanted = true;
   std::string status;
   for(const auto* s : {&m_pointsError, &m_planesError, &m_solution.status})
     if(!s->empty())
       status += (status.empty() ? "" : "; ") + *s;
   outputs.status.value = std::move(status);
+}
+
+void ManualProjectorCalibration::publish(const Solved& r)
+{
+  m_solution = r.solution;
+  m_patternWanted = true;
+  showStatus();
   outputs.errors.value = m_solution.errors;
   if(!m_solution.ok)
     return;
@@ -457,7 +532,7 @@ void ManualProjectorCalibration::act(const Settings& s)
     m_loadWanted = false;
     const auto& path = inputs.load.value;
     if(!path.empty() && path != sh.loadedFile)
-      request(LoadJob{path}, sh.loads.start());
+      request(LoadJob{path, s}, sh.loads.start());
     sh.loadedFile = path;
   }
   if(auto l = sh.loads.fresh(sh.loadedSeen))
@@ -467,19 +542,17 @@ void ManualProjectorCalibration::act(const Settings& s)
       sh.loadedFile.clear();
     if(l->ok)
     {
-      auto pairs = l->pairs;
-      if(l->width > 0 && l->height > 0 && (l->width != s.width || l->height != s.height))
-      {
-        const float sx = float(s.width) / l->width, sy = float(s.height) / l->height;
-        for(auto& p : pairs)
-        {
-          p.u = (p.u + 0.5f) * sx - 0.5f;
-          p.v = (p.v + 0.5f) * sy - 0.5f;
-        }
-      }
-      sh.recorded = std::move(pairs);
+      sh.recorded = l->pairs;
       sh.recordedVersion++;
-      forceSolve = true;
+      if(l->solution.ok)
+      {
+        // Shown as it was saved: its settings may be others, or its pairs none.
+        sh.solved = {l->pairs, s, m_planes, l->solution};
+        SolveJob job{l->pairs, s, m_planes, l->solution};
+        request(std::move(job), sh.solves.start());
+      }
+      else
+        forceSolve = true;
     }
   }
 
@@ -501,9 +574,22 @@ void ManualProjectorCalibration::act(const Settings& s)
     sh.recorded.clear();
     sh.recordedVersion++;
   }
-  if(forceSolve)
-    m_solveWanted = true;
   m_forceSolve |= forceSolve;
+}
+
+void ManualProjectorCalibration::receive()
+{
+  auto& sh = shared();
+  if(auto r = sh.solves.fresh(m_solvedSeen))
+    publish(*r);
+  if(auto r = sh.saves.fresh(m_savedSeen))
+    outputs.status.value = r->status;
+  if(auto p = sh.patterns.fresh(m_patternSeen); p && !p->rgba.empty())
+  {
+    outputs.pattern.create(p->width, p->height);
+    std::copy(p->rgba.begin(), p->rgba.end(), outputs.pattern.texture.bytes);
+    outputs.pattern.upload();
+  }
 }
 
 void ManualProjectorCalibration::operator()()
@@ -513,9 +599,7 @@ void ManualProjectorCalibration::operator()()
   const bool owner = sh.solves.claim(this);
   const auto s = settings();
 
-  if(owner)
-    act(s);
-
+  const std::string pointsError = m_pointsError, planesError = m_planesError;
   bool pairsChanged = false;
   if(m_typedDirty)
   {
@@ -527,8 +611,13 @@ void ManualProjectorCalibration::operator()()
   {
     m_planesDirty = false;
     m_planes = parsePlanes(inputs.planes.value, &m_planesError);
-    m_solveWanted = true;
   }
+  if(m_pointsError != pointsError || m_planesError != planesError)
+    showStatus();
+
+  if(owner)
+    act(s);
+
   if(m_recordedSeen != sh.recordedVersion)
   {
     m_recordedSeen = sh.recordedVersion;
@@ -540,28 +629,35 @@ void ManualProjectorCalibration::operator()()
     m_all = m_typed;
     m_all.insert(m_all.end(), sh.recorded.begin(), sh.recorded.end());
     outputs.count.value = int(m_all.size());
-    m_solveWanted = true;
+    m_countWanted = true;
     m_patternWanted = true;
   }
-  if(!(s == m_solvedSettings))
+  if(!(s == m_shownSettings))
   {
-    m_solvedSettings = s;
-    m_solveWanted = true;
+    m_shownSettings = s;
     m_patternWanted = true;
   }
 
   if(owner)
   {
-    if(m_solveWanted && (m_forceSolve || inputs.auto_solve.value) && !sh.solves.busy())
+    auto& solved = sh.solved;
+    // Then m_solution is that of `solved`, unless a job is still computing it.
+    const bool busy = sh.solves.busy();
+    receive();
+    const bool sameSolution = solved.pairs == m_all && solved.settings == s;
+    const bool wanted = !sameSolution || solved.planes != m_planes;
+    if((m_forceSolve || (wanted && inputs.auto_solve.value)) && !busy)
     {
-      request(SolveJob{m_all, s, m_planes}, sh.solves.start());
-      m_solveWanted = m_forceSolve = false;
+      SolveJob job{m_all, s, m_planes, std::nullopt};
+      if(sameSolution && !m_forceSolve && m_solution.ok)
+        job.known = m_solution;
+      solved = {m_all, s, m_planes, job.known};
+      m_forceSolve = false;
+      request(std::move(job), sh.solves.start());
     }
-    else if(m_solveWanted && !inputs.auto_solve.value && !m_forceSolve)
-    {
+    else if(m_countWanted && wanted && !inputs.auto_solve.value && !m_forceSolve)
       outputs.status.value = std::to_string(m_all.size()) + " points";
-      m_solveWanted = false;
-    }
+    m_countWanted = false;
 
     if(inputs.save)
     {
@@ -570,9 +666,14 @@ void ManualProjectorCalibration::operator()()
       else if(sh.saves.busy())
         outputs.status.value = "Failed: the previous save is not done";
       else
-        request(
-            SaveJob{inputs.save_path.value, m_all, m_solution, s, m_planes},
-            sh.saves.start());
+      {
+        SaveJob job{inputs.save_path.value, m_all, std::nullopt, s, m_planes};
+        const bool computing = sh.solves.busy();
+        receive();
+        if(solved.pairs == m_all && solved.settings == s)
+          job.solution = computing ? solved.known : std::optional{m_solution};
+        request(std::move(job), sh.saves.start());
+      }
     }
 
     const auto ch = crosshairPixel(
@@ -593,16 +694,6 @@ void ManualProjectorCalibration::operator()()
           sh.patterns.start());
     }
   }
-
-  if(auto r = sh.solves.fresh(m_solvedSeen))
-    publish(*r);
-  if(auto r = sh.saves.fresh(m_savedSeen))
-    outputs.status.value = r->status;
-  if(auto p = sh.patterns.fresh(m_patternSeen); p && !p->rgba.empty())
-  {
-    outputs.pattern.create(p->width, p->height);
-    std::copy(p->rgba.begin(), p->rgba.end(), outputs.pattern.texture.bytes);
-    outputs.pattern.upload();
-  }
+  receive();
 }
 }

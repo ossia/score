@@ -114,18 +114,22 @@ public:
     std::vector<Pair> pairs;
     Settings settings;
     std::vector<Plane> planes;
+    //! The solution of these pairs and settings, when only the planes changed.
+    std::optional<Solution> known;
   };
   struct SaveJob
   {
     std::string path;
     std::vector<Pair> pairs;
-    Solution solution;
+    //! Empty when it is not that of the pairs and settings: the job solves them.
+    std::optional<Solution> solution;
     Settings settings;
     std::vector<Plane> planes;
   };
   struct LoadJob
   {
     std::string path;
+    Settings settings;
   };
   struct PatternJob
   {
@@ -148,6 +152,15 @@ public:
     //! the same Load file again, which must not replace what was recorded since.
     std::string loadedFile;
     uint64_t loadedSeen{};
+    //! What the last solution, or the one being computed, is the solution of;
+    //! `known` when the job computes no other.
+    struct
+    {
+      std::optional<std::vector<Pair>> pairs;
+      Settings settings;
+      std::vector<Plane> planes;
+      std::optional<Solution> known;
+    } solved;
     CalibrationJobs<Solved> solves;
     CalibrationJobs<Loaded> loads;
     CalibrationJobs<Saved> saves;
@@ -246,12 +259,15 @@ public:
   //! RGBA per pixel, w = valid: the nearest plane in front of each pixel's ray.
   static std::vector<float>
   xyzFromPlanes(const Solution& sol, int w, int h, const std::vector<Plane>& planes);
-  //! Merges into name.json (writeCalibration); a calibration without planes no
-  //! longer lists an XYZ map, one without a solution no longer has a pose.
+  //! Merges into name.json (writeCalibration). Without planes, the XYZ map it
+  //! lists is kept with the model it was made with, and no longer listed with
+  //! another. Refused without a solution when name.json has one.
   static Saved saveFile(
       const std::string& path, const std::vector<Pair>& pairs, const Solution& sol,
       const Settings& s, const std::vector<Plane>& planes);
   static Loaded loadFile(const QString& path);
+  //! The pairs and solution of `l`, for a projector of the size of `s`.
+  static void resize(Loaded& l, const Settings& s);
   //! RGBA8: crosshair, recorded points (green) and their reprojection (red).
   static void renderPattern(
       int w, int h, std::array<float, 2> crosshair, int size, float level,
@@ -281,6 +297,8 @@ private:
   Settings settings() const;
   void request(Job job, uint64_t id);
   void act(const Settings& s);
+  void receive();
+  void showStatus();
   void publish(const Solved& r);
 
   std::vector<Pair> m_typed, m_all;
@@ -288,10 +306,10 @@ private:
   std::string m_pointsError, m_planesError;
   Solution m_solution;
   uint64_t m_recordedSeen{}, m_solvedSeen{}, m_savedSeen{}, m_patternSeen{};
-  bool m_solveWanted{true};
+  bool m_countWanted{};
   bool m_forceSolve{};
   bool m_loadWanted{};
-  Settings m_solvedSettings;
+  Settings m_shownSettings;
   std::array<float, 2> m_shownCrosshair{-1.f, -1.f};
   int m_shownSize{};
   float m_shownLevel{-1.f};

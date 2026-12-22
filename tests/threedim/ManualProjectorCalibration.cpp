@@ -309,22 +309,27 @@ TEST_CASE("Manual calibration file round trip", "[manualcal]")
   REQUIRE(obj.solution().ok);
   CHECK(obj.solution().intrinsics[0] == Approx(2. * sol.intrinsics[0]).epsilon(1e-3));
 
-  SECTION("saved again without planes, it no longer lists its XYZ map")
+  SECTION("saved again without planes, its XYZ map goes with the model it was made with")
   {
-    REQUIRE(ManualProjectorCalibration::saveFile(QString(base + ".json").toStdString(), pairs, sol, set, {}).ok);
+    const std::string file = QString(base + ".json").toStdString();
+    REQUIRE(ManualProjectorCalibration::saveFile(file, pairs, sol, set, {}).ok);
+    CHECK(Threedim::loadCalibration(base).ok());
+    CHECK(Threedim::readJsonFile(base + ".json")["planes"].toArray().size() == 3);
+
+    auto other = sol;
+    other.pose[12] += 0.1f;
+    REQUIRE(ManualProjectorCalibration::saveFile(file, pairs, other, set, {}).ok);
     CHECK_FALSE(Threedim::loadCalibration(base).ok());
     CHECK(Threedim::readJsonFile(base + ".json")["intrinsics"].toArray().size() == 4);
   }
-  SECTION("saved again without a solution, it no longer has a pose")
+  SECTION("not saved without a solution over one that has it")
   {
-    REQUIRE(ManualProjectorCalibration::saveFile(
-                QString(base + ".json").toStdString(), pairs, ManualProjectorCalibration::Solution{},
-                set, {})
-                .ok);
-    const auto j = Threedim::readJsonFile(base + ".json");
-    CHECK_FALSE(j.contains("worldFromProjector"));
-    CHECK_FALSE(j.contains("intrinsics"));
-    CHECK(j["points"].toArray().size() == int(pairs.size()));
+    const auto r = ManualProjectorCalibration::saveFile(
+        QString(base + ".json").toStdString(), pairs, ManualProjectorCalibration::Solution{}, set,
+        {});
+    CHECK_FALSE(r.ok);
+    CHECK(r.status.find("has a pose") != std::string::npos);
+    CHECK(Threedim::loadCalibration(base).hasModel());
   }
 }
 
@@ -506,4 +511,99 @@ TEST_CASE("Manual calibration loads a file once for its node", "[manualcal]")
   loadFrom(*rebuilt, other);
   (*rebuilt)();
   CHECK(rebuilt->outputs.count.value == 1);
+}
+
+TEST_CASE("Manual calibration shows the solution of the file it loads", "[manualcal]")
+{
+  QTemporaryDir dir;
+  const QString base = dir.filePath("room");
+  Threedim::CalibrationFile c;
+  c.base = base;
+  c.width = 64;
+  c.height = 36;
+  c.xyz.assign(64 * 36 * 4, 1.f);
+  c.intrinsics = {70.f, 71.f, 31.f, 18.f};
+  c.pose[12] = 2.f;
+  c.hasPose = true;
+  REQUIRE(Threedim::saveCalibration(c));
+
+  ManualProjectorCalibration obj{};
+  inPlace(obj);
+  obj.inputs.projector_size.value = {64, 36};
+  loadFrom(obj, base + ".json");
+  obj();
+  obj();
+  INFO(obj.outputs.status.value);
+  REQUIRE(obj.solution().ok);
+  CHECK(obj.outputs.status.value.starts_with("Loaded"));
+  CHECK(obj.outputs.intrinsics.value == c.intrinsics);
+  CHECK(obj.outputs.pose.value == c.pose);
+  CHECK_FALSE(obj.outputs.xyz.texture.bytes);
+
+  // Surface planes need its pose, not its points: there are none.
+  obj.inputs.planes.value = "0 0 1 -5";
+  obj.inputs.planes.update(obj);
+  obj();
+  obj();
+  CHECK(obj.solution().ok);
+  CHECK(obj.outputs.xyz.texture.width == 64);
+  obj.inputs.planes.value = "";
+  obj.inputs.planes.update(obj);
+  obj();
+
+  obj.inputs.save_path.value = QString(base + ".json").toStdString();
+  obj.inputs.save.value = halp::impulse_type{};
+  obj();
+  obj.inputs.save.value.reset();
+  obj();
+  INFO(obj.outputs.status.value);
+  CHECK(obj.outputs.status.value.starts_with("Saved"));
+  const auto saved = Threedim::loadCalibration(base);
+  REQUIRE(saved.ok());
+  CHECK(saved.pose == c.pose);
+  CHECK(saved.json["mode"].toString() == "depth");
+}
+
+TEST_CASE("Manual calibration saves the solution of the points it saves", "[manualcal]")
+{
+  QTemporaryDir dir;
+  ManualProjectorCalibration obj{};
+  inPlace(obj);
+  obj.inputs.auto_solve.value = false;
+  obj.inputs.projector_size.value = {W, H};
+  const auto truth = projector();
+  const auto pairs = observe(truth, 8, 0., 1u);
+  typePoints(obj, ManualProjectorCalibration::formatPairs(pairs));
+  obj.inputs.solve.value = halp::impulse_type{};
+  obj();
+  obj.inputs.solve.value.reset();
+  obj();
+  REQUIRE(obj.solution().ok);
+
+  // Points of a projector seen at half the size, not solved again.
+  procam::Model half = truth;
+  half.fx *= 0.5;
+  half.fy *= 0.5;
+  half.cx = (half.cx + 0.5) * 0.5 - 0.5;
+  half.cy = (half.cy + 0.5) * 0.5 - 0.5;
+  std::vector<Pair> halved = observe(truth, 9, 0., 1u);
+  for(auto& p : halved)
+  {
+    p.u = (p.u + 0.5f) * 0.5f - 0.5f;
+    p.v = (p.v + 0.5f) * 0.5f - 0.5f;
+  }
+  obj.inputs.projector_size.value = {W / 2, H / 2};
+  typePoints(obj, ManualProjectorCalibration::formatPairs(halved));
+  obj.inputs.save_path.value = dir.filePath("p.json").toStdString();
+  obj.inputs.save.value = halp::impulse_type{};
+  obj();
+  obj.inputs.save.value.reset();
+  obj();
+  INFO(obj.outputs.status.value);
+  CHECK(obj.outputs.status.value.starts_with("Saved"));
+  const auto o = Threedim::readJsonFile(dir.filePath("p.json"));
+  CHECK(o["width"].toInt() == W / 2);
+  CHECK(o["intrinsics"].toArray()[0].toDouble() == Approx(half.fx).epsilon(0.01));
+  CHECK(o["errors"].toArray().size() == 9);
+  CHECK(o["points"].toArray().size() == 9);
 }
