@@ -118,6 +118,64 @@ bool cornerLine(const Mat3& H1, const Mat3& H2, Vec3& line)
   line = e1.cross(e2);
   return line.norm() > 1e-12;
 }
+
+//! The part of the image each plane takes: every two planes are split along
+//! the image of their corner, on the sides that more measured pixels agree
+//! with, and a pixel goes to the plane that is on its side of its corners.
+struct Cells
+{
+  struct Split
+  {
+    Vec3 line;
+    int plus{}, minus{};
+  };
+  int planes{};
+  std::vector<Split> splits;
+  bool ok{};
+  //! Fraction of the samples on the model of their cell.
+  double explained{};
+
+  int at(const Vec3& p) const
+  {
+    int wins[3]{};
+    for(const auto& s : splits)
+      wins[s.line.dot(p) >= 0. ? s.plus : s.minus]++;
+    return int(std::max_element(wins, wins + planes) - wins);
+  }
+};
+
+Cells cellsOf(const std::vector<Mat3>& models, const std::vector<Sample>& samples, double tol)
+{
+  Cells out;
+  out.planes = int(models.size());
+  std::vector<std::array<bool, 3>> fits(samples.size());
+  for(std::size_t i = 0; i < samples.size(); i++)
+    for(int m = 0; m < out.planes; m++)
+      fits[i][m] = angle(models[m], samples[i].p, samples[i].d) < tol;
+  for(int a = 0; a < out.planes; a++)
+    for(int b = a + 1; b < out.planes; b++)
+    {
+      Cells::Split s;
+      if(!cornerLine(models[a], models[b], s.line))
+        return out;
+      int straight = 0, swapped = 0;
+      for(std::size_t i = 0; i < samples.size(); i++)
+      {
+        const bool plus = s.line.dot(samples[i].p) >= 0.;
+        straight += fits[i][plus ? a : b];
+        swapped += fits[i][plus ? b : a];
+      }
+      s.plus = straight >= swapped ? a : b;
+      s.minus = straight >= swapped ? b : a;
+      out.splits.push_back(s);
+    }
+  std::size_t good = 0;
+  for(std::size_t i = 0; i < samples.size(); i++)
+    good += fits[i][out.at(samples[i].p)];
+  out.explained = samples.empty() ? 0. : double(good) / double(samples.size());
+  out.ok = true;
+  return out;
+}
 }
 
 namespace
@@ -240,27 +298,41 @@ std::size_t keepUnexplained(
     const std::vector<float>& measured, const std::vector<uint8_t>& state, int W, int H,
     std::vector<float>& directions)
 {
-  constexpr int reach = 2;
+  // Lone wrong pixels come in clusters along the edges of the wide stripes.
+  const int reach = std::max(2, std::max(W, H) / 480);
   const std::size_t n = state.size();
   // 0 not reached, 1 the model, 2 the measurement.
   std::vector<uint8_t> source(n, 0);
   std::vector<std::size_t> front, next;
   std::size_t kept = 0;
+  const std::size_t stride = std::size_t(W) + 1;
+  std::vector<uint32_t> seenSum(stride * (H + 1), 0), offSum(stride * (H + 1), 0);
+  for(int y = 0; y < H; y++)
+    for(int x = 0; x < W; x++)
+    {
+      const auto s = state[std::size_t(y) * W + x];
+      const std::size_t k = (std::size_t(y) + 1) * stride + x + 1;
+      seenSum[k] = seenSum[k - 1] + seenSum[k - stride] - seenSum[k - stride - 1] + (s != 0);
+      offSum[k] = offSum[k - 1] + offSum[k - stride] - offSum[k - stride - 1] + (s == 2);
+    }
   for(int y = 0; y < H; y++)
     for(int x = 0; x < W; x++)
     {
       const std::size_t i = std::size_t(y) * W + x;
       if(state[i] == 0)
         continue;
-      int off = 0, seen = 0;
+      uint32_t off = 0, seen = 0;
       if(state[i] == 2)
-        for(int ny = std::max(0, y - reach); ny <= std::min(H - 1, y + reach); ny++)
-          for(int nx = std::max(0, x - reach); nx <= std::min(W - 1, x + reach); nx++)
-          {
-            const auto s = state[std::size_t(ny) * W + nx];
-            seen += s != 0;
-            off += s == 2;
-          }
+      {
+        const std::size_t x0 = std::max(0, x - reach), x1 = std::min(W, x + reach + 1);
+        const std::size_t y0 = std::max(0, y - reach), y1 = std::min(H, y + reach + 1);
+        auto area = [&](const std::vector<uint32_t>& t) {
+          return t[y1 * stride + x1] - t[y0 * stride + x1] - t[y1 * stride + x0]
+                 + t[y0 * stride + x0];
+        };
+        seen = area(seenSum);
+        off = area(offSum);
+      }
       source[i] = seen > 1 && off * 2 > seen ? 2 : 1;
       front.push_back(i);
       if(source[i] == 2)
@@ -303,7 +375,7 @@ double planeResidual(
   const auto samples = sampleMap(dir, W, H, 6);
   if(samples.size() < 8)
     return -1.;
-  const auto fit = fitPlanes(samples, thr, std::clamp(maxPlanes, 1, 2));
+  const auto fit = fitPlanes(samples, thr, std::clamp(maxPlanes, 1, 3));
   double cost = 0.;
   for(const auto& s : samples)
   {
@@ -319,7 +391,7 @@ double planeResidual(
 PlaneCompletion completeFromPlanes(
     const std::vector<float>& dir, int W, int H, double thresholdArcmin, int maxPlanes)
 {
-  maxPlanes = std::clamp(maxPlanes, 1, 2);
+  maxPlanes = std::clamp(maxPlanes, 1, 3);
   PlaneCompletion out;
   out.width = W;
   out.height = H;
@@ -351,37 +423,34 @@ PlaneCompletion completeFromPlanes(
     return out;
   }
 
-  const auto fit = fitPlanes(samples, thr, maxPlanes);
-  const auto& models = fit.models;
-  out.homographies = fit.homographies;
-  out.inliers = fit.inliers;
-  out.medianArcmin = fit.medianArcmin;
+  auto fit = fitPlanes(samples, thr, maxPlanes);
+  auto& models = fit.models;
   if(models.empty())
   {
     out.status = "no plane fits the measured directions";
     return out;
   }
 
-  // Which model each pixel takes: one plane, or a side of the corner line.
-  Vec3 line = Vec3::Zero();
-  int sidePlus = 0, sideMinus = 0;
-  if(models.size() >= 2 && cornerLine(models[0], models[1], line))
+  Cells cells = cellsOf(models, samples, 2. * thr);
+  if(models.size() > 2)
   {
-    const double tol = 12. / 60. * M_PI / 180.;
-    int agreeA = 0, agreeB = 0;
-    for(int y = 0; y < H; y += 2)
-      for(int x = 0; x < W; x += 2)
-        if(Vec3 d; measured(std::size_t(y) * W + x, d))
-        {
-          const Vec3 p = pix(x, y);
-          const bool plus = line.dot(p) >= 0.;
-          agreeA += angle(models[plus ? 0 : 1], p, d) < tol;
-          agreeB += angle(models[plus ? 1 : 0], p, d) < tol;
-        }
-    sidePlus = agreeA >= agreeB ? 0 : 1;
-    sideMinus = 1 - sidePlus;
+    // A third plane only where it explains more: two walls stay two walls.
+    auto two = models;
+    two.resize(2);
+    const Cells c2 = cellsOf(two, samples, 2. * thr);
+    if(!cells.ok || (c2.ok && c2.explained >= cells.explained))
+    {
+      cells = c2;
+      models.resize(2);
+      fit.homographies.resize(2);
+      fit.inliers.resize(2);
+      fit.medianArcmin.resize(2);
+    }
   }
-  else if(models.size() >= 2)
+  out.homographies = fit.homographies;
+  out.inliers = fit.inliers;
+  out.medianArcmin = fit.medianArcmin;
+  if(!cells.ok)
   {
     out.status = "two planes found, but no room corner between them";
     return out;
@@ -396,7 +465,7 @@ PlaneCompletion completeFromPlanes(
     {
       const std::size_t i = std::size_t(y) * W + x;
       const Vec3 p = pix(x, y);
-      const int m = line.isZero() ? 0 : (line.dot(p) >= 0. ? sidePlus : sideMinus);
+      const int m = cells.at(p);
       Vec3 q = models[m] * p;
       q.normalize();
       out.directions[i * 4 + 0] = float(q.x());

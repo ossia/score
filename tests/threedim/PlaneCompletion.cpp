@@ -164,7 +164,7 @@ TEST_CASE("Plane completion keeps the measurement of a curved screen", "[threedi
   CHECK(planeResidual(d, W, H) > 4. * planeResidual(measure(truth(true)), W, H));
 }
 
-TEST_CASE("Plane completion takes at most two planes", "[threedim][calibration][planes]")
+TEST_CASE("Plane completion finds no more planes than there are", "[threedim][calibration][planes]")
 {
   const auto m = measure(truth(true));
   const auto many = completeFromPlanes(m, W, H, 6., 5);
@@ -191,20 +191,22 @@ TEST_CASE("Plane completion at 3840x2160", "[.][bench][threedim][planes]")
   CHECK(r.homographies.size() == 2);
 }
 
-TEST_CASE("Plane completion keeps the measurement of a third surface", "[threedim][calibration][planes]")
+namespace
 {
-  // Towards the corner of two walls, x = -2 and z = -2, over the floor.
+//! Towards the corner of two walls, x = -2 and z = -2, over the floor.
+std::vector<float> threeSurfaces(std::vector<uint8_t>& floor, int W = ::W, int H = ::H)
+{
   const Eigen::Vector3d C(0.3, 0.3, 0.2);
   const Eigen::Vector3d fwd = Eigen::Vector3d(-1., -0.27, -1.).normalized();
   const Eigen::Vector3d right = fwd.cross(Eigen::Vector3d::UnitY()).normalized();
   const Eigen::Vector3d up = right.cross(fwd);
   std::vector<float> t(std::size_t(W) * H * 4);
-  std::vector<uint8_t> floor(std::size_t(W) * H);
+  floor.assign(std::size_t(W) * H, 0);
   for(int y = 0; y < H; y++)
     for(int x = 0; x < W; x++)
     {
       const std::size_t i = std::size_t(y) * W + x;
-      const Eigen::Vector3d r = fwd + right * ((x + 0.5 - W / 2.) / 140.) - up * ((y + 0.5 - H / 2.) / 140.);
+      const Eigen::Vector3d r = fwd + right * ((x + 0.5 - W / 2.) / (140. * W / 160.)) - up * ((y + 0.5 - H / 2.) / (140. * W / 160.));
       double best = 1e9;
       for(const auto& [axis, at] : {std::pair{0, -2.}, {2, -2.}, {1, -1.2}})
         if(const double d = (at - C[axis]) / r[axis]; r[axis] < 0. && d < best)
@@ -217,6 +219,55 @@ TEST_CASE("Plane completion keeps the measurement of a third surface", "[threedi
         t[i * 4 + c] = float(p[c]);
       t[i * 4 + 3] = 1.f;
     }
+  return t;
+}
+}
+
+TEST_CASE("Plane completion rebuilds the corner of three surfaces", "[threedim][calibration][planes]")
+{
+  constexpr int W = 1280, H = 960;
+  std::vector<uint8_t> floor;
+  const auto t = threeSurfaces(floor, W, H);
+  const auto r = completeFromPlanes(measure(t, W, H), W, H);
+  INFO(r.status);
+  REQUIRE(r.ok);
+  CHECK(r.homographies.size() == 3);
+  CHECK(r.explained > 0.95);
+  std::vector<double> err;
+  for(std::size_t i = 0; i < std::size_t(W) * H; i++)
+  {
+    CHECK(r.directions[i * 4 + 3] == 1.f);
+    err.push_back(arcmin(&r.directions[i * 4], &t[i * 4]));
+  }
+  std::sort(err.begin(), err.end());
+  INFO("median " << err[err.size() / 2] << " p99 " << err[err.size() * 99 / 100] << " max "
+                 << err.back());
+  CHECK(err[err.size() / 2] < 1.);
+  CHECK(err[err.size() * 99 / 100] < 5.);
+}
+
+TEST_CASE("Plane completion replaces a band of wrong pixels", "[threedim][calibration][planes]")
+{
+  constexpr int BW = 1920, BH = 1080;
+  const auto t = truth(true, BW, BH);
+  auto m = t;
+  for(int y = 700; y < 703; y++)
+    for(int x = 100; x < 1800; x++)
+      m[(std::size_t(y) * BW + x) * 4 + 1] += 0.05f;
+  const auto r = completeFromPlanes(m, BW, BH);
+  INFO(r.status);
+  REQUIRE(r.ok);
+  double worst = 0.;
+  for(int y = 690; y < 713; y++)
+    for(int x = 100; x < 1800; x++)
+      worst = std::max(worst, arcmin(&r.directions[(std::size_t(y) * BW + x) * 4], &t[(std::size_t(y) * BW + x) * 4]));
+  CHECK(worst < 1.);
+}
+
+TEST_CASE("Plane completion keeps the measurement of a surface without its plane", "[threedim][calibration][planes]")
+{
+  std::vector<uint8_t> floor;
+  const auto t = threeSurfaces(floor);
   auto m = t;
   std::mt19937 rng{3};
   std::normal_distribution<double> noise(0., 1. / 60. * M_PI / 180.);
@@ -224,7 +275,7 @@ TEST_CASE("Plane completion keeps the measurement of a third surface", "[threedi
     for(int c = 0; c < 3; c++)
       m[i + c] += float(noise(rng));
   const double share = double(std::count(floor.begin(), floor.end(), 1)) / double(floor.size());
-  const auto r = completeFromPlanes(m, W, H);
+  const auto r = completeFromPlanes(m, W, H, 6., 2);
   INFO(r.status << ", floor " << share);
   REQUIRE(share > 0.05);
   REQUIRE(r.ok);
@@ -242,7 +293,7 @@ TEST_CASE("Plane completion keeps the measurement of a third surface", "[threedi
         m[i * 4 + 3] = 0.f;
         hole[i] = 1;
       }
-  const auto h = completeFromPlanes(m, W, H);
+  const auto h = completeFromPlanes(m, W, H, 6., 2);
   REQUIRE(h.ok);
   int wrong = 0, left = 0;
   for(std::size_t i = 0; i < hole.size(); i++)

@@ -136,7 +136,7 @@ LensEstimate estimateRadialDistortion(
     score::gfx::blend::detail::parallelFor(int(small.size()), 0, [&](int i) {
       if(!cancelled())
         residual[i] = planeResidual(
-            convertLens(small[i], measured, to, M), smallSize[i][0], smallSize[i][1], 6., 2);
+            convertLens(small[i], measured, to, M), smallSize[i][0], smallSize[i][1]);
     });
     double sum = 0.;
     int used = 0;
