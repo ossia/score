@@ -11,8 +11,10 @@
 #include <QJsonDocument>
 #include <QSaveFile>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <memory>
 
 namespace Threedim
 {
@@ -29,13 +31,70 @@ QString fileName(const QString& path)
   return QFileInfo{path}.fileName();
 }
 
-QStringList writtenFiles(const QString& base, const CalibrationMap& m)
+//! Files written whole next to the ones they replace: commit() puts them in
+//! place, none of them is without it.
+struct PendingFiles
 {
-  if(m.image.channels == 4 && m.suffix.compare(".xyz.pfm", Qt::CaseInsensitive) == 0)
-    return {base + QStringLiteral(".xyz.pfm"), base + QStringLiteral(".valid.pfm")};
-  return {base + m.suffix};
-}
+  std::vector<std::unique_ptr<QSaveFile>> files;
 
+  bool add(const QString& path, const QByteArray& bytes, QString* error)
+  {
+    auto f = std::make_unique<QSaveFile>(path);
+    if(!f->open(QIODevice::WriteOnly) || f->write(bytes) != bytes.size() || !f->flush())
+    {
+      fail(error, QStringLiteral("cannot write %1").arg(path));
+      return false;
+    }
+    files.push_back(std::move(f));
+    return true;
+  }
+
+  bool add(const QString& base, const CalibrationMap& m, QString* error)
+  {
+    const auto& img = m.image;
+    if(!img.valid())
+    {
+      fail(error, QStringLiteral("empty map %1").arg(base + m.suffix));
+      return false;
+    }
+    if(img.channels != 4)
+    {
+      const QByteArray bytes = score::gfx::encodePFM(img);
+      if(bytes.isEmpty())
+      {
+        fail(error, QStringLiteral("a PFM holds 1 or 3 channels"));
+        return false;
+      }
+      return add(base + m.suffix, bytes, error);
+    }
+    if(m.suffix.compare(".xyz.pfm", Qt::CaseInsensitive) != 0)
+    {
+      fail(error, QStringLiteral("a 4-channel map is an .xyz.pfm"));
+      return false;
+    }
+    const std::size_t n = std::size_t(img.width) * img.height;
+    score::gfx::FloatImage xyz{img.width, img.height, 3, std::vector<float>(n * 3)};
+    score::gfx::FloatImage valid{img.width, img.height, 1, std::vector<float>(n)};
+    for(std::size_t i = 0; i < n; i++)
+    {
+      std::copy_n(img.data.data() + i * 4, 3, xyz.data.data() + i * 3);
+      valid.data[i] = img.data[i * 4 + 3];
+    }
+    return add(base + QStringLiteral(".xyz.pfm"), score::gfx::encodePFM(xyz), error)
+           && add(base + QStringLiteral(".valid.pfm"), score::gfx::encodePFM(valid), error);
+  }
+
+  bool commit(QString* error)
+  {
+    for(auto& f : files)
+      if(!f->commit())
+      {
+        fail(error, QStringLiteral("cannot write %1").arg(f->fileName()));
+        return false;
+      }
+    return true;
+  }
+};
 }
 
 const QStringList& photometricSuffixes()
@@ -51,22 +110,8 @@ const QStringList& photometricSuffixes()
 
 bool writeCalibrationMap(const QString& base, const CalibrationMap& m, QString* error)
 {
-  const auto& img = m.image;
-  if(!img.valid())
-  {
-    fail(error, QStringLiteral("empty map %1").arg(base + m.suffix));
-    return false;
-  }
-  if(img.channels == 4)
-  {
-    if(m.suffix.compare(".xyz.pfm", Qt::CaseInsensitive) != 0)
-    {
-      fail(error, QStringLiteral("a 4-channel map is an .xyz.pfm"));
-      return false;
-    }
-    return score::gfx::writeFloatImageSplit(base, img, error);
-  }
-  return score::gfx::writePFM(base + m.suffix, img, error);
+  PendingFiles pending;
+  return pending.add(base, m, error) && pending.commit(error);
 }
 
 namespace
@@ -159,14 +204,13 @@ bool writeCalibration(const CalibrationWrite& w, QString* error)
     }
   }
 
+  PendingFiles pending;
   QStringList files;
   for(const auto& m : w.maps)
-  {
-    if(!writeCalibrationMap(w.base, m, error))
+    if(!pending.add(w.base, m, error))
       return false;
-    for(const auto& f : writtenFiles(w.base, m))
-      files.push_back(fileName(f));
-  }
+  for(const auto& f : pending.files)
+    files.push_back(fileName(f->fileName()));
   QStringList inUse;
   if(const auto listed = o.value("files"); listed.isArray())
     for(const auto& v : listed.toArray())
@@ -197,7 +241,7 @@ bool writeCalibration(const CalibrationWrite& w, QString* error)
     o["height"] = w.maps.front().image.height;
   }
   o["files"] = QJsonArray::fromStringList(files);
-  return writeJsonFile(jsonPath, o, error);
+  return pending.add(jsonPath, QJsonDocument(o).toJson(), error) && pending.commit(error);
 }
 
 QString calibrationMapFile(const QString& base, const QString& suffix)

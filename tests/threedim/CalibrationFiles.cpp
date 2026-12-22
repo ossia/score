@@ -138,6 +138,16 @@ TEST_CASE("a calibration write merges, refuses, never clobbers", "[threedim][cal
     CHECK(score::gfx::readPFM(base + ".valid.pfm").valid());
     CHECK(score::gfx::readPFM(base + ".xyz.pfm").data[0] == 0.f);
   }
+  SECTION("a map that cannot be written leaves every file as it was")
+  {
+    CalibrationWrite bad;
+    bad.base = base;
+    bad.maps = {{".xyz.pfm", map(4, 3, 4, 7.f)}, {".lum.pfm", map(4, 3, 2, 7.f)}};
+    CHECK_FALSE(writeCalibration(bad));
+    CHECK(loadCalibration(base).xyz == map(4, 3, 4, 0.f).data);
+    CHECK(loadCalibration(base).lum == map(4, 3, 3, 1.f).data);
+    CHECK(QDir{dir.path()}.entryList(QDir::Files).size() == 4);
+  }
   SECTION("name.json is replaced as a whole")
   {
     QByteArray before;

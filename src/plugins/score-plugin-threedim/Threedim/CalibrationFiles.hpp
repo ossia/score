@@ -54,8 +54,8 @@ struct CalibrationMap
   score::gfx::FloatImage image;
 };
 
-//! One write of a calibration: its maps first, each replaced atomically, then
-//! name.json, replaced atomically, listing them.
+//! One write of a calibration: everything is written next to the files it
+//! replaces, then the maps are put in place, then name.json, which lists them.
 struct CalibrationWrite
 {
   QString base;
@@ -79,9 +79,11 @@ const QStringList& photometricSuffixes();
 //! Writes one map, replaced atomically.
 bool writeCalibrationMap(const QString& base, const CalibrationMap& m, QString* error = nullptr);
 
-//! False and `error` set when nothing was written: the maps or name.json could
+//! False and `error` set when nothing was replaced: the maps or name.json could
 //! not be written, or name.json exists and either `createOnly` is set, it cannot
-//! be read, or it describes a projector of another size than the maps.
+//! be read, or it describes a projector of another size than the maps. Only a
+//! file that another program holds, found when putting them in place, leaves the
+//! ones before it replaced.
 bool writeCalibration(const CalibrationWrite& w, QString* error = nullptr);
 
 //! The file of `base` for `suffix` its last run wrote: the listed one, or
