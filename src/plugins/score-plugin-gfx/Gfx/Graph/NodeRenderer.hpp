@@ -166,6 +166,11 @@ public:
   process(int32_t port, const ossia::geometry_spec& v, const void* source_key);
   void process(int32_t port, const ossia::scene_spec& v, const void* source_key);
 
+  /// The producer behind `source_key` has no scene any more: what it published
+  /// on this port, which may name buffers it is about to free, is dropped.
+  /// Nothing happens when it had published none.
+  void withdrawScene(int32_t port, const void* source_key);
+
   /// Find the first geometry stored on the given sink port (across all
   /// sources). For single-producer-per-port consumers, which do not care
   /// which source produced it.
@@ -201,6 +206,9 @@ private:
   /// Recompute `this->scene` from the current per-port inputs, reusing the
   /// memoized merge when the set of input scene_state pointers is unchanged.
   void rebuildMergedScene();
+
+  /// Drops the geometry and the scene that a source left on an input port.
+  void forgetSource(int32_t port, const void* source_key);
 
   /// The m_portScenes entries in the order each input port keeps its edges:
   /// by Node::order of the source, then its id, then output index (see
