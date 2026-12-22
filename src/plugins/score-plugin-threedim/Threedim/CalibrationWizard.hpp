@@ -6,6 +6,8 @@
 
 #include <score/plugins/application/GUIApplicationPlugin.hpp>
 
+#include <core/document/Document.hpp>
+
 #include <ossia/detail/flat_map.hpp>
 
 #include <QDialog>
@@ -30,7 +32,6 @@ class QPushButton;
 class QSpinBox;
 namespace score
 {
-class Document;
 struct DocumentContext;
 }
 namespace ossia::net
@@ -58,6 +59,7 @@ public:
   //! recompute: from the saved measurements, without capturing.
   bool start(bool recompute = false);
   void abort();
+  void abort(const QString& why);
   //! The document is going away: stop without touching it.
   void detach();
 
@@ -139,17 +141,18 @@ private:
 
   std::unique_ptr<CalibrationRun> m_run;
   QString m_runDevice;
-  qint64 m_runStartMs{};
-  bool m_recomputing{};
   double m_estimateMs{};
   QTimer m_timer;
   //! Camera devices this dialog keeps streaming with the score stopped:
   //! between runs too, released with the dialog.
   ossia::flat_map<QString, std::unique_ptr<Gfx::StreamRequests::Hold>> m_streams;
-  //! Devices of another protocol this dialog started with the score stopped.
-  QStringList m_started;
+  //! Devices of another protocol this dialog keeps started: their protocol
+  //! does not count the requests, so that they are started again when playing
+  //! stops, and forgotten when their device is created again.
+  ossia::flat_map<QString, QMetaObject::Connection> m_started;
   void keepStreaming(const QStringList& devices, bool on);
   void releaseCameras();
+  void forget(const QString& name);
   QStringList m_cameraDevices;
 };
 
@@ -159,6 +162,7 @@ public:
   using score::GUIApplicationPlugin::GUIApplicationPlugin;
   score::GUIElements makeGUIElements() override;
   void on_documentChanged(score::Document* olddoc, score::Document* newdoc) override;
+  void on_documentCloseRequested(score::Document& doc) override;
   void on_closeDocument(score::Document& doc) override;
 
 private:

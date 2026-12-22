@@ -17,12 +17,14 @@
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
+#include <score/tools/ProjectFiles.hpp>
 
 #include <core/document/Document.hpp>
 #include <core/presenter/DocumentManager.hpp>
 
 #include <ossia/network/base/node_functions.hpp>
 #include <ossia/network/base/parameter.hpp>
+#include <ossia/network/domain/domain.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <wobjectimpl.h>
@@ -35,7 +37,6 @@
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QSettings>
-#include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -52,6 +53,9 @@
 #include <QStandardPaths>
 #include <QVBoxLayout>
 
+#include <algorithm>
+#include <chrono>
+
 W_OBJECT_IMPL(Threedim::CalibrationWizard)
 
 namespace Threedim
@@ -62,6 +66,12 @@ bool isTexture(const ossia::net::node_base* n)
 {
   const auto* p = n ? n->get_parameter() : nullptr;
   return p && p->get_type() == ossia::parameter_type::TEXTURE;
+}
+
+double nowMs()
+{
+  using namespace std::chrono;
+  return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
 }
 
 }
@@ -342,7 +352,7 @@ CalibrationWizard::CalibrationWizard(score::Document& doc, QWidget* parent)
   connect(m_refreshBtn, &QPushButton::clicked, this, &CalibrationWizard::refreshDevices);
   connect(m_startBtn, &QPushButton::clicked, this, [this] { start(); });
   connect(m_recomputeBtn, &QPushButton::clicked, this, [this] { start(true); });
-  connect(m_abortBtn, &QPushButton::clicked, this, &CalibrationWizard::abort);
+  connect(m_abortBtn, &QPushButton::clicked, this, [this] { abort(); });
   connect(m_device, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
     updatePlan();
   });
@@ -361,7 +371,11 @@ CalibrationWizard::CalibrationWizard(score::Document& doc, QWidget* parent)
     connect(sb, qOverload<int>(&QSpinBox::valueChanged), this, [this] { updatePlan(); });
   connect(m_photometric, &QCheckBox::toggled, this, [this] { updatePlan(); });
 
+  for(auto* b : findChildren<QPushButton*>())
+    b->setAutoDefault(false);
+
   m_mode->setCurrentIndex(1);
+  refreshDevices();
   loadOptions();
   m_positions->setEnabled(m_mode->currentIndex() == 0);
   m_flat->setEnabled(m_mode->currentIndex() == 1);
@@ -380,7 +394,15 @@ CalibrationWizard::CalibrationWizard(score::Document& doc, QWidget* parent)
     connect(&list, &Device::DeviceList::deviceAdded, this, refresh, Qt::QueuedConnection);
     connect(&list, &Device::DeviceList::deviceRemoved, this, refresh, Qt::QueuedConnection);
   }
-  refreshDevices();
+  if(auto* exec = doc.context().findPlugin<Execution::DocumentPlugin>())
+    connect(exec, &Execution::DocumentPlugin::cleared, this, [this] {
+      if(auto* ctx = context())
+        for(const auto& [name, changed] : m_started)
+          if(auto* d = ctx->plugin<Explorer::DeviceDocumentPlugin>().list().findDevice(name))
+            if(auto* od = d->getDevice())
+              od->get_protocol().start_execution();
+    });
+  updatePlan();
   updateButtons();
 }
 
@@ -422,46 +444,58 @@ void CalibrationWizard::keepStreaming(const QStringList& devices, bool on)
     }
     if(auto* video = dynamic_cast<Gfx::video_texture_input_protocol*>(&od->get_protocol()))
     {
+      // A new request tries again to start a stream that is not running.
       auto& hold = m_streams[name];
-      if(!on)
-        hold.reset();
-      else if(!hold || hold->expired())
+      if(on)
         hold = video->keepStreaming();
+      else
+        hold.reset();
       continue;
     }
-    if(on && !playing && !m_started.contains(name))
+    const auto it = m_started.find(name);
+    if(on && it == m_started.end())
     {
-      od->get_protocol().start_execution();
-      m_started.push_back(name);
+      if(!playing)
+        od->get_protocol().start_execution();
+      m_started[name] = connect(
+          d, &Device::DeviceInterface::deviceChanged, this, [this, name] { forget(name); });
     }
-    else if(!on && m_started.contains(name))
+    else if(!on && it != m_started.end())
     {
       if(!playing)
         od->get_protocol().stop_execution();
-      m_started.removeAll(name);
+      forget(name);
     }
+  }
+}
+
+void CalibrationWizard::forget(const QString& name)
+{
+  if(const auto it = m_started.find(name); it != m_started.end())
+  {
+    disconnect(it->second);
+    m_started.erase(it);
   }
 }
 
 void CalibrationWizard::releaseCameras()
 {
-  QStringList devices = m_started;
+  QStringList devices;
+  for(const auto& [name, changed] : m_started)
+    devices.push_back(name);
   for(const auto& [name, hold] : m_streams)
     devices.push_back(name);
   keepStreaming(devices, false);
   m_streams.clear();
-  m_started.clear();
+  while(!m_started.empty())
+    forget(m_started.begin()->first);
 }
 
 void CalibrationWizard::done(int r)
 {
   saveOptions();
   if(busy())
-  {
     m_run->abort(tr("The calibration window was closed"));
-    for(const auto& l : m_run->takeLog())
-      log(l);
-  }
   m_run.reset();
   m_timer.stop();
   releaseCameras();
@@ -475,6 +509,7 @@ void CalibrationWizard::detach()
     m_run->abort(tr("The document was closed"));
   m_run.reset();
   releaseCameras();
+  saveOptions();
   m_doc = nullptr;
   updateButtons();
 }
@@ -588,7 +623,7 @@ CalibrationWizard::livePlan(const Gfx::WindowSettings& ws, QStringList* notes) c
   }
   const auto sel = parseOutputSelection(m_outputs->text(), int(physical.outputs.size()));
   return planCalibration(
-      physical, QDir{documentFolder()}.absoluteFilePath(m_name->text()), sel,
+      physical, QDir{documentFolder()}.absoluteFilePath(m_name->text().trimmed()), sel,
       m_stripe->value(), 4);
 }
 
@@ -626,7 +661,10 @@ QString CalibrationWizard::documentFolder() const
 
 QString CalibrationWizard::optionsGroup() const
 {
+  // The name of a document never saved is random: they share one group.
   const QString f = m_doc ? m_doc->metadata().fileName() : QString{};
+  if(!QFileInfo{f}.isAbsolute())
+    return QStringLiteral("Threedim/ProjectorCalibration/unsaved");
   const QByteArray key
       = QCryptographicHash::hash(QFileInfo{f}.absoluteFilePath().toUtf8(), QCryptographicHash::Sha1)
             .toHex()
@@ -678,6 +716,8 @@ void CalibrationWizard::loadOptions()
 
 void CalibrationWizard::saveOptions() const
 {
+  if(!m_doc)
+    return;
   QSettings q;
   q.beginGroup(optionsGroup());
   q.setValue("Mode", m_mode->currentIndex());
@@ -832,6 +872,7 @@ double CalibrationWizard::estimateMs(
   CaptureTiming t;
   t.settleMs = s.settleMs;
   t.framesToAverage = s.frames;
+  t.latencyFrames = CalibrationRun::Setup{}.latencyFrames;
   t.exposureSettleMs = s.exposureSettleMs;
   for(int k = 0; k < plan.projectors; k++)
   {
@@ -870,7 +911,13 @@ bool CalibrationWizard::start(bool recompute)
     log(tr("Pick a multi-window output device."));
     return false;
   }
+  if(QFileInfo{m_name->text().trimmed()}.fileName().isEmpty())
+  {
+    log(tr("Give the calibration a name."));
+    return false;
+  }
   saveOptions();
+  const auto roots = score::pathRoots(*ctx);
   CalibrationRun::Setup setup;
   QStringList notes;
   setup.plan = livePlan(*ws, &notes);
@@ -963,6 +1010,25 @@ bool CalibrationWizard::start(bool recompute)
     setup.run.exposures = responseExposures(s.captureExposure);
     if(e)
     {
+      // The camera would apply the nearest exposure that it has.
+      const auto domain = e->get_domain();
+      const auto lo = ossia::get_min(domain), hi = ossia::get_max(domain);
+      auto inRange = [&](float v) {
+        if(lo.valid())
+          v = std::max(v, ossia::convert<float>(lo));
+        if(hi.valid())
+          v = std::min(v, ossia::convert<float>(hi));
+        return v;
+      };
+      if(s.captureExposure > 0.f)
+        s.captureExposure = inRange(s.captureExposure);
+      auto& x = setup.run.exposures;
+      for(float& v : x)
+        v = inRange(v);
+      x.erase(std::unique(x.begin(), x.end()), x.end());
+    }
+    if(e)
+    {
       if(s.captureExposure > 0.f)
         setup.originalExposure = ossia::convert<float>(e->value());
       setup.setExposure = [doc, exposure](float v) {
@@ -1021,7 +1087,8 @@ bool CalibrationWizard::start(bool recompute)
           log(tr("- output %1 has no calibration to align to").arg(out + 1));
           continue;
         }
-        post.anchors.push_back({int(it - setup.plan.outputs.begin()), prev});
+        post.anchors.push_back(
+            {int(it - setup.plan.outputs.begin()), score::locateFilePath(prev, roots)});
         log(tr("- aligning to the earlier calibration of output %1 (%2)").arg(out + 1).arg(prev));
       }
     if(post.geometry == CalibrationPostProcess::Geometry::Box
@@ -1048,24 +1115,21 @@ bool CalibrationWizard::start(bool recompute)
         post.blendCalibrations.push_back(
             setup.plan.names[int(it - setup.plan.outputs.begin())] + QStringLiteral(".json"));
       else if(const auto& c = ws->outputs[i].maps.calibration; !c.isEmpty())
-        post.blendCalibrations.push_back(c);
+        post.blendCalibrations.push_back(score::locateFilePath(c, roots));
       else
         log(tr("- output %1 has no calibration: the blend leaves it out").arg(i + 1));
     }
   }
-  if(!depth && ws->canvas.projection != Gfx::CanvasProjection::Equirectangular)
-    log(tr("The canvas projection of %1 is not Equirectangular: no warp maps are made "
-           "from the viewing directions.")
+  if(ws->canvas.projection != Gfx::CanvasProjection::Equirectangular)
+    log(tr("The canvas projection of %1 is not Equirectangular: its outputs get no warp from "
+           "this calibration, and a points map is not used.")
             .arg(deviceName));
 
   m_estimateMs = estimateMs(setup.plan, s, setup.run.exposures);
   const auto plan = setup.plan;
   m_run = std::make_unique<CalibrationRun>(std::move(setup));
   m_runDevice = deviceName;
-  m_runStartMs = QDateTime::currentMSecsSinceEpoch();
-  const bool ok = recompute ? m_run->recompute(double(m_runStartMs))
-                            : m_run->start(double(m_runStartMs));
-  m_recomputing = recompute;
+  const bool ok = recompute ? m_run->recompute(nowMs()) : m_run->start(nowMs());
   for(const auto& l : m_run->takeLog())
     log(l);
   if(!ok)
@@ -1097,9 +1161,14 @@ bool CalibrationWizard::start(bool recompute)
 
 void CalibrationWizard::abort()
 {
+  abort(tr("Aborted"));
+}
+
+void CalibrationWizard::abort(const QString& why)
+{
   if(!busy())
     return;
-  m_run->abort(tr("Aborted"));
+  m_run->abort(why);
   poll();
 }
 
@@ -1110,7 +1179,7 @@ void CalibrationWizard::poll()
     m_timer.stop();
     return;
   }
-  m_run->tick(double(QDateTime::currentMSecsSinceEpoch()));
+  m_run->tick(nowMs());
   for(const auto& l : m_run->takeLog())
     log(l);
   m_status->setText(m_run->status());
@@ -1134,12 +1203,19 @@ void CalibrationWizard::finish()
 {
   m_timer.stop();
   const auto& setup = m_run->setup();
-  const auto names = setup.plan.names;
-  const auto outputs = setup.plan.outputs;
   const bool geometry = setup.post.geometry != CalibrationPostProcess::Geometry::Directions
                         && setup.post.viewer;
   auto cameraPositionUsed = setup.post.cameraPosition;
   const auto outcome = m_run->outcome();
+  const QString status = m_run->status();
+  QStringList names;
+  std::vector<int> outputs;
+  if(outcome)
+    for(int k : outcome->written)
+    {
+      names.push_back(setup.plan.names[k]);
+      outputs.push_back(setup.plan.outputs[k]);
+    }
   if(outcome && outcome->pose)
   {
     const auto& pose = *outcome->pose;
@@ -1164,14 +1240,17 @@ void CalibrationWizard::finish()
   saveOptions();
   m_run.reset();
   updateButtons();
-  const qint64 since = m_recomputing ? 0 : m_runStartMs;
-  const auto r = readCalibrationResults(names, since, outputs);
+  const auto r = readCalibrationResults(names, 0, outputs);
   if(!r.text.isEmpty())
     log(r.text);
   const auto ws = deviceSettings(m_runDevice);
   QStringList notes;
-  auto assigned = ws ? assignCalibrations(*ws, names, since, outputs, &notes)
+  auto assigned = ws ? assignCalibrations(*ws, names, 0, outputs, &notes)
                      : Gfx::WindowSettings{};
+  if(ws && context())
+    for(const auto roots = score::pathRoots(*context()); int i : outputs)
+      if(i < (int)assigned.outputs.size())
+        assigned.outputs[i].maps = Gfx::relativizedMaps(assigned.outputs[i].maps, roots);
   for(const auto& n : notes)
     log(QStringLiteral("- ") + n);
   if(ws && geometry && assigned.canvas.viewer == std::array<float, 3>{0.f, 0.f, 0.f})
@@ -1183,14 +1262,12 @@ void CalibrationWizard::finish()
             .arg(cameraPositionUsed[1])
             .arg(cameraPositionUsed[2]));
   }
-  if(ws && geometry && assigned.canvas.projection != Gfx::CanvasProjection::Equirectangular)
-    log(tr("The points maps are only used with an Equirectangular canvas projection."));
   if(ws && updateDevice(m_runDevice, assigned))
-    log(tr("Done: the outputs of %1 follow %2; a new run updates them live.")
-            .arg(m_runDevice, names.join(QStringLiteral(", "))));
+    log(tr("%1. The outputs of %2 follow %3; a new run updates them live.")
+            .arg(status, m_runDevice, names.join(QStringLiteral(", "))));
   else
-    log(tr("Done, but %1 could not be updated: assign %2 in its settings.")
-            .arg(m_runDevice, names.join(QStringLiteral(", "))));
+    log(tr("%1. %2 could not be updated: assign %3 in its settings.")
+            .arg(status, m_runDevice, names.join(QStringLiteral(", "))));
 }
 }
 
@@ -1240,6 +1317,13 @@ void CalibrationApplicationPlugin::on_documentChanged(
 {
   if(m_wizard && !m_wizard->busy() && m_wizard->document() != newdoc)
     m_wizard->close();
+}
+
+void CalibrationApplicationPlugin::on_documentCloseRequested(score::Document& doc)
+{
+  // While its devices are still there, for the camera's exposure.
+  if(m_wizard && m_wizard->document() == &doc)
+    m_wizard->abort(CalibrationWizard::tr("The document was closed"));
 }
 
 void CalibrationApplicationPlugin::on_closeDocument(score::Document& doc)
