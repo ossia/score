@@ -18,19 +18,12 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
-#include <stdexcept>
 
 namespace Threedim
 {
 namespace
 {
 constexpr float clipLevel = 0.985f;
-
-void throwIfCancelled(const StructuredLightCore::Job& job)
-{
-  if(job.cancel && job.cancel->load(std::memory_order_relaxed))
-    throw std::runtime_error("cancelled");
-}
 }
 
 std::vector<StructuredLightCore::Extra> StructuredLightCore::makeExtras(
@@ -604,7 +597,7 @@ void StructuredLightCore::computePhotometric(
         note += ", projector response not fitted: a channel gave no light";
     }
 
-    throwIfCancelled(job);
+    job.throwIfCancelled();
     const Extra* prim[3]{};
     for(auto& e : job.extras)
       if(e.full && e.channel < 3 && e.rgb[e.channel] >= 1.f && e.rgbCapture.size() == camN * 3)

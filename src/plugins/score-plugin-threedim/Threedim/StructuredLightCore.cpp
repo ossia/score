@@ -33,12 +33,12 @@ std::array<float, 3> slMul(const Eigen::Matrix4d& m, float x, float y, float z, 
   const Eigen::Vector4d r = m * Eigen::Vector4d(x, y, z, w);
   return {float(r.x()), float(r.y()), float(r.z())};
 }
-
-void throwIfCancelled(const StructuredLightCore::Job& job)
-{
-  if(job.cancel && job.cancel->load(std::memory_order_relaxed))
-    throw std::runtime_error("cancelled");
 }
+
+void StructuredLightCore::Job::throwIfCancelled() const
+{
+  if(cancel && cancel->load(std::memory_order_relaxed))
+    throw std::runtime_error("cancelled");
 }
 
 StructuredLightCore::Result StructuredLightCore::compute(Job job)
@@ -64,7 +64,7 @@ StructuredLightCore::Result StructuredLightCore::compute(Job job)
   r.camHeight = ch;
 
   auto dec = job.decoder.decode(job.minSignal, job.minBits);
-  throwIfCancelled(job);
+  job.throwIfCancelled();
   r.decoded.assign(std::size_t(cw) * ch * 4, 0);
   r.seq = job.seq;
   int decodedCount = 0, phaseCount = 0;
@@ -362,7 +362,7 @@ StructuredLightCore::Result StructuredLightCore::compute(Job job)
   std::string photoNote;
   computePhotometric(job, dec, r, photoNote);
 
-  throwIfCancelled(job);
+  job.throwIfCancelled();
   std::size_t covered = 0;
   for(std::size_t i = 3; i < r.xyz.size(); i += 4)
     covered += r.xyz[i] > 0.f;

@@ -157,6 +157,8 @@ struct StructuredLightCore
     bool compBlack{};
     double latencyMs{};
     bool keepPixels{};
+
+    void throwIfCancelled() const;
   };
 
   static Result compute(Job job);
