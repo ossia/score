@@ -234,6 +234,8 @@ private:
 
   //! Streamed and not loaded: counted, and asked for.
   bool unavailable(int64_t row) noexcept;
+  //! The row at data time `ns` is loaded.
+  bool lateRowRead(double ns) const noexcept;
 
   TablePtr m_table;
   std::shared_ptr<StreamWindow> m_window;
@@ -289,5 +291,8 @@ private:
   bool m_started{};
   bool m_cursorValid{};
   bool m_scrubPending{};
+  //! The row playing was not loaded when its turn came: sent once it is, no
+  //! other one having played
+  bool m_late{};
 };
 }
