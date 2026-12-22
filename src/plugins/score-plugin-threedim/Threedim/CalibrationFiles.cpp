@@ -167,9 +167,16 @@ bool writeCalibration(const CalibrationWrite& w, QString* error)
     for(const auto& f : writtenFiles(w.base, m))
       files.push_back(fileName(f));
   }
-  for(const auto& v : o.value("files").toArray())
+  QStringList inUse;
+  if(const auto listed = o.value("files"); listed.isArray())
+    for(const auto& v : listed.toArray())
+      inUse.push_back(v.toString());
+  else
+    for(const auto& s : w.keepListed)
+      if(!s.isEmpty() && QFileInfo{w.base + s}.isFile())
+        inUse.push_back(fileName(w.base + s));
+  for(const QString& name : inUse)
   {
-    const QString name = v.toString();
     if(files.contains(name, Qt::CaseInsensitive))
       continue;
     for(const auto& s : w.keepListed)

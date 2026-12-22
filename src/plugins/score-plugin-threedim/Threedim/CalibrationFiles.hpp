@@ -64,8 +64,9 @@ struct CalibrationWrite
   QJsonObject fields;
   //! Keys of the existing name.json this write makes stale.
   QStringList removeKeys;
-  //! Suffixes of the files the existing name.json lists that stay listed when
-  //! this write does not replace them; the others are no longer listed.
+  //! Suffixes of the files in use (listed by the existing name.json, or on disk
+  //! without a list) that are listed when this write does not replace them; the
+  //! others are no longer listed.
   QStringList keepListed;
   //! Refuse when name.json exists.
   bool createOnly{};
