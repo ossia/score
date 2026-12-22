@@ -271,6 +271,15 @@ TEST_CASE("a saved calibration keeps its json and lists its maps", "[threedim][c
   CHECK(r.pose == c.pose);
   CHECK(r.json["sequence"].toString() == "gray");
   CHECK(r.json["mode"].toString() == "depth");
+
+  c.hasPose = false;
+  c.intrinsics = {};
+  REQUIRE(saveCalibration(c));
+  const auto noModel = loadCalibration(c.base);
+  REQUIRE(noModel.ok());
+  CHECK_FALSE(noModel.hasPose);
+  CHECK(noModel.intrinsics[0] == 0.f);
+  CHECK(noModel.black == c.black);
 }
 
 TEST_CASE("a renamed calibration stays in its set", "[threedim][calibration][files]")

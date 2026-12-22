@@ -363,14 +363,27 @@ bool saveCalibration(const CalibrationFile& c, QString* error)
   w.fields.remove("files");
   w.fields["mode"] = c.viewerMode ? "viewer" : c.json.value("mode").toString("depth");
   QJsonArray k, pose;
-  for(float v : c.intrinsics)
-    k.append(v);
-  w.fields["intrinsics"] = k;
+  if(c.intrinsics[0] > 0.f && c.intrinsics[1] > 0.f)
+  {
+    for(float v : c.intrinsics)
+      k.append(v);
+    w.fields["intrinsics"] = k;
+  }
+  else
+  {
+    w.fields.remove("intrinsics");
+    w.removeKeys.push_back("intrinsics");
+  }
   if(c.hasPose)
   {
     for(float v : c.pose)
       pose.append(v);
     w.fields["worldFromProjector"] = pose;
+  }
+  else
+  {
+    w.fields.remove("worldFromProjector");
+    w.removeKeys.push_back("worldFromProjector");
   }
   w.keepListed = photometricSuffixes();
   return writeCalibration(w, error);
