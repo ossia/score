@@ -75,6 +75,11 @@ public:
     //! it when it ends: a camera reopened right after it was closed may not
     //! get its mode back, closing it for good is the caller's.
     std::function<void(bool)> keepStreaming;
+    //! Before the camera is opened: the time for a stream open at another rate to
+    //! close.
+    double openDelayMs{};
+    //! Frames the camera delivered so far, -1 when not counted: for the log.
+    std::function<int64_t()> deliveredFrames;
     //! The frame size the camera device is set to: before the patterns, a
     //! camera that delivers another one is reopened, then refused.
     QSize expectedCameraSize;
@@ -193,6 +198,10 @@ private:
   double m_openedAt{};
   double m_producerAt{};
   double m_reopenAt{-1.};
+  double m_capturedAt{-1.};
+  int64_t m_deliveredAt{-1};
+  uint64_t m_readAt{};
+  void logRate(double now);
   std::size_t m_reopens{};
   std::vector<int> m_shown;
   Images m_images;

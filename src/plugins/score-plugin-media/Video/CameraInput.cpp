@@ -145,6 +145,7 @@ bool CameraInput::load(
   this->width = w;
   this->height = h;
   this->fps = fps;
+  this->m_requestedFps = fps;
   this->m_requestedCodec = (AVCodecID)codec;
   this->m_requestedPixfmt = (AVPixelFormat)pixelfmt;
   this->m_conf.ignorePTS = realTime;
@@ -184,6 +185,8 @@ bool CameraInput::start() noexcept
   if(!alloc_format_context())
     return false;
 
+  // An opened stream replaces it with what the device says it delivers.
+  fps = m_rate > 0. ? m_rate : m_requestedFps;
   AVDictionary* options = cameraOpenOptions(
       m_requestedCodec, m_requestedPixfmt, fps, this->width, this->height);
 
@@ -303,6 +306,8 @@ void CameraInput::buffer_thread() noexcept
       m_wasIdle = idle;
 
       read = read_frame_impl(!idle);
+      if(read.consumed)
+        m_delivered++;
       if(auto f = read.frame)
       {
         if(f->format != (int)pixel_format || f->width != width

@@ -6,6 +6,7 @@
 #include <Execution/DocumentPlugin.hpp>
 #include <Gfx/CameraDevice.hpp>
 #include <Gfx/GfxApplicationPlugin.hpp>
+#include <Gfx/GfxInputDevice.hpp>
 #include <Gfx/GfxParameter.hpp>
 #include <Gfx/Graph/Window.hpp>
 #include <Gfx/TextureCapture.hpp>
@@ -57,6 +58,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 
 W_OBJECT_IMPL(Threedim::CalibrationWizard)
 
@@ -102,6 +104,11 @@ CalibrationWizard::CalibrationWizard(score::Document& doc, QWidget* parent)
   m_camera->setEditable(true);
   m_camera->setToolTip(tr("Address of the camera texture, e.g. Cam:/ir for a depth camera, or Cam:/rgb aligned to depth for photometric calibration"));
   form->addRow(tr("Camera"), m_camera);
+  m_rate = new QComboBox;
+  m_rate->setToolTip(tr("Images per second asked of the camera for the calibration only: "
+                        "its device keeps its own rate. A higher rate shortens the "
+                        "capture, if the exposure is shorter than an image"));
+  form->addRow(tr("Camera rate"), m_rate);
   m_positions = new QComboBox;
   m_positions->setEditable(true);
   m_positions->setToolTip(tr("Address of the depth camera's positions, e.g. Cam:/positions"));
@@ -371,6 +378,14 @@ CalibrationWizard::CalibrationWizard(score::Document& doc, QWidget* parent)
     m_blend->setEnabled(i == 0);
     m_black->setEnabled(i == 0);
   });
+  connect(m_camera, &QComboBox::currentTextChanged, this, [this] { refreshRates(); });
+  connect(m_rate, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
+    if(!m_refreshing)
+      updatePlan();
+  });
+  connect(m_exposure, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this] {
+    updatePlan();
+  });
   for(auto* sb : {m_settle, m_stripe, m_frames})
     connect(sb, qOverload<int>(&QSpinBox::valueChanged), this, [this] { updatePlan(); });
   connect(m_photometric, &QCheckBox::toggled, this, [this] { updatePlan(); });
@@ -414,7 +429,7 @@ CalibrationWizard::~CalibrationWizard()
 {
   if(busy())
     m_run->abort(tr("The calibration window was closed"));
-  m_run.reset();
+  endRun();
   releaseCameras();
 }
 
@@ -451,7 +466,15 @@ void CalibrationWizard::keepStreaming(const QStringList& devices, bool on)
       // A new request tries again to start a stream that is not running.
       auto& hold = m_streams[name];
       if(on)
+      {
+        if(name == m_rateDevice)
+        {
+          if(!hold && video->streamOpen())
+            log(tr("%1 is still open elsewhere: it may keep its rate.").arg(name));
+          video->setStreamRate(m_runRate);
+        }
         hold = video->keepStreaming();
+      }
       else
         hold.reset();
       continue;
@@ -471,6 +494,109 @@ void CalibrationWizard::keepStreaming(const QStringList& devices, bool on)
       forget(name);
     }
   }
+}
+
+Gfx::video_texture_input_protocol*
+CalibrationWizard::videoStream(const QString& device) const
+{
+  auto* ctx = context();
+  auto* d = ctx ? ctx->plugin<Explorer::DeviceDocumentPlugin>().list().findDevice(device)
+                : nullptr;
+  auto* od = d ? d->getDevice() : nullptr;
+  return od ? dynamic_cast<Gfx::video_texture_input_protocol*>(&od->get_protocol())
+            : nullptr;
+}
+
+double CalibrationWizard::chosenRate() const
+{
+  return m_rate->currentData().toDouble();
+}
+
+double CalibrationWizard::deviceRate() const
+{
+  auto* ctx = context();
+  auto* d = ctx ? ctx->plugin<Explorer::DeviceDocumentPlugin>().list().findDevice(
+                      m_camera->currentText().section(':', 0, 0))
+                : nullptr;
+  return d ? Gfx::cameraDeviceRate(d->settings().deviceSpecificSettings) : 0.;
+}
+
+double CalibrationWizard::knownExposure() const
+{
+  auto* ctx = context();
+  const QString dev = m_camera->currentText().section(':', 0, 0);
+  if(!ctx || !videoStream(dev))
+    return 0.;
+  auto* e = parameterAt(*ctx, dev + QStringLiteral(":/controls/color/exposure"));
+  if(!e)
+    return 0.;
+  if(m_exposure->value() > 0.)
+    return m_exposure->value();
+  auto* ae = parameterAt(*ctx, dev + QStringLiteral(":/controls/color/auto_exposure"));
+  return ae && ossia::convert<bool>(ae->value()) ? 0. : ossia::convert<float>(e->value());
+}
+
+void CalibrationWizard::refreshRates()
+{
+  if(m_refreshing)
+    return;
+  auto* ctx = context();
+  auto* d = ctx ? ctx->plugin<Explorer::DeviceDocumentPlugin>().list().findDevice(
+                      m_camera->currentText().section(':', 0, 0))
+                : nullptr;
+  const double before = chosenRate();
+  const double own = deviceRate();
+  m_refreshing = true;
+  m_rate->clear();
+  m_rate->addItem(own > 0. ? tr("The device's (%1)").arg(own) : tr("The device's"), 0.);
+  if(d)
+    for(double fps : Gfx::cameraDeviceRates(d->settings().deviceSpecificSettings))
+      m_rate->addItem(tr("%1 images per second").arg(fps), fps);
+  m_rate->setCurrentIndex(std::max(0, m_rate->findData(before)));
+  m_refreshing = false;
+  updatePlan();
+}
+
+double CalibrationWizard::beginRate(const QString& device)
+{
+  constexpr double closeMs = 3000.;
+  auto* video = videoStream(device);
+  const double rate = chosenRate();
+  if(video && rate > 0. && std::abs(rate - deviceRate()) >= 0.01)
+  {
+    auto* exec = context()->findPlugin<Execution::DocumentPlugin>();
+    if(exec && exec->isPlaying())
+      log(tr("The score is playing: %1 keeps its own rate.").arg(device));
+    else
+    {
+      m_rateDevice = device;
+      m_runRate = rate;
+      if(video->streamOpen())
+      {
+        m_streams.erase(device);
+        m_closedAt = nowMs();
+      }
+    }
+  }
+  return m_closedAt < 0. ? 0. : std::max(0., m_closedAt + closeMs - nowMs());
+}
+
+void CalibrationWizard::endRun()
+{
+  m_run.reset();
+  const QString device = std::exchange(m_rateDevice, QString{});
+  m_runRate = 0.;
+  if(device.isEmpty())
+    return;
+  m_streams.erase(device);
+  if(auto* video = videoStream(device))
+  {
+    video->setStreamRate(0.);
+    auto* exec = context()->findPlugin<Execution::DocumentPlugin>();
+    if(exec && exec->isPlaying())
+      log(tr("The score is playing: %1 takes its own rate back when it stops.").arg(device));
+  }
+  m_closedAt = nowMs();
 }
 
 void CalibrationWizard::forget(const QString& name)
@@ -500,7 +626,7 @@ void CalibrationWizard::done(int r)
   saveOptions();
   if(busy())
     m_run->abort(tr("The calibration window was closed"));
-  m_run.reset();
+  endRun();
   m_timer.stop();
   releaseCameras();
   QDialog::done(r);
@@ -511,7 +637,7 @@ void CalibrationWizard::detach()
   m_timer.stop();
   if(busy())
     m_run->abort(tr("The document was closed"));
-  m_run.reset();
+  endRun();
   releaseCameras();
   saveOptions();
   m_doc = nullptr;
@@ -712,6 +838,8 @@ void CalibrationWizard::loadOptions()
   m_photometric->setChecked(q.value("Photometric", m_photometric->isChecked()).toBool());
   if(q.contains("Camera"))
     m_camera->setCurrentText(q.value("Camera").toString());
+  if(const double fps = q.value("CameraRate", 0.).toDouble(); fps > 0.)
+    m_rate->setCurrentIndex(std::max(0, m_rate->findData(fps)));
   if(q.contains("Positions"))
     m_positions->setCurrentText(q.value("Positions").toString());
   if(const auto d = q.value("Device").toString(); m_device->findText(d) >= 0)
@@ -753,6 +881,7 @@ void CalibrationWizard::saveOptions() const
   }
   q.setValue("Photometric", m_photometric->isChecked());
   q.setValue("Camera", m_camera->currentText());
+  q.setValue("CameraRate", chosenRate());
   q.setValue("Positions", m_positions->currentText());
   q.setValue("Device", m_device->currentText());
 }
@@ -778,6 +907,13 @@ void CalibrationWizard::updatePlan()
                     .arg(p.projectorSize.height())
                     .arg(p.patternsPerProjector + extras)
                     .arg(int(estimateMs(p, st, responseExposures(st.captureExposure)) / 1000.));
+    const double rate = chosenRate() > 0. ? chosenRate() : deviceRate();
+    if(const double us = knownExposure(); rate > 0. && us * rate > 1e6)
+      s += QStringLiteral("\n- ")
+           + tr("an exposure of %1 ms is longer than an image at %2 per second: the "
+                "camera will be slower")
+                 .arg(us / 1000., 0, 'f', 1)
+                 .arg(rate);
     for(const auto& w : p.warnings)
       s += QStringLiteral("\n- ") + w;
     for(const auto& w : notes)
@@ -796,6 +932,7 @@ void CalibrationWizard::refreshDevices()
     return;
   const QString dev = m_device->currentText(), cam = m_camera->currentText(),
                 pos = m_positions->currentText();
+  m_refreshing = true;
   m_device->clear();
   m_camera->clear();
   m_positions->clear();
@@ -836,6 +973,8 @@ void CalibrationWizard::refreshDevices()
     m_camera->setCurrentText(cam);
   if(!pos.isEmpty())
     m_positions->setCurrentText(pos);
+  m_refreshing = false;
+  refreshRates();
   if(m_device->count() == 0)
     m_info->setText(tr("No multi-window device: add a Window device in Multi-Window "
                        "Mapping mode with one output per projector."));
@@ -874,6 +1013,8 @@ double CalibrationWizard::estimateMs(
     const std::vector<float>& exposures) const
 {
   CaptureTiming t;
+  if(const double rate = chosenRate() > 0. ? chosenRate() : deviceRate(); rate > 0.)
+    t.cameraFrameMs = 1000. / rate;
   t.settleMs = s.settleMs;
   t.framesToAverage = s.frames;
   t.latencyFrames = CalibrationRun::Setup{}.latencyFrames;
@@ -1157,6 +1298,14 @@ bool CalibrationWizard::start(bool recompute)
            "this calibration, and a points map is not used.")
             .arg(deviceName));
 
+  if(!recompute)
+  {
+    setup.openDelayMs = beginRate(m_cameraDevices[0]);
+    setup.deliveredFrames = [self = QPointer{this}, device = m_cameraDevices[0]]() -> int64_t {
+      auto* video = self ? self->videoStream(device) : nullptr;
+      return video ? video->streamFrames() : -1;
+    };
+  }
   m_estimateMs = estimateMs(setup.plan, s, setup.run.exposures);
   const auto plan = setup.plan;
   m_run = std::make_unique<CalibrationRun>(std::move(setup));
@@ -1166,7 +1315,7 @@ bool CalibrationWizard::start(bool recompute)
     log(l);
   if(!ok)
   {
-    m_run.reset();
+    endRun();
     updateButtons();
     return false;
   }
@@ -1223,7 +1372,7 @@ void CalibrationWizard::poll()
       break;
     case CalibrationRun::State::Failed:
       m_timer.stop();
-      m_run.reset();
+      endRun();
       updateButtons();
       break;
     default:
@@ -1270,7 +1419,7 @@ void CalibrationWizard::finish()
     log(tr("The estimated lens is now in the Lens fields."));
   }
   saveOptions();
-  m_run.reset();
+  endRun();
   updateButtons();
   const auto r = readCalibrationResults(names, 0, outputs);
   if(!r.text.isEmpty())

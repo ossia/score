@@ -38,6 +38,11 @@ bool video_texture_input_protocol::startStream()
   return m_open;
 }
 
+bool video_texture_input_protocol::streamOpen() const noexcept
+{
+  return m_open || (m_closing && camera_node && camera_node->must_stop);
+}
+
 void video_texture_input_protocol::stopStream()
 {
   const bool wasOpen = std::exchange(m_open, false);

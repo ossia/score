@@ -69,5 +69,15 @@ namespace Gfx
 {
 //! The frame size a camera device is set to, invalid for another device.
 SCORE_PLUGIN_GFX_EXPORT QSize cameraDeviceSize(const QVariant& deviceSpecificSettings);
+//! The frame rate a camera device is set to, 0 for another device or when it has
+//! none.
+SCORE_PLUGIN_GFX_EXPORT double cameraDeviceRate(const QVariant& deviceSpecificSettings);
+//! The frame rates, from the lowest, that the camera of a device offers at its
+//! size and format; empty when they cannot be listed.
+SCORE_PLUGIN_GFX_EXPORT std::vector<double>
+cameraDeviceRates(const QVariant& deviceSpecificSettings);
+//! The same among the modes of the cameras.
+SCORE_PLUGIN_GFX_TEST_EXPORT std::vector<double>
+cameraRates(const CameraSettings& camera, const std::vector<CameraSettings>& modes);
 }
 W_REGISTER_ARGTYPE(Gfx::CameraSettings)

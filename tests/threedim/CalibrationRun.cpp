@@ -515,3 +515,26 @@ TEST_CASE("CalibrationRun follows the frame count of a camera that has one", "[t
     CHECK(run.state() == CalibrationRun::State::Capturing);
   }
 }
+
+TEST_CASE("CalibrationRun waits for the camera to close and logs its rate", "[threedim][calibrationwizard]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  Rig rig;
+  auto s = rig.setup(dir.filePath("hall"));
+  s.openDelayMs = 500.;
+  s.deliveredFrames = [&] { return int64_t(rig.now * 0.025); };
+  CalibrationRun run{std::move(s)};
+  rig.run = &run;
+  REQUIRE(run.start(rig.now));
+  while(rig.now < 480.)
+    rig.tick();
+  CHECK(rig.streaming.empty());
+  CHECK(run.state() == CalibrationRun::State::Opening);
+  rig.tick(40000);
+  const QString log = run.takeLog().join('\n');
+  INFO(log.toStdString() << "\n" << run.status().toStdString());
+  REQUIRE(run.state() == CalibrationRun::State::Done);
+  CHECK(rig.streaming == std::vector<bool>{true});
+  CHECK(log.contains("Camera: 25.0 images per second delivered"));
+}

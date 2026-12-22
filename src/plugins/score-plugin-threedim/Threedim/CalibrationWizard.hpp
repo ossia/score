@@ -38,6 +38,10 @@ namespace ossia::net
 {
 class parameter_base;
 }
+namespace Gfx
+{
+class video_texture_input_protocol;
+}
 
 namespace Threedim
 {
@@ -79,6 +83,18 @@ private:
   void finish();
   void updateButtons();
   void updatePlan();
+  //! The rates of the camera chosen; the current choice stays if it has it.
+  void refreshRates();
+  //! 0 = the one of the device.
+  double chosenRate() const;
+  double deviceRate() const;
+  //! Of the camera stream, in microseconds; 0 = unknown or automatic.
+  double knownExposure() const;
+  Gfx::video_texture_input_protocol* videoStream(const QString& device) const;
+  //! The camera streams at the rate chosen for the run only: its settings do
+  //! not change, and endRun() gives the stream back its own.
+  double beginRate(const QString& device);
+  void endRun();
   bool updateDevice(const QString& device, const Gfx::WindowSettings& ws);
   std::optional<Gfx::WindowSettings> deviceSettings(const QString& name) const;
   //! This window hides part of a fullscreen output, whatever is on top.
@@ -103,6 +119,7 @@ private:
   QComboBox* m_device{};
   QLabel* m_info{};
   QComboBox* m_camera{};
+  QComboBox* m_rate{};
   QComboBox* m_positions{};
   QComboBox* m_mode{};
   QLineEdit* m_name{};
@@ -153,6 +170,10 @@ private:
   //! stops, and forgotten when their device is created again.
   ossia::flat_map<QString, QMetaObject::Connection> m_started;
   void keepStreaming(const QStringList& devices, bool on);
+  QString m_rateDevice;
+  double m_runRate{};
+  double m_closedAt{-1.};
+  bool m_refreshing{};
   void releaseCameras();
   void forget(const QString& name);
   QStringList m_cameraDevices;

@@ -296,6 +296,16 @@ public:
   //! Keeps the stream open with the score stopped while the request lives.
   std::unique_ptr<StreamRequests::Hold> keepStreaming() { return m_streams.hold(); }
 
+  //! The rate the stream has from the next time it opens, in place of the one of
+  //! the device's settings, which do not change; 0 = theirs. False when the
+  //! stream has no such choice.
+  virtual bool setStreamRate(double fps) { return false; }
+  virtual double streamRate() const { return 0.; }
+  //! Frames the source delivered so far, -1 when they are not counted.
+  virtual int64_t streamFrames() const { return -1; }
+  //! Open, or still to be closed by the renderers.
+  bool streamOpen() const noexcept;
+
   score::gfx::CameraNode* camera_node{};
 
 protected:

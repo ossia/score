@@ -26,6 +26,10 @@
 #include <QMimeData>
 #include <QtGlobal>
 
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
 #include <wobjectimpl.h>
 
 extern "C" {
@@ -49,6 +53,36 @@ public:
   {
     if(controls)
       controls->streamStarted();
+  }
+
+  bool setStreamRate(double fps) override
+  {
+#if !defined(__EMSCRIPTEN__)
+    if(auto* cam = dynamic_cast<::Video::CameraInput*>(camera.get()))
+    {
+      cam->setRate(fps);
+      return true;
+    }
+#endif
+    return false;
+  }
+
+  double streamRate() const override
+  {
+#if !defined(__EMSCRIPTEN__)
+    if(auto* cam = dynamic_cast<const ::Video::CameraInput*>(camera.get()))
+      return cam->rate();
+#endif
+    return 0.;
+  }
+
+  int64_t streamFrames() const override
+  {
+#if !defined(__EMSCRIPTEN__)
+    if(auto* cam = dynamic_cast<const ::Video::CameraInput*>(camera.get()))
+      return cam->delivered();
+#endif
+    return -1;
   }
 
   std::shared_ptr<CameraControls> controls;
@@ -101,10 +135,12 @@ namespace Gfx
 {
 void enumerateCameraDevices(std::function<void(CameraSettings, QString)> func);
 
+static thread_local bool listAllFramerates = false;
+
 bool cameraShowAllFramerates() noexcept
 {
   static const bool b = qEnvironmentVariableIsSet("SCORE_GFX_CAMERA_ALL_FRAMERATES");
-  return b;
+  return b || listAllFramerates;
 }
 
 void keepHighestFramerates(std::vector<std::pair<CameraSettings, QString>>& modes)
@@ -594,5 +630,46 @@ QSize cameraDeviceSize(const QVariant& v)
   if(v.canConvert<CameraSettings>())
     return v.value<CameraSettings>().size;
   return {};
+}
+
+double cameraDeviceRate(const QVariant& v)
+{
+  return v.canConvert<CameraSettings>() ? v.value<CameraSettings>().fps : 0.;
+}
+
+std::vector<double>
+cameraRates(const CameraSettings& cam, const std::vector<CameraSettings>& modes)
+{
+  std::vector<double> rates;
+  if(cam.custom)
+    return rates;
+  for(const auto& m : modes)
+    if(m.input == cam.input && m.device == cam.device && m.size == cam.size
+       && m.codec == cam.codec && m.pixelformat == cam.pixelformat && m.fps > 0.)
+      rates.push_back(m.fps);
+  std::sort(rates.begin(), rates.end());
+  rates.erase(
+      std::unique(
+          rates.begin(), rates.end(),
+          [](double a, double b) { return std::abs(a - b) < 0.01; }),
+      rates.end());
+  return rates;
+}
+
+std::vector<double> cameraDeviceRates(const QVariant& v)
+{
+  if(!v.canConvert<CameraSettings>())
+    return {};
+  auto cam = v.value<CameraSettings>();
+  if(cam.custom || cam.device.isEmpty())
+    return {};
+  std::vector<CameraSettings> modes;
+  const bool before = std::exchange(listAllFramerates, true);
+  enumerateCameraDevices(
+      [&](CameraSettings s, const auto&) { modes.push_back(std::move(s)); });
+  listAllFramerates = before;
+  if(cam.input == "default" && cam.device == "default")
+    cam = findBestCameraMode(modes);
+  return cameraRates(cam, modes);
 }
 }

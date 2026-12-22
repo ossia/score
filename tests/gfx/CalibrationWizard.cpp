@@ -5,6 +5,9 @@
 #include <Explorer/Commands/Add/LoadDevice.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
+#include <Device/Protocol/ProtocolList.hpp>
+#include <Gfx/CameraDevice.hpp>
+#include <Gfx/GfxInputDevice.hpp>
 #include <Gfx/WindowDevice.hpp>
 #include <Threedim/CalibrationWizard.hpp>
 
@@ -12,11 +15,15 @@
 
 #include <score_test/Document.hpp>
 
+#include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
 #include <QComboBox>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QFile>
+#include <QFormLayout>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
@@ -97,6 +104,43 @@ QComboBox* deviceBox(CalibrationWizard& w)
     if(c->findText("Projectors A") >= 0)
       return c;
   return nullptr;
+}
+
+template <typename T>
+T* field(CalibrationWizard& w, const QString& label)
+{
+  for(auto* form : w.findChildren<QFormLayout*>())
+    for(int i = 0; i < form->rowCount(); i++)
+      if(auto* l = form->itemAt(i, QFormLayout::LabelRole))
+        if(auto* t = qobject_cast<QLabel*>(l->widget()); t && t->text() == label)
+          return qobject_cast<T*>(form->itemAt(i, QFormLayout::FieldRole)->widget());
+  return nullptr;
+}
+
+// Not QVariant::fromValue: the stream operators it wants are not exported.
+Device::DeviceSettings absentCamera(const score::GUIApplicationContext& ctx)
+{
+  const Device::ProtocolFactory* factory
+      = ctx.interfaces<Device::ProtocolFactoryList>().get(
+          Gfx::CameraProtocolFactory::static_concreteKey());
+  REQUIRE(factory);
+  Device::DeviceSettings s = factory->defaultSettings();
+  auto& c = *static_cast<Gfx::CameraSettings*>(s.deviceSpecificSettings.data());
+  c.input = "v4l2";
+  c.device = "/dev/video-absent";
+  c.size = {640, 480};
+  c.fps = 15.;
+  s.name = "Cam";
+  return s;
+}
+
+Gfx::video_texture_input_protocol*
+cameraStream(const score::DocumentContext& doc, const QString& name)
+{
+  auto* d = doc.plugin<Explorer::DeviceDocumentPlugin>().list().findDevice(name);
+  auto* od = d ? d->getDevice() : nullptr;
+  return od ? dynamic_cast<Gfx::video_texture_input_protocol*>(&od->get_protocol())
+            : nullptr;
 }
 
 QLineEdit* outputsEdit(CalibrationWizard& w)
@@ -193,6 +237,115 @@ TEST_CASE(
     w.show();
     CHECK_FALSE(w.start());
     CHECK(text().contains("is on the screen of a fullscreen output"));
+  });
+  if(!presents)
+    SKIP("no windowing system able to expose a native window");
+}
+
+TEST_CASE(
+    "The camera rate of the calibration dialog lasts for the run only",
+    "[threedim][calibrationwizard][gui]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  bool presents = false;
+  run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    presents = can_present();
+    if(!presents)
+      return;
+    score::Document* doc = new_document(ctx);
+    REQUIRE(doc);
+    doc->metadata().setFileName(dir.filePath("rate.score"));
+    const auto& dctx = doc->context();
+    addWindows(dctx, "Projectors A", {});
+    {
+      auto s = absentCamera(ctx);
+      CHECK(Gfx::cameraDeviceRate(s.deviceSpecificSettings) == 15.);
+      CHECK(Gfx::cameraDeviceRates(s.deviceSpecificSettings).empty());
+      CommandDispatcher<> disp{dctx.commandStack};
+      disp.submit(new Explorer::Command::LoadDevice{
+          dctx.plugin<Explorer::DeviceDocumentPlugin>(), std::move(s)});
+    }
+    pump_until([] { return false; }, 300);
+    REQUIRE(cameraStream(dctx, "Cam"));
+
+    const auto commands = doc->commandStack().currentIndex();
+    const auto rate = [&] { return cameraStream(dctx, "Cam")->streamRate(); };
+    const auto unchanged = [&] {
+      CHECK(rate() == 0.);
+      CHECK_FALSE(cameraStream(dctx, "Cam")->streamOpen());
+      CHECK(doc->commandStack().currentIndex() == commands);
+      const auto& s = dctx.plugin<Explorer::DeviceDocumentPlugin>()
+                          .list()
+                          .findDevice("Cam")
+                          ->settings()
+                          .deviceSpecificSettings;
+      CHECK(static_cast<const Gfx::CameraSettings*>(s.constData())->fps == 15.);
+    };
+    const auto pick = [&](CalibrationWizard& w) {
+      field<QComboBox>(w, "Camera")->setCurrentText("Cam:/");
+      auto* box = field<QComboBox>(w, "Camera rate");
+      REQUIRE(box);
+      box->addItem("30", 30.);
+      box->setCurrentIndex(box->count() - 1);
+      REQUIRE(w.start());
+      pump_until([&] { return rate() == 30.; }, 6000);
+      CHECK(rate() == 30.);
+      CHECK(w.busy());
+    };
+
+    {
+      CalibrationWizard w{*doc};
+      field<QComboBox>(w, "Camera")->setCurrentText("Cam:/");
+      auto* box = field<QComboBox>(w, "Camera rate");
+      REQUIRE(box);
+      REQUIRE(box->count() == 1);
+      CHECK(box->currentText().contains("15"));
+      field<QComboBox>(w, "Camera")->setCurrentText("Nothing:/");
+      CHECK(box->count() == 1);
+      CHECK_FALSE(box->currentText().contains("15"));
+      field<QComboBox>(w, "Camera")->setCurrentText("Cam:/");
+
+      const auto info = [&] {
+        for(auto* l : w.findChildren<QLabel*>())
+          if(l->text().contains("patterns each, about"))
+            return l->text().section("about ", 1).section(' ', 0, 0).toInt();
+        return -1;
+      };
+      const int slow = info();
+      box->addItem("60", 60.);
+      box->setCurrentIndex(1);
+      CHECK(slow > 0);
+      CHECK(info() > 0);
+      CHECK(info() < slow);
+    }
+    {
+      CalibrationWizard w{*doc};
+      pick(w);
+      w.abort();
+      CHECK_FALSE(w.busy());
+      unchanged();
+
+      pick(w);
+      pump_until([&] { return !w.busy(); }, 60000);
+      CHECK_FALSE(w.busy());
+      unchanged();
+
+      pick(w);
+      w.done(0);
+      unchanged();
+    }
+    {
+      CalibrationWizard w{*doc};
+      pick(w);
+    }
+    unchanged();
+    {
+      CalibrationWizard w{*doc};
+      pick(w);
+      w.detach();
+      unchanged();
+    }
   });
   if(!presents)
     SKIP("no windowing system able to expose a native window");

@@ -35,6 +35,13 @@ public:
       const std::string& inputDevice, const std::string& format, int w, int h,
       double fps, int codec, int pixelfmt) noexcept;
 
+  //! The rate asked of the device from the next start(), in place of the one of
+  //! load(); 0 = the one of load().
+  void setRate(double fps) noexcept { m_rate = fps; }
+  double rate() const noexcept { return m_rate; }
+  //! Frames the device delivered since the input exists.
+  int64_t delivered() const noexcept { return m_delivered; }
+
   bool start() noexcept override;
   void stop() noexcept override;
 
@@ -76,6 +83,9 @@ private:
 
   AVCodecID m_requestedCodec{AV_CODEC_ID_NONE};
   AVPixelFormat m_requestedPixfmt{AV_PIX_FMT_NONE};
+  double m_requestedFps{};
+  double m_rate{};
+  std::atomic<int64_t> m_delivered{};
 
   std::thread m_thread;
 

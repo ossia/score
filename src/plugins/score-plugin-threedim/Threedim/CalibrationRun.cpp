@@ -225,14 +225,21 @@ bool CalibrationRun::start(double now)
     fail(tr("Depth mode needs the address of the depth camera's positions."));
     return false;
   }
-  openCamera(now);
-  if(!m_camera)
+  if(!m_setup.camera || !m_setup.camera())
+  {
+    fail(tr("The camera address is not a texture of a camera device."));
+    return false;
+  }
+  const bool later = m_setup.openDelayMs > 0.;
+  if(!later)
+    openCamera(now);
+  if(!later && !m_camera)
   {
     fail(tr("The camera address is not a texture of a camera device."));
     return false;
   }
   m_reopens = 0;
-  m_reopenAt = -1.;
+  m_reopenAt = later ? now + m_setup.openDelayMs : -1.;
   m_status = tr("Waiting for the camera");
   m_state = State::Opening;
   return true;
@@ -270,6 +277,7 @@ void CalibrationRun::startSession(double now)
   }
   apply(ev);
   m_state = State::Capturing;
+  m_capturedAt = -1.;
   if(m_setup.settings.mode == StructuredLightSession::DepthCamera)
   {
     const auto p = m_setup.positions ? m_setup.positions() : std::nullopt;
@@ -283,6 +291,30 @@ void CalibrationRun::startSession(double now)
   m_shown.assign(std::max(0, m_setup.plan.projectors), -1);
   m_images.assign(m_shown.size(), nullptr);
   show();
+}
+
+void CalibrationRun::logRate(double now)
+{
+  if(m_session.capturing())
+  {
+    if(m_capturedAt < 0.)
+    {
+      m_capturedAt = now;
+      m_readAt = m_frames;
+      m_deliveredAt = m_setup.deliveredFrames ? m_setup.deliveredFrames() : -1;
+    }
+    return;
+  }
+  if(m_capturedAt < 0.)
+    return;
+  const double s = (now - std::exchange(m_capturedAt, -1.)) / 1000.;
+  const int64_t n = m_setup.deliveredFrames ? m_setup.deliveredFrames() : -1;
+  if(!(s > 1.) || m_deliveredAt < 0 || n <= m_deliveredAt)
+    return;
+  m_log.push_back(tr("Camera: %1 images per second delivered, %2 read, over %3 s")
+                      .arg(double(n - m_deliveredAt) / s, 0, 'f', 1)
+                      .arg(double(m_frames - m_readAt) / s, 0, 'f', 1)
+                      .arg(s, 0, 'f', 1));
 }
 
 void CalibrationRun::show()
@@ -498,6 +530,7 @@ void CalibrationRun::tickCapture(double now)
   m_session.tick(m_setup.settings, now, f, ev);
   apply(ev);
   show();
+  logRate(now);
 
   if(m_session.running())
     return;
