@@ -326,6 +326,7 @@ void GpuResourceRegistry::destroy(RenderList& renderer)
     }
     ch.buckets.clear();
     ch.claims.clear();
+    ch.dynamicClaims.clear();
     ++ch.generation;
     ch.dynamicSlotMap.clear();
     ch.dynamicTextures.clear();
@@ -405,6 +406,7 @@ void GpuResourceRegistry::destroyOwned()
     }
     ch.buckets.clear();
     ch.claims.clear();
+    ch.dynamicClaims.clear();
     ++ch.generation;
     ch.dynamicSlotMap.clear();
     ch.dynamicTextures.clear();
@@ -479,6 +481,7 @@ void GpuResourceRegistry::destroy()
     }
     ch.buckets.clear();
     ch.claims.clear();
+    ch.dynamicClaims.clear();
     ++ch.generation;
     ch.dynamicSlotMap.clear();
     ch.dynamicTextures.clear();
@@ -606,16 +609,14 @@ int GpuResourceRegistry::resolveDynamicSlot(
   // a video texture more than kMaxDynamicSlots times would pin the map at its
   // initial entries: every subsequent texture returns -1 and dynamic-textured
   // materials blank out silently.
+  // A slot a renderer still names goes last.
+  const auto age = [&](int i) {
+    return std::pair{ch.dynamicClaimed(ch.dynamicTextureIds[i]), ch.dynamicSlotLastUse[i]};
+  };
   int victim = 0;
-  uint64_t victimStamp = ch.dynamicSlotLastUse[0];
   for(int i = 1; i < (int)ch.dynamicSlotLastUse.size(); ++i)
-  {
-    if(ch.dynamicSlotLastUse[i] < victimStamp)
-    {
+    if(age(i) < age(victim))
       victim = i;
-      victimStamp = ch.dynamicSlotLastUse[i];
-    }
-  }
   // Drop the old key→slot mapping (linear scan since flat_map keys are
   // ids, not slot indices). N is bounded by kMaxDynamicSlots so this is
   // a few comparisons.
@@ -650,6 +651,19 @@ static void clearDynamicSlot(
   }
 }
 
+void GpuResourceRegistry::claimDynamicTextures(const void* claimant, uint64_t slots)
+{
+  auto& ch = m_texturePool;
+  std::vector<quint64> ids;
+  for(int s = 0; s < std::min(64, (int)ch.dynamicTextureIds.size()); ++s)
+    if((slots & (1ull << s)) && ch.dynamicTextures[s])
+      ids.push_back(ch.dynamicTextureIds[s]);
+  if(ids.empty())
+    ch.dynamicClaims.erase(claimant);
+  else
+    ch.dynamicClaims[claimant] = std::move(ids);
+}
+
 void GpuResourceRegistry::forgetDynamicTexture(const QRhiTexture* tex) noexcept
 {
   if(!tex)
@@ -669,7 +683,8 @@ void GpuResourceRegistry::sweepStaleDynamicTextureSlots() noexcept
   // There is no teardown callback, so staleness is detected structurally:
   // resolveDynamicSlot stamps every slot it resolves with a fresh
   // dynamicSlotCounter, and a slot stamped at or before the previous sweep's
-  // checkpoint was not resolved by any live material since.
+  // checkpoint was not resolved by any live material since. A renderer whose
+  // scene does not change resolves nothing: what it names, it claims.
   //
   // Ordering contract (see header): this runs once per frame after the resolve
   // pass and before the bind pass, so a live slot is always re-stamped first.
@@ -680,7 +695,8 @@ void GpuResourceRegistry::sweepStaleDynamicTextureSlots() noexcept
     {
       if(ch.dynamicTextures[s] == nullptr)
         continue;
-      if(ch.dynamicSlotLastUse[s] <= checkpoint)
+      if(ch.dynamicSlotLastUse[s] <= checkpoint
+         && !ch.dynamicClaimed(ch.dynamicTextureIds[s]))
       {
         // Orphaned: drop the raw pointer and its id→slot mapping. The slot
         // index stays valid (nulled) so resolveDynamicSlot can reuse it and

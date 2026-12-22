@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <algorithm>
 #include <vector>
 
 namespace score::gfx
@@ -485,6 +486,16 @@ public:
     // live material since, so its stored QRhiTexture* is orphaned and must be
     // cleared before it can be bound.
     uint64_t                      dynamicSweepCheckpoint{0};
+    // Per renderer, the ids of the live textures its materials name
+    // (claimDynamicTextures).
+    ossia::hash_map<const void*, std::vector<quint64>> dynamicClaims;
+    bool dynamicClaimed(quint64 id) const noexcept
+    {
+      for(const auto& [who, ids] : dynamicClaims)
+        if(std::find(ids.begin(), ids.end(), id) != ids.end())
+          return true;
+      return false;
+    }
 
     // Single-bucket accessors for callers that do not loop over buckets[].
     // Return null / 0 when no bucket has been allocated yet.
@@ -625,6 +636,13 @@ public:
    * is at kMaxDynamicSlots the least recently used slot is evicted.
    */
   int resolveDynamicSlot(TextureChannel channel, void* native_handle) noexcept;
+
+  /// The live textures the materials of @p claimant name, in the slots of
+  /// @p slots (one bit per slot), in place of those it claimed before. Their
+  /// slots are not swept: a renderer whose scene does not change goes on
+  /// naming them without resolving them, while others of the same registry
+  /// rebuild and sweep.
+  void claimDynamicTextures(const void* claimant, uint64_t slots);
 
   // ─── Mesh arena manager ───────────────────────────────────────────
   //
