@@ -181,6 +181,14 @@ bool listCalibrationFiles(const QString& base, const QStringList& names, QString
   if(!o)
     return false;
   auto files = o->value(QStringLiteral("files")).toArray();
+  // Without a list the files on disk are in use: they stay so.
+  if(!o->value(QStringLiteral("files")).isArray())
+    for(const auto& s :
+        QStringList{".xyz.pfm", ".valid.pfm", ".alpha.pfm", ".beta.pfm", ".warp.pfm",
+                    ".warp.valid.pfm", ".points.pfm", ".points.valid.pfm"}
+            + photometricSuffixes())
+      if(QFileInfo{base + s}.isFile())
+        files.append(fileName(base + s));
   for(const QString& name : names)
     if(!files.contains(name))
       files.append(name);
