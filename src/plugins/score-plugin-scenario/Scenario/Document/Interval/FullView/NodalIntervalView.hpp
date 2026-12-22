@@ -61,6 +61,8 @@ public:
   //! The document's main node view has them beside it, in the tool column
   void setZoomControlsVisible(bool visible);
   void zoomTo(double newZoomLevel);
+  //! Around the middle of what is shown
+  void zoomBy(double steps) { zoomTo(m_zoomLevel + steps); }
   //! Pans, and zooms out if needed, so that the node is in the visible part,
   //! and keeps it there while it is laid out; the canvas stops following all
   //! of its nodes, as after a pan by the user.
@@ -70,6 +72,8 @@ public:
   //! While a drop on the canvas itself is handled: it leaves the view alone
   bool dropping() const noexcept { return m_dropping; }
   QRectF enclosingRect() const noexcept;
+  //! Its nodes, children of nodeContainer()
+  const std::vector<Process::NodeItem*>& nodeItems() const noexcept { return m_nodeItems; }
 
   QGraphicsItem& nodeContainer() const noexcept { return *m_container; }
   //! The scale of nodeContainer(). It is set as its transform, not its scale:

@@ -878,6 +878,14 @@
         <file>icons/zoom_fit_off.png</file>
         <file>icons/zoom_fit_off@2x.png</file>
         <file>icons/zoom_fit_on.png</file>
+        <file>icons/zoom_overview_disabled.png</file>
+        <file>icons/zoom_overview_disabled@2x.png</file>
+        <file>icons/zoom_overview_hover.png</file>
+        <file>icons/zoom_overview_hover@2x.png</file>
+        <file>icons/zoom_overview_off.png</file>
+        <file>icons/zoom_overview_off@2x.png</file>
+        <file>icons/zoom_overview_on.png</file>
+        <file>icons/zoom_overview_on@2x.png</file>
         <file>icons/zoom_fit_on@2x.png</file>
         <file>icons/zoom_in_disabled.png</file>
         <file>icons/zoom_in_disabled@2x.png</file>

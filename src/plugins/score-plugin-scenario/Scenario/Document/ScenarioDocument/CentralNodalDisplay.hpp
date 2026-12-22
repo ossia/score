@@ -1,4 +1,5 @@
 #pragma once
+#include <QPointer>
 
 #include <Scenario/Document/DisplayedElements/DisplayedElementsPresenter.hpp>
 
@@ -14,6 +15,7 @@ namespace Scenario
 {
 class ScenarioDocumentPresenter;
 class NodalIntervalView;
+class NodalOverview;
 class CentralNodalDisplay
 {
 public:
@@ -33,5 +35,7 @@ public:
 
   ScenarioDocumentPresenter& parent;
   NodalIntervalView* presenter{};
+  //! In a corner of the view, over the canvas
+  QPointer<NodalOverview> overview;
 };
 }

@@ -1474,6 +1474,12 @@ score_add_test(test_integration_timeline_minimap
   GUI
   PLUGINS score_plugin_scenario score_lib_process)
 
+# The Nodes view's overview, while some nodes are out of view
+score_add_test(test_integration_nodal_overview
+  SOURCES NodalOverviewTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process)
+
 # Frame-step determinism across two processes: the same case rendered to the same
 # frame index in two separate applications must be byte-identical.
 # Skips (77) without the binary or the out-of-repo tests-scene corpus.

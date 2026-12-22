@@ -2,6 +2,7 @@
 #include <Scenario/Commands/Interval/AddProcessToInterval.hpp>
 #include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Document/ScenarioDocument/CentralNodalDisplay.hpp>
+#include <Scenario/Document/ScenarioDocument/NodalOverview.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentView.hpp>
@@ -63,6 +64,8 @@ void CentralNodalDisplay::init()
     if(act == recenter)
       this->recenter();
   });
+
+  overview = new NodalOverview{*presenter, gv};
 
   on_visibleRectChanged(gv.visibleRect());
   QTimer::singleShot(0, presenter, &NodalIntervalView::recenterRelativeToView);
@@ -251,6 +254,7 @@ void CentralNodalDisplay::on_executionTimer()
 CentralNodalDisplay::~CentralNodalDisplay()
 {
   parent.view().view().autoScrollHandler = {};
+  delete overview.data();
   delete presenter;
 }
 }
