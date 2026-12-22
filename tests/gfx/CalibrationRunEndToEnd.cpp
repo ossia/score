@@ -1,6 +1,8 @@
 // The projector calibration tool end to end, with no process and no playing:
 // CalibrationRun shows the patterns on a multi-window node's windows, a fake
-// camera films those windows, and the calibrations and blend maps come out.
+// camera films those windows, and the calibrations and blend maps come out;
+// then the outputs render a canvas through them, and what lands on the wall is
+// compared to what the camera should see there.
 
 #include "MultiWindowTestCommon.hpp"
 
@@ -24,7 +26,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <thread>
 
@@ -36,10 +41,12 @@ namespace
 {
 constexpr int Outputs = 3;
 constexpr int PW = 96, PH = 64;
-constexpr int CW = 3 * 120, CH = 100;
+constexpr int CW = 360, CH = 100;
+//! Camera pixels an output covers, and from one output to the next: three
+//! projectors side by side on one wall, overlapping by 45 camera pixels.
+constexpr int Panel = 150, Step = 105;
 
-//! Films the calibration images of the windows: output k fills a third of the
-//! frame, side by side, as three projectors on one wall would.
+//! Films the calibration images of the windows, whose lights add up.
 struct FakeCameraNode final : score::gfx::ProcessNode
 {
   score::gfx::MultiWindowNode* windows{};
@@ -73,16 +80,15 @@ struct FakeCameraNode final : score::gfx::ProcessNode
           return;
         m_tick++;
         const auto& outs = w->windowOutputs();
-        const int panel = CW / Outputs;
         for(int y = 0; y < CH; y++)
           for(int x = 0; x < CW; x++)
           {
-            const int k = x / panel;
             float v = 0.02f + 0.001f * float((x * 7 + y * 13 + m_tick) % 5);
-            if(k < int(outs.size()) && w->calibrating())
-              if(const auto& img = outs[k].calibration; img && img->width > 0)
+            for(int k = 0; k < int(outs.size()) && w->calibrating(); k++)
+              if(const auto& img = outs[k].calibration;
+                 img && img->width > 0 && x >= k * Step && x < k * Step + Panel)
               {
-                const int u = (x - k * panel) * img->width / panel;
+                const int u = (x - k * Step) * img->width / Panel;
                 const int t = y * img->height / CH;
                 v += 0.8f * img->rgba[(std::size_t(t) * img->width + u) * 4] / 255.f;
               }
@@ -115,6 +121,111 @@ struct FakeCameraNode final : score::gfx::ProcessNode
     return new Renderer{*this};
   }
 };
+
+//! The canvas around the camera's axis, 90 degrees across and 22.5 high: red
+//! grows to the right, green to the top.
+constexpr double ZoomX = 4., ZoomY = 8.;
+const char* const canvasShader = R"_(/*{ "ISFVSN": "2.0", "INPUTS": [] }*/
+void main()
+{
+    vec2 c = (isf_FragNormCoord.xy - 0.5) * vec2(4.0, 8.0) + 0.5;
+    gl_FragColor = vec4(clamp(c, 0.0, 1.0), 0.5, 1.0);
+}
+)_";
+
+//! What the canvas shows in the direction of a camera pixel.
+std::array<double, 2> truth(double x, double y)
+{
+  const auto K = Threedim::CameraLens::intrinsicsFromFov(
+      Threedim::CameraLens::Pinhole, 60., CW, CH);
+  const double dx = (x - K[2]) / K[0], dy = -(y - K[3]) / K[1];
+  const double lon = std::atan2(dx, 1.), lat = std::atan2(dy, std::hypot(dx, 1.));
+  return {lon / (2. * M_PI) * ZoomX + 0.5, lat / M_PI * ZoomY + 0.5};
+}
+
+//! The camera pixel under the centre of an output's pixel.
+std::array<double, 2> cameraPixel(int k, int x, int y)
+{
+  return {k * Step + (x + 0.5) * Panel / PW - 0.5, (y + 0.5) * CH / PH - 0.5};
+}
+
+//! Renders the outputs as assigned and compares the light on the wall with the canvas.
+void checkWall(
+    const Gfx::WindowSettings& ws, const QString& shader, const char* through)
+{
+  INFO("through the " << through << " maps");
+  std::vector<Frame> frames(Outputs);
+  bool grabbed = true;
+  std::string skip, error;
+  run_in_gui_app([&](const score::GUIApplicationContext&) {
+    MultiWindowRig rig;
+    if(!rig.build(score::gfx::OpenGL, ws.outputs, shader, QSize{2048, 1024}))
+    {
+      skip = rig.skipReason();
+      error = rig.error();
+      return;
+    }
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular});
+    pump_until([&] { return !rig.node->mapsLoading(); }, 10000);
+    for(int k = 0; k < Outputs; k++)
+      grabbed &= grab(rig, frames[k], k);
+  });
+  REQUIRE(error.empty());
+  if(!skip.empty())
+    SKIP(skip);
+  REQUIRE(grabbed);
+
+  const auto light = [&](int k, int x, int y, int channel) {
+    return std::pow(frames[k].top(x, y)[channel] / 255., 2.2);
+  };
+  // Along a line of camera pixels, the light of the outputs that reach each.
+  const auto at = [&](int k, double cx, double cy, int channel) {
+    const double fx = (cx + 0.5 - k * Step) * PW / Panel - 0.5;
+    const int x = std::clamp(int(std::floor(fx)), 0, PW - 2);
+    const int y = std::clamp(int(std::lround((cy + 0.5) * PH / CH - 0.5)), 0, PH - 1);
+    const double t = std::clamp(fx - x, 0., 1.);
+    return (1. - t) * light(k, x, y, channel) + t * light(k, x + 1, y, channel);
+  };
+
+  int alone = 0, blended = 0;
+  double worst = 0., worstSum = 0.;
+  for(int k = 0; k < Outputs; k++)
+    for(int y = 6; y < PH - 6; y += 5)
+      for(int x = 4; x < PW - 4; x += 3)
+      {
+        const auto [cx, cy] = cameraPixel(k, x, y);
+        // Where another output reaches, its light is counted below.
+        if((k > 0 && cx < k * Step - Step + Panel + 2)
+           || (k + 1 < Outputs && cx > (k + 1) * Step - 2))
+          continue;
+        const auto t = truth(cx, cy);
+        const auto p = frames[k].top(x, y);
+        for(int c = 0; c < 2; c++)
+          worst = std::max(worst, std::abs(p[c] / 255. - t[c]));
+        alone++;
+      }
+  double least = 1.;
+  for(int k = 0; k + 1 < Outputs; k++)
+    for(double cx = (k + 1) * Step + 3; cx < k * Step + Panel - 3; cx += 3)
+      for(double cy = 10; cy < CH - 10; cy += 9)
+      {
+        const auto t = truth(cx, cy);
+        const int channel = t[0] > t[1] ? 0 : 1;
+        const double a = at(k, cx, cy, channel), b = at(k + 1, cx, cy, channel);
+        const double full = std::pow(t[channel], 2.2);
+        worstSum = std::max(worstSum, std::abs((a + b) / full - 1.));
+        least = std::min(least, std::min(a, b) / full);
+        blended++;
+      }
+  INFO("off by " << worst << " over " << alone << " pixels, overlap off by " << worstSum
+                 << " over " << blended << ", least share " << least);
+  CHECK(alone > 200);
+  CHECK(blended > 100);
+  // A projector pixel is 0.011 of the red range, 0.015 of the green one.
+  CHECK(worst < 0.02);
+  CHECK(worstSum < 0.12);
+  CHECK(least < 0.3);
+}
 }
 
 TEST_CASE(
@@ -132,7 +243,9 @@ TEST_CASE(
     m.sourceRect = QRectF{0, 0, 1, 1};
     m.windowPosition = {20 + i * 110, 40};
     m.windowSize = {PW, PH};
-    m.color.gain = {0.5f, 0.5f, 0.5f};
+    // Not part of what the camera films: the calibration must turn it off.
+    m.rotation = i == 1 ? 180 : 0;
+    m.mirrorX = i == 2;
     mappings.push_back(m);
   }
 
@@ -141,6 +254,7 @@ TEST_CASE(
   int onePlane = 0;
   int meetRoom = 0;
   Gfx::WindowSettings assigned;
+  QStringList kept;
   bool recomputed = false, recomputeDone = false;
   bool done = false, clearedAfter = false, calibratingDuring = false;
   int resultsOk = 0;
@@ -166,6 +280,7 @@ TEST_CASE(
     ws.outputs = mappings;
     ws.inputWidth = PW;
     ws.inputHeight = PH;
+    ws.canvas.projection = Gfx::CanvasProjection::Equirectangular;
 
     {
       Threedim::CalibrationRun::Setup setup;
@@ -219,6 +334,16 @@ TEST_CASE(
       }
       clearedAfter = !rig.node->calibrating();
       assigned = Threedim::assignCalibrations(ws, run.setup().plan.names, 0);
+      for(auto& o : assigned.outputs)
+        for(QString* f : {&o.maps.points, &o.maps.warp, &o.maps.alpha})
+        {
+          // The recompute below replaces the files.
+          const QString copy = *f + QStringLiteral(".kept.pfm");
+          QFile::copy(*f, copy);
+          QFile::copy(
+              score::gfx::validMapPath(*f), score::gfx::validMapPath(copy));
+          kept.push_back(copy);
+        }
 
       auto again = run.setup();
       again.post.box = {7.f, 5.f, 5.f, 5.f, 3.f, 3.f};
@@ -278,4 +403,27 @@ TEST_CASE(
     CHECK(c[3] == 1.f);
     CHECK(std::abs(c[2] + 7.f) < 1e-3f);
   }
+
+  const QString shader = dir.filePath("canvas.fs");
+  {
+    QFile f{shader};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(canvasShader);
+  }
+  REQUIRE(kept.size() == 3 * Outputs);
+  auto shown = assigned;
+  for(int k = 0; k < Outputs; k++)
+  {
+    auto& maps = shown.outputs[k].maps;
+    maps = {};
+    maps.points = kept[3 * k];
+    maps.alpha = kept[3 * k + 2];
+  }
+  checkWall(shown, shader, "points");
+  for(int k = 0; k < Outputs; k++)
+  {
+    shown.outputs[k].maps.points.clear();
+    shown.outputs[k].maps.warp = kept[3 * k + 1];
+  }
+  checkWall(shown, shader, "warp");
 }
