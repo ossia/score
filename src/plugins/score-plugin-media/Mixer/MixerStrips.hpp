@@ -90,14 +90,40 @@ private:
   QColor m_on;
 };
 
+//! A slider dragged from where it is: a press alone changes nothing, so that
+//! a double click is one change, from the value to the default.
+class DragSlider : public score::DoubleSlider
+{
+public:
+  DragSlider(Qt::Orientation ort, QWidget* parent);
+
+protected:
+  //! Pixels between the two ends of what is painted.
+  virtual double travel() const = 0;
+
+  void mousePressEvent(QMouseEvent*) override;
+  void mouseMoveEvent(QMouseEvent*) override;
+  void mouseReleaseEvent(QMouseEvent*) override;
+
+private:
+  double along(const QMouseEvent& e) const;
+
+  Qt::Orientation m_orientation{};
+  double m_grabbedAt{};
+  double m_grabbedValue{};
+  bool m_held{};
+  bool m_moved{};
+};
+
 //! A vertical fader in dB: position p gives a gain of p³, 0 dB at the top.
-class GainFader final : public score::DoubleSlider
+class GainFader final : public DragSlider
 {
 public:
   explicit GainFader(QWidget* parent);
 
-  //! Height of the cap: its centre travels from cap_h / 2 to height - cap_h / 2.
-  static constexpr int cap_h = 8;
+  //! Height of the cap: its centre travels from half of it to the height less
+  //! half of it.
+  static int capHeight() noexcept;
 
   static double positionToGain(double p) noexcept;
   static double gainToPosition(double g) noexcept;
@@ -108,11 +134,12 @@ public:
   void createPopup(QPoint pos) override;
 
 protected:
+  double travel() const override;
   void paintEvent(QPaintEvent*) override;
 };
 
 //! Balance between the first two channels: centre is unity on both.
-class PanSlider final : public score::DoubleSlider
+class PanSlider final : public DragSlider
 {
 public:
   explicit PanSlider(QWidget* parent);
@@ -121,6 +148,7 @@ public:
   static double position(double left, double right) noexcept;
 
 protected:
+  double travel() const override;
   void paintEvent(QPaintEvent*) override;
 };
 
@@ -142,8 +170,11 @@ public:
   void setHighlighted(bool b);
 
 protected:
-  //! Shows the meter's channels, or only the listed ones.
-  void setMeter(Execution::Telemetry::Meter m, std::vector<int> channels = {});
+  //! Shows the meter's channels, or only the listed ones. Subscribed to only
+  //! while the strip is visible.
+  void setMeter(
+      std::function<Execution::Telemetry::Meter()> subscribe,
+      std::vector<int> channels = {});
   void setGainReadout(double gain);
   //! What the metered signal goes through before it is used: the meter shows
   //! it scaled by this.
@@ -151,12 +182,15 @@ protected:
   void setTitle(const QString& t);
   void setTitleColor(const QColor& c);
   void resizeEvent(QResizeEvent*) override;
+  void showEvent(QShowEvent*) override;
+  void hideEvent(QHideEvent*) override;
   void contextMenuEvent(QContextMenuEvent*) override;
   void paintEvent(QPaintEvent*) override;
   virtual void fillContextMenu(class QMenu&) { }
 
   const score::DocumentContext& m_context;
   QVBoxLayout* m_layout{};
+  QVBoxLayout* m_meterColumn{};
   StripTitle* m_title{};
   QLabel* m_badge{};
   score::LevelMeter* m_meter{};
@@ -168,8 +202,12 @@ protected:
 
 private:
   void elideTitle();
+  void updateMetrics();
+  void subscribe();
+  void unsubscribe();
 
   QString m_titleText;
+  std::function<Execution::Telemetry::Meter()> m_subscribe;
   Execution::Telemetry::Meter m_meterHandle;
   std::vector<int> m_channels;
   std::vector<score::LevelMeter::Channel> m_levels;
