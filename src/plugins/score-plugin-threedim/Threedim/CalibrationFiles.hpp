@@ -103,7 +103,7 @@ bool writeCalibrationMap(const QString& base, const CalibrationMap& m, QString* 
 //! not be written, or name.json exists and either `createOnly` is set, it cannot
 //! be read, or it describes a projector of another size than the maps. Only a
 //! file that another program holds, found when putting them in place, leaves the
-//! ones before it replaced.
+//! others replaced.
 bool writeCalibration(const CalibrationWrite& w, QString* error = nullptr);
 
 //! The file of `base` for `suffix` its last run wrote: the listed one, or
@@ -116,7 +116,7 @@ CalibrationFile loadCalibration(const QString& path);
 //! The write of `c`: its fields (size, intrinsics, pose, mode, camera, planes,
 //! projector index) over `c.json`, its xyz map and the lum / black maps it
 //! has; the photometric maps the existing name.json lists stay listed.
-CalibrationWrite calibrationWrite(const CalibrationFile& c);
+CalibrationWrite calibrationWrite(CalibrationFile c);
 bool saveCalibration(const CalibrationFile& c, QString* error = nullptr);
 
 //! Adds files already written next to the calibration `base` to its

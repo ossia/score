@@ -1,5 +1,6 @@
 #include "CalibrationFiles.hpp"
 
+#include <Gfx/Calibration/Blending.hpp>
 #include <Gfx/Window/CalibrationSet.hpp>
 
 #include <ossia/math/safe_math.hpp>
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -34,23 +36,20 @@ QString fileName(const QString& path)
 }
 
 //! Files written whole next to the ones they replace: commit() puts them in
-//! place, none of them is without it.
+//! place, the last one added after all the others, none of them is without it.
 struct PendingFiles
 {
+  using Encode = std::function<QByteArray()>;
   std::vector<std::unique_ptr<QSaveFile>> files;
+  std::vector<Encode> contents;
 
-  bool add(const QString& path, const QByteArray& bytes, QString* error)
+  void add(const QString& path, Encode e)
   {
-    auto f = std::make_unique<QSaveFile>(path);
-    if(!f->open(QIODevice::WriteOnly) || f->write(bytes) != bytes.size() || !f->flush())
-    {
-      fail(error, QStringLiteral("cannot write %1").arg(path));
-      return false;
-    }
-    files.push_back(std::move(f));
-    return true;
+    files.push_back(std::make_unique<QSaveFile>(path));
+    contents.push_back(std::move(e));
   }
 
+  //! `m` is used by write().
   bool add(const QString& base, const CalibrationMap& m, QString* error)
   {
     const auto& img = m.image;
@@ -59,39 +58,61 @@ struct PendingFiles
       fail(error, QStringLiteral("empty map %1").arg(base + m.suffix));
       return false;
     }
+    if(img.channels == 1 || img.channels == 3)
+    {
+      add(base + m.suffix, [&img] { return score::gfx::encodePFM(img); });
+      return true;
+    }
     if(img.channels != 4)
     {
-      const QByteArray bytes = score::gfx::encodePFM(img);
-      if(bytes.isEmpty())
-      {
-        fail(error, QStringLiteral("a PFM holds 1 or 3 channels"));
-        return false;
-      }
-      return add(base + m.suffix, bytes, error);
+      fail(error, QStringLiteral("a PFM holds 1 or 3 channels"));
+      return false;
     }
     if(m.suffix.compare(".xyz.pfm", Qt::CaseInsensitive) != 0)
     {
       fail(error, QStringLiteral("a 4-channel map is an .xyz.pfm"));
       return false;
     }
-    const std::size_t n = std::size_t(img.width) * img.height;
-    score::gfx::FloatImage xyz{img.width, img.height, 3, std::vector<float>(n * 3)};
-    score::gfx::FloatImage valid{img.width, img.height, 1, std::vector<float>(n)};
-    for(std::size_t i = 0; i < n; i++)
-    {
-      std::copy_n(img.data.data() + i * 4, 3, xyz.data.data() + i * 3);
-      valid.data[i] = img.data[i * 4 + 3];
-    }
-    return add(base + QStringLiteral(".xyz.pfm"), score::gfx::encodePFM(xyz), error)
-           && add(base + QStringLiteral(".valid.pfm"), score::gfx::encodePFM(valid), error);
+    add(base + QStringLiteral(".xyz.pfm"),
+        [&img] { return score::gfx::encodePFM(img, 0, 3); });
+    add(base + QStringLiteral(".valid.pfm"),
+        [&img] { return score::gfx::encodePFM(img, 3, 1); });
+    return true;
+  }
+
+  bool write(QString* error)
+  {
+    return each(files.size(), error, [&](std::size_t i) {
+      auto& f = *files[i];
+      const QByteArray bytes = contents[i]();
+      return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size() && f.flush();
+    });
   }
 
   bool commit(QString* error)
   {
-    for(auto& f : files)
-      if(!f->commit())
+    if(files.empty())
+      return true;
+    return each(
+               files.size() - 1, error,
+               [&](std::size_t i) { return files[i]->commit(); })
+           && (files.back()->commit()
+               || (fail(
+                       error,
+                       QStringLiteral("cannot write %1").arg(files.back()->fileName())),
+                   false));
+  }
+
+private:
+  template <typename F>
+  bool each(std::size_t n, QString* error, F&& f)
+  {
+    std::vector<uint8_t> done(n, 0);
+    score::gfx::blend::detail::parallelFor(int(n), 0, [&](int i) { done[i] = f(i); });
+    for(std::size_t i = 0; i < n; i++)
+      if(!done[i])
       {
-        fail(error, QStringLiteral("cannot write %1").arg(f->fileName()));
+        fail(error, QStringLiteral("cannot write %1").arg(files[i]->fileName()));
         return false;
       }
     return true;
@@ -113,7 +134,7 @@ const QStringList& photometricSuffixes()
 bool writeCalibrationMap(const QString& base, const CalibrationMap& m, QString* error)
 {
   PendingFiles pending;
-  return pending.add(base, m, error) && pending.commit(error);
+  return pending.add(base, m, error) && pending.write(error) && pending.commit(error);
 }
 
 namespace
@@ -122,23 +143,25 @@ std::vector<float> readRGB(const QString& path, int w, int h)
 {
   if(path.isEmpty())
     return {};
-  const auto img = score::gfx::readPFM(path);
+  auto img = score::gfx::readPFM(path);
   if(!img.valid() || img.width != w || img.height != h)
     return {};
+  if(img.channels == 3)
+    return std::move(img.data);
   std::vector<float> out(std::size_t(w) * h * 3);
   for(std::size_t i = 0; i < std::size_t(w) * h; i++)
     for(int c = 0; c < 3; c++)
-      out[i * 3 + c] = img.data[i * img.channels + (img.channels == 1 ? 0 : c)];
+      out[i * 3 + c] = img.data[i * img.channels];
   return out;
 }
 
-score::gfx::FloatImage image(const std::vector<float>& data, int w, int h, int channels)
+score::gfx::FloatImage image(std::vector<float> data, int w, int h, int channels)
 {
   score::gfx::FloatImage img;
   img.width = w;
   img.height = h;
   img.channels = channels;
-  img.data = data;
+  img.data = std::move(data);
   return img;
 }
 }
@@ -287,8 +310,7 @@ bool writeCalibration(const CalibrationWrite& w, QString* error)
     files.push_back(fileName(f->fileName()));
   for(const auto& f : w.files)
   {
-    if(!pending.add(w.base + f.suffix, f.bytes, error))
-      return false;
+    pending.add(w.base + f.suffix, [&f] { return f.bytes; });
     files.push_back(fileName(w.base + f.suffix));
   }
   QStringList inUse;
@@ -323,7 +345,8 @@ bool writeCalibration(const CalibrationWrite& w, QString* error)
   o["files"] = QJsonArray::fromStringList(files);
   // The blend maps of another run do not go with these files.
   o["run"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
-  return pending.add(jsonPath, QJsonDocument(o).toJson(), error) && pending.commit(error);
+  pending.add(jsonPath, [&o] { return QJsonDocument(o).toJson(); });
+  return pending.write(error) && pending.commit(error);
 }
 
 QString calibrationMapFile(const QString& base, const QString& suffix)
@@ -391,8 +414,11 @@ CalibrationFile loadCalibration(const QString& path)
       c.error = QStringLiteral("%1 does not match %2").arg(validFile, xyzFile);
       return c;
     }
-    for(std::size_t i = 0; i < std::size_t(xyz.width) * xyz.height; i++)
-      rgba.data[i * 4 + 3] = valid.data[i * valid.channels];
+    score::gfx::blend::detail::parallelRows(xyz.height, 0, [&](int from, int to) {
+      for(std::size_t i = std::size_t(from) * xyz.width; i < std::size_t(to) * xyz.width;
+          i++)
+        rgba.data[i * 4 + 3] = valid.data[i * valid.channels];
+    });
   }
   const int jw = c.json.value("width").toInt(), jh = c.json.value("height").toInt();
   if(jw > 0 && jh > 0 && (jw != xyz.width || jh != xyz.height))
@@ -442,21 +468,27 @@ CalibrationFile loadCalibration(const QString& path)
            float(a[3].toDouble())});
   c.projectorIndex = c.json.value("projectorIndex").toInt(-1);
   c.screen = c.json.value("display").toString() == QLatin1String("screen");
-  c.lum = readRGB(calibrationMapFile(c.base, QStringLiteral(".lum.pfm")), c.width, c.height);
-  c.black = readRGB(
-      calibrationMapFile(c.base, QStringLiteral(".black.pfm")), c.width, c.height);
+  score::gfx::blend::detail::parallelFor(2, 0, [&](int i) {
+    (i == 0 ? c.lum : c.black) = readRGB(
+        calibrationMapFile(
+            c.base, i == 0 ? QStringLiteral(".lum.pfm") : QStringLiteral(".black.pfm")),
+        c.width, c.height);
+  });
   return c;
 }
 
-CalibrationWrite calibrationWrite(const CalibrationFile& c)
+CalibrationWrite calibrationWrite(CalibrationFile c)
 {
   CalibrationWrite w;
   w.base = c.base;
-  w.maps.push_back({QStringLiteral(".xyz.pfm"), image(c.xyz, c.width, c.height, 4)});
+  w.maps.push_back(
+      {QStringLiteral(".xyz.pfm"), image(std::move(c.xyz), c.width, c.height, 4)});
   if(!c.lum.empty())
-    w.maps.push_back({QStringLiteral(".lum.pfm"), image(c.lum, c.width, c.height, 3)});
+    w.maps.push_back(
+        {QStringLiteral(".lum.pfm"), image(std::move(c.lum), c.width, c.height, 3)});
   if(!c.black.empty())
-    w.maps.push_back({QStringLiteral(".black.pfm"), image(c.black, c.width, c.height, 3)});
+    w.maps.push_back(
+        {QStringLiteral(".black.pfm"), image(std::move(c.black), c.width, c.height, 3)});
   w.fields = c.json;
   w.fields.remove("files");
   w.fields["mode"] = c.viewerMode ? "viewer" : c.json.value("mode").toString("depth");
