@@ -33,6 +33,12 @@ std::array<float, 3> slMul(const Eigen::Matrix4d& m, float x, float y, float z, 
   const Eigen::Vector4d r = m * Eigen::Vector4d(x, y, z, w);
   return {float(r.x()), float(r.y()), float(r.z())};
 }
+
+//! The expected range of n samples of a unit Gaussian.
+double expectedRange(int n)
+{
+  return n < 2 ? 1. : 1.13 + 1.29 * std::pow(std::log(n * 0.5), 0.81);
+}
 }
 
 void StructuredLightCore::Job::throwIfCancelled() const
@@ -64,6 +70,7 @@ StructuredLightCore::Result StructuredLightCore::compute(Job job)
   r.camHeight = ch;
 
   auto dec = job.decoder.decode(job.minSignal, job.minBits);
+  job.decoder.dropCodes();
   job.throwIfCancelled();
   r.decoded.assign(std::size_t(cw) * ch * 4, 0);
   r.seq = job.seq;
@@ -99,11 +106,24 @@ StructuredLightCore::Result StructuredLightCore::compute(Job job)
     std::vector<procam::Vec2> x;
     std::vector<float> conf;
     std::vector<uint8_t> precise, edge;
+    auto steady = [&](std::size_t i) {
+      const int n = job.positionCount[i];
+      if(n <= 0 || n * 3 < job.positionFrames * 2)
+        return false;
+      const double z = std::max(std::abs(job.zMin[i]), std::abs(job.zMax[i])) / 3.;
+      return (job.zMax[i] - job.zMin[i]) / expectedRange(n)
+             <= job.maxDepthNoise * std::max(1., z * z);
+    };
+    std::size_t unsteady = 0;
     for(std::size_t i = 0; i < dec.size(); i++)
     {
-      if(!dec[i].valid || job.positionFrames == 0 || job.positionCount[i] < job.positionFrames
-         || job.zMax[i] - job.zMin[i] > 0.03f)
+      if(!dec[i].valid || job.positionFrames == 0)
         continue;
+      if(!steady(i))
+      {
+        unsteady++;
+        continue;
+      }
       const float n = float(job.positionCount[i]);
       const auto w = slMul(
           M, job.positions[i * 3] / n, job.positions[i * 3 + 1] / n,
@@ -115,11 +135,15 @@ StructuredLightCore::Result StructuredLightCore::compute(Job job)
       edge.push_back(dec[i].rim || dec[i].saturated);
       map.keepBest(int(std::lround(dec[i].u)), int(std::lround(dec[i].v)), w, dec[i].confidence);
     }
+    job.positions = {};
+    job.positionCount = {};
+    job.zMin = {};
+    job.zMax = {};
     if(X.size() < 6)
     {
       r.status = "Failed: " + std::to_string(X.size())
-                 + " decoded pixels have a depth; no Positions input, or no depth "
-                   "under the lit area";
+                 + " decoded pixels have a steady depth; no Positions input, no depth "
+                   "under the lit area, or too noisy a depth";
       return r;
     }
 
@@ -169,6 +193,12 @@ StructuredLightCore::Result StructuredLightCore::compute(Job job)
       opt.ransacThreshold = 12.f;
       sol = run();
     }
+    const int share = int(100. * sol.inliers / double(Xs.size()));
+    if(sol.ok && share < 25)
+    {
+      sol.ok = false;
+      sol.error = "only " + std::to_string(share) + "% of the points agree on it";
+    }
     r.intrinsicsLocked = job.lockK;
     r.intrinsicsMode = job.intrinsicsMode;
     if(sol.ok)
@@ -183,7 +213,14 @@ StructuredLightCore::Result StructuredLightCore::compute(Job job)
     const int planeRadius = std::max(
         job.holeRadius,
         int(0.15 * std::sqrt(double(r.width) * r.width + double(r.height) * r.height)));
-    r.status = sol.ok ? "" : ("Projector solve failed: " + sol.error + "; ");
+    if(!sol.ok)
+      r.status = "Projector solve failed: " + sol.error + "; ";
+    else if(share < 50)
+      r.status = "Warning: only " + std::to_string(share)
+                 + "% of the points agree on the projector; ";
+    if(unsteady * 10 > unsteady + X.size())
+      r.status += std::to_string(100 * unsteady / (unsteady + X.size()))
+                  + "% of the decoded pixels left out, without a steady depth; ";
     r.xyz = raw;
     if(sol.ok && job.surface != RawMeasured)
     {
@@ -226,16 +263,26 @@ StructuredLightCore::Result StructuredLightCore::compute(Job job)
                 out[0] = out[1] = out[2] = out[3] = 0.f;
                 continue;
               }
+              // The plane the surface was measured on: the first one along the
+              // ray is another where a plane ends.
+              const float* near = mask.data() + (std::size_t(v) * r.width + u) * 4;
+              const Eigen::Vector3d measured(near[0], near[1], near[2]);
               const Eigen::Vector3d d = ray(u, v);
               double best = std::numeric_limits<double>::infinity();
+              double closest = std::numeric_limits<double>::infinity();
               for(auto& pl : found)
               {
                 const double den = pl.n.dot(d);
                 if(std::abs(den) < 1e-12)
                   continue;
                 const double t = -(pl.n.dot(o) + pl.d) / den;
-                if(t > 0. && t < best)
+                if(!(t > 0.))
+                  continue;
+                if(const double e = (o + t * d - measured).squaredNorm(); e < closest)
+                {
+                  closest = e;
                   best = t;
+                }
               }
               if(!ossia::safe_isfinite(best))
               {
@@ -294,7 +341,25 @@ StructuredLightCore::Result StructuredLightCore::compute(Job job)
       r.status = buf;
       return r;
     }
+    // A centre off the middle by the same factor on both axes is that of
+    // frames of another size; off otherwise, a cropped or shifted sensor.
+    const double offX = (2. * k[2] + 1.) / cw, offY = (2. * k[3] + 1.) / ch;
+    const bool centred = std::abs(offX - 1.) <= 0.15 && std::abs(offY - 1.) <= 0.15;
+    if(!centred && std::abs(offX - offY) <= 0.05 * std::max(offX, offY))
+    {
+      char buf[200];
+      std::snprintf(
+          buf, sizeof(buf),
+          "Failed: the camera intrinsics (cx %.1f cy %.1f) are those of %.0f x %.0f frames, "
+          "the camera sends %d x %d",
+          k[2], k[3], 2. * k[2] + 1., 2. * k[3] + 1., cw, ch);
+      r.status = buf;
+      return r;
+    }
+    if(!centred)
+      r.status = "Warning: the camera's optical centre is far from the middle of its frames; ";
     const std::array<double, 4> K{k[0], k[1], k[2], k[3]};
+    int unreached = 0;
     const Eigen::Matrix3d R = M.topLeftCorner<3, 3>();
     for(std::size_t i = 0; i < dec.size(); i++)
     {
@@ -302,10 +367,19 @@ StructuredLightCore::Result StructuredLightCore::compute(Job job)
         continue;
       const int px = int(i % cw), py = int(i / cw);
       const auto u = job.lens.unproject(K, px, py);
+      // Past the radius the lens model covers, unproject() does not converge.
+      if(double bx, by; !job.lens.project(K, u, bx, by) || !(std::hypot(bx - px, by - py) < 0.5))
+      {
+        unreached++;
+        continue;
+      }
       Eigen::Vector3d d(u[0], u[1], u[2]);
       d = (R * d).normalized();
-      map.splat(dec[i].u, dec[i].v, {float(d.x()), float(d.y()), float(d.z())}, 1.f);
+      map.splat(dec[i].u, dec[i].v, {float(d.x()), float(d.y()), float(d.z())}, dec[i].confidence);
     }
+    if(unreached > 0)
+      r.status += std::to_string(std::max<int>(1, int(100. * unreached / decodedCount)))
+                  + "% of the decoded pixels left out, outside what the lens model covers; ";
     r.xyz = sl::pushPullFill(map, job.holeRadius, 0.f, true);
     for(std::size_t i = 0; i < r.xyz.size(); i += 4)
     {
@@ -415,8 +489,6 @@ StructuredLightCore::Result StructuredLightCore::compute(Job job)
   return r;
 }
 
-
-
 void StructuredLightCore::commonCompensation(std::vector<Result>& results)
 {
   float common = 0.f;
@@ -494,7 +566,11 @@ bool StructuredLightCore::saveFile(const QString& path, const Result& r, QString
   auto w = calibrationWrite(c);
   w.keepListed.clear();
   if(!c.hasPose)
-    w.removeKeys = {"intrinsics", "worldFromProjector"};
+    w.removeKeys += {"intrinsics", "worldFromProjector"};
+  if(c.planes.empty())
+    w.removeKeys += "planes";
+  if(!c.camera)
+    w.removeKeys += "camera";
   QJsonObject photometric;
   if(!c.lum.empty() && !c.black.empty())
   {
@@ -505,7 +581,9 @@ bool StructuredLightCore::saveFile(const QString& path, const Result& r, QString
                           "black (ambient included)";
   }
   addPhotometricFiles(r, w, photometric);
-  if(!photometric.isEmpty())
+  if(photometric.isEmpty())
+    w.removeKeys += "photometric";
+  else
     w.fields["photometric"] = photometric;
   return writeCalibration(w, error);
 }

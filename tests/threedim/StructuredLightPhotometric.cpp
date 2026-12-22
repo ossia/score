@@ -9,6 +9,7 @@
 #include <Gfx/Calibration/ProjectorModel.hpp>
 #include <Gfx/Graph/PhotometricMaps.hpp>
 #include <Gfx/Window/CalibrationSet.hpp>
+#include <Threedim/StructuredLightCore.hpp>
 #include <Threedim/StructuredLightSession.hpp>
 
 #include <QFile>
@@ -19,11 +20,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <random>
 #include <vector>
 
 using Threedim::StructuredLightSession;
 namespace procam = score::gfx::procam;
 namespace ph = score::gfx::photometric;
+namespace sl = Threedim::sl;
+using Core = Threedim::StructuredLightCore;
 
 namespace
 {
@@ -603,4 +608,321 @@ TEST_CASE("Compensation: a bounded white gradient and a flattened black", "[thre
   CHECK(maps.rows[0].data[(8 * 64 + 2) * 4 + 3] == Catch::Approx(0.02f));
   CHECK(maps.rows[1].data[(8 * 64 + 50) * 4 + 3] == Catch::Approx(0.f).margin(1e-6));
   CHECK(maps.rows[2].data[(8 * 64 + 2) * 4 + 2] == Catch::Approx(1.f));
+}
+
+namespace
+{
+//! Core::compute on point-sampled frames of a scene, given as the distance
+//! along a ray to its first surface (< 0: none).
+struct Scene
+{
+  std::function<double(const Eigen::Vector3d&, const Eigen::Vector3d&)> cast;
+  procam::Model proj;
+  Eigen::Vector3d camera{0.6, 0.1, 0.};
+  double f = 260.;
+  //! At 3 m, growing with z^2.
+  double depthNoise = 0.002;
+  int frames = 5;
+  //! Share of the pixels measured up to 50 cm away on each axis.
+  double moved = 0.;
+  //! One pixel in `spacing` along each axis has a depth.
+  int spacing = 1;
+
+  Scene()
+  {
+    proj.fx = proj.fy = 450.;
+    proj.cx = 159.5;
+    proj.cy = 99.5;
+    proj.R = Eigen::Vector3d(1., -1., -1.).asDiagonal();
+  }
+
+  Core::Job job() const
+  {
+    std::mt19937 rng{11};
+    std::normal_distribution<double> g(0., 1.);
+    std::uniform_real_distribution<double> u01(0., 1.);
+    const Eigen::Matrix3d flip = Eigen::Vector3d(1., -1., -1.).asDiagonal();
+    Core::Job j;
+    j.seq = sl::GraySequence::make(PW, PH, 1);
+    j.seq.enablePhase(4, 0, 1.f);
+    j.decoder.reset(CW, CH, j.seq);
+    Eigen::Matrix4d M = Eigen::Matrix4d::Identity();
+    M.topLeftCorner<3, 3>() = flip;
+    M.topRightCorner<3, 1>() = camera;
+    j.worldFromCamera = procam::toColumnMajor(M);
+    j.cameraIntrinsics = {float(f), float(f), (CW - 1) * 0.5f, (CH - 1) * 0.5f};
+    j.minSignal = 0.1f;
+    j.minBits = 4;
+    j.holeRadius = 6;
+    j.depthJump = 0.1f;
+    j.surface = Core::Planes;
+    j.positionFrames = frames;
+    const std::size_t n = std::size_t(CW) * CH;
+    j.positions.assign(n * 3, 0.f);
+    j.positionCount.assign(n, 0);
+    j.zMin.assign(n, 1e9f);
+    j.zMax.assign(n, -1e9f);
+    std::vector<Eigen::Vector2d> seen(n, {-1., -1.});
+    for(std::size_t i = 0; i < n; i++)
+    {
+      const Eigen::Vector3d ray(
+          (double(i % CW) - (CW - 1) * 0.5) / f, (double(i / CW) - (CH - 1) * 0.5) / f, 1.);
+      const double t = cast(camera, flip * ray);
+      if(t < 0. || i % CW % spacing != 0 || i / CW % spacing != 0)
+        continue;
+      const Eigen::Vector3d X = camera + t * (flip * ray);
+      Eigen::Vector2d px;
+      const Eigen::Vector3d o = proj.position();
+      if(proj.project(X, px) && cast(o, X - o) > 1. - 1e-4)
+        seen[i] = px;
+      Eigen::Vector3d off = Eigen::Vector3d::Zero();
+      if(u01(rng) < moved)
+        off = {u01(rng) - 0.5, u01(rng) - 0.5, u01(rng) - 0.5};
+      for(int k = 0; k < frames; k++)
+      {
+        const double z = t + depthNoise * (t / 3.) * (t / 3.) * g(rng);
+        for(int c = 0; c < 3; c++)
+          j.positions[i * 3 + c] += float(ray[c] * z + off[c]);
+        j.positionCount[i]++;
+        j.zMin[i] = std::min(j.zMin[i], float(z));
+        j.zMax[i] = std::max(j.zMax[i], float(z));
+      }
+    }
+    std::vector<float> lum(n);
+    for(int k = 0; k < j.seq.count(); k++)
+    {
+      for(std::size_t i = 0; i < n; i++)
+      {
+        const int u = int(std::lround(seen[i].x())), v = int(std::lround(seen[i].y()));
+        lum[i] = 0.05f;
+        if(u >= 0 && v >= 0 && u < PW && v < PH)
+          lum[i] += 0.8f
+                    * (j.seq.isPhase(k)
+                           ? float(0.5 + 0.5 * std::cos(phase(j.seq, k, seen[i])))
+                           : j.seq.value(k, u, v));
+      }
+      j.decoder.add(k, lum);
+    }
+    return j;
+  }
+
+  static double phase(const sl::GraySequence& s, int k, const Eigen::Vector2d& p)
+  {
+    const int step = k - s.grayCount();
+    const double x = step < s.phaseSteps ? p.x() : p.y();
+    return 2. * M_PI * (x / s.period - double(step % s.phaseSteps) / s.phaseSteps);
+  }
+
+  //! Share of the covered projector pixels further than 5 cm from the scene.
+  double off(const Core::Result& r, int* covered = nullptr) const
+  {
+    int n = 0, bad = 0;
+    const Eigen::Vector3d o = proj.position();
+    for(int v = 0; v < PH; v++)
+      for(int u = 0; u < PW; u++)
+      {
+        const float* p = r.xyz.data() + (std::size_t(v) * PW + u) * 4;
+        const Eigen::Vector3d d
+            = proj.R.transpose()
+              * Eigen::Vector3d((u - proj.cx) / proj.fx, (v - proj.cy) / proj.fy, 1.);
+        const double t = cast(o, d);
+        if(p[3] <= 0.f || t < 0.)
+          continue;
+        n++;
+        bad += (Eigen::Vector3d(p[0], p[1], p[2]) - (o + t * d)).norm() > 0.05;
+      }
+    if(covered)
+      *covered = n;
+    return n ? double(bad) / n : 1.;
+  }
+};
+
+double toWall(const Eigen::Vector3d& o, const Eigen::Vector3d& d, double z)
+{
+  const double t = (z - o.z()) / d.z();
+  return t > 0. ? t : -1.;
+}
+}
+
+TEST_CASE("Structured light: the plane surface on convex and free-standing shapes", "[threedim][structuredlight][depth]")
+{
+  Scene s;
+  SECTION("the outer corner of a building")
+  {
+    // |x| + z = -2: the edge x = 0 is nearest.
+    s.camera = {0.25, 0.1, 0.};
+    s.cast = [](const Eigen::Vector3d& o, const Eigen::Vector3d& d) {
+      double best = -1.;
+      for(double side : {-1., 1.})
+        if(const double den = d.z() + side * d.x(); std::abs(den) > 1e-9)
+        {
+          const double t = (-2. - o.z() - side * o.x()) / den;
+          if(t > 0. && side * (o.x() + t * d.x()) >= 0. && (best < 0. || t < best))
+            best = t;
+        }
+      return best;
+    };
+  }
+  SECTION("a screen in front of a wall")
+  {
+    s.cast = [](const Eigen::Vector3d& o, const Eigen::Vector3d& d) {
+      const double t = toWall(o, d, -2.);
+      return t > 0. && std::abs(o.x() + t * d.x()) < 0.35 ? t : toWall(o, d, -2.5);
+    };
+  }
+  const auto r = Core::compute(s.job());
+  INFO(r.status);
+  REQUIRE(r.ok);
+  CHECK(r.planes.size() == 2);
+  CHECK(r.rms > 0.f);
+  int covered = 0;
+  const double off = s.off(r, &covered);
+  INFO("covered " << covered << ", off " << off);
+  CHECK(covered > PW * PH / 2);
+  CHECK(off < 0.1);
+}
+
+TEST_CASE("Structured light: a flat wall keeps its map without a projector pose", "[threedim][structuredlight][depth]")
+{
+  Scene s;
+  s.depthNoise = 0.005;
+  s.cast = [](const Eigen::Vector3d& o, const Eigen::Vector3d& d) { return toWall(o, d, -2.5); };
+  auto job = s.job();
+  auto locked = job;
+  const auto r = Core::compute(std::move(job));
+  INFO(r.status);
+  CHECK(r.ok);
+  CHECK(r.intrinsics[0] == 0.f);
+  CHECK(r.status.find("one plane") != std::string::npos);
+  CHECK(s.off(r) < 0.01);
+
+  locked.lockK = true;
+  locked.lockedK = {float(s.proj.fx), float(s.proj.fy), float(s.proj.cx), float(s.proj.cy)};
+  const auto l = Core::compute(std::move(locked));
+  INFO(l.status);
+  REQUIRE(l.intrinsics[0] > 0.f);
+  CHECK(std::hypot(l.pose[12], l.pose[13], l.pose[14]) < 0.02);
+}
+
+TEST_CASE("Structured light: noisy depth is averaged, not dropped", "[threedim][structuredlight][depth]")
+{
+  Scene s;
+  s.depthNoise = 0.01;
+  s.frames = 33;
+  s.cast = [](const Eigen::Vector3d& o, const Eigen::Vector3d& d) { return toWall(o, d, -5.); };
+  auto job = s.job();
+  job.surface = Core::RawMeasured;
+  for(std::size_t i = 0; i < job.positionCount.size(); i += 2)
+  {
+    for(int c = 0; c < 3; c++)
+      job.positions[i * 3 + c] *= 30.f / 33.f;
+    job.positionCount[i] = 30;
+  }
+  const auto r = Core::compute(std::move(job));
+  INFO(r.status);
+  REQUIRE(r.ok);
+  CHECK(r.status.find("left out") == std::string::npos);
+
+  auto flicker = s.job();
+  for(std::size_t i = 0; i < flicker.zMax.size(); i += 3)
+    flicker.zMax[i] += 0.5f;
+  const auto f = Core::compute(std::move(flicker));
+  INFO(f.status);
+  CHECK(f.status.find("33% of the decoded pixels left out") != std::string::npos);
+}
+
+TEST_CASE("Structured light: a projector few points agree on is not solved", "[threedim][structuredlight][depth]")
+{
+  Scene s;
+  s.cast = [](const Eigen::Vector3d& o, const Eigen::Vector3d& d) {
+    const double t = toWall(o, d, -2.5);
+    return o.x() + t * d.x() < 0.2 ? t : toWall(o, d, -3.2);
+  };
+  s.spacing = 3;
+  for(const auto& [moved, ok] : {std::pair{0.1, true}, {0.6, true}, {0.9, false}})
+  {
+    s.moved = moved;
+    const auto r = Core::compute(s.job());
+    INFO(moved << ": " << r.status);
+    CHECK((r.intrinsics[0] > 0.f) == ok);
+    CHECK((r.status.find("Warning: only") != std::string::npos) == (moved == 0.6));
+  }
+}
+
+TEST_CASE("Structured light: viewer camera intrinsics of another frame size", "[threedim][structuredlight][viewer]")
+{
+  Scene s;
+  s.cast = [](const Eigen::Vector3d& o, const Eigen::Vector3d& d) { return toWall(o, d, -2.5); };
+  const auto job = s.job();
+  auto with = [&](double scaleX, double scaleY) {
+    auto j = job;
+    j.mode = Core::ViewerCamera;
+    j.cameraIntrinsics
+        = {float(s.f), float(s.f), float((CW * scaleX - 1.) * 0.5), float((CH * scaleY - 1.) * 0.5)};
+    return Core::compute(std::move(j));
+  };
+  for(double ratio : {0.5, 1.25, 1.5, 2.})
+  {
+    const auto r = with(ratio, ratio);
+    INFO(ratio << ": " << r.status);
+    CHECK_FALSE(r.ok);
+    CHECK(r.status.find("400 x 240") != std::string::npos);
+  }
+  const auto shifted = with(1.3, 1.);
+  INFO(shifted.status);
+  CHECK(shifted.ok);
+  CHECK(shifted.status.find("Warning: the camera's optical centre") != std::string::npos);
+  const auto good = with(1.05, 0.95);
+  CHECK(good.ok);
+  CHECK(good.status.find("Warning") == std::string::npos);
+}
+
+TEST_CASE("Structured light: pixels past the lens model are left out", "[threedim][structuredlight][viewer]")
+{
+  Scene s;
+  s.cast = [](const Eigen::Vector3d& o, const Eigen::Vector3d& d) { return toWall(o, d, -1.); };
+  s.camera = {0., 0., 0.6};
+  s.proj.fx = s.proj.fy = 100.;
+  auto j = s.job();
+  j.mode = Core::ViewerCamera;
+  j.lens.model = Threedim::CameraLens::Distorted;
+  j.lens.k = {-0.5, 0., 0., 0., 0.};
+  const auto r = Core::compute(std::move(j));
+  INFO(r.status);
+  REQUIRE(r.ok);
+  CHECK(r.status.find("outside what the lens model covers") != std::string::npos);
+}
+
+TEST_CASE("Saving a result again drops what it no longer has", "[threedim][structuredlight][files]")
+{
+  Core::Result r;
+  r.ok = true;
+  r.width = r.height = 4;
+  r.xyz.assign(4 * 4 * 4, 1.f);
+  r.lum.assign(4 * 4 * 4, 0.5f);
+  r.black.assign(4 * 4 * 4, 0.1f);
+  r.cameraIntrinsics = {100.f, 100.f, 50.f, 40.f};
+  r.camWidth = 100;
+  r.camHeight = 80;
+  r.planes = {{0.f, 0.f, 1.f, 2.f}};
+  QTemporaryDir dir;
+  const QString path = dir.filePath("room");
+  REQUIRE(Core::saveFile(path, r));
+  auto back = Core::loadFile(path);
+  CHECK(back.planes.size() == 1);
+  CHECK(back.cameraIntrinsics[0] == 100.f);
+  CHECK_FALSE(back.lum.empty());
+
+  r.planes.clear();
+  r.lum.clear();
+  r.black.clear();
+  r.cameraIntrinsics = {};
+  REQUIRE(Core::saveFile(path, r));
+  back = Core::loadFile(path);
+  CHECK(back.ok);
+  CHECK(back.planes.empty());
+  CHECK(back.cameraIntrinsics[0] == 0.f);
+  QFile json{path + ".json"};
+  REQUIRE(json.open(QIODevice::ReadOnly));
+  CHECK_FALSE(json.readAll().contains("\"photometric\""));
 }

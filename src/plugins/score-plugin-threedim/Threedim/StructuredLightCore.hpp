@@ -138,6 +138,9 @@ struct StructuredLightCore
     CameraLens lens;
     int mode{};
     float minSignal{}, depthJump{}, ransac{}, planeThreshold{0.02f};
+    //! Standard deviation of a pixel's depth over the position frames, in m,
+    //! above which it is left out: up to 3 m, growing with z^2 past that.
+    float maxDepthNoise{0.02f};
     int intrinsicsMode{};
     bool lockK{};
     std::array<float, 4> lockedK{};
