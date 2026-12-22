@@ -50,6 +50,7 @@
 #include <Scenario/Process/ScenarioPresenter.hpp>
 #include <Scenario/Process/Algorithms/Accessors.hpp>
 #include <Scenario/Document/TimeSync/TimeSyncModel.hpp>
+#include <QScreen>
 #include <QCursor>
 
 #include <Dataflow/Commands/EditConnection.hpp>
@@ -876,6 +877,10 @@ TEST_CASE(
     const bool initial = settings.hoverProbes();
     settings.setHoverProbes(true);
 
+    // A click on the preview keeps it open: not with the pointer resting there
+    QCursor::setPos(QGuiApplication::primaryScreen()->geometry().bottomRight());
+    run_events_for(50);
+
     auto probes = [&] {
       int n = 0;
       for(auto* item : scene.items())
@@ -1432,8 +1437,12 @@ TEST_CASE(
     REQUIRE(visible.width() > 100);
     const QPointF local{
         visible.left() + visible.width() * 0.4, visible.top() + visible.height() * 0.6};
-    QCursor::setPos(gv.viewport()->mapToGlobal(gv.mapFromScene(sv->mapToScene(local))));
+    const QPoint at = gv.viewport()->mapToGlobal(gv.mapFromScene(sv->mapToScene(local)));
+    QCursor::setPos(at);
     run_events_for(100);
+    // As macOS does without the Accessibility permission, for instance over SSH
+    if((QCursor::pos() - at).manhattanLength() > 2)
+      SKIP("The system does not let this program move the pointer");
     // Where the mouse is, on a whole pixel
     const auto expected = sv->presenter()->toScenarioPoint(
         sv->mapFromScene(gv.mapToScene(gv.viewport()->mapFromGlobal(QCursor::pos()))));
