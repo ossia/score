@@ -23,6 +23,7 @@ void PatternCapture::reset() noexcept
 {
   m_w = m_h = 0;
   m_hasPrevious = false;
+  m_unchanged = 0;
   m_lastSerial = 0;
   m_lastAt = -1e300;
   m_state = State::Done;
@@ -155,12 +156,21 @@ PatternCapture::State PatternCapture::feed(double now, const CameraFrame& f)
   {
     const bool stale = m_opt.requireChange && m_hasPrevious && sig == m_previous;
     const bool bright = !darker(f);
-    if(stale || bright)
+    const double waited = now - m_waitFrom;
+    if(stale && !bright && m_unchanged < m_opt.unchanged
+       && waited > std::min(m_opt.unchangedMs, 0.5 * m_opt.timeoutMs))
+      m_unchanged++;
+    else if(stale || bright)
     {
-      if(now - m_waitFrom > m_opt.timeoutMs)
+      if(waited > m_opt.timeoutMs)
+      {
         m_state = State::Unchanged;
+        m_unchanged = 0;
+      }
       return m_state;
     }
+    else
+      m_unchanged = 0;
     m_latency = now - m_shownAt;
   }
 

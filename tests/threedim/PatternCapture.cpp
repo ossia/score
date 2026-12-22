@@ -172,6 +172,40 @@ TEST_CASE("Frames that never change time out as unchanged, not as missing", "[th
   CHECK(c.state() == State::Unchanged);
 }
 
+TEST_CASE("Some patterns in a row may look the same to the camera", "[threedim][capture]")
+{
+  PatternCapture c;
+  c.reset();
+  PatternCapture::Options o;
+  o.settleMs = 0.;
+  o.timeoutMs = 5000.;
+  o.requireChange = true;
+  o.unchanged = 2;
+  auto a = uniform(4, 4, 0.5f), b = uniform(4, 4, 0.1f);
+  double t = 0.;
+  auto pattern = [&](std::vector<float>& f) {
+    c.begin(t, o);
+    const double from = t;
+    for(; c.state() < State::Done; t += 16.7)
+      c.feed(t, {f.data(), 4, 4});
+    return t - from;
+  };
+  CHECK(pattern(a) < 100.);
+  CHECK(pattern(a) < 1500.);
+  REQUIRE(c.state() == State::Done);
+  pattern(a);
+  REQUIRE(c.state() == State::Done);
+  pattern(b);
+  REQUIRE(c.state() == State::Done);
+  for(int i = 0; i < 2; i++)
+  {
+    pattern(b);
+    REQUIRE(c.state() == State::Done);
+  }
+  pattern(b);
+  CHECK(c.state() == State::Unchanged);
+}
+
 TEST_CASE("A capture can leave the first changed frame out of the average", "[threedim][capture]")
 {
   PatternCapture c;

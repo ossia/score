@@ -192,6 +192,23 @@ TEST_CASE("A projector the camera does not see fails alone", "[threedim][structu
   CHECK(session.status().find("P2: Failed") != std::string::npos);
 }
 
+TEST_CASE("A camera without noise that sees a part of the projector is not frozen", "[threedim][structuredlight]")
+{
+  Bench b{1};
+  b.map();
+  for(int& q : b.seen[0])
+    if(q % PW >= 60)
+      q = -1;
+  StructuredLightSession session;
+  auto s = b.settings();
+  double now = 0.;
+  StructuredLightSession::Events ev;
+  REQUIRE(session.start(s, {}, now, ev));
+  run(session, s, b, now);
+  INFO(session.status());
+  CHECK(session.status().find("stopped changing") == std::string::npos);
+}
+
 TEST_CASE("Captures are linearised with the camera gamma before decoding", "[threedim][structuredlight]")
 {
   auto phaseError = [](float cameraGamma) {

@@ -426,6 +426,7 @@ void StructuredLightSession::beginPattern(const Settings& s, double now, Events&
   o.discard = m_k == 1 ? 1 : 0;
   o.timeoutMs = std::max(s.timeoutMs, 2. * m_latency + s.settleMs);
   o.requireChange = (m_projector > 0 || m_k > 0) && m_k < m_seq.count();
+  o.unchanged = m_k > 1 ? 2 : 0;
   o.darkerThan = m_k == 1 && !m_white.empty() ? &m_white : nullptr;
   o.linearise = &m_linear;
   o.rgb = m_k <= 1 || m_k >= m_seq.count();

@@ -32,6 +32,10 @@ public:
     double repeatMs{200.};
     //! The first frame must differ from the last one of the previous pattern.
     bool requireChange{};
+    //! With requireChange, how many patterns in a row may leave the image as it
+    //! was: each is taken after unchangedMs.
+    int unchanged{};
+    double unchangedMs{1000.};
     //! The first frame must be darker than this luminance (a previous
     //! capture's) on its bright pixels, those above the middle of its range:
     //! under `darker` times their mean.
@@ -101,6 +105,7 @@ private:
   bool m_accepted{};
   bool m_sawFrame{};
   bool m_hasPrevious{};
+  int m_unchanged{};
   uint64_t m_previous{}, m_last{};
   std::vector<float> m_lum, m_rgb;
   std::vector<uint8_t> m_clipped;
