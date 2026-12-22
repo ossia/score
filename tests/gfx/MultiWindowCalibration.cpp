@@ -1038,7 +1038,7 @@ TEST_CASE(
     img->rgba[i + 2] = 0;
 
   Frame cal;
-  bool ok2{};
+  bool ok2{}, held{}, freed{};
   Outcome o;
   run_in_gui_app([&](const score::GUIApplicationContext&) {
     MultiWindowRig rig;
@@ -1052,12 +1052,18 @@ TEST_CASE(
     o.backend = rig.backend();
     rig.node->setCalibration({img});
     ok2 = grab(rig, cal);
+    held = rig.node->rendererState(0).calibration;
+    rig.node->clearCalibration();
+    rig.render(2);
+    freed = !rig.node->rendererState(0).calibration;
   });
   if(o.skipped)
     SKIP(o.backend << ": " << o.skipReason);
   REQUIRE(o.error.empty());
   INFO("backend: " << o.backend);
   REQUIRE(ok2);
+  CHECK(held);
+  CHECK(freed);
   CHECK(cal.px(cal.width / 2, cal.height / 2) == std::array<int, 3>{255, 255, 0});
   CHECK(cal.px(2, 2) == std::array<int, 3>{255, 255, 0});
 }

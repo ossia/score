@@ -1036,6 +1036,13 @@ public:
     m_initialized = true;
   }
 
+  void releaseCalibrations()
+  {
+    for(auto& pw : m_perWindow)
+      if(pw.calTexture || pw.calUBO)
+        releaseCalibration(pw);
+  }
+
   static QSize mapSize(const std::shared_ptr<const MapTexels>& img) noexcept
   {
     return img ? QSize{img->width, img->height} : QSize{1, 1};
@@ -2566,6 +2573,9 @@ void MultiWindowNode::render()
   if(!rl || (sceneless && !m_calibrating))
   {
     // No active render graph — just clear every live window to black.
+    if(sceneless && !this->renderedNodes.empty())
+      if(auto r = dynamic_cast<MultiWindowRenderer*>(this->renderedNodes.begin()->second))
+        r->releaseCalibrations();
     renderBlack();
     return;
   }
