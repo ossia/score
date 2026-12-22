@@ -7,6 +7,9 @@
 #include <Crousti/GfxNode.hpp>
 #include <Crousti/ProcessModel.hpp>
 
+#include <Gfx/Graph/VideoNode.hpp>
+#include <Video/ExternalInput.hpp>
+
 #include <halp/controls.hpp>
 #include <halp/meta.hpp>
 #include <halp/texture.hpp>
@@ -14,6 +17,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
+
+extern "C"
+{
+#include <libavutil/frame.h>
+#include <libavutil/pixfmt.h>
+}
 
 #include <cstring>
 #include <vector>
@@ -193,8 +202,54 @@ struct IsfProducer
 {
 };
 
+constexpr int CW = 48, CH = 20;
+struct Camera final : Video::ExternalInput
+{
+  std::vector<uint8_t> bytes = std::vector<uint8_t>(CW * CH * 4, 200);
+  Camera()
+  {
+    width = CW;
+    height = CH;
+    pixel_format = AV_PIX_FMT_RGBA;
+    color_space = AVCOL_SPC_RGB;
+    color_range = AVCOL_RANGE_JPEG;
+    color_primaries = AVCOL_PRI_BT709;
+    color_trc = AVCOL_TRC_BT709;
+    fps = 25.;
+    realTime = true;
+  }
+  bool start() noexcept override { return true; }
+  void stop() noexcept override { }
+  AVFrame* dequeue_frame() noexcept override
+  {
+    auto* f = av_frame_alloc();
+    if(!f)
+      return nullptr;
+    f->format = pixel_format;
+    f->width = width;
+    f->height = height;
+    f->color_range = color_range;
+    f->color_primaries = color_primaries;
+    f->color_trc = color_trc;
+    f->colorspace = color_space;
+    f->data[0] = bytes.data();
+    f->linesize[0] = CW * 4;
+    return f;
+  }
+  void release_frame(AVFrame* frame) noexcept override { av_frame_free(&frame); }
+};
+struct CameraProducer
+{
+};
+
+struct Inlet
+{
+  std::optional<ossia::render_target_spec> settings;
+  int cables{1};
+};
+
 template <typename Producer, typename Consumer = SourceSizeConsumer>
-Result run(score::gfx::GraphicsApi api)
+Result run(score::gfx::GraphicsApi api, const Inlet& inlet = {})
 {
   Result res;
   std::vector<std::unique_ptr<Process::ProcessModel>> models;
@@ -228,10 +283,18 @@ Result run(score::gfx::GraphicsApi api)
       p.wire(p.imageOut(prod, 0), p.node(cons)->input[0]);
     }
     else
-    {
-      const int prod = add.template operator()<Producer>(p);
-      p.wire(p.nodeImageOut(prod, 0), p.node(cons)->input[0]);
-    }
+      for(int i = 0; i < inlet.cables; i++)
+      {
+        int prod = -1;
+        if constexpr(std::is_same_v<Producer, CameraProducer>)
+          prod = p.addNode(std::make_unique<score::gfx::CameraNode>(
+              std::make_shared<Camera>(), QString{}));
+        else
+          prod = add.template operator()<Producer>(p);
+        p.wire(p.nodeImageOut(prod, 0), p.node(cons)->input[0]);
+      }
+    if(inlet.settings)
+      setRenderTargetSpec(*p.node(cons), 0, *inlet.settings);
     const int sink = p.addSink({32, 32});
     p.wire(p.nodeImageOut(cons, 0), p.sinkInput(sink));
     if(!p.create(api))
@@ -331,6 +394,76 @@ TEST_CASE(
   const auto api = GENERATE(from_range(platform_backends()));
   CAPTURE(backend_name(api));
   const auto r = run<SinkSizedByteProducer>(api);
+  SRC_REQUIRE_LIVE(r);
+  CHECK(r.width == 32);
+  CHECK_FALSE(r.resampled);
+}
+
+TEST_CASE(
+    "a dynamic-format input reads a camera at the camera's size",
+    "[gfx][avnd][readback][video]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  const auto r = run<CameraProducer, DynamicConsumer>(api);
+  SRC_REQUIRE_LIVE(r);
+  CHECK(r.width == CW);
+  CHECK(r.height == CH);
+  CHECK_FALSE(r.resampled);
+}
+
+TEST_CASE(
+    "an input says that a camera reaches it resampled", "[gfx][avnd][readback][video]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+
+  // The input is RGBA32F, the camera's frame is not
+  const auto fixed = run<CameraProducer>(api);
+  SRC_REQUIRE_LIVE(fixed);
+  CHECK(fixed.width == 32);
+  CHECK(fixed.resampled);
+
+  Inlet sized;
+  sized.settings.emplace().size = ossia::texture_size{64, 64};
+  const auto dynamic = run<CameraProducer, DynamicConsumer>(api, sized);
+  SRC_REQUIRE_LIVE(dynamic);
+  CHECK(dynamic.width == 64);
+  CHECK(dynamic.resampled);
+
+  sized.settings->size = ossia::texture_size{CW, CH};
+  const auto same = run<CameraProducer, DynamicConsumer>(api, sized);
+  SRC_REQUIRE_LIVE(same);
+  CHECK(same.width == CW);
+  CHECK_FALSE(same.resampled);
+}
+
+TEST_CASE(
+    "settings on the inlet do not hide that its source is resampled",
+    "[gfx][avnd][readback]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  Inlet inlet;
+  auto& s = inlet.settings.emplace();
+  s.size = ossia::texture_size{64, 64};
+  s.format = ossia::texture_format::RGBA32F;
+  s.format_set = true;
+  const auto r = run<FloatProducer>(api, inlet);
+  SRC_REQUIRE_LIVE(r);
+  CHECK(r.width == 64);
+  CHECK(r.resampled);
+}
+
+TEST_CASE(
+    "two cables into an input are drawn together, not resampled",
+    "[gfx][avnd][readback][video]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  Inlet inlet;
+  inlet.cables = 2;
+  const auto r = run<CameraProducer, DynamicConsumer>(api, inlet);
   SRC_REQUIRE_LIVE(r);
   CHECK(r.width == 32);
   CHECK_FALSE(r.resampled);

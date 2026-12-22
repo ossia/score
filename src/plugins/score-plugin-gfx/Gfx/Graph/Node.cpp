@@ -31,6 +31,9 @@ bool ownTextureWanted(const Port& output) noexcept
 {
   if(outputGrabbedBySink(output))
     return true;
+  for(const Edge* e : output.edges)
+    if(e && e->sink && (e->sink->flags & Flag::ReadsOwnTexture) == Flag::ReadsOwnTexture)
+      return true;
   if(const Node* n = output.node; n && !n->previewTaps.empty())
   {
     const auto it = std::find(n->output.begin(), n->output.end(), &output);

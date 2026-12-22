@@ -267,8 +267,9 @@ struct SCORE_PLUGIN_GFX_EXPORT Edge
 SCORE_PLUGIN_GFX_EXPORT bool outputGrabbedBySink(const Port& output) noexcept;
 
 //! Whether something reads `output` through NodeRenderer::ownTextureForOutput:
-//! an input it is grabbed by, or a native preview tap (Gfx::TextureCapture),
-//! which the cabled inputs must not notice.
+//! an input it is grabbed by, one reading it on the CPU (ReadsOwnTexture), or a
+//! native preview tap (Gfx::TextureCapture). The other inputs cabled to the
+//! port must not notice the last two.
 SCORE_PLUGIN_GFX_EXPORT bool ownTextureWanted(const Port& output) noexcept;
 
 /**

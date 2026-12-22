@@ -2523,10 +2523,11 @@ endif()
 
 # A CPU texture input declaring source_size() reads its producer's texture at
 # its own size when the formats match, and reports whether it did.
-if(TARGET score_plugin_avnd)
+if(TARGET score_plugin_avnd AND TARGET score_plugin_media)
   score_add_gfx_plugin_test(crousti_source_size_readback
     SOURCES CroustiSourceSizeReadback.cpp
-    PLUGINS score_plugin_avnd)
+    PLUGINS score_plugin_avnd score_plugin_media
+    LIBS avutil)
 endif()
 
 # A GPU node's save paths and path lists are resolved against the document.

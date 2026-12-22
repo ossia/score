@@ -817,6 +817,13 @@ struct port_to_type_enum
   }
 };
 
+//! A CPU texture input that wants its source at the source's size, or to be told
+//! when it is not: it declares source_size() or `resampled`.
+template <typename Field>
+concept reads_own_texture_port
+    = avnd::cpu_texture_port<Field>
+      && (requires { Field::source_size(); } || requires(Field f) { f.resampled = true; });
+
 // Compile-time port flags derived from a field's declarative metadata.
 // Inspects:
 //   - `texture_target` (texture_kind_of) — non-2D textures bypass the
@@ -845,6 +852,8 @@ constexpr score::gfx::Flag port_flags_for_field() noexcept
     else if constexpr(depth)
       return score::gfx::Flag::SamplableDepth;
   }
+  else if constexpr(reads_own_texture_port<Field>)
+    return score::gfx::Flag::ReadsOwnTexture;
   return score::gfx::Flag{};
 }
 
@@ -1720,6 +1729,27 @@ struct texture_inputs_storage<T>
     return {wired > 0, direct};
   }
 
+  //! The own texture of the only source of a port, null if it has none (a
+  //! shader drawing into the port's target) or if several share the port.
+  static QRhiTexture*
+  onlySourceTexture(score::gfx::RenderList& renderer, const score::gfx::Port& port)
+  {
+    QRhiTexture* tex{};
+    int wired = 0;
+    for(auto* edge : port.edges)
+    {
+      if(!edge || !edge->source || !edge->source->node)
+        continue;
+      auto& rendered = edge->source->node->renderedNodes;
+      auto it = rendered.find(&renderer);
+      if(it == rendered.end() || !it->second)
+        continue;
+      if(wired++ == 0)
+        tex = it->second->ownTextureForOutput(*edge->source);
+    }
+    return wired == 1 ? tex : nullptr;
+  }
+
   static QRhiTexture*
   singleCableTexture(score::gfx::RenderList& renderer, const score::gfx::Port& port)
   {
@@ -2091,7 +2121,16 @@ struct texture_inputs_storage<T>
           QRhiTexture* tex = rt_it->second.texture;
           if constexpr(reads_upstream_directly<F>() || reads_source_size<F>())
           {
-            auto [wired, direct] = upstreamTexture(renderer, self.node(), N, p);
+            // `source`: what the producer has of its own; `direct`: what can be
+            // read of it instead of the target, unless the inlet has settings
+            auto* direct = upstreamTexture(renderer, self.node(), N, p).second;
+            auto* source = direct;
+            if constexpr(reads_own_texture_port<F>)
+            {
+              source = onlySourceTexture(renderer, p);
+              if(!self.node().hasExplicitRenderTargetSpecs(N))
+                direct = source;
+            }
             if(direct && direct->sampleCount() <= 1
                && (direct->flags() & QRhiTexture::UsedAsTransferSource)
                && !(direct->flags()
@@ -2103,8 +2142,8 @@ struct texture_inputs_storage<T>
               else if(direct->format() == gpp::qrhi::textureFormat(field.texture))
                 tex = direct;
             }
-            m_readbackResampled[K] = direct && tex != direct
-                                     && direct->pixelSize() != rt_it->second.texture->pixelSize();
+            m_readbackResampled[K] = source && tex != source
+                                     && source->pixelSize() != rt_it->second.texture->pixelSize();
           }
           if(!tex)
             return;

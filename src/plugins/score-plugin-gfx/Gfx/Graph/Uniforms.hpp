@@ -58,6 +58,11 @@ enum class Flag : uint32_t
   // Image input taking a single cable: the sink reads the upstream's own
   // texture when it publishes one, and its render target otherwise.
   SingleCable      = (1 << 10),
+
+  // Image input reading its only source's own texture on the CPU, at the
+  // source's size (NodeRenderer::ownTextureForOutput), rather than its render
+  // target.
+  ReadsOwnTexture  = (1 << 11),
 };
 
 static constexpr inline Flag operator&(Flag lhs, Flag rhs)
