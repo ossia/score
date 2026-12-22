@@ -799,8 +799,8 @@ public:
     m_noiseTexture->create();
     {
       const auto& noise = blueNoise();
-      QRhiTextureSubresourceUploadDescription sub{
-          noise.data(), quint32(noise.size() * sizeof(float))};
+      const QRhiTextureSubresourceUploadDescription sub(
+          noise.data(), int(noise.size() * sizeof(float)));
       res.uploadTexture(m_noiseTexture, QRhiTextureUploadDescription{{0, 0, sub}});
     }
 
@@ -2261,11 +2261,13 @@ void MultiWindowNode::render()
     auto cb = wo.swapChain->currentFrameCommandBuffer();
     if(profiler)
     {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
       if(const double sec = cb->lastCompletedGpuTime(); sec > 0.)
       {
         stageGpuS += sec;
         stageGpu = true;
       }
+#endif
     }
     {
       SwapChainFrameGuard guard{*rhi, *wo.swapChain};
