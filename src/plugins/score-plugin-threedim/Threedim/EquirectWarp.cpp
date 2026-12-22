@@ -55,6 +55,33 @@ EquirectWarp equirectWarp(
     return true;
   };
 
+  auto turn = [&](const auto& loop) {
+    double sum = 0., first = 0., prev = 0.;
+    int seen = 0;
+    for(std::size_t i : loop)
+      if(double lon; longitude(i, lon))
+      {
+        if(seen++ == 0)
+          first = lon;
+        else
+          sum += std::remainder(lon - prev, 2. * M_PI);
+        prev = lon;
+      }
+    return seen > 2 ? std::abs(sum + std::remainder(first - prev, 2. * M_PI)) : 0.;
+  };
+  // A pole inside the lit area is inside one of its cells; one in a hole of it
+  // shows in the turn around the border.
+  for(int y = 0; y + 1 < height && !w.enclosesPole; y++)
+    for(int x = 0; x + 1 < width && !w.enclosesPole; x++)
+    {
+      const std::size_t i = std::size_t(y) * width + x;
+      const std::array<std::size_t, 4> cell{i, i + 1, i + width + 1, i + width};
+      double lon;
+      w.enclosesPole = std::all_of(cell.begin(), cell.end(), [&](std::size_t k) {
+        return longitude(k, lon);
+      }) && turn(cell) > M_PI;
+    }
+
   int x0 = width, y0 = height, x1 = -1, y1 = -1;
   for(int y = 0; y < height; y++)
     for(int x = 0; x < width; x++)
@@ -65,7 +92,7 @@ EquirectWarp equirectWarp(
         y0 = std::min(y0, y);
         y1 = std::max(y1, y);
       }
-  if(x1 > x0 && y1 > y0)
+  if(x1 > x0 && y1 > y0 && !w.enclosesPole)
   {
     std::vector<std::size_t> ring;
     for(int x = x0; x <= x1; x++)
@@ -76,21 +103,7 @@ EquirectWarp equirectWarp(
       ring.push_back(std::size_t(y1) * width + x);
     for(int y = y1 - 1; y > y0; y--)
       ring.push_back(std::size_t(y) * width + x0);
-    double turn = 0., first = 0., prev = 0.;
-    bool any = false;
-    for(std::size_t i : ring)
-      if(double lon; longitude(i, lon))
-      {
-        if(!any)
-          first = lon;
-        else
-          turn += std::remainder(lon - prev, 2. * M_PI);
-        prev = lon;
-        any = true;
-      }
-    if(any)
-      turn += std::remainder(first - prev, 2. * M_PI);
-    w.enclosesPole = std::abs(turn) > M_PI;
+    w.enclosesPole = turn(ring) > M_PI;
   }
 
   double s = 0., c = 0.;
@@ -132,6 +145,8 @@ bool savePointsMap(
       *error = QStringLiteral("empty points map");
     return false;
   }
+  if(!parseJsonFile(base + QStringLiteral(".json"), error))
+    return false;
   score::gfx::FloatImage xyz, valid;
   xyz.width = valid.width = width;
   xyz.height = valid.height = height;
@@ -174,6 +189,8 @@ bool saveEquirectWarp(const QString& base, const EquirectWarp& w, QString* error
                    .arg(base);
     return false;
   }
+  if(!parseJsonFile(base + QStringLiteral(".json"), error))
+    return false;
   score::gfx::FloatImage uv;
   uv.width = w.width;
   uv.height = w.height;

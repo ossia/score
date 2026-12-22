@@ -2,6 +2,7 @@
 #include <Gfx/Graph/FloatImageIO.hpp>
 #include <Threedim/EquirectWarp.hpp>
 
+#include <QDir>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -194,4 +195,32 @@ TEST_CASE("A warp is not listed in a broken or missing calibration", "[threedim]
   QFile f{base + ".json"};
   REQUIRE(f.open(QIODevice::ReadOnly));
   CHECK(f.readAll() == "{ \"files\": [");
+}
+
+TEST_CASE("A pole in a sparse map is seen", "[threedim][calibration][warp]")
+{
+  const int n = 41;
+  auto m = floorMap(n, -1.f);
+  for(int j = 0; j < n; j++)
+    for(int i = 0; i < n; i++)
+      if(std::hypot(i - 19.5, j - 20.5) > 10. && !(i == 0 && j == 0) && !(i == n - 1 && j == n - 1))
+        m[(j * n + i) * 4 + 3] = 0.f;
+  CHECK(equirectWarp(m, n, n).enclosesPole);
+  for(int j = 0; j < n; j++)
+    for(int i = 0; i < n; i++)
+      m[(j * n + i) * 4] += 3.f;
+  CHECK_FALSE(equirectWarp(m, n, n).enclosesPole);
+}
+
+TEST_CASE("Maps refused by their calibration are not left on disk", "[threedim][calibration][warp]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString base = dir.filePath("nowhere");
+  const auto w = equirectWarp(dirs({{0, 0, -1, 1}, {1, 0, 0, 1}}), 2, 1);
+  QString err;
+  CHECK_FALSE(saveEquirectWarp(base, w, &err));
+  CHECK_FALSE(err.isEmpty());
+  CHECK_FALSE(savePointsMap(base, {1, 2, 3, 1}, 1, 1, &err));
+  CHECK(QDir{dir.path()}.isEmpty());
 }
