@@ -387,8 +387,8 @@ inline bool numWorkGroupsFromDispatchArgs(GraphicsApi api) noexcept
  *     Vertex shader error: View Index input is only supported in VS and PS
  *     6.1 or higher.
  *
- * The same holds wherever QRhi reports no MultiView at all, e.g. OpenGL
- * without GL_OVR_multiview2 (Mesa's Intel driver): the baked GLSL requires the
+ * The same holds wherever QRhi reports no MultiView at all, whatever the shader
+ * compiler accepts (openGLCompilesMultiviewShaders()): the baked GLSL requires the
  * extension and the driver refuses it.
  *
  * ShaderCache answers this by rewriting gl_ViewIndex to the VIEWINDEX uniform,
