@@ -170,7 +170,8 @@ Fitted fitPlanes(const std::vector<Sample>& samples, double thr, int maxPlanes)
     }
     std::size_t bestScore = 0;
     Mat3 bestModel = Mat3::Identity();
-    for(int it = 0; it < 1500; it++)
+    int iterations = 1500;
+    for(int it = 0; it < iterations; it++)
     {
       std::vector<int> four;
       while(four.size() < 4)
@@ -184,6 +185,9 @@ Fitted fitPlanes(const std::vector<Sample>& samples, double thr, int maxPlanes)
       {
         bestScore = score;
         bestModel = Hm;
+        const double all = std::pow(double(score) / double(scoring.size()), 4.);
+        const double need = all < 1. ? std::log(1e-6) / std::log1p(-all) : 0.;
+        iterations = int(std::clamp(need, 200., double(iterations)));
       }
     }
     std::vector<int> best;
@@ -223,6 +227,67 @@ Fitted fitPlanes(const std::vector<Sample>& samples, double thr, int maxPlanes)
     remaining = std::move(rest);
   }
   return res;
+}
+}
+
+namespace
+{
+//! Puts the measurement back where it is off its model along with most of its
+//! neighbourhood, and clears the unmeasured pixels nearest to such a place.
+std::size_t keepUnexplained(
+    const std::vector<float>& measured, const std::vector<uint8_t>& state, int W, int H,
+    std::vector<float>& directions)
+{
+  constexpr int reach = 2;
+  const std::size_t n = state.size();
+  // 0 not reached, 1 the model, 2 the measurement.
+  std::vector<uint8_t> source(n, 0);
+  std::vector<std::size_t> front, next;
+  std::size_t kept = 0;
+  for(int y = 0; y < H; y++)
+    for(int x = 0; x < W; x++)
+    {
+      const std::size_t i = std::size_t(y) * W + x;
+      if(state[i] == 0)
+        continue;
+      int off = 0, seen = 0;
+      if(state[i] == 2)
+        for(int ny = std::max(0, y - reach); ny <= std::min(H - 1, y + reach); ny++)
+          for(int nx = std::max(0, x - reach); nx <= std::min(W - 1, x + reach); nx++)
+          {
+            const auto s = state[std::size_t(ny) * W + nx];
+            seen += s != 0;
+            off += s == 2;
+          }
+      source[i] = seen > 1 && off * 2 > seen ? 2 : 1;
+      front.push_back(i);
+      if(source[i] == 2)
+      {
+        std::copy_n(&measured[i * 4], 4, &directions[i * 4]);
+        kept++;
+      }
+    }
+  while(kept > 0 && !front.empty())
+  {
+    next.clear();
+    for(std::size_t i : front)
+    {
+      const int x = int(i % W), y = int(i / W);
+      for(int ny = std::max(0, y - 1); ny <= std::min(H - 1, y + 1); ny++)
+        for(int nx = std::max(0, x - 1); nx <= std::min(W - 1, x + 1); nx++)
+        {
+          const std::size_t k = std::size_t(ny) * W + nx;
+          if(source[k])
+            continue;
+          source[k] = source[i];
+          if(source[k] == 2)
+            std::fill_n(&directions[k * 4], 4, 0.f);
+          next.push_back(k);
+        }
+    }
+    front.swap(next);
+  }
+  return kept;
 }
 }
 
@@ -322,6 +387,8 @@ PlaneCompletion completeFromPlanes(
 
   out.directions.assign(n * 4, 0.f);
   std::size_t total = 0, explained = 0;
+  // 0 not measured, 1 explained by its model, 2 not.
+  std::vector<uint8_t> state(n, 0);
   for(int y = 0; y < H; y++)
     for(int x = 0; x < W; x++)
     {
@@ -337,13 +404,17 @@ PlaneCompletion completeFromPlanes(
       if(Vec3 d; measured(i, d))
       {
         total++;
-        explained += std::acos(std::min(1., std::abs(q.dot(d)))) < 2. * thr;
+        const bool fits = std::acos(std::min(1., std::abs(q.dot(d)))) < 2. * thr;
+        explained += fits;
+        state[i] = fits ? 1 : 2;
       }
     }
   out.explained = total ? double(explained) / double(total) : 0.;
   out.status = std::to_string(models.size()) + " plane(s), "
                + std::to_string(int(std::lround(100. * out.explained)))
                + "% of the measured pixels explained";
+  if(const auto kept = keepUnexplained(dir, state, W, H, out.directions); kept > 0)
+    out.status += ", " + std::to_string(kept) + " kept as measured (another surface)";
   out.ok = out.explained >= 0.8;
   if(!out.ok)
     out.status += ": not flat surfaces, the measured map is kept";

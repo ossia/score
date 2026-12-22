@@ -804,7 +804,7 @@ score_add_test(test_threedim_equirect_warp
 threedim_test_includes(test_threedim_equirect_warp)
 
 # Viewer-camera direction maps completed from their flat surfaces (holes,
-# noise and the room corner), as the CAVE's hfill / hcorner scripts did.
+# noise and the room corner).
 score_add_test(test_threedim_plane_completion
   SOURCES PlaneCompletion.cpp "${THREEDIM_DIR}/PlaneCompletion.cpp"
   PLUGINS score_plugin_gfx)

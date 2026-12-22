@@ -13,9 +13,11 @@ namespace Threedim
 //! one after the other on what the previous ones left. With two, the map is
 //! split along the image of the room corner, the fixed line of H2^-1 H1, and
 //! each side takes its plane's model; the side assignment is the one that
-//! more measured pixels agree with. Every pixel then comes from a model: the
+//! more measured pixels agree with. The pixels then come from a model: the
 //! holes the camera did not see are filled and the measurement noise is gone.
-//! At most two planes are fitted. ok only when the models explain at least
+//! At most two planes are fitted: where the model misses the measurement over
+//! an area rather than on lone pixels (a third surface), the measurement stays,
+//! and the holes nearest to it stay holes. ok only when the models explain at least
 //! 80 % of the measured pixels: else the map is not of flat surfaces and the
 //! measurement is to be kept as it is.
 struct PlaneCompletion
@@ -23,7 +25,7 @@ struct PlaneCompletion
   bool ok{};
   std::string status;
   int width{}, height{};
-  //! RGBA per pixel, unit direction, w = 1.
+  //! RGBA per pixel, unit direction, w = 0 in the holes left.
   std::vector<float> directions;
   //! Per plane: the homography (row major), its inliers among the samples and
   //! their median angular error.

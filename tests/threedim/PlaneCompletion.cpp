@@ -190,3 +190,69 @@ TEST_CASE("Plane completion at 3840x2160", "[.][bench][threedim][planes]")
   WARN("3840x2160: " << s << " s, " << r.homographies.size() << " planes");
   CHECK(r.homographies.size() == 2);
 }
+
+TEST_CASE("Plane completion keeps the measurement of a third surface", "[threedim][calibration][planes]")
+{
+  // Towards the corner of two walls, x = -2 and z = -2, over the floor.
+  const Eigen::Vector3d C(0.3, 0.3, 0.2);
+  const Eigen::Vector3d fwd = Eigen::Vector3d(-1., -0.27, -1.).normalized();
+  const Eigen::Vector3d right = fwd.cross(Eigen::Vector3d::UnitY()).normalized();
+  const Eigen::Vector3d up = right.cross(fwd);
+  std::vector<float> t(std::size_t(W) * H * 4);
+  std::vector<uint8_t> floor(std::size_t(W) * H);
+  for(int y = 0; y < H; y++)
+    for(int x = 0; x < W; x++)
+    {
+      const std::size_t i = std::size_t(y) * W + x;
+      const Eigen::Vector3d r = fwd + right * ((x + 0.5 - W / 2.) / 140.) - up * ((y + 0.5 - H / 2.) / 140.);
+      double best = 1e9;
+      for(const auto& [axis, at] : {std::pair{0, -2.}, {2, -2.}, {1, -1.2}})
+        if(const double d = (at - C[axis]) / r[axis]; r[axis] < 0. && d < best)
+        {
+          best = d;
+          floor[i] = axis == 1;
+        }
+      const Eigen::Vector3d p = (C + best * r).normalized();
+      for(int c = 0; c < 3; c++)
+        t[i * 4 + c] = float(p[c]);
+      t[i * 4 + 3] = 1.f;
+    }
+  auto m = t;
+  std::mt19937 rng{3};
+  std::normal_distribution<double> noise(0., 1. / 60. * M_PI / 180.);
+  for(std::size_t i = 0; i < m.size(); i += 4)
+    for(int c = 0; c < 3; c++)
+      m[i + c] += float(noise(rng));
+  const double share = double(std::count(floor.begin(), floor.end(), 1)) / double(floor.size());
+  const auto r = completeFromPlanes(m, W, H);
+  INFO(r.status << ", floor " << share);
+  REQUIRE(share > 0.05);
+  REQUIRE(r.ok);
+  int off = 0;
+  for(std::size_t i = 0; i < std::size_t(W) * H; i++)
+    off += arcmin(&r.directions[i * 4], &t[i * 4]) > 30.;
+  CHECK(off == 0);
+
+  // What was not measured of the floor is not taken from a wall.
+  std::vector<uint8_t> hole(floor.size(), 0);
+  for(int y = H - 6; y < H; y++)
+    for(int x = 0; x < W; x++)
+      if(const std::size_t i = std::size_t(y) * W + x; floor[i])
+      {
+        m[i * 4 + 3] = 0.f;
+        hole[i] = 1;
+      }
+  const auto h = completeFromPlanes(m, W, H);
+  REQUIRE(h.ok);
+  int wrong = 0, left = 0;
+  for(std::size_t i = 0; i < hole.size(); i++)
+    if(hole[i])
+    {
+      const bool filled = h.directions[i * 4 + 3] > 0.5f;
+      left += !filled;
+      wrong += filled && arcmin(&h.directions[i * 4], &t[i * 4]) > 60.;
+    }
+  INFO("left " << left << " wrong " << wrong);
+  CHECK(left > 100);
+  CHECK(wrong < left / 20);
+}
