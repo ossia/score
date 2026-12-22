@@ -90,6 +90,7 @@ const StructuredLightSession::Display& StructuredLightSession::image(int p) cons
 void StructuredLightSession::showPattern(int k, float level)
 {
   if(m_shown == k && m_shownLevel == level && !m_images[m_projector].idle
+     && m_images[m_projector].projector == m_projector
      && m_images[m_projector].width == m_seq.width
      && m_images[m_projector].height == m_seq.height)
     return;

@@ -261,6 +261,46 @@ TEST_CASE("A camera without noise that sees a part of the projector is not froze
   CHECK(session.status().find("stopped changing") == std::string::npos);
 }
 
+TEST_CASE("Projectors that fail one after the other do not hide the next one", "[threedim][structuredlight]")
+{
+  Bench b{4};
+  b.hidden = {1, 2};
+  StructuredLightSession session;
+  auto s = b.settings();
+  s.timeoutMs = 300.;
+  double now = 0.;
+  StructuredLightSession::Events ev;
+  REQUIRE(session.start(s, {}, now, ev));
+  REQUIRE(run(session, s, b, now).done);
+  const auto& r = session.results();
+  REQUIRE(r.size() == 4);
+  CHECK(r[0]->ok);
+  CHECK_FALSE(r[1]->ok);
+  CHECK_FALSE(r[2]->ok);
+  CHECK(r[3]->ok);
+}
+
+TEST_CASE("A run restarted within a tick shows its first projector", "[threedim][structuredlight]")
+{
+  Bench b{2};
+  StructuredLightSession session;
+  const auto s = b.settings();
+  double now = 0.;
+  StructuredLightSession::Events ev;
+  REQUIRE(session.start(s, {}, now, ev));
+  for(int i = 0; i < 20000 && session.projector() == 0; i++)
+  {
+    StructuredLightSession::Frame f;
+    f.camera = {b.capture(session, now), CW, CH};
+    session.tick(s, now += 16.7, f, ev);
+  }
+  REQUIRE(session.projector() == 1);
+  session.abort(s, ev);
+  REQUIRE(session.start(s, {}, now, ev));
+  CHECK(session.image(0).projector == 0);
+  CHECK(session.image(1).projector == -1);
+}
+
 TEST_CASE("Captures are linearised with the camera gamma before decoding", "[threedim][structuredlight]")
 {
   auto phaseError = [](float cameraGamma) {
