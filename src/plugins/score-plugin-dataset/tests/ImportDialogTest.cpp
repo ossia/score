@@ -12,7 +12,9 @@
 #include <QUrl>
 #include <QComboBox>
 #include <QDir>
+#include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QPushButton>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -24,6 +26,7 @@
 #include <Dataset/Model.hpp>
 #include <Dataset/Reader.hpp>
 #include <Dataset/Readers/CSVReader.hpp>
+#include <Dataset/RowRangeEdit.hpp>
 #include <Dataset/Segmented.hpp>
 #include <Dataset/Settings/Model.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -480,5 +483,213 @@ TEST_CASE("Dataset drop: a file over the memory budget, at a rate, lasts its row
     REQUIRE(drops.size() == 1);
     REQUIRE(drops[0].duration);
     CHECK(*drops[0].duration == TimeVal::fromMsecs(400'000.));
+  });
+}
+
+// The rows chosen are those imported, whatever the dialog reads again
+// meanwhile, and up to the end can be asked again.
+TEST_CASE("Dataset import dialog: the rows chosen stay chosen", "[dataset][import][range]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    // The first rows long, the others short: estimated from its first ones,
+    // the file has far fewer rows
+    QByteArray csv = "time,x\n";
+    for(int i = 0; i < 64; i++)
+      csv += QByteArray::number(i) + "," + QByteArray(600, '1').prepend("0.") + "\n";
+    for(int i = 64; i < 20000; i++)
+      csv += QByteArray::number(i) + ",1\n";
+    const QString file = dir.path() + "/uneven.csv";
+    score::test::write_file(file, csv);
+    CSVReader reader;
+    ImportDialog d{reader, file, false};
+    d.show();
+    REQUIRE(waitFor([&] { return d.ready() && !d.busy(); }));
+    auto* from = d.findChild<QSpinBox*>("rowFrom");
+    auto* to = d.findChild<QSpinBox*>("rowTo");
+    auto* unit = d.findChild<QComboBox*>("timeUnit");
+    REQUIRE(from);
+    REQUIRE(to);
+    REQUIRE(unit);
+    REQUIRE(to->value() == 20000);
+    to->setValue(12000);
+    from->setValue(11000);
+    REQUIRE(d.rowRange() == RowRange{10999, 11999});
+    unit->setCurrentIndex(unit->findData(int(TimeUnit::Milliseconds)));
+    REQUIRE(d.busy());
+    CHECK(d.rowRange() == RowRange{10999, 11999});
+    REQUIRE(waitFor([&] { return !d.busy(); }));
+    CHECK(d.rowRange() == RowRange{10999, 11999});
+    CHECK(from->value() == 11000);
+    CHECK(to->value() == 12000);
+    d.close();
+  });
+}
+
+TEST_CASE("Dataset row range: the end of an estimated count", "[dataset][import][range]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext&) {
+    RowRangeEdit e;
+    auto* from = e.findChild<QSpinBox*>("rowFrom");
+    auto* to = e.findChild<QSpinBox*>("rowTo");
+    REQUIRE(from);
+    REQUIRE(to);
+    e.setRows(1000, true);
+    CHECK(to->value() == 1000);
+    CHECK(e.value() == RowRange{});
+    to->setValue(10);
+    CHECK(e.value() == RowRange{0, 9});
+    // The count shown is the end, though it is an estimate
+    to->setValue(1000);
+    CHECK(e.value() == RowRange{});
+    // There may be more rows than estimated
+    to->setValue(1200);
+    CHECK(e.value() == RowRange{0, 1199});
+    // Counted: fewer, all of them
+    e.setRows(1100, false);
+    CHECK(to->value() == 1100);
+    CHECK(e.value() == RowRange{});
+  });
+}
+
+TEST_CASE("Dataset import dialog: settings that make nothing are not accepted", "[dataset][import]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const auto file = [&](const char* name, const QByteArray& csv) {
+      const QString f = dir.path() + "/" + name;
+      score::test::write_file(f, csv);
+      return f;
+    };
+    CSVReader reader;
+    {
+      // No column holds numbers: no automation
+      const auto f = file("text.csv", "time,label\n0,a\n1,b\n");
+      ImportDialog d{reader, f, false};
+      d.show();
+      REQUIRE(waitFor([&] { return d.ready() && !d.busy(); }));
+      auto* as = d.findChild<Segmented*>("importAs");
+      auto* ok = d.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+      REQUIRE(as);
+      CHECK(ok->isEnabled());
+      as->button(1)->click();
+      CHECK_FALSE(ok->isEnabled());
+      CHECK(d.whyNotAccepted().contains("number"));
+      as->button(0)->click();
+      CHECK(ok->isEnabled());
+      d.close();
+    }
+    {
+      // A time column of no time: the Dataset could not be read
+      const auto f = file("labels.csv", "label,x\na,1\nb,2\n");
+      ImportDialog d{reader, f, false};
+      d.show();
+      REQUIRE(waitFor([&] { return d.ready() && !d.busy(); }));
+      auto* time = d.findChild<QComboBox*>("timeColumn");
+      auto* ok = d.findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok);
+      REQUIRE(time);
+      CHECK(ok->isEnabled());
+      time->setCurrentIndex(time->findData(0));
+      REQUIRE(waitFor([&] { return !d.busy(); }));
+      CHECK_FALSE(ok->isEnabled());
+      CHECK(d.whyNotAccepted().contains("time"));
+      time->setCurrentIndex(time->findData(-1));
+      REQUIRE(waitFor([&] { return !d.busy(); }));
+      CHECK(ok->isEnabled());
+      d.close();
+    }
+  });
+}
+
+TEST_CASE("Dataset import dialog: the columns counted are the outlets made", "[dataset][import][order]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString f = dir.path() + "/xy.csv";
+    score::test::write_file(f, "time,x,y\n0,1,2\n1,2,3\n2,3,4\n");
+    CSVReader reader;
+    ImportDialog d{reader, f, false};
+    d.show();
+    REQUIRE(waitFor([&] { return d.ready() && !d.busy(); }));
+    auto* order = d.findChild<QComboBox*>("order");
+    auto* columns = d.findChild<QLabel*>("resultColumns");
+    REQUIRE(order);
+    REQUIRE(columns);
+    CHECK(columns->text() == "2");
+    order->setCurrentIndex(order->findData(int(RowOrder::RowNumber)));
+    REQUIRE(waitFor([&] { return !d.busy(); }));
+    Progress p;
+    QString e;
+    const auto t = reader.read(f, readRecipe(d.recipe()), p, e);
+    REQUIRE(t);
+    CHECK(columns->text() == QString::number(t->columns.size()));
+    d.close();
+  });
+}
+
+TEST_CASE("Dataset import dialog: one row lasts no time, the box its default", "[dataset][import][range]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString f = dir.path() + "/xy.csv";
+    score::test::write_file(f, "time,x\n0,1\n1,2\n2,3\n");
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    QString shown;
+    DialogAnswer answer{[&](ImportDialog& d) {
+      d.findChild<QSpinBox*>("rowTo")->setValue(2);
+      d.findChild<QSpinBox*>("rowFrom")->setValue(2);
+      shown = d.findChild<QLabel*>("resultDuration")->text();
+      d.accept();
+    }};
+    const auto drops = datasetDrops(dropsOf(doc->context(), f));
+    REQUIRE(drops.size() == 1);
+    CHECK(!drops[0].duration);
+    CHECK(shown == "Default length");
+  });
+}
+
+// Rows of a file the dialog has not read: the box is still as long as they
+// are, not in proportion to their count.
+TEST_CASE("Dataset drop: the box of some rows is as long as they are", "[dataset][import][range]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    // A second apart, then one an hour later
+    QByteArray csv = "time,x\n";
+    for(int i = 0; i <= 50; i++)
+      csv += QByteArray::number(i) + "," + QByteArray::number(i) + "\n";
+    csv += "3650,1\n";
+    const QString f = dir.path() + "/gap.csv";
+    score::test::write_file(f, csv);
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& settings = ctx.settings<Settings::Model>();
+    const int budget = settings.getMemoryBudget();
+    // Accepted at once, before the rows are read
+    QTimer timer;
+    timer.setInterval(0);
+    bool early = false;
+    QObject::connect(&timer, &QTimer::timeout, [&] {
+      auto* d = qobject_cast<ImportDialog*>(QApplication::activeModalWidget());
+      if(!d || !d->ready())
+        return;
+      timer.stop();
+      early = d->busy();
+      d->findChild<QSpinBox*>("rowTo")->setValue(51);
+      d->accept();
+    });
+    timer.start();
+    const auto drops = datasetDrops(dropsOf(doc->context(), f));
+    settings.setMemoryBudget(budget);
+    REQUIRE(drops.size() == 1);
+    INFO("accepted before the rows were read: " << early);
+    REQUIRE(drops[0].duration);
+    CHECK(*drops[0].duration == TimeVal::fromMsecs(50000.));
   });
 }
