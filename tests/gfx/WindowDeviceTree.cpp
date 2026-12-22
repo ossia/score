@@ -809,6 +809,47 @@ TEST_CASE("A calibration fills only the slots its last run wrote", "[gfx][window
   CHECK(m.compensation == base + ".comp.json");
   CHECK(m.alpha == base + ".alpha.pfm");
 }
+TEST_CASE("The files a map is made of are all watched", "[gfx][window][calibration]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  auto write = [&](const char* name, const QByteArray& bytes) {
+    const QString path = dir.filePath(name);
+    QDir{}.mkpath(QFileInfo{path}.absolutePath());
+    QFile f{path};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(bytes);
+  };
+  write("w.xyz.pfm", "x");
+  write("c.comp.json", R"({"rows":["r0.pfm","r1.pfm","r2.pfm"],"offset":"o.pfm"})");
+  OutputMaps m;
+  m.warp = dir.filePath("w.xyz.pfm");
+  m.compensation = dir.filePath("c.comp.json");
+  auto last = mapsSignature(m);
+  for(const char* f : {"w.valid.pfm", "r0.pfm", "r2.pfm", "o.pfm"})
+  {
+    write(f, "x");
+    INFO(f);
+    CHECK(mapsSignature(m) != last);
+    CHECK(watchedCalibrationFiles({m}).contains(dir.filePath(f)));
+    last = mapsSignature(m);
+  }
+  CHECK(mapsSignature(m) == last);
+
+  // A calibration on a disk that is mounted later.
+  run_in_gui_app([&](const score::GUIApplicationContext&) {
+    int changes = 0;
+    CalibrationWatcher watcher{[&] { changes++; }, 50};
+    const QString file = dir.filePath("disk/cal/room.json");
+    watcher.setFiles({file});
+    CHECK(watcher.watched() == QStringList{QFileInfo{dir.path()}.absoluteFilePath()});
+    write("disk/cal/room.json", "{}");
+    CHECK(pump_until([&] { return changes > 0; }, 5000));
+    watcher.setFiles({file});
+    CHECK(watcher.watched().contains(QFileInfo{file}.absoluteFilePath()));
+  });
+}
+
 TEST_CASE("A map turned off stays off while its calibration is attached", "[gfx][window][calibration]")
 {
   QTemporaryDir dir;

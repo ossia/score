@@ -77,6 +77,10 @@ struct CompensationInfo
   bool mixing{};
 };
 
+//! The rows and the offset `base.comp.json` names, or those of its base name.
+SCORE_PLUGIN_GFX_EXPORT
+QStringList compensationFiles(const QString& path);
+
 //! `base.comp.json` + `base.comp0.pfm`, `base.comp1.pfm`, `base.comp2.pfm`
 //! (RGB rows of M) + `base.compoffset.pfm` (RGB o).
 SCORE_PLUGIN_GFX_EXPORT

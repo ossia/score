@@ -1,6 +1,8 @@
 #pragma once
 #include <Gfx/Graph/FloatImageIO.hpp>
 
+#include <QStringList>
+
 #include <optional>
 #include <vector>
 
@@ -61,7 +63,12 @@ FloatImage loadWarpMap(const QString& path, WarpMapKind kind, QString* error = n
 SCORE_PLUGIN_GFX_EXPORT
 QString mapArchivePath(const QString& spec);
 
-//! Changes when the file of `spec` is modified, re-created or removed.
+//! The other files a map is read from, whether they exist or not: the validity
+//! of a .pfm, the rows and offset of a .comp.json.
+SCORE_PLUGIN_GFX_EXPORT
+QStringList mapCompanionFiles(const QString& spec);
+
+//! Changes when a file `spec` is read from is modified, re-created or removed.
 SCORE_PLUGIN_GFX_EXPORT
 QString mapFileStamp(const QString& spec);
 }

@@ -350,7 +350,7 @@ public:
   }
 
   //! Watches exactly `files`, those that do not exist yet included, through
-  //! their folders.
+  //! their folders, or the nearest one that exists.
   void setFiles(const QStringList& files)
   {
     QStringList want, dirs;
@@ -361,7 +361,14 @@ public:
       const QFileInfo fi{f};
       if(fi.isFile())
         want.push_back(fi.absoluteFilePath());
-      const QString d = fi.absolutePath();
+      QString d = fi.absolutePath();
+      while(!QFileInfo{d}.isDir())
+      {
+        const QString parent = QFileInfo{d}.absolutePath();
+        if(parent == d)
+          break;
+        d = parent;
+      }
       if(QFileInfo{d}.isDir() && !dirs.contains(d))
         dirs.push_back(d);
     }
@@ -397,7 +404,10 @@ inline QStringList watchedCalibrationFiles(const std::vector<OutputMaps>& maps)
   for(const auto& m : maps)
   {
     for(const auto& f : mapFiles(m))
+    {
       out.push_back(score::gfx::mapArchivePath(f));
+      out += score::gfx::mapCompanionFiles(f);
+    }
     if(const QString base = calibrationBase(m.calibration); !base.isEmpty())
     {
       out.push_back(base + QStringLiteral(".json"));

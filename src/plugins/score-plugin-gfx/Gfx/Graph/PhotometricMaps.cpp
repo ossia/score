@@ -297,7 +297,15 @@ bool writeCompensation(
          && f.flush();
 }
 
-CompensationMaps loadCompensation(const QString& path, QString* error)
+namespace
+{
+struct CompensationPaths
+{
+  QStringList rows;
+  QString offset;
+};
+
+CompensationPaths compensationPaths(const QString& path)
 {
   QString base = stripSuffix(
       path, {".comp.json", ".compoffset.pfm", ".comp0.pfm", ".comp1.pfm", ".comp2.pfm", ".json"});
@@ -320,6 +328,20 @@ CompensationMaps loadCompensation(const QString& path, QString* error)
     if(o.contains("offset"))
       offFile = dir + o["offset"].toString();
   }
+  return {rowFiles, offFile};
+}
+}
+
+QStringList compensationFiles(const QString& path)
+{
+  auto [rows, offset] = compensationPaths(path);
+  rows.push_back(offset);
+  return rows;
+}
+
+CompensationMaps loadCompensation(const QString& path, QString* error)
+{
+  const auto [rowFiles, offFile] = compensationPaths(path);
   CompensationMaps m;
   FloatImage off;
   if(QFileInfo::exists(offFile))

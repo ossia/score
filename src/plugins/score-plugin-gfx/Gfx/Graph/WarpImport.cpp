@@ -1,3 +1,4 @@
+#include <Gfx/Graph/PhotometricMaps.hpp>
 #include <Gfx/Graph/WarpImport.hpp>
 
 #include <score/tools/Zip.hpp>
@@ -414,15 +415,30 @@ QString mapArchivePath(const QString& spec)
   return spec;
 }
 
+QStringList mapCompanionFiles(const QString& spec)
+{
+  if(spec.endsWith(QStringLiteral(".pfm"), Qt::CaseInsensitive))
+    return {validMapPath(spec)};
+  if(spec.endsWith(QStringLiteral(".json"), Qt::CaseInsensitive)
+     && !spec.endsWith(QStringLiteral(".response.json"), Qt::CaseInsensitive))
+    return compensationFiles(spec);
+  return {};
+}
+
 QString mapFileStamp(const QString& spec)
 {
   if(spec.isEmpty())
     return {};
-  const QFileInfo fi{mapArchivePath(spec)};
-  return spec + QLatin1Char('|')
-         + (fi.exists() ? QString::number(fi.lastModified().toMSecsSinceEpoch())
-                              + QLatin1Char(':') + QString::number(fi.size())
-                        : QStringLiteral("-"));
+  QString stamp = spec;
+  for(const auto& f : QStringList{mapArchivePath(spec)} + mapCompanionFiles(spec))
+  {
+    const QFileInfo fi{f};
+    stamp += QLatin1Char('|')
+             + (fi.exists() ? QString::number(fi.lastModified().toMSecsSinceEpoch())
+                                  + QLatin1Char(':') + QString::number(fi.size())
+                            : QStringLiteral("-"));
+  }
+  return stamp;
 }
 
 FloatImage loadWarpMap(const QString& spec, WarpMapKind kind, QString* error)

@@ -1,5 +1,6 @@
 #include <Gfx/Graph/FloatImageIO.hpp>
 
+#include <QDebug>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
@@ -225,6 +226,18 @@ FloatImage loadFloatImageRGBA(const QString& path, QString* error)
           const std::size_t n = std::size_t(img.width) * img.height;
           for(std::size_t i = 0; i < n; i++)
             rgba.data[i * 4 + 3] = valid.data[i * valid.channels];
+        }
+        else
+        {
+          qWarning().noquote()
+              << QStringLiteral(
+                     "The validity map %1 (%2x%3) cannot be used with the %4x%5 map and "
+                     "is ignored")
+                     .arg(validPath)
+                     .arg(valid.width)
+                     .arg(valid.height)
+                     .arg(img.width)
+                     .arg(img.height);
         }
       }
     }
