@@ -567,7 +567,9 @@ TEST_CASE("Multi-window device warp, color and maps parameters", "[gfx][window][
     push(param(*d, "/0/color/offset"), ossia::vec3f{0.01f, 0.02f, 0.03f});
     push(param(*d, "/0/color/gamma"), 2.2f);
     push(param(*d, "/0/color/linear"), true);
-    push(param(*d, "/0/maps/alpha"), alpha.toStdString());
+    // Relative to the document, saved after the device was made.
+    doc->metadata().setFileName(dir.filePath("show.score"));
+    push(param(*d, "/0/maps/alpha"), std::string("alpha.pfm"));
     pump_until([&] { return !node->mapsLoading(); }, 10000);
 
     {

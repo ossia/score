@@ -75,7 +75,7 @@ class multiwindow_device : public ossia::net::device_base
   std::vector<PerWindowParams> m_perWindow;
   std::vector<ossia::net::parameter_base*> m_showParams;
   std::unique_ptr<std::atomic_bool[]> m_showPending;
-  score::PathRoots m_roots;
+  std::function<score::PathRoots()> m_roots;
 
   struct MapParam
   {
@@ -194,9 +194,10 @@ public:
       std::unique_ptr<gfx_protocol_base> proto, std::string name,
       SwapchainFlag swapFlag = SwapchainFlag::NoFlag,
       SwapchainFormat swapFormat = SwapchainFormat::SDR,
-      score::PathRoots roots = score::pathRoots(), QSize canvasSize = QSize{1280, 720})
+      std::function<score::PathRoots()> roots = [] { return score::pathRoots(); },
+      QSize canvasSize = QSize{1280, 720})
       : ossia::net::device_base{std::move(proto)}
-      , m_node{createMultiWindowNode(mappings, swapFlag, swapFormat, roots, canvasSize)}
+      , m_node{createMultiWindowNode(mappings, swapFlag, swapFormat, roots(), canvasSize)}
       , m_root{*this, *static_cast<gfx_protocol_base*>(m_protocol.get()), m_node, name}
       , m_roots{std::move(roots)}
   {
@@ -673,7 +674,7 @@ public:
               onGui([this, i, member, path = *val] {
                 auto m = maps(i);
                 const QString p = QString::fromStdString(path);
-                setMapFile(m, member, p.isEmpty() ? p : score::locateFilePath(p, m_roots));
+                setMapFile(m, member, p.isEmpty() ? p : score::locateFilePath(p, m_roots()));
                 setOutputMaps(i, m);
               });
             }
@@ -695,7 +696,7 @@ public:
               onGui([this, i, path = *val] {
                 auto m = maps(i);
                 const QString p = QString::fromStdString(path);
-                applyCalibration(m, p.isEmpty() ? p : score::locateFilePath(p, m_roots));
+                applyCalibration(m, p.isEmpty() ? p : score::locateFilePath(p, m_roots()));
                 setOutputMaps(i, m);
               });
             }
