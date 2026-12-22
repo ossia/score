@@ -2951,6 +2951,15 @@ foreach(_t
   endif()
 endforeach()
 
+# Which process the profiler attributes each executed node to, the costs the
+# headers show, and its panel.
+score_add_test(test_integration_profiler_document
+  SOURCES ProfilerDocumentTest.cpp
+  GUI
+  PLUGINS score_plugin_engine score_plugin_scenario score_lib_process
+          score_plugin_automation score_plugin_nodal score_plugin_dataflow
+          score_plugin_deviceexplorer)
+
 # Where the start marker is, playback starts there, whatever started it; and
 # navigating while it plays keeps it the playback of what was started.
 score_add_test(test_integration_start_marker_play
