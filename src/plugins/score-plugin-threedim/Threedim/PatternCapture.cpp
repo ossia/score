@@ -123,9 +123,14 @@ PatternCapture::State PatternCapture::feed(double now, const CameraFrame& f)
     return m_state;
 
   const bool has = f.rgba && f.width > 0 && f.height > 0;
-  const bool fresh = has
-                     && (f.serial ? f.serial != m_lastSerial
-                                  : now - m_lastAt >= m_opt.intervalMs);
+  const double since = now - m_lastAt;
+  uint64_t sig = 0;
+  bool fresh = has && (f.serial ? f.serial != m_lastSerial : since >= m_opt.intervalMs);
+  if(fresh)
+  {
+    sig = signature(f);
+    fresh = f.serial || since >= m_opt.repeatMs || sig != m_last;
+  }
   if(!fresh)
   {
     if(now - m_waitFrom > m_opt.timeoutMs)
@@ -146,7 +151,6 @@ PatternCapture::State PatternCapture::feed(double now, const CameraFrame& f)
   m_lastSerial = f.serial;
   m_lastAt = now;
 
-  const uint64_t sig = signature(f);
   if(m_taken == 0 && m_discarded == 0)
   {
     const bool stale = m_opt.requireChange && m_hasPrevious && sig == m_previous;

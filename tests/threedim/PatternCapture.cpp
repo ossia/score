@@ -191,6 +191,28 @@ TEST_CASE("A capture can leave the first changed frame out of the average", "[th
   CHECK(c.luminance()[0] == Approx(0.1f));
 }
 
+TEST_CASE("A slow camera's frame is not taken twice without a serial", "[threedim][capture]")
+{
+  PatternCapture c;
+  c.reset();
+  PatternCapture::Options o;
+  o.settleMs = 0.;
+  o.frames = 2;
+  o.discard = 1;
+  auto mid = uniform(2, 2, 0.5f), dark = uniform(2, 2, 0.05f), dark2 = uniform(2, 2, 0.06f);
+  c.begin(0., o);
+  for(double t = 0.; t < 400. && c.state() != State::Done; t += 16.7)
+    c.feed(t, {t < 67. ? mid.data() : t < 134. ? dark.data() : dark2.data(), 2, 2});
+  REQUIRE(c.state() == State::Done);
+  CHECK(c.luminance()[0] == Approx(0.055f));
+
+  // A camera without noise.
+  c.begin(1000., o);
+  for(double t = 1000.; t < 2000. && c.state() != State::Done; t += 16.7)
+    c.feed(t, {dark.data(), 2, 2});
+  CHECK(c.state() == State::Done);
+}
+
 TEST_CASE("Darker is judged on the pixels the reference lit", "[threedim][capture]")
 {
   PatternCapture c;

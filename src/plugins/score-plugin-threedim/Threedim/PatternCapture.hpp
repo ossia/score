@@ -6,8 +6,9 @@
 namespace Threedim
 {
 //! An RGBA float camera frame. `serial` counts the frames the camera
-//! delivered when the caller knows it; 0 = unknown, then any frame at least
-//! Options::intervalMs after the previous one counts as new.
+//! delivered when the caller knows it; 0 = unknown, then a frame counts as new
+//! at least Options::intervalMs after the previous one if it differs from it,
+//! or Options::repeatMs after it.
 struct CameraFrame
 {
   const float* rgba{};
@@ -28,6 +29,7 @@ public:
     //! Without an accepted frame for this long, the capture fails.
     double timeoutMs{5000.};
     double intervalMs{30.};
+    double repeatMs{200.};
     //! The first frame must differ from the last one of the previous pattern.
     bool requireChange{};
     //! The first frame must be darker than this luminance (a previous
