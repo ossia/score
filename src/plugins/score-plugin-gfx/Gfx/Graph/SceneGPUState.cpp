@@ -7,6 +7,7 @@
 #include <ossia/detail/ptr_set.hpp>
 #include <ossia/detail/small_vector.hpp>
 #include <ossia/detail/hash.hpp>
+#include <ossia/math/safe_math.hpp>
 
 #include <QDebug>
 #include <QQuaternion>
@@ -379,7 +380,7 @@ MaterialExtensionsGPU packMaterialExtensions(const ossia::material_component& mc
   // scalar knob, transmission_depth makes it volumetric. An infinite
   // attenuation_distance effectively means "no absorption" → depth = 0.
   gpu.transmission[0] = mc.transmission.factor;
-  gpu.transmission[1] = std::isfinite(mc.volume.attenuation_distance)
+  gpu.transmission[1] = ossia::safe_isfinite(mc.volume.attenuation_distance)
                             ? mc.volume.attenuation_distance : 0.f;
   gpu.transmission[2] = 0.f;    // dispersion_scale — not in glTF
   gpu.transmission[3] = 20.f;   // dispersion Abbe number — crown-glass default

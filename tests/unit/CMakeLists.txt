@@ -2283,6 +2283,18 @@ score_add_test(test_unit_scene_flatten
       SceneFlattenTest.cpp
     PLUGINS score_plugin_gfx
     LIBS ${QT_PREFIX}::Gui)
+# The same with the code itself built with -ffast-math, under which the
+# compiler takes every number for a finite one.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT WIN32
+   AND NOT SCORE_STATIC_PLUGINS)
+  set(_scene_gpu_state "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-gfx/Gfx/Graph/SceneGPUState.cpp")
+  score_add_test(test_unit_scene_flatten_fast_math
+    SOURCES SceneFlattenTest.cpp "${_scene_gpu_state}"
+    PLUGINS score_plugin_gfx
+    LIBS ${QT_PREFIX}::Gui)
+  set_source_files_properties("${_scene_gpu_state}" PROPERTIES
+    COMPILE_OPTIONS "-ffast-math")
+endif()
 
 score_add_test(test_unit_incremental_flat_scene
     SOURCES
