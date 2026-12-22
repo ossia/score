@@ -210,7 +210,7 @@ TEST_CASE("The frame rate is the fastest output's", "[profiler]")
   p.pushRender(frames);
   const int64_t now = t0 + int64_t(30) * 1'000'000'000 / 60;
   CHECK(p.framesPerSecond(now) == Approx(60.).epsilon(1e-3));
-  CHECK(p.frameCpuNs().avg() == Approx(1'000'000));
+  CHECK(p.frameCpuNs().avg() == Approx(2'000'000));
 }
 
 TEST_CASE("An output that stopped rendering no longer sets the frame rate", "[profiler]")
@@ -273,12 +273,13 @@ TEST_CASE("An output stage report adds its nodes and no frame", "[profiler]")
 
 namespace
 {
-//! A frame of `output`, which renders node 8.
+//! Frame `i` of `output`, which renders node 8.
 RenderFrameReport
-filterFrame(const void* output, int64_t cpu, int64_t gpu, int64_t bytes)
+filterFrame(const void* output, int i, int64_t cpu, int64_t gpu, int64_t bytes)
 {
   RenderFrameReport f;
   f.output = output;
+  f.timeNs = 10'000'000'000 + int64_t(i) * 10'000'000;
   f.cpuNs = 1'000'000;
   f.gpuNs = gpu;
   RenderFrameReport::Node n;
@@ -299,8 +300,8 @@ TEST_CASE("What a node costs in each output is added up", "[profiler]")
   std::vector<RenderFrameReport> frames;
   for(int i = 0; i < 10; i++)
   {
-    frames.push_back(filterFrame(&a, 100'000, 1'000'000, 1000));
-    frames.push_back(filterFrame(&b, 300'000, 4'000'000, 200));
+    frames.push_back(filterFrame(&a, i, 100'000, 1'000'000, 1000));
+    frames.push_back(filterFrame(&b, i, 300'000, 4'000'000, 200));
   }
   p.pushRender(frames);
   const auto& e = p.entries().at(8);
@@ -336,4 +337,41 @@ TEST_CASE("An audio report only grows on the GUI side", "[profiler]")
   channel.drain([](const AudioBenchReport&) {});
   CHECK(r->capacity >= nodes.size());
   CHECK(r->nodes.empty());
+}
+
+TEST_CASE("An output that was closed no longer adds to its nodes", "[profiler]")
+{
+  Profiler p{nullptr};
+  const int a = 0, b = 0;
+  std::vector<RenderFrameReport> frames;
+  for(int i = 0; i < 10; i++)
+  {
+    frames.push_back(filterFrame(&a, i, 100'000, 1'000'000, 1000));
+    frames.push_back(filterFrame(&b, i, 300'000, 4'000'000, 200));
+  }
+  p.pushRender(frames);
+  frames.clear();
+  for(int i = 500; i < 510; i++)
+    frames.push_back(filterFrame(&a, i, 100'000, 1'000'000, 1000));
+  p.pushRender(frames);
+  const auto& e = p.entries().at(8);
+  CHECK(e.gpuNs.avg() == Approx(1'000'000));
+  CHECK(e.targetBytes() == 1000);
+  CHECK(p.frameGpuNs().avg() == Approx(1'000'000));
+}
+
+TEST_CASE("A slow output delivered a few frames late has a frame rate", "[profiler]")
+{
+  Profiler p{nullptr};
+  const int slow = 0, fast = 0;
+  const int64_t t0 = 10'000'000'000, slowPeriod = 1'000'000'000 / 3;
+  for(int i = 0; i < 10; i++)
+    p.pushRender(std::vector{frameAt(&slow, t0 + i * slowPeriod)});
+  const int64_t last = t0 + 9 * slowPeriod;
+  CHECK(p.framesPerSecond(last + 4 * slowPeriod) == Approx(3.).epsilon(1e-3));
+
+  // Nor does a faster output that is up to date make it forgotten
+  const int64_t t1 = last + 4 * slowPeriod;
+  p.pushRender(std::vector{frameAt(&fast, t1)});
+  CHECK(p.framesPerSecond(t1) == Approx(3.).epsilon(1e-3));
 }

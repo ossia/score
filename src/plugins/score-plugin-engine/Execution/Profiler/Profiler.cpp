@@ -447,12 +447,34 @@ void Profiler::pushRender(std::span<const RenderFrameReport> frames)
   }
 
   if(newest > 0)
+  {
     ossia::erase_if(m_frameTimes, [newest](const auto& e) {
-      return e.second.back() < newest - frameTimeoutNs;
+      return stoppedRendering(e.second, newest);
     });
+    const auto gone = [this](const void* output) { return !m_frameTimes.contains(output); };
+    m_frameCpu.forget(gone);
+    m_frameGpu.forget(gone);
+    for(auto& [k, e] : m_entries)
+    {
+      e.renderCpuNs.forget(gone);
+      e.gpuNs.forget(gone);
+      if(e.outputTargetBytes.size() > 1)
+        std::erase_if(
+            e.outputTargetBytes, [&](const auto& t) { return gone(t.first); });
+    }
+  }
 
   updateLabels();
   updated();
+}
+
+bool Profiler::stoppedRendering(
+    const std::deque<int64_t>& times, int64_t nowNs) noexcept
+{
+  int64_t late = 4 * frameTimeoutNs;
+  if(times.size() > 1)
+    late = frameLatency * (times.back() - times.front()) / int64_t(times.size() - 1);
+  return times.back() < nowNs - frameTimeoutNs - late;
 }
 
 double Profiler::framesPerSecond() const noexcept
@@ -467,7 +489,7 @@ double Profiler::framesPerSecond(int64_t nowNs) const noexcept
   double best = 0.;
   for(const auto& [out, times] : m_frameTimes)
   {
-    if(times.size() < 2 || times.back() < nowNs - frameTimeoutNs)
+    if(times.size() < 2 || stoppedRendering(times, nowNs))
       continue;
     const double span = double(times.back() - times.front());
     if(span > 0.)
