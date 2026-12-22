@@ -261,6 +261,93 @@ TEST_CASE(
   CHECK(green(lowRight));
 }
 
+// Two Scene Preprocessors of one output share the slabs of the meshes and have
+// a stream of joints and weights each: the one that does not allocate the slab
+// of a mesh writes its joints too.
+TEST_CASE(
+    "a skinned mesh added to a scene two Scene Preprocessors draw is deformed by both",
+    "[gfx][scene][skinning]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+
+  bool skipped = false;
+  std::string err;
+  ReadbackImage before, after;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const auto all = makeState(Skins::Listed);
+    // The first of its two meshes.
+    const auto first = [&] {
+      auto st = std::make_shared<ossia::scene_state>(*all);
+      auto root = std::make_shared<ossia::scene_node>(*all->roots->front());
+      auto children = std::make_shared<std::vector<ossia::scene_payload>>();
+      children->push_back(root->children->front());
+      root->children = std::move(children);
+      auto roots = std::make_shared<std::vector<ossia::scene_node_ptr>>();
+      roots->push_back(std::move(root));
+      st->roots = std::move(roots);
+      return st;
+    }();
+    all->version = 2;
+    all->dirty_index = 2;
+
+    auto sourceNode = std::make_unique<scene::StaticSceneNode>(first);
+    auto* scene = sourceNode.get();
+    const int source = p.addNode(std::move(sourceNode));
+    const int mix = p.addIsf(corpus("isf-mix-two.fs"));
+    if(source < 0 || mix < 0)
+    {
+      err = "chain build failed: " + p.error();
+      return;
+    }
+    for(int i = 0; i < 2; ++i)
+    {
+      const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+      const int raster
+          = p.addRaster(corpus("rr-scene-skin.vs"), corpus("rr-scene-skin.fs"));
+      if(flat < 0 || raster < 0)
+      {
+        err = "chain build failed: " + p.error();
+        return;
+      }
+      p.wire(p.nodeSceneOut(source, 0), p.nodeSceneIn(flat, 0));
+      p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+      p.wire(p.imageOut(raster, 0), p.imageIn(mix, i));
+    }
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(mix, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      err = skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    before = p.readback(sink);
+    scene->state = all;
+    p.render(4);
+    after = p.readback(sink);
+    if(!before.valid() || !after.valid())
+      err = "readback failed";
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  INFO("error=" << err);
+  REQUIRE(err.empty());
+
+  // One mesh on the right half, then two, where both preprocessors put them.
+  const int left = kSize / 4, right = 3 * kSize / 4;
+  // Which quarter holds the first one depends on where the backend's y points.
+  const bool up = green(before.at(right, left));
+  CHECK(green(before.at(right, up ? left : right)));
+  CHECK(dark(before.at(right, up ? right : left)));
+  CHECK(green(after.at(right, left)));
+  CHECK(green(after.at(right, right)));
+  CHECK(dark(after.at(left, left)));
+  CHECK(dark(after.at(left, right)));
+}
+
 TEST_CASE(
     "an optional integer vertex input reads its DEFAULT when the geometry lacks it",
     "[gfx][scene][vertex-fallback]")

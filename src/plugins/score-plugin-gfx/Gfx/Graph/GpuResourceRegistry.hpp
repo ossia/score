@@ -703,6 +703,9 @@ public:
     uint32_t index_count{};
     uint32_t last_seen_frame{};
     bool freshly_allocated{};  // true on the frame the slab was created
+    //! Of this allocation, never given twice: tells a renderer that keeps a
+    //! stream of its own next to the registry's whether it wrote this slab.
+    uint64_t serial{};
     //! What keeps the mesh alive when stable_id is its address and the
     //! renderer that held it is released before the slab goes
     //! (holdMeshSlabOwner).
@@ -1026,6 +1029,7 @@ private:
   // grace is served from now.
   void followFrameCounter(uint32_t current_frame) noexcept;
   uint32_t m_lastMeshFrame{};
+  uint64_t m_lastSlabSerial{};
 
   QRhi* m_rhi{};
 

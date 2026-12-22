@@ -875,6 +875,7 @@ GpuResourceRegistry::MeshSlab* GpuResourceRegistry::acquireMeshSlab(
   slab.vertex_count = vertex_count;
   slab.index_count = index_count;
   slab.freshly_allocated = true;
+  slab.serial = ++m_lastSlabSerial;
 
   if(vertex_count > 0)
   {
