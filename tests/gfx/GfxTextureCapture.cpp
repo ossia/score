@@ -710,3 +710,38 @@ TEST_CASE(
   if(!skip.empty())
     SKIP(skip);
 }
+
+TEST_CASE(
+    "stepping frames reads no capture back unless asked", "[gfx][preview][capture][gui]")
+{
+  const auto api = GENERATE(from_range(score::test::gfx::platform_backends()));
+  CAPTURE(score::test::gfx::backend_name(api));
+
+  std::string skip;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(!useBackend(ctx, api, skip))
+      return;
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto& g = doc->context().plugin<Gfx::DocumentPlugin>().context;
+
+    const int32_t p = g.register_node(std::make_unique<FloatSourceNode>());
+    {
+      Gfx::TextureCapture cap{g, Gfx::port_index{p, 0}};
+      REQUIRE(pumpUntil(
+          g, [&] { return cap.state() == Gfx::TextureCapture::State::Capturing; }));
+      g.renderFrames(4);
+      pump(g, 2);
+      CHECK(cap.frames() == 0);
+
+      cap.request();
+      g.renderFrames(4);
+      pump(g, 2);
+      CHECK(cap.frames() == 1);
+    }
+    g.unregister_node(p);
+    g.updateGraph();
+  });
+  if(!skip.empty())
+    SKIP(skip);
+}

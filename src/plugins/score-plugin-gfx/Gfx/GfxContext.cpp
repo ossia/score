@@ -1662,9 +1662,11 @@ void GfxContext::renderFrames(int frames)
       m_stepFrame++;
     }
 
-    // Each frame of a step is read back: the previews show the last one
+    // Each frame of a step is read back: the previews show the last one. A
+    // capture is only read back when asked.
     for(auto& [id, p] : m_previews)
-      p.tap->wanted.store(true, std::memory_order_relaxed);
+      if(!p.tap->native)
+        p.tap->wanted.store(true, std::memory_order_relaxed);
 
     for(auto output : m_graph->outputs())
     {
