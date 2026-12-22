@@ -61,13 +61,17 @@ void CameraArray::update(
   const float zfar = inputs.far_plane.value;
 
   const QQuaternion rig = rigRotation();
+  QQuaternion faces[6];
+  for(int i = 0; i < 6; ++i)
+    faces[i] = faceRotation(i, rig);
+
   score::gfx::RawCameraData raw[6]{};
   for(int i = 0; i < 6; ++i)
   {
     raw[i].eye[0] = eye[0];
     raw[i].eye[1] = eye[1];
     raw[i].eye[2] = eye[2];
-    const QQuaternion q = faceRotation(i, rig);
+    const QQuaternion& q = faces[i];
     const QVector3D fwd = q.rotatedVector({0.f, 0.f, -1.f});
     const QVector3D up = q.rotatedVector({0.f, 1.f, 0.f});
     raw[i].target[0] = eye[0] + fwd.x();
@@ -93,7 +97,7 @@ void CameraArray::update(
       xforms[i].translation[0] = eye[0];
       xforms[i].translation[1] = eye[1];
       xforms[i].translation[2] = eye[2];
-      const QQuaternion q = faceRotation(i, rig);
+      const QQuaternion& q = faces[i];
       xforms[i].rotation[0] = q.x();
       xforms[i].rotation[1] = q.y();
       xforms[i].rotation[2] = q.z();

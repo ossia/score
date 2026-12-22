@@ -226,9 +226,12 @@ constexpr uint8_t encodeAxisComponent(float c) noexcept
 }
 
 // The six predicted colours, computed from kForward by the shader's encoding.
-std::array<uint8_t, 4> predictedColour(int face) noexcept
+// A rig turned a quarter around +Y takes (x, y, z) to (z, y, -x).
+std::array<uint8_t, 4> predictedColour(int face, bool turned = false) noexcept
 {
-  const auto& f = kForward[std::size_t(face)];
+  auto f = kForward[std::size_t(face)];
+  if(turned)
+    f = {f[2], f[1], -f[0]};
   return {
       encodeAxisComponent(f[0]), encodeAxisComponent(f[1]),
       encodeAxisComponent(f[2]), 255};
@@ -279,7 +282,7 @@ struct FaceFacts
   ReadbackImage view; // syn-cube-six-probe.fs's 3x2 grid
 };
 
-FaceFacts run_faces(score::gfx::GraphicsApi api)
+FaceFacts run_faces(score::gfx::GraphicsApi api, bool turned)
 {
   FaceFacts f;
   f.backend = backend_name(api);
@@ -331,13 +334,14 @@ FaceFacts run_faces(score::gfx::GraphicsApi api)
     p.wire(p.imageOut(view, 0), p.sinkInput(sink));
 
     // Pin the controls so the oracle cannot drift with a default change.
-    // CameraArray::ins field order: origin, near, far.
+    // CameraArray::ins field order: origin, near, far, rotation.
     // The origin does not enter the direction oracle (it is the translation
     // column, not the rotation), but pinning it keeps the eye at the world
     // origin, which is what a cubemap probe array means.
     setInputs(
         *p.node(cams), {ossia::value{ossia::vec3f{0.f, 0.f, 0.f}},
-                        ossia::value{0.1f}, ossia::value{100.f}});
+                        ossia::value{0.1f}, ossia::value{100.f},
+                        ossia::value{ossia::vec3f{0.f, turned ? 90.f : 0.f, 0.f}}});
 
     if(!p.create(api))
     {
@@ -568,9 +572,10 @@ TEST_CASE(
     "[gfx][l3][scene][camera][multiview][cubemap][p2-1]")
 {
   const auto be = GENERATE(from_range(platform_backends()));
-  CAPTURE(backend_name(be));
+  const bool turned = GENERATE(false, true);
+  CAPTURE(backend_name(be), turned);
 
-  const FaceFacts f = run_faces(be);
+  const FaceFacts f = run_faces(be, turned);
   if(f.skipped)
   {
     // Never fail for environment.
@@ -639,7 +644,7 @@ TEST_CASE(
   // reddens exactly cells 0 and 1 here.
   for(int face = 0; face < 6; ++face)
   {
-    const auto want = predictedColour(face);
+    const auto want = predictedColour(face, turned);
     INFO(
         "face " << kFaceNames[face] << " (" << face << "): got ("
                 << int(got[std::size_t(face)][0]) << ","
@@ -656,7 +661,7 @@ TEST_CASE(
   // deliberately NOT a substitute for (a): a permutation leaves it green.
   for(int c = 0; c < 6; ++c)
   {
-    const auto want = predictedColour(c);
+    const auto want = predictedColour(c, turned);
     int found = 0;
     for(int face = 0; face < 6; ++face)
       if(near(got[std::size_t(face)], want, kTol))
