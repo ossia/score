@@ -9,6 +9,8 @@
 #include <QDebug>
 #include <QImage>
 
+#include <algorithm>
+
 namespace score::gfx
 {
 namespace
@@ -747,6 +749,7 @@ GpuResourceRegistry::MeshSlab* GpuResourceRegistry::acquireMeshSlab(
 {
   if(stable_id == 0)
     return nullptr;  // caller without stable_id — skip slab caching
+  followFrameCounter(current_frame);
 
   // Fast path: existing slab, same counts.
   auto it = m_meshSlabs.find(stable_id);
@@ -863,9 +866,23 @@ void GpuResourceRegistry::markMeshSlabSeen(
     it->second.last_seen_frame = current_frame;
 }
 
+void GpuResourceRegistry::followFrameCounter(uint32_t current_frame) noexcept
+{
+  if(current_frame < m_lastMeshFrame)
+  {
+    for(auto& pr : m_pendingReleases)
+      pr.released_frame = std::min(pr.released_frame, current_frame);
+    for(auto& [id, slab] : m_meshSlabs)
+      slab.last_seen_frame = std::min(slab.last_seen_frame, current_frame);
+  }
+  m_lastMeshFrame = current_frame;
+}
+
 void GpuResourceRegistry::drainExpiredPendingReleases(
     uint32_t current_frame, uint32_t grace) noexcept
 {
+  followFrameCounter(current_frame);
+
   // Process the grace queue: any release submitted at least `grace`
   // frames ago is safe to actually free from the OffsetAllocator now.
   // The *Used trackers are NOT decremented here — the enqueue site
@@ -915,6 +932,7 @@ void GpuResourceRegistry::sweepMeshSlabs(
   // before binding the dynamic slots, which is exactly the ordering
   // sweepStaleDynamicTextureSlots() requires to avoid clearing live slots.
   sweepStaleDynamicTextureSlots();
+  followFrameCounter(current_frame);
 
   // Two phases: move slabs past their grace into m_pendingReleases carrying
   // their vertex and index Allocations, then free the already-pending releases
@@ -970,6 +988,7 @@ void GpuResourceRegistry::sweepMeshSlabs(
 void GpuResourceRegistry::releaseMeshSlab(
     uint64_t stable_id, uint32_t current_frame) noexcept
 {
+  followFrameCounter(current_frame);
   auto it = m_meshSlabs.find(stable_id);
   if(it == m_meshSlabs.end())
     return;

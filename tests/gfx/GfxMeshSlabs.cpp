@@ -348,3 +348,50 @@ TEST_CASE("GpuResourceRegistry: an unseen mesh slab is swept", "[gfx][l3][regist
   CHECK(out.survivesSweepWhileSeen);
   CHECK(out.evictedWhenUnseen);
 }
+
+// The registry outlives the render list whose frame counter stamps the slabs:
+// after a resize the counter starts at 0 again.
+TEST_CASE(
+    "GpuResourceRegistry: the grace of a release does not depend on a frame "
+    "counter that started over",
+    "[gfx][l3][registry][slab]")
+{
+  const auto backend = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(backend));
+
+  bool ran = false;
+  uint32_t atStart = 0, held = 0, back = 0;
+  bool unseenSwept = false, expectsRoom = false, expectsNoMore = true;
+  const bool skipped = !withRegistry(
+      backend, [&](Reg& reg, QRhi&, QRhiResourceUpdateBatch&) {
+        atStart = reg.meshStreamFreeBytes(Stream::Positions);
+        if(!reg.acquireMeshSlab(9, 100, 300, 1000) || !reg.acquireMeshSlab(10, 50, 60, 1000))
+          return;
+        reg.markMeshSlabSeen(9, 1000);
+        reg.markMeshSlabSeen(10, 1000);
+        reg.releaseMeshSlab(9, 1000);
+        expectsRoom = reg.expectsMeshRoom(1000);
+
+        reg.sweepMeshSlabs(0);
+        reg.sweepMeshSlabs(1);
+        held = reg.meshStreamFreeBytes(Stream::Positions);
+        // The release is due, and slab 10, which nothing draws any more, is
+        // released in its turn.
+        reg.sweepMeshSlabs(2);
+        unseenSwept = !reg.hasMeshSlab(10);
+        reg.sweepMeshSlabs(4);
+        back = reg.meshStreamFreeBytes(Stream::Positions);
+        expectsNoMore = !reg.expectsMeshRoom(4);
+        ran = true;
+      });
+
+  if(skipped)
+    SKIP(backend_name(backend) << ": no usable RHI backend / registry init failed");
+  REQUIRE(ran);
+
+  CHECK(expectsRoom);
+  CHECK(atStart - held == 150u * 16u);
+  CHECK(unseenSwept);
+  CHECK(back == atStart);
+  CHECK(expectsNoMore);
+}
