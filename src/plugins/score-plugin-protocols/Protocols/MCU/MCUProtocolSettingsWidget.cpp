@@ -47,6 +47,12 @@
 #include <array>
 
 #include <libremidi/libremidi.hpp>
+#if defined(LIBREMIDI_ALSA)
+#include <libremidi/backends/linux/alsa.hpp>
+#if LIBREMIDI_ALSA_HAS_RAMWIDI
+#include <libremidi/backends/alsa_raw/helpers.hpp>
+#endif
+#endif
 
 #include <wobjectimpl.h>
 W_OBJECT_IMPL(Protocols::MCUSettingsWidget)
@@ -116,8 +122,14 @@ bool selectPort(QComboBox& combo, const QString& displayName)
 
 QString portName(const libremidi::port_information& p)
 {
-  return QString::fromStdString(
-      p.display_name.empty() ? p.port_name : p.display_name);
+  auto name = QString::fromStdString(p.display_name.empty() ? p.port_name : p.display_name);
+#if defined(LIBREMIDI_ALSA) && LIBREMIDI_ALSA_HAS_RAMWIDI
+  // VirMIDI can expose dozens of subdevices with exactly the same name.
+  if(p.api == libremidi::API::ALSA_RAW)
+    name += QStringLiteral(" (%1)").arg(
+        QString::fromStdString(libremidi::raw_from_port_handle(p.port).to_string()));
+#endif
+  return name;
 }
 
 //! Position of @p wanted in @p ports, or -1. Identity is the handle plus the

@@ -58,6 +58,46 @@ void DocumentPlugin::deselectProcess()
   updateDisplay();
 }
 
+static void publishValue(
+    Process::RemoteControlInterface& rc, DocumentPlugin::ControllerHandle handle,
+    Process::ControlInlet* inlet, const ossia::value& value)
+{
+  double current{}, low{}, high{};
+  if(inlet)
+  {
+    auto choices = [&](const auto& control) {
+      const int index = control.indexOfValue(value);
+      if(index >= 0)
+      {
+        current = index;
+        high = double(control.getValues().size()) - 1.;
+      }
+    };
+    if(auto* combo = qobject_cast<Process::ComboBox*>(inlet))
+      choices(*combo);
+    else if(auto* enumeration = qobject_cast<Process::Enum*>(inlet))
+      choices(*enumeration);
+    else if(auto* b = value.target<bool>())
+    {
+      current = *b;
+      high = 1.;
+    }
+    else if(value.target<int>() || value.target<float>())
+    {
+      const auto& domain = inlet->domain().get();
+      const auto min = domain.get_min(), max = domain.get_max();
+      if(min.valid() && max.valid())
+      {
+        current = ossia::convert<double>(value);
+        low = ossia::convert<double>(min);
+        high = ossia::convert<double>(max);
+      }
+    }
+  }
+  rc.controlValueChanged(handle, value);
+  rc.controlIndicatorChanged(handle, current, low, high);
+}
+
 void DocumentPlugin::on_controlChanged(
     Process::ControlInlet* inl, int idx, const ossia::value& v)
 {
@@ -75,7 +115,7 @@ void DocumentPlugin::on_controlChanged(
     // A queued update may arrive after the slot has been remapped.
     const auto& map = ctl.maps[idx];
     if(map.inlet == inl)
-      ctl.controller->controlValueChanged(map.handle, v);
+      publishValue(*ctl.controller, map.handle, inl, v);
     return;
   }
 }
@@ -196,7 +236,7 @@ void DocumentPlugin::updateDisplay()
       ++idx;
       map.inlet = ctl;
       rc.controller->controlNameChanged(map.handle, ctl ? ctl->name() : QString{});
-      rc.controller->controlValueChanged(map.handle, ctl ? ctl->value() : ossia::value{});
+      publishValue(*rc.controller, map.handle, ctl, ctl ? ctl->value() : ossia::value{});
     }
   }
 }

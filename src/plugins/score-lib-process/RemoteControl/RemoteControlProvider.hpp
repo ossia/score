@@ -108,6 +108,11 @@ public:
   void transportChanged(
       ossia::time_value flicks, double bar, double beat, double sub, double tick)
       E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, transportChanged, flicks, bar, beat, sub, tick);
+
+  // Read-only indicator for the current slot. Choices use indices rather than
+  // payloads. An empty range clears the indicator (unused slot or impulse).
+  void controlIndicatorChanged(ControllerHandle index, double value, double low, double high)
+      E_SIGNAL(SCORE_LIB_PROCESS_EXPORT, controlIndicatorChanged, index, value, low, high);
 };
 
 class SCORE_LIB_PROCESS_EXPORT RemoteControlProvider : public score::InterfaceBase
