@@ -46,7 +46,16 @@ public:
   void removeScript();
   void run(const ossia::token_request&, ossia::exec_state_facade) noexcept override;
 
+  int32_t placeId() const noexcept override;
+
 private:
+  //! Drops the running node, and leaves one that draws nothing in its place.
+  void leavePlace();
+
+  //! Registered while there is no node for the script, which only comes through
+  //! the UI thread: it has the place of this process among the others, which
+  //! may be placed with respect to it in the meantime.
+  int32_t m_placeholder{score::gfx::invalid_node_index};
   std::shared_ptr<GpuValueQueue> m_valueMessages;
 };
 }

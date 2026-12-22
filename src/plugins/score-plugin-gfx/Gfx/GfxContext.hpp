@@ -82,6 +82,10 @@ public:
   ~GfxContext();
 
   int32_t register_node(NodePtr node);
+
+  //! A node just registered comes right before @p before in the inputs they
+  //! both feed, instead of last. To be called before it has cables.
+  void place_node(int32_t node, int32_t before);
   int32_t register_preview_node(std::unique_ptr<score::gfx::OutputNode> node);
   void connect_preview_node(EdgeSpec e);
   void disconnect_preview_node(EdgeSpec e);
@@ -269,10 +273,12 @@ private:
       ADD_PREVIEW_NODE,
       REMOVE_NODE,
       REMOVE_PREVIEW_NODE,
-      RELINK
+      RELINK,
+      PLACE_NODE
     } cmd{};
     int32_t index{};
     std::unique_ptr<score::gfx::Node> node;
+    int32_t before{score::gfx::invalid_node_index};
   };
 
   struct EdgeCommand

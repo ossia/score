@@ -6,7 +6,12 @@
 #include <score_test/Project.hpp>
 
 #include <Scenario/Commands/Interval/RemoveProcessFromInterval.hpp>
+#include <Scenario/Commands/Scenario/Creations/CreateInterval_State_Event_TimeSync.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
+#include <Scenario/Process/ScenarioModel.hpp>
+
+#include <score/document/DocumentInterface.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/command/Dispatchers/MacroCommandDispatcher.hpp>
@@ -16,6 +21,8 @@
 
 #include <QApplication>
 #include <QThread>
+
+#include <optional>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -130,18 +137,50 @@ TEST_CASE(
       if(p.id() == slots[0].process)
         scenario = &p;
     REQUIRE(scenario);
+    // Their undo makes them anew.
+    const auto aId = a->id(), bId = b->id(), scenarioId = scenario->id();
 
     itv.setNodalCenter({123., 456.});
     itv.setNodalScale(0.5);
 
-    remove(*doc, itv, *scenario);
+    // They are run in the order they have in the interval.
+    auto* c = score::test::add_process(*doc, lfo_uuid, {});
+    REQUIRE(c);
+    const auto order = [&] {
+      std::vector<Id<Process::ProcessModel>> ids;
+      for(auto& p : itv.processes)
+        ids.push_back(p.id());
+      return ids;
+    };
+    const auto before = order();
+    REQUIRE(before.size() == 4);
+    for(const auto& id : before)
+    {
+      remove(*doc, itv, itv.processes.at(id));
+      doc->commandStack().undo();
+      CHECK(order() == before);
+    }
+    {
+      // Several at once, in another order than theirs.
+      MacroCommandDispatcher<Scenario::Command::RemoveMultipleProcessesFromInterval> m{
+          doc->context().commandStack};
+      for(int i : {2, 0, 3, 1})
+        m.submit(new Scenario::Command::RemoveProcessFromInterval{itv, before[i]});
+      m.commit();
+    }
+    doc->commandStack().undo();
+    CHECK(order() == before);
+    doc->commandStack().undo();
+    REQUIRE(order().size() == 3);
+
+    remove(*doc, itv, itv.processes.at(scenarioId));
     CHECK(itv.fullView() != slots);
     doc->commandStack().undo();
     CHECK(itv.fullView() == slots);
 
     // All the nodes: their canvas goes too.
-    remove(*doc, itv, *a);
-    remove(*doc, itv, *b);
+    remove(*doc, itv, itv.processes.at(aId));
+    remove(*doc, itv, itv.processes.at(bId));
     doc->commandStack().undo();
     doc->commandStack().undo();
     QApplication::processEvents();
@@ -180,5 +219,139 @@ TEST_CASE(
     itv.setNodalCenter({7., 8.});
     doc->commandStack().undo();
     CHECK(itv.nodalCenter() == QPointF(7., 8.));
+  });
+}
+
+TEST_CASE(
+    "undoing removals puts back the slots that went and leaves the others alone",
+    "[integration][scenario][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& stack = doc->commandStack();
+    auto& itv = score::test::base_interval(*doc);
+    const auto scenario_uuid = QStringLiteral("de035912-5b03-49a8-bc4d-b2cba68e21d9");
+    REQUIRE(itv.processes.size() == 1);
+    const auto firstId = itv.processes.begin()->id();
+    const auto add = [&](const QString& uuid) {
+      auto* p = score::test::add_process(*doc, uuid, {});
+      return p ? std::optional{p->id()} : std::nullopt;
+    };
+
+    // The slot of the nodes in the middle.
+    const auto a = add(scenario_uuid);
+    const auto n1 = add(lfo_uuid);
+    if(!n1)
+      SKIP("LFO not built");
+    const auto n2 = add(lfo_uuid);
+    const auto b = add(scenario_uuid);
+    const auto c = add(scenario_uuid);
+    REQUIRE(a);
+    REQUIRE(n2);
+    REQUIRE(b);
+    REQUIRE(c);
+    REQUIRE(itv.fullView().size() == 5);
+    REQUIRE(itv.fullView()[2].nodal);
+
+    using Scenario::Slot;
+    for(int i = 0; i < 5; i++)
+      itv.setSlotHeight({i, Slot::FullView}, 120. + 10. * i);
+    // Two slots of several layers, whose front one is not the first.
+    itv.addSlot(Slot{{*a, *b, *c}, *b, 170.});
+    itv.addSlot(Slot{{*c, firstId}, firstId, 90.});
+
+    // A box to show instead of the interval.
+    auto* scenario
+        = qobject_cast<Scenario::ProcessModel*>(&itv.processes.at(firstId));
+    REQUIRE(scenario);
+    auto* create = new Scenario::Command::CreateInterval_State_Event_TimeSync{
+        *scenario, scenario->startEvent().states().front(), TimeVal::fromMsecs(2000), 0.5,
+        false};
+    CommandDispatcher<>{doc->context().commandStack}.submit(create);
+    const auto boxId = create->createdInterval();
+    auto* presenter
+        = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+            *doc);
+    REQUIRE(presenter);
+
+    struct State
+    {
+      Scenario::FullRack full;
+      std::vector<double> heights;
+      Scenario::Rack small;
+      bool smallVisible{};
+      bool operator==(const State&) const = default;
+    };
+    const auto state = [&] {
+      State s{itv.fullView(), {}, itv.smallView(), itv.smallViewVisible()};
+      for(int i = 0; i < std::ssize(s.full); i++)
+        s.heights.push_back(itv.getSlotHeight({i, Slot::FullView}));
+      return s;
+    };
+
+    // All the slots of the full view made again, instead of those that changed.
+    int rebuilt = 0;
+    QObject::connect(
+        &itv, &Scenario::IntervalModel::rackChanged, &itv, [&](Slot::RackView v) {
+      rebuilt += v == Slot::FullView;
+    });
+
+    const auto check = [&](const std::vector<Id<Process::ProcessModel>>& ids) {
+      const auto before = state();
+      {
+        MacroCommandDispatcher<Scenario::Command::RemoveMultipleProcessesFromInterval> m{
+            doc->context().commandStack};
+        for(const auto& id : ids)
+          m.submit(new Scenario::Command::RemoveProcessFromInterval{itv, id});
+        m.commit();
+      }
+      const auto after = state();
+      CHECK_FALSE(after == before);
+      rebuilt = 0;
+      for(int i = 0; i < 3; i++)
+      {
+        stack.undo();
+        QApplication::processEvents();
+        CHECK(state() == before);
+        stack.redo();
+        QApplication::processEvents();
+        CHECK(state() == after);
+      }
+      stack.undo();
+      QApplication::processEvents();
+      CHECK(state() == before);
+      CHECK(rebuilt == 0);
+    };
+
+    for(const bool smallVisible : {true, false})
+    {
+      itv.setSmallViewVisible(smallVisible);
+      for(const bool elsewhere : {false, true})
+      {
+        CAPTURE(smallVisible, elsewhere);
+        auto* shown = &itv;
+        if(elsewhere)
+          shown = &static_cast<Scenario::ProcessModel&>(itv.processes.at(firstId))
+                       .intervals.at(boxId);
+        presenter->setDisplayedInterval(shown);
+        QApplication::processEvents();
+        REQUIRE(&presenter->displayedInterval() == shown);
+
+        check({*a});
+        check({*n1});
+        check({*c});
+        check({*n1, *n2});
+        check({*c, *a});
+        check({*b, *n2, *a, *n1});
+        check({*n2, *c, *n1, *b, *a});
+        if(!elsewhere)
+          check({firstId, *n2, *c, *n1, *b, *a});
+
+        // Back to the full view of the interval, made from what is there now.
+        presenter->setDisplayedInterval(&itv);
+        QApplication::processEvents();
+      }
+    }
   });
 }
