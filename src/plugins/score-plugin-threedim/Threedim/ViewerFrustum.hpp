@@ -67,7 +67,7 @@ public:
     halp::val_port<"View", std::array<float, 16>> view;
     halp::val_port<"Projection", std::array<float, 16>> projection;
     //! World from viewer camera and OpenGL projection, rows, for Camera's Matrix mode.
-    halp::val_port<"Pose matrix", std::string> pose_rows;
+    halp::val_port<"Pose matrix (rows)", std::string> pose_rows;
     halp::val_port<"Projection matrix", std::string> projection_rows;
     halp::val_port<"Render size", halp::xy_type<int>> size;
     halp::val_port<"Planar", bool> planar;

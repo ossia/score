@@ -45,7 +45,7 @@ public:
       "so alpha and beta are RGB and correct the colour of every pixel. Writes "
       "base.alpha.pfm and base.beta.pfm (grey, or RGB per channel) next to each "
       "calibration with base.blend.json, for the AlphaMap and BetaMap of a multi-window "
-      "output with Linear blend on; the maps of the XYZ map inputs are written under "
+      "output, which applies them in linear light; the maps of the XYZ map inputs are written under "
       "Texture output name, name_p1, name_p2...")
   halp_meta(uuid, "a0d6f1c8-2b47-4e93-8f15-7c3e9b2d6a41")
 
