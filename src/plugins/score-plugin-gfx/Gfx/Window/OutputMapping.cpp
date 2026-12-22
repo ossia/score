@@ -1220,6 +1220,11 @@ SCORE_PLUGIN_GFX_TEST_EXPORT void JSONReader::read(const Gfx::OutputMapping& n)
     stream.Key("BlendMapSpace");
     stream.Int(int(n.maps.blendSpace));
   }
+  if(n.maps.off)
+  {
+    stream.Key("MapsOff");
+    stream.Int(n.maps.off);
+  }
   if(!n.quality.isDefault())
   {
     stream.Key("Quality");
@@ -1281,7 +1286,7 @@ SCORE_PLUGIN_GFX_TEST_EXPORT void DataStreamReader::read(const Gfx::OutputMappin
   m_stream << n.maps.lut << int(n.quality.sampling) << int(n.quality.warpInterpolation)
            << int(n.quality.dither) << n.quality.maxAnisotropy;
   m_stream << n.maps.response << n.maps.compensation;
-  m_stream << n.maps.calibration << int(n.maps.blendSpace);
+  m_stream << n.maps.calibration << int(n.maps.blendSpace) << n.maps.off;
   insertDelimiter();
 }
 
@@ -1314,7 +1319,7 @@ SCORE_PLUGIN_GFX_TEST_EXPORT void DataStreamWriter::write(Gfx::OutputMapping& n)
   m_stream >> n.maps.response >> n.maps.compensation;
   {
     int space{};
-    m_stream >> n.maps.calibration >> space;
+    m_stream >> n.maps.calibration >> space >> n.maps.off;
     n.maps.blendSpace = space >= 0 && space <= 2 ? Gfx::BlendMapSpace(space)
                                                  : Gfx::BlendMapSpace::Auto;
   }
@@ -1403,6 +1408,7 @@ SCORE_PLUGIN_GFX_TEST_EXPORT void JSONWriter::write(Gfx::OutputMapping& n)
   score::parseJsonField(obj, "Calibration", n.maps.calibration);
   if(int v{}; score::parseJsonField(obj, "BlendMapSpace", v) && v >= 0 && v <= 2)
     n.maps.blendSpace = Gfx::BlendMapSpace(v);
+  score::parseJsonField(obj, "MapsOff", n.maps.off);
 
   if(auto q = obj.tryGet("Quality"); q && q->obj.IsObject())
   {

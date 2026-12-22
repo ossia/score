@@ -673,7 +673,7 @@ public:
               onGui([this, i, member, path = *val] {
                 auto m = maps(i);
                 const QString p = QString::fromStdString(path);
-                m.*member = p.isEmpty() ? p : score::locateFilePath(p, m_roots);
+                setMapFile(m, member, p.isEmpty() ? p : score::locateFilePath(p, m_roots));
                 setOutputMaps(i, m);
               });
             }

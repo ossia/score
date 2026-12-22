@@ -19,10 +19,12 @@
 
 #include <ctre.hpp>
 
+#include <algorithm>
 #include <functional>
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace Gfx
@@ -37,6 +39,7 @@ struct CalibrationFileSlot
   bool listed{true};
 };
 
+//! In the order of the bits of OutputMaps::off, which is saved: append only.
 inline const std::vector<CalibrationFileSlot>& calibrationFileSlots()
 {
   static const std::vector<CalibrationFileSlot> slots{
@@ -190,12 +193,14 @@ inline bool calibrationExists(const QString& base)
 //! Points `m` at the calibration of `path` and fills every slot that has a
 //! file for it, among those its last run wrote (calibrationListing). A slot without a file is cleared when it held the previous
 //! calibration's file, kept otherwise. An empty path detaches the calibration.
+//! Slots turned off are on again.
 //! Returns the number of files assigned.
 inline int applyCalibration(OutputMaps& m, const QString& path)
 {
   const QString oldBase = calibrationBase(m.calibration);
   const QString base = calibrationBase(path);
   m.calibration = base.isEmpty() ? QString{} : base + QStringLiteral(".json");
+  m.off = 0;
   const auto listing = calibrationListing(base);
   int n = 0;
   for(const auto& slot : calibrationFileSlots())
@@ -215,9 +220,25 @@ inline int applyCalibration(OutputMaps& m, const QString& path)
   return n;
 }
 
+//! Sets the file of a slot by hand. An empty path turns the slot off for as long
+//! as the calibration of `m` stays.
+inline void setMapFile(OutputMaps& m, QString OutputMaps::* member, const QString& path)
+{
+  const auto& slots = calibrationFileSlots();
+  const auto it = std::find_if(
+      slots.begin(), slots.end(), [&](const auto& s) { return s.member == member; });
+  if(it != slots.end())
+  {
+    const int bit = 1 << int(it - slots.begin());
+    m.off = path.isEmpty() && !m.calibration.isEmpty() ? m.off | bit : m.off & ~bit;
+  }
+  m.*member = path;
+}
+
 //! Re-resolves the slots that follow the calibration of `m` (empty, or
 //! holding a file of that calibration): a file that appeared is filled in, one
-//! that disappeared is cleared. Slots set to another file are left alone.
+//! that disappeared is cleared. Slots set to another file or turned off are
+//! left alone.
 //! Returns whether `m` changed.
 inline bool refreshCalibration(OutputMaps& m)
 {
@@ -226,10 +247,12 @@ inline bool refreshCalibration(OutputMaps& m)
     return false;
   bool changed = false;
   const auto listing = calibrationListing(base);
+  int bit = 1;
   for(const auto& slot : calibrationFileSlots())
   {
     QString& v = m.*slot.member;
-    if(!v.isEmpty() && !isCalibrationFileOf(v, base, slot))
+    const bool off = m.off & std::exchange(bit, bit << 1);
+    if(off || (!v.isEmpty() && !isCalibrationFileOf(v, base, slot)))
       continue;
     const QString f = findCalibrationFile(base, slot, listing);
     if(f != v)

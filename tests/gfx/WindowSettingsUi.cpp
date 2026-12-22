@@ -909,6 +909,22 @@ TEST_CASE("WindowSettingsWidget calibration and calibration set", "[gfx][window]
     CHECK(got.outputs[1].maps.calibration == base + "_p2.json");
     CHECK(got.outputs[1].maps.beta == base + "_p2.beta.pfm");
 
+    // An emptied map is off, and leaving the calibration field does not undo it.
+    alphaEdit->setText({});
+    Q_EMIT alphaEdit->editingFinished();
+    Q_EMIT calEdit->editingFinished();
+    got = settingsOf(w);
+    CHECK(got.outputs[1].maps.alpha.isEmpty());
+    CHECK_FALSE(refreshCalibration(got.outputs[1].maps));
+
+    // OK pressed while the field still has the focus.
+    calEdit->setText(base + ".json");
+    got = settingsOf(w);
+    CHECK(got.outputs[1].maps.calibration == base + ".json");
+    CHECK(got.outputs[1].maps.alpha == base + ".alpha.pfm");
+    calEdit->setText(base + "_p2.json");
+    Q_EMIT calEdit->editingFinished();
+
     alphaEdit->setText("/manual.pfm");
     Q_EMIT alphaEdit->editingFinished();
     got = settingsOf(w);

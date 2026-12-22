@@ -809,6 +809,49 @@ TEST_CASE("A calibration fills only the slots its last run wrote", "[gfx][window
   CHECK(m.compensation == base + ".comp.json");
   CHECK(m.alpha == base + ".alpha.pfm");
 }
+TEST_CASE("A map turned off stays off while its calibration is attached", "[gfx][window][calibration]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString base = dir.filePath("room");
+  auto touch = [&](const char* s) {
+    QFile f{base + s};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("{}");
+  };
+  for(const char* s : {".json", ".alpha.pfm", ".comp.json"})
+    touch(s);
+
+  OutputMaps m;
+  CHECK(applyCalibration(m, base + ".json") == 2);
+  setMapFile(m, &OutputMaps::compensation, {});
+  CHECK_FALSE(refreshCalibration(m));
+  CHECK(m.compensation.isEmpty());
+  CHECK(m.alpha == base + ".alpha.pfm");
+
+  OutputMapping saved;
+  saved.maps = m;
+  score::test::run_in_app([&](const score::GUIApplicationContext&) {
+    JSONReader r;
+    r.readFrom(saved);
+    CHECK(fromJson<OutputMapping>(r.toByteArray()).maps.off == m.off);
+    CHECK(DataStreamWriter::unmarshall<OutputMapping>(DataStreamReader::marshall(saved)).maps.off
+          == m.off);
+  });
+
+  // The others still follow: a file that appears is taken.
+  touch(".beta.pfm");
+  CHECK(refreshCalibration(m));
+  CHECK(m.beta == base + ".beta.pfm");
+  CHECK(m.compensation.isEmpty());
+
+  setMapFile(m, &OutputMaps::compensation, "/other.comp.json");
+  CHECK(m.off == 0);
+  setMapFile(m, &OutputMaps::compensation, {});
+  CHECK(applyCalibration(m, base + ".json") == 3);
+  CHECK(m.compensation == base + ".comp.json");
+}
+
 TEST_CASE(
     "Multi-window device: the saved tree does not override the maps of the settings",
     "[gfx][window][device][calibration][load]")

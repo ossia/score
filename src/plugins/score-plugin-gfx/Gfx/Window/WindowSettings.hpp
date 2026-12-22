@@ -117,6 +117,9 @@ struct OutputMaps
   //! name.json of the calibration the files above follow (CalibrationSet.hpp).
   QString calibration;
   BlendMapSpace blendSpace{BlendMapSpace::Auto};
+  //! The files turned off by hand while following the calibration, one bit per
+  //! index in calibrationFileSlots().
+  int off{};
 
   bool empty() const noexcept
   {

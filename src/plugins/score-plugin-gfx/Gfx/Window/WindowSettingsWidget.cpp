@@ -452,7 +452,8 @@ WindowSettingsWidget::WindowSettingsWidget(QWidget* parent)
         m_calibrationEdit->setToolTip(
             tr("A calibration (name.json of Structured Light Calibration, Projector "
                "Blend Maps or Manual Projector Calibration): fills the maps below that "
-               "exist for that name, and follows them when they are written again"));
+               "exist for that name, and follows them when they are written again. "
+               "A map emptied below stays off until the calibration is chosen again."));
         auto* browse = new QPushButton(tr("..."));
         browse->setMaximumWidth(30);
         auto* row = new QHBoxLayout;
@@ -467,9 +468,9 @@ WindowSettingsWidget::WindowSettingsWidget(QWidget* parent)
           if(!f.isEmpty())
             assignCalibration(m_selectedOutput, f);
         });
-        connect(m_calibrationEdit, &QLineEdit::editingFinished, this, [this] {
-          assignCalibration(m_selectedOutput, m_calibrationEdit->text());
-        });
+        connect(
+            m_calibrationEdit, &QLineEdit::editingFinished, this,
+            &WindowSettingsWidget::applyCalibrationEdit);
       }
 
       const QString imageMaps
@@ -1020,6 +1021,7 @@ void WindowSettingsWidget::updatePropertiesFromSelection()
           m_compensationEdit->setText(mi->maps.compensation);
           const QSignalBlocker b28(m_calibrationEdit);
           m_calibrationEdit->setText(mi->maps.calibration);
+          m_shownCalibration = mi->maps.calibration;
           const QSignalBlocker b29(m_blendSpaceCombo);
           m_blendSpaceCombo->setCurrentIndex(int(mi->maps.blendSpace));
           updateMapsStatus(mi->maps);
@@ -1148,12 +1150,16 @@ void WindowSettingsWidget::applyPropertiesToSelection()
         mi->rotation = m_rotationCombo->currentIndex() * 90;
         mi->mirrorX = m_mirrorXCheck->isChecked();
         mi->mirrorY = m_mirrorYCheck->isChecked();
-        mi->maps.warp = m_warpMapEdit->text();
-        mi->maps.alpha = m_alphaMapEdit->text();
-        mi->maps.beta = m_betaMapEdit->text();
-        mi->maps.lut = m_lutEdit->text();
-        mi->maps.response = m_responseEdit->text();
-        mi->maps.compensation = m_compensationEdit->text();
+        auto setMap = [&](QString OutputMaps::* member, const QLineEdit* edit) {
+          if(const QString text = edit->text(); text != mi->maps.*member)
+            setMapFile(mi->maps, member, text);
+        };
+        setMap(&OutputMaps::warp, m_warpMapEdit);
+        setMap(&OutputMaps::alpha, m_alphaMapEdit);
+        setMap(&OutputMaps::beta, m_betaMapEdit);
+        setMap(&OutputMaps::lut, m_lutEdit);
+        setMap(&OutputMaps::response, m_responseEdit);
+        setMap(&OutputMaps::compensation, m_compensationEdit);
         mi->maps.blendSpace = Gfx::BlendMapSpace(m_blendSpaceCombo->currentIndex());
         mi->maps = relativizedMaps(mi->maps, pathRoots());
         updateMapsStatus(mi->maps);
@@ -1179,6 +1185,12 @@ void WindowSettingsWidget::applyPropertiesToSelection()
       }
     }
   }
+}
+
+void WindowSettingsWidget::applyCalibrationEdit()
+{
+  if(m_calibrationEdit && m_calibrationEdit->text() != m_shownCalibration)
+    assignCalibration(m_selectedOutput, m_calibrationEdit->text());
 }
 
 bool WindowSettingsWidget::assignCalibration(int outputIndex, const QString& path)
@@ -1510,6 +1522,7 @@ Device::DeviceSettings WindowSettingsWidget::getSettings() const
   {
     // Apply any pending property changes before reading
     const_cast<WindowSettingsWidget*>(this)->applyPropertiesToSelection();
+    const_cast<WindowSettingsWidget*>(this)->applyCalibrationEdit();
     set.outputs = m_canvas->getMappings();
   }
 

@@ -59,6 +59,7 @@ private:
   void onSelectionChanged(int outputIndex);
   void updatePropertiesFromSelection();
   void applyPropertiesToSelection();
+  void applyCalibrationEdit();
   void applySourceRectToSelection();
   void updatePixelLabels();
 
@@ -97,6 +98,7 @@ private:
   std::optional<score::PathRoots> m_pathRoots;
   QLabel* m_mapsStatus{};
   QLineEdit* m_calibrationEdit{};
+  QString m_shownCalibration;
   QLabel* m_calibrationSetStatus{};
   QLineEdit* m_warpMapEdit{};
   QLineEdit* m_alphaMapEdit{};
