@@ -61,8 +61,8 @@ class TimeScaleEdit;
  * "scaleResult", "interpolation", "order", "reverseRows", "orderNote",
  * "columns", "groups", "storage", "remember", "importAs" (a Segmented: Dataset,
  * Automations), "automationSlots" (a Segmented: One each, All in one),
- * "result", "resultDuration", "resultColumns", "resultRows") for the tests
- * that answer it.
+ * "result", "resultDuration", "resultColumns", "resultRows", "resultBox") for
+ * the tests that answer it.
  *
  * Ok is enabled only when the settings shown can be imported; otherwise the
  * warning line says why (whyNotAccepted()).
@@ -154,6 +154,9 @@ public:
     bool secondsEstimated{};
     //! "30 min 57 s", "about 1 h 2 min", "Default length"
     QString durationText;
+    //! Past the longest box, which the rows are stretched over: its length
+    bool boxCapped{};
+    QString boxText;
     //! The duration is unlikely: under a second or over an hour; what to
     //! check, as its tooltip
     bool warning{};
@@ -246,6 +249,9 @@ private:
   //! The settings of the import
   QFormLayout* m_form{};
   QLabel* m_resultDuration{};
+  //! The longest box, when the rows last longer
+  QLabel* m_resultBox{};
+  QFormLayout* m_resultForm{};
   QLabel* m_resultColumns{};
   QLabel* m_resultRows{};
   QWidget* m_rateRow{};

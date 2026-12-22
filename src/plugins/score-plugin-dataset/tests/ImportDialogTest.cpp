@@ -332,6 +332,25 @@ TEST_CASE("Dataset import dialog: as wide as the screen at most, whatever the na
     };
     CSVReader csv;
     check(csv, file);
+    {
+      // The scale's units: "milliseconds" whole, the count past 1
+      QByteArray timed = "time,x\n0,1\n0.002,2\n";
+      const QString ms = dir.path() + "/ms.csv";
+      score::test::write_file(ms, timed);
+      ImportDialog d{csv, ms, false};
+      d.show();
+      REQUIRE(waitFor([&] { return d.ready() && !d.busy(); }));
+      auto* count = d.findChild<QSpinBox*>("scaleScore");
+      auto* unit = d.findChild<QComboBox*>("scaleScoreUnit");
+      REQUIRE(count);
+      REQUIRE(unit);
+      count->setValue(2);
+      unit->setCurrentIndex(unit->findData(int(ScaleUnit::Millisecond)));
+      QCoreApplication::processEvents();
+      CHECK(unit->currentText() == "milliseconds");
+      CHECK(unit->width() > unit->fontMetrics().horizontalAdvance("milliseconds") + 16);
+      d.close();
+    }
     // The file that made the dialog wider than the screen
     const QString samples = qEnvironmentVariable("SCORE_DATASET_SAMPLES");
     const QString steo = samples + "/xlsx/eia_steo_short_term_energy_outlook_monthly.xlsx";
@@ -409,5 +428,57 @@ TEST_CASE("Dataset import dialog: sample files, as screenshots", "[dataset][impo
                        .toUtf8());
       d.close();
     }
+  });
+}
+
+// Rows of a file too large to read in the dialog, at a rate: their count is
+// in the file, so the box lasts as long as they do. It used to get the
+// default length, all the rows played over it.
+TEST_CASE("Dataset drop: a file over the memory budget, at a rate, lasts its rows", "[dataset][import][rows]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const int rows = 400'001;
+    QByteArray npy{"\x93NUMPY\x01\x00", 8};
+    QByteArray header
+        = "{'descr': '|i1', 'fortran_order': False, 'shape': (" + QByteArray::number(rows)
+          + ",), }";
+    while((10 + header.size() + 1) % 64 != 0)
+      header += ' ';
+    header += '\n';
+    npy += char(header.size() & 0xff);
+    npy += char(header.size() >> 8);
+    npy += header;
+    npy += QByteArray(rows, '\x05');
+    const QString f = dir.path() + "/large.npy";
+    score::test::write_file(f, npy);
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& settings = ctx.settings<Settings::Model>();
+    const int budget = settings.getMemoryBudget();
+    settings.setMemoryBudget(1);
+
+    QTimer timer;
+    timer.setInterval(5);
+    ImportDialog::Summary s;
+    QObject::connect(&timer, &QTimer::timeout, [&] {
+      auto* d = qobject_cast<ImportDialog*>(QApplication::activeModalWidget());
+      if(!d || !d->ready() || d->busy())
+        return;
+      timer.stop();
+      d->findChild<QDoubleSpinBox*>("rate")->setValue(1000.);
+      s = d->summary();
+      d->accept();
+    });
+    timer.start();
+    const auto drops = datasetDrops(dropsOf(doc->context(), f));
+    settings.setMemoryBudget(budget);
+    CHECK(s.rows == rows);
+    CHECK_FALSE(s.estimated);
+    CHECK(s.durationText.startsWith("6 min"));
+    REQUIRE(drops.size() == 1);
+    REQUIRE(drops[0].duration);
+    CHECK(*drops[0].duration == TimeVal::fromMsecs(400'000.));
   });
 }

@@ -826,7 +826,10 @@ std::optional<Probe> ArrowReader::probe(const QString& path, QString& error) con
     auto t = readArrow(f.data, r, progress, error, &plans);
     if(!t)
       return std::nullopt;
-    return detail::probeColumnar(*t, plans, format());
+    Probe p = detail::probeColumnar(*t, plans, format());
+    if(detail::ArrowIpcSource src; src.open(f.data, error))
+      p.rows = src.rowCount();
+    return p;
   }
   catch(...)
   {

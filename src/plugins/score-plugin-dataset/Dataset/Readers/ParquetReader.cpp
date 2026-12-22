@@ -1533,7 +1533,10 @@ std::optional<Probe> ParquetReader::probe(const QString& path, QString& error) c
     auto t = readParquet(f.data, r, progress, error, &plans);
     if(!t)
       return std::nullopt;
-    return detail::probeColumnar(*t, plans, format());
+    Probe p = detail::probeColumnar(*t, plans, format());
+    if(ParquetFile pf; pf.open(f.data, error))
+      p.rows = carquet_reader_num_rows(pf.reader);
+    return p;
   }
   catch(...)
   {

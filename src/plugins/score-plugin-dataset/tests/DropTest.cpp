@@ -765,7 +765,7 @@ TEST_CASE("Dataset drop: the dialog offers the groups the names suggest", "[data
     {
       INFO("taken: " << take);
       setDropSettings(ctx, true, false);
-      QString offer;
+      QString offer, label;
       bool checked = true;
       DialogAnswer answer{[&](QWidget& w) {
         auto* d = expectDialog<ImportDialog>(w);
@@ -777,7 +777,8 @@ TEST_CASE("Dataset drop: the dialog offers the groups the names suggest", "[data
           d->reject();
           return;
         }
-        offer = groups->isVisible() ? groups->text() : QString{};
+        offer = groups->isVisible() ? groups->toolTip() : QString{};
+        label = groups->text();
         checked = groups->isChecked();
         groups->setChecked(take);
         d->accept();
@@ -787,6 +788,7 @@ TEST_CASE("Dataset drop: the dialog offers the groups the names suggest", "[data
       INFO(offer.toStdString());
       // Offered, not taken unless asked
       CHECK(offer == QStringLiteral("Group pos (pos_x, pos_y, pos_z)"));
+      CHECK(label == QStringLiteral("Group by name"));
       CHECK_FALSE(checked);
       REQUIRE(res.datasets == 1);
       auto& proc = *res.dataset;
@@ -1382,6 +1384,16 @@ TEST_CASE("Dataset drop: Feather and Parquet files read with their own types", "
       CHECK(t.columns[6].storage == Storage::Ragged);
       CHECK(t.time.size() == 300);
       CHECK(proc.outlets().size() == t.columns.size());
+
+      // Counted without reading them, when the file is not a stream: more
+      // than the rows of the probe
+      const auto* reader = ctx.interfaces<ReaderList>().forPath(file);
+      REQUIRE(reader);
+      QString error;
+      const auto probe = reader->probe(file, error);
+      REQUIRE(probe);
+      CHECK(probe->preview.size() == 64);
+      CHECK(probe->rows == (name.endsWith(".arrows") ? -1 : 300));
     }
   });
 }
@@ -1422,6 +1434,13 @@ TEST_CASE("Dataset import dialog: opens at once, the file read on a worker", "[d
     CHECK_FALSE(e.ready());
     CHECK_FALSE(e.readError().isEmpty());
     CHECK(e.findChild<QLabel*>("readingText")->text().contains("Could not import empty.csv"));
+    // As a message box: small, a warning icon, Close
+    CHECK(e.width() < 600);
+    CHECK(e.height() < 300);
+    CHECK_FALSE(e.findChild<QLabel*>("readingIcon")->isHidden());
+    auto* close = e.findChild<QDialogButtonBox*>("readingButtons");
+    REQUIRE(close);
+    CHECK(close->standardButtons() == QDialogButtonBox::Close);
   });
 }
 
@@ -1644,6 +1663,43 @@ TEST_CASE("Dataset import dialog: the preview's headers and the summary line", "
       CHECK(s.text == QStringLiteral("CSV · 2 columns · 3 rows"));
       CHECK(label->text() == s.text);
       CHECK(d->findChild<QLabel*>("rateResult")->text() == "1 s");
+    }
+
+    SECTION("two centuries at 1:1: the box stops at the longest, and says so")
+    {
+      QByteArray csv = "time,x\n";
+      for(int y = 1800; y <= 2000; y += 10)
+        csv += QByteArray::number(y) + "-01-01," + QByteArray::number(y) + "\n";
+      auto d = open("centuries.csv", csv);
+      const auto s = d->summary();
+      CHECK(s.boxCapped);
+      INFO(s.durationText.toStdString());
+      CHECK(s.durationText.contains(" years "));
+      CHECK(s.boxText.startsWith("12 years"));
+      // The box's length, apart from the duration
+      auto* box = d->findChild<QLabel*>("resultBox");
+      REQUIRE(box);
+      CHECK(box->text() == s.boxText);
+      CHECK(d->findChild<QLabel*>("resultDuration")->text() == s.durationText);
+      CHECK(d->findChild<QLabel*>("scaleResult")->toolTip().endsWith("box " + s.boxText));
+    }
+
+    SECTION("newest first, over the budget: the dates of the preview are an estimate")
+    {
+      QByteArray csv = "time,x\n";
+      for(int i = 20000; i-- > 0;)
+        csv += QByteArray::number(i) + "," + QByteArray::number(i % 7) + "\n";
+      const QString file = canonical(dir.path()) + "/newest.csv";
+      write_file(file, csv);
+      OverBudget big{reader};
+      QString error;
+      auto probe = big.probe(file, error);
+      REQUIRE(probe);
+      ImportDialog d{big, file, std::move(*probe), false};
+      REQUIRE(waitFor([&] { return !d.busy(); }));
+      INFO(d.summary().text.toStdString());
+      CHECK(d.summary().text.contains(" · about "));
+      CHECK(d.findChild<QLabel*>("resultDuration")->text().startsWith("about "));
     }
 
     SECTION("sample indices at 48 kHz: a sliver, said as a warning")

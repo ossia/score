@@ -315,7 +315,10 @@ std::optional<Probe> NPYReader::probe(const QString& path, QString& error) const
     auto t = readData(f.data, r, progress, error);
     if(!t)
       return std::nullopt;
-    return detail::probeFromTable(*t, format());
+    Probe p = detail::probeFromTable(*t, format());
+    if(Header h; parseHeader(f.data, h, error))
+      p.rows = h.rows;
+    return p;
   }
   catch(...)
   {
