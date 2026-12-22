@@ -841,6 +841,11 @@ public:
   std::vector<uint64_t> index;
   Table layout;
   int64_t rows{};
+  //! Sorted, the file's times never increasing: the rows play from its last
+  //! one, those of one time in their order in the file, as a stable sort by
+  //! time puts them. @p times: as they play.
+  bool reversed{};
+  SharedVector<int64_t> times;
 
   bool read(int64_t first, int64_t count, Table& out, QString& error) const override
   {
@@ -852,7 +857,35 @@ public:
     prepareChunk(layout, count, out);
     if(count == 0)
       return true;
+    if(!reversed)
+      return readFile(first, first + count, out, [first](int64_t f) { return f - first; }, error);
 
+    // The rows of one time are as many in the file, the times mirrored: the
+    // played rows [lo, hi) of a time are the file's [rows - hi, rows - lo).
+    const auto& t = times.get();
+    const auto runOf = [&t](int64_t p) {
+      const auto [a, b] = std::equal_range(t.begin(), t.end(), t[p]);
+      return std::pair{int64_t(a - t.begin()), int64_t(b - t.begin())};
+    };
+    const int64_t fileFirst = rows - runOf(first + count - 1).second;
+    const int64_t fileEnd = rows - runOf(first).first;
+    std::pair<int64_t, int64_t> run{-1, -1};
+    return readFile(fileFirst, fileEnd, out, [&](int64_t f) -> int64_t {
+      const int64_t p0 = rows - 1 - f;
+      if(p0 < run.first || p0 >= run.second)
+        run = runOf(p0);
+      const int64_t p = run.first + (f - (rows - run.second));
+      return p >= first && p < first + count ? p - first : -1;
+    }, error);
+  }
+
+private:
+  //! Rows [first, end) of the file, each into the row of @p out that @p at
+  //! gives, if any.
+  template <typename At>
+  bool readFile(int64_t first, int64_t end, Table& out, At at, QString& error) const
+  {
+    const int64_t count = end - first;
     // The bytes from the indexed row before `first` to the one after the
     // last row asked for, or to the end
     const int64_t e = first / csvIndexStride;
@@ -879,7 +912,9 @@ public:
       if(row++ < first)
         continue;
 
-      const int64_t r = row - 1 - first;
+      const int64_t r = at(row - 1);
+      if(r < 0)
+        continue;
       for(std::size_t k = 0; k < cols.size(); k++)
       {
         const int c = cols[k];
@@ -923,7 +958,6 @@ public:
     return true;
   }
 
-private:
   mutable std::mutex m_mutex;
   mutable std::string m_bytes;
 };
@@ -1017,6 +1051,12 @@ StreamPtr CSVReader::openStream(
 
     std::string tmp;
     int64_t rows = 0, records = 0, without_time = 0;
+    MalformedRecords malformed;
+    // Where the rows used end: past them the file is not read
+    std::size_t used = data.size();
+    // Sorted: the times so far, in the file's order, never decrease or never
+    // increase. Played from its last row, a file written newest first is.
+    bool ascending = true, descending = true;
     const std::size_t bomOffset = data.data() - src->file->data.data();
     std::size_t released = 0;
     progress.set(0, int64_t(total));
@@ -1028,7 +1068,12 @@ StreamPtr CSVReader::openStream(
       if(isBlank(fields))
         continue;
       if(recipe.maxRows >= 0 && rows >= recipe.maxRows)
+      {
+        used = start;
         break;
+      }
+      if(std::ssize(fields) > l.columns || tok.unterminated())
+        malformed.add(tok.records(), tok.unterminated());
       if((++records & 4095) == 0)
       {
         progress.set(int64_t(tok.position()), int64_t(total));
@@ -1054,15 +1099,23 @@ StreamPtr CSVReader::openStream(
           without_time++;
           continue;
         }
-        if(!times.empty() && *t < times.back())
+        if(recipe.order == RowOrder::Sorted)
         {
-          // As stored, a time earlier than one before plays at that one;
-          // sorted, the file would have to be read whole
-          if(recipe.order == RowOrder::Sorted)
+          // Sorted, rows in no time order would have to be read whole
+          if(!times.empty())
+          {
+            ascending = ascending && *t >= times.back();
+            descending = descending && *t <= times.back();
+          }
+          if(!ascending && !descending)
           {
             error = rowsNotInTimeOrder();
             return {};
           }
+        }
+        else if(!times.empty() && *t < times.back())
+        {
+          // As stored, a time earlier than one before plays at that one
           *t = times.back();
         }
         times.push_back(*t);
@@ -1121,6 +1174,7 @@ StreamPtr CSVReader::openStream(
     auto& schema = s->schema;
     schema.rows = rows;
     schema.rate = recipe.rate > 0. ? recipe.rate : 1.;
+    schema.malformed = malformed;
     schema.columns.resize(cols.size());
     int32_t exactBlocks = 0;
     for(std::size_t k = 0; k < cols.size(); k++)
@@ -1152,15 +1206,42 @@ StreamPtr CSVReader::openStream(
     }
     assignOffsets(schema.columns);
     stats.finish(schema.columns, s->overview);
+    const bool reversed = tc >= 0 && !ascending;
+    if(reversed)
+      std::reverse(times.begin(), times.end());
     if(tc >= 0)
       schema.time = std::move(times);
 
     src->base = int64_t(bomOffset);
-    src->size = int64_t(total);
+    src->size = int64_t(bomOffset + used);
     src->file->unmap();
     src->layout.columns = schema.columns;
     src->layout.rate = schema.rate;
     src->rows = rows;
+    src->reversed = reversed;
+    src->times = schema.time;
+
+    // Played from its end: the overview is of the rows in that order, read
+    // again from the file
+    if(reversed)
+    {
+      StreamStats played{schema.columns};
+      Table chunk;
+      constexpr int64_t chunkRows = 65536;
+      for(int64_t first = 0; first < rows; first += chunkRows)
+      {
+        if(progress.cancelled())
+        {
+          error = QObject::tr("Cancelled");
+          return {};
+        }
+        if(!src->read(first, std::min(chunkRows, rows - first), chunk, error))
+          return {};
+        played.add(chunk);
+      }
+      auto columns = schema.columns;
+      played.finish(columns, s->overview);
+    }
     s->source = std::move(src);
     progress.set(int64_t(total), int64_t(total));
     return s;

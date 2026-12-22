@@ -716,11 +716,51 @@ TEST_CASE("Dataset stream: a CSV file streamed reads as it loads", "[dataset][st
   {
     const QString unsorted = dir.filePath(QStringLiteral("unsorted.csv"));
     std::ofstream f{unsorted.toStdString(), std::ios::binary};
-    f << "time,x\n1,1\n0,2\n";
+    f << "time,x\n1,1\n0,2\n2,3\n";
     f.close();
     QString e;
     CHECK(!reader.openStream(unsorted, r, p, e));
     CHECK(e.contains(QStringLiteral("time order")));
+  }
+
+  SECTION("Rows newest first, by time: streamed from the last one")
+  {
+    // Runs of three rows at one time, which a sort keeps in the file's order,
+    // a blank line, rows without a time, a header
+    const QString newest = dir.filePath(QStringLiteral("newest.csv"));
+    {
+      std::ofstream f{newest.toStdString(), std::ios::binary};
+      f << "time,x,label\n";
+      for(int i = 0; i < 9000; i++)
+      {
+        if(i == 4000)
+          f << "\nnope,1,x\n";
+        f << (8999 - i) / 3 << ',' << i << ",row" << (i % 7) << '\n';
+      }
+    }
+    QString e;
+    auto whole = reader.read(newest, r, p, e);
+    INFO(e.toStdString());
+    REQUIRE(whole);
+    auto streamed = reader.openStream(newest, r, p, e);
+    REQUIRE(streamed);
+    REQUIRE(streamed->schema.rows == 9000);
+    CHECK(streamed->schema.time == whole->time);
+    requireSameColumns(streamed->schema, *whole);
+    requireSameRows(*streamed, *whole);
+    requireOverview(*streamed, *whole);
+    // The last run of the file first, its rows in the file's order
+    Table rows;
+    REQUIRE(streamed->source->read(0, 4, rows, e));
+    CHECK(rows.numeric(0, 0)[0] == 8997.f);
+    CHECK(rows.numeric(0, 2)[0] == 8999.f);
+    CHECK(rows.numeric(0, 3)[0] == 8994.f);
+    // Every range, against the rows read whole, one row at a time too
+    for(int64_t first : {int64_t(1), int64_t(2999), int64_t(4499), int64_t(8998)})
+    {
+      REQUIRE(streamed->source->read(first, 1, rows, e));
+      CHECK(rows.numeric(0, 0)[0] == whole->numeric(0, first)[0]);
+    }
   }
 
   SECTION("Rows out of time order, as stored: streamed without a sort")

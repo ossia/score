@@ -557,7 +557,8 @@ StreamPtr NPYReader::openStream(
                             : toNanoseconds(e.d, TimeFormat::of(recipe));
         if(!t)
         {
-          error = rowsNotInTimeOrder();
+          // Its rows are found by their position: none can be left out
+          error = QObject::tr("Row %1 has no time: the file cannot be streamed").arg(r + 1);
           return {};
         }
         if(!times.empty() && *t < times.back())

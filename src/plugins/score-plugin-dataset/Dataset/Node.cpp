@@ -390,6 +390,8 @@ void dataset_node::runSegment(
   // Data time at the start of the part. FollowsParent is a function of the
   // date; Internal maps the date from an anchor that a speed change moves.
   double from{};
+  // Loop turned on past the end of the rows: they go on elsewhere
+  bool wrapped = false;
   if(follows)
   {
     if(scrubbed)
@@ -419,12 +421,17 @@ void dataset_node::runSegment(
       m_clock.reanchorAtDate(prev, m_speed);
     }
     if(looping && !wrapLoops(prev))
+    {
       m_cursorValid = false;
+      wrapped = true;
+    }
     from = m_clock.dataAt(prev);
   }
-  const bool jump = transport_jump || scrubbed;
+  const bool jump = transport_jump || scrubbed || wrapped;
   if(jump)
     m_groupFirst = m_groupLast = -1;
+  if(jump || t.backward())
+    m_late = false;
 
   if(m_window)
   {
@@ -526,6 +533,8 @@ void dataset_node::runSegment(
   {
     if(jump || t.backward())
       emitAt(from, frameLo, false);
+    else if(m_late && lateRowRead(from))
+      emitAt(from, frameLo, false);
     else if(m_params.interpolation != Interpolation::Step && t.forward())
       emitAt(from, frameLo, true);
   }
@@ -569,9 +578,10 @@ bool dataset_node::wrapLoops(int64_t date) noexcept
   if(n == 0)
     return true;
   m_loops += n;
-  // Into the next repetition: its first row comes next
+  // Into the next repetition: its first row comes next, unless the date is
+  // already past its start
   m_cursor = m_span.first;
-  return n == 1;
+  return n == 1 && m_clock.speed > 0. && m_clock.dueFlick(0) >= date;
 }
 
 int64_t dataset_node::frameAt(
@@ -751,8 +761,10 @@ void dataset_node::playBucket(
   if(!loaded(last))
   {
     m_misses += last - first + 1;
+    m_late = true;
     return;
   }
+  m_late = false;
   if(m_tickFirst < 0)
     m_tickFirst = first;
   m_tickLast = last;
@@ -960,7 +972,12 @@ void dataset_node::emitAt(double ns, int64_t frame, bool interpolatedOnly) noexc
   if(interpolatedOnly && (i < m_span.first || i >= m_span.last))
     return;
   if(m_window && i >= m_span.first && unavailable(i))
+  {
+    m_late = m_late || !interpolatedOnly;
     return;
+  }
+  if(!interpolatedOnly)
+    m_late = false;
 
   for(auto& o : m_outs)
   {
@@ -1074,6 +1091,12 @@ ossia::value dataset_node::flagsValue(int64_t row) const
     if(missing(m_rows, m_cellColumns[i], row))
       l.push_back(m_flagNames[i]);
   return l;
+}
+
+bool dataset_node::lateRowRead(double ns) const noexcept
+{
+  const int64_t i = rowAt(m_rows, m_span, ns);
+  return i >= m_span.first && m_rows.available(i);
 }
 
 bool dataset_node::unavailable(int64_t row) noexcept
