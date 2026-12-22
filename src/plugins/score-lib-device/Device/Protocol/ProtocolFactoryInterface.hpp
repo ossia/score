@@ -146,6 +146,12 @@ public:
   virtual QVariant
   relocateExternalFiles(const QVariant& settings, const FileMapper& map) const;
 
+  /** The files that go with `file`, a located path which relocateExternalFiles
+   * gave to its mapper: they are collected into the same folder, under the same
+   * names. Relative to the folder of `file`.
+   */
+  virtual std::vector<QString> companionFiles(const QString& file) const;
+
   //! Returns true if the device can be instantiated.
   //! e.g. are the necessary ports available at the system level.
   //! Second argument is a map of all the used resources by other devices in the score.

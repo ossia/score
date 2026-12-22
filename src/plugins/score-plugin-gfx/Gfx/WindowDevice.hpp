@@ -54,6 +54,10 @@ class WindowProtocolFactory final : public Device::ProtocolFactory
   void serializeProtocolSpecificSettings(
       const QVariant& data, const VisitorVariant& visitor) const override;
 
+  QVariant relocateExternalFiles(
+      const QVariant& settings, const FileMapper& map) const override;
+  std::vector<QString> companionFiles(const QString& file) const override;
+
   bool checkCompatibility(
       const Device::DeviceSettings& a,
       const Device::DeviceSettings& b) const noexcept override;

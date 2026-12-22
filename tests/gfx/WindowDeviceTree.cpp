@@ -26,7 +26,10 @@
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
 #include <Process/Dataflow/PortAddressComboBox.hpp>
+#include <Process/ProjectConsolidation.hpp>
+#include <Process/UnusedFiles.hpp>
 
+#include <core/presenter/DocumentManager.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
@@ -811,6 +814,95 @@ TEST_CASE("A calibration fills only the slots its last run wrote", "[gfx][window
   CHECK(m.compensation == base + ".comp.json");
   CHECK(m.alpha == base + ".alpha.pfm");
 }
+TEST_CASE("Consolidating a project takes the calibration of its outputs", "[gfx][window][calibration][consolidation]")
+{
+  Outcome o;
+  run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(!can_present())
+    {
+      o = {true, "no windowing system able to expose a native window"};
+      return;
+    }
+    QTemporaryDir projectDir, mediaDir;
+    REQUIRE(projectDir.isValid());
+    REQUIRE(mediaDir.isValid());
+    const QString project = QFileInfo{projectDir.path()}.canonicalFilePath();
+    const QString media = QFileInfo{mediaDir.path()}.canonicalFilePath();
+    REQUIRE(QDir{media}.mkpath("cal"));
+    REQUIRE(QDir{media}.mkpath("hand"));
+    const QStringList set{"room.json",       "room.blend.json",    "room.alpha.pfm",
+                          "room.comp.json",  "room.comp0.pfm",     "room.comp1.pfm",
+                          "room.comp2.pfm",  "room.compoffset.pfm", "room_p1.json",
+                          "room_p1.xyz.pfm", "room_p1.valid.pfm",  "room_p1.alpha.pfm"};
+    for(const auto& f : set + QStringList{"other.alpha.pfm"})
+    {
+      QFile out{media + "/cal/" + f};
+      REQUIRE(out.open(QIODevice::WriteOnly));
+      out.write(f.endsWith(".json") ? QByteArray("{}") : f.toUtf8());
+    }
+    for(const char* f : {"w.xyz.pfm", "w.valid.pfm"})
+    {
+      QFile out{media + "/hand/" + f};
+      REQUIRE(out.open(QIODevice::WriteOnly));
+      out.write(f);
+    }
+
+    auto* doc = score::test::new_document(ctx);
+    if(!doc)
+    {
+      o = {true, "no document delegate"};
+      return;
+    }
+    REQUIRE(ctx.docManager.saveDocumentAs(*doc, project + "/project.score"));
+
+    WindowSettings ws;
+    ws.mode = WindowMode::MultiWindow;
+    ws.outputs.resize(2);
+    for(int i = 0; i < 2; i++)
+    {
+      ws.outputs[i].windowPosition = {20 + 200 * i, 40};
+      ws.outputs[i].windowSize = {160, 120};
+    }
+    applyCalibration(ws.outputs[0].maps, media + "/cal/room.json");
+    applyCalibration(ws.outputs[1].maps, media + "/cal/room_p1.json");
+    ws.outputs[0].maps.warp = media + "/hand/w.xyz.pfm";
+    REQUIRE_FALSE(ws.outputs[0].maps.compensation.isEmpty());
+
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    plug.updateProxy.loadDevice(Device::Node{makeSettings(ws, "Cal"), nullptr});
+
+    const auto report = Process::consolidateProjectFiles(doc->context(), {});
+    INFO(report.entries.size());
+
+    auto* dev = plug.list().findDevice("Cal");
+    REQUIRE(dev);
+    const auto got = dev->settings().deviceSpecificSettings.value<WindowSettings>();
+    REQUIRE(got.outputs.size() == 2);
+    const auto& a = got.outputs[0].maps;
+    const auto& b = got.outputs[1].maps;
+    CHECK(a.calibration == "<PROJECT>:Data/cal/room.json");
+    CHECK(a.alpha == "<PROJECT>:Data/cal/room.alpha.pfm");
+    CHECK(a.compensation == "<PROJECT>:Data/cal/room.comp.json");
+    CHECK(a.warp == "<PROJECT>:Data/hand/w.xyz.pfm");
+    CHECK(b.calibration == "<PROJECT>:Data/cal/room_p1.json");
+    CHECK(b.alpha == "<PROJECT>:Data/cal/room_p1.alpha.pfm");
+    for(const auto& f : set)
+    {
+      INFO(f.toStdString());
+      CHECK(QFileInfo::exists(project + "/Data/cal/" + f));
+    }
+    CHECK_FALSE(QFileInfo::exists(project + "/Data/cal/other.alpha.pfm"));
+    CHECK(QFileInfo::exists(project + "/Data/hand/w.valid.pfm"));
+
+    CHECK(Process::analyzeUnusedFiles(doc->context(), {}).entries.empty());
+
+    plug.updateProxy.removeDevice(makeSettings(ws, "Cal"));
+    pump_for(200);
+  });
+  if(o.skipped)
+    SKIP(o.skipReason);
+}
+
 TEST_CASE("The files a map is made of are all watched", "[gfx][window][calibration]")
 {
   QTemporaryDir dir;

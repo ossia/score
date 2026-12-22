@@ -38,6 +38,11 @@ QVariant ProtocolFactory::relocateExternalFiles(
   return {};
 }
 
+std::vector<QString> ProtocolFactory::companionFiles(const QString& file) const
+{
+  return {};
+}
+
 bool ProtocolFactory::checkResourcesAvailable(
     const Device::DeviceSettings& a, const DeviceResourceMap&) const noexcept
 {

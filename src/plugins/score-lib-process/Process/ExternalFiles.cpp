@@ -211,7 +211,9 @@ static void mapDeviceExternalFiles(const score::DocumentContext& ctx, ExternalFi
            .usage = output ? FileUsage::Output : FileUsage::Input,
            .directory = false,
            .rewritable = true,
-           .owner = map.owner});
+           .owner = map.owner,
+           .usedRange = {},
+           .companions = factory->companionFiles(score::locateFilePath(path, ctx))});
         });
 
     if(updated.isValid())
