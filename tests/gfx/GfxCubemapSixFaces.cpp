@@ -220,12 +220,11 @@ TEST_CASE(
   // on a handful of assertions, while a missing face goes unnoticed.
   if(isNull || (!f.multiview_caps && !f.multiview_lowered))
   {
-    SUCCEED(
+    SKIP(
         f.backend
         + ": no rasterization or no multiview here; crash-free build and "
           "cube-handle selection asserted, six-face pixel oracle runs where "
           "multiview does");
-    return;
   }
 
   const auto& img = f.view;

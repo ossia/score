@@ -126,7 +126,7 @@
 //   * Null / no multiview caps (and no per-view lowering) / no usable RHI:
 //     the "structural lane" of GfxCubemapSixFaces.cpp -- assert the decision
 //     logic (a cube handle is published, the array-then-copy shim was
-//     selected) and SUCCEED with the reason instead of pretending to have
+//     selected) and SKIP with the reason instead of pretending to have
 //     pixels -- plus the CPU lane, the hardware-independent part of this case.
 //     Never a pixel verdict: do not fall back to Null for a case whose
 //     verdict is a pixel.
@@ -609,13 +609,12 @@ TEST_CASE(
   // assertions, and that vacuous green hides a missing-faces fault.
   if(isNull || (!f.multiview_caps && !f.multiview_lowered))
   {
-    SUCCEED(
+    SKIP(
         f.backend
         + ": no multiview and no per-view lowering on this backend. Structural "
           "lane asserted above, the six camera directions are pinned by this "
           "file's CPU lane, and the six-colour pixel oracle runs where "
           "MULTIVIEW renders.");
-    return;
   }
 
   const auto& img = f.view;

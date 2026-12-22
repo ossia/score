@@ -12,7 +12,7 @@
 //     csf-examples IBL presets fill a cube.
 // Each is rendered once with MULTIVIEW:6 and once with EXECUTION_MODEL
 // PER_CUBE_FACE, on every backend (MULTIVIEW renders on OpenGL since
-// 54c793fd61; a backend without multiview runs PER_CUBE_FACE only).
+// 54c793fd61; a backend without multiview draws one pass per view).
 // cube-dir-probe.fs samples 24
 // off-centre directions (four per face) and a correct cube returns each
 // direction's own encoding.
@@ -117,7 +117,6 @@ struct Outcome
   std::string skip_reason;
   std::string error;
   std::string backend;
-  bool multiview_caps = false;
   ReadbackImage view;
 };
 
@@ -200,9 +199,6 @@ Outcome run(
       p.render(4);
     }
     out.view = p.readback(sink);
-    for(auto& [renderList, renderer] : p.isf(prod)->renderedNodes)
-      if(renderList)
-        out.multiview_caps = renderList->state.caps.multiview;
     if(!out.view.valid())
       out.error = "empty readback";
   });
@@ -223,14 +219,6 @@ TEST_CASE(
   if(out.skipped)
     SKIP(out.skip_reason);
   REQUIRE(out.error.empty());
-  if(cap.multiview && !out.multiview_caps)
-  {
-    SUCCEED(
-        out.backend
-        + ": a MULTIVIEW layered raster is not renderable here (no "
-          "multiview); the PER_CUBE_FACE captures cover this backend");
-    return;
-  }
 
   int wrong = 0;
   std::ostringstream log;
@@ -265,11 +253,6 @@ TEST_CASE(
     SKIP(out.skip_reason);
   REQUIRE(out.error.empty());
   REQUIRE(out.view.width == sinkSize.width());
-  if(cap.multiview && !out.multiview_caps)
-  {
-    SUCCEED(out.backend + ": MULTIVIEW layered raster not renderable here");
-    return;
-  }
 
   std::array<float, 6> faceError{};
   const int cellW = out.view.width / kColumns;
