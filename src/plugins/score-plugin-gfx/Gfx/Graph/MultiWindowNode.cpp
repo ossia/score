@@ -1457,6 +1457,7 @@ void MultiWindowNode::setRenderSize(QSize sz)
   m_canvasSize = sz;
   if(!m_renderState)
     return;
+  sz = supportedCanvasSize(sz);
   if(sz == m_renderState->renderSize)
     return;
 
@@ -1817,6 +1818,19 @@ int MultiWindowNode::mapSizeLimit() const noexcept
              : 16384;
 }
 
+QSize MultiWindowNode::supportedCanvasSize(QSize sz) const
+{
+  const int limit = mapSizeLimit();
+  if(sz.width() <= limit && sz.height() <= limit)
+    return sz;
+  const QSize fit
+      = sz.scaled(limit, limit, Qt::KeepAspectRatio).expandedTo(QSize{1, 1});
+  qWarning() << "MultiWindowNode: a" << sz
+             << "canvas (the Input size of the output device) is above the" << limit
+             << "texture size limit of the GPU: using" << fit;
+  return fit;
+}
+
 QSize MultiWindowNode::outputPixelSize(int windowIndex) const noexcept
 {
   const auto& wo = m_windowOutputs[windowIndex];
@@ -1894,8 +1908,9 @@ bool MultiWindowNode::warpMinifies(const WindowOutput& wo) const noexcept
     out = wo.swapChain->surfacePixelSize();
   const double perPixelX = double(wo.warpMap->width) / std::max(1, out.width());
   const double perPixelY = double(wo.warpMap->height) / std::max(1, out.height());
-  const double sx = wo.sourceRect.width() * m_canvasSize.width();
-  const double sy = wo.sourceRect.height() * m_canvasSize.height();
+  const QSize canvas = m_renderState ? m_renderState->renderSize : m_canvasSize;
+  const double sx = wo.sourceRect.width() * canvas.width();
+  const double sy = wo.sourceRect.height() * canvas.height();
   const double alongX = std::hypot(wo.warpStep[0] * sx, wo.warpStep[1] * sy) * perPixelX;
   const double alongY = std::hypot(wo.warpStep[2] * sx, wo.warpStep[3] * sy) * perPixelY;
   return std::max(alongX, alongY) > 1.5;
@@ -2375,11 +2390,21 @@ void MultiWindowNode::recreateOffscreenTarget()
   if(sz.width() <= 0 || sz.height() <= 0)
     sz = QSize{1280, 720};
 
-  m_offscreenTarget = score::gfx::createRenderTarget(
-      *m_renderState, m_renderState->renderFormat, sz, m_renderState->samples,
-      /*depth*/ true, false,
-      m_canvasMips ? (QRhiTexture::MipMapped | QRhiTexture::UsedWithGenerateMips)
-                   : QRhiTexture::Flags{});
+  for(;;)
+  {
+    m_offscreenTarget = score::gfx::createRenderTarget(
+        *m_renderState, m_renderState->renderFormat, sz, m_renderState->samples,
+        /*depth*/ true, false,
+        m_canvasMips ? (QRhiTexture::MipMapped | QRhiTexture::UsedWithGenerateMips)
+                     : QRhiTexture::Flags{});
+    if(m_offscreenTarget || (sz.width() <= 1280 && sz.height() <= 1280))
+      break;
+    const QSize half = (sz / 2).expandedTo({1, 1});
+    qWarning() << "MultiWindowNode: the GPU cannot create a" << sz
+               << "canvas (the Input size of the output device): using" << half;
+    sz = half;
+  }
+  m_renderState->renderSize = sz;
 
   // Publish the RPD so that any code path that reads
   // state.renderPassDescriptor (ScaledRenderer-style renderers) sees a
@@ -2543,7 +2568,7 @@ void MultiWindowNode::createOutput(score::gfx::OutputConfiguration conf)
   if(!m_renderState || !m_renderState->rhi)
     return;
 
-  m_renderState->outputSize = m_renderState->renderSize;
+  m_renderState->renderSize = supportedCanvasSize(m_canvasSize);
 
   // Stash onResize so per-window events (re-expose, close+reopen) can
   // request a full render-list rebuild when they need one.
@@ -2577,6 +2602,7 @@ void MultiWindowNode::createOutput(score::gfx::OutputConfiguration conf)
   m_canvasMipDrop = false;
   std::tie(m_renderState->renderFormat, m_canvasMips) = canvasSpec();
   recreateOffscreenTarget();
+  m_renderState->outputSize = m_renderState->renderSize;
 
   // 2. Create every window. Their swap chains will be created lazily
   //    per-window in onWindowReady as each platform surface becomes

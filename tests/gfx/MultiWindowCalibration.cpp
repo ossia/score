@@ -512,6 +512,41 @@ TEST_CASE("multi-window Auto mips follow the source rectangle and the render siz
   CHECK(wide);
 }
 
+TEST_CASE("multi-window canvas above the texture size limit is scaled down", "[gfx][window][multiwindow]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  int limit{};
+  QSize atStart, live;
+  Frame f;
+  bool ok{};
+  Outcome o;
+  run_in_gui_app([&](const score::GUIApplicationContext&) {
+    MultiWindowRig rig;
+    if(!rig.build(
+           api, {single()}, QStringLiteral(GFX_TEST_CORPUS_DIR "/isf-gradient-x.fs"),
+           QSize{1 << 17, 1 << 10}))
+    {
+      o = {rig.skipped(), rig.skipReason(), rig.error(), rig.backend()};
+      return;
+    }
+    o.backend = rig.backend();
+    limit = rig.node->renderState()->rhi->resourceLimit(QRhi::TextureSizeMax);
+    atStart = rig.node->offscreenTarget().texture->pixelSize();
+    ok = grab(rig, f);
+    rig.node->setRenderSize({limit * 2, 128});
+    rig.render(2);
+    live = rig.node->offscreenTarget().texture->pixelSize();
+  });
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend);
+  REQUIRE(ok);
+  CHECK(atStart == QSize{limit, int(std::int64_t(limit) * 1024 / (1 << 17))});
+  CHECK(live == QSize{limit, 64});
+  CHECK(std::abs(f.at(0.75, 0.5)[0] - u8(0.75)) <= 3);
+}
+
 TEST_CASE("multi-window map of another size swaps in live", "[gfx][window][multiwindow][calibration]")
 {
   const auto api = GENERATE(from_range(platform_backends()));

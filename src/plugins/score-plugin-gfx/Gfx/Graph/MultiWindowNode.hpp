@@ -215,6 +215,8 @@ private:
   void requestMaps(int windowIndex, const Gfx::OutputMaps& maps);
   int mapSizeLimit() const noexcept;
   QSize outputPixelSize(int windowIndex) const noexcept;
+  //! `sz`, scaled down to the texture size limit of the GPU.
+  QSize supportedCanvasSize(QSize sz) const;
   bool m_canvasMips{};
   uint64_t m_mapSerial{};
   int m_mapsLoading{};
