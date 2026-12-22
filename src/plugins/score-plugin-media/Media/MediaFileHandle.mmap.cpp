@@ -96,9 +96,9 @@ std::optional<AudioInfo> probe_drwav(const QFileInfo& fi)
       ossia::drwav_handle h;
       h.open_memory(data, f.size());
 
-      // open_memory() does not report a failed init: dr_wav leaves a zeroed
-      // handle for the wav containers it cannot read (mp3, wma, gsm...).
-      if(h.sampleRate() == 0 || h.channels() == 0 || h.totalPCMFrameCount() == 0)
+      // The handle is empty for the wav containers dr_wav cannot read (mp3,
+      // wma, gsm...).
+      if(!h || h.sampleRate() == 0 || h.channels() == 0 || h.totalPCMFrameCount() == 0)
         return std::nullopt;
 
       // Skip DTS in WAV, dr_wav does not decode them

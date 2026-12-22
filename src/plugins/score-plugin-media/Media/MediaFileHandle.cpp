@@ -433,9 +433,10 @@ AudioFile::ViewHandle::ViewHandle(const AudioFile::Handle& handle)
     void operator()(const sndfile_ptr& r) const noexcept { self = RAMView{r.data}; }
     void operator()(const mmap_ptr& r) const noexcept
     {
-      if(r.wav)
+      // The copy reads the header again, from a file that may have changed
+      if(MmapView v{r.wav}; v.wav)
       {
-        self = MmapView{r.wav};
+        self = std::move(v);
       }
     }
   } _{*this};

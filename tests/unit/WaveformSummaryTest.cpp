@@ -256,6 +256,38 @@ TEST_CASE("a source that cannot be summarised keeps drawing", "[waveform]")
   });
 }
 
+TEST_CASE("a mapped wav overwritten by another program has an empty view", "[waveform]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString wav = dir.path() + "/overwritten.wav";
+    make_wav(wav, 10000, 2, 44100);
+
+    auto file = load(wav, Media::DecodingMethod::Mmap);
+    REQUIRE(spin_until([&] { return file->finishedDecoding(); }));
+    REQUIRE(file->handle());
+    REQUIRE(file->getAudioArray().size() == 2);
+
+    {
+      QFile f{wav};
+      REQUIRE(f.open(QIODevice::ReadWrite));
+      const QByteArray zeros(f.size(), '\0');
+      REQUIRE(f.write(zeros) == zeros.size());
+    }
+
+    auto h = file->handle();
+    CHECK_FALSE(h);
+    CHECK_FALSE(h.supports_summary());
+    CHECK_FALSE(file->waveformSummary());
+    CHECK(file->getAudioArray().empty());
+
+    Frames out(2);
+    h.minmax_frame(0, 10000, out);
+    CHECK(out.size() == 2);
+  });
+}
+
 TEST_CASE("the summary stays within its memory budget", "[waveform]")
 {
   const auto bytes = [](int64_t frames, int32_t ch) {
