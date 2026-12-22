@@ -18,50 +18,86 @@
 
 #include <QApplication>
 #include <QMessageBox>
+#include <QPointer>
+#include <QProgressDialog>
+#include <QTimer>
 
 #include <Dataset/Commands/Commands.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Playback.hpp>
+#include <Dataset/Reader.hpp>
+#include <Dataset/WorkerReplies.hpp>
+
+#include <score/tools/ThreadPool.hpp>
 
 #include <cmath>
 #include <limits>
 
 namespace Dataset
 {
+AutomationSource AutomationSource::of(const ProcessModel& proc)
+{
+  return AutomationSource{
+      .table = proc.table(),
+      .calendar = proc.calendar(),
+      .range = proc.range(),
+      .timing = proc.timing(),
+      .speed = ossia::convert<float>(proc.speed().value()),
+      .timeScale = proc.timeScale().ratio(),
+      .interpolation = proc.interpolation(),
+      .columns = proc.outputColumns(),
+      .duration = proc.duration(),
+      .startOffset = proc.startOffset()};
+}
+
 AutomationCurves automationCurves(const ProcessModel& proc)
 {
+  return automationCurves(AutomationSource::of(proc));
+}
+
+AutomationCurves automationCurves(const AutomationSource& src, Progress* progress)
+{
   AutomationCurves res;
-  res.duration = proc.duration();
-  const auto& tp = proc.table();
+  res.duration = src.duration;
+  const auto& tp = src.table;
   if(!tp || tp->rows <= 0)
     return res;
   const Table& t = *tp;
   // The rows where they play: on the calendar when the time scale is
   Rows played{t};
-  played.calendar = proc.calendar();
-  const auto span = Playback::computeSpan(played, proc.range());
+  played.calendar = src.calendar;
+  const auto span = Playback::computeSpan(played, src.range);
   if(span.empty())
     return res;
 
-  if(proc.timing() == Timing::Internal && span.dataNs > 0)
+  if(src.timing == Timing::Internal && span.dataNs > 0)
   {
-    float speed = ossia::convert<float>(proc.speed().value());
+    float speed = src.speed;
     if(!(speed > 0.f))
       speed = 1.f;
     // A slow speed can stretch a long span past what a duration holds, which
     // is infinite from ossia::time_value::infinite_min: the process's
     // duration is kept then
-    const double flicks = double(span.dataNs)
-                          * Playback::internalFlicksPerNs(speed, proc.timeScale().ratio());
+    const double flicks
+        = double(span.dataNs) * Playback::internalFlicksPerNs(speed, src.timeScale);
     if(flicks < double(ossia::time_value::infinite_min))
       res.duration = TimeVal{ossia::time_value{std::llround(flicks)}};
   }
 
-  const bool step = proc.interpolation() == Interpolation::Step;
+  const bool step = src.interpolation == Interpolation::Step;
   std::vector<QPointF> stairs;
-  const auto cols = proc.outputColumns();
+  const auto& cols = src.columns;
+  // The curves to make, for the progress: a float each
+  int64_t total = 0, made = 0;
+  for(int col : cols)
+    if(col >= 0 && col < std::ssize(t.columns) && t.columns[col].storage == Storage::Numeric)
+      total += t.columns[col].width;
+  if(progress)
+    progress->set(0, total);
   for(int col : cols)
   {
+    if(progress && progress->cancelled())
+      return {};
     const auto& info = t.columns[col];
     if(info.storage != Storage::Numeric)
     {
@@ -87,6 +123,12 @@ AutomationCurves automationCurves(const ProcessModel& proc)
 
     for(uint32_t k = 0; k < info.width; k++)
     {
+      if(progress)
+      {
+        if(progress->cancelled())
+          return {};
+        progress->set(made++, total);
+      }
       const float* base = t.numericBlocks[info.offset].data() + k;
       const auto y = [&](int64_t row) {
         const float v = base[row * info.width];
@@ -166,19 +208,16 @@ AutomationCurves automationCurves(const ProcessModel& proc)
   return res;
 }
 
-ConvertedAutomations
-convertToAutomations(const ProcessModel& proc, const score::DocumentContext& ctx)
+namespace
+{
+//! The automations of @p curves in the interval of @p proc, as one undo step
+ConvertedAutomations makeAutomations(
+    const ProcessModel& proc, AutomationCurves curves, const score::DocumentContext& ctx)
 {
   ConvertedAutomations res;
   auto* interval = qobject_cast<Scenario::IntervalModel*>(proc.parent());
   if(!interval)
     return res;
-
-  res.refused = cannotConvert(proc);
-  if(!res.refused.isEmpty())
-    return res;
-
-  auto curves = automationCurves(proc);
   res.skipped = std::move(curves.skipped);
   res.empty = std::move(curves.empty);
   if(curves.curves.empty())
@@ -208,6 +247,119 @@ convertToAutomations(const ProcessModel& proc, const score::DocumentContext& ctx
   return res;
 }
 
+//! A conversion on a worker: its progress dialog, and where the curves come
+//! back. A child of the process, gone with it, and with it the replies.
+class Conversion final : public QObject
+{
+public:
+  Conversion(ProcessModel& proc, const score::DocumentContext& ctx,
+             std::function<void(const ConvertedAutomations&)> done)
+      : QObject{&proc}
+      , m_proc{proc}
+      , m_ctx{ctx}
+      , m_source{AutomationSource::of(proc)}
+      , m_done{std::move(done)}
+  {
+    if(qobject_cast<QApplication*>(qApp))
+    {
+      m_dialog = new QProgressDialog{
+          QObject::tr("Making the automations of %1...").arg(proc.prettyName()),
+          QObject::tr("Cancel"), 0, 1000, qApp->activeWindow()};
+      m_dialog->setAttribute(Qt::WA_DeleteOnClose);
+      m_dialog->setObjectName(QStringLiteral("DatasetConverting"));
+      m_dialog->setWindowTitle(QObject::tr("Convert to automations"));
+      m_dialog->setMinimumDuration(300);
+      m_dialog->setValue(0);
+      QObject::connect(m_dialog, &QProgressDialog::canceled, this, [this] {
+        m_progress->cancel = true;
+      });
+      m_poll.setInterval(50);
+      QObject::connect(&m_poll, &QTimer::timeout, this, [this] {
+        const int64_t total = m_progress->total.load(std::memory_order_relaxed);
+        const int64_t done = m_progress->done.load(std::memory_order_relaxed);
+        if(m_dialog && total > 0)
+          m_dialog->setValue(int(1000 * done / total));
+      });
+      m_poll.start();
+    }
+    score::TaskPool::instance().post(
+        [src = std::make_shared<const AutomationSource>(m_source), progress = m_progress,
+         reply = m_replies.handle(), this] {
+      auto curves = std::make_shared<AutomationCurves>(automationCurves(*src, progress.get()));
+      reply.post([this, curves] { finish(std::move(*curves)); });
+    });
+  }
+  ~Conversion() override
+  {
+    m_progress->cancel = true;
+    if(m_dialog)
+      m_dialog->close();
+  }
+
+private:
+  void finish(AutomationCurves curves)
+  {
+    m_poll.stop();
+    const bool cancelled = m_progress->cancelled();
+    // Closed, a progress dialog says it is cancelled
+    if(m_dialog)
+    {
+      m_dialog->disconnect(this);
+      m_dialog->close();
+    }
+    ConvertedAutomations res;
+    if(cancelled)
+      res.refused = QObject::tr("Cancelled");
+    // Edited meanwhile: the curves are not of what is there now
+    else if(!(AutomationSource::of(m_proc) == m_source))
+      res.refused = QObject::tr("The process changed while its automations were made");
+    else
+      res = makeAutomations(m_proc, std::move(curves), m_ctx);
+    if(m_done)
+      m_done(res);
+    deleteLater();
+  }
+
+  ProcessModel& m_proc;
+  const score::DocumentContext& m_ctx;
+  AutomationSource m_source;
+  std::function<void(const ConvertedAutomations&)> m_done;
+  std::shared_ptr<Progress> m_progress{std::make_shared<Progress>()};
+  QPointer<QProgressDialog> m_dialog;
+  QTimer m_poll;
+  // Last: closed first, before what a reply would use
+  WorkerReplies m_replies{this};
+};
+}
+
+ConvertedAutomations
+convertToAutomations(const ProcessModel& proc, const score::DocumentContext& ctx)
+{
+  ConvertedAutomations res;
+  if(!qobject_cast<Scenario::IntervalModel*>(proc.parent()))
+    return res;
+  res.refused = cannotConvert(proc);
+  if(!res.refused.isEmpty())
+    return res;
+  return makeAutomations(proc, automationCurves(proc), ctx);
+}
+
+void convertToAutomationsOnWorker(
+    ProcessModel& proc, const score::DocumentContext& ctx,
+    std::function<void(const ConvertedAutomations&)> done)
+{
+  ConvertedAutomations res;
+  if(qobject_cast<Scenario::IntervalModel*>(proc.parent()))
+    res.refused = cannotConvert(proc);
+  if(!qobject_cast<Scenario::IntervalModel*>(proc.parent()) || !res.refused.isEmpty())
+  {
+    if(done)
+      done(res);
+    return;
+  }
+  new Conversion{proc, ctx, std::move(done)};
+}
+
 QString cannotConvert(const ProcessModel& proc)
 {
   // Its rows are not in memory, and as many points would not be either
@@ -232,7 +384,13 @@ void ConvertToAutomations::apply(
   auto* p = qobject_cast<ProcessModel*>(&proc);
   if(!p)
     return;
-  const auto res = convertToAutomations(*p, ctx);
+  convertToAutomationsOnWorker(*p, ctx, [this](const ConvertedAutomations& res) {
+    report(res);
+  });
+}
+
+void ConvertToAutomations::report(const ConvertedAutomations& res) const
+{
   if(!qobject_cast<QApplication*>(qApp))
     return;
   if(!res.refused.isEmpty())
