@@ -9,6 +9,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -245,6 +246,7 @@ ProjectorBlendMaps::Result ProjectorBlendMaps::run(const Job& job)
     bases.push_back(c.base);
   auto r = compute(std::move(cals), job.settings);
   write(r, bases, job.settings);
+  r.status += "; XYZ map inputs used: " + (job.inputs.empty() ? "none" : job.inputs);
   return r;
 }
 
@@ -299,6 +301,12 @@ std::string ProjectorBlendMaps::parseSettings(const ins& in, Settings& s)
   return {};
 }
 
+bool ProjectorBlendMaps::allInputsReady() const noexcept
+{
+  auto ready = [](const auto& in) { return in.texture.bytes && in.texture.width > 0; };
+  return ready(inputs.xyz1) && ready(inputs.xyz2) && ready(inputs.xyz3) && ready(inputs.xyz4);
+}
+
 void ProjectorBlendMaps::start()
 {
   auto job = std::make_shared<Job>();
@@ -328,6 +336,7 @@ void ProjectorBlendMaps::start()
       c.base = Gfx::calibrationSetName(
           Gfx::calibrationBase(QString::fromStdString(inputs.prefix.value)), index);
     job->textures.push_back(std::move(c));
+    job->inputs += (job->inputs.empty() ? "" : ", ") + std::to_string(index + 1);
   };
   take(inputs.xyz1);
   take(inputs.xyz2);
@@ -369,11 +378,24 @@ void ProjectorBlendMaps::publish(const Result& r)
     }
     port.upload();
   };
+  auto neutral = [](auto& port, float v) {
+    if(!port.texture.bytes)
+      return;
+    port.create(1, 1);
+    std::fill_n(port.texture.bytes, 3, v);
+    port.texture.bytes[3] = 1.f;
+    port.upload();
+  };
   auto slot = [&](std::size_t i, auto& a, auto& b) {
     if(i < r.alpha.size())
     {
       out(a, r.alpha[i], r.width[i], r.height[i]);
       out(b, r.beta[i], r.width[i], r.height[i]);
+    }
+    else
+    {
+      neutral(a, 1.f);
+      neutral(b, 0.f);
     }
   };
   slot(0, outputs.alpha1, outputs.beta1);
@@ -401,7 +423,8 @@ void ProjectorBlendMaps::operator()()
     return;
   if(m_waitFrames >= 0)
   {
-    if(++m_waitFrames >= readbackFrames)
+    if(++m_waitFrames >= readbackFrames
+       || (m_waitFrames >= minReadbackFrames && allInputsReady()))
     {
       m_waitFrames = -1;
       start();

@@ -160,6 +160,8 @@ public:
   {
     std::vector<std::string> paths;
     std::vector<CalibrationFile> textures;
+    //! The numbers of the XYZ map inputs `textures` come from.
+    std::string inputs;
     Settings settings;
   };
   //! Loads, blends and writes.
@@ -178,8 +180,10 @@ public:
 
   std::shared_ptr<Jobs> node_state;
 
-  //! Frames a Compute waits for the XYZ map inputs.
-  static constexpr int readbackFrames = 3;
+  //! Frames a Compute waits for the XYZ map inputs: the least, when all of them
+  //! have theirs, and the most.
+  static constexpr int minReadbackFrames = 3;
+  static constexpr int readbackFrames = 30;
 
   ProjectorBlendMaps() = default;
   ProjectorBlendMaps(const ProjectorBlendMaps&) = delete;
@@ -193,6 +197,7 @@ public:
 
 private:
   Jobs& jobs();
+  bool allInputsReady() const noexcept;
   void start();
   void publish(const Result& r);
   int m_waitFrames{-1};

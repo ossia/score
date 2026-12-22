@@ -102,7 +102,7 @@ TEST_CASE("Projector Blend Maps writes alpha and beta PFMs for each calibration"
   obj.inputs.black_level.value = 0.03f;
   bool done = false;
   obj.inputs.compute.value = halp::impulse_type{};
-  for(int i = 0; i < 10 && !done; i++)
+  for(int i = 0; i < ProjectorBlendMaps::readbackFrames + 2 && !done; i++)
   {
     obj();
     obj.inputs.compute.value.reset();
@@ -219,6 +219,41 @@ TEST_CASE("Projector Blend Maps names the maps of its texture inputs as a set", 
     CHECK(obj.outputs.status.value.find("RGBA32F") != std::string::npos);
     CHECK_FALSE(QFile::exists(dir.filePath("wall.alpha.pfm")));
   }
+}
+
+TEST_CASE("Projector Blend Maps waits for a slow input, and says which it used", "[blend]")
+{
+  auto left = wallProjector(-1.0, {}), right = wallProjector(1.0, {});
+  ProjectorBlendMaps obj{};
+  inPlace(obj);
+  obj.inputs.compute.value = halp::impulse_type{};
+  for(int i = 0; i < ProjectorBlendMaps::readbackFrames + 2; i++)
+  {
+    if(i == 1)
+      setTexture(obj.inputs.xyz1, left);
+    if(i == 10)
+    {
+      obj.inputs.xyz2.texture.bytes = right.xyz.data();
+      obj.inputs.xyz2.texture.width = right.width;
+      obj.inputs.xyz2.texture.height = right.height;
+    }
+    obj();
+    obj.inputs.compute.value.reset();
+  }
+  INFO(obj.outputs.status.value);
+  CHECK(obj.outputs.status.value.find("inputs used: 1, 2") != std::string::npos);
+  CHECK(obj.outputs.alpha2.texture.width == PW);
+  CHECK(obj.outputs.overlap.value.size() == 2);
+
+  // Then the first projector alone: the second one's maps are not left behind.
+  obj.inputs.xyz2.texture.bytes = nullptr;
+  press(obj);
+  CHECK(obj.outputs.status.value.ends_with("inputs used: 1"));
+  CHECK(obj.outputs.alpha1.texture.width == PW);
+  REQUIRE(obj.outputs.alpha2.texture.width == 1);
+  CHECK(obj.outputs.alpha2.texture.bytes[0] == 1.f);
+  CHECK(obj.outputs.beta2.texture.bytes[0] == 0.f);
+  CHECK_FALSE(obj.outputs.alpha3.texture.bytes);
 }
 
 TEST_CASE("Projector Blend Maps refuses settings that are not numbers", "[blend]")
