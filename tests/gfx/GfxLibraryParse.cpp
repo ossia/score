@@ -116,8 +116,17 @@ void parseEmbedded(
     return;
   const auto o = v.toObject();
   const QString uuid = o.value("uuid").toString();
+  // A process made from a file keeps where that was: what its text includes is
+  // looked up from there, not from the document.
+  QString origin = o.value("Root").toString();
+  if(origin.startsWith("<LIBRARY>:"))
+    origin = score::test::gfx::library::root() + "/" + origin.mid(10);
+  else if(origin.startsWith("<PROJECT>:"))
+    origin = QFileInfo{doc}.absolutePath() + "/" + origin.mid(10);
+  else if(origin.isEmpty())
+    origin = doc;
   const auto text = [&](const char* key) {
-    return resolve(o.value(key).toString().toUtf8(), doc).toStdString();
+    return resolve(o.value(key).toString().toUtf8(), origin).toStdString();
   };
   const std::string name
       = where.toStdString() + " "
