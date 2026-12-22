@@ -142,7 +142,23 @@ private:
   int m_count{};
 };
 
-struct ProfilerEntry
+//! A measure made once per frame in each render output that has it: what they
+//! cost together.
+class SCORE_PLUGIN_ENGINE_EXPORT ProfilerOutputSeries
+{
+public:
+  void push(const void* output, double v);
+  void clear() noexcept { m_outputs.clear(); }
+  bool empty() const noexcept { return m_outputs.empty(); }
+  double last() const noexcept;
+  double avg() const noexcept;
+  double max() const noexcept;
+
+private:
+  std::vector<std::pair<const void*, ProfilerSeries>> m_outputs;
+};
+
+struct SCORE_PLUGIN_ENGINE_EXPORT ProfilerEntry
 {
   QPointer<const Process::ProcessModel> process;
   bool isProcess{};
@@ -152,11 +168,13 @@ struct ProfilerEntry
   //! The same, in percent of the tick's duration
   ProfilerSeries audioPercent;
   //! Render-thread time of the node in one frame: update and command recording
-  ProfilerSeries renderCpuNs;
-  ProfilerSeries gpuNs;
+  ProfilerOutputSeries renderCpuNs;
+  ProfilerOutputSeries gpuNs;
   //! The last GPU time included a pass shared with other nodes.
   bool gpuShared{};
-  int64_t targetBytes{};
+  //! Bytes of the render targets in each output.
+  std::vector<std::pair<const void*, int64_t>> outputTargetBytes;
+  int64_t targetBytes() const noexcept;
 };
 
 struct ProfilerSpike
@@ -221,8 +239,9 @@ public:
   const std::deque<float>& renderCpuHistory() const noexcept { return m_cpuHistory; }
   const ProfilerSeries& audioTickNs() const noexcept { return m_audioTick; }
   const ProfilerSeries& audioLoad() const noexcept { return m_audioLoad; }
-  const ProfilerSeries& frameGpuNs() const noexcept { return m_frameGpu; }
-  const ProfilerSeries& frameCpuNs() const noexcept { return m_frameCpu; }
+  //! One frame of every output.
+  const ProfilerOutputSeries& frameGpuNs() const noexcept { return m_frameGpu; }
+  const ProfilerOutputSeries& frameCpuNs() const noexcept { return m_frameCpu; }
 
   //! An audio tick longer than this percentage of its duration is kept as a
   //! spike; 0 disables.
@@ -251,7 +270,8 @@ private:
   ossia::hash_map<quintptr, ProfilerEntry> m_entries;
   std::deque<ProfilerSpike> m_spikes;
   std::deque<float> m_audioHistory, m_gpuHistory, m_cpuHistory;
-  ProfilerSeries m_audioTick, m_audioLoad, m_frameGpu, m_frameCpu;
+  ProfilerSeries m_audioTick, m_audioLoad;
+  ProfilerOutputSeries m_frameGpu, m_frameCpu;
   std::shared_ptr<std::atomic<double>> m_audioSpikeFraction;
   double m_renderSpikeMs{};
   QElapsedTimer m_clock;

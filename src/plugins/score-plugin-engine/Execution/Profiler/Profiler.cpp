@@ -31,7 +31,8 @@ void pushHistory(std::deque<float>& h, T v)
     h.pop_front();
 }
 
-QJsonObject seriesJson(const ProfilerSeries& s, double scale)
+template <typename Series>
+QJsonObject seriesJson(const Series& s, double scale)
 {
   QJsonObject o;
   if(s.empty())
@@ -85,6 +86,51 @@ double ProfilerSeries::max() const noexcept
   if(!m_count)
     return -1.;
   return *std::max_element(m_v.begin(), m_v.begin() + m_count);
+}
+
+void ProfilerOutputSeries::push(const void* output, double v)
+{
+  auto it = ossia::find_if(m_outputs, [=](const auto& o) { return o.first == output; });
+  if(it == m_outputs.end())
+    it = m_outputs.insert(m_outputs.end(), {output, ProfilerSeries{}});
+  it->second.push(v);
+}
+
+namespace
+{
+template <typename Outputs>
+double sumOutputs(const Outputs& outputs, double (ProfilerSeries::*f)() const noexcept)
+{
+  if(outputs.empty())
+    return -1.;
+  double s = 0.;
+  for(const auto& [output, series] : outputs)
+    s += (series.*f)();
+  return s;
+}
+}
+
+double ProfilerOutputSeries::last() const noexcept
+{
+  return sumOutputs(m_outputs, &ProfilerSeries::last);
+}
+
+double ProfilerOutputSeries::avg() const noexcept
+{
+  return sumOutputs(m_outputs, &ProfilerSeries::avg);
+}
+
+double ProfilerOutputSeries::max() const noexcept
+{
+  return sumOutputs(m_outputs, &ProfilerSeries::max);
+}
+
+int64_t ProfilerEntry::targetBytes() const noexcept
+{
+  int64_t ret = 0;
+  for(const auto& [output, bytes] : outputTargetBytes)
+    ret += bytes;
+  return ret;
 }
 
 Profiler::Profiler(QObject* parent)
@@ -314,11 +360,11 @@ void Profiler::pushRender(std::span<const RenderFrameReport> frames)
     return;
   for(const auto& f : frames)
   {
-    m_frameCpu.push(double(f.cpuNs));
+    m_frameCpu.push(f.output, double(f.cpuNs));
     pushHistory(m_cpuHistory, f.cpuNs / 1e6);
     if(f.gpuNs >= 0)
     {
-      m_frameGpu.push(double(f.gpuNs));
+      m_frameGpu.push(f.output, double(f.gpuNs));
       pushHistory(m_gpuHistory, f.gpuNs / 1e6);
     }
 
@@ -335,13 +381,19 @@ void Profiler::pushRender(std::span<const RenderFrameReport> frames)
       {
         e.name = n.name;
       }
-      e.renderCpuNs.push(double(n.cpuNs));
+      e.renderCpuNs.push(f.output, double(n.cpuNs));
       if(n.gpuNs >= 0)
       {
-        e.gpuNs.push(double(n.gpuNs));
+        e.gpuNs.push(f.output, double(n.gpuNs));
         e.gpuShared = n.gpuShared;
       }
-      e.targetBytes = n.targetBytes;
+      auto& targets = e.outputTargetBytes;
+      auto it = ossia::find_if(
+          targets, [&](const auto& t) { return t.first == f.output; });
+      if(it != targets.end())
+        it->second = n.targetBytes;
+      else
+        targets.emplace_back(f.output, n.targetBytes);
     }
 
     if(m_renderSpikeMs > 0.
@@ -452,8 +504,8 @@ QJsonObject Profiler::toJson() const
       o["renderCpuMs"] = seriesJson(e.renderCpuNs, 1e-6);
     if(!e.gpuNs.empty())
       o["gpuMs"] = seriesJson(e.gpuNs, 1e-6);
-    if(e.targetBytes > 0)
-      o["renderTargetBytes"] = double(e.targetBytes);
+    if(const auto bytes = e.targetBytes(); bytes > 0)
+      o["renderTargetBytes"] = double(bytes);
     procs.append(o);
   }
   root["processes"] = procs;

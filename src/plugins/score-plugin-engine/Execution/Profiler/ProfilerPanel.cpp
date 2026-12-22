@@ -439,7 +439,7 @@ private:
       v[RenderCpuCol] = e.renderCpuNs.empty() ? 0. : e.renderCpuNs.avg() / 1e6;
       v[GpuCol] = e.gpuNs.empty() ? 0. : e.gpuNs.avg() / 1e6;
       v[GpuMaxCol] = e.gpuNs.empty() ? 0. : e.gpuNs.max() / 1e6;
-      v[TargetsCol] = e.targetBytes / (1024. * 1024.);
+      v[TargetsCol] = e.targetBytes() / (1024. * 1024.);
 
       setValue(item, AudioPercentCol, v[AudioPercentCol],
                e.audioPercent.empty() ? QString{} : QString::number(v[AudioPercentCol], 'f', 2));
@@ -450,7 +450,7 @@ private:
       setValue(item, GpuCol, v[GpuCol], e.gpuNs.empty() ? QString{} : ms(e.gpuNs.avg()));
       setValue(item, GpuMaxCol, v[GpuMaxCol], e.gpuNs.empty() ? QString{} : ms(e.gpuNs.max()));
       setValue(item, TargetsCol, v[TargetsCol],
-               e.targetBytes > 0 ? QString::number(v[TargetsCol], 'f', 1) : QString{});
+               e.targetBytes() > 0 ? QString::number(v[TargetsCol], 'f', 1) : QString{});
       for(int c = AudioPercentCol; c < ColumnCount; c++)
         colMax[c] = std::max(colMax[c], v[c]);
       rows.push_back({item, v});

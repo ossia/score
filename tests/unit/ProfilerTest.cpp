@@ -51,7 +51,7 @@ TEST_CASE("Render frames feed the nodes and the frame totals", "[profiler]")
   REQUIRE(!out.isProcess);
   REQUIRE(out.gpuNs.avg() == Approx(2'000'000));
   REQUIRE(out.gpuNs.max() == Approx(3'000'000));
-  REQUIRE(out.targetBytes == 1024);
+  REQUIRE(out.targetBytes() == 1024);
   REQUIRE(e.at(5).gpuNs.empty());
   REQUIRE(e.at(5).renderCpuNs.avg() == Approx(300'000));
   REQUIRE(p.frameGpuNs().avg() == Approx(5'000'000));
@@ -151,8 +151,9 @@ TEST_CASE("The spike generation moves on past the cap", "[profiler]")
   p.pushRender(std::span{frames}.first(1));
   CHECK(p.spikes().size() == full);
   CHECK(p.spikeGeneration() != generation);
+  const auto beforeClear = p.spikeGeneration();
   p.clear();
-  CHECK(p.spikeGeneration() != generation + 1);
+  CHECK(p.spikeGeneration() != beforeClear);
 }
 
 TEST_CASE("Audio reports go round between the audio thread and the GUI", "[profiler]")
@@ -180,6 +181,48 @@ TEST_CASE("Audio reports go round between the audio thread and the GUI", "[profi
   CHECK(again->nodes.empty());
 }
 
+
+namespace
+{
+//! A frame of `output`, which renders node 8.
+RenderFrameReport
+filterFrame(const void* output, int64_t cpu, int64_t gpu, int64_t bytes)
+{
+  RenderFrameReport f;
+  f.output = output;
+  f.cpuNs = 1'000'000;
+  f.gpuNs = gpu;
+  RenderFrameReport::Node n;
+  n.key = 8;
+  n.name = "Filter";
+  n.cpuNs = cpu;
+  n.gpuNs = gpu;
+  n.targetBytes = bytes;
+  f.nodes = {n};
+  return f;
+}
+}
+
+TEST_CASE("What a node costs in each output is added up", "[profiler]")
+{
+  Profiler p{nullptr};
+  const int a = 0, b = 0;
+  std::vector<RenderFrameReport> frames;
+  for(int i = 0; i < 10; i++)
+  {
+    frames.push_back(filterFrame(&a, 100'000, 1'000'000, 1000));
+    frames.push_back(filterFrame(&b, 300'000, 4'000'000, 200));
+  }
+  p.pushRender(frames);
+  const auto& e = p.entries().at(8);
+  CHECK(e.renderCpuNs.avg() == Approx(400'000));
+  CHECK(e.gpuNs.avg() == Approx(5'000'000));
+  CHECK(e.gpuNs.last() == Approx(5'000'000));
+  CHECK(e.gpuNs.max() == Approx(5'000'000));
+  CHECK(e.targetBytes() == 1200);
+  CHECK(p.frameGpuNs().avg() == Approx(5'000'000));
+  CHECK(p.frameCpuNs().avg() == Approx(2'000'000));
+}
 
 TEST_CASE("An audio report only grows on the GUI side", "[profiler]")
 {
