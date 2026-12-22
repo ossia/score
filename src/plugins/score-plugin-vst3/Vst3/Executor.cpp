@@ -80,12 +80,14 @@ void Executor::setupNode(Node_T& node)
   // execution values: the document keeps the controls' own values, and
   // nothing goes back to the processor, which is where they come from.
   connect(
-      &system().doc.coarseUpdateTimer, &QTimer::timeout, this, [this, &proc, wp] {
+      &system().doc.coarseUpdateTimer, &QTimer::timeout, this,
+      [this, p = QPointer{&proc}, wp] {
+    // The component goes with the GC queue, after the process.
     auto n = wp.lock();
-    if(!n)
+    if(!n || !p)
       return;
     n->consumeOutputValues(
-        [&proc](Steinberg::Vst::ParamID id, Steinberg::Vst::ParamValue v) {
+        [&proc = *p](Steinberg::Vst::ParamID id, Steinberg::Vst::ParamValue v) {
       if(auto* ctl = proc.fx.controller)
         ctl->setParamNormalized(id, v);
       if(auto it = proc.controls.find(id); it != proc.controls.end())

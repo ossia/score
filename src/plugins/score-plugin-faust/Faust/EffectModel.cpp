@@ -682,12 +682,13 @@ void FaustEffectComponent::setupExecutionControls(
 
   auto c = con(
       ctx.doc.coarseUpdateTimer, &QTimer::timeout, this,
-      [weak_node, firstControlIndex, &proc] {
-    if(auto node = weak_node.lock())
+      [weak_node, firstControlIndex, proc = QPointer{&proc}] {
+    // The component goes with the GC queue, after the process.
+    if(auto node = weak_node.lock(); node && proc)
     {
-      for(int i = firstControlIndex; i < std::ssize(proc.inlets()); i++)
+      for(int i = firstControlIndex; i < std::ssize(proc->inlets()); i++)
       {
-        auto inlet = static_cast<Process::ControlInlet*>(proc.inlets()[i]);
+        auto inlet = static_cast<Process::ControlInlet*>(proc->inlets()[i]);
         int idx = i - firstControlIndex;
         if(idx >= 0 && idx < node->controls.size())
           inlet->setExecutionValue(*node->controls[i - firstControlIndex].second);
@@ -733,12 +734,13 @@ void FaustEffectComponent::setupExecutionControlOutlets(
 
   auto c = con(
       ctx.doc.coarseUpdateTimer, &QTimer::timeout, this,
-      [weak_node, firstControlIndex, &proc] {
-    if(auto node = weak_node.lock())
+      [weak_node, firstControlIndex, proc = QPointer{&proc}] {
+    // The component goes with the GC queue, after the process.
+    if(auto node = weak_node.lock(); node && proc)
     {
-      for(std::size_t i = firstControlIndex; i < proc.outlets().size(); i++)
+      for(std::size_t i = firstControlIndex; i < proc->outlets().size(); i++)
       {
-        auto outlet = static_cast<Process::ControlOutlet*>(proc.outlets()[i]);
+        auto outlet = static_cast<Process::ControlOutlet*>(proc->outlets()[i]);
         outlet->setExecutionValue(*node->displays[i - firstControlIndex].second);
       }
     }

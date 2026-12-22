@@ -787,6 +787,17 @@ if(TARGET score_plugin_faust)
     "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-faust")
   target_include_directories(test_integration_faust_script_cables SYSTEM PRIVATE
     ${FAUST_INCLUDE_DIR})
+
+  score_add_test(test_integration_faust_remove_while_playing
+    SOURCES FaustRemoveWhilePlayingTest.cpp
+    APP
+    PLUGINS score_plugin_faust score_plugin_engine score_plugin_scenario score_lib_process
+            score_plugin_audio score_plugin_deviceexplorer score_plugin_dataflow
+            score_plugin_media)
+  target_include_directories(test_integration_faust_remove_while_playing PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-faust")
+  target_include_directories(test_integration_faust_remove_while_playing SYSTEM PRIVATE
+    ${FAUST_INCLUDE_DIR})
 endif()
 
 # Signal display fed 1024 values on every tick repaints within a frame in

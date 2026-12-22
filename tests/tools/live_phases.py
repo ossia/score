@@ -26,6 +26,7 @@ PHASES = [
     "live-speed",
     "live-paused",
     "live-remove-undo-redo",
+    "live-remove-before-gc",
     "live-undo-redo-add",
     "live-copy-paste",
     "live-duplicate",
