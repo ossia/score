@@ -2340,8 +2340,22 @@ public:
     p.suggested.timeColumn = 0;
     return p;
   }
-  TablePtr read(const QString&, const Recipe&, Progress&, QString&) const override
+  //! Reads wait for readReleased while set; what they read is refused when
+  //! refuseRead is
+  static inline std::atomic_bool holdRead{};
+  static inline std::atomic_bool refuseRead{};
+  TablePtr read(const QString&, const Recipe&, Progress&, QString& error) const override
   {
+    QElapsedTimer held;
+    held.start();
+    while(holdRead && held.elapsed() < 5000)
+      QThread::msleep(1);
+    timedOut = timedOut || holdRead;
+    if(refuseRead)
+    {
+      error = QStringLiteral("refused");
+      return {};
+    }
     TableBuilder b{1};
     b.setName(0, "x");
     for(int i = 0; i < 2; i++)
@@ -2363,6 +2377,8 @@ void installGate(const score::GUIApplicationContext& ctx)
   GateReader::timedOut = false;
   GateReader::probes = 0;
   GateReader::thread = nullptr;
+  GateReader::holdRead = false;
+  GateReader::refuseRead = false;
 }
 }
 
@@ -3274,6 +3290,272 @@ TEST_CASE("Dataset settings: a JSON lines key first seen late has its outlet", "
     REQUIRE(back->table());
     REQUIRE(back->table()->columns.size() == 2);
     CHECK(back->table()->value(1, 120) == ossia::value{240});
+  });
+}
+
+namespace
+{
+//! An embedded process of a file `a,b` with 2 rows, and a .gate file whose
+//! read can be held or refused.
+struct EmbeddedRig
+{
+  QTemporaryDir dir;
+  QString first, gate;
+  score::Document* doc{};
+  ProcessModel* data{};
+
+  explicit EmbeddedRig(const score::GUIApplicationContext& ctx, bool embed = true)
+  {
+    installGate(ctx);
+    GateReader::released = true;
+    REQUIRE(dir.isValid());
+    first = canonical(dir.path()) + "/first.csv";
+    gate = canonical(dir.path()) + "/other.gate";
+    write_file(first, "time,a,b\n0,1,2\n1,2,3\n");
+    write_file(gate, "x");
+    doc = new_document(ctx);
+    REQUIRE(doc);
+    data = &addDataset(*doc);
+    loadFile(*doc, *data, first);
+    if(embed)
+      submit(new SetStorage{*data, StorageMode::Embedded});
+  }
+  void submit(score::Command* c) { CommandDispatcher<>{doc->context().commandStack}.submit(c); }
+  void changeToGate()
+  {
+    Recipe r;
+    r.format = "gate";
+    r.timeColumn = 0;
+    changeFile(*data, doc->context(), gate, r, true, nullptr, nullptr, nullptr, nullptr);
+  }
+};
+}
+
+// Redone at once, as a click on the last entry of the history does: the edit
+// is of the table of the new file, still being read when it is redone.
+TEST_CASE(
+    "Dataset settings: a file changed then a cell edited, undone and redone at once",
+    "[dataset][settings]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    EmbeddedRig rig{ctx};
+    auto& data = *rig.data;
+    auto& stack = rig.doc->commandStack();
+    rig.changeToGate();
+    waitLoaded(data);
+    REQUIRE(outletNames(data) == QStringList{"x"});
+    rig.submit(new EditCell{data, 1, 0, Cell{{42.f}, {}}});
+    REQUIRE(data.table()->numeric(0, 1)[0] == 42.f);
+
+    stack.undo();
+    stack.undo();
+    REQUIRE(outletNames(data) == QStringList{"a", "b"});
+    GateReader::holdRead = true;
+    stack.redo();
+    stack.redo();
+    GateReader::holdRead = false;
+    waitLoaded(data);
+    CHECK(data.source() == rig.gate);
+    CHECK(outletNames(data) == QStringList{"x"});
+    CHECK(data.table()->numeric(0, 0)[0] == 1.f);
+    CHECK(data.table()->numeric(0, 1)[0] == 42.f);
+
+    // The edit undone while the file is still read
+    stack.undo();
+    stack.undo();
+    GateReader::holdRead = true;
+    stack.redo();
+    stack.redo();
+    stack.undo();
+    GateReader::holdRead = false;
+    waitLoaded(data);
+    CHECK(outletNames(data) == QStringList{"x"});
+    CHECK(data.table()->numeric(0, 1)[0] == 2.f);
+    CHECK_FALSE(GateReader::timedOut);
+  });
+}
+
+// The table there is not that of the file named while it is read, nor when it
+// cannot be: it is not saved, embedded or edited as if it were.
+TEST_CASE(
+    "Dataset settings: the table of the file before is not taken for the new file's",
+    "[dataset][settings]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    const auto reloaded = [&](score::Document& doc) -> ProcessModel& {
+      auto* loaded = score::test::reload_via_json(ctx, doc);
+      REQUIRE(loaded);
+      ProcessModel* copy{};
+      for(auto& p : base_interval(*loaded).processes)
+        if(auto d = qobject_cast<ProcessModel*>(&p))
+          copy = d;
+      REQUIRE(copy);
+      return *copy;
+    };
+    SECTION("the new file cannot be read")
+    {
+      EmbeddedRig rig{ctx};
+      GateReader::refuseRead = true;
+      rig.changeToGate();
+      REQUIRE(waitFor([&] { return rig.data->status() == ProcessModel::Status::Error; }));
+      auto& copy = reloaded(*rig.doc);
+      REQUIRE(waitFor([&] { return copy.status() != ProcessModel::Status::Loading; }));
+      CHECK(copy.source() == rig.gate);
+      CHECK(copy.status() == ProcessModel::Status::Error);
+      CHECK((!copy.table() || copy.table()->columns.size() != 2));
+      // An edit would make it the document's
+      CHECK(!submitCells(
+                 *rig.data, rig.doc->context().commandStack,
+                 cellsOf(*rig.data->table(), 0, 1, std::vector<int>{0}), {})
+                 .isEmpty());
+      // Undone: the table embedded before
+      rig.doc->commandStack().undo();
+      CHECK(rig.data->status() == ProcessModel::Status::Ready);
+      CHECK(outletNames(*rig.data) == QStringList{"a", "b"});
+    }
+    SECTION("saved while the new file is read")
+    {
+      EmbeddedRig rig{ctx};
+      GateReader::holdRead = true;
+      rig.changeToGate();
+      REQUIRE(rig.data->status() == ProcessModel::Status::Loading);
+      const auto json = score::test::save_as_json(*rig.doc);
+      GateReader::holdRead = false;
+      waitLoaded(*rig.data);
+      CHECK_FALSE(json.contains("\"Table\""));
+      CHECK(score::test::save_as_json(*rig.doc).contains("\"Table\""));
+    }
+    SECTION("Embed while another file is read")
+    {
+      EmbeddedRig rig{ctx, false};
+      SettingsTabs tabs{*rig.data, rig.doc->context(), nullptr};
+      auto* embed = tabs.findChild<QPushButton*>("embed");
+      REQUIRE(embed);
+      REQUIRE(embed->isEnabled());
+      GateReader::holdRead = true;
+      Recipe r;
+      r.format = "gate";
+      r.timeColumn = 0;
+      rig.submit(new SetRecipe{*rig.data, r});
+      rig.submit(new SetSource{*rig.data, rig.gate});
+      REQUIRE(rig.data->status() == ProcessModel::Status::Loading);
+      embed->click();
+      GateReader::holdRead = false;
+      waitLoaded(*rig.data);
+      CHECK(outletNames(*rig.data) == QStringList{"x"});
+      CHECK(embed->isEnabled());
+      embed->click();
+      CHECK(rig.data->storage() == StorageMode::Embedded);
+      CHECK(outletNames(*rig.data) == QStringList{"x"});
+    }
+  });
+}
+
+// The address given to an outlet goes with it when a file without its column
+// is read; undone, it is back with it, as its cables are.
+TEST_CASE(
+    "Dataset settings: a file changed then undone gives its outlets their address back",
+    "[dataset][settings][cable]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    EmbeddedRig rig{ctx, false};
+    auto& data = *rig.data;
+    const auto parsed = State::Address::fromString(QStringLiteral("foo:/bar"));
+    REQUIRE(parsed);
+    const State::AddressAccessor address{*parsed};
+    outletNamed(data, "b")->setAddress(address);
+    const QString second = canonical(rig.dir.path()) + "/second.csv";
+    write_file(second, "time,a\n0,1\n1,2\n");
+    rig.submit(new SetSource{data, second});
+    waitLoaded(data);
+    REQUIRE(outletNames(data) == QStringList{"a"});
+    rig.doc->commandStack().undo();
+    waitLoaded(data);
+    REQUIRE(outletNames(data) == QStringList{"a", "b"});
+    CHECK(outletNamed(data, "b")->address() == address);
+    CHECK(outletNamed(data, "a")->address().address.device.isEmpty());
+  });
+}
+
+// Undone before the new file is read, no outlet went: its cables are not to
+// be restored by the next table, one of them deleted meanwhile.
+TEST_CASE(
+    "Dataset settings: a cable deleted after an undone file change stays deleted",
+    "[dataset][settings][cable]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    EmbeddedRig rig{ctx};
+    auto& data = *rig.data;
+    auto& other = addDataset(*rig.doc);
+    auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*rig.doc);
+    const auto cable = getStrongId(sm.cables);
+    rig.submit(new Dataflow::CreateCable{
+        sm, cable, Process::CableType::ImmediateGlutton, *outletNamed(data, "b"),
+        other.position()});
+    GateReader::holdRead = true;
+    rig.changeToGate();
+    rig.doc->commandStack().undo();
+    GateReader::holdRead = false;
+    // The read undone installs nothing
+    run_events_for(200);
+    CHECK(data.status() == ProcessModel::Status::Ready);
+    CHECK(outletNames(data) == QStringList{"a", "b"});
+    REQUIRE(sm.cables.find(cable) != sm.cables.end());
+    rig.submit(new Dataflow::RemoveCable{sm, sm.cables.at(cable)});
+    REQUIRE(sm.cables.find(cable) == sm.cables.end());
+    rig.submit(new EditCell{data, 0, 0, Cell{{42.f}, {}}});
+    CHECK(sm.cables.find(cable) == sm.cables.end());
+  });
+}
+
+// Undone after the new file was read: the cable of an outlet it did not have
+// comes back with it.
+TEST_CASE(
+    "Dataset settings: the cables of an embedded table come back when another file is undone",
+    "[dataset][settings][cable]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    EmbeddedRig rig{ctx};
+    auto& data = *rig.data;
+    auto& other = addDataset(*rig.doc);
+    auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*rig.doc);
+    const auto cable = getStrongId(sm.cables);
+    rig.submit(new Dataflow::CreateCable{
+        sm, cable, Process::CableType::ImmediateGlutton, *outletNamed(data, "b"),
+        other.position()});
+    rig.changeToGate();
+    waitLoaded(data);
+    REQUIRE(outletNames(data) == QStringList{"x"});
+    rig.doc->commandStack().undo();
+    run_events_for(200);
+    CHECK(data.status() == ProcessModel::Status::Ready);
+    CHECK(data.storage() == StorageMode::Embedded);
+    CHECK(outletNames(data) == QStringList{"a", "b"});
+    CHECK(sm.cables.find(cable) != sm.cables.end());
+  });
+}
+
+// More digits than its field shows: leaving the field changes nothing.
+TEST_CASE("Dataset settings: a rate of many digits is kept", "[dataset][settings]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    EmbeddedRig rig{ctx, false};
+    Recipe r;
+    r.format = "csv";
+    r.timeColumn = -1;
+    r.rate = 29.9700299;
+    rig.submit(new SetRecipe{*rig.data, r});
+    waitLoaded(*rig.data);
+    SettingsTabs tabs{*rig.data, rig.doc->context(), nullptr};
+    auto* rate = tabs.findChild<QDoubleSpinBox*>("rate");
+    REQUIRE(rate);
+    const int before = rig.doc->commandStack().currentIndex();
+    Q_EMIT rate->editingFinished();
+    CHECK(rig.doc->commandStack().currentIndex() == before);
+    CHECK(rig.data->recipe().rate == 29.9700299);
+    rate->setValue(12.);
+    Q_EMIT rate->editingFinished();
+    CHECK(rig.data->recipe().rate == 12.);
   });
 }
 
