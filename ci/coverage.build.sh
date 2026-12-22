@@ -29,6 +29,7 @@ mkdir -p build
     -DSCORE_TESTING=1 \
     -DSCORE_COVERAGE=1 \
     -DSCORE_PCH=0 \
+    -DCMAKE_UNITY_BUILD=1 \
     -DSCORE_DYNAMIC_PLUGINS=1 \
     ${CMAKEFLAGS:-} || exit 1
 
@@ -140,6 +141,7 @@ fi
 # object be skipped instead of aborting the whole run: some vendored objects (e.g.
 # score-addon-onnx) emit gcov output gcovr can't execute against or parse.
 gcovr \
+  -j "$(nproc)" \
   --root . \
   build \
   --filter 'src/' \
