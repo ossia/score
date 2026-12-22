@@ -205,8 +205,6 @@ struct Patch
     for(int i = 0; i < frames; i++)
     {
       QCoreApplication::processEvents();
-      if(cameraNode)
-        cameraNode->process(score::gfx::Message{});
       g.updateGraph();
       for(auto* out : g.outputs())
       {

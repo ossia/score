@@ -161,6 +161,11 @@ score::gfx::NodeRenderer* CameraNode::createRenderer(RenderList& r) const noexce
 
 void CameraNode::process(Message&& msg)
 {
+  update();
+}
+
+void CameraNode::update()
+{
   if(this->renderedNodes.size() > 0)
   {
     if(auto frame = reader.m_decoder->dequeue_frame())

@@ -155,6 +155,7 @@ public:
   score::gfx::NodeRenderer* createRenderer(RenderList& r) const noexcept override;
 
   void process(Message&& msg) override;
+  void update() override;
   void renderedNodesChanged() override;
 
   VideoFrameShare reader;
