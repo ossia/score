@@ -887,8 +887,6 @@ void SetupContext::unregister_node_soft(
     runtime_connections[node].clear();
     runtime_connections.erase(node);
 
-    proc_map.erase(node.get());
-
     // The ports given here may be gone already (a process that rebuilt them):
     // what they carried is found through the node instead.
     erase_ports_of(inlets, node);

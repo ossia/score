@@ -1,6 +1,8 @@
 #include "GfxApplicationPlugin.hpp"
 
 #include <Process/PreviewSettings.hpp>
+#include <Process/Process.hpp>
+
 #include <ossia/detail/hash_map.hpp>
 
 #include <Execution/DocumentPlugin.hpp>
@@ -100,7 +102,7 @@ void DocumentPlugin::pullProfile()
   ossia::hash_map<int32_t, const Process::ProcessModel*> procOfNode;
   for(const auto& [node, proc] : exec_plug.contextData()->setupContext.proc_map)
     if(auto gfx = dynamic_cast<const gfx_exec_node*>(node))
-      procOfNode[gfx->id] = proc;
+      procOfNode[gfx->id] = proc.data();
 
   std::vector<Execution::RenderFrameReport> reports;
   reports.reserve(frames.size());

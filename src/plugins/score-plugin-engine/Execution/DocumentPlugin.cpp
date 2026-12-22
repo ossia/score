@@ -624,7 +624,7 @@ void DocumentPlugin::slot_bench(const AudioBenchReport& report)
   m_profiler->pushAudio(
       report, [&](const ossia::graph_node* n) -> const Process::ProcessModel* {
         auto it = procs.find(n);
-        return it != procs.end() ? it->second : nullptr;
+        return it != procs.end() ? it->second.data() : nullptr;
       });
 }
 
