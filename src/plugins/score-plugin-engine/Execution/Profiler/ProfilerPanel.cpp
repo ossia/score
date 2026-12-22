@@ -53,7 +53,7 @@ enum Column
 constexpr int ValueRole = Qt::UserRole + 1;
 constexpr int FractionRole = Qt::UserRole + 2;
 constexpr int IsGroupRole = Qt::UserRole + 3;
-constexpr int KeyRole = Qt::UserRole + 3;
+constexpr int KeyRole = Qt::UserRole + 4;
 
 class Item final : public QTreeWidgetItem
 {
@@ -385,6 +385,9 @@ private:
                      .arg(gpu.max() / 1e6, 0, 'f', 3);
     if(summary.isEmpty())
       summary << tr("No measure yet: enable Benchmark and play");
+    const auto& settings = m_ctx.app.settings<Settings::Model>();
+    if(settings.getBench() && settings.getParallel() && !settings.getLogging())
+      summary << tr("Parallel execution: no audio time per process");
     m_summary->setText(summary.join(QStringLiteral("  ·  ")));
 
     m_tree->setSortingEnabled(false);
