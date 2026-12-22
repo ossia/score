@@ -3,28 +3,35 @@
 // Driven through the picker's selection model, not setSettings(): the two
 // reach the preview by different paths.
 
+#include <Device/Protocol/ProtocolList.hpp>
+#include <Device/Protocol/ProtocolSettingsWidget.hpp>
+
 #include <Library/LibrarySettings.hpp>
 #include <Protocols/MCU/MCUProtocolFactory.hpp>
 #include <Protocols/MCU/MCUSpecificSettings.hpp>
 #include <Protocols/MIDIDevices/MidiDeviceDatabase.hpp>
 
-#include <Device/Protocol/ProtocolList.hpp>
-#include <Device/Protocol/ProtocolSettingsWidget.hpp>
-
-#include <score_test/App.hpp>
-
 #include <score/application/GUIApplicationContext.hpp>
-
 #include <score/serialization/JSONVisitor.hpp>
 
+#include <QApplication>
+#include <QComboBox>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QFile>
-#include <QPushButton>
-#include <QStringList>
 #include <QItemSelectionModel>
+#include <QKeyEvent>
+#include <QMimeData>
+#include <QPushButton>
+#include <QSortFilterProxyModel>
+#include <QSpinBox>
+#include <QStringList>
 #include <QTreeView>
 #include <QTreeWidget>
+
 #include <catch2/catch_all.hpp>
+#include <score_test/App.hpp>
 
 #include <memory>
 #include <thread>
@@ -140,7 +147,7 @@ TEST_CASE("choosing a description fills the preview", "[mididevice][gui]")
     CHECK(generic.data().toString() == "Generic");
     CHECK(
         childNames(*picker, generic)
-        == QStringList{"MIDI channel", "MIDI channel, every note and control"});
+        == QStringList{"MIDI channel", "MIDI channel (expanded)"});
 
     const auto korg = model->index(1, 0);
     CHECK(korg.data().toString() == "Korg");
@@ -208,7 +215,7 @@ TEST_CASE("choosing a description fills the preview", "[mididevice][gui]")
 
     QPushButton* add{};
     for(auto* b : widget->findChildren<QPushButton*>())
-      if(b->text() == QObject::tr("Add device"))
+      if(b->text() == QObject::tr("Add instrument"))
         add = b;
     REQUIRE(add);
     CHECK(!add->isEnabled());
@@ -218,8 +225,10 @@ TEST_CASE("choosing a description fills the preview", "[mididevice][gui]")
 
     // A raw channel goes on the port beside a description, and previews the
     // nodes it would build rather than nothing.
-    const auto raw = rowNamed(*picker, generic, "MIDI channel, every note and control");
+    const auto raw = rowNamed(*picker, generic, "MIDI channel (expanded)");
     REQUIRE(raw.isValid());
+    CHECK(raw.data(Qt::ToolTipRole).toString().contains("control"));
+    CHECK(raw.siblingAtColumn(1).data(Qt::ToolTipRole) == raw.data(Qt::ToolTipRole));
 
     picker->selectionModel()->setCurrentIndex(
         raw, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
@@ -233,13 +242,108 @@ TEST_CASE("choosing a description fills the preview", "[mididevice][gui]")
     // has channel 1.
     picker->doubleClicked(raw);
     REQUIRE(chosen->topLevelItemCount() == 2);
-    CHECK(chosen->topLevelItem(1)->text(0) == "MIDI channel, every note and control");
+    CHECK(chosen->topLevelItem(1)->text(0) == "MIDI channel (expanded)");
     CHECK(chosen->topLevelItem(1)->text(1) == "2");
 
     const auto both = widget->getSettings()
                           .deviceSpecificSettings.value<Protocols::MCUSpecificSettings>();
     REQUIRE(both.maps.size() == 2);
     CHECK(both.maps[1].map == "generic:channel+all");
+  });
+}
+
+TEST_CASE(
+    "dropping a filtered configuration adds it to the next free MIDI channel",
+    "[mididevice][gui]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    ctx.settings<Library::Settings::Model>().setRootPath(installFixture());
+    Protocols::MIDIDevices::Database::instance().rescan();
+    auto* factory = ctx.interfaces<Device::ProtocolFactoryList>().get(
+        Protocols::MCUProtocolFactory::static_concreteKey());
+    REQUIRE(factory);
+    std::unique_ptr<Device::ProtocolSettingsWidget> widget{
+        factory->makeSettingsWidget()};
+    auto* picker = widget->findChild<QTreeView*>("picker");
+    auto* chosen = widget->findChild<QTreeWidget*>("chosen");
+    REQUIRE(picker);
+    REQUIRE(chosen);
+    auto* filter = qobject_cast<QSortFilterProxyModel*>(picker->model());
+    REQUIRE(filter);
+    filter->setFilterFixedString("M1");
+    const auto brand = filter->index(0, 0);
+    const auto device = rowNamed(*picker, brand, "M1");
+    REQUIRE(device.isValid());
+    const auto configuration = device.siblingAtColumn(1);
+    auto* target = chosen->viewport();
+    const auto drop = [&](const QMimeData& data) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+      const QPointF pos{10, 5};
+#else
+      const QPoint pos{10, 5};
+#endif
+      QDragEnterEvent enter{pos, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier};
+      QApplication::sendEvent(target, &enter);
+      if(!enter.isAccepted())
+        return false;
+      QDragMoveEvent move{pos, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier};
+      QApplication::sendEvent(target, &move);
+      QDropEvent release{
+          QPointF{pos}, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier};
+      QApplication::sendEvent(target, &release);
+      return move.isAccepted() && release.isAccepted();
+    };
+    CHECK(picker->dragEnabled());
+    CHECK(target->acceptDrops());
+    CHECK(filter->supportedDragActions() == Qt::CopyAction);
+    std::unique_ptr<QMimeData> group{filter->mimeData({brand})};
+    CHECK_FALSE(group);
+    QMimeData text;
+    text.setText("test/m1.midimap.json");
+    CHECK_FALSE(drop(text));
+    REQUIRE(chosen->topLevelItemCount() == 0);
+    std::unique_ptr<QMimeData> preset{filter->mimeData({configuration})};
+    REQUIRE(preset);
+    REQUIRE_FALSE(preset->formats().empty());
+    QMimeData missing;
+    missing.setData(preset->formats().front(), "test/unknown.midimap.json");
+    CHECK_FALSE(drop(missing));
+    REQUIRE(drop(*preset));
+    REQUIRE(chosen->topLevelItemCount() == 1);
+    CHECK(chosen->topLevelItem(0)->text(0) == "M1");
+    chosen->topLevelItem(0)->setText(1, "3");
+    std::unique_ptr<QMimeData> row{filter->mimeData({device, configuration})};
+    REQUIRE(row);
+    REQUIRE(drop(*row));
+    const auto settings
+        = widget->getSettings()
+              .deviceSpecificSettings.value<Protocols::MCUSpecificSettings>();
+    REQUIRE(settings.maps.size() == 2);
+    CHECK(settings.maps[0].channel == 3);
+    CHECK(settings.maps[1].channel == 1);
+    CHECK(settings.maps[1].map == "test/m1.midimap.json");
+    CHECK(filter->rowCount(brand) == 1);
+    for(int i = 2; i < 16; ++i)
+      REQUIRE(drop(*row));
+    CHECK_FALSE(drop(*row));
+    CHECK(chosen->topLevelItemCount() == 16);
+    chosen->setCurrentItem(chosen->topLevelItem(1));
+    auto* remove = widget->findChild<QPushButton*>("removeInstrument");
+    REQUIRE(remove);
+    remove->click();
+    REQUIRE(chosen->topLevelItemCount() == 15);
+    filter->setFilterFixedString("expanded");
+    const auto generic = filter->index(0, 0, filter->index(0, 0));
+    REQUIRE(generic.isValid());
+    std::unique_ptr<QMimeData> channel{filter->mimeData({generic})};
+    REQUIRE(channel);
+    REQUIRE(drop(*channel));
+    const auto restored
+        = widget->getSettings()
+              .deviceSpecificSettings.value<Protocols::MCUSpecificSettings>();
+    REQUIRE(restored.maps.size() == 16);
+    CHECK(restored.maps.back().map == "generic:channel+all");
+    CHECK(restored.maps.back().channel == 1);
   });
 }
 
@@ -315,11 +419,45 @@ TEST_CASE("taking the last device off the port leaves it empty", "[mididevice][g
     CHECK(chosen->topLevelItem(0)->text(1) == "1");
     CHECK(chosen->topLevelItem(1)->text(1) == "2");
 
+    // Go through Qt's real delegate: a spinbox delegate is not enough if
+    // the item flags prevent the view from ever opening it.
+    widget->resize(610, 415);
+    widget->show();
+    QApplication::processEvents();
+    chosen->setCurrentItem(chosen->topLevelItem(0), 1);
+    chosen->setFocus();
+    auto editChannel = [&](int n) {
+      QKeyEvent edit{QEvent::KeyPress, Qt::Key_F2, Qt::NoModifier};
+      QApplication::sendEvent(chosen, &edit);
+      auto* editor = qobject_cast<QSpinBox*>(chosen->focusWidget());
+      REQUIRE(editor);
+      editor->setValue(n);
+      QKeyEvent commit{QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier};
+      QApplication::sendEvent(editor, &commit);
+      QApplication::processEvents();
+    };
+    editChannel(7);
+    CHECK(chosen->topLevelItem(0)->text(1) == "7");
+    auto edited = widget->getSettings()
+                      .deviceSpecificSettings.value<Protocols::MCUSpecificSettings>();
+    REQUIRE(edited.maps.size() == 2);
+    CHECK(edited.maps[0].channel == 7);
+    editChannel(2);
+    auto duplicate = widget->getSettings();
+    auto conflict
+        = duplicate.deviceSpecificSettings.value<Protocols::MCUSpecificSettings>();
+    conflict.input_handle.emplace_back().port = 42;
+    duplicate.deviceSpecificSettings = QVariant::fromValue(conflict);
+    CHECK_FALSE(factory->checkCompatibility(duplicate, {}));
+    CHECK(widget->validationError().contains("2"));
+    editChannel(7);
+    CHECK_FALSE(widget->validationError().contains("already"));
+    conflict.maps[0].channel = 7;
+    duplicate.deviceSpecificSettings = QVariant::fromValue(conflict);
+    CHECK(factory->checkCompatibility(duplicate, {}));
+
     // Through the button, which is the only way a user has of doing it.
-    QPushButton* remove{};
-    for(auto* b : widget->findChildren<QPushButton*>())
-      if(b->text() == QObject::tr("Remove"))
-        remove = b;
+    auto* remove = widget->findChild<QPushButton*>("removeInstrument");
     REQUIRE(remove);
 
     const auto pressRemove = [&](int row) {
