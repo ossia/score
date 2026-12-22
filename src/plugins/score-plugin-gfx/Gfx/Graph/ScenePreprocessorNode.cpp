@@ -4994,6 +4994,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
         }
         for(int s = 0; s < (int)dyn.size(); ++s)
         {
+          if(s >= 64 || !(m_claimedDynamicSlots & (1ull << s)))
+            continue;
           if(auto* tex = dyn[s])
           {
             g.auxiliary_textures.push_back(
