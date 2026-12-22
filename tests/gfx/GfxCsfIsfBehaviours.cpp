@@ -451,6 +451,62 @@ TEST_CASE(
   CHECK(near(c, {128, 128, 0, 255}, 2));
 }
 
+// raytracing-dome/sparks-sponza.score, everything deleted then brought back by
+// undo: the cables to the window came a frame before those from the ray tracer,
+// and the denoiser's passes kept the size of the placeholder. Black picture.
+TEST_CASE(
+    "ISF pass sizes follow an input connected after the output",
+    "[gfx][isf][passes][live]")
+{
+  const auto backend = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(backend));
+  Shot connected, again;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int src = p.addCsf(corpus("alpha-csf-green.cs"));
+    const int passes = p.addIsf(corpus("isf-pass-size-static-input.fs"));
+    // Another size than half the producer's 64: half of the placeholder is no size, and the
+    // pass then takes the output's, which has to be wrong once connected.
+    const int sink = p.addSink({128, 128});
+    if(src < 0 || passes < 0)
+    {
+      connected.error = p.error();
+      return;
+    }
+    auto* const from = p.imageOut(src, 0);
+    auto* const in = p.imageIn(passes, 0);
+    p.wire(p.imageOut(passes, 0), p.sinkInput(sink));
+    if(!p.create(backend))
+    {
+      connected.skipped = p.skipped();
+      connected.skip_reason = p.skipReason();
+      connected.backend = p.backend();
+      connected.error = p.error();
+      return;
+    }
+    connected.backend = p.backend();
+    p.render(3);
+    p.addEdgeIncremental(from, in);
+    p.render(3);
+    connected.image = p.readback(sink);
+    p.removeEdgeIncremental(from, in);
+    p.render(3);
+    p.addEdgeIncremental(from, in);
+    p.render(3);
+    again.image = p.readback(sink);
+    connected.error = p.error();
+  });
+  if(connected.skipped)
+    SKIP(connected.backend + ": " + connected.skip_reason);
+  REQUIRE(connected.error.empty());
+  REQUIRE(connected.image.valid());
+  REQUIRE(again.image.valid());
+  const auto c = connected.image.center();
+  INFO("ratio = " << int(c[0]) << "," << int(c[1]));
+  CHECK(near(c, {128, 128, 0, 255}, 2));
+  CHECK(near(again.image.center(), {128, 128, 0, 255}, 2));
+}
+
 TEST_CASE(
     "a delayed self-cable reads a snapshot of the written storage image",
     "[gfx][csf][feedback]")

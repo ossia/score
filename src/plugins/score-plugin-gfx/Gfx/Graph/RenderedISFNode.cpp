@@ -978,8 +978,9 @@ void RenderedISFNode::update(
     return;
 
   // A pass sized by an expression over an input is rebuilt when the input
-  // changes its size.
-  if(materialChanged && passSizesChanged(renderer))
+  // changes its size: a control moved, but also a cable connected or removed,
+  // which gives an image input another texture and changes no material.
+  if(passSizesChanged(renderer))
   {
     std::vector<Edge*> edges;
     for(auto& [e, p] : m_passes)
