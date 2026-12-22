@@ -34,6 +34,16 @@ void resolvePerViewIndirect(const ossia::geometry& mesh, MeshBuffers& bufs) noex
   if(!gpu || !gpu->handle)
     return;
   auto* buf = static_cast<QRhiBuffer*>(gpu->handle);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+  if(!buf->usage().testFlag(QRhiBuffer::IndirectBuffer))
+  {
+    static bool warned = false;
+    if(!std::exchange(warned, true))
+      qWarning() << "indirect_draw_cmds_per_view is ignored: its buffer was not "
+                    "created as an indirect one";
+    return;
+  }
+#endif
   const int64_t size = buf->size();
   const int64_t offset = std::clamp<int64_t>(aux->byte_offset, 0, size);
   const int64_t bytes = aux->byte_size > 0 ? std::min(aux->byte_size, size - offset)

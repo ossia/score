@@ -100,6 +100,7 @@ struct Capture
   const char* fs;
   bool camera;
   bool multiview;
+  std::vector<const char*> filters = {};
 };
 
 //! A shader of the corpus with some of its text replaced.
@@ -162,6 +163,7 @@ struct Outcome
   std::string skip_reason;
   std::string error;
   std::string backend;
+  bool gpuIndirect = false;
   ReadbackImage view;
 };
 
@@ -207,7 +209,19 @@ Outcome run(
       }
       p.wire(cubeOut, flatIn);
       p.wire(camsOut, flatIn);
-      p.wire(flatOut, p.geometryIn(prod, 0));
+      auto* geometry = flatOut;
+      for(const char* shader : cap.filters)
+      {
+        const int filter = p.addCsf(corpus(shader));
+        if(filter < 0 || !p.geometryIn(filter, 0) || !p.geometryOut(filter, 0))
+        {
+          out.error = "filter build failed: " + p.error();
+          return;
+        }
+        p.wire(geometry, p.geometryIn(filter, 0));
+        geometry = p.geometryOut(filter, 0);
+      }
+      p.wire(geometry, p.geometryIn(prod, 0));
       setInputs(
           *p.node(cams), {ossia::value{ossia::vec3f{0.f, 0.f, 0.f}},
                           ossia::value{0.1f}, ossia::value{100.f}});
@@ -247,6 +261,9 @@ Outcome run(
       p.render(4);
     }
     out.view = p.readback(sink);
+    for(auto& [renderList, renderer] : p.isf(prod)->renderedNodes)
+      if(renderList)
+        out.gpuIndirect = renderList->state.caps.drawIndirect;
     if(!out.view.valid())
       out.error = "empty readback";
   });
@@ -424,6 +441,67 @@ void checkFaces(const Outcome& out, int mask)
   INFO(out.backend << ":" << log.str());
   CHECK(wrong == 0);
 }
+}
+
+TEST_CASE(
+    "each cube face draws its own copy of the per-view indirect commands",
+    "[gfx][rawraster][cubemap][indirect]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  const Capture cap{
+      "camera per-cube-face, culled per view", "cube-dir-camera-perface.vs",
+      "cube-dir-camera-perface.fs", true, false, {"csf-per-view-even.cs"}};
+  const Outcome out = run(api, cap);
+  if(out.skipped)
+    SKIP(out.skip_reason);
+  if(const char* why = compute_shader_skip_reason(api))
+    SKIP(why);
+  REQUIRE(out.error.empty());
+  // The CPU rung draws the shared list
+  checkFaces(out, out.gpuIndirect ? 0b010101 : 0x3f);
+}
+
+TEST_CASE(
+    "a filter that rewrites the draws replaces the per-view lists made before it",
+    "[gfx][rawraster][cubemap][indirect]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  const Capture cap{
+      "camera per-cube-face, culled then filtered", "cube-dir-camera-perface.vs",
+      "cube-dir-camera-perface.fs", true, false,
+      {"csf-per-view-even.cs", "csf-scene-filter-zero.cs"}};
+  const Outcome out = run(api, cap);
+  if(out.skipped)
+    SKIP(out.skip_reason);
+  if(const char* why = compute_shader_skip_reason(api))
+    SKIP(why);
+  REQUIRE(out.error.empty());
+  checkFaces(out, 0);
+}
+
+TEST_CASE(
+    "the layers of a PER_LAYER raster draw the whole scene",
+    "[gfx][rawraster][cubemap][indirect]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  const Capture cap{
+      "camera per-layer, culled per view", "cube-dir-camera-perface.vs",
+      "cube-dir-camera-perface.fs", true, false, {"csf-per-view-even.cs"}};
+  const QString perLayer = derived(
+      cap.fs, {{kPerCubeFace,
+                QStringLiteral(
+                    R"("EXECUTION_MODEL": { "TYPE": "PER_LAYER", "TARGET": "cube" })")}});
+  const Outcome out
+      = run(api, cap, {kColumns * kCellW, kColumns * kCellW}, nullptr, perLayer);
+  if(out.skipped)
+    SKIP(out.skip_reason);
+  if(const char* why = compute_shader_skip_reason(api))
+    SKIP(why);
+  REQUIRE(out.error.empty());
+  checkFaces(out, 0x3f);
 }
 
 TEST_CASE("FACES is a mask of which -1 is every face", "[gfx][rawraster][cubemap][faces]")
