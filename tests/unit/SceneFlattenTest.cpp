@@ -765,3 +765,20 @@ TEST_CASE("primitiveToGeometry: the result outlives its source primitive", "[sce
   CHECK(cpu->byte_size == 36);
   CHECK(static_cast<const float*>(cpu->raw_data.get())[3] == Approx(1.f));
 }
+
+TEST_CASE("packMaterialExtensions: the film's thickness goes from minimum to maximum", "[scene][flatten]")
+{
+  // KHR_materials_iridescence: thickness = mix(minimum, maximum, texture.g),
+  // the maximum without a texture. In nanometres.
+  ossia::material_component mc;
+  mc.iridescence.factor = 0.5f;
+  mc.iridescence.ior = 1.8f;
+  mc.iridescence.thickness_min = 200.f;
+  mc.iridescence.thickness_max = 600.f;
+
+  const auto gpu = packMaterialExtensions(mc);
+  CHECK(gpu.thin_film[0] == Approx(0.5f));
+  CHECK(gpu.thin_film[1] == Approx(600.f));
+  CHECK(gpu.thin_film[2] == Approx(1.8f));
+  CHECK(gpu.thin_film[3] == Approx(200.f));
+}
