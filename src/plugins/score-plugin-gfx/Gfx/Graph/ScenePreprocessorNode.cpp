@@ -2911,6 +2911,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     if(freeRegistryResources && m_registry)
     {
       m_registry->texturePool().claims.erase(this);
+      m_registry->claimMeshSlabs(this, {});
       for(auto& [mat, slot] : m_loaderMaterialSlots)
         if(slot.valid())
           m_registry->free(slot);
@@ -4565,6 +4566,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     const uint32_t current_frame = (uint32_t)renderer.frame;
     constexpr uint32_t kMeshSlabGrace = 2;
     m_meshRoomMissing = false;
+    GpuResourceRegistry::MeshSlabClaims slabClaims;
 
     struct Acc
     {
@@ -4848,6 +4850,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       }
 
       m_registry->markMeshSlabSeen(stable_id, current_frame);
+      slabClaims.emplace_back(stable_id, slab->serial);
       if(slab->freshly_allocated)
         anyFreshSlab = true;
 
@@ -5383,6 +5386,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // GC slabs not seen this frame. Grace = 2 protects against the CB
     // still referencing a culled slab's offset through its indirect-
     // draw-cmds entry from frame N-1.
+    m_registry->claimMeshSlabs(this, std::move(slabClaims));
     m_registry->sweepMeshSlabs(current_frame, kMeshSlabGrace);
     ossia::erase_if(m_skinWritten, [&](const auto& written) {
       return !m_registry->hasMeshSlab(written.first);

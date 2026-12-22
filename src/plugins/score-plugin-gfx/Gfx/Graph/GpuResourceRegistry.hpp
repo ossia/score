@@ -723,6 +723,9 @@ public:
     //! renderer that held it is released before the slab goes
     //! (holdMeshSlabOwner).
     std::shared_ptr<const void> owner;
+    //! How many draws of the renderers sharing the registry are made from it
+    //! (claimMeshSlabs).
+    uint32_t claims{};
   };
 
   /// Acquire a slab for a mesh: an existing slab on stable_id hit, a fresh
@@ -741,6 +744,14 @@ public:
 
   /// Mark a slab as seen this frame so sweep() doesn't reclaim it.
   void markMeshSlabSeen(uint64_t stable_id, uint32_t current_frame) noexcept;
+
+  /// The slabs the draws of @p claimant are made from, by stable_id and serial,
+  /// in place of those it claimed before. A claimed slab is never swept: a
+  /// renderer whose scene does not change goes on drawing from its slabs
+  /// without marking them, while another one of the same registry rebuilds and
+  /// sweeps.
+  using MeshSlabClaims = std::vector<std::pair<uint64_t, uint64_t>>;
+  void claimMeshSlabs(const void* claimant, MeshSlabClaims claims);
 
   /// Keeps @p owner for as long as the slab of @p stable_id exists. For a
   /// stable_id that is an address: while the slab answers to it, no other
@@ -790,7 +801,8 @@ public:
   /// refused in this frame. Walks every slab.
   bool expectsMeshRoom(uint32_t current_frame) const noexcept;
 
-  /// Explicit release of a slab by stable_id (used on scene teardown).
+  /// Explicit release of a slab by stable_id (used on scene teardown), unless
+  /// it is claimed.
   /// The release is enqueued into the pending-releases grace queue and freed
   /// from the OffsetAllocator only after `grace` frames have elapsed, matching
   /// the same contract as sweepMeshSlabs. Pass the current render-frame counter
@@ -1026,6 +1038,7 @@ private:
   bool m_warnedIndexLimit{};
 
   ossia::hash_map<uint64_t, MeshSlab> m_meshSlabs;
+  ossia::hash_map<const void*, MeshSlabClaims> m_meshSlabClaims;
 
   // Slabs whose `released_frame` is set are waiting out the grace
   // period before their OffsetAllocator allocations return to the
