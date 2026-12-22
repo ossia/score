@@ -20,10 +20,61 @@ struct Corr
   Eigen::Vector2d p;
 };
 
-double fitResidual(const std::vector<Corr>& c)
+//! x ~ H u, u the coordinates of the points in their best plane.
+bool planeHomography(
+    const std::vector<Corr>& c, const procam::PointSpread& plane, Eigen::VectorXd& residuals)
+{
+  const double n = double(c.size());
+  const double su = std::sqrt((plane.variance(1) + plane.variance(2)) / (2. * n));
+  Eigen::Vector2d centre = Eigen::Vector2d::Zero();
+  for(const auto& k : c)
+    centre += k.p / n;
+  double sp = 0.;
+  for(const auto& k : c)
+    sp += (k.p - centre).squaredNorm() / (2. * n);
+  sp = std::sqrt(sp);
+  if(!(su > 0.) || !(sp > 0.))
+    return false;
+  auto in = [&](const Corr& k) {
+    const Eigen::Vector3d d = k.X - plane.centroid;
+    return Eigen::Vector3d(plane.axes.col(2).dot(d) / su, plane.axes.col(1).dot(d) / su, 1.);
+  };
+  Eigen::Matrix<double, 9, 9> N = Eigen::Matrix<double, 9, 9>::Zero();
+  for(const auto& k : c)
+  {
+    const Eigen::Vector3d u = in(k);
+    const Eigen::Vector2d q = (k.p - centre) / sp;
+    Eigen::Matrix<double, 2, 9> A;
+    A << u.transpose(), Eigen::RowVector3d::Zero(), -q.x() * u.transpose(),
+        Eigen::RowVector3d::Zero(), u.transpose(), -q.y() * u.transpose();
+    N += A.transpose() * A;
+  }
+  Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 9, 9>> es(N);
+  const Eigen::Matrix<double, 9, 1> h = es.eigenvectors().col(0);
+  const Eigen::Matrix3d H = Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>>(h.data());
+  residuals.resize(2 * c.size());
+  for(std::size_t i = 0; i < c.size(); i++)
+  {
+    const Eigen::Vector3d q = H * in(c[i]);
+    if(!(std::abs(q.z()) > 1e-12))
+      return false;
+    residuals.segment<2>(2 * i) = q.hnormalized() * sp + centre - c[i].p;
+  }
+  return true;
+}
+
+double rmsOf(const Eigen::VectorXd& r)
+{
+  return std::sqrt(r.squaredNorm() / double(r.size() / 2));
+}
+
+//! Reprojection errors of the projector that fits the points best, in pixels:
+//! a 3x4 projection, or on points near a plane, which leave that one loose, a
+//! homography when it does as well.
+bool projectorResiduals(const std::vector<Corr>& c, Eigen::VectorXd& residuals)
 {
   if(c.size() < 12)
-    return -1.;
+    return false;
   std::vector<procam::Vec3> X;
   std::vector<procam::Vec2> x;
   std::vector<int> idx;
@@ -35,18 +86,30 @@ double fitResidual(const std::vector<Corr>& c)
     X.push_back(k.X);
     x.push_back(k.p);
   }
+  const auto plane = procam::spread(X, idx);
+  const bool thin = plane.variance(0) < 0.05 * 0.05 * plane.variance(2);
+  const bool flat = thin && planeHomography(c, plane, residuals);
+
   procam::Mat34 P;
   if(procam::coplanar(X, idx) || !procam::dlt(X, x, idx, P))
-    return -1.;
-  double e2 = 0.;
+    return flat;
+  Eigen::VectorXd r(2 * c.size());
   for(std::size_t i = 0; i < X.size(); i++)
   {
     const Eigen::Vector3d q = P * X[i].homogeneous();
     if(!(std::abs(q.z()) > 1e-12))
-      return -1.;
-    e2 += (q.hnormalized() - x[i]).squaredNorm();
+      return flat;
+    r.segment<2>(2 * i) = q.hnormalized() - x[i];
   }
-  return std::sqrt(e2 / double(X.size()));
+  if(!flat || r.squaredNorm() < residuals.squaredNorm())
+    residuals = std::move(r);
+  return true;
+}
+
+double fitResidual(const std::vector<Corr>& c)
+{
+  Eigen::VectorXd r;
+  return projectorResiduals(c, r) ? rmsOf(r) : -1.;
 }
 
 //! Whether nearly all the points (90 %, within 1 cm) lie on one plane,
@@ -149,6 +212,8 @@ void rotateDirections(std::vector<float>& m, const std::array<double, 9>& R)
 
 double projectorFitResidual(const std::vector<float>& points, int W, int H)
 {
+  if(W <= 0 || H <= 0 || points.size() < std::size_t(W) * H * 4)
+    return -1.;
   std::vector<Corr> c;
   const int step = std::max(1, int(std::sqrt(double(W) * H / 2000.)));
   for(int y = 0; y < H; y += step)
@@ -171,7 +236,8 @@ PoseFit refineCameraPose(
   std::vector<Sampled> samples;
   for(const auto& m : maps)
   {
-    if(!m.directions || m.width <= 0 || m.height <= 0)
+    if(!m.directions || m.width <= 0 || m.height <= 0
+       || m.directions->size() < std::size_t(m.width) * m.height * 4)
       continue;
     Sampled s;
     const int step = std::max(1, int(std::sqrt(double(m.width) * m.height / 800.)));
@@ -185,7 +251,10 @@ PoseFit refineCameraPose(
     if(s.dirs.size() >= 50)
       samples.push_back(std::move(s));
   }
-  auto castAll = [&](const Sampled& s, const Eigen::Matrix3d& R, const std::array<float, 3>& pos) {
+  using Pose = Eigen::Matrix<double, 6, 1>;
+  auto castAll = [&](const Sampled& s, const Pose& v) {
+    const std::array<float, 3> pos{float(v[0]), float(v[1]), float(v[2])};
+    const Eigen::Matrix3d R = eulerRotation({float(v[3]), float(v[4]), float(v[5])});
     std::vector<Corr> c;
     c.reserve(s.dirs.size());
     for(std::size_t i = 0; i < s.dirs.size(); i++)
@@ -198,21 +267,17 @@ PoseFit refineCameraPose(
     }
     return c;
   };
-  {
-    const auto R0 = eulerRotation(rotation);
-    std::vector<Sampled> constraining;
-    for(auto& s : samples)
-    {
-      const auto c = castAll(s, R0, position);
-      if(c.size() >= 12 && planar(c))
+  auto classify = [&](const Pose& v) {
+    fit.outputsPlanar = 0;
+    for(const auto& s : samples)
+      if(const auto c = castAll(s, v); c.size() >= 12 && planar(c))
         fit.outputsPlanar++;
-      else
-        constraining.push_back(std::move(s));
-    }
-    samples = std::move(constraining);
-  }
-  fit.outputsUsed = int(samples.size());
-  if(samples.empty())
+    fit.outputsUsed = int(samples.size()) - fit.outputsPlanar;
+  };
+  Pose start;
+  start << position[0], position[1], position[2], rotation[0], rotation[1], rotation[2];
+  classify(start);
+  if(fit.outputsUsed == 0)
   {
     fit.status = fit.outputsPlanar > 0
                      ? "the outputs each light one plane, which any camera pose explains: "
@@ -221,111 +286,170 @@ PoseFit refineCameraPose(
     return fit;
   }
 
-  auto cost = [&](const Eigen::Matrix<double, 6, 1>& v) {
-    const std::array<float, 3> pos{float(v[0]), float(v[1]), float(v[2])};
-    const Eigen::Matrix3d R = eulerRotation({float(v[3]), float(v[4]), float(v[5])});
+  // All the outputs count, those on one plane too: which ones are is only
+  // known at the right pose, where they cost their noise.
+  auto residual = [&](const Pose& v) {
     double total = 0.;
     for(const auto& s : samples)
     {
-      const auto c = castAll(s, R, pos);
+      const auto c = castAll(s, v);
       const double r = c.size() < s.dirs.size() / 2 ? -1. : fitResidual(c);
       total += r < 0. ? 1e3 : r;
     }
     return total / double(samples.size());
   };
+  // A rotation moves the points like a translation at the far side of a room.
+  constexpr double lever = 2.5 * M_PI / 180.;
+  auto cost = [&](const Pose& v) {
+    const Pose d = v - start;
+    return residual(v)
+           + 0.1 * (d.head<3>().squaredNorm() + lever * lever * d.tail<3>().squaredNorm());
+  };
 
-  Eigen::Matrix<double, 6, 1> x0;
-  x0 << position[0], position[1], position[2], rotation[0], rotation[1], rotation[2];
-  const Eigen::Matrix<double, 6, 1> start = x0;
-  fit.residualBefore = cost(x0);
-  double bestF = fit.residualBefore;
-  Eigen::Matrix<double, 6, 1> bestX = x0;
+  // The axes along which the pose can go 5 cm, or as much by turning, within
+  // the residual.
+  auto freeAxes = [&](const Pose& at) {
+    static constexpr const char* names[6]{"position along x", "position along y",
+                                          "position along z", "rotation about x",
+                                          "rotation about y", "rotation about z"};
+    const int first = refinePosition ? 0 : 3, dims = 6 - first;
+    Eigen::MatrixXd JtJ = Eigen::MatrixXd::Zero(dims, dims);
+    double noise = 0.;
+    std::size_t rows = 0;
+    for(const auto& s : samples)
+    {
+      Eigen::VectorXd r;
+      const auto here = castAll(s, at);
+      if(here.size() != s.dirs.size() || !projectorResiduals(here, r))
+        continue;
+      Eigen::MatrixXd J(r.size(), dims);
+      bool ok = true;
+      for(int k = 0; k < dims && ok; k++)
+      {
+        const double h = 2e-3;
+        Pose d = Pose::Zero();
+        d[first + k] = first + k < 3 ? h : h / lever;
+        Eigen::VectorXd rp, rm;
+        ok = projectorResiduals(castAll(s, at + d), rp)
+             && projectorResiduals(castAll(s, at - d), rm) && rp.size() == r.size()
+             && rm.size() == r.size();
+        if(ok)
+          J.col(k) = (rp - rm) / (2. * h);
+      }
+      if(!ok)
+        continue;
+      JtJ += J.transpose() * J;
+      noise += r.squaredNorm();
+      rows += r.size();
+    }
+    std::string free;
+    if(rows == 0)
+      return free;
+    const double s2 = std::max(noise / double(rows), 0.05 * 0.05);
+    Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(JtJ);
+    for(int k = 0; k < dims; k++)
+    {
+      double var = 0.;
+      for(int e = 0; e < dims; e++)
+        var += std::pow(es.eigenvectors()(k, e), 2) * s2 / std::max(1e-9, es.eigenvalues()(e));
+      if(var > 0.05 * 0.05)
+        free += (free.empty() ? "" : ", ") + std::string(names[first + k]);
+    }
+    return free;
+  };
+
+  Pose x0 = start;
+  fit.residualBefore = residual(start);
+  double bestF = cost(start);
+  Pose bestX = start;
   for(int restart = 0; restart < 5; restart++)
   {
-  const double scale = restart == 0 ? 1. : std::pow(0.4, restart);
-  const double steps[6]{0.15 * scale, 0.15 * scale, 0.15 * scale, 3. * scale, 3. * scale, 3. * scale};
-  x0 = bestX;
-  const int dims = 6;
-  std::vector<Eigen::Matrix<double, 6, 1>> simplex(dims + 1, x0);
-  std::vector<double> f(dims + 1);
-  for(int i = 0; i < dims; i++)
-    if(refinePosition || i >= 3)
-      simplex[i + 1][i] += steps[i];
-    else
-      simplex[i + 1][i + 3] += steps[i + 3] * 0.5;
-  for(int i = 0; i <= dims; i++)
-    f[i] = cost(simplex[i]);
-  auto clampPos = [&](Eigen::Matrix<double, 6, 1>& v) {
-    if(!refinePosition)
-      for(int i = 0; i < 3; i++)
-        v[i] = start[i];
-  };
-  for(int it = 0; it < 400; it++)
-  {
-    std::vector<int> idx(dims + 1);
-    for(int i = 0; i <= dims; i++)
-      idx[i] = i;
-    std::sort(idx.begin(), idx.end(), [&](int a, int b) { return f[a] < f[b]; });
-    const int best = idx[0], worst = idx[dims], second = idx[dims - 1];
-    if(std::abs(f[worst] - f[best]) < 1e-6 * std::max(1e-9, std::abs(f[best])) + 1e-9 && it > 40)
-      break;
-    Eigen::Matrix<double, 6, 1> c = Eigen::Matrix<double, 6, 1>::Zero();
-    for(int i = 0; i <= dims; i++)
-      if(i != worst)
-        c += simplex[i];
-    c /= double(dims);
-    Eigen::Matrix<double, 6, 1> xr = c + (c - simplex[worst]);
-    clampPos(xr);
-    const double fr = cost(xr);
-    if(fr < f[best])
-    {
-      Eigen::Matrix<double, 6, 1> xe = c + 2. * (c - simplex[worst]);
-      clampPos(xe);
-      const double fe = cost(xe);
-      if(fe < fr)
-      {
-        simplex[worst] = xe;
-        f[worst] = fe;
-      }
+    const double scale = restart == 0 ? 1. : std::pow(0.4, restart);
+    const double steps[6]{0.15 * scale, 0.15 * scale, 0.15 * scale,
+                          3. * scale,   3. * scale,   3. * scale};
+    x0 = bestX;
+    const int dims = 6;
+    std::vector<Pose> simplex(dims + 1, x0);
+    std::vector<double> f(dims + 1);
+    for(int i = 0; i < dims; i++)
+      if(refinePosition || i >= 3)
+        simplex[i + 1][i] += steps[i];
       else
+        simplex[i + 1][i + 3] += steps[i + 3] * 0.5;
+    for(int i = 0; i <= dims; i++)
+      f[i] = cost(simplex[i]);
+    auto clampPos = [&](Pose& v) {
+      if(!refinePosition)
+        for(int i = 0; i < 3; i++)
+          v[i] = start[i];
+    };
+    for(int it = 0; it < 400; it++)
+    {
+      std::vector<int> idx(dims + 1);
+      for(int i = 0; i <= dims; i++)
+        idx[i] = i;
+      std::sort(idx.begin(), idx.end(), [&](int a, int b) { return f[a] < f[b]; });
+      const int best = idx[0], worst = idx[dims], second = idx[dims - 1];
+      if(std::abs(f[worst] - f[best]) < 1e-6 * std::max(1e-9, std::abs(f[best])) + 1e-9
+         && it > 40)
+        break;
+      Pose c = Pose::Zero();
+      for(int i = 0; i <= dims; i++)
+        if(i != worst)
+          c += simplex[i];
+      c /= double(dims);
+      Pose xr = c + (c - simplex[worst]);
+      clampPos(xr);
+      const double fr = cost(xr);
+      if(fr < f[best])
+      {
+        Pose xe = c + 2. * (c - simplex[worst]);
+        clampPos(xe);
+        const double fe = cost(xe);
+        if(fe < fr)
+        {
+          simplex[worst] = xe;
+          f[worst] = fe;
+        }
+        else
+        {
+          simplex[worst] = xr;
+          f[worst] = fr;
+        }
+      }
+      else if(fr < f[second])
       {
         simplex[worst] = xr;
         f[worst] = fr;
       }
-    }
-    else if(fr < f[second])
-    {
-      simplex[worst] = xr;
-      f[worst] = fr;
-    }
-    else
-    {
-      Eigen::Matrix<double, 6, 1> xc = c + 0.5 * (simplex[worst] - c);
-      clampPos(xc);
-      const double fc = cost(xc);
-      if(fc < f[worst])
-      {
-        simplex[worst] = xc;
-        f[worst] = fc;
-      }
       else
-        for(int i = 0; i <= dims; i++)
-          if(i != best)
-          {
-            simplex[i] = simplex[best] + 0.5 * (simplex[i] - simplex[best]);
-            clampPos(simplex[i]);
-            f[i] = cost(simplex[i]);
-          }
+      {
+        Pose xc = c + 0.5 * (simplex[worst] - c);
+        clampPos(xc);
+        const double fc = cost(xc);
+        if(fc < f[worst])
+        {
+          simplex[worst] = xc;
+          f[worst] = fc;
+        }
+        else
+          for(int i = 0; i <= dims; i++)
+            if(i != best)
+            {
+              simplex[i] = simplex[best] + 0.5 * (simplex[i] - simplex[best]);
+              clampPos(simplex[i]);
+              f[i] = cost(simplex[i]);
+            }
+      }
+    }
+    const int best = int(std::min_element(f.begin(), f.end()) - f.begin());
+    if(f[best] < bestF)
+    {
+      bestF = f[best];
+      bestX = simplex[best];
     }
   }
-  const int best = int(std::min_element(f.begin(), f.end()) - f.begin());
-  if(f[best] < bestF)
-  {
-    bestF = f[best];
-    bestX = simplex[best];
-  }
-  }
-  fit.residualAfter = bestF;
+  fit.residualAfter = residual(bestX);
   for(int i = 0; i < 3; i++)
   {
     fit.position[i] = float(bestX[i]);
@@ -341,7 +465,12 @@ PoseFit refineCameraPose(
                      : "no pose explains the outputs better than the given one";
   }
   else
+  {
+    classify(bestX);
     fit.status = "refined on " + std::to_string(fit.outputsUsed) + " output(s)";
+    if(const auto free = freeAxes(bestX); !free.empty())
+      fit.status += "; the outputs do not constrain the " + free + ", held near the given one";
+  }
   return fit;
 }
 }

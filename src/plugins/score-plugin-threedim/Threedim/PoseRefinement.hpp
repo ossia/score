@@ -13,9 +13,11 @@ namespace Threedim
 //! projection of the output's pixels. A wrong pose bends them along the
 //! room's corners and slopes, which no projector explains. The pose
 //! (position and Euler degrees) minimising the outputs' projector fit
-//! residual (DLT, in output pixels) is searched with Nelder-Mead from the
-//! given one. An output on a single plane is explained by every pose and is
-//! left out.
+//! residual (DLT, or a homography for points on one plane, in output pixels)
+//! is searched with Nelder-Mead from the given one. An output on a single
+//! plane is explained by every pose; one over two planes, by every pose slid
+//! along their common edge. What the outputs together leave free is held near
+//! the given pose and named in `status`.
 struct PoseFit
 {
   //! A pose that explains the outputs at least 5 % better than the given one;
@@ -25,6 +27,7 @@ struct PoseFit
   std::array<float, 3> position{}, rotation{};
   //! Mean projector fit residual over the outputs, in output pixels.
   double residualBefore{}, residualAfter{};
+  //! Outputs over several planes, at the pose returned.
   int outputsUsed{};
   //! Outputs whose points lie on one plane: any projector explains them.
   int outputsPlanar{};
