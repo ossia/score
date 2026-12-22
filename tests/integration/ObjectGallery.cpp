@@ -12,6 +12,12 @@
 //       at once. Objects that only output geometry are still instantiated;
 //       chain them through a Model Display to view them.
 //
+//   ObjectGallery --render <uuid | exact name> [--seconds N] [--grab <png>]
+//   ObjectGallery --shader <file> [--seconds N] [--grab <png>]
+//       Render one object, or one shader file, offscreen and grab a frame.
+//       Exit codes: 0 = a frame was grabbed, 1 = no such object, 3 = the
+//       object has no texture output, 4 = no frame, 5 = unsupported file.
+//
 // Built on the same MinimalGUIApplication + window-device pattern as the other
 // gfx testers, and the AddProcessToInterval creation path used by the process
 // sweep, so it exercises the real engine, not a hand-built graph.
@@ -47,42 +53,23 @@
 #include <Gfx/TexturePort.hpp>
 #include <Gfx/WindowDevice.hpp>
 
+#include <score_test/Coverage.hpp>
+
+#include <QFile>
 #include <QFileInfo>
 #include <QImage>
+#include <QTemporaryDir>
 
 #include <algorithm>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 
-// Coverage support: this harness intentionally exits via std::_Exit (to bypass a
-// gfx teardown crash) and often SEGVs on shutdown, both of which skip the normal
-// atexit profile writer. When built with -fprofile-instr-generate we flush
-// counters explicitly before _Exit and from a SEGV/ABRT handler so instrumented
-// runs still yield a .profraw. Mach-O has no ELF-style weak undefined externals
-// (the static link still requires the symbol), so resolve dynamically there.
-#if defined(__APPLE__)
-#include <dlfcn.h>
-#else
-extern "C" __attribute__((weak)) int __llvm_profile_write_file(void);
-#endif
-
 namespace
 {
-void flush_coverage()
-{
-#if defined(__APPLE__)
-  if(auto f = reinterpret_cast<int (*)(void)>(
-         dlsym(RTLD_DEFAULT, "__llvm_profile_write_file")))
-    f();
-#else
-  if(&__llvm_profile_write_file != nullptr)
-    __llvm_profile_write_file();
-#endif
-}
 void coverage_signal_handler(int sig)
 {
-  flush_coverage();
+  score::test::flush_coverage();
   std::signal(sig, SIG_DFL);
   std::raise(sig);
 }
@@ -110,6 +97,42 @@ inline QString noConstructionData() noexcept
   return {};
 }
 
+QString uuid_of(const Process::ProcessModelFactory& factory)
+{
+  return QString::fromStdString(
+      score::uuids::toByteArray(factory.concreteKey().impl()).toStdString());
+}
+
+const Process::ProcessModelFactory*
+find_object(const score::GUIApplicationContext& ctx, const QString& key)
+{
+  auto& pl = ctx.interfaces<Process::ProcessFactoryList>();
+  for(auto& factory : pl)
+    if(uuid_of(factory).compare(key, Qt::CaseInsensitive) == 0)
+      return &factory;
+  for(auto& factory : pl)
+    if(factory.prettyName() == key)
+      return &factory;
+  return nullptr;
+}
+
+// Opening a document queues a Stop: it has to be delivered before playing.
+void play(const score::GUIApplicationContext& ctx, Scenario::IntervalModel& itv)
+{
+  auto& eng = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
+  QTimer::singleShot(100, &itv, [&eng, &itv] {
+    QCoreApplication::sendPostedEvents();
+    eng.execution().play_interval(itv);
+  });
+}
+
+void finish(const score::GUIApplicationContext& ctx, score::Document& doc, int rc)
+{
+  std::fflush(stdout);
+  ctx.docManager.forceCloseDocument(ctx, doc);
+  qApp->exit(rc);
+}
+
 QString arg_value(const QStringList& args, const QString& flag)
 {
   const int i = args.indexOf(flag);
@@ -126,10 +149,7 @@ int list_objects(const score::GUIApplicationContext& ctx, const QString& filter)
     const QString name = factory.prettyName();
     if(!matches(name, filter))
       continue;
-    rows.emplace_back(
-        name,
-        QString::fromStdString(
-            score::uuids::toByteArray(factory.concreteKey().impl()).toStdString()));
+    rows.emplace_back(name, uuid_of(factory));
   }
   std::sort(rows.begin(), rows.end());
   for(const auto& [name, uuid] : rows)
@@ -190,8 +210,7 @@ void run_gallery(const QString& filter, int seconds)
       created, textured, seconds);
   std::fflush(stdout);
 
-  auto& eng = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
-  QTimer::singleShot(100, [&eng, &itv] { eng.execution().play_interval(itv); });
+  play(ctx, itv);
   QTimer::singleShot(seconds * 1000, [&ctx, doc] {
     ctx.docManager.forceCloseDocument(ctx, *doc);
     qApp->exit(0);
@@ -212,12 +231,37 @@ bool non_blank(const QImage& img)
   return false;
 }
 
-// Render the first object matching `filter` offscreen and check it produced a
-// non-blank frame. Exit codes: 0 = rendered non-blank, 2 = blank frame,
-// 3 = object has no texture output (needs a display chain), 4 = grab failed.
-// A crash during rendering kills the process with its signal — the driver that
+// Grabs the offscreen window and closes the document: 0 = a frame came back.
+void grab_and_finish(
+    const score::GUIApplicationContext& ctx, score::Document& doc, const char* kind,
+    const QString& target, const QString& grab)
+{
+  QTemporaryDir dir;
+  const QString path = grab.isEmpty() ? dir.filePath("grab.png") : grab;
+  if(QFile::exists(path) && !QFile::remove(path))
+  {
+    std::printf("%s  cannot replace %s\n", kind, qUtf8Printable(path));
+    finish(ctx, doc, 4);
+    return;
+  }
+  if(auto* wd = qobject_cast<Gfx::WindowDevice*>(
+         doc.context().plugin<Explorer::DeviceDocumentPlugin>().list().findDevice(
+             "window")))
+  {
+    wd->grabTo(path);
+    QApplication::processEvents();
+  }
+  const QImage img{path};
+  std::printf(
+      "%s  %s  %-40s %dx%d  content=%s\n", kind, img.isNull() ? "NOFRAME" : "OK",
+      target.toUtf8().constData(), img.width(), img.height(),
+      non_blank(img) ? "yes" : "blank");
+  finish(ctx, doc, img.isNull() ? 4 : 0);
+}
+
+// A crash during rendering kills the process with its signal: the driver that
 // runs this per object treats that as the object's result.
-void run_render_check(const QString& filter, int seconds)
+void run_render_check(const QString& object, int seconds, const QString& grab)
 {
   const auto& ctx = score::GUIAppContext();
 
@@ -239,25 +283,16 @@ void run_render_check(const QString& filter, int seconds)
       = static_cast<Scenario::ScenarioDocumentModel&>(doc->model().modelDelegate());
   auto& itv = scenario_dm.baseInterval();
 
-  QString target;
-  auto& pl = ctx.interfaces<Process::ProcessFactoryList>();
-  for(auto& factory : pl)
+  const auto* factory = find_object(ctx, object);
+  if(!factory)
   {
-    if(!matches(factory.prettyName(), filter))
-      continue;
-    target = factory.prettyName();
-    CommandDispatcher<> disp{doc->context().commandStack};
-    disp.submit<Scenario::Command::AddOnlyProcessToInterval>(
-        itv, factory.concreteKey(), noConstructionData(), QPointF{});
-    break;
+    std::printf("RENDER  no object named '%s'\n", object.toUtf8().constData());
+    return finish(ctx, *doc, 1);
   }
-  if(target.isEmpty())
-  {
-    std::printf("RENDER  no object matches '%s'\n", filter.toUtf8().constData());
-    std::fflush(stdout);
-    flush_coverage();
-    std::_Exit(1);
-  }
+  const QString target = factory->prettyName();
+  CommandDispatcher<> disp{doc->context().commandStack};
+  disp.submit<Scenario::Command::AddOnlyProcessToInterval>(
+      itv, factory->concreteKey(), noConstructionData(), QPointF{});
 
   int textured = 0;
   for(auto outlet : itv.findChildren<Gfx::TextureOutlet*>())
@@ -268,58 +303,19 @@ void run_render_check(const QString& filter, int seconds)
   if(textured == 0)
   {
     std::printf("RENDER  SKIP  %-40s (no texture output)\n", target.toUtf8().constData());
-    std::fflush(stdout);
-    // Same hard exit as the success path below: a normal qApp->exit() runs the
-    // document-presenter teardown, which aborts in
-    // ApplicationContext::interfaces<Process::MagnetismAdjuster>() under
-    // MinimalGUIApplication — turning every "no texture output" object into an
-    // indistinguishable SIGABRT in the sweep tally.
-    flush_coverage();
-    std::_Exit(3);
+    return finish(ctx, *doc, 3);
   }
 
-  auto& eng = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
-  QTimer::singleShot(100, [&eng, &itv] { eng.execution().play_interval(itv); });
-  QTimer::singleShot(seconds * 1000, [&ctx, doc, target] {
-    int rc = 4;
-    if(auto* d = doc->context()
-                     .plugin<Explorer::DeviceDocumentPlugin>()
-                     .list()
-                     .findDevice("window"))
-    {
-      if(auto* wd = qobject_cast<Gfx::WindowDevice*>(d))
-      {
-        const QString path = "/tmp/objectgallery_render.png";
-        wd->grabTo(path);
-        QApplication::processEvents();
-        const QImage img{path};
-        const bool ok = non_blank(img);
-        // Reaching here means the object rendered a full run without crashing
-        // — the primary signal. non_blank is reported as a hint: the offscreen
-        // readback path does not yet composite the routed texture, so it is
-        // currently informational, not a pass/fail gate.
-        rc = 0;
-        std::printf(
-            "RENDER  OK  %-40s %dx%d  content=%s\n", target.toUtf8().constData(),
-            img.width(), img.height(), ok ? "yes" : "blank");
-      }
-    }
-    std::fflush(stdout);
-    // The render already ran; skip the gfx-context teardown (which currently
-    // crashes in the offscreen readback release path) via a hard exit. If the
-    // object had crashed *during* rendering, we would never reach here — that
-    // is exactly the render-path failure this check is meant to catch.
-    flush_coverage();
-    std::_Exit(rc);
+  play(ctx, itv);
+  QTimer::singleShot(seconds * 1000, doc, [&ctx, doc, target, grab] {
+    grab_and_finish(ctx, *doc, "RENDER", target, grab);
   });
 }
 
 // Load a shader tester file (.fs/.frag/.glsl -> ISF Shader, .cs/.comp/.csf ->
 // Compute Shader) into a process, route its texture output to an offscreen
-// window and render it. Exit 0 = compiled and rendered without crashing (a
-// shader compile failure or render crash is caught), 3 = no texture output,
-// 5 = unsupported extension. Same offscreen/hard-exit handling as --render.
-void run_shader_check(const QString& path, int seconds)
+// window and render it.
+void run_shader_check(const QString& path, int seconds, const QString& grab)
 {
   const QFileInfo fi{path};
   const QString ext = fi.suffix().toLower();
@@ -332,8 +328,7 @@ void run_shader_check(const QString& path, int seconds)
   {
     std::printf("SHADER  UNSUPPORTED  %s\n", path.toUtf8().constData());
     std::fflush(stdout);
-    flush_coverage();
-    std::_Exit(5);
+    return qApp->exit(5);
   }
 
   const auto& ctx = score::GUIAppContext();
@@ -371,9 +366,7 @@ void run_shader_check(const QString& path, int seconds)
   if(!created)
   {
     std::printf("SHADER  no '%s' process\n", wantName.toUtf8().constData());
-    std::fflush(stdout);
-    flush_coverage();
-    std::_Exit(1);
+    return finish(ctx, *doc, 1);
   }
 
   int textured = 0;
@@ -386,35 +379,12 @@ void run_shader_check(const QString& path, int seconds)
   {
     std::printf(
         "SHADER  SKIP  %-46s (no texture output)\n", fi.fileName().toUtf8().constData());
-    std::fflush(stdout);
-    flush_coverage();
-    std::_Exit(3);
+    return finish(ctx, *doc, 3);
   }
 
-  auto& eng = ctx.guiApplicationPlugin<Engine::ApplicationPlugin>();
-  QTimer::singleShot(100, [&eng, &itv] { eng.execution().play_interval(itv); });
-  QTimer::singleShot(seconds * 1000, [&ctx, doc, fi] {
-    int rc = 0;
-    if(auto* d = doc->context()
-                     .plugin<Explorer::DeviceDocumentPlugin>()
-                     .list()
-                     .findDevice("window"))
-    {
-      if(auto* wd = qobject_cast<Gfx::WindowDevice*>(d))
-      {
-        const QString out = "/tmp/objectgallery_render.png";
-        wd->grabTo(out);
-        QApplication::processEvents();
-        const QImage img{out};
-        std::printf(
-            "SHADER  OK  %-46s %dx%d  content=%s\n",
-            fi.fileName().toUtf8().constData(), img.width(), img.height(),
-            non_blank(img) ? "yes" : "blank");
-      }
-    }
-    std::fflush(stdout);
-    flush_coverage();
-    std::_Exit(rc);
+  play(ctx, itv);
+  QTimer::singleShot(seconds * 1000, doc, [&ctx, doc, fi, grab] {
+    grab_and_finish(ctx, *doc, "SHADER", fi.fileName(), grab);
   });
 }
 }
@@ -470,9 +440,10 @@ int main(int argc, char** argv)
     return app.exec();
   }
 
-  // --render <name>: render one object offscreen and check for a non-blank
-  // frame, exiting with a status code. Run one object per process (a driver
-  // loops over them) so a render-path crash is isolated to that object.
+  const QString grab = arg_value(args, "--grab");
+
+  // One object per process (a driver loops over them) so a render-path crash is
+  // isolated to that object.
   const QString renderTarget = arg_value(args, "--render");
   if(!renderTarget.isEmpty())
   {
@@ -483,7 +454,7 @@ int main(int argc, char** argv)
                          ? arg_value(args, "--seconds").toInt()
                          : 2;
     QMetaObject::invokeMethod(
-        &app, [&, renderTarget, secs] { run_render_check(renderTarget, secs); },
+        &app, [renderTarget, secs, grab] { run_render_check(renderTarget, secs, grab); },
         Qt::QueuedConnection);
     return app.exec();
   }
@@ -497,7 +468,7 @@ int main(int argc, char** argv)
                          ? arg_value(args, "--seconds").toInt()
                          : 2;
     QMetaObject::invokeMethod(
-        &app, [&, shaderFile, secs] { run_shader_check(shaderFile, secs); },
+        &app, [shaderFile, secs, grab] { run_shader_check(shaderFile, secs, grab); },
         Qt::QueuedConnection);
     return app.exec();
   }

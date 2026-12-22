@@ -72,6 +72,8 @@ set(SCORE_TEST_GUARD_ALLOWED_HARNESSES
   # Sourced by the harnesses to keep score's settings and library out of the
   # developer's own configuration.
   integration/common/hermetic-config.sh
+  # Sourced by render-sweep.sh and csf-sweep.sh: the graphics APIs they run on.
+  integration/common/gallery-backends.sh
   # The GPU validation matrix. It cannot be a ctest entry: it RUNS ctest, once
   # per (backend, driver) cell, with a different driver-selection environment
   # each time -- and in its default mode it also BUILDS each test before
