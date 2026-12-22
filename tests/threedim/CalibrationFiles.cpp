@@ -193,6 +193,18 @@ TEST_CASE("a calibration reads only the files it lists", "[threedim][calibration
     const auto c = loadCalibration(base);
     CHECK_FALSE(c.ok());
   }
+  SECTION("the files of the other products are not its maps")
+  {
+    REQUIRE(score::gfx::writeFloatImageSplit(dir.filePath("p.measured"), map(4, 3, 4, 9.f)));
+    REQUIRE(score::gfx::writePFM(base + ".points.valid.pfm", map(4, 3, 1, 50.f)));
+    writeRaw(
+        base + ".json",
+        R"({"files": ["p.measured.xyz.pfm", "p.measured.valid.pfm", "p.points.valid.pfm",
+                      "p.xyz.pfm", "p.valid.pfm"]})");
+    CHECK(loadCalibration(base).xyz == map(4, 3, 4, 0.f).data);
+    writeRaw(base + ".json", R"({"files": ["p.points.valid.pfm", "p.xyz.pfm"]})");
+    CHECK(calibrationMapFile(base, ".valid.pfm").isEmpty());
+  }
   SECTION("the listed names, relative to name.json")
   {
     QDir{dir.path()}.mkdir("maps");

@@ -207,13 +207,24 @@ QString calibrationMapFile(const QString& base, const QString& suffix)
   if(const auto listing = Gfx::calibrationListing(base))
   {
     const QString dir = QFileInfo{base + QStringLiteral(".json")}.absolutePath();
+    const QString own = fileName(base) + suffix, ownPrefix = fileName(base) + '.';
+    QString found;
     for(const auto& name : *listing)
-      if(name.endsWith(suffix, Qt::CaseInsensitive))
+    {
+      const QString file = fileName(name);
+      if(file.compare(own, Qt::CaseInsensitive) == 0)
       {
-        const QString path = QFileInfo{name}.isAbsolute() ? name : dir + '/' + name;
-        return QFileInfo{path}.isFile() ? path : QString{};
+        found = name;
+        break;
       }
-    return {};
+      if(found.isEmpty() && file.endsWith(suffix, Qt::CaseInsensitive)
+         && !file.startsWith(ownPrefix, Qt::CaseInsensitive))
+        found = name;
+    }
+    if(found.isEmpty())
+      return {};
+    const QString path = QFileInfo{found}.isAbsolute() ? found : dir + '/' + found;
+    return QFileInfo{path}.isFile() ? path : QString{};
   }
   const QString path = base + suffix;
   return QFileInfo{path}.isFile() ? path : QString{};
