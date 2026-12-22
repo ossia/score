@@ -463,6 +463,23 @@ TEST_CASE("A run restores the camera's auto exposure when it ends", "[threedim][
   CHECK(ev.autoExposure == true);
 }
 
+TEST_CASE("A run waits for the camera to be manual", "[threedim][structuredlight]")
+{
+  for(float exposure : {0.f, 10.f})
+  {
+    StructuredLightSession session;
+    auto s = Bench{1}.settings();
+    s.captureExposure = exposure;
+    s.exposureSettleMs = 1500.;
+    StructuredLightSession::Events ev;
+    REQUIRE(session.start(s, {}, 0., ev));
+    session.tick(s, 1400., {}, ev);
+    CHECK_FALSE(session.wantsCamera());
+    session.tick(s, 1510., {}, ev);
+    CHECK(session.wantsCamera());
+  }
+}
+
 TEST_CASE("A session reads the camera only while it captures", "[threedim][structuredlight]")
 {
   Bench b{1};

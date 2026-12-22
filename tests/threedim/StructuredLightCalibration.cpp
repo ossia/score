@@ -140,6 +140,7 @@ void configure(StructuredLightCalibration& obj, Bench& b, int mode)
   obj.inputs.intrinsics.value
       = {float(b.cam.fx), float(b.cam.fy), float(b.cam.cx), float(b.cam.cy)};
   obj.inputs.settle.value = 100;
+  obj.inputs.exposure_settle.value = 100;
   obj.inputs.frames.value = 2;
   obj.inputs.hole_radius.value = 4;
   obj.inputs.max_planes.value = 3;
@@ -413,6 +414,7 @@ TEST_CASE("Structured light: abort and the idle pattern", "[threedim][structured
 {
   StructuredLightCalibration obj{};
   obj.inputs.projector_size.value = {64, 32};
+  obj.inputs.exposure_settle.value = 0;
   obj.inputs.idle.value = StructuredLightCalibration::TestGrid;
   obj.tick(0.);
   REQUIRE(obj.outputs.pattern.texture.bytes);

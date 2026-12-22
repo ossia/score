@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <utility>
 
 namespace Threedim
 {
@@ -363,6 +364,7 @@ bool StructuredLightSession::start(const Settings& s, const Run& run, double now
                  + int(makeExtras(s.responseLevels, s.compensation, {}, 1, s.mixLevels)
                            .size()));
   ev.autoExposure = false;
+  m_exposureSettling = true;
   if(s.captureExposure > 0.f)
   {
     ev.exposure = s.captureExposure;
@@ -450,6 +452,8 @@ void StructuredLightSession::beginPattern(const Settings& s, double now, Events&
     m_exposureSent = s.captureExposure;
     o.settleMs = std::max(o.settleMs, s.exposureSettleMs);
   }
+  if(std::exchange(m_exposureSettling, false))
+    o.settleMs = std::max(o.settleMs, s.exposureSettleMs);
   m_capture.begin(now, o);
   m_status = m_k < 0 ? "Capturing the image without light"
                      : "Capturing pattern " + std::to_string(m_k + 1) + " / "

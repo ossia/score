@@ -63,6 +63,7 @@ public:
     float cameraGamma{1.f};
     int responseLevels{};
     bool compensation{};
+    //! What the camera takes to apply an exposure, or to become manual.
     double exposureSettleMs{1500.};
     float captureExposure{};
     float compGamut{0.85f};
@@ -219,6 +220,8 @@ private:
   int m_framesBefore{}, m_framesTotal{1};
   double m_latency{};
   float m_exposureSent{};
+  //! The camera was just made manual: its first pattern waits for it.
+  bool m_exposureSettling{};
   std::vector<Extra> m_extras;
   std::vector<Job> m_held;
   int m_submitted{}, m_pending{};

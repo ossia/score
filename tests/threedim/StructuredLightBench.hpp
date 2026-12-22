@@ -183,6 +183,7 @@ struct Bench
     s.worldFromCamera = procam::toColumnMajor(worldFromCamera);
     s.cameraIntrinsics = {float(fx), float(fy), float(cx), float(cy)};
     s.settleMs = 40;
+    s.exposureSettleMs = 40;
     s.frames = 1;
     s.holeRadius = 4;
     s.timeoutMs = 1000;
