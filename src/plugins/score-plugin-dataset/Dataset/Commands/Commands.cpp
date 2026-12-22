@@ -17,16 +17,19 @@ SetStorage::SetStorage(const ProcessModel& p, StorageMode s)
     : m_path{p}
     , m_old{p.storage()}
     , m_new{s}
+    , m_outlets{p.saveOutlets()}
 {
   // The table embedded on one side: kept by the other. None yet when a file
   // being read is embedded (a drop): the table read is.
   if(m_new != m_old && !p.stream())
-    m_embedded = p.table();
+    m_embedded = p.tableAsRead();
 }
 
 SetStorage::SetStorage(const ProcessModel& p, TableBeingRead)
     : m_path{p}
-    , m_old{p.storage()}
+    // Made before the commands it follows in ChangeFile are run: the first of
+    // them references the file
+    , m_old{StorageMode::Reference}
     , m_new{StorageMode::Embedded}
     , m_beingRead{true}
 {
@@ -37,9 +40,16 @@ SetStorage::~SetStorage() = default;
 void SetStorage::undo(const score::DocumentContext& ctx) const
 {
   auto& p = m_path.find(ctx);
-  p.setStorage(m_old);
-  if(m_old == StorageMode::Embedded && m_embedded && p.table() != m_embedded)
-    p.setTable(m_embedded);
+  const auto set = [&] {
+    p.setStorage(m_old);
+    if(m_old == StorageMode::Embedded && m_embedded && p.table() != m_embedded)
+      p.setTableAsRead(m_embedded);
+  };
+  // The file being read embedded: the outlets do not change
+  if(m_beingRead)
+    set();
+  else
+    restoreOutletsAndCables(p, m_outlets, ctx, set);
 }
 
 void SetStorage::redo(const score::DocumentContext& ctx) const
@@ -52,7 +62,7 @@ void SetStorage::redo(const score::DocumentContext& ctx) const
   }
   p.setStorage(m_new);
   if(m_new == StorageMode::Embedded && m_embedded && p.table() != m_embedded)
-    p.setTable(m_embedded);
+    p.setTableAsRead(m_embedded);
 }
 
 void SetStorage::serializeImpl(DataStreamInput& s) const
@@ -64,6 +74,7 @@ void SetStorage::serializeImpl(DataStreamInput& s) const
     serializeTable(r, *m_embedded);
   }
   s << m_path << int8_t(m_old) << int8_t(m_new) << table << m_beingRead;
+  writeOutlets(s, m_outlets);
 }
 
 void SetStorage::deserializeImpl(DataStreamOutput& s)
@@ -71,6 +82,7 @@ void SetStorage::deserializeImpl(DataStreamOutput& s)
   int8_t o{}, n{};
   QByteArray table;
   s >> m_path >> o >> n >> table >> m_beingRead;
+  readOutlets(s, m_outlets);
   m_old = o == 1 ? StorageMode::Embedded : StorageMode::Reference;
   m_new = n == 1 ? StorageMode::Embedded : StorageMode::Reference;
   m_embedded.reset();
@@ -254,10 +266,7 @@ void EditCell::redo(const score::DocumentContext& ctx) const
 
 void EditCell::apply(const CellRange& c, const score::DocumentContext& ctx) const
 {
-  auto& p = m_path.find(ctx);
-  if(const auto& t = p.table())
-    if(auto next = withCells(*t, c))
-      p.setTable(std::move(next));
+  m_path.find(ctx).setCells(c);
 }
 
 namespace
@@ -399,6 +408,11 @@ QString submitCells(
 {
   if(p.stream())
     return streamedReadOnlyText();
+  // The table there is that of the file before
+  if(p.status() == ProcessModel::Status::Loading)
+    return QObject::tr("The file is being read, try again once it is");
+  if(p.status() == ProcessModel::Status::Error)
+    return QObject::tr("The file could not be read: %1").arg(p.loadError());
   const auto& t = p.table();
   if(!t || !cellsFit(*t, cells))
     return QObject::tr("These cells are not in the table");

@@ -69,6 +69,13 @@ const Reader* readerFor(const ProcessModel& p, const QString& path)
       = p.recipe().format.isEmpty() ? nullptr : readers.forFormat(p.recipe().format);
   return r ? r : readers.forPath(path);
 }
+
+//! Embedding needs the table of the file named, not that of the one before;
+//! a streamed one is too large for the document.
+bool canEmbed(const ProcessModel& p) noexcept
+{
+  return p.table() && !p.stream() && p.status() == ProcessModel::Status::Ready;
+}
 }
 
 SettingsTabs::SettingsTabs(
@@ -192,7 +199,7 @@ SettingsTabs::SettingsTabs(
     form->addRow(tr("Storage"), m_storage);
     connect(m_embed, &QPushButton::clicked, this, [this] {
       const auto& p = process();
-      if(p.storage() != StorageMode::Embedded && p.table() && !p.stream())
+      if(p.storage() != StorageMode::Embedded && canEmbed(p))
         m_disp.submit(new SetStorage{p, StorageMode::Embedded});
     });
 
@@ -821,9 +828,7 @@ void SettingsTabs::updateStorage()
   const bool embedded = p.storage() == StorageMode::Embedded;
   m_storageState->setText(embedded ? tr("Embedded") : tr("Linked"));
   m_embed->setVisible(!embedded);
-  // Embedding needs a table to keep; a streamed one is too large for the
-  // document
-  m_embed->setEnabled(bool(p.table()) && !p.stream());
+  m_embed->setEnabled(canEmbed(p));
   m_reload->setEnabled(!embedded && !p.source().isEmpty());
   m_reveal->setEnabled(!p.source().isEmpty());
   const QString refused = cannotConvert(p);

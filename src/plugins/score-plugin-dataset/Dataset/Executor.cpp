@@ -113,10 +113,15 @@ Executor::makeNode(const ProcessModel& proc, int bufferSize)
       outputs.push_back({NodeOutput::Column, id - ProcessModel::columnOutletId(0)});
   }
 
-  // A streamed table: its window starts filling around its first row now
+  // A streamed table: the window the process filled for it, else one that
+  // starts filling around its first row now
   std::shared_ptr<StreamWindow> window;
   if(const auto& s = proc.stream())
-    window = StreamWindow::create(s);
+  {
+    proc.prepareWindow();
+    if(window = proc.takeWindow(); !window)
+      window = StreamWindow::create(s);
+  }
 
   auto node = std::make_shared<dataset_node>(
       proc.table(), outputs, proc.timing(), proc.range(), params(proc),
@@ -251,6 +256,8 @@ void Executor::stop()
 {
   ProcessComponent::stop();
   process().setPlayhead(-1, -1.);
+  // The next play starts from rows read meanwhile
+  process().prepareWindow();
 }
 
 void Executor::recreate(bool outlets)

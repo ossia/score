@@ -1526,6 +1526,139 @@ TEST_CASE(
   });
 }
 
+TEST_CASE(
+    "Dataset stream: a file streamed by the process plays its rows from the first tick",
+    "[dataset][stream][app]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-stream-XXXXXX")};
+    REQUIRE(dir.isValid());
+    // Over 1 MiB in each format: chunks of about 4 MiB, a few hundred ms to
+    // read each in a debug build
+    constexpr int64_t rows = 600'000;
+    struct Format
+    {
+      const char* name;
+      QString path;
+      Recipe recipe;
+    };
+    std::vector<Format> formats;
+    formats.push_back({"CSV", dir.filePath(QStringLiteral("first.csv")), csvRecipe()});
+    writeCsv(formats.back().path, rows);
+#if defined(SCORE_DATASET_PARQUET)
+    formats.push_back(
+        {"Parquet", dir.filePath(QStringLiteral("first.parquet")), parquetRecipe()});
+    writeParquet(formats.back().path, rows, 200'000);
+#endif
+#if defined(SCORE_DATASET_ARROW)
+    formats.push_back({"Arrow", dir.filePath(QStringLiteral("first.arrow")), arrowRecipe()});
+    writeArrow(formats.back().path, rows, 200'000, false);
+#endif
+
+    auto& settings = ctx.settings<Dataset::Settings::Model>();
+    const int budget = settings.getMemoryBudget();
+    settings.setMemoryBudget(1);
+    using clock = std::chrono::steady_clock;
+    const auto period = std::chrono::microseconds(1'000'000 * bufferSize / sampleRate);
+
+    for(const auto& f : formats)
+    {
+      INFO(f.name);
+      auto* doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto* proc = dynamic_cast<ProcessModel*>(score::test::add_process(
+          *doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+      REQUIRE(proc);
+      proc->setTiming(Dataset::Timing::FollowsParent);
+      proc->setRecipe(f.recipe);
+      proc->setSource(f.path);
+      REQUIRE(waitFor([&] { return proc->status() == ProcessModel::Status::Ready; }));
+      REQUIRE(proc->stream());
+      CHECK(proc->stream()->schema.rows == rows);
+
+      auto& plug = doc->context().plugin<Execution::DocumentPlugin>();
+      for(int play = 0; play < 2; play++)
+      {
+        INFO("play " << play);
+        // Stopped, the process reads the first rows again for the next play,
+        // as a user waits between two plays
+        if(play > 0)
+        {
+          REQUIRE(proc->preparedWindow());
+          REQUIRE(waitForRow(*proc->preparedWindow(), 0, 10000));
+        }
+        plug.reload(true, score::test::base_interval(*doc));
+        score::test::run_exec(plug);
+        REQUIRE(plug.baseScenario());
+        auto& es = *plug.contextData()->execState;
+        es.bufferSize = bufferSize;
+        es.sampleRate = sampleRate;
+        es.modelToSamplesRatio = double(sampleRate) / flicksPerSecond;
+        auto& procs = plug.baseScenario()->baseInterval().processes();
+        auto it = procs.find(proc->id());
+        REQUIRE(it != procs.end());
+        auto n = std::dynamic_pointer_cast<dataset_node>(it->second->node);
+        REQUIRE(n);
+        REQUIRE(n->window());
+        // The window the process prepared: nothing left for another play
+        CHECK(!proc->preparedWindow());
+
+        // From the first tick, at the pace of the audio thread, without
+        // waiting for anything: every row at its sample
+        int64_t s = 0;
+        auto next = clock::now();
+        for(int k = 0; k < 100; k++, s += bufferSize)
+        {
+          Fixture::clear(*n);
+          static_cast<ossia::graph_node&>(*n).run(
+              Fixture::tick(s, s + bufferSize), ossia::exec_state_facade{&es});
+          REQUIRE(checkTick(*n, s) == expectedRows(s));
+          next += period;
+          std::this_thread::sleep_until(next);
+        }
+        CHECK(n->misses() == 0);
+
+        if(play == 0)
+        {
+          // A seek where nothing is read: no row until its chunk is, then
+          // every one again
+          s = (rows * 9 / 10 + 123) * samplesPerRow + 7;
+          bool recovered = false;
+          int ticks = 0;
+          next = clock::now();
+          for(; ticks < 200 && !recovered; ticks++, s += bufferSize)
+          {
+            Fixture::clear(*n);
+            static_cast<ossia::graph_node&>(*n).run(
+                Fixture::tick(s, s + bufferSize), ossia::exec_state_facade{&es});
+            const auto played = checkTick(*n, s);
+            REQUIRE(played >= 0);
+            recovered = played == expectedRows(s);
+            next += period;
+            std::this_thread::sleep_until(next);
+          }
+          CHECK(recovered);
+          const int64_t missed = n->misses();
+          for(int k = 0; k < 50; k++, s += bufferSize)
+          {
+            Fixture::clear(*n);
+            static_cast<ossia::graph_node&>(*n).run(
+                Fixture::tick(s, s + bufferSize), ossia::exec_state_facade{&es});
+            REQUIRE(checkTick(*n, s) == expectedRows(s));
+            next += period;
+            std::this_thread::sleep_until(next);
+          }
+          CHECK(n->misses() == missed);
+        }
+        // As the transport's stop does
+        plug.baseScenario()->baseInterval().stop();
+        plug.clear();
+      }
+    }
+    settings.setMemoryBudget(budget);
+  });
+}
+
 #if defined(SCORE_DATASET_PARQUET)
 TEST_CASE("Dataset stream: a part of a Parquet row group is decoded alone", "[dataset][stream]")
 {

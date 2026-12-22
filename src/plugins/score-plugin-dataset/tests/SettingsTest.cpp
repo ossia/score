@@ -12,6 +12,7 @@
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
 #include <Dataflow/Commands/EditConnection.hpp>
+#include <Process/Commands/EditPort.hpp>
 
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score/document/DocumentInterface.hpp>
@@ -72,6 +73,8 @@
 #include <score_test/Events.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Project.hpp>
+
+#include "PortsSnapshot.hpp"
 
 #include <atomic>
 
@@ -478,6 +481,202 @@ TEST_CASE(
     firstRead();
     score::test::run_events_for(100);
     firstRead();
+  });
+}
+
+// Each command that changes the outlets of a Dataset, undone, gives back its
+// ports as they were (ids, names, types, addresses, units) and their cables
+// at both ends; redone, those it made. At once for undo, and still once the
+// file it goes back to is read again. Also the first file of an empty
+// process, a file that cannot be read, and a read undone before its end.
+TEST_CASE(
+    "Dataset settings: undo and redo give back the outlets and their cables exactly",
+    "[dataset][settings][cable][undo]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString first = canonical(dir.path()) + "/first.csv";
+    const QString second = canonical(dir.path()) + "/second.csv";
+    write_file(first, "time,a,b,c\n0,1,2,3\n1,2,3,4\n2,3,4,5\n");
+    write_file(second, "time,a,c,d\n0,1,3,4\n1,2,4,5\n");
+
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+    auto& stack = doc->commandStack();
+    auto& data = addDataset(*doc);
+    auto& other = addDataset(*doc);
+    auto& fresh = addDataset(*doc);
+    loadFile(*doc, other, second);
+    CommandDispatcher<> disp{dc.commandStack};
+
+    const auto settle = [&] {
+      REQUIRE(waitFor([&] {
+        return data.status() != ProcessModel::Status::Loading
+               && fresh.status() != ProcessModel::Status::Loading;
+      }));
+    };
+    const auto state = [&] {
+      requireCablesListedAtBothEnds(sm, {&data, &other, &fresh}, dc);
+      return portsAndCables(sm, {&data, &other, &fresh}, dc);
+    };
+    const auto cable = [&](Process::Port& from, Process::Port& to) {
+      disp.submit(new Dataflow::CreateCable{
+          sm, getStrongId(sm.cables), Process::CableType::ImmediateGlutton, from, to});
+    };
+
+    // Does it; undoes and redoes it twice. `changes`: the ports differ after.
+    // Returns the state before.
+    int checked = 0;
+    const auto exact = [&](const char* what, bool changes, auto&& submit) {
+      INFO(what);
+      settle();
+      const auto before = state();
+      const int step = stack.currentIndex();
+      submit();
+      settle();
+      REQUIRE(stack.currentIndex() == step + 1);
+      const auto after = state();
+      if(changes)
+        CHECK(after != before);
+      for(int i = 0; i < 2; i++)
+      {
+        stack.undo();
+        CHECK(state() == before);
+        settle();
+        run_events_for(20);
+        CHECK(state() == before);
+        stack.redo();
+        settle();
+        run_events_for(20);
+        CHECK(state() == after);
+      }
+      checked++;
+      return before;
+    };
+    //! Undone once more, for the next one: as before it
+    const auto undo = [&](const std::string& before) {
+      stack.undo();
+      settle();
+      run_events_for(20);
+      CHECK(state() == before);
+    };
+
+    // A cable into the process before it has a file
+    cable(*outletNamed(other, "d"), data.position());
+
+    // Its first file, read with the settings of an empty process: the time
+    // is a column. Undone: no outlet, as before.
+    exact("the first file of an empty process", true, [&] {
+      disp.submit(new SetSource{data, first});
+    });
+    REQUIRE(outletNames(data) == QStringList{"time", "a", "b", "c"});
+
+    Recipe r;
+    r.format = "csv";
+    r.timeColumn = 0;
+    exact("SetRecipe: a time column", true, [&] { disp.submit(new SetRecipe{data, r}); });
+    REQUIRE(outletNames(data) == QStringList{"a", "b", "c"});
+
+    // Cables from its outlets, and an address
+    cable(*outletNamed(data, "b"), other.position());
+    cable(*outletNamed(data, "c"), other.speed());
+    {
+      State::AddressAccessor a;
+      a.address.device = "dev";
+      a.address.path = {"a"};
+      disp.submit(new Process::ChangePortAddress{*outletNamed(data, "a"), a});
+    }
+
+    // Another file without b: its cable goes with it
+    auto before = exact("SetSource: another file", true, [&] {
+      disp.submit(new SetSource{data, second});
+    });
+    CHECK(outletNames(data) == QStringList{"a", "c", "d"});
+    undo(before);
+    REQUIRE(outletNames(data) == QStringList{"a", "b", "c"});
+
+    const ColumnGroups ac{{"ac", {"a", "c"}, ""}};
+    before = exact("ChangeFile, with groups", true, [&] {
+      changeFile(data, dc, second, r, false, &ac);
+    });
+    undo(before);
+
+    before = exact("SetSelectedColumns", true, [&] {
+      disp.submit(new SetSelectedColumns{data, std::vector<int>{0, 2}, dc});
+    });
+    undo(before);
+    exact("SetGroups", true, [&] {
+      disp.submit(new SetGroups{data, {{"ab", {"a", "b"}, ""}}, dc});
+    });
+    exact("SetRowOutput", true, [&] {
+      disp.submit(new SetRowOutput{data, RowOutput::Map, dc});
+    });
+    exact("SetMissing", true, [&] {
+      disp.submit(new SetMissing{data, MissingPolicy::Flag, dc});
+    });
+    exact("SetTimeOutput", true, [&] {
+      disp.submit(new SetTimeOutput{data, TimeOutput::Seconds, dc});
+    });
+    cable(*outletNamed(data, "Time"), other.loop());
+    exact("SetRowIndexOutput", true, [&] {
+      disp.submit(new SetRowIndexOutput{data, true, dc});
+    });
+    exact("SetGroups, none", true, [&] { disp.submit(new SetGroups{data, {}, dc}); });
+    exact("SetColumnUnit", true, [&] {
+      disp.submit(new SetColumnUnit{data, "c", std::string{"distance.cm"}});
+    });
+    before = exact("SetRecipe: no time column", true, [&] {
+      Recipe noTime = data.recipe();
+      noTime.timeColumn = -1;
+      disp.submit(new SetRecipe{data, noTime});
+    });
+    undo(before);
+    exact("ChangeRowOrder", true, [&] {
+      changeRowOrder(data, dc, RowOrder::RowNumber, "time");
+    });
+
+    // Embedded, then another file, linked or embedded
+    exact("SetStorage", false, [&] {
+      disp.submit(new SetStorage{data, StorageMode::Embedded});
+    });
+    before = exact("ChangeFile of an embedded process, linked", true, [&] {
+      changeFile(data, dc, second, data.recipe(), false);
+    });
+    undo(before);
+    exact("ChangeFile of an embedded process, embedded", true, [&] {
+      changeFile(data, dc, second, data.recipe(), true);
+    });
+    exact("EditCell", false, [&] {
+      disp.submit(new EditCell{data, 1, 1, Cell{{42.f}, {}, {}}});
+    });
+
+    // A process of no file: a file that cannot be read leaves no outlet
+    cable(*outletNamed(other, "a"), fresh.position());
+    before = exact("the first file of an empty process, unreadable", false, [&] {
+      disp.submit(new SetSource{fresh, canonical(dir.path()) + "/missing.csv"});
+    });
+    CHECK(fresh.status() == ProcessModel::Status::Error);
+    undo(before);
+
+    // Undone while its file is still read: nothing of it stays
+    {
+      before = state();
+      disp.submit(new SetSource{fresh, first});
+      stack.undo();
+      CHECK(state() == before);
+      settle();
+      run_events_for(50);
+      CHECK(state() == before);
+      stack.redo();
+      settle();
+      CHECK(outletNames(fresh) == QStringList{"time", "a", "b", "c"});
+      stack.undo();
+      CHECK(state() == before);
+    }
+    CHECK(checked == 19);
   });
 }
 
