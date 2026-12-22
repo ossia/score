@@ -7,6 +7,8 @@
 
 #include <QDebug>
 
+#include <utility>
+
 namespace Gfx
 {
 
@@ -20,14 +22,25 @@ void video_texture_input_protocol::stop_execution()
   m_streams.stopExecution();
 }
 
-void video_texture_input_protocol::startStream()
+bool video_texture_input_protocol::startStream()
 {
-  if(!camera->start())
+  // A stop still waiting for the renderers left the stream open.
+  const bool pending = camera_node && camera_node->must_stop.exchange(false);
+  m_open = pending && m_closing;
+  m_closing = false;
+  if(m_open)
+    return true;
+  m_open = camera->start();
+  if(m_open)
+    streamStarted();
+  else
     qWarning() << "Gfx: could not start the camera input";
+  return m_open;
 }
 
 void video_texture_input_protocol::stopStream()
 {
+  const bool wasOpen = std::exchange(m_open, false);
   if(camera_node)
   {
     // avformat_close_input *must* be called after all the frames have
@@ -41,6 +54,7 @@ void video_texture_input_protocol::stopStream()
     }
     else
     {
+      m_closing = wasOpen || (m_closing && camera_node->must_stop);
       camera_node->must_stop = true;
     }
   }

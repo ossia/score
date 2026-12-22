@@ -7,12 +7,14 @@ namespace Gfx
 //! Whether an input stream (a camera) runs: while the score plays, and while
 //! a tool reading it with the score stopped holds a request (projector
 //! calibration). The stream stops once neither wants it; a request outliving
-//! its stream does nothing.
+//! its stream does nothing. `start` says whether the stream runs: one that did
+//! not start is tried again by the next request or play.
 class StreamRequests
 {
   struct State
   {
-    std::function<void()> start, stop;
+    std::function<bool()> start;
+    std::function<void()> stop;
     int held{};
     bool executing{};
     bool running{};
@@ -22,10 +24,8 @@ class StreamRequests
       const bool want = executing || held > 0;
       if(want == running)
         return;
-      running = want;
-      if(want)
-        start();
-      else
+      running = want && start();
+      if(!want)
         stop();
     }
   };
@@ -55,7 +55,7 @@ public:
     std::weak_ptr<State> m_state;
   };
 
-  StreamRequests(std::function<void()> start, std::function<void()> stop)
+  StreamRequests(std::function<bool()> start, std::function<void()> stop)
       : m_state{std::make_shared<State>(State{std::move(start), std::move(stop)})}
   {
   }
@@ -63,8 +63,6 @@ public:
   void startExecution()
   {
     m_state->executing = true;
-    if(m_state->running)
-      return;
     m_state->update();
   }
   void stopExecution()

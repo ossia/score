@@ -299,11 +299,16 @@ public:
   score::gfx::CameraNode* camera_node{};
 
 protected:
-  virtual void startStream();
-  void stopStream();
+  virtual void streamStarted() { }
 
 private:
-  StreamRequests m_streams{[this] { startStream(); }, [this] { stopStream(); }};
+  bool startStream();
+  void stopStream();
+
+  bool m_open{};
+  //! Closed by the node once nothing renders it.
+  bool m_closing{};
+  StreamRequests m_streams{[this] { return startStream(); }, [this] { stopStream(); }};
 };
 
 class SCORE_PLUGIN_GFX_EXPORT video_texture_input_parameter

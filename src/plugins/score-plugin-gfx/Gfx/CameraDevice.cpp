@@ -45,13 +45,8 @@ public:
     return controls && controls->push(p, v);
   }
 
-  void startStream() override
+  void streamStarted() override
   {
-    if(!camera->start())
-    {
-      qWarning() << "Gfx: could not start the camera input";
-      return;
-    }
     if(controls)
       controls->streamStarted();
   }

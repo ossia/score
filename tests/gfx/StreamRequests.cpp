@@ -7,7 +7,7 @@
 TEST_CASE("A held stream outlives the execution, and stops with its last request", "[gfx][camera]")
 {
   int starts = 0, stops = 0;
-  std::optional<Gfx::StreamRequests> s{std::in_place, [&] { starts++; }, [&] { stops++; }};
+  std::optional<Gfx::StreamRequests> s{std::in_place, [&] { starts++; return true; }, [&] { stops++; }};
 
   auto a = s->hold();
   CHECK(starts == 1);
@@ -45,7 +45,28 @@ TEST_CASE("A held stream outlives the execution, and stops with its last request
 TEST_CASE("Stopping the execution stops a stream nobody holds", "[gfx][camera]")
 {
   int stops = 0;
-  Gfx::StreamRequests s{[] {}, [&] { stops++; }};
+  Gfx::StreamRequests s{[] { return true; }, [&] { stops++; }};
   s.stopExecution();
+  CHECK(stops == 1);
+}
+
+TEST_CASE("A stream that did not start is tried again", "[gfx][camera]")
+{
+  bool free = false;
+  int starts = 0, stops = 0;
+  Gfx::StreamRequests s{[&] { starts++; return free; }, [&] { stops++; }};
+  auto a = s.hold();
+  CHECK_FALSE(s.running());
+  s.startExecution();
+  CHECK(starts == 2);
+  CHECK_FALSE(s.running());
+  free = true;
+  auto b = s.hold();
+  CHECK(starts == 3);
+  CHECK(s.running());
+  s.stopExecution();
+  CHECK(stops == 0);
+  a.reset();
+  b.reset();
   CHECK(stops == 1);
 }
