@@ -5,6 +5,7 @@
 
 #include <ossia/math/safe_math.hpp>
 
+#include <QtMath>
 #include <QFileInfo>
 
 #include <algorithm>

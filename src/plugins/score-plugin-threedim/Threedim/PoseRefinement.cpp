@@ -5,6 +5,8 @@
 
 #include <Eigen/Dense>
 
+#include <QtMath>
+
 #include <algorithm>
 #include <cmath>
 
