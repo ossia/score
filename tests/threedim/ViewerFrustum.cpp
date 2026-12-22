@@ -151,6 +151,48 @@ TEST_CASE(
   CHECK(ndc(inEye).y() == Approx(-1.f).margin(1e-3));
 }
 
+TEST_CASE("Projector to Viewer Frustum of a viewer-camera calibration", "[offaxis][viewer]")
+{
+  QTemporaryDir dir;
+  const QString base = dir.filePath("seen");
+  Threedim::CalibrationFile c;
+  c.base = base;
+  c.width = 64;
+  c.height = 48;
+  c.viewerMode = true;
+  c.xyz.resize(64 * 48 * 4);
+  for(int v = 0; v < 48; v++)
+    for(int u = 0; u < 64; u++)
+    {
+      const QVector3D d
+          = QVector3D((u - 31.5f) / 60.f, (23.5f - v) / 60.f, -1.f).normalized();
+      float* p = c.xyz.data() + (v * 64 + u) * 4;
+      p[0] = d.x();
+      p[1] = d.y();
+      p[2] = d.z();
+      p[3] = 1.f;
+    }
+  REQUIRE(Threedim::saveCalibration(c));
+
+  ProjectorViewerFrustum f{};
+  inPlace(f);
+  f.inputs.file.value = base.toStdString();
+  f.inputs.viewer.value = {1.f, 1.6f, 2.f};
+  f.inputs.compute.value = halp::impulse_type{};
+  run(f);
+  INFO(f.outputs.status.value);
+  REQUIRE(f.outputs.status.value.starts_with("Done"));
+  CHECK_FALSE(f.outputs.planar.value);
+  const auto& fr = f.outputs.frustum.value;
+  CHECK(fr[0] == Approx(-31.5 / 60.).margin(0.01));
+  CHECK(fr[1] == Approx(31.5 / 60.).margin(0.01));
+  CHECK(fr[2] == Approx(-23.5 / 60.).margin(0.01));
+  CHECK(fr[3] == Approx(23.5 / 60.).margin(0.01));
+  CHECK(f.outputs.pa.value.x == Approx(1. + fr[0]).margin(1e-3));
+  CHECK(f.outputs.pa.value.y == Approx(1.6 + fr[2]).margin(1e-3));
+  CHECK(f.outputs.pa.value.z == Approx(1.).margin(1e-3));
+}
+
 TEST_CASE("Projector to Viewer Frustum reads its XYZ map input once", "[offaxis][viewer]")
 {
   auto c = wall({}, 32, 24);

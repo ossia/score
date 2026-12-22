@@ -95,7 +95,11 @@ public:
   };
 
   //! The frustum of a map, with the projection in OpenGL's convention.
-  static Result solve(const std::vector<float>& xyz, int w, int h, const Settings& s);
+  //! `directions`: the map of a viewer-camera calibration, unit vectors from
+  //! the viewer instead of positions.
+  static Result solve(
+      const std::vector<float>& xyz, int w, int h, const Settings& s,
+      bool directions = false);
 
   //! A calibration read again only when its listed XYZ map changes.
   struct Cache

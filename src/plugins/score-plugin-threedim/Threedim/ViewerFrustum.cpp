@@ -39,11 +39,16 @@ std::array<float, 16> columnMajor(const Eigen::Matrix4d& m)
 }
 
 ProjectorViewerFrustum::Result ProjectorViewerFrustum::solve(
-    const std::vector<float>& xyz, int w, int h, const Settings& s)
+    const std::vector<float>& xyz, int w, int h, const Settings& s, bool directions)
 {
   Result out;
   const oa::Vec3 pe(s.viewer[0], s.viewer[1], s.viewer[2]);
-  const auto r = oa::fitViewerFrustum(xyz, w, h, pe, s.planeTolerance, s.oversampling);
+  const oa::Vec3 from = directions ? oa::Vec3(oa::Vec3::Zero()) : pe;
+  // Directions have no surface: no plane to find.
+  auto r = oa::fitViewerFrustum(
+      xyz, w, h, from, directions ? -1. : double(s.planeTolerance), s.oversampling);
+  for(auto* corner : {&r.pa, &r.pb, &r.pc})
+    *corner += pe - from;
   if(!r.ok)
   {
     out.status = "Failed: " + r.error;
@@ -113,7 +118,7 @@ void ProjectorViewerFrustum::worker::work(
     if(!job->file.isEmpty())
     {
       const auto c = s->cache.get(job->file);
-      return c->ok() ? solve(c->xyz, c->width, c->height, job->settings)
+      return c->ok() ? solve(c->xyz, c->width, c->height, job->settings, c->viewerMode)
                      : Result{.status = "Failed: " + c->error.toStdString()};
     }
     if(job->xyz)
