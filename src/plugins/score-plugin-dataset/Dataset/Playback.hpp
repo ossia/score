@@ -393,7 +393,7 @@ int64_t findValid(
 SCORE_PLUGIN_DATASET_EXPORT
 int64_t heldRow(
     const Rows& t, const Span& s, std::size_t col, int64_t row,
-    MissingPolicy policy) noexcept;
+    MissingPolicy policy, Lookback* lb = nullptr) noexcept;
 
 //! The floats a numeric column emits for `row` under the policy, in `out`
 //! (the column's width). False: nothing to emit.

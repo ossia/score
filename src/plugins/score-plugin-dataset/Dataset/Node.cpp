@@ -144,6 +144,8 @@ dataset_node::dataset_node(
         width = std::max(width, uint32_t(o.members.size()));
       }
     }
+    // Sized here: running the node never allocates them
+    out.lookback.resize(out.kind == NodeOutput::Group ? std::max<std::size_t>(out.members.size(), 1) : 1);
     (*out.port)->get_data().reserve(reserved);
     m_outlets.push_back(out.port.get());
     m_outs.push_back(std::move(out));
@@ -875,7 +877,7 @@ void dataset_node::writeGroup(Out& o, int64_t row, int64_t frame) noexcept
       m_scratch[k] = v[0];
     else if(!cell(
                  m_rows, m_span, o.members[k], row, m_params.missing, {&m_scratch[k], 1},
-                 m_params.maxGap))
+                 m_params.maxGap, lookback(o, k)))
       return;
   }
   writeVector(o, frame);
@@ -955,11 +957,13 @@ void dataset_node::writeColumn(Out& o, int64_t row, int64_t frame) noexcept
     int64_t held{-1};
     if(cell(
            table, m_span, o.column, row, m_params.missing, out, m_params.maxGap,
-           nullptr, &held))
+           lookback(o), &held))
       writeNumeric(o, out, frame, held);
   }
   else if(
-      const int64_t r = heldRow(table, m_span, o.column, row, m_params.missing); r >= 0)
+      const int64_t r
+      = heldRow(table, m_span, o.column, row, m_params.missing, lookback(o));
+      r >= 0)
   {
     (*o.port)->write_value(table.value(o.column, r), frame);
   }
@@ -996,12 +1000,13 @@ void dataset_node::emitAt(double ns, int64_t frame, bool interpolatedOnly) noexc
           int64_t copied{-1};
           if(sample(
                  table, m_span, o.column, ns, m_params.interpolation, m_params.missing,
-                 out, m_params.maxGap, nullptr, &copied))
+                 out, m_params.maxGap, lookback(o), &copied))
             writeNumeric(o, out, frame, copied);
         }
         else if(!interpolatedOnly)
         {
-          if(const int64_t r = heldRow(table, m_span, o.column, i, m_params.missing);
+          if(const int64_t r
+             = heldRow(table, m_span, o.column, i, m_params.missing, lookback(o));
              r >= 0)
             (*o.port)->write_value(table.value(o.column, r), frame);
         }
@@ -1018,7 +1023,7 @@ void dataset_node::emitAt(double ns, int64_t frame, bool interpolatedOnly) noexc
         for(int k = 0; ok && k < std::ssize(o.members); k++)
           ok = sample(
               table, m_span, o.members[k], ns, m_params.interpolation, m_params.missing,
-              {&m_scratch[k], 1}, m_params.maxGap);
+              {&m_scratch[k], 1}, m_params.maxGap, lookback(o, k));
         if(ok)
           writeVector(o, frame);
         break;

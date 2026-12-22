@@ -176,7 +176,17 @@ private:
     //! Group: its columns; empty when they are not all there
     ossia::small_vector<int, 4> members;
     Pending pending;
+    //! Where the last look back for a valid cell of each column started:
+    //! played in order, a missing cell is looked for from there, not
+    //! maxMissingScan rows back on each tick. One per member of a group.
+    ossia::small_vector<Playback::Lookback, 4> lookback;
   };
+  //! The look back of an outlet's column @p k, none for a streamed table:
+  //! its rows come and go with the chunks
+  Playback::Lookback* lookback(Out& o, int k = 0) noexcept
+  {
+    return m_window || k >= std::ssize(o.lookback) ? nullptr : &o.lookback[k];
+  }
 
   //! The controls received for the samples [from, to] of the request; those
   //! received before its first sample count as on it.

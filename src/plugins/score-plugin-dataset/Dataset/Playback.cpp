@@ -157,7 +157,7 @@ int64_t findValid(
 
 int64_t heldRow(
     const Rows& t, const Span& s, std::size_t col, int64_t row,
-    MissingPolicy policy) noexcept
+    MissingPolicy policy, Lookback* lb) noexcept
 {
   if(row < s.first || row > s.last)
     return -1;
@@ -167,7 +167,7 @@ int64_t heldRow(
   {
     case MissingPolicy::Hold:
     case MissingPolicy::Interpolate:
-      return findValid(t, s, col, row - 1, -1);
+      return findValid(t, s, col, row - 1, -1, maxMissingScan, lb);
     default:
       return -1;
   }
