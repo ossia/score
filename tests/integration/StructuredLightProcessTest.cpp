@@ -68,7 +68,7 @@ Qt.exit(0);
        "Intrinsics mode", "Locked intrinsics", "Throw ratio", "Lens shift",
        "Accumulate intrinsics", "Projector count", "Timeout (ms)", "Auto exposure after",
        "Response levels", "Surface compensation", "Exposures", "Capture exposure",
-       "Exposure settle (ms)", "Colour mixing levels", "Auto save"})
+       "Applied exposure", "Exposure settle (ms)", "Colour mixing levels", "Auto save"})
   {
     INFO("inlet " << in);
     CHECK(ins.contains(QString::fromLatin1(in)));

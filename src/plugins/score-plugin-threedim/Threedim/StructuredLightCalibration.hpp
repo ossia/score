@@ -172,6 +172,9 @@ public:
     halp::spinbox_i32<"Colour mixing levels", halp::irange{0, 9, 5}> mix_levels;
     //! Sent on Auto exposure when a run ends: what the camera had before it.
     halp::toggle<"Auto exposure after", halp::toggle_setup{.init = true}> auto_exposure_after;
+    //! The exposure read back from the camera, which may clamp or round the
+    //! one sent on Camera exposure; 0 or not connected = the one sent.
+    halp::val_port<"Applied exposure", float> applied_exposure;
   } inputs;
 
   struct

@@ -558,7 +558,7 @@ void StructuredLightSession::submit(Job job)
           if(e.kind == CrfFrame
              && std::find(exposures.begin(), exposures.end(), e.exposure) == exposures.end())
             exposures.push_back(e.exposure);
-        auto crf = solveCameraResponse(*job);
+        auto crf = exposures.size() > 1 ? solveCameraResponse(*job) : nullptr;
         if(crf && plausible(*crf))
           job->crf = std::move(crf);
         else
@@ -879,6 +879,8 @@ void StructuredLightSession::tick(
           else if(extra)
           {
             auto& e = m_extras[m_k - m_seq.count()];
+            if(e.kind == CrfFrame && frame.exposure > 0.f)
+              e.exposure = frame.exposure;
             auto& rgb = m_capture.rgb();
             if(e.full)
               e.rgbCapture = std::move(rgb);

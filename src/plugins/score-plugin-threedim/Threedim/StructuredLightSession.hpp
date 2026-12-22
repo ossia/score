@@ -95,6 +95,9 @@ public:
     CameraFrame camera;
     const float* positions{};
     int positionsWidth{}, positionsHeight{};
+    //! The exposure the camera applies now, when it can be read back: it may
+    //! clamp or round the one it was asked for. 0 = unknown.
+    float exposure{};
   };
 
   //! What the camera should do, and whether a run just completed.

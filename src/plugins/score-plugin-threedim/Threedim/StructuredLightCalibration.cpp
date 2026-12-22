@@ -314,6 +314,7 @@ void StructuredLightCalibration::drive(Shared& sh, double now)
   }
 
   StructuredLightSession::Frame frame;
+  frame.exposure = inputs.applied_exposure.value;
   if(session.wantsCamera())
   {
     if(inputs.camera.resampled && inputs.camera.texture.bytes)

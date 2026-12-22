@@ -22,6 +22,7 @@
 #include <cmath>
 #include <functional>
 #include <random>
+#include <utility>
 #include <vector>
 
 using Threedim::StructuredLightSession;
@@ -104,6 +105,8 @@ struct Bench
   std::vector<uint8_t> has;
   std::vector<float> image, positions;
   float exposure{captureExposure};
+  float minExposure{0.f}, maxExposure{1e6f};
+  bool readsBack{};
   bool ignoreExposure{};
 
   Bench()
@@ -193,16 +196,21 @@ bool run(
   apply();
   int shownVersion = -1;
   float shownExposure = -1.f;
+  const auto applied = [&] { return std::clamp(b.exposure, b.minExposure, b.maxExposure); };
   for(int i = 0; i < 60000 && session.running(); i++)
   {
     const auto& d = session.image(0);
     if(d.version != shownVersion || b.exposure != shownExposure)
     {
+      const float asked = std::exchange(b.exposure, applied());
       b.render(d.rgba.data(), d.width, d.height);
+      b.exposure = asked;
       shownVersion = d.version;
       shownExposure = b.exposure;
     }
     StructuredLightSession::Frame f;
+    if(b.readsBack)
+      f.exposure = applied();
     if(session.wantsCamera())
       f.camera = {b.image.data(), CW, CH};
     if(session.wantsPositions())
@@ -440,6 +448,46 @@ TEST_CASE("Structured light: camera response, projector response and compensatio
   REQUIRE(reader.results()[0]->crf);
   CHECK(reader.results()[0]->crf->linear(1, 0.3) == Catch::Approx(r->crf->linear(1, 0.3)).epsilon(1e-6));
   CHECK(crf->linear(1, 0.3) == Catch::Approx(r->crf->linear(1, 0.3)).epsilon(1e-6));
+}
+
+TEST_CASE("The camera response uses the exposures the camera applied", "[threedim][structuredlight][photometric]")
+{
+  auto error = [](bool readsBack, StructuredLightSession& session) {
+    Bench b;
+    b.minExposure = 50.f;
+    b.maxExposure = 400.f;
+    b.readsBack = readsBack;
+    auto s = settings(b);
+    s.cameraGamma = 2.2f;
+    s.responseLevels = 0;
+    s.compensation = false;
+    StructuredLightSession::Run r;
+    r.exposures = bracket();
+    int changes = 0;
+    REQUIRE(run(session, s, r, b, &changes));
+    const auto& res = *session.results()[0];
+    if(!res.crf)
+      return 1e9;
+    double lo = 0., hi = 1.;
+    const auto inv = [&](double v) {
+      lo = 0., hi = 1.;
+      for(int it = 0; it < 60; it++)
+        (cameraCurve(1, 0.5 * (lo + hi)) < v ? lo : hi) = 0.5 * (lo + hi);
+      return 0.5 * (lo + hi);
+    };
+    double worst = 0.;
+    for(double v = 0.2; v <= 0.9; v += 0.1)
+      worst = std::max(
+          worst, std::abs(res.crf->linear(1, v) / res.crf->linear(1, 0.5) / (inv(v) / inv(0.5))
+                          - 1.));
+    return worst;
+  };
+  StructuredLightSession asked, applied;
+  const double wrong = error(false, asked), right = error(true, applied);
+  INFO("error with the exposures asked for " << wrong << ", applied " << right);
+  CHECK(right < 0.1);
+  CHECK(right < 0.5 * wrong);
+  CHECK(applied.results()[0]->crfExposures == std::vector<float>{50.f, 100.f, 200.f, 400.f});
 }
 
 TEST_CASE("Structured light: projector colour mixing", "[threedim][structuredlight][photometric]")
