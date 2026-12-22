@@ -335,6 +335,8 @@ Threedim/ModelDisplay/Executor.hpp
   score_plugin_threedim.hpp
   score_plugin_threedim.cpp)
 
+score_optimize_in_debug(Threedim/CalibrationFiles.cpp)
+
 # The shaderlib headers the built-in renderers include, as C++ strings.
 # shaderlib/include holds copies of the score-csf-testers package's own,
 # unchanged, so that both shade scenes alike.
