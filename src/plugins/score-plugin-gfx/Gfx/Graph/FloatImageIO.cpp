@@ -21,13 +21,14 @@ bool pfmIsSpace(char c)
 
 bool pfmReadToken(const QByteArray& b, qsizetype& pos, QByteArray& tok)
 {
-  while(pos < b.size() && pfmIsSpace(b[pos]))
-    pos++;
-  if(pos < b.size() && b[pos] == '#')
+  for(bool comment = false; pos < b.size(); pos++)
   {
-    while(pos < b.size() && b[pos] != '\n')
-      pos++;
-    return pfmReadToken(b, pos, tok);
+    if(b[pos] == '#')
+      comment = true;
+    else if(b[pos] == '\n')
+      comment = false;
+    else if(!comment && !pfmIsSpace(b[pos]))
+      break;
   }
   const qsizetype start = pos;
   while(pos < b.size() && !pfmIsSpace(b[pos]))

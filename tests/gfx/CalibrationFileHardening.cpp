@@ -64,6 +64,17 @@ TEST_CASE("a PFM whose scale ends the file is truncated", "[gfx][calibration][pf
   CHECK(parsePFM("Pf\n1 1\n-1.0\n" + littleFloat(2.f)).valid());
 }
 
+TEST_CASE("a PFM header of comments only does not overflow the stack", "[gfx][calibration][pfm]")
+{
+  QByteArray b = "PF\n";
+  for(int i = 0; i < 500000; i++)
+    b += "#\n";
+  CHECK_FALSE(parsePFM(b).valid());
+  b += "1 1\n# scale\n-1.0\n";
+  b += QByteArray(12, '\0');
+  CHECK(parsePFM(b).valid());
+}
+
 TEST_CASE("a CRLF PFM header loads unshifted", "[gfx][calibration][pfm]")
 {
   const auto img = parsePFM("Pf\r\n2 1\r\n-1.0\r\n" + littleFloat(1.f) + littleFloat(-3.5f));
