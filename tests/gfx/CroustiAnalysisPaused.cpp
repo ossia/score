@@ -1,5 +1,5 @@
 // An analysis node runs while the transport is paused when something reached
-// it: a control, a result of its worker.
+// it: a control, and a result of its worker if it declares runs_while_paused.
 #include <score_test/Gfx.hpp>
 #include <score_test/Document.hpp>
 
@@ -9,6 +9,7 @@
 
 #include <halp/controls.hpp>
 #include <halp/meta.hpp>
+#include <halp/texture.hpp>
 
 #include <QCoreApplication>
 #include <QThread>
@@ -56,6 +57,7 @@ struct PausedProbe
     }
   } worker;
 
+  static constexpr bool runs_while_paused() { return true; }
   bool sideChannel{};
   std::shared_ptr<std::atomic_int> side = std::make_shared<std::atomic_int>(0);
   int impulses{}, runs{}, value{}, result{}, seenResult{};
@@ -69,6 +71,38 @@ struct PausedProbe
       impulses++;
       worker.request(42, sideChannel ? side : nullptr);
     }
+  }
+};
+
+//! Asks for its next job whenever it runs, as a node that infers continuously.
+struct ContinuousProbe
+{
+  halp_meta(name, "Continuous analysis probe")
+  halp_meta(c_name, "test_continuous_analysis_probe")
+  halp_meta(category, "Test")
+  halp_meta(uuid, "0c7d5a3e-81b4-4f2a-9e66-d2f0a7b91c48")
+  struct
+  {
+    halp::texture_input<"In"> image;
+    halp::spinbox_i32<"Value", halp::irange{0, 100, 0}> value;
+  } inputs;
+  struct
+  {
+    halp::val_port<"Out", int> out;
+  } outputs;
+  struct worker
+  {
+    std::function<void(int)> request;
+    static std::function<void(ContinuousProbe&)> work(int)
+    {
+      return [](ContinuousProbe& p) { p.results++; };
+    }
+  } worker;
+  int runs{}, results{};
+  void operator()()
+  {
+    runs++;
+    worker.request(1);
   }
 };
 
@@ -176,6 +210,75 @@ TEST_CASE("an analysis node runs while paused for what reached it", "[gfx][avnd]
     send(node, 6);
     out->render();
     CHECK(s.runs == settled + 1);
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  INFO("error=" << error);
+  REQUIRE(error.empty());
+}
+
+TEST_CASE(
+    "an analysis node that asks for job after job stops with the transport",
+    "[gfx][avnd][paused]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+
+  bool skipped = false;
+  std::string error;
+  Processes procs;
+  run_in_gui_app([&](const score::GUIApplicationContext& app) {
+    auto* doc = new_document(app);
+    REQUIRE(doc);
+    GfxPipeline p;
+    const int an = p.addNode(procs.make<ContinuousProbe>(doc->context()));
+    p.addSink({8, 8});
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      error = skipped ? std::string{} : p.error();
+      return;
+    }
+    auto& node = *p.node(an);
+    auto* out = dynamic_cast<score::gfx::OutputNode*>(&node);
+    oscr::GfxRenderer<ContinuousProbe>* r{};
+    for(auto& [rl, nr] : node.renderedNodes)
+      r = static_cast<oscr::GfxRenderer<ContinuousProbe>*>(nr);
+    REQUIRE(out);
+    REQUIRE(r);
+    auto& s = *r->state;
+
+    // What the engine sends at each tick: the settings of the texture inlet
+    auto tick = [&](int64_t date) {
+      score::gfx::Message m;
+      m.node_id = node.nodeId;
+      m.token.date = ossia::time_value{date};
+      m.token.parent_duration = ossia::time_value{1000};
+      m.input.emplace_back(ossia::render_target_spec{});
+      node.process(std::move(m));
+    };
+    tick(5);
+    out->render();
+    CHECK(s.runs == 1);
+
+    for(int i = 0; i < 40; i++)
+    {
+      QCoreApplication::processEvents();
+      QThread::msleep(2);
+      if(i % 4 == 0)
+        tick(5);
+      out->render();
+    }
+    CHECK(s.results == 1);
+    CHECK(s.runs == 1);
+
+    send(node, 5, {std::nullopt, ossia::value{7}});
+    out->render();
+    CHECK(s.runs == 2);
+
+    tick(6);
+    out->render();
+    CHECK(s.runs == 3);
   });
   if(skipped)
     SKIP("backend unavailable");

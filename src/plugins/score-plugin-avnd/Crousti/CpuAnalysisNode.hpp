@@ -199,6 +199,17 @@ struct GfxRenderer<Node_T> final
     if_possible(state->inputAboutToFinish(renderer, p, res));
   }
 
+  //! Whether the object goes on while the transport is paused, for a result of
+  //! its worker or a readback it asked for: it declares runs_while_paused().
+  //! One that asks for its next job as soon as it is idle would never pause.
+  static constexpr bool runsWhilePaused() noexcept
+  {
+    if constexpr(requires { Node_T::runs_while_paused(); })
+      return Node_T::runs_while_paused();
+    else
+      return false;
+  }
+
   //! Whether the last frame waited for the GPU before reading its inputs.
   bool m_waitedForReadback{};
 
@@ -231,12 +242,14 @@ struct GfxRenderer<Node_T> final
       rhi.finish();
 
     // If we are paused, the processor only runs for what reached it meanwhile:
-    // a control, a readback it asked for, a result of its worker.
+    // a control, and if it asks for it (runsWhilePaused) a readback it
+    // requested or a result of its worker.
     m_inputsChanged |= m_last_message.generation != parent.last_message.generation;
-    const bool worker = parent.workerActivity(m_workerSeen);
-    if(parent.last_message.message.token.date == m_last_time && !m_inputsChanged
-       && !worker
-       && !(texture_inputs_storage<Node_T>::readbackGated() && m_waitedForReadback))
+    bool reached = m_inputsChanged;
+    if constexpr(runsWhilePaused())
+      reached |= parent.workerActivity(m_workerSeen)
+                 || (texture_inputs_storage<Node_T>::readbackGated() && m_waitedForReadback);
+    if(parent.last_message.message.token.date == m_last_time && !reached)
       return;
     m_last_time = parent.last_message.message.token.date;
     m_inputsChanged = false;
