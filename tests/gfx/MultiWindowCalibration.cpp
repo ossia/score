@@ -468,6 +468,50 @@ TEST_CASE("multi-window Auto sampling uses mips only when the warp minifies the 
   CHECK(detail == 0);
 }
 
+TEST_CASE("multi-window Auto mips follow the source rectangle and the render size", "[gfx][window][multiwindow][calibration]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  // A tenth of the 1280x720 canvas over 128x64 pixels: about one texel per pixel.
+  writeRangeWarp(dir.filePath("mid"), 128, 64, 0.45f, 0.55f, 0.45f, 0.55f);
+  auto m = single();
+  m.maps.warp = dir.filePath("mid.xyz.pfm");
+
+  bool start{true}, large{}, back{true}, narrow{true}, wide{};
+  auto o = runRig(api, m, [&](MultiWindowRig& rig, Outcome&) {
+    auto settle = [&](bool want) {
+      auto mips = [&] {
+        return rig.node->offscreenTarget().texture->flags().testFlag(QRhiTexture::MipMapped);
+      };
+      pump_until([&] {
+        rig.render(1);
+        return mips() == want;
+      }, 2000);
+      return mips();
+    };
+    start = settle(false);
+    rig.node->setRenderSize({2560, 1440});
+    large = settle(true);
+    rig.node->setRenderSize({1280, 720});
+    back = settle(false);
+    rig.node->setSourceRect(0, {0., 0., 0.5, 0.5});
+    rig.node->setRenderSize({2560, 1440});
+    narrow = settle(false);
+    rig.node->setSourceRect(0, {0., 0., 1., 1.});
+    wide = settle(true);
+  });
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend);
+  CHECK_FALSE(start);
+  CHECK(large);
+  CHECK_FALSE(back);
+  CHECK_FALSE(narrow);
+  CHECK(wide);
+}
+
 TEST_CASE("multi-window map of another size swaps in live", "[gfx][window][multiwindow][calibration]")
 {
   const auto api = GENERATE(from_range(platform_backends()));

@@ -1454,6 +1454,11 @@ void MultiWindowNode::setRenderSize(QSize sz)
     return;
 
   m_renderState->renderSize = sz;
+  if(const bool mips = canvasSpec().second; mips != m_canvasMips)
+  {
+    releaseOwnedRenderList();
+    m_canvasMips = mips;
+  }
 
   // Recreate the offscreen target BEFORE poking the render list: when
   // m_onResize takes the synchronous rebuild path (recreateOutputRenderList,
@@ -1479,7 +1484,10 @@ void MultiWindowNode::setSourceRect(int windowIndex, QRectF rect)
     return;
   m_mappings[windowIndex].sourceRect = rect;
   if(ossia::valid_index(windowIndex, m_windowOutputs))
+  {
     m_windowOutputs[windowIndex].sourceRect = rect;
+    updateCanvasSpec(true);
+  }
 }
 
 void MultiWindowNode::setEdgeBlend(int windowIndex, int side, float width, float gamma)
