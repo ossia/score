@@ -595,6 +595,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   QRhiBuffer* m_camerasBuffer{};
   int64_t m_camerasCap{};
   std::vector<CameraUBOData> m_cachedCameras;
+  // Both camera buffers hold m_cachedCameras: nothing to upload until a
+  // camera changes.
+  bool m_camerasSettled{};
 
   // One-frame history for motion-vector reprojection, bound as `camera_prev`.
   // Seeded to the current camera on the first frame. Filled from
@@ -7479,7 +7482,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // so a multiview raster reading camera.data[VIEW_INDEX] sees a camera
   // array's faces in order whichever face is active; a scene with no
   // cameras gets one synthesized default so the binding is always valid.
-  // Diff-uploaded against m_cachedCameras.
+  // Uploaded when they differ from m_cachedCameras.
   void packAndUploadCameras(
       RenderList& renderer, QRhiResourceUpdateBatch& res, const FlatScene& fs)
   {
@@ -7575,8 +7578,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // below. On the first frame m_cachedCameras is empty, so seed prev with
     // current and motion comes out zero. Same snapshot-before-overwrite pattern
     // as m_worldTransformsPrevBuffer: prev is a function of the GPU buffer's
-    // last frame, not of cache-hit history. Current is uploaded unconditionally
-    // -- a diff-skip would save under 4 KB of Dynamic-UBO churn per frame.
+    // last frame, not of cache-hit history. A camera that stops moving is
+    // thus uploaded once more, into prev, and then no more: a buffer that is
+    // written in every frame reads as one that changes in every frame to
+    // whoever follows its content (RenderList::bufferContentVersion).
     //
     // camera_prev has as many entries as camera, which is the extent its
     // auxiliary publishes: when the camera count changes, a camera that was
@@ -7585,12 +7590,19 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // one, behind the published extent (shader board P24).
     // Built in m_cachedCameras itself, which `fresh` replaces just below
     // (updateDynamicBuffer copies the bytes): no copy of the mirror a frame.
-    if(m_rtWanted
-       && (fresh.size() != m_cachedCameras.size()
-           || std::memcmp(
-                  fresh.data(), m_cachedCameras.data(),
-                  fresh.size() * sizeof(CameraUBOData))
-                  != 0))
+    const bool same
+        = fresh.size() == m_cachedCameras.size()
+          && std::memcmp(
+                 fresh.data(), m_cachedCameras.data(),
+                 fresh.size() * sizeof(CameraUBOData))
+                 == 0;
+    if(same && m_camerasSettled)
+    {
+      m_lastCameraUploadFrame = renderer.frame;
+      return;
+    }
+    m_camerasSettled = same;
+    if(m_rtWanted && !same)
       m_rtSceneSerial++;
     const std::size_t lastCount = m_cachedCameras.size();
     m_cachedCameras.resize(fresh.size());
