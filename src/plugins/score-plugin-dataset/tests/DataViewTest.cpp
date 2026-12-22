@@ -17,6 +17,10 @@
 
 #include <QElapsedTimer>
 #include <QImage>
+#include <QOffscreenSurface>
+#include <QOpenGLContext>
+#include <QOpenGLFramebufferObject>
+#include <QOpenGLPaintDevice>
 #include <QPainter>
 
 #include <Dataset/DataView.hpp>
@@ -1035,4 +1039,148 @@ TEST_CASE("Dataset view: a group of columns is one lane, a sub-lane each", "[dat
     CHECK(tip.startsWith(QStringLiteral("pos, row 0: 100")));
     rows(v);
   });
+}
+
+namespace
+{
+//! @p columns numeric columns of @p rows rows, column c named @p prefix + c
+TablePtr wide(int columns, int64_t rows, const std::string& prefix = "c")
+{
+  TableBuilder b{std::size_t(columns)};
+  for(int c = 0; c < columns; c++)
+    b.setName(c, prefix + std::to_string(c));
+  for(int64_t i = 0; i < rows; i++)
+  {
+    b.time(i * 1'000'000);
+    for(int c = 0; c < columns; c++)
+      b.number(c, float((i * (c + 3)) % 17), false);
+    b.endRow();
+  }
+  return b.finalize();
+}
+
+DataView viewOf(TablePtr t)
+{
+  DataView v;
+  DataView::Source src;
+  const int n = int(t->columns.size());
+  src.table = std::move(t);
+  for(int c = 0; c < n; c++)
+    src.columns.push_back(c);
+  v.build(src);
+  return v;
+}
+}
+
+TEST_CASE("Dataset view: Strip keeps no column of names its rows cannot show", "[dataset][view]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    // 60 rows of a few pixels: no name fits one
+    const DataView v = viewOf(wide(60, 500));
+    Render r{v, QSize{1000, 300}, ViewMode::Strip};
+    const auto l = r.layout(v);
+    REQUIRE(l.shown == ViewMode::Strip);
+    REQUIRE(l.lanes.size() == 60u);
+    CHECK(l.lanes[0].sub[0].height() < 11.);
+    CHECK(v.labelGutter(l) == 0.);
+    // The cells start at the left of the layer, as they do right of it
+    const QImage img = r(v);
+    const int y = int(l.lanes[10].sub[0].center().y());
+    CHECK(ink(img, QRect{QPoint{2, y}, QPoint{40, y}}).n > 30);
+
+    // Long names, rows tall enough: a column of names, not a quarter of the layer
+    const DataView named = viewOf(wide(4, 500, std::string(60, 'n')));
+    Render big{named, QSize{1600, 300}, ViewMode::Strip};
+    const auto bl = big.layout(named);
+    const double gutter = named.labelGutter(bl);
+    CHECK(gutter > 30.);
+    CHECK(gutter <= 140.);
+  });
+}
+
+TEST_CASE("Dataset view: the values at the right of a short lane leave room between them", "[dataset][view]")
+{
+  // Boxes a line less 2 px high, as the ticks have: their text overflows
+  // them by a pixel at each end
+  constexpr double text = 13.;
+  const QRectF hi{100., 10., 30., text - 2.};
+  // 1 px between the boxes: the text of one touches the other's
+  CHECK_FALSE(DataView::labelsApart(hi.translated(0., text - 2. + 1.), hi, text));
+  CHECK_FALSE(DataView::labelsApart(hi.translated(0., text - 2. + 3.), hi, text));
+  // 2 px between their text
+  CHECK(DataView::labelsApart(hi.translated(0., text - 2. + 4.), hi, text));
+  CHECK(DataView::labelsApart(hi.translated(0., -(text - 2. + 4.)), hi, text));
+  // Side by side, apart
+  CHECK(DataView::labelsApart(hi.translated(40., 0.), hi, text));
+  CHECK_FALSE(DataView::labelsApart(hi.translated(31., 0.), hi, text));
+}
+
+TEST_CASE("Dataset view: a constant series is drawn, at a lane's edge too", "[dataset][view]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext&) {
+    // Thousands of rows per pixel: drawn as columns of pixels. A column of 1,
+    // a column that is 1 but for one 0 (1 is its lane's top), and one with
+    // a single value on the middle of its range
+    TableBuilder b{3};
+    b.setName(0, "one");
+    b.setName(1, "flag");
+    b.setName(2, "mid");
+    for(int64_t i = 0; i < 20000; i++)
+    {
+      b.time(i * 1'000'000);
+      b.number(0, 1.f, false);
+      b.number(1, i == 10 ? 0.f : 1.f, false);
+      b.number(2, i == 10 ? -4.f : (i == 11 ? 0.f : -2.f), false);
+      b.endRow();
+    }
+    const DataView v = viewOf(b.finalize());
+    Render r{v, QSize{800, 300}, ViewMode::Curves};
+    const auto l = r.layout(v);
+    REQUIRE(l.shown == ViewMode::Curves);
+
+    // Painted as the timeline paints it, through OpenGL: a line of no length
+    // is not drawn there, as the raster engine draws it
+    QOffscreenSurface surface;
+    surface.create();
+    QOpenGLContext gl;
+    if(!gl.create() || !gl.makeCurrent(&surface))
+      SKIP("No OpenGL context");
+    QImage img;
+    {
+      QOpenGLFramebufferObject fbo{r.size, QOpenGLFramebufferObject::CombinedDepthStencil};
+      REQUIRE(fbo.bind());
+      QOpenGLPaintDevice device{r.size};
+      {
+        QPainter p{&device};
+        p.fillRect(r.bounds(), Qt::black);
+        v.paint(p, r.bounds(), r.bounds(), r.options, r.map, r.em, r.grid, r.playhead);
+      }
+      fbo.release();
+      img = fbo.toImage();
+    }
+    gl.doneCurrent();
+    for(std::size_t lane = 0; lane < 3; lane++)
+    {
+      INFO("lane " << lane);
+      const QRect box = l.lanes[lane].rect.toAlignedRect();
+      // Across the data, left of the ticks: a line of its colour
+      int columns = 0;
+      for(int x = 100; x < 700; x++)
+        columns += count(img, QRect{QPoint{x, box.top()}, QPoint{x, box.bottom()}}, v.color(lane), 40) > 0;
+      CHECK(columns > 550);
+    }
+  });
+}
+
+TEST_CASE("Dataset view: a cell shows its value, not its type", "[dataset][view]")
+{
+  CHECK(shortText(ossia::value{740}) == QStringLiteral("740"));
+  CHECK(shortText(ossia::value{1.5f}) == QStringLiteral("1.5"));
+  CHECK(shortText(ossia::value{true}) == QStringLiteral("true"));
+  CHECK(shortText(ossia::value{std::string{"Not Available"}}) == QStringLiteral("Not Available"));
+  CHECK(shortText(ossia::value{ossia::vec3f{1.f, 2.f, 3.5f}}) == QStringLiteral("1, 2, 3.5"));
+  CHECK(
+      shortText(ossia::value{std::vector<ossia::value>{ossia::value{1}, ossia::value{2.5f}}})
+      == QStringLiteral("[1, 2.5]"));
+  CHECK(shortText(ossia::value{}) == QString{});
 }

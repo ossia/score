@@ -260,7 +260,8 @@ DataView::Options LayerView::options() const
   }
   if(m_inNode)
   {
-    o.rightMargin = DataView::portColumn;
+    o.rightMargin
+        = DataView::portColumn + (m_portColumns - 1) * Process::NodeItemGeometry::PortSpacing;
     o.bottomMargin = Process::NodeItemGeometry::ResizeCornerSize;
     int extra = 0;
     for(auto* outlet : m_model.outlets())
@@ -434,36 +435,78 @@ void LayerView::rebuildPorts()
   placePorts();
 }
 
-void LayerView::placePorts()
+int LayerView::portPositions(const DataView::Layout& l, std::vector<QPointF>& out) const
 {
-  if(!m_inNode || m_ports.empty())
-    return;
-  const auto l = currentLayout();
-  const double x = width() - DataView::portColumn;
-  const QPointF c = Dataflow::PortItem::portCenter();
-  constexpr double corner = Process::NodeItemGeometry::ResizeCornerSize;
+  out.clear();
   const auto& outlets = m_model.outlets();
+  const std::size_t n = std::min(m_ports.size(), outlets.size());
+  constexpr double pitch = Process::NodeItemGeometry::PortSpacing;
+  constexpr double corner = Process::NodeItemGeometry::ResizeCornerSize;
+  // Clear of the node's resize corner
+  const double lowest = height() - corner - Dataflow::PortItem::hitRadius;
+  const double x = width() - DataView::portColumn / 2.;
+
+  // Each at its lane, the extra ones under the lanes
   int lane = 0, extra = 0;
-  for(std::size_t i = 0; i < m_ports.size() && i < outlets.size(); i++)
+  bool apart = true;
+  for(std::size_t i = 0; i < n; i++)
   {
     const int id = outlets[i]->id().val();
     double y{};
     if(ProcessModel::isExtraOutlet(id))
-    {
       y = l.footer.top() + 4. + (extra++ + 0.5) * DataView::extraOutletHeight;
-    }
     else if(lane < int(l.lanes.size()))
-    {
       y = l.lanes[lane++].rect.center().y();
-    }
     else
-    {
       y = l.body.top() + (lane++ + 0.5) * DataView::extraOutletHeight;
-    }
-    // Clear of the node's resize corner, however short the lanes
-    y = std::min(y, height() - corner - Dataflow::PortItem::hitRadius);
-    m_ports[i]->setPos(x + DataView::portColumn / 2. - c.x(), y - c.y());
+    apart = apart && y <= lowest && (out.empty() || y - out.back().y() >= pitch - 0.01);
+    out.emplace_back(x, y);
   }
+  if(apart)
+    return 1;
+
+  // Lanes too low for that: in columns from the right, each down from the
+  // top of the lanes, score's port spacing apart. Short of room, half of the
+  // node is columns of outlets, their spacing down to where their hit
+  // circles would meet; then more columns, up to the node's width.
+  constexpr double closest = 2. * Dataflow::PortItem::hitRadius + 1.;
+  const double top = l.body.top() + pitch / 2.;
+  const double height = std::max(0., lowest - top);
+  const auto rowsAt = [&](double step) { return int(std::floor(height / step)) + 1; };
+  const auto columnsFor = [&](int perColumn) { return int((n + perColumn - 1) / perColumn); };
+  const int half = std::max(1, int((width() / 2. - DataView::portColumn) / pitch) + 1);
+  const int all = std::max(1, int((width() - 2. * DataView::portColumn) / pitch) + 1);
+  int columns = columnsFor(rowsAt(pitch));
+  double step = pitch;
+  if(columns > half)
+  {
+    columns = std::min(columnsFor(rowsAt(closest)), all);
+    columns = std::max(columns, half);
+    const int perColumn = int((n + columns - 1) / columns);
+    step = perColumn > 1 ? std::clamp(height / (perColumn - 1), 0., pitch) : pitch;
+  }
+  const int perColumn = std::max(1, int((n + columns - 1) / columns));
+  for(std::size_t i = 0; i < n; i++)
+    out[i] = QPointF{
+        x - double(int(i) / perColumn) * pitch, top + double(int(i) % perColumn) * step};
+  return std::max(columns, 1);
+}
+
+void LayerView::placePorts()
+{
+  if(!m_inNode || m_ports.empty())
+    return;
+  // The columns decide how wide the data is, which does not move the lanes
+  // up or down: placed for one column, then for the columns it needs
+  m_portColumns = 1;
+  std::vector<QPointF> at;
+  m_portColumns = portPositions(currentLayout(), at);
+  if(m_portColumns > 1)
+    portPositions(currentLayout(), at);
+  const QPointF c = Dataflow::PortItem::portCenter();
+  for(std::size_t i = 0; i < at.size(); i++)
+    m_ports[i]->setPos(at[i] - c);
+  update();
 }
 
 void LayerView::hoverMoveEvent(QGraphicsSceneHoverEvent* event)

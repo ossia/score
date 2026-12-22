@@ -294,3 +294,126 @@ TEST_CASE(
     });
   }
 }
+
+TEST_CASE(
+    "Dataset ports: many outlets in a node stay apart, each takes the mouse",
+    "[dataset][gui][ports]")
+{
+  QTemporaryDir tmp;
+  REQUIRE(tmp.isValid());
+  // 9 columns: lanes shorter than score's port spacing in a node of the
+  // default size; 64: a column of outlets does not hold them
+  for(const int columns : {9, 64})
+  {
+    INFO(columns << " columns");
+    const QString file = score::test::canonical(tmp.path())
+                         + QStringLiteral("/wide-%1.csv").arg(columns);
+    {
+      // Dated rows, as the NOAA file has them: what the probe takes as the
+      // time without asking
+      QByteArray csv = "DATE";
+      for(int c = 0; c < columns; c++)
+        csv += ",c" + QByteArray::number(c);
+      csv += "\n";
+      for(int r = 0; r < 28; r++)
+      {
+        csv += "2020-01-" + QByteArray::number(r + 1).rightJustified(2, '0');
+        for(int c = 0; c < columns; c++)
+          csv += "," + QByteArray::number((r * (c + 3)) % 17);
+        csv += "\n";
+      }
+      score::test::write_file(file, csv);
+    }
+    score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+      auto& s = ctx.settings<Settings::Model>();
+      s.setShowImportDialog(false);
+      s.setDropStorage(Settings::DropStorages{}.reference);
+      auto* doc = score::test::new_document(ctx);
+      REQUIRE(doc);
+      auto* presenter
+          = score::IDocument::try_presenterDelegate<Scenario::ScenarioDocumentPresenter>(
+              *doc);
+      REQUIRE(presenter);
+      auto& gv = presenter->view().view();
+      QWidget* win = gv.window();
+      win->resize(1400, 900);
+      score::test::showAndActivate(*win);
+      score::test::settle();
+
+      QMimeData mime;
+      score::test::setDolphinFile(mime, file);
+      const auto drag = score::test::dragMime(
+          gv, gv.mapToScene(QPoint{300, 200}), mime, false,
+          score::test::fileManagerActions);
+      REQUIRE(drag.dropped);
+      ProcessModel* proc{};
+      REQUIRE(score::test::wait_until(
+          [&] {
+        for(auto* p : doc->findChildren<ProcessModel*>())
+          if(p->status() == ProcessModel::Status::Ready && p->table())
+            proc = p;
+        return proc != nullptr;
+      },
+          30000));
+      REQUIRE(int(proc->outlets().size()) >= columns);
+
+      auto* box = qobject_cast<Scenario::IntervalModel*>(proc->parent());
+      REQUIRE(box);
+      presenter->setDisplayedInterval(box);
+      score::test::settle();
+      presenter->setNodalMode(true);
+      score::test::settle();
+      score::test::run_events_for(300);
+      Process::NodeItem* node{};
+      for(auto* item : gv.scene()->items())
+        if(auto* n = dynamic_cast<Process::NodeItem*>(item); n && &n->model() == proc)
+          node = n;
+      REQUIRE(node);
+      {
+        const QRect r = gv.mapFromScene(node->sceneBoundingRect()).boundingRect();
+        save(
+            *win, QStringLiteral("ports-many-%1-node").arg(columns),
+            QRect{gv.viewport()->mapTo(win, r.topLeft()), r.size()}.adjusted(-8, -8, 8, 8));
+      }
+      QGraphicsItem* corner{};
+      for(auto* c : node->childItems())
+        if(c->zValue() >= 1000.
+           && c->boundingRect().width() == Process::NodeItemGeometry::ResizeCornerSize)
+          corner = c;
+      REQUIRE(corner);
+      const auto cornerRect = corner->sceneBoundingRect();
+      const QRectF nodeRect = node->sceneBoundingRect();
+
+      std::vector<Dataflow::PortItem*> ports;
+      for(auto* outlet : proc->outlets())
+      {
+        const auto items = itemsOf(*gv.scene(), *outlet);
+        REQUIRE(items.size() == 1);
+        ports.push_back(items.front());
+      }
+      // None in another's hit circle; score's port spacing apart when the
+      // node has the room, as it has for 9
+      double closest = 1e9;
+      for(std::size_t i = 0; i < ports.size(); i++)
+        for(std::size_t j = i + 1; j < ports.size(); j++)
+          closest = std::min(
+              closest, QLineF{ports[i]->sceneCenter(), ports[j]->sceneCenter()}.length());
+      CHECK(closest > 2. * Dataflow::PortItem::hitRadius);
+      if(columns == 9)
+        CHECK(closest >= Process::NodeItemGeometry::PortSpacing - 0.01);
+      for(std::size_t i = 0; i < ports.size(); i++)
+      {
+        INFO(proc->outlets()[i]->name().toStdString());
+        auto* port = ports[i];
+        CHECK(nodeRect.contains(port->sceneCenter()));
+        CHECK_FALSE(port->mapToScene(port->shape()).intersects(cornerRect));
+        const auto press = pressAt(gv, port->sceneCenter());
+        REQUIRE(press.inView);
+        CHECK(press.grabber == port);
+      }
+      CHECK(pressAt(gv, cornerRect.center()).grabber == corner);
+      presenter->setNodalMode(false);
+      score::test::settle();
+    });
+  }
+}
