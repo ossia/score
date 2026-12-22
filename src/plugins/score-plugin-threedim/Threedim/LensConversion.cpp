@@ -61,29 +61,31 @@ std::vector<float> convertLens(
   std::vector<float> out = d;
   const double R[3][3]{
       {M[0], M[4], M[8]}, {M[1], M[5], M[9]}, {M[2], M[6], M[10]}};
-  for(std::size_t i = 0; i + 3 < d.size(); i += 4)
-  {
-    if(!(d[i + 3] > 0.5f))
-      continue;
-    std::array<double, 3> w{d[i], d[i + 1], d[i + 2]}, c;
-    for(int r = 0; r < 3; r++)
-      c[r] = R[0][r] * w[0] + R[1][r] * w[1] + R[2][r] * w[2];
-    double px, py;
-    if(!from.lens.project(from.intrinsics, c, px, py))
+  score::gfx::blend::detail::parallelRows(int(d.size() / 4), 0, [&](int begin, int end) {
+    for(std::size_t i = std::size_t(begin) * 4; i < std::size_t(end) * 4; i += 4)
     {
-      out[i + 3] = 0.f;
-      continue;
+      if(!(d[i + 3] > 0.5f))
+        continue;
+      std::array<double, 3> w{d[i], d[i + 1], d[i + 2]}, c;
+      for(int r = 0; r < 3; r++)
+        c[r] = R[0][r] * w[0] + R[1][r] * w[1] + R[2][r] * w[2];
+      double px, py;
+      if(!from.lens.project(from.intrinsics, c, px, py))
+      {
+        out[i + 3] = 0.f;
+        continue;
+      }
+      const auto n = to.lens.unproject(to.intrinsics, px, py);
+      if(double bx, by; !to.lens.project(to.intrinsics, n, bx, by)
+                        || !(std::hypot(bx - px, by - py) < 0.5))
+      {
+        out[i + 3] = 0.f;
+        continue;
+      }
+      for(int r = 0; r < 3; r++)
+        out[i + r] = float(R[r][0] * n[0] + R[r][1] * n[1] + R[r][2] * n[2]);
     }
-    const auto n = to.lens.unproject(to.intrinsics, px, py);
-    if(double bx, by; !to.lens.project(to.intrinsics, n, bx, by)
-                      || !(std::hypot(bx - px, by - py) < 0.5))
-    {
-      out[i + 3] = 0.f;
-      continue;
-    }
-    for(int r = 0; r < 3; r++)
-      out[i + r] = float(R[r][0] * n[0] + R[r][1] * n[1] + R[r][2] * n[2]);
-  }
+  }, 4096);
   return out;
 }
 
@@ -126,42 +128,56 @@ LensEstimate estimateRadialDistortion(
     return est;
   }
   auto cancelled = [&] { return cancel && cancel->load(std::memory_order_relaxed); };
-  auto cost = [&](double k1) {
-    MeasuredCamera to = measured;
-    to.intrinsics = K;
-    to.lens.model = model;
-    to.lens.k = {};
-    to.lens.k[0] = k1;
-    std::vector<double> residual(small.size(), -1.);
-    score::gfx::blend::detail::parallelFor(int(small.size()), 0, [&](int i) {
-      if(!cancelled())
-        residual[i] = planeResidual(
-            convertLens(small[i], measured, to, M), smallSize[i][0], smallSize[i][1]);
+  auto costs = [&](const std::vector<double>& k1) {
+    const std::size_t maps = small.size();
+    std::vector<double> residual(k1.size() * maps, -1.);
+    score::gfx::blend::detail::parallelFor(int(residual.size()), 0, [&](int i) {
+      if(cancelled())
+        return;
+      MeasuredCamera to = measured;
+      to.intrinsics = K;
+      to.lens.model = model;
+      to.lens.k = {};
+      to.lens.k[0] = k1[i / maps];
+      const auto m = i % maps;
+      residual[i] = planeResidual(
+          convertLens(small[m], measured, to, M), smallSize[m][0], smallSize[m][1]);
     });
-    double sum = 0.;
-    int used = 0;
-    for(double r : residual)
-      if(r >= 0.)
-      {
-        sum += r;
-        used++;
-      }
-    return used ? sum / used : 1e9;
+    std::vector<double> out;
+    for(std::size_t k = 0; k < k1.size(); k++)
+    {
+      double sum = 0.;
+      int used = 0;
+      for(std::size_t m = 0; m < maps; m++)
+        if(const double r = residual[k * maps + m]; r >= 0.)
+        {
+          sum += r;
+          used++;
+        }
+      out.push_back(used ? sum / used : 1e9);
+    }
+    return out;
   };
+  auto cost = [&](double k1) { return costs({k1})[0]; };
   constexpr int scan = 10;
   constexpr double lo = -0.45, hi = 0.45, stepK = (hi - lo) / (scan - 1);
   int bestK = 0;
   double bestCost = 1e300;
-  for(int i = 0; i < scan && !cancelled(); i++)
-    if(const double c = cost(lo + i * stepK); c < bestCost)
+  std::vector<double> scanned;
+  for(int i = 0; i < scan; i++)
+    scanned.push_back(lo + i * stepK);
+  const auto scores = costs(scanned);
+  for(int i = 0; i < scan; i++)
+    if(scores[i] < bestCost)
     {
-      bestCost = c;
+      bestCost = scores[i];
       bestK = i;
     }
   double a = lo + std::max(0, bestK - 1) * stepK, b = lo + std::min(scan - 1, bestK + 1) * stepK;
   const double g = (std::sqrt(5.) - 1.) / 2.;
   double c = b - g * (b - a), d = a + g * (b - a);
-  double fc = cost(c), fd = cost(d);
+  const auto first = costs({c, d});
+  double fc = first[0], fd = first[1];
   for(int it = 0; it < 12 && !cancelled(); it++)
   {
     if(fc < fd)
@@ -187,13 +203,14 @@ LensEstimate estimateRadialDistortion(
     return est;
   }
   est.k1 = (a + b) / 2.;
-  est.residual = cost(est.k1);
+  const auto last = costs({est.k1, 0.});
+  est.residual = last[0];
   if(bestCost < est.residual)
   {
     est.k1 = lo + bestK * stepK;
     est.residual = bestCost;
   }
-  est.residualAtZero = cost(0.);
+  est.residualAtZero = last[1];
   // Of the pixels, a third off every plane: more is not flat surfaces.
   constexpr double flat = 0.35;
   if(!(est.residual < flat))

@@ -1,5 +1,6 @@
 #include "EquirectWarp.hpp"
 
+#include <Gfx/Calibration/Blending.hpp>
 #include <Gfx/Graph/FloatImageIO.hpp>
 #include <Threedim/CalibrationFiles.hpp>
 
@@ -9,10 +10,14 @@
 #include <QFileInfo>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <limits>
 
 namespace Threedim
 {
+using score::gfx::blend::detail::parallelRows;
+
 EquirectWarp equirectWarp(
     const std::vector<float>& d, int width, int height, QRectF src,
     const std::array<double, 9>* R)
@@ -48,12 +53,28 @@ EquirectWarp equirectWarp(
     }
     return true;
   };
+  // Not a number where there is no direction.
+  std::vector<double> lons(n);
+  std::vector<std::array<double, 2>> sums(height);
+  parallelRows(height, 0, [&](int from, int to) {
+    for(int row = from; row < to; row++)
+      for(std::size_t i = std::size_t(row) * width; i < std::size_t(row + 1) * width;
+          i++)
+      {
+        double x, y, z;
+        if(!dir(i, x, y, z))
+        {
+          lons[i] = std::numeric_limits<double>::quiet_NaN();
+          continue;
+        }
+        lons[i] = std::atan2(x, -z);
+        sums[row][0] += std::sin(lons[i]);
+        sums[row][1] += std::cos(lons[i]);
+      }
+  });
   auto longitude = [&](std::size_t i, double& lon) {
-    double x, y, z;
-    if(!dir(i, x, y, z))
-      return false;
-    lon = std::atan2(x, -z);
-    return true;
+    lon = lons[i];
+    return !ossia::safe_isnan(lon);
   };
 
   auto turn = [&](const auto& loop) {
@@ -72,16 +93,21 @@ EquirectWarp equirectWarp(
   };
   // A pole inside the lit area is inside one of its cells; one in a hole of it
   // shows in the turn around the border.
-  for(int y = 0; y + 1 < height && !w.enclosesPole; y++)
-    for(int x = 0; x + 1 < width && !w.enclosesPole; x++)
-    {
-      const std::size_t i = std::size_t(y) * width + x;
-      const std::array<std::size_t, 4> cell{i, i + 1, i + width + 1, i + width};
-      double lon;
-      w.enclosesPole = std::all_of(cell.begin(), cell.end(), [&](std::size_t k) {
-        return longitude(k, lon);
-      }) && turn(cell) > M_PI;
-    }
+  std::atomic_bool pole{};
+  parallelRows(height - 1, 0, [&](int from, int to) {
+    for(int y = from; y < to; y++)
+      for(int x = 0; x + 1 < width && !pole.load(std::memory_order_relaxed); x++)
+      {
+        const std::size_t i = std::size_t(y) * width + x;
+        const std::array<std::size_t, 4> cell{i, i + 1, i + width + 1, i + width};
+        double lon;
+        if(std::all_of(cell.begin(), cell.end(), [&](std::size_t k) {
+          return longitude(k, lon);
+        }) && turn(cell) > M_PI)
+          pole.store(true, std::memory_order_relaxed);
+      }
+  });
+  w.enclosesPole = pole;
 
   int x0 = width, y0 = height, x1 = -1, y1 = -1;
   for(int y = 0; y < height; y++)
@@ -108,30 +134,30 @@ EquirectWarp equirectWarp(
   }
 
   double s = 0., c = 0.;
-  for(std::size_t i = 0; i < n; i++)
-    if(double x, y, z; dir(i, x, y, z))
-    {
-      const double lon = std::atan2(x, -z);
-      s += std::sin(lon);
-      c += std::cos(lon);
-    }
+  for(const auto& row : sums)
+  {
+    s += row[0];
+    c += row[1];
+  }
   const double ref = (s != 0. || c != 0.) ? std::atan2(s, c) : 0.;
 
-  for(std::size_t i = 0; i < n; i++)
-  {
-    double x, y, z;
-    if(!dir(i, x, y, z))
-      continue;
-    double dl = std::atan2(x, -z) - ref;
-    dl -= 2. * M_PI * std::floor((dl + M_PI) / (2. * M_PI));
-    const double lon = ref + dl;
-    const double lat = std::asin(std::clamp(y, -1., 1.));
-    const double u = lon / (2. * M_PI) + 0.5;
-    const double v = 0.5 - lat / M_PI;
-    w.uv[i * 2] = float((u - src.x()) / src.width());
-    w.uv[i * 2 + 1] = float((v - src.y()) / src.height());
-    w.valid[i] = 1.f;
-  }
+  parallelRows(height, 0, [&](int from, int to) {
+    for(std::size_t i = std::size_t(from) * width; i < std::size_t(to) * width; i++)
+    {
+      double x, y, z;
+      if(!dir(i, x, y, z))
+        continue;
+      double dl = lons[i] - ref;
+      dl -= 2. * M_PI * std::floor((dl + M_PI) / (2. * M_PI));
+      const double lon = ref + dl;
+      const double lat = std::asin(std::clamp(y, -1., 1.));
+      const double u = lon / (2. * M_PI) + 0.5;
+      const double v = 0.5 - lat / M_PI;
+      w.uv[i * 2] = float((u - src.x()) / src.width());
+      w.uv[i * 2 + 1] = float((v - src.y()) / src.height());
+      w.valid[i] = 1.f;
+    }
+  });
   return w;
 }
 

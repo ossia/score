@@ -1,3 +1,4 @@
+#include <Gfx/Calibration/Blending.hpp>
 #include <Threedim/CameraLens.hpp>
 #include <Threedim/LensConversion.hpp>
 
@@ -235,4 +236,42 @@ TEST_CASE("Lens conversion drops the pixels the other lens cannot reach", "[thre
   const auto out = convertLens(m, {K, {}, CW, CH}, {K, lens, CW, CH}, flipM);
   CHECK(out[3] == 1.f);
   CHECK(out[7] == 0.f);
+}
+
+namespace
+{
+//! f() on this thread alone.
+template <typename F>
+auto alone(F&& f)
+{
+  auto& nested = score::gfx::blend::detail::inParallelFor();
+  nested = true;
+  auto r = f();
+  nested = false;
+  return r;
+}
+}
+
+TEST_CASE("The lens estimate does not depend on threads", "[threedim][lens]")
+{
+  const auto K = CameraLens::intrinsicsFromFov(CameraLens::Pinhole, 82., CW, CH);
+  CameraLens truth;
+  truth.model = CameraLens::Distorted;
+  truth.k = {-0.12, 0., 0., 0., 0.};
+  const MeasuredCamera cam{K, CameraLens{}, CW, CH};
+  const auto m = measuredWith(truth, cam.lens, K);
+  auto estimate = [&] {
+    return estimateRadialDistortion(
+        {m, m}, {{W, H}, {W, H}}, cam, CameraLens::Distorted, K, flipM);
+  };
+  const auto a = alone(estimate);
+  const auto b = estimate();
+  REQUIRE(a.ok);
+  CHECK(b.ok);
+  CHECK(b.k1 == a.k1);
+  CHECK(b.residual == a.residual);
+  CHECK(b.residualAtZero == a.residualAtZero);
+
+  const MeasuredCamera to{K, truth, CW, CH};
+  CHECK(alone([&] { return convertLens(m, cam, to, flipM); }) == convertLens(m, cam, to, flipM));
 }

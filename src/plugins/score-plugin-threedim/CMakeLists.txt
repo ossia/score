@@ -357,6 +357,13 @@ Threedim/ModelDisplay/Executor.hpp
 
 score_optimize_in_debug(Threedim/CalibrationFiles.cpp)
 score_optimize_in_debug(Threedim/StructuredLight.cpp Threedim/StructuredLightCore.cpp)
+score_optimize_in_debug(
+  Threedim/EquirectWarp.cpp
+  Threedim/LensConversion.cpp
+  Threedim/PlaneCompletion.cpp
+  Threedim/PoseRefinement.cpp
+  Threedim/RoomGeometry.cpp
+)
 
 # The shaderlib headers the built-in renderers include, as C++ strings.
 # shaderlib/include holds copies of the score-csf-testers package's own,

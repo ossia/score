@@ -1,3 +1,4 @@
+#include <Gfx/Calibration/Blending.hpp>
 #include <Gfx/Window/CalibrationSet.hpp>
 #include <Gfx/Graph/FloatImageIO.hpp>
 #include <Threedim/EquirectWarp.hpp>
@@ -223,4 +224,39 @@ TEST_CASE("Maps refused by their calibration are not left on disk", "[threedim][
   CHECK_FALSE(err.isEmpty());
   CHECK_FALSE(savePointsMap(base, {1, 2, 3, 1}, 1, 1, &err));
   CHECK(QDir{dir.path()}.isEmpty());
+}
+
+namespace
+{
+//! f() on this thread alone.
+template <typename F>
+auto alone(F&& f)
+{
+  auto& nested = score::gfx::blend::detail::inParallelFor();
+  nested = true;
+  auto r = f();
+  nested = false;
+  return r;
+}
+}
+
+TEST_CASE("An equirect warp does not depend on threads", "[threedim][calibration][warp]")
+{
+  constexpr int W = 97, H = 61;
+  for(const float up : {0.f, 1.f})
+  {
+    std::vector<float> d;
+    for(int y = 0; y < H; y++)
+      for(int x = 0; x < W; x++)
+      {
+        const float a = 0.02f * float(x - W / 2), b = 0.02f * float(H / 2 - y);
+        d.insert(d.end(), {a, up + (1.f - up) * b, up ? b : 1.f, (x * y) % 11 ? 1.f : 0.f});
+      }
+    const auto a = alone([&] { return equirectWarp(d, W, H); });
+    const auto b = equirectWarp(d, W, H);
+    CHECK(a.enclosesPole == (up > 0.f));
+    CHECK(b.enclosesPole == a.enclosesPole);
+    CHECK(b.uv == a.uv);
+    CHECK(b.valid == a.valid);
+  }
 }

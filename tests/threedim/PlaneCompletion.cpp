@@ -1,3 +1,4 @@
+#include <Gfx/Calibration/Blending.hpp>
 #include <Threedim/PlaneCompletion.hpp>
 
 #include <Eigen/Dense>
@@ -306,4 +307,33 @@ TEST_CASE("Plane completion keeps the measurement of a surface without its plane
   INFO("left " << left << " wrong " << wrong);
   CHECK(left > 100);
   CHECK(wrong < left / 20);
+}
+
+namespace
+{
+//! f() on this thread alone.
+template <typename F>
+auto alone(F&& f)
+{
+  auto& nested = score::gfx::blend::detail::inParallelFor();
+  nested = true;
+  auto r = f();
+  nested = false;
+  return r;
+}
+}
+
+TEST_CASE("Plane completion does not depend on threads", "[threedim][calibration][planes]")
+{
+  std::vector<uint8_t> floor;
+  const auto m = measure(threeSurfaces(floor));
+  for(int planes : {2, 3})
+  {
+    const auto a = alone([&] { return completeFromPlanes(m, W, H, 6., planes); });
+    const auto b = completeFromPlanes(m, W, H, 6., planes);
+    CHECK(a.ok == b.ok);
+    CHECK(a.status == b.status);
+    CHECK(a.explained == b.explained);
+    CHECK(a.directions == b.directions);
+  }
 }

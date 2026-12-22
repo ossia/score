@@ -1,5 +1,7 @@
 #include "PlaneCompletion.hpp"
 
+#include <Gfx/Calibration/Blending.hpp>
+
 #include <ossia/math/safe_math.hpp>
 
 #include <Eigen/Dense>
@@ -16,6 +18,8 @@ namespace
 {
 using Vec3 = Eigen::Vector3d;
 using Mat3 = Eigen::Matrix3d;
+using score::gfx::blend::detail::parallelFor;
+using score::gfx::blend::detail::parallelRows;
 
 struct Sample
 {
@@ -149,9 +153,11 @@ Cells cellsOf(const std::vector<Mat3>& models, const std::vector<Sample>& sample
   Cells out;
   out.planes = int(models.size());
   std::vector<std::array<bool, 3>> fits(samples.size());
-  for(std::size_t i = 0; i < samples.size(); i++)
-    for(int m = 0; m < out.planes; m++)
-      fits[i][m] = angle(models[m], samples[i].p, samples[i].d) < tol;
+  parallelRows(int(samples.size()), 0, [&](int from, int to) {
+    for(int i = from; i < to; i++)
+      for(int m = 0; m < out.planes; m++)
+        fits[i][m] = angle(models[m], samples[i].p, samples[i].d) < tol;
+  }, 4096);
   for(int a = 0; a < out.planes; a++)
     for(int b = a + 1; b < out.planes; b++)
     {
@@ -231,23 +237,47 @@ Fitted fitPlanes(const std::vector<Sample>& samples, double thr, int maxPlanes)
     std::size_t bestScore = 0;
     Mat3 bestModel = Mat3::Identity();
     int iterations = 1500;
-    for(int it = 0; it < iterations; it++)
+    // Scored by batches, taken in order: the result is that of one at a time.
+    struct Try
     {
       std::vector<int> four;
-      while(four.size() < 4)
-        if(const int k = remaining[rng.below(remaining.size())]; std::find(four.begin(), four.end(), k) == four.end())
-          four.push_back(k);
-      const Mat3 Hm = fit(samples, four);
-      std::size_t score = 0;
-      for(int k : scoring)
-        score += angle(Hm, samples[k].p, samples[k].d) < thr;
-      if(score > bestScore)
+      Mat3 model;
+      std::size_t score{};
+      Rng after;
+    };
+    std::vector<Try> batch;
+    for(int it = 0; it < iterations;)
+    {
+      batch.assign(std::min(iterations - it, 200), {});
+      for(auto& t : batch)
       {
-        bestScore = score;
-        bestModel = Hm;
-        const double all = std::pow(double(score) / double(scoring.size()), 4.);
-        const double need = all < 1. ? std::log(1e-6) / std::log1p(-all) : 0.;
-        iterations = int(std::clamp(need, 200., double(iterations)));
+        while(t.four.size() < 4)
+          if(const int k = remaining[rng.below(remaining.size())];
+             std::find(t.four.begin(), t.four.end(), k) == t.four.end())
+            t.four.push_back(k);
+        t.after = rng;
+      }
+      parallelRows(int(batch.size()), 0, [&](int from, int to) {
+        for(int b = from; b < to; b++)
+        {
+          auto& t = batch[b];
+          t.model = fit(samples, t.four);
+          for(int k : scoring)
+            t.score += angle(t.model, samples[k].p, samples[k].d) < thr;
+        }
+      }, 4);
+      for(std::size_t b = 0; b < batch.size() && it < iterations; b++, it++)
+      {
+        const auto& t = batch[b];
+        rng = t.after;
+        if(t.score > bestScore)
+        {
+          bestScore = t.score;
+          bestModel = t.model;
+          const double all = std::pow(double(t.score) / double(scoring.size()), 4.);
+          const double need = all < 1. ? std::log(1e-6) / std::log1p(-all) : 0.;
+          iterations = int(std::clamp(need, 200., double(iterations)));
+        }
       }
     }
     std::vector<int> best;
@@ -308,39 +338,60 @@ std::size_t keepUnexplained(
   const std::size_t stride = std::size_t(W) + 1;
   std::vector<uint32_t> seenSum(stride * (H + 1), 0), offSum(stride * (H + 1), 0);
   for(int y = 0; y < H; y++)
+  {
+    uint32_t seen = 0, off = 0;
     for(int x = 0; x < W; x++)
     {
       const auto s = state[std::size_t(y) * W + x];
       const std::size_t k = (std::size_t(y) + 1) * stride + x + 1;
-      seenSum[k] = seenSum[k - 1] + seenSum[k - stride] - seenSum[k - stride - 1] + (s != 0);
-      offSum[k] = offSum[k - 1] + offSum[k - stride] - offSum[k - stride - 1] + (s == 2);
+      seenSum[k] = seenSum[k - stride] + (seen += s != 0);
+      offSum[k] = offSum[k - stride] + (off += s == 2);
     }
-  for(int y = 0; y < H; y++)
-    for(int x = 0; x < W; x++)
-    {
-      const std::size_t i = std::size_t(y) * W + x;
-      if(state[i] == 0)
-        continue;
-      uint32_t off = 0, seen = 0;
-      if(state[i] == 2)
+  }
+  struct Row
+  {
+    std::size_t kept{};
+    std::vector<std::size_t> front;
+  };
+  std::vector<Row> rows(H);
+  parallelRows(H, 0, [&](int from, int to) {
+    for(int y = from; y < to; y++)
+      for(int x = 0; x < W; x++)
       {
-        const std::size_t x0 = std::max(0, x - reach), x1 = std::min(W, x + reach + 1);
-        const std::size_t y0 = std::max(0, y - reach), y1 = std::min(H, y + reach + 1);
-        auto area = [&](const std::vector<uint32_t>& t) {
-          return t[y1 * stride + x1] - t[y0 * stride + x1] - t[y1 * stride + x0]
-                 + t[y0 * stride + x0];
-        };
-        seen = area(seenSum);
-        off = area(offSum);
+        const std::size_t i = std::size_t(y) * W + x;
+        if(state[i] == 0)
+          continue;
+        uint32_t off = 0, seen = 0;
+        if(state[i] == 2)
+        {
+          const std::size_t x0 = std::max(0, x - reach), x1 = std::min(W, x + reach + 1);
+          const std::size_t y0 = std::max(0, y - reach), y1 = std::min(H, y + reach + 1);
+          auto area = [&](const std::vector<uint32_t>& t) {
+            return t[y1 * stride + x1] - t[y0 * stride + x1] - t[y1 * stride + x0]
+                   + t[y0 * stride + x0];
+          };
+          seen = area(seenSum);
+          off = area(offSum);
+        }
+        source[i] = seen > 1 && off * 2 > seen ? 2 : 1;
+        bool border = false;
+        for(int ny = std::max(0, y - 1); ny <= std::min(H - 1, y + 1); ny++)
+          for(int nx = std::max(0, x - 1); nx <= std::min(W - 1, x + 1); nx++)
+            border |= state[std::size_t(ny) * W + nx] == 0;
+        if(border)
+          rows[y].front.push_back(i);
+        if(source[i] == 2)
+        {
+          std::copy_n(&measured[i * 4], 4, &directions[i * 4]);
+          rows[y].kept++;
+        }
       }
-      source[i] = seen > 1 && off * 2 > seen ? 2 : 1;
-      front.push_back(i);
-      if(source[i] == 2)
-      {
-        std::copy_n(&measured[i * 4], 4, &directions[i * 4]);
-        kept++;
-      }
-    }
+  });
+  for(const auto& row : rows)
+  {
+    kept += row.kept;
+    front.insert(front.end(), row.front.begin(), row.front.end());
+  }
   while(kept > 0 && !front.empty())
   {
     next.clear();
@@ -460,26 +511,34 @@ PlaneCompletion completeFromPlanes(
   std::size_t total = 0, explained = 0;
   // 0 not measured, 1 explained by its model, 2 not.
   std::vector<uint8_t> state(n, 0);
-  for(int y = 0; y < H; y++)
-    for(int x = 0; x < W; x++)
-    {
-      const std::size_t i = std::size_t(y) * W + x;
-      const Vec3 p = pix(x, y);
-      const int m = cells.at(p);
-      Vec3 q = models[m] * p;
-      q.normalize();
-      out.directions[i * 4 + 0] = float(q.x());
-      out.directions[i * 4 + 1] = float(q.y());
-      out.directions[i * 4 + 2] = float(q.z());
-      out.directions[i * 4 + 3] = 1.f;
-      if(Vec3 d; measured(i, d))
+  std::vector<std::array<std::size_t, 2>> counts(H);
+  parallelRows(H, 0, [&](int from, int to) {
+    for(int y = from; y < to; y++)
+      for(int x = 0; x < W; x++)
       {
-        total++;
-        const bool fits = std::acos(std::min(1., std::abs(q.dot(d)))) < 2. * thr;
-        explained += fits;
-        state[i] = fits ? 1 : 2;
+        const std::size_t i = std::size_t(y) * W + x;
+        const Vec3 p = pix(x, y);
+        const int m = cells.at(p);
+        Vec3 q = models[m] * p;
+        q.normalize();
+        out.directions[i * 4 + 0] = float(q.x());
+        out.directions[i * 4 + 1] = float(q.y());
+        out.directions[i * 4 + 2] = float(q.z());
+        out.directions[i * 4 + 3] = 1.f;
+        if(Vec3 d; measured(i, d))
+        {
+          counts[y][0]++;
+          const bool fits = std::acos(std::min(1., std::abs(q.dot(d)))) < 2. * thr;
+          counts[y][1] += fits;
+          state[i] = fits ? 1 : 2;
+        }
       }
-    }
+  });
+  for(const auto& c : counts)
+  {
+    total += c[0];
+    explained += c[1];
+  }
   out.explained = total ? double(explained) / double(total) : 0.;
   out.status = std::to_string(models.size()) + " plane(s), "
                + std::to_string(int(std::lround(100. * out.explained)))
