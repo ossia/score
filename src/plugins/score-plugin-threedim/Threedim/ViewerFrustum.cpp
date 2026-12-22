@@ -142,9 +142,18 @@ void ProjectorViewerFrustum::request(Job job)
 {
   m_requested = job.settings;
   m_requestedFile = job.file;
-  m_sinceCheck = 0;
   worker.request(
       m_state, m_state->jobs.start(), std::make_shared<const Job>(std::move(job)));
+}
+
+void ProjectorViewerFrustum::inputFailed(const Settings& s, std::string status)
+{
+  outputs.status.value = std::move(status);
+  m_requested = s;
+  m_requestedFile.clear();
+  m_map = {};
+  m_inputFailed = true;
+  m_sinceCheck = 0;
 }
 
 void ProjectorViewerFrustum::operator()()
@@ -184,16 +193,30 @@ void ProjectorViewerFrustum::operator()()
   {
     inputs.xyz.request_readback = false;
     m_wait = -1;
+    m_map = {};
+    m_inputFailed = false;
     if(wanted && !jobs.busy())
+    {
+      m_sinceCheck = 0;
       request(Job{.file = file, .settings = s});
+    }
     return;
   }
 
   auto& in = inputs.xyz;
   if(wanted && m_wait < 0 && !jobs.busy())
   {
-    in.request_readback = true;
-    m_wait = 0;
+    if(inputs.compute || recheck || (!m_map.xyz && !m_inputFailed))
+    {
+      in.request_readback = true;
+      m_wait = 0;
+      m_sinceCheck = 0;
+    }
+    else if(m_map.xyz)
+    {
+      m_map.settings = s;
+      request(m_map);
+    }
     return;
   }
   if(m_wait < 0)
@@ -205,25 +228,24 @@ void ProjectorViewerFrustum::operator()()
     m_wait = -1;
     if(in.resampled)
     {
-      outputs.status.value = "Failed: XYZ map is not an RGBA32F texture it can read at its size";
-      m_requested = s;
-      m_requestedFile = file;
+      inputFailed(
+          s, "Failed: XYZ map is not an RGBA32F texture it can read at its size");
       return;
     }
-    request(
-        Job{.xyz = std::make_shared<const std::vector<float>>(
-                t.bytes, t.bytes + std::size_t(t.width) * t.height * 4),
-            .width = t.width,
-            .height = t.height,
-            .settings = s});
+    m_inputFailed = false;
+    m_map = Job{
+        .xyz = std::make_shared<const std::vector<float>>(
+            t.bytes, t.bytes + std::size_t(t.width) * t.height * 4),
+        .width = t.width,
+        .height = t.height,
+        .settings = s};
+    request(m_map);
   }
   else if(++m_wait > readbackFrames)
   {
     in.request_readback = false;
     m_wait = -1;
-    m_requested = s;
-    m_requestedFile = file;
-    outputs.status.value = "Failed: no XYZ map on the input";
+    inputFailed(s, "Failed: no XYZ map on the input");
   }
 }
 }

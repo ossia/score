@@ -232,6 +232,49 @@ TEST_CASE("Projector to Viewer Frustum reads its XYZ map input once", "[offaxis]
   }
 }
 
+TEST_CASE("A continuous frustum reads its XYZ map input now and then", "[offaxis][viewer]")
+{
+  auto c = wall({}, 32, 24);
+  ProjectorViewerFrustum f{};
+  inPlace(f);
+  f.inputs.continuous.value = true;
+  constexpr int frames = 60 * ProjectorViewerFrustum::recheckFrames;
+  int readbacks = 0, results = 0;
+  auto play = [&](bool wired) {
+    readbacks = results = 0;
+    for(int i = 0; i < frames; i++)
+    {
+      f.inputs.viewer.value = {0.0001f * i, 1.f, 0.f};
+      f.inputs.xyz.texture.bytes
+          = wired && f.inputs.xyz.request_readback ? c.xyz.data() : nullptr;
+      f.inputs.xyz.texture.width = 32;
+      f.inputs.xyz.texture.height = 24;
+      f();
+      readbacks += f.inputs.xyz.request_readback;
+      results += bool(f.outputs.done.value);
+    }
+  };
+
+  SECTION("a moving viewer uses the map it has")
+  {
+    play(true);
+    CHECK(readbacks <= frames / ProjectorViewerFrustum::recheckFrames + 1);
+    CHECK(results > frames * 9 / 10);
+  }
+  SECTION("a map it refuses")
+  {
+    f.inputs.xyz.resampled = true;
+    play(true);
+    CHECK(readbacks <= frames / ProjectorViewerFrustum::recheckFrames + 1);
+  }
+  SECTION("nothing on the input")
+  {
+    play(false);
+    CHECK(readbacks < frames / 2);
+    CHECK(f.outputs.status.value == "Failed: no XYZ map on the input");
+  }
+}
+
 TEST_CASE("Viewer from pose settles on a still input", "[viewer]")
 {
   Threedim::ViewerFromPose v;

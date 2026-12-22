@@ -148,10 +148,14 @@ public:
 private:
   Settings settings() const;
   void request(Job job);
+  void inputFailed(const Settings& s, std::string status);
   std::shared_ptr<State> m_state = std::make_shared<State>();
   uint64_t m_seen{};
   int m_wait{-1};
   int m_sinceCheck{};
+  //! The last map read from the input: a new viewer or setting needs no other.
+  Job m_map;
+  bool m_inputFailed{};
   std::optional<Settings> m_requested;
   QString m_requestedFile;
 };
