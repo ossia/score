@@ -262,7 +262,7 @@ void SimpleRenderedISFNode::initPass(
         std::span<QRhiShaderResourceBinding>(
             extraRhiBindings.data(), (std::size_t)extraRhiBindings.size()),
         eff_state,
-        n.descriptor().multiview_count, false, m_firstSamplerBinding,
+        n.descriptor().multiview_count, m_firstSamplerBinding,
         {blends.data(), (std::size_t)blends.size()});
     if(pip.pipeline)
     {
@@ -457,7 +457,7 @@ void SimpleRenderedISFNode::initMRTPass(RenderList& renderer, QRhiResourceUpdate
         std::span<QRhiShaderResourceBinding>(
             extraRhiBindings.data(), (std::size_t)extraRhiBindings.size()),
         eff_state,
-        wantMultiview ? mvCount : 0, false, m_firstSamplerBinding,
+        wantMultiview ? mvCount : 0, m_firstSamplerBinding,
         {blends.data(), (std::size_t)blends.size()});
     if(pip.pipeline)
     {
@@ -558,7 +558,7 @@ void SimpleRenderedISFNode::initMRTBlitPass(RenderList& renderer, QRhiResourceUp
         renderer, *m_mesh, vertexS, fragmentS, rt, nullptr, nullptr,
         std::array<Sampler, 2>{
             Sampler{sampler, srcTex}, Sampler{m_depthCopySampler, depthTex}},
-        {}, depthCopyState(mrtState), 0, false, 3, {&blend, 1});
+        {}, depthCopyState(mrtState), 0, 3, {&blend, 1});
   }
   else
   {

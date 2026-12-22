@@ -959,14 +959,6 @@ struct GraphicsStorageResources;
  *
  * `extraBindings` is typically the result of IsfBindingsBuilder::buildExtraBindings().
  * `multiViewCount` >= 2 activates multiview rendering (requires state.caps.multiview).
- *
- * When `useShadingRate == true` AND
- * `renderer.state.caps.variableRateShading == true`, the pipeline
- * gets `QRhiGraphicsPipeline::UsesShadingRate`. The shading-rate
- * texture / per-draw rate itself is supplied elsewhere (via the
- * render-target attachment's `setShadingRateMap` or the command-
- * buffer's `setShadingRate`). Presets opt in; silent no-op when the
- * backend doesn't support VRS.
  */
 SCORE_PLUGIN_GFX_EXPORT
 Pipeline buildPipelineWithState(
@@ -976,7 +968,6 @@ Pipeline buildPipelineWithState(
     std::span<QRhiShaderResourceBinding> extraBindings,
     const isf::pipeline_state& state,
     int multiViewCount = 0,
-    bool useShadingRate = false,
     int firstSamplerBinding = 3,
     std::span<const QRhiGraphicsPipeline::TargetBlend> seedBlends = {});
 
