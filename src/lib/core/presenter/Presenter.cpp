@@ -16,6 +16,7 @@
 #include <core/settings/SettingsView.hpp>
 #include <core/view/FixedTabWidget.hpp>
 #include <core/view/QRecentFilesMenu.h>
+#include <core/view/HeaderBar.hpp>
 #include <core/view/Window.hpp>
 
 #include <ossia/detail/algorithms.hpp>
@@ -88,7 +89,7 @@ static auto get_menubar(View* view)
 #ifdef __APPLE__
   return view ? new QMenuBar : (QMenuBar*)nullptr;
 #else
-  return view ? view->menuBar() : (QMenuBar*)nullptr;
+  return view ? view->applicationMenuBar() : (QMenuBar*)nullptr;
 #endif
 }
 Presenter::Presenter(
@@ -171,7 +172,10 @@ void Presenter::setupGUI()
     {
       for(Menu& menu : menus)
       {
-        view()->menuBar()->addMenu(menu.menu());
+        if(auto header = view()->headerBar; header && header->menuBar())
+          header->addMenu(*menu.menu(), menu.key() == Menus::About());
+        else
+          view()->applicationMenuBar()->addMenu(menu.menu());
       }
     }
   }

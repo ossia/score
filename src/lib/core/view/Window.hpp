@@ -18,6 +18,7 @@
 #include <verdigris>
 
 class QCloseEvent;
+class QMenuBar;
 class QDockWidget;
 class QEvent;
 class QSplitter;
@@ -28,6 +29,7 @@ namespace score
 {
 struct PanelStatus;
 class FixedTabWidget;
+class HeaderBar;
 class DocumentModel;
 class DocumentView;
 class PanelView;
@@ -59,6 +61,9 @@ public:
 
   void addTopToolbar(QToolBar* b);
 
+  //! Where the application's menus go: the window's menu bar, or its header's
+  QMenuBar* applicationMenuBar();
+
   //! Dock a widget as a tab of the right pane, next to the inspector.
   //! The returned action toggles it; the widget is not owned by the view.
   QAction* addRightPanel(QWidget* w, const PanelStatus& status);
@@ -86,6 +91,9 @@ public:
   FixedTabWidget* bottomTabs{};
   QTabWidget* centralTabs{};
   QWidget* transportBar{};
+  //! The window's header with the documents' tabs, instead of the system's
+  //! title bar; null with that one
+  HeaderBar* headerBar{};
   //! Writes the panels' names on the buttons along the window edges
   QAction* showPanelNames{};
   //! Ctrl+Tab, Ctrl+Shift+Tab: through the open documents
@@ -100,6 +108,8 @@ private:
   bool event(QEvent* event) override;
   void changeEvent(QEvent*) override;
   void resizeEvent(QResizeEvent*) override;
+  void showEvent(QShowEvent*) override;
+  void paintEvent(QPaintEvent*) override;
 
   ossia::hash_map<QWidget*, DocumentView*> m_documents;
   std::vector<QPair<PanelDelegate*, QWidget*>> m_leftPanels;

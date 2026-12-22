@@ -38,6 +38,7 @@ Presenter::Presenter(Model& m, View& v, QObject* parent)
   SETTINGS_PRESENTER(UpdateRate);
   SETTINGS_PRESENTER(ExecutionRefreshRate);
   SETTINGS_PRESENTER(ExecutionUpdate);
+  SETTINGS_PRESENTER(SystemTitleBar);
 
   con(v, &View::zoomChanged, this, [&](auto val) {
     if(val != m.getGraphicZoom())

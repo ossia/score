@@ -2648,6 +2648,14 @@ score_add_test(test_integration_document_tabs
   GUI
   PLUGINS score_plugin_scenario score_lib_process)
 
+# The same documents in the window's own header
+score_add_test(test_integration_header_bar
+  SOURCES HeaderBarTest.cpp
+  GUI
+  PLUGINS score_plugin_scenario score_lib_process)
+target_include_directories(test_integration_header_bar PRIVATE
+  "${SCORE_ROOT_SOURCE_DIR}/src/app")
+
 score_add_test(test_integration_view_mode_switch_zoom
   SOURCES ViewModeSwitchZoomTest.cpp
   GUI

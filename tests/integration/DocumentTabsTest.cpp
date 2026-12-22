@@ -36,6 +36,8 @@
 
 TEST_CASE("The documents' tabs", "[integration][gui][documents]")
 {
+  // The tabs over the documents: HeaderBarTest has the ones in the header
+  qputenv("SCORE_WINDOW_FRAME", "system");
   score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
     auto window = qobject_cast<score::View*>(ctx.mainWindow);
     REQUIRE(window);
