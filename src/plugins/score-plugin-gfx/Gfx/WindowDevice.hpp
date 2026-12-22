@@ -75,6 +75,7 @@ public:
   ossia::net::device_base* getDevice() const override { return m_dev.get(); }
   void disconnect() override;
   bool reconnect() override;
+  bool settingsHoldValues() const override;
 
   //! Write the current frame to @p path. On an offscreen device this reads the
   //! render target back directly, which is what makes headless pixel testing
@@ -109,8 +110,12 @@ public:
   W_SLOT(setPointer)
 
 private:
+  //! Has the explorer take the parameters' current values, once.
+  void showCurrentValues();
+
   gfx_protocol_base* m_protocol{};
   mutable std::unique_ptr<ossia::net::device_base> m_dev;
+  bool m_showQueued{};
 };
 
 struct WindowSettings

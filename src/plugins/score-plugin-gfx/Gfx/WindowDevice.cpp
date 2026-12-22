@@ -100,6 +100,13 @@ WindowDevice::WindowDevice(
 
 WindowDevice::~WindowDevice() { }
 
+//! The maps of an output: the settings hold them as <PROJECT>: paths, the saved
+//! tree as the absolute paths they had when it was saved.
+static bool ownedBySettings(const QStringList& path)
+{
+  return path.size() >= 2 && path[1] == QStringLiteral("maps");
+}
+
 void WindowDevice::addAddress(const Device::FullAddressSettings& settings)
 {
   if(!m_dev)
@@ -115,7 +122,32 @@ void WindowDevice::addAddress(const Device::FullAddressSettings& settings)
          || dynamic_cast<background_device*>(m_dev.get())))
     return;
 
+  if(dynamic_cast<multiwindow_device*>(m_dev.get())
+     && ownedBySettings(settings.address.path))
+  {
+    const auto node = ossia::net::find_node(
+        m_dev->get_root_node(),
+        QString{'/' + settings.address.path.join('/')}.toStdString());
+    const auto param = node ? node->get_parameter() : nullptr;
+    if(param && param->value() != settings.value)
+      showCurrentValues();
+    return;
+  }
+
   updateAddress(settings.address, settings);
+}
+
+void WindowDevice::showCurrentValues()
+{
+  if(std::exchange(m_showQueued, true))
+    return;
+  QMetaObject::invokeMethod(
+      this,
+      [this] {
+    m_showQueued = false;
+    namespaceUpdated();
+      },
+      Qt::QueuedConnection);
 }
 
 void WindowDevice::setupContextMenu(QMenu& menu) const
@@ -408,6 +440,12 @@ void WindowDevice::setPointer(int slot, double x, double y, double pressure) con
       if(auto* p = n->get_parameter())
         p->push_value(ossia::vec2f{float(x * 0.5 + 0.5), float(y * 0.5 + 0.5)});
   }
+}
+
+bool WindowDevice::settingsHoldValues() const
+{
+  return settings().deviceSpecificSettings.value<WindowSettings>().mode
+         == WindowMode::MultiWindow;
 }
 
 bool WindowDevice::reconnect()

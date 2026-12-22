@@ -21,10 +21,13 @@
 #include <Gfx/Window/MultiWindowDevice.hpp>
 #include <Gfx/WindowDevice.hpp>
 
+#include <Explorer/Commands/Update/UpdateDeviceSettings.hpp>
+#include <Explorer/DeviceList.hpp>
 #include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 
 #include <Process/Dataflow/PortAddressComboBox.hpp>
 
+#include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Platform.hpp>
@@ -97,6 +100,29 @@ T* sinkOf(ossia::net::device_base& d)
   if(auto* gp = dynamic_cast<gfx_parameter_base*>(p))
     return dynamic_cast<T*>(gp->node);
   return nullptr;
+}
+
+/// What the device explorer shows, and a document saves, for an address.
+ossia::value explorerValue(
+    Explorer::DeviceDocumentPlugin& plug, const QString& device, const QStringList& path)
+{
+  auto* n = Device::try_getNodeFromAddress(plug.rootNode(), State::Address{device, path});
+  return n && n->is<Device::AddressSettings>() ? n->get<Device::AddressSettings>().value
+                                               : ossia::value{};
+}
+
+/// Sets what a saved device tree says of an address.
+void setSaved(Device::Node& tree, const QStringList& path, ossia::value v)
+{
+  auto* cur = &tree;
+  for(const auto& name : path)
+  {
+    auto it = ossia::find_if(
+        *cur, [&](const Device::Node& c) { return c.displayName() == name; });
+    REQUIRE(it != cur->end());
+    cur = &*it;
+  }
+  cur->get<Device::AddressSettings>().value = std::move(v);
 }
 }
 
@@ -749,3 +775,282 @@ TEST_CASE("A calibration fills only the slots its last run wrote", "[gfx][window
   CHECK(m.compensation == base + ".comp.json");
   CHECK(m.alpha == base + ".alpha.pfm");
 }
+TEST_CASE(
+    "Multi-window device: the saved tree does not override the maps of the settings",
+    "[gfx][window][device][calibration][load]")
+{
+  Outcome o;
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString base = dir.filePath("room");
+  {
+    score::gfx::FloatImage img;
+    img.width = img.height = 4;
+    img.channels = 1;
+    img.data.assign(16, 0.5f);
+    REQUIRE(score::gfx::writePFM(base + ".alpha.pfm", img));
+    QFile f{base + ".json"};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write("{}");
+  }
+  const std::string alpha = QString(base + ".alpha.pfm").toStdString();
+
+  run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(!can_present())
+    {
+      o = {true, "no windowing system able to expose a native window"};
+      return;
+    }
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    OutputMapping m;
+    m.windowPosition = {20, 40};
+    m.windowSize = {160, 120};
+    m.color.gain = {0.5f, 0.5f, 0.5f};
+    m.blendLeft = {0.25f, 2.f};
+    applyCalibration(m.maps, base + ".json");
+    WindowSettings ws;
+    ws.mode = WindowMode::MultiWindow;
+    ws.outputs = {m};
+    const auto set = makeSettings(ws, "MultiWinSaved");
+
+    // The tree of the same device, saved where the project was before
+    Device::Node saved{set, nullptr};
+    {
+      WindowDevice other{set, doc->context()};
+      REQUIRE(other.reconnect());
+      saved = static_cast<Device::DeviceInterface&>(other).refresh();
+      saved.set(set);
+      other.disconnect();
+      pump_for(100);
+    }
+    setSaved(saved, {"0", "maps", "alpha"}, std::string{"/elsewhere/room.alpha.pfm"});
+    setSaved(saved, {"0", "maps", "calibration"}, std::string{});
+    setSaved(saved, {"0", "color", "gain"}, ossia::vec3f{1.f, 1.f, 1.f});
+    setSaved(saved, {"0", "blend", "left", "width"}, 0.f);
+    setSaved(saved, {"0", "size"}, vec2(320, 240));
+    setSaved(saved, {"0", "show"}, false);
+    setSaved(saved, {"rendersize"}, vec2(640, 360));
+
+    auto* dev = [&] {
+      plug.updateProxy.loadDevice(saved);
+      return dynamic_cast<WindowDevice*>(plug.list().findDevice("MultiWinSaved"));
+    }();
+    REQUIRE(dev);
+
+    auto check = [&] {
+      auto node = [&] { return sinkOf<score::gfx::MultiWindowNode>(*dev->getDevice()); };
+      REQUIRE(dev->getDevice());
+      REQUIRE(node());
+      pump_for(200);
+      pump_until([&] { return !node()->mapsLoading(); }, 10000);
+      const auto& cur = node()->mappings()[0];
+      CHECK(cur.maps.alpha.toStdString() == alpha);
+      CHECK(cur.maps.calibration == base + ".json");
+      CHECK(cur.color.gain[0] == 1.f);
+      CHECK(cur.blendLeft.width == 0.f);
+      REQUIRE(node()->renderState());
+      CHECK(node()->renderState()->renderSize == QSize{640, 360});
+
+      auto shown = [&](QStringList path) { return explorerValue(plug, "MultiWinSaved", path); };
+      CHECK(shown({"0", "maps", "alpha"}) == ossia::value{alpha});
+      CHECK(shown({"0", "color", "gain"}) == ossia::value{ossia::vec3f{1.f, 1.f, 1.f}});
+      CHECK(shown({"0", "blend", "left", "width"}) == ossia::value{0.f});
+      CHECK(shown({"0", "size"}) == ossia::value{vec2(320, 240)});
+      CHECK(shown({"0", "show"}) == ossia::value{false});
+      CHECK(shown({"rendersize"}) == ossia::value{vec2(640, 360)});
+    };
+    check();
+
+    // What a switch to another document and back does
+    plug.setConnection(false);
+    pump_for(50);
+    plug.setConnection(true);
+    check();
+
+    dev->disconnect();
+    pump_for(200);
+  });
+  if(o.skipped)
+    SKIP(o.skipReason);
+}
+
+/// What a user tunes on an output, live or in the settings of the device.
+struct Tuning
+{
+  float blend, warp, gain;
+  ossia::vec2f position;
+
+  void write(OutputMapping& m) const
+  {
+    m.windowPosition = {int(position[0]), int(position[1])};
+    m.blendLeft.width = blend;
+    m.cornerWarp.topLeft = {warp, warp};
+    m.color.gain = {gain, gain, gain};
+  }
+
+  std::vector<std::pair<QStringList, ossia::value>> values() const
+  {
+    return {
+        {{"0", "position"}, position},
+        {{"0", "blend", "left", "width"}, blend},
+        {{"0", "warp", "tl"}, ossia::vec2f{warp, warp}},
+        {{"0", "color", "gain"}, ossia::vec3f{gain, gain, gain}}};
+  }
+
+  void check(score::Document& doc, const QString& name) const
+  {
+    pump_for(200);
+    auto& plug = doc.context().plugin<Explorer::DeviceDocumentPlugin>();
+    auto* dev = dynamic_cast<WindowDevice*>(plug.list().findDevice(name));
+    REQUIRE(dev);
+    REQUIRE(dev->getDevice());
+    for(const auto& [path, value] : values())
+    {
+      INFO(path.join('/').toStdString());
+      CHECK(explorerValue(plug, name, path) == value);
+      auto* p = param(*dev->getDevice(), ('/' + path.join('/')).toUtf8().constData());
+      REQUIRE(p);
+      CHECK(p->value() == value);
+    }
+    auto* node = sinkOf<score::gfx::MultiWindowNode>(*dev->getDevice());
+    REQUIRE(node);
+    const auto& m = node->mappings()[0];
+    CHECK(m.blendLeft.width == blend);
+    CHECK(m.cornerWarp.topLeft == QPointF(warp, warp));
+    CHECK(m.color.gain[0] == gain);
+    REQUIRE(node->windowOutputs()[0].window);
+    CHECK(node->windowOutputs()[0].window->position() == QPoint(position[0], position[1]));
+  }
+
+  /// In both formats, then after a switch to another document and back.
+  void checkSaved(const score::GUIApplicationContext& ctx, score::Document& doc,
+                  const QString& name) const
+  {
+    for(auto reload : {&score::test::reload_via_json, &score::test::reload_via_bytes})
+    {
+      auto* loaded = reload(ctx, doc, "reloaded");
+      REQUIRE(loaded);
+      check(*loaded, name);
+    }
+    ctx.docManager.setCurrentDocument(ctx, &doc);
+    check(doc, name);
+  }
+};
+
+TEST_CASE(
+    "Multi-window device: values set live, or in the settings while it is disconnected, "
+    "are saved",
+    "[gfx][window][device][load]")
+{
+  Outcome o;
+  run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(!can_present())
+    {
+      o = {true, "no windowing system able to expose a native window"};
+      return;
+    }
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    WindowSettings ws;
+    ws.mode = WindowMode::MultiWindow;
+    ws.outputs.resize(1);
+    ws.outputs[0].windowSize = {160, 120};
+    Tuning{0.f, 0.f, 1.f, {20, 40}}.write(ws.outputs[0]);
+    plug.updateProxy.loadDevice(Device::Node{makeSettings(ws, "Tuned"), nullptr});
+    pump_for(200);
+
+    const Tuning live{0.25f, 0.125f, 0.5f, {60, 80}};
+    for(const auto& [path, value] : live.values())
+    {
+      // As an edit in the explorer does
+      const State::Address addr{"Tuned", path};
+      plug.updateProxy.updateRemoteValue(addr, value);
+      plug.updateProxy.updateLocalValue(State::AddressAccessor{addr}, value);
+    }
+    live.check(*doc, "Tuned");
+    live.checkSaved(ctx, *doc, "Tuned");
+
+    // Disconnected, given other settings, then saved
+    const Tuning edited{0.5f, 0.0625f, 0.75f, {100, 60}};
+    edited.write(ws.outputs[0]);
+    plug.list().findDevice("Tuned")->disconnect();
+    CommandDispatcher<>{doc->context().commandStack}.submit(
+        new Explorer::Command::UpdateDeviceSettings{
+            plug, "Tuned", makeSettings(ws, "Tuned")});
+    edited.checkSaved(ctx, *doc, "Tuned");
+  });
+  if(o.skipped)
+    SKIP(o.skipReason);
+}
+
+TEST_CASE(
+    "Multi-window device: a project moved to another folder uses the maps in it",
+    "[gfx][window][device][calibration][load]")
+{
+  Outcome o;
+  run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(!can_present())
+    {
+      o = {true, "no windowing system able to expose a native window"};
+      return;
+    }
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString root = QFileInfo{dir.path()}.canonicalFilePath();
+    const QString before = root + "/before", after = root + "/after";
+    REQUIRE(QDir{root}.mkpath("before"));
+    {
+      score::gfx::FloatImage img;
+      img.width = img.height = 4;
+      img.channels = 1;
+      img.data.assign(16, 0.5f);
+      REQUIRE(score::gfx::writePFM(before + "/room.alpha.pfm", img));
+      QFile f{before + "/room.json"};
+      REQUIRE(f.open(QIODevice::WriteOnly));
+      f.write("{}");
+    }
+
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    REQUIRE(ctx.docManager.saveDocumentAs(*doc, before + "/project.score"));
+    WindowSettings ws;
+    ws.mode = WindowMode::MultiWindow;
+    ws.outputs.resize(1);
+    ws.outputs[0].windowSize = {160, 120};
+    ws.outputs[0].maps.calibration = "<PROJECT>:room.json";
+    ws.outputs[0].maps.alpha = "<PROJECT>:room.alpha.pfm";
+    auto& plug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
+    plug.updateProxy.loadDevice(Device::Node{makeSettings(ws, "Moved"), nullptr});
+    pump_for(200);
+    const QStringList path{"0", "maps", "alpha"};
+    REQUIRE(
+        explorerValue(plug, "Moved", path)
+        == ossia::value{QString(before + "/room.alpha.pfm").toStdString()});
+    REQUIRE(ctx.docManager.saveDocument(*doc));
+    plug.list().findDevice("Moved")->disconnect();
+    REQUIRE(QDir{root}.rename("before", "after"));
+
+    auto* loaded = ctx.docManager.loadFile(ctx, after + "/project.score");
+    REQUIRE(loaded);
+    auto& moved = loaded->context().plugin<Explorer::DeviceDocumentPlugin>();
+    auto* dev = dynamic_cast<WindowDevice*>(moved.list().findDevice("Moved"));
+    REQUIRE(dev);
+    REQUIRE(dev->getDevice());
+    auto* node = sinkOf<score::gfx::MultiWindowNode>(*dev->getDevice());
+    REQUIRE(node);
+    pump_for(200);
+    pump_until([&] { return !node->mapsLoading(); }, 10000);
+    CHECK(node->mappings()[0].maps.alpha == after + "/room.alpha.pfm");
+    CHECK(node->mappings()[0].maps.calibration == after + "/room.json");
+    CHECK(node->windowOutputs()[0].alphaMap);
+    CHECK(
+        explorerValue(moved, "Moved", path)
+        == ossia::value{QString(after + "/room.alpha.pfm").toStdString()});
+  });
+  if(o.skipped)
+    SKIP(o.skipReason);
+}
+
