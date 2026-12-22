@@ -166,7 +166,7 @@ SaveFloatTexture::Result SaveFloatTexture::write(const Job& job)
       w.fields["viewer"] = QJsonArray{job.viewer[0], job.viewer[1], job.viewer[2]};
       w.fields["rms"] = job.rms;
     }
-    w.keepListed = rgba ? QStringList{".lum.pfm", ".black.pfm"} : QStringList{""};
+    w.keepListed = rgba ? photometricSuffixes() : QStringList{""};
     if(!writeCalibration(w, &err))
     {
       r.status = "Failed: " + err.toStdString();

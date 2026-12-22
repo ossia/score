@@ -38,6 +38,17 @@ QStringList writtenFiles(const QString& base, const CalibrationMap& m)
 
 }
 
+const QStringList& photometricSuffixes()
+{
+  static const QStringList suffixes{
+      QStringLiteral(".lum.pfm"),      QStringLiteral(".black.pfm"),
+      QStringLiteral(".crf.json"),     QStringLiteral(".response.json"),
+      QStringLiteral(".response.cube"), QStringLiteral(".comp.json"),
+      QStringLiteral(".comp0.pfm"),    QStringLiteral(".comp1.pfm"),
+      QStringLiteral(".comp2.pfm"),    QStringLiteral(".compoffset.pfm")};
+  return suffixes;
+}
+
 bool writeCalibrationMap(const QString& base, const CalibrationMap& m, QString* error)
 {
   const auto& img = m.image;
@@ -299,7 +310,7 @@ bool saveCalibration(const CalibrationFile& c, QString* error)
       pose.append(v);
     w.fields["worldFromProjector"] = pose;
   }
-  w.keepListed = {QStringLiteral(".lum.pfm"), QStringLiteral(".black.pfm")};
+  w.keepListed = photometricSuffixes();
   return writeCalibration(w, error);
 }
 

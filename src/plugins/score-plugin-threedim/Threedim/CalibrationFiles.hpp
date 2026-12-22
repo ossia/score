@@ -71,6 +71,10 @@ struct CalibrationWrite
   bool createOnly{};
 };
 
+//! The files of a calibration that hold its projector's light and colours: they
+//! stay valid when its geometry is computed again.
+const QStringList& photometricSuffixes();
+
 //! Writes one map, replaced atomically.
 bool writeCalibrationMap(const QString& base, const CalibrationMap& m, QString* error = nullptr);
 

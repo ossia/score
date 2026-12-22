@@ -242,7 +242,7 @@ ManualProjectorCalibration::Saved ManualProjectorCalibration::saveFile(
   w.fields["intrinsicsLocked"] = sol.intrinsicsLocked;
   w.fields["points"] = pts;
   w.fields["planes"] = pl;
-  w.keepListed = {".lum.pfm", ".black.pfm"};
+  w.keepListed = photometricSuffixes();
   QString err;
   r.ok = writeCalibration(w, &err);
   r.status = r.ok ? "Saved " + QString(w.base + ".json").toStdString()

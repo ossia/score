@@ -2,6 +2,7 @@
 // sidecar of a calibration, through the objects themselves, with
 // their worker run in place.
 
+#include <Gfx/Window/CalibrationSet.hpp>
 #include <Threedim/CalibrationFiles.hpp>
 #include <Threedim/FloatTextureIO.hpp>
 
@@ -183,6 +184,40 @@ TEST_CASE("Save Float Texture keeps the calibration it saves into", "[threedim][
     CHECK(c.pose[12] == 3.f);
     CHECK(c.lum.size() == std::size_t(w) * h * 3);
     CHECK(c.json["sequence"].toString() == "gray");
+  }
+  SECTION("the projector's response and compensation stay in use")
+  {
+    Threedim::CalibrationWrite w;
+    w.base = base;
+    w.keepListed = {""};
+    REQUIRE(Threedim::writeCalibration(w));
+    const QStringList photometric{
+        "p.response.json", "p.response.cube", "p.comp.json", "p.comp0.pfm",
+        "p.comp1.pfm",     "p.comp2.pfm",     "p.compoffset.pfm"};
+    auto o = Threedim::readJsonFile(base + ".json");
+    auto files = o["files"].toArray();
+    for(const auto& f : photometric)
+    {
+      files.append(f);
+      QFile file{dir.filePath(f)};
+      REQUIRE(file.open(QIODevice::WriteOnly));
+    }
+    files.append("p.alpha.pfm");
+    o["files"] = files;
+    REQUIRE(Threedim::writeJsonFile(base + ".json", o));
+
+    save.inputs.sidecar.value = true;
+    pressSave(save);
+    REQUIRE(save.outputs.saved.value);
+    const auto listed = Gfx::calibrationListing(base);
+    REQUIRE(listed);
+    for(const auto& f : photometric)
+      CHECK(listed->contains(f));
+    CHECK_FALSE(listed->contains("p.alpha.pfm"));
+    Gfx::OutputMaps maps;
+    Gfx::applyCalibration(maps, base + ".json");
+    CHECK(maps.response == base + ".response.json");
+    CHECK(maps.compensation == base + ".comp.json");
   }
   SECTION("a map of another size is refused")
   {
