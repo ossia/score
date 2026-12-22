@@ -212,6 +212,7 @@ private:
   std::vector<std::pair<QPointer<QWidget>, unsigned>> m_headerTools;
   //! Only in the nodes. A child of the document view's zoom column.
   QPointer<QAction> m_centerNodes;
+  QPointer<QAction> m_nodesOverview;
 
   ScrubHandler m_scrubHandler;
 

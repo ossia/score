@@ -34,6 +34,7 @@
 #include <Scenario/Document/Interval/Temporal/TemporalIntervalPresenter.hpp>
 #include <Scenario/Document/Minimap/Minimap.hpp>
 #include <Scenario/Document/Minimap/VerticalMinimap.hpp>
+#include <Scenario/Document/ScenarioDocument/NodalOverview.hpp>
 #include <Scenario/Document/ScenarioDocument/AddressBarWidget.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessFocusManager.hpp>
@@ -87,6 +88,7 @@
 #include <QCursor>
 #include <QDebug>
 #include <QHBoxLayout>
+#include <QActionGroup>
 #include <QMenu>
 #include <QScrollBar>
 #include <QSize>
@@ -621,6 +623,33 @@ void ScenarioDocumentPresenter::setupDocumentTools()
         tr("Fit everything in view\nThe whole duration of the timeline, or all the "
            "nodes. In the timeline, %1 does the same.")
             .arg(large.toString(QKeySequence::NativeText)));
+    // The nodes' overview: when nodes are out of the view, always, or never
+    m_nodesOverview = add(tr("Overview"), QStringLiteral("overview"), [] {});
+    score::setHelp(
+        m_nodesOverview, tr("Overview"),
+        tr("Overview\nWhen to show the map of all the nodes, in the corner of the "
+           "view: while some are out of view, always, or never."));
+    {
+      auto menu = new QMenu{&zoom};
+      auto group = new QActionGroup{menu};
+      const auto choice = [&](const QString& text, NodalOverview::Mode mode) {
+        auto act = menu->addAction(text);
+        act->setCheckable(true);
+        group->addAction(act);
+        // The choice is the same for every document: another may have changed it
+        connect(menu, &QMenu::aboutToShow, act, [act, mode] {
+          act->setChecked(NodalOverview::mode() == mode);
+        });
+        connect(
+            act, &QAction::triggered, this, [mode] { NodalOverview::setMode(mode); });
+      };
+      choice(tr("When nodes are out of view"), NodalOverview::Automatic);
+      choice(tr("Always"), NodalOverview::Always);
+      choice(tr("Never"), NodalOverview::Hidden);
+      m_nodesOverview->setMenu(menu);
+      if(auto btn = qobject_cast<QToolButton*>(zoom.widgetForAction(m_nodesOverview)))
+        btn->setPopupMode(QToolButton::InstantPopup);
+    }
   }
   updateDocumentTools();
 }
@@ -642,6 +671,8 @@ void ScenarioDocumentPresenter::updateDocumentTools()
   view().timelineTools().setVisible(!nodal);
   if(m_centerNodes)
     m_centerNodes->setVisible(nodal);
+  if(m_nodesOverview)
+    m_nodesOverview->setVisible(nodal);
 }
 
 ScenarioDocumentPresenter::~ScenarioDocumentPresenter()
