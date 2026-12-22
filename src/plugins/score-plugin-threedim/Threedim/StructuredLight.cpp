@@ -348,6 +348,7 @@ std::vector<DecodedPixel> Decoder::decode(float minSignal, int minBits) const
     {
       const float span = std::max(m_white[i] - m_black[i], 1e-6f);
       const float P = float(m_seq.period);
+      bool disagree = false;
       auto unwrap = [&](float gray, int known, int total, float S, float C, float& out) {
         const float block = float(1 << (total - known));
         if(1.5f * block >= P * 0.5f)
@@ -371,11 +372,14 @@ std::vector<DecodedPixel> Decoder::decode(float minSignal, int minBits) const
             best = cand;
           }
         }
+        disagree = disagree || bestErr > std::max(block, P * 0.25f);
         out = best;
         return true;
       };
       o.phaseU = unwrap(o.u, ku, m_seq.bitsX, m_sinU[i], m_cosU[i], o.u);
       o.phaseV = unwrap(o.v, kv, m_seq.bitsY, m_sinV[i], m_cosV[i], o.v);
+      if(disagree)
+        continue;
     }
     if(o.u < -0.5f || o.v < -0.5f || o.u >= m_seq.width || o.v >= m_seq.height)
       continue;

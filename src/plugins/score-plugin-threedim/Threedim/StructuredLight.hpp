@@ -85,7 +85,9 @@ public:
   //! A pixel needs white - black > minSignal and minBits bits per axis. A bit
   //! whose |I - Iinv| / (white - black) is under the contrast threshold sits on
   //! the edge of that bit's stripe: it is taken as it reads, the finer bits
-  //! staying valid, and the second such bit ends the known bits. Every pixel
+  //! staying valid, and the second such bit ends the known bits. A pixel whose
+  //! phase and Gray code are over a quarter period apart is invalid: on the
+  //! blurred outline of the image, the phase lands on the next period. Every pixel
   //! is invalid while frames are missing.
   std::vector<DecodedPixel> decode(float minSignal, int minBits) const;
   //! Frees everything but white() and black(), once decoded.

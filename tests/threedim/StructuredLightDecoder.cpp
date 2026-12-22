@@ -131,6 +131,46 @@ TEST_CASE("A pixel on the edge of a coarse stripe keeps its finer bits", "[three
   CHECK(px[0].u <= 128.5f);
 }
 
+TEST_CASE("A pixel whose phase and Gray code disagree is not used", "[threedim][structuredlight]")
+{
+  auto s = sl::GraySequence::make(PW, PH, 1);
+  s.enablePhase(4, 32, 1.f);
+  sl::Decoder d;
+  d.reset(PW, PH, s);
+  int swapped = 0;
+  for(int k = 0; k < s.count(); k++)
+  {
+    auto f = frame(s, k);
+    // The two frames of the widest stripes: one edge, at 128.
+    const bool widest = k >= 2 && !s.isPhase(k) && s.value(k, 0, 0) == s.value(k, 127, 0)
+                        && s.value(k, 128, 0) != s.value(k, 127, 0)
+                        && s.value(k, 0, 0) == s.value(k, 64, 0)
+                        && s.value(k, 128, 0) == s.value(k, 255, 0)
+                        && s.value(k, 128, 0) == s.value(k, 192, 0);
+    swapped += widest;
+    if(widest)
+      for(int y = 0; y < PH; y++)
+        for(int x = 128; x < 140; x++)
+          f[std::size_t(y) * PW + x] = 0.45f + 0.1f * (s.value(k, 127, y) - 0.5f);
+    REQUIRE(d.add(k, f));
+  }
+  REQUIRE(swapped == 2);
+  const auto px = d.decode(0.1f, 6);
+  int dropped = 0;
+  for(int x = 0; x < PW; x++)
+  {
+    const auto& p = px[3 * PW + x];
+    INFO(x << " read as " << p.u);
+    dropped += !p.valid;
+    if(p.valid)
+      CHECK(std::abs(p.u - float(x)) < 0.5f);
+    else
+      CHECK((x >= 128 && x < 140));
+  }
+  CHECK(dropped > 0);
+  CHECK(dropped < 12);
+}
+
 TEST_CASE("A clipped pixel decodes its Gray code and not its phase", "[threedim][structuredlight]")
 {
   const auto s = sequence(true);
