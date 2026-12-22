@@ -316,7 +316,7 @@ double noiseVariance(
 
 //! Whether the relief of the points is too little, against the noise on them,
 //! to tell the intrinsics from the pose: noise in the relief biases both by
-//! about its share of the relief's variance.
+//! about its share of the relief's variance (a projector 2.5 m away by 5 cm here).
 bool planarWithinNoise(
     const std::vector<Vec3>& X, const std::vector<Vec2>& x, const std::vector<int>& idx,
     double extraVariance = 0.)
@@ -325,7 +325,7 @@ bool planarWithinNoise(
     return true;
   const auto plane = spread(X, idx);
   const double relief = plane.variance(0) / double(idx.size());
-  return relief < 50. * std::max(noiseVariance(X, x, idx, plane), extraVariance);
+  return relief < 25. * std::max(noiseVariance(X, x, idx, plane), extraVariance);
 }
 
 double meanDepth(const Model& m, const std::vector<Vec3>& X, const std::vector<int>& idx)
