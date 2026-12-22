@@ -935,6 +935,11 @@ bool NodeRenderer::ownTextureFollowsRenderSize(const Port&) const noexcept
   return false;
 }
 
+std::optional<int64_t> NodeRenderer::ownTextureFrame(const Port&) const noexcept
+{
+  return std::nullopt;
+}
+
 void NodeRenderer::updateInputTexture(const Port& input, QRhiTexture* tex, QRhiTexture* depthTex)
 {
 }

@@ -2045,12 +2045,16 @@ void RenderList::renderPreviewTaps(QRhiCommandBuffer& commands, QRhiResourceUpda
             out.format = s->format;
             out.pixelSize = s->pixelSize;
             out.data.swap(s->data);
+            tap->producerFrames.store(s->producerFrames, std::memory_order_relaxed);
             if(out.completed)
               out.completed();
           };
         }
         t.staging->id = s_nextPreviewReadback++;
         t.staging->inFlight = true;
+        t.staging->producerFrames = node->renderedNodes.find(this)
+                                        ->second->ownTextureFrame(*node->output[tap->port])
+                                        .value_or(-1);
         if(!dropPreviewReadbacks.load(std::memory_order_relaxed))
           rb->readBackTexture(QRhiReadbackDescription{t.rt.texture}, t.staging.get());
         tap->pending.store(t.staging->id, std::memory_order_relaxed);

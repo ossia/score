@@ -65,11 +65,17 @@ public:
   void request();
   //! The frame read back since the last call, RGBA float, top row first.
   bool take(std::vector<float>& rgba, int& width, int& height);
+  //! How many frames the producer had received from its source, a camera, when
+  //! the image take() last returned was rendered: the same number twice is the
+  //! same camera frame, rendered twice. Nothing for a producer that does not
+  //! count them.
+  std::optional<int64_t> producerFrames() const noexcept { return m_producerFrames; }
   //! The readbacks completed so far.
   int64_t frames() const noexcept;
 
 private:
   TexturePreview m_preview;
   int64_t m_taken{};
+  std::optional<int64_t> m_producerFrames;
 };
 }

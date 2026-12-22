@@ -468,3 +468,34 @@ void main() { imageStore(img, %5(gl_GlobalInvocationID.xy%6), %7(1)); }
     }
   });
 }
+
+TEST_CASE(
+    "a capture says which frame of the camera it read", "[gfx][capture][video][gui]")
+{
+  onEachBackend([](Patch& p) {
+    auto input = std::make_shared<FakeCamera>(AV_PIX_FMT_RGBA);
+    const auto cam = p.camera(input);
+    Gfx::TextureCapture cap{p.g, Gfx::port_index{cam, 0}};
+    CHECK(!cap.producerFrames());
+    p.pump(3);
+    REQUIRE(capture(p, cap).got);
+    REQUIRE(cap.producerFrames());
+
+    // The camera stalls: the same frame, rendered again
+    input->delivers = false;
+    p.pump(2);
+    REQUIRE(capture(p, cap).got);
+    const auto stalled = cap.producerFrames();
+    REQUIRE(stalled);
+    REQUIRE(capture(p, cap).got);
+    CHECK(cap.producerFrames() == stalled);
+
+    input->delivers = true;
+    p.pump(1);
+    // Not read live: still the frame of the image taken
+    CHECK(cap.producerFrames() == stalled);
+    REQUIRE(capture(p, cap).got);
+    REQUIRE(cap.producerFrames());
+    CHECK(*cap.producerFrames() > *stalled);
+  });
+}

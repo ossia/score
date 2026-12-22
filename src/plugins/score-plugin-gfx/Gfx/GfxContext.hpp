@@ -1,5 +1,6 @@
 #pragma once
 #include <chrono>
+#include <optional>
 #include <span>
 #include <Process/Dataflow/CableData.hpp>
 
@@ -109,6 +110,8 @@ public:
   int32_t add_capture(port_index producer, std::shared_ptr<QRhiReadbackResult> readback);
   //! Why a capture reads nothing back, or CaptureProblem::None.
   score::gfx::CaptureProblem capture_problem(int32_t id) const noexcept;
+  //! See TextureCapture::producerFrames.
+  std::optional<int64_t> capture_producer_frames(int32_t id) const noexcept;
   void set_preview_producer(int32_t id, port_index producer);
   void set_preview_size(int32_t id, QSize size);
   void remove_preview(int32_t id);

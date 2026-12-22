@@ -421,6 +421,11 @@ QRhiTexture* VideoNodeRenderer::ownTextureForOutput(const Port& output)
   return m_ownTexture.texture();
 }
 
+std::optional<int64_t> VideoNodeRenderer::ownTextureFrame(const Port&) const noexcept
+{
+  return m_currentFrameIdx;
+}
+
 void VideoNodeRenderer::displayFrame(
     AVFrame& frame, RenderList& renderer, QRhiResourceUpdateBatch& res)
 {

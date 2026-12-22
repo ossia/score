@@ -76,6 +76,10 @@ struct PreviewTap
   //! one is delivered when it completes.
   std::atomic<uint64_t> pending{};
 
+  //! With each readback: how many frames the producer had received from its
+  //! source, -1 when it does not count them (NodeRenderer::ownTextureFrame).
+  std::atomic<int64_t> producerFrames{-1};
+
   //! False while the hub, hosting the tap, cannot read the port (no texture it
   //! could sample): the preview then renders it on an output of its own.
   bool readable{true};

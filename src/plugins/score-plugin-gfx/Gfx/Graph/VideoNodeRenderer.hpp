@@ -192,6 +192,7 @@ public:
       Edge& edge) override;
   QRhiTexture* textureForOutput(const Port& output) override;
   QRhiTexture* ownTextureForOutput(const Port& output) override;
+  std::optional<int64_t> ownTextureFrame(const Port& output) const noexcept override;
   void release(RenderList& r) override;
 
   void initState(RenderList& renderer, QRhiResourceUpdateBatch& res) override;

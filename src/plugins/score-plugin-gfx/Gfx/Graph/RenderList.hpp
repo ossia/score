@@ -705,6 +705,7 @@ private:
   {
     uint64_t id{};
     bool inFlight{};
+    int64_t producerFrames{-1};
   };
   //! What a tap draws into and reads back from, on this list's QRhi.
   struct PreviewTapTarget

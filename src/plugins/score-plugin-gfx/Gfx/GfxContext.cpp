@@ -306,6 +306,15 @@ score::gfx::CaptureProblem GfxContext::capture_problem(int32_t id) const noexcep
   return p.tap->problem.load(std::memory_order_relaxed);
 }
 
+std::optional<int64_t> GfxContext::capture_producer_frames(int32_t id) const noexcept
+{
+  auto it = m_previews.find(id);
+  if(it == m_previews.end())
+    return std::nullopt;
+  const int64_t n = it->second.tap->producerFrames.load(std::memory_order_relaxed);
+  return n >= 0 ? std::optional{n} : std::nullopt;
+}
+
 void GfxContext::set_preview_producer(int32_t id, port_index producer)
 {
   OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Ui);

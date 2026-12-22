@@ -33,6 +33,7 @@ void TextureCapture::setProducer(port_index producer)
     return;
   m_preview.setProducer(producer);
   m_taken = frames();
+  m_producerFrames.reset();
 }
 
 TextureCapture::State TextureCapture::state() const noexcept
@@ -114,6 +115,9 @@ bool TextureCapture::take(std::vector<float>& rgba, int& width, int& height)
   std::memcpy(rgba.data(), rb->data.constData(), n * sizeof(float));
   width = w;
   height = h;
+  m_producerFrames = m_preview.attached()
+                         ? m_preview.context()->capture_producer_frames(m_preview.id())
+                         : std::nullopt;
   return true;
 }
 }
