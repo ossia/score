@@ -2266,6 +2266,24 @@ TEST_CASE(
     CHECK(log.list[0].contains("cannot read"));
     CHECK(log.list[0].contains(": the disk went away"));
 
+    // Playing meanwhile: each row that could not be played is counted, once,
+    // and the count reaches the layer and the inspector
+    {
+      auto& es = *plug.contextData()->execState;
+      es.bufferSize = bufferSize;
+      es.sampleRate = sampleRate;
+      es.modelToSamplesRatio = double(sampleRate) / flicksPerSecond;
+      CHECK(proc->streamMisses() == 0);
+      for(int k = 0; k < 100; k++)
+        static_cast<ossia::graph_node&>(*n).run(
+            Fixture::tick(k * bufferSize, (k + 1) * bufferSize), ossia::exec_state_facade{&es});
+      // A row each millisecond
+      const int64_t due = (100 * int64_t(bufferSize) * 1000 + sampleRate - 1) / sampleRate;
+      CHECK(n->misses() == due);
+      CHECK(w.misses() == due);
+      CHECK(waitFor([&] { return proc->streamMisses() == due; }));
+    }
+
     // Read again: said once
     source->fail = false;
     REQUIRE(waitForRow(w, 0, 10000));
