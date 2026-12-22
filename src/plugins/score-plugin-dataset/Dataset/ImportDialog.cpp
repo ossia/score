@@ -27,6 +27,8 @@
 #include <QPointer>
 #include <QListWidget>
 #include <QProgressBar>
+#include <QScreen>
+#include <QStyle>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -254,23 +256,32 @@ ImportDialog::ImportDialog(
   m_top = new QVBoxLayout{this};
 
   // Open at once, the file read on a worker: a slow disk or a large file
-  // does not freeze the window
+  // does not freeze the window. As small as a message until the file is
+  // there, and as a message box if it cannot be read.
   m_reading = new QWidget{this};
   m_reading->setObjectName(QStringLiteral("reading"));
   auto* rl = new QVBoxLayout{m_reading};
+  auto* message = new QHBoxLayout;
+  auto* icon = new QLabel{m_reading};
+  icon->setObjectName(QStringLiteral("readingIcon"));
+  icon->setPixmap(style()->standardIcon(QStyle::SP_MessageBoxWarning).pixmap(32, 32));
+  icon->setAlignment(Qt::AlignTop);
+  icon->hide();
+  message->addWidget(icon);
   m_readingText = new QLabel{tr("Reading %1...").arg(QFileInfo{path}.fileName()), m_reading};
   m_readingText->setObjectName(QStringLiteral("readingText"));
   m_readingText->setWordWrap(true);
-  rl->addWidget(m_readingText);
+  message->addWidget(m_readingText, 1);
+  rl->addLayout(message);
   auto* bar = new QProgressBar{m_reading};
   bar->setRange(0, 0);
   rl->addWidget(bar);
-  rl->addStretch(1);
   auto* buttons = new QDialogButtonBox{QDialogButtonBox::Cancel, m_reading};
+  buttons->setObjectName(QStringLiteral("readingButtons"));
   connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
   rl->addWidget(buttons);
   m_top->addWidget(m_reading);
-  resize(900, 640);
+  resize(420, sizeHint().height());
 
   struct Job
   {
@@ -291,15 +302,33 @@ ImportDialog::ImportDialog(
       self->m_probing = false;
       if(!probe)
       {
+        // A message box: what failed, why, and Close
         self->m_readingText->setText(
             tr("Could not import %1.\n\n%2").arg(QFileInfo{job->path}.fileName(), error));
         self->m_readError = error;
         self->m_reading->findChild<QProgressBar*>()->hide();
+        self->m_reading->findChild<QLabel*>(QStringLiteral("readingIcon"))->show();
+        self->m_reading->findChild<QDialogButtonBox*>(QStringLiteral("readingButtons"))
+            ->setStandardButtons(QDialogButtonBox::Close);
+        self->resize(420, self->heightForWidth(420) > 0 ? self->heightForWidth(420)
+                                                        : self->sizeHint().height());
         return;
       }
       // Not from one of its own signals: it goes now
+      const QPoint center = self->frameGeometry().center();
       delete std::exchange(self->m_reading, nullptr);
       self->build(std::move(*probe), job->embed);
+      // Grown from the size of a message: around where it was, on the screen
+      if(self->isVisible())
+        if(auto* screen = self->screen())
+        {
+          const QRect area = screen->availableGeometry();
+          QRect g = self->frameGeometry();
+          g.moveCenter(center);
+          g.moveLeft(std::clamp(g.left(), area.left(), std::max(area.left(), area.right() - g.width())));
+          g.moveTop(std::clamp(g.top(), area.top(), std::max(area.top(), area.bottom() - g.height())));
+          self->move(g.topLeft());
+        }
     });
   });
 }
@@ -565,9 +594,14 @@ void ImportDialog::build(Probe probe, bool embed)
       return l;
     };
     m_resultDuration = value(QStringLiteral("resultDuration"));
+    m_resultBox = value(QStringLiteral("resultBox"));
+    m_resultBox->setToolTip(tr("The longest box: the rows are stretched over it"));
     m_resultColumns = value(QStringLiteral("resultColumns"));
     m_resultRows = value(QStringLiteral("resultRows"));
     resultForm->addRow(tr("Duration"), m_resultDuration);
+    resultForm->addRow(tr("Box"), m_resultBox);
+    resultForm->setRowVisible(m_resultBox, false);
+    m_resultForm = resultForm;
     resultForm->addRow(tr("Columns"), m_resultColumns);
     resultForm->addRow(tr("Rows"), m_resultRows);
     cols->addWidget(result);
@@ -841,6 +875,10 @@ ImportDialog::Summary ImportDialog::summary() const
   {
     s.rows = measured->rows;
   }
+  else if(m_probe.rows >= n)
+  {
+    s.rows = m_probe.rows;
+  }
   else if(n < probeRows && bytes < probeBytes)
   {
     s.rows = n;
@@ -904,15 +942,17 @@ ImportDialog::Summary ImportDialog::summary() const
       s.interval = medianStep(std::move(times));
       if(lo)
       {
-        // From the earliest time: the rows may be written newest first
+        // From the earliest time of the preview: the rows may be written
+        // newest first, or in no order, and a longer file not read here has
+        // others: an estimate
+        // unless the file says how long it lasts and how many rows it has
+        const bool known = m_probe.rows >= 0 && read && m_span && *m_span >= 0;
+        timesEstimated = !known && (s.rows > n || s.estimated);
         s.first = *lo;
         if(read && m_span && *m_span >= 0)
           s.last = *lo + double(*m_span) * 1e-9;
         else if(s.rows > n && n > 1)
-        {
           s.last = *lo + std::abs(*p1 - *p0) / double(n - 1) * double(s.rows - 1);
-          timesEstimated = s.estimated;
-        }
         else
           s.last = *hi;
       }
@@ -1033,8 +1073,19 @@ ImportDialog::Summary ImportDialog::summary() const
                           : tr("Under a second or over an hour: check the rate");
   }
   if(s.seconds)
+  {
     s.durationText = s.secondsEstimated ? tr("about %1").arg(durationText(*s.seconds))
                                         : durationText(*s.seconds);
+    // Past the longest box (about 13 years) the box stops there, the rows
+    // stretched over it: said
+    const double longest = scoreDuration(int64_t(1) << 62, TimeScale{}).impl
+                           / ossia::flicks_per_second<double>;
+    if(*s.seconds > longest)
+    {
+      s.boxCapped = true;
+      s.boxText = durationText(longest);
+    }
+  }
   else
     s.durationText = tr("Default length");
   return s;
@@ -1140,6 +1191,9 @@ void ImportDialog::showSummary()
   m_summary->setText(s.text);
 
   m_resultDuration->setText(s.durationText);
+  // Past the longest box, its length under it
+  m_resultBox->setText(s.boxText);
+  m_resultForm->setRowVisible(m_resultBox, s.boxCapped);
   m_resultColumns->setText(QString::number(s.columns));
   // The rows to choose from: those of the file
   m_rows->setRows(s.rows, s.estimated);
@@ -1162,7 +1216,9 @@ void ImportDialog::showSummary()
   for(auto* l : {m_scaleResult, m_rateResult})
   {
     l->setText(s.durationText);
-    l->setToolTip(s.warning ? s.warningText : tr("Duration in score"));
+    l->setToolTip(
+        (s.warning ? s.warningText : tr("Duration in score"))
+        + (s.boxCapped ? QStringLiteral("; ") + tr("box %1").arg(s.boxText) : QString{}));
   }
   m_resultDuration->setToolTip(
       s.warning ? s.warningText
@@ -1592,13 +1648,10 @@ void ImportDialog::updateGroups()
     text.push_back(QStringLiteral("%1 (%2)").arg(
         QString::fromStdString(g.name), members.join(QStringLiteral(", "))));
   }
-  // A long offer is elided, whole in the tooltip: the dialog stays as wide
-  const QString offer = tr("Group %1").arg(text.join(QStringLiteral(", ")));
-  const QFontMetrics fm = m_groups->fontMetrics();
-  const QString shown = fm.elidedText(offer, Qt::ElideRight, 40 * fm.averageCharWidth());
-  m_groups->setText(shown);
-  m_groups->setToolTip(
-      shown == offer ? tr("Combine x y z, r g b... into one outlet") : offer);
+  // As the Source tab says it; what it groups in the tooltip, whatever its
+  // length: the dialog stays as wide
+  m_groups->setText(tr("Group by name"));
+  m_groups->setToolTip(tr("Group %1").arg(text.join(QStringLiteral(", "))));
   m_groups->setVisible(!m_suggestedGroups.empty());
 }
 

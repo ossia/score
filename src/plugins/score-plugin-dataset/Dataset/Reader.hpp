@@ -124,6 +124,9 @@ struct Probe
   //! The bytes of a probed row on average, for files of a row per line: the
   //! rows of a longer file are estimated from it. 0: not known.
   double bytesPerRow{};
+  //! The rows of the whole file, when its header or footer gives them, not
+  //! read here. -1: not known.
+  int64_t rows{-1};
 };
 
 //! A cell of Probe::preview as the times and numbers of a column of @p type
