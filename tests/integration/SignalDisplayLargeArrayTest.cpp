@@ -73,6 +73,12 @@ void push(SignalMonitor& mon, ArrayFrame& frame, int n, double time, double dura
 
 namespace
 {
+#if defined(NDEBUG)
+constexpr double frame_ms = 16.;
+#else
+constexpr double frame_ms = 50.; // Unoptimized, maybe with coverage counters
+#endif
+
 //! Feeds a minute of lists of `values` values and times every mode
 void repaintsWithinAFrame(int values)
 {
@@ -163,7 +169,7 @@ void repaintsWithinAFrame(int values)
             size.height(), mode_names[m].data(), median);
         std::fflush(stdout);
         INFO("mode " << mode_names[m] << " at " << size.width() << "x" << size.height());
-        CHECK(median < 16.);
+        CHECK(median < frame_ms);
       }
     }
 
