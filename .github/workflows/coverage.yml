@@ -45,9 +45,9 @@ jobs:
         run: ./ci/coverage.deps.sh
 
       - name: Build, run tests, generate Coveralls report
-        # CC, CXX, GCOV and CMAKEFLAGS are those of the newest LLVM of
-        # apt.llvm.org, which ci/coverage.deps.sh installs and writes to
-        # $GITHUB_ENV.
+        # CC, CXX and GCOV are those of LLVM's release archive, CMAKEFLAGS the
+        # directories of the newest LLVM of apt.llvm.org; ci/coverage.deps.sh
+        # installs both and writes them to $GITHUB_ENV.
         run: ./ci/coverage.build.sh
 
       # Uploads via the Coveralls GitHub App (github.token) — no secret needed
