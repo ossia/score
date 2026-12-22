@@ -171,6 +171,11 @@ static_assert(sizeof(MaterialUVTransformGPU) == 112,
 //   x : main refs, base colour, metal-rough, normal, emissive, occlusion
 //   y : MaterialExtensionsGPU::textureRefs[0..7]
 //   z : MaterialExtensionsGPU::textureRefs[8..15]
+//   w : 0, or the row of this same table where the placements of the material's
+//       extension textures start, for a material that has any
+//       (KHR_texture_transform, TEXCOORD_1). Two rows per slot, floats as bits:
+//       offset.xy scale.xy, then rotation, texcoord set (an integer), 0, 0.
+//       These rows come after the materials' own.
 // Every pool array is sampled through one repeat sampler, so a shader that
 // wants a texture's own wrap mode applies it to the UV from this table.
 struct MaterialWrapGPU
@@ -348,7 +353,32 @@ inline constexpr ExtTextureSlot kExtTextureSlots[] = {
     { 12, ChannelBaseColor,
       +[](const ossia::material_component& m) -> const ossia::texture_ref& {
           return m.diffuse_transmission.color_texture; } },
+
+    // KHR_materials_volume — slot 15.
+    { 15, ChannelMetalRough,
+      +[](const ossia::material_component& m) -> const ossia::texture_ref& {
+          return m.volume.thickness_texture; } },
 };
+
+// Whether an extension texture is placed otherwise than by TEXCOORD_0 as it is.
+inline bool isPlaced(const ossia::texture_ref& tr) noexcept
+{
+  const auto& x = tr.uv_transform;
+  return tr.valid()
+         && (tr.texcoord_set != 0 || x.offset[0] != 0.f || x.offset[1] != 0.f
+             || x.scale[0] != 1.f || x.scale[1] != 1.f || x.rotation != 0.f);
+}
+
+inline bool hasPlacedExtTexture(const ossia::material_component& m) noexcept
+{
+  return std::any_of(
+      std::begin(kExtTextureSlots), std::end(kExtTextureSlots),
+      [&](const auto& ext) { return isPlaced(ext.accessor(m)); });
+}
+
+// Rows of scene_material_wrap that hold the placement of a material's
+// extension textures: two per MaterialExtensionsGPU::textureRefs slot.
+inline constexpr std::size_t kExtPlacementRows = 2 * 16;
 
 QMatrix4x4 transformToMatrix(const ossia::scene_transform& t)
 {
@@ -6050,8 +6080,13 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
       if(grow(m_materialUVTransformsBuffer, m_materialUVTransformsCap, uvXformBytes,
               "ScenePreprocessor::material_uv_xforms"))
         m_cachedMaterialUVTransforms.clear();
+      std::size_t placedMaterials = 0;
+      if(this->scene.state && this->scene.state->materials)
+        for(const auto& m : *this->scene.state->materials)
+          placedMaterials += m && hasPlacedExtTexture(*m);
       const int64_t wrapBytes = std::max<int64_t>(
-          16, (int64_t)arenaSlotEntries * sizeof(MaterialWrapGPU));
+          16, int64_t(arenaSlotEntries + placedMaterials * kExtPlacementRows)
+                  * sizeof(MaterialWrapGPU));
       if(grow(m_materialWrapBuffer, m_materialWrapCap, wrapBytes,
               "ScenePreprocessor::material_wrap"))
         m_cachedMaterialWraps.clear();
@@ -6484,8 +6519,25 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
           pack_xform(g.occ_offset_scale,    &g.rotations1[0], mats[i]->occlusion_texture);
           g.rotations1[1] = mats[i]->normal_scale;
 
-          auto& w = freshMaterialWraps[slot];
           const auto& m = *mats[i];
+          if(hasPlacedExtTexture(m) && freshMaterialWraps[slot].words[3] == 0)
+          {
+            const std::size_t first = freshMaterialWraps.size();
+            freshMaterialWraps.resize(first + kExtPlacementRows);
+            freshMaterialWraps[slot].words[3] = uint32_t(first);
+            for(const auto& ext : kExtTextureSlots)
+            {
+              const auto& tr = ext.accessor(m);
+              const auto& x = tr.uv_transform;
+              const float place[4]{x.offset[0], x.offset[1], x.scale[0], x.scale[1]};
+              auto* row = &freshMaterialWraps[first + 2 * ext.slot];
+              std::memcpy(row[0].words, place, sizeof(place));
+              std::memcpy(&row[1].words[0], &x.rotation, sizeof(float));
+              row[1].words[1] = std::min<uint32_t>(tr.texcoord_set, 1u);
+            }
+          }
+
+          auto& w = freshMaterialWraps[slot];
           w.words[0] = wrapBits(m.base_color_texture)
                        | (wrapBits(m.metallic_roughness_texture) << 4)
                        | (wrapBits(m.normal_texture) << 8)
