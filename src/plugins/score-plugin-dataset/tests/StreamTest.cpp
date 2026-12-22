@@ -26,6 +26,7 @@
 #include <Dataset/ConvertToAutomations.hpp>
 #include <Dataset/Editor.hpp>
 #include <Dataset/GpuOutputs.hpp>
+#include <Dataset/Executor.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Node.hpp>
 #include <Dataset/DataView.hpp>
@@ -35,6 +36,7 @@
 #include <Dataset/Settings/Model.hpp>
 #include <Dataset/StreamWindow.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/Events.hpp>
@@ -946,6 +948,130 @@ TEST_CASE("Dataset stream: the time span of a Parquet file not in time order", "
     if(statistics)
       CHECK(q.done.load() == 0);
   }
+}
+
+TEST_CASE("Dataset stream: a row group without any time is left out", "[dataset][stream][parquet]")
+{
+  QTemporaryDir dir{scratchDir() + "/notime-XXXXXX"};
+  REQUIRE(dir.isValid());
+  // Three row groups of two rows, those of `timed` with their times
+  const auto write = [&](const char* name, std::array<bool, 3> timed) {
+    const QString path = dir.filePath(name);
+    carquet_error_t err = CARQUET_ERROR_INIT;
+    auto* schema = carquet_schema_create(&err);
+    REQUIRE(
+        carquet_schema_add_column(
+            schema, "t", CARQUET_PHYSICAL_DOUBLE, nullptr, CARQUET_REPETITION_OPTIONAL, 0, 0)
+        == CARQUET_OK);
+    REQUIRE(
+        carquet_schema_add_column(
+            schema, "x", CARQUET_PHYSICAL_FLOAT, nullptr, CARQUET_REPETITION_REQUIRED, 0, 0)
+        == CARQUET_OK);
+    carquet_writer_options_t opts;
+    carquet_writer_options_init(&opts);
+    opts.compression = CARQUET_COMPRESSION_UNCOMPRESSED;
+    opts.row_group_size = int64_t(1) << 40;
+    auto* w = carquet_writer_create(path.toStdString().c_str(), schema, &opts, &err);
+    REQUIRE(w);
+    for(int g = 0; g < 3; g++)
+    {
+      if(g > 0)
+        REQUIRE(carquet_writer_new_row_group(w) == CARQUET_OK);
+      const double t[2]{2. * g, 2. * g + 1.};
+      const int16_t def[2]{timed[g], timed[g]};
+      const float x[2]{2.f * g, 2.f * g + 1.f};
+      REQUIRE(carquet_writer_write_batch(w, 0, t, 2, def, nullptr) == CARQUET_OK);
+      REQUIRE(carquet_writer_write_batch(w, 1, x, 2, nullptr, nullptr) == CARQUET_OK);
+    }
+    REQUIRE(carquet_writer_close(w) == CARQUET_OK);
+    carquet_schema_free(schema);
+    return path;
+  };
+  Recipe r;
+  r.format = QStringLiteral("parquet");
+  r.timeColumn = 0;
+  r.columns = {1};
+  Progress p;
+  QString e;
+
+  const auto path = write("middle.parquet", {true, false, true});
+  auto whole = ParquetReader{}.read(path, r, p, e);
+  REQUIRE(whole);
+  REQUIRE(whole->rows == 4);
+  auto s = ParquetReader{}.openStream(path, r, p, e);
+  INFO(e.toStdString());
+  REQUIRE(s);
+  REQUIRE(s->schema.rows == 4);
+  Table out;
+  REQUIRE(s->source->read(0, 4, out, e));
+  for(int i = 0; i < 4; i++)
+  {
+    CHECK(out.numeric(0, i)[0] == whole->numeric(0, i)[0]);
+    CHECK(s->schema.time[i] == whole->time[i]);
+  }
+
+  // No time at all is still an error, read or streamed
+  const auto none = write("none.parquet", {false, false, false});
+  e.clear();
+  CHECK(!ParquetReader{}.read(none, r, p, e));
+  CHECK(e.contains("time"));
+  e.clear();
+  CHECK(!ParquetReader{}.openStream(none, r, p, e));
+  CHECK(e.contains("time"));
+}
+
+TEST_CASE("Dataset Parquet: decimals stored as bytes are numbers", "[dataset][parquet]")
+{
+  QTemporaryDir dir{scratchDir() + "/decimal-XXXXXX"};
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath("decimal.parquet");
+  carquet_error_t err = CARQUET_ERROR_INIT;
+  auto* schema = carquet_schema_create(&err);
+  carquet_logical_type_t dec{};
+  dec.id = CARQUET_LOGICAL_DECIMAL;
+  dec.params.decimal.precision = 10;
+  dec.params.decimal.scale = 2;
+  REQUIRE(
+      carquet_schema_add_column(
+          schema, "fixed", CARQUET_PHYSICAL_FIXED_LEN_BYTE_ARRAY, &dec,
+          CARQUET_REPETITION_OPTIONAL, 5, 0)
+      == CARQUET_OK);
+  REQUIRE(
+      carquet_schema_add_column(
+          schema, "bytes", CARQUET_PHYSICAL_BYTE_ARRAY, &dec, CARQUET_REPETITION_REQUIRED, 0, 0)
+      == CARQUET_OK);
+  carquet_writer_options_t opts;
+  carquet_writer_options_init(&opts);
+  opts.compression = CARQUET_COMPRESSION_UNCOMPRESSED;
+  auto* w = carquet_writer_create(path.toStdString().c_str(), schema, &opts, &err);
+  REQUIRE(w);
+  // 12.50, missing, -3.25
+  const uint8_t fixed[10]{0, 0, 0, 0x04, 0xE2, 0xFF, 0xFF, 0xFF, 0xFE, 0xBB};
+  const int16_t def[3]{1, 0, 1};
+  uint8_t a[]{0x04, 0xE2}, b[]{0xFF}, c[]{0x01, 0x00, 0x00};
+  const carquet_byte_array_t bytes[3]{{a, 2}, {b, 1}, {c, 3}};
+  REQUIRE(carquet_writer_write_batch(w, 0, fixed, 3, def, nullptr) == CARQUET_OK);
+  REQUIRE(carquet_writer_write_batch(w, 1, bytes, 3, nullptr, nullptr) == CARQUET_OK);
+  REQUIRE(carquet_writer_close(w) == CARQUET_OK);
+  carquet_schema_free(schema);
+
+  Progress p;
+  QString e;
+  auto t = ParquetReader{}.read(path, {}, p, e);
+  INFO(e.toStdString());
+  REQUIRE(t);
+  REQUIRE(t->rows == 3);
+  for(int k = 0; k < 2; k++)
+  {
+    REQUIRE(t->columns[k].storage == Storage::Numeric);
+    CHECK(t->columns[k].type == ossia::val_type::FLOAT);
+  }
+  CHECK(t->numeric(0, 0)[0] == 12.5f);
+  CHECK(ossia::safe_isnan(t->numeric(0, 1)[0]));
+  CHECK(t->numeric(0, 2)[0] == -3.25f);
+  CHECK(t->numeric(1, 0)[0] == 12.5f);
+  CHECK(t->numeric(1, 1)[0] == -0.01f);
+  CHECK(t->numeric(1, 2)[0] == 655.36f);
 }
 
 TEST_CASE("Dataset stream: a Parquet file streamed reads as it loads", "[dataset][stream]")
@@ -2560,6 +2686,107 @@ TEST_CASE("Dataset stream: a row range plays its rows only", "[dataset][stream][
     CHECK(played[k].first == 1000 + k);
     CHECK(played[k].second == k * samplesPerRow);
   }
+}
+
+// A seek in a table played from its file, to rows that are not loaded: the
+// row playing there is sent as soon as its chunk is, not when the next row is
+// due, which can be long after for sparse rows.
+TEST_CASE(
+    "Dataset stream: after a jump the row playing is sent once it is read",
+    "[dataset][stream][jump]")
+{
+  QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-stream-XXXXXX")};
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath(QStringLiteral("sparse.csv"));
+  {
+    // A row per minute
+    std::ofstream f{path.toStdString(), std::ios::binary};
+    f << "time,x,n\n";
+    for(int r = 0; r < 5000; r++)
+      f << int64_t(r) * 60'000 << ',' << r << ".5," << r << '\n';
+  }
+  CSVReader reader;
+  Progress p;
+  QString error;
+  auto s = reader.openStream(path, csvRecipe(), p, error);
+  INFO(error.toStdString());
+  REQUIRE(s);
+  const auto timing = GENERATE(Timing::Internal, Timing::FollowsParent);
+  auto w = StreamWindow::create(s, 256);
+  const std::vector<NodeOutput> outs{{NodeOutput::Column, 0}, {NodeOutput::Column, 1}};
+  auto n = std::make_shared<dataset_node>(
+      nullptr, outs, timing, RowRange{}, NodeParams{}, 1.f, false, bufferSize, w);
+  Fixture f;
+  REQUIRE(waitForRow(*w, 0, 10000));
+  Fixture::clear(*n);
+  f.run(*n, Fixture::tick(0, bufferSize));
+  REQUIRE(Fixture::out(*n, 1).size() == 1);
+
+  // The middle of the minute of row 3000
+  int64_t at = (3000 * 60 + 30) * int64_t(sampleRate);
+  std::vector<int> sent;
+  for(int k = 0; k < 400 && sent.empty(); k++, at += bufferSize)
+  {
+    Fixture::clear(*n);
+    f.run(*n, Fixture::tick(at, at + bufferSize));
+    for(const auto& v : Fixture::out(*n, 1))
+      sent.push_back(ossia::convert<int>(v.value));
+    QThread::msleep(2);
+  }
+  REQUIRE(sent.size() == 1);
+  CHECK(sent[0] == 3000);
+  // Once
+  for(int k = 0; k < 20; k++, at += bufferSize)
+  {
+    Fixture::clear(*n);
+    f.run(*n, Fixture::tick(at, at + bufferSize));
+    CHECK(Fixture::out(*n, 1).empty());
+  }
+}
+
+// The rows a play starts with are read before it starts, also when the range
+// was changed after the file was read.
+TEST_CASE(
+    "Dataset stream: the rows a changed range starts with are read before play",
+    "[dataset][stream][app][range]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir{scratchDir() + QStringLiteral("/dataset-stream-XXXXXX")};
+    REQUIRE(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("medium.csv"));
+    constexpr int64_t rows = 3'200'000;
+    writeCsv(path, rows);
+    auto& settings = ctx.settings<Dataset::Settings::Model>();
+    const int budget = settings.getMemoryBudget();
+    settings.setMemoryBudget(1);
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = dynamic_cast<ProcessModel*>(score::test::add_process(
+        *doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+    REQUIRE(proc);
+    proc->setRecipe(csvRecipe());
+    proc->setSource(path);
+    REQUIRE(waitFor([&] { return proc->status() == ProcessModel::Status::Ready; }));
+    REQUIRE(proc->stream());
+
+    // All the chunks around the first row, then one more for the new range:
+    // the file is longer than the window
+    auto window = proc->preparedWindow();
+    REQUIRE(window);
+    REQUIRE(waitFor([&] { return window->fills() >= 4; }));
+    constexpr int64_t first = 3'100'000;
+    proc->setRange({first, -1});
+    CHECK(waitFor([&] { return window->fills() >= 5; }));
+
+    auto n = Executor::makeNode(*proc, bufferSize);
+    Fixture f;
+    Fixture::clear(*n);
+    f.run(*n, Fixture::tick(0, bufferSize));
+    CHECK(n->misses() == 0);
+    REQUIRE(!Fixture::out(*n, 1).empty());
+    CHECK(ossia::convert<int>(Fixture::out(*n, 1)[0].value) == bOf(first));
+    settings.setMemoryBudget(budget);
+  });
 }
 
 #if defined(SCORE_DATASET_PARQUET)

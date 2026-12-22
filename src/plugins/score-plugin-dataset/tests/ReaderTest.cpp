@@ -2462,6 +2462,216 @@ TEST_CASE("Integers float32 does not hold are kept exactly", "[dataset][table][e
   CHECK(exactValue(missingInteger, ossia::val_type::INT) == ossia::value{});
 }
 
+TEST_CASE("CSV times with a decimal comma", "[dataset][csv][time]")
+{
+  Recipe r;
+  r.delimiter = ';';
+  r.timeColumn = 0;
+  r.timeUnit = TimeUnit::Seconds;
+  const std::string_view text = "t;x\n0;1\n0,5;2\n1;3\n1,5;4\n";
+  auto t = csv(text, r);
+  REQUIRE(t->rows == 4);
+  CHECK(t->time[1] == 500'000'000);
+  CHECK(t->time[3] == 1'500'000'000);
+  CHECK(num(*t, 0, 1) == 2.f);
+
+  // The same file streamed, and its span
+  QTemporaryDir dir;
+  const auto path = writeFile(dir, "comma.csv", text);
+  Progress p;
+  QString e;
+  auto s = CSVReader{}.openStream(path, r, p, e);
+  INFO(e.toStdString());
+  REQUIRE(s);
+  REQUIRE(s->schema.rows == 4);
+  CHECK(s->schema.time.get() == t->time.get());
+  Table out;
+  REQUIRE(s->source->read(0, 4, out, e));
+  CHECK(num(out, 0, 1) == 2.f);
+  CHECK(num(out, 0, 3) == 4.f);
+  CHECK(CSVReader{}.timeSpan(path, r) == std::optional<int64_t>{1'500'000'000});
+
+  // Named and suggested as the time
+  auto probe = CSVReader::probeData("t;x\n0,0;1\n0,1;2\n", e);
+  REQUIRE(probe);
+  CHECK(probe->suggested.timeColumn == 0);
+
+  // Separated by commas, "0,5" cannot be one cell: a quoted one is no number
+  Recipe comma;
+  comma.delimiter = ',';
+  comma.timeColumn = 0;
+  comma.timeUnit = TimeUnit::Seconds;
+  CHECK(csv("t,x\n0,1\n\"0,5\",2\n1,3\n", comma)->rows == 2);
+}
+
+TEST_CASE("CSV without a header: decimal commas and dates are data", "[dataset][csv]")
+{
+  for(std::string_view s :
+      {"1,5;2,5\n3,5;4,5\n", "2024-01-01,1.0\n2024-01-02,2.0\n"})
+  {
+    CAPTURE(s);
+    QString e;
+    auto p = CSVReader::probeData(s, e);
+    REQUIRE(p);
+    CHECK(!p->suggested.header);
+    CHECK(csv(s, p->suggested)->rows == 2);
+  }
+  // Years, as the names of columns, stay data; words are names
+  QString e;
+  auto p = CSVReader::probeData("date,x\n2024-01-01,1.0\n", e);
+  REQUIRE(p);
+  CHECK(p->suggested.header);
+}
+
+TEST_CASE("CSV probe of a file: a row the window cuts is left out", "[dataset][csv]")
+{
+  QTemporaryDir dir;
+  QString e;
+  SECTION("A quoted cell cut is not an unclosed quote")
+  {
+    std::string s = "n,b\n";
+    for(int i = 0; i < 100; i++)
+      s += std::to_string(i) + ",\"" + std::string(2000, 'x') + "\"\n";
+    const auto path = writeFile(dir, "long.csv", s);
+    auto p = CSVReader{}.probe(path, e);
+    REQUIRE(p);
+    CHECK(p->malformed.count == 0);
+    CHECK(p->preview.back().back().size() == 2000);
+    auto again = CSVReader{}.reprobe(path, p->suggested, e);
+    REQUIRE(again);
+    CHECK(again->malformed.count == 0);
+  }
+  SECTION("A number cut does not make its column text")
+  {
+    std::string s = "a,b\n";
+    while(s.size() < 200'000)
+    {
+      std::string pad(2000, 'x');
+      // The window ends after the "-"
+      if(s.size() < 65536 && s.size() + pad.size() + 6 > 65536)
+        pad.assign(65536 - s.size() - 2, 'x');
+      s += pad + ",-1.5\n";
+    }
+    REQUIRE(s[65535] == '-');
+    auto p = CSVReader{}.probe(writeFile(dir, "cut.csv", s), e);
+    REQUIRE(p);
+    CHECK(p->types[1] == ossia::val_type::FLOAT);
+  }
+  SECTION("A file of one row larger than the window is shown")
+  {
+    auto p = CSVReader{}.probe(
+        writeFile(dir, "one.csv", "a,b\n" + std::string(100'000, 'x') + ",1\n"), e);
+    CHECK(p);
+  }
+}
+
+TEST_CASE("A streamed CSV with a row limit reads its rows only", "[dataset][csv]")
+{
+  QTemporaryDir dir;
+  std::string s = "t,x\n";
+  for(int i = 0; i < 200'000; i++)
+    s += std::to_string(i) + ",1\n";
+  const auto path = writeFile(dir, "limit.csv", s);
+  Recipe r;
+  r.timeColumn = 0;
+  r.maxRows = 10;
+  Progress p;
+  QString e;
+  auto st = CSVReader{}.openStream(path, r, p, e);
+  REQUIRE(st);
+  REQUIRE(st->schema.rows == 10);
+  // Cut far past the last row used
+  QFile f{path};
+  REQUIRE(f.resize(500'000));
+  Table out;
+  CHECK(st->source->read(0, 10, out, e));
+  CHECK(num(out, 0, 9) == 1.f);
+}
+
+TEST_CASE("A streamed CSV counts its malformed records", "[dataset][csv]")
+{
+  QTemporaryDir dir;
+  // Past the rows the number of columns is taken from
+  std::string text = "a,b\n";
+  for(int i = 0; i < 100; i++)
+    text += "1,2\n";
+  const auto path = writeFile(dir, "bad.csv", text + "3,4,5\n6,7\n8,\"open\n9,1\n");
+  Recipe r;
+  Progress p;
+  QString e;
+  auto whole = CSVReader{}.read(path, r, p, e);
+  REQUIRE(whole);
+  REQUIRE(whole->malformed.count == 2);
+  auto s = CSVReader{}.openStream(path, r, p, e);
+  REQUIRE(s);
+  CHECK(s->schema.malformed == whole->malformed);
+}
+
+TEST_CASE("JSON: lists of one number keep their fraction", "[dataset][json]")
+{
+  for(std::string_view s : {R"([{"v":[1.5]},{"v":[2.5]}])", R"({"v":[[1.5],[2.5]]})"})
+  {
+    CAPTURE(s);
+    auto t = json(s);
+    CHECK(t->columns[0].type == ossia::val_type::FLOAT);
+    CHECK(t->value(0, 0) == ossia::value{1.5f});
+    CHECK(t->value(0, 1) == ossia::value{2.5f});
+  }
+  // Past int32: the float
+  CHECK(json(R"([{"v":[3e9]},{"v":[-3e9]}])")->value(0, 0) == ossia::value{3e9f});
+}
+
+TEST_CASE("JSON: a wide list and many rows without it are refused", "[dataset][json]")
+{
+  // 200 KB of text that would take 40 000 × 40 000 floats, 6 GB
+  std::string s = R"([{"v":[0)";
+  for(int i = 1; i < 40'000; i++)
+    s += ",0";
+  s += "]}";
+  for(int i = 0; i < 40'000; i++)
+    s += ",{}";
+  s += "]";
+  Progress p;
+  QString e;
+  CHECK(!JSONDataReader::readData(s, {}, p, e));
+  CHECK(!e.isEmpty());
+}
+
+TEST_CASE("NPY: a row without a time is left out of the stream too", "[dataset][npy]")
+{
+  QTemporaryDir dir;
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const auto path = writeFile(
+      dir, "nan.npy",
+      npy("<f8", "(4, 2)", bytes<double>({0., 1., 1., 2., nan, 3., 3., 4.})));
+  for(auto order : {RowOrder::Sorted, RowOrder::AsStored})
+  {
+    Recipe r;
+    r.timeColumn = 0;
+    r.order = order;
+    Progress p;
+    QString e;
+    auto t = NPYReader{}.read(path, r, p, e);
+    REQUIRE(t);
+    REQUIRE(t->rows == 3);
+    auto s = NPYReader{}.openStream(path, r, p, e);
+    // Not streamed: at least for its true reason, which reading it in the
+    // order of the file does not change
+    if(!s)
+      CHECK(e.contains("time"));
+    CHECK(e != rowsNotInTimeOrder());
+  }
+}
+
+TEST_CASE("A column name is not cut inside a character", "[dataset]")
+{
+  // The 32nd byte is the first of a two-byte character
+  const auto s = sanitizeColumnName(
+      "Temp\xC3\xA9rature ext\xC3\xA9rieure mesur\xC3\xA9\xC3\xA9\xC3\xA9", 0);
+  CHECK(s.size() <= 32);
+  CHECK(!QString::fromStdString(s).contains(QChar(0xFFFD)));
+}
+
 // A quoted field of 24 MB, its quotes doubled, in a file of two rows: past a
 // budget of 16 MiB the record is refused before its text is copied; under
 // the default budget it is read.
