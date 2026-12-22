@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
+#include <utility>
 
 namespace Threedim
 {
@@ -24,42 +26,57 @@ QString tr(const char* s)
   return QCoreApplication::translate("Threedim::CalibrationPlan", s);
 }
 
+std::vector<int> everyOutput(const Gfx::WindowSettings& ws)
+{
+  std::vector<int> all(ws.outputs.size());
+  std::iota(all.begin(), all.end(), 0);
+  return all;
+}
 }
 
 CalibrationPlan planCalibration(
-    const Gfx::WindowSettings& ws, const QString& base, int minStripe, int phaseSteps)
+    const Gfx::WindowSettings& ws, const QString& base, const std::vector<int>& outputs,
+    int minStripe, int phaseSteps)
 {
+  constexpr std::size_t maxProjectors = 16;
   CalibrationPlan p;
-  const auto& outs = ws.outputs;
-  if(ws.mode != Gfx::WindowMode::MultiWindow || outs.empty())
+  if(ws.mode == Gfx::WindowMode::MultiWindow)
+    for(int i : outputs)
+      if(i >= 0 && i < (int)ws.outputs.size())
+        p.outputs.push_back(i);
+  if(p.outputs.empty())
   {
     p.warnings.push_back(tr("the device is not a multi-window device with outputs"));
     return p;
   }
-  p.projectors = std::min<int>(int(outs.size()), 16);
-  if(outs.size() > 16)
-    p.warnings.push_back(
-        tr("Structured Light Calibration takes 16 projectors: outputs 17 and "
-                    "later are left out"));
-  p.projectorSize = outs[0].windowSize;
-  const QString setBase = Gfx::calibrationSetBase(base);
-  for(int k = 0; k < p.projectors; k++)
+  if(p.outputs.size() > maxProjectors)
   {
-    const auto& o = outs[k];
-    p.names.push_back(Gfx::calibrationSetName(setBase, k));
+    p.warnings.push_back(
+        tr("a run takes 16 projectors: output %1 and the later ones are left out")
+            .arg(p.outputs[maxProjectors] + 1));
+    p.outputs.resize(maxProjectors);
+  }
+  p.projectors = int(p.outputs.size());
+  const int first = p.outputs[0];
+  p.projectorSize = ws.outputs[first].windowSize;
+  const QString setBase = Gfx::calibrationSetBase(base);
+  for(int i : p.outputs)
+  {
+    const auto& o = ws.outputs[i];
+    p.names.push_back(Gfx::calibrationSetName(setBase, i));
     if(o.windowSize != p.projectorSize && p.error.isEmpty())
-      p.error = tr("output %1 is %2x%3 and output 1 %4x%5: the patterns of a run have one "
+      p.error = tr("output %1 is %2x%3 and output %4 %5x%6: the patterns of a run have one "
                    "size, calibrate them in separate runs (Outputs)")
-                    .arg(k + 1)
+                    .arg(i + 1)
                     .arg(o.windowSize.width())
                     .arg(o.windowSize.height())
+                    .arg(first + 1)
                     .arg(p.projectorSize.width())
                     .arg(p.projectorSize.height());
     if(o.rotation != 0 || o.mirrorX || o.mirrorY)
-      p.warnings.push_back(
-          tr("output %1 is rotated or mirrored: the calibration is in the "
-                      "rotated pixels")
-              .arg(k + 1));
+      p.warnings.push_back(tr("output %1 is rotated or mirrored: turned off when a warp or "
+                              "points map is assigned to it, which already includes it")
+                               .arg(i + 1));
   }
   auto seq = sl::GraySequence::make(
       std::max(1, p.projectorSize.width()), std::max(1, p.projectorSize.height()),
@@ -68,6 +85,12 @@ CalibrationPlan planCalibration(
     seq.enablePhase(phaseSteps, 0, 2.2f);
   p.patternsPerProjector = seq.count();
   return p;
+}
+
+CalibrationPlan planCalibration(
+    const Gfx::WindowSettings& ws, const QString& base, int minStripe, int phaseSteps)
+{
+  return planCalibration(ws, base, everyOutput(ws), minStripe, phaseSteps);
 }
 
 std::vector<int> parseOutputSelection(const QString& text, int count)
@@ -94,77 +117,11 @@ std::vector<int> parseOutputSelection(const QString& text, int count)
   return out;
 }
 
-CalibrationPlan planCalibration(
-    const Gfx::WindowSettings& ws, const QString& base, const std::vector<int>& outputs,
-    int minStripe, int phaseSteps)
-{
-  auto sub = ws;
-  sub.outputs.clear();
-  for(int i : outputs)
-    if(i >= 0 && i < (int)ws.outputs.size())
-      sub.outputs.push_back(ws.outputs[i]);
-  auto p = planCalibration(sub, base, minStripe, phaseSteps);
-  const QString setBase = Gfx::calibrationSetBase(base);
-  p.outputs.clear();
-  for(int k = 0; k < p.projectors && k < (int)outputs.size(); k++)
-  {
-    p.outputs.push_back(outputs[k]);
-    if(k < p.names.size())
-      p.names[k] = Gfx::calibrationSetName(setBase, outputs[k]);
-  }
-  static const QRegularExpression first{QStringLiteral("^output (\\d+)")};
-  auto device = [&](QString w) {
-    const auto m = first.match(w);
-    if(!m.hasMatch())
-      return w;
-    const int k = m.captured(1).toInt() - 1;
-    const int out = k >= 0 && k < (int)outputs.size() ? outputs[k] + 1 : k + 1;
-    return w.replace(m.capturedStart(1), m.capturedLength(1), QString::number(out));
-  };
-  for(auto& w : p.warnings)
-    w = device(w);
-  if(!p.error.isEmpty())
-  {
-    static const QRegularExpression one{QStringLiteral("and output 1 ")};
-    p.error = device(p.error).replace(
-        one, QStringLiteral("and output %1 ").arg(outputs.empty() ? 1 : outputs[0] + 1));
-  }
-  return p;
-}
-
 Gfx::WindowSettings assignCalibrations(
     Gfx::WindowSettings ws, const QStringList& names, qint64 sinceMs, QStringList* notes)
 {
-  for(int k = 0; k < (int)ws.outputs.size() && k < names.size(); k++)
-  {
-    auto& o = ws.outputs[k];
-    if(notes)
-    {
-      QStringList off;
-      if(o.blendLeft.width > 0.f || o.blendRight.width > 0.f || o.blendTop.width > 0.f
-         || o.blendBottom.width > 0.f)
-        off.push_back(tr("edge blends"));
-      if(!o.cornerWarp.isIdentity())
-        off.push_back(tr("corner pin"));
-      if(!off.isEmpty())
-        notes->push_back(tr("output %1: %2 turned off, the calibration replaces them")
-                             .arg(k + 1)
-                             .arg(off.join(QStringLiteral(", "))));
-    }
-    o.blendLeft = o.blendRight = o.blendTop = o.blendBottom = {};
-    o.cornerWarp = {};
-    o.maps = {};
-    Gfx::applyCalibration(o.maps, names[k] + QStringLiteral(".json"));
-    for(const auto& slot : Gfx::calibrationFileSlots())
-    {
-      QString& f = o.maps.*slot.member;
-      if(const QFileInfo fi{f};
-         !f.isEmpty() && fi.lastModified().toMSecsSinceEpoch() + 1000 < sinceMs)
-        f.clear();
-    }
-    o.color.linearBlend = true;
-  }
-  return ws;
+  const auto outputs = everyOutput(ws);
+  return assignCalibrations(std::move(ws), names, sinceMs, outputs, notes);
 }
 
 Gfx::WindowSettings assignCalibrations(
@@ -176,20 +133,65 @@ Gfx::WindowSettings assignCalibrations(
     const int i = outputs[k];
     if(i < 0 || i >= (int)ws.outputs.size())
       continue;
-    Gfx::WindowSettings one;
-    one.outputs = {ws.outputs[i]};
-    QStringList n;
-    one = assignCalibrations(std::move(one), QStringList{names[k]}, sinceMs, notes ? &n : nullptr);
-    for(auto& line : n)
-      notes->push_back(line.replace(QStringLiteral("output 1:"), QStringLiteral("output %1:").arg(i + 1)));
-    ws.outputs[i] = one.outputs[0];
+    auto& o = ws.outputs[i];
+    QStringList off;
+    if(o.blendLeft.width > 0.f || o.blendRight.width > 0.f || o.blendTop.width > 0.f
+       || o.blendBottom.width > 0.f)
+      off.push_back(tr("edge blends"));
+    if(!o.cornerWarp.isIdentity())
+      off.push_back(tr("corner pin"));
+    o.blendLeft = o.blendRight = o.blendTop = o.blendBottom = {};
+    o.cornerWarp = {};
+
+    const auto old = std::exchange(o.maps, {});
+    const QString oldBase = Gfx::calibrationBase(old.calibration);
+    Gfx::applyCalibration(o.maps, names[k] + QStringLiteral(".json"));
+    bool byHand = false;
+    for(const auto& slot : Gfx::calibrationFileSlots())
+    {
+      const QString& before = old.*slot.member;
+      QString& f = o.maps.*slot.member;
+      const bool users
+          = !before.isEmpty() && !Gfx::isCalibrationFileOf(before, oldBase, slot);
+      if(!slot.listed)
+      {
+        if(users)
+          f = before;
+        continue;
+      }
+      byHand |= users;
+      if(const QFileInfo fi{f};
+         !f.isEmpty() && fi.lastModified().toMSecsSinceEpoch() + 1000 < sinceMs)
+        f.clear();
+    }
+    if(byHand)
+      off.push_back(tr("maps set by hand"));
+    if(old.blendSpace != o.maps.blendSpace)
+      off.push_back(tr("blend space"));
+    // The patterns were shown without them: the warp or points map has them.
+    const bool points = !o.maps.points.isEmpty()
+                        && ws.canvas.projection == Gfx::CanvasProjection::Equirectangular;
+    if((!o.maps.warp.isEmpty() || points)
+       && (o.rotation != 0 || o.mirrorX || o.mirrorY))
+    {
+      off.push_back(tr("rotation and mirror"));
+      o.rotation = 0;
+      o.mirrorX = o.mirrorY = false;
+    }
+    o.color.linearBlend = true;
+    if(notes && !off.isEmpty())
+      notes->push_back(tr("output %1: %2 turned off, the calibration replaces them")
+                           .arg(i + 1)
+                           .arg(off.join(QStringLiteral(", "))));
   }
   return ws;
 }
 
 double estimateCaptureMs(const CalibrationPlan& plan, const CaptureTiming& t)
 {
-  const double frame = t.settleMs + std::max(1, t.framesToAverage) * t.cameraFrameMs;
+  const double frame = t.settleMs
+                       + (std::max(1, t.latencyFrames) - 1 + std::max(1, t.framesToAverage))
+                             * t.cameraFrameMs;
   double ms = 0.;
   for(int k = 0; k < plan.projectors; k++)
   {

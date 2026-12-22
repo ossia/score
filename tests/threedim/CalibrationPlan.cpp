@@ -95,7 +95,7 @@ TEST_CASE("The wizard assigns the calibration and keeps the colour", "[calibrati
   QStringList notes;
   const auto a = assignCalibrations(ws, {base, base + "_p1"}, 0, &notes);
   REQUIRE(notes.size() == 1);
-  CHECK(notes[0].startsWith("output 1: edge blends, corner pin turned off"));
+  CHECK(notes[0].startsWith("output 1: edge blends, corner pin, maps set by hand turned off"));
   CHECK(a.outputs[0].maps.calibration == base + ".json");
   CHECK(a.outputs[0].maps.alpha == base + ".alpha.pfm");
   CHECK(a.outputs[1].maps.alpha == base + "_p1.alpha.pfm");
@@ -132,6 +132,50 @@ TEST_CASE("The wizard assigns the calibration and keeps the colour", "[calibrati
   CHECK(partial.coverage[1] < 0.);
 }
 
+TEST_CASE("The wizard keeps the LUT, and the rotation only without a warp", "[calibrationwizard]")
+{
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString base = dir.filePath("hall");
+  auto touch = [&](const QString& name, const QByteArray& bytes) {
+    QFile f{dir.filePath(name)};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(bytes);
+  };
+  touch("hall.json", R"({"files": ["hall.warp.pfm"]})");
+  touch("hall.warp.pfm", "x");
+  touch("hall_p1.json", R"({"files": ["hall_p1.points.pfm"]})");
+  touch("hall_p1.points.pfm", "x");
+
+  Gfx::WindowSettings ws;
+  ws.mode = Gfx::WindowMode::MultiWindow;
+  ws.outputs = {output({0, 0, 0.5, 1}, {64, 64}), output({0.5, 0, 0.5, 1}, {64, 64})};
+  for(auto& o : ws.outputs)
+  {
+    o.rotation = 180;
+    o.mirrorX = true;
+    o.maps.lut = "/show/grade.cube";
+  }
+  ws.outputs[0].maps.blendSpace = Gfx::BlendMapSpace::Signal;
+  QStringList notes;
+  auto a = assignCalibrations(ws, {base, base + "_p1"}, 0, &notes);
+  CHECK(a.outputs[0].maps.lut == "/show/grade.cube");
+  CHECK(a.outputs[0].maps.blendSpace == Gfx::BlendMapSpace::Auto);
+  CHECK(a.outputs[0].rotation == 0);
+  CHECK_FALSE(a.outputs[0].mirrorX);
+  CHECK(a.outputs[1].rotation == 180);
+  CHECK(a.outputs[1].mirrorX);
+  REQUIRE(notes.size() == 1);
+  CHECK(notes[0].startsWith("output 1: blend space, rotation and mirror turned off"));
+
+  ws.canvas.projection = Gfx::CanvasProjection::Equirectangular;
+  a = assignCalibrations(ws, {base + "_p1"}, 0, {1}, &notes);
+  CHECK(a.outputs[1].rotation == 0);
+  CHECK(notes.back().startsWith("output 2: rotation and mirror"));
+
+  CHECK(planCalibration(ws, base, std::vector<int>{1}, 2, 4).warnings.join(' ').startsWith("output 2 is rotated"));
+}
+
 TEST_CASE("The wizard's capture estimate counts the photometric frames", "[calibrationwizard]")
 {
   Gfx::WindowSettings ws;
@@ -147,6 +191,9 @@ TEST_CASE("The wizard's capture estimate counts the photometric frames", "[calib
   t.cameraFrameMs = 50.;
   const double geometric = estimateCaptureMs(p, t);
   CHECK(geometric == 2 * p.patternsPerProjector * 500.);
+  t.latencyFrames = 3;
+  CHECK(estimateCaptureMs(p, t) == 2 * p.patternsPerProjector * 600.);
+  t.latencyFrames = 1;
 
   t.exposureSettleMs = 1500.;
   t.extraFrames = {160 + 24, 160};

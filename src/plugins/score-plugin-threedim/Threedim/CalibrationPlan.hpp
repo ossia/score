@@ -22,7 +22,7 @@ struct CalibrationPlan
   //! Why the plan cannot run (outputs of different sizes); empty when it can.
   QString error;
   //! The device output each projector of the plan is (names[k] belongs to
-  //! outputs[k]); empty means outputs 0, 1, ...
+  //! outputs[k]).
   std::vector<int> outputs;
 };
 
@@ -42,9 +42,10 @@ CalibrationPlan planCalibration(
 
 //! Output k of `ws` following calibration names[k], its edge blends and
 //! corner pin (made for the content without a calibration) off, blended in
-//! linear light; its colour gain, offset and gamma are kept. Files of a
-//! calibration older than `sinceMs` (ms since epoch) are left out. `notes`
-//! says what was turned off.
+//! linear light; its colour gain, offset, gamma and LUT are kept. With a warp or
+//! points map, which are per physical pixel, rotation and mirror are off too.
+//! Files of a calibration older than `sinceMs` (ms since epoch) are left out.
+//! `notes` says what was turned off.
 Gfx::WindowSettings assignCalibrations(
     Gfx::WindowSettings ws, const QStringList& names, qint64 sinceMs,
     QStringList* notes = nullptr);
@@ -60,6 +61,8 @@ struct CaptureTiming
   double settleMs{};
   double exposureSettleMs{};
   int framesToAverage{1};
+  //! CalibrationRun::Setup::latencyFrames.
+  int latencyFrames{1};
   double cameraFrameMs{1000. / 30.};
   std::vector<int> extraFrames;
   std::vector<int> exposureChanges;
