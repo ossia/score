@@ -287,8 +287,12 @@ void StructuredLightCalibration::drive(Shared& sh, double now)
   if(m_loadWanted)
   {
     m_loadWanted = false;
-    if(!inputs.load.value.empty() && !session.running())
-      session.load(QString::fromStdString(inputs.load.value));
+    if(sh.loaded != inputs.load.value)
+    {
+      sh.loaded = inputs.load.value;
+      if(!sh.loaded.empty())
+        session.load(QString::fromStdString(sh.loaded));
+    }
   }
   if(inputs.save)
   {

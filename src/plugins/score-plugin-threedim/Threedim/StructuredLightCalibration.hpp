@@ -220,6 +220,8 @@ public:
   {
     StructuredLightSession session;
     const void* driver{};
+    //! The Load file it read: a new renderer gets the same one again.
+    std::string loaded;
   };
   std::shared_ptr<Shared> node_state;
   bool drives_node{true};

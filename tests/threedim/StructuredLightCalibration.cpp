@@ -536,3 +536,38 @@ TEST_CASE("Structured light loads a calibration through its path", "[threedim][s
   CHECK(loaded->intrinsics == r.intrinsics);
   CHECK(obj.outputs.xyz3.texture.width == 4);
 }
+
+TEST_CASE("Structured light keeps its results when its renderer is created again", "[threedim][structuredlight][files]")
+{
+  QTemporaryDir dir;
+  StructuredLightCalibration::Result r;
+  r.ok = true;
+  r.width = 4;
+  r.height = 2;
+  r.xyz.assign(4 * 2 * 4, 1.f);
+  REQUIRE(StructuredLightCalibration::saveFile(dir.filePath("room"), r));
+
+  Bench b;
+  auto shared = std::make_shared<StructuredLightCalibration::Shared>();
+  StructuredLightCalibration obj{};
+  obj.node_state = shared;
+  configure(obj, b, StructuredLightCalibration::DepthCamera);
+  obj.inputs.load.value = dir.filePath("room.json").toStdString();
+  obj.inputs.load.update(obj);
+  run(obj, b);
+  REQUIRE(obj.outputs.done.value);
+  REQUIRE(obj.lastResult());
+  REQUIRE_FALSE(obj.lastResult()->fromFile);
+
+  obj.drives_node = false;
+  StructuredLightCalibration again{};
+  again.node_state = shared;
+  configure(again, b, StructuredLightCalibration::DepthCamera);
+  again.inputs.load.value = obj.inputs.load.value;
+  again.inputs.load.update(again);
+  again.tick(1e7);
+  again.tick(1e7 + 20.);
+  REQUIRE(again.lastResult());
+  CHECK_FALSE(again.lastResult()->fromFile);
+  CHECK(again.outputs.xyz.texture.width == PW);
+}
