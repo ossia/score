@@ -46,7 +46,8 @@ public:
       "doi:10.1109/TIP.2015.2478388), saved as name.comp.json for the Compensation of a "
       "multi-window output. The run waits for each pattern to reach the camera, stops "
       "with a status when no frame or a frozen one comes, and keeps the camera's "
-      "exposure manual until it ends. Pattern, Pattern 2... are each projector's "
+      "exposure manual until it ends: Abort a run before stopping the playback, or the "
+      "camera stays manual. Pattern, Pattern 2... are each projector's "
       "image, for hand wiring; the Projector calibration tool runs the same session "
       "on the outputs of a multi-window device.")
   halp_meta(uuid, "3f8c2a61-7d4e-4b19-9a05-c6e1d2b8f47a")
