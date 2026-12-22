@@ -372,6 +372,67 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "a vertex attribute that arrives with a later geometry is drawn",
+    "[gfx][l3][incremental][raster]")
+{
+  // Played without its producer, a compute shader that modifies a geometry
+  // publishes what it writes itself. The producer brought back adds a colour,
+  // which the shader forwards: the consumer, for which the colour is
+  // optional, went on drawing in white
+  // (points/superformula-points.score, deleted, played, undone).
+  const auto backend = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(backend));
+
+  Shot out;
+  bool ran = false, colourPublished = false;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int a = p.addCsf(corpus("csf-copyfrom-colour-source.cs"));
+    const int c = p.addCsf(corpus("csf-position-modifier.cs"));
+    const int r = p.addRaster(
+        corpus("raw-raster-optional-colour.vs"), corpus("raw-raster-optional-colour.fs"));
+    const int s0 = p.addSink({64, 64});
+    if(a < 0 || c < 0 || r < 0)
+    {
+      out.error = p.error();
+      return;
+    }
+    p.wire(p.geometryOut(c, 0), p.geometryIn(r, 0));
+    p.wire(p.imageOut(r, 0), p.sinkInput(s0));
+    if(!p.create(backend))
+    {
+      out.skipped = p.skipped();
+      out.skip_reason = p.skipReason();
+      out.error = p.error();
+      return;
+    }
+    p.render(4);
+    out.a = p.readback(s0);
+    p.addEdgeIncremental(
+        p.geometryOut(a, 0), p.geometryIn(c, 0), Process::CableType::ImmediateGlutton);
+    p.render(6);
+    out.b = p.readback(s0);
+    if(const auto& rn = p.isf(r)->renderedNodes; !rn.empty())
+      if(const auto& g = rn.begin()->second->geometry.meshes; g && !g->meshes.empty())
+        colourPublished = g->meshes[0].find(ossia::attribute_semantic::color0) != nullptr;
+    out.error = p.error();
+    ran = true;
+  });
+
+  if(out.skipped)
+    SKIP(out.skip_reason);
+  if(const char* why = compute_shader_skip_reason(backend))
+    SKIP(why);
+  INFO(out.error);
+  REQUIRE(out.error.empty());
+  REQUIRE(ran);
+  REQUIRE(out.a.valid());
+  CHECK(near(out.a.at(32, 32), {255, 255, 255, 255}, 6));
+  CHECK(colourPublished);
+  CHECK(solid_green(out.b));
+}
+
+TEST_CASE(
     "removing a geometry producer mid-render leaves the consumer alive",
     "[gfx][l3][incremental][removal][raster]")
 {

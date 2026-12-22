@@ -237,6 +237,12 @@ public:
 
   std::atomic_int64_t dirtyGeometryIndex{-1};
 
+  //! Hash of what a pipeline takes from the mesh: vertex layout, attribute
+  //! semantics, topology, culling. The same mesh object is filled again when
+  //! its producer publishes another geometry: a pipeline made for another
+  //! value than this one does not fit it.
+  std::size_t pipelineLayout{};
+
   bool hasGeometryChanged(int64_t& renderer) const noexcept
   {
     int64_t res = dirtyGeometryIndex.load(std::memory_order_acquire);

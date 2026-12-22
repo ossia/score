@@ -3164,6 +3164,7 @@ void RenderedRawRasterPipelineNode::initState(
     {
       std::tie(m_mesh, m_meshbufs)
           = renderer.acquireMesh(drawGeometry(), res, m_mesh, m_meshbufs);
+      m_pipelineLayout = m_mesh->pipelineLayout;
       applyMeshCaps(
           m_meshbufs, renderer.state, n.descriptor().multiview_count,
           m_drawBindsTextures);
@@ -4508,8 +4509,8 @@ void RenderedRawRasterPipelineNode::update(
         }
       }
 
-      // Only recreate passes when the mesh object itself changed (different
-      // vertex layout / topology). When the same mesh is reused with updated
+      // Only recreate passes when the mesh object changed, or its vertex layout
+      // or topology did (below). When the same mesh is reused with updated
       // buffer contents (e.g. feedback ping-pong), the existing pipeline is
       // still valid — acquireMesh already updated the buffers in place.
       if(m_mesh != prevMesh || m_passes.empty())
@@ -4555,6 +4556,10 @@ void RenderedRawRasterPipelineNode::update(
   {
     mustRecreatePasses = true;
   }
+  // Another geometry in the same mesh object, or one that another consumer of
+  // the mesh was the first to load.
+  if(m_mesh && std::exchange(m_pipelineLayout, m_mesh->pipelineLayout) != m_mesh->pipelineLayout)
+    mustRecreatePasses = true;
   if(std::exchange(m_auxSamplerChanged, false))
     mustRecreatePasses = true;
   // OUTPUTS.WIDTH / HEIGHT may read inputs: the target follows them.

@@ -159,6 +159,8 @@ private:
   ossia::small_flat_map<Edge*, QRhiSampler*, 4> m_blitSamplersByEdge;
 
   int64_t meshChangedIndex{-1};
+  //! Mesh::pipelineLayout the passes were made for.
+  std::size_t m_pipelineLayout{};
   const Mesh* m_mesh{};
   const Mesh* currentMesh() const noexcept override { return m_mesh; }
   MeshBuffers m_meshbufs;
