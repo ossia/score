@@ -73,6 +73,8 @@ public:
     std::string name;
     ossia::scene_transform local_transform;
     int parent_index{-1};
+    // KHR_node_visibility: false hides the node and everything under it.
+    bool visible{true};
     std::vector<ScenePart> parts;
     std::shared_ptr<ossia::light_component> light;
     std::shared_ptr<ossia::camera_component> camera;
