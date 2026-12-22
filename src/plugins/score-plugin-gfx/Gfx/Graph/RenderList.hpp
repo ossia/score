@@ -256,8 +256,9 @@ public:
    *
    * What the node's renderer exposes for the port, else the target it renders
    * into for one of its edges, one it renders alone into if there is one.
-   * Null when there is none to sample. A native tap reads only the texture
-   * the renderer exposes: a target is the consumer's size, not the node's.
+   * Null when there is none to sample. A native tap reads only the node's own
+   * texture (NodeRenderer::ownTextureForOutput): a target is the consumer's
+   * size, not the node's.
    */
   QRhiTexture* previewSource(const Node& node, int port, bool native = false) const noexcept;
 

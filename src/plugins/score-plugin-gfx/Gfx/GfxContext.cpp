@@ -539,7 +539,7 @@ void GfxContext::updatePreviews()
     {
       // Read where its own texture is: on the hub when nothing else renders
       // it, else by the output that renders it once the producer publishes
-      // one there (outputGrabbedBySink)
+      // one there (ownTextureWanted)
       stopPreviewFallback(p);
       if(!renderedLive && joinPreviewHub(p))
         p.tap->active = true;

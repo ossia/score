@@ -1658,10 +1658,10 @@ RenderList::previewSource(const Node& node, int port, bool native) const noexcep
   auto rn = node.renderedNodes.find(const_cast<RenderList*>(this));
   if(rn == node.renderedNodes.end() || !rn->second)
     return nullptr;
+  if(native)
+    return rn->second->ownTextureForOutput(out);
   if(auto* tex = rn->second->textureForOutput(out))
     return tex;
-  if(native)
-    return nullptr;
 
   // A target the node renders into alone shows only it; one it shares with
   // other cables into the same inlet shows what that inlet receives

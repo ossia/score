@@ -38,8 +38,8 @@ struct FloatSourceNode final : score::gfx::ProcessNode
   {
     //! Whoever reads it
     Always,
-    //! Like the video node: only for a sink that grabs it (outputGrabbedBySink),
-    //! otherwise it would draw into the consumer's target
+    //! Like the video node: to a sink that grabs it (outputGrabbedBySink) or
+    //! to a capture, otherwise it would draw into the consumer's target
     GrabOnly,
     //! Never: it only draws into its consumers' targets
     Never
@@ -101,6 +101,11 @@ struct FloatSourceNode final : score::gfx::ProcessNode
           default:
             return nullptr;
         }
+      }
+      QRhiTexture* ownTextureForOutput(const score::gfx::Port& p) override
+      {
+        const bool own = static_cast<const FloatSourceNode&>(node).publish != Never;
+        return own && score::gfx::ownTextureWanted(p) ? m_tex : nullptr;
       }
       void removeOutputPass(score::gfx::RenderList&, score::gfx::Edge&) override { }
       void release(score::gfx::RenderList&) override

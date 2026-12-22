@@ -1,5 +1,6 @@
 #include <Gfx/Graph/Node.hpp>
 #include <Gfx/Graph/NodeRenderer.hpp>
+#include <Gfx/Graph/OutputNode.hpp>
 #include <Gfx/Graph/PreviewTap.hpp>
 #include <Gfx/Graph/RenderList.hpp>
 
@@ -17,7 +18,19 @@ bool outputGrabbedBySink(const Port& output) noexcept
 {
   for(const Edge* e : output.edges)
     if(e && e->sink && (e->sink->flags & Flag::GrabsFromSource) == Flag::GrabsFromSource)
-      return true;
+    {
+      // The capture inputs of the preview hub read through their tap
+      const auto* out = dynamic_cast<const OutputNode*>(e->sink->node);
+      if(!out || !out->previewHub)
+        return true;
+    }
+  return false;
+}
+
+bool ownTextureWanted(const Port& output) noexcept
+{
+  if(outputGrabbedBySink(output))
+    return true;
   if(const Node* n = output.node; n && !n->previewTaps.empty())
   {
     const auto it = std::find(n->output.begin(), n->output.end(), &output);

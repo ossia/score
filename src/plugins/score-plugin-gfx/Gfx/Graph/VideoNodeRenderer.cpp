@@ -28,7 +28,7 @@ void VideoOwnTexture::update(
     std::span<const Sampler> samplers)
 {
   const QSize size{format.width, format.height};
-  if(!outputGrabbedBySink(output) || size.isEmpty() || !vertex.isValid()
+  if(!ownTextureWanted(output) || size.isEmpty() || !vertex.isValid()
      || !fragment.isValid())
   {
     release();
@@ -380,6 +380,11 @@ void VideoNodeRenderer::runInitialPasses(
 }
 
 QRhiTexture* VideoNodeRenderer::textureForOutput(const Port& output)
+{
+  return outputGrabbedBySink(output) ? m_ownTexture.texture() : nullptr;
+}
+
+QRhiTexture* VideoNodeRenderer::ownTextureForOutput(const Port& output)
 {
   return m_ownTexture.texture();
 }

@@ -26,6 +26,12 @@ public:
   //! downstream-provided render target.
   virtual QRhiTexture* textureForOutput(const Port& output);
 
+  //! The texture holding what the port produces at the producer's own size,
+  //! for who asks for it with ownTextureWanted(): textureForOutput, or one it
+  //! does not hand out there because the cabled inputs would read it instead
+  //! of their render target. Null while there is none, or nothing in it yet.
+  virtual QRhiTexture* ownTextureForOutput(const Port& output);
+
   //! Updates the sampler texture for an input port.
   //! Called when the upstream texture may have changed (edge add, RT recreation).
   //! If the port has SamplableDepth and depthTex is non-null, the depth

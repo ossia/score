@@ -261,10 +261,15 @@ struct SCORE_PLUGIN_GFX_EXPORT Edge
 
 //! Whether an input cabled to `output` samples the producer's own texture
 //! (GrabsFromSource: a STATIC image, a cubemap, a volume) instead of having it
-//! drawn into a render target, or a native preview tap (Gfx::TextureCapture)
-//! is on it. Producers that only draw into their consumers' targets publish a
-//! texture of their own for those.
+//! drawn into a render target. Producers that only draw into their consumers'
+//! targets publish a texture of their own for those, which the other inputs
+//! cabled to the port may then read too (NodeRenderer::textureForOutput).
 SCORE_PLUGIN_GFX_EXPORT bool outputGrabbedBySink(const Port& output) noexcept;
+
+//! Whether something reads `output` through NodeRenderer::ownTextureForOutput:
+//! an input it is grabbed by, or a native preview tap (Gfx::TextureCapture),
+//! which the cabled inputs must not notice.
+SCORE_PLUGIN_GFX_EXPORT bool ownTextureWanted(const Port& output) noexcept;
 
 /**
  * @brief Useful abstraction for storing a graphics pipeline and associated resource bindings.
