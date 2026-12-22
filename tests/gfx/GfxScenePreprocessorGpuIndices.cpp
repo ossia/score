@@ -65,7 +65,7 @@ ossia::scene_payload meshPayload(ossia::mesh_primitive prim)
 }
 
 std::shared_ptr<ossia::scene_state>
-makeState(QRhiBuffer* gpu, int64_t gpuBytes, ossia::index_format fmt)
+makeState(QRhiBuffer* gpu, int64_t gpuBytes, ossia::index_format fmt, bool crowded)
 {
   // A: CPU, not indexed.
   ossia::mesh_primitive a;
@@ -112,6 +112,31 @@ makeState(QRhiBuffer* gpu, int64_t gpuBytes, ossia::index_format fmt)
   auto children = std::make_shared<std::vector<ossia::scene_payload>>();
   children->push_back(meshPayload(std::move(a)));
   children->push_back(meshPayload(std::move(b)));
+  // Meshes that draw nothing, with more indices than the arena starts with:
+  // its index buffer is replaced after B got its slab and before its indices
+  // are copied there.
+  for(uint32_t k = 0; crowded && k < 2; k++)
+  {
+    ossia::mesh_primitive c;
+    c.vertex_buffers.push_back(scene::cpu_buffer(
+        std::vector<float>(3 * 4), ossia::buffer_data::usage::vertex_buffer));
+    c.attributes.push_back(positionAttr());
+    auto ibo = std::make_shared<ossia::buffer_resource>();
+    auto zeros = std::make_shared<std::vector<uint32_t>>(4'500'000);
+    ossia::buffer_data bytes;
+    bytes.data = std::shared_ptr<const void>(zeros, zeros->data());
+    bytes.byte_size = int64_t(zeros->size() * sizeof(uint32_t));
+    bytes.usage_hint = ossia::buffer_data::usage::index_buffer;
+    ibo->resource = bytes;
+    ibo->dirty_index = 1;
+    c.index_buffer = std::move(ibo);
+    c.index_type = ossia::index_format::uint32;
+    c.index_count = uint32_t(zeros->size());
+    c.topology = ossia::primitive_topology::triangles;
+    c.vertex_count = 3;
+    c.stable_id = 0x1D0C0010u + k;
+    children->push_back(meshPayload(std::move(c)));
+  }
   auto root = std::make_shared<ossia::scene_node>();
   root->children = std::move(children);
   auto roots = std::make_shared<std::vector<ossia::scene_node_ptr>>();
@@ -127,9 +152,11 @@ makeState(QRhiBuffer* gpu, int64_t gpuBytes, ossia::index_format fmt)
 struct GpuIndexNode final : score::gfx::ProcessNode
 {
   ossia::index_format format{};
+  bool crowded{};
 
-  explicit GpuIndexNode(ossia::index_format f)
+  GpuIndexNode(ossia::index_format f, bool c)
       : format{f}
+      , crowded{c}
   {
     output.push_back(
         new score::gfx::Port{this, {}, score::gfx::Types::Scene, {}});
@@ -174,7 +201,7 @@ struct GpuIndexRenderer final : score::test::gfx::scene::SourceRenderer
     m_buf->setName("gpu_pos_and_indices");
     m_buf->create();
     res.uploadStaticBuffer(m_buf, data.data());
-    m_scene.state = makeState(m_buf, (int64_t)data.size(), self.format);
+    m_scene.state = makeState(m_buf, (int64_t)data.size(), self.format, self.crowded);
     m_initialized = true;
   }
 
@@ -204,6 +231,8 @@ TEST_CASE(
 {
   const auto api = GENERATE(from_range(platform_backends()));
   const auto fmt = GENERATE(ossia::index_format::uint16, ossia::index_format::uint32);
+  // With enough other indices for the arena's buffer to be replaced.
+  const bool crowded = GENERATE(false, true);
   // Widened: the compute pass Metal widens uint16 indices with, forced here.
   const bool widened = GENERATE(false, true);
   // Not a SKIP: one skipped generator value reports the whole case skipped,
@@ -216,6 +245,7 @@ TEST_CASE(
   CAPTURE(backend_name(api));
   CAPTURE(fmt == ossia::index_format::uint16 ? "uint16" : "uint32");
   CAPTURE(widened);
+  CAPTURE(crowded);
   score::gfx::forceGpuIndexWidening(widened);
   struct ResetWidening
   {
@@ -231,7 +261,7 @@ TEST_CASE(
 
   score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
     GfxPipeline p;
-    const int src = p.addNode(std::make_unique<GpuIndexNode>(fmt));
+    const int src = p.addNode(std::make_unique<GpuIndexNode>(fmt, crowded));
     const int flat
         = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
     const int raster = p.addRaster(
