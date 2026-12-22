@@ -1,6 +1,7 @@
 // This is an open source non-commercial project. Dear PVS-Studio, please check
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "MCUDevice.hpp"
+#include "MCUFader.hpp"
 
 #include <State/MessageListSerialization.hpp>
 
@@ -32,8 +33,10 @@
 
 #include <RemoteControl/RemoteControlProvider.hpp>
 
-#include <bitset>
+#include <array>
+#include <cmath>
 #include <memory>
+#include <stdexcept>
 // clang-format off
 #include <libremidi/libremidi.hpp>
 #include <libremidi/backends.hpp>
@@ -49,6 +52,17 @@ class mcu_protocol
     , public ossia::net::protocol_base
 {
 public:
+  using Protocol = libremidi::remote_control_protocol;
+  using Processor = libremidi::remote_control_client_processor;
+  using Device = Protocol::device_type;
+
+  static bool matchesModel(const libremidi::port_information& port, std::string_view model)
+  {
+    auto matches = [model](std::string_view name) { return name.find(model) != name.npos; };
+    return matches(port.device_name) || matches(port.port_name)
+           || matches(port.display_name) || matches(port.product);
+  }
+
   const score::DocumentContext& doc;
   mcu_protocol(
       const score::DocumentContext& doc,
@@ -58,8 +72,11 @@ public:
       : doc{doc}
       , m_rc{rc}
       , m_context{ctx}
+      , m_isBCF{matchesModel(ip, "BCF2000") || matchesModel(op, "BCF2000")}
+      , m_hasDisplay{!m_isBCF && !matchesModel(ip, "BCR2000") && !matchesModel(op, "BCR2000")}
   {
     using hint = Process::RemoteControlInterface::ControllerHint;
+    m_rings.fill(0xff); // first update must clear even an unassigned ring
     // Init the handles
     m_fader_handles = m_rc->registerControllerGroup((hint)(hint::Fader), 8);
     m_f_handles = m_rc->registerControllerGroup(hint::Button_Function, 8);
@@ -67,10 +84,6 @@ public:
     m_mute_handles = m_rc->registerControllerGroup(hint::Button_Mute, 8);
     m_solo_handles = m_rc->registerControllerGroup(hint::Button_Solo, 8);
     m_select_handles = m_rc->registerControllerGroup(hint::Button_Select, 8);
-    const bool is_behringer
-        = ip.device_name.find("BCF2000") != std::string::npos
-          || ip.device_name.find("BCR2000") != std::string::npos;
-
     libremidi::output_configuration out_conf{};
 
     m_output = std::make_shared<libremidi::midi_out>(out_conf, api);
@@ -86,101 +99,88 @@ public:
         }
       });
     },
-        .on_connected =
-            [this, is_behringer](libremidi::remote_control_protocol::device_type) {
-      if(!is_behringer)
-        QMetaObject::invokeMethod(this, [this] {
+        .on_connected = [this](Device type) {
+          m_rcp->impl.type = type;
+          // Some devices discard pre-handshake feedback, including LED rings.
+          for(int i = 0; i < Protocol::channel_count; ++i)
+            if(m_rings[i] != 0xff)
+              sendRing(i);
+          if(!m_hasDisplay)
+            return;
           if(m_lcd.find_first_not_of(' ') == std::string::npos)
             blank();
           else
             m_rcp->update_lcd(m_lcd);
-          QObject::connect(
-              m_rc.get(), &Process::RemoteControlInterface::transportChanged, this,
-              &mcu_protocol::on_transport_changed, Qt::UniqueConnection);
-        }, Qt::QueuedConnection);
-    },
-        .on_command =
-            [self = QPointer{this}](
-                libremidi::remote_control_protocol::mixer_command cmd, bool pressed) {
-      QMetaObject::invokeMethod(qApp, [self, cmd, pressed] {
-        if(self)
-          self->on_command(cmd, pressed);
-      });
-    },
-        .on_control =
-            [self = QPointer{this}](
-                libremidi::remote_control_protocol::mixer_control ctl, int v) {
-      QMetaObject::invokeMethod(qApp, [self, ctl, v] {
-        if(self)
-          self->on_control(ctl, v);
-      });
-    },
-        .on_fader = [self = QPointer{this}](
-                        libremidi::remote_control_protocol::fader f, uint16_t v) {
-      QMetaObject::invokeMethod(qApp, [self, f, v] {
-        if(self)
-          self->on_fader(f, v);
-      });
-    }};
-    m_rcp = std::make_shared<libremidi::remote_control_processor>(conf);
+        },
+        .on_command = [this](Protocol::mixer_command cmd, bool pressed) {
+          on_command(cmd, pressed);
+        },
+        .on_control = [this](Protocol::mixer_control ctl, int v) { on_control(ctl, v); },
+        .on_fader = [this](uint8_t channel, uint16_t v) { on_fader(channel, v); }};
+    m_rcp = std::make_unique<Processor>(std::move(conf));
 
     libremidi::input_configuration in_conf{};
-    in_conf.ignore_sysex = false;
-    in_conf.on_message
-        = [this](const libremidi::message& message) { m_rcp->on_midi(message); };
-    m_input = std::make_shared<libremidi::midi_in>(in_conf, api);
-
-    m_output->open_port(op);
-    m_input->open_port(ip);
+    in_conf.ignore_sysex = !m_hasDisplay && !m_isBCF;
+    // The processor and its handshake state belong to the GUI thread, as do
+    // discovery, the LCD buffer and the controls. Stop the input before teardown.
+    in_conf.on_message = [this](const libremidi::message& msg) {
+      QMetaObject::invokeMethod(
+          this, [this, msg] { m_rcp->on_midi(msg); }, Qt::QueuedConnection);
+    };
+    m_input = std::make_unique<libremidi::midi_in>(in_conf, api);
+    if(m_output->open_port(op) != stdx::error{} || m_input->open_port(ip) != stdx::error{})
+      throw std::runtime_error{"Cannot open MIDI control surface ports"};
 
     // Registration can publish a selection immediately. Deliver it once the
     // returned handles are installed, even if the handshake is still pending.
+    using Interface = Process::RemoteControlInterface;
+    if(m_hasDisplay)
+    {
+      QObject::connect(
+          m_rc.get(), &Interface::controlNameChanged, this,
+          &mcu_protocol::on_control_name_changed, Qt::QueuedConnection);
+      QObject::connect(
+          m_rc.get(), &Interface::transportChanged, this, &mcu_protocol::on_transport_changed);
+    }
+    // Displayless controllers still have motors and encoder rings.
     QObject::connect(
-        m_rc.get(), &Process::RemoteControlInterface::controlNameChanged, this,
-        &mcu_protocol::on_control_name_changed, Qt::QueuedConnection);
-    QObject::connect(
-        m_rc.get(), &Process::RemoteControlInterface::controlValueChanged, this,
+        m_rc.get(), &Interface::controlValueChanged, this,
         &mcu_protocol::on_control_value_changed, Qt::QueuedConnection);
+    QObject::connect(
+        m_rc.get(), &Interface::controlIndicatorChanged, this,
+        &mcu_protocol::on_indicator_changed, Qt::QueuedConnection);
     m_knob_handles
         = m_rc->registerControllerGroup((hint)(hint::Knob | hint::MapControls), 8);
 
-    start();
+    if(m_isBCF)
+    {
+      // The BCF2000 answers the Logic Control query even without an LCD.
+      // Don't gate input or feedback on it: other emulations may not answer.
+      m_rcp->impl.type = Device::logic_control;
+      m_rcp->device_query();
+    }
+    else if(m_hasDisplay)
+    {
+      // TouchMCU does not handshake. Keep feedback on MCU (0x14) unless a
+      // real surface confirms a different ID. Probe each variant only once.
+      m_rcp->device_query();
+      probe(300, Device::mackie_control_xt);
+      probe(600, Device::logic_control_xt);
+      probe(900, Device::logic_control);
+    }
   }
 
-  void start()
+  void probe(int delay, Device type)
   {
-    // Try more recent to more ancient protocol
-    m_rcp->impl.type = libremidi::remote_control_protocol::device_type::mackie_control;
-    m_rcp->start();
-    QTimer::singleShot(300, this, [this] {
-      if(m_rcp->current_state != m_rcp->connected)
-      {
-        m_rcp->impl.type
-            = libremidi::remote_control_protocol::device_type::logic_control_xt;
-        m_rcp->start();
-
-        QTimer::singleShot(300, this, [this] {
-          if(m_rcp->current_state != m_rcp->connected)
-          {
-            m_rcp->impl.type
-                = libremidi::remote_control_protocol::device_type::logic_control;
-            m_rcp->start();
-
-            // Start again as long as we aren't connected
-            QTimer::singleShot(300, this, [this] {
-              if(m_rcp->current_state != m_rcp->connected)
-              {
-                start();
-              }
-            });
-          }
-        });
-      }
+    QTimer::singleShot(delay, this, [this, type] {
+      if(m_rcp->current_state == Processor::waiting_for_query)
+        m_rcp->configuration.midi_out(Protocol{type}.device_query());
     });
   }
 
   ~mcu_protocol()
   {
+    m_input.reset();
     auto& remote_controls
         = score::AppContext().interfaces<Process::RemoteControlProviderList>();
 
@@ -234,6 +234,18 @@ public:
   void on_control_value_changed(
       Process::RemoteControlInterface::ControllerHandle index, const ossia::value& v)
   {
+    // Fader handles are separate from the process bank. No motor target is
+    // produced until a provider (e.g. the mixer) publishes one on that handle.
+    const int channel = ossia::index_in_container(m_fader_handles, index);
+    if(channel >= 0)
+    {
+      if(auto* value = v.target<float>())
+        if(auto target = m_faders[channel].feedback(*value))
+          m_rcp->fader(channel, *target);
+      return;
+    }
+    if(!m_hasDisplay)
+      return;
     const int idx = ossia::index_in_container(m_knob_handles, index);
     if(idx == -1)
       return;
@@ -243,8 +255,39 @@ public:
       display(idx * 7 + 56, v.valid() ? ossia::convert<std::string>(v) : std::string{});
   }
 
+  void sendRing(int idx)
+  {
+    m_rcp->vpot(idx, false, Protocol::led_ring_mode::mode_0, m_rings[idx]);
+  }
+
+  void on_indicator_changed(
+      Process::RemoteControlInterface::ControllerHandle handle, double value,
+      double low, double high)
+  {
+    const int idx = ossia::index_in_container(m_knob_handles, handle);
+    if(idx < 0)
+      return;
+    // Single LED: 1..11 is the arc, 0 turns the ring off.
+    uint8_t led = 0;
+    if(ossia::safe_isfinite(value) && ossia::safe_isfinite(low)
+       && ossia::safe_isfinite(high) && low < high)
+    {
+      const double fraction = (std::clamp(value, low, high) - low) / (high - low);
+      if(ossia::safe_isfinite(fraction))
+        led = 1 + std::lround(10. * fraction);
+    }
+    if(m_rings[idx] != led)
+    {
+      m_rings[idx] = led;
+      sendRing(idx);
+    }
+  }
+
   void on_transport_changed(ossia::time_value t, double b, double q, double s, double ss)
   {
+    if(m_lastTime == t.impl)
+      return;
+    m_lastTime = t.impl;
     const double one_hour_in_ms = 3600 * 1000;
     const double one_minute_in_ms = 60000;
     const double one_second_in_ms = 1000;
@@ -526,6 +569,8 @@ public:
         m_rc->right(act);
         break;
       case rcp::zoom: {
+        if(!pressed)
+          break;
         double zoom_amount = m_shift ? -0.5 : 0.5;
         if(m_control)
           zoom_amount /= 10.;
@@ -542,32 +587,19 @@ public:
         break;
 
       case rcp::fader_touched_0:
-        m_fader_grab.set(0, pressed);
-        break;
       case rcp::fader_touched_1:
-        m_fader_grab.set(1, pressed);
-        break;
       case rcp::fader_touched_2:
-        m_fader_grab.set(2, pressed);
-        break;
       case rcp::fader_touched_3:
-        m_fader_grab.set(3, pressed);
-        break;
       case rcp::fader_touched_4:
-        m_fader_grab.set(4, pressed);
-        break;
       case rcp::fader_touched_5:
-        m_fader_grab.set(5, pressed);
-        break;
       case rcp::fader_touched_6:
-        m_fader_grab.set(6, pressed);
-        break;
       case rcp::fader_touched_7:
-        m_fader_grab.set(7, pressed);
+      case rcp::fader_touched_master: {
+        const int channel = int(cmd) - int(rcp::fader_touched_0);
+        if(auto target = m_faders[channel].touch(pressed))
+          m_rcp->fader(channel, *target);
         break;
-      case rcp::fader_touched_master:
-        m_fader_grab.set(8, pressed);
-        break;
+      }
 
       case rcp::smpte_led:
         break;
@@ -642,52 +674,31 @@ public:
     }
   }
 
-  void on_fader(libremidi::remote_control_protocol::fader f, uint16_t v)
+  void on_fader(uint8_t channel, uint16_t v)
   {
-    using rcp = libremidi::remote_control_protocol::fader;
-    switch(f)
-    {
-      case rcp::fader_0:
-        m_rc->setControl(m_fader_handles[0], v / 16384.f);
-        break;
-      case rcp::fader_1:
-        m_rc->setControl(m_fader_handles[1], v / 16384.f);
-        break;
-      case rcp::fader_2:
-        m_rc->setControl(m_fader_handles[2], v / 16384.f);
-        break;
-      case rcp::fader_3:
-        m_rc->setControl(m_fader_handles[3], v / 16384.f);
-        break;
-      case rcp::fader_4:
-        m_rc->setControl(m_fader_handles[4], v / 16384.f);
-        break;
-      case rcp::fader_5:
-        m_rc->setControl(m_fader_handles[5], v / 16384.f);
-        break;
-      case rcp::fader_6:
-        m_rc->setControl(m_fader_handles[6], v / 16384.f);
-        break;
-      case rcp::fader_7:
-        m_rc->setControl(m_fader_handles[7], v / 16384.f);
-        break;
-      case rcp::fader_master:
-        // TODO
-        break;
-    }
+    // The client processor reports a zero-based channel, not a fader enum.
+    if(channel >= m_faders.size())
+      return;
+    const float position = m_faders[channel].moved(v);
+    if(channel < m_fader_handles.size())
+      m_rc->setControl(m_fader_handles[channel], position);
   }
   std::shared_ptr<Process::RemoteControlInterface> m_rc;
   ossia::net::network_context_ptr m_context;
   std::shared_ptr<libremidi::midi_out> m_output;
-  std::shared_ptr<libremidi::remote_control_processor> m_rcp;
-  std::shared_ptr<libremidi::midi_in> m_input;
+  std::unique_ptr<Processor> m_rcp;
+  std::unique_ptr<libremidi::midi_in> m_input;
+  const bool m_isBCF;
+  const bool m_hasDisplay;
+  int64_t m_lastTime{-1};
 
   bool m_shift{};
   bool m_alt{};
   bool m_option{};
   bool m_control{};
   bool m_scrub{};
-  std::bitset<9> m_fader_grab{};
+  std::array<MCUFader, Protocol::channel_count + 1> m_faders{}; // plus master
+  std::array<uint8_t, Protocol::channel_count> m_rings{};
 
   std::vector<Process::RemoteControlInterface::ControllerHandle> m_knob_handles;
   std::string m_lcd = std::string(112, ' ');
@@ -753,9 +764,16 @@ std::unique_ptr<ossia::net::protocol_base> MCUDevice::makeMCUProtocol(
   if(!rc)
     return {};
 
-  return std::make_unique<mcu_protocol>(
-      this->m_doc, rc, this->m_ctx, set.api, set.input_handle[0],
-      set.output_handle[0]);
+  try
+  {
+    return std::make_unique<mcu_protocol>(
+        this->m_doc, rc, this->m_ctx, set.api, set.input_handle[0], set.output_handle[0]);
+  }
+  catch(...)
+  {
+    remote_controls.begin()->release(m_doc, rc);
+    throw;
+  }
 }
 
 //! @see Protocols/MIDIDevices/MidiDeviceProtocol.hpp

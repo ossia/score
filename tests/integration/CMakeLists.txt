@@ -927,7 +927,7 @@ if(TARGET score_plugin_remotecontrol)
     SOURCES RemoteControllersTest.cpp
     GUI
     PLUGINS score_plugin_remotecontrol score_plugin_engine score_plugin_scenario
-            score_plugin_js score_lib_process)
+            score_plugin_js score_plugin_transport score_lib_process)
   if(TARGET score_plugin_protocols AND OSSIA_PROTOCOL_MIDI)
     target_link_libraries(test_integration_remote_controllers PRIVATE score_plugin_protocols ossia)
     target_compile_definitions(test_integration_remote_controllers PRIVATE SCORE_TEST_MCU)
