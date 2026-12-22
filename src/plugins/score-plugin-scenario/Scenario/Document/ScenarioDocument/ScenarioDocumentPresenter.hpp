@@ -145,6 +145,10 @@ private:
 private:
   void updateTimeBar();
   void updateMinimap();
+  //! The overview beside the timeline: the shown interval's slots
+  void updateVerticalMinimap();
+  //! The same, drawn again even if the slots are where they were
+  void refreshVerticalMinimap();
   double computeReverseZoom(ZoomRatio r);
   void switchMode(bool nodal);
   //! The document toolbars' actions: the timeline's tools beside it, the

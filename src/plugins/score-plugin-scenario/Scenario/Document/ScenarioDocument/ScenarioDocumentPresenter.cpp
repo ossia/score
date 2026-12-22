@@ -33,6 +33,7 @@
 #include <Scenario/Document/Interval/LayerData.hpp>
 #include <Scenario/Document/Interval/Temporal/TemporalIntervalPresenter.hpp>
 #include <Scenario/Document/Minimap/Minimap.hpp>
+#include <Scenario/Document/Minimap/VerticalMinimap.hpp>
 #include <Scenario/Document/ScenarioDocument/AddressBarWidget.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessCreation.hpp>
 #include <Scenario/Document/ScenarioDocument/ProcessFocusManager.hpp>
@@ -143,6 +144,25 @@ ScenarioDocumentPresenter::ScenarioDocumentPresenter(
 
   con(view().view(), &ProcessGraphicsView::sizeChanged, this,
       &ScenarioDocumentPresenter::on_windowSizeChanged, Qt::QueuedConnection);
+
+  // The overview beside the timeline: after each edit, and at most a few times
+  // a second while the timeline changes otherwise (an interval being dragged, a
+  // sound file read, a value moving)
+  con(ctx.document.commandStack(), &score::CommandStack::stackChanged, this,
+      &ScenarioDocumentPresenter::refreshVerticalMinimap);
+  {
+    auto throttle = new QTimer{this};
+    throttle->setSingleShot(true);
+    throttle->setInterval(300);
+    connect(
+        throttle, &QTimer::timeout, this,
+        &ScenarioDocumentPresenter::refreshVerticalMinimap);
+    connect(
+        view().view().scene(), &QGraphicsScene::changed, throttle, [this, throttle] {
+      if(!throttle->isActive() && !isNodal())
+        throttle->start();
+    });
+  }
 
   con(view().view(), &ProcessGraphicsView::visibleRectChanged, this,
       &ScenarioDocumentPresenter::on_visibleRectChanged);
@@ -438,10 +458,10 @@ void ScenarioDocumentPresenter::switchMode(bool nodal)
   displayedInterval().setViewMode(mode);
 
   // The node canvas pans by itself, past any edge: its scroll bars would have
-  // nothing to scroll
-  const auto bars = nodal ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAlwaysOn;
-  view().view().setHorizontalScrollBarPolicy(bars);
-  view().view().setVerticalScrollBarPolicy(bars);
+  // nothing to scroll. The timeline scrolls vertically with its overview.
+  view().view().setHorizontalScrollBarPolicy(
+      nodal ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAlwaysOn);
+  view().view().setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
   view().view().setDragMode(QGraphicsView::NoDrag);
   view().view().setContextMenuPolicy(Qt::DefaultContextMenu);
 
@@ -1486,6 +1506,63 @@ void ScenarioDocumentPresenter::updateRect(const QRectF& rect)
   view().view().setSceneRect(rect);
 }
 
+void ScenarioDocumentPresenter::refreshVerticalMinimap()
+{
+  updateVerticalMinimap();
+  if(auto& strip = view().verticalMinimap(); strip.isVisible())
+    strip.refresh();
+}
+
+void ScenarioDocumentPresenter::updateVerticalMinimap()
+{
+  auto& strip = view().verticalMinimap();
+  auto itv = displayedElements.hasInterval()
+                     && ossia::get_if<CentralIntervalDisplay>(&m_centralDisplay)
+                 ? qobject_cast<FullViewIntervalPresenter*>(displayedIntervalPresenter())
+                 : nullptr;
+  if(!itv)
+  {
+    strip.clear();
+    return;
+  }
+
+  // Each slot of the interval at the height the timeline shows it
+  std::vector<VerticalMinimap::Band> bands;
+  bands.reserve(itv->getSlots().size());
+  for(const SlotPresenter& slot : itv->getSlots())
+  {
+    if(auto layer = slot.getLayerSlot(); layer && !layer->layers.empty())
+    {
+      if(auto v = layer->layers.front().mainView())
+      {
+        const auto r = v->mapRectToScene(v->boundingRect());
+        bands.push_back({r.top(), r.height(), &layer->layers.front().model()});
+      }
+    }
+    else if(auto nodal = slot.getNodalSlot(); nodal && nodal->view)
+    {
+      const auto r = nodal->view->mapRectToScene(nodal->view->boundingRect());
+      bands.push_back({r.top(), r.height(), nullptr});
+    }
+  }
+  // Across what the score holds: up to the end of its last interval, or its
+  // whole duration if something else than a scenario fills it. What the
+  // timeline shows past that is empty.
+  const TimeVal duration = displayedInterval().duration.defaultDuration();
+  TimeVal span = TimeVal::zero();
+  for(const auto& band : bands)
+  {
+    if(auto sc = qobject_cast<const Scenario::ProcessModel*>(band.process))
+      for(const IntervalModel& c : sc->intervals)
+        span = std::max(span, c.date() + c.duration.defaultDuration());
+    else if(band.process)
+      span = std::max(span, duration);
+  }
+  if(span <= TimeVal::zero())
+    span = duration;
+  strip.setContent(std::move(bands), std::max(span, TimeVal::fromMsecs(1)).impl);
+}
+
 const Process::Context& ScenarioDocumentPresenter::context() const noexcept
 {
   return m_context;
@@ -1540,6 +1617,8 @@ void ScenarioDocumentPresenter::updateMinimap()
   const auto rh_x = viewWidth * ((vp_x1 + viewWidth) / cstWidth);
 
   minimap.setHandles(lh_x, rh_x);
+
+  updateVerticalMinimap();
 }
 
 void ScenarioDocumentPresenter::setDisplayedInterval(IntervalModel* itv)

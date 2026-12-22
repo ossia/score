@@ -67,6 +67,16 @@ void CentralIntervalDisplay::init()
 
   parent.on_viewReady();
   parent.updateMinimap();
+  // Before there is a zoom too: whether it shows changes the width to fit
+  parent.updateVerticalMinimap();
+  // Its slots move whenever one is added, removed or resized
+  QObject::connect(
+      itv_p, &IntervalPresenter::heightChanged, &parent,
+      &ScenarioDocumentPresenter::updateVerticalMinimap, Qt::UniqueConnection);
+  // and it spans the score's duration
+  QObject::connect(
+      &parent.displayedInterval().duration, &IntervalDurations::defaultDurationChanged,
+      &parent, &ScenarioDocumentPresenter::updateVerticalMinimap, Qt::UniqueConnection);
   gv.verticalScrollBar()->setValue(0);
 
   // Revealing what lies further: the timeline grows past its end, like it

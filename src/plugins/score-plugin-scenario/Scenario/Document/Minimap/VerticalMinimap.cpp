@@ -1,0 +1,340 @@
+#include "VerticalMinimap.hpp"
+
+#include <Process/LayerView.hpp>
+#include <Process/Process.hpp>
+#include <Process/Style/ScenarioStyle.hpp>
+
+#include <score/widgets/HelpInteraction.hpp>
+#include <score/model/Skin.hpp>
+
+#include <ossia/detail/algorithms.hpp>
+
+#include <QApplication>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QScrollBar>
+#include <QWheelEvent>
+
+#include <algorithm>
+
+namespace Scenario
+{
+
+VerticalMinimap::VerticalMinimap(
+    QGraphicsView& timeline, LayerMaker makeLayer, QWidget* parent)
+    : QGraphicsView{parent}
+    , m_scene{nullptr}
+    , m_timeline{&timeline}
+    , m_makeLayer{std::move(makeLayer)}
+{
+  setObjectName("TimelineVerticalMinimap");
+  setScene(&m_scene);
+  m_scene.setItemIndexMethod(QGraphicsScene::NoIndex);
+  setFrameShape(QFrame::NoFrame);
+  setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+  setAlignment(Qt::AlignLeft | Qt::AlignTop);
+  setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
+  setFocusPolicy(Qt::NoFocus);
+  setCursor(Qt::ArrowCursor);
+  score::setHelp(
+      this, tr("Overview"),
+      tr("Overview\nThe whole score from top to bottom; the frame is the part "
+         "shown. Drag it, click elsewhere or turn the wheel here to scroll up "
+         "and down."));
+
+  // The frame follows the timeline's scrolling and its height
+  auto vsb = timeline.verticalScrollBar();
+  connect(vsb, &QScrollBar::valueChanged, this, [this] { viewport()->update(); });
+  connect(vsb, &QScrollBar::rangeChanged, this, [this] {
+    updateShown();
+    layoutContent();
+  });
+  // Until there are slots that do not fit
+  hide();
+}
+
+VerticalMinimap::~VerticalMinimap()
+{
+  clear();
+}
+
+void VerticalMinimap::clear()
+{
+  for(auto& l : m_layers)
+  {
+    QObject::disconnect(l.destroyed);
+    delete l.item;
+  }
+  m_layers.clear();
+  m_bands.clear();
+  updateShown();
+}
+
+void VerticalMinimap::setActive(bool b)
+{
+  m_active = b;
+  updateShown();
+}
+
+bool VerticalMinimap::slotsFit() const
+{
+  if(!m_timeline || m_bands.empty())
+    return true;
+  double bottom = 0.;
+  for(const Band& b : m_bands)
+    bottom = std::max(bottom, b.top + b.height);
+  // From the top of the score to the end of its lowest slot
+  return bottom - m_timeline->sceneRect().top() <= m_timeline->viewport()->height();
+}
+
+void VerticalMinimap::updateShown()
+{
+  const bool fit = slotsFit();
+  const bool show = m_active && !fit;
+  if(show == !isHidden())
+    return;
+  // Not under the pointer while a slot is being resized or the strip dragged:
+  // showing or hiding it changes the width of the timeline
+  if(m_active && (QApplication::mouseButtons() & Qt::LeftButton))
+    return;
+  if(!show && m_active && m_timeline && !m_bands.empty())
+  {
+    // Every slot fits: all of them are to be seen without the strip
+    auto vsb = m_timeline->verticalScrollBar();
+    vsb->setValue(vsb->minimum());
+  }
+  setVisible(show);
+  if(show)
+    layoutContent();
+}
+
+void VerticalMinimap::setContent(std::vector<Band> bands, double durationImpl)
+{
+  if(bands == m_bands && durationImpl == m_durationImpl)
+  {
+    // Not only what is shown but also the view's height decides
+    updateShown();
+    return;
+  }
+  m_bands = std::move(bands);
+  m_durationImpl = durationImpl;
+
+  // The layers of the processes no longer shown go
+  for(auto it = m_layers.begin(); it != m_layers.end();)
+  {
+    if(ossia::none_of(m_bands, [&](const Band& b) { return b.process == it->process; }))
+    {
+      QObject::disconnect(it->destroyed);
+      delete it->item;
+      it = m_layers.erase(it);
+    }
+    else
+      ++it;
+  }
+  // and the new ones get one, if their process draws one. Those which do not
+  // are listed too: whatever a band points to is forgotten when destroyed.
+  for(const Band& b : m_bands)
+  {
+    if(!b.process)
+      continue;
+    if(ossia::any_of(m_layers, [&](const Layer& l) { return l.process == b.process; }))
+      continue;
+    Process::MiniLayer* item = m_makeLayer ? m_makeLayer(*b.process) : nullptr;
+    if(item)
+    {
+      m_scene.addItem(item);
+    }
+    Layer l{b.process, item, {}};
+    l.destroyed = connect(
+        b.process, &Process::ProcessModel::identified_object_destroying, this,
+        [this, proc = b.process] {
+      for(auto it = m_layers.begin(); it != m_layers.end(); ++it)
+        if(it->process == proc)
+        {
+          delete it->item;
+          m_layers.erase(it);
+          break;
+        }
+      for(auto& band : m_bands)
+        if(band.process == proc)
+          band.process = nullptr;
+    });
+    m_layers.push_back(std::move(l));
+  }
+  updateShown();
+  layoutContent();
+}
+
+QRectF VerticalMinimap::contentRect() const
+{
+  if(!m_timeline)
+    return {};
+  // What can be scrolled to, and at least what is shown
+  return m_timeline->sceneRect().united(visibleRect());
+}
+
+QRectF VerticalMinimap::visibleRect() const
+{
+  if(!m_timeline)
+    return {};
+  const QRect vp = m_timeline->viewport()->rect();
+  return m_timeline->mapToScene(vp).boundingRect();
+}
+
+double VerticalMinimap::verticalScale() const
+{
+  const auto content = contentRect();
+  if(content.height() <= 0.)
+    return 0.;
+  return height() / content.height();
+}
+
+QRectF VerticalMinimap::frameRect() const
+{
+  const auto content = contentRect();
+  const double ys = verticalScale();
+  const auto vis = visibleRect();
+  const double top = std::clamp((vis.top() - content.top()) * ys, 0., double(height()));
+  const double bottom
+      = std::clamp((vis.bottom() - content.top()) * ys, top, double(height()));
+  return QRectF{0., top, double(width()), bottom - top};
+}
+
+void VerticalMinimap::layoutContent()
+{
+  if(isHidden())
+    return;
+  m_scene.setSceneRect(QRectF{0, 0, double(width()), double(height())});
+  const auto content = contentRect();
+  const double ys = verticalScale();
+  const double w = width();
+  for(auto& l : m_layers)
+  {
+    if(!l.item)
+      continue;
+    auto band = ossia::find_if(m_bands, [&](const Band& b) { return b.process == l.process; });
+    if(band == m_bands.end())
+      continue;
+    l.item->setPos(0., (band->top - content.top()) * ys);
+    l.item->setWidth(w);
+    l.item->setHeight(std::max(band->height * ys, 1.));
+    l.item->setZoomRatio(w > 0. && m_durationImpl > 0. ? m_durationImpl / w : 1.);
+    l.item->setVerticalScale(std::max(ys, 1e-6));
+  }
+  refresh();
+}
+
+void VerticalMinimap::refresh()
+{
+  resetCachedContent();
+  for(auto& l : m_layers)
+    if(l.item)
+      l.item->update();
+  viewport()->update();
+}
+
+void VerticalMinimap::scrollTimelineTo(double sceneTop)
+{
+  if(!m_timeline)
+    return;
+  auto vsb = m_timeline->verticalScrollBar();
+  const double shownTop = visibleRect().top();
+  vsb->setValue(vsb->value() + qRound(sceneTop - shownTop));
+}
+
+QSize VerticalMinimap::sizeHint() const
+{
+  return {score::scaledPixels(56), 200};
+}
+
+void VerticalMinimap::resizeEvent(QResizeEvent* e)
+{
+  QGraphicsView::resizeEvent(e);
+  layoutContent();
+}
+
+QColor VerticalMinimap::bandColor()
+{
+  const QColor bg = Process::Style::instance().MinimapBackground().color();
+  return bg.lightnessF() < 0.5 ? bg.lighter(135) : bg.darker(108);
+}
+
+void VerticalMinimap::drawBackground(QPainter* p, const QRectF&)
+{
+  const auto& sk = Process::Style::instance();
+  const QColor bg = sk.MinimapBackground().color();
+  p->fillRect(sceneRect(), bg);
+
+  // The slots, set apart from the empty space around them
+  const QColor band = bandColor();
+  const auto content = contentRect();
+  const double ys = verticalScale();
+  for(const Band& b : m_bands)
+    p->fillRect(
+        QRectF{0., (b.top - content.top()) * ys, double(width()),
+               std::max(b.height * ys, 1.)},
+        band);
+}
+
+void VerticalMinimap::drawForeground(QPainter* p, const QRectF&)
+{
+  const auto& sk = Process::Style::instance();
+  const QRectF f = frameRect();
+  // Light enough for what it frames to show through
+  QColor fill = sk.MinimapPen().color();
+  fill.setAlphaF(0.12);
+  p->fillRect(f, fill);
+  p->setRenderHint(QPainter::Antialiasing, false);
+  p->setPen(sk.MinimapPen());
+  p->setBrush(Qt::NoBrush);
+  p->drawRect(f.adjusted(0.5, 0.5, -0.5, -0.5));
+}
+
+void VerticalMinimap::mousePressEvent(QMouseEvent* e)
+{
+  if(e->button() != Qt::LeftButton)
+    return QGraphicsView::mousePressEvent(e);
+  const QRectF f = frameRect();
+  const double y = e->position().y();
+  // In the frame: dragged from where it was taken. Elsewhere: centred there.
+  m_grab = (y >= f.top() && y <= f.bottom()) ? y - f.top() : f.height() / 2.;
+  mouseMoveEvent(e);
+  e->accept();
+}
+
+void VerticalMinimap::mouseMoveEvent(QMouseEvent* e)
+{
+  if(m_grab < 0.)
+    return QGraphicsView::mouseMoveEvent(e);
+  const double ys = verticalScale();
+  if(ys <= 0.)
+    return;
+  const double top = e->position().y() - m_grab;
+  scrollTimelineTo(contentRect().top() + top / ys);
+  e->accept();
+}
+
+void VerticalMinimap::mouseReleaseEvent(QMouseEvent* e)
+{
+  if(m_grab < 0.)
+    return QGraphicsView::mouseReleaseEvent(e);
+  m_grab = -1.;
+  e->accept();
+}
+
+void VerticalMinimap::wheelEvent(QWheelEvent* e)
+{
+  if(!m_timeline)
+    return;
+  // As over the timeline's own scroll bar, which is hidden and so takes no
+  // events: by its lines for a wheel, by the pixel for a touchpad
+  auto vsb = m_timeline->verticalScrollBar();
+  const double dy = !e->pixelDelta().isNull()
+                        ? e->pixelDelta().y()
+                        : e->angleDelta().y() / 120. * QApplication::wheelScrollLines()
+                              * vsb->singleStep();
+  vsb->setValue(vsb->value() - qRound(dy));
+  e->accept();
+}
+}

@@ -11,6 +11,7 @@
 #include <Scenario/Application/Menus/TransportActions.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
 #include <Scenario/Document/Interval/FullView/FullViewIntervalView.hpp>
+#include <Scenario/Document/Minimap/VerticalMinimap.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentViewConstants.hpp>
 #include <Scenario/Document/ScenarioDocument/SnapshotAction.hpp>
 #include <Scenario/Settings/ScenarioSettingsModel.hpp>
@@ -55,6 +56,8 @@
 #if defined(SCORE_WEBSOCKETS)
 #include "WebSocketView.hpp"
 #endif
+#include <Process/ProcessFactory.hpp>
+#include <Process/ProcessList.hpp>
 #include <Process/Style/ScenarioStyle.hpp>
 
 #include <wobjectimpl.h>
@@ -759,12 +762,24 @@ ScenarioDocumentView::ScenarioDocumentView(
 
   lay->addWidget(m_minimapView);
   lay->addWidget(m_timeRulerView);
-  lay->addWidget(m_view);
+  // The timeline, and its overview where its vertical scroll bar was
+  m_verticalMinimap = new VerticalMinimap{
+      *m_view, [&ctx](const Process::ProcessModel& proc) -> Process::MiniLayer* {
+    auto& factories = ctx.app.interfaces<Process::LayerFactoryList>();
+    if(auto fac = factories.findDefaultFactory(proc))
+      return fac->makeMiniLayer(proc, nullptr);
+    return nullptr;
+  }};
+  auto timelineRow = new score::MarginLess<QHBoxLayout>;
+  timelineRow->setSpacing(0);
+  timelineRow->addWidget(m_view, 1);
+  timelineRow->addWidget(m_verticalMinimap);
+  lay->addLayout(timelineRow, 1);
 
   lay->setSpacing(1);
 
   m_view->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
-  m_view->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOn);
+  m_view->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
   auto& skin = score::Skin::instance();
   con(skin, &score::Skin::changed, this, [&] {
@@ -772,6 +787,9 @@ ScenarioDocumentView::ScenarioDocumentView(
     m_timeRulerView->setBackgroundBrush(skin.MinimapBackground().darker300.brush);
     m_minimapView->setBackgroundBrush(skin.MinimapBackground());
     m_view->setBackgroundBrush(skin.Background());
+    // Its width follows the skin's scale
+    m_verticalMinimap->updateGeometry();
+    m_verticalMinimap->refresh();
   });
 
   skin.changed();
@@ -887,6 +905,7 @@ ScenarioDocumentView::~ScenarioDocumentView()
   delete m_view.data();
   delete m_timeRulerView.data();
   delete m_minimapView.data();
+  delete m_verticalMinimap.data();
   delete m_widget.data();
 }
 
@@ -959,10 +978,16 @@ QRectF ScenarioDocumentView::visibleSceneRect() const
       m_view->mapToScene(viewRect.topLeft()), m_view->mapToScene(viewRect.bottomRight())};
 }
 
+VerticalMinimap& ScenarioDocumentView::verticalMinimap()
+{
+  return *m_verticalMinimap;
+}
+
 void ScenarioDocumentView::showRulers(bool b)
 {
   m_minimapView->setVisible(b);
   m_timeRulerView->setVisible(b);
+  m_verticalMinimap->setActive(b);
 }
 
 void ScenarioDocumentView::ready()
