@@ -180,3 +180,28 @@ TEST_CASE("Audio reports go round between the audio thread and the GUI", "[profi
   CHECK(again->nodes.empty());
 }
 
+
+TEST_CASE("An audio report only grows on the GUI side", "[profiler]")
+{
+  AudioBenchChannel channel;
+  channel.reserve(100);
+  auto* r = channel.current();
+  REQUIRE(r);
+  REQUIRE(r->capacity == 100);
+  std::vector<char> nodes(150);
+  const auto node = [&](int i) {
+    return reinterpret_cast<const ossia::graph_node*>(&nodes[i]);
+  };
+  r->wanted = nodes.size();
+  for(int i = 0; i < 150; i++)
+    r->add(node(i), 10);
+  r->add(node(0), 30);
+  CHECK(r->nodes.size() == 100);
+  CHECK(r->nodes.at(node(0)).sum == 40);
+  CHECK(r->nodes.at(node(0)).max == 30);
+  CHECK(r->nodes.at(node(0)).count == 2);
+  channel.publish();
+  channel.drain([](const AudioBenchReport&) {});
+  CHECK(r->capacity >= nodes.size());
+  CHECK(r->nodes.empty());
+}

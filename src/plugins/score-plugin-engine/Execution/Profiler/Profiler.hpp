@@ -31,7 +31,7 @@ class ProcessModel;
 namespace Execution
 {
 //! What the audio thread accumulates between two reports.
-struct AudioBenchReport
+struct SCORE_PLUGIN_ENGINE_EXPORT AudioBenchReport
 {
   struct Node
   {
@@ -50,6 +50,9 @@ struct AudioBenchReport
   static constexpr int maxSpikes = 16;
 
   ossia::hash_map<const ossia::graph_node*, Node> nodes;
+  //! What `nodes` holds without allocating, and what it would have needed.
+  std::size_t capacity{};
+  std::size_t wanted{};
   int64_t tickSum{};
   int64_t tickMax{};
   int ticks{};
@@ -58,6 +61,10 @@ struct AudioBenchReport
   std::array<Spike, maxSpikes> spikes{};
   int spikeCount{};
 
+  //! GUI thread, or before the audio thread uses it.
+  void reserve(std::size_t n);
+  //! Audio thread: leaves out the nodes past the capacity.
+  void add(const ossia::graph_node* node, int64_t ns) noexcept;
   //! Empties the report, keeping its memory.
   void reset() noexcept;
 };
@@ -65,12 +72,20 @@ struct AudioBenchReport
 //! Carries reports from the audio thread to the GUI thread, the audio side
 //! never allocating: a few reports go round between the two through
 //! preallocated queues, and one the GUI has not given back yet is reset
-//! instead.
+//! instead. A report grows on the GUI thread, when it comes back from an audio
+//! graph it was too small for.
 class SCORE_PLUGIN_ENGINE_EXPORT AudioBenchChannel
 {
 public:
   AudioBenchChannel();
   ~AudioBenchChannel();
+
+  //! Room for `nodes` nodes in every report: before the audio thread runs.
+  void reserve(std::size_t nodes);
+
+  //! Whether the audio thread measures, for a toggle while playing.
+  bool enabled() const noexcept { return m_enabled.load(std::memory_order_relaxed); }
+  void setEnabled(bool b) noexcept { m_enabled.store(b, std::memory_order_relaxed); }
 
   //! Audio thread: the report being filled, null when none is free.
   AudioBenchReport* current() noexcept;
@@ -84,6 +99,7 @@ private:
   std::array<AudioBenchReport, 3> m_storage;
   std::unique_ptr<Queues> m_queues;
   AudioBenchReport* m_current{};
+  std::atomic_bool m_enabled{true};
 };
 
 //! One frame of one render output, with its nodes resolved to processes.

@@ -85,6 +85,8 @@ DocumentPlugin::DocumentPlugin(const score::DocumentContext& ctx, QObject* paren
 {
   m_ctxData->context.alias = m_ctxData;
   connect(&settings, &Settings::Model::BenchChanged, this, [this](bool on) {
+    if(m_benchChannel)
+      m_benchChannel->setEnabled(on);
     if(!on)
       m_profiler->clearLabels();
   });
@@ -204,6 +206,11 @@ void DocumentPlugin::ContextData::processEditCommands()
 void DocumentPlugin::processEditCommands()
 {
   m_ctxData->processEditCommands();
+  drainBenchmark();
+}
+
+void DocumentPlugin::drainBenchmark()
+{
   if(m_benchChannel)
     m_benchChannel->drain([this](const AudioBenchReport& r) { slot_bench(r); });
 }
@@ -454,6 +461,9 @@ void DocumentPlugin::reload(bool forcePlay, Scenario::IntervalModel& cst)
   }
   t.run_all();
 
+  if(m_benchChannel)
+    m_benchChannel->reserve(2 * m_ctxData->setupContext.proc_map.size());
+
   m_tid = startTimer(32);
   started();
 }
@@ -462,6 +472,8 @@ void DocumentPlugin::clear()
 {
   if(m_ctxData)
   {
+    // It is through proc_map that a report finds the processes
+    drainBenchmark();
     m_ctxData->setupContext.inlets.clear();
     m_ctxData->setupContext.outlets.clear();
     m_ctxData->setupContext.m_cables.clear();
@@ -613,8 +625,7 @@ void DocumentPlugin::registerAction(ExecutionAction& act)
 
 void DocumentPlugin::flushBenchmark()
 {
-  if(m_benchChannel)
-    m_benchChannel->drain([this](const AudioBenchReport& r) { slot_bench(r); });
+  drainBenchmark();
   m_profiler->flush();
 }
 

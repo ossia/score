@@ -19,6 +19,7 @@
 #include <Transport/TransportInterface.hpp>
 
 #include <Execution/Profiler/Profiler.hpp>
+#include <Execution/Settings/ExecutorModel.hpp>
 
 #include <QElapsedTimer>
 
@@ -273,14 +274,23 @@ Audio::tick_fun makeBenchmarkTick(
 {
   return [helper = std::make_shared<AudioTickHelper>(opt, plug, scenar),
           spikeFraction = plug.profiler().audioSpikeFraction(),
-          channel = plug.benchChannel()](const ossia::audio_tick_state& t) mutable {
+          channel = plug.benchChannel(),
+          parallel = plug.settings.getParallel()](const ossia::audio_tick_state& t) {
     Audio::execution_status.store(ossia::transport_status::playing);
     Audio::execution_samples.fetch_add(t.frames, std::memory_order_release);
 
     helper->dequeueCommands();
 
+    const bool measuring = channel && channel->enabled();
     auto& bench = *helper->m_context->bench;
-    bench.measure = true;
+    // The parallel graph only runs its nodes when they are measured
+    bench.measure = measuring || parallel;
+    if(!measuring)
+    {
+      helper->main(t);
+      return;
+    }
+
     const auto t0 = std::chrono::steady_clock::now();
     helper->main(t);
     const auto t1 = std::chrono::steady_clock::now();
@@ -290,18 +300,12 @@ Audio::tick_fun makeBenchmarkTick(
     const double rate = helper->m_context->execState->sampleRate;
     const double budget = rate > 0. ? 1e9 * double(t.frames) / rate : 0.;
 
-    if(auto* report = channel ? channel->current() : nullptr)
+    if(auto* report = channel->current())
     {
-      report->nodes.reserve(bench.size());
+      report->wanted = std::max(report->wanted, bench.size());
       for(auto& [node, ns] : bench)
-      {
-        if(!ns)
-          continue;
-        auto& acc = report->nodes[node];
-        acc.sum += *ns;
-        acc.max = std::max(acc.max, *ns);
-        acc.count++;
-      }
+        if(ns)
+          report->add(node, *ns);
 
       const double fraction = spikeFraction->load(std::memory_order_relaxed);
       if(fraction > 0. && t.frames >= 32 && total > fraction * budget

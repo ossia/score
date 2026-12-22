@@ -161,9 +161,33 @@ void Profiler::addSpike(ProfilerSpike s)
     }));
 }
 
+void AudioBenchReport::reserve(std::size_t n)
+{
+  if(n <= capacity)
+    return;
+  nodes.reserve(n);
+  capacity = n;
+}
+
+void AudioBenchReport::add(const ossia::graph_node* node, int64_t ns) noexcept
+{
+  auto it = nodes.find(node);
+  if(it == nodes.end())
+  {
+    if(nodes.size() >= capacity)
+      return;
+    it = nodes.emplace(node, Node{}).first;
+  }
+  auto& acc = it->second;
+  acc.sum += ns;
+  acc.max = std::max(acc.max, ns);
+  acc.count++;
+}
+
 void AudioBenchReport::reset() noexcept
 {
   nodes.clear();
+  wanted = 0;
   tickSum = 0;
   tickMax = 0;
   ticks = 0;
@@ -193,9 +217,15 @@ AudioBenchChannel::AudioBenchChannel()
 {
   for(auto& r : m_storage)
   {
-    r.nodes.reserve(64);
+    r.reserve(64);
     Queues::push(m_queues->free, &r);
   }
+}
+
+void AudioBenchChannel::reserve(std::size_t nodes)
+{
+  for(auto& r : m_storage)
+    r.reserve(nodes);
 }
 
 AudioBenchChannel::~AudioBenchChannel() = default;
@@ -223,6 +253,8 @@ void AudioBenchChannel::drain(const std::function<void(const AudioBenchReport&)>
   while(m_queues->full.try_dequeue(r))
   {
     f(*r);
+    if(r->wanted > r->capacity)
+      r->reserve(2 * r->wanted);
     r->reset();
     Queues::push(m_queues->free, r);
   }

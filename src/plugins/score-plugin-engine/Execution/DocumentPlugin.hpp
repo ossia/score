@@ -151,6 +151,7 @@ private:
   void initExecState();
   void recreateBase();
   void processEditCommands();
+  void drainBenchmark();
 
   Profiler* m_profiler{};
   std::shared_ptr<AudioBenchChannel> m_benchChannel;
