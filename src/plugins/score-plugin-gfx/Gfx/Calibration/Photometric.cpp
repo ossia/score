@@ -18,6 +18,11 @@ bool plausibleResponse(
     const auto& g = r.g[c];
     if(!(g[hi] - g[lo] >= minSpan))
       return false;
+    // linear() is relative to the last code: with that one far below the
+    // others, the measurement is not a fraction of the full scale any more.
+    for(double v : g)
+      if(!ossia::safe_isfinite(v) || v > g.back() + std::log(2.))
+        return false;
     double top = g[lo];
     for(int z = lo + 1; z <= hi; z++)
     {

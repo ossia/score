@@ -474,3 +474,19 @@ TEST_CASE("viewer frustum covers what lies between its samples", "[offaxis][hard
   }
   CHECK(outside == 0);
 }
+
+TEST_CASE("a camera response with a low last code is not plausible", "[photometric][hardening]")
+{
+  ph::CameraResponse crf;
+  crf.levels = 64;
+  for(auto& g : crf.g)
+    for(int z = 0; z < 64; z++)
+      g.push_back(0.05 * z);
+  CHECK(ph::plausibleResponse(crf, 1.));
+  auto low = crf;
+  low.g[1].back() = -800.;
+  CHECK_FALSE(ph::plausibleResponse(low, 1.));
+  low = crf;
+  low.g[2][0] = kNaN;
+  CHECK_FALSE(ph::plausibleResponse(low, 1.));
+}
