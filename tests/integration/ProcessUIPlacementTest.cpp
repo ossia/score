@@ -48,12 +48,16 @@
 #include <QContextMenuEvent>
 #include <QDialogButtonBox>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QPointer>
+#include <QPushButton>
 #include <QSettings>
+#include <QShortcut>
 #include <QTabBar>
 #include <QTabWidget>
+#include <QTemporaryDir>
 #include <QTextEdit>
 #include <QTimer>
 #include <QToolBar>
@@ -63,11 +67,17 @@
 #include <algorithm>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
 #include <score_test/Keyboard.hpp>
 #include <score_test/Mouse.hpp>
 #include <score_test/Platform.hpp>
 
 #include <cmath>
+
+// What QTest::keyClick calls. True when a shortcut took the key.
+Q_GUI_EXPORT bool qt_sendShortcutOverrideEvent(
+    QObject* o, ulong timestamp, int k, Qt::KeyboardModifiers mods,
+    const QString& text = QString(), bool autorep = false, ushort count = 1);
 
 namespace
 {
@@ -498,6 +508,144 @@ TEST_CASE(
       CHECK(rightTabCount(ctx) == tabsBefore);
       CHECK(centralViews(*doc).currentView() == centralViews(*doc).mainView());
     }
+  });
+}
+
+TEST_CASE(
+    "Play and Save work from the window of a process",
+    "[integration][ui][placement][shortcuts][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    DefaultsGuard guard;
+    setDefault(UIPlacementSettings::scriptEditorPreviewKey, "None");
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = score::test::new_document(ctx);
+    const auto path = dir.path() + QStringLiteral("/first.score");
+    REQUIRE(ctx.docManager.saveDocumentAs(*doc, path));
+    auto& proc = addJs(*doc);
+
+    auto& actions = ctx.actions.get();
+    auto* play = actions.at(StringKey<score::Action>{"Play"}).action();
+    auto* save = actions.at(StringKey<score::Action>{"Save"}).action();
+    REQUIRE(play->shortcuts().contains(QKeySequence{Qt::Key_Space}));
+    const auto saves = [&] {
+      return proc.scriptUI->findChildren<QShortcut*>(
+          QString{}, Qt::FindDirectChildrenOnly);
+    };
+
+    // In every place: Play once, and a Save of its own only where the main
+    // window's does not reach. An open editor stays where it is.
+    for(const char* name : {"Window", "Central", "Side panel", "Window"})
+    {
+      INFO(name);
+      Process::setupScriptUI(proc, doc->context(), false);
+      spin();
+      setDefault(UIPlacementSettings::scriptEditorKey, name);
+      Process::setupScriptUI(proc, doc->context(), true);
+      spin();
+      REQUIRE(proc.scriptUI != nullptr);
+      CHECK(proc.scriptUI->actions().count(play) == 1);
+      CHECK(!proc.scriptUI->actions().contains(save));
+      CHECK(saves().size() == (QString{name} == "Window" ? 1 : 0));
+    }
+
+    // The document of the process, not the one in front.
+    auto* other = score::test::new_document(ctx);
+    REQUIRE(ctx.docManager.currentDocument() == other);
+    REQUIRE(!doc->commandStack().isAtSavedIndex());
+    REQUIRE(saves().size() == 1);
+    CHECK(saves().front()->keys() == save->shortcuts());
+    // A key changed while the window is open
+    const auto keys = save->shortcuts();
+    save->setShortcut(QKeySequence{Qt::CTRL | Qt::Key_F12});
+    CHECK(saves().front()->keys() == save->shortcuts());
+    save->setShortcuts(keys);
+    CHECK(saves().front()->keys() == keys);
+    Q_EMIT saves().front()->activated();
+    CHECK(doc->commandStack().isAtSavedIndex());
+    QFile saved{path};
+    REQUIRE(saved.open(QIODevice::ReadOnly));
+    CHECK(saved.readAll().contains("846a5de5-47f9-46c5-a898-013cb20951d0"));
+  });
+}
+
+TEST_CASE(
+    "Space and Ctrl+S pressed in the window of a process",
+    "[integration][ui][placement][shortcuts][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    DefaultsGuard guard;
+    setDefault(UIPlacementSettings::scriptEditorPreviewKey, "None");
+    setDefault(UIPlacementSettings::scriptEditorKey, "Window");
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(ctx.docManager.saveDocumentAs(*doc, dir.path() + QStringLiteral("/a.score")));
+    auto& proc = addJs(*doc);
+    Process::setupScriptUI(proc, doc->context(), true);
+    spin();
+    REQUIRE(proc.scriptUI != nullptr);
+    auto& win = *proc.scriptUI;
+    REQUIRE(win.isWindow());
+
+    auto* play = ctx.actions.get().at(StringKey<score::Action>{"Play"}).action();
+    int played = 0;
+    const auto counter
+        = QObject::connect(play, &QAction::triggered, &win, [&] { played++; });
+
+    const auto focusOn = [&](QWidget& w) {
+      win.activateWindow();
+      w.setFocus();
+      INFO(w.metaObject()->className());
+      REQUIRE(score::test::wait_until([&] { return win.isActiveWindow(); }));
+      REQUIRE(score::test::wait_until([&] { return w.hasFocus(); }));
+    };
+    //! As the platform does: what has the focus may keep the key, else it is
+    //! for the shortcuts, else it is typed
+    const auto press = [](Qt::Key key, Qt::KeyboardModifiers mods, const QString& text) {
+      auto* focus = QApplication::focusWidget();
+      REQUIRE(focus);
+      if(!qt_sendShortcutOverrideEvent(focus, 0, key, mods, text))
+        score::test::keyClick(*focus, key, mods, text);
+    };
+
+    // In the code, a space is a space
+    auto* tabs = win.findChild<QTabWidget*>();
+    REQUIRE(tabs != nullptr);
+    auto* code = qobject_cast<QTextEdit*>(tabs->currentWidget());
+    REQUIRE(code != nullptr);
+    focusOn(*code);
+    const auto before = code->toPlainText();
+    press(Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+    CHECK(code->toPlainText().size() == before.size() + 1);
+    CHECK(played == 0);
+
+    // Ctrl+Space, which plays elsewhere, completes the code
+    press(Qt::Key_Space, Qt::ControlModifier, QString{});
+    CHECK(played == 0);
+
+    // There too, Ctrl+S saves
+    REQUIRE(!doc->commandStack().isAtSavedIndex());
+    press(Qt::Key_S, Qt::ControlModifier, QString{});
+    CHECK(doc->commandStack().isAtSavedIndex());
+
+    // Out of the text, Space plays, and again to stop
+    auto* bbox = win.findChild<QDialogButtonBox*>();
+    REQUIRE(bbox != nullptr);
+    auto* button = bbox->button(QDialogButtonBox::Ok);
+    REQUIRE(button != nullptr);
+    focusOn(*button);
+    press(Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+    CHECK(played == 1);
+    CHECK(play->isChecked());
+    // Playing starts and stops from the event loop
+    spin();
+    press(Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+    CHECK(played == 2);
+    CHECK(!play->isChecked());
+    spin();
+    QObject::disconnect(counter);
   });
 }
 
