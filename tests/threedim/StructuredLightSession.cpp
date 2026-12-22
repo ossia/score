@@ -800,6 +800,27 @@ TEST_CASE("A phase pattern seen mixed with another one is shown again", "[threed
   }
 }
 
+TEST_CASE("A result says when its patterns never added up", "[threedim][structuredlight]")
+{
+  auto bench = [] {
+    Bench b{1};
+    b.latencyMs = 150.;
+    b.frameMs = 33.;
+    b.counted = true;
+    return b;
+  };
+  auto clean = bench();
+  const auto good = capture(clean);
+  REQUIRE(good.ok);
+  CHECK(good.status.find("do not add up") == std::string::npos);
+  auto b = bench();
+  b.mixedFrom = clean.patterns - 9;
+  const auto r = capture(b);
+  INFO(r.status);
+  REQUIRE(r.ok);
+  CHECK(r.status.find("do not add up") != std::string::npos);
+}
+
 TEST_CASE("Patterns shown without waiting follow a noisy camera", "[threedim][structuredlight]")
 {
   Bench b{1};

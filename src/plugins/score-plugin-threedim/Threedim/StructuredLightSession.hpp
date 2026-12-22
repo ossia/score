@@ -266,6 +266,8 @@ private:
   };
   ossia::flat_map<int, Half> m_halves;
   int m_mismatches{};
+  //! Per projector: patterns were taken though they do not add up.
+  std::vector<uint8_t> m_unsure;
   int m_missed{};
   int m_hold{};
   int m_broken{};

@@ -383,6 +383,7 @@ bool StructuredLightSession::start(const Settings& s, const Run& run, double now
   m_projectors = std::max(1, s.projectors);
   m_images.resize(m_projectors);
   m_runResults.assign(m_projectors, std::nullopt);
+  m_unsure.assign(m_projectors, 0);
   m_held.clear();
   m_submitted = m_pending = 0;
   m_runs++;
@@ -643,6 +644,8 @@ bool StructuredLightSession::addChecked(
     }
     return true;
   }
+  if(!fits)
+    m_unsure[m_projector] = 1;
   for(int p : group)
   {
     auto half = std::move(m_halves[p]);
@@ -903,6 +906,9 @@ void StructuredLightSession::finishRun(const Settings& s, Events& ev)
     any |= all[i].ok;
     if(!m_runNote.empty() && all[i].ok)
       all[i].status += "; camera response file " + m_runNote;
+    if(all[i].ok && i < m_unsure.size() && m_unsure[i])
+      all[i].status += "; warning: some patterns do not add up, the light in the room may have "
+                       "changed: calibrate again";
     if(all.size() > 1)
       status += (i ? " | P" : "P") + std::to_string(i + 1) + ": " + all[i].status;
     else

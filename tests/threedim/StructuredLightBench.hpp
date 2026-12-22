@@ -74,6 +74,8 @@ struct Bench
   float ghost{};
   //! The camera sees this one of the patterns shown mixed with the one before.
   int mixed{-1};
+  //! And all those from this one.
+  int mixedFrom{1 << 30};
   int patterns{};
 
   std::deque<std::pair<double, std::vector<float>>> history;
@@ -184,7 +186,7 @@ struct Bench
         const bool changed = versions != shownVersions;
         const auto before = std::exchange(rendered, render(s));
         shownVersions = versions;
-        if(changed && patterns++ == mixed)
+        if(changed && (patterns++ == mixed || patterns > mixedFrom))
           for(std::size_t i = 0; i < before.size(); i++)
             rendered[i] = 0.5f * (rendered[i] + before[i]);
       }
