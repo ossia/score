@@ -9,8 +9,10 @@
 #   links to. The newest release branch it carries is taken (LLVM_VERSION
 #   overrides it), not the unversioned snapshot repository, which follows LLVM's
 #   main branch. It is the only LLVM development package set installed: the
-#   compiler, llvm-cov and the CMake directories of the build step come from it,
-#   through $GITHUB_ENV.
+#   CMake directories of the build step come from it, through $GITHUB_ENV.
+# - The compiler and llvm-cov from LLVM's own release archive, which is built
+#   with ThinLTO, PGO and BOLT: it compiles score about 1.45 times faster than
+#   the packages of apt.llvm.org.
 # - Qt, Mesa and the rest from the distribution, through ci/ubuntu.2604.deps.sh,
 #   whose package names 26.10 shares.
 # - CMake and gcovr from PyPI, where their releases land first, at the versions
@@ -21,10 +23,14 @@ source ci/common.setup.sh
 LLVM_APT_URL=https://apt.llvm.org/resolute
 LLVM_KEY_FINGERPRINT=6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
 
+# The hash is the "digest" GitHub gives for the asset of the release.
+CLANG_RELEASE=23.1.8
+CLANG_RELEASE_SHA256=d14d3b1a4aa77813d489e79ea27c9dd8f9d560f6be416ece307dffaf8e3a4c0b
+
 echo 'debconf debconf/frontend select Noninteractive' | $SUDO debconf-set-selections
 
 $SUDO apt-get update -qq
-$SUDO apt-get install -y --no-install-recommends ca-certificates curl gpg python3-venv
+$SUDO apt-get install -y --no-install-recommends ca-certificates curl gpg python3-venv zstd
 
 # >>> LLVM
 keyring=/etc/apt/keyrings/apt.llvm.org.asc
@@ -97,6 +103,28 @@ if ! $SUDO apt-get install -y --no-install-recommends $VALIDATION_PLUGINS; then
 fi
 # <<< validation audio plug-ins
 
+# >>> release clang
+# The archive (1.1 GB) is kept in the tool cache of the runner, when there is
+# one, and checked against its hash on every run.
+clang_archive=LLVM-${CLANG_RELEASE}-Linux-X64.tar.zst
+clang_cache=${RUNNER_TOOL_CACHE:-/tmp}/score-coverage
+clang_prefix=/opt/llvm-${CLANG_RELEASE}
+clang_archive_ok() {
+  echo "${CLANG_RELEASE_SHA256}  ${clang_cache}/${clang_archive}" | sha256sum -c --status
+}
+$SUDO mkdir -p "$clang_cache" "$clang_prefix"
+if ! clang_archive_ok; then
+  $SUDO find "$clang_cache" -maxdepth 1 -name 'LLVM-*-Linux-X64.tar.zst' -delete
+  $SUDO curl -fsSL --retry 3 -o "${clang_cache}/${clang_archive}" \
+    "https://github.com/llvm/llvm-project/releases/download/llvmorg-${CLANG_RELEASE}/${clang_archive}"
+  clang_archive_ok || { echo "::error::${clang_archive} does not have the expected SHA-256"; exit 1; }
+fi
+# --long=30: the archive is compressed with a 1 GB window.
+zstd -dc --long=30 "${clang_cache}/${clang_archive}" \
+  | $SUDO tar -x -C "$clang_prefix" --strip-components=1 --no-same-owner --wildcards \
+      '*/bin/clang' '*/bin/clang++' '*/bin/clang-[0-9]*' '*/bin/llvm-cov' '*/lib/clang/*'
+# <<< release clang
+
 # >>> CMake and gcovr
 # /usr/local/bin comes before /usr/bin, where ubuntu.2604.deps.sh puts the
 # distribution's CMake.
@@ -126,9 +154,9 @@ fi
 if [ -n "${GITHUB_ENV:-}" ]; then
   {
     echo "LLVM_VERSION=${LLVM_VERSION}"
-    echo "CC=clang-${LLVM_VERSION}"
-    echo "CXX=clang++-${LLVM_VERSION}"
-    echo "GCOV=llvm-cov-${LLVM_VERSION} gcov"
+    echo "CC=${clang_prefix}/bin/clang"
+    echo "CXX=${clang_prefix}/bin/clang++"
+    echo "GCOV=${clang_prefix}/bin/llvm-cov gcov"
     echo "CMAKEFLAGS=${CMAKEFLAGS:+$CMAKEFLAGS }${cmake_dirs}"
   } >> "$GITHUB_ENV"
 fi
@@ -137,7 +165,7 @@ fi
 # is printed here.
 apt-cache policy "clang-${LLVM_VERSION}" "llvm-${LLVM_VERSION}-dev" \
   "libclang-${LLVM_VERSION}-dev" "libclang-rt-${LLVM_VERSION}-dev" "lld-${LLVM_VERSION}"
-"clang++-${LLVM_VERSION}" --version
+"${clang_prefix}/bin/clang++" --version
 "llvm-config-${LLVM_VERSION}" --version
 # <<< LLVM
 
