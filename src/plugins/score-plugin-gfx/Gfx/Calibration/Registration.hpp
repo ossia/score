@@ -49,6 +49,8 @@ struct Result
   std::string error;
 };
 
+//! Not ok when too few points agree to rule out chance: a tenth of them, and
+//! ten (half of them below twenty points).
 SCORE_PLUGIN_GFX_EXPORT Result ransac(
     const std::vector<Vec3>& x, const std::vector<Vec3>& y, double threshold, bool withScale,
     int iterations = 2000, uint32_t seed = 0x5eed);

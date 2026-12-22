@@ -73,11 +73,16 @@ Result ransac(
       need = it + 1 + std::log(1. - 0.999) / std::log(std::max(1e-12, 1. - w * w * w));
     }
   }
-  if(best.size() < 3)
-  {
-    r.error = "no consensus";
+  const std::size_t needed = std::max({3, std::min(10, (n + 1) / 2), (n + 9) / 10});
+  auto agreed = [&](std::size_t in) {
+    if(in >= needed)
+      return true;
+    r.error = "no consensus: only " + std::to_string(in) + " of " + std::to_string(n)
+              + " points agree on a transform";
+    return false;
+  };
+  if(!agreed(best.size()))
     return r;
-  }
   for(int pass = 0; pass < 3; pass++)
   {
     if(!umeyama(x, y, r.transform, withScale, best))
@@ -93,6 +98,8 @@ Result ransac(
       break;
     best = std::move(in);
   }
+  if(!agreed(best.size()))
+    return r;
   double se = 0.;
   for(int k : best)
     se += (r.transform(x[k]) - y[k]).squaredNorm();

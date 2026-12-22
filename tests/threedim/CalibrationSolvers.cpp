@@ -602,3 +602,19 @@ TEST_CASE("Undistorting a pixel past the lens model's reach stays finite", "[pro
     }
   }
 }
+
+TEST_CASE("registration refuses the few pairs that agree by chance", "[registration]")
+{
+  std::mt19937 rng{2};
+  std::uniform_real_distribution<double> u(-1., 1.);
+  std::vector<procam::Vec3> a, b;
+  for(int i = 0; i < 200; i++)
+  {
+    a.emplace_back(u(rng), u(rng), u(rng));
+    b.emplace_back(u(rng), u(rng), u(rng));
+  }
+  const auto r = score::gfx::registration::ransac(a, b, 0.05, false);
+  INFO(r.error);
+  CHECK_FALSE(r.ok);
+  CHECK(r.error.find("of 200") != std::string::npos);
+}
