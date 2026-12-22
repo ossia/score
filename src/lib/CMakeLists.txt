@@ -97,6 +97,7 @@ set(HEADERS
     "${CMAKE_CURRENT_SOURCE_DIR}/core/undo/UndoApplicationPlugin.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/core/view/Window.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/core/view/FixedTabWidget.hpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/core/view/HeaderBar.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/core/view/CentralViewStack.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/core/view/WidgetArgTypes.hpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/core/view/HelperPanelDelegate.hpp"
@@ -629,6 +630,7 @@ set(SRCS
 "${CMAKE_CURRENT_SOURCE_DIR}/core/undo/UndoApplicationPlugin.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/core/view/Window.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/core/view/FixedTabWidget.cpp"
+"${CMAKE_CURRENT_SOURCE_DIR}/core/view/HeaderBar.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/core/view/CentralViewStack.cpp"
 "${CMAKE_CURRENT_SOURCE_DIR}/core/view/QRecentFilesMenu.cpp"
 
@@ -673,6 +675,7 @@ if(APPLE)
     find_library(AppServices_FK ApplicationServices)
     find_library(Carbon_FK Carbon)
     target_sources(score_lib_base PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/core/view/HeaderBarMac.mm"
         "${CMAKE_CURRENT_SOURCE_DIR}/score/actions/KeyboardLayoutMac.mm"
         "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/Cursor.mm"
         "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/PointerLock.mm"
@@ -684,6 +687,7 @@ if(APPLE)
         ${Carbon_FK}
     )
     set_source_files_properties(
+        "${CMAKE_CURRENT_SOURCE_DIR}/core/view/HeaderBarMac.mm"
         "${CMAKE_CURRENT_SOURCE_DIR}/score/actions/KeyboardLayoutMac.mm"
         "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/Cursor.mm"
         "${CMAKE_CURRENT_SOURCE_DIR}/score/tools/PointerLock.mm"

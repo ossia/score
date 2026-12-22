@@ -10,6 +10,7 @@
 #include <core/document/OnlineExamples.hpp>
 #include <core/document/ProjectInfo.hpp>
 #include <core/presenter/AboutWidget.hpp>
+#include <core/view/HeaderBar.hpp>
 #include <core/view/QRecentFilesMenu.h>
 
 #include <QApplication>
@@ -1261,6 +1262,10 @@ protected:
   void keyPressEvent(QKeyEvent* event) override;
   void closeEvent(QCloseEvent* event) override;
   void showEvent(QShowEvent* event) override;
+  // Over the window's header: what is not a control moves the window
+  void mousePressEvent(QMouseEvent* event) override;
+  void mouseMoveEvent(QMouseEvent* event) override;
+  void mouseReleaseEvent(QMouseEvent* event) override;
   void hideEvent(QHideEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
 
@@ -1440,6 +1445,7 @@ private:
   std::map<QString, std::optional<ProjectInfo::Info>> m_infos;
   std::vector<ExampleCard*> m_cards;
 
+  score::WindowGrip m_grip;
   bool m_firstRun{};
   bool m_actionTaken{};
   //! m_local is what the disk had for the current manifest: no page shows a
@@ -1460,7 +1466,7 @@ StartScreen::StartScreen(const QPointer<QRecentFilesMenu>& recentFiles, QWidget*
   if(parent)
   {
     parent->installEventFilter(this);
-    setGeometry(parent->rect());
+    setGeometry(parent->contentsRect());
   }
 
   {
@@ -2970,7 +2976,7 @@ void StartScreen::showEvent(QShowEvent* event)
   if(!std::exchange(m_libraryViewRegistered, true))
     DefaultLibrary::instance().addView();
   if(auto* p = parentWidget())
-    setGeometry(p->rect());
+    setGeometry(p->contentsRect());
   raise();
   setFocus();
 }
@@ -2996,9 +3002,27 @@ void StartScreen::hideEvent(QHideEvent* event)
 
 bool StartScreen::eventFilter(QObject* watched, QEvent* event)
 {
-  if(watched == parentWidget() && event->type() == QEvent::Resize)
-    setGeometry(parentWidget()->rect());
+  // Its outline comes and goes with its state
+  if(watched == parentWidget()
+     && (event->type() == QEvent::Resize || event->type() == QEvent::ContentsRectChange))
+    setGeometry(parentWidget()->contentsRect());
   return QWidget::eventFilter(watched, event);
+}
+
+void StartScreen::mousePressEvent(QMouseEvent* event)
+{
+  if(score::windowFrame() == score::WindowFrame::Integrated)
+    m_grip.press(*event);
+}
+
+void StartScreen::mouseMoveEvent(QMouseEvent* event)
+{
+  m_grip.move(*event, *this);
+}
+
+void StartScreen::mouseReleaseEvent(QMouseEvent*)
+{
+  m_grip.release();
 }
 
 void StartScreen::keyPressEvent(QKeyEvent* event)

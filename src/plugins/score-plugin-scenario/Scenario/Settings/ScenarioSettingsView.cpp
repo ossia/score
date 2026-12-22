@@ -42,6 +42,8 @@
 #include <QTextEdit>
 #include <QtColorWidgets/ColorWheel>
 
+#include <core/view/HeaderBar.hpp>
+
 #include <wobjectimpl.h>
 
 namespace Scenario
@@ -120,6 +122,13 @@ View::View()
                                            : tr("Graphical Zoom (needs restart)"),
       m_zoomSpinBox);
 
+  SETTINGS_UI_TOGGLE_SETUP("System title bar (needs restart)", SystemTitleBar);
+  score::setHelp(
+      m_SystemTitleBar,
+      tr("The title bar of the desktop over the window, instead of the header "
+         "with the menus and the documents' tabs."));
+  m_SystemTitleBar->setVisible(score::canIntegrateWindowFrame());
+
   // SLOT HEIGHT
   m_slotHeightBox = new QSpinBox;
   m_slotHeightBox->setMinimum(0);
@@ -171,6 +180,7 @@ SETTINGS_UI_TOGGLE_IMPL(TimeBar)
 SETTINGS_UI_TOGGLE_IMPL(MeasureBars)
 SETTINGS_UI_TOGGLE_IMPL(MagneticMeasures)
 SETTINGS_UI_TOGGLE_IMPL(ExecutionUpdate)
+SETTINGS_UI_TOGGLE_IMPL(SystemTitleBar)
 
 void View::setDefaultEditor(QString val)
 {

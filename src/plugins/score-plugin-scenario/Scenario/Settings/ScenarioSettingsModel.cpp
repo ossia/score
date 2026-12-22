@@ -17,6 +17,7 @@
 #include <core/application/ApplicationSettings.hpp>
 #include <core/document/Document.hpp>
 #include <core/presenter/DocumentManager.hpp>
+#include <core/view/HeaderBar.hpp>
 
 #include <QDebug>
 #include <QFile>
@@ -68,6 +69,8 @@ SETTINGS_PARAMETER_IMPL(ExecutionRefreshRate){
     QStringLiteral("Scenario/ExecutionRefreshRate"), 60};
 SETTINGS_PARAMETER_IMPL(ExecutionUpdate){
     QStringLiteral("Scenario/ExecutionUpdate"), true};
+SETTINGS_PARAMETER_IMPL(SystemTitleBar){
+    QString::fromUtf8(score::systemTitleBarKey), false};
 
 static auto list()
 {
@@ -75,7 +78,7 @@ static auto list()
       Skin, GraphicZoom, DefaultEditor, ScriptEditorPlacement, ProcessUIPlacement, ScriptEditorPreview,
       SlotHeight, DefaultDuration, SnapshotOnCreate, AutoSequence, TimeBar,
       MeasureBars, MagneticMeasures, UpdateRate, ExecutionRefreshRate,
-      ExecutionUpdate);
+      ExecutionUpdate, SystemTitleBar);
 }
 }
 
@@ -231,6 +234,7 @@ SCORE_SETTINGS_PARAMETER_CPP(bool, Model, MagneticMeasures)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, UpdateRate)
 SCORE_SETTINGS_PARAMETER_CPP(int, Model, ExecutionRefreshRate)
 SCORE_SETTINGS_PARAMETER_CPP(bool, Model, ExecutionUpdate)
+SCORE_SETTINGS_PARAMETER_CPP(bool, Model, SystemTitleBar)
 }
 
 double getNewLayerHeight(

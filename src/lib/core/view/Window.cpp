@@ -23,6 +23,7 @@
 #include <core/presenter/CoreActions.hpp>
 #include <core/presenter/Presenter.hpp>
 #include <core/view/FixedTabWidget.hpp>
+#include <core/view/HeaderBar.hpp>
 #include <core/view/Window.hpp>
 
 #include <ossia/detail/algorithms.hpp>
@@ -685,14 +686,19 @@ View::View(QObject* parent)
 
   score::setSkinIconSize(this, 24);
 
-  // The menu bar is of the chrome around the documents
-  score::onSkinChange(this, [this] {
-    auto bar = menuBar();
-    QPalette pal = bar->palette();
-    pal.setColor(QPalette::Window, score::surfaces(QApplication::palette()).chrome);
-    bar->setPalette(pal);
-    bar->setAutoFillBackground(true);
-  });
+  const bool integrated = score::windowFrame() == score::WindowFrame::Integrated;
+  if(integrated)
+  {
+#if defined(__APPLE__)
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+    setWindowFlag(Qt::ExpandedClientAreaHint);
+    setWindowFlag(Qt::NoTitleBarBackgroundHint);
+    setAttribute(Qt::WA_ContentsMarginsRespectsSafeArea, false);
+#endif
+#else
+    setWindowFlag(Qt::FramelessWindowHint);
+#endif
+  }
 
   // Only for the toolbars of add-ons: score's own tools are in the documents
   topleftToolbar = new QWidget;
@@ -777,7 +783,9 @@ View::View(QObject* parent)
     centralTabs->tabBar()->setDocumentMode(true);
     centralTabs->tabBar()->setDrawBase(false);
     // Only with several documents: a single one is named in its header
-    centralTabs->tabBar()->setAutoHide(true);
+    centralTabs->tabBar()->setAutoHide(!integrated);
+    if(integrated)
+      centralTabs->tabBar()->hide();
     centralTabs->tabBar()->setElideMode(Qt::ElideMiddle);
     centralTabs->tabBar()->setExpanding(false);
     {
@@ -790,31 +798,46 @@ View::View(QObject* parent)
       connect(newDoc, &QAction::triggered, this, [] {
         score::GUIAppContext().actions.action<Actions::New>().action()->trigger();
       });
-      auto plus = new QToolButton;
-      plus->setObjectName("NewDocumentButton");
-      plus->setAutoRaise(true);
-      plus->setDefaultAction(newDoc);
-      score::setSkinIconSize(plus, 20);
-      // Deferred, as the icons need the application context, which the
-      // main window is built before: onSkinChange calls at once when a skin
-      // exists
-      QTimer::singleShot(0, plus, [plus, newDoc] {
-        score::onSkinChange(plus, [newDoc] {
-          setIcons(
-              newDoc, QStringLiteral(":/icons/add_on.png"),
-              QStringLiteral(":/icons/add_on.png"), QStringLiteral(":/icons/add_off.png"),
-              QStringLiteral(":/icons/add_disabled.png"));
+      if(integrated)
+      {
+        headerBar = new HeaderBar{*centralTabs, newDoc, this};
+      }
+      else
+      {
+        auto plus = new QToolButton{centralTabs};
+        plus->setObjectName("NewDocumentButton");
+        plus->setAutoRaise(true);
+        plus->setDefaultAction(newDoc);
+        score::setSkinIconSize(plus, 20);
+        // Deferred, as the icons need the application context, which the
+        // main window is built before: onSkinChange calls at once when a skin
+        // exists
+        QTimer::singleShot(0, plus, [plus, newDoc] {
+          score::onSkinChange(plus, [newDoc] {
+            setIcons(
+                newDoc, QStringLiteral(":/icons/add_on.png"),
+                QStringLiteral(":/icons/add_on.png"), QStringLiteral(":/icons/add_off.png"),
+                QStringLiteral(":/icons/add_disabled.png"));
+          });
         });
-      });
-      plus->setParent(centralTabs);
-      docTabs->bar()->plus = plus;
-      // The + keeps its room after the last tab: the tabs are elided first
-      auto room = new QWidget;
-      docTabs->setCornerWidget(room, Qt::TopRightCorner);
-      score::onSkinChange(room, [room, plus] {
-        room->setFixedSize(plus->sizeHint().width() + 8, 1);
-      });
+        docTabs->bar()->plus = plus;
+        // The + keeps its room after the last tab: the tabs are elided first
+        auto room = new QWidget;
+        docTabs->setCornerWidget(room, Qt::TopRightCorner);
+        score::onSkinChange(room, [room, plus] {
+          room->setFixedSize(plus->sizeHint().width() + 8, 1);
+        });
+      }
     }
+
+    // The menu bar is of the chrome around the documents
+    score::onSkinChange(this, [this] {
+      auto bar = applicationMenuBar();
+      QPalette pal = bar->palette();
+      pal.setColor(QPalette::Window, score::surfaces(QApplication::palette()).chrome);
+      bar->setPalette(pal);
+      bar->setAutoFillBackground(true);
+    });
 
     // Ctrl+Tab and Ctrl+Shift+Tab go through the open documents
     const auto cycle = [this](int dir) {
@@ -842,13 +865,17 @@ View::View(QObject* parent)
     addAction(nextDocument);
     addAction(previousDocument);
     // Each tab's tooltip is its file: the help is the bar's
-    centralTabs->tabBar()->setStatusTip(
-        tr("Open documents\nThe shown one is underlined. %1 and %2 go through them.")
-            .arg(
-                QKeySequence{QKeySequence::NextChild}.toString(QKeySequence::NativeText),
-                QKeySequence{QKeySequence::PreviousChild}.toString(
-                    QKeySequence::NativeText)));
-    centralTabs->tabBar()->setWhatsThis(centralTabs->tabBar()->statusTip());
+    {
+      auto bar = headerBar ? static_cast<QWidget*>(&headerBar->tabs())
+                           : static_cast<QWidget*>(centralTabs->tabBar());
+      bar->setStatusTip(
+          tr("Open documents\nThe shown one stands out. %1 and %2 go through them.")
+              .arg(
+                  QKeySequence{QKeySequence::NextChild}.toString(QKeySequence::NativeText),
+                  QKeySequence{QKeySequence::PreviousChild}.toString(
+                      QKeySequence::NativeText)));
+      bar->setWhatsThis(bar->statusTip());
+    }
     // centralTabs->setSizePolicy(QSizePolicy::Minimum,QSizePolicy::Minimum);
     rs->addWidget(centralTabs);
 
@@ -1025,6 +1052,13 @@ View::View(QObject* parent)
     // The parts touch, with their own lines between them: no spacing
     auto column = new score::MarginLess<QVBoxLayout>{window};
     column->setSpacing(0);
+    if(headerBar)
+    {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+      window->setAttribute(Qt::WA_ContentsMarginsRespectsSafeArea, false);
+#endif
+      column->addWidget(headerBar);
+    }
     auto lay = new score::MarginLess<QHBoxLayout>;
     lay->setSpacing(0);
     lay->addWidget(left);
@@ -1040,6 +1074,8 @@ View::View(QObject* parent)
     QObject::disconnect(saved_connection);
 
     setCursor(score::Skin::instance().CursorPointer);
+    if(headerBar)
+      headerBar->refresh();
 
     auto widg = centralTabs->widget(index);
     auto doc = m_documents.find(widg);
@@ -1139,6 +1175,8 @@ void View::updateDocumentTab(DocumentView& doc)
   centralTabs->tabBar()->setTabData(index, !doc.document().commandStack().isAtSavedIndex());
   centralTabs->tabBar()->update();
   centralTabs->setTabToolTip(index, QDir::toNativeSeparators(path));
+  if(headerBar)
+    headerBar->refresh();
 }
 
 void View::updateDocumentTabs()
@@ -1310,9 +1348,19 @@ void View::closeDocument(DocumentView* doc)
 
       centralTabs->removeTab(i);
       updateDocumentTabs();
+      if(headerBar)
+        headerBar->refresh();
       return;
     }
   }
+}
+
+QMenuBar* View::applicationMenuBar()
+{
+  if(headerBar)
+    if(auto bar = headerBar->menuBar())
+      return bar;
+  return menuBar();
 }
 
 void View::restoreLayout() { }
@@ -1353,6 +1401,9 @@ void View::changeEvent(QEvent* ev)
       }
     }
 
+  if(headerBar && ev->type() == QEvent::WindowStateChange)
+    headerBar->windowStateChanged();
+
   QMainWindow::changeEvent(ev);
 }
 
@@ -1360,6 +1411,26 @@ void View::resizeEvent(QResizeEvent* e)
 {
   QMainWindow::resizeEvent(e);
   sizeChanged(e->size());
+}
+
+void View::paintEvent(QPaintEvent* e)
+{
+  QMainWindow::paintEvent(e);
+  if(contentsMargins().isNull())
+    return;
+  // The outline of a window without the system's frame
+  const auto pal = QApplication::palette();
+  QPainter p{this};
+  p.setPen(score::mix(
+      score::surfaces(pal).chrome, pal.color(QPalette::WindowText), 0.25));
+  p.drawRect(rect().adjusted(0, 0, -1, -1));
+}
+
+void View::showEvent(QShowEvent* e)
+{
+  QMainWindow::showEvent(e);
+  if(headerBar)
+    headerBar->windowCreated();
 }
 
 bool score::View::event(QEvent* event)
