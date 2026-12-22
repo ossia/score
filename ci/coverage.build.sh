@@ -96,12 +96,25 @@ fi
 git -C "$sweep_library" log -1 --format='score-user-library at %H (%cs, %s)' || true
 sweep_tests='^test_integration_shader_sweep_'
 # <<< shader sweeps against the user library
+media_tests='^(Media_|test_integration_pipewire_(video_output|gst_matrix)$)'
 
 (
   cd build || exit 1
-  xvfb-run -a ctest --output-on-failure --timeout 240 -E "$sweep_tests"
+  xvfb-run -a ctest --output-on-failure --timeout 240 -E "$sweep_tests|$media_tests"
 )
 test_rc=$?
+
+# >>> media tests
+# The tests that need a PipeWire session, in a pass of their own: the rest of
+# the suite does not see it.
+(
+  with_pipewire="$PWD/ci/with-pipewire.sh"
+  cd build || exit 1
+  "$with_pipewire" xvfb-run -a ctest --output-on-failure --timeout 240 -R "$media_tests"
+)
+media_rc=$?
+[ "$test_rc" -eq 0 ] && test_rc=$media_rc
+# <<< media tests
 
 # >>> shader sweeps against the user library
 if [ -d "$sweep_library/Presets" ]; then
