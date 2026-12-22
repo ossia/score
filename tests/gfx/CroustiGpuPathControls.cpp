@@ -79,11 +79,21 @@ TEST_CASE("a GPU node's save paths and path lists are resolved", "[gfx][avnd][pa
     CHECK(ossia::convert<std::string>(save) == QString(folder + "/maps/p1.json").toStdString());
 
     const auto list = oscr::gpuControlValue(
-        *inlet(2), ossia::value{std::string{"a.json; <PROJECT>:b/c.json |\n /abs/d.json\n"}},
-        ctx, oscr::GpuPathControl::List);
+        *inlet(2), ossia::value{std::string{"a.json; <PROJECT>:b/c.json |/abs/d.json;"}}, ctx,
+        oscr::GpuPathControl::List);
     CHECK(
         ossia::convert<std::string>(list)
         == QString(folder + "/a.json\n" + folder + "/b/c.json\n/abs/d.json").toStdString());
+
+    // On several lines, ';' and '|' belong to the names
+    const auto lines = oscr::gpuControlValue(
+        *inlet(2), ossia::value{std::string{"a;b.json\n\n /abs/c|d.json\n"}}, ctx,
+        oscr::GpuPathControl::List);
+    CHECK(
+        ossia::convert<std::string>(lines)
+        == QString(folder + "/a;b.json\n/abs/c|d.json").toStdString());
+    CHECK(oscr::splitPathList("a;b.json\n") == QStringList{"a;b.json"});
+    CHECK(oscr::splitPathList(oscr::joinPathList({"a;b.json"})) == QStringList{"a;b.json"});
 
     const auto text = oscr::gpuControlValue(
         *inlet(3), ossia::value{std::string{"a.json"}}, ctx);
