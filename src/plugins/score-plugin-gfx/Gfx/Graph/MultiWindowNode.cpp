@@ -365,6 +365,7 @@ public:
 
   const MultiWindowNode& m_multiNode;
   bool m_initialized{false};
+  //! Advanced once per frame for all the windows: moves the dither.
   uint32_t m_frame{};
 
   explicit MultiWindowRenderer(
@@ -1378,7 +1379,6 @@ private:
           wo.lut ? wo.lut->domainMax[2] : 1.f,
           pw.mapOk[MultiWindowNode::ResponseSlot] && q.srgbEncoded ? 1.f : 0.f};
       res->updateDynamicBuffer(pw.qualityUBO, 0, sizeof(qualityData), qualityData);
-      m_frame++;
     }
 
     if(needBake)
@@ -2271,6 +2271,7 @@ void MultiWindowNode::render()
       = dynamic_cast<MultiWindowRenderer*>(this->renderedNodes.begin()->second);
   if(!outRenderer)
     return;
+  outRenderer->m_frame++;
 
   auto* profiler = rl->nodeProfiler();
   if(profiler && !profiler->enabled())
