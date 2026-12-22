@@ -34,7 +34,7 @@ struct GfxRenderer<Node_T> final
       : score::gfx::OutputNodeRenderer{p}
       , state{std::make_shared<Node_T>()}
   {
-    m_last_message.generation = p.last_message.generation;
+    m_last_message = p.initialMessageState();
     prepareNewState<Node_T>(state, p);
   }
 
@@ -257,7 +257,7 @@ struct GfxRenderer<Node_T> final
     parent.drainWorker(renderer.dateFromStepClock);
     if_possible(state->runInitialPasses(renderer, commands, res, edge));
     if_possible((*state)());
-    parent.clearControlIn(*state);
+    parent.consumeControlIn(*state, m_last_message);
 
     // Copy the data to the model node
     parent.processControlOut(*this->state, renderer, parent);

@@ -65,16 +65,20 @@ struct ImpulseFilter
   struct
   {
     halp::impulse_button<"Go"> go;
+    halp::val_port<"Maybe", std::optional<int>> maybe;
   } inputs;
   struct
   {
     halp::texture_output<"Out"> image;
   } outputs;
   int impulses{};
+  int maybe{};
   void operator()()
   {
     if(inputs.go)
       impulses++;
+    if(inputs.maybe.value)
+      maybe = *inputs.maybe.value;
     outputs.image.create(4, 4);
     std::memset(outputs.image.texture.bytes, 255, 4 * 4 * 4);
     outputs.image.upload();
@@ -194,24 +198,40 @@ TEST_CASE(
       error = skipped ? std::string{} : p.error();
       return;
     }
-    auto impulses = [&] {
-      int n = -1;
+    auto state = [&] {
+      ImpulseFilter* s{};
       for(auto& [rl, r] : p.node(flt)->renderedNodes)
         if(r)
-          n = static_cast<oscr::GfxRenderer<ImpulseFilter>*>(r)->state->impulses;
-      return n;
+          s = static_cast<oscr::GfxRenderer<ImpulseFilter>*>(r)->state.get();
+      REQUIRE(s);
+      return s;
+    };
+    auto send = [&](bool value) {
+      score::gfx::Message msg;
+      msg.node_id = p.node(flt)->nodeId;
+      msg.input.emplace_back(ossia::value{ossia::impulse{}});
+      if(value)
+        msg.input.emplace_back(ossia::value{12});
+      p.node(flt)->process(std::move(msg));
     };
     p.render(1);
-    score::gfx::Message msg;
-    msg.node_id = p.node(flt)->nodeId;
-    msg.input.emplace_back(ossia::value{ossia::impulse{}});
-    p.node(flt)->process(std::move(msg));
+    send(true);
     p.render(3);
-    CHECK(impulses() == 1);
+    CHECK(state()->impulses == 1);
+    CHECK(state()->maybe == 12);
 
+    // An optional value is a value: the new object gets it
     p.graph().createAllRenderLists(api);
     p.render(3);
-    CHECK(impulses() == 0);
+    CHECK(state()->impulses == 0);
+    CHECK(state()->maybe == 12);
+
+    // An impulse no object ran with goes to the next one, once: the first
+    // tick of a play is sent before the renderers exist
+    send(false);
+    p.graph().createAllRenderLists(api);
+    p.render(3);
+    CHECK(state()->impulses == 1);
   });
   if(skipped)
     SKIP("backend unavailable");

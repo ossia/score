@@ -422,8 +422,45 @@ struct GpuProcessIns
   void operator()(auto& t, auto field_index) = delete;
 };
 
+//! A value that is an event, with nothing to it but its arrival.
+template <typename V>
+concept impulse_value = avnd::optional_ish<V>
+                        && std::is_empty_v<std::remove_cvref_t<decltype(*std::declval<V&>())>>;
+
 struct GpuControlIns
 {
+  //! Per input, the generation of the last impulse an object of the node ran
+  //! with.
+  mutable std::vector<uint32_t> m_consumedImpulses;
+
+  //! What the renderer created now has seen of the node's messages: the
+  //! impulses that others ran with, and none of the values.
+  GpuMessageState initialMessageState() const
+  {
+    GpuMessageState m;
+    m.generation = m_consumedImpulses;
+    return m;
+  }
+
+  //! clearControlIn, and no later renderer gets these impulses either.
+  template <typename Node_T>
+  void consumeControlIn(Node_T& state, const GpuMessageState& seen) const
+  {
+    clearControlIn(state);
+    avnd::parameter_input_introspection<Node_T>::for_all_n2(
+        avnd::get_inputs<Node_T>(state),
+        [&]<typename Field, std::size_t K, std::size_t N>(
+            Field&, avnd::predicate_index<K>, avnd::field_index<N>) {
+      if constexpr(impulse_value<decltype(Field::value)>)
+        if(N < seen.generation.size())
+        {
+          if(m_consumedImpulses.size() <= N)
+            m_consumedImpulses.resize(N + 1, 0);
+          m_consumedImpulses[N] = std::max(m_consumedImpulses[N], seen.generation[N]);
+        }
+    });
+  }
+
   template <typename Self, typename Node_T>
   static void processControlIn(
       Self& self, Node_T& state, GpuMessageState& renderer_mess,

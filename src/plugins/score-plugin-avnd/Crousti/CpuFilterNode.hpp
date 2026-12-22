@@ -47,7 +47,7 @@ struct GfxRenderer<Node_T> final
       : score::gfx::GenericNodeRenderer{p}
       , state{p.rendererState()}
   {
-    m_last_message.generation = p.last_message.generation;
+    m_last_message = p.initialMessageState();
   }
 
   using score::gfx::NodeRenderer::process;
@@ -337,6 +337,7 @@ struct GfxRenderer<Node_T> final
       parent.drainWorker(renderer.dateFromStepClock);
       if_possible((*state)());
       geometry_outs.objectRan();
+      parent.consumeControlIn(*state, m_last_message);
 
       // Push to every existing output edge on scene and geometry ports. The upload
       // helpers use edge.sink to find the downstream renderer and call its
@@ -547,7 +548,7 @@ struct GfxRenderer<Node_T> final
       if_possible(state->runInitialPasses(renderer, commands, res, edge));
       if_possible((*state)());
       geometry_outs.objectRan();
-      parent.clearControlIn(*state);
+      parent.consumeControlIn(*state, m_last_message);
 
       if constexpr(avnd::buffer_output_introspection<Node_T>::size > 0)
         buffer_outs.upload(renderer, *state, *res);
