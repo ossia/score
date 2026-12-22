@@ -45,6 +45,9 @@ FloatImage readPFM(const QString& path, QString* error = nullptr);
 //! Little-endian PFM; channels must be 1 or 3.
 SCORE_PLUGIN_GFX_EXPORT
 QByteArray encodePFM(const FloatImage& img);
+//! 1 or 3 of its channels, from `first`.
+SCORE_PLUGIN_GFX_EXPORT
+QByteArray encodePFM(const FloatImage& img, int first, int channels);
 //! Replaces `path` atomically: readers see the old file or the new one.
 SCORE_PLUGIN_GFX_EXPORT
 bool writeFileAtomic(const QString& path, const QByteArray& bytes, QString* error = nullptr);

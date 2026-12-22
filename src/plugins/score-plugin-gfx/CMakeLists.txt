@@ -676,6 +676,7 @@ score_optimize_in_debug(
   Gfx/Calibration/PlaneFitting.cpp
   Gfx/Calibration/ProjectorModel.cpp
 )
+score_optimize_in_debug(Gfx/Graph/FloatImageIO.cpp)
 
 add_library(${PROJECT_NAME} ${SRCS} ${HDRS}
   "${3RDPARTY_FOLDER}/OffsetAllocator/offsetAllocator.cpp"

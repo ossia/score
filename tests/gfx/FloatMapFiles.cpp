@@ -346,3 +346,17 @@ TEST_CASE("MPCDI regions load their warp, alpha and beta", "[gfx][calibration][m
   CHECK_FALSE(err.contains("alpha.png"));
   CHECK(loadWarpMap(damaged, WarpMapKind::Alpha).valid());
 }
+
+TEST_CASE("some channels of a map are encoded as if they were alone", "[gfx][calibration][pfm]")
+{
+  const auto img = ramp(37, 53, 4);
+  FloatImage xyz{37, 53, 3, {}}, valid{37, 53, 1, {}};
+  for(std::size_t i = 0; i < img.data.size(); i++)
+    (i % 4 == 3 ? valid : xyz).data.push_back(img.data[i]);
+  CHECK(encodePFM(img, 0, 3) == encodePFM(xyz));
+  CHECK(encodePFM(img, 3, 1) == encodePFM(valid));
+  CHECK(parsePFM(encodePFM(xyz)).data == xyz.data);
+  CHECK(encodePFM(img, 2, 3).isEmpty());
+  CHECK(encodePFM(img, 0, 4).isEmpty());
+  CHECK(encodePFM(img, -1, 1).isEmpty());
+}
