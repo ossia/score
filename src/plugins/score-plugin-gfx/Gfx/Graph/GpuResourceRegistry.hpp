@@ -672,6 +672,13 @@ public:
   /// Mark a slab as seen this frame so sweep() doesn't reclaim it.
   void markMeshSlabSeen(uint64_t stable_id, uint32_t current_frame) noexcept;
 
+  /// Whether a slab is still held for @p stable_id: the id is then not free
+  /// to name another mesh.
+  bool hasMeshSlab(uint64_t stable_id) const noexcept
+  {
+    return m_meshSlabs.find(stable_id) != m_meshSlabs.end();
+  }
+
   /// Release slabs whose `last_seen_frame < current_frame - grace`.
   /// Grace defaults to 2 (covers FramesInFlight+1 on typical backends).
   void sweepMeshSlabs(uint32_t current_frame, uint32_t grace = 2) noexcept;
@@ -833,6 +840,13 @@ private:
     OffsetAllocator::Allocation index_slot{};
   };
   std::vector<PendingRelease> m_pendingReleases;
+
+  // The frame counter the stamps above come from is the render list's, which
+  // starts at 0 again when the list is replaced (a resize) while the slabs
+  // stay. Stamps of the previous count are brought to the new one: their
+  // grace is served from now.
+  void followFrameCounter(uint32_t current_frame) noexcept;
+  uint32_t m_lastMeshFrame{};
 
   QRhi* m_rhi{};
 
