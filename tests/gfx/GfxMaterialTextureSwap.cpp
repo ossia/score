@@ -758,6 +758,9 @@ struct DynOutcome
   bool framesDiffer = false;
   // The textures the raster node's geometry names after phase 2, by value.
   std::vector<const void*> publishedAfterSwap;
+  // Frames of phase 2 whose geometry names texB, and those among them that
+  // still name texA, under any name.
+  int framesWithB = 0, framesWithBoth = 0;
 };
 
 DynOutcome run_dynamic_swap(score::gfx::GraphicsApi api, bool freePrevious = false)
@@ -831,8 +834,30 @@ DynOutcome run_dynamic_swap(score::gfx::GraphicsApi api, bool freePrevious = fal
 
     // ---- Phase 2: swap the handle to texB (green), same size/format,
     //      same material stable_id -- the fast-path change kind. ----
+    const auto published = [&] {
+      std::vector<const void*> textures;
+      if(auto* rl = p.sink(sink)->renderer())
+        if(auto it = p.isf(raster)->renderedNodes.find(rl);
+           it != p.isf(raster)->renderedNodes.end())
+          if(auto& meshes = it->second->geometry.meshes;
+             meshes && !meshes->meshes.empty())
+            for(const auto& aux : meshes->meshes[0].auxiliary_textures)
+              textures.push_back(aux.native_handle);
+      return textures;
+    };
     harness->requestedPhase.store(2);
-    p.render(6);
+    for(int frame = 0; frame < 6; ++frame)
+    {
+      p.render(1);
+      const void* a = freePrevious ? harness->freed : harness->texA;
+      const auto textures = published();
+      if(harness->texB && std::ranges::count(textures, harness->texB) > 0)
+      {
+        out.framesWithB++;
+        if(a && std::ranges::count(textures, a) > 0)
+          out.framesWithBoth++;
+      }
+    }
     out.appliedPhase = harness->appliedPhase.load();
     out.snap2 = harness->snap;
     out.texA = freePrevious ? harness->freed : harness->texA;
@@ -847,12 +872,7 @@ DynOutcome run_dynamic_swap(score::gfx::GraphicsApi api, bool freePrevious = fal
     }
     out.framesDiffer = img1.bytes != img2.bytes;
 
-    if(auto* rl = p.sink(sink)->renderer())
-      if(auto it = p.isf(raster)->renderedNodes.find(rl);
-         it != p.isf(raster)->renderedNodes.end())
-        if(auto& meshes = it->second->geometry.meshes; meshes && !meshes->meshes.empty())
-          for(const auto& aux : meshes->meshes[0].auxiliary_textures)
-            out.publishedAfterSwap.push_back(aux.native_handle);
+    out.publishedAfterSwap = published();
   });
   return out;
 }
@@ -1075,6 +1095,10 @@ TEST_CASE(
         == r.publishedAfterSwap.end());
   CHECK(std::find(r.publishedAfterSwap.begin(), r.publishedAfterSwap.end(), r.texB)
         != r.publishedAfterSwap.end());
+  // Not in the frames before its slot is swept either, nor under the names of
+  // the channels.
+  CHECK(r.framesWithB > 0);
+  CHECK(r.framesWithBoth == 0);
   INFO("phase2 q1=" << rgba(r.q1p2));
   CHECK(near(r.q1p2, kGreen, kTol));
 }
