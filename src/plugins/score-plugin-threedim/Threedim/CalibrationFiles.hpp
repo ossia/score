@@ -124,7 +124,8 @@ bool saveCalibration(const CalibrationFile& c, QString* error = nullptr);
 //! name.json is missing or not a JSON object.
 bool listCalibrationFiles(const QString& base, const QStringList& names, QString* error = nullptr);
 //! Takes files out of name.json's "files" and deletes them: products a
-//! later computation no longer makes. True when there was none to forget.
+//! later computation no longer makes. A file it does not list is left alone.
+//! True when there was none to forget.
 bool forgetCalibrationFiles(
     const QString& base, const QStringList& names, QString* error = nullptr);
 

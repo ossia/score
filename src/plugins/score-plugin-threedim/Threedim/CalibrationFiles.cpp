@@ -200,7 +200,7 @@ bool forgetCalibrationFiles(const QString& base, const QStringList& names, QStri
 {
   const QString dir = QFileInfo{base}.absolutePath();
   const QString jsonPath = base + QStringLiteral(".json");
-  bool listed = false;
+  QStringList listed;
   if(QFile::exists(jsonPath))
   {
     auto o = parseJsonFile(jsonPath, error);
@@ -209,17 +209,17 @@ bool forgetCalibrationFiles(const QString& base, const QStringList& names, QStri
     QJsonArray kept;
     for(const auto& f : o->value(QStringLiteral("files")).toArray())
       if(names.contains(f.toString()))
-        listed = true;
+        listed.push_back(f.toString());
       else
         kept.append(f);
-    if(listed)
+    if(!listed.isEmpty())
     {
       o->insert(QStringLiteral("files"), kept);
       if(!writeJsonFile(jsonPath, *o, error))
         return false;
     }
   }
-  for(const QString& name : names)
+  for(const QString& name : listed)
     QFile::remove(QDir{dir}.filePath(name));
   return true;
 }

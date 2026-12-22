@@ -320,6 +320,23 @@ TEST_CASE("a saved calibration keeps its json and lists its maps", "[threedim][c
   CHECK(noModel.black == c.black);
 }
 
+TEST_CASE("forgetting files deletes only the listed ones", "[threedim][calibration][files]")
+{
+  QTemporaryDir dir;
+  const QString base = dir.filePath("room");
+  const QStringList names{"room.warp.pfm", "room.points.pfm"};
+  for(const auto& n : names)
+    writeRaw(dir.filePath(n), "x");
+  CHECK(forgetCalibrationFiles(base, names));
+  CHECK(QFile::exists(dir.filePath("room.warp.pfm")));
+
+  writeRaw(base + ".json", R"({"files": ["room.xyz.pfm", "room.points.pfm"]})");
+  CHECK(forgetCalibrationFiles(base, names));
+  CHECK(QFile::exists(dir.filePath("room.warp.pfm")));
+  CHECK_FALSE(QFile::exists(dir.filePath("room.points.pfm")));
+  CHECK(listed(base + ".json") == QStringList{"room.xyz.pfm"});
+}
+
 TEST_CASE("a renamed calibration stays in its set", "[threedim][calibration][files]")
 {
   CHECK(calibrationSetRenamed("/a/room_p2", "_reg") == "/a/room_reg_p2");
