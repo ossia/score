@@ -504,6 +504,7 @@ bool DocumentManager::saveDocument(Document& doc)
   }
   else if(savename.size() != 0)
   {
+    doc.commandStack().aboutToChange();
     QSaveFile f{savename};
     if(!f.open(QIODevice::WriteOnly))
       return false;
@@ -525,7 +526,7 @@ bool DocumentManager::saveDocument(Document& doc)
 
     if(f.commit())
     {
-      doc.commandStack().markCurrentIndexAsSaved();
+      doc.commandStack().documentSaved();
       if(m_recentFiles)
       {
         m_recentFiles->addRecentFile(savename);
@@ -555,6 +556,7 @@ bool DocumentManager::saveDocumentAs(Document& doc)
   // wasm cannot write to a local path: hand the serialized document to the
   // browser as a download via the async saveFileContent API. Default to the
   // JSON .score format (the binary format is desktop-oriented).
+  doc.commandStack().aboutToChange();
   documentAboutToBeSaved(&doc);
   updateProjectInfoBeforeSave(doc);
   JSONReader w;
@@ -566,7 +568,7 @@ bool DocumentManager::saveDocumentAs(Document& doc)
   if(hint.isEmpty() || QFileInfo{hint}.fileName().startsWith(tr("Untitled")))
     hint = "untitled.score";
   QFileDialog::saveFileContent(data, hint, m_view);
-  doc.commandStack().markCurrentIndexAsSaved();
+  doc.commandStack().documentSaved();
   return true;
 #else
   QFileDialog d{m_view, tr("Save Document As")};
@@ -611,6 +613,7 @@ bool DocumentManager::saveDocumentAs(Document& doc)
 
 bool DocumentManager::saveDocumentAs(Document& doc, const QString& savename)
 {
+  doc.commandStack().aboutToChange();
   QSaveFile f{savename};
   if(!f.open(QIODevice::WriteOnly))
     return false;
@@ -641,7 +644,7 @@ bool DocumentManager::saveDocumentAs(Document& doc, const QString& savename)
 
   if(f.commit())
   {
-    doc.commandStack().markCurrentIndexAsSaved();
+    doc.commandStack().documentSaved();
     if(m_recentFiles)
     {
       m_recentFiles->addRecentFile(savename);

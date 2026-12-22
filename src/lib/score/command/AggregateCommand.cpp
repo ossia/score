@@ -39,6 +39,15 @@ void AggregateCommand::addCommand(Command* cmd)
   m_cmds.push_back(command_ptr{cmd});
 }
 
+std::unique_ptr<Command> AggregateCommand::takeLast()
+{
+  if(m_cmds.empty())
+    return {};
+  std::unique_ptr<Command> cmd{m_cmds.back()};
+  m_cmds.pop_back();
+  return cmd;
+}
+
 int AggregateCommand::count() const
 {
   return m_cmds.size();
