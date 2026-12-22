@@ -37,6 +37,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <future>
 #include <set>
@@ -468,12 +469,16 @@ TEST_CASE("every section of the online examples is open at first", "[startscreen
     UserLibrary lib;
     Screen s;
     showPage(*s.screen, "Examples");
-    REQUIRE(waitFor([&] { return !visibleCards(*s.screen).empty(); }));
-    QApplication::processEvents();
 
     std::set<QString> shown;
-    for(auto* card : visibleCards(*s.screen))
-      shown.insert(card->toolTip().section(QLatin1Char('\n'), 0, 0));
+    waitFor([&] {
+      shown.clear();
+      for(auto* card : visibleCards(*s.screen))
+        shown.insert(card->toolTip().section(QLatin1Char('\n'), 0, 0));
+      return std::all_of(std::begin(entries), std::end(entries), [&](auto& e) {
+        return shown.count(e[0]) == 1;
+      });
+    });
     for(auto& e : entries)
     {
       INFO(e[0]);
@@ -803,7 +808,10 @@ TEST_CASE("the local examples are in a Local section, folded", "[startscreen]")
       Screen s;
       showPage(*s.screen, "Examples");
       // Only the online one shows: the local section is folded
-      REQUIRE(waitFor([&] { return visibleCards(*s.screen).size() == 1; }));
+      REQUIRE(waitFor([&] {
+        const auto cards = visibleCards(*s.screen);
+        return cards.size() == 1 && cards.front()->path().isEmpty();
+      }));
       auto local = drawerTitled(*s.screen, "Local");
       REQUIRE(local);
       CHECK_FALSE(local->expanded());

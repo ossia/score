@@ -1534,6 +1534,7 @@ StartScreen::StartScreen(const QPointer<QRecentFilesMenu>& recentFiles, QWidget*
   // A new manifest leaves the library as it was, but not which of its
   // examples were downloaded
   connect(&m_online, &OnlineExamples::updated, this, [this] {
+    m_localRead = false;
     scanLocalDocuments(false);
   });
   connect(
