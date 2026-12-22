@@ -124,7 +124,11 @@ void NodeRenderer::removeInputEdge(RenderList&, Edge& edge)
   if(port < 0)
     return;
 
-  const void* source_key = edge.source;
+  forgetSource(port, edge.source);
+}
+
+void NodeRenderer::forgetSource(int32_t port, const void* source_key)
+{
   const PortSourceKey key{port, source_key};
 
   m_portGeometries.erase(key);
@@ -132,7 +136,7 @@ void NodeRenderer::removeInputEdge(RenderList&, Edge& edge)
   m_portExtracted.erase(key);
   m_wrapCache.erase(key);
 
-  // Also drop the legacy nullptr-keyed slot in case this edge was the sole
+  // Also drop the legacy nullptr-keyed slot in case this source was the sole
   // contributor via the 2-arg process() path.
   const PortSourceKey legacyKey{port, nullptr};
   m_portGeometries.erase(legacyKey);
@@ -144,11 +148,11 @@ void NodeRenderer::removeInputEdge(RenderList&, Edge& edge)
   m_mergeCacheInputs.clear();
   m_mergeCacheOutput = {};
 
-  // The single `geometry` field still points at what the removed producer
-  // published last: its GPU buffers, which a live graph edit frees right
-  // after this (outside a frame). Fall back to another producer on the same
-  // port, or to nothing, and let the next update rebuild against that.
-  if(edge.sink->type == Types::Geometry)
+  // The single `geometry` field still points at what the source published
+  // last: its GPU buffers, which a live graph edit frees right after this
+  // (outside a frame). Fall back to another producer on the same port, or to
+  // nothing, and let the next update rebuild against that.
+  if(node.input[port]->type == Types::Geometry)
   {
     ossia::geometry_spec next{};
     for(const auto& [k, g] : m_portGeometries)
@@ -165,22 +169,20 @@ void NodeRenderer::removeInputEdge(RenderList&, Edge& edge)
       geometryChanged = true;
     }
   }
-  // Same for the single `scene` field, read by single-scene-input nodes
-  // (oscr scene_inputs_storage, e.g. Threedim::Instancer).
-  else if(edge.sink->type == Types::Scene)
-  {
-    ossia::scene_spec next{};
-    for(const auto& [k, sc] : m_portScenes)
-    {
-      if(k.first == port)
-      {
-        next = sc;
-        break;
-      }
-    }
-    this->scene = std::move(next);
-    sceneChanged = true;
-  }
+
+  // Same for the `scene` field, read by single-scene-input nodes (oscr
+  // scene_inputs_storage, e.g. Threedim::Instancer), whatever the type of the
+  // port: the inlets of those are Types::Geometry, which carries both. What
+  // remains is merged, as when a producer publishes.
+  sceneChanged = true;
+  rebuildMergedScene();
+}
+
+void NodeRenderer::withdrawScene(int32_t port, const void* source_key)
+{
+  const auto it = m_portScenes.find(PortSourceKey{port, source_key});
+  if(it != m_portScenes.end() && it->second.state)
+    forgetSource(port, source_key);
 }
 
 bool NodeRenderer::hasOutputPassForEdge(Edge& edge) const { return false; }

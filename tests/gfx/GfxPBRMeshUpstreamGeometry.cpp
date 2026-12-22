@@ -257,6 +257,49 @@ Result render(
   return res;
 }
 
+// Forwards the scene it holds, from an inlet that carries geometry or a scene
+// as those of the avnd nodes do (Threedim::Instancer).
+struct SceneRelay final : score::gfx::ProcessNode
+{
+  SceneRelay()
+  {
+    input.push_back(new score::gfx::Port{this, {}, score::gfx::Types::Geometry, {}});
+    output.push_back(new score::gfx::Port{this, {}, score::gfx::Types::Scene, {}});
+  }
+  score::gfx::NodeRenderer*
+  createRenderer(score::gfx::RenderList&) const noexcept override;
+};
+
+struct SceneRelayRenderer final : score::test::gfx::scene::SourceRenderer
+{
+  using SourceRenderer::SourceRenderer;
+  void init(score::gfx::RenderList&, QRhiResourceUpdateBatch&) override
+  {
+    m_initialized = true;
+  }
+  void update(score::gfx::RenderList&, QRhiResourceUpdateBatch&, score::gfx::Edge*)
+      override
+  {
+  }
+  void runInitialPasses(
+      score::gfx::RenderList& r, QRhiCommandBuffer& cb, QRhiResourceUpdateBatch*& res,
+      score::gfx::Edge& e) override
+  {
+    // As the Instancer does: without anything to show, an empty scene.
+    m_scene = this->scene;
+    if(!m_scene.state)
+      m_scene.state = m_nothing;
+    SourceRenderer::runInitialPasses(r, cb, res, e);
+  }
+  std::shared_ptr<ossia::scene_state> m_nothing = std::make_shared<ossia::scene_state>();
+};
+
+score::gfx::NodeRenderer*
+SceneRelay::createRenderer(score::gfx::RenderList&) const noexcept
+{
+  return new SceneRelayRenderer{*this};
+}
+
 constexpr float kIdentity[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 }
 
@@ -407,4 +450,78 @@ TEST_CASE(
   INFO("centre rgba=" << score::test::gfx::scene::rgba_string(c));
   CHECK(c[1] < 40);
   CHECK(c[2] > 215);
+}
+
+// raytracing-dome/sparks-sponza.score, PBR Mesh deleted: the Instancer after
+// it went on publishing its mesh, and the Scene Preprocessor after that one
+// copied from its freed buffers (SIGSEGV on OpenGL).
+TEST_CASE(
+    "a scene leaves an inlet that carries geometry too when its producer does",
+    "[gfx][scene][pbrmesh][removal]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  const bool withdrawn = GENERATE(false, true);
+  CAPTURE(withdrawn);
+  Result before, after;
+  bool had = false, keeps = true;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    auto node = std::make_unique<PBRMeshHarness>();
+    std::copy_n(kIdentity, 16, node->upstream);
+    node->scale = 8.f;
+    const int hn = p.addNode(std::move(node));
+    const int relay = p.addNode(std::make_unique<SceneRelay>());
+    const int flat
+        = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int raster = p.addRaster(
+        corpus("syn-scene-perdraw-solid.vs"), corpus("syn-scene-perdraw-solid.fs"));
+    if(hn < 0 || relay < 0 || flat < 0 || raster < 0)
+    {
+      before.err = "chain build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeSceneOut(hn, 0), p.nodeGeometryIn(relay, 0));
+    p.wire(p.nodeSceneOut(relay, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      before.skipped = p.skipped();
+      before.err = before.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    before.img = p.readback(sink);
+    auto& rn = *p.node(relay)->renderedNodes.begin()->second;
+    had = bool(rn.scene.state);
+    if(withdrawn)
+    {
+      rn.withdrawScene(0, p.node(hn)->output[0]);
+      keeps = bool(rn.scene.state);
+      return;
+    }
+    p.graph().removeNodeAndEdges(p.node(hn));
+    p.graph().removeNode(p.node(hn));
+    keeps = bool(rn.scene.state);
+    p.render(8);
+    after.img = p.readback(sink);
+  });
+  if(before.skipped)
+    SKIP("backend unavailable");
+  REQUIRE(before.err.empty());
+  REQUIRE(before.img.valid());
+  const auto lit = [](const ReadbackImage& i) {
+    const auto c = i.center();
+    return int(c[0]) + int(c[1]) + int(c[2]);
+  };
+  CHECK(lit(before.img) > 100);
+  CHECK(had);
+  CHECK_FALSE(keeps);
+  if(!withdrawn)
+  {
+    REQUIRE(after.img.valid());
+    CHECK(lit(after.img) == 0);
+  }
 }
