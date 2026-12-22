@@ -75,8 +75,8 @@ struct CalibrationWrite
 bool writeCalibrationMap(const QString& base, const CalibrationMap& m, QString* error = nullptr);
 
 //! False and `error` set when nothing was written: the maps or name.json could
-//! not be written, or name.json exists and either `createOnly` is set or it
-//! describes a projector of another size than the maps.
+//! not be written, or name.json exists and either `createOnly` is set, it cannot
+//! be read, or it describes a projector of another size than the maps.
 bool writeCalibration(const CalibrationWrite& w, QString* error = nullptr);
 
 //! The file of `base` for `suffix` its last run wrote: the listed one, or
@@ -93,8 +93,8 @@ bool saveCalibration(const CalibrationFile& c, QString* error = nullptr);
 
 //! Replaces `path` atomically.
 bool writeJsonFile(const QString& path, const QJsonObject& o, QString* error = nullptr);
-//! Empty when missing or not a JSON object.
-QJsonObject readJsonFile(const QString& path);
+//! Empty, with `error`, when missing or not a JSON object.
+QJsonObject readJsonFile(const QString& path, QString* error = nullptr);
 
 //! `base` with `tag` before its projector index, so that it stays in a set
 //! (Gfx::calibrationSetBase): room_p2 + "_reg" -> room_reg_p2.

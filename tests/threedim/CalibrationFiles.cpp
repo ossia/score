@@ -122,6 +122,22 @@ TEST_CASE("a calibration write merges, refuses, never clobbers", "[threedim][cal
     REQUIRE(writeCalibration(geometry));
     CHECK(listed(base + ".json") == QStringList{"p.xyz.pfm", "p.valid.pfm", "p.lum.pfm"});
   }
+  SECTION("a name.json that does not parse is left alone")
+  {
+    const QByteArray typo = R"({"width": 4, "height": 3, "camera": {"width": 10},})";
+    writeRaw(base + ".json", typo);
+    CalibrationWrite geometry;
+    geometry.base = base;
+    geometry.maps = {{".xyz.pfm", map(4, 3, 4, 7.f)}};
+    QString err;
+    CHECK_FALSE(writeCalibration(geometry, &err));
+    CHECK(err.contains("p.json"));
+    QFile f{base + ".json"};
+    REQUIRE(f.open(QIODevice::ReadOnly));
+    CHECK(f.readAll() == typo);
+    CHECK(score::gfx::readPFM(base + ".valid.pfm").valid());
+    CHECK(score::gfx::readPFM(base + ".xyz.pfm").data[0] == 0.f);
+  }
   SECTION("name.json is replaced as a whole")
   {
     QByteArray before;

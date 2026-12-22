@@ -97,12 +97,18 @@ bool writeJsonFile(const QString& path, const QJsonObject& o, QString* error)
   return true;
 }
 
-QJsonObject readJsonFile(const QString& path)
+QJsonObject readJsonFile(const QString& path, QString* error)
 {
   QFile f{path};
   if(!f.open(QIODevice::ReadOnly))
+  {
+    fail(error, QStringLiteral("cannot read %1").arg(path));
     return {};
-  return QJsonDocument::fromJson(f.readAll()).object();
+  }
+  const auto doc = QJsonDocument::fromJson(f.readAll());
+  if(!doc.isObject())
+    fail(error, QStringLiteral("%1 is not a JSON object").arg(path));
+  return doc.object();
 }
 
 bool writeCalibration(const CalibrationWrite& w, QString* error)
@@ -119,7 +125,13 @@ bool writeCalibration(const CalibrationWrite& w, QString* error)
     fail(error, QStringLiteral("%1 exists").arg(jsonPath));
     return false;
   }
-  QJsonObject o = exists ? readJsonFile(jsonPath) : QJsonObject{};
+  QString unread;
+  QJsonObject o = exists ? readJsonFile(jsonPath, &unread) : QJsonObject{};
+  if(!unread.isEmpty())
+  {
+    fail(error, unread);
+    return false;
+  }
   for(const auto& m : w.maps)
   {
     const int ow = o.value("width").toInt(), oh = o.value("height").toInt();
