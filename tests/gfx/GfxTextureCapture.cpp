@@ -7,6 +7,7 @@
 #include <Gfx/Graph/Node.hpp>
 #include <Gfx/Graph/NodeRenderer.hpp>
 #include <Gfx/Graph/PreviewHubNode.hpp>
+#include <Gfx/Graph/PreviewTap.hpp>
 #include <Gfx/Graph/RenderList.hpp>
 #include <Gfx/Graph/RowOrder.hpp>
 #include <Gfx/Settings/Model.hpp>
@@ -62,6 +63,10 @@ struct FloatSourceNode final : score::gfx::ProcessNode
 
       void init(score::gfx::RenderList& r, QRhiResourceUpdateBatch& res) override
       {
+        initState(r, res);
+      }
+      void initState(score::gfx::RenderList& r, QRhiResourceUpdateBatch& res) override
+      {
         m_tex = r.state.rhi->newTexture(QRhiTexture::RGBA32F, QSize{SrcW, SrcH}, 1);
         m_tex->create();
         m_data.resize(std::size_t(SrcW) * SrcH * 4);
@@ -108,10 +113,12 @@ struct FloatSourceNode final : score::gfx::ProcessNode
         return own && score::gfx::ownTextureWanted(p) ? m_tex : nullptr;
       }
       void removeOutputPass(score::gfx::RenderList&, score::gfx::Edge&) override { }
-      void release(score::gfx::RenderList&) override
+      void release(score::gfx::RenderList& r) override { releaseState(r); }
+      void releaseState(score::gfx::RenderList&) override
       {
         delete m_tex;
         m_tex = nullptr;
+        m_initialized = false;
       }
     };
     return new Renderer{*this};
@@ -606,6 +613,100 @@ TEST_CASE(
     }
   });
   score::gfx::RenderList::dropPreviewReadbacks = false;
+  if(!skip.empty())
+    SKIP(skip);
+}
+
+TEST_CASE(
+    "a capture has one readback in flight at a time", "[gfx][preview][capture][gui]")
+{
+  const auto api = GENERATE(from_range(score::test::gfx::platform_backends()));
+  CAPTURE(score::test::gfx::backend_name(api));
+
+  std::string skip;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(!useBackend(ctx, api, skip))
+      return;
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto& g = doc->context().plugin<Gfx::DocumentPlugin>().context;
+
+    auto src = std::make_unique<FloatSourceNode>();
+    auto* node = src.get();
+    const int32_t p = g.register_node(std::move(src));
+    {
+      Gfx::TextureCapture cap{g, Gfx::port_index{p, 0}};
+      REQUIRE(pumpUntil(
+          g, [&] { return cap.state() == Gfx::TextureCapture::State::Capturing; }));
+      REQUIRE(node->previewTaps.size() == 1);
+      const auto tap = node->previewTaps[0];
+
+      // Recorded and not completed
+      score::gfx::RenderList::dropPreviewReadbacks = true;
+      cap.request();
+      pump(g, 2);
+      cap.request();
+      pump(g, 2);
+      CHECK(tap->frames == 1);
+      score::gfx::RenderList::dropPreviewReadbacks = false;
+
+      g.recompute_graph();
+      REQUIRE(pumpUntil(g, [&] { return cap.frames() > 0; }));
+      pump(g, 4);
+      CHECK(cap.frames() == 1);
+    }
+    g.unregister_node(p);
+    g.updateGraph();
+  });
+  score::gfx::RenderList::dropPreviewReadbacks = false;
+  if(!skip.empty())
+    SKIP(skip);
+}
+
+TEST_CASE(
+    "a capture given another producer forgets the previous one",
+    "[gfx][preview][capture][gui]")
+{
+  const auto api = GENERATE(from_range(score::test::gfx::platform_backends()));
+  CAPTURE(score::test::gfx::backend_name(api));
+
+  std::string skip;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    if(!useBackend(ctx, api, skip))
+      return;
+    score::Document* doc = score::test::new_document(ctx);
+    REQUIRE(doc != nullptr);
+    auto& g = doc->context().plugin<Gfx::DocumentPlugin>().context;
+
+    const int32_t a = g.register_node(std::make_unique<FloatSourceNode>());
+    const int32_t b = g.register_node(std::make_unique<FloatSourceNode>());
+    {
+      Gfx::TextureCapture cap{g, Gfx::port_index{a, 0}};
+      REQUIRE(pumpUntil(
+          g, [&] { return cap.state() == Gfx::TextureCapture::State::Capturing; }));
+
+      SECTION("a request it had not answered")
+      {
+        cap.request();
+        cap.setProducer(Gfx::port_index{b, 0});
+        pump(g, 6);
+        CHECK(cap.frames() == 0);
+      }
+      SECTION("a frame that was not taken")
+      {
+        cap.request();
+        REQUIRE(pumpUntil(g, [&] { return cap.frames() == 1; }));
+        cap.setProducer(Gfx::port_index{b, 0});
+        std::vector<float> rgba;
+        int w{}, h{};
+        CHECK(!cap.take(rgba, w, h));
+      }
+      CHECK(capture(g, cap).got);
+    }
+    g.unregister_node(a);
+    g.unregister_node(b);
+    g.updateGraph();
+  });
   if(!skip.empty())
     SKIP(skip);
 }

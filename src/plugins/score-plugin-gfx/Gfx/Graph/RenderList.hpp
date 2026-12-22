@@ -699,6 +699,13 @@ private:
   //! rendered: see PreviewTap.
   void renderPreviewTaps(QRhiCommandBuffer& commands, QRhiResourceUpdateBatch*& res);
   void releasePreviewTaps();
+  //! A readback recorded for a tap: PreviewTap::pending while it is the one
+  //! the tap waits for.
+  struct PreviewReadback : QRhiReadbackResult
+  {
+    uint64_t id{};
+    bool inFlight{};
+  };
   //! What a tap draws into and reads back from, on this list's QRhi.
   struct PreviewTapTarget
   {
@@ -715,7 +722,7 @@ private:
     TextureValues values{};
     //! What the readbacks are recorded into; completing one hands its data to
     //! the tap's readback
-    std::shared_ptr<QRhiReadbackResult> staging;
+    std::shared_ptr<PreviewReadback> staging;
     //! The last frame of the list that hosted the tap
     int64_t visited{-1};
     void release();
@@ -729,16 +736,14 @@ private:
   //! complete them have: on a swapchain a readback completes frames later.
   struct RetiredPreviewReadback
   {
-    std::shared_ptr<QRhiReadbackResult> readback;
+    std::shared_ptr<PreviewReadback> readback;
     std::weak_ptr<PreviewTap> tap;
     int64_t until{};
   };
   std::vector<RetiredPreviewReadback> m_retiredPreviewReadbacks;
   void retirePreviewTap(PreviewTapTarget& t);
-  //! The readback of `tap` recorded here will not complete: it is asked again.
-  void previewReadbackDropped(const std::weak_ptr<PreviewTap>& tap) const noexcept;
-  static inline std::atomic<uint64_t> s_nextPreviewListId{1};
-  const uint64_t m_previewListId{s_nextPreviewListId++};
+  void retirePreviewReadback(PreviewTapTarget& t);
+  static inline std::atomic<uint64_t> s_nextPreviewReadback{1};
   //! Whether native taps can render into RGBA32F, checked once
   std::optional<bool> m_floatTaps;
   std::chrono::steady_clock::time_point m_lastRender{std::chrono::steady_clock::now()};

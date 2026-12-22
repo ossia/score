@@ -32,7 +32,10 @@ TextureCapture::~TextureCapture() = default;
 
 void TextureCapture::setProducer(port_index producer)
 {
+  if(producer == m_preview.producer())
+    return;
   m_preview.setProducer(producer);
+  m_taken = frames();
 }
 
 TextureCapture::State TextureCapture::state() const noexcept

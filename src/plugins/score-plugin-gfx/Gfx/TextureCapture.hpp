@@ -51,7 +51,8 @@ public:
   TextureCapture(const TextureCapture&) = delete;
   TextureCapture& operator=(const TextureCapture&) = delete;
 
-  //! Another producer, e.g. when the device was created again.
+  //! Another producer, e.g. when the device was created again. What was asked
+  //! of the previous one, or read back from it, is dropped.
   void setProducer(port_index producer);
   port_index producer() const noexcept { return m_preview.producer(); }
 

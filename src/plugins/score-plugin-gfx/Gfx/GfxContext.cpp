@@ -311,7 +311,18 @@ void GfxContext::set_preview_producer(int32_t id, port_index producer)
   OSSIA_ENSURE_CURRENT_THREAD(ossia::thread_type::Ui);
   if(auto it = m_previews.find(id); it != m_previews.end() && it->second.producer != producer)
   {
-    it->second.producer = producer;
+    // Another tap: what the previous producer was asked for, or still reads
+    // back, is not a frame of this one
+    auto& p = it->second;
+    auto tap = std::make_shared<score::gfx::PreviewTap>();
+    tap->native = p.tap->native;
+    tap->wanted = !tap->native;
+    tap->readback = p.readback;
+    if(auto n = nodes.find(p.tappedNode); n != nodes.end())
+      std::erase(n->second->previewTaps, p.tap);
+    p.tappedNode = -1;
+    p.tap = std::move(tap);
+    p.producer = producer;
     updatePreviews();
   }
 }

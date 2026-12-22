@@ -1720,24 +1720,34 @@ void RenderList::PreviewTapTarget::release()
   staging.reset();
 }
 
-void RenderList::previewReadbackDropped(const std::weak_ptr<PreviewTap>& tap) const noexcept
+namespace
 {
-  if(auto t = tap.lock())
-  {
-    uint64_t mine = m_previewListId;
-    if(t->pendingIn.compare_exchange_strong(mine, 0))
+//! The readback `id` of `tap` will not complete: it is asked again, unless the
+//! tap waits for another one.
+void previewReadbackDropped(const std::weak_ptr<PreviewTap>& tap, uint64_t id) noexcept
+{
+  if(auto t = tap.lock(); t && id != 0)
+    if(t->pending.compare_exchange_strong(id, 0))
       t->wanted.store(true, std::memory_order_relaxed);
-  }
+}
 }
 
-void RenderList::retirePreviewTap(PreviewTapTarget& t)
+void RenderList::retirePreviewReadback(PreviewTapTarget& t)
 {
-  if(t.staging && state.rhi)
+  if(!t.staging || !t.staging->inFlight)
+    return;
+  if(state.rhi)
     m_retiredPreviewReadbacks.push_back(
         {std::move(t.staging), t.tap,
          frame + state.rhi->resourceLimit(QRhi::FramesInFlight) + 1});
   else
-    previewReadbackDropped(t.tap);
+    previewReadbackDropped(t.tap, t.staging->id);
+  t.staging.reset();
+}
+
+void RenderList::retirePreviewTap(PreviewTapTarget& t)
+{
+  retirePreviewReadback(t);
   t.release();
 }
 
@@ -1748,18 +1758,19 @@ void RenderList::releasePreviewTaps()
   const bool pending
       = !m_retiredPreviewReadbacks.empty()
         || std::any_of(m_previewTaps.begin(), m_previewTaps.end(), [](const auto& t) {
-             return t.staging != nullptr;
+             return t.staging && t.staging->inFlight;
            });
   if(pending && state.rhi)
     state.rhi->finish();
   for(auto& t : m_previewTaps)
   {
-    previewReadbackDropped(t.tap);
+    if(t.staging)
+      previewReadbackDropped(t.tap, t.staging->id);
     t.release();
   }
   m_previewTaps.clear();
   for(auto& r : m_retiredPreviewReadbacks)
-    previewReadbackDropped(r.tap);
+    previewReadbackDropped(r.tap, r.readback->id);
   m_retiredPreviewReadbacks.clear();
 }
 
@@ -1840,7 +1851,7 @@ void RenderList::renderPreviewTaps(QRhiCommandBuffer& commands, QRhiResourceUpda
   std::erase_if(m_retiredPreviewReadbacks, [this](const auto& r) {
     if(r.until > frame)
       return false;
-    previewReadbackDropped(r.tap);
+    previewReadbackDropped(r.tap, r.readback->id);
     return true;
   });
 
@@ -1894,14 +1905,14 @@ void RenderList::renderPreviewTaps(QRhiCommandBuffer& commands, QRhiResourceUpda
       auto& t = *it;
       t.visited = frame;
 
-      // Read back only once the consumer took the previous image. One recorded
-      // by another list, which has not completed it, is asked again here.
-      if(!tap->wanted.load(std::memory_order_relaxed))
-      {
-        const uint64_t in = tap->pendingIn.load(std::memory_order_relaxed);
-        if(in == 0 || in == m_previewListId)
-          continue;
-      }
+      // Read back only once the consumer took the previous image, and one at a
+      // time. One recorded by another list, which has not completed it, is
+      // asked again here.
+      const uint64_t pending = tap->pending.load(std::memory_order_relaxed);
+      if(pending != 0 && t.staging && t.staging->id == pending)
+        continue;
+      if(pending == 0 && !tap->wanted.load(std::memory_order_relaxed))
+        continue;
 
       // As large as asked, with the aspect of the texture; a texture of
       // several images shows them all, tiled as the views' Overview does
@@ -2010,25 +2021,32 @@ void RenderList::renderPreviewTaps(QRhiCommandBuffer& commands, QRhiResourceUpda
       auto* rb = state.rhi->nextResourceUpdateBatch();
       if(rb)
       {
+        // One the tap no longer waits for may still be in flight
+        retirePreviewReadback(t);
         if(!t.staging)
         {
-          t.staging = std::make_shared<QRhiReadbackResult>();
+          t.staging = std::make_shared<PreviewReadback>();
           t.staging->completed = [s = t.staging.get(), w = t.tap] {
+            s->inFlight = false;
             auto tap = w.lock();
             if(!tap || !tap->readback)
+              return;
+            uint64_t id = s->id;
+            if(!tap->pending.compare_exchange_strong(id, 0))
               return;
             auto& out = *tap->readback;
             out.format = s->format;
             out.pixelSize = s->pixelSize;
             out.data.swap(s->data);
-            tap->pendingIn.store(0, std::memory_order_relaxed);
             if(out.completed)
               out.completed();
           };
         }
+        t.staging->id = s_nextPreviewReadback++;
+        t.staging->inFlight = true;
         if(!dropPreviewReadbacks.load(std::memory_order_relaxed))
           rb->readBackTexture(QRhiReadbackDescription{t.rt.texture}, t.staging.get());
-        tap->pendingIn.store(m_previewListId, std::memory_order_relaxed);
+        tap->pending.store(t.staging->id, std::memory_order_relaxed);
         tap->wanted.store(false, std::memory_order_relaxed);
         tap->frames++;
       }
