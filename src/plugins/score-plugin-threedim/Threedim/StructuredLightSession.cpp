@@ -91,7 +91,7 @@ bool StructuredLightSession::busy() const noexcept
 
 bool StructuredLightSession::wantsCamera() const noexcept
 {
-  return m_phase == Phase::Capturing && m_capture.wantsFrame();
+  return m_phase == Phase::Capturing && (overlapping() || m_capture.wantsFrame());
 }
 
 bool StructuredLightSession::wantsPositions() const noexcept
@@ -388,6 +388,8 @@ bool StructuredLightSession::start(const Settings& s, const Run& run, double now
   m_runs++;
   m_autoSave = run.autoSave;
   m_latency = 0.;
+  m_hold = 0;
+  m_counted = false;
   m_capture.reset();
   m_projector = 0;
   m_bracket = run.exposures;
@@ -450,6 +452,13 @@ StructuredLightSession::extras(const Settings& s, int projector) const
 void StructuredLightSession::beginProjector(const Settings& s, double now)
 {
   m_k = -1;
+  m_overlap = s.overlap ? Overlap::Possible : Overlap::Off;
+  m_broken = m_missed = 0;
+  m_next.clear();
+  m_shownAhead.clear();
+  m_retried.clear();
+  m_halves.clear();
+  m_mismatches = 0;
   m_job = Job{};
   m_job.seq = m_seq;
   m_job.cancel = m_cancel;
@@ -459,8 +468,215 @@ void StructuredLightSession::beginProjector(const Settings& s, double now)
     m_extras = extras(s, m_projector);
 }
 
+namespace
+{
+// Its frames, and one that is part of the change.
+constexpr int overlapMargin = 1;
+constexpr int overlapMinReads = 4;
+//! A phase pattern gives the position from its values, where a bit is only
+//! compared with its inverse: its frames wait for the last traces of the pattern
+//! before, which some cameras keep for a few frames.
+constexpr int overlapPhaseReads = 4;
+constexpr float overlapPhaseShare = 0.015f;
+constexpr int overlapRetryReads = 2;
+constexpr int overlapAttempts = 4;
+constexpr int overlapMisses = 8;
+//! After as many the patterns are waited for, and after twice as many the light in
+//! the room is what changes.
+constexpr int overlapMismatches = 4;
+//! Of four phase steps: a webcam measures up to 0.03, a pattern that holds a third of
+//! another one more than 0.15.
+constexpr float overlapQuarterError = 0.1f;
+
+//! The patterns that must add up with pattern k, itself included: its inverse, and
+//! for a phase step those a quarter of a period apart when there are.
+std::vector<int> checkedWith(const sl::GraySequence& seq, int k)
+{
+  if(!seq.isPhase(k))
+    return {k & ~1, k | 1};
+  const int n = seq.phaseSteps, step = (k - seq.grayCount()) % n, first = k - step;
+  if(n % 4 == 0)
+  {
+    const int q = n / 4, j = first + step % q;
+    return {j, j + q, j + 2 * q, j + 3 * q};
+  }
+  if(n % 2 == 0)
+    return {first + step % (n / 2), first + step % (n / 2) + n / 2};
+  return {};
+}
+}
+
+int StructuredLightSession::overlapReads(int frames, bool phase) noexcept
+{
+  return std::max(overlapMinReads, std::max(1, frames) + overlapMargin)
+         + (phase ? overlapPhaseReads : 0);
+}
+
+void StructuredLightSession::beginOverlap(const Settings& s, double now)
+{
+  PatternStream::Options o;
+  o.frames = s.frames;
+  o.hold = std::max(m_hold, overlapReads(s.frames, false));
+  o.timeoutMs = s.timeoutMs;
+  o.maxLatencyMs = 2. * m_latency + 500.;
+  o.linearise = &m_linear;
+  o.clipLevel = 0.985f;
+  m_hold = o.hold;
+  m_stream.begin(m_capture.lit(), o);
+  m_overlap = Overlap::Running;
+  showPattern(0, s.level);
+  m_stream.shown(-1, now, {});
+}
+
+void StructuredLightSession::tickOverlap(
+    const Settings& s, double now, const Frame& frame, Events& ev)
+{
+  m_stream.feed(now, frame.camera);
+  auto& captured = m_stream.captured();
+  while(!captured.empty())
+  {
+    auto c = std::move(captured.front());
+    captured.pop_front();
+    m_shownAhead.pop_front();
+    if(c.missed)
+    {
+      m_next.push_back(c.id);
+      m_retried.push_back(c.id);
+      m_missed++;
+    }
+    else if(!addChecked(s, now, ev, c.id, std::move(c.luminance), std::move(c.clipped)))
+      return;
+  }
+  m_k = m_seq.count() - int(m_next.size() + m_shownAhead.size());
+  if(m_k == m_seq.count())
+  {
+    m_stream.stop();
+    m_overlap = Overlap::Off;
+    if(m_k >= frameCount())
+      endProjector(s, now, ev, {});
+    else
+      beginPattern(s, now, ev);
+    return;
+  }
+  const bool broken = m_stream.state() == PatternStream::State::Broken;
+  if(broken || m_missed >= overlapMisses || m_mismatches >= overlapMismatches)
+  {
+    m_next.insert(m_next.begin(), m_shownAhead.begin(), m_shownAhead.end());
+    m_shownAhead.clear();
+    m_stream.stop();
+    m_missed = 0;
+    m_hold++;
+    m_overlap = ++m_broken >= overlapAttempts || m_mismatches >= overlapMismatches
+                    ? Overlap::Off
+                    : Overlap::Draining;
+    beginPattern(s, now, ev);
+    return;
+  }
+  if(m_stream.wantsNext())
+  {
+    if(m_next.empty())
+    {
+      m_stream.finish();
+      return;
+    }
+    const int k = m_next.front();
+    m_next.pop_front();
+    m_shownAhead.push_back(k);
+    showPattern(k, s.level);
+    PatternStream::Need need;
+    need.hold = m_hold + overlapRetryReads * int(std::ranges::count(m_retried, k));
+    if(m_seq.isPhase(k))
+    {
+      need.hold += overlapPhaseReads;
+      need.share = overlapPhaseShare;
+    }
+    m_stream.shown(k, now, need);
+    m_status = "Capturing pattern " + std::to_string(m_k + 1) + " / "
+               + std::to_string(frameCount());
+    if(m_projectors > 1)
+      m_status += " of projector " + std::to_string(m_projector + 1) + " / "
+                  + std::to_string(m_projectors);
+  }
+}
+
+bool StructuredLightSession::addPattern(
+    const Settings& s, double now, Events& ev, int k, std::vector<float> luminance,
+    std::vector<uint8_t> clipped)
+{
+  m_job.decoder.markSaturated(clipped);
+  if(!m_job.decoder.add(k, luminance))
+  {
+    endProjector(s, now, ev, "Failed: " + m_job.decoder.error());
+    return false;
+  }
+  return true;
+}
+
+bool StructuredLightSession::addChecked(
+    const Settings& s, double now, Events& ev, int k, std::vector<float> luminance,
+    std::vector<uint8_t> clipped)
+{
+  const auto group = checkedWith(m_seq, k);
+  if(group.empty())
+    return addPattern(s, now, ev, k, std::move(luminance), std::move(clipped));
+  m_halves[k] = {std::move(luminance), std::move(clipped)};
+  if(!std::ranges::all_of(group, [&](int p) { return m_halves.contains(p); }))
+    return true;
+  const auto of = [&](int i) -> const std::vector<float>& {
+    return m_halves[group[i]].luminance;
+  };
+  const auto& lit = m_capture.lit();
+  const bool phase = m_seq.isPhase(k);
+  const bool fits
+      = group.size() == 2
+            ? mayBeInverse(lit, of(0), of(1), phase)
+            : mayBeInverse(lit, of(0), of(2), phase) && mayBeInverse(lit, of(1), of(3), phase)
+                  && quarterError(lit, {&of(0), &of(1), &of(2), &of(3)}) < overlapQuarterError;
+  if(!fits && m_mismatches < 2 * overlapMismatches)
+  {
+    m_mismatches++;
+    for(int p : group)
+    {
+      m_halves.erase(p);
+      m_next.push_back(p);
+      m_retried.push_back(p);
+    }
+    return true;
+  }
+  for(int p : group)
+  {
+    auto half = std::move(m_halves[p]);
+    m_halves.erase(p);
+    if(!addPattern(s, now, ev, p, std::move(half.luminance), std::move(half.clipped)))
+      return false;
+  }
+  return true;
+}
+
 void StructuredLightSession::beginPattern(const Settings& s, double now, Events& ev)
 {
+  if(m_overlap == Overlap::Draining)
+  {
+    showPattern(1, s.level);
+    PatternCapture::Options o;
+    o.settleMs = std::max(s.settleMs, 1.25 * m_latency);
+    o.timeoutMs = std::max(s.timeoutMs, 2. * m_latency + s.settleMs);
+    o.linearise = &m_linear;
+    m_capture.begin(now, o);
+    return;
+  }
+  if(m_k == 2 && m_k < m_seq.count() && m_next.empty() && !m_capture.lit().pixels.empty())
+  {
+    for(int k = m_k; k < m_seq.count(); k++)
+      m_next.push_back(k);
+    if(m_overlap == Overlap::Possible && m_counted)
+    {
+      beginOverlap(s, now);
+      return;
+    }
+  }
+  if(!m_next.empty())
+    m_k = m_next.front();
   showPattern(m_k, s.level);
   PatternCapture::Options o;
   o.settleMs = m_k == 1 ? 0. : std::max(s.settleMs, 1.25 * m_latency);
@@ -756,9 +972,12 @@ void StructuredLightSession::collect(const Settings& s, Events& ev)
     m_linear = PatternCapture::gammaTable(s.cameraGamma);
     if(m_runCrf)
       for(int c = 0; c < 3; c++)
+      {
+        m_linear[c].resize(4096);
         for(std::size_t i = 0; i < m_linear[c].size(); i++)
           m_linear[c][i] = float(
               m_runCrf->linear(c, float(i) / float(m_linear[c].size() - 1)));
+      }
     m_phase = Phase::Capturing;
     beginProjector(s, 0.);
     m_runNote = prepared->error;
@@ -811,6 +1030,13 @@ void StructuredLightSession::tick(
       break;
     case Phase::Capturing:
     {
+      if(frame.camera.rgba)
+        m_counted = frame.camera.counted;
+      if(m_overlap == Overlap::Running)
+      {
+        tickOverlap(s, now, frame, ev);
+        break;
+      }
       const auto state = m_capture.feed(now, frame.camera);
       if(m_capture.accepted())
       {
@@ -857,6 +1083,11 @@ void StructuredLightSession::tick(
           break;
         case PatternCapture::State::Done:
         {
+          if(m_overlap == Overlap::Draining)
+          {
+            beginOverlap(s, now);
+            break;
+          }
           const bool extra = m_k >= m_seq.count();
           if(m_k == 0)
           {
@@ -869,12 +1100,15 @@ void StructuredLightSession::tick(
           }
           if(!extra && m_k >= 0)
           {
-            m_job.decoder.markSaturated(m_capture.clipped());
-            if(!m_job.decoder.add(m_k, m_capture.luminance()))
-            {
-              endProjector(s, now, ev, "Failed: " + m_job.decoder.error());
+            const bool added = m_next.empty()
+                                   ? addPattern(
+                                       s, now, ev, m_k, m_capture.luminance(),
+                                       m_capture.clipped())
+                                   : addChecked(
+                                       s, now, ev, m_k, m_capture.luminance(),
+                                       m_capture.clipped());
+            if(!added)
               break;
-            }
           }
           else if(extra)
           {
@@ -897,7 +1131,13 @@ void StructuredLightSession::tick(
                         = rgb[(std::size_t(y * S) * cw + x * S) * 3 + c];
             }
           }
-          m_k++;
+          if(!m_next.empty())
+          {
+            m_next.pop_front();
+            m_k = m_next.empty() ? m_seq.count() : m_next.front();
+          }
+          else
+            m_k++;
           if(m_k >= frameCount())
             endProjector(s, now, ev, {});
           else
@@ -911,14 +1151,17 @@ void StructuredLightSession::tick(
     }
   }
 
-  const float within = m_phase == Phase::Capturing && m_capture.state()
+  const float within = m_phase == Phase::Capturing && !overlapping() && m_capture.state()
                                                           == PatternCapture::State::Capturing
                            ? 0.5f
                            : 0.f;
+  const int taken = m_next.empty() && m_shownAhead.empty()
+                        ? m_k
+                        : m_seq.count() - int(m_next.size() + m_shownAhead.size());
   m_progress = m_phase == Phase::Computing || m_phase == Phase::Saving
                    ? 0.99f
                    : std::min(
                        0.99f,
-                       (m_framesBefore + std::max(0, m_k) + within) / float(std::max(1, m_framesTotal)));
+                       (m_framesBefore + std::max(0, taken) + within) / float(std::max(1, m_framesTotal)));
 }
 }

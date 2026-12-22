@@ -2,9 +2,12 @@
 #include <Threedim/PatternCapture.hpp>
 #include <Threedim/StructuredLightCore.hpp>
 
+#include <ossia/detail/flat_map.hpp>
+
 #include <QString>
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -41,6 +44,9 @@ public:
     //! A pattern whose camera frame does not come, or does not change, within
     //! this fails.
     double timeoutMs{5000.};
+    //! Shows the patterns without waiting for the camera between them, when it
+    //! counts its frames.
+    bool overlap{true};
     float contrast{0.15f};
     float minSignal{0.05f};
     int minBits{6};
@@ -140,6 +146,13 @@ public:
   //! Whether the camera is read now: only while a frame is wanted.
   bool wantsCamera() const noexcept;
   bool wantsPositions() const noexcept;
+  //! Camera reads a pattern is shown for, at the least, when it is not waited for.
+  static int overlapReads(int frames, bool phase) noexcept;
+  //! Patterns are shown ahead of the camera: it is to be read all the time.
+  bool overlapping() const noexcept
+  {
+    return m_phase == Phase::Capturing && m_overlap == Overlap::Running;
+  }
   const std::string& status() const noexcept { return m_status; }
   void setStatus(std::string s) { m_status = std::move(s); }
   float progress() const noexcept { return m_progress; }
@@ -180,6 +193,14 @@ public:
   struct Outbox;
 
 private:
+  enum class Overlap
+  {
+    Off,
+    Possible,
+    Running,
+    //! Black is shown until the camera sees it, to begin again.
+    Draining
+  };
   enum class Phase
   {
     Idle,
@@ -194,6 +215,17 @@ private:
   void note(const Result& r, bool accumulate);
   void beginProjector(const Settings& s, double now);
   void beginPattern(const Settings& s, double now, Events& ev);
+  void beginOverlap(const Settings& s, double now);
+  void tickOverlap(const Settings& s, double now, const Frame& frame, Events& ev);
+  //! Adds pattern k to the decoder; false when the projector ended.
+  bool addPattern(
+      const Settings& s, double now, Events& ev, int k, std::vector<float> luminance,
+      std::vector<uint8_t> clipped);
+  //! addPattern once the pattern and its inverse are captured, or both are to be
+  //! captured again when they are not the inverse of each other.
+  bool addChecked(
+      const Settings& s, double now, Events& ev, int k, std::vector<float> luminance,
+      std::vector<uint8_t> clipped);
   void endProjector(const Settings& s, double now, Events& ev, std::string failed);
   void submit(Job job);
   void finishRun(const Settings& s, Events& ev);
@@ -221,6 +253,23 @@ private:
   sl::GraySequence m_seq;
   Job m_job;
   PatternCapture m_capture;
+  PatternStream m_stream;
+  Overlap m_overlap{Overlap::Off};
+  //! The patterns to capture: those not shown yet, then those shown.
+  std::deque<int> m_next, m_shownAhead;
+  std::vector<int> m_retried;
+  //! Patterns captured before their inverse.
+  struct Half
+  {
+    std::vector<float> luminance;
+    std::vector<uint8_t> clipped;
+  };
+  ossia::flat_map<int, Half> m_halves;
+  int m_mismatches{};
+  int m_missed{};
+  int m_hold{};
+  int m_broken{};
+  bool m_counted{};
   std::array<std::vector<float>, 3> m_linear;
   std::shared_ptr<const score::gfx::photometric::CameraResponse> m_runCrf;
   bool m_runCrfRejected{};

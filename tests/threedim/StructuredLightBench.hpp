@@ -61,6 +61,20 @@ struct Bench
   double stopAt{-1.};
   float noise{};
   uint64_t serial{};
+  //! The camera counts its frames: a run does not wait for each pattern.
+  bool counted{};
+  //! The camera makes a frame every so long; 0 = at every tick.
+  double frameMs{};
+  double frameAt{-1e9};
+  //! The latency at a time, in place of latencyMs.
+  std::function<double(double)> latency;
+  //! No frame comes at these times.
+  std::function<bool(double)> stalled;
+  //! How much of the last frame is left in a frame.
+  float ghost{};
+  //! The camera sees this one of the patterns shown mixed with the one before.
+  int mixed{-1};
+  int patterns{};
 
   std::deque<std::pair<double, std::vector<float>>> history;
   std::vector<float> frame, rendered;
@@ -152,20 +166,37 @@ struct Bench
     ticks++;
     if(stopAt >= 0. && now >= stopAt)
       return nullptr;
-    if(!(freezeAt >= 0. && now >= freezeAt && !frame.empty()))
+    if(stalled && stalled(now))
+      return nullptr;
+    const bool frozen = freezeAt >= 0. && now >= freezeAt && !frame.empty();
+    const bool due = now < frameAt || now - frameAt >= frameMs - 1e-6;
+    if(due)
+      frameAt = now;
+    if(frozen && due && counted)
+      serial++;
+    if(!frozen && due)
     {
       std::vector<int> versions;
       for(int j = 0; j < s.images(); j++)
         versions.push_back(s.image(j).version);
       if(versions != shownVersions || history.empty() || noise > 0.f)
       {
-        rendered = render(s);
+        const bool changed = versions != shownVersions;
+        const auto before = std::exchange(rendered, render(s));
         shownVersions = versions;
+        if(changed && patterns++ == mixed)
+          for(std::size_t i = 0; i < before.size(); i++)
+            rendered[i] = 0.5f * (rendered[i] + before[i]);
       }
       history.emplace_back(now, rendered);
-      while(history.size() > 1 && history[1].first <= now - latencyMs)
+      while(history.size() > 1 && history[1].first <= now - (latency ? latency(now) : latencyMs))
         history.pop_front();
-      frame = history.front().second;
+      const auto& next = history.front().second;
+      if(ghost > 0.f && frame.size() == next.size())
+        for(std::size_t i = 0; i < next.size(); i++)
+          frame[i] = next[i] + ghost * (frame[i] - next[i]);
+      else
+        frame = next;
       serial++;
     }
     if(dropEvery > 0 && ticks % dropEvery == 0)
@@ -217,7 +248,8 @@ inline RunLog run(
     StructuredLightSession::Frame f;
     const float* img = b.capture(session, now);
     if(session.wantsCamera() && img)
-      f.camera = {img, CW, CH};
+      f.camera = b.counted ? Threedim::CameraFrame{img, CW, CH, b.serial, true}
+                           : Threedim::CameraFrame{img, CW, CH};
     if(session.wantsPositions())
     {
       f.positions = b.positions.data();

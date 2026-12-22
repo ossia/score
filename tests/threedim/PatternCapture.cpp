@@ -5,7 +5,10 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
+#include <cmath>
+#include <random>
 #include <vector>
 
 using Threedim::CameraFrame;
@@ -309,4 +312,90 @@ TEST_CASE("Darker is judged on the pixels that rose", "[threedim][capture]")
   c.begin(0., o);
   CHECK(c.feed(0., {white.data(), 10, 10}) == State::Capturing);
   CHECK(c.feed(40., {dark.data(), 10, 10}) == State::Done);
+}
+
+TEST_CASE("A pattern is told from what is not its inverse", "[threedim][capture]")
+{
+  // A camera whose response is not linear, on a surface lit unevenly.
+  constexpr int n = 64 * 64;
+  const float gamma = GENERATE(0.45f, 1.f, 2.2f);
+  Threedim::LitPixels lit;
+  for(int i = 0; i < n; i++)
+  {
+    lit.pixels.push_back(i);
+    lit.dark.push_back(0.02f);
+    lit.bright.push_back(0.3f + 0.5f * float(i % 64) / 64.f);
+  }
+  auto image = [&](auto&& value) {
+    std::vector<float> v(n);
+    for(int i = 0; i < n; i++)
+      v[i] = lit.dark[i]
+             + (lit.bright[i] - lit.dark[i]) * std::pow(float(value(i % 64, i / 64)), gamma);
+    return v;
+  };
+  auto stripes = [&](int width, bool inverse) {
+    return image([=](int x, int) { return float(((x / width) % 2 == 1) != inverse); });
+  };
+  auto wave = [&](int step) {
+    return image([=](int x, int) {
+      return 0.5 + 0.5 * std::cos(2. * M_PI * (x / 16. - step / 4.));
+    });
+  };
+  using Threedim::mayBeInverse;
+  CHECK(mayBeInverse(lit, stripes(8, false), stripes(8, true), false));
+  CHECK_FALSE(mayBeInverse(lit, stripes(8, false), stripes(8, false), false));
+  CHECK_FALSE(mayBeInverse(lit, stripes(8, false), stripes(4, true), false));
+  CHECK_FALSE(mayBeInverse(lit, stripes(8, false), stripes(16, false), false));
+  CHECK(mayBeInverse(lit, wave(0), wave(2), true));
+  CHECK(mayBeInverse(lit, wave(1), wave(3), true));
+  CHECK_FALSE(mayBeInverse(lit, wave(0), wave(1), true));
+  CHECK_FALSE(mayBeInverse(lit, wave(0), wave(3), true));
+
+  if(gamma == 1.f)
+  {
+    auto error = [&](std::vector<float> first) {
+      const auto b = wave(1), c = wave(2), d = wave(3);
+      return Threedim::quarterError(lit, {&first, &b, &c, &d});
+    };
+    auto with = [&](float part, const std::vector<float>& other) {
+      auto v = wave(0);
+      for(int i = 0; i < n; i++)
+        v[i] += part * (other[i] - v[i]);
+      return v;
+    };
+    CHECK(error(wave(0)) < 0.01f);
+    CHECK(error(with(0.3f, wave(1))) > 0.15f);
+    CHECK(error(with(0.3f, wave(2))) > 0.15f);
+    CHECK(error(with(0.3f, wave(3))) > 0.15f);
+    CHECK(error(with(0.3f, lit.bright)) > 0.1f);
+    CHECK(error(with(0.3f, lit.dark)) > 0.1f);
+  }
+
+  // Most pixels are dim, noisy, and get light from the rest of the pattern.
+  Threedim::LitPixels dim = lit;
+  std::mt19937 rng{5};
+  std::normal_distribution<float> noise{0.f, 0.012f};
+  for(int i = 0; i < n; i++)
+    if(i % 8 >= 3)
+      dim.bright[i] = dim.dark[i] + 0.055f;
+  auto wall = [&](std::vector<float> v) {
+    for(int i = 0; i < n; i++)
+    {
+      if(i % 8 >= 3)
+        v[i] = 0.02f + (v[i] - lit.dark[i]) / (lit.bright[i] - lit.dark[i]) * 0.055f
+               + ((i / 8) % 2 ? 0.01f : -0.01f);
+      v[i] += noise(rng);
+    }
+    return v;
+  };
+  CHECK(mayBeInverse(dim, wall(wave(0)), wall(wave(2)), true));
+  CHECK_FALSE(mayBeInverse(dim, wall(wave(0)), wall(wave(1)), true));
+  CHECK(mayBeInverse(dim, wall(stripes(8, false)), wall(stripes(8, true)), false));
+  CHECK_FALSE(mayBeInverse(dim, wall(stripes(8, false)), wall(stripes(4, true)), false));
+
+  // Out of focus: grey nearly everywhere.
+  auto grey = [&](bool inverse) {
+    return image([=](int x, int) { return (x % 2 == 1) != inverse ? 0.55f : 0.45f; });
+  };
+  CHECK(mayBeInverse(lit, grey(false), grey(true), false));
 }
