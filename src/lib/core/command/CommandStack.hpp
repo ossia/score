@@ -87,6 +87,15 @@ public:
   void beginPendingEdit();
   void endPendingEdit();
 
+  //! Edits that will be pushed as one command later, e.g. those of a macro.
+  //! They can be undone already: who holds them pushes them on aboutToChange().
+  //! What was undone before them cannot be redone anymore.
+  void beginPendingStep(const QString& description);
+  void endPendingStep();
+
+  //! Undoes `cmd`, which was applied but never pushed, as undo() would.
+  void revert(const score::Command& cmd);
+
   QStack<score::Command*>& undoable() { return m_undoable; }
   QStack<score::Command*>& redoable() { return m_redoable; }
   const QStack<score::Command*>& undoable() const { return m_undoable; }
@@ -131,8 +140,9 @@ public:
   void sig_redo() E_SIGNAL(SCORE_LIB_BASE_EXPORT, sig_redo)
   void sig_push() E_SIGNAL(SCORE_LIB_BASE_EXPORT, sig_push)
   void sig_indexChanged() E_SIGNAL(SCORE_LIB_BASE_EXPORT, sig_indexChanged)
-  //! Before a command is pushed, undone or redone, while the stack is still
-  //! as it was: what holds an uncommitted edit commits it there
+  //! Before a command is pushed, undone or redone, or the document marked as
+  //! saved, while the stack is still as it was: what holds an uncommitted edit
+  //! commits it there
   void aboutToChange() E_SIGNAL(SCORE_LIB_BASE_EXPORT, aboutToChange)
 
   void setIndex(int index);
@@ -176,6 +186,9 @@ public:
   //! Nothing happens, nor is said, while the history is locked
   void undo()
   {
+    if(historyLocked())
+      return;
+    aboutToChange();
     if(!canUndo())
       return;
     undoQuiet();
@@ -185,6 +198,9 @@ public:
 
   void redo()
   {
+    if(historyLocked())
+      return;
+    aboutToChange();
     if(!canRedo())
       return;
     redoQuiet();
@@ -216,12 +232,12 @@ public:
       canRedoChanged(canRedo());
 
     if(canUndo())
-      undoTextChanged(m_undoable.top()->description());
+      undoTextChanged(undoText());
     else
       undoTextChanged("");
 
     if(canRedo())
-      redoTextChanged(m_redoable.top()->description());
+      redoTextChanged(redoText());
     else
       redoTextChanged("");
 
@@ -237,8 +253,11 @@ private:
   QStack<score::Command*> m_undoable;
   QStack<score::Command*> m_redoable;
 
+  QString m_pendingStep;
+
   int m_savedIndex{};
   int m_pendingEdits{};
+  int m_pendingSteps{};
   int m_historyLocked{};
   bool m_replaying{};
 
