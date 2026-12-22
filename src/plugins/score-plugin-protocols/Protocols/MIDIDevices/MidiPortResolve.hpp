@@ -22,18 +22,17 @@ namespace Protocols::MIDIPorts
 /**
  * Match a stored port against the live ports of @p api.
  *
- * Returns one of @p live, never the caller's own: a handle means nothing to a
+ * Returns an index into @p live, never the caller's own: a handle means nothing to a
  * backend that did not produce it. It also does not survive a replug, and the
  * MIDI API is a user setting that can change under a saved score -- hence two
  * passes, the first trusting the handle (which is what tells two
  * identically-named ports apart), the second matching on names alone.
  */
 template <typename Port>
-std::optional<Port>
-resolvePort(Port wanted, libremidi::API api, const std::vector<Port>& live)
+int resolvePortIndex(Port wanted, libremidi::API api, const std::vector<Port>& live)
 {
   if(live.empty())
-    return std::nullopt;
+    return -1;
 
   const std::span<const Port> ports{live.data(), live.size()};
 
@@ -46,14 +45,24 @@ resolvePort(Port wanted, libremidi::API api, const std::vector<Port>& live)
 
   if(auto found = libremidi::optimistic_serialized_port_lookup(wanted, ports);
      !found.empty())
-    return *found.front();
+    return int(found.front() - ports.data());
 
   wanted.port = static_cast<libremidi::port_handle>(-1);
   if(auto found = libremidi::optimistic_serialized_port_lookup(wanted, ports);
      !found.empty())
-    return *found.front();
+    return int(found.front() - ports.data());
 
-  return std::nullopt;
+  return -1;
+}
+
+template <typename Port>
+std::optional<Port>
+resolvePort(const Port& wanted, libremidi::API api, const std::vector<Port>& live)
+{
+  const int index = resolvePortIndex(wanted, api, live);
+  if(index < 0)
+    return std::nullopt;
+  return live[index];
 }
 
 inline std::string describePort(const libremidi::port_information& p)

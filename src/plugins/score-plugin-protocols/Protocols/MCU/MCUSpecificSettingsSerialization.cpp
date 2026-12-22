@@ -2,28 +2,15 @@
 // it. PVS-Studio Static Code Analyzer for C, C++ and C#: http://www.viva64.com
 #include "MCUSpecificSettings.hpp"
 
-#include <score/serialization/DataStreamVisitor.hpp>
-#include <score/serialization/JSONValueVisitor.hpp>
-#include <score/serialization/JSONVisitor.hpp>
+#include <Protocols/MIDI/MidiPortSerialization.hpp>
 
 #include <libremidi/backends.hpp>
 
-/**
- * The backend and the identifying strings, alongside the port handle, which
- * does not survive a save: it is an ALSA sequencer client number or a CoreMIDI
- * unique id and changes when the interface is replugged.
- * optimistic_serialized_port_lookup() re-finds a port from the rest, but every
- * one of its heuristics requires the target to name an API.
- *
- * `container` and `device` are left out: they are variants whose serializers
- * live in the MIDI device's translation unit, and the lookup only uses them to
- * break a tie between candidates already found by name.
- */
 template <>
 void DataStreamReader::read(const libremidi::port_information& n)
 {
   m_stream << n.port << n.manufacturer << n.device_name << n.port_name << n.display_name
-           << n.api << n.product << n.serial;
+           << n.api << n.product << n.serial << n.container << n.device;
   insertDelimiter();
 }
 
@@ -31,7 +18,7 @@ template <>
 void DataStreamWriter::write(libremidi::port_information& n)
 {
   m_stream >> n.port >> n.manufacturer >> n.device_name >> n.port_name >> n.display_name
-      >> n.api >> n.product >> n.serial;
+      >> n.api >> n.product >> n.serial >> n.container >> n.device;
   checkDelimiter();
 }
 
@@ -39,6 +26,10 @@ template <>
 void JSONReader::read(const libremidi::port_information& n)
 {
   stream.StartObject();
+  if(n.container.index())
+    obj["Container"] = n.container;
+  if(n.device.index())
+    obj["DeviceIdentifier"] = n.device;
   obj["Port"] = n.port;
   obj["Manufacturer"] = n.manufacturer;
   obj["DeviceName"] = n.device_name;
@@ -55,18 +46,21 @@ void JSONReader::read(const libremidi::port_information& n)
 template <>
 void JSONWriter::write(libremidi::port_information& n)
 {
+  if(auto v = obj.tryGet("Container"))
+    n.container <<= *v;
+  if(auto v = obj.tryGet("DeviceIdentifier"))
+    n.device <<= *v;
   n.port = obj["Port"].toUInt64();
   n.manufacturer = obj["Manufacturer"].toStdString();
   n.device_name = obj["DeviceName"].toStdString();
   n.port_name = obj["PortName"].toStdString();
   n.display_name = obj["DisplayName"].toStdString();
 
-  // A score saved without an API gets the machine's default, which is the one
-  // the settings widget lists ports from.
+  // Legacy files only name the backend on the enclosing device.
   if(auto v = obj.tryGet("API"))
     n.api = (libremidi::API)v->toInt();
   else
-    n.api = libremidi::midi1::default_api();
+    n.api = libremidi::API::UNSPECIFIED;
   if(auto v = obj.tryGet("Product"))
     n.product = v->toStdString();
   if(auto v = obj.tryGet("Serial"))
@@ -162,6 +156,9 @@ void JSONReader::read(const Protocols::MCUSpecificSettings& n)
     QStringList maps;
     std::vector<int> channels;
     std::vector<int> levels;
+    maps.reserve(n.maps.size());
+    channels.reserve(n.maps.size());
+    levels.reserve(n.maps.size());
     for(const auto& slot : n.maps)
     {
       maps.push_back(slot.map);
@@ -181,6 +178,15 @@ void JSONWriter::write(Protocols::MCUSpecificSettings& n)
   n.input_handle <<= obj["Input"];
   n.output_handle <<= obj["Output"];
 
+  const auto fallback
+      = n.api == libremidi::API::UNSPECIFIED ? libremidi::midi1::default_api() : n.api;
+  for(auto& port : n.input_handle)
+    if(port.api == libremidi::API::UNSPECIFIED)
+      port.api = fallback;
+  for(auto& port : n.output_handle)
+    if(port.api == libremidi::API::UNSPECIFIED)
+      port.api = fallback;
+
   // A score with none of these keys is a Mackie Control device: the struct's
   // own default is the one a new device gets, not the one an old file meant.
   n.mode = Protocols::MCUSpecificSettings::MCU;
@@ -190,12 +196,15 @@ void JSONWriter::write(Protocols::MCUSpecificSettings& n)
   {
     const auto names = maps->toArray();
     std::vector<int> channels;
+    channels.reserve(names.Size());
+    n.maps.reserve(names.Size());
     if(auto ch = obj.tryGet("Channels"))
       for(const auto& c : ch->toArray())
         channels.push_back(c.IsInt() ? c.GetInt() : 1);
 
     // Written since the level became optional; a score from before it has one.
     std::vector<int> levels;
+    levels.reserve(names.Size());
     if(auto lv = obj.tryGet("Levels"))
       for(const auto& l : lv->toArray())
         levels.push_back(l.IsInt() ? l.GetInt() : 1);

@@ -20,10 +20,8 @@ namespace RemoteControl::Controller
 // In JS:
 // connect to DocumentPlugin actions and map them to the JS actions.
 
-// Multi-controllers : we want to map multiple fader pages
-// DocumentPlugin combines all the inputs from all the controllers.
-
-// Lock device & process to controller
+// One interface per independently banked device. Groups registered on the
+// same interface form a single bank in registration order.
 class RemoteControlImpl;
 class RemoteControlProvider;
 class DocumentPlugin : public score::DocumentPlugin
@@ -40,6 +38,7 @@ public:
       RemoteControlImpl&, Process::RemoteControlInterface::ControllerHint hint,
       int count);
 
+  void refreshFeedback(RemoteControlImpl&);
   void prevBank(RemoteControlImpl&);
   void nextBank(RemoteControlImpl&);
   void prevChannel(RemoteControlImpl&);
@@ -62,18 +61,19 @@ private:
 
   void on_controlChanged(Process::ControlInlet* inl, int idx, const ossia::value& v);
 
-  int bankSize() const noexcept;
-  void setOffset(int offset);
+  struct Controller;
+  void navigate(RemoteControlImpl&, int direction, bool byBank);
+  void updateDisplay(Controller&);
   void updateDisplay();
 
   Engine::ApplicationPlugin* m_engine{};
   Process::ProcessModel* m_currentProcess{};
   std::vector<QPointer<Process::ControlInlet>> m_currentControls;
-  int m_offset{};
   struct Controller
   {
     std::shared_ptr<Process::RemoteControlInterface> controller;
     ControllerHandle nextHandle{1};
+    int offset{};
     struct ControlMap
     {
       ControllerHandle handle;

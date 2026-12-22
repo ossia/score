@@ -51,7 +51,7 @@ Device::DeviceInterface* MCUProtocolFactory::makeDevice(
     const Device::DeviceSettings& settings, const Explorer::DeviceDocumentPlugin& plugin,
     const score::DocumentContext& ctx)
 {
-  return new MCUDevice{settings, plugin.networkContext(), ctx};
+  return new MCUDevice{settings, plugin, ctx};
 }
 
 const Device::DeviceSettings& MCUProtocolFactory::defaultSettings() const noexcept
@@ -108,8 +108,10 @@ static bool isOpenable(const libremidi::port_information& p) noexcept
 bool MCUProtocolFactory::checkCompatibility(
     const Device::DeviceSettings& a, const Device::DeviceSettings& b) const noexcept
 {
-  // FIXME check if we can open the same device multiple times ?
-  auto specif = a.deviceSpecificSettings.value<MCUSpecificSettings>();
+  const auto* settings = MCUSpecificSettings::from(a.deviceSpecificSettings);
+  if(!settings)
+    return false;
+  const auto& specif = *settings;
 
   if(specif.mode != MCUSpecificSettings::MCU)
   {
@@ -126,12 +128,14 @@ bool MCUProtocolFactory::checkCompatibility(
     return hasInput || hasOutput;
   }
 
-  // A Mackie surface is a dialogue: faders in, LEDs and motor positions out.
-  if(specif.input_handle.empty())
+  if(!specif.validChain())
     return false;
-  if(specif.output_handle.empty())
-    return false;
-  // FIXME improve when we have multiple devices in one control surface
-  return isOpenable(specif.input_handle[0]) && isOpenable(specif.output_handle[0]);
+  const auto* peer = MCUSpecificSettings::from(b.deviceSpecificSettings);
+  if(!peer)
+    return true;
+  for(std::size_t i = 0; i < specif.input_handle.size(); ++i)
+    if(peer->claims(specif.input_handle[i], specif.output_handle[i]))
+      return false;
+  return true;
 }
 }

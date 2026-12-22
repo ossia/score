@@ -8,6 +8,11 @@ namespace ossia::net
 class protocol_base;
 }
 
+namespace Explorer
+{
+class DeviceDocumentPlugin;
+}
+
 namespace Protocols
 {
 struct MCUSpecificSettings;
@@ -22,12 +27,16 @@ class MCUDevice final : public Device::OwningDeviceInterface
 {
 public:
   MCUDevice(
-      const Device::DeviceSettings& settings, const ossia::net::network_context_ptr& ctx,
-      const score::DocumentContext& doc);
+      const Device::DeviceSettings& settings,
+      const Explorer::DeviceDocumentPlugin& plugin, const score::DocumentContext& doc);
   ~MCUDevice();
 
   bool reconnect() override;
   void disconnect() override;
+
+  static void appendPeerClaims(
+      MCUSpecificSettings&, const Explorer::DeviceDocumentPlugin&,
+      const QString& except);
 
 private:
   //! Null when the settings describe nothing openable.
@@ -37,7 +46,9 @@ private:
   std::unique_ptr<ossia::net::protocol_base>
   makeMidiDeviceMapProtocol(const MCUSpecificSettings& set);
 
-  const ossia::net::network_context_ptr& m_ctx;
+  // Online rows use the endpoints actually opened; offline rows keep their reservation.
+  std::unique_ptr<MCUSpecificSettings> m_assignments;
+  const Explorer::DeviceDocumentPlugin& m_plugin;
   const score::DocumentContext& m_doc;
 };
 }
