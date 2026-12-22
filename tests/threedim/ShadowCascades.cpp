@@ -68,11 +68,13 @@ ossia::scene_node_ptr camera_node(
 //! A directional light whose local -Z, rotated by `q`, is the world direction.
 //! `slot` stands for the RawLight arena slot the Light node stamps.
 ossia::scene_node_ptr light_node(
-    uint64_t id, const QQuaternion& q, bool cast_shadow = true, uint32_t slot = 0)
+    uint64_t id, const QQuaternion& q, bool cast_shadow = true, uint32_t slot = 0,
+    float intensity = 1.f)
 {
   auto light = std::make_shared<ossia::light_component>();
   light->type = ossia::light_type::directional;
   light->shadow.enabled = cast_shadow;
+  light->intensity = intensity;
   light->raw_slot.size = 64;
   light->raw_slot.internal_index = slot;
 
@@ -416,6 +418,26 @@ TEST_CASE("ShadowCascadeSetup: the scene light is the first one casting shadows"
     CHECK(i.light_direction[0] == Approx(1.f).margin(1e-4));
     CHECK(i.light_direction[1] == Approx(0.f).margin(1e-4));
     CHECK(i.light_direction[2] == Approx(0.f).margin(1e-4));
+  }
+
+  SECTION("a light of intensity 0 leaves the shadows to the next one")
+  {
+    n.inputs.scene_in.scene.state = make_state(
+        {camera_node(1, 0.f), light_node(2, toX, true, 0, 0.f),
+         light_node(3, toY, true)});
+    const auto& i = run(n);
+    CHECK(i.light_direction[0] == Approx(0.f).margin(1e-4));
+    CHECK(i.light_direction[1] == Approx(-1.f).margin(1e-4));
+  }
+
+  SECTION("a casting light of intensity 0 is used when no other light casts")
+  {
+    n.inputs.scene_in.scene.state = make_state(
+        {camera_node(1, 0.f), light_node(2, toX, false),
+         light_node(3, toY, true, 0, 0.f)});
+    const auto& i = run(n);
+    CHECK(i.light_direction[0] == Approx(0.f).margin(1e-4));
+    CHECK(i.light_direction[1] == Approx(-1.f).margin(1e-4));
   }
 }
 
