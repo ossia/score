@@ -30,7 +30,7 @@ struct StructuredLightSession::Outbox
   std::mutex mutex;
   std::vector<Computed> computed;
   std::optional<Prepared> prepared;
-  std::optional<std::string> saved;
+  std::optional<std::string> saved, runSaved;
   std::optional<Result> loaded;
   std::atomic<int> inflight{};
 };
@@ -235,7 +235,12 @@ void StructuredLightSession::save(const QString& path)
     m_status = "Failed: no result to save";
     return;
   }
-  post([path, results = m_results, box = std::weak_ptr<Outbox>{m_outbox}] {
+  write(path, false);
+}
+
+void StructuredLightSession::write(const QString& path, bool endsRun)
+{
+  post([path, endsRun, results = m_results, box = std::weak_ptr<Outbox>{m_outbox}] {
     std::string saved, failed;
     for(std::size_t i = 0; i < results.size(); i++)
     {
@@ -243,7 +248,16 @@ void StructuredLightSession::save(const QString& path)
       const QString p = projectorPath(path, int(i));
       const std::string name = p.toStdString();
       QString err;
-      if(r && r->ok && !r->fromFile && saveFile(p, *r, &err))
+      bool written = false;
+      try
+      {
+        written = r && r->ok && !r->fromFile && saveFile(p, *r, &err);
+      }
+      catch(const std::exception& e)
+      {
+        err = QString::fromUtf8(e.what());
+      }
+      if(written)
         saved += (saved.empty() ? "" : ", ") + name + ".json";
       else
         failed += (failed.empty() ? "" : ", ") + name
@@ -257,7 +271,7 @@ void StructuredLightSession::save(const QString& path)
     if(auto b = box.lock())
     {
       std::lock_guard l{b->mutex};
-      b->saved = std::move(status);
+      (endsRun ? b->runSaved : b->saved) = std::move(status);
     }
   });
 }
@@ -654,30 +668,40 @@ void StructuredLightSession::finishRun(const Settings& s, Events& ev)
   }
   m_resultVersion++;
   m_status = status;
-  m_phase = Phase::Idle;
-  if(any)
+  if(any && !m_autoSave.isEmpty())
   {
-    ev.done = true;
-    if(!m_autoSave.isEmpty())
-      save(m_autoSave);
+    m_phase = Phase::Saving;
+    write(m_autoSave, true);
+    return;
   }
+  m_phase = Phase::Idle;
+  ev.done = any;
 }
 
 void StructuredLightSession::collect(const Settings& s, Events& ev)
 {
   std::vector<Outbox::Computed> computed;
   std::optional<Outbox::Prepared> prepared;
-  std::optional<std::string> saved;
+  std::optional<std::string> saved, runSaved;
   std::optional<Result> loaded;
   {
     std::lock_guard l{m_outbox->mutex};
     computed.swap(m_outbox->computed);
     prepared.swap(m_outbox->prepared);
     saved.swap(m_outbox->saved);
+    runSaved.swap(m_outbox->runSaved);
     loaded.swap(m_outbox->loaded);
   }
   if(saved)
     m_status = *saved;
+  if(runSaved && m_phase == Phase::Saving)
+  {
+    m_status += "; " + *runSaved;
+    m_phase = Phase::Idle;
+    ev.done = true;
+  }
+  else if(runSaved && m_phase == Phase::Idle)
+    m_status = *runSaved;
   if(loaded)
   {
     m_status = loaded->status;
@@ -746,6 +770,7 @@ void StructuredLightSession::tick(
       return;
     case Phase::Preparing:
     case Phase::Computing:
+    case Phase::Saving:
       break;
     case Phase::Capturing:
     {
@@ -851,7 +876,7 @@ void StructuredLightSession::tick(
                                                           == PatternCapture::State::Capturing
                            ? 0.5f
                            : 0.f;
-  m_progress = m_phase == Phase::Computing
+  m_progress = m_phase == Phase::Computing || m_phase == Phase::Saving
                    ? 0.99f
                    : std::min(
                        0.99f,

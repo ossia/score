@@ -84,7 +84,8 @@ public:
     std::vector<float> exposures;
     //! A name.crf.json to linearise the captures with.
     QString cameraResponse;
-    //! Where to save the results once the run is done; empty = not saved.
+    //! Where to save the results at the end of the run, before it is done;
+    //! empty = not saved.
     QString autoSave;
   };
 
@@ -180,9 +181,11 @@ private:
     Idle,
     Preparing,
     Capturing,
-    Computing
+    Computing,
+    Saving
   };
   void post(std::function<void()> job);
+  void write(const QString& path, bool endsRun);
   void collect(const Settings& s, Events& ev);
   void note(const Result& r, bool accumulate);
   void beginProjector(const Settings& s, double now);

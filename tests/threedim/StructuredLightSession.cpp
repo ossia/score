@@ -429,11 +429,13 @@ TEST_CASE("A saved run loads back, with the files it lists", "[threedim][structu
   StructuredLightSession::Run r;
   r.autoSave = dir.filePath("room.json");
   REQUIRE(session.start(s, r, now, ev));
-  run(session, s, b, now);
+  b.hidden = {0};
+  s.timeoutMs = 300.;
+  REQUIRE(run(session, s, b, now).done);
   StructuredLightSession::Frame none;
-  session.tick(s, now + 20., none, ev);
   INFO(session.status());
-  REQUIRE(session.status().starts_with("Saved"));
+  CHECK(session.status().starts_with("P1: Failed: the camera does not see"));
+  REQUIRE(session.status().find("; Saved") != std::string::npos);
   const QString p1 = dir.filePath("room_p1");
   CHECK(Gfx::calibrationListing(p1)->contains("room_p1.xyz.pfm"));
 
