@@ -24,6 +24,8 @@ void PatternCapture::reset() noexcept
   m_w = m_h = 0;
   m_hasPrevious = false;
   m_unchanged = 0;
+  m_dark.clear();
+  m_lit.clear();
   m_lastSerial = 0;
   m_lastAt = -1e300;
   m_state = State::Done;
@@ -41,7 +43,6 @@ void PatternCapture::begin(double now, const Options& o)
   m_lum.clear();
   m_rgb.clear();
   m_clipped.clear();
-  sampleReference();
 }
 
 float PatternCapture::linear(int c, float v) const noexcept
@@ -71,42 +72,82 @@ uint64_t PatternCapture::signature(const CameraFrame& f) const noexcept
   return h;
 }
 
-void PatternCapture::sampleReference()
+namespace
 {
-  m_refPixels.clear();
-  m_refMean = 0.f;
-  const auto* ref = m_opt.darkerThan;
-  if(!ref || ref->empty())
-    return;
-  const std::size_t n = ref->size();
-  const std::size_t step = std::max<std::size_t>(1, n / 4096);
-  std::vector<float> v;
-  for(std::size_t i = 0; i < n; i += step)
-    v.push_back((*ref)[i]);
-  const auto [lo, hi] = std::minmax_element(v.begin(), v.end());
-  const float top = *lo + 0.5f * (*hi - *lo);
-  double sum = 0.;
-  for(std::size_t i = 0, k = 0; i < n; i += step, k++)
-    if(v[k] >= top)
-    {
-      m_refPixels.push_back(i);
-      sum += v[k];
-    }
-  m_refMean = m_refPixels.empty() ? 0.f : float(sum / double(m_refPixels.size()));
+std::size_t sampleStep(std::size_t pixels) noexcept
+{
+  return std::max<std::size_t>(1, pixels / 4096);
+}
 }
 
-bool PatternCapture::darker(const CameraFrame& f) const noexcept
+std::vector<float> PatternCapture::sample(const CameraFrame& f) const
 {
-  if(!m_opt.darkerThan)
-    return true;
-  if(m_refPixels.empty() || m_opt.darkerThan->size() != std::size_t(f.width) * f.height)
-    return true;
+  const std::size_t n = std::size_t(f.width) * f.height, step = sampleStep(n);
+  std::vector<float> v;
+  v.reserve(n / step + 1);
+  for(std::size_t i = 0; i < n; i += step)
+  {
+    const float* p = f.rgba + i * 4;
+    v.push_back((linear(0, p[0]) + linear(1, p[1]) + linear(2, p[2])) * (1.f / 3.f));
+  }
+  return v;
+}
+
+bool PatternCapture::levelReached(const CameraFrame& f)
+{
+  if(m_opt.level == Level::Rise && !m_dark.empty())
+  {
+    auto v = sample(f);
+    if(v.size() != m_dark.size())
+      return true;
+    int rose = 0, fell = 0;
+    for(std::size_t i = 0; i < v.size(); i++)
+    {
+      rose += v[i] - m_dark[i] > m_opt.levelChange;
+      fell += m_dark[i] - v[i] > m_opt.levelChange;
+    }
+    const int enough = std::max(1, int(v.size() / 200));
+    // The reference was taken before the projector got black.
+    if(fell - rose >= enough)
+      m_dark = std::move(v);
+    return rose - fell >= enough;
+  }
+  if(m_opt.level == Level::Fall && !m_lit.empty())
+  {
+    const auto v = sample(f);
+    if(m_lit.back() >= v.size())
+      return true;
+    double sum = 0.;
+    for(std::size_t i : m_lit)
+      sum += v[i];
+    return sum / double(m_lit.size()) < m_middle;
+  }
+  return true;
+}
+
+void PatternCapture::keepLevel()
+{
+  if(m_opt.level != Level::Dark && m_opt.level != Level::Rise)
+    return;
+  std::vector<float> v;
+  for(std::size_t i = 0, step = sampleStep(m_lum.size()); i < m_lum.size(); i += step)
+    v.push_back(m_lum[i]);
+  m_lit.clear();
+  if(m_opt.level == Level::Dark)
+  {
+    m_dark = std::move(v);
+    return;
+  }
+  if(v.size() != m_dark.size())
+    return;
   double sum = 0.;
-  for(std::size_t i : m_refPixels)
-    for(int c = 0; c < 3; c++)
-      sum += linear(c, f.rgba[i * 4 + c]);
-  const double mean = sum / (3. * double(m_refPixels.size()));
-  return mean < m_opt.darker * m_refMean;
+  for(std::size_t i = 0; i < v.size(); i++)
+    if(v[i] - m_dark[i] > m_opt.levelChange)
+    {
+      m_lit.push_back(i);
+      sum += 0.5 * (v[i] + m_dark[i]);
+    }
+  m_middle = m_lit.empty() ? 0.f : float(sum / double(m_lit.size()));
 }
 
 PatternCapture::State PatternCapture::feed(double now, const CameraFrame& f)
@@ -155,12 +196,12 @@ PatternCapture::State PatternCapture::feed(double now, const CameraFrame& f)
   if(m_taken == 0 && m_discarded == 0)
   {
     const bool stale = m_opt.requireChange && m_hasPrevious && sig == m_previous;
-    const bool bright = !darker(f);
+    const bool waiting = !levelReached(f);
     const double waited = now - m_waitFrom;
-    if(stale && !bright && m_unchanged < m_opt.unchanged
+    if(stale && !waiting && m_unchanged < m_opt.unchanged
        && waited > std::min(m_opt.unchangedMs, 0.5 * m_opt.timeoutMs))
       m_unchanged++;
-    else if(stale || bright)
+    else if(stale || waiting)
     {
       if(waited > m_opt.timeoutMs)
       {
@@ -218,6 +259,7 @@ PatternCapture::State PatternCapture::feed(double now, const CameraFrame& f)
   for(float& v : m_rgb)
     v *= inv;
   m_mean = n ? float(sum / double(n)) : 0.f;
+  keepLevel();
   m_previous = m_last;
   m_hasPrevious = true;
   m_state = State::Done;

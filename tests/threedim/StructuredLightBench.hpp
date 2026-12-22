@@ -45,6 +45,8 @@ struct Bench
   std::vector<float> positions;
 
   float ambient{0.02f};
+  //! Camera pixels of a lamp: always 1.
+  int lamp{};
   float gain{0.8f};
   //! Camera code = light^(1 / encodeGamma).
   float encodeGamma{1.f};
@@ -137,6 +139,8 @@ struct Bench
         lin += n(rng);
       const float c = std::clamp(std::pow(std::max(lin, 0.f), 1.f / encodeGamma), 0.f, 1.f);
       image[i * 4 + 0] = image[i * 4 + 1] = image[i * 4 + 2] = c;
+      if(i < lamp)
+        image[i * 4 + 0] = image[i * 4 + 1] = image[i * 4 + 2] = 1.f;
       image[i * 4 + 3] = 1.f;
     }
     return image;

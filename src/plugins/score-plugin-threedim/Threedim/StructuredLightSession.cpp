@@ -78,7 +78,7 @@ bool StructuredLightSession::wantsCamera() const noexcept
 
 bool StructuredLightSession::wantsPositions() const noexcept
 {
-  return wantsCamera() && m_job.mode == DepthCamera && m_k <= 1;
+  return wantsCamera() && m_job.mode == DepthCamera && m_k >= 0 && m_k <= 1;
 }
 
 const StructuredLightSession::Display& StructuredLightSession::image(int p) const noexcept
@@ -107,7 +107,7 @@ void StructuredLightSession::showPattern(int k, float level)
     d.idle = false;
     d.projector = lit ? p : -1;
     d.rgba.resize(n * 4);
-    if(!lit)
+    if(!lit || k < 0)
     {
       for(std::size_t i = 0; i < n; i++)
       {
@@ -407,7 +407,7 @@ bool StructuredLightSession::start(const Settings& s, const Run& run, double now
 
 void StructuredLightSession::beginProjector(const Settings& s, double now)
 {
-  m_k = 0;
+  m_k = -1;
   m_job = Job{};
   m_job.seq = m_seq;
   m_job.cancel = m_cancel;
@@ -423,11 +423,15 @@ void StructuredLightSession::beginPattern(const Settings& s, double now, Events&
   PatternCapture::Options o;
   o.settleMs = m_k == 1 ? 0. : std::max(s.settleMs, 1.25 * m_latency);
   o.frames = s.frames;
-  o.discard = m_k == 1 ? 1 : 0;
+  o.discard = m_k == 0 || m_k == 1 ? 1 : 0;
   o.timeoutMs = std::max(s.timeoutMs, 2. * m_latency + s.settleMs);
-  o.requireChange = (m_projector > 0 || m_k > 0) && m_k < m_seq.count();
-  o.unchanged = m_k > 1 ? 2 : 0;
-  o.darkerThan = m_k == 1 && !m_white.empty() ? &m_white : nullptr;
+  o.requireChange = m_k > 1 && m_k < m_seq.count();
+  o.unchanged = 2;
+  o.level = m_k < 0    ? PatternCapture::Level::Dark
+            : m_k == 0 ? PatternCapture::Level::Rise
+            : m_k == 1 ? PatternCapture::Level::Fall
+                       : PatternCapture::Level::Any;
+  o.levelChange = std::max(0.01f, s.minSignal);
   o.linearise = &m_linear;
   o.rgb = m_k <= 1 || m_k >= m_seq.count();
   o.clipLevel = 0.985f;
@@ -439,15 +443,16 @@ void StructuredLightSession::beginPattern(const Settings& s, double now, Events&
       m_exposureSent = e.exposure;
       o.settleMs = std::max(o.settleMs, s.exposureSettleMs);
     }
-  if(m_k == 0 && s.captureExposure > 0.f && m_exposureSent != s.captureExposure)
+  if(m_k < 0 && s.captureExposure > 0.f && m_exposureSent != s.captureExposure)
   {
     ev.exposure = s.captureExposure;
     m_exposureSent = s.captureExposure;
     o.settleMs = std::max(o.settleMs, s.exposureSettleMs);
   }
   m_capture.begin(now, o);
-  m_status = "Capturing pattern " + std::to_string(m_k + 1) + " / "
-             + std::to_string(frameCount());
+  m_status = m_k < 0 ? "Capturing the image without light"
+                     : "Capturing pattern " + std::to_string(m_k + 1) + " / "
+                           + std::to_string(frameCount());
   if(m_projectors > 1)
     m_status += " of projector " + std::to_string(m_projector + 1) + " / "
                 + std::to_string(m_projectors);
@@ -458,6 +463,9 @@ void StructuredLightSession::beginPattern(const Settings& s, double now, Events&
 
 void StructuredLightSession::accumulatePositions(const Settings& s, const Frame& t)
 {
+  // Of the averaged frames of the white, and all those of the black.
+  if(m_k < 0 || (m_k == 0 && m_capture.luminance().empty()))
+    return;
   if(s.mode != DepthCamera || m_k > 1 || !t.positions || t.positionsWidth <= 0
      || t.positionsHeight <= 0)
     return;
@@ -746,8 +754,9 @@ void StructuredLightSession::tick(
         }
         accumulatePositions(s, frame);
       }
-      const std::string where = "pattern " + std::to_string(m_k + 1) + " of projector "
-                                + std::to_string(m_projector + 1);
+      const std::string where = (m_k < 0 ? "the image without light"
+                                         : "pattern " + std::to_string(m_k + 1))
+                                + " of projector " + std::to_string(m_projector + 1);
       switch(state)
       {
         case PatternCapture::State::NoFrame:
@@ -774,7 +783,6 @@ void StructuredLightSession::tick(
           const bool extra = m_k >= m_seq.count();
           if(m_k == 0)
           {
-            m_white = m_capture.luminance();
             m_job.whiteRGB = std::move(m_capture.rgb());
           }
           else if(m_k == 1)
@@ -782,7 +790,7 @@ void StructuredLightSession::tick(
             m_latency = std::max(m_latency, m_capture.latency());
             m_job.blackRGB = std::move(m_capture.rgb());
           }
-          if(!extra)
+          if(!extra && m_k >= 0)
           {
             m_job.decoder.markSaturated(m_capture.clipped());
             if(!m_job.decoder.add(m_k, m_capture.luminance()))
@@ -791,7 +799,7 @@ void StructuredLightSession::tick(
               break;
             }
           }
-          else
+          else if(extra)
           {
             auto& e = m_extras[m_k - m_seq.count()];
             auto& rgb = m_capture.rgb();
@@ -832,6 +840,6 @@ void StructuredLightSession::tick(
                    ? 0.99f
                    : std::min(
                        0.99f,
-                       (m_framesBefore + m_k + within) / float(std::max(1, m_framesTotal)));
+                       (m_framesBefore + std::max(0, m_k) + within) / float(std::max(1, m_framesTotal)));
 }
 }

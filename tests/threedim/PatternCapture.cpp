@@ -118,20 +118,65 @@ TEST_CASE("A frozen camera does not pass for a new pattern", "[threedim][capture
   CHECK(c.state() == State::Unchanged);
 }
 
+namespace
+{
+//! Captures the dark image and the white one.
+void lit(PatternCapture& c, std::vector<float> dark, std::vector<float> white, int w, int h)
+{
+  PatternCapture::Options o;
+  o.settleMs = 0.;
+  o.level = PatternCapture::Level::Dark;
+  c.begin(-1000., o);
+  REQUIRE(c.feed(-1000., {dark.data(), w, h}) == State::Done);
+  o.level = PatternCapture::Level::Rise;
+  c.begin(-500., o);
+  REQUIRE(c.feed(-500., {white.data(), w, h}) == State::Done);
+}
+}
+
 TEST_CASE("A capture waiting for a darker frame measures the latency", "[threedim][capture]")
 {
   PatternCapture c;
   c.reset();
-  const std::vector<float> white(16, 0.8f);
+  auto bright = uniform(4, 4, 0.8f), dark = uniform(4, 4, 0.05f);
+  lit(c, dark, bright, 4, 4);
   PatternCapture::Options o;
   o.settleMs = 0.;
-  o.darkerThan = &white;
-  auto bright = uniform(4, 4, 0.8f), dark = uniform(4, 4, 0.05f);
+  o.level = PatternCapture::Level::Fall;
   c.begin(0., o);
   CHECK(c.feed(0., {bright.data(), 4, 4}) == State::Capturing);
   CHECK(c.feed(40., {bright.data(), 4, 4}) == State::Capturing);
   CHECK(c.feed(160., {dark.data(), 4, 4}) == State::Done);
   CHECK(c.latency() == Approx(160.));
+}
+
+TEST_CASE("The white waits for light, whatever was shown before", "[threedim][capture]")
+{
+  PatternCapture c;
+  c.reset();
+  auto idle = uniform(4, 4, 0.6f), dark = uniform(4, 4, 0.05f), white = uniform(4, 4, 0.8f);
+  PatternCapture::Options o;
+  o.settleMs = 0.;
+  o.timeoutMs = 500.;
+  o.level = PatternCapture::Level::Dark;
+  c.begin(0., o);
+  // The camera is late: this is the idle image, not the dark one.
+  REQUIRE(c.feed(0., {idle.data(), 4, 4}) == State::Done);
+  o.level = PatternCapture::Level::Rise;
+  c.begin(40., o);
+  CHECK(c.feed(40., {idle.data(), 4, 4}) == State::Capturing);
+  CHECK(c.feed(80., {dark.data(), 4, 4}) == State::Capturing);
+  CHECK(c.feed(120., {white.data(), 4, 4}) == State::Done);
+  CHECK(c.luminance()[0] == Approx(0.8f));
+
+  o.level = PatternCapture::Level::Dark;
+  c.begin(200., o);
+  REQUIRE(c.feed(200., {dark.data(), 4, 4}) == State::Done);
+  o.level = PatternCapture::Level::Rise;
+  c.begin(300., o);
+  for(double t = 300.; t < 900.; t += 40.)
+    c.feed(t, {dark.data(), 4, 4});
+  CHECK(c.state() == State::Unchanged);
 }
 
 TEST_CASE("A pattern capture linearises, flags clipped pixels and a size change", "[threedim][capture]")
@@ -210,12 +255,12 @@ TEST_CASE("A capture can leave the first changed frame out of the average", "[th
 {
   PatternCapture c;
   c.reset();
-  const std::vector<float> white(4, 0.9f);
+  auto bright = uniform(2, 2, 0.9f), mid = uniform(2, 2, 0.3f), dark = uniform(2, 2, 0.1f);
+  lit(c, dark, bright, 2, 2);
   PatternCapture::Options o;
   o.settleMs = 0.;
-  o.darkerThan = &white;
+  o.level = PatternCapture::Level::Fall;
   o.discard = 1;
-  auto bright = uniform(2, 2, 0.9f), mid = uniform(2, 2, 0.3f), dark = uniform(2, 2, 0.1f);
   c.begin(0., o);
   CHECK(c.feed(0., {bright.data(), 2, 2}) == State::Capturing);
   CHECK(c.feed(40., {mid.data(), 2, 2}) == State::Capturing);
@@ -247,17 +292,21 @@ TEST_CASE("A slow camera's frame is not taken twice without a serial", "[threedi
   CHECK(c.state() == State::Done);
 }
 
-TEST_CASE("Darker is judged on the pixels the reference lit", "[threedim][capture]")
+TEST_CASE("Darker is judged on the pixels that rose", "[threedim][capture]")
 {
   PatternCapture c;
   c.reset();
-  std::vector<float> white(100, 0.17f);
-  for(int i = 0; i < 25; i++)
-    white[i] = 0.96f;
+  auto dark = uniform(10, 10, 0.17f);
+  for(int i = 0; i < 20; i++)
+    dark[i * 4] = dark[i * 4 + 1] = dark[i * 4 + 2] = 1.f;
+  auto white = dark;
+  for(int i = 20; i < 100; i++)
+    white[i * 4] = white[i * 4 + 1] = white[i * 4 + 2] = 0.27f;
+  lit(c, dark, white, 10, 10);
   PatternCapture::Options o;
   o.settleMs = 0.;
-  o.darkerThan = &white;
-  auto frame = uniform(10, 10, 0.17f);
+  o.level = PatternCapture::Level::Fall;
   c.begin(0., o);
-  CHECK(c.feed(0., {frame.data(), 10, 10}) == State::Done);
+  CHECK(c.feed(0., {white.data(), 10, 10}) == State::Capturing);
+  CHECK(c.feed(40., {dark.data(), 10, 10}) == State::Done);
 }

@@ -107,6 +107,58 @@ TEST_CASE("A session waits for a late camera and measures its latency", "[threed
   CHECK(r.status.find("camera latency") != std::string::npos);
 }
 
+TEST_CASE("The first white is not the image from before the run", "[threedim][structuredlight]")
+{
+  for(int idle : {int(StructuredLightSession::Black), int(StructuredLightSession::White)})
+  {
+    Bench b{1};
+    b.latencyMs = 150.;
+    StructuredLightSession session;
+    auto s = b.settings();
+    s.settleMs = 100;
+    s.frames = 2;
+    s.idle = idle;
+    double now = 0.;
+    StructuredLightSession::Events ev;
+    for(int i = 0; i < 30; i++)
+    {
+      now += 16.7;
+      session.tick(s, now, {}, ev);
+      b.capture(session, now);
+    }
+    REQUIRE(session.start(s, {}, now, ev));
+    const auto log = run(session, s, b, now);
+    INFO("idle " << idle << ": " << session.status());
+    REQUIRE(log.done);
+    CHECK(session.results()[0]->ok);
+    CHECK(session.results()[0]->coverage > 50.f);
+    CHECK(medianDepthError(*session.results()[0]) < 0.01f);
+  }
+}
+
+TEST_CASE("A lamp in view or a strong ambient light do not hide the projector", "[threedim][structuredlight]")
+{
+  auto check = [](Bench& b) {
+    StructuredLightSession session;
+    auto s = b.settings();
+    double now = 0.;
+    StructuredLightSession::Events ev;
+    REQUIRE(session.start(s, {}, now, ev));
+    run(session, s, b, now);
+    INFO(session.status());
+    REQUIRE(session.results().size() == 1);
+    CHECK(session.results()[0]->ok);
+  };
+  Bench lamp{1};
+  lamp.gain = 0.35f;
+  lamp.lamp = 4 * CW;
+  check(lamp);
+  Bench ambient{1};
+  ambient.ambient = 0.3f;
+  ambient.gain = 0.1f;
+  check(ambient);
+}
+
 TEST_CASE("The latency measured is the camera's, not the settle time", "[threedim][structuredlight]")
 {
   Bench b{1};
@@ -385,7 +437,8 @@ TEST_CASE("A session reads the camera only while it captures", "[threedim][struc
   CHECK_FALSE(session.wantsCamera());
   session.tick(s, 120., none, ev);
   CHECK(session.wantsCamera());
-  CHECK(session.wantsPositions());
+  // The first image is black: the positions come with the white.
+  CHECK_FALSE(session.wantsPositions());
 }
 
 TEST_CASE("Camera intrinsics of another camera size are refused", "[threedim][structuredlight]")

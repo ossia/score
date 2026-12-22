@@ -22,6 +22,16 @@ struct CameraFrame
 class PatternCapture
 {
 public:
+  enum class Level
+  {
+    Any,
+    //! The projector is black: the reference of the next ones.
+    Dark,
+    //! Pixels get brighter than the reference.
+    Rise,
+    //! The pixels that rose get closer to the reference than to their peak.
+    Fall
+  };
   struct Options
   {
     double settleMs{400.};
@@ -36,11 +46,11 @@ public:
     //! was: each is taken after unchangedMs.
     int unchanged{};
     double unchangedMs{1000.};
-    //! The first frame must be darker than this luminance (a previous
-    //! capture's) on its bright pixels, those above the middle of its range:
-    //! under `darker` times their mean.
-    const std::vector<float>* darkerThan{};
-    float darker{0.7f};
+    //! What the pattern does to the level of the image, waited for whatever
+    //! the latency of the camera.
+    Level level{Level::Any};
+    //! The change of linear luminance that counts.
+    float levelChange{0.05f};
     //! Per channel, raw camera value -> linear, sampled at i / (size - 1).
     const std::array<std::vector<float>, 3>* linearise{};
     //! Frames taken but left out of the average, after the change was seen.
@@ -92,8 +102,10 @@ public:
 private:
   float linear(int c, float v) const noexcept;
   uint64_t signature(const CameraFrame& f) const noexcept;
-  void sampleReference();
-  bool darker(const CameraFrame& f) const noexcept;
+  //! The luminance of about 4096 pixels.
+  std::vector<float> sample(const CameraFrame& f) const;
+  bool levelReached(const CameraFrame& f);
+  void keepLevel();
 
   Options m_opt;
   State m_state{State::Done};
@@ -110,8 +122,10 @@ private:
   std::vector<float> m_lum, m_rgb;
   std::vector<uint8_t> m_clipped;
   float m_mean{};
-  std::vector<std::size_t> m_refPixels;
-  float m_refMean{};
+  std::vector<float> m_dark;
+  //! Samples that rose, and the middle of their rise.
+  std::vector<std::size_t> m_lit;
+  float m_middle{};
   double m_latency{};
 };
 }

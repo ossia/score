@@ -212,13 +212,12 @@ private:
   bool m_runCrfPending{};
   bool m_beginPending{};
   std::string m_runNote;
+  //! -1: black, before the white.
   int m_k{};
   int m_projector{};
   int m_projectors{1};
   int m_framesBefore{}, m_framesTotal{1};
-  double m_settleMs{};
   double m_latency{};
-  std::vector<float> m_white;
   float m_exposureSent{};
   std::vector<Extra> m_extras;
   std::vector<Job> m_held;
