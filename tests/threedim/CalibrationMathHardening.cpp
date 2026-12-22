@@ -450,14 +450,14 @@ TEST_CASE("isotonic regression pools the violators", "[photometric]")
 TEST_CASE("viewer frustum covers what lies between its samples", "[offaxis][hardening]")
 {
   namespace oa = score::gfx::offaxis;
-  const int W = 512, H = 256;
+  const int W = 1280, H = 720;
   std::vector<float> xyz(std::size_t(W) * H * 4);
   for(int v = 0; v < H; v++)
     for(int u = 0; u < W; u++)
     {
       float* p = xyz.data() + (std::size_t(v) * W + u) * 4;
-      p[0] = float((u - W / 2) * 0.005);
-      p[1] = float((H / 2 - v) * 0.005);
+      p[0] = float((u - W / 2) * 0.002);
+      p[1] = float((H / 2 - v) * 0.002);
       p[2] = -2.f;
       p[3] = 1.f;
     }
