@@ -464,7 +464,7 @@ TEST_CASE("Dataset drop: a file over the memory budget, at a rate, lasts its row
 
     QTimer timer;
     timer.setInterval(5);
-    ImportDialog::Summary s;
+    ImportDialog::Summary s, ranged;
     QObject::connect(&timer, &QTimer::timeout, [&] {
       auto* d = qobject_cast<ImportDialog*>(QApplication::activeModalWidget());
       if(!d || !d->ready() || d->busy())
@@ -472,14 +472,31 @@ TEST_CASE("Dataset drop: a file over the memory budget, at a rate, lasts its row
       timer.stop();
       d->findChild<QDoubleSpinBox*>("rate")->setValue(1000.);
       s = d->summary();
+      // Some of its rows, 2 001 of them: 2 000 steps
+      auto* from = d->findChild<QSpinBox*>("rowFrom");
+      auto* to = d->findChild<QSpinBox*>("rowTo");
+      const int last = to->value();
+      from->setValue(1001);
+      to->setValue(3001);
+      ranged = d->summary();
+      from->setValue(1);
+      to->setValue(last);
       d->accept();
     });
     timer.start();
     const auto drops = datasetDrops(dropsOf(doc->context(), f));
     settings.setMemoryBudget(budget);
+    CHECK(ranged.importedRows == 2001);
+    REQUIRE(ranged.seconds);
+    CHECK(*ranged.seconds == 2.);
     CHECK(s.rows == rows);
     CHECK_FALSE(s.estimated);
     CHECK(s.durationText.startsWith("6 min"));
+    // 400 000 steps between 400 001 rows
+    REQUIRE(s.seconds);
+    CHECK(*s.seconds == 400.);
+    REQUIRE(s.spanNs);
+    CHECK(*s.spanNs == 400'000'000'000);
     REQUIRE(drops.size() == 1);
     REQUIRE(drops[0].duration);
     CHECK(*drops[0].duration == TimeVal::fromMsecs(400'000.));
