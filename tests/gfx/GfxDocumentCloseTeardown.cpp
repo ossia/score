@@ -136,6 +136,7 @@
 // for hardware.
 // =============================================================================
 
+#include <score_test/Coverage.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/ForkProbe.hpp>
@@ -618,6 +619,7 @@ ForkedRun fork_and_run(score::gfx::GraphicsApi backend, Teardown how)
       (void)n; // best-effort: the exit code is the verdict, the text is gravy
     }
     ::close(fds[1]);
+    score::test::flush_coverage();
     ::_exit(r.verdict);
     // ----------------------------- END CHILD -----------------------------
   }

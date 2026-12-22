@@ -3,6 +3,8 @@
 // native path, and byte-compares against QRhi::readBackTexture. Then times
 // both paths at 3840x2160. Backend via SCORE_TEST_API=vulkan|opengl.
 
+#include <score_test/Coverage.hpp>
+
 #include <Gfx/Graph/RenderState.hpp>
 #include <Gfx/Graph/RhiTextureReadback.hpp>
 #include <Gfx/Graph/interop/VkHostImportUpload.hpp>
@@ -258,6 +260,7 @@ int main(int argc, char** argv)
         // sanitizer builds still report leaks (dies non-zero on findings).
         __lsan_do_leak_check();
 #endif
+        score::test::flush_coverage();
         std::_Exit(g_fail ? 1 : 0);
       },
       Qt::QueuedConnection);

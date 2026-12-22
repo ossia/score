@@ -2,6 +2,7 @@
 // on a real Presenter and View. Scenarios that can abort run in a forked child
 // (ForkProbe), which also checks the model's invariants.
 
+#include <score_test/Coverage.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
 #include <score_test/ForkProbe.hpp>
@@ -269,6 +270,7 @@ bool editSurvives(F&& scenario)
     {
       std::fprintf(stderr, "[curve] %s\n", err.c_str());
       std::fflush(stderr);
+      score::test::flush_coverage();
       ::_exit(3);
     }
   });

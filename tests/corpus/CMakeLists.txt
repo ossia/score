@@ -35,6 +35,8 @@ endif()
 # and must never be committed.
 if(TARGET score_plugin_gfx AND TARGET score_plugin_engine AND TARGET score_plugin_scenario)
   add_executable(score_corpus_tester ScoreCorpusTester.cpp)
+  target_include_directories(score_corpus_tester PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
   target_link_libraries(score_corpus_tester PRIVATE
     score_lib_base
     score_plugin_scenario score_plugin_engine score_plugin_gfx
@@ -78,6 +80,8 @@ endif()
 # tester above; run-edit-fuzz.sh drives a directory.
 if(TARGET score_plugin_engine AND TARGET score_plugin_scenario)
   add_executable(score_edit_fuzzer ScoreEditFuzzer.cpp)
+  target_include_directories(score_edit_fuzzer PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
   target_link_libraries(score_edit_fuzzer PRIVATE
     score_lib_base
     score_plugin_scenario score_plugin_engine

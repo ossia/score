@@ -33,6 +33,8 @@
 // The child only touches the drop handler (JSON parsing, no event loop), so
 // running it post-fork without exec is safe.
 
+#include <score_test/Coverage.hpp>
+
 #include "GfxProcessDoc.hpp"
 
 #include <Process/Drop/ProcessDropHandler.hpp>
@@ -105,6 +107,7 @@ TEST_CASE(
       mime.setData(score::mime::nodelist(), payload);
       std::vector<Process::ProcessDropHandler::ProcessDrop> drops;
       h->getCustomDrops(drops, mime, doc->context());
+      score::test::flush_coverage();
       ::_exit(drops.empty() ? 0 : 3);
     }
 

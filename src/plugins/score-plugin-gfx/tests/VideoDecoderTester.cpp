@@ -14,6 +14,8 @@
 // printed, and the last frame is dumped next to --grab / the ref for triage).
 // --grab alone (no --expect) saves the first non-blank frame and exits 0 --
 // used to inspect the harness output / bootstrap references.
+#include <score_test/Coverage.hpp>
+
 #include "score_integration.hpp"
 
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
@@ -171,6 +173,7 @@ static void flushCoverageAndExit(int code)
   // coverage run actually needs the profile runtimes flushed.
   if(qEnvironmentVariableIsSet("LLVM_PROFILE_FILE"))
     std::exit(code);
+  score::test::flush_coverage();
   ::_exit(code);
 }
 

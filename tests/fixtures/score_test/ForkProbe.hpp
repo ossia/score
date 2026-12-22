@@ -18,24 +18,18 @@
 #include <unistd.h>
 
 #include <csignal>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 
-// __llvm_profile_write_file is defined only in builds with
-// -fprofile-instr-generate. Mach-O has no ELF-style weak undefined externals
-// (the static link still requires the symbol), so resolve it at run time there.
-#if defined(__APPLE__)
-#include <dlfcn.h>
-#elif defined(__clang__) || defined(__GNUC__)
-extern "C" int __llvm_profile_write_file(void) __attribute__((weak));
-#endif
+#include <score_test/Coverage.hpp>
 
 namespace threedim_test
 {
 // True iff the child ran `f` and exited 0: no signal, no assert, and no
 // ASan/UBSan diagnostic (those exit non-zero).
 template <typename F>
-bool survives(F&& f)
+bool survives(F&& f, bool save_coverage = true)
 {
   // Qt initializes its logging machinery lazily, on the first message, and
   // that one-time init reaches Foundation. macOS kills outright any process
@@ -74,15 +68,8 @@ bool survives(F&& f)
       std::fputc('\n', stderr);
     });
     f();
-    // _exit skips the atexit hook that saves coverage.
-#if defined(__APPLE__)
-    if(auto write_profile = reinterpret_cast<int (*)(void)>(
-           dlsym(RTLD_DEFAULT, "__llvm_profile_write_file")))
-      write_profile();
-#elif defined(__clang__) || defined(__GNUC__)
-    if(&__llvm_profile_write_file)
-      __llvm_profile_write_file();
-#endif
+    if(save_coverage)
+      score::test::flush_coverage();
     ::_exit(0);
   }
   REQUIRE(pid > 0);
@@ -100,6 +87,27 @@ bool survives(F&& f)
   else if(WIFEXITED(status))
     UNSCOPED_INFO("child exited " << WEXITSTATUS(status));
   return false;
+}
+
+// report(i, survives(f(i))) for i in [0; n), each in its own child. Saving gcov
+// data takes longer than most probes: when all survive, a last child runs them
+// again and saves it once.
+template <typename F, typename Report>
+void survives_each(std::size_t n, F&& f, Report&& report)
+{
+  const bool gcov = score::test::has_gcov();
+  bool all = true;
+  for(std::size_t i = 0; i < n; i++)
+  {
+    const bool ok = survives([&] { f(i); }, !gcov);
+    all &= ok;
+    report(i, ok);
+  }
+  if(gcov && all)
+    CHECK(survives([&] {
+      for(std::size_t i = 0; i < n; i++)
+        f(i);
+    }));
 }
 } // namespace threedim_test
 #endif

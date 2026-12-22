@@ -57,6 +57,7 @@
 // =============================================================================
 #include "GfxIncrementalCommon.hpp"
 
+#include <score_test/Coverage.hpp>
 #include <score_test/ForkProbe.hpp>
 
 using namespace score::test::gfx;
@@ -206,6 +207,7 @@ inline ForkedRun run_scenario_forked(score::gfx::GraphicsApi backend)
       (void)n; // best-effort: the exit code carries the verdict
     }
     ::close(fds[1]);
+    score::test::flush_coverage();
     ::_exit(verdict);
     // ----------------------------- END CHILD -----------------------------
   }

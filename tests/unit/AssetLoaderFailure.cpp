@@ -625,17 +625,18 @@ void truncation_matrix(const char* filename, const std::string& good)
   // written to disk (for the parsers that read by filename) and passed as
   // the byte view (for the ones that parse tv.bytes) — exactly what the
   // runtime would hand process() for a half-written download.
-  for(std::size_t n = 0; n < good.size(); n++)
-  {
-    const auto cut = std::string_view(good).substr(0, n);
-    const auto path = tmp.write(filename, cut);
-    const bool ok = threedim_test::survives(
-        [&] { assert_contract_or_abort(path, cut); });
-    INFO(
-        filename << " truncated to " << n << " of " << good.size()
-                 << " bytes");
-    CHECK(ok);
-  }
+  threedim_test::survives_each(
+      good.size(),
+      [&](std::size_t n) {
+        const auto cut = std::string_view(good).substr(0, n);
+        assert_contract_or_abort(tmp.write(filename, cut), cut);
+      },
+      [&](std::size_t n, bool ok) {
+        INFO(
+            filename << " truncated to " << n << " of " << good.size()
+                     << " bytes");
+        CHECK(ok);
+      });
 }
 } // namespace
 
