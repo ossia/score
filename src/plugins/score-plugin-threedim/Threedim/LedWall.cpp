@@ -75,6 +75,9 @@ LedWallMap::Built LedWallMap::build(const Settings& s, const std::string& csv)
   b.status = "Done: " + std::to_string(modules.size()) + " cabinet(s), "
              + std::to_string(b.width) + " x " + std::to_string(b.height) + ", "
              + std::to_string(lit) + " LED pixels" + (err.empty() ? "" : "; " + err);
+  if(!bs.single)
+    b.status += "; warning: some cabinets face away from the common screen, its corners "
+                "are not usable";
   b.ok = true;
   return b;
 }
