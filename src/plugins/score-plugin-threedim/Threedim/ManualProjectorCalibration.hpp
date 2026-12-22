@@ -6,7 +6,6 @@
 #include <halp/meta.hpp>
 #include <halp/texture.hpp>
 
-#include <QByteArray>
 #include <QString>
 
 #include <array>
@@ -126,8 +125,7 @@ public:
   };
   struct LoadJob
   {
-    QString filename;
-    QByteArray bytes;
+    std::string path;
   };
   struct PatternJob
   {
@@ -146,6 +144,10 @@ public:
   {
     std::vector<Pair> recorded;
     uint64_t recordedVersion{1};
+    //! The file loaded and the last load taken: the objects made later are given
+    //! the same Load file again, which must not replace what was recorded since.
+    std::string loadedFile;
+    uint64_t loadedSeen{};
     CalibrationJobs<Solved> solves;
     CalibrationJobs<Loaded> loads;
     CalibrationJobs<Saved> saves;
@@ -196,10 +198,11 @@ public:
     halp::hslider_f32<"Pattern level", halp::range{0., 1., 1.}> level;
     halp::save_file_path<"Save file"> save_path;
     halp::impulse_button<"Save"> save;
-    struct load_t : halp::file_port<"Load file", halp::mmap_file_view>
+    //! The path: the worker reads the file and closes it. A file the host keeps
+    //! open cannot be saved over on Windows.
+    struct load_t : halp::file_path<"Load file", "Calibrations (*.json)">
     {
-      halp_meta(extensions, "Calibrations (*.json)");
-      static std::function<void(ManualProjectorCalibration&)> process(file_type data);
+      void update(ManualProjectorCalibration& self) { self.m_loadWanted = true; }
     } load;
   } inputs;
 
@@ -248,7 +251,7 @@ public:
   static Saved saveFile(
       const std::string& path, const std::vector<Pair>& pairs, const Solution& sol,
       const Settings& s, const std::vector<Plane>& planes);
-  static Loaded loadFile(const QString& filename, const QByteArray& bytes);
+  static Loaded loadFile(const QString& path);
   //! RGBA8: crosshair, recorded points (green) and their reprojection (red).
   static void renderPattern(
       int w, int h, std::array<float, 2> crosshair, int size, float level,
@@ -284,9 +287,10 @@ private:
   std::vector<Plane> m_planes;
   std::string m_pointsError, m_planesError;
   Solution m_solution;
-  uint64_t m_recordedSeen{}, m_solvedSeen{}, m_loadedSeen{}, m_savedSeen{}, m_patternSeen{};
+  uint64_t m_recordedSeen{}, m_solvedSeen{}, m_savedSeen{}, m_patternSeen{};
   bool m_solveWanted{true};
   bool m_forceSolve{};
+  bool m_loadWanted{};
   Settings m_solvedSettings;
   std::array<float, 2> m_shownCrosshair{-1.f, -1.f};
   int m_shownSize{};

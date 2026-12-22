@@ -96,10 +96,10 @@ void pressRecord(ManualProjectorCalibration& obj)
   obj();
 }
 
-QByteArray readAll(const QString& path)
+void loadFrom(ManualProjectorCalibration& obj, const QString& path)
 {
-  QFile f{path};
-  return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+  obj.inputs.load.value = path.toStdString();
+  obj.inputs.load.update(obj);
 }
 
 Eigen::Vector3d position(const ManualProjectorCalibration::Solution& s)
@@ -269,7 +269,7 @@ TEST_CASE("Manual calibration file round trip", "[manualcal]")
   CHECK(o["points"].toArray().size() == int(pairs.size()));
   CHECK(o["rms"].toDouble() == Approx(sol.rms));
 
-  const auto loaded = ManualProjectorCalibration::loadFile(base + ".json", readAll(base + ".json"));
+  const auto loaded = ManualProjectorCalibration::loadFile(base + ".json");
   REQUIRE(loaded.ok);
   CHECK(loaded.pairs.size() == pairs.size());
   CHECK(loaded.width == 320);
@@ -299,11 +299,7 @@ TEST_CASE("Manual calibration file round trip", "[manualcal]")
   ManualProjectorCalibration obj{};
   inPlace(obj);
   obj.inputs.projector_size.value = {640, 360};
-  const QByteArray bytes = readAll(base + ".json");
-  halp::mmap_file_view view{};
-  view.bytes = std::string_view(bytes.constData(), bytes.size());
-  view.filename = "not-read-by-name.json";
-  ManualProjectorCalibration::ins::load_t::process(view)(obj);
+  loadFrom(obj, base + ".json");
   obj();
   obj();
   INFO(obj.outputs.status.value);
@@ -469,4 +465,45 @@ TEST_CASE("Manual calibration records once for every renderer, and keeps the pai
   (*rebuilt)();
   CHECK(rebuilt->outputs.count.value == 2);
   CHECK(second->outputs.count.value == 2);
+}
+
+TEST_CASE("Manual calibration loads a file once for its node", "[manualcal]")
+{
+  QTemporaryDir dir;
+  const QString file = dir.filePath("yesterday.json");
+  const std::vector<Pair> old{{10.f, 20.f, {0.f, 1.f, 2.f}}};
+  REQUIRE(ManualProjectorCalibration::saveFile(file.toStdString(), old, {}, {320, 180}, {}).ok);
+
+  auto shared = std::make_shared<ManualProjectorCalibration::Shared>();
+  auto make = [&] {
+    auto o = std::make_unique<ManualProjectorCalibration>();
+    o->node_state = shared;
+    inPlace(*o);
+    o->inputs.projector_size.value = {320, 180};
+    loadFrom(*o, file);
+    (*o)();
+    return o;
+  };
+  auto first = make(), second = make();
+  CHECK(first->outputs.count.value == 1);
+  for(int i = 0; i < 3; i++)
+    pressRecord(*first);
+  REQUIRE(first->outputs.count.value == 4);
+
+  // The other renderer takes over, then one made anew, given the same Load file.
+  first.reset();
+  (*second)();
+  (*second)();
+  CHECK(second->outputs.count.value == 4);
+  second.reset();
+  auto rebuilt = make();
+  (*rebuilt)();
+  CHECK(rebuilt->outputs.count.value == 4);
+
+  // Another file does replace them.
+  const QString other = dir.filePath("other.json");
+  REQUIRE(ManualProjectorCalibration::saveFile(other.toStdString(), old, {}, {320, 180}, {}).ok);
+  loadFrom(*rebuilt, other);
+  (*rebuilt)();
+  CHECK(rebuilt->outputs.count.value == 1);
 }

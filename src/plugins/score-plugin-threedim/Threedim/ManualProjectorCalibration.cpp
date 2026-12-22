@@ -251,18 +251,16 @@ ManualProjectorCalibration::Saved ManualProjectorCalibration::saveFile(
 }
 
 ManualProjectorCalibration::Loaded
-ManualProjectorCalibration::loadFile(const QString& filename, const QByteArray& bytes)
+ManualProjectorCalibration::loadFile(const QString& path)
 {
   Loaded l;
-  QJsonParseError perr{};
-  const auto doc = QJsonDocument::fromJson(bytes, &perr);
-  if(!doc.isObject())
+  QString err;
+  const auto o = readJsonFile(path, &err);
+  if(!err.isEmpty())
   {
-    l.status = "Failed: " + filename.toStdString() + " is not a calibration: "
-               + perr.errorString().toStdString();
+    l.status = "Failed: " + err.toStdString();
     return l;
   }
-  const auto o = doc.object();
   l.width = o["width"].toInt();
   l.height = o["height"].toInt();
   for(const auto& v : o["points"].toArray())
@@ -286,22 +284,9 @@ ManualProjectorCalibration::loadFile(const QString& filename, const QByteArray& 
     l.solution.ok = l.solution.intrinsics[0] > 0.f && l.solution.intrinsics[1] > 0.f;
   }
   l.ok = true;
-  l.status = "Loaded " + filename.toStdString() + ": " + std::to_string(l.pairs.size())
+  l.status = "Loaded " + path.toStdString() + ": " + std::to_string(l.pairs.size())
              + " points";
   return l;
-}
-
-std::function<void(ManualProjectorCalibration&)>
-ManualProjectorCalibration::ins::load_t::process(file_type data)
-{
-  LoadJob job{
-      QString::fromUtf8(data.filename.data(), data.filename.size()),
-      QByteArray(data.bytes.data(), qsizetype(data.bytes.size()))};
-  return [job = std::move(job)](ManualProjectorCalibration& self) mutable {
-    auto& sh = self.shared();
-    if(sh.solves.claim(&self))
-      self.request(std::move(job), sh.loads.start());
-  };
 }
 
 void ManualProjectorCalibration::worker::work(
@@ -330,7 +315,7 @@ void ManualProjectorCalibration::worker::work(
     }
     else if constexpr(std::is_same_v<J, LoadJob>)
     {
-      auto r = calibrationJobResult([&] { return loadFile(j.filename, j.bytes); });
+      auto r = calibrationJobResult([&] { return loadFile(QString::fromStdString(j.path)); });
       if(auto s = shared.lock())
         s->loads.finish(id, std::move(r));
     }
@@ -467,9 +452,19 @@ void ManualProjectorCalibration::act(const Settings& s)
   auto& sh = shared();
   bool forceSolve = bool(inputs.solve);
 
-  if(auto l = sh.loads.fresh(m_loadedSeen))
+  if(m_loadWanted)
+  {
+    m_loadWanted = false;
+    const auto& path = inputs.load.value;
+    if(!path.empty() && path != sh.loadedFile)
+      request(LoadJob{path}, sh.loads.start());
+    sh.loadedFile = path;
+  }
+  if(auto l = sh.loads.fresh(sh.loadedSeen))
   {
     outputs.status.value = l->status;
+    if(!l->ok)
+      sh.loadedFile.clear();
     if(l->ok)
     {
       auto pairs = l->pairs;
