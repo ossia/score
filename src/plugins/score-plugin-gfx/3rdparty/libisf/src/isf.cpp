@@ -7483,7 +7483,8 @@ vec3 isf_rq_normal(rayQueryEXT q)
 vec4 isf_rq_tangent(rayQueryEXT q)
 {
   vec4 t = isf_scene_tangent_object(isf_rq_draw_info(q), isf_rq_triangle(q), isf_rq_barycentrics(q));
-  return vec4(normalize(mat3(rayQueryGetIntersectionObjectToWorldEXT(q, true)) * t.xyz), t.w);
+  mat3 m = mat3(rayQueryGetIntersectionObjectToWorldEXT(q, true));
+  return vec4(normalize(m * t.xyz), determinant(m) < 0.0 ? -t.w : t.w);
 }
 vec2 isf_rq_uv(rayQueryEXT q, int set)
 {
@@ -7570,7 +7571,8 @@ vec3 isf_hit_normal()
 vec4 isf_hit_tangent()
 {
   vec4 t = isf_scene_tangent_object(isf_hit_draw_info(), isf_hit_triangle(), isf_hit_barycentrics());
-  return vec4(normalize(mat3(gl_ObjectToWorldEXT) * t.xyz), t.w);
+  mat3 m = mat3(gl_ObjectToWorldEXT);
+  return vec4(normalize(m * t.xyz), determinant(m) < 0.0 ? -t.w : t.w);
 }
 vec2 isf_hit_uv(int set)
 {
