@@ -2398,8 +2398,12 @@ int64_t texelBytes(QRhiTexture::Format f) noexcept
   {
     case QRhiTexture::R8:
     case QRhiTexture::RED_OR_ALPHA8:
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
     case QRhiTexture::R8UI:
+#endif
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     case QRhiTexture::R8SI:
+#endif
       return 1;
     case QRhiTexture::RG8:
     case QRhiTexture::R16:
@@ -2407,10 +2411,16 @@ int64_t texelBytes(QRhiTexture::Format f) noexcept
     case QRhiTexture::D16:
       return 2;
     case QRhiTexture::RGBA16F:
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+    case QRhiTexture::RG32UI:
+    case QRhiTexture::RG32SI:
+#endif
       return 8;
     case QRhiTexture::RGBA32F:
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     case QRhiTexture::RGBA32UI:
     case QRhiTexture::RGBA32SI:
+#endif
       return 16;
     default:
       return 4;
