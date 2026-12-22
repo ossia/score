@@ -1727,17 +1727,19 @@ TEST_CASE(
     auto& w = panel->connections();
 
     auto& minimap = sview->minimap();
-    // The end of the displayed interval, zoomed in: its start is out of view
+    // The end of the displayed interval, zoomed in: its start is out of view.
+    // Returns how wide the view was, as a fifth of the interval filled it
     auto lookAtTheEnd = [&] {
       settle();
       const double mw = minimap.width();
       minimap.modifyHandles(mw * 0.8, mw);
       settle();
+      return mw;
     };
     presenter->setDisplayedInterval(box);
-    lookAtTheEnd();
+    const double boxWidth = lookAtTheEnd();
     presenter->setDisplayedInterval(&base);
-    lookAtTheEnd();
+    const double baseWidth = lookAtTheEnd();
     w.refresh();
     spin();
 
@@ -1772,7 +1774,7 @@ TEST_CASE(
         window.save(dir + "/" + name + ".png");
       }
     };
-    auto checkShown = [&](const Process::Port& port) {
+    auto checkShown = [&](const Process::Port& port, double zoomedWidth) {
       auto item = portItem(port);
       REQUIRE(item);
       auto& gv = sview->view();
@@ -1788,9 +1790,11 @@ TEST_CASE(
       CHECK(
           (std::abs(dx) <= visible.width() / 4 || (dx < 0 && minimap.leftHandle() <= 0.5)
            || (dx > 0 && minimap.rightHandle() >= minimap.width() - 0.5)));
-      // The zoom is kept: the window is as wide as it was
+      // The zoom is kept: as much time per pixel, also when the overview beside
+      // the timeline came or went since and changed the view's width
+      const double mw = minimap.width();
       CHECK(minimap.rightHandle() - minimap.leftHandle()
-            == Catch::Approx(minimap.width() * 0.2).margin(1.));
+            == Catch::Approx(mw * 0.2 * mw / zoomedWidth).margin(1.));
     };
 
     // In the displayed interval
@@ -1799,13 +1803,13 @@ TEST_CASE(
     settle();
     CHECK(&presenter->displayedInterval() == &base);
     shot("timeline-port-root-after");
-    checkShown(*rootOut);
+    checkShown(*rootOut, baseWidth);
 
     // In a sub-interval, whose own time window was left at its end
     doubleClickCell(w, rowOfCable(w, dm.cables.at(boxCable)), ConnectionsWidget::FromColumn);
     settle();
     CHECK(&presenter->displayedInterval() == box);
     shot("timeline-port-box-after");
-    checkShown(*boxOut);
+    checkShown(*boxOut, boxWidth);
   });
 }

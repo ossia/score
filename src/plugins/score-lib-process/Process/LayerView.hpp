@@ -119,6 +119,13 @@ public:
   void setZoomRatio(qreal);
   qreal zoom() const;
 
+  //! How a pixel of the process's layer maps to the height of this one. At 0
+  //! (the default) the layer is a compact strip, as in the timeline's top
+  //! minimap; above, it spans the process's whole layer, scaled by that
+  //! factor, as in the vertical minimap beside the timeline.
+  void setVerticalScale(qreal);
+  qreal verticalScale() const noexcept { return m_verticalScale; }
+
 protected:
   virtual void paint_impl(QPainter*) const = 0;
 
@@ -126,5 +133,6 @@ private:
   qreal m_height{};
   qreal m_width{};
   qreal m_zoom{};
+  qreal m_verticalScale{};
 };
 }

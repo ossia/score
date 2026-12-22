@@ -48,6 +48,7 @@ class BackgroundRenderer;
 class QToolBar;
 namespace Scenario
 {
+class VerticalMinimap;
 class AddressBarWidget;
 class Minimap;
 class ScenarioScene;
@@ -179,6 +180,8 @@ public:
   TimeRulerBase& timeRuler() { return *m_timeRuler; }
 
   Minimap& minimap() { return *m_minimap; }
+  //! Beside the timeline, in place of its vertical scroll bar
+  VerticalMinimap& verticalMinimap();
 
   //! Path of the displayed interval, shown in the document's navigation bar
   AddressBarWidget& addressBar() { return *m_addressBar; }
@@ -246,6 +249,8 @@ private:
   // deletes its top-level items, so it must be heap-allocated and left to
   // that scene. Never deleted here.
   Minimap* m_minimap{};
+  //! In m_widget's layout, like the views above
+  QPointer<VerticalMinimap> m_verticalMinimap;
 
   AddressBarWidget* m_addressBar{};
   //! A child of m_widget, deleted with it

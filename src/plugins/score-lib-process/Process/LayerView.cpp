@@ -186,7 +186,11 @@ QRectF MiniLayer::boundingRect() const
 void MiniLayer::paint(
     QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
 {
+  // A box drawn below its interval may run past the layer
+  painter->save();
+  painter->setClipRect(boundingRect(), Qt::IntersectClip);
   paint_impl(painter);
+  painter->restore();
 }
 
 void MiniLayer::setHeight(qreal height)
@@ -222,6 +226,12 @@ void MiniLayer::setZoomRatio(qreal z)
 qreal MiniLayer::zoom() const
 {
   return m_zoom;
+}
+
+void MiniLayer::setVerticalScale(qreal s)
+{
+  m_verticalScale = s;
+  update();
 }
 }
 

@@ -5,6 +5,7 @@
 #include <Process/Style/ScenarioStyle.hpp>
 
 #include <Scenario/Document/Interval/IntervalModel.hpp>
+#include <Scenario/Document/Interval/SlotHeader.hpp>
 #include <Scenario/Process/ScenarioModel.hpp>
 
 #include <QPainter>
@@ -25,20 +26,34 @@ MiniScenarioView::MiniScenarioView(const ProcessModel& sc, QGraphicsItem* p)
 void MiniScenarioView::paint_impl(QPainter* p) const
 {
   auto& skin = Process::Style::instance();
-  const auto h = 12.;
+  // Compact: every interval in a strip 12 px high. Otherwise the layer's
+  // whole height, the interval at its height in it as in the timeline, and
+  // its box below it.
+  const double vscale = verticalScale();
+  const auto h = vscale > 0. ? height() : 12.;
+  const auto top = vscale > 0. ? 0. : 1.;
 
   for(const Scenario::IntervalModel& c : m_scenario.intervals)
   {
     const auto& col = c.metadata().getColor();
-    if(&col.getBrush() == &skin.IntervalDefaultBackground())
-      p->setPen(skin.MiniScenarioPen(skin.IntervalHeaderText()));
-    else
-      p->setPen(skin.MiniScenarioPen(c.metadata().getColor().getBrush()));
+    const auto& brush = &col.getBrush() == &skin.IntervalDefaultBackground()
+                            ? skin.IntervalHeaderText()
+                            : col.getBrush();
 
-    auto def = c.duration.defaultDuration().toPixels(zoom());
-    auto st = c.date().toPixels(zoom());
-    auto y = c.heightPercentage();
-    p->drawLine(QPointF{st, 1. + y * h}, QPointF{st + def, 1. + y * h});
+    const auto def = c.duration.defaultDuration().toPixels(zoom());
+    const auto st = c.date().toPixels(zoom());
+    const auto y = top + c.heightPercentage() * h;
+    if(vscale > 0. && c.smallViewVisible() && !c.smallView().empty())
+    {
+      double rack = 0.;
+      for(const Slot& slot : c.smallView())
+        rack += slot.height + SlotHeader::headerHeight() + SlotFooter::footerHeight();
+      QColor fill = brush.color();
+      fill.setAlphaF(0.35);
+      p->fillRect(QRectF{st, y, std::max(def, 1.), std::max(rack * vscale, 1.)}, fill);
+    }
+    p->setPen(skin.MiniScenarioPen(brush));
+    p->drawLine(QPointF{st, y}, QPointF{st + def, y});
   }
 }
 }
