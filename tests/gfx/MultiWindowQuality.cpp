@@ -21,6 +21,7 @@
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <cmath>
+#include <limits>
 #include <random>
 #include <set>
 
@@ -685,6 +686,70 @@ void writePointsMap(
   if(valid)
     REQUIRE(score::gfx::writePFM(score::gfx::validMapPath(path), mask));
 }
+}
+
+TEST_CASE("multi-window points map stays sharp along its mask", "[gfx][window][multiwindow][canvas][points]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const bool nan = GENERATE(false, true);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  constexpr int W = 128, H = 64;
+  const QString path = dir.filePath("wall.points.pfm");
+  // Valid up to the pixels 62 and 32, in the middle of a 2x2 quad. All of it is
+  // seen at u > 0.55, where the canvas is white.
+  score::gfx::FloatImage img, mask;
+  img.width = mask.width = W;
+  img.height = mask.height = H;
+  img.channels = 3;
+  mask.channels = 1;
+  for(int y = 0; y < H; y++)
+    for(int x = 0; x < W; x++)
+    {
+      const bool ok = x <= 62 && y <= 32;
+      const float bad = std::numeric_limits<float>::quiet_NaN();
+      if(ok || !nan)
+        img.data.insert(img.data.end(), {2.f + 2.f * x / W, 1.f - 2.f * y / H, -2.f});
+      else
+        img.data.insert(img.data.end(), {bad, bad, bad});
+      mask.data.push_back(ok ? 1.f : 0.f);
+    }
+  REQUIRE(score::gfx::writePFM(path, img));
+  if(!nan)
+    REQUIRE(score::gfx::writePFM(score::gfx::validMapPath(path), mask));
+  const auto shader = writeShader(
+      dir.filePath("step.fs"), "vec4(vec3(step(0.55, isf_FragNormCoord.x)), 1.0)");
+
+  auto m = single();
+  m.windowSize = {W, H};
+  m.maps.points = path;
+  m.quality.dither = Gfx::OutputDither::Off;
+  Frame f;
+  bool ok{};
+  auto o = runRig(
+      api, m,
+      [&](MultiWindowRig& rig, Outcome&) {
+    rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular});
+    ok = grab(rig, f);
+      },
+      shader);
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend << ", NaN " << nan);
+  REQUIRE(ok);
+  int grey = 0, lit = 0;
+  for(int y = 0; y < H; y++)
+    for(int x = 0; x < W; x++)
+    {
+      const int v = f.top(x, y)[0];
+      if(x <= 62 && y <= 32)
+        grey += v < 252;
+      else
+        lit += v > 0;
+    }
+  CHECK(grey == 0);
+  CHECK(lit == 0);
 }
 
 TEST_CASE("multi-window warp map across the equirectangular seam", "[gfx][window][multiwindow][canvas][warp]")

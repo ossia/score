@@ -547,9 +547,10 @@ public:
       vec2 directionToCanvas(vec3 d)
       {
           const float pi = 3.14159265358979;
-          return vec2(
-              atan(d.x, -d.z) / (2.0 * pi) + 0.5,
-              0.5 - asin(clamp(d.y / max(length(d), 1e-9), -1.0, 1.0)) / pi);
+          float h = length(d.xz);
+          float lon = h > 0.0 ? atan(d.x, -d.z) : 0.0;
+          float lat = h > 0.0 || d.y != 0.0 ? atan(d.y, h) : 0.0;
+          return vec2(fract(lon / (2.0 * pi) + 0.5), clamp(0.5 - lat / pi, 0.0, 1.0));
       }
 
       // xyz = world point, w = 1 when valid; bilinear over the valid texels.
@@ -569,7 +570,7 @@ public:
                             * (p.w > 0.5 ? 1.0 : 0.0);
                   acc += vec4(p.xyz * w, w);
               }
-          return acc.w > 1e-6 ? vec4(acc.xyz / acc.w, 1.0) : vec4(0.0);
+          return acc.w > 0.5 ? vec4(acc.xyz / acc.w, 1.0) : vec4(0.0);
       }
 
       vec3 sampleSource(vec2 uv, vec2 dx, vec2 dy)
@@ -727,7 +728,8 @@ public:
                   if(pointLookup)
                   {
                       vec4 point = samplePoints(screenUv);
-                      d = point.xyz - viewerPos.xyz;
+                      d = point.w > 0.5 ? point.xyz - viewerPos.xyz : vec3(0.0, 0.0, -1.0);
+                      mapValid = point.w;
                       inside = inside && point.w > 0.5;
                   }
                   else
@@ -2064,10 +2066,8 @@ void loadInto(
     wo.betaLinear = wo.betaMap && loader.linear(maps.beta, WarpMapKind::Beta);
     warnStretched(names[Beta], maps.beta, wo.betaMap.get(), output);
   }
-  if(update(Points, wo.pointsMap, [](const QString& p, QString& e) {
-       auto img = std::make_shared<FloatImage>(loadFloatImageRGBA(p, &e));
-       return img->valid() ? std::shared_ptr<const FloatImage>(std::move(img))
-                           : std::shared_ptr<const FloatImage>{};
+  if(update(Points, wo.pointsMap, [&](const QString& p, QString& e) {
+       return loader.finish(loadFloatImageRGBA(p, &e), e);
      }))
     wo.changed[M::PointsSlot] = true;
   if(update(Lut, wo.lut, [](const QString& p, QString& e) { return MapLoader::lut(p, e); }))
