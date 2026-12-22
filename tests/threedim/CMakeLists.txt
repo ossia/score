@@ -614,8 +614,6 @@ score_add_test(test_threedim_photometric
   PLUGINS score_plugin_gfx)
 threedim_test_includes(test_threedim_photometric)
 
-
-
 # FBX: a non-bone node between two bones is part of the joint chain, so the
 # bind pose skins vertices in place.
 score_plugin_hidden_sources(_fbx_joint_rest_hidden "${THREEDIM_DIR}/FbxParser.cpp")
