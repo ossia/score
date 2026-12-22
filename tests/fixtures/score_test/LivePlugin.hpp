@@ -60,6 +60,8 @@
 #include <QApplication>
 #include <QElapsedTimer>
 #include <QMimeData>
+#include <QPointer>
+#include <QThread>
 #include <QUrl>
 
 #include <score_test/Document.hpp>
@@ -444,6 +446,23 @@ inline std::vector<std::pair<std::string, phase_fn>> phases(const options& opt)
     s.stack().redo();
     s.plays_on(ms / 2);
     expect(!s.by_id(s.root(), id), "redoing the removal leaves the process");
+  });
+
+  // The audio thread can own the component while it takes the process out of the
+  // graph; it then goes with the GC queue, after the process, and the timer that
+  // shows the values of the execution can fire in between.
+  p.emplace_back("live-remove-before-gc", [ms](session& s) {
+    auto& proc = s.drop_process(s.root());
+    s.plays_on(ms / 2);
+    s.runs(proc);
+    const QPointer<Process::ProcessModel> model{&proc};
+    const auto comp = s.component(proc)->shared_from_this();
+    // Some ticks whose values the interface has not read yet
+    QThread::msleep(50);
+    s.remove(proc);
+    expect(!model, "the process outlives its removal");
+    QMetaObject::invokeMethod(&s.doc->context().coarseUpdateTimer, "timeout");
+    s.plays_on(ms / 2);
   });
 
   p.emplace_back("live-undo-redo-add", [ms](session& s) {

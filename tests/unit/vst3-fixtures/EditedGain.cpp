@@ -1,4 +1,4 @@
-// A VST3 effect whose gain is its only parameter, made with the SDK's
+// A VST3 effect with a gain, and a level it reports on every block, made with the SDK's
 // AudioEffect and EditController as most plug-ins are: its processor learns
 // the gain only from process() and keeps it in its state; its controller
 // takes it from that state. An editor moving the gain sets it on the
@@ -19,7 +19,9 @@
 #include <public.sdk/source/vst/vstaudioeffect.h>
 #include <public.sdk/source/vst/vsteditcontroller.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 
 #include <unistd.h>
@@ -32,6 +34,7 @@ namespace
 const FUID processor_uid(0x6F737361, 0x45646974, 0x47616950, 0x726F6331);
 const FUID controller_uid(0x6F737361, 0x45646974, 0x47616943, 0x74726C31);
 constexpr ParamID gain_id = 0;
+constexpr ParamID level_id = 1;
 
 class Processor final : public AudioEffect
 {
@@ -74,6 +77,16 @@ public:
     for(int32 c = 0; c < out.numChannels && c < in.numChannels; c++)
       for(int32 k = 0; k < data.numSamples; k++)
         out.channelBuffers32[c][k] = float(in.channelBuffers32[c][k] * gain);
+    if(auto* changes = data.outputParameterChanges)
+    {
+      double level = 0.;
+      for(int32 c = 0; c < out.numChannels; c++)
+        for(int32 k = 0; k < data.numSamples; k++)
+          level = std::max(level, double(std::abs(out.channelBuffers32[c][k])));
+      int32 index{};
+      if(auto* queue = changes->addParameterData(level_id, index))
+        queue->addPoint(0, std::min(level, 1.), index);
+    }
     return kResultOk;
   }
 
@@ -190,6 +203,8 @@ public:
       return r;
     parameters.addParameter(
         STR16("Gain"), nullptr, 0, 0.5, ParameterInfo::kCanAutomate, gain_id);
+    parameters.addParameter(
+        STR16("Level"), nullptr, 0, 0., ParameterInfo::kIsReadOnly, level_id);
     return kResultOk;
   }
 
