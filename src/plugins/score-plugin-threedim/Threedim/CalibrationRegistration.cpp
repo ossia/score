@@ -3,12 +3,70 @@
 #include <Gfx/Calibration/ProjectorModel.hpp>
 #include <Gfx/Calibration/Registration.hpp>
 
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QSaveFile>
+
 #include <cstdio>
 
 namespace Threedim
 {
 namespace reg = score::gfx::registration;
 namespace procam = score::gfx::procam;
+
+namespace
+{
+//! Copies the files that hold the projector's light and colours, which do not
+//! move with it, except the maps saveCalibration writes, and lists them.
+bool copyPhotometricFiles(const QString& from, const QString& to, QString* error)
+{
+  const QByteArray oldName = '"' + QFileInfo{from}.fileName().toUtf8() + '.';
+  const QByteArray newName = '"' + QFileInfo{to}.fileName().toUtf8() + '.';
+  const QString jsonPath = to + QStringLiteral(".json");
+  auto o = readJsonFile(jsonPath);
+  auto files = o["files"].toArray();
+  for(const QString& suffix : photometricSuffixes())
+  {
+    if(suffix == QLatin1String(".lum.pfm") || suffix == QLatin1String(".black.pfm"))
+      continue;
+    const QString source = calibrationMapFile(from, suffix);
+    if(source.isEmpty())
+      continue;
+    QFile in{source};
+    QSaveFile out{to + suffix};
+    if(!in.open(QIODevice::ReadOnly) || !out.open(QIODevice::WriteOnly))
+    {
+      *error = QStringLiteral("cannot copy %1").arg(source);
+      return false;
+    }
+    QByteArray bytes = in.readAll();
+    if(suffix.endsWith(QLatin1String(".json")))
+      bytes.replace(oldName, newName);
+    if(out.write(bytes) != bytes.size() || !out.commit())
+    {
+      *error = QStringLiteral("cannot write %1").arg(out.fileName());
+      return false;
+    }
+    if(const QString name = QFileInfo{out.fileName()}.fileName(); !files.contains(name))
+      files.append(name);
+  }
+  if(files == o["files"].toArray())
+    return true;
+  o["files"] = files;
+  return writeJsonFile(jsonPath, o, error);
+}
+
+QJsonObject renamedFiles(QJsonObject o, const QString& from, const QString& to)
+{
+  const QString oldName = QFileInfo{from}.fileName() + '.';
+  const QString newName = QFileInfo{to}.fileName() + '.';
+  for(auto it = o.begin(); it != o.end(); ++it)
+    if(const QString v = it.value().toString(); v.startsWith(oldName))
+      it.value() = QString(newName + v.mid(oldName.size()));
+  return o;
+}
+}
 
 RegisterCalibrations::Result RegisterCalibrations::solve(
     const CalibrationFile& a, const CalibrationFile& b, double threshold, bool allowScale,
@@ -87,6 +145,43 @@ void RegisterCalibrations::apply(CalibrationFile& c, const std::array<float, 16>
     Q.topRightCorner<3, 1>() = sR * P.topRightCorner<3, 1>() + t;
     c.pose = procam::toColumnMajor(Q);
   }
+  if(c.viewerMode)
+    return;
+
+  // x y z at `at` in `a`.
+  auto movePoint = [&](QJsonArray& a, int at) {
+    const Eigen::Vector3d q
+        = sR * Eigen::Vector3d(a[at].toDouble(), a[at + 1].toDouble(), a[at + 2].toDouble())
+          + t;
+    for(int i = 0; i < 3; i++)
+      a[at + i] = q[i];
+  };
+  if(auto viewer = c.json["viewer"].toArray(); viewer.size() == 3)
+  {
+    movePoint(viewer, 0);
+    c.json["viewer"] = viewer;
+  }
+  if(auto points = c.json["points"].toArray(); !points.isEmpty())
+  {
+    for(int i = 0; i < points.size(); i++)
+      if(auto p = points[i].toArray(); p.size() >= 5)
+      {
+        movePoint(p, 2);
+        points[i] = p;
+      }
+    c.json["points"] = points;
+  }
+  if(auto planes = c.json["planes"].toArray(); !planes.isEmpty())
+  {
+    for(int i = 0; i < planes.size(); i++)
+      if(const auto pl = planes[i].toArray(); pl.size() == 4)
+      {
+        const Eigen::Vector3d n
+            = R * Eigen::Vector3d(pl[0].toDouble(), pl[1].toDouble(), pl[2].toDouble());
+        planes[i] = QJsonArray{n.x(), n.y(), n.z(), s * pl[3].toDouble() - n.dot(t)};
+      }
+    c.json["planes"] = planes;
+  }
 }
 
 RegisterCalibrations::Outcome RegisterCalibrations::run(const Job& job)
@@ -114,10 +209,13 @@ RegisterCalibrations::Outcome RegisterCalibrations::run(const Job& job)
       continue;
     }
     apply(c, o.result.transform);
+    const QString from = c.base;
     c.base = calibrationSetRenamed(c.base, tag);
+    if(const auto p = c.json["photometric"].toObject(); !p.isEmpty())
+      c.json["photometric"] = renamedFiles(p, from, c.base);
     c.json["registeredWith"] = QString::fromStdString(job.reference);
     QString err;
-    if(!saveCalibration(c, &err))
+    if(!saveCalibration(c, &err) || !copyPhotometricFiles(from, c.base, &err))
     {
       failed += (failed.empty() ? "" : "; ") + err.toStdString();
       continue;

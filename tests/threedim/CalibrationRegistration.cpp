@@ -8,6 +8,9 @@
 #include <Gfx/Window/CalibrationSet.hpp>
 #include <Threedim/CalibrationRegistration.hpp>
 
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QTemporaryDir>
 
 #include <catch2/catch_approx.hpp>
@@ -170,6 +173,73 @@ TEST_CASE("Register Calibrations: shared projector, noise and outliers", "[regis
   const auto P = procam::fromColumnMajor(moved.pose);
   const auto Q = procam::fromColumnMajor(otherTruth.pose);
   CHECK((P - Q).norm() < 0.01);
+}
+
+TEST_CASE("Register Calibrations moves all that name.json places, and keeps the colours", "[registration]")
+{
+  QTemporaryDir dir;
+  const reg::Transform identity;
+  reg::Transform Tinv;
+  const auto T = knownTransform();
+  Tinv.R = T.R.transpose();
+  Tinv.t = -T.R.transpose() * T.t;
+  const auto a = projectorIn(identity, 0., 0., dir.filePath("ref"));
+  auto b = projectorIn(Tinv, 0., 0., dir.filePath("room_p1"));
+  const reg::Vec3 point(0.3, 1.2, -0.7), normal = reg::Vec3(1., 2., 2.) / 3.;
+  const double d = -normal.dot(point);
+  auto array = [](const reg::Vec3& v) { return QJsonArray{v.x(), v.y(), v.z()}; };
+  b.json["viewer"] = array(point);
+  b.json["points"] = QJsonArray{QJsonArray{10, 20, point.x(), point.y(), point.z()}};
+  b.json["planes"] = QJsonArray{QJsonArray{normal.x(), normal.y(), normal.z(), d}};
+  b.json["photometric"]
+      = QJsonObject{{"luminance", "room_p1.lum.pfm"}, {"note", "room_p1 by night"}};
+  REQUIRE(Threedim::saveCalibration(a));
+  REQUIRE(Threedim::saveCalibration(b));
+  auto o = Threedim::readJsonFile(b.base + ".json");
+  auto files = o["files"].toArray();
+  for(const char* suffix : {".response.json", ".comp.json", ".compoffset.pfm"})
+  {
+    QFile f{b.base + suffix};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(R"({"offset": "room_p1.compoffset.pfm"})");
+    files.append(QStringLiteral("room_p1%1").arg(suffix));
+  }
+  o["files"] = files;
+  REQUIRE(Threedim::writeJsonFile(b.base + ".json", o));
+
+  RegisterCalibrations::Job job;
+  job.reference = a.base.toStdString();
+  job.other = job.move = b.base.toStdString();
+  job.suffix = "_reg";
+  const auto r = RegisterCalibrations::run(job);
+  INFO(r.status);
+  REQUIRE(r.written.size() == 1);
+  const auto j = Threedim::readJsonFile(dir.filePath("room_reg_p1.json"));
+  const reg::Vec3 q = T(point);
+  const auto viewer = j["viewer"].toArray();
+  const auto moved = j["points"].toArray()[0].toArray();
+  const auto plane = j["planes"].toArray()[0].toArray();
+  REQUIRE(viewer.size() == 3);
+  REQUIRE(moved.size() == 5);
+  REQUIRE(plane.size() == 4);
+  double onPlane = plane[3].toDouble();
+  for(int i = 0; i < 3; i++)
+  {
+    CHECK(viewer[i].toDouble() == Catch::Approx(q[i]).margin(1e-3));
+    CHECK(moved[2 + i].toDouble() == Catch::Approx(q[i]).margin(1e-3));
+    onPlane += plane[i].toDouble() * q[i];
+  }
+  CHECK(moved[0].toDouble() == 10.);
+  CHECK(std::abs(onPlane) < 1e-3);
+  CHECK(j["photometric"].toObject()["luminance"].toString() == "room_reg_p1.lum.pfm");
+  CHECK(j["photometric"].toObject()["note"].toString() == "room_p1 by night");
+  Gfx::OutputMaps maps;
+  Gfx::applyCalibration(maps, dir.filePath("room_reg_p1.json"));
+  CHECK(maps.response == dir.filePath("room_reg_p1.response.json"));
+  CHECK(maps.compensation == dir.filePath("room_reg_p1.comp.json"));
+  CHECK(
+      Threedim::readJsonFile(dir.filePath("room_reg_p1.comp.json"))["offset"].toString()
+      == "room_reg_p1.compoffset.pfm");
 }
 
 TEST_CASE("Register Calibrations: scale, viewer maps, and a missing tag", "[registration]")
