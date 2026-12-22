@@ -4,6 +4,8 @@
 
 #include <ossia/math/safe_math.hpp>
 
+#include <QtMath>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>

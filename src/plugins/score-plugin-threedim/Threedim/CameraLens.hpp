@@ -1,4 +1,6 @@
 #pragma once
+#include <QtMath>
+
 #include <array>
 #include <cmath>
 #include <string>
