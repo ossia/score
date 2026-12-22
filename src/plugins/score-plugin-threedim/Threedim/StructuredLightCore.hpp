@@ -74,12 +74,18 @@ struct StructuredLightCore
     std::shared_ptr<const score::gfx::photometric::CameraResponse> crf;
     std::vector<float> crfExposures;
     std::optional<score::gfx::ProjectorResponseFile> response;
-    //! Per projector pixel: V^-1 (9, row major), identity where unmeasured.
+    //! Per projector pixel: V^-1 diag(compTarget) (9, row major), identity
+    //! where unmeasured.
     std::vector<float> compInverse;
     //! Per projector pixel: black / ambient (3), linear camera units.
     std::vector<float> compBlack;
+    //! 0 unmeasured, 1 measured, 2 taken from the neighbours.
     std::vector<uint8_t> compValid;
-    //! Per projector pixel: the largest white s M (1, 1, 1) it can show; 0 where invalid.
+    //! The black every pixel is raised to, at least; the results of a run share
+    //! the brightest of theirs.
+    std::array<float, 3> compBlackTop{};
+    //! Per projector pixel: the largest white s M (1, 1, 1) it can show, on top
+    //! of the black offset; 0 where invalid.
     std::vector<float> compWhite;
     //! The target white's chroma folded into M, max component 1.
     std::array<double, 3> compTarget{1., 1., 1.};
@@ -184,7 +190,9 @@ struct StructuredLightCore
   static score::gfx::CompensationMaps compensationMaps(const Result& r);
   //! Per projector pixel, the white scale applied by compensationMaps.
   static std::vector<float> compensationScale(const Result& r);
-  //! The compensations of a run's results brought to one common target.
+  //! The compensations of a run's results brought to one common target: the
+  //! mean of their whites' colours, the brightest black, and the white that
+  //! all of them reach.
   static void commonCompensation(std::vector<Result>& results);
 
   //! Writes r as the calibration `path` (CalibrationFiles): its maps, its
@@ -197,8 +205,12 @@ struct StructuredLightCore
 
 private:
   static void computePhotometric(
-      const Job& job, const std::vector<sl::DecodedPixel>& dec, Result& r,
-      std::string& note);
+      Job& job, const std::vector<sl::DecodedPixel>& dec, Result& r, std::string& note);
+  //! compWhite and compScale from the compensation of r.
+  static void updateWhite(Result& r);
+  static std::array<float, 3> blackTop(const Result& r);
+  static std::array<double, 3> blackOffset(
+      const Result& r, const std::array<float, 3>& top, std::size_t pixel);
   static void addPhotometricFiles(
       const Result& r, CalibrationWrite& w, QJsonObject& photometric);
   static void loadPhotometricFiles(const QString& base, Result& r, std::string& note);

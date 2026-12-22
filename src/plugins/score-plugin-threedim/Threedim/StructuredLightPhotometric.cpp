@@ -258,7 +258,8 @@ std::vector<float> StructuredLightCore::compensationScale(const Result& r)
           }
         if(cell.size() < B * B / 4)
           continue;
-        const std::size_t q = cell.size() / 2;
+        const std::size_t q = std::size_t(
+            (1.f - std::clamp(r.compGamut, 0.f, 1.f)) * float(cell.size() - 1));
         std::nth_element(cell.begin(), cell.begin() + q, cell.end());
         L[std::size_t(by) * bw + bx] = std::log(std::max(cell[q], r.compScale));
       }
@@ -329,6 +330,132 @@ std::vector<float> StructuredLightCore::compensationScale(const Result& r)
   return scale;
 }
 
+std::array<float, 3> StructuredLightCore::blackTop(const Result& r)
+{
+  auto top = r.compBlackTop;
+  for(std::size_t i = 0; i < r.compValid.size(); i++)
+    if(r.compValid[i])
+      for(int c = 0; c < 3; c++)
+        top[c] = std::max(top[c], r.compBlack[i * 3 + c]);
+  return top;
+}
+
+std::array<double, 3> StructuredLightCore::blackOffset(
+    const Result& r, const std::array<float, 3>& top, std::size_t i)
+{
+  const float* Mi = r.compInverse.data() + i * 9;
+  std::array<double, 3> o{};
+  for(int a = 0; a < 3; a++)
+    for(int b = 0; b < 3; b++)
+      o[a] += Mi[a * 3 + b] / r.compTarget[b] * (top[b] - r.compBlack[i * 3 + b]);
+  return o;
+}
+
+void StructuredLightCore::updateWhite(Result& r)
+{
+  namespace ph = score::gfx::photometric;
+  const std::size_t n = std::size_t(r.width) * r.height;
+  const ph::ColourMixing noMixing;
+  const auto& mixing = r.response ? r.response->mixing : noMixing;
+  const auto inverse = ph::MixingInverse::build(mixing);
+  const auto top = r.compBlackOn ? blackTop(r) : std::array<float, 3>{};
+  r.compWhite.assign(n, 0.f);
+  std::vector<float> scales;
+  for(std::size_t i = 0; i < n; i++)
+  {
+    if(!r.compValid[i])
+      continue;
+    const Eigen::Matrix3d M
+        = Eigen::Map<const Eigen::Matrix<float, 3, 3, Eigen::RowMajor>>(
+              r.compInverse.data() + i * 9)
+              .cast<double>();
+    double white = ph::maxWhiteScale(M, mixing, inverse);
+    if(r.compBlackOn)
+    {
+      const auto o = blackOffset(r, top, i);
+      const Eigen::Vector3d offset(o[0], o[1], o[2]);
+      if(!mixing.valid())
+      {
+        const Eigen::Vector3d w = M * Eigen::Vector3d::Ones();
+        white = std::numeric_limits<double>::infinity();
+        for(int a = 0; a < 3; a++)
+          if(w[a] > 0.)
+            white = std::min(white, std::max(0., 1. - offset[a]) / w[a]);
+        if(!ossia::safe_isfinite(white))
+          white = 0.;
+      }
+      else if(const double reach = ph::maxWhiteScale(
+                  Eigen::Matrix3d(offset.cwiseMax(0.).asDiagonal()), mixing, inverse);
+              reach > 0.)
+        // Between the white and the offset, each at the edge of what is shown.
+        white *= std::max(0., 1. - 1. / reach);
+    }
+    r.compWhite[i] = float(white);
+    if(r.compValid[i] == 1)
+      scales.push_back(r.compWhite[i]);
+  }
+  r.compScale = 0.f;
+  if(scales.empty())
+    return;
+  const float g = std::clamp(r.compGamut, 0.f, 1.f);
+  const std::size_t q = std::min(
+      scales.size() - 1, std::size_t(std::floor((1.f - g) * float(scales.size() - 1))));
+  std::nth_element(scales.begin(), scales.begin() + q, scales.end());
+  r.compScale = scales[q];
+}
+
+void StructuredLightCore::commonCompensation(std::vector<Result>& results)
+{
+  std::vector<Result*> comp;
+  for(auto& r : results)
+    if(r.compScale > 0.f
+       && r.compInverse.size() == std::size_t(r.width) * r.height * 9)
+      comp.push_back(&r);
+  if(results.size() < 2 || comp.empty())
+    return;
+
+  std::array<double, 3> target{};
+  std::array<float, 3> top{};
+  for(const auto* r : comp)
+  {
+    const auto& t = r->compTarget;
+    const double y = 0.2126 * t[0] + 0.7152 * t[1] + 0.0722 * t[2];
+    const auto own = blackTop(*r);
+    for(int c = 0; c < 3; c++)
+    {
+      target[c] += t[c] / y;
+      top[c] = std::max(top[c], own[c]);
+    }
+  }
+  const double most = std::max({target[0], target[1], target[2]});
+  for(auto& t : target)
+    t /= most;
+
+  float common = std::numeric_limits<float>::infinity();
+  for(auto* r : comp)
+  {
+    std::array<float, 3> k;
+    for(int c = 0; c < 3; c++)
+      k[c] = float(target[c] / r->compTarget[c]);
+    for(std::size_t i = 0; i < r->compValid.size(); i++)
+      if(r->compValid[i])
+        for(int j = 0; j < 9; j++)
+          r->compInverse[i * 9 + j] *= k[j % 3];
+    r->compTarget = target;
+    r->compBlackTop = top;
+    updateWhite(*r);
+    common = std::min(common, r->compScale);
+  }
+  for(auto* r : comp)
+  {
+    r->compScale = common;
+    r->compGradient = 0.f;
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), ", common compensation white %.3f", common);
+    r->status += buf;
+  }
+}
+
 score::gfx::CompensationMaps StructuredLightCore::compensationMaps(const Result& r)
 {
   score::gfx::CompensationMaps m;
@@ -344,38 +471,30 @@ score::gfx::CompensationMaps StructuredLightCore::compensationMaps(const Result&
     row.channels = 4;
     row.data.assign(n * 4, 0.f);
   }
-  std::array<float, 3> top{0.f, 0.f, 0.f};
-  if(r.compBlackOn)
-    for(std::size_t i = 0; i < n; i++)
-      if(r.compValid[i])
-        for(int c = 0; c < 3; c++)
-          top[c] = std::max(top[c], r.compBlack[i * 3 + c]);
+  const auto top = r.compBlackOn ? blackTop(r) : std::array<float, 3>{};
   const float k = std::clamp(r.compStrength, 0.f, 1.f);
   const auto scale = compensationScale(r);
   for(std::size_t i = 0; i < n; i++)
   {
     const float* Mi = r.compInverse.data() + i * 9;
     const float s = scale[i];
+    std::array<double, 3> offset{};
+    if(r.compBlackOn && r.compValid[i])
+      offset = blackOffset(r, top, i);
     for(int a = 0; a < 3; a++)
     {
       float* row = m.rows[a].data.data() + i * 4;
       for(int b = 0; b < 3; b++)
         row[b] = r.compValid[i] ? k * s * Mi[a * 3 + b] + (a == b ? 1.f - k : 0.f)
                                 : (a == b ? k * s + 1.f - k : 0.f);
-      if(r.compBlackOn && r.compValid[i])
-      {
-        float o = 0.f;
-        for(int b = 0; b < 3; b++)
-          o += Mi[a * 3 + b] * (top[b] - r.compBlack[i * 3 + b]);
-        row[3] = k * o;
-      }
+      row[3] = k * float(offset[a]);
     }
   }
   return m;
 }
 
 void StructuredLightCore::computePhotometric(
-    const Job& job, const std::vector<sl::DecodedPixel>& dec, Result& r, std::string& note)
+    Job& job, const std::vector<sl::DecodedPixel>& dec, Result& r, std::string& note)
 {
   const int cw = job.decoder.width(), ch = job.decoder.height();
   const std::size_t camN = std::size_t(cw) * ch;
@@ -404,13 +523,38 @@ void StructuredLightCore::computePhotometric(
     std::array<double, 3> blackMean{};
     int nb = 0;
     std::vector<std::size_t> pix;
+    auto fitted = [](const Extra& e) {
+      return e.kind == RampFrame || e.kind == MixFrame || e.kind == GridFrame;
+    };
+    // White at the pattern level may not clip where these, at full level, do.
+    auto clips = [&](std::size_t i, std::size_t q) {
+      for(auto& e : job.extras)
+      {
+        const std::size_t k = (e.rgbCapture.size() == camN * 3 ? i : q) * 3;
+        if(fitted(e) && k + 2 < e.rgbCapture.size())
+          for(int c = 0; c < 3; c++)
+            if(e.rgbCapture[k + c] >= clipLevel)
+              return true;
+      }
+      return false;
+    };
+    std::size_t lit = 0;
     for(int y = 0; y < shh; y++)
       for(int x = 0; x < sw; x++)
       {
         const std::size_t i = std::size_t(y * S) * cw + x * S;
-        if(usable(i))
-          pix.push_back(std::size_t(y) * sw + x);
+        const std::size_t q = std::size_t(y) * sw + x;
+        lit += i < dec.size() && dec[i].valid && !dec[i].rim;
+        if(usable(i) && !clips(i, q))
+          pix.push_back(q);
       }
+    if(pix.size() < std::max<std::size_t>(16, lit / 50))
+    {
+      pix.clear();
+      if(std::any_of(job.extras.begin(), job.extras.end(), fitted))
+        note += ", projector response not measured: the camera clips on the uniform "
+                "colours, shown at full level (lower its exposure)";
+    }
     for(std::size_t q : pix)
     {
       const std::size_t i = std::size_t(q / sw) * S * cw + (q % sw) * S;
@@ -418,6 +562,7 @@ void StructuredLightCore::computePhotometric(
         blackMean[c] += lin(c, job.blackRGB[i * 3 + c]);
       nb++;
     }
+    auto shown = [](double code) { return std::round(code * 255.) / 255.; };
     auto meanColour = [&](const Extra& e) {
       std::array<double, 3> m{};
       const bool full = e.rgbCapture.size() == camN * 3;
@@ -440,13 +585,13 @@ void StructuredLightCore::computePhotometric(
         continue;
       const auto m = meanColour(e);
       const float lv = e.channel < 3 ? e.rgb[e.channel] : e.rgb[0];
-      ramp[e.channel].push_back({std::round(lv * 255.) / 255., m});
+      ramp[e.channel].push_back({shown(lv), m});
     }
     if(!ramp[0].empty() && !ramp[1].empty() && !ramp[2].empty())
     {
       score::gfx::ProjectorResponseFile pr;
       for(auto& e : job.extras)
-        if((e.kind == RampFrame || e.kind == MixFrame || e.kind == GridFrame) && !pix.empty())
+        if(fitted(e))
           pr.samples.push_back({e.rgb, meanColour(e)});
       pr.linearisation = job.crf ? QStringLiteral("camera response (Debevec & Malik)")
                                  : QStringLiteral("camera gamma %1").arg(camGamma);
@@ -493,7 +638,8 @@ void StructuredLightCore::computePhotometric(
         const Eigen::Matrix3d Vi = lu.inverse();
         auto linear = [&](const std::array<float, 3>& code) {
           return Eigen::Vector3d(
-              pr.channels[0](code[0]), pr.channels[1](code[1]), pr.channels[2](code[2]));
+              pr.channels[0](shown(code[0])), pr.channels[1](shown(code[1])),
+              pr.channels[2](shown(code[2])));
         };
         const int N = job.mixLevels;
         if(N >= 2)
@@ -510,7 +656,7 @@ void StructuredLightCore::computePhotometric(
           score::gfx::photometric::ColourMixing mx;
           for(int c = 0; c < 3; c++)
             for(int k = 0; k < N; k++)
-              mx.axis[c].push_back(pr.channels[c](double(k) / (N - 1)));
+              mx.axis[c].push_back(pr.channels[c](shown(double(k) / (N - 1))));
           bool complete = true;
           for(int b = 0; b < N && complete; b++)
             for(int g = 0; g < N && complete; g++)
@@ -602,6 +748,9 @@ void StructuredLightCore::computePhotometric(
     for(auto& e : job.extras)
       if(e.full && e.channel < 3 && e.rgb[e.channel] >= 1.f && e.rgbCapture.size() == camN * 3)
         prim[e.channel] = &e;
+    for(auto& e : job.extras)
+      if(&e != prim[0] && &e != prim[1] && &e != prim[2])
+        e.rgbCapture = {};
     if(prim[0] && prim[1] && prim[2])
     {
       std::array<sl::SparseMap, 4> cols;
@@ -630,6 +779,8 @@ void StructuredLightCore::computePhotometric(
         }
         cols[3].splat(dec[i].u, dec[i].v, b, 1.f);
       }
+      for(auto& e : job.extras)
+        e.rgbCapture = {};
       const int radius = std::max(4, job.holeRadius);
       std::array<std::vector<float>, 4> filled;
       for(int p = 0; p < 4; p++)
@@ -641,7 +792,6 @@ void StructuredLightCore::computePhotometric(
       r.compValid.assign(n, 0);
       const score::gfx::photometric::ColourMixing noMixing;
       const auto& mixing = r.response ? r.response->mixing : noMixing;
-      const auto mixInv = score::gfx::photometric::MixingInverse::build(mixing);
       const auto whiteTop = mixing.valid() ? mixing.forward({1., 1., 1.})
                                            : std::array<double, 3>{1., 1., 1.};
       std::array<double, 3> target{1., 1., 1.};
@@ -675,8 +825,7 @@ void StructuredLightCore::computePhotometric(
         }
       }
       r.compTarget = target;
-      r.compWhite.assign(n, 0.f);
-      std::vector<float> scales;
+      std::size_t measured = 0;
       for(std::size_t i = 0; i < n; i++)
       {
         float* Mi = r.compInverse.data() + i * 9;
@@ -696,11 +845,10 @@ void StructuredLightCore::computePhotometric(
         for(int c = 0; c < 3; c++)
           r.compBlack[i * 3 + c] = filled[3][i * 4 + c];
         r.compValid[i] = 1;
-        r.compWhite[i] = float(score::gfx::photometric::maxWhiteScale(M, mixing, mixInv));
-        scales.push_back(r.compWhite[i]);
+        measured++;
       }
       filled = {};
-      if(!scales.empty())
+      if(measured > 0)
       {
         std::array<sl::SparseMap, 4> known;
         for(auto& m : known)
@@ -731,32 +879,26 @@ void StructuredLightCore::computePhotometric(
             if(r.compValid[i] || f[0][i * 4 + 3] <= 0.f)
               continue;
             float* Mi = r.compInverse.data() + i * 9;
-            Eigen::Matrix3d M;
             for(int a = 0; a < 3; a++)
               for(int b = 0; b < 3; b++)
-                M(a, b) = Mi[a * 3 + b] = f[a][i * 4 + b];
+                Mi[a * 3 + b] = f[a][i * 4 + b];
             for(int c = 0; c < 3; c++)
               r.compBlack[i * 3 + c] = f[3][i * 4 + c];
-            r.compValid[i] = 1;
-            r.compWhite[i] = float(score::gfx::photometric::maxWhiteScale(M, mixing, mixInv));
+            r.compValid[i] = 2;
           }
         }
       }
-      if(!scales.empty())
+      if(measured > 0)
       {
-        const float g = std::clamp(job.compGamut, 0.f, 1.f);
-        const std::size_t q = std::min(
-            scales.size() - 1, std::size_t(std::floor((1.f - g) * float(scales.size() - 1))));
-        std::nth_element(scales.begin(), scales.begin() + q, scales.end());
-        r.compScale = scales[q];
         r.compGamut = job.compGamut;
         r.compStrength = job.compStrength;
         r.compGradient = job.compGradient;
         r.compBlackOn = job.compBlack;
+        updateWhite(r);
         char nb2[160];
         std::snprintf(
             nb2, sizeof(nb2), ", compensation white %.3f on %zu pixels", r.compScale,
-            scales.size());
+            measured);
         note += nb2;
       }
       else
@@ -764,11 +906,11 @@ void StructuredLightCore::computePhotometric(
         r.compInverse.clear();
         r.compBlack.clear();
         r.compValid.clear();
-        r.compWhite.clear();
+        note += ", compensation not measured: the camera clips on the red, green or blue "
+                "at full level (lower its exposure), or no surface pixel sees all three";
       }
     }
   }
-
 }
 
 void StructuredLightCore::addPhotometricFiles(

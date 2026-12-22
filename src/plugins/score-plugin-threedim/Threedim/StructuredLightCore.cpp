@@ -489,21 +489,6 @@ StructuredLightCore::Result StructuredLightCore::compute(Job job)
   return r;
 }
 
-void StructuredLightCore::commonCompensation(std::vector<Result>& results)
-{
-  float common = 0.f;
-  for(auto& r : results)
-    if(r.compScale > 0.f)
-      common = common > 0.f ? std::min(common, r.compScale) : r.compScale;
-  for(auto& r : results)
-    if(r.compScale > 0.f)
-    {
-      r.compScale = common;
-      if(results.size() > 1)
-        r.compGradient = 0.f;
-    }
-}
-
 QString StructuredLightCore::projectorPath(const QString& path, int index)
 {
   return Gfx::calibrationSetName(Gfx::calibrationBase(path), index);

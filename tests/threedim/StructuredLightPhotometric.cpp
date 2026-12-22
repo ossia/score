@@ -610,6 +610,115 @@ TEST_CASE("Compensation: a bounded white gradient and a flattened black", "[thre
   CHECK(maps.rows[2].data[(8 * 64 + 2) * 4 + 2] == Catch::Approx(1.f));
 }
 
+TEST_CASE("Photometric frames that clip are not fitted", "[threedim][structuredlight][photometric]")
+{
+  Bench b;
+  StructuredLightSession session;
+  auto s = settings(b);
+  s.cameraGamma = 2.2f;
+  s.level = 0.3f;
+  s.responseLevels = 2;
+  s.mixLevels = 0;
+  s.captureExposure = 5.f * captureExposure;
+  int changes = 0;
+  REQUIRE(run(session, s, {}, b, &changes));
+  const auto& r = *session.results()[0];
+  INFO(r.status);
+  CHECK(r.ok);
+  CHECK_FALSE(r.response);
+  CHECK(r.compInverse.empty());
+  CHECK(r.status.find("projector response not measured") != std::string::npos);
+  CHECK(r.status.find("compensation not measured") != std::string::npos);
+}
+
+namespace
+{
+//! A projector pixel's light to the camera, constant over the image but for
+//! the ambient light on its left and right halves.
+Core::Result compensated(const Eigen::Matrix3d& V, const std::array<double, 2>& ambientLight)
+{
+  Core::Result r;
+  r.ok = true;
+  r.width = 32;
+  r.height = 8;
+  const Eigen::Vector3d white = V * Eigen::Vector3d::Ones();
+  for(int c = 0; c < 3; c++)
+    r.compTarget[c] = white[c] / white.maxCoeff();
+  Eigen::Matrix3d M;
+  ph::compensationMatrix(V, r.compTarget, M);
+  for(int i = 0; i < 32 * 8; i++)
+  {
+    for(int a = 0; a < 3; a++)
+      for(int c = 0; c < 3; c++)
+        r.compInverse.push_back(float(M(a, c)));
+    for(int c = 0; c < 3; c++)
+      r.compBlack.push_back(float(ambientLight[i % 32 < 16 ? 0 : 1]));
+  }
+  r.compValid.assign(32 * 8, 1);
+  r.compScale = float(ph::maxWhiteScale(M));
+  r.compBlackOn = true;
+  return r;
+}
+
+//! The camera's view of the content c at pixel i, projected through the maps.
+Eigen::Vector3d
+shownThrough(const Core::Result& r, const Eigen::Matrix3d& V, int i, double c, bool& clips)
+{
+  const auto maps = Core::compensationMaps(r);
+  Eigen::Vector3d p;
+  for(int a = 0; a < 3; a++)
+  {
+    const float* row = maps.rows[a].data.data() + i * 4;
+    p[a] = (row[0] + row[1] + row[2]) * c + row[3];
+  }
+  clips = p.maxCoeff() > 1. + 1e-5;
+  return V * p + Eigen::Vector3d::Constant(r.compBlack[i * 3]);
+}
+}
+
+TEST_CASE("Compensation: two projectors show one white and one black", "[threedim][structuredlight][photometric]")
+{
+  Eigen::Matrix3d V;
+  V << 0.60, 0.08, 0.02, 0.06, 0.55, 0.05, 0.02, 0.06, 0.45;
+  const Eigen::Matrix3d warm = Eigen::Vector3d(1., 0.8, 0.5).asDiagonal() * V;
+  std::vector<Core::Result> run{compensated(V, {0.02, 0.06}), compensated(warm, {0.03, 0.01})};
+  Core::commonCompensation(run);
+  CHECK(run[0].compScale == run[1].compScale);
+  CHECK(run[0].compScale > 0.f);
+  bool clips{};
+  const Eigen::Vector3d white = shownThrough(run[0], V, 0, 1., clips);
+  const Eigen::Vector3d black = shownThrough(run[0], V, 0, 0., clips);
+  for(int c = 0; c < 3; c++)
+    CHECK(black[c] == Catch::Approx(0.06).margin(1e-4));
+  for(int k = 0; k < 2; k++)
+    for(int i : {0, 31})
+    {
+      const auto& Vk = k ? warm : V;
+      INFO("projector " << k << " pixel " << i);
+      CHECK((shownThrough(run[k], Vk, i, 1., clips) - white).norm() < 1e-4);
+      CHECK_FALSE(clips);
+      CHECK((shownThrough(run[k], Vk, i, 0., clips) - black).norm() < 1e-4);
+    }
+}
+
+TEST_CASE("Compensation: a gradient keeps the pixels asked for in gamut", "[threedim][structuredlight][photometric]")
+{
+  Core::Result r;
+  r.width = r.height = 64;
+  r.compInverse.assign(64 * 64 * 9, 0.f);
+  r.compValid.assign(64 * 64, 1);
+  for(int i = 0; i < 64 * 64; i++)
+    r.compWhite.push_back(i % 5 < 2 ? 1.f : 2.f);
+  r.compScale = 1.f;
+  r.compGamut = 0.85f;
+  r.compGradient = 0.01f;
+  const auto scale = Core::compensationScale(r);
+  int out = 0;
+  for(int i = 0; i < 64 * 64; i++)
+    out += scale[i] > r.compWhite[i] + 1e-4f;
+  CHECK(out < 64 * 64 * 15 / 100);
+}
+
 namespace
 {
 //! Core::compute on point-sampled frames of a scene, given as the distance

@@ -499,7 +499,7 @@ TEST_CASE("Locked intrinsics against a full solve biased by depth noise", "[thre
   const auto lockedOff = runConfig(lockOff, sim);
 
   CHECK(locked.posErrMm < solve.posErrMm / 3.);
-  CHECK(locked.rotErrDeg < solve.rotErrDeg);
+  CHECK(locked.rotErrDeg < 0.05);
   CHECK(locked.fxErr == 0.);
   // A wrong fx moves the pose along the optical axis by the same fraction of
   // the throw distance: 1 % at 2.6 m is about 26 mm.
