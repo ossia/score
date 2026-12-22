@@ -18,9 +18,9 @@ namespace
 {
 constexpr auto k_vert = "void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n";
 
-std::string raster_with(const std::string& state)
+std::string raster_with(const std::string& state, const std::string& model = {})
 {
-  return R"_(/*{
+  return R"_(/*{ )_" + model + R"_(
   "ISFVSN": "2.0",
   "MODE": "RAW_RASTER_PIPELINE",
   "VERTEX_INPUTS": [],
@@ -121,4 +121,21 @@ TEST_CASE("the shading rate drawn with is one the device has", "[gfx][pipeline]"
   CHECK(usableShadingRate(st, {}) == QSize(1, 1));
   st.shading_rate = std::array<int, 2>{1, 2};
   CHECK(usableShadingRate(st, all) == QSize(1, 2));
+}
+
+TEST_CASE("FACES is a number or an expression", "[gfx][isf]")
+{
+  const auto parse = [](const std::string& faces) {
+    return ::isf::parser{
+        k_vert,
+        raster_with(
+            "", R"_("EXECUTION_MODEL": { "TYPE": "PER_CUBE_FACE", "TARGET": "color", "FACES": )_"
+                    + faces + " },"),
+        450, ::isf::parser::ShaderType::RawRasterPipeline};
+  };
+  CHECK_NOTHROW(parse("5"));
+  CHECK_NOTHROW(parse(R"_("$a + 1")_"));
+  const std::string bad = GENERATE("[0, 1]", "true", "{}");
+  CAPTURE(bad);
+  CHECK_THROWS_WITH(parse(bad), Catch::Matchers::ContainsSubstring("FACES"));
 }

@@ -42,12 +42,16 @@
 #include <Threedim/CameraArray.hpp>
 #include <Threedim/Primitive.hpp>
 
+#include <QFile>
+#include <QTemporaryDir>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <memory>
 #include <sstream>
@@ -98,6 +102,29 @@ struct Capture
   bool multiview;
 };
 
+//! A shader of the corpus with some of its text replaced.
+QString derived(const char* shader, const std::vector<std::pair<QString, QString>>& changes)
+{
+  static QTemporaryDir dir;
+  static int count = 0;
+  QFile in{corpus(shader)};
+  REQUIRE(in.open(QIODevice::ReadOnly));
+  QString text = QString::fromUtf8(in.readAll());
+  for(const auto& [from, to] : changes)
+  {
+    REQUIRE(text.contains(from));
+    text.replace(from, to);
+  }
+  const QString path = dir.filePath(QStringLiteral("%1.fs").arg(count++));
+  QFile out{path};
+  REQUIRE(out.open(QIODevice::WriteOnly));
+  out.write(text.toUtf8());
+  return path;
+}
+
+const QString kPerCubeFace
+    = QStringLiteral(R"("EXECUTION_MODEL": { "TYPE": "PER_CUBE_FACE", "TARGET": "cube" })");
+
 const Capture kCaptures[] = {
     {"camera multiview", "cube-dir-camera.vs", "cube-dir-camera.fs", true, true},
     {"camera per-cube-face", "cube-dir-camera-perface.vs",
@@ -109,6 +136,24 @@ const Capture kCaptures[] = {
      false, true},
     {"ndc per-cube-face, back faces culled", "cube-dir-ndc-perface.vs",
      "cube-dir-ndc-perface-cull.fs", false, false},
+};
+
+std::atomic_int g_failedExpressions{};
+QtMessageHandler g_previousHandler{};
+
+struct CountFailedExpressions
+{
+  CountFailedExpressions()
+  {
+    g_failedExpressions = 0;
+    g_previousHandler = qInstallMessageHandler(
+        [](QtMsgType t, const QMessageLogContext& ctx, const QString& msg) {
+      if(msg.contains(QLatin1String("expression failed")))
+        g_failedExpressions++;
+      g_previousHandler(t, ctx, msg);
+    });
+  }
+  ~CountFailedExpressions() { qInstallMessageHandler(g_previousHandler); }
 };
 
 struct Outcome
@@ -123,10 +168,12 @@ struct Outcome
 Outcome run(
     score::gfx::GraphicsApi api, const Capture& cap,
     QSize sinkSize = {kColumns * kCellW, kColumns * kCellW},
-    const std::vector<ossia::value>* thenInputs = nullptr)
+    const std::vector<ossia::value>* thenInputs = nullptr, const QString& fragment = {})
 {
   Outcome out;
   run_in_gui_app([&](const score::GUIApplicationContext& app) {
+    // Installed last: the application has a handler of its own
+    const CountFailedExpressions counter;
     auto* document = score::test::new_document(app);
     if(!document)
     {
@@ -136,7 +183,8 @@ Outcome run(
     const score::DocumentContext& ctx = document->context();
     HalpProcesses procs;
     GfxPipeline p;
-    const int prod = p.addRaster(corpus(cap.vs), corpus(cap.fs));
+    const int prod = p.addRaster(
+        corpus(cap.vs), fragment.isEmpty() ? corpus(cap.fs) : fragment);
     const int probe = p.addIsf(corpus("cube-dir-probe.fs"));
     if(prod < 0 || probe < 0)
     {
@@ -349,4 +397,108 @@ TEST_CASE(
   }
   INFO(out.backend << ":" << log.str());
   CHECK(wrong == 0);
+}
+
+namespace
+{
+//! Whether every probe of the faces in `mask` decodes to its own direction and
+//! every probe of the others is black.
+void checkFaces(const Outcome& out, int mask)
+{
+  int wrong = 0;
+  std::ostringstream log;
+  for(int c = 0; c < kColumns; ++c)
+  {
+    const int face = c / 4;
+    const auto got = out.view.at(c * kCellW + kCellW / 2, out.view.height / 2);
+    const bool ok = (mask & (1 << face))
+                        ? near(got, expected(c), kTol)
+                        : (got[0] <= kTol && got[1] <= kTol && got[2] <= kTol);
+    if(!ok)
+    {
+      ++wrong;
+      log << " [" << c << " face " << face << "] got (" << int(got[0]) << ","
+          << int(got[1]) << "," << int(got[2]) << ")";
+    }
+  }
+  INFO(out.backend << ":" << log.str());
+  CHECK(wrong == 0);
+}
+}
+
+TEST_CASE("FACES is a mask of which -1 is every face", "[gfx][rawraster][cubemap][faces]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  struct Case
+  {
+    const char* faces;
+    int mask;
+    int warnings;
+  };
+  const auto c = GENERATE(
+      Case{"-1", 0x3f, 0}, Case{"5", 5, 0}, Case{R"("-1")", 0x3f, 0},
+      Case{R"("1 + 1")", 2, 0}, Case{R"("$nothing + 1")", 0x3f, 1});
+  CAPTURE(backend_name(api), c.faces);
+  const Capture cap{
+      "ndc per-cube-face", "cube-dir-ndc-perface.vs", "cube-dir-ndc-perface.fs", false,
+      false};
+  const QString masked = derived(
+      cap.fs, {{kPerCubeFace,
+                QStringLiteral(
+                    R"("EXECUTION_MODEL": { "TYPE": "PER_CUBE_FACE", "TARGET": "cube", "FACES": %1 })")
+                    .arg(QLatin1String(c.faces))}});
+  const Outcome out
+      = run(api, cap, {kColumns * kCellW, kColumns * kCellW}, nullptr, masked);
+  if(out.skipped)
+    SKIP(out.skip_reason);
+  REQUIRE(out.error.empty());
+  checkFaces(out, c.mask);
+  CHECK(g_failedExpressions == c.warnings);
+}
+
+TEST_CASE(
+    "an output shared by the cube faces keeps what the drawn faces wrote",
+    "[gfx][rawraster][cubemap][faces]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  const QString fs = derived(
+      "cube-dir-ndc-perface-mask.fs",
+      {{QStringLiteral(R"("NAME": "isf_FragColor" })"),
+        QStringLiteral(R"("NAME": "isf_FragColor" }, { "TYPE": "vec4", "NAME": "flatColor" })")},
+       {QStringLiteral(R"("CUBEMAP": true, "WIDTH": 64, "HEIGHT": 64 })"),
+        QStringLiteral(
+            R"("CUBEMAP": true, "WIDTH": 64, "HEIGHT": 64 },
+    { "NAME": "flatImage", "TYPE": "color", "FORMAT": "rgba8", "WIDTH": 64, "HEIGHT": 64 })")},
+       {QStringLiteral("    isf_FragColor ="),
+        QStringLiteral("    flatColor = vec4(1.0);\n    isf_FragColor =")}});
+
+  bool skipped{};
+  std::string error;
+  ReadbackImage img;
+  run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const int prod = p.addRaster(corpus("cube-dir-ndc-perface-mask.vs"), fs);
+    if(prod < 0)
+    {
+      error = p.error();
+      return;
+    }
+    const int sink = p.addSink({64, 64});
+    p.wire(p.imageOut(prod, 1), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      skipped = p.skipped();
+      error = skipped ? std::string{} : p.error();
+      return;
+    }
+    // The dropped faces are only cleared in the first frame
+    p.render(1);
+    img = p.readback(sink);
+  });
+  if(skipped)
+    SKIP("backend unavailable");
+  REQUIRE(error.empty());
+  REQUIRE(img.valid());
+  CHECK(int(img.at(32, 32)[0]) == 255);
 }

@@ -8,6 +8,7 @@
 #include <Gfx/Graph/RenderedISFUtils.hpp>
 #include <Gfx/Graph/VertexFallbackPlan.hpp>
 
+#include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/small_flat_map.hpp>
 
 #include <optional>
@@ -114,6 +115,19 @@ private:
   int resolveIntExpression(const std::string& expr, int fallback) const;
   //! The value of `expr` over that variable surface; nullopt when it fails.
   std::optional<double> evaluateExpression(const std::string& expr) const;
+  //! Calls variable(prefix, name, value) for each variable of that surface.
+  template <typename F>
+  void visitExpressionVariables(F&& variable) const;
+
+  struct CachedExpression
+  {
+    std::vector<double> values;
+    std::optional<double> result;
+    bool evaluated{};
+    bool warned{};
+  };
+  mutable ossia::hash_map<std::string, CachedExpression> m_expressions;
+  mutable std::vector<double> m_expressionValues;
 
   template <typename F>
   void refreshStorageBuffers(F&& refresh);

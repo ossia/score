@@ -4058,7 +4058,10 @@ static const ossia::string_map<root_fun>& root_parse{[] {
   //   "EXECUTION_MODEL": {
   //     "TYPE":   "SINGLE" | "PER_MIP" | "PER_CUBE_FACE" | "PER_LAYER" | "MANUAL",
   //     "TARGET": "<output name>",    // PER_MIP / PER_CUBE_FACE / PER_LAYER
-  //     "COUNT":  "<expression>"      // MANUAL (int literal accepted too)
+  //     "COUNT":  "<expression>",     // MANUAL (int literal accepted too)
+  //     "FACES":  "<expression>"      // PER_CUBE_FACE: mask of the faces drawn,
+  //                                   // bit i = face i (int literal accepted
+  //                                   // too, -1 = all)
   //   }
   // Distinct from the per-pass EXECUTION_MODEL inside DISPATCH / PASSES
   // (CSF compute), which lives in `dispatch_info::execution_type`.
@@ -4101,6 +4104,9 @@ static const ossia::string_map<root_fun>& root_parse{[] {
         d.execution_model.faces_expression = tv.as_string();
       else if(int n{}; get_int(tv, n))
         d.execution_model.faces_expression = std::to_string(n);
+      else
+        throw invalid_file{
+            "EXECUTION_MODEL FACES must be a mask: an integer or an expression"};
     }
   }});
 

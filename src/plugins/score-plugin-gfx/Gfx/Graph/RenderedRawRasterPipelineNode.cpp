@@ -23,7 +23,6 @@
 #include <ossia/detail/hash_map.hpp>
 #include <ossia/detail/small_vector.hpp>
 #include <ossia/math/math_expression.hpp>
-#include <ossia/math/safe_math.hpp>
 
 #include <boost/algorithm/string/replace.hpp>
 
@@ -33,6 +32,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <limits>
 
 namespace score::gfx
 {
@@ -5179,7 +5179,20 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
   }
   const int faceMask
       = m_executionMode == ExecutionMode::PerCubeFace ? resolveCubeFaceMask() : 0x3f;
-  for(int i = 0; i < invocationCount; ++i)
+
+  // The dropped faces first: the pass that clears one also clears the outputs
+  // every face shares, which must end up with what the drawn faces wrote.
+  QVarLengthArray<int, 16> invocations;
+  const auto dropped = [&](int i) {
+    return m_executionMode == ExecutionMode::PerCubeFace && i < 6
+           && !(faceMask & (1 << i));
+  };
+  for(const bool first : {true, false})
+    for(int i = 0; i < invocationCount; ++i)
+      if(dropped(i) == first)
+        invocations.push_back(i);
+
+  for(const int i : invocations)
   {
     // Stamp the per-invocation index into ProcessUBO. For PerMip this
     // doubles as the mip level; for Manual it's the 0-based loop index.
@@ -5191,9 +5204,8 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
     QRhiShaderResourceBindings* invSRB
         = (i == 0) ? pass.p.srb : m_perInvocationSRBs[i - 1];
 
-    auto* invBatch = (i == 0 && updateBatch)
-                         ? updateBatch
-                         : rhi.nextResourceUpdateBatch();
+    auto* invBatch = updateBatch ? std::exchange(updateBatch, nullptr)
+                                 : rhi.nextResourceUpdateBatch();
     // PASSINDEX is the mip level for PER_MIP (whatever view it renders) and
     // the invocation index otherwise. The view index a lowered MULTIVIEW
     // shader reads is the view within the mip for PER_MIP, and the face /
@@ -5218,8 +5230,6 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
     }
     invBatch->updateDynamicBuffer(
         invUBO, 0, sizeof(ProcessUBO), &this->n.standardUBO);
-    if(i == 0)
-      updateBatch = nullptr;
 
     QRhiTextureRenderTarget* rtForPass
         = dynamic_cast<QRhiTextureRenderTarget*>(pass.renderTarget.renderTarget);
@@ -5262,7 +5272,7 @@ void RenderedRawRasterPipelineNode::runInitialPasses(
       continue;
     }
 
-    if(m_executionMode == ExecutionMode::PerCubeFace && i < 6 && !(faceMask & (1 << i)))
+    if(dropped(i))
     {
       if(m_clearedFaces & (1 << i))
       {
@@ -5828,19 +5838,43 @@ int RenderedRawRasterPipelineNode::resolveIntExpression(
 std::optional<double>
 RenderedRawRasterPipelineNode::evaluateExpression(const std::string& expr) const
 {
-  ossia::math_expression e;
-  ossia::small_pod_vector<double, 16> data;
-  // ossia::math_expression::add_constant stores a double& into `data`, so the
-  // reserve must cover every emplace_back below: a realloc past capacity
-  // dangles every previously registered reference. Upper bound: up to 4 doubles
-  // per image input plus 4 one-time, 1 per scalar input, and 2 per INPUTS
-  // storage/uniform and per top-level AUXILIARY. 6*inputs covers the inputs and
-  // the fixed 16 absorbs the one-time set.
-  {
-    const auto& desc0 = n.descriptor();
-    data.reserve(16 + 6 * desc0.inputs.size() + 2 * desc0.auxiliary.size());
-  }
+  // The variables' names come from the descriptor and never change: an
+  // expression is only worth compiling again when one of their values does.
+  auto& cache = m_expressions[expr];
+  m_expressionValues.clear();
+  visitExpressionVariables([this](std::string_view, std::string_view, double v) {
+    m_expressionValues.push_back(v);
+  });
+  if(cache.evaluated && cache.values == m_expressionValues)
+    return cache.result;
+  cache.evaluated = true;
+  cache.values = m_expressionValues;
+  cache.result = std::nullopt;
 
+  ossia::math_expression e;
+  std::size_t k = 0;
+  visitExpressionVariables(
+      [&](std::string_view prefix, std::string_view name, double) {
+    std::string var{prefix};
+    var += name;
+    // Kept by reference
+    e.add_constant(var, cache.values[k++]);
+  });
+
+  std::string eval_expr = expr;
+  boost::algorithm::replace_all(eval_expr, "$", "var_");
+  e.register_symbol_table();
+  if(e.set_expression(eval_expr))
+    cache.result = e.value();
+  else if(!std::exchange(cache.warned, true))
+    qWarning() << "RawRaster: expression failed:" << e.error().c_str()
+               << eval_expr.c_str();
+  return cache.result;
+}
+
+template <typename F>
+void RenderedRawRasterPipelineNode::visitExpressionVariables(F&& variable) const
+{
   auto register_size = [&](const std::string& name, QRhiTexture* tex,
                            bool& first) {
     QSize px = tex ? tex->pixelSize() : QSize{1280, 720};
@@ -5856,16 +5890,16 @@ RenderedRawRasterPipelineNode::evaluateExpression(const std::string& expr) const
       px.setWidth(1280);
     if(px.height() <= 0)
       px.setHeight(720);
-    e.add_constant("var_WIDTH_" + name, data.emplace_back(px.width()));
-    e.add_constant("var_HEIGHT_" + name, data.emplace_back(px.height()));
-    e.add_constant("var_DEPTH_" + name, data.emplace_back(depth));
-    e.add_constant("var_LAYERS_" + name, data.emplace_back(layers));
+    variable("var_WIDTH_", name, px.width());
+    variable("var_HEIGHT_", name, px.height());
+    variable("var_DEPTH_", name, depth);
+    variable("var_LAYERS_", name, layers);
     if(first)
     {
-      e.add_constant("var_WIDTH", data.emplace_back(px.width()));
-      e.add_constant("var_HEIGHT", data.emplace_back(px.height()));
-      e.add_constant("var_DEPTH", data.emplace_back(depth));
-      e.add_constant("var_LAYERS", data.emplace_back(layers));
+      variable("var_WIDTH", {}, px.width());
+      variable("var_HEIGHT", {}, px.height());
+      variable("var_DEPTH", {}, depth);
+      variable("var_LAYERS", {}, layers);
       first = false;
     }
   };
@@ -5893,10 +5927,10 @@ RenderedRawRasterPipelineNode::evaluateExpression(const std::string& expr) const
     if(!port || !port->value)
       return;
     if(ossia::get_if<isf::float_input>(&inp.data))
-      e.add_constant("var_" + inp.name, data.emplace_back(*(float*)port->value));
+      variable("var_", inp.name, *(float*)port->value);
     else if(ossia::get_if<isf::long_input>(&inp.data)
             || ossia::get_if<isf::bool_input>(&inp.data))
-      e.add_constant("var_" + inp.name, data.emplace_back(*(int*)port->value));
+      variable("var_", inp.name, *(int*)port->value);
   });
 
   // Register $COUNT_<bufferName> / $BYTESIZE_<bufferName> for every SSBO and UBO
@@ -5908,7 +5942,7 @@ RenderedRawRasterPipelineNode::evaluateExpression(const std::string& expr) const
   // Live sizes come from m_auxiliarySSBOs, layout from the descriptor,
   // cross-referenced by name.
   {
-    ossia::hash_set<std::string> registered;
+    ossia::small_vector<std::string_view, 16> registered;
     const auto& desc = n.descriptor();
 
     // Find the live byte size for a given aux name. Falls back to 0 if
@@ -5935,7 +5969,7 @@ RenderedRawRasterPipelineNode::evaluateExpression(const std::string& expr) const
     auto register_ssbo
         = [&](const std::string& name, int64_t byte_size,
               std::span<const isf::storage_input::layout_field> layout) {
-      if(name.empty() || registered.contains(name))
+      if(name.empty() || ossia::contains(registered, name))
         return;
       int64_t element_count = 1;
       const int64_t fixed_part
@@ -5947,21 +5981,18 @@ RenderedRawRasterPipelineNode::evaluateExpression(const std::string& expr) const
         element_count = (byte_size - fixed_part) / stride;
       if(element_count < 1)
         element_count = 1;
-      e.add_constant(
-          "var_COUNT_" + name, data.emplace_back((double)element_count));
-      e.add_constant(
-          "var_BYTESIZE_" + name, data.emplace_back((double)byte_size));
-      registered.insert(name);
+      variable("var_COUNT_", name, (double)element_count);
+      variable("var_BYTESIZE_", name, (double)byte_size);
+      registered.push_back(name);
     };
 
     auto register_ubo
         = [&](const std::string& name, int64_t byte_size) {
-      if(name.empty() || registered.contains(name))
+      if(name.empty() || ossia::contains(registered, name))
         return;
-      e.add_constant("var_COUNT_" + name, data.emplace_back(1.0));
-      e.add_constant(
-          "var_BYTESIZE_" + name, data.emplace_back((double)byte_size));
-      registered.insert(name);
+      variable("var_COUNT_", name, 1.0);
+      variable("var_BYTESIZE_", name, (double)byte_size);
+      registered.push_back(name);
     };
 
     // INPUTS storage_input / uniform_input
@@ -5982,16 +6013,6 @@ RenderedRawRasterPipelineNode::evaluateExpression(const std::string& expr) const
         register_ssbo(aux.name, find_aux_size(aux.name), aux.layout);
     }
   }
-
-  std::string eval_expr = expr;
-  boost::algorithm::replace_all(eval_expr, "$", "var_");
-  e.register_symbol_table();
-  if(e.set_expression(eval_expr))
-    return e.value();
-
-  qWarning() << "RawRaster: expression failed:" << e.error().c_str()
-             << eval_expr.c_str();
-  return std::nullopt;
 }
 
 static std::optional<ossia::geometry> expandPrimitives(const ossia::geometry& g)
@@ -6218,9 +6239,10 @@ int RenderedRawRasterPipelineNode::resolveCubeFaceMask() const
   const auto* first = expr.data();
   const auto* last = first + expr.size();
   if(auto [ptr, ec] = std::from_chars(first, last, literal); ec == std::errc{} && ptr == last)
-    return std::clamp(literal, 0, 0x3f);
-  if(const auto v = evaluateExpression(expr); v && ossia::safe_isfinite(*v))
-    return int(std::clamp(*v, 0., double(0x3f)));
+    return literal & 0x3f;
+  if(const auto v = evaluateExpression(expr);
+     v && std::abs(*v) <= double(std::numeric_limits<int>::max()))
+    return int(*v) & 0x3f;
   return 0x3f;
 }
 
