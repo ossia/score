@@ -179,6 +179,9 @@ public:
 
   static Result write(const Job& job);
 
+  //! A job asked for while paused also ends while paused.
+  static constexpr bool runs_while_paused() { return true; }
+
   //! Frames a Save waits for its readback.
   static constexpr int readbackFrames = 120;
 

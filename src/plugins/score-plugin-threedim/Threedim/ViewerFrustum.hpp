@@ -136,6 +136,9 @@ public:
     static void work(std::weak_ptr<State> s, uint64_t id, std::shared_ptr<const Job> job);
   } worker;
 
+  //! A job asked for while paused also ends while paused.
+  static constexpr bool runs_while_paused() { return true; }
+
   //! Frames a Compute waits for the XYZ map input.
   static constexpr int readbackFrames = 30;
   //! Frames between two checks of the calibration file while Continuous.
