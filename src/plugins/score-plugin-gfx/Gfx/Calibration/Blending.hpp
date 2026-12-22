@@ -9,12 +9,13 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <memory>
-#include <queue>
+#include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
-#include <unordered_map>
 #include <vector>
 
 // Multi-projector blending (alpha) and black-level (beta) maps from per
@@ -28,7 +29,8 @@
 //  - Luminance: the achievable white W0 = B + sum_j b_j L_j and the black B are
 //    replaced by the largest W' <= W0 and smallest B' >= B whose log-luminance
 //    gradient is bounded (Majumder & Stevens 2005, constrained gradient), a
-//    zero bound being the flat LAM of Majumder & Stevens 2002.
+//    zero bound being the flat LAM of Majumder & Stevens 2002. Neither
+//    follows a lone reflection or dead spot of the measurement.
 //  - Per channel (RGB lum / black maps): the white of each channel is bounded
 //    separately, W'_c = k_c Y' with k the common white chromaticity and Y' the
 //    constrained luminance under min_c W0_c / k_c, the black B'_c per channel;
@@ -48,6 +50,8 @@ struct Projector
   procam::Model model;
   bool hasModel{};
   //! Optional RGB per pixel: measured white - black, and black, linear light.
+  //! A lit pixel without a positive finite white was not measured: it takes
+  //! the values of the nearest one that was.
   std::vector<float> lum;
   std::vector<float> black;
 
@@ -110,6 +114,8 @@ namespace detail
 //! (f = 0) of a sampled function, one dimension.
 SCORE_PLUGIN_GFX_EXPORT void edt1d(const float* f, int n, float* d, int* v, float* z);
 
+//! f(0) .. f(n - 1) over `threads` threads (0: one per core); the first
+//! exception thrown is rethrown here.
 template <typename F>
 void parallelFor(int n, int threads, F&& f)
 {
@@ -122,14 +128,38 @@ void parallelFor(int n, int threads, F&& f)
       f(i);
     return;
   }
-  std::vector<std::thread> pool;
-  for(int t = 0; t < threads; t++)
-    pool.emplace_back([&, t] {
+  std::mutex mutex;
+  std::exception_ptr error;
+  auto run = [&](int t) {
+    try
+    {
       for(int i = t; i < n; i += threads)
         f(i);
-    });
+    }
+    catch(...)
+    {
+      std::lock_guard lock{mutex};
+      if(!error)
+        error = std::current_exception();
+    }
+  };
+  std::vector<std::thread> pool;
+  pool.reserve(threads);
+  int started = 0;
+  try
+  {
+    for(; started < threads; started++)
+      pool.emplace_back(run, started);
+  }
+  catch(const std::system_error&)
+  {
+    for(; started < threads; started++)
+      run(started);
+  }
   for(auto& th : pool)
     th.join();
+  if(error)
+    std::rethrow_exception(error);
 }
 
 inline float luma(const float* rgb) noexcept
@@ -218,27 +248,26 @@ public:
     if(p.hasModel)
       return;
     m_step = step;
-    std::vector<Vec3> pts;
-    double spacing = 0.;
-    int ns = 0;
     for(int y = 0; y < p.height; y += step)
       for(int x = 0; x < p.width; x += step)
       {
         const int i = y * p.width + x;
         if(!p.valid(i))
           continue;
-        m_samples.push_back({x, y});
-        pts.push_back(p.point(i));
-        if(x + step < p.width && p.valid(i + step))
+        const Vec3 X = p.point(i);
+        if(!X.allFinite())
+          continue;
+        Sample s{X, x, y, 0.};
+        for(const auto [dx, dy] : {std::pair{step, 0}, {-step, 0}, {0, step}, {0, -step}})
         {
-          spacing += (p.point(i + step) - p.point(i)).norm();
-          ns++;
+          const int nx = x + dx, ny = y + dy;
+          if(nx >= 0 && ny >= 0 && nx < p.width && ny < p.height
+             && p.valid(ny * p.width + nx))
+            s.reach = std::max(s.reach, 2. * (p.point(ny * p.width + nx) - X).norm());
         }
+        m_samples.push_back(s);
       }
-    m_cell = ns > 0 ? std::max(1e-6, 2. * spacing / ns) : 1.;
-    for(std::size_t k = 0; k < pts.size(); k++)
-      m_grid[key(pts[k])].push_back(int(k));
-    m_points = std::move(pts);
+    build(0, int(m_samples.size()), 0);
   }
 
   //! Pixel (u, v) of the projector at X, without visibility test.
@@ -246,29 +275,15 @@ public:
   {
     if(m_p.hasModel)
       return m_p.model.project(X, px);
-    const auto c = cell(X);
     double best = std::numeric_limits<double>::infinity();
     int bi = -1;
-    for(int dz = -1; dz <= 1; dz++)
-      for(int dy = -1; dy <= 1; dy++)
-        for(int dx = -1; dx <= 1; dx++)
-        {
-          auto it = m_grid.find(pack(c[0] + dx, c[1] + dy, c[2] + dz));
-          if(it == m_grid.end())
-            continue;
-          for(int k : it->second)
-          {
-            const double d = (m_points[k] - X).squaredNorm();
-            if(d < best)
-            {
-              best = d;
-              bi = k;
-            }
-          }
-        }
+    nearest(X, 0, int(m_samples.size()), 0, best, bi);
     if(bi < 0)
       return false;
-    Vec2 p(m_samples[bi][0], m_samples[bi][1]);
+    const auto& s = m_samples[bi];
+    if(s.reach > 0. && best > s.reach * s.reach)
+      return false;
+    Vec2 p(s.x, s.y);
     for(int it = 0; it < 10; it++)
     {
       Vec2 step;
@@ -339,31 +354,56 @@ public:
   }
 
 private:
-  std::array<int64_t, 3> cell(const Vec3& X) const noexcept
+  //! A pixel of the map, twice the distance to its furthest neighbour among
+  //! the samples: a point further than that is off the lit surface.
+  struct Sample
   {
-    auto c = [&](double v) {
-      const double q = std::floor(v / m_cell);
-      return q > -1e15 ? int64_t(std::min(q, 1e15)) : int64_t(-1e15);
-    };
-    return {c(X.x()), c(X.y()), c(X.z())};
+    Vec3 X;
+    int x{}, y{};
+    double reach{};
+  };
+
+  //! m_samples as an implicit k-d tree: the median of a range splits it.
+  void build(int from, int to, int axis)
+  {
+    if(to - from < 2)
+      return;
+    const int mid = (from + to) / 2;
+    std::nth_element(
+        m_samples.begin() + from, m_samples.begin() + mid, m_samples.begin() + to,
+        [axis](const Sample& a, const Sample& b) { return a.X[axis] < b.X[axis]; });
+    build(from, mid, (axis + 1) % 3);
+    build(mid + 1, to, (axis + 1) % 3);
   }
-  static uint64_t pack(int64_t x, int64_t y, int64_t z) noexcept
+
+  void nearest(const Vec3& X, int from, int to, int axis, double& best, int& index) const
   {
-    return (uint64_t(x & 0x1fffff) << 42) | (uint64_t(y & 0x1fffff) << 21)
-           | uint64_t(z & 0x1fffff);
-  }
-  uint64_t key(const Vec3& X) const noexcept
-  {
-    const auto c = cell(X);
-    return pack(c[0], c[1], c[2]);
+    if(from >= to)
+      return;
+    const int mid = (from + to) / 2;
+    const auto& s = m_samples[mid];
+    if(const double d = (s.X - X).squaredNorm(); d < best)
+    {
+      best = d;
+      index = mid;
+    }
+    const double side = X[axis] - s.X[axis];
+    const int next = (axis + 1) % 3;
+    if(side < 0.)
+      nearest(X, from, mid, next, best, index);
+    else
+      nearest(X, mid + 1, to, next, best, index);
+    if(side * side >= best)
+      return;
+    if(side < 0.)
+      nearest(X, mid + 1, to, next, best, index);
+    else
+      nearest(X, from, mid, next, best, index);
   }
 
   const Projector& m_p;
   int m_step{8};
-  double m_cell{1.};
-  std::vector<std::array<int, 2>> m_samples;
-  std::vector<Vec3> m_points;
-  std::unordered_map<uint64_t, std::vector<int>> m_grid;
+  std::vector<Sample> m_samples;
 };
 
 //! Where projector j lights the world point X seen from a pixel of another
@@ -390,7 +430,7 @@ struct Link
 //! Bounds |log f(p) - log f(q)| by slope * dist(p, q) on each projector's
 //! 8-connected grid and keeps f equal across the links: the largest f below
 //! (upper = true: the smallest f above) the input, exactly, as a multi-source
-//! shortest path in log f.
+//! shortest path in log f. A zero slope gives each connected set its extremum.
 SCORE_PLUGIN_GFX_EXPORT void constrainSlope(
     std::vector<std::vector<float>>& f, const std::vector<Projector>& P,
     const std::vector<std::vector<Link>>& links, double slope, const Options& opt,

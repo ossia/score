@@ -3,6 +3,10 @@
 
 #include <Eigen/Dense>
 
+#include <functional>
+#include <new>
+#include <queue>
+
 namespace score::gfx::blend
 {
 namespace detail
@@ -152,54 +156,87 @@ void constrainSlope(
   for(std::size_t i = 0; i < N; i++)
     base[i + 1] = base[i] + f[i].size();
   const std::size_t total = base[N];
+  auto usable = [&](std::size_t i, const Link& l) {
+    return l.projector < N && l.other < f[l.projector].size() && l.pixel < f[i].size();
+  };
+  if(slope <= 0.)
+  {
+    std::vector<uint32_t> parent(total);
+    std::iota(parent.begin(), parent.end(), 0u);
+    auto root = [&](uint32_t a) {
+      while(parent[a] != a)
+        a = parent[a] = parent[parent[a]];
+      return a;
+    };
+    auto join = [&](std::size_t a, std::size_t b) {
+      const uint32_t ra = root(uint32_t(a)), rb = root(uint32_t(b));
+      parent[std::max(ra, rb)] = std::min(ra, rb);
+    };
+    for(std::size_t i = 0; i < N; i++)
+    {
+      const auto& p = P[i];
+      const int W = p.width, H = p.height;
+      for(int y = 0; y < H; y++)
+        for(int x = 0; x < W; x++)
+        {
+          const int a = y * W + x;
+          if(!p.valid(a))
+            continue;
+          if(x > 0 && p.valid(a - 1))
+            join(base[i] + a, base[i] + a - 1);
+          for(int dx = -1; y > 0 && dx <= 1; dx++)
+            if(x + dx >= 0 && x + dx < W && p.valid(a - W + dx))
+              join(base[i] + a, base[i] + a - W + dx);
+        }
+      for(const auto& l : links[i])
+        if(usable(i, l))
+          join(base[i] + l.pixel, base[l.projector] + l.other);
+    }
+    auto extremum = [&](float a, float b) { return upper ? std::max(a, b) : std::min(a, b); };
+    std::vector<float> value(total);
+    for(std::size_t i = 0; i < N; i++)
+      for(std::size_t k = 0; k < f[i].size(); k++)
+      {
+        const std::size_t id = base[i] + k;
+        const uint32_t r = root(uint32_t(id));
+        value[id] = f[i][k];
+        if(r != id && P[i].valid(int(k)))
+          value[r] = extremum(value[r], f[i][k]);
+      }
+    for(std::size_t i = 0; i < N; i++)
+      for(std::size_t k = 0; k < f[i].size(); k++)
+        if(P[i].valid(int(k)))
+          f[i][k] = value[root(uint32_t(base[i] + k))];
+    return;
+  }
+
   const float sign = upper ? -1.f : 1.f;
   std::vector<float> h(total);
-  using Item = std::pair<float, std::size_t>;
-  std::vector<Item> seeds;
   for(std::size_t i = 0; i < N; i++)
     for(std::size_t k = 0; k < f[i].size(); k++)
     {
       const float v = f[i][k];
       h[base[i] + k] = sign * (v > 0.f ? std::log(v) : -30.f);
-      if(P[i].valid(int(k)))
-        seeds.push_back({h[base[i] + k], base[i] + k});
     }
 
-  std::vector<std::size_t> linkStart(total + 1, 0), linkTo;
+  std::vector<uint32_t> linkStart(total + 1, 0), linkTo;
   for(std::size_t i = 0; i < N; i++)
     for(const auto& l : links[i])
-      if(l.projector < N && l.other < f[l.projector].size() && l.pixel < f[i].size())
+      if(usable(i, l))
         linkStart[base[l.projector] + l.other + 1]++;
   for(std::size_t k = 0; k < total; k++)
     linkStart[k + 1] += linkStart[k];
   linkTo.resize(linkStart[total]);
   {
-    std::vector<std::size_t> fill(linkStart.begin(), linkStart.end() - 1);
+    std::vector<uint32_t> fill(linkStart.begin(), linkStart.end() - 1);
     for(std::size_t i = 0; i < N; i++)
       for(const auto& l : links[i])
-        if(l.projector < N && l.other < f[l.projector].size() && l.pixel < f[i].size())
-          linkTo[fill[base[l.projector] + l.other]++] = base[i] + l.pixel;
+        if(usable(i, l))
+          linkTo[fill[base[l.projector] + l.other]++] = uint32_t(base[i] + l.pixel);
   }
 
-  std::priority_queue<Item, std::vector<Item>, std::greater<>> queue(
-      std::greater<>{}, std::move(seeds));
-  std::vector<uint8_t> done(total, 0);
-  while(!queue.empty())
-  {
-    const auto [d, id] = queue.top();
-    queue.pop();
-    if(done[id] || d > h[id])
-      continue;
-    done[id] = 1;
-    auto push = [&](std::size_t to, float v) {
-      if(!done[to] && v < h[to])
-      {
-        h[to] = v;
-        queue.push({v, to});
-      }
-    };
-    const std::size_t pi
-        = std::size_t(std::upper_bound(base.begin(), base.end(), id) - base.begin()) - 1;
+  //! visit(pixel, bound) for what a pixel at height d bounds.
+  auto neighbours = [&](std::size_t pi, std::size_t id, float d, auto&& visit) {
     const Projector& p = P[pi];
     const int a = int(id - base[pi]);
     const int W = p.width, H = p.height, x = a % W, y = a / W;
@@ -211,10 +248,44 @@ void constrainSlope(
           continue;
         const int b = ny * W + nx;
         if(p.valid(b))
-          push(base[pi] + b, d + float(slope * dist(p, a, b)));
+          visit(base[pi] + b, d + float(slope * dist(p, a, b)));
       }
-    for(std::size_t e = linkStart[id]; e < linkStart[id + 1]; e++)
-      push(linkTo[e], d);
+    for(uint32_t e = linkStart[id]; e < linkStart[id + 1]; e++)
+      visit(linkTo[e], d);
+  };
+
+  using Item = std::pair<float, uint32_t>;
+  std::vector<Item> seeds;
+  for(std::size_t i = 0; i < N; i++)
+    for(std::size_t id = base[i]; id < base[i + 1]; id++)
+    {
+      if(!P[i].valid(int(id - base[i])))
+        continue;
+      bool lowers = false;
+      neighbours(i, id, h[id], [&](std::size_t to, float v) { lowers |= v < h[to]; });
+      if(lowers)
+        seeds.push_back({h[id], uint32_t(id)});
+    }
+
+  std::priority_queue<Item, std::vector<Item>, std::greater<>> queue(
+      std::greater<>{}, std::move(seeds));
+  std::vector<uint8_t> done(total, 0);
+  while(!queue.empty())
+  {
+    const auto [d, id] = queue.top();
+    queue.pop();
+    if(done[id] || d > h[id])
+      continue;
+    done[id] = 1;
+    const std::size_t pi
+        = std::size_t(std::upper_bound(base.begin(), base.end(), id) - base.begin()) - 1;
+    neighbours(pi, id, d, [&](std::size_t to, float v) {
+      if(!done[to] && v < h[to])
+      {
+        h[to] = v;
+        queue.push({v, uint32_t(to)});
+      }
+    });
   }
   for(std::size_t i = 0; i < N; i++)
     for(std::size_t k = 0; k < f[i].size(); k++)
@@ -222,7 +293,134 @@ void constrainSlope(
 }
 }
 
-Result compute(std::vector<Projector>& P, const Options& opt)
+namespace
+{
+//! Gives the lit pixels that were not measured the values of the nearest one
+//! that was, breadth first over the lit area, then over the image.
+void fillUnmeasured(
+    const Projector& p, std::vector<uint8_t> known, std::vector<float>& lum,
+    std::vector<float>& black, int C)
+{
+  const int W = p.width, H = p.height;
+  std::vector<uint32_t> front;
+  std::size_t missing = 0;
+  for(std::size_t k = 0; k < known.size(); k++)
+    if(known[k])
+      front.push_back(uint32_t(k));
+    else
+      missing += p.valid(int(k));
+  if(missing == 0 || front.empty())
+    return;
+  for(bool acrossUnlit : {false, true})
+  {
+    std::vector<uint32_t> from = front, next;
+    auto reached = known;
+    while(!from.empty() && missing > 0)
+    {
+      next.clear();
+      for(uint32_t a : from)
+      {
+        const int x = int(a % W), y = int(a / W);
+        for(int dy = -1; dy <= 1; dy++)
+          for(int dx = -1; dx <= 1; dx++)
+          {
+            const int nx = x + dx, ny = y + dy;
+            if(nx < 0 || ny < 0 || nx >= W || ny >= H)
+              continue;
+            const std::size_t b = std::size_t(ny) * W + nx;
+            const bool lit = p.valid(int(b));
+            if(reached[b] || (!lit && !acrossUnlit))
+              continue;
+            reached[b] = 1;
+            for(int c = 0; c < C; c++)
+            {
+              lum[b * C + c] = lum[a * C + c];
+              black[b * C + c] = black[a * C + c];
+            }
+            if(lit && !known[b])
+            {
+              known[b] = 1;
+              missing--;
+            }
+            next.push_back(uint32_t(b));
+          }
+      }
+      from.swap(next);
+    }
+  }
+}
+
+//! Among the last percent of f (the brightest one, or the darkest one) of each
+//! projector's pixels that as many projectors light, the ones 20 % off the
+//! median around them take it: a reflection or a dead spot, and not a wall
+//! that darkens towards its corner.
+void replaceOutliers(
+    std::vector<std::vector<float>>& f, const std::vector<Projector>& P,
+    const std::vector<std::vector<uint8_t>>& count, int C, bool brightest)
+{
+  constexpr int reach = 3;
+  for(std::size_t i = 0; i < f.size(); i++)
+  {
+    const int W = P[i].width, H = P[i].height;
+    const int stride = std::max(1, std::max(W, H) / 240);
+    uint8_t most = 0;
+    for(uint8_t c : count[i])
+      most = std::max(most, c);
+    std::vector<float> v;
+    std::vector<std::pair<std::size_t, float>> replaced;
+    for(int n = 1; n <= most; n++)
+      for(int c = 0; c < C; c++)
+      {
+        v.clear();
+        for(std::size_t k = 0; k < count[i].size(); k++)
+          if(count[i][k] == n)
+            v.push_back(f[i][k * C + c]);
+        if(v.empty())
+          continue;
+        const auto at
+            = v.begin() + std::size_t((brightest ? 0.99 : 0.01) * double(v.size() - 1));
+        std::nth_element(v.begin(), at, v.end());
+        const float bound = *at;
+        replaced.clear();
+        for(std::size_t k = 0; k < count[i].size(); k++)
+        {
+          const float x = f[i][k * C + c];
+          if(count[i][k] != n || (brightest ? x < bound : x > bound))
+            continue;
+          v.clear();
+          const int px = int(k % W), py = int(k / W);
+          for(int y = py - reach * stride; y <= py + reach * stride; y += stride)
+            for(int u = px - reach * stride; u <= px + reach * stride; u += stride)
+              if(u >= 0 && y >= 0 && u < W && y < H
+                 && count[i][std::size_t(y) * W + u] == n)
+                v.push_back(f[i][(std::size_t(y) * W + u) * C + c]);
+          std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+          const float median = v[v.size() / 2];
+          if(brightest ? x > 1.25f * median : x < 0.8f * median)
+            replaced.push_back({k * C + c, median});
+        }
+        for(const auto& [k, x] : replaced)
+          f[i][k] = x;
+      }
+  }
+}
+
+Result failure(const std::vector<Projector>& P, std::string status)
+{
+  Result r;
+  r.overlap.assign(P.size(), 0.f);
+  r.colorGain.assign(P.size(), {1.f, 1.f, 1.f});
+  for(const auto& p : P)
+  {
+    const std::size_t n = std::size_t(std::max(0, p.width)) * std::max(0, p.height);
+    r.alpha.emplace_back(n, 0.f);
+    r.beta.emplace_back(n, 0.f);
+  }
+  r.status = std::move(status);
+  return r;
+}
+
+Result computeMaps(std::vector<Projector>& P, const Options& opt)
 {
   Result r;
   const std::size_t N = P.size();
@@ -238,16 +436,7 @@ Result compute(std::vector<Projector>& P, const Options& opt)
 
   for(const auto& p : P)
     if(p.width <= 0 || p.height <= 0 || p.xyz.size() != std::size_t(p.width) * p.height * 4)
-    {
-      for(std::size_t i = 0; i < N; i++)
-      {
-        const std::size_t n = std::size_t(std::max(0, P[i].width)) * std::max(0, P[i].height);
-        r.alpha[i].assign(n, 0.f);
-        r.beta[i].assign(n, 0.f);
-      }
-      r.status = "Failed: an XYZ map does not match its size";
-      return r;
-    }
+      return failure(P, "Failed: an XYZ map does not match its size");
 
   bool rgbAll = opt.photometric && opt.perChannel;
   for(auto& p : P)
@@ -264,7 +453,16 @@ Result compute(std::vector<Projector>& P, const Options& opt)
     black[i].assign(n * C, std::max(0.f, opt.blackLevel));
     const bool hasLum = opt.photometric && p.lum.size() == n * 3;
     const bool hasBlack = opt.photometric && p.black.size() == n * 3;
+    std::vector<uint8_t> measured(hasLum ? n : 0, 0);
     for(std::size_t k = 0; k < n; k++)
+    {
+      if(hasLum)
+      {
+        const float* w = p.lum.data() + k * 3;
+        const float* b = hasBlack ? p.black.data() + k * 3 : w;
+        measured[k] = p.valid(int(k)) && ossia::safe_isfinite(w[0] + w[1] + w[2])
+                      && ossia::safe_isfinite(b[0] + b[1] + b[2]) && detail::luma(w) > 1e-6f;
+      }
       for(int c = 0; c < C; c++)
       {
         float& l = lum[i][k * C + c];
@@ -276,6 +474,9 @@ Result compute(std::vector<Projector>& P, const Options& opt)
         else if(hasLum)
           black[i][k * C + c] = std::max(0.f, opt.blackLevel) * l;
       }
+    }
+    if(hasLum)
+      fillUnmeasured(p, std::move(measured), lum[i], black[i], C);
     rep[i] = std::make_unique<Reprojector>(p);
   });
   std::vector<const Reprojector*> reps;
@@ -305,7 +506,7 @@ Result compute(std::vector<Projector>& P, const Options& opt)
       if(!p.valid(int(k)))
         continue;
       const float y = detail::luma(p.lum.data() + k * 3);
-      if(y <= 1e-6f)
+      if(!(y > 1e-6f) || !ossia::safe_isfinite(y))
         continue;
       for(int ch = 0; ch < 3; ch++)
         c[ch].push_back(p.lum[k * 3 + ch] / y);
@@ -359,10 +560,12 @@ Result compute(std::vector<Projector>& P, const Options& opt)
   // Per pixel: partition b, blended white Lb, total black B (C per pixel).
   std::vector<std::vector<float>> part(N), Lb(N), B(N);
   std::vector<std::vector<detail::Link>> links(N);
+  std::vector<std::vector<uint8_t>> count(N);
   detail::parallelFor(int(N), opt.threads, [&](int i) {
     const auto& p = P[i];
     const std::size_t n = std::size_t(p.width) * p.height;
     part[i].assign(n, 0.f);
+    count[i].assign(n, 0);
     Lb[i].assign(n * C, 0.f);
     B[i].assign(n * C, 0.f);
     std::size_t lit = 0, shared = 0;
@@ -379,7 +582,7 @@ Result compute(std::vector<Projector>& P, const Options& opt)
         swl[c] = weight[i][k] * lum[i][k * C + c];
         sb[c] = black[i][k * C + c];
       }
-      bool any = false;
+      int others = 0;
       for(std::size_t j = 0; j < N; j++)
       {
         if(j == std::size_t(i))
@@ -387,7 +590,7 @@ Result compute(std::vector<Projector>& P, const Options& opt)
         Vec2 px;
         if(!lights(P[j], *rep[j], X, opt, px))
           continue;
-        any = true;
+        others++;
         const auto& pj = P[j];
         const float wj = sampleBilinear(weight[j], pj.width, pj.height, px.x(), px.y());
         sw += wj;
@@ -400,7 +603,8 @@ Result compute(std::vector<Projector>& P, const Options& opt)
         const int v = std::clamp(int(std::lround(px.y())), 0, pj.height - 1);
         links[i].push_back({uint32_t(k), uint32_t(v * pj.width + u), uint32_t(j)});
       }
-      shared += any;
+      shared += others > 0;
+      count[i][k] = uint8_t(std::min(255, 1 + others));
       if(sw <= 0.)
       {
         sw = 1.;
@@ -445,7 +649,10 @@ Result compute(std::vector<Projector>& P, const Options& opt)
     }
   }
   if(opt.luminanceUniformity)
+  {
+    replaceOutliers(Y, P, count, 1, false);
     detail::constrainSlope(Y, P, links, std::max(0., opt.maxLogSlope), opt, false);
+  }
   for(std::size_t i = 0; i < N; i++)
     Bt[i] = B[i];
   if(opt.blackCompensation)
@@ -455,16 +662,18 @@ Result compute(std::vector<Projector>& P, const Options& opt)
       for(float v : b)
         anyBlack |= v > 0.f;
     if(anyBlack)
-      for(int c = 0; c < C; c++)
-      {
-        auto bc = channel(B, c);
+    {
+      replaceOutliers(Bt, P, count, C, true);
+      detail::parallelFor(C, opt.threads, [&](int c) {
+        auto bc = channel(Bt, c);
         detail::constrainSlope(
             bc, P, links, opt.luminanceUniformity ? std::max(0., opt.maxLogSlope) : 0., opt,
             true);
         for(std::size_t i = 0; i < N; i++)
           for(std::size_t k = 0; k < bc[i].size(); k++)
             Bt[i][k * C + c] = bc[i][k];
-      }
+      });
+    }
   }
 
   float wmin = std::numeric_limits<float>::infinity(), bmax = 0.f;
@@ -503,5 +712,18 @@ Result compute(std::vector<Projector>& P, const Options& opt)
 
   r.status = "Done";
   return r;
+}
+}
+
+Result compute(std::vector<Projector>& P, const Options& opt)
+{
+  try
+  {
+    return computeMaps(P, opt);
+  }
+  catch(const std::bad_alloc&)
+  {
+    return failure(P, "Failed: not enough memory for maps of this size");
+  }
 }
 }

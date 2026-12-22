@@ -20,6 +20,7 @@
 #include <climits>
 #include <cmath>
 #include <limits>
+#include <new>
 #include <random>
 #include <string>
 #include <vector>
@@ -538,4 +539,123 @@ TEST_CASE("LED screen: cabinets round a U share no single screen", "[led][harden
   CHECK(n.z() > 0.99);
   CHECK((arc.pb - arc.pa).normalized().x() > 0.99);
   CHECK_FALSE(led::boundingScreen({cabinet(-2.), cabinet(0.), cabinet(2.)}).single);
+}
+
+namespace
+{
+namespace blend = score::gfx::blend;
+
+//! A projector on the wall z = -2, centred on x, `scale` metres per pixel.
+blend::Projector wall(double x, int W, int H, double scale = 0.005)
+{
+  blend::Projector p;
+  p.width = W;
+  p.height = H;
+  p.xyz.resize(std::size_t(W) * H * 4);
+  p.lum.assign(std::size_t(W) * H * 3, 0.5f);
+  p.black.assign(std::size_t(W) * H * 3, 0.01f);
+  for(int v = 0; v < H; v++)
+    for(int u = 0; u < W; u++)
+    {
+      float* q = p.xyz.data() + (std::size_t(v) * W + u) * 4;
+      q[0] = float(x + (u - W / 2) * scale);
+      q[1] = float((H / 2 - v) * scale);
+      q[2] = -2.f;
+      q[3] = 1.f;
+    }
+  return p;
+}
+}
+
+TEST_CASE("Blend: an unmeasured pixel does not darken the wall", "[blend][hardening]")
+{
+  const int W = 160, H = 100;
+  auto maps = [&](bool damaged) {
+    std::vector<blend::Projector> P{wall(-0.25, W, H), wall(0.25, W, H)};
+    if(damaged)
+      for(int c = 0; c < 3; c++)
+      {
+        P[0].lum[(30 * W + 40) * 3 + c] = 0.f;
+        P[0].lum[(60 * W + 20) * 3 + c] = float(kNaN);
+        P[1].lum[(30 * W + 100) * 3 + c] = 0.002f;
+        P[1].black[(70 * W + 120) * 3 + c] = 0.4f;
+      }
+    blend::Options opt;
+    opt.luminanceUniformity = true;
+    opt.blackCompensation = true;
+    opt.maxLogSlope = 0.;
+    return blend::compute(P, opt);
+  };
+  const auto clean = maps(false), dusty = maps(true);
+  REQUIRE(clean.status.starts_with("Done"));
+  REQUIRE(dusty.status.starts_with("Done"));
+  for(int i = 0; i < 2; i++)
+    for(int k : {50 * W + 80, 10 * W + 150, 90 * W + 10})
+    {
+      CHECK(clean.alpha[i][k] > 0.1f);
+      CHECK(dusty.alpha[i][k] == Approx(clean.alpha[i][k]).epsilon(0.02));
+      CHECK(dusty.beta[i][k] == Approx(clean.beta[i][k]).margin(0.005));
+    }
+}
+
+TEST_CASE("Blend: a point is found on a map of uneven density", "[blend][hardening]")
+{
+  // Pixels 2 mm apart in front, growing to 20 cm along a grazing side wall.
+  blend::Projector p = wall(0., 256, 128, 0.002);
+  for(int v = 0; v < 128; v++)
+    for(int u = 200; u < 256; u++)
+    {
+      float* q = p.xyz.data() + (std::size_t(v) * 256 + u) * 4;
+      const double t = u - 199;
+      q[0] = float((199 - 128) * 0.002);
+      q[2] = float(-2. + 0.002 * t * t);
+      q[1] = float((64 - v) * 0.002 * (1. + 0.05 * t));
+    }
+  const blend::Reprojector r(p);
+  int missed = 0, wrong = 0;
+  for(int v = 2; v < 126; v += 3)
+    for(int u = 2; u < 254; u += 3)
+    {
+      // At the crease itself the map has no derivative to follow.
+      if(std::abs(u - 200) < 5)
+        continue;
+      blend::Vec2 px;
+      if(!r.find(p.point(v * 256 + u), px))
+        missed++;
+      else
+        wrong += (px - blend::Vec2(u, v)).norm() > 0.6;
+    }
+  CHECK(missed == 0);
+  CHECK(wrong == 0);
+  blend::Vec2 px;
+  CHECK_FALSE(r.find({3., 3., 3.}, px));
+}
+
+TEST_CASE("Blend: with no slope allowed each lit area takes its extremum", "[blend][hardening]")
+{
+  const int W = 40, H = 20;
+  auto p = wall(0., W, H);
+  for(int y = 0; y < H; y++)
+    p.xyz[(std::size_t(y) * W + 20) * 4 + 3] = 0.f;
+  const std::vector<blend::Projector> P{p};
+  const std::vector<std::vector<blend::detail::Link>> links(1);
+  for(bool upper : {false, true})
+  {
+    std::vector<std::vector<float>> f(1, std::vector<float>(W * H, 0.5f));
+    f[0][5 * W + 5] = upper ? 0.9f : 0.1f;
+    f[0][5 * W + 30] = upper ? 0.7f : 0.3f;
+    blend::detail::constrainSlope(f, P, links, 0., {}, upper);
+    CHECK(f[0][19 * W] == (upper ? 0.9f : 0.1f));
+    CHECK(f[0][19 * W + 39] == (upper ? 0.7f : 0.3f));
+  }
+}
+
+TEST_CASE("An exception in a blend thread reaches the caller", "[blend][hardening]")
+{
+  CHECK_THROWS_AS(
+      blend::detail::parallelFor(8, 4, [](int i) {
+        if(i == 5)
+          throw std::bad_alloc{};
+      }),
+      std::bad_alloc);
 }
