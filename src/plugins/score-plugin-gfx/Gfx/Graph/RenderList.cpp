@@ -409,6 +409,8 @@ void RenderList::flushInitialBatch()
   else
   {
     m_initialBatch->release();
+    if(m_registry)
+      m_registry->forgetSlotUploads();
     retireResourcesReleasedOutsideFrame();
   }
   m_initialBatch = nullptr;
@@ -1178,6 +1180,9 @@ void RenderList::release()
   // from destroyOutput() before the QRhi itself is freed. Just clear
   // our non-owning pointer so a stale dereference after release() is
   // a clean nullptr crash, not a use-after-free.
+  // The initial batch dropped below may hold uploads into its slots.
+  if(m_registry && m_initialBatch)
+    m_registry->forgetSlotUploads();
   m_registry = nullptr;
 
   if(m_vertexFallbackPool)
@@ -2776,6 +2781,7 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
   struct ReleaseBatchOnThrow
   {
     QRhiResourceUpdateBatch*& batch;
+    GpuResourceRegistry* registry;
     int depth = std::uncaught_exceptions();
     ~ReleaseBatchOnThrow()
     {
@@ -2783,9 +2789,11 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
       {
         batch->release();
         batch = nullptr;
+        if(registry)
+          registry->forgetSlotUploads();
       }
     }
-  } releaseBatchOnThrow{updateBatch};
+  } releaseBatchOnThrow{updateBatch, m_registry};
 
   if(rt_changed && !rebuilt)
   {
@@ -3388,20 +3396,30 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
 
   renderPreviewTaps(commands, updateBatch);
 
+  // A batch no pass took: what was recorded into it is not on the GPU.
+  const auto dropUpdateBatch = [&] {
+    if(!updateBatch)
+      return;
+    updateBatch->release();
+    updateBatch = nullptr;
+    if(m_registry)
+      m_registry->forgetSlotUploads();
+  };
+
   // Finally the output node may have some rendering to do too
   {
     if(this->output.renderedNodes.empty())
     {
       // updateBatch must be returned before bailing out — otherwise the
       // pool slot stays pinned until the QRhi is destroyed.
-      if(updateBatch) { updateBatch->release(); updateBatch = nullptr; }
+      dropUpdateBatch();
       return;
     }
     auto output_renderer
         = dynamic_cast<OutputNodeRenderer*>(this->output.renderedNodes.begin()->second);
     if(!output_renderer)
     {
-      if(updateBatch) { updateBatch->release(); updateBatch = nullptr; }
+      dropUpdateBatch();
       return;
     }
 
@@ -3428,8 +3446,7 @@ void RenderList::renderImpl(QRhiCommandBuffer& commands, bool force)
 
     output_renderer->finishFrame(*this, commands, updateBatch);
 
-    if(updateBatch)
-      updateBatch->release();
+    dropUpdateBatch();
   }
 
 #if defined(RENDERDOC_PROFILING)

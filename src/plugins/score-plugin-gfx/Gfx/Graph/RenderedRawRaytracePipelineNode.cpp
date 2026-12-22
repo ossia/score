@@ -1788,6 +1788,7 @@ void RenderedRawRaytracePipelineNode::update(
   updateCameraInlet(renderer, res);
 
   m_uniforms.beginFrame(n.standardUBO, renderer, m_outputSize);
+  forgetSlotsWrittenByShader(renderer.registry(), m_storage, m_aux);
 
   // The pulse of an event input has been uploaded: the next frame uploads
   // its zero.

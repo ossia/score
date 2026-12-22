@@ -2245,6 +2245,19 @@ if(TARGET score_plugin_avnd AND TARGET score_plugin_engine)
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/avendish"
     "${SCORE_ROOT_SOURCE_DIR}/3rdparty/Gamma")
 endif()
+# GpuResourceRegistry's slot uploads, on QRhi's Null backend.
+score_add_test(test_unit_gfx_slot_upload
+  SOURCES GfxSlotUploadTest.cpp
+  PLUGINS score_plugin_gfx
+  LIBS ${QT_PREFIX}::Gui)
+if(TARGET test_unit_gfx_slot_upload)
+  # The registry's destructor is instantiated in the test; the plug-in does not
+  # export the allocator it holds.
+  target_sources(test_unit_gfx_slot_upload PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/OffsetAllocator/offsetAllocator.cpp")
+  target_include_directories(test_unit_gfx_slot_upload PRIVATE
+    "${SCORE_ROOT_SOURCE_DIR}/3rdparty/OffsetAllocator")
+endif()
 # AssetTable is pure CPU logic; TextureLoader upload paths run on QRhi's Null
 # backend (score_plugin_gfx links Qt::GuiPrivate PUBLIC, providing qrhi_p.h).
 score_add_test(test_unit_gfx_assettable

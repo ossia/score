@@ -9048,11 +9048,14 @@ void RenderedCSFNode::runInitialPasses(
   // vouches for it; one bound read_only is not written here at all, and
   // moving its version would have its other readers copy it in every frame.
   {
-    const auto note = [](const QRhiBuffer* buf, bool owned, bool written) {
+    const auto note = [&](const QRhiBuffer* buf, bool owned, bool written) {
       if(owned)
         RenderList::noteBufferContent(buf);
       else if(written)
+      {
         RenderList::noteBufferWritten(buf);
+        renderer.registry().forgetSlotUploads(buf);
+      }
     };
     for(const auto& gb : m_geometryBindings)
     {

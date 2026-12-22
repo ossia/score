@@ -111,6 +111,10 @@ void ExtractSceneBuffer::update(
     return;
   }
 
+  // What reads the outlet may write it too (a compute shader): the producer
+  // then has to put its bytes back in every frame.
+  renderer.registry().forgetSlotUpload(ref);
+
   const void* prev_handle = outputs.buffer.buffer.handle;
   const int64_t prev_offset = outputs.buffer.buffer.byte_offset;
   const int64_t prev_size = outputs.buffer.buffer.byte_size;
