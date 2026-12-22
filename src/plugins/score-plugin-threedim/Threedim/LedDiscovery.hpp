@@ -129,6 +129,9 @@ public:
     CalibrationJobs<Decoded> decodes;
     CalibrationJobs<Written> writes;
     int frame{-1};
+    //! The LEDs and the level of the discovery in progress, as when it started.
+    int count{1};
+    float level{1.f};
     bool decoding{};
     PatternCapture capture;
     int camW{}, camH{};

@@ -39,9 +39,10 @@ void LedDiscovery::setStatus(std::string s)
 void LedDiscovery::show(int frame)
 {
   auto& st = state();
-  const int n = std::max(1, inputs.count.value);
+  const bool run = st.frame >= 0;
+  const int n = run ? st.count : std::max(1, inputs.count.value);
   const auto code = led::BlinkCode::make(n);
-  const float level = std::clamp(inputs.level.value, 0.f, 1.f);
+  const float level = run ? st.level : std::clamp(inputs.level.value, 0.f, 1.f);
   st.values.resize(n);
   st.colours.resize(std::size_t(n) * 3);
   st.patternW = std::min(n, patternWidth);
@@ -197,7 +198,7 @@ void LedDiscovery::finish()
   inputs.camera.request_readback = false;
   inputs.positions.request_readback = false;
   DecodeJob job;
-  job.count = std::max(1, inputs.count.value);
+  job.count = st.count;
   job.captures = std::move(st.captures);
   job.width = st.camW;
   job.height = st.camH;
@@ -258,6 +259,8 @@ void LedDiscovery::drive(double now)
     st.positionFrames = 0;
     st.capture.reset();
     st.progress = 0.f;
+    st.count = std::max(1, inputs.count.value);
+    st.level = std::clamp(inputs.level.value, 0.f, 1.f);
     showFrame(0, now);
   }
   if(st.frame < 0)
@@ -267,7 +270,7 @@ void LedDiscovery::drive(double now)
     return;
   }
 
-  const auto code = led::BlinkCode::make(std::max(1, inputs.count.value));
+  const auto code = led::BlinkCode::make(st.count);
   const auto& t = inputs.camera.texture;
   const auto state = st.capture.feed(now, {t.bytes, t.width, t.height});
   inputs.camera.request_readback = st.capture.wantsFrame();
@@ -332,7 +335,7 @@ void LedDiscovery::drive(double now)
 void LedDiscovery::showFrame(int frame, double now)
 {
   auto& st = state();
-  const auto code = led::BlinkCode::make(std::max(1, inputs.count.value));
+  const auto code = led::BlinkCode::make(st.count);
   st.frame = frame;
   PatternCapture::Options o;
   o.settleMs = inputs.settle.value;

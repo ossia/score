@@ -509,3 +509,44 @@ TEST_CASE("LED wall: one save at a time, done even when the score stops", "[led]
   queued();
   CHECK(Threedim::loadCalibration(dir.filePath("wall")).ok());
 }
+
+TEST_CASE("LED discovery decodes with the count it started with", "[led]")
+{
+  LedBench b;
+  Threedim::LedDiscovery d{};
+  inPlace(d);
+  d.inputs.count.value = b.N;
+  d.inputs.settle.value = 0;
+  d.inputs.frames.value = 1;
+  d.inputs.min_signal.value = 0.08f;
+  d.inputs.min_pixels.value = 2;
+  d.inputs.start.value = halp::impulse_type{};
+  double now = 0.;
+  std::optional<std::vector<float>> uv;
+  for(int i = 0; i < 5000 && !uv; i++)
+  {
+    b.render(d.values());
+    d.inputs.camera.texture.bytes = d.inputs.camera.request_readback ? b.image.data() : nullptr;
+    d.inputs.camera.texture.width = b.W;
+    d.inputs.camera.texture.height = b.H;
+    now += 40.;
+    d.tick(now);
+    d.inputs.start.value.reset();
+    if(i == 10)
+    {
+      REQUIRE(d.running());
+      d.inputs.count.value = 20;
+      d.inputs.level.value = 0.f;
+    }
+    uv = d.outputs.uv.value;
+  }
+  INFO(d.outputs.status.value);
+  REQUIRE(uv);
+  CHECK(uv->size() == std::size_t(b.N) * 4);
+  int found = 0;
+  for(const auto& l : d.leds())
+    found += l.found;
+  CHECK(found >= b.N * 0.98);
+  d.tick(now + 40.);
+  CHECK(d.values().size() == 20);
+}
