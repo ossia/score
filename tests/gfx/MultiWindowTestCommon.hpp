@@ -6,6 +6,8 @@
 
 #include <Gfx/Graph/FloatImageIO.hpp>
 
+#include <QFile>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -90,6 +92,19 @@ inline void writeGrey(const QString& path, int w, int h, float v)
   img.channels = 1;
   img.data.assign(std::size_t(w) * h, v);
   REQUIRE(score::gfx::writePFM(path, img));
+}
+
+//! An ISF shader writing `color`, a GLSL vec4 expression.
+inline QString writeShader(const QString& path, const QByteArray& color)
+{
+  QFile f{path};
+  REQUIRE(f.open(QIODevice::WriteOnly));
+  f.write(
+      "/*{\n  \"DESCRIPTION\": \"test\",\n  \"ISFVSN\": \"2.0\",\n"
+      "  \"CATEGORIES\": [\"TEST-BASIC\"],\n  \"INPUTS\": []\n}*/\n\n"
+      "void main()\n{\n    gl_FragColor = "
+      + color + ";\n}\n");
+  return path;
 }
 
 template <typename F>

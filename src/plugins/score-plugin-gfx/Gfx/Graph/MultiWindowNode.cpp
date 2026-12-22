@@ -440,17 +440,25 @@ public:
       layout(std140, binding = 12) uniform QualityParams {
           vec4 quality;  // x = sampling (0 linear, 1 trilinear, 2 anisotropic), y = max taps, z = bicubic warp, w = dither levels
           vec4 quality2; // x = transfer (0 gamma 2.2, 1 linear, 2 PQ), y = LUT on, z = frame, w = measured response
-          vec4 lutMin;
+          vec4 lutMin; // w = the canvas is clipped to [0, 1], as the swap chain is
           vec4 lutMax;
       };
 
 )_";
 
     static const constexpr auto frag_tail = R"_(
+      // An SDR output clips the picture before the blend, as an 8-bit canvas
+      // does by itself: an attenuated highlight would exceed its share of an overlap.
+      vec3 sampleCanvas(vec2 uv, float lod)
+      {
+          vec3 c = textureLod(tex, uv, lod).rgb;
+          return lutMin.w > 0.5 ? mix(vec3(0.0), min(c, vec3(1.0)), greaterThan(c, vec3(0.0))) : c;
+      }
+
       vec3 sampleSource(vec2 uv, vec2 dx, vec2 dy)
       {
           if(quality.x < 0.5)
-              return textureLod(tex, uv, 0.0).rgb;
+              return sampleCanvas(uv, 0.0);
           vec2 sz = vec2(textureSize(tex, 0));
           vec2 px = dx * sz;
           vec2 py = dy * sz;
@@ -460,7 +468,7 @@ public:
           if(lx > limit) { dx *= limit / lx; lx = limit; }
           if(ly > limit) { dy *= limit / ly; ly = limit; }
           if(quality.x < 1.5)
-              return textureLod(tex, uv, max(log2(max(max(lx, ly), 1e-6)), 0.0)).rgb;
+              return sampleCanvas(uv, max(log2(max(max(lx, ly), 1e-6)), 0.0));
           float pmax = max(lx, ly);
           float pmin = max(min(lx, ly), 1e-6);
           float n = clamp(ceil(pmax / pmin), 1.0, quality.y);
@@ -472,7 +480,7 @@ public:
           {
               if(i >= taps)
                   break;
-              acc += textureLod(tex, uv + axis * ((float(i) + 0.5) / n - 0.5), lod).rgb;
+              acc += sampleCanvas(uv + axis * ((float(i) + 0.5) / n - 0.5), lod);
           }
           return acc / n;
       }
@@ -1344,7 +1352,7 @@ private:
           wo.lut ? wo.lut->domainMin[0] : 0.f,
           wo.lut ? wo.lut->domainMin[1] : 0.f,
           wo.lut ? wo.lut->domainMin[2] : 0.f,
-          0.f,
+          m_multiNode.swapchainFormat() == Gfx::SwapchainFormat::SDR ? 1.f : 0.f,
           wo.lut ? wo.lut->domainMax[0] : 1.f,
           wo.lut ? wo.lut->domainMax[1] : 1.f,
           wo.lut ? wo.lut->domainMax[2] : 1.f,

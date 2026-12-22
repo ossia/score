@@ -172,6 +172,7 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT MultiWindowNode : OutputNode
   std::pair<QRhiTexture::Format, bool> canvasSpec() const noexcept;
 
   void setSwapchainFlag(Gfx::SwapchainFlag flag);
+  Gfx::SwapchainFormat swapchainFormat() const noexcept { return m_swapchainFormat; }
   void setSwapchainFormat(Gfx::SwapchainFormat format);
   //! Shows or hides an output window. Kept for the windows created afterwards:
   //! a hidden output stays hidden when the outputs are rebuilt.

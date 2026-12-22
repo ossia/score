@@ -117,6 +117,35 @@ TEST_CASE("multi-window alpha map applies in linear light", "[gfx][window][multi
       std::abs(linear.at(0.5, 0.5)[1] - u8(0.2 * std::pow(0.5, 1. / 2.2))) <= 3);
 }
 
+TEST_CASE("multi-window alpha map attenuates a highlight as an SDR canvas shows it", "[gfx][window][multiwindow][calibration]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  const auto sampling = GENERATE(Gfx::OutputSampling::Linear, Gfx::OutputSampling::Anisotropic);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  writeGrey(dir.filePath("half.pfm"), 8, 8, 0.5f);
+  const auto shader = writeShader(dir.filePath("bright.fs"), "vec4(2.0, 1.0, -1.0, 1.0)");
+
+  auto m = single();
+  m.maps.alpha = dir.filePath("half.pfm");
+  m.quality.sampling = sampling;
+  m.quality.dither = Gfx::OutputDither::Off;
+  Frame f;
+  bool ok{};
+  auto o = runRig(api, m, [&](MultiWindowRig& rig, Outcome&) { ok = grab(rig, f); }, shader);
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend);
+  REQUIRE(ok);
+  // Two such outputs overlapping show 1.0, as one does outside of the overlap.
+  const auto p = f.at(0.5, 0.5);
+  INFO(p[0] << " " << p[1] << " " << p[2]);
+  CHECK(std::abs(p[0] - u8(std::pow(0.5, 1. / 2.2))) <= 2);
+  CHECK(std::abs(p[1] - u8(std::pow(0.5, 1. / 2.2))) <= 2);
+  CHECK(p[2] == 0);
+}
+
 TEST_CASE("multi-window beta map adds a black level", "[gfx][window][multiwindow][calibration]")
 {
   const auto api = GENERATE(from_range(platform_backends()));
