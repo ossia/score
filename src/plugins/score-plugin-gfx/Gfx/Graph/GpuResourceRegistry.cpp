@@ -356,6 +356,7 @@ void GpuResourceRegistry::destroy(RenderList& renderer)
   m_vertexSlotsUsed = 0;
   m_indexSlotsUsed = 0;
   m_meshSlabs.clear();
+  m_meshSlabClaims.clear();
   m_pendingReleases.clear();
   m_rhi = nullptr;
 }
@@ -428,6 +429,7 @@ void GpuResourceRegistry::destroyOwned()
   m_vertexSlotsUsed = 0;
   m_indexSlotsUsed = 0;
   m_meshSlabs.clear();
+  m_meshSlabClaims.clear();
   m_pendingReleases.clear();
   m_rhi = nullptr;
 }
@@ -498,6 +500,7 @@ void GpuResourceRegistry::destroy()
   m_vertexSlotsUsed = 0;
   m_indexSlotsUsed = 0;
   m_meshSlabs.clear();
+  m_meshSlabClaims.clear();
   m_pendingReleases.clear();
   m_rhi = nullptr;
 }
@@ -1121,6 +1124,31 @@ void GpuResourceRegistry::markMeshSlabSeen(
     it->second.last_seen_frame = current_frame;
 }
 
+void GpuResourceRegistry::claimMeshSlabs(const void* claimant, MeshSlabClaims claims)
+{
+  // A slab that was given again for the same id is another one: its claims
+  // are those made since.
+  const auto slabOf = [this](const std::pair<uint64_t, uint64_t>& c) -> MeshSlab* {
+    auto it = m_meshSlabs.find(c.first);
+    return it != m_meshSlabs.end() && it->second.serial == c.second ? &it->second
+                                                                     : nullptr;
+  };
+  std::erase_if(claims, [&](const auto& c) {
+    auto* slab = slabOf(c);
+    if(slab)
+      slab->claims++;
+    return !slab;
+  });
+  if(auto it = m_meshSlabClaims.find(claimant); it != m_meshSlabClaims.end())
+    for(const auto& c : it->second)
+      if(auto* slab = slabOf(c))
+        slab->claims--;
+  if(claims.empty())
+    m_meshSlabClaims.erase(claimant);
+  else
+    m_meshSlabClaims[claimant] = std::move(claims);
+}
+
 void GpuResourceRegistry::followFrameCounter(uint32_t current_frame) noexcept
 {
   if(current_frame < m_lastMeshFrame)
@@ -1170,7 +1198,7 @@ bool GpuResourceRegistry::expectsMeshRoom(uint32_t current_frame) const noexcept
   if(!m_pendingReleases.empty())
     return true;
   for(const auto& [id, slab] : m_meshSlabs)
-    if(slab.last_seen_frame < current_frame)
+    if(slab.claims == 0 && slab.last_seen_frame < current_frame)
       return true;
   return false;
 }
@@ -1197,7 +1225,7 @@ void GpuResourceRegistry::sweepMeshSlabs(
   {
     // Underflow-safe comparison: if current_frame is less than grace,
     // nothing is old enough yet.
-    if(current_frame >= grace
+    if(it->second.claims == 0 && current_frame >= grace
        && it->second.last_seen_frame + grace <= current_frame)
     {
       // Eagerly decrement *Used trackers at logical-release time so
@@ -1236,7 +1264,7 @@ void GpuResourceRegistry::releaseMeshSlab(
 {
   followFrameCounter(current_frame);
   auto it = m_meshSlabs.find(stable_id);
-  if(it == m_meshSlabs.end())
+  if(it == m_meshSlabs.end() || it->second.claims > 0)
     return;
   // Route through the pending-releases grace queue rather than freeing the
   // sub-allocation at once: the backing QRhiBuffer is long-lived, but an

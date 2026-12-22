@@ -379,9 +379,9 @@ ossia::material_component_ptr solidTextured(QColor color, uint64_t id)
 }
 
 std::shared_ptr<ossia::scene_state>
-texturedQuad(ossia::material_component_ptr mat, uint64_t id, int64_t version)
+texturedQuad(
+    ossia::material_component_ptr mat, uint64_t id, int64_t version, float e = 0.8f)
 {
-  constexpr float e = 0.8f;
   auto pos = cpuBuffer(
       {-e, -e, 0, e, -e, 0, e, e, 0, -e, -e, 0, e, e, 0, -e, e, 0},
       ossia::buffer_data::usage::vertex_buffer);
@@ -1612,6 +1612,104 @@ TEST_CASE(
   CHECK(white(b0));
   CHECK(red(a1));
   CHECK(blue(b1));
+}
+
+TEST_CASE(
+    "a preprocessor keeps its meshes when another one on the same output changes "
+    "its scene",
+    "[gfx][scene][slab]")
+{
+  // The one whose scene does not change draws from its slabs without marking
+  // them. The sweep of the other freed them, and its next mesh was written
+  // there (gallery-gfx/configure-primitive.score, a node deleted and undone).
+  const auto api = GENERATE(from_range(platform_backends()));
+  CAPTURE(backend_name(api));
+  const QString kFrag = QStringLiteral("presets/rasterizers/classic_pbr.frag");
+  if(library::root().isEmpty())
+    SKIP(library::skip_reason(kFrag));
+  const QString presetDir = library::dir_of(kFrag);
+  INFO(library::skip_reason(kFrag));
+  REQUIRE(!presetDir.isEmpty());
+  const QDir presets(presetDir);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString combine = writeText(dir, "scenepp_side.fs", kSideBySide);
+  const QString vs = presets.filePath(QStringLiteral("classic_pbr.vert"));
+  const QString fs = presets.filePath(QStringLiteral("classic_pbr.frag"));
+
+  constexpr uint64_t meshA = 0xF1A0062u, meshB = 0xF1A0070u;
+  Result before, after;
+  bool keptA = false, freedB = false;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext& ctx) {
+    const library::RootGuard libraryRoot{ctx};
+    const auto unlit = [](uint64_t id) {
+      auto m = std::make_shared<ossia::material_component>();
+      m->stable_id = id;
+      m->unlit = true;
+      return m;
+    };
+
+    GfxPipeline p;
+    auto nodeA = std::make_unique<StaticSceneNode>(
+        texturedQuad(unlit(0xF1A0061u), meshA, 1));
+    auto nodeB = std::make_unique<StaticSceneNode>();
+    const auto matB = unlit(0xF1A0063u);
+    nodeB->state = texturedQuad(matB, meshB, 1);
+    auto* sceneB = nodeB.get();
+
+    const int ha = p.addNode(std::move(nodeA));
+    const int hb = p.addNode(std::move(nodeB));
+    const int fa = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int fb = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int ra = p.addRaster(vs, fs);
+    const int rb = p.addRaster(vs, fs);
+    const int side = p.addIsf(combine);
+    p.wire(p.nodeSceneOut(ha, 0), p.nodeSceneIn(fa, 0));
+    p.wire(p.nodeSceneOut(hb, 0), p.nodeSceneIn(fb, 0));
+    p.wire(p.nodeGeometryOut(fa, 0), p.geometryIn(ra, 0));
+    p.wire(p.nodeGeometryOut(fb, 0), p.geometryIn(rb, 0));
+    p.wire(p.imageOut(ra, 0), p.imageIn(side, 0));
+    p.wire(p.imageOut(rb, 0), p.imageIn(side, 1));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(side, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      before.skipped = p.skipped();
+      before.err = before.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    before.img = p.readback(sink);
+
+    // Meshes come and go in B. They are small: written over A's, they show.
+    for(int i = 1; i <= 6; i++)
+    {
+      sceneB->state = texturedQuad(matB, meshB + i, 1 + i, 0.1f);
+      p.render(5);
+    }
+    after.img = p.readback(sink);
+    const auto& reg = p.sink(sink)->renderer()->registry();
+    keptA = reg.hasMeshSlab(meshA);
+    freedB = !reg.hasMeshSlab(meshB);
+  });
+  if(before.skipped)
+    SKIP("backend unavailable");
+  REQUIRE(before.err.empty());
+  REQUIRE(before.img.valid());
+  REQUIRE(after.img.valid());
+  CHECK(keptA);
+  CHECK(freedB);
+
+  // Left half: A, the same all along.
+  int lit = 0, changed = 0;
+  for(int y = 0; y < kSize; y++)
+    for(int x = 0; x < kSize / 2; x++)
+    {
+      lit += before.img.at(x, y)[0] > 200;
+      changed += !near(before.img.at(x, y), after.img.at(x, y), 4);
+    }
+  CHECK(lit > kSize * kSize / 8);
+  CHECK(changed == 0);
 }
 
 TEST_CASE(
