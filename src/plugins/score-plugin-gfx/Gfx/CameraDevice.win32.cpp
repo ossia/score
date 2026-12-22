@@ -362,18 +362,22 @@ static void enumerateCameraFormats(
   pFilter->Release();
 }
 
-static QString propertyBagName(IPropertyBag& bag)
+static QString stringProperty(IPropertyBag& bag, const wchar_t* property)
 {
   VARIANT var;
   VariantInit(&var);
-  HRESULT hr = bag.Read(L"Description", &var, 0);
-  if(FAILED(hr))
-    hr = bag.Read(L"FriendlyName", &var, 0);
-
-  QString name;
-  if(SUCCEEDED(hr) && var.vt == VT_BSTR && var.bstrVal)
-    name = QString::fromWCharArray(var.bstrVal, int(wcsnlen(var.bstrVal, 1024)));
+  QString str;
+  if(SUCCEEDED(bag.Read(property, &var, 0)) && var.vt == VT_BSTR && var.bstrVal)
+    str = QString::fromWCharArray(var.bstrVal, int(wcsnlen(var.bstrVal, 1024)));
   VariantClear(&var);
+  return str;
+}
+
+static QString propertyBagName(IPropertyBag& bag)
+{
+  auto name = stringProperty(bag, L"Description");
+  if(name.isEmpty())
+    name = stringProperty(bag, L"FriendlyName");
   return name;
 }
 
@@ -546,6 +550,7 @@ public:
 
   std::vector<Control> open() override
   {
+    m_ranges.clear();
     m_com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
 
     std::vector<Control> controls;
@@ -559,12 +564,12 @@ public:
     for(auto& spec : dshow_controls)
     {
       Range r{&spec};
-      long step{}, def{}, caps{};
+      long def{}, caps{};
       HRESULT ok = E_FAIL;
       if(spec.procamp && m_procamp)
-        ok = m_procamp->GetRange(spec.property, &r.min, &r.max, &step, &def, &caps);
+        ok = m_procamp->GetRange(spec.property, &r.min, &r.max, &r.step, &def, &caps);
       else if(!spec.procamp && m_camera)
-        ok = m_camera->GetRange(spec.property, &r.min, &r.max, &step, &def, &caps);
+        ok = m_camera->GetRange(spec.property, &r.min, &r.max, &r.step, &def, &caps);
       if(FAILED(ok) || r.min > r.max)
         continue;
 
@@ -595,18 +600,10 @@ public:
   bool set(std::size_t i, double value, bool automatic) override
   {
     const Range& r = m_ranges[i];
-    long raw{};
-    if(r.spec->exposure)
-    {
-      const auto stop = dshow::exposureStop(value, r.min, r.max);
-      if(!stop)
-        return false;
-      raw = *stop;
-    }
-    else
-    {
-      raw = long(std::lround(std::clamp(value, double(r.min), double(r.max))));
-    }
+    const auto stop = toRaw(r, value);
+    if(!stop)
+      return false;
+    const long raw = *stop;
     if(!automatic && (value < toUnits(r, r.min) || value > toUnits(r, r.max)))
       qDebug() << "Camera" << m_name << r.spec->name << ":" << value << "clamped to"
                << toUnits(r, raw);
@@ -615,6 +612,13 @@ public:
     const HRESULT hr = r.spec->procamp ? m_procamp->Set(r.spec->property, raw, flags)
                                        : m_camera->Set(r.spec->property, raw, flags);
     return SUCCEEDED(hr);
+  }
+
+  double rounded(std::size_t i, double value) const override
+  {
+    const Range& r = m_ranges[i];
+    const auto raw = toRaw(r, value);
+    return raw ? toUnits(r, *raw) : value;
   }
 
   void close() override
@@ -634,7 +638,7 @@ private:
   struct Range
   {
     const DShowControlSpec* spec{};
-    long min{}, max{};
+    long min{}, max{}, step{};
   };
 
   static double toUnits(const Range& r, long raw)
@@ -642,8 +646,58 @@ private:
     return r.spec->exposure ? dshow::exposureMicroseconds(raw) : double(raw);
   }
 
-  //! The first camera of that name, as ffmpeg's "video=<name>" opens it.
+  static std::optional<long> toRaw(const Range& r, double value)
+  {
+    return r.spec->exposure ? dshow::exposureStop(value, r.min, r.max, r.step)
+                            : dshow::steppedValue(value, r.min, r.max, r.step);
+  }
+
+  //! Whether ffmpeg's dshow input would open this device for m_name: by its
+  //! friendly name, or by its unique name with the ':' replaced.
+  bool matches(IMoniker& moniker, IBindCtx& ctx) const
+  {
+    IPropertyBag* bag{};
+    if(SUCCEEDED(moniker.BindToStorage(0, 0, IID_PPV_ARGS(&bag))))
+    {
+      const bool same = stringProperty(*bag, L"FriendlyName") == m_name;
+      bag->Release();
+      if(same)
+        return true;
+    }
+
+    LPOLESTR str{};
+    if(FAILED(moniker.GetDisplayName(&ctx, nullptr, &str)) || !str)
+      return false;
+    auto unique = QString::fromWCharArray(str);
+    CoTaskMemFree(str);
+    return unique.replace(':', '_') == m_name;
+  }
+
+  //! The first camera of that name which can be bound, as ffmpeg opens it.
   IBaseFilter* bind()
+  {
+    IBindCtx* ctx{};
+    if(FAILED(CreateBindCtx(0, &ctx)))
+      return nullptr;
+
+    IBaseFilter* filter{};
+    if(IEnumMoniker* monikers = cameras())
+    {
+      IMoniker* moniker{};
+      while(!filter && monikers->Next(1, &moniker, nullptr) == S_OK)
+      {
+        if(matches(*moniker, *ctx)
+           && FAILED(moniker->BindToObject(ctx, nullptr, IID_IBaseFilter, (void**)&filter)))
+          filter = nullptr;
+        moniker->Release();
+      }
+      monikers->Release();
+    }
+    ctx->Release();
+    return filter;
+  }
+
+  static IEnumMoniker* cameras()
   {
     ICreateDevEnum* devices{};
     if(FAILED(CoCreateInstance(
@@ -655,28 +709,7 @@ private:
     const HRESULT hr
         = devices->CreateClassEnumerator(CLSID_VideoInputDeviceCategory, &monikers, 0);
     devices->Release();
-    if(hr != S_OK || !monikers)
-      return nullptr;
-
-    IBaseFilter* filter{};
-    IMoniker* moniker{};
-    while(monikers->Next(1, &moniker, nullptr) == S_OK)
-    {
-      bool found = false;
-      IPropertyBag* bag{};
-      if(SUCCEEDED(moniker->BindToStorage(0, 0, IID_PPV_ARGS(&bag))))
-      {
-        found = propertyBagName(*bag) == m_name;
-        bag->Release();
-      }
-      if(found)
-        moniker->BindToObject(nullptr, nullptr, IID_IBaseFilter, (void**)&filter);
-      moniker->Release();
-      if(found)
-        break;
-    }
-    monikers->Release();
-    return filter;
+    return hr == S_OK ? monikers : nullptr;
   }
 
   QString m_name;
@@ -687,16 +720,17 @@ private:
 };
 }
 
-std::shared_ptr<CameraControls> make_camera_controls(const CameraSettings& set)
+std::shared_ptr<CameraControls>
+make_camera_controls(const CameraSettings& set, std::function<void()> onOpened)
 {
-  static const QString prefix = QStringLiteral("video=");
-  if(set.input != "dshow" || !set.device.startsWith(prefix))
+  if(!dshow::isInput(set.input.toStdString()))
+    return {};
+  const auto name = dshow::videoDeviceName(set.device.toStdString());
+  if(name.empty())
     return {};
 
-  auto controls = std::make_shared<CameraControls>(
-      std::make_unique<DShowControlBackend>(set.device.mid(prefix.size())));
-  if(controls->empty())
-    return {};
-  return controls;
+  return std::make_shared<CameraControls>(
+      std::make_unique<DShowControlBackend>(QString::fromStdString(name)), true,
+      std::move(onOpened));
 }
 }

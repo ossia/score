@@ -78,6 +78,11 @@ private:
   bool reconnect() override;
   ossia::net::device_base* getDevice() const override { return m_dev.get(); }
 
+  bool createControls()
+  {
+    return m_controls && m_dev && m_controls->setup(m_dev->get_root_node());
+  }
+
   void stopControls()
   {
     if(m_controls)
@@ -259,11 +264,15 @@ bool CameraDevice::reconnect()
       m_dev = std::make_unique<video_texture_input_device>(
           std::unique_ptr<ossia::net::protocol_base>(m_protocol),
           this->settings().name.toStdString());
-      if((m_controls = make_camera_controls(set)))
-      {
-        m_controls->setup(m_dev->get_root_node());
+      // Finding the camera can take seconds: its controls come afterwards.
+      m_controls = make_camera_controls(set, [this] {
+        QMetaObject::invokeMethod(this, [this] {
+          if(createControls())
+            namespaceUpdated();
+        }, Qt::QueuedConnection);
+      });
+      if(m_controls)
         protocol->controls = m_controls;
-      }
       deviceChanged(nullptr, m_dev.get());
     }
     // TODOengine->reload(&proto);
