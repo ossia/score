@@ -24,6 +24,7 @@
 #include <catch2/generators/catch_generators_range.hpp>
 
 #include <cmath>
+#include <limits>
 
 using namespace score::test;
 using namespace score::test::gfx;
@@ -253,6 +254,8 @@ TEST_CASE("multi-window radiometric compensation matrix", "[gfx][window][multiwi
     for(int i = 0; i < 16 * 8; i++)
       r.data.insert(r.data.end(), rows[k], rows[k] + 4);
   }
+  for(int y = 0; y < 8; y++)
+    comp.rows[1].row(y)[3 * 4] = std::numeric_limits<float>::quiet_NaN();
   REQUIRE(score::gfx::writeCompensation(dir.filePath("swap"), comp, {}));
   const auto back = score::gfx::loadCompensation(dir.filePath("swap.comp.json"));
   REQUIRE(back.valid());
@@ -278,6 +281,8 @@ TEST_CASE("multi-window radiometric compensation matrix", "[gfx][window][multiwi
   CHECK(std::abs(p[0] - u8(0.2)) <= 3);
   CHECK(std::abs(p[1] - u8(r)) <= 3);
   CHECK(std::abs(p[2] - u8(enc(0.5 * lin(0.2) + 0.1))) <= 3);
+  // The damaged column is not corrected.
+  CHECK(std::abs(f.px(28, 32)[0] - u8(28.5 / 128.)) <= 2);
 }
 
 TEST_CASE("multi-window compensation keeps the hue of out-of-range colours", "[gfx][window][multiwindow][photometric]")

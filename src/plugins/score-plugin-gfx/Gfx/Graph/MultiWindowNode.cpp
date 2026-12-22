@@ -235,11 +235,16 @@ struct MapLoader
     if(!m.valid())
       return {};
     for(auto& row : m.rows)
-    {
       if(!fits(row, err))
         return {};
-      zeroNonFinite(row);
-    }
+    for(std::size_t i = 0; i < m.rows[0].data.size(); i += 4)
+      if(!std::all_of(m.rows.begin(), m.rows.end(), [i](const FloatImage& row) {
+           const float* p = row.data.data() + i;
+           return std::all_of(p, p + 4, [](float v) { return ossia::safe_isfinite(v); });
+         }))
+        for(int k = 0; k < 3; k++)
+          for(int c = 0; c < 4; c++)
+            m.rows[k].data[i + c] = c == k ? 1.f : 0.f;
     auto all = std::make_shared<const CompensationMaps>(std::move(m));
     return {
         std::shared_ptr<const FloatImage>(all, &all->rows[0]),
