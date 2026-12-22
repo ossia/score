@@ -516,11 +516,19 @@ uint32_t rtSpirvVersion(std::span<const uint32_t> words) noexcept
   return rtIsSpirv(words) ? words[1] : 0;
 }
 
-QString rtFindGlslang(const QProcessEnvironment& env)
+QString rtFindGlslang(const QProcessEnvironment& env, QString appDir)
 {
   if(const QString set = env.value(QStringLiteral("SCORE_GLSLANG"));
      !set.isEmpty() && isExecutableFile(set))
     return QFileInfo{set}.absoluteFilePath();
+
+  if(appDir.isEmpty() && QCoreApplication::instance())
+    appDir = QCoreApplication::applicationDirPath();
+  if(!appDir.isEmpty())
+    if(const QString found = QStandardPaths::findExecutable(
+           QStringLiteral("ossia-score-glslang"), {appDir});
+       !found.isEmpty())
+      return found;
 
   const QStringList names{QStringLiteral("glslang"), QStringLiteral("glslangValidator")};
   if(const QString sdk = env.value(QStringLiteral("VULKAN_SDK")); !sdk.isEmpty())
@@ -727,7 +735,7 @@ RtSpirvResult RtShaderCompiler::compile(
   const std::string tag = rtStageFileTag(stage.kind, stage.name);
   if(executable.isEmpty())
   {
-    res.error = "no glslang executable (SCORE_GLSLANG, $VULKAN_SDK/bin, PATH)";
+    res.error = "no glslang executable (SCORE_GLSLANG, next to score, $VULKAN_SDK/bin, PATH)";
     res.noCompiler = true;
     return res;
   }
@@ -924,7 +932,7 @@ std::vector<RtSpirvResult> rtAcquireSpirvAll(
     {
       if(results[i].error.empty())
         results[i].error = "no precompiled module";
-      results[i].error += "; and no glslang executable to compile it with (SCORE_GLSLANG, "
+      results[i].error += "; and no glslang executable to compile it with (SCORE_GLSLANG, next to score, "
                           "$VULKAN_SDK/bin, PATH)";
       results[i].noCompiler = true;
       return;

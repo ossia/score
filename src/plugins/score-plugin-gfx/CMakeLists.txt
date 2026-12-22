@@ -853,6 +853,32 @@ endif()
 if(SCORE_HAS_VULKAN_RAYTRACING)
   target_compile_definitions(${PROJECT_NAME} PUBLIC SCORE_HAS_VULKAN_RAYTRACING)
   score_declare_feature(vulkan_raytracing)
+
+  # The ray tracing stages are compiled at run time by a glslang executable
+  # (Gfx/Graph/rt/RtShaderCompiler.hpp): nobody has one installed, so the
+  # packages built with the ossia SDK carry the SDK's, under a name of ours as
+  # it may end up in /usr/bin. Built with the libraries of a distribution, score
+  # finds the distribution's on the PATH (a package dependency, see
+  # ScoreDeploymentLinux.cmake, the Flatpak manifest and ci/nix.build.nix).
+  if(OSSIA_SDK)
+    find_program(SCORE_SDK_GLSLANG
+      NAMES glslang glslangValidator
+      PATHS "${OSSIA_SDK}/sysroot/bin" "${OSSIA_SDK}/llvm/bin" "${OSSIA_SDK}/bin"
+      NO_DEFAULT_PATH)
+    if(SCORE_SDK_GLSLANG)
+      # `glslang` may be a link to a versioned file
+      get_filename_component(_score_glslang "${SCORE_SDK_GLSLANG}" REALPATH)
+      install(
+        PROGRAMS "${_score_glslang}"
+        DESTINATION "${SCORE_BIN_INSTALL_DIR}"
+        RENAME "ossia-score-glslang${CMAKE_EXECUTABLE_SUFFIX}"
+        COMPONENT OssiaScore)
+    elseif(SCORE_DEPLOYMENT_BUILD)
+      message(WARNING
+        "No glslang executable in ${OSSIA_SDK}: it will not be shipped, and ray "
+        "tracing shaders will only compile where the user has one.")
+    endif()
+  endif()
 endif()
 
 if(APPLE)

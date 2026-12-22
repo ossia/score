@@ -52,7 +52,7 @@ namespace score::gfx
  *    resources than the stage generated now is not valid for the pipeline.
  *
  * 2. Compiled by an external glslang (rtFindGlslang: `SCORE_GLSLANG`, then
- *    `$VULKAN_SDK/bin`, then the PATH), with the device's capability defines,
+ *    the one the packages install next to score, `$VULKAN_SDK/bin`, the PATH), with the device's capability defines,
  *    and cached under the user cache directory by a hash of everything that
  *    goes into the compilation. Errors come back with the file and line the
  *    author wrote.
@@ -157,11 +157,14 @@ SCORE_PLUGIN_GFX_TEST_EXPORT const char* rtSpirvProblem(std::span<const uint32_t
 SCORE_PLUGIN_GFX_TEST_EXPORT uint32_t rtSpirvVersion(std::span<const uint32_t> words) noexcept;
 
 /// The glslang executable: `SCORE_GLSLANG` when it names an executable file,
-/// else `glslang` or `glslangValidator` in `$VULKAN_SDK/bin`, else on the
-/// PATH. Empty when there is none.
+/// else `ossia-score-glslang` in @p appDir (the packages that are built with
+/// the ossia SDK install it there), else `glslang` or `glslangValidator` in
+/// `$VULKAN_SDK/bin`, else on the PATH. Empty when there is none.
+/// An empty @p appDir stands for the directory of the running application.
 SCORE_PLUGIN_GFX_TEST_EXPORT
 QString rtFindGlslang(
-    const QProcessEnvironment& env = QProcessEnvironment::systemEnvironment());
+    const QProcessEnvironment& env = QProcessEnvironment::systemEnvironment(),
+    QString appDir = {});
 
 /// One stage to get SPIR-V for.
 struct RtStageRequest

@@ -128,6 +128,12 @@ set(CPACK_DEBIAN_PACKAGE_PROVIDES "ossia-score")
 set(CPACK_DEBIAN_PACKAGE_SECTION "sound")
 set(CPACK_DEB_COMPONENT_INSTALL ON)
 
+# Compiles the ray tracing shaders at run time. Built with the ossia SDK, the
+# package has its own.
+if(NOT SCORE_SDK_GLSLANG)
+  set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "glslang-tools")
+endif()
+
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
 
 # dpkg-shlibdeps fails on optional CUDA/TensorRT provider libraries from
