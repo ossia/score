@@ -152,14 +152,15 @@ public:
   int projectors() const noexcept { return m_projectors; }
   const sl::GraySequence& sequence() const noexcept { return m_seq; }
 
-  //! Results of the last run (or the loaded file), projector 0 first.
+  //! Results of the last completed run (or the loaded file), projector 0 first.
   const std::vector<std::shared_ptr<const Result>>& results() const noexcept
   {
     return m_results;
   }
   int resultVersion() const noexcept { return m_resultVersion; }
 
-  //! Reads a calibration on the executor; it replaces the results once read.
+  //! Reads a calibration on the executor; it replaces the results once read. A
+  //! run in the meantime uses its intrinsics and keeps its own results.
   void load(const QString& path);
   //! Writes every result (path, path_p1, ...) on the executor; status() says
   //! how it went once done.
@@ -207,6 +208,7 @@ private:
   Executor m_executor;
   std::shared_ptr<Outbox> m_outbox;
   uint64_t m_generation{};
+  uint64_t m_runs{};
 
   Phase m_phase{Phase::Idle};
   std::string m_status;

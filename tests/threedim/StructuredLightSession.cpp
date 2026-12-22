@@ -464,6 +464,54 @@ TEST_CASE("A saved run loads back, with the files it lists", "[threedim][structu
   CHECK(other.status().find("not saved again") != std::string::npos);
 }
 
+TEST_CASE("The results stay until a run replaces them", "[threedim][structuredlight][files]")
+{
+  QTemporaryDir dir;
+  Bench b{1};
+  const auto s = b.settings();
+  StructuredLightSession session;
+  double now = 0.;
+  StructuredLightSession::Events ev;
+  REQUIRE(session.start(s, {}, now, ev));
+  REQUIRE(run(session, s, b, now).done);
+  const auto first = session.results()[0];
+
+  REQUIRE(session.start(s, {}, now, ev));
+  session.abort(s, ev);
+  REQUIRE(session.results().size() == 1);
+  CHECK(session.results()[0] == first);
+  session.save(dir.filePath("first"));
+  session.tick(s, now, {}, ev);
+  CHECK(session.status().starts_with("Saved"));
+
+  // Asked for just before a run, and during it.
+  Deferred exec;
+  session.setExecutor(exec.executor());
+  session.load(dir.filePath("first.json"));
+  REQUIRE(session.start(s, {}, now, ev));
+  exec.runAll();
+  session.load(dir.filePath("first.json"));
+  // This one ends after the run.
+  const auto late = std::move(exec.jobs);
+  exec.jobs.clear();
+  bool announced = false;
+  for(int i = 0; i < 20000 && session.running(); i++)
+  {
+    run(session, s, b, now, 1);
+    announced |= session.status().starts_with("Loaded");
+    if(session.status() == "Decoding")
+      exec.runAll();
+  }
+  REQUIRE(late.size() == 1);
+  late[0]();
+  session.tick(s, now, {}, ev);
+  announced |= session.status().starts_with("Loaded");
+  CHECK_FALSE(announced);
+  REQUIRE(session.results().size() == 1);
+  CHECK(session.results()[0]->ok);
+  CHECK_FALSE(session.results()[0]->fromFile);
+}
+
 TEST_CASE("A run restores the camera's auto exposure when it ends", "[threedim][structuredlight]")
 {
   Bench b{1};

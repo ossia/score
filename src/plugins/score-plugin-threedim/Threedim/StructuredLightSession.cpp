@@ -1,5 +1,6 @@
 #include "StructuredLightSession.hpp"
 
+#include <ossia/detail/lockfree_queue.hpp>
 #include <ossia/math/safe_math.hpp>
 
 #include <QFile>
@@ -7,8 +8,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <mutex>
+#include <memory>
 #include <utility>
+#include <variant>
 
 namespace Threedim
 {
@@ -27,12 +29,27 @@ struct StructuredLightSession::Outbox
     std::string error;
   };
 
-  std::mutex mutex;
-  std::vector<Computed> computed;
-  std::optional<Prepared> prepared;
-  std::optional<std::string> saved, runSaved;
-  std::optional<Result> loaded;
+  struct Loaded
+  {
+    //! The runs started when it was asked for.
+    uint64_t runs{};
+    Result result;
+  };
+  struct Saved
+  {
+    bool endsRun{};
+    std::string status;
+  };
+  using Message = std::variant<Computed, Prepared, Loaded, Saved>;
+
+  ossia::mpmc_queue<std::unique_ptr<Message>> messages;
   std::atomic<int> inflight{};
+
+  template <typename T>
+  void send(T&& m)
+  {
+    messages.enqueue(std::make_unique<Message>(std::forward<T>(m)));
+  }
 };
 
 StructuredLightSession::StructuredLightSession()
@@ -218,13 +235,12 @@ void StructuredLightSession::note(const Result& r, bool accumulate)
 
 void StructuredLightSession::load(const QString& path)
 {
-  post([path, box = std::weak_ptr<Outbox>{m_outbox}] {
+  // One asked for during a run never replaces its results.
+  const uint64_t runs = running() ? 0 : m_runs + 1;
+  post([path, runs, box = std::weak_ptr<Outbox>{m_outbox}] {
     auto r = loadFile(path);
     if(auto b = box.lock())
-    {
-      std::lock_guard l{b->mutex};
-      b->loaded = std::move(r);
-    }
+      b->send(Outbox::Loaded{runs, std::move(r)});
   });
 }
 
@@ -269,10 +285,7 @@ void StructuredLightSession::write(const QString& path, bool endsRun)
                   : saved.empty() ? "Failed: " + failed
                                   : "Saved " + saved + "; failed: " + failed;
     if(auto b = box.lock())
-    {
-      std::lock_guard l{b->mutex};
-      (endsRun ? b->runSaved : b->saved) = std::move(status);
-    }
+      b->send(Outbox::Saved{endsRun, std::move(status)});
   });
 }
 
@@ -372,8 +385,7 @@ bool StructuredLightSession::start(const Settings& s, const Run& run, double now
   m_runResults.assign(m_projectors, std::nullopt);
   m_held.clear();
   m_submitted = m_pending = 0;
-  m_results.clear();
-  m_resultVersion++;
+  m_runs++;
   m_autoSave = run.autoSave;
   m_latency = 0.;
   m_capture.reset();
@@ -417,10 +429,7 @@ bool StructuredLightSession::start(const Settings& s, const Run& run, double now
       else
         p.crf = std::move(crf);
       if(auto b = box.lock())
-      {
-        std::lock_guard l{b->mutex};
-        b->prepared = std::move(p);
-      }
+        b->send(std::move(p));
     });
     return true;
   }
@@ -562,10 +571,7 @@ void StructuredLightSession::submit(Job job)
     }
     job.reset();
     if(auto b = box.lock())
-    {
-      std::lock_guard l{b->mutex};
-      b->computed.push_back(std::move(out));
-    }
+      b->send(std::move(out));
   });
 }
 
@@ -684,13 +690,20 @@ void StructuredLightSession::collect(const Settings& s, Events& ev)
   std::optional<Outbox::Prepared> prepared;
   std::optional<std::string> saved, runSaved;
   std::optional<Result> loaded;
+  uint64_t loadedRuns{};
+  for(std::unique_ptr<Outbox::Message> m; m_outbox->messages.try_dequeue(m);)
   {
-    std::lock_guard l{m_outbox->mutex};
-    computed.swap(m_outbox->computed);
-    prepared.swap(m_outbox->prepared);
-    saved.swap(m_outbox->saved);
-    runSaved.swap(m_outbox->runSaved);
-    loaded.swap(m_outbox->loaded);
+    if(auto* c = std::get_if<Outbox::Computed>(m.get()))
+      computed.push_back(std::move(*c));
+    else if(auto* p = std::get_if<Outbox::Prepared>(m.get()))
+      prepared = std::move(*p);
+    else if(auto* w = std::get_if<Outbox::Saved>(m.get()))
+      (w->endsRun ? runSaved : saved) = std::move(w->status);
+    else if(auto* l = std::get_if<Outbox::Loaded>(m.get()))
+    {
+      loaded = std::move(l->result);
+      loadedRuns = l->runs;
+    }
   }
   if(saved)
     m_status = *saved;
@@ -704,10 +717,13 @@ void StructuredLightSession::collect(const Settings& s, Events& ev)
     m_status = *runSaved;
   if(loaded)
   {
-    m_status = loaded->status;
-    if(loaded->ok && m_phase == Phase::Idle)
-    {
+    if(loaded->ok)
       note(*loaded, s.accumulateIntrinsics);
+    const bool current = m_phase == Phase::Idle && loadedRuns == m_runs + 1;
+    if(current)
+      m_status = loaded->status;
+    if(loaded->ok && current)
+    {
       m_results = {std::make_shared<const Result>(std::move(*loaded))};
       m_resultVersion++;
     }
