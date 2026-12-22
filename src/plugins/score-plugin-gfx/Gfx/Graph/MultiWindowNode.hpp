@@ -179,7 +179,7 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT MultiWindowNode : OutputNode
   //! Whether a setMaps() load has not reached its output yet.
   bool mapsLoading() const noexcept { return m_mapsLoading > 0; }
   void setQuality(int windowIndex, const Gfx::OutputQuality& quality);
-  void setCanvasLayout(const Gfx::CanvasLayout& layout) noexcept { m_canvasLayout = layout; }
+  void setCanvasLayout(const Gfx::CanvasLayout& layout);
 
   //! While set, window i shows images[i] pixel for pixel (black without one)
   //! instead of the canvas through its output stage: what a projector

@@ -600,14 +600,19 @@ TEST_CASE("multi-window points map: the canvas is looked up from the viewer posi
   m.windowSize = {W, H};
   m.maps.points = path;
   Frame atOrigin, moved, noProjection;
-  bool ok1{}, ok2{}, ok3{};
+  bool ok1{}, ok2{}, ok3{}, mips{}, mipsAfter{true};
   auto o = runRig(api, m, [&](MultiWindowRig& rig, Outcome&) {
     rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular, {}, {0.f, 0.f, 0.f}});
     ok1 = grab(rig, atOrigin);
     rig.node->setCanvasLayout({Gfx::CanvasProjection::Equirectangular, {}, {1.f, 0.f, 0.f}});
     ok2 = grab(rig, moved);
+    auto canvasMips = [&] {
+      return rig.node->offscreenTarget().texture->flags().testFlag(QRhiTexture::MipMapped);
+    };
+    mips = canvasMips();
     rig.node->setCanvasLayout({Gfx::CanvasProjection::None, {}, {1.f, 0.f, 0.f}});
     ok3 = grab(rig, noProjection);
+    mipsAfter = canvasMips();
   });
   if(o.skipped)
     SKIP(o.backend << ": " << o.skipReason);
@@ -616,6 +621,8 @@ TEST_CASE("multi-window points map: the canvas is looked up from the viewer posi
   REQUIRE(ok1);
   REQUIRE(ok2);
   REQUIRE(ok3);
+  CHECK(mips);
+  CHECK_FALSE(mipsAfter);
   auto expected = [](float X, float vx) {
     return float(std::atan2(X - vx, 2.f) / (2. * M_PI) + 0.5);
   };

@@ -2234,6 +2234,14 @@ void MultiWindowNode::clearCalibration()
   }
 }
 
+void MultiWindowNode::setCanvasLayout(const Gfx::CanvasLayout& layout)
+{
+  const bool changed = layout.projection != m_canvasLayout.projection;
+  m_canvasLayout = layout;
+  if(changed)
+    updateCanvasSpec(true);
+}
+
 void MultiWindowNode::setQuality(int windowIndex, const Gfx::OutputQuality& quality)
 {
   if(windowIndex >= 0 && windowIndex < (int)m_mappings.size())
