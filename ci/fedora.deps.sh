@@ -17,6 +17,7 @@ dnf -y install --allowerasing \
      jack-audio-connection-kit-devel \
      lilv-devel suil-devel libquadmath-devel \
      fftw-devel \
+     libzstd-devel \
      avahi-devel \
      dbus-devel \
      libxkbcommon-x11-devel libxkbcommon-devel \

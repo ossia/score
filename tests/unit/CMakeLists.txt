@@ -2484,7 +2484,7 @@ score_add_test(test_unit_primitivecloud
     "${_pc_dir}/SceneFromCloud.cpp"
     "${_pc_dir}/FormatOverride.cpp"
     "${3RDPARTY_FOLDER}/miniply/miniply.cpp"
-  LIBS spz)
+  LIBS spz score_zstd)
 target_include_directories(test_unit_primitivecloud SYSTEM PRIVATE
   "${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-threedim"
   "${3RDPARTY_FOLDER}/miniply")
