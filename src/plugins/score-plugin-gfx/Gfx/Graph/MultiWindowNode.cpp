@@ -20,15 +20,18 @@
 
 #include <score/application/GUIApplicationContext.hpp>
 #include <score/gfx/OpenGL.hpp>
+#include <score/gfx/QRhiGles2.hpp>
 
 #include <ossia/detail/math.hpp>
 
 #include <ossia/detail/flat_map.hpp>
 #include <ossia/math/safe_math.hpp>
 
+#include <QColorSpace>
 #include <QFileInfo>
 #include <QFloat16>
 #include <QGenericMatrix>
+#include <QOpenGLContext>
 #include <QQuaternion>
 #include <QGuiApplication>
 #include <QScreen>
@@ -1388,8 +1391,7 @@ private:
                       && img->rgba.size() >= std::size_t(img->width) * img->height * 4
                       && m_calSampler && m_calFragmentS.isValid();
     const auto format = m_multiNode.swapchainFormat();
-    const bool decode = (m_multiNode.swapchainFlag() == Gfx::SwapchainFlag::sRGB
-                         && (!wo.window || wo.window->encodesSrgb()))
+    const bool decode = m_multiNode.encodesSrgb(wo)
                         || format == Gfx::SwapchainFormat::HDRExtendedSrgbLinear
                         || format == Gfx::SwapchainFormat::HDRExtendedDisplayP3Linear;
     if(show)
@@ -2259,6 +2261,25 @@ bool MultiWindowNode::warpMinifies(const WindowOutput& wo) const noexcept
   return std::max(alongX, alongY) > 1.5;
 }
 
+bool MultiWindowNode::encodesSrgb(const WindowOutput& wo) const noexcept
+{
+  if(m_swapchainFlag != Gfx::SwapchainFlag::sRGB)
+    return false;
+#if defined(Q_OS_WIN) && QT_CONFIG(opengl)
+  // QWindow::format() is the requested format there; the context, which sets
+  // the pixel format of the window, has the one obtained.
+  if(m_renderState && m_renderState->rhi
+     && m_renderState->rhi->backend() == QRhi::OpenGLES2)
+  {
+    const auto h = static_cast<const QRhiGles2NativeHandles*>(
+        m_renderState->rhi->nativeHandles());
+    return h && h->context
+           && h->context->format().colorSpace() == QColorSpace{QColorSpace::SRgb};
+  }
+#endif
+  return !wo.window || wo.window->encodesSrgb();
+}
+
 MultiWindowNode::EffectiveQuality
 MultiWindowNode::effectiveQuality(const WindowOutput& wo) const noexcept
 {
@@ -2305,7 +2326,7 @@ MultiWindowNode::effectiveQuality(const WindowOutput& wo) const noexcept
   switch(m_swapchainFormat)
   {
     case F::SDR:
-      q.srgbEncoded = srgbFlag && m_renderState && m_renderState->api != OpenGL;
+      q.srgbEncoded = encodesSrgb(wo);
       q.transfer = q.srgbEncoded ? 1 : 0;
       break;
     case F::HDR10:
@@ -2852,6 +2873,11 @@ void MultiWindowNode::initWindowSwapChain(int index)
     if(m_renderState->outputSize.isEmpty())
       m_renderState->outputSize = wo.swapChain->currentPixelSize();
     updateCanvasSpec(true);
+    if(m_swapchainFlag == Gfx::SwapchainFlag::sRGB && !encodesSrgb(wo))
+      qWarning(
+          "MultiWindowNode: window %d has no sRGB-capable OpenGL surface on this "
+          "platform: the sRGB swap chain flag has no effect on it",
+          index);
   }
 
   // If a renderer already exists, lazily build the per-window pipeline
@@ -2934,7 +2960,10 @@ void MultiWindowNode::createOutput(score::gfx::OutputConfiguration conf)
   m_renderState
       = score::gfx::createRenderState(conf.graphicsApi, m_canvasSize, nullptr);
 #else
-  const QSurfaceFormat windowFormat = Window{conf.graphicsApi}.format();
+  // On Windows the context sets the pixel format of the outputs' windows
+  Window formatWindow{conf.graphicsApi};
+  formatWindow.requestSrgbSurface(m_swapchainFlag == Gfx::SwapchainFlag::sRGB);
+  const QSurfaceFormat windowFormat = formatWindow.format();
   m_renderState = score::gfx::createRenderState(
       conf.graphicsApi, m_canvasSize, nullptr, SharedDeviceMode::Owned,
       &windowFormat);

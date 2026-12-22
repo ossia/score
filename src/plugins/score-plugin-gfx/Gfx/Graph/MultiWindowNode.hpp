@@ -203,6 +203,8 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT MultiWindowNode : OutputNode
     //! The swap chain sRGB-encodes what the shader writes.
     bool srgbEncoded{};
   };
+  //! Whether the swap chain of `wo` has the sRGB flag and encodes on store.
+  bool encodesSrgb(const WindowOutput& wo) const noexcept;
   EffectiveQuality effectiveQuality(const WindowOutput& wo) const noexcept;
   //! Whether the warp map samples the canvas at more than a texel per output pixel.
   bool warpMinifies(const WindowOutput& wo) const noexcept;
