@@ -51,11 +51,6 @@ void pressSave(SaveFloatTexture& save)
   save();
 }
 
-QByteArray readAll(const QString& path)
-{
-  QFile f{path};
-  return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
-}
 }
 
 TEST_CASE("Save Float Texture asks for its input once, on Save", "[threedim][floattexture]")
@@ -120,11 +115,8 @@ TEST_CASE("Save then Load Float Texture round-trips an RGBA map", "[threedim][fl
 
   LoadFloatTexture load{};
   inPlace(load);
-  const QByteArray bytes = readAll(dir.filePath("proj0.xyz.pfm"));
-  const std::string name = dir.filePath("proj0.xyz.pfm").toStdString();
-  auto apply = LoadFloatTexture::ins::map_t::process(
-      {.bytes = std::string_view(bytes.constData(), bytes.size()), .filename = name});
-  apply(load);
+  load.inputs.file.value = dir.filePath("proj0.xyz.pfm").toStdString();
+  load.inputs.file.update(load);
   load();
   CHECK(load.outputs.loaded.value);
   CHECK(load.outputs.size.value.x == float(w));
@@ -344,10 +336,13 @@ TEST_CASE("Load Float Texture loads once for every renderer of its node", "[thre
   img.height = 1;
   img.channels = 1;
   img.data = {1.f, 2.f, 3.f};
-  const QByteArray bytes = score::gfx::encodePFM(img);
+  QTemporaryDir dir;
+  REQUIRE(score::gfx::writePFM(dir.filePath("m.pfm"), img));
   for(auto* l : {&a, &b})
-    LoadFloatTexture::ins::map_t::process(
-        {.bytes = std::string_view(bytes.constData(), bytes.size()), .filename = "m.pfm"})(*l);
+  {
+    l->inputs.file.value = dir.filePath("m.pfm").toStdString();
+    l->inputs.file.update(*l);
+  }
   a();
   b();
   CHECK(requests == 1);
@@ -355,4 +350,11 @@ TEST_CASE("Load Float Texture loads once for every renderer of its node", "[thre
   CHECK(b.outputs.loaded.value);
   REQUIRE(b.outputs.texture.texture.bytes);
   CHECK(b.outputs.texture.texture.bytes[8] == 3.f);
+
+  a.inputs.file.value = dir.filePath("none.pfm").toStdString();
+  a.inputs.file.update(a);
+  a();
+  b();
+  CHECK_FALSE(b.outputs.loaded.value);
+  CHECK(b.outputs.status.value.starts_with("Failed: cannot open"));
 }

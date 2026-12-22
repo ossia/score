@@ -5,11 +5,13 @@
 #include <Threedim/CalibrationFiles.hpp>
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
 
 #include <cstring>
+#include <utility>
 
 namespace Threedim
 {
@@ -59,22 +61,23 @@ LoadFloatTexture::load(const QString& filename, const QByteArray& bytes)
   return l;
 }
 
-void LoadFloatTexture::worker::work(
-    std::weak_ptr<Jobs> jobs, uint64_t id, std::shared_ptr<const Job> job)
+LoadFloatTexture::Loaded LoadFloatTexture::load(const QString& path)
 {
-  auto res = calibrationJobResult([&] { return load(job->filename, job->bytes); });
-  if(auto j = jobs.lock())
-    j->finish(id, std::move(res));
+  QFile f{path};
+  if(!f.open(QIODevice::ReadOnly))
+  {
+    Loaded l;
+    l.status = "Failed: cannot open " + path.toStdString();
+    return l;
+  }
+  return load(path, f.readAll());
 }
 
-std::function<void(LoadFloatTexture&)> LoadFloatTexture::ins::map_t::process(file_type data)
+void LoadFloatTexture::worker::work(std::weak_ptr<Jobs> jobs, uint64_t id, std::string path)
 {
-  Job job{
-      QString::fromUtf8(data.filename.data(), data.filename.size()),
-      QByteArray(data.bytes.data(), qsizetype(data.bytes.size()))};
-  return [job = std::move(job)](LoadFloatTexture& self) mutable {
-    self.request(std::move(job));
-  };
+  auto res = calibrationJobResult([&] { return load(QString::fromStdString(path)); });
+  if(auto j = jobs.lock())
+    j->finish(id, std::move(res));
 }
 
 LoadFloatTexture::~LoadFloatTexture()
@@ -90,18 +93,16 @@ LoadFloatTexture::Jobs& LoadFloatTexture::jobs()
   return *node_state;
 }
 
-void LoadFloatTexture::request(Job job)
-{
-  auto& j = jobs();
-  if(!j.claim(this))
-    return;
-  outputs.status.value = "Loading";
-  worker.request(node_state, j.start(), std::make_shared<const Job>(std::move(job)));
-}
-
 void LoadFloatTexture::operator()()
 {
-  auto r = jobs().fresh(m_seen);
+  auto& j = jobs();
+  const bool wanted = std::exchange(m_loadWanted, false) && !inputs.file.value.empty();
+  if(j.claim(this) && wanted)
+  {
+    outputs.status.value = "Loading";
+    worker.request(node_state, j.start(), inputs.file.value);
+  }
+  auto r = j.fresh(m_seen);
   if(!r)
     return;
   outputs.status.value = r->status;

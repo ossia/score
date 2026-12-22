@@ -48,21 +48,17 @@ public:
     score::gfx::FloatImage image;
     std::string status;
   };
-  struct Job
-  {
-    QString filename;
-    QByteArray bytes;
-  };
   using Jobs = CalibrationJobs<Loaded>;
 
   struct ins
   {
-    struct map_t : halp::file_port<"File", halp::mmap_file_view>
+    //! The path: the worker reads the file and closes it. A file the host keeps
+    //! open cannot be replaced on Windows by the process that writes it.
+    struct map_t : halp::file_path<
+                       "File",
+                       "Float maps (*.pfm *.png *.tif *.tiff);;Warp files (*.data *.mpcdi)">
     {
-      halp_meta(
-          extensions,
-          "Float maps (*.pfm *.png *.tif *.tiff *.exr);;Warp files (*.data *.mpcdi)");
-      static std::function<void(LoadFloatTexture&)> process(file_type data);
+      void update(LoadFloatTexture& self) { self.m_loadWanted = true; }
     } file;
   } inputs;
 
@@ -76,12 +72,12 @@ public:
 
   struct worker
   {
-    std::function<void(std::weak_ptr<Jobs>, uint64_t, std::shared_ptr<const Job>)> request;
-    static bool must_run(const std::weak_ptr<Jobs>& jobs, uint64_t, const std::shared_ptr<const Job>&)
+    std::function<void(std::weak_ptr<Jobs>, uint64_t, std::string)> request;
+    static bool must_run(const std::weak_ptr<Jobs>& jobs, uint64_t, const std::string&)
     {
       return !jobs.expired();
     }
-    static void work(std::weak_ptr<Jobs> jobs, uint64_t id, std::shared_ptr<const Job> job);
+    static void work(std::weak_ptr<Jobs> jobs, uint64_t id, std::string path);
   } worker;
 
   std::shared_ptr<Jobs> node_state;
@@ -89,6 +85,7 @@ public:
   //! A map from its file name and contents; the name only says what the
   //! contents are, and where an MPCDI archive or a valid.pfm next to it is.
   static Loaded load(const QString& filename, const QByteArray& bytes);
+  static Loaded load(const QString& path);
 
   LoadFloatTexture() = default;
   LoadFloatTexture(const LoadFloatTexture&) = delete;
@@ -99,8 +96,8 @@ public:
 
 private:
   Jobs& jobs();
-  void request(Job job);
   uint64_t m_seen{};
+  bool m_loadWanted{};
 };
 
 //! Reads a texture back and writes it as PFM (rows bottom to top; an RGBA
