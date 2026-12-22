@@ -238,6 +238,22 @@ TEST_CASE("a calibration reads only the files it lists", "[threedim][calibration
   }
 }
 
+TEST_CASE("each calibration write is a new run", "[threedim][calibration][files]")
+{
+  QTemporaryDir dir;
+  CalibrationWrite w;
+  w.base = dir.filePath("r");
+  w.maps = {{".xyz.pfm", map(4, 3, 4, 0.f)}};
+  REQUIRE(writeCalibration(w));
+  const auto first = readJsonFile(w.base + ".json")["run"].toString();
+  CHECK_FALSE(first.isEmpty());
+  w.fields["run"] = first;
+  REQUIRE(writeCalibration(w));
+  const auto second = readJsonFile(w.base + ".json")["run"].toString();
+  CHECK_FALSE(second.isEmpty());
+  CHECK(second != first);
+}
+
 TEST_CASE("the first list of a calibration holds the maps in use", "[threedim][calibration][files]")
 {
   QTemporaryDir dir;

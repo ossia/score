@@ -38,6 +38,7 @@ ProjectorBlendMaps::compute(std::vector<CalibrationFile> cals, const Settings& s
   for(std::size_t i = 0; i < cals.size(); i++)
   {
     auto& c = cals[i];
+    r.runs.push_back(c.json.value("run").toString());
     blend::Projector p;
     p.width = c.width;
     p.height = c.height;
@@ -160,6 +161,12 @@ void ProjectorBlendMaps::write(
     else
       QFile::remove(base + ".beta.pfm");
     QJsonObject o;
+    // Of the calibration that was blended, even if it was written again since.
+    QString run = i < r.runs.size() ? r.runs[i] : QString{};
+    if(run.isEmpty())
+      run = json.value("run").toString();
+    if(!run.isEmpty())
+      o["run"] = run;
     o["alphaMap"] = QFileInfo(base + ".alpha.pfm").fileName();
     if(s.blackCompensation)
       o["betaMap"] = QFileInfo(base + ".beta.pfm").fileName();

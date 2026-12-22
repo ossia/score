@@ -10,6 +10,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QUuid>
 
 #include <algorithm>
 #include <cmath>
@@ -245,6 +246,8 @@ bool writeCalibration(const CalibrationWrite& w, QString* error)
     o["height"] = w.maps.front().image.height;
   }
   o["files"] = QJsonArray::fromStringList(files);
+  // The blend maps of another run do not go with these files.
+  o["run"] = QUuid::createUuid().toString(QUuid::WithoutBraces);
   return pending.add(jsonPath, QJsonDocument(o).toJson(), error) && pending.commit(error);
 }
 

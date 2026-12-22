@@ -142,6 +142,8 @@ public:
     int channels{1};
     std::vector<std::string> alphaFiles, betaFiles;
     std::vector<std::array<float, 3>> gains;
+    //! The "run" of each calibration blended.
+    std::vector<QString> runs;
     std::vector<float> overlap;
     std::array<float, 3> whiteChroma{};
     float blackTarget{};

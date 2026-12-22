@@ -144,6 +144,8 @@ TEST_CASE("Projector Blend Maps writes alpha and beta PFMs for each calibration"
   const auto o = QJsonDocument::fromJson(f.readAll()).object();
   CHECK(o["projectorCount"].toInt() == 2);
   CHECK(o["reprojection"].toString() == "pose");
+  CHECK_FALSE(la.json["run"].toString().isEmpty());
+  CHECK(o["run"] == la.json["run"]);
 }
 
 TEST_CASE("Projector Blend Maps computes once for every renderer of its node", "[blend]")
