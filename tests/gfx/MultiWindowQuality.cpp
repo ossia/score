@@ -80,6 +80,29 @@ TEST_CASE("Cube LUT files parse as the Adobe 1.0 specification", "[gfx][calibrat
   CHECK(!score::gfx::parseCubeLut("LUT_3D_SIZE 2\nDOMAIN_MIN 1 1 1\nDOMAIN_MAX 0 0 0\n").valid());
 }
 
+TEST_CASE("a 1D Cube LUT that loses precision in its 3D table is reported", "[gfx][calibration][lut]")
+{
+  static int reports;
+  auto parse = [](double gamma) {
+    QByteArray text = "LUT_1D_SIZE 1024\n";
+    for(int i = 0; i < 1024; i++)
+    {
+      const auto v = QByteArray::number(std::pow(i / 1023., gamma), 'f', 6);
+      text += v + ' ' + v + ' ' + v + '\n';
+    }
+    reports = 0;
+    const auto previous = qInstallMessageHandler(
+        [](QtMsgType, const QMessageLogContext&, const QString& msg) {
+      reports += msg.contains(QStringLiteral("1D colour LUT"));
+    });
+    CHECK(score::gfx::parseCubeLut(text).valid());
+    qInstallMessageHandler(previous);
+    return reports;
+  };
+  CHECK(parse(1. / 1.2) == 0);
+  CHECK(parse(1. / 2.2) == 1);
+}
+
 TEST_CASE("Cube LUT files with non-finite values are refused", "[gfx][calibration][lut]")
 {
   const QByteArray entries = "0 0 0\n0 0 1\n0 1 0\n0 1 1\n1 0 0\n1 0 1\n1 1 0\n";

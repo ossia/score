@@ -2,6 +2,7 @@
 
 #include <ossia/math/safe_math.hpp>
 
+#include <QDebug>
 #include <QFile>
 #include <QList>
 
@@ -155,6 +156,25 @@ CubeLut parseCubeLut(const QByteArray& text, QString* error)
         p[1] = sample1D(cube.rgb, cube.size1D, 1, float(g) / float(n - 1));
         p[2] = sample1D(cube.rgb, cube.size1D, 2, float(b) / float(n - 1));
       }
+
+  float error1D{};
+  std::vector<float> baked(std::size_t(n) * 3);
+  for(int i = 0; i < n * 3; i++)
+    baked[i] = sample1D(cube.rgb, cube.size1D, i % 3, float(i / 3) / float(n - 1));
+  for(int i = 0; i < cube.size1D * 3; i++)
+    error1D = std::max(
+        error1D,
+        std::abs(
+            cube.rgb[i] - sample1D(baked, n, i % 3, float(i / 3) / float(cube.size1D - 1))));
+  if(error1D > 1.f / 255.f)
+    qWarning().noquote() << QStringLiteral(
+                                "The 1D colour LUT \"%1\" is applied with %2 of its %3 "
+                                "entries, up to %4 of 255 levels off: a 1D table that "
+                                "encodes for the projector belongs in the response instead")
+                                .arg(lut.title)
+                                .arg(n)
+                                .arg(cube.size1D)
+                                .arg(error1D * 255.f, 0, 'f', 1);
   return lut;
 }
 
