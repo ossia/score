@@ -397,13 +397,12 @@ MaterialExtensionsGPU packMaterialExtensions(const ossia::material_component& mc
   gpu.specular_ior_anisotropy[2] = std::cos(mc.anisotropy.rotation);
   gpu.specular_ior_anisotropy[3] = std::sin(mc.anisotropy.rotation);
 
-  // Thin-film iridescence. glTF carries min/max thickness; OpenPBR
-  // reference impl uses a single thickness (the film is nominally
-  // uniform; spatial variation would need a texture). Average the two.
+  // Thin-film iridescence. glTF: the thickness texture goes from the minimum
+  // to the maximum, and without a texture the film has the maximum.
   gpu.thin_film[0] = mc.iridescence.factor;
-  gpu.thin_film[1]
-      = (mc.iridescence.thickness_min + mc.iridescence.thickness_max) * 0.5f;
+  gpu.thin_film[1] = mc.iridescence.thickness_max;
   gpu.thin_film[2] = mc.iridescence.ior;
+  gpu.thin_film[3] = mc.iridescence.thickness_min;
 
   // Diffuse transmission (KHR_materials_diffuse_transmission)
   gpu.diffuse_transmission[0] = mc.diffuse_transmission.factor;

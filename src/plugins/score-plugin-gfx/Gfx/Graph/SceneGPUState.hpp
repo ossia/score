@@ -244,8 +244,8 @@ struct MaterialExtensionsGPU
 
   // --- Thin-film iridescence (KHR_materials_iridescence) --------------
   // x = thin_film_weight (iridescence factor),
-  // y = thin_film_thickness (glTF average of min/max),
-  // z = thin_film_ior, w = _pad
+  // y = thickness in nanometres (glTF maximum: the film without a texture),
+  // z = thin_film_ior, w = thickness where the thickness texture is 0 (nm)
   float thin_film[4]{0.f, 400.f, 1.3f, 0.f};
 
   // --- Diffuse transmission (KHR_materials_diffuse_transmission) ------
@@ -828,5 +828,6 @@ primitiveToGeometry(const ossia::mesh_primitive& prim);
 
 SCORE_PLUGIN_GFX_EXPORT
 MaterialGPU packMaterial(const ossia::material_component& mc);
+SCORE_PLUGIN_GFX_TEST_EXPORT
 MaterialExtensionsGPU packMaterialExtensions(const ossia::material_component& mc);
 }
