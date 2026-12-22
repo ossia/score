@@ -36,7 +36,13 @@
 
 namespace
 {
-constexpr int osc_port = 42197;
+//! A UDP port nothing uses at the time of the call
+quint16 freeUdpPort()
+{
+  QUdpSocket s;
+  REQUIRE(s.bind(QHostAddress::AnyIPv4, 0));
+  return s.localPort();
+}
 
 void pad4(QByteArray& b)
 {
@@ -77,7 +83,7 @@ Device::ProtocolFactory* oscFactory(const score::GUIApplicationContext& ctx)
   return nullptr;
 }
 
-Device::DeviceSettings learningDevice(Device::ProtocolFactory& fact)
+Device::DeviceSettings learningDevice(Device::ProtocolFactory& fact, quint16 osc_port)
 {
   auto settings = fact.defaultSettings();
   settings.name = "learn";
@@ -85,7 +91,7 @@ Device::DeviceSettings learningDevice(Device::ProtocolFactory& fact)
   Protocols::OSCSpecificSettings specif;
   ossia::net::udp_configuration udp;
   udp.local = ossia::net::inbound_socket_configuration{"0.0.0.0", osc_port};
-  udp.remote = ossia::net::outbound_socket_configuration{"127.0.0.1", osc_port + 1};
+  udp.remote = ossia::net::outbound_socket_configuration{"127.0.0.1", freeUdpPort()};
   specif.configuration.transport = udp;
   settings.deviceSpecificSettings = QVariant::fromValue(specif);
   return settings;
@@ -119,9 +125,10 @@ TEST_CASE("learning an OSC namespace keeps the type of each message", "[integrat
 
     auto& devplug = doc->context().plugin<Explorer::DeviceDocumentPlugin>();
 
+    const auto osc_port = freeUdpPort();
     CommandDispatcher<> disp{doc->context().commandStack};
     disp.submit(new Explorer::Command::LoadDevice{
-        devplug, Device::Node{learningDevice(*fact), nullptr}});
+        devplug, Device::Node{learningDevice(*fact, osc_port), nullptr}});
 
     auto* dev = devplug.list().findDevice("learn");
     REQUIRE(dev != nullptr);
