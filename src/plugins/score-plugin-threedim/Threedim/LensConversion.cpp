@@ -1,5 +1,6 @@
 #include "LensConversion.hpp"
 
+#include <Gfx/Calibration/Blending.hpp>
 #include <Threedim/PlaneCompletion.hpp>
 
 #include <Threedim/CalibrationFiles.hpp>
@@ -74,6 +75,12 @@ std::vector<float> convertLens(
       continue;
     }
     const auto n = to.lens.unproject(to.intrinsics, px, py);
+    if(double bx, by; !to.lens.project(to.intrinsics, n, bx, by)
+                      || !(std::hypot(bx - px, by - py) < 0.5))
+    {
+      out[i + 3] = 0.f;
+      continue;
+    }
     for(int r = 0; r < 3; r++)
       out[i + r] = float(R[r][0] * n[0] + R[r][1] * n[1] + R[r][2] * n[2]);
   }
@@ -97,45 +104,55 @@ std::vector<float> subsample(const std::vector<float>& m, int W, int H, int s, i
 LensEstimate estimateRadialDistortion(
     const std::vector<std::vector<float>>& maps, const std::vector<std::array<int, 2>>& sizes,
     const MeasuredCamera& measured, CameraLens::Model model,
-    const std::array<double, 4>& K, const std::array<float, 16>& M)
+    const std::array<double, 4>& K, const std::array<float, 16>& M,
+    const std::atomic_bool* cancel)
 {
   LensEstimate est;
   std::vector<std::vector<float>> small;
   std::vector<std::array<int, 2>> smallSize;
   for(std::size_t i = 0; i < maps.size() && i < sizes.size(); i++)
   {
+    if(sizes[i][0] <= 0 || sizes[i][1] <= 0
+       || maps[i].size() < std::size_t(sizes[i][0]) * sizes[i][1] * 4)
+      continue;
     const int s = std::max(1, std::max(sizes[i][0], sizes[i][1]) / 480);
     int w{}, h{};
     small.push_back(subsample(maps[i], sizes[i][0], sizes[i][1], s, w, h));
     smallSize.push_back({w, h});
   }
   if(small.empty())
+  {
+    est.status = "no direction map";
     return est;
+  }
+  auto cancelled = [&] { return cancel && cancel->load(std::memory_order_relaxed); };
   auto cost = [&](double k1) {
     MeasuredCamera to = measured;
     to.intrinsics = K;
     to.lens.model = model;
     to.lens.k = {};
     to.lens.k[0] = k1;
+    std::vector<double> residual(small.size(), -1.);
+    score::gfx::blend::detail::parallelFor(int(small.size()), 0, [&](int i) {
+      if(!cancelled())
+        residual[i] = planeResidual(
+            convertLens(small[i], measured, to, M), smallSize[i][0], smallSize[i][1], 6., 2);
+    });
     double sum = 0.;
     int used = 0;
-    for(std::size_t i = 0; i < small.size(); i++)
-    {
-      const auto conv = convertLens(small[i], measured, to, M);
-      if(const double r = planeResidual(conv, smallSize[i][0], smallSize[i][1], 6., 2);
-         r >= 0.)
+    for(double r : residual)
+      if(r >= 0.)
       {
         sum += r;
         used++;
       }
-    }
     return used ? sum / used : 1e9;
   };
   constexpr int scan = 10;
   constexpr double lo = -0.45, hi = 0.45, stepK = (hi - lo) / (scan - 1);
   int bestK = 0;
   double bestCost = 1e300;
-  for(int i = 0; i < scan; i++)
+  for(int i = 0; i < scan && !cancelled(); i++)
     if(const double c = cost(lo + i * stepK); c < bestCost)
     {
       bestCost = c;
@@ -145,7 +162,7 @@ LensEstimate estimateRadialDistortion(
   const double g = (std::sqrt(5.) - 1.) / 2.;
   double c = b - g * (b - a), d = a + g * (b - a);
   double fc = cost(c), fd = cost(d);
-  for(int it = 0; it < 12; it++)
+  for(int it = 0; it < 12 && !cancelled(); it++)
   {
     if(fc < fd)
     {
@@ -164,10 +181,42 @@ LensEstimate estimateRadialDistortion(
       fd = cost(d);
     }
   }
+  if(cancelled())
+  {
+    est.status = "cancelled";
+    return est;
+  }
   est.k1 = (a + b) / 2.;
   est.residual = cost(est.k1);
+  if(bestCost < est.residual)
+  {
+    est.k1 = lo + bestK * stepK;
+    est.residual = bestCost;
+  }
   est.residualAtZero = cost(0.);
-  est.ok = est.residual < 1e8;
+  // Of the pixels, a third off every plane: more is not flat surfaces.
+  constexpr double flat = 0.35;
+  if(!(est.residual < flat))
+    est.status = "the surfaces are not flat enough to tell the lens";
+  else if(est.residualAtZero < flat && est.residual > 0.8 * est.residualAtZero)
+  {
+    est.k1 = 0.;
+    est.residual = est.residualAtZero;
+    est.ok = true;
+    est.status = "no distortion found";
+  }
+  else if(est.k1 < lo + 0.02 || est.k1 > hi - 0.02)
+    est.status = "the distortion is past the range searched";
+  else
+  {
+    est.ok = true;
+    est.status = "estimated";
+  }
+  if(cancelled())
+  {
+    est.ok = false;
+    est.status = "cancelled";
+  }
   return est;
 }
 }

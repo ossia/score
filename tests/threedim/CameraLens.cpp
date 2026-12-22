@@ -9,6 +9,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
 #include <cmath>
 
 using Catch::Approx;
@@ -179,4 +180,59 @@ TEST_CASE("A measured camera round-trips and a broken one is refused", "[threedi
   f.write("{ not json");
   f.close();
   CHECK_FALSE(loadMeasuredCamera(base));
+}
+
+TEST_CASE("The lens is not estimated from curved surfaces, nor invented", "[threedim][lens]")
+{
+  const auto K = CameraLens::intrinsicsFromFov(CameraLens::Pinhole, 82., CW, CH);
+  const CameraLens pinhole{};
+  const MeasuredCamera cam{K, pinhole, CW, CH};
+  // A projector away from the camera onto a dome around both.
+  constexpr int w = 80, h = 60;
+  std::vector<float> dome(std::size_t(w) * h * 4, 0.f);
+  for(int y = 0; y < h; y++)
+    for(int x = 0; x < w; x++)
+    {
+      const Eigen::Vector3d C(0.9, 0.6, 0.);
+      const Eigen::Vector3d r
+          = Eigen::Vector3d((x - w / 2.) / 48. - 0.4, (h / 2. - y) / 48. - 0.3, -1.).normalized();
+      const double b = C.dot(r), t = -b + std::sqrt(b * b + 4. - C.squaredNorm());
+      const Eigen::Vector3d d = (C + t * r).normalized();
+      float* q = &dome[(std::size_t(y) * w + x) * 4];
+      for(int c = 0; c < 3; c++)
+        q[c] = float(d[c]);
+      q[3] = 1.f;
+    }
+  const auto e = estimateRadialDistortion({dome}, {{w, h}}, cam, CameraLens::Distorted, K, flipM);
+  INFO("k1 " << e.k1 << " residual " << e.residual << " at 0 " << e.residualAtZero);
+  CHECK_FALSE(e.ok);
+  CHECK_FALSE(e.status.empty());
+
+  const auto flat = measuredWith(pinhole, pinhole, K);
+  const auto none = estimateRadialDistortion({flat}, {{W, H}}, cam, CameraLens::Distorted, K, flipM);
+  CHECK(none.ok);
+  CHECK(std::abs(none.k1) < 0.01);
+
+  const std::atomic_bool cancel{true};
+  CHECK_FALSE(
+      estimateRadialDistortion({flat}, {{W, H}}, cam, CameraLens::Distorted, K, flipM, &cancel).ok);
+  CHECK_FALSE(estimateRadialDistortion({{1.f, 2.f}}, {{W, H}}, cam, CameraLens::Distorted, K, flipM).ok);
+}
+
+TEST_CASE("Lens conversion drops the pixels the other lens cannot reach", "[threedim][lens]")
+{
+  const auto K = CameraLens::intrinsicsFromFov(CameraLens::Pinhole, 100., CW, CH);
+  CameraLens lens;
+  lens.model = CameraLens::Distorted;
+  lens.k = {-0.25, 0., 0., 0., 0.};
+  std::vector<float> m;
+  for(double px : {CW / 2., 0.})
+  {
+    const auto d = CameraLens{}.unproject(K, px, 0.);
+    for(double c : {d[0], -d[1], -d[2], 1.})
+      m.push_back(float(c));
+  }
+  const auto out = convertLens(m, {K, {}, CW, CH}, {K, lens, CW, CH}, flipM);
+  CHECK(out[3] == 1.f);
+  CHECK(out[7] == 0.f);
 }
