@@ -45,6 +45,9 @@ public:
   //! Add a command to be redone after the others.
   void addCommand(score::Command* cmd);
 
+  //! Takes back the last command, null when there is none. It is not undone.
+  std::unique_ptr<score::Command> takeLast();
+
   //! Number of commands in this aggregate
   int count() const;
 

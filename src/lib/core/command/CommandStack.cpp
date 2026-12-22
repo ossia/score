@@ -55,17 +55,19 @@ void CommandStack::unlockHistory()
 
 bool CommandStack::canUndo() const
 {
-  return !historyLocked() && !m_undoable.empty();
+  return !historyLocked() && (m_pendingSteps > 0 || !m_undoable.empty());
 }
 
 bool CommandStack::canRedo() const
 {
-  return !historyLocked() && !m_redoable.empty();
+  return !historyLocked() && m_pendingSteps == 0 && !m_redoable.empty();
 }
 
 QString CommandStack::undoText() const
 {
-  return canUndo() ? m_undoable.top()->description() : tr("Nothing to undo");
+  if(!canUndo())
+    return tr("Nothing to undo");
+  return m_pendingSteps > 0 ? m_pendingStep : m_undoable.top()->description();
 }
 
 QString CommandStack::redoText() const
@@ -101,6 +103,19 @@ int CommandStack::currentIndex() const
 
 void CommandStack::markCurrentIndexAsSaved()
 {
+  aboutToChange();
+  m_pendingEdits = 0;
+  setSavedIndex(currentIndex());
+  saveIndexChanged(isAtSavedIndex());
+}
+
+void CommandStack::documentSaved()
+{
+  if(m_pendingSteps > 0)
+  {
+    setSavedIndex(-1);
+    return;
+  }
   // What pending edits changed is in the saved document
   m_pendingEdits = 0;
   setSavedIndex(currentIndex());
@@ -122,6 +137,31 @@ void CommandStack::endPendingEdit()
 {
   if(m_pendingEdits > 0 && --m_pendingEdits == 0)
     saveIndexChanged(isAtSavedIndex());
+}
+
+void CommandStack::beginPendingStep(const QString& description)
+{
+  m_pendingStep = description;
+  if(m_pendingSteps++ == 0)
+  {
+    enableActions();
+    undoTextChanged(canUndo() ? undoText() : QString{});
+    redoTextChanged({});
+  }
+  beginPendingEdit();
+}
+
+void CommandStack::endPendingStep()
+{
+  SCORE_ASSERT(m_pendingSteps > 0);
+  if(--m_pendingSteps == 0)
+  {
+    m_pendingStep.clear();
+    enableActions();
+    undoTextChanged(canUndo() ? undoText() : QString{});
+    redoTextChanged(canRedo() ? redoText() : QString{});
+  }
+  endPendingEdit();
 }
 
 void CommandStack::setIndexQuiet(int index)
@@ -166,13 +206,22 @@ namespace
 struct Replaying
 {
   bool& flag;
+  const bool previous;
   explicit Replaying(bool& f)
       : flag{f}
+      , previous{f}
   {
     flag = true;
   }
-  ~Replaying() { flag = false; }
+  ~Replaying() { flag = previous; }
 };
+}
+
+void CommandStack::revert(const Command& cmd)
+{
+  Replaying r{m_replaying};
+  SelectionStack::Batch b{m_ctx.selectionStack};
+  cmd.undo(m_ctx);
 }
 
 void CommandStack::undoQuiet()
