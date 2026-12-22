@@ -475,10 +475,8 @@ public:
 
   bool screenMode() const noexcept { return inputs.projection.value == ins::Screen; }
 
-  //! Screen mode with a solvable screen: the eye in front of non-degenerate
-  //! corners. Otherwise the camera falls back to Look at and FOV.
-  bool screenValid() const noexcept { return screenMode() && screenFrustum().ok; }
-
+  //! Not ok when the corners are degenerate or the eye not in front of them:
+  //! the camera then falls back to Look at and FOV.
   score::gfx::offaxis::Frustum screenFrustum() const noexcept
   {
     auto v = [](const auto& p) {

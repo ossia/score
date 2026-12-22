@@ -440,7 +440,7 @@ TEST_CASE("Camera process: a Screen camera puts the screen corners on the image 
   CHECK((ndc({-1.5f, 1.2f, 0.4f}) - QVector2D(2.f * (1.5f - 0.4f) / 3.f - 1.f, 2.f * 1.2f / 3.f - 1.f)).length() < 1e-4f);
 
   cam.inputs.eye.value = {-1.5f, 1.f, 0.f};
-  CHECK_FALSE(cam.screenValid());
+  CHECK_FALSE(cam.screenFrustum().ok);
 }
 
 TEST_CASE("frustum tangents of a FOV camera with lens shift", "[threedim][camera]")
@@ -564,7 +564,7 @@ TEST_CASE("Camera process: a Screen behind the eye falls back to Look at", "[thr
   cam.inputs.screen_pb.value = {1.f, 0.f, -1.f};
   cam.inputs.screen_pc.value = {-1.f, 2.f, -1.f};
   CHECK(cam.screenMode());
-  CHECK_FALSE(cam.screenValid());
+  CHECK_FALSE(cam.screenFrustum().ok);
 
   ossia::camera_component c;
   cam.fillProjection(c);
@@ -576,5 +576,5 @@ TEST_CASE("Camera process: a Screen behind the eye falls back to Look at", "[thr
   CHECK(sameMatrix(cam.worldTransform(), lookAt.worldTransform()));
 
   cam.inputs.eye.value = {0.f, 1.f, 2.f};
-  CHECK(cam.screenValid());
+  CHECK(cam.screenFrustum().ok);
 }
