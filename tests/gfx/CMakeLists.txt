@@ -276,6 +276,11 @@ endif()
 # produces is undefined, and the drivers that answer NaN lit them fully.
 score_add_gfx_test(soft_edge_blend SoftEdgeBlend.cpp)
 
+# The analytic albedo of the sheen lobe against the lobe integrated in a shader.
+score_add_gfx_test(sheen_albedo GfxSheenAlbedo.cpp)
+target_compile_definitions(test_gfx_sheen_albedo PRIVATE
+  SCORE_PBR_BRDF_FILE="${SCORE_ROOT_SOURCE_DIR}/src/plugins/score-plugin-threedim/shaderlib/include/score_pbr_brdf.glsl")
+
 # MRT correctness against a closed-form pattern: GfxOrientation only reads
 # attachment 0 of a shader whose ramp is constant along X, so the horizontal axis,
 # the remaining attachments and per-attachment identity are all unpinned there.

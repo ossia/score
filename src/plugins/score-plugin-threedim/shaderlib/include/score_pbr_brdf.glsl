@@ -96,15 +96,18 @@ float score_V_Neubelt(float NoV, float NoL)
   return clamp(1.0 / (4.0 * (NoL + NoV - NoL * NoV)), 0.0, 1.0);
 }
 
-// Directional albedo of the Charlie lobe. A rough analytic stand-in for the
-// sample viewer's sheen E LUT (grows with roughness, peaks at grazing). Drives
-// the albedo scaling of the layers below, 1 - max(sheenColor) * E, and the
-// image-based sheen.
+// Directional albedo of the Charlie lobe above, int D V NoL over the
+// hemisphere: a fit of the numerical integral, within 0.01 for a sheen
+// roughness from 0.07. Smooth sheen at grazing angles integrates to more than
+// 1 (the lobe is not bounded): held at 1. Drives the albedo scaling of the
+// layers below, 1 - max(sheenColor) * E, and the image-based sheen.
 float score_sheen_albedo(float NoV, float sheenRoughness)
 {
-  float r = clamp(sheenRoughness, 0.0, 1.0);
-  float c = 1.0 - NoV;
-  return clamp(r * (0.11 + 0.36 * c * c * c) + 0.035 * r * r, 0.0, 1.0);
+  float r = clamp(sheenRoughness, 0.07, 1.0);
+  vec4 k = (vec4(0.0245, -1.0061, -4.4822, -0.6222) + r * (vec4(1.9037, -2.4687, 0.9824, -4.5218)
+            + r * vec4(-6.1073, -2.2142, 2.7242, 5.3170)))
+         / (vec4(0.0557, 0.0000, 0.3070, 2.1796) + r * (1.0 + r * vec4(5.8394, 3.4429, 19.9995, 9.5021)));
+  return min(exp(k.x + NoV * (k.y + NoV * (k.z + NoV * k.w))), 1.0);
 }
 
 // ─── Older interface (deferred_lighting) ─────────────────────────────
