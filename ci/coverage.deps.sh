@@ -76,6 +76,16 @@ $SUDO apt-get install -y --no-install-recommends \
   mesa-vulkan-drivers libvulkan1 vulkan-tools
 # <<< software Vulkan (lavapipe)
 
+# >>> media stack
+# What tests/hardware/with-virtual-media.sh requires for the Media_* tests, and
+# ci/with-pipewire.sh to give them a session.
+$SUDO apt-get install -y --no-install-recommends \
+  dbus-daemon ffmpeg pipewire pipewire-bin wireplumber \
+  gstreamer1.0-tools gstreamer1.0-libav gstreamer1.0-pipewire \
+  gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+  gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly
+# <<< media stack
+
 # >>> validation audio plug-ins
 # The process sweeps (tests/nodes/{Processes,ProcessViews}.cpp) run the CLAP,
 # LV2, VST 2 and VST 3 hosts with DPF-Plugins' MaFreeverb and Kars, and LV2's

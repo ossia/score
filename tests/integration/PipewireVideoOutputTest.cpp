@@ -348,7 +348,9 @@ QString environmentGap()
   if(!QFile::exists(corpusDir() + "/isf-gradient-x.fs"))
     return "the gfx corpus is missing";
   if(!haveTool("pw-dump", {"--help"}))
-    return "no pw-dump: this needs a PipeWire session";
+    return "no pw-dump";
+  if(!haveTool("pw-cli", {"info", "0"}))
+    return "no PipeWire session answers";
   if(!haveTool("gst-launch-1.0"))
     return "no gst-launch-1.0";
 #if defined(__linux__)
