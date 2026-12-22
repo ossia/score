@@ -77,6 +77,8 @@
 // =============================================================================
 #include "IsfTestCommon.hpp"
 
+#include <Gfx/Graph/RenderedCSFNode.hpp>
+
 #include <ossia/network/value/value.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -126,6 +128,9 @@ struct LiveResult
   std::string error;
   std::string backend;
   ReadbackImage at4, at9, at2;
+  // Expressions compiled by the compute node: once settled at 4, ten frames
+  // later, and after the count changed.
+  int64_t compiled = -1, compiledStill = -1, compiledMoved = -1;
 };
 
 /// One session: build CSF -> raster -> sink, create once, then
@@ -177,10 +182,21 @@ LiveResult run_live(score::gfx::GraphicsApi be)
     p.render(kFrames);
     r.at4 = p.readback(sink);
 
+    const auto compiled = [&]() -> int64_t {
+      for(auto& [list, renderer] : p.isf(csf)->renderedNodes)
+        if(auto* node = dynamic_cast<score::gfx::RenderedCSFNode*>(renderer))
+          return int64_t(node->expressionsCompiled());
+      return -1;
+    };
+    r.compiled = compiled();
+    p.render(10);
+    r.compiledStill = compiled();
+
     // Phase B: GROW to 9 -- same session, no rebuild, just the control.
     setControl(*p.isf(csf), kCountPort, ossia::value{kCountB});
     p.render(kFrames);
     r.at9 = p.readback(sink);
+    r.compiledMoved = compiled();
 
     // Phase C: SHRINK to 2 -- strips 2..8 from phase B must vanish.
     setControl(*p.isf(csf), kCountPort, ossia::value{kCountC});
@@ -262,6 +278,11 @@ TEST_CASE(
   // An empty/short readback on a supported backend FAILS (img.valid() below),
   // never skips; a build/wiring failure fails here.
   REQUIRE(r.error.empty());
+
+  // An expression is compiled when one of its variables changes only.
+  CHECK(r.compiled > 0);
+  CHECK(r.compiledStill == r.compiled);
+  CHECK(r.compiledMoved > r.compiledStill);
 
   check_phase(r.at4, kCountA, "A initial");
   check_phase(r.at9, kCountB, "B grow");

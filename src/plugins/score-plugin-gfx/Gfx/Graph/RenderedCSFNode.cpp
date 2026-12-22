@@ -30,6 +30,7 @@
 #include <ossia/detail/algorithms.hpp>
 #include <ossia/detail/hash.hpp>
 #include <ossia/detail/hash_map.hpp>
+#include <ossia/detail/math.hpp>
 #include <ossia/math/math_expression.hpp>
 
 #include <boost/algorithm/string/replace.hpp>
@@ -1033,15 +1034,7 @@ int RenderedCSFNode::resolveCountExpression(
     }
   }
 
-  // Build expression evaluator
-  ossia::math_expression e;
-  ossia::small_pod_vector<double, 16> data;
-
   const auto& desc = n.descriptor();
-  // +1 for the var_USER constant this function registers below.
-  data.reserve(expressionSymbolReserveCount() + 1);
-
-  registerCommonExpressionVariables(e, data);
 
   // Find the $USER port for this specific geometry field
   port_indices p;
@@ -1085,28 +1078,8 @@ int RenderedCSFNode::resolveCountExpression(
     ossia::visit(p, input.data);
   }
 
-  // Register $USER value
-  if(user_port_index >= 0 && user_port_index < (int)n.input.size())
-  {
-    auto port = n.input[user_port_index];
-    if(port && port->value)
-      e.add_constant("var_USER", data.emplace_back(*(int*)port->value));
-    else
-      e.add_constant("var_USER", data.emplace_back(1));
-  }
-
-  // Evaluate expression
-  auto eval_expr = expr;
-  boost::algorithm::replace_all(eval_expr, "$", "var_");
-  e.register_symbol_table();
-  bool ok = e.set_expression(eval_expr);
-  if(ok)
-    if(const double v = e.value(); is_texture_dimension(v))
-      return int(v);
-    else
-      return 1;
-
-  qDebug() << "resolveCountExpression failed:" << e.error().c_str() << eval_expr.c_str();
+  if(const auto v = evaluateCached(expr, user_port_index))
+    return is_texture_dimension(*v) ? int(*v) : 1;
   return 0;
 }
 
@@ -1465,10 +1438,28 @@ int RenderedCSFNode::resolveDispatchExpression(const std::string& expr) const
 
 std::optional<double> RenderedCSFNode::evaluateCached(const std::string& expr) const
 {
-  return m_expressionCache.evaluate(
-      expr, expressionSymbolReserveCount(),
-      [this](auto& sink, CsfExpressionCache::Values& values) {
+  return evaluateCached(expr, -1);
+}
+
+std::optional<double>
+RenderedCSFNode::evaluateCached(const std::string& expr, int userPort) const
+{
+  const bool hasUser = ossia::valid_index(userPort, n.input);
+  double user = 1.;
+  if(hasUser)
+    if(const auto* port = n.input[userPort]; port && port->value)
+      user = *(const int*)port->value;
+
+  auto& cache = hasUser ? m_userExpressionCache[userPort] : m_expressionCache;
+  // +1 for $USER.
+  return cache.evaluate(
+      expr, expressionSymbolReserveCount() + 1,
+      [&](auto& sink, CsfExpressionCache::Values& values) {
+    if constexpr(std::is_same_v<std::decay_t<decltype(sink)>, ossia::math_expression>)
+      m_expressionsCompiled++;
     registerCommonExpressionVariables(sink, values);
+    if(hasUser)
+      sink.add_constant("var_USER", values.emplace_back(user));
   });
 }
 
