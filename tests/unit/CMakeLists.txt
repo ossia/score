@@ -3822,3 +3822,12 @@ if(TARGET score_plugin_recording)
     PLUGINS score_plugin_recording score_plugin_midi score_plugin_automation
       score_plugin_curve)
 endif()
+
+# They measure time: nothing runs beside them
+foreach(_t test_unit_step_gate_release test_unit_patternist_robustness test_unit_musical_grid
+           test_unit_timers test_unit_audio_tick_handshake)
+  if(TEST ${_t})
+    set_tests_properties(${_t} PROPERTIES RUN_SERIAL TRUE)
+    set_property(TEST ${_t} APPEND PROPERTY LABELS timing)
+  endif()
+endforeach()
