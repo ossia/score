@@ -209,6 +209,85 @@ TEST_CASE(
   CHECK(leakedObjects().load() == 0);
 }
 
+// SCENE_GEOMETRY on the geometry input: at a hit, the shader reads the
+// material and the vertices of the mesh it met, and whether it emits.
+TEST_CASE(
+    "compute ray queries: SCENE_GEOMETRY gives the material and the vertices of a hit",
+    "[gfx][csf][rt][scene][vulkan]")
+{
+  const auto backends = platform_backends();
+  if(std::find(backends.begin(), backends.end(), score::gfx::Vulkan) == backends.end())
+    SKIP("ray queries are Vulkan only, and this run is for another backend "
+         "(SCORE_TEST_API)");
+
+  const auto coloured = [](uint64_t id, float r, float g) {
+    auto m = makeMaterial(id);
+    m->base_color_factor[0] = r;
+    m->base_color_factor[1] = g;
+    m->base_color_factor[2] = 0.f;
+    return m;
+  };
+  const auto red = coloured(0xC5F3A, 1.f, 0.f);
+  const auto green = coloured(0xC5F3B, 0.f, 1.f);
+  for(float& v : green->emissive_factor)
+    v = 1.f;
+  green->emissive_strength = 1.f;
+
+  Out out;
+  watchRetireQueues();
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    const Capturing<MessageCapture> capture;
+    {
+      GfxPipeline p;
+      auto scene = std::make_unique<scene::StaticSceneNode>(makeScene(
+          {{makeMesh(quad(0.5f, 0.5f), 0xC5F31, red), {-1.f, 0.f, 0.f}},
+           {makeMesh(quad(0.25f, 0.25f), 0xC5F32, green), {1.2f, 0.f, 0.f}}},
+          {red, green}, 1));
+      const int sceneIdx = p.addNode(std::move(scene));
+      const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+      const int node = p.addCsf(fixture("syn-ray-query-scene.cs"));
+      if(sceneIdx < 0 || flat < 0 || node < 0)
+      {
+        out.err = "node build failed: " + p.error();
+        return;
+      }
+      p.wire(p.nodeSceneOut(sceneIdx, 0), p.nodeSceneIn(flat, 0));
+      p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(node, 0));
+      const int sink = p.addSink({W, H});
+      p.wire(p.imageOut(node, 0), p.sinkInput(sink));
+      if(!p.create(score::gfx::Vulkan))
+      {
+        out.skipped = p.skipped();
+        out.skipReason = p.skipReason();
+        out.err = out.skipped ? std::string{} : p.error();
+        return;
+      }
+      if(const auto why = rtUnavailable(p); !why.empty())
+      {
+        out.skipped = true;
+        out.skipReason = why;
+        return;
+      }
+      p.render(6);
+      out.img["scene"] = p.readback(sink);
+    }
+    out.validation = MessageCapture::validationMessages();
+  });
+  if(out.skipped)
+    SKIP(out.skipReason);
+  INFO("error: " << out.err);
+  REQUIRE(out.err.empty());
+
+  const auto& img = out.img.at("scene");
+  REQUIRE(img.valid());
+  check(img, -1., 0., RGBA{255, 0, 0, 255});
+  check(img, -1.3, 0.3, RGBA{255, 0, 0, 255});
+  check(img, 1.2, 0., RGBA{0, 255, 255, 255});
+  check(img, 0., 0., kMiss);
+  checkNoValidationMessage(out.validation);
+  CHECK(leakedObjects().load() == 0);
+}
+
 // The same rays under "RUN_ONCE" (a light map, a baked occlusion). The bottom
 // levels are built one per frame here, as those of a large scene are: the
 // passes run again until the structure is whole, then stop. An instance that

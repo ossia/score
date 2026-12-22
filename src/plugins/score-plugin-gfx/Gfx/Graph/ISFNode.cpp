@@ -583,6 +583,7 @@ ISFNode::ISFNode(const isf::descriptor& desc, const QString& comp)
   {
     SceneTlasRequest request;
     request.reader_stages = 0x00000800u /* COMPUTE_SHADER_BIT */;
+    request.emitters = desc.scene_emitters;
     setSceneTlasRequest(std::move(request));
   }
 

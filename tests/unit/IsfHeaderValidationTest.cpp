@@ -1031,3 +1031,76 @@ TEST_CASE("the DEFAULT of a storage buffer is its element count", "[isf][header]
   CHECK(count("\"64\"") == 1024);
   CHECK(count("true") == 1024);
 }
+
+// SCENE_GEOMETRY of a compute shader is a key of the geometry input that is
+// the scene.
+namespace
+{
+isf::parser sceneCsf(const std::string& input, const std::string& more = "")
+{
+  return isf::parser{
+      {},
+      R"(/*{ "ISFVSN": "2", "MODE": "COMPUTE_SHADER",
+  "RESOURCES": [
+    { "NAME": "scene", "TYPE": "geometry", "ATTRIBUTES": [])" + input + R"( },
+    { "NAME": "tex", "TYPE": "image", "ACCESS": "write_only", "FORMAT": "rgba8" }],
+)" + more + R"(
+  "PASSES": [ { "LOCAL_SIZE": [8, 8, 1], "EXECUTION_MODEL": { "TYPE": "2D_IMAGE", "TARGET": "tex" } } ]
+}*/
+void main() { }
+)",
+      450, isf::parser::ShaderType::CSF};
+}
+const std::string kTlas
+    = R"("AUXILIARY": [ { "NAME": "scene_tlas", "TYPE": "acceleration_structure" } ],)";
+}
+
+TEST_CASE("CSF: SCENE_GEOMETRY on a geometry input declares the scene's tables", "[isf][header][csf][scene]")
+{
+  using Catch::Matchers::ContainsSubstring;
+  const auto plain = sceneCsf("", kTlas);
+  CHECK_FALSE(plain.data().scene_geometry);
+  CHECK_THAT(plain.compute_shader(), !ContainsSubstring("RtDraw"));
+
+  const auto p = sceneCsf(R"(, "SCENE_GEOMETRY": true)", kTlas);
+  CHECK(p.data().scene_geometry);
+  CHECK_FALSE(p.data().scene_emitters);
+  CHECK_THAT(p.compute_shader(), ContainsSubstring("RtDraw isf_rq_draw_info(rayQueryEXT q)"));
+  CHECK_THAT(p.compute_shader(), !ContainsSubstring("isf_rq_material(rayQueryEXT"));
+  CHECK_THAT(p.compute_shader(), !ContainsSubstring("uint isf_hit_draw()"));
+  CHECK_THAT(p.compute_shader(), !ContainsSubstring("@PER_DRAWS_FIELD@"));
+  const auto d = p.data();
+  const auto* geo = ossia::get_if<isf::geometry_input>(&d.inputs[0].data);
+  REQUIRE(geo);
+  for(const char* name : {"scene_rt_draws", "scene_indices", "scene_vtx_normal", "per_draws"})
+    CHECK(std::any_of(geo->auxiliary.begin(), geo->auxiliary.end(), [&](const auto& a) {
+      return a.name == name && a.generated && a.access == "read_only";
+    }));
+
+  // Written back: the key, not the tables it stands for.
+  const std::string written = p.write_isf();
+  CHECK_THAT(written, ContainsSubstring("\"SCENE_GEOMETRY\": true"));
+  CHECK_THAT(written, !ContainsSubstring("\"NAME\": \"scene_rt_draws\""));
+
+  CHECK(sceneCsf(R"(, "SCENE_GEOMETRY": true, "SCENE_EMITTERS": true)", kTlas)
+            .data()
+            .scene_emitters);
+}
+
+TEST_CASE("CSF: SCENE_GEOMETRY says what is wrong", "[isf][header][csf][scene]")
+{
+  using Catch::Matchers::ContainsSubstring;
+  CHECK_THROWS_WITH(sceneCsf(R"(, "SCENE_GEOMETRY": 1)", kTlas), ContainsSubstring("true or false"));
+  CHECK_THROWS_WITH(sceneCsf(R"(, "SCENE_GEOMETRY": true)"), ContainsSubstring("scene_tlas"));
+  CHECK_THROWS_WITH(sceneCsf(R"(, "SCENE_EMITTERS": true)", kTlas), ContainsSubstring("SCENE_GEOMETRY"));
+  CHECK_THROWS_WITH(
+      sceneCsf(R"(, "SCENE_GEOMETRY": true, "AUXILIARY": [ { "NAME": "scene_indices",
+        "ACCESS": "read_only", "LAYOUT": [ { "NAME": "data", "TYPE": "uint[]" } ] } ])", kTlas),
+      ContainsSubstring("scene_indices"));
+  // At the root it does nothing, and the warning says where it goes.
+  const auto root = sceneCsf("", kTlas + R"("SCENE_GEOMETRY": true,)");
+  CHECK_FALSE(root.data().scene_geometry);
+  CHECK(std::any_of(
+      root.data().warnings.begin(), root.data().warnings.end(),
+      [](const std::string& w) { return w.find("geometry input") != std::string::npos; }));
+}
