@@ -2984,3 +2984,109 @@ TEST_CASE("Dataset drop: some rows only, in the process and the box, one step", 
     CHECK(found);
   });
 }
+
+// The drop, not only the dialog: the process counts months or years on the
+// calendar, and the box ends with its last date.
+TEST_CASE("Dataset drop: months and years on the calendar, in the process and the box", "[dataset][drop][scale]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    setDropSettings(ctx, true, false);
+    // From March: neither the months nor the years, one of them of 366
+    // days, are of the average length
+    for(auto unit : {ScaleUnit::Month, ScaleUnit::Year})
+    {
+      const bool months = unit == ScaleUnit::Month;
+      INFO((months ? "months" : "years"));
+      QByteArray csv = "time,x\n";
+      for(int k = 0; k <= 3; k++)
+        csv += (months ? QStringLiteral("2023-%1-01,%2\n").arg(k + 3, 2, 10, QChar('0')).arg(k)
+                       : QStringLiteral("%1-01-01,%2\n").arg(2023 + k).arg(k))
+                   .toUtf8();
+      const QString file = canonical(dir.path()) + (months ? "/monthly.csv" : "/yearly.csv");
+      write_file(file, csv);
+      DialogAnswer answer{[&](QWidget& w) {
+        auto* d = expectDialog<ImportDialog>(w);
+        if(!d)
+          return;
+        auto* calendar = d->findChild<QCheckBox*>("scaleCalendar");
+        auto* dataUnit = d->findChild<QComboBox*>("scaleDataUnit");
+        auto* scoreUnit = d->findChild<QComboBox*>("scaleScoreUnit");
+        if(!calendar || !dataUnit || !scoreUnit)
+        {
+          d->reject();
+          return;
+        }
+        dataUnit->setCurrentIndex(dataUnit->findData(int(unit)));
+        scoreUnit->setCurrentIndex(scoreUnit->findData(int(ScaleUnit::Second)));
+        calendar->setChecked(true);
+        d->accept();
+      }};
+      const auto res = drop(*doc, file);
+      CHECK(answer.asked);
+      REQUIRE(res.datasets == 1);
+      CHECK(res.dataset->timeScale().calendar);
+      REQUIRE(res.duration);
+      CHECK(*res.duration == TimeVal::fromMsecs(3000.));
+      REQUIRE(waitFor([&] { return ready(*res.dataset); }));
+      CHECK(res.dataset->scaledDuration() == TimeVal::fromMsecs(3000.));
+    }
+  });
+}
+
+// What is chosen against what the dialog suggested is what the process reads.
+TEST_CASE("Dataset drop: another delimiter and late rows skipped, in the table", "[dataset][drop][order]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    setDropSettings(ctx, true, false);
+    const QString file = canonical(dir.path()) + "/both.csv";
+    write_file(file, "time,a;b\n0,2;3\n2,5;6\n1,8;9\n3,1;1\n");
+    int suggested = 0;
+    DialogAnswer answer{[&](QWidget& w) {
+      auto* d = expectDialog<ImportDialog>(w);
+      if(!d)
+        return;
+      auto* delimiter = d->findChild<QComboBox*>("delimiter");
+      auto* time = d->findChild<QComboBox*>("timeColumn");
+      auto* order = d->findChild<QComboBox*>("order");
+      if(!delimiter || !time || !order)
+      {
+        d->reject();
+        return;
+      }
+      suggested = delimiter->currentData().toInt();
+      delimiter->setCurrentIndex(delimiter->findData(int(',')));
+      if(!waitFor([&] { return !d->busy() && time->findText("time") >= 0; }))
+      {
+        d->reject();
+        return;
+      }
+      time->setCurrentIndex(time->findText("time"));
+      order->setCurrentIndex(order->findData(int(RowOrder::SkipLate)));
+      waitFor([&] { return !d->busy(); });
+      d->accept();
+    }};
+    const auto res = drop(*doc, file);
+    CHECK(answer.asked);
+    CHECK(suggested == ';');
+    REQUIRE(res.datasets == 1);
+    REQUIRE(waitFor([&] { return ready(*res.dataset); }));
+    const auto& t = *res.dataset->table();
+    CHECK(res.dataset->recipe().delimiter == ',');
+    CHECK(res.dataset->recipe().order == RowOrder::SkipLate);
+    REQUIRE(t.columns.size() == 1);
+    CHECK(t.columns[0].name == "a;b");
+    CHECK(t.time == std::vector<int64_t>{0, 2'000'000'000, 3'000'000'000});
+    CHECK(t.value(0, 1) == ossia::value{std::string("5;6")});
+    CHECK(t.lateRows == 1);
+    REQUIRE(res.duration);
+    CHECK(*res.duration == TimeVal::fromMsecs(3000.));
+  });
+}
