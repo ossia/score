@@ -38,6 +38,15 @@ enum class MissingPolicy : int8_t
   Flag
 };
 
+//! Where automations made together go in the slots of their interval
+enum class AutomationSlots : int8_t
+{
+  //! Each in a slot of its own, after the slots there are
+  Each,
+  //! All in one slot, drawn over each other
+  One
+};
+
 //! An extra outlet with the whole row.
 enum class RowOutput : int8_t
 {

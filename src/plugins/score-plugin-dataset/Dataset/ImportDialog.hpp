@@ -39,7 +39,8 @@ class TimeScaleEdit;
  * times it spans and how often its rows come. "Import", what the drop
  * makes of it: the order of the rows, which of them (from a row to a
  * row), how long they last in score, the
- * interpolation, the columns, the storage; and next to them the result:
+ * interpolation, the columns, the storage, and whether it becomes a Dataset
+ * or automations; and next to them the result:
  * the duration, columns and rows imported, updated with every setting.
  *
  * How long the data lasts in score is one control: with times, the time
@@ -58,8 +59,10 @@ class TimeScaleEdit;
  * "timeUnitHint", "rows" (a RowRangeEdit), "rate", "rateResult", "scale" (a
  * TimeScaleEdit),
  * "scaleResult", "interpolation", "order", "reverseRows", "orderNote",
- * "columns", "groups", "storage", "remember", "result", "resultDuration",
- * "resultColumns", "resultRows") for the tests that answer it.
+ * "columns", "groups", "storage", "remember", "importAs" (a Segmented: Dataset,
+ * Automations), "automationSlots" (a Segmented: One each, All in one),
+ * "result", "resultDuration", "resultColumns", "resultRows") for the tests
+ * that answer it.
  *
  * Ok is enabled only when the settings shown can be imported; otherwise the
  * warning line says why (whyNotAccepted()).
@@ -94,6 +97,13 @@ public:
   Interpolation interpolation() const;
   //! The rows imported, in the order they play: the process's range.
   RowRange rowRange() const;
+  //! The drop makes an automation per numeric column, as Convert to
+  //! automations does, rather than a Dataset
+  bool importAsAutomations() const;
+  //! For a file that becomes the source of a Dataset: no automations
+  void hideImportAs();
+  //! Where those automations go in the box: a slot each, or all in one
+  AutomationSlots automationSlots() const;
   //! A file for a process that has them: its scale and interpolation shown
   //! to start with, rather than those of a new process.
   void presetProcess(const TimeScale& s, Interpolation i);
@@ -218,6 +228,8 @@ private:
   //! What the span was read for (its columns cleared) and what it is
   std::optional<Recipe> m_spanFor;
   std::optional<int64_t> m_span;
+  //! Why the rows could not be read for it; empty when they were, or not tried
+  QString m_spanError;
   //! The bytes the file would hold in memory, read with the span
   std::optional<int64_t> m_estimate;
   //! The rows and times of the recipe, read when the budget holds them:
@@ -265,6 +277,11 @@ private:
   ColumnGroups m_suggestedGroups;
   Segmented* m_storage{};
   QCheckBox* m_remember{};
+  Segmented* m_importAs{};
+  Segmented* m_slots{};
+  bool m_hideImportAs{};
+  //! Shows the settings that apply to what the drop makes
+  void updateImportAs();
   QDialogButtonBox* m_buttons{};
   WorkerReplies m_replies{this};
 };

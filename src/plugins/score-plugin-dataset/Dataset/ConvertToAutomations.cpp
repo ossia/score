@@ -9,8 +9,12 @@
 #include <Automation/AutomationModel.hpp>
 #include <Automation/Commands/InitAutomation.hpp>
 #include <Scenario/Commands/CommandAPI.hpp>
+#include <Scenario/Commands/Interval/AddLayerInNewSlot.hpp>
+#include <Scenario/Commands/Interval/Rack/Slot/AddLayerModelToSlot.hpp>
+#include <Scenario/Commands/Interval/Rack/SwapSlots.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 
+#include <score/command/Dispatchers/RuntimeDispatcher.hpp>
 #include <score/document/DocumentContext.hpp>
 
 #include <ossia/math/safe_math.hpp>
@@ -224,23 +228,23 @@ ConvertedAutomations makeAutomations(
     return res;
 
   Scenario::Command::Macro m{new ConvertToAutomationsMacro, ctx};
+  score::Dispatcher_T disp{m};
   const auto key = Metadata<ConcreteKey_k, Automation::ProcessModel>::get();
   res.created.reserve(curves.curves.size());
+  std::optional<int> shared;
   for(auto& c : curves.curves)
   {
-    // A slot each: createProcessInNewSlot puts a process without the
-    // PutInNewSlot flag, as an automation, in the first slot there is
     auto* p = m.createProcess(
         *interval, Process::ProcessData{key, c.name, {}},
         Scenario::newProcessPosition(*interval));
     if(!p)
       continue;
-    m.addLayerInNewSlot(*interval, *p);
-    auto& autom = *safe_cast<Automation::ProcessModel*>(p);
-    if(autom.duration() != curves.duration)
-      m.submit(new Process::SetDuration{autom, curves.duration, ExpandMode::Scale});
-    m.submit(new Automation::InitAutomation{
-        autom, State::AddressAccessor{}, c.min, c.max, std::move(c.segments)});
+    // Under the slots of the interval, which hold the Dataset
+    placeAutomation(*interval, *p, AutomationSlots::Each, shared, disp);
+    setupAutomation(*p, std::move(c), curves.duration, disp);
+    // From where the Dataset starts, as it plays
+    if(proc.startOffset() != TimeVal{})
+      disp.submit(new Process::SetStartOffset{*p, proc.startOffset()});
     res.created.push_back(p);
   }
   m.commit();
@@ -358,6 +362,57 @@ void convertToAutomationsOnWorker(
     return;
   }
   new Conversion{proc, ctx, std::move(done)};
+}
+
+void setupAutomation(
+    Process::ProcessModel& p, AutomationCurve c, const TimeVal& duration,
+    score::Dispatcher& disp)
+{
+  auto& autom = *safe_cast<Automation::ProcessModel*>(&p);
+  if(autom.duration() != duration)
+    disp.submit(new Process::SetDuration{autom, duration, ExpandMode::Scale});
+  disp.submit(new Automation::InitAutomation{
+      autom, State::AddressAccessor{}, c.min, c.max, std::move(c.segments)});
+}
+
+void placeAutomation(
+    const Scenario::IntervalModel& interval, const Process::ProcessModel& automation,
+    AutomationSlots slots, std::optional<int>& shared, score::Dispatcher& disp)
+{
+  const auto& rack = interval.smallView();
+  const int count = int(rack.size());
+  int slot = -1;
+  for(int i = 0; i < count && slot < 0; i++)
+    if(ossia::contains(rack[i].processes, automation.id()))
+      slot = i;
+
+  if(slots == AutomationSlots::Each)
+  {
+    // createProcessInNewSlot puts a process without the PutInNewSlot flag,
+    // as an automation, in the first slot there is: out of it, to the end
+    if(slot < 0)
+      disp.submit(new Scenario::Command::AddLayerInNewSlot{interval, automation.id()});
+    else if(rack[slot].processes.size() > 1
+            && rack[slot].frontProcess == automation.id())
+      disp.submit(new Scenario::Command::MoveLayerInNewSlot{interval, slot, count});
+    return;
+  }
+
+  if(slot >= 0)
+  {
+    if(!shared)
+      shared = slot;
+  }
+  else if(shared && *shared < count)
+  {
+    disp.submit(new Scenario::Command::AddLayerModelToSlot{
+        Scenario::SlotPath{interval, *shared}, automation});
+  }
+  else
+  {
+    disp.submit(new Scenario::Command::AddLayerInNewSlot{interval, automation.id()});
+    shared = count;
+  }
 }
 
 QString cannotConvert(const ProcessModel& proc)

@@ -11,8 +11,10 @@
 #include <Process/Drop/ProcessDropHandler.hpp>
 #include <Process/ProcessList.hpp>
 
+#include <Automation/AutomationModel.hpp>
 #include <Patternist/PatternModel.hpp>
 #include <Scenario/Application/ScenarioApplicationPlugin.hpp>
+#include <Scenario/Document/Interval/FullView/NodalIntervalView.hpp>
 #include <Scenario/Document/Interval/IntervalModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentModel.hpp>
 #include <Scenario/Document/ScenarioDocument/ScenarioDocumentPresenter.hpp>
@@ -42,11 +44,13 @@
 #include <QMainWindow>
 #include <QMimeData>
 #include <QScreen>
+#include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QUrl>
 
 #include <Dataset/ImportDialog.hpp>
+#include <Dataset/Segmented.hpp>
 #include <Dataset/Model.hpp>
 #include <Dataset/Settings/Model.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -471,5 +475,292 @@ TEST_CASE(
         settle();
       }
     }
+  });
+}
+
+// "Import as automations" in the import dialog: the drop makes an automation
+// per numeric column, as Convert to automations does, in the one box of the
+// drop, as long as the rows imported; no Dataset. One undo step. Through the
+// scenario view.
+TEST_CASE(
+    "A data file dropped as automations makes one automation per numeric column",
+    "[dataset][drop][automation][gui]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Rig rig{ctx};
+    setImportDialog(ctx, true);
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    // a = row, b = 10 + row, label text: rows a second apart, 4 s
+    const QString file = write_file(
+        dir.filePath("motion.csv"),
+        "time,a,b,label\n0,0,10,x\n1,1,11,y\n2,2,12,z\n3,3,13,w\n4,4,14,v\n");
+
+    for(const bool someRows : {false, true})
+    {
+      INFO("rows 3 to 5 only: " << someRows);
+      const auto boxes = rig.scenario->intervals.size();
+      const int before = rig.doc->commandStack().currentIndex();
+      DialogAnswer answer{[&](QWidget& w) {
+        auto* d = qobject_cast<Dataset::ImportDialog*>(&w);
+        auto* as = d ? d->findChild<Dataset::Segmented*>("importAs") : nullptr;
+        if(!as)
+        {
+          w.close();
+          return;
+        }
+        as->button(1)->click();
+        if(someRows)
+          d->findChild<QSpinBox*>("rowFrom")->setValue(3);
+        d->accept();
+      }};
+      rig.drop({file});
+      REQUIRE(answer.asked);
+
+      // One box, two automations, a and b; the text has none
+      REQUIRE(rig.scenario->intervals.size() == boxes + 1);
+      std::vector<Automation::ProcessModel*> made;
+      for(auto* p : rig.made())
+      {
+        CHECK(!qobject_cast<Dataset::ProcessModel*>(p));
+        if(auto* a = qobject_cast<Automation::ProcessModel*>(p))
+          made.push_back(a);
+      }
+      REQUIRE(made.size() == 2);
+      std::sort(made.begin(), made.end(), [](auto* x, auto* y) {
+        return x->metadata().getName() < y->metadata().getName();
+      });
+      CHECK(made[0]->metadata().getName() == "a");
+      CHECK(made[1]->metadata().getName() == "b");
+      // As long as the rows: 4 s, or 2 s for rows 3 to 5
+      const TimeVal length = TimeVal::fromMsecs(someRows ? 2000. : 4000.);
+      auto* box = qobject_cast<Scenario::IntervalModel*>(made[0]->parent());
+      REQUIRE(box);
+      CHECK(box->duration.defaultDuration() == length);
+      for(auto* a : made)
+        CHECK(a->duration() == length);
+      // A slot each, as Convert to automations makes them
+      REQUIRE(box->smallView().size() == 2);
+      for(auto& slot : box->smallView())
+        CHECK(slot.processes.size() == 1);
+      // The values at their rows: Step, each from its row
+      const auto value = [](const Automation::ProcessModel& a, double x) {
+        auto y = a.curve().valueAt(x);
+        REQUIRE(y);
+        return a.min() + *y * (a.max() - a.min());
+      };
+      const int first = someRows ? 2 : 0;
+      const int n = someRows ? 3 : 5;
+      for(int k = 0; k < n; k++)
+      {
+        const double x = double(k) / double(n - 1);
+        CHECK(std::abs(value(*made[0], x) - double(first + k)) < 1e-4);
+        CHECK(std::abs(value(*made[1], x) - double(10 + first + k)) < 1e-4);
+      }
+
+      // One step for all of it
+      auto& stack = rig.doc->commandStack();
+      CHECK(stack.currentIndex() == before + 1);
+      stack.undo();
+      CHECK(rig.scenario->intervals.size() == boxes);
+      stack.redo();
+      CHECK(rig.scenario->intervals.size() == boxes + 1);
+      int automations = 0;
+      for(auto* p : rig.made())
+        automations += bool(qobject_cast<Automation::ProcessModel*>(p));
+      CHECK(automations == int(made.size()));
+      // The next drop starts from none
+      stack.undo();
+    }
+  });
+}
+
+// Import as automations, Slots: One each (the default), as Convert to
+// automations and the recorder place them, or All in one, drawn over each
+// other. The drop places them in the box it makes, in its one undo step;
+// undo and redo give back the same slots.
+TEST_CASE(
+    "A data file dropped as automations goes in a slot each, or all in one",
+    "[dataset][drop][automation][slots][gui]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Rig rig{ctx};
+    setImportDialog(ctx, true);
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    // a = row, b = 10 + row, c = 20 - row, label text: 4 s
+    const QString file = write_file(
+        dir.filePath("motion.csv"),
+        "time,a,b,c,label\n0,0,10,20,x\n1,1,11,19,y\n2,2,12,18,z\n3,3,13,17,w\n"
+        "4,4,14,16,v\n");
+
+    for(const bool allInOne : {false, true})
+    {
+      INFO("all in one slot: " << allInOne);
+      const auto boxes = rig.scenario->intervals.size();
+      const int before = rig.doc->commandStack().currentIndex();
+      // Read in the dialog, as shown: no REQUIRE inside the drop
+      bool hiddenForDataset{}, shownForAutomations{}, eachByDefault{};
+      DialogAnswer answer{[&](QWidget& w) {
+        auto* d = qobject_cast<Dataset::ImportDialog*>(&w);
+        auto* as = d ? d->findChild<Dataset::Segmented*>("importAs") : nullptr;
+        auto* slots = d ? d->findChild<Dataset::Segmented*>("automationSlots") : nullptr;
+        if(!as || !slots)
+        {
+          w.close();
+          return;
+        }
+        hiddenForDataset = !slots->isVisible();
+        as->button(1)->click();
+        shownForAutomations = slots->isVisible();
+        eachByDefault = slots->currentIndex() == 0
+                        && d->automationSlots() == Dataset::AutomationSlots::Each;
+        if(allInOne)
+          slots->button(1)->click();
+        d->accept();
+      }};
+      rig.drop({file});
+      REQUIRE(answer.asked);
+      CHECK(hiddenForDataset);
+      CHECK(shownForAutomations);
+      CHECK(eachByDefault);
+
+      REQUIRE(rig.scenario->intervals.size() == boxes + 1);
+      std::vector<Automation::ProcessModel*> made;
+      for(auto* p : rig.made())
+        if(auto* a = qobject_cast<Automation::ProcessModel*>(p))
+          made.push_back(a);
+      REQUIRE(made.size() == 3);
+      auto* box = qobject_cast<Scenario::IntervalModel*>(made[0]->parent());
+      REQUIRE(box);
+      const auto boxId = box->id();
+      const auto nameOf = [&](const Id<Process::ProcessModel>& id) {
+        return box->processes.at(id).metadata().getName();
+      };
+
+      // The slots, and the automations in them by name
+      const auto rackOf = [](const Scenario::IntervalModel& itv) {
+        std::vector<std::pair<std::vector<Id<Process::ProcessModel>>,
+                              std::optional<Id<Process::ProcessModel>>>>
+            r;
+        for(const auto& s : itv.smallView())
+          r.emplace_back(s.processes, s.frontProcess);
+        return r;
+      };
+      const auto rack = rackOf(*box);
+      if(allInOne)
+      {
+        REQUIRE(rack.size() == 1);
+        REQUIRE(rack[0].first.size() == 3);
+        QStringList names;
+        for(const auto& id : rack[0].first)
+          names.push_back(nameOf(id));
+        CHECK(names == QStringList{"a", "b", "c"});
+      }
+      else
+      {
+        REQUIRE(rack.size() == 3);
+        QStringList names;
+        for(const auto& [procs, front] : rack)
+        {
+          REQUIRE(procs.size() == 1);
+          CHECK(front == procs.front());
+          names.push_back(nameOf(procs.front()));
+        }
+        // In the order of the columns, top to bottom
+        CHECK(names == QStringList{"a", "b", "c"});
+      }
+
+      // The curves: each value at its row, Step
+      const auto checkCurves = [&](const Scenario::IntervalModel& itv) {
+        for(auto& p : itv.processes)
+        {
+          auto* a = qobject_cast<const Automation::ProcessModel*>(&p);
+          REQUIRE(a);
+          const QString name = a->metadata().getName();
+          const auto expected = [&](int row) {
+            return name == "a" ? double(row) : name == "b" ? 10. + row : 20. - row;
+          };
+          CHECK(a->duration() == TimeVal::fromMsecs(4000.));
+          for(int row = 0; row < 5; row++)
+          {
+            auto y = a->curve().valueAt(row / 4.);
+            REQUIRE(y);
+            CHECK(std::abs(a->min() + *y * (a->max() - a->min()) - expected(row)) < 1e-4);
+          }
+        }
+      };
+      checkCurves(*box);
+
+      // One step; undone, no box; redone, the same slots
+      auto& stack = rig.doc->commandStack();
+      CHECK(stack.currentIndex() == before + 1);
+      stack.undo();
+      CHECK(rig.scenario->intervals.size() == boxes);
+      CHECK(rig.scenario->intervals.find(boxId) == rig.scenario->intervals.end());
+      stack.redo();
+      REQUIRE(rig.scenario->intervals.size() == boxes + 1);
+      REQUIRE(rig.scenario->intervals.find(boxId) != rig.scenario->intervals.end());
+      auto* again = &rig.scenario->intervals.at(boxId);
+      CHECK(again->processes.size() == 3);
+      CHECK(rackOf(*again) == rack);
+      checkCurves(*again);
+      rig.shoot(allInOne ? "asauto-slots-all-in-one" : "asauto-slots-one-each");
+      stack.undo();
+    }
+  });
+}
+
+// Cancelled, the import dialog ends the drop: the file is not read for it,
+// and the nodal view does not ask again.
+TEST_CASE("An import dialog cancelled ends the drop", "[dataset][drop][gui]")
+{
+  run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    Rig rig{ctx};
+    setImportDialog(ctx, true);
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    int asked = 0;
+    QTimer timer;
+    timer.setInterval(10);
+    QObject::connect(&timer, &QTimer::timeout, [&] {
+      if(auto* d = qobject_cast<Dataset::ImportDialog*>(QApplication::activeModalWidget());
+         d && d->ready())
+      {
+        asked++;
+        d->reject();
+      }
+    });
+    timer.start();
+
+    SECTION("in the nodal view, asked once")
+    {
+      const QString file = write_file(dir.filePath("a.csv"), "time,a\n0,1\n1,2\n");
+      auto& root = *qobject_cast<Scenario::IntervalModel*>(rig.scenario->parent());
+      Scenario::NodalIntervalView nodal{
+          Scenario::NodalIntervalView::AllItems, root, rig.pres->context().context, nullptr};
+      const auto processes = root.processes.size();
+      QMimeData mime;
+      mime.setUrls({QUrl::fromLocalFile(file)});
+      nodal.on_drop({10., 10.}, &mime);
+      CHECK(asked == 1);
+      CHECK(root.processes.size() == processes);
+    }
+#if defined(__linux__)
+    SECTION("the file is not read")
+    {
+      const QString file = write_file(dir.filePath("large.csv"), "time,a\n0,1\n1,2\n");
+      REQUIRE(QFile::resize(file, 600'000'000));
+      const auto bytesRead = [] {
+        QFile io{"/proc/self/io"};
+        REQUIRE(io.open(QIODevice::ReadOnly));
+        return io.readLine().split(':').at(1).trimmed().toLongLong();
+      };
+      const auto before = bytesRead();
+      rig.drop({file});
+      CHECK(asked == 1);
+      CHECK(bytesRead() - before < 100'000'000);
+    }
+#endif
   });
 }

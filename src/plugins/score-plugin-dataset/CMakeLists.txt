@@ -317,7 +317,8 @@ if(SCORE_TESTING AND COMMAND score_add_test)
     score_add_test(score_plugin_dataset_text_drop_test
       GUI
       SOURCES tests/TextDropTest.cpp
-      PLUGINS score_plugin_dataset score_plugin_scenario score_plugin_midi score_lib_process)
+      PLUGINS score_plugin_dataset score_plugin_scenario score_plugin_midi
+              score_plugin_automation score_lib_process)
     target_include_directories(score_plugin_dataset_text_drop_test PRIVATE
       "${SCORE_ROOT_SOURCE_DIR}/tests/fixtures")
   endif()
