@@ -444,3 +444,33 @@ TEST_CASE("isotonic regression pools the violators", "[photometric]")
   CHECK(ph::isotonic({1., 2.}, {1.}).size() == 2);
   CHECK(ph::psnr({0.}, {0., 1.}) == 0.);
 }
+
+TEST_CASE("viewer frustum covers what lies between its samples", "[offaxis][hardening]")
+{
+  namespace oa = score::gfx::offaxis;
+  const int W = 512, H = 256;
+  std::vector<float> xyz(std::size_t(W) * H * 4);
+  for(int v = 0; v < H; v++)
+    for(int u = 0; u < W; u++)
+    {
+      float* p = xyz.data() + (std::size_t(v) * W + u) * 4;
+      p[0] = float((u - W / 2) * 0.005);
+      p[1] = float((H / 2 - v) * 0.005);
+      p[2] = -2.f;
+      p[3] = 1.f;
+    }
+  float* corner = xyz.data() + (std::size_t(H - 1) * W + W - 1) * 4;
+  corner[0] = 1.6f;
+  const auto f = oa::fitViewerFrustum(xyz, W, H, oa::Vec3::Zero(), 0.01, 1.);
+  INFO(f.error);
+  REQUIRE(f.ok);
+  const Eigen::Matrix4d P = f.frustum.projection(0.1, 10.) * f.frustum.view(oa::Vec3::Zero());
+  int outside = 0;
+  for(std::size_t i = 0; i < std::size_t(W) * H; i++)
+  {
+    const oa::Vec3 X(xyz[i * 4], xyz[i * 4 + 1], xyz[i * 4 + 2]);
+    const Eigen::Vector4d c = P * X.homogeneous();
+    outside += std::abs(c.x()) > c.w() * (1. + 1e-5) || std::abs(c.y()) > c.w() * (1. + 1e-5);
+  }
+  CHECK(outside == 0);
+}

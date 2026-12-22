@@ -1,6 +1,4 @@
 #include <Gfx/Calibration/OffAxis.hpp>
-#include <ossia/math/safe_math.hpp>
-
 #include <Eigen/Dense>
 
 namespace score::gfx::offaxis
@@ -37,15 +35,17 @@ ViewerFrustum fitViewerFrustum(
     out.error = "the XYZ map does not match its size";
     return out;
   }
+  auto litPoint = [&](std::size_t i, Vec3& P) {
+    const float* p = xyz.data() + i * 4;
+    P = {p[0], p[1], p[2]};
+    return p[3] > 0.f && P.allFinite();
+  };
   std::vector<Vec3> pts;
   const int step = std::max(1, int(std::sqrt(double(W) * H / 200000.)));
   for(int v = 0; v < H; v += step)
     for(int u = 0; u < W; u += step)
-    {
-      const float* p = xyz.data() + (std::size_t(v) * W + u) * 4;
-      if(p[3] > 0.f && ossia::safe_isfinite(p[0]) && ossia::safe_isfinite(p[1]) && ossia::safe_isfinite(p[2]))
-        pts.emplace_back(p[0], p[1], p[2]);
-    }
+      if(Vec3 P; litPoint(std::size_t(v) * W + u, P))
+        pts.push_back(P);
   if(pts.size() < 3)
   {
     out.error = "fewer than 3 lit pixels";
@@ -109,8 +109,12 @@ ViewerFrustum fitViewerFrustum(
     y = f.vu.dot(dd) / z;
     return true;
   };
-  for(auto& p : pts)
+  // Every lit pixel, not the samples: these are what the picture covers.
+  for(std::size_t i = 0; i < std::size_t(W) * H; i++)
   {
+    Vec3 p;
+    if(!litPoint(i, p))
+      continue;
     double x, y;
     if(!tangents(p, x, y))
     {
