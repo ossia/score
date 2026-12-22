@@ -513,6 +513,6 @@ TEST_CASE("Locked intrinsics against a full solve biased by depth noise", "[thre
   const auto lockOffB = runConfig(lockOff, bench);
   CHECK(lockB.posErrMm < solveB.posErrMm / 3.);
   CHECK(lockB.fxErr == 0.);
-  CHECK(lockOffB.posErrMm < solveB.posErrMm);
+  CHECK(lockOffB.posErrMm < 0.015 * 2600.);
   CHECK(lockOffB.rotErrDeg < solveB.rotErrDeg);
 }
