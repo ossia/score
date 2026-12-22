@@ -7,8 +7,13 @@
 #include <QString>
 #include <QStringList>
 
+#include <Dataset/Calendar.hpp>
+#include <Dataset/PlaybackTypes.hpp>
+#include <Dataset/Table.hpp>
+
 #include <score_plugin_dataset_export.h>
 
+#include <functional>
 #include <vector>
 
 namespace score
@@ -22,6 +27,7 @@ class ProcessModel;
 namespace Dataset
 {
 class ProcessModel;
+struct Progress;
 
 //! One automation to make: a float of a numeric column, over the rows played.
 struct AutomationCurve
@@ -60,6 +66,30 @@ struct AutomationCurves
 SCORE_PLUGIN_DATASET_EXPORT
 AutomationCurves automationCurves(const ProcessModel& proc);
 
+//! What automationCurves() reads of a process: taken on the GUI thread, it
+//! is read on a worker.
+struct SCORE_PLUGIN_DATASET_EXPORT AutomationSource
+{
+  TablePtr table;
+  Calendar calendar{};
+  RowRange range;
+  Timing timing{};
+  float speed{1.f};
+  double timeScale{1.};
+  Interpolation interpolation{};
+  std::vector<int> columns;
+  TimeVal duration;
+  //! The automations made start there too
+  TimeVal startOffset;
+
+  static AutomationSource of(const ProcessModel& proc);
+  bool operator==(const AutomationSource&) const noexcept = default;
+};
+//! The automations of @p source; with @p progress, the curves made and the
+//! curves to make, and nothing once it is cancelled.
+SCORE_PLUGIN_DATASET_EXPORT
+AutomationCurves automationCurves(const AutomationSource& source, Progress* progress = nullptr);
+
 struct ConvertedAutomations
 {
   std::vector<Process::ProcessModel*> created;
@@ -73,10 +103,21 @@ struct ConvertedAutomations
 SCORE_PLUGIN_DATASET_EXPORT
 QString cannotConvert(const ProcessModel& proc);
 
-//! Makes the automations in the interval of the process, as one undo step.
+//! Makes the automations in the interval of the process, as one undo step,
+//! each in a slot of its own.
 SCORE_PLUGIN_DATASET_EXPORT
 ConvertedAutomations
 convertToAutomations(const ProcessModel& proc, const score::DocumentContext& ctx);
+
+//! The same, the curves made on a worker while the GUI goes on, with a
+//! progress dialog that can cancel it. The automations are made when the
+//! curves are, as one undo step, unless the process changed meanwhile;
+//! @p done then gets what was made, or nothing when cancelled or changed.
+//! GUI thread.
+SCORE_PLUGIN_DATASET_EXPORT
+void convertToAutomationsOnWorker(
+    ProcessModel& proc, const score::DocumentContext& ctx,
+    std::function<void(const ConvertedAutomations&)> done);
 
 //! "Convert to automations" in the menu of a Dataset process.
 class SCORE_PLUGIN_DATASET_EXPORT ConvertToAutomations final
@@ -86,6 +127,10 @@ class SCORE_PLUGIN_DATASET_EXPORT ConvertToAutomations final
 public:
   QString title() const noexcept override;
   UuidKey<Process::ProcessModel> target() const noexcept override;
+  //! The automations are made on a worker: this returns at once
   void apply(Process::ProcessModel& proc, const score::DocumentContext& ctx) override;
+
+private:
+  void report(const ConvertedAutomations& res) const;
 };
 }

@@ -18,9 +18,12 @@
 #include <core/command/CommandStack.hpp>
 #include <core/document/Document.hpp>
 
+#include <QApplication>
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QProgressDialog>
 #include <QPushButton>
+#include <QTimer>
 #include <QTemporaryDir>
 #include <QThread>
 
@@ -33,6 +36,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <score_test/App.hpp>
 #include <score_test/Document.hpp>
+#include <score_test/Events.hpp>
 #include <score_test/Project.hpp>
 
 #include <cmath>
@@ -172,12 +176,27 @@ void convertOneStep(
   auto& itv = base_interval(doc);
   auto& stack = doc.commandStack();
   const auto processes = itv.processes.size();
+  const auto slots = itv.smallView().size();
   const int before = stack.currentIndex();
 
   convert();
+  // Made on a worker when asked from the GUI: done once the command is there
+  REQUIRE(waitFor([&] { return stack.currentIndex() != before; }));
   CHECK(stack.currentIndex() == before + 1);
   CHECK(itv.processes.size() == processes + 3);
   checkAutomations(itv, duration);
+  // Each in a slot of its own, under those there were: none is stacked on
+  // another layer
+  REQUIRE(itv.smallView().size() == slots + 3);
+  for(std::size_t i = slots; i < itv.smallView().size(); i++)
+  {
+    const auto& slot = itv.smallView()[i];
+    REQUIRE(slot.processes.size() == 1);
+    CHECK(qobject_cast<Automation::ProcessModel*>(&itv.processes.at(slot.processes.front())));
+  }
+  for(std::size_t i = 0; i < slots; i++)
+    for(const auto& id : itv.smallView()[i].processes)
+      CHECK(!qobject_cast<Automation::ProcessModel*>(&itv.processes.at(id)));
 
   stack.undo();
   CHECK(itv.processes.size() == processes);
@@ -599,6 +618,102 @@ TEST_CASE("Dataset: converted automations of months on the calendar", "[dataset]
     data.setTimeScale(TimeScale{1, ScaleUnit::Month, 1, ScaleUnit::Second, false});
     const auto avg = automationCurves(data).duration;
     CHECK(std::abs(avg.impl - std::llround(366. * 86'400. / double(monthSeconds) * 705'600'000.)) <= 2);
+  });
+}
+
+TEST_CASE(
+    "Dataset: a large table converts on a worker, the GUI going on, and can be cancelled",
+    "[dataset][automation]")
+{
+  run_in_app([](const score::GUIApplicationContext& ctx) {
+    auto* doc = new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = dynamic_cast<ProcessModel*>(add_process(*doc, datasetUuid, {}));
+    REQUIRE(proc);
+    auto& data = *proc;
+    // 4 columns of 1.5 million rows: seconds of curves in a debug build
+    constexpr int64_t rows = 1'500'000;
+    {
+      TableBuilder b{4};
+      for(int c = 0; c < 4; c++)
+        b.setName(std::size_t(c), "c" + std::to_string(c));
+      b.reserve(rows);
+      for(int64_t r = 0; r < rows; r++)
+      {
+        b.time(r * 1'000'000);
+        for(int c = 0; c < 4; c++)
+          b.number(std::size_t(c), float((r * (c + 1)) % 1000), false);
+        b.endRow();
+      }
+      data.setStorage(StorageMode::Embedded);
+      data.setTable(b.finalize());
+    }
+    data.setInterpolation(Interpolation::Linear);
+    auto& itv = base_interval(*doc);
+    auto& stack = doc->commandStack();
+    auto& actions = ctx.interfaces<Process::OfflineActionList>();
+    auto* action = actions.get(ConvertToAutomations::static_concreteKey());
+    REQUIRE(action);
+
+    // The GUI thread is free while the curves are made: a timer of the event
+    // loop keeps firing, the action returns at once
+    for(const bool cancel : {true, false})
+    {
+      INFO("cancel " << cancel);
+      const int before = stack.currentIndex();
+      const auto processes = itv.processes.size();
+      int64_t longestGap = 0, ticks = 0;
+      QElapsedTimer sinceTick;
+      QTimer timer;
+      timer.setInterval(5);
+      QObject::connect(&timer, &QTimer::timeout, [&] {
+        if(sinceTick.isValid())
+          longestGap = std::max(longestGap, int64_t(sinceTick.elapsed()));
+        sinceTick.start();
+        ticks++;
+      });
+      timer.start();
+      QElapsedTimer call;
+      call.start();
+      action->apply(data, doc->context());
+      const int64_t returned = int64_t(call.elapsed());
+      CHECK(returned < 200);
+      // Shown once it takes a while, with a button to cancel
+      QProgressDialog* dialog{};
+      REQUIRE(waitFor([&] {
+        dialog = qApp->findChild<QProgressDialog*>(QStringLiteral("DatasetConverting"));
+        for(auto* w : QApplication::topLevelWidgets())
+          if(!dialog && w->objectName() == QStringLiteral("DatasetConverting"))
+            dialog = qobject_cast<QProgressDialog*>(w);
+        return dialog && dialog->isVisible();
+      }, 5000));
+      if(cancel)
+      {
+        dialog->cancel();
+        REQUIRE(waitFor([&] {
+          return !qApp->findChild<QObject*>(QStringLiteral("DatasetConverting"))
+                 && std::ranges::none_of(QApplication::topLevelWidgets(), [](QWidget* w) {
+                      return w->objectName() == QStringLiteral("DatasetConverting")
+                             && w->isVisible();
+                    });
+        }, 60000));
+        run_events_for(200);
+        CHECK(stack.currentIndex() == before);
+        CHECK(itv.processes.size() == processes);
+        continue;
+      }
+      REQUIRE(waitFor([&] { return stack.currentIndex() != before; }, 600000));
+      timer.stop();
+      std::printf(
+          "Convert 4 x %lld rows: returned in %lld ms, longest gap of the GUI %lld ms over %lld "
+          "ticks\n",
+          (long long)rows, (long long)returned, (long long)longestGap, (long long)ticks);
+      // One undo step: 4 automations, each in a slot of its own
+      CHECK(stack.currentIndex() == before + 1);
+      CHECK(itv.processes.size() == processes + 4);
+      stack.undo();
+      CHECK(itv.processes.size() == processes);
+    }
   });
 }
 
