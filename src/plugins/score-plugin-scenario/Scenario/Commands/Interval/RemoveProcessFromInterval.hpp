@@ -18,6 +18,10 @@ namespace Process
 class ProcessModel;
 }
 
+#include <QPointF>
+
+#include <optional>
+
 #include <score_plugin_scenario_export.h>
 
 namespace Scenario
@@ -46,6 +50,11 @@ private:
 
   Rack m_smallView;
   bool m_smallViewVisible{};
+  FullRack m_fullView;
+
+  // Of the canvas of the nodes, which forgets them with its last node.
+  std::optional<QPointF> m_nodalCenter;
+  double m_nodalScale{1.};
 };
 
 class RemoveProcessAndKeepLinked final : public score::AggregateCommand

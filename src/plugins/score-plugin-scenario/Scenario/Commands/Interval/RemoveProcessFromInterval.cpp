@@ -43,6 +43,9 @@ RemoveProcessFromInterval::RemoveProcessFromInterval(
 
   m_smallView = interval.smallView();
   m_smallViewVisible = interval.smallViewVisible();
+  m_fullView = interval.fullView();
+  m_nodalCenter = interval.nodalCenter();
+  m_nodalScale = interval.nodalScale();
 }
 
 void RemoveProcessFromInterval::undo(const score::DocumentContext& ctx) const
@@ -52,11 +55,32 @@ void RemoveProcessFromInterval::undo(const score::DocumentContext& ctx) const
   auto& fact = ctx.app.interfaces<Process::ProcessFactoryList>();
   auto proc = deserialize_interface(fact, s, ctx, &interval);
   SCORE_ASSERT(proc);
+
+  // Its first node back puts the canvas of the nodes at its default place.
+  // Otherwise it stays where it was moved since.
+  const bool firstNode = ossia::none_of(interval.fullView(), [](const FullSlot& slt) {
+    return slt.nodal;
+  });
   AddProcess(interval, proc);
 
   Dataflow::restoreCables(m_cables, ctx);
 
-  interval.restoreSmallView(m_smallView);
+  if(firstNode)
+  {
+    // Before the slots: a canvas made without a place of its own follows its
+    // nodes, and stores where that leads. Those made now have one.
+    if(m_nodalCenter)
+      interval.setNodalCenter(*m_nodalCenter);
+    interval.setNodalScale(m_nodalScale);
+    interval.replaceSmallView(m_smallView);
+    interval.replaceFullView(m_fullView);
+  }
+  else
+  {
+    interval.restoreSmallView(m_smallView);
+    if(interval.fullView() != m_fullView)
+      interval.replaceFullView(m_fullView);
+  }
   interval.setSmallViewVisible(m_smallViewVisible);
 }
 
@@ -84,13 +108,13 @@ void RemoveProcessFromInterval::redo(const score::DocumentContext& ctx) const
 void RemoveProcessFromInterval::serializeImpl(DataStreamInput& s) const
 {
   s << m_path << m_processId << m_serializedProcessData << m_cables << m_smallView
-    << m_smallViewVisible;
+    << m_smallViewVisible << m_fullView << m_nodalCenter << m_nodalScale;
 }
 
 void RemoveProcessFromInterval::deserializeImpl(DataStreamOutput& s)
 {
   s >> m_path >> m_processId >> m_serializedProcessData >> m_cables >> m_smallView
-      >> m_smallViewVisible;
+      >> m_smallViewVisible >> m_fullView >> m_nodalCenter >> m_nodalScale;
 }
 }
 }
