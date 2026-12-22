@@ -720,6 +720,8 @@ private:
     //! And what its values are: one channel or depth is drawn as grey, with a
     //! sampler that does not filter, into a float target if not in [0, 1]
     TextureValues values{};
+    //! The size `rt` could not be allocated at: a capture does not try again
+    QSize failedSize;
     //! What the readbacks are recorded into; completing one hands its data to
     //! the tap's readback
     std::shared_ptr<PreviewReadback> staging;

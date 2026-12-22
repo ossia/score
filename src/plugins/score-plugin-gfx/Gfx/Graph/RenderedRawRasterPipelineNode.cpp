@@ -5531,6 +5531,11 @@ bool RenderedRawRasterPipelineNode::followsRenderSize() const noexcept
   return ossia::any_of(m_storage.images, [](const auto& img) { return img.owned; });
 }
 
+bool RenderedRawRasterPipelineNode::ownTextureFollowsRenderSize(const Port&) const noexcept
+{
+  return m_hasMRT && !m_declaredOutputSize.isValid();
+}
+
 void RenderedRawRasterPipelineNode::process(int32_t port, const ossia::transform3d& v)
 {
   m_modelTransform = v;

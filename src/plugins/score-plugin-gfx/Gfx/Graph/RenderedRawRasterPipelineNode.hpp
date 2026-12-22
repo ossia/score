@@ -54,6 +54,7 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT RenderedRawRasterPipelineNode : score::gfx::
 
   QRhiGraphicsPipeline::CompareOp depthCompare() const noexcept override;
   bool followsRenderSize() const noexcept override;
+  bool ownTextureFollowsRenderSize(const Port& output) const noexcept override;
 
   void process(int32_t port, const ossia::transform3d& v) override;
 

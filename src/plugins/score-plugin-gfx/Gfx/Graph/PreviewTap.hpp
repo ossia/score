@@ -24,6 +24,15 @@ enum class CaptureProblem : uint8_t
   NotTexture2D,
   //! The backend cannot render into an RGBA32F target
   FloatUnsupported,
+  //! The producer renders at the size of the output that shows it, and none of
+  //! the patch does: the shared output of the previews has no size of interest
+  NoOwnSize,
+  //! An integer or multisampled texture, which is not sampled as floats
+  NotSampledAsFloat,
+  //! The target of the readback could not be allocated at that size
+  NoTarget,
+  //! The shared output of the previews could not be created
+  NoPreviewOutput,
 };
 
 /**

@@ -559,7 +559,8 @@ void GfxContext::updatePreviews()
         p.tap->active = false;
         leavePreviewHub(p);
         if(!renderedLive)
-          p.problem = score::gfx::CaptureProblem::NoFreeInput;
+          p.problem = m_previewHub ? score::gfx::CaptureProblem::NoFreeInput
+                                   : score::gfx::CaptureProblem::NoPreviewOutput;
       }
     }
     else if(!renderedLive && !p.hubUnreadable && joinPreviewHub(p))

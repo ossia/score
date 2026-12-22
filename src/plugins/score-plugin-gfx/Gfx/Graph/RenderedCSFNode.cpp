@@ -7293,6 +7293,24 @@ bool RenderedCSFNode::followsRenderSize() const noexcept
   return false;
 }
 
+bool RenderedCSFNode::ownTextureFollowsRenderSize(const Port& output) const noexcept
+{
+  // An image without a WIDTH or HEIGHT takes the size of the first input
+  // texture, else the render size: see getImageSize
+  if(!m_inputSamplers.empty() && m_inputSamplers[0].texture)
+    return false;
+  for(auto& [port, index] : m_outStorageImages)
+  {
+    if(port != &output || index >= std::ssize(m_storageImages))
+      continue;
+    for(const auto& input : n.descriptor().inputs)
+      if(auto* image = ossia::get_if<isf::csf_image_input>(&input.data))
+        if(QString::fromStdString(input.name) == m_storageImages[index].name)
+          return image->width_expression.empty() || image->height_expression.empty();
+  }
+  return false;
+}
+
 void RenderedCSFNode::runRenderPass(
     RenderList& renderer, QRhiCommandBuffer& commands, Edge& edge)
 {

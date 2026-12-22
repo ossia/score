@@ -1088,6 +1088,11 @@ bool SimpleRenderedISFNode::followsRenderSize() const noexcept
   return ossia::any_of(m_storage.images, [](const auto& img) { return img.owned; });
 }
 
+bool SimpleRenderedISFNode::ownTextureFollowsRenderSize(const Port&) const noexcept
+{
+  return m_hasMRT && !m_declaredOutputSize.isValid();
+}
+
 void SimpleRenderedISFNode::runRenderPass(
     RenderList& renderer, QRhiCommandBuffer& cb, Edge& edge)
 {

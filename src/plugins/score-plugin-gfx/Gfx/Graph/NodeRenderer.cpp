@@ -930,6 +930,11 @@ QRhiTexture* NodeRenderer::ownTextureForOutput(const Port& output)
   return textureForOutput(output);
 }
 
+bool NodeRenderer::ownTextureFollowsRenderSize(const Port&) const noexcept
+{
+  return false;
+}
+
 void NodeRenderer::updateInputTexture(const Port& input, QRhiTexture* tex, QRhiTexture* depthTex)
 {
 }

@@ -32,6 +32,10 @@ public:
   //! of their render target. Null while there is none, or nothing in it yet.
   virtual QRhiTexture* ownTextureForOutput(const Port& output);
 
+  //! Whether that texture has the size of the output its render list draws to,
+  //! rather than one of the node's own.
+  virtual bool ownTextureFollowsRenderSize(const Port& output) const noexcept;
+
   //! Updates the sampler texture for an input port.
   //! Called when the upstream texture may have changed (edge add, RT recreation).
   //! If the port has SamplableDepth and depthTex is non-null, the depth

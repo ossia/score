@@ -1879,6 +1879,14 @@ void RenderList::renderPreviewTaps(QRhiCommandBuffer& commands, QRhiResourceUpda
           problem = CaptureProblem::NoOwnTexture;
         else if(TextureShape::of(*src).kind != TextureKind::Texture2D)
           problem = CaptureProblem::NotTexture2D;
+        // The integer formats are the ones that do not blend
+        else if(src->sampleCount() > 1 || !formatSupportsBlending(src->format()))
+          problem = CaptureProblem::NotSampledAsFloat;
+        else if(
+            output.previewHub
+            && node->renderedNodes.find(this)->second->ownTextureFollowsRenderSize(
+                *node->output[tap->port]))
+          problem = CaptureProblem::NoOwnSize;
         else
         {
           if(!m_floatTaps)
@@ -1952,14 +1960,13 @@ void RenderList::renderPreviewTaps(QRhiCommandBuffer& commands, QRhiResourceUpda
         if(t.rt.texture && t.rt.texture->format() != format)
           t.pipeline.release();
         t.rt.release();
-        t.rt = createRenderTarget(state, format, sz, 1, false);
+        if(!tap->native || t.failedSize != sz)
+          t.rt = createRenderTarget(state, format, sz, 1, false);
+        t.failedSize = t.rt.texture ? QSize{} : sz;
         if(!t.rt.texture)
         {
           if(tap->native)
-          {
-            m_floatTaps = false;
-            tap->problem.store(CaptureProblem::FloatUnsupported, std::memory_order_relaxed);
-          }
+            tap->problem.store(CaptureProblem::NoTarget, std::memory_order_relaxed);
           continue;
         }
       }

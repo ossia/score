@@ -237,6 +237,21 @@ Frame capture(Patch& p, Gfx::TextureCapture& cap)
   return f;
 }
 
+int32_t addShader(Patch& p, const QTemporaryDir& dir, const char* name, const char* src)
+{
+  REQUIRE(dir.isValid());
+  const QString path = dir.filePath(QString::fromUtf8(name));
+  {
+    QFile f{path};
+    REQUIRE(f.open(QIODevice::WriteOnly));
+    f.write(src);
+  }
+  auto built = make_isf_node(path);
+  INFO(built.error);
+  REQUIRE(built.node);
+  return p.add(std::move(built.node));
+}
+
 //! Runs `f` in a document on each backend.
 void onEachBackend(const std::function<void(Patch&)>& f)
 {
@@ -327,12 +342,7 @@ TEST_CASE("a depth texture is captured with its values", "[gfx][capture][depth][
 {
   onEachBackend([](Patch& p) {
     QTemporaryDir dir;
-    REQUIRE(dir.isValid());
-    const QString path = dir.filePath("depth.fs");
-    {
-      QFile f{path};
-      REQUIRE(f.open(QIODevice::WriteOnly));
-      f.write(R"(/*{
+    const auto shader = addShader(p, dir, "depth.fs", R"(/*{
   "ISFVSN": "2.0",
   "INPUTS": [],
   "OUTPUTS": [
@@ -347,11 +357,6 @@ void main()
   color = vec4(1.);
 }
 )");
-    }
-    auto built = make_isf_node(path);
-    INFO(built.error);
-    REQUIRE(built.node);
-    const auto shader = p.add(std::move(built.node));
 
     // Read back on the shared output of the previews, then in the patch
     const bool live = GENERATE(false, true);
@@ -395,5 +400,71 @@ TEST_CASE(
       for(int x = 0; x < W; x++)
         worst = std::max(worst, std::abs(f.red(x, y) * 65280.f - depthSample(x, y)));
     CHECK(worst < 0.5f);
+  });
+}
+
+TEST_CASE(
+    "a capture says why it cannot read a texture", "[gfx][capture][isf][csf][gui]")
+{
+  onEachBackend([](Patch& p) {
+    using State = Gfx::TextureCapture::State;
+    QTemporaryDir dir;
+
+    SECTION("rendered at the size of an output, and shown on none")
+    {
+      const auto shader = addShader(p, dir, "unsized.fs", R"(/*{
+  "ISFVSN": "2.0",
+  "INPUTS": [],
+  "OUTPUTS": [ { "NAME": "a", "TYPE": "color" }, { "NAME": "b", "TYPE": "color" } ]
+}*/
+void main() { a = vec4(0.25, 0., 0., 1.); b = vec4(0.75, 0., 0., 1.); }
+)");
+      Gfx::TextureCapture cap{p.g, Gfx::port_index{shader, 1}};
+      cap.request();
+      p.pump(4);
+      CHECK(cap.state() == State::Unavailable);
+      CHECK(!cap.reason().isEmpty());
+      CHECK(cap.frames() == 0);
+
+      const auto sink = p.sink({64, 48});
+      p.wire({{{shader, 0}, {sink, 0}}});
+      p.pump(6);
+      CHECK(cap.state() == State::Capturing);
+      Frame f;
+      REQUIRE(cap.take(f.rgba, f.w, f.h));
+      CHECK(QSize(f.w, f.h) == QSize(64, 48));
+      CHECK(std::abs(f.red(3, 3) - 0.75f) < 0.01f);
+    }
+
+    const char* image = R"(/*{
+  "ISFVSN": "2.0",
+  "MODE": "COMPUTE_SHADER",
+  "RESOURCES": [
+    { "NAME": "img", "TYPE": "image", "ACCESS": "write_only", "FORMAT": "%1", "WIDTH": "16", "HEIGHT": "16"%2 }
+  ],
+  "PASSES": [ { "LOCAL_SIZE": [4, 4, %3], "EXECUTION_MODEL": { "TYPE": "%4_IMAGE", "TARGET": "img" } } ]
+}*/
+void main() { imageStore(img, %5(gl_GlobalInvocationID.xy%6), %7(1)); }
+)";
+    auto check = [&](const QString& src) {
+      const auto shader = addShader(p, dir, "image.cs", src.toUtf8().constData());
+      Gfx::TextureCapture cap{p.g, Gfx::port_index{shader, 0}};
+      cap.request();
+      p.pump(4);
+      CHECK(cap.state() == State::Unavailable);
+      CHECK(!cap.reason().isEmpty());
+      CHECK(cap.frames() == 0);
+    };
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
+    SECTION("integers")
+    {
+      check(QString::fromUtf8(image).arg("r32ui", "", "1", "2D", "ivec2", "", "uvec4"));
+    }
+#endif
+    SECTION("a volume")
+    {
+      check(QString::fromUtf8(image).arg(
+          "rgba8", ", \"DEPTH\": \"16\"", "4", "3D", "ivec3", "z", "vec4"));
+    }
   });
 }

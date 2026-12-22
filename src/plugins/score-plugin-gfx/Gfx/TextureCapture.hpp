@@ -28,7 +28,9 @@ textureProducer(const ossia::net::parameter_base& p);
  * is read back at its own size in RGBA32F, through the same preview path as
  * the editor's thumbnails (GfxContext::add_capture), so it works with the
  * score stopped and without a process in the document. Never resampled: when
- * that texture cannot be read, state() says so instead.
+ * that texture cannot be read, state() says so instead. A producer that renders
+ * at the size of the output showing it (a shader without a WIDTH and HEIGHT)
+ * is read at that size, and only while an output of the patch shows it.
  *
  * One readback at a time, and only when asked: request(), then take() once
  * frames() moved.

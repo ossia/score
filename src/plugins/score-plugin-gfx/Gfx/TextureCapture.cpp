@@ -14,12 +14,9 @@ namespace Gfx
 {
 std::optional<port_index> textureProducer(const ossia::net::parameter_base& p)
 {
-  if(auto* t = dynamic_cast<const simple_texture_input_parameter*>(&p))
-    if(t->node_id != score::gfx::invalid_node_index)
-      return port_index{t->node_id, 0};
-  if(auto* t = dynamic_cast<const video_texture_input_parameter*>(&p))
-    if(t->node_id != score::gfx::invalid_node_index)
-      return port_index{t->node_id, 0};
+  if(auto* t = dynamic_cast<const texture_source_parameter*>(&p))
+    if(const auto src = t->source(); src.node != score::gfx::invalid_node_index)
+      return src;
   return std::nullopt;
 }
 
@@ -74,6 +71,15 @@ QString TextureCapture::reason() const
       return QObject::tr("The texture is not a single 2D image");
     case P::FloatUnsupported:
       return QObject::tr("The graphics backend cannot render to float textures");
+    case P::NoOwnSize:
+      return QObject::tr(
+          "The producer has no size of its own: give it one, or show it on an output");
+    case P::NotSampledAsFloat:
+      return QObject::tr("Integer and multisampled textures cannot be captured");
+    case P::NoTarget:
+      return QObject::tr("The graphics device has no room for a capture of this size");
+    case P::NoPreviewOutput:
+      return QObject::tr("The output of the previews could not be created");
   }
   return {};
 }
