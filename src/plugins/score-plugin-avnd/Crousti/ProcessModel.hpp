@@ -1,10 +1,12 @@
 #pragma once
 #include <Process/GenericProcessFactory.hpp>
+#include <Process/Commands/SetControlValue.hpp>
 #include <Process/ExternalFiles.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessFactory.hpp>
 
 #include <Crousti/Concepts.hpp>
+#include <Crousti/File.hpp>
 #include <Crousti/MessageBus.hpp>
 #include <Crousti/Metadata.hpp>
 #include <Crousti/Metadatas.hpp>
@@ -114,6 +116,29 @@ inline void hideAllInlets(Process::ProcessModel& proc, bool outlets)
   if(outlets)
     for(auto& p : proc.outlets())
       p->displayHandledExplicitly = true;
+}
+
+//! Reports each path of a list (splitPathList); the list with the paths it was
+//! told to rewrite, if any.
+inline std::optional<QString>
+mapPathList(Process::ExternalFileMap& map, const QString& list)
+{
+  QStringList paths = splitPathList(list);
+  bool changed = false;
+  for(auto& p : paths)
+  {
+    Process::ExternalFileRef ref;
+    ref.path = p;
+    ref.owner = map.owner;
+    if(const QString next = map.map(std::move(ref)); !next.isEmpty())
+    {
+      p = next;
+      changed = true;
+    }
+  }
+  if(!changed)
+    return std::nullopt;
+  return joinPathList(paths);
 }
 
 template <typename Info>
@@ -249,7 +274,8 @@ public:
 
   //! A path a recorder writes to (a save path, or a field marked
   //! output_path()) is a file the process makes: reported as such, it moves
-  //! with the project but is not collected
+  //! with the project but is not collected. The files of a path_list() are
+  //! read: each is reported on its own
   void mapExternalFiles(Process::ExternalFileMap& map) override
   {
     Process::ProcessModel::mapExternalFiles(map);
@@ -261,6 +287,16 @@ public:
           for(auto* port : this->avnd_input_idx_to_model_ports(Idx))
             if(auto* ctrl = qobject_cast<Process::ControlInlet*>(port))
               map.control(*ctrl, score::FileKind::Unknown, Process::FileUsage::Output);
+        if constexpr(requires { P::path_list(); })
+          for(auto* port : this->avnd_input_idx_to_model_ports(Idx))
+            if(auto* ctrl = qobject_cast<Process::ControlInlet*>(port))
+            {
+              const auto value = ctrl->value();
+              if(auto* list = value.template target<std::string>())
+                if(auto next = mapPathList(map, QString::fromStdString(*list)))
+                  map.addCommand(new Process::SetControlValue{
+                      *ctrl, ossia::value{next->toStdString()}});
+            }
       });
     }
   }

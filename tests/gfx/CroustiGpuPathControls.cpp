@@ -100,3 +100,36 @@ TEST_CASE("a GPU node's save paths and path lists are resolved", "[gfx][avnd][pa
     CHECK(ossia::convert<std::string>(text) == "a.json");
   });
 }
+
+TEST_CASE("the files of a path list are collected with the project", "[gfx][avnd][paths]")
+{
+  run_in_gui_app([&](const score::GUIApplicationContext& app) {
+    auto* doc = new_document(app);
+    REQUIRE(doc);
+    oscr::ProcessModel<PathControls> model{
+        TimeVal::fromMsecs(1000), Id<Process::ProcessModel>{1}, doc->context(), nullptr};
+    auto* files
+        = qobject_cast<Process::ControlInlet*>(model.avnd_input_idx_to_model_ports(2)[0]);
+    REQUIRE(files);
+    files->setValue(std::string{"/a/p1.json; /a/p2.json;/a/p3.json"});
+
+    std::vector<Process::ExternalFileRef> refs;
+    Process::ExternalFileMap map{[&](const Process::ExternalFileRef& r) {
+      refs.push_back(r);
+      return QString{};
+    }};
+    model.mapExternalFiles(map);
+    REQUIRE(refs.size() == 3);
+    CHECK(refs[1].path == "/a/p2.json");
+    CHECK(refs[1].usage == Process::FileUsage::Input);
+
+    CHECK(!map.hasCommands());
+
+    Process::ExternalFileMap relocated{[](const Process::ExternalFileRef& r) {
+      return r.path == "/a/p2.json" ? QString{} : QString{"<PROJECT>:"} + r.path.mid(3);
+    }};
+    CHECK(
+        oscr::mapPathList(relocated, "/a/p1.json; /a/p2.json;/a/p3.json")
+        == QString{"<PROJECT>:p1.json\n/a/p2.json\n<PROJECT>:p3.json"});
+  });
+}
