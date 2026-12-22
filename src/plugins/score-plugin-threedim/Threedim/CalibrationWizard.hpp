@@ -81,6 +81,8 @@ private:
   void updatePlan();
   bool updateDevice(const QString& device, const Gfx::WindowSettings& ws);
   std::optional<Gfx::WindowSettings> deviceSettings(const QString& name) const;
+  //! This window hides part of a fullscreen output, whatever is on top.
+  bool coversOutput(const Gfx::WindowSettings& ws) const;
   double estimateMs(
       const CalibrationPlan& plan, const StructuredLightSession::Settings& s,
       const std::vector<float>& exposures) const;

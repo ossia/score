@@ -518,7 +518,7 @@ void CalibrationPostProcess::completePlanes(
     auto& r = m.results[i];
     if(!r.ok)
       continue;
-    auto c = completeFromPlanes(r.xyz, r.width, r.height, o.planeThresholdArcmin, 2);
+    auto c = completeFromPlanes(r.xyz, r.width, r.height, o.planeThresholdArcmin);
     if(!c.ok)
     {
       log.push_back(tr("Output %1: not completed from planes (%2)")

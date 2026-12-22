@@ -33,7 +33,9 @@ using Threedim::CalibrationWizard;
 
 namespace
 {
-void addWindows(const score::DocumentContext& doc, const QString& name, const QString& second)
+void addWindows(
+    const score::DocumentContext& doc, const QString& name, const QString& second,
+    bool fullscreen = false)
 {
   Gfx::WindowSettings ws;
   ws.mode = Gfx::WindowMode::MultiWindow;
@@ -43,6 +45,8 @@ void addWindows(const score::DocumentContext& doc, const QString& name, const QS
     Gfx::OutputMapping m;
     m.windowPosition = {20 + i * 110, 40};
     m.windowSize = {96, 64};
+    m.fullscreen = fullscreen;
+    m.screenIndex = fullscreen ? 0 : m.screenIndex;
     ws.outputs.push_back(m);
   }
   ws.outputs[1].maps.calibration = second;
@@ -176,6 +180,19 @@ TEST_CASE(
     CHECK_FALSE(w.start(true));
     CHECK(settingsOf(dctx, "Projectors B").outputs[0].maps.calibration
           == "<PROJECT>:calibration/room.json");
+
+    // The dialog would be filmed over the patterns of a fullscreen output.
+    const auto text = [&] { return w.findChild<QPlainTextEdit*>()->toPlainText(); };
+    CHECK_FALSE(w.start());
+    CHECK_FALSE(text().contains("is on the screen of a fullscreen output"));
+    addWindows(dctx, "Projectors C", {}, true);
+    pump_until([] { return false; }, 300);
+    deviceBox(w)->setCurrentText("Projectors C");
+    CHECK_FALSE(w.start());
+    CHECK_FALSE(text().contains("is on the screen of a fullscreen output"));
+    w.show();
+    CHECK_FALSE(w.start());
+    CHECK(text().contains("is on the screen of a fullscreen output"));
   });
   if(!presents)
     SKIP("no windowing system able to expose a native window");

@@ -30,8 +30,10 @@
 #include <wobjectimpl.h>
 
 #include <QAction>
+#include <QApplication>
 #include <QCryptographicHash>
 #include <QMessageBox>
+#include <QScreen>
 #include <QScrollArea>
 #include <QCheckBox>
 #include <QComboBox>
@@ -899,6 +901,18 @@ double CalibrationWizard::estimateMs(
   return estimateCaptureMs(plan, t) + estimatePostMs(plan, post) + 5000.;
 }
 
+bool CalibrationWizard::coversOutput(const Gfx::WindowSettings& ws) const
+{
+  if(!isVisible() || isMinimized())
+    return false;
+  const auto screens = qApp->screens();
+  const auto index = screens.indexOf(screen());
+  return index >= 0
+         && std::any_of(ws.outputs.begin(), ws.outputs.end(), [&](const auto& o) {
+              return o.fullscreen && o.screenIndex == index;
+            });
+}
+
 bool CalibrationWizard::start(bool recompute)
 {
   auto* ctx = context();
@@ -929,6 +943,12 @@ bool CalibrationWizard::start(bool recompute)
       log(w);
     if(!setup.plan.error.isEmpty())
       log(setup.plan.error);
+    return false;
+  }
+  if(!recompute && coversOutput(*ws))
+  {
+    log(tr("This window is on the screen of a fullscreen output, where the camera would "
+           "see it over the patterns: move it to another screen."));
     return false;
   }
   if(!recompute)
