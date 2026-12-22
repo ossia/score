@@ -2,6 +2,8 @@
 #include <Process/Dataflow/CableData.hpp>
 #include <Process/Process.hpp>
 
+#include <Dataflow/Commands/CableHelpers.hpp>
+
 #include <State/Address.hpp>
 
 #include <score/serialization/VisitorCommon.hpp>
@@ -13,6 +15,7 @@
 #include <Dataset/PlaybackTypes.hpp>
 #include <Dataset/Reader.hpp>
 #include <Dataset/Table.hpp>
+#include <Dataset/TableEdit.hpp>
 
 #include <score_plugin_dataset_export.h>
 
@@ -35,6 +38,7 @@ struct Toggle;
 
 namespace Dataset
 {
+class StreamWindow;
 /**
  * @brief A selected column: by its name, and where it was when chosen.
  *
@@ -51,14 +55,18 @@ struct ColumnRef
 //! Empty: all the columns.
 using ColumnSelection = std::vector<ColumnRef>;
 
-//! The cables and the address of an outlet, with what finds the outlet again
-//! in other ports: its name and its kind (ProcessModel::outletKind).
-struct OutletCables
+/**
+ * @brief The outlets of a process as a command saves them, to give them back
+ * exactly: in order, each one's port (name, type, cables, address), id,
+ * description and unit, and the cables of all of them.
+ */
+struct SavedOutlets
 {
-  QString name;
-  int kind{};
-  State::AddressAccessor address;
-  std::vector<std::pair<Id<Process::Cable>, Process::CableData>> cables;
+  std::vector<Dataflow::SavedPort> ports;
+  std::vector<int> ids;
+  std::vector<QString> descriptions;
+  std::vector<QString> units;
+  Dataflow::SerializedCables cables;
 };
 
 //! What @p dataNs of data last in score at @p s; at most about 13 years, the
@@ -267,12 +275,27 @@ public:
   //! GUI thread: installs a new table and rebuilds the column outlets.
   //! Outlets of columns still there keep their cables.
   void setTable(TablePtr t);
+  //! setTable(), of a table whose units are those it was read with
+  //! (tableAsRead()).
+  void setTableAsRead(TablePtr t);
+  //! The cells of the embedded table become @p c; those of the table being
+  //! read, once it is, when it is the one to embed.
+  void setCells(const CellRange& c);
 
   //! A file larger than the memory budget, played from the file: its rows
   //! are read when they play. nullptr when the table is in memory.
   const StreamPtr& stream() const noexcept { return m_stream; }
-  //! GUI thread: plays @p s, whose columns become the table's.
-  void setStream(StreamPtr s);
+  //! GUI thread: plays @p s, whose columns become the table's. @p window: a
+  //! window of @p s already filled around the first row, else one is made.
+  void setStream(StreamPtr s, std::shared_ptr<StreamWindow> window = {});
+  //! GUI thread: the window of the stream that the next execution plays
+  //! from, filling around the first row of the range since the stream was
+  //! opened or the last execution stopped; null when taken or not streamed.
+  std::shared_ptr<StreamWindow> takeWindow() const noexcept;
+  //! GUI thread: a window for the next execution, if there is none.
+  void prepareWindow() const;
+  //! The window takeWindow() would give, left in place.
+  const std::shared_ptr<StreamWindow>& preparedWindow() const noexcept { return m_window; }
   //! Execution feedback: rows of the stream not loaded when they played.
   int64_t streamMisses() const noexcept { return m_streamMisses; }
   void setStreamMisses(int64_t m);
@@ -295,15 +318,19 @@ public:
   //! A read started before is not installed. Without a file, no table.
   void reload();
 
-  //! The cables of each outlet, as the file and its settings give them now.
-  std::vector<OutletCables> outletCables() const;
-  //! When the table being read is installed, the cables of `c` that are not
-  //! there are put back on the outlet of the same name and kind, if it is
-  //! there: the undo of a change of file or settings, whose outlets come with
-  //! the read. Nothing without a read in flight.
-  void restoreCablesOnRead(std::vector<OutletCables> c);
-  //! No cables put back at the next read: another change was made since.
-  void forgetCablesToRestore() noexcept;
+  //! The outlets and their cables as they are now. Without a document, no
+  //! cables.
+  SavedOutlets saveOutlets() const;
+  /**
+   * @brief The outlets made again as @p o saved them: their ids, names,
+   * types, descriptions, units and data (cables, address).
+   *
+   * What a command undone gives back at once, also when the outlets would
+   * come with a file being read again. The cables are the command's: it
+   * removes those there before, and puts its own back after. A table being
+   * read that these outlets were not made from is not played meanwhile.
+   */
+  void restoreOutlets(const SavedOutlets& o);
 
   /**
    * @brief Changes of the outlets notified once, at its end.
@@ -453,7 +480,8 @@ private:
   void setStatus(Status s, QString error = {});
   //! outletsChanged(), now or at the end of the OutletChanges in progress
   void notifyOutlets();
-  void restorePendingCables();
+  //! An outlet of @p type, a GPU one with the gfx plug-in
+  Process::Outlet* makeOutlet(Process::PortType type, const QString& name, int id);
   void removeCablesOfPorts(const std::vector<Process::Outlet*>& ports);
   //! The indices of `s` in the table; updates those of its columns found.
   std::vector<int> resolve(ColumnSelection& s) const;
@@ -483,6 +511,9 @@ private:
 
   TablePtr m_table;
   StreamPtr m_stream;
+  //! Execution state, not the document's: what takeWindow() gives
+  mutable std::shared_ptr<StreamWindow> m_window;
+  void requestFirstRow() const;
   int64_t m_streamMisses{};
   Status m_status{Status::Empty};
   QString m_loadError;
@@ -499,7 +530,8 @@ private:
   uint64_t m_loadToken{};
   std::shared_ptr<Progress> m_progress;
 
-  std::vector<OutletCables> m_cablesToRestore;
+  //! setCells() of the table being read, in order
+  std::vector<CellRange> m_cellsToSet;
   int m_outletChanges{};
   bool m_outletsChanged{};
   //! Outlets removed within OutletChanges, deleted after it notified them

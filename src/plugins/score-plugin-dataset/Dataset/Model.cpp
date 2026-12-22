@@ -29,6 +29,7 @@
 #include <QLocale>
 #include <QPointer>
 
+#include <algorithm>
 #include <utility>
 
 #include <Dataset/Playback.hpp>
@@ -36,6 +37,7 @@
 #include <Dataset/Readers/MappedFile.hpp>
 #include <Dataset/Settings/Model.hpp>
 #include <Dataset/Stream.hpp>
+#include <Dataset/StreamWindow.hpp>
 #include <Dataset/Units.hpp>
 
 #if defined(SCORE_DATASET_GPU)
@@ -136,7 +138,10 @@ void ProcessModel::mapExternalFiles(Process::ExternalFileMap& map)
 
 bool ProcessModel::embedsTable() const noexcept
 {
-  return m_storage == StorageMode::Embedded && m_table && !m_stream;
+  // While another file is read, or when it could not be, the table there is
+  // that of the file before
+  return m_storage == StorageMode::Embedded && m_table && !m_stream && !m_progress
+         && m_status != Status::Error;
 }
 
 Process::FloatSlider& ProcessModel::speed() const noexcept
@@ -226,6 +231,7 @@ void ProcessModel::setStorage(StorageMode s)
       m_progress->cancel = true;
     m_progress.reset();
     ++m_loadToken;
+    m_cellsToSet.clear();
     setStatus(Status::Ready);
   }
 }
@@ -428,6 +434,9 @@ void ProcessModel::setRange(RowRange r)
   if(m_range == r)
     return;
   m_range = r;
+  // The rows read ahead of play are those it starts with
+  if(m_stream && m_window)
+    requestFirstRow();
   rangeChanged(r);
 }
 
@@ -556,12 +565,29 @@ void ProcessModel::setTable(TablePtr t)
     m_progress->cancel = true;
     m_progress.reset();
     ++m_loadToken;
+    m_cellsToSet.clear();
   }
   m_stream.reset();
+  m_window.reset();
   installTable(std::move(t));
 }
 
-void ProcessModel::setStream(StreamPtr s)
+void ProcessModel::setTableAsRead(TablePtr t)
+{
+  m_readUnits.clear();
+  setTable(std::move(t));
+}
+
+void ProcessModel::setCells(const CellRange& c)
+{
+  if(m_storage == StorageMode::Embedded && m_progress)
+    m_cellsToSet.push_back(c);
+  else if(m_table)
+    if(auto next = withCells(*m_table, c))
+      setTable(std::move(next));
+}
+
+void ProcessModel::setStream(StreamPtr s, std::shared_ptr<StreamWindow> window)
 {
   if(!s)
   {
@@ -591,8 +617,33 @@ void ProcessModel::setStream(StreamPtr s)
   for(auto& r : t->ragged)
     r.offsets = std::vector<uint64_t>{0};
   m_stream = std::move(s);
+  m_window = window && window->stream() == m_stream ? std::move(window) : nullptr;
   m_streamMisses = 0;
   installTable(std::move(t));
+  prepareWindow();
+}
+
+std::shared_ptr<StreamWindow> ProcessModel::takeWindow() const noexcept
+{
+  if(m_window && m_window->stream() != m_stream)
+    m_window.reset();
+  return std::exchange(m_window, nullptr);
+}
+
+void ProcessModel::prepareWindow() const
+{
+  if(!m_stream || m_window)
+    return;
+  m_window = StreamWindow::create(m_stream);
+  requestFirstRow();
+}
+
+void ProcessModel::requestFirstRow() const
+{
+  // Not yet given to an execution: this thread asks for the first row
+  StreamWindow::Request r;
+  r.row = std::clamp<int64_t>(m_range.first, 0, std::max<int64_t>(m_stream->schema.rows - 1, 0));
+  m_window->update(r);
 }
 
 void ProcessModel::setStreamMisses(int64_t m)
@@ -697,8 +748,6 @@ void ProcessModel::installTable(TablePtr t)
     selectedColumnsChanged(m_selectedColumns);
   }
   rebuildOutlets();
-  if(m_table)
-    restorePendingCables();
   tableChanged();
   if(m_table)
     setStatus(Status::Ready);
@@ -733,95 +782,122 @@ ProcessModel::OutletChanges::~OutletChanges()
     delete o;
 }
 
-std::vector<OutletCables> ProcessModel::outletCables() const
+SavedOutlets ProcessModel::saveOutlets() const
 {
-  std::vector<OutletCables> res;
-  auto* doc = documentOf(this);
-  if(!doc)
-    return res;
-  for(auto* o : m_outlets)
+  SavedOutlets o;
+  o.ports.reserve(m_outlets.size());
+  o.ids.reserve(m_outlets.size());
+  o.descriptions.reserve(m_outlets.size());
+  o.units.reserve(m_outlets.size());
+  QObjectList objs;
+  objs.reserve(m_outlets.size());
+  for(auto* port : m_outlets)
   {
-    const bool addressed = !o->address().address.device.isEmpty();
-    if(o->cables().empty() && !addressed)
-      continue;
-    auto cables = Dataflow::saveCables({o}, doc->context());
-    if(!cables.empty() || addressed)
-      res.push_back(
-          {o->name(), outletKind(o->id().val()), o->address(), std::move(cables)});
+    o.ports.push_back({port->name(), port->type(), port->saveData()});
+    o.ids.push_back(port->id().val());
+    o.descriptions.push_back(port->description());
+    const auto unit = ossia::get_pretty_unit_text(port->unit().get());
+    o.units.push_back(QString::fromUtf8(unit.data(), qsizetype(unit.size())));
+    objs.push_back(port);
   }
-  return res;
+  if(auto* doc = documentOf(this))
+    o.cables = Dataflow::saveCables(objs, doc->context());
+  return o;
 }
 
-void ProcessModel::restoreCablesOnRead(std::vector<OutletCables> c)
+void ProcessModel::restoreOutlets(const SavedOutlets& o)
 {
-  // No read started (embedded): the outlets do not change
-  if(!m_progress)
-    return;
-  // Several commands of one step can give the same cables
-  const auto pending = [&](const Id<Process::Cable>& id) {
-    for(const auto& o : m_cablesToRestore)
-      for(const auto& [other, data] : o.cables)
-        if(other == id)
-          return true;
-    return false;
+  const std::size_t n = std::min({o.ports.size(), o.ids.size(), o.descriptions.size(), o.units.size()});
+  const auto unitOf = [&](std::size_t i) {
+    return o.units[i] == QStringLiteral("none")
+               ? ossia::unit_t{}
+               : ossia::parse_pretty_unit(o.units[i].toStdString());
   };
-  for(auto& o : c)
+  bool same = m_outlets.size() == n;
+  for(std::size_t i = 0; i < n && same; i++)
+    same = m_outlets[i]->id().val() == o.ids[i] && m_outlets[i]->type() == o.ports[i].type
+           && m_outlets[i]->name() == o.ports[i].name;
+  if(same)
   {
-    std::erase_if(o.cables, [&](const auto& cable) { return pending(cable.first); });
-    const bool addressed
-        = !o.address.address.device.isEmpty()
-          && std::ranges::none_of(m_cablesToRestore, [&](const OutletCables& other) {
-              return other.name == o.name && other.kind == o.kind;
-            });
-    if(!o.cables.empty() || addressed)
-      m_cablesToRestore.push_back(std::move(o));
-  }
-}
-
-void ProcessModel::forgetCablesToRestore() noexcept
-{
-  m_cablesToRestore.clear();
-}
-
-void ProcessModel::restorePendingCables()
-{
-  if(m_cablesToRestore.empty())
-    return;
-  auto pending = std::move(m_cablesToRestore);
-  m_cablesToRestore.clear();
-  auto* doc = documentOf(this);
-  if(!doc)
-    return;
-  const auto& ctx = doc->context();
-  const auto& cables
-      = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc).cables;
-
-  Dataflow::SerializedCables restore;
-  for(auto& o : pending)
-  {
-    Process::Outlet* port{};
-    for(auto* p : m_outlets)
-      if(p->name() == o.name && outletKind(p->id().val()) == o.kind)
+    for(std::size_t i = 0; i < n; i++)
+    {
+      auto* port = m_outlets[i];
+      port->loadData(o.ports[i].data, Process::PortLoadDataFlags{});
+      port->setDescription(o.descriptions[i]);
+      if(auto u = unitOf(i); port->unit().get() != u)
       {
-        port = p;
+        port->setUnit(std::move(u));
+        notifyOutlets();
+      }
+    }
+    return;
+  }
+
+  // The table there is the other side's: its columns are not those of these
+  // outlets. Nothing plays until the file read again is there.
+  if(m_progress && m_table)
+  {
+    m_stream.reset();
+    m_window.reset();
+    m_table.reset();
+    tableChanged();
+  }
+
+  const std::size_t count = m_outlets.size();
+  std::vector<bool> taken(count);
+  std::vector<Process::Outlet*> chosen(n);
+  for(std::size_t i = 0; i < n; i++)
+    for(std::size_t j = 0; j < count; j++)
+      if(!taken[j] && m_outlets[j]->id().val() == o.ids[i]
+         && m_outlets[j]->type() == o.ports[i].type)
+      {
+        chosen[i] = m_outlets[j];
+        taken[j] = true;
         break;
       }
-    if(!port)
-      continue;
-    // An outlet made again has none
-    if(!o.address.address.device.isEmpty() && port->address().address.device.isEmpty())
-      port->setAddress(o.address);
-    for(auto& [id, data] : o.cables)
-    {
-      if(cables.find(id) != cables.end())
-        continue;
-      data.source = Path<Process::Port>{*port};
-      if(Dataflow::isValidCable(data, ctx))
-        restore.emplace_back(id, std::move(data));
-    }
+  std::vector<Process::Outlet*> removed;
+  for(std::size_t j = 0; j < count; j++)
+    if(!taken[j])
+      removed.push_back(m_outlets[j]);
+  // Out of the paths before an outlet takes their id
+  for(auto* p : removed)
+    p->setParent(nullptr);
+
+  Process::Outlets next;
+  next.reserve(n);
+  for(std::size_t i = 0; i < n; i++)
+  {
+    auto* port = chosen[i];
+    if(port)
+      port->setName(o.ports[i].name);
+    else
+      port = makeOutlet(o.ports[i].type, o.ports[i].name, o.ids[i]);
+    port->loadData(o.ports[i].data, Process::PortLoadDataFlags{});
+    port->setDescription(o.descriptions[i]);
+    port->setUnit(unitOf(i));
+    next.push_back(port);
   }
-  // After the executor has the new outlets, as a script edit does
-  (void)Dataflow::restoreCables(restore, ctx);
+  m_outlets = std::move(next);
+  notifyOutlets();
+
+  // The views of an outlet go when they are told: not before
+  if(m_outletChanges > 0)
+    m_retiredOutlets.insert(m_retiredOutlets.end(), removed.begin(), removed.end());
+  else
+    for(auto* p : removed)
+      delete p;
+}
+
+Process::Outlet*
+ProcessModel::makeOutlet(Process::PortType type, const QString& name, int id)
+{
+#if defined(SCORE_DATASET_GPU)
+  if(type == Process::PortType::Texture)
+    return new Gfx::TextureOutlet{name, Id<Process::Port>(id), this};
+  if(type == Process::PortType::Geometry)
+    return new Gfx::GeometryOutlet{name, Id<Process::Port>(id), this};
+#endif
+  return new Process::ValueOutlet{name, Id<Process::Port>(id), this};
 }
 
 void ProcessModel::setViewMode(ViewMode m)
@@ -1064,14 +1140,7 @@ void ProcessModel::rebuildOutlets()
     auto* port = chosen[i];
     if(!port)
     {
-#if defined(SCORE_DATASET_GPU)
-      if(w.type == Process::PortType::Texture)
-        port = new Gfx::TextureOutlet{w.name, Id<Process::Port>(w.id), this};
-      else if(w.type == Process::PortType::Geometry)
-        port = new Gfx::GeometryOutlet{w.name, Id<Process::Port>(w.id), this};
-      else
-#endif
-        port = new Process::ValueOutlet{w.name, Id<Process::Port>(w.id), this};
+      port = makeOutlet(w.type, w.name, w.id);
     }
     else
     {
@@ -1157,19 +1226,20 @@ void ProcessModel::reload()
 {
   // Whatever happens below, a read started before is not installed: its
   // completion may be queued already.
+  const bool tableIsOfSource = !m_progress && m_status != Status::Error;
   if(m_progress)
     m_progress->cancel = true;
   m_progress.reset();
   ++m_loadToken;
+  m_cellsToSet.clear();
 
   // Embedded: the file is read only for the first table, as when the drop of
   // a file to embed made this process.
-  if(m_storage == StorageMode::Embedded && m_table)
+  if(m_storage == StorageMode::Embedded && m_table && tableIsOfSource)
     return;
   if(m_source.isEmpty())
   {
     // As the document saved now: no file, no table
-    m_cablesToRestore.clear();
     if(m_table)
       setTable({});
     setStatus(Status::Empty);
@@ -1189,7 +1259,6 @@ void ProcessModel::reload()
     reader = readers.forPath(path);
   if(!reader)
   {
-    m_cablesToRestore.clear();
     setStatus(Status::Error, tr("Unsupported file: %1").arg(path));
     return;
   }
@@ -1203,13 +1272,15 @@ void ProcessModel::reload()
     uint64_t token{};
     std::shared_ptr<Progress> progress;
     int64_t budget{};
+    //! Where the range starts: loaded before the file is ready to play
+    int64_t firstRow{};
   };
   int64_t budget = std::numeric_limits<int64_t>::max();
   if(auto set = score::AppContext().findSettings<Settings::Model>(); set && !m_loadWhole)
     budget = set->memoryBudgetBytes();
   auto job = std::make_shared<Job>(Job{
       this, reader, path, readRecipe(m_recipe), m_loadToken, std::make_shared<Progress>(),
-      budget});
+      budget, m_range.first});
   m_progress = job->progress;
   setStatus(Status::Loading);
 
@@ -1217,6 +1288,7 @@ void ProcessModel::reload()
     QString error;
     TablePtr table;
     StreamPtr stream;
+    std::shared_ptr<StreamWindow> window;
     // Larger than the budget: indexed and played from the file, when the
     // reader can; else the user decides whether to read it whole
     int64_t tooLarge = 0;
@@ -1226,6 +1298,16 @@ void ProcessModel::reload()
       stream = job->reader->openStream(job->path, job->recipe, *job->progress, error);
       if(!stream)
         tooLarge = size;
+      else if(const int64_t rows = stream->schema.rows; rows > 0)
+      {
+        // The rows a play from the start begins with are read before the
+        // file is ready, not after the first tick that needs them
+        window = StreamWindow::create(stream);
+        const int64_t first = std::clamp<int64_t>(job->firstRow, 0, rows - 1);
+        for(int i = 0; i < 100 && !job->progress->cancelled(); i++)
+          if(waitForRow(*window, first, 100))
+            break;
+      }
     }
     if(tooLarge > 0)
     {
@@ -1253,19 +1335,27 @@ void ProcessModel::reload()
     }
     reply.post(
         [job, table = std::move(table), stream = std::move(stream),
-               error = std::move(error), tooLarge]() mutable {
+               window = std::move(window), error = std::move(error), tooLarge]() mutable {
       auto self = job->self.data();
       if(!self || self->m_loadToken != job->token || job->progress->cancelled())
         return;
       self->m_progress.reset();
       self->m_wholeFileSize = tooLarge;
+      const auto cells = std::exchange(self->m_cellsToSet, {});
+      if(stream || table)
+        self->m_readUnits.clear();
       if(stream)
-        self->setStream(std::move(stream));
+        self->setStream(std::move(stream), std::move(window));
       else if(table)
+      {
+        // Edits redone while it was read
+        for(const auto& c : cells)
+          if(auto next = withCells(*table, c))
+            table = std::move(next);
         self->setTable(std::move(table));
+      }
       else
       {
-        self->m_cablesToRestore.clear();
         self->setStatus(Status::Error, error);
       }
     });
@@ -1315,8 +1405,7 @@ void DataStreamReader::read(const Dataset::ProcessModel& p)
   m_stream << p.m_gpuOutputs;
 
   // A streamed table is not embedded: it is read from its file again
-  const bool embedded
-      = p.m_storage == Dataset::StorageMode::Embedded && p.m_table && !p.m_stream;
+  const bool embedded = p.embedsTable();
   m_stream << embedded;
   if(embedded)
     Dataset::serializeTable(*this, *p.tableAsRead());
@@ -1457,7 +1546,7 @@ void JSONReader::read(const Dataset::ProcessModel& p)
     stream.Key("GpuOutputs");
     Dataset::writeGpuOutputs(*this, p.m_gpuOutputs);
   }
-  if(p.m_storage == Dataset::StorageMode::Embedded && p.m_table && !p.m_stream)
+  if(p.embedsTable())
   {
     stream.Key("Table");
     Dataset::serializeTable(*this, *p.tableAsRead());

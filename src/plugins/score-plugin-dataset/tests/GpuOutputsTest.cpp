@@ -50,6 +50,12 @@
 #include <QToolButton>
 
 #include <Dataset/Commands/Commands.hpp>
+#include <Process/Commands/EditPort.hpp>
+#include <score_test/Events.hpp>
+
+#include <QTemporaryDir>
+
+#include "PortsSnapshot.hpp"
 #include <Dataset/Executor.hpp>
 #include <Dataset/GpuFeeder.hpp>
 #include <Dataset/GpuOutputsEditor.hpp>
@@ -536,6 +542,113 @@ TEST_CASE("Dataset GPU outlets: commands, cables, save and load", "[dataset][gpu
       CHECK(outletWithId(*back, ProcessModel::gpuOutletId(0))->cables().size() == 1);
       CHECK(outletWithId(*back, ProcessModel::gpuOutletId(1))->cables().size() == 1);
     }
+  });
+}
+
+// The GPU outputs added, renamed and removed, and a file changed under them:
+// undone, the ports (ids, names, types, addresses) and their cables at both
+// ends are as before, at once; redone, as after.
+TEST_CASE(
+    "Dataset GPU outlets: undo and redo give back the outlets and their cables exactly",
+    "[dataset][gpu][undo]")
+{
+  REQUIRE(ProcessModel::gpuAvailable());
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    const QString first = score::test::canonical(dir.path()) + "/first.csv";
+    const QString second = score::test::canonical(dir.path()) + "/second.csv";
+    score::test::write_file(
+        first, "time,x,y,z,r,g,b\n0,1,2,3,4,5,6\n1,2,3,4,5,6,7\n");
+    score::test::write_file(second, "time,x,z,r,g,b\n0,1,3,4,5,6\n1,2,4,5,6,7\n");
+
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    auto& sm = score::IDocument::get<Scenario::ScenarioDocumentModel>(*doc);
+    auto& stack = doc->commandStack();
+    auto* proc = dynamic_cast<ProcessModel*>(score::test::add_process(*doc, datasetUuid, {}));
+    auto* other = dynamic_cast<ProcessModel*>(score::test::add_process(*doc, datasetUuid, {}));
+    auto* view = score::test::add_process(*doc, bufferViewUuid, {});
+    auto* filter = score::test::add_process(*doc, geometryFilterUuid, {});
+    REQUIRE(proc);
+    REQUIRE(other);
+    REQUIRE(view);
+    REQUIRE(filter);
+    CommandDispatcher<> disp{dc.commandStack};
+    const auto settle = [&] {
+      REQUIRE(waitFor([&] {
+        return proc->status() != ProcessModel::Status::Loading
+               && other->status() != ProcessModel::Status::Loading;
+      }));
+    };
+    const auto state = [&] {
+      score::test::requireCablesListedAtBothEnds(sm, {proc, other, view, filter}, dc);
+      return score::test::portsAndCables(sm, {proc, other, view, filter}, dc);
+    };
+    const auto cable = [&](Process::Port& from, Process::Port& to) {
+      disp.submit(new Dataflow::CreateCable{
+          sm, getStrongId(sm.cables), Process::CableType::ImmediateGlutton, from, to});
+    };
+    Recipe r;
+    r.format = "csv";
+    r.timeColumn = 0;
+    for(auto* p : {proc, other})
+    {
+      disp.submit(new SetRecipe{*p, r});
+      disp.submit(new SetSource{*p, first});
+    }
+    settle();
+
+    int checked = 0;
+    const auto exact = [&](const char* what, auto&& submit) {
+      INFO(what);
+      settle();
+      const auto before = state();
+      submit();
+      settle();
+      const auto after = state();
+      CHECK(after != before);
+      for(int i = 0; i < 2; i++)
+      {
+        stack.undo();
+        CHECK(state() == before);
+        settle();
+        score::test::run_events_for(20);
+        CHECK(state() == before);
+        stack.redo();
+        settle();
+        score::test::run_events_for(20);
+        CHECK(state() == after);
+      }
+      checked++;
+    };
+
+    cable(*other->outlets().front(), proc->position());
+    cable(*outletWithId(*proc, ProcessModel::columnOutletId(1)), other->position());
+
+    GpuOutputs outs{bufferOf(0, {"x", "y", "z"})};
+    exact("a buffer", [&] { disp.submit(new SetGpuOutputs{*proc, outs, dc}); });
+    cable(*outletWithId(*proc, ProcessModel::gpuOutletId(0)), *view->inlets().front());
+    outs.push_back(pointsOf(1, true));
+    exact("a geometry", [&] { disp.submit(new SetGpuOutputs{*proc, outs, dc}); });
+    cable(*outletWithId(*proc, ProcessModel::gpuOutletId(1)), *filter->inlets().front());
+    {
+      State::AddressAccessor a;
+      a.address.device = "dev";
+      a.address.path = {"buffer"};
+      disp.submit(new Process::ChangePortAddress{
+          *outletWithId(*proc, ProcessModel::gpuOutletId(0)), a});
+    }
+    exact("another file, without y", [&] { disp.submit(new SetSource{*proc, second}); });
+    auto renamed = outs;
+    renamed[0].name = "Points";
+    exact("a buffer renamed", [&] { disp.submit(new SetGpuOutputs{*proc, renamed, dc}); });
+    exact("the buffer removed", [&] {
+      disp.submit(new SetGpuOutputs{*proc, GpuOutputs{renamed[1]}, dc});
+    });
+    exact("none", [&] { disp.submit(new SetGpuOutputs{*proc, GpuOutputs{}, dc}); });
+    CHECK(checked == 6);
   });
 }
 
