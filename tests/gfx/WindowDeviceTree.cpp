@@ -778,6 +778,31 @@ TEST_CASE("A calibration fills only the slots its last run wrote", "[gfx][window
   CHECK(m.response == base + ".response.json");
   CHECK(m.compensation.isEmpty());
 
+  // Runs with an id: the content tells, whatever a copy did to the times.
+  write(base + ".json", R"({"files":["room.response.json"],"run":"b"})");
+  write(
+      base + ".blend.json",
+      R"({"alphaMap":"room.alpha.pfm","betaMap":"room.beta.pfm","run":"b"})");
+  setTime(base + ".json", t0.addSecs(40));
+  setTime(base + ".blend.json", t0.addSecs(30));
+  CHECK(refreshCalibration(m));
+  CHECK(m.alpha == base + ".alpha.pfm");
+  CHECK(m.beta == base + ".beta.pfm");
+
+  write(base + ".json", R"({"files":["room.response.json"],"run":"c"})");
+  setTime(base + ".json", t0);
+  static QStringList log;
+  log.clear();
+  const auto previous = qInstallMessageHandler(
+      [](QtMsgType, const QMessageLogContext&, const QString& msg) { log.push_back(msg); });
+  const bool dropped = refreshCalibration(m);
+  qInstallMessageHandler(previous);
+  CHECK(dropped);
+  CHECK(m.alpha.isEmpty());
+  CHECK(m.beta.isEmpty());
+  CHECK(log.filter("room.alpha.pfm").size() == 1);
+  CHECK(log.filter("room.beta.pfm").size() == 1);
+
   // A calibration that lists nothing takes what it finds.
   write(base + ".json", "{}");
   CHECK(refreshCalibration(m));

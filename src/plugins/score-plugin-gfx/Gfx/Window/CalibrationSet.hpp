@@ -5,6 +5,7 @@
 #include <score/tools/ProjectFiles.hpp>
 
 #include <QDateTime>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -98,8 +99,9 @@ inline QString calibrationSetBase(const QString& path)
 }
 
 //! The file names the last run of the calibration `base` wrote: the "files" of
-//! name.json, and the alphaMap / betaMap of a name.blend.json at least as
-//! recent. Empty when name.json lists nothing: then any file on disk counts.
+//! name.json, and the alphaMap / betaMap of a name.blend.json with the same
+//! "run" id (at least as recent, for a name.json without one). Empty when
+//! name.json lists nothing: then any file on disk counts.
 inline std::optional<QStringList> calibrationListing(const QString& base)
 {
   if(base.isEmpty())
@@ -114,15 +116,17 @@ inline std::optional<QStringList> calibrationListing(const QString& base)
   QStringList out;
   for(const auto& v : files.toArray())
     out.push_back(v.toString());
-  const QFileInfo json{base + QStringLiteral(".json")};
-  const QFileInfo blend{base + QStringLiteral(".blend.json")};
-  if(QFile b{blend.filePath()};
-     blend.lastModified() >= json.lastModified() && b.open(QIODevice::ReadOnly))
+  if(QFile b{base + QStringLiteral(".blend.json")}; b.open(QIODevice::ReadOnly))
   {
     const auto bo = QJsonDocument::fromJson(b.readAll()).object();
-    for(const char* k : {"alphaMap", "betaMap"})
-      if(const auto v = bo.value(QLatin1String(k)).toString(); !v.isEmpty())
-        out.push_back(v);
+    const auto run = o.value(QStringLiteral("run")).toString();
+    const bool same = run.isEmpty()
+                          ? QFileInfo{b}.lastModified() >= QFileInfo{f}.lastModified()
+                          : bo.value(QStringLiteral("run")).toString() == run;
+    if(same)
+      for(const char* k : {"alphaMap", "betaMap"})
+        if(const auto v = bo.value(QLatin1String(k)).toString(); !v.isEmpty())
+          out.push_back(v);
   }
   return out;
 }
@@ -141,6 +145,19 @@ inline QString findCalibrationFile(
       return f.filePath();
     }
   return {};
+}
+
+//! Logs why a slot does not take the file it had, or could have had.
+inline void warnCalibrationFile(const QString& file, const QString& base)
+{
+  if(QFileInfo{file}.isFile())
+    qWarning().noquote() << QStringLiteral(
+                                "Calibration %1: ignoring %2, which its last run did not "
+                                "write (it is not listed)")
+                                .arg(base, file);
+  else
+    qWarning().noquote()
+        << QStringLiteral("Calibration %1: cannot find %2").arg(base, file);
 }
 
 inline bool isCalibrationFileOf(
@@ -188,8 +205,11 @@ inline int applyCalibration(OutputMaps& m, const QString& path)
     {
       v = f;
       n++;
+      continue;
     }
-    else if(isCalibrationFileOf(v, oldBase, slot))
+    if(const QString ignored = findCalibrationFile(base, slot); !ignored.isEmpty())
+      warnCalibrationFile(ignored, base);
+    if(isCalibrationFileOf(v, oldBase, slot))
       v.clear();
   }
   return n;
@@ -214,6 +234,8 @@ inline bool refreshCalibration(OutputMaps& m)
     const QString f = findCalibrationFile(base, slot, listing);
     if(f != v)
     {
+      if(f.isEmpty())
+        warnCalibrationFile(v, base);
       v = f;
       changed = true;
     }
