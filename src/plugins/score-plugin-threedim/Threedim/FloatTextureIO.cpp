@@ -61,7 +61,7 @@ LoadFloatTexture::load(const QString& filename, const QByteArray& bytes)
 void LoadFloatTexture::worker::work(
     std::weak_ptr<Jobs> jobs, uint64_t id, std::shared_ptr<const Job> job)
 {
-  auto res = load(job->filename, job->bytes);
+  auto res = calibrationJobResult([&] { return load(job->filename, job->bytes); });
   if(auto j = jobs.lock())
     j->finish(id, std::move(res));
 }
@@ -200,7 +200,7 @@ SaveFloatTexture::Result SaveFloatTexture::write(const Job& job)
 void SaveFloatTexture::worker::work(
     std::weak_ptr<Jobs> jobs, uint64_t id, std::shared_ptr<const Job> job)
 {
-  auto res = write(*job);
+  auto res = calibrationJobResult([&] { return write(*job); });
   if(auto j = jobs.lock())
     j->finish(id, std::move(res));
 }

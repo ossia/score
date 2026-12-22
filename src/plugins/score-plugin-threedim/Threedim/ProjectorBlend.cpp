@@ -251,7 +251,7 @@ ProjectorBlendMaps::Result ProjectorBlendMaps::run(const Job& job)
 void ProjectorBlendMaps::worker::work(
     std::weak_ptr<Jobs> jobs, uint64_t id, std::shared_ptr<const Job> job)
 {
-  auto r = run(*job);
+  auto r = calibrationJobResult([&] { return run(*job); });
   if(auto j = jobs.lock())
     j->finish(id, std::move(r));
 }

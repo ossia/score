@@ -109,15 +109,17 @@ void ProjectorViewerFrustum::worker::work(
   auto s = state.lock();
   if(!s)
     return;
-  Result r;
-  if(!job->file.isEmpty())
-  {
-    const auto c = s->cache.get(job->file);
-    r = c->ok() ? solve(c->xyz, c->width, c->height, job->settings)
-                : Result{.status = "Failed: " + c->error.toStdString()};
-  }
-  else if(job->xyz)
-    r = solve(*job->xyz, job->width, job->height, job->settings);
+  auto r = calibrationJobResult([&]() -> Result {
+    if(!job->file.isEmpty())
+    {
+      const auto c = s->cache.get(job->file);
+      return c->ok() ? solve(c->xyz, c->width, c->height, job->settings)
+                     : Result{.status = "Failed: " + c->error.toStdString()};
+    }
+    if(job->xyz)
+      return solve(*job->xyz, job->width, job->height, job->settings);
+    return {};
+  });
   s->jobs.finish(id, std::move(r));
 }
 

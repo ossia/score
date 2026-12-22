@@ -312,35 +312,38 @@ void ManualProjectorCalibration::worker::work(
     if constexpr(std::is_same_v<J, SolveJob>)
     {
       Solved r;
-      r.solution = solve(j.pairs, j.settings);
+      r.solution = calibrationJobResult([&] { return solve(j.pairs, j.settings); });
       r.width = j.settings.width;
       r.height = j.settings.height;
       if(r.solution.ok && !j.planes.empty())
-        r.xyz = xyzFromPlanes(r.solution, r.width, r.height, j.planes);
+        r.xyz = calibrationJobResult(
+            [&] { return xyzFromPlanes(r.solution, r.width, r.height, j.planes); });
       if(auto s = shared.lock())
         s->solves.finish(id, std::move(r));
     }
     else if constexpr(std::is_same_v<J, SaveJob>)
     {
-      auto r = saveFile(j.path, j.pairs, j.solution, j.settings, j.planes);
+      auto r = calibrationJobResult(
+          [&] { return saveFile(j.path, j.pairs, j.solution, j.settings, j.planes); });
       if(auto s = shared.lock())
         s->saves.finish(id, std::move(r));
     }
     else if constexpr(std::is_same_v<J, LoadJob>)
     {
-      auto r = loadFile(j.filename, j.bytes);
+      auto r = calibrationJobResult([&] { return loadFile(j.filename, j.bytes); });
       if(auto s = shared.lock())
         s->loads.finish(id, std::move(r));
     }
     else
     {
-      Pattern r;
-      r.width = j.width;
-      r.height = j.height;
-      r.rgba.resize(std::size_t(j.width) * j.height * 4);
-      renderPattern(
-          j.width, j.height, j.crosshair, j.size, j.level, j.pairs, j.solution,
-          r.rgba.data());
+      auto r = calibrationJobResult([&] {
+        Pattern p{j.width, j.height, {}};
+        p.rgba.resize(std::size_t(j.width) * j.height * 4);
+        renderPattern(
+            j.width, j.height, j.crosshair, j.size, j.level, j.pairs, j.solution,
+            p.rgba.data());
+        return p;
+      });
       if(auto s = shared.lock())
         s->patterns.finish(id, std::move(r));
     }
@@ -599,7 +602,7 @@ void ManualProjectorCalibration::operator()()
     publish(*r);
   if(auto r = sh.saves.fresh(m_savedSeen))
     outputs.status.value = r->status;
-  if(auto p = sh.patterns.fresh(m_patternSeen))
+  if(auto p = sh.patterns.fresh(m_patternSeen); p && !p->rgba.empty())
   {
     outputs.pattern.create(p->width, p->height);
     std::copy(p->rgba.begin(), p->rgba.end(), outputs.pattern.texture.bytes);

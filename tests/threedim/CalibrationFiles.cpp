@@ -3,6 +3,7 @@
 
 #include <Gfx/Window/CalibrationSet.hpp>
 #include <Threedim/CalibrationFiles.hpp>
+#include <Threedim/CalibrationJobs.hpp>
 
 #include <QDir>
 #include <QFile>
@@ -11,6 +12,9 @@
 #include <QTemporaryDir>
 
 #include <catch2/catch_test_macros.hpp>
+
+#include <stdexcept>
+#include <thread>
 
 using namespace Threedim;
 
@@ -298,4 +302,47 @@ TEST_CASE("number lists refuse what is not a finite number", "[threedim][calibra
   CHECK_FALSE(parseNumbers("1 inf"));
   CHECK_FALSE(parseNumbers("1 2x"));
   CHECK(splitPaths(" a.json ;b.json|\n c d.json \n") == std::vector<std::string>{"a.json", "b.json", "c d.json"});
+}
+
+TEST_CASE("the latest calibration job wins, for every object", "[threedim][calibration]")
+{
+  CalibrationJobs<int> jobs;
+  const auto first = jobs.start(), second = jobs.start(), third = jobs.start();
+  uint64_t a{}, b{};
+  CHECK_FALSE(jobs.fresh(a));
+
+  std::thread{[&] {
+    jobs.finish(second, 2);
+    jobs.finish(first, 1);
+  }}.join();
+  CHECK(jobs.busy());
+  const auto shown = jobs.fresh(a);
+  REQUIRE(shown);
+  CHECK(*shown == 2);
+  CHECK_FALSE(jobs.fresh(a));
+
+  jobs.finish(third, 3);
+  CHECK_FALSE(jobs.busy());
+  CHECK(*jobs.fresh(a) == 3);
+  CHECK(*jobs.fresh(b) == 3);
+  CHECK(jobs.announce(a));
+  CHECK_FALSE(jobs.announce(b));
+}
+
+TEST_CASE("a calibration job that throws finishes with a failure", "[threedim][calibration]")
+{
+  struct Result
+  {
+    bool ok{};
+    std::string status;
+  };
+  CalibrationJobs<Result> jobs;
+  const auto id = jobs.start();
+  jobs.finish(id, calibrationJobResult([]() -> Result { throw std::runtime_error("no memory"); }));
+  CHECK_FALSE(jobs.busy());
+  uint64_t seen{};
+  const auto r = jobs.fresh(seen);
+  REQUIRE(r);
+  CHECK_FALSE(r->ok);
+  CHECK(r->status == "Failed: no memory");
 }

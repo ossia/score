@@ -86,23 +86,24 @@ void LedWallMap::worker::work(
       [&]<typename J>(const J& j) {
     if constexpr(std::is_same_v<J, BuildJob>)
     {
-      auto b = build(j.settings, *j.csv);
+      auto b = calibrationJobResult([&] { return build(j.settings, *j.csv); });
       if(auto s = shared.lock())
         s->builds.finish(id, std::move(b));
     }
     else
     {
-      CalibrationFile c;
-      c.base = Gfx::calibrationBase(QString::fromStdString(j.path));
-      c.width = j.built->width;
-      c.height = j.built->height;
-      c.xyz = j.built->map;
-      c.json["mode"] = "led";
-      QString err;
-      Saved r;
-      r.status = saveCalibration(c, &err)
-                     ? "Saved " + QString(c.base + ".xyz.pfm").toStdString()
-                     : "Failed: " + err.toStdString();
+      auto r = calibrationJobResult([&] {
+        CalibrationFile c;
+        c.base = Gfx::calibrationBase(QString::fromStdString(j.path));
+        c.width = j.built->width;
+        c.height = j.built->height;
+        c.xyz = j.built->map;
+        c.json["mode"] = "led";
+        QString err;
+        return Saved{
+            saveCalibration(c, &err) ? "Saved " + QString(c.base + ".xyz.pfm").toStdString()
+                                     : "Failed: " + err.toStdString()};
+      });
       if(auto s = shared.lock())
         s->saves.finish(id, std::move(r));
     }

@@ -3,10 +3,37 @@
 
 #include <atomic>
 #include <cstdint>
+#include <exception>
 #include <memory>
+#include <string>
+#include <utility>
 
 namespace Threedim
 {
+//! The result of a job on the worker. What it throws becomes a result with a
+//! "Failed" status: a job that never finishes leaves its process busy.
+template <typename F>
+auto calibrationJobResult(F&& job) -> decltype(job())
+{
+  std::string error;
+  try
+  {
+    return std::forward<F>(job)();
+  }
+  catch(const std::exception& e)
+  {
+    error = e.what();
+  }
+  catch(...)
+  {
+    error = "unknown error";
+  }
+  decltype(job()) r{};
+  if constexpr(requires { r.status = error; })
+    r.status = "Failed: " + error;
+  return r;
+}
+
 //! What the objects of one calibration node share (its node_state, or the
 //! object's own when it has a single instance): which of them performs the
 //! side effects - the jobs it starts, the files they write - and the result of

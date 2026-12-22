@@ -162,6 +162,7 @@ LedDiscovery::Decoded LedDiscovery::decode(const DecodeJob& job)
       buf, sizeof(buf), "Done: %d / %d LEDs found (%d with a world point), %d frames",
       int(found.size()), n, nWorld, code.frames());
   out.status = buf;
+  out.ok = true;
   return out;
 }
 
@@ -172,15 +173,17 @@ void LedDiscovery::worker::work(
       [&]<typename J>(const J& j) {
     if constexpr(std::is_same_v<J, DecodeJob>)
     {
-      auto r = decode(j);
+      auto r = calibrationJobResult([&] { return decode(j); });
       if(auto s = shared.lock())
         s->decodes.finish(id, std::move(r));
     }
     else
     {
-      Written r;
-      r.status
-          = writeCsv(j.path, j.leds) ? "Saved " + j.path : "Failed: cannot write " + j.path;
+      auto r = calibrationJobResult([&] {
+        return Written{
+            writeCsv(j.path, j.leds) ? "Saved " + j.path
+                                     : "Failed: cannot write " + j.path};
+      });
       if(auto s = shared.lock())
         s->writes.finish(id, std::move(r));
     }
@@ -220,10 +223,13 @@ void LedDiscovery::drive(double now)
   if(auto r = st.decodes.fresh(m_decodedSeen))
   {
     st.decoding = false;
-    st.leds = r->leds;
-    st.result = *r;
-    st.results++;
-    st.progress = 1.f;
+    if(r->ok)
+    {
+      st.leds = r->leds;
+      st.result = *r;
+      st.results++;
+      st.progress = 1.f;
+    }
     setStatus(r->status);
   }
   if(auto w = st.writes.fresh(m_writtenSeen))

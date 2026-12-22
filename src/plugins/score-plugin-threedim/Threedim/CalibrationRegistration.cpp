@@ -133,7 +133,7 @@ RegisterCalibrations::Outcome RegisterCalibrations::run(const Job& job)
 void RegisterCalibrations::worker::work(
     std::weak_ptr<Jobs> jobs, uint64_t id, std::shared_ptr<const Job> job)
 {
-  auto o = run(*job);
+  auto o = calibrationJobResult([&] { return run(*job); });
   if(auto j = jobs.lock())
     j->finish(id, std::move(o));
 }

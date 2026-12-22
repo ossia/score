@@ -108,6 +108,7 @@ public:
     std::vector<Led> leds;
     std::vector<float> uv, world;
     int found{};
+    bool ok{};
     std::string status;
   };
   struct CsvJob
