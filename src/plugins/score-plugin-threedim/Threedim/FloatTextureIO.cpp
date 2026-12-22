@@ -4,6 +4,7 @@
 #include <Gfx/Window/CalibrationSet.hpp>
 #include <Threedim/CalibrationFiles.hpp>
 
+#include <QDir>
 #include <QFileInfo>
 #include <QImage>
 #include <QJsonArray>
@@ -147,7 +148,13 @@ SaveFloatTexture::Result SaveFloatTexture::write(const Job& job)
   const bool rgba = job.image.channels == 4;
   CalibrationWrite w;
   w.base = base;
-  w.maps.push_back({rgba ? QStringLiteral(".xyz.pfm") : QStringLiteral(".pfm"), job.image});
+  const QString chosen = QDir::fromNativeSeparators(job.path).mid(base.size());
+  w.maps.push_back(
+      {rgba ? QStringLiteral(".xyz.pfm")
+       : chosen.endsWith(QStringLiteral(".pfm"), Qt::CaseInsensitive)
+           ? chosen
+           : QStringLiteral(".pfm"),
+       job.image});
   const QString written = base + w.maps.front().suffix;
 
   QString err;
@@ -184,7 +191,7 @@ SaveFloatTexture::Result SaveFloatTexture::write(const Job& job)
                    + " lists this map; turn JSON sidecar on to update it";
         return r;
       }
-    if(!score::gfx::writeFloatImageSplit(base, job.image, &err))
+    if(!writeCalibrationMap(base, w.maps.front(), &err))
     {
       r.status = "Failed: " + err.toStdString();
       return r;

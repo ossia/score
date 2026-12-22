@@ -116,7 +116,7 @@ public:
   halp_meta(
       description,
       "On Save, read the input texture back at its own size and write it as PFM: RGBA "
-      "as name.xyz.pfm + name.valid.pfm, RGB or the red channel as name.pfm. With JSON "
+      "as name.xyz.pfm + name.valid.pfm, RGB or the red channel as the .pfm chosen. With JSON "
       "sidecar, name.json lists the files and holds the size and, when the intrinsics "
       "are given, the intrinsics, pose, viewer and RMS; the other keys of an existing "
       "name.json are kept. Without it, a name.json listing the files is not written "

@@ -264,6 +264,19 @@ TEST_CASE("Save Float Texture writes RGB and the red channel alone", "[threedim]
   const auto rgb = score::gfx::readPFM(dir.filePath("rgb.pfm"));
   REQUIRE(rgb.channels == 3);
   CHECK(rgb.data == std::vector<float>{0.25f, 2.f, 3.f, 0.75f, 4.f, 5.f});
+
+  // The map of a calibration, under the name chosen.
+  save.inputs.file.value = dir.filePath("room.alpha.pfm").toStdString();
+  save.inputs.channels.value = SaveFloatTexture::Channels::Red;
+  save.inputs.sidecar.value = true;
+  pressSave(save);
+  REQUIRE(save.outputs.saved.value);
+  CHECK(save.outputs.written.value == dir.filePath("room.alpha.pfm").toStdString());
+  CHECK(score::gfx::readPFM(dir.filePath("room.alpha.pfm")).data == grey.data);
+  CHECK_FALSE(QFile::exists(dir.filePath("room.pfm")));
+  CHECK(
+      Threedim::readJsonFile(dir.filePath("room.json"))["files"].toArray()
+      == QJsonArray{"room.alpha.pfm"});
 }
 
 TEST_CASE("Load Float Texture reads the bytes it is given", "[threedim][floattexture]")
