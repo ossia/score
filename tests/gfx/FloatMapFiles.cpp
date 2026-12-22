@@ -244,4 +244,21 @@ TEST_CASE("MPCDI regions load their warp, alpha and beta", "[gfx][calibration][m
   REQUIRE(viaSpec.valid());
   CHECK(viaSpec.data[0] == Approx(0.2f).margin(1e-3));
   CHECK_FALSE(loadWarpMap(archive + "#nope", WarpMapKind::Map).valid());
+
+  // A member that cannot be read is named, and the others load.
+  writeFile(dir.filePath("warp.pfm"), "PF\n4 2\n-1\nshort");
+  const QString damaged = dir.filePath("damaged.mpcdi");
+  REQUIRE(score::writeZipArchive(
+      damaged,
+      {{dir.filePath("mpcdi.xml"), "mpcdi.xml"},
+       {dir.filePath("warp.pfm"), "warp.pfm"},
+       {dir.filePath("alpha.png"), "alpha.png"}},
+      0, err));
+  err.clear();
+  CHECK_FALSE(loadWarpMap(damaged, WarpMapKind::Map, &err).valid());
+  INFO(err.toStdString());
+  CHECK(err.contains("warp.pfm"));
+  CHECK(err.contains("beta.png"));
+  CHECK_FALSE(err.contains("alpha.png"));
+  CHECK(loadWarpMap(damaged, WarpMapKind::Alpha).valid());
 }

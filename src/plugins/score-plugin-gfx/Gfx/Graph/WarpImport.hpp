@@ -25,6 +25,8 @@ struct WarpImport
   //! The output resolution the file describes.
   int width{};
   int height{};
+  //! What could not be read, for a file that holds several maps.
+  QString error;
 };
 
 //! Paul Bourke's warp mesh (`.data`: mesh type, "nx ny", then nx * ny lines of

@@ -175,11 +175,9 @@ struct MapLoader
       it = archives.emplace(spec, std::make_pair(std::move(w), e)).first;
     }
     auto& [w, e] = it->second;
+    err = w ? w->error : e;
     if(!w)
-    {
-      err = e;
       return {};
-    }
     if(kind == WarpMapKind::Map && w->threeD)
     {
       err = QStringLiteral("an Advanced 3D region holds world points, not a 2D UV warp");
@@ -188,6 +186,8 @@ struct MapLoader
     auto& img = kind == WarpMapKind::Map     ? w->map
                 : kind == WarpMapKind::Alpha ? w->alpha
                                              : w->beta;
+    if(!img.valid() && err.isEmpty())
+      err = QStringLiteral("the region has no such map");
     return finish(std::move(img), err);
   }
 

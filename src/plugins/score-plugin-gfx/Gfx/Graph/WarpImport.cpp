@@ -36,11 +36,14 @@ FloatImage greyToRGBA(const FloatImage& img, double gamma)
   return out;
 }
 
-FloatImage decodeImageBytes(const QByteArray& bytes, const QString& name)
+FloatImage decodeImageBytes(const QByteArray& bytes, const QString& name, QString* error)
 {
   if(name.endsWith(QStringLiteral(".pfm"), Qt::CaseInsensitive))
-    return toRGBA(parsePFM(bytes));
-  return toFloatImageRGBA(QImage::fromData(bytes));
+    return toRGBA(parsePFM(bytes, error));
+  const auto img = QImage::fromData(bytes);
+  if(img.isNull())
+    setFileError(error, QStringLiteral("not an image"));
+  return toFloatImageRGBA(img);
 }
 }
 
@@ -326,46 +329,50 @@ WarpImport decodeMPCDIFileSet(
   auto member = [&](const MPCDIMapFile& m) -> FloatImage {
     if(m.path.isEmpty())
       return {};
+    // An RGB float map of 8192 x 8192
+    constexpr quint64 maxSize = quint64(8192) * 8192 * 12 + 1024;
     QString e;
-    const QByteArray bytes = score::readZipMember(path, m.path, e);
-    if(bytes.isEmpty())
-      return {};
-    return decodeImageBytes(bytes, m.path);
+    FloatImage img;
+    if(const QByteArray bytes = score::readZipMember(path, m.path, e, maxSize);
+       !bytes.isEmpty())
+      img = decodeImageBytes(bytes, m.path, &e);
+    if(!img.valid())
+    {
+      if(!w.error.isEmpty())
+        w.error += QStringLiteral(", ");
+      w.error += QStringLiteral("%1: %2").arg(m.path, e);
+    }
+    return img;
   };
 
-  if(!fs.warp.path.isEmpty())
+  const FloatImage warp = member(fs.warp);
+  if(warp.valid())
   {
-    QString e;
-    const QByteArray bytes = score::readZipMember(path, fs.warp.path, e);
-    FloatImage warp = parsePFM(bytes);
-    if(warp.valid())
+    w.map.width = warp.width;
+    w.map.height = warp.height;
+    w.map.channels = 4;
+    w.map.data.assign(std::size_t(warp.width) * warp.height * 4, 0.f);
+    const std::size_t n = std::size_t(warp.width) * warp.height;
+    for(std::size_t k = 0; k < n; k++)
     {
-      w.map.width = warp.width;
-      w.map.height = warp.height;
-      w.map.channels = 4;
-      w.map.data.assign(std::size_t(warp.width) * warp.height * 4, 0.f);
-      const std::size_t n = std::size_t(warp.width) * warp.height;
-      for(std::size_t k = 0; k < n; k++)
+      const float* s = warp.data.data() + k * warp.channels;
+      float* dst = w.map.data.data() + k * 4;
+      float v[3]{s[0], warp.channels > 1 ? s[1] : 0.f, warp.channels > 2 ? s[2] : 0.f};
+      const bool ok = ossia::safe_isfinite(v[0]) && ossia::safe_isfinite(v[1]) && ossia::safe_isfinite(v[2]);
+      if(!ok)
+        continue;
+      if(threeD)
       {
-        const float* s = warp.data.data() + k * warp.channels;
-        float* dst = w.map.data.data() + k * 4;
-        float v[3]{s[0], warp.channels > 1 ? s[1] : 0.f, warp.channels > 2 ? s[2] : 0.f};
-        const bool ok = ossia::safe_isfinite(v[0]) && ossia::safe_isfinite(v[1]) && ossia::safe_isfinite(v[2]);
-        if(!ok)
-          continue;
-        if(threeD)
-        {
-          dst[0] = v[0];
-          dst[1] = v[1];
-          dst[2] = v[2];
-        }
-        else
-        {
-          dst[0] = v[0];
-          dst[1] = fs.warp.topLeft ? v[1] : 1.f - v[1];
-        }
-        dst[3] = 1.f;
+        dst[0] = v[0];
+        dst[1] = v[1];
+        dst[2] = v[2];
       }
+      else
+      {
+        dst[0] = v[0];
+        dst[1] = fs.warp.topLeft ? v[1] : 1.f - v[1];
+      }
+      dst[3] = 1.f;
     }
   }
   w.alpha = member(fs.alpha);
@@ -462,7 +469,11 @@ FloatImage loadWarpMap(const QString& spec, WarpMapKind kind, QString* error)
   if(path.endsWith(QStringLiteral(".mpcdi"), Qt::CaseInsensitive))
   {
     if(auto w = loadMPCDIRegion(path, region, error))
+    {
+      if(!w->error.isEmpty())
+        setFileError(error, w->error);
       return pick(*w);
+    }
     return {};
   }
   if(path.endsWith(QStringLiteral(".data"), Qt::CaseInsensitive))
