@@ -1452,12 +1452,9 @@ private:
       {
         if(!res)
           res = rhi.nextResourceUpdateBatch();
-        res->uploadTexture(
-            pw.calTexture,
-            QRhiTextureUploadDescription{
-                {0, 0,
-                 QRhiTextureSubresourceUploadDescription{
-                     img->rgba.data(), quint32(std::size_t(img->width) * img->height * 4)}}});
+        const QRhiTextureSubresourceUploadDescription sub(
+            img->rgba.data(), int(std::size_t(img->width) * img->height * 4));
+        res->uploadTexture(pw.calTexture, QRhiTextureUploadDescription{{0, 0, sub}});
         pw.calVersion = wo.calibrationVersion;
       }
       const QSize px = wo.swapChain->currentPixelSize();
