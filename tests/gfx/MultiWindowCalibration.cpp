@@ -606,6 +606,8 @@ TEST_CASE("multi-window map loading: reloads, invalid texels, size limit, 3D MPC
     writeFile(alpha, "not a float map");
     setMaps(rig, 0, maps);
     kept = wo.alphaMap ? wo.alphaMap->width : 0;
+    if(wo.alphaMap)
+      CHECK(wo.alphaMap->bytes.size() == qsizetype(kept) * wo.alphaMap->height * 8);
     maps.alpha = dir.filePath("missing.pfm");
     setMaps(rig, 0, maps);
     cleared = wo.alphaMap ? wo.alphaMap->width : 0;
@@ -621,7 +623,7 @@ TEST_CASE("multi-window map loading: reloads, invalid texels, size limit, 3D MPC
     setMaps(rig, 0, maps);
     if(wo.warpMap)
     {
-      const float* t = wo.warpMap->data.data();
+      const auto* t = reinterpret_cast<const float*>(wo.warpMap->bytes.constData());
       nanZeroed = t[4] == 0.f && t[5] == 0.f && t[6] == 0.f && t[7] == 0.f;
       othersValid = true;
       for(int k = 0; k < 8; k++)

@@ -42,6 +42,15 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT MultiWindowNode : OutputNode
     float gamma{2.2f};
   };
 
+  //! A calibration map as its texture holds it, converted by the thread that
+  //! loads it: RGBA, half floats, or floats for the warp and points maps.
+  struct MapTexels
+  {
+    int width{};
+    int height{};
+    QByteArray bytes;
+  };
+
   struct WindowOutput
   {
     std::shared_ptr<Window> window;
@@ -67,17 +76,17 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT MultiWindowNode : OutputNode
     Gfx::OutputColor color;
     Gfx::OutputQuality quality;
     std::shared_ptr<const CubeLut> lut;
-    std::shared_ptr<const FloatImage> warpMap;
+    std::shared_ptr<const MapTexels> warpMap;
     //! 99.5th percentile of the change in source u and v between valid
     //! warp-map texels: u, v along a row, then u, v along a column.
     std::array<float, 4> warpStep{};
-    std::shared_ptr<const FloatImage> alphaMap;
-    std::shared_ptr<const FloatImage> betaMap;
+    std::shared_ptr<const MapTexels> alphaMap;
+    std::shared_ptr<const MapTexels> betaMap;
     //! First row: rgb = projector code for linear light (i / (width - 1))^2, so
     //! that dark codes have as many texels as bright ones. Then the mixing table.
-    std::shared_ptr<const FloatImage> responseMap;
+    std::shared_ptr<const MapTexels> responseMap;
     //! Rows of the compensation matrix, rgba = (M_k0, M_k1, M_k2, o_k).
-    std::array<std::shared_ptr<const FloatImage>, 3> compensationMaps;
+    std::array<std::shared_ptr<const MapTexels>, 3> compensationMaps;
 
     //! Bumped when the texture of a slot changes: MapSlot order, then the LUT.
     std::array<int, 8> mapVersions{};
@@ -95,9 +104,9 @@ struct SCORE_PLUGIN_GFX_TEST_EXPORT MultiWindowNode : OutputNode
   //! The map fields of a WindowOutput, as a load produces them.
   struct LoadedMaps
   {
-    std::shared_ptr<const FloatImage> warpMap, alphaMap, betaMap, responseMap;
+    std::shared_ptr<const MapTexels> warpMap, alphaMap, betaMap, responseMap;
     std::shared_ptr<const CubeLut> lut;
-    std::array<std::shared_ptr<const FloatImage>, 3> compensationMaps;
+    std::array<std::shared_ptr<const MapTexels>, 3> compensationMaps;
     std::array<float, 4> warpStep{};
     std::array<QString, 6> mapStamps;
     bool responseWithMixing{};

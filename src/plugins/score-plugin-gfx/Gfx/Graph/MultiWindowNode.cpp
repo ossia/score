@@ -116,6 +116,8 @@ static std::array<float, 12> computeHomographyUBO(const Gfx::CornerWarp& warp)
 
 namespace
 {
+using MapTexels = MultiWindowNode::MapTexels;
+
 void zeroNonFinite(FloatImage& img) noexcept
 {
   const int c = img.channels;
@@ -152,20 +154,40 @@ struct MapLoader
     return true;
   }
 
-  std::shared_ptr<const FloatImage> finish(FloatImage img, QString& err) const
+  static std::shared_ptr<const MapTexels> texels(const FloatImage& img, bool half)
+  {
+    MapTexels t;
+    t.width = img.width;
+    t.height = img.height;
+    const auto n = qsizetype(img.data.size());
+    if(half)
+    {
+      t.bytes.resize(n * qsizetype(sizeof(qfloat16)));
+      qFloatToFloat16(reinterpret_cast<qfloat16*>(t.bytes.data()), img.data.data(), n);
+    }
+    else
+    {
+      t.bytes = QByteArray(
+          reinterpret_cast<const char*>(img.data.data()), n * qsizetype(sizeof(float)));
+    }
+    return std::make_shared<const MapTexels>(std::move(t));
+  }
+
+  std::shared_ptr<const MapTexels> finish(FloatImage img, QString& err, bool half = false) const
   {
     if(!fits(img, err))
       return {};
     zeroNonFinite(img);
-    return std::make_shared<const FloatImage>(std::move(img));
+    return texels(img, half);
   }
 
-  std::shared_ptr<const FloatImage>
+  std::shared_ptr<const MapTexels>
   map(const QString& spec, WarpMapKind kind, QString& err)
   {
     const QString path = mapArchivePath(spec);
     if(path.size() == spec.size() && !path.endsWith(QStringLiteral(".mpcdi"), Qt::CaseInsensitive))
-      return finish(loadWarpMap(spec, kind, &err, output), err);
+      return finish(
+          loadWarpMap(spec, kind, &err, output), err, kind != WarpMapKind::Map);
 
     auto it = archives.find(spec);
     if(it == archives.end())
@@ -189,10 +211,10 @@ struct MapLoader
                                              : w->beta;
     if(!img.valid() && err.isEmpty())
       err = QStringLiteral("the region has no such map");
-    return finish(std::move(img), err);
+    return finish(std::move(img), err, kind != WarpMapKind::Map);
   }
 
-  std::shared_ptr<const FloatImage> response(const QString& path, bool withMixing, QString& err)
+  std::shared_ptr<const MapTexels> response(const QString& path, bool withMixing, QString& err)
   {
     const auto t = loadResponseTable(path, &err);
     if(!t.valid())
@@ -225,10 +247,10 @@ struct MapLoader
           for(int c = 0; c < 3; c++)
             dst[c] = src[c];
         }
-    return finish(std::move(img), err);
+    return finish(std::move(img), err, true);
   }
 
-  std::array<std::shared_ptr<const FloatImage>, 3>
+  std::array<std::shared_ptr<const MapTexels>, 3>
   compensation(const QString& path, QString& err) const
   {
     auto m = loadCompensation(path, &err);
@@ -245,11 +267,7 @@ struct MapLoader
         for(int k = 0; k < 3; k++)
           for(int c = 0; c < 4; c++)
             m.rows[k].data[i + c] = c == k ? 1.f : 0.f;
-    auto all = std::make_shared<const CompensationMaps>(std::move(m));
-    return {
-        std::shared_ptr<const FloatImage>(all, &all->rows[0]),
-        std::shared_ptr<const FloatImage>(all, &all->rows[1]),
-        std::shared_ptr<const FloatImage>(all, &all->rows[2])};
+    return {texels(m.rows[0], true), texels(m.rows[1], true), texels(m.rows[2], true)};
   }
 
   static std::shared_ptr<const CubeLut> lut(const QString& path, QString& err)
@@ -285,7 +303,7 @@ bool calibrationActive(const MultiWindowNode::WindowOutput& wo) noexcept
          || !wo.color.isIdentity();
 }
 
-std::array<const std::shared_ptr<const FloatImage>*, MultiWindowNode::MapSlotCount>
+std::array<const std::shared_ptr<const MapTexels>*, MultiWindowNode::MapSlotCount>
 outputMaps(const MultiWindowNode::WindowOutput& wo) noexcept
 {
   return {&wo.warpMap,           &wo.alphaMap,          &wo.betaMap,
@@ -844,7 +862,7 @@ public:
     m_initialized = true;
   }
 
-  static QSize mapSize(const std::shared_ptr<const FloatImage>& img) noexcept
+  static QSize mapSize(const std::shared_ptr<const MapTexels>& img) noexcept
   {
     return img ? QSize{img->width, img->height} : QSize{1, 1};
   }
@@ -1141,25 +1159,9 @@ private:
       const bool half = tex.format() == QRhiTexture::RGBA16F;
       QByteArray bytes;
       if(pw.mapOk[m])
-      {
-        const auto n = qsizetype(img->data.size());
-        if(half)
-        {
-          bytes.resize(n * qsizetype(sizeof(qfloat16)));
-          qFloatToFloat16(
-              reinterpret_cast<qfloat16*>(bytes.data()), img->data.data(), n);
-        }
-        else
-        {
-          bytes = QByteArray(
-              reinterpret_cast<const char*>(img->data.data()),
-              n * qsizetype(sizeof(float)));
-        }
-      }
+        bytes = img->bytes;
       else
-      {
         bytes = QByteArray(4 * (half ? sizeof(qfloat16) : sizeof(float)), 0);
-      }
       if(!res)
         res = renderer.state.rhi->nextResourceUpdateBatch();
       res->uploadTexture(
@@ -1621,12 +1623,14 @@ void MultiWindowNode::setColor(int windowIndex, const Gfx::OutputColor& color)
 
 namespace
 {
-std::array<float, 4> warpStep(const FloatImage& img)
+std::array<float, 4> warpStep(const MapTexels& map)
 {
   std::array<float, 4> out{};
-  if(!img.valid() || img.channels < 4)
-    return out;
-  const int W = img.width, H = img.height, C = img.channels;
+  constexpr int C = 4;
+  const int W = map.width, H = map.height;
+  const auto row = [&](int y) {
+    return reinterpret_cast<const float*>(map.bytes.constData()) + std::size_t(y) * W * C;
+  };
   constexpr double maxSamples = 1 << 18;
   const int stride = std::max(1, int(std::ceil(std::sqrt(double(W) * H / maxSamples))));
   const std::size_t expected
@@ -1642,8 +1646,8 @@ std::array<float, 4> warpStep(const FloatImage& img)
   };
   for(int y = 0; y < H; y += stride)
   {
-    const float* r = img.row(y);
-    const float* n = y + 1 < H ? img.row(y + 1) : nullptr;
+    const float* r = row(y);
+    const float* n = y + 1 < H ? row(y + 1) : nullptr;
     for(int x = 0; x < W; x += stride)
     {
       if(x + 1 < W)
@@ -1669,12 +1673,12 @@ bool loaded(const T& v) noexcept
 {
   return bool(v);
 }
-bool loaded(const std::array<std::shared_ptr<const FloatImage>, 3>& v) noexcept
+bool loaded(const std::array<std::shared_ptr<const MapTexels>, 3>& v) noexcept
 {
   return bool(v[0]);
 }
 
-void warnStretched(const char* name, const QString& path, const FloatImage* img, QSize output)
+void warnStretched(const char* name, const QString& path, const MapTexels* img, QSize output)
 {
   if(!img || output.isEmpty() || QSize{img->width, img->height} == output)
     return;
