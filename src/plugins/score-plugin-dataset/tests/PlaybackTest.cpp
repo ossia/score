@@ -2152,3 +2152,60 @@ TEST_CASE("Dataset: months and years on the calendar", "[dataset][playback][scal
   // One ratio either way: the average month's
   CHECK(month.ratio() == TimeScale{1, ScaleUnit::Month, 1, ScaleUnit::Second}.ratio());
 }
+
+TEST_CASE(
+    "Dataset missing values: a sparse column held while playing costs its rows, not a look "
+    "back per tick",
+    "[dataset][playback][perf]")
+{
+  // 40 columns of 30000 rows, 1 ms apart: dense, or valid every 2000 rows
+  // only, as the early years of a country's energy data are empty
+  constexpr int columns = 40, rows = 30000, every = 2000;
+  const auto make = [](bool sparse) {
+    TableBuilder b{std::size_t(columns)};
+    for(int c = 0; c < columns; c++)
+      b.setName(std::size_t(c), "c" + std::to_string(c));
+    for(int r = 0; r < rows; r++)
+    {
+      b.time(int64_t(r) * 1'000'000);
+      for(int c = 0; c < columns; c++)
+        if(sparse && r % every != 0)
+          b.missing(std::size_t(c));
+        else
+          b.number(std::size_t(c), float(r), false);
+      b.endRow();
+    }
+    return b.finalize();
+  };
+  // At their own pace: about 11 rows a buffer, each at its sample
+  const auto play = [](TablePtr t, bool check) {
+    auto n = makeNode(std::move(t), Timing::FollowsParent);
+    Fixture f;
+    using clock = std::chrono::steady_clock;
+    clock::duration spent{};
+    for(int64_t s = 0; s < int64_t(rows - 100) * 48; s += bufferSize)
+    {
+      const auto t0 = clock::now();
+      f.run(*n, Fixture::tick(s, s + bufferSize, 0));
+      spent += clock::now() - t0;
+      if(!check)
+        continue;
+      // Hold: each value is that of the last valid row before it
+      for(int c : {0, columns - 1})
+        for(const auto& v : Fixture::out(*n, c))
+        {
+          const int64_t row = (s + v.timestamp) / 48;
+          REQUIRE(ossia::convert<float>(v.value) == float(row / every * every));
+        }
+    }
+    return std::chrono::duration<double>(spent).count();
+  };
+  const double dense = play(make(false), false);
+  const double sparse = play(make(true), true);
+  std::printf(
+      "Hold over 40 columns: %.1f ms dense, %.1f ms valid every %d rows\n", dense * 1e3,
+      sparse * 1e3, every);
+  // Each tick looked back up to 2000 rows per column: about 100 times the
+  // dense table's time
+  CHECK(sparse < 4. * dense);
+}
