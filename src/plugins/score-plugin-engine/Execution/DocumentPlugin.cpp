@@ -87,8 +87,7 @@ DocumentPlugin::DocumentPlugin(const score::DocumentContext& ctx, QObject* paren
   connect(&settings, &Settings::Model::BenchChanged, this, [this](bool on) {
     if(m_benchChannel)
       m_benchChannel->setEnabled(on);
-    if(!on)
-      m_profiler->clearLabels();
+    m_profiler->setLabelsShown(on && m_ctxData->m_created);
   });
   makeGraph();
   auto& devs = ctx.plugin<Explorer::DeviceDocumentPlugin>();
@@ -224,6 +223,7 @@ void DocumentPlugin::on_finished()
   }
 
   processEditCommands();
+  m_profiler->setLabelsShown(false);
   clear();
 
   initExecState();
@@ -405,6 +405,7 @@ void DocumentPlugin::makeGraph()
     m_profiler->clear();
     m_benchChannel = std::make_shared<AudioBenchChannel>();
   }
+  m_profiler->setLabelsShown(settings.getBench());
 
   if(sched == sched_t.StaticFixed)
     opt.scheduling = ossia::graph_setup_options::StaticFixed;

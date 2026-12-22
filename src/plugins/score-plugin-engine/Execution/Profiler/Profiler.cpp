@@ -97,21 +97,25 @@ Profiler::Profiler(QObject* parent)
 
 Profiler::~Profiler() = default;
 
-void Profiler::clearLabels()
+static void setLabel(const ProfilerEntry& e, const QString& label)
 {
-  for(auto& [k, e] : m_entries)
-  {
-    if(e.process && !e.label.isEmpty())
-      const_cast<Process::ProcessModel*>(e.process.data())->benchmarkLabel(QString{});
-    e.label.clear();
-  }
+  if(e.process)
+    const_cast<Process::ProcessModel*>(e.process.data())->setBenchmarkLabel(label);
+}
+
+void Profiler::setLabelsShown(bool shown)
+{
+  m_labelsShown = shown;
+  m_lastLabels = -1;
+  if(!shown)
+    for(auto& [k, e] : m_entries)
+      setLabel(e, {});
 }
 
 void Profiler::clear()
 {
   for(auto& [k, e] : m_entries)
-    if(e.process)
-      const_cast<Process::ProcessModel*>(e.process.data())->benchmarkLabel(QString{});
+    setLabel(e, {});
   m_entries.clear();
   m_spikes.clear();
   m_spikeGeneration++;
@@ -300,7 +304,7 @@ void Profiler::pushAudio(const AudioBenchReport& r, const ProcessOf& procOf)
     addSpike(std::move(s));
   }
 
-  updateLabels(false);
+  updateLabels();
   updated();
 }
 
@@ -365,7 +369,7 @@ void Profiler::pushRender(std::span<const RenderFrameReport> frames)
     }
   }
 
-  updateLabels(false);
+  updateLabels();
   updated();
 }
 
@@ -384,10 +388,12 @@ void Profiler::setRenderSpikeMs(double ms)
   m_renderSpikeMs = std::max(0., ms);
 }
 
-void Profiler::updateLabels(bool force)
+void Profiler::updateLabels()
 {
+  if(!m_labelsShown)
+    return;
   const auto now = m_clock.elapsed();
-  if(!force && m_lastLabels >= 0 && now - m_lastLabels < 250)
+  if(m_lastLabels >= 0 && now - m_lastLabels < 250)
     return;
   m_lastLabels = now;
 
@@ -405,10 +411,7 @@ void Profiler::updateLabels(bool force)
     else if(!e.audioPercent.empty())
       label = QStringLiteral("%1%").arg(
           e.audioPercent.avg(), 0, 'f', e.audioPercent.avg() < 10. ? 2 : 1);
-    if(label == e.label)
-      continue;
-    e.label = label;
-    const_cast<Process::ProcessModel*>(e.process.data())->benchmarkLabel(label);
+    setLabel(e, label);
   }
 }
 

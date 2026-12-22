@@ -545,7 +545,7 @@ void IntervalComponentBase::executionStarted()
   {
     proc.setExecuting(true);
     proc.startExecution();
-    proc.benchmarkLabel(QString{});
+    proc.setBenchmarkLabel({});
   }
 }
 
@@ -559,7 +559,7 @@ void IntervalComponentBase::executionStopped()
     {
       proc.setExecuting(false);
       proc.stopExecution();
-      proc.benchmarkLabel(QString{});
+      proc.setBenchmarkLabel({});
     }
   }
 }

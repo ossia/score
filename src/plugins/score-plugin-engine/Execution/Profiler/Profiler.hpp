@@ -157,8 +157,6 @@ struct ProfilerEntry
   //! The last GPU time included a pass shared with other nodes.
   bool gpuShared{};
   int64_t targetBytes{};
-  //! What the process header shows now.
-  QString label;
 };
 
 struct ProfilerSpike
@@ -194,8 +192,8 @@ public:
   ~Profiler() override;
 
   void clear();
-  //! Hides the costs the process headers show, keeping the measures.
-  void clearLabels();
+  //! Whether the process headers show the costs; the measures are kept.
+  void setLabelsShown(bool shown);
 
   //! A producer that has measures waiting, e.g. on the render thread, hands
   //! them over in @p pull; flush() runs them, for readers that cannot wait
@@ -247,7 +245,7 @@ public:
 private:
   ProfilerEntry& entry(quintptr key);
   void addSpike(ProfilerSpike s);
-  void updateLabels(bool force);
+  void updateLabels();
 
   std::vector<std::pair<QPointer<QObject>, std::function<void()>>> m_sources;
   ossia::hash_map<quintptr, ProfilerEntry> m_entries;
@@ -259,6 +257,7 @@ private:
   QElapsedTimer m_clock;
   qint64 m_lastLabels{-1};
   uint64_t m_spikeGeneration{};
+  bool m_labelsShown{true};
 };
 }
 

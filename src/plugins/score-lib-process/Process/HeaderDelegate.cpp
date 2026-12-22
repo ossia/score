@@ -144,8 +144,9 @@ DefaultHeaderDelegate::DefaultHeaderDelegate(
       &DefaultHeaderDelegate::updatePorts);
   updatePorts();
 
-  con(m_model, &Process::ProcessModel::benchmarkLabel, this,
+  con(m_model, &Process::ProcessModel::benchmarkLabelChanged, this,
       [this](const QString& label) { updateBenchLabel(label); });
+  updateBenchLabel(m_model.benchmarkLabel());
   con(
       m_model.selection, &Selectable::changed, this,
       [this](bool b) {
@@ -160,7 +161,7 @@ DefaultHeaderDelegate::DefaultHeaderDelegate(
     // font change moves neither.
     m_lastText.clear();
     m_lastPen = nullptr;
-    m_bench = QPixmap{};
+    updateBenchLabel(m_model.benchmarkLabel());
     updateText();
     update();
   });
