@@ -500,6 +500,12 @@ threedim_test_includes(test_threedim_ply_fingerprint)
 target_include_directories(test_threedim_ply_fingerprint SYSTEM PRIVATE
   "${3RDPARTY_FOLDER}/miniply")
 
+# The parses kept for a while by the loaders: how long, how many bytes.
+score_add_test(test_threedim_recent_parse_cache
+  SOURCES RecentParseCache.cpp
+  LIBS ${QT_PREFIX}::Core ossia)
+threedim_test_includes(test_threedim_recent_parse_cache)
+
 # Repack attributes rebinds once its source buffers arrive, never aliasing its
 # output as a load binding.
 score_add_test(test_threedim_geometry_packer_rebind
