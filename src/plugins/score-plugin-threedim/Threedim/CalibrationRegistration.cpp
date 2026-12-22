@@ -182,6 +182,11 @@ void RegisterCalibrations::apply(CalibrationFile& c, const std::array<float, 16>
       }
     c.json["planes"] = planes;
   }
+  for(auto& pl : c.planes)
+  {
+    const Eigen::Vector3d n = R * Eigen::Vector3d(pl[0], pl[1], pl[2]);
+    pl = {float(n.x()), float(n.y()), float(n.z()), float(s * pl[3] - n.dot(t))};
+  }
 }
 
 RegisterCalibrations::Outcome RegisterCalibrations::run(const Job& job)
