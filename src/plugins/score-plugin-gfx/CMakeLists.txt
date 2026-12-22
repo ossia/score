@@ -655,6 +655,12 @@ set_source_files_properties(
 )
 
 # Creation of the library
+score_optimize_in_debug(
+  Gfx/Calibration/Blending.cpp
+  Gfx/Calibration/PlaneFitting.cpp
+  Gfx/Calibration/ProjectorModel.cpp
+)
+
 add_library(${PROJECT_NAME} ${SRCS} ${HDRS}
   "${3RDPARTY_FOLDER}/OffsetAllocator/offsetAllocator.cpp"
   "${3RDPARTY_FOLDER}/OffsetAllocator/offsetAllocator.hpp"

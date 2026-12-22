@@ -16,6 +16,7 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // Multi-projector blending (alpha) and black-level (beta) maps from per
@@ -114,12 +115,20 @@ namespace detail
 //! (f = 0) of a sampled function, one dimension.
 SCORE_PLUGIN_GFX_EXPORT void edt1d(const float* f, int n, float* d, int* v, float* z);
 
+inline bool& inParallelFor() noexcept
+{
+  static thread_local bool v = false;
+  return v;
+}
+
 //! f(0) .. f(n - 1) over `threads` threads (0: one per core); the first
-//! exception thrown is rethrown here.
+//! exception thrown is rethrown here. Nested in another one, it runs in place.
 template <typename F>
 void parallelFor(int n, int threads, F&& f)
 {
-  if(threads <= 0)
+  if(inParallelFor())
+    threads = 1;
+  else if(threads <= 0)
     threads = std::max(1u, std::thread::hardware_concurrency());
   threads = std::clamp(threads, 1, std::max(1, n));
   if(threads == 1)
@@ -131,6 +140,7 @@ void parallelFor(int n, int threads, F&& f)
   std::mutex mutex;
   std::exception_ptr error;
   auto run = [&](int t) {
+    const bool outer = std::exchange(inParallelFor(), true);
     try
     {
       for(int i = t; i < n; i += threads)
@@ -142,6 +152,7 @@ void parallelFor(int n, int threads, F&& f)
       if(!error)
         error = std::current_exception();
     }
+    inParallelFor() = outer;
   };
   std::vector<std::thread> pool;
   pool.reserve(threads);
@@ -162,6 +173,16 @@ void parallelFor(int n, int threads, F&& f)
     std::rethrow_exception(error);
 }
 
+//! f(from, to) over the rows 0 .. n - 1, in blocks of `block`: the blocks are
+//! the same whatever the number of threads.
+template <typename F>
+void parallelRows(int n, int threads, F&& f, int block = 16)
+{
+  parallelFor((n + block - 1) / block, threads, [&](int b) {
+    f(b * block, std::min(n, (b + 1) * block));
+  });
+}
+
 inline float luma(const float* rgb) noexcept
 {
   return 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
@@ -172,8 +193,8 @@ inline float luma(const float* rgb) noexcept
 //! unlit pixels. Without sites given, the sites are the unlit pixels and the
 //! image border and the distance is minus one, 0 on the outermost lit pixels;
 //! with sites and none set, every lit pixel gets 1e6.
-inline std::vector<float>
-distanceToEdge(const Projector& p, const std::vector<uint8_t>* sites = nullptr)
+inline std::vector<float> distanceToEdge(
+    const Projector& p, const std::vector<uint8_t>* sites = nullptr, int threads = 0)
 {
   const int W = p.width + 2, H = p.height + 2;
   const float inf = 1e20f;
@@ -201,31 +222,39 @@ distanceToEdge(const Projector& p, const std::vector<uint8_t>* sites = nullptr)
         out[i] = 1e6f;
     return out;
   }
-  const int n = std::max(W, H);
-  std::vector<float> f(n), d(n), z(n + 1);
-  std::vector<int> v(n);
-  for(int x = 0; x < W; x++)
-  {
+  detail::parallelRows(W, threads, [&](int from, int to) {
+    const int columns = to - from;
+    std::vector<float> f(std::size_t(columns) * H), d(H), z(H + 1);
+    std::vector<int> v(H);
     for(int y = 0; y < H; y++)
-      f[y] = g[std::size_t(y) * W + x];
-    detail::edt1d(f.data(), H, d.data(), v.data(), z.data());
-    for(int y = 0; y < H; y++)
-      g[std::size_t(y) * W + x] = d[y];
-  }
-  for(int y = 0; y < H; y++)
-  {
-    detail::edt1d(g.data() + std::size_t(y) * W, W, d.data(), v.data(), z.data());
-    std::copy_n(d.data(), W, g.data() + std::size_t(y) * W);
-  }
-  for(int y = 0; y < p.height; y++)
-    for(int x = 0; x < p.width; x++)
+      for(int c = 0; c < columns; c++)
+        f[std::size_t(c) * H + y] = g[std::size_t(y) * W + from + c];
+    for(int c = 0; c < columns; c++)
     {
-      const int i = y * p.width + x;
-      if(!p.valid(i))
-        continue;
-      const float s = std::sqrt(g[std::size_t(y + 1) * W + x + 1]);
-      out[i] = sites ? s : s - 1.f;
+      float* column = f.data() + std::size_t(c) * H;
+      detail::edt1d(column, H, d.data(), v.data(), z.data());
+      std::copy_n(d.data(), H, column);
     }
+    for(int y = 0; y < H; y++)
+      for(int c = 0; c < columns; c++)
+        g[std::size_t(y) * W + from + c] = f[std::size_t(c) * H + y];
+  });
+  detail::parallelRows(p.height, threads, [&](int from, int to) {
+    std::vector<float> d(W), z(W + 1);
+    std::vector<int> v(W);
+    for(int y = from; y < to; y++)
+    {
+      detail::edt1d(g.data() + std::size_t(y + 1) * W, W, d.data(), v.data(), z.data());
+      for(int x = 0; x < p.width; x++)
+      {
+        const int i = y * p.width + x;
+        if(!p.valid(i))
+          continue;
+        const float s = std::sqrt(d[x + 1]);
+        out[i] = sites ? s : s - 1.f;
+      }
+    }
+  });
   return out;
 }
 
@@ -265,21 +294,33 @@ public:
              && p.valid(ny * p.width + nx))
             s.reach = std::max(s.reach, 2. * (p.point(ny * p.width + nx) - X).norm());
         }
+        m_reach = s.reach > 0. ? std::max(m_reach, s.reach)
+                               : std::numeric_limits<double>::infinity();
         m_samples.push_back(s);
       }
     build(0, int(m_samples.size()), 0);
   }
 
-  //! Pixel (u, v) of the projector at X, without visibility test.
-  bool find(const Vec3& X, Vec2& px) const
+  //! The sample nearest to the last point found: the next one is close to it.
+  using Hint = int;
+
+  //! Pixel (u, v) of the projector at X, without visibility test. The hint
+  //! only makes it faster.
+  bool find(const Vec3& X, Vec2& px, Hint* hint = nullptr) const
   {
     if(m_p.hasModel)
       return m_p.model.project(X, px);
-    double best = std::numeric_limits<double>::infinity();
+    // Just above what is known to hold the nearest one, or to be too far.
+    constexpr double above = 1. + 1e-9;
+    double best = m_reach * m_reach * above;
+    if(hint && *hint >= 0)
+      best = std::min(best, (m_samples[*hint].X - X).squaredNorm() * above + 1e-300);
     int bi = -1;
     nearest(X, 0, int(m_samples.size()), 0, best, bi);
     if(bi < 0)
       return false;
+    if(hint)
+      *hint = bi;
     const auto& s = m_samples[bi];
     if(s.reach > 0. && best > s.reach * s.reach)
       return false;
@@ -403,13 +444,16 @@ private:
 
   const Projector& m_p;
   int m_step{8};
+  //! The largest reach; no limit when a sample has none.
+  double m_reach{};
   std::vector<Sample> m_samples;
 };
 
 //! Where projector j lights the world point X seen from a pixel of another
 //! projector: its pixel, if j's own map agrees at that pixel (visibility).
 SCORE_PLUGIN_GFX_EXPORT bool lights(
-    const Projector& pj, const Reprojector& rj, const Vec3& X, const Options& opt, Vec2& px);
+    const Projector& pj, const Reprojector& rj, const Vec3& X, const Options& opt,
+    Vec2& px, Reprojector::Hint* hint = nullptr);
 
 //! The outermost lit pixels of projector i beyond which another projector
 //! keeps lighting the surface: the edges its weight ramps down to. An edge on

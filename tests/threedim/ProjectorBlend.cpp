@@ -539,3 +539,68 @@ TEST_CASE("per channel: tinted, vignetted projectors give one uniform white", "[
       REQUIRE(a <= 1.f);
     }
 }
+
+TEST_CASE("The blend is the same whatever the number of threads", "[blend]")
+{
+  for(const bool models : {true, false})
+    for(const bool bounds : {true, false})
+    {
+      auto P = caveProjectors();
+      for(std::size_t i = 0; i < P.size(); i++)
+      {
+        auto& p = P[i];
+        p.hasModel = models;
+        p.rampWidth = 40.f;
+        for(int k = 0; k < p.width * p.height; k++)
+          for(int c = 0; c < 3; c++)
+          {
+            const float x = 1.f + 0.1f * std::sin(0.01f * float(k * (c + 1)));
+            p.lum.push_back(k % 97 ? x * (0.5f + 0.1f * float(i)) : 0.f);
+            p.black.push_back(0.02f * x);
+          }
+      }
+      blend::Options opt;
+      opt.photometric = opt.perChannel = true;
+      opt.luminanceUniformity = opt.blackCompensation = bounds;
+      opt.threads = 1;
+      auto plain = P;
+      const auto a = blend::compute(plain, opt);
+      REQUIRE(a.overlap[0] > 0.f);
+      for(int threads : {0, 3})
+      {
+        opt.threads = threads;
+        auto Q = P;
+        const auto b = blend::compute(Q, opt);
+        CHECK(b.alpha == a.alpha);
+        CHECK(b.beta == a.beta);
+        CHECK(b.overlap == a.overlap);
+        CHECK(b.whiteTarget == a.whiteTarget);
+        CHECK(b.blackTarget == a.blackTarget);
+      }
+    }
+}
+
+TEST_CASE("A hint does not change where a point is found", "[blend]")
+{
+  auto P = caveProjectors();
+  for(auto& p : P)
+    p.hasModel = false;
+  for(std::size_t j = 0; j < P.size(); j++)
+  {
+    const blend::Reprojector rj{P[j]};
+    blend::Reprojector::Hint hint = -1;
+    int found = 0, differ = 0;
+    for(const auto& p : P)
+      for(int k = 0; k < p.width * p.height; k += 3)
+      {
+        if(!p.valid(k))
+          continue;
+        Vec2 a{0., 0.}, b{0., 0.};
+        const bool fa = rj.find(p.point(k), a), fb = rj.find(p.point(k), b, &hint);
+        found += fa;
+        differ += fa != fb || (fa && a != b);
+      }
+    CHECK(found > 1000);
+    CHECK(differ == 0);
+  }
+}

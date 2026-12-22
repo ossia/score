@@ -659,3 +659,25 @@ TEST_CASE("An exception in a blend thread reaches the caller", "[blend][hardenin
       }),
       std::bad_alloc);
 }
+
+TEST_CASE("Blend threads: every row once, nested loops in place", "[blend][hardening]")
+{
+  for(int n : {0, 1, 15, 16, 17, 100})
+  {
+    std::vector<int> seen(n, 0);
+    blend::detail::parallelRows(n, 4, [&](int from, int to) {
+      for(int y = from; y < to; y++)
+        seen[y]++;
+    });
+    CHECK(seen == std::vector<int>(n, 1));
+  }
+
+  std::vector<int> outside(4, 0);
+  blend::detail::parallelFor(4, 4, [&](int i) {
+    const auto id = std::this_thread::get_id();
+    blend::detail::parallelFor(
+        8, 0, [&](int) { outside[i] += std::this_thread::get_id() != id; });
+  });
+  CHECK(outside == std::vector<int>(4, 0));
+  CHECK_FALSE(blend::detail::inParallelFor());
+}

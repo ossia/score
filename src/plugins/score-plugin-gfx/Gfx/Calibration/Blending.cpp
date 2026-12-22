@@ -76,9 +76,10 @@ float sampleBilinear(
 }
 
 bool lights(
-    const Projector& pj, const Reprojector& rj, const Vec3& X, const Options& opt, Vec2& px)
+    const Projector& pj, const Reprojector& rj, const Vec3& X, const Options& opt,
+    Vec2& px, Reprojector::Hint* hint)
 {
-  if(!rj.find(X, px))
+  if(!rj.find(X, px, hint))
     return false;
   if(px.x() < -0.5 || px.y() < -0.5 || px.x() > pj.width - 0.5 || px.y() > pj.height - 0.5)
     return false;
@@ -111,29 +112,31 @@ std::vector<uint8_t> innerEdges(
   const int W = p.width, H = p.height;
   std::vector<uint8_t> site(std::size_t(W) * H, 0);
   constexpr int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
-  for(int y = 0; y < H; y++)
-    for(int x = 0; x < W; x++)
-    {
-      const int k = y * W + x;
-      if(!p.valid(k))
-        continue;
-      for(int d = 0; d < 4 && !site[k]; d++)
+  detail::parallelRows(H, opt.threads, [&](int from, int to) {
+    for(int y = from; y < to; y++)
+      for(int x = 0; x < W; x++)
       {
-        const int ox = x + dx[d], oy = y + dy[d];
-        if(ox >= 0 && oy >= 0 && ox < W && oy < H && p.valid(oy * W + ox))
+        const int k = y * W + x;
+        if(!p.valid(k))
           continue;
-        const int ix = x - dx[d], iy = y - dy[d];
-        Vec3 out = p.point(k);
-        if(ix >= 0 && iy >= 0 && ix < W && iy < H && p.valid(iy * W + ix))
-          out += 2. * (p.point(k) - p.point(iy * W + ix));
-        for(std::size_t j = 0; j < P.size() && !site[k]; j++)
+        for(int d = 0; d < 4 && !site[k]; d++)
         {
-          Vec2 px;
-          if(int(j) != i && lights(P[j], *rep[j], out, opt, px))
-            site[k] = 1;
+          const int ox = x + dx[d], oy = y + dy[d];
+          if(ox >= 0 && oy >= 0 && ox < W && oy < H && p.valid(oy * W + ox))
+            continue;
+          const int ix = x - dx[d], iy = y - dy[d];
+          Vec3 out = p.point(k);
+          if(ix >= 0 && iy >= 0 && ix < W && iy < H && p.valid(iy * W + ix))
+            out += 2. * (p.point(k) - p.point(iy * W + ix));
+          for(std::size_t j = 0; j < P.size() && !site[k]; j++)
+          {
+            Vec2 px;
+            if(int(j) != i && lights(P[j], *rep[j], out, opt, px))
+              site[k] = 1;
+          }
         }
       }
-    }
+  });
   return site;
 }
 namespace detail
@@ -446,7 +449,8 @@ Result computeMaps(std::vector<Projector>& P, const Options& opt)
 
   std::vector<std::vector<float>> weight(N), lum(N), black(N);
   std::vector<std::unique_ptr<Reprojector>> rep(N);
-  detail::parallelFor(int(N), opt.threads, [&](int i) {
+  for(std::size_t i = 0; i < N; i++)
+  {
     auto& p = P[i];
     const std::size_t n = std::size_t(p.width) * p.height;
     lum[i].assign(n * C, 1.f);
@@ -454,42 +458,51 @@ Result computeMaps(std::vector<Projector>& P, const Options& opt)
     const bool hasLum = opt.photometric && p.lum.size() == n * 3;
     const bool hasBlack = opt.photometric && p.black.size() == n * 3;
     std::vector<uint8_t> measured(hasLum ? n : 0, 0);
-    for(std::size_t k = 0; k < n; k++)
-    {
-      if(hasLum)
+    detail::parallelRows(p.height, opt.threads, [&](int from, int to) {
+      for(std::size_t k = std::size_t(from) * p.width; k < std::size_t(to) * p.width;
+          k++)
       {
-        const float* w = p.lum.data() + k * 3;
-        const float* b = hasBlack ? p.black.data() + k * 3 : w;
-        measured[k] = p.valid(int(k)) && ossia::safe_isfinite(w[0] + w[1] + w[2])
-                      && ossia::safe_isfinite(b[0] + b[1] + b[2]) && detail::luma(w) > 1e-6f;
-      }
-      for(int c = 0; c < C; c++)
-      {
-        float& l = lum[i][k * C + c];
         if(hasLum)
-          l = std::max(1e-6f, C == 1 ? detail::luma(p.lum.data() + k * 3) : p.lum[k * 3 + c]);
-        if(hasBlack)
-          black[i][k * C + c] = std::max(
-              0.f, C == 1 ? detail::luma(p.black.data() + k * 3) : p.black[k * 3 + c]);
-        else if(hasLum)
-          black[i][k * C + c] = std::max(0.f, opt.blackLevel) * l;
+        {
+          const float* w = p.lum.data() + k * 3;
+          const float* b = hasBlack ? p.black.data() + k * 3 : w;
+          measured[k] = p.valid(int(k)) && ossia::safe_isfinite(w[0] + w[1] + w[2])
+                        && ossia::safe_isfinite(b[0] + b[1] + b[2]) && detail::luma(w) > 1e-6f;
+        }
+        for(int c = 0; c < C; c++)
+        {
+          float& l = lum[i][k * C + c];
+          if(hasLum)
+            l = std::max(
+                1e-6f, C == 1 ? detail::luma(p.lum.data() + k * 3) : p.lum[k * 3 + c]);
+          if(hasBlack)
+            black[i][k * C + c] = std::max(
+                0.f, C == 1 ? detail::luma(p.black.data() + k * 3) : p.black[k * 3 + c]);
+          else if(hasLum)
+            black[i][k * C + c] = std::max(0.f, opt.blackLevel) * l;
+        }
       }
-    }
+    });
     if(hasLum)
       fillUnmeasured(p, std::move(measured), lum[i], black[i], C);
-    rep[i] = std::make_unique<Reprojector>(p);
-  });
+  }
+  detail::parallelFor(
+      int(N), opt.threads, [&](int i) { rep[i] = std::make_unique<Reprojector>(P[i]); });
   std::vector<const Reprojector*> reps;
   for(auto& rp : rep)
     reps.push_back(rp.get());
-  detail::parallelFor(int(N), opt.threads, [&](int i) {
+  for(std::size_t i = 0; i < N; i++)
+  {
     const auto& p = P[i];
-    const auto sites = innerEdges(P, reps, i, opt);
-    const auto d = distanceToEdge(p, &sites);
+    const auto sites = innerEdges(P, reps, int(i), opt);
+    const auto d = distanceToEdge(p, &sites, opt.threads);
     weight[i].resize(d.size());
-    for(std::size_t k = 0; k < d.size(); k++)
-      weight[i][k] = rampWeight(d[k], p.rampWidth, p.exponent);
-  });
+    detail::parallelRows(p.height, opt.threads, [&](int from, int to) {
+      for(std::size_t k = std::size_t(from) * p.width; k < std::size_t(to) * p.width;
+          k++)
+        weight[i][k] = rampWeight(d[k], p.rampWidth, p.exponent);
+    });
+  }
 
   // Colour: the white points of all projectors scaled to their common one.
   std::vector<std::array<double, 3>> chroma(N, {0., 0., 0.});
@@ -561,65 +574,92 @@ Result computeMaps(std::vector<Projector>& P, const Options& opt)
   std::vector<std::vector<float>> part(N), Lb(N), B(N);
   std::vector<std::vector<detail::Link>> links(N);
   std::vector<std::vector<uint8_t>> count(N);
-  detail::parallelFor(int(N), opt.threads, [&](int i) {
+  // Only the bounds across projectors follow the links.
+  const bool linked = opt.luminanceUniformity || opt.blackCompensation;
+  for(std::size_t i = 0; i < N; i++)
+  {
     const auto& p = P[i];
     const std::size_t n = std::size_t(p.width) * p.height;
     part[i].assign(n, 0.f);
     count[i].assign(n, 0);
     Lb[i].assign(n * C, 0.f);
     B[i].assign(n * C, 0.f);
-    std::size_t lit = 0, shared = 0;
-    for(int k = 0; k < int(n); k++)
+    constexpr int block = 16;
+    struct Rows
     {
-      if(!p.valid(k))
-        continue;
-      lit++;
-      const Vec3 X = p.point(k);
-      double sw = weight[i][k];
-      double swl[3], sb[3];
-      for(int c = 0; c < C; c++)
+      std::size_t lit{}, shared{};
+      std::vector<detail::Link> links;
+    };
+    std::vector<Rows> rows((p.height + block - 1) / block);
+    detail::parallelRows(p.height, opt.threads, [&](int from, int to) {
+      auto& [lit, shared, found] = rows[from / block];
+      std::vector<Reprojector::Hint> hints(N, -1);
+      for(int k = from * p.width; k < to * p.width; k++)
       {
-        swl[c] = weight[i][k] * lum[i][k * C + c];
-        sb[c] = black[i][k * C + c];
-      }
-      int others = 0;
-      for(std::size_t j = 0; j < N; j++)
-      {
-        if(j == std::size_t(i))
+        if(!p.valid(k))
           continue;
-        Vec2 px;
-        if(!lights(P[j], *rep[j], X, opt, px))
-          continue;
-        others++;
-        const auto& pj = P[j];
-        const float wj = sampleBilinear(weight[j], pj.width, pj.height, px.x(), px.y());
-        sw += wj;
+        lit++;
+        const Vec3 X = p.point(k);
+        double sw = weight[i][k];
+        double swl[3], sb[3];
         for(int c = 0; c < C; c++)
         {
-          swl[c] += wj * sampleBilinear(lum[j], pj.width, pj.height, px.x(), px.y(), C, c);
-          sb[c] += sampleBilinear(black[j], pj.width, pj.height, px.x(), px.y(), C, c);
+          swl[c] = weight[i][k] * lum[i][k * C + c];
+          sb[c] = black[i][k * C + c];
         }
-        const int u = std::clamp(int(std::lround(px.x())), 0, pj.width - 1);
-        const int v = std::clamp(int(std::lround(px.y())), 0, pj.height - 1);
-        links[i].push_back({uint32_t(k), uint32_t(v * pj.width + u), uint32_t(j)});
-      }
-      shared += others > 0;
-      count[i][k] = uint8_t(std::min(255, 1 + others));
-      if(sw <= 0.)
-      {
-        sw = 1.;
+        int others = 0;
+        for(std::size_t j = 0; j < N; j++)
+        {
+          if(j == i)
+            continue;
+          Vec2 px;
+          if(!lights(P[j], *rep[j], X, opt, px, &hints[j]))
+            continue;
+          others++;
+          const auto& pj = P[j];
+          const float wj
+              = sampleBilinear(weight[j], pj.width, pj.height, px.x(), px.y());
+          sw += wj;
+          for(int c = 0; c < C; c++)
+          {
+            swl[c]
+                += wj
+                   * sampleBilinear(lum[j], pj.width, pj.height, px.x(), px.y(), C, c);
+            sb[c] += sampleBilinear(black[j], pj.width, pj.height, px.x(), px.y(), C, c);
+          }
+          const int u = std::clamp(int(std::lround(px.x())), 0, pj.width - 1);
+          const int v = std::clamp(int(std::lround(px.y())), 0, pj.height - 1);
+          if(linked)
+            found.push_back({uint32_t(k), uint32_t(v * pj.width + u), uint32_t(j)});
+        }
+        shared += others > 0;
+        count[i][k] = uint8_t(std::min(255, 1 + others));
+        if(sw <= 0.)
+        {
+          sw = 1.;
+          for(int c = 0; c < C; c++)
+            swl[c] = lum[i][k * C + c];
+        }
+        part[i][k] = float(weight[i][k] / sw);
         for(int c = 0; c < C; c++)
-          swl[c] = lum[i][k * C + c];
+        {
+          Lb[i][k * C + c] = float(swl[c] / sw);
+          B[i][k * C + c] = float(sb[c]);
+        }
       }
-      part[i][k] = float(weight[i][k] / sw);
-      for(int c = 0; c < C; c++)
-      {
-        Lb[i][k * C + c] = float(swl[c] / sw);
-        B[i][k * C + c] = float(sb[c]);
-      }
+    }, block);
+    std::size_t lit = 0, shared = 0, total = 0;
+    for(const auto& w : rows)
+    {
+      lit += w.lit;
+      shared += w.shared;
+      total += w.links.size();
     }
+    links[i].reserve(total);
+    for(const auto& w : rows)
+      links[i].insert(links[i].end(), w.links.begin(), w.links.end());
     r.overlap[i] = lit ? float(shared) / float(lit) : 0.f;
-  });
+  }
 
   auto channel = [&](const std::vector<std::vector<float>>& f, int c) {
     std::vector<std::vector<float>> out(N);
@@ -640,13 +680,16 @@ Result computeMaps(std::vector<Projector>& P, const Options& opt)
   {
     const std::size_t n = part[i].size();
     Y[i].resize(n);
-    for(std::size_t k = 0; k < n; k++)
-    {
-      float y = std::numeric_limits<float>::infinity();
-      for(int c = 0; c < C; c++)
-        y = std::min(y, (B[i][k * C + c] + Lb[i][k * C + c]) / kc[c]);
-      Y[i][k] = y;
-    }
+    detail::parallelRows(P[i].height, opt.threads, [&](int from, int to) {
+      for(std::size_t k = std::size_t(from) * P[i].width;
+          k < std::size_t(to) * P[i].width; k++)
+      {
+        float y = std::numeric_limits<float>::infinity();
+        for(int c = 0; c < C; c++)
+          y = std::min(y, (B[i][k * C + c] + Lb[i][k * C + c]) / kc[c]);
+        Y[i][k] = y;
+      }
+    });
   }
   if(opt.luminanceUniformity)
   {
@@ -683,28 +726,38 @@ Result computeMaps(std::vector<Projector>& P, const Options& opt)
     const std::size_t n = std::size_t(p.width) * p.height;
     r.alpha[i].assign(n * C, 0.f);
     r.beta[i].assign(n * C, 0.f);
-    for(std::size_t k = 0; k < n; k++)
-    {
-      if(!p.valid(int(k)))
-        continue;
-      const float b = part[i][k];
-      float bl[3]{};
-      for(int c = 0; c < C; c++)
+    std::vector<std::array<float, 2>> bounds(p.height, {wmin, 0.f});
+    detail::parallelRows(p.height, opt.threads, [&](int from, int to) {
+      for(std::size_t k = std::size_t(from) * p.width; k < std::size_t(to) * p.width;
+          k++)
       {
-        const std::size_t kk = k * C + c;
-        if(Lb[i][kk] <= 0.f)
+        if(!p.valid(int(k)))
           continue;
-        const float wt = std::max(kc[c] * Y[i][k], Bt[i][kk]);
-        float a = b * (wt - Bt[i][kk]) / Lb[i][kk];
-        float be = b * (Bt[i][kk] - B[i][kk]) / Lb[i][kk];
-        a = std::clamp(a, 0.f, 1.f);
-        be = std::clamp(be, 0.f, 1.f - a);
-        r.alpha[i][kk] = a;
-        r.beta[i][kk] = be;
-        bl[c] = Bt[i][kk];
+        const float b = part[i][k];
+        float bl[3]{};
+        for(int c = 0; c < C; c++)
+        {
+          const std::size_t kk = k * C + c;
+          if(Lb[i][kk] <= 0.f)
+            continue;
+          const float wt = std::max(kc[c] * Y[i][k], Bt[i][kk]);
+          float a = b * (wt - Bt[i][kk]) / Lb[i][kk];
+          float be = b * (Bt[i][kk] - B[i][kk]) / Lb[i][kk];
+          a = std::clamp(a, 0.f, 1.f);
+          be = std::clamp(be, 0.f, 1.f - a);
+          r.alpha[i][kk] = a;
+          r.beta[i][kk] = be;
+          bl[c] = Bt[i][kk];
+        }
+        auto& [low, high] = bounds[from];
+        low = std::min(low, Y[i][k]);
+        high = std::max(high, C == 1 ? bl[0] : detail::luma(bl));
       }
-      wmin = std::min(wmin, Y[i][k]);
-      bmax = std::max(bmax, C == 1 ? bl[0] : detail::luma(bl));
+    });
+    for(const auto& [low, high] : bounds)
+    {
+      wmin = std::min(wmin, low);
+      bmax = std::max(bmax, high);
     }
   }
   r.whiteTarget = ossia::safe_isfinite(wmin) ? wmin : 0.f;
