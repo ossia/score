@@ -208,11 +208,20 @@ public:
     struct : halp::xy_spinboxes_f32<"Lens shift", halp::range{-4., 4., 0.}>
     { void update(Camera& n) { n.rebuild(); } } shift;
 
-    struct Intr : halp::xyzw_spinboxes_f32<"Intrinsics", halp::range{-100000., 100000., 0.}>
+    //! fx, fy and cx, cy of the OpenCV camera matrix, in pixels of Image size
+    struct FocalLength
+        : halp::xy_spinboxes_f32<"Focal length", halp::range{-100000., 100000., 0.}>
     {
-      Intr() { value = {1000.f, 1000.f, 959.5f, 539.5f}; }
+      FocalLength() { value = {1000.f, 1000.f}; }
       void update(Camera& n) { n.rebuild(); }
-    } intrinsics;
+    } focal_length;
+
+    struct PrincipalPoint
+        : halp::xy_spinboxes_f32<"Principal point", halp::range{-100000., 100000., 0.}>
+    {
+      PrincipalPoint() { value = {959.5f, 539.5f}; }
+      void update(Camera& n) { n.rebuild(); }
+    } principal_point;
 
     struct ImageSize : halp::xy_spinboxes_f32<"Image size", halp::range{1., 65536., 1.}>
     {
@@ -377,21 +386,23 @@ public:
         break;
       case ins::Intrinsics:
       {
-        const auto& k = inputs.intrinsics.value;
+        const auto& focal = inputs.focal_length.value;
+        const auto& centre = inputs.principal_point.value;
         const float w = inputs.image_size.value.x;
         const float h = inputs.image_size.value.y;
-        if(!(k.x > 0.f) || !(k.y > 0.f) || !(w > 0.f) || !(h > 0.f))
+        if(!(focal.x > 0.f) || !(focal.y > 0.f) || !(w > 0.f) || !(h > 0.f))
         {
           fov();
           break;
         }
-        const auto f = score::gfx::frustumFromIntrinsics(k.x, k.y, k.z, k.w, w, h);
+        const auto f = score::gfx::frustumFromIntrinsics(
+            focal.x, focal.y, centre.x, centre.y, w, h);
         cam.frustum[0] = f.left;
         cam.frustum[1] = f.right;
         cam.frustum[2] = f.bottom;
         cam.frustum[3] = f.top;
         cam.frustum_set = true;
-        cam.yfov = 2.f * std::atan(h / (2.f * k.y));
+        cam.yfov = 2.f * std::atan(h / (2.f * focal.y));
         cam.aspect_ratio = w / h;
         cam.aspect_ratio_set = true;
         break;

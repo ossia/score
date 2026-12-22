@@ -204,7 +204,8 @@ TEST_CASE("Camera process: intrinsics and an OpenCV pose project like OpenCV", "
   Threedim::Camera cam;
   const Intrinsics k{1200.f, 1200.f, 900.f, 600.f};
   cam.inputs.projection.value = Threedim::Camera::ins::Intrinsics;
-  cam.inputs.intrinsics.value = {k.fx, k.fy, k.cx, k.cy};
+  cam.inputs.focal_length.value = {k.fx, k.fy};
+  cam.inputs.principal_point.value = {k.cx, k.cy};
   cam.inputs.image_size.value = {W, H};
   cam.inputs.near_plane.value = 0.1f;
   cam.inputs.far_plane.value = 100.f;
@@ -327,7 +328,7 @@ TEST_CASE("Camera process: bad matrices and focal lengths fall back", "[threedim
   {
     Threedim::Camera intr;
     intr.inputs.projection.value = Threedim::Camera::ins::Intrinsics;
-    intr.inputs.intrinsics.value = {fx, 1000.f, 959.5f, 539.5f};
+    intr.inputs.focal_length.value = {fx, 1000.f};
     ossia::camera_component k;
     intr.fillProjection(k);
     CHECK_FALSE(k.frustum_set);
