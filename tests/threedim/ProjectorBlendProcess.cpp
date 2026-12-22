@@ -172,6 +172,13 @@ TEST_CASE("Projector Blend Maps computes once for every renderer of its node", "
   CHECK(first.outputs.alpha1.texture.width == PW);
   CHECK(second.outputs.alpha1.texture.width == PW);
   CHECK(second.outputs.status.value.starts_with("Done"));
+
+  ProjectorBlendMaps rebuilt{};
+  rebuilt.node_state = shared;
+  inPlace(rebuilt);
+  rebuilt();
+  CHECK(rebuilt.outputs.alpha1.texture.width == PW);
+  CHECK_FALSE(rebuilt.outputs.done.value);
 }
 
 TEST_CASE("Projector Blend Maps names the maps of its texture inputs as a set", "[blend]")

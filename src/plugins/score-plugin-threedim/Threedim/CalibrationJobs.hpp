@@ -88,6 +88,16 @@ public:
     return m_latest.result;
   }
 
+  //! True once per result: for the first object that shows it, not for the ones
+  //! created later, which show it too. `seen` as fresh() left it.
+  bool announce(uint64_t seen) noexcept
+  {
+    if(seen <= m_announced)
+      return false;
+    m_announced = seen;
+    return true;
+  }
+
 private:
   struct Finished
   {
@@ -95,6 +105,7 @@ private:
     std::shared_ptr<const Result> result;
   };
   const void* m_owner{};
+  uint64_t m_announced{};
   std::atomic<uint64_t> m_started{}, m_finished{};
   ossia::mpmc_queue<Finished> m_results;
   ossia::mpmc_queue<std::shared_ptr<const Result>> m_replaced;

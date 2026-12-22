@@ -455,7 +455,8 @@ void ManualProjectorCalibration::publish(const Solved& r)
     std::copy(r.xyz.begin(), r.xyz.end(), outputs.xyz.texture.bytes);
     outputs.xyz.upload();
   }
-  outputs.done.value = halp::impulse{};
+  if(shared().solves.announce(m_solvedSeen))
+    outputs.done.value = halp::impulse{};
 }
 
 void ManualProjectorCalibration::act(const Settings& s)

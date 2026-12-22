@@ -140,6 +140,8 @@ public:
     std::vector<uint8_t> pattern;
     int patternW{}, patternH{};
     uint64_t shown{}, results{}, statuses{};
+    //! What was taken from the jobs, and the last result Done was sent for.
+    uint64_t decodedSeen{}, writtenSeen{}, announced{};
     std::string status;
     float progress{};
     Decoded result;
@@ -188,6 +190,6 @@ private:
   void finish();
   void showFrame(int frame, double now);
 
-  uint64_t m_shownSeen{}, m_resultSeen{}, m_statusSeen{}, m_decodedSeen{}, m_writtenSeen{};
+  uint64_t m_shownSeen{}, m_resultSeen{}, m_statusSeen{};
 };
 }

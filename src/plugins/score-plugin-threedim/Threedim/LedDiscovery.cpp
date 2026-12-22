@@ -220,7 +220,7 @@ void LedDiscovery::finish()
 void LedDiscovery::drive(double now)
 {
   auto& st = state();
-  if(auto r = st.decodes.fresh(m_decodedSeen))
+  if(auto r = st.decodes.fresh(st.decodedSeen))
   {
     st.decoding = false;
     if(r->ok)
@@ -232,7 +232,7 @@ void LedDiscovery::drive(double now)
     }
     setStatus(r->status);
   }
-  if(auto w = st.writes.fresh(m_writtenSeen))
+  if(auto w = st.writes.fresh(st.writtenSeen))
     setStatus(w->status);
 
   if(inputs.save)
@@ -363,7 +363,11 @@ void LedDiscovery::mirror()
     outputs.uv.value = st.result.uv;
     outputs.world.value = st.result.world;
     outputs.found.value = st.result.found;
-    outputs.done.value = halp::impulse{};
+    if(st.announced != st.results)
+    {
+      st.announced = st.results;
+      outputs.done.value = halp::impulse{};
+    }
   }
   if(m_statusSeen != st.statuses)
   {

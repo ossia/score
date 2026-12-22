@@ -405,13 +405,15 @@ TEST_CASE("LED discovery runs once for every renderer of its node", "[led]")
   a.inputs.camera.texture.width = 4;
   a.inputs.camera.texture.height = 4;
   double t = 0.;
-  for(int i = 0; i < 100 && !b.outputs.done.value; i++)
+  int done = 0;
+  for(int i = 0; i < 100 && !b.outputs.uv.value; i++)
   {
     t += 40.;
     a.tick(t);
     b.tick(t);
+    done += bool(a.outputs.done.value) + bool(b.outputs.done.value);
   }
-  CHECK(b.outputs.done.value);
+  CHECK(done == 1);
   REQUIRE(b.outputs.uv.value);
   CHECK(b.outputs.uv.value->size() == 40);
 
@@ -428,6 +430,26 @@ TEST_CASE("LED discovery runs once for every renderer of its node", "[led]")
   a.tick(t + 80.);
   b.tick(t + 80.);
   CHECK(b.outputs.status.value == "Saved " + csv);
+
+  // A renderer made anew during a second discovery shows the first one's result
+  // and goes on with the second.
+  a.inputs.start.value = halp::impulse_type{};
+  a.tick(t + 120.);
+  a.inputs.start.value.reset();
+  REQUIRE(a.running());
+  a.node_state.reset();
+  shared->decodes.release(&a);
+  Threedim::LedDiscovery rebuilt{};
+  rebuilt.node_state = shared;
+  inPlace(rebuilt);
+  rebuilt.inputs.count.value = 10;
+  rebuilt.inputs.settle.value = 0;
+  rebuilt.inputs.frames.value = 1;
+  rebuilt.tick(t + 121.);
+  CHECK_FALSE(rebuilt.outputs.done.value);
+  CHECK(rebuilt.outputs.uv.value);
+  CHECK(rebuilt.outputs.progress.value < 1.f);
+  CHECK(rebuilt.outputs.status.value.starts_with("Frame"));
   QFile f{QString::fromStdString(csv)};
   REQUIRE(f.open(QIODevice::ReadOnly));
   CHECK(f.readAll().count('\n') == 11);

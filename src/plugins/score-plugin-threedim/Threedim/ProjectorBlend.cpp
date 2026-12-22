@@ -386,7 +386,8 @@ void ProjectorBlendMaps::publish(const Result& r)
   for(const auto& g : r.gains)
     outputs.gains.value.insert(outputs.gains.value.end(), g.begin(), g.end());
   outputs.overlap.value = r.overlap;
-  outputs.done.value = halp::impulse{};
+  if(jobs().announce(m_seen))
+    outputs.done.value = halp::impulse{};
 }
 
 void ProjectorBlendMaps::operator()()
