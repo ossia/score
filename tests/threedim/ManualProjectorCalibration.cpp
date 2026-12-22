@@ -414,6 +414,18 @@ TEST_CASE("Manual calibration refuses points that are not numbers", "[manualcal]
   obj();
   CHECK(obj.outputs.count.value == 1);
   CHECK(obj.outputs.status.value.starts_with("Points: entry 2 ignored"));
+
+  auto typePlanes = [&](const char* text) {
+    obj.inputs.planes.value = text;
+    obj.inputs.planes.update(obj);
+    obj();
+    obj();
+  };
+  typePlanes("0 0 1");
+  CHECK(obj.outputs.status.value.find("Surface planes: entry 1 ignored") != std::string::npos);
+  typePlanes("0 0 1 1");
+  CHECK(obj.outputs.status.value.find("Surface planes") == std::string::npos);
+  CHECK(obj.outputs.status.value.starts_with("Points: entry 2 ignored"));
 }
 
 TEST_CASE("Manual calibration records once for every renderer, and keeps the pairs", "[manualcal]")

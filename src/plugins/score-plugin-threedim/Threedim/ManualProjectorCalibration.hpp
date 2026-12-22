@@ -282,7 +282,7 @@ private:
 
   std::vector<Pair> m_typed, m_all;
   std::vector<Plane> m_planes;
-  std::string m_inputError;
+  std::string m_pointsError, m_planesError;
   Solution m_solution;
   uint64_t m_recordedSeen{}, m_solvedSeen{}, m_loadedSeen{}, m_savedSeen{}, m_patternSeen{};
   bool m_solveWanted{true};

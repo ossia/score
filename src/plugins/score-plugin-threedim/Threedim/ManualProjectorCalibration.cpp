@@ -432,8 +432,11 @@ void ManualProjectorCalibration::publish(const Solved& r)
 {
   m_solution = r.solution;
   m_patternWanted = true;
-  outputs.status.value
-      = m_inputError.empty() ? m_solution.status : m_inputError + "; " + m_solution.status;
+  std::string status;
+  for(const auto* s : {&m_pointsError, &m_planesError, &m_solution.status})
+    if(!s->empty())
+      status += (status.empty() ? "" : "; ") + *s;
+  outputs.status.value = std::move(status);
   outputs.errors.value = m_solution.errors;
   if(!m_solution.ok)
     return;
@@ -522,16 +525,13 @@ void ManualProjectorCalibration::operator()()
   if(m_typedDirty)
   {
     m_typedDirty = false;
-    m_typed = parsePairs(inputs.points.value, &m_inputError);
+    m_typed = parsePairs(inputs.points.value, &m_pointsError);
     pairsChanged = true;
   }
   if(m_planesDirty)
   {
     m_planesDirty = false;
-    std::string err;
-    m_planes = parsePlanes(inputs.planes.value, &err);
-    if(!err.empty())
-      m_inputError += (m_inputError.empty() ? "" : "; ") + err;
+    m_planes = parsePlanes(inputs.planes.value, &m_planesError);
     m_solveWanted = true;
   }
   if(m_recordedSeen != sh.recordedVersion)
