@@ -102,3 +102,58 @@ TEST_CASE(
     CHECK_FALSE(hasFullNodalSlot(itv));
   });
 }
+
+TEST_CASE(
+    "undoing a removal gives the slots and the canvas back as they were",
+    "[integration][scenario][nodal][gui]")
+{
+  score::test::run_in_gui_app([](const score::GUIApplicationContext& ctx) {
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& itv = score::test::base_interval(*doc);
+    auto* a = score::test::add_process(*doc, lfo_uuid, {});
+    if(!a)
+      SKIP("LFO not built");
+    auto* b = score::test::add_process(*doc, lfo_uuid, {});
+    REQUIRE(b);
+
+    // The slot of the scenario first, the one of the nodes last.
+    const auto slots = itv.fullView();
+    REQUIRE(slots.size() == 2);
+    REQUIRE(slots[1].nodal);
+    Process::ProcessModel* scenario{};
+    for(auto& p : itv.processes)
+      if(p.id() == slots[0].process)
+        scenario = &p;
+    REQUIRE(scenario);
+
+    itv.setNodalCenter({123., 456.});
+    itv.setNodalScale(0.5);
+
+    remove(*doc, itv, *scenario);
+    CHECK(itv.fullView() != slots);
+    doc->commandStack().undo();
+    CHECK(itv.fullView() == slots);
+
+    // All the nodes: their canvas goes too.
+    remove(*doc, itv, *a);
+    remove(*doc, itv, *b);
+    doc->commandStack().undo();
+    doc->commandStack().undo();
+    QApplication::processEvents();
+    CHECK(itv.fullView() == slots);
+    CHECK(itv.nodalCenter() == QPointF(123., 456.));
+    CHECK(itv.nodalScale() == 0.5);
+
+    // One of them: the canvas stays where it was moved in the meantime.
+    for(auto& p : itv.processes)
+      if(p.flags() & Process::ProcessFlags::TimeIndependent)
+      {
+        remove(*doc, itv, p);
+        break;
+      }
+    itv.setNodalCenter({7., 8.});
+    doc->commandStack().undo();
+    CHECK(itv.nodalCenter() == QPointF(7., 8.));
+  });
+}
