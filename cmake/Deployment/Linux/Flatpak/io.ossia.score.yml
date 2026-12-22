@@ -117,6 +117,7 @@ modules:
   - modules/libcoap.yaml
   - modules/boost.yaml
   - modules/snappy.yaml
+  - modules/glslang.yaml
   - modules/suil.yaml
   - modules/spdlog.yaml
   - modules/hdf5.yaml

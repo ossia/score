@@ -1,0 +1,19 @@
+# Compiles the ray tracing shaders at run time (/app/bin/glslang, on the PATH)
+name: glslang
+buildsystem: cmake-ninja
+builddir: true
+config-opts:
+  - -Wno-dev
+  - -DCMAKE_BUILD_TYPE=Release
+  - -DBUILD_SHARED_LIBS=OFF
+  - -DENABLE_OPT=OFF
+  - -DENABLE_HLSL=OFF
+  - -DENABLE_GLSLANG_BINARIES=ON
+  - -DGLSLANG_TESTS=OFF
+cleanup:
+  - /include
+  - /lib
+sources:
+  - type: archive
+    url: https://github.com/KhronosGroup/glslang/archive/refs/tags/16.3.0.tar.gz
+    sha256: efff5a15258dce1ca2d323bf64c974f5fca03778174615dbc30c8d36db645bf5

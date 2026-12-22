@@ -497,11 +497,26 @@ TEST_CASE("RT shaders: where glslang is looked for", "[rt][shaders]")
       rtFindGlslang(env({{"PATH", path}, {"VULKAN_SDK", root.filePath("empty")}}))
       == pathValidator);
 
+  // The one a package installs next to score comes before the SDK: it is the
+  // version that package was tested with.
+  REQUIRE(root.mkpath("app"));
+#if defined(_WIN32)
+  const QString bundled = root.filePath("app/ossia-score-glslang.exe");
+#else
+  const QString bundled = root.filePath("app/ossia-score-glslang");
+#endif
+  const auto sdkAndPath = env({{"PATH", path}, {"VULKAN_SDK", root.filePath("sdk")}});
+  CHECK(rtFindGlslang(sdkAndPath, root.filePath("app")) == sdkGlslang);
+  writeFile(bundled, script, true);
+  CHECK(rtFindGlslang(sdkAndPath, root.filePath("app")) == bundled);
+  CHECK(rtFindGlslang(env({}), root.filePath("app")) == bundled);
+
   // SCORE_GLSLANG comes first.
   writeFile(custom, script, true);
   CHECK(
       rtFindGlslang(env(
-          {{"PATH", path}, {"VULKAN_SDK", root.filePath("sdk")}, {"SCORE_GLSLANG", custom}}))
+          {{"PATH", path}, {"VULKAN_SDK", root.filePath("sdk")}, {"SCORE_GLSLANG", custom}}),
+          root.filePath("app"))
       == custom);
   // Unless it does not name an executable file.
   CHECK(

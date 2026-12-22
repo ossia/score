@@ -15,6 +15,7 @@
 , ffmpeg
 , fftw
 , flac
+, glslang
 , gnutls
 , lame
 , libcoap
@@ -121,6 +122,9 @@ clangStdenv.mkDerivation (finalAttrs: {
     "-llilv-0"
     "-lsuil-0"
   ];
+
+  # Compiles the ray tracing shaders at run time
+  qtWrapperArgs = [ "--suffix PATH : ${lib.makeBinPath [ glslang ]}" ];
 
   installPhase = ''
     runHook preInstall
