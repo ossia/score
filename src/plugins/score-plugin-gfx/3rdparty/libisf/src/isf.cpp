@@ -2691,16 +2691,14 @@ static void parse_pipeline_state(const sajson::value& v, pipeline_state& out)
     }
     else if(k == "SHADING_RATE")
     {
-      if(val.get_type() == sajson::TYPE_ARRAY && val.get_length() >= 2)
-      {
-        int w{}, h{};
-        if(get_int(val.get_array_element(0), w)
-           && get_int(val.get_array_element(1), h)
-           && w >= 1 && h >= 1)
-        {
-          out.shading_rate = std::array<int, 2>{w, h};
-        }
-      }
+      const auto valid = [](int x) { return x == 1 || x == 2 || x == 4; };
+      int w{}, h{};
+      if(val.get_type() != sajson::TYPE_ARRAY || val.get_length() != 2
+         || !get_int(val.get_array_element(0), w)
+         || !get_int(val.get_array_element(1), h) || !valid(w) || !valid(h))
+        throw invalid_file{
+            "PIPELINE_STATE SHADING_RATE must be [width, height], each 1, 2 or 4"};
+      out.shading_rate = std::array<int, 2>{w, h};
     }
   }
 }

@@ -144,6 +144,10 @@ private:
   // The pipelines' QRhi: QRhiResource::rhi() is Qt 6.6+.
   QRhi* m_blendPassRhi{};
 
+  // The rate drawn with, for the sample count it was looked up for.
+  QSize m_shadingRate;
+  int m_shadingRateSamples{};
+
   std::vector<Sampler> allSamplers() const noexcept;
 
   ossia::small_vector<std::pair<Edge*, Pass>, 2> m_passes;

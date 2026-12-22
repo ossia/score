@@ -27,6 +27,8 @@
 
 #include <boost/algorithm/string/replace.hpp>
 
+#include <QScopeGuard>
+
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -5605,11 +5607,24 @@ void RenderedRawRasterPipelineNode::drawWithPerMeshAuxRebind(
   // bound once and the draw fans out through the indirect cmd list.
   cb.setShaderResources(&srb);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
-  if(pipeline.flags() & QRhiGraphicsPipeline::UsesShadingRate)
+  const bool shadingRate = pipeline.flags() & QRhiGraphicsPipeline::UsesShadingRate;
+  if(shadingRate)
   {
-    if(const auto& sr = n.descriptor().default_state.shading_rate)
-      cb.setShadingRate(QSize((*sr)[0], (*sr)[1]));
+    if(m_shadingRate.isEmpty() || m_shadingRateSamples != pipeline.sampleCount())
+    {
+      m_shadingRateSamples = pipeline.sampleCount();
+      m_shadingRate = usableShadingRate(
+          n.descriptor().default_state,
+          m_blendPassRhi->supportedShadingRates(m_shadingRateSamples));
+    }
+    cb.setShadingRate(m_shadingRate);
   }
+  // On D3D12 the rate belongs to the command list: the next node drawn in this
+  // pass would inherit it. Vulkan wants a pipeline with the flag bound here.
+  const auto resetShadingRate = qScopeGuard([&] {
+    if(shadingRate)
+      cb.setShadingRate(QSize(1, 1));
+  });
 #endif
 
   // PIPELINE_STATE: { "VERTEX_COUNT": N, "INSTANCE_COUNT": M, "TOPOLOGY": ... }

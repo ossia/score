@@ -4,6 +4,8 @@
 // parse errors now. The shaders are raw raster pipelines: classic ISF refuses
 // VERTEX_COUNT / INSTANCE_COUNT outright (F16), and a VERTEX_COUNT draw has no
 // vertex inputs (R21).
+#include <Gfx/Graph/PipelineStateHelpers.hpp>
+
 #include <isf.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -91,4 +93,32 @@ void main() { gl_FragColor = vec4(1.0); gl_FragDepth = 0.5; }
         (::isf::parser{{}, good(v), 450, ::isf::parser::ShaderType::ISF}),
         Catch::Matchers::ContainsSubstring("DEPTH_LAYOUT"));
   }
+}
+
+TEST_CASE("SHADING_RATE is a pair of 1, 2 or 4", "[gfx][isf][pipeline]")
+{
+  const auto p = parse_raster(R"_("SHADING_RATE": [2, 4])_");
+  CHECK(p.data().default_state.shading_rate == std::array<int, 2>{2, 4});
+
+  const std::string bad = GENERATE(
+      "[3, 2]", "[0, 1]", "[8, 8]", "[2]", "[2, 2, 2]", "2", R"_("2x2")_");
+  CAPTURE(bad);
+  CHECK_THROWS_WITH(
+      parse_raster("\"SHADING_RATE\": " + bad),
+      Catch::Matchers::ContainsSubstring("SHADING_RATE"));
+}
+
+TEST_CASE("the shading rate drawn with is one the device has", "[gfx][pipeline]")
+{
+  using score::gfx::usableShadingRate;
+  isf::pipeline_state st;
+  const QList<QSize> all{{4, 4}, {4, 2}, {2, 4}, {2, 2}, {2, 1}, {1, 2}, {1, 1}};
+  CHECK(usableShadingRate(st, all) == QSize(1, 1));
+  st.shading_rate = std::array<int, 2>{4, 4};
+  CHECK(usableShadingRate(st, all) == QSize(4, 4));
+  CHECK(usableShadingRate(st, {{2, 2}, {2, 1}, {1, 2}, {1, 1}}) == QSize(2, 2));
+  CHECK(usableShadingRate(st, {{1, 1}}) == QSize(1, 1));
+  CHECK(usableShadingRate(st, {}) == QSize(1, 1));
+  st.shading_rate = std::array<int, 2>{1, 2};
+  CHECK(usableShadingRate(st, all) == QSize(1, 2));
 }

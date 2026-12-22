@@ -209,6 +209,14 @@ bool stateAffectsPipeline(const isf::pipeline_state&) noexcept;
 // responsible for seeding sensible defaults (e.g. blendFor(ALPHA, COMPOSITE)) before
 // invoking this, so that shaders declaring partial pipeline_state don't
 // silently lose unrelated defaults.
+SCORE_PLUGIN_GFX_EXPORT
+void applyPipelineState(
+    const QRhi& rhi, QRhiGraphicsPipeline& pip,
+    const isf::pipeline_state& state,
+    int colorAttachmentCount,
+    bool depthAttachmentAvailable,
+    bool wantsDepthByDefault) noexcept;
+
 // Opts `pip` into a per-draw shading rate when `state` sets one and the
 // backend supports it. The caller records QRhiCommandBuffer::setShadingRate
 // before every draw with it: a pipeline with the flag and no rate set is
@@ -217,13 +225,11 @@ SCORE_PLUGIN_GFX_EXPORT
 void applyShadingRate(
     const QRhi& rhi, QRhiGraphicsPipeline& pip, const isf::pipeline_state& state) noexcept;
 
+// The coarsest of the `supported` rates (QRhi::supportedShadingRates) that is
+// not coarser than what `state` asks for in either direction; else 1x1.
 SCORE_PLUGIN_GFX_EXPORT
-void applyPipelineState(
-    const QRhi& rhi, QRhiGraphicsPipeline& pip,
-    const isf::pipeline_state& state,
-    int colorAttachmentCount,
-    bool depthAttachmentAvailable,
-    bool wantsDepthByDefault) noexcept;
+QSize usableShadingRate(
+    const isf::pipeline_state& state, const QList<QSize>& supported) noexcept;
 
 // Turns the stencil test of `pip` off when its target has no stencil
 // attachment, with a warning naming `what`. The engine's 3D targets are D32F

@@ -534,6 +534,20 @@ void applyShadingRate(
 #endif
 }
 
+QSize usableShadingRate(
+    const isf::pipeline_state& state, const QList<QSize>& supported) noexcept
+{
+  QSize best{1, 1};
+  if(!state.shading_rate)
+    return best;
+  const auto [w, h] = *state.shading_rate;
+  for(const QSize& s : supported)
+    if(s.width() <= w && s.height() <= h
+       && s.width() * s.height() > best.width() * best.height())
+      best = s;
+  return best;
+}
+
 void applyPipelineState(
     const QRhi& rhi, QRhiGraphicsPipeline& pip,
     const isf::pipeline_state& state,
