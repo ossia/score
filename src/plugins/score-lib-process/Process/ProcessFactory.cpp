@@ -7,6 +7,7 @@
 #include <Process/LayerView.hpp>
 #include <Process/Process.hpp>
 #include <Process/ProcessList.hpp>
+#include <Process/Schematic.hpp>
 
 #include <score/model/path/PathSerialization.hpp>
 
@@ -160,6 +161,18 @@ ProcessFactoryList::object_type* ProcessFactoryList::loadMissing(
 {
   SCORE_TODO;
   return nullptr;
+}
+
+void LayerFactory::paintSchematic(
+    QPainter& p, const Process::ProcessModel& proc, const QRectF& rect,
+    const TimeVal&) const
+{
+  paintSchematicBlock(p, proc, rect);
+}
+
+QColor LayerFactory::schematicColor(const Process::ProcessModel& proc) const
+{
+  return outputColor(proc);
 }
 
 LayerFactory* LayerFactoryList::findDefaultFactory(const ProcessModel& proc) const

@@ -1583,15 +1583,20 @@ void ScenarioDocumentPresenter::updateVerticalMinimap()
   TimeVal span = TimeVal::zero();
   for(const auto& band : bands)
   {
-    if(auto sc = qobject_cast<const Scenario::ProcessModel*>(band.process))
+    auto sc = qobject_cast<const Scenario::ProcessModel*>(band.process);
+    // Loops go on up to the interval's end
+    if(sc && !(sc->loops() && sc->loopDuration() < duration))
       for(const IntervalModel& c : sc->intervals)
-        span = std::max(span, c.date() + c.duration.defaultDuration());
+        span = std::max(
+            span, c.date() + c.duration.defaultDuration() - sc->startOffset());
     else if(band.process)
       span = std::max(span, duration);
   }
   if(span <= TimeVal::zero())
     span = duration;
-  strip.setContent(std::move(bands), std::max(span, TimeVal::fromMsecs(1)).impl);
+  strip.setContent(
+      std::move(bands), std::max(span, TimeVal::fromMsecs(1)).impl,
+      duration.impl);
 }
 
 const Process::Context& ScenarioDocumentPresenter::context() const noexcept

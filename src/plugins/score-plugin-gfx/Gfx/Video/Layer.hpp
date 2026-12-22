@@ -7,6 +7,13 @@
 
 namespace Gfx::Video
 {
-using LayerFactory = Process::LayerFactory_T<
-    Gfx::Video::Model, Gfx::Video::Presenter, Gfx::Video::View>;
+class LayerFactory final
+    : public Process::LayerFactory_T<
+          Gfx::Video::Model, Gfx::Video::Presenter, Gfx::Video::View>
+{
+  //! A strip of film
+  void paintSchematic(
+      QPainter& p, const Process::ProcessModel& proc, const QRectF& rect,
+      const TimeVal& duration) const override;
+};
 }

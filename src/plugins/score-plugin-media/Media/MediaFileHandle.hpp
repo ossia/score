@@ -112,6 +112,9 @@ public:
   //! Costs about one un-summarised redraw: call it off the GUI and audio
   //! threads.
   std::shared_ptr<const WaveformSummary> waveformSummary() const noexcept;
+  //! The summary if a waveform thread has built it already, else null: never
+  //! builds it, nor waits for it. For the GUI thread.
+  std::shared_ptr<const WaveformSummary> builtWaveformSummary() const noexcept;
 
   //! Get a copy of the audio array, as 32 bit floats, whatever the input format is
   ossia::audio_array getAudioArray() const;

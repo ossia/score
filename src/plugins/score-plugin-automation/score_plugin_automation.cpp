@@ -3,6 +3,7 @@
 #include "score_plugin_automation.hpp"
 
 #include <Process/GenericProcessFactory.hpp>
+#include <Process/Schematic.hpp>
 #include <Process/HeaderDelegate.hpp>
 #include <Process/Inspector/ProcessInspectorWidgetDelegate.hpp>
 #include <Process/ProcessFactory.hpp>
@@ -27,6 +28,9 @@
 #include <score/plugins/FactorySetup.hpp>
 #include <score/plugins/StringFactoryKey.hpp>
 #include <score/tools/std/HashMap.hpp>
+
+#include <QLinearGradient>
+#include <QPainter>
 
 #include <Color/GradientExecution.hpp>
 #include <Color/GradientModel.hpp>
@@ -77,8 +81,26 @@ using AutomationLayerFactory = Curve::CurveLayerFactory_T<
 namespace Gradient
 {
 using GradientFactory = Process::ProcessFactory_T<Gradient::ProcessModel>;
-using GradientLayerFactory = Process::LayerFactory_T<
-    Gradient::ProcessModel, Gradient::Presenter, Gradient::View>;
+class GradientLayerFactory final
+    : public Process::LayerFactory_T<
+          Gradient::ProcessModel, Gradient::Presenter, Gradient::View>
+{
+  //! The gradient itself
+  void paintSchematic(
+      QPainter& p, const Process::ProcessModel& proc, const QRectF& rect,
+      const TimeVal& duration) const override
+  {
+    const auto& colors = static_cast<const Gradient::ProcessModel&>(proc).gradient();
+    if(colors.empty())
+      return p.fillRect(rect, Qt::black);
+    const QRectF data = Process::schematicDataRect(proc, rect, duration);
+    QLinearGradient g{data.topLeft(), data.topRight()};
+    for(const auto& [pos, color] : colors)
+      if(pos >= 0. && pos <= 1.)
+        g.setColorAt(pos, color);
+    p.fillRect(rect, g);
+  }
+};
 }
 
 score_plugin_automation::score_plugin_automation() = default;
