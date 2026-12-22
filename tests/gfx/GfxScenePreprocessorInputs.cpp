@@ -18,6 +18,7 @@
 
 #include "GfxSceneSource.hpp"
 
+#include <Gfx/Graph/GpuResourceRegistry.hpp>
 #include <Gfx/Graph/Node.hpp>
 #include <Gfx/Graph/NodeRenderer.hpp>
 #include <Gfx/Graph/RenderList.hpp>
@@ -904,4 +905,116 @@ TEST_CASE(
   // The reorder and the move kept the draws: the case is the fast path's.
   CHECK(shots.at("moved").stats.transformUpdates
         > shots.at("reordered").stats.transformUpdates);
+}
+
+namespace
+{
+// A quad over [x0, x1] drawn with `indices` indices, all but the first six
+// naming the same vertex: a mesh of a chosen size in the index arena.
+std::shared_ptr<ossia::scene_state>
+paddedQuad(float x0, float x1, uint64_t id, uint32_t indices)
+{
+  auto data = std::make_shared<std::vector<uint32_t>>(indices, 0u);
+  for(uint32_t i = 0; i < 6; i++)
+    (*data)[i] = i;
+  auto res = std::make_shared<ossia::buffer_resource>();
+  ossia::buffer_data bd;
+  bd.data = std::shared_ptr<const void>(data, data->data());
+  bd.byte_size = int64_t(data->size() * sizeof(uint32_t));
+  bd.usage_hint = ossia::buffer_data::usage::index_buffer;
+  res->resource = bd;
+  res->dirty_index = 1;
+
+  auto mesh = std::make_shared<ossia::mesh_component>(*quad(x0, x1, id));
+  auto& prim = mesh->primitives[0];
+  prim.index_buffer = res;
+  prim.index_type = ossia::index_format::uint32;
+  prim.index_count = indices;
+  return stateWith({nodeWith({ossia::mesh_component_ptr{mesh}}, id)});
+}
+
+constexpr uint32_t kArenaIndices
+    = score::gfx::GpuResourceRegistry::kMeshCapBytes[std::size_t(
+          score::gfx::GpuResourceRegistry::MeshStream::Indices)]
+      / 4;
+}
+
+// Two scenes that each take more than half of the index arena do not fit in it
+// together, and the first one's room comes back some frames after the second
+// one asked for it: the second must be drawn then, with nothing else changing.
+TEST_CASE(
+    "a scene that takes the place of another large one is drawn once there is room",
+    "[gfx][scene][slab]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  // The first scene's draws were last built long before the switch, or in the
+  // frame before it: its slabs are then too recent for the first sweep.
+  const bool builtJustBefore = GENERATE(false, true);
+  CAPTURE(backend_name(api), builtJustBefore);
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  const QString vs = writeText(dir, "room.vert", kVert);
+  const QString fs = writeText(dir, "room.frag", kFrag);
+
+  Run r;
+  score::gfx::ScenePreprocessorStats settled, later;
+  score::test::run_in_gui_app([&](const score::GUIApplicationContext&) {
+    GfxPipeline p;
+    const uint32_t large = kArenaIndices / 8 * 5 / 3 * 3;
+    const auto first = paddedQuad(-1.f, 0.f, 0x6A01, large);
+    const auto second = paddedQuad(0.f, 1.f, 0x6A02, large);
+    auto assetNode = std::make_unique<StaticSceneNode>(first);
+    auto* asset = assetNode.get();
+    const int geo = p.addNode(std::move(assetNode));
+    const int cam = p.addNode(std::make_unique<StaticSceneNode>(cameraState(kEyeA)));
+    const int flat = p.addNode(std::make_unique<score::gfx::ScenePreprocessorNode>());
+    const int raster = p.addRaster(vs, fs);
+    if(geo < 0 || cam < 0 || flat < 0 || raster < 0)
+    {
+      r.err = "chain build failed: " + p.error();
+      return;
+    }
+    p.wire(p.nodeSceneOut(geo, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeSceneOut(cam, 0), p.nodeSceneIn(flat, 0));
+    p.wire(p.nodeGeometryOut(flat, 0), p.geometryIn(raster, 0));
+    const int sink = p.addSink({kSize, kSize});
+    p.wire(p.imageOut(raster, 0), p.sinkInput(sink));
+    if(!p.create(api))
+    {
+      r.skipped = p.skipped();
+      r.err = r.skipped ? std::string{} : p.error();
+      return;
+    }
+    p.render(4);
+    r.shots["first"] = {p.readback(sink), publishedTo(p, raster), 0};
+    if(builtJustBefore)
+    {
+      // One more small mesh: the draws are built again.
+      auto roots = *first->roots;
+      roots.push_back(nodeWith({quad(-0.1f, 0.f, 0x6A04)}, 0x6A04));
+      asset->state = stateWith(std::move(roots));
+      p.render(1);
+    }
+    asset->state = second;
+    p.render(8);
+    r.shots["swapped"] = {p.readback(sink), publishedTo(p, raster), 0};
+
+    // One that never fits is not built again in every frame.
+    asset->state = paddedQuad(-1.f, 1.f, 0x6A03, kArenaIndices + 3);
+    p.render(10);
+    settled = score::gfx::scenePreprocessorStats();
+    p.render(10);
+    later = score::gfx::scenePreprocessorStats();
+  });
+  if(r.skipped)
+    SKIP("backend unavailable");
+  REQUIRE(r.err.empty());
+  REQUIRE(r["first"].img.valid());
+  REQUIRE(r["swapped"].img.valid());
+
+  CHECK(shows(at(r["first"].img, -0.5f), kEyeA));
+  CHECK(empty(at(r["first"].img, 0.5f)));
+  CHECK(empty(at(r["swapped"].img, -0.5f)));
+  CHECK(shows(at(r["swapped"].img, 0.5f), kEyeA));
+  CHECK(settled.mdiRebuilds == later.mdiRebuilds);
 }

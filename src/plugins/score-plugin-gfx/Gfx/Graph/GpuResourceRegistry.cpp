@@ -896,6 +896,16 @@ void GpuResourceRegistry::drainExpiredPendingReleases(
   }
 }
 
+bool GpuResourceRegistry::expectsMeshRoom(uint32_t current_frame) const noexcept
+{
+  if(!m_pendingReleases.empty())
+    return true;
+  for(const auto& [id, slab] : m_meshSlabs)
+    if(slab.last_seen_frame < current_frame)
+      return true;
+  return false;
+}
+
 void GpuResourceRegistry::sweepMeshSlabs(
     uint32_t current_frame, uint32_t grace) noexcept
 {

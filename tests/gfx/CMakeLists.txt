@@ -1722,6 +1722,7 @@ score_gfx_test_offset_allocator(test_gfx_scene_preprocessor_regressions)
 # A Scene Preprocessor with several inputs walks the one that changed, and a
 # camera move leaves its published geometry alone.
 score_add_gfx_test(scene_preprocessor_inputs GfxScenePreprocessorInputs.cpp)
+score_gfx_test_offset_allocator(test_gfx_scene_preprocessor_inputs)
 
 # A raw raster OUTPUTS.WIDTH / HEIGHT expression reading an input sizes the
 # target and follows the input, in 2D and cube outputs.

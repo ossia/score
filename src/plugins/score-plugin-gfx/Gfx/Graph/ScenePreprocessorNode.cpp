@@ -473,6 +473,15 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
   // scene_data, materials and skins: a change of lightweight inputs only
   // (camera, light, environment) then goes through updateLightweight().
   bool m_meshSideValid{false};
+  // A mesh the arena had no room for is left out of the draws. The room the
+  // previous scene took comes back a few frames after the rebuild that dropped
+  // it, when nothing else asks for one: the frame to rebuild again in, or -1.
+  // Tried a bounded number of times after a change, so that a scene that does
+  // not fit is not rebuilt for ever.
+  static constexpr int kMaxMeshRoomRetries = 2;
+  int64_t m_meshRoomRetryFrame{-1};
+  int m_meshRoomRetries{0};
+  bool m_meshRoomMissing{false};
   std::vector<uint32_t> m_freshLightIndices;
 
   // Per-preprocessor world-transforms SSBO, one WorldTransformMat4 per
@@ -1208,6 +1217,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     m_envSlotSeeded = false;
     m_seenPoolGeneration = ~0ull;
     m_protoStableIds.clear();
+    m_meshRoomRetryFrame = -1;
+    m_meshRoomRetries = 0;
 
     m_cachedSceneState = nullptr;
     m_cachedVersion = -1;
@@ -2587,6 +2598,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // geometry construction.
     auto& rhi = *renderer.state.rhi;
     const uint32_t current_frame = (uint32_t)renderer.frame;
+    constexpr uint32_t kMeshSlabGrace = 2;
+    m_meshRoomMissing = false;
 
     struct Acc
     {
@@ -2821,6 +2834,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
           stable_id, (uint32_t)vc, drawIndexCount, current_frame);
       if(!slab)
       {
+        m_meshRoomMissing = true;
         return kCmdSkipped;
       }
 
@@ -3262,7 +3276,15 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // GC slabs not seen this frame. Grace = 2 protects against the CB
     // still referencing a culled slab's offset through its indirect-
     // draw-cmds entry from frame N-1.
-    m_registry->sweepMeshSlabs(current_frame, 2u);
+    m_registry->sweepMeshSlabs(current_frame, kMeshSlabGrace);
+    // What this sweep released can be allocated once the grace is over; what
+    // was drawn too recently to be released goes in the sweep of that retry.
+    if(m_meshRoomMissing && m_meshRoomRetries < kMaxMeshRoomRetries
+       && m_registry->expectsMeshRoom(current_frame))
+    {
+      m_meshRoomRetries++;
+      m_meshRoomRetryFrame = renderer.frame + kMeshSlabGrace;
+    }
 
     // Garbage-collect prototype-id map entries that no longer appear in
     // the live scene. Keeps the map bounded across long sessions where
@@ -5523,6 +5545,10 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     }
 
     bool needsRebuild = !m_outputSpec.meshes || !m_meshSideValid;
+    const bool retryMeshRoom
+        = m_meshRoomRetryFrame >= 0 && renderer.frame >= m_meshRoomRetryFrame;
+    if(retryMeshRoom)
+      needsRebuild = true;
     const bool poolGenerationChanged
         = m_registry && m_registry->texturePool().generation != m_seenPoolGeneration;
     if(poolGenerationChanged)
@@ -5579,6 +5605,7 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
     // left alone, and so are the draws but for their matrices.
     const bool lightweight
         = m_meshSideValid && m_outputSpec.meshes && !cameraCountChanged
+          && !retryMeshRoom
           && m_flatSceneChange != IncrementalFlatScene::Change::Full && m_registry
           && m_registry->texturePool().generation == m_seenPoolGeneration
           && (m_flatSceneChange == IncrementalFlatScene::Change::Transforms
@@ -6480,6 +6507,8 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
             // The camera count changed: the `camera` / `camera_prev` extents
             // consumers bind are republished by rebuildMDI only.
             && m_publishedCameraCount == m_cachedCameras.size()
+            // Meshes left out for want of room may fit now.
+            && !retryMeshRoom
             // The dynamic texture-slot table moved: the published geometry's
             // "<channel>Dyn<slot>" auxiliary_textures name the OLD
             // QRhiTexture*s, and downstream only re-resolves them on
@@ -6580,6 +6609,9 @@ struct RenderedScenePreprocessorNode final : NodeRenderer
               freshJointMatrices.size() * sizeof(WorldTransformMat4),
               freshJointMatrices.data());
 
+        m_meshRoomRetryFrame = -1;
+        if(!retryMeshRoom)
+          m_meshRoomRetries = 0;
         rebuildMDI(renderer, res, fs, materialTagHashes);
         rebuildPrimitiveClouds(renderer, res, fs);
 

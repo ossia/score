@@ -697,6 +697,12 @@ public:
   void drainExpiredPendingReleases(
       uint32_t current_frame, uint32_t grace = 2) noexcept;
 
+  /// Whether the mesh arena gets room back without a scene changing: a release
+  /// is waiting out its grace, or a slab was not marked seen in
+  /// @p current_frame and goes in a later sweep. For a caller acquireMeshSlab()
+  /// refused in this frame. Walks every slab.
+  bool expectsMeshRoom(uint32_t current_frame) const noexcept;
+
   /// Explicit release of a slab by stable_id (used on scene teardown).
   /// The release is enqueued into the pending-releases grace queue and freed
   /// from the OffsetAllocator only after `grace` frames have elapsed, matching
