@@ -394,6 +394,52 @@ TEST_CASE("multi-window minification: mip and anisotropic sampling", "[gfx][wind
   CHECK(as < 4.);
 }
 
+TEST_CASE("multi-window minification stays sharp along the border of a warp map", "[gfx][window][multiwindow][sampling][warp]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  // Valid up to the pixels 62 and 32, in the middle of a 2x2 quad; the lookup
+  // stays in the white part of the canvas.
+  constexpr int W = 128, H = 64;
+  score::gfx::FloatImage uv, valid;
+  uv.width = valid.width = W;
+  uv.height = valid.height = H;
+  uv.channels = 3;
+  valid.channels = 1;
+  for(int y = 0; y < H; y++)
+    for(int x = 0; x < W; x++)
+    {
+      uv.data.insert(uv.data.end(), {0.6f + 0.3f * (x + 0.5f) / W, (y + 0.5f) / H, 0.f});
+      valid.data.push_back(x <= 62 && y <= 32 ? 1.f : 0.f);
+    }
+  REQUIRE(score::gfx::writePFM(dir.filePath("edge.xyz.pfm"), uv));
+  REQUIRE(score::gfx::writePFM(dir.filePath("edge.valid.pfm"), valid));
+  const auto shader = writeShader(
+      dir.filePath("step.fs"), "vec4(vec3(step(0.55, isf_FragNormCoord.x)), 1.0)");
+
+  auto m = single();
+  m.maps.warp = dir.filePath("edge.xyz.pfm");
+  m.quality.dither = Gfx::OutputDither::Off;
+  const auto sampling = GENERATE(Gfx::OutputSampling::Mipmapped, Gfx::OutputSampling::Anisotropic);
+  m.quality.sampling = sampling;
+  Frame f;
+  bool ok{};
+  auto o = runRig(api, m, [&](MultiWindowRig& rig, Outcome&) { ok = grab(rig, f); }, shader);
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  REQUIRE(o.error.empty());
+  INFO("backend: " << o.backend << ", sampling " << int(sampling));
+  REQUIRE(ok);
+  int grey = 0;
+  for(int y = 1; y <= 32; y++)
+    for(int x = 1; x <= 62; x++)
+      grey += f.top(x, y)[0] < 252;
+  CHECK(grey == 0);
+  CHECK(f.top(63, 20)[0] == 0);
+  CHECK(f.top(20, 33)[0] == 0);
+}
+
 TEST_CASE("multi-window Auto sampling keeps a corner warp linear", "[gfx][window][multiwindow][sampling]")
 {
   const auto api = GENERATE(from_range(platform_backends()));

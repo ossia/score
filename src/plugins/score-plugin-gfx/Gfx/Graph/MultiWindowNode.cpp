@@ -590,11 +590,13 @@ public:
           bool inside = place(rampTc);
           vec2 tc = rampTc;
 
+          float mapValid = 1.0;
           if(mapFlags.x > 0.5)
           {
               vec3 m = quality.z > 1.5 ? texelFetch(bakedWarp, ivec2(gl_FragCoord.xy), 0).xyz
                                        : sampleWarp(screenUv);
               tc = vec2(m.x, 1.0 - m.y);
+              mapValid = m.z;
               inside = place(tc) && m.z > 0.5;
           }
 
@@ -608,6 +610,11 @@ public:
 #endif
           vec2 uvDx = dFdx(uv);
           vec2 uvDy = dFdy(uv);
+          // Next to an invalid texel the difference is not that of the lookup
+          if(dFdx(mapValid) != 0.0)
+              uvDx = vec2(0.0);
+          if(dFdy(mapValid) != 0.0)
+              uvDy = vec2(0.0);
 
           vec3 rgb = vec3(0.0);
           if(inside && uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0)

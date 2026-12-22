@@ -20,7 +20,12 @@ struct Frame
 {
   int width{}, height{};
   bool bgra{};
+  //! The readback's first row is the bottom of the window.
+  bool yUp{};
   QByteArray data;
+
+  //! RGB of the pixel at (x, y), y = 0 at the top of the window.
+  std::array<int, 3> top(int x, int y) const { return px(x, yUp ? height - 1 - y : y); }
 
   std::array<int, 3> px(int x, int y) const
   {
@@ -75,6 +80,7 @@ inline bool grab(MultiWindowRig& rig, Frame& out)
   out.width = rb->pixelSize.width();
   out.height = rb->pixelSize.height();
   out.bgra = rb->format == QRhiTexture::BGRA8;
+  out.yUp = rig.node->renderState()->rhi->isYUpInFramebuffer();
   out.data = rb->data;
   return out.data.size() >= out.width * out.height * 4;
 }
