@@ -7,7 +7,9 @@ score_add_test(test_protocol_midi_device_map
     "${CMAKE_CURRENT_SOURCE_DIR}/../Protocols/MIDIDevices/MidiDeviceMap.cpp")
 
 target_include_directories(test_protocol_midi_device_map
-  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_BINARY_DIR}/..")
+target_compile_definitions(test_protocol_midi_device_map
+  PRIVATE SCORE_PLUGIN_PROTOCOLS_STATIC_DEFINE)
 target_include_directories(test_protocol_midi_device_map
   SYSTEM PRIVATE "${OSSIA_3RDPARTY_FOLDER}/rapidjson/include")
 
@@ -22,7 +24,9 @@ if(OSSIA_PROTOCOL_MIDI)
     LIBS ossia ${QT_PREFIX}::Core)
 
   target_include_directories(test_protocol_midi_device_protocol
-    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_BINARY_DIR}/..")
+  target_compile_definitions(test_protocol_midi_device_protocol
+    PRIVATE SCORE_PLUGIN_PROTOCOLS_STATIC_DEFINE)
   target_include_directories(test_protocol_midi_device_protocol
     SYSTEM PRIVATE "${OSSIA_3RDPARTY_FOLDER}/rapidjson/include")
 
