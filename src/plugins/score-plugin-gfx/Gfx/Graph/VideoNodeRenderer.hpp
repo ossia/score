@@ -126,8 +126,9 @@ inline bool videoDecoderNeedsRebuild(
  *
  * A video renderer otherwise only ever draws its conversion into its
  * consumers' render targets, which an input sampling the producer's texture
- * (STATIC, a capture: see ownTextureWanted) does not have. Sized like the frame, RGBA8
- * for SDR output and RGBA16F for the HDR and linear ones.
+ * (STATIC, a capture: see ownTextureWanted) does not have. Sized like the
+ * frame, RGBA8 for SDR output of 8-bit frames, float for the HDR and linear
+ * outputs and for deeper samples.
  */
 class VideoOwnTexture
 {

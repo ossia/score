@@ -8,6 +8,9 @@
 #include <ossia/detail/flicks.hpp>
 
 #include <QElapsedTimer>
+#if QT_CONFIG(opengl)
+#include <QOpenGLContext>
+#endif
 
 extern "C"
 {
@@ -17,9 +20,40 @@ extern "C"
 #if __has_include(<libavutil/hdr_dynamic_vivid_metadata.h>)
 #include <libavutil/hdr_dynamic_vivid_metadata.h>
 #endif
+#include <libavutil/pixdesc.h>
 }
 namespace score::gfx
 {
+
+namespace
+{
+//! OpenGL ES needs an extension to filter RGBA32F textures
+bool floatNotFiltered(const QRhi& rhi)
+{
+#if QT_CONFIG(opengl)
+  if(rhi.backend() == QRhi::OpenGLES2)
+  {
+    const auto* ctx = QOpenGLContext::currentContext();
+    return ctx && ctx->isOpenGLES() && !ctx->hasExtension("GL_OES_texture_float_linear");
+  }
+#endif
+  return false;
+}
+
+//! What holds the samples of `format` once converted. The 16-bit and float
+//! ones, a depth camera's, do not fit a half float.
+QRhiTexture::Format ownTextureFormat(const QRhi& rhi, const Video::ImageFormat& format)
+{
+  const auto* desc = av_pix_fmt_desc_get(AVPixelFormat(format.pixel_format));
+  const int bits = desc ? desc->comp[0].depth : 8;
+  if(bits > 11 && !floatNotFiltered(rhi)
+     && rhi.isTextureFormatSupported(QRhiTexture::RGBA32F))
+    return QRhiTexture::RGBA32F;
+  if(bits > 8 || format.output_format != ::Video::OutputFormat::SDR)
+    return QRhiTexture::RGBA16F;
+  return QRhiTexture::RGBA8;
+}
+}
 
 void VideoOwnTexture::update(
     RenderList& renderer, QRhiResourceUpdateBatch& res, const Port& output,
@@ -35,9 +69,7 @@ void VideoOwnTexture::update(
     return;
   }
 
-  const auto fmt = format.output_format == ::Video::OutputFormat::SDR
-                       ? QRhiTexture::RGBA8
-                       : QRhiTexture::RGBA16F;
+  const auto fmt = ownTextureFormat(*renderer.state.rhi, format);
   if(m_rt.texture
      && (m_rt.texture->pixelSize() != size || m_rt.texture->format() != fmt))
     release();
