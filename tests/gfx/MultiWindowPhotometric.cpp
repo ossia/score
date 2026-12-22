@@ -140,6 +140,75 @@ TEST_CASE("multi-window RGB alpha and beta maps; a grey map broadcasts", "[gfx][
   CHECK(std::abs(p[2] - u8(enc(lin(0.2) * 0.25 + 0.05))) <= 3);
 }
 
+TEST_CASE("multi-window maps are the right way up", "[gfx][window][multiwindow][photometric][warp]")
+{
+  const auto api = GENERATE(from_range(platform_backends()));
+  QTemporaryDir dir;
+  REQUIRE(dir.isValid());
+  constexpr int W = 16, H = 8;
+  // Top left, top right, bottom left, bottom right.
+  const float q[4]{0.2f, 0.4f, 0.6f, 0.8f};
+  const float v[4]{0.9f, 0.3f, 0.7f, 0.1f};
+  auto image = [&](int channels, auto&& value) {
+    score::gfx::FloatImage img;
+    img.width = W;
+    img.height = H;
+    img.channels = channels;
+    for(int y = 0; y < H; y++)
+      for(int x = 0; x < W; x++)
+        for(int c = 0; c < channels; c++)
+          img.data.push_back(value(y / (H / 2) * 2 + x / (W / 2), c));
+    return img;
+  };
+  REQUIRE(score::gfx::writePFM(
+      dir.filePath("q.pfm"), image(1, [&](int k, int) { return q[k]; })));
+  REQUIRE(score::gfx::writePFM(dir.filePath("w.xyz.pfm"), image(3, [&](int k, int c) {
+            return c == 0 ? q[k] : c == 1 ? v[k] : 0.f;
+          })));
+  score::gfx::CompensationMaps comp;
+  comp.width = W;
+  comp.height = H;
+  for(int r = 0; r < 3; r++)
+    comp.rows[r] = image(4, [&](int k, int c) { return c == r ? q[k] : 0.f; });
+  REQUIRE(score::gfx::writeCompensation(dir.filePath("c"), comp, {}));
+
+  Frame alpha, beta, compensation, warp;
+  Outcome o;
+  auto render = [&](const char* name, const QByteArray& colour, auto&& set, Frame& out) {
+    auto m = undithered();
+    set(m.maps);
+    bool ok{};
+    o = runRig(
+        api, m, [&](MultiWindowRig& rig, Outcome&) { ok = grab(rig, out); },
+        writeShader(dir.filePath(name), colour));
+    return o.skipped || ok;
+  };
+  const QString grey = dir.filePath("q.pfm");
+  const QByteArray white = "vec4(1.0)", black = "vec4(vec3(0.0), 1.0)";
+  REQUIRE(render("w.fs", white, [&](auto& m) { m.alpha = grey; }, alpha));
+  if(o.skipped)
+    SKIP(o.backend << ": " << o.skipReason);
+  INFO("backend: " << o.backend);
+  REQUIRE(render("k.fs", black, [&](auto& m) { m.beta = grey; }, beta));
+  REQUIRE(render(
+      "w.fs", white, [&](auto& m) { m.compensation = dir.filePath("c.comp.json"); },
+      compensation));
+  REQUIRE(render(
+      "uv.fs", "vec4(isf_FragNormCoord, 0.0, 1.0)",
+      [&](auto& m) { m.warp = dir.filePath("w.xyz.pfm"); }, warp));
+  for(int k = 0; k < 4; k++)
+  {
+    const int x = k % 2 ? 120 : 8;
+    const int y = k / 2 ? 60 : 4;
+    INFO("corner " << k);
+    CHECK(std::abs(alpha.top(x, y)[0] - u8(enc(q[k]))) <= 2);
+    CHECK(std::abs(beta.top(x, y)[0] - u8(enc(q[k]))) <= 2);
+    CHECK(std::abs(compensation.top(x, y)[0] - u8(enc(q[k]))) <= 2);
+    CHECK(std::abs(warp.top(x, y)[0] - u8(q[k])) <= 2);
+    CHECK(std::abs(warp.top(x, y)[1] - u8(1. - v[k])) <= 2);
+  }
+}
+
 TEST_CASE("multi-window measured response replaces the 2.2 encode", "[gfx][window][multiwindow][photometric]")
 {
   const auto api = GENERATE(from_range(platform_backends()));
