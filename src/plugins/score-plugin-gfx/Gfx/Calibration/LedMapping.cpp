@@ -151,19 +151,17 @@ std::vector<Found> decode(
       return out;
   if(positions && positions->size() < n * 4)
     positions = nullptr;
-  struct Acc
+  struct Pixel
   {
-    double w{}, u{}, v{}, c{};
-    Vec3 p{Vec3::Zero()};
-    double pw{};
-    int count{};
+    uint32_t code{};
+    float span{}, contrast{};
   };
-  std::vector<Acc> acc(code.count);
+  std::vector<Pixel> lit(n);
   for(std::size_t i = 0; i < n; i++)
   {
     const double on = frames[0][i], off = frames[1][i];
     const double span = on - off;
-    if(span < opt.minSignal)
+    if(!(span >= opt.minSignal))
       continue;
     uint32_t c = 0;
     double minC = 1e9;
@@ -176,40 +174,78 @@ std::vector<Found> decode(
       minC = std::min(minC, double(bit.contrast));
       c = (c << 1) | (bit.one ? 1u : 0u);
     }
-    if(!ok || c == 0 || int(c) > code.count)
+    if(ok && c != 0 && int(c) <= code.count)
+      lit[i] = {c, float(span), float(minC)};
+  }
+
+  struct Blob
+  {
+    double w{}, u{}, v{}, c{};
+    Vec3 p{Vec3::Zero()};
+    double pw{};
+    int count{};
+  };
+  std::vector<Blob> brightest(code.count);
+  std::vector<double> total(code.count, 0.);
+  std::vector<std::size_t> open;
+  // Pixels up to two apart belong together: noise leaves gaps in a blob.
+  constexpr int gap = 2;
+  for(std::size_t start = 0; start < n; start++)
+  {
+    const uint32_t c = lit[start].code;
+    if(c == 0)
       continue;
-    auto& A = acc[c - 1];
-    A.w += span;
-    A.u += span * double(i % W);
-    A.v += span * double(i / W);
-    A.c += span * minC;
-    A.count++;
-    if(positions)
+    Blob B;
+    open.assign(1, start);
+    lit[start].code = 0;
+    while(!open.empty())
     {
-      const float* p = positions->data() + i * 4;
-      if(p[3] > 0.f && ossia::safe_isfinite(p[0]) && ossia::safe_isfinite(p[1]) && ossia::safe_isfinite(p[2]))
+      const std::size_t i = open.back();
+      open.pop_back();
+      const int x = int(i % W), y = int(i / W);
+      const double span = lit[i].span;
+      B.w += span;
+      B.u += span * x;
+      B.v += span * y;
+      B.c += span * lit[i].contrast;
+      B.count++;
+      if(positions)
       {
-        A.p += span * Vec3(p[0], p[1], p[2]);
-        A.pw += span;
+        const float* p = positions->data() + i * 4;
+        if(p[3] > 0.f && ossia::safe_isfinite(p[0]) && ossia::safe_isfinite(p[1]) && ossia::safe_isfinite(p[2]))
+        {
+          B.p += span * Vec3(p[0], p[1], p[2]);
+          B.pw += span;
+        }
       }
+      for(int ny = std::max(0, y - gap); ny <= std::min(H - 1, y + gap); ny++)
+        for(int nx = std::max(0, x - gap); nx <= std::min(W - 1, x + gap); nx++)
+          if(auto& q = lit[std::size_t(ny) * W + nx]; q.code == c)
+          {
+            q.code = 0;
+            open.push_back(std::size_t(ny) * W + nx);
+          }
     }
+    total[c - 1] += B.w;
+    if(B.w > brightest[c - 1].w)
+      brightest[c - 1] = B;
   }
   for(int k = 0; k < code.count; k++)
   {
-    const auto& A = acc[k];
-    if(A.count < opt.minPixels || A.w <= 0.)
+    const auto& B = brightest[k];
+    if(B.count < opt.minPixels || B.w <= 0.)
       continue;
     Found f;
     f.index = k;
-    f.u = A.u / A.w;
-    f.v = A.v / A.w;
+    f.u = B.u / B.w;
+    f.v = B.v / B.w;
     f.nu = (f.u + 0.5) / W;
     f.nv = (f.v + 0.5) / H;
-    f.pixels = A.count;
-    f.confidence = A.c / A.w;
-    if(A.pw > 0.)
+    f.pixels = B.count;
+    f.confidence = B.c / B.w * (B.w / total[k]);
+    if(B.pw > 0.)
     {
-      f.world = A.p / A.pw;
+      f.world = B.p / B.pw;
       f.hasWorld = true;
     }
     out.push_back(f);
