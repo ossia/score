@@ -15,6 +15,8 @@
 
 #include <core/document/Document.hpp>
 #include <core/command/CommandStack.hpp>
+#include <score/application/ApplicationComponents.hpp>
+#include <score/command/CommandData.hpp>
 #include <score/command/Dispatchers/CommandDispatcher.hpp>
 #include <core/document/DocumentModel.hpp>
 
@@ -1710,5 +1712,152 @@ TEST_CASE("Dataset process: the row range is saved; older documents play every r
         fromJson(QByteArray{buf.GetString(), qsizetype(buf.GetSize())}, dc, owner)};
     REQUIRE(older);
     CHECK(older->range() == RowRange{});
+  });
+}
+
+// A document restored after a crash redoes its commands from the bytes they
+// were saved as. Each command of the process, made again from those bytes,
+// does and undoes what it did.
+TEST_CASE("Dataset process: every command, replayed from its saved form", "[dataset][serialization][commands]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    QTemporaryDir dir;
+    REQUIRE(dir.isValid());
+    auto doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto& dc = doc->context();
+    const auto make = [&] {
+      auto* proc = dynamic_cast<ProcessModel*>(score::test::add_process(
+          *doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+      REQUIRE(proc);
+      return proc;
+    };
+    const auto text = [](const ProcessModel& p) { return score::marshall<JSONObject>(static_cast<const Process::ProcessModel&>(p)).toStdString(); };
+    const auto loaded = [&](ProcessModel& p) {
+      REQUIRE(waitFor([&] { return p.status() != ProcessModel::Status::Loading; }));
+    };
+    int commands = 0;
+    // Does it; replays it from its bytes; undoes and redoes the replayed one
+    const auto check = [&](const char* name, ProcessModel& p, auto submit) {
+      INFO(name);
+      loaded(p);
+      const auto before = text(p);
+      const auto step = doc->commandStack().currentIndex();
+      submit();
+      loaded(p);
+      REQUIRE(doc->commandStack().currentIndex() == step + 1);
+      const auto after = text(p);
+      CHECK(after != before);
+      {
+        auto& stack = doc->commandStack();
+        const score::CommandData data{*stack.command(stack.currentIndex() - 1)};
+        stack.undo();
+        loaded(p);
+        CHECK(text(p) == before);
+        std::unique_ptr<score::Command> copy{dc.app.components.instantiateUndoCommand(data)};
+        REQUIRE(copy);
+        copy->redo(dc);
+        stack.push(copy.release());
+      }
+      loaded(p);
+      CHECK(text(p) == after);
+      doc->commandStack().undo();
+      loaded(p);
+      CHECK(text(p) == before);
+      doc->commandStack().redo();
+      loaded(p);
+      CHECK(text(p) == after);
+      commands++;
+    };
+    CommandDispatcher<> disp{dc.commandStack};
+    const auto set = [&](score::Command* c) { return [&disp, c] { disp.submit(c); }; };
+
+    {
+      auto& p = *make();
+      p.setStorage(StorageMode::Embedded);
+      TableBuilder b{4};
+      const char* names[]{"x", "y", "z", "n"};
+      for(int c = 0; c < 4; c++)
+        b.setName(c, names[c]);
+      for(int r = 0; r < 6; r++)
+      {
+        b.time(int64_t(r) * 1'000'000'000);
+        for(int c = 0; c < 4; c++)
+          b.number(c, r * 10 + c, c == 3);
+        b.endRow();
+      }
+      p.setTable(b.finalize());
+
+      check("SetTiming", p, set(new SetTiming{p, Timing::Internal}));
+      check("SetTimeScale", p, set(new SetTimeScale{
+                                   p, TimeScale{3, ScaleUnit::Month, 7, ScaleUnit::Minute, true}}));
+      check("SetInterpolation", p, set(new SetInterpolation{p, Interpolation::Cubic}));
+      check("SetRange", p, set(new SetRange{p, RowRange{1, 4}}));
+      check("SetMaxEventsPerTick", p, set(new SetMaxEventsPerTick{p, 1234}));
+      check("SetViewMode", p, set(new SetViewMode{p, ViewMode::Rows}));
+      check("SetStripDelta", p, set(new SetStripDelta{p, true}));
+      check("SetReading", p, set(new SetReading{p, Reading{ViewMode::Curves, false}}));
+      check("SetEditorReading", p, set(new SetEditorReading{p, Reading{ViewMode::Strip, true}}));
+      check("SetColumnUnit", p, set(new SetColumnUnit{p, "x", std::string{"cm"}}));
+      check("SetGroups", p, set(new SetGroups{p, {{"pos", {"x", "y", "z"}, "position.cart3D"}}, dc}));
+      check("SetGroups, none", p, set(new SetGroups{p, {}, dc}));
+      check("SetMissing", p, set(new SetMissing{p, MissingPolicy::Flag, dc}));
+      check("SetRowOutput", p, set(new SetRowOutput{p, RowOutput::Map, dc}));
+      check("SetTimeOutput", p, set(new SetTimeOutput{p, TimeOutput::Seconds, dc}));
+      check("SetRowIndexOutput", p, set(new SetRowIndexOutput{p, true, dc}));
+      check("SetSelectedColumns", p, set(new SetSelectedColumns{p, std::vector<int>{3, 0}, dc}));
+      GpuOutput g;
+      g.kind = GpuOutputKind::Buffer;
+      g.name = "Buffer";
+      g.packing = GpuPacking::Tight;
+      g.extent = GpuExtent::From;
+      g.windowRows = 77;
+      g.fields.push_back({"xy", GpuSemantic::Custom,
+                          {{GpuSource::Column, "x", -1, 0, 0.f}, {GpuSource::Constant, "", -1, 0, 2.5f}},
+                          GpuScalar::F32, 0});
+      check("SetGpuOutputs", p, set(new SetGpuOutputs{p, {g}, dc}));
+      check("EditCell", p, set(new EditCell{p, 2, 1, Cell{{42.f}, {}, {}}}));
+      CHECK(p.table()->value(1, 2) == ossia::value{42.f});
+    }
+    {
+      const QString one = dir.filePath("one.csv"), two = dir.filePath("two.csv");
+      score::test::write_file(one, "time,a,b\n0,1,2\n1,3,4\n2,5,6\n");
+      score::test::write_file(two, "time;c\n0;7\n1;8\n");
+      Recipe r;
+      r.format = "csv";
+      r.timeColumn = 0;
+      r.timeUnit = TimeUnit::Seconds;
+      auto& p = *make();
+      check("SetRecipe", p, set(new SetRecipe{p, r}));
+      const QString other = dir.filePath("other.csv");
+      score::test::write_file(other, "time,a,d,e\n0,1,2,3\n");
+      p.setSource(other);
+      check("SetSource", p, set(new SetSource{p, one}));
+      REQUIRE(p.table());
+      REQUIRE(p.table()->rows == 3);
+      check("ChangeRowOrder", p, [&] { changeRowOrder(p, dc, RowOrder::RowNumber, "time"); });
+      check("SetStorage", p, set(new SetStorage{p, StorageMode::Embedded}));
+      Recipe r2 = r;
+      r2.delimiter = ';';
+      const TimeScale scale{1, ScaleUnit::Hour, 2, ScaleUnit::Second};
+      const RowRange range{0, 0};
+      check("ChangeFile", p, [&] {
+        changeFile(p, dc, two, r2, false, nullptr, &scale, nullptr, &range);
+      });
+      CHECK(p.storage() == StorageMode::Reference);
+      REQUIRE(p.table());
+      CHECK(p.table()->value(0, 1) == ossia::value{8});
+
+      // A linked table edited: embedded, then edited, as one step
+      check("EmbedAndEditCells", p, [&] {
+        const int columns[]{0};
+        CellRange cells = cellsOf(*p.table(), 1, 1, columns);
+        REQUIRE(cells.columns.size() == 1);
+        cells.columns[0].floats = {9.f};
+        cells.columns[0].integers.clear();
+        CHECK(submitCells(p, dc.commandStack, cells, [] { return true; }).isEmpty());
+      });
+    }
+    CHECK(commands == 25);
   });
 }
