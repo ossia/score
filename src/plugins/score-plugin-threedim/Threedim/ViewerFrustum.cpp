@@ -4,6 +4,8 @@
 #include <Gfx/Graph/WarpImport.hpp>
 #include <Gfx/Window/CalibrationSet.hpp>
 
+#include <QtMath>
+
 #include <cmath>
 #include <cstdio>
 

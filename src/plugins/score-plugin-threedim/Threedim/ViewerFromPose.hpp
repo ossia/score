@@ -3,6 +3,8 @@
 #include <halp/controls.hpp>
 #include <halp/meta.hpp>
 
+#include <QtMath>
+
 #include <array>
 #include <cmath>
 #include <algorithm>
