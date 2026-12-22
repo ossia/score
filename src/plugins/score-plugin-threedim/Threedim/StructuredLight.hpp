@@ -54,7 +54,10 @@ void renderTestGrid(int width, int height, float level, uint8_t* rgba);
 
 struct DecodedPixel
 {
-  float u{}, v{}, confidence{};
+  float u{}, v{};
+  //! The contrast of its bits, halved for each projected bit per axis that is
+  //! not known (unless the phase gave the position).
+  float confidence{};
   bool valid{};
   //! u / v come from the unwrapped phase rather than the Gray block centre.
   bool phaseU{}, phaseV{};
@@ -85,6 +88,8 @@ public:
   //! staying valid, and the second such bit ends the known bits. Every pixel
   //! is invalid while frames are missing.
   std::vector<DecodedPixel> decode(float minSignal, int minBits) const;
+  //! Frees everything but white() and black(), once decoded.
+  void dropCodes();
   //! Phase modulation B' / (white - black) under which the phase is not used.
   void setPhaseMinModulation(float m) noexcept { m_minModulation = m; }
   void setContrast(float contrast) noexcept { m_contrast = contrast; }

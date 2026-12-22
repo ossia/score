@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace Threedim::sl
@@ -117,13 +118,23 @@ void renderPattern(const GraySequence& seq, int k, float level, uint8_t* rgba)
     }
     return;
   }
+  // A bit of u is the same on every row, a bit of v along each row.
+  const bool alongU = k >= 2 && (k - 2) / 2 < seq.projectedX();
+  const std::size_t stride = std::size_t(seq.width) * 4;
   for(int v = 0; v < seq.height; v++)
   {
-    uint8_t* row = rgba + std::size_t(v) * seq.width * 4;
+    uint8_t* row = rgba + v * stride;
+    if(alongU && v > 0)
+    {
+      std::memcpy(row, rgba, stride);
+      continue;
+    }
+    bool lit = seq.lit(k, 0, v);
     for(int u = 0; u < seq.width; u++)
     {
-      const uint8_t c = seq.lit(k, u, v) ? on : 0;
-      row[u * 4 + 0] = row[u * 4 + 1] = row[u * 4 + 2] = c;
+      if(alongU)
+        lit = seq.lit(k, u, v);
+      row[u * 4 + 0] = row[u * 4 + 1] = row[u * 4 + 2] = lit ? on : 0;
       row[u * 4 + 3] = 255;
     }
   }
@@ -258,6 +269,16 @@ bool Decoder::add(int k, const std::vector<float>& lum)
   return true;
 }
 
+void Decoder::dropCodes()
+{
+  m_pending = {};
+  m_saturated = {};
+  m_u = {};
+  m_v = {};
+  for(auto* acc : {&m_sinU, &m_cosU, &m_sinV, &m_cosV})
+    *acc = {};
+}
+
 std::vector<int> Decoder::missing() const
 {
   std::vector<int> out;
@@ -359,6 +380,10 @@ std::vector<DecodedPixel> Decoder::decode(float minSignal, int minBits) const
     o.confidence = std::min(m_u.minContrast[i], m_v.minContrast[i]);
     if(!ossia::safe_isfinite(o.confidence))
       o.confidence = 1.f;
+    if(!o.phaseU)
+      o.confidence = std::ldexp(o.confidence, ku - m_seq.projectedX());
+    if(!o.phaseV)
+      o.confidence = std::ldexp(o.confidence, kv - m_seq.projectedY());
     o.valid = true;
   }
   return out;

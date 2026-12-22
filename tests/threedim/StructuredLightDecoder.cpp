@@ -219,3 +219,38 @@ TEST_CASE("Push-pull fills a hole from one side of a depth edge", "[threedim][st
   const auto none = sl::pushPullFill(m, 1, 0.5f, false);
   CHECK(none[(3 * 16 + 7) * 4 + 3] == 0.f);
 }
+
+TEST_CASE("Gray patterns are drawn as the sequence describes them", "[threedim][structuredlight]")
+{
+  const auto s = sl::GraySequence::make(37, 21, 1);
+  std::vector<uint8_t> rgba(37 * 21 * 4);
+  for(int k = 0; k < s.count(); k++)
+  {
+    sl::renderPattern(s, k, 1.f, rgba.data());
+    int wrong = 0;
+    for(int v = 0; v < 21; v++)
+      for(int u = 0; u < 37; u++)
+      {
+        const uint8_t* p = rgba.data() + (v * 37 + u) * 4;
+        wrong += p[0] != (s.lit(k, u, v) ? 255 : 0) || p[1] != p[0] || p[2] != p[0] || p[3] != 255;
+      }
+    INFO("pattern " << k);
+    CHECK(wrong == 0);
+  }
+}
+
+TEST_CASE("A pixel that sees two places of the projector is not trusted", "[threedim][structuredlight]")
+{
+  const auto s = sequence(false);
+  sl::Decoder d;
+  d.reset(PW, PH, s);
+  for(int k = 0; k < s.count(); k++)
+  {
+    auto f = frame(s, k);
+    f[10 * PW + 100] = 0.05f + 0.4f * (s.value(k, 100, 10) + s.value(k, 116, 10));
+    REQUIRE(d.add(k, f));
+  }
+  const auto px = d.decode(0.1f, 1);
+  CHECK(px[10 * PW + 99].confidence > 0.9f);
+  CHECK(px[10 * PW + 100].confidence < 0.3f);
+}
