@@ -28,6 +28,7 @@ mkdir -p build
     -DCMAKE_CXX_COMPILER="$CXX" \
     -DSCORE_TESTING=1 \
     -DSCORE_COVERAGE=1 \
+    -DSCORE_TESTING_GPU_LOCK=OFF \
     -DSCORE_PCH=0 \
     -DCMAKE_UNITY_BUILD=1 \
     -DSCORE_DYNAMIC_PLUGINS=1 \
@@ -99,11 +100,39 @@ sweep_tests='^test_integration_shader_sweep_'
 # <<< shader sweeps against the user library
 media_tests='^(Media_|test_integration_pipewire_(video_output|gst_matrix)$)'
 
-(
-  cd build || exit 1
-  xvfb-run -a ctest --output-on-failure --timeout 240 -E "$sweep_tests|$media_tests"
-)
-test_rc=$?
+# >>> main tests
+# The tests labelled "timing" play or measure real time: they run one by one,
+# on CPUs that the others leave to them. A test takes up to 3 GB.
+read -r cpu_list mem_kb < <(python3 ci/test-resources.py)
+IFS=, read -r -a cpu_ids <<< "${cpu_list:-}"
+cpus=${#cpu_ids[@]}
+timing_cpus=4
+main_cpus=$((cpus - timing_cpus))
+test_jobs=$((${mem_kb:-0} / (3 * 1024 * 1024) - 1))
+[ "$test_jobs" -le "$main_cpus" ] || test_jobs=$main_cpus
+echo "Available to the tests: ${cpus} CPUs, $((${mem_kb:-0} / 1024)) MB"
+run_main_tests() {
+  cd build && "$@" xvfb-run -a ctest --output-on-failure --timeout 240 \
+    -E "$sweep_tests|$media_tests" "${ctest_args[@]}"
+}
+if [ "$main_cpus" -ge 4 ] && [ "$test_jobs" -ge 2 ]; then
+  echo "Running ${test_jobs} tests at once, and those of timing on ${timing_cpus} CPUs"
+  main_ids=$(IFS=,; echo "${cpu_ids[*]:timing_cpus}")
+  timing_ids=$(IFS=,; echo "${cpu_ids[*]:0:timing_cpus}")
+  timing_log=$(mktemp)
+  ( ctest_args=(-L '^timing$'); run_main_tests taskset -c "$timing_ids" ) > "$timing_log" 2>&1 &
+  timing_pid=$!
+  ( ctest_args=(-LE '^timing$' -j "$test_jobs"); run_main_tests taskset -c "$main_ids" )
+  test_rc=$?
+  wait "$timing_pid"
+  timing_rc=$?
+  cat "$timing_log"
+  [ "$test_rc" -eq 0 ] && test_rc=$timing_rc
+else
+  ( ctest_args=(); run_main_tests env )
+  test_rc=$?
+fi
+# <<< main tests
 
 # >>> media tests
 # The tests that need a PipeWire session, in a pass of their own: the rest of
@@ -141,7 +170,7 @@ fi
 # object be skipped instead of aborting the whole run: some vendored objects (e.g.
 # score-addon-onnx) emit gcov output gcovr can't execute against or parse.
 gcovr \
-  -j "$(nproc)" \
+  -j "$((cpus > 0 ? cpus : 1))" \
   --root . \
   build \
   --filter 'src/' \
