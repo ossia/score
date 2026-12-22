@@ -32,6 +32,7 @@ struct Rig
   std::vector<bool> streaming;
   std::vector<float> exposures;
   std::vector<bool> autoExposures;
+  int exposureReads{};
   Gfx::TextureCapture::State cameraState{Gfx::TextureCapture::State::Capturing};
   QSize frameSize{CW, CH};
   std::function<std::optional<int64_t>()> counter;
@@ -100,6 +101,10 @@ struct Rig
     s.executor = [this](std::function<void()> j) { jobs.push_back(std::move(j)); };
     s.setExposure = [this](float v) { exposures.push_back(v); };
     s.setAutoExposure = [this](bool v) { autoExposures.push_back(v); };
+    s.appliedExposure = [this] {
+      exposureReads++;
+      return exposures.empty() ? 0.f : exposures.back();
+    };
     s.reopenDelaysMs = {300., 600.};
     s.warmupMs = 1000.;
 
@@ -182,6 +187,7 @@ TEST_CASE("CalibrationRun calibrates two outputs on the bench", "[threedim][cali
   REQUIRE(!rig.exposures.empty());
   CHECK(rig.exposures.front() == 3.f);
   CHECK(rig.exposures.back() == 7.f);
+  CHECK(rig.exposureReads > 0);
   REQUIRE(!rig.autoExposures.empty());
   CHECK(rig.autoExposures.front() == false);
   CHECK(rig.autoExposures.back() == true);

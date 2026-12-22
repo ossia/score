@@ -1036,6 +1036,10 @@ bool CalibrationWizard::start(bool recompute)
           if(auto* p = parameterAt(doc->context(), exposure))
             p->push_value(v);
       };
+      setup.appliedExposure = [doc, exposure] {
+        auto* p = doc ? parameterAt(doc->context(), exposure) : nullptr;
+        return p ? ossia::convert<float>(p->value()) : 0.f;
+      };
     }
     if(ae)
     {

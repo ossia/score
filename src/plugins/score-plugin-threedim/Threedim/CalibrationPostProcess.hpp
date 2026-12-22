@@ -119,7 +119,8 @@ public:
 
   //! The radial distortion for which the walls come out flat, if asked.
   static std::optional<CameraLens>
-  estimateLens(const Measured& m, const Options& o, QStringList& log);
+  estimateLens(
+      const Measured& m, const Options& o, QStringList& log, const std::atomic_bool* cancel);
   //! Each map re-expressed through `lens` and the camera intrinsics.
   static void convertLens(Measured& m, const Options& o, const CameraLens& lens);
   //! Turns every map by the rotation that takes the anchors onto their

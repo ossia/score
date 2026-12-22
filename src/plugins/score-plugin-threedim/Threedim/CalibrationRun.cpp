@@ -40,6 +40,10 @@ public:
     return m_capture.take(rgba, w, h);
   }
   int64_t frames() const override { return m_capture.frames(); }
+  std::optional<int64_t> producerFrames() const override
+  {
+    return m_capture.producerFrames();
+  }
 
 private:
   Gfx::TextureCapture m_capture;
@@ -470,6 +474,8 @@ void CalibrationRun::tickCapture(double now)
     if(!m_rgba.empty()
        && m_frames >= m_framesAtChange + uint64_t(std::max(0, m_setup.latencyFrames)))
       f.camera = CameraFrame{m_rgba.data(), m_rgbaW, m_rgbaH, m_frames};
+    if(m_setup.appliedExposure)
+      f.exposure = m_setup.appliedExposure();
   }
   if(m_positions && m_session.wantsPositions())
   {

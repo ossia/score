@@ -98,6 +98,8 @@ public:
 
     std::function<void(float)> setExposure;
     std::function<void(bool)> setAutoExposure;
+    //! What the camera made of the exposure it was asked for; 0 = unknown.
+    std::function<float()> appliedExposure;
     //! Put back when the run ends, however it ends.
     std::optional<float> originalExposure;
     std::optional<bool> originalAutoExposure;

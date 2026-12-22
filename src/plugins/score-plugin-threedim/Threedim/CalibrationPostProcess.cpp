@@ -397,7 +397,8 @@ MeasuredCamera target(
 }
 
 std::optional<CameraLens>
-CalibrationPostProcess::estimateLens(const Measured& m, const Options& o, QStringList& log)
+CalibrationPostProcess::estimateLens(
+    const Measured& m, const Options& o, QStringList& log, const std::atomic_bool* cancel)
 {
   if(!o.viewer || !o.estimateLens || !o.completePlanes)
     return std::nullopt;
@@ -419,10 +420,10 @@ CalibrationPostProcess::estimateLens(const Measured& m, const Options& o, QStrin
   probe.model = model;
   const auto e = estimateRadialDistortion(
       maps, sizes, *m.cameras[ref], model, target(*m.cameras[ref], o, probe).intrinsics,
-      o.worldFromCamera);
+      o.worldFromCamera, cancel);
   if(!e.ok)
   {
-    log.push_back(tr("Lens: not estimated"));
+    log.push_back(tr("Lens: not estimated: %1").arg(QString::fromStdString(e.status)));
     return std::nullopt;
   }
   CameraLens lens;
@@ -749,7 +750,7 @@ CalibrationPostProcess::Outcome CalibrationPostProcess::run(
   const auto g = room(o, out.log);
   if(o.viewer)
   {
-    out.lens = estimateLens(m, o, out.log);
+    out.lens = estimateLens(m, o, out.log, cancel);
     if(stopped())
       return out;
     convertLens(m, o, out.lens ? *out.lens : o.lens);
