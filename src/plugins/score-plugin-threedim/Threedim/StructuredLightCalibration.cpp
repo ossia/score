@@ -74,8 +74,12 @@ StructuredLightSession::Settings StructuredLightCalibration::settings() const
   s.projectors = std::clamp(inputs.projector_count.value, 1, 4);
   s.mode = inputs.mode.value;
   s.fov = inputs.fov.value;
-  const auto& k = inputs.intrinsics.value;
-  s.cameraIntrinsics = {k.x, k.y, k.z, k.w};
+  // Connected ones first, else those typed.
+  const auto intrinsics = [](const std::array<float, 4>& k, const auto& f, const auto& c) {
+    return k[0] > 0.f ? k : std::array<float, 4>{f.x, f.y, c.x, c.y};
+  };
+  s.cameraIntrinsics = intrinsics(
+      inputs.intrinsics.value, inputs.camera_focal.value, inputs.camera_center.value);
   s.worldFromCamera = inputs.world_from_camera.value;
   s.level = inputs.level.value;
   s.minStripe = inputs.min_stripe.value;
@@ -98,8 +102,8 @@ StructuredLightSession::Settings StructuredLightCalibration::settings() const
   s.projectorGamma = inputs.projector_gamma.value;
   s.phaseMinModulation = inputs.phase_min_modulation.value;
   s.intrinsicsMode = inputs.intrinsics_mode.value;
-  const auto& lk = inputs.locked_intrinsics.value;
-  s.lockedIntrinsics = {lk.x, lk.y, lk.z, lk.w};
+  s.lockedIntrinsics = intrinsics(
+      inputs.locked_intrinsics.value, inputs.locked_focal.value, inputs.locked_center.value);
   s.throwRatio = inputs.throw_ratio.value;
   s.lensShift = {inputs.lens_shift.value.x, inputs.lens_shift.value.y};
   s.accumulateIntrinsics = inputs.accumulate_intrinsics.value;

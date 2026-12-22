@@ -78,8 +78,13 @@ public:
       };
     } mode;
     halp::hslider_f32<"Camera FOV", halp::range{5., 175., 60.}> fov;
-    halp::xyzw_spinboxes_f32<"Camera intrinsics", halp::range{-100000., 100000., 0.}>
-        intrinsics;
+    //! fx, fy, cx, cy as a camera outputs them; the two below when not
+    //! connected, then Camera FOV.
+    halp::val_port<"Camera intrinsics", std::array<float, 4>> intrinsics;
+    halp::xy_spinboxes_f32<"Camera focal length", halp::range{-100000., 100000., 0.}>
+        camera_focal;
+    halp::xy_spinboxes_f32<"Camera principal point", halp::range{-100000., 100000., 0.}>
+        camera_center;
     halp::hslider_f32<"Pattern level", halp::range{0., 1., 1.}> level;
     halp::spinbox_i32<"Min stripe px", halp::irange{1, 256, 2}> min_stripe;
     halp::spinbox_i32<"Settle (ms)", halp::irange{0, 10000, 400}> settle;
@@ -132,9 +137,12 @@ public:
         IntrinsicsMode init{SolveIntrinsics};
       };
     } intrinsics_mode;
-    //! fx, fy, cx, cy; 0 = unset.
-    halp::xyzw_spinboxes_f32<"Locked intrinsics", halp::range{-100000., 100000., 0.}>
-        locked_intrinsics;
+    //! fx, fy, cx, cy; the two below when not connected; 0 = unset.
+    halp::val_port<"Locked intrinsics", std::array<float, 4>> locked_intrinsics;
+    halp::xy_spinboxes_f32<"Locked focal length", halp::range{-100000., 100000., 0.}>
+        locked_focal;
+    halp::xy_spinboxes_f32<"Locked principal point", halp::range{-100000., 100000., 0.}>
+        locked_center;
     //! fx = fy = throw ratio x width, when Locked intrinsics is unset; 0 = unused.
     halp::hslider_f32<"Throw ratio", halp::range{0., 10., 0.}> throw_ratio;
     //! Fraction of the image, +x right, +y up.

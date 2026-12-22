@@ -137,8 +137,8 @@ void configure(StructuredLightCalibration& obj, Bench& b, int mode)
   obj.inputs.projector_size.value = {PW, PH};
   obj.inputs.mode.value = StructuredLightCalibration::Mode(mode);
   obj.inputs.world_from_camera.value = procam::toColumnMajor(b.cam.worldFromCamera);
-  obj.inputs.intrinsics.value
-      = {float(b.cam.fx), float(b.cam.fy), float(b.cam.cx), float(b.cam.cy)};
+  obj.inputs.camera_focal.value = {float(b.cam.fx), float(b.cam.fy)};
+  obj.inputs.camera_center.value = {float(b.cam.cx), float(b.cam.cy)};
   obj.inputs.settle.value = 100;
   obj.inputs.exposure_settle.value = 100;
   obj.inputs.frames.value = 2;

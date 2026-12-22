@@ -61,11 +61,13 @@ Qt.exit(0);
   const auto outs = portList(r.output, "[SL-OUT] ");
   for(const char* in :
       {"Camera", "Positions", "World from camera", "Projector size", "Mode", "Camera FOV",
-       "Camera intrinsics", "Pattern level", "Min stripe px", "Settle (ms)",
+       "Camera intrinsics", "Camera focal length",
+       "Camera principal point", "Pattern level", "Min stripe px", "Settle (ms)",
        "Frames to average", "Contrast threshold", "Start", "Abort", "Save file", "Save",
        "Load file", "Surface", "Max planes", "Plane threshold (m)", "Phase shift",
        "Phase steps", "Phase period px", "Projector gamma", "Phase min modulation",
-       "Intrinsics mode", "Locked intrinsics", "Throw ratio", "Lens shift",
+       "Intrinsics mode", "Locked intrinsics", "Locked focal length",
+       "Locked principal point", "Throw ratio", "Lens shift",
        "Accumulate intrinsics", "Projector count", "Timeout (ms)", "Auto exposure after",
        "Response levels", "Surface compensation", "Exposures", "Capture exposure",
        "Applied exposure", "Exposure settle (ms)", "Colour mixing levels", "Auto save"})
