@@ -18,6 +18,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <limits>
 #include <random>
 
 using Catch::Approx;
@@ -292,6 +293,29 @@ TEST_CASE("Viewer from pose settles on a still input", "[viewer]")
   for(int i = 0; i < 48000 / 512 * 5; i++)
     v(512);
   CHECK(v.outputs.viewer.value.x == Approx(1.f).margin(1e-3));
+}
+
+TEST_CASE("Viewer from pose holds its viewer when the tracker sends NaN", "[viewer]")
+{
+  Threedim::ViewerFromPose v;
+  v.prepare({.rate = 48000.});
+  v.inputs.scale.value = 1.f;
+  v.inputs.min_cutoff.value = 1.f;
+  v.inputs.beta.value = 0.5f;
+  v.inputs.d_cutoff.value = 1.f;
+  v.inputs.position.value = {1.f, 2.f, 3.f};
+  v(512);
+  for(float bad : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()})
+  {
+    v.inputs.position.value = {1.f, bad, 3.f};
+    v(512);
+    CHECK(v.outputs.viewer.value.y == 2.f);
+    CHECK(v.outputs.raw.value.y == 2.f);
+  }
+  v.inputs.position.value = {1.f, 2.5f, 3.f};
+  for(int i = 0; i < 48000 / 512 * 5; i++)
+    v(512);
+  CHECK(v.outputs.viewer.value.y == Approx(2.5f).margin(1e-3));
 }
 
 TEST_CASE("Viewer from pose: transform, then the 1 euro filter", "[viewer]")

@@ -1,4 +1,6 @@
 #pragma once
+#include <ossia/math/safe_math.hpp>
+
 #include <halp/audio.hpp>
 #include <halp/controls.hpp>
 #include <halp/meta.hpp>
@@ -29,7 +31,7 @@ struct OneEuroFilter
   void reset() noexcept { primed = false; }
   double operator()(double value, double timeSeconds) noexcept
   {
-    if(!primed)
+    if(!primed || !ossia::safe_isfinite(x) || !ossia::safe_isfinite(dx))
     {
       primed = true;
       x = value;
@@ -117,6 +119,10 @@ public:
     w[0] += inputs.offset.value.x;
     w[1] += inputs.offset.value.y;
     w[2] += inputs.offset.value.z;
+    // A tracker that loses its target may send NaN: hold the last viewer.
+    for(float v : w)
+      if(!ossia::safe_isfinite(v))
+        return;
     outputs.raw.value = {w[0], w[1], w[2]};
 
     if(inputs.bypass.value)
