@@ -54,7 +54,6 @@
 #include <QVBoxLayout>
 
 #include <cmath>
-
 #include <functional>
 #include <utility>
 
@@ -95,12 +94,16 @@ void keepPlace(QWidget* w)
   w->setSizePolicy(sp);
 }
 
-// Height of the controls under the meters of buses.
+// Height of the controls under the meters of buses, at the reference font size.
 constexpr int toggle_h = 20;
 constexpr int pan_h = 14;
 constexpr int route_h = 22;
 constexpr int row_gap = 3;
-constexpr int controls_h = toggle_h + row_gap + pan_h + row_gap + route_h;
+
+void setSkinHeight(QWidget* w, int h)
+{
+  score::onSkinChange(w, [w, h] { w->setFixedHeight(score::scaledPixels(h)); });
+}
 
 QToolButton* makeToggle(
     const QString& text, const QString& help, const QColor& on, QWidget* parent)
@@ -109,10 +112,54 @@ QToolButton* makeToggle(
   b->setText(text);
   b->setCheckable(true);
   b->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-  b->setFixedHeight(toggle_h);
+  setSkinHeight(b, toggle_h);
   score::setHelp(b, help);
   return b;
 }
+}
+
+DragSlider::DragSlider(Qt::Orientation ort, QWidget* parent)
+    : score::DoubleSlider{ort, parent}
+    , m_orientation{ort}
+{
+}
+
+double DragSlider::along(const QMouseEvent& e) const
+{
+  return m_orientation == Qt::Horizontal ? e.position().x() : -e.position().y();
+}
+
+void DragSlider::mousePressEvent(QMouseEvent* e)
+{
+  if(e->button() != Qt::LeftButton)
+  {
+    score::DoubleSlider::mousePressEvent(e);
+    return;
+  }
+  m_held = true;
+  m_moved = false;
+  m_grabbedAt = along(*e);
+  m_grabbedValue = value();
+  e->accept();
+}
+
+void DragSlider::mouseMoveEvent(QMouseEvent* e)
+{
+  if(!m_held)
+    return;
+  m_moved = true;
+  setValue(m_grabbedValue + (along(*e) - m_grabbedAt) / std::max(1., travel()));
+  sliderMoved(value());
+  e->accept();
+}
+
+void DragSlider::mouseReleaseEvent(QMouseEvent* e)
+{
+  if(e->button() != Qt::LeftButton || !std::exchange(m_held, false))
+    return;
+  if(std::exchange(m_moved, false))
+    sliderReleased();
+  e->accept();
 }
 
 namespace
@@ -185,13 +232,23 @@ private:
 }
 
 GainFader::GainFader(QWidget* parent)
-    : score::DoubleSlider{Qt::Vertical, parent}
+    : DragSlider{Qt::Vertical, parent}
 {
   setRange(floor_db, 0., 0.);
   setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Expanding);
-  setMinimumHeight(60);
+  score::onSkinChange(this, [this] { setMinimumHeight(score::scaledPixels(60)); });
   score::setHelp(
       this, QObject::tr("Gain. Double-click for 0 dB, right-click to type a value."));
+}
+
+int GainFader::capHeight() noexcept
+{
+  return score::scaledPixels(8);
+}
+
+double GainFader::travel() const
+{
+  return height() - capHeight();
 }
 
 void GainFader::createPopup(QPoint pos)
@@ -243,7 +300,8 @@ void GainFader::paintEvent(QPaintEvent*)
 
   // A thin track, lit below a cap that sits at the value.
   const double w = width();
-  const double usable = std::max(1., double(height() - cap_h));
+  const double cap_h = capHeight();
+  const double usable = std::max(1., travel());
   const double y = (1. - value()) * usable;
   const double cx = w / 2.;
 
@@ -259,13 +317,18 @@ void GainFader::paintEvent(QPaintEvent*)
 }
 
 PanSlider::PanSlider(QWidget* parent)
-    : score::DoubleSlider{Qt::Horizontal, parent}
+    : DragSlider{Qt::Horizontal, parent}
 {
   setRange(-100., 100., 0.);
   score::setHelp(
       this, QObject::tr("Balance between the first two channels. A mono bus is "
                         "panned once upmixed to two channels (right-click the "
                         "strip). Double-click to centre."));
+}
+
+double PanSlider::travel() const
+{
+  return width();
 }
 
 std::pair<double, double> PanSlider::weights(double position) noexcept
@@ -324,14 +387,12 @@ Strip::Strip(const score::DocumentContext& ctx, QWidget* parent)
   m_title = new StripTitle{this};
   m_title->setAttribute(Qt::WA_Hover);
   m_title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-  m_title->setFixedHeight(m_title->fontMetrics().height() + 6);
   setTitleColor(Qt::transparent);
   m_layout->addWidget(m_title);
 
   m_badge = new QLabel{this};
   m_badge->setAlignment(Qt::AlignCenter);
   m_badge->setFont(skin.SansFontSmall);
-  m_badge->setFixedHeight(m_badge->fontMetrics().height());
   keepPlace(m_badge);
   score::setHelp(m_badge, tr("Channels the signal carries."));
   m_layout->addWidget(m_badge);
@@ -341,26 +402,23 @@ Strip::Strip(const score::DocumentContext& ctx, QWidget* parent)
   auto row = new QHBoxLayout;
   row->setContentsMargins(0, 0, 0, 0);
   row->setSpacing(2);
-  auto meter_col = new QVBoxLayout;
-  meter_col->setContentsMargins(0, GainFader::cap_h / 2, 0, GainFader::cap_h / 2);
+  m_meterColumn = new QVBoxLayout;
   m_meter = new score::LevelMeter{this};
   m_meter->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   keepPlace(m_meter);
-  meter_col->addWidget(m_meter);
+  m_meterColumn->addWidget(m_meter);
   m_fader = new GainFader{this};
-  row->addLayout(meter_col, 1);
+  row->addLayout(m_meterColumn, 1);
   row->addWidget(m_fader);
   m_layout->addLayout(row, 1);
 
   m_readout = new QLabel{this};
   m_readout->setAlignment(Qt::AlignCenter);
   m_readout->setFont(skin.SansFontSmall);
-  m_readout->setFixedHeight(m_readout->fontMetrics().height());
   keepPlace(m_readout);
   m_layout->addWidget(m_readout);
 
   m_controls = new QWidget{this};
-  m_controls->setFixedHeight(controls_h);
   auto controls = new QVBoxLayout{m_controls};
   controls->setContentsMargins(0, 0, 0, 0);
   controls->setSpacing(row_gap);
@@ -375,6 +433,25 @@ Strip::Strip(const score::DocumentContext& ctx, QWidget* parent)
   m_meter->hide();
   m_badge->hide();
   setStripWidth(StripWidth::Normal);
+  score::onSkinChange(this, [this] { updateMetrics(); });
+}
+
+void Strip::updateMetrics()
+{
+  auto& skin = score::Skin::instance();
+  for(auto label : {m_badge, m_readout})
+  {
+    label->setFont(skin.SansFontSmall);
+    label->setFixedHeight(label->fontMetrics().height());
+  }
+  m_title->setFixedHeight(m_title->fontMetrics().height() + score::scaledPixels(6));
+  const int margin = GainFader::capHeight() / 2;
+  m_meterColumn->setContentsMargins(0, margin, 0, margin);
+  m_controls->setFixedHeight(
+      score::scaledPixels(toggle_h) + score::scaledPixels(pan_h)
+      + score::scaledPixels(route_h) + 2 * row_gap);
+  setStripWidth(m_width);
+  elideTitle();
 }
 
 void Strip::setTitle(const QString& t)
@@ -446,8 +523,34 @@ void ColorToggle::paintEvent(QPaintEvent*)
 
 Strip::~Strip()
 {
+  unsubscribe();
+}
+
+void Strip::subscribe()
+{
+  if(m_telemetry && m_subscribe && !m_meterHandle)
+    m_meterHandle = m_subscribe();
+}
+
+void Strip::unsubscribe()
+{
   if(m_telemetry && m_meterHandle)
     m_telemetry->release(m_meterHandle);
+  m_meterHandle = {};
+}
+
+void Strip::showEvent(QShowEvent* e)
+{
+  QWidget::showEvent(e);
+  subscribe();
+  poll();
+}
+
+void Strip::hideEvent(QHideEvent* e)
+{
+  QWidget::hideEvent(e);
+  unsubscribe();
+  m_meter->setInactive();
 }
 
 void Strip::setStripWidth(StripWidth w)
@@ -456,29 +559,31 @@ void Strip::setStripWidth(StripWidth w)
   switch(w)
   {
     case StripWidth::Narrow:
-      setFixedWidth(52);
+      setFixedWidth(score::scaledPixels(52));
       break;
     case StripWidth::Normal:
-      setFixedWidth(84);
+      setFixedWidth(score::scaledPixels(84));
       break;
     case StripWidth::Wide:
-      setFixedWidth(140);
+      setFixedWidth(score::scaledPixels(140));
       break;
   }
   m_meter->setScaleVisible(w != StripWidth::Narrow);
   m_readout->setVisible(w != StripWidth::Narrow);
 }
 
-void Strip::setMeter(Execution::Telemetry::Meter m, std::vector<int> channels)
+void Strip::setMeter(
+    std::function<Execution::Telemetry::Meter()> subscribe, std::vector<int> channels)
 {
-  if(m_telemetry && m_meterHandle)
-    m_telemetry->release(m_meterHandle);
-  m_meterHandle = m;
+  unsubscribe();
+  m_subscribe = std::move(subscribe);
   m_channels = std::move(channels);
-  m_meter->setVisible(bool(m));
+  m_meter->setVisible(bool(m_subscribe));
   // A single channel needs no count.
-  m_badge->setVisible(bool(m) && m_channels.size() != 1);
+  m_badge->setVisible(m_subscribe && m_channels.size() != 1);
   m_badge->setText(tr("off"));
+  if(isVisible())
+    this->subscribe();
 }
 
 void Strip::updateMeter(const Execution::Telemetry& t)
@@ -578,8 +683,7 @@ BusStrip::BusStrip(
     score::SelectionDispatcher{m_context.selectionStack}.select(m_model);
   });
 
-  if(m_telemetry)
-    setMeter(m_telemetry->meterOutlet(outlet));
+  setMeter([this] { return m_telemetry->meterOutlet(*m_model.outlet); });
 
   auto buttons = static_cast<QHBoxLayout*>(m_buttons->layout());
   m_mute = makeToggle("M", tr("Mute"), QColor{230, 120, 50}, m_buttons);
@@ -597,12 +701,12 @@ BusStrip::BusStrip(
 
   auto controls = static_cast<QVBoxLayout*>(m_controls->layout());
   m_pan = new PanSlider{m_controls};
-  m_pan->setFixedHeight(pan_h);
+  setSkinHeight(m_pan, pan_h);
   controls->insertWidget(1, m_pan);
 
   auto combo = Process::makePortAddressCombo(outlet, ctx, m_controls);
   combo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-  combo->setFixedHeight(route_h);
+  setSkinHeight(combo, route_h);
   controls->insertWidget(2, combo);
 
   connect(m_fader, &GainFader::valueChanged, this, [this](double p) {
@@ -614,22 +718,25 @@ BusStrip::BusStrip(
     m_context.dispatcher.commit();
   });
   connect(m_pan, &PanSlider::valueChanged, this, [this](double p) {
-    // The balance only moves the first two weights: the others are the
-    // channel gains of a wider bus.
+    // The balance only moves the first two weights, and keeps their level:
+    // they are also the channel gains of the bus.
     auto [l, r] = PanSlider::weights(p);
     auto w = m_model.outlet->pan();
     while(w.size() < 2)
       w.push_back(1.);
-    w[0] = l;
-    w[1] = r;
+    const double level = std::max(w[0], w[1]);
+    if(level <= 0.)
+      return;
+    w[0] = l * level;
+    w[1] = r * level;
     m_context.dispatcher.submit<Process::SetPan>(*m_model.outlet, w);
   });
   connect(m_pan, &PanSlider::sliderReleased, this, [this] {
     m_context.dispatcher.commit();
+    syncPan();
   });
   connect(m_mute, &QToolButton::toggled, this, [this](bool b) {
-    CommandDispatcher<>{m_context.commandStack}
-        .submit<Scenario::Command::SetIntervalMuted>(m_model, b);
+    Scenario::toggleMute(m_model, b, m_context.commandStack);
   });
   connect(m_solo, &QToolButton::toggled, this, [this](bool b) {
     CommandDispatcher<>{m_context.commandStack}
@@ -711,6 +818,8 @@ void BusStrip::syncTitle()
 void BusStrip::updateMeter(const Execution::Telemetry& t)
 {
   Strip::updateMeter(t);
+  if(!t.benchEnabled())
+    return;
 
   // Every process under the bus, looked up again now and then rather than at
   // each update: a whole score may be under it.
@@ -752,6 +861,8 @@ public:
       , m_context{ctx}
   {
     setAttribute(Qt::WA_DeleteOnClose);
+    // Its bus may be removed while it is open, e.g. by a remote control.
+    connect(&outlet, &QObject::destroyed, this, &QObject::deleteLater);
     setAutoFillBackground(true);
     auto pal = palette();
     pal.setColor(QPalette::Window, score::Skin::instance().Background2.color());
@@ -765,7 +876,7 @@ public:
     {
       auto col = new QVBoxLayout;
       auto fader = new GainFader{this};
-      fader->setFixedHeight(120);
+      fader->setFixedHeight(score::scaledPixels(120));
       {
         QSignalBlocker b{fader};
         fader->setValue(
@@ -864,14 +975,19 @@ PortStrip::PortStrip(
     switch(meter)
     {
       case Meter::HardwareInputs:
-        setMeter(m_telemetry->meterHardwareInputs(), std::move(channels));
+        setMeter(
+            [this] { return m_telemetry->meterHardwareInputs(); }, std::move(channels));
         break;
       case Meter::HardwareOutputs:
-        setMeter(m_telemetry->meterHardwareOutputs(), std::move(channels));
+        setMeter(
+            [this] { return m_telemetry->meterHardwareOutputs(); }, std::move(channels));
         break;
       case Meter::Virtual:
-        if(auto v = dynamic_cast<ossia::virtual_audio_parameter*>(&param))
-          setMeter(m_telemetry->meterVirtualPort(*v));
+        setMeter([this]() -> Execution::Telemetry::Meter {
+          if(auto v = dynamic_cast<ossia::virtual_audio_parameter*>(m_param))
+            return m_telemetry->meterVirtualPort(*v);
+          return {};
+        });
         break;
       case Meter::None:
         break;
