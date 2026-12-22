@@ -23,6 +23,11 @@ class QStackedWidget;
 class QPlainTextEdit;
 class QLabel;
 
+namespace score
+{
+struct DocumentContext;
+}
+
 namespace Device
 {
 class SCORE_LIB_DEVICE_EXPORT ProtocolSettingsWidget : public QWidget
@@ -34,6 +39,14 @@ public:
   virtual Device::DeviceSettings getSettings() const = 0;
   virtual Device::Node getDevice() const;
   virtual void setSettings(const Device::DeviceSettings& settings) = 0;
+
+  //! Called before setSettings(). The original name is empty for new devices.
+  virtual void setDocumentContext(const score::DocumentContext&, const QString&) { }
+
+  //! Optional guidance for incomplete settings. Set before emitting changed().
+  //! Keep this on the widget: the document must not store transient UI errors.
+  void setValidationError(const QString& message) { m_validationError = message; }
+  const QString& validationError() const noexcept { return m_validationError; }
 
   void changed() E_SIGNAL(SCORE_LIB_DEVICE_EXPORT, changed)
 
@@ -47,6 +60,9 @@ public:
   //! inline: with hidden inline visibility, only this library's copy is the one
   //! its meta-object knows, so a connect() from another library fails.
   void onEditingFinished(QTextEdit*, std::function<void()> f);
+
+private:
+  QString m_validationError;
 };
 
 class SCORE_LIB_DEVICE_EXPORT AddressDialog : public QDialog

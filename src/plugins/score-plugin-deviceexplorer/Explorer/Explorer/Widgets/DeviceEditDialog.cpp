@@ -7,6 +7,7 @@
 #include <Device/Protocol/ProtocolList.hpp>
 #include <Device/Protocol/ProtocolSettingsWidget.hpp>
 
+#include <Explorer/DocumentPlugin/DeviceDocumentPlugin.hpp>
 #include <Explorer/Explorer/DeviceExplorerModel.hpp>
 
 #include <score/application/GUIApplicationContext.hpp>
@@ -265,7 +266,7 @@ DeviceEditDialog::DeviceEditDialog(
     label->setPalette(p);
   };
 
-  setWindowTitle(tr("Add device"));
+  setWindowTitle(m_mode == Editing ? tr("Edit device") : tr("Add device"));
   auto base_layout = new QHBoxLayout{this};
   setLayout(base_layout);
   setModal(true);
@@ -370,19 +371,22 @@ DeviceEditDialog::DeviceEditDialog(
   // m_main->setLayout(m_settingsFormLayout);
   // column3_layout->addWidget(m_main, 255, Qt::AlignTop);
 
-  m_invalidLabel = new QLabel{
-      tr("Cannot add device.\n Try changing the name to make it unique, \nor "
-         "check that the ports aren't already used")};
+  m_invalidLabel = new QLabel{column3};
+  m_invalidLabel->setObjectName("deviceValidationError");
+  // Reserve the same two lines while valid so a port choice never moves the form.
+  m_invalidLabel->setWordWrap(true);
+  m_invalidLabel->setMinimumHeight(2 * m_invalidLabel->fontMetrics().lineSpacing());
   m_invalidLabel->setAlignment(Qt::AlignRight | Qt::AlignBottom);
   m_invalidLabel->setTextFormat(Qt::PlainText);
 
   m_buttonBox = new QDialogButtonBox(Qt::Horizontal, this);
   m_helpButton = m_buttonBox->addButton(tr("Help"), QDialogButtonBox::HelpRole);
-  m_okButton = m_buttonBox->addButton(tr("Add"), QDialogButtonBox::AcceptRole);
+  m_okButton = m_buttonBox->addButton(
+      m_mode == Editing ? tr("Apply") : tr("Add"), QDialogButtonBox::AcceptRole);
+  m_okButton->setObjectName("acceptDevice");
   m_buttonBox->addButton(QDialogButtonBox::Cancel);
-  //column3_layout->addStretch(1);
-  column3_layout->addWidget(m_invalidLabel, 1, Qt::AlignBottom);
-  column3_layout->addWidget(m_buttonBox, 1, Qt::AlignBottom);
+  column3_layout->addWidget(m_invalidLabel);
+  column3_layout->addWidget(m_buttonBox);
   column3->setLayout(column3_layout);
   m_splitter->addWidget(column3);
 
@@ -648,12 +652,14 @@ void DeviceEditDialog::selectedPresetChanged()
 
   if(m_protocolWidget)
   {
+    m_protocolWidget->setDocumentContext(
+        m_model.deviceModel().context(), m_mode == Editing ? m_originalName : QString{});
     m_protocolWidget->setSettings(deviceSettings);
     connect(
         m_protocolWidget, &Device::ProtocolSettingsWidget::changed, this,
         &DeviceEditDialog::updateValidity);
 
-    m_column3Layout->insertWidget(1, m_protocolWidget);
+    m_column3Layout->insertWidget(1, m_protocolWidget, 1);
 
     QSizePolicy pol{QSizePolicy::MinimumExpanding, QSizePolicy::MinimumExpanding};
     pol.setVerticalStretch(255);
@@ -835,12 +841,14 @@ void DeviceEditDialog::selectedProtocolChanged()
 
   if(m_protocolWidget)
   {
+    m_protocolWidget->setDocumentContext(
+        m_model.deviceModel().context(), m_mode == Editing ? m_originalName : QString{});
     m_protocolWidget->setSettings(protocol->defaultSettings());
     connect(
         m_protocolWidget, &Device::ProtocolSettingsWidget::changed, this,
         &DeviceEditDialog::updateValidity);
 
-    m_column3Layout->insertWidget(1, m_protocolWidget);
+    m_column3Layout->insertWidget(1, m_protocolWidget, 1);
 
     QSizePolicy pol{QSizePolicy::MinimumExpanding, QSizePolicy::MinimumExpanding};
     pol.setVerticalStretch(255);
@@ -907,7 +915,8 @@ void DeviceEditDialog::setSettings(const Device::DeviceSettings& settings)
 void DeviceEditDialog::setAcceptEnabled(bool st)
 {
   m_okButton->setEnabled(st);
-  m_invalidLabel->setVisible(!st && this->m_protocolWidget);
+  if(st || !m_protocolWidget)
+    m_invalidLabel->clear();
 }
 
 void DeviceEditDialog::setBrowserEnabled(bool st)
@@ -937,14 +946,13 @@ void DeviceEditDialog::setBrowserEnabled(bool st)
 
 void DeviceEditDialog::updateValidity()
 {
-  switch(m_mode)
-  {
-    case Mode::Creating:
-      setAcceptEnabled(m_model.checkDeviceInstantiatable(getSettings()));
-      break;
-    case Mode::Editing:
-      setAcceptEnabled(m_model.checkDeviceEditable(m_originalName, getSettings()));
-      break;
-  }
+  if(!m_protocolWidget)
+    return setAcceptEnabled(false);
+
+  const auto error = m_model.deviceValidationError(
+      getSettings(), m_mode == Editing ? m_originalName : QString{},
+      m_protocolWidget->validationError());
+  m_invalidLabel->setText(error);
+  setAcceptEnabled(error.isEmpty());
 }
 }

@@ -19,6 +19,8 @@
 
 #include <score/plugins/Interface.hpp>
 
+#include <QLabel>
+#include <QPushButton>
 #include <QLineEdit>
 #include <QApplication>
 #include <QKeyEvent>
@@ -361,6 +363,10 @@ TEST_CASE("editing a device and picking another enumerated device keeps its name
     REQUIRE(doc);
 
     ModeFixture f{*doc, Explorer::DeviceEditDialog::Editing};
+    CHECK(f.dialog->windowTitle() == QObject::tr("Edit device"));
+    auto* accept = f.dialog->findChild<QPushButton*>("acceptDevice");
+    REQUIRE(accept);
+    CHECK(accept->text() == QObject::tr("Apply"));
     REQUIRE(f.dialog->getSettings().name == "my camera");
 
     f.pickEnumeratedDevice(QStringLiteral("Logitech C920"));
@@ -377,6 +383,15 @@ TEST_CASE("creating a device and picking an enumerated device takes its name", "
     REQUIRE(doc);
 
     ModeFixture f{*doc, Explorer::DeviceEditDialog::Creating};
+    CHECK(f.dialog->windowTitle() == QObject::tr("Add device"));
+    auto* accept = f.dialog->findChild<QPushButton*>("acceptDevice");
+    REQUIRE(accept);
+    CHECK(accept->text() == QObject::tr("Add"));
+    auto* error = f.dialog->findChild<QLabel*>("deviceValidationError");
+    REQUIRE(error);
+    f.pickEnumeratedDevice({});
+    CHECK_FALSE(accept->isEnabled());
+    CHECK(error->text() == QObject::tr("Enter a device name."));
     f.pickEnumeratedDevice(QStringLiteral("Logitech C920"));
 
     CHECK(f.dialog->getSettings().name == "Logitech C920");

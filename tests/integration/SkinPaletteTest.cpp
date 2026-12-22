@@ -50,8 +50,10 @@ TEST_CASE("A skin switch leaves no palette role behind", "[integration][skin]")
     skin.load(read_skin(":/skin/DefaultSkin.json"));
     const QPalette fresh = skin.WidgetPalette;
 
-    // Nord names BrightText, Dark, Shadow and a disabled block; Default names
-    // none of them, so a leak shows up on the way back.
+    CHECK(fresh.color(QPalette::Disabled, QPalette::ButtonText)
+          != fresh.color(QPalette::Active, QPalette::ButtonText));
+
+    // Nord names BrightText, Dark and Shadow; Default names none of them.
     skin.load(read_skin(":/skin/NordSkin.json"));
     REQUIRE(skin.WidgetPalette != fresh);
 

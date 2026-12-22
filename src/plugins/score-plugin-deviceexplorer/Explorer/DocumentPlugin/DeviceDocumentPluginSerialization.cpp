@@ -11,6 +11,15 @@
 
 #include <ossia-qt/invoke.hpp>
 
+#include <QScopedValueRollback>
+
+void Explorer::DeviceExplorerModel::loadDevices(const Device::Node& devices)
+{
+  QScopedValueRollback guard{m_loadingDevices, &devices};
+  for(const auto& node : devices)
+    m_devicePlugin.updateProxy.loadDevice(node);
+}
+
 template <>
 void DataStreamReader::read(const Explorer::DeviceDocumentPlugin& dev)
 {
@@ -59,13 +68,9 @@ void DataStreamWriter::write(Explorer::DeviceDocumentPlugin& plug)
   checkDelimiter();
 
   plug.m_explorer = new Explorer::DeviceExplorerModel{plug, &plug};
-  // Here everything is loaded in m_loadingNode
   plug.reserveLocalName(n);
 
-  for(const auto& node : n)
-  {
-    plug.updateProxy.loadDevice(node);
-  }
+  plug.m_explorer->loadDevices(n);
 }
 
 template <>
@@ -75,14 +80,7 @@ void JSONWriter::write(Explorer::DeviceDocumentPlugin& plug)
   writeTo(n);
 
   plug.m_explorer = new Explorer::DeviceExplorerModel{plug, &plug};
-  // Here everything is loaded in m_loadingNode
   plug.reserveLocalName(n);
 
-  // Here we recreate the correct structures in term of devices,
-  // given what's present in the node hierarchy
-
-  for(const auto& node : n)
-  {
-    plug.updateProxy.loadDevice(node);
-  }
+  plug.m_explorer->loadDevices(n);
 }
