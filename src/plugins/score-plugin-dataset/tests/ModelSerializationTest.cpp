@@ -43,6 +43,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <thread>
 #include <cstring>
 
 using namespace Dataset;
@@ -1631,5 +1632,47 @@ TEST_CASE("Dataset process: months on the calendar are saved", "[dataset][serial
     REQUIRE(older);
     CHECK(!older->timeScale().calendar);
     CHECK(older->timeScale().dataUnit == ScaleUnit::Month);
+  });
+}
+
+TEST_CASE(
+    "Dataset: a document closed with a large table does not free it on the GUI thread",
+    "[dataset][model]")
+{
+  score::test::run_in_app([](const score::GUIApplicationContext& ctx) {
+    // Freeing the cells of millions of rows takes most of a second: whoever
+    // gives up the table last frees it, here the process
+    TableBuilder b{2};
+    b.setName(0, "a");
+    b.setName(1, "b");
+    for(int64_t r = 0; r < 1000; r++)
+    {
+      b.time(r * 1'000'000);
+      b.number(0, float(r), false);
+      b.text(1, "row " + std::to_string(r));
+      b.endRow();
+    }
+    std::atomic<std::thread::id> freedOn{};
+    std::atomic_bool freed{};
+    auto built = b.finalize();
+    TablePtr table{new Table{*built}, [&](const Table* t) {
+      freedOn = std::this_thread::get_id();
+      delete t;
+      freed = true;
+    }};
+    built.reset();
+
+    auto* doc = score::test::new_document(ctx);
+    REQUIRE(doc);
+    auto* proc = dynamic_cast<Dataset::ProcessModel*>(score::test::add_process(
+        *doc, QStringLiteral("78083958-aa7c-4b96-918e-0815e7b3096a"), {}));
+    REQUIRE(proc);
+    proc->setStorage(Dataset::StorageMode::Embedded);
+    proc->setTable(std::move(table));
+    REQUIRE(proc->table());
+
+    ctx.docManager.forceCloseDocument(ctx, *doc);
+    REQUIRE(score::test::wait_until([&] { return freed.load(); }, 30000));
+    CHECK(freedOn.load() != std::this_thread::get_id());
   });
 }

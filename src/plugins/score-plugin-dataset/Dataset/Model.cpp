@@ -86,6 +86,18 @@ ProcessModel::ProcessModel(
   metadata().setInstanceName(*this);
 }
 
+namespace
+{
+//! The last owner of a large table freeing it on the GUI thread blocks it: the
+//! 4.3 M rows of a taxi file take 0.77 s to free in a debug build. Freed on
+//! the task pool instead when this was its last reference.
+void releaseOnWorker(TablePtr t)
+{
+  if(t && t.use_count() == 1)
+    score::TaskPool::instance().post([t = std::move(t)]() mutable { t.reset(); });
+}
+}
+
 ProcessModel::~ProcessModel()
 {
   if(m_progress)
@@ -97,6 +109,7 @@ ProcessModel::~ProcessModel()
     externalUI = nullptr;
     delete ui;
   }
+  releaseOnWorker(std::move(m_table));
 }
 
 void ProcessModel::init()
@@ -734,7 +747,7 @@ void ProcessModel::installTable(TablePtr t)
 {
   // The columns chosen are those of the same name in the new table: a file
   // read again can have gained, lost or reordered columns.
-  m_table = withColumnUnits(std::move(t));
+  releaseOnWorker(std::exchange(m_table, withColumnUnits(std::move(t))));
   auto sel = m_selection;
   auto cols = resolve(sel);
   if(sel != m_selection)
@@ -839,7 +852,7 @@ void ProcessModel::restoreOutlets(const SavedOutlets& o)
   {
     m_stream.reset();
     m_window.reset();
-    m_table.reset();
+    releaseOnWorker(std::exchange(m_table, nullptr));
     tableChanged();
   }
 
