@@ -235,13 +235,12 @@ Result solvePoseAny(
   const int N = int(std::min(X.size(), x.size()));
   std::vector<int> all(N);
   std::iota(all.begin(), all.end(), 0);
-  const bool planar = N >= 4 && coplanar(X, all);
-  Result viaDlt;
-  if(N >= 6 || planar)
+  Result direct;
+  if(N >= 4)
   {
-    viaDlt = solvePose(X, x, known, opt);
-    if(planar || opt.ransac)
-      return viaDlt;
+    direct = solvePose(X, x, known, opt);
+    if(coplanar(X, all) || (opt.ransac && N >= 6))
+      return direct;
   }
 
   Result res;
@@ -257,8 +256,8 @@ Result solvePoseAny(
   res.model = known;
   if(!epnp::solve(X, xn, all, res.model.R, res.model.t))
   {
-    if(viaDlt.ok)
-      return viaDlt;
+    if(direct.inliers > 0)
+      return direct;
     res.error = "degenerate correspondences";
     return res;
   }
@@ -266,11 +265,21 @@ Result solvePoseAny(
   res.mask.assign(N, 1);
   res.inliers = N;
   res.rms = rms(res.model, X, x, all);
-  res.ok = ossia::safe_isfinite(res.rms);
-  if(!res.ok)
+  if(direct.inliers > 0)
+  {
+    if(detail::indistinguishable(res.model, direct.model, res.rms, direct.rms, N))
+    {
+      res.error = detail::ambiguousPose;
+      return res;
+    }
+    if(!(res.rms <= direct.rms))
+      return direct;
+  }
+  if(!ossia::safe_isfinite(res.rms))
     res.error = "the refinement diverged or left a point behind the projector";
-  if(viaDlt.ok && (!res.ok || viaDlt.rms < res.rms))
-    return viaDlt;
+  else if(!detail::constrained(res.model, X, x, all, false, true))
+    res.error = detail::loosePose;
+  res.ok = res.error.empty();
   return res;
 }
 }

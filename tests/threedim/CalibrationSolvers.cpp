@@ -7,6 +7,8 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <ossia/math/safe_math.hpp>
+
 #include <cmath>
 #include <limits>
 #include <random>
@@ -430,4 +432,173 @@ TEST_CASE("kooima: the frustum of a centred and of an offset eye", "[offaxis]")
 
   CHECK(o.projection(0., f) == Eigen::Matrix4d::Identity());
   CHECK(o.projection(f, n) == Eigen::Matrix4d::Identity());
+}
+
+namespace
+{
+//! What a depth camera beside the projector measures of the pixels it lights:
+//! `relief` gives the distance of the surface in front of the wall z = -2.5,
+//! the noise is along the camera's rays and grows with z^2, `sigma` at 3 m.
+Correspondences
+depthCamera(const procam::Model& projector, double sigma, auto&& relief, uint32_t seed)
+{
+  std::mt19937 rng{seed};
+  std::normal_distribution<double> g(0., 1.);
+  Correspondences c;
+  const Eigen::Vector3d o = projector.position(), camera(0.5, 0.2, 0.);
+  for(int v = 8; v < 400; v += 16)
+    for(int u = 8; u < 640; u += 16)
+    {
+      const Eigen::Vector3d d
+          = projector.R.transpose()
+            * Eigen::Vector3d((u - projector.cx) / projector.fx, (v - projector.cy) / projector.fy, 1.);
+      Eigen::Vector3d X = o + (-2.5 - o.z()) / d.z() * d;
+      X = o + (-2.5 + relief(X.x(), X.y()) - o.z()) / d.z() * d;
+      const Eigen::Vector3d ray = X - camera;
+      const double z = std::abs(ray.z());
+      X += ray / z * g(rng) * sigma * (z / 3.) * (z / 3.);
+      c.X.push_back(X);
+      c.x.emplace_back(u + 0.2 * g(rng), v + 0.2 * g(rng));
+    }
+  return c;
+}
+
+procam::Model bench()
+{
+  procam::Model m;
+  m.fx = m.fy = 900.;
+  m.cx = 319.5;
+  m.cy = 199.5;
+  m.R = Eigen::Vector3d(1., -1., -1.).asDiagonal()
+        * Eigen::AngleAxisd(0.15, Eigen::Vector3d::UnitY()).toRotationMatrix();
+  m.t = -m.R * Eigen::Vector3d(0.1, 0., 0.05);
+  return m;
+}
+}
+
+TEST_CASE("A flat wall seen with depth noise: intrinsics refused, pose found", "[procam][calibration][noise]")
+{
+  const auto truth = bench();
+  procam::Options opt;
+  opt.ransac = true;
+  opt.ransacThreshold = 12.;
+  for(double sigma : {0.0005, 0.003, 0.01})
+    for(uint32_t seed : {1u, 2u})
+    {
+      const auto c = depthCamera(truth, sigma, [](double, double) { return 0.; }, seed);
+      const auto free = procam::solve(c.X, c.x, opt);
+      INFO("sigma " << sigma << " seed " << seed << ": " << free.error);
+      CHECK_FALSE(free.ok);
+      CHECK(free.error.find("one plane") != std::string::npos);
+      const auto r = seed == 1 ? procam::solvePose(c.X, c.x, truth, opt)
+                               : procam::solvePoseAny(c.X, c.x, truth, opt);
+      INFO(r.error);
+      REQUIRE(r.ok);
+      CHECK((r.model.position() - truth.position()).norm() < 0.002 + 3. * sigma);
+      CHECK(rotationError(r.model.R, truth.R) < 0.001 + sigma);
+      CHECK(r.inliers > int(c.X.size()) * 9 / 10);
+    }
+}
+
+TEST_CASE("Relief above the depth noise gives the intrinsics", "[procam][calibration][noise]")
+{
+  const auto truth = bench();
+  procam::Options opt;
+  opt.ransac = true;
+  opt.ransacThreshold = 12.;
+  auto step = [](double h) {
+    return [h](double x, double) { return x > 0.3 ? h : 0.; };
+  };
+  for(uint32_t seed : {1u, 2u})
+  {
+    for(double sigma : {0.0005, 0.005, 0.01})
+    {
+      const auto c = depthCamera(truth, sigma, step(0.6), seed);
+      const auto r = procam::solve(c.X, c.x, opt);
+      INFO("sigma " << sigma << ": " << r.error << " fx " << r.model.fx);
+      REQUIRE(r.ok);
+      CHECK(r.model.fx == Approx(truth.fx).epsilon(0.05));
+      CHECK((r.model.position() - truth.position()).norm() < 0.15);
+    }
+    const auto c = depthCamera(truth, 0.01, step(0.05), seed);
+    const auto r = procam::solve(c.X, c.x, opt);
+    INFO("fx " << r.model.fx);
+    CHECK_FALSE(r.ok);
+  }
+}
+
+TEST_CASE("A model that few points agree on is refused", "[procam][calibration]")
+{
+  const auto truth = groundTruth();
+  auto c = observe(truth, 400, false);
+  std::mt19937 rng{5};
+  std::uniform_real_distribution<double> u(0., 1900.);
+  for(std::size_t i = 24; i < c.x.size(); i++)
+    c.x[i] = {u(rng), u(rng)};
+  procam::Options opt;
+  opt.ransac = true;
+  opt.ransacThreshold = 3.;
+  CHECK_FALSE(procam::solve(c.X, c.x, opt).ok);
+  const auto r = procam::solvePose(c.X, c.x, truth, opt);
+  CHECK_FALSE(r.ok);
+  CHECK_FALSE(r.error.empty());
+}
+
+TEST_CASE("A small far plane seen two ways is reported ambiguous", "[procam][calibration][noise]")
+{
+  procam::Model m;
+  m.fx = m.fy = 2000.;
+  m.cx = 960.;
+  m.cy = 540.;
+  m.R = Eigen::AngleAxisd(0.35, Eigen::Vector3d::UnitX()).toRotationMatrix();
+  m.t = {0., 0., 8.};
+  auto view = [&](double half, double noise) {
+    std::mt19937 rng{4};
+    std::normal_distribution<double> g(0., noise);
+    Correspondences c;
+    for(double x : {-half, 0., half})
+      for(double y : {-half, 0., half})
+      {
+        procam::Vec2 p;
+        m.project({x, y, 0.}, p);
+        c.X.emplace_back(x, y, 0.);
+        c.x.push_back(p + procam::Vec2(g(rng), g(rng)));
+      }
+    return c;
+  };
+  const auto small = view(0.1, 0.5);
+  for(const auto& r :
+      {procam::solvePose(small.X, small.x, m), procam::solvePoseAny(small.X, small.x, m)})
+  {
+    CHECK_FALSE(r.ok);
+    CHECK(r.error.find("two different poses") != std::string::npos);
+  }
+  const auto large = view(2., 0.5);
+  const auto r = procam::solvePose(large.X, large.x, m);
+  INFO(r.error);
+  REQUIRE(r.ok);
+  CHECK(rotationError(r.model.R, m.R) < 0.02);
+}
+
+TEST_CASE("Undistorting a pixel past the lens model's reach stays finite", "[procam][calibration]")
+{
+  procam::Model m;
+  m.fx = m.fy = 1000.;
+  for(const auto& [k1, k2] : {std::pair{-0.3, 0.}, {-0.25, 0.02}, {0.4, 0.1}, {0.1, -0.05}})
+  {
+    m.k1 = k1;
+    m.k2 = k2;
+    double previous = 0.;
+    for(double px = 0.; px < 3000.; px += 10.)
+    {
+      const double r = m.normalise({px, 0.}).x();
+      INFO("k1 " << k1 << " k2 " << k2 << " px " << px << " r " << r);
+      REQUIRE(ossia::safe_isfinite(r));
+      CHECK(r >= previous - 1e-9);
+      previous = r;
+      const double slope = 1. + 3. * k1 * r * r + 5. * k2 * r * r * r * r;
+      if(slope > 1e-3)
+        CHECK(1000. * r * (1. + r * r * (k1 + r * r * k2)) == Approx(px).margin(1e-6));
+    }
+  }
 }

@@ -1,6 +1,8 @@
 #pragma once
 #include <score_plugin_gfx_export.h>
 
+#include <ossia/math/safe_math.hpp>
+
 #include <Eigen/Geometry>
 
 #include <algorithm>
@@ -56,28 +58,52 @@ struct Model
 
   Vec3 position() const noexcept { return -R.transpose() * t; }
 
-  //! Pixel -> undistorted normalised image coordinates (fixed point on k1 k2).
+  //! Pixel -> undistorted normalised image coordinates. The distorted radius
+  //! rises with the radius only up to a point when k1 or k2 is negative: a
+  //! pixel past it, which the lens cannot reach, gets that largest radius.
   Vec2 normalise(const Vec2& px) const noexcept
   {
     const Vec2 xd((px.x() - cx) / fx, (px.y() - cy) / fy);
-    if(k1 == 0. && k2 == 0.)
+    const double rd = xd.norm();
+    if((k1 == 0. && k2 == 0.) || !(rd > 1e-12) || !ossia::safe_isfinite(rd))
       return xd;
-    Vec2 xn = xd;
-    for(int it = 0; it < 20; it++)
+    const auto distorted
+        = [&](double r) { return r * (1. + r * r * (k1 + r * r * k2)); };
+    const auto slope = [&](double r) { return 1. + r * r * (3. * k1 + r * r * 5. * k2); };
+
+    double fold = std::numeric_limits<double>::infinity();
+    if(k2 == 0.)
     {
-      const double r2 = xn.squaredNorm();
-      const double d = 1. + k1 * r2 + k2 * r2 * r2;
-      if(!(std::abs(d) > 1e-9))
-        break;
-      const Vec2 next = xd / d;
-      if(!next.allFinite())
-        break;
-      const bool done = (next - xn).squaredNorm() < 1e-24;
-      xn = next;
+      if(k1 < 0.)
+        fold = 1. / std::sqrt(-3. * k1);
+    }
+    else if(const double disc = 9. * k1 * k1 - 20. * k2; disc >= 0.)
+      for(double r2 : {(-3. * k1 - std::sqrt(disc)) / (10. * k2),
+                       (-3. * k1 + std::sqrt(disc)) / (10. * k2)})
+        if(r2 > 0.)
+          fold = std::min(fold, std::sqrt(r2));
+
+    double lo = 0., hi = std::min(rd, fold);
+    while(distorted(hi) < rd)
+    {
+      if(hi >= fold)
+        return xd * (fold / rd);
+      hi = std::min(2. * hi, fold);
+    }
+    double r = hi;
+    for(int it = 0; it < 60; it++)
+    {
+      const double f = distorted(r) - rd;
+      (f > 0. ? hi : lo) = r;
+      double next = r - f / slope(r);
+      if(!(next > lo && next < hi))
+        next = 0.5 * (lo + hi);
+      const bool done = std::abs(next - r) < 1e-14 * hi;
+      r = next;
       if(done)
         break;
     }
-    return xn;
+    return xd * (r / rd);
   }
 };
 
@@ -175,6 +201,10 @@ inline bool collinear(const std::vector<Vec3>& X, const std::vector<int>& idx)
   return !(ev(2) > 0.) || ev(1) < 1e-8 * ev(2);
 }
 
+//! The projector from 6+ points off a single plane. Not ok, with the reason in
+//! `error`, when the points do not determine it: their relief is within their
+//! noise, the model is loose along some direction, or under a tenth of them
+//! agree on it.
 SCORE_PLUGIN_GFX_EXPORT Result solve(
     const std::vector<Vec3>& X, const std::vector<Vec2>& x, const Options& opt = {});
 
@@ -191,11 +221,30 @@ SCORE_PLUGIN_GFX_EXPORT bool poseDLT(
 SCORE_PLUGIN_GFX_EXPORT bool posePlanar(
     const std::vector<Vec3>& X, const std::vector<Vec2>& xn, const std::vector<int>& idx,
     Mat3& R, Vec3& t);
+
+inline constexpr auto ambiguousPose
+    = "two different poses explain the points equally well: add points, spread them out "
+      "or take some off the plane";
+inline constexpr auto loosePose
+    = "the points do not determine the pose: add points or spread them out";
+
+//! Whether the points determine the model: the standard deviation of the
+//! position and of the focal lengths, from the residual and the curvature of
+//! the cost, stays under a tenth of the distance and of the focal lengths.
+SCORE_PLUGIN_GFX_EXPORT bool constrained(
+    const Model& m, const std::vector<Vec3>& X, const std::vector<Vec2>& x,
+    const std::vector<int>& idx, bool distortion, bool poseOnly);
+
+//! Two different poses whose fits to the same n points differ by less than
+//! the residual tells apart.
+SCORE_PLUGIN_GFX_EXPORT bool
+indistinguishable(const Model& a, const Model& b, double rmsA, double rmsB, int n);
 }
 
-//! Pose only, the intrinsics (and distortion) of `known` being fixed: RANSAC
-//! over minimal samples (6 points, or 4 when the points are coplanar), then
-//! Levenberg-Marquardt on R and t.
+//! Pose only, the intrinsics (and distortion) of `known` being fixed, from 6+
+//! points or 4+ near a plane: RANSAC, then the best of the planar (both of its
+//! solutions) and general estimates after Levenberg-Marquardt on R and t. Not
+//! ok when the points do not determine the pose.
 SCORE_PLUGIN_GFX_EXPORT Result solvePose(
     const std::vector<Vec3>& X, const std::vector<Vec2>& x, const Model& known,
     const Options& opt = {});

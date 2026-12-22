@@ -95,10 +95,12 @@ double rms(
   return std::sqrt(s / double(idx.size()));
 }
 
-void refine(
-    Model& m, const std::vector<Vec3>& X, const std::vector<Vec2>& x,
-    const std::vector<int>& idx, bool distortion, int maxIterations,
-    bool poseOnly)
+namespace
+{
+//! fx fy cx cy, rotation, t, k1 k2.
+constexpr int parameters = 12;
+
+std::vector<int> activeParameters(bool distortion, bool poseOnly)
 {
   std::vector<int> active;
   if(!poseOnly)
@@ -110,63 +112,90 @@ void refine(
     active.push_back(10);
     active.push_back(11);
   }
+  return active;
+}
+
+Model moved(const Model& base, const std::vector<int>& active, const Eigen::VectorXd& reduced)
+{
+  Eigen::Matrix<double, parameters, 1> d = Eigen::Matrix<double, parameters, 1>::Zero();
+  for(std::size_t k = 0; k < active.size(); k++)
+    d(active[k]) = reduced(k);
+  Model r = base;
+  r.fx += d(0);
+  r.fy += d(1);
+  r.cx += d(2);
+  r.cy += d(3);
+  const Vec3 w = d.segment<3>(4);
+  const double a = w.norm();
+  if(a > 0.)
+    r.R = Eigen::AngleAxisd(a, w / a).toRotationMatrix() * base.R;
+  r.t = base.t + d.segment<3>(7);
+  r.k1 += d(10);
+  r.k2 += d(11);
+  return r;
+}
+
+void residuals(
+    const Model& m, const std::vector<Vec3>& X, const std::vector<Vec2>& x,
+    const std::vector<int>& idx, Eigen::VectorXd& r)
+{
+  r.resize(2 * idx.size());
+  for(std::size_t k = 0; k < idx.size(); k++)
+  {
+    Vec2 p;
+    if(!m.project(X[idx[k]], p))
+      p = x[idx[k]] + Vec2(1e3, 1e3);
+    r.segment<2>(2 * k) = p - x[idx[k]];
+  }
+}
+
+std::array<double, parameters> differenceSteps(const Model& m)
+{
+  const double t = 1e-7 * (1. + m.t.norm());
+  return {1e-4 * m.fx, 1e-4 * m.fy, 1e-3, 1e-3, 1e-7, 1e-7, 1e-7, t, t, t, 1e-7, 1e-7};
+}
+
+void jacobian(
+    const Model& m, const std::vector<Vec3>& X, const std::vector<Vec2>& x,
+    const std::vector<int>& idx, const std::vector<int>& active,
+    const std::array<double, parameters>& steps, Eigen::MatrixXd& J)
+{
   const int np = int(active.size());
-  const int n = int(idx.size());
-  if(n * 2 < np)
+  J.resize(2 * idx.size(), np);
+  Eigen::VectorXd rp, rm;
+  for(int j = 0; j < np; j++)
+  {
+    Eigen::VectorXd d = Eigen::VectorXd::Zero(np);
+    const double h = std::max(steps[active[j]], 1e-12);
+    d(j) = h;
+    residuals(moved(m, active, d), X, x, idx, rp);
+    d(j) = -h;
+    residuals(moved(m, active, d), X, x, idx, rm);
+    J.col(j) = (rp - rm) / (2. * h);
+  }
+}
+}
+
+void refine(
+    Model& m, const std::vector<Vec3>& X, const std::vector<Vec2>& x,
+    const std::vector<int>& idx, bool distortion, int maxIterations,
+    bool poseOnly)
+{
+  const auto active = activeParameters(distortion, poseOnly);
+  const int np = int(active.size());
+  if(int(idx.size()) * 2 < np)
     return;
 
-  auto apply = [&](const Model& base, const Eigen::VectorXd& reduced) {
-    Eigen::VectorXd d = Eigen::VectorXd::Zero(12);
-    for(int k = 0; k < np; k++)
-      d(active[k]) = reduced(k);
-    Model r = base;
-    r.fx += d(0);
-    r.fy += d(1);
-    r.cx += d(2);
-    r.cy += d(3);
-    const Vec3 w = d.segment<3>(4);
-    const double a = w.norm();
-    if(a > 0.)
-      r.R = Eigen::AngleAxisd(a, w / a).toRotationMatrix() * base.R;
-    r.t = base.t + d.segment<3>(7);
-    r.k1 += d(10);
-    r.k2 += d(11);
-    return r;
-  };
-  auto residuals = [&](const Model& mm, Eigen::VectorXd& r) {
-    r.resize(2 * n);
-    for(int k = 0; k < n; k++)
-    {
-      Vec2 p;
-      if(!mm.project(X[idx[k]], p))
-        p = x[idx[k]] + Vec2(1e3, 1e3);
-      r.segment<2>(2 * k) = p - x[idx[k]];
-    }
-  };
-
   Eigen::VectorXd r, r2;
-  residuals(m, r);
+  residuals(m, X, x, idx, r);
   double cost = r.squaredNorm();
   double lambda = 1e-3;
-  const double steps[12]
-      = {1e-4 * m.fx, 1e-4 * m.fy, 1e-3, 1e-3, 1e-7, 1e-7, 1e-7,
-         1e-7 * (1. + m.t.norm()), 1e-7 * (1. + m.t.norm()), 1e-7 * (1. + m.t.norm()),
-         1e-7, 1e-7};
+  const auto steps = differenceSteps(m);
 
-  Eigen::MatrixXd Jac(2 * n, np);
+  Eigen::MatrixXd Jac;
   for(int it = 0; it < maxIterations; it++)
   {
-    for(int j = 0; j < np; j++)
-    {
-      Eigen::VectorXd d = Eigen::VectorXd::Zero(np);
-      const double h = std::max(steps[active[j]], 1e-12);
-      d(j) = h;
-      Eigen::VectorXd rp, rm;
-      residuals(apply(m, d), rp);
-      d(j) = -h;
-      residuals(apply(m, d), rm);
-      Jac.col(j) = (rp - rm) / (2. * h);
-    }
+    jacobian(m, X, x, idx, active, steps, Jac);
     const Eigen::MatrixXd JtJ = Jac.transpose() * Jac;
     const Eigen::VectorXd g = Jac.transpose() * r;
     if(g.lpNorm<Eigen::Infinity>() < 1e-12)
@@ -184,8 +213,8 @@ void refine(
         lambda *= 10.;
         continue;
       }
-      const Model cand = apply(m, delta);
-      residuals(cand, r2);
+      const Model cand = moved(m, active, delta);
+      residuals(cand, X, x, idx, r2);
       const double c2 = r2.squaredNorm();
       if(c2 < cost)
       {
@@ -226,6 +255,191 @@ PointSpread spread(const std::vector<Vec3>& X, const std::vector<int>& idx)
   return s;
 }
 
+namespace
+{
+constexpr auto planarError
+    = "the 3D points lie on one plane, within their noise: a projection with unknown "
+      "intrinsics needs points well off a single plane, or locked intrinsics";
+
+std::vector<int> range(int n)
+{
+  std::vector<int> v(n);
+  std::iota(v.begin(), v.end(), 0);
+  return v;
+}
+
+//! The thickness of the points over their extent.
+double flatness(const std::vector<Vec3>& X, const std::vector<int>& idx)
+{
+  const auto v = spread(X, idx).variance;
+  return v(2) > 0. ? std::sqrt(std::max(0., v(0)) / v(2)) : 0.;
+}
+
+//! The variance of the points' distance to `plane` that their neighbours in
+//! the image do not share: what is left of an affine fit over the nearest
+//! ones. Points scattered through a volume have no such neighbours, so it is
+//! bounded by what a depth camera can be wrong by.
+double noiseVariance(
+    const std::vector<Vec3>& X, const std::vector<Vec2>& x, const std::vector<int>& idx,
+    const PointSpread& plane)
+{
+  constexpr std::size_t near = 12;
+  const std::size_t n = idx.size();
+  if(n < 100)
+    return 0.;
+  const Vec3 normal = plane.axes.col(0);
+  const std::size_t probes = std::min<std::size_t>(n, 400);
+  std::vector<double> var;
+  std::vector<std::pair<double, int>> order(n);
+  for(std::size_t p = 0; p < probes; p++)
+  {
+    const Vec2 c = x[idx[p * n / probes]];
+    for(std::size_t k = 0; k < n; k++)
+      order[k] = {(x[idx[k]] - c).squaredNorm(), idx[k]};
+    std::nth_element(order.begin(), order.begin() + near, order.end());
+    Eigen::Matrix<double, near, 3> A;
+    Eigen::Matrix<double, near, 1> h;
+    for(std::size_t k = 0; k < near; k++)
+    {
+      const int i = order[k].second;
+      A.row(k) << 1., x[i].x() - c.x(), x[i].y() - c.y();
+      h(k) = normal.dot(X[i] - plane.centroid);
+    }
+    const Eigen::ColPivHouseholderQR<decltype(A)> qr(A);
+    const Vec3 fit = qr.solve(h);
+    var.push_back((A * fit - h).squaredNorm() / double(near - qr.rank()));
+  }
+  std::nth_element(var.begin(), var.begin() + var.size() / 2, var.end());
+  const double bound = 0.04 * 0.04 * plane.variance(2) / double(n);
+  return std::min(var[var.size() / 2], bound);
+}
+
+//! Whether the relief of the points is too little, against the noise on them,
+//! to tell the intrinsics from the pose: noise in the relief biases both by
+//! about its share of the relief's variance.
+bool planarWithinNoise(
+    const std::vector<Vec3>& X, const std::vector<Vec2>& x, const std::vector<int>& idx,
+    double extraVariance = 0.)
+{
+  if(coplanar(X, idx))
+    return true;
+  const auto plane = spread(X, idx);
+  const double relief = plane.variance(0) / double(idx.size());
+  return relief < 50. * std::max(noiseVariance(X, x, idx, plane), extraVariance);
+}
+
+double meanDepth(const Model& m, const std::vector<Vec3>& X, const std::vector<int>& idx)
+{
+  double z = 0.;
+  for(int i : idx)
+    z += (m.R * X[i] + m.t).z();
+  return z / double(std::max<std::size_t>(1, idx.size()));
+}
+
+}
+
+namespace detail
+{
+bool constrained(
+    const Model& m, const std::vector<Vec3>& X, const std::vector<Vec2>& x,
+    const std::vector<int>& idx, bool distortion, bool poseOnly)
+{
+  const auto active = activeParameters(distortion, poseOnly);
+  const int np = int(active.size());
+  Eigen::MatrixXd J;
+  jacobian(m, X, x, idx, active, differenceSteps(m), J);
+  Eigen::VectorXd r;
+  residuals(m, X, x, idx, r);
+  const Eigen::VectorXd norms = J.colwise().norm();
+  if(!J.allFinite() || !(norms.minCoeff() > 0.))
+    return false;
+  const Eigen::MatrixXd Js = J * norms.cwiseInverse().asDiagonal();
+  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(Js.transpose() * Js);
+  const auto& ev = es.eigenvalues();
+  if(!(ev(0) > 1e-15 * ev(np - 1)))
+    return false;
+  const double s2 = r.squaredNorm() / double(std::max<int>(1, int(r.size()) - np));
+  const Eigen::MatrixXd half = norms.cwiseInverse().asDiagonal() * es.eigenvectors()
+                               * ev.cwiseSqrt().cwiseInverse().asDiagonal();
+  const Eigen::MatrixXd cov = s2 * half * half.transpose();
+
+  const int rot = poseOnly ? 0 : 4;
+  Mat3 tx;
+  tx << 0., -m.t.z(), m.t.y(), m.t.z(), 0., -m.t.x(), -m.t.y(), m.t.x(), 0.;
+  Eigen::Matrix<double, 3, 6> dp;
+  dp << -m.R.transpose() * tx, -m.R.transpose();
+  const Mat3 position = dp * cov.block<6, 6>(rot, rot) * dp.transpose();
+  if(!(std::sqrt(position.trace()) < 0.1 * std::abs(meanDepth(m, X, idx))))
+    return false;
+  return poseOnly
+         || (std::sqrt(cov(0, 0)) < 0.1 * m.fx && std::sqrt(cov(1, 1)) < 0.1 * m.fy);
+}
+}
+
+namespace
+{
+std::vector<int> within(
+    const Model& m, const std::vector<Vec3>& X, const std::vector<Vec2>& x,
+    const std::vector<int>& all, double threshold)
+{
+  std::vector<int> in;
+  for(int i : all)
+    if(reprojectionError(m, X[i], x[i]) < threshold)
+      in.push_back(i);
+  return in;
+}
+
+//! The largest set of points that `hypotheses` (sample -> models) of six (or
+//! `minimal`) random ones explain within the threshold.
+template <typename F>
+std::vector<int> consensus(
+    const std::vector<Vec3>& X, const std::vector<Vec2>& x, const std::vector<int>& all,
+    int minimal, const Options& opt, F&& hypotheses)
+{
+  const int N = int(all.size());
+  std::mt19937 rng(opt.seed);
+  std::uniform_int_distribution<int> pick(0, N - 1);
+  std::vector<int> best;
+  int maxIter = std::max(1, opt.ransacIterations);
+  for(int it = 0; it < maxIter; it++)
+  {
+    std::vector<int> sample;
+    while(int(sample.size()) < minimal)
+    {
+      const int k = pick(rng);
+      if(std::find(sample.begin(), sample.end(), k) == sample.end())
+        sample.push_back(k);
+    }
+    for(const Model& m : hypotheses(sample))
+    {
+      auto cur = within(m, X, x, all, opt.ransacThreshold);
+      if(cur.size() <= best.size())
+        continue;
+      best = std::move(cur);
+      const double pAll = std::pow(double(best.size()) / N, double(minimal));
+      if(opt.ransacConfidence > 0. && pAll > 1e-12 && pAll < 1.)
+      {
+        const double need
+            = std::min(1e8, std::log(1. - opt.ransacConfidence) / std::log(1. - pAll));
+        maxIter = std::min(maxIter, int(std::ceil(need)) + it + 1);
+      }
+      else if(pAll >= 1.)
+        return best;
+    }
+  }
+  return best;
+}
+
+//! A tenth of the points: fewer agree on a wrong model by chance.
+std::string minority(std::size_t inliers, int N)
+{
+  if(inliers * 10 >= std::size_t(N))
+    return {};
+  return "only " + std::to_string(inliers) + " of " + std::to_string(N)
+         + " points agree on a projector";
+}
+}
+
 Result solve(
     const std::vector<Vec3>& X, const std::vector<Vec2>& x, const Options& opt)
 {
@@ -238,101 +452,77 @@ Result solve(
     return res;
   }
 
-  std::vector<int> all(N);
-  std::iota(all.begin(), all.end(), 0);
+  const auto all = range(N);
   for(int i = 0; i < N; i++)
     if(!X[i].allFinite() || !x[i].allFinite())
     {
       res.error = "a correspondence is not finite";
       return res;
     }
-  if(coplanar(X, all))
+  if(planarWithinNoise(X, x, all))
   {
-    res.error = "the 3D points are coplanar: a projection with unknown intrinsics needs "
-                "points off a single plane";
+    res.error = planarError;
     return res;
   }
+  auto fail = [&](std::string error) {
+    res.ok = false;
+    res.error = std::move(error);
+    return res;
+  };
 
   std::vector<int> inl = all;
   if(opt.ransac)
   {
-    std::mt19937 rng(opt.seed);
-    std::uniform_int_distribution<int> pick(0, N - 1);
-    std::vector<int> best;
-    int maxIter = std::max(1, opt.ransacIterations);
-    for(int it = 0; it < maxIter; it++)
-    {
-      std::vector<int> sample;
-      while(int(sample.size()) < 6)
-      {
-        const int k = pick(rng);
-        if(std::find(sample.begin(), sample.end(), k) == sample.end())
-          sample.push_back(k);
-      }
+    inl = consensus(X, x, all, 6, opt, [&](const std::vector<int>& sample) {
+      std::vector<Model> m(1);
       Mat34 P;
-      Model m;
-      if(!dlt(X, x, sample, P) || !decompose(P, m))
-        continue;
-      std::vector<int> cur;
-      for(int i = 0; i < N; i++)
-        if(reprojectionError(m, X[i], x[i]) < opt.ransacThreshold)
-          cur.push_back(i);
-      if(cur.size() > best.size())
-      {
-        best = std::move(cur);
-        const double w = double(best.size()) / N;
-        const double pAll = std::pow(w, 6.);
-        if(opt.ransacConfidence > 0. && pAll > 1e-12 && pAll < 1.)
-        {
-          const double need = std::min(
-              1e8, std::log(1. - opt.ransacConfidence) / std::log(1. - pAll));
-          maxIter = std::min(maxIter, int(std::ceil(need)) + it + 1);
-        }
-        else if(pAll >= 1.)
-          break;
-      }
-    }
-    if(best.size() < 6)
-    {
-      res.error = "RANSAC found no consensus";
-      return res;
-    }
-    inl = std::move(best);
+      if(!dlt(X, x, sample, P) || !decompose(P, m[0]))
+        m.clear();
+      return m;
+    });
+    if(inl.size() < 6)
+      return fail("RANSAC found no consensus");
   }
 
   Mat34 P;
   if(!dlt(X, x, inl, P) || !decompose(P, res.model))
-  {
-    res.error = "degenerate correspondences";
-    return res;
-  }
+    return fail("degenerate correspondences");
 
   refine(res.model, X, x, inl, false, opt.maxIterations);
   if(opt.distortion)
     refine(res.model, X, x, inl, true, opt.maxIterations);
 
-  if(opt.ransac)
+  for(int round = 0; opt.ransac && round < 5; round++)
   {
-    std::vector<int> again;
-    for(int i = 0; i < N; i++)
-      if(reprojectionError(res.model, X[i], x[i]) < opt.ransacThreshold)
-        again.push_back(i);
-    if(again.size() >= 6 && again != inl)
-    {
-      inl = std::move(again);
-      refine(res.model, X, x, inl, opt.distortion, opt.maxIterations);
-    }
+    auto again = within(res.model, X, x, all, opt.ransacThreshold);
+    if(again.size() < 6 || again == inl)
+      break;
+    inl = std::move(again);
+    refine(res.model, X, x, inl, opt.distortion, opt.maxIterations);
   }
 
   for(int i : inl)
     res.mask[i] = 1;
   res.inliers = int(inl.size());
   res.rms = rms(res.model, X, x, inl);
-  res.ok = ossia::safe_isfinite(res.rms) && res.model.fx > 0. && res.model.fy > 0.;
-  if(!res.ok)
-    res.error = "the refinement diverged or left a point behind the projector";
+  if(!(ossia::safe_isfinite(res.rms) && res.model.fx > 0. && res.model.fy > 0.))
+    return fail("the refinement diverged or left a point behind the projector");
+  if(auto e = minority(inl.size(), N); !e.empty())
+    return fail(std::move(e));
+  const double lateral
+      = res.rms * meanDepth(res.model, X, inl) / std::sqrt(2. * res.model.fx * res.model.fy);
+  if(planarWithinNoise(X, x, inl, lateral * lateral))
+  {
+    res.error = planarError;
+    return res;
+  }
+  if(!detail::constrained(res.model, X, x, inl, opt.distortion, false))
+    return fail("the points do not determine the intrinsics: spread them out, or lock the "
+                "intrinsics");
+  res.ok = true;
   return res;
 }
+
 namespace detail
 {
 
@@ -447,6 +637,34 @@ bool posePlanar(
 }
 }
 
+namespace
+{
+//! The other pose that a plane seen in weak perspective nearly allows: its
+//! relief along the line of sight reversed (Schweighofer & Pinz 2006).
+Model mirroredPose(const Model& m, const PointSpread& plane)
+{
+  const Vec3 c = m.R * plane.centroid + m.t;
+  const Vec3 l = c.normalized(), n = plane.axes.col(0);
+  Model o = m;
+  o.R = (Mat3::Identity() - 2. * l * l.transpose()) * m.R
+        * (Mat3::Identity() - 2. * n * n.transpose());
+  o.t = c - o.R * plane.centroid;
+  return o;
+}
+}
+
+namespace detail
+{
+bool indistinguishable(const Model& a, const Model& b, double rmsA, double rmsB, int n)
+{
+  if(!ossia::safe_isfinite(rmsA) || !ossia::safe_isfinite(rmsB)
+     || Eigen::AngleAxisd(a.R * b.R.transpose()).angle() < 0.05)
+    return false;
+  const double ca = rmsA * rmsA * n, cb = rmsB * rmsB * n;
+  return std::abs(ca - cb) < 9. * std::min(ca, cb) / double(std::max(1, 2 * n - 6));
+}
+}
+
 Result solvePose(
     const std::vector<Vec3>& X, const std::vector<Vec2>& x, const Model& known,
     const Options& opt)
@@ -454,16 +672,13 @@ Result solvePose(
   Result res;
   const int N = int(std::min(X.size(), x.size()));
   res.mask.assign(N, 0);
-  std::vector<int> all(N);
-  std::iota(all.begin(), all.end(), 0);
+  const auto all = range(N);
   if(N >= 2 && collinear(X, all))
   {
     res.error = "the 3D points are collinear";
     return res;
   }
-  const bool planar = N >= 4 && coplanar(X, all);
-  const int minimal = planar ? 4 : 6;
-  if(N < minimal)
+  if(N < 4 || (N < 6 && flatness(X, all) > 0.02))
   {
     res.error = "at least 4 coplanar or 6 correspondences are needed";
     return res;
@@ -473,84 +688,80 @@ Result solvePose(
   for(int i = 0; i < N; i++)
     xn[i] = known.normalise(x[i]);
 
-  auto estimate = [&](const std::vector<int>& idx, Model& m) {
-    m = known;
-    return planar ? detail::posePlanar(X, xn, idx, m.R, m.t)
-                  : detail::poseDLT(X, xn, idx, m.R, m.t);
+  // On points near a plane the general estimate rests on their noise, and off
+  // one the planar estimate is wrong: both are tried in between.
+  auto estimates = [&](const std::vector<int>& idx) {
+    std::vector<Model> out;
+    Model m = known;
+    if(flatness(X, idx) < 0.2 && detail::posePlanar(X, xn, idx, m.R, m.t))
+    {
+      out.push_back(m);
+      out.push_back(mirroredPose(m, spread(X, idx)));
+    }
+    if(idx.size() >= 6 && detail::poseDLT(X, xn, idx, m.R, m.t))
+      out.push_back(m);
+    return out;
+  };
+
+  bool ambiguous = false;
+  auto fit = [&](const std::vector<int>& idx) {
+    std::vector<std::pair<double, Model>> fits;
+    for(Model m : estimates(idx))
+    {
+      refine(m, X, x, idx, false, opt.maxIterations, true);
+      fits.emplace_back(rms(m, X, x, idx), m);
+    }
+    if(fits.empty())
+      return false;
+    const auto best = std::min_element(
+        fits.begin(), fits.end(), [](auto& a, auto& b) { return a.first < b.first; });
+    res.model = best->second;
+    ambiguous = std::any_of(fits.begin(), fits.end(), [&](auto& f) {
+      return detail::indistinguishable(
+          best->second, f.second, best->first, f.first, int(idx.size()));
+    });
+    return true;
   };
 
   std::vector<int> inl = all;
+  const int minimal = N < 6 ? 4 : 6;
   if(opt.ransac)
   {
-    std::mt19937 rng(opt.seed);
-    std::uniform_int_distribution<int> pick(0, N - 1);
-    std::vector<int> best;
-    int maxIter = std::max(1, opt.ransacIterations);
-    for(int it = 0; it < maxIter; it++)
-    {
-      std::vector<int> sample;
-      while(int(sample.size()) < minimal)
-      {
-        const int k = pick(rng);
-        if(std::find(sample.begin(), sample.end(), k) == sample.end())
-          sample.push_back(k);
-      }
-      Model m;
-      if(!estimate(sample, m))
-        continue;
-      std::vector<int> cur;
-      for(int i = 0; i < N; i++)
-        if(reprojectionError(m, X[i], x[i]) < opt.ransacThreshold)
-          cur.push_back(i);
-      if(cur.size() > best.size())
-      {
-        best = std::move(cur);
-        const double pAll = std::pow(double(best.size()) / N, double(minimal));
-        if(opt.ransacConfidence > 0. && pAll > 1e-12 && pAll < 1.)
-          maxIter = std::min(
-              maxIter,
-              int(std::ceil(std::min(
-                  1e8, std::log(1. - opt.ransacConfidence) / std::log(1. - pAll))))
-                  + it + 1);
-        else if(pAll >= 1.)
-          break;
-      }
-    }
-    if(int(best.size()) < minimal)
+    inl = consensus(X, x, all, minimal, opt, estimates);
+    if(int(inl.size()) < minimal)
     {
       res.error = "RANSAC found no consensus";
       return res;
     }
-    inl = std::move(best);
   }
 
-  if(!estimate(inl, res.model))
+  if(!fit(inl))
   {
     res.error = "degenerate correspondences";
     return res;
   }
-  refine(res.model, X, x, inl, false, opt.maxIterations, true);
-
-  if(opt.ransac)
+  for(int round = 0; opt.ransac && round < 5; round++)
   {
-    std::vector<int> again;
-    for(int i = 0; i < N; i++)
-      if(reprojectionError(res.model, X[i], x[i]) < opt.ransacThreshold)
-        again.push_back(i);
-    if(int(again.size()) >= minimal && again != inl)
-    {
-      inl = std::move(again);
-      refine(res.model, X, x, inl, false, opt.maxIterations, true);
-    }
+    auto again = within(res.model, X, x, all, opt.ransacThreshold);
+    if(int(again.size()) < minimal || again == inl)
+      break;
+    inl = std::move(again);
+    refine(res.model, X, x, inl, false, opt.maxIterations, true);
   }
 
   for(int i : inl)
     res.mask[i] = 1;
   res.inliers = int(inl.size());
   res.rms = rms(res.model, X, x, inl);
-  res.ok = ossia::safe_isfinite(res.rms);
-  if(!res.ok)
+  if(!ossia::safe_isfinite(res.rms))
     res.error = "the refinement diverged or left a point behind the projector";
+  else if(auto e = minority(inl.size(), N); !e.empty())
+    res.error = std::move(e);
+  else if(ambiguous)
+    res.error = detail::ambiguousPose;
+  else if(!detail::constrained(res.model, X, x, inl, false, true))
+    res.error = detail::loosePose;
+  res.ok = res.error.empty();
   return res;
 }
 }
