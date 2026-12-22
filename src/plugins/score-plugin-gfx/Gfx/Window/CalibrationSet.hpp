@@ -48,14 +48,20 @@ inline const std::vector<CalibrationFileSlot>& calibrationFileSlots()
 }
 
 //! `dir/name` of any file of a calibration: name.json, name.xyz.pfm,
-//! name.alpha.pfm, ... or the bare name.
+//! name.alpha.pfm, ... or the bare name. The first suffix that fits is taken
+//! off: those that end with another one come before it.
 inline QString calibrationBase(const QString& path)
 {
   if(path.isEmpty())
     return {};
   static const QString suffixes[]{
+      QStringLiteral(".measured.xyz.pfm"), QStringLiteral(".measured.valid.pfm"),
+      QStringLiteral(".measured.json"),
+      QStringLiteral(".comp0.pfm"),  QStringLiteral(".comp1.pfm"),
+      QStringLiteral(".comp2.pfm"),  QStringLiteral(".compoffset.pfm"),
       QStringLiteral(".blend.json"), QStringLiteral(".response.json"),
-      QStringLiteral(".comp.json"),  QStringLiteral(".json"),
+      QStringLiteral(".comp.json"),  QStringLiteral(".crf.json"),
+      QStringLiteral(".json"),       QStringLiteral(".response.cube"),
       QStringLiteral(".xyz.pfm"),    QStringLiteral(".valid.pfm"),
       QStringLiteral(".alpha.pfm"),  QStringLiteral(".beta.pfm"),
       QStringLiteral(".lum.pfm"),    QStringLiteral(".black.pfm"),

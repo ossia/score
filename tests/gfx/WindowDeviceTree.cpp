@@ -620,6 +620,15 @@ TEST_CASE("Multi-window device locates map files and matches calibration suffixe
   const auto& slots = calibrationFileSlots();
   CHECK(isCalibrationFileOf("/a/room.ALPHA.pfm", "/a/room", slots[0]));
   CHECK(calibrationBase("/a/room.ALPHA.pfm") == "/a/room");
+  for(const char* s :
+      {"", ".json", ".xyz.pfm", ".valid.pfm", ".measured.json", ".measured.xyz.pfm",
+       ".measured.valid.pfm", ".blend.json", ".alpha.pfm", ".beta.pfm", ".response.json",
+       ".response.cube", ".crf.json", ".comp.json", ".comp0.pfm", ".comp1.pfm", ".comp2.pfm",
+       ".compoffset.pfm", ".cube", ".lut.cube", ".warp.pfm", ".warp.valid.pfm"})
+  {
+    INFO(s);
+    CHECK(calibrationBase(QStringLiteral("/a/room_p1") + s) == "/a/room_p1");
+  }
   CHECK_FALSE(isCalibrationFileOf("/a/Room.alpha.pfm", "/a/room", slots[0]));
   CHECK_FALSE(isCalibrationFileOf("/a/room.beta.pfm", "/a/room", slots[0]));
 }
