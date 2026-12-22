@@ -16,6 +16,7 @@ public:
   std::vector<Process::RemoteControlInterface::ControllerHandle>
   registerControllerGroup(ControllerHint hint, int count) override;
 
+  void refreshFeedback() override;
   void sendKey(ControllerAction act, Qt::Key k, Qt::KeyboardModifiers mods = {});
   void left(ControllerAction) override;
   void right(ControllerAction) override;

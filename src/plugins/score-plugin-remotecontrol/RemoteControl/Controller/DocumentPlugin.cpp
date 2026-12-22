@@ -49,7 +49,6 @@ void DocumentPlugin::deselectProcess()
 {
   m_currentProcess = nullptr;
   m_currentControls.clear();
-  m_offset = 0;
 
   for(const auto& connection : m_currentConnections)
     QObject::disconnect(connection);
@@ -101,22 +100,15 @@ static void publishValue(
 void DocumentPlugin::on_controlChanged(
     Process::ControlInlet* inl, int idx, const ossia::value& v)
 {
-  idx -= m_offset;
-  if(idx < 0)
-    return;
-  for(auto& ctl : this->m_controllers)
+  // Independent banks may overlap. Notify every visible copy of this inlet.
+  for(auto& ctl : m_controllers)
   {
-    int n = ctl.maps.size();
-    if(n <= idx)
-    {
-      idx -= n;
+    const int slot = idx - ctl.offset;
+    if(slot < 0 || slot >= std::ssize(ctl.maps))
       continue;
-    }
-    // A queued update may arrive after the slot has been remapped.
-    const auto& map = ctl.maps[idx];
+    const auto& map = ctl.maps[slot];
     if(map.inlet == inl)
       publishValue(*ctl.controller, map.handle, inl, v);
-    return;
   }
 }
 
@@ -124,10 +116,10 @@ void DocumentPlugin::selectProcess(Process::ProcessModel& p)
 {
   m_currentControls.clear();
   m_currentProcess = &p;
-  m_offset = 0;
   auto& vec = m_currentConnections;
 
-  // 1. Connect the controls of the process
+  vec.reserve(p.inlets().size() + 4);
+  m_currentControls.reserve(p.inlets().size());
   for(auto& inl : p.inlets())
   {
     if(auto ctl = qobject_cast<Process::ControlInlet*>(inl))
@@ -139,19 +131,16 @@ void DocumentPlugin::selectProcess(Process::ProcessModel& p)
         continue;
       int idx = m_currentControls.size();
       m_currentControls.push_back(ctl);
-      // Setup the link
       auto con = connect(
           ctl, &Process::ControlInlet::valueChanged, this,
           [this, inlet = QPointer{ctl}, idx](const ossia::value& v) {
         if(inlet)
           on_controlChanged(inlet, idx, v);
-      },
-          Qt::QueuedConnection);
+      });
       vec.push_back(con);
     }
   }
 
-  // 2. Update whenever the process changes
   {
     vec.push_back(connect(
         &p, &Process::ProcessModel::inletsChanged, this, &DocumentPlugin::reloadProcess,
@@ -169,7 +158,6 @@ void DocumentPlugin::selectProcess(Process::ProcessModel& p)
     }));
   }
 
-  // 3. Update the display
   updateDisplay();
 }
 
@@ -179,22 +167,6 @@ void DocumentPlugin::reloadProcess()
   this->deselectProcess();
   if(proc)
     this->selectProcess(*proc);
-}
-
-int DocumentPlugin::bankSize() const noexcept
-{
-  int count = 0;
-  for(const auto& controller : m_controllers)
-    count += int(controller.maps.size());
-  return std::max(1, count);
-}
-
-void DocumentPlugin::setOffset(int offset)
-{
-  if(offset == m_offset || offset < 0 || offset >= std::ssize(m_currentControls))
-    return;
-  m_offset = offset;
-  updateDisplay();
 }
 
 void DocumentPlugin::connectToEngine()
@@ -227,41 +199,70 @@ void DocumentPlugin::disconnectFromEngine()
 
 void DocumentPlugin::updateDisplay()
 {
-  int idx = m_offset;
   for(auto& rc : m_controllers)
   {
-    for(auto& map : rc.maps)
-    {
-      auto* ctl = idx < std::ssize(m_currentControls) ? m_currentControls[idx].data() : nullptr;
-      ++idx;
-      map.inlet = ctl;
-      rc.controller->controlNameChanged(map.handle, ctl ? ctl->name() : QString{});
-      publishValue(*rc.controller, map.handle, ctl, ctl ? ctl->value() : ossia::value{});
-    }
+    rc.offset = 0;
+    updateDisplay(rc);
   }
 }
 
-void DocumentPlugin::prevBank(RemoteControlImpl&)
+void DocumentPlugin::updateDisplay(Controller& rc)
 {
-  const int size = bankSize();
-  if(m_offset > 0)
-    setOffset((m_offset - 1) / size * size);
+  int idx = rc.offset;
+  for(auto& map : rc.maps)
+  {
+    auto* ctl
+        = idx < std::ssize(m_currentControls) ? m_currentControls[idx].data() : nullptr;
+    ++idx;
+    map.inlet = ctl;
+    rc.controller->controlNameChanged(map.handle, ctl ? ctl->name() : QString{});
+    publishValue(*rc.controller, map.handle, ctl, ctl ? ctl->value() : ossia::value{});
+  }
 }
 
-void DocumentPlugin::nextBank(RemoteControlImpl&)
+void DocumentPlugin::refreshFeedback(RemoteControlImpl& c)
 {
-  const int size = bankSize();
-  setOffset((m_offset / size + 1) * size);
+  for(auto& ctl : m_controllers)
+    if(ctl.controller.get() == &c)
+      return updateDisplay(ctl);
 }
 
-void DocumentPlugin::prevChannel(RemoteControlImpl&)
+void DocumentPlugin::navigate(RemoteControlImpl& c, int direction, bool byBank)
 {
-  setOffset(m_offset - 1);
+  for(auto& rc : m_controllers)
+  {
+    if(rc.controller.get() != &c || rc.maps.empty())
+      continue;
+    const int size = byBank ? int(rc.maps.size()) : 1;
+    const int next
+        = direction > 0 ? (rc.offset / size + 1) * size : (rc.offset - 1) / size * size;
+    if(next >= 0 && next != rc.offset && next < std::ssize(m_currentControls))
+    {
+      rc.offset = next;
+      updateDisplay(rc);
+    }
+    return;
+  }
 }
 
-void DocumentPlugin::nextChannel(RemoteControlImpl&)
+void DocumentPlugin::prevBank(RemoteControlImpl& c)
 {
-  setOffset(m_offset + 1);
+  navigate(c, -1, true);
+}
+
+void DocumentPlugin::nextBank(RemoteControlImpl& c)
+{
+  navigate(c, 1, true);
+}
+
+void DocumentPlugin::prevChannel(RemoteControlImpl& c)
+{
+  navigate(c, -1, false);
+}
+
+void DocumentPlugin::nextChannel(RemoteControlImpl& c)
+{
+  navigate(c, 1, false);
 }
 
 std::shared_ptr<Process::RemoteControlInterface> DocumentPlugin::acquireRemoteControlInterface()
@@ -280,12 +281,7 @@ void DocumentPlugin::releaseRemoteControlInterface(
       m_controllers, [&impl](const Controller& e) { return e.controller == impl; });
 
   if(m_controllers.empty())
-  {
-    m_offset = 0;
     disconnectFromEngine();
-  }
-  else
-    updateDisplay();
 }
 
 Process::ControlInlet*
@@ -382,13 +378,14 @@ DocumentPlugin::registerControllerGroup(
       ctls.nextHandle += count;
       if(hint & Process::RemoteControlInterface::ControllerHint::MapControls)
       {
+        ctls.maps.reserve(ctls.maps.size() + range.size());
         for(auto e : range)
         {
           ctls.maps.push_back(Controller::ControlMap{e, nullptr});
         }
         // A layout can acquire new mappings while a process is already selected.
         if(m_currentProcess)
-          updateDisplay();
+          updateDisplay(ctls);
       }
 
       return range;

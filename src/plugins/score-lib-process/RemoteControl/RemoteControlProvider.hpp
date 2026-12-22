@@ -60,6 +60,9 @@ public:
   virtual std::vector<ControllerHandle>
   registerControllerGroup(ControllerHint hint, int count) = 0;
 
+  //! Replay the current bank after the caller has bound the returned handles.
+  virtual void refreshFeedback() { }
+
   // Device -> score
   virtual void left(ControllerAction);
   virtual void right(ControllerAction);

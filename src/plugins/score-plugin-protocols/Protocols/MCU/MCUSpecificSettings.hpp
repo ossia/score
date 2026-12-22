@@ -1,21 +1,106 @@
 #pragma once
-#include <QString>
+#include "MCUPorts.hpp"
 
-#include <vector>
+#include <QString>
+#include <QVariant>
 
 #include <libremidi/api.hpp>
 #include <libremidi/observer_configuration.hpp>
 
+#include <vector>
 #include <verdigris>
 
 namespace Protocols
 {
 struct MCUSpecificSettings
 {
+  static const MCUSpecificSettings* from(const QVariant&) noexcept;
+
+  // In MCU mode each index is one input/output pair, from left to right.
+  // Each pair carries its own backend. api is the legacy single-port default.
   std::vector<libremidi::input_port> input_handle;
   std::vector<libremidi::output_port> output_handle;
   libremidi::API api{};
 
+  libremidi::API surfaceApi(std::size_t i) const noexcept
+  {
+    const auto backend = input_handle[i].api;
+    return backend == libremidi::API::UNSPECIFIED ? api : backend;
+  }
+
+  // Append peer claims only to a lookup snapshot, never the serialized chain
+  // or the list used for bank width. Inputs and outputs are resolved separately.
+  void includeClaims(const MCUSpecificSettings& peer)
+  {
+    if(peer.mode != MCU)
+      return;
+    input_handle.insert(
+        input_handle.end(), peer.input_handle.begin(), peer.input_handle.end());
+    output_handle.insert(
+        output_handle.end(), peer.output_handle.begin(), peer.output_handle.end());
+  }
+
+  bool
+  claims(const libremidi::input_port& input, const libremidi::output_port& output) const
+  {
+    auto claimed = [](const auto& ports, const auto& wanted) {
+      for(const auto& p : ports)
+        if(MCUPorts::sameEndpoint(p, wanted) && MCUPorts::matches(p, wanted))
+          return true;
+      return false;
+    };
+    return mode == MCU
+           && (claimed(input_handle, input) || claimed(output_handle, output));
+  }
+
+  struct SurfaceIssue
+  {
+    enum Kind
+    {
+      None,
+      NoPorts,
+      NoInput,
+      NoOutput,
+      WrongBackend,
+      DuplicateInput,
+      DuplicateOutput
+    };
+    Kind kind{};
+    std::size_t other{};
+  };
+
+  SurfaceIssue surfaceIssue(std::size_t i) const noexcept
+  {
+    const auto none = libremidi::port_information{}.port;
+    const auto& in = input_handle[i];
+    const auto& out = output_handle[i];
+    if(in.port == none)
+      return {out.port == none ? SurfaceIssue::NoPorts : SurfaceIssue::NoInput};
+    if(out.port == none)
+      return {SurfaceIssue::NoOutput};
+    if(out.api != libremidi::API::UNSPECIFIED && out.api != surfaceApi(i))
+      return {SurfaceIssue::WrongBackend};
+    for(std::size_t j = 0; j < i; ++j)
+    {
+      if(surfaceApi(j) != surfaceApi(i))
+        continue;
+      if(MCUPorts::sameEndpoint(input_handle[j], in))
+        return {SurfaceIssue::DuplicateInput, j};
+      if(MCUPorts::sameEndpoint(output_handle[j], out))
+        return {SurfaceIssue::DuplicateOutput, j};
+    }
+    return {};
+  }
+
+  bool validChain() const noexcept
+  {
+    if(input_handle.empty() || input_handle.size() != output_handle.size())
+      return false;
+    for(std::size_t i = 0; i < input_handle.size(); ++i)
+      if(surfaceIssue(i).kind != SurfaceIssue::None)
+        return false;
+    return true;
+  }
 
   enum Mode
   {
@@ -80,3 +165,11 @@ struct MCUSpecificSettings
 }
 Q_DECLARE_METATYPE(Protocols::MCUSpecificSettings)
 W_REGISTER_ARGTYPE(Protocols::MCUSpecificSettings)
+
+inline const Protocols::MCUSpecificSettings*
+Protocols::MCUSpecificSettings::from(const QVariant& value) noexcept
+{
+  if(value.metaType() != QMetaType::fromType<MCUSpecificSettings>())
+    return nullptr;
+  return static_cast<const MCUSpecificSettings*>(value.constData());
+}

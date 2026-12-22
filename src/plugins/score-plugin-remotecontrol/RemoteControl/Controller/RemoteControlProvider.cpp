@@ -26,6 +26,11 @@ RemoteControlImpl::registerControllerGroup(ControllerHint hint, int count)
   return doc.registerControllerGroup(*this, hint, count);
 }
 
+void RemoteControlImpl::refreshFeedback()
+{
+  doc.refreshFeedback(*this);
+}
+
 void RemoteControlImpl::sendKey(
     ControllerAction act, Qt::Key k, Qt::KeyboardModifiers mods)
 {
