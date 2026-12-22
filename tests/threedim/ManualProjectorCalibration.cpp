@@ -344,7 +344,8 @@ TEST_CASE("Manual calibration process records pairs and draws them", "[manualcal
   m.fy /= 6.;
   m.cx /= 6.;
   m.cy /= 6.;
-  obj.inputs.locked_intrinsics.value = {float(m.fx), float(m.fy), float(m.cx), float(m.cy)};
+  obj.inputs.locked_focal.value = {float(m.fx), float(m.fy)};
+  obj.inputs.locked_center.value = {float(m.cx), float(m.cy)};
 
   const auto pts = venuePoints();
   procam::Vec2 px4;

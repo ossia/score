@@ -196,8 +196,12 @@ public:
         IntrinsicsMode init{SolveIntrinsics};
       };
     } intrinsics_mode;
-    halp::xyzw_spinboxes_f32<"Locked intrinsics", halp::range{-100000., 100000., 0.}>
-        locked_intrinsics;
+    //! fx, fy, cx, cy of another calibration; the two below when not connected.
+    halp::val_port<"Locked intrinsics", std::array<float, 4>> locked_intrinsics;
+    halp::xy_spinboxes_f32<"Locked focal length", halp::range{-100000., 100000., 0.}>
+        locked_focal;
+    halp::xy_spinboxes_f32<"Locked principal point", halp::range{-100000., 100000., 0.}>
+        locked_center;
     halp::hslider_f32<"Throw ratio", halp::range{0., 10., 0.}> throw_ratio;
     halp::xy_spinboxes_f32<"Lens shift", halp::range{-4., 4., 0.}> lens_shift;
     halp::toggle<"Auto solve", halp::toggle_setup{.init = true}> auto_solve;

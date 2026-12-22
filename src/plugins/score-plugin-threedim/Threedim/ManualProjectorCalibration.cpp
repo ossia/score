@@ -458,8 +458,12 @@ ManualProjectorCalibration::Settings ManualProjectorCalibration::settings() cons
   s.width = std::max(1, inputs.projector_size.value.x);
   s.height = std::max(1, inputs.projector_size.value.y);
   s.intrinsicsMode = inputs.intrinsics_mode.value;
-  const auto& k = inputs.locked_intrinsics.value;
-  s.lockedK = {k.x, k.y, k.z, k.w};
+  s.lockedK = inputs.locked_intrinsics.value;
+  if(!(s.lockedK[0] > 0.f))
+  {
+    const auto &f = inputs.locked_focal.value, &c = inputs.locked_center.value;
+    s.lockedK = {f.x, f.y, c.x, c.y};
+  }
   s.throwRatio = inputs.throw_ratio.value;
   s.lensShift = {inputs.lens_shift.value.x, inputs.lens_shift.value.y};
   return s;
